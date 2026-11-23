@@ -1,10 +1,24 @@
+import AppKit
 import AStudioCore
 import Foundation
 
-/// astudio 应用入口占位（正式 UI 与刘海窗将按 UI 先行流程在独立功能分支搭建）。
+/// astudio 应用入口：支持 `--check` 非阻塞自检与常规桌面 GUI 启动。
 @main
 struct AStudioMain {
+    @MainActor
     static func main() {
-        print("\(AStudioMetadata.appName) \(AStudioMetadata.version) 骨架就绪（待进入 UI 先行阶段）")
+        let options = LaunchOptions.parse()
+        if options.isHealthCheck {
+            let sampleCount = MockAssetFixtures.sampleItems().count
+            print("\(AStudioMetadata.appName) \(AStudioMetadata.version) UI 原型健康自检通过（内置示例资产 \(sampleCount) 条）")
+            return
+        }
+
+        let app = NSApplication.shared
+        let coordinator = AppCoordinator(options: options)
+        app.delegate = coordinator
+        withExtendedLifetime(coordinator) {
+            app.run()
+        }
     }
 }

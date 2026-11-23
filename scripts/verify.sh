@@ -24,5 +24,5 @@ else
     swift test
 fi
 
-echo "==> [3/3] swift run AStudio"
-swift run AStudio
+echo "==> [3/3] swift run AStudio --check"
+swift run AStudio --check
