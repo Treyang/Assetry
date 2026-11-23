@@ -3,7 +3,7 @@ package appui
 import (
 	"fmt"
 
-	"astudio/internal/core"
+	"assetry/internal/core"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,7 +21,7 @@ func (a *AppController) renderOnboardingView(c *ui.Context) {
 				p.Fill(ui.Rect{X: r.X + 12, Y: r.Y + 10, W: 12, H: 4}, ColorNotchTeal, 2)
 			})
 			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Text(c, "欢迎使用 astudio").FontSize(19).Bold().TextColor(ColorTextPrimary)
+				ui.Text(c, "欢迎使用 assetry").FontSize(19).Bold().TextColor(ColorTextPrimary)
 				ui.Text(c, "轻盈本地灵感库 · 顶部刘海秒收秒取（MyGo 原生 GPU 渲染）").FontSize(12).TextColor(ColorTextMuted)
 			})
 			if a.store.HasActiveLibrary() {
@@ -36,7 +36,7 @@ func (a *AppController) renderOnboardingView(c *ui.Context) {
 			}
 		})
 
-		ui.Text(c, "所有原图与 astudio.sqlite 索引库都只会放进选定的这一个文件夹里，不藏进系统隐蔽目录，拷走整个文件夹就能搬家。").
+		ui.Text(c, "所有原图与 assetry.sqlite 索引库都只会放进选定的这一个文件夹里，不藏进系统隐蔽目录，拷走整个文件夹就能搬家。").
 			FontSize(12.5).LineHeight(1.45).Wrap().TextColor(ColorTextSecondary)
 
 		// 错误提示横幅
@@ -90,7 +90,7 @@ func (a *AppController) renderNonEmptyConfirmCard(c *ui.Context) {
 	ui.Column(c).FillWidth().Padding(14).Gap(10).Radius(12).Background(ColorWarnBg).Border(1, ColorWarnBorder).Children(func() {
 		ui.Text(c, fmt.Sprintf("这个文件夹里已有 %d 项其他文件", a.store.PendingNonEmptyItemCount)).
 			FontSize(14).Bold().TextColor(ColorTextPrimary)
-		ui.Text(c, fmt.Sprintf("「%s」不是空的（也不含已有 astudio 库）。为防和原有文件混在一块，建议在它里面新建子目录 %s。", path, core.RecommendedSubfolderName)).
+		ui.Text(c, fmt.Sprintf("「%s」不是空的（也不含已有 assetry 库）。为防和原有文件混在一块，建议在它里面新建子目录 %s。", path, core.RecommendedSubfolderName)).
 			FontSize(12).LineHeight(1.4).Wrap().TextColor(ColorTextSecondary)
 
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
@@ -101,7 +101,7 @@ func (a *AppController) renderNonEmptyConfirmCard(c *ui.Context) {
 				}
 			}
 			recBtn.Children(func() {
-				ui.Text(c, "新建 astudio-library 并挂载（推荐）").FontSize(12).Bold().TextColor(ColorWhite)
+				ui.Text(c, "新建 assetry-library 并挂载（推荐）").FontSize(12).Bold().TextColor(ColorWhite)
 			})
 
 			useBtn := ui.Box(c.Key("use-direct")).Padding(8, 12).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)

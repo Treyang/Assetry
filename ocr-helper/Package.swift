@@ -1,37 +1,37 @@
 // swift-tools-version: 6.0
-// astudio 小型独立 Apple Vision OCR Helper：仅负责端侧图片文字识别，供 Go (mygo) 主进程按需调度。
+// assetry 小型独立 Apple Vision OCR Helper：仅负责端侧图片文字识别，供 Go (mygo) 主进程按需调度。
 
 import PackageDescription
 
 let package = Package(
-    name: "astudio-ocr-helper",
+    name: "assetry-ocr-helper",
     platforms: [
         .macOS(.v15)
     ],
     products: [
         .library(
-            name: "AStudioOCRCore",
-            targets: ["AStudioOCRCore"]
+            name: "AssetryOCRCore",
+            targets: ["AssetryOCRCore"]
         ),
         .executable(
-            name: "astudio-ocr-helper",
-            targets: ["AStudioOCRHelper"]
+            name: "assetry-ocr-helper",
+            targets: ["AssetryOCRHelper"]
         )
     ],
     targets: [
         .target(
-            name: "AStudioOCRCore",
-            path: "Sources/AStudioOCRCore"
+            name: "AssetryOCRCore",
+            path: "Sources/AssetryOCRCore"
         ),
         .executableTarget(
-            name: "AStudioOCRHelper",
-            dependencies: ["AStudioOCRCore"],
-            path: "Sources/AStudioOCRHelper"
+            name: "AssetryOCRHelper",
+            dependencies: ["AssetryOCRCore"],
+            path: "Sources/AssetryOCRHelper"
         ),
         .testTarget(
-            name: "AStudioOCRHelperTests",
-            dependencies: ["AStudioOCRCore"],
-            path: "Tests/AStudioOCRHelperTests"
+            name: "AssetryOCRHelperTests",
+            dependencies: ["AssetryOCRCore"],
+            path: "Tests/AssetryOCRHelperTests"
         )
     ]
 )

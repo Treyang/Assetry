@@ -9,12 +9,12 @@ import (
 
 // AppName 与 AppVersion 供界面与健康自检统一展示。
 const (
-	AppName    = "astudio"
+	AppName    = "assetry"
 	AppVersion = "0.1.0-alpha"
 )
 
 // RecommendedSubfolderName 是用户误选非空目录时默认推荐新建的隔离库子目录名。
-const RecommendedSubfolderName = "astudio-library"
+const RecommendedSubfolderName = "assetry-library"
 
 // LibraryLocation 描述用户指定的自包含资源库根目录布局，确保数据与程序安装路径完全解耦。
 type LibraryLocation struct {
@@ -32,7 +32,7 @@ func NewLibraryLocation(rawPath string) LibraryLocation {
 
 // DatabasePath 返回库根目录下的本地 SQLite 索引路径。
 func (l LibraryLocation) DatabasePath() string {
-	return filepath.Join(l.RootPath, "astudio.sqlite")
+	return filepath.Join(l.RootPath, "assetry.sqlite")
 }
 
 // FilesDirPath 返回库根目录下的托管资产文件目录路径。
@@ -69,7 +69,7 @@ type DirectoryValidationResult struct {
 	ItemCount int
 }
 
-// ValidateDirectory 校验用户指定目录是否可作为 astudio 自包含资产库根目录。
+// ValidateDirectory 校验用户指定目录是否可作为 assetry 自包含资产库根目录。
 func ValidateDirectory(rawPath string) DirectoryValidationResult {
 	loc := NewLibraryLocation(rawPath)
 	info, err := os.Stat(loc.RootPath)
@@ -102,7 +102,7 @@ func ValidateDirectory(rawPath string) DirectoryValidationResult {
 			continue
 		}
 		effectiveCount++
-		if name == "astudio.sqlite" {
+		if name == "assetry.sqlite" {
 			hasDB = true
 		}
 		if name == "files" && entry.IsDir() {
@@ -119,7 +119,7 @@ func ValidateDirectory(rawPath string) DirectoryValidationResult {
 	return DirectoryValidationResult{Kind: DirectoryNonEmptyNonLibrary, Location: loc, RawPath: loc.RootPath, ItemCount: effectiveCount}
 }
 
-// RecommendedSubfolderPath 返回非空父目录下建议创建的隔离库路径（`<父目录>/astudio-library`）。
+// RecommendedSubfolderPath 返回非空父目录下建议创建的隔离库路径（`<父目录>/assetry-library`）。
 func RecommendedSubfolderPath(parentPath string) string {
 	parent := NewLibraryLocation(parentPath)
 	return filepath.Join(parent.RootPath, RecommendedSubfolderName)
@@ -137,7 +137,7 @@ func PrepareLibraryStructure(loc LibraryLocation) error {
 }
 
 func isDirectoryWritable(dir string) bool {
-	tmp, err := os.CreateTemp(dir, ".astudio-write-probe-*")
+	tmp, err := os.CreateTemp(dir, ".assetry-write-probe-*")
 	if err != nil {
 		return false
 	}

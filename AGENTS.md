@@ -1,4 +1,4 @@
-# astudio · 项目开发规范
+# assetry · 项目开发规范
 
 ## 1. 项目定位
 
@@ -11,12 +11,12 @@ macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日�
 - **工具链边界**：本机使用 Homebrew Go 与 Apple Swift CommandLineTools（无完整 `Xcode.app`，**禁止**使用依赖 Xcode GUI 的 `xcodebuild` 命令或生成 `.xcodeproj`）。
 - **统一自检入口**：
   - 全量验证（Go 主程序构建/单测/健康检查 + Swift OCR Helper 构建/单测/健康检查）：`./scripts/verify.sh`
-  - 单独构建运行主程序：`CGO_ENABLED=0 go build -o bin/astudio ./cmd/astudio && ./bin/astudio`
+  - 单独构建运行主程序：`CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry && ./bin/assetry`
   - 单独测试核心逻辑：`go test ./internal/core/...`
 
 ## 3. 目录结构
 
-- `cmd/astudio/`：Go 主程序命令行与启动入口
+- `cmd/assetry/`：Go 主程序命令行与启动入口
 - `internal/core/`：领域模型、目录存储校验、状态机、OCR Helper 调度桥接与单测
 - `internal/ui/`：`mygo` + `mygo/ui` 原生窗口（路径引导、顶部刘海悬浮操作盘、三栏极简主窗口）
 - `ocr-helper/`：小型独立 Swift Apple Vision OCR Helper（仅负责端侧图片识字）
@@ -60,4 +60,4 @@ macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日�
 
 - 需要打包 `.app` 分发、签名公证或开源发布时，再按 `/Volumes/Tree/AI-related/rules/03-templates/project/release-and-deploy.md` 现场核对，不提前堆 `publish/` 空壳。
 - **架构唯一权威**：技术架构图与数据模型/接口契约统一维护在 `docs/architecture.md`。
-- **演化条款**：当 `astudio` 跨过 v0.2（接入扩展桥接或新增模块）或重组目录时，同步修订本文件并补齐对应 `docs/`。
+- **演化条款**：当 `assetry` 跨过 v0.2（接入扩展桥接或新增模块）或重组目录时，同步修订本文件并补齐对应 `docs/`。

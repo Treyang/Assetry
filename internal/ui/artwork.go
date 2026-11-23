@@ -5,7 +5,7 @@ import (
 	"os"
 	"sync"
 
-	"astudio/internal/core"
+	"assetry/internal/core"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -193,7 +193,7 @@ func drawArchitectureArtwork(p *ui.Painter, r ui.Rect, compact bool) {
 	if !compact && midY+bh+36 < r.Y+r.H {
 		botRect := ui.Rect{X: r.X + pad, Y: midY + bh + 12, W: r.W - pad*2, H: 26}
 		p.Fill(botRect, ColorTeal.Alpha(0.12), 6)
-		p.Text(botRect.X+12, botRect.Y+7, "astudio.sqlite · FTS5", 10, ColorTeal)
+		p.Text(botRect.X+12, botRect.Y+7, "assetry.sqlite · FTS5", 10, ColorTeal)
 	}
 }
 

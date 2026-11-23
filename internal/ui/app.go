@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"astudio/internal/core"
+	"assetry/internal/core"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -53,7 +53,7 @@ type AppController struct {
 	copiedUntil          time.Time
 }
 
-// Run 启动基于 Go (mygo) 原生 GPU 渲染的 astudio 桌面应用。
+// Run 启动基于 Go (mygo) 原生 GPU 渲染的 assetry 桌面应用。
 func Run(opts LaunchOptions) error {
 	demoStart := opts.StartWithDemo && !opts.ForceOnboarding
 	ctrl := &AppController{
@@ -106,7 +106,7 @@ func (a *AppController) setupAppMenu() {
 		{
 			Label: "文件",
 			Submenu: []*mygo.MenuItem{
-				{Label: "打开 astudio 主窗口", Accelerator: "CmdOrCtrl+O", Click: func(*mygo.MenuItem, *mygo.Window) { a.openPrimarySurface() }},
+				{Label: "打开 assetry 主窗口", Accelerator: "CmdOrCtrl+O", Click: func(*mygo.MenuItem, *mygo.Window) { a.openPrimarySurface() }},
 				{Label: "展开 / 收起顶部刘海", Accelerator: "CmdOrCtrl+K", Click: func(*mygo.MenuItem, *mygo.Window) { a.toggleNotchPreview() }},
 				{Label: "切换或选择资产库目录…", Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) { a.openOnboardingWindow() }},
 				mygo.Separator(),
@@ -123,7 +123,7 @@ func (a *AppController) setupWindows() {
 	// 1. 顶部刘海悬浮操作盘（Frameless + Transparent + Panel + AlwaysOnTop）
 	nb := notchWindowBounds(a.store.NotchState.Kind)
 	a.notchWin = mygo.NewWindow(mygo.WindowOptions{
-		Title:         "astudio-notch",
+		Title:         "assetry-notch",
 		X:             nb.X,
 		Y:             nb.Y,
 		Width:         nb.Width,
@@ -142,7 +142,7 @@ func (a *AppController) setupWindows() {
 
 	// 2. 三栏极简主窗口（1100×720 pt，隐藏标题栏保留红黄绿交通灯；关窗仅隐藏保持刘海驻留）
 	a.mainWin = mygo.NewWindow(mygo.WindowOptions{
-		Title:           "astudio",
+		Title:           "assetry",
 		Width:           MainWindowWidth,
 		Height:          MainWindowHeight,
 		MinWidth:        MainWindowMinW,
@@ -162,7 +162,7 @@ func (a *AppController) setupWindows() {
 
 	// 3. 首次启动 / 切换库路径引导窗（560×410 pt）
 	a.onboardingWin = mygo.NewWindow(mygo.WindowOptions{
-		Title:           "astudio · 选择本地资产库",
+		Title:           "assetry · 选择本地资产库",
 		Width:           560,
 		Height:          410,
 		DisableResize:   true,
@@ -282,7 +282,7 @@ func (a *AppController) chooseLibraryFolderAsync() {
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:            a.onboardingWin,
-			Title:             "选择 astudio 资产库文件夹",
+			Title:             "选择 assetry 资产库文件夹",
 			ButtonLabel:       "选为资产库",
 			Directory:         true,
 			CreateDirectories: true,
@@ -314,7 +314,7 @@ func (a *AppController) importFilesAsync(fromNotch bool) {
 		}
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:      parent,
-			Title:       "选择要收容到 astudio 的文件",
+			Title:       "选择要收容到 assetry 的文件",
 			ButtonLabel: "收容入库",
 			Multiple:    true,
 		})
@@ -468,7 +468,7 @@ func makeTransferDataForItem(item core.AssetItem) transfer.Data {
 }
 
 func writeTempClipboardPNG(pngBytes []byte) (string, error) {
-	dir := filepath.Join(os.TempDir(), "astudio-paste-cache")
+	dir := filepath.Join(os.TempDir(), "assetry-paste-cache")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}

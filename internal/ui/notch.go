@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"astudio/internal/core"
+	"assetry/internal/core"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -188,7 +188,7 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 				dotColor = ColorNotchAmber
 			}
 			ui.Box(c).Size(7, 7).Radius(3.5).Background(dotColor)
-			ui.Text(c, "astudio").FontSize(12).Bold().TextColor(ColorNotchWhite)
+			ui.Text(c, "assetry").FontSize(12).Bold().TextColor(ColorNotchWhite)
 			ui.Text(c, "·").FontSize(12).TextColor(ColorNotchWhite.Alpha(0.4))
 			ui.Text(c, a.store.LibraryDisplayName()).FontSize(11.5).TextColor(ColorNotchWhite.Alpha(0.78))
 
@@ -207,7 +207,7 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 			a.renderNotchTopButton(c, "pin", "钉", a.store.IsNotchPinned, "钉住 / 取消钉住刘海面板", func() {
 				a.store.ToggleNotchPin()
 			})
-			a.renderNotchTopButton(c, "main", "主窗", false, "打开 astudio 主窗口", func() {
+			a.renderNotchTopButton(c, "main", "主窗", false, "打开 assetry 主窗口", func() {
 				a.openPrimarySurface()
 			})
 			a.renderNotchTopButton(c, "lib", "切库", false, "切换或管理资产库目录", func() {

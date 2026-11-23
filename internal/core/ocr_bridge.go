@@ -22,7 +22,7 @@ type SwiftOCRHelperClient struct {
 // RecognizeImage 调用小型 Swift Helper 对指定图片路径执行端侧 Apple Vision 文字识别。
 func (c SwiftOCRHelperClient) RecognizeImage(ctx context.Context, imagePath string) (OCRHelperResult, error) {
 	if c.BinaryPath == "" {
-		return OCRHelperResult{}, fmt.Errorf("未配置 astudio-ocr-helper 可执行路径")
+		return OCRHelperResult{}, fmt.Errorf("未配置 assetry-ocr-helper 可执行路径")
 	}
 	cmd := exec.CommandContext(ctx, c.BinaryPath, imagePath)
 	out, err := cmd.Output()

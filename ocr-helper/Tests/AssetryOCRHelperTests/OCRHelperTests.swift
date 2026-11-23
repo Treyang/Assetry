@@ -1,5 +1,5 @@
 import AppKit
-import AStudioOCRCore
+import AssetryOCRCore
 import Foundation
 import Testing
 
@@ -7,7 +7,7 @@ import Testing
 @Test("Apple Vision OCR Helper 能识别本地 PNG 图片里的文字")
 func recognizesRealRenderedTextImage() throws {
     let tempDir = FileManager.default.temporaryDirectory
-        .appendingPathComponent("astudio-ocr-test-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent("assetry-ocr-test-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -37,7 +37,7 @@ func recognizesRealRenderedTextImage() throws {
         .font: NSFont.boldSystemFont(ofSize: 48),
         .foregroundColor: NSColor.black
     ]
-    NSAttributedString(string: "ASTUDIO 2026", attributes: attrs).draw(at: NSPoint(x: 80, y: 60))
+    NSAttributedString(string: "ASSETRY 2026", attributes: attrs).draw(at: NSPoint(x: 80, y: 60))
     NSGraphicsContext.restoreGraphicsState()
 
     let pngData = try #require(rep.representation(using: .png, properties: [:]))
@@ -46,12 +46,12 @@ func recognizesRealRenderedTextImage() throws {
     let result = VisionOCRRecognizer.recognize(imageURL: pngURL)
     #expect(result.status == "ready")
     let recognized = (result.text ?? "").uppercased()
-    #expect(recognized.contains("ASTUDIO") || recognized.contains("2026"))
+    #expect(recognized.contains("ASSETRY") || recognized.contains("2026"))
 }
 
 @Test("缺失图片路径返回清晰 error 而不崩溃")
 func missingImageReturnsError() {
-    let missing = URL(fileURLWithPath: "/tmp/astudio-definitely-missing-\(UUID().uuidString).png")
+    let missing = URL(fileURLWithPath: "/tmp/assetry-definitely-missing-\(UUID().uuidString).png")
     let result = VisionOCRRecognizer.recognize(imageURL: missing)
     #expect(result.status == "error")
     #expect(result.error != nil)

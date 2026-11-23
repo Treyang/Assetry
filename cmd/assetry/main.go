@@ -6,8 +6,8 @@ import (
 	"log"
 	"time"
 
-	"astudio/internal/core"
-	appui "astudio/internal/ui"
+	"assetry/internal/core"
+	appui "assetry/internal/ui"
 )
 
 func main() {

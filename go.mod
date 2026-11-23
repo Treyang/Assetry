@@ -1,4 +1,4 @@
-module astudio
+module assetry
 
 go 1.27.4
 

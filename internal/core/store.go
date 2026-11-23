@@ -363,7 +363,7 @@ func (s *LibraryStore) SelectDirectory(rawPath string, allowNonEmptyDirectly boo
 		return false
 
 	case DirectoryUnreadableOrUnwritable:
-		s.OnboardingErrorMessage = fmt.Sprintf("目录「%s」为只读或无写入权限，无法读写 astudio.sqlite，请重新选择或授予可写权限。", filepath.Base(res.RawPath))
+		s.OnboardingErrorMessage = fmt.Sprintf("目录「%s」为只读或无写入权限，无法读写 assetry.sqlite，请重新选择或授予可写权限。", filepath.Base(res.RawPath))
 		return false
 
 	case DirectoryMissing:
@@ -385,7 +385,7 @@ func (s *LibraryStore) CancelPendingNonEmptyConfirmation() {
 	s.PendingNonEmptyItemCount = 0
 }
 
-// CreateRecommendedSubfolderAndBind 在非空父目录下创建 astudio-library 并挂载。
+// CreateRecommendedSubfolderAndBind 在非空父目录下创建 assetry-library 并挂载。
 func (s *LibraryStore) CreateRecommendedSubfolderAndBind(parentPath string) bool {
 	sub := RecommendedSubfolderPath(parentPath)
 	loc := NewLibraryLocation(sub)
@@ -504,13 +504,13 @@ func (s *LibraryStore) ApplyAnomalyMode(mode PrototypeAnomalyMode) {
 		if s.CurrentLocation != nil {
 			s.DisconnectedPathText = s.CurrentLocation.RootPath
 		} else {
-			s.DisconnectedPathText = "/Volumes/Samsung-T7/astudio-vault"
+			s.DisconnectedPathText = "/Volumes/Samsung-T7/assetry-vault"
 		}
 		s.MainBannerToast = "正在演练「外接盘失联」：绝不静默覆盖或另建空库"
 
 	case AnomalyPermissionDenied:
 		s.IsLibraryDisconnected = false
-		s.OnboardingErrorMessage = "模拟异常：所选目录「/System/Library/ReadOnly」为只读权限，无法写入 astudio.sqlite，请重新选择或授权可写目录。"
+		s.OnboardingErrorMessage = "模拟异常：所选目录「/System/Library/ReadOnly」为只读权限，无法写入 assetry.sqlite，请重新选择或授权可写目录。"
 		s.ShowOnboardingWindow = true
 
 	case AnomalyMissingFiles:

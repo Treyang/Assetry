@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"astudio/internal/core"
+	"assetry/internal/core"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -588,7 +588,7 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 func (a *AppController) renderDisconnectedFallback(c *ui.Context) {
 	ui.Column(c).Fill().Center().Gap(12).Padding(32).Children(func() {
 		ui.Text(c, "当前资产库路径已失联").FontSize(17).Bold().TextColor(ColorTextPrimary)
-		ui.Text(c, fmt.Sprintf("找不到「%s」。这通常发生在移动硬盘已拔出或文件夹被改名时。为保护原有数据，astudio 绝不会静默另建空库或覆写原目录。", a.store.DisconnectedPathText)).
+		ui.Text(c, fmt.Sprintf("找不到「%s」。这通常发生在移动硬盘已拔出或文件夹被改名时。为保护原有数据，assetry 绝不会静默另建空库或覆写原目录。", a.store.DisconnectedPathText)).
 			FontSize(13).LineHeight(1.45).Wrap().MaxWidth(440).TextAlign(ui.Center).TextColor(ColorTextMuted)
 
 		ui.Row(c).Gap(10).Children(func() {

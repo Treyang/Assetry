@@ -1,26 +1,28 @@
-# astudio
+# assetry
 
-macOS 原生轻量灵感与本地资产管家——参考 Refto 的「屏幕刘海操作盘 + 单文件夹自包含库」体验，去掉重型功能与强迫症负担，专注随手收容、OCR 识图文字、中文全文秒搜与轻量整理。
+macOS 优先的原生轻量灵感与本地资产管家——融合「屏幕顶部刘海悬浮操作盘 + 单文件夹自包含解耦存储」体验，去掉重型功能与强迫症负担，专注随手收容、端侧 Apple Vision OCR 识图、中文全文检索与轻量复用。
 
-## 环境要求
+## 技术栈
 
-- macOS 15+（Apple Silicon / CommandLineTools Swift `6.3+`，无需安装完整 Xcode）
+- **主程序**：Go 1.27+（`CGO_ENABLED=0` 纯 Go）+ **`github.com/egoist/mygo`**（`mygo/ui` Metal GPU 原生界面 + `purego` 系统桥接）+ SQLite
+- **端侧 OCR Helper**：`ocr-helper/` 小型独立 Swift 6 包，调用 macOS 原生 Apple `Vision`（`VNRecognizeTextRequest`，零额外模型下载）
 
 ## 常用命令
 
 ```bash
-# 一键编译 + 运行单测 + 启动最小入口（自动适配 CommandLineTools / Xcode）
+# 一键全量构建与自检（Go 主程序构建/单测/健康检查 + Swift OCR Helper 构建/识图单测/健康检查）
 ./scripts/verify.sh
 
-# 单独编译或运行占位入口
-swift build
-swift run AStudio
+# 单独构建并启动主程序
+CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry
+./bin/assetry
 ```
 
 ## 目录导览
 
-- `Sources/AStudioCore/`：存储路径解耦、SQLite 索引、OCR 与检索核心逻辑
-- `Sources/AStudio/`：SwiftUI + AppKit 界面与顶部刘海操作盘
-- `Tests/AStudioTests/`：核心单元测试
+- `cmd/assetry/`：Go 主程序启动入口
+- `internal/core/`：自包含目录校验、领域模型、状态机、OCR Helper 调度桥接与单元测试
+- `internal/ui/`：`mygo` + `mygo/ui` 原生窗口（路径引导、顶部刘海悬浮操作盘、三栏极简主窗口）
+- `ocr-helper/`：独立小型 Swift Apple Vision OCR Helper（仅负责端侧图片识字）
 - `docs/prd.md` · `docs/architecture.md` · `docs/progress.md`：产品边界、唯一架构契约与实时进度
-- `docs/references/refto-spec.md`：Refto 深度解析与实测像素规格书
+- `docs/references/refto-spec.md`：前期调研参考规格书

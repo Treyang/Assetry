@@ -8,13 +8,13 @@ import (
 )
 
 func TestLibraryLocationSelfContainedAndNormalized(t *testing.T) {
-	plain := NewLibraryLocation("/tmp/astudio-a")
-	trailing := NewLibraryLocation("/tmp/astudio-a/")
+	plain := NewLibraryLocation("/tmp/assetry-a")
+	trailing := NewLibraryLocation("/tmp/assetry-a/")
 
 	if plain.RootPath != trailing.RootPath {
 		t.Fatalf("尾斜杠标准化不一致: %q vs %q", plain.RootPath, trailing.RootPath)
 	}
-	if got := plain.DatabasePath(); got != filepath.Join(plain.RootPath, "astudio.sqlite") {
+	if got := plain.DatabasePath(); got != filepath.Join(plain.RootPath, "assetry.sqlite") {
 		t.Fatalf("数据库路径未自包含于库根目录: %s", got)
 	}
 	if got := plain.FilesDirPath(); got != filepath.Join(plain.RootPath, "files") {
@@ -37,7 +37,7 @@ func TestValidateDirectoryClassifiesAllStates(t *testing.T) {
 		t.Fatalf("空目录分类错误: got %v", res.Kind)
 	}
 
-	// 2. 已有 astudio 库目录
+	// 2. 已有 assetry 库目录
 	existingDir := filepath.Join(root, "existing")
 	if err := os.MkdirAll(filepath.Join(existingDir, "files"), 0o755); err != nil {
 		t.Fatal(err)

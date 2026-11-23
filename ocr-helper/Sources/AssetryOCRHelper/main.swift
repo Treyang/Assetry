@@ -1,11 +1,11 @@
-import AStudioOCRCore
+import AssetryOCRCore
 import Foundation
 
-/// astudio-ocr-helper CLI 入口：
+/// assetry-ocr-helper CLI 入口：
 /// - `--check`：输出健康状态 JSON 并退出；
 /// - `<image-path>`：调用 Apple Vision 识别文字并输出 JSON 到 stdout。
 @main
-struct AStudioOCRHelperCLI {
+struct AssetryOCRHelperCLI {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         let encoder = JSONEncoder()
@@ -20,11 +20,11 @@ struct AStudioOCRHelperCLI {
         }
 
         if args.contains("--check") {
-            emit(OCRResponse(status: "ready", text: "astudio-ocr-helper vision ok"))
+            emit(OCRResponse(status: "ready", text: "assetry-ocr-helper vision ok"))
         }
 
         guard let imagePath = args.first, !imagePath.isEmpty else {
-            emit(OCRResponse(status: "error", error: "用法：astudio-ocr-helper [--check | <image-path>]"), exitCode: 2)
+            emit(OCRResponse(status: "error", error: "用法：assetry-ocr-helper [--check | <image-path>]"), exitCode: 2)
         }
 
         let response = VisionOCRRecognizer.recognize(imageURL: URL(fileURLWithPath: imagePath))
