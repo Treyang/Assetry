@@ -1,20 +1,31 @@
 #!/usr/bin/env bash
-# astudio 统一构建与自检脚本：自动适配完整 Xcode 与纯 CommandLineTools 工具链。
+# astudio 统一构建与自检脚本：覆盖 Go (mygo) 主程序与小型 Swift Vision OCR Helper。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 cd "$ROOT_DIR"
 
-echo "==> [1/3] swift build"
+mkdir -p bin
+
+echo "==> [1/5] go build (mygo 主程序, CGO_ENABLED=0)"
+CGO_ENABLED=0 go build -o bin/astudio ./cmd/astudio
+
+echo "==> [2/5] go test (core 领域与状态机单测)"
+go test -v ./internal/core/...
+
+echo "==> [3/5] ./bin/astudio --check"
+./bin/astudio --check
+
+echo "==> [4/5] swift build & test (ocr-helper Apple Vision)"
+pushd ocr-helper >/dev/null
 swift build
 
-echo "==> [2/3] swift test"
 DEV_DIR="$(xcode-select -p 2>/dev/null || true)"
 CLT_FW="/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
 CLT_LIB="/Library/Developer/CommandLineTools/Library/Developer/usr/lib"
 
 if [[ "$DEV_DIR" == "/Library/Developer/CommandLineTools"* && -d "$CLT_FW/Testing.framework" ]]; then
-    # 纯 CommandLineTools 环境下 Swift Testing framework 需显式补充查找与 rpath 路径
     swift test \
         -Xswiftc "-F${CLT_FW}" \
         -Xlinker "-F${CLT_FW}" \
@@ -24,5 +35,6 @@ else
     swift test
 fi
 
-echo "==> [3/3] swift run AStudio --check"
-swift run AStudio --check
+echo "==> [5/5] astudio-ocr-helper --check"
+swift run astudio-ocr-helper --check
+popd >/dev/null

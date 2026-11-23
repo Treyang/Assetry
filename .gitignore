@@ -1,5 +1,7 @@
-# SwiftPM / macOS 构建产物
+# Go / SwiftPM / macOS 构建产物
+bin/
 .build/
+ocr-helper/.build/
 .swiftpm/
 DerivedData/
 *.xcodeproj

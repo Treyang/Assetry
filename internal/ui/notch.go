@@ -1,0 +1,646 @@
+package appui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"astudio/internal/core"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
+)
+
+type organizeEditorMode int
+
+const (
+	organizeEditorNone organizeEditorMode = iota
+	organizeEditorTag
+	organizeEditorNote
+)
+
+// notchDropOpts 允许用户把文件、图片、网址或纯文本直接拖进屏幕顶部刘海。
+var notchDropOpts = transfer.DropOptions{
+	Formats:    []transfer.Format{transfer.FileList, transfer.URIList, transfer.Text},
+	Operations: transfer.Copy | transfer.Move,
+}
+
+// buildNotchPath 用 Metal 矢量路径精确绘出带顶部外翻凹弧耳翼与底部大圆角的刘海轮廓。
+func buildNotchPath(r ui.Rect, ear, bottom float32) *ui.Path {
+	if ear > r.W/8 {
+		ear = r.W / 8
+	}
+	if ear > r.H/4 {
+		ear = r.H / 4
+	}
+	maxBottom := (r.W - ear*2) / 2
+	if bottom > maxBottom {
+		bottom = maxBottom
+	}
+	if bottom > r.H-ear {
+		bottom = r.H - ear
+	}
+
+	x0, y0 := r.X, r.Y
+	x1, y1 := r.X+r.W, r.Y+r.H
+
+	p := &ui.Path{}
+	p.MoveTo(x0, y0)
+	p.LineTo(x1, y0)
+	// 右上外翻凹弧耳翼
+	p.QuadTo(x1-ear, y0, x1-ear, y0+ear)
+	// 右侧竖边
+	p.LineTo(x1-ear, y1-bottom)
+	// 右下大圆角
+	p.QuadTo(x1-ear, y1, x1-ear-bottom, y1)
+	// 底边
+	p.LineTo(x0+ear+bottom, y1)
+	// 左下大圆角
+	p.QuadTo(x0+ear, y1, x0+ear, y1-bottom)
+	// 左侧竖边
+	p.LineTo(x0+ear, y0+ear)
+	// 左上外翻凹弧耳翼回到起点
+	p.QuadTo(x0+ear, y0, x0, y0)
+	p.Close()
+	return p
+}
+
+// renderNotchView 渲染屏幕顶部刘海悬浮面板的 4 种状态（收起药丸 / 展开盘 / 拖入目标 / 整理小条）。
+func (a *AppController) renderNotchView(c *ui.Context) {
+	c.SetTheme(darkTheme())
+	c.Root().Background(ui.Transparent)
+
+	// 顶层拖放监听：拖拽文件靠近收起药丸或展开面板时即刻切入虚线收集框
+	root := ui.Column(c).Fill().AlignItems(ui.Center).Background(ui.Transparent)
+
+	if _, over := ui.DataDragOver(root, notchDropOpts); over {
+		if a.store.NotchState.Kind != core.NotchDropTarget {
+			a.store.EnterNotchDropTarget()
+			a.syncNotchWindowBounds()
+		}
+	}
+	if drop, ok := ui.DropData(root, notchDropOpts); ok {
+		a.handleDropTransfer(drop, true)
+	}
+
+	// 悬停 200ms 展开 + 移出延迟收起
+	hovered := root.Hovered()
+	a.handleNotchHoverState(c, hovered)
+
+	root.Children(func() {
+		switch a.store.NotchState.Kind {
+		case core.NotchCollapsed:
+			a.renderNotchCollapsedPill(c)
+		case core.NotchExpanded:
+			a.renderNotchExpandedPanel(c)
+		case core.NotchDropTarget:
+			a.renderNotchDropTargetPanel(c)
+		case core.NotchOrganizeToast:
+			a.renderNotchOrganizeToast(c)
+		}
+	})
+}
+
+func (a *AppController) handleNotchHoverState(c *ui.Context, hovered bool) {
+	now := c.Now()
+	if hovered {
+		a.notchLeaveAt = time.Time{}
+		if a.store.NotchState.Kind == core.NotchCollapsed {
+			if a.notchHoverAt.IsZero() {
+				a.notchHoverAt = now
+			}
+			elapsed := now.Sub(a.notchHoverAt)
+			if elapsed >= 200*time.Millisecond {
+				a.notchHoverAt = time.Time{}
+				a.store.ExpandNotch()
+				a.syncNotchWindowBounds()
+			} else {
+				c.After(200*time.Millisecond - elapsed)
+			}
+		}
+		return
+	}
+
+	// 鼠标移出面板
+	a.notchHoverAt = time.Time{}
+	if a.store.NotchState.Kind == core.NotchCollapsed || a.store.IsNotchPinned {
+		a.notchLeaveAt = time.Time{}
+		return
+	}
+	delay := 180 * time.Millisecond
+	if a.store.IsNotchSearchExpanded || a.store.IsNotchQuickTextOpen || a.organizeEditor != organizeEditorNone {
+		delay = 360 * time.Millisecond
+	}
+	if a.notchLeaveAt.IsZero() {
+		a.notchLeaveAt = now
+		c.After(delay)
+		return
+	}
+	if now.Sub(a.notchLeaveAt) >= delay {
+		a.notchLeaveAt = time.Time{}
+		a.organizeEditor = organizeEditorNone
+		a.store.CollapseNotchIfUnpinned()
+		a.syncNotchWindowBounds()
+		if a.notchWin != nil {
+			a.notchWin.Blur()
+		}
+	} else {
+		c.After(delay - now.Sub(a.notchLeaveAt))
+	}
+}
+
+// 1. 收起态：无物理刘海屏正中贴顶 60×5 pt 半透明灰黑药丸，支持点击或悬停展开。
+func (a *AppController) renderNotchCollapsedPill(c *ui.Context) {
+	zone := ui.Column(c.Key("notch-pill-zone")).Size(float32(NotchCollapsedW), float32(NotchCollapsedH)).
+		AlignItems(ui.Center).Padding(1, 0, 0, 0).Cursor(ui.CursorPointer)
+	if zone.Clicked() {
+		a.store.ExpandNotch()
+		a.syncNotchWindowBounds()
+	}
+	zone.Children(func() {
+		ui.Box(c.Key("notch-pill")).Size(PillWidth, PillHeight).Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(r, ColorPill, PillHeight/2)
+			p.Stroke(r, ColorNotchWhite.Alpha(0.14), PillHeight/2, 0.5)
+		})
+	})
+}
+
+// 2. 展开态：680×252 pt 纯黑主体 + 左右各 6 pt 外翻耳翼（总宽 692 pt）+ 26 pt 底圆角。
+func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
+	totalW := NotchExpandedWidth + NotchEarRadius*2
+	panel := ui.Column(c.Key("notch-expanded")).
+		Size(totalW, NotchExpandedHeight).
+		Padding(10, 18+NotchEarRadius, 14, 18+NotchEarRadius).
+		Gap(10).
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			// 柔和底部投影
+			shadowRect := ui.Rect{X: r.X + NotchEarRadius, Y: r.Y + 4, W: r.W - NotchEarRadius*2, H: r.H - 4}
+			p.Shadow(shadowRect, NotchBottomRadius, 0, 8, 16, 0, ui.RGBA(0, 0, 0, 0.36))
+			path := buildNotchPath(r, NotchEarRadius, NotchBottomRadius)
+			p.FillPath(path, ColorNotchBlack)
+		})
+
+	panel.Children(func() {
+		// 第 1 行：顶栏（左库名，右钉住 / 打开主窗 / 切库）
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			dotColor := ColorNotchTeal
+			if a.store.IsLibraryDisconnected {
+				dotColor = ColorNotchAmber
+			}
+			ui.Box(c).Size(7, 7).Radius(3.5).Background(dotColor)
+			ui.Text(c, "astudio").FontSize(12).Bold().TextColor(ColorNotchWhite)
+			ui.Text(c, "·").FontSize(12).TextColor(ColorNotchWhite.Alpha(0.4))
+			ui.Text(c, a.store.LibraryDisplayName()).FontSize(11.5).TextColor(ColorNotchWhite.Alpha(0.78))
+
+			if a.store.IsLibraryDisconnected {
+				ui.Box(c).Padding(2, 6).Radius(8).Background(ui.Hex("#92400E").Alpha(0.7)).Children(func() {
+					ui.Text(c, "路径失联").FontSize(10).Bold().TextColor(ui.Hex("#FDE68A"))
+				})
+			}
+
+			ui.Box(c).Grow(1)
+
+			if a.store.NotchStatusHint != "" {
+				ui.Text(c, a.store.NotchStatusHint).FontSize(10.5).TextColor(ui.Hex("#A7F3D0")).MaxWidth(240).NoWrap()
+			}
+
+			a.renderNotchTopButton(c, "pin", "钉", a.store.IsNotchPinned, "钉住 / 取消钉住刘海面板", func() {
+				a.store.ToggleNotchPin()
+			})
+			a.renderNotchTopButton(c, "main", "主窗", false, "打开 astudio 主窗口", func() {
+				a.openPrimarySurface()
+			})
+			a.renderNotchTopButton(c, "lib", "切库", false, "切换或管理资产库目录", func() {
+				a.openOnboardingWindow()
+			})
+		})
+
+		// 第 2 行：已拍板 1A 精简 3 键（粘贴剪贴板 / 记一条文字或链接 / 选文件导入）
+		if a.store.IsNotchQuickTextOpen {
+			a.renderNotchQuickTextComposer(c)
+		} else {
+			ui.Row(c).FillWidth().Height(68).Gap(8).Children(func() {
+				a.renderNotchActionCard(c, "paste", "粘贴剪贴板", "⌘V", "截图 / 文字 / 链接一键收入", func() {
+					a.pasteClipboardIntoLibrary(true)
+				})
+				a.renderNotchActionCard(c, "note", "记一条文字 / 链接", "文字", "随手记 Prompt、灵感或网址", func() {
+					a.notchQuickDraft = ""
+					a.store.IsNotchSearchExpanded = false
+					a.store.IsNotchQuickTextOpen = true
+					if a.notchWin != nil {
+						a.notchWin.Focus()
+					}
+				})
+				a.renderNotchActionCard(c, "import", "选文件导入", "导入", "或直接把任意文件拖进顶部刘海", func() {
+					a.importFilesAsync(true)
+				})
+			})
+		}
+
+		// 第 3 行：筛选胶囊与原地青绿搜索框（保持面板总高 252 pt 不变）
+		ui.Row(c).FillWidth().Height(24).AlignItems(ui.Center).Gap(8).Children(func() {
+			a.renderNotchFilterPill(c, "recent", "最近收集", !a.store.NotchFilterUntagged, func() {
+				a.store.NotchFilterUntagged = false
+			})
+			a.renderNotchFilterPill(c, "untagged", fmt.Sprintf("未打标 (%d)", a.store.UntaggedCount()), a.store.NotchFilterUntagged, func() {
+				a.store.NotchFilterUntagged = true
+			})
+
+			if a.store.IsNotchSearchExpanded {
+				ui.Row(c.Key("notch-search-box")).Width(248).Height(24).Padding(0, 8).Gap(6).AlignItems(ui.Center).
+					Radius(7).Background(ui.Hex("#101818")).Border(1.2, ColorNotchTeal).Children(func() {
+					ui.Text(c, "搜").FontSize(10.5).Bold().TextColor(ColorNotchTeal)
+					inp := ui.TextInput(c.Key("notch-search-input"), &a.store.NotchSearchQuery).
+						Placeholder("搜索标题、标签或图中文字…").FontSize(11).Grow(1).AutoFocus()
+					_ = inp
+					closeBtn := ui.Box(c.Key("notch-search-close")).Padding(2, 4).Cursor(ui.CursorPointer)
+					if closeBtn.Clicked() {
+						a.store.NotchSearchQuery = ""
+						a.store.IsNotchSearchExpanded = false
+					}
+					closeBtn.Children(func() {
+						ui.Text(c, "收起").FontSize(10).TextColor(ColorNotchWhite.Alpha(0.68))
+					})
+				})
+			} else {
+				sBtn := ui.Row(c.Key("notch-search-open")).Height(22).Padding(0, 10).Gap(4).AlignItems(ui.Center).
+					Radius(11).Background(ColorNotchWhite.Alpha(0.10)).Cursor(ui.CursorPointer)
+				if sBtn.Clicked() {
+					a.store.IsNotchQuickTextOpen = false
+					a.store.IsNotchSearchExpanded = true
+					if a.notchWin != nil {
+						a.notchWin.Focus()
+					}
+				}
+				sBtn.Children(func() {
+					ui.Text(c, "搜索").FontSize(11).TextColor(ColorNotchWhite.Alpha(0.8))
+				})
+			}
+
+			ui.Box(c).Grow(1)
+
+			allBtn := ui.Row(c.Key("notch-open-all")).Gap(3).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+			if allBtn.Clicked() {
+				a.openPrimarySurface()
+			}
+			allBtn.Children(func() {
+				ui.Text(c, fmt.Sprintf("全部 %d ›", a.store.TotalCount())).FontSize(11).TextColor(ColorNotchWhite.Alpha(0.7))
+			})
+		})
+
+		// 第 4 行：最近卡片横向货架（点击定位主窗，支持直接向外拖出复用）
+		a.renderNotchRecentShelf(c)
+	})
+}
+
+func (a *AppController) renderNotchTopButton(c *ui.Context, key, label string, active bool, tip string, onClick func()) {
+	bg := ColorNotchWhite.Alpha(0.10)
+	fg := ColorNotchWhite.Alpha(0.78)
+	if active {
+		bg = ColorNotchTeal.Alpha(0.22)
+		fg = ColorNotchTeal
+	}
+	btn := ui.Box(c.Key("ntop-"+key)).Padding(3, 8).Radius(6).Background(bg).Cursor(ui.CursorPointer).Tooltip(tip)
+	if btn.Clicked() {
+		onClick()
+	}
+	btn.Children(func() {
+		ui.Text(c, label).FontSize(10.5).Bold().TextColor(fg)
+	})
+}
+
+func (a *AppController) renderNotchActionCard(c *ui.Context, key, title, badge, subtitle string, onClick func()) {
+	card := ui.Column(c.Key("nact-"+key)).Grow(1).FillHeight().Padding(9, 12).Gap(4).
+		Radius(12).Background(ColorNotchCard).Border(1, ColorNotchWhite.Alpha(0.08)).Cursor(ui.CursorPointer)
+	if card.Hovered() {
+		card.Background(ColorNotchCardHov).Border(1, ColorNotchTeal.Alpha(0.45))
+	}
+	if card.Clicked() {
+		onClick()
+	}
+	card.Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Size(7, 7).Radius(3.5).Background(ColorNotchTeal)
+			ui.Box(c).Grow(1)
+			ui.Box(c).Padding(2, 6).Radius(8).Background(ColorNotchWhite.Alpha(0.09)).Children(func() {
+				ui.Text(c, badge).FontSize(9.5).TextColor(ColorNotchWhite.Alpha(0.68))
+			})
+		})
+		ui.Text(c, title).FontSize(12).Bold().TextColor(ColorNotchWhite).NoWrap()
+		ui.Text(c, subtitle).FontSize(10).TextColor(ColorNotchWhite.Alpha(0.54)).NoWrap()
+	})
+}
+
+func (a *AppController) renderNotchQuickTextComposer(c *ui.Context) {
+	ui.Row(c).FillWidth().Height(68).Gap(8).Children(func() {
+		ui.Column(c).Grow(1).FillHeight().Padding(8, 12).Gap(4).Radius(11).
+			Background(ColorNotchCard).Border(1.2, ColorNotchTeal.Alpha(0.8)).Children(func() {
+			ui.Text(c, "快速记一条灵感 / Prompt / 网页链接").FontSize(10.5).Bold().TextColor(ColorNotchTeal)
+			inp := ui.TextInput(c.Key("notch-quick-input"), &a.notchQuickDraft).
+				Placeholder("输入文字或 http(s) 网址，回车即收容…").FontSize(12).FillWidth().AutoFocus()
+			if inp.Submitted() {
+				a.submitNotchQuickText()
+			}
+		})
+
+		ui.Column(c).Width(64).FillHeight().Gap(6).Children(func() {
+			okBtn := ui.Box(c.Key("nq-ok")).FillWidth().Grow(1).Radius(8).Background(ColorNotchTeal).Center().Cursor(ui.CursorPointer)
+			if okBtn.Clicked() {
+				a.submitNotchQuickText()
+			}
+			okBtn.Children(func() {
+				ui.Text(c, "收容").FontSize(11.5).Bold().TextColor(ColorNotchBlack)
+			})
+
+			cancelBtn := ui.Box(c.Key("nq-cancel")).FillWidth().Height(24).Radius(7).Background(ColorNotchWhite.Alpha(0.10)).Center().Cursor(ui.CursorPointer)
+			if cancelBtn.Clicked() {
+				a.notchQuickDraft = ""
+				a.store.IsNotchQuickTextOpen = false
+			}
+			cancelBtn.Children(func() {
+				ui.Text(c, "取消").FontSize(11).TextColor(ColorNotchWhite.Alpha(0.75))
+			})
+		})
+	})
+}
+
+func (a *AppController) submitNotchQuickText() {
+	if a.store.IngestTextOrURL(a.notchQuickDraft, true) != nil {
+		a.notchQuickDraft = ""
+		a.organizeEditor = organizeEditorNone
+		a.syncNotchWindowBounds()
+		a.invalidateAll()
+	}
+}
+
+func (a *AppController) renderNotchFilterPill(c *ui.Context, key, title string, selected bool, onClick func()) {
+	bg := ColorNotchWhite.Alpha(0.09)
+	fg := ColorNotchWhite.Alpha(0.76)
+	if selected {
+		bg = ColorWhite
+		fg = ColorNotchBlack
+	}
+	pill := ui.Box(c.Key("npill-"+key)).Height(22).Padding(0, 10).Radius(11).Background(bg).Center().Cursor(ui.CursorPointer)
+	if pill.Clicked() {
+		onClick()
+	}
+	pill.Children(func() {
+		ui.Text(c, title).FontSize(11).Bold().TextColor(fg)
+	})
+}
+
+func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
+	if a.store.IsLibraryDisconnected {
+		ui.Row(c).FillWidth().Height(92).Padding(0, 14).Gap(10).AlignItems(ui.Center).
+			Radius(12).Background(ColorNotchCard).Children(func() {
+			ui.Column(c).Grow(1).Gap(3).Children(func() {
+				ui.Text(c, "资产库目录已失联："+a.store.DisconnectedPathText).FontSize(11.5).Bold().TextColor(ColorNotchWhite)
+				ui.Text(c, "请接回硬盘后重新定位，或切到其他本地库；绝不会静默覆盖原数据").FontSize(10.5).TextColor(ColorNotchWhite.Alpha(0.62))
+			})
+			reBtn := ui.Box(c.Key("notch-reloc")).Padding(6, 12).Radius(8).Background(ColorWarnAccent).Cursor(ui.CursorPointer)
+			if reBtn.Clicked() {
+				a.openOnboardingWindow()
+			}
+			reBtn.Children(func() {
+				ui.Text(c, "重新定位").FontSize(11).Bold().TextColor(ColorWhite)
+			})
+		})
+		return
+	}
+
+	items := a.store.NotchFilteredItems()
+	if len(items) == 0 {
+		msg := "这里还没有素材，拖张截图进来或点上方「粘贴剪贴板」试试"
+		if a.store.NotchSearchQuery != "" {
+			msg = fmt.Sprintf("没有找到匹配「%s」的素材", a.store.NotchSearchQuery)
+		}
+		ui.Row(c).FillWidth().Height(92).Padding(0, 14).AlignItems(ui.Center).
+			Radius(12).Background(ColorNotchCard).Children(func() {
+			ui.Text(c, msg).FontSize(11.5).TextColor(ColorNotchWhite.Alpha(0.62)).Grow(1)
+			if a.store.NotchSearchQuery != "" {
+				clr := ui.Box(c.Key("notch-clr-q")).Padding(4, 8).Cursor(ui.CursorPointer)
+				if clr.Clicked() {
+					a.store.NotchSearchQuery = ""
+				}
+				clr.Children(func() {
+					ui.Text(c, "清空搜索").FontSize(11).Bold().TextColor(ColorNotchTeal)
+				})
+			}
+		})
+		return
+	}
+
+	limit := min(12, len(items))
+	ui.ScrollHorizontal(c.Key("notch-shelf")).FillWidth().Height(92).Scrollbars(false).Children(func() {
+		ui.Row(c).Gap(8).Children(func() {
+			for _, item := range items[:limit] {
+				item := item
+				isSel := a.store.SelectedItemID == item.ID
+				borderColor := ColorNotchWhite.Alpha(0.10)
+				if isSel {
+					borderColor = ColorNotchTeal
+				}
+				card := ui.Column(c.Key("ncard-"+item.ID)).Width(120).Height(90).Padding(4).Gap(4).
+					Radius(10).Clip().Background(ColorNotchCard).Border(1, borderColor).Cursor(ui.CursorPointer).
+					Tooltip("点击在主窗口查看，或直接拖出到其他应用复用").
+					DragDataFrom(func() transfer.Data {
+						return makeTransferDataForItem(item)
+					}, transfer.DragOptions{Operations: transfer.Copy})
+				if card.Clicked() {
+					a.store.SelectedItemID = item.ID
+					a.store.SidebarFilter = core.SidebarFilter{Kind: core.FilterAll}
+					a.openPrimarySurface()
+				}
+				card.Children(func() {
+					drawAssetArtwork(c, a.bitmaps, item, 112, 62, true).Radius(7)
+					ui.Box(c).Width(112).Clip().Children(func() {
+						ui.Text(c, item.Title).FontSize(10.5).TextColor(ColorNotchWhite.Alpha(0.88)).NoWrap()
+					})
+				})
+			}
+		})
+	})
+}
+
+// 3. 拖入虚线目标态
+func (a *AppController) renderNotchDropTargetPanel(c *ui.Context) {
+	totalW := NotchDropWidth + NotchEarRadius*2
+	panel := ui.Column(c.Key("notch-drop")).
+		Size(totalW, NotchDropHeight).
+		Padding(14, 18+NotchEarRadius, 16, 18+NotchEarRadius).
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			shadowRect := ui.Rect{X: r.X + NotchEarRadius, Y: r.Y + 4, W: r.W - NotchEarRadius*2, H: r.H - 4}
+			p.Shadow(shadowRect, 24, 0, 8, 16, 0, ui.RGBA(0, 0, 0, 0.42))
+			p.FillPath(buildNotchPath(r, NotchEarRadius, 24), ColorNotchBlack)
+		})
+
+	panel.Children(func() {
+		ui.Column(c).Fill().Center().Gap(8).Radius(18).
+			Background(ColorNotchTeal.Alpha(0.10)).
+			Border(1.8, ColorNotchTeal).BorderStyle(ui.BorderDashed).
+			Children(func() {
+				ui.Text(c, fmt.Sprintf("松开即可收容到「%s」", a.store.LibraryDisplayName())).
+					FontSize(14).Bold().TextColor(ColorNotchWhite)
+				ui.Text(c, "支持截图、图片文件、网页链接与文字片段；空文件与文件夹将自动跳过").
+					FontSize(11).TextColor(ColorNotchWhite.Alpha(0.68))
+			})
+	})
+}
+
+// 4. 紧致灵动岛整理小条（打标 / 备注 / 打开主窗 / 撤回 / 完成）
+func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
+	item := a.store.ActiveOrganizeItem()
+	itemID := a.store.NotchState.OrganizeItemID
+	panelH := NotchOrganizeHeight
+	if a.organizeEditor != organizeEditorNone {
+		panelH = 114
+	}
+	totalW := NotchOrganizeWidth + NotchEarRadius*2
+
+	panel := ui.Column(c.Key("notch-organize")).
+		Size(totalW, panelH).
+		Padding(12, 16+NotchEarRadius, 12, 16+NotchEarRadius).
+		Gap(8).
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			shadowRect := ui.Rect{X: r.X + NotchEarRadius, Y: r.Y + 4, W: r.W - NotchEarRadius*2, H: r.H - 4}
+			p.Shadow(shadowRect, 20, 0, 7, 14, 0, ui.RGBA(0, 0, 0, 0.38))
+			p.FillPath(buildNotchPath(r, NotchEarRadius, 20), ColorNotchBlack)
+		})
+
+	panel.Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+			if item != nil {
+				drawAssetArtwork(c, a.bitmaps, *item, 42, 42, true).Radius(8)
+			}
+			ui.Column(c).Grow(1).Gap(2).Children(func() {
+				title := "新素材"
+				if item != nil {
+					title = item.Title
+				}
+				ui.Text(c, "✓ 已收容："+title).FontSize(12).Bold().TextColor(ColorNotchWhite).NoWrap()
+				sub := "暂未打标签 · 可顺手整理或直接忽略"
+				if item != nil && len(item.Tags) > 0 {
+					sub = "#" + strings.Join(item.Tags, "  #")
+				}
+				ui.Text(c, sub).FontSize(10.5).TextColor(ColorNotchTeal).NoWrap()
+			})
+
+			a.renderOrganizeChip(c, "tag", "标签", a.organizeEditor == organizeEditorTag, func() {
+				if a.organizeEditor == organizeEditorTag {
+					a.organizeEditor = organizeEditorNone
+				} else {
+					a.organizeEditor = organizeEditorTag
+					a.organizeTagDraft = ""
+					if a.notchWin != nil {
+						a.notchWin.Focus()
+					}
+				}
+			})
+			a.renderOrganizeChip(c, "note", "备注", a.organizeEditor == organizeEditorNote, func() {
+				if a.organizeEditor == organizeEditorNote {
+					a.organizeEditor = organizeEditorNone
+				} else {
+					if item != nil {
+						a.organizeNoteDraft = item.Note
+					}
+					a.organizeEditor = organizeEditorNote
+					if a.notchWin != nil {
+						a.notchWin.Focus()
+					}
+				}
+			})
+			a.renderOrganizeChip(c, "open", "打开", false, func() {
+				a.store.SelectedItemID = itemID
+				a.openPrimarySurface()
+			})
+			a.renderOrganizeChip(c, "undo", "撤回", false, func() {
+				a.organizeEditor = organizeEditorNone
+				a.store.UndoJustCapturedItem(itemID)
+				a.syncNotchWindowBounds()
+				a.invalidateAll()
+			})
+
+			doneBtn := ui.Box(c.Key("org-done")).Size(24, 24).Radius(12).Background(ColorNotchGreen).Center().Cursor(ui.CursorPointer)
+			if doneBtn.Clicked() {
+				a.organizeEditor = organizeEditorNone
+				a.store.DismissOrganizeToast()
+				a.syncNotchWindowBounds()
+			}
+			doneBtn.Children(func() {
+				ui.Text(c, "✓").FontSize(11).Bold().TextColor(ColorNotchBlack)
+			})
+		})
+
+		if a.organizeEditor == organizeEditorTag {
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				inp := ui.TextInput(c.Key("org-tag-in"), &a.organizeTagDraft).
+					Placeholder("输入标签名，回车添加…").FontSize(11.5).Grow(1).AutoFocus()
+				if inp.Submitted() {
+					a.store.AddTag(itemID, a.organizeTagDraft)
+					a.organizeTagDraft = ""
+					a.invalidateAll()
+				}
+				addBtn := ui.Box(c.Key("org-tag-ok")).Padding(5, 10).Radius(7).Background(ColorNotchTeal).Cursor(ui.CursorPointer)
+				if addBtn.Clicked() {
+					a.store.AddTag(itemID, a.organizeTagDraft)
+					a.organizeTagDraft = ""
+					a.invalidateAll()
+				}
+				addBtn.Children(func() {
+					ui.Text(c, "添加").FontSize(11).Bold().TextColor(ColorNotchBlack)
+				})
+			})
+		} else if a.organizeEditor == organizeEditorNote {
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				inp := ui.TextInput(c.Key("org-note-in"), &a.organizeNoteDraft).
+					Placeholder("补充一句备注或 Prompt 要点…").FontSize(11.5).Grow(1).AutoFocus()
+				if inp.Submitted() {
+					a.store.UpdateNote(itemID, a.organizeNoteDraft)
+					a.organizeEditor = organizeEditorNone
+					a.invalidateAll()
+				}
+				saveBtn := ui.Box(c.Key("org-note-ok")).Padding(5, 10).Radius(7).Background(ColorNotchTeal).Cursor(ui.CursorPointer)
+				if saveBtn.Clicked() {
+					a.store.UpdateNote(itemID, a.organizeNoteDraft)
+					a.organizeEditor = organizeEditorNone
+					a.invalidateAll()
+				}
+				saveBtn.Children(func() {
+					ui.Text(c, "保存").FontSize(11).Bold().TextColor(ColorNotchBlack)
+				})
+			})
+		}
+	})
+}
+
+func (a *AppController) renderOrganizeChip(c *ui.Context, key, title string, active bool, onClick func()) {
+	bg := ColorNotchWhite.Alpha(0.12)
+	fg := ColorNotchWhite.Alpha(0.88)
+	if active {
+		bg = ColorNotchTeal
+		fg = ColorNotchBlack
+	}
+	chip := ui.Box(c.Key("ochip-"+key)).Height(24).Padding(0, 9).Radius(12).Background(bg).Center().Cursor(ui.CursorPointer)
+	if chip.Clicked() {
+		onClick()
+	}
+	chip.Children(func() {
+		ui.Text(c, title).FontSize(10.5).Bold().TextColor(fg)
+	})
+}
+
+// notchWindowBounds 根据当前刘海状态与主屏居中坐标计算宿主窗口矩形（顶边严格贴齐 y=0）。
+func notchWindowBounds(kind core.NotchStateKind) mygo.Rectangle {
+	display := mygo.Screen.PrimaryDisplay()
+	screenW := display.Bounds.Width
+	if screenW <= 0 {
+		screenW = 1440
+	}
+	w, h := NotchCollapsedW, NotchCollapsedH
+	if kind != core.NotchCollapsed {
+		w, h = NotchCanvasWidth, NotchCanvasHeight
+	}
+	x := display.Bounds.X + (screenW-w)/2
+	y := display.Bounds.Y
+	return mygo.Rectangle{X: x, Y: y, Width: w, Height: h}
+}

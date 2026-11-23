@@ -2,40 +2,42 @@
 
 ## 1. 项目定位
 
-macOS 原生轻量灵感与本地资产管家（供秋老师单人日常使用）：以屏幕顶部刘海悬浮收容为入口，结合单文件夹解耦存储、瀑布流浏览、Apple Vision OCR 与本地中文全文检索，零强迫症负担管理截图、图片、链接与笔记片段。
+macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日常使用）：以屏幕顶部刘海悬浮收容为入口，结合单文件夹解耦存储、瀑布流浏览、Apple Vision OCR 与本地中文全文检索，零强迫症负担管理截图、图片、链接与笔记片段。
 
 ## 2. 技术栈与常用命令
 
-- **技术栈**：Swift 6 + SwiftUI + AppKit + SQLite + Apple Vision（仅 macOS 15+）。
-- **工具链边界**：本机使用 Apple Swift `6.3` CommandLineTools（无完整 `Xcode.app`，**禁止**使用依赖 Xcode GUI 的 `xcodebuild` 命令或生成 `.xcodeproj`）。
+- **主程序技术栈**：Go 1.27+（`CGO_ENABLED=0` 纯 Go）+ **`github.com/egoist/mygo`**（`mygo/ui` Metal GPU 原生界面 + `purego` 系统桥接）+ SQLite。
+- **端侧 OCR Helper**：`ocr-helper/` 独立小型 Swift 6 包，调用 macOS 原生 Apple `Vision`（`VNRecognizeTextRequest`，零额外模型下载），通过标准 JSON 协议供 Go 主进程按需调度。
+- **工具链边界**：本机使用 Homebrew Go 与 Apple Swift CommandLineTools（无完整 `Xcode.app`，**禁止**使用依赖 Xcode GUI 的 `xcodebuild` 命令或生成 `.xcodeproj`）。
 - **统一自检入口**：
-  - 全量验证（自动兼容纯 CommandLineTools `Testing.framework` 路径与完整 Xcode）：`./scripts/verify.sh`
-  - 单独构建：`swift build`
-  - 单独运行入口：`swift run AStudio`
+  - 全量验证（Go 主程序构建/单测/健康检查 + Swift OCR Helper 构建/单测/健康检查）：`./scripts/verify.sh`
+  - 单独构建运行主程序：`CGO_ENABLED=0 go build -o bin/astudio ./cmd/astudio && ./bin/astudio`
+  - 单独测试核心逻辑：`go test ./internal/core/...`
 
 ## 3. 目录结构
 
-- `Sources/AStudioCore/`：领域模型、目录存储、SQLite 检索与 OCR 核心逻辑（可单测层）
-- `Sources/AStudio/`：macOS SwiftUI + AppKit 界面与刘海交互壳
-- `Tests/AStudioTests/`：单元测试（`Testing` 框架）
+- `cmd/astudio/`：Go 主程序命令行与启动入口
+- `internal/core/`：领域模型、目录存储校验、状态机、OCR Helper 调度桥接与单测
+- `internal/ui/`：`mygo` + `mygo/ui` 原生窗口（路径引导、顶部刘海悬浮操作盘、三栏极简主窗口）
+- `ocr-helper/`：小型独立 Swift Apple Vision OCR Helper（仅负责端侧图片识字）
 - `scripts/`：构建与自检脚本（`verify.sh`）
 - `docs/`：`prd.md`（产品需求）、`architecture.md`（全仓唯一架构图）、`progress.md`（模块进度唯一权威）、`specs/`（单功能设计）、`references/`（参考资料如 `refto-spec.md`）
 - `references/`：外部参考代码仓（已被 `.gitignore` 忽略，**严禁提交进本仓**）
-- **演化信号**：`Sources/` 下单模块文件 `> 30` 或功能域 `> 5` 时，按领域拆分为清晰子目录。
+- **演化信号**：单包文件 `> 30` 或功能域 `> 5` 时，按领域拆分为清晰子目录。
 
 ## 4. 开发流程（UI 先行）
 
 本项目为桌面 GUI 应用，严格执行 `/Volumes/Tree/AI-related/rules/02-workflows/02-design-first.md`：
 1. 先用人话梳理交互流程与异常边界；
-2. 在 `Sources/AStudio/` 用真实 SwiftUI/AppKit 组件 + 本地 Mock 数据搭出可运行界面（设计参数参考 `docs/references/refto-spec.md`）；
+2. 在 `internal/ui/` 用真实 `mygo/ui` 组件 + 本地 Mock 数据搭出可运行界面（设计参数参考 `docs/references/refto-spec.md`）；
 3. 给出 1~2 条真实业务例卡与取舍选择题由用户拍板，再将数据结构与接口契约写入 `docs/architecture.md`；
-4. 之后再接真实 SQLite 与文件系统。
+4. 之后再接真实 SQLite、文件系统托管与 `ocr-helper` 后台识图队列。
 
 ## 5. 项目工程守则
 
 1. **前提显式说 + 精准改动**：涉及关键前提先说出口确认；只改需求必需代码并匹配周边风格，顺手清干净自己改出来的无用 `import`/变量/函数，原有无关旧代码只提醒不擅删。
 2. **步骤闭环 + 测真实行为**：复杂多步任务先列「步骤 → verify 验证条件」再动工；测试必须测真实输入输出与交互行为（不靠 Mock 内部细节凑绿），严禁放宽断言、注释报错或实现受阻偷偷换假数据/假按钮。
-3. **运行期与数据底线**：禁止空 `catch` 静默吞错；清理临时调试日志；**严禁脚本就地覆写用户已有资源库目录或生产 SQLite 库，改表/洗数前必先备份副本并拿 ≤5 条样本试跑对比**；带 SQLite 迁移后**严禁修改已落盘的历史迁移脚本**。
+3. **运行期与数据底线**：禁止静默吞错；清理临时调试日志；**严禁脚本就地覆写用户已有资源库目录或生产 SQLite 库，改表/洗数前必先备份副本并拿 ≤5 条样本试跑对比**；带 SQLite 迁移后**严禁修改已落盘的历史迁移脚本**。
 
 ## 6. 密钥处理协议
 
@@ -43,10 +45,10 @@ macOS 原生轻量灵感与本地资产管家（供秋老师单人日常使用�
 
 ## 7. 禁区与红线
 
-- `git push`、删文件/目录、`reset --hard`、覆盖用户本地资产库、**新增第三方 SwiftPM 依赖（如 `DynamicNotchKit`、`GRDB` 等，按已有 `Package.resolved` 恢复除外）** 必先征求用户明确同意。
+- `git push`、删文件/目录、`reset --hard`、覆盖用户本地资产库、**新增第三方 Go / SwiftPM 依赖（按已有 `go.sum` / `Package.resolved` 恢复除外）** 必先征求用户明确同意。
 - 非主分支（如 `feat/*` / `wip/*`）可按功能节点本地 `commit` 存档；合并回 `main` 或直接在 `main` 提交前，先出大白话摘要由用户确认。
-- **Swift / macOS UI 增量约定**：禁手改 `.build/` 与 `Package.resolved`；涉及界面或刘海位置改动后，除 `swift build && swift test` 外，必须实际启动并截图/核查运行态视觉与交互（无刘海屏须同步检查顶部药丸落位）。
-- **防过度发挥护栏（v0.1 明确不做）**：不做无限情绪板画布、不做多格式媒体压缩/转码、不做视频剪辑/GIF 合成、不做 Windows 跨端抽象层、不做云端账号与付费授权体系。
+- **桌面 UI 增量约定**：禁手改 `bin/` 产物与 `ocr-helper/.build/`；涉及界面或刘海位置改动后，除 `./scripts/verify.sh` 外，必须实际启动并截图/核查运行态视觉与交互（无刘海屏须同步检查顶部药丸落位）。
+- **防过度发挥护栏（v0.1 明确不做）**：不做无限情绪板画布、不做多格式媒体压缩/转码、不做视频剪辑/GIF 合成、不做云端账号与付费授权体系。
 
 ## 8. 任务约定
 
@@ -57,5 +59,5 @@ macOS 原生轻量灵感与本地资产管家（供秋老师单人日常使用�
 ## 9. 打包、部署与规范演进
 
 - 需要打包 `.app` 分发、签名公证或开源发布时，再按 `/Volumes/Tree/AI-related/rules/03-templates/project/release-and-deploy.md` 现场核对，不提前堆 `publish/` 空壳。
-- **架构唯一权威**：技术架构图与数据模型/接口契约统一维护在 `docs/architecture.md`（参考 `/Volumes/Tree/AI-related/rules/03-templates/project/architecture.md`）。
-- **演化条款**：当 `astudio` 跨过 v0.2（接入扩展桥接或新增语言模块）或重组目录时，同步修订本文件并补齐对应 `docs/`。
+- **架构唯一权威**：技术架构图与数据模型/接口契约统一维护在 `docs/architecture.md`。
+- **演化条款**：当 `astudio` 跨过 v0.2（接入扩展桥接或新增模块）或重组目录时，同步修订本文件并补齐对应 `docs/`。
