@@ -644,7 +644,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 	item := a.store.SelectedItem()
 	a.syncInspectorDrafts(item)
 
-	ui.Box(c).Width(InspectorWidth + 10).FillHeight().Padding(8, 10, 10, 0).Background(ColorWhite).Children(func() {
+	ui.Box(c).Width(InspectorWidth+10).FillHeight().Padding(8, 10, 10, 0).Background(ColorWhite).Children(func() {
 		panel := ui.Box(c).Fill().Radius(12).Background(ColorSidebarSurface).Border(1, ColorInspectorBdr).Clip()
 		panel.Children(func() {
 			if item == nil {
@@ -723,7 +723,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 									ui.Row(c.Key("itag-"+item.ID+"-"+tag)).Padding(4, 8).Gap(4).AlignItems(ui.Center).
 										Radius(11).Background(ColorTeal.Alpha(0.12)).Children(func() {
 										ui.Text(c, "#"+tag).FontSize(11).Bold().TextColor(ColorTeal)
-										rm := ui.Box(c.Key("itag-rm-"+item.ID+"-"+tag)).Cursor(ui.CursorPointer)
+										rm := ui.Box(c.Key("itag-rm-" + item.ID + "-" + tag)).Cursor(ui.CursorPointer)
 										if rm.Clicked() {
 											a.store.RemoveTag(item.ID, tag)
 										}
@@ -855,7 +855,7 @@ func (a *AppController) renderCopySmallBtn(c *ui.Context, key, text, label strin
 		fg = ColorTeal
 		lbl = "✓ 已复制"
 	}
-	btn := ui.Box(c.Key("cpy-"+key)).Cursor(ui.CursorPointer)
+	btn := ui.Box(c.Key("cpy-" + key)).Cursor(ui.CursorPointer)
 	if btn.Clicked() {
 		a.copyStringToClipboard(text, key)
 	}

@@ -10,7 +10,7 @@ macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日�
 - **端侧 OCR Helper**：`ocr-helper/` 独立小型 Swift 6 包，调用 macOS 原生 Apple `Vision`（`VNRecognizeTextRequest`，零额外模型下载），通过标准 JSON 协议供 Go 主进程按需调度。
 - **工具链边界**：本机使用 Homebrew Go 与 Apple Swift CommandLineTools（无完整 `Xcode.app`，**禁止**使用依赖 Xcode GUI 的 `xcodebuild` 命令或生成 `.xcodeproj`）。
 - **统一自检入口**：
-  - 全量验证（Go 主程序构建/单测/健康检查 + Swift OCR Helper 构建/单测/健康检查）：`./scripts/verify.sh`
+  - 全量验证（Go 格式检查/主程序构建/单测/健康检查 + Swift OCR Helper 构建/单测/健康检查）：`./scripts/verify.sh`
   - 单独构建运行主程序：`CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry && ./bin/assetry`
   - 单独测试核心逻辑：`go test ./internal/core/...`
 

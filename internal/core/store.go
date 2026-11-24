@@ -24,37 +24,37 @@ type deletedSnapshot struct {
 // LibraryStore 驱动 UI 原型全链路：路径引导、刘海状态机、瀑布流检索、检查器编辑与异常态演练。
 type LibraryStore struct {
 	// 库路径与引导状态
-	CurrentLocation              *LibraryLocation
-	IsDemoLibrary                bool
-	RecentLocations              []LibraryLocation
-	IsLibraryDisconnected        bool
-	DisconnectedPathText         string
-	PendingNonEmptyConfirmPath   string
-	PendingNonEmptyItemCount     int
-	OnboardingErrorMessage       string
-	ShowOnboardingWindow         bool
+	CurrentLocation            *LibraryLocation
+	IsDemoLibrary              bool
+	RecentLocations            []LibraryLocation
+	IsLibraryDisconnected      bool
+	DisconnectedPathText       string
+	PendingNonEmptyConfirmPath string
+	PendingNonEmptyItemCount   int
+	OnboardingErrorMessage     string
+	ShowOnboardingWindow       bool
 
 	// 资产与筛选状态
-	baseItems             []AssetItem
-	relinkedInAnomalyIDs  map[string]bool
-	SidebarFilter         SidebarFilter
-	SearchQuery           string
-	NotchSearchQuery      string
-	NotchFilterUntagged   bool
-	SelectedItemID        string
-	IsInspectorVisible    bool
-	IsSidebarCollapsed    bool
-	QuickLookItemID       string
-	AnomalyMode           PrototypeAnomalyMode
+	baseItems            []AssetItem
+	relinkedInAnomalyIDs map[string]bool
+	SidebarFilter        SidebarFilter
+	SearchQuery          string
+	NotchSearchQuery     string
+	NotchFilterUntagged  bool
+	SelectedItemID       string
+	IsInspectorVisible   bool
+	IsSidebarCollapsed   bool
+	QuickLookItemID      string
+	AnomalyMode          PrototypeAnomalyMode
 
 	// 顶部刘海状态机
-	NotchState              NotchPresentationState
-	IsNotchPinned           bool
-	IsNotchSearchExpanded   bool
-	IsNotchQuickTextOpen    bool
-	NotchStatusHint         string
-	MainBannerToast         string
-	lastDeleted             *deletedSnapshot
+	NotchState            NotchPresentationState
+	IsNotchPinned         bool
+	IsNotchSearchExpanded bool
+	IsNotchQuickTextOpen  bool
+	NotchStatusHint       string
+	MainBannerToast       string
+	lastDeleted           *deletedSnapshot
 
 	nextID int
 }
