@@ -1,6 +1,6 @@
 # assetry · 进度总览
 
-**更新**：2026-11-24　**整体进度**：约 35% · 在开发 4 / 已完成 2 / 待拍板 1 / 待开发 1
+**更新**：2026-11-27　**整体进度**：约 35% · 界面层约 70% / 数据层 0%（S0 仅完成决策与文档，按 v0.1 界面/数据各半权重折算）· 在开发 4 / 已完成 3 / 待开发 2
 
 ## 一、怎么看（状态约定）
 
@@ -13,16 +13,21 @@
 |---|---|---|---|
 | 工程初始化与 Refto 参照定调（建仓、技术栈切换 Go `mygo` + Swift OCR Helper） | `[x]` 已完成 | — | 2026-11-23 完成 `mygo` v0.10.0（`CGO_ENABLED=0`）+ `ocr-helper/` 底座切换与全量验证 |
 | 工程清理与自检加固（gofmt 纳入 verify、Swift 构建缓存随目录搬迁自愈） | `[x]` 已完成 | — | 2026-11-24 清理完成，`./scripts/verify.sh` 6 步全绿 |
-| 1. 存储路径引导与自包含库模型（首次指定文件夹、切换库、SQLite 建表） | `[>]` 在开发 | `001-v01-ui-prototype.md`（原型）· `002-real-library.md`（草稿） | 2026-11-23 完成 `mygo/ui` 路径引导窗、目录校验与非空二次确认（待接真实 SQLite 建表） |
-| 2. 顶部刘海药丸与悬停操作盘（无刘海小细条 + 展开拖入/粘贴/搜索/拖出） | `[>]` 在开发 | `001-v01-ui-prototype.md`（原型）· `002-real-library.md`（草稿） | 2026-11-23 完成 `mygo` 置顶无边框刘海面板（`60×5 pt` 药丸、`680×252 pt` 展开盘、拖入与整理小条） |
-| 3. 三栏极简主窗口（侧栏 + 瀑布流网格 + Quick Look + 轻检查器） | `[>]` 在开发 | `001-v01-ui-prototype.md`（原型）· `002-real-library.md`（草稿） | 2026-11-23 完成 `mygo/ui` Metal GPU `1100×720 pt` 三栏主窗、瀑布流、Quick Look 与轻检查器 |
-| 4. Apple Vision OCR 与中文 FTS5 搜索（入库自动识图文字与 bigram 秒搜） | `[>]` 在开发 | `001-v01-ui-prototype.md`（原型）· `002-real-library.md`（草稿） | 2026-11-23 已完成独立小型 Swift `ocr-helper`（真实 PNG Apple Vision 识图测试通过），待接异步入库队列与 FTS5 |
-| 5. 真实本地库闭环（文件托管 + SQLite 索引 + OCR 队列 + FTS5 检索） | `[!]` 待拍板 | `002-real-library.md`（草稿） | 2026-11-24 草稿已写，文件入库模式/SQLite 方案/删除语义等待确认 |
+| 0. S0 决策与数据契约（10 项开放问题拍板、库布局/DDL/删除/备份/对账写入文档） | `[x]` 已完成 | `002-real-library.md`（已确认） | 2026-11-27 完成 spec 决策表、`architecture.md` 数据契约与 PRD/进度对齐 |
+| 1. 存储路径引导与自包含库模型（首次指定文件夹、切换库、SQLite 建表） | `[>]` 在开发 | `001-v01-ui-prototype.md`（原型）· `002-real-library.md`（S1） | 2026-11-23 完成 `mygo/ui` 路径引导窗、目录校验与非空二次确认；真实 SQLite 建表待 S1 |
+| 2. 顶部刘海药丸与悬停操作盘（无刘海小细条 + 展开拖入/粘贴/搜索/拖出） | `[>]` 在开发 | `001-v01-ui-prototype.md`（原型）· `002-real-library.md`（S2） | 2026-11-23 完成 `mygo` 置顶无边框刘海面板（`60×5 pt` 药丸、`680×252 pt` 展开盘、拖入与整理小条）；真实文件落盘待 S2 |
+| 3. 三栏极简主窗口（侧栏 + 瀑布流网格 + Quick Look + 轻检查器） | `[>]` 在开发 | `001-v01-ui-prototype.md`（原型）· `002-real-library.md`（S5） | 2026-11-23 完成 `mygo/ui` Metal GPU `1100×720 pt` 三栏主窗、瀑布流、Quick Look 与轻检查器；缩略图与多格式待 S2/S5 |
+| 4. Apple Vision OCR 与中文 FTS5 搜索（入库自动识图文字与字符级秒搜） | `[>]` 在开发 | `001-v01-ui-prototype.md`（原型）· `002-real-library.md`（S3/S4） | 2026-11-23 已完成独立小型 Swift `ocr-helper`（真实 PNG Apple Vision 识图测试通过）；异步队列与 FTS5 待 S3/S4 |
+| 5. 真实本地库闭环（多格式托管 + SQLite 索引 + OCR 队列 + 字符级检索） | `[ ]` 待开发 | `002-real-library.md`（已确认） | 2026-11-27 S0 决策与契约完成，真实库未开工；下一步 S1 |
 | 6. v0.2 浏览器扩展本地桥接与 X 书签同步 | `[ ]` 待开发 | — | 排期在 v0.1 跑顺之后 |
 
 ## 三、下一步（待办板）
 
-- [x] 清理收尾：gofmt 纳入 `verify.sh`，Swift 构建缓存按绝对路径自愈；全量验证 6 步全绿。
-- [ ] 秋老师试玩 Go (`mygo`) UI 原型，反馈视觉与手感微调项。
-- [ ] 确认 `docs/specs/002-real-library.md` 草稿的「待用户确认」项（文件入库模式、SQLite 方案、删除语义等），再把实体字段、SQLite DDL 与接口契约写入 `docs/architecture.md` 后开工。
-- [ ] 按确认结果接入真实磁盘文件托管、SQLite WAL + FTS5 中文 bigram 检索，并把 `internal/core/ocr_bridge.go` 接入 `ocr-helper` 后台队列。
+- [x] S0：确认 `002-real-library.md` 的 10 项开放问题，把库布局、存储语义、DDL、删除/备份/对账契约写入 `docs/architecture.md`，并对齐 PRD 与进度（2026-11-27）。
+- [ ] S1 持久化 + 备份 + 去示例：接 `mygo/plugins/sqlite`、建表与迁移、WAL、每日首开备份、关闭 checkpoint；删除自动灌示例与生产示例入口，夹具移入 `_test.go`。
+- [ ] S2 全格式入库（克隆/原地）+ 删除撤销：managed 复制/in_place 索引、平铺 `files/`、冲突命名、sha256、剪贴板与拖放字节进库；系统废纸篓删除与原样撤回。
+- [ ] S3 搜索：中文字符级 token、FTS5 短语查询、前缀匹配、转义与同事务更新；10k 条目两字查询 < 50 ms。
+- [ ] S4 OCR 队列 + Helper 协议：`pending/processing/ready/no_text/failed`、1~2 并发、30 s 超时、自动重试 1 次与手动重试；移除假 `ready`。
+- [ ] S5 缩略图 + 对账：Swift `QLThumbnailGenerator` 出图、类型图标回退、LRU 缓存；库打开后台扫描 + 手动重新扫描、缺失/改名/库离线处理。
+- [ ] 秋老师试玩真实库，反馈视觉、手感与多格式入库问题。
+- [ ] v0.2 浏览器扩展与 X 书签同步（v0.1 跑顺后）。

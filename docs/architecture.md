@@ -1,17 +1,19 @@
 # assetry · 技术架构
 
-**更新**：2026-11-23　**关联**：Go (`mygo`) + 小型 Swift OCR Helper 架构基线（具体 SQLite DDL 与接口契约将在 UI 先行第⑤步人话例卡确认后补全）
+**更新**：2026-11-27　**关联**：v0.1 真实本地库 S0 决策已确认；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
-> 依赖只能沿箭头方向流动，UI 层不得绕过 `StorageCore` 直接读写磁盘或 SQLite。
+> 依赖只能沿箭头方向流动，UI 层不得绕过 `StorageCore` 直接读写磁盘或 SQLite；库数据不得写入系统应用数据目录。
 
 ```mermaid
 flowchart TD
-    Notch["NotchUI · mygo Panel 顶部药丸与刘海操作盘"] --> Core["StorageCore (internal/core) · 库路径解耦 / 状态机 / SQLite 索引"]
+    Notch["NotchUI · mygo Panel 顶部药丸与刘海操作盘"] --> Core["StorageCore (internal/core) · 库路径 / 索引 / 收容 / 搜索 / OCR 队列 / 对账 / 备份"]
     MainUI["MainWindowUI · mygo/ui 三栏主窗口 + Quick Look"] --> Core
-    Core --> Disk["用户指定文件夹 (assetry.sqlite + files/ + item.json)"]
-    Core -.->|"子进程 JSON 协议"| OCR["ocr-helper (Swift) · Apple Vision 图文识别"]
+    Core --> Disk["用户选定库文件夹 · files/ + .assetry/（assetry.sqlite、thumbs/、backups/、tmp/）"]
+    Core -.->|"JSON 子进程协议"| Helper["ocr-helper (Swift) · Apple Vision OCR + QLThumbnailGenerator"]
+    Core --> Adapters["mygo 适配层 · sqlite / 废纸篓 / prefs / win.Update"]
+    Adapters --> Mygo["github.com/egoist/mygo"]
 ```
 
 ## 二、模块说明
@@ -20,18 +22,209 @@ flowchart TD
 |---|---|---|---|
 | `NotchUI` | 管顶部刘海定位、无刘海药丸、悬停展开/收起与拖放接入 | `internal/ui/notch.go` | `mygo` `Panel` + `Frameless` + `Transparent`；非刘海屏依 `60×5 pt` 药丸；用 `ui.Path` Metal 绘制顶部耳翼 |
 | `MainWindowUI` | 三栏主窗、自适应瀑布流、`Space` Quick Look 与检查器编辑 | `internal/ui/mainwindow.go` | 视觉规范见 `docs/references/refto-spec.md` 第 2.5 节；`TitleBarHiddenInset` 保留原生交通灯 |
-| `StorageCore` | 校验用户指定目录、状态管理、后续接 `assetry.sqlite`（WAL+FTS5） | `internal/core/` | 严禁把数据写死进 `Application Support`；保持 `CGO_ENABLED=0` 纯 Go |
-| `VisionOCRHelper` | 独立小型 Swift CLI，跑 Apple `VNRecognizeTextRequest` 提取中英文字 | `ocr-helper/` | 无网络依赖、零模型下载；通过 `{"status","text","error"}` JSON 协议与 Go 解耦 |
+| `StorageCore` | 库打开/校验、SQLite 迁移、收容、搜索、OCR 队列、缩略图调度、对账与备份 | `internal/core/` | 唯一写库入口；所有状态/数据库变更只在主线程；保持 `CGO_ENABLED=0` |
+| `VisionOCRHelper` | 独立小型 Swift CLI：Apple Vision 识别图片文字、Quick Look 生成缩略图 | `ocr-helper/` | 无网络依赖、零模型下载；JSON 输入/输出；`pdftext` 后补 |
+| `mygo 适配层` | 用小型接口包住 SQLite、系统废纸篓与应用偏好 | `internal/core/` | 单测不碰真库；`mygo` 0.x 升级只改这一层；库数据禁止放应用数据目录 |
 
-## 三、数据模型 / 接口 / 状态与权限
+## 三、库布局与数据契约
 
-> **待补齐状态**：严格遵照 `/Volumes/Tree/AI-related/rules/02-workflows/02-design-first.md`，将在界面交互原型 + Mock 跑通、并与秋老师确认“人话业务例卡”后，把最终敲定的实体字段、SQLite DDL、内部协议签名与权限边界落盘到本节。
+### 3.1 库布局（`<库>` 为用户选定的任意文件夹）
 
-- **当前已确立的核心边界**：
-  - **路径解耦**：所有实体文件（`files/`）与数据库（`assetry.sqlite`）严格落在用户指定的单一根文件夹下。
-  - **跨进程 OCR 协议**：Go 主进程调度 `assetry-ocr-helper <image-path>`，读取单行 stdout JSON：`{"status":"ready"|"no_text"|"error","text":"...","error":"..."}`。
+```text
+<库>/
+├── files/                    # managed 文件平铺；in_place 文件可位于库内任意子目录
+└── .assetry/
+    ├── assetry.sqlite        # 主索引库
+    ├── thumbs/<item-id>.jpg  # 缩略图
+    ├── backups/<YYYYMMDD>.db # 每日首开备份，保留 7 份
+    └── tmp/                  # 收容临时文件，启动时清空
+```
 
-## 四、数据流（核心路径）
+- v0.1 **不写 `item.json`**；`item.json` 为 PRD P1，v0.1 后用 SQLite + 每日备份兜底。标签、备注与 OCR 文本只存 SQLite，不随文件写 sidecar。
+- 应用偏好（窗口等 UI 设置）可放 `mygo` prefs；库数据严禁放 `~/Library/Application Support`。v0.1 不自动恢复上次的库，因此不依赖偏好保存库路径。
+- `files/` 平铺，不建 `YYYY-MM` 子目录；原型文案 `files/2026-11/` 在 S1/S2 清理。
 
-1. **拖入收容（目标路径）**：文件/图片拖向顶部刘海 → `NotchUI` 捕获 `transfer.Drop` → `StorageCore` 落入用户目录 `files/` 并写主记录与 JSON Sidecar → 后台调用 `assetry-ocr-helper` 识别文字 → 回写 `items_fts` → `NotchUI` 切出整理小条与刷新货架。
-2. **检索复用（目标路径）**：在刘海搜索框或主窗输入关键词 → 匹配标题/备注/标签/URL/OCR（正式版走 FTS5 bigram）→ `MainWindowUI` 渲染瀑布流 → 选中在右侧展示文本备注与复制/向外拖出。
+### 3.2 存储语义
+
+| `storage` | 含义 | 落盘行为 | v0.1 |
+|---|---|---|---|
+| `managed` | 外部导入 | 复制到 `files/<原名>`；同 APFS 卷用 clonefile（编辑前不额外占空间），跨卷普通复制；同名生成 `名 (2).ext`（大小写不敏感） | 是 |
+| `in_place` | 文件本来就在库文件夹内 | 原地建索引，不复制；`rel_path` 相对库根 | 是 |
+| `linked` | 库外路径只记录、不复制 | 多个已有文件夹作为来源 | 否，v0.2+ |
+
+`link` 与 `note` 不落文件，`storage` 与 `rel_path` 为空；`note` 的文本存 `body`，链接存 `url`。
+
+### 3.3 支持类型
+
+所有可视为资产的格式都接收；0 字节文件、目录与失效路径拒收。类型按扩展名判定，未知扩展名归 `other`，仍可入库。
+
+| `kind` | 扩展名示例 | 额外处理 |
+|---|---|---|
+| `image` | png/jpg/jpeg/webp/heic/heif/tiff/tif/gif/bmp | Apple Vision OCR + Quick Look 缩略图 |
+| `video` | mp4/mov/m4v/mkv/webm/avi | Quick Look 缩略图，失败回退图标 |
+| `audio` | mp3/wav/m4a/aac/flac/ogg | 类型图标 |
+| `pdf` | pdf | Quick Look 缩略图；v0.1 不抽正文 |
+| `doc` | doc/docx/pages/rtf/ppt/pptx/key/xls/xlsx/numbers | 类型图标 |
+| `code` | go/py/js/ts/tsx/jsx/rs/java/kt/c/cpp/h/hpp/swift/sh/rb/php/sql | 文本前 256 KB 进搜索 |
+| `text` | txt/md/log | 文本前 256 KB 进搜索 |
+| `web` | html/htm/mhtml | 去标签后文本进搜索 |
+| `archive` | zip/7z/rar/tar/gz/bz2/xz | 类型图标 |
+| `link` / `note` | URL / 文本片段 | 只存数据库，不落文件 |
+| `other` | 未识别扩展名 | 仍可入库，使用类型图标 |
+
+### 3.4 SQLite 表结构与索引
+
+`mygo/plugins/sqlite` 提供单连接（FULLMUTEX、操作串行）；打开参数 `BusyTimeout=5s`。迁移用 `PRAGMA user_version`，已落盘的历史迁移脚本严禁修改。打开时执行 `PRAGMA quick_check`。
+
+```sql
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA foreign_keys = ON;
+PRAGMA user_version = 1;
+
+CREATE TABLE items (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind          TEXT NOT NULL,
+    storage       TEXT CHECK (storage IN ('managed','in_place','linked')),
+    rel_path      TEXT,
+    name          TEXT NOT NULL,
+    ext           TEXT,
+    size          INTEGER NOT NULL DEFAULT 0,
+    mtime         INTEGER,
+    inode         INTEGER,
+    sha256        TEXT,
+    source_path   TEXT,
+    url           TEXT,
+    body          TEXT,
+    note          TEXT,
+    created_at    INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL,
+    deleted_at    INTEGER,
+    trash_path    TEXT,
+    missing       INTEGER NOT NULL DEFAULT 0,
+    ocr_status    TEXT NOT NULL DEFAULT 'pending',
+    ocr_error     TEXT,
+    ocr_attempts  INTEGER NOT NULL DEFAULT 0,
+    thumb_status  TEXT NOT NULL DEFAULT 'pending'
+);
+
+CREATE TABLE tags (
+    id    INTEGER PRIMARY KEY,
+    name  TEXT NOT NULL COLLATE NOCASE UNIQUE
+);
+
+CREATE TABLE item_tags (
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    tag_id  INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (item_id, tag_id)
+);
+
+CREATE TABLE ocr_text (
+    item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    text    TEXT NOT NULL
+);
+
+CREATE TABLE meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+-- 正文由 Go 预切分：中文单字、其他词按空格分隔；使用 FTS5 默认 tokenizer
+CREATE VIRTUAL TABLE items_fts USING fts5(body);
+```
+
+- `items.id` 为自增整数，`items_fts.rowid = items.id`；插入/更新/删除 FTS 行都直接按 id 定位，不依赖隐式 rowid。任何条目、标签、备注、OCR 变化都在同一事务内先删后插该行 FTS。
+- `items_fts` 的正文由 `name + 标签 + note + url + body + OCR 文本` 拼接后预切分；中文单字用空格分隔，其他词保留原词。
+- 时间字段统一 Unix 毫秒；`mtime` 保留文件原始修改时间；`missing` 为 0/1；`sha256` 在导入时计算，用于重复提示。
+- `ocr_status`：`pending / processing / ready / no_text / failed / not_applicable`；`thumb_status`：`pending / ready / failed / not_applicable`。
+- 索引：
+
+```sql
+CREATE INDEX idx_items_kind          ON items(kind);
+CREATE INDEX idx_items_name          ON items(name);
+CREATE INDEX idx_items_missing       ON items(missing);
+CREATE INDEX idx_items_deleted       ON items(deleted_at);
+CREATE INDEX idx_items_ocr_status    ON items(ocr_status);
+CREATE INDEX idx_items_thumb_status  ON items(thumb_status);
+CREATE INDEX idx_item_tags_tag       ON item_tags(tag_id);
+CREATE UNIQUE INDEX idx_items_rel_path
+    ON items(rel_path)
+    WHERE rel_path IS NOT NULL AND deleted_at IS NULL;
+```
+
+## 四、核心流程与接口契约
+
+### 4.1 收容（文件 / 文本 / URL / 备注）
+
+1. 判定类型与来源：库外文件 → `managed`；库内文件 → `in_place`；URL → `link`；文本片段 → `note`。
+2. `managed`：写入 `.assetry/tmp/<临时名>` → fsync → 原子改名到 `files/<原名>`（同卷优先 clonefile）；冲突名用 `名 (2).ext`。`in_place` 不复制，只记录相对路径。
+3. 同一 SQLite 事务写 `items`、标签、`items_fts`，并投递 OCR/缩略图任务；数据库失败则删除刚落盘的 managed 文件。
+4. 启动时清空 `tmp/`；已改名但未记账的文件由对账补成 `in_place`。
+5. 剪贴板或拖放图片字节直接写入库内（不落系统临时目录），文件名用毫秒时间戳；同一秒多次粘贴通过冲突后缀全部保留。
+6. 文本类文件取前 256 KB，HTML 去标签后写入 `body` 并进搜索；PDF 正文 v0.1 不抽取，先按文件名搜索。
+
+**约束**：库外文件只读；绝不覆写用户原有文件；0 字节文件、目录、失效路径拒收。托管副本与 in_place 原文件必须区分，删除时提示不同。
+
+### 4.2 检索
+
+- 中文按单字切 token；查询转 FTS5 短语：`资产` → `"资 产"`，因此单字查询无需 LIKE。
+- 非中文词按原词加前缀匹配（`word*`）；每个用户输入词都加引号并转义，防止 FTS5 语法注入。
+- 兜底：正常路径两字与单字都走 FTS 短语，不依赖 LIKE；仅当 FTS 异常时，1 字查询退回 LIKE。
+- 范围：文件名、标签、备注、来源 URL、文本正文、OCR 正文；多条关键词沿用「同时满足」语义。
+- 目标：10k 条目常用两字查询 < 50 ms；S0 合成基准 0.36~0.48 ms（热查询），S3 用真实库复测。
+
+### 4.3 删除与撤回
+
+- 文件条目：`mygo` 的 `Shell.TrashItemResult` 移入系统废纸篓并返回废纸篓路径；数据库软删除：写 `deleted_at/trash_path`，保留标签、备注、OCR 与 id，同时删除该条目的 FTS 行（避免删掉的条目仍被搜到）。
+- `in_place` 条目删除的是用户自己的文件，必须明确提示后执行；`linked`（v0.2+）永远不删库外原文件。
+- 撤回：把文件从 `trash_path` 放回原 `rel_path`（冲突加后缀），恢复同 id、同标签、同备注、同 OCR 文本，并重建 FTS 行。应用内撤回覆盖本轮最近一次删除；v0.1 无独立回收站界面。Finder「放回原处」是否可用取决于 `mygo` 的废纸篓调用，S2 实测；不可用时应用内撤回仍须成立。
+- 文件若被 Finder 放回原路径，对账在 `rel_path` 重新出现且 inode 与软删除记录一致时清除 `deleted_at/trash_path`，恢复原条目与 FTS，不新建重复行。
+- `note`/`link` 软删除，30 天后清除；文件条目的废纸篓路径不存在时，对账清除该行及其 FTS 行。
+
+### 4.4 OCR 队列
+
+- 仅图片入队；状态 `pending → processing → ready | no_text | failed`，非图片为 `not_applicable`。
+- 并发 1~2；单张 30 s 超时；失败自动重试 1 次，之后进入 `failed`，支持手动重试；错误写入 `ocr_error`、次数写入 `ocr_attempts`。队列按 `created_at` 升序取 `pending`。
+- 应用重启时把 `processing` 全部改回 `pending`；队列持久化在 SQLite，不靠内存。
+- 禁止占位实现：不得直接写 `ready` 或假正文；Helper 缺失、超时、解码失败都必须显示 `failed` 且可重试。
+
+### 4.5 缩略图
+
+- Swift Helper 用 `QLThumbnailGenerator` 生成 `.assetry/thumbs/<id>.jpg`；失败回退类型图标。
+- 内存缩略图缓存有上限（LRU），绘制路径只读缓存与缩略图，绝不解码原图。
+- 类型图标由 UI 绘制，不落盘；视频/音频/压缩包等没有可用 Quick Look 缩略图时使用图标。
+
+### 4.6 对账与库离线
+
+- 触发：库打开时后台执行 + 手动「重新扫描」按钮；v0.1 不做实时文件监听。
+- 只做 `stat`，不算哈希；10 万文件实测约 0.38 s。
+- 新文件 → 新增 `in_place`；文件消失 → `missing=1`，保留记录；文件重新出现 → `missing=0`；大小/mtime 变化或同路径 inode 变化 → 刷新并重排 OCR/缩略图；同 inode 且 size/mtime 与旧记录一致、本次扫描中一旧路径消失一新路径出现 → 视为改名，保留标签与备注并更新 FTS 文件名；inode 相同但 size/mtime 不符时按替换或新文件处理，避免 inode 复用误判。
+- 库根目录不可达 → 「库离线」只读态：不标记 `missing`、不清表、不自动建新库；恢复后重新对账。
+- 启动时清空 `tmp/`；对账顺带处理「已改名但未记录」的文件。
+
+### 4.7 备份与损坏恢复
+
+- 每天第一次打开库前先执行 `quick_check`；通过后若当天还没有备份，复制 `assetry.sqlite`（若存在 `-wal` 一并复制）到 `.assetry/backups/<YYYYMMDD>.db`；同一天不覆盖已有备份，数据库损坏时不复制坏文件。保留最近 7 份。
+- 关闭时 checkpoint WAL；`mygo` 的 SQLite 不支持 `VACUUM INTO`，备份用文件复制。
+- 打开时 `quick_check` 失败 → 提示使用最近备份恢复；用户不恢复或备份不可用 → 只读打开，不静默重建空库。无可用备份、只能从文件重建时，仅能恢复文件名/大小/时间/类型为 `in_place` 条目，标签/备注/OCR 无法从文件还原。
+- 库无写权限或原生库加载失败 → 白话错误 + 保留现场，不吞错。
+
+### 4.8 线程与 UI 边界
+
+- 状态与数据库变更只在主线程；OCR、缩略图、对账 worker 通过 `win.Update` 回传结果，再由主线程写库/刷新。
+- 绘制代码只读；UI 不直接写盘，剪贴板落盘、文件复制、废纸篓操作全部在 core。
+- 所有跨线程结果携带条目 id 与版本，主线程丢弃过期结果；已删除或已变更条目的 OCR/缩略图结果不写回。
+
+### 4.9 OCR Helper 协议
+
+- 统一 JSON 输入/输出，单次一个请求；请求字段：`op`（`ocr` / `thumb`，`pdftext` 后补）、`path`、`out`（`thumb` 用）。
+- 成功输出：`{"status":"ready|no_text|ok","text":"...","error":""}`；失败输出：`{"status":"error","error":"...","code":"unsupported|decode_failed|timeout|io"}`。
+- Go 侧设置 30 s 超时并负责终止子进程；Helper 不读网络、不下载模型。
+- Swift 侧 `pdftext` 留到 v0.1 后，用 PDFKit 补；v0.1 不抽 PDF 正文。
+
+## 五、数据流（核心路径）
+
+1. **拖入收容**：文件/图片/音视频拖向刘海或主窗 → `StorageCore` 判定类型 → managed 复制（同卷 clonefile）或 in_place 索引 → 事务写 `items` + FTS → 缩略图/OCR 入队 → `win.Update` 刷新货架与刘海整理条。
+2. **检索复用**：搜索框输入 → Go 切分中文单字 → FTS5 短语查询 → join `items` → 主窗瀑布流 → 选中在检查器展示备注/Prompt、复制或向外拖出。
+3. **删除撤销**：删除 → 系统废纸篓 + 软删除 → 撤回 → 文件回原路径、数据库恢复同 id 标签/备注/OCR。
+4. **对账恢复**：库打开 → 后台 stat 扫描 → 新增/缺失/改名/变更分别处理 → 库离线则只读等待恢复。
