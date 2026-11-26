@@ -619,3 +619,147 @@ func TestNewImageOcrIsPendingNotFakeReady(t *testing.T) {
 	}
 	_ = fmt.Sprint() // 保持 fmt 引用（失败信息使用）
 }
+
+// TestBackupWALFailureRollsBackAndAllowsSameDayRetry 验证 WAL 备份失败不会留下残缺当日 .db 阻断同日重试，且带 WAL 的备份可完整恢复。
+func TestBackupWALFailureRollsBackAndAllowsSameDayRetry(t *testing.T) {
+	root := t.TempDir()
+	store := NewLibraryStore()
+	if !store.SelectDirectory(root, false) {
+		t.Fatalf("挂载失败: %s", store.OnboardingErrorMessage)
+	}
+	loc := *store.CurrentLocation
+	if store.IngestTextOrURL("仅存在于未 checkpoint WAL 的最新笔记", false) == nil {
+		t.Fatal("写入笔记失败")
+	}
+	// 注意：保持连接未调用 store.Close()，使最新事务留在 -wal 中（模拟上次异常退出残留非空 -wal）
+	walPath := loc.DatabasePath() + "-wal"
+	if info, err := os.Stat(walPath); err != nil || info.Size() == 0 {
+		store.Close()
+		t.Fatalf("前置条件未满足：期望存在非空 WAL，got err=%v", err)
+	}
+
+	day := time.Date(2026, 11, 27, 10, 0, 0, 0, time.Local)
+	targetBackup := filepath.Join(loc.BackupsDirPath(), "20261127.db")
+	targetBackupWal := targetBackup + "-wal"
+
+	// 人为在目标 .db-wal 位置放一个非空目录，迫使 WAL 备份落位失败
+	if err := os.MkdirAll(filepath.Join(targetBackupWal, "blocker"), 0o755); err != nil {
+		store.Close()
+		t.Fatal(err)
+	}
+
+	created, _, err := BackupDatabaseOnOpen(loc, day)
+	if err == nil || created {
+		store.Close()
+		t.Fatalf("WAL 落位失败时 BackupDatabaseOnOpen 应返回错误: created=%v err=%v", created, err)
+	}
+	// 关键断言：正式 .db 绝不能残留在 backups/ 下阻断同日重试
+	if _, statErr := os.Stat(targetBackup); !os.IsNotExist(statErr) {
+		store.Close()
+		t.Fatalf("备份失败后残留了缺 WAL 的当日 .db: %v", statErr)
+	}
+
+	// 移除阻碍后在同一天重试备份：应成功生成 .db 与 .db-wal
+	if err := os.RemoveAll(targetBackupWal); err != nil {
+		store.Close()
+		t.Fatal(err)
+	}
+	createdRetry, gotPath, err := BackupDatabaseOnOpen(loc, day.Add(10*time.Minute))
+	store.Close()
+	if err != nil || !createdRetry || gotPath != targetBackup {
+		t.Fatalf("同日重试备份失败: created=%v path=%s err=%v", createdRetry, gotPath, err)
+	}
+	if _, err := os.Stat(targetBackupWal); err != nil {
+		t.Fatalf("重试成功后应一并生成备份 WAL: %v", err)
+	}
+
+	// 进一步验证：主库与旧 WAL 同时损坏时，从这份含 WAL 的备份恢复并重开仍能完整找回最新笔记
+	if err := os.WriteFile(loc.DatabasePath(), []byte("corrupted main db"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(loc.DatabasePath()+"-wal", []byte("corrupted stale wal"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store2 := NewLibraryStore()
+	if store2.SelectDirectory(root, false) {
+		t.Fatal("损坏库不应直接挂载成功")
+	}
+	if !store2.RestoreFromLatestBackup() {
+		t.Fatalf("从含 WAL 的备份恢复失败: %s", store2.CorruptState.ErrorText)
+	}
+	store2.Close()
+
+	store3 := NewLibraryStore()
+	if !store3.SelectDirectory(root, false) {
+		t.Fatalf("恢复并重开后挂载失败: %s", store3.OnboardingErrorMessage)
+	}
+	t.Cleanup(func() { store3.Close() })
+	if store3.TotalCount() != 1 || !strings.Contains(store3.Items()[0].Note, "仅存在于未 checkpoint WAL") {
+		t.Fatalf("从含 WAL 备份恢复的数据不完整: count=%d items=%+v", store3.TotalCount(), store3.Items())
+	}
+}
+
+// TestRestoreFailurePreservesMainDBAndRejectsUncleanableWAL 验证恢复失败或旧 WAL 无法移走时自动回滚，绝不丢掉原主库或带脏 WAL 继续。
+func TestRestoreFailurePreservesMainDBAndRejectsUncleanableWAL(t *testing.T) {
+	root := t.TempDir()
+	store := NewLibraryStore()
+	if !store.SelectDirectory(root, false) {
+		t.Fatalf("挂载失败: %s", store.OnboardingErrorMessage)
+	}
+	if store.IngestTextOrURL("恢复回滚保护验证", false) == nil {
+		t.Fatal("写入失败")
+	}
+	loc := *store.CurrentLocation
+	store.Close()
+
+	// 先生成一份合法备份
+	day := time.Date(2026, 11, 26, 9, 0, 0, 0, time.Local)
+	if _, _, err := BackupDatabaseOnOpen(loc, day); err != nil {
+		t.Fatalf("生成合法备份失败: %v", err)
+	}
+
+	// 场景 A：备份本身已损坏，调用 RestoreFromBackup 时原主库文件必须原封不动保留在原路径
+	origBytes := []byte("original-corrupt-db-must-stay-if-restore-fails")
+	if err := os.WriteFile(loc.DatabasePath(), origBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	badBackup := filepath.Join(loc.BackupsDirPath(), "20261127.db")
+	if err := os.WriteFile(badBackup, []byte("broken-backup-file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreFromBackup(loc, day); err == nil {
+		t.Fatal("损坏的备份不应恢复成功")
+	}
+	afterBytes, err := os.ReadFile(loc.DatabasePath())
+	if err != nil || string(afterBytes) != string(origBytes) {
+		t.Fatalf("恢复失败后原主库丢失或被改写: err=%v got=%q", err, string(afterBytes))
+	}
+	_ = os.Remove(badBackup)
+
+	// 场景 B：备份完好（20261126.db），但旧主库旁边的 -wal 异常是个非空目录无法按文件清理 -> 必须中止恢复并把原主库回滚归位
+	if err := os.Remove(loc.DatabasePath() + "-wal"); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(loc.DatabasePath()+"-wal", "locked"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreFromBackup(loc, day); err == nil {
+		t.Fatal("旧 WAL 异常无法安全移走时必须中止恢复")
+	}
+	afterRollback, err := os.ReadFile(loc.DatabasePath())
+	if err != nil || string(afterRollback) != string(origBytes) {
+		t.Fatalf("旧 WAL 移走失败后原主库未回滚归位: err=%v got=%q", err, string(afterRollback))
+	}
+
+	// 移除异常目录后再次恢复应成功
+	if err := os.RemoveAll(loc.DatabasePath() + "-wal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreFromBackup(loc, day); err != nil {
+		t.Fatalf("排除异常后恢复应成功: %v", err)
+	}
+	if err := CheckDatabaseFile(loc.DatabasePath()); err != nil {
+		t.Fatalf("恢复后的主库完整性校验失败: %v", err)
+	}
+}
