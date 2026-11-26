@@ -61,6 +61,9 @@ func TestPersistenceRoundtripAcrossCloseAndReopen(t *testing.T) {
 		t.Fatalf("文本片段应识别为 note: %+v", note)
 	}
 	store.UpdateNote(note.ID, "编辑后的备注：Redlock 论战要点")
+	if updated := findItemByID(store, note.ID); updated == nil || updated.DimensionsText != "19 字" {
+		t.Fatalf("会话内编辑笔记后应即时同步字数规格: %+v", updated)
+	}
 
 	// 链接
 	link := store.IngestTextOrURL("https://go.dev/doc", false)
@@ -119,6 +122,9 @@ func TestPersistenceRoundtripAcrossCloseAndReopen(t *testing.T) {
 	}
 	if noteItem.Kind != AssetKindNote || noteItem.Note != "编辑后的备注：Redlock 论战要点" {
 		t.Fatalf("笔记备注未恢复: kind=%s note=%q", noteItem.Kind, noteItem.Note)
+	}
+	if noteItem.DimensionsText != "19 字" {
+		t.Fatalf("编辑笔记后的字数规格在重开前后应一致为 19 字: got %q", noteItem.DimensionsText)
 	}
 	if linkItem.Kind != AssetKindLink || linkItem.SourceURL != "https://go.dev/doc" {
 		t.Fatalf("链接未恢复: %+v", linkItem)
@@ -531,6 +537,15 @@ func TestReadOnlyLibraryBlocksAllWrites(t *testing.T) {
 	if !strings.Contains(store.MainBannerToast, "只读保护模式") {
 		t.Fatalf("拦截提示缺失: %q", store.MainBannerToast)
 	}
+	// 剪贴板文件粘贴在只读模式下也必须保留只读拦截提示，不能被“空剪贴板”覆盖
+	clipFile := filepath.Join(t.TempDir(), "clip.png")
+	_ = os.WriteFile(clipFile, []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}, 0o644)
+	if got := store.IngestClipboardContent("", []string{clipFile}, false); got != nil {
+		t.Fatal("只读模式剪贴板文件入库应被拦截")
+	}
+	if !strings.Contains(store.MainBannerToast, "只读保护模式") {
+		t.Fatalf("只读剪贴板文件拦截提示被错误覆盖: %q", store.MainBannerToast)
+	}
 }
 
 func findItemByID(store *LibraryStore, id string) *AssetItem {
@@ -687,6 +702,19 @@ func TestBackupWALFailureRollsBackAndAllowsSameDayRetry(t *testing.T) {
 	}
 	if !store2.RestoreFromLatestBackup() {
 		t.Fatalf("从含 WAL 的备份恢复失败: %s", store2.CorruptState.ErrorText)
+	}
+	// 验证损坏的主库与损坏的 -wal 均被完整留存备查，未被 sqlite.Open 或改名覆盖丢失
+	corruptMainMatches, _ := filepath.Glob(loc.DatabasePath() + ".corrupt-*")
+	hasCorruptDB, hasCorruptWAL := false, false
+	for _, m := range corruptMainMatches {
+		if strings.HasSuffix(m, "-wal") {
+			hasCorruptWAL = true
+		} else if !strings.HasSuffix(m, "-shm") {
+			hasCorruptDB = true
+		}
+	}
+	if !hasCorruptDB || !hasCorruptWAL {
+		t.Fatalf("损坏主库与损坏 WAL 应同时留存备查: matches=%v", corruptMainMatches)
 	}
 	store2.Close()
 

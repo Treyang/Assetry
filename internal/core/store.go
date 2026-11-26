@@ -448,6 +448,12 @@ func (s *LibraryStore) openDatabase() error {
 
 	_, statErr := os.Stat(dbPath)
 	isNew := statErr != nil && os.IsNotExist(statErr)
+	if !isNew {
+		if err := preflightExistingSQLiteHeader(dbPath); err != nil {
+			s.db = nil
+			return err
+		}
+	}
 
 	db, err := sqlite.Open(ctx, dbPath, sqlite.OpenOptions{BusyTimeout: 5 * time.Second})
 	if err != nil {
@@ -1177,6 +1183,9 @@ func (s *LibraryStore) IngestClipboardContent(text string, filePaths []string, f
 			cp := created[0]
 			return &cp
 		}
+		if strings.TrimSpace(text) == "" {
+			return nil
+		}
 	}
 
 	if strings.TrimSpace(text) != "" {
@@ -1242,10 +1251,14 @@ func (s *LibraryStore) UpdateTitle(id, title string) {
 	})
 }
 
-// UpdateNote 更新备注并同步落库。
+// UpdateNote 更新备注并同步落库（笔记类型同步刷新字数与大小规格展示）。
 func (s *LibraryStore) UpdateNote(id, note string) {
 	s.mutateItem(id, func(item *AssetItem) {
 		item.Note = note
+		if item.Kind == AssetKindNote {
+			item.DimensionsText = fmt.Sprintf("%d 字", utf8.RuneCountInString(note))
+			item.FileSizeText = fmt.Sprintf("%d KB", max(1, len(note)/1024))
+		}
 	})
 }
 

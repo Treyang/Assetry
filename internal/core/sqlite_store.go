@@ -104,10 +104,13 @@ func (d *dbStore) updateItemMutable(ctx context.Context, item AssetItem) error {
 		sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
 	)
 	stmts = itemTagIDs(stmts, item)
-	stmts = append(stmts, sqlite.Statement{
-		SQL:  `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
-		Args: []any{id, buildItemFTSBody(item, existingBody)},
-	})
+	stmts = append(stmts,
+		sqlite.Statement{SQL: `DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM item_tags)`},
+		sqlite.Statement{
+			SQL:  `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
+			Args: []any{id, buildItemFTSBody(item, existingBody)},
+		},
+	)
 	if _, err := d.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("更新条目失败: %w", err)
 	}
@@ -220,6 +223,7 @@ func (d *dbStore) hardDeleteItem(ctx context.Context, id string) error {
 	stmts := []sqlite.Statement{
 		{SQL: `DELETE FROM items WHERE id = ?`, Args: []any{dbID}},
 		{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}},
+		{SQL: `DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM item_tags)`},
 	}
 	if _, err := d.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("彻底移除条目失败: %w", err)

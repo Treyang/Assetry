@@ -1,14 +1,41 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 )
+
+var sqliteMagicHeader = []byte("SQLite format 3\x00")
+
+// preflightExistingSQLiteHeader 在调用 sqlite.Open 前预检已有主库文件头（100 字节），
+// 防止损坏成非 WAL 头或截断文件时 sqlite3_open/close 自动误删旁边的 -wal 故障现场。
+func preflightExistingSQLiteHeader(dbPath string) error {
+	f, err := os.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	var hdr [100]byte
+	n, err := io.ReadFull(f, hdr[:])
+	if err != nil || n < 100 || !bytes.Equal(hdr[:16], sqliteMagicHeader) {
+		return &corruptError{detail: "数据库文件头已损坏或不是有效的 SQLite 3 文件"}
+	}
+	if walInfo, walErr := os.Stat(dbPath + "-wal"); walErr == nil && !walInfo.IsDir() && walInfo.Size() > 0 {
+		if hdr[18] != 2 || hdr[19] != 2 {
+			return &corruptError{detail: "数据库文件头日志模式与现有 WAL 文件不匹配"}
+		}
+	}
+	return nil
+}
 
 // DatabaseUserVersion 当前库结构版本；历史迁移脚本一旦落盘严禁修改。
 const DatabaseUserVersion = 1
