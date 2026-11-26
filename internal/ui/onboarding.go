@@ -36,7 +36,7 @@ func (a *AppController) renderOnboardingView(c *ui.Context) {
 			}
 		})
 
-		ui.Text(c, "所有原图与 assetry.sqlite 索引库都只会放进选定的这一个文件夹里，不藏进系统隐蔽目录，拷走整个文件夹就能搬家。").
+		ui.Text(c, "所有原文件与 .assetry/assetry.sqlite 索引库都只会放进选定的这一个文件夹里，不藏进系统隐蔽目录，拷走整个文件夹就能搬家。").
 			FontSize(12.5).LineHeight(1.45).Wrap().TextColor(ColorTextSecondary)
 
 		// 错误提示横幅

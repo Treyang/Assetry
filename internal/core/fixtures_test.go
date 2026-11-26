@@ -1,7 +1,6 @@
 package core
 
 import (
-	"fmt"
 	"testing"
 	"time"
 )
@@ -186,14 +185,13 @@ func newTestLibraryStore(t testing.TB) *LibraryStore {
 // writeSampleItemsIntoLibrary 把示例夹具真实写入测试库（生产二进制零示例数据，夹具只在 _test.go 存在）。
 func writeSampleItemsIntoLibrary(t testing.TB, store *LibraryStore, ref time.Time) []AssetItem {
 	t.Helper()
-	for i, sample := range SampleItems(ref) {
+	for _, sample := range SampleItems(ref) {
 		var rec itemRecord
 		rec.item = sample
 		rec.item.Tags = sample.Tags
 		rec.name = sample.Title
 		rec.body = sample.Note
-		// 夹具不落文件：给每条唯一 rel_path 占位（NULL 会违反唯一索引的 NULL 判定，改为唯一占位串）
-		rec.relPath = fmt.Sprintf("fixture://sample-%d", i+1)
+		rec.relPath = ""
 		switch sample.Kind {
 		case AssetKindLink:
 			rec.url = sample.SourceURL
@@ -205,8 +203,7 @@ func writeSampleItemsIntoLibrary(t testing.TB, store *LibraryStore, ref time.Tim
 		if err != nil {
 			t.Fatalf("写入示例条目失败: %v", err)
 		}
-		// 同步示例的 OCR 状态（insertItemRecord 默认写 pending）
-		if sample.OCR.Kind != OCRStatusPending {
+		if sample.OCR.Kind != OCRStatusReady && sample.OCR.Kind != OCRStatusPending {
 			if err := store.SetItemOCR(saved.ID, sample.OCR); err != nil {
 				t.Fatalf("写入示例 OCR 状态失败: %v", err)
 			}

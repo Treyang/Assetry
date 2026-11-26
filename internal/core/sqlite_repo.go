@@ -168,15 +168,18 @@ func CheckDatabaseFile(path string) error {
 }
 
 // buildItemFTSBody 拼接条目全文并按中文单字预分词（供 items_fts 正文使用）。
-func buildItemFTSBody(item AssetItem) string {
-	raw := strings.Join([]string{
+func buildItemFTSBody(item AssetItem, extraBody string) string {
+	parts := []string{
 		item.Title,
 		strings.Join(item.Tags, " "),
 		item.Note,
 		item.SourceURL,
 		ocrFTSText(item),
-	}, "\n")
-	return tokenizeForFTS(raw)
+	}
+	if extraBody != "" && extraBody != item.Note {
+		parts = append(parts, extraBody)
+	}
+	return tokenizeForFTS(strings.Join(parts, "\n"))
 }
 
 // ocrFTSText 返回进入 FTS 正文的 OCR 文本（ready 正文 + failed 错误信息，均取自真实落库状态）。

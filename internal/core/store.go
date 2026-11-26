@@ -110,9 +110,9 @@ func (s *LibraryStore) SetClock(now func() time.Time) {
 	}
 }
 
-// HasActiveLibrary 表示是否已绑定本地文件夹。
+// HasActiveLibrary 表示是否已成功挂载可用的本地文件夹（处于损坏待决策提示时不视为已就绪）。
 func (s *LibraryStore) HasActiveLibrary() bool {
-	return s.CurrentLocation != nil
+	return s.CurrentLocation != nil && !s.CorruptState.IsActive
 }
 
 // LibraryDisplayName 返回界面展示的库名称。
@@ -148,9 +148,13 @@ func (s *LibraryStore) Items() []AssetItem {
 			cp := cloneItem(item)
 			if cp.Kind == AssetKindImage && remaining > 0 && !s.relinkedInAnomalyIDs[cp.ID] {
 				remaining--
+				expectedRel := "files/" + cp.Title + ".png"
+				if s.CurrentLocation != nil && cp.LocalFilePath != "" {
+					expectedRel = relPathFromRoot(*s.CurrentLocation, cp.LocalFilePath)
+				}
 				cp.FileHealth = FileHealth{
 					Missing:              true,
-					ExpectedRelativePath: relPathFromRoot(*s.CurrentLocation, cp.LocalFilePath),
+					ExpectedRelativePath: expectedRel,
 				}
 			}
 			out[i] = cp
@@ -410,9 +414,9 @@ func (s *LibraryStore) mountLocation(loc LibraryLocation) bool {
 	s.RecentLocations = filtered
 
 	if err := s.openDatabase(); err != nil {
-		// 打不开（损坏/权限/加载失败）：进入损坏待处理态，绝不清空重建
+		// 打不开（损坏/权限/加载失败）：停留在引导窗展示损坏恢复卡片，绝不清空重建或静默进空主窗
 		s.handleDatabaseOpenFailure(loc, err)
-		return true // 仍算“已选择库”，但处于损坏待处理态
+		return false
 	}
 
 	s.baseItems = nil
@@ -425,13 +429,18 @@ func (s *LibraryStore) mountLocation(loc LibraryLocation) bool {
 			s.SelectedItemID = items[0].ID
 		}
 	}
-	s.MainBannerToast = fmt.Sprintf("已挂载资产库：%s", loc.DisplayName())
+	if s.MainBannerToast == "" {
+		s.MainBannerToast = fmt.Sprintf("已挂载资产库：%s", loc.DisplayName())
+	}
 	return true
 }
 
-// openDatabase 打开（必要时创建）库索引数据库并完成迁移、备份与临时目录清理。
+// openDatabase 打开（必要时创建）库索引数据库并完成校验、每日首开备份、迁移与临时目录清理。
 func (s *LibraryStore) openDatabase() error {
 	loc := *s.CurrentLocation
+	if err := PrepareLibraryStructure(loc); err != nil {
+		return err
+	}
 	dbPath := loc.DatabasePath()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -447,12 +456,18 @@ func (s *LibraryStore) openDatabase() error {
 	}
 	s.db = db
 
-	// 已存在的库先做完整性校验：损坏则立即关连接、绝不污染备份
+	// 已存在的库先做完整性校验：损坏则立即关连接、绝不污染备份；校验通过后先在迁移前完成当日首开备份
 	if !isNew {
 		if ok, msg := quickCheck(ctx, db); !ok {
 			db.Close()
 			s.db = nil
 			return &corruptError{detail: msg}
+		}
+		if _, _, err := BackupDatabaseOnOpen(loc, s.nowFn()); err != nil {
+			// 备份失败不阻断使用，但必须如实提示
+			s.MainBannerToast = fmt.Sprintf("今日备份未完成：%v", err)
+		} else if err := PruneBackups(loc); err != nil {
+			s.MainBannerToast = fmt.Sprintf("清理旧备份未完成：%v", err)
 		}
 	}
 
@@ -472,16 +487,6 @@ func (s *LibraryStore) openDatabase() error {
 		db.Close()
 		s.db = nil
 		return err
-	}
-
-	// 每日首开备份（仅对已存在的库；当天不覆盖；保留 7 份）
-	if !isNew {
-		if _, _, err := BackupDatabaseOnOpen(loc, s.nowFn()); err != nil {
-			// 备份失败不阻断使用，但必须如实提示
-			s.MainBannerToast = fmt.Sprintf("今日备份未完成：%v", err)
-		} else if err := PruneBackups(loc); err != nil {
-			s.MainBannerToast = fmt.Sprintf("清理旧备份未完成：%v", err)
-		}
 	}
 	return nil
 }
@@ -802,7 +807,7 @@ func (s *LibraryStore) ingestOneFile(rawPath string) (AssetItem, bool, error) {
 		if err != nil {
 			return AssetItem{}, false, err
 		}
-		rec := itemRecordFor(item, "in_place", relPathFromRoot(loc, rawPath), base, ext, info, rawPath, "", extractBodyForKind(kind, rawPath, info))
+		rec := itemRecordFor(item, "in_place", relPathFromRoot(loc, rawPath), title, ext, info, rawPath, "", extractBodyForKind(kind, rawPath, info))
 		saved, err := s.insertItemRecord(rec)
 		if err != nil {
 			return AssetItem{}, false, err
@@ -826,7 +831,7 @@ func (s *LibraryStore) ingestOneFile(rawPath string) (AssetItem, bool, error) {
 		_ = os.Remove(targetPath)
 		return AssetItem{}, false, err
 	}
-	rec := itemRecordFor(item, "managed", filepath.Join("files", targetName), targetName, ext, info, rawPath, "", extractBodyForKind(kind, rawPath, info))
+	rec := itemRecordFor(item, "managed", filepath.ToSlash(filepath.Join("files", targetName)), title, ext, info, rawPath, "", extractBodyForKind(kind, rawPath, info))
 	saved, err := s.insertItemRecord(rec)
 	if err != nil {
 		// 数据库写入失败：清理刚复制进 files/ 的新副本，绝不改删库外原文件
@@ -1117,7 +1122,7 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *AssetIte
 			CreatedAt:       now,
 			UpdatedAt:       now,
 		}
-		rec = itemRecordFor(item, "", fmt.Sprintf("link://%s", parsed.String()), item.Title, "", nil, "", parsed.String(), "")
+		rec = itemRecordFor(item, "", "", item.Title, "", nil, "", parsed.String(), "")
 	} else {
 		firstLine := trimmed
 		if idx := strings.IndexAny(trimmed, "\r\n"); idx >= 0 {
@@ -1138,8 +1143,8 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *AssetIte
 			CreatedAt:       now,
 			UpdatedAt:       now,
 		}
-		// 文本片段：内容同时落 body 与 note
-		rec = itemRecordFor(item, "", fmt.Sprintf("note://%d", now.UnixNano()), item.Title, "", nil, "", "", trimmed)
+		// 文本片段：storage 与 rel_path 为 NULL，内容同时落 body 与 note
+		rec = itemRecordFor(item, "", "", item.Title, "", nil, "", "", trimmed)
 	}
 
 	saved, err := s.insertItemRecord(rec)
@@ -1288,17 +1293,27 @@ func (s *LibraryStore) RemoveTag(id, tag string) {
 
 // SetItemOCR 写入条目 OCR 状态、错误、尝试次数与正文（含 FTS 索引重建），供 OCR 队列/重试调用。
 func (s *LibraryStore) SetItemOCR(id string, ocr OCRStatus) error {
+	if s.IsLibraryReadOnly {
+		s.MainBannerToast = "当前库处于只读保护模式，OCR 状态写入已被拦截"
+		return fmt.Errorf("当前库处于只读保护模式，无法写入 OCR 状态")
+	}
 	for i := range s.baseItems {
 		if s.baseItems[i].ID == id {
-			s.baseItems[i].OCR = ocr
-			s.baseItems[i].UpdatedAt = s.nowFn()
 			if s.db == nil {
 				return fmt.Errorf("数据库连接未建立，OCR 状态未持久化")
 			}
+			candidate := cloneItem(s.baseItems[i])
+			candidate.OCR = ocr
+			candidate.UpdatedAt = s.nowFn()
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			ds := &dbStore{db: s.db}
-			return ds.setItemOCR(ctx, s.baseItems[i])
+			if err := ds.setItemOCR(ctx, candidate); err != nil {
+				s.reportStoreError(err, false)
+				return err
+			}
+			s.baseItems[i] = candidate
+			return nil
 		}
 	}
 	return fmt.Errorf("找不到条目: %s", id)
@@ -1503,7 +1518,7 @@ func (s *LibraryStore) DismissOrganizeToast() {
 
 // MARK: - 内部辅助函数
 
-// mutateItem 修改内存条目并同步写库（只读保护模式下拦截写入）。
+// mutateItem 修改内存条目并同步写库（只读保护模式下拦截写入；写库失败时回滚内存副本绝不伪装成功）。
 func (s *LibraryStore) mutateItem(id string, update func(*AssetItem)) {
 	for i := range s.baseItems {
 		if s.baseItems[i].ID == id {
@@ -1511,16 +1526,19 @@ func (s *LibraryStore) mutateItem(id string, update func(*AssetItem)) {
 				s.MainBannerToast = "当前库处于只读保护模式，编辑操作已被拦截（可先从备份恢复或重新选择库）"
 				return
 			}
-			update(&s.baseItems[i])
-			s.baseItems[i].UpdatedAt = s.nowFn()
+			candidate := cloneItem(s.baseItems[i])
+			update(&candidate)
+			candidate.UpdatedAt = s.nowFn()
 			if s.db != nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				ds := &dbStore{db: s.db}
-				if err := ds.updateItemMutable(ctx, s.baseItems[i]); err != nil {
+				if err := ds.updateItemMutable(ctx, candidate); err != nil {
 					s.reportStoreError(err, false)
+					return
 				}
 			}
+			s.baseItems[i] = candidate
 			return
 		}
 	}

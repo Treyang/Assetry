@@ -801,7 +801,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 									ui.Text(c, "已完成扫描：纯视觉构图，未检测到可读文字。").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
 								})
 							case core.OCRStatusFailed:
-								ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
+								ui.Column(c).FillWidth().Padding(9).Gap(4).Radius(8).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
 									ui.Text(c, "识别失败："+item.OCR.Error).FontSize(11.5).Wrap().TextColor(ColorDangerAccent)
 									ui.Text(c, fmt.Sprintf("已尝试 %d 次，可稍后在队列中手动重试。", max(1, item.OCR.Attempts))).FontSize(10.5).Wrap().TextColor(ColorTextMuted)
 								})

@@ -17,54 +17,58 @@ type dbStore struct {
 	db *sqlite.DB
 }
 
-// storageOrNull 把空 storage 归为 NULL（link/note 不落文件；linked 属 v0.2+，S1 不写入）。
-func storageOrNull(storage string) any {
-	if storage == "" {
+// nullableString 把空字符串转为 SQL NULL（如 link/note 的 storage 与 rel_path）。
+func nullableString(s string) any {
+	if s == "" {
 		return nil
 	}
-	return storage
+	return s
 }
 
-// insertItem 在单个事务里写入 items、标签、items_fts；返回带数字 ID 的落库条目。
+// insertItem 在单个事务（BEGIN IMMEDIATE）里原子写入 items、标签、ocr_text 与 items_fts；返回带数字 ID 的落库条目。
 func (d *dbStore) insertItem(ctx context.Context, rec itemRecord) (AssetItem, error) {
 	stmts := []sqlite.Statement{
 		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
 			Args: []any{
-				string(rec.item.Kind), storageOrNull(rec.storage), rec.relPath, rec.name, rec.ext,
-				rec.size, rec.mtime, rec.sourcePath, rec.url, rec.body, rec.item.Note,
+				string(rec.item.Kind), nullableString(rec.storage), nullableString(rec.relPath), rec.name, nullableString(rec.ext),
+				rec.size, rec.mtime, nullableString(rec.sourcePath), nullableString(rec.url), nullableString(rec.body), nullableString(rec.item.Note),
 				rec.item.CreatedAt.UnixMilli(), rec.item.UpdatedAt.UnixMilli(),
-				string(rec.item.OCR.Kind), rec.item.OCR.Error, rec.item.OCR.Attempts,
+				string(rec.item.OCR.Kind), nullableString(rec.item.OCR.Error), rec.item.OCR.Attempts,
 			}},
 	}
 
-	// 拿新插入的 items.id：直接读该连接刚生成的 last_insert_rowid 不可靠（后续语句会覆盖），
-	// 用 (SELECT MAX(id) FROM items) 在 BEGIN IMMEDIATE 独占写锁下绝对唯一。
-	// 这里先单独执行插入并通过结果捕获，再拼装后续语句。
-	results, err := d.db.Transaction(ctx, stmts)
-	if err != nil {
-		return AssetItem{}, fmt.Errorf("写入条目失败: %w", err)
-	}
-	newID := results[0].LastInsertID
-
-	rec.item.ID = dbItemID(newID)
-
-	// 标签 + OCR 正文 + FTS 行：同一事务内完成，保证索引一致。
-	stmts2 := []sqlite.Statement{}
-	if rec.item.OCR.Kind != OCRStatusNotApplicable || rec.ocrText != "" {
-		stmts2 = append(stmts2, sqlite.Statement{
-			SQL:  `INSERT OR REPLACE INTO ocr_text(item_id, text) VALUES (?, ?)`,
-			Args: []any{newID, rec.ocrText},
+	tags := append([]string(nil), rec.item.Tags...)
+	slices.Sort(tags)
+	for _, tag := range tags {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `INSERT OR IGNORE INTO tags(name) VALUES (?)`,
+			Args: []any{tag},
 		})
 	}
-	stmts2 = itemTagIDs(stmts2, rec.item)
-	stmts2 = append(stmts2, sqlite.Statement{
-		SQL:  `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
-		Args: []any{newID, buildItemFTSBody(rec.item)},
-	})
-	if _, err := d.db.Transaction(ctx, stmts2); err != nil {
-		return AssetItem{}, fmt.Errorf("写入条目标签与索引失败: %w", err)
+	for _, tag := range tags {
+		stmts = append(stmts, sqlite.Statement{
+			SQL: `INSERT OR IGNORE INTO item_tags(item_id, tag_id)
+SELECT (SELECT MAX(id) FROM items), (SELECT id FROM tags WHERE name = ?)`,
+			Args: []any{tag},
+		})
 	}
+	if rec.item.OCR.Kind == OCRStatusReady && rec.ocrText != "" {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `INSERT OR REPLACE INTO ocr_text(item_id, text) VALUES ((SELECT MAX(id) FROM items), ?)`,
+			Args: []any{rec.ocrText},
+		})
+	}
+	stmts = append(stmts, sqlite.Statement{
+		SQL:  `INSERT INTO items_fts(rowid, body) VALUES ((SELECT MAX(id) FROM items), ?)`,
+		Args: []any{buildItemFTSBody(rec.item, rec.body)},
+	})
+
+	results, err := d.db.Transaction(ctx, stmts)
+	if err != nil {
+		return AssetItem{}, fmt.Errorf("写入条目与索引失败: %w", err)
+	}
+	rec.item.ID = dbItemID(results[0].LastInsertID)
 	return rec.item, nil
 }
 
@@ -74,21 +78,53 @@ func (d *dbStore) updateItemMutable(ctx context.Context, item AssetItem) error {
 	if id <= 0 {
 		return fmt.Errorf("条目尚未落库，无法更新: %s", item.ID)
 	}
-	stmts := []sqlite.Statement{
-		{SQL: `UPDATE items SET name = ?, note = ?, url = ?, updated_at = ? WHERE id = ?`,
-			Args: []any{item.Title, item.Note, item.SourceURL, time.Now().UnixMilli(), id}},
-		{SQL: `DELETE FROM item_tags WHERE item_id = ?`, Args: []any{id}},
-		{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
+	existingBody, err := d.queryItemBody(ctx, id)
+	if err != nil {
+		return err
 	}
+	updatedAtMs := item.UpdatedAt.UnixMilli()
+	if updatedAtMs <= 0 {
+		updatedAtMs = time.Now().UnixMilli()
+	}
+	stmts := []sqlite.Statement{}
+	if item.Kind == AssetKindNote {
+		existingBody = item.Note
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `UPDATE items SET name = ?, note = ?, body = ?, url = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{item.Title, nullableString(item.Note), nullableString(item.Note), nullableString(item.SourceURL), updatedAtMs, id},
+		})
+	} else {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `UPDATE items SET name = ?, note = ?, url = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{item.Title, nullableString(item.Note), nullableString(item.SourceURL), updatedAtMs, id},
+		})
+	}
+	stmts = append(stmts,
+		sqlite.Statement{SQL: `DELETE FROM item_tags WHERE item_id = ?`, Args: []any{id}},
+		sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
+	)
 	stmts = itemTagIDs(stmts, item)
 	stmts = append(stmts, sqlite.Statement{
 		SQL:  `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
-		Args: []any{id, buildItemFTSBody(item)},
+		Args: []any{id, buildItemFTSBody(item, existingBody)},
 	})
 	if _, err := d.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("更新条目失败: %w", err)
 	}
 	return nil
+}
+
+func (d *dbStore) queryItemBody(ctx context.Context, id int64) (string, error) {
+	rows, err := d.db.Query(ctx, `SELECT body FROM items WHERE id = ?`, id)
+	if err != nil {
+		return "", fmt.Errorf("读取条目正文失败: %w", err)
+	}
+	if len(rows.Values) > 0 && len(rows.Values[0]) > 0 {
+		if s, ok := rows.Values[0][0].(string); ok {
+			return s, nil
+		}
+	}
+	return "", nil
 }
 
 // setItemOCR 在单个事务里更新 OCR 状态/错误/尝试次数、ocr_text 与 FTS 行。
@@ -97,13 +133,21 @@ func (d *dbStore) setItemOCR(ctx context.Context, item AssetItem) error {
 	if id <= 0 {
 		return fmt.Errorf("条目尚未落库，无法写入 OCR 状态: %s", item.ID)
 	}
+	existingBody, err := d.queryItemBody(ctx, id)
+	if err != nil {
+		return err
+	}
 	ocrText := ""
 	if item.OCR.Kind == OCRStatusReady {
 		ocrText = item.OCR.Text
 	}
+	updatedAtMs := item.UpdatedAt.UnixMilli()
+	if updatedAtMs <= 0 {
+		updatedAtMs = time.Now().UnixMilli()
+	}
 	stmts := []sqlite.Statement{
 		{SQL: `UPDATE items SET ocr_status = ?, ocr_error = ?, ocr_attempts = ?, updated_at = ? WHERE id = ?`,
-			Args: []any{string(item.OCR.Kind), item.OCR.Error, item.OCR.Attempts, time.Now().UnixMilli(), id}},
+			Args: []any{string(item.OCR.Kind), nullableString(item.OCR.Error), item.OCR.Attempts, updatedAtMs, id}},
 		{SQL: `DELETE FROM ocr_text WHERE item_id = ?`, Args: []any{id}},
 	}
 	if ocrText != "" {
@@ -118,7 +162,7 @@ func (d *dbStore) setItemOCR(ctx context.Context, item AssetItem) error {
 	})
 	stmts = append(stmts, sqlite.Statement{
 		SQL:  `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
-		Args: []any{id, buildItemFTSBody(item)},
+		Args: []any{id, buildItemFTSBody(item, existingBody)},
 	})
 	if _, err := d.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("写入 OCR 状态失败: %w", err)
@@ -132,9 +176,10 @@ func (d *dbStore) softDeleteItem(ctx context.Context, id string, trashPath strin
 	if dbID <= 0 {
 		return fmt.Errorf("条目尚未落库，无法删除: %s", id)
 	}
+	nowMs := time.Now().UnixMilli()
 	stmts := []sqlite.Statement{
 		{SQL: `UPDATE items SET deleted_at = ?, trash_path = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
-			Args: []any{time.Now().UnixMilli(), trashPath, time.Now().UnixMilli(), dbID}},
+			Args: []any{nowMs, nullableString(trashPath), nowMs, dbID}},
 		{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}},
 	}
 	if _, err := d.db.Transaction(ctx, stmts); err != nil {
@@ -149,12 +194,16 @@ func (d *dbStore) restoreItem(ctx context.Context, item AssetItem) error {
 	if dbID <= 0 {
 		return fmt.Errorf("条目尚未落库，无法撤回: %s", item.ID)
 	}
+	existingBody, err := d.queryItemBody(ctx, dbID)
+	if err != nil {
+		return err
+	}
 	stmts := []sqlite.Statement{
 		{SQL: `UPDATE items SET deleted_at = NULL, trash_path = NULL, updated_at = ? WHERE id = ?`,
 			Args: []any{time.Now().UnixMilli(), dbID}},
 		{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}},
 		{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
-			Args: []any{dbID, buildItemFTSBody(item)}},
+			Args: []any{dbID, buildItemFTSBody(item, existingBody)}},
 	}
 	if _, err := d.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("撤回条目失败: %w", err)
@@ -180,7 +229,7 @@ func (d *dbStore) hardDeleteItem(ctx context.Context, id string) error {
 
 // loadAllItems 读取全部未软删除条目（含标签与 OCR），按 created_at 降序（新入库在前）。
 func (d *dbStore) loadAllItems(ctx context.Context, loc LibraryLocation) ([]AssetItem, error) {
-	rows, err := d.db.Query(ctx, `SELECT id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts
+	rows, err := d.db.Query(ctx, `SELECT id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts
 FROM items WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("读取条目列表失败: %w", err)
@@ -223,20 +272,37 @@ func assetItemFromRow(row []any) AssetItem {
 	if updated.IsZero() || updated.UnixMilli() <= 0 {
 		updated = created
 	}
-	return AssetItem{
+	kind := AssetKind(getStr(1))
+	body := getStr(9)
+	note := getStr(10)
+	if kind == AssetKindNote && note == "" && body != "" {
+		note = body
+	}
+	item := AssetItem{
 		ID:        dbItemID(getInt(0)),
-		Kind:      AssetKind(getStr(1)),
+		Kind:      kind,
 		Title:     getStr(4),
-		Note:      getStr(10),
+		Note:      note,
 		SourceURL: getStr(8),
 		CreatedAt: created,
 		UpdatedAt: updated,
 		OCR: OCRStatus{
-			Kind:     OCRStatusKind(getStr(13)),
-			Error:    getStr(14),
-			Attempts: int(getInt(15)),
+			Kind:     OCRStatusKind(getStr(14)),
+			Error:    getStr(15),
+			Attempts: int(getInt(16)),
 		},
 	}
+	switch kind {
+	case AssetKindLink:
+		item.AspectRatio = 1.38
+		item.DimensionsText = "网页书签"
+		item.FileSizeText = "—"
+	case AssetKindNote:
+		item.AspectRatio = 1.18
+		item.DimensionsText = fmt.Sprintf("%d 字", len([]rune(note)))
+		item.FileSizeText = fmt.Sprintf("%d KB", max(1, len(note)/1024))
+	}
+	return item
 }
 
 // fillItemFilePath 从落库列回填文件类条目的本地路径与展示字段（重开恢复用）。
@@ -258,30 +324,52 @@ func fillItemFilePath(item *AssetItem, row []any, loc LibraryLocation) {
 		return 0
 	}
 	relPath := getStr(3)
+	ext := getStr(5)
+	dbSize := getInt(6)
+	dbMissing := getInt(13)
 	if item.Title == "" {
 		item.Title = getStr(4)
 	}
 	if relPath == "" {
-		return // link/note：不落文件
+		return // link/note/测试夹具：不落文件
 	}
-	if strings.HasPrefix(relPath, "fixture://") || strings.HasPrefix(relPath, "link://") || strings.HasPrefix(relPath, "note://") {
-		return // 测试夹具与链接/笔记占位 rel_path：无真实文件
+	if dbSize > 0 && item.FileSizeText == "" {
+		item.FileSizeText = formatByteCount(dbSize)
+	}
+	if item.DimensionsText == "" {
+		extLabel := strings.ToUpper(strings.TrimPrefix(ext, "."))
+		if extLabel != "" {
+			item.DimensionsText = extLabel
+		} else if item.Kind == AssetKindImage {
+			item.DimensionsText = "本地图片"
+		} else {
+			item.DimensionsText = "本地文件"
+		}
+	}
+	if loc.RootPath == "" {
+		return
 	}
 	// 真实文件条目：按库根拼回绝对路径
 	item.LocalFilePath = filepath.Join(loc.RootPath, filepath.FromSlash(relPath))
+	if dbMissing != 0 {
+		item.FileHealth = FileHealth{Missing: true, ExpectedRelativePath: relPath}
+		return
+	}
 	if info, err := os.Stat(item.LocalFilePath); err == nil {
 		if item.FileSizeText == "" {
 			item.FileSizeText = formatByteCount(info.Size())
 		}
-		if item.DimensionsText == "" && item.Kind == AssetKindImage {
-			if _, dims := readImageDimensions(item.LocalFilePath); dims != "" {
+		if item.Kind == AssetKindImage {
+			if aspect, dims := readImageDimensions(item.LocalFilePath); dims != "" {
+				item.AspectRatio = aspect
 				item.DimensionsText = dims
+			} else if item.AspectRatio <= 0 {
+				item.AspectRatio = 1.28
 			}
 		}
 	} else {
 		item.FileHealth = FileHealth{Missing: true, ExpectedRelativePath: relPath}
 	}
-	_ = getInt(6)
 }
 
 // attachTagsAndOCR 为条目批量挂载标签与 OCR 正文。
@@ -404,7 +492,7 @@ func (d *dbStore) ftsSearchItems(ctx context.Context, keywords []string) ([]Asse
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	rows, err := d.db.Query(ctx, `SELECT id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts
+	rows, err := d.db.Query(ctx, `SELECT id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts
 FROM items WHERE deleted_at IS NULL AND id IN (`+placeholders+`) ORDER BY created_at DESC, id DESC`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("读取搜索结果失败: %w", err)

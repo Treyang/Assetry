@@ -68,6 +68,13 @@ func TestPersistenceRoundtripAcrossCloseAndReopen(t *testing.T) {
 		t.Fatalf("链接应识别为 link: %+v", link)
 	}
 
+	// 重复收容同一个链接与同一时刻多条笔记：验证 rel_path 为 NULL 不触发唯一索引冲突
+	dupLink := store.IngestTextOrURL("https://go.dev/doc", false)
+	if dupLink == nil || dupLink.Kind != AssetKindLink {
+		t.Fatalf("重复链接收容不应因唯一索引失败: %+v", dupLink)
+	}
+	store.DeleteItem(dupLink.ID)
+	store.lastDeleted = nil
 	// 写 OCR 结果（模拟 Helper 完成）
 	if err := store.SetItemOCR(imgID, OCRStatus{Kind: OCRStatusReady, Text: "海报主标题文字"}); err != nil {
 		t.Fatalf("写入 OCR 失败: %v", err)
@@ -303,12 +310,16 @@ func TestCorruptDetectionDoesNotPolluteBackupAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 重新挂载：应进入损坏待处理态，绝不把坏库复制进备份，绝不静默重建空库
+	// 重新挂载：应返回 false 并停留在引导窗展示损坏恢复卡片，绝不把坏库复制进备份，绝不静默重建空库
 	store2 := NewLibraryStore()
-	if !store2.SelectDirectory(root, false) {
-		t.Fatalf("重选挂载流程异常: %s", store2.OnboardingErrorMessage)
+	if store2.SelectDirectory(root, false) {
+		t.Fatal("损坏库未恢复前 SelectDirectory 应返回 false 以保持引导窗展示损坏卡片")
 	}
 	t.Cleanup(func() { store2.Close() })
+
+	if !store2.ShowOnboardingWindow || store2.HasActiveLibrary() {
+		t.Fatalf("损坏库未恢复前应保持引导窗打开且不视为已激活库: show=%v active=%v", store2.ShowOnboardingWindow, store2.HasActiveLibrary())
+	}
 
 	if !store2.CorruptState.IsActive {
 		t.Fatal("损坏库应进入损坏待处理状态")
@@ -367,8 +378,8 @@ func TestCorruptNoBackupReadOnlyProtection(t *testing.T) {
 	}
 
 	store2 := NewLibraryStore()
-	if !store2.SelectDirectory(root, false) {
-		t.Fatalf("挂载失败: %s", store2.OnboardingErrorMessage)
+	if store2.SelectDirectory(root, false) {
+		t.Fatal("损坏库未恢复前 SelectDirectory 应返回 false")
 	}
 	if !store2.CorruptState.IsActive || store2.CorruptState.LatestBackupPath != "" {
 		t.Fatalf("损坏状态异常: %+v", store2.CorruptState)
