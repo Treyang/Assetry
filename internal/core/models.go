@@ -1,19 +1,31 @@
 package core
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
-// AssetKind 表示灵感资产的高频载体类型（图片截图、文本/Prompt、网页链接）。
+// AssetKind 表示灵感资产的载体类型；按扩展名判定，未知扩展名归 other。
 type AssetKind string
 
 const (
-	AssetKindImage AssetKind = "image"
-	AssetKindText  AssetKind = "text"
-	AssetKindLink  AssetKind = "link"
+	AssetKindImage   AssetKind = "image"
+	AssetKindVideo   AssetKind = "video"
+	AssetKindAudio   AssetKind = "audio"
+	AssetKindPDF     AssetKind = "pdf"
+	AssetKindDoc     AssetKind = "doc"
+	AssetKindCode    AssetKind = "code"
+	AssetKindText    AssetKind = "text"
+	AssetKindWeb     AssetKind = "web"
+	AssetKindArchive AssetKind = "archive"
+	AssetKindLink    AssetKind = "link"
+	AssetKindNote    AssetKind = "note"
+	AssetKindOther   AssetKind = "other"
 )
 
-// AllAssetKinds 返回固定展示顺序的全部资产类型。
+// AllAssetKinds 返回侧栏固定展示顺序的全部资产类型。
 func AllAssetKinds() []AssetKind {
-	return []AssetKind{AssetKindImage, AssetKindText, AssetKindLink}
+	return []AssetKind{AssetKindImage, AssetKindText, AssetKindLink, AssetKindNote, AssetKindVideo, AssetKindAudio, AssetKindPDF, AssetKindDoc, AssetKindCode, AssetKindWeb, AssetKindArchive, AssetKindOther}
 }
 
 // DisplayName 返回中文完整类型名。
@@ -21,10 +33,26 @@ func (k AssetKind) DisplayName() string {
 	switch k {
 	case AssetKindImage:
 		return "图片与截图"
+	case AssetKindVideo:
+		return "视频"
+	case AssetKindAudio:
+		return "音频"
+	case AssetKindPDF:
+		return "PDF"
+	case AssetKindDoc:
+		return "文档"
+	case AssetKindCode:
+		return "代码"
 	case AssetKindText:
 		return "文本 / Prompt"
+	case AssetKindWeb:
+		return "网页"
+	case AssetKindArchive:
+		return "压缩包"
 	case AssetKindLink:
 		return "网页链接"
+	case AssetKindNote:
+		return "笔记片段"
 	default:
 		return "其他"
 	}
@@ -35,12 +63,54 @@ func (k AssetKind) ShortLabel() string {
 	switch k {
 	case AssetKindImage:
 		return "图片"
+	case AssetKindVideo:
+		return "视频"
+	case AssetKindAudio:
+		return "音频"
+	case AssetKindPDF:
+		return "PDF"
+	case AssetKindDoc:
+		return "文档"
+	case AssetKindCode:
+		return "代码"
 	case AssetKindText:
 		return "文本"
+	case AssetKindWeb:
+		return "网页"
+	case AssetKindArchive:
+		return "压缩包"
 	case AssetKindLink:
 		return "链接"
+	case AssetKindNote:
+		return "笔记"
 	default:
 		return "素材"
+	}
+}
+
+// AssetKindFromFileExt 按扩展名判定资产类型（未知扩展名归 other）。
+func AssetKindFromFileExt(ext string) AssetKind {
+	switch strings.ToLower(ext) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif", ".tiff", ".tif", ".gif", ".bmp":
+		return AssetKindImage
+	case ".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi":
+		return AssetKindVideo
+	case ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg":
+		return AssetKindAudio
+	case ".pdf":
+		return AssetKindPDF
+	case ".doc", ".docx", ".pages", ".rtf", ".ppt", ".pptx", ".key", ".xls", ".xlsx", ".numbers":
+		return AssetKindDoc
+	case ".go", ".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".java", ".kt", ".c", ".cpp", ".h", ".hpp", ".swift", ".sh", ".rb", ".php", ".sql":
+		return AssetKindCode
+	case ".txt", ".md", ".markdown", ".log":
+		return AssetKindText
+	case ".html", ".htm", ".mhtml":
+		return AssetKindWeb
+	case ".zip", ".7z", ".rar", ".tar", ".gz", ".bz2", ".xz":
+		return AssetKindArchive
+	default:
+		return AssetKindOther
 	}
 }
 
@@ -48,16 +118,20 @@ func (k AssetKind) ShortLabel() string {
 type OCRStatusKind string
 
 const (
-	OCRStatusReady         OCRStatusKind = "ready"
+	OCRStatusPending       OCRStatusKind = "pending"
 	OCRStatusProcessing    OCRStatusKind = "processing"
+	OCRStatusReady         OCRStatusKind = "ready"
 	OCRStatusNoText        OCRStatusKind = "no_text"
+	OCRStatusFailed        OCRStatusKind = "failed"
 	OCRStatusNotApplicable OCRStatusKind = "not_applicable"
 )
 
-// OCRStatus 封装识字状态与识别正文。
+// OCRStatus 封装识字状态、识别正文与失败信息。
 type OCRStatus struct {
-	Kind OCRStatusKind
-	Text string
+	Kind     OCRStatusKind
+	Text     string
+	Error    string
+	Attempts int
 }
 
 // ExtractedText 仅在 OCR 就绪且有正文时返回可读文本。

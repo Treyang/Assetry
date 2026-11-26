@@ -1,0 +1,610 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+)
+
+// TestPrepareLibraryStructureCreatesAllDirs 验证建库目录结构（files/ + .assetry/{thumbs,backups,tmp}）。
+func TestPrepareLibraryStructureCreatesAllDirs(t *testing.T) {
+	root := t.TempDir()
+	loc := NewLibraryLocation(root)
+	if err := PrepareLibraryStructure(loc); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{loc.FilesDirPath(), loc.MetaDirPath(), loc.ThumbsDirPath(), loc.BackupsDirPath(), loc.TmpDirPath()} {
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			t.Fatalf("目录未创建: %s (%v)", dir, err)
+		}
+	}
+}
+
+// TestPersistenceRoundtripAcrossCloseAndReopen 验证条目/标签/备注/OCR 跨 Close 重开完整恢复。
+func TestPersistenceRoundtripAcrossCloseAndReopen(t *testing.T) {
+	root := t.TempDir()
+	ext := t.TempDir() // 库外文件源
+
+	store := NewLibraryStore()
+	if !store.SelectDirectory(root, false) {
+		t.Fatalf("挂载失败: %s", store.OnboardingErrorMessage)
+	}
+
+	// 图片（库外复制进库，OCR pending）
+	imgSrc := filepath.Join(ext, "海报.png")
+	if err := os.WriteFile(imgSrc, []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	img := store.IngestFiles([]string{imgSrc}, false)
+	if len(img) != 1 {
+		t.Fatalf("图片入库失败: %v", img)
+	}
+	if img[0].OCR.Kind != OCRStatusPending {
+		t.Fatalf("新入库图片 OCR 应为 pending: got %s", img[0].OCR.Kind)
+	}
+	if _, err := os.Stat(filepath.Join(root, "files", "海报.png")); err != nil {
+		t.Fatalf("图片未复制进 files/: %v", err)
+	}
+	imgID := img[0].ID
+	store.AddTag(imgID, "设计")
+	store.AddTag(imgID, "排版")
+
+	// 笔记（文本片段）
+	note := store.IngestTextOrURL("分布式锁选型笔记：etcd 与 Redis 红锁对比", false)
+	if note == nil || note.Kind != AssetKindNote {
+		t.Fatalf("文本片段应识别为 note: %+v", note)
+	}
+	store.UpdateNote(note.ID, "编辑后的备注：Redlock 论战要点")
+
+	// 链接
+	link := store.IngestTextOrURL("https://go.dev/doc", false)
+	if link == nil || link.Kind != AssetKindLink {
+		t.Fatalf("链接应识别为 link: %+v", link)
+	}
+
+	// 写 OCR 结果（模拟 Helper 完成）
+	if err := store.SetItemOCR(imgID, OCRStatus{Kind: OCRStatusReady, Text: "海报主标题文字"}); err != nil {
+		t.Fatalf("写入 OCR 失败: %v", err)
+	}
+
+	// 关闭（checkpoint + close），重开同一目录
+	store.Close()
+
+	store2 := NewLibraryStore()
+	if !store2.SelectDirectory(root, false) {
+		t.Fatalf("重开挂载失败: %s", store2.OnboardingErrorMessage)
+	}
+	t.Cleanup(func() { store2.Close() })
+
+	if got := store2.TotalCount(); got != 3 {
+		t.Fatalf("重开后条目数不对: got %d want 3", got)
+	}
+
+	var imgItem, noteItem, linkItem *AssetItem
+	for _, it := range store2.Items() {
+		switch it.ID {
+		case imgID:
+			cp := it
+			imgItem = &cp
+		case note.ID:
+			cp := it
+			noteItem = &cp
+		case link.ID:
+			cp := it
+			linkItem = &cp
+		}
+	}
+	if imgItem == nil || noteItem == nil || linkItem == nil {
+		t.Fatalf("重开后 ID 未完整恢复: img=%v note=%v link=%v", imgItem, noteItem, linkItem)
+	}
+
+	if imgItem.OCR.Kind != OCRStatusReady || imgItem.OCR.Text != "海报主标题文字" {
+		t.Fatalf("OCR 状态与正文未恢复: %+v", imgItem.OCR)
+	}
+	if len(imgItem.Tags) != 2 || !containsTag(imgItem.Tags, "设计") || !containsTag(imgItem.Tags, "排版") {
+		t.Fatalf("标签未恢复: %v", imgItem.Tags)
+	}
+	if noteItem.Kind != AssetKindNote || noteItem.Note != "编辑后的备注：Redlock 论战要点" {
+		t.Fatalf("笔记备注未恢复: kind=%s note=%q", noteItem.Kind, noteItem.Note)
+	}
+	if linkItem.Kind != AssetKindLink || linkItem.SourceURL != "https://go.dev/doc" {
+		t.Fatalf("链接未恢复: %+v", linkItem)
+	}
+	if imgItem.LocalFilePath == "" {
+		t.Fatal("图片本地路径未恢复")
+	}
+
+	// 删除 + 撤回后再重开，验证软删除/撤回真实落库
+	store2.DeleteItem(noteItem.ID)
+	store2.UndoLastDelete()
+	store2.Close()
+
+	store3 := NewLibraryStore()
+	if !store3.SelectDirectory(root, false) {
+		t.Fatalf("第三次挂载失败: %s", store3.OnboardingErrorMessage)
+	}
+	t.Cleanup(func() { store3.Close() })
+	if got := store3.TotalCount(); got != 3 {
+		t.Fatalf("撤回后重开条目数不对: got %d want 3", got)
+	}
+	// 软删除不撤回的情况
+	store3.DeleteItem(noteItem.ID)
+	store3.Close()
+
+	store4 := NewLibraryStore()
+	if !store4.SelectDirectory(root, false) {
+		t.Fatalf("第四次挂载失败: %s", store4.OnboardingErrorMessage)
+	}
+	t.Cleanup(func() { store4.Close() })
+	if got := store4.TotalCount(); got != 2 {
+		t.Fatalf("软删除后重开条目数不对: got %d want 2", got)
+	}
+}
+
+func containsTag(tags []string, want string) bool {
+	for _, tag := range tags {
+		if tag == want {
+			return true
+		}
+	}
+	return false
+}
+
+// TestSameNameConflictSuffix 验证同名文件冲突生成「名 (2).ext」后缀（大小写不敏感）。
+func TestSameNameConflictSuffix(t *testing.T) {
+	root := t.TempDir()
+	ext := t.TempDir()
+
+	store := NewLibraryStore()
+	if !store.SelectDirectory(root, false) {
+		t.Fatalf("挂载失败: %s", store.OnboardingErrorMessage)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	srcA := filepath.Join(ext, "素材.png")
+	srcB := filepath.Join(ext, "素材.png")      // 同名不同路径
+	srcC := filepath.Join(ext, "素材 copy.png") // 独立第三张
+	for _, p := range []string{srcA, srcB, srcC} {
+		if err := os.WriteFile(p, []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, byte(len(p))}, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	created := store.IngestFiles([]string{srcA, srcB, srcC}, false)
+	if len(created) != 3 {
+		t.Fatalf("同名三文件应全部入库: got %d", len(created))
+	}
+	filesDir := store.CurrentLocation.FilesDirPath()
+	for _, name := range []string{"素材.png", "素材 (2).png", "素材 copy.png"} {
+		if _, err := os.Stat(filepath.Join(filesDir, name)); err != nil {
+			t.Fatalf("冲突后缀目标文件不存在: %s (%v)", name, err)
+		}
+	}
+
+	// 大小写不敏感判重：已入库 CASE.png 后，同名仅大小写不同的 case.png 也应生成后缀
+	if err := copyFileAtomic(srcA, filepath.Join(ext, "case.tmp"), filepath.Join(filesDir, "CASE.png")); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := resolveManagedTargetName(*store.CurrentLocation, "case.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved != "case (2).png" {
+		t.Fatalf("大小写不敏感判重失败: got %q want %q", resolved, "case (2).png")
+	}
+}
+
+// TestDailyBackupAndRetention 验证每日首开备份：当天不覆盖 + 跨 9 天只留最近 7 份。
+func TestDailyBackupAndRetention(t *testing.T) {
+	root := t.TempDir()
+	loc := NewLibraryLocation(root)
+	if err := PrepareLibraryStructure(loc); err != nil {
+		t.Fatal(err)
+	}
+
+	// 建一个真实库
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, loc.DatabasePath(), sqlite.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateDatabase(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	base := time.Date(2026, 11, 20, 9, 0, 0, 0, time.Local)
+
+	// 第一天首次打开：应建备份
+	created, _, err := BackupDatabaseOnOpen(loc, base)
+	if err != nil || !created {
+		t.Fatalf("首开备份失败: created=%v err=%v", created, err)
+	}
+	// 同一天再开：绝不覆盖
+	created2, _, err := BackupDatabaseOnOpen(loc, base.Add(3*time.Hour))
+	if err != nil || created2 {
+		t.Fatalf("同一天不应覆盖备份: created=%v err=%v", created2, err)
+	}
+	// 验证当天只有一份
+	if names, _ := listBackupNames(loc); len(names) != 1 || names[0] != "20261120.db" {
+		t.Fatalf("当日备份命名错误: %v", names)
+	}
+
+	// 跨 9 天：每天首开各生成一份
+	for i := 1; i <= 8; i++ {
+		day := base.AddDate(0, 0, i)
+		if _, _, err := BackupDatabaseOnOpen(loc, day); err != nil {
+			t.Fatalf("第 %d 天备份失败: %v", i, err)
+		}
+		if err := PruneBackups(loc); err != nil {
+			t.Fatalf("第 %d 天清理失败: %v", i, err)
+		}
+	}
+	names, err := listBackupNames(loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != BackupKeepCount {
+		t.Fatalf("备份保留份数错误: got %d want %d (%v)", len(names), BackupKeepCount, names)
+	}
+	// 共 9 天（20~28）只保留最近 7 份：22..28
+	wantOldest := "20261122.db"
+	if names[0] != wantOldest {
+		t.Fatalf("最旧备份应为 %s: got %s", wantOldest, names[0])
+	}
+	if names[len(names)-1] != "20261128.db" {
+		t.Fatalf("最新备份应为 20261128.db: got %s", names[len(names)-1])
+	}
+	// 20261120 与 20261121 应已被清理
+	for _, stale := range []string{"20261120.db", "20261121.db"} {
+		if _, err := os.Stat(filepath.Join(loc.BackupsDirPath(), stale)); !os.IsNotExist(err) {
+			t.Fatalf("超出保留份数的旧备份未清理: %s", stale)
+		}
+	}
+}
+
+// TestCorruptDetectionDoesNotPolluteBackupAndRestore 验证损坏检测不污染备份 + 从最近备份恢复。
+func TestCorruptDetectionDoesNotPolluteBackupAndRestore(t *testing.T) {
+	root := t.TempDir()
+
+	// 正常建库并写入一条数据
+	store := NewLibraryStore()
+	if !store.SelectDirectory(root, false) {
+		t.Fatalf("挂载失败: %s", store.OnboardingErrorMessage)
+	}
+	if item := store.IngestTextOrURL("损坏测试前的重要笔记", false); item == nil {
+		t.Fatal("写入测试条目失败")
+	}
+	// 备份目录手动放一份“昨天的备份”（保证日期早于今天，避免当天不覆盖规则误判）
+	loc := *store.CurrentLocation
+	yesterday := time.Now().AddDate(0, 0, -1)
+	backupPath := filepath.Join(loc.BackupsDirPath(), yesterday.Format("20060102")+".db")
+	if err := copyFileAtomic(loc.DatabasePath(), filepath.Join(loc.TmpDirPath(), "seed.tmp"), backupPath); err != nil {
+		t.Fatal(err)
+	}
+	// 把昨日备份里的数据补齐（直接用当天的库复制是不含最新写入的，重新用 store 生成一份）
+	store.Close()
+	if err := copyFileAtomic(loc.DatabasePath(), filepath.Join(loc.TmpDirPath(), "seed2.tmp"), backupPath); err != nil {
+		t.Fatal(err)
+	}
+	// 验证备份可读
+	if err := CheckDatabaseFile(backupPath); err != nil {
+		t.Fatalf("昨日备份应可用: %v", err)
+	}
+
+	// 破坏主库文件
+	if err := os.WriteFile(loc.DatabasePath(), []byte("SQLite format 3\x00但是后面全是垃圾数据 garbage garbage garbage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 重新挂载：应进入损坏待处理态，绝不把坏库复制进备份，绝不静默重建空库
+	store2 := NewLibraryStore()
+	if !store2.SelectDirectory(root, false) {
+		t.Fatalf("重选挂载流程异常: %s", store2.OnboardingErrorMessage)
+	}
+	t.Cleanup(func() { store2.Close() })
+
+	if !store2.CorruptState.IsActive {
+		t.Fatal("损坏库应进入损坏待处理状态")
+	}
+	if store2.CorruptState.LatestBackupPath == "" {
+		t.Fatal("损坏状态应携带最新可用备份路径")
+	}
+	if store2.IsLibraryReadOnly {
+		t.Fatal("初始挂载损坏库时不应自动切只读保护模式（由用户选择）")
+	}
+
+	// 当天不应出现被污染的备份（backups 里仍只有昨天那份）
+	if names, _ := listBackupNames(loc); len(names) != 1 {
+		t.Fatalf("损坏库被复制进了备份目录: %v", names)
+	}
+
+	// 从最近备份恢复
+	if !store2.RestoreFromLatestBackup() {
+		t.Fatalf("从备份恢复失败: %s", store2.CorruptState.ErrorText)
+	}
+	if store2.TotalCount() != 1 {
+		t.Fatalf("恢复后条目数不对: got %d want 1", store2.TotalCount())
+	}
+	if store2.CorruptState.IsActive {
+		t.Fatal("恢复成功后损坏状态应清除")
+	}
+	// 坏文件应改名留存
+	matches, _ := filepath.Glob(loc.DatabasePath() + ".corrupt-*")
+	if len(matches) == 0 {
+		t.Fatal("损坏主库未改名留存备查")
+	}
+}
+
+// TestCorruptNoBackupReadOnlyProtection 验证无备份时只读保护模式拦截写入。
+func TestCorruptNoBackupReadOnlyProtection(t *testing.T) {
+	root := t.TempDir()
+	store := NewLibraryStore()
+	if !store.SelectDirectory(root, false) {
+		t.Fatalf("挂载失败: %s", store.OnboardingErrorMessage)
+	}
+	if store.IngestTextOrURL("无备份场景测试", false) == nil {
+		t.Fatal("写入失败")
+	}
+	loc := *store.CurrentLocation
+	store.Close()
+
+	// 清空备份目录，然后损坏主库
+	if err := os.RemoveAll(loc.BackupsDirPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(loc.BackupsDirPath(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(loc.DatabasePath(), []byte("这不是一个 SQLite 数据库"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store2 := NewLibraryStore()
+	if !store2.SelectDirectory(root, false) {
+		t.Fatalf("挂载失败: %s", store2.OnboardingErrorMessage)
+	}
+	if !store2.CorruptState.IsActive || store2.CorruptState.LatestBackupPath != "" {
+		t.Fatalf("损坏状态异常: %+v", store2.CorruptState)
+	}
+
+	// 只读保护模式打开（打不开则空列表只读展示）
+	if !store2.OpenInReadOnlyProtection() {
+		t.Fatal("只读保护模式应成功进入")
+	}
+	if !store2.IsLibraryReadOnly {
+		t.Fatal("应处于只读保护模式")
+	}
+
+	// 所有写操作被拦截并给出中文提示
+	if item := store2.IngestTextOrURL("尝试写入", false); item != nil {
+		t.Fatal("只读模式不应允许收容文本")
+	}
+	if !strings.Contains(store2.MainBannerToast, "只读保护模式") {
+		t.Fatalf("只读拦截提示缺失: %q", store2.MainBannerToast)
+	}
+	store2.UpdateTitle("a-1", "尝试改标题")
+	if !strings.Contains(store2.MainBannerToast, "只读保护模式") {
+		t.Fatalf("只读编辑拦截提示缺失: %q", store2.MainBannerToast)
+	}
+	t.Cleanup(func() { store2.Close() })
+}
+
+// TestStartupCleansTmpDir 验证每次可写打开库时清空 .assetry/tmp/ 残留。
+func TestStartupCleansTmpDir(t *testing.T) {
+	root := t.TempDir()
+	store := NewLibraryStore()
+	if !store.SelectDirectory(root, false) {
+		t.Fatalf("挂载失败: %s", store.OnboardingErrorMessage)
+	}
+	loc := *store.CurrentLocation
+	store.Close()
+
+	// 人为放残留临时文件（含子目录）
+	junkFile := filepath.Join(loc.TmpDirPath(), "ingest-123.tmp")
+	if err := os.WriteFile(junkFile, []byte("残留"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	junkDir := filepath.Join(loc.TmpDirPath(), "stale-dir")
+	if err := os.MkdirAll(junkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// files/ 放一个真实文件，验证 tmp 清理不会误伤
+	guardFile := filepath.Join(loc.FilesDirPath(), "real.txt")
+	if err := os.WriteFile(guardFile, []byte("真实文件"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store2 := NewLibraryStore()
+	if !store2.SelectDirectory(root, false) {
+		t.Fatalf("重开失败: %s", store2.OnboardingErrorMessage)
+	}
+	t.Cleanup(func() { store2.Close() })
+
+	if _, err := os.Stat(junkFile); !os.IsNotExist(err) {
+		t.Fatalf("tmp 残留文件未清理: %v", err)
+	}
+	if _, err := os.Stat(junkDir); !os.IsNotExist(err) {
+		t.Fatalf("tmp 残留目录未清理: %v", err)
+	}
+	if _, err := os.Stat(guardFile); err != nil {
+		t.Fatalf("files/ 真实文件被误删: %v", err)
+	}
+}
+
+// TestSelfCheckRunsRealMigrateAndQuickCheck 验证 SelfCheck 在 :memory: 真实跑通 V1 建表迁移。
+func TestSelfCheckRunsRealMigrateAndQuickCheck(t *testing.T) {
+	if err := SelfCheck(); err != nil {
+		t.Fatalf("SelfCheck 未通过: %v", err)
+	}
+}
+
+// TestMigrationIdempotent 验证迁移幂等：已迁移库重复执行不报错不重复建表。
+func TestMigrationIdempotent(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "migrate.sqlite"), sqlite.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := MigrateDatabase(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateDatabase(ctx, db); err != nil {
+		t.Fatalf("重复迁移应幂等: %v", err)
+	}
+	// user_version 正确写入
+	rows, err := db.Query(ctx, "PRAGMA user_version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rows.Values[0][0].(int64); got != DatabaseUserVersion {
+		t.Fatalf("user_version 不对: got %d want %d", got, DatabaseUserVersion)
+	}
+}
+
+// TestFTSTokenizeAndMatch 验证中文单字切分与 FTS 短语查询。
+func TestFTSTokenizeAndMatch(t *testing.T) {
+	tokenized := tokenizeForFTS("资产管家 assetry 2026")
+	if tokenized != "资 产 管 家 assetry 2026" {
+		t.Fatalf("中文单字切分错误: %q", tokenized)
+	}
+
+	store := newTestLibraryStore(t)
+	store.IngestTextOrURL("资管产品净值曲线研究笔记", false)
+
+	// 两字中文查询
+	store.SearchQuery = "净值"
+	if got := store.FilteredItems(); len(got) != 1 {
+		t.Fatalf("两字中文查询未命中: %d", len(got))
+	}
+	// 单字中文查询
+	store.SearchQuery = "曲"
+	if got := store.FilteredItems(); len(got) != 1 {
+		t.Fatalf("单字中文查询未命中: %d", len(got))
+	}
+	// 不命中
+	store.SearchQuery = "不存在词"
+	if got := store.FilteredItems(); len(got) != 0 {
+		t.Fatalf("不应命中: %d", len(got))
+	}
+}
+
+// TestReadOnlyLibraryBlocksAllWrites 验证只读保护模式对所有写路径的拦截。
+func TestReadOnlyLibraryBlocksAllWrites(t *testing.T) {
+	store := newTestLibraryStore(t)
+	store.IngestTextOrURL("只读拦截测试条目", false)
+	item := store.Items()[0]
+
+	store.IsLibraryReadOnly = true
+
+	store.UpdateTitle(item.ID, "改标题")
+	if item2 := findItemByID(store, item.ID); item2 != nil && item2.Title == "改标题" {
+		t.Fatal("只读模式标题被修改")
+	}
+	store.AddTag(item.ID, "新标签")
+	if item2 := findItemByID(store, item.ID); item2 != nil && len(item2.Tags) != 0 {
+		t.Fatal("只读模式标签被添加")
+	}
+	store.DeleteItem(item.ID)
+	if store.TotalCount() != 1 {
+		t.Fatal("只读模式删除未被拦截")
+	}
+	if !strings.Contains(store.MainBannerToast, "只读保护模式") {
+		t.Fatalf("拦截提示缺失: %q", store.MainBannerToast)
+	}
+}
+
+func findItemByID(store *LibraryStore, id string) *AssetItem {
+	for _, it := range store.Items() {
+		if it.ID == id {
+			cp := it
+			return &cp
+		}
+	}
+	return nil
+}
+
+// TestLinkNoteDoNotCreateFiles 验证 link/note 不落文件（files/ 保持为空）。
+func TestLinkNoteDoNotCreateFiles(t *testing.T) {
+	root := t.TempDir()
+	store := NewLibraryStore()
+	if !store.SelectDirectory(root, false) {
+		t.Fatalf("挂载失败: %s", store.OnboardingErrorMessage)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	store.IngestTextOrURL("纯文本笔记内容", false)
+	store.IngestTextOrURL("https://example.com/page", false)
+
+	entries, err := os.ReadDir(store.CurrentLocation.FilesDirPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("link/note 不应落文件: %v", entries)
+	}
+}
+
+// TestAssetKindCoverage 验证全部类型判定与展示名。
+func TestAssetKindCoverage(t *testing.T) {
+	cases := map[string]AssetKind{
+		".png": AssetKindImage, ".mp4": AssetKindVideo, ".mp3": AssetKindAudio,
+		".pdf": AssetKindPDF, ".docx": AssetKindDoc, ".go": AssetKindCode,
+		".txt": AssetKindText, ".html": AssetKindWeb, ".zip": AssetKindArchive,
+		".unknown": AssetKindOther,
+	}
+	for ext, want := range cases {
+		if got := AssetKindFromFileExt(ext); got != want {
+			t.Fatalf("类型判定错误 %s: got %s want %s", ext, got, want)
+		}
+	}
+	for _, kind := range AllAssetKinds() {
+		if kind.DisplayName() == "" || kind.ShortLabel() == "" {
+			t.Fatalf("类型 %s 缺少中文展示名", kind)
+		}
+	}
+	// OCR 状态覆盖
+	for _, st := range []OCRStatusKind{OCRStatusPending, OCRStatusProcessing, OCRStatusReady, OCRStatusNoText, OCRStatusFailed, OCRStatusNotApplicable} {
+		if st == "" {
+			t.Fatalf("OCR 状态 %s 为空", st)
+		}
+	}
+}
+
+// TestNewImageOcrIsPendingNotFakeReady 验证新入库图片 OCR 为 pending，绝无假 ready 与占位正文。
+func TestNewImageOcrIsPendingNotFakeReady(t *testing.T) {
+	root := t.TempDir()
+	ext := t.TempDir()
+	store := NewLibraryStore()
+	if !store.SelectDirectory(root, false) {
+		t.Fatalf("挂载失败: %s", store.OnboardingErrorMessage)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	src := filepath.Join(ext, "测试图.png")
+	if err := os.WriteFile(src, []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	created := store.IngestFiles([]string{src}, false)
+	if len(created) != 1 {
+		t.Fatal("图片入库失败")
+	}
+	if created[0].OCR.Kind != OCRStatusPending {
+		t.Fatalf("新图 OCR 应为 pending: %s", created[0].OCR.Kind)
+	}
+	if created[0].OCR.Text != "" {
+		t.Fatalf("pending 状态不应带正文: %q", created[0].OCR.Text)
+	}
+	if strings.Contains(created[0].Note, "待 Swift Vision Helper") {
+		t.Fatalf("残留假正文占位文案: %q", created[0].Note)
+	}
+	_ = fmt.Sprint() // 保持 fmt 引用（失败信息使用）
+}

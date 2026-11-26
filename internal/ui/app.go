@@ -13,9 +13,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// LaunchOptions 控制启动模式，便于普通启动、示例体验与自动化真机核查。
+// LaunchOptions 控制启动模式，便于普通启动与自动化真机核查。
 type LaunchOptions struct {
-	StartWithDemo       bool
 	ExpandNotchOnLaunch bool
 	ForceOnboarding     bool
 }
@@ -55,10 +54,9 @@ type AppController struct {
 
 // Run 启动基于 Go (mygo) 原生 GPU 渲染的 assetry 桌面应用。
 func Run(opts LaunchOptions) error {
-	demoStart := opts.StartWithDemo && !opts.ForceOnboarding
 	ctrl := &AppController{
 		opts:    opts,
-		store:   core.NewLibraryStore(demoStart),
+		store:   core.NewLibraryStore(),
 		bitmaps: newBitmapCache(),
 	}
 
@@ -66,6 +64,7 @@ func Run(opts LaunchOptions) error {
 	mygo.App.OnWindowAllClosed(func() {})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		ctrl.quitting = true
+		ctrl.store.Close() // 退出前执行 WAL checkpoint 并关闭数据库连接
 	})
 
 	// 点击 Dock 图标时重新拉起主窗口（未绑库时呼出路径引导窗）
@@ -86,9 +85,6 @@ func Run(opts LaunchOptions) error {
 		}
 
 		if opts.ExpandNotchOnLaunch {
-			if !ctrl.store.HasActiveLibrary() {
-				ctrl.store.OpenDemoLibrary()
-			}
 			ctrl.store.IsNotchPinned = true
 			ctrl.store.ExpandNotch()
 			ctrl.syncNotchWindowBounds()
@@ -358,7 +354,7 @@ func (a *AppController) revealCurrentLibraryInFinder() {
 	if a.store.CurrentLocation != nil {
 		mygo.Shell.ShowItemInFolder(a.store.CurrentLocation.RootPath)
 	} else {
-		a.store.MainBannerToast = "当前是内存示例体验库，点击左上角库名即可切换并绑定真实的本地文件夹"
+		a.store.MainBannerToast = "尚未绑定资产库，点击左上角库名选择并绑定本地文件夹"
 	}
 }
 

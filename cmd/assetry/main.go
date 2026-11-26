@@ -4,27 +4,26 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"time"
 
 	"assetry/internal/core"
 	appui "assetry/internal/ui"
 )
 
 func main() {
-	check := flag.Bool("check", false, "执行无头健康自检后立即退出")
-	demo := flag.Bool("demo", false, "直接进入内置示例体验库")
+	check := flag.Bool("check", false, "执行无头健康自检（真实加载 SQLite 并跑通建表迁移）后立即退出")
 	expandNotch := flag.Bool("expand-notch", false, "启动后立即展开并钉住顶部刘海面板")
 	onboarding := flag.Bool("onboarding", false, "强制弹出首次目录路径引导窗")
 	flag.Parse()
 
 	if *check {
-		sampleCount := len(core.SampleItems(time.Now()))
-		fmt.Printf("%s %s (mygo) UI 原型健康自检通过（内置示例资产 %d 条）\n", core.AppName, core.AppVersion, sampleCount)
+		if err := core.SelfCheck(); err != nil {
+			log.Fatalf("健康自检未通过：%v", err)
+		}
+		fmt.Printf("%s %s (mygo) 健康自检通过（SQLite 原生库加载 + V1 建表迁移 + quick_check 全部成功）\n", core.AppName, core.AppVersion)
 		return
 	}
 
 	opts := appui.LaunchOptions{
-		StartWithDemo:       *demo,
 		ExpandNotchOnLaunch: *expandNotch,
 		ForceOnboarding:     *onboarding,
 	}

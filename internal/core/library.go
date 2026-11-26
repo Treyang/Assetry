@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -15,6 +16,9 @@ const (
 
 // RecommendedSubfolderName 是用户误选非空目录时默认推荐新建的隔离库子目录名。
 const RecommendedSubfolderName = "assetry-library"
+
+// MetaDirName 存放索引库、缩略图、每日备份与收容临时文件的隐藏元数据目录名。
+const MetaDirName = ".assetry"
 
 // LibraryLocation 描述用户指定的自包含资源库根目录布局，确保数据与程序安装路径完全解耦。
 type LibraryLocation struct {
@@ -30,14 +34,34 @@ func NewLibraryLocation(rawPath string) LibraryLocation {
 	return LibraryLocation{RootPath: cleaned}
 }
 
-// DatabasePath 返回库根目录下的本地 SQLite 索引路径。
+// DatabasePath 返回库内元数据目录下的本地 SQLite 索引路径。
 func (l LibraryLocation) DatabasePath() string {
-	return filepath.Join(l.RootPath, "assetry.sqlite")
+	return filepath.Join(l.MetaDirPath(), "assetry.sqlite")
 }
 
-// FilesDirPath 返回库根目录下的托管资产文件目录路径。
+// FilesDirPath 返回库根目录下平铺存放托管资产文件的目录路径。
 func (l LibraryLocation) FilesDirPath() string {
 	return filepath.Join(l.RootPath, "files")
+}
+
+// MetaDirPath 返回库根目录下的 assetry 元数据目录路径。
+func (l LibraryLocation) MetaDirPath() string {
+	return filepath.Join(l.RootPath, MetaDirName)
+}
+
+// ThumbsDirPath 返回缩略图输出目录路径。
+func (l LibraryLocation) ThumbsDirPath() string {
+	return filepath.Join(l.MetaDirPath(), "thumbs")
+}
+
+// BackupsDirPath 返回每日首开备份目录路径。
+func (l LibraryLocation) BackupsDirPath() string {
+	return filepath.Join(l.MetaDirPath(), "backups")
+}
+
+// TmpDirPath 返回收容临时文件目录路径（启动时清空）。
+func (l LibraryLocation) TmpDirPath() string {
+	return filepath.Join(l.MetaDirPath(), "tmp")
 }
 
 // DisplayName 返回末级文件夹名称供侧栏与刘海展示。
@@ -95,7 +119,7 @@ func ValidateDirectory(rawPath string) DirectoryValidationResult {
 	}
 
 	var effectiveCount int
-	var hasDB, hasFilesDir bool
+	var hasDB, hasMeta, hasFilesDir bool
 	for _, entry := range entries {
 		name := entry.Name()
 		if name == ".DS_Store" {
@@ -103,14 +127,18 @@ func ValidateDirectory(rawPath string) DirectoryValidationResult {
 		}
 		effectiveCount++
 		if name == "assetry.sqlite" {
+			// 兼容极早期原型：库根直接放 assetry.sqlite 的情况
 			hasDB = true
+		}
+		if name == MetaDirName && entry.IsDir() {
+			hasMeta = true
 		}
 		if name == "files" && entry.IsDir() {
 			hasFilesDir = true
 		}
 	}
 
-	if hasDB || hasFilesDir {
+	if hasDB || hasMeta || hasFilesDir {
 		return DirectoryValidationResult{Kind: DirectoryExistingLibrary, Location: loc, RawPath: loc.RootPath, ItemCount: effectiveCount}
 	}
 	if effectiveCount == 0 {
@@ -133,7 +161,95 @@ func PrepareLibraryStructure(loc LibraryLocation) error {
 	if err := os.MkdirAll(loc.FilesDirPath(), 0o755); err != nil {
 		return fmt.Errorf("创建 files 目录失败: %w", err)
 	}
+	if err := os.MkdirAll(loc.MetaDirPath(), 0o755); err != nil {
+		return fmt.Errorf("创建 %s 元数据目录失败: %w", MetaDirName, err)
+	}
+	if err := os.MkdirAll(loc.ThumbsDirPath(), 0o755); err != nil {
+		return fmt.Errorf("创建 thumbs 目录失败: %w", err)
+	}
+	if err := os.MkdirAll(loc.BackupsDirPath(), 0o755); err != nil {
+		return fmt.Errorf("创建 backups 目录失败: %w", err)
+	}
+	if err := os.MkdirAll(loc.TmpDirPath(), 0o755); err != nil {
+		return fmt.Errorf("创建 tmp 目录失败: %w", err)
+	}
 	return nil
+}
+
+// CleanTmpDir 清空收容临时目录下的残留文件（只处理 `<库>/.assetry/tmp/`，绝不触碰库外或 files/）。
+func CleanTmpDir(loc LibraryLocation) error {
+	tmpDir := loc.TmpDirPath()
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("读取 tmp 目录失败: %w", err)
+	}
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(tmpDir, entry.Name())); err != nil {
+			return fmt.Errorf("清理 tmp 残留文件 %s 失败: %w", entry.Name(), err)
+		}
+	}
+	return nil
+}
+
+// IsWithinLibrary 判断目标路径是否位于库根目录内（含库根本身）。
+func IsWithinLibrary(loc LibraryLocation, path string) bool {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(loc.RootPath, abs)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// LatestBackup 返回每日备份目录中文件名日期最新的一份备份路径；无任何备份时返回空字符串。
+func LatestBackup(loc LibraryLocation) string {
+	names, err := listBackupNames(loc)
+	if err != nil || len(names) == 0 {
+		return ""
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	return filepath.Join(loc.BackupsDirPath(), names[0])
+}
+
+// listBackupNames 列出 backups 目录下全部 `YYYYMMDD.db` 备份文件名（升序）。
+func listBackupNames(loc LibraryLocation) ([]string, error) {
+	entries, err := os.ReadDir(loc.BackupsDirPath())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".db") {
+			continue
+		}
+		// 文件名主体必须是 8 位纯数字日期
+		datePart := strings.TrimSuffix(name, ".db")
+		if len(datePart) != 8 {
+			continue
+		}
+		valid := true
+		for _, r := range datePart {
+			if r < '0' || r > '9' {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 func isDirectoryWritable(dir string) bool {

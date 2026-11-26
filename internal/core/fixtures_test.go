@@ -1,6 +1,10 @@
 package core
 
-import "time"
+import (
+	"fmt"
+	"testing"
+	"time"
+)
 
 // SampleItems 生成 10 条覆盖不同宽高比、类型、OCR 文案与未打标状态的原型灵感素材。
 func SampleItems(ref time.Time) []AssetItem {
@@ -164,4 +168,49 @@ func SampleItems(ref time.Time) []AssetItem {
 			UpdatedAt:       ref.Add(-24 * time.Hour),
 		},
 	}
+}
+
+// newTestLibraryStore 在 t.TempDir() 上创建真实 SQLite 库并返回绑定好的 store（测试结束自动 Close）。
+func newTestLibraryStore(t testing.TB) *LibraryStore {
+	t.Helper()
+	root := t.TempDir()
+	store := NewLibraryStore()
+	store.SetClock(func() time.Time { return time.Now() })
+	if !store.SelectDirectory(root, false) {
+		t.Fatalf("挂载测试库失败: %s", store.OnboardingErrorMessage)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store
+}
+
+// writeSampleItemsIntoLibrary 把示例夹具真实写入测试库（生产二进制零示例数据，夹具只在 _test.go 存在）。
+func writeSampleItemsIntoLibrary(t testing.TB, store *LibraryStore, ref time.Time) []AssetItem {
+	t.Helper()
+	for i, sample := range SampleItems(ref) {
+		var rec itemRecord
+		rec.item = sample
+		rec.item.Tags = sample.Tags
+		rec.name = sample.Title
+		rec.body = sample.Note
+		// 夹具不落文件：给每条唯一 rel_path 占位（NULL 会违反唯一索引的 NULL 判定，改为唯一占位串）
+		rec.relPath = fmt.Sprintf("fixture://sample-%d", i+1)
+		switch sample.Kind {
+		case AssetKindLink:
+			rec.url = sample.SourceURL
+		case AssetKindText, AssetKindNote:
+			rec.url = ""
+		}
+		rec.ocrText = sample.OCR.Text
+		saved, err := store.insertItemRecord(rec)
+		if err != nil {
+			t.Fatalf("写入示例条目失败: %v", err)
+		}
+		// 同步示例的 OCR 状态（insertItemRecord 默认写 pending）
+		if sample.OCR.Kind != OCRStatusPending {
+			if err := store.SetItemOCR(saved.ID, sample.OCR); err != nil {
+				t.Fatalf("写入示例 OCR 状态失败: %v", err)
+			}
+		}
+	}
+	return store.Items()
 }

@@ -1,0 +1,283 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+)
+
+// DatabaseUserVersion 当前库结构版本；历史迁移脚本一旦落盘严禁修改。
+const DatabaseUserVersion = 1
+
+// v1MigrationStatements 按执行顺序逐条列出 V1 建表与建索引语句（每条 Statement 只放单条 SQL）。
+var v1MigrationStatements = []sqlite.Statement{
+	{SQL: `CREATE TABLE items (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind          TEXT NOT NULL,
+    storage       TEXT CHECK (storage IN ('managed','in_place','linked')),
+    rel_path      TEXT,
+    name          TEXT NOT NULL,
+    ext           TEXT,
+    size          INTEGER NOT NULL DEFAULT 0,
+    mtime         INTEGER,
+    inode         INTEGER,
+    sha256        TEXT,
+    source_path   TEXT,
+    url           TEXT,
+    body          TEXT,
+    note          TEXT,
+    created_at    INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL,
+    deleted_at    INTEGER,
+    trash_path    TEXT,
+    missing       INTEGER NOT NULL DEFAULT 0,
+    ocr_status    TEXT NOT NULL DEFAULT 'pending',
+    ocr_error     TEXT,
+    ocr_attempts  INTEGER NOT NULL DEFAULT 0,
+    thumb_status  TEXT NOT NULL DEFAULT 'pending'
+)`},
+	{SQL: `CREATE TABLE tags (
+    id    INTEGER PRIMARY KEY,
+    name  TEXT NOT NULL COLLATE NOCASE UNIQUE
+)`},
+	{SQL: `CREATE TABLE item_tags (
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    tag_id  INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (item_id, tag_id)
+)`},
+	{SQL: `CREATE TABLE ocr_text (
+    item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    text    TEXT NOT NULL
+)`},
+	{SQL: `CREATE TABLE meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+)`},
+	{SQL: `CREATE VIRTUAL TABLE items_fts USING fts5(body)`},
+	{SQL: `CREATE INDEX idx_items_kind ON items(kind)`},
+	{SQL: `CREATE INDEX idx_items_name ON items(name)`},
+	{SQL: `CREATE INDEX idx_items_missing ON items(missing)`},
+	{SQL: `CREATE INDEX idx_items_deleted ON items(deleted_at)`},
+	{SQL: `CREATE INDEX idx_items_ocr_status ON items(ocr_status)`},
+	{SQL: `CREATE INDEX idx_items_thumb_status ON items(thumb_status)`},
+	{SQL: `CREATE INDEX idx_item_tags_tag ON item_tags(tag_id)`},
+	{SQL: `CREATE UNIQUE INDEX idx_items_rel_path ON items(rel_path) WHERE rel_path IS NOT NULL AND deleted_at IS NULL`},
+}
+
+// SelfCheck 无头健康自检：真实加载 mygo/plugins/sqlite，在 :memory: 跑通 V1 建表迁移并执行 quick_check。
+func SelfCheck() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	db, err := sqlite.Open(ctx, ":memory:", sqlite.OpenOptions{BusyTimeout: 5 * time.Second})
+	if err != nil {
+		return fmt.Errorf("加载 SQLite 原生库失败: %w", err)
+	}
+	defer db.Close()
+
+	if err := applyConnectionPragmas(ctx, db); err != nil {
+		return err
+	}
+	if err := MigrateDatabase(ctx, db); err != nil {
+		return err
+	}
+	rows, err := db.Query(ctx, "PRAGMA quick_check")
+	if err != nil {
+		return fmt.Errorf("自检库完整性检查执行失败: %w", err)
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 || fmt.Sprint(rows.Values[0][0]) != "ok" {
+		return fmt.Errorf("自检库完整性检查未通过: %v", rows.Values)
+	}
+	return nil
+}
+
+// applyConnectionPragmas 在可写连接上统一设置 WAL、同步与外键约束。
+func applyConnectionPragmas(ctx context.Context, db *sqlite.DB) error {
+	if _, err := db.Query(ctx, "PRAGMA journal_mode = WAL"); err != nil {
+		return fmt.Errorf("设置 WAL 日志模式失败: %w", err)
+	}
+	if _, err := db.Query(ctx, "PRAGMA synchronous = NORMAL"); err != nil {
+		return fmt.Errorf("设置 NORMAL 同步模式失败: %w", err)
+	}
+	if _, err := db.Query(ctx, "PRAGMA foreign_keys = ON"); err != nil {
+		return fmt.Errorf("开启外键约束失败: %w", err)
+	}
+	return nil
+}
+
+// MigrateDatabase 按 user_version 执行尚未应用的迁移；user_version 使用字面量语句写入（不支持占位符）。
+func MigrateDatabase(ctx context.Context, db *sqlite.DB) error {
+	rows, err := db.Query(ctx, "PRAGMA user_version")
+	if err != nil {
+		return fmt.Errorf("读取库结构版本失败: %w", err)
+	}
+	version := 0
+	if len(rows.Values) > 0 && len(rows.Values[0]) > 0 {
+		if v, ok := rows.Values[0][0].(int64); ok {
+			version = int(v)
+		}
+	}
+	if version >= DatabaseUserVersion {
+		return nil
+	}
+	if version != 0 {
+		return fmt.Errorf("不支持的库结构版本: %d（当前程序仅支持 0 与 %d）", version, DatabaseUserVersion)
+	}
+
+	// 迁移整体放一个事务，保证建表原子性
+	if _, err := db.Transaction(ctx, v1MigrationStatements); err != nil {
+		return fmt.Errorf("V1 建表迁移失败: %w", err)
+	}
+	// PRAGMA user_version 不能带参数，直接用字面量
+	if _, err := db.Execute(ctx, fmt.Sprintf("PRAGMA user_version = %d", DatabaseUserVersion)); err != nil {
+		return fmt.Errorf("写入库结构版本失败: %w", err)
+	}
+	return nil
+}
+
+// quickCheck 在指定连接上执行 PRAGMA quick_check，返回 (是否通过, 首条信息)。
+func quickCheck(ctx context.Context, db *sqlite.DB) (bool, string) {
+	rows, err := db.Query(ctx, "PRAGMA quick_check")
+	if err != nil {
+		return false, fmt.Sprintf("完整性检查执行失败: %v", err)
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return false, "完整性检查无返回结果"
+	}
+	msg := fmt.Sprint(rows.Values[0][0])
+	return msg == "ok", msg
+}
+
+// CheckDatabaseFile 对库文件执行完整性与可打开性检查（不长期占用连接）。
+func CheckDatabaseFile(path string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{ReadOnly: true, BusyTimeout: 5 * time.Second})
+	if err != nil {
+		return fmt.Errorf("打开数据库失败: %w", err)
+	}
+	defer db.Close()
+	if ok, msg := quickCheck(ctx, db); !ok {
+		return fmt.Errorf("数据库完整性检查未通过: %s", msg)
+	}
+	return nil
+}
+
+// buildItemFTSBody 拼接条目全文并按中文单字预分词（供 items_fts 正文使用）。
+func buildItemFTSBody(item AssetItem) string {
+	raw := strings.Join([]string{
+		item.Title,
+		strings.Join(item.Tags, " "),
+		item.Note,
+		item.SourceURL,
+		ocrFTSText(item),
+	}, "\n")
+	return tokenizeForFTS(raw)
+}
+
+// ocrFTSText 返回进入 FTS 正文的 OCR 文本（ready 正文 + failed 错误信息，均取自真实落库状态）。
+func ocrFTSText(item AssetItem) string {
+	switch item.OCR.Kind {
+	case OCRStatusReady:
+		return item.OCR.Text
+	case OCRStatusFailed:
+		return item.OCR.Error
+	default:
+		return ""
+	}
+}
+
+// tokenizeForFTS 把中文按单字切开、其他词保留原词，用空格连接成 FTS5 友好正文。
+func tokenizeForFTS(s string) string {
+	var b strings.Builder
+	var word strings.Builder
+	flushWord := func() {
+		if word.Len() > 0 {
+			if b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(word.String())
+			word.Reset()
+		}
+	}
+	for _, r := range s {
+		if isCJKRune(r) {
+			flushWord()
+			if r == '　' { // 全角空格视为分隔
+				continue
+			}
+			if b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteRune(r)
+			continue
+		}
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			flushWord()
+			continue
+		}
+		word.WriteRune(r)
+	}
+	flushWord()
+	return b.String()
+}
+
+// isCJKRune 判断是否为中日韩统一表意文字或全角符号区段（字符级切分范围）。
+func isCJKRune(r rune) bool {
+	switch {
+	case r >= 0x2E80 && r <= 0x2FDF: // CJK 部首补充 / 康熙部首
+		return true
+	case r >= 0x3000 && r <= 0x303F: // CJK 标点
+		return true
+	case r >= 0x3040 && r <= 0x30FF: // 日文假名
+		return true
+	case r >= 0x3400 && r <= 0x4DBF: // CJK 扩展 A
+		return true
+	case r >= 0x4E00 && r <= 0x9FFF: // CJK 基本区
+		return true
+	case r >= 0xF900 && r <= 0xFAFF: // CJK 兼容表意
+		return true
+	case r >= 0xFF00 && r <= 0xFFEF: // 全角形式
+		return true
+	default:
+		return false
+	}
+}
+
+// itemTagIDs 生成条目标签的排序去重列表（大小写不敏感语义由 tags 表 COLLATE NOCASE 保证）。
+func itemTagIDs(stmts []sqlite.Statement, item AssetItem) []sqlite.Statement {
+	tags := append([]string(nil), item.Tags...)
+	sort.Strings(tags)
+	for _, tag := range tags {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `INSERT OR IGNORE INTO tags(name) VALUES (?)`,
+			Args: []any{tag},
+		})
+	}
+	for _, tag := range tags {
+		stmts = append(stmts, sqlite.Statement{
+			SQL: `INSERT OR IGNORE INTO item_tags(item_id, tag_id)
+SELECT ?, (SELECT id FROM tags WHERE name = ?)`,
+			Args: []any{itemDBID(item), tag},
+		})
+	}
+	return stmts
+}
+
+// itemDBID 从条目 ID 解析数字主键；无法解析返回 -1（内部使用前必须已落库）。
+func itemDBID(item AssetItem) int64 {
+	var id int64
+	if _, err := fmt.Sscanf(item.ID, "a-%d", &id); err != nil {
+		return -1
+	}
+	return id
+}
+
+// dbItemID 用数字主键生成条目 ID。
+func dbItemID(id int64) string {
+	return fmt.Sprintf("a-%d", id)
+}

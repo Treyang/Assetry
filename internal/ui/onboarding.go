@@ -47,8 +47,11 @@ func (a *AppController) renderOnboardingView(c *ui.Context) {
 			})
 		}
 
-		// 非空目录二次确认卡 OR 常规选择入口
-		if a.store.PendingNonEmptyConfirmPath != "" {
+		// 数据库损坏待处理：恢复 / 只读打开 / 重选三选一（绝不静默清空重建）
+		if a.store.CorruptState.IsActive {
+			a.renderDatabaseCorruptCard(c)
+		} else if a.store.PendingNonEmptyConfirmPath != "" {
+			// 非空目录二次确认卡 OR 常规选择入口
 			a.renderNonEmptyConfirmCard(c)
 		} else {
 			a.renderOnboardingMainActions(c)
@@ -80,7 +83,7 @@ func (a *AppController) renderOnboardingView(c *ui.Context) {
 
 		ui.Box(c).Grow(1)
 
-		ui.Text(c, "v0.1 UI 原型期：Go (mygo) 原生桌面壳 + 独立 Swift Apple Vision OCR Helper（尚未落盘 SQLite）。").
+		ui.Text(c, "v0.1：Go (mygo) 原生桌面壳 + 独立 Swift Apple Vision OCR Helper；索引已落盘 SQLite，每日首次打开自动备份，保留最近 7 份。").
 			FontSize(11).Wrap().TextColor(ColorTextMuted)
 	})
 }
@@ -147,26 +150,57 @@ func (a *AppController) renderOnboardingMainActions(c *ui.Context) {
 			})
 			ui.Text(c, "›").FontSize(18).TextColor(ColorTextMuted)
 		})
+	})
+}
 
-		// 次卡片：先逛逛内置示例体验库
-		demoCard := ui.Row(c.Key("open-demo")).FillWidth().Padding(14).Gap(14).AlignItems(ui.Center).
-			Radius(12).Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
-		if demoCard.Hovered() {
-			demoCard.Background(ColorSidebarSurface)
+// renderDatabaseCorruptCard 渲染数据库损坏待处理卡片：从备份恢复 / 只读打开 / 重选文件夹。
+func (a *AppController) renderDatabaseCorruptCard(c *ui.Context) {
+	cs := a.store.CorruptState
+	ui.Column(c).FillWidth().Padding(14).Gap(10).Radius(12).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
+		ui.Text(c, "资产库索引数据库损坏").FontSize(14).Bold().TextColor(ColorDangerText)
+		ui.Text(c, fmt.Sprintf("%s。为保护数据，assetry 不会自动清空重建空库，也不会把损坏文件复制进备份。", cs.ErrorText)).
+			FontSize(12).LineHeight(1.4).Wrap().TextColor(ColorDangerAccent)
+
+		if cs.LatestBackupPath != "" {
+			ui.Text(c, fmt.Sprintf("检测到最近可用备份：%s", cs.LatestBackupPath)).
+				FontSize(11.5).Wrap().TextColor(ColorTextSecondary)
+		} else {
+			ui.Text(c, "没有可用的每日备份：恢复后仅能保留文件本体，标签、备注与 OCR 文字无法还原。").
+				FontSize(11.5).Wrap().TextColor(ColorTextSecondary)
 		}
-		if demoCard.Clicked() {
-			a.store.OpenDemoLibrary()
-			a.onLibraryBound()
-		}
-		demoCard.Children(func() {
-			ui.Box(c).Size(40, 40).Radius(9).Background(ColorTextPrimary.Alpha(0.06)).Center().Children(func() {
-				ui.Text(c, "✦").FontSize(16).TextColor(ColorTextPrimary)
+
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			if cs.LatestBackupPath != "" {
+				restoreBtn := ui.Box(c.Key("corrupt-restore")).Grow(1).Padding(8, 12).Radius(8).Background(ColorDangerAccent).Center().Cursor(ui.CursorPointer)
+				if restoreBtn.Clicked() {
+					if a.store.RestoreFromLatestBackup() {
+						a.onLibraryBound()
+					}
+				}
+				restoreBtn.Children(func() {
+					ui.Text(c, "从最近备份恢复（推荐）").FontSize(12).Bold().TextColor(ColorWhite)
+				})
+			}
+
+			roBtn := ui.Box(c.Key("corrupt-readonly")).Padding(8, 12).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
+			if roBtn.Clicked() {
+				if a.store.OpenInReadOnlyProtection() {
+					a.onLibraryBound()
+				}
+			}
+			roBtn.Children(func() {
+				ui.Text(c, "只读保护模式打开").FontSize(12).TextColor(ColorTextPrimary)
 			})
-			ui.Column(c).Grow(1).Gap(3).Children(func() {
-				ui.Text(c, "先逛逛内置示例体验库").FontSize(14).Bold().TextColor(ColorTextPrimary)
-				ui.Text(c, "无需建目录，立即载入 10 条图文/Prompt 原型灵感体验刘海与瀑布流").FontSize(12).TextColor(ColorTextMuted)
+
+			reBtn := ui.Box(c.Key("corrupt-repick")).Padding(8, 10).Radius(8).Cursor(ui.CursorPointer)
+			if reBtn.Clicked() {
+				a.store.ResetToOnboarding()
+				a.store.CorruptState = core.DatabaseCorruptState{}
+				a.chooseLibraryFolderAsync()
+			}
+			reBtn.Children(func() {
+				ui.Text(c, "重新选").FontSize(12).TextColor(ColorTextMuted)
 			})
-			ui.Text(c, "→").FontSize(15).TextColor(ColorTextMuted)
 		})
 	})
 }

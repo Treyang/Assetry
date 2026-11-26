@@ -131,17 +131,13 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 			}
 			switcher.Children(func() {
 				ui.Box(c).Size(24, 24).Radius(7).Background(ColorNotchBlack).Center().Children(func() {
-					glyph := "库"
-					if a.store.IsDemoLibrary {
-						glyph = "✦"
-					}
-					ui.Text(c, glyph).FontSize(11).Bold().TextColor(ColorNotchTeal)
+					ui.Text(c, "库").FontSize(11).Bold().TextColor(ColorNotchTeal)
 				})
 				ui.Column(c).Grow(1).Gap(1).Children(func() {
 					ui.Text(c, a.store.LibraryDisplayName()).FontSize(12).Bold().TextColor(ColorTextPrimary).NoWrap()
 					sub := "本地文件夹"
-					if a.store.IsDemoLibrary {
-						sub = "示例体验库"
+					if a.store.IsLibraryReadOnly {
+						sub = "只读保护模式"
 					}
 					ui.Text(c, sub).FontSize(9.5).TextColor(ColorTextMuted).NoWrap()
 				})
@@ -573,12 +569,13 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 					ui.Text(c, "选择文件导入").FontSize(12).Bold().TextColor(ColorWhite)
 				})
 
-				demo := ui.Box(c.Key("empty-load-demo")).Padding(8, 14).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
-				if demo.Clicked() {
-					a.store.LoadSampleItemsIntoCurrentLibrary()
+				note := ui.Box(c.Key("empty-quick-note")).Padding(8, 14).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
+				if note.Clicked() {
+					a.quickNoteModalDraft = ""
+					a.isQuickNoteModalOpen = true
 				}
-				demo.Children(func() {
-					ui.Text(c, "载入 10 条示例素材先体验").FontSize(12).TextColor(ColorTextPrimary)
+				note.Children(func() {
+					ui.Text(c, "记一条文字 / 链接").FontSize(12).TextColor(ColorTextPrimary)
 				})
 			})
 		}
@@ -787,6 +784,10 @@ func (a *AppController) renderInspector(c *ui.Context) {
 								}
 							})
 							switch item.OCR.Kind {
+							case core.OCRStatusPending:
+								ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
+									ui.Text(c, "已排队等待 Swift Vision Helper 识别，完成后自动可搜…").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
+								})
 							case core.OCRStatusReady:
 								ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
 									ui.Text(c, item.OCR.Text).FontSize(11.5).LineHeight(1.4).Wrap().Selectable().TextColor(ColorTextSecondary)
@@ -798,6 +799,11 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							case core.OCRStatusNoText:
 								ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite.Alpha(0.75)).Children(func() {
 									ui.Text(c, "已完成扫描：纯视觉构图，未检测到可读文字。").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
+								})
+							case core.OCRStatusFailed:
+								ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
+									ui.Text(c, "识别失败："+item.OCR.Error).FontSize(11.5).Wrap().TextColor(ColorDangerAccent)
+									ui.Text(c, fmt.Sprintf("已尝试 %d 次，可稍后在队列中手动重试。", max(1, item.OCR.Attempts))).FontSize(10.5).Wrap().TextColor(ColorTextMuted)
 								})
 							}
 						})
