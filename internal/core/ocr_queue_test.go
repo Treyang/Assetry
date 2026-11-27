@@ -240,14 +240,15 @@ func TestS4ReopenRequeuesInterruptedProcessing(t *testing.T) {
 	if got := queryText(t, reopened, `SELECT ocr_status FROM items WHERE id = ?`, parseDBID(job.ItemID)); got != string(OCRStatusPending) {
 		t.Fatalf("重开后应把 processing 复位为 pending: got %q", got)
 	}
-	if got := queryInt(t, reopened, `SELECT ocr_attempts FROM items WHERE id = ?`, parseDBID(job.ItemID)); got != 1 {
-		t.Fatalf("重启不应清零已有尝试次数: got %d want 1", got)
+	// 中断的领取不算真实尝试：attempts 从 1 回退到 0，避免中断烧掉重试预算
+	if got := queryInt(t, reopened, `SELECT ocr_attempts FROM items WHERE id = ?`, parseDBID(job.ItemID)); got != 0 {
+		t.Fatalf("中断的领取应回退 attempts（1→0）: got %d want 0", got)
 	}
 	if reloaded := s4FindItem(t, reopened, job.ItemID); reloaded.OCR.Kind != OCRStatusPending {
 		t.Fatalf("重开后内存条目也应为 pending: got %s", reloaded.OCR.Kind)
 	}
 
-	// 复位后能继续领取，attempts 累加到 2（真实尝试次数）
+	// 复位后能继续领取，attempts 从 0 累加到 1（首次真实尝试）
 	next, ok, err := reopened.NextOCRJob()
 	if err != nil || !ok {
 		t.Fatalf("复位后领取失败: ok=%v err=%v", ok, err)
@@ -255,8 +256,8 @@ func TestS4ReopenRequeuesInterruptedProcessing(t *testing.T) {
 	if next.ItemID != job.ItemID {
 		t.Fatalf("复位后应领到同一条任务: got %s want %s", next.ItemID, job.ItemID)
 	}
-	if got := queryInt(t, reopened, `SELECT ocr_attempts FROM items WHERE id = ?`, parseDBID(job.ItemID)); got != 2 {
-		t.Fatalf("重新领取后 attempts 应累加到 2: got %d", got)
+	if got := queryInt(t, reopened, `SELECT ocr_attempts FROM items WHERE id = ?`, parseDBID(job.ItemID)); got != 1 {
+		t.Fatalf("重新领取后 attempts 应为 1（首次真实尝试）: got %d", got)
 	}
 }
 
@@ -619,5 +620,50 @@ func TestS4OCRQueueBlocksReadOnlyLibrary(t *testing.T) {
 	}
 	if err := store.ResetInterruptedOCR(); err == nil {
 		t.Fatalf("只读库复位队列应报错")
+	}
+}
+
+// TestS4InterruptedClaimDoesNotBurnRetryBudget 是审查 B1 的回归：
+// 领取后被中断（进程被杀/切库）→ 重开复位 → 第一次真实失败必须回 pending（自动重试），
+// 不能因为中断时已把 attempts 烧到 2 而直接 failed。
+func TestS4InterruptedClaimDoesNotBurnRetryBudget(t *testing.T) {
+	store := newTestLibraryStore(t)
+	root := store.CurrentLocation.RootPath
+	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
+	if item == nil {
+		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+	}
+	// 第一次领取后不写结果，模拟识别中途进程被杀
+	if _, ok, err := store.NextOCRJob(); err != nil || !ok {
+		t.Fatalf("首次领取失败: ok=%v err=%v", ok, err)
+	}
+	store.Close()
+
+	reopened := NewLibraryStore()
+	reopened.SetTrashService(newTempTrashService(t))
+	t.Cleanup(func() { reopened.Close() })
+	if !reopened.SelectDirectory(root, true) {
+		t.Fatalf("重开同一库失败: %s", reopened.OnboardingErrorMessage)
+	}
+
+	// 重开后 helper 真实失败一次
+	reopened.SetOCRClient(&stubOCRClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
+		return OCRHelperResult{Status: "error", Code: OCRCodeDecodeFailed, Error: "图片损坏"}, nil
+	}})
+	if _, ok := runS4OCRWorkerOnce(t, reopened); !ok {
+		t.Fatalf("重开后应能领取任务")
+	}
+	got := s4FindItem(t, reopened, item.ID)
+	if got.OCR.Kind != OCRStatusPending {
+		t.Fatalf("中断后第一次真实失败应自动回 pending（享受重试），而不是直接 failed: got %s", got.OCR.Kind)
+	}
+
+	// 第二次再失败才进 failed
+	if _, ok := runS4OCRWorkerOnce(t, reopened); !ok {
+		t.Fatalf("自动重试应能再次领取")
+	}
+	got = s4FindItem(t, reopened, item.ID)
+	if got.OCR.Kind != OCRStatusFailed {
+		t.Fatalf("第二次失败应进入 failed: got %s", got.OCR.Kind)
 	}
 }

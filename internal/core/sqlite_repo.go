@@ -209,16 +209,14 @@ func buildItemFTSBody(item AssetItem, extraBody string) string {
 	return tokenizeForFTS(strings.Join(parts, "\n"))
 }
 
-// ocrFTSText 返回进入 FTS 正文的 OCR 文本（ready 正文 + failed 错误信息，均取自真实落库状态）。
+// ocrFTSText 返回进入 FTS 正文的 OCR 文本：仅 ready 的真实正文。
+// failed 的 ocr_error 是诊断信息（含路径、错误码、"超时"等），不属于用户内容，
+// 进入索引会让搜「超时」「timeout」误命中没有任何相关文字的图片，故一律不进 FTS。
 func ocrFTSText(item AssetItem) string {
-	switch item.OCR.Kind {
-	case OCRStatusReady:
+	if item.OCR.Kind == OCRStatusReady {
 		return item.OCR.Text
-	case OCRStatusFailed:
-		return item.OCR.Error
-	default:
-		return ""
 	}
+	return ""
 }
 
 // tokenizeForFTS 把中文按单字切开、其他词保留原词，用空格连接成 FTS5 友好正文。

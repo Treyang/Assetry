@@ -7,6 +7,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1087,20 +1088,41 @@ func relPathFromRoot(loc LibraryLocation, path string) string {
 	return filepath.ToSlash(rel)
 }
 
-// extractBodyForKind 为文本类资产抽取正文（前 256 KB；HTML 去标签）。
+// extractBodyForKind 为文本类资产抽取正文：读取前 256 KB（按 UTF-8 边界截断），HTML 先去标签再截断。
+// 超过 256 KB 的文件也保留前段入索引（不再整体放弃），与 spec「文本取前 256 KB 进搜索」一致。
 func extractBodyForKind(kind AssetKind, path string, info os.FileInfo) string {
-	if !isSearchableTextKind(kind) || info.Size() > 256*1024 {
+	if !isSearchableTextKind(kind) {
 		return ""
 	}
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
-	text := string(b)
+	defer f.Close()
+	// 多留 4 字节余量，避免在 UTF-8 多字节字符中间截断
+	const maxBodyBytes = 256 * 1024
+	b, err := io.ReadAll(io.LimitReader(f, maxBodyBytes+4))
+	if err != nil {
+		return ""
+	}
+	text := truncateUTF8Bytes(b, maxBodyBytes)
 	if kind == AssetKindWeb {
 		text = stripHTMLTags(text)
 	}
-	return truncateRunes(text, 4000)
+	return text
+}
+
+// truncateUTF8Bytes 把字节串截断到不超过 max，且不切断末尾的 UTF-8 多字节字符。
+func truncateUTF8Bytes(b []byte, max int) string {
+	if len(b) <= max {
+		return string(b)
+	}
+	cut := b[:max]
+	// 回退到合法 UTF-8 边界（最多回退 3 字节）
+	for len(cut) > 0 && !utf8.Valid(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return string(cut)
 }
 
 // isSearchableTextKind 判定哪些类型的正文会进入搜索。

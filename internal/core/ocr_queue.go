@@ -175,7 +175,9 @@ func (s *LibraryStore) ResetInterruptedOCR() error {
 	nowMs := s.nowFn().UnixMilli()
 	// 软删除行的 processing 也一起复位：撤回之后仍能重新识别，不会永久卡在识别中。
 	// processing 与 pending 在 FTS 里都不贡献正文，因此这条只改状态、不需要重建 FTS 行。
-	res, err := s.db.Execute(ctx, `UPDATE items SET ocr_status = ?, ocr_error = NULL, updated_at = ? WHERE ocr_status = ?`,
+	// attempts 回退 1：被中断的领取（退出/崩溃/切库）不算一次真实尝试，否则重开后第一次真实失败
+	// 就会因预算已被中断烧掉而直接 failed，契约里的「自动重试 1 次」被静默吞掉。保留更早的真实失败次数。
+	res, err := s.db.Execute(ctx, `UPDATE items SET ocr_status = ?, ocr_error = NULL, ocr_attempts = MAX(ocr_attempts - 1, 0), updated_at = ? WHERE ocr_status = ?`,
 		string(OCRStatusPending), nowMs, string(OCRStatusProcessing))
 	if err != nil {
 		msg := fmt.Errorf("重置遗留 OCR 任务失败: %w", err)
@@ -190,6 +192,9 @@ func (s *LibraryStore) ResetInterruptedOCR() error {
 		}
 		s.baseItems[i].OCR.Kind = OCRStatusPending
 		s.baseItems[i].OCR.Error = ""
+		if s.baseItems[i].OCR.Attempts > 0 {
+			s.baseItems[i].OCR.Attempts--
+		}
 		s.baseItems[i].UpdatedAt = s.nowFn()
 		memoryChanged++
 	}

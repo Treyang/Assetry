@@ -644,3 +644,66 @@ func BenchmarkS3TwoChar10k(b *testing.B) {
 		}
 	})
 }
+
+// TestS3FailedOCRDiagnosticNotSearchable 是审查 B2 的回归：
+// failed 的 ocr_error 是诊断信息（含「超时」「timeout」等），不是用户内容，进 FTS 会误命中。
+func TestS3FailedOCRDiagnosticNotSearchable(t *testing.T) {
+	store := newTestLibraryStore(t)
+	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
+	if item == nil {
+		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+	}
+	// 让图片两次失败进入 failed，错误信息含「timeout」「超时」
+	store.SetOCRClient(&stubOCRClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
+		return OCRHelperResult{Status: "error", Code: OCRCodeTimeout, Error: "识别超时 timeout"}, nil
+	}})
+	for i := 0; i < 2; i++ {
+		if _, ok := runS4OCRWorkerOnce(t, store); !ok {
+			t.Fatalf("第 %d 次领取失败", i+1)
+		}
+	}
+	if got := s4FindItem(t, store, item.ID); got.OCR.Kind != OCRStatusFailed {
+		t.Fatalf("两次失败应进入 failed: got %s", got.OCR.Kind)
+	}
+	// 搜诊断词不应命中这张图（文件名/备注里都没有）
+	assertSearchIDs(t, store, "timeout")
+	assertSearchIDs(t, store, "超时")
+}
+
+// TestS3LargeTextBodyFirst256KBSearchable 是审查 B3 的回归：
+// 超过 256 KB 的文本文件，前段关键词可命中、256 KB 之后的关键词不命中；不再整体放弃或只留 4000 字。
+func TestS3LargeTextBodyFirst256KBSearchable(t *testing.T) {
+	store := newTestLibraryStore(t)
+	root := store.CurrentLocation.RootPath
+
+	// 构造 >256 KB 文本：开头放 earlyword，第 20000 字附近放 midword（超过旧 4000 字上限），末尾放 lateword
+	var b strings.Builder
+	b.WriteString("earlyword ")
+	for b.Len() < 200*1024 {
+		b.WriteString("填充内容 padding text 普通词句 ")
+	}
+	b.WriteString(" midword ")
+	for b.Len() < 300*1024 {
+		b.WriteString("更多填充 more padding text 内容 ")
+	}
+	b.WriteString(" lateword")
+	path := root + "/files/big.md"
+	if err := os.MkdirAll(root+"/files", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(b.String()); got <= 256*1024 {
+		t.Fatalf("测试文件应超过 256 KB: got %d", got)
+	}
+
+	created := store.IngestFiles([]string{path}, false)
+	if len(created) != 1 {
+		t.Fatalf("大文本入库失败: %s", store.MainBannerToast)
+	}
+	id := created[0].ID
+	assertSearchIDs(t, store, "earlyword", id) // 开头命中
+	assertSearchIDs(t, store, "midword", id)   // 200KB 处（超过旧 4000 字上限）命中
+	assertSearchIDs(t, store, "lateword")      // 256KB 之后不命中
+}
