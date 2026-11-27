@@ -642,6 +642,8 @@ func (s *LibraryStore) openDatabase() error {
 		s.db = nil
 		return err
 	}
+	// 可写打开成功：上次进程遗留的 processing 任务放回 pending（队列以 SQLite 为准，失败时方法自带横幅提示）
+	s.ResetInterruptedOCR()
 	return nil
 }
 
