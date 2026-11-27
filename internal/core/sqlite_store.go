@@ -28,11 +28,11 @@ func nullableString(s string) any {
 // insertItem 在单个事务（BEGIN IMMEDIATE）里原子写入 items、标签、ocr_text 与 items_fts；返回带数字 ID 的落库条目。
 func (d *dbStore) insertItem(ctx context.Context, rec itemRecord) (AssetItem, error) {
 	stmts := []sqlite.Statement{
-		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
 			Args: []any{
 				string(rec.item.Kind), nullableString(rec.storage), nullableString(rec.relPath), rec.name, nullableString(rec.ext),
-				rec.size, rec.mtime, nullableString(rec.sourcePath), nullableString(rec.url), nullableString(rec.body), nullableString(rec.item.Note),
+				rec.size, rec.mtime, nullableString(rec.sha256), nullableString(rec.sourcePath), nullableString(rec.url), nullableString(rec.body), nullableString(rec.item.Note),
 				rec.item.CreatedAt.UnixMilli(), rec.item.UpdatedAt.UnixMilli(),
 				string(rec.item.OCR.Kind), nullableString(rec.item.OCR.Error), rec.item.OCR.Attempts,
 			}},
@@ -69,6 +69,9 @@ SELECT (SELECT MAX(id) FROM items), (SELECT id FROM tags WHERE name = ?)`,
 		return AssetItem{}, fmt.Errorf("写入条目与索引失败: %w", err)
 	}
 	rec.item.ID = dbItemID(results[0].LastInsertID)
+	rec.item.Storage = rec.storage
+	rec.item.RelativePath = rec.relPath
+	rec.item.Sha256 = rec.sha256
 	return rec.item, nil
 }
 
@@ -173,16 +176,18 @@ func (d *dbStore) setItemOCR(ctx context.Context, item AssetItem) error {
 	return nil
 }
 
-// softDeleteItem 软删除条目（写 deleted_at）并同步删除 FTS 行。
-func (d *dbStore) softDeleteItem(ctx context.Context, id string, trashPath string) error {
+// softDeleteItem 软删除条目（写 deleted_at 毫秒时间戳与 trash_path）并同步删除 FTS 行。
+func (d *dbStore) softDeleteItem(ctx context.Context, id string, trashPath string, deletedAtMs int64) error {
 	dbID := parseDBID(id)
 	if dbID <= 0 {
 		return fmt.Errorf("条目尚未落库，无法删除: %s", id)
 	}
-	nowMs := time.Now().UnixMilli()
+	if deletedAtMs <= 0 {
+		return fmt.Errorf("删除时间戳无效，无法删除条目: %s", id)
+	}
 	stmts := []sqlite.Statement{
 		{SQL: `UPDATE items SET deleted_at = ?, trash_path = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
-			Args: []any{nowMs, nullableString(trashPath), nowMs, dbID}},
+			Args: []any{deletedAtMs, nullableString(trashPath), deletedAtMs, dbID}},
 		{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}},
 	}
 	if _, err := d.db.Transaction(ctx, stmts); err != nil {
@@ -191,19 +196,22 @@ func (d *dbStore) softDeleteItem(ctx context.Context, id string, trashPath strin
 	return nil
 }
 
-// restoreItem 清除软删除并重建 FTS 行。
-func (d *dbStore) restoreItem(ctx context.Context, item AssetItem) error {
+// restoreItem 清除软删除、按撤回后的真实相对路径更新 rel_path 并重建 FTS 行。
+func (d *dbStore) restoreItem(ctx context.Context, item AssetItem, relPath string, restoredAtMs int64) error {
 	dbID := itemDBID(item)
 	if dbID <= 0 {
 		return fmt.Errorf("条目尚未落库，无法撤回: %s", item.ID)
+	}
+	if restoredAtMs <= 0 {
+		return fmt.Errorf("撤回时间戳无效，无法撤回条目: %s", item.ID)
 	}
 	existingBody, err := d.queryItemBody(ctx, dbID)
 	if err != nil {
 		return err
 	}
 	stmts := []sqlite.Statement{
-		{SQL: `UPDATE items SET deleted_at = NULL, trash_path = NULL, updated_at = ? WHERE id = ?`,
-			Args: []any{time.Now().UnixMilli(), dbID}},
+		{SQL: `UPDATE items SET deleted_at = NULL, trash_path = NULL, rel_path = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{nullableString(relPath), restoredAtMs, dbID}},
 		{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}},
 		{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
 			Args: []any{dbID, buildItemFTSBody(item, existingBody)}},
@@ -233,7 +241,7 @@ func (d *dbStore) hardDeleteItem(ctx context.Context, id string) error {
 
 // loadAllItems 读取全部未软删除条目（含标签与 OCR），按 created_at 降序（新入库在前）。
 func (d *dbStore) loadAllItems(ctx context.Context, loc LibraryLocation) ([]AssetItem, error) {
-	rows, err := d.db.Query(ctx, `SELECT id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts
+	rows, err := d.db.Query(ctx, `SELECT id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256
 FROM items WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("读取条目列表失败: %w", err)
@@ -290,6 +298,8 @@ func assetItemFromRow(row []any) AssetItem {
 		SourceURL: getStr(8),
 		CreatedAt: created,
 		UpdatedAt: updated,
+		Storage:   getStr(2),
+		Sha256:    getStr(17),
 		OCR: OCRStatus{
 			Kind:     OCRStatusKind(getStr(14)),
 			Error:    getStr(15),
@@ -337,6 +347,7 @@ func fillItemFilePath(item *AssetItem, row []any, loc LibraryLocation) {
 	if relPath == "" {
 		return // link/note/测试夹具：不落文件
 	}
+	item.RelativePath = relPath
 	if dbSize > 0 && item.FileSizeText == "" {
 		item.FileSizeText = formatByteCount(dbSize)
 	}
@@ -496,7 +507,7 @@ func (d *dbStore) ftsSearchItems(ctx context.Context, keywords []string) ([]Asse
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	rows, err := d.db.Query(ctx, `SELECT id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts
+	rows, err := d.db.Query(ctx, `SELECT id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256
 FROM items WHERE deleted_at IS NULL AND id IN (`+placeholders+`) ORDER BY created_at DESC, id DESC`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("读取搜索结果失败: %w", err)

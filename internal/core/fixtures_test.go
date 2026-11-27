@@ -1,6 +1,8 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -170,16 +172,50 @@ func SampleItems(ref time.Time) []AssetItem {
 }
 
 // newTestLibraryStore 在 t.TempDir() 上创建真实 SQLite 库并返回绑定好的 store（测试结束自动 Close）。
+// 删除走注入的临时废纸篓实现，普通单测绝不触碰用户真实系统废纸篓。
 func newTestLibraryStore(t testing.TB) *LibraryStore {
 	t.Helper()
 	root := t.TempDir()
 	store := NewLibraryStore()
 	store.SetClock(func() time.Time { return time.Now() })
+	store.SetTrashService(newTempTrashService(t))
 	if !store.SelectDirectory(root, false) {
 		t.Fatalf("挂载测试库失败: %s", store.OnboardingErrorMessage)
 	}
 	t.Cleanup(func() { store.Close() })
 	return store
+}
+
+// tempTrashService 是测试用的废纸篓替身：把文件移入临时目录并如实返回目标路径，
+// 边界处替换系统废纸篓，保证普通单测不往用户真实废纸篓写任何东西。
+type tempTrashService struct {
+	root string
+}
+
+// newTempTrashService 在 t.TempDir() 下创建一次性废纸篓目录。
+func newTempTrashService(t testing.TB) *tempTrashService {
+	t.Helper()
+	return &tempTrashService{root: t.TempDir()}
+}
+
+// MoveToTrash 把文件移入临时废纸篓目录，同名冲突时按「名 2.ext」规则避让。
+func (s *tempTrashService) MoveToTrash(path string) (string, error) {
+	if err := os.MkdirAll(s.root, 0o755); err != nil {
+		return "", err
+	}
+	dst, err := resolveAvailablePath(s.root, filepath.Base(path))
+	if err != nil {
+		return "", err
+	}
+	if err := os.Rename(path, dst); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+// PutBack 把临时废纸篓里的文件放回目标路径。
+func (s *tempTrashService) PutBack(trashPath, dst string) error {
+	return os.Rename(trashPath, dst)
 }
 
 // writeSampleItemsIntoLibrary 把示例夹具真实写入测试库（生产二进制零示例数据，夹具只在 _test.go 存在）。

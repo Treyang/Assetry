@@ -821,29 +821,58 @@ func (a *AppController) renderInspector(c *ui.Context) {
 					})
 
 					// 底部操作按钮
-					ui.Row(c).FillWidth().Gap(8).Children(func() {
-						if item.LocalFilePath != "" {
-							if _, err := os.Stat(item.LocalFilePath); err == nil {
-								rev := ui.Box(c.Key("insp-reveal")).Grow(1).Padding(7, 8).Radius(7).Background(ColorWhite).
-									Border(1, ColorInputBorder).Center().Cursor(ui.CursorPointer)
-								if rev.Clicked() {
-									mygo.Shell.ShowItemInFolder(item.LocalFilePath)
+					if pending := a.store.PendingInPlaceDelete; pending != nil && pending.ItemID == item.ID {
+						// in_place 删除的是用户自己的库内文件：先给明确提示，再让用户拍板
+						ui.Column(c).FillWidth().Gap(7).Padding(9).Radius(8).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
+							ui.Text(c, fmt.Sprintf("「%s」是库内原文件（%s）。", pending.Title, pending.RelPath)).
+								FontSize(11).Bold().Wrap().TextColor(ColorDangerAccent)
+							ui.Text(c, "确认后会把该文件移入系统废纸篓，条目软删除且可撤回；取消则文件完全不动。").
+								FontSize(10.5).Wrap().TextColor(ColorTextMuted)
+							ui.Row(c).FillWidth().Gap(8).Children(func() {
+								confirm := ui.Box(c.Key("insp-del-confirm")).Grow(1).Padding(7, 8).Radius(7).Background(ColorDangerAccent).Center().Cursor(ui.CursorPointer)
+								if confirm.Clicked() {
+									a.store.ConfirmPendingInPlaceDelete()
+									a.invalidateAll()
 								}
-								rev.Children(func() {
-									ui.Text(c, "在 Finder 中定位").FontSize(11).TextColor(ColorTextPrimary)
+								confirm.Children(func() {
+									ui.Text(c, "确认移入废纸篓").FontSize(11).Bold().TextColor(ColorWhite)
 								})
-							}
-						}
-						del := ui.Box(c.Key("insp-del")).Grow(1).Padding(7, 8).Radius(7).Background(ColorDangerBg).
-							Border(1, ColorDangerBorder).Center().Cursor(ui.CursorPointer)
-						if del.Clicked() {
-							a.store.DeleteItem(item.ID)
-							a.invalidateAll()
-						}
-						del.Children(func() {
-							ui.Text(c, "移除条目").FontSize(11).Bold().TextColor(ColorDangerAccent)
+								cancel := ui.Box(c.Key("insp-del-cancel")).Grow(1).Padding(7, 8).Radius(7).Background(ColorWhite).
+									Border(1, ColorInputBorder).Center().Cursor(ui.CursorPointer)
+								if cancel.Clicked() {
+									a.store.CancelPendingInPlaceDelete()
+									a.invalidateAll()
+								}
+								cancel.Children(func() {
+									ui.Text(c, "取消").FontSize(11).TextColor(ColorTextPrimary)
+								})
+							})
 						})
-					})
+					} else {
+						ui.Row(c).FillWidth().Gap(8).Children(func() {
+							if item.LocalFilePath != "" {
+								if _, err := os.Stat(item.LocalFilePath); err == nil {
+									rev := ui.Box(c.Key("insp-reveal")).Grow(1).Padding(7, 8).Radius(7).Background(ColorWhite).
+										Border(1, ColorInputBorder).Center().Cursor(ui.CursorPointer)
+									if rev.Clicked() {
+										mygo.Shell.ShowItemInFolder(item.LocalFilePath)
+									}
+									rev.Children(func() {
+										ui.Text(c, "在 Finder 中定位").FontSize(11).TextColor(ColorTextPrimary)
+									})
+								}
+							}
+							del := ui.Box(c.Key("insp-del")).Grow(1).Padding(7, 8).Radius(7).Background(ColorDangerBg).
+								Border(1, ColorDangerBorder).Center().Cursor(ui.CursorPointer)
+							if del.Clicked() {
+								a.store.DeleteItem(item.ID)
+								a.invalidateAll()
+							}
+							del.Children(func() {
+								ui.Text(c, "移除条目").FontSize(11).Bold().TextColor(ColorDangerAccent)
+							})
+						})
+					}
 				})
 			})
 		})

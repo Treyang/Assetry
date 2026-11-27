@@ -180,6 +180,12 @@ type AssetItem struct {
 	AccentHex       string
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+	// Storage 记录存储语义：managed（复制进库）/ in_place（库内原地索引）/ 空（link 与 note 不落文件）。
+	Storage string
+	// RelativePath 为库内相对路径（POSIX 分隔）；link/note 为空。
+	RelativePath string
+	// Sha256 为导入时计算的文件内容哈希，用于重复提示。
+	Sha256 string
 }
 
 // IsUntagged 判断条目是否尚未归类任何标签。

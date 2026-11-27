@@ -1,9 +1,7 @@
 package appui
 
 import (
-	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -359,24 +357,23 @@ func (a *AppController) revealCurrentLibraryInFinder() {
 }
 
 func (a *AppController) pasteClipboardIntoLibrary(fromNotch bool) {
-	var filePaths []string
-	var text string
+	var payload core.ClipboardPayload
 
 	if paths, err := mygo.Clipboard.ReadFiles(); err == nil && len(paths) > 0 {
-		filePaths = paths
+		payload.FilePaths = paths
 	} else if pngBytes, err := mygo.Clipboard.ReadFormat(transfer.PNG); err == nil && len(pngBytes) > 0 {
-		if tempPath, wErr := writeTempClipboardPNG(pngBytes); wErr == nil {
-			filePaths = []string{tempPath}
-		}
+		// 截图以原始字节直接进库，不落系统临时目录（S2 约定）
+		payload.ImageBytes = pngBytes
+		payload.ImageExt = ".png"
 	} else if b, err := mygo.Clipboard.ReadFormat(transfer.Text); err == nil && len(b) > 0 {
-		text = string(b)
+		payload.Text = string(b)
 	} else if urls, err := mygo.Clipboard.Read(transfer.URIList); err == nil {
 		if uList, uErr := urls.URLs(); uErr == nil && len(uList) > 0 {
-			text = uList[0]
+			payload.Text = uList[0]
 		}
 	}
 
-	a.store.IngestClipboardContent(text, filePaths, fromNotch)
+	a.store.IngestClipboard(payload, fromNotch)
 	a.syncNotchWindowBounds()
 	a.invalidateAll()
 }
@@ -384,6 +381,13 @@ func (a *AppController) pasteClipboardIntoLibrary(fromNotch bool) {
 func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
 	if paths, err := drop.Data.Files(); err == nil && len(paths) > 0 {
 		a.store.IngestFiles(paths, fromNotch)
+		a.syncNotchWindowBounds()
+		a.invalidateAll()
+		return
+	}
+	// 浏览器拖入的图片只有字节、没有本地路径：直接以字节入库
+	if pngBytes, err := drop.Data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 {
+		a.store.IngestImageBytes(pngBytes, ".png", fromNotch)
 		a.syncNotchWindowBounds()
 		a.invalidateAll()
 		return
@@ -461,19 +465,6 @@ func makeTransferDataForItem(item core.AssetItem) transfer.Data {
 		payload = item.Title
 	}
 	return transfer.TextData(payload)
-}
-
-func writeTempClipboardPNG(pngBytes []byte) (string, error) {
-	dir := filepath.Join(os.TempDir(), "assetry-paste-cache")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	name := fmt.Sprintf("剪贴板截图-%s.png", time.Now().Format("150405-000"))
-	target := filepath.Join(dir, name)
-	if err := os.WriteFile(target, pngBytes, 0o600); err != nil {
-		return "", err
-	}
-	return target, nil
 }
 
 func lightTheme() *ui.Theme {
