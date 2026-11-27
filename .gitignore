@@ -32,3 +32,7 @@ Package.resolved.bak
 *.db
 *.db-wal
 *.db-shm
+
+# dev-relay 流水线临时状态（不入库）
+.workflow-state.json
+review.md

@@ -12,6 +12,7 @@ type OCRHelperResult struct {
 	Status string `json:"status"` // "ready" | "no_text" | "error"
 	Text   string `json:"text,omitempty"`
 	Error  string `json:"error,omitempty"`
+	Code   string `json:"code,omitempty"` // unsupported|decode_failed|timeout|io
 }
 
 // SwiftOCRHelperClient 通过独立子进程调度 macOS 小型 Swift Vision OCR Helper，保持 Go 主程序零 CGO。
