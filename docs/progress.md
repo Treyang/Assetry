@@ -30,7 +30,7 @@
 - [ ] 刘海界面小瑕疵（S2 验收建议项，不阻断）：M4 1920×1080 无刘海屏右侧状态栏图标多时，最左一个图标与药丸右端轻微重叠；M6 刘海里的长提示文案与右上「钉 / 主窗」按钮轻微重叠。
 - [ ] 删除撤回入口（S2 验收发现，未排期）：界面上撤回删除只能点主窗提示条的「撤回」按钮，没有 Cmd+Z 或「编辑 → 撤销」入口；提示条换成别的提示或被关掉后，上一次删除在界面上撤回不了。
 - [ ] S2 审查建议项（不阻断）：A10 文件名恰好 255 个 UTF-16 单元且目标已重名时，加冲突后缀会超出名字上限并报 `ENAMETOOLONG`，操作明确失败、不丢数据；修法是加后缀前按卷的名字上限缩短主干并补用例，`trash.go` 里「255 字节上限」的注释一并改。另有 `writeBytesToTemp` 与 `stageFileToTemp` 两处暂存写入几乎相同，可合并。
-- [ ] `go mod tidy`（S2 收尾按默认方案先不改）：`github.com/ebitengine/purego` 已被 `internal/ui/notch_darwin.go` 与 `internal/core/clonefile_darwin.go` 直接引用，`go.mod` 里仍标 `// indirect`，`go mod tidy -diff` 退出码 1；S2 合并前的 main 就是这样。下次改依赖时单独提交一次。
+- [x] `go mod tidy`（2026-11-27）：`github.com/ebitengine/purego` 已被 `internal/ui/notch_darwin.go` 与 `internal/core/clonefile_darwin.go` 直接引用，已在 `go.mod` 中改为直接依赖；版本保持 `v0.11.1`，其他依赖版本不变，`go.sum` 无变化。
 - [ ] S3 搜索：中文字符级 token、FTS5 短语查询、前缀匹配、转义与同事务更新；把主搜索从内存 `MatchesQuery` 切到 `items_fts`（`.go`/`.html` 正文当前已入 FTS 但搜不到）；10k 条目两字查询 < 50 ms。
 - [ ] S4 OCR 队列 + Helper 协议：`pending/processing/ready/no_text/failed`、1~2 并发、30 s 超时、自动重试 1 次与手动重试；移除假 `ready`。
 - [ ] S5 缩略图 + 对账：Swift `QLThumbnailGenerator` 出图、类型图标回退、LRU 缓存，并替换 v0.1 遗留的预览占位（文本类卡片与检查器预览都显示同一段固定 SQL，另有「RAW · 35mm f/2.0」占位渐变图，见 S2 验收 M5）；库打开后台扫描 + 手动重新扫描、缺失/改名/库离线处理；对账要忽略崩溃残留前缀（`.assetry-link-probe-*`、`.assetry-write-probe-*`、`.assetry-restore-*.tmp`），或改成需用户确认的清理。
