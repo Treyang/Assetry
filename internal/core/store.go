@@ -7,6 +7,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -113,6 +114,14 @@ type LibraryStore struct {
 	nowFn                   func() time.Time
 	trash                   TrashService
 	lastManagedCopyStrategy string
+
+	// S3 搜索缓存：key 为 query+filter+revision，任何写路径通过 invalidateSearchCache 失效
+	searchCache    map[string][]AssetItem
+	searchRevision int64
+
+	// S4 OCR 调度：client 可注入替身，timeout 默认 30s
+	ocrClient  OCRClient
+	ocrTimeout time.Duration
 }
 
 // NewLibraryStore 初始化状态仓库（不再有示例体验库入口）。
@@ -126,7 +135,14 @@ func NewLibraryStore() *LibraryStore {
 		nowFn:                time.Now,
 		ShowOnboardingWindow: true,
 		trash:                systemTrashService{},
+		ocrTimeout:           30 * time.Second,
 	}
+}
+
+// invalidateSearchCache 使搜索缓存失效：任何条目/标签/备注/OCR/删除/撤回写路径都必须调用。
+func (s *LibraryStore) invalidateSearchCache() {
+	s.searchRevision++
+	s.searchCache = nil
 }
 
 // SetTrashService 替换废纸篓实现（单测注入临时目录实现，保证不碰真实系统废纸篓）；nil 恢复系统实现。
@@ -227,33 +243,116 @@ func (s *LibraryStore) Items() []AssetItem {
 	}
 }
 
-// FilteredItems 返回主窗口经过侧边栏和搜索框过滤后的结果。
+// FilteredItems 返回主窗口经过侧边栏和搜索框过滤后的结果（有关键词时走 SQLite FTS5）。
 func (s *LibraryStore) FilteredItems() []AssetItem {
-	return s.filterItems(s.Items(), s.SearchQuery, s.SidebarFilter)
+	return s.filterItems(s.SearchQuery, s.SidebarFilter, false)
 }
 
-// NotchFilteredItems 返回刘海操作盘展示的最近或筛选结果。
+// NotchFilteredItems 返回刘海操作盘展示的最近或筛选结果（有关键词时走 SQLite FTS5）。
 func (s *LibraryStore) NotchFilteredItems() []AssetItem {
-	out := make([]AssetItem, 0)
-	for _, item := range s.Items() {
-		if s.NotchFilterUntagged && !item.IsUntagged() {
+	return s.filterItems(s.NotchSearchQuery, SidebarFilter{Kind: FilterAll}, s.NotchFilterUntagged)
+}
+
+// filterItems 组合「搜索词 + 侧栏筛选 + 未打标开关」过滤：
+// 有关键词时用 FTS5 命中集合（已按 created_at DESC, id DESC 排好），空关键词保持内存投影顺序。
+func (s *LibraryStore) filterItems(query string, filter SidebarFilter, untaggedOnly bool) []AssetItem {
+	keywords := strings.Fields(strings.TrimSpace(query))
+	source := s.Items()
+	if len(keywords) > 0 {
+		source = s.searchMatches(keywords)
+	}
+	out := make([]AssetItem, 0, len(source))
+	for _, item := range source {
+		if untaggedOnly && !item.IsUntagged() {
 			continue
 		}
-		if MatchesQuery(item, s.NotchSearchQuery) {
+		if s.matchesSidebarFilter(item, filter) {
+			out = append(out, cloneItem(item))
+		}
+	}
+	return out
+}
+
+// searchMatches 返回命中关键词的条目；异常演练态下沿用 Items() 的展示投影（缺失文件/OCR 处理中等）。
+func (s *LibraryStore) searchMatches(keywords []string) []AssetItem {
+	hits := s.searchHits(keywords)
+	if s.AnomalyMode == AnomalyNone {
+		return hits
+	}
+	projected := make(map[string]AssetItem, len(hits))
+	for _, item := range s.Items() {
+		projected[item.ID] = item
+	}
+	out := make([]AssetItem, 0, len(hits))
+	for _, hit := range hits {
+		if shown, ok := projected[hit.ID]; ok {
+			out = append(out, shown)
+		}
+	}
+	return out
+}
+
+// searchHits 返回 FTS5 命中条目（按 created_at DESC, id DESC），按查询词缓存到下次写库失效。
+func (s *LibraryStore) searchHits(keywords []string) []AssetItem {
+	key := s.searchCacheKey(strings.Join(keywords, " "))
+	if items, ok := s.searchCache[key]; ok {
+		return items
+	}
+	items := s.runSearch(keywords, key)
+	if s.searchCache == nil {
+		s.searchCache = make(map[string][]AssetItem)
+	}
+	s.searchCache[key] = items
+	return items
+}
+
+// searchCacheKey 生成搜索缓存键：写库修订号 + 查询词（写库后 revision 前进，旧键自然失效）。
+func (s *LibraryStore) searchCacheKey(query string) string {
+	return fmt.Sprintf("%d\x00%s", s.searchRevision, query)
+}
+
+// runSearch 执行一次真实检索：有数据库时走 FTS5，否则或 FTS 异常时退回内存 MatchesQuery。
+func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []AssetItem {
+	if s.db == nil || s.CurrentLocation == nil {
+		return s.memorySearch(keywords)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ds := &dbStore{db: s.db}
+	items, err := ds.ftsSearchItems(ctx, keywords, *s.CurrentLocation)
+	if err != nil {
+		s.reportSearchError(err, cacheKey)
+		return s.memorySearch(keywords)
+	}
+	for i := range items {
+		s.decorateLoadedItem(&items[i])
+	}
+	return items
+}
+
+// memorySearch 是无可用数据库或 FTS 异常时的内存兜底检索（语义与 MatchesQuery 一致）。
+func (s *LibraryStore) memorySearch(keywords []string) []AssetItem {
+	query := strings.Join(keywords, " ")
+	out := make([]AssetItem, 0, len(s.baseItems))
+	for _, item := range s.Items() {
+		if MatchesQuery(item, query) {
 			out = append(out, item)
 		}
 	}
 	return out
 }
 
-func (s *LibraryStore) filterItems(all []AssetItem, query string, filter SidebarFilter) []AssetItem {
-	out := make([]AssetItem, 0, len(all))
-	for _, item := range all {
-		if s.matchesSidebarFilter(item, filter) && MatchesQuery(item, query) {
-			out = append(out, item)
-		}
+// reportSearchError 告知用户本次检索没走全文索引，同一查询词在同一写库修订内只提示一次（避免每帧重绘反复刷屏）。
+func (s *LibraryStore) reportSearchError(err error, cacheKey string) {
+	marker := "error\x00" + cacheKey
+	if s.searchCache == nil {
+		s.searchCache = make(map[string][]AssetItem)
 	}
-	return out
+	if _, reported := s.searchCache[marker]; reported {
+		return
+	}
+	s.searchCache[marker] = []AssetItem{}
+	s.MainBannerToast = fmt.Sprintf("全文索引检索失败：%v（本次退回逐条匹配，结果可能更慢）", err)
 }
 
 // SelectedItem 返回当前选中条目；无选中或不在视图池中返回 nil。
@@ -544,6 +643,8 @@ func (s *LibraryStore) openDatabase() error {
 		s.db = nil
 		return err
 	}
+	// 可写打开成功：上次进程遗留的 processing 任务放回 pending（队列以 SQLite 为准，失败时方法自带横幅提示）
+	s.ResetInterruptedOCR()
 	return nil
 }
 
@@ -566,6 +667,7 @@ func (s *LibraryStore) handleDatabaseOpenFailure(loc LibraryLocation, err error)
 	}
 	s.baseItems = nil
 	s.SelectedItemID = ""
+	s.invalidateSearchCache()
 	s.MainBannerToast = ""
 	s.ShowOnboardingWindow = true
 }
@@ -582,6 +684,7 @@ func (s *LibraryStore) RestoreFromLatestBackup() bool {
 	}
 	// 恢复后重新挂载
 	s.CorruptState = DatabaseCorruptState{}
+	s.invalidateSearchCache()
 	if err := s.openDatabase(); err != nil {
 		s.handleDatabaseOpenFailure(loc, err)
 		return false
@@ -606,6 +709,7 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 		return false
 	}
 	loc := *s.CurrentLocation
+	s.invalidateSearchCache()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -665,6 +769,8 @@ func (s *LibraryStore) closeDatabaseQuietly() {
 	}
 	s.db = nil
 	s.IsLibraryReadOnly = false
+	// 连接已关：搜索缓存里的命中不再可信
+	s.invalidateSearchCache()
 }
 
 // CancelPendingNonEmptyConfirmation 取消非空目录二次确认态。
@@ -704,6 +810,8 @@ func (s *LibraryStore) loadItems() ([]AssetItem, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 重新加载即视为数据整体刷新：清空搜索缓存，避免旧库/旧数据的命中残留
+	s.invalidateSearchCache()
 	for i := range items {
 		s.decorateLoadedItem(&items[i])
 	}
@@ -932,6 +1040,7 @@ func (s *LibraryStore) insertItemRecord(rec itemRecord) (AssetItem, error) {
 		return AssetItem{}, err
 	}
 	s.baseItems = append([]AssetItem{saved}, s.baseItems...)
+	s.invalidateSearchCache()
 	return saved, nil
 }
 
@@ -979,20 +1088,47 @@ func relPathFromRoot(loc LibraryLocation, path string) string {
 	return filepath.ToSlash(rel)
 }
 
-// extractBodyForKind 为文本类资产抽取正文（前 256 KB；HTML 去标签）。
+// extractBodyForKind 为文本类资产抽取正文：读取前 256 KB（按 UTF-8 边界截断），HTML 先去标签再截断。
+// 超过 256 KB 的文件也保留前段入索引（不再整体放弃），与 spec「文本取前 256 KB 进搜索」一致。
 func extractBodyForKind(kind AssetKind, path string, info os.FileInfo) string {
-	if !isSearchableTextKind(kind) || info.Size() > 256*1024 {
+	if !isSearchableTextKind(kind) {
 		return ""
 	}
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
-	text := string(b)
+	defer f.Close()
+	const maxBodyBytes = 256 * 1024
 	if kind == AssetKindWeb {
-		text = stripHTMLTags(text)
+		// HTML 必须先从完整原文去标签，再截断可见正文；否则原始 256 KB
+		// 之后的正文不会入索引，截断在标签内部时还会丢弃截入的可见文字。
+		b, err := io.ReadAll(f)
+		if err != nil {
+			return ""
+		}
+		text := stripHTMLTags(string(b))
+		return truncateUTF8Bytes([]byte(text), maxBodyBytes)
 	}
-	return truncateRunes(text, 4000)
+	// 普通文本和代码只读取前 256 KB，多留 4 字节余量避免切断 UTF-8 字符。
+	b, err := io.ReadAll(io.LimitReader(f, maxBodyBytes+4))
+	if err != nil {
+		return ""
+	}
+	return truncateUTF8Bytes(b, maxBodyBytes)
+}
+
+// truncateUTF8Bytes 把字节串截断到不超过 max，且不切断末尾的 UTF-8 多字节字符。
+func truncateUTF8Bytes(b []byte, max int) string {
+	if len(b) <= max {
+		return string(b)
+	}
+	cut := b[:max]
+	// 回退到合法 UTF-8 边界（最多回退 3 字节）
+	for len(cut) > 0 && !utf8.Valid(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return string(cut)
 }
 
 // isSearchableTextKind 判定哪些类型的正文会进入搜索。
@@ -1350,6 +1486,7 @@ func (s *LibraryStore) SetItemOCR(id string, ocr OCRStatus) error {
 				return err
 			}
 			s.baseItems[i] = candidate
+			s.invalidateSearchCache()
 			return nil
 		}
 	}
@@ -1518,6 +1655,7 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool) DeleteOutcome {
 
 	s.baseItems = slices.Delete(s.baseItems, idx, idx+1)
 	s.lastDeleted = &deletedSnapshot{item: item, index: idx, relPath: item.RelativePath, trashPath: trashPath}
+	s.invalidateSearchCache()
 
 	if s.SelectedItemID == item.ID {
 		if len(s.baseItems) == 0 {
@@ -1617,6 +1755,7 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 	targetIdx := min(snap.index, len(s.baseItems))
 	s.baseItems = slices.Insert(s.baseItems, targetIdx, restored)
 	s.SelectedItemID = restored.ID
+	s.invalidateSearchCache()
 	s.MainBannerToast = fmt.Sprintf("已恢复「%s」", restored.Title)
 	cp := restored
 	return &cp
@@ -1765,6 +1904,7 @@ func (s *LibraryStore) mutateItem(id string, update func(*AssetItem)) {
 				}
 			}
 			s.baseItems[i] = candidate
+			s.invalidateSearchCache()
 			return
 		}
 	}
