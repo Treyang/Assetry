@@ -78,7 +78,7 @@
 - [ ] 退出重开，重新选择同一文件夹后条目、标签、备注、OCR 状态与文字都在；真实库不再出现任何示例素材。
 - [ ] 中文两字查询命中（如「资产」），单字查询也能命中；文件名、备注、标签、URL、OCR 正文可搜；编辑保存后立即生效。
 - [ ] OCR 有字为 `ready`、无字为 `no_text`、Helper 缺失/超时/解码失败为 `failed` 并可重试；不再出现假 `ready` 与占位正文。
-- [x] 删除文件进系统废纸篓；应用内撤回后文件回到原路径，同 id、标签、备注、OCR 完整恢复；in_place 条目删除前有明确提示，不静默删用户文件（2026-11-27 S2 实测；Finder「放回原处」记录待人工确认，见 S2 证据）。
+- [x] 删除文件进系统废纸篓；应用内撤回后文件回到原路径，同 id、标签、备注、OCR 完整恢复；in_place 条目删除前有明确提示，不静默删用户文件（2026-11-27 S2 实测；Finder「放回原处」已经秋老师人工验收通过，见 S2 证据）。
 - [ ] 外接盘拔出后显示「库离线」只读，不闪退、不吞错、不把全部条目误标缺失；插回后可继续使用。
 - [x] 同一秒粘贴两张图，两张都入库且文件名不冲突；`tmp/` 无残留（2026-11-27 S2 实测毫秒时间戳命名 + 冲突后缀）。
 - [x] SQLite 打开失败或 `quick_check` 失败时显示错误并保留现场；可提示恢复最近备份，绝不自动建空库替换。
@@ -137,7 +137,7 @@
 - **同秒双粘贴**：冻结时钟到同一毫秒连续两次 `IngestImageBytes`，落库为 `剪贴板-20261127-150405.128.png` 与 `剪贴板-20261127-150405.128 (2).png`，两条都在，`tmp/` 无残留。
 - **删除与撤回**：单测断言 `deleted_at` 为毫秒时间戳（> 1.6e12）、`trash_path` 与注入废纸篓（替身）路径一致、FTS 行删除；撤回后同 id、标签、备注、OCR 文本与 FTS 行全部恢复，原路径被占用时落位 `名 (2).ext` 并同步更新 `rel_path`。
 - **真实废纸篓**（门控集成测试 `ASSETRY_TRASH_INTEGRATION=1`，自测入口只在测试专用构建里）：`go run -tags assetry_selftest ./cmd/assetry --trash-selftest <探针文件>` 返回系统废纸篓路径，内置盘为 `/Users/tree/.Trash/assetry-trash-probe-….txt`、外接盘（`ASSETRY_TRASH_INTEGRATION_BASE=/Volumes/Tree`）为 `/Volumes/Tree/.Trashes/501/assetry-trash-probe-….txt`；随后测试进程直接调用生产代码 `PutBack` 放回原处，原路径内容逐字节一致、废纸篓里那一项已消失、目标目录无暂存残留，跑完按完整路径清理探针，`~/.Trash` 无残留。
-- **「放回原处」**：向废纸篓移入探针文件的瞬间，`~/.Trash/.DS_Store` 被系统改写（首次新增条目 34,820 → 36,868 字节，后续条目字节数不变但 mtime 前进），与 put-back 元数据写入一致。macOS TCC 禁止读取 `~/.Trash/.DS_Store`（`operation not permitted`），`ptbL/ptbN` 记录内容无法自动核对 → **待人工确认**：Finder 打开废纸篓，按住 Control 点该文件应出现「放回原处」，能用即证明记录存在；或给终端授予「完全磁盘访问权限」后重跑该集成测试。无论结论如何，应用内撤回已单测覆盖且成立。
+- **「放回原处」**：向废纸篓移入探针文件的瞬间，`~/.Trash/.DS_Store` 被系统改写（首次新增条目 34,820 → 36,868 字节，后续条目字节数不变但 mtime 前进），与 put-back 元数据写入一致。macOS TCC 禁止读取 `~/.Trash/.DS_Store`（`operation not permitted`），`ptbL/ptbN` 记录内容无法自动核对。2026-11-27 秋老师在 Finder 直接打开废纸篓完成人工验收，「放回原处」可用，文件能回到原路径；外接盘未单独手测，但生产 `PutBack` 的跨卷门控测试已通过。
 
 - **返修第 1 轮（2026-11-27）**：B1 回归 `TestS2ManagedIngestUnicodeNormalizationCollisionKeepsBoth`（NFD 先入、NFC 先入两个顺序）与 `TestS2UndoNormalizationCollisionDoesNotOverwrite`，修复前原文件/占位文件被覆盖，修复后两份内容都在；B2 回归 `TestS2SymlinkOutsideFileTreatedAsExternal`、`TestS2InPlaceDeleteRefusesSymlinkEscape`、`TestS2UndoRefusesRestoreWhenParentEscapes`、`TestS2CleanTmpDirRefusesSymlink`，修复前符号链接指向库外会记成 in_place / 删除库外文件 / 放回写到库外 / 清空库外 tmp，修复后分别托管复制、拒绝删除、拒绝放回并留在废纸篓、拒绝清理；B3 回归 `TestS2UndoRollbackUpdatesTrashPath`（废纸篓同名自动改名）、`TestS2UndoRollbackKeepsMemorySnapshotWhenDatabaseUnavailable`、`TestS2DeleteDoesNotInferSuccessWhenTrashCallFails`，修复前快照/数据库停在旧路径、报错不写位置、把「原路径没文件」当成功，修复后新路径同步、内存快照兜底、状态不明即中止；S1 回归 `TestS2DeleteRollbackFailureDoesNotClaimPreserved` 覆盖「回滚失败不得声称文件与条目均已保留」。
 - **落位回退边界**：APFS 主路径由 `os.Link` 的 `EEXIST` 原子挡住大小写、NFC/NFD 与并发撞名；文件系统不支持硬链接（如 exFAT）时退回「`os.Lstat` 检查 + `Rename`」尽力模式，此时检查与改名之间仍有极小竞态窗口。exFAT 实机未测，作为已知边界记录。
@@ -171,3 +171,4 @@
 - **M2/M3 返修**（`fcd5204`、`e7e4cb8`；拍板：先修再合并）：检查器改成「滚动区 + 固定底栏」，确认卡与常规按钮放在底栏，不随内容滚动；`ui.NewTester` 实测 1100×720 下卡底 696 pt、检查器底 710 pt，860×560 下分别为 536 pt、550 pt。搜索框宽度改为最宽 286 pt、最窄 60 pt，最小窗宽下不再把检查器按钮挤出窗外。「撤回」与「✕」不换行、不压缩，由文案一侧换行。新增 `CanUndoFromBanner`：只有当前提示条由这次删除产生、且没有待确认删除时才显示「撤回」；旧代码只看 `lastDeleted` 是否非空，in_place 待确认期间点「撤回」会恢复上一次删掉的另一个条目。待确认期间删除托管条目会清掉待确认状态，原文件不动。
 - **回归与审查**：第 5 轮只读审查（范围 `020f5ba..e7e4cb8`）通过，无阻塞项、无新建议项；审查方用旧代码重放，M2 三个子例与 M3 按预期失败，core 新测试因旧版没有 `CanUndoFromBanner` 编译失败。`go test -count=1 ./...` 62 个顶层测试与 11 个子测试通过、2 个门控跳过；`go vet` 默认与 `-tags assetry_selftest` 均 exit 0。
 - **手动验收第 3 轮**（HEAD `e7e4cb8`，只测内置盘）：无阻塞项。1100×720、860×560 下确认卡完整可见；in_place 确认删除 B 后点「撤回」，B 回到原路径、SHA256 不变，之前删掉的 A 仍是已删除；mp3、mp4、.zip 分类正确，副本 SHA256 与源文件一致；撤回后标签、备注都在；同一秒粘贴两次生成 `剪贴板-20261127-203309.251.png`、`剪贴板-20261127-203309.810.png` 两个条目。未测：带 OCR 文字的条目（S4 才接 OCR）。只记录：待确认期间按 Cmd+Z 不恢复任何条目，「编辑 → 撤销」为禁用；刘海撤回后主窗提示条显示「已移除「X」…」，不带「撤回」；新建议项 M6 刘海长提示文案与右上「钉 / 主窗」按钮轻微重叠。M1、M4–M6 与界面撤回入口的后续处理见 `docs/progress.md` 待办。
+- **M1–M3 人工终验**（2026-11-27，秋老师实测）：M1 Finder「放回原处」、M2 删除确认卡完整可见、M3 提示条撤回行为均通过，S2 的三项人工验收遗留全部关闭。专用测试图 `~/.Trash/m1-trash-leave-test.png` 与临时测试库 `/tmp/assetry-s2-accept-r3.u2OSdn` 已清理；验收截图保留。
