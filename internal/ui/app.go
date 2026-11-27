@@ -1,6 +1,8 @@
 package appui
 
 import (
+	"context"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -10,6 +12,36 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
+
+const maxOCRConcurrency = 2
+
+// ocrQueueBackend 抽象 OCR 队列主线程契约，生产默认直连 *core.LibraryStore，测试可替换以验证调度逻辑。
+type ocrQueueBackend interface {
+	NextOCRJob() (core.OCRJob, bool, error)
+	CompleteOCR(job core.OCRJob, res core.OCRHelperResult, runErr error) error
+	RetryOCR(id string) error
+	OCRContext() (context.Context, context.CancelFunc)
+}
+
+// ocrClientProvider 兼容 B 槽在 LibraryStore 暴露 OCRClient() 读取器后的自动对接。
+type ocrClientProvider interface {
+	OCRClient() core.OCRClient
+}
+
+// defaultOCRClient 在 LibraryStore 未导出 OCRClient 读取器时，按契约解析 Helper 并执行识别。
+type defaultOCRClient struct{}
+
+func (defaultOCRClient) Run(ctx context.Context, req core.OCRRequest) (core.OCRHelperResult, error) {
+	binPath, err := core.ResolveOCRHelperPath()
+	if err != nil {
+		return core.OCRHelperResult{}, err
+	}
+	client := core.SwiftOCRHelperClient{BinaryPath: binPath}
+	if runner, ok := any(client).(core.OCRClient); ok {
+		return runner.Run(ctx, req)
+	}
+	return client.RecognizeImage(ctx, req.Path)
+}
 
 // LaunchOptions 控制启动模式，便于普通启动与自动化真机核查。
 type LaunchOptions struct {
@@ -27,6 +59,13 @@ type AppController struct {
 	mainWin       *mygo.Window
 	notchWin      *mygo.Window
 	quitting      bool
+
+	// 后台 OCR 队列主线程调度状态（仅在主线程读写）
+	ocrInFlight      int
+	ocrGeneration    uint64
+	ocrClient        core.OCRClient
+	ocrQueueOverride ocrQueueBackend
+	ocrDispatch      func(func())
 
 	// 刘海悬停与内联编辑草稿
 	notchHoverAt      time.Time
@@ -203,17 +242,134 @@ func (a *AppController) showOnboardingWindow() {
 }
 
 func (a *AppController) openOnboardingWindow() {
+	a.ocrGeneration++
 	a.store.ResetToOnboarding()
 	a.showOnboardingWindow()
 }
 
 func (a *AppController) onLibraryBound() {
+	a.ocrGeneration++
 	if a.onboardingWin != nil {
 		a.onboardingWin.Hide()
 	}
 	a.showMainWindow()
 	a.syncNotchWindowBounds()
 	a.invalidateAll()
+	a.pumpOCR()
+}
+
+// ocrQueue 返回 OCR 队列后端；生产默认始终直连 *core.LibraryStore。
+func (a *AppController) ocrQueue() ocrQueueBackend {
+	if a.ocrQueueOverride != nil {
+		return a.ocrQueueOverride
+	}
+	return a.store
+}
+
+// resolveOCRClient 返回用于 worker 子进程调用的 OCRClient。
+func (a *AppController) resolveOCRClient() core.OCRClient {
+	if a.ocrClient != nil {
+		return a.ocrClient
+	}
+	if provider, ok := any(a.store).(ocrClientProvider); ok {
+		if client := provider.OCRClient(); client != nil {
+			return client
+		}
+	}
+	return defaultOCRClient{}
+}
+
+// ocrDispatchWindow 选择用于将后台结果回传到主线程的可用窗口。
+func (a *AppController) ocrDispatchWindow() *mygo.Window {
+	if a.mainWin != nil {
+		return a.mainWin
+	}
+	if a.notchWin != nil {
+		return a.notchWin
+	}
+	return a.onboardingWin
+}
+
+// retryItemOCR 在主线程触发单条图片 OCR 手动重试，并继续拉动后台队列。
+func (a *AppController) retryItemOCR(itemID string) {
+	if a.store == nil || a.quitting {
+		return
+	}
+	if err := a.ocrQueue().RetryOCR(itemID); err != nil {
+		log.Printf("assetry/ocr: RetryOCR(%s) failed: %v", itemID, err)
+		a.store.MainBannerToast = "重试 OCR 失败：" + err.Error()
+		a.invalidateAll()
+		return
+	}
+	a.invalidateAll()
+	a.pumpOCR()
+}
+
+// pumpOCR 在主线程按并发上限 2 领取待识别图片任务，派发到后台 goroutine 执行，
+// 完成后经 win.Update 回主线程写库并继续拉取下一条任务。
+func (a *AppController) pumpOCR() {
+	if a.quitting || a.store == nil || !a.store.HasActiveLibrary() || a.store.IsLibraryReadOnly {
+		return
+	}
+	dispatch := a.ocrDispatch
+	win := a.ocrDispatchWindow()
+	if dispatch == nil && win == nil {
+		return
+	}
+
+	queue := a.ocrQueue()
+	client := a.resolveOCRClient()
+	gen := a.ocrGeneration
+	started := false
+
+	for a.ocrInFlight < maxOCRConcurrency {
+		job, ok, err := queue.NextOCRJob()
+		if err != nil {
+			log.Printf("assetry/ocr: NextOCRJob failed: %v", err)
+			break
+		}
+		if !ok {
+			break
+		}
+
+		ctx, cancel := queue.OCRContext()
+		a.ocrInFlight++
+		started = true
+
+		go func(job core.OCRJob, client core.OCRClient, ctx context.Context, cancel context.CancelFunc, gen uint64, dispatch func(func()), win *mygo.Window) {
+			defer cancel()
+			res, runErr := client.Run(ctx, core.OCRRequest{
+				Op:   core.OCROpOCR,
+				Path: job.AbsolutePath,
+			})
+			finish := func() {
+				a.ocrInFlight--
+				if a.ocrInFlight < 0 {
+					a.ocrInFlight = 0
+				}
+				if a.quitting {
+					return
+				}
+				if gen == a.ocrGeneration {
+					if err := a.ocrQueue().CompleteOCR(job, res, runErr); err != nil {
+						log.Printf("assetry/ocr: CompleteOCR(%s) failed: %v", job.ItemID, err)
+						a.store.MainBannerToast = "保存 OCR 结果失败：" + err.Error()
+					}
+					a.invalidateAll()
+				}
+				a.pumpOCR()
+			}
+			if dispatch != nil {
+				dispatch(finish)
+			} else if win != nil {
+				win.Update(finish)
+			}
+		}(job, client, ctx, cancel, gen, dispatch, win)
+	}
+
+	if started {
+		a.invalidateAll()
+	}
 }
 
 func (a *AppController) toggleNotchPreview() {
@@ -324,6 +480,7 @@ func (a *AppController) importFilesAsync(fromNotch bool) {
 				a.store.IngestFiles(paths, fromNotch)
 				a.syncNotchWindowBounds()
 				a.invalidateAll()
+				a.pumpOCR()
 			})
 		}
 	}()
@@ -376,6 +533,7 @@ func (a *AppController) pasteClipboardIntoLibrary(fromNotch bool) {
 	a.store.IngestClipboard(payload, fromNotch)
 	a.syncNotchWindowBounds()
 	a.invalidateAll()
+	a.pumpOCR()
 }
 
 func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
@@ -383,6 +541,7 @@ func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
 		a.store.IngestFiles(paths, fromNotch)
 		a.syncNotchWindowBounds()
 		a.invalidateAll()
+		a.pumpOCR()
 		return
 	}
 	// 浏览器拖入的图片只有字节、没有本地路径：直接以字节入库
@@ -390,6 +549,7 @@ func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
 		a.store.IngestImageBytes(pngBytes, ".png", fromNotch)
 		a.syncNotchWindowBounds()
 		a.invalidateAll()
+		a.pumpOCR()
 		return
 	}
 	if urls, err := drop.Data.URLs(); err == nil && len(urls) > 0 {
