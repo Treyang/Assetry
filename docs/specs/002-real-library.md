@@ -1,5 +1,5 @@
 # assetry v0.1 真实本地库闭环（多格式托管 + SQLite 索引 + OCR 队列 + 中文检索）
-- 创建：2026-11-24 ｜ 最近更新：2026-11-27（审查返修第 2 轮）
+- 创建：2026-11-24 ｜ 最近更新：2026-11-27（审查返修第 3 轮）
 - 状态：进行中 · S0、S1、S2 已完成，下一步 S3
 
 ## 要做什么
@@ -54,8 +54,9 @@
 - **缩略图**：Swift Helper 调 `QLThumbnailGenerator` 生成 `.assetry/thumbs/<id>.jpg`，失败回退类型图标；内存 LRU 有上限；绘制路径不解码原图。
 - **检索**：Go 把中文按单字切成空格分隔 token，查询转 FTS5 短语（`资产` → `资 产`），两字与单字查询都直接可用；非中文词加前缀匹配；每个用户输入词都转义。FTS 与条目变更同事务更新；仅当 FTS 异常时，1 字查询退回 LIKE。
 - **删除与撤回**：`mygo` 的 `Shell.TrashItemResult` 把文件移入系统废纸篓并返回废纸篓路径；数据库记 `deleted_at/trash_path`。撤回把文件放回原相对路径（冲突加后缀），放回前校验目标父目录真实路径在库内；id、标签、备注、OCR 全部保留。撤回回滚时保存系统返回的新废纸篓路径并同步 `trash_path`；删除与撤回都以系统调用返回结果判断成败，不由「原路径没有文件」推断移动成功。Finder「放回原处」是否可用取决于 `mygo` 的废纸篓调用，S2 已实测（见文末证据）。系统没返回废纸篓路径时只恢复条目信息并提示（决策 3）。刘海撤回 `in_place` 条目只提示回主窗确认（决策 1A），撤回托管副本直接移入废纸篓（决策 2A）。
-- **暂存文件**：收容、备份、放回三处暂存文件一律「已存在就失败」（`O_EXCL` / 同目录 `os.CreateTemp` 唯一名），绝不截断覆盖已有文件；落位仍走独占改名，最终权限 0644。放回跨卷时用 `.<文件名>.assetry-restore-<唯一后缀>.tmp` 暂存，残留由下一次同目标放回前清理。
-- **库目录初始化**：`.assetry` 及其子目录（`thumbs/`、`backups/`、`tmp/`）只要有一级是符号链接、或真实路径落在库外，`PrepareLibraryStructure` 直接报错，库外一个目录都不建；库根本身经符号链接（如 `/var` → `/private/var`）照常允许。
+- **暂存文件**：收容、备份、放回三处暂存文件一律「已存在就失败」（`O_EXCL` / 同目录 `os.CreateTemp` 唯一名），绝不截断覆盖已有文件；落位仍走独占改名。放回跨卷暂存用固定短前缀 `.assetry-restore-<随机后缀>.tmp`，**不拼原文件名**（拼进去会让 233 字节以上的长文件名撞上 `ENAMETOOLONG`）；任何目录都不按通配规则扫描删除残留——目标目录可能就是用户自己的目录，按前缀删会误删用户文件，也会删掉另一次撤回正在写的暂存文件。最终权限 0644 **只适用于支持 POSIX 权限的卷**（FAT 卷实测 0777）。
+- **崩溃残留**：所有按既知前缀留下的残留都在「S5 对账」治理：硬链接探测文件 `.assetry-link-probe-*`（0 字节隐藏文件，入库会跳过 0 字节文件）、放回暂存文件 `.assetry-restore-*.tmp`、写入探测文件 `.assetry-write-probe-*`。S5 对账需忽略这些前缀，或改成需用户确认的清理；本轮不自动清理。
+- **库目录初始化**：`.assetry` 及其子目录（`thumbs/`、`backups/`、`tmp/`）与 `files/` 只要有一级是符号链接、或真实路径落在库外，`PrepareLibraryStructure` 直接报错，库外一个目录都不建；库根本身经符号链接（如 `/var` → `/private/var`）照常允许。托管文件落位前（`placeStagedFile`）再校验一次 `files/` 的真实位置，符号链接指向库外就拒绝落位。
 - **对账**：库打开时后台 + 手动按钮；只 stat，不算哈希。新文件 → `in_place`；消失 → `missing=1` 保留记录；大小/mtime 变化 → 刷新并重排 OCR/缩略图；同 ino 换路径 → 视为改名并保留标签。库根目录不可达 → 「库离线」只读，不把全部条目标成缺失。
 - **备份与损坏**：每天第一次打开前先 `quick_check`，通过后复制 `assetry.sqlite`（含存在的 `-wal`）到 `backups/<YYYYMMDD>.db`，保留 7 份；同一天不覆盖已有备份，数据库损坏时不复制坏文件；关闭时 checkpoint；损坏则提示用最近备份，否则只读打开。无可用备份时只能从文件重建文件名/时间/类型，标签/备注/OCR 会丢失。
 - **线程**：状态与数据库变更只在主线程；worker 通过 `win.Update` 回传；绘制只读；UI 不直接写盘，剪贴板落盘移入 core。
@@ -114,6 +115,7 @@
 - 2026-11-27：S2 完成，落地 `clonefile`（purego 调 libSystem，未新增依赖）与普通复制回退、`in_place` 原地索引、`files/` 平铺与大小写不敏感冲突后缀、sha256 落库、剪贴板/拖放图片字节直写库内、系统废纸篓删除 + `deleted_at/trash_path` 软删除与原样撤回（同 id/标签/备注/OCR/FTS，原路径冲突加后缀）、in_place 删除二次确认；新增 22 项 S2 单测 + 1 项门控真实废纸篓集成测试（其中返修第 1 轮新增 10 项回归测试）。
 - 2026-11-27（返修第 1 轮）：B1 同名覆盖改为「文件系统判定同名 + 独占落位（目标已存在即失败）」并逐级回退，NFC/NFD 与大小写撞名不再覆盖；B2 入库、删除、撤回放回与启动清空 `tmp/` 都按 `filepath.EvalSymlinks` 真实路径校验，符号链接逃逸一律按库外处理或拒绝；B3 撤回回滚保存 `MoveToTrash` 返回的新路径并同步撤回快照与数据库 `trash_path`，数据库写不进去时至少更新内存快照并写明文件位置，删除不再由「原路径没有文件」推断移动成功；S1 清理失败错误并入返回信息并写出残留路径，文件回滚失败时不再提示「文件与条目均已保留」。
 - 2026-11-27（返修第 2 轮）：拍板 5 项 —— 刘海撤回 `in_place` 条目只提示回主窗确认（1A）、刘海撤回托管副本直接移入废纸篓（2A）、系统未返回废纸篓路径时只恢复条目信息并提示（3）、`--trash-selftest` 移到 `-tags assetry_selftest` 测试专用构建（4B）、文本抽取降级留到 S3 修（5A）；并落地 A1 EPERM 不再当「卷不支持硬链接」、A2 真实废纸篓移入+取回双盘实测、A3 暂存文件 O_EXCL、A4 `.assetry` 符号链接拒绝、C1 清理不再静默跳过、C2 删除无调用方的 `IsWithinLibrary`。
+- 2026-11-27（返修第 3 轮）：B4 删除 `sweepStaleRestoreStages`（不再按通配规则删目标目录里的文件），只清理本次调用自己的暂存路径；A5 放回暂存名改为固定短前缀 `.assetry-restore-<随机>.tmp`，不拼原文件名；A6 `files/` 与 `.assetry` 同级校验符号链接与真实位置，`placeStagedFile` 落位前再查一次；A7 权限 0644 限定为支持 POSIX 权限的卷；A8 写明崩溃残留（`.assetry-link-probe-*`、`.assetry-restore-*`）交由 S5 对账忽略或确认清理，并记下 A4/A6 的符号链接替换竞态窗口；A9 门控测试改为按真实错误记录；新增跨卷门控用例。现为 35 个非门控 `TestS2*` 单测 + 2 个门控集成测试。
 - **冲突 1（Q3）**：原始答复「做 item.json」与已选方案「标签/备注只存数据库 + 每日数据库备份」冲突；v0.1 按后者，`item.json` 保留为 PRD P1，v0.1 后补。
 - **取舍 2（Q1）**：原始答复希望以后把已有文件夹直接作为存放地、不复制；v0.1 对库内已有文件用 in_place 原地索引满足这一点，外部来源仍按已选方案复制，多来源 linked 留到 v0.2+。
 - **取舍 3（Q8 与重启验收）**：不自动恢复上次的库，所以「重开仍在」的验收条件是重新选择同一文件夹，而不是启动即打开；数据持久化不受影响。
@@ -145,6 +147,20 @@
 - **4B 自测入口移出正式程序**：`cmd/assetry/selftest_trash.go` 带 `//go:build assetry_selftest`，只在测试专用构建里注册 `--trash-selftest` 与 `mygo` 主循环内的迁移逻辑；`cmd/assetry/main.go` 只留一个默认 `nil` 的 `selfTestHook`。实测默认构建 `grep -a -c trash-selftest` 为 0，`-tags assetry_selftest` 构建为 1，`--help` 能看到该参数。`ASSETRY_TRASH_SELFTEST=1` 门控保留，测试改用 `go run -tags assetry_selftest ./cmd/assetry --trash-selftest …`。`scripts/verify.sh` 新增第 7 步守卫（带 tag 能编译且含该参数、默认构建不含），原有 6 步不动。
 - **A2 真实废纸篓「移入再取回」两块盘实测**：内置盘（探针根 `/var/folders/.../T/`）与 `/Volumes/Tree`（`ASSETRY_TRASH_INTEGRATION_BASE=/Volumes/Tree`）各跑一次均通过：系统返回的废纸篓路径分别是 `/Users/tree/.Trash/…` 与 `/Volumes/Tree/.Trashes/501/…`；生产代码 `PutBack` 放回后原路径内容逐字节一致（61 字节）、废纸篓内那一项 `stat` 为 `no such file`、目标目录无 `.assetry-restore-*` 残留。两块盘都没有出现 EPERM。另用一次性临时测试补跑「启动卷废纸篓 → `/Volumes/Tree`」的跨卷放回（EXDEV 分支）：走唯一名暂存文件 + 独占落位，放回内容一致、权限 0644、废纸篓原件删除、目标目录无残留。
 - **A1 EPERM 不再当「卷不支持硬链接」**：`placeFileNoReplace` 遇到 EPERM 时先用目标目录内的探测文件判断该卷是否支持硬链接，支持则直接报「权限被拒」错误，只有 `ENOTSUP/EOPNOTSUPP/ENOSYS/EXDEV` 才退回检查后改名。实测中 A2 未遇到 EPERM（`~/.Trash` 下的探针可 `stat`、读取与硬链接），因此这条收紧没有改变实际撤回行为，只去掉了「权限问题静默降级」的隐患；注入 EPERM 的单测在修复前会静默改名成功，修复后报错且源文件原地不动。
-- **A3 暂存文件「已存在就失败」**：`writeBytesToTemp`、`stageFileToTemp` 改用 `O_EXCL`，放回暂存改用同目录 `os.CreateTemp` 唯一名（`.报告.pdf.assetry-restore-<后缀>.tmp`），并在建新暂存前清理同一目标的旧残留；最终文件权限仍为 0644。三个新单测在修复前会把预先放好的同名暂存文件截断覆盖，修复后内容不变。
+- **A3 暂存文件「已存在就失败」**：`writeBytesToTemp`、`stageFileToTemp` 改用 `O_EXCL`，放回暂存改用同目录 `os.CreateTemp` 唯一名；最终文件权限仍为 0644（限支持 POSIX 权限的卷，见返修第 3 轮）。三个新单测在修复前会把预先放好的同名暂存文件截断覆盖，修复后内容不变。
 - **A4 库内元数据目录拒绝符号链接**：`PrepareLibraryStructure` 建目录前先校验 `.assetry`/`thumbs`/`backups`/`tmp` 都不是符号链接且真实路径在库内，任何一级不合格直接报错且库外一个目录都不建；库根经符号链接照常允许。两个新单测分别覆盖 `.assetry` 与 `.assetry/thumbs` 指向库外，修复前会照常建库并在库外写目录。
 - **C1/C2**：门控集成测试收尾时 `stat` 报「不存在」以外的错误会打日志并照样按完整路径清理探针；`library.go` 中无调用方的 `IsWithinLibrary` 已删除（`git grep` 确认零调用），`RealPathWithinLibrary` 保留。
+
+## S2 证据（审查返修第 3 轮，2026-11-27）
+
+- **B4 撤回时清理残留会误删用户文件**：`sweepStaleRestoreStages` 按「隐藏前缀 + 固定中缀 + `.tmp` 后缀」扫描目标目录删文件，已整段删除，`stageFileToSiblingTemp` 不再扫描、不再删除目录里任何别人创建的文件；只清理本次调用自己创建、随后失败的暂存路径。崩溃残留本轮不自动清理，交给 S5 对账（见「什么算做完」与 `docs/architecture.md` 4.3）。回归测试：
+  - `TestS2RestoreStageKeepsNeighbourUserFiles`：目标目录预置 `.报告.pdf.assetry-restore-user-notes.tmp`（旧规则）与 `.assetry-restore-user-notes.tmp`（新前缀），走完「暂存 → 独占落位 → 删废纸篓原件」，两个用户文件逐字节不变；修复前旧规则那个文件被直接删掉（`no such file`）。
+  - `TestS2RestoreStageConcurrentSameTargetKeepsBothStages`：同目录同目标名连续建两个暂存（模拟两次撤回交错），两个文件都在、名字不同、内容各自正确；修复前第二次调用把第一个删掉。
+  - 原 `TestS2RestoreStageUsesUniqueNameAndSweepsStaleResidue` 改名为 `TestS2RestoreStageUsesUniqueNameAndKeepsSiblingFiles`，其中「残留应被清理」那条断言改成「目录里原有的文件逐字节原样保留」（断言的正是 B4 的错误行为），同测试其他断言未动。
+  - 真实卷证据：跨卷门控用例在 `236a53c` 上失败于「预置的用户文件被删除或读不到」（`/Volumes/Tree` 目标目录里的 `.assetry-xvol-probe-….txt.assetry-restore-user-notes.tmp` 被删），修复后四点断言全过。
+- **A5 长文件名跨卷撤回**：暂存名改成固定短前缀 `.assetry-restore-<随机后缀>.tmp`，不拼原文件名（原文件名 233/234 字节时旧实现拼出 265/266 字节的暂存名，报 `ENAMETOOLONG`）。`TestS2RestoreStageHandlesLongFileNames` 覆盖 ASCII 233、234、255 字节与中文 84 字（252 字节），四个子例都能建暂存并放回成功；修复前前三个子例报 `file name too long`，中文子例按「暂存名仍拼原文件名」失败（APFS 的名字上限按 255 个 UTF-16 单元计，84 个汉字仍在限内，故中文名按结构性断言验证）。`git grep` 复核其余暂存名与探测名：`ingest-<纳秒>.tmp`、`paste-<纳秒>.tmp`、`backup-<日期>-<纳秒>.tmp`、`.assetry-link-probe-*`、`.assetry-write-probe-*` 都不拼原文件名，无需改动。
+- **A6 `files/` 符号链接越界**：`files/` 与 `.assetry` 同级处理——`PrepareLibraryStructure` 在建目录前后各校验一次 `files/` 不是符号链接且真实路径在库内；`placeStagedFile` 落位前再校验一次。`TestS2PrepareLibraryStructureRefusesSymlinkedFilesDir` 与 `TestS2PlaceStagedFileRefusesSymlinkedFilesDirOutsideLibrary` 断言库外目录一个条目都没多出来，修复前前者照常建库、后者把托管文件写到库外。
+- **A7 权限说明限定**：跨卷放回后的最终权限 0644 只适用于支持 POSIX 权限的卷；FAT 卷实测显示 0777。已限定在本文与 `docs/architecture.md` 的表述。
+- **A8 崩溃残留与竞态边界**：可能留下的残留是硬链接探测文件 `.assetry-link-probe-*`（0 字节隐藏文件，入库跳过 0 字节文件）与放回暂存文件 `.assetry-restore-*.tmp`；S5 对账要忽略这些前缀，或改成需用户确认的清理。A4、A6 都是「先校验、再建目录/落位」，两步之间存在符号链接被替换的竞态窗口，单人本地使用记为已知边界。
+- **A9 门控测试日志**：读 `~/.Trash/.DS_Store` 失败时按真实错误写明原因（不存在 / 权限被拒 / 其他）并附原始报错；实测输出为「权限被拒（macOS 隐私保护拦截；当前进程没有完全磁盘访问权限）；原始报错: open /Users/tree/.Trash/.DS_Store: operation not permitted」。
+- **跨卷门控实测** `TestS2RealSystemTrashCrossVolumePutBack`（需同时设置 `ASSETRY_TRASH_INTEGRATION=1` 与 `ASSETRY_TRASH_INTEGRATION_XVOL_BASE`）：探针放内置盘系统临时目录 → `--trash-selftest` 移入真实废纸篓（`/Users/tree/.Trash/…`，设备号 16777234）→ 生产代码 `PutBack` 放回到 `/Volumes/Tree` 下的一次性目录（设备号 16777244，不同设备即 EXDEV 分支）。四点断言全过：放回内容逐字节一致（58 字节）、废纸篓里那一项已消失、预置用户文件原样保留、目标目录无暂存残留。该用例在旧代码上失败于「预置的用户文件被删除或读不到」，与 B4 触发路径 1 一致。
