@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -278,20 +280,30 @@ func corruptKeepExists(base string) bool {
 }
 
 // stageFileToTemp 将源文件完整写入临时文件并执行 fsync，不改名到正式位置。
+// 暂存文件以 O_EXCL 创建：同名文件已存在时直接失败，绝不截断覆盖已有文件。
 func stageFileToTemp(src, tmpPath string) error {
+	if err := os.MkdirAll(filepath.Dir(tmpPath), 0o755); err != nil {
+		return err
+	}
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
 
-	if err := os.MkdirAll(filepath.Dir(tmpPath), 0o755); err != nil {
-		return err
-	}
-	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("暂存文件已存在，已拒绝覆盖: %s", tmpPath)
+		}
 		return err
 	}
+	return copyIntoStagedFile(in, out, tmpPath)
+}
+
+// copyIntoStagedFile 把已打开源文件的内容写入已创建的暂存文件并 fsync，失败时清理残留。
+// 调用方保证暂存文件是自己独占创建的（O_EXCL 或 os.CreateTemp），不会覆盖别人的内容。
+func copyIntoStagedFile(in io.Reader, out *os.File, tmpPath string) error {
 	if _, err := out.ReadFrom(in); err != nil {
 		_ = out.Close()
 		return removeResidual(tmpPath, err)

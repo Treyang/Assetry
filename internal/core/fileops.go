@@ -57,12 +57,16 @@ func fsyncFile(path string) error {
 }
 
 // writeBytesToTemp 把字节写入暂存文件并 fsync，不改名到正式位置（落位由 placeStagedFile 负责）。
+// 暂存文件以 O_EXCL 创建：同名文件已存在时直接失败，绝不截断覆盖别人的内容。
 func writeBytesToTemp(data []byte, tmpPath string) error {
 	if err := os.MkdirAll(filepath.Dir(tmpPath), 0o755); err != nil {
 		return fmt.Errorf("创建临时目录失败: %w", err)
 	}
-	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("暂存文件已存在，已拒绝覆盖: %s", tmpPath)
+		}
 		return fmt.Errorf("创建临时文件失败: %w", err)
 	}
 	if _, err := out.Write(data); err != nil {
@@ -112,13 +116,20 @@ func collisionName(name string, n int) string {
 	return fmt.Sprintf("%s (%d)%s", stem, n, ext)
 }
 
+// linkFile 与 os.Link 同签名；单测用它在真实文件系统上注入特定失败码（如 EPERM、ENOTSUP），
+// 生产代码恒为 os.Link。
+var linkFile = os.Link
+
 // placeFileNoReplace 把 src 落位为 dst：目标已存在时返回包裹 errPathExists 的错误，绝不覆盖。
-// 同名判断交给文件系统自己：先用 os.Link 落位（目标已存在时内核返回 EEXIST，大小写与
-// Unicode 规范化形式差异都由内核按卷规则判定），成功后再删除 src。文件系统不支持硬链接
-// （如 exFAT）时退回「Lstat 检查 + Rename」；这条回退路径的检查与改名之间存在极小的
+// 同名判断交给文件系统自己：先用 linkFile 落位（目标已存在时内核返回 EEXIST，大小写与
+// Unicode 规范化形式差异都由内核按卷规则判定），成功后再删除 src。文件系统确实不支持
+// 硬链接（如 exFAT）时退回「Lstat 检查 + Rename」；这条回退路径的检查与改名之间存在极小的
 // 竞态窗口，是不支持硬链接的卷上的已知边界（见 docs/architecture.md）。
+// EPERM 不当作「卷不支持硬链接」：它可能来自访问权限（macOS 隐私保护 TCC、目录权限、
+// 只读标志），此时退化到有竞态的回退路径会白白丢掉独占落位保证，因此先用探测文件
+// 判定目标卷是否真支持硬链接，支持则直接报错。
 func placeFileNoReplace(src, dst string) error {
-	if err := os.Link(src, dst); err == nil {
+	if err := linkFile(src, dst); err == nil {
 		if rmErr := os.Remove(src); rmErr != nil {
 			if undoErr := os.Remove(dst); undoErr != nil {
 				return fmt.Errorf("落位后清理暂存文件失败: %v（暂存残留: %s；目标残留: %s）", rmErr, src, dst)
@@ -128,11 +139,19 @@ func placeFileNoReplace(src, dst string) error {
 		return nil
 	} else if errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("%s: %w", dst, errPathExists)
+	} else if errors.Is(err, syscall.EPERM) {
+		supported, probeErr := volumeSupportsHardLinks(filepath.Dir(dst))
+		if probeErr != nil {
+			return fmt.Errorf("硬链接落位被拒绝（%v），且无法判定目标卷是否支持硬链接: %w", err, probeErr)
+		}
+		if supported {
+			return fmt.Errorf("硬链接落位被权限拒绝（目标卷支持硬链接，失败来自访问权限而非文件系统能力）: %w", err)
+		}
 	} else if !linkUnsupported(err) {
 		return fmt.Errorf("硬链接落位失败: %w", err)
 	}
 
-	// 不支持硬链接的卷：按文件系统自己的名字解析先查后改。
+	// 确认不支持硬链接的卷：按文件系统自己的名字解析先查后改。
 	if _, statErr := os.Lstat(dst); statErr == nil {
 		return fmt.Errorf("%s: %w", dst, errPathExists)
 	} else if !os.IsNotExist(statErr) {
@@ -147,14 +166,41 @@ func placeFileNoReplace(src, dst string) error {
 	return nil
 }
 
-// linkUnsupported 判断硬链接失败是否属于「该卷不支持硬链接」（含跨卷）。
+// linkUnsupported 判断硬链接失败是否确实属于「该卷不支持硬链接」（含跨卷 EXDEV）。
+// EPERM 不在此列：它可能是权限问题，由 volumeSupportsHardLinks 单独判定。
 func linkUnsupported(err error) bool {
-	for _, target := range []error{syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.ENOSYS, syscall.EPERM, syscall.EXDEV} {
+	for _, target := range []error{syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.ENOSYS, syscall.EXDEV} {
 		if errors.Is(err, target) {
 			return true
 		}
 	}
 	return false
+}
+
+// volumeSupportsHardLinks 用目标目录内的探测文件判定该卷是否支持硬链接：
+// 新建一个探测文件并尝试链接一次，链接成功即支持，返回明确的不支持错误码即不支持。
+// 探测文件用完立即删除；其他错误（如目录不可写）原样返回，调用方按「无法判定」处理。
+func volumeSupportsHardLinks(dir string) (bool, error) {
+	probe, err := os.CreateTemp(dir, ".assetry-link-probe-*")
+	if err != nil {
+		return false, err
+	}
+	probePath := probe.Name()
+	if err := probe.Close(); err != nil {
+		_ = os.Remove(probePath)
+		return false, fmt.Errorf("关闭硬链接探测文件失败: %w", err)
+	}
+	linkPath := probePath + ".link"
+	linkErr := os.Link(probePath, linkPath)
+	_ = os.Remove(linkPath)
+	_ = os.Remove(probePath)
+	if linkErr == nil {
+		return true, nil
+	}
+	if linkUnsupported(linkErr) {
+		return false, nil
+	}
+	return false, linkErr
 }
 
 // placeStagedFile 把暂存文件独占落位到库内 files/，从 originalName 起逐个尝试冲突后缀，

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/egoist/mygo"
@@ -43,8 +44,8 @@ func (systemTrashService) PutBack(trashPath, dst string) error {
 		return err
 	}
 	// 跨卷：先复制到目标同目录的暂存文件（落在目标卷），再独占落位
-	tmpPath := tmpSiblingPath(dst)
-	if stageErr := stageFileToTemp(trashPath, tmpPath); stageErr != nil {
+	tmpPath, stageErr := stageFileToSiblingTemp(trashPath, dst)
+	if stageErr != nil {
 		return fmt.Errorf("从废纸篓复制文件失败: %w", stageErr)
 	}
 	if placeErr := placeFileNoReplace(tmpPath, dst); placeErr != nil {
@@ -57,9 +58,57 @@ func (systemTrashService) PutBack(trashPath, dst string) error {
 	return nil
 }
 
-// tmpSiblingPath 生成目标文件同目录的临时文件名（保证改名不跨卷）。
-func tmpSiblingPath(dst string) string {
-	return filepath.Join(filepath.Dir(dst), "."+filepath.Base(dst)+".assetry-restore.tmp")
+// restoreStagePattern 返回目标文件的放回暂存文件命名规则（同目录、隐藏名、唯一后缀）。
+func restoreStagePattern(dst string) (dir, prefix, suffix string) {
+	base := filepath.Base(dst)
+	return filepath.Dir(dst), "." + base + ".assetry-restore-", ".tmp"
+}
+
+// stageFileToSiblingTemp 把 src 复制到 dst 同目录的唯一暂存文件（保证落位改名不跨卷），
+// 返回暂存文件实际路径。暂存文件由 os.CreateTemp 以 O_EXCL 创建，永远不截断已有文件；
+// 建之前先清理同一目标此前崩溃遗留的旧暂存文件（只匹配本函数自己的命名规则）。
+func stageFileToSiblingTemp(src, dst string) (string, error) {
+	dir, prefix, suffix := restoreStagePattern(dst)
+	sweepStaleRestoreStages(dir, prefix, suffix)
+	in, err := os.Open(src)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	out, err := os.CreateTemp(dir, prefix+"*"+suffix)
+	if err != nil {
+		return "", err
+	}
+	tmpPath := out.Name()
+	// os.CreateTemp 固定 0600；暂存文件会被改名成最终文件，权限保持与原实现一致（0644）
+	if err := out.Chmod(0o644); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("修正暂存文件权限失败: %w", err)
+	}
+	if err := copyIntoStagedFile(in, out, tmpPath); err != nil {
+		return "", err
+	}
+	return tmpPath, nil
+}
+
+// sweepStaleRestoreStages 清理同一目录下匹配本函数命名规则的前次残留暂存文件。
+// 只删「隐藏前缀 + 固定中缀 + .tmp 后缀」的文件，绝不碰用户或其他临时文件；
+// 目录读不到时静默跳过（清理尽力而为，真正建暂存文件失败会显式报错）。
+func sweepStaleRestoreStages(dir, prefix, suffix string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix) {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
 }
 
 // MoveToSystemTrash 把文件移入系统废纸篓并返回废纸篓内的实际路径。
