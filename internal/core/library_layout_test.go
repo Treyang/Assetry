@@ -80,6 +80,68 @@ func TestS2PrepareLibraryStructureAllowsSymlinkedRoot(t *testing.T) {
 	}
 }
 
+// TestS2PrepareLibraryStructureRefusesSymlinkedFilesDir 验证 `files/` 是指向库外的符号链接时
+// 直接报错，库外一个目录都不建，库内也不建 `.assetry`（A6）。
+func TestS2PrepareLibraryStructureRefusesSymlinkedFilesDir(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "库")
+	outside := filepath.Join(t.TempDir(), "库外")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, FilesDirName)); err != nil {
+		t.Fatalf("创建符号链接失败: %v", err)
+	}
+
+	err := PrepareLibraryStructure(NewLibraryLocation(root))
+	if err == nil {
+		t.Fatal("files 是符号链接时必须拒绝初始化")
+	}
+	if !strings.Contains(err.Error(), "符号链接") {
+		t.Fatalf("错误信息应说明是符号链接: %v", err)
+	}
+	assertDirEmpty(t, outside, "库外目录")
+	if _, statErr := os.Lstat(filepath.Join(root, MetaDirName)); !os.IsNotExist(statErr) {
+		t.Fatalf("拒绝时不应在库内建出 .assetry 目录: %v", statErr)
+	}
+}
+
+// TestS2PlaceStagedFileRefusesSymlinkedFilesDirOutsideLibrary 验证落位前再校验一次 `files/`
+// 的真实位置：符号链接指向库外时拒绝落位，库外目录什么也没多出来，暂存文件留在原处（A6）。
+func TestS2PlaceStagedFileRefusesSymlinkedFilesDirOutsideLibrary(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "库")
+	outside := filepath.Join(t.TempDir(), "库外")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, FilesDirName)); err != nil {
+		t.Fatalf("创建符号链接失败: %v", err)
+	}
+
+	stagedPath := filepath.Join(t.TempDir(), "ingest-1.tmp")
+	stagedContent := []byte("待落位的托管文件内容")
+	if err := os.WriteFile(stagedPath, stagedContent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := placeStagedFile(NewLibraryLocation(root), stagedPath, "报告.pdf")
+	if err == nil {
+		t.Fatal("files 符号链接指向库外时必须拒绝落位")
+	}
+	if !strings.Contains(err.Error(), "符号链接") {
+		t.Fatalf("错误信息应说明是符号链接: %v", err)
+	}
+	assertDirEmpty(t, outside, "库外目录")
+	if got, readErr := os.ReadFile(stagedPath); readErr != nil || string(got) != string(stagedContent) {
+		t.Fatalf("拒绝落位时暂存文件不应被移动或改动: got %q err=%v", got, readErr)
+	}
+}
+
 // assertDirEmpty 断言目录里没有任何条目（用于确认「库外一个目录都没多出来」）。
 func assertDirEmpty(t *testing.T, dir, label string) {
 	t.Helper()
