@@ -1099,17 +1099,23 @@ func extractBodyForKind(kind AssetKind, path string, info os.FileInfo) string {
 		return ""
 	}
 	defer f.Close()
-	// 多留 4 字节余量，避免在 UTF-8 多字节字符中间截断
 	const maxBodyBytes = 256 * 1024
+	if kind == AssetKindWeb {
+		// HTML 必须先从完整原文去标签，再截断可见正文；否则原始 256 KB
+		// 之后的正文不会入索引，截断在标签内部时还会丢弃截入的可见文字。
+		b, err := io.ReadAll(f)
+		if err != nil {
+			return ""
+		}
+		text := stripHTMLTags(string(b))
+		return truncateUTF8Bytes([]byte(text), maxBodyBytes)
+	}
+	// 普通文本和代码只读取前 256 KB，多留 4 字节余量避免切断 UTF-8 字符。
 	b, err := io.ReadAll(io.LimitReader(f, maxBodyBytes+4))
 	if err != nil {
 		return ""
 	}
-	text := truncateUTF8Bytes(b, maxBodyBytes)
-	if kind == AssetKindWeb {
-		text = stripHTMLTags(text)
-	}
-	return text
+	return truncateUTF8Bytes(b, maxBodyBytes)
 }
 
 // truncateUTF8Bytes 把字节串截断到不超过 max，且不切断末尾的 UTF-8 多字节字符。

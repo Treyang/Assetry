@@ -707,3 +707,60 @@ func TestS3LargeTextBodyFirst256KBSearchable(t *testing.T) {
 	assertSearchIDs(t, store, "midword", id)   // 200KB 处（超过旧 4000 字上限）命中
 	assertSearchIDs(t, store, "lateword")      // 256KB 之后不命中
 }
+
+// TestS3LargeHTMLStrippedBeforeTruncation 是审查 B3 的回归：
+// HTML 必须先从完整原文去标签，再按可见正文截断；不能先截断原始 HTML。
+func TestS3LargeHTMLStrippedBeforeTruncation(t *testing.T) {
+	const maxBodyBytes = 256 * 1024
+	ingest := func(t *testing.T, name, html string) (*LibraryStore, string) {
+		t.Helper()
+		store := newTestLibraryStore(t)
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, []byte(html), 0o644); err != nil {
+			t.Fatalf("写入 HTML 失败: %v", err)
+		}
+		created := store.IngestFiles([]string{path}, false)
+		if len(created) != 1 {
+			t.Fatalf("HTML 入库失败: %s", store.MainBannerToast)
+		}
+		return store, created[0].ID
+	}
+
+	t.Run("正文位于原始256KB之后", func(t *testing.T) {
+		var raw strings.Builder
+		for raw.Len() <= maxBodyBytes {
+			raw.WriteString(`<div data-padding="0123456789"></div>`)
+		}
+		raw.WriteString(`<p>afterrawlimit</p>`)
+
+		store, id := ingest(t, "after-raw-limit.html", raw.String())
+		assertSearchIDs(t, store, "afterrawlimit", id)
+	})
+
+	t.Run("原始截断点位于标签内部且正文仍按256KB截断", func(t *testing.T) {
+		var raw strings.Builder
+		raw.WriteString(`<div data-padding="`)
+		for raw.Len() <= maxBodyBytes {
+			raw.WriteString("0123456789abcdef")
+		}
+		raw.WriteString(`"></div><p>`)
+
+		var visible strings.Builder
+		visible.WriteString("earlyhtmlword ")
+		for visible.Len() < 200*1024 {
+			visible.WriteString("填充内容 padding text 普通词句 ")
+		}
+		visible.WriteString(" midhtmlword ")
+		for visible.Len() < 300*1024 {
+			visible.WriteString("更多填充 more padding text 内容 ")
+		}
+		visible.WriteString(" latehtmlword")
+		raw.WriteString(visible.String())
+		raw.WriteString(`</p>`)
+
+		store, id := ingest(t, "cut-inside-tag.html", raw.String())
+		assertSearchIDs(t, store, "earlyhtmlword", id)
+		assertSearchIDs(t, store, "midhtmlword", id)
+		assertSearchIDs(t, store, "latehtmlword")
+	})
+}
