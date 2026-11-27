@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -190,6 +191,12 @@ func newTestLibraryStore(t testing.TB) *LibraryStore {
 // 边界处替换系统废纸篓，保证普通单测不往用户真实废纸篓写任何东西。
 type tempTrashService struct {
 	root string
+	// afterPutBack 在文件成功移出废纸篓后调用；单测用来模拟「文件离开废纸篓期间同名位置被占用」。
+	afterPutBack func()
+	// failNextPutBack 为 true 时下一次 PutBack 返回错误（用后即清）。
+	failNextPutBack bool
+	// failMoveCount 大于 0 时，接下来指定次数的 MoveToTrash 直接返回错误（不移动文件）。
+	failMoveCount int
 }
 
 // newTempTrashService 在 t.TempDir() 下创建一次性废纸篓目录。
@@ -198,8 +205,12 @@ func newTempTrashService(t testing.TB) *tempTrashService {
 	return &tempTrashService{root: t.TempDir()}
 }
 
-// MoveToTrash 把文件移入临时废纸篓目录，同名冲突时按「名 2.ext」规则避让。
+// MoveToTrash 把文件移入临时废纸篓目录，同名冲突时按「名 (2).ext」规则避让。
 func (s *tempTrashService) MoveToTrash(path string) (string, error) {
+	if s.failMoveCount > 0 {
+		s.failMoveCount--
+		return "", fmt.Errorf("模拟：废纸篓移动失败")
+	}
 	if err := os.MkdirAll(s.root, 0o755); err != nil {
 		return "", err
 	}
@@ -213,9 +224,19 @@ func (s *tempTrashService) MoveToTrash(path string) (string, error) {
 	return dst, nil
 }
 
-// PutBack 把临时废纸篓里的文件放回目标路径。
+// PutBack 把临时废纸篓里的文件放回目标路径；目标已存在时返回 errPathExists 而不是覆盖。
 func (s *tempTrashService) PutBack(trashPath, dst string) error {
-	return os.Rename(trashPath, dst)
+	if s.failNextPutBack {
+		s.failNextPutBack = false
+		return fmt.Errorf("模拟：废纸篓放回失败")
+	}
+	if err := placeFileNoReplace(trashPath, dst); err != nil {
+		return err
+	}
+	if s.afterPutBack != nil {
+		s.afterPutBack()
+	}
+	return nil
 }
 
 // writeSampleItemsIntoLibrary 把示例夹具真实写入测试库（生产二进制零示例数据，夹具只在 _test.go 存在）。

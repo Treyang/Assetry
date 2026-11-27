@@ -84,29 +84,27 @@ func (s *LibraryStore) IngestImageBytes(data []byte, ext string, fromNotch bool)
 
 	loc := *s.CurrentLocation
 	rawName := fmt.Sprintf("剪贴板-%s%s", s.nowFn().Format("20060102-150405.000"), normalizedExt)
-	targetName, err := resolveManagedTargetName(loc, rawName)
-	if err != nil {
+	tmpPath := filepath.Join(loc.TmpDirPath(), fmt.Sprintf("paste-%d.tmp", s.nowFn().UnixNano()))
+	if err := writeBytesToTemp(data, tmpPath); err != nil {
 		s.reportStoreError(err, fromNotch)
+		return nil
+	}
+	targetName, err := placeStagedFile(loc, tmpPath, rawName)
+	if err != nil {
+		s.reportStoreError(removeResidual(tmpPath, err), fromNotch)
 		return nil
 	}
 	targetPath := filepath.Join(loc.FilesDirPath(), targetName)
-	tmpPath := filepath.Join(loc.TmpDirPath(), fmt.Sprintf("paste-%d.tmp", s.nowFn().UnixNano()))
-	if err := writeBytesAtomic(data, tmpPath, targetPath); err != nil {
-		s.reportStoreError(err, fromNotch)
-		return nil
-	}
 
 	info, err := os.Stat(targetPath)
 	if err != nil {
-		_ = os.Remove(targetPath)
-		s.reportStoreError(fmt.Errorf("读取刚写入的图片失败: %w", err), fromNotch)
+		s.reportStoreError(removeResidual(targetPath, fmt.Errorf("读取刚写入的图片失败: %w", err)), fromNotch)
 		return nil
 	}
 	title := strings.TrimSuffix(targetName, filepath.Ext(targetName))
 	item, err := s.buildFileItemForDB(targetPath, targetName, normalizedExt, AssetKindImage, title, info)
 	if err != nil {
-		_ = os.Remove(targetPath)
-		s.reportStoreError(err, fromNotch)
+		s.reportStoreError(removeResidual(targetPath, err), fromNotch)
 		return nil
 	}
 	sum := sha256.Sum256(data)
@@ -116,8 +114,7 @@ func (s *LibraryStore) IngestImageBytes(data []byte, ext string, fromNotch bool)
 	saved, err := s.insertItemRecord(rec)
 	if err != nil {
 		// 数据库写入失败：清理刚落盘的图片副本，不留孤儿文件，也绝不伪造成功
-		_ = os.Remove(targetPath)
-		s.reportStoreError(err, fromNotch)
+		s.reportStoreError(removeResidual(targetPath, err), fromNotch)
 		return nil
 	}
 

@@ -850,8 +850,13 @@ func (s *LibraryStore) ingestOneFile(rawPath string) (AssetItem, bool, error) {
 
 	kind := AssetKindFromFileExt(ext)
 
-	// 库内文件：in_place 原地索引，不复制、不改动用户原文件
-	if IsWithinLibrary(loc, absPath) {
+	// 库内文件：in_place 原地索引，不复制、不改动用户原文件。
+	// 是否在库内按解析符号链接后的真实路径判断：链接指向库外的文件按库外文件托管复制。
+	within, withinErr := RealPathWithinLibrary(loc, absPath)
+	if withinErr != nil {
+		return AssetItem{}, false, fmt.Errorf("校验文件真实位置失败: %w", withinErr)
+	}
+	if within {
 		item, err := s.buildFileItemForDB(absPath, base, ext, kind, title, info)
 		if err != nil {
 			return AssetItem{}, false, err
@@ -869,42 +874,36 @@ func (s *LibraryStore) ingestOneFile(rawPath string) (AssetItem, bool, error) {
 		return saved, true, nil
 	}
 
-	// 库外文件：tmp -> fsync -> 原子改名到 files/<目标名>（同卷 clonefile，大小写不敏感判重加后缀）
-	targetName, err := resolveManagedTargetName(loc, base)
-	if err != nil {
-		return AssetItem{}, false, err
-	}
-	targetPath := filepath.Join(loc.FilesDirPath(), targetName)
+	// 库外文件：tmp -> fsync -> 独占落位到 files/<目标名>。
+	// 同名判定以文件系统自己为准（大小写、NFC/NFD 规范化形式都由内核按卷规则比较）：
+	// 目标已存在就失败并换下一个「名 (N).ext」后缀，绝不覆盖已有文件。
 	stagedPath := filepath.Join(loc.TmpDirPath(), fmt.Sprintf("ingest-%d.tmp", s.nowFn().UnixNano()))
 	strategy, err := cloneOrCopyFile(absPath, stagedPath)
 	if err != nil {
 		return AssetItem{}, false, fmt.Errorf("复制文件入库失败: %w", err)
 	}
-	if err := os.Rename(stagedPath, targetPath); err != nil {
-		_ = os.Remove(stagedPath)
-		return AssetItem{}, false, fmt.Errorf("提交入库文件失败: %w", err)
+	targetName, err := placeStagedFile(loc, stagedPath, base)
+	if err != nil {
+		return AssetItem{}, false, removeResidual(stagedPath, err)
 	}
-	syncDirBestEffort(loc.FilesDirPath())
+	targetPath := filepath.Join(loc.FilesDirPath(), targetName)
 	s.lastManagedCopyStrategy = strategy
 
 	sum, err := sha256File(targetPath)
 	if err != nil {
-		_ = os.Remove(targetPath)
-		return AssetItem{}, false, fmt.Errorf("计算入库文件 sha256 失败: %w", err)
+		return AssetItem{}, false, removeResidual(targetPath, fmt.Errorf("计算入库文件 sha256 失败: %w", err))
 	}
 	item, err := s.buildFileItemForDB(targetPath, targetName, ext, kind, title, info)
 	if err != nil {
 		// 数据库侧构造失败：清理刚复制进 files/ 的新副本，不留孤儿文件
-		_ = os.Remove(targetPath)
-		return AssetItem{}, false, err
+		return AssetItem{}, false, removeResidual(targetPath, err)
 	}
 	rec := itemRecordFor(item, "managed", filepath.ToSlash(filepath.Join("files", targetName)), title, ext, info, absPath, "", extractBodyForKind(kind, absPath, info))
 	rec.sha256 = sum
 	saved, err := s.insertItemRecord(rec)
 	if err != nil {
 		// 数据库写入失败：清理刚复制进 files/ 的新副本，绝不改删库外原文件
-		_ = os.Remove(targetPath)
-		return AssetItem{}, false, err
+		return AssetItem{}, false, removeResidual(targetPath, err)
 	}
 	return saved, true, nil
 }
@@ -1427,36 +1426,54 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool) DeleteOutcome {
 	nowMs := s.nowFn().UnixMilli()
 	trashPath := ""
 	var trashedAbsPath string
+	fileMoved := false
+	fileWasMissing := false
 
 	if item.RelativePath != "" {
 		if s.CurrentLocation == nil {
-			s.reportDeleteFailure(fmt.Errorf("库位置未知，无法定位文件"), fromNotch)
+			s.reportDeleteFailure(fmt.Errorf("库位置未知，无法定位文件"), true, fromNotch)
 			return DeleteFailed
 		}
 		absPath := filepath.Join(s.CurrentLocation.RootPath, filepath.FromSlash(item.RelativePath))
-		// 安全边界：只允许把库内文件移入废纸篓
-		if !IsWithinLibrary(*s.CurrentLocation, absPath) {
-			s.reportDeleteFailure(fmt.Errorf("文件位于库外，已拒绝删除: %s", absPath), fromNotch)
+		// 安全边界：只允许把库内文件移入废纸篓。按真实路径（解析符号链接后）重新校验，
+		// 链接指向库外的文件一律拒绝。
+		within, withinErr := RealPathWithinLibrary(*s.CurrentLocation, absPath)
+		if withinErr != nil {
+			s.reportDeleteFailure(fmt.Errorf("无法确认文件真实位置，已拒绝删除: %w", withinErr), true, fromNotch)
+			return DeleteFailed
+		}
+		if !within {
+			s.reportDeleteFailure(fmt.Errorf("文件真实路径在库外（可能是符号链接），已拒绝删除: %s", absPath), true, fromNotch)
 			return DeleteFailed
 		}
 		if _, statErr := os.Stat(absPath); statErr == nil {
 			path, trashErr := s.trash.MoveToTrash(absPath)
 			if trashErr != nil {
-				if _, stillThere := os.Stat(absPath); stillThere == nil {
-					s.reportDeleteFailure(fmt.Errorf("移入系统废纸篓失败: %w", trashErr), fromNotch)
-					return DeleteFailed
+				// 结果以系统调用返回为准：调用报错时不推断「文件已移动」，状态不明就中止
+				if _, stillThereErr := os.Stat(absPath); stillThereErr == nil {
+					s.reportDeleteFailure(fmt.Errorf("移入系统废纸篓失败: %w", trashErr), true, fromNotch)
+				} else if os.IsNotExist(stillThereErr) {
+					s.reportDeleteFailure(fmt.Errorf("移入系统废纸篓结果不明（系统报错: %v），原路径文件已消失，已中止删除且未做软删除，请到废纸篓确认文件位置", trashErr), false, fromNotch)
+				} else {
+					s.reportDeleteFailure(fmt.Errorf("移入系统废纸篓失败，且无法确认原文件状态: %v（检查错误: %v）", trashErr, stillThereErr), false, fromNotch)
 				}
-				// 文件已离开原位但系统没给回废纸篓路径：继续软删除，并如实提示撤回只能恢复条目信息
-				s.MainBannerToast = fmt.Sprintf("文件已移出原位，但系统未返回废纸篓路径（%v），撤回将只能恢复条目信息", trashErr)
+				return DeleteFailed
+			}
+			fileMoved = true
+			if path == "" {
+				// 系统调用成功但未返回废纸篓路径：如实提示，撤回只能恢复条目信息
+				s.MainBannerToast = "文件已移入废纸篓，但系统未返回废纸篓路径，撤回将只能恢复条目信息"
 			} else {
 				trashPath = path
 				trashedAbsPath = absPath
 			}
-		} else if !os.IsNotExist(statErr) {
-			s.reportDeleteFailure(fmt.Errorf("检查待删除文件失败: %w", statErr), fromNotch)
+		} else if os.IsNotExist(statErr) {
+			// 文件本就不在原位（已缺失）：只做软删除，由对账处理
+			fileWasMissing = true
+		} else {
+			s.reportDeleteFailure(fmt.Errorf("检查待删除文件失败: %w", statErr), true, fromNotch)
 			return DeleteFailed
 		}
-		// 文件本就不在原位（已缺失）：只做软删除，由对账处理
 	}
 
 	if s.db != nil {
@@ -1464,14 +1481,20 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool) DeleteOutcome {
 		defer cancel()
 		ds := &dbStore{db: s.db}
 		if err := ds.softDeleteItem(ctx, item.ID, trashPath, nowMs); err != nil {
-			// 数据库写入失败：把刚移入废纸篓的文件放回原位，避免库与数据库脱节
+			// 数据库写入失败：按文件实际状态回滚或如实报告，绝不声称现场完整
 			if trashPath != "" && trashedAbsPath != "" {
 				if putErr := s.trash.PutBack(trashPath, trashedAbsPath); putErr != nil {
-					s.reportDeleteFailure(fmt.Errorf("写入数据库失败: %w；文件回滚也失败: %v（文件仍在废纸篓: %s）", err, putErr, trashPath), fromNotch)
+					s.reportDeleteFailure(fmt.Errorf("写入数据库失败: %w；文件回滚也失败: %v（文件仍在废纸篓: %s）", err, putErr, trashPath), false, fromNotch)
 					return DeleteFailed
 				}
+				s.reportDeleteFailure(err, true, fromNotch)
+			} else if fileMoved {
+				s.reportDeleteFailure(fmt.Errorf("写入数据库失败: %w；文件已移入废纸篓但系统未返回路径，当前位置不明", err), false, fromNotch)
+			} else if fileWasMissing {
+				s.reportDeleteFailure(fmt.Errorf("写入数据库失败: %w（文件删除前就已缺失）", err), false, fromNotch)
+			} else {
+				s.reportDeleteFailure(err, true, fromNotch)
 			}
-			s.reportDeleteFailure(err, fromNotch)
 			return DeleteFailed
 		}
 	}
@@ -1500,6 +1523,8 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool) DeleteOutcome {
 	msg := fmt.Sprintf("已移除「%s」", item.Title)
 	if trashPath != "" {
 		msg = fmt.Sprintf("已移除「%s」，文件已进系统废纸篓", item.Title)
+	} else if fileMoved {
+		msg = fmt.Sprintf("已移除「%s」；文件已移入废纸篓但系统未返回路径，撤回只能恢复条目信息", item.Title)
 	}
 	if fromNotch {
 		s.NotchStatusHint = msg
@@ -1510,8 +1535,12 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool) DeleteOutcome {
 }
 
 // reportDeleteFailure 把删除失败原因显式告诉用户（绝不静默吞错）。
-func (s *LibraryStore) reportDeleteFailure(err error, fromNotch bool) {
-	msg := fmt.Sprintf("删除未完成：%v（文件与条目均已保留）", err)
+// preserved 表示文件与条目是否都还在原位；文件回滚失败或位置不明时不得声称「均已保留」。
+func (s *LibraryStore) reportDeleteFailure(err error, preserved bool, fromNotch bool) {
+	msg := fmt.Sprintf("删除未完成：%v", err)
+	if preserved {
+		msg = fmt.Sprintf("删除未完成：%v（文件与条目均已保留）", err)
+	}
 	if fromNotch {
 		s.NotchStatusHint = msg
 		return
@@ -1534,10 +1563,10 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 	restored := cloneItem(snap.item)
 	restoredAtMs := s.nowFn().UnixMilli()
 
-	// 1. 文件先回原位（原路径被占时自动加后缀）
+	// 1. 文件先回原位（放回前校验父目录真实路径在库内；原路径被占时自动加后缀）
 	if snap.trashPath != "" && snap.relPath != "" && s.CurrentLocation != nil {
 		desired := filepath.Join(s.CurrentLocation.RootPath, filepath.FromSlash(snap.relPath))
-		finalPath, err := restoreFileFromTrash(s.trash, snap.trashPath, desired)
+		finalPath, err := restoreFileFromTrash(s.trash, *s.CurrentLocation, snap.trashPath, desired)
 		if err != nil {
 			s.MainBannerToast = fmt.Sprintf("撤回未完成：无法把文件从废纸篓放回（%v），条目仍为已删除", err)
 			return nil
@@ -1554,13 +1583,8 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 		defer cancel()
 		ds := &dbStore{db: s.db}
 		if err := ds.restoreItem(ctx, restored, restored.RelativePath, restoredAtMs); err != nil {
-			// 数据库恢复失败：把刚放回的文件重新移入废纸篓，避免留下无记录的孤儿文件
-			rollbackMsg := ""
-			if restored.LocalFilePath != "" {
-				if _, rbErr := s.trash.MoveToTrash(restored.LocalFilePath); rbErr != nil {
-					rollbackMsg = fmt.Sprintf("；文件回滚也失败: %v（文件当前在: %s）", rbErr, restored.LocalFilePath)
-				}
-			}
+			// 数据库恢复失败：把刚放回的文件重新移入废纸篓，避免留下无记录的孤儿文件。
+			rollbackMsg := s.rollbackRestoredFile(ds, snap, restored)
 			s.MainBannerToast = fmt.Sprintf("撤回未完成：%v%s", err, rollbackMsg)
 			return nil
 		}
@@ -1573,6 +1597,33 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 	s.MainBannerToast = fmt.Sprintf("已恢复「%s」", restored.Title)
 	cp := restored
 	return &cp
+}
+
+// rollbackRestoredFile 把撤回时已放回库内的文件重新移入废纸篓，并同步更新撤回快照与
+// 数据库里的 trash_path（系统可能给文件改名）。返回给用户的中文补充说明。
+func (s *LibraryStore) rollbackRestoredFile(ds *dbStore, snap *deletedSnapshot, restored AssetItem) string {
+	if restored.LocalFilePath == "" {
+		return ""
+	}
+	newTrashPath, moveErr := s.trash.MoveToTrash(restored.LocalFilePath)
+	if moveErr != nil {
+		return fmt.Sprintf("；文件回滚也失败: %v（文件当前在: %s）", moveErr, restored.LocalFilePath)
+	}
+	// 先更新内存快照，再做数据库写入；数据库写不进去时快照仍然可用。
+	// 用独立的新上下文，避免沿用恢复失败时已接近超时的 ctx。
+	snap.trashPath = newTrashPath
+	updateCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if newTrashPath == "" {
+		if dbErr := ds.updateTrashPath(updateCtx, snap.item.ID, ""); dbErr != nil {
+			return fmt.Sprintf("；文件已回到废纸篓但系统未返回路径（数据库路径清理失败: %v），再次撤回只能恢复条目信息", dbErr)
+		}
+		return "；文件已回到废纸篓但系统未返回路径，再次撤回只能恢复条目信息"
+	}
+	if dbErr := ds.updateTrashPath(updateCtx, snap.item.ID, newTrashPath); dbErr != nil {
+		return fmt.Sprintf("；文件已回到废纸篓: %s，但废纸篓路径未能写入数据库（%v），撤回快照已更新", newTrashPath, dbErr)
+	}
+	return fmt.Sprintf("；文件已回到废纸篓: %s", newTrashPath)
 }
 
 // UndoJustCapturedItem 在刘海整理小条点击「撤回」时立刻撤除刚收容条目：

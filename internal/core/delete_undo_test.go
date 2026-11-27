@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestS2DeleteMovesFileIntoTrashAndRecordsPath 验证删除把托管文件移入废纸篓并写入软删除与废纸篓路径。
@@ -305,4 +306,241 @@ func (failingTrashService) MoveToTrash(string) (string, error) {
 
 func (failingTrashService) PutBack(string, string) error {
 	return fmt.Errorf("模拟：系统废纸篓不可用")
+}
+
+// TestS2UndoNormalizationCollisionDoesNotOverwrite 验证撤回放回时，目标路径被 NFC/NFD
+// 变体占用时绝不覆盖，原件与占位文件内容都必须完整保留。
+func TestS2UndoNormalizationCollisionDoesNotOverwrite(t *testing.T) {
+	store := newTestLibraryStore(t)
+	const (
+		nfdName = "cafe\u0301-方案.txt"
+		nfcName = "caf\u00e9-方案.txt"
+	)
+	src := filepath.Join(t.TempDir(), nfdName)
+	if err := os.WriteFile(src, []byte("原件内容"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	item := store.IngestFiles([]string{src}, false)[0]
+	if outcome := store.DeleteItem(item.ID); outcome != DeletePerformed {
+		t.Fatalf("删除失败: %v", outcome)
+	}
+	// 用另一个规范化形式在原路径放一个占位文件
+	occupied := filepath.Join(store.CurrentLocation.FilesDirPath(), nfcName)
+	if err := os.WriteFile(occupied, []byte("占位新文件"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	restored := store.UndoLastDelete()
+	if restored == nil {
+		t.Fatalf("撤回失败: %s", store.MainBannerToast)
+	}
+	restoredAbs := filepath.Join(store.CurrentLocation.RootPath, filepath.FromSlash(restored.RelativePath))
+	restoredBytes, err := os.ReadFile(restoredAbs)
+	if err != nil || string(restoredBytes) != "原件内容" {
+		t.Fatalf("撤回文件内容错误: %q err=%v", restoredBytes, err)
+	}
+	keepBytes, err := os.ReadFile(occupied)
+	if err != nil || string(keepBytes) != "占位新文件" {
+		t.Fatalf("占位文件被覆盖: %q err=%v", keepBytes, err)
+	}
+	if got := queryText(t, store, `SELECT rel_path FROM items WHERE id = ?`, parseDBID(item.ID)); got != restored.RelativePath {
+		t.Fatalf("撤回后数据库 rel_path 与文件落位不一致: got %q want %q", got, restored.RelativePath)
+	}
+}
+
+// TestS2UndoRollbackUpdatesTrashPath 验证撤回时数据库恢复失败、文件回滚进废纸篓后，
+// 用系统返回的新路径同步更新撤回快照与数据库 trash_path（废纸篓同名自动改名场景）。
+func TestS2UndoRollbackUpdatesTrashPath(t *testing.T) {
+	store := newTestLibraryStore(t)
+	src := filepath.Join(t.TempDir(), "凭证.txt")
+	if err := os.WriteFile(src, []byte("不可丢的凭证内容"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	item := store.IngestFiles([]string{src}, false)[0]
+	if outcome := store.DeleteItem(item.ID); outcome != DeletePerformed {
+		t.Fatalf("删除失败: %v", outcome)
+	}
+	trashSvc, ok := store.trash.(*tempTrashService)
+	if !ok {
+		t.Fatalf("测试库未注入临时废纸篓实现: %T", store.trash)
+	}
+	oldTrashPath := filepath.Join(trashSvc.root, "凭证.txt")
+	if _, err := os.Stat(oldTrashPath); err != nil {
+		t.Fatalf("删除后文件未进废纸篓: %v", err)
+	}
+	// 模拟文件移出废纸篓后、回滚之前，废纸篓同名位置被另一个文件占用
+	trashSvc.afterPutBack = func() {
+		if err := os.WriteFile(oldTrashPath, []byte("占位：废纸篓里的同名文件"), 0o644); err != nil {
+			t.Fatalf("准备废纸篓占位文件失败: %v", err)
+		}
+	}
+	// 注入数据库恢复失败：撤回时间戳校验失败（可控注入，不弄坏真实库）
+	store.SetClock(func() time.Time { return time.Time{} })
+	if restored := store.UndoLastDelete(); restored != nil {
+		t.Fatal("数据库恢复失败时不应报告撤回成功")
+	}
+	newTrashPath := filepath.Join(trashSvc.root, "凭证 (2).txt")
+	snapshot := store.lastDeleted
+	if snapshot == nil {
+		t.Fatal("回滚后应保留可撤回快照")
+	}
+	if snapshot.trashPath != newTrashPath {
+		t.Fatalf("撤回快照未更新为系统返回的新路径: got %q want %q", snapshot.trashPath, newTrashPath)
+	}
+	if got := queryText(t, store, `SELECT trash_path FROM items WHERE id = ?`, parseDBID(item.ID)); got != newTrashPath {
+		t.Fatalf("数据库 trash_path 未同步更新: got %q want %q", got, newTrashPath)
+	}
+	if got := queryInt(t, store, `SELECT deleted_at FROM items WHERE id = ?`, parseDBID(item.ID)); got <= 0 {
+		t.Fatal("回滚后条目应保持软删除")
+	}
+	rolledBack, err := os.ReadFile(newTrashPath)
+	if err != nil || string(rolledBack) != "不可丢的凭证内容" {
+		t.Fatalf("回滚后的文件内容错误: %q err=%v", rolledBack, err)
+	}
+	placeholder, err := os.ReadFile(oldTrashPath)
+	if err != nil || string(placeholder) != "占位：废纸篓里的同名文件" {
+		t.Fatalf("废纸篓占位文件被覆盖: %q err=%v", placeholder, err)
+	}
+	if !strings.Contains(store.MainBannerToast, newTrashPath) {
+		t.Fatalf("错误提示未写明文件当前位置: %q", store.MainBannerToast)
+	}
+
+	// 时钟恢复正常后再次撤回，应按更新后的新路径找回文件
+	store.SetClock(func() time.Time { return time.Now() })
+	restored := store.UndoLastDelete()
+	if restored == nil {
+		t.Fatalf("按更新后的废纸篓路径再次撤回失败: %s", store.MainBannerToast)
+	}
+	restoredAbs := filepath.Join(store.CurrentLocation.RootPath, filepath.FromSlash(restored.RelativePath))
+	restoredBytes, err := os.ReadFile(restoredAbs)
+	if err != nil || string(restoredBytes) != "不可丢的凭证内容" {
+		t.Fatalf("再次撤回文件内容错误: %q err=%v", restoredBytes, err)
+	}
+}
+
+// TestS2UndoRollbackKeepsMemorySnapshotWhenDatabaseUnavailable 验证数据库写不进去时，
+// 回滚至少更新内存快照，并给出写明文件当前位置的明确错误。
+func TestS2UndoRollbackKeepsMemorySnapshotWhenDatabaseUnavailable(t *testing.T) {
+	store := newTestLibraryStore(t)
+	src := filepath.Join(t.TempDir(), "备份.txt")
+	if err := os.WriteFile(src, []byte("数据库坏掉也不能丢"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	item := store.IngestFiles([]string{src}, false)[0]
+	if outcome := store.DeleteItem(item.ID); outcome != DeletePerformed {
+		t.Fatalf("删除失败: %v", outcome)
+	}
+	trashRoot := tempTrashRoot(t, store)
+	oldTrashPath := filepath.Join(trashRoot, "备份.txt")
+	// 可控注入数据库不可用：关闭连接后不再真正写库，也不会破坏库文件
+	if err := store.db.Close(); err != nil {
+		t.Fatalf("关闭数据库连接失败: %v", err)
+	}
+	t.Cleanup(func() { store.db = nil })
+
+	if restored := store.UndoLastDelete(); restored != nil {
+		t.Fatal("数据库不可用时不应报告撤回成功")
+	}
+	snapshot := store.lastDeleted
+	if snapshot == nil {
+		t.Fatal("回滚后应保留可撤回快照")
+	}
+	if snapshot.trashPath == "" {
+		t.Fatal("内存快照未记录废纸篓路径")
+	}
+	if _, err := os.Stat(snapshot.trashPath); err != nil {
+		t.Fatalf("内存快照路径下没有文件: %v", err)
+	}
+	if snapshot.trashPath != oldTrashPath {
+		t.Fatalf("无重名冲突时回滚路径应保持原名: got %q want %q", snapshot.trashPath, oldTrashPath)
+	}
+	if !strings.Contains(store.MainBannerToast, "废纸篓") || !strings.Contains(store.MainBannerToast, snapshot.trashPath) {
+		t.Fatalf("错误提示未写明文件当前位置: %q", store.MainBannerToast)
+	}
+	rolledBack, err := os.ReadFile(snapshot.trashPath)
+	if err != nil || string(rolledBack) != "数据库坏掉也不能丢" {
+		t.Fatalf("回滚后的文件内容错误: %q err=%v", rolledBack, err)
+	}
+}
+
+// uncertainTrashService 把文件移出原位后返回错误，模拟「系统调用报错但文件已离开原路径」的状态不明场景。
+type uncertainTrashService struct {
+	root string
+}
+
+// MoveToTrash 先移动文件再返回错误，用来验证删除流程不会用「原路径没有文件」推断移动成功。
+func (s *uncertainTrashService) MoveToTrash(path string) (string, error) {
+	if err := os.MkdirAll(s.root, 0o755); err != nil {
+		return "", err
+	}
+	if err := os.Rename(path, filepath.Join(s.root, filepath.Base(path))); err != nil {
+		return "", err
+	}
+	return "", fmt.Errorf("模拟：移动结果不明")
+}
+
+// PutBack 模拟不可用。
+func (s *uncertainTrashService) PutBack(string, string) error {
+	return fmt.Errorf("模拟：不支持放回")
+}
+
+// TestS2DeleteDoesNotInferSuccessWhenTrashCallFails 验证废纸篓调用报错时不推断移动成功：
+// 状态不明就明确报错并中止，不写软删除、不保留撤回快照。
+func TestS2DeleteDoesNotInferSuccessWhenTrashCallFails(t *testing.T) {
+	store := newTestLibraryStore(t)
+	src := filepath.Join(t.TempDir(), "状态不明.txt")
+	if err := os.WriteFile(src, []byte("内容"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	item := store.IngestFiles([]string{src}, false)[0]
+	store.SetTrashService(&uncertainTrashService{root: t.TempDir()})
+
+	if outcome := store.DeleteItem(item.ID); outcome != DeleteFailed {
+		t.Fatalf("系统调用失败时不得推断移动成功: %v", outcome)
+	}
+	if store.HasUndoableDelete() {
+		t.Fatal("状态不明时不得保留撤回快照")
+	}
+	if got := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE id = ? AND deleted_at IS NULL`, parseDBID(item.ID)); got != 1 {
+		t.Fatal("状态不明时不得写软删除")
+	}
+	if store.TotalCount() != 1 {
+		t.Fatalf("条目应保留: %d", store.TotalCount())
+	}
+	if !strings.Contains(store.MainBannerToast, "不明") {
+		t.Fatalf("应明确提示状态不明: %q", store.MainBannerToast)
+	}
+}
+
+// TestS2DeleteRollbackFailureDoesNotClaimPreserved 验证文件回滚失败时不能再提示
+// 「文件与条目均已保留」，必须写明文件仍在废纸篓。
+func TestS2DeleteRollbackFailureDoesNotClaimPreserved(t *testing.T) {
+	store := newTestLibraryStore(t)
+	src := filepath.Join(t.TempDir(), "回滚失败.txt")
+	if err := os.WriteFile(src, []byte("内容"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	item := store.IngestFiles([]string{src}, false)[0]
+	trashSvc, ok := store.trash.(*tempTrashService)
+	if !ok {
+		t.Fatalf("测试库未注入临时废纸篓实现: %T", store.trash)
+	}
+	trashSvc.failNextPutBack = true
+	// 注入数据库软删除失败：删除时间戳校验失败（可控注入，不弄坏真实库）
+	store.SetClock(func() time.Time { return time.Time{} })
+	if outcome := store.DeleteItem(item.ID); outcome != DeleteFailed {
+		t.Fatalf("数据库失败时删除应失败: %v", outcome)
+	}
+	if strings.Contains(store.MainBannerToast, "文件与条目均已保留") {
+		t.Fatalf("文件回滚失败时不得声称文件与条目均已保留: %q", store.MainBannerToast)
+	}
+	if !strings.Contains(store.MainBannerToast, "废纸篓") {
+		t.Fatalf("提示未写明文件仍在废纸篓: %q", store.MainBannerToast)
+	}
+	if store.TotalCount() != 1 {
+		t.Fatalf("条目应保留: %d", store.TotalCount())
+	}
+	if got := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE id = ? AND deleted_at IS NULL`, parseDBID(item.ID)); got != 1 {
+		t.Fatal("数据库失败后不得写软删除")
+	}
 }

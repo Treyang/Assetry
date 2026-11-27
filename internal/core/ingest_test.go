@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -414,4 +415,97 @@ func findItemByTitle(store *LibraryStore, titlePart string) *AssetItem {
 		}
 	}
 	return nil
+}
+
+// TestS2ManagedIngestUnicodeNormalizationCollisionKeepsBoth 验证文件名 NFC/NFD 规范化
+// 形式不同但文件系统视为同名时，新文件绝不覆盖已有文件。断言不依赖具体文件系统：
+// 无论文件系统是否把两种形式视为同一路径，原文件内容都必须不变，两份内容都必须完整保留。
+func TestS2ManagedIngestUnicodeNormalizationCollisionKeepsBoth(t *testing.T) {
+	const (
+		nfcName = "caf\u00e9-素材.txt"
+		nfdName = "cafe\u0301-素材.txt"
+	)
+	cases := []struct {
+		name       string
+		first      string
+		firstData  string
+		second     string
+		secondData string
+	}{
+		{"NFD 先入 NFC 后入", nfdName, "第一份：NFD 原件", nfcName, "第二份：NFC 新件"},
+		{"NFC 先入 NFD 后入", nfcName, "第一份：NFC 原件", nfdName, "第二份：NFD 新件"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newTestLibraryStore(t)
+			firstSrc := filepath.Join(t.TempDir(), tc.first)
+			secondSrc := filepath.Join(t.TempDir(), tc.second)
+			if err := os.WriteFile(firstSrc, []byte(tc.firstData), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(secondSrc, []byte(tc.secondData), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			first := store.IngestFiles([]string{firstSrc}, false)
+			second := store.IngestFiles([]string{secondSrc}, false)
+			if len(first) != 1 || len(second) != 1 {
+				t.Fatalf("两份文件都应入库: first=%d second=%d banner=%q", len(first), len(second), store.MainBannerToast)
+			}
+			firstAbs := filepath.Join(store.CurrentLocation.RootPath, filepath.FromSlash(first[0].RelativePath))
+			secondAbs := filepath.Join(store.CurrentLocation.RootPath, filepath.FromSlash(second[0].RelativePath))
+			firstBytes, err := os.ReadFile(firstAbs)
+			if err != nil {
+				t.Fatalf("第一份文件丢失: %v", err)
+			}
+			if string(firstBytes) != tc.firstData {
+				t.Fatalf("原文件被覆盖: got %q want %q", firstBytes, tc.firstData)
+			}
+			secondBytes, err := os.ReadFile(secondAbs)
+			if err != nil {
+				t.Fatalf("第二份文件丢失: %v", err)
+			}
+			if string(secondBytes) != tc.secondData {
+				t.Fatalf("新文件内容错误: got %q want %q", secondBytes, tc.secondData)
+			}
+			firstInfo, err := os.Stat(firstAbs)
+			if err != nil {
+				t.Fatalf("第一份文件状态读取失败: %v", err)
+			}
+			secondInfo, err := os.Stat(secondAbs)
+			if err != nil {
+				t.Fatalf("第二份文件状态读取失败: %v", err)
+			}
+			if os.SameFile(firstInfo, secondInfo) {
+				t.Fatalf("两份文件不应指向同一文件: %q / %q", firstAbs, secondAbs)
+			}
+			if store.TotalCount() != 2 {
+				t.Fatalf("两份文件都应保留条目: %d", store.TotalCount())
+			}
+		})
+	}
+}
+
+// TestRemoveResidualFoldsCleanupError 验证清理残留文件失败时，错误里必须带上原始错误
+// 与残留文件路径，绝不静默吞掉清理失败。
+func TestRemoveResidualFoldsCleanupError(t *testing.T) {
+	dir := t.TempDir()
+	residual := filepath.Join(dir, "residual-dir")
+	if err := os.MkdirAll(residual, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(residual, "keep.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cause := errors.New("原始失败")
+	err := removeResidual(residual, cause)
+	if !errors.Is(err, cause) {
+		t.Fatalf("原始错误未保留: %v", err)
+	}
+	if !strings.Contains(err.Error(), residual) {
+		t.Fatalf("错误未写出残留文件路径: %v", err)
+	}
+	if !strings.Contains(err.Error(), "残留文件") {
+		t.Fatalf("错误未说明残留: %v", err)
+	}
 }

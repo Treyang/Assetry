@@ -294,17 +294,14 @@ func stageFileToTemp(src, tmpPath string) error {
 	}
 	if _, err := out.ReadFrom(in); err != nil {
 		_ = out.Close()
-		_ = os.Remove(tmpPath)
-		return err
+		return removeResidual(tmpPath, err)
 	}
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("fsync 临时文件失败: %w", err)
+		return removeResidual(tmpPath, fmt.Errorf("fsync 临时文件失败: %w", err))
 	}
 	if err := out.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
+		return removeResidual(tmpPath, err)
 	}
 	return nil
 }
@@ -315,8 +312,7 @@ func copyFileAtomic(src, tmpPath, dst string) error {
 		return err
 	}
 	if err := os.Rename(tmpPath, dst); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
+		return removeResidual(tmpPath, err)
 	}
 	return nil
 }

@@ -196,6 +196,22 @@ func (d *dbStore) softDeleteItem(ctx context.Context, id string, trashPath strin
 	return nil
 }
 
+// updateTrashPath 更新软删除记录的废纸篓路径（撤回回滚后文件在废纸篓内被系统改名时必须同步）。
+func (d *dbStore) updateTrashPath(ctx context.Context, id string, trashPath string) error {
+	dbID := parseDBID(id)
+	if dbID <= 0 {
+		return fmt.Errorf("条目尚未落库，无法更新废纸篓路径: %s", id)
+	}
+	stmts := []sqlite.Statement{
+		{SQL: `UPDATE items SET trash_path = ? WHERE id = ? AND deleted_at IS NOT NULL`,
+			Args: []any{nullableString(trashPath), dbID}},
+	}
+	if _, err := d.db.Transaction(ctx, stmts); err != nil {
+		return fmt.Errorf("更新废纸篓路径失败: %w", err)
+	}
+	return nil
+}
+
 // restoreItem 清除软删除、按撤回后的真实相对路径更新 rel_path 并重建 FTS 行。
 func (d *dbStore) restoreItem(ctx context.Context, item AssetItem, relPath string, restoredAtMs int64) error {
 	dbID := itemDBID(item)
