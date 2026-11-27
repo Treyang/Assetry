@@ -205,8 +205,13 @@ func volumeSupportsHardLinks(dir string) (bool, error) {
 
 // placeStagedFile 把暂存文件独占落位到库内 files/，从 originalName 起逐个尝试冲突后缀，
 // 返回最终文件名。目标是否同名以文件系统自己的判断为准（覆盖大小写与 NFC/NFD 差异）。
+// 落位前再校验一次 files/ 的真实位置：它不是库内真实目录（符号链接、指向库外）时拒绝落位，
+// 避免托管文件被写到用户库外。
 func placeStagedFile(loc LibraryLocation, stagedPath, originalName string) (string, error) {
 	dir := loc.FilesDirPath()
+	if err := ensureRealDirWithinLibrary(loc, dir, FilesDirName, "落位入库文件"); err != nil {
+		return "", err
+	}
 	// 预解析沿用「大小写不敏感」的既有命名策略，减少一次 EEXIST 往返；
 	// 最终是否同名仍由 placeFileNoReplace 交给文件系统判定。
 	firstName, err := resolveManagedTargetName(loc, originalName)
