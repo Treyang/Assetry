@@ -3,15 +3,15 @@ import AssetryOCRCore
 import Foundation
 import Testing
 
-/// 生成一张包含清晰文字的真实 PNG 临时图，端到端验证 Apple Vision OCR 识别能力。
-@Test("Apple Vision OCR Helper 能识别本地 PNG 图片里的文字")
-func recognizesRealRenderedTextImage() throws {
+// MARK: - 测试夹具：真实渲染图片
+
+/// 生成一张真实 PNG（可带文字，`text` 为 nil 时是纯白空白图）。
+private func writeRenderedPNG(text: String?, named name: String) throws -> URL {
     let tempDir = FileManager.default.temporaryDirectory
         .appendingPathComponent("assetry-ocr-test-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: tempDir) }
 
-    let pngURL = tempDir.appendingPathComponent("sample.png")
+    let pngURL = tempDir.appendingPathComponent(name)
     let size = NSSize(width: 640, height: 180)
     let rep = try #require(
         NSBitmapImageRep(
@@ -33,26 +33,344 @@ func recognizesRealRenderedTextImage() throws {
     NSColor.white.setFill()
     NSRect(origin: .zero, size: size).fill()
 
-    let attrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.boldSystemFont(ofSize: 48),
-        .foregroundColor: NSColor.black
-    ]
-    NSAttributedString(string: "ASSETRY 2026", attributes: attrs).draw(at: NSPoint(x: 80, y: 60))
+    if let text {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.boldSystemFont(ofSize: 48),
+            .foregroundColor: NSColor.black
+        ]
+        NSAttributedString(string: text, attributes: attrs).draw(at: NSPoint(x: 80, y: 60))
+    }
     NSGraphicsContext.restoreGraphicsState()
 
     let pngData = try #require(rep.representation(using: .png, properties: [:]))
     try pngData.write(to: pngURL)
-
-    let result = VisionOCRRecognizer.recognize(imageURL: pngURL)
-    #expect(result.status == "ready")
-    let recognized = (result.text ?? "").uppercased()
-    #expect(recognized.contains("ASSETRY") || recognized.contains("2026"))
+    return pngURL
 }
 
-@Test("缺失图片路径返回清晰 error 而不崩溃")
+private func withTempImage<T>(text: String?, named name: String, _ body: (URL) throws -> T) throws -> T {
+    let url = try writeRenderedPNG(text: text, named: name)
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    return try body(url)
+}
+
+/// 定位已构建的 helper 二进制（与 swift test 同目录的 debug 产物）。
+private func helperBinaryURL() throws -> URL {
+    // 测试 bundle 位于 .build/<triple>/debug/；可执行文件同在该目录。
+    let bundleDir = Bundle(for: BundleAnchor.self).bundleURL.deletingLastPathComponent()
+    let candidate = bundleDir.appendingPathComponent("assetry-ocr-helper")
+    if FileManager.default.isExecutableFile(atPath: candidate.path) {
+        return candidate
+    }
+    throw TestFailure("找不到 helper 二进制：\(candidate.path)，请先 swift build")
+}
+
+private struct TestFailure: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
+}
+
+/// 仅用于 Bundle(for:) 定位测试 bundle。
+private final class BundleAnchor {}
+
+/// 跑一次真实 helper 子进程，stdin 写入请求 JSON 后关闭，收集 stdout 与退出码。
+/// 全程带超时，子进程挂起时杀掉并报错，绝不让测试永久等待。
+private func runCLI(arguments: [String], stdinJSON: String?) throws -> (exitCode: Int32, stdout: String) {
+    let binary = try helperBinaryURL()
+    let process = Process()
+    process.executableURL = binary
+    process.arguments = arguments
+
+    let inputPipe = Pipe()
+    let outputPipe = Pipe()
+    process.standardInput = inputPipe
+    process.standardOutput = outputPipe
+    process.standardError = FileHandle.nullDevice
+
+    try process.run()
+
+    // 写入后立即关写端，子进程的 readDataToEndOfFile 才能拿到 EOF。
+    if let stdinJSON {
+        inputPipe.fileHandleForWriting.write(Data(stdinJSON.utf8))
+    }
+    try? inputPipe.fileHandleForWriting.close()
+
+    // 后台读 stdout，避免缓冲区写满阻塞子进程。
+    let outputBox = OutputBox()
+    let readerDone = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+        outputBox.data = outputPipe.fileHandleForReading.readDataToEndOfFile()
+        readerDone.signal()
+    }
+
+    // 超时兜底：5 秒内不结束就杀子进程。
+    let deadline = Date().addingTimeInterval(5)
+    while process.isRunning && Date() < deadline {
+        Thread.sleep(forTimeInterval: 0.02)
+    }
+    if process.isRunning {
+        process.terminate()
+        readerDone.wait()
+        throw TestFailure("helper 子进程超过 5 秒未退出，已终止（疑似挂起）")
+    }
+    process.waitUntilExit()
+    readerDone.wait()
+
+    let stdout = String(decoding: outputBox.data ?? Data(), as: UTF8.self)
+    return (process.terminationStatus, stdout)
+}
+
+private final class OutputBox: @unchecked Sendable {
+    var data: Data?
+}
+
+private func decodeSingleJSONLine(_ stdout: String) throws -> [String: Any] {
+    let trimmed = stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+    #expect(!trimmed.contains("\n"), "stdout 必须只有一行 JSON，实际为：\(stdout)")
+    let data = try #require(trimmed.data(using: .utf8))
+    return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+}
+
+// MARK: - 识别行为
+
+@Test("Apple Vision OCR Helper 能识别本地 PNG 图片里的文字")
+func recognizesRealRenderedTextImage() throws {
+    try withTempImage(text: "ASSETRY 2026", named: "sample.png") { pngURL in
+        let result = VisionOCRRecognizer.recognize(imageURL: pngURL)
+        #expect(result.status == "ready")
+        #expect(result.code == nil)
+        let recognized = (result.text ?? "").uppercased()
+        #expect(recognized.contains("ASSETRY") || recognized.contains("2026"))
+    }
+}
+
+@Test("空白图片返回 no_text 且不带正文")
+func blankImageReturnsNoText() throws {
+    try withTempImage(text: nil, named: "blank.png") { pngURL in
+        let result = VisionOCRRecognizer.recognize(imageURL: pngURL)
+        #expect(result.status == "no_text")
+        #expect(result.text == nil)
+        #expect(result.error == nil)
+        #expect(result.code == nil)
+    }
+}
+
+@Test("缺失图片路径返回清晰 error 且错误码为 io")
 func missingImageReturnsError() {
     let missing = URL(fileURLWithPath: "/tmp/assetry-definitely-missing-\(UUID().uuidString).png")
     let result = VisionOCRRecognizer.recognize(imageURL: missing)
     #expect(result.status == "error")
     #expect(result.error != nil)
+    #expect(result.code == "io")
+}
+
+@Test("0 字节图片解不出来时返回 decode_failed")
+func zeroByteImageReturnsDecodeFailed() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("assetry-ocr-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let emptyURL = tempDir.appendingPathComponent("empty.png")
+    try Data().write(to: emptyURL)
+
+    let result = VisionOCRRecognizer.recognize(imageURL: emptyURL)
+    #expect(result.status == "error")
+    #expect(result.code == "decode_failed")
+}
+
+@Test("目录路径按 io 处理而不是 decode_failed")
+func directoryPathReturnsIOError() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("assetry-ocr-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let result = VisionOCRRecognizer.recognize(imageURL: tempDir)
+    #expect(result.status == "error")
+    #expect(result.code == "io")
+}
+
+// MARK: - 分发表：op 与错误码
+
+@Test("未知 op 返回 unsupported，退出码 1")
+func unknownOperationReturnsUnsupported() {
+    let (response, exitCode) = OCRHelperCLI.dispatch(OCRRequest(op: "pdftext", path: "/tmp/a.pdf"))
+    #expect(response.status == "error")
+    #expect(response.code == "unsupported")
+    #expect(response.error != nil)
+    #expect(exitCode == 1)
+}
+
+@Test("thumb 操作本轮返回 unsupported，退出码 1")
+func thumbOperationReturnsUnsupported() {
+    let (response, exitCode) = OCRHelperCLI.dispatch(
+        OCRRequest(op: "thumb", path: "/tmp/a.png", out: "/tmp/a.jpg")
+    )
+    #expect(response.status == "error")
+    #expect(response.code == "unsupported")
+    #expect(exitCode == 1)
+}
+
+@Test("ocr 操作空路径返回 io，退出码 1")
+func ocrEmptyPathReturnsIOError() {
+    let (response, exitCode) = OCRHelperCLI.dispatch(OCRRequest(op: "ocr", path: "   "))
+    #expect(response.status == "error")
+    #expect(response.code == "io")
+    #expect(exitCode == 1)
+}
+
+@Test("ocr 操作缺文件走 io 且退出码 1")
+func ocrMissingFileExitsOne() {
+    let missing = "/tmp/assetry-definitely-missing-\(UUID().uuidString).png"
+    let (response, exitCode) = OCRHelperCLI.dispatch(OCRRequest(op: "ocr", path: missing))
+    #expect(response.status == "error")
+    #expect(response.code == "io")
+    #expect(exitCode == 1)
+}
+
+@Test("ocr 操作有字返回 ready 且退出码 0")
+func ocrReadyExitsZero() throws {
+    try withTempImage(text: "ASSETRY 2026", named: "dispatch.png") { pngURL in
+        let (response, exitCode) = OCRHelperCLI.dispatch(OCRRequest(op: "ocr", path: pngURL.path))
+        #expect(response.status == "ready")
+        #expect(exitCode == 0)
+    }
+}
+
+// MARK: - JSON 契约：与 Go 侧字段一一对应
+
+@Test("OCRRequest 能精确解码 Go 侧发出的 JSON key")
+func ocrRequestDecodesGoJSONKeys() throws {
+    let ocrJSON = Data(#"{"op":"ocr","path":"/tmp/a.png"}"#.utf8)
+    let ocr = try JSONDecoder().decode(OCRRequest.self, from: ocrJSON)
+    #expect(ocr.op == OCRProtocol.opOCR)
+    #expect(ocr.path == "/tmp/a.png")
+    #expect(ocr.out == nil)
+
+    let thumbJSON = Data(#"{"op":"thumb","path":"/tmp/a.png","out":"/tmp/a.jpg"}"#.utf8)
+    let thumb = try JSONDecoder().decode(OCRRequest.self, from: thumbJSON)
+    #expect(thumb.op == OCRProtocol.opThumb)
+    #expect(thumb.out == "/tmp/a.jpg")
+}
+
+@Test("OCRResponse 的 JSON key 与 Go 侧 OCRHelperResult 完全一致")
+func ocrResponseEncodesProtocolKeys() throws {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.withoutEscapingSlashes]
+
+    let readyData = try encoder.encode(OCRResponse.ready(text: "资产 / 2026"))
+    let ready = try #require(try JSONSerialization.jsonObject(with: readyData) as? [String: Any])
+    #expect(Set(ready.keys) == ["status", "text"])
+    #expect(ready["status"] as? String == "ready")
+    #expect(ready["text"] as? String == "资产 / 2026")
+
+    let noTextData = try encoder.encode(OCRResponse.noText())
+    let noText = try #require(try JSONSerialization.jsonObject(with: noTextData) as? [String: Any])
+    #expect(Set(noText.keys) == ["status"])
+    #expect(noText["status"] as? String == "no_text")
+
+    let errorData = try encoder.encode(
+        OCRResponse.failure(code: OCRProtocol.codeDecodeFailed, message: "无法解码图片")
+    )
+    let error = try #require(try JSONSerialization.jsonObject(with: errorData) as? [String: Any])
+    #expect(Set(error.keys) == ["status", "error", "code"])
+    #expect(error["status"] as? String == "error")
+    #expect(error["code"] as? String == "decode_failed")
+}
+
+@Test("Go 侧错误响应样例能被 OCRResponse 解出 code")
+func ocrResponseDecodesGoErrorSample() throws {
+    let raw = Data(#"{"status":"error","code":"decode_failed","error":"无法解码图片"}"#.utf8)
+    let response = try JSONDecoder().decode(OCRResponse.self, from: raw)
+    #expect(response.status == "error")
+    #expect(response.code == "decode_failed")
+    #expect(response.error == "无法解码图片")
+    #expect(response.text == nil)
+}
+
+// MARK: - CLI 层：真实 stdin / stdout
+
+/// 这些用例都会 fork 真实 helper 子进程并读写管道。
+/// Foundation 的 Process/Pipe 在并行 fork 下会死锁（已实测并行全量挂起、串行全过），
+/// 因此整个套件标记 .serialized 串行执行；套件内每个用例另有 5 秒子进程超时兜底。
+@Suite(.serialized)
+struct HelperCLITests {
+
+    @Test("--check 输出与 scripts/verify.sh 依赖的内容完全一致")
+    func checkFlagKeepsLegacyOutput() throws {
+        let (exitCode, stdout) = try runCLI(arguments: ["--check"], stdinJSON: nil)
+        #expect(exitCode == 0)
+        // verify.sh 依赖的是字段内容，JSON key 顺序由编码器决定，不逐字符比较。
+        let json = try decodeSingleJSONLine(stdout)
+        #expect(json["status"] as? String == "ready")
+        #expect(json["text"] as? String == "assetry-ocr-helper vision ok")
+    }
+
+    @Test("无参数时从 stdin 读 OCRRequest 并输出单行 OCRResponse")
+    func cliReadsRequestFromStdin() throws {
+        try withTempImage(text: "ASSETRY 2026", named: "stdin.png") { pngURL in
+            let request = #"{"op":"ocr","path":"\#(pngURL.path)","out":""}"#
+            let (exitCode, stdout) = try runCLI(arguments: [], stdinJSON: request)
+            #expect(exitCode == 0)
+            let json = try decodeSingleJSONLine(stdout)
+            #expect(json["status"] as? String == "ready")
+            let text = (json["text"] as? String ?? "").uppercased()
+            #expect(text.contains("ASSETRY") || text.contains("2026"))
+        }
+    }
+
+    @Test("stdin 缺文件请求返回 io 且退出码 1")
+    func cliMissingFileExitsOne() throws {
+        let missing = "/tmp/assetry-definitely-missing-\(UUID().uuidString).png"
+        let (exitCode, stdout) = try runCLI(
+            arguments: [],
+            stdinJSON: #"{"op":"ocr","path":"\#(missing)"}"#
+        )
+        #expect(exitCode == 1)
+        let json = try decodeSingleJSONLine(stdout)
+        #expect(json["status"] as? String == "error")
+        #expect(json["code"] as? String == "io")
+    }
+
+    @Test("stdin 未知 op 返回 unsupported 且退出码 1")
+    func cliUnknownOpReturnsUnsupported() throws {
+        let (exitCode, stdout) = try runCLI(arguments: [], stdinJSON: #"{"op":"pdftext","path":"/tmp/a.pdf"}"#)
+        #expect(exitCode == 1)
+        let json = try decodeSingleJSONLine(stdout)
+        #expect(json["code"] as? String == "unsupported")
+    }
+
+    @Test("stdin 空白图返回 no_text 且退出码 0")
+    func cliBlankImageExitsZero() throws {
+        try withTempImage(text: nil, named: "blank-stdin.png") { pngURL in
+            let (exitCode, stdout) = try runCLI(arguments: [], stdinJSON: #"{"op":"ocr","path":"\#(pngURL.path)"}"#)
+            #expect(exitCode == 0)
+            let json = try decodeSingleJSONLine(stdout)
+            #expect(json["status"] as? String == "no_text")
+        }
+    }
+
+    @Test("stdin 不是合法 JSON 按用法错误处理，退出码 2")
+    func cliRejectsMalformedJSON() throws {
+        let (exitCode, stdout) = try runCLI(arguments: [], stdinJSON: "not-a-json")
+        #expect(exitCode == 2)
+        let json = try decodeSingleJSONLine(stdout)
+        #expect(json["status"] as? String == "error")
+    }
+
+    @Test("stdin 没有任何内容时退出码 2 并给出用法提示")
+    func cliRejectsEmptyStdin() throws {
+        let (exitCode, stdout) = try runCLI(arguments: [], stdinJSON: nil)
+        #expect(exitCode == 2)
+        let json = try decodeSingleJSONLine(stdout)
+        #expect((json["error"] as? String ?? "").contains("stdin"))
+    }
+
+    @Test("位置参数（旧协议）不再接受，退出码 2")
+    func cliRejectsPositionalArguments() throws {
+        let (exitCode, stdout) = try runCLI(arguments: ["/tmp/legacy-path.png"], stdinJSON: nil)
+        #expect(exitCode == 2)
+        let json = try decodeSingleJSONLine(stdout)
+        #expect(json["status"] as? String == "error")
+    }
 }
