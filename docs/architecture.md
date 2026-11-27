@@ -1,6 +1,6 @@
 # assetry · 技术架构
 
-**更新**：2026-11-27　**关联**：v0.1 真实本地库 S0 决策已确认；数据模型、库布局与接口契约以本文为准
+**更新**：2026-11-27　**关联**：v0.1 真实本地库 S0 决策已确认、S1/S2 已落地（S2 实测事实见 4.1 与 4.3）；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
@@ -53,6 +53,8 @@ flowchart TD
 | `linked` | 库外路径只记录、不复制 | 多个已有文件夹作为来源 | 否，v0.2+ |
 
 `link` 与 `note` 不落文件，`storage` 与 `rel_path` 为空；`note` 的文本存 `body`，链接存 `url`。
+
+**S2 实测事实**：`clonefile` 经 `purego` 调 `/usr/lib/libSystem.B.dylib` 符号实现（`CGO_ENABLED=0` 可用，未新增依赖）；同卷实测返回 `clone`、跨卷（启动卷 → `/Volumes/Tree`）返回 `copy`，克隆不可用时自动回退普通复制。`items.sha256` 在导入时计算并落库；`storage`、`rel_path`、`sha256` 每次读取回填到界面模型（`AssetItem.Storage/RelativePath/Sha256`）。
 
 ### 3.3 支持类型
 
@@ -160,7 +162,7 @@ CREATE UNIQUE INDEX idx_items_rel_path
 2. `managed`：写入 `.assetry/tmp/<临时名>` → fsync → 原子改名到 `files/<原名>`（同卷优先 clonefile）；冲突名用 `名 (2).ext`。`in_place` 不复制，只记录相对路径。
 3. 同一 SQLite 事务写 `items`、标签、`items_fts`，并投递 OCR/缩略图任务；数据库失败则删除刚落盘的 managed 文件。
 4. 启动时清空 `tmp/`；已改名但未记账的文件由对账补成 `in_place`。
-5. 剪贴板或拖放图片字节直接写入库内（不落系统临时目录），文件名用毫秒时间戳；同一秒多次粘贴通过冲突后缀全部保留。
+5. 剪贴板或拖放图片字节直接写入库内（不落系统临时目录，`UI` 不再写系统临时文件），文件名 `剪贴板-<yyyyMMdd-HHmmss.SSS><ext>`（毫秒时间戳）；同一秒乃至同一毫秒多次粘贴通过 `名 (2).ext` 冲突后缀全部保留（S2 实测）。图片字节按文件头嗅探 PNG/JPEG/GIF/TIFF，识别不出时拒收并提示，不造卡片。
 6. 文本类文件取前 256 KB，HTML 去标签后写入 `body` 并进搜索；PDF 正文 v0.1 不抽取，先按文件名搜索。
 
 **约束**：库外文件只读；绝不覆写用户原有文件；0 字节文件、目录、失效路径拒收。托管副本与 in_place 原文件必须区分，删除时提示不同。
@@ -180,6 +182,15 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - 撤回：把文件从 `trash_path` 放回原 `rel_path`（冲突加后缀），恢复同 id、同标签、同备注、同 OCR 文本，并重建 FTS 行。应用内撤回覆盖本轮最近一次删除；v0.1 无独立回收站界面。Finder「放回原处」是否可用取决于 `mygo` 的废纸篓调用，S2 实测；不可用时应用内撤回仍须成立。
 - 文件若被 Finder 放回原路径，对账在 `rel_path` 重新出现且 inode 与软删除记录一致时清除 `deleted_at/trash_path`，恢复原条目与 FTS，不新建重复行。
 - `note`/`link` 软删除，30 天后清除；文件条目的废纸篓路径不存在时，对账清除该行及其 FTS 行。
+
+**S2 实现契约（已落地、单测覆盖）**：
+
+- 废纸篓经 `TrashService` 小接口包住（`MoveToTrash` / `PutBack`）；生产实现走 `mygo.Shell.TrashItemResult`，单测注入临时目录实现，普通单测绝不触碰真实废纸篓。真实废纸篓只在门控集成测试 `ASSETRY_TRASH_INTEGRATION=1` 中经 `assetry --trash-selftest`（需 `ASSETRY_TRASH_SELFTEST=1`）实测。
+- 删除顺序：先在库内文件上执行废纸篓移动（只允许库内路径），再软删除数据库；废纸篓失败且文件仍在原位 → 中止并保留现场；数据库写入失败 → 把文件 `PutBack` 回原位，避免库与数据库脱节。系统未返回废纸篓路径但文件已离开原位时，继续软删除并提示「撤回只能恢复条目信息」。
+- `in_place` 删除必须二次确认：`DeleteItem` 返回 `DeleteNeedsInPlaceConfirm` 并挂起 `PendingInPlaceDelete`，检查器展示「确认移入废纸篓 / 取消」，确认走 `ConfirmPendingInPlaceDelete`。`DeleteItem` 返回 `DeletePerformed / DeleteNeedsInPlaceConfirm / DeleteFailed`。
+- 撤回：`PutBack` 到原 `rel_path`，路径被占用时落位 `名 (2).ext` 并同步更新 `rel_path`；同一事务清 `deleted_at/trash_path`、重建 FTS 行，id、标签、备注、OCR 文本原样保留。文件放回失败或数据库恢复失败都显式报错，不静默变更。
+- 切库时清空一步撤回与待确认删除，避免跨库误用废纸篓路径。
+- `~/.Trash/.DS_Store` 的 put-back 记录受 macOS TCC 保护（读取报 `operation not permitted`），自动化只能观察到系统在移入瞬间改写该文件；`ptbL/ptbN` 内容需人工确认。
 
 ### 4.4 OCR 队列
 
