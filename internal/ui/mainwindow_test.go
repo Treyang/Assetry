@@ -1,11 +1,15 @@
 package appui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"assetry/internal/core"
 	"github.com/egoist/mygo/ui"
@@ -330,5 +334,401 @@ func TestM3BannerToastUndoSingleLineAndVisibility(t *testing.T) {
 	}
 	if ctrl.store.SelectedItemID != inPlaceItem.ID {
 		t.Fatalf("撤回恢复的条目不对: got %s want %s", ctrl.store.SelectedItemID, inPlaceItem.ID)
+	}
+}
+
+type uiTestOCRClient struct {
+	runFn func(ctx context.Context, req core.OCRRequest) (core.OCRHelperResult, error)
+}
+
+func (c *uiTestOCRClient) Run(ctx context.Context, req core.OCRRequest) (core.OCRHelperResult, error) {
+	return c.runFn(ctx, req)
+}
+
+// uiTestOCRQueue 仅用于单测验证 UI 侧 pumpOCR 并发调度与重试联动；
+// 所有状态落盘仍走真实 LibraryStore.SetItemOCR，不绕过生产代码。
+type uiTestOCRQueue struct {
+	store         *core.LibraryStore
+	queue         []core.OCRJob
+	retriedIDs    []string
+	completedJobs []core.OCRJob
+	nextRevision  int64
+	timeout       time.Duration
+	nextCalls     int
+	completeCalls int
+}
+
+func newUITestOCRQueue(store *core.LibraryStore) *uiTestOCRQueue {
+	return &uiTestOCRQueue{
+		store:   store,
+		timeout: 5 * time.Second,
+	}
+}
+
+func (q *uiTestOCRQueue) enqueue(item core.AssetItem) {
+	q.nextRevision++
+	q.queue = append(q.queue, core.OCRJob{
+		ItemID:       item.ID,
+		Revision:     q.nextRevision,
+		AbsolutePath: item.LocalFilePath,
+	})
+}
+
+func (q *uiTestOCRQueue) NextOCRJob() (core.OCRJob, bool, error) {
+	q.nextCalls++
+	if len(q.queue) == 0 {
+		return core.OCRJob{}, false, nil
+	}
+	job := q.queue[0]
+	q.queue = q.queue[1:]
+	if err := q.store.SetItemOCR(job.ItemID, core.OCRStatus{
+		Kind:     core.OCRStatusProcessing,
+		Attempts: 1,
+	}); err != nil {
+		return core.OCRJob{}, false, err
+	}
+	return job, true, nil
+}
+
+func (q *uiTestOCRQueue) CompleteOCR(job core.OCRJob, res core.OCRHelperResult, runErr error) error {
+	q.completeCalls++
+	q.completedJobs = append(q.completedJobs, job)
+	if runErr != nil {
+		return q.store.SetItemOCR(job.ItemID, core.OCRStatus{
+			Kind:     core.OCRStatusFailed,
+			Error:    runErr.Error(),
+			Attempts: 1,
+		})
+	}
+	switch res.Status {
+	case "ready":
+		return q.store.SetItemOCR(job.ItemID, core.OCRStatus{
+			Kind: core.OCRStatusReady,
+			Text: res.Text,
+		})
+	case "no_text":
+		return q.store.SetItemOCR(job.ItemID, core.OCRStatus{
+			Kind: core.OCRStatusNoText,
+		})
+	default:
+		return q.store.SetItemOCR(job.ItemID, core.OCRStatus{
+			Kind:     core.OCRStatusFailed,
+			Error:    res.Error,
+			Attempts: 1,
+		})
+	}
+}
+
+func (q *uiTestOCRQueue) RetryOCR(id string) error {
+	q.retriedIDs = append(q.retriedIDs, id)
+	var target *core.AssetItem
+	for _, it := range q.store.Items() {
+		if it.ID == id {
+			cp := it
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("未找到条目 %s", id)
+	}
+	if err := q.store.SetItemOCR(id, core.OCRStatus{
+		Kind:     core.OCRStatusPending,
+		Attempts: 0,
+	}); err != nil {
+		return err
+	}
+	q.enqueue(*target)
+	return nil
+}
+
+func (q *uiTestOCRQueue) OCRContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), q.timeout)
+}
+
+func writeTestPNG(t *testing.T, libDir, rel string) string {
+	t.Helper()
+	pngBytes := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x11, 0x22, 0x33}
+	full := filepath.Join(libDir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return full
+}
+
+// TestS4InspectorOCRFailedRetryButton 验证检查器 OCR failed 卡片出现单行「重试」按钮，
+// 点击后调用 RetryOCR 并回到 pending（P0 桩未合流前如实跳过真实 store 的 pending 终态断言，
+// 同时通过队列契约替身验证 failed → pending → ready 完整 UI 闭环）。
+func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
+	t.Run("真实LibraryStore下failed卡展示重试按钮并点击触发RetryOCR", func(t *testing.T) {
+		ctrl, libDir := newUITestController(t)
+		fakeClient := &uiTestOCRClient{
+			runFn: func(ctx context.Context, req core.OCRRequest) (core.OCRHelperResult, error) {
+				return core.OCRHelperResult{Status: "ready", Text: "识别成功正文"}, nil
+			},
+		}
+		ctrl.store.SetOCRClient(fakeClient)
+		ctrl.ocrClient = fakeClient
+
+		imgPath := writeTestPNG(t, libDir, "shots/failed-ocr.png")
+		created := ctrl.store.IngestFiles([]string{imgPath}, false)
+		if len(created) != 1 {
+			t.Fatalf("图片入库失败: %+v", created)
+		}
+		item := created[0]
+		if err := ctrl.store.SetItemOCR(item.ID, core.OCRStatus{
+			Kind:     core.OCRStatusFailed,
+			Error:    "未找到 assetry-ocr-helper",
+			Attempts: 2,
+		}); err != nil {
+			t.Fatalf("设置 OCR failed 状态失败: %v", err)
+		}
+		ctrl.store.SelectedItemID = item.ID
+
+		tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
+		tester.Frame()
+
+		panelLeft := float32(MainWindowWidth) - (InspectorWidth + 10)
+		panelRight := float32(MainWindowWidth) - 10
+		for _, txt := range []string{"识别失败：未找到 assetry-ocr-helper", "已尝试 2 次，可点击重试。", "重试"} {
+			rect, ok := tester.Find(txt)
+			if !ok {
+				t.Fatalf("检查器 failed 卡片未找到 %q", txt)
+			}
+			if rect.X < panelLeft || rect.X+rect.W > panelRight || rect.W <= 0 || rect.H <= 0 {
+				t.Errorf("检查器 failed 卡片 %q 越界或尺寸异常: rect=%+v panelX=[%.1f,%.1f]", txt, rect, panelLeft, panelRight)
+			}
+		}
+		retryRect, _ := tester.Find("重试")
+		if retryRect.H > 24 {
+			t.Errorf("「重试」按钮不应折行: rect=%+v", retryRect)
+		}
+
+		if err := tester.Click("重试"); err != nil {
+			t.Fatalf("点击「重试」按钮失败: %v", err)
+		}
+		if strings.Contains(ctrl.store.MainBannerToast, "P0 契约桩") {
+			t.Skipf("点击已真实触发 store.RetryOCR，但当前 core 为 P0 契约桩（%s），待 B 槽合流后自动验证 pending 终态", ctrl.store.MainBannerToast)
+		}
+		if ctrl.store.MainBannerToast != "" {
+			t.Fatalf("重试不应报错: toast=%q", ctrl.store.MainBannerToast)
+		}
+		got := ctrl.store.SelectedItem()
+		if got == nil || got.OCR.Kind != core.OCRStatusPending || got.OCR.Attempts != 0 {
+			t.Fatalf("点击「重试」后条目应回到 pending 且 attempts=0: got=%+v", got)
+		}
+		tester.Frame()
+		if _, ok := tester.Find("重试"); ok {
+			t.Fatal("回到 pending 后不应继续展示「重试」按钮")
+		}
+		if _, ok := tester.Find("已排队等待 Swift Vision Helper 识别，完成后自动可搜…"); !ok {
+			t.Fatal("回到 pending 后检查器应展示排队提示文案")
+		}
+	})
+
+	t.Run("点击重试回到pending并经替身OCRClient完成识别", func(t *testing.T) {
+		ctrl, libDir := newUITestController(t)
+		queue := newUITestOCRQueue(ctrl.store)
+		ctrl.ocrQueueOverride = queue
+
+		var gotReq core.OCRRequest
+		var hasDeadline bool
+		fakeClient := &uiTestOCRClient{
+			runFn: func(ctx context.Context, req core.OCRRequest) (core.OCRHelperResult, error) {
+				gotReq = req
+				_, hasDeadline = ctx.Deadline()
+				return core.OCRHelperResult{Status: "ready", Text: "重试识别出的中文文案"}, nil
+			},
+		}
+		ctrl.store.SetOCRClient(fakeClient)
+		ctrl.ocrClient = fakeClient
+
+		imgPath := writeTestPNG(t, libDir, "shots/retry-flow.png")
+		created := ctrl.store.IngestFiles([]string{imgPath}, false)
+		if len(created) != 1 {
+			t.Fatalf("图片入库失败: %+v", created)
+		}
+		item := created[0]
+		if err := ctrl.store.SetItemOCR(item.ID, core.OCRStatus{
+			Kind:     core.OCRStatusFailed,
+			Error:    "图片解码失败",
+			Attempts: 2,
+		}); err != nil {
+			t.Fatalf("设置 OCR failed 状态失败: %v", err)
+		}
+		ctrl.store.SelectedItemID = item.ID
+
+		// 1) 无窗口（mainWin==nil && ocrDispatch==nil）时点击重试：应回 pending 且 pumpOCR 安全不崩溃
+		tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
+		tester.Frame()
+		if err := tester.Click("重试"); err != nil {
+			t.Fatalf("点击「重试」按钮失败: %v", err)
+		}
+		if len(queue.retriedIDs) != 1 || queue.retriedIDs[0] != item.ID {
+			t.Fatalf("应调用 RetryOCR(%s): got=%v", item.ID, queue.retriedIDs)
+		}
+		got := ctrl.store.SelectedItem()
+		if got == nil || got.OCR.Kind != core.OCRStatusPending || got.OCR.Attempts != 0 {
+			t.Fatalf("点击重试后条目应回到 pending 且 attempts=0: got=%+v", got)
+		}
+		tester.Frame()
+		if _, ok := tester.Find("已排队等待 Swift Vision Helper 识别，完成后自动可搜…"); !ok {
+			t.Fatal("pending 态应显示排队提示")
+		}
+		if ctrl.ocrInFlight != 0 {
+			t.Fatalf("窗口为 nil 时不应启动 worker: inFlight=%d", ctrl.ocrInFlight)
+		}
+
+		// 2) 接入主线程回传通道后 pumpOCR：worker 调 OCRClient.Run，结果回主线程写库为 ready
+		mainCh := make(chan func(), 8)
+		ctrl.ocrDispatch = func(fn func()) { mainCh <- fn }
+		ctrl.pumpOCR()
+		if ctrl.ocrInFlight != 1 {
+			t.Fatalf("应领取 1 个任务进入 inFlight: got=%d", ctrl.ocrInFlight)
+		}
+
+		select {
+		case fn := <-mainCh:
+			fn()
+		case <-time.After(2 * time.Second):
+			t.Fatal("等待 OCR 主线程回传超时")
+		}
+
+		if !hasDeadline {
+			t.Fatal("OCRClient.Run 收到的 context 应带超时 deadline")
+		}
+		if gotReq.Op != core.OCROpOCR || gotReq.Path != item.LocalFilePath {
+			t.Fatalf("OCRRequest 不符合契约: got=%+v wantPath=%s", gotReq, item.LocalFilePath)
+		}
+		if ctrl.ocrInFlight != 0 {
+			t.Fatalf("完成后 ocrInFlight 应归零: got=%d", ctrl.ocrInFlight)
+		}
+		got = ctrl.store.SelectedItem()
+		if got == nil || got.OCR.Kind != core.OCRStatusReady || got.OCR.Text != "重试识别出的中文文案" {
+			t.Fatalf("完成后条目应更新为 ready 且含正文: got=%+v", got)
+		}
+		tester.Frame()
+		if _, ok := tester.Find("重试识别出的中文文案"); !ok {
+			t.Fatal("检查器应刷新展示识别出的 OCR 正文")
+		}
+		if _, ok := tester.Find("复制 OCR"); !ok {
+			t.Fatal("ready 后检查器应展示「复制 OCR」按钮")
+		}
+	})
+}
+
+// TestS4PumpOCRConcurrencyAndGuards 验证并发上限 2、CompleteOCR 自动续拉、quitting 与切库代际防护。
+func TestS4PumpOCRConcurrencyAndGuards(t *testing.T) {
+	ctrl, libDir := newUITestController(t)
+	queue := newUITestOCRQueue(ctrl.store)
+	ctrl.ocrQueueOverride = queue
+
+	var items []core.AssetItem
+	for i := 1; i <= 3; i++ {
+		p := writeTestPNG(t, libDir, fmt.Sprintf("shots/batch-%d.png", i))
+		created := ctrl.store.IngestFiles([]string{p}, false)
+		if len(created) != 1 {
+			t.Fatalf("第 %d 张图片入库失败", i)
+		}
+		items = append(items, created[0])
+		queue.enqueue(created[0])
+	}
+
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	startedCh := make(chan string, 3)
+	releaseCh := make(chan struct{})
+	var releaseOnce sync.Once
+
+	ctrl.ocrClient = &uiTestOCRClient{
+		runFn: func(ctx context.Context, req core.OCRRequest) (core.OCRHelperResult, error) {
+			cur := active.Add(1)
+			for {
+				prev := maxActive.Load()
+				if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			startedCh <- req.Path
+			<-releaseCh
+			active.Add(-1)
+			return core.OCRHelperResult{Status: "ready", Text: "ok-" + filepath.Base(req.Path)}, nil
+		},
+	}
+
+	mainCh := make(chan func(), 16)
+	ctrl.ocrDispatch = func(fn func()) { mainCh <- fn }
+
+	// 启动 pumpOCR：最多并发 2，第 3 张必须等待前 2 张完成
+	ctrl.pumpOCR()
+	if ctrl.ocrInFlight != maxOCRConcurrency {
+		t.Fatalf("并发数应为 %d: got=%d", maxOCRConcurrency, ctrl.ocrInFlight)
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-startedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("等待第 %d 个 worker 启动超时", i+1)
+		}
+	}
+	select {
+	case extra := <-startedCh:
+		t.Fatalf("超过并发上限 2，不应启动第 3 个 worker: %s", extra)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	// 放行前 2 张，回主线程后应自动续拉第 3 张
+	releaseOnce.Do(func() { close(releaseCh) })
+	for completed := 0; completed < 3; completed++ {
+		select {
+		case fn := <-mainCh:
+			fn()
+		case <-time.After(2 * time.Second):
+			t.Fatalf("等待第 %d 次主线程完成回调超时", completed+1)
+		}
+	}
+
+	if maxActive.Load() != 2 {
+		t.Fatalf("最大并发数应为 2: got=%d", maxActive.Load())
+	}
+	if ctrl.ocrInFlight != 0 || queue.completeCalls != 3 {
+		t.Fatalf("3 张均应完成: inFlight=%d completeCalls=%d", ctrl.ocrInFlight, queue.completeCalls)
+	}
+
+	// 切库代际防护：在途任务返回时若已切换库，应丢弃 CompleteOCR 不污染新库
+	blockStale := make(chan struct{})
+	ctrl.ocrClient = &uiTestOCRClient{
+		runFn: func(ctx context.Context, req core.OCRRequest) (core.OCRHelperResult, error) {
+			<-blockStale
+			return core.OCRHelperResult{Status: "ready", Text: "stale"}, nil
+		},
+	}
+	queue.enqueue(items[0])
+	ctrl.pumpOCR()
+	if ctrl.ocrInFlight != 1 {
+		t.Fatalf("应启动 1 个在途任务: got=%d", ctrl.ocrInFlight)
+	}
+	ctrl.ocrGeneration++ // 模拟切库
+	close(blockStale)
+	select {
+	case fn := <-mainCh:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待过期任务回传超时")
+	}
+	if queue.completeCalls != 3 {
+		t.Fatalf("切库后过期任务不应再调 CompleteOCR: got=%d want=3", queue.completeCalls)
+	}
+
+	// quitting 防护：退出中不再领取新任务
+	ctrl.quitting = true
+	queue.enqueue(items[1])
+	prevNext := queue.nextCalls
+	ctrl.pumpOCR()
+	if queue.nextCalls != prevNext || ctrl.ocrInFlight != 0 {
+		t.Fatalf("quitting 时不应再领取新任务: nextCalls %d->%d inFlight=%d", prevNext, queue.nextCalls, ctrl.ocrInFlight)
 	}
 }
