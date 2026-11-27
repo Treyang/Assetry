@@ -1,5 +1,5 @@
 # assetry v0.1 真实本地库闭环（多格式托管 + SQLite 索引 + OCR 队列 + 中文检索）
-- 创建：2026-11-24 ｜ 最近更新：2026-11-27
+- 创建：2026-11-24 ｜ 最近更新：2026-11-27（审查返修第 2 轮）
 - 状态：进行中 · S0、S1、S2 已完成，下一步 S3
 
 ## 要做什么
@@ -32,6 +32,16 @@
 | 9 | OCR 失败状态与队列 | 增加 `failed`（并增加排队态 `pending`）；1~2 并发、30 s 超时、自动重试 1 次、支持手动重试；重启时 `processing` 回到 `pending` | 保留现有 `ready/no_text/processing/not_applicable` 命名 |
 | 10 | 索引重建 | 撤回尽量原样恢复；自动对账做，但只做低成本的 stat 扫描；数据库丢失优先用每日备份恢复 | 在库打开时后台跑 + 手动「重新扫描」；v0.1 不做实时监听。10 万文件实测约 0.38 s。无可用备份时只能从文件重建文件名/时间/类型，标签/备注/OCR 无法从文件恢复 |
 
+## 已确认决策（2026-11-27，S2 第 2 轮审查后新增）
+
+| # | 问题 | 决定 | 备注 |
+|---|---|---|---|
+| 1A | 刘海撤回原地索引（`in_place`）条目 | 刘海只提示「该条目是库内原文件，请回主窗确认」，不直接移文件（保持现状） | 刘海空间小、误触代价高；确认流程统一在主窗检查器里走 `DeleteNeedsInPlaceConfirm` |
+| 2A | 刘海撤回托管副本 | 直接把库内副本移入系统废纸篓（保持现状） | 副本是应用自己复制的资产，误删可直接从原来源再导入，且仍有一步撤回 |
+| 3 | 系统未返回废纸篓路径 | 只恢复条目信息并提示「文件位置不明」（保持现状） | macOS `TrashItemResult` 正常会返回路径；没返回时不能假装文件可放回，也不推断位置 |
+| 4B | `--trash-selftest` 自测入口 | 移到测试专用构建（`-tags assetry_selftest`），正式产物零自测入口 | `ASSETRY_TRASH_SELFTEST=1` 环境变量门控保留；`scripts/verify.sh` 加守卫：带 tag 能编译并含该参数、默认构建不含 |
+| 5A | 文本抽取降级（基线遗留） | 放到 S3 做搜索时一起修 | 当前 `.go`/`.html` 正文已入 FTS 但主搜索仍用内存 `MatchesQuery`，属于 S3 范围 |
+
 ## 实现契约（详细 DDL 见 `docs/architecture.md`）
 
 - **库布局**：`<库>/files/` 平铺存放托管文件；`<库>/.assetry/` 存放 `assetry.sqlite`、`thumbs/`、`backups/`、`tmp/`。`files/` 与 `.assetry/` 都在用户选定的同一个库文件夹内。
@@ -43,7 +53,9 @@
 - **OCR**：只对图片执行。状态 `pending/processing/ready/no_text/failed/not_applicable`，失败带错误信息；绝不写假正文。
 - **缩略图**：Swift Helper 调 `QLThumbnailGenerator` 生成 `.assetry/thumbs/<id>.jpg`，失败回退类型图标；内存 LRU 有上限；绘制路径不解码原图。
 - **检索**：Go 把中文按单字切成空格分隔 token，查询转 FTS5 短语（`资产` → `资 产`），两字与单字查询都直接可用；非中文词加前缀匹配；每个用户输入词都转义。FTS 与条目变更同事务更新；仅当 FTS 异常时，1 字查询退回 LIKE。
-- **删除与撤回**：`mygo` 的 `Shell.TrashItemResult` 把文件移入系统废纸篓并返回废纸篓路径；数据库记 `deleted_at/trash_path`。撤回把文件放回原相对路径（冲突加后缀），放回前校验目标父目录真实路径在库内；id、标签、备注、OCR 全部保留。撤回回滚时保存系统返回的新废纸篓路径并同步 `trash_path`；删除与撤回都以系统调用返回结果判断成败，不由「原路径没有文件」推断移动成功。Finder「放回原处」是否可用取决于 `mygo` 的废纸篓调用，S2 实测。
+- **删除与撤回**：`mygo` 的 `Shell.TrashItemResult` 把文件移入系统废纸篓并返回废纸篓路径；数据库记 `deleted_at/trash_path`。撤回把文件放回原相对路径（冲突加后缀），放回前校验目标父目录真实路径在库内；id、标签、备注、OCR 全部保留。撤回回滚时保存系统返回的新废纸篓路径并同步 `trash_path`；删除与撤回都以系统调用返回结果判断成败，不由「原路径没有文件」推断移动成功。Finder「放回原处」是否可用取决于 `mygo` 的废纸篓调用，S2 已实测（见文末证据）。系统没返回废纸篓路径时只恢复条目信息并提示（决策 3）。刘海撤回 `in_place` 条目只提示回主窗确认（决策 1A），撤回托管副本直接移入废纸篓（决策 2A）。
+- **暂存文件**：收容、备份、放回三处暂存文件一律「已存在就失败」（`O_EXCL` / 同目录 `os.CreateTemp` 唯一名），绝不截断覆盖已有文件；落位仍走独占改名，最终权限 0644。放回跨卷时用 `.<文件名>.assetry-restore-<唯一后缀>.tmp` 暂存，残留由下一次同目标放回前清理。
+- **库目录初始化**：`.assetry` 及其子目录（`thumbs/`、`backups/`、`tmp/`）只要有一级是符号链接、或真实路径落在库外，`PrepareLibraryStructure` 直接报错，库外一个目录都不建；库根本身经符号链接（如 `/var` → `/private/var`）照常允许。
 - **对账**：库打开时后台 + 手动按钮；只 stat，不算哈希。新文件 → `in_place`；消失 → `missing=1` 保留记录；大小/mtime 变化 → 刷新并重排 OCR/缩略图；同 ino 换路径 → 视为改名并保留标签。库根目录不可达 → 「库离线」只读，不把全部条目标成缺失。
 - **备份与损坏**：每天第一次打开前先 `quick_check`，通过后复制 `assetry.sqlite`（含存在的 `-wal`）到 `backups/<YYYYMMDD>.db`，保留 7 份；同一天不覆盖已有备份，数据库损坏时不复制坏文件；关闭时 checkpoint；损坏则提示用最近备份，否则只读打开。无可用备份时只能从文件重建文件名/时间/类型，标签/备注/OCR 会丢失。
 - **线程**：状态与数据库变更只在主线程；worker 通过 `win.Update` 回传；绘制只读；UI 不直接写盘，剪贴板落盘移入 core。
@@ -101,6 +113,7 @@
 - 2026-11-27：S1 完成，接入 `mygo/plugins/sqlite` V1 建表迁移、条目/标签/备注/OCR 持久化、每日首开双阶段原子备份（保留 7 份）、损坏恢复与只读保护模式、生产示例入口清理及 23 项核心单测。
 - 2026-11-27：S2 完成，落地 `clonefile`（purego 调 libSystem，未新增依赖）与普通复制回退、`in_place` 原地索引、`files/` 平铺与大小写不敏感冲突后缀、sha256 落库、剪贴板/拖放图片字节直写库内、系统废纸篓删除 + `deleted_at/trash_path` 软删除与原样撤回（同 id/标签/备注/OCR/FTS，原路径冲突加后缀）、in_place 删除二次确认；新增 22 项 S2 单测 + 1 项门控真实废纸篓集成测试（其中返修第 1 轮新增 10 项回归测试）。
 - 2026-11-27（返修第 1 轮）：B1 同名覆盖改为「文件系统判定同名 + 独占落位（目标已存在即失败）」并逐级回退，NFC/NFD 与大小写撞名不再覆盖；B2 入库、删除、撤回放回与启动清空 `tmp/` 都按 `filepath.EvalSymlinks` 真实路径校验，符号链接逃逸一律按库外处理或拒绝；B3 撤回回滚保存 `MoveToTrash` 返回的新路径并同步撤回快照与数据库 `trash_path`，数据库写不进去时至少更新内存快照并写明文件位置，删除不再由「原路径没有文件」推断移动成功；S1 清理失败错误并入返回信息并写出残留路径，文件回滚失败时不再提示「文件与条目均已保留」。
+- 2026-11-27（返修第 2 轮）：拍板 5 项 —— 刘海撤回 `in_place` 条目只提示回主窗确认（1A）、刘海撤回托管副本直接移入废纸篓（2A）、系统未返回废纸篓路径时只恢复条目信息并提示（3）、`--trash-selftest` 移到 `-tags assetry_selftest` 测试专用构建（4B）、文本抽取降级留到 S3 修（5A）；并落地 A1 EPERM 不再当「卷不支持硬链接」、A2 真实废纸篓移入+取回双盘实测、A3 暂存文件 O_EXCL、A4 `.assetry` 符号链接拒绝、C1 清理不再静默跳过、C2 删除无调用方的 `IsWithinLibrary`。
 - **冲突 1（Q3）**：原始答复「做 item.json」与已选方案「标签/备注只存数据库 + 每日数据库备份」冲突；v0.1 按后者，`item.json` 保留为 PRD P1，v0.1 后补。
 - **取舍 2（Q1）**：原始答复希望以后把已有文件夹直接作为存放地、不复制；v0.1 对库内已有文件用 in_place 原地索引满足这一点，外部来源仍按已选方案复制，多来源 linked 留到 v0.2+。
 - **取舍 3（Q8 与重启验收）**：不自动恢复上次的库，所以「重开仍在」的验收条件是重新选择同一文件夹，而不是启动即打开；数据持久化不受影响。
@@ -121,8 +134,17 @@
 - **跨卷回退**：源在启动卷、目标在 `/Volumes/Tree`（`/dev/disk7s1`）时返回策略 `copy`，内容一致；一次性临时目录实测后已删除。跨卷「复制中途中断」未构造断点实测，半成品只会落在 `.assetry/tmp/`（启动即清空），故不进入 `files/`。
 - **同秒双粘贴**：冻结时钟到同一毫秒连续两次 `IngestImageBytes`，落库为 `剪贴板-20261127-150405.128.png` 与 `剪贴板-20261127-150405.128 (2).png`，两条都在，`tmp/` 无残留。
 - **删除与撤回**：单测断言 `deleted_at` 为毫秒时间戳（> 1.6e12）、`trash_path` 与注入废纸篓（替身）路径一致、FTS 行删除；撤回后同 id、标签、备注、OCR 文本与 FTS 行全部恢复，原路径被占用时落位 `名 (2).ext` 并同步更新 `rel_path`。
-- **真实废纸篓**（门控集成测试 `ASSETRY_TRASH_INTEGRATION=1`）：`go run ./cmd/assetry --trash-selftest <临时文件>` 返回 `/Users/tree/.Trash/assetry-trash-probe-….txt`，原路径消失、废纸篓内文件存在，跑完把探针移回临时目录删除，`~/.Trash` 无残留。
+- **真实废纸篓**（门控集成测试 `ASSETRY_TRASH_INTEGRATION=1`，自测入口只在测试专用构建里）：`go run -tags assetry_selftest ./cmd/assetry --trash-selftest <探针文件>` 返回系统废纸篓路径，内置盘为 `/Users/tree/.Trash/assetry-trash-probe-….txt`、外接盘（`ASSETRY_TRASH_INTEGRATION_BASE=/Volumes/Tree`）为 `/Volumes/Tree/.Trashes/501/assetry-trash-probe-….txt`；随后测试进程直接调用生产代码 `PutBack` 放回原处，原路径内容逐字节一致、废纸篓里那一项已消失、目标目录无暂存残留，跑完按完整路径清理探针，`~/.Trash` 无残留。
 - **「放回原处」**：向废纸篓移入探针文件的瞬间，`~/.Trash/.DS_Store` 被系统改写（首次新增条目 34,820 → 36,868 字节，后续条目字节数不变但 mtime 前进），与 put-back 元数据写入一致。macOS TCC 禁止读取 `~/.Trash/.DS_Store`（`operation not permitted`），`ptbL/ptbN` 记录内容无法自动核对 → **待人工确认**：Finder 打开废纸篓，按住 Control 点该文件应出现「放回原处」，能用即证明记录存在；或给终端授予「完全磁盘访问权限」后重跑该集成测试。无论结论如何，应用内撤回已单测覆盖且成立。
 
 - **返修第 1 轮（2026-11-27）**：B1 回归 `TestS2ManagedIngestUnicodeNormalizationCollisionKeepsBoth`（NFD 先入、NFC 先入两个顺序）与 `TestS2UndoNormalizationCollisionDoesNotOverwrite`，修复前原文件/占位文件被覆盖，修复后两份内容都在；B2 回归 `TestS2SymlinkOutsideFileTreatedAsExternal`、`TestS2InPlaceDeleteRefusesSymlinkEscape`、`TestS2UndoRefusesRestoreWhenParentEscapes`、`TestS2CleanTmpDirRefusesSymlink`，修复前符号链接指向库外会记成 in_place / 删除库外文件 / 放回写到库外 / 清空库外 tmp，修复后分别托管复制、拒绝删除、拒绝放回并留在废纸篓、拒绝清理；B3 回归 `TestS2UndoRollbackUpdatesTrashPath`（废纸篓同名自动改名）、`TestS2UndoRollbackKeepsMemorySnapshotWhenDatabaseUnavailable`、`TestS2DeleteDoesNotInferSuccessWhenTrashCallFails`，修复前快照/数据库停在旧路径、报错不写位置、把「原路径没文件」当成功，修复后新路径同步、内存快照兜底、状态不明即中止；S1 回归 `TestS2DeleteRollbackFailureDoesNotClaimPreserved` 覆盖「回滚失败不得声称文件与条目均已保留」。
 - **落位回退边界**：APFS 主路径由 `os.Link` 的 `EEXIST` 原子挡住大小写、NFC/NFD 与并发撞名；文件系统不支持硬链接（如 exFAT）时退回「`os.Lstat` 检查 + `Rename`」尽力模式，此时检查与改名之间仍有极小竞态窗口。exFAT 实机未测，作为已知边界记录。
+
+## S2 证据（审查返修第 2 轮，2026-11-27）
+
+- **4B 自测入口移出正式程序**：`cmd/assetry/selftest_trash.go` 带 `//go:build assetry_selftest`，只在测试专用构建里注册 `--trash-selftest` 与 `mygo` 主循环内的迁移逻辑；`cmd/assetry/main.go` 只留一个默认 `nil` 的 `selfTestHook`。实测默认构建 `grep -a -c trash-selftest` 为 0，`-tags assetry_selftest` 构建为 1，`--help` 能看到该参数。`ASSETRY_TRASH_SELFTEST=1` 门控保留，测试改用 `go run -tags assetry_selftest ./cmd/assetry --trash-selftest …`。`scripts/verify.sh` 新增第 7 步守卫（带 tag 能编译且含该参数、默认构建不含），原有 6 步不动。
+- **A2 真实废纸篓「移入再取回」两块盘实测**：内置盘（探针根 `/var/folders/.../T/`）与 `/Volumes/Tree`（`ASSETRY_TRASH_INTEGRATION_BASE=/Volumes/Tree`）各跑一次均通过：系统返回的废纸篓路径分别是 `/Users/tree/.Trash/…` 与 `/Volumes/Tree/.Trashes/501/…`；生产代码 `PutBack` 放回后原路径内容逐字节一致（61 字节）、废纸篓内那一项 `stat` 为 `no such file`、目标目录无 `.assetry-restore-*` 残留。两块盘都没有出现 EPERM。另用一次性临时测试补跑「启动卷废纸篓 → `/Volumes/Tree`」的跨卷放回（EXDEV 分支）：走唯一名暂存文件 + 独占落位，放回内容一致、权限 0644、废纸篓原件删除、目标目录无残留。
+- **A1 EPERM 不再当「卷不支持硬链接」**：`placeFileNoReplace` 遇到 EPERM 时先用目标目录内的探测文件判断该卷是否支持硬链接，支持则直接报「权限被拒」错误，只有 `ENOTSUP/EOPNOTSUPP/ENOSYS/EXDEV` 才退回检查后改名。实测中 A2 未遇到 EPERM（`~/.Trash` 下的探针可 `stat`、读取与硬链接），因此这条收紧没有改变实际撤回行为，只去掉了「权限问题静默降级」的隐患；注入 EPERM 的单测在修复前会静默改名成功，修复后报错且源文件原地不动。
+- **A3 暂存文件「已存在就失败」**：`writeBytesToTemp`、`stageFileToTemp` 改用 `O_EXCL`，放回暂存改用同目录 `os.CreateTemp` 唯一名（`.报告.pdf.assetry-restore-<后缀>.tmp`），并在建新暂存前清理同一目标的旧残留；最终文件权限仍为 0644。三个新单测在修复前会把预先放好的同名暂存文件截断覆盖，修复后内容不变。
+- **A4 库内元数据目录拒绝符号链接**：`PrepareLibraryStructure` 建目录前先校验 `.assetry`/`thumbs`/`backups`/`tmp` 都不是符号链接且真实路径在库内，任何一级不合格直接报错且库外一个目录都不建；库根经符号链接照常允许。两个新单测分别覆盖 `.assetry` 与 `.assetry/thumbs` 指向库外，修复前会照常建库并在库外写目录。
+- **C1/C2**：门控集成测试收尾时 `stat` 报「不存在」以外的错误会打日志并照样按完整路径清理探针；`library.go` 中无调用方的 `IsWithinLibrary` 已删除（`git grep` 确认零调用），`RealPathWithinLibrary` 保留。

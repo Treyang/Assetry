@@ -1,6 +1,6 @@
 # assetry · 技术架构
 
-**更新**：2026-11-27　**关联**：v0.1 真实本地库 S0 决策已确认、S1/S2 已落地（S2 实测事实与第 1 轮审查返修见 4.1 与 4.3）；数据模型、库布局与接口契约以本文为准
+**更新**：2026-11-27　**关联**：v0.1 真实本地库 S0 决策已确认、S1/S2 已落地（S2 实测事实、第 1 轮与第 2 轮审查返修见 4.1 与 4.3）；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
@@ -43,18 +43,19 @@ flowchart TD
 - v0.1 **不写 `item.json`**；`item.json` 为 PRD P1，v0.1 后用 SQLite + 每日备份兜底。标签、备注与 OCR 文本只存 SQLite，不随文件写 sidecar。
 - 应用偏好（窗口等 UI 设置）可放 `mygo` prefs；库数据严禁放 `~/Library/Application Support`。v0.1 不自动恢复上次的库，因此不依赖偏好保存库路径。
 - `files/` 平铺存放全部托管文件，不建 `YYYY-MM` 子目录；代码与界面中已无 `files/2026-11/` 原型文案。启动清空 `.assetry/tmp/` 前先确认它是库内真实目录（`Lstat` 不是符号链接，且真实路径在库内），否则拒绝清理。
+- 初始化库结构时 `.assetry` 及其子目录（`thumbs/`、`backups/`、`tmp/`）都必须是库内真实目录：任何一级是符号链接、或真实路径落在库外，`PrepareLibraryStructure` 直接报错，库外一个目录都不建；库根本身经符号链接（如 `/var` → `/private/var`）照常允许。
 
 ### 3.2 存储语义
 
 | `storage` | 含义 | 落盘行为 | v0.1 |
 |---|---|---|---|
-| `managed` | 外部导入 | 复制到 `files/<原名>`；同 APFS 卷用 clonefile（编辑前不额外占空间），跨卷普通复制；同名判定以文件系统为准（大小写/规范化形式），冲突生成 `名 (2).ext`；落位为目标已存在即失败，绝不覆盖 | 是 |
+| `managed` | 外部导入 | 复制到 `files/<原名>`；同 APFS 卷用 clonefile（编辑前不额外占空间），跨卷普通复制；同名判定以文件系统为准（大小写/规范化形式），冲突生成 `名 (2).ext`；落位为目标已存在即失败，绝不覆盖；收容/备份/放回的暂存文件都以 `O_EXCL` 或同目录 `os.CreateTemp` 唯一名创建，同名已存在即失败，最终权限 0644 | 是 |
 | `in_place` | 文件本来就在库文件夹内 | 原地建索引，不复制；`rel_path` 相对库根 | 是 |
 | `linked` | 库外路径只记录、不复制 | 多个已有文件夹作为来源 | 否，v0.2+ |
 
 `link` 与 `note` 不落文件，`storage` 与 `rel_path` 为空；`note` 的文本存 `body`，链接存 `url`。
 
-**同名与符号链接边界（S2 返修第 1 轮）**：落位用 `os.Link` 的 `EEXIST` 按文件系统自己的判定挡住同名（覆盖大小写、NFC/NFD 与并发写入），失败后换下一个 `名 (N).ext`；文件系统不支持硬链接（如 exFAT）时退回「`Lstat` 检查 + `Rename`」，该回退存在极小的检查与改名竞态窗口。`in_place` 判定、删除与撤回放回都按 `filepath.EvalSymlinks` 真实路径校验，符号链接指向库外时按库外文件托管复制或拒绝操作。
+**同名与符号链接边界（S2 返修第 1 轮）**：落位用 `os.Link` 的 `EEXIST` 按文件系统自己的判定挡住同名（覆盖大小写、NFC/NFD 与并发写入），失败后换下一个 `名 (N).ext`；文件系统确实不支持硬链接（`ENOTSUP`/`EOPNOTSUPP`/`ENOSYS`/跨卷 `EXDEV`）时退回「`Lstat` 检查 + `Rename`」，该回退存在极小的检查与改名竞态窗口。`EPERM` 不算「卷不支持硬链接」（S2 第 2 轮）：先用目标目录内的探测文件判断该卷是否支持硬链接，支持则直接报「权限被拒」错误，不静默降级。`in_place` 判定、删除与撤回放回都按 `filepath.EvalSymlinks` 真实路径校验，符号链接指向库外时按库外文件托管复制或拒绝操作。
 
 **S2 实测事实**：`clonefile` 经 `purego` 调 `/usr/lib/libSystem.B.dylib` 符号实现（`CGO_ENABLED=0` 可用，未新增依赖）；同卷实测返回 `clone`、跨卷（启动卷 → `/Volumes/Tree`）返回 `copy`，克隆不可用时自动回退普通复制。`items.sha256` 在导入时计算并落库；`storage`、`rel_path`、`sha256` 每次读取回填到界面模型（`AssetItem.Storage/RelativePath/Sha256`）。
 
@@ -187,7 +188,8 @@ CREATE UNIQUE INDEX idx_items_rel_path
 
 **S2 实现契约（已落地、单测覆盖）**：
 
-- 废纸篓经 `TrashService` 小接口包住（`MoveToTrash` / `PutBack`）；生产实现走 `mygo.Shell.TrashItemResult`，单测注入临时目录实现，普通单测绝不触碰真实废纸篓。真实废纸篓只在门控集成测试 `ASSETRY_TRASH_INTEGRATION=1` 中经 `assetry --trash-selftest`（需 `ASSETRY_TRASH_SELFTEST=1`）实测。
+- 废纸篓经 `TrashService` 小接口包住（`MoveToTrash` / `PutBack`）；生产实现走 `mygo.Shell.TrashItemResult`，单测注入临时目录实现，普通单测绝不触碰真实废纸篓。真实废纸篓只在门控集成测试 `ASSETRY_TRASH_INTEGRATION=1` 中经 `go run -tags assetry_selftest ./cmd/assetry --trash-selftest …`（需 `ASSETRY_TRASH_SELFTEST=1`）实测；自测入口只存在于测试专用构建，默认 `go build ./cmd/assetry` 产物里没有这个参数。
+- 刘海撤回语义（S2 第 2 轮拍板）：撤回 `in_place` 条目只提示「库内原文件，请回主窗确认」，不在刘海直接移文件；撤回托管副本直接移入系统废纸篓。系统调用成功但未返回废纸篓路径时只恢复条目信息并提示，不推断文件位置。
 - 删除顺序：先按真实路径确认文件在库内，再执行废纸篓移动，最后软删除数据库。废纸篓调用报错时不再由「原路径没有文件」推断移动成功：文件仍在原位 → 中止并保留现场；原路径已无文件但调用报错 → 状态不明，明确报错并中止，不写软删除。数据库写入失败 → 尝试 `PutBack` 回原位；回滚失败时明确写出文件仍在废纸篓的真实路径，不再声称「文件与条目均已保留」。系统调用成功但未返回废纸篓路径时，继续软删除并提示「撤回只能恢复条目信息」。
 - `in_place` 删除必须二次确认：`DeleteItem` 返回 `DeleteNeedsInPlaceConfirm` 并挂起 `PendingInPlaceDelete`，检查器展示「确认移入废纸篓 / 取消」，确认走 `ConfirmPendingInPlaceDelete`。`DeleteItem` 返回 `DeletePerformed / DeleteNeedsInPlaceConfirm / DeleteFailed`。
 - 撤回：`PutBack` 到原 `rel_path`，放回前校验目标父目录真实路径在库内（符号链接指向库外时拒绝放回，文件留在废纸篓并明确报错），路径被占用时落位 `名 (2).ext` 并同步更新 `rel_path`；同一事务清 `deleted_at/trash_path`、重建 FTS 行，id、标签、备注、OCR 文本原样保留。文件放回失败或数据库恢复失败都显式报错，不静默变更。
@@ -195,6 +197,8 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - 同名与符号链接（返修第 1 轮）：入库落位用「目标已存在即失败」的排他移动（`os.Link` 的 `EEXIST`，失败后换下一个 `名 (N).ext`），同名判断交给文件系统，覆盖大小写、NFC/NFD 与并发撞名；不支持硬链接的卷退回 `Lstat` 检查 + `Rename` 并记录竞态窗口。入库判定 in_place、删除、撤回放回与启动清空 `tmp/` 都按 `filepath.EvalSymlinks` 真实路径校验。
 - 切库时清空一步撤回与待确认删除，避免跨库误用废纸篓路径。
 - `~/.Trash/.DS_Store` 的 put-back 记录受 macOS TCC 保护（读取报 `operation not permitted`），自动化只能观察到系统在移入瞬间改写该文件；`ptbL/ptbN` 内容需人工确认。
+- 真实废纸篓移入 + 取回实测（S2 第 2 轮）：内置盘与本项目外接盘（`/Volumes/Tree`，系统废纸篓落在 `/Volumes/Tree/.Trashes/501/`）各跑一次，系统均返回废纸篓路径；生产代码 `PutBack` 放回后原路径内容逐字节一致、废纸篓里那一项消失、目标目录无 `.assetry-restore-*` 暂存残留，两块盘均未出现 EPERM。跨卷（启动卷废纸篓 → 外接盘）另外手工实测走暂存复制分支，同样放回一致、权限 0644、无残留。
+- 放回跨卷暂存文件名为 `.<文件名>.assetry-restore-<唯一后缀>.tmp`（同目录 `os.CreateTemp` 创建，权限 0644），崩溃残留会在下一次同目标放回前按命名规则清理；不再使用固定名字避免截断同名文件。
 
 ### 4.4 OCR 队列
 
