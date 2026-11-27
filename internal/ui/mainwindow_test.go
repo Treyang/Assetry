@@ -513,7 +513,8 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 		if strings.Contains(ctrl.store.MainBannerToast, "P0 契约桩") {
 			t.Skipf("点击已真实触发 store.RetryOCR，但当前 core 为 P0 契约桩（%s），待 B 槽合流后自动验证 pending 终态", ctrl.store.MainBannerToast)
 		}
-		if ctrl.store.MainBannerToast != "" {
+		// RetryOCR 成功时 core 会设「已重新排队识别」成功提示；只有失败 toast 才算重试失败。
+		if strings.Contains(ctrl.store.MainBannerToast, "失败") {
 			t.Fatalf("重试不应报错: toast=%q", ctrl.store.MainBannerToast)
 		}
 		got := ctrl.store.SelectedItem()
