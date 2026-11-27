@@ -544,3 +544,105 @@ func TestS2DeleteRollbackFailureDoesNotClaimPreserved(t *testing.T) {
 		t.Fatal("数据库失败后不得写软删除")
 	}
 }
+
+// TestS2BannerUndoVisibilityDuringInPlaceConfirmAndCancel 验证 M3-c 提示条「撤回」按钮可见性：
+//   - 托管删除后提示条可显示「撤回」；
+//   - 在旧撤回快照仍存在时对 in_place 条目发起删除，待确认期间提示条不得显示「撤回」（旧快照不丢）；
+//   - 点「取消」后提示条仍不得显示「撤回」；
+//   - 点「确认移入废纸篓」后提示条显示已移入废纸篓并可显示「撤回」，撤回恢复的正是该 in_place 条目；
+//   - 其他非删除提示覆盖横幅或刘海撤回 in_place 待确认时，提示条不误挂「撤回」。
+func TestS2BannerUndoVisibilityDuringInPlaceConfirmAndCancel(t *testing.T) {
+	store := newTestLibraryStore(t)
+
+	// 1. 先导入并删除一条托管条目，制造已存在的 lastDeleted 快照
+	managedSrc := filepath.Join(t.TempDir(), "旧托管素材.txt")
+	if err := os.WriteFile(managedSrc, []byte("managed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	managedItem := store.IngestFiles([]string{managedSrc}, false)[0]
+
+	inPlaceDir := filepath.Join(store.CurrentLocation.RootPath, "原稿")
+	if err := os.MkdirAll(inPlaceDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inPlacePath := filepath.Join(inPlaceDir, "重要原稿.txt")
+	if err := os.WriteFile(inPlacePath, []byte("inplace-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inPlaceItem := store.IngestFiles([]string{inPlacePath}, false)[0]
+
+	if outcome := store.DeleteItem(managedItem.ID); outcome != DeletePerformed {
+		t.Fatalf("托管删除失败: %v", outcome)
+	}
+	if !store.HasUndoableDelete() || !store.CanUndoFromBanner() {
+		t.Fatalf("托管删除后应可从提示条撤回: hasUndo=%v canBanner=%v toast=%q",
+			store.HasUndoableDelete(), store.CanUndoFromBanner(), store.MainBannerToast)
+	}
+
+	// 2. 在旧撤回记录仍在时发起 in_place 删除：待确认期间提示条不得出现「撤回」
+	if outcome := store.DeleteItem(inPlaceItem.ID); outcome != DeleteNeedsInPlaceConfirm {
+		t.Fatalf("in_place 删除应要求确认: %v", outcome)
+	}
+	if !store.HasUndoableDelete() {
+		t.Fatal("待确认期间不应擅自丢弃既有撤回快照（不影响 Cmd+Z/显式撤回语义）")
+	}
+	if store.CanUndoFromBanner() {
+		t.Fatalf("in_place 待确认期间提示条不应展示「撤回」: toast=%q", store.MainBannerToast)
+	}
+
+	// 3. 取消待确认：取消后的提示条不得保留「撤回」按钮
+	store.CancelPendingInPlaceDelete()
+	if store.PendingInPlaceDelete != nil {
+		t.Fatal("取消后应清空 PendingInPlaceDelete")
+	}
+	if store.CanUndoFromBanner() {
+		t.Fatalf("取消 in_place 删除后提示条不应展示「撤回」: toast=%q", store.MainBannerToast)
+	}
+
+	// 4. 再次发起并确认：确认后提示条展示「已进系统废纸篓」且带「撤回」，撤回恢复的正是 in_place 条目
+	if outcome := store.DeleteItem(inPlaceItem.ID); outcome != DeleteNeedsInPlaceConfirm {
+		t.Fatalf("二次发起 in_place 删除应仍要求确认: %v", outcome)
+	}
+	if outcome := store.ConfirmPendingInPlaceDelete(); outcome != DeletePerformed {
+		t.Fatalf("确认 in_place 删除失败: %v", outcome)
+	}
+	if !strings.Contains(store.MainBannerToast, "废纸篓") {
+		t.Fatalf("确认删除后提示条应说明已移入废纸篓: %q", store.MainBannerToast)
+	}
+	if !store.CanUndoFromBanner() {
+		t.Fatalf("确认移入废纸篓后提示条应展示「撤回」: toast=%q", store.MainBannerToast)
+	}
+	restored := store.UndoLastDelete()
+	if restored == nil {
+		t.Fatalf("撤回 in_place 删除失败: %s", store.MainBannerToast)
+	}
+	if restored.ID != inPlaceItem.ID {
+		t.Fatalf("撤回应恢复刚确认删除的 in_place 条目: got %s want %s", restored.ID, inPlaceItem.ID)
+	}
+	if store.CanUndoFromBanner() || store.HasUndoableDelete() {
+		t.Fatal("撤回完成后不应再显示可撤回状态")
+	}
+
+	// 5. 其他无关横幅覆盖（如新收容提示）后，提示条不再误挂「撤回」；刘海撤回 in_place 也不误挂主窗「撤回」
+	note := store.IngestTextOrURL("临时文本", false)
+	if note == nil {
+		t.Fatal("文本入库失败")
+	}
+	if outcome := store.DeleteItem(note.ID); outcome != DeletePerformed {
+		t.Fatalf("文本删除失败: %v", outcome)
+	}
+	if !store.CanUndoFromBanner() {
+		t.Fatal("文本删除后提示条应展示「撤回」")
+	}
+	store.MainBannerToast = "已复制到剪贴板"
+	if store.CanUndoFromBanner() {
+		t.Fatal("非删除横幅不应误显示「撤回」")
+	}
+	store.UndoJustCapturedItem(inPlaceItem.ID)
+	if store.PendingInPlaceDelete == nil || store.PendingInPlaceDelete.ItemID != inPlaceItem.ID {
+		t.Fatalf("刘海撤回 in_place 应仅提示去主窗确认: %+v", store.PendingInPlaceDelete)
+	}
+	if store.CanUndoFromBanner() {
+		t.Fatal("刘海触发 in_place 待确认后主窗提示条不应显示「撤回」")
+	}
+}
