@@ -197,6 +197,7 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - 撤回回滚：数据库恢复失败时把文件重新移入废纸篓，用 `MoveToTrash` 返回的新路径（系统可能改名）同时更新撤回快照与数据库 `trash_path`；数据库写不进去时至少更新内存快照，并在错误信息里写明文件当前位置。
 - 同名与符号链接（返修第 1 轮）：入库落位用「目标已存在即失败」的排他移动（`os.Link` 的 `EEXIST`，失败后换下一个 `名 (N).ext`），同名判断交给文件系统，覆盖大小写、NFC/NFD 与并发撞名；不支持硬链接的卷退回 `Lstat` 检查 + `Rename` 并记录竞态窗口。入库判定 in_place、删除、撤回放回与启动清空 `tmp/` 都按 `filepath.EvalSymlinks` 真实路径校验。
 - 切库时清空一步撤回与待确认删除，避免跨库误用废纸篓路径。
+- 提示条「撤回」（M3 返修）：主窗提示条只在当前提示由这次删除产生、且没有待确认的 in_place 删除时显示「撤回」（`CanUndoFromBanner`）；`HasUndoableDelete` 仍只表示内存里有可撤回的上一次删除。待确认期间删除托管条目会清掉待确认状态，原文件不动。v0.1 界面上撤回删除只有这个按钮，没有 Cmd+Z 或「编辑 → 撤销」入口；提示条被换掉或关掉后，上一次删除在界面上撤回不了（见 `docs/progress.md` 待办）。
 - `~/.Trash/.DS_Store` 的 put-back 记录受 macOS TCC 保护（读取报 `operation not permitted`），自动化只能观察到系统在移入瞬间改写该文件；`ptbL/ptbN` 内容需人工确认。
 - 真实废纸篓移入 + 取回实测（S2 第 2 轮）：内置盘与本项目外接盘（`/Volumes/Tree`，系统废纸篓落在 `/Volumes/Tree/.Trashes/501/`）各跑一次，系统均返回废纸篓路径；生产代码 `PutBack` 放回后原路径内容逐字节一致、废纸篓里那一项消失、目标目录无 `.assetry-restore-*` 暂存残留，两块盘均未出现 EPERM。
 - 跨卷门控实测（S2 第 3 轮）`TestS2RealSystemTrashCrossVolumePutBack`：需同时设置 `ASSETRY_TRASH_INTEGRATION=1` 与 `ASSETRY_TRASH_INTEGRATION_XVOL_BASE`；探针放内置盘系统临时目录 → 移入真实废纸篓（启动卷）→ 生产 `PutBack` 放回到目标盘目录，走 EXDEV 暂存复制分支。断言四点：内容逐字节一致、废纸篓内那一项已消失、目标目录预置的用户文件原样保留、目标目录无暂存残留。
