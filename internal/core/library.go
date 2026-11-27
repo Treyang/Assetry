@@ -258,13 +258,6 @@ func CleanTmpDir(loc LibraryLocation) error {
 	return nil
 }
 
-// IsWithinLibrary 判断目标路径按真实路径（解析符号链接）是否位于库根目录内（含库根本身）；
-// 解析失败（路径不存在、无权限等）时返回 false，调用方按库外处理。
-func IsWithinLibrary(loc LibraryLocation, path string) bool {
-	within, err := RealPathWithinLibrary(loc, path)
-	return err == nil && within
-}
-
 // RealPathWithinLibrary 判断目标路径按真实路径（解析符号链接）是否位于库根目录内（含库根本身）；
 // 解析失败（路径不存在、无权限等）时返回错误，供删除、清空等必须区分「明确在库外」与
 // 「无法解析真实位置」的破坏性操作使用。
