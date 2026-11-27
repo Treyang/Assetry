@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"github.com/egoist/mygo"
@@ -58,24 +57,26 @@ func (systemTrashService) PutBack(trashPath, dst string) error {
 	return nil
 }
 
-// restoreStagePattern 返回目标文件的放回暂存文件命名规则（同目录、隐藏名、唯一后缀）。
-func restoreStagePattern(dst string) (dir, prefix, suffix string) {
-	base := filepath.Base(dst)
-	return filepath.Dir(dst), "." + base + ".assetry-restore-", ".tmp"
-}
+// 放回暂存文件的命名规则：固定短前缀 + os.CreateTemp 的随机后缀。
+// 绝不拼原文件名：原文件名接近文件系统 255 字节上限时，拼出来的暂存名会因 ENAMETOOLONG
+// 建不出来，跨卷撤回直接中止（A5）。
+const (
+	restoreStagePrefix = ".assetry-restore-"
+	restoreStageSuffix = ".tmp"
+)
 
 // stageFileToSiblingTemp 把 src 复制到 dst 同目录的唯一暂存文件（保证落位改名不跨卷），
-// 返回暂存文件实际路径。暂存文件由 os.CreateTemp 以 O_EXCL 创建，永远不截断已有文件；
-// 建之前先清理同一目标此前崩溃遗留的旧暂存文件（只匹配本函数自己的命名规则）。
+// 返回暂存文件实际路径。暂存文件由 os.CreateTemp 以 O_EXCL 创建，永远不截断已有文件。
+// 本函数不扫描、不删除目录里的任何其他文件：目标目录可能正是用户自己的目录，按通配规则
+// 删除会误删用户文件，也会删掉另一次撤回正在写的暂存文件；只清理本次调用自己创建的暂存路径。
 func stageFileToSiblingTemp(src, dst string) (string, error) {
-	dir, prefix, suffix := restoreStagePattern(dst)
-	sweepStaleRestoreStages(dir, prefix, suffix)
+	dir := filepath.Dir(dst)
 	in, err := os.Open(src)
 	if err != nil {
 		return "", err
 	}
 	defer in.Close()
-	out, err := os.CreateTemp(dir, prefix+"*"+suffix)
+	out, err := os.CreateTemp(dir, restoreStagePrefix+"*"+restoreStageSuffix)
 	if err != nil {
 		return "", err
 	}
@@ -90,25 +91,6 @@ func stageFileToSiblingTemp(src, dst string) (string, error) {
 		return "", err
 	}
 	return tmpPath, nil
-}
-
-// sweepStaleRestoreStages 清理同一目录下匹配本函数命名规则的前次残留暂存文件。
-// 只删「隐藏前缀 + 固定中缀 + .tmp 后缀」的文件，绝不碰用户或其他临时文件；
-// 目录读不到时静默跳过（清理尽力而为，真正建暂存文件失败会显式报错）。
-func sweepStaleRestoreStages(dir, prefix, suffix string) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix) {
-			_ = os.Remove(filepath.Join(dir, name))
-		}
-	}
 }
 
 // MoveToSystemTrash 把文件移入系统废纸篓并返回废纸篓内的实际路径。
