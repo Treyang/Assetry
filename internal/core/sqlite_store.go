@@ -8,9 +8,13 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 )
+
+// itemSelectColumns 是 items 行读取的统一列顺序：assetItemFromRow 与 fillItemFilePath 依赖该顺序。
+const itemSelectColumns = `id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256`
 
 // dbStore 封装单条 SQLite 连接上的条目/标签/备注/OCR 落库与读取。
 type dbStore struct {
@@ -257,24 +261,29 @@ func (d *dbStore) hardDeleteItem(ctx context.Context, id string) error {
 
 // loadAllItems 读取全部未软删除条目（含标签与 OCR），按 created_at 降序（新入库在前）。
 func (d *dbStore) loadAllItems(ctx context.Context, loc LibraryLocation) ([]AssetItem, error) {
-	rows, err := d.db.Query(ctx, `SELECT id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256
+	rows, err := d.db.Query(ctx, `SELECT `+itemSelectColumns+`
 FROM items WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("读取条目列表失败: %w", err)
 	}
 
+	items := scanItemRows(rows, loc)
+	// 批量读取标签与 OCR 正文
+	if err := d.attachTagsAndOCR(ctx, items, nil); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// scanItemRows 把 items 查询结果还原为条目并回填文件路径与展示字段（标签/OCR 由调用方挂载）。
+func scanItemRows(rows sqlite.Rows, loc LibraryLocation) []AssetItem {
 	items := make([]AssetItem, 0, len(rows.Values))
 	for _, row := range rows.Values {
 		item := assetItemFromRow(row)
 		fillItemFilePath(&item, row, loc)
 		items = append(items, item)
 	}
-
-	// 批量读取标签与 OCR 正文
-	if err := d.attachTagsAndOCR(ctx, items); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return items
 }
 
 // assetItemFromRow 把一行 items 记录还原为 AssetItem（展示字段由 store 层回填）。
@@ -404,16 +413,23 @@ func fillItemFilePath(item *AssetItem, row []any, loc LibraryLocation) {
 }
 
 // attachTagsAndOCR 为条目批量挂载标签与 OCR 正文。
-func (d *dbStore) attachTagsAndOCR(ctx context.Context, items []AssetItem) error {
+// scope 为空表示按全表读取（loadAllItems 用）；非空时只读这些条目，避免搜索结果连带全表正文。
+func (d *dbStore) attachTagsAndOCR(ctx context.Context, items []AssetItem, scope []int64) error {
 	if len(items) == 0 {
 		return nil
 	}
-	ids := make([]string, 0, len(items))
-	for _, it := range items {
-		ids = append(ids, it.ID)
+	filter := ""
+	var args []any
+	if len(scope) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(scope)), ",")
+		filter = " WHERE item_id IN (" + placeholders + ")"
+		args = make([]any, 0, len(scope))
+		for _, id := range scope {
+			args = append(args, id)
+		}
 	}
 
-	tagRows, err := d.db.Query(ctx, `SELECT it.item_id, t.name FROM item_tags it JOIN tags t ON t.id = it.tag_id ORDER BY t.name`)
+	tagRows, err := d.db.Query(ctx, `SELECT it.item_id, t.name FROM item_tags it JOIN tags t ON t.id = it.tag_id`+filter+` ORDER BY t.name`, args...)
 	if err != nil {
 		return fmt.Errorf("读取标签关联失败: %w", err)
 	}
@@ -427,7 +443,7 @@ func (d *dbStore) attachTagsAndOCR(ctx context.Context, items []AssetItem) error
 		tagMap[dbItemID(itemID)] = append(tagMap[dbItemID(itemID)], tag)
 	}
 
-	ocrRows, err := d.db.Query(ctx, `SELECT item_id, text FROM ocr_text`)
+	ocrRows, err := d.db.Query(ctx, `SELECT item_id, text FROM ocr_text`+filter, args...)
 	if err != nil {
 		return fmt.Errorf("读取 OCR 正文失败: %w", err)
 	}
@@ -461,124 +477,161 @@ func parseDBID(id string) int64 {
 	return n
 }
 
-// ftsSearchItems 按多关键词 AND 语义执行 FTS 短语/前缀查询，返回按创建时间降序的条目。
-func (d *dbStore) ftsSearchItems(ctx context.Context, keywords []string) ([]AssetItem, error) {
+// ftsSearchItems 执行 FTS5 全文检索（多关键词 AND），按 created_at DESC, id DESC 返回，
+// 并回填文件路径、标签、OCR 与展示字段。keywords 为空时读取全部条目，loc 必须是真实库位置。
+func (d *dbStore) ftsSearchItems(ctx context.Context, keywords []string, loc LibraryLocation) ([]AssetItem, error) {
 	if len(keywords) == 0 {
-		return d.loadAllItems(ctx, LibraryLocation{})
+		return d.loadAllItems(ctx, loc)
 	}
-	matches := make(map[int64]bool)
-	for _, kw := range keywords {
-		expr := buildFTSMatchExpr(kw)
-		if expr == "" {
-			continue
-		}
-		rows, err := d.db.Query(ctx, `SELECT rowid FROM items_fts WHERE items_fts MATCH ?`, expr)
-		if err != nil {
-			// FTS 异常时 1 字查询退回 LIKE 兜底
-			if len([]rune(kw)) <= 1 {
-				likeRows, lErr := d.db.Query(ctx, `SELECT id FROM items WHERE deleted_at IS NULL AND (name LIKE ? OR note LIKE ? OR url LIKE ?)`,
-					"%"+kw+"%", "%"+kw+"%", "%"+kw+"%")
-				if lErr != nil {
-					return nil, fmt.Errorf("搜索执行失败: %w", err)
-				}
-				for _, row := range likeRows.Values {
-					if id, ok := row[0].(int64); ok {
-						matches[id] = true
-					}
-				}
-				continue
-			}
-			return nil, fmt.Errorf("搜索执行失败: %w", err)
-		}
-		kwSet := make(map[int64]bool)
-		for _, row := range rows.Values {
-			if id, ok := row[0].(int64); ok {
-				kwSet[id] = true
-			}
-		}
-		// AND 语义：只保留同时命中全部关键词的条目
-		if len(matches) == 0 && len(kwSet) > 0 {
-			for id := range kwSet {
-				matches[id] = true
-			}
-		} else {
-			for id := range matches {
-				if !kwSet[id] {
-					delete(matches, id)
-				}
-			}
-		}
-	}
-
-	if len(matches) == 0 {
+	expr, ok := buildFTSMatchQuery(keywords)
+	if !ok {
+		// 关键词分词后没有任何可检索 token（如纯符号）：不命中任何条目，绝不退化成「返回全部」
 		return nil, nil
 	}
-	ids := make([]int64, 0, len(matches))
-	for id := range matches {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	args := make([]any, 0, len(ids))
-	for _, id := range ids {
-		args = append(args, id)
-	}
-	rows, err := d.db.Query(ctx, `SELECT id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256
-FROM items WHERE deleted_at IS NULL AND id IN (`+placeholders+`) ORDER BY created_at DESC, id DESC`, args...)
+	rows, err := d.db.Query(ctx, `SELECT `+itemSelectColumns+`
+FROM items WHERE deleted_at IS NULL AND id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)
+ORDER BY created_at DESC, id DESC`, expr)
 	if err != nil {
-		return nil, fmt.Errorf("读取搜索结果失败: %w", err)
+		// FTS 异常时仅单字查询退回 LIKE 兜底
+		if single, isSingle := singleRuneKeyword(keywords); isSingle {
+			items, likeErr := d.likeSearchItems(ctx, single, loc)
+			if likeErr != nil {
+				return nil, fmt.Errorf("搜索执行失败: %v（单字 LIKE 兜底同样失败: %w）", err, likeErr)
+			}
+			return items, nil
+		}
+		return nil, fmt.Errorf("搜索执行失败: %w", err)
 	}
-	items := make([]AssetItem, 0, len(rows.Values))
-	for _, row := range rows.Values {
-		items = append(items, assetItemFromRow(row))
+	return d.attachAndReturn(ctx, rows, loc)
+}
+
+// likeSearchItems 是仅单字查询才使用的 LIKE 兜底通路（FTS 索引异常时使用），
+// 覆盖文件名、备注、标签、URL、正文与 OCR 正文。
+func (d *dbStore) likeSearchItems(ctx context.Context, keyword string, loc LibraryLocation) ([]AssetItem, error) {
+	pattern := "%" + escapeLikePattern(keyword) + "%"
+	rows, err := d.db.Query(ctx, `SELECT `+itemSelectColumns+`
+FROM items
+WHERE deleted_at IS NULL AND (
+	name LIKE ? ESCAPE '\'
+	OR IFNULL(note, '') LIKE ? ESCAPE '\'
+	OR IFNULL(url, '') LIKE ? ESCAPE '\'
+	OR IFNULL(body, '') LIKE ? ESCAPE '\'
+	OR id IN (SELECT item_id FROM ocr_text WHERE text LIKE ? ESCAPE '\')
+	OR id IN (SELECT it.item_id FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE t.name LIKE ? ESCAPE '\')
+)
+ORDER BY created_at DESC, id DESC`, pattern, pattern, pattern, pattern, pattern, pattern)
+	if err != nil {
+		return nil, fmt.Errorf("LIKE 检索失败: %w", err)
 	}
-	if err := d.attachTagsAndOCR(ctx, items); err != nil {
+	return d.attachAndReturn(ctx, rows, loc)
+}
+
+// attachAndReturn 把 items 结果行还原为条目并挂载标签与 OCR 正文（只读命中行）。
+func (d *dbStore) attachAndReturn(ctx context.Context, rows sqlite.Rows, loc LibraryLocation) ([]AssetItem, error) {
+	items := scanItemRows(rows, loc)
+	if err := d.attachTagsAndOCR(ctx, items, itemDBIDs(items)); err != nil {
 		return nil, err
 	}
 	return items, nil
 }
 
-// buildFTSMatchExpr 把单个用户关键词转成转义后的 FTS5 短语（中文按字展开）或前缀表达式。
-func buildFTSMatchExpr(kw string) string {
-	trimmed := strings.TrimSpace(kw)
-	if trimmed == "" {
-		return ""
+// itemDBIDs 取出条目的数字主键（用于把标签/OCR 读取限定在结果集内）。
+func itemDBIDs(items []AssetItem) []int64 {
+	if len(items) == 0 {
+		return nil
 	}
-	runes := []rune(trimmed)
-	allCJK := true
-	for _, r := range runes {
-		if !isCJKRune(r) {
-			allCJK = false
-			break
+	ids := make([]int64, 0, len(items))
+	for _, it := range items {
+		if id := itemDBID(it); id > 0 {
+			ids = append(ids, id)
 		}
 	}
-	if allCJK && len(runes) > 1 {
-		// 中文短语：字与字之间空格分隔（FTS5 默认空格即连续 token = 短语）
-		escaped := make([]string, 0, len(runes))
-		for _, r := range runes {
-			escaped = append(escaped, escapeFTSToken(string(r)))
-		}
-		return `"` + strings.Join(escaped, " ") + `"`
-	}
-	if allCJK && len(runes) == 1 {
-		// 单个中文字符：直接转义为带引号 token
-		return `"` + escapeFTSToken(trimmed) + `"`
-	}
-	// 非中文：转义后加前缀匹配
-	return `"` + escapeFTSToken(trimmed) + `"*`
+	return ids
 }
 
-// escapeFTSToken 转义 FTS5 token 内的特殊字符，防止语法注入。
+// buildFTSMatchQuery 把用户关键词拼成 FTS5 查询表达式：每个关键词一个短语，短语之间 AND。
+// 返回 ok = false 表示至少一个关键词在分词后没有可检索 token（纯符号等），此时整句无法可靠命中。
+func buildFTSMatchQuery(keywords []string) (string, bool) {
+	exprs := make([]string, 0, len(keywords))
+	for _, kw := range keywords {
+		expr := buildFTSMatchExpr(kw)
+		if expr == "" {
+			return "", false
+		}
+		exprs = append(exprs, expr)
+	}
+	if len(exprs) == 0 {
+		return "", false
+	}
+	return strings.Join(exprs, " AND "), true
+}
+
+// buildFTSMatchExpr 把单个用户关键词转成转义后的 FTS5 短语表达式：
+// 中文按单字展开成连续短语（资产 → "资 产"），中英混排沿用同一分词（资产2026 → "资 产 2026"*），
+// 末词为非中文时加前缀匹配（assets → "assets"*）。返回空字符串表示该词没有可检索 token。
+func buildFTSMatchExpr(kw string) string {
+	tokens := make([]string, 0, 8)
+	for _, raw := range strings.Fields(tokenizeForFTS(kw)) {
+		escaped := strings.Fields(escapeFTSToken(raw))
+		if len(escaped) == 0 {
+			// 该片段只由 FTS 语法字符组成（如 ***）：正文里本来也没有对应 token，跳过即可
+			continue
+		}
+		tokens = append(tokens, escaped...)
+	}
+	if len(tokens) == 0 {
+		return ""
+	}
+	phrase := `"` + strings.Join(tokens, " ") + `"`
+	if !isSingleCJKToken(tokens[len(tokens)-1]) {
+		phrase += "*"
+	}
+	return phrase
+}
+
+// isSingleCJKToken 判断 token 是否为单个中文字符（tokenizeForFTS 保证中文 token 只有一个字）。
+func isSingleCJKToken(token string) bool {
+	runes := []rune(token)
+	return len(runes) == 1 && isCJKRune(runes[0])
+}
+
+// escapeFTSToken 把 FTS5 查词语法字符替换为空格，防止用户输入被解释成 FTS 语法（注入）。
+// 引号与星号分别是短语边界与前缀操作符，必须在进入引号前剔除；
+// 替换成空格而非直接删除，保证 a-b / C++ 这类词按正文的同一分词边界拆开。
 func escapeFTSToken(s string) string {
 	var b strings.Builder
 	for _, r := range s {
 		switch r {
 		case '"', '*', '(', ')', ':', '^', '-', '+', '{', '}':
-			// 直接剔除 FTS 语法字符（对用户输入而言剔除比转义更安全直观）
-			continue
+			b.WriteByte(' ')
 		default:
 			b.WriteRune(r)
 		}
 	}
 	return b.String()
+}
+
+// escapeLikePattern 转义 LIKE 模式里的通配符与转义符本身（配合 ESCAPE 使用）。
+func escapeLikePattern(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '\\', '%', '_':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// singleRuneKeyword 判断是否为「单字查询」：只有一个关键词且只有一个字符。
+func singleRuneKeyword(keywords []string) (string, bool) {
+	if len(keywords) != 1 {
+		return "", false
+	}
+	kw := strings.TrimSpace(keywords[0])
+	if utf8.RuneCountInString(kw) != 1 {
+		return "", false
+	}
+	return kw, true
 }
