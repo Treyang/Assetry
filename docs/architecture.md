@@ -1,6 +1,6 @@
 # assetry · 技术架构
 
-**更新**：2026-11-27　**关联**：v0.1 真实本地库 S0 决策已确认、S1/S2 已落地（S2 实测事实、第 1～3 轮审查返修见 4.1 与 4.3）；数据模型、库布局与接口契约以本文为准
+**更新**：2026-11-28　**关联**：v0.1 真实本地库 S0–S4 已落地；S3/S4 的检索、OCR 队列、Helper 协议与审查修复见 4.2、4.4、4.8、4.9；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
@@ -176,8 +176,10 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - 中文按单字切 token；查询转 FTS5 短语：`资产` → `"资 产"`，因此单字查询无需 LIKE。
 - 非中文词按原词加前缀匹配（`word*`）；每个用户输入词都加引号并转义，防止 FTS5 语法注入。
 - 兜底：正常路径两字与单字都走 FTS 短语，不依赖 LIKE；仅当 FTS 异常时，1 字查询退回 LIKE。
-- 范围：文件名、标签、备注、来源 URL、文本正文、OCR 正文；多条关键词沿用「同时满足」语义。
-- 目标：10k 条目常用两字查询 < 50 ms；S0 合成基准 0.36~0.48 ms（热查询），S3 用真实库复测。
+- 范围：文件名、标签、备注、来源 URL、文本正文、OCR 正文；多条关键词沿用「同时满足」语义。OCR `failed` 的诊断文本只供展示，不进入 FTS。
+- 主窗 `FilteredItems` 与刘海 `NotchFilteredItems` 已接 `items_fts`，查询结果回填路径与展示字段；缓存按搜索条件与修订号复用，所有写路径调用 `invalidateSearchCache()`。
+- 普通文本/代码读取前 256 KB；HTML 完整读取并去标签，再按可见正文的前 256 KB 做 UTF-8 边界截断。既有库重开不会自动重写历史 FTS；如需清除旧版本已写入的 failed 诊断，另行执行重索引。
+- 目标：10k 条目常用两字查询 < 50 ms；S3 真实临时库基准 `333662 ns/op`（约 0.33 ms）。
 
 ### 4.3 删除与撤回
 
@@ -206,9 +208,10 @@ CREATE UNIQUE INDEX idx_items_rel_path
 ### 4.4 OCR 队列
 
 - 仅图片入队；状态 `pending → processing → ready | no_text | failed`，非图片为 `not_applicable`。
-- 并发 1~2；单张 30 s 超时；失败自动重试 1 次，之后进入 `failed`，支持手动重试；错误写入 `ocr_error`、次数写入 `ocr_attempts`。队列按 `created_at` 升序取 `pending`。
-- 应用重启时把 `processing` 全部改回 `pending`；队列持久化在 SQLite，不靠内存。
+- 并发固定为 2；单张 30 s 超时；失败自动重试 1 次，之后进入 `failed`，检查器支持手动重试（清零 attempts）；错误写入 `ocr_error`、次数写入 `ocr_attempts`。队列按 `created_at` 升序取 `pending`。
+- 应用重启时把 `processing` 全部改回 `pending`，并对本次中断领取的 attempts 回退 1（下限 0）；真实失败次数保留，避免吞掉自动重试预算。队列持久化在 SQLite，不靠内存。
 - 禁止占位实现：不得直接写 `ready` 或假正文；Helper 缺失、超时、解码失败都必须显示 `failed` 且可重试。
+- 已交付接口：`NextOCRJob`、`CompleteOCR`、`RetryOCR`、`ResetInterruptedOCR`、`PendingOCRCount`、`SetOCRClient`、`SetOCRTimeout`、`OCRContext`、`RunOCRJob`；队列 DB 方法位于 `internal/core/ocr_queue.go`。
 
 ### 4.5 缩略图
 
@@ -236,13 +239,15 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - 状态与数据库变更只在主线程；OCR、缩略图、对账 worker 通过 `win.Update` 回传结果，再由主线程写库/刷新。
 - 绘制代码只读；UI 不直接写盘，剪贴板落盘、文件复制、废纸篓操作全部在 core。
 - 所有跨线程结果携带条目 id 与版本，主线程丢弃过期结果；已删除或已变更条目的 OCR/缩略图结果不写回。
+- S4 由 `AppController.pumpOCR` 在主线程最多领取 2 个任务；worker 只执行 Helper 子进程，结果经 `win.Update` 回到主线程调用 `CompleteOCR`。`ocrGeneration` 在切库时递增，旧库在途结果不再回写新库；退出与只读状态停止领取。
 
 ### 4.9 OCR Helper 协议
 
-- 统一 JSON 输入/输出，单次一个请求；请求字段：`op`（`ocr` / `thumb`，`pdftext` 后补）、`path`、`out`（`thumb` 用）。
-- 成功输出：`{"status":"ready|no_text|ok","text":"...","error":""}`；失败输出：`{"status":"error","error":"...","code":"unsupported|decode_failed|timeout|io"}`。
-- Go 侧设置 30 s 超时并负责终止子进程；Helper 不读网络、不下载模型。
-- Swift 侧 `pdftext` 留到 v0.1 后，用 PDFKit 补；v0.1 不抽 PDF 正文。
+- 单次一个请求：无位置参数时从 stdin 读取 `{"op":"ocr","path":"<绝对路径>"}`，stdout 输出一行 JSON；`out` 留给 `thumb`。`--check` 保留健康检查；多余位置参数属于用法错误。
+- 成功输出 `{"status":"ready","text":"..."}` 或 `{"status":"no_text"}`；失败输出 `{"status":"error","error":"中文说明","code":"unsupported|decode_failed|timeout|io"}`。退出码 0=成功/无字、1=识别或输入失败、2=用法错误。
+- Go 侧设置 30 s 超时并负责终止子进程；退出码 1 时仍解析 stdout 的错误码；非 JSON 输出按 `io` 失败。Helper 不读网络、不下载模型。
+- Helper 定位顺序：`ASSETRY_OCR_HELPER`（配置错误直接报错）→ 可执行文件同目录 → 开发路径 `ocr-helper/.build/debug/assetry-ocr-helper`；`.app` 内嵌与签名留到打包阶段。
+- S4 仅实现 `ocr`；`thumb` 与未知操作返回 `unsupported`。Swift 侧 `pdftext` 留到 v0.1 后，用 PDFKit 补；v0.1 不抽 PDF 正文。
 
 ## 五、数据流（核心路径）
 

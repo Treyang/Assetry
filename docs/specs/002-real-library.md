@@ -1,18 +1,17 @@
 # assetry v0.1 真实本地库闭环（多格式托管 + SQLite 索引 + OCR 队列 + 中文检索）
 - 创建：2026-11-24 ｜ 最近更新：2026-11-28（S3/S4 联合实施已批准，接口与文件归属锁定）
-- 状态：进行中 · S0、S1、S2 已完成，S3/S4 已批准（2026-11-28），进入实施
+- 状态：进行中 · S0–S4 已完成，S5 待开发
 
 ## 要做什么
 
 把 v0.1 UI 原型从「内存 Mock」切成真实本地库：用户选定一个文件夹（空目录或已有内容）作为库；外部文件复制进库，库内已有文件原地索引；图片、视频、音频、PDF、文档、代码、网页、压缩包、文本、链接与备注统一入库并写入 `assetry.sqlite`；图片在后台调用 `ocr-helper` 识别文字，文件缩略图由 Swift Helper 生成；主窗口与刘海搜索改走 SQLite FTS5 中文字符级检索；关闭应用再打开，重新选择同一文件夹后，条目、标签、备注和 OCR 文字都还在。界面布局与交互沿用 001，不改版式。
 
-## 现状（S1/S2 完成后，HEAD `0d06c43`）
+## 现状（S3/S4 完成）
 
-- `LibraryStore` 已接 SQLite 并完成全格式入库、删除与撤回；S1/S2 证据见文末。
-- 图片入库为 `pending`，非图片为 `not_applicable`（`internal/core/store.go:1058,1064,1108`）；没有假 `ready` 正文，但真实 OCR 队列尚未接通。
-- `FilteredItems` / `NotchFilteredItems` 仍走内存 `MatchesQuery`（`store.go:231-247`）；已有 `ftsSearchItems`（`sqlite_store.go:465`）未接入，且结果未回填文件路径与展示字段（`526-538`），不能直接复用。
-- Swift Helper 当前收位置参数（`ocr-helper/Sources/AssetryOCRHelper/main.swift:26-31`），与 `architecture.md` 4.9 的 JSON 请求不一致；`SwiftOCRHelperClient` 无调用方。
-- 旧版「现状」段落记录的是 S1 之前的内存 Mock 基线，已由 Git 保留，不再作为实施依据。
+- 主窗与刘海搜索已接 `items_fts`，查询结果回填展示字段；编辑、入库、删除、撤回和 OCR 写回都会失效搜索缓存。
+- 图片由 Swift Apple Vision Helper 经 stdin/stdout JSON 协议真实识字；队列固定并发 2、单张 30 秒超时、自动重试一次，检查器支持手动重试。重启恢复被中断任务时回退本次领取计数，不吞掉自动重试预算。
+- 普通文本/代码读取前 256 KB；HTML 先完整去标签，再对可见正文按 256 KB 的 UTF-8 边界截断。OCR 失败诊断只展示，不进入 FTS。
+- SQLite `user_version` 保持 1，未新增第三方依赖；`.app` 内嵌 Helper 与签名留到打包阶段。
 
 ## 已确认决策（2026-11-27）
 
@@ -57,7 +56,7 @@
 - **对账**：库打开时后台 + 手动按钮；只 stat，不算哈希。新文件 → `in_place`；消失 → `missing=1` 保留记录；大小/mtime 变化 → 刷新并重排 OCR/缩略图；同 ino 换路径 → 视为改名并保留标签。库根目录不可达 → 「库离线」只读，不把全部条目标成缺失。
 - **备份与损坏**：每天第一次打开前先 `quick_check`，通过后复制 `assetry.sqlite`（含存在的 `-wal`）到 `backups/<YYYYMMDD>.db`，保留 7 份；同一天不覆盖已有备份，数据库损坏时不复制坏文件；关闭时 checkpoint；损坏则提示用最近备份，否则只读打开。无可用备份时只能从文件重建文件名/时间/类型，标签/备注/OCR 会丢失。
 - **线程**：状态与数据库变更只在主线程；worker 通过 `win.Update` 回传；绘制只读；UI 不直接写盘，剪贴板落盘移入 core。
-- **Helper 协议**：`assetry-ocr-helper` 统一 JSON 输入/输出；v0.1 支持 `ocr` 与 `thumb`，`pdftext` 后补；错误码 `unsupported/decode_failed/timeout/io`，Go 侧做超时。
+- **Helper 协议**：`assetry-ocr-helper` 统一 stdin/stdout JSON；本轮 `ocr` 已接通，`thumb` 与未知操作返回 `unsupported`，`pdftext` 后补；错误码 `unsupported/decode_failed/timeout/io`，Go 侧做超时。
 - **适配层**：core 用小接口包住 `mygo` 的 db/trash/prefs，单测不碰真库；`mygo` 0.x 升级只改适配层。
 
 ## 不做什么
@@ -72,9 +71,9 @@
 
 - [x] 新建空库或选择已有文件夹后，`.assetry/` 与 `files/` 按约定出现；不往用户默认目录或系统应用数据目录写库数据。
 - [x] mp3、mp4、.go、.html、.zip 各导入一条，类型判定正确，有缩略图或类型图标，能按文件名搜到（2026-11-27 S2 实测类型判定与类型图标；Quick Look 缩略图待 S5）。
-- [ ] 退出重开，重新选择同一文件夹后条目、标签、备注、OCR 状态与文字都在；真实库不再出现任何示例素材。
-- [ ] 中文两字查询命中（如「资产」），单字查询也能命中；文件名、备注、标签、URL、OCR 正文可搜；编辑保存后立即生效。
-- [ ] OCR 有字为 `ready`、无字为 `no_text`、Helper 缺失/超时/解码失败为 `failed` 并可重试；不再出现假 `ready` 与占位正文。
+- [x] 退出重开，重新选择同一文件夹后条目、标签、备注、OCR 状态与文字都在；真实库不再出现任何示例素材（持久化与 OCR 中断恢复回归通过）。
+- [x] 中文两字查询命中（如「资产」），单字查询也能命中；文件名、备注、标签、URL、正文、OCR 正文可搜；编辑保存后立即生效（S3 真实库回归通过）。
+- [x] OCR 有字为 `ready`、无字为 `no_text`、Helper 缺失/超时/解码失败为 `failed` 并可重试；不再出现假 `ready` 与占位正文（真实 Helper 三态与 UI 重试已验）。
 - [x] 删除文件进系统废纸篓；应用内撤回后文件回到原路径，同 id、标签、备注、OCR 完整恢复；in_place 条目删除前有明确提示，不静默删用户文件（2026-11-27 S2 实测；Finder「放回原处」已经秋老师人工验收通过，见 S2 证据）。
 - [ ] 外接盘拔出后显示「库离线」只读，不闪退、不吞错、不把全部条目误标缺失；插回后可继续使用。
 - [x] 同一秒粘贴两张图，两张都入库且文件名不冲突；`tmp/` 无残留（2026-11-27 S2 实测毫秒时间戳命名 + 冲突后缀）。
@@ -123,6 +122,14 @@
 
 不做 S5 缩略图/LRU/对账、PDF 正文、非图片 OCR、批量重试、搜索高亮与排序调权、实时文件监听、`.app` 打包；不改 001 视觉尺寸与核心交互；不顺手处理 S2 遗留的 M4/M6 等界面建议项。
 
+## S3/S4 证据（2026-11-28）
+
+- 主窗与刘海搜索接 `items_fts`；真实临时库覆盖文件名、标签、备注、URL、正文和 OCR，含中英混排、前缀、AND、转义、编辑/删除/撤回后即时更新；10k 条目两字查询 `333662 ns/op`（约 0.33 ms）。
+- 真实 Swift Helper 对带字图返回 `ready` 和真实文字（227 ms），空白图返回 `no_text`，坏图返回 `decode_failed`；Swift 21 用例与 UI 并发、重试回归通过。
+- 审查第 1 轮修复 B1（中断领取回退 attempts）、B2（失败诊断不进 FTS）、B3（正文前 256 KB）；复核发现 HTML 截断顺序错误，追加完整去标签后截断与两个真实入库回归。最终独立复核结论「无阻塞项，可合并」。
+- 非阻塞边界：DB 中不一致的 pending 行可能使当轮 pump 提前结束；打开旧库不会自动重写历史 FTS，既有 failed 诊断文本如需移除须单独重索引；非法 UTF-8 输入边界、`.app` 内嵌 Helper 留待后续。最终启动核查中引导窗实测缩为 `93×97`，未完成目录选择与带 OCR 全窗口点选；窗口初始化不属于本轮改动，已记待办。
+- `go test -count=1 ./...`、`go vet ./...` 通过；最终 `./scripts/verify.sh` 退出码 0。
+
 ## 联调验收
 
 槽位自检（只用 `t.TempDir()` 临时库）：A/B `gofmt -l cmd internal` + `CGO_ENABLED=0 go build ./cmd/assetry` + `go test -count=1 ./internal/core/...`；C 按 `verify.sh` 的 CLT 参数 `swift build && swift test` + `swift run assetry-ocr-helper --check`；D `go test -count=1 ./internal/ui/...`。
@@ -137,8 +144,8 @@
 |---|---|---|
 | S1 持久化 + 备份 + 去示例（已完成） | 接 `mygo/plugins/sqlite`；建表、迁移、WAL、`quick_check`；条目/标签/备注/OCR 落库；每日首开备份、保留 7 份、关闭 checkpoint；删除自动灌示例与生产示例入口，夹具移入 `_test.go`；清理 `files/2026-11/` 文案 | 重开并重选同一文件夹后数据完整；真实库无示例；备份与损坏提示可复现 |
 | S2 全格式入库（克隆/原地）+ 删除撤销（已完成） | 类型判定；managed 复制到 `tmp` → fsync → 改名，同卷 clonefile；in_place 原地索引；平铺 `files/` 与冲突后缀；sha256；剪贴板/拖放字节直接进库；毫秒时间戳；系统废纸篓删除、软删除、原样撤回；in_place 删除提示 | mp3/mp4/.go/.html/.zip 入库正确；同秒双粘贴都在；撤回恢复标签/备注/OCR；废纸篓路径与「放回原处」实测（2026-11-27 完成，见文末 S2 证据） |
-| S3 搜索（联合契约见上节） | 主窗与刘海统一走 `items_fts`；中文单字/短语、英文前缀、AND、转义；编辑/入库/删除/撤回后即时命中；FTS 异常时单字退回 LIKE；10k 两字 < 50 ms；修复搜索结果路径与展示字段回填 | 两字/单字、文件名/备注/标签/URL/正文/OCR 命中；编辑后即时命中；基准达标 |
-| S4 OCR 队列 + Helper 协议（联合契约见上节） | 队列持久化；固定并发 2、30 s 超时、自动重试 1 次、手动重试清零；重启 `processing` → `pending`；Helper 改 stdin/stdout JSON + 错误码；`ocr_attempts` 记真实尝试次数 | ready/no_text/failed 三态可复现；失败可重试；应用不崩 |
+| S3 搜索（已完成） | 主窗与刘海统一走 `items_fts`；中文单字/短语、英文前缀、AND、转义；编辑/入库/删除/撤回后即时命中；FTS 异常时单字退回 LIKE；10k 两字 < 50 ms；修复搜索结果路径与展示字段回填 | 两字/单字、文件名/备注/标签/URL/正文/OCR 命中；编辑后即时命中；基准达标 |
+| S4 OCR 队列 + Helper 协议（已完成） | 队列持久化；固定并发 2、30 s 超时、自动重试 1 次、手动重试清零；重启 `processing` → `pending`；Helper 改 stdin/stdout JSON + 错误码；`ocr_attempts` 记真实尝试次数 | ready/no_text/failed 三态可复现；失败可重试；应用不崩 |
 | S5 缩略图 + 对账 | Swift Helper 用 `QLThumbnailGenerator` 出 `thumbs/<id>.jpg`，失败回退图标；LRU 缓存；打开时后台 + 手动重新扫描；缺失/改名/库离线处理；不做实时监听 | HEIC/PDF/.go 等缩略图可用；拔盘显示库离线；新增/删除/改名对账正确 |
 
 ## 风险
