@@ -6,10 +6,13 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -22,12 +25,19 @@ type trashSelfTestOutput struct {
 
 // TestS2RealSystemTrashPutBack 真实系统废纸篓实测（默认跳过，必须显式设置环境变量才运行）。
 //
-// 运行方式：
+// 运行方式（带自测专用构建 tag）：
 //
-//	ASSETRY_TRASH_INTEGRATION=1 go test ./internal/core -run TestS2RealSystemTrashPutBack -v
+//	ASSETRY_TRASH_INTEGRATION=1 go test -count=1 -v -run TestS2RealSystemTrashPutBack ./internal/core/
+//	ASSETRY_TRASH_INTEGRATION=1 ASSETRY_TRASH_INTEGRATION_BASE=/Volumes/Tree go test -count=1 -v -run TestS2RealSystemTrashPutBack ./internal/core/
 //
-// 只处理本测试自己创建的临时文件：跑完把文件从废纸篓移回临时目录并删除，绝不动秋老师已有文件。
-// 「放回原处」证据 = 系统返回的废纸篓路径 + ~/.Trash/.DS_Store 在移入瞬间的字节数/修改时间变化。
+// 探针目录根由 ASSETRY_TRASH_INTEGRATION_BASE 指定（默认系统临时目录），测试在其下用 os.MkdirTemp
+// 建一次性子目录，跑完删除。只处理本测试自己创建的探针文件：按完整路径删除，
+// 绝不清空或遍历用户废纸篓。
+//
+// 两段实测：
+//  1. 移入：经子进程 `--trash-selftest`（测试专用构建）调用 mygo 的 TrashItemResult，取回系统返回的废纸篓路径；
+//  2. 取回：在本进程内直接调用生产代码的 PutBack 把探针放回原路径，校验内容逐字节一致、
+//     废纸篓里那一项已经不在、目标目录没有留下暂存残留。
 func TestS2RealSystemTrashPutBack(t *testing.T) {
 	if os.Getenv("ASSETRY_TRASH_INTEGRATION") != "1" {
 		t.Skip("未设置 ASSETRY_TRASH_INTEGRATION=1，跳过真实系统废纸篓集成测试")
@@ -38,17 +48,40 @@ func TestS2RealSystemTrashPutBack(t *testing.T) {
 		t.Fatalf("定位仓库根目录失败: %v", err)
 	}
 
-	workDir := t.TempDir()
-	probeName := "assetry-trash-probe-" + strings.ReplaceAll(t.Name(), "/", "-") + ".txt"
+	baseDir := os.Getenv("ASSETRY_TRASH_INTEGRATION_BASE")
+	if baseDir == "" {
+		baseDir = os.TempDir()
+	}
+	baseInfo, err := os.Stat(baseDir)
+	if err != nil {
+		t.Fatalf("探针目录根不可用（%s）: %v", baseDir, err)
+	}
+	if !baseInfo.IsDir() {
+		t.Fatalf("探针目录根不是目录: %s", baseDir)
+	}
+	workDir, err := os.MkdirTemp(baseDir, "assetry-trash-integration-*")
+	if err != nil {
+		t.Fatalf("在探针目录根 %s 下建一次性目录失败: %v", baseDir, err)
+	}
+	t.Logf("探针目录根: %s（一次性子目录 %s）", baseDir, workDir)
+	t.Cleanup(func() {
+		if rmErr := os.RemoveAll(workDir); rmErr != nil {
+			t.Logf("清理一次性探针目录失败，请手动删除 %s：%v", workDir, rmErr)
+		}
+	})
+
+	probeName := fmt.Sprintf("assetry-trash-probe-%d-%d.txt", os.Getpid(), time.Now().UnixNano())
 	probePath := filepath.Join(workDir, probeName)
-	if err := os.WriteFile(probePath, []byte("assetry 真实废纸篓探针"), 0o644); err != nil {
+	payload := []byte("assetry 真实废纸篓探针\n放回后必须逐字节一致\n")
+	if err := os.WriteFile(probePath, payload, 0o644); err != nil {
 		t.Fatalf("创建探针文件失败: %v", err)
 	}
 
 	dsStorePath := trashDSStorePath(t)
 	dsBefore := statDSStore(dsStorePath)
 
-	cmd := exec.Command("go", "run", "./cmd/assetry", "--trash-selftest", probePath)
+	// 1. 移入真实废纸篓：走测试专用构建（-tags assetry_selftest）的自测入口
+	cmd := exec.Command("go", "run", "-tags", "assetry_selftest", "./cmd/assetry", "--trash-selftest", probePath)
 	cmd.Dir = repoRoot
 	cmd.Env = append(os.Environ(), "ASSETRY_TRASH_SELFTEST=1")
 	var stdout, stderr bytes.Buffer
@@ -65,15 +98,15 @@ func TestS2RealSystemTrashPutBack(t *testing.T) {
 	if out.TrashPath == "" {
 		t.Fatalf("系统未返回废纸篓路径: %s", stdout.String())
 	}
-	// 探针文件一旦进入废纸篓，本测试无论如何都要把它清理掉
+	t.Logf("系统返回的真实废纸篓路径: %s", out.TrashPath)
+
+	// 探针一旦进入废纸篓，本测试无论如何都要按完整路径把它清掉
 	t.Cleanup(func() {
-		if _, statErr := os.Stat(out.TrashPath); statErr == nil {
-			back := filepath.Join(workDir, "cleanup-"+probeName)
-			if renameErr := os.Rename(out.TrashPath, back); renameErr != nil {
-				t.Logf("清理废纸篓探针失败，请手动删除 %s：%v", out.TrashPath, renameErr)
-				return
-			}
-			_ = os.Remove(back)
+		if _, statErr := os.Stat(out.TrashPath); statErr != nil && !os.IsNotExist(statErr) {
+			t.Logf("检查废纸篓内探针状态失败（stat 出错，仍将继续清理）: %v", statErr)
+		}
+		if rmErr := os.Remove(out.TrashPath); rmErr != nil && !os.IsNotExist(rmErr) {
+			t.Logf("清理废纸篓探针失败，请手动删除 %s：%v", out.TrashPath, rmErr)
 		}
 	})
 
@@ -84,7 +117,10 @@ func TestS2RealSystemTrashPutBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("废纸篓内探针文件不存在: %v", err)
 	}
-	t.Logf("真实废纸篓路径: %s（%d 字节）", out.TrashPath, info.Size())
+	if info.Size() != int64(len(payload)) {
+		t.Fatalf("废纸篓内探针大小不符: got %d want %d", info.Size(), len(payload))
+	}
+	t.Logf("移入后：原路径已消失，废纸篓内探针 %d 字节", info.Size())
 
 	dsAfter := statDSStore(dsStorePath)
 	t.Logf("~/.Trash/.DS_Store 移入前: size=%d mtime=%s；移入后: size=%d mtime=%s",
@@ -97,13 +133,53 @@ func TestS2RealSystemTrashPutBack(t *testing.T) {
 		t.Logf("未观察到 .DS_Store 改写，put-back 记录需按人工步骤确认「放回原处」")
 	}
 
-	// 尝试直接解析 ptbL/ptbN（macOS TCC 通常禁止读取 ~/.Trash，被拒是预期结果，如实记录）
+	// 尝试直接解析 ptbL/ptbN（macOS TCC 通常禁止读取 ~/.Trash/.DS_Store，被拒是预期结果，如实记录）
 	putBack := inspectTrashPutBackRecords(t, probeName, workDir)
 	if putBack.Found {
 		t.Logf("ptb 标记已读到: 标记=%s 文件名命中=%v 原目录命中=%v", putBack.Marker, putBack.NameMatched, putBack.PathMatched)
 	} else {
 		t.Logf("未能读取 ~/.Trash/.DS_Store 内容（TCC 限制），ptbL/ptbN 只能人工确认")
 	}
+
+	// 2. 取回：直接走生产代码的 PutBack（与撤回同一条实现，纯文件系统操作，不需要应用主循环）
+	if putErr := (systemTrashService{}).PutBack(out.TrashPath, probePath); putErr != nil {
+		// 如实记录现场：EPERM 必须连完整报错与执行进程一起落进证据里
+		exe, exeErr := os.Executable()
+		t.Logf("PutBack 原样报错: %v", putErr)
+		t.Logf("执行进程：pid=%d exe=%s（exe 解析错误: %v）argv=%v", os.Getpid(), exe, exeErr, os.Args)
+		if errors.Is(putErr, syscall.EPERM) {
+			t.Logf("取回遇到 EPERM：报错文本 %q", putErr.Error())
+		}
+		t.Fatalf("生产代码 PutBack 未能把探针放回原处: %v（废纸篓路径: %s）", putErr, out.TrashPath)
+	}
+
+	// 3. 校验原路径内容逐字节一致
+	restored, err := os.ReadFile(probePath)
+	if err != nil {
+		t.Fatalf("放回后原路径不可读: %v", err)
+	}
+	if !bytes.Equal(restored, payload) {
+		t.Fatalf("放回后内容不一致: got %q want %q", restored, payload)
+	}
+	t.Logf("放回后原路径内容逐字节一致（%d 字节）", len(restored))
+
+	// 4. 校验废纸篓里那一项已经不在
+	if _, statErr := os.Stat(out.TrashPath); !os.IsNotExist(statErr) {
+		t.Fatalf("废纸篓内仍残留探针: %v（%s）", statErr, out.TrashPath)
+	}
+	t.Logf("废纸篓内探针已移除: %s", out.TrashPath)
+
+	// 5. 目标目录不留放回暂存残留
+	entries, err := os.ReadDir(workDir)
+	if err != nil {
+		t.Fatalf("读取探针目录失败: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".assetry-restore-") {
+			t.Fatalf("目标目录留下放回暂存残留: %s", filepath.Join(workDir, entry.Name()))
+		}
+	}
+	t.Logf("探针目录无暂存残留，剩余条目: %d", len(entries))
 }
 
 // dsStoreStat 记录 .DS_Store 的尺寸与修改时间。
