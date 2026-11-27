@@ -113,6 +113,14 @@ type LibraryStore struct {
 	nowFn                   func() time.Time
 	trash                   TrashService
 	lastManagedCopyStrategy string
+
+	// S3 搜索缓存：key 为 query+filter+revision，任何写路径通过 invalidateSearchCache 失效
+	searchCache    map[string][]AssetItem
+	searchRevision int64
+
+	// S4 OCR 调度：client 可注入替身，timeout 默认 30s
+	ocrClient  OCRClient
+	ocrTimeout time.Duration
 }
 
 // NewLibraryStore 初始化状态仓库（不再有示例体验库入口）。
@@ -126,7 +134,14 @@ func NewLibraryStore() *LibraryStore {
 		nowFn:                time.Now,
 		ShowOnboardingWindow: true,
 		trash:                systemTrashService{},
+		ocrTimeout:           30 * time.Second,
 	}
+}
+
+// invalidateSearchCache 使搜索缓存失效：任何条目/标签/备注/OCR/删除/撤回写路径都必须调用。
+func (s *LibraryStore) invalidateSearchCache() {
+	s.searchRevision++
+	s.searchCache = nil
 }
 
 // SetTrashService 替换废纸篓实现（单测注入临时目录实现，保证不碰真实系统废纸篓）；nil 恢复系统实现。
