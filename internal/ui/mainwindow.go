@@ -29,16 +29,16 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 		ui.Row(c).Fill().Children(func() {
 			if !a.store.IsSidebarCollapsed {
 				a.renderSidebar(c)
-				ui.Box(c).Width(1).FillHeight().Background(ColorSidebarDivider)
+				ui.Box(c).Width(1).Shrink(0).FillHeight().Background(ColorSidebarDivider)
 			}
 
 			// 中栏工作区
-			ui.Column(c).Grow(1).FillHeight().Background(ColorWhite).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).FillHeight().Background(ColorWhite).Children(func() {
 				a.renderMainToolbar(c)
 				ui.Box(c).FillWidth().Height(1).Background(ColorSidebarDivider)
 
 				// 画布主体
-				ui.Box(c).Grow(1).FillWidth().Background(ColorWhite).Children(func() {
+				ui.Box(c).Grow(1).MinWidth(0).FillWidth().Background(ColorWhite).Children(func() {
 					if a.store.IsLibraryDisconnected {
 						a.renderDisconnectedFallback(c)
 					} else {
@@ -119,7 +119,7 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 	tb := c.TitleBar()
 	topPad := max(float32(34), tb.Height+6)
 
-	ui.Column(c).Width(SidebarWidth).FillHeight().Background(ColorSidebarSurface).
+	ui.Column(c).Width(SidebarWidth).Shrink(0).FillHeight().Background(ColorSidebarSurface).
 		Padding(topPad, 10, 12, 10).Gap(12).Children(func() {
 		// 顶部库切换器（36 pt 高）+ Finder 打开按钮
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
@@ -307,19 +307,19 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			a.store.IsSidebarCollapsed = !a.store.IsSidebarCollapsed
 		})
 
-		ui.Column(c).Gap(1).Children(func() {
-			ui.Text(c, a.currentViewTitle()).FontSize(14).Bold().TextColor(ColorTextPrimary)
-			ui.Text(c, fmt.Sprintf("%d 项素材", len(a.store.FilteredItems()))).FontSize(10.5).TextColor(ColorTextMuted)
+		ui.Column(c).Gap(1).Shrink(0).Children(func() {
+			ui.Text(c, a.currentViewTitle()).FontSize(14).Bold().TextColor(ColorTextPrimary).NoWrap()
+			ui.Text(c, fmt.Sprintf("%d 项素材", len(a.store.FilteredItems()))).FontSize(10.5).TextColor(ColorTextMuted).NoWrap()
 		})
 
-		ui.Box(c).Grow(1)
+		ui.Box(c).Grow(1).MinWidth(0)
 
 		// 实时中文搜索框（覆盖标题、备注、标签、URL 及 OCR 文字）
 		searchBorder := ColorInputBorder
 		if a.store.SearchQuery != "" {
 			searchBorder = ColorTeal
 		}
-		ui.Row(c.Key("main-search-wrap")).Width(286).Height(30).Padding(0, 10).Gap(6).AlignItems(ui.Center).
+		ui.Row(c.Key("main-search-wrap")).Basis(286).MaxWidth(286).MinWidth(60).Shrink(1).Height(30).Padding(0, 10).Gap(6).AlignItems(ui.Center).
 			Radius(8).Background(ColorInputBg).Border(1, searchBorder).Children(func() {
 			ui.Text(c, "⌕").FontSize(13).TextColor(ColorTextMuted)
 			ui.TextInput(c.Key("main-search-in"), &a.store.SearchQuery).
@@ -358,7 +358,7 @@ func (a *AppController) renderToolbarIconBtn(c *ui.Context, key, label string, a
 		bg = ColorTeal.Alpha(0.12)
 		fg = ColorTeal
 	}
-	btn := ui.Box(c.Key(key)).Size(28, 28).Radius(7).Background(bg).Center().Cursor(ui.CursorPointer).Tooltip(tip)
+	btn := ui.Box(c.Key(key)).Size(28, 28).Shrink(0).Radius(7).Background(bg).Center().Cursor(ui.CursorPointer).Tooltip(tip)
 	if btn.Clicked() {
 		onClick()
 	}
@@ -611,25 +611,26 @@ func (a *AppController) renderDisconnectedFallback(c *ui.Context) {
 }
 
 func (a *AppController) renderBannerToast(c *ui.Context) {
-	ui.Box(c).Absolute().Bottom(14).Left(0).Right(0).AlignItems(ui.Center).Children(func() {
-		ui.Row(c).Padding(8, 14).Gap(10).AlignItems(ui.Center).Radius(18).Background(ui.RGBA(0, 0, 0, 0.86)).Children(func() {
-			ui.Text(c, a.store.MainBannerToast).FontSize(12).TextColor(ColorWhite)
-			if a.store.HasUndoableDelete() {
-				undo := ui.Box(c.Key("toast-undo")).Cursor(ui.CursorPointer)
+	ui.Box(c).Absolute().Bottom(14).Left(16).Right(16).AlignItems(ui.Center).Children(func() {
+		ui.Row(c.Key("toast-pill")).MaxWidthPercent(100).Padding(8, 14).Gap(10).AlignItems(ui.Center).
+			Radius(18).Background(ui.RGBA(0, 0, 0, 0.86)).Children(func() {
+			ui.Text(c, a.store.MainBannerToast).FontSize(12).TextColor(ColorWhite).Shrink(1).MinWidth(0)
+			if a.store.CanUndoFromBanner() {
+				undo := ui.Box(c.Key("toast-undo")).Shrink(0).Cursor(ui.CursorPointer)
 				if undo.Clicked() {
 					a.store.UndoLastDelete()
 					a.invalidateAll()
 				}
 				undo.Children(func() {
-					ui.Text(c, "撤回").FontSize(12).Bold().TextColor(ColorNotchTeal)
+					ui.Text(c, "撤回").FontSize(12).Bold().TextColor(ColorNotchTeal).NoWrap()
 				})
 			}
-			dismiss := ui.Box(c.Key("toast-x")).Cursor(ui.CursorPointer)
+			dismiss := ui.Box(c.Key("toast-x")).Shrink(0).Cursor(ui.CursorPointer)
 			if dismiss.Clicked() {
 				a.store.MainBannerToast = ""
 			}
 			dismiss.Children(func() {
-				ui.Text(c, "✕").FontSize(10.5).TextColor(ColorWhite.Alpha(0.65))
+				ui.Text(c, "✕").FontSize(10.5).TextColor(ColorWhite.Alpha(0.65)).NoWrap()
 			})
 		})
 	})
@@ -641,7 +642,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 	item := a.store.SelectedItem()
 	a.syncInspectorDrafts(item)
 
-	ui.Box(c).Width(InspectorWidth+10).FillHeight().Padding(8, 10, 10, 0).Background(ColorWhite).Children(func() {
+	ui.Box(c).Width(InspectorWidth+10).Shrink(0).FillHeight().Padding(8, 10, 10, 0).Background(ColorWhite).Children(func() {
 		panel := ui.Box(c).Fill().Radius(12).Background(ColorSidebarSurface).Border(1, ColorInspectorBdr).Clip()
 		panel.Children(func() {
 			if item == nil {
@@ -653,177 +654,183 @@ func (a *AppController) renderInspector(c *ui.Context) {
 				return
 			}
 
-			ui.Scroll(c.Key("insp-scroll")).Fill().Scrollbars(false).Children(func() {
-				ui.Column(c).FillWidth().Padding(14).Gap(13).Children(func() {
-					// 预览缩略图 + 预览按钮
-					ui.Box(c).FillWidth().Height(152).Radius(9).Clip().Border(1, ColorTextPrimary.Alpha(0.06)).Cursor(ui.CursorPointer).Children(func() {
-						art := drawAssetArtwork(c, a.bitmaps, *item, InspectorWidth-28, 152, false)
-						if art.Clicked() {
-							a.store.QuickLookItemID = item.ID
-						}
-						qlBtn := ui.Box(c.Key("insp-ql")).Absolute().Bottom(8).Right(8).Padding(4, 9).Radius(10).
-							Background(ui.RGBA(0, 0, 0, 0.68)).Cursor(ui.CursorPointer)
-						if qlBtn.Clicked() {
-							a.store.QuickLookItemID = item.ID
-						}
-						qlBtn.Children(func() {
-							ui.Text(c, "预览").FontSize(10.5).Bold().TextColor(ColorWhite)
-						})
-					})
-
-					// 原文件缺失容灾告警条
-					if item.FileHealth.Missing {
-						ui.Column(c).FillWidth().Padding(10).Gap(6).Radius(9).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
-							ui.Text(c, "原文件已缺失").FontSize(11.5).Bold().TextColor(ColorDangerText)
-							ui.Text(c, fmt.Sprintf("原路径：%s。备注与 OCR 文字均已安全保留。", item.FileHealth.ExpectedRelativePath)).
-								FontSize(11).Wrap().TextColor(ColorDangerAccent)
-							relink := ui.Box(c.Key("insp-relink")).FillWidth().Padding(6, 10).Radius(7).Background(ColorDangerAccent).Center().Cursor(ui.CursorPointer)
-							if relink.Clicked() {
-								a.relinkMissingFileAsync(item.ID)
+			ui.Column(c).Fill().Children(func() {
+				ui.Scroll(c.Key("insp-scroll")).Grow(1).MinHeight(0).FillWidth().Scrollbars(false).Children(func() {
+					ui.Column(c).FillWidth().Padding(14).Gap(13).Children(func() {
+						// 预览缩略图 + 预览按钮
+						ui.Box(c).FillWidth().Height(152).Radius(9).Clip().Border(1, ColorTextPrimary.Alpha(0.06)).Cursor(ui.CursorPointer).Children(func() {
+							art := drawAssetArtwork(c, a.bitmaps, *item, InspectorWidth-28, 152, false)
+							if art.Clicked() {
+								a.store.QuickLookItemID = item.ID
 							}
-							relink.Children(func() {
-								ui.Text(c, "重新定位原文件").FontSize(11.5).Bold().TextColor(ColorWhite)
+							qlBtn := ui.Box(c.Key("insp-ql")).Absolute().Bottom(8).Right(8).Padding(4, 9).Radius(10).
+								Background(ui.RGBA(0, 0, 0, 0.68)).Cursor(ui.CursorPointer)
+							if qlBtn.Clicked() {
+								a.store.QuickLookItemID = item.ID
+							}
+							qlBtn.Children(func() {
+								ui.Text(c, "预览").FontSize(10.5).Bold().TextColor(ColorWhite)
 							})
 						})
-					}
 
-					// 标题
-					ui.Column(c).FillWidth().Gap(4).Children(func() {
-						ui.Text(c, "标题").FontSize(11).Bold().TextColor(ColorTextMuted)
-						tIn := ui.TextInput(c.Key("insp-title-"+item.ID), &a.inspTitleDraft).
-							FontSize(12.5).Bold().FillWidth()
-						if tIn.Changed() {
-							a.store.UpdateTitle(item.ID, a.inspTitleDraft)
-						}
-					})
-
-					// 备注 / Prompt
-					ui.Column(c).FillWidth().Gap(4).Children(func() {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "备注 / Prompt").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
-							a.renderCopySmallBtn(c, "insp-note", a.inspNoteDraft, "复制")
-						})
-						nIn := ui.TextArea(c.Key("insp-note-"+item.ID), &a.inspNoteDraft).
-							FontSize(12).FillWidth().Height(96)
-						if nIn.Changed() {
-							a.store.UpdateNote(item.ID, a.inspNoteDraft)
-						}
-					})
-
-					// 标签增删
-					ui.Column(c).FillWidth().Gap(6).Children(func() {
-						ui.Text(c, "标签").FontSize(11).Bold().TextColor(ColorTextMuted)
-						if len(item.Tags) > 0 {
-							ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
-								for _, tag := range item.Tags {
-									tag := tag
-									ui.Row(c.Key("itag-"+item.ID+"-"+tag)).Padding(4, 8).Gap(4).AlignItems(ui.Center).
-										Radius(11).Background(ColorTeal.Alpha(0.12)).Children(func() {
-										ui.Text(c, "#"+tag).FontSize(11).Bold().TextColor(ColorTeal)
-										rm := ui.Box(c.Key("itag-rm-" + item.ID + "-" + tag)).Cursor(ui.CursorPointer)
-										if rm.Clicked() {
-											a.store.RemoveTag(item.ID, tag)
-										}
-										rm.Children(func() {
-											ui.Text(c, "✕").FontSize(9).Bold().TextColor(ColorTeal.Alpha(0.75))
-										})
-									})
+						// 原文件缺失容灾告警条
+						if item.FileHealth.Missing {
+							ui.Column(c).FillWidth().Padding(10).Gap(6).Radius(9).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
+								ui.Text(c, "原文件已缺失").FontSize(11.5).Bold().TextColor(ColorDangerText)
+								ui.Text(c, fmt.Sprintf("原路径：%s。备注与 OCR 文字均已安全保留。", item.FileHealth.ExpectedRelativePath)).
+									FontSize(11).Wrap().TextColor(ColorDangerAccent)
+								relink := ui.Box(c.Key("insp-relink")).FillWidth().Padding(6, 10).Radius(7).Background(ColorDangerAccent).Center().Cursor(ui.CursorPointer)
+								if relink.Clicked() {
+									a.relinkMissingFileAsync(item.ID)
 								}
+								relink.Children(func() {
+									ui.Text(c, "重新定位原文件").FontSize(11.5).Bold().TextColor(ColorWhite)
+								})
 							})
 						}
-						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-							tagIn := ui.TextInput(c.Key("insp-newtag-"+item.ID), &a.inspTagDraft).
-								Placeholder("添加标签后回车…").FontSize(11.5).Grow(1)
-							if tagIn.Submitted() {
-								a.store.AddTag(item.ID, a.inspTagDraft)
-								a.inspTagDraft = ""
-							}
-							addBtn := ui.Box(c.Key("insp-tag-add")).Padding(6, 10).Radius(7).Background(ColorWhite).
-								Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
-							if addBtn.Clicked() {
-								a.store.AddTag(item.ID, a.inspTagDraft)
-								a.inspTagDraft = ""
-							}
-							addBtn.Children(func() {
-								ui.Text(c, "添加").FontSize(11).TextColor(ColorTextPrimary)
-							})
-						})
-					})
 
-					// 来源链接
-					ui.Column(c).FillWidth().Gap(4).Children(func() {
-						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "来源链接").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
-							if item.SourceURL != "" {
-								a.renderCopySmallBtn(c, "insp-url", item.SourceURL, "复制")
-								if strings.HasPrefix(item.SourceURL, "http://") || strings.HasPrefix(item.SourceURL, "https://") {
-									openLink := ui.Box(c.Key("insp-open-url")).Cursor(ui.CursorPointer)
-									if openLink.Clicked() {
-										_ = mygo.Shell.OpenExternal(item.SourceURL)
-									}
-									openLink.Children(func() {
-										ui.Text(c, "打开 ↗").FontSize(10.5).Bold().TextColor(ColorTeal)
-									})
-								}
+						// 标题
+						ui.Column(c).FillWidth().Gap(4).Children(func() {
+							ui.Text(c, "标题").FontSize(11).Bold().TextColor(ColorTextMuted)
+							tIn := ui.TextInput(c.Key("insp-title-"+item.ID), &a.inspTitleDraft).
+								FontSize(12.5).Bold().FillWidth()
+							if tIn.Changed() {
+								a.store.UpdateTitle(item.ID, a.inspTitleDraft)
 							}
 						})
-						uIn := ui.TextInput(c.Key("insp-url-"+item.ID), &a.inspURLDraft).
-							Placeholder("可选，贴入来源网址…").FontSize(11).FillWidth()
-						if uIn.Changed() {
-							a.store.UpdateSourceURL(item.ID, a.inspURLDraft)
-						}
-					})
 
-					// Apple Vision OCR 区块（图片专属）
-					if item.Kind == core.AssetKindImage {
-						ui.Column(c).FillWidth().Gap(5).Children(func() {
+						// 备注 / Prompt
+						ui.Column(c).FillWidth().Gap(4).Children(func() {
 							ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-								ui.Text(c, "识别文字（Apple Vision OCR）").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
-								if txt := item.OCR.ExtractedText(); txt != "" {
-									a.renderCopySmallBtn(c, "insp-ocr", txt, "复制 OCR")
-								}
+								ui.Text(c, "备注 / Prompt").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
+								a.renderCopySmallBtn(c, "insp-note", a.inspNoteDraft, "复制")
 							})
-							switch item.OCR.Kind {
-							case core.OCRStatusPending:
-								ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
-									ui.Text(c, "已排队等待 Swift Vision Helper 识别，完成后自动可搜…").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
-								})
-							case core.OCRStatusReady:
-								ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
-									ui.Text(c, item.OCR.Text).FontSize(11.5).LineHeight(1.4).Wrap().Selectable().TextColor(ColorTextSecondary)
-								})
-							case core.OCRStatusProcessing:
-								ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
-									ui.Text(c, "Swift OCR Helper 后台识字中，完成后自动可搜…").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
-								})
-							case core.OCRStatusNoText:
-								ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite.Alpha(0.75)).Children(func() {
-									ui.Text(c, "已完成扫描：纯视觉构图，未检测到可读文字。").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
-								})
-							case core.OCRStatusFailed:
-								ui.Column(c).FillWidth().Padding(9).Gap(4).Radius(8).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
-									ui.Text(c, "识别失败："+item.OCR.Error).FontSize(11.5).Wrap().TextColor(ColorDangerAccent)
-									ui.Text(c, fmt.Sprintf("已尝试 %d 次，可稍后在队列中手动重试。", max(1, item.OCR.Attempts))).FontSize(10.5).Wrap().TextColor(ColorTextMuted)
-								})
+							nIn := ui.TextArea(c.Key("insp-note-"+item.ID), &a.inspNoteDraft).
+								FontSize(12).FillWidth().Height(96)
+							if nIn.Changed() {
+								a.store.UpdateNote(item.ID, a.inspNoteDraft)
 							}
 						})
-					}
 
-					// 元信息
-					ui.Column(c).FillWidth().Gap(5).Children(func() {
-						ui.Text(c, "元信息").FontSize(11).Bold().TextColor(ColorTextMuted)
-						ui.Column(c).FillWidth().Padding(10).Gap(5).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
-							renderMetaRow(c, "类型", item.Kind.DisplayName())
-							renderMetaRow(c, "规格", item.DimensionsText)
-							renderMetaRow(c, "大小", item.FileSizeText)
-							renderMetaRow(c, "收容时间", item.CreatedAt.Format("01-02 15:04"))
+						// 标签增删
+						ui.Column(c).FillWidth().Gap(6).Children(func() {
+							ui.Text(c, "标签").FontSize(11).Bold().TextColor(ColorTextMuted)
+							if len(item.Tags) > 0 {
+								ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
+									for _, tag := range item.Tags {
+										tag := tag
+										ui.Row(c.Key("itag-"+item.ID+"-"+tag)).Padding(4, 8).Gap(4).AlignItems(ui.Center).
+											Radius(11).Background(ColorTeal.Alpha(0.12)).Children(func() {
+											ui.Text(c, "#"+tag).FontSize(11).Bold().TextColor(ColorTeal)
+											rm := ui.Box(c.Key("itag-rm-" + item.ID + "-" + tag)).Cursor(ui.CursorPointer)
+											if rm.Clicked() {
+												a.store.RemoveTag(item.ID, tag)
+											}
+											rm.Children(func() {
+												ui.Text(c, "✕").FontSize(9).Bold().TextColor(ColorTeal.Alpha(0.75))
+											})
+										})
+									}
+								})
+							}
+							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+								tagIn := ui.TextInput(c.Key("insp-newtag-"+item.ID), &a.inspTagDraft).
+									Placeholder("添加标签后回车…").FontSize(11.5).Grow(1)
+								if tagIn.Submitted() {
+									a.store.AddTag(item.ID, a.inspTagDraft)
+									a.inspTagDraft = ""
+								}
+								addBtn := ui.Box(c.Key("insp-tag-add")).Padding(6, 10).Radius(7).Background(ColorWhite).
+									Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
+								if addBtn.Clicked() {
+									a.store.AddTag(item.ID, a.inspTagDraft)
+									a.inspTagDraft = ""
+								}
+								addBtn.Children(func() {
+									ui.Text(c, "添加").FontSize(11).TextColor(ColorTextPrimary)
+								})
+							})
+						})
+
+						// 来源链接
+						ui.Column(c).FillWidth().Gap(4).Children(func() {
+							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, "来源链接").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
+								if item.SourceURL != "" {
+									a.renderCopySmallBtn(c, "insp-url", item.SourceURL, "复制")
+									if strings.HasPrefix(item.SourceURL, "http://") || strings.HasPrefix(item.SourceURL, "https://") {
+										openLink := ui.Box(c.Key("insp-open-url")).Cursor(ui.CursorPointer)
+										if openLink.Clicked() {
+											_ = mygo.Shell.OpenExternal(item.SourceURL)
+										}
+										openLink.Children(func() {
+											ui.Text(c, "打开 ↗").FontSize(10.5).Bold().TextColor(ColorTeal)
+										})
+									}
+								}
+							})
+							uIn := ui.TextInput(c.Key("insp-url-"+item.ID), &a.inspURLDraft).
+								Placeholder("可选，贴入来源网址…").FontSize(11).FillWidth()
+							if uIn.Changed() {
+								a.store.UpdateSourceURL(item.ID, a.inspURLDraft)
+							}
+						})
+
+						// Apple Vision OCR 区块（图片专属）
+						if item.Kind == core.AssetKindImage {
+							ui.Column(c).FillWidth().Gap(5).Children(func() {
+								ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+									ui.Text(c, "识别文字（Apple Vision OCR）").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
+									if txt := item.OCR.ExtractedText(); txt != "" {
+										a.renderCopySmallBtn(c, "insp-ocr", txt, "复制 OCR")
+									}
+								})
+								switch item.OCR.Kind {
+								case core.OCRStatusPending:
+									ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
+										ui.Text(c, "已排队等待 Swift Vision Helper 识别，完成后自动可搜…").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
+									})
+								case core.OCRStatusReady:
+									ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
+										ui.Text(c, item.OCR.Text).FontSize(11.5).LineHeight(1.4).Wrap().Selectable().TextColor(ColorTextSecondary)
+									})
+								case core.OCRStatusProcessing:
+									ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
+										ui.Text(c, "Swift OCR Helper 后台识字中，完成后自动可搜…").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
+									})
+								case core.OCRStatusNoText:
+									ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite.Alpha(0.75)).Children(func() {
+										ui.Text(c, "已完成扫描：纯视觉构图，未检测到可读文字。").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
+									})
+								case core.OCRStatusFailed:
+									ui.Column(c).FillWidth().Padding(9).Gap(4).Radius(8).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
+										ui.Text(c, "识别失败："+item.OCR.Error).FontSize(11.5).Wrap().TextColor(ColorDangerAccent)
+										ui.Text(c, fmt.Sprintf("已尝试 %d 次，可稍后在队列中手动重试。", max(1, item.OCR.Attempts))).FontSize(10.5).Wrap().TextColor(ColorTextMuted)
+									})
+								}
+							})
+						}
+
+						// 元信息
+						ui.Column(c).FillWidth().Gap(5).Children(func() {
+							ui.Text(c, "元信息").FontSize(11).Bold().TextColor(ColorTextMuted)
+							ui.Column(c).FillWidth().Padding(10).Gap(5).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
+								renderMetaRow(c, "类型", item.Kind.DisplayName())
+								renderMetaRow(c, "规格", item.DimensionsText)
+								renderMetaRow(c, "大小", item.FileSizeText)
+								renderMetaRow(c, "收容时间", item.CreatedAt.Format("01-02 15:04"))
+							})
 						})
 					})
+				})
 
-					// 底部操作按钮
+				// 固定在检查器底部的操作区 / in_place 删除确认卡（与侧栏底栏一致），
+				// 避免在 720 pt 默认窗高或 560 pt 最小窗高下被滚动区裁切。
+				ui.Box(c).FillWidth().Height(1).Shrink(0).Background(ColorSidebarDivider)
+				ui.Box(c).FillWidth().Padding(10, 14, 12, 14).Shrink(0).Children(func() {
 					if pending := a.store.PendingInPlaceDelete; pending != nil && pending.ItemID == item.ID {
 						// in_place 删除的是用户自己的库内文件：先给明确提示，再让用户拍板
-						ui.Column(c).FillWidth().Gap(7).Padding(9).Radius(8).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
+						ui.Column(c.Key("insp-del-confirm-card")).FillWidth().Gap(7).Padding(9).Radius(8).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
 							ui.Text(c, fmt.Sprintf("「%s」是库内原文件（%s）。", pending.Title, pending.RelPath)).
 								FontSize(11).Bold().Wrap().TextColor(ColorDangerAccent)
 							ui.Text(c, "确认后会把该文件移入系统废纸篓，条目软删除且可撤回；取消则文件完全不动。").
@@ -835,7 +842,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 									a.invalidateAll()
 								}
 								confirm.Children(func() {
-									ui.Text(c, "确认移入废纸篓").FontSize(11).Bold().TextColor(ColorWhite)
+									ui.Text(c, "确认移入废纸篓").FontSize(11).Bold().TextColor(ColorWhite).NoWrap()
 								})
 								cancel := ui.Box(c.Key("insp-del-cancel")).Grow(1).Padding(7, 8).Radius(7).Background(ColorWhite).
 									Border(1, ColorInputBorder).Center().Cursor(ui.CursorPointer)
@@ -844,7 +851,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 									a.invalidateAll()
 								}
 								cancel.Children(func() {
-									ui.Text(c, "取消").FontSize(11).TextColor(ColorTextPrimary)
+									ui.Text(c, "取消").FontSize(11).TextColor(ColorTextPrimary).NoWrap()
 								})
 							})
 						})
@@ -858,7 +865,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 										mygo.Shell.ShowItemInFolder(item.LocalFilePath)
 									}
 									rev.Children(func() {
-										ui.Text(c, "在 Finder 中定位").FontSize(11).TextColor(ColorTextPrimary)
+										ui.Text(c, "在 Finder 中定位").FontSize(11).TextColor(ColorTextPrimary).NoWrap()
 									})
 								}
 							}
@@ -869,7 +876,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 								a.invalidateAll()
 							}
 							del.Children(func() {
-								ui.Text(c, "移除条目").FontSize(11).Bold().TextColor(ColorDangerAccent)
+								ui.Text(c, "移除条目").FontSize(11).Bold().TextColor(ColorDangerAccent).NoWrap()
 							})
 						})
 					}

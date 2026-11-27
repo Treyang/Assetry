@@ -103,6 +103,7 @@ type LibraryStore struct {
 	IsNotchQuickTextOpen  bool
 	NotchStatusHint       string
 	MainBannerToast       string
+	bannerUndoToast       string
 	lastDeleted           *deletedSnapshot
 	// PendingInPlaceDelete 为等待用户确认的库内原文件删除（非 nil 时界面需展示确认提示）。
 	PendingInPlaceDelete *PendingInPlaceDelete
@@ -170,6 +171,15 @@ func (s *LibraryStore) LibraryPathSubtitle() string {
 // HasUndoableDelete 表示是否可撤回最近一次删除操作。
 func (s *LibraryStore) HasUndoableDelete() bool {
 	return s.lastDeleted != nil
+}
+
+// CanUndoFromBanner 表示主窗口底部提示条当前是否应显示「撤回」按钮：
+// 仅当存在可撤回的最近删除、未处于 in_place 删除待确认态，且当前提示条文案就是该次删除/撤回流程所产生时才返回 true。
+func (s *LibraryStore) CanUndoFromBanner() bool {
+	return s.lastDeleted != nil &&
+		s.PendingInPlaceDelete == nil &&
+		s.MainBannerToast != "" &&
+		s.MainBannerToast == s.bannerUndoToast
 }
 
 // Items 根据当前异常演练开关投影出可见资产列表（不破坏底层 baseItems）。
@@ -459,6 +469,7 @@ func (s *LibraryStore) mountLocation(loc LibraryLocation) bool {
 	s.SelectedItemID = ""
 	// 切库时清空一步撤回与待确认删除，避免新旧库的废纸篓路径混用
 	s.lastDeleted = nil
+	s.bannerUndoToast = ""
 	s.PendingInPlaceDelete = nil
 	if items, err := s.loadItems(); err != nil {
 		s.MainBannerToast = fmt.Sprintf("读取库内条目失败：%v", err)
@@ -1383,16 +1394,20 @@ func (s *LibraryStore) DeleteItem(id string) DeleteOutcome {
 	item := s.baseItems[idx]
 
 	if s.IsLibraryReadOnly {
+		s.bannerUndoToast = ""
 		s.MainBannerToast = "当前库处于只读保护模式，删除操作已被拦截（可先从备份恢复或重新选择库）"
 		return DeleteFailed
 	}
 
-	// in_place 条目删除的是用户自己的文件：必须二次确认，绝不静默处理
+	// in_place 条目删除的是用户自己的文件：必须二次确认，绝不静默处理；
+	// 待确认期间清空横幅撤回绑定，避免提示条把上一次别的删除的「撤回」挂在本次确认文案旁边。
 	if item.Storage == "in_place" && item.RelativePath != "" {
 		s.PendingInPlaceDelete = &PendingInPlaceDelete{ItemID: item.ID, Title: item.Title, RelPath: item.RelativePath}
+		s.bannerUndoToast = ""
 		s.MainBannerToast = fmt.Sprintf("「%s」是库内原文件：确认后会把该文件移入系统废纸篓（稍后可撤回）", item.Title)
 		return DeleteNeedsInPlaceConfirm
 	}
+	s.PendingInPlaceDelete = nil
 	return s.deleteItemNow(idx, false)
 }
 
@@ -1405,6 +1420,7 @@ func (s *LibraryStore) ConfirmPendingInPlaceDelete() DeleteOutcome {
 	s.PendingInPlaceDelete = nil
 	idx := slices.IndexFunc(s.baseItems, func(a AssetItem) bool { return a.ID == pending.ItemID })
 	if idx < 0 {
+		s.bannerUndoToast = ""
 		s.MainBannerToast = fmt.Sprintf("找不到待删除的条目「%s」，已取消", pending.Title)
 		return DeleteFailed
 	}
@@ -1417,6 +1433,7 @@ func (s *LibraryStore) CancelPendingInPlaceDelete() {
 		return
 	}
 	s.PendingInPlaceDelete = nil
+	s.bannerUndoToast = ""
 	s.MainBannerToast = "已取消删除，库内原文件未被改动"
 }
 
@@ -1530,6 +1547,7 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool) DeleteOutcome {
 		s.NotchStatusHint = msg
 	} else {
 		s.MainBannerToast = msg
+		s.bannerUndoToast = msg
 	}
 	return DeletePerformed
 }
@@ -1545,6 +1563,7 @@ func (s *LibraryStore) reportDeleteFailure(err error, preserved bool, fromNotch 
 		s.NotchStatusHint = msg
 		return
 	}
+	s.bannerUndoToast = ""
 	s.MainBannerToast = msg
 }
 
@@ -1556,6 +1575,7 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 	snap := s.lastDeleted
 
 	if s.IsLibraryReadOnly {
+		s.bannerUndoToast = ""
 		s.MainBannerToast = "当前库处于只读保护模式，撤回操作已被拦截（可先从备份恢复或重新选择库）"
 		return nil
 	}
@@ -1569,6 +1589,7 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 		finalPath, err := restoreFileFromTrash(s.trash, *s.CurrentLocation, snap.trashPath, desired)
 		if err != nil {
 			s.MainBannerToast = fmt.Sprintf("撤回未完成：无法把文件从废纸篓放回（%v），条目仍为已删除", err)
+			s.bannerUndoToast = s.MainBannerToast
 			return nil
 		}
 		restored.LocalFilePath = finalPath
@@ -1586,11 +1607,13 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 			// 数据库恢复失败：把刚放回的文件重新移入废纸篓，避免留下无记录的孤儿文件。
 			rollbackMsg := s.rollbackRestoredFile(ds, snap, restored)
 			s.MainBannerToast = fmt.Sprintf("撤回未完成：%v%s", err, rollbackMsg)
+			s.bannerUndoToast = s.MainBannerToast
 			return nil
 		}
 	}
 
 	s.lastDeleted = nil
+	s.bannerUndoToast = ""
 	targetIdx := min(snap.index, len(s.baseItems))
 	s.baseItems = slices.Insert(s.baseItems, targetIdx, restored)
 	s.SelectedItemID = restored.ID
@@ -1650,6 +1673,7 @@ func (s *LibraryStore) UndoJustCapturedItem(id string) {
 		return
 	}
 	s.lastDeleted = nil
+	s.bannerUndoToast = ""
 	s.NotchState = NotchPresentationState{Kind: NotchExpanded}
 	s.NotchStatusHint = fmt.Sprintf("已撤回刚收容的「%s」", item.Title)
 }
