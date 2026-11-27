@@ -1,6 +1,6 @@
 # assetry · 技术架构
 
-**更新**：2026-11-27　**关联**：v0.1 真实本地库 S0 决策已确认、S1/S2 已落地（S2 实测事实见 4.1 与 4.3）；数据模型、库布局与接口契约以本文为准
+**更新**：2026-11-27　**关联**：v0.1 真实本地库 S0 决策已确认、S1/S2 已落地（S2 实测事实与第 1 轮审查返修见 4.1 与 4.3）；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
@@ -42,17 +42,19 @@ flowchart TD
 
 - v0.1 **不写 `item.json`**；`item.json` 为 PRD P1，v0.1 后用 SQLite + 每日备份兜底。标签、备注与 OCR 文本只存 SQLite，不随文件写 sidecar。
 - 应用偏好（窗口等 UI 设置）可放 `mygo` prefs；库数据严禁放 `~/Library/Application Support`。v0.1 不自动恢复上次的库，因此不依赖偏好保存库路径。
-- `files/` 平铺，不建 `YYYY-MM` 子目录；原型文案 `files/2026-11/` 在 S1/S2 清理。
+- `files/` 平铺存放全部托管文件，不建 `YYYY-MM` 子目录；代码与界面中已无 `files/2026-11/` 原型文案。启动清空 `.assetry/tmp/` 前先确认它是库内真实目录（`Lstat` 不是符号链接，且真实路径在库内），否则拒绝清理。
 
 ### 3.2 存储语义
 
 | `storage` | 含义 | 落盘行为 | v0.1 |
 |---|---|---|---|
-| `managed` | 外部导入 | 复制到 `files/<原名>`；同 APFS 卷用 clonefile（编辑前不额外占空间），跨卷普通复制；同名生成 `名 (2).ext`（大小写不敏感） | 是 |
+| `managed` | 外部导入 | 复制到 `files/<原名>`；同 APFS 卷用 clonefile（编辑前不额外占空间），跨卷普通复制；同名判定以文件系统为准（大小写/规范化形式），冲突生成 `名 (2).ext`；落位为目标已存在即失败，绝不覆盖 | 是 |
 | `in_place` | 文件本来就在库文件夹内 | 原地建索引，不复制；`rel_path` 相对库根 | 是 |
 | `linked` | 库外路径只记录、不复制 | 多个已有文件夹作为来源 | 否，v0.2+ |
 
 `link` 与 `note` 不落文件，`storage` 与 `rel_path` 为空；`note` 的文本存 `body`，链接存 `url`。
+
+**同名与符号链接边界（S2 返修第 1 轮）**：落位用 `os.Link` 的 `EEXIST` 按文件系统自己的判定挡住同名（覆盖大小写、NFC/NFD 与并发写入），失败后换下一个 `名 (N).ext`；文件系统不支持硬链接（如 exFAT）时退回「`Lstat` 检查 + `Rename`」，该回退存在极小的检查与改名竞态窗口。`in_place` 判定、删除与撤回放回都按 `filepath.EvalSymlinks` 真实路径校验，符号链接指向库外时按库外文件托管复制或拒绝操作。
 
 **S2 实测事实**：`clonefile` 经 `purego` 调 `/usr/lib/libSystem.B.dylib` 符号实现（`CGO_ENABLED=0` 可用，未新增依赖）；同卷实测返回 `clone`、跨卷（启动卷 → `/Volumes/Tree`）返回 `copy`，克隆不可用时自动回退普通复制。`items.sha256` 在导入时计算并落库；`storage`、`rel_path`、`sha256` 每次读取回填到界面模型（`AssetItem.Storage/RelativePath/Sha256`）。
 
@@ -159,13 +161,13 @@ CREATE UNIQUE INDEX idx_items_rel_path
 ### 4.1 收容（文件 / 文本 / URL / 备注）
 
 1. 判定类型与来源：库外文件 → `managed`；库内文件 → `in_place`；URL → `link`；文本片段 → `note`。
-2. `managed`：写入 `.assetry/tmp/<临时名>` → fsync → 原子改名到 `files/<原名>`（同卷优先 clonefile）；冲突名用 `名 (2).ext`。`in_place` 不复制，只记录相对路径。
+2. `managed`：写入 `.assetry/tmp/<临时名>` → fsync → 独占落位到 `files/<原名>`（同卷优先 clonefile；目标已存在即失败，冲突换 `名 (2).ext` 重试，绝不覆盖）。`in_place` 不复制，只记录相对路径；是否 in_place 按真实路径（解析符号链接）判定，链接指向库外按 managed 处理。
 3. 同一 SQLite 事务写 `items`、标签、`items_fts`，并投递 OCR/缩略图任务；数据库失败则删除刚落盘的 managed 文件。
-4. 启动时清空 `tmp/`；已改名但未记账的文件由对账补成 `in_place`。
-5. 剪贴板或拖放图片字节直接写入库内（不落系统临时目录，`UI` 不再写系统临时文件），文件名 `剪贴板-<yyyyMMdd-HHmmss.SSS><ext>`（毫秒时间戳）；同一秒乃至同一毫秒多次粘贴通过 `名 (2).ext` 冲突后缀全部保留（S2 实测）。图片字节按文件头嗅探 PNG/JPEG/GIF/TIFF，识别不出时拒收并提示，不造卡片。
+4. 启动时清空 `tmp/`；已落位但未记账的文件由对账补成 `in_place`。
+5. 剪贴板或拖放图片字节直接写入库内（不落系统临时目录，`UI` 不再写系统临时文件），文件名 `剪贴板-<yyyyMMdd-HHmmss.SSS><ext>`（毫秒时间戳）；同一秒乃至同一毫秒多次粘贴通过 `名 (2).ext` 冲突后缀全部保留（S2 实测）。图片字节优先按文件头嗅探 PNG/JPEG/GIF/TIFF；嗅探不出但调用方给出的扩展名属于图片类型（如 `.heic`/`.webp`/`.bmp`）时按该扩展名接收；两者都识别不出才拒收并提示，不造卡片。
 6. 文本类文件取前 256 KB，HTML 去标签后写入 `body` 并进搜索；PDF 正文 v0.1 不抽取，先按文件名搜索。
 
-**约束**：库外文件只读；绝不覆写用户原有文件；0 字节文件、目录、失效路径拒收。托管副本与 in_place 原文件必须区分，删除时提示不同。
+**约束**：库外文件只读；绝不覆写用户原有文件；0 字节文件、目录、失效路径拒收。托管副本与 in_place 原文件必须区分，删除时提示不同。删除、撤回放回与 tmp 清理都必须先校验真实路径（解析符号链接后）在库内，指向库外的操作一律拒绝并明确报错。
 
 ### 4.2 检索
 
@@ -186,9 +188,11 @@ CREATE UNIQUE INDEX idx_items_rel_path
 **S2 实现契约（已落地、单测覆盖）**：
 
 - 废纸篓经 `TrashService` 小接口包住（`MoveToTrash` / `PutBack`）；生产实现走 `mygo.Shell.TrashItemResult`，单测注入临时目录实现，普通单测绝不触碰真实废纸篓。真实废纸篓只在门控集成测试 `ASSETRY_TRASH_INTEGRATION=1` 中经 `assetry --trash-selftest`（需 `ASSETRY_TRASH_SELFTEST=1`）实测。
-- 删除顺序：先在库内文件上执行废纸篓移动（只允许库内路径），再软删除数据库；废纸篓失败且文件仍在原位 → 中止并保留现场；数据库写入失败 → 把文件 `PutBack` 回原位，避免库与数据库脱节。系统未返回废纸篓路径但文件已离开原位时，继续软删除并提示「撤回只能恢复条目信息」。
+- 删除顺序：先按真实路径确认文件在库内，再执行废纸篓移动，最后软删除数据库。废纸篓调用报错时不再由「原路径没有文件」推断移动成功：文件仍在原位 → 中止并保留现场；原路径已无文件但调用报错 → 状态不明，明确报错并中止，不写软删除。数据库写入失败 → 尝试 `PutBack` 回原位；回滚失败时明确写出文件仍在废纸篓的真实路径，不再声称「文件与条目均已保留」。系统调用成功但未返回废纸篓路径时，继续软删除并提示「撤回只能恢复条目信息」。
 - `in_place` 删除必须二次确认：`DeleteItem` 返回 `DeleteNeedsInPlaceConfirm` 并挂起 `PendingInPlaceDelete`，检查器展示「确认移入废纸篓 / 取消」，确认走 `ConfirmPendingInPlaceDelete`。`DeleteItem` 返回 `DeletePerformed / DeleteNeedsInPlaceConfirm / DeleteFailed`。
-- 撤回：`PutBack` 到原 `rel_path`，路径被占用时落位 `名 (2).ext` 并同步更新 `rel_path`；同一事务清 `deleted_at/trash_path`、重建 FTS 行，id、标签、备注、OCR 文本原样保留。文件放回失败或数据库恢复失败都显式报错，不静默变更。
+- 撤回：`PutBack` 到原 `rel_path`，放回前校验目标父目录真实路径在库内（符号链接指向库外时拒绝放回，文件留在废纸篓并明确报错），路径被占用时落位 `名 (2).ext` 并同步更新 `rel_path`；同一事务清 `deleted_at/trash_path`、重建 FTS 行，id、标签、备注、OCR 文本原样保留。文件放回失败或数据库恢复失败都显式报错，不静默变更。
+- 撤回回滚：数据库恢复失败时把文件重新移入废纸篓，用 `MoveToTrash` 返回的新路径（系统可能改名）同时更新撤回快照与数据库 `trash_path`；数据库写不进去时至少更新内存快照，并在错误信息里写明文件当前位置。
+- 同名与符号链接（返修第 1 轮）：入库落位用「目标已存在即失败」的排他移动（`os.Link` 的 `EEXIST`，失败后换下一个 `名 (N).ext`），同名判断交给文件系统，覆盖大小写、NFC/NFD 与并发撞名；不支持硬链接的卷退回 `Lstat` 检查 + `Rename` 并记录竞态窗口。入库判定 in_place、删除、撤回放回与启动清空 `tmp/` 都按 `filepath.EvalSymlinks` 真实路径校验。
 - 切库时清空一步撤回与待确认删除，避免跨库误用废纸篓路径。
 - `~/.Trash/.DS_Store` 的 put-back 记录受 macOS TCC 保护（读取报 `operation not permitted`），自动化只能观察到系统在移入瞬间改写该文件；`ptbL/ptbN` 内容需人工确认。
 

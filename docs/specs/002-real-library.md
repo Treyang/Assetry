@@ -35,15 +35,15 @@
 ## 实现契约（详细 DDL 见 `docs/architecture.md`）
 
 - **库布局**：`<库>/files/` 平铺存放托管文件；`<库>/.assetry/` 存放 `assetry.sqlite`、`thumbs/`、`backups/`、`tmp/`。`files/` 与 `.assetry/` 都在用户选定的同一个库文件夹内。
-- **三种存储语义**：`managed` = 外部导入后复制到 `files/<原名>`；`in_place` = 文件本来就在库文件夹内，原地建索引不复制；`linked` = 库外路径只记录不复制，v0.1 不开放。同名冲突生成 `名 (2).ext`，按大小写不敏感比较。
+- **三种存储语义**：`managed` = 外部导入后复制到 `files/<原名>`；`in_place` = 文件本来就在库文件夹内，原地建索引不复制；`linked` = 库外路径只记录不复制，v0.1 不开放。同名判定以文件系统为准（大小写、NFC/NFD 规范化形式由卷规则决定），冲突生成 `名 (2).ext`；落位采用「目标已存在就失败」的排他移动，绝不覆盖已有文件。`in_place` 判定、删除和撤回放回都按 `filepath.EvalSymlinks` 解析后的真实路径校验，符号链接指向库外时按库外文件处理或拒绝操作。
 - **格式与类型**：按扩展名分 `image/video/audio/pdf/doc/code/text/web/archive/other`，另有 `link` 与 `note`（文本片段只存数据库，不落文件）。0 字节文件、目录与失效路径拒收。
-- **收容原子性**：先写 `.assetry/tmp/` → fsync → 改名到目标位置 → 同一事务写 SQLite；数据库失败则删除刚落盘的文件。启动时清空 `tmp/`；已改名但未记账的文件由对账补成 `in_place`。
+- **收容原子性**：先写 `.assetry/tmp/` → fsync → 独占落位到目标位置（目标已存在即失败，冲突换 `名 (2).ext`，绝不覆盖）→ 同一事务写 SQLite；数据库失败则删除刚落盘的文件。启动时清空 `tmp/`；已落位但未记账的文件由对账补成 `in_place`。
 - **剪贴板/拖放字节**：图片数据直接写进库，不落系统临时目录；文件名用毫秒时间戳，同一秒内多次粘贴靠冲突后缀全部保留。纯 TIFF 拖放先按 `mygo` 是否提供原始字节能力验证；不支持时验收改为拖入 `.tiff` 文件。
 - **文本抽取**：文本类文件取前 256 KB，HTML 去掉标签后进搜索；PDF 正文 v0.1 不抽取，先按文件名搜索。
 - **OCR**：只对图片执行。状态 `pending/processing/ready/no_text/failed/not_applicable`，失败带错误信息；绝不写假正文。
 - **缩略图**：Swift Helper 调 `QLThumbnailGenerator` 生成 `.assetry/thumbs/<id>.jpg`，失败回退类型图标；内存 LRU 有上限；绘制路径不解码原图。
 - **检索**：Go 把中文按单字切成空格分隔 token，查询转 FTS5 短语（`资产` → `资 产`），两字与单字查询都直接可用；非中文词加前缀匹配；每个用户输入词都转义。FTS 与条目变更同事务更新；仅当 FTS 异常时，1 字查询退回 LIKE。
-- **删除与撤回**：`mygo` 的 `Shell.TrashItemResult` 把文件移入系统废纸篓并返回废纸篓路径；数据库记 `deleted_at/trash_path`。撤回把文件放回原相对路径（冲突加后缀），id、标签、备注、OCR 全部保留；Finder「放回原处」是否可用取决于 `mygo` 的废纸篓调用，S2 实测。
+- **删除与撤回**：`mygo` 的 `Shell.TrashItemResult` 把文件移入系统废纸篓并返回废纸篓路径；数据库记 `deleted_at/trash_path`。撤回把文件放回原相对路径（冲突加后缀），放回前校验目标父目录真实路径在库内；id、标签、备注、OCR 全部保留。撤回回滚时保存系统返回的新废纸篓路径并同步 `trash_path`；删除与撤回都以系统调用返回结果判断成败，不由「原路径没有文件」推断移动成功。Finder「放回原处」是否可用取决于 `mygo` 的废纸篓调用，S2 实测。
 - **对账**：库打开时后台 + 手动按钮；只 stat，不算哈希。新文件 → `in_place`；消失 → `missing=1` 保留记录；大小/mtime 变化 → 刷新并重排 OCR/缩略图；同 ino 换路径 → 视为改名并保留标签。库根目录不可达 → 「库离线」只读，不把全部条目标成缺失。
 - **备份与损坏**：每天第一次打开前先 `quick_check`，通过后复制 `assetry.sqlite`（含存在的 `-wal`）到 `backups/<YYYYMMDD>.db`，保留 7 份；同一天不覆盖已有备份，数据库损坏时不复制坏文件；关闭时 checkpoint；损坏则提示用最近备份，否则只读打开。无可用备份时只能从文件重建文件名/时间/类型，标签/备注/OCR 会丢失。
 - **线程**：状态与数据库变更只在主线程；worker 通过 `win.Update` 回传；绘制只读；UI 不直接写盘，剪贴板落盘移入 core。
@@ -99,7 +99,8 @@
 - 2026-11-24：spec 草稿基于 HEAD 代码事实编写，未改动实现。
 - 2026-11-27：S0 完成，10 项开放问题已拍板并写入本文与 `docs/architecture.md`。
 - 2026-11-27：S1 完成，接入 `mygo/plugins/sqlite` V1 建表迁移、条目/标签/备注/OCR 持久化、每日首开双阶段原子备份（保留 7 份）、损坏恢复与只读保护模式、生产示例入口清理及 23 项核心单测。
-- 2026-11-27：S2 完成，落地 `clonefile`（purego 调 libSystem，未新增依赖）与普通复制回退、`in_place` 原地索引、`files/` 平铺与大小写不敏感冲突后缀、sha256 落库、剪贴板/拖放图片字节直写库内、系统废纸篓删除 + `deleted_at/trash_path` 软删除与原样撤回（同 id/标签/备注/OCR/FTS，原路径冲突加后缀）、in_place 删除二次确认；新增 11 项 S2 单测 + 1 项门控真实废纸篓集成测试。
+- 2026-11-27：S2 完成，落地 `clonefile`（purego 调 libSystem，未新增依赖）与普通复制回退、`in_place` 原地索引、`files/` 平铺与大小写不敏感冲突后缀、sha256 落库、剪贴板/拖放图片字节直写库内、系统废纸篓删除 + `deleted_at/trash_path` 软删除与原样撤回（同 id/标签/备注/OCR/FTS，原路径冲突加后缀）、in_place 删除二次确认；新增 22 项 S2 单测 + 1 项门控真实废纸篓集成测试（其中返修第 1 轮新增 10 项回归测试）。
+- 2026-11-27（返修第 1 轮）：B1 同名覆盖改为「文件系统判定同名 + 独占落位（目标已存在即失败）」并逐级回退，NFC/NFD 与大小写撞名不再覆盖；B2 入库、删除、撤回放回与启动清空 `tmp/` 都按 `filepath.EvalSymlinks` 真实路径校验，符号链接逃逸一律按库外处理或拒绝；B3 撤回回滚保存 `MoveToTrash` 返回的新路径并同步撤回快照与数据库 `trash_path`，数据库写不进去时至少更新内存快照并写明文件位置，删除不再由「原路径没有文件」推断移动成功；S1 清理失败错误并入返回信息并写出残留路径，文件回滚失败时不再提示「文件与条目均已保留」。
 - **冲突 1（Q3）**：原始答复「做 item.json」与已选方案「标签/备注只存数据库 + 每日数据库备份」冲突；v0.1 按后者，`item.json` 保留为 PRD P1，v0.1 后补。
 - **取舍 2（Q1）**：原始答复希望以后把已有文件夹直接作为存放地、不复制；v0.1 对库内已有文件用 in_place 原地索引满足这一点，外部来源仍按已选方案复制，多来源 linked 留到 v0.2+。
 - **取舍 3（Q8 与重启验收）**：不自动恢复上次的库，所以「重开仍在」的验收条件是重新选择同一文件夹，而不是启动即打开；数据持久化不受影响。
@@ -122,3 +123,6 @@
 - **删除与撤回**：单测断言 `deleted_at` 为毫秒时间戳（> 1.6e12）、`trash_path` 与注入废纸篓（替身）路径一致、FTS 行删除；撤回后同 id、标签、备注、OCR 文本与 FTS 行全部恢复，原路径被占用时落位 `名 (2).ext` 并同步更新 `rel_path`。
 - **真实废纸篓**（门控集成测试 `ASSETRY_TRASH_INTEGRATION=1`）：`go run ./cmd/assetry --trash-selftest <临时文件>` 返回 `/Users/tree/.Trash/assetry-trash-probe-….txt`，原路径消失、废纸篓内文件存在，跑完把探针移回临时目录删除，`~/.Trash` 无残留。
 - **「放回原处」**：向废纸篓移入探针文件的瞬间，`~/.Trash/.DS_Store` 被系统改写（首次新增条目 34,820 → 36,868 字节，后续条目字节数不变但 mtime 前进），与 put-back 元数据写入一致。macOS TCC 禁止读取 `~/.Trash/.DS_Store`（`operation not permitted`），`ptbL/ptbN` 记录内容无法自动核对 → **待人工确认**：Finder 打开废纸篓，按住 Control 点该文件应出现「放回原处」，能用即证明记录存在；或给终端授予「完全磁盘访问权限」后重跑该集成测试。无论结论如何，应用内撤回已单测覆盖且成立。
+
+- **返修第 1 轮（2026-11-27）**：B1 回归 `TestS2ManagedIngestUnicodeNormalizationCollisionKeepsBoth`（NFD 先入、NFC 先入两个顺序）与 `TestS2UndoNormalizationCollisionDoesNotOverwrite`，修复前原文件/占位文件被覆盖，修复后两份内容都在；B2 回归 `TestS2SymlinkOutsideFileTreatedAsExternal`、`TestS2InPlaceDeleteRefusesSymlinkEscape`、`TestS2UndoRefusesRestoreWhenParentEscapes`、`TestS2CleanTmpDirRefusesSymlink`，修复前符号链接指向库外会记成 in_place / 删除库外文件 / 放回写到库外 / 清空库外 tmp，修复后分别托管复制、拒绝删除、拒绝放回并留在废纸篓、拒绝清理；B3 回归 `TestS2UndoRollbackUpdatesTrashPath`（废纸篓同名自动改名）、`TestS2UndoRollbackKeepsMemorySnapshotWhenDatabaseUnavailable`、`TestS2DeleteDoesNotInferSuccessWhenTrashCallFails`，修复前快照/数据库停在旧路径、报错不写位置、把「原路径没文件」当成功，修复后新路径同步、内存快照兜底、状态不明即中止；S1 回归 `TestS2DeleteRollbackFailureDoesNotClaimPreserved` 覆盖「回滚失败不得声称文件与条目均已保留」。
+- **落位回退边界**：APFS 主路径由 `os.Link` 的 `EEXIST` 原子挡住大小写、NFC/NFD 与并发撞名；文件系统不支持硬链接（如 exFAT）时退回「`os.Lstat` 检查 + `Rename`」尽力模式，此时检查与改名之间仍有极小竞态窗口。exFAT 实机未测，作为已知边界记录。
