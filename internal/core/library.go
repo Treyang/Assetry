@@ -154,15 +154,25 @@ func RecommendedSubfolderPath(parentPath string) string {
 }
 
 // PrepareLibraryStructure 在已获用户确认的库根目录下初始化标准目录结构。
+// `.assetry` 与它下面要建的子目录都必须是库内真实目录：任何一级是符号链接、或真实路径
+// 落在库外时直接报错，库外一个目录都不建（库根本身经符号链接、如 /var → /private/var，照常允许）。
 func PrepareLibraryStructure(loc LibraryLocation) error {
 	if err := os.MkdirAll(loc.RootPath, 0o755); err != nil {
 		return fmt.Errorf("创建库根目录失败: %w", err)
+	}
+	// 先校验再建：拒绝符号链接逃逸时不能在库外留下任何新建目录
+	if err := ensureMetaTreeWithinLibrary(loc); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(loc.FilesDirPath(), 0o755); err != nil {
 		return fmt.Errorf("创建 files 目录失败: %w", err)
 	}
 	if err := os.MkdirAll(loc.MetaDirPath(), 0o755); err != nil {
 		return fmt.Errorf("创建 %s 元数据目录失败: %w", MetaDirName, err)
+	}
+	// 建完 .assetry 后再校验一次，防止它在检查与创建之间被换成符号链接
+	if err := ensureMetaTreeWithinLibrary(loc); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(loc.ThumbsDirPath(), 0o755); err != nil {
 		return fmt.Errorf("创建 thumbs 目录失败: %w", err)
@@ -172,6 +182,42 @@ func PrepareLibraryStructure(loc LibraryLocation) error {
 	}
 	if err := os.MkdirAll(loc.TmpDirPath(), 0o755); err != nil {
 		return fmt.Errorf("创建 tmp 目录失败: %w", err)
+	}
+	return nil
+}
+
+// ensureMetaTreeWithinLibrary 校验 `.assetry` 及其子目录：已存在时必须是真实目录（不是符号链接、
+// 不是文件），且解析后的真实路径落在库内。检查不存在的路径时按最近已存在祖先解析，
+// 所以符号链接祖先指向库外也会被拓出。
+func ensureMetaTreeWithinLibrary(loc LibraryLocation) error {
+	targets := []struct {
+		path string
+		name string
+	}{
+		{loc.MetaDirPath(), MetaDirName},
+		{loc.ThumbsDirPath(), "thumbs"},
+		{loc.BackupsDirPath(), "backups"},
+		{loc.TmpDirPath(), "tmp"},
+	}
+	for _, target := range targets {
+		info, err := os.Lstat(target.path)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%s 是符号链接，已拒绝初始化库目录: %s", target.name, target.path)
+			}
+			if !info.IsDir() {
+				return fmt.Errorf("%s 路径已存在但不是目录，已拒绝初始化库目录: %s", target.name, target.path)
+			}
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("检查 %s 路径失败: %w", target.name, err)
+		}
+		within, err := RealPathWithinLibrary(loc, target.path)
+		if err != nil {
+			return fmt.Errorf("校验 %s 真实位置失败: %w", target.name, err)
+		}
+		if !within {
+			return fmt.Errorf("%s 真实路径在库外，已拒绝初始化库目录: %s", target.name, target.path)
+		}
 	}
 	return nil
 }
@@ -219,8 +265,9 @@ func IsWithinLibrary(loc LibraryLocation, path string) bool {
 	return err == nil && within
 }
 
-// RealPathWithinLibrary 与 IsWithinLibrary 相同，但解析失败时返回错误；供删除、清空等
-// 必须区分「明确在库外」与「无法解析真实位置」的破坏性操作使用。
+// RealPathWithinLibrary 判断目标路径按真实路径（解析符号链接）是否位于库根目录内（含库根本身）；
+// 解析失败（路径不存在、无权限等）时返回错误，供删除、清空等必须区分「明确在库外」与
+// 「无法解析真实位置」的破坏性操作使用。
 func RealPathWithinLibrary(loc LibraryLocation, path string) (bool, error) {
 	realRoot, err := evalRealPath(loc.RootPath)
 	if err != nil {
