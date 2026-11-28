@@ -631,7 +631,8 @@ async function clipToAssetry(payload, options = {}) {
         context: 'clip'
       });
     } else {
-      // 跨域原图无法由 SW 直接拉取字节时，降级提交图片 URL 交给桌面端处理或返回明确错误
+      // 跨域原图无法由 SW 直接拉取字节时，只提交图片地址，由桌面端代下载（单张最长 30 秒）后入库，
+      // 这里的等待时间要覆盖下载与入库，避免桌面端还没入库扩展就先报超时
       resp = await bridgeFetch('/v1/items/clip', {
         method: 'POST',
         body: {
@@ -641,7 +642,7 @@ async function clipToAssetry(payload, options = {}) {
           title: payload.title || '',
           note: payload.note || ''
         },
-        timeoutMs: 30000,
+        timeoutMs: 65000,
         context: 'clip'
       });
     }
