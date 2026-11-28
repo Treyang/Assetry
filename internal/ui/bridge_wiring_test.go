@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -428,5 +429,177 @@ func TestBridgeEndToEndRealLibrary(t *testing.T) {
 	// 7. 无效令牌 401
 	if status := bridgeJSON(t, http.MethodGet, base+"/v1/status", uiTestOrigin, "not-a-real-token", nil, nil); status != http.StatusUnauthorized {
 		t.Fatalf("无效令牌应 401，实际 %d", status)
+	}
+}
+
+// newGatedBridgeServer 起一个真实桥接服务，主线程执行器由测试用闸门控制：
+// 闸门关闭时闭包只会排队，不会执行，用来复现「主线程忙」的场景。
+func newGatedBridgeServer(t *testing.T, ctrl *AppController, callTimeout time.Duration) (base, token string, gate *mainThreadGate) {
+	t.Helper()
+	gate = &mainThreadGate{release: make(chan struct{}), started: make(chan struct{}, 64)}
+	ctrl.bridge.dispatch = gate.dispatch
+
+	server, err := bridge.New(bridge.Options{
+		Port:        -1,
+		PairingPath: filepath.Join(t.TempDir(), "bridge-pairing.json"),
+		Backend:     &bridgeBackend{ctrl: ctrl},
+		Approver:    &uiTestApprover{approve: true},
+		PairTimeout: time.Second,
+		CallTimeout: callTimeout,
+	})
+	if err != nil {
+		t.Fatalf("构造桥接服务失败: %v", err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatalf("启动桥接服务失败: %v", err)
+	}
+	t.Cleanup(server.Stop)
+	base = "http://" + server.Addr()
+
+	// 配对需要主线程弹卡：先开门让配对跑完，再关上闸门
+	gate.open()
+	var pairResp struct {
+		Token string `json:"token"`
+	}
+	if status := bridgeJSON(t, http.MethodPost, base+"/v1/pair", uiTestOrigin, "", map[string]string{
+		"client_name": "assetry 扩展 (Chrome)", "extension_id": uiTestExtensionID,
+	}, &pairResp); status != http.StatusOK || pairResp.Token == "" {
+		t.Fatalf("配对失败: %d", status)
+	}
+	gate.close()
+	return base, pairResp.Token, gate
+}
+
+// mainThreadGate 是可控的主线程执行器：关闭时闭包排队等待，打开后按顺序执行。
+type mainThreadGate struct {
+	mu      sync.Mutex
+	open_   bool
+	pending []func()
+	release chan struct{}
+	started chan struct{}
+}
+
+// dispatch 与 mygo.RunOnMain 一样：阻塞到闭包执行完才返回。
+// 闸门关闭时闭包只会排队，投递方一直等（模拟主线程被别的事情占着）。
+func (g *mainThreadGate) dispatch(fn func()) {
+	done := make(chan struct{})
+	g.mu.Lock()
+	if g.open_ {
+		g.mu.Unlock()
+		fn()
+		return
+	}
+	g.pending = append(g.pending, func() {
+		fn()
+		close(done)
+	})
+	g.mu.Unlock()
+	<-done
+}
+
+// open 打开闸门并把排队中的闭包全部执行（异步，模拟主线程空下来）。
+func (g *mainThreadGate) open() {
+	g.mu.Lock()
+	g.open_ = true
+	pending := g.pending
+	g.pending = nil
+	g.mu.Unlock()
+	for _, fn := range pending {
+		go fn()
+	}
+}
+
+// close 关闭闸门，之后投递的闭包只会排队。
+func (g *mainThreadGate) close() {
+	g.mu.Lock()
+	g.open_ = false
+	g.mu.Unlock()
+}
+
+// pendingCount 返回当前排队的闭包数量。
+func (g *mainThreadGate) pendingCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.pending)
+}
+
+// TestBridgeMainThreadTimeoutLeavesNoWrite 验证审查 B5：
+// 主线程一直忙时 handler 返回 500 main_thread_timeout，之后放开闸门闭包也不执行、库里没有新行。
+func TestBridgeMainThreadTimeoutLeavesNoWrite(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	base, token, gate := newGatedBridgeServer(t, ctrl, 120*time.Millisecond)
+
+	status, data, _ := bridgeCall(t, http.MethodPost, base+"/v1/items/clip", uiTestOrigin, token, "application/json",
+		[]byte(`{"kind":"note","title":"闸门挡住的新笔记","body":"这条不该入库"}`))
+	if status != http.StatusInternalServerError {
+		t.Fatalf("主线程忙时应 500，实际 %d: %s", status, data)
+	}
+	var errBody struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(data, &errBody); err != nil {
+		t.Fatalf("错误响应不是 JSON: %v (%s)", err, data)
+	}
+	if errBody.Code != "main_thread_timeout" {
+		t.Fatalf("错误码应为 main_thread_timeout，实际 %q", errBody.Code)
+	}
+	if !strings.Contains(errBody.Message, "本次未写入") {
+		t.Fatalf("message 必须写明本次未写入: %q", errBody.Message)
+	}
+
+	// 放开闸门：闭包已被取消，必须什么都不做
+	if gate.pendingCount() == 0 {
+		t.Fatal("超时前闭包应已排队")
+	}
+	gate.open()
+	time.Sleep(300 * time.Millisecond)
+
+	for _, item := range ctrl.store.Items() {
+		if item.Title == "闸门挡住的新笔记" {
+			t.Fatalf("超时后闭包仍写入了库: %+v", item)
+		}
+	}
+	if got := len(ctrl.store.Items()); got != 0 {
+		t.Fatalf("库里不应有新行，实际 %d 条", got)
+	}
+}
+
+// TestBridgeMainThreadStartedReturnsRealResult 验证审查 B5 第 3 条：
+// 闭包已开始执行时，即使超过单次主线程等待时间，handler 也返回真实结果而不是 500。
+func TestBridgeMainThreadStartedReturnsRealResult(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	base, token, gate := newGatedBridgeServer(t, ctrl, 150*time.Millisecond)
+
+	// 闸门打开；闭包一开始执行就先卡住 250ms，超过 handler 的等待时间（150ms）
+	gate.mu.Lock()
+	gate.open_ = true
+	gate.mu.Unlock()
+	ctrl.bridge.dispatchDelay = 250 * time.Millisecond
+
+	status, data, _ := bridgeCall(t, http.MethodPost, base+"/v1/items/clip", uiTestOrigin, token, "application/json",
+		[]byte(`{"kind":"note","title":"已开始执行的笔记","body":"这条应当入库"}`))
+	if status != http.StatusOK {
+		t.Fatalf("闭包已开始执行时应返回真实结果，实际 %d: %s", status, data)
+	}
+	var okBody struct {
+		OK     bool   `json:"ok"`
+		ItemID string `json:"item_id"`
+	}
+	if err := json.Unmarshal(data, &okBody); err != nil || !okBody.OK || okBody.ItemID == "" {
+		t.Fatalf("响应不符: %v %s", err, data)
+	}
+
+	found := false
+	for _, item := range ctrl.store.Items() {
+		if item.Title == "已开始执行的笔记" {
+			found = true
+			if item.ID != okBody.ItemID {
+				t.Fatalf("返回的条目 ID 与实际写入不一致: %s vs %s", okBody.ItemID, item.ID)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("闭包已开始执行，库里应有该条目: %+v", ctrl.store.Items())
 	}
 }

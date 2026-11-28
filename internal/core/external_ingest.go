@@ -563,10 +563,13 @@ SELECT (SELECT MAX(id) FROM items), (SELECT id FROM tags WHERE name = ?)`,
 }
 
 // ExistingXBookmarkTweetIDs 返回给定的推文 ID 里「已完整归档」的那部分（保持入参顺序）。
-// 口径与唯一索引一致，只看未软删除的行：
+// 口径：
 //   - 纯文字推文：external_id=<tid> 存在；
 //   - 视频/GIF 推文：external_id=<tid>#0 且 kind=link；
 //   - 图片推文：<tid>#0 … <tid>#(media_total-1) 全部存在（media_total 记在每张图的 external_meta）。
+//
+// 软删除的行也算已存在：用户删掉的书签卡视为已处理过，再次同步不会重新建卡，
+// 想重新收回来要先撤回删除（否则会与唯一索引冲突、撤回失败）。
 func (s *LibraryStore) ExistingXBookmarkTweetIDs(tweetIDs []string) ([]string, error) {
 	if err := s.requireExternalReadable(); err != nil {
 		return nil, err
@@ -661,8 +664,8 @@ func (s *LibraryStore) ExistingXBookmarkTweetIDs(tweetIDs []string) ([]string, e
 	return out, nil
 }
 
-// ExistingExternalIDs 返回给定 external_id 里已存在（未软删除）的那部分，保持入参顺序。
-// 供桥接层在代下载大图前先去重，避免重复下载已入库的图片。
+// ExistingExternalIDs 返回给定 external_id 里已存在的那部分（含软删除行），保持入参顺序。
+// 供桥接层在代下载大图前先去重：用户删掉的书签卡同样算已存在，不再重复下载。
 func (s *LibraryStore) ExistingExternalIDs(source string, externalIDs []string) ([]string, error) {
 	if err := s.requireExternalReadable(); err != nil {
 		return nil, err
@@ -698,7 +701,7 @@ func (s *LibraryStore) ExistingExternalIDs(source string, externalIDs []string) 
 			args = append(args, id)
 		}
 		rows, err := s.db.Query(ctx,
-			`SELECT external_id FROM items WHERE deleted_at IS NULL AND external_source = ? AND external_id IN (`+placeholders+`)`, args...)
+			`SELECT external_id FROM items WHERE external_source = ? AND external_id IN (`+placeholders+`)`, args...)
 		if err != nil {
 			return nil, fmt.Errorf("查询已存在的外部条目失败: %w", err)
 		}
@@ -727,7 +730,7 @@ type externalRow struct {
 	metaJSON   string
 }
 
-// queryExternalRows 分块查询未软删除的 x_bookmark 外部条目。
+// queryExternalRows 分块查询 x_bookmark 外部条目；软删除的行也一并返回（见 ExistingXBookmarkTweetIDs 口径）。
 func (s *LibraryStore) queryExternalRows(ctx context.Context, externalIDs []string) ([]externalRow, error) {
 	if len(externalIDs) == 0 {
 		return nil, nil
@@ -745,7 +748,7 @@ func (s *LibraryStore) queryExternalRows(ctx context.Context, externalIDs []stri
 		}
 		rows, err := s.db.Query(ctx,
 			`SELECT external_id, kind, COALESCE(external_meta, '') FROM items
-WHERE deleted_at IS NULL AND external_source = ? AND external_id IN (`+placeholders+`)`, args...)
+WHERE external_source = ? AND external_id IN (`+placeholders+`)`, args...)
 		if err != nil {
 			return nil, fmt.Errorf("查询已归档推文失败: %w", err)
 		}
@@ -834,19 +837,24 @@ func (s *LibraryStore) syncExternalXItem(item ExternalSyncItem, batch ExternalSy
 	}
 	tags := normalizeExternalTags(effectiveExternalTags(item.Tags, batch.Tags))
 
-	existingID, existingTags, found, err := s.findExternalItem(source, externalID)
+	existing, found, err := s.findExternalItem(source, externalID)
 	if err != nil {
 		return externalOutcomeFailed, "", err
 	}
 	if found {
-		missing := missingExternalTags(existingTags, tags)
+		// 用户删掉的书签卡视为已处理过：计 skipped，不补标签、不改那一行，
+		// 否则会与唯一索引冲突、让撤回删除失败。
+		if existing.DeletedAt {
+			return externalOutcomeSkipped, "", nil
+		}
+		missing := missingExternalTags(existing.Tags, tags)
 		if len(missing) == 0 {
 			return externalOutcomeSkipped, "", nil
 		}
-		if err := s.appendExternalTags(existingID, missing); err != nil {
+		if err := s.appendExternalTags(existing.ID, missing); err != nil {
 			return externalOutcomeFailed, "", err
 		}
-		s.applyExternalTagsToMemory(existingID, missing)
+		s.applyExternalTagsToMemory(existing.ID, missing)
 		return externalOutcomeUpdated, "", nil
 	}
 
@@ -1072,26 +1080,38 @@ func buildXBookmarkMeta(item ExternalSyncItem, folderName, imageURL, altText str
 	return meta
 }
 
-// findExternalItem 按 (source, external_id) 查找未软删除的条目及其现有标签。
-func (s *LibraryStore) findExternalItem(source, externalID string) (int64, []string, bool, error) {
+// existingExternalItem 描述一条已同步过的外部条目。
+type existingExternalItem struct {
+	ID        int64
+	Tags      []string
+	DeletedAt bool
+}
+
+// findExternalItem 按 (source, external_id) 查找已同步过的条目及其现有标签。
+// 软删除的行也会被找到并标记 DeletedAt：再次同步时计 skipped，绝不重建、也不改那一行。
+func (s *LibraryStore) findExternalItem(source, externalID string) (existingExternalItem, bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	rows, err := s.db.Query(ctx,
-		`SELECT id FROM items WHERE deleted_at IS NULL AND external_source = ? AND external_id = ?`, source, externalID)
+		`SELECT id, deleted_at FROM items WHERE external_source = ? AND external_id = ? ORDER BY id LIMIT 1`, source, externalID)
 	if err != nil {
-		return 0, nil, false, fmt.Errorf("查询已同步条目失败: %w", err)
+		return existingExternalItem{}, false, fmt.Errorf("查询已同步条目失败: %w", err)
 	}
 	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
-		return 0, nil, false, nil
+		return existingExternalItem{}, false, nil
 	}
 	id, ok := rows.Values[0][0].(int64)
 	if !ok || id <= 0 {
-		return 0, nil, false, fmt.Errorf("已同步条目的主键异常: %v", rows.Values[0][0])
+		return existingExternalItem{}, false, fmt.Errorf("已同步条目的主键异常: %v", rows.Values[0][0])
+	}
+	found := existingExternalItem{ID: id}
+	if len(rows.Values[0]) > 1 {
+		found.DeletedAt = rows.Values[0][1] != nil
 	}
 	tagRows, err := s.db.Query(ctx,
 		`SELECT t.name FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = ? ORDER BY t.name`, id)
 	if err != nil {
-		return 0, nil, false, fmt.Errorf("读取已同步条目标签失败: %w", err)
+		return existingExternalItem{}, false, fmt.Errorf("读取已同步条目标签失败: %w", err)
 	}
 	tags := make([]string, 0, len(tagRows.Values))
 	for _, row := range tagRows.Values {
@@ -1102,7 +1122,8 @@ func (s *LibraryStore) findExternalItem(source, externalID string) (int64, []str
 			tags = append(tags, name)
 		}
 	}
-	return id, tags, true, nil
+	found.Tags = tags
+	return found, true, nil
 }
 
 // appendExternalTags 只补标签：写 tags / item_tags、刷新 FTS 行与 updated_at，绝不碰名称与备注。

@@ -21,6 +21,9 @@ type bridgeState struct {
 	pairing *bridgePairingPrompt
 	// dispatch 供测试注入「主线程执行器」，生产为 nil（走 mygo.RunOnMain）。
 	dispatch func(func())
+	// dispatchDelay 仅单测使用：闭包已开始执行后额外等待一段时间，
+	// 用来验证「闭包已开始执行时 handler 等它跑完，不中途报 500」。
+	dispatchDelay time.Duration
 	// pairingPath / port 供测试注入；生产由 DefaultPairingPath 与环境变量解析。
 	pairingPath string
 	port        int
@@ -133,11 +136,42 @@ func (a *AppController) runBridgeOnMain(fn func()) bool {
 	return ran
 }
 
-// runBridgeOnMainErr 是 runBridgeOnMain 的带错误版本：主线程不可用时返回 500。
-func (a *AppController) runBridgeOnMainErr(fn func() error) error {
+// runBridgeOnMainCall 把闭包投递到主线程执行并等待完成；闭包用 call.Guard 包裹，
+// 因此在真正开始执行前被取消时什么都不做。返回 false 表示主线程不可用。
+func (a *AppController) runBridgeOnMainCall(call *bridge.Call, fn func()) bool {
+	if fn == nil {
+		return false
+	}
+	delay := a.bridge.dispatchDelay
+	guarded := func() {
+		call.Guard(func() {
+			if delay > 0 {
+				time.Sleep(delay)
+			}
+			fn()
+		})
+	}
+	if a.bridge.dispatch != nil {
+		a.bridge.dispatch(guarded)
+		return true
+	}
+	if a.quitting {
+		return false
+	}
+	ran := false
+	mygo.RunOnMain(func() {
+		ran = true
+		guarded()
+	})
+	return ran
+}
+
+// runBridgeOnMainErr 是 runBridgeOnMainCall 的带错误版本：主线程不可用时返回 500。
+// call 用于让调用方在等待超时时取消尚未开始执行的闭包，保证「报失败」时库里一定没写入。
+func (a *AppController) runBridgeOnMainErr(call *bridge.Call, fn func() error) error {
 	var callErr error
-	if !a.runBridgeOnMain(func() { callErr = fn() }) {
-		return bridge.Errorf(500, "main_thread_unavailable", "assetry 主线程尚未就绪，请稍后重试")
+	if !a.runBridgeOnMainCall(call, func() { callErr = fn() }) {
+		return bridge.Errorf(500, "main_thread_unavailable", "assetry 主线程尚未就绪，本次未写入，可重试")
 	}
 	return callErr
 }
@@ -214,9 +248,9 @@ type bridgeBackend struct {
 }
 
 // LibraryStatus 返回库状态与展示名。
-func (b *bridgeBackend) LibraryStatus() (bridge.StatusPayload, error) {
+func (b *bridgeBackend) LibraryStatus(call *bridge.Call) (bridge.StatusPayload, error) {
 	var payload bridge.StatusPayload
-	err := b.ctrl.runBridgeOnMainErr(func() error {
+	err := b.ctrl.runBridgeOnMainErr(call, func() error {
 		if b.ctrl.store == nil {
 			payload = bridge.StatusPayload{LibraryStatus: string(core.BridgeLibraryUnmounted)}
 			return nil
@@ -229,9 +263,9 @@ func (b *bridgeBackend) LibraryStatus() (bridge.StatusPayload, error) {
 }
 
 // Clip 收容一条浏览器剪藏。
-func (b *bridgeBackend) Clip(req bridge.ClipRequest) (string, error) {
+func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string, error) {
 	var itemID string
-	err := b.ctrl.runBridgeOnMainErr(func() error {
+	err := b.ctrl.runBridgeOnMainErr(call, func() error {
 		if b.ctrl.store == nil {
 			return bridge.Errorf(409, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
 		}
@@ -256,9 +290,9 @@ func (b *bridgeBackend) Clip(req bridge.ClipRequest) (string, error) {
 }
 
 // ExistingTweetIDs 返回已完整归档的推文 ID。
-func (b *bridgeBackend) ExistingTweetIDs(tweetIDs []string) ([]string, error) {
+func (b *bridgeBackend) ExistingTweetIDs(call *bridge.Call, tweetIDs []string) ([]string, error) {
 	var existing []string
-	err := b.ctrl.runBridgeOnMainErr(func() error {
+	err := b.ctrl.runBridgeOnMainErr(call, func() error {
 		if b.ctrl.store == nil {
 			return bridge.Errorf(409, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
 		}
@@ -279,9 +313,9 @@ func (b *bridgeBackend) ExistingTweetIDs(tweetIDs []string) ([]string, error) {
 }
 
 // ExistingExternalIDs 返回给定 external_id 中已存在的部分（代下载大图前去重）。
-func (b *bridgeBackend) ExistingExternalIDs(source string, externalIDs []string) ([]string, error) {
+func (b *bridgeBackend) ExistingExternalIDs(call *bridge.Call, source string, externalIDs []string) ([]string, error) {
 	var existing []string
-	err := b.ctrl.runBridgeOnMainErr(func() error {
+	err := b.ctrl.runBridgeOnMainErr(call, func() error {
 		if b.ctrl.store == nil {
 			return bridge.Errorf(409, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
 		}
@@ -302,9 +336,9 @@ func (b *bridgeBackend) ExistingExternalIDs(source string, externalIDs []string)
 }
 
 // SyncBookmarks 幂等写入一批 X 书签。
-func (b *bridgeBackend) SyncBookmarks(batch bridge.SyncBatch) (bridge.SyncResult, error) {
+func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch) (bridge.SyncResult, error) {
 	result := bridge.SyncResult{Errors: []bridge.ItemError{}}
-	err := b.ctrl.runBridgeOnMainErr(func() error {
+	err := b.ctrl.runBridgeOnMainErr(call, func() error {
 		if b.ctrl.store == nil {
 			return bridge.Errorf(409, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
 		}

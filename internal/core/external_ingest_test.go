@@ -339,7 +339,8 @@ func externalCheckFixture(t *testing.T) (store *LibraryStore, noteID, linkID str
 
 func intPtr(v int) *int { return &v }
 
-// TestExistingXBookmarkTweetIDsCriteria 验证 check 的三种推文口径与「缺任一张图不算已存在」。
+// TestExistingXBookmarkTweetIDsCriteria 验证 check 的三种推文口径：
+// 软删除的行算已存在（审查 B4），真正缺图（行不存在）时不算已存在。
 func TestExistingXBookmarkTweetIDsCriteria(t *testing.T) {
 	store, noteID, linkID, imageIDs := externalCheckFixture(t)
 	ids, err := store.ExistingXBookmarkTweetIDs([]string{"111", "222", "333", "444"})
@@ -350,7 +351,7 @@ func TestExistingXBookmarkTweetIDsCriteria(t *testing.T) {
 		t.Fatalf("已存在口径不符: %v", ids)
 	}
 
-	// 删掉一张图：缺一张即不算已存在（让扩展下次重发补齐）
+	// 软删除一张图：行还在，仍算已存在（删过的书签卡不再同步回来）
 	if outcome := store.DeleteItem(imageIDs[0]); outcome != DeletePerformed {
 		t.Fatalf("删除图片失败: %v", outcome)
 	}
@@ -358,16 +359,27 @@ func TestExistingXBookmarkTweetIDsCriteria(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(ids, ",") != "111,222" {
-		t.Fatalf("缺图时不应算已存在: %v", ids)
+	if strings.Join(ids, ",") != "111,222,333" {
+		t.Fatalf("软删除的图仍应算已存在: %v", ids)
 	}
 
-	// 纯文字推文被删除后也不再算存在
+	// 纯文字推文被软删除后也算已存在
 	if outcome := store.DeleteItem(noteID); outcome != DeletePerformed {
 		t.Fatalf("删除笔记失败: %v", outcome)
 	}
-	if ids, err = store.ExistingXBookmarkTweetIDs([]string{"111", "222", "333"}); err != nil || strings.Join(ids, ",") != "222" {
-		t.Fatalf("删除后口径不符: ids=%v err=%v", ids, err)
+	if ids, err = store.ExistingXBookmarkTweetIDs([]string{"111", "222", "333"}); err != nil || strings.Join(ids, ",") != "111,222,333" {
+		t.Fatalf("软删除后仍应算已存在: ids=%v err=%v", ids, err)
+	}
+
+	// 真正缺一张图（行被硬删除）时不算已存在，让扩展下次重发补齐
+	if _, err := store.db.Execute(context.Background(), `DELETE FROM item_tags WHERE item_id = ?`, itemDBID(AssetItem{ID: imageIDs[0]})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Execute(context.Background(), `DELETE FROM items WHERE id = ?`, itemDBID(AssetItem{ID: imageIDs[0]})); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err = store.ExistingXBookmarkTweetIDs([]string{"333"}); err != nil || len(ids) != 0 {
+		t.Fatalf("缺图时不应算已存在: ids=%v err=%v", ids, err)
 	}
 
 	// 视频推文靠 #0 且 kind=link 判定：把 kind 改成 note 后不再算存在
@@ -589,5 +601,87 @@ func TestSyncXBookmarksRejectsUnknownSource(t *testing.T) {
 	_, err := store.SyncExternalXBookmarks(ExternalSyncBatch{Source: "evil", Items: []ExternalSyncItem{{ExternalID: "1", Kind: "note", Note: "x"}}})
 	if kind := asExternalErrorKind(err); kind != ExternalErrorInvalidInput {
 		t.Fatalf("未知来源应返回参数错误: %v", err)
+	}
+}
+
+// TestSyncAfterDeleteSkipsAndUndoWorks 验证审查 B4：
+// 同步一条 → 删除 → 再同步，计 skipped、不建新行、check 仍返回该 id；随后撤回删除成功，
+// 库里只有一张可见卡（不会出现「删了再同步冒出重复卡、撤回又撞唯一索引」）。
+func TestSyncAfterDeleteSkipsAndUndoWorks(t *testing.T) {
+	store := newTestLibraryStore(t)
+	png := smallPNG(t)
+	item := ExternalSyncItem{
+		ExternalID: "5001#0", TweetID: "5001", Kind: "image", Name: "X-demo-5001-1.png",
+		Note: "作者 (@demo)\n\n删了再同步的推文", URL: "https://x.com/demo/status/5001",
+		AuthorHandle: "demo", AuthorName: "Demo",
+		MediaIndex: intPtr(0), MediaTotal: 1,
+		Image: &ExternalImageInput{URL: "https://pbs.twimg.com/media/d.png", FileName: "X-demo-5001-1.png", Bytes: png},
+	}
+	batch := ExternalSyncBatch{Source: ExternalSourceXBookmark, FolderName: "设计", Tags: []string{"x-bookmark"}, Items: []ExternalSyncItem{item}}
+	first, err := store.SyncExternalXBookmarks(batch)
+	if err != nil || first.Inserted != 1 {
+		t.Fatalf("首次同步应新增 1: %+v err=%v", first, err)
+	}
+	if got := countAllRows(t, store); got != 1 {
+		t.Fatalf("首次同步后应有 1 行，实际 %d", got)
+	}
+	var saved AssetItem
+	for _, candidate := range store.Items() {
+		if strings.HasPrefix(candidate.Title, "X-demo-5001") {
+			saved = candidate
+		}
+	}
+	if saved.ID == "" {
+		t.Fatal("未找到同步生成的条目")
+	}
+
+	// 删除（managed 图片直接进废纸篓并软删除）
+	if outcome := store.DeleteItem(saved.ID); outcome != DeletePerformed {
+		t.Fatalf("删除失败: %v", outcome)
+	}
+	if visible := len(store.Items()); visible != 0 {
+		t.Fatalf("删除后不应有可见卡片，实际 %d", visible)
+	}
+
+	// 再同步：软删除的行算已存在 → skipped，不建新行、不补标签
+	second, err := store.SyncExternalXBookmarks(batch)
+	if err != nil {
+		t.Fatalf("删除后重新同步失败: %v", err)
+	}
+	if second.Inserted != 0 || second.Skipped != 1 || second.Updated != 0 || second.Failed != 0 {
+		t.Fatalf("删除后重新同步应计 skipped: %+v", second)
+	}
+	rows, err := store.db.Query(context.Background(),
+		`SELECT COUNT(*) FROM items WHERE external_source = 'x_bookmark' AND external_id = '5001#0'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total, _ := rows.Values[0][0].(int64); total != 1 {
+		t.Fatalf("删除后重新同步不得新建行，实际 %d 行", total)
+	}
+	if visible := len(store.Items()); visible != 0 {
+		t.Fatalf("重新同步不得把删掉的卡变回可见，实际 %d 张", visible)
+	}
+
+	// check 仍返回这个 id（扩展据此跳过，不会反复重发）
+	if ids, err := store.ExistingXBookmarkTweetIDs([]string{"5001"}); err != nil || strings.Join(ids, ",") != "5001" {
+		t.Fatalf("软删除的推文应算已存在: ids=%v err=%v", ids, err)
+	}
+	// 补图前去重也应算已存在，不再重复下载
+	if ids, err := store.ExistingExternalIDs(ExternalSourceXBookmark, []string{"5001#0"}); err != nil || strings.Join(ids, ",") != "5001#0" {
+		t.Fatalf("软删除的 external_id 应算已存在: ids=%v err=%v", ids, err)
+	}
+
+	// 撤回删除：必须成功（没有重复行撞唯一索引），库里只有一张可见卡
+	restored := store.UndoLastDelete()
+	if restored == nil {
+		t.Fatalf("撤回删除失败: %s", store.MainBannerToast)
+	}
+	if restored.ID != saved.ID {
+		t.Fatalf("撤回应恢复同一条目: want %s got %s", saved.ID, restored.ID)
+	}
+	visible := store.Items()
+	if len(visible) != 1 || visible[0].ID != saved.ID {
+		t.Fatalf("撤回后应只有一张可见卡: %+v", visible)
 	}
 }

@@ -91,7 +91,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, origin, exte
 
 // handleStatus 处理 GET /v1/status：只返回库状态与展示名，不含任何路径。
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	payload, err := callBackend(s, func() (StatusPayload, error) { return s.backend.LibraryStatus() })
+	payload, err := callBackend(s, func(call *Call) (StatusPayload, error) { return s.backend.LibraryStatus(call) })
 	if err != nil {
 		writeBackendError(w, err)
 		return
@@ -185,7 +185,7 @@ func (s *Server) handleClipJSON(w http.ResponseWriter, r *http.Request) {
 		Note:      body.Note,
 		Body:      body.Body,
 	}
-	itemID, err := callBackend(s, func() (string, error) { return s.backend.Clip(req) })
+	itemID, err := callBackend(s, func(call *Call) (string, error) { return s.backend.Clip(call, req) })
 	if err != nil {
 		writeBackendError(w, err)
 		return
@@ -221,7 +221,7 @@ func (s *Server) handleClipJSONImage(w http.ResponseWriter, r *http.Request, raw
 		FileName:   image.FileName,
 		ImageBytes: image.Bytes,
 	}
-	itemID, err := callBackend(s, func() (string, error) { return s.backend.Clip(req) })
+	itemID, err := callBackend(s, func(call *Call) (string, error) { return s.backend.Clip(call, req) })
 	if err != nil {
 		writeBackendError(w, err)
 		return
@@ -231,7 +231,7 @@ func (s *Server) handleClipJSONImage(w http.ResponseWriter, r *http.Request, raw
 
 // ensureLibraryWritable 在下载前确认库可写：未挂载 409、只读 423、离线 503，库不可写就不下载。
 func (s *Server) ensureLibraryWritable(w http.ResponseWriter) bool {
-	status, err := callBackend(s, func() (StatusPayload, error) { return s.backend.LibraryStatus() })
+	status, err := callBackend(s, func(call *Call) (StatusPayload, error) { return s.backend.LibraryStatus(call) })
 	if err != nil {
 		writeBackendError(w, err)
 		return false
@@ -317,7 +317,7 @@ func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
 		FileName:   fileName,
 		ImageBytes: data,
 	}
-	itemID, err := callBackend(s, func() (string, error) { return s.backend.Clip(req) })
+	itemID, err := callBackend(s, func(call *Call) (string, error) { return s.backend.Clip(call, req) })
 	if err != nil {
 		writeBackendError(w, err)
 		return
@@ -346,7 +346,7 @@ func (s *Server) handleXBookmarksCheck(w http.ResponseWriter, r *http.Request) {
 		}
 		ids = append(ids, id)
 	}
-	existing, err := callBackend(s, func() ([]string, error) { return s.backend.ExistingTweetIDs(ids) })
+	existing, err := callBackend(s, func(call *Call) ([]string, error) { return s.backend.ExistingTweetIDs(call, ids) })
 	if err != nil {
 		writeBackendError(w, err)
 		return
@@ -379,9 +379,20 @@ func (s *Server) handleXBookmarksSync(w http.ResponseWriter, r *http.Request) {
 	for i := range body.Items {
 		body.Items[i].PrepareError = prepareSyncItem(&body.Items[i], s.opts.MaxImageBytes)
 	}
+	// 整批从收到起就受绝对截止时间约束：排队等槽位、每次下载、写库前的主线程等待都算在里面，
+	// 保证扩展侧 60 秒超时之前一定拿到响应，不会出现「扩展报超时、后端还在写库」。
+	deadline := s.now().Add(s.opts.SyncDeadline)
+	deadlineCtx, cancel := context.WithDeadline(r.Context(), deadline)
+	defer cancel()
+
 	// 扩展对大图只发 inline_omitted：这里在 handler 协程里按规则代下载补齐，不占主线程
-	if err := s.fillSyncImages(r.Context(), body.Items); err != nil {
+	if err := s.fillSyncImages(deadlineCtx, deadline, body.Items); err != nil {
 		writeBackendError(w, err)
+		return
+	}
+	if !s.now().Before(deadline) {
+		// 截止时间已到、还没进入写库阶段：不写库，直接返回已经算出的结果（没下载到的条目已计 failed）
+		writeJSON(w, http.StatusOK, buildSyncResult(body.Items))
 		return
 	}
 	batch := SyncBatch{
@@ -390,7 +401,13 @@ func (s *Server) handleXBookmarksSync(w http.ResponseWriter, r *http.Request) {
 		Tags:       body.Tags,
 		Items:      body.Items,
 	}
-	result, err := callBackend(s, func() (SyncResult, error) { return s.backend.SyncBookmarks(batch) })
+	// 写库前的主线程等待同时受「整批绝对截止时间」与「单次主线程调用超时」约束
+	wait := min(time.Until(deadline), s.opts.CallTimeout)
+	if wait <= 0 {
+		writeJSON(w, http.StatusOK, buildSyncResult(body.Items))
+		return
+	}
+	result, err := callBackendWithin(s, wait, func(call *Call) (SyncResult, error) { return s.backend.SyncBookmarks(call, batch) })
 	if err != nil {
 		writeBackendError(w, err)
 		return
@@ -407,7 +424,7 @@ const syncDownloadBudgetMessage = "原图较大，桌面端下载超时，下次
 // fillSyncImages 为 X 书签里只有 URL、没有字节的大图代下载：
 // 只补 https://pbs.twimg.com/ 开头的原图，先在主线程查已存在的 external_id 去重，
 // 同一批共用预算与并发上限（两者都由服务配置控制）。
-func (s *Server) fillSyncImages(ctx context.Context, items []SyncItem) error {
+func (s *Server) fillSyncImages(ctx context.Context, deadline time.Time, items []SyncItem) error {
 	type target struct {
 		index int
 		urls  []string
@@ -436,10 +453,25 @@ func (s *Server) fillSyncImages(ctx context.Context, items []SyncItem) error {
 		return nil
 	}
 
-	existing, err := callBackend(s, func() ([]string, error) {
-		return s.backend.ExistingExternalIDs("x_bookmark", ids)
+	// 去重查询同样是一次主线程等待，必须服从整批的绝对截止时间
+	if remaining := time.Until(deadline); remaining <= 0 {
+		for _, one := range todo {
+			markSyncImageBudgetTimeout(&items[one.index])
+		}
+		return nil
+	}
+	existing, err := callBackendWithin(s, time.Until(deadline), func(call *Call) ([]string, error) {
+		return s.backend.ExistingExternalIDs(call, "x_bookmark", ids)
 	})
 	if err != nil {
+		var bridgeErr *Error
+		if errors.As(err, &bridgeErr) && bridgeErr.Code == "main_thread_timeout" {
+			// 去重没查成：这批图一律不下载，按未下完处理，绝不冒险重复下载
+			for _, one := range todo {
+				markSyncImageBudgetTimeout(&items[one.index])
+			}
+			return nil
+		}
 		return err
 	}
 	if len(existing) > 0 {
@@ -459,7 +491,18 @@ func (s *Server) fillSyncImages(ctx context.Context, items []SyncItem) error {
 		return nil
 	}
 
-	budgetCtx, cancel := context.WithTimeout(ctx, s.opts.SyncDownloadBudget)
+	// 下载阶段的时间上限取「预算」与「绝对截止时间减去写库预留」中更早的那个：
+	// 剩余时间不够就停止下载，没下完的条目按现有文案计 failed，不建空卡。
+	// 预留量不超过整批截止时间的五分之一，测试把截止时间调短时同样按比例生效。
+	reserve := SyncDownloadReserve
+	if scaled := s.opts.SyncDeadline / 5; scaled < reserve {
+		reserve = scaled
+	}
+	downloadDeadline := deadline.Add(-reserve)
+	if budget := s.now().Add(s.opts.SyncDownloadBudget); budget.Before(downloadDeadline) {
+		downloadDeadline = budget
+	}
+	budgetCtx, cancel := context.WithDeadline(ctx, downloadDeadline)
 	defer cancel()
 	slots := make(chan struct{}, imageFetchConcurrency)
 	var wg sync.WaitGroup
@@ -498,6 +541,25 @@ func (s *Server) fillSyncImages(ctx context.Context, items []SyncItem) error {
 		}
 	}
 	return nil
+}
+
+// syncDeadlineMessage 是整批绝对截止时间已到、还没进入写库阶段时每条的原因。
+const syncDeadlineMessage = "桌面端处理超时，本次未写入，下次同步会重试"
+
+// buildSyncResult 在绝对截止时间已到、还没进入写库阶段时直接给出结果（不写库）：
+// 一条都没写进库，所以绝不报告 inserted / skipped；原本就失败的条目保留自己的原因，
+// 其余条目按「本次未写入」计 failed，扩展重发时整批是幂等的，不会产生重复卡片。
+func buildSyncResult(items []SyncItem) SyncResult {
+	result := SyncResult{Errors: []ItemError{}}
+	for _, item := range items {
+		message := item.PrepareError
+		if message == "" {
+			message = syncDeadlineMessage
+		}
+		result.Failed++
+		result.Errors = append(result.Errors, ItemError{ExternalID: item.ExternalID, Message: message})
+	}
+	return result
 }
 
 // markSyncImageBudgetTimeout 给预算耗尽的条目写入明确的失败原因（不建空卡）。

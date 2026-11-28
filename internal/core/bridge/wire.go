@@ -51,7 +51,11 @@ const (
 	// DefaultRateLimitFailures 是窗口内允许的失败尝试数，超过后返回 429。
 	DefaultRateLimitFailures = 10
 	// DefaultSyncDownloadBudget 是同一批 X 书签补图下载的总预算。
-	DefaultSyncDownloadBudget = 40 * time.Second
+	DefaultSyncDownloadBudget = 20 * time.Second
+	// DefaultSyncDeadline 是 sync 请求从收到起的绝对截止时间，必须小于扩展侧 60 秒超时。
+	DefaultSyncDeadline = 50 * time.Second
+	// SyncDownloadReserve 是给「下载完成后的主线程写库」预留的时间。
+	SyncDownloadReserve = 8 * time.Second
 )
 
 // Error 携带 HTTP 状态码与错误码，供 handler 原样回给扩展。
@@ -179,17 +183,20 @@ type SyncResult struct {
 }
 
 // Backend 是桥接服务需要的业务能力集合，由 UI 层在主线程实现。
+//
+// 每个方法都收到一个 *Call：UI 层必须用 call.Guard 包裹投递到主线程的闭包，
+// 这样 handler 等待超时后置上取消标记，尚未开始执行的闭包就什么都不做（保证没写库）。
 type Backend interface {
 	// LibraryStatus 返回库状态与展示名（不含路径）。
-	LibraryStatus() (StatusPayload, error)
+	LibraryStatus(call *Call) (StatusPayload, error)
 	// Clip 收容一条浏览器剪藏，返回新建条目 ID。
-	Clip(req ClipRequest) (string, error)
+	Clip(call *Call, req ClipRequest) (string, error)
 	// ExistingTweetIDs 返回已完整归档的推文 ID。
-	ExistingTweetIDs(tweetIDs []string) ([]string, error)
-	// ExistingExternalIDs 返回给定 external_id 中已存在（未软删除）的部分，用于下载前去重。
-	ExistingExternalIDs(source string, externalIDs []string) ([]string, error)
+	ExistingTweetIDs(call *Call, tweetIDs []string) ([]string, error)
+	// ExistingExternalIDs 返回给定 external_id 中已存在的部分（含软删除行），用于下载前去重。
+	ExistingExternalIDs(call *Call, source string, externalIDs []string) ([]string, error)
 	// SyncBookmarks 幂等写入一批 X 书签。
-	SyncBookmarks(batch SyncBatch) (SyncResult, error)
+	SyncBookmarks(call *Call, batch SyncBatch) (SyncResult, error)
 }
 
 // PairApprover 由 UI 层实现：弹出主窗确认卡并阻塞等待用户拍板（最长 timeout）。

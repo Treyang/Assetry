@@ -35,8 +35,11 @@ type Options struct {
 	// RateLimitFailures / RateLimitWindow 是失败尝试限流参数。
 	RateLimitFailures int
 	RateLimitWindow   time.Duration
-	// SyncDownloadBudget 是同一批 X 书签补图下载的总预算，默认 40 秒。
+	// SyncDownloadBudget 是同一批 X 书签补图下载的总预算，默认 20 秒。
+	// 它只是 sync 请求绝对截止时间的一部分：整批必须在 SyncDeadline 内结束（含排队等槽位与下载）。
 	SyncDownloadBudget time.Duration
+	// SyncDeadline 是 sync 请求从收到起的绝对截止时间，默认 50 秒，必须小于扩展侧 60 秒超时。
+	SyncDeadline time.Duration
 	// Fetcher 可注入图片下载器（测试用）；nil 时按默认参数构造。
 	Fetcher *ImageFetcher
 	// Now 可注入时钟（测试用），默认 time.Now。
@@ -122,8 +125,11 @@ func applyOptionDefaults(opts *Options) {
 	if opts.RateLimitWindow <= 0 {
 		opts.RateLimitWindow = DefaultRateLimitWindow
 	}
-	if opts.SyncDownloadBudget <= 0 {
-		opts.SyncDownloadBudget = DefaultSyncDownloadBudget
+	if opts.SyncDeadline <= 0 {
+		opts.SyncDeadline = DefaultSyncDeadline
+	}
+	if opts.SyncDownloadBudget <= 0 || opts.SyncDownloadBudget > opts.SyncDeadline {
+		opts.SyncDownloadBudget = min(DefaultSyncDownloadBudget, opts.SyncDeadline)
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -393,28 +399,47 @@ func (s *Server) decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any)
 	return true
 }
 
-// callBackend 在限定时间内等待 UI 层把业务调用跑完；超时按 500 返回。
-func callBackend[T any](s *Server, fn func() (T, error)) (T, error) {
-	type outcome struct {
-		value T
-		err   error
-	}
-	ch := make(chan outcome, 1)
+// outcome 是一次业务调用的结果。
+type outcome[T any] struct {
+	value T
+	err   error
+}
+
+// callBackend 把业务调用投递到主线程并等待结果，超时语义见 callBackendWithin。
+func callBackend[T any](s *Server, fn func(call *Call) (T, error)) (T, error) {
+	return callBackendWithin[T](s, s.opts.CallTimeout, fn)
+}
+
+// callBackendWithin 在 timeout 内等待主线程执行 fn（fn 内部负责把闭包投递到主线程并调用 Call.Guard）：
+//   - 到点闭包还没开始执行：置取消标记后返回 500 main_thread_timeout，保证没写库、可以重试；
+//   - 闭包已经开始执行：等它跑完返回真实结果，绝不中途报失败，避免「已写库却报失败」。
+func callBackendWithin[T any](s *Server, timeout time.Duration, fn func(call *Call) (T, error)) (T, error) {
+	call := NewCall()
+	ch := make(chan outcome[T], 1)
 	go func() {
-		value, err := fn()
-		ch <- outcome{value: value, err: err}
+		value, err := fn(call)
+		ch <- outcome[T]{value: value, err: err}
 	}()
-	timer := time.NewTimer(s.opts.CallTimeout)
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case result := <-ch:
 		return result.value, result.err
 	case <-timer.C:
+		if !call.Cancel() {
+			// 闭包已开始执行：等它跑完拿真实结果，绝不中途报失败
+			result := <-ch
+			return result.value, result.err
+		}
 		var zero T
-		return zero, Errorf(http.StatusInternalServerError, "main_thread_timeout", "主线程处理超时（%s），本次请求未完成", s.opts.CallTimeout)
+		return zero, Errorf(http.StatusInternalServerError, "main_thread_timeout", "主线程处理超时（%s），本次未写入，可重试", timeout)
 	case <-s.stopCh:
+		if !call.Cancel() {
+			result := <-ch
+			return result.value, result.err
+		}
 		var zero T
-		return zero, Errorf(http.StatusInternalServerError, "bridge_stopped", "本地桥接服务正在退出，本次请求未完成")
+		return zero, Errorf(http.StatusInternalServerError, "bridge_stopped", "本地桥接服务正在退出，本次未写入，可重试")
 	}
 }
 

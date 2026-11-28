@@ -46,13 +46,13 @@ type fakeBackend struct {
 	delay    time.Duration
 }
 
-func (b *fakeBackend) LibraryStatus() (StatusPayload, error) {
+func (b *fakeBackend) LibraryStatus(*Call) (StatusPayload, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.status, b.statusErr
 }
 
-func (b *fakeBackend) Clip(req ClipRequest) (string, error) {
+func (b *fakeBackend) Clip(_ *Call, req ClipRequest) (string, error) {
 	b.mu.Lock()
 	b.clipCalls = append(b.clipCalls, req)
 	delay := b.delay
@@ -66,7 +66,7 @@ func (b *fakeBackend) Clip(req ClipRequest) (string, error) {
 	return "a-1", nil
 }
 
-func (b *fakeBackend) ExistingTweetIDs(tweetIDs []string) ([]string, error) {
+func (b *fakeBackend) ExistingTweetIDs(_ *Call, tweetIDs []string) ([]string, error) {
 	b.mu.Lock()
 	b.checked = append(b.checked, tweetIDs)
 	b.mu.Unlock()
@@ -76,7 +76,7 @@ func (b *fakeBackend) ExistingTweetIDs(tweetIDs []string) ([]string, error) {
 	return b.existing, nil
 }
 
-func (b *fakeBackend) ExistingExternalIDs(source string, externalIDs []string) ([]string, error) {
+func (b *fakeBackend) ExistingExternalIDs(_ *Call, source string, externalIDs []string) ([]string, error) {
 	b.mu.Lock()
 	b.externalChecked = append(b.externalChecked, externalIDs)
 	fn := b.externalFn
@@ -88,7 +88,7 @@ func (b *fakeBackend) ExistingExternalIDs(source string, externalIDs []string) (
 	return existing, nil
 }
 
-func (b *fakeBackend) SyncBookmarks(batch SyncBatch) (SyncResult, error) {
+func (b *fakeBackend) SyncBookmarks(_ *Call, batch SyncBatch) (SyncResult, error) {
 	b.mu.Lock()
 	b.syncCall = append(b.syncCall, batch)
 	delay := b.delay
@@ -982,7 +982,7 @@ func TestBackendErrorMapping(t *testing.T) {
 	}
 }
 
-// TestCallTimeoutReturns500 验证主线程处理超时返回 500（而不是 503）。
+// TestCallTimeoutReturns500 验证闭包始终没开始执行时（主线程一直忙）返回 500 而不是 503。
 func TestCallTimeoutReturns500(t *testing.T) {
 	backend := &fakeBackend{delay: 400 * time.Millisecond}
 	server := newTestServer(t, backend, &fakeApprover{approve: true}, func(opts *Options) {
@@ -1206,5 +1206,140 @@ func TestPairingCredentialReload(t *testing.T) {
 	}
 	if _, err := New(Options{Port: DefaultPort, PairingPath: brokenPath, Backend: &fakeBackend{}, Approver: approver}); err == nil {
 		t.Fatal("配对凭证文件损坏时必须明确报错，不能静默当成未配对")
+	}
+}
+
+// startedBackend 模拟「闭包已经开始执行」的后端：先标记开始，再故意拖过 CallTimeout 才返回。
+type startedBackend struct {
+	fakeBackend
+	delay time.Duration
+}
+
+func (b *startedBackend) SyncBookmarks(call *Call, batch SyncBatch) (SyncResult, error) {
+	if !call.MarkStarted() {
+		return SyncResult{}, Errorf(http.StatusInternalServerError, "canceled", "已被取消")
+	}
+	time.Sleep(b.delay)
+	return SyncResult{Inserted: len(batch.Items), Errors: []ItemError{}}, nil
+}
+
+// queuedBackend 模拟「闭包还没开始执行」的后端：把闭包塞进队列里一直不跑。
+type queuedBackend struct {
+	fakeBackend
+	mu      sync.Mutex
+	queued  []*Call
+	release chan struct{}
+}
+
+func (b *queuedBackend) SyncBookmarks(call *Call, batch SyncBatch) (SyncResult, error) {
+	b.mu.Lock()
+	b.queued = append(b.queued, call)
+	b.mu.Unlock()
+	<-b.release
+	// 闭包终于被主线程执行：已被取消就什么都不做
+	if !call.MarkStarted() {
+		return SyncResult{}, Errorf(http.StatusInternalServerError, "canceled", "已被取消")
+	}
+	return SyncResult{Inserted: len(batch.Items), Errors: []ItemError{}}, nil
+}
+
+// TestCallGuardSemantics 验证 Call 的取消语义：取消前可拦下闭包，开始执行后无法取消。
+func TestCallGuardSemantics(t *testing.T) {
+	call := NewCall()
+	executed := false
+	if !call.Cancel() {
+		t.Fatal("还没开始执行时应能取消")
+	}
+	call.Guard(func() { executed = true })
+	if executed {
+		t.Fatal("被取消的闭包绝不能执行")
+	}
+	if call.MarkStarted() {
+		t.Fatal("取消后 MarkStarted 必须返回 false")
+	}
+
+	started := NewCall()
+	if !started.MarkStarted() {
+		t.Fatal("首次 MarkStarted 应成功")
+	}
+	if started.Cancel() {
+		t.Fatal("已开始执行的调用无法取消")
+	}
+	ran := false
+	started.Guard(func() { ran = true })
+	if !ran {
+		t.Fatal("已开始执行的闭包应继续跑完")
+	}
+}
+
+// TestCallTimeoutWhenStartedReturnsRealResult 验证审查 B5 第 3 条：
+// 闭包已开始执行时，handler 等它跑完返回真实结果，而不是中途报 500。
+func TestCallTimeoutWhenStartedReturnsRealResult(t *testing.T) {
+	backend := &startedBackend{delay: 200 * time.Millisecond}
+	server := newTestServer(t, backend, &fakeApprover{approve: true}, func(opts *Options) {
+		opts.CallTimeout = 50 * time.Millisecond
+	})
+	token := pairForToken(t, server, testExtensionID)
+
+	start := time.Now()
+	rec := jsonRequest(t, server, http.MethodPost, "/v1/x/bookmarks/sync", map[string]any{
+		"source": "x_bookmark",
+		"items":  []map[string]any{{"external_id": "1", "kind": "note"}},
+	}, requestOptions{token: token})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("闭包已开始执行时必须返回真实结果，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	if elapsed := time.Since(start); elapsed < 200*time.Millisecond {
+		t.Fatalf("应等闭包跑完再返回，实际只等了 %s", elapsed)
+	}
+	var result struct {
+		Inserted int `json:"inserted"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Inserted != 1 {
+		t.Fatalf("应返回闭包的真实结果: %+v", result)
+	}
+}
+
+// TestCallTimeoutBeforeStartReturns500AndCancels 验证审查 B5 第 4 条：
+// 到点闭包还没开始执行时返回 500 main_thread_timeout，并置上取消标记（之后闭包绝不执行）。
+func TestCallTimeoutBeforeStartReturns500AndCancels(t *testing.T) {
+	backend := &queuedBackend{release: make(chan struct{})}
+	server := newTestServer(t, backend, &fakeApprover{approve: true}, func(opts *Options) {
+		opts.CallTimeout = 60 * time.Millisecond
+	})
+	token := pairForToken(t, server, testExtensionID)
+
+	rec := jsonRequest(t, server, http.MethodPost, "/v1/x/bookmarks/sync", map[string]any{
+		"source": "x_bookmark",
+		"items":  []map[string]any{{"external_id": "1", "kind": "note"}},
+	}, requestOptions{token: token})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("闭包没开始执行时应 500，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	code, message := errorBody(t, rec)
+	if code != "main_thread_timeout" {
+		t.Fatalf("错误码应为 main_thread_timeout，实际 %q", code)
+	}
+	if !strings.Contains(message, "本次未写入，可重试") {
+		t.Fatalf("message 必须写明本次未写入可重试: %q", message)
+	}
+
+	// 放开队列：闭包已经被取消，必须什么都不做
+	backend.mu.Lock()
+	queued := append([]*Call(nil), backend.queued...)
+	backend.mu.Unlock()
+	if len(queued) != 1 {
+		t.Fatalf("应只投递了 1 次业务调用，实际 %d", len(queued))
+	}
+	close(backend.release)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && queued[0].Started() {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if queued[0].Started() {
+		t.Fatal("超时后闭包不应开始执行")
 	}
 }

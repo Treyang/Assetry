@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -494,12 +495,12 @@ func newRealCoreBackend(t *testing.T) *realCoreBackend {
 	return &realCoreBackend{store: store}
 }
 
-func (b *realCoreBackend) LibraryStatus() (StatusPayload, error) {
+func (b *realCoreBackend) LibraryStatus(*Call) (StatusPayload, error) {
 	status, name := b.store.BridgeStatus()
 	return StatusPayload{LibraryStatus: string(status), LibraryName: name}, nil
 }
 
-func (b *realCoreBackend) Clip(req ClipRequest) (string, error) {
+func (b *realCoreBackend) Clip(_ *Call, req ClipRequest) (string, error) {
 	item, err := b.store.IngestExternalClip(core.ExternalClipInput{
 		Kind:       req.Kind,
 		URL:        req.URL,
@@ -516,7 +517,7 @@ func (b *realCoreBackend) Clip(req ClipRequest) (string, error) {
 	return item.ID, nil
 }
 
-func (b *realCoreBackend) ExistingTweetIDs(tweetIDs []string) ([]string, error) {
+func (b *realCoreBackend) ExistingTweetIDs(_ *Call, tweetIDs []string) ([]string, error) {
 	existing, err := b.store.ExistingXBookmarkTweetIDs(tweetIDs)
 	if err != nil {
 		return nil, mapCoreBridgeError(err)
@@ -524,7 +525,7 @@ func (b *realCoreBackend) ExistingTweetIDs(tweetIDs []string) ([]string, error) 
 	return existing, nil
 }
 
-func (b *realCoreBackend) ExistingExternalIDs(source string, externalIDs []string) ([]string, error) {
+func (b *realCoreBackend) ExistingExternalIDs(_ *Call, source string, externalIDs []string) ([]string, error) {
 	existing, err := b.store.ExistingExternalIDs(source, externalIDs)
 	if err != nil {
 		return nil, mapCoreBridgeError(err)
@@ -532,7 +533,7 @@ func (b *realCoreBackend) ExistingExternalIDs(source string, externalIDs []strin
 	return existing, nil
 }
 
-func (b *realCoreBackend) SyncBookmarks(batch SyncBatch) (SyncResult, error) {
+func (b *realCoreBackend) SyncBookmarks(_ *Call, batch SyncBatch) (SyncResult, error) {
 	report, err := b.store.SyncExternalXBookmarks(coreBatchForTest(batch))
 	if err != nil {
 		return SyncResult{}, mapCoreBridgeError(err)
@@ -926,4 +927,166 @@ func TestImageFetchIntegrationThroughSystemProxy(t *testing.T) {
 		t.Fatalf("下载内容过小: %d 字节", len(image.Bytes))
 	}
 	t.Logf("联网冒烟通过：%d 字节，扩展名 %s", len(image.Bytes), image.Ext)
+}
+
+// occupyFetchSlots 占满全局下载槽位（2 个），并返回释放函数。
+// 用来复现审查 B2：另一个收图请求正占着槽位时，补图下载的排队时间必须计入批次截止时间。
+func occupyFetchSlots(t *testing.T) func() {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for i := 0; i < imageFetchConcurrency; i++ {
+		select {
+		case imageFetchSlots <- struct{}{}:
+		case <-time.After(time.Until(deadline)):
+			t.Fatalf("占满全局下载槽位超时（第 %d 个）", i+1)
+		}
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			for i := 0; i < imageFetchConcurrency; i++ {
+				<-imageFetchSlots
+			}
+		})
+	}
+}
+
+// TestSyncRespectsAbsoluteDeadlineWhileSlotsBusy 验证审查 B2：
+// 全局下载槽位被别的请求占满时，一批需要补图的 sync 仍然在整批截止时间内返回；
+// 补图没下到的条目计 failed、不建空卡，而同一批里本来能立刻入库的条目照常写入
+// （说明下载阶段给写库留了时间，不会把整批的截止时间全耗在排队上）。
+func TestSyncRespectsAbsoluteDeadlineWhileSlotsBusy(t *testing.T) {
+	var downloads atomic.Int32
+	fetcher := newTwimgTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		downloads.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(testPNGBytes(t))
+	}))
+
+	backend := newRealCoreBackend(t)
+	bridgeServer := newTestServer(t, backend, &fakeApprover{approve: true}, func(opts *Options) {
+		opts.Fetcher = fetcher
+		// 截止时间缩到几百毫秒，测试不需要真等 50 秒；
+		// 下载预算故意留得比截止时间长：只有「排队等槽位服从整批截止时间、并给写库留出时间」
+		// 才能按时返回，且同批的纯文字条目仍被写入
+		opts.SyncDeadline = 500 * time.Millisecond
+		opts.SyncDownloadBudget = 5 * time.Second
+	})
+	token := pairForToken(t, bridgeServer, testExtensionID)
+
+	release := occupyFetchSlots(t)
+	defer release()
+
+	start := time.Now()
+	rec := jsonRequest(t, bridgeServer, http.MethodPost, "/v1/x/bookmarks/sync", map[string]any{
+		"source": "x_bookmark",
+		"items": []map[string]any{
+			{
+				"external_id": "777", "tweet_id": "777", "kind": "note",
+				"name": "X-demo-777", "note": "作者 (@demo)\n\n纯文字推文",
+				"url": "https://x.com/demo/status/777",
+			},
+			syncItemForTest("778#0", "778", "X-demo-778-1.png", "https://pbs.twimg.com/media/busy.png"),
+		},
+	}, requestOptions{token: token})
+	elapsed := time.Since(start)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("槽位占满不应让整批失败: %d %s", rec.Code, rec.Body.String())
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("必须在整批截止时间内返回，实际耗时 %s", elapsed)
+	}
+	if downloads.Load() != 0 {
+		t.Fatalf("槽位一直占满时不该发起任何下载，实际 %d 次", downloads.Load())
+	}
+	var result struct {
+		Inserted int `json:"inserted"`
+		Failed   int `json:"failed"`
+		Errors   []struct {
+			ExternalID string `json:"external_id"`
+			Message    string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Failed != 1 || result.Inserted != 1 || len(result.Errors) != 1 {
+		t.Fatalf("应写入纯文字条目、补图条目计 failed: %+v", result)
+	}
+	if result.Errors[0].ExternalID != "778#0" {
+		t.Fatalf("失败条目 external_id 不符: %+v", result.Errors[0])
+	}
+	if result.Errors[0].Message != "原图较大，桌面端下载超时，下次同步会重试" {
+		t.Fatalf("排队超时文案不符: %q", result.Errors[0].Message)
+	}
+	visible := backend.store.Items()
+	if len(visible) != 1 {
+		t.Fatalf("应只写入纯文字条目（补图条目不得建空卡），实际 %d 条", len(visible))
+	}
+	if visible[0].Title != "X-demo-777" || visible[0].Kind != core.AssetKindNote {
+		t.Fatalf("写入的条目不符: %+v", visible[0])
+	}
+}
+
+// TestSyncDeadlineExceededSkipsWrite 验证整批截止时间已到、还没进入写库阶段时不写库：
+// 业务层根本不会被调用，返回结果里一条都不报 inserted（扩展重发是幂等的，不会产生重复卡）。
+func TestSyncDeadlineExceededSkipsWrite(t *testing.T) {
+	backend := &fakeBackend{}
+	// 去重查询卡住到超过整批截止时间，模拟主线程繁忙
+	backend.externalFn = func(string, []string) ([]string, error) {
+		time.Sleep(300 * time.Millisecond)
+		return nil, nil
+	}
+	bridgeServer := newTestServer(t, backend, &fakeApprover{approve: true}, func(opts *Options) {
+		opts.SyncDeadline = 100 * time.Millisecond
+		opts.SyncDownloadBudget = 100 * time.Millisecond
+	})
+	token := pairForToken(t, bridgeServer, testExtensionID)
+
+	start := time.Now()
+	rec := jsonRequest(t, bridgeServer, http.MethodPost, "/v1/x/bookmarks/sync", map[string]any{
+		"source": "x_bookmark",
+		"items": []map[string]any{
+			{
+				"external_id": "888", "tweet_id": "888", "kind": "note",
+				"name": "X-demo-888", "note": "作者 (@demo)\n\n纯文字推文",
+				"url": "https://x.com/demo/status/888",
+			},
+			syncItemForTest("999#0", "999", "X-demo-999-1.png", "https://pbs.twimg.com/media/slow.png"),
+		},
+	}, requestOptions{token: token})
+	elapsed := time.Since(start)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("截止时间到时应返回结果而不是失败: %d %s", rec.Code, rec.Body.String())
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("必须在整批截止时间内返回，实际耗时 %s", elapsed)
+	}
+	if _, called := backend.lastSync(); called {
+		t.Fatal("截止时间已到、还没进入写库阶段时绝不能调用业务层写库")
+	}
+	var result struct {
+		Inserted int `json:"inserted"`
+		Failed   int `json:"failed"`
+		Errors   []struct {
+			ExternalID string `json:"external_id"`
+			Message    string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Inserted != 0 {
+		t.Fatalf("没进入写库阶段绝不能报 inserted: %+v", result)
+	}
+	if result.Failed != 2 || len(result.Errors) != 2 {
+		t.Fatalf("两条都应计 failed: %+v", result)
+	}
+	for _, itemErr := range result.Errors {
+		if itemErr.Message == "" {
+			t.Fatalf("失败条目必须带原因: %+v", itemErr)
+		}
+	}
 }
