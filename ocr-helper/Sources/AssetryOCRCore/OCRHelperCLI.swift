@@ -47,7 +47,7 @@ public enum OCRHelperCLI {
         return exitCode
     }
 
-    /// 按 `op` 分发请求：本轮只实现 `ocr`，`thumb` 与未知操作一律 `unsupported`。
+    /// 按 `op` 分发请求：`ocr` 走 Apple Vision，`thumb` 走 Quick Look 缩略图，未知操作返回 `unsupported`。
     public static func dispatch(_ request: OCRRequest) -> (response: OCRResponse, exitCode: Int32) {
         switch request.op {
         case OCRProtocol.opOCR:
@@ -58,7 +58,20 @@ public enum OCRHelperCLI {
             let response = VisionOCRRecognizer.recognize(imageURL: URL(fileURLWithPath: path))
             return (response, response.status == "error" ? 1 : 0)
         case OCRProtocol.opThumb:
-            return (.failure(code: OCRProtocol.codeUnsupported, message: "缩略图操作尚未实现（S5 才支持）"), 1)
+            let path = request.path.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.isEmpty else {
+                return (.failure(code: OCRProtocol.codeIO, message: "thumb 请求缺少原文件路径"), 1)
+            }
+            let out = (request.out ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !out.isEmpty else {
+                return (.failure(code: OCRProtocol.codeIO, message: "thumb 请求缺少输出路径（out）"), 1)
+            }
+            // Go 侧传入的 out 是 `<thumbs>/<id>.jpg.tmp`；Helper 只负责写这个路径，最终改名由 Go 完成。
+            let response = ThumbnailGenerator.generateJPEG(
+                sourceURL: URL(fileURLWithPath: path),
+                outURL: URL(fileURLWithPath: out)
+            )
+            return (response, response.status == "error" ? 1 : 0)
         default:
             return (.failure(code: OCRProtocol.codeUnsupported, message: "不支持的操作：\(request.op)"), 1)
         }
