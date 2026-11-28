@@ -14,7 +14,7 @@ import (
 // ThumbJob 描述一次缩略图生成任务：复用 OCR Helper 协议（Op="thumb"），输出到库内 thumbs/ 目录。
 type ThumbJob struct {
 	ItemID       string
-	Revision     int64  // 条目版本：结果回传时若已变化则丢弃
+	Revision     int64  // 条目内存版本号（严格单调递增计数器）：结果回传时若已变化则丢弃
 	AbsolutePath string // 待生成缩略图的原始文件绝对路径
 	OutPath      string // Helper 写入的目标 jpg 路径（Go 侧落位前用 .tmp 中转）
 }
@@ -112,9 +112,17 @@ ORDER BY created_at ASC, id ASC LIMIT 1`,
 	}
 
 	claimed := s.baseItems[idx]
+	// 每次领取都分配一个全新的版本号：它同时充当「这次领取的令牌」，
+	// 旧任务的结果回传时版本必然不等，不会被当成当前任务的结果。
+	// 用严格单调递增的计数器而不是 updated_at 毫秒：同一毫秒内的多次内容变化用毫秒无法区分。
+	revision := s.bumpItemRevision(claimed.ID)
+	if s.thumbInflight == nil {
+		s.thumbInflight = make(map[string]int64)
+	}
+	s.thumbInflight[claimed.ID] = revision
 	return ThumbJob{
 		ItemID:       claimed.ID,
-		Revision:     claimed.UpdatedAt.UnixMilli(),
+		Revision:     revision,
 		AbsolutePath: absolutePath,
 		OutPath:      thumbStagingPath(loc, claimed.ID),
 	}, true, nil
@@ -138,18 +146,27 @@ func (s *LibraryStore) CompleteThumb(job ThumbJob, res OCRHelperResult, runErr e
 		// 条目已删除（软删除或彻底移除）：结果没有可落的对象，直接丢弃；
 		// 软删除行若还留着 processing，顺手放回 pending，撤回后仍会重新生成。
 		s.discardThumbStagingFile(job)
+		s.releaseThumbInflight(job)
 		return s.dropThumbResultForDeletedItem(job.ItemID)
 	}
 	item := s.baseItems[idx]
 
+	// 本次结果不是「当前在飞的领取」：更晚的领取已经接手这个条目，本次结果属于过期快照。
+	// 什么都不动（连共享的 .tmp 也不删，它可能已经是新任务写的输出）。
+	if !s.thumbJobOwnsClaim(job) {
+		return nil
+	}
+
 	// 状态已被重启恢复、手动重试等路径改写：这次结果属于过期快照
 	if item.ThumbStatus != OCRStatusProcessing {
 		s.discardThumbStagingFile(job)
+		s.releaseThumbInflight(job)
 		return nil
 	}
 	// 条目版本或文件路径在生成期间变了（编辑、重连、替换文件）：丢弃本次结果并重新排队
-	if job.Revision != item.UpdatedAt.UnixMilli() || job.AbsolutePath != s.thumbItemAbsolutePath(item) {
+	if job.Revision != s.itemRevision(item.ID) || job.AbsolutePath != s.thumbItemAbsolutePath(item) {
 		s.discardThumbStagingFile(job)
+		s.releaseThumbInflight(job)
 		return s.requeueStaleThumbResult(item)
 	}
 
@@ -161,7 +178,30 @@ func (s *LibraryStore) CompleteThumb(job ThumbJob, res OCRHelperResult, runErr e
 		return s.failThumb(job, item, err)
 	}
 	s.clearThumbAttempts(job.ItemID)
-	return s.setItemThumbStatus(job.ItemID, OCRStatusReady)
+	s.releaseThumbInflight(job)
+	if err := s.setItemThumbStatus(job.ItemID, OCRStatusReady); err != nil {
+		// 缩略图文件已落位但写数据库失败。此时绝不能把条目留在 processing：
+		// NextThumbJob 只领 pending，留在 processing 就永久卡死，没有任何自动/手动路径能救回来。
+		return s.rollbackThumbStatusToPending(job.ItemID, err)
+	}
+	return nil
+}
+
+// rollbackThumbStatusToPending 是「文件已改名成功、但写 ready 失败」的兜底：
+// 立即尝试把状态写回 pending，让 NextThumbJob 还能重新领到它重试；两次写库都失败才算真失败。
+// 注意：若数据库连接本身已不可用（连接已关/盘掉），pending 也写不进去，那是「数据库层面」不可救，
+// 不属于状态机漏洞；此时至少不吞错、并把内存状态校正为 pending，不把界面永久钉在生成中。
+func (s *LibraryStore) rollbackThumbStatusToPending(id string, readyErr error) error {
+	if pendingErr := s.setItemThumbStatus(id, OCRStatusPending); pendingErr == nil {
+		msg := fmt.Errorf("缩略图已落位但写入 ready 失败（已回退 pending 等待重试）: %w", readyErr)
+		s.MainBannerToast = msg.Error()
+		return msg
+	}
+	// 数据库彻底不可用：内存状态必须与 pending 一致，否则界面会永远显示「生成中」
+	s.forceThumbStatusInMemory(id, OCRStatusPending)
+	msg := fmt.Errorf("缩略图已落位但写入 ready 失败（%v），且回退 pending 也失败（数据库当前不可用，下次写库成功后由重启复位兜底）", readyErr)
+	s.MainBannerToast = msg.Error()
+	return msg
 }
 
 // RetryThumb 清零重试计数并将条目缩略图状态置回 pending，供检查器/卡片手动重试按钮调用。
@@ -205,6 +245,8 @@ func (s *LibraryStore) ResetInterruptedThumb() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	// 软删除行的 processing 也一起复位：撤回之后仍能重新生成，不会永久卡在生成中。
+	// 这里刻意不加 kind/rel_path/deleted_at 任何附加条件——只要库里还写着 processing 就一律收回 pending，
+	// 否则任何一条边界状态（软删除行、被改成 processing 的非适用条目）都会成为永久卡死的漏洞。
 	// 不改 updated_at：缩略图状态变化不是内容变化，不该让在飞的 OCR 任务误判版本过期。
 	res, err := s.db.Execute(ctx, `UPDATE items SET thumb_status = ? WHERE thumb_status = ?`,
 		string(OCRStatusPending), string(OCRStatusProcessing))
@@ -225,6 +267,8 @@ func (s *LibraryStore) ResetInterruptedThumb() error {
 	}
 	// 被中断的领取不算一次真实尝试：清零内存重试计数，重开后仍享受「自动重试 1 次」
 	clear(s.thumbAttemptsByID)
+	// 上次进程的在飞任务随进程一起消失，内存里的归属记录一并作废
+	clear(s.thumbInflight)
 	if res.Changes > 0 || memoryChanged > 0 {
 		s.invalidateSearchCache()
 	}
@@ -337,6 +381,35 @@ func (s *LibraryStore) setItemThumbStatus(id string, status OCRStatusKind) error
 	return nil
 }
 
+// forceThumbStatusInMemory 只改内存条目状态（不写库），用于数据库不可用时保证界面不停在「生成中」。
+func (s *LibraryStore) forceThumbStatusInMemory(id string, status OCRStatusKind) {
+	idx := slices.IndexFunc(s.baseItems, func(a AssetItem) bool { return a.ID == id })
+	if idx < 0 {
+		return
+	}
+	s.baseItems[idx].ThumbStatus = status
+	s.baseItems[idx].ThumbPath = thumbDisplayPath(s.CurrentLocation, s.baseItems[idx], status)
+}
+
+// thumbJobOwnsClaim 判断这次回传是否仍是该条目当前在飞的领取（更晚的领取会覆盖归属记录）。
+func (s *LibraryStore) thumbJobOwnsClaim(job ThumbJob) bool {
+	if s.thumbInflight == nil {
+		return false
+	}
+	rev, ok := s.thumbInflight[job.ItemID]
+	return ok && rev == job.Revision
+}
+
+// releaseThumbInflight 释放条目在飞归属；只释放属于自己的那一次领取。
+func (s *LibraryStore) releaseThumbInflight(job ThumbJob) {
+	if s.thumbInflight == nil {
+		return
+	}
+	if rev, ok := s.thumbInflight[job.ItemID]; ok && rev == job.Revision {
+		delete(s.thumbInflight, job.ItemID)
+	}
+}
+
 // promoteThumbFile 把 Helper 写好的 <id>.jpg.tmp 原子改名成 <id>.jpg。
 func (s *LibraryStore) promoteThumbFile(job ThumbJob) error {
 	tmpPath := strings.TrimSpace(job.OutPath)
@@ -366,6 +439,7 @@ func (s *LibraryStore) promoteThumbFile(job ThumbJob) error {
 // failThumb 记录一次缩略图失败：首次失败自动回 pending 重试，第二次才 failed。
 func (s *LibraryStore) failThumb(job ThumbJob, item AssetItem, cause error) error {
 	s.discardThumbStagingFile(job)
+	s.releaseThumbInflight(job)
 	if cause == nil {
 		cause = errors.New("缩略图 Helper 调用失败")
 	}

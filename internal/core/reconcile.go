@@ -81,9 +81,13 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 		return result, fmt.Errorf("当前库处于只读保护模式，对账已跳过")
 	}
 
+	// 扫描必须是完整快照：任何无法归类的 stat/读取错误都让整次对账中止，
+	// 绝不用不完整快照去对比（否则会把只是没扫到的条目误标缺失、文件恢复后又重复新增）。
 	disks, err := scanLibraryFiles(loc)
 	if err != nil {
-		return result, err
+		msg := fmt.Errorf("库扫描未完成，本次对账已中止（库内记录未做任何改动）: %w", err)
+		s.MainBannerToast = msg.Error()
+		return result, msg
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -99,45 +103,85 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 	var disappeared []reconcileRow
 	changed := false
 
-	// 2. 逐条比对数据库记录与磁盘现状
+	// rowSync 是一条待应用的条目变更计划（正文在写库前就读好，读不到就让整次对账中止）。
+	type rowSync struct {
+		row           reconcileRow
+		disk          diskFileStat
+		restored      bool   // 之前是缺失态，本次重新出现
+		requeue       bool   // 需要重排 OCR/缩略图（内容确实变了）
+		body          string // 新的可搜索正文（requeue 为 true 时读好）
+		inodeBaseline bool   // 只补写 inode 基线，内容没变
+	}
+
+	// 2. 第一遍只读比对：先把所有待重排条目的新正文读完，任何一篇读不出来就整次中止，
+	//    绝不用空正文覆盖已有 body/FTS（正文读取失败不是「文件没有正文」）。
+	var plans []rowSync
 	for _, row := range rows {
 		disk, ok := disks[row.relPath]
-		if ok {
-			present[row.relPath] = true
-			switch {
-			case row.missing:
-				// 重新出现：清除缺失标记，内容确实变了才重排 OCR/缩略图
-				requeue := rowContentChanged(row, disk)
-				if err := s.reconcileSyncStat(ctx, ds, row, disk, requeue, nowMs); err != nil {
-					return result, err
-				}
-				if requeue {
-					s.clearThumbAttempts(dbItemID(row.id))
-				}
-				result.Restored++
-				changed = true
-			case rowContentChanged(row, disk):
-				// size/mtime（或同路径 inode）变化：刷新字段并重排 OCR/缩略图
-				if err := s.reconcileSyncStat(ctx, ds, row, disk, true, nowMs); err != nil {
-					return result, err
-				}
-				s.clearThumbAttempts(dbItemID(row.id))
-				result.Updated++
-				changed = true
-			case row.inode == 0 && disk.inode != 0:
-				// 旧记录没写过 inode：本轮首次启用 inode，只补基线不重排（内容没变）
-				if err := ds.reconcileSetInodeBaseline(ctx, row.id, disk); err != nil {
-					return result, err
-				}
+		if !ok {
+			if !row.missing {
+				disappeared = append(disappeared, row)
 			}
 			continue
 		}
-		if !row.missing {
-			disappeared = append(disappeared, row)
+		present[row.relPath] = true
+		switch {
+		case row.missing:
+			// 重新出现：清除缺失标记，内容确实变了才重排 OCR/缩略图
+			plan := rowSync{row: row, disk: disk, restored: true, requeue: rowContentChanged(row, disk)}
+			if plan.requeue {
+				body, err := readBodyForKind(row.kind, disk.absPath)
+				if err != nil {
+					return result, fmt.Errorf("条目「%s」内容已变化但正文读取失败，本次对账已中止（未覆盖旧索引）: %w", row.name, err)
+				}
+				plan.body = body
+			}
+			plans = append(plans, plan)
+		case rowContentChanged(row, disk):
+			// size/mtime（或同路径 inode）变化：刷新字段并重排 OCR/缩略图
+			body, err := readBodyForKind(row.kind, disk.absPath)
+			if err != nil {
+				return result, fmt.Errorf("条目「%s」内容已变化但正文读取失败，本次对账已中止（未覆盖旧索引）: %w", row.name, err)
+			}
+			plans = append(plans, rowSync{row: row, disk: disk, requeue: true, body: body})
+		case row.inode == 0 && disk.inode != 0:
+			// 旧记录没写过 inode：本轮首次启用 inode，只补基线不重排（内容没变）
+			plans = append(plans, rowSync{row: row, disk: disk, inodeBaseline: true})
 		}
 	}
 
-	// 3. 磁盘上有、库里没有的文件：先尝试按 inode+size+mtime 识别为改名，再当作新增
+	// 3. 第二遍落库
+	for _, plan := range plans {
+		id := dbItemID(plan.row.id)
+		switch {
+		case plan.inodeBaseline:
+			if err := ds.reconcileSetInodeBaseline(ctx, plan.row.id, plan.disk); err != nil {
+				return result, err
+			}
+		case plan.requeue:
+			if err := s.reconcileSyncStat(ctx, ds, plan.row, plan.disk, plan.body, nowMs); err != nil {
+				return result, err
+			}
+			// 条目内容认定已变：缩略图任务的版本号必须前进，旧内容的在飞结果一律作废
+			s.bumpItemRevision(id)
+			s.clearThumbAttempts(id)
+			if plan.restored {
+				result.Restored++
+			} else {
+				result.Updated++
+			}
+			changed = true
+		default:
+			// 重新出现且内容没变：只清缺失标记并刷新 stat 字段
+			if err := ds.reconcileRestoreOnly(ctx, plan.row.id, plan.disk, nowMs); err != nil {
+				return result, err
+			}
+			result.Restored++
+			changed = true
+		}
+	}
+
+	// 4. 磁盘上有、库里没有的文件：先尝试按 inode+size+mtime 识别为改名，再当作新增
 	newFiles := make([]diskFileStat, 0, len(disks))
 	for rel, disk := range disks {
 		if present[rel] {
@@ -170,6 +214,8 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 			if err := ds.reconcileRenameItem(ctx, disappeared[match], disk, nowMs); err != nil {
 				return result, err
 			}
+			// 改名换了条目指向的文件位置：在飞的缩略图结果必须作废
+			s.bumpItemRevision(dbItemID(disappeared[match].id))
 			result.Renamed++
 			changed = true
 			continue
@@ -181,7 +227,7 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 		changed = true
 	}
 
-	// 4. 确实消失的文件：只标记 missing，记录与标签/备注/OCR 全部保留
+	// 5. 确实消失的文件：只标记 missing，记录与标签/备注/OCR 全部保留
 	for i, row := range disappeared {
 		if renamed[i] {
 			continue
@@ -204,17 +250,20 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 
 // scanLibraryFiles 遍历库根下全部资产文件（跳过 .assetry 元数据目录）并只取 stat 信息。
 // 目录符号链接不跟随（防循环）；文件符号链接只在真实目标仍落在库内时才计入，与 ingest 的库内判定一致。
+//
+// 快照必须是完整的：返回的这个 map 会被 Reconcile 当作「磁盘上现在有什么」的唯一事实，
+// 只要有一条记录没扫到就会被标成缺失。因此这里只允许两类「主动跳过」——.assetry 元数据目录与 .DS_Store；
+// 另外只把「确定不存在」（fs.ErrNotExist，例如扫描过程中文件被外部删掉）当作该文件不在快照里。
+// 其余任何错误（权限不足、I/O 错误、符号链接无法解析等无法归类的失败）都必须让整个函数返回错误，
+// 由 Reconcile 直接中止本次对账、不写任何库变更——宁可这次不对账，也不能拿不完整快照去改库。
 func scanLibraryFiles(loc LibraryLocation) (map[string]diskFileStat, error) {
 	metaDir := loc.MetaDirPath()
 	found := make(map[string]diskFileStat)
 
 	walkErr := filepath.WalkDir(loc.RootPath, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
-			// 单个目录/文件读不到（权限等）不中断整次对账：跳过它，其余照常
-			if entry != nil && entry.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
+			// 目录读不出来（权限等）或路径本身无法分类：中止整次扫描，绝不当成「文件不存在」
+			return fmt.Errorf("读取路径「%s」失败: %w", path, err)
 		}
 		if path == loc.RootPath {
 			return nil
@@ -231,12 +280,23 @@ func scanLibraryFiles(loc LibraryLocation) (map[string]diskFileStat, error) {
 		}
 
 		info, statErr := os.Stat(path) // 跟随符号链接取真实目标
-		if statErr != nil || info.IsDir() || !info.Mode().IsRegular() {
+		if statErr != nil {
+			if errors.Is(statErr, fs.ErrNotExist) {
+				// 确定不存在（扫描期间被外部删除 / 悬空符号链接）：不进快照，交给 Reconcile 按「消失」处理
+				return nil
+			}
+			return fmt.Errorf("读取文件「%s」状态失败: %w", path, statErr)
+		}
+		if info.IsDir() || !info.Mode().IsRegular() {
+			// 指向目录的符号链接、设备文件、FIFO 等不是资产内容
 			return nil
 		}
 		if entry.Type()&fs.ModeSymlink != 0 {
 			within, withinErr := RealPathWithinLibrary(loc, path)
-			if withinErr != nil || !within {
+			if withinErr != nil {
+				return fmt.Errorf("解析符号链接「%s」失败: %w", path, withinErr)
+			}
+			if !within {
 				// 库外目标由 ingest 走托管复制，不在这里当 in_place 索引
 				return nil
 			}
@@ -289,12 +349,9 @@ func ocrStatusForFileKind(kind AssetKind) OCRStatusKind {
 	return OCRStatusNotApplicable
 }
 
-// reconcileSyncStat 刷新条目的 stat 字段并清除缺失标记；requeue 为 true 时同时把 OCR/缩略图重排为 pending。
-func (s *LibraryStore) reconcileSyncStat(ctx context.Context, ds *dbStore, row reconcileRow, disk diskFileStat, requeue bool, nowMs int64) error {
-	if !requeue {
-		return ds.reconcileRestoreOnly(ctx, row.id, disk, nowMs)
-	}
-	body := extractBodyForKind(row.kind, disk.absPath, nil)
+// reconcileSyncStat 刷新条目的 stat 字段并清除缺失标记，同时把 OCR/缩略图重排为 pending。
+// body 必须由调用方先读好（读取失败要在写库前就中止），这里绝不自己吞掉读取错误写空正文。
+func (s *LibraryStore) reconcileSyncStat(ctx context.Context, ds *dbStore, row reconcileRow, disk diskFileStat, body string, nowMs int64) error {
 	ocrKind := ocrStatusForFileKind(row.kind)
 	fts, err := ds.reconcileFTSStatements(ctx, row, row.name, body, OCRStatus{Kind: ocrKind})
 	if err != nil {
@@ -348,11 +405,16 @@ func (s *LibraryStore) reconcileInsertItem(disk diskFileStat) error {
 	}
 	kind := AssetKindFromFileExt(ext)
 
+	// 正文读不到时绝不建条目：宁可这次不登记，也不留一条永远搜不到内容的记录
+	body, err := readBodyForKind(kind, disk.absPath)
+	if err != nil {
+		return fmt.Errorf("新增文件「%s」正文读取失败，本次对账已中止: %w", disk.relPath, err)
+	}
 	item, err := s.buildFileItemForDB(disk.absPath, base, ext, kind, title, info)
 	if err != nil {
 		return err
 	}
-	rec := itemRecordFor(item, "in_place", disk.relPath, title, ext, info, disk.absPath, "", extractBodyForKind(kind, disk.absPath, nil))
+	rec := itemRecordFor(item, "in_place", disk.relPath, title, ext, info, disk.absPath, "", body)
 	saved, err := s.insertItemRecord(rec)
 	if err != nil {
 		return fmt.Errorf("新增对账条目失败（%s）: %w", disk.relPath, err)

@@ -365,3 +365,214 @@ func TestS5ReconcileBlockedOnReadOnlyLibrary(t *testing.T) {
 		t.Fatalf("只读对账不得新增条目: got %d", got)
 	}
 }
+
+// s5ChmodUnreadable 把路径改成不可读（文件/目录都适用），并确认当前环境真的会拒绝读取：
+// root 或忽略权限位的沙箱里 chmod 0 依然可读，这时无法构造真实权限失败，只能如实跳过。
+func s5ChmodUnreadable(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("读取测试路径状态失败: %v", err)
+	}
+	original := info.Mode().Perm()
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatalf("设置不可读权限失败: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, original) })
+
+	if info.IsDir() {
+		if _, err := os.ReadDir(path); err == nil {
+			t.Skipf("当前环境忽略目录权限位（通常是以 root 运行），无法构造真实的不可读目录，跳过错权限用例: %s", path)
+		}
+		return
+	}
+	if f, err := os.Open(path); err == nil {
+		f.Close()
+		t.Skipf("当前环境忽略文件权限位（通常是以 root 运行），无法构造真实的不可读文件，跳过权限用例: %s", path)
+	}
+}
+
+// TestS5ScanLibraryFailsOnUnreadableSubdir 覆盖扫描容错：子目录不可读时扫描必须整体报错，
+// 而不是跳过该目录、返回一份「看起来文件都不见了」的不完整快照。
+func TestS5ScanLibraryFailsOnUnreadableSubdir(t *testing.T) {
+	store := newTestLibraryStore(t)
+	loc := *store.CurrentLocation
+	subDir := filepath.Join(loc.RootPath, "子目录")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("创建子目录失败: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "在库里.png"), s4PNGBytes(), 0o644); err != nil {
+		t.Fatalf("写入子目录文件失败: %v", err)
+	}
+	s5ChmodUnreadable(t, subDir)
+
+	found, err := scanLibraryFiles(loc)
+	if err == nil {
+		t.Fatalf("子目录不可读时扫描必须返回错误，实际拿到 %d 条快照", len(found))
+	}
+	if found != nil {
+		t.Fatalf("扫描失败时不得返回任何快照: %+v", found)
+	}
+	if !strings.Contains(err.Error(), "读取路径") {
+		t.Fatalf("错误信息应指明读取路径失败: %v", err)
+	}
+}
+
+// TestS5ReconcileAbortsWhenScanIncomplete 覆盖「扫描局部失败 → 整次对账中止、不写任何库变更」：
+// 不可读子目录里的条目绝不能被误标缺失，子目录外的未登记文件也不能被误新增。
+func TestS5ReconcileAbortsWhenScanIncomplete(t *testing.T) {
+	store := newTestLibraryStore(t)
+	loc := *store.CurrentLocation
+	subDir := filepath.Join(loc.RootPath, "子目录")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("创建子目录失败: %v", err)
+	}
+	insideID := s5IngestInPlaceFile(t, store, "子目录/笔记.txt", []byte("子目录里的正文"))
+	if res, err := store.Reconcile(); err != nil || res != (ReconcileResult{}) {
+		t.Fatalf("基线对账应无变更: res=%+v err=%v", res, err)
+	}
+	// 子目录外另有一个未登记文件：一旦真去对比磁盘，它会被当成新增（这正是要避免的副作用）
+	if err := os.WriteFile(filepath.Join(loc.RootPath, "未登记.txt"), []byte("没进过库"), 0o644); err != nil {
+		t.Fatalf("写入未登记文件失败: %v", err)
+	}
+
+	itemsBefore := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE deleted_at IS NULL`)
+	s5ChmodUnreadable(t, subDir)
+
+	res, err := store.Reconcile()
+	if err == nil {
+		t.Fatalf("子目录不可读时对账必须报错中止，实际成功: %+v", res)
+	}
+	if res != (ReconcileResult{}) {
+		t.Fatalf("中止的对账不得报告任何变更计数: %+v", res)
+	}
+	if got := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE deleted_at IS NULL`); got != itemsBefore {
+		t.Fatalf("中止的对账不得新增/删除条目: got %d want %d", got, itemsBefore)
+	}
+	if got := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE missing <> 0`); got != 0 {
+		t.Fatalf("中止的对账不得把任何条目标成缺失: got %d 条", got)
+	}
+	if got := queryInt(t, store, `SELECT missing FROM items WHERE id = ?`, parseDBID(insideID)); got != 0 {
+		t.Fatalf("不可读子目录里的条目必须保持 missing=0: got %d", got)
+	}
+	if got := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE rel_path = ?`, "未登记.txt"); got != 0 {
+		t.Fatalf("中止的对账不得把未登记文件新增进库: got %d", got)
+	}
+	if !strings.Contains(store.MainBannerToast, "对账已中止") {
+		t.Fatalf("中止对账必须如实提示用户: %q", store.MainBannerToast)
+	}
+
+	// 权限恢复后对账回到正常路径：子目录条目仍存在，未登记文件这一次才被新增
+	if err := os.Chmod(subDir, 0o755); err != nil {
+		t.Fatalf("恢复子目录权限失败: %v", err)
+	}
+	res, err = store.Reconcile()
+	if err != nil {
+		t.Fatalf("权限恢复后对账应成功: %v", err)
+	}
+	if res.Added != 1 || res.Missing != 0 {
+		t.Fatalf("权限恢复后应只新增那个未登记文件: %+v", res)
+	}
+	if got := queryInt(t, store, `SELECT missing FROM items WHERE id = ?`, parseDBID(insideID)); got != 0 {
+		t.Fatalf("恢复后子目录条目仍应存在且非缺失: got %d", got)
+	}
+}
+
+// TestS5ScanLibraryFailsOnUnresolvablePath 覆盖「无法归类的 stat 错误」：库内出现无法解析的路径
+// （这里用符号链接自环制造真实 ELOOP）时，扫描必须报错中止，而不是把它当作「文件不存在」。
+func TestS5ScanLibraryFailsOnUnresolvablePath(t *testing.T) {
+	store := newTestLibraryStore(t)
+	loc := *store.CurrentLocation
+	if err := os.WriteFile(filepath.Join(loc.RootPath, "正常.txt"), []byte("正常正文"), 0o644); err != nil {
+		t.Fatalf("写入正常文件失败: %v", err)
+	}
+	if res, err := store.Reconcile(); err != nil || res.Added != 1 {
+		t.Fatalf("基线对账应新增正常文件: res=%+v err=%v", res, err)
+	}
+
+	loopPath := filepath.Join(loc.RootPath, "自环")
+	if err := os.Symlink(loopPath, loopPath); err != nil {
+		t.Fatalf("创建符号链接自环失败: %v", err)
+	}
+	res, err := store.Reconcile()
+	if err == nil {
+		t.Fatalf("存在无法解析的路径时对账必须报错中止: %+v", res)
+	}
+	if res != (ReconcileResult{}) {
+		t.Fatalf("中止的对账不得报告任何变更: %+v", res)
+	}
+	if got := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE missing <> 0`); got != 0 {
+		t.Fatalf("中止的对账不得标记缺失: got %d", got)
+	}
+
+	// 路径修好后对账恢复（不残留任何污染）
+	if err := os.Remove(loopPath); err != nil {
+		t.Fatalf("移除符号链接自环失败: %v", err)
+	}
+	if res, err := store.Reconcile(); err != nil || res != (ReconcileResult{}) {
+		t.Fatalf("路径修好后对账应无变更: res=%+v err=%v", res, err)
+	}
+}
+
+// TestS5ReconcileKeepsOldBodyWhenBodyUnreadable 覆盖「正文读取失败不得用空正文覆盖旧索引」：
+// 内容变化了但正文读不出来时，整次对账中止，旧 body / FTS / stat 字段原样保留。
+func TestS5ReconcileKeepsOldBodyWhenBodyUnreadable(t *testing.T) {
+	store := newTestLibraryStore(t)
+	loc := *store.CurrentLocation
+	const oldBody = "第一版正文：这段文字必须留在索引里"
+	id := s5IngestInPlaceFile(t, store, "笔记.txt", []byte(oldBody))
+	if res, err := store.Reconcile(); err != nil || res != (ReconcileResult{}) {
+		t.Fatalf("基线对账应无变更: res=%+v err=%v", res, err)
+	}
+	if got := queryText(t, store, `SELECT body FROM items WHERE id = ?`, parseDBID(id)); got != oldBody {
+		t.Fatalf("基线正文落库错误: got %q", got)
+	}
+	sizeBefore := queryInt(t, store, `SELECT size FROM items WHERE id = ?`, parseDBID(id))
+
+	// 外部改写内容（size 变化，对账会判成「内容变了」），随后把文件改成不可读
+	abs := filepath.Join(loc.RootPath, "笔记.txt")
+	newBody := oldBody + " ——第二版追加内容"
+	if err := os.WriteFile(abs, []byte(newBody), 0o644); err != nil {
+		t.Fatalf("改写测试文件失败: %v", err)
+	}
+	s5ChmodUnreadable(t, abs)
+
+	res, err := store.Reconcile()
+	if err == nil {
+		t.Fatalf("正文读取失败时对账必须报错中止，实际成功: %+v", res)
+	}
+	if !strings.Contains(err.Error(), "正文读取失败") {
+		t.Fatalf("错误信息应说明正文读取失败: %v", err)
+	}
+
+	// 旧正文、旧 FTS、旧 stat 字段都必须原样保留
+	if got := queryText(t, store, `SELECT body FROM items WHERE id = ?`, parseDBID(id)); got != oldBody {
+		t.Fatalf("正文读取失败时绝不能覆盖旧正文: got %q", got)
+	}
+	if got := queryInt(t, store, `SELECT size FROM items WHERE id = ?`, parseDBID(id)); got != sizeBefore {
+		t.Fatalf("中止的条目不得更新 size: got %d want %d", got, sizeBefore)
+	}
+	store.SearchQuery = "第一版正文"
+	if hits := store.FilteredItems(); len(hits) != 1 || hits[0].ID != id {
+		t.Fatalf("旧正文必须仍可被搜索命中: %+v", hits)
+	}
+	store.SearchQuery = ""
+	if got := s4FindItem(t, store, id).OCR.Kind; got != OCRStatusNotApplicable {
+		t.Fatalf("中止的条目不得改动 OCR 状态: got %q", got)
+	}
+
+	// 权限恢复后对账成功，正文才会被新内容替换
+	if err := os.Chmod(abs, 0o644); err != nil {
+		t.Fatalf("恢复文件权限失败: %v", err)
+	}
+	res, err = store.Reconcile()
+	if err != nil {
+		t.Fatalf("权限恢复后对账应成功: %v", err)
+	}
+	if res.Updated != 1 {
+		t.Fatalf("权限恢复后应识别到 1 条内容变化: %+v", res)
+	}
+	if got := queryText(t, store, `SELECT body FROM items WHERE id = ?`, parseDBID(id)); got != newBody {
+		t.Fatalf("恢复后正文应更新为新内容: got %q", got)
+	}
+}
