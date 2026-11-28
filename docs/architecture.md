@@ -256,3 +256,31 @@ CREATE UNIQUE INDEX idx_items_rel_path
 2. **检索复用**：搜索框输入 → Go 切分中文单字 → FTS5 短语查询 → join `items` → 主窗瀑布流 → 选中在检查器展示备注/Prompt、复制或向外拖出。
 3. **删除撤销**：删除 → 系统废纸篓 + 软删除 → 撤回 → 文件回原路径、数据库恢复同 id 标签/备注/OCR。
 4. **对账恢复**：库打开 → 后台 stat 扫描 → 新增/缺失/改名/变更分别处理 → 库离线则只读等待恢复。
+
+## 六、浏览器扩展架构（v0.2）
+
+> 对应方案：`docs/specs/004-browser-bridge-x-bookmark-sync.md`。纯原生 JS、Manifest V3、零构建依赖，Chrome 与 Edge 共用 `browser-extension/` 目录。
+
+```mermaid
+flowchart LR
+    XTap["content/x-tap.js<br/>(x.com MAIN · document_start)<br/>Hook fetch/XHR · 签名 postMessage"] -->|"同源防伪 postMessage"| XBridge["content/x-bridge.js<br/>(x.com ISOLATED · document_start)<br/>验签 · 解析 TimelineAddEntries · 慢速滚动"]
+    Popup["popup.html / popup.js<br/>配对 / 端口 / 同步控制 / 限流倒计时"] <-->|"chrome.runtime / tabs"| SW["background.js (Service Worker)<br/>Token · 去重拆卡 · 原图拉取 · 右键/快捷键"]
+    XBridge -->|"chrome.runtime.sendMessage"| SW
+    SW -->|"127.0.0.1:&lt;port&gt; /v1/*"| Bridge["assetry 本地桥接服务"]
+```
+
+### 6.1 文件与职责
+
+| 文件 | 运行环境 | 职责 |
+|---|---|---|
+| `browser-extension/manifest.json` | 清单 | MV3 最小权限（`storage`/`activeTab`/`contextMenus` + 顶层 `commands`；`host_permissions` 限定 `x.com`/`twitter.com`/`pbs.twimg.com`/`127.0.0.1`） |
+| `browser-extension/content/x-tap.js` | `MAIN` · `document_start` | 缓存原生 API 后非阻塞 Hook `window.fetch` 与 `XMLHttpRequest.prototype`，匹配 `Bookmarks`/`BookmarkFolderTimeline`，附带限流响应头通过签名同源 `postMessage` 转发 |
+| `browser-extension/content/x-bridge.js` | `ISOLATED` · `document_start` | 生成一次性 256-bit 随机信道 ID 与签名种子（DOM 载体读后即焚），校验来源/单调序号/SHA-256 签名，解析 `TimelineAddEntries`（`sortIndex` 重排、`note_tweet` 长文、引用帖、原图/视频媒体、文件夹名），并执行 2.5~4s 随机抖动慢速滚动 |
+| `browser-extension/background.js` | Service Worker | 管理本地端口（默认 `41627`）与配对 Token；直连 `/v1/health`、`/v1/pair`、`/v1/status`、`/v1/items/clip`、`/v1/x/bookmarks/check`、`/v1/x/bookmarks/sync`；实现高清原图下载、按图拆卡（`<tweet_id>#<序号>`）、视频/GIF 仅传封面与原推链接、分片防超限、限流暂停与中文错误提示 |
+| `browser-extension/popup.html` / `popup.css` / `popup.js` | 扩展弹窗 | 展示桌面端与库状态、发起「连接 assetry」配对、编辑本地端口、触发「快速增量同步 / 全量同步 / 停止」、展示 X 限流冷却倒计时与同步统计 |
+| `browser-extension/icons/icon-{16,48,128}.png` | 图标资产 | 标准 16/48/128 像素 PNG 图标 |
+
+### 6.2 安全与接口边界
+
+- **防伪信道**：`x-bridge.js` 与 `x-tap.js` 在 `document_start` 完成一次性随机 `channelId` + `channelSeed` 交接并立即擦除 DOM 属性；后续 `window.postMessage` 严格限定 `window.location.origin`（禁用 `"*"`），每条消息附带严格递增 `seq` 与 SHA-256 签名，防止页面脚本重放或冒充触发同步。
+- **限流与早停**：命中 HTTP `429` 或 `x-rate-limit-remaining <= 5` 立即停止自动滚动并在弹窗展示倒计时，被动监听保持运行；快速增量模式下当整页推文全部命中 `check` 返回的 `existing_ids` 时自动早停。
