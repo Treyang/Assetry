@@ -90,6 +90,9 @@ type AppController struct {
 	// 对账调用覆盖（生产默认直连 a.store.Reconcile，仅单测替换）
 	reconcileOverride func() (core.ReconcileResult, error)
 
+	// v0.2 浏览器扩展本地桥接（状态只在主线程读写）
+	bridge bridgeState
+
 	// 删除成功提示的定时关闭：令牌递增让旧定时器不影响后续提示
 	bannerDismissGeneration atomic.Uint64
 
@@ -127,6 +130,8 @@ func Run(opts LaunchOptions) error {
 	mygo.App.OnWindowAllClosed(func() {})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		ctrl.quitting = true
+		// 先关本地桥接：待确认的配对按拒绝处理，绝不在库连接关闭后还接请求
+		ctrl.stopBridgeServer()
 		ctrl.store.Close() // 退出前执行 WAL checkpoint 并关闭数据库连接
 	})
 
@@ -140,6 +145,7 @@ func Run(opts LaunchOptions) error {
 	mygo.App.WhenReady(func() {
 		ctrl.setupAppMenu()
 		ctrl.setupWindows()
+		ctrl.startBridgeServer()
 
 		if opts.ForceOnboarding || ctrl.store.ShowOnboardingWindow {
 			ctrl.showOnboardingWindow()
@@ -168,6 +174,7 @@ func (a *AppController) setupAppMenu() {
 				{Label: "打开 assetry 主窗口", Accelerator: "CmdOrCtrl+O", Click: func(*mygo.MenuItem, *mygo.Window) { a.openPrimarySurface() }},
 				{Label: "展开 / 收起顶部刘海", Accelerator: "CmdOrCtrl+K", Click: func(*mygo.MenuItem, *mygo.Window) { a.toggleNotchPreview() }},
 				{Label: "切换或选择资产库目录…", Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) { a.openOnboardingWindow() }},
+				{Label: "断开浏览器扩展连接", Click: func(*mygo.MenuItem, *mygo.Window) { a.disconnectBrowserExtensions() }},
 				mygo.Separator(),
 				{Role: mygo.RoleClose},
 			},

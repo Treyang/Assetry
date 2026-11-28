@@ -88,6 +88,13 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 				a.renderQuickNoteModal(c)
 			})
 		}
+
+		// 浏览器扩展配对确认卡：放在最上层，库未挂载/离线时也必须能看到
+		if a.bridge.pairing != nil {
+			ui.Overlay(c, func() {
+				a.renderBridgePairingCard(c)
+			})
+		}
 	})
 }
 
@@ -965,6 +972,43 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							})
 						})
 					}
+				})
+			})
+		})
+	})
+}
+
+// renderBridgePairingCard 渲染浏览器扩展配对确认卡（覆盖式卡片，用户必须明确允许或拒绝）。
+func (a *AppController) renderBridgePairingCard(c *ui.Context) {
+	prompt := a.bridge.pairing
+	if prompt == nil {
+		return
+	}
+	ui.Column(c.Key("bridge-pair-overlay")).Fill().Center().Padding(24).Background(ui.RGBA(0, 0, 0, 0.28)).Children(func() {
+		card := ui.Column(c.Key("bridge-pair-card")).Width(440).Padding(22).Gap(12).
+			Radius(14).Background(ColorWhite).Border(1, ColorInputBorder)
+		card.Children(func() {
+			ui.Text(c, "浏览器扩展请求连接 assetry").FontSize(15).Bold().TextColor(ColorTextPrimary)
+			ui.Text(c, fmt.Sprintf("%s · %s", prompt.clientName, prompt.extensionID)).
+				FontSize(11).NoWrap().TextColor(ColorTextMuted)
+			ui.Text(c, "允许后该扩展可以读取本机库状态、发送网页收藏与同步 X 书签。配对令牌只保存在这台电脑上，可随时在菜单「断开浏览器扩展连接」里撤销。").
+				FontSize(12).LineHeight(1.45).Wrap().TextColor(ColorTextMuted)
+			ui.Row(c).FillWidth().Gap(8).Children(func() {
+				allow := ui.Box(c.Key("bridge-pair-allow")).Grow(1).Padding(8, 10).Radius(8).
+					Background(ColorTeal).Center().Cursor(ui.CursorPointer)
+				if allow.Clicked() {
+					a.resolveBridgePairing(true)
+				}
+				allow.Children(func() {
+					ui.Text(c, "允许连接").FontSize(12).Bold().TextColor(ColorWhite).NoWrap()
+				})
+				deny := ui.Box(c.Key("bridge-pair-deny")).Grow(1).Padding(8, 10).Radius(8).
+					Background(ColorWhite).Border(1, ColorInputBorder).Center().Cursor(ui.CursorPointer)
+				if deny.Clicked() {
+					a.resolveBridgePairing(false)
+				}
+				deny.Children(func() {
+					ui.Text(c, "拒绝").FontSize(12).TextColor(ColorTextPrimary).NoWrap()
 				})
 			})
 		})

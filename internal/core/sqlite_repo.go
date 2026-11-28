@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -38,7 +39,7 @@ func preflightExistingSQLiteHeader(dbPath string) error {
 }
 
 // DatabaseUserVersion 当前库结构版本；历史迁移脚本一旦落盘严禁修改。
-const DatabaseUserVersion = 1
+const DatabaseUserVersion = 2
 
 // v1MigrationStatements 按执行顺序逐条列出 V1 建表与建索引语句（每条 Statement 只放单条 SQL）。
 var v1MigrationStatements = []sqlite.Statement{
@@ -95,7 +96,16 @@ var v1MigrationStatements = []sqlite.Statement{
 	{SQL: `CREATE UNIQUE INDEX idx_items_rel_path ON items(rel_path) WHERE rel_path IS NOT NULL AND deleted_at IS NULL`},
 }
 
-// SelfCheck 无头健康自检：真实加载 mygo/plugins/sqlite，在 :memory: 跑通 V1 建表迁移并执行 quick_check。
+// v2MigrationStatements V2 增量迁移：为浏览器扩展桥接与 X 书签同步增加外部来源列与幂等唯一索引。
+// 与 V1 相同，每条 Statement 只放单条 SQL；历史 V1 脚本不得改动。
+var v2MigrationStatements = []sqlite.Statement{
+	{SQL: `ALTER TABLE items ADD COLUMN external_source TEXT`},
+	{SQL: `ALTER TABLE items ADD COLUMN external_id TEXT`},
+	{SQL: `ALTER TABLE items ADD COLUMN external_meta TEXT`},
+	{SQL: `CREATE UNIQUE INDEX idx_items_external_ref ON items(external_source, external_id) WHERE external_source IS NOT NULL AND external_id IS NOT NULL AND deleted_at IS NULL`},
+}
+
+// SelfCheck 无头健康自检：真实加载 mygo/plugins/sqlite，在 :memory: 跑通 V1→V2 迁移并执行 quick_check。
 func SelfCheck() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -136,34 +146,228 @@ func applyConnectionPragmas(ctx context.Context, db *sqlite.DB) error {
 	return nil
 }
 
-// MigrateDatabase 按 user_version 执行尚未应用的迁移；user_version 使用字面量语句写入（不支持占位符）。
+// MigrateDatabase 按 user_version 执行尚未应用的迁移；版本号用字面量语句写入（PRAGMA 不支持占位符）。
+// 路径只有三条：0 → V1 → V2、1 → V2、2 → 不动；高于当前程序支持的版本明确报错，绝不静默放行。
 func MigrateDatabase(ctx context.Context, db *sqlite.DB) error {
-	rows, err := db.Query(ctx, "PRAGMA user_version")
+	version, err := readDatabaseUserVersion(ctx, db)
 	if err != nil {
 		return fmt.Errorf("读取库结构版本失败: %w", err)
 	}
-	version := 0
-	if len(rows.Values) > 0 && len(rows.Values[0]) > 0 {
-		if v, ok := rows.Values[0][0].(int64); ok {
-			version = int(v)
-		}
+	if version > DatabaseUserVersion {
+		return fmt.Errorf("库结构版本 %d 高于当前程序支持的 %d：请升级 assetry 后再打开该库（程序不会降级或改写更高版本的库）", version, DatabaseUserVersion)
 	}
-	if version >= DatabaseUserVersion {
+	if version == DatabaseUserVersion {
 		return nil
 	}
-	if version != 0 {
-		return fmt.Errorf("不支持的库结构版本: %d（当前程序仅支持 0 与 %d）", version, DatabaseUserVersion)
+
+	switch version {
+	case 0:
+		// 迁移整体放一个事务，保证 V1 建表原子性
+		if _, err := db.Transaction(ctx, v1MigrationStatements); err != nil {
+			return fmt.Errorf("V1 建表迁移失败: %w", err)
+		}
+		if _, err := db.Execute(ctx, "PRAGMA user_version = 1"); err != nil {
+			return fmt.Errorf("写入 V1 库结构版本失败: %w", err)
+		}
+	case 1:
+		// 已有 V1 数据：必须先拿到迁移前副本，拿不到就拒绝改表
+		if err := ensurePreV2Backup(ctx, db, time.Now()); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("不支持的库结构版本: %d（当前程序支持 0、1 与 %d）", version, DatabaseUserVersion)
 	}
 
-	// 迁移整体放一个事务，保证建表原子性
-	if _, err := db.Transaction(ctx, v1MigrationStatements); err != nil {
-		return fmt.Errorf("V1 建表迁移失败: %w", err)
+	// V2：DDL 与版本号写入放在同一个事务里。若历史尝试留下了部分列（DDL 已提交、版本号未写入），
+	// 先查 PRAGMA table_info / sqlite_master 跳过已有对象，绝不在 duplicate column 上卡死。
+	stmts, err := pendingV2Statements(ctx, db)
+	if err != nil {
+		return err
 	}
-	// PRAGMA user_version 不能带参数，直接用字面量
-	if _, err := db.Execute(ctx, fmt.Sprintf("PRAGMA user_version = %d", DatabaseUserVersion)); err != nil {
-		return fmt.Errorf("写入库结构版本失败: %w", err)
+	stmts = append(stmts, sqlite.Statement{SQL: fmt.Sprintf("PRAGMA user_version = %d", DatabaseUserVersion)})
+	if _, err := db.Transaction(ctx, stmts); err != nil {
+		return fmt.Errorf("V2 增量迁移失败: %w", err)
 	}
 	return nil
+}
+
+// readDatabaseUserVersion 读取 PRAGMA user_version（缺省视为 0）。
+func readDatabaseUserVersion(ctx context.Context, db *sqlite.DB) (int, error) {
+	rows, err := db.Query(ctx, "PRAGMA user_version")
+	if err != nil {
+		return 0, err
+	}
+	if len(rows.Values) > 0 && len(rows.Values[0]) > 0 {
+		if v, ok := rows.Values[0][0].(int64); ok {
+			return int(v), nil
+		}
+	}
+	return 0, nil
+}
+
+// pendingV2Statements 返回当前库真正还缺的 V2 语句：已存在的列与索引直接跳过。
+// 这样即便上次迁移在「DDL 已提交、版本号未写入」处崩溃，重开也能补齐而不是报 duplicate column。
+func pendingV2Statements(ctx context.Context, db *sqlite.DB) ([]sqlite.Statement, error) {
+	columns, err := tableColumns(ctx, db, "items")
+	if err != nil {
+		return nil, fmt.Errorf("读取 items 表结构失败: %w", err)
+	}
+	stmts := make([]sqlite.Statement, 0, len(v2MigrationStatements))
+	for _, column := range []string{"external_source", "external_id", "external_meta"} {
+		if !columns[column] {
+			stmts = append(stmts, sqlite.Statement{SQL: fmt.Sprintf("ALTER TABLE items ADD COLUMN %s TEXT", column)})
+		}
+	}
+	exists, err := sqliteObjectExists(ctx, db, "index", "idx_items_external_ref")
+	if err != nil {
+		return nil, fmt.Errorf("读取索引结构失败: %w", err)
+	}
+	if !exists {
+		stmts = append(stmts, sqlite.Statement{SQL: `CREATE UNIQUE INDEX idx_items_external_ref ON items(external_source, external_id) WHERE external_source IS NOT NULL AND external_id IS NOT NULL AND deleted_at IS NULL`})
+	}
+	return stmts, nil
+}
+
+// tableColumns 返回表当前已存在的列名集合（PRAGMA table_info）。
+func tableColumns(ctx context.Context, db *sqlite.DB, table string) (map[string]bool, error) {
+	rows, err := db.Query(ctx, fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return nil, err
+	}
+	index := -1
+	for i, column := range rows.Columns {
+		if column == "name" {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return nil, fmt.Errorf("PRAGMA table_info(%s) 未返回 name 列", table)
+	}
+	columns := make(map[string]bool, len(rows.Values))
+	for _, row := range rows.Values {
+		if index >= len(row) {
+			continue
+		}
+		if name, ok := row[index].(string); ok {
+			columns[name] = true
+		}
+	}
+	return columns, nil
+}
+
+// sqliteObjectExists 判断 sqlite_master 里是否存在指定类型与名字的对象。
+func sqliteObjectExists(ctx context.Context, db *sqlite.DB, kind, name string) (bool, error) {
+	rows, err := db.Query(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = ? AND name = ?`, kind, name)
+	if err != nil {
+		return false, err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return false, nil
+	}
+	count, ok := rows.Values[0][0].(int64)
+	return ok && count > 0, nil
+}
+
+// ensurePreV2Backup 保证在修改 V1 库结构前已有一份可用副本：
+// 当日每日备份已成功则直接复用；否则在 .assetry/backups/ 独占生成 pre-v2-<YYYYMMDD-HHMMSS>.db。
+// 该命名既不会被 7 份轮转当成每日备份误删，也不会被 LatestBackup 选中。
+func ensurePreV2Backup(ctx context.Context, db *sqlite.DB, now time.Time) error {
+	dbPath, err := mainDatabaseFilePath(ctx, db)
+	if err != nil {
+		return fmt.Errorf("读取主库文件位置失败: %w", err)
+	}
+	if dbPath == "" {
+		// 内存库（健康自检）没有磁盘数据可保护
+		return nil
+	}
+	backupsDir := filepath.Join(filepath.Dir(dbPath), "backups")
+	dailyPath := filepath.Join(backupsDir, now.Format("20060102")+".db")
+	if info, statErr := os.Stat(dailyPath); statErr == nil {
+		if !info.IsDir() && info.Size() > 0 {
+			return nil
+		}
+	} else if !os.IsNotExist(statErr) {
+		return fmt.Errorf("检查当日备份失败，已拒绝迁移: %w", statErr)
+	}
+
+	if err := os.MkdirAll(backupsDir, 0o755); err != nil {
+		return fmt.Errorf("创建迁移前副本目录失败，已拒绝迁移: %w", err)
+	}
+	// 副本要代表「迁移前」的真实状态：先把 WAL 里已提交的事务归并进主库文件。
+	if _, err := db.Query(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		return fmt.Errorf("迁移前检查点失败，无法生成可信的迁移前副本，已拒绝迁移: %w", err)
+	}
+
+	dst, err := nextPreV2BackupPath(backupsDir, now)
+	if err != nil {
+		return err
+	}
+	tmpPath := dst + ".tmp"
+	if err := stageFileToTemp(dbPath, tmpPath); err != nil {
+		return fmt.Errorf("生成迁移前副本失败，已拒绝迁移: %w", err)
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return removeResidual(tmpPath, fmt.Errorf("提交迁移前副本失败，已拒绝迁移: %w", err))
+	}
+	syncDirBestEffort(backupsDir)
+	if err := verifyAndCheckpointStagedDB(dst); err != nil {
+		return fmt.Errorf("迁移前副本校验失败，已拒绝迁移（库结构未改动）: %w", err)
+	}
+	return nil
+}
+
+// nextPreV2BackupPath 返回一个尚未被占用的 pre-v2 副本路径（同一秒多次尝试时追加序号）。
+func nextPreV2BackupPath(backupsDir string, now time.Time) (string, error) {
+	stamp := now.Format("20060102-150405")
+	for n := 0; ; n++ {
+		name := "pre-v2-" + stamp + ".db"
+		if n > 0 {
+			name = fmt.Sprintf("pre-v2-%s-%d.db", stamp, n+1)
+		}
+		candidate := filepath.Join(backupsDir, name)
+		if _, err := os.Lstat(candidate); err == nil {
+			if n >= 100 {
+				return "", fmt.Errorf("生成迁移前副本失败：同一秒内同名副本过多")
+			}
+			continue
+		} else if !os.IsNotExist(err) {
+			return "", fmt.Errorf("检查迁移前副本路径失败: %w", err)
+		}
+		return candidate, nil
+	}
+}
+
+// mainDatabaseFilePath 通过 PRAGMA database_list 取主库文件的绝对路径；内存库返回空串。
+func mainDatabaseFilePath(ctx context.Context, db *sqlite.DB) (string, error) {
+	rows, err := db.Query(ctx, "PRAGMA database_list")
+	if err != nil {
+		return "", err
+	}
+	seqIndex, fileIndex := -1, -1
+	for i, column := range rows.Columns {
+		switch column {
+		case "seq":
+			seqIndex = i
+		case "file":
+			fileIndex = i
+		}
+	}
+	if seqIndex < 0 || fileIndex < 0 {
+		return "", fmt.Errorf("PRAGMA database_list 未返回 seq/file 列")
+	}
+	for _, row := range rows.Values {
+		if seqIndex >= len(row) || fileIndex >= len(row) {
+			continue
+		}
+		seq, ok := row[seqIndex].(int64)
+		if !ok || seq != 0 {
+			continue
+		}
+		file, _ := row[fileIndex].(string)
+		return file, nil
+	}
+	return "", nil
 }
 
 // quickCheck 在指定连接上执行 PRAGMA quick_check，返回 (是否通过, 首条信息)。
