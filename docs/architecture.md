@@ -185,7 +185,7 @@ CREATE UNIQUE INDEX idx_items_rel_path
 
 - 文件条目：`mygo` 的 `Shell.TrashItemResult` 移入系统废纸篓并返回废纸篓路径；数据库软删除：写 `deleted_at/trash_path`，保留标签、备注、OCR 与 id，同时删除该条目的 FTS 行（避免删掉的条目仍被搜到）。
 - `in_place` 条目删除的是用户自己的文件，必须明确提示后执行；`linked`（v0.2+）永远不删库外原文件。
-- 撤回：把文件从 `trash_path` 放回原 `rel_path`（冲突加后缀），恢复同 id、同标签、同备注、同 OCR 文本，并重建 FTS 行。应用内撤回覆盖本轮最近一次删除；v0.1 无独立回收站界面。Finder「放回原处」是否可用取决于 `mygo` 的废纸篓调用，S2 实测；不可用时应用内撤回仍须成立。
+- 撤回：把文件从 `trash_path` 放回原 `rel_path`（冲突加后缀），恢复同 id、同标签、同备注、同 OCR 文本，并重建 FTS 行。应用内撤回按本次启动内删除记录的后进先出顺序逐条恢复；v0.1 无独立回收站界面。Finder「放回原处」是否可用取决于 `mygo` 的废纸篓调用，S2 实测；不可用时应用内撤回仍须成立。
 - 文件若被 Finder 放回原路径，对账在 `rel_path` 重新出现且 inode 与软删除记录一致时清除 `deleted_at/trash_path`，恢复原条目与 FTS，不新建重复行。
 - `note`/`link` 软删除，30 天后清除；文件条目的废纸篓路径不存在时，对账清除该行及其 FTS 行。
 
@@ -198,8 +198,9 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - 撤回：`PutBack` 到原 `rel_path`，放回前校验目标父目录真实路径在库内（符号链接指向库外时拒绝放回，文件留在废纸篓并明确报错），路径被占用时落位 `名 (2).ext` 并同步更新 `rel_path`；同一事务清 `deleted_at/trash_path`、重建 FTS 行，id、标签、备注、OCR 文本原样保留。文件放回失败或数据库恢复失败都显式报错，不静默变更。
 - 撤回回滚：数据库恢复失败时把文件重新移入废纸篓，用 `MoveToTrash` 返回的新路径（系统可能改名）同时更新撤回快照与数据库 `trash_path`；数据库写不进去时至少更新内存快照，并在错误信息里写明文件当前位置。
 - 同名与符号链接（返修第 1 轮）：入库落位用「目标已存在即失败」的排他移动（`os.Link` 的 `EEXIST`，失败后换下一个 `名 (N).ext`），同名判断交给文件系统，覆盖大小写、NFC/NFD 与并发撞名；不支持硬链接的卷退回 `Lstat` 检查 + `Rename` 并记录竞态窗口。入库判定 in_place、删除、撤回放回与启动清空 `tmp/` 都按 `filepath.EvalSymlinks` 真实路径校验。
-- 切库时清空一步撤回与待确认删除，避免跨库误用废纸篓路径。
-- 提示条「撤回」（M3 返修）：主窗提示条只在当前提示由这次删除产生、且没有待确认的 in_place 删除时显示「撤回」（`CanUndoFromBanner`）；`HasUndoableDelete` 仍只表示内存里有可撤回的上一次删除。待确认期间删除托管条目会清掉待确认状态，原文件不动。v0.1 界面上撤回删除只有这个按钮，没有 Cmd+Z 或「编辑 → 撤销」入口；提示条被换掉或关掉后，上一次删除在界面上撤回不了（见 `docs/progress.md` 待办）。
+- 切库（包括新库挂载失败）与退出时清空连续撤回栈及待确认删除；快照记录所属库根路径，撤回前再次校验，避免跨库误用废纸篓路径。
+- 主窗提示条与 `Cmd+Z` 都可逐条撤回删除；提示条只在当前提示由删除流程产生、且没有待确认的 in_place 删除时显示「撤回」（`CanUndoFromBanner`），`HasUndoableDelete` 表示内存撤回栈非空。待确认期间删除托管条目会清掉待确认状态，原文件不动。
+- 删除成功提示 3 秒后自动关闭，递增令牌避免旧定时器误关新提示；手动关闭也会使旧定时器失效。错误、待确认与撤回结果提示不自动关闭。刘海「撤回刚收容」不进入连续删除撤回栈，也不清掉此前删除记录。
 - `~/.Trash/.DS_Store` 的 put-back 记录受 macOS TCC 保护（读取报 `operation not permitted`），自动化只能观察到系统在移入瞬间改写该文件；`ptbL/ptbN` 内容需人工确认。
 - 真实废纸篓移入 + 取回实测（S2 第 2 轮）：内置盘与本项目外接盘（`/Volumes/Tree`，系统废纸篓落在 `/Volumes/Tree/.Trashes/501/`）各跑一次，系统均返回废纸篓路径；生产代码 `PutBack` 放回后原路径内容逐字节一致、废纸篓里那一项消失、目标目录无 `.assetry-restore-*` 暂存残留，两块盘均未出现 EPERM。
 - 跨卷门控实测（S2 第 3 轮）`TestS2RealSystemTrashCrossVolumePutBack`：需同时设置 `ASSETRY_TRASH_INTEGRATION=1` 与 `ASSETRY_TRASH_INTEGRATION_XVOL_BASE`；探针放内置盘系统临时目录 → 移入真实废纸篓（启动卷）→ 生产 `PutBack` 放回到目标盘目录，走 EXDEV 暂存复制分支。断言四点：内容逐字节一致、废纸篓内那一项已消失、目标目录预置的用户文件原样保留、目标目录无暂存残留。
@@ -246,7 +247,7 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - 单次一个请求：无位置参数时从 stdin 读取 `{"op":"ocr","path":"<绝对路径>"}`，stdout 输出一行 JSON；`out` 留给 `thumb`。`--check` 保留健康检查；多余位置参数属于用法错误。
 - 成功输出 `{"status":"ready","text":"..."}` 或 `{"status":"no_text"}`；失败输出 `{"status":"error","error":"中文说明","code":"unsupported|decode_failed|timeout|io"}`。退出码 0=成功/无字、1=识别或输入失败、2=用法错误。
 - Go 侧设置 30 s 超时并负责终止子进程；退出码 1 时仍解析 stdout 的错误码；非 JSON 输出按 `io` 失败。Helper 不读网络、不下载模型。
-- Helper 定位顺序：`ASSETRY_OCR_HELPER`（配置错误直接报错）→ 可执行文件同目录 → 开发路径 `ocr-helper/.build/debug/assetry-ocr-helper`；`.app` 内嵌与签名留到打包阶段。
+- Helper 定位顺序：`ASSETRY_OCR_HELPER`（配置错误直接报错）→ 可执行文件同目录 → 从可执行文件位置推导项目根下的 `ocr-helper/.build/debug/assetry-ocr-helper` → 当前工作目录下的同一开发路径；`.app` 内嵌与签名留到打包阶段。
 - S4 仅实现 `ocr`；`thumb` 与未知操作返回 `unsupported`。Swift 侧 `pdftext` 留到 v0.1 后，用 PDFKit 补；v0.1 不抽 PDF 正文。
 
 ## 五、数据流（核心路径）

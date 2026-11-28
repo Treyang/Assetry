@@ -77,7 +77,7 @@ func TestPersistenceRoundtripAcrossCloseAndReopen(t *testing.T) {
 		t.Fatalf("重复链接收容不应因唯一索引失败: %+v", dupLink)
 	}
 	store.DeleteItem(dupLink.ID)
-	store.lastDeleted = nil
+	store.deleteUndoStack = nil
 	// 写 OCR 结果（模拟 Helper 完成）
 	if err := store.SetItemOCR(imgID, OCRStatus{Kind: OCRStatusReady, Text: "海报主标题文字"}); err != nil {
 		t.Fatalf("写入 OCR 失败: %v", err)

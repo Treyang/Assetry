@@ -29,7 +29,8 @@
 - [x] M1–M3 人工验收（2026-11-27 秋老师实测通过）：M1 Finder「放回原处」可用；M2 删除确认卡在默认与最小窗口完整可见；M3 提示条「撤回」的显示与撤回行为符合预期。S1/S2 分支均已完整合入 `main`，专用测试图与临时测试库已清理；外接盘 Finder「放回原处」未单独手测，但生产 `PutBack` 的跨卷门控测试已通过。
 - [ ] 刘海界面小瑕疵（S2 验收建议项，不阻断）：M4 1920×1080 无刘海屏右侧状态栏图标多时，最左一个图标与药丸右端轻微重叠；M6 刘海里的长提示文案与右上「钉 / 主窗」按钮轻微重叠。
 - [x] 删除撤回入口（2026-11-28 已修）：主窗快捷键新增 `Cmd+Z` 撤回删除（`handleMainWindowShortcuts` 中调用 `UndoLastDelete`），不再依赖提示条按钮。
-- [x] S2 审查建议项 A10（2026-11-28 已修）：`collisionName` 加冲突后缀前按 240 字节截断主干，避免 255 字节文件名加 " (2)" 后 `ENAMETOOLONG`。`writeBytesToTemp` 与 `stageFileToTemp` 合并留待后续。
+- [x] 连续撤回 + 提示条自动消失（2026-11-28 真机验收通过）：`deleteUndoStack` 后进先出逐条恢复，支持连续 Cmd+Z；删除成功提示 3 秒自动消失，错误/待确认/恢复结果提示保留。`UndoJustCapturedItem` 不污染删除栈；`./scripts/verify.sh` 7 步全绿。
+- [x] S2 审查建议项 A10（2026-11-28 已修）：`collisionName` 加冲突后缀前按 Unicode 码点截断主干，避免超长文件名加 " (2)" 后 `ENAMETOOLONG`。`writeBytesToTemp` 与 `stageFileToTemp` 合并留待后续。
 - [x] `go mod tidy`（2026-11-27）：`github.com/ebitengine/purego` 已被 `internal/ui/notch_darwin.go` 与 `internal/core/clonefile_darwin.go` 直接引用，已在 `go.mod` 中改为直接依赖；版本保持 `v0.11.1`，其他依赖版本不变，`go.sum` 无变化。
 - [x] S3 搜索（2026-11-28）：主窗与刘海接 `items_fts`；中文单字/短语、前缀、转义、AND 与缓存失效落地；真实临时库覆盖文件名/备注/标签/URL/正文/OCR；10k 条目两字基准约 0.33 ms。大文本按前 256 KB 索引，HTML 先完整去标签再截断。
 - [x] S4 OCR 队列 + Helper 协议（2026-11-28）：固定并发 2、30 s 超时、自动重试 1 次、检查器手动重试；中断恢复回退领取计数；真实 Helper 三态、UI 调度和最终独立审查通过。`./scripts/verify.sh` 7 步全绿。

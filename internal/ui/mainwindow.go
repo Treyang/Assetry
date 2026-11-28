@@ -117,8 +117,7 @@ func (a *AppController) handleMainWindowShortcuts(c *ui.Context) {
 		}
 		if c.Shortcut(ui.Cmd, ui.KeyZ) {
 			if a.store.HasUndoableDelete() && a.store.PendingInPlaceDelete == nil {
-				a.store.UndoLastDelete()
-				a.invalidateAll()
+				a.undoDeleteAndRefresh()
 			}
 		}
 	}
@@ -686,10 +685,7 @@ func (a *AppController) renderBannerToast(c *ui.Context) {
 			if a.store.CanUndoFromBanner() {
 				undo := ui.Box(c.Key("toast-undo")).Shrink(0).Cursor(ui.CursorPointer)
 				if undo.Clicked() {
-					a.store.UndoLastDelete()
-					a.invalidateAll()
-					a.pumpOCR()
-					a.pumpThumb()
+					a.undoDeleteAndRefresh()
 				}
 				undo.Children(func() {
 					ui.Text(c, "撤回").FontSize(12).Bold().TextColor(ColorNotchTeal).NoWrap()
@@ -697,7 +693,7 @@ func (a *AppController) renderBannerToast(c *ui.Context) {
 			}
 			dismiss := ui.Box(c.Key("toast-x")).Shrink(0).Cursor(ui.CursorPointer)
 			if dismiss.Clicked() {
-				a.store.MainBannerToast = ""
+				a.dismissBanner()
 			}
 			dismiss.Children(func() {
 				ui.Text(c, "✕").FontSize(10.5).TextColor(ColorWhite.Alpha(0.65)).NoWrap()
@@ -923,7 +919,9 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							ui.Row(c).FillWidth().Gap(8).Children(func() {
 								confirm := ui.Box(c.Key("insp-del-confirm")).Grow(1).Padding(7, 8).Radius(7).Background(ColorDangerAccent).Center().Cursor(ui.CursorPointer)
 								if confirm.Clicked() {
-									a.store.ConfirmPendingInPlaceDelete()
+									if a.store.ConfirmPendingInPlaceDelete() == core.DeletePerformed {
+										a.scheduleDeleteBannerDismiss()
+									}
 									a.invalidateAll()
 								}
 								confirm.Children(func() {
@@ -957,7 +955,9 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							del := ui.Box(c.Key("insp-del")).Grow(1).Padding(7, 8).Radius(7).Background(ColorDangerBg).
 								Border(1, ColorDangerBorder).Center().Cursor(ui.CursorPointer)
 							if del.Clicked() {
-								a.store.DeleteItem(item.ID)
+								if a.store.DeleteItem(item.ID) == core.DeletePerformed {
+									a.scheduleDeleteBannerDismiss()
+								}
 								a.invalidateAll()
 							}
 							del.Children(func() {

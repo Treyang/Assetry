@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"assetry/internal/core"
@@ -88,6 +89,9 @@ type AppController struct {
 
 	// 对账调用覆盖（生产默认直连 a.store.Reconcile，仅单测替换）
 	reconcileOverride func() (core.ReconcileResult, error)
+
+	// 删除成功提示的定时关闭：令牌递增让旧定时器不影响后续提示
+	bannerDismissGeneration atomic.Uint64
 
 	// 刘海悬停与内联编辑草稿
 	notchHoverAt      time.Time
@@ -256,7 +260,7 @@ func (a *AppController) showMainWindow() {
 
 func (a *AppController) showOnboardingWindow() {
 	if a.onboardingWin != nil {
-		// 强制恢复固定尺寸（S5 验收发现窗口可能缩成 93×97 导致无法选择目录）
+		// 强制恢复固定尺寸并居中
 		a.onboardingWin.SetSize(560, 410)
 		a.onboardingWin.Center()
 		a.onboardingWin.Show()

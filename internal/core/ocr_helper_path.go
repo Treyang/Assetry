@@ -41,7 +41,19 @@ func ResolveOCRHelperPath() (string, error) {
 		}
 	}
 
-	// 3. 开发路径：在仓库根目录执行 swift build 后的产物
+	// 3. 开发路径：从可执行文件位置推导项目根，再拼 ocr-helper/.build/debug/...
+	// 解决「从 Finder 双击或从其他目录启动时 CWD 不是项目根」导致找不到 Helper 的问题。
+	if exe, err := ocrHelperExecutableFn(); err == nil && strings.TrimSpace(exe) != "" {
+		// 可执行文件在 <project>/bin/assetry，项目根 = 上级目录
+		projectRoot := filepath.Dir(filepath.Dir(exe))
+		devPath := filepath.Join(projectRoot, "ocr-helper", ".build", "debug", OCRHelperBinaryName)
+		tried = append(tried, devPath)
+		if err := validateOCRHelperExecutable(devPath); err == nil {
+			return devPath, nil
+		}
+	}
+
+	// 4. 兜底：当前工作目录下的开发路径（兼容旧行为）
 	devPath := ocrHelperDevPath
 	if abs, absErr := filepath.Abs(devPath); absErr == nil {
 		devPath = abs

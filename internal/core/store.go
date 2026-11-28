@@ -22,10 +22,11 @@ import (
 )
 
 type deletedSnapshot struct {
-	item      AssetItem
-	index     int
-	relPath   string
-	trashPath string
+	item        AssetItem
+	index       int
+	relPath     string
+	trashPath   string
+	libraryRoot string
 }
 
 // DeleteOutcome 描述一次删除请求的处理结果。
@@ -42,9 +43,10 @@ const (
 
 // PendingInPlaceDelete 描述一条等待用户确认的 in_place 删除（删掉的是用户自己的文件）。
 type PendingInPlaceDelete struct {
-	ItemID  string
-	Title   string
-	RelPath string
+	ItemID    string
+	Title     string
+	RelPath   string
+	fromNotch bool
 }
 
 // itemRecord 汇总一条 items 行的全部落库列值（AssetItem 之外的字段）。
@@ -106,7 +108,7 @@ type LibraryStore struct {
 	NotchStatusHint       string
 	MainBannerToast       string
 	bannerUndoToast       string
-	lastDeleted           *deletedSnapshot
+	deleteUndoStack       []*deletedSnapshot
 	// PendingInPlaceDelete 为等待用户确认的库内原文件删除（非 nil 时界面需展示确认提示）。
 	PendingInPlaceDelete *PendingInPlaceDelete
 
@@ -224,15 +226,30 @@ func (s *LibraryStore) LibraryPathSubtitle() string {
 	return "尚未绑定文件夹"
 }
 
-// HasUndoableDelete 表示是否可撤回最近一次删除操作。
+// HasUndoableDelete 表示本次启动内是否还有可撤回删除记录。
 func (s *LibraryStore) HasUndoableDelete() bool {
-	return s.lastDeleted != nil
+	return len(s.deleteUndoStack) > 0
+}
+
+// clearDeleteUndoState 清除仅属于当前库会话的撤回与待确认删除状态。
+func (s *LibraryStore) clearDeleteUndoState() {
+	s.deleteUndoStack = nil
+	s.bannerUndoToast = ""
+	s.PendingInPlaceDelete = nil
+}
+
+// lastDeleted 返回后进先出撤回栈顶的快照；没有删除记录时返回 nil。
+func (s *LibraryStore) lastDeleted() *deletedSnapshot {
+	if len(s.deleteUndoStack) == 0 {
+		return nil
+	}
+	return s.deleteUndoStack[len(s.deleteUndoStack)-1]
 }
 
 // CanUndoFromBanner 表示主窗口底部提示条当前是否应显示「撤回」按钮：
 // 仅当存在可撤回的最近删除、未处于 in_place 删除待确认态，且当前提示条文案就是该次删除/撤回流程所产生时才返回 true。
 func (s *LibraryStore) CanUndoFromBanner() bool {
-	return s.lastDeleted != nil &&
+	return s.lastDeleted() != nil &&
 		s.PendingInPlaceDelete == nil &&
 		s.MainBannerToast != "" &&
 		s.MainBannerToast == s.bannerUndoToast
@@ -570,6 +587,8 @@ func (s *LibraryStore) SelectDirectory(rawPath string, allowNonEmptyDirectly boo
 
 // mountLocation 挂载库：打开（或新建）数据库、迁移、备份并载入条目。
 func (s *LibraryStore) mountLocation(loc LibraryLocation) bool {
+	// 无论新库能否打开，都不能让旧库撤回快照或待确认删除跟随 CurrentLocation 进入新库。
+	s.clearDeleteUndoState()
 	s.AnomalyMode = AnomalyNone
 	s.IsLibraryDisconnected = false
 	s.DisconnectedPathText = ""
@@ -606,10 +625,6 @@ func (s *LibraryStore) mountLocation(loc LibraryLocation) bool {
 
 	s.baseItems = nil
 	s.SelectedItemID = ""
-	// 切库时清空一步撤回与待确认删除，避免新旧库的废纸篓路径混用
-	s.lastDeleted = nil
-	s.bannerUndoToast = ""
-	s.PendingInPlaceDelete = nil
 	if items, err := s.loadItems(); err != nil {
 		s.MainBannerToast = fmt.Sprintf("读取库内条目失败：%v", err)
 	} else {
@@ -795,8 +810,9 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 	return true
 }
 
-// Close 关闭库：执行 WAL checkpoint 并关闭连接（供退出/切库调用）。
+// Close 关闭库：执行 WAL checkpoint、关闭连接并清空本次会话的撤回状态。
 func (s *LibraryStore) Close() {
+	s.clearDeleteUndoState()
 	s.closeDatabaseQuietly()
 }
 
@@ -1627,7 +1643,12 @@ func (s *LibraryStore) ConfirmPendingInPlaceDelete() DeleteOutcome {
 		s.MainBannerToast = fmt.Sprintf("找不到待删除的条目「%s」，已取消", pending.Title)
 		return DeleteFailed
 	}
-	return s.deleteItemNow(idx, false)
+	outcome := s.deleteItemNow(idx, false, !pending.fromNotch)
+	if outcome == DeletePerformed && pending.fromNotch {
+		// 刘海整理撤回不进入连续撤回栈，也不能把横幅按钮绑定到更早的删除。
+		s.bannerUndoToast = ""
+	}
+	return outcome
 }
 
 // CancelPendingInPlaceDelete 取消待确认的 in_place 删除，用户文件零改动。
@@ -1641,7 +1662,7 @@ func (s *LibraryStore) CancelPendingInPlaceDelete() {
 }
 
 // deleteItemNow 真正执行删除：先把文件移入废纸篓，再软删除数据库记录；任一步失败都保留现场。
-func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool) DeleteOutcome {
+func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool, recordUndo ...bool) DeleteOutcome {
 	item := s.baseItems[idx]
 	nowMs := s.nowFn().UnixMilli()
 	trashPath := ""
@@ -1720,7 +1741,15 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool) DeleteOutcome {
 	}
 
 	s.baseItems = slices.Delete(s.baseItems, idx, idx+1)
-	s.lastDeleted = &deletedSnapshot{item: item, index: idx, relPath: item.RelativePath, trashPath: trashPath}
+	if len(recordUndo) == 0 || recordUndo[0] {
+		libraryRoot := ""
+		if s.CurrentLocation != nil {
+			libraryRoot = s.CurrentLocation.RootPath
+		}
+		s.deleteUndoStack = append(s.deleteUndoStack, &deletedSnapshot{
+			item: item, index: idx, relPath: item.RelativePath, trashPath: trashPath, libraryRoot: libraryRoot,
+		})
+	}
 	s.invalidateSearchCache()
 
 	if s.SelectedItemID == item.ID {
@@ -1771,16 +1800,27 @@ func (s *LibraryStore) reportDeleteFailure(err error, preserved bool, fromNotch 
 	s.MainBannerToast = msg
 }
 
-// UndoLastDelete 原样撤回上一次删除：文件放回原相对路径（冲突加后缀），同 id、标签、备注、OCR 全部保留并重建 FTS 行。
+// UndoLastDelete 原样撤回最近一次删除：按后进先出逐条弹出本次启动内的删除记录，
+// 文件放回原相对路径（冲突加后缀），同 id、标签、备注、OCR 全部保留并重建 FTS 行。
 func (s *LibraryStore) UndoLastDelete() *AssetItem {
-	if s.lastDeleted == nil {
+	snap := s.lastDeleted()
+	if snap == nil {
 		return nil
 	}
-	snap := s.lastDeleted
 
 	if s.IsLibraryReadOnly {
 		s.bannerUndoToast = ""
 		s.MainBannerToast = "当前库处于只读保护模式，撤回操作已被拦截（可先从备份恢复或重新选择库）"
+		return nil
+	}
+	if s.CurrentLocation == nil || s.db == nil {
+		s.MainBannerToast = "撤回未完成：当前库位置或数据库不可用，请重新打开资产库后重试"
+		s.bannerUndoToast = s.MainBannerToast
+		return nil
+	}
+	if snap.libraryRoot != s.CurrentLocation.RootPath {
+		s.MainBannerToast = "撤回未完成：删除记录不属于当前资产库，已中止文件恢复"
+		s.bannerUndoToast = s.MainBannerToast
 		return nil
 	}
 
@@ -1816,7 +1856,7 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 		}
 	}
 
-	s.lastDeleted = nil
+	s.deleteUndoStack = s.deleteUndoStack[:len(s.deleteUndoStack)-1]
 	s.bannerUndoToast = ""
 	targetIdx := min(snap.index, len(s.baseItems))
 	s.baseItems = slices.Insert(s.baseItems, targetIdx, restored)
@@ -1868,16 +1908,15 @@ func (s *LibraryStore) UndoJustCapturedItem(id string) {
 		return
 	}
 	if item.Storage == "in_place" && item.RelativePath != "" {
-		s.PendingInPlaceDelete = &PendingInPlaceDelete{ItemID: item.ID, Title: item.Title, RelPath: item.RelativePath}
+		s.PendingInPlaceDelete = &PendingInPlaceDelete{ItemID: item.ID, Title: item.Title, RelPath: item.RelativePath, fromNotch: true}
 		s.NotchStatusHint = fmt.Sprintf("「%s」是库内原文件，确认后才会移入系统废纸篓", item.Title)
 		s.NotchState = NotchPresentationState{Kind: NotchExpanded}
 		return
 	}
 
-	if outcome := s.deleteItemNow(idx, true); outcome != DeletePerformed {
+	if outcome := s.deleteItemNow(idx, true, false); outcome != DeletePerformed {
 		return
 	}
-	s.lastDeleted = nil
 	s.bannerUndoToast = ""
 	s.NotchState = NotchPresentationState{Kind: NotchExpanded}
 	s.NotchStatusHint = fmt.Sprintf("已撤回刚收容的「%s」", item.Title)

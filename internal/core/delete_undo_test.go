@@ -380,7 +380,7 @@ func TestS2UndoRollbackUpdatesTrashPath(t *testing.T) {
 		t.Fatal("数据库恢复失败时不应报告撤回成功")
 	}
 	newTrashPath := filepath.Join(trashSvc.root, "凭证 (2).txt")
-	snapshot := store.lastDeleted
+	snapshot := store.lastDeleted()
 	if snapshot == nil {
 		t.Fatal("回滚后应保留可撤回快照")
 	}
@@ -441,7 +441,7 @@ func TestS2UndoRollbackKeepsMemorySnapshotWhenDatabaseUnavailable(t *testing.T) 
 	if restored := store.UndoLastDelete(); restored != nil {
 		t.Fatal("数据库不可用时不应报告撤回成功")
 	}
-	snapshot := store.lastDeleted
+	snapshot := store.lastDeleted()
 	if snapshot == nil {
 		t.Fatal("回滚后应保留可撤回快照")
 	}
@@ -619,8 +619,11 @@ func TestS2BannerUndoVisibilityDuringInPlaceConfirmAndCancel(t *testing.T) {
 	if restored.ID != inPlaceItem.ID {
 		t.Fatalf("撤回应恢复刚确认删除的 in_place 条目: got %s want %s", restored.ID, inPlaceItem.ID)
 	}
-	if store.CanUndoFromBanner() || store.HasUndoableDelete() {
-		t.Fatal("撤回完成后不应再显示可撤回状态")
+	if store.CanUndoFromBanner() {
+		t.Fatal("恢复结果提示不应显示「撤回」按钮")
+	}
+	if !store.HasUndoableDelete() {
+		t.Fatal("更早的删除快照仍应保留，供连续撤回")
 	}
 
 	// 5. 其他无关横幅覆盖（如新收容提示）后，提示条不再误挂「撤回」；刘海撤回 in_place 也不误挂主窗「撤回」
