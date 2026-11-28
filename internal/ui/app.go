@@ -2,6 +2,7 @@ package appui
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -13,7 +14,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const maxOCRConcurrency = 2
+const (
+	maxOCRConcurrency   = 2
+	maxThumbConcurrency = 2
+)
 
 // ocrQueueBackend 抽象 OCR 队列主线程契约，生产默认直连 *core.LibraryStore，测试可替换以验证调度逻辑。
 type ocrQueueBackend interface {
@@ -21,6 +25,15 @@ type ocrQueueBackend interface {
 	CompleteOCR(job core.OCRJob, res core.OCRHelperResult, runErr error) error
 	RetryOCR(id string) error
 	OCRContext() (context.Context, context.CancelFunc)
+}
+
+// thumbQueueBackend 抽象缩略图队列契约，生产默认直连 *core.LibraryStore，测试可替换以验证并发调度与代际防护。
+type thumbQueueBackend interface {
+	NextThumbJob() (core.ThumbJob, bool, error)
+	CompleteThumb(job core.ThumbJob, res core.OCRHelperResult, runErr error) error
+	RetryThumb(id string) error
+	ThumbContext() (context.Context, context.CancelFunc)
+	RunThumbJob(ctx context.Context, job core.ThumbJob) (core.OCRHelperResult, error)
 }
 
 // ocrClientProvider 兼容 B 槽在 LibraryStore 暴露 OCRClient() 读取器后的自动对接。
@@ -66,6 +79,15 @@ type AppController struct {
 	ocrClient        core.OCRClient
 	ocrQueueOverride ocrQueueBackend
 	ocrDispatch      func(func())
+
+	// 后台缩略图队列主线程调度状态（仅在主线程读写，与 OCR 并发互不抢占）
+	thumbInFlight      int
+	thumbGeneration    uint64
+	thumbQueueOverride thumbQueueBackend
+	thumbDispatch      func(func())
+
+	// 对账调用覆盖（生产默认直连 a.store.Reconcile，仅单测替换）
+	reconcileOverride func() (core.ReconcileResult, error)
 
 	// 刘海悬停与内联编辑草稿
 	notchHoverAt      time.Time
@@ -243,12 +265,20 @@ func (a *AppController) showOnboardingWindow() {
 
 func (a *AppController) openOnboardingWindow() {
 	a.ocrGeneration++
+	a.thumbGeneration++
+	if a.bitmaps != nil {
+		a.bitmaps.clear()
+	}
 	a.store.ResetToOnboarding()
 	a.showOnboardingWindow()
 }
 
 func (a *AppController) onLibraryBound() {
 	a.ocrGeneration++
+	a.thumbGeneration++
+	if a.bitmaps != nil {
+		a.bitmaps.clear()
+	}
 	if a.onboardingWin != nil {
 		a.onboardingWin.Hide()
 	}
@@ -256,6 +286,7 @@ func (a *AppController) onLibraryBound() {
 	a.syncNotchWindowBounds()
 	a.invalidateAll()
 	a.pumpOCR()
+	a.pumpThumb()
 }
 
 // ocrQueue 返回 OCR 队列后端；生产默认始终直连 *core.LibraryStore。
@@ -372,6 +403,138 @@ func (a *AppController) pumpOCR() {
 	}
 }
 
+// thumbQueue 返回缩略图队列后端；生产默认始终直连 *core.LibraryStore。
+func (a *AppController) thumbQueue() thumbQueueBackend {
+	if a.thumbQueueOverride != nil {
+		return a.thumbQueueOverride
+	}
+	return a.store
+}
+
+// pumpThumb 在主线程按并发上限 2 领取待生成缩略图任务，派发到后台 goroutine 执行 RunThumbJob，
+// 完成后经 win.Update 回主线程调用 CompleteThumb 并继续拉取下一条任务；失败重试由队列自身逻辑接管。
+func (a *AppController) pumpThumb() {
+	if a.quitting || a.store == nil || !a.store.HasActiveLibrary() || a.store.IsLibraryReadOnly || a.store.IsLibraryDisconnected {
+		return
+	}
+	dispatch := a.thumbDispatch
+	win := a.ocrDispatchWindow()
+	if dispatch == nil && win == nil {
+		return
+	}
+
+	queue := a.thumbQueue()
+	gen := a.thumbGeneration
+	started := false
+
+	for a.thumbInFlight < maxThumbConcurrency {
+		job, ok, err := queue.NextThumbJob()
+		if err != nil {
+			log.Printf("assetry/thumb: NextThumbJob failed: %v", err)
+			break
+		}
+		if !ok {
+			break
+		}
+
+		ctx, cancel := queue.ThumbContext()
+		a.thumbInFlight++
+		started = true
+
+		go func(job core.ThumbJob, queue thumbQueueBackend, ctx context.Context, cancel context.CancelFunc, gen uint64, dispatch func(func()), win *mygo.Window) {
+			defer cancel()
+			res, runErr := queue.RunThumbJob(ctx, job)
+			finish := func() {
+				a.thumbInFlight--
+				if a.thumbInFlight < 0 {
+					a.thumbInFlight = 0
+				}
+				if a.quitting {
+					return
+				}
+				if gen == a.thumbGeneration {
+					if err := a.thumbQueue().CompleteThumb(job, res, runErr); err != nil {
+						log.Printf("assetry/thumb: CompleteThumb(%s) failed: %v", job.ItemID, err)
+					} else if a.bitmaps != nil && job.OutPath != "" {
+						// 清除旧图或负缓存，确保缩略图就绪后下帧立刻重绘
+						a.bitmaps.evict(job.OutPath)
+						if finalPath := strings.TrimSuffix(job.OutPath, ".tmp"); finalPath != job.OutPath {
+							a.bitmaps.evict(finalPath)
+						}
+					}
+					a.invalidateAll()
+				}
+				a.pumpThumb()
+			}
+			if dispatch != nil {
+				dispatch(finish)
+			} else if win != nil {
+				win.Update(finish)
+			}
+		}(job, queue, ctx, cancel, gen, dispatch, win)
+	}
+
+	if started {
+		a.invalidateAll()
+	}
+}
+
+// rescanLibrary 在主线程同步调用 Reconcile 对账资产库，并将结果汇总写入顶部横幅文案。
+func (a *AppController) rescanLibrary() {
+	if a.quitting || a.store == nil {
+		return
+	}
+	if !a.store.HasActiveLibrary() {
+		a.store.MainBannerToast = "尚未绑定资产库，请先选择本地资产库文件夹"
+		a.invalidateAll()
+		return
+	}
+	reconcileFn := a.store.Reconcile
+	if a.reconcileOverride != nil {
+		reconcileFn = a.reconcileOverride
+	}
+	res, err := reconcileFn()
+	if err != nil {
+		if a.store.IsLibraryDisconnected {
+			// 库根不可达（errLibraryOffline）时由离线横幅接管展示，不再按普通失败报错
+			a.store.MainBannerToast = "外接盘已拔出，当前库离线只读"
+			a.invalidateAll()
+			return
+		}
+		log.Printf("assetry/reconcile: Reconcile failed: %v", err)
+		a.store.MainBannerToast = "重新扫描失败：" + err.Error()
+		a.invalidateAll()
+		return
+	}
+	a.store.MainBannerToast = formatReconcileBanner(res)
+	a.invalidateAll()
+	a.pumpOCR()
+	a.pumpThumb()
+}
+
+func formatReconcileBanner(res core.ReconcileResult) string {
+	parts := make([]string, 0, 5)
+	if res.Added > 0 {
+		parts = append(parts, fmt.Sprintf("新增 %d", res.Added))
+	}
+	if res.Missing > 0 {
+		parts = append(parts, fmt.Sprintf("缺失 %d", res.Missing))
+	}
+	if res.Restored > 0 {
+		parts = append(parts, fmt.Sprintf("恢复 %d", res.Restored))
+	}
+	if res.Renamed > 0 {
+		parts = append(parts, fmt.Sprintf("改名 %d", res.Renamed))
+	}
+	if res.Updated > 0 {
+		parts = append(parts, fmt.Sprintf("更新 %d", res.Updated))
+	}
+	if len(parts) == 0 {
+		return "重新扫描完成：资产库已是最新状态"
+	}
+	return "重新扫描完成：" + strings.Join(parts, "、")
+}
+
 func (a *AppController) toggleNotchPreview() {
 	if a.store.NotchState.Kind == core.NotchCollapsed {
 		if !a.store.HasActiveLibrary() {
@@ -481,6 +644,7 @@ func (a *AppController) importFilesAsync(fromNotch bool) {
 				a.syncNotchWindowBounds()
 				a.invalidateAll()
 				a.pumpOCR()
+				a.pumpThumb()
 			})
 		}
 	}()
@@ -534,6 +698,7 @@ func (a *AppController) pasteClipboardIntoLibrary(fromNotch bool) {
 	a.syncNotchWindowBounds()
 	a.invalidateAll()
 	a.pumpOCR()
+	a.pumpThumb()
 }
 
 func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
@@ -542,6 +707,7 @@ func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
 		a.syncNotchWindowBounds()
 		a.invalidateAll()
 		a.pumpOCR()
+		a.pumpThumb()
 		return
 	}
 	// 浏览器拖入的图片只有字节、没有本地路径：直接以字节入库
@@ -550,6 +716,7 @@ func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
 		a.syncNotchWindowBounds()
 		a.invalidateAll()
 		a.pumpOCR()
+		a.pumpThumb()
 		return
 	}
 	if urls, err := drop.Data.URLs(); err == nil && len(urls) > 0 {

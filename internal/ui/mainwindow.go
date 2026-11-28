@@ -37,6 +37,11 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 				a.renderMainToolbar(c)
 				ui.Box(c).FillWidth().Height(1).Background(ColorSidebarDivider)
 
+				// 真实库离线只读横幅：独立判断 IsLibraryDisconnected，不与原型异常演示开关混在一起
+				if a.store.IsLibraryDisconnected {
+					a.renderLibraryOfflineBanner(c)
+				}
+
 				// 画布主体
 				ui.Box(c).Grow(1).MinWidth(0).FillWidth().Background(ColorWhite).Children(func() {
 					if a.store.IsLibraryDisconnected {
@@ -136,7 +141,9 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 				ui.Column(c).Grow(1).Gap(1).Children(func() {
 					ui.Text(c, a.store.LibraryDisplayName()).FontSize(12).Bold().TextColor(ColorTextPrimary).NoWrap()
 					sub := "本地文件夹"
-					if a.store.IsLibraryReadOnly {
+					if a.store.IsLibraryDisconnected {
+						sub = "离线只读"
+					} else if a.store.IsLibraryReadOnly {
 						sub = "只读保护模式"
 					}
 					ui.Text(c, sub).FontSize(9.5).TextColor(ColorTextMuted).NoWrap()
@@ -211,6 +218,17 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 					lbl = "收起顶部刘海"
 				}
 				ui.Text(c, lbl).FontSize(11.5).Bold().TextColor(ColorTextPrimary).NoWrap()
+			})
+
+			rescanBtn := ui.Row(c.Key("rescan-library-btn")).FillWidth().Padding(6, 9).Gap(6).AlignItems(ui.Center).
+				Radius(7).Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer).
+				Tooltip("扫描当前资产库目录，同步新增、改名、更新或缺失文件")
+			if rescanBtn.Clicked() {
+				a.rescanLibrary()
+			}
+			rescanBtn.Children(func() {
+				ui.Text(c, "↻").FontSize(11.5).Bold().TextColor(ColorTeal)
+				ui.Text(c, "重新扫描").FontSize(11.5).Bold().TextColor(ColorTextPrimary).NoWrap()
 			})
 
 			ui.Column(c).FillWidth().Gap(4).Children(func() {
@@ -582,10 +600,44 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 	})
 }
 
+func (a *AppController) disconnectedLibraryPath() string {
+	if strings.TrimSpace(a.store.DisconnectedPathText) != "" {
+		return a.store.DisconnectedPathText
+	}
+	if a.store.CurrentLocation != nil {
+		return a.store.CurrentLocation.RootPath
+	}
+	return ""
+}
+
+func (a *AppController) renderLibraryOfflineBanner(c *ui.Context) {
+	ui.Column(c.Key("lib-offline-banner")).FillWidth().Background(ColorWarnBg).Children(func() {
+		ui.Row(c).FillWidth().Padding(8, 16).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Size(8, 8).Radius(4).Shrink(0).Background(ColorWarnAccent)
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, "外接盘已拔出，当前库离线只读").FontSize(12).Bold().TextColor(ColorWarnAccent)
+				if p := a.disconnectedLibraryPath(); p != "" {
+					ui.Text(c, fmt.Sprintf("目录「%s」暂不可达，已保留原有记录且不写入；插回后可点击重新检测。", p)).
+						FontSize(11).Wrap().TextColor(ColorTextSecondary)
+				}
+			})
+			retry := ui.Box(c.Key("offline-banner-rescan")).Shrink(0).Padding(5, 10).Radius(7).
+				Background(ColorWhite).Border(1, ColorWarnBorder).Cursor(ui.CursorPointer)
+			if retry.Clicked() {
+				a.rescanLibrary()
+			}
+			retry.Children(func() {
+				ui.Text(c, "重新检测").FontSize(11).Bold().TextColor(ColorWarnAccent).NoWrap()
+			})
+		})
+		ui.Box(c).FillWidth().Height(1).Background(ColorWarnBorder)
+	})
+}
+
 func (a *AppController) renderDisconnectedFallback(c *ui.Context) {
 	ui.Column(c).Fill().Center().Gap(12).Padding(32).Children(func() {
 		ui.Text(c, "当前资产库路径已失联").FontSize(17).Bold().TextColor(ColorTextPrimary)
-		ui.Text(c, fmt.Sprintf("找不到「%s」。这通常发生在移动硬盘已拔出或文件夹被改名时。为保护原有数据，assetry 绝不会静默另建空库或覆写原目录。", a.store.DisconnectedPathText)).
+		ui.Text(c, fmt.Sprintf("找不到「%s」。这通常发生在移动硬盘已拔出或文件夹被改名时。为保护原有数据，assetry 绝不会静默另建空库或覆写原目录。", a.disconnectedLibraryPath())).
 			FontSize(13).LineHeight(1.45).Wrap().MaxWidth(440).TextAlign(ui.Center).TextColor(ColorTextMuted)
 
 		ui.Row(c).Gap(10).Children(func() {
@@ -596,6 +648,16 @@ func (a *AppController) renderDisconnectedFallback(c *ui.Context) {
 			reloc.Children(func() {
 				ui.Text(c, "重新定位 / 切换其他库").FontSize(12).Bold().TextColor(ColorWhite)
 			})
+
+			if a.store.IsLibraryDisconnected {
+				retryScan := ui.Box(c.Key("disc-rescan")).Padding(8, 14).Radius(8).Background(ColorWarnBg).Border(1, ColorWarnBorder).Cursor(ui.CursorPointer)
+				if retryScan.Clicked() {
+					a.rescanLibrary()
+				}
+				retryScan.Children(func() {
+					ui.Text(c, "重试扫描").FontSize(12).Bold().TextColor(ColorWarnAccent)
+				})
+			}
 
 			if a.store.AnomalyMode == core.AnomalyDisconnectedLibrary {
 				rec := ui.Box(c.Key("disc-recover")).Padding(8, 14).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
@@ -621,6 +683,7 @@ func (a *AppController) renderBannerToast(c *ui.Context) {
 					a.store.UndoLastDelete()
 					a.invalidateAll()
 					a.pumpOCR()
+					a.pumpThumb()
 				}
 				undo.Children(func() {
 					ui.Text(c, "撤回").FontSize(12).Bold().TextColor(ColorNotchTeal).NoWrap()

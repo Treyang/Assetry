@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -126,6 +127,16 @@ type LibraryStore struct {
 	// S5 缩略图调度：client 可注入替身，timeout 默认 30s（复用 OCRClient 接口与 Helper 协议）
 	thumbClient  OCRClient
 	thumbTimeout time.Duration
+	// thumbAttemptsByID 记录本进程内各条目的缩略图失败次数（S5 零 DDL，无 thumb_attempts 列）
+	thumbAttemptsByID map[string]int
+
+	// S5 缩略图任务版本号：严格单调递增的计数器，不持久化。
+	// 缩略图结果回传时用它判断「结果是不是基于过期内容生成的」，比 updated_at 毫秒更精确
+	// （同一毫秒内的多次内容变化无法用毫秒时间戳区分）。
+	revisionCounter atomic.Int64
+	itemRevisions   map[string]int64
+	// thumbInflight 记录当前正在生成中的缩略图任务版本，用于判定回传结果是否仍属于本次领取。
+	thumbInflight map[string]int64
 }
 
 // NewLibraryStore 初始化状态仓库（不再有示例体验库入口）。
@@ -140,7 +151,32 @@ func NewLibraryStore() *LibraryStore {
 		ShowOnboardingWindow: true,
 		trash:                systemTrashService{},
 		ocrTimeout:           30 * time.Second,
+		itemRevisions:        make(map[string]int64),
+		thumbInflight:        make(map[string]int64),
 	}
+}
+
+// bumpItemRevision 给条目分配一个新的内存版本号（全库严格单调递增）并返回它。
+// 任何会改变「条目指向的文件内容/位置」的写路径都必须调用：对账识别到内容变化、改名、新增、重连文件。
+// 缩略图任务用它当 Revision，结果回传时版本不等就直接丢弃。
+func (s *LibraryStore) bumpItemRevision(id string) int64 {
+	rev := s.revisionCounter.Add(1)
+	if id == "" {
+		return rev
+	}
+	if s.itemRevisions == nil {
+		s.itemRevisions = make(map[string]int64)
+	}
+	s.itemRevisions[id] = rev
+	return rev
+}
+
+// itemRevision 返回条目当前的内存版本号；本进程内从未分配过的条目为 0。
+func (s *LibraryStore) itemRevision(id string) int64 {
+	if s.itemRevisions == nil {
+		return 0
+	}
+	return s.itemRevisions[id]
 }
 
 // invalidateSearchCache 使搜索缓存失效：任何条目/标签/备注/OCR/删除/撤回写路径都必须调用。
@@ -585,6 +621,13 @@ func (s *LibraryStore) mountLocation(loc LibraryLocation) bool {
 	if s.MainBannerToast == "" {
 		s.MainBannerToast = fmt.Sprintf("已挂载资产库：%s", loc.DisplayName())
 	}
+	// S5 对账触发点：打开已有内容的库后跑一次（当前为同步占位，真正的后台调度由 UI 层接管，
+	// core 层不起 goroutine）。空库（首次初始化 / 条目已清空）不对账：初始化一个非空目录时
+	// 绝不自动把目录里的文件灌成条目，需要索引由用户点「重新扫描」手动触发。
+	// 库根不可达时 Reconcile 会置 IsLibraryDisconnected 并如实返回错误。
+	if s.db != nil && len(s.baseItems) > 0 {
+		_, _ = s.Reconcile()
+	}
 	return true
 }
 
@@ -649,6 +692,7 @@ func (s *LibraryStore) openDatabase() error {
 	}
 	// 可写打开成功：上次进程遗留的 processing 任务放回 pending（队列以 SQLite 为准，失败时方法自带横幅提示）
 	s.ResetInterruptedOCR()
+	s.ResetInterruptedThumb()
 	return nil
 }
 
@@ -773,6 +817,9 @@ func (s *LibraryStore) closeDatabaseQuietly() {
 	}
 	s.db = nil
 	s.IsLibraryReadOnly = false
+	// 连接已关：条目版本号与在飞任务一起作废（重开库后从 0 起算，旧任务结果一律丢弃）
+	clear(s.itemRevisions)
+	clear(s.thumbInflight)
 	// 连接已关：搜索缓存里的命中不再可信
 	s.invalidateSearchCache()
 }
@@ -1043,6 +1090,8 @@ func (s *LibraryStore) insertItemRecord(rec itemRecord) (AssetItem, error) {
 	if err != nil {
 		return AssetItem{}, err
 	}
+	// 新条目分配版本号：后续对账识别到内容变化时会拿到严格更大的值
+	s.bumpItemRevision(saved.ID)
 	s.baseItems = append([]AssetItem{saved}, s.baseItems...)
 	s.invalidateSearchCache()
 	return saved, nil
@@ -1092,15 +1141,24 @@ func relPathFromRoot(loc LibraryLocation, path string) string {
 	return filepath.ToSlash(rel)
 }
 
-// extractBodyForKind 为文本类资产抽取正文：读取前 256 KB（按 UTF-8 边界截断），HTML 先去标签再截断。
-// 超过 256 KB 的文件也保留前段入索引（不再整体放弃），与 spec「文本取前 256 KB 进搜索」一致。
+// extractBodyForKind 为文本类资产抽取正文（收容/重连等「新建条目」路径使用）。
+// 读取失败时退化为空串：这些路径本来就没有旧正文可掉，且调用方另有入库错误上报；
+// 对账这种「要用新正文覆盖旧索引」的场景必须改用 readBodyForKind，绝不能悄悄写空正文。
 func extractBodyForKind(kind AssetKind, path string, info os.FileInfo) string {
+	body, _ := readBodyForKind(kind, path)
+	return body
+}
+
+// readBodyForKind 为文本类资产抽取正文：读取前 256 KB（按 UTF-8 边界截断），HTML 先去标签再截断。
+// 非文本类返回空正文与 nil 错误（确实没有正文）；文本类读取失败必须返回错误，
+// 由调用方决定中止（对账）而不是拿空串当「这个文件没内容」。
+func readBodyForKind(kind AssetKind, path string) (string, error) {
 	if !isSearchableTextKind(kind) {
-		return ""
+		return "", nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("打开文件失败: %w", err)
 	}
 	defer f.Close()
 	const maxBodyBytes = 256 * 1024
@@ -1109,17 +1167,17 @@ func extractBodyForKind(kind AssetKind, path string, info os.FileInfo) string {
 		// 之后的正文不会入索引，截断在标签内部时还会丢弃截入的可见文字。
 		b, err := io.ReadAll(f)
 		if err != nil {
-			return ""
+			return "", fmt.Errorf("读取文件失败: %w", err)
 		}
 		text := stripHTMLTags(string(b))
-		return truncateUTF8Bytes([]byte(text), maxBodyBytes)
+		return truncateUTF8Bytes([]byte(text), maxBodyBytes), nil
 	}
 	// 普通文本和代码只读取前 256 KB，多留 4 字节余量避免切断 UTF-8 字符。
 	b, err := io.ReadAll(io.LimitReader(f, maxBodyBytes+4))
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("读取文件失败: %w", err)
 	}
-	return truncateUTF8Bytes(b, maxBodyBytes)
+	return truncateUTF8Bytes(b, maxBodyBytes), nil
 }
 
 // truncateUTF8Bytes 把字节串截断到不超过 max，且不切断末尾的 UTF-8 多字节字符。
@@ -1519,6 +1577,8 @@ func (s *LibraryStore) RelinkMissingFile(id, newPath string) bool {
 		}
 		item.FileSizeText = sizeText
 	})
+	// 重连换了条目指向的文件：在飞的缩略图结果必须作废
+	s.bumpItemRevision(id)
 	s.MainBannerToast = "已重新关联原文件：" + filepath.Base(newPath)
 	return true
 }

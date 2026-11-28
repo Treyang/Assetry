@@ -1,8 +1,13 @@
 package appui
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -731,5 +736,444 @@ func TestS4PumpOCRConcurrencyAndGuards(t *testing.T) {
 	ctrl.pumpOCR()
 	if queue.nextCalls != prevNext || ctrl.ocrInFlight != 0 {
 		t.Fatalf("quitting 时不应再领取新任务: nextCalls %d->%d inFlight=%d", prevNext, queue.nextCalls, ctrl.ocrInFlight)
+	}
+}
+
+func writeSolidPNG(t *testing.T, dir, name string, c color.RGBA) string {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	for y := 0; y < 4; y++ {
+		for x := 0; x < 4; x++ {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("编码测试 PNG 失败: %v", err)
+	}
+	full := filepath.Join(dir, name)
+	if err := os.WriteFile(full, buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("写入测试 PNG 失败: %v", err)
+	}
+	return full
+}
+
+// TestS5BitmapCacheLRUAndRelease 验证 bitmapCache 的 LRU 淘汰顺序、上限 200 默认值与淘汰释放。
+func TestS5BitmapCacheLRUAndRelease(t *testing.T) {
+	defaultCache := newBitmapCache()
+	if defaultCache.maxItems != 200 {
+		t.Fatalf("默认 bitmapCache LRU 上限应为 200: got=%d", defaultCache.maxItems)
+	}
+
+	dir := t.TempDir()
+	p1 := writeSolidPNG(t, dir, "1.png", color.RGBA{R: 255, A: 255})
+	p2 := writeSolidPNG(t, dir, "2.png", color.RGBA{G: 255, A: 255})
+	p3 := writeSolidPNG(t, dir, "3.png", color.RGBA{B: 255, A: 255})
+	p4 := writeSolidPNG(t, dir, "4.png", color.RGBA{R: 255, G: 255, A: 255})
+
+	var evicted []string
+	var decodeCount int
+	cache := newBitmapCacheWithLimit(3)
+	cache.decodeFn = func(path string) *ui.Bitmap {
+		decodeCount++
+		return decodeScaledBitmapFromDisk(path)
+	}
+	cache.onEvict = func(key string, bmp *ui.Bitmap) {
+		evicted = append(evicted, key)
+	}
+
+	if cache.get(p1) == nil || cache.get(p2) == nil || cache.get(p3) == nil {
+		t.Fatal("真实 PNG 位图解码不应返回 nil")
+	}
+	if cache.len() != 3 || decodeCount != 3 {
+		t.Fatalf("预期缓存 3 项且解码 3 次: len=%d decode=%d", cache.len(), decodeCount)
+	}
+
+	// 访问 p1 刷新其活跃度（不应触发重复解码），此时最久未访问应为 p2
+	if cache.get(p1) == nil || decodeCount != 3 {
+		t.Fatalf("命中缓存不应重新解码: decode=%d", decodeCount)
+	}
+
+	// 插入 p4：应淘汰 p2，保留 p1/p3/p4
+	if cache.get(p4) == nil {
+		t.Fatal("解码 p4 失败")
+	}
+	if cache.len() != 3 {
+		t.Fatalf("超出上限后缓存长度应维持 3: got=%d", cache.len())
+	}
+	if len(evicted) != 1 || evicted[0] != p2 {
+		t.Fatalf("应淘汰最久未访问的 p2: evicted=%v want=%s", evicted, p2)
+	}
+
+	// p1 仍在缓存，p2 已被淘汰需要重解码
+	if cache.get(p1) == nil || decodeCount != 4 {
+		t.Fatalf("p1 应仍命中缓存: decode=%d", decodeCount)
+	}
+	if cache.get(p2) == nil || decodeCount != 5 {
+		t.Fatalf("p2 淘汰后再次访问应触发重解码: decode=%d", decodeCount)
+	}
+
+	// clear 应释放并清空所有缓存项
+	cache.clear()
+	if cache.len() != 0 {
+		t.Fatalf("clear 后缓存应为空: len=%d", cache.len())
+	}
+}
+
+// TestS5DrawAssetArtworkThumbPriority 验证缩略图 ready → 图片原图解码 → 类型图标/占位三级优先级。
+func TestS5DrawAssetArtworkThumbPriority(t *testing.T) {
+	dir := t.TempDir()
+	thumbFile := writeSolidPNG(t, dir, "thumb.png", color.RGBA{R: 10, G: 180, B: 160, A: 255})
+	origFile := writeSolidPNG(t, dir, "orig.png", color.RGBA{R: 220, G: 40, B: 40, A: 255})
+	videoFile := filepath.Join(dir, "clip.mp4")
+	if err := os.WriteFile(videoFile, []byte("fake-mp4-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origResolver := itemThumbResolver
+	t.Cleanup(func() { itemThumbResolver = origResolver })
+
+	t.Run("缩略图ready时优先解码缩略图且不碰原图", func(t *testing.T) {
+		var decoded []string
+		cache := newBitmapCache()
+		cache.decodeFn = func(path string) *ui.Bitmap {
+			decoded = append(decoded, path)
+			return decodeScaledBitmapFromDisk(path)
+		}
+		itemThumbResolver = func(core.AssetItem) (core.OCRStatusKind, string) {
+			return core.OCRStatusReady, thumbFile
+		}
+		item := core.AssetItem{
+			ID:            "item-thumb-ready",
+			Kind:          core.AssetKindImage,
+			LocalFilePath: origFile,
+		}
+		if bmp := resolveArtworkBitmap(cache, item); bmp == nil {
+			t.Fatal("ready 缩略图应解码成功")
+		}
+		if len(decoded) != 1 || decoded[0] != thumbFile {
+			t.Fatalf("应只解码缩略图而不触碰原图: decoded=%v", decoded)
+		}
+	})
+
+	t.Run("图片缩略图未就绪时回退解码原图", func(t *testing.T) {
+		var decoded []string
+		cache := newBitmapCache()
+		cache.decodeFn = func(path string) *ui.Bitmap {
+			decoded = append(decoded, path)
+			return decodeScaledBitmapFromDisk(path)
+		}
+		itemThumbResolver = func(core.AssetItem) (core.OCRStatusKind, string) {
+			return core.OCRStatusPending, thumbFile
+		}
+		item := core.AssetItem{
+			ID:            "item-img-pending",
+			Kind:          core.AssetKindImage,
+			LocalFilePath: origFile,
+		}
+		if bmp := resolveArtworkBitmap(cache, item); bmp == nil {
+			t.Fatal("图片缩略图未就绪时应回退解码原图")
+		}
+		if len(decoded) != 1 || decoded[0] != origFile {
+			t.Fatalf("应回退解码原图: decoded=%v", decoded)
+		}
+	})
+
+	t.Run("非图片缩略图未就绪时不解码原文件，就绪后解码缩略图", func(t *testing.T) {
+		var decoded []string
+		cache := newBitmapCache()
+		cache.decodeFn = func(path string) *ui.Bitmap {
+			decoded = append(decoded, path)
+			return decodeScaledBitmapFromDisk(path)
+		}
+		itemThumbResolver = func(core.AssetItem) (core.OCRStatusKind, string) {
+			return core.OCRStatusPending, ""
+		}
+		item := core.AssetItem{
+			ID:            "item-video",
+			Kind:          core.AssetKindVideo,
+			LocalFilePath: videoFile,
+		}
+		if bmp := resolveArtworkBitmap(cache, item); bmp != nil {
+			t.Fatal("非图片无缩略图时不应返回位图")
+		}
+		if len(decoded) != 0 {
+			t.Fatalf("非图片无缩略图时绝不应尝试读取原文件: decoded=%v", decoded)
+		}
+
+		// 缩略图就绪后，视频卡片应走缩略图位图
+		itemThumbResolver = func(core.AssetItem) (core.OCRStatusKind, string) {
+			return core.OCRStatusReady, thumbFile
+		}
+		if bmp := resolveArtworkBitmap(cache, item); bmp == nil {
+			t.Fatal("非图片缩略图就绪后应正常解码缩略图")
+		}
+		if len(decoded) != 1 || decoded[0] != thumbFile {
+			t.Fatalf("应仅解码缩略图路径: decoded=%v", decoded)
+		}
+	})
+}
+
+type uiTestThumbQueue struct {
+	queue         []core.ThumbJob
+	completedJobs []core.ThumbJob
+	nextCalls     int
+	completeCalls int
+	timeout       time.Duration
+	runFn         func(ctx context.Context, job core.ThumbJob) (core.OCRHelperResult, error)
+}
+
+func (q *uiTestThumbQueue) NextThumbJob() (core.ThumbJob, bool, error) {
+	q.nextCalls++
+	if len(q.queue) == 0 {
+		return core.ThumbJob{}, false, nil
+	}
+	job := q.queue[0]
+	q.queue = q.queue[1:]
+	return job, true, nil
+}
+
+func (q *uiTestThumbQueue) CompleteThumb(job core.ThumbJob, res core.OCRHelperResult, runErr error) error {
+	q.completeCalls++
+	q.completedJobs = append(q.completedJobs, job)
+	return nil
+}
+
+func (q *uiTestThumbQueue) RetryThumb(id string) error {
+	return nil
+}
+
+func (q *uiTestThumbQueue) ThumbContext() (context.Context, context.CancelFunc) {
+	d := q.timeout
+	if d <= 0 {
+		d = 5 * time.Second
+	}
+	return context.WithTimeout(context.Background(), d)
+}
+
+func (q *uiTestThumbQueue) RunThumbJob(ctx context.Context, job core.ThumbJob) (core.OCRHelperResult, error) {
+	return q.runFn(ctx, job)
+}
+
+// TestS5PumpThumbConcurrencyAndGuards 验证 pumpThumb 并发上限 2、自动续拉、切库 thumbGeneration 防护与负缓存清理。
+func TestS5PumpThumbConcurrencyAndGuards(t *testing.T) {
+	ctrl, libDir := newUITestController(t)
+
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	startedCh := make(chan string, 4)
+	releaseCh := make(chan struct{})
+	var releaseOnce sync.Once
+
+	queue := &uiTestThumbQueue{
+		timeout: 5 * time.Second,
+		runFn: func(ctx context.Context, job core.ThumbJob) (core.OCRHelperResult, error) {
+			if _, ok := ctx.Deadline(); !ok {
+				return core.OCRHelperResult{}, errors.New("缺少超时 deadline")
+			}
+			cur := active.Add(1)
+			for {
+				prev := maxActive.Load()
+				if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			startedCh <- job.ItemID
+			<-releaseCh
+			active.Add(-1)
+			return core.OCRHelperResult{Status: "ready"}, nil
+		},
+	}
+
+	thumbsDir := filepath.Join(libDir, ".assetry", "thumbs")
+	for i := 1; i <= 3; i++ {
+		id := fmt.Sprintf("thumb-item-%d", i)
+		queue.queue = append(queue.queue, core.ThumbJob{
+			ItemID:       id,
+			Revision:     int64(i),
+			AbsolutePath: filepath.Join(libDir, "files", fmt.Sprintf("f-%d.png", i)),
+			OutPath:      filepath.Join(thumbsDir, id+".jpg.tmp"),
+		})
+	}
+	// 预先为第一条塞入负缓存（模拟之前文件尚未生成时尝试读过一次），完成后应自动清除
+	firstFinalThumb := filepath.Join(thumbsDir, "thumb-item-1.jpg")
+	if got := ctrl.bitmaps.get(firstFinalThumb); got != nil {
+		t.Fatal("不存在的缩略图路径预期返回 nil")
+	}
+	if ctrl.bitmaps.len() != 1 {
+		t.Fatalf("预期写入 1 条负缓存: got=%d", ctrl.bitmaps.len())
+	}
+
+	mainCh := make(chan func(), 16)
+	ctrl.thumbQueueOverride = queue
+	ctrl.thumbDispatch = func(fn func()) { mainCh <- fn }
+
+	// 1) 启动 pumpThumb：并发上限 2，第 3 条等待前 2 条回传
+	ctrl.pumpThumb()
+	if ctrl.thumbInFlight != maxThumbConcurrency {
+		t.Fatalf("缩略图并发数应为 %d: got=%d", maxThumbConcurrency, ctrl.thumbInFlight)
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-startedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("等待第 %d 个缩略图 worker 启动超时", i+1)
+		}
+	}
+	select {
+	case extra := <-startedCh:
+		t.Fatalf("超过并发上限 2，不应启动第 3 个缩略图 worker: %s", extra)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	// 放行并执行全部 3 次主线程回调
+	releaseOnce.Do(func() { close(releaseCh) })
+	for completed := 0; completed < 3; completed++ {
+		select {
+		case fn := <-mainCh:
+			fn()
+		case <-time.After(2 * time.Second):
+			t.Fatalf("等待第 %d 次缩略图完成回调超时", completed+1)
+		}
+	}
+
+	if maxActive.Load() != 2 {
+		t.Fatalf("缩略图最大并发应为 2: got=%d", maxActive.Load())
+	}
+	if ctrl.thumbInFlight != 0 || queue.completeCalls != 3 {
+		t.Fatalf("3 条缩略图均应完成: inFlight=%d completeCalls=%d", ctrl.thumbInFlight, queue.completeCalls)
+	}
+	if ctrl.bitmaps.len() != 0 {
+		t.Fatalf("缩略图完成后应清除对应路径旧/负缓存: len=%d", ctrl.bitmaps.len())
+	}
+
+	// 2) 切库代际防护：在途任务返回时若 thumbGeneration 已递增，丢弃 CompleteThumb
+	blockStale := make(chan struct{})
+	queue.runFn = func(ctx context.Context, job core.ThumbJob) (core.OCRHelperResult, error) {
+		<-blockStale
+		return core.OCRHelperResult{Status: "ready"}, nil
+	}
+	queue.queue = append(queue.queue, core.ThumbJob{ItemID: "stale-thumb", Revision: 9})
+	ctrl.pumpThumb()
+	if ctrl.thumbInFlight != 1 {
+		t.Fatalf("应启动 1 个在途缩略图任务: got=%d", ctrl.thumbInFlight)
+	}
+	ctrl.thumbGeneration++
+	close(blockStale)
+	select {
+	case fn := <-mainCh:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待过期缩略图回调超时")
+	}
+	if queue.completeCalls != 3 {
+		t.Fatalf("切库后过期缩略图任务不应调用 CompleteThumb: got=%d want=3", queue.completeCalls)
+	}
+
+	// 3) 离线与 quitting 防护：不再领取新任务
+	ctrl.store.IsLibraryDisconnected = true
+	queue.queue = append(queue.queue, core.ThumbJob{ItemID: "offline-thumb", Revision: 10})
+	prevNext := queue.nextCalls
+	ctrl.pumpThumb()
+	if queue.nextCalls != prevNext || ctrl.thumbInFlight != 0 {
+		t.Fatalf("库离线时不应领取缩略图任务: nextCalls %d->%d inFlight=%d", prevNext, queue.nextCalls, ctrl.thumbInFlight)
+	}
+	ctrl.store.IsLibraryDisconnected = false
+	ctrl.quitting = true
+	ctrl.pumpThumb()
+	if queue.nextCalls != prevNext || ctrl.thumbInFlight != 0 {
+		t.Fatalf("quitting 时不应领取缩略图任务: nextCalls %d->%d inFlight=%d", prevNext, queue.nextCalls, ctrl.thumbInFlight)
+	}
+}
+
+// TestS5RescanButtonAndOfflineBanner 验证侧栏「重新扫描」按钮、对账横幅汇总与独立真实「库离线」横幅。
+func TestS5RescanButtonAndOfflineBanner(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+
+	// 1) 点击侧栏「重新扫描」按钮：先测多计数汇总，再测无变化汇总，再测普通错误提示
+	reconcileCalls := 0
+	var nextRes core.ReconcileResult
+	var nextErr error
+	ctrl.reconcileOverride = func() (core.ReconcileResult, error) {
+		reconcileCalls++
+		return nextRes, nextErr
+	}
+
+	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
+	tester.Frame()
+	if _, ok := tester.Find("重新扫描"); !ok {
+		t.Fatal("侧栏应展示「重新扫描」按钮")
+	}
+
+	nextRes = core.ReconcileResult{Added: 2, Missing: 1, Restored: 1, Renamed: 1, Updated: 3}
+	if err := tester.Click("重新扫描"); err != nil {
+		t.Fatalf("点击「重新扫描」失败: %v", err)
+	}
+	if reconcileCalls != 1 {
+		t.Fatalf("点击应触发一次对账: got=%d", reconcileCalls)
+	}
+	wantToast := "重新扫描完成：新增 2、缺失 1、恢复 1、改名 1、更新 3"
+	if ctrl.store.MainBannerToast != wantToast {
+		t.Fatalf("对账汇总横幅文案不符: got=%q want=%q", ctrl.store.MainBannerToast, wantToast)
+	}
+
+	nextRes = core.ReconcileResult{}
+	if err := tester.Click("重新扫描"); err != nil {
+		t.Fatalf("二次点击「重新扫描」失败: %v", err)
+	}
+	if ctrl.store.MainBannerToast != "重新扫描完成：资产库已是最新状态" {
+		t.Fatalf("无变化时横幅文案不符: got=%q", ctrl.store.MainBannerToast)
+	}
+
+	nextErr = errors.New("模拟扫描磁盘 I/O 异常")
+	if err := tester.Click("重新扫描"); err != nil {
+		t.Fatalf("三次点击「重新扫描」失败: %v", err)
+	}
+	if !strings.Contains(ctrl.store.MainBannerToast, "重新扫描失败：模拟扫描磁盘 I/O 异常") {
+		t.Fatalf("普通错误应展示在横幅提示中: got=%q", ctrl.store.MainBannerToast)
+	}
+
+	// 2) 真实库离线（不触碰 AnomalyMode）：应展示独立离线横幅且不出现演练恢复按钮
+	nextErr = nil
+	ctrl.reconcileOverride = func() (core.ReconcileResult, error) {
+		reconcileCalls++
+		ctrl.store.IsLibraryDisconnected = true
+		return core.ReconcileResult{}, errors.New("库根目录不可达，已进入库离线只读态")
+	}
+	if err := tester.Click("重新扫描"); err != nil {
+		t.Fatalf("触发离线扫描失败: %v", err)
+	}
+	if ctrl.store.AnomalyMode != core.AnomalyNone {
+		t.Fatalf("真实离线不应修改原型演练开关 AnomalyMode: got=%s", ctrl.store.AnomalyMode)
+	}
+	tester.Frame()
+	if _, ok := tester.Find("外接盘已拔出，当前库离线只读"); !ok {
+		t.Fatal("真实库离线时主窗顶部应展示「外接盘已拔出，当前库离线只读」横幅")
+	}
+	if _, ok := tester.Find("重新检测"); !ok {
+		t.Fatal("离线横幅应展示「重新检测」按钮")
+	}
+	if _, ok := tester.Find("退出失联演示并恢复"); ok {
+		t.Fatal("真实库离线（AnomalyMode=none）不应混入演练专用的「退出失联演示并恢复」按钮")
+	}
+
+	// 3) 模拟插回外接盘后点横幅「重新检测」：恢复在线并关闭离线横幅
+	ctrl.reconcileOverride = func() (core.ReconcileResult, error) {
+		reconcileCalls++
+		ctrl.store.IsLibraryDisconnected = false
+		return core.ReconcileResult{Restored: 1}, nil
+	}
+	if err := tester.Click("重新检测"); err != nil {
+		t.Fatalf("点击离线横幅「重新检测」失败: %v", err)
+	}
+	tester.Frame()
+	if ctrl.store.IsLibraryDisconnected {
+		t.Fatal("重新检测恢复后应清除离线标志")
+	}
+	if _, ok := tester.Find("外接盘已拔出，当前库离线只读"); ok {
+		t.Fatal("恢复在线后离线横幅应消失")
+	}
+	if ctrl.store.MainBannerToast != "重新扫描完成：恢复 1" {
+		t.Fatalf("恢复后横幅应汇总对账结果: got=%q", ctrl.store.MainBannerToast)
 	}
 }
