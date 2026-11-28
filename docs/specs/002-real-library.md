@@ -224,3 +224,44 @@
 - **回归与审查**：第 5 轮只读审查（范围 `020f5ba..e7e4cb8`）通过，无阻塞项、无新建议项；审查方用旧代码重放，M2 三个子例与 M3 按预期失败，core 新测试因旧版没有 `CanUndoFromBanner` 编译失败。`go test -count=1 ./...` 62 个顶层测试与 11 个子测试通过、2 个门控跳过；`go vet` 默认与 `-tags assetry_selftest` 均 exit 0。
 - **手动验收第 3 轮**（HEAD `e7e4cb8`，只测内置盘）：无阻塞项。1100×720、860×560 下确认卡完整可见；in_place 确认删除 B 后点「撤回」，B 回到原路径、SHA256 不变，之前删掉的 A 仍是已删除；mp3、mp4、.zip 分类正确，副本 SHA256 与源文件一致；撤回后标签、备注都在；同一秒粘贴两次生成 `剪贴板-20261127-203309.251.png`、`剪贴板-20261127-203309.810.png` 两个条目。未测：带 OCR 文字的条目（S4 才接 OCR）。只记录：待确认期间按 Cmd+Z 不恢复任何条目，「编辑 → 撤销」为禁用；刘海撤回后主窗提示条显示「已移除「X」…」，不带「撤回」；新建议项 M6 刘海长提示文案与右上「钉 / 主窗」按钮轻微重叠。M1、M4–M6 与界面撤回入口的后续处理见 `docs/progress.md` 待办。
 - **M1–M3 人工终验**（2026-11-27，秋老师实测）：M1 Finder「放回原处」、M2 删除确认卡完整可见、M3 提示条撤回行为均通过，S2 的三项人工验收遗留全部关闭。专用测试图 `~/.Trash/m1-trash-leave-test.png` 与临时测试库 `/tmp/assetry-s2-accept-r3.u2OSdn` 已清理；验收截图保留。
+
+## S5 缩略图 + 对账 实施契约（总控 2026-11-28，延续 S3/S4 版式）
+
+## 范围与锁死的契约
+
+| 项 | 本轮决定 |
+|---|---|
+| 缩略图适用范围 | `kind` 非 link/note 且 `rel_path` 非空（managed/in_place 均适用）；输出 `.assetry/thumbs/<id>.jpg`；QLThumbnailGenerator 失败时 Go 侧回退类型图标，图标不重试、不入队 |
+| thumb_status 状态机 | `pending → processing → ready/failed`；非适用 kind 直接 `not_applicable`；并发固定 2（与 OCR 并发互不抢占，各自独立计数）、单张 30s 超时；首次失败自动回 `pending` 重试 1 次，第二次 `failed`；检查器/卡片提供手动重试 |
+| Helper 协议复用 | 复用既有 `OCRRequest{Op:"thumb",Path,Out:"<thumbs>/<id>.jpg.tmp"}`；Helper 成功写完 `out` 后，Go 侧原子 rename 为 `<id>.jpg`；复用 `OCRClient.Run`、`OCRHelperResult{Status,Text,Error,Code}`（`Text` thumb 不使用）；失败码沿用 `unsupported/decode_failed/timeout/io` |
+| 对账触发 | 打开库后台 goroutine 跑一次 + UI「重新扫描」按钮手动触发；只做 `stat`，不算哈希；v0.1 不做实时文件监听 |
+| 对账规则 | 新文件→新增 `in_place`；文件消失→`missing=1` 保留记录；重新出现→`missing=0`；size/mtime 或同路径 inode 变化→刷新字段并重排 OCR(`pending`)/缩略图(`pending`)；同 inode 且 size/mtime 与旧记录一致、本批一旧路径消失一新路径出现→视为改名：保留标签/备注、更新 `rel_path`/`name` 与 FTS 文件名；inode 相同但 size/mtime 不符→按替换/新文件处理，避免 inode 复用误判 |
+| 库离线 | Reconcile 开始先 `stat` 库根；不可达→`IsLibraryDisconnected=true`，只读态：不标记 `missing`、不清表、不新建库；手动「重新扫描」可重试；根恢复可达→清除标志并正常对账一次 |
+| 线程边界 | Reconcile 与缩略图 worker 遵循 OCR 既有模式：后台 goroutine 只读文件系统/跑 Helper 子进程，结果经 `win.Update` 回主线程写库；新开 `thumbGeneration`（复用 `ocrGeneration` 思路），切库时递增使在途结果失效；已删除/已变更条目结果丢弃 |
+| SQLite | 零 DDL：`thumb_status`、`missing`、`inode`、`mtime` 列已在 V1 建表中存在；本轮首次启用 `inode` 的写入与读取 |
+| UI 绘制 | `drawAssetArtwork` 优先读 `.assetry/thumbs/<id>.jpg`（`thumb_status=ready`）解码展示；否则画类型图标；绝不解码原图作兜底；`bitmapCache` 增加 LRU 上限（建议 200 条，超出淘汰最久未用项） |
+
+### 开工前由总控先落的接口桩（签名锁定，实现返回「未实现」错误）
+
+- `internal/core/thumb_queue.go`：`ThumbJob{ItemID string; Revision int64; AbsolutePath string; OutPath string}`；`NextThumbJob() (job ThumbJob, ok bool, err error)`；`CompleteThumb(job ThumbJob, res OCRHelperResult, runErr error) error`；`RetryThumb(id string) error`；`ResetInterruptedThumb() error`；`PendingThumbCount() int`；`SetThumbClient(c OCRClient)`；`SetThumbTimeout(d time.Duration)`；`ThumbContext() (context.Context, context.CancelFunc)`；`RunThumbJob(ctx context.Context, job ThumbJob) (OCRHelperResult, error)`。
+- `internal/core/reconcile.go`：`ReconcileResult{Added, Missing, Restored, Renamed, Updated int}`；`func (s *LibraryStore) Reconcile() (ReconcileResult, error)`；库根不可达时返回 `(ReconcileResult{}, errLibraryOffline)` 且已设置 `IsLibraryDisconnected=true`。
+- `internal/core/models.go`：`AssetItem` 新增 `ThumbStatus OCRStatusKind`、`ThumbPath string`（仅内存展示字段，不落库；由装饰逻辑按 `loc.ThumbsDirPath()+id+".jpg"` 与 `thumb_status=ready` 计算）。
+- Swift `OCRHelperCLI.dispatch` 的 `OCRProtocol.opThumb` 分支：用 `QLThumbnailGenerator` 生成 JPEG 写入 `request.out`，成功返回 `.ready(text: "")`，失败复用 `.failure(code:,message:)`（`unsupported/decode_failed/timeout/io`）。
+
+## 文件归属与并行编排
+
+| 槽位 | 允许写 | 禁止写 |
+|---|---|---|
+| O 总控 | 本节契约、上述接口桩、`docs/**`、`.workflow-state.json`、`review.md` | 不替槽位写完整业务实现 |
+| E · 后端队列+对账（Go core） | `internal/core/thumb_queue.go`、`internal/core/reconcile.go`、`internal/core/models.go`（仅 ThumbStatus/ThumbPath 字段）、`internal/core/sqlite_store.go`（仅新增 `thumb_status`/`inode` 读取列与装饰逻辑）、`internal/core/store.go`（仅 `openDatabase`/`mountLocation` 挂 Reconcile 调用点）、对应 `_test.go` | `ocr_*.go`、搜索相关函数、`internal/ui/**` |
+| F · Swift helper | `ocr-helper/Sources/**`、`ocr-helper/Tests/**`（仅 thumb 相关分支与用例） | `Package.swift`、`internal/**` |
+| G · UI | `internal/ui/artwork.go`（LRU + 优先缩略图绘制）、`internal/ui/app.go`（`pumpThumb`、`rescanLibrary`、`thumbGeneration`）、`internal/ui/mainwindow.go`（「重新扫描」按钮、库离线横幅接入真实 `IsLibraryDisconnected`）、对应 `_test.go` | `internal/core/**` |
+| 全槽禁止 | `cmd/**`、`go.mod`、`go.sum`、`bin/**`、用户真实库；不新增依赖、不起服务、不碰固定端口 | — |
+
+顺序：O 先落接口桩与本节契约 → E/F/G 三槽并行（E 实现队列与对账、F 实现 Swift 缩略图、G 先接桩做重新扫描按钮与离线横幅、桩落定后接真实队列与 LRU 绘制）→ 总控合流、跑 `./scripts/verify.sh`、独立审查、更新文档。
+
+## S5 本轮不做
+
+不做 PDF 正文抽取、非图片/非 QuickLook 类型的缩略图、批量重试、实时文件监听、`.app` 打包；不改 001 视觉尺寸与核心交互；M5（文本卡片/检查器固定占位换真实预览）为建议项，本轮不强制。
+
+验证命令：`./scripts/verify.sh`
