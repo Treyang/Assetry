@@ -23,7 +23,7 @@ func main() {
 		if err := core.SelfCheck(); err != nil {
 			log.Fatalf("健康自检未通过：%v", err)
 		}
-		fmt.Printf("%s %s (mygo) 健康自检通过（SQLite 原生库加载 + V1 建表迁移 + quick_check 全部成功）\n", core.AppName, core.AppVersion)
+		fmt.Printf("%s %s (mygo) 健康自检通过（SQLite 原生库加载 + V1→V2 迁移 + quick_check 全部成功）\n", core.AppName, core.AppVersion)
 		return
 	}
 

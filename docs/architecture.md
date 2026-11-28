@@ -256,3 +256,64 @@ CREATE UNIQUE INDEX idx_items_rel_path
 2. **检索复用**：搜索框输入 → Go 切分中文单字 → FTS5 短语查询 → join `items` → 主窗瀑布流 → 选中在检查器展示备注/Prompt、复制或向外拖出。
 3. **删除撤销**：删除 → 系统废纸篓 + 软删除 → 撤回 → 文件回原路径、数据库恢复同 id 标签/备注/OCR。
 4. **对账恢复**：库打开 → 后台 stat 扫描 → 新增/缺失/改名/变更分别处理 → 库离线则只读等待恢复。
+
+## 七、本地桥接服务与 SQLite V2（v0.2）
+
+### 7.1 本地桥接服务（`internal/core/bridge`）
+
+- 只监听 `127.0.0.1:<port>`（默认 `41627`，`ASSETRY_BRIDGE_PORT` 可覆盖），端口被占用时 `Start` 返回明确错误：应用照常运行，主窗提示「本地桥接端口 <port> 被占用，浏览器扩展暂不可用」，不换端口、不崩溃。
+- 每次请求校验 `RemoteAddr` 为回环、`Host` 等于 `127.0.0.1:<port>`、`Origin` 为 `chrome-extension://<32 位 a–p>`；写请求必须带已配对扩展的 `Origin`，`GET /v1/status` 允许不带 `Origin` 但仍需 Bearer。绝不返回 `Access-Control-Allow-Origin: *`，只对已配对来源回显精确值，并处理 `OPTIONS` 预检（`GET, POST` / `Authorization, Content-Type` / `Access-Control-Allow-Private-Network: true`）。
+- 令牌为 `crypto/rand` 32 字节，明文只在配对成功响应出现一次；落盘只存 SHA-256 摘要、扩展 ID、客户端名与配对时间，位置 `os.UserConfigDir()/assetry/bridge-pairing.json`（目录 0700、文件 0600、临时文件 + rename），最多 8 个扩展，比对用常量时间；菜单「断开浏览器扩展连接」撤销全部配对。
+- 失败尝试按来源统计：1 分钟内无效令牌或配对请求累计 10 次返回 `429 + Retry-After`；携带有效令牌的请求不受影响。同一时刻只允许 1 个待确认配对，其余返回 `429 pair_pending`；配对最长等待 60 秒，拒绝、超时与退出都按拒绝处理。
+- 尺寸：JSON ≤ 4 MB、multipart ≤ 51 MB（其中单图 ≤ 50 MB）、sync 每批 ≤ 200 条、check 每次 ≤ 500 个 ID；`http.Server` 的 `WriteTimeout` 取 90 秒，必须大于 60 秒配对等待。
+- 线程边界：handler 不碰 SQLite / `LibraryStore`，业务调用由 UI 层封装成闭包经 `mygo.RunOnMain` 投递到主线程，handler 最多等 30 秒（超时返回 500，不用 503）；base64 解码与参数校验在 handler 协程完成。写入成功后 UI 层调用 `invalidateAll` / `pumpOCR` / `pumpThumb`，新卡片立刻出现并进入既有队列。
+- 接口与状态码：
+
+| 接口 | 鉴权 | 说明 |
+|---|---|---|
+| `GET /v1/health` | 无 | `{"app":"assetry","protocol":"v1"}`，不含库信息 |
+| `POST /v1/pair` | 人工确认 | 阻塞等待主窗确认（≤60 秒）；允许返回 `{"token":...}`，拒绝/超时 403，已有待确认 429 |
+| `GET /v1/status` | Bearer | `library_status` ∈ `ready/unmounted/read_only/disconnected` + `library_name`，不含路径 |
+| `POST /v1/items/clip` | Bearer | multipart 图片；JSON 链接 / 笔记片段；JSON 图片先查库状态再代下载 |
+| `POST /v1/x/bookmarks/check` | Bearer | 返回已完整归档的推文 ID（纯文字 `tid`；视频/GIF `tid#0` 且 `kind=link`；图片要求 `tid#0…tid#(media_total-1)` 全部存在） |
+| `POST /v1/x/bookmarks/sync` | Bearer | 幂等写入，返回 `inserted/updated/skipped/failed/errors`；已存在条目只补缺失标签，绝不覆盖用户改过的名称与备注 |
+
+### 7.2 SQLite V2
+
+- `PRAGMA user_version` 2：`items` 追加 `external_source` / `external_id` / `external_meta`，并建部分唯一索引 `idx_items_external_ref(external_source, external_id) WHERE 三者非空 AND deleted_at IS NULL`。历史 V1 脚本逐字未改。
+- 路径只有 0 → V1 → V2、1 → V2、2 → 不动；高于 2 明确报错、不降级不改表。V2 DDL 与版本号写入在同一事务内，并用 `PRAGMA table_info` / `sqlite_master` 跳过已存在对象，因此「DDL 已提交、版本号未写入」的崩溃中间态能继续迁移。
+- 迁移前必须有副本：当日每日备份已成功则复用，否则在 `.assetry/backups/pre-v2-<YYYYMMDD-HHMMSS>.db` 生成（该命名不会被 7 份轮转删除，也不会被 `LatestBackup` 选中）；副本失败则拒绝迁移，绝不在无备份时改表。
+
+### 7.3 桌面端代下载图片（`internal/core/bridge/imagefetch.go`）
+
+扩展拿不到图片字节时会提交 JSON `{kind:"image", url, ...}`；桌面端先查库状态（409/423/503 时直接返回、不下载），再在 handler 协程里下载，成功与否都不占主线程。
+
+- 地址检查：只接受 http/https；拒绝带账号密码、空主机、超过 8 KB 的 URL；拒绝 `0.0.0.0/8`、`127.0.0.0/8`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`100.64.0.0/10`、`255.255.255.255`、组播、`::`、`::1`、`fc00::/7`、`fe80::/10`，IPv4 映射的 IPv6 写法先归一再判断；主机名 `localhost`、`*.localhost`、`*.local` 与 `2130706433` / `0x7f.1` / `0177.0.0.1` 这类非标准 IP 写法一律拒绝。**`198.18.0.0/15` 刻意不拦**：它是本机代理软件 fake-ip 模式的网段，拦了会让开 TUN 时的直连下载全部失败。
+- 直连时在 `net.Dialer.ControlContext` 中按实际连接的 IP 复查，防 DNS 重绑定；走代理时先本地 DNS 解析，任一结果落在拒绝网段就拒绝（本地解析失败不拦截，交给代理远端解析）。只检查目标地址，代理本身在 `127.0.0.1` 不算违规。
+- 重定向手动逐跳处理，最多 5 次，每一跳重新做地址检查与代理判定。
+- 限制：单张总超时 30 秒（连接、TLS、响应头、正文）；`Content-Length` 或实际正文超过 50 MB 拒绝；只接受 2xx；空正文拒绝。全局最多同时 2 个下载。
+- 请求头固定 `Accept: image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8`（不声明 avif）、`User-Agent: Mozilla/5.0 (Macintosh) assetry/0.2`，有 `source_url` 时带 `Referer`，不带 `Cookie`。
+- 格式判定：先嗅探 PNG / JPEG / GIF / TIFF 文件头，再退到 `Content-Type` 推出的图片扩展名；都识别不出（含 AVIF）即拒绝。文件名取 URL 路径最后一段，没有就用 title，落位前由 core 消毒。
+- 错误码：`422 image_url_rejected`（协议/凭据/内网/重定向超限）、`422 image_too_large`、`422 image_not_supported`、`502 image_download_failed`（网络、超时、非 2xx、空正文）；message 为中文原因并附「可以把图片直接拖到刘海收集」。
+
+### 7.4 系统代理读取
+
+从 Finder / Dock 启动的进程读不到 macOS 系统代理设置，因此按以下顺序判定：
+
+1. 环境变量（`HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 等）配置过代理时以它为准（含 `NO_PROXY` 决定的直连）。
+2. 否则执行 `/usr/sbin/scutil --proxy`（绝对路径、固定参数、不经 shell、3 秒超时），结果缓存 30 秒，解析是纯函数。https 目标用 HTTPS 代理，http 目标用 HTTP 代理，对应项没开再用 SOCKS（`socks5://`）。
+3. `ExceptionsList` 命中的主机直连：支持完全相同、`*.后缀`、CIDR（只对 IP 字面量主机生效），`<local>` 等写法忽略。
+4. `ProxyAutoConfigEnable=1` 且没开手动代理时直连，并在下载失败信息里注明「系统使用 PAC 自动代理，桌面端暂不支持」。
+5. `scutil` 不存在或执行失败：直连，不崩溃。
+
+### 7.5 X 书签大图补齐
+
+扩展对超过 2.4 MB 的原图只发 `inline_omitted`、不带字节。sync 里这类条目若 `image.url` 或 `image.fallback_url` 以 `https://pbs.twimg.com/` 开头，就由桌面端按 7.3 规则代下载（先 url 再 fallback），其他主机照旧计 failed。下载前先在主线程查一次已存在的 `external_id`，已存在的不重复下载；同一批共用 40 秒预算与 2 路并发，超预算的条目计 failed 并写「原图较大，桌面端下载超时，下次同步会重试」，不建空卡，保证 sync 在扩展 60 秒超时内返回。
+
+### 7.6 已知边界
+
+- 走代理时本地 DNS 与代理端 DNS 可能不一致：本地解析失败不拦截，实际目标以代理远端解析为准，这是代理链路的固有边界。
+- 不支持 PAC 自动代理脚本，只读手动代理与例外列表。
+- 代下载不带 `Cookie`：需要登录态才能访问的图片下载不了，扩展仍可把图片拖到刘海收集。
+- 不支持 AVIF；按 `Accept` 协商格式的 CDN 会返回可识别格式。
+- `scutil` 不可用（非 macOS 或权限异常）时一律直连；`198.18.0.0/15` 放行意味着该网段可达，这是为 fake-ip 代理模式保留的已知取舍。

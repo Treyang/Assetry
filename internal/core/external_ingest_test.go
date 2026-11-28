@@ -1,0 +1,593 @@
+package core
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// externalRowValues 读取一条条目的 external_* 三列，用于断言契约要求的落库位置。
+func externalRowValues(t *testing.T, store *LibraryStore, itemID string) (source, externalID, meta string, ok bool) {
+	t.Helper()
+	dbID := itemDBID(AssetItem{ID: itemID})
+	if dbID <= 0 {
+		t.Fatalf("条目 ID 无法解析: %s", itemID)
+	}
+	rows, err := store.db.Query(context.Background(),
+		`SELECT COALESCE(external_source,''), COALESCE(external_id,''), COALESCE(external_meta,'') FROM items WHERE id = ?`, dbID)
+	if err != nil {
+		t.Fatalf("读取 external 列失败: %v", err)
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) < 3 {
+		return "", "", "", false
+	}
+	row := rows.Values[0]
+	source, _ = row[0].(string)
+	externalID, _ = row[1].(string)
+	meta, _ = row[2].(string)
+	return source, externalID, meta, true
+}
+
+func countAllRows(t *testing.T, store *LibraryStore) int {
+	t.Helper()
+	rows, err := store.db.Query(context.Background(), `SELECT COUNT(*) FROM items WHERE deleted_at IS NULL`)
+	if err != nil {
+		t.Fatalf("统计条目失败: %v", err)
+	}
+	if len(rows.Values) == 0 {
+		return 0
+	}
+	count, _ := rows.Values[0][0].(int64)
+	return int(count)
+}
+
+// smallPNG 返回带 PNG 文件头的测试图片字节（入库按文件头嗅探，逐字节一致性校验仍成立）。
+func smallPNG(t *testing.T) []byte {
+	t.Helper()
+	return append([]byte(nil), s4PNGBytes()...)
+}
+
+// TestExternalClipLinkAndNote 验证链接 / 笔记片段真实入库：字段落位、external 列、FTS 可搜。
+func TestExternalClipLinkAndNote(t *testing.T) {
+	store := newTestLibraryStore(t)
+
+	link, err := store.IngestExternalClip(ExternalClipInput{
+		Kind:      "link",
+		URL:       "https://example.com/article?id=42",
+		Title:     "离线优先的本地资产库",
+		Note:      "灵感：单文件夹自包含",
+		SourceURL: "https://example.com/page",
+	})
+	if err != nil {
+		t.Fatalf("链接收容失败: %v", err)
+	}
+	if link.Kind != AssetKindLink {
+		t.Fatalf("链接条目类型错误: %s", link.Kind)
+	}
+	if link.Title != "离线优先的本地资产库" {
+		t.Fatalf("链接标题未按 title 落库: %q", link.Title)
+	}
+	if link.SourceURL != "https://example.com/page" {
+		t.Fatalf("url 列应为来源网页: %q", link.SourceURL)
+	}
+	source, externalID, meta, ok := externalRowValues(t, store, link.ID)
+	if !ok || source != ExternalSourceBrowserClip || externalID != "" {
+		t.Fatalf("链接条目 external 列不符: source=%q id=%q", source, externalID)
+	}
+	if !strings.Contains(meta, `"url":"https://example.com/article?id=42"`) {
+		t.Fatalf("图片/链接地址应进 external_meta: %s", meta)
+	}
+	store.SearchQuery = "自包含"
+	if hits := store.FilteredItems(); len(hits) != 1 || hits[0].ID != link.ID {
+		t.Fatalf("链接备注未进入 FTS 检索: %+v", hits)
+	}
+
+	note, err := store.IngestExternalClip(ExternalClipInput{
+		Kind:      "note",
+		Title:     "摘录 · 桥接设计",
+		Body:      "浏览器扩展只做采集与转发，去重交给桌面端统一判断。",
+		Note:      "待补：扩展侧限流提示",
+		URL:       "https://example.com/bridge",
+		SourceURL: "https://example.com/bridge",
+	})
+	if err != nil {
+		t.Fatalf("笔记片段收容失败: %v", err)
+	}
+	if note.Kind != AssetKindNote {
+		t.Fatalf("笔记条目类型错误: %s", note.Kind)
+	}
+	if note.Note != "待补：扩展侧限流提示" {
+		t.Fatalf("note 列未按 note 落库: %q", note.Note)
+	}
+	body := readBodyColumn(t, store, note.ID)
+	if body != "浏览器扩展只做采集与转发，去重交给桌面端统一判断。" {
+		t.Fatalf("note 条目 body 列不符: %q", body)
+	}
+	store.SearchQuery = "去重"
+	if hits := store.FilteredItems(); len(hits) != 1 || hits[0].ID != note.ID {
+		t.Fatalf("笔记正文未进入 FTS 检索: %+v", hits)
+	}
+}
+
+// readBodyColumn 直接读 items.body，确认「正文进 body」。
+func readBodyColumn(t *testing.T, store *LibraryStore, itemID string) string {
+	t.Helper()
+	rows, err := store.db.Query(context.Background(), `SELECT COALESCE(body,'') FROM items WHERE id = ?`, itemDBID(AssetItem{ID: itemID}))
+	if err != nil {
+		t.Fatalf("读取 body 列失败: %v", err)
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return ""
+	}
+	body, _ := rows.Values[0][0].(string)
+	return body
+}
+
+// TestExternalClipImageRealBytes 验证图片按字节独占落位到 files/、走既有 OCR/缩略图队列。
+func TestExternalClipImageRealBytes(t *testing.T) {
+	store := newTestLibraryStore(t)
+	bytes := smallPNG(t)
+	item, err := store.IngestExternalClip(ExternalClipInput{
+		Kind:       "image",
+		URL:        "https://example.com/pic.png",
+		SourceURL:  "https://example.com/gallery",
+		Title:      "网页图片",
+		FileName:   "../../etc/截图 1.png",
+		ImageBytes: bytes,
+	})
+	if err != nil {
+		t.Fatalf("图片收容失败: %v", err)
+	}
+	if item.Kind != AssetKindImage {
+		t.Fatalf("图片条目类型错误: %s", item.Kind)
+	}
+	if item.Storage != "managed" || item.RelativePath == "" {
+		t.Fatalf("图片应为 managed 落库: storage=%q rel=%q", item.Storage, item.RelativePath)
+	}
+	onDisk, err := os.ReadFile(item.LocalFilePath)
+	if err != nil {
+		t.Fatalf("读取入库图片失败: %v", err)
+	}
+	if len(onDisk) != len(bytes) || sha256.Sum256(onDisk) != sha256.Sum256(bytes) {
+		t.Fatalf("入库图片与提交字节不一致: disk=%d bytes=%d", len(onDisk), len(bytes))
+	}
+	if base := filepath.Base(item.LocalFilePath); strings.ContainsAny(base, "/\\") || !strings.HasSuffix(base, ".png") {
+		t.Fatalf("图片文件名未消毒成单层安全名: %q", base)
+	}
+	if item.OCR.Kind != OCRStatusPending || item.ThumbStatus != OCRStatusPending {
+		t.Fatalf("新入库图片应排队 OCR 与缩略图: ocr=%s thumb=%s", item.OCR.Kind, item.ThumbStatus)
+	}
+	if item.SourceURL != "https://example.com/gallery" {
+		t.Fatalf("url 列应为来源网页: %q", item.SourceURL)
+	}
+	_, externalID, meta, ok := externalRowValues(t, store, item.ID)
+	if !ok || externalID != "" {
+		t.Fatalf("browser_clip 图片不应有 external_id: %q", externalID)
+	}
+	if !strings.Contains(meta, `"url":"https://example.com/pic.png"`) || !strings.Contains(meta, `"filename":"`) {
+		t.Fatalf("图片地址与落位文件名应进 external_meta: %s", meta)
+	}
+
+	// 既有队列能领取到这张图（不只是内存字段好看）
+	job, found, err := store.NextOCRJob()
+	if err != nil {
+		t.Fatalf("领取 OCR 任务失败: %v", err)
+	}
+	if !found || job.ItemID != item.ID {
+		t.Fatalf("新图片未进入 OCR 队列: found=%v job=%+v", found, job)
+	}
+	if err := store.CompleteOCR(job, OCRHelperResult{Status: "ready", Text: "图片里的文字"}, nil); err != nil {
+		t.Fatalf("回写 OCR 失败: %v", err)
+	}
+	store.SearchQuery = "图片里"
+	if hits := store.FilteredItems(); len(hits) != 1 || hits[0].ID != item.ID {
+		t.Fatalf("OCR 结果未进入 FTS 检索: %+v", hits)
+	}
+}
+
+// TestExternalClipJSONImageWithoutBytes 验证只给图片地址时明确 422 语义且不建空卡。
+func TestExternalClipJSONImageWithoutBytes(t *testing.T) {
+	store := newTestLibraryStore(t)
+	before := countAllRows(t, store)
+	_, err := store.IngestExternalClip(ExternalClipInput{
+		Kind: "image",
+		URL:  "https://example.com/pic.png",
+	})
+	var externalErr *ExternalError
+	if !asExternalError(err, &externalErr) {
+		t.Fatalf("应返回 ExternalError: %v", err)
+	}
+	if externalErr.Kind != ExternalErrorImageBytesRequired {
+		t.Fatalf("错误类型应为 image_bytes_required: %v", externalErr.Kind)
+	}
+	if after := countAllRows(t, store); after != before {
+		t.Fatalf("无字节图片绝不能建空卡: before=%d after=%d", before, after)
+	}
+}
+
+// asExternalError 是 errors.As 的替身，避免测试再引入 errors 包名冲突。
+func asExternalError(err error, target **ExternalError) bool {
+	for err != nil {
+		if typed, ok := err.(*ExternalError); ok {
+			*target = typed
+			return true
+		}
+		unwrapper, ok := err.(interface{ Unwrap() error })
+		if !ok {
+			return false
+		}
+		err = unwrapper.Unwrap()
+	}
+	return false
+}
+
+// TestExternalLibraryStatusMapping 验证四种库状态映射与「不含绝对路径」的展示名。
+func TestExternalLibraryStatusMapping(t *testing.T) {
+	empty := NewLibraryStore()
+	if status, name := empty.BridgeStatus(); status != BridgeLibraryUnmounted || name != "" {
+		t.Fatalf("未挂载库状态错误: %s %q", status, name)
+	}
+	if _, err := empty.IngestExternalClip(ExternalClipInput{Kind: "link", URL: "https://example.com"}); err == nil {
+		t.Fatal("未挂载库必须拒绝写入")
+	} else if extErr := asExternalErrorKind(err); extErr != ExternalErrorUnmounted {
+		t.Fatalf("未挂载库错误类型错误: %v", extErr)
+	}
+	if _, err := empty.ExistingXBookmarkTweetIDs([]string{"1"}); err == nil {
+		t.Fatal("未挂载库必须拒绝查询")
+	}
+
+	store := newTestLibraryStore(t)
+	if status, name := store.BridgeStatus(); status != BridgeLibraryReady || name == "" {
+		t.Fatalf("可用库状态错误: %s %q", status, name)
+	}
+	if strings.Contains(store.LibraryDisplayName(), string(filepath.Separator)) {
+		t.Fatalf("库展示名不应包含路径: %q", store.LibraryDisplayName())
+	}
+
+	store.IsLibraryDisconnected = true
+	if status, _ := store.BridgeStatus(); status != BridgeLibraryDisconnected {
+		t.Fatalf("失联库状态错误: %s", status)
+	}
+	if _, err := store.IngestExternalClip(ExternalClipInput{Kind: "link", URL: "https://example.com"}); asExternalErrorKind(err) != ExternalErrorDisconnected {
+		t.Fatalf("失联库写入错误类型错误: %v", err)
+	}
+	store.IsLibraryDisconnected = false
+
+	store.IsLibraryReadOnly = true
+	if status, _ := store.BridgeStatus(); status != BridgeLibraryReadOnly {
+		t.Fatalf("只读库状态错误: %s", status)
+	}
+	if _, err := store.IngestExternalClip(ExternalClipInput{Kind: "link", URL: "https://example.com"}); asExternalErrorKind(err) != ExternalErrorReadOnly {
+		t.Fatalf("只读库写入错误类型错误: %v", err)
+	}
+	// 只读库的 check 查询照常回答
+	if ids, err := store.ExistingXBookmarkTweetIDs([]string{"1234567890"}); err != nil || len(ids) != 0 {
+		t.Fatalf("只读库应能照常回答 check: ids=%v err=%v", ids, err)
+	}
+}
+
+// asExternalErrorKind 取出 ExternalError 的业务原因。
+func asExternalErrorKind(err error) ExternalErrorKind {
+	var externalErr *ExternalError
+	if asExternalError(err, &externalErr) {
+		return externalErr.Kind
+	}
+	return ExternalErrorInvalidInput
+}
+
+// externalCheckFixture 组装「纯文字 / 视频 / 多图」三种推文各一条的同步批次。
+func externalCheckFixture(t *testing.T) (store *LibraryStore, noteID, linkID string, imageIDs []string) {
+	t.Helper()
+	store = newTestLibraryStore(t)
+	png := smallPNG(t)
+	total := 2
+	report, err := store.SyncExternalXBookmarks(ExternalSyncBatch{
+		Source:     ExternalSourceXBookmark,
+		FolderName: "设计灵感",
+		Tags:       []string{"x-bookmark"},
+		Items: []ExternalSyncItem{
+			{
+				ExternalID: "111", TweetID: "111", Kind: "note", Name: "X-foo-111",
+				Text: "纯文字推文正文", Note: "作者 (@foo)\n\n纯文字推文正文", URL: "https://x.com/foo/status/111",
+				AuthorHandle: "foo", AuthorName: "Foo", MediaIndex: nil,
+			},
+			{
+				ExternalID: "222#0", TweetID: "222", Kind: "link", Name: "X-foo-222",
+				Note: "视频推文备注", URL: "https://x.com/foo/status/222", MediaType: "video",
+				PosterURL: "https://pbs.twimg.com/poster.jpg", VideoURL: "https://video.twimg.com/a.mp4",
+				MediaItems: []ExternalMediaItem{{Type: "video", PosterURL: "https://pbs.twimg.com/poster.jpg", VideoURL: "https://video.twimg.com/a.mp4"}},
+			},
+			{
+				ExternalID: "333#0", TweetID: "333", Kind: "image", Name: "X-bar-333-1.png",
+				Note: "多图推文备注", URL: "https://x.com/bar/status/333",
+				MediaIndex: intPtr(0), MediaTotal: total,
+				Image: &ExternalImageInput{URL: "https://pbs.twimg.com/media/1.png", FileName: "X-bar-333-1.png", AltText: "第一张图", Bytes: png},
+			},
+			{
+				ExternalID: "333#1", TweetID: "333", Kind: "image", Name: "X-bar-333-2.png",
+				Note: "多图推文备注", URL: "https://x.com/bar/status/333",
+				MediaIndex: intPtr(1), MediaTotal: total,
+				Image: &ExternalImageInput{URL: "https://pbs.twimg.com/media/2.png", FileName: "X-bar-333-2.png", AltText: "第二张图", Bytes: png},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("同步夹具失败: %v", err)
+	}
+	if report.Inserted != 4 || report.Failed != 0 {
+		t.Fatalf("夹具同步结果不符: %+v", report)
+	}
+	for _, item := range store.Items() {
+		switch {
+		case item.Title == "X-foo-111":
+			noteID = item.ID
+		case item.Title == "X-foo-222":
+			linkID = item.ID
+		case strings.HasPrefix(item.Title, "X-bar-333"):
+			imageIDs = append(imageIDs, item.ID)
+		}
+	}
+	if noteID == "" || linkID == "" || len(imageIDs) != 2 {
+		t.Fatalf("夹具条目缺失: note=%q link=%q images=%v", noteID, linkID, imageIDs)
+	}
+	return store, noteID, linkID, imageIDs
+}
+
+func intPtr(v int) *int { return &v }
+
+// TestExistingXBookmarkTweetIDsCriteria 验证 check 的三种推文口径与「缺任一张图不算已存在」。
+func TestExistingXBookmarkTweetIDsCriteria(t *testing.T) {
+	store, noteID, linkID, imageIDs := externalCheckFixture(t)
+	ids, err := store.ExistingXBookmarkTweetIDs([]string{"111", "222", "333", "444"})
+	if err != nil {
+		t.Fatalf("check 查询失败: %v", err)
+	}
+	if strings.Join(ids, ",") != "111,222,333" {
+		t.Fatalf("已存在口径不符: %v", ids)
+	}
+
+	// 删掉一张图：缺一张即不算已存在（让扩展下次重发补齐）
+	if outcome := store.DeleteItem(imageIDs[0]); outcome != DeletePerformed {
+		t.Fatalf("删除图片失败: %v", outcome)
+	}
+	ids, err = store.ExistingXBookmarkTweetIDs([]string{"111", "222", "333"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(ids, ",") != "111,222" {
+		t.Fatalf("缺图时不应算已存在: %v", ids)
+	}
+
+	// 纯文字推文被删除后也不再算存在
+	if outcome := store.DeleteItem(noteID); outcome != DeletePerformed {
+		t.Fatalf("删除笔记失败: %v", outcome)
+	}
+	if ids, err = store.ExistingXBookmarkTweetIDs([]string{"111", "222", "333"}); err != nil || strings.Join(ids, ",") != "222" {
+		t.Fatalf("删除后口径不符: ids=%v err=%v", ids, err)
+	}
+
+	// 视频推文靠 #0 且 kind=link 判定：把 kind 改成 note 后不再算存在
+	if _, err := store.db.Execute(context.Background(), `UPDATE items SET kind = 'note' WHERE id = ?`, itemDBID(AssetItem{ID: linkID})); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err = store.ExistingXBookmarkTweetIDs([]string{"222"}); err != nil || len(ids) != 0 {
+		t.Fatalf("link 口径未生效: ids=%v err=%v", ids, err)
+	}
+}
+
+// TestSyncXBookmarksIdempotentAndTagTopUp 验证：
+// 原样重发 skipped 且无重复 → 带新文件夹标签重发 updated 且用户改过的备注不变 → 无字节图片计 failed。
+func TestSyncXBookmarksIdempotentAndTagTopUp(t *testing.T) {
+	store := newTestLibraryStore(t)
+	png := smallPNG(t)
+	item := ExternalSyncItem{
+		ExternalID: "9001#0", TweetID: "9001", Kind: "image", Name: "X-demo-9001-1.png",
+		Note: "作者 (@demo)\n\n原推正文", URL: "https://x.com/demo/status/9001",
+		AuthorHandle: "demo", AuthorName: "Demo", CreatedAt: "2026-11-01T10:00:00Z", CreatedAtMs: 1761981600000,
+		MediaIndex: intPtr(0), MediaTotal: 1,
+		Image: &ExternalImageInput{URL: "https://pbs.twimg.com/media/a.png", FileName: "X-demo-9001-1.png", AltText: "示意图", Bytes: png},
+	}
+	batch := ExternalSyncBatch{Source: ExternalSourceXBookmark, FolderName: "读书", Tags: []string{"x-bookmark"}, Items: []ExternalSyncItem{item}}
+	first, err := store.SyncExternalXBookmarks(batch)
+	if err != nil || first.Inserted != 1 {
+		t.Fatalf("首次同步应新增 1: %+v err=%v", first, err)
+	}
+	if got := countAllRows(t, store); got != 1 {
+		t.Fatalf("首次同步后条目数应为 1，实际 %d", got)
+	}
+
+	second, err := store.SyncExternalXBookmarks(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Inserted != 0 || second.Skipped != 1 || second.Updated != 0 || second.Failed != 0 {
+		t.Fatalf("原样重发应为 skipped: %+v", second)
+	}
+	if got := countAllRows(t, store); got != 1 {
+		t.Fatalf("重发不得产生重复条目，实际 %d", got)
+	}
+
+	// 用户改过备注后，补标签的 updated 绝不能覆盖备注
+	var saved AssetItem
+	for _, candidate := range store.Items() {
+		if strings.HasPrefix(candidate.Title, "X-demo-9001") {
+			saved = candidate
+		}
+	}
+	if saved.ID == "" {
+		t.Fatal("未找到同步生成的图片条目")
+	}
+	store.UpdateNote(saved.ID, "用户自己写的备注，谁都别动")
+	store.UpdateTitle(saved.ID, "用户改过的名字")
+
+	// 扩展每次同步都会按当前文件夹重新算条目标签，所以「带新文件夹标签重发」= 条目标签新增 x/研究
+	withFolderItem := item
+	withFolderItem.Tags = []string{"x-bookmark", "x/研究"}
+	withFolder := ExternalSyncBatch{Source: ExternalSourceXBookmark, FolderName: "研究", Tags: []string{"x-bookmark"}, Items: []ExternalSyncItem{withFolderItem}}
+	third, err := store.SyncExternalXBookmarks(withFolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.Updated != 1 || third.Inserted != 0 || third.Skipped != 0 {
+		t.Fatalf("带新文件夹标签重发应为 updated: %+v", third)
+	}
+	var updated AssetItem
+	for _, candidate := range store.Items() {
+		if candidate.ID == saved.ID {
+			updated = candidate
+		}
+	}
+	if updated.Note != "用户自己写的备注，谁都别动" {
+		t.Fatalf("补标签覆盖了用户备注: %q", updated.Note)
+	}
+	if updated.Title != "用户改过的名字" {
+		t.Fatalf("补标签覆盖了用户改过的名称: %q", updated.Title)
+	}
+	tags := strings.Join(updated.Tags, ",")
+	if !strings.Contains(tags, "x-bookmark") || !strings.Contains(tags, "x/研究") {
+		t.Fatalf("新文件夹标签未补齐: %v", updated.Tags)
+	}
+	// FTS 里能搜到补齐后的标签
+	store.SearchQuery = "x/研究"
+	if hits := store.FilteredItems(); len(hits) != 1 || hits[0].ID != saved.ID {
+		t.Fatalf("补齐的标签未进入 FTS: %+v", hits)
+	}
+	// external_meta 记录了作者、推文、媒体口径与原图信息
+	_, _, meta, _ := externalRowValues(t, store, saved.ID)
+	for _, want := range []string{`"author_handle":"demo"`, `"tweet_id":"9001"`, `"media_total":1`, `"media_index":0`, `"alt_text":"示意图"`, `"image_url":"https://pbs.twimg.com/media/a.png"`} {
+		if !strings.Contains(meta, want) {
+			t.Fatalf("external_meta 缺字段 %s: %s", want, meta)
+		}
+	}
+
+	// 无字节图片：计 failed 并写 errors，不建空卡
+	noBytes := ExternalSyncBatch{Source: ExternalSourceXBookmark, Items: []ExternalSyncItem{
+		{
+			ExternalID: "9002#0", TweetID: "9002", Kind: "image", Name: "X-demo-9002-1.png",
+			URL: "https://x.com/demo/status/9002", MediaIndex: intPtr(0), MediaTotal: 1,
+			Image: &ExternalImageInput{URL: "https://pbs.twimg.com/media/b.png", FileName: "X-demo-9002-1.png"},
+		},
+	}}
+	fourth, err := store.SyncExternalXBookmarks(noBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fourth.Failed != 1 || fourth.Inserted != 0 || len(fourth.Errors) != 1 || fourth.Errors[0].ExternalID != "9002#0" {
+		t.Fatalf("无字节图片应计 failed: %+v", fourth)
+	}
+	if !strings.Contains(fourth.Errors[0].Message, "图片字节") {
+		t.Fatalf("失败原因未说明缺图片字节: %q", fourth.Errors[0].Message)
+	}
+	if got := countAllRows(t, store); got != 1 {
+		t.Fatalf("无字节图片不得建卡，条目数 %d", got)
+	}
+}
+
+// TestSyncXBookmarksNoteAndTags 验证纯文字推文落位、标签归一化与批次标签回退、external_meta 体积上限。
+func TestSyncXBookmarksNoteAndTags(t *testing.T) {
+	store := newTestLibraryStore(t)
+	longTag := strings.Repeat("长", 80)
+	report, err := store.SyncExternalXBookmarks(ExternalSyncBatch{
+		Source: ExternalSourceXBookmark,
+		Tags:   []string{"  #x-bookmark ", "x-bookmark", "  ", longTag, "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一"},
+		Items: []ExternalSyncItem{{
+			ExternalID: "777", TweetID: "777", Kind: "note", Name: "X-quote-777",
+			Note: "原作者 (@orig)\n\n引用链里的正文\n\n--- 引用 @quoted ---\n被引用的内容",
+			Text: "原作者 (@orig)\n\n引用链里的正文", URL: "https://x.com/orig/status/777",
+			AuthorHandle: "orig", AuthorName: "Orig",
+			QuotedTweet: &ExternalQuotedTweet{URL: "https://x.com/quoted/status/1", AuthorHandle: "quoted", AuthorName: "Quoted"},
+		}},
+	})
+	if err != nil || report.Inserted != 1 {
+		t.Fatalf("纯文字推文同步失败: %+v err=%v", report, err)
+	}
+	item := store.Items()[0]
+	if item.Kind != AssetKindNote {
+		t.Fatalf("纯文字推文类型应为 note: %s", item.Kind)
+	}
+	if item.Note != "" {
+		t.Fatalf("纯文字推文 note 列应留空，实际 %q", item.Note)
+	}
+	if body := readBodyColumn(t, store, item.ID); !strings.Contains(body, "引用链里的正文") || !strings.Contains(body, "被引用的内容") {
+		t.Fatalf("纯文字推文 body 应含正文与引用: %q", body)
+	}
+	if item.SourceURL != "https://x.com/orig/status/777" {
+		t.Fatalf("url 列应为推文链接: %q", item.SourceURL)
+	}
+	if len(item.Tags) != 10 {
+		t.Fatalf("标签应被截到 10 个，实际 %d: %v", len(item.Tags), item.Tags)
+	}
+	if item.Tags[0] != "x-bookmark" {
+		t.Fatalf("标签去空白/去重失败: %v", item.Tags)
+	}
+	for _, tag := range item.Tags {
+		if len([]rune(tag)) > ExternalTagMaxRunes {
+			t.Fatalf("单个标签超过 %d 字: %q", ExternalTagMaxRunes, tag)
+		}
+	}
+	_, _, meta, _ := externalRowValues(t, store, item.ID)
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(meta), &decoded); err != nil {
+		t.Fatalf("external_meta 不是合法 JSON: %v", err)
+	}
+	quoted, ok := decoded["quoted_tweet"].(map[string]any)
+	if !ok || quoted["url"] != "https://x.com/quoted/status/1" || quoted["author_handle"] != "quoted" {
+		t.Fatalf("引用推文元信息不符: %v", decoded["quoted_tweet"])
+	}
+
+	// 超长 alt_text 必须在 16 KB 上限内被瘦身，而不是写出超限 JSON
+	huge := strings.Repeat("图", 20000)
+	report, err = store.SyncExternalXBookmarks(ExternalSyncBatch{Source: ExternalSourceXBookmark, Items: []ExternalSyncItem{{
+		ExternalID: "888#0", TweetID: "888", Kind: "image", Name: "X-huge-888-1.png",
+		URL: "https://x.com/huge/status/888", MediaIndex: intPtr(0), MediaTotal: 1,
+		Image: &ExternalImageInput{URL: "https://pbs.twimg.com/media/huge.png", FileName: "X-huge-888-1.png", AltText: huge, Bytes: smallPNG(t)},
+	}}})
+	if err != nil {
+		t.Fatalf("超长 alt_text 同步失败: %v", err)
+	}
+	if report.Inserted != 1 {
+		t.Fatalf("超长 alt_text 应被瘦身后入库: %+v", report)
+	}
+	var hugeItemID string
+	for _, candidate := range store.Items() {
+		if strings.HasPrefix(candidate.Title, "X-huge-888") {
+			hugeItemID = candidate.ID
+		}
+	}
+	_, _, hugeMeta, _ := externalRowValues(t, store, hugeItemID)
+	if len(hugeMeta) > ExternalMetaMaxBytes {
+		t.Fatalf("external_meta 超过 %d 字节: %d", ExternalMetaMaxBytes, len(hugeMeta))
+	}
+}
+
+// TestExternalIngestRejectsLocalPaths 验证客户端传本地路径时被拒绝，不会落到 url 列或文件系统。
+func TestExternalIngestRejectsLocalPaths(t *testing.T) {
+	store := newTestLibraryStore(t)
+	for _, in := range []ExternalClipInput{
+		{Kind: "link", URL: "/Users/tree/secret.txt"},
+		{Kind: "link", URL: "file:///Users/tree/secret.txt"},
+		{Kind: "note", Body: "正文", SourceURL: "/Users/tree/secret.txt"},
+	} {
+		if _, err := store.IngestExternalClip(in); err == nil {
+			t.Fatalf("本地路径必须被拒绝: %+v", in)
+		} else if kind := asExternalErrorKind(err); kind != ExternalErrorInvalidInput {
+			t.Fatalf("本地路径错误类型应为参数错误: %v", err)
+		}
+	}
+	if got := countAllRows(t, store); got != 0 {
+		t.Fatalf("被拒绝的请求不得入库，实际 %d 条", got)
+	}
+}
+
+// TestSyncXBookmarksRejectsUnknownSource 验证同步来源只认 x_bookmark。
+func TestSyncXBookmarksRejectsUnknownSource(t *testing.T) {
+	store := newTestLibraryStore(t)
+	_, err := store.SyncExternalXBookmarks(ExternalSyncBatch{Source: "evil", Items: []ExternalSyncItem{{ExternalID: "1", Kind: "note", Note: "x"}}})
+	if kind := asExternalErrorKind(err); kind != ExternalErrorInvalidInput {
+		t.Fatalf("未知来源应返回参数错误: %v", err)
+	}
+}
