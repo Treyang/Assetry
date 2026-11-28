@@ -59,8 +59,8 @@ swift run assetry-ocr-helper --check
 popd >/dev/null
 
 echo "==> [7/7] 测试专用构建守卫（自测入口不得进正式产物）"
-# 真实废纸篓自测只允许存在于 -tags assetry_selftest 的测试专用构建里：
-# 带 tag 必须能编译且确有 --trash-selftest；默认构建的产物里不能出现该参数。
+# 真实废纸篓自测与引导窗尺寸自检只允许存在于 -tags assetry_selftest 的测试专用构建里：
+# 带 tag 必须能编译且确有 --trash-selftest 与 --onboarding-size-check；默认构建的产物里不能出现这些参数。
 SELFTEST_GUARD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/assetry-selftest-guard.XXXXXX")"
 trap 'rm -rf "$SELFTEST_GUARD_DIR"' EXIT
 CGO_ENABLED=0 go build -tags assetry_selftest -o "$SELFTEST_GUARD_DIR/assetry-selftest" ./cmd/assetry
@@ -68,9 +68,17 @@ if ! "$SELFTEST_GUARD_DIR/assetry-selftest" --help 2>&1 | grep -q -- "-trash-sel
     echo "测试专用构建缺少 --trash-selftest 自测入口，请检查 cmd/assetry 下的 build tag 文件"
     exit 1
 fi
+if ! "$SELFTEST_GUARD_DIR/assetry-selftest" --help 2>&1 | grep -q -- "-onboarding-size-check"; then
+    echo "测试专用构建缺少 --onboarding-size-check 自测入口，请检查 cmd/assetry 下的 build tag 文件"
+    exit 1
+fi
 CGO_ENABLED=0 go build -o "$SELFTEST_GUARD_DIR/assetry" ./cmd/assetry
 if grep -a -q "trash-selftest" "$SELFTEST_GUARD_DIR/assetry"; then
     echo "默认构建仍包含自测入口 --trash-selftest，正式产物不允许带自测入口"
     exit 1
 fi
-echo "守卫通过：测试专用构建含 --trash-selftest，默认构建不含"
+if grep -a -q "onboarding-size-check" "$SELFTEST_GUARD_DIR/assetry"; then
+    echo "默认构建仍包含自测入口 --onboarding-size-check，正式产物不允许带自测入口"
+    exit 1
+fi
+echo "守卫通过：测试专用构建含 --trash-selftest 与 --onboarding-size-check，默认构建不含"

@@ -113,6 +113,13 @@ func collisionName(name string, n int) string {
 	}
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
+	// A10：加冲突后缀前按 Unicode 码点截断主干，避免 ENAMETOOLONG 且不切断 UTF-8 字符
+	// APFS 上限为 255 个 UTF-16 单元；保守按 120 个码点截断（留足 " (999).ext" 空间）
+	const maxStemRunes = 120
+	runes := []rune(stem)
+	if len(runes) > maxStemRunes {
+		stem = string(runes[:maxStemRunes])
+	}
 	return fmt.Sprintf("%s (%d)%s", stem, n, ext)
 }
 

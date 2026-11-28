@@ -10,16 +10,29 @@ import (
 	"os"
 
 	"assetry/internal/core"
+	appui "assetry/internal/ui"
 	"github.com/egoist/mygo"
 )
 
 // 本文件只在 `go build -tags assetry_selftest` 的测试专用构建里编译：
-// 正式产物既没有 --trash-selftest 参数，也没有任何执行真实废纸篓自测的入口。
-var trashSelfTestPath string
+// 正式产物既没有 --trash-selftest / --onboarding-size-check 参数，
+// 也没有任何执行真实废纸篓自测或引导窗尺寸自检的入口。
+var (
+	trashSelfTestPath   string
+	onboardingSizeCheck bool
+)
 
 func init() {
 	flag.StringVar(&trashSelfTestPath, "trash-selftest", "", "把指定文件移入系统废纸篓并输出 JSON 结果（仅测试专用构建可用，需 ASSETRY_TRASH_SELFTEST=1）")
+	flag.BoolVar(&onboardingSizeCheck, "onboarding-size-check", false, "引导窗尺寸自测：先缩到 93×97 再走生产显示路径恢复 560×410")
 	selfTestHook = func() bool {
+		if onboardingSizeCheck {
+			if err := appui.RunOnboardingSizeSelfTest(); err != nil {
+				log.Fatalf("%v", err)
+			}
+			fmt.Println("引导窗尺寸自检通过：93×97 → showOnboardingWindow → 560×410")
+			return true
+		}
 		if trashSelfTestPath == "" {
 			return false
 		}

@@ -1254,12 +1254,14 @@ func (s *LibraryStore) buildFileItemForDB(path, base, ext string, kind AssetKind
 		item.MockVisualStyle = StyleWarmPhotography
 		// S1 真实落库：新入库图片一律 pending，等 Swift Vision Helper 识别
 		item.OCR = OCRStatus{Kind: OCRStatusPending}
+		item.ThumbStatus = OCRStatusPending
 	default:
 		if item.DimensionsText == "" {
 			item.DimensionsText = "本地文件"
 		}
 		item.MockVisualStyle = StyleCodeSnippetShot
 		item.OCR = OCRStatus{Kind: OCRStatusNotApplicable}
+		item.ThumbStatus = OCRStatusNotApplicable
 	}
 	return item, nil
 }

@@ -115,6 +115,12 @@ func (a *AppController) handleMainWindowShortcuts(c *ui.Context) {
 		if c.Shortcut(ui.Cmd, ui.KeyV) {
 			a.pasteClipboardIntoLibrary(false)
 		}
+		if c.Shortcut(ui.Cmd, ui.KeyZ) {
+			if a.store.HasUndoableDelete() && a.store.PendingInPlaceDelete == nil {
+				a.store.UndoLastDelete()
+				a.invalidateAll()
+			}
+		}
 	}
 }
 

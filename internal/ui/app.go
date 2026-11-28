@@ -256,6 +256,8 @@ func (a *AppController) showMainWindow() {
 
 func (a *AppController) showOnboardingWindow() {
 	if a.onboardingWin != nil {
+		// 强制恢复固定尺寸（S5 验收发现窗口可能缩成 93×97 导致无法选择目录）
+		a.onboardingWin.SetSize(560, 410)
 		a.onboardingWin.Center()
 		a.onboardingWin.Show()
 		a.onboardingWin.Focus()
