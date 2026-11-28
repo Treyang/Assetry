@@ -1,22 +1,59 @@
 package appui
 
 import (
+	"container/list"
 	"net/url"
 	"os"
+	"reflect"
 	"sync"
 
 	"assetry/internal/core"
 	"github.com/egoist/mygo/ui"
 )
 
-// bitmapCache 缓存已解码的本地真实图片位图，避免 Metal 每帧重复解码。
+const maxBitmapCacheEntries = 200
+
+type bitmapCacheEntry struct {
+	key string
+	bmp *ui.Bitmap
+}
+
+// bitmapCache 缓存已解码的本地位图，按 LRU 上限淘汰最久未访问项并释放像素内存，避免 Metal 每帧重复解码。
 type bitmapCache struct {
-	mu    sync.Mutex
-	items map[string]*ui.Bitmap
+	mu       sync.Mutex
+	maxItems int
+	entries  map[string]*list.Element
+	order    *list.List // Front 为最近访问，Back 为最久未访问
+	decodeFn func(path string) *ui.Bitmap
+	onEvict  func(key string, bmp *ui.Bitmap)
 }
 
 func newBitmapCache() *bitmapCache {
-	return &bitmapCache{items: make(map[string]*ui.Bitmap)}
+	return newBitmapCacheWithLimit(maxBitmapCacheEntries)
+}
+
+func newBitmapCacheWithLimit(limit int) *bitmapCache {
+	if limit <= 0 {
+		limit = maxBitmapCacheEntries
+	}
+	return &bitmapCache{
+		maxItems: limit,
+		entries:  make(map[string]*list.Element),
+		order:    list.New(),
+		decodeFn: decodeScaledBitmapFromDisk,
+	}
+}
+
+func decodeScaledBitmapFromDisk(path string) *ui.Bitmap {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	bmp, err := ui.DecodeBitmapScaled(raw, 960)
+	if err != nil {
+		return nil
+	}
+	return bmp
 }
 
 func (b *bitmapCache) get(path string) *ui.Bitmap {
@@ -25,38 +62,128 @@ func (b *bitmapCache) get(path string) *ui.Bitmap {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if bmp, ok := b.items[path]; ok {
-		return bmp
+	if elem, ok := b.entries[path]; ok {
+		b.order.MoveToFront(elem)
+		return elem.Value.(*bitmapCacheEntry).bmp
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		b.items[path] = nil
-		return nil
+	decode := b.decodeFn
+	if decode == nil {
+		decode = decodeScaledBitmapFromDisk
 	}
-	bmp, err := ui.DecodeBitmapScaled(raw, 960)
-	if err != nil {
-		b.items[path] = nil
-		return nil
+	bmp := decode(path)
+	elem := b.order.PushFront(&bitmapCacheEntry{key: path, bmp: bmp})
+	b.entries[path] = elem
+	for b.order.Len() > b.maxItems {
+		oldest := b.order.Back()
+		if oldest == nil {
+			break
+		}
+		b.removeElementLocked(oldest)
 	}
-	b.items[path] = bmp
 	return bmp
 }
 
-// drawAssetArtwork 绘制统一的缩略图/视觉参考卡：优先渲染真实本地图片，缺失态给红底容灾占位，否则绘 8 种精选参考样式。
+func (b *bitmapCache) evict(path string) {
+	if path == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if elem, ok := b.entries[path]; ok {
+		b.removeElementLocked(elem)
+	}
+}
+
+func (b *bitmapCache) clear() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for b.order.Len() > 0 {
+		oldest := b.order.Back()
+		if oldest == nil {
+			break
+		}
+		b.removeElementLocked(oldest)
+	}
+}
+
+func (b *bitmapCache) len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.order.Len()
+}
+
+func (b *bitmapCache) removeElementLocked(elem *list.Element) {
+	entry := elem.Value.(*bitmapCacheEntry)
+	b.order.Remove(elem)
+	delete(b.entries, entry.key)
+	if entry.bmp != nil {
+		entry.bmp.ReleasePixels()
+	}
+	if b.onEvict != nil {
+		b.onEvict(entry.key, entry.bmp)
+	}
+}
+
+var (
+	assetThumbStatusFieldIdx = -1
+	assetThumbPathFieldIdx   = -1
+	// itemThumbResolver 读取条目的缩略图状态与路径；默认兼容 E 槽合流前后的 AssetItem 结构，测试可替换。
+	itemThumbResolver = resolveItemThumbFields
+)
+
+func init() {
+	t := reflect.TypeOf(core.AssetItem{})
+	if f, ok := t.FieldByName("ThumbStatus"); ok && f.Type.Kind() == reflect.String {
+		assetThumbStatusFieldIdx = f.Index[0]
+	}
+	if f, ok := t.FieldByName("ThumbPath"); ok && f.Type.Kind() == reflect.String {
+		assetThumbPathFieldIdx = f.Index[0]
+	}
+}
+
+func resolveItemThumbFields(item core.AssetItem) (core.OCRStatusKind, string) {
+	if assetThumbStatusFieldIdx < 0 || assetThumbPathFieldIdx < 0 {
+		return "", ""
+	}
+	v := reflect.ValueOf(item)
+	status := core.OCRStatusKind(v.Field(assetThumbStatusFieldIdx).String())
+	path := v.Field(assetThumbPathFieldIdx).String()
+	return status, path
+}
+
+// resolveArtworkBitmap 按「缩略图 ready → 原图解码（仅图片）→ 返回 nil 走类型图标/占位」优先级获取可绘制位图。
+func resolveArtworkBitmap(cache *bitmapCache, item core.AssetItem) *ui.Bitmap {
+	if item.FileHealth.Missing || cache == nil {
+		return nil
+	}
+	thumbStatus, thumbPath := itemThumbResolver(item)
+	if thumbStatus == core.OCRStatusReady && thumbPath != "" {
+		if bmp := cache.get(thumbPath); bmp != nil {
+			return bmp
+		}
+	}
+	// 次优先：仅图片条目在缩略图尚未就绪时回退解码原图；非图片绝不读原文件解码，避免大文件内存尖峰。
+	if (item.Kind == core.AssetKindImage || item.Kind == "") && item.LocalFilePath != "" {
+		if bmp := cache.get(item.LocalFilePath); bmp != nil {
+			return bmp
+		}
+	}
+	return nil
+}
+
+// drawAssetArtwork 绘制统一的缩略图/视觉参考卡：优先渲染就绪缩略图，其次图片原图，缺失态给红底容灾占位，否则绘类型图标/参考样式。
 func drawAssetArtwork(c *ui.Context, cache *bitmapCache, item core.AssetItem, width, height float32, compact bool) ui.Element {
 	box := ui.Box(c).Size(width, height).Clip()
-	if !item.FileHealth.Missing && item.LocalFilePath != "" {
-		if bmp := cache.get(item.LocalFilePath); bmp != nil {
-			box.Children(func() {
-				ui.Image(c, bmp).Size(width, height)
+	if bmp := resolveArtworkBitmap(cache, item); bmp != nil {
+		box.Children(func() {
+			ui.Image(c, bmp).Size(width, height)
+		})
+		if item.OCR.Kind == core.OCRStatusProcessing && !compact {
+			box.DrawOver(func(p *ui.Painter, r ui.Rect) {
+				drawOCRBadge(p, r)
 			})
-			if item.OCR.Kind == core.OCRStatusProcessing && !compact {
-				box.DrawOver(func(p *ui.Painter, r ui.Rect) {
-					drawOCRBadge(p, r)
-				})
-			}
-			return box
 		}
+		return box
 	}
 
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
