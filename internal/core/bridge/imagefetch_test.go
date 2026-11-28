@@ -84,6 +84,12 @@ func TestImageFetchAddressChecks(t *testing.T) {
 		"http://[::1]/a.png",
 		"http://[fd00::1]/a.png",
 		"http://[::ffff:127.0.0.1]/a.png",
+		// 带 IPv6 区域标识：net.ParseIP 解析不了，必须在进入网段判断前就拒绝（审查 B1）
+		"http://[::1%25lo0]/a.png",
+		"http://[fe80::1%25en0]/a.png",
+		"http://[::1%2525lo0]/a.png",
+		"http://[::ffff:127.0.0.1%25lo0]/a.png",
+		"https://[fe80::1%25en0]:8443/a.png",
 		"http://localhost/a.png",
 		"http://foo.local/a.png",
 		"http://2130706433/a.png",
@@ -124,6 +130,36 @@ func TestImageFetchAddressChecks(t *testing.T) {
 		t.Fatal("默认下载器绝不能访问 127.0.0.1")
 	} else {
 		fetchErrorCode(t, err, "image_url_rejected", http.StatusUnprocessableEntity)
+	}
+}
+
+// TestImageFetchDialControlFailsClosed 直连拨号前的最后一道检查：
+// 拆不出主机、带区域标识、不是合法 IP 都必须拒绝，不能放行（审查 B1）。
+func TestImageFetchDialControlFailsClosed(t *testing.T) {
+	fetcher := NewImageFetcher(ImageFetcherOptions{})
+	denied := []string{
+		"[::1%lo0]:80",
+		"[fe80::1%en0]:443",
+		"[::ffff:127.0.0.1%lo0]:80",
+		"127.0.0.1:80",
+		"[::1]:80",
+		"10.0.0.1:443",
+		"not-a-host-port",
+		"example.com:80",
+	}
+	for _, address := range denied {
+		err := fetcher.controlAddress(context.Background(), "tcp", address, nil)
+		if err == nil {
+			t.Fatalf("拨号地址 %s 必须被拒绝", address)
+		}
+		if !errors.Is(err, errDeniedImageAddress) {
+			t.Fatalf("拨号地址 %s 的拒绝原因应是 errDeniedImageAddress，实际 %v", address, err)
+		}
+	}
+	for _, address := range []string{"1.1.1.1:443", "198.18.0.1:80", "[2606:4700:4700::1111]:443"} {
+		if err := fetcher.controlAddress(context.Background(), "tcp", address, nil); err != nil {
+			t.Fatalf("公网拨号地址 %s 应放行，实际被拒绝: %v", address, err)
+		}
 	}
 }
 

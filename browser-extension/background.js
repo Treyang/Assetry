@@ -10,6 +10,7 @@ const MAX_CLIP_IMAGE_BYTES = 50 * 1024 * 1024; // 与后端 50MB 单图上限对
 const MAX_SYNC_BATCH_JSON_BYTES = 3.2 * 1024 * 1024; // 低于后端 4MB JSON 上限，留足余量
 const MAX_INLINE_IMAGE_BYTES = 2.4 * 1024 * 1024; // Base64 膨胀约 1.33x，单张 ≤2.4MB 保证单包 <4MB
 const IMAGE_DOWNLOAD_CONCURRENCY = 3;
+const IMAGE_FETCH_TIMEOUT_MS = 20000; // 单个图片地址的连接加正文读取上限，超时就换下一个地址
 const CONTEXT_MENU_ID = 'assetry-send-to-library';
 
 const STORAGE_KEYS = {
@@ -568,8 +569,12 @@ async function disconnectPair() {
 async function fetchImageBlobSafe(imageUrl, fallbackUrl = '', maxBytes = MAX_CLIP_IMAGE_BYTES) {
   const candidates = [imageUrl, fallbackUrl].filter((u, i, arr) => u && arr.indexOf(u) === i);
   for (const url of candidates) {
+    // 每个候选地址单独计时：对方连上后不回数据或正文一直传不完时，到点中止并换下一个地址，
+    // 否则这一步永远不结束，X 书签同步队列里排在后面的批次也会全部卡住
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), IMAGE_FETCH_TIMEOUT_MS);
     try {
-      const resp = await fetch(url, { credentials: 'omit' });
+      const resp = await fetch(url, { credentials: 'omit', signal: controller.signal });
       if (!resp.ok) {
         continue;
       }
@@ -593,7 +598,9 @@ async function fetchImageBlobSafe(imageUrl, fallbackUrl = '', maxBytes = MAX_CLI
         url
       };
     } catch (_) {
-      // 尝试下一个备选 URL
+      // 网络错误或超时中止：尝试下一个备选 URL
+    } finally {
+      clearTimeout(timer);
     }
   }
   return { ok: false, tooLarge: false, size: 0, url: imageUrl };

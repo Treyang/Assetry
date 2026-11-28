@@ -268,6 +268,11 @@ func (f *ImageFetcher) validateURL(raw string) (*url.URL, error) {
 		return nil, imageURLRejected("图片地址不允许带账号密码")
 	}
 	host := strings.ToLower(parsed.Hostname())
+	// 带区域标识的 IPv6（如 [::1%25lo0]、[fe80::1%25en0]）net.ParseIP 解析不了，会漏过网段检查，
+	// 只有本机和链路本地地址才需要区域标识，一律拒绝；双重编码 %2525 解码后同样带 %，一并拦下
+	if strings.Contains(host, "%") {
+		return nil, imageURLRejected("图片地址带 IPv6 区域标识，只有本机或局域网地址才会这样写：%s", host)
+	}
 	if ip := net.ParseIP(host); ip != nil {
 		if f.ipDenied(ip) {
 			return nil, imageURLRejected("图片地址指向内网或本机地址：%s", host)
@@ -332,13 +337,18 @@ func (f *ImageFetcher) doRequest(ctx context.Context, target *url.URL, proxy *ur
 
 // controlAddress 在直连拨号时按真实目标 IP 检查内网/本机网段。
 func (f *ImageFetcher) controlAddress(_ context.Context, _, address string, _ syscall.RawConn) error {
+	// 这里是放行前的最后一道检查：拆不出主机、带区域标识或不是合法 IP，都拒绝而不是放行
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
-		return nil
+		return fmt.Errorf("%w: 无法解析拨号地址 %s", errDeniedImageAddress, address)
 	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
+	host = strings.Trim(host, "[]")
+	if strings.Contains(host, "%") {
+		return fmt.Errorf("%w: 拨号地址带 IPv6 区域标识 %s", errDeniedImageAddress, host)
+	}
+	ip := net.ParseIP(host)
 	if ip == nil {
-		return nil
+		return fmt.Errorf("%w: 拨号地址不是合法 IP %s", errDeniedImageAddress, host)
 	}
 	if f.ipDenied(ip) {
 		return fmt.Errorf("%w: %s", errDeniedImageAddress, host)
