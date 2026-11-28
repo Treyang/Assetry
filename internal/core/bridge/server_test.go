@@ -1229,6 +1229,8 @@ type queuedBackend struct {
 	mu      sync.Mutex
 	queued  []*Call
 	release chan struct{}
+	// finished 在闭包被放出来、做完取消判断后收到通知，测试据此再检查结果
+	finished chan struct{}
 }
 
 func (b *queuedBackend) SyncBookmarks(call *Call, batch SyncBatch) (SyncResult, error) {
@@ -1237,7 +1239,11 @@ func (b *queuedBackend) SyncBookmarks(call *Call, batch SyncBatch) (SyncResult, 
 	b.mu.Unlock()
 	<-b.release
 	// 闭包终于被主线程执行：已被取消就什么都不做
-	if !call.MarkStarted() {
+	started := call.MarkStarted()
+	if b.finished != nil {
+		b.finished <- struct{}{}
+	}
+	if !started {
 		return SyncResult{}, Errorf(http.StatusInternalServerError, "canceled", "已被取消")
 	}
 	return SyncResult{Inserted: len(batch.Items), Errors: []ItemError{}}, nil
@@ -1306,7 +1312,7 @@ func TestCallTimeoutWhenStartedReturnsRealResult(t *testing.T) {
 // TestCallTimeoutBeforeStartReturns500AndCancels 验证审查 B5 第 4 条：
 // 到点闭包还没开始执行时返回 500 main_thread_timeout，并置上取消标记（之后闭包绝不执行）。
 func TestCallTimeoutBeforeStartReturns500AndCancels(t *testing.T) {
-	backend := &queuedBackend{release: make(chan struct{})}
+	backend := &queuedBackend{release: make(chan struct{}), finished: make(chan struct{}, 4)}
 	server := newTestServer(t, backend, &fakeApprover{approve: true}, func(opts *Options) {
 		opts.CallTimeout = 60 * time.Millisecond
 	})
@@ -1335,19 +1341,27 @@ func TestCallTimeoutBeforeStartReturns500AndCancels(t *testing.T) {
 		t.Fatalf("应只投递了 1 次业务调用，实际 %d", len(queued))
 	}
 	close(backend.release)
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) && queued[0].Started() {
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitQueuedFinished(t, backend)
 	if queued[0].Started() {
 		t.Fatal("超时后闭包不应开始执行")
+	}
+}
+
+// waitQueuedFinished 等排队的闭包被放出来并做完取消判断（审查 A6）。
+// 不能靠固定睡眠：实现有错时闭包可能还没来得及运行，测试会误判通过。
+func waitQueuedFinished(t *testing.T, backend *queuedBackend) {
+	t.Helper()
+	select {
+	case <-backend.finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("放开队列后闭包没有运行")
 	}
 }
 
 // TestCallStopBeforeStartReturns500AndCancels 验证审查 A3：服务退出时闭包还没开始执行，
 // handler 返回 500 bridge_stopped（写明本次未写入），闭包之后被放出来也什么都不做。
 func TestCallStopBeforeStartReturns500AndCancels(t *testing.T) {
-	backend := &queuedBackend{release: make(chan struct{})}
+	backend := &queuedBackend{release: make(chan struct{}), finished: make(chan struct{}, 4)}
 	server := newTestServer(t, backend, &fakeApprover{approve: true}, func(opts *Options) {
 		opts.CallTimeout = 10 * time.Second // 足够长：返回只能来自退出路径，不能来自超时
 	})
@@ -1399,7 +1413,7 @@ func TestCallStopBeforeStartReturns500AndCancels(t *testing.T) {
 	queued := append([]*Call(nil), backend.queued...)
 	backend.mu.Unlock()
 	close(backend.release)
-	time.Sleep(50 * time.Millisecond)
+	waitQueuedFinished(t, backend)
 	if queued[0].Started() {
 		t.Fatal("服务退出后闭包不应开始执行")
 	}

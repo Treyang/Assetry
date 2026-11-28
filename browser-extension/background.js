@@ -11,6 +11,9 @@ const MAX_SYNC_BATCH_JSON_BYTES = 3.2 * 1024 * 1024; // 低于后端 4MB JSON �
 const MAX_INLINE_IMAGE_BYTES = 2.4 * 1024 * 1024; // Base64 膨胀约 1.33x，单张 ≤2.4MB 保证单包 <4MB
 const IMAGE_DOWNLOAD_CONCURRENCY = 3;
 const IMAGE_FETCH_TIMEOUT_MS = 20000; // 单个图片地址的连接加正文读取上限，超时就换下一个地址
+// 收集链接与笔记的等待上限。桌面端主线程忙时最多等 30 秒才开始写，扩展必须等得比它久，
+// 否则会出现「扩展报超时，卡片其实已经写进库」，重发还会多出一张重复卡（收集不去重）
+const CLIP_TEXT_TIMEOUT_MS = 35000;
 const CONTEXT_MENU_ID = 'assetry-send-to-library';
 
 const STORAGE_KEYS = {
@@ -664,7 +667,7 @@ async function clipToAssetry(payload, options = {}) {
         url: payload.sourceUrl || '',
         source_url: payload.sourceUrl || ''
       },
-      timeoutMs: 20000,
+      timeoutMs: CLIP_TEXT_TIMEOUT_MS,
       context: 'clip'
     });
   } else {
@@ -677,7 +680,7 @@ async function clipToAssetry(payload, options = {}) {
         note: payload.note || '',
         source_url: payload.sourceUrl || payload.url || ''
       },
-      timeoutMs: 20000,
+      timeoutMs: CLIP_TEXT_TIMEOUT_MS,
       context: 'clip'
     });
   }
