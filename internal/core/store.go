@@ -126,6 +126,8 @@ type LibraryStore struct {
 	// S5 缩略图调度：client 可注入替身，timeout 默认 30s（复用 OCRClient 接口与 Helper 协议）
 	thumbClient  OCRClient
 	thumbTimeout time.Duration
+	// thumbAttemptsByID 记录本进程内各条目的缩略图失败次数（S5 零 DDL，无 thumb_attempts 列）
+	thumbAttemptsByID map[string]int
 }
 
 // NewLibraryStore 初始化状态仓库（不再有示例体验库入口）。
@@ -585,6 +587,13 @@ func (s *LibraryStore) mountLocation(loc LibraryLocation) bool {
 	if s.MainBannerToast == "" {
 		s.MainBannerToast = fmt.Sprintf("已挂载资产库：%s", loc.DisplayName())
 	}
+	// S5 对账触发点：打开已有内容的库后跑一次（当前为同步占位，真正的后台调度由 UI 层接管，
+	// core 层不起 goroutine）。空库（首次初始化 / 条目已清空）不对账：初始化一个非空目录时
+	// 绝不自动把目录里的文件灌成条目，需要索引由用户点「重新扫描」手动触发。
+	// 库根不可达时 Reconcile 会置 IsLibraryDisconnected 并如实返回错误。
+	if s.db != nil && len(s.baseItems) > 0 {
+		_, _ = s.Reconcile()
+	}
 	return true
 }
 
@@ -649,6 +658,7 @@ func (s *LibraryStore) openDatabase() error {
 	}
 	// 可写打开成功：上次进程遗留的 processing 任务放回 pending（队列以 SQLite 为准，失败时方法自带横幅提示）
 	s.ResetInterruptedOCR()
+	s.ResetInterruptedThumb()
 	return nil
 }
 

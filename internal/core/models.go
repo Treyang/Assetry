@@ -186,6 +186,10 @@ type AssetItem struct {
 	RelativePath string
 	// Sha256 为导入时计算的文件内容哈希，用于重复提示。
 	Sha256 string
+	// ThumbStatus 为 S5 缩略图状态（落库列 thumb_status）。
+	ThumbStatus OCRStatusKind
+	// ThumbPath 为缩略图展示路径，仅内存字段不落库；只有 thumb_status=ready 且条目适用时才非空。
+	ThumbPath string
 }
 
 // IsUntagged 判断条目是否尚未归类任何标签。

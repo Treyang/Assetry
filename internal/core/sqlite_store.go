@@ -14,7 +14,9 @@ import (
 )
 
 // itemSelectColumns 是 items 行读取的统一列顺序：assetItemFromRow 与 fillItemFilePath 依赖该顺序。
-const itemSelectColumns = `id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256`
+// 末尾追加的 thumb_status（19）由 assetItemFromRow 读取；inode（18）本轮由对账单独查询使用，
+// 这里一并带上是为了统一「读整行」的口径，不在 AssetItem 上多开字段。
+const itemSelectColumns = `id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status`
 
 // dbStore 封装单条 SQLite 连接上的条目/标签/备注/OCR 落库与读取。
 type dbStore struct {
@@ -316,15 +318,16 @@ func assetItemFromRow(row []any) AssetItem {
 		note = body
 	}
 	item := AssetItem{
-		ID:        dbItemID(getInt(0)),
-		Kind:      kind,
-		Title:     getStr(4),
-		Note:      note,
-		SourceURL: getStr(8),
-		CreatedAt: created,
-		UpdatedAt: updated,
-		Storage:   getStr(2),
-		Sha256:    getStr(17),
+		ID:          dbItemID(getInt(0)),
+		Kind:        kind,
+		Title:       getStr(4),
+		Note:        note,
+		SourceURL:   getStr(8),
+		CreatedAt:   created,
+		UpdatedAt:   updated,
+		Storage:     getStr(2),
+		Sha256:      getStr(17),
+		ThumbStatus: OCRStatusKind(getStr(19)),
 		OCR: OCRStatus{
 			Kind:     OCRStatusKind(getStr(14)),
 			Error:    getStr(15),
@@ -370,7 +373,10 @@ func fillItemFilePath(item *AssetItem, row []any, loc LibraryLocation) {
 		item.Title = getStr(4)
 	}
 	if relPath == "" {
-		return // link/note/测试夹具：不落文件
+		// link/note/测试夹具：不落文件，也就不进缩略图队列
+		item.ThumbStatus = OCRStatusNotApplicable
+		item.ThumbPath = ""
+		return
 	}
 	item.RelativePath = relPath
 	if dbSize > 0 && item.FileSizeText == "" {
@@ -391,6 +397,8 @@ func fillItemFilePath(item *AssetItem, row []any, loc LibraryLocation) {
 	}
 	// 真实文件条目：按库根拼回绝对路径
 	item.LocalFilePath = filepath.Join(loc.RootPath, filepath.FromSlash(relPath))
+	// 缩略图展示路径只在 ready 时给出：原图缺失也照样能展示已有缩略图
+	item.ThumbPath = thumbDisplayPath(&loc, *item, item.ThumbStatus)
 	if dbMissing != 0 {
 		item.FileHealth = FileHealth{Missing: true, ExpectedRelativePath: relPath}
 		return

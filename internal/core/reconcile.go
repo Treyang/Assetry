@@ -1,8 +1,19 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 // errLibraryOffline 标记对账时库根目录不可达（如外接盘拔出）。
@@ -17,11 +28,540 @@ type ReconcileResult struct {
 	Updated  int // size/mtime 变化需要重排 OCR/缩略图的条目
 }
 
+// diskFileStat 是一次对账扫描得到的磁盘文件快照（只含 stat 信息，不含哈希与正文）。
+type diskFileStat struct {
+	relPath string
+	absPath string
+	size    int64
+	mtime   int64
+	inode   uint64
+}
+
+// reconcileRow 是对账需要的一条数据库记录快照。
+type reconcileRow struct {
+	id      int64
+	kind    AssetKind
+	storage string
+	relPath string
+	name    string
+	size    int64
+	mtime   int64
+	inode   uint64
+	missing bool
+}
+
 // Reconcile 对库根目录做一次基于 stat 的对账：不算哈希。
 // 触发：库打开时后台执行一次 + UI「重新扫描」手动触发。
 // 库根不可达时设置 s.IsLibraryDisconnected=true、保留现有记录不清表，并返回 errLibraryOffline；
 // 根恢复可达时清除该标志。只在主线程调用（结果写库前的文件系统扫描可在后台 goroutine 做，
 // 但落库复用既有 win.Update → 主线程写入模式，禁止跨线程直接改 baseItems）。
 func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
-	return ReconcileResult{}, fmt.Errorf("Reconcile: 未实现（S5 槽位 E 待实现）")
+	var result ReconcileResult
+	if s.CurrentLocation == nil {
+		return result, fmt.Errorf("尚未挂载资产库，无法对账")
+	}
+	loc := *s.CurrentLocation
+
+	// 1. 先确认库根可达：不可达时只读态，绝不标记缺失、不清表、不新建库
+	rootInfo, statErr := os.Stat(loc.RootPath)
+	if statErr != nil || !rootInfo.IsDir() {
+		s.IsLibraryDisconnected = true
+		s.DisconnectedPathText = loc.RootPath
+		s.MainBannerToast = fmt.Sprintf("库目录「%s」不可达，已进入库离线只读态（记录原样保留，不标记缺失）", loc.DisplayName())
+		return ReconcileResult{}, errLibraryOffline
+	}
+	wasDisconnected := s.IsLibraryDisconnected
+	s.IsLibraryDisconnected = false
+	s.DisconnectedPathText = ""
+
+	if s.db == nil {
+		return result, fmt.Errorf("数据库连接未建立，无法对账")
+	}
+	if s.IsLibraryReadOnly {
+		return result, fmt.Errorf("当前库处于只读保护模式，对账已跳过")
+	}
+
+	disks, err := scanLibraryFiles(loc)
+	if err != nil {
+		return result, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ds := &dbStore{db: s.db}
+	rows, err := ds.reconcileRows(ctx)
+	if err != nil {
+		return result, err
+	}
+
+	nowMs := s.nowFn().UnixMilli()
+	present := make(map[string]bool, len(disks))
+	var disappeared []reconcileRow
+	changed := false
+
+	// 2. 逐条比对数据库记录与磁盘现状
+	for _, row := range rows {
+		disk, ok := disks[row.relPath]
+		if ok {
+			present[row.relPath] = true
+			switch {
+			case row.missing:
+				// 重新出现：清除缺失标记，内容确实变了才重排 OCR/缩略图
+				requeue := rowContentChanged(row, disk)
+				if err := s.reconcileSyncStat(ctx, ds, row, disk, requeue, nowMs); err != nil {
+					return result, err
+				}
+				if requeue {
+					s.clearThumbAttempts(dbItemID(row.id))
+				}
+				result.Restored++
+				changed = true
+			case rowContentChanged(row, disk):
+				// size/mtime（或同路径 inode）变化：刷新字段并重排 OCR/缩略图
+				if err := s.reconcileSyncStat(ctx, ds, row, disk, true, nowMs); err != nil {
+					return result, err
+				}
+				s.clearThumbAttempts(dbItemID(row.id))
+				result.Updated++
+				changed = true
+			case row.inode == 0 && disk.inode != 0:
+				// 旧记录没写过 inode：本轮首次启用 inode，只补基线不重排（内容没变）
+				if err := ds.reconcileSetInodeBaseline(ctx, row.id, disk); err != nil {
+					return result, err
+				}
+			}
+			continue
+		}
+		if !row.missing {
+			disappeared = append(disappeared, row)
+		}
+	}
+
+	// 3. 磁盘上有、库里没有的文件：先尝试按 inode+size+mtime 识别为改名，再当作新增
+	newFiles := make([]diskFileStat, 0, len(disks))
+	for rel, disk := range disks {
+		if present[rel] {
+			continue
+		}
+		newFiles = append(newFiles, disk)
+	}
+	// 按相对路径排序：对账结果稳定，日志与测试可复现
+	sort.Slice(newFiles, func(i, j int) bool { return newFiles[i].relPath < newFiles[j].relPath })
+
+	renamed := make([]bool, len(disappeared))
+	for _, disk := range newFiles {
+		match := -1
+		for i, row := range disappeared {
+			if renamed[i] {
+				continue
+			}
+			// inode 相同但 size/mtime 不符 → 按替换/新文件处理，避免 inode 复用误判
+			if row.inode == 0 || disk.inode == 0 || row.inode != disk.inode {
+				continue
+			}
+			if row.size != disk.size || row.mtime != disk.mtime {
+				continue
+			}
+			match = i
+			break
+		}
+		if match >= 0 {
+			renamed[match] = true
+			if err := ds.reconcileRenameItem(ctx, disappeared[match], disk, nowMs); err != nil {
+				return result, err
+			}
+			result.Renamed++
+			changed = true
+			continue
+		}
+		if err := s.reconcileInsertItem(disk); err != nil {
+			return result, err
+		}
+		result.Added++
+		changed = true
+	}
+
+	// 4. 确实消失的文件：只标记 missing，记录与标签/备注/OCR 全部保留
+	for i, row := range disappeared {
+		if renamed[i] {
+			continue
+		}
+		if err := ds.reconcileMarkMissing(ctx, row.id, nowMs); err != nil {
+			return result, err
+		}
+		result.Missing++
+		changed = true
+	}
+
+	if changed {
+		s.reloadAfterReconcile()
+	}
+	if wasDisconnected {
+		s.MainBannerToast = "库目录已恢复可达，已完成一次对账"
+	}
+	return result, nil
+}
+
+// scanLibraryFiles 遍历库根下全部资产文件（跳过 .assetry 元数据目录）并只取 stat 信息。
+// 目录符号链接不跟随（防循环）；文件符号链接只在真实目标仍落在库内时才计入，与 ingest 的库内判定一致。
+func scanLibraryFiles(loc LibraryLocation) (map[string]diskFileStat, error) {
+	metaDir := loc.MetaDirPath()
+	found := make(map[string]diskFileStat)
+
+	walkErr := filepath.WalkDir(loc.RootPath, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			// 单个目录/文件读不到（权限等）不中断整次对账：跳过它，其余照常
+			if entry != nil && entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if path == loc.RootPath {
+			return nil
+		}
+		if entry.Name() == ".DS_Store" {
+			return nil
+		}
+		if path == metaDir {
+			// .assetry 存索引库、缩略图、备份与临时文件，不属于资产内容
+			return fs.SkipDir
+		}
+		if entry.IsDir() {
+			return nil
+		}
+
+		info, statErr := os.Stat(path) // 跟随符号链接取真实目标
+		if statErr != nil || info.IsDir() || !info.Mode().IsRegular() {
+			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			within, withinErr := RealPathWithinLibrary(loc, path)
+			if withinErr != nil || !within {
+				// 库外目标由 ingest 走托管复制，不在这里当 in_place 索引
+				return nil
+			}
+		}
+		rel := relPathFromRoot(loc, path)
+		found[rel] = diskFileStat{
+			relPath: rel,
+			absPath: filepath.Join(loc.RootPath, filepath.FromSlash(rel)),
+			size:    info.Size(),
+			mtime:   info.ModTime().UnixMilli(),
+			inode:   statInode(info),
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return nil, fmt.Errorf("扫描库目录失败: %w", walkErr)
+	}
+	return found, nil
+}
+
+// statInode 取文件 inode（改名识别依赖它）。平台不提供时返回 0，此时退化为按路径对账。
+func statInode(info os.FileInfo) uint64 {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return uint64(st.Ino)
+	}
+	return 0
+}
+
+// rowContentChanged 判断磁盘文件内容相对数据库记录是否发生变化：
+// in_place 比对 size、mtime 与（双方都已知时的）inode；managed 副本的 mtime 落库的是源文件时间，
+// 只比对 size 与 inode，避免对账把每个副本都判成「内容变了」而无限重排。
+func rowContentChanged(row reconcileRow, disk diskFileStat) bool {
+	if row.size != disk.size {
+		return true
+	}
+	if row.inode != 0 && disk.inode != 0 && row.inode != disk.inode {
+		return true
+	}
+	if row.storage == "in_place" && row.mtime != disk.mtime {
+		return true
+	}
+	return false
+}
+
+// ocrStatusForFileKind 返回文件类条目重排 OCR 时的目标状态：图片 pending，其余类型不参与识别。
+func ocrStatusForFileKind(kind AssetKind) OCRStatusKind {
+	if kind == AssetKindImage {
+		return OCRStatusPending
+	}
+	return OCRStatusNotApplicable
+}
+
+// reconcileSyncStat 刷新条目的 stat 字段并清除缺失标记；requeue 为 true 时同时把 OCR/缩略图重排为 pending。
+func (s *LibraryStore) reconcileSyncStat(ctx context.Context, ds *dbStore, row reconcileRow, disk diskFileStat, requeue bool, nowMs int64) error {
+	if !requeue {
+		return ds.reconcileRestoreOnly(ctx, row.id, disk, nowMs)
+	}
+	body := extractBodyForKind(row.kind, disk.absPath, nil)
+	ocrKind := ocrStatusForFileKind(row.kind)
+	fts, err := ds.reconcileFTSStatements(ctx, row, row.name, body, OCRStatus{Kind: ocrKind})
+	if err != nil {
+		return err
+	}
+	stmts := append([]sqlite.Statement{
+		{SQL: `UPDATE items SET missing = 0, size = ?, mtime = ?, inode = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{disk.size, disk.mtime, int64(disk.inode), nowMs, row.id}},
+		{SQL: `UPDATE items SET ocr_status = ?, ocr_error = NULL, ocr_attempts = 0, thumb_status = ?, body = ? WHERE id = ?`,
+			Args: []any{string(ocrKind), string(OCRStatusPending), nullableString(body), row.id}},
+		// 重排 OCR：旧正文先清空，避免搜索继续命中已过期的识别文字
+		{SQL: `DELETE FROM ocr_text WHERE item_id = ?`, Args: []any{row.id}},
+	}, fts...)
+	if _, err := ds.db.Transaction(ctx, stmts); err != nil {
+		return fmt.Errorf("刷新条目「%s」的文件状态失败: %w", row.name, err)
+	}
+	return nil
+}
+
+// reloadAfterReconcile 对账改了库之后整体重读条目，保证内存与数据库一致（含 missing/缩略图装饰）。
+func (s *LibraryStore) reloadAfterReconcile() {
+	selected := s.SelectedItemID
+	items, err := s.loadItems()
+	if err != nil {
+		s.MainBannerToast = fmt.Sprintf("对账后重新读取条目失败：%v", err)
+		return
+	}
+	s.baseItems = items
+	if idx := slices.IndexFunc(items, func(a AssetItem) bool { return a.ID == selected }); idx >= 0 {
+		s.SelectedItemID = selected
+		return
+	}
+	if len(items) > 0 {
+		s.SelectedItemID = items[0].ID
+	} else {
+		s.SelectedItemID = ""
+	}
+}
+
+// reconcileInsertItem 把对账新发现的文件登记为 in_place 条目（不算哈希，文本类仍取正文进搜索）。
+func (s *LibraryStore) reconcileInsertItem(disk diskFileStat) error {
+	info, err := os.Stat(disk.absPath)
+	if err != nil {
+		return fmt.Errorf("新文件在落库前已不可读（%s）: %w", disk.relPath, err)
+	}
+	ext := strings.ToLower(filepath.Ext(disk.absPath))
+	base := filepath.Base(disk.absPath)
+	title := strings.TrimSuffix(base, filepath.Ext(base))
+	if title == "" {
+		title = base
+	}
+	kind := AssetKindFromFileExt(ext)
+
+	item, err := s.buildFileItemForDB(disk.absPath, base, ext, kind, title, info)
+	if err != nil {
+		return err
+	}
+	rec := itemRecordFor(item, "in_place", disk.relPath, title, ext, info, disk.absPath, "", extractBodyForKind(kind, disk.absPath, nil))
+	saved, err := s.insertItemRecord(rec)
+	if err != nil {
+		return fmt.Errorf("新增对账条目失败（%s）: %w", disk.relPath, err)
+	}
+	// insertItem 不写 inode 列：落库后补写一次，后续改名识别与内容比对都依赖它
+	dbID := parseDBID(saved.ID)
+	if dbID <= 0 {
+		return fmt.Errorf("新增条目的主键无效: %s", saved.ID)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return (&dbStore{db: s.db}).reconcileSetInodeBaseline(ctx, dbID, disk)
+}
+
+// reconcileRows 读取需要参与对账的文件类条目快照。
+func (d *dbStore) reconcileRows(ctx context.Context) ([]reconcileRow, error) {
+	rows, err := d.db.Query(ctx, `SELECT id, kind, storage, rel_path, name, size, mtime, inode, missing
+FROM items
+WHERE deleted_at IS NULL AND storage IN ('in_place', 'managed') AND rel_path IS NOT NULL AND rel_path <> ''
+ORDER BY id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("读取对账条目失败: %w", err)
+	}
+	out := make([]reconcileRow, 0, len(rows.Values))
+	for _, raw := range rows.Values {
+		if len(raw) < 9 {
+			continue
+		}
+		row := reconcileRow{}
+		row.id, _ = raw[0].(int64)
+		if kind, ok := raw[1].(string); ok {
+			row.kind = AssetKind(kind)
+		}
+		row.storage, _ = raw[2].(string)
+		row.relPath, _ = raw[3].(string)
+		row.name, _ = raw[4].(string)
+		row.size, _ = raw[5].(int64)
+		row.mtime, _ = raw[6].(int64)
+		row.inode = asInode(raw[7])
+		row.missing = asBool(raw[8])
+		if row.id <= 0 || row.relPath == "" {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+// reconcileMarkMissing 标记原文件缺失：保留记录与全部用户数据，撤回/恢复后仍可回填。
+func (d *dbStore) reconcileMarkMissing(ctx context.Context, id int64, nowMs int64) error {
+	if _, err := d.db.Execute(ctx, `UPDATE items SET missing = 1, updated_at = ? WHERE id = ? AND deleted_at IS NULL`, nowMs, id); err != nil {
+		return fmt.Errorf("标记原文件缺失失败: %w", err)
+	}
+	return nil
+}
+
+// reconcileRestoreOnly 只清除缺失标记并刷新 stat 字段（文件重新出现且内容没变）。
+func (d *dbStore) reconcileRestoreOnly(ctx context.Context, id int64, disk diskFileStat, nowMs int64) error {
+	if _, err := d.db.Execute(ctx, `UPDATE items SET missing = 0, size = ?, mtime = ?, inode = ?, updated_at = ? WHERE id = ?`,
+		disk.size, disk.mtime, int64(disk.inode), nowMs, id); err != nil {
+		return fmt.Errorf("恢复条目文件状态失败: %w", err)
+	}
+	return nil
+}
+
+// reconcileSetInodeBaseline 只补写 inode 与 mtime 基线，不动内容与队列状态。
+func (d *dbStore) reconcileSetInodeBaseline(ctx context.Context, id int64, disk diskFileStat) error {
+	if _, err := d.db.Execute(ctx, `UPDATE items SET inode = ?, mtime = ? WHERE id = ?`,
+		int64(disk.inode), disk.mtime, id); err != nil {
+		return fmt.Errorf("写入条目 inode 失败: %w", err)
+	}
+	return nil
+}
+
+// reconcileRenameItem 识别出改名后更新 rel_path/name 与 FTS 文件名，标签、备注、OCR 全部保留。
+func (d *dbStore) reconcileRenameItem(ctx context.Context, row reconcileRow, disk diskFileStat, nowMs int64) error {
+	base := filepath.Base(filepath.FromSlash(disk.relPath))
+	title := strings.TrimSuffix(base, filepath.Ext(base))
+	if title == "" {
+		title = base
+	}
+	ocr, err := d.reconcileOCRState(ctx, row.id)
+	if err != nil {
+		return err
+	}
+	fts, err := d.reconcileFTSStatements(ctx, row, title, "", ocr)
+	if err != nil {
+		return err
+	}
+	stmts := append([]sqlite.Statement{
+		{SQL: `UPDATE items SET rel_path = ?, name = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`,
+			Args: []any{disk.relPath, title, disk.size, disk.mtime, int64(disk.inode), nowMs, row.id}},
+	}, fts...)
+	if _, err := d.db.Transaction(ctx, stmts); err != nil {
+		return fmt.Errorf("更新改名条目的相对路径失败: %w", err)
+	}
+	return nil
+}
+
+// reconcileFTSStatements 重建条目的 FTS 行（文件名/备注/标签/URL + OCR 正文 + 可选新正文）。
+func (d *dbStore) reconcileFTSStatements(ctx context.Context, row reconcileRow, title, body string, ocr OCRStatus) ([]sqlite.Statement, error) {
+	note, url, err := d.reconcileItemNoteAndURL(ctx, row.id)
+	if err != nil {
+		return nil, err
+	}
+	tags, err := d.reconcileItemTags(ctx, row.id)
+	if err != nil {
+		return nil, err
+	}
+	item := AssetItem{
+		ID:        dbItemID(row.id),
+		Kind:      row.kind,
+		Title:     title,
+		Note:      note,
+		SourceURL: url,
+		Tags:      tags,
+		OCR:       ocr,
+	}
+	return []sqlite.Statement{
+		{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{row.id}},
+		{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{row.id, buildItemFTSBody(item, body)}},
+	}, nil
+}
+
+// reconcileItemNoteAndURL 读取条目备注与来源 URL（重建 FTS 时需要原样带上）。
+func (d *dbStore) reconcileItemNoteAndURL(ctx context.Context, id int64) (note, url string, err error) {
+	rows, err := d.db.Query(ctx, `SELECT IFNULL(note, ''), IFNULL(url, '') FROM items WHERE id = ?`, id)
+	if err != nil {
+		return "", "", fmt.Errorf("读取条目备注失败: %w", err)
+	}
+	if len(rows.Values) == 0 || len(rows.Values) < 1 {
+		return "", "", nil
+	}
+	row := rows.Values[0]
+	if len(row) > 0 {
+		note, _ = row[0].(string)
+	}
+	if len(row) > 1 {
+		url, _ = row[1].(string)
+	}
+	return note, url, nil
+}
+
+// reconcileItemTags 读取条目标签（重建 FTS 时需要把标签一起带上）。
+func (d *dbStore) reconcileItemTags(ctx context.Context, id int64) ([]string, error) {
+	rows, err := d.db.Query(ctx, `SELECT t.name FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = ? ORDER BY t.name`, id)
+	if err != nil {
+		return nil, fmt.Errorf("读取条目标签失败: %w", err)
+	}
+	tags := make([]string, 0, len(rows.Values))
+	for _, row := range rows.Values {
+		if len(row) == 0 {
+			continue
+		}
+		if name, ok := row[0].(string); ok && name != "" {
+			tags = append(tags, name)
+		}
+	}
+	return tags, nil
+}
+
+// reconcileOCRState 读取条目的 OCR 状态与已落库正文（改名重建 FTS 时保持识别结果不变）。
+func (d *dbStore) reconcileOCRState(ctx context.Context, id int64) (OCRStatus, error) {
+	rows, err := d.db.Query(ctx, `SELECT ocr_status, IFNULL((SELECT text FROM ocr_text WHERE item_id = items.id), '') FROM items WHERE id = ?`, id)
+	if err != nil {
+		return OCRStatus{}, fmt.Errorf("读取条目 OCR 状态失败: %w", err)
+	}
+	if len(rows.Values) == 0 {
+		return OCRStatus{}, nil
+	}
+	row := rows.Values[0]
+	status := OCRStatus{}
+	if len(row) > 0 {
+		if kind, ok := row[0].(string); ok {
+			status.Kind = OCRStatusKind(kind)
+		}
+	}
+	if len(row) > 1 {
+		status.Text, _ = row[1].(string)
+	}
+	return status, nil
+}
+
+// asInode 把 SQLite 取回的 inode 列转成 uint64（NULL 视为 0，未知）。
+func asInode(v any) uint64 {
+	switch n := v.(type) {
+	case int64:
+		if n < 0 {
+			return 0
+		}
+		return uint64(n)
+	case float64:
+		if n < 0 {
+			return 0
+		}
+		return uint64(n)
+	default:
+		return 0
+	}
+}
+
+// asBool 把 SQLite 的 0/1 列转成 bool。
+func asBool(v any) bool {
+	switch n := v.(type) {
+	case int64:
+		return n != 0
+	case float64:
+		return n != 0
+	default:
+		return false
+	}
 }
