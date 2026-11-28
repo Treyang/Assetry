@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>assetry</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <main class="shell">
+    <!-- 顶栏：品牌与连接状态 -->
+    <header class="topbar">
+      <div class="brand">
+        <img class="brand-icon" src="icons/icon-48.png" alt="assetry" width="24" height="24" />
+        <div class="brand-text">
+          <h1 class="brand-title">assetry</h1>
+          <span class="brand-sub" id="librarySubtitle">本地桥接 v1</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="status-pill status-neutral" id="statusPill">检测中…</span>
+        <button class="icon-btn" id="refreshBtn" type="button" title="刷新连接状态" aria-label="刷新连接状态">↻</button>
+      </div>
+    </header>
+
+    <!-- 限流冷却横幅（命中 429 或 remaining <= 5 时显示） -->
+    <section class="alert-banner alert-warn hidden" id="rateLimitBanner" role="status">
+      <div class="alert-head">
+        <strong>X 限流保护已生效</strong>
+        <span class="countdown" id="rateLimitCountdown">--:--</span>
+      </div>
+      <p class="alert-desc" id="rateLimitReason">自动滚动已暂停，被动监听继续保持。</p>
+    </section>
+
+    <!-- 最近操作反馈 / 错误横幅（409/423/503/未配对等清晰提示） -->
+    <section class="alert-banner hidden" id="feedbackBanner" role="status">
+      <p class="alert-desc" id="feedbackText"></p>
+    </section>
+
+    <!-- 卡片 1：连接与端口设置 -->
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">桌面端连接</h2>
+        <button class="link-btn hidden" id="disconnectBtn" type="button">断开重配</button>
+      </div>
+
+      <div class="pair-area" id="pairArea">
+        <p class="hint" id="pairHint">首次使用需与本机 assetry 桌面端完成一次人工确认配对。</p>
+        <button class="btn btn-primary btn-full" id="pairBtn" type="button">连接 assetry</button>
+      </div>
+
+      <form class="port-row" id="portForm">
+        <label class="port-label" for="portInput">本地端口</label>
+        <div class="port-controls">
+          <span class="host-prefix">127.0.0.1:</span>
+          <input
+            id="portInput"
+            name="port"
+            type="number"
+            min="1024"
+            max="65535"
+            step="1"
+            value="41627"
+            inputmode="numeric"
+            required
+          />
+          <button class="btn btn-secondary btn-sm" id="savePortBtn" type="submit">保存</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- 卡片 2：X 书签同步 -->
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">X 书签被动同步</h2>
+        <span class="folder-tag hidden" id="folderTag"></span>
+      </div>
+
+      <div class="x-context-row">
+        <span class="hint" id="xTabHint">打开 x.com/i/bookmarks 浏览即可自动静默捕获。</span>
+        <button class="link-btn hidden" id="openBookmarksBtn" type="button">打开书签页</button>
+      </div>
+
+      <div class="btn-group">
+        <button class="btn btn-primary" id="incrementalSyncBtn" type="button">快速增量同步</button>
+        <button class="btn btn-secondary" id="fullSyncBtn" type="button">全量同步</button>
+        <button class="btn btn-danger hidden" id="stopSyncBtn" type="button">停止</button>
+      </div>
+
+      <div class="stats-grid" aria-label="同步统计">
+        <div class="stat-cell">
+          <span class="stat-value" id="statInserted">0</span>
+          <span class="stat-label">新增</span>
+        </div>
+        <div class="stat-cell">
+          <span class="stat-value" id="statUpdated">0</span>
+          <span class="stat-label">更新</span>
+        </div>
+        <div class="stat-cell">
+          <span class="stat-value" id="statSkipped">0</span>
+          <span class="stat-label">跳过</span>
+        </div>
+        <div class="stat-cell">
+          <span class="stat-value" id="statFailed">0</span>
+          <span class="stat-label">失败</span>
+        </div>
+      </div>
+
+      <div class="sync-footer">
+        <p class="sync-message" id="syncMessage">等待捕获 X 书签数据…</p>
+        <button class="link-btn" id="resetStatsBtn" type="button">清零</button>
+      </div>
+    </section>
+
+    <!-- 卡片 3：通用网页快速收集 -->
+    <section class="card card-compact">
+      <div class="clip-row">
+        <div>
+          <h2 class="card-title">通用网页收集</h2>
+          <p class="hint">右键任意链接 / 图片 / 选中文本「发送到 assetry」</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" id="clipPageBtn" type="button">收集此页</button>
+      </div>
+      <div class="shortcut-row">
+        <span>快捷键收集当前页</span>
+        <kbd id="shortcutKey">⌘⇧A</kbd>
+      </div>
+    </section>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>
