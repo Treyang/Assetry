@@ -400,8 +400,11 @@ func (s *Server) handleXBookmarksSync(w http.ResponseWriter, r *http.Request) {
 		FolderName: body.FolderName,
 		Tags:       body.Tags,
 		Items:      body.Items,
+		Ctx:        deadlineCtx,
 	}
-	// 写库前的主线程等待同时受「整批绝对截止时间」与「单次主线程调用超时」约束
+	// 写库前的主线程等待同时受「整批绝对截止时间」与「单次主线程调用超时」约束。
+	// 闭包一旦开始执行，handler 会等它跑完（见 callBackendWithin）；业务层按 batch.Ctx
+	// 在每条之间检查截止时间，到点就停，所以这段等待最多比截止时间多出正在处理的那一条。
 	wait := min(time.Until(deadline), s.opts.CallTimeout)
 	if wait <= 0 {
 		writeJSON(w, http.StatusOK, buildSyncResult(body.Items))

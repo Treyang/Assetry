@@ -183,7 +183,13 @@ type ExternalSyncBatch struct {
 	FolderName string
 	Tags       []string
 	Items      []ExternalSyncItem
+	// Ctx 带着整批的截止时间：每开始处理一条前检查，到点就不再开始新条目；nil 表示不限时。
+	Ctx context.Context
 }
+
+// externalSyncDeadlineMessage 是截止时间到了、还没开始处理的条目的失败原因。
+// 文案与桥接层 syncDeadlineMessage 保持一致，扩展看到的提示才统一。
+const externalSyncDeadlineMessage = "桌面端处理超时，本次未写入，下次同步会重试"
 
 // ExternalSyncItemError 描述单条同步失败的外部 ID 与中文原因。
 type ExternalSyncItemError struct {
@@ -801,7 +807,20 @@ func (s *LibraryStore) SyncExternalXBookmarks(batch ExternalSyncBatch) (External
 		return report, externalErrorf(ExternalErrorInvalidInput, "不支持的同步来源: %q（只支持 x_bookmark）", batch.Source)
 	}
 
-	for _, item := range batch.Items {
+	for index, item := range batch.Items {
+		// 截止时间到了就不再开始新条目。每条各自一个事务，停在条目之间不会写一半：
+		// 已写入的照实计数，剩下的计 failed（原本就失败的保留自己的原因），扩展重发是幂等的。
+		if batch.Ctx != nil && batch.Ctx.Err() != nil {
+			for _, rest := range batch.Items[index:] {
+				message := rest.PrepareError
+				if message == "" {
+					message = externalSyncDeadlineMessage
+				}
+				report.Failed++
+				report.Errors = append(report.Errors, ExternalSyncItemError{ExternalID: rest.ExternalID, Message: message})
+			}
+			break
+		}
 		outcome, message, err := s.syncExternalXItem(item, batch, source)
 		if err != nil {
 			if isFatalExternalDatabaseError(err) {

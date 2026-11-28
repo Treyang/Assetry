@@ -5,6 +5,7 @@
 package bridge
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -165,6 +166,9 @@ type SyncBatch struct {
 	FolderName string
 	Tags       []string
 	Items      []SyncItem
+	// Ctx 带着整批的绝对截止时间（handler 收到请求时建立，扩展断开连接时也会结束）。
+	// 业务层每开始处理一条前检查它，到点就不再开始新条目；nil 表示不限时。
+	Ctx context.Context
 }
 
 // ItemError 描述单条同步失败的外部 ID 与中文原因。

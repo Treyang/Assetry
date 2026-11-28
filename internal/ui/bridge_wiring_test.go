@@ -436,17 +436,26 @@ func TestBridgeEndToEndRealLibrary(t *testing.T) {
 // 闸门关闭时闭包只会排队，不会执行，用来复现「主线程忙」的场景。
 func newGatedBridgeServer(t *testing.T, ctrl *AppController, callTimeout time.Duration) (base, token string, gate *mainThreadGate) {
 	t.Helper()
+	return newGatedBridgeServerWith(t, ctrl, func(opts *bridge.Options) { opts.CallTimeout = callTimeout })
+}
+
+// newGatedBridgeServerWith 与 newGatedBridgeServer 相同，另外允许测试改写服务选项（如截止时间）。
+func newGatedBridgeServerWith(t *testing.T, ctrl *AppController, configure func(*bridge.Options)) (base, token string, gate *mainThreadGate) {
+	t.Helper()
 	gate = &mainThreadGate{release: make(chan struct{}), started: make(chan struct{}, 64)}
 	ctrl.bridge.dispatch = gate.dispatch
 
-	server, err := bridge.New(bridge.Options{
+	opts := bridge.Options{
 		Port:        -1,
 		PairingPath: filepath.Join(t.TempDir(), "bridge-pairing.json"),
 		Backend:     &bridgeBackend{ctrl: ctrl},
 		Approver:    &uiTestApprover{approve: true},
 		PairTimeout: time.Second,
-		CallTimeout: callTimeout,
-	})
+	}
+	if configure != nil {
+		configure(&opts)
+	}
+	server, err := bridge.New(opts)
 	if err != nil {
 		t.Fatalf("构造桥接服务失败: %v", err)
 	}
@@ -601,5 +610,60 @@ func TestBridgeMainThreadStartedReturnsRealResult(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("闭包已开始执行，库里应有该条目: %+v", ctrl.store.Items())
+	}
+}
+
+// TestBridgeSyncStartedAfterDeadlineWritesNothing 验证审查 B6：闭包已经开始执行，
+// 但业务层真正动手前整批截止时间就过了。handler 等闭包跑完就返回，不会一直等，
+// 库里也不会多出新行（修复前这条会被照样写进库）。
+func TestBridgeSyncStartedAfterDeadlineWritesNothing(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	base, token, gate := newGatedBridgeServerWith(t, ctrl, func(opts *bridge.Options) {
+		opts.CallTimeout = 150 * time.Millisecond
+		opts.SyncDeadline = 300 * time.Millisecond
+	})
+
+	// 闸门打开；闭包一开始执行就先卡住 500ms，等它调用业务层时整批截止时间（300ms）已过
+	gate.mu.Lock()
+	gate.open_ = true
+	gate.mu.Unlock()
+	ctrl.bridge.dispatchDelay = 500 * time.Millisecond
+
+	body := []byte(`{"source":"x_bookmark","tags":["x-bookmark"],"items":[{"external_id":"8101","tweet_id":"8101","kind":"note","name":"X-demo-8101","note":"截止后才开始执行的推文","url":"https://x.com/demo/status/8101"}]}`)
+	start := time.Now()
+	status, data, _ := bridgeCall(t, http.MethodPost, base+"/v1/x/bookmarks/sync", uiTestOrigin, token, "application/json", body)
+	elapsed := time.Since(start)
+	if status != http.StatusOK {
+		t.Fatalf("应返回 200 与如实计数，实际 %d: %s", status, data)
+	}
+	var result struct {
+		Inserted int `json:"inserted"`
+		Updated  int `json:"updated"`
+		Skipped  int `json:"skipped"`
+		Failed   int `json:"failed"`
+		Errors   []struct {
+			ExternalID string `json:"external_id"`
+			Message    string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatalf("响应不是 JSON: %v (%s)", err, data)
+	}
+	if result.Inserted != 0 || result.Updated != 0 || result.Skipped != 0 || result.Failed != 1 {
+		t.Fatalf("截止后开始的闭包不应写入: %+v", result)
+	}
+	if len(result.Errors) != 1 || result.Errors[0].ExternalID != "8101" || !strings.Contains(result.Errors[0].Message, "本次未写入") {
+		t.Fatalf("失败原因应写明本次未写入: %+v", result.Errors)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("handler 应在闭包跑完后立即返回，实际等了 %s", elapsed)
+	}
+	for _, item := range ctrl.store.Items() {
+		if strings.HasPrefix(item.Title, "X-demo-8101") {
+			t.Fatalf("截止后不应写入新卡片: %+v", item)
+		}
+	}
+	if got := len(ctrl.store.Items()); got != 0 {
+		t.Fatalf("库里不应有新行，实际 %d 条", got)
 	}
 }

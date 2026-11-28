@@ -1343,3 +1343,64 @@ func TestCallTimeoutBeforeStartReturns500AndCancels(t *testing.T) {
 		t.Fatal("超时后闭包不应开始执行")
 	}
 }
+
+// TestCallStopBeforeStartReturns500AndCancels 验证审查 A3：服务退出时闭包还没开始执行，
+// handler 返回 500 bridge_stopped（写明本次未写入），闭包之后被放出来也什么都不做。
+func TestCallStopBeforeStartReturns500AndCancels(t *testing.T) {
+	backend := &queuedBackend{release: make(chan struct{})}
+	server := newTestServer(t, backend, &fakeApprover{approve: true}, func(opts *Options) {
+		opts.CallTimeout = 10 * time.Second // 足够长：返回只能来自退出路径，不能来自超时
+	})
+	token := pairForToken(t, server, testExtensionID)
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- jsonRequest(t, server, http.MethodPost, "/v1/x/bookmarks/sync", map[string]any{
+			"source": "x_bookmark",
+			"items":  []map[string]any{{"external_id": "1", "kind": "note"}},
+		}, requestOptions{token: token})
+	}()
+
+	// 等业务调用排进队列，再退出服务
+	waitUntil := time.Now().Add(2 * time.Second)
+	for {
+		backend.mu.Lock()
+		queuedCount := len(backend.queued)
+		backend.mu.Unlock()
+		if queuedCount == 1 {
+			break
+		}
+		if time.Now().After(waitUntil) {
+			t.Fatalf("业务调用没有进入队列，实际 %d 次", queuedCount)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	server.Stop()
+
+	var rec *httptest.ResponseRecorder
+	select {
+	case rec = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("服务退出后 handler 应立即返回")
+	}
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("退出时闭包没开始执行应 500，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	code, message := errorBody(t, rec)
+	if code != "bridge_stopped" {
+		t.Fatalf("错误码应为 bridge_stopped，实际 %q", code)
+	}
+	if !strings.Contains(message, "本次未写入") {
+		t.Fatalf("message 必须写明本次未写入: %q", message)
+	}
+
+	// 放开队列：闭包已经被取消，必须什么都不做
+	backend.mu.Lock()
+	queued := append([]*Call(nil), backend.queued...)
+	backend.mu.Unlock()
+	close(backend.release)
+	time.Sleep(50 * time.Millisecond)
+	if queued[0].Started() {
+		t.Fatal("服务退出后闭包不应开始执行")
+	}
+}

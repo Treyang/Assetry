@@ -685,3 +685,84 @@ func TestSyncAfterDeleteSkipsAndUndoWorks(t *testing.T) {
 		t.Fatalf("撤回后应只有一张可见卡: %+v", visible)
 	}
 }
+
+// countingDeadlineCtx 前 allow 次 Err() 返回 nil，之后返回 DeadlineExceeded，
+// 用来确定性地模拟「处理到第 N 条时整批截止时间到了」。只在同步循环的单个协程里调用。
+type countingDeadlineCtx struct {
+	context.Context
+	allow int
+}
+
+func (c *countingDeadlineCtx) Err() error {
+	if c.allow > 0 {
+		c.allow--
+		return nil
+	}
+	return context.DeadlineExceeded
+}
+
+// TestSyncStopsStartingItemsAtDeadline 验证审查 B6：整批截止时间到了，业务层不再开始新条目，
+// 已写入的照实计数，剩下的计 failed 且不写库；之后不限时重发能补齐，且不产生重复行。
+func TestSyncStopsStartingItemsAtDeadline(t *testing.T) {
+	store := newTestLibraryStore(t)
+	note := func(id string) ExternalSyncItem {
+		return ExternalSyncItem{
+			ExternalID: id, TweetID: id, Kind: "note", Name: "X-demo-" + id,
+			Note: "Demo (@demo)\n\n截止时间测试 " + id, URL: "https://x.com/demo/status/" + id,
+		}
+	}
+	items := []ExternalSyncItem{note("7001"), note("7002"), note("7003")}
+	const downloadFailed = "原图较大，桌面端下载超时，下次同步会重试"
+	items[2].PrepareError = downloadFailed
+	batch := ExternalSyncBatch{Source: ExternalSourceXBookmark, Tags: []string{"x-bookmark"}, Items: items}
+
+	// 1. 进入同步时截止时间已经过了：一条都不写
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	batch.Ctx = expired
+	report, err := store.SyncExternalXBookmarks(batch)
+	if err != nil {
+		t.Fatalf("截止后同步不应返回错误: %v", err)
+	}
+	if report.Inserted != 0 || report.Updated != 0 || report.Skipped != 0 || report.Failed != 3 {
+		t.Fatalf("截止时间已过时应 3 条全部 failed: %+v", report)
+	}
+	if got := countAllRows(t, store); got != 0 {
+		t.Fatalf("截止时间已过时库里不应有新行，实际 %d", got)
+	}
+
+	// 2. 第 1 条开始前还没到点，第 2 条开始前到点：只写入第 1 条
+	batch.Ctx = &countingDeadlineCtx{Context: context.Background(), allow: 1}
+	report, err = store.SyncExternalXBookmarks(batch)
+	if err != nil {
+		t.Fatalf("同步失败: %v", err)
+	}
+	if report.Inserted != 1 || report.Updated != 0 || report.Skipped != 0 || report.Failed != 2 {
+		t.Fatalf("到点后应只写入第 1 条，其余 failed: %+v", report)
+	}
+	if got := countAllRows(t, store); got != 1 {
+		t.Fatalf("库里应只有 1 行，实际 %d", got)
+	}
+	wantMessages := map[string]string{"7002": externalSyncDeadlineMessage, "7003": downloadFailed}
+	if len(report.Errors) != len(wantMessages) {
+		t.Fatalf("应有 %d 条失败原因: %+v", len(wantMessages), report.Errors)
+	}
+	for _, itemErr := range report.Errors {
+		if want, ok := wantMessages[itemErr.ExternalID]; !ok || itemErr.Message != want {
+			t.Fatalf("条目 %s 的失败原因不对: got %q want %q", itemErr.ExternalID, itemErr.Message, want)
+		}
+	}
+
+	// 3. 不限时重发：第 1 条 skipped，第 2 条补写入，第 3 条仍按自己的原因失败，没有重复行
+	batch.Ctx = nil
+	again, err := store.SyncExternalXBookmarks(batch)
+	if err != nil {
+		t.Fatalf("重发失败: %v", err)
+	}
+	if again.Skipped != 1 || again.Inserted != 1 || again.Failed != 1 || again.Updated != 0 {
+		t.Fatalf("重发应 skipped 1、inserted 1、failed 1: %+v", again)
+	}
+	if got := countAllRows(t, store); got != 2 {
+		t.Fatalf("重发后库里应有 2 行，实际 %d", got)
+	}
+}

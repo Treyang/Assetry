@@ -376,6 +376,7 @@ func toCoreSyncBatch(batch bridge.SyncBatch) core.ExternalSyncBatch {
 		FolderName: batch.FolderName,
 		Tags:       batch.Tags,
 		Items:      make([]core.ExternalSyncItem, 0, len(batch.Items)),
+		Ctx:        batch.Ctx,
 	}
 	for _, item := range batch.Items {
 		one := core.ExternalSyncItem{
