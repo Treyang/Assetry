@@ -122,6 +122,10 @@ type LibraryStore struct {
 	// S4 OCR 调度：client 可注入替身，timeout 默认 30s
 	ocrClient  OCRClient
 	ocrTimeout time.Duration
+
+	// S5 缩略图调度：client 可注入替身，timeout 默认 30s（复用 OCRClient 接口与 Helper 协议）
+	thumbClient  OCRClient
+	thumbTimeout time.Duration
 }
 
 // NewLibraryStore 初始化状态仓库（不再有示例体验库入口）。
