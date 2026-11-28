@@ -201,14 +201,30 @@ func unknownOperationReturnsUnsupported() {
     #expect(exitCode == 1)
 }
 
-@Test("thumb 操作本轮返回 unsupported，退出码 1")
-func thumbOperationReturnsUnsupported() {
+@Test("thumb 操作缺 out 返回 io，退出码 1")
+func thumbWithoutOutReturnsIOError() {
     let (response, exitCode) = OCRHelperCLI.dispatch(
-        OCRRequest(op: "thumb", path: "/tmp/a.png", out: "/tmp/a.jpg")
+        OCRRequest(op: "thumb", path: "/tmp/a.png")
     )
     #expect(response.status == "error")
-    #expect(response.code == "unsupported")
+    #expect(response.code == "io")
+    #expect(response.error != nil)
     #expect(exitCode == 1)
+}
+
+@Test("thumb 操作空路径返回 io，退出码 1")
+func thumbEmptyPathReturnsIOError() throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let out = dir.appendingPathComponent("out.jpg.tmp")
+    let (response, exitCode) = OCRHelperCLI.dispatch(
+        OCRRequest(op: "thumb", path: "   ", out: out.path)
+    )
+    #expect(response.status == "error")
+    #expect(response.code == "io")
+    #expect(exitCode == 1)
+    #expect(!FileManager.default.fileExists(atPath: out.path))
 }
 
 @Test("ocr 操作空路径返回 io，退出码 1")
@@ -235,6 +251,127 @@ func ocrReadyExitsZero() throws {
         #expect(response.status == "ready")
         #expect(exitCode == 0)
     }
+}
+
+// MARK: - 缩略图：真实 Quick Look 生成
+
+/// 建一个带随机后缀的临时目录；调用方负责清理。
+private func makeTempDirectory() throws -> URL {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("assetry-thumb-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir
+}
+
+/// 断言文件是真实 JPEG：FF D8 开头、非空、能被 AppKit 解码出像素。
+private func expectRealJPEG(at url: URL) throws {
+    let data = try Data(contentsOf: url)
+    #expect(!data.isEmpty, "缩略图输出不能是空文件")
+    #expect(data.prefix(2) == Data([0xFF, 0xD8]), "缩略图必须是 JPEG（FF D8 开头）")
+    let bitmap = try #require(NSBitmapImageRep(data: data), "缩略图必须能被解码")
+    #expect(bitmap.pixelsWide > 0 && bitmap.pixelsHigh > 0)
+}
+
+@Test("thumb 为真实 PNG 生成非空 JPEG，退出码 0")
+func thumbGeneratesJPEGForRealImage() throws {
+    try withTempImage(text: "ASSETRY 2026", named: "thumb-src.png") { pngURL in
+        let out = pngURL.deletingLastPathComponent().appendingPathComponent("real.jpg.tmp")
+        let (response, exitCode) = OCRHelperCLI.dispatch(
+            OCRRequest(op: "thumb", path: pngURL.path, out: out.path)
+        )
+        #expect(response.status == "ready")
+        #expect(response.text == "")
+        #expect(response.code == nil)
+        #expect(response.error == nil)
+        #expect(exitCode == 0)
+        #expect(FileManager.default.fileExists(atPath: out.path))
+        try expectRealJPEG(at: out)
+    }
+}
+
+@Test("thumb 对不存在的源文件返回 io，退出码 1，且不写输出")
+func thumbMissingSourceReturnsIO() throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let missing = dir.appendingPathComponent("missing-\(UUID().uuidString).png")
+    let out = dir.appendingPathComponent("missing.jpg.tmp")
+    let (response, exitCode) = OCRHelperCLI.dispatch(
+        OCRRequest(op: "thumb", path: missing.path, out: out.path)
+    )
+    #expect(response.status == "error")
+    #expect(response.code == "io")
+    #expect(response.error != nil)
+    #expect(exitCode == 1)
+    #expect(!FileManager.default.fileExists(atPath: out.path))
+}
+
+@Test("thumb 对伪装成 PNG 的纯文本返回 decode_failed，不拿图标冒充成功")
+func thumbTextMasqueradingAsImageReturnsDecodeFailed() throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let fake = dir.appendingPathComponent("fake.png")
+    try Data("这不是图片，只是纯文本伪装成图片。".utf8).write(to: fake)
+    let out = dir.appendingPathComponent("fake.jpg.tmp")
+    let (response, exitCode) = OCRHelperCLI.dispatch(
+        OCRRequest(op: "thumb", path: fake.path, out: out.path)
+    )
+    #expect(response.status == "error")
+    #expect(response.code == "decode_failed")
+    #expect(response.error != nil)
+    #expect(exitCode == 1)
+    #expect(!FileManager.default.fileExists(atPath: out.path), "失败时不得留下任何输出文件")
+}
+
+@Test("thumb 对 0 字节图片返回 decode_failed")
+func thumbEmptyImageReturnsDecodeFailed() throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let empty = dir.appendingPathComponent("empty.png")
+    try Data().write(to: empty)
+    let out = dir.appendingPathComponent("empty.jpg.tmp")
+    let (response, exitCode) = OCRHelperCLI.dispatch(
+        OCRRequest(op: "thumb", path: empty.path, out: out.path)
+    )
+    #expect(response.status == "error")
+    #expect(response.code == "decode_failed")
+    #expect(exitCode == 1)
+    #expect(!FileManager.default.fileExists(atPath: out.path))
+}
+
+@Test("thumb 输出目录不存在时返回 io，不静默创建目录")
+func thumbMissingOutputDirectoryReturnsIO() throws {
+    try withTempImage(text: nil, named: "thumb-no-dir.png") { pngURL in
+        let out = pngURL.deletingLastPathComponent()
+            .appendingPathComponent("no-such-dir", isDirectory: true)
+            .appendingPathComponent("out.jpg.tmp")
+        let (response, exitCode) = OCRHelperCLI.dispatch(
+            OCRRequest(op: "thumb", path: pngURL.path, out: out.path)
+        )
+        #expect(response.status == "error")
+        #expect(response.code == "io")
+        #expect(exitCode == 1)
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+    }
+}
+
+@Test("thumb 对没有内容缩略图的格式回退系统图标，且写出真实 JPEG")
+func thumbFallsBackToSystemIcon() throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    // 压缩包没有内容预览，Quick Look 只给类型图标；图标同样是真实可解码图片，不属于伪造成功。
+    let archive = dir.appendingPathComponent("sample.zip")
+    try Data(repeating: 0x41, count: 4096).write(to: archive)
+    let out = dir.appendingPathComponent("sample.jpg.tmp")
+    let (response, exitCode) = OCRHelperCLI.dispatch(
+        OCRRequest(op: "thumb", path: archive.path, out: out.path)
+    )
+    #expect(response.status == "ready")
+    #expect(exitCode == 0)
+    try expectRealJPEG(at: out)
 }
 
 // MARK: - JSON 契约：与 Go 侧字段一一对应
@@ -348,6 +485,35 @@ struct HelperCLITests {
             let json = try decodeSingleJSONLine(stdout)
             #expect(json["status"] as? String == "no_text")
         }
+    }
+
+    @Test("stdin thumb 请求真实写出 JPEG 且退出码 0")
+    func cliThumbWritesJPEG() throws {
+        try withTempImage(text: "ASSETRY 2026", named: "thumb-cli.png") { pngURL in
+            let out = pngURL.deletingLastPathComponent().appendingPathComponent("thumb-cli.jpg.tmp")
+            let request = #"{"op":"thumb","path":"\#(pngURL.path)","out":"\#(out.path)"}"#
+            let (exitCode, stdout) = try runCLI(arguments: [], stdinJSON: request)
+            #expect(exitCode == 0)
+            let json = try decodeSingleJSONLine(stdout)
+            #expect(json["status"] as? String == "ready")
+            try expectRealJPEG(at: out)
+        }
+    }
+
+    @Test("stdin thumb 缺文件返回 io 且退出码 1")
+    func cliThumbMissingFileExitsOne() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let missing = dir.appendingPathComponent("missing.png")
+        let out = dir.appendingPathComponent("missing.jpg.tmp")
+        let request = #"{"op":"thumb","path":"\#(missing.path)","out":"\#(out.path)"}"#
+        let (exitCode, stdout) = try runCLI(arguments: [], stdinJSON: request)
+        #expect(exitCode == 1)
+        let json = try decodeSingleJSONLine(stdout)
+        #expect(json["status"] as? String == "error")
+        #expect(json["code"] as? String == "io")
+        #expect(!FileManager.default.fileExists(atPath: out.path))
     }
 
     @Test("stdin 不是合法 JSON 按用法错误处理，退出码 2")
