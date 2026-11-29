@@ -8,7 +8,7 @@ cd "$ROOT_DIR"
 
 mkdir -p bin
 
-echo "==> [1/7] gofmt 检查 (cmd + internal)"
+echo "==> [1/8] gofmt 检查 (cmd + internal)"
 UNFORMATTED="$(gofmt -l cmd internal)"
 if [[ -n "$UNFORMATTED" ]]; then
     echo "以下 Go 文件未通过 gofmt，请先执行 gofmt -w："
@@ -16,16 +16,16 @@ if [[ -n "$UNFORMATTED" ]]; then
     exit 1
 fi
 
-echo "==> [2/7] go build (mygo 主程序, CGO_ENABLED=0)"
+echo "==> [2/8] go build (mygo 主程序, CGO_ENABLED=0)"
 CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry
 
-echo "==> [3/7] go test (core 领域与状态机单测)"
+echo "==> [3/8] go test (core 领域与状态机单测)"
 go test -v ./internal/core/...
 
-echo "==> [4/7] ./bin/assetry --check"
+echo "==> [4/8] ./bin/assetry --check"
 ./bin/assetry --check
 
-echo "==> [5/7] swift build & test (ocr-helper Apple Vision)"
+echo "==> [5/8] swift build & test (ocr-helper Apple Vision)"
 # Swift 模块缓存会记录构建时的绝对路径；项目目录搬迁后缓存失效会直接编译失败。
 # 在 .build 内记录本次构建根路径，路径变化时只清理 ocr-helper/.build 后重建，产物位置保持不变。
 OCR_BUILD_DIR="$ROOT_DIR/ocr-helper/.build"
@@ -54,11 +54,11 @@ else
     swift test
 fi
 
-echo "==> [6/7] assetry-ocr-helper --check"
+echo "==> [6/8] assetry-ocr-helper --check"
 swift run assetry-ocr-helper --check
 popd >/dev/null
 
-echo "==> [7/7] 测试专用构建守卫（自测入口不得进正式产物）"
+echo "==> [7/8] 测试专用构建守卫（自测入口不得进正式产物）"
 # 真实废纸篓自测与引导窗尺寸自检只允许存在于 -tags assetry_selftest 的测试专用构建里：
 # 带 tag 必须能编译且确有 --trash-selftest 与 --onboarding-size-check；默认构建的产物里不能出现这些参数。
 SELFTEST_GUARD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/assetry-selftest-guard.XXXXXX")"
@@ -82,3 +82,35 @@ if grep -a -q "onboarding-size-check" "$SELFTEST_GUARD_DIR/assetry"; then
     exit 1
 fi
 echo "守卫通过：测试专用构建含 --trash-selftest 与 --onboarding-size-check，默认构建不含"
+
+echo "==> [8/8] 浏览器扩展静态检查（JS 语法 + MV3 清单权限守卫）"
+# 扩展是纯原生 JS、零构建：这里只用系统 node 做语法检查，并守住 004 拍板的最小权限，
+# 防止以后顺手加上 cookies / webRequest / <all_urls> 这类高危权限
+if ! command -v node >/dev/null 2>&1; then
+    echo "未找到 node：浏览器扩展静态检查需要 Node.js（brew install node）"
+    exit 1
+fi
+EXT_JS_COUNT=0
+while IFS= read -r -d '' js; do
+    node --check "$js"
+    EXT_JS_COUNT=$((EXT_JS_COUNT + 1))
+done < <(find browser-extension -name '*.js' -print0)
+if [[ "$EXT_JS_COUNT" -eq 0 ]]; then
+    echo "browser-extension/ 下没有找到 JS 文件，请检查目录"
+    exit 1
+fi
+node -e '
+const fs = require("fs");
+const m = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const fail = (msg) => { console.error("manifest.json 守卫未通过：" + msg); process.exit(1); };
+if (m.manifest_version !== 3) fail("manifest_version 必须是 3");
+const forbidden = ["cookies", "webRequest", "webRequestBlocking", "debugger", "<all_urls>", "*://*/*"];
+const declared = [...(m.permissions || []), ...(m.optional_permissions || []), ...(m.host_permissions || []), ...(m.optional_host_permissions || [])];
+const bad = declared.filter((p) => forbidden.includes(p));
+if (bad.length) fail("出现高危权限 " + bad.join(", "));
+const allowedHosts = ["https://x.com/*", "https://twitter.com/*", "https://pbs.twimg.com/*", "http://127.0.0.1/*"];
+const extraHosts = (m.host_permissions || []).filter((h) => !allowedHosts.includes(h));
+if (extraHosts.length) fail("host_permissions 超出 004 拍板范围：" + extraHosts.join(", "));
+console.log("manifest.json 守卫通过：MV3，权限 " + (m.permissions || []).join(", ") + "；主机 " + (m.host_permissions || []).join(", "));
+' browser-extension/manifest.json
+echo "扩展静态检查通过：${EXT_JS_COUNT} 个 JS 文件语法正确"

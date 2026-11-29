@@ -8,9 +8,10 @@ macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日�
 
 - **主程序技术栈**：Go 1.27+（`CGO_ENABLED=0` 纯 Go）+ **`github.com/egoist/mygo`**（`mygo/ui` Metal GPU 原生界面 + `purego` 系统桥接）+ SQLite。
 - **端侧 OCR Helper**：`ocr-helper/` 独立小型 Swift 6 包，调用 macOS 原生 Apple `Vision`（`VNRecognizeTextRequest`，零额外模型下载），通过标准 JSON 协议供 Go 主进程按需调度。
+- **浏览器扩展（v0.2）**：`browser-extension/` 是 Chrome 与 Edge 共用的 Manifest V3 扩展，纯原生 JS、零构建、无 npm 依赖；经主程序内置的本地桥接服务（`127.0.0.1:41627`，`internal/core/bridge/`）收集网页内容与同步 X 书签。
 - **工具链边界**：本机使用 Homebrew Go 与 Apple Swift CommandLineTools（无完整 `Xcode.app`，**禁止**使用依赖 Xcode GUI 的 `xcodebuild` 命令或生成 `.xcodeproj`）。
 - **统一自检入口**：
-  - 全量验证（Go 格式检查/主程序构建/单测/健康检查 + Swift OCR Helper 构建/单测/健康检查）：`./scripts/verify.sh`
+  - 全量验证（Go 格式检查/主程序构建/单测/健康检查 + Swift OCR Helper 构建/单测/健康检查 + 浏览器扩展 JS 语法与清单权限守卫）：`./scripts/verify.sh`
   - 单独构建运行主程序：`CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry && ./bin/assetry`
   - 单独测试核心逻辑：`go test ./internal/core/...`
 
@@ -18,7 +19,9 @@ macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日�
 
 - `cmd/assetry/`：Go 主程序命令行与启动入口
 - `internal/core/`：领域模型、目录存储校验、状态机、OCR Helper 调度桥接与单测
-- `internal/ui/`：`mygo` + `mygo/ui` 原生窗口（路径引导、顶部刘海悬浮操作盘、三栏极简主窗口）
+- `internal/core/bridge/`：浏览器扩展本地桥接（配对、令牌鉴权、限流、请求校验、桌面端代下载图片），不碰 SQLite 与 `LibraryStore`
+- `internal/ui/`：`mygo` + `mygo/ui` 原生窗口（路径引导、顶部刘海悬浮操作盘、三栏极简主窗口），以及桥接与主线程的接线（`bridge_wiring.go`）
+- `browser-extension/`：Chrome / Edge 共用的 MV3 扩展源码
 - `ocr-helper/`：小型独立 Swift Apple Vision OCR Helper（仅负责端侧图片识字）
 - `scripts/`：构建与自检脚本（`verify.sh`）
 - `docs/`：`prd.md`（产品需求）、`architecture.md`（全仓唯一架构图）、`progress.md`（模块进度唯一权威）、`specs/`（单功能设计）、`references/`（参考资料如 `refto-spec.md`）
@@ -48,6 +51,7 @@ macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日�
 - `git push`、删文件/目录、`reset --hard`、覆盖用户本地资产库、**新增第三方 Go / SwiftPM 依赖（按已有 `go.sum` / `Package.resolved` 恢复除外）** 必先征求用户明确同意。
 - 非主分支（如 `feat/*` / `wip/*`）可按功能节点本地 `commit` 存档；合并回 `main` 或直接在 `main` 提交前，先出大白话摘要由用户确认。
 - **桌面 UI 增量约定**：禁手改 `bin/` 产物与 `ocr-helper/.build/`；涉及界面或刘海位置改动后，除 `./scripts/verify.sh` 外，必须实际启动并截图/核查运行态视觉与交互（无刘海屏须同步检查顶部药丸落位）。
+- **本地桥接安全底线（v0.2）**：桥接服务只监听 `127.0.0.1`，不得返回 `Access-Control-Allow-Origin: *`；配对令牌只存摘要，凭证文件只放 `~/Library/Application Support/assetry/`，绝不写进资产库目录；桌面端代下载必须拒绝本机与内网地址；扩展不得申请 `cookies`、`webRequest`、`<all_urls>`（`verify.sh` 第 8 步守卫）。
 - **防过度发挥护栏（v0.1 明确不做）**：不做无限情绪板画布、不做多格式媒体压缩/转码、不做视频剪辑/GIF 合成、不做云端账号与付费授权体系。
 
 ## 8. 任务约定

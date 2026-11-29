@@ -1,6 +1,6 @@
 # assetry · 技术架构
 
-**更新**：2026-11-28　**关联**：v0.1 真实本地库 S0–S5 代码全部落地，真机验收中；S3/S4 的检索、OCR 队列、Helper 协议与审查修复见 4.2、4.4、4.8、4.9；S5 缩略图与对账见 4.5、4.6；数据模型、库布局与接口契约以本文为准
+**更新**：2026-11-29　**关联**：v0.1 真实本地库 S0–S5 代码全部落地，真机验收中；S3/S4 的检索、OCR 队列、Helper 协议与审查修复见 4.2、4.4、4.8、4.9；S5 缩略图与对账见 4.5、4.6；v0.2 浏览器扩展见第六节，本地桥接与 SQLite V2 见第七节；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
@@ -14,6 +14,8 @@ flowchart TD
     Core -.->|"JSON 子进程协议"| Helper["ocr-helper (Swift) · Apple Vision OCR + QLThumbnailGenerator"]
     Core --> Adapters["mygo 适配层 · sqlite / 废纸篓 / prefs / win.Update"]
     Adapters --> Mygo["github.com/egoist/mygo"]
+    Ext["browser-extension · MV3 扩展（Chrome / Edge）"] -->|"127.0.0.1:41627 /v1/*"| Bridge["LocalBridge (internal/core/bridge) · 配对 / 鉴权 / 限流 / 代下载"]
+    Bridge -.->|"Backend 接口：由 internal/ui/bridge_wiring.go 实现，经 mygo.RunOnMain 投递主线程"| Core
 ```
 
 ## 二、模块说明
@@ -25,6 +27,8 @@ flowchart TD
 | `StorageCore` | 库打开/校验、SQLite 迁移、收容、搜索、OCR 队列、缩略图调度、对账与备份 | `internal/core/` | 唯一写库入口；所有状态/数据库变更只在主线程；保持 `CGO_ENABLED=0` |
 | `VisionOCRHelper` | 独立小型 Swift CLI：Apple Vision 识别图片文字、Quick Look 生成缩略图 | `ocr-helper/` | 无网络依赖、零模型下载；JSON 输入/输出；`pdftext` 后补 |
 | `mygo 适配层` | 用小型接口包住 SQLite、系统废纸篓与应用偏好 | `internal/core/` | 单测不碰真库；`mygo` 0.x 升级只改这一层；库数据禁止放应用数据目录 |
+| `LocalBridge` | 只监听 `127.0.0.1` 的本地 HTTP 服务：扩展配对、令牌鉴权、限流、请求校验、桌面端代下载图片 | `internal/core/bridge/` | 不碰 SQLite 与 `LibraryStore`，写库经 UI 层实现的 `Backend` 接口投递主线程；详见第七节 |
+| `BrowserExtension` | Chrome / Edge 共用的 MV3 扩展：右键与快捷键收集、X 书签被动拦截与同步 | `browser-extension/` | 纯原生 JS、零构建，只申请最小权限；详见第六节 |
 
 ## 三、库布局与数据契约
 
@@ -80,7 +84,7 @@ flowchart TD
 
 ### 3.4 SQLite 表结构与索引
 
-`mygo/plugins/sqlite` 提供单连接（FULLMUTEX、操作串行）；打开参数 `BusyTimeout=5s`。迁移用 `PRAGMA user_version`，已落盘的历史迁移脚本严禁修改。打开时执行 `PRAGMA quick_check`。
+`mygo/plugins/sqlite` 提供单连接（FULLMUTEX、操作串行）；打开参数 `BusyTimeout=5s`。迁移用 `PRAGMA user_version`，已落盘的历史迁移脚本严禁修改。打开时执行 `PRAGMA quick_check`。下面是 V1 建表语句（原样保留）；v0.2 起库结构为 V2，在此之上给 `items` 追加 `external_source` / `external_id` / `external_meta` 三列与部分唯一索引 `idx_items_external_ref`，见 7.2。
 
 ```sql
 PRAGMA journal_mode = WAL;
@@ -346,6 +350,8 @@ flowchart LR
 ### 7.6 删除过的书签卡不会被再次同步回来
 
 用户删掉的 X 书签卡（软删除行）视为已处理过：`check` 的「已存在」口径、sync 的去重、补图前的 `external_id` 去重都把软删除行算作已存在，再次同步时计 skipped，既不重建卡片、也不补标签、更不改那一行；唯一索引保持不变。想重新收回来要先撤回删除，否则重复建卡会与唯一索引冲突、导致撤回失败。
+
+注意：4.3 写的「`note`/`link` 软删除 30 天后清除」「废纸篓路径不存在时对账清除该行」目前在代码里没有实现（`hardDeleteItem` 没有调用方），软删除行会一直保留，所以本规则目前总是成立。以后实现自动清除时，被清除的书签卡会在下次同步时重新出现，需要一并决定是否另外保留一份「已删除的外部 ID」记录。
 
 ### 7.7 已知边界
 
