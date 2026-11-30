@@ -8,7 +8,7 @@
 
 - **技术栈**：Go `1.27.4`（`CGO_ENABLED=0` 纯 Go）+ `github.com/egoist/mygo v0.10.0`（Metal GPU 原生界面 + `mygo/plugins/sqlite` + 内置 `ui.WebView`）+ `github.com/ebitengine/purego v0.11.1`；端侧 OCR Helper 为独立 Swift 6 包（`ocr-helper/`），调用 macOS 原生 Apple `Vision`（`VNRecognizeTextRequest`，零模型下载）。本机使用 Homebrew Go 与 Apple Swift CommandLineTools（无完整 `Xcode.app`）。
 - **验证体系**：`./scripts/verify.sh` 7 步全量检查（`gofmt`、`CGO_ENABLED=0 go build`、`internal/core` 单测、`assetry --check`、Swift 构建/单测/健康检查、正式产物不含 `--trash-selftest` 守卫）。
-- **v0.1 进度（约 55%）**：S0 决策、S1 SQLite 持久化/WAL/每日原子备份/去示例、S2 同卷 `clonefile` + `in_place` 原地索引 + 废纸篓删除与原样撤回（含 3 轮返修与 M1–M3 人工终验）均已合入 `main`；当前正并行推进 S3（FTS5 中文字符级搜索，10k 两字基准 ~0.30ms）与 S4（Apple Vision OCR 异步队列 + Swift Helper JSON 协议）；S5 为缩略图与 `stat` 对账。
+- **v0.1 进度（约 85%）**：S0 决策、S1 SQLite 持久化/WAL/每日原子备份/去示例、S2 同卷 `clonefile` + `in_place` 原地索引 + 废纸篓删除与原样撤回（含 3 轮返修与 M1–M3 人工终验）、S3（FTS5 中文字符级搜索，10k 两字基准 ~0.33ms）、S4（Apple Vision OCR 异步队列 + Swift Helper JSON 协议）、S5（三层缩略图基础 + `stat` 对账）代码均已合入 `main`，当前处于真机验收阶段；v0.2 浏览器扩展本地桥接代码已落地（待真实 Chrome 登录 X 联调）。
 - **既有工程底线**：状态与 SQLite 写入仅限主线程；库数据严禁写入 `~/Library/Application Support`；严禁修改已落盘的历史迁移脚本。
 
 ## 二、全量一手竞品与开源生态检索（已纠偏）
@@ -94,6 +94,7 @@
 - **分级信任与 Rubric 防护**：
   - 主动收藏直通入库（零 HITL）；认知类产出由 Agent 后台异步写 `auto` 态 + 人类消费时顺手点 `✓/✕`；高危覆盖/批量修改强制 `propose_changes → confirm → undo`；
   - 确定性校验（文件头/尺寸/Schema）下沉纯 Go；LLM 审核全异步且缓存键绑定 `(asset_hash, rubric_version, model_id)`；每个分区负样本严格控制在 **3–5 条正交边界样本**防过拟合误杀。
+- **认知蒸馏的模型来源与隐私默认**：PRD 技术约束「零外部大模型权重下载」仅为 v0.1 阶段的范围声明，不适用于 v0.4+；v0.4 认知型蒸馏允许内置小型 Agent、引入本地小模型或接入云端 API。默认优先本地模型处理日记/反思等强隐私内容，云端 API 仅作用户显式开启的可选项，不默认启用。
 
 ### 5.4 内置 `ui.WebView`、三层缩略图、进化切片与 `dsh-UIform` 工程边界
 
@@ -120,7 +121,7 @@
 ## 六、渐进式披露 UX 与止损线驱动路线图（v0.1 → v0.4）
 
 ### 6.1 渐进式披露（零配置首日体验）
-- **Day 1**：首次启动只选 1 个文件夹，默认隐藏多挂载、Rubric、切片与 Slot 定制；靠启发式规则自动推断三大原型，开箱即用极速搜图搜字。
+- **Day 1**：首次启动只选 1 个文件夹，默认隐藏多挂载、Rubric、切片与 Slot 定制；按草案启发式规则（设计未验证，见第七节）初步归类三大原型，允许误判，检查器随时手动纠偏；开箱即用极速搜图搜字不依赖分类准确度。
 - **Day 7**：添加第 2 个挂载目录时浮现 Mount 切换器；资产被 MCP 命中或翻阅时轻柔浮现 `✓/✕` 校验微按钮；同一资产出现多版本时折叠显示进化切片。
 - **Day 30**：按需开启高级配置、自定义 Rubric 负样本、声明式 Slot 编排与多 Agent 权限隔离。
 
@@ -129,7 +130,8 @@
 | 阶段 | 核心交付 | 验收标准（Exit Criteria） | 明确止损线（Kill-Criteria） |
 |---|---|---|---|
 | **v0.1（当前收尾）** | 完成 S3（FTS5 中文秒搜）+ S4（Vision OCR 队列）+ S5（三层缩略图基础 + `stat` 对账与库离线只读） | 单库引擎零丢数据、`./scripts/verify.sh` 全绿、完成真机截图核查 | — |
-| **v0.2（Must-Have 核心突破）** | **多目录原地挂载（Filesystem = 真相源）** + **三大原型自动推断** + **统一 MCP Server（本地 `stdio`/HTTP 接 OpenBot/Claude Code + 私有 `Tailscale Serve` HTTPS 接 Grok Bot）** | 你本人连续 14 天每天在真实工作流中用它搜资料或喂给 OpenBot / Grok Bot | 若上线 2 周后你仍习惯用 Spotlight/Finder 找文件，**立刻暂停一切新功能**，回头打磨启动速度与检索排序 |
+| **v0.2a（多目录挂载）** | **多目录原地挂载（Filesystem = 真相源）** | 你本人连续 14 天每天在真实工作流中用它搜资料，多挂载无数据丢失 | 若上线 2 周后你仍习惯用 Spotlight/Finder 找文件，**立刻暂停挂载相关新功能**，回头打磨启动速度与检索排序 |
+| **v0.2b（MCP Server）** | **统一 MCP Server（本地 `stdio`/HTTP 接 OpenBot/Claude Code + 私有 `Tailscale Serve` HTTPS 接 Grok Bot）** | 你本人连续 14 天把它接入真实 Agent 工作流且确实被调用 | 若 2 周后 MCP 从未被真实调用、或调用后体验不稳定，**暂停 MCP 新协议扩展**，只保留能跑通的最小协议面 |
 | **v0.3（体验增强模块）** | **单进程 Tendedero 挂线刘海 UI + 零 TCC 截屏接管** + **Verify-on-Use 顺手 `✓/✕`** + **受控 `ui.WebView`（1–2 池化实例，`Untrusted: true`）轻量 Web Pins 快照** | 彻底消灭桌面截屏垃圾；各模块支持独立开关，关闭不影响 Core | 若 `ui.WebView` 网页抓取/登录态维护成本失控，直接退回「URL + Readability Markdown 离线保存」；挂线特效调试超期则先保核心截屏入库与一键复制 |
 | **v0.4（实验性 Backlog，满 500+ 真实资产后启动）** | **四段式展签与 DAG 1 对多血缘** + **Bundle 原子包** + **APFS 同卷进化胶片条与三档主权淘汰** + **`dsh-UIform` 声明式 Slot 编排与 L1 主题反哺** | 由 500+ 真实高频资产的真实痛点驱动字段与视图演化，不靠臆测设计 | 真实数据不足 500 条前绝不提前写通用 Schema/插件引擎；某 Backlog 连续 30 天无实际痛点倒逼即移出路线图 |
 
@@ -138,3 +140,34 @@
 - **SOOTY `1.6.1 → 1.7.0` 增量差异**：官网首页已标 `1.7.0` 下载，但各语言公开 Changelog 页面目前仅更至 `1.6.1`（2026-11-12），1.7.0 增量细节待官方补登日志后核对。
 - **`Treyang/dsh-UIform` 源码细节**：因私有仓库 GitHub MCP 未返回单文件正文，本文对其 Slot 模型的引用基于提交记录；v0.4 正式动工前需直接核对本机原文档。
 - **`CopilotKit/OpenBot` 的 `mcp-by-url.md` 与 `iordv/Droppy` 主仓**：抓取受限未直读原页，不构成当前 v0.2 架构决策阻断。
+- **三大原型自动推断启发规则（三方评审融合草案，待真实资产验证，非已拍板规格）**：
+
+  **总体机制**：以 Opus 的**顺序规则表**为骨架，吸收 Neon 的 **L0 硬约束、OCR 回流重算与双重蒸馏保护**；删除加权打分层，不做难以解释、需要调权的分数仲裁。分类器设计为纯函数 `classify(条目信息, OCR 文本) → (archetype, reason_code)`，检查器展示稳定原因码及对应中文解释（如「用户手动指定」「命中代码特征」「带来源的摘录」），`reason_code` 随分类计算产生，首版不新增持久化字段。
+
+  **L0 硬约束 + L1 顺序规则表**（自上而下，第一条命中即生效）：
+
+  | 层级 / 顺序 | 判定条件 | 分类结果 | 原因码示例 |
+  |---|---|---|---|
+  | L0-1 | 用户已手动分类 | 用户选择的原型，锁定并跳过后续所有自动重算 | `user_override` |
+  | L0-2 | 压缩包、大 PDF、长音视频、未拆解混合目录 | Source | `source_container` |
+  | L1-1 | `kind=code`，或命中工程/制品扩展名（如 `css/fig/glb`） | Artifact | `artifact_file_kind` |
+  | L1-2 | 文本含代码块或 Prompt 模板标记（如 `{{var}}`） | Artifact | `artifact_structured_text` |
+  | L1-3 | 应用内主动撰写的文本，且 `url` / `source_path` 均为空 | Cognitive | `cognitive_authored_note` |
+  | L1-4 | 带 `url` / `source_path` 等来源的文本，按摘录处理 | Source，不进入自动蒸馏 | `source_excerpt` |
+  | L1-5 | 图片 OCR 为 `pending/processing/no_text`，或 OCR 已完成但文字很少 | Sensory | `sensory_image_default` |
+  | L1-6 | 来自设计类站点的链接 | Sensory | `sensory_design_source` |
+  | L1-7 | 其余情况保守兜底 | 图片归 Sensory，其他归 Source | `fallback_image` / `fallback_source` |
+
+  「大 PDF」「长音视频」「文字很少」及设计站点域名表的阈值均为待验证参数，不在真实资产测试前假装已经定型。首版不引入「同目录聚簇即 Bundle」规则；Bundle 聚合仍属后续独立能力，避免把混放目录误判为制品包。
+
+  **最小数据变更**：首版仅通过**新迁移脚本**为 `items` 增加 `archetype`（`sensory/artifact/cognitive/source`）与 `archetype_source`（`auto/user`）两列，严禁修改已落盘的历史迁移。`archetype_source=user` 即表示用户锁定；图片是否暂定由 `ocr_status ∈ {pending, processing}` 推导，不另存 `auto_provisional/auto_final`。`ocr_text_len` 由现有 OCR 文本计算；`bundle_id`、`image_meta`、`classification_feedback` 表及 `classification_dirty` 均不进入首版。
+
+  **用户纠偏必须跨索引重建保留**：手动改类后，除更新 SQLite 派生状态外，还要把用户选择写回库内 `.assetry/overrides.json`；重建索引时重新应用覆盖记录，再恢复为 `archetype_source=user`，不能让重建索引抹掉用户决定。覆盖文件位于用户资产库内，不写入 `~/Library/Application Support`；其稳定身份键、原子写入与损坏恢复细节须在实施 Spec 中补齐。
+
+  **重算时序与规则版本**：入库时立即按顺序规则表定类，图片 OCR 未完成时先保守落入 Sensory；OCR 回流后仅重算 `archetype_source=auto` 的条目，用户锁定项永远跳过。当前规则版本写入现有 `meta` 表；版本升级后对全部自动分类条目重算，用户覆盖不变。首版纠偏只锁定当前条目，不做「一次纠偏即学习」「累计 ≥3 次加权」或时间衰减；后续如需批量纠偏，只提供用户显式触发的「同类都改」，不做隐式学习。
+
+  **认知型与蒸馏红线**：自动规则必须区分「自写」与「摘录」，只有自写文本才自动进入 Cognitive；摘录默认落 Source，用户仍可显式改类。蒸馏采用**白名单入队 + Worker 执行前二次复核**：队列仅消费 `archetype=cognitive` 且已非暂定的条目；Worker 执行前重新读取类目与锁定状态，若已改为 Sensory/Source/Artifact 或又回到暂定态，立即取消并丢弃本次蒸馏结果。任何自动重算、备注编辑或 OCR 回流都不能绕过这两道检查；云端处理仍遵守 5.3 节的显式开启与强隐私默认本地原则。
+
+  **延后与止损**：小鱼的 S6「大体积长期未碰」仅保留为 v0.3+ 候选信号，届时再评估 `last_opened_at`，首版不为它新增字段。首版也不实现打分权重、反馈表、时间衰减、自动跨条目纠偏和 Bundle 专用字段。
+
+  **已知局限**：带大量文字的文章截图默认归 Sensory，以较低误判代价守住「图片不自动进入蒸馏」红线；代码与反思混排的 Markdown 难以靠静态规则稳定区分；同一图片作为配色参考、生成成品或复盘证据的用途无法从内容推断，仍须检查器手动纠偏。整套规则与阈值必须用真实资产库验证后再转为实施规格，搜索能力不得依赖分类准确率。
