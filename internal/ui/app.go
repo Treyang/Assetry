@@ -327,7 +327,8 @@ func (a *AppController) selectLibrary(path string, allowNonEmptyDirectly bool) b
 		return true
 	}
 	if a.store.CurrentLocation != before {
-		// 目录已通过校验并尝试挂载（数据库损坏等），原选中项不再可信。
+		// 目录已通过校验并尝试挂载（数据库损坏等），演练与选中项都不再可信。
+		a.view.AnomalyMode = AnomalyNone
 		a.view.SelectedItemID = ""
 	}
 	a.invalidateAll()
@@ -344,16 +345,20 @@ func (a *AppController) createRecommendedSubfolderAndBind(parentPath string) boo
 		return true
 	}
 	if a.store.CurrentLocation != before {
+		a.view.AnomalyMode = AnomalyNone
 		a.view.SelectedItemID = ""
 	}
 	a.invalidateAll()
 	return false
 }
 
-// afterIngest 在收容成功后同步选中项与顶部面板状态。
+// afterIngest 在收容成功后同步选中项与顶部面板状态，并退出「空库空态」演练。
 func (a *AppController) afterIngest(item *core.AssetItem, fromNotch bool) {
 	if item == nil {
 		return
+	}
+	if a.view.AnomalyMode == AnomalyEmptyLibrary {
+		a.view.AnomalyMode = AnomalyNone
 	}
 	a.view.AfterIngest(*item, fromNotch)
 }

@@ -556,9 +556,14 @@ func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
 			})
 			a.renderOrganizeChip(c, "undo", "撤回", false, func() {
 				a.organizeEditor = organizeEditorNone
-				a.store.UndoJustCapturedItem(itemID)
-				if a.view.NotchState.Kind == NotchOrganizeToast {
-					a.view.NotchState = NotchPresentationState{Kind: NotchExpanded}
+				idx := indexOfItem(a.store, itemID)
+				switch a.store.UndoJustCapturedItem(itemID) {
+				case core.JustCapturedUndoPerformed:
+					a.view.AfterItemRemoved(a.store, itemID, idx)
+				case core.JustCapturedUndoNeedsConfirm:
+					if a.view.NotchState.Kind == NotchOrganizeToast {
+						a.view.NotchState = NotchPresentationState{Kind: NotchExpanded}
+					}
 				}
 				a.syncNotchWindowBounds()
 				a.invalidateAll()
