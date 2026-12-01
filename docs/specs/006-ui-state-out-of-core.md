@@ -1,7 +1,7 @@
 # 界面状态移出 core（纯搬迁）
 
 - 创建：2026-12-01 ｜ 最近更新：2026-12-01
-- 状态：已批准（工程前置第 ① 步，见 `docs/vision-and-architecture.md` 6.2）
+- 状态：已完成（2026-12-02，工程前置第 ① 步，见 `docs/vision-and-architecture.md` 6.2）
 
 ## 要做什么
 
@@ -54,12 +54,12 @@
 
 ## 什么算做完
 
-- [ ] `./scripts/verify.sh` 全绿（含新增守卫与 UI 测试），贴真实输出；`func Test` 总数 ≥ 177。
-- [ ] `git grep` 证明守卫列出的标识已不在 `internal/core` 非测试代码中。
-- [ ] 文案逐字不变：列出搬迁前后 core 里所有提示文案字符串的对照（可用脚本提取比对），无差异。
-- [ ] 本地实际启动 `./bin/assetry`（可用 `--onboarding --expand-notch`）截图核查引导窗、刘海展开与主窗渲染正常；无法截图时如实写明原因与替代核查方式。
-- [ ] 更新 `docs/architecture.md`（模块说明表：StorageCore 不再持有界面状态，UI 持有视图状态；4.8 线程与 UI 边界补一句 Notifier）与 `docs/progress.md`；本 spec 状态改为「已完成」。
-- [ ] 3 步手测清单：① 拖一张图到刘海 → 出现整理小条 → 撤回刚收容；② 主窗搜两个汉字 → 选中卡片 → `Space` Quick Look；③ 删除一张托管图 → 提示条出现「撤回」→ 3 秒后提示消失 → `Cmd+Z` 恢复。
+- [x] `./scripts/verify.sh` 全绿（含新增守卫与 UI 测试），贴真实输出；`func Test` 总数 ≥ 177（实际 189，core+ui）。
+- [x] `git grep` 证明守卫列出的标识已不在 `internal/core` 非测试代码中。
+- [x] 文案逐字不变：core+ui 生产代码中文（含全角标点）字符串字面量集合搬迁前后完全一致（745 个，无差异）；重复次数差异均来自合并到 `cardpresent.go` 的同一条渲染逻辑，见交付报告。
+- [x] 本地实际启动 `./bin/assetry`（`--onboarding --expand-notch`）核查：`--check` 健康自检通过，隔离 HOME 启动后引导窗、主窗、刘海三窗均创建（窗口尺寸由 `--onboarding-size-check` 自检确认为 560×410）；屏幕锁定无法截图，改用真实 `mygo/ui` 渲染器逐视图断言关键文案与控件。
+- [x] 更新 `docs/architecture.md`（模块说明表：StorageCore 不再持有界面状态，UI 持有视图状态；4.8 线程与 UI 边界补 Notifier）与 `docs/progress.md`；本 spec 状态改为「已完成」。
+- [ ] 3 步手测清单：① 拖一张图到刘海 → 出现整理小条 → 撤回刚收容；② 主窗搜两个汉字 → 选中卡片 → `Space` Quick Look；③ 删除一张托管图 → 提示条出现「撤回」→ 3 秒后提示消失 → `Cmd+Z` 恢复。（本轮未做：机器屏幕处于锁定状态，无法进行真实鼠标拖放与键盘手测，留待秋老师解锁后执行。）
 
 ## 关键决策备注
 

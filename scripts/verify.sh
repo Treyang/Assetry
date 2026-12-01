@@ -8,7 +8,7 @@ cd "$ROOT_DIR"
 
 mkdir -p bin
 
-echo "==> [1/8] gofmt 检查 (cmd + internal)"
+echo "==> [1/9] gofmt 检查 (cmd + internal)"
 UNFORMATTED="$(gofmt -l cmd internal)"
 if [[ -n "$UNFORMATTED" ]]; then
     echo "以下 Go 文件未通过 gofmt，请先执行 gofmt -w："
@@ -16,16 +16,16 @@ if [[ -n "$UNFORMATTED" ]]; then
     exit 1
 fi
 
-echo "==> [2/8] go build (mygo 主程序, CGO_ENABLED=0)"
+echo "==> [2/9] go build (mygo 主程序, CGO_ENABLED=0)"
 CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry
 
-echo "==> [3/8] go test (core 领域与状态机单测)"
-go test -v ./internal/core/...
+echo "==> [3/9] go test -v (core 领域 + UI 视图状态单测)"
+go test -v ./internal/...
 
-echo "==> [4/8] ./bin/assetry --check"
+echo "==> [4/9] ./bin/assetry --check"
 ./bin/assetry --check
 
-echo "==> [5/8] swift build & test (ocr-helper Apple Vision)"
+echo "==> [5/9] swift build & test (ocr-helper Apple Vision)"
 # Swift 模块缓存会记录构建时的绝对路径；项目目录搬迁后缓存失效会直接编译失败。
 # 在 .build 内记录本次构建根路径，路径变化时只清理 ocr-helper/.build 后重建，产物位置保持不变。
 OCR_BUILD_DIR="$ROOT_DIR/ocr-helper/.build"
@@ -54,11 +54,11 @@ else
     swift test
 fi
 
-echo "==> [6/8] assetry-ocr-helper --check"
+echo "==> [6/9] assetry-ocr-helper --check"
 swift run assetry-ocr-helper --check
 popd >/dev/null
 
-echo "==> [7/8] 测试专用构建守卫（自测入口不得进正式产物）"
+echo "==> [7/9] 测试专用构建守卫（自测入口不得进正式产物）"
 # 真实废纸篓自测与引导窗尺寸自检只允许存在于 -tags assetry_selftest 的测试专用构建里：
 # 带 tag 必须能编译且确有 --trash-selftest 与 --onboarding-size-check；默认构建的产物里不能出现这些参数。
 SELFTEST_GUARD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/assetry-selftest-guard.XXXXXX")"
@@ -83,7 +83,19 @@ if grep -a -q "onboarding-size-check" "$SELFTEST_GUARD_DIR/assetry"; then
 fi
 echo "守卫通过：测试专用构建含 --trash-selftest 与 --onboarding-size-check，默认构建不含"
 
-echo "==> [8/8] 浏览器扩展静态检查（JS 语法 + MV3 清单权限守卫）"
+echo "==> [8/9] internal/core 界面状态守卫（视图状态不得回流 core）"
+# 006 拍板：刘海、主窗、提示条与卡片外观状态只属于 internal/ui。
+# internal/core 非测试代码一旦出现下列标识即失败，防止后续改动把界面状态又搬回 core。
+FORBIDDEN_IDENTIFIERS='NotchState|NotchPresentationState|IsNotchPinned|IsNotchSearchExpanded|IsNotchQuickTextOpen|NotchStatusHint|MainBannerToast|bannerUndoToast|SelectedItemID|QuickLookItemID|IsInspectorVisible|IsSidebarCollapsed|MockVisualStyle|AccentHex|DimensionsText|FileSizeText|AnomalyMode'
+CORE_VIEW_STATE_HITS="$(git grep -nE "$FORBIDDEN_IDENTIFIERS" -- 'internal/core/*.go' ':!internal/core/*_test.go' || true)"
+if [[ -n "$CORE_VIEW_STATE_HITS" ]]; then
+    echo "internal/core 非测试代码出现界面状态标识（应移入 internal/ui）："
+    echo "$CORE_VIEW_STATE_HITS"
+    exit 1
+fi
+echo "守卫通过：internal/core 非测试代码不含界面状态标识"
+
+echo "==> [9/9] 浏览器扩展静态检查（JS 语法 + MV3 清单权限守卫）"
 # 扩展是纯原生 JS、零构建：这里只用系统 node 做语法检查，并守住 004 拍板的最小权限，
 # 防止以后顺手加上 cookies / webRequest / <all_urls> 这类高危权限
 if ! command -v node >/dev/null 2>&1; then
