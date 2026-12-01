@@ -25,11 +25,11 @@
 
 **最小数据变更**：首版仅通过**新迁移脚本**为 `items` 增加 `archetype`（`sensory/artifact/cognitive/source`）与 `archetype_source`（`auto/user`）两列，严禁修改已落盘的历史迁移。`archetype_source=user` 即表示用户锁定；图片是否暂定由 `ocr_status ∈ {pending, processing}` 推导，不另存 `auto_provisional/auto_final`。`ocr_text_len` 由现有 OCR 文本计算；`bundle_id`、`image_meta`、`classification_feedback` 表及 `classification_dirty` 均不进入首版。
 
-**用户纠偏必须跨索引重建保留**：手动改类后，除更新 SQLite 派生状态外，还要把用户选择写回库内 `.assetry/overrides.json`；重建索引时重新应用覆盖记录，再恢复为 `archetype_source=user`，不能让重建索引抹掉用户决定。覆盖文件位于用户资产库内，不写入 `~/Library/Application Support`；其稳定身份键、原子写入与损坏恢复细节须在实施 Spec 中补齐。
+**用户纠偏的保存（2026-12-01 修订，见 `docs/architecture.md` 8.1）**：手动改类只写 SQLite（`archetype_source=user`），由每日备份兜底，不另写 `.assetry/overrides.json`；与标签、备注同等对待。派生索引（FTS 等）重建不影响该列；SQLite 本身丢失且无备份时，用户纠偏与标签、备注一样无法从文件还原。
 
 **重算时序与规则版本**：入库时立即按顺序规则表定类，图片 OCR 未完成时先保守落入 Sensory；OCR 回流后仅重算 `archetype_source=auto` 的条目，用户锁定项永远跳过。当前规则版本写入现有 `meta` 表；版本升级后对全部自动分类条目重算，用户覆盖不变。首版纠偏只锁定当前条目，不做「一次纠偏即学习」「累计 ≥3 次加权」或时间衰减；后续如需批量纠偏，只提供用户显式触发的「同类都改」，不做隐式学习。
 
-**认知型与蒸馏红线**：自动规则必须区分「自写」与「摘录」，只有自写文本才自动进入 Cognitive；摘录默认落 Source，用户仍可显式改类。蒸馏采用**白名单入队 + Worker 执行前二次复核**：队列仅消费 `archetype=cognitive` 且已非暂定的条目；Worker 执行前重新读取类目与锁定状态，若已改为 Sensory/Source/Artifact 或又回到暂定态，立即取消并丢弃本次蒸馏结果。任何自动重算、备注编辑或 OCR 回流都不能绕过这两道检查；云端处理仍遵守 5.3 节的显式开启与强隐私默认本地原则。
+**认知型与蒸馏红线**（自 2026-12-01 起本段降为「预设规则的默认值」：是否蒸馏、怎么蒸馏由资产区规则决定，见 `docs/vision-and-architecture.md` 5.6；用户可在资产区内显式改变）：自动规则必须区分「自写」与「摘录」，只有自写文本才自动进入 Cognitive；摘录默认落 Source，用户仍可显式改类。蒸馏采用**白名单入队 + Worker 执行前二次复核**：队列仅消费 `archetype=cognitive` 且已非暂定的条目；Worker 执行前重新读取类目与锁定状态，若已改为 Sensory/Source/Artifact 或又回到暂定态，立即取消并丢弃本次蒸馏结果。任何自动重算、备注编辑或 OCR 回流都不能绕过这两道检查；云端处理仍遵守 5.3 节的显式开启与强隐私默认本地原则。
 
 **延后与止损**：小鱼的 S6「大体积长期未碰」仅保留为 v0.3+ 候选信号，届时再评估 `last_opened_at`，首版不为它新增字段。首版也不实现打分权重、反馈表、时间衰减、自动跨条目纠偏和 Bundle 专用字段。
 
