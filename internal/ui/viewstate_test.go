@@ -1,0 +1,286 @@
+package appui
+
+import (
+	"sync"
+	"testing"
+
+	"assetry/internal/core"
+)
+
+// viewTestNotifier 把 core 通知直接投递给指定 ViewState，并记录最后一条主窗文案。
+type viewTestNotifier struct {
+	mu   sync.Mutex
+	view *ViewState
+	last string
+}
+
+// Notice 实现 core.Notifier。
+func (n *viewTestNotifier) Notice(notice core.Notice) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.view != nil {
+		n.view.ApplyNotice(notice)
+	}
+	if notice.Channel == core.NoticeChannelMain && notice.Text != "" {
+		n.last = notice.Text
+	}
+}
+
+func (n *viewTestNotifier) lastText() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.last
+}
+
+// newViewTestNotifier 返回不绑定视图的通知记录者。
+func newViewTestNotifier() *viewTestNotifier { return &viewTestNotifier{} }
+
+// bindView 让通知同时写入指定视图状态。
+func (n *viewTestNotifier) bindView(v *ViewState) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.view = v
+}
+
+// TestNotchStateMachineTransitions 用迁移表验证顶部面板状态机的全部迁移规则。
+func TestNotchStateMachineTransitions(t *testing.T) {
+	store := core.NewLibraryStore()
+	store.SetNotifier(newViewTestNotifier())
+	if !store.SelectDirectory(t.TempDir(), false) {
+		t.Fatalf("挂载测试库失败: %s", store.OnboardingErrorMessage)
+	}
+	t.Cleanup(store.Close)
+
+	cases := []struct {
+		name    string
+		start   NotchPresentationState
+		pin     bool
+		run     func(v *ViewState)
+		want    NotchPresentationState
+		wantPin bool
+	}{
+		{
+			name:  "展开：收起态 -> 展开",
+			start: NotchPresentationState{Kind: NotchCollapsed},
+			run:   func(v *ViewState) { v.ExpandNotch(store) },
+			want:  NotchPresentationState{Kind: NotchExpanded},
+		},
+		{
+			name:  "展开：整理小条保持不动",
+			start: NotchPresentationState{Kind: NotchOrganizeToast, OrganizeItemID: "a-1"},
+			run:   func(v *ViewState) { v.ExpandNotch(store) },
+			want:  NotchPresentationState{Kind: NotchOrganizeToast, OrganizeItemID: "a-1"},
+		},
+		{
+			name:  "未钉住移出 -> 收起并清空搜索与提示",
+			start: NotchPresentationState{Kind: NotchExpanded},
+			run: func(v *ViewState) {
+				v.IsNotchSearchExpanded = true
+				v.IsNotchQuickTextOpen = true
+				v.NotchStatusHint = "提示"
+				v.CollapseNotchIfUnpinned()
+			},
+			want: NotchPresentationState{Kind: NotchCollapsed},
+		},
+		{
+			name:    "钉住移出 -> 保持展开",
+			start:   NotchPresentationState{Kind: NotchExpanded},
+			pin:     true,
+			run:     func(v *ViewState) { v.CollapseNotchIfUnpinned() },
+			want:    NotchPresentationState{Kind: NotchExpanded},
+			wantPin: true,
+		},
+		{
+			name:  "强制收起 -> 解除钉住并收起",
+			start: NotchPresentationState{Kind: NotchExpanded},
+			pin:   true,
+			run:   func(v *ViewState) { v.ForceCollapseNotch() },
+			want:  NotchPresentationState{Kind: NotchCollapsed},
+		},
+		{
+			name:  "进入拖入目标态",
+			start: NotchPresentationState{Kind: NotchExpanded},
+			run:   func(v *ViewState) { v.EnterNotchDropTarget(store) },
+			want:  NotchPresentationState{Kind: NotchDropTarget},
+		},
+		{
+			name:  "离开拖入态：未钉住 -> 收起",
+			start: NotchPresentationState{Kind: NotchDropTarget},
+			run:   func(v *ViewState) { v.ExitNotchDropTarget() },
+			want:  NotchPresentationState{Kind: NotchCollapsed},
+		},
+		{
+			name:    "离开拖入态：钉住 -> 展开",
+			start:   NotchPresentationState{Kind: NotchDropTarget},
+			pin:     true,
+			run:     func(v *ViewState) { v.ExitNotchDropTarget() },
+			want:    NotchPresentationState{Kind: NotchExpanded},
+			wantPin: true,
+		},
+		{
+			name:  "离开拖入态：其他状态不变",
+			start: NotchPresentationState{Kind: NotchOrganizeToast, OrganizeItemID: "a-1"},
+			run:   func(v *ViewState) { v.ExitNotchDropTarget() },
+			want:  NotchPresentationState{Kind: NotchOrganizeToast, OrganizeItemID: "a-1"},
+		},
+		{
+			name:    "钉住：收起态自动展开",
+			start:   NotchPresentationState{Kind: NotchCollapsed},
+			run:     func(v *ViewState) { v.ToggleNotchPin() },
+			want:    NotchPresentationState{Kind: NotchExpanded},
+			wantPin: true,
+		},
+		{
+			name:  "取消钉住：已展开保持展开",
+			start: NotchPresentationState{Kind: NotchExpanded},
+			pin:   true,
+			run:   func(v *ViewState) { v.ToggleNotchPin() },
+			want:  NotchPresentationState{Kind: NotchExpanded},
+		},
+		{
+			name:  "关闭整理小条 -> 展开",
+			start: NotchPresentationState{Kind: NotchOrganizeToast, OrganizeItemID: "a-1"},
+			run:   func(v *ViewState) { v.DismissOrganizeToast() },
+			want:  NotchPresentationState{Kind: NotchExpanded},
+		},
+		{
+			name:  "收容成功（顶部）-> 整理小条并清空快速输入",
+			start: NotchPresentationState{Kind: NotchExpanded},
+			run: func(v *ViewState) {
+				v.IsNotchQuickTextOpen = true
+				v.AfterIngest(core.AssetItem{ID: "a-9"}, true)
+			},
+			want: NotchPresentationState{Kind: NotchOrganizeToast, OrganizeItemID: "a-9"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := NewViewState()
+			v.NotchState = tc.start
+			v.IsNotchPinned = tc.pin
+			tc.run(v)
+			if v.NotchState != tc.want {
+				t.Fatalf("状态迁移不符: got %+v want %+v", v.NotchState, tc.want)
+			}
+			if v.IsNotchPinned != tc.wantPin {
+				t.Fatalf("钉住状态不符: got %v want %v", v.IsNotchPinned, tc.wantPin)
+			}
+		})
+	}
+}
+
+// TestNotchExpandRequiresLibrary 验证未绑定资产库时展开只提示并呼出引导窗，不切换面板状态。
+func TestNotchExpandRequiresLibrary(t *testing.T) {
+	store := core.NewLibraryStore()
+	v := NewViewState()
+	v.ExpandNotch(store)
+	if v.NotchState.Kind != NotchCollapsed {
+		t.Fatalf("未绑定库时不应展开: %+v", v.NotchState)
+	}
+	if v.NotchStatusHint != "请先选择一个资产库" {
+		t.Fatalf("提示文案不符: %q", v.NotchStatusHint)
+	}
+	if !store.ShowOnboardingWindow {
+		t.Fatal("未绑定库时应呼出引导窗")
+	}
+}
+
+// TestCanUndoFromBannerConditions 验证提示条「撤回」按钮的全部显示条件。
+func TestCanUndoFromBannerConditions(t *testing.T) {
+	store := core.NewLibraryStore()
+	notifier := newViewTestNotifier()
+	store.SetNotifier(notifier)
+	if !store.SelectDirectory(t.TempDir(), false) {
+		t.Fatalf("挂载测试库失败: %s", store.OnboardingErrorMessage)
+	}
+	t.Cleanup(store.Close)
+
+	v := NewViewState()
+	notifier.bindView(v)
+
+	item := store.IngestTextOrURL("提示条撤回条件", false)
+	if item == nil {
+		t.Fatal("收容失败")
+	}
+	if v.CanUndoFromBanner(store) {
+		t.Fatal("没有删除记录时不应显示撤回")
+	}
+
+	if outcome := store.DeleteItem(item.ID); outcome != core.DeletePerformed {
+		t.Fatalf("删除失败: %v", outcome)
+	}
+	if !v.CanUndoFromBanner(store) {
+		t.Fatalf("删除成功后应显示撤回: toast=%q binding=%q", v.MainBannerToast, v.bannerUndoToast)
+	}
+
+	v.MainBannerToast = ""
+	if v.CanUndoFromBanner(store) {
+		t.Fatal("提示条为空时不应显示撤回")
+	}
+
+	v.MainBannerToast = "已复制到剪贴板"
+	if v.CanUndoFromBanner(store) {
+		t.Fatal("非删除文案不应显示撤回")
+	}
+
+	v.MainBannerToast = notifier.lastText()
+	if !v.CanUndoFromBanner(store) {
+		t.Fatal("恢复删除文案后应再次显示撤回")
+	}
+
+	// in_place 待确认期间隐藏撤回
+	store.PendingInPlaceDelete = &core.PendingInPlaceDelete{ItemID: "a-1"}
+	if v.CanUndoFromBanner(store) {
+		t.Fatal("in_place 待确认期间不应显示撤回")
+	}
+	store.PendingInPlaceDelete = nil
+
+	// 撤回栈清空后隐藏
+	store.UndoLastDelete()
+	if v.CanUndoFromBanner(store) {
+		t.Fatal("撤回栈为空时不应显示撤回")
+	}
+}
+
+// TestApplyNoticeMapsKinds 验证各类通知对提示文案与撤回绑定的影响。
+func TestApplyNoticeMapsKinds(t *testing.T) {
+	store := core.NewLibraryStore()
+	notifier := newViewTestNotifier()
+	store.SetNotifier(notifier)
+	if !store.SelectDirectory(t.TempDir(), false) {
+		t.Fatalf("挂载测试库失败: %s", store.OnboardingErrorMessage)
+	}
+	t.Cleanup(store.Close)
+
+	v := NewViewState()
+	notifier.bindView(v)
+
+	store.IngestTextOrURL("通知映射", false)
+	item := store.Items()[0]
+	if outcome := store.DeleteItem(item.ID); outcome != core.DeletePerformed {
+		t.Fatalf("删除失败: %v", outcome)
+	}
+	if v.bannerUndoToast == "" {
+		t.Fatal("删除成功应绑定撤回文案")
+	}
+
+	v.ApplyNotice(core.Notice{Channel: core.NoticeChannelMain, Kind: core.NoticeClearUndoBinding})
+	if v.bannerUndoToast != "" {
+		t.Fatal("解除绑定后撤回文案应清空")
+	}
+
+	v.ApplyNotice(core.Notice{Channel: core.NoticeChannelNotch, Kind: core.NoticeInfo, Text: "顶部提示"})
+	if v.NotchStatusHint != "顶部提示" {
+		t.Fatalf("顶部提示未写入: %q", v.NotchStatusHint)
+	}
+
+	v.NotchState = NotchPresentationState{Kind: NotchDropTarget}
+	v.ApplyNotice(core.Notice{Channel: core.NoticeChannelNotch, Kind: core.NoticeError, Text: "写入失败"})
+	if v.NotchState.Kind != NotchExpanded {
+		t.Fatalf("顶部错误应让面板从拖入态回到展开态: %+v", v.NotchState)
+	}
+	if v.NotchStatusHint != "写入失败" {
+		t.Fatalf("顶部错误提示未写入: %q", v.NotchStatusHint)
+	}
+}
