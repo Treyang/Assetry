@@ -96,6 +96,10 @@ func cardDimensionsText(item core.AssetItem) string {
 		if item.PixelWidth > 0 && item.PixelHeight > 0 {
 			return fmt.Sprintf("%d × %d", item.PixelWidth, item.PixelHeight)
 		}
+		// 缺像素尺寸（原图缺失或无法解码）时沿用旧版的扩展名回退，无扩展名才显示「本地图片」。
+		if label := strings.ToUpper(strings.TrimPrefix(item.Ext, ".")); label != "" {
+			return label
+		}
 		return "本地图片"
 	default:
 		if label := strings.ToUpper(strings.TrimPrefix(item.Ext, ".")); label != "" {

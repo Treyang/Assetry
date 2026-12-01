@@ -25,7 +25,15 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			wantStyle:  StyleWarmPhotography,
 		},
 		{
-			name:       "图片缺像素时回退本地图片",
+			name:       "图片缺像素时回退扩展名",
+			item:       core.AssetItem{Kind: core.AssetKindImage, SizeBytes: 512, Ext: ".png"},
+			wantDims:   "PNG",
+			wantSize:   "512 B",
+			wantAccent: "#0D9384",
+			wantStyle:  StyleWarmPhotography,
+		},
+		{
+			name:       "图片缺像素且无扩展名时回退本地图片",
 			item:       core.AssetItem{Kind: core.AssetKindImage, SizeBytes: 512},
 			wantDims:   "本地图片",
 			wantSize:   "512 B",
