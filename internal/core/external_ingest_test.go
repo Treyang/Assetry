@@ -81,8 +81,9 @@ func TestExternalClipLinkAndNote(t *testing.T) {
 	if !strings.Contains(meta, `"url":"https://example.com/article?id=42"`) {
 		t.Fatalf("图片/链接地址应进 external_meta: %s", meta)
 	}
-	store.SearchQuery = "自包含"
-	if hits := store.FilteredItems(); len(hits) != 1 || hits[0].ID != link.ID {
+	q := newTestQuery()
+	q.text = "自包含"
+	if hits := q.items(store); len(hits) != 1 || hits[0].ID != link.ID {
 		t.Fatalf("链接备注未进入 FTS 检索: %+v", hits)
 	}
 
@@ -107,8 +108,8 @@ func TestExternalClipLinkAndNote(t *testing.T) {
 	if body != "浏览器扩展只做采集与转发，去重交给桌面端统一判断。" {
 		t.Fatalf("note 条目 body 列不符: %q", body)
 	}
-	store.SearchQuery = "去重"
-	if hits := store.FilteredItems(); len(hits) != 1 || hits[0].ID != note.ID {
+	q.text = "去重"
+	if hits := q.items(store); len(hits) != 1 || hits[0].ID != note.ID {
 		t.Fatalf("笔记正文未进入 FTS 检索: %+v", hits)
 	}
 }
@@ -183,8 +184,7 @@ func TestExternalClipImageRealBytes(t *testing.T) {
 	if err := store.CompleteOCR(job, OCRHelperResult{Status: "ready", Text: "图片里的文字"}, nil); err != nil {
 		t.Fatalf("回写 OCR 失败: %v", err)
 	}
-	store.SearchQuery = "图片里"
-	if hits := store.FilteredItems(); len(hits) != 1 || hits[0].ID != item.ID {
+	if hits := store.FilterItems(ItemQuery{Text: "图片里"}); len(hits) != 1 || hits[0].ID != item.ID {
 		t.Fatalf("OCR 结果未进入 FTS 检索: %+v", hits)
 	}
 }
@@ -464,8 +464,7 @@ func TestSyncXBookmarksIdempotentAndTagTopUp(t *testing.T) {
 		t.Fatalf("新文件夹标签未补齐: %v", updated.Tags)
 	}
 	// FTS 里能搜到补齐后的标签
-	store.SearchQuery = "x/研究"
-	if hits := store.FilteredItems(); len(hits) != 1 || hits[0].ID != saved.ID {
+	if hits := store.FilterItems(ItemQuery{Text: "x/研究"}); len(hits) != 1 || hits[0].ID != saved.ID {
 		t.Fatalf("补齐的标签未进入 FTS: %+v", hits)
 	}
 	// external_meta 记录了作者、推文、媒体口径与原图信息
@@ -675,7 +674,7 @@ func TestSyncAfterDeleteSkipsAndUndoWorks(t *testing.T) {
 	// 撤回删除：必须成功（没有重复行撞唯一索引），库里只有一张可见卡
 	restored := store.UndoLastDelete()
 	if restored == nil {
-		t.Fatalf("撤回删除失败: %s", store.MainBannerToast)
+		t.Fatalf("撤回删除失败: %s", banner(t, store))
 	}
 	if restored.ID != saved.ID {
 		t.Fatalf("撤回应恢复同一条目: want %s got %s", saved.ID, restored.ID)

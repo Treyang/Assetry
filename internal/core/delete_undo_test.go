@@ -94,7 +94,7 @@ func TestS2UndoRestoresSameItemWithTagsNoteOCRAndFTS(t *testing.T) {
 	}
 	restored := store.UndoLastDelete()
 	if restored == nil {
-		t.Fatalf("撤回失败: %s", store.MainBannerToast)
+		t.Fatalf("撤回失败: %s", banner(t, store))
 	}
 	if restored.ID != before.ID {
 		t.Fatalf("撤回后 id 变化: got %s want %s", restored.ID, before.ID)
@@ -159,7 +159,7 @@ func TestS2UndoWhenOriginalPathOccupiedAddsSuffix(t *testing.T) {
 
 	restored := store.UndoLastDelete()
 	if restored == nil {
-		t.Fatalf("撤回失败: %s", store.MainBannerToast)
+		t.Fatalf("撤回失败: %s", banner(t, store))
 	}
 	if restored.RelativePath != "files/方案 (2).md" {
 		t.Fatalf("原路径冲突时撤回应加后缀: %q", restored.RelativePath)
@@ -205,8 +205,8 @@ func TestS2InPlaceDeleteRequiresExplicitConfirm(t *testing.T) {
 	if store.PendingInPlaceDelete == nil || store.PendingInPlaceDelete.ItemID != item.ID {
 		t.Fatalf("未记录待确认的 in_place 删除: %+v", store.PendingInPlaceDelete)
 	}
-	if !strings.Contains(store.MainBannerToast, "库内原文件") {
-		t.Fatalf("缺少 in_place 删除提示: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), "库内原文件") {
+		t.Fatalf("缺少 in_place 删除提示: %q", banner(t, store))
 	}
 
 	// 取消后什么都不应发生
@@ -235,7 +235,7 @@ func TestS2InPlaceDeleteRequiresExplicitConfirm(t *testing.T) {
 
 	restored := store.UndoLastDelete()
 	if restored == nil {
-		t.Fatalf("in_place 撤回失败: %s", store.MainBannerToast)
+		t.Fatalf("in_place 撤回失败: %s", banner(t, store))
 	}
 	if restored.RelativePath != "原稿/原稿.txt" {
 		t.Fatalf("in_place 撤回后相对路径错误: %q", restored.RelativePath)
@@ -273,8 +273,8 @@ func TestS2DeleteAbortsWhenTrashFails(t *testing.T) {
 	if got := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE id = ? AND deleted_at IS NULL`, parseDBID(item.ID)); got != 1 {
 		t.Fatal("废纸篓失败后不得写软删除")
 	}
-	if !strings.Contains(store.MainBannerToast, "废纸篓") {
-		t.Fatalf("废纸篓失败提示缺失: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), "废纸篓") {
+		t.Fatalf("废纸篓失败提示缺失: %q", banner(t, store))
 	}
 }
 
@@ -289,7 +289,7 @@ func TestS2NoteAndLinkDeleteUndoKeepFTS(t *testing.T) {
 		t.Fatalf("笔记删除失败: %v", outcome)
 	}
 	if store.UndoLastDelete() == nil {
-		t.Fatalf("笔记撤回失败: %s", store.MainBannerToast)
+		t.Fatalf("笔记撤回失败: %s", banner(t, store))
 	}
 	dbID := parseDBID(note.ID)
 	if got := queryInt(t, store, `SELECT COUNT(*) FROM items_fts WHERE rowid = ? AND items_fts MATCH '"分 词"'`, dbID); got != 1 {
@@ -332,7 +332,7 @@ func TestS2UndoNormalizationCollisionDoesNotOverwrite(t *testing.T) {
 
 	restored := store.UndoLastDelete()
 	if restored == nil {
-		t.Fatalf("撤回失败: %s", store.MainBannerToast)
+		t.Fatalf("撤回失败: %s", banner(t, store))
 	}
 	restoredAbs := filepath.Join(store.CurrentLocation.RootPath, filepath.FromSlash(restored.RelativePath))
 	restoredBytes, err := os.ReadFile(restoredAbs)
@@ -401,15 +401,15 @@ func TestS2UndoRollbackUpdatesTrashPath(t *testing.T) {
 	if err != nil || string(placeholder) != "占位：废纸篓里的同名文件" {
 		t.Fatalf("废纸篓占位文件被覆盖: %q err=%v", placeholder, err)
 	}
-	if !strings.Contains(store.MainBannerToast, newTrashPath) {
-		t.Fatalf("错误提示未写明文件当前位置: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), newTrashPath) {
+		t.Fatalf("错误提示未写明文件当前位置: %q", banner(t, store))
 	}
 
 	// 时钟恢复正常后再次撤回，应按更新后的新路径找回文件
 	store.SetClock(func() time.Time { return time.Now() })
 	restored := store.UndoLastDelete()
 	if restored == nil {
-		t.Fatalf("按更新后的废纸篓路径再次撤回失败: %s", store.MainBannerToast)
+		t.Fatalf("按更新后的废纸篓路径再次撤回失败: %s", banner(t, store))
 	}
 	restoredAbs := filepath.Join(store.CurrentLocation.RootPath, filepath.FromSlash(restored.RelativePath))
 	restoredBytes, err := os.ReadFile(restoredAbs)
@@ -454,8 +454,8 @@ func TestS2UndoRollbackKeepsMemorySnapshotWhenDatabaseUnavailable(t *testing.T) 
 	if snapshot.trashPath != oldTrashPath {
 		t.Fatalf("无重名冲突时回滚路径应保持原名: got %q want %q", snapshot.trashPath, oldTrashPath)
 	}
-	if !strings.Contains(store.MainBannerToast, "废纸篓") || !strings.Contains(store.MainBannerToast, snapshot.trashPath) {
-		t.Fatalf("错误提示未写明文件当前位置: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), "废纸篓") || !strings.Contains(banner(t, store), snapshot.trashPath) {
+		t.Fatalf("错误提示未写明文件当前位置: %q", banner(t, store))
 	}
 	rolledBack, err := os.ReadFile(snapshot.trashPath)
 	if err != nil || string(rolledBack) != "数据库坏掉也不能丢" {
@@ -507,8 +507,8 @@ func TestS2DeleteDoesNotInferSuccessWhenTrashCallFails(t *testing.T) {
 	if store.TotalCount() != 1 {
 		t.Fatalf("条目应保留: %d", store.TotalCount())
 	}
-	if !strings.Contains(store.MainBannerToast, "不明") {
-		t.Fatalf("应明确提示状态不明: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), "不明") {
+		t.Fatalf("应明确提示状态不明: %q", banner(t, store))
 	}
 }
 
@@ -531,11 +531,11 @@ func TestS2DeleteRollbackFailureDoesNotClaimPreserved(t *testing.T) {
 	if outcome := store.DeleteItem(item.ID); outcome != DeleteFailed {
 		t.Fatalf("数据库失败时删除应失败: %v", outcome)
 	}
-	if strings.Contains(store.MainBannerToast, "文件与条目均已保留") {
-		t.Fatalf("文件回滚失败时不得声称文件与条目均已保留: %q", store.MainBannerToast)
+	if strings.Contains(banner(t, store), "文件与条目均已保留") {
+		t.Fatalf("文件回滚失败时不得声称文件与条目均已保留: %q", banner(t, store))
 	}
-	if !strings.Contains(store.MainBannerToast, "废纸篓") {
-		t.Fatalf("提示未写明文件仍在废纸篓: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), "废纸篓") {
+		t.Fatalf("提示未写明文件仍在废纸篓: %q", banner(t, store))
 	}
 	if store.TotalCount() != 1 {
 		t.Fatalf("条目应保留: %d", store.TotalCount())
@@ -574,9 +574,9 @@ func TestS2BannerUndoVisibilityDuringInPlaceConfirmAndCancel(t *testing.T) {
 	if outcome := store.DeleteItem(managedItem.ID); outcome != DeletePerformed {
 		t.Fatalf("托管删除失败: %v", outcome)
 	}
-	if !store.HasUndoableDelete() || !store.CanUndoFromBanner() {
+	if !store.HasUndoableDelete() || !canUndoFromBanner(t, store) {
 		t.Fatalf("托管删除后应可从提示条撤回: hasUndo=%v canBanner=%v toast=%q",
-			store.HasUndoableDelete(), store.CanUndoFromBanner(), store.MainBannerToast)
+			store.HasUndoableDelete(), canUndoFromBanner(t, store), banner(t, store))
 	}
 
 	// 2. 在旧撤回记录仍在时发起 in_place 删除：待确认期间提示条不得出现「撤回」
@@ -586,8 +586,8 @@ func TestS2BannerUndoVisibilityDuringInPlaceConfirmAndCancel(t *testing.T) {
 	if !store.HasUndoableDelete() {
 		t.Fatal("待确认期间不应擅自丢弃既有撤回快照（不影响 Cmd+Z/显式撤回语义）")
 	}
-	if store.CanUndoFromBanner() {
-		t.Fatalf("in_place 待确认期间提示条不应展示「撤回」: toast=%q", store.MainBannerToast)
+	if canUndoFromBanner(t, store) {
+		t.Fatalf("in_place 待确认期间提示条不应展示「撤回」: toast=%q", banner(t, store))
 	}
 
 	// 3. 取消待确认：取消后的提示条不得保留「撤回」按钮
@@ -595,8 +595,8 @@ func TestS2BannerUndoVisibilityDuringInPlaceConfirmAndCancel(t *testing.T) {
 	if store.PendingInPlaceDelete != nil {
 		t.Fatal("取消后应清空 PendingInPlaceDelete")
 	}
-	if store.CanUndoFromBanner() {
-		t.Fatalf("取消 in_place 删除后提示条不应展示「撤回」: toast=%q", store.MainBannerToast)
+	if canUndoFromBanner(t, store) {
+		t.Fatalf("取消 in_place 删除后提示条不应展示「撤回」: toast=%q", banner(t, store))
 	}
 
 	// 4. 再次发起并确认：确认后提示条展示「已进系统废纸篓」且带「撤回」，撤回恢复的正是 in_place 条目
@@ -606,20 +606,20 @@ func TestS2BannerUndoVisibilityDuringInPlaceConfirmAndCancel(t *testing.T) {
 	if outcome := store.ConfirmPendingInPlaceDelete(); outcome != DeletePerformed {
 		t.Fatalf("确认 in_place 删除失败: %v", outcome)
 	}
-	if !strings.Contains(store.MainBannerToast, "废纸篓") {
-		t.Fatalf("确认删除后提示条应说明已移入废纸篓: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), "废纸篓") {
+		t.Fatalf("确认删除后提示条应说明已移入废纸篓: %q", banner(t, store))
 	}
-	if !store.CanUndoFromBanner() {
-		t.Fatalf("确认移入废纸篓后提示条应展示「撤回」: toast=%q", store.MainBannerToast)
+	if !canUndoFromBanner(t, store) {
+		t.Fatalf("确认移入废纸篓后提示条应展示「撤回」: toast=%q", banner(t, store))
 	}
 	restored := store.UndoLastDelete()
 	if restored == nil {
-		t.Fatalf("撤回 in_place 删除失败: %s", store.MainBannerToast)
+		t.Fatalf("撤回 in_place 删除失败: %s", banner(t, store))
 	}
 	if restored.ID != inPlaceItem.ID {
 		t.Fatalf("撤回应恢复刚确认删除的 in_place 条目: got %s want %s", restored.ID, inPlaceItem.ID)
 	}
-	if store.CanUndoFromBanner() {
+	if canUndoFromBanner(t, store) {
 		t.Fatal("恢复结果提示不应显示「撤回」按钮")
 	}
 	if !store.HasUndoableDelete() {
@@ -634,18 +634,18 @@ func TestS2BannerUndoVisibilityDuringInPlaceConfirmAndCancel(t *testing.T) {
 	if outcome := store.DeleteItem(note.ID); outcome != DeletePerformed {
 		t.Fatalf("文本删除失败: %v", outcome)
 	}
-	if !store.CanUndoFromBanner() {
+	if !canUndoFromBanner(t, store) {
 		t.Fatal("文本删除后提示条应展示「撤回」")
 	}
-	store.MainBannerToast = "已复制到剪贴板"
-	if store.CanUndoFromBanner() {
+	setBanner(t, store, "已复制到剪贴板")
+	if canUndoFromBanner(t, store) {
 		t.Fatal("非删除横幅不应误显示「撤回」")
 	}
 	store.UndoJustCapturedItem(inPlaceItem.ID)
 	if store.PendingInPlaceDelete == nil || store.PendingInPlaceDelete.ItemID != inPlaceItem.ID {
 		t.Fatalf("刘海撤回 in_place 应仅提示去主窗确认: %+v", store.PendingInPlaceDelete)
 	}
-	if store.CanUndoFromBanner() {
+	if canUndoFromBanner(t, store) {
 		t.Fatal("刘海触发 in_place 待确认后主窗提示条不应显示「撤回」")
 	}
 }

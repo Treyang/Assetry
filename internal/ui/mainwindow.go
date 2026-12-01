@@ -27,7 +27,7 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 
 	root.Children(func() {
 		ui.Row(c).Fill().Children(func() {
-			if !a.store.IsSidebarCollapsed {
+			if !a.view.IsSidebarCollapsed {
 				a.renderSidebar(c)
 				ui.Box(c).Width(1).Shrink(0).FillHeight().Background(ColorSidebarDivider)
 			}
@@ -63,20 +63,20 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 						})
 					}
 
-					if a.store.MainBannerToast != "" {
+					if a.view.MainBannerToast != "" {
 						a.renderBannerToast(c)
 					}
 				})
 			})
 
 			// 右侧悬浮轻检查器
-			if a.store.IsInspectorVisible {
+			if a.view.IsInspectorVisible {
 				a.renderInspector(c)
 			}
 		})
 
 		// Quick Look 悬浮大图覆层
-		if ql := a.store.QuickLookItem(); ql != nil {
+		if ql := a.view.QuickLookItem(a.store); ql != nil {
 			ui.Overlay(c, func() {
 				a.renderQuickLookOverlay(c, *ql)
 			})
@@ -100,8 +100,8 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 
 func (a *AppController) handleMainWindowShortcuts(c *ui.Context) {
 	if c.Shortcut(0, ui.KeyEscape) {
-		if a.store.QuickLookItemID != "" {
-			a.store.QuickLookItemID = ""
+		if a.view.QuickLookItemID != "" {
+			a.view.QuickLookItemID = ""
 		} else if a.isQuickNoteModalOpen {
 			a.isQuickNoteModalOpen = false
 		}
@@ -110,14 +110,14 @@ func (a *AppController) handleMainWindowShortcuts(c *ui.Context) {
 	// Space / I / Cmd+V 仅在焦点不在文本输入控件时触发，严禁干扰正常打字
 	if !c.FocusTakesText() {
 		if c.Shortcut(0, ui.KeySpace) {
-			if a.store.QuickLookItemID != "" {
-				a.store.QuickLookItemID = ""
-			} else if a.store.SelectedItemID != "" {
-				a.store.QuickLookItemID = a.store.SelectedItemID
+			if a.view.QuickLookItemID != "" {
+				a.view.QuickLookItemID = ""
+			} else if a.view.SelectedItemID != "" {
+				a.view.QuickLookItemID = a.view.SelectedItemID
 			}
 		}
 		if c.Shortcut(0, ui.KeyI) {
-			a.store.IsInspectorVisible = !a.store.IsInspectorVisible
+			a.view.IsInspectorVisible = !a.view.IsInspectorVisible
 		}
 		if c.Shortcut(ui.Cmd, ui.KeyV) {
 			a.pasteClipboardIntoLibrary(false)
@@ -178,8 +178,8 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 		ui.Scroll(c.Key("sidebar-scroll")).Grow(1).FillWidth().Scrollbars(false).Children(func() {
 			ui.Column(c).FillWidth().Gap(14).Children(func() {
 				ui.Column(c).FillWidth().Gap(2).Children(func() {
-					a.renderSidebarRow(c, "all", "⊞", "全部素材", a.store.TotalCount(), core.SidebarFilter{Kind: core.FilterAll})
-					a.renderSidebarRow(c, "untagged", "○", "未打标", a.store.UntaggedCount(), core.SidebarFilter{Kind: core.FilterUntagged})
+					a.renderSidebarRow(c, "all", "⊞", "全部素材", a.view.TotalCount(a.store), core.SidebarFilter{Kind: core.FilterAll})
+					a.renderSidebarRow(c, "untagged", "○", "未打标", a.view.UntaggedCount(a.store), core.SidebarFilter{Kind: core.FilterUntagged})
 				})
 
 				ui.Column(c).FillWidth().Gap(3).Children(func() {
@@ -191,14 +191,14 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 						} else if kind == core.AssetKindLink {
 							icon = "↗"
 						}
-						a.renderSidebarRow(c, "kind-"+string(kind), icon, kind.DisplayName(), a.store.CountForKind(kind), core.SidebarFilter{
+						a.renderSidebarRow(c, "kind-"+string(kind), icon, kind.DisplayName(), a.view.CountForKind(a.store, kind), core.SidebarFilter{
 							Kind:      core.FilterByKind,
 							AssetKind: kind,
 						})
 					}
 				})
 
-				tags := a.store.AllTagsWithCounts()
+				tags := a.view.AllTagsWithCounts(a.store)
 				ui.Column(c).FillWidth().Gap(3).Children(func() {
 					ui.Text(c, fmt.Sprintf("标签 (%d)", len(tags))).FontSize(10.5).Bold().TextColor(ColorTextMuted).Padding(0, 8)
 					if len(tags) == 0 {
@@ -226,7 +226,7 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 			notchBtn.Children(func() {
 				ui.Box(c).Size(8, 8).Radius(2).Background(ColorTeal)
 				lbl := "展开并钉住顶部刘海"
-				if a.store.NotchState.Kind != core.NotchCollapsed {
+				if a.view.NotchState.Kind != NotchCollapsed {
 					lbl = "收起顶部刘海"
 				}
 				ui.Text(c, lbl).FontSize(11.5).Bold().TextColor(ColorTextPrimary).NoWrap()
@@ -247,7 +247,7 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 				ui.Text(c, "原型异常态演示").FontSize(10.5).Bold().TextColor(ColorTextMuted)
 				dotC := ui.Hex("#10B981")
 				bdrC := ColorInputBorder
-				if a.store.AnomalyMode != core.AnomalyNone {
+				if a.view.AnomalyMode != AnomalyNone {
 					dotC = ColorNotchAmber
 					bdrC = ColorNotchAmber
 				}
@@ -258,16 +258,16 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 				}
 				anomBtn.Children(func() {
 					ui.Box(c).Size(6, 6).Radius(3).Background(dotC)
-					ui.Text(c, a.store.AnomalyMode.DisplayName()).FontSize(11.5).Bold().TextColor(ColorTextPrimary).Grow(1)
+					ui.Text(c, a.view.AnomalyMode.DisplayName()).FontSize(11.5).Bold().TextColor(ColorTextPrimary).Grow(1)
 					ui.Text(c, "▾").FontSize(10).TextColor(ColorTextMuted)
 				})
 
 				if a.isAnomalyMenuOpen {
 					ui.Column(c.Key("anomaly-list")).FillWidth().Padding(4).Gap(2).Radius(8).
 						Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
-						for _, mode := range core.AllAnomalyModes() {
+						for _, mode := range AllAnomalyModes() {
 							mode := mode
-							isCur := a.store.AnomalyMode == mode
+							isCur := a.view.AnomalyMode == mode
 							row := ui.Row(c.Key("am-"+string(mode))).FillWidth().Padding(4, 7).AlignItems(ui.Center).
 								Radius(6).Cursor(ui.CursorPointer)
 							if isCur {
@@ -277,7 +277,7 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 							}
 							if row.Clicked() {
 								a.isAnomalyMenuOpen = false
-								a.store.ApplyAnomalyMode(mode)
+								a.view.ApplyAnomalyMode(a.store, mode)
 								if a.store.ShowOnboardingWindow {
 									a.openOnboardingWindow()
 								}
@@ -298,7 +298,7 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 }
 
 func (a *AppController) renderSidebarRow(c *ui.Context, key, icon, title string, count int, filter core.SidebarFilter) {
-	selected := a.store.SidebarFilter == filter
+	selected := a.view.SidebarFilter == filter
 	bg := ui.Transparent
 	textC := ColorTextSecondary
 	iconC := ColorTextMuted
@@ -315,7 +315,7 @@ func (a *AppController) renderSidebarRow(c *ui.Context, key, icon, title string,
 		row.Background(ColorTextPrimary.Alpha(0.04))
 	}
 	if row.Clicked() {
-		a.store.SidebarFilter = filter
+		a.view.SidebarFilter = filter
 	}
 	row.Children(func() {
 		ui.Text(c, icon).FontSize(11).TextColor(iconC).Width(13)
@@ -334,30 +334,30 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 		Background(ColorWhite).DragWindow().Children(func() {
 		// 折叠侧栏
 		a.renderToolbarIconBtn(c, "fold-side", "◧", false, "折叠 / 展开左侧边栏", func() {
-			a.store.IsSidebarCollapsed = !a.store.IsSidebarCollapsed
+			a.view.IsSidebarCollapsed = !a.view.IsSidebarCollapsed
 		})
 
 		ui.Column(c).Gap(1).Shrink(0).Children(func() {
 			ui.Text(c, a.currentViewTitle()).FontSize(14).Bold().TextColor(ColorTextPrimary).NoWrap()
-			ui.Text(c, fmt.Sprintf("%d 项素材", len(a.store.FilteredItems()))).FontSize(10.5).TextColor(ColorTextMuted).NoWrap()
+			ui.Text(c, fmt.Sprintf("%d 项素材", len(a.view.FilteredItems(a.store)))).FontSize(10.5).TextColor(ColorTextMuted).NoWrap()
 		})
 
 		ui.Box(c).Grow(1).MinWidth(0)
 
 		// 实时中文搜索框（覆盖标题、备注、标签、URL 及 OCR 文字）
 		searchBorder := ColorInputBorder
-		if a.store.SearchQuery != "" {
+		if a.view.SearchQuery != "" {
 			searchBorder = ColorTeal
 		}
 		ui.Row(c.Key("main-search-wrap")).Basis(286).MaxWidth(286).MinWidth(60).Shrink(1).Height(30).Padding(0, 10).Gap(6).AlignItems(ui.Center).
 			Radius(8).Background(ColorInputBg).Border(1, searchBorder).Children(func() {
 			ui.Text(c, "⌕").FontSize(13).TextColor(ColorTextMuted)
-			ui.TextInput(c.Key("main-search-in"), &a.store.SearchQuery).
+			ui.TextInput(c.Key("main-search-in"), &a.view.SearchQuery).
 				Placeholder("搜索标题、Prompt、标签或图中 OCR 文字…").FontSize(12).Grow(1)
-			if a.store.SearchQuery != "" {
+			if a.view.SearchQuery != "" {
 				clr := ui.Box(c.Key("main-search-clr")).Padding(2, 4).Cursor(ui.CursorPointer)
 				if clr.Clicked() {
-					a.store.SearchQuery = ""
+					a.view.SearchQuery = ""
 				}
 				clr.Children(func() {
 					ui.Text(c, "✕").FontSize(10).TextColor(ColorTextLight)
@@ -375,8 +375,8 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 		a.renderToolbarIconBtn(c, "tb-import", "+", false, "选择本地文件导入", func() {
 			a.importFilesAsync(false)
 		})
-		a.renderToolbarIconBtn(c, "tb-insp", "◨", a.store.IsInspectorVisible, "显示 / 隐藏右侧检查器 (I)", func() {
-			a.store.IsInspectorVisible = !a.store.IsInspectorVisible
+		a.renderToolbarIconBtn(c, "tb-insp", "◨", a.view.IsInspectorVisible, "显示 / 隐藏右侧检查器 (I)", func() {
+			a.view.IsInspectorVisible = !a.view.IsInspectorVisible
 		})
 	})
 }
@@ -398,15 +398,15 @@ func (a *AppController) renderToolbarIconBtn(c *ui.Context, key, label string, a
 }
 
 func (a *AppController) currentViewTitle() string {
-	switch a.store.SidebarFilter.Kind {
+	switch a.view.SidebarFilter.Kind {
 	case core.FilterAll:
 		return "全部灵感"
 	case core.FilterUntagged:
 		return "未打标"
 	case core.FilterByKind:
-		return a.store.SidebarFilter.AssetKind.DisplayName()
+		return a.view.SidebarFilter.AssetKind.DisplayName()
 	case core.FilterByTag:
-		return "#" + a.store.SidebarFilter.Tag
+		return "#" + a.view.SidebarFilter.Tag
 	default:
 		return "全部灵感"
 	}
@@ -415,7 +415,7 @@ func (a *AppController) currentViewTitle() string {
 // MARK: - 中栏瀑布流与空态
 
 func (a *AppController) renderMasonryGrid(c *ui.Context) {
-	items := a.store.FilteredItems()
+	items := a.view.FilteredItems(a.store)
 	if len(items) == 0 {
 		a.renderEmptyCanvas(c)
 		return
@@ -423,10 +423,10 @@ func (a *AppController) renderMasonryGrid(c *ui.Context) {
 
 	winW, _ := c.Size()
 	canvasW := winW
-	if !a.store.IsSidebarCollapsed {
+	if !a.view.IsSidebarCollapsed {
 		canvasW -= SidebarWidth + 1
 	}
-	if a.store.IsInspectorVisible {
+	if a.view.IsInspectorVisible {
 		canvasW -= InspectorWidth + 10
 	}
 	availW := max(float32(280), canvasW-36)
@@ -470,7 +470,7 @@ func (a *AppController) renderMasonryGrid(c *ui.Context) {
 }
 
 func (a *AppController) renderMasonryCard(c *ui.Context, item core.AssetItem, cardW float32) {
-	isSel := a.store.SelectedItemID == item.ID
+	isSel := a.view.SelectedItemID == item.ID
 	ar := float32(min(max(item.AspectRatio, 0.62), 1.85))
 	previewH := min(max(cardW/ar, 118), 320)
 
@@ -489,10 +489,10 @@ func (a *AppController) renderMasonryCard(c *ui.Context, item core.AssetItem, ca
 
 	hovered := card.Hovered()
 	if card.Clicks() >= 2 {
-		a.store.SelectedItemID = item.ID
-		a.store.QuickLookItemID = item.ID
+		a.view.SelectedItemID = item.ID
+		a.view.QuickLookItemID = item.ID
 	} else if card.Clicked() {
-		a.store.SelectedItemID = item.ID
+		a.view.SelectedItemID = item.ID
 	}
 
 	card.Children(func() {
@@ -525,8 +525,8 @@ func (a *AppController) renderMasonryCard(c *ui.Context, item core.AssetItem, ca
 
 					qlBtn := ui.Box(c.Key("ql-"+item.ID)).Padding(4, 8).Radius(10).Background(ui.RGBA(0, 0, 0, 0.72)).Cursor(ui.CursorPointer)
 					if qlBtn.Clicked() {
-						a.store.SelectedItemID = item.ID
-						a.store.QuickLookItemID = item.ID
+						a.view.SelectedItemID = item.ID
+						a.view.QuickLookItemID = item.ID
 					}
 					qlBtn.Children(func() {
 						ui.Text(c, "预览").FontSize(10).Bold().TextColor(ColorWhite)
@@ -569,19 +569,19 @@ func (a *AppController) renderMasonryCard(c *ui.Context, item core.AssetItem, ca
 }
 
 func (a *AppController) renderEmptyCanvas(c *ui.Context) {
-	isFilteredEmpty := a.store.TotalCount() > 0 && (a.store.SearchQuery != "" || a.store.SidebarFilter.Kind != core.FilterAll)
+	isFilteredEmpty := a.view.TotalCount(a.store) > 0 && (a.view.SearchQuery != "" || a.view.SidebarFilter.Kind != core.FilterAll)
 	ui.Column(c).Fill().Center().Gap(12).Padding(32).Children(func() {
 		if isFilteredEmpty {
 			title := "当前分类下还没有素材"
-			if a.store.SearchQuery != "" {
-				title = fmt.Sprintf("没有找到匹配「%s」的内容", a.store.SearchQuery)
+			if a.view.SearchQuery != "" {
+				title = fmt.Sprintf("没有找到匹配「%s」的内容", a.view.SearchQuery)
 			}
 			ui.Text(c, title).FontSize(15).Bold().TextColor(ColorTextPrimary)
 			ui.Text(c, "搜索支持同时匹配标题、备注、标签、来源网址与图片 OCR 文字。").FontSize(12.5).TextColor(ColorTextMuted)
 			btn := ui.Box(c.Key("clear-filter")).Padding(7, 14).Radius(8).Background(ColorInputBg).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 			if btn.Clicked() {
-				a.store.SearchQuery = ""
-				a.store.SidebarFilter = core.SidebarFilter{Kind: core.FilterAll}
+				a.view.SearchQuery = ""
+				a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterAll}
 			}
 			btn.Children(func() {
 				ui.Text(c, "清空搜索与筛选").FontSize(12).Bold().TextColor(ColorTextPrimary)
@@ -671,10 +671,10 @@ func (a *AppController) renderDisconnectedFallback(c *ui.Context) {
 				})
 			}
 
-			if a.store.AnomalyMode == core.AnomalyDisconnectedLibrary {
+			if a.view.AnomalyMode == AnomalyDisconnectedLibrary {
 				rec := ui.Box(c.Key("disc-recover")).Padding(8, 14).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 				if rec.Clicked() {
-					a.store.ApplyAnomalyMode(core.AnomalyNone)
+					a.view.ApplyAnomalyMode(a.store, AnomalyNone)
 				}
 				rec.Children(func() {
 					ui.Text(c, "退出失联演示并恢复").FontSize(12).TextColor(ColorTextPrimary)
@@ -688,8 +688,8 @@ func (a *AppController) renderBannerToast(c *ui.Context) {
 	ui.Box(c).Absolute().Bottom(14).Left(16).Right(16).AlignItems(ui.Center).Children(func() {
 		ui.Row(c.Key("toast-pill")).MaxWidthPercent(100).Padding(8, 14).Gap(10).AlignItems(ui.Center).
 			Radius(18).Background(ui.RGBA(0, 0, 0, 0.86)).Children(func() {
-			ui.Text(c, a.store.MainBannerToast).FontSize(12).TextColor(ColorWhite).Shrink(1).MinWidth(0)
-			if a.store.CanUndoFromBanner() {
+			ui.Text(c, a.view.MainBannerToast).FontSize(12).TextColor(ColorWhite).Shrink(1).MinWidth(0)
+			if a.view.CanUndoFromBanner(a.store) {
 				undo := ui.Box(c.Key("toast-undo")).Shrink(0).Cursor(ui.CursorPointer)
 				if undo.Clicked() {
 					a.undoDeleteAndRefresh()
@@ -712,7 +712,7 @@ func (a *AppController) renderBannerToast(c *ui.Context) {
 // MARK: - 右侧悬浮轻检查器（296 pt，#F7F7F7 悬浮卡片）
 
 func (a *AppController) renderInspector(c *ui.Context) {
-	item := a.store.SelectedItem()
+	item := a.view.SelectedItem(a.store)
 	a.syncInspectorDrafts(item)
 
 	ui.Box(c).Width(InspectorWidth+10).Shrink(0).FillHeight().Padding(8, 10, 10, 0).Background(ColorWhite).Children(func() {
@@ -734,12 +734,12 @@ func (a *AppController) renderInspector(c *ui.Context) {
 						ui.Box(c).FillWidth().Height(152).Radius(9).Clip().Border(1, ColorTextPrimary.Alpha(0.06)).Cursor(ui.CursorPointer).Children(func() {
 							art := drawAssetArtwork(c, a.bitmaps, *item, InspectorWidth-28, 152, false)
 							if art.Clicked() {
-								a.store.QuickLookItemID = item.ID
+								a.view.QuickLookItemID = item.ID
 							}
 							qlBtn := ui.Box(c.Key("insp-ql")).Absolute().Bottom(8).Right(8).Padding(4, 9).Radius(10).
 								Background(ui.RGBA(0, 0, 0, 0.68)).Cursor(ui.CursorPointer)
 							if qlBtn.Clicked() {
-								a.store.QuickLookItemID = item.ID
+								a.view.QuickLookItemID = item.ID
 							}
 							qlBtn.Children(func() {
 								ui.Text(c, "预览").FontSize(10.5).Bold().TextColor(ColorWhite)
@@ -798,6 +798,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 											rm := ui.Box(c.Key("itag-rm-" + item.ID + "-" + tag)).Cursor(ui.CursorPointer)
 											if rm.Clicked() {
 												a.store.RemoveTag(item.ID, tag)
+												a.view.AfterRemoveTag(a.store, tag)
 											}
 											rm.Children(func() {
 												ui.Text(c, "✕").FontSize(9).Bold().TextColor(ColorTeal.Alpha(0.75))
@@ -904,8 +905,8 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							ui.Text(c, "元信息").FontSize(11).Bold().TextColor(ColorTextMuted)
 							ui.Column(c).FillWidth().Padding(10).Gap(5).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
 								renderMetaRow(c, "类型", item.Kind.DisplayName())
-								renderMetaRow(c, "规格", item.DimensionsText)
-								renderMetaRow(c, "大小", item.FileSizeText)
+								renderMetaRow(c, "规格", cardDimensionsText(*item))
+								renderMetaRow(c, "大小", cardFileSizeText(*item))
 								renderMetaRow(c, "收容时间", item.CreatedAt.Format("01-02 15:04"))
 							})
 						})
@@ -926,7 +927,9 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							ui.Row(c).FillWidth().Gap(8).Children(func() {
 								confirm := ui.Box(c.Key("insp-del-confirm")).Grow(1).Padding(7, 8).Radius(7).Background(ColorDangerAccent).Center().Cursor(ui.CursorPointer)
 								if confirm.Clicked() {
+									idx := indexOfItem(a.store, item.ID)
 									if a.store.ConfirmPendingInPlaceDelete() == core.DeletePerformed {
+										a.view.AfterItemRemoved(a.store, item.ID, idx)
 										a.scheduleDeleteBannerDismiss()
 									}
 									a.invalidateAll()
@@ -962,7 +965,9 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							del := ui.Box(c.Key("insp-del")).Grow(1).Padding(7, 8).Radius(7).Background(ColorDangerBg).
 								Border(1, ColorDangerBorder).Center().Cursor(ui.CursorPointer)
 							if del.Clicked() {
+								idx := indexOfItem(a.store, item.ID)
 								if a.store.DeleteItem(item.ID) == core.DeletePerformed {
+									a.view.AfterItemRemoved(a.store, item.ID, idx)
 									a.scheduleDeleteBannerDismiss()
 								}
 								a.invalidateAll()
@@ -1045,9 +1050,9 @@ func renderMetaRow(c *ui.Context, label, value string) {
 // MARK: - Quick Look 悬浮大图覆层 & 快捷记文字弹窗
 
 func (a *AppController) renderQuickLookOverlay(c *ui.Context, item core.AssetItem) {
-	list := a.store.FilteredItems()
+	list := a.view.FilteredItems(a.store)
 	if len(list) == 0 {
-		list = a.store.Items()
+		list = a.view.Items(a.store)
 	}
 	curIdx := -1
 	for i, it := range list {
@@ -1059,18 +1064,18 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, item core.AssetIte
 
 	if c.Shortcut(0, ui.KeyLeft) && curIdx > 0 {
 		prev := list[curIdx-1]
-		a.store.SelectedItemID = prev.ID
-		a.store.QuickLookItemID = prev.ID
+		a.view.SelectedItemID = prev.ID
+		a.view.QuickLookItemID = prev.ID
 	}
 	if c.Shortcut(0, ui.KeyRight) && curIdx >= 0 && curIdx+1 < len(list) {
 		next := list[curIdx+1]
-		a.store.SelectedItemID = next.ID
-		a.store.QuickLookItemID = next.ID
+		a.view.SelectedItemID = next.ID
+		a.view.QuickLookItemID = next.ID
 	}
 
 	backdrop := ui.Box(c.Key("ql-backdrop")).Fill().Background(ui.RGBA(0, 0, 0, 0.62)).Center()
 	if backdrop.Clicked() {
-		a.store.QuickLookItemID = ""
+		a.view.QuickLookItemID = ""
 	}
 	backdrop.Children(func() {
 		modal := ui.Column(c.Key("ql-panel")).Width(780).Height(560).Radius(16).Clip().
@@ -1082,7 +1087,7 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, item core.AssetIte
 			// 顶栏
 			ui.Row(c).FillWidth().Padding(12, 18).Gap(10).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, item.Title).FontSize(14).Bold().TextColor(ColorWhite).Grow(1).NoWrap()
-				ui.Text(c, fmt.Sprintf("%s · %s", item.DimensionsText, item.FileSizeText)).FontSize(11).TextColor(ColorWhite.Alpha(0.6))
+				ui.Text(c, fmt.Sprintf("%s · %s", cardDimensionsText(item), cardFileSizeText(item))).FontSize(11).TextColor(ColorWhite.Alpha(0.6))
 
 				cp := ui.Box(c.Key("ql-copy")).Padding(5, 10).Radius(12).Background(ColorNotchWhite.Alpha(0.14)).Cursor(ui.CursorPointer)
 				if cp.Clicked() {
@@ -1094,7 +1099,7 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, item core.AssetIte
 
 				cls := ui.Box(c.Key("ql-close")).Size(28, 28).Radius(14).Background(ColorNotchWhite.Alpha(0.14)).Center().Cursor(ui.CursorPointer)
 				if cls.Clicked() {
-					a.store.QuickLookItemID = ""
+					a.view.QuickLookItemID = ""
 				}
 				cls.Children(func() {
 					ui.Text(c, "✕").FontSize(12).Bold().TextColor(ColorWhite)
@@ -1117,8 +1122,8 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, item core.AssetIte
 						Background(ui.RGBA(0, 0, 0, 0.55)).Center().Cursor(ui.CursorPointer)
 					if prevBtn.Clicked() {
 						prev := list[curIdx-1]
-						a.store.SelectedItemID = prev.ID
-						a.store.QuickLookItemID = prev.ID
+						a.view.SelectedItemID = prev.ID
+						a.view.QuickLookItemID = prev.ID
 					}
 					prevBtn.Children(func() { ui.Text(c, "‹").FontSize(18).Bold().TextColor(ColorWhite) })
 				}
@@ -1127,8 +1132,8 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, item core.AssetIte
 						Background(ui.RGBA(0, 0, 0, 0.55)).Center().Cursor(ui.CursorPointer)
 					if nextBtn.Clicked() {
 						next := list[curIdx+1]
-						a.store.SelectedItemID = next.ID
-						a.store.QuickLookItemID = next.ID
+						a.view.SelectedItemID = next.ID
+						a.view.QuickLookItemID = next.ID
 					}
 					nextBtn.Children(func() { ui.Text(c, "›").FontSize(18).Bold().TextColor(ColorWhite) })
 				}

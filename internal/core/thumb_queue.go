@@ -194,13 +194,13 @@ func (s *LibraryStore) CompleteThumb(job ThumbJob, res OCRHelperResult, runErr e
 func (s *LibraryStore) rollbackThumbStatusToPending(id string, readyErr error) error {
 	if pendingErr := s.setItemThumbStatus(id, OCRStatusPending); pendingErr == nil {
 		msg := fmt.Errorf("缩略图已落位但写入 ready 失败（已回退 pending 等待重试）: %w", readyErr)
-		s.MainBannerToast = msg.Error()
+		s.notifyMain(NoticeError, msg.Error())
 		return msg
 	}
 	// 数据库彻底不可用：内存状态必须与 pending 一致，否则界面会永远显示「生成中」
 	s.forceThumbStatusInMemory(id, OCRStatusPending)
 	msg := fmt.Errorf("缩略图已落位但写入 ready 失败（%v），且回退 pending 也失败（数据库当前不可用，下次写库成功后由重启复位兜底）", readyErr)
-	s.MainBannerToast = msg.Error()
+	s.notifyMain(NoticeError, msg.Error())
 	return msg
 }
 
@@ -228,7 +228,7 @@ func (s *LibraryStore) RetryThumb(id string) error {
 	if err := s.setItemThumbStatus(id, OCRStatusPending); err != nil {
 		return err
 	}
-	s.MainBannerToast = fmt.Sprintf("已重新排队生成缩略图「%s」", item.Title)
+	s.notifyMain(NoticeInfo, fmt.Sprintf("已重新排队生成缩略图「%s」", item.Title))
 	return nil
 }
 
@@ -252,7 +252,7 @@ func (s *LibraryStore) ResetInterruptedThumb() error {
 		string(OCRStatusPending), string(OCRStatusProcessing))
 	if err != nil {
 		msg := fmt.Errorf("重置遗留缩略图任务失败: %w", err)
-		s.MainBannerToast = fmt.Sprintf("%v（缩略图队列可能停滞）", msg)
+		s.notifyMain(NoticeError, fmt.Sprintf("%v（缩略图队列可能停滞）", msg))
 		return msg
 	}
 
@@ -286,7 +286,7 @@ func (s *LibraryStore) PendingThumbCount() int {
 WHERE deleted_at IS NULL AND kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '' AND thumb_status IN (?, ?)`,
 		string(AssetKindLink), string(AssetKindNote), string(OCRStatusPending), string(OCRStatusProcessing))
 	if err != nil {
-		s.MainBannerToast = fmt.Sprintf("读取缩略图队列数量失败：%v", err)
+		s.notifyMain(NoticeError, fmt.Sprintf("读取缩略图队列数量失败：%v", err))
 		return 0
 	}
 	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
@@ -462,7 +462,7 @@ func (s *LibraryStore) failThumb(job ThumbJob, item AssetItem, cause error) erro
 		return err
 	}
 	if status == OCRStatusFailed {
-		s.MainBannerToast = fmt.Sprintf("「%s」缩略图生成失败：%v（可在检查器手动重试）", item.Title, cause)
+		s.notifyMain(NoticeError, fmt.Sprintf("「%s」缩略图生成失败：%v（可在检查器手动重试）", item.Title, cause))
 	}
 	return nil
 }

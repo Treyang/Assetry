@@ -1,0 +1,542 @@
+package appui
+
+import (
+	"path/filepath"
+	"slices"
+
+	"assetry/internal/core"
+)
+
+// NotchStateKind 表示屏幕顶部悬浮操作盘的状态机阶段。
+type NotchStateKind int
+
+const (
+	NotchCollapsed NotchStateKind = iota
+	NotchExpanded
+	NotchDropTarget
+	NotchOrganizeToast
+)
+
+// NotchPresentationState 保存顶部面板当前状态与整理小条关联的资产 ID。
+type NotchPresentationState struct {
+	Kind           NotchStateKind
+	OrganizeItemID string
+}
+
+// PrototypeAnomalyMode 是原型期专用的异常边界演练开关。
+type PrototypeAnomalyMode string
+
+const (
+	AnomalyNone                PrototypeAnomalyMode = "none"
+	AnomalyEmptyLibrary        PrototypeAnomalyMode = "empty_library"
+	AnomalyDisconnectedLibrary PrototypeAnomalyMode = "disconnected_library"
+	AnomalyPermissionDenied    PrototypeAnomalyMode = "permission_denied"
+	AnomalyMissingFiles        PrototypeAnomalyMode = "missing_files"
+	AnomalyOCRProcessing       PrototypeAnomalyMode = "ocr_processing"
+)
+
+// AllAnomalyModes 返回全部演练模式的有序列表。
+func AllAnomalyModes() []PrototypeAnomalyMode {
+	return []PrototypeAnomalyMode{
+		AnomalyNone,
+		AnomalyEmptyLibrary,
+		AnomalyDisconnectedLibrary,
+		AnomalyPermissionDenied,
+		AnomalyMissingFiles,
+		AnomalyOCRProcessing,
+	}
+}
+
+// DisplayName 返回中文展示名称。
+func (m PrototypeAnomalyMode) DisplayName() string {
+	switch m {
+	case AnomalyNone:
+		return "正常状态"
+	case AnomalyEmptyLibrary:
+		return "空库空态"
+	case AnomalyDisconnectedLibrary:
+		return "外接盘失联"
+	case AnomalyPermissionDenied:
+		return "目录只读拒写"
+	case AnomalyMissingFiles:
+		return "原文件缺失"
+	case AnomalyOCRProcessing:
+		return "OCR 识别中"
+	default:
+		return "正常状态"
+	}
+}
+
+// ViewState 持有全部界面视图状态；core 只接收查询参数并返回结果。
+type ViewState struct {
+	// 主窗与顶部面板的筛选、搜索与选中状态
+	SearchQuery         string
+	NotchSearchQuery    string
+	NotchFilterUntagged bool
+	SidebarFilter       core.SidebarFilter
+	SelectedItemID      string
+	QuickLookItemID     string
+	IsInspectorVisible  bool
+	IsSidebarCollapsed  bool
+
+	// 提示文案
+	MainBannerToast string
+	bannerUndoToast string
+	NotchStatusHint string
+
+	// 顶部面板状态机
+	NotchState            NotchPresentationState
+	IsNotchPinned         bool
+	IsNotchSearchExpanded bool
+	IsNotchQuickTextOpen  bool
+
+	// 原型演练投影
+	AnomalyMode          PrototypeAnomalyMode
+	relinkedInAnomalyIDs map[string]bool
+}
+
+// NewViewState 返回与生产启动一致的默认视图状态。
+func NewViewState() *ViewState {
+	return &ViewState{
+		SidebarFilter:        core.SidebarFilter{Kind: core.FilterAll},
+		IsInspectorVisible:   true,
+		NotchState:           NotchPresentationState{Kind: NotchCollapsed},
+		AnomalyMode:          AnomalyNone,
+		relinkedInAnomalyIDs: make(map[string]bool),
+	}
+}
+
+// Items 返回界面可见条目：在 core 事实列表之上叠加原型演练投影。
+func (v *ViewState) Items(store *core.LibraryStore) []core.AssetItem {
+	if store == nil {
+		return nil
+	}
+	base := store.Items()
+	switch v.AnomalyMode {
+	case AnomalyEmptyLibrary:
+		return nil
+	case AnomalyMissingFiles:
+		remaining := 2
+		for i := range base {
+			item := &base[i]
+			if item.Kind != core.AssetKindImage || remaining <= 0 || v.relinkedInAnomalyIDs[item.ID] {
+				continue
+			}
+			remaining--
+			expectedRel := "files/" + item.Title + ".png"
+			if store.CurrentLocation != nil && item.LocalFilePath != "" {
+				expectedRel = relPathFromLibraryRoot(*store.CurrentLocation, item.LocalFilePath)
+			}
+			item.FileHealth = core.FileHealth{Missing: true, ExpectedRelativePath: expectedRel}
+		}
+	case AnomalyOCRProcessing:
+		remaining := 2
+		for i := range base {
+			item := &base[i]
+			if item.Kind == core.AssetKindImage && remaining > 0 {
+				remaining--
+				item.OCR = core.OCRStatus{Kind: core.OCRStatusProcessing}
+			}
+		}
+	}
+	return base
+}
+
+// FilteredItems 返回主窗口过滤后的展示结果（搜索与筛选在 core 执行，演练投影在此叠加）。
+func (v *ViewState) FilteredItems(store *core.LibraryStore) []core.AssetItem {
+	if store == nil {
+		return nil
+	}
+	results := store.FilterItems(core.ItemQuery{Text: v.SearchQuery, Filter: v.SidebarFilter})
+	return v.projectFiltered(store, results)
+}
+
+// NotchFilteredItems 返回顶部面板展示的最近或筛选结果。
+func (v *ViewState) NotchFilteredItems(store *core.LibraryStore) []core.AssetItem {
+	if store == nil {
+		return nil
+	}
+	results := store.FilterItems(core.ItemQuery{
+		Text:         v.NotchSearchQuery,
+		Filter:       core.SidebarFilter{Kind: core.FilterAll},
+		UntaggedOnly: v.NotchFilterUntagged,
+	})
+	return v.projectFiltered(store, results)
+}
+
+// projectFiltered 把 core 过滤结果映射到演练投影后的条目；演练关闭时原样返回。
+func (v *ViewState) projectFiltered(store *core.LibraryStore, results []core.AssetItem) []core.AssetItem {
+	if v.AnomalyMode == AnomalyNone {
+		return results
+	}
+	projected := v.Items(store)
+	index := make(map[string]core.AssetItem, len(projected))
+	for _, item := range projected {
+		index[item.ID] = item
+	}
+	out := make([]core.AssetItem, 0, len(results))
+	for _, hit := range results {
+		if shown, ok := index[hit.ID]; ok {
+			out = append(out, shown)
+		}
+	}
+	return out
+}
+
+// SelectedItem 返回当前选中条目；无选中或不在视图池中返回 nil。
+func (v *ViewState) SelectedItem(store *core.LibraryStore) *core.AssetItem {
+	return firstItemByID(v.Items(store), v.SelectedItemID)
+}
+
+// QuickLookItem 返回 Quick Look 悬浮大图对应的条目。
+func (v *ViewState) QuickLookItem(store *core.LibraryStore) *core.AssetItem {
+	return firstItemByID(v.Items(store), v.QuickLookItemID)
+}
+
+// ActiveOrganizeItem 返回整理小条对应的刚收容条目。
+func (v *ViewState) ActiveOrganizeItem(store *core.LibraryStore) *core.AssetItem {
+	if v.NotchState.Kind != NotchOrganizeToast || v.NotchState.OrganizeItemID == "" {
+		return nil
+	}
+	return firstItemByID(v.Items(store), v.NotchState.OrganizeItemID)
+}
+
+func firstItemByID(items []core.AssetItem, id string) *core.AssetItem {
+	if id == "" {
+		return nil
+	}
+	for _, item := range items {
+		if item.ID == id {
+			cp := item
+			return &cp
+		}
+	}
+	return nil
+}
+
+// TotalCount 返回当前视图池总条数。
+func (v *ViewState) TotalCount(store *core.LibraryStore) int {
+	return len(v.Items(store))
+}
+
+// UntaggedCount 返回当前未打标条目数。
+func (v *ViewState) UntaggedCount(store *core.LibraryStore) int {
+	return core.CountUntagged(v.Items(store))
+}
+
+// CountForKind 返回指定类型的资产数量。
+func (v *ViewState) CountForKind(store *core.LibraryStore, kind core.AssetKind) int {
+	return core.CountKind(v.Items(store), kind)
+}
+
+// AllTagsWithCounts 返回当前视图池的标签统计。
+func (v *ViewState) AllTagsWithCounts(store *core.LibraryStore) []core.TagCount {
+	return core.TagCounts(v.Items(store))
+}
+
+// CanUndoFromBanner 表示主窗口底部提示条当前是否应显示「撤回」按钮：
+// 仅当存在可撤回的最近删除、未处于 in_place 删除待确认态，且当前提示条文案就是该次删除/撤回流程所产生时才返回 true。
+func (v *ViewState) CanUndoFromBanner(store *core.LibraryStore) bool {
+	return store != nil &&
+		store.HasUndoableDelete() &&
+		store.PendingInPlaceDelete == nil &&
+		v.MainBannerToast != "" &&
+		v.MainBannerToast == v.bannerUndoToast
+}
+
+// ClearUndoBinding 解除提示条与删除/撤回流程的绑定。
+func (v *ViewState) ClearUndoBinding() {
+	v.bannerUndoToast = ""
+}
+
+// ApplyNotice 把 core 通知映射为界面状态；返回是否为「删除成功（可自动关闭）」。
+func (v *ViewState) ApplyNotice(n core.Notice) bool {
+	switch n.Channel {
+	case core.NoticeChannelMain:
+		switch n.Kind {
+		case core.NoticeInfo:
+			v.MainBannerToast = n.Text
+		case core.NoticeInfoClearingUndo:
+			v.MainBannerToast = n.Text
+			v.bannerUndoToast = ""
+		case core.NoticeInfoIfEmpty:
+			if v.MainBannerToast == "" {
+				v.MainBannerToast = n.Text
+			}
+		case core.NoticeError:
+			v.MainBannerToast = n.Text
+		case core.NoticeErrorClearingUndo:
+			v.MainBannerToast = n.Text
+			v.bannerUndoToast = ""
+		case core.NoticeDeleteSucceeded:
+			v.MainBannerToast = n.Text
+			v.bannerUndoToast = n.Text
+			return true
+		case core.NoticeUndoFailed:
+			v.MainBannerToast = n.Text
+			v.bannerUndoToast = n.Text
+		case core.NoticeUndoDone:
+			v.MainBannerToast = n.Text
+			v.bannerUndoToast = ""
+		case core.NoticeClear:
+			v.MainBannerToast = ""
+		case core.NoticeClearUndoBinding:
+			v.bannerUndoToast = ""
+		}
+	case core.NoticeChannelNotch:
+		switch n.Kind {
+		case core.NoticeClear:
+			v.NotchStatusHint = ""
+		case core.NoticeOnboardingRequired:
+			v.NotchStatusHint = n.Text
+			v.NotchState = NotchPresentationState{Kind: NotchCollapsed}
+		case core.NoticeInfoIfEmpty:
+			if v.NotchStatusHint == "" {
+				v.NotchStatusHint = n.Text
+			}
+			if v.NotchState.Kind == NotchDropTarget {
+				v.NotchState = NotchPresentationState{Kind: NotchExpanded}
+			}
+		case core.NoticeError:
+			v.NotchStatusHint = n.Text
+			if v.NotchState.Kind == NotchDropTarget {
+				v.NotchState = NotchPresentationState{Kind: NotchExpanded}
+			}
+		default:
+			v.NotchStatusHint = n.Text
+		}
+	}
+	return false
+}
+
+// ExpandNotch 展开顶部面板；未绑定资产库时呼出引导窗并给出提示。
+func (v *ViewState) ExpandNotch(store *core.LibraryStore) {
+	if store == nil || !store.HasActiveLibrary() {
+		if store != nil {
+			store.ShowOnboardingWindow = true
+		}
+		v.NotchStatusHint = "请先选择一个资产库"
+		return
+	}
+	if v.NotchState.Kind == NotchOrganizeToast {
+		return
+	}
+	v.NotchState = NotchPresentationState{Kind: NotchExpanded}
+}
+
+// CollapseNotchIfUnpinned 未钉住时收起顶部面板。
+func (v *ViewState) CollapseNotchIfUnpinned() {
+	if v.IsNotchPinned {
+		return
+	}
+	v.IsNotchSearchExpanded = false
+	v.IsNotchQuickTextOpen = false
+	v.NotchStatusHint = ""
+	v.NotchState = NotchPresentationState{Kind: NotchCollapsed}
+}
+
+// ForceCollapseNotch 解除钉住并强制收起顶部面板。
+func (v *ViewState) ForceCollapseNotch() {
+	v.IsNotchPinned = false
+	v.IsNotchSearchExpanded = false
+	v.IsNotchQuickTextOpen = false
+	v.NotchStatusHint = ""
+	v.NotchState = NotchPresentationState{Kind: NotchCollapsed}
+}
+
+// EnterNotchDropTarget 切入拖入目标态；未绑定资产库时只呼出引导窗。
+func (v *ViewState) EnterNotchDropTarget(store *core.LibraryStore) {
+	if store == nil || !store.HasActiveLibrary() {
+		if store != nil {
+			store.ShowOnboardingWindow = true
+		}
+		return
+	}
+	v.NotchState = NotchPresentationState{Kind: NotchDropTarget}
+}
+
+// ExitNotchDropTarget 离开拖入目标态，按是否钉住回到展开或收起。
+func (v *ViewState) ExitNotchDropTarget() {
+	if v.NotchState.Kind != NotchDropTarget {
+		return
+	}
+	if v.IsNotchPinned {
+		v.NotchState = NotchPresentationState{Kind: NotchExpanded}
+	} else {
+		v.NotchState = NotchPresentationState{Kind: NotchCollapsed}
+	}
+}
+
+// ToggleNotchPin 切换钉住状态；钉住时收起态自动展开。
+func (v *ViewState) ToggleNotchPin() {
+	v.IsNotchPinned = !v.IsNotchPinned
+	if v.IsNotchPinned && v.NotchState.Kind == NotchCollapsed {
+		v.NotchState = NotchPresentationState{Kind: NotchExpanded}
+	}
+}
+
+// DismissOrganizeToast 关闭整理小条并回到展开态。
+func (v *ViewState) DismissOrganizeToast() {
+	if v.NotchState.Kind == NotchOrganizeToast {
+		v.NotchState = NotchPresentationState{Kind: NotchExpanded}
+	}
+}
+
+// AfterIngest 在收容成功后同步选中项、筛选与顶部面板状态。
+func (v *ViewState) AfterIngest(item core.AssetItem, fromNotch bool) {
+	v.SelectedItemID = item.ID
+	v.SidebarFilter = core.SidebarFilter{Kind: core.FilterAll}
+	if fromNotch {
+		v.IsNotchQuickTextOpen = false
+		v.NotchState = NotchPresentationState{Kind: NotchOrganizeToast, OrganizeItemID: item.ID}
+	}
+}
+
+// AfterItemRemoved 在删除成功后修正选中项、Quick Look 与整理小条。
+func (v *ViewState) AfterItemRemoved(store *core.LibraryStore, id string, idxBefore int) {
+	if v.SelectedItemID == id {
+		items := store.Items()
+		if len(items) == 0 {
+			v.SelectedItemID = ""
+		} else {
+			next := idxBefore
+			if next < 0 {
+				next = 0
+			}
+			if next >= len(items) {
+				next = len(items) - 1
+			}
+			v.SelectedItemID = items[next].ID
+		}
+	}
+	if v.QuickLookItemID == id {
+		v.QuickLookItemID = ""
+	}
+	if v.NotchState.Kind == NotchOrganizeToast && v.NotchState.OrganizeItemID == id {
+		v.NotchState = NotchPresentationState{Kind: NotchExpanded}
+	}
+}
+
+// AfterUndo 在撤回成功后恢复选中项。
+func (v *ViewState) AfterUndo(restored core.AssetItem) {
+	v.SelectedItemID = restored.ID
+}
+
+// AfterRelink 记录演练期间已重新关联的条目。
+func (v *ViewState) AfterRelink(id string) {
+	if v.relinkedInAnomalyIDs == nil {
+		v.relinkedInAnomalyIDs = make(map[string]bool)
+	}
+	v.relinkedInAnomalyIDs[id] = true
+}
+
+// SyncSelectionAfterReload 在库条目整体重读后修正选中项：能保留则保留，否则选第一条。
+func (v *ViewState) SyncSelectionAfterReload(store *core.LibraryStore) {
+	items := store.Items()
+	for _, item := range items {
+		if item.ID == v.SelectedItemID {
+			return
+		}
+	}
+	if len(items) > 0 {
+		v.SelectedItemID = items[0].ID
+	} else {
+		v.SelectedItemID = ""
+	}
+}
+
+// AfterRemoveTag 在移除标签后，如果当前按标签筛选的标签已不存在则回到全部。
+func (v *ViewState) AfterRemoveTag(store *core.LibraryStore, tag string) {
+	if v.SidebarFilter.Kind != core.FilterByTag {
+		return
+	}
+	for _, item := range v.Items(store) {
+		if slices.Contains(item.Tags, tag) {
+			return
+		}
+	}
+	v.SidebarFilter = core.SidebarFilter{Kind: core.FilterAll}
+}
+
+// indexOfItem 返回条目在 core 事实列表中的位置；不存在时为 -1。
+func indexOfItem(store *core.LibraryStore, id string) int {
+	if store == nil {
+		return -1
+	}
+	for i, item := range store.Items() {
+		if item.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// ApplyAnomalyMode 切换原型演练态；演练只影响界面投影，不破坏 core 条目。
+func (v *ViewState) ApplyAnomalyMode(store *core.LibraryStore, mode PrototypeAnomalyMode) {
+	v.AnomalyMode = mode
+	clear(v.relinkedInAnomalyIDs)
+
+	switch mode {
+	case AnomalyNone:
+		store.IsLibraryDisconnected = false
+		store.DisconnectedPathText = ""
+		store.OnboardingErrorMessage = ""
+		v.MainBannerToast = "已恢复正常视图状态"
+
+	case AnomalyEmptyLibrary:
+		store.IsLibraryDisconnected = false
+		store.OnboardingErrorMessage = ""
+		v.SelectedItemID = ""
+		v.QuickLookItemID = ""
+		v.MainBannerToast = "正在演练「空库空态」：切回正常状态即可还原"
+
+	case AnomalyDisconnectedLibrary:
+		store.IsLibraryDisconnected = true
+		if store.CurrentLocation != nil {
+			store.DisconnectedPathText = store.CurrentLocation.RootPath
+		} else {
+			store.DisconnectedPathText = "/Volumes/Samsung-T7/assetry-vault"
+		}
+		v.MainBannerToast = "正在演练「外接盘失联」：绝不静默覆盖或另建空库"
+
+	case AnomalyPermissionDenied:
+		store.IsLibraryDisconnected = false
+		store.OnboardingErrorMessage = "模拟异常：所选目录「/System/Library/ReadOnly」为只读权限，无法写入 assetry.sqlite，请重新选择或授权可写目录。"
+		store.ShowOnboardingWindow = true
+
+	case AnomalyMissingFiles:
+		store.IsLibraryDisconnected = false
+		store.OnboardingErrorMessage = ""
+		for _, item := range v.Items(store) {
+			if item.FileHealth.Missing {
+				v.SelectedItemID = item.ID
+				break
+			}
+		}
+		v.MainBannerToast = "正在演练「原文件缺失」：已保留备注与 OCR 文字，可在右侧检查器点重连"
+
+	case AnomalyOCRProcessing:
+		store.IsLibraryDisconnected = false
+		store.OnboardingErrorMessage = ""
+		for _, item := range v.Items(store) {
+			if item.OCR.Kind == core.OCRStatusProcessing {
+				v.SelectedItemID = item.ID
+				break
+			}
+		}
+		v.MainBannerToast = "正在演练「OCR 识别中」：顶部卡片显示后台识别徽标"
+	}
+}
+
+// relPathFromLibraryRoot 计算库内路径相对库根的 POSIX 风格相对路径。
+func relPathFromLibraryRoot(loc core.LibraryLocation, path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path
+	}
+	rel, err := filepath.Rel(loc.RootPath, abs)
+	if err != nil {
+		return path
+	}
+	return filepath.ToSlash(rel)
+}

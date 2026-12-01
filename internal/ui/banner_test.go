@@ -30,7 +30,7 @@ func TestDeleteBannerAutoDismissesAfterThreeSeconds(t *testing.T) {
 	if outcome := ctrl.store.DeleteItem(item.ID); outcome != core.DeletePerformed {
 		t.Fatalf("删除失败: %v", outcome)
 	}
-	banner := ctrl.store.MainBannerToast
+	banner := ctrl.view.MainBannerToast
 	if banner == "" {
 		t.Fatal("删除成功应有提示条")
 	}
@@ -39,8 +39,8 @@ func TestDeleteBannerAutoDismissesAfterThreeSeconds(t *testing.T) {
 		t.Fatalf("应安排一个自动关闭定时器: %d", len(*pending))
 	}
 	(*pending)[0]()
-	if ctrl.store.MainBannerToast != "" {
-		t.Fatalf("三秒后删除成功提示应自动消失: %q", ctrl.store.MainBannerToast)
+	if ctrl.view.MainBannerToast != "" {
+		t.Fatalf("三秒后删除成功提示应自动消失: %q", ctrl.view.MainBannerToast)
 	}
 }
 
@@ -56,18 +56,18 @@ func TestDeleteBannerOldTimerDoesNotDismissNewToast(t *testing.T) {
 
 	second := ctrl.store.IngestTextOrURL("第二次删除", false)
 	ctrl.store.DeleteItem(second.ID)
-	secondBanner := ctrl.store.MainBannerToast
+	secondBanner := ctrl.view.MainBannerToast
 	ctrl.scheduleDeleteBannerDismiss()
 
 	// 旧定时器先到期，新提示仍在。
 	firstTimer()
-	if ctrl.store.MainBannerToast != secondBanner {
-		t.Fatalf("旧定时器误关了新删除提示: %q", ctrl.store.MainBannerToast)
+	if ctrl.view.MainBannerToast != secondBanner {
+		t.Fatalf("旧定时器误关了新删除提示: %q", ctrl.view.MainBannerToast)
 	}
 	// 新定时器到期，清掉自己的提示。
 	(*pending)[1]()
-	if ctrl.store.MainBannerToast != "" {
-		t.Fatalf("新定时器应关闭新提示: %q", ctrl.store.MainBannerToast)
+	if ctrl.view.MainBannerToast != "" {
+		t.Fatalf("新定时器应关闭新提示: %q", ctrl.view.MainBannerToast)
 	}
 }
 
@@ -79,13 +79,13 @@ func TestDeleteBannerManualDismissInvalidatesTimer(t *testing.T) {
 	ctrl.store.DeleteItem(item.ID)
 	ctrl.scheduleDeleteBannerDismiss()
 	ctrl.dismissBanner()
-	if ctrl.store.MainBannerToast != "" {
+	if ctrl.view.MainBannerToast != "" {
 		t.Fatal("手动关闭应立即清掉提示")
 	}
 	// 手动关闭后又有新提示（非删除），旧定时器不得动它。
-	ctrl.store.MainBannerToast = "其他重要提示"
+	ctrl.view.MainBannerToast = "其他重要提示"
 	(*pending)[0]()
-	if ctrl.store.MainBannerToast != "其他重要提示" {
-		t.Fatalf("手动关闭后的旧定时器误改了新提示: %q", ctrl.store.MainBannerToast)
+	if ctrl.view.MainBannerToast != "其他重要提示" {
+		t.Fatalf("手动关闭后的旧定时器误改了新提示: %q", ctrl.view.MainBannerToast)
 	}
 }

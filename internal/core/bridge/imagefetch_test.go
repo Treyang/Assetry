@@ -684,8 +684,7 @@ func TestClipJSONImageDownloadsIntoRealLibrary(t *testing.T) {
 	if saved.SourceURL != "https://example.com/page" {
 		t.Fatalf("url 列应为来源网页: %q", saved.SourceURL)
 	}
-	backend.store.SearchQuery = "网页下载图"
-	if hits := backend.store.FilteredItems(); len(hits) != 1 || hits[0].ID != saved.ID {
+	if hits := backend.store.FilterItems(core.ItemQuery{Text: "网页下载图"}); len(hits) != 1 || hits[0].ID != saved.ID {
 		t.Fatalf("代下载图片未能按 title 检索: %+v", hits)
 	}
 }

@@ -14,6 +14,7 @@ func TestV01AcceptanceFullFlow(t *testing.T) {
 	}
 
 	store := NewLibraryStore()
+	store.SetNotifier(newRecordNotifier())
 	store.SetTrashService(newTempTrashService(t))
 	defer store.Close()
 
@@ -47,7 +48,7 @@ func TestV01AcceptanceFullFlow(t *testing.T) {
 		paths = append(paths, dst)
 	}
 	items := store.IngestFiles(paths, false)
-	t.Logf("入库后 MainBannerToast=%s NotchStatusHint=%s db=%v", store.MainBannerToast, store.NotchStatusHint, store.db != nil)
+	t.Logf("入库后 MainBannerToast=%s NotchStatusHint=%s db=%v", banner(t, store), notchHint(t, store), store.db != nil)
 	if len(items) != len(samples) {
 		t.Fatalf("入库数量不符: 期望 %d, 实际 %d", len(samples), len(items))
 	}
@@ -85,23 +86,24 @@ func TestV01AcceptanceFullFlow(t *testing.T) {
 	}
 
 	// 5. 搜索 - 文件名
-	store.SearchQuery = "sample"
-	results := store.FilteredItems()
+	q := newTestQuery()
+	q.text = "sample"
+	results := q.items(store)
 	if len(results) < 5 {
 		t.Fatalf("搜索 'sample' 结果不足: %d", len(results))
 	}
 
 	// 6. 搜索 - 中文备注
 	store.UpdateNote(ocrItems[0].ID, "这是资产验收测试")
-	store.SearchQuery = "资产"
-	results = store.FilteredItems()
+	q.text = "资产"
+	results = q.items(store)
 	if len(results) == 0 {
 		t.Fatal("中文搜索 '资产' 无结果")
 	}
 
 	// 7. 搜索 - 单字
-	store.SearchQuery = "资"
-	results = store.FilteredItems()
+	q.text = "资"
+	results = q.items(store)
 	if len(results) == 0 {
 		t.Fatal("单字搜索 '资' 无结果")
 	}
@@ -136,7 +138,7 @@ func TestV01AcceptanceFullFlow(t *testing.T) {
 		t.Fatalf("删除失败: %v", delResult)
 	}
 	if undone := store.UndoLastDelete(); undone == nil {
-		t.Fatalf("撤回失败: MainBannerToast=%s", store.MainBannerToast)
+		t.Fatalf("撤回失败: MainBannerToast=%s", banner(t, store))
 	}
 
 	// 12. 库在线
@@ -147,27 +149,28 @@ func TestV01AcceptanceFullFlow(t *testing.T) {
 	// 13. 持久化 - 关闭重开
 	store.Close()
 	store2 := NewLibraryStore()
+	store2.SetNotifier(newRecordNotifier())
 	store2.SetTrashService(newTempTrashService(t))
 	if !store2.SelectDirectory(libDir, false) {
 		t.Fatalf("重开库失败: %s", store2.OnboardingErrorMessage)
 	}
 	defer store2.Close()
-	store2.SearchQuery = ""
-	reopenItems := store2.FilteredItems()
+	q.text = ""
+	reopenItems := q.items(store2)
 	if len(reopenItems) < 7 {
 		t.Fatalf("重开后条目丢失: 期望 >=7, 实际 %d", len(reopenItems))
 	}
 
 	// 14. 备注搜索持久化
-	store2.SearchQuery = "资产验收"
-	results = store2.FilteredItems()
+	q.text = "资产验收"
+	results = q.items(store2)
 	if len(results) == 0 {
 		t.Fatal("重开后备注搜索 '资产验收' 无结果")
 	}
 
 	// 15. 刘海搜索
-	store2.NotchSearchQuery = "sample"
-	notchResults := store2.NotchFilteredItems()
+	q.notchText = "sample"
+	notchResults := q.notchItems(store2)
 	if len(notchResults) < 5 {
 		t.Fatalf("刘海搜索结果不足: %d", len(notchResults))
 	}

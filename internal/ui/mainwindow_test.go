@@ -65,8 +65,10 @@ func newUITestController(t *testing.T) (*AppController, string) {
 
 	ctrl := &AppController{
 		store:   store,
+		view:    NewViewState(),
 		bitmaps: newBitmapCache(),
 	}
+	store.SetNotifier(ctrl)
 	return ctrl, libDir
 }
 
@@ -112,7 +114,7 @@ func TestM2InPlaceConfirmCardFullyVisibleWithoutScroll(t *testing.T) {
 			}
 			item := created[0]
 			ctrl.store.AddTag(item.ID, "验收")
-			ctrl.store.SelectedItemID = item.ID
+			ctrl.view.SelectedItemID = item.ID
 
 			if outcome := ctrl.store.DeleteItem(item.ID); outcome != core.DeleteNeedsInPlaceConfirm {
 				t.Fatalf("应进入 in_place 待确认态: %v", outcome)
@@ -185,7 +187,7 @@ func TestM2InPlaceConfirmCardFullyVisibleWithoutScroll(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("写入 OCR 失败: %v", err)
 		}
-		ctrl.store.SelectedItemID = item.ID
+		ctrl.view.SelectedItemID = item.ID
 		if outcome := ctrl.store.DeleteItem(item.ID); outcome != core.DeleteNeedsInPlaceConfirm {
 			t.Fatalf("应进入 in_place 待确认态: %v", outcome)
 		}
@@ -248,7 +250,7 @@ func TestM3BannerToastUndoSingleLineAndVisibility(t *testing.T) {
 	if outcome := ctrl.store.DeleteItem(managedItem.ID); outcome != core.DeletePerformed {
 		t.Fatalf("托管删除失败: %v", outcome)
 	}
-	ctrl.store.SelectedItemID = inPlaceItem.ID
+	ctrl.view.SelectedItemID = inPlaceItem.ID
 
 	for _, sz := range []struct{ w, h int }{
 		{MainWindowWidth, MainWindowHeight},
@@ -264,7 +266,7 @@ func TestM3BannerToastUndoSingleLineAndVisibility(t *testing.T) {
 		if !ok {
 			t.Fatalf("窗口 %dx%d 提示条应显示关闭按钮", sz.w, sz.h)
 		}
-		msgRect, ok := tester.Find(ctrl.store.MainBannerToast)
+		msgRect, ok := tester.Find(ctrl.view.MainBannerToast)
 		if !ok {
 			t.Fatalf("窗口 %dx%d 提示条应显示完整文案", sz.w, sz.h)
 		}
@@ -337,8 +339,8 @@ func TestM3BannerToastUndoSingleLineAndVisibility(t *testing.T) {
 	if _, err := os.Stat(inPlacePath); err != nil {
 		t.Fatalf("点击提示条「撤回」后 in_place 原文件应已放回原位: %v", err)
 	}
-	if ctrl.store.SelectedItemID != inPlaceItem.ID {
-		t.Fatalf("撤回恢复的条目不对: got %s want %s", ctrl.store.SelectedItemID, inPlaceItem.ID)
+	if ctrl.view.SelectedItemID != inPlaceItem.ID {
+		t.Fatalf("撤回恢复的条目不对: got %s want %s", ctrl.view.SelectedItemID, inPlaceItem.ID)
 	}
 }
 
@@ -491,7 +493,7 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("设置 OCR failed 状态失败: %v", err)
 		}
-		ctrl.store.SelectedItemID = item.ID
+		ctrl.view.SelectedItemID = item.ID
 
 		tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
 		tester.Frame()
@@ -515,14 +517,14 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 		if err := tester.Click("重试"); err != nil {
 			t.Fatalf("点击「重试」按钮失败: %v", err)
 		}
-		if strings.Contains(ctrl.store.MainBannerToast, "P0 契约桩") {
-			t.Skipf("点击已真实触发 store.RetryOCR，但当前 core 为 P0 契约桩（%s），待 B 槽合流后自动验证 pending 终态", ctrl.store.MainBannerToast)
+		if strings.Contains(ctrl.view.MainBannerToast, "P0 契约桩") {
+			t.Skipf("点击已真实触发 store.RetryOCR，但当前 core 为 P0 契约桩（%s），待 B 槽合流后自动验证 pending 终态", ctrl.view.MainBannerToast)
 		}
 		// RetryOCR 成功时 core 会设「已重新排队识别」成功提示；只有失败 toast 才算重试失败。
-		if strings.Contains(ctrl.store.MainBannerToast, "失败") {
-			t.Fatalf("重试不应报错: toast=%q", ctrl.store.MainBannerToast)
+		if strings.Contains(ctrl.view.MainBannerToast, "失败") {
+			t.Fatalf("重试不应报错: toast=%q", ctrl.view.MainBannerToast)
 		}
-		got := ctrl.store.SelectedItem()
+		got := ctrl.view.SelectedItem(ctrl.store)
 		if got == nil || got.OCR.Kind != core.OCRStatusPending || got.OCR.Attempts != 0 {
 			t.Fatalf("点击「重试」后条目应回到 pending 且 attempts=0: got=%+v", got)
 		}
@@ -565,7 +567,7 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("设置 OCR failed 状态失败: %v", err)
 		}
-		ctrl.store.SelectedItemID = item.ID
+		ctrl.view.SelectedItemID = item.ID
 
 		// 1) 无窗口（mainWin==nil && ocrDispatch==nil）时点击重试：应回 pending 且 pumpOCR 安全不崩溃
 		tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
@@ -576,7 +578,7 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 		if len(queue.retriedIDs) != 1 || queue.retriedIDs[0] != item.ID {
 			t.Fatalf("应调用 RetryOCR(%s): got=%v", item.ID, queue.retriedIDs)
 		}
-		got := ctrl.store.SelectedItem()
+		got := ctrl.view.SelectedItem(ctrl.store)
 		if got == nil || got.OCR.Kind != core.OCRStatusPending || got.OCR.Attempts != 0 {
 			t.Fatalf("点击重试后条目应回到 pending 且 attempts=0: got=%+v", got)
 		}
@@ -612,7 +614,7 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 		if ctrl.ocrInFlight != 0 {
 			t.Fatalf("完成后 ocrInFlight 应归零: got=%d", ctrl.ocrInFlight)
 		}
-		got = ctrl.store.SelectedItem()
+		got = ctrl.view.SelectedItem(ctrl.store)
 		if got == nil || got.OCR.Kind != core.OCRStatusReady || got.OCR.Text != "重试识别出的中文文案" {
 			t.Fatalf("完成后条目应更新为 ready 且含正文: got=%+v", got)
 		}
@@ -1113,24 +1115,24 @@ func TestS5RescanButtonAndOfflineBanner(t *testing.T) {
 		t.Fatalf("点击应触发一次对账: got=%d", reconcileCalls)
 	}
 	wantToast := "重新扫描完成：新增 2、缺失 1、恢复 1、改名 1、更新 3"
-	if ctrl.store.MainBannerToast != wantToast {
-		t.Fatalf("对账汇总横幅文案不符: got=%q want=%q", ctrl.store.MainBannerToast, wantToast)
+	if ctrl.view.MainBannerToast != wantToast {
+		t.Fatalf("对账汇总横幅文案不符: got=%q want=%q", ctrl.view.MainBannerToast, wantToast)
 	}
 
 	nextRes = core.ReconcileResult{}
 	if err := tester.Click("重新扫描"); err != nil {
 		t.Fatalf("二次点击「重新扫描」失败: %v", err)
 	}
-	if ctrl.store.MainBannerToast != "重新扫描完成：资产库已是最新状态" {
-		t.Fatalf("无变化时横幅文案不符: got=%q", ctrl.store.MainBannerToast)
+	if ctrl.view.MainBannerToast != "重新扫描完成：资产库已是最新状态" {
+		t.Fatalf("无变化时横幅文案不符: got=%q", ctrl.view.MainBannerToast)
 	}
 
 	nextErr = errors.New("模拟扫描磁盘 I/O 异常")
 	if err := tester.Click("重新扫描"); err != nil {
 		t.Fatalf("三次点击「重新扫描」失败: %v", err)
 	}
-	if !strings.Contains(ctrl.store.MainBannerToast, "重新扫描失败：模拟扫描磁盘 I/O 异常") {
-		t.Fatalf("普通错误应展示在横幅提示中: got=%q", ctrl.store.MainBannerToast)
+	if !strings.Contains(ctrl.view.MainBannerToast, "重新扫描失败：模拟扫描磁盘 I/O 异常") {
+		t.Fatalf("普通错误应展示在横幅提示中: got=%q", ctrl.view.MainBannerToast)
 	}
 
 	// 2) 真实库离线（不触碰 AnomalyMode）：应展示独立离线横幅且不出现演练恢复按钮
@@ -1143,8 +1145,8 @@ func TestS5RescanButtonAndOfflineBanner(t *testing.T) {
 	if err := tester.Click("重新扫描"); err != nil {
 		t.Fatalf("触发离线扫描失败: %v", err)
 	}
-	if ctrl.store.AnomalyMode != core.AnomalyNone {
-		t.Fatalf("真实离线不应修改原型演练开关 AnomalyMode: got=%s", ctrl.store.AnomalyMode)
+	if ctrl.view.AnomalyMode != AnomalyNone {
+		t.Fatalf("真实离线不应修改原型演练开关 AnomalyMode: got=%s", ctrl.view.AnomalyMode)
 	}
 	tester.Frame()
 	if _, ok := tester.Find("外接盘已拔出，当前库离线只读"); !ok {
@@ -1173,7 +1175,7 @@ func TestS5RescanButtonAndOfflineBanner(t *testing.T) {
 	if _, ok := tester.Find("外接盘已拔出，当前库离线只读"); ok {
 		t.Fatal("恢复在线后离线横幅应消失")
 	}
-	if ctrl.store.MainBannerToast != "重新扫描完成：恢复 1" {
-		t.Fatalf("恢复后横幅应汇总对账结果: got=%q", ctrl.store.MainBannerToast)
+	if ctrl.view.MainBannerToast != "重新扫描完成：恢复 1" {
+		t.Fatalf("恢复后横幅应汇总对账结果: got=%q", ctrl.view.MainBannerToast)
 	}
 }

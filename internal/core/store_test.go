@@ -149,15 +149,16 @@ func TestChineseSearchMatchesOCRAndFilters(t *testing.T) {
 	store := newTestLibraryStore(t)
 	writeSampleItemsIntoLibrary(t, store, time.Now())
 
-	store.SearchQuery = "分布式锁 WAL"
-	got := store.FilteredItems()
+	q := newTestQuery()
+	q.text = "分布式锁 WAL"
+	got := q.items(store)
 	if len(got) != 1 || !strings.Contains(got[0].Title, "任务队列") {
 		t.Fatalf("多关键词中文 + OCR 搜索未精确命中: %+v", got)
 	}
 
-	store.SearchQuery = ""
-	store.SidebarFilter = SidebarFilter{Kind: FilterUntagged}
-	untagged := store.FilteredItems()
+	q.text = ""
+	q.filter = SidebarFilter{Kind: FilterUntagged}
+	untagged := q.items(store)
 	if len(untagged) != store.UntaggedCount() || len(untagged) == 0 {
 		t.Fatalf("未打标筛选数量异常: got %d want %d", len(untagged), store.UntaggedCount())
 	}
@@ -167,9 +168,9 @@ func TestChineseSearchMatchesOCRAndFilters(t *testing.T) {
 		}
 	}
 
-	store.SidebarFilter = SidebarFilter{Kind: FilterAll}
-	store.SearchQuery = "绝不可能命中的随机串9988"
-	if len(store.FilteredItems()) != 0 {
+	q.filter = SidebarFilter{Kind: FilterAll}
+	q.text = "绝不可能命中的随机串9988"
+	if len(q.items(store)) != 0 {
 		t.Fatal("不匹配关键词应返回空切片")
 	}
 }
@@ -191,8 +192,8 @@ func TestIngestionGuardsAndUndo(t *testing.T) {
 	if created := store.IngestFiles([]string{zeroFile, subDir}, true); len(created) != 0 {
 		t.Fatalf("无效输入不应创建卡片: %+v", created)
 	}
-	if store.TotalCount() != base || !strings.Contains(store.NotchStatusHint, "未发现有效文件") {
-		t.Fatalf("无效文件提示异常: count=%d hint=%q", store.TotalCount(), store.NotchStatusHint)
+	if store.TotalCount() != base || !strings.Contains(notchHint(t, store), "未发现有效文件") {
+		t.Fatalf("无效文件提示异常: count=%d hint=%q", store.TotalCount(), notchHint(t, store))
 	}
 
 	// 空剪贴板温和提示
@@ -205,12 +206,12 @@ func TestIngestionGuardsAndUndo(t *testing.T) {
 	if link == nil || link.Kind != AssetKindLink {
 		t.Fatalf("合法链接未识别为 link: %+v", link)
 	}
-	if store.NotchState.Kind != NotchOrganizeToast || store.NotchState.OrganizeItemID != link.ID {
-		t.Fatalf("刘海未切入整理小条: %+v", store.NotchState)
+	if got := notchHint(t, store); got != "" {
+		t.Fatalf("收容成功后顶部提示应清空: %q", got)
 	}
 	store.UndoJustCapturedItem(link.ID)
-	if store.TotalCount() != base || store.NotchState.Kind != NotchExpanded {
-		t.Fatalf("整理小条撤回失败: count=%d state=%+v", store.TotalCount(), store.NotchState)
+	if store.TotalCount() != base {
+		t.Fatalf("整理小条撤回失败: count=%d", store.TotalCount())
 	}
 
 	// 真实文件入库 -> 删除 -> 一步撤回
@@ -234,58 +235,28 @@ func TestIngestionGuardsAndUndo(t *testing.T) {
 	}
 }
 
-func TestNotchPinAndAnomalyRecovery(t *testing.T) {
+func TestRelinkMissingFileRefreshesFacts(t *testing.T) {
 	root := t.TempDir()
 	store := newTestLibraryStore(t)
 	writeSampleItemsIntoLibrary(t, store, time.Now())
-	base := store.TotalCount()
-	if base != 10 {
-		t.Fatalf("示例夹具应写入 10 条: got %d", base)
+	if store.TotalCount() != 10 {
+		t.Fatalf("示例夹具应写入 10 条: got %d", store.TotalCount())
 	}
 
-	store.ExpandNotch()
-	if store.NotchState.Kind != NotchExpanded {
-		t.Fatal("刘海应展开")
-	}
-	store.ToggleNotchPin()
-	store.CollapseNotchIfUnpinned()
-	if store.NotchState.Kind != NotchExpanded {
-		t.Fatal("钉住状态下移出不应收起")
-	}
-	store.ForceCollapseNotch()
-	if store.NotchState.Kind != NotchCollapsed || store.IsNotchPinned {
-		t.Fatal("强制收起应解除钉住并收起")
-	}
-
-	store.ApplyAnomalyMode(AnomalyEmptyLibrary)
-	if store.TotalCount() != 0 {
-		t.Fatal("空库演练应返回 0 条")
-	}
-	store.ApplyAnomalyMode(AnomalyNone)
-	if store.TotalCount() != base {
-		t.Fatal("切回正常态应无损恢复底层数据")
-	}
-
-	// 原文件缺失演练 -> 重连真实文件恢复
-	store.ApplyAnomalyMode(AnomalyMissingFiles)
-	var missingID string
-	for _, it := range store.Items() {
-		if it.FileHealth.Missing {
-			missingID = it.ID
-			break
-		}
-	}
-	if missingID == "" {
-		t.Fatal("原文件缺失演练未标出缺失条目")
-	}
+	item := store.Items()[0]
 	replacement := filepath.Join(root, "recovered.png")
 	_ = os.WriteFile(replacement, []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}, 0o644)
-	if !store.RelinkMissingFile(missingID, replacement) {
+	if !store.RelinkMissingFile(item.ID, replacement) {
 		t.Fatal("重连真实文件失败")
 	}
-	for _, it := range store.Items() {
-		if it.ID == missingID && (it.FileHealth.Missing || it.LocalFilePath != replacement) {
-			t.Fatalf("重连后状态未刷新: %+v", it)
-		}
+	updated, ok := store.ItemByID(item.ID)
+	if !ok {
+		t.Fatalf("重连后条目丢失: %s", item.ID)
+	}
+	if updated.LocalFilePath != replacement || updated.FileHealth.Missing {
+		t.Fatalf("重连后状态未刷新: %+v", updated)
+	}
+	if updated.SizeBytes <= 0 {
+		t.Fatalf("重连后应回填文件字节数: %+v", updated)
 	}
 }

@@ -90,7 +90,7 @@ func s5IngestInPlaceFile(t *testing.T, store *LibraryStore, relPath string, data
 	}
 	created := store.IngestFiles([]string{abs}, false)
 	if len(created) != 1 {
-		t.Fatalf("in_place 收容失败: %s", store.MainBannerToast)
+		t.Fatalf("in_place 收容失败: %s", banner(t, store))
 	}
 	if created[0].Storage != "in_place" {
 		t.Fatalf("库内文件应为 in_place: got %q", created[0].Storage)
@@ -110,7 +110,7 @@ func TestS5NextThumbJobClaimsPendingFiles(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 		if item == nil {
-			t.Fatalf("第 %d 张测试图入库失败: %s", i+1, store.MainBannerToast)
+			t.Fatalf("第 %d 张测试图入库失败: %s", i+1, banner(t, store))
 		}
 		wantIDs = append(wantIDs, item.ID)
 		clock = clock.Add(time.Second)
@@ -122,7 +122,7 @@ func TestS5NextThumbJobClaimsPendingFiles(t *testing.T) {
 	// link / note 不在缩略图范围内：队列不派发，重读后装饰为 not_applicable
 	note := store.IngestTextOrURL("这条纯文字笔记不应进入缩略图队列", false)
 	if note == nil {
-		t.Fatalf("文字条目入库失败: %s", store.MainBannerToast)
+		t.Fatalf("文字条目入库失败: %s", banner(t, store))
 	}
 	clock = clock.Add(time.Second)
 
@@ -189,7 +189,7 @@ func TestS5ThumbQueueMarksClaimedItemsProcessing(t *testing.T) {
 	store := newTestLibraryStore(t)
 	for i := 0; i < 3; i++ {
 		if item := store.IngestImageBytes(s4PNGBytes(), ".png", false); item == nil {
-			t.Fatalf("第 %d 张测试图入库失败: %s", i+1, store.MainBannerToast)
+			t.Fatalf("第 %d 张测试图入库失败: %s", i+1, banner(t, store))
 		}
 	}
 	if got := store.PendingThumbCount(); got != 3 {
@@ -229,7 +229,7 @@ func TestS5CompleteThumbPromotesTmpToFinal(t *testing.T) {
 	store := newTestLibraryStore(t)
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	client := &s5ThumbClient{}
 	store.SetThumbClient(client)
@@ -282,7 +282,7 @@ func TestS5ThumbFailureRetriesOnceThenFailed(t *testing.T) {
 	store := newTestLibraryStore(t)
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	store.SetThumbClient(&s5ThumbClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
 		// Helper 失败时不产出任何文件
@@ -308,8 +308,8 @@ func TestS5ThumbFailureRetriesOnceThenFailed(t *testing.T) {
 	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusFailed) {
 		t.Fatalf("数据库状态应为 failed: got %q", got)
 	}
-	if !strings.Contains(store.MainBannerToast, "缩略图生成失败") {
-		t.Fatalf("最终失败应如实提示原因: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), "缩略图生成失败") {
+		t.Fatalf("最终失败应如实提示原因: %q", banner(t, store))
 	}
 
 	// 手动重试：预算清零，下一轮失败仍先回 pending
@@ -346,7 +346,7 @@ func TestS5InterruptedThumbClaimResetsToPending(t *testing.T) {
 	root := store.CurrentLocation.RootPath
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	if _, ok, err := store.NextThumbJob(); err != nil || !ok {
 		t.Fatalf("首次领取失败: ok=%v err=%v", ok, err)
@@ -380,7 +380,7 @@ func TestS5CompleteThumbDiscardsDeletedItemResult(t *testing.T) {
 	store := newTestLibraryStore(t)
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	store.SetThumbClient(&s5ThumbClient{})
 	job, ok, err := store.NextThumbJob()
@@ -389,7 +389,7 @@ func TestS5CompleteThumbDiscardsDeletedItemResult(t *testing.T) {
 	}
 	// worker 在飞时用户删除了这条记录
 	if outcome := store.DeleteItem(item.ID); outcome != DeletePerformed {
-		t.Fatalf("删除测试条目失败: outcome=%d %s", outcome, store.MainBannerToast)
+		t.Fatalf("删除测试条目失败: outcome=%d %s", outcome, banner(t, store))
 	}
 	// 替身按正常路径写出 .tmp，再让结果回来
 	ctx, cancel := store.ThumbContext()
@@ -420,7 +420,7 @@ func TestS5ThumbQueueBlocksReadOnlyLibrary(t *testing.T) {
 	store := newTestLibraryStore(t)
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	job, ok, err := store.NextThumbJob()
 	if err != nil || !ok {
@@ -465,7 +465,7 @@ func TestS5CompleteThumbFallsBackToPendingWhenReadyWriteFails(t *testing.T) {
 	store := newTestLibraryStore(t)
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	store.SetThumbClient(&s5ThumbClient{})
 
@@ -544,15 +544,15 @@ func TestS5ResetInterruptedThumbCoversAllProcessingRows(t *testing.T) {
 	store := newTestLibraryStore(t)
 	image := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if image == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	note := store.IngestTextOrURL("这条文字条目理论上永远不该进入缩略图队列", false)
 	if note == nil {
-		t.Fatalf("文字条目入库失败: %s", store.MainBannerToast)
+		t.Fatalf("文字条目入库失败: %s", banner(t, store))
 	}
 	softDeleted := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if softDeleted == nil {
-		t.Fatalf("第二张测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("第二张测试图入库失败: %s", banner(t, store))
 	}
 
 	// 用真实领取制造一条正常的 processing
@@ -562,7 +562,7 @@ func TestS5ResetInterruptedThumbCoversAllProcessingRows(t *testing.T) {
 	// 另外构造两种「万一真的卡住」的边界态：非适用条目的 processing、软删除行的 processing
 	s5ExecSQL(t, store, `UPDATE items SET thumb_status = ? WHERE id = ?`, string(OCRStatusProcessing), parseDBID(note.ID))
 	if outcome := store.DeleteItem(softDeleted.ID); outcome != DeletePerformed {
-		t.Fatalf("删除测试条目失败: outcome=%d %s", outcome, store.MainBannerToast)
+		t.Fatalf("删除测试条目失败: outcome=%d %s", outcome, banner(t, store))
 	}
 	s5ExecSQL(t, store, `UPDATE items SET thumb_status = ? WHERE id = ?`, string(OCRStatusProcessing), parseDBID(softDeleted.ID))
 
@@ -703,7 +703,7 @@ func TestS5ThumbRevisionAdvancesOnRenameAndRelink(t *testing.T) {
 
 	s5IngestInPlaceFile(t, store, "重连目标.png", s4PNGBytes())
 	if !store.RelinkMissingFile(id, filepath.Join(loc.RootPath, "重连目标.png")) {
-		t.Fatalf("重连失败: %s", store.MainBannerToast)
+		t.Fatalf("重连失败: %s", banner(t, store))
 	}
 	if afterRelink := store.itemRevision(id); afterRelink <= afterRename {
 		t.Fatalf("重连后版本号必须前进: before=%d after=%d", afterRename, afterRelink)
@@ -716,7 +716,7 @@ func TestS5ThumbResultFromPreviousClaimDiscarded(t *testing.T) {
 	store := newTestLibraryStore(t)
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 
 	jobOld, ok, err := store.NextThumbJob()

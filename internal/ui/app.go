@@ -67,6 +67,7 @@ type LaunchOptions struct {
 type AppController struct {
 	opts    LaunchOptions
 	store   *core.LibraryStore
+	view    *ViewState
 	bitmaps *bitmapCache
 
 	onboardingWin *mygo.Window
@@ -123,8 +124,10 @@ func Run(opts LaunchOptions) error {
 	ctrl := &AppController{
 		opts:    opts,
 		store:   core.NewLibraryStore(),
+		view:    NewViewState(),
 		bitmaps: newBitmapCache(),
 	}
+	ctrl.store.SetNotifier(ctrl)
 
 	// 遵循已拍板 2B：关闭所有主窗口后不退出应用，保持 Dock 图标且顶部刘海持续常驻
 	mygo.App.OnWindowAllClosed(func() {})
@@ -154,8 +157,8 @@ func Run(opts LaunchOptions) error {
 		}
 
 		if opts.ExpandNotchOnLaunch {
-			ctrl.store.IsNotchPinned = true
-			ctrl.store.ExpandNotch()
+			ctrl.view.IsNotchPinned = true
+			ctrl.view.ExpandNotch(ctrl.store)
 			ctrl.syncNotchWindowBounds()
 		}
 		ctrl.notchWin.ShowInactive()
@@ -163,6 +166,17 @@ func Run(opts LaunchOptions) error {
 	})
 
 	return mygo.App.Run()
+}
+
+// Notice 实现 core.Notifier：把 core 的通知写入视图状态并触发重绘。
+// 删除成功提示的 3 秒自动关闭仍由删除调用点显式 scheduleDeleteBannerDismiss 安排，
+// 以便沿用既有的递增令牌防误关机制。
+func (a *AppController) Notice(n core.Notice) {
+	if a.view == nil {
+		return
+	}
+	a.view.ApplyNotice(n)
+	a.invalidateAll()
 }
 
 func (a *AppController) setupAppMenu() {
@@ -187,7 +201,7 @@ func (a *AppController) setupAppMenu() {
 
 func (a *AppController) setupWindows() {
 	// 1. 顶部刘海悬浮操作盘（Frameless + Transparent + Panel + AlwaysOnTop）
-	nb := notchWindowBounds(a.store.NotchState.Kind)
+	nb := notchWindowBounds(a.view.NotchState.Kind)
 	a.notchWin = mygo.NewWindow(mygo.WindowOptions{
 		Title:         "assetry-notch",
 		X:             nb.X,
@@ -297,9 +311,60 @@ func (a *AppController) onLibraryBound() {
 	}
 	a.showMainWindow()
 	a.syncNotchWindowBounds()
+	a.view.SyncSelectionAfterReload(a.store)
 	a.invalidateAll()
 	a.pumpOCR()
 	a.pumpThumb()
+}
+
+// selectLibrary 绑定资产库：成功后同步选中项并重新加载界面；挂载尝试失败时清空选中项。
+func (a *AppController) selectLibrary(path string, allowNonEmptyDirectly bool) bool {
+	before := a.store.CurrentLocation
+	ok := a.store.SelectDirectory(path, allowNonEmptyDirectly)
+	if ok {
+		a.view.AnomalyMode = AnomalyNone
+		a.onLibraryBound()
+		return true
+	}
+	if a.store.CurrentLocation != before {
+		// 目录已通过校验并尝试挂载（数据库损坏等），原选中项不再可信。
+		a.view.SelectedItemID = ""
+	}
+	a.invalidateAll()
+	return false
+}
+
+// createRecommendedSubfolderAndBind 在非空父目录下创建推荐子目录并挂载。
+func (a *AppController) createRecommendedSubfolderAndBind(parentPath string) bool {
+	before := a.store.CurrentLocation
+	ok := a.store.CreateRecommendedSubfolderAndBind(parentPath)
+	if ok {
+		a.view.AnomalyMode = AnomalyNone
+		a.onLibraryBound()
+		return true
+	}
+	if a.store.CurrentLocation != before {
+		a.view.SelectedItemID = ""
+	}
+	a.invalidateAll()
+	return false
+}
+
+// afterIngest 在收容成功后同步选中项与顶部面板状态。
+func (a *AppController) afterIngest(item *core.AssetItem, fromNotch bool) {
+	if item == nil {
+		return
+	}
+	a.view.AfterIngest(*item, fromNotch)
+}
+
+// relinkItem 重新关联缺失条目，并记录演练期间的已重连状态。
+func (a *AppController) relinkItem(itemID, path string) bool {
+	if !a.store.RelinkMissingFile(itemID, path) {
+		return false
+	}
+	a.view.AfterRelink(itemID)
+	return true
 }
 
 // ocrQueue 返回 OCR 队列后端；生产默认始终直连 *core.LibraryStore。
@@ -341,7 +406,7 @@ func (a *AppController) retryItemOCR(itemID string) {
 	}
 	if err := a.ocrQueue().RetryOCR(itemID); err != nil {
 		log.Printf("assetry/ocr: RetryOCR(%s) failed: %v", itemID, err)
-		a.store.MainBannerToast = "重试 OCR 失败：" + err.Error()
+		a.view.MainBannerToast = "重试 OCR 失败：" + err.Error()
 		a.invalidateAll()
 		return
 	}
@@ -397,7 +462,7 @@ func (a *AppController) pumpOCR() {
 				if gen == a.ocrGeneration {
 					if err := a.ocrQueue().CompleteOCR(job, res, runErr); err != nil {
 						log.Printf("assetry/ocr: CompleteOCR(%s) failed: %v", job.ItemID, err)
-						a.store.MainBannerToast = "保存 OCR 结果失败：" + err.Error()
+						a.view.MainBannerToast = "保存 OCR 结果失败：" + err.Error()
 					}
 					a.invalidateAll()
 				}
@@ -498,7 +563,7 @@ func (a *AppController) rescanLibrary() {
 		return
 	}
 	if !a.store.HasActiveLibrary() {
-		a.store.MainBannerToast = "尚未绑定资产库，请先选择本地资产库文件夹"
+		a.view.MainBannerToast = "尚未绑定资产库，请先选择本地资产库文件夹"
 		a.invalidateAll()
 		return
 	}
@@ -510,16 +575,17 @@ func (a *AppController) rescanLibrary() {
 	if err != nil {
 		if a.store.IsLibraryDisconnected {
 			// 库根不可达（errLibraryOffline）时由离线横幅接管展示，不再按普通失败报错
-			a.store.MainBannerToast = "外接盘已拔出，当前库离线只读"
+			a.view.MainBannerToast = "外接盘已拔出，当前库离线只读"
 			a.invalidateAll()
 			return
 		}
 		log.Printf("assetry/reconcile: Reconcile failed: %v", err)
-		a.store.MainBannerToast = "重新扫描失败：" + err.Error()
+		a.view.MainBannerToast = "重新扫描失败：" + err.Error()
 		a.invalidateAll()
 		return
 	}
-	a.store.MainBannerToast = formatReconcileBanner(res)
+	a.view.SyncSelectionAfterReload(a.store)
+	a.view.MainBannerToast = formatReconcileBanner(res)
 	a.invalidateAll()
 	a.pumpOCR()
 	a.pumpThumb()
@@ -549,16 +615,16 @@ func formatReconcileBanner(res core.ReconcileResult) string {
 }
 
 func (a *AppController) toggleNotchPreview() {
-	if a.store.NotchState.Kind == core.NotchCollapsed {
+	if a.view.NotchState.Kind == NotchCollapsed {
 		if !a.store.HasActiveLibrary() {
 			a.openOnboardingWindow()
 			return
 		}
-		a.store.IsNotchPinned = true
-		a.store.ExpandNotch()
+		a.view.IsNotchPinned = true
+		a.view.ExpandNotch(a.store)
 	} else {
 		a.organizeEditor = organizeEditorNone
-		a.store.ForceCollapseNotch()
+		a.view.ForceCollapseNotch()
 		if a.notchWin != nil {
 			a.notchWin.Blur()
 		}
@@ -571,7 +637,7 @@ func (a *AppController) syncNotchWindowBounds() {
 	if a.notchWin == nil {
 		return
 	}
-	b := notchWindowBounds(a.store.NotchState.Kind)
+	b := notchWindowBounds(a.view.NotchState.Kind)
 	applyNotchWindowTopmost(a.notchWin, b)
 	a.notchWin.Invalidate()
 }
@@ -618,11 +684,7 @@ func (a *AppController) chooseLibraryFolderAsync() {
 		}
 		if a.onboardingWin != nil {
 			a.onboardingWin.Update(func() {
-				if a.store.SelectDirectory(paths[0], false) {
-					a.onLibraryBound()
-				} else {
-					a.invalidateAll()
-				}
+				a.selectLibrary(paths[0], false)
 			})
 		}
 	}()
@@ -653,7 +715,10 @@ func (a *AppController) importFilesAsync(fromNotch bool) {
 		}
 		if target != nil {
 			target.Update(func() {
-				a.store.IngestFiles(paths, fromNotch)
+				created := a.store.IngestFiles(paths, fromNotch)
+				if len(created) > 0 {
+					a.afterIngest(&created[0], fromNotch)
+				}
 				a.syncNotchWindowBounds()
 				a.invalidateAll()
 				a.pumpOCR()
@@ -675,7 +740,7 @@ func (a *AppController) relinkMissingFileAsync(itemID string) {
 		}
 		if a.mainWin != nil {
 			a.mainWin.Update(func() {
-				a.store.RelinkMissingFile(itemID, paths[0])
+				a.relinkItem(itemID, paths[0])
 				a.invalidateAll()
 			})
 		}
@@ -686,7 +751,7 @@ func (a *AppController) revealCurrentLibraryInFinder() {
 	if a.store.CurrentLocation != nil {
 		mygo.Shell.ShowItemInFolder(a.store.CurrentLocation.RootPath)
 	} else {
-		a.store.MainBannerToast = "尚未绑定资产库，点击左上角库名选择并绑定本地文件夹"
+		a.view.MainBannerToast = "尚未绑定资产库，点击左上角库名选择并绑定本地文件夹"
 	}
 }
 
@@ -707,7 +772,7 @@ func (a *AppController) pasteClipboardIntoLibrary(fromNotch bool) {
 		}
 	}
 
-	a.store.IngestClipboard(payload, fromNotch)
+	a.afterIngest(a.store.IngestClipboard(payload, fromNotch), fromNotch)
 	a.syncNotchWindowBounds()
 	a.invalidateAll()
 	a.pumpOCR()
@@ -716,7 +781,10 @@ func (a *AppController) pasteClipboardIntoLibrary(fromNotch bool) {
 
 func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
 	if paths, err := drop.Data.Files(); err == nil && len(paths) > 0 {
-		a.store.IngestFiles(paths, fromNotch)
+		created := a.store.IngestFiles(paths, fromNotch)
+		if len(created) > 0 {
+			a.afterIngest(&created[0], fromNotch)
+		}
 		a.syncNotchWindowBounds()
 		a.invalidateAll()
 		a.pumpOCR()
@@ -725,7 +793,7 @@ func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
 	}
 	// 浏览器拖入的图片只有字节、没有本地路径：直接以字节入库
 	if pngBytes, err := drop.Data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 {
-		a.store.IngestImageBytes(pngBytes, ".png", fromNotch)
+		a.afterIngest(a.store.IngestImageBytes(pngBytes, ".png", fromNotch), fromNotch)
 		a.syncNotchWindowBounds()
 		a.invalidateAll()
 		a.pumpOCR()
@@ -733,19 +801,19 @@ func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
 		return
 	}
 	if urls, err := drop.Data.URLs(); err == nil && len(urls) > 0 {
-		a.store.IngestTextOrURL(urls[0], fromNotch)
+		a.afterIngest(a.store.IngestTextOrURL(urls[0], fromNotch), fromNotch)
 		a.syncNotchWindowBounds()
 		a.invalidateAll()
 		return
 	}
 	if b, err := drop.Data.Read(transfer.Text); err == nil && strings.TrimSpace(string(b)) != "" {
-		a.store.IngestTextOrURL(string(b), fromNotch)
+		a.afterIngest(a.store.IngestTextOrURL(string(b), fromNotch), fromNotch)
 		a.syncNotchWindowBounds()
 		a.invalidateAll()
 		return
 	}
 	if fromNotch {
-		a.store.ExitNotchDropTarget()
+		a.view.ExitNotchDropTarget()
 		a.syncNotchWindowBounds()
 	}
 }
@@ -783,7 +851,7 @@ func (a *AppController) copyStringToClipboard(text, key string) {
 func (a *AppController) markCopied(key, toast string) {
 	a.copiedTag = key
 	a.copiedUntil = time.Now().Add(1400 * time.Millisecond)
-	a.store.MainBannerToast = toast
+	a.view.MainBannerToast = toast
 	a.invalidateAll()
 }
 

@@ -74,8 +74,8 @@ func (a *AppController) renderNotchView(c *ui.Context) {
 	root := ui.Column(c).Fill().AlignItems(ui.Center).Background(ui.Transparent)
 
 	if _, over := ui.DataDragOver(root, notchDropOpts); over {
-		if a.store.NotchState.Kind != core.NotchDropTarget {
-			a.store.EnterNotchDropTarget()
+		if a.view.NotchState.Kind != NotchDropTarget {
+			a.view.EnterNotchDropTarget(a.store)
 			a.syncNotchWindowBounds()
 		}
 	}
@@ -88,14 +88,14 @@ func (a *AppController) renderNotchView(c *ui.Context) {
 	a.handleNotchHoverState(c, hovered)
 
 	root.Children(func() {
-		switch a.store.NotchState.Kind {
-		case core.NotchCollapsed:
+		switch a.view.NotchState.Kind {
+		case NotchCollapsed:
 			a.renderNotchCollapsedPill(c)
-		case core.NotchExpanded:
+		case NotchExpanded:
 			a.renderNotchExpandedPanel(c)
-		case core.NotchDropTarget:
+		case NotchDropTarget:
 			a.renderNotchDropTargetPanel(c)
-		case core.NotchOrganizeToast:
+		case NotchOrganizeToast:
 			a.renderNotchOrganizeToast(c)
 		}
 	})
@@ -105,14 +105,14 @@ func (a *AppController) handleNotchHoverState(c *ui.Context, hovered bool) {
 	now := c.Now()
 	if hovered {
 		a.notchLeaveAt = time.Time{}
-		if a.store.NotchState.Kind == core.NotchCollapsed {
+		if a.view.NotchState.Kind == NotchCollapsed {
 			if a.notchHoverAt.IsZero() {
 				a.notchHoverAt = now
 			}
 			elapsed := now.Sub(a.notchHoverAt)
 			if elapsed >= 200*time.Millisecond {
 				a.notchHoverAt = time.Time{}
-				a.store.ExpandNotch()
+				a.view.ExpandNotch(a.store)
 				a.syncNotchWindowBounds()
 			} else {
 				c.After(200*time.Millisecond - elapsed)
@@ -123,12 +123,12 @@ func (a *AppController) handleNotchHoverState(c *ui.Context, hovered bool) {
 
 	// 鼠标移出面板
 	a.notchHoverAt = time.Time{}
-	if a.store.NotchState.Kind == core.NotchCollapsed || a.store.IsNotchPinned {
+	if a.view.NotchState.Kind == NotchCollapsed || a.view.IsNotchPinned {
 		a.notchLeaveAt = time.Time{}
 		return
 	}
 	delay := 180 * time.Millisecond
-	if a.store.IsNotchSearchExpanded || a.store.IsNotchQuickTextOpen || a.organizeEditor != organizeEditorNone {
+	if a.view.IsNotchSearchExpanded || a.view.IsNotchQuickTextOpen || a.organizeEditor != organizeEditorNone {
 		delay = 360 * time.Millisecond
 	}
 	if a.notchLeaveAt.IsZero() {
@@ -139,7 +139,7 @@ func (a *AppController) handleNotchHoverState(c *ui.Context, hovered bool) {
 	if now.Sub(a.notchLeaveAt) >= delay {
 		a.notchLeaveAt = time.Time{}
 		a.organizeEditor = organizeEditorNone
-		a.store.CollapseNotchIfUnpinned()
+		a.view.CollapseNotchIfUnpinned()
 		a.syncNotchWindowBounds()
 		if a.notchWin != nil {
 			a.notchWin.Blur()
@@ -154,7 +154,7 @@ func (a *AppController) renderNotchCollapsedPill(c *ui.Context) {
 	zone := ui.Column(c.Key("notch-pill-zone")).Size(float32(NotchCollapsedW), float32(NotchCollapsedH)).
 		AlignItems(ui.Center).Padding(1, 0, 0, 0).Cursor(ui.CursorPointer)
 	if zone.Clicked() {
-		a.store.ExpandNotch()
+		a.view.ExpandNotch(a.store)
 		a.syncNotchWindowBounds()
 	}
 	zone.Children(func() {
@@ -200,12 +200,12 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 
 			ui.Box(c).Grow(1)
 
-			if a.store.NotchStatusHint != "" {
-				ui.Text(c, a.store.NotchStatusHint).FontSize(10.5).TextColor(ui.Hex("#A7F3D0")).MaxWidth(240).NoWrap()
+			if a.view.NotchStatusHint != "" {
+				ui.Text(c, a.view.NotchStatusHint).FontSize(10.5).TextColor(ui.Hex("#A7F3D0")).MaxWidth(240).NoWrap()
 			}
 
-			a.renderNotchTopButton(c, "pin", "钉", a.store.IsNotchPinned, "钉住 / 取消钉住刘海面板", func() {
-				a.store.ToggleNotchPin()
+			a.renderNotchTopButton(c, "pin", "钉", a.view.IsNotchPinned, "钉住 / 取消钉住刘海面板", func() {
+				a.view.ToggleNotchPin()
 			})
 			a.renderNotchTopButton(c, "main", "主窗", false, "打开 assetry 主窗口", func() {
 				a.openPrimarySurface()
@@ -216,7 +216,7 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 		})
 
 		// 第 2 行：已拍板 1A 精简 3 键（粘贴剪贴板 / 记一条文字或链接 / 选文件导入）
-		if a.store.IsNotchQuickTextOpen {
+		if a.view.IsNotchQuickTextOpen {
 			a.renderNotchQuickTextComposer(c)
 		} else {
 			ui.Row(c).FillWidth().Height(68).Gap(8).Children(func() {
@@ -225,8 +225,8 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 				})
 				a.renderNotchActionCard(c, "note", "记一条文字 / 链接", "文字", "随手记 Prompt、灵感或网址", func() {
 					a.notchQuickDraft = ""
-					a.store.IsNotchSearchExpanded = false
-					a.store.IsNotchQuickTextOpen = true
+					a.view.IsNotchSearchExpanded = false
+					a.view.IsNotchQuickTextOpen = true
 					if a.notchWin != nil {
 						a.notchWin.Focus()
 					}
@@ -239,24 +239,24 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 
 		// 第 3 行：筛选胶囊与原地青绿搜索框（保持面板总高 252 pt 不变）
 		ui.Row(c).FillWidth().Height(24).AlignItems(ui.Center).Gap(8).Children(func() {
-			a.renderNotchFilterPill(c, "recent", "最近收集", !a.store.NotchFilterUntagged, func() {
-				a.store.NotchFilterUntagged = false
+			a.renderNotchFilterPill(c, "recent", "最近收集", !a.view.NotchFilterUntagged, func() {
+				a.view.NotchFilterUntagged = false
 			})
-			a.renderNotchFilterPill(c, "untagged", fmt.Sprintf("未打标 (%d)", a.store.UntaggedCount()), a.store.NotchFilterUntagged, func() {
-				a.store.NotchFilterUntagged = true
+			a.renderNotchFilterPill(c, "untagged", fmt.Sprintf("未打标 (%d)", a.view.UntaggedCount(a.store)), a.view.NotchFilterUntagged, func() {
+				a.view.NotchFilterUntagged = true
 			})
 
-			if a.store.IsNotchSearchExpanded {
+			if a.view.IsNotchSearchExpanded {
 				ui.Row(c.Key("notch-search-box")).Width(248).Height(24).Padding(0, 8).Gap(6).AlignItems(ui.Center).
 					Radius(7).Background(ui.Hex("#101818")).Border(1.2, ColorNotchTeal).Children(func() {
 					ui.Text(c, "搜").FontSize(10.5).Bold().TextColor(ColorNotchTeal)
-					inp := ui.TextInput(c.Key("notch-search-input"), &a.store.NotchSearchQuery).
+					inp := ui.TextInput(c.Key("notch-search-input"), &a.view.NotchSearchQuery).
 						Placeholder("搜索标题、标签或图中文字…").FontSize(11).Grow(1).AutoFocus()
 					_ = inp
 					closeBtn := ui.Box(c.Key("notch-search-close")).Padding(2, 4).Cursor(ui.CursorPointer)
 					if closeBtn.Clicked() {
-						a.store.NotchSearchQuery = ""
-						a.store.IsNotchSearchExpanded = false
+						a.view.NotchSearchQuery = ""
+						a.view.IsNotchSearchExpanded = false
 					}
 					closeBtn.Children(func() {
 						ui.Text(c, "收起").FontSize(10).TextColor(ColorNotchWhite.Alpha(0.68))
@@ -266,8 +266,8 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 				sBtn := ui.Row(c.Key("notch-search-open")).Height(22).Padding(0, 10).Gap(4).AlignItems(ui.Center).
 					Radius(11).Background(ColorNotchWhite.Alpha(0.10)).Cursor(ui.CursorPointer)
 				if sBtn.Clicked() {
-					a.store.IsNotchQuickTextOpen = false
-					a.store.IsNotchSearchExpanded = true
+					a.view.IsNotchQuickTextOpen = false
+					a.view.IsNotchSearchExpanded = true
 					if a.notchWin != nil {
 						a.notchWin.Focus()
 					}
@@ -284,7 +284,7 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 				a.openPrimarySurface()
 			}
 			allBtn.Children(func() {
-				ui.Text(c, fmt.Sprintf("全部 %d ›", a.store.TotalCount())).FontSize(11).TextColor(ColorNotchWhite.Alpha(0.7))
+				ui.Text(c, fmt.Sprintf("全部 %d ›", a.view.TotalCount(a.store))).FontSize(11).TextColor(ColorNotchWhite.Alpha(0.7))
 			})
 		})
 
@@ -355,7 +355,7 @@ func (a *AppController) renderNotchQuickTextComposer(c *ui.Context) {
 			cancelBtn := ui.Box(c.Key("nq-cancel")).FillWidth().Height(24).Radius(7).Background(ColorNotchWhite.Alpha(0.10)).Center().Cursor(ui.CursorPointer)
 			if cancelBtn.Clicked() {
 				a.notchQuickDraft = ""
-				a.store.IsNotchQuickTextOpen = false
+				a.view.IsNotchQuickTextOpen = false
 			}
 			cancelBtn.Children(func() {
 				ui.Text(c, "取消").FontSize(11).TextColor(ColorNotchWhite.Alpha(0.75))
@@ -365,7 +365,8 @@ func (a *AppController) renderNotchQuickTextComposer(c *ui.Context) {
 }
 
 func (a *AppController) submitNotchQuickText() {
-	if a.store.IngestTextOrURL(a.notchQuickDraft, true) != nil {
+	if item := a.store.IngestTextOrURL(a.notchQuickDraft, true); item != nil {
+		a.afterIngest(item, true)
 		a.notchQuickDraft = ""
 		a.organizeEditor = organizeEditorNone
 		a.syncNotchWindowBounds()
@@ -408,19 +409,19 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 		return
 	}
 
-	items := a.store.NotchFilteredItems()
+	items := a.view.NotchFilteredItems(a.store)
 	if len(items) == 0 {
 		msg := "这里还没有素材，拖张截图进来或点上方「粘贴剪贴板」试试"
-		if a.store.NotchSearchQuery != "" {
-			msg = fmt.Sprintf("没有找到匹配「%s」的素材", a.store.NotchSearchQuery)
+		if a.view.NotchSearchQuery != "" {
+			msg = fmt.Sprintf("没有找到匹配「%s」的素材", a.view.NotchSearchQuery)
 		}
 		ui.Row(c).FillWidth().Height(92).Padding(0, 14).AlignItems(ui.Center).
 			Radius(12).Background(ColorNotchCard).Children(func() {
 			ui.Text(c, msg).FontSize(11.5).TextColor(ColorNotchWhite.Alpha(0.62)).Grow(1)
-			if a.store.NotchSearchQuery != "" {
+			if a.view.NotchSearchQuery != "" {
 				clr := ui.Box(c.Key("notch-clr-q")).Padding(4, 8).Cursor(ui.CursorPointer)
 				if clr.Clicked() {
-					a.store.NotchSearchQuery = ""
+					a.view.NotchSearchQuery = ""
 				}
 				clr.Children(func() {
 					ui.Text(c, "清空搜索").FontSize(11).Bold().TextColor(ColorNotchTeal)
@@ -435,7 +436,7 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 		ui.Row(c).Gap(8).Children(func() {
 			for _, item := range items[:limit] {
 				item := item
-				isSel := a.store.SelectedItemID == item.ID
+				isSel := a.view.SelectedItemID == item.ID
 				borderColor := ColorNotchWhite.Alpha(0.10)
 				if isSel {
 					borderColor = ColorNotchTeal
@@ -447,8 +448,8 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 						return makeTransferDataForItem(item)
 					}, transfer.DragOptions{Operations: transfer.Copy})
 				if card.Clicked() {
-					a.store.SelectedItemID = item.ID
-					a.store.SidebarFilter = core.SidebarFilter{Kind: core.FilterAll}
+					a.view.SelectedItemID = item.ID
+					a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterAll}
 					a.openPrimarySurface()
 				}
 				card.Children(func() {
@@ -489,8 +490,8 @@ func (a *AppController) renderNotchDropTargetPanel(c *ui.Context) {
 
 // 4. 紧致灵动岛整理小条（打标 / 备注 / 打开主窗 / 撤回 / 完成）
 func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
-	item := a.store.ActiveOrganizeItem()
-	itemID := a.store.NotchState.OrganizeItemID
+	item := a.view.ActiveOrganizeItem(a.store)
+	itemID := a.view.NotchState.OrganizeItemID
 	panelH := NotchOrganizeHeight
 	if a.organizeEditor != organizeEditorNone {
 		panelH = 114
@@ -550,12 +551,15 @@ func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
 				}
 			})
 			a.renderOrganizeChip(c, "open", "打开", false, func() {
-				a.store.SelectedItemID = itemID
+				a.view.SelectedItemID = itemID
 				a.openPrimarySurface()
 			})
 			a.renderOrganizeChip(c, "undo", "撤回", false, func() {
 				a.organizeEditor = organizeEditorNone
 				a.store.UndoJustCapturedItem(itemID)
+				if a.view.NotchState.Kind == NotchOrganizeToast {
+					a.view.NotchState = NotchPresentationState{Kind: NotchExpanded}
+				}
 				a.syncNotchWindowBounds()
 				a.invalidateAll()
 			})
@@ -563,7 +567,7 @@ func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
 			doneBtn := ui.Box(c.Key("org-done")).Size(24, 24).Radius(12).Background(ColorNotchGreen).Center().Cursor(ui.CursorPointer)
 			if doneBtn.Clicked() {
 				a.organizeEditor = organizeEditorNone
-				a.store.DismissOrganizeToast()
+				a.view.DismissOrganizeToast()
 				a.syncNotchWindowBounds()
 			}
 			doneBtn.Children(func() {
@@ -630,14 +634,14 @@ func (a *AppController) renderOrganizeChip(c *ui.Context, key, title string, act
 }
 
 // notchWindowBounds 根据当前刘海状态与主屏居中坐标计算宿主窗口矩形（顶边严格贴齐 y=0）。
-func notchWindowBounds(kind core.NotchStateKind) mygo.Rectangle {
+func notchWindowBounds(kind NotchStateKind) mygo.Rectangle {
 	display := mygo.Screen.PrimaryDisplay()
 	screenW := display.Bounds.Width
 	if screenW <= 0 {
 		screenW = 1440
 	}
 	w, h := NotchCollapsedW, NotchCollapsedH
-	if kind != core.NotchCollapsed {
+	if kind != NotchCollapsed {
 		w, h = NotchCanvasWidth, NotchCanvasHeight
 	}
 	x := display.Bounds.X + (screenW-w)/2

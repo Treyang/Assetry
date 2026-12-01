@@ -14,9 +14,9 @@ import (
 )
 
 // itemSelectColumns 是 items 行读取的统一列顺序：assetItemFromRow 与 fillItemFilePath 依赖该顺序。
-// 末尾追加的 thumb_status（19）由 assetItemFromRow 读取；inode（18）本轮由对账单独查询使用，
-// 这里一并带上是为了统一「读整行」的口径，不在 AssetItem 上多开字段。
-const itemSelectColumns = `id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status`
+// 末尾追加的 thumb_status（19）由 assetItemFromRow 读取，external_source（20）用于区分外部来源；
+// inode（18）本轮由对账单独查询使用，这里一并带上是为了统一「读整行」的口径。
+const itemSelectColumns = `id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, external_source`
 
 // dbStore 封装单条 SQLite 连接上的条目/标签/备注/OCR 落库与读取。
 type dbStore struct {
@@ -318,36 +318,39 @@ func assetItemFromRow(row []any) AssetItem {
 		note = body
 	}
 	item := AssetItem{
-		ID:          dbItemID(getInt(0)),
-		Kind:        kind,
-		Title:       getStr(4),
-		Note:        note,
-		SourceURL:   getStr(8),
-		CreatedAt:   created,
-		UpdatedAt:   updated,
-		Storage:     getStr(2),
-		Sha256:      getStr(17),
-		ThumbStatus: OCRStatusKind(getStr(19)),
+		ID:             dbItemID(getInt(0)),
+		Kind:           kind,
+		Title:          getStr(4),
+		Note:           note,
+		SourceURL:      getStr(8),
+		CreatedAt:      created,
+		UpdatedAt:      updated,
+		Storage:        getStr(2),
+		Sha256:         getStr(17),
+		ThumbStatus:    OCRStatusKind(getStr(19)),
+		Ext:            getStr(5),
+		SizeBytes:      getInt(6),
+		ExternalSource: getStr(20),
 		OCR: OCRStatus{
 			Kind:     OCRStatusKind(getStr(14)),
 			Error:    getStr(15),
 			Attempts: int(getInt(16)),
 		},
 	}
+	if kind == AssetKindNote {
+		item.BodyRuneCount = utf8.RuneCountInString(note)
+		item.BodyBytes = len(note)
+	}
 	switch kind {
 	case AssetKindLink:
 		item.AspectRatio = 1.38
-		item.DimensionsText = "网页书签"
-		item.FileSizeText = "—"
 	case AssetKindNote:
 		item.AspectRatio = 1.18
-		item.DimensionsText = fmt.Sprintf("%d 字", len([]rune(note)))
-		item.FileSizeText = fmt.Sprintf("%d KB", max(1, len(note)/1024))
 	}
 	return item
 }
 
-// fillItemFilePath 从落库列回填文件类条目的本地路径与展示字段（重开恢复用）。
+// fillItemFilePath 从落库列回填文件类条目的本地路径与图片尺寸事实（重开恢复用）。
 func fillItemFilePath(item *AssetItem, row []any, loc LibraryLocation) {
 	getStr := func(i int) string {
 		if i < len(row) && row[i] != nil {
@@ -372,6 +375,9 @@ func fillItemFilePath(item *AssetItem, row []any, loc LibraryLocation) {
 	if item.Title == "" {
 		item.Title = getStr(4)
 	}
+	if item.Ext == "" {
+		item.Ext = ext
+	}
 	if relPath == "" {
 		// link/note/测试夹具：不落文件，也就不进缩略图队列
 		item.ThumbStatus = OCRStatusNotApplicable
@@ -379,18 +385,8 @@ func fillItemFilePath(item *AssetItem, row []any, loc LibraryLocation) {
 		return
 	}
 	item.RelativePath = relPath
-	if dbSize > 0 && item.FileSizeText == "" {
-		item.FileSizeText = formatByteCount(dbSize)
-	}
-	if item.DimensionsText == "" {
-		extLabel := strings.ToUpper(strings.TrimPrefix(ext, "."))
-		if extLabel != "" {
-			item.DimensionsText = extLabel
-		} else if item.Kind == AssetKindImage {
-			item.DimensionsText = "本地图片"
-		} else {
-			item.DimensionsText = "本地文件"
-		}
+	if dbSize > 0 && item.SizeBytes <= 0 {
+		item.SizeBytes = dbSize
 	}
 	if loc.RootPath == "" {
 		return
@@ -404,13 +400,14 @@ func fillItemFilePath(item *AssetItem, row []any, loc LibraryLocation) {
 		return
 	}
 	if info, err := os.Stat(item.LocalFilePath); err == nil {
-		if item.FileSizeText == "" {
-			item.FileSizeText = formatByteCount(info.Size())
+		if item.SizeBytes <= 0 {
+			item.SizeBytes = info.Size()
 		}
 		if item.Kind == AssetKindImage {
-			if aspect, dims := readImageDimensions(item.LocalFilePath); dims != "" {
+			if aspect, width, height := readImageDimensions(item.LocalFilePath); width > 0 && height > 0 {
 				item.AspectRatio = aspect
-				item.DimensionsText = dims
+				item.PixelWidth = width
+				item.PixelHeight = height
 			} else if item.AspectRatio <= 0 {
 				item.AspectRatio = 1.28
 			}

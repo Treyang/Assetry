@@ -73,7 +73,7 @@ type DatabaseCorruptState struct {
 	ReadOnlyMode     bool
 }
 
-// LibraryStore 驱动真实本地库全链路：路径引导、SQLite 持久化、刘海状态机、瀑布流检索与检查器编辑。
+// LibraryStore 驱动真实本地库全链路：路径引导、SQLite 持久化、瀑布流检索与检查器编辑。
 type LibraryStore struct {
 	// 库路径与引导状态
 	CurrentLocation            *LibraryLocation
@@ -87,30 +87,15 @@ type LibraryStore struct {
 	ShowOnboardingWindow       bool
 	CorruptState               DatabaseCorruptState
 
-	// 资产与筛选状态
-	baseItems            []AssetItem
-	relinkedInAnomalyIDs map[string]bool
-	SidebarFilter        SidebarFilter
-	SearchQuery          string
-	NotchSearchQuery     string
-	NotchFilterUntagged  bool
-	SelectedItemID       string
-	IsInspectorVisible   bool
-	IsSidebarCollapsed   bool
-	QuickLookItemID      string
-	AnomalyMode          PrototypeAnomalyMode
+	// 资产列表（事实数据；界面投影由调用方负责）
+	baseItems []AssetItem
 
-	// 顶部刘海状态机
-	NotchState            NotchPresentationState
-	IsNotchPinned         bool
-	IsNotchSearchExpanded bool
-	IsNotchQuickTextOpen  bool
-	NotchStatusHint       string
-	MainBannerToast       string
-	bannerUndoToast       string
-	deleteUndoStack       []*deletedSnapshot
+	deleteUndoStack []*deletedSnapshot
 	// PendingInPlaceDelete 为等待用户确认的库内原文件删除（非 nil 时界面需展示确认提示）。
 	PendingInPlaceDelete *PendingInPlaceDelete
+
+	// 用户可见通知的接收者；未注入时为空实现。
+	notifier Notifier
 
 	// SQLite 连接、废纸篓适配器与可注入时钟
 	db                      *sqlite.DB
@@ -144,11 +129,7 @@ type LibraryStore struct {
 // NewLibraryStore 初始化状态仓库（不再有示例体验库入口）。
 func NewLibraryStore() *LibraryStore {
 	return &LibraryStore{
-		relinkedInAnomalyIDs: make(map[string]bool),
-		SidebarFilter:        SidebarFilter{Kind: FilterAll},
-		IsInspectorVisible:   true,
-		AnomalyMode:          AnomalyNone,
-		NotchState:           NotchPresentationState{Kind: NotchCollapsed},
+		notifier:             noopNotifier{},
 		nowFn:                time.Now,
 		ShowOnboardingWindow: true,
 		trash:                systemTrashService{},
@@ -231,11 +212,11 @@ func (s *LibraryStore) HasUndoableDelete() bool {
 	return len(s.deleteUndoStack) > 0
 }
 
-// clearDeleteUndoState 清除仅属于当前库会话的撤回与待确认删除状态。
+// clearDeleteUndoState 清除仅属于当前库会话的撤回与待确认删除状态，并通知界面解除提示条撤回绑定。
 func (s *LibraryStore) clearDeleteUndoState() {
 	s.deleteUndoStack = nil
-	s.bannerUndoToast = ""
 	s.PendingInPlaceDelete = nil
+	s.notifyMain(NoticeClearUndoBinding, "")
 }
 
 // lastDeleted 返回后进先出撤回栈顶的快照；没有删除记录时返回 nil。
@@ -246,104 +227,42 @@ func (s *LibraryStore) lastDeleted() *deletedSnapshot {
 	return s.deleteUndoStack[len(s.deleteUndoStack)-1]
 }
 
-// CanUndoFromBanner 表示主窗口底部提示条当前是否应显示「撤回」按钮：
-// 仅当存在可撤回的最近删除、未处于 in_place 删除待确认态，且当前提示条文案就是该次删除/撤回流程所产生时才返回 true。
-func (s *LibraryStore) CanUndoFromBanner() bool {
-	return s.lastDeleted() != nil &&
-		s.PendingInPlaceDelete == nil &&
-		s.MainBannerToast != "" &&
-		s.MainBannerToast == s.bannerUndoToast
-}
-
-// Items 根据当前异常演练开关投影出可见资产列表（不破坏底层 baseItems）。
+// Items 返回全部未删除条目的事实数据副本；界面展示投影由调用方负责。
 func (s *LibraryStore) Items() []AssetItem {
-	switch s.AnomalyMode {
-	case AnomalyEmptyLibrary:
-		return nil
-	case AnomalyMissingFiles:
-		out := make([]AssetItem, len(s.baseItems))
-		remaining := 2
-		for i, item := range s.baseItems {
-			cp := cloneItem(item)
-			if cp.Kind == AssetKindImage && remaining > 0 && !s.relinkedInAnomalyIDs[cp.ID] {
-				remaining--
-				expectedRel := "files/" + cp.Title + ".png"
-				if s.CurrentLocation != nil && cp.LocalFilePath != "" {
-					expectedRel = relPathFromRoot(*s.CurrentLocation, cp.LocalFilePath)
-				}
-				cp.FileHealth = FileHealth{
-					Missing:              true,
-					ExpectedRelativePath: expectedRel,
-				}
-			}
-			out[i] = cp
-		}
-		return out
-	case AnomalyOCRProcessing:
-		out := make([]AssetItem, len(s.baseItems))
-		remaining := 2
-		for i, item := range s.baseItems {
-			cp := cloneItem(item)
-			if cp.Kind == AssetKindImage && remaining > 0 {
-				remaining--
-				cp.OCR = OCRStatus{Kind: OCRStatusProcessing}
-			}
-			out[i] = cp
-		}
-		return out
-	default:
-		out := make([]AssetItem, len(s.baseItems))
-		for i, item := range s.baseItems {
-			out[i] = cloneItem(item)
-		}
-		return out
-	}
-}
-
-// FilteredItems 返回主窗口经过侧边栏和搜索框过滤后的结果（有关键词时走 SQLite FTS5）。
-func (s *LibraryStore) FilteredItems() []AssetItem {
-	return s.filterItems(s.SearchQuery, s.SidebarFilter, false)
-}
-
-// NotchFilteredItems 返回刘海操作盘展示的最近或筛选结果（有关键词时走 SQLite FTS5）。
-func (s *LibraryStore) NotchFilteredItems() []AssetItem {
-	return s.filterItems(s.NotchSearchQuery, SidebarFilter{Kind: FilterAll}, s.NotchFilterUntagged)
-}
-
-// filterItems 组合「搜索词 + 侧栏筛选 + 未打标开关」过滤：
-// 有关键词时用 FTS5 命中集合（已按 created_at DESC, id DESC 排好），空关键词保持内存投影顺序。
-func (s *LibraryStore) filterItems(query string, filter SidebarFilter, untaggedOnly bool) []AssetItem {
-	keywords := strings.Fields(strings.TrimSpace(query))
-	source := s.Items()
-	if len(keywords) > 0 {
-		source = s.searchMatches(keywords)
-	}
-	out := make([]AssetItem, 0, len(source))
-	for _, item := range source {
-		if untaggedOnly && !item.IsUntagged() {
-			continue
-		}
-		if s.matchesSidebarFilter(item, filter) {
-			out = append(out, cloneItem(item))
-		}
+	out := make([]AssetItem, len(s.baseItems))
+	for i, item := range s.baseItems {
+		out[i] = cloneItem(item)
 	}
 	return out
 }
 
-// searchMatches 返回命中关键词的条目；异常演练态下沿用 Items() 的展示投影（缺失文件/OCR 处理中等）。
-func (s *LibraryStore) searchMatches(keywords []string) []AssetItem {
-	hits := s.searchHits(keywords)
-	if s.AnomalyMode == AnomalyNone {
-		return hits
+// ItemByID 按 ID 查找条目；未找到时返回 false。
+func (s *LibraryStore) ItemByID(id string) (AssetItem, bool) {
+	if id == "" {
+		return AssetItem{}, false
 	}
-	projected := make(map[string]AssetItem, len(hits))
-	for _, item := range s.Items() {
-		projected[item.ID] = item
+	for _, item := range s.baseItems {
+		if item.ID == id {
+			return cloneItem(item), true
+		}
 	}
-	out := make([]AssetItem, 0, len(hits))
-	for _, hit := range hits {
-		if shown, ok := projected[hit.ID]; ok {
-			out = append(out, shown)
+	return AssetItem{}, false
+}
+
+// FilterItems 按显式查询参数返回过滤结果（有关键词时走 SQLite FTS5）。
+func (s *LibraryStore) FilterItems(q ItemQuery) []AssetItem {
+	keywords := strings.Fields(strings.TrimSpace(q.Text))
+	source := s.Items()
+	if len(keywords) > 0 {
+		source = s.searchHits(keywords)
+	}
+	out := make([]AssetItem, 0, len(source))
+	for _, item := range source {
+		if q.UntaggedOnly && !item.IsUntagged() {
+			continue
+		}
+		if s.matchesSidebarFilter(item, q.Filter) {
+			out = append(out, cloneItem(item))
 		}
 	}
 	return out
@@ -409,55 +328,18 @@ func (s *LibraryStore) reportSearchError(err error, cacheKey string) {
 		return
 	}
 	s.searchCache[marker] = []AssetItem{}
-	s.MainBannerToast = fmt.Sprintf("全文索引检索失败：%v（本次退回逐条匹配，结果可能更慢）", err)
-}
-
-// SelectedItem 返回当前选中条目；无选中或不在视图池中返回 nil。
-func (s *LibraryStore) SelectedItem() *AssetItem {
-	if s.SelectedItemID == "" {
-		return nil
-	}
-	for _, item := range s.Items() {
-		if item.ID == s.SelectedItemID {
-			cp := item
-			return &cp
-		}
-	}
-	return nil
-}
-
-// QuickLookItem 返回 Quick Look 悬浮大图对应的条目。
-func (s *LibraryStore) QuickLookItem() *AssetItem {
-	if s.QuickLookItemID == "" {
-		return nil
-	}
-	for _, item := range s.Items() {
-		if item.ID == s.QuickLookItemID {
-			cp := item
-			return &cp
-		}
-	}
-	return nil
-}
-
-// ActiveOrganizeItem 返回整理小条对应的刚收容条目。
-func (s *LibraryStore) ActiveOrganizeItem() *AssetItem {
-	if s.NotchState.Kind != NotchOrganizeToast || s.NotchState.OrganizeItemID == "" {
-		return nil
-	}
-	for _, item := range s.Items() {
-		if item.ID == s.NotchState.OrganizeItemID {
-			cp := item
-			return &cp
-		}
-	}
-	return nil
+	s.notifyMain(NoticeError, fmt.Sprintf("全文索引检索失败：%v（本次退回逐条匹配，结果可能更慢）", err))
 }
 
 // AllTagsWithCounts 返回按频次降序、名称升序排列的标签统计。
 func (s *LibraryStore) AllTagsWithCounts() []TagCount {
+	return TagCounts(s.Items())
+}
+
+// TagCounts 统计一组条目的标签频次，按频次降序、名称升序排列。
+func TagCounts(items []AssetItem) []TagCount {
 	counts := make(map[string]int)
-	for _, item := range s.Items() {
+	for _, item := range items {
 		for _, tag := range item.Tags {
 			counts[tag]++
 		}
@@ -482,8 +364,13 @@ func (s *LibraryStore) TotalCount() int {
 
 // UntaggedCount 返回当前未打标条目数。
 func (s *LibraryStore) UntaggedCount() int {
+	return CountUntagged(s.Items())
+}
+
+// CountUntagged 统计一组条目中未打标的数量。
+func CountUntagged(items []AssetItem) int {
 	cnt := 0
-	for _, item := range s.Items() {
+	for _, item := range items {
 		if item.IsUntagged() {
 			cnt++
 		}
@@ -493,8 +380,13 @@ func (s *LibraryStore) UntaggedCount() int {
 
 // CountForKind 返回指定类型的资产数量。
 func (s *LibraryStore) CountForKind(kind AssetKind) int {
+	return CountKind(s.Items(), kind)
+}
+
+// CountKind 统计一组条目中指定类型的数量。
+func CountKind(items []AssetItem, kind AssetKind) int {
 	cnt := 0
-	for _, item := range s.Items() {
+	for _, item := range items {
 		if item.Kind == kind {
 			cnt++
 		}
@@ -589,7 +481,6 @@ func (s *LibraryStore) SelectDirectory(rawPath string, allowNonEmptyDirectly boo
 func (s *LibraryStore) mountLocation(loc LibraryLocation) bool {
 	// 无论新库能否打开，都不能让旧库撤回快照或待确认删除跟随 CurrentLocation 进入新库。
 	s.clearDeleteUndoState()
-	s.AnomalyMode = AnomalyNone
 	s.IsLibraryDisconnected = false
 	s.DisconnectedPathText = ""
 	s.PendingNonEmptyConfirmPath = ""
@@ -624,18 +515,12 @@ func (s *LibraryStore) mountLocation(loc LibraryLocation) bool {
 	}
 
 	s.baseItems = nil
-	s.SelectedItemID = ""
 	if items, err := s.loadItems(); err != nil {
-		s.MainBannerToast = fmt.Sprintf("读取库内条目失败：%v", err)
+		s.notifyMain(NoticeError, fmt.Sprintf("读取库内条目失败：%v", err))
 	} else {
 		s.baseItems = items
-		if len(items) > 0 {
-			s.SelectedItemID = items[0].ID
-		}
 	}
-	if s.MainBannerToast == "" {
-		s.MainBannerToast = fmt.Sprintf("已挂载资产库：%s", loc.DisplayName())
-	}
+	s.notifyMain(NoticeInfoIfEmpty, fmt.Sprintf("已挂载资产库：%s", loc.DisplayName()))
 	// S5 对账触发点：打开已有内容的库后跑一次（当前为同步占位，真正的后台调度由 UI 层接管，
 	// core 层不起 goroutine）。空库（首次初始化 / 条目已清空）不对账：初始化一个非空目录时
 	// 绝不自动把目录里的文件灌成条目，需要索引由用户点「重新扫描」手动触发。
@@ -682,9 +567,9 @@ func (s *LibraryStore) openDatabase() error {
 		}
 		if _, _, err := BackupDatabaseOnOpen(loc, s.nowFn()); err != nil {
 			// 备份失败不阻断使用，但必须如实提示
-			s.MainBannerToast = fmt.Sprintf("今日备份未完成：%v", err)
+			s.notifyMain(NoticeError, fmt.Sprintf("今日备份未完成：%v", err))
 		} else if err := PruneBackups(loc); err != nil {
-			s.MainBannerToast = fmt.Sprintf("清理旧备份未完成：%v", err)
+			s.notifyMain(NoticeError, fmt.Sprintf("清理旧备份未完成：%v", err))
 		}
 	}
 
@@ -729,9 +614,8 @@ func (s *LibraryStore) handleDatabaseOpenFailure(loc LibraryLocation, err error)
 		ReadOnlyMode:     false,
 	}
 	s.baseItems = nil
-	s.SelectedItemID = ""
 	s.invalidateSearchCache()
-	s.MainBannerToast = ""
+	s.notifyMain(NoticeClear, "")
 	s.ShowOnboardingWindow = true
 }
 
@@ -754,15 +638,12 @@ func (s *LibraryStore) RestoreFromLatestBackup() bool {
 	}
 	s.baseItems = nil
 	if items, err := s.loadItems(); err != nil {
-		s.MainBannerToast = fmt.Sprintf("恢复后读取条目失败：%v", err)
+		s.notifyMain(NoticeError, fmt.Sprintf("恢复后读取条目失败：%v", err))
 	} else {
 		s.baseItems = items
-		if len(items) > 0 {
-			s.SelectedItemID = items[0].ID
-		}
 	}
 	s.ShowOnboardingWindow = false
-	s.MainBannerToast = "已从最近每日备份恢复资产库"
+	s.notifyMain(NoticeInfo, "已从最近每日备份恢复资产库")
 	return true
 }
 
@@ -785,12 +666,9 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 			s.CorruptState = DatabaseCorruptState{}
 			if items, lErr := s.loadItems(); lErr == nil {
 				s.baseItems = items
-				if len(items) > 0 {
-					s.SelectedItemID = items[0].ID
-				}
 			}
 			s.ShowOnboardingWindow = false
-			s.MainBannerToast = "已进入只读保护模式：数据只可查看，全部写入暂被拦截"
+			s.notifyMain(NoticeInfo, "已进入只读保护模式：数据只可查看，全部写入暂被拦截")
 			return true
 		}
 		s.CorruptState.ErrorText = fmt.Sprintf("只读校验仍未通过：%s", chkMsg)
@@ -804,9 +682,8 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 	s.IsLibraryReadOnly = true
 	s.CorruptState.IsActive = false
 	s.baseItems = nil
-	s.SelectedItemID = ""
 	s.ShowOnboardingWindow = false
-	s.MainBannerToast = "已进入只读保护模式：数据库暂不可读，仅可查看空列表"
+	s.notifyMain(NoticeInfo, "已进入只读保护模式：数据库暂不可读，仅可查看空列表")
 	return true
 }
 
@@ -825,11 +702,11 @@ func (s *LibraryStore) closeDatabaseQuietly() {
 	defer cancel()
 	if !s.IsLibraryReadOnly {
 		if _, err := s.db.Query(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-			s.MainBannerToast = fmt.Sprintf("关闭前 WAL checkpoint 未完成：%v", err)
+			s.notifyMain(NoticeError, fmt.Sprintf("关闭前 WAL checkpoint 未完成：%v", err))
 		}
 	}
 	if err := s.db.Close(); err != nil {
-		s.MainBannerToast = fmt.Sprintf("关闭数据库连接失败：%v", err)
+		s.notifyMain(NoticeError, fmt.Sprintf("关闭数据库连接失败：%v", err))
 	}
 	s.db = nil
 	s.IsLibraryReadOnly = false
@@ -885,65 +762,6 @@ func (s *LibraryStore) loadItems() ([]AssetItem, error) {
 	return items, nil
 }
 
-// MARK: - 原型异常演练模式
-
-// ApplyAnomalyMode 切换异常演练态，始终保护底层 baseItems 不被破坏。
-func (s *LibraryStore) ApplyAnomalyMode(mode PrototypeAnomalyMode) {
-	s.AnomalyMode = mode
-	clear(s.relinkedInAnomalyIDs)
-
-	switch mode {
-	case AnomalyNone:
-		s.IsLibraryDisconnected = false
-		s.DisconnectedPathText = ""
-		s.OnboardingErrorMessage = ""
-		s.MainBannerToast = "已恢复正常视图状态"
-
-	case AnomalyEmptyLibrary:
-		s.IsLibraryDisconnected = false
-		s.OnboardingErrorMessage = ""
-		s.SelectedItemID = ""
-		s.QuickLookItemID = ""
-		s.MainBannerToast = "正在演练「空库空态」：切回正常状态即可还原"
-
-	case AnomalyDisconnectedLibrary:
-		s.IsLibraryDisconnected = true
-		if s.CurrentLocation != nil {
-			s.DisconnectedPathText = s.CurrentLocation.RootPath
-		} else {
-			s.DisconnectedPathText = "/Volumes/Samsung-T7/assetry-vault"
-		}
-		s.MainBannerToast = "正在演练「外接盘失联」：绝不静默覆盖或另建空库"
-
-	case AnomalyPermissionDenied:
-		s.IsLibraryDisconnected = false
-		s.OnboardingErrorMessage = "模拟异常：所选目录「/System/Library/ReadOnly」为只读权限，无法写入 assetry.sqlite，请重新选择或授权可写目录。"
-		s.ShowOnboardingWindow = true
-
-	case AnomalyMissingFiles:
-		s.IsLibraryDisconnected = false
-		s.OnboardingErrorMessage = ""
-		for _, item := range s.Items() {
-			if item.FileHealth.Missing {
-				s.SelectedItemID = item.ID
-				break
-			}
-		}
-		s.MainBannerToast = "正在演练「原文件缺失」：已保留备注与 OCR 文字，可在右侧检查器点重连"
-
-	case AnomalyOCRProcessing:
-		s.IsLibraryDisconnected = false
-		s.OnboardingErrorMessage = ""
-		for _, item := range s.Items() {
-			if item.OCR.Kind == OCRStatusProcessing {
-				s.SelectedItemID = item.ID
-				break
-			}
-		}
-		s.MainBannerToast = "正在演练「OCR 识别中」：顶部卡片显示后台识别徽标"
-	}
-}
-
 // MARK: - 收容输入（文件 / 文本与链接 / 剪贴板）
 
 // IngestFiles 收容本机文件；自动跳过目录、缺失路径与 0 字节文件。
@@ -970,30 +788,15 @@ func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []AssetItem {
 
 	if len(created) == 0 {
 		skipMsg := "未发现有效文件（已跳过文件夹、失效路径或 0 字节空文件），未创建空卡片"
-		if s.MainBannerToast == "" && s.NotchStatusHint == "" {
-			if fromNotch {
-				s.NotchStatusHint = skipMsg
-				if s.NotchState.Kind == NotchDropTarget {
-					s.NotchState = NotchPresentationState{Kind: NotchExpanded}
-				}
-			} else {
-				s.MainBannerToast = skipMsg
-			}
-		} else if fromNotch && s.NotchStatusHint == "" {
-			s.NotchStatusHint = skipMsg
-		} else if !fromNotch && s.MainBannerToast == "" {
-			s.MainBannerToast = skipMsg
+		if fromNotch {
+			s.notifyNotch(NoticeInfoIfEmpty, skipMsg)
+		} else {
+			s.notifyMain(NoticeInfoIfEmpty, skipMsg)
 		}
 		return nil
 	}
 
-	if s.AnomalyMode == AnomalyEmptyLibrary {
-		s.AnomalyMode = AnomalyNone
-	}
-
 	latest := created[0]
-	s.SelectedItemID = latest.ID
-	s.SidebarFilter = SidebarFilter{Kind: FilterAll}
 
 	msg := fmt.Sprintf("已收容：%s", latest.Title)
 	if len(created) > 1 {
@@ -1003,11 +806,9 @@ func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []AssetItem {
 		msg = fmt.Sprintf("已收容 %d 项，自动跳过 %d 个无效项", len(created), skipped)
 	}
 	if fromNotch {
-		s.NotchStatusHint = ""
-		s.IsNotchQuickTextOpen = false
-		s.NotchState = NotchPresentationState{Kind: NotchOrganizeToast, OrganizeItemID: latest.ID}
+		s.notifyNotch(NoticeClear, "")
 	} else {
-		s.MainBannerToast = msg
+		s.notifyMain(NoticeInfo, msg)
 	}
 	return created
 }
@@ -1239,103 +1040,47 @@ func stripHTMLTags(s string) string {
 	return b.String()
 }
 
-// buildFileItemForDB 为落库构造文件类 AssetItem 展示字段。
+// buildFileItemForDB 为落库构造文件类条目的事实字段。
 func (s *LibraryStore) buildFileItemForDB(path, base, ext string, kind AssetKind, title string, info os.FileInfo) (AssetItem, error) {
-	sizeText := formatByteCount(info.Size())
 	now := s.nowFn()
 
 	item := AssetItem{
-		Title:          title,
-		Kind:           kind,
-		AspectRatio:    1.24,
-		DimensionsText: strings.ToUpper(strings.TrimPrefix(ext, ".")),
-		FileSizeText:   sizeText,
-		LocalFilePath:  path,
-		AccentHex:      accentForKind(kind),
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		Title:         title,
+		Kind:          kind,
+		AspectRatio:   1.24,
+		LocalFilePath: path,
+		SizeBytes:     info.Size(),
+		Ext:           ext,
+		CreatedAt:     now,
+		UpdatedAt:     now,
 	}
 
 	switch kind {
 	case AssetKindImage:
-		aspect, dims := readImageDimensions(path)
+		aspect, width, height := readImageDimensions(path)
 		if aspect <= 0 {
 			aspect = 1.28
 		}
-		if dims == "" {
-			dims = "本地图片"
-		}
 		item.AspectRatio = aspect
-		item.DimensionsText = dims
-		item.MockVisualStyle = StyleWarmPhotography
+		item.PixelWidth = width
+		item.PixelHeight = height
 		// S1 真实落库：新入库图片一律 pending，等 Swift Vision Helper 识别
 		item.OCR = OCRStatus{Kind: OCRStatusPending}
 		item.ThumbStatus = OCRStatusPending
 	default:
-		if item.DimensionsText == "" {
-			item.DimensionsText = "本地文件"
-		}
-		item.MockVisualStyle = StyleCodeSnippetShot
 		item.OCR = OCRStatus{Kind: OCRStatusNotApplicable}
 		item.ThumbStatus = OCRStatusNotApplicable
 	}
 	return item, nil
 }
 
-// accentForKind 按类型挑选卡片强调色。
-func accentForKind(kind AssetKind) string {
-	switch kind {
-	case AssetKindImage:
-		return "#0D9384"
-	case AssetKindVideo:
-		return "#7C3AED"
-	case AssetKindAudio:
-		return "#DB2777"
-	case AssetKindPDF:
-		return "#DC2626"
-	case AssetKindDoc:
-		return "#2563EB"
-	case AssetKindCode:
-		return "#059669"
-	case AssetKindWeb:
-		return "#0284C7"
-	case AssetKindArchive:
-		return "#D97706"
-	default:
-		return "#475569"
-	}
-}
-
-// decorateLoadedItem 为从库中读出的条目回填展示字段。
+// decorateLoadedItem 为从库中读出的条目回填必要的默认事实字段。
 func (s *LibraryStore) decorateLoadedItem(item *AssetItem) {
-	if item.LocalFilePath == "" || item.DimensionsText != "" || item.FileSizeText != "" {
-		// 已有展示信息（重开恢复时尺寸等字段从 DB 重建）
-	}
-	if item.MockVisualStyle == "" {
-		item.MockVisualStyle = styleForKind(item.Kind)
-	}
-	if item.AccentHex == "" {
-		item.AccentHex = accentForKind(item.Kind)
-	}
 	if item.AspectRatio <= 0 {
 		item.AspectRatio = 1.24
 	}
 	if item.OCR.Kind == "" {
 		item.OCR.Kind = OCRStatusNotApplicable
-	}
-}
-
-// styleForKind 按类型挑选视觉样式。
-func styleForKind(kind AssetKind) MockVisualStyle {
-	switch kind {
-	case AssetKindImage:
-		return StyleWarmPhotography
-	case AssetKindText, AssetKindNote:
-		return StyleTypographicQuote
-	case AssetKindLink, AssetKindWeb:
-		return StyleUIWireframe
-	default:
-		return StyleCodeSnippetShot
 	}
 }
 
@@ -1350,19 +1095,15 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *AssetIte
 	if trimmed == "" {
 		msg := "输入内容为空，未创建空白卡片"
 		if fromNotch {
-			s.NotchStatusHint = msg
+			s.notifyNotch(NoticeInfo, msg)
 		} else {
-			s.MainBannerToast = msg
+			s.notifyMain(NoticeInfo, msg)
 		}
 		return nil
 	}
 	if s.IsLibraryReadOnly {
 		s.reportStoreError(fmt.Errorf("当前库处于只读保护模式，无法收容新内容（可先从备份恢复或重新选择库）"), fromNotch)
 		return nil
-	}
-
-	if s.AnomalyMode == AnomalyEmptyLibrary {
-		s.AnomalyMode = AnomalyNone
 	}
 
 	now := s.nowFn()
@@ -1379,18 +1120,14 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *AssetIte
 			title = host + " · " + tail
 		}
 		item = AssetItem{
-			Title:           truncateRunes(title, 48),
-			Kind:            AssetKindLink,
-			Note:            trimmed,
-			SourceURL:       parsed.String(),
-			OCR:             OCRStatus{Kind: OCRStatusNotApplicable},
-			AspectRatio:     1.38,
-			DimensionsText:  "网页书签",
-			FileSizeText:    "—",
-			MockVisualStyle: StyleUIWireframe,
-			AccentHex:       "#0284C7",
-			CreatedAt:       now,
-			UpdatedAt:       now,
+			Title:       truncateRunes(title, 48),
+			Kind:        AssetKindLink,
+			Note:        trimmed,
+			SourceURL:   parsed.String(),
+			OCR:         OCRStatus{Kind: OCRStatusNotApplicable},
+			AspectRatio: 1.38,
+			CreatedAt:   now,
+			UpdatedAt:   now,
 		}
 		rec = itemRecordFor(item, "", "", item.Title, "", nil, "", parsed.String(), "")
 	} else {
@@ -1399,19 +1136,16 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *AssetIte
 			firstLine = strings.TrimSpace(trimmed[:idx])
 		}
 		title := truncateRunes(firstLine, 28)
-		kb := max(1, len(trimmed)/1024)
 		item = AssetItem{
-			Title:           title,
-			Kind:            AssetKindNote,
-			Note:            trimmed,
-			OCR:             OCRStatus{Kind: OCRStatusNotApplicable},
-			AspectRatio:     1.18,
-			DimensionsText:  fmt.Sprintf("%d 字", utf8.RuneCountInString(trimmed)),
-			FileSizeText:    fmt.Sprintf("%d KB", kb),
-			MockVisualStyle: StyleTypographicQuote,
-			AccentHex:       "#0D9384",
-			CreatedAt:       now,
-			UpdatedAt:       now,
+			Title:         title,
+			Kind:          AssetKindNote,
+			Note:          trimmed,
+			OCR:           OCRStatus{Kind: OCRStatusNotApplicable},
+			AspectRatio:   1.18,
+			BodyRuneCount: utf8.RuneCountInString(trimmed),
+			BodyBytes:     len(trimmed),
+			CreatedAt:     now,
+			UpdatedAt:     now,
 		}
 		// 文本片段：storage 与 rel_path 为 NULL，内容同时落 body 与 note
 		rec = itemRecordFor(item, "", "", item.Title, "", nil, "", "", trimmed)
@@ -1423,15 +1157,10 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *AssetIte
 		return nil
 	}
 
-	s.SelectedItemID = saved.ID
-	s.SidebarFilter = SidebarFilter{Kind: FilterAll}
-
 	if fromNotch {
-		s.IsNotchQuickTextOpen = false
-		s.NotchStatusHint = ""
-		s.NotchState = NotchPresentationState{Kind: NotchOrganizeToast, OrganizeItemID: saved.ID}
+		s.notifyNotch(NoticeClear, "")
 	} else {
-		s.MainBannerToast = "已收容：" + saved.Title
+		s.notifyMain(NoticeInfo, "已收容："+saved.Title)
 	}
 	return &saved
 }
@@ -1446,8 +1175,7 @@ func (s *LibraryStore) ensureLibraryReady(fromNotch bool) bool {
 		s.ShowOnboardingWindow = true
 		msg := "请先选定一个文件夹作为资产库，再开始收集内容"
 		if fromNotch {
-			s.NotchStatusHint = msg
-			s.NotchState = NotchPresentationState{Kind: NotchCollapsed}
+			s.notifyNotch(NoticeOnboardingRequired, msg)
 		} else {
 			s.OnboardingErrorMessage = msg
 		}
@@ -1456,25 +1184,22 @@ func (s *LibraryStore) ensureLibraryReady(fromNotch bool) bool {
 	if s.IsLibraryDisconnected {
 		msg := "当前资产库路径已失联，请先重新定位目录或切换库"
 		if fromNotch {
-			s.NotchStatusHint = msg
+			s.notifyNotch(NoticeInfo, msg)
 		} else {
-			s.MainBannerToast = msg
+			s.notifyMain(NoticeInfo, msg)
 		}
 		return false
 	}
 	return true
 }
 
-// reportStoreError 数据库写入报错绝不静默吞错：通过横幅/刘海状态给出中文提示。
+// reportStoreError 数据库写入报错绝不静默吞错：通过通知给出中文提示。
 func (s *LibraryStore) reportStoreError(err error, fromNotch bool) {
 	msg := fmt.Sprintf("写入数据库失败：%v（本地数据未保存成功）", err)
 	if fromNotch {
-		s.NotchStatusHint = msg
-		if s.NotchState.Kind == NotchDropTarget {
-			s.NotchState = NotchPresentationState{Kind: NotchExpanded}
-		}
+		s.notifyNotch(NoticeError, msg)
 	} else {
-		s.MainBannerToast = msg
+		s.notifyMain(NoticeError, msg)
 	}
 }
 
@@ -1491,13 +1216,13 @@ func (s *LibraryStore) UpdateTitle(id, title string) {
 	})
 }
 
-// UpdateNote 更新备注并同步落库（笔记类型同步刷新字数与大小规格展示）。
+// UpdateNote 更新备注并同步落库（笔记类型同步刷新正文字数与字节数）。
 func (s *LibraryStore) UpdateNote(id, note string) {
 	s.mutateItem(id, func(item *AssetItem) {
 		item.Note = note
 		if item.Kind == AssetKindNote {
-			item.DimensionsText = fmt.Sprintf("%d 字", utf8.RuneCountInString(note))
-			item.FileSizeText = fmt.Sprintf("%d KB", max(1, len(note)/1024))
+			item.BodyRuneCount = utf8.RuneCountInString(note)
+			item.BodyBytes = len(note)
 		}
 	})
 }
@@ -1530,24 +1255,12 @@ func (s *LibraryStore) RemoveTag(id, tag string) {
 	s.mutateItem(id, func(item *AssetItem) {
 		item.Tags = slices.DeleteFunc(item.Tags, func(v string) bool { return v == tag })
 	})
-	if s.SidebarFilter.Kind == FilterByTag {
-		stillExists := false
-		for _, item := range s.Items() {
-			if slices.Contains(item.Tags, s.SidebarFilter.Tag) {
-				stillExists = true
-				break
-			}
-		}
-		if !stillExists {
-			s.SidebarFilter = SidebarFilter{Kind: FilterAll}
-		}
-	}
 }
 
 // SetItemOCR 写入条目 OCR 状态、错误、尝试次数与正文（含 FTS 索引重建），供 OCR 队列/重试调用。
 func (s *LibraryStore) SetItemOCR(id string, ocr OCRStatus) error {
 	if s.IsLibraryReadOnly {
-		s.MainBannerToast = "当前库处于只读保护模式，OCR 状态写入已被拦截"
+		s.notifyMain(NoticeError, "当前库处于只读保护模式，OCR 状态写入已被拦截")
 		return fmt.Errorf("当前库处于只读保护模式，无法写入 OCR 状态")
 	}
 	for i := range s.baseItems {
@@ -1577,27 +1290,26 @@ func (s *LibraryStore) SetItemOCR(id string, ocr OCRStatus) error {
 func (s *LibraryStore) RelinkMissingFile(id, newPath string) bool {
 	info, err := os.Stat(newPath)
 	if err != nil || info.IsDir() {
-		s.MainBannerToast = "所选文件不存在或是一个文件夹，无法重连"
+		s.notifyMain(NoticeError, "所选文件不存在或是一个文件夹，无法重连")
 		return false
 	}
-	s.relinkedInAnomalyIDs[id] = true
-	aspect, dims := readImageDimensions(newPath)
-	sizeText := formatByteCount(info.Size())
+	aspect, width, height := readImageDimensions(newPath)
 
 	s.mutateItem(id, func(item *AssetItem) {
 		item.LocalFilePath = newPath
 		item.FileHealth = FileHealth{}
+		item.SizeBytes = info.Size()
 		if aspect > 0 {
 			item.AspectRatio = aspect
 		}
-		if dims != "" {
-			item.DimensionsText = dims
+		if width > 0 && height > 0 {
+			item.PixelWidth = width
+			item.PixelHeight = height
 		}
-		item.FileSizeText = sizeText
 	})
 	// 重连换了条目指向的文件：在飞的缩略图结果必须作废
 	s.bumpItemRevision(id)
-	s.MainBannerToast = "已重新关联原文件：" + filepath.Base(newPath)
+	s.notifyMain(NoticeInfo, "已重新关联原文件："+filepath.Base(newPath))
 	return true
 }
 
@@ -1613,8 +1325,7 @@ func (s *LibraryStore) DeleteItem(id string) DeleteOutcome {
 	item := s.baseItems[idx]
 
 	if s.IsLibraryReadOnly {
-		s.bannerUndoToast = ""
-		s.MainBannerToast = "当前库处于只读保护模式，删除操作已被拦截（可先从备份恢复或重新选择库）"
+		s.notifyMain(NoticeErrorClearingUndo, "当前库处于只读保护模式，删除操作已被拦截（可先从备份恢复或重新选择库）")
 		return DeleteFailed
 	}
 
@@ -1622,8 +1333,7 @@ func (s *LibraryStore) DeleteItem(id string) DeleteOutcome {
 	// 待确认期间清空横幅撤回绑定，避免提示条把上一次别的删除的「撤回」挂在本次确认文案旁边。
 	if item.Storage == "in_place" && item.RelativePath != "" {
 		s.PendingInPlaceDelete = &PendingInPlaceDelete{ItemID: item.ID, Title: item.Title, RelPath: item.RelativePath}
-		s.bannerUndoToast = ""
-		s.MainBannerToast = fmt.Sprintf("「%s」是库内原文件：确认后会把该文件移入系统废纸篓（稍后可撤回）", item.Title)
+		s.notifyMain(NoticeInfoClearingUndo, fmt.Sprintf("「%s」是库内原文件：确认后会把该文件移入系统废纸篓（稍后可撤回）", item.Title))
 		return DeleteNeedsInPlaceConfirm
 	}
 	s.PendingInPlaceDelete = nil
@@ -1639,14 +1349,13 @@ func (s *LibraryStore) ConfirmPendingInPlaceDelete() DeleteOutcome {
 	s.PendingInPlaceDelete = nil
 	idx := slices.IndexFunc(s.baseItems, func(a AssetItem) bool { return a.ID == pending.ItemID })
 	if idx < 0 {
-		s.bannerUndoToast = ""
-		s.MainBannerToast = fmt.Sprintf("找不到待删除的条目「%s」，已取消", pending.Title)
+		s.notifyMain(NoticeInfoClearingUndo, fmt.Sprintf("找不到待删除的条目「%s」，已取消", pending.Title))
 		return DeleteFailed
 	}
 	outcome := s.deleteItemNow(idx, false, !pending.fromNotch)
 	if outcome == DeletePerformed && pending.fromNotch {
-		// 刘海整理撤回不进入连续撤回栈，也不能把横幅按钮绑定到更早的删除。
-		s.bannerUndoToast = ""
+		// 顶部整理撤回不进入连续撤回栈，也不能把横幅按钮绑定到更早的删除。
+		s.notifyMain(NoticeClearUndoBinding, "")
 	}
 	return outcome
 }
@@ -1657,8 +1366,7 @@ func (s *LibraryStore) CancelPendingInPlaceDelete() {
 		return
 	}
 	s.PendingInPlaceDelete = nil
-	s.bannerUndoToast = ""
-	s.MainBannerToast = "已取消删除，库内原文件未被改动"
+	s.notifyMain(NoticeInfoClearingUndo, "已取消删除，库内原文件未被改动")
 }
 
 // deleteItemNow 真正执行删除：先把文件移入废纸篓，再软删除数据库记录；任一步失败都保留现场。
@@ -1703,7 +1411,7 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool, recordUndo ...bool
 			fileMoved = true
 			if path == "" {
 				// 系统调用成功但未返回废纸篓路径：如实提示，撤回只能恢复条目信息
-				s.MainBannerToast = "文件已移入废纸篓，但系统未返回废纸篓路径，撤回将只能恢复条目信息"
+				s.notifyMain(NoticeInfo, "文件已移入废纸篓，但系统未返回废纸篓路径，撤回将只能恢复条目信息")
 			} else {
 				trashPath = path
 				trashedAbsPath = absPath
@@ -1752,20 +1460,6 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool, recordUndo ...bool
 	}
 	s.invalidateSearchCache()
 
-	if s.SelectedItemID == item.ID {
-		if len(s.baseItems) == 0 {
-			s.SelectedItemID = ""
-		} else {
-			nextIdx := min(idx, len(s.baseItems)-1)
-			s.SelectedItemID = s.baseItems[nextIdx].ID
-		}
-	}
-	if s.QuickLookItemID == item.ID {
-		s.QuickLookItemID = ""
-	}
-	if s.NotchState.Kind == NotchOrganizeToast && s.NotchState.OrganizeItemID == item.ID {
-		s.NotchState = NotchPresentationState{Kind: NotchExpanded}
-	}
 	if s.PendingInPlaceDelete != nil && s.PendingInPlaceDelete.ItemID == item.ID {
 		s.PendingInPlaceDelete = nil
 	}
@@ -1777,10 +1471,9 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool, recordUndo ...bool
 		msg = fmt.Sprintf("已移除「%s」；文件已移入废纸篓但系统未返回路径，撤回只能恢复条目信息", item.Title)
 	}
 	if fromNotch {
-		s.NotchStatusHint = msg
+		s.notifyNotch(NoticeInfo, msg)
 	} else {
-		s.MainBannerToast = msg
-		s.bannerUndoToast = msg
+		s.notifyMain(NoticeDeleteSucceeded, msg)
 	}
 	return DeletePerformed
 }
@@ -1793,11 +1486,10 @@ func (s *LibraryStore) reportDeleteFailure(err error, preserved bool, fromNotch 
 		msg = fmt.Sprintf("删除未完成：%v（文件与条目均已保留）", err)
 	}
 	if fromNotch {
-		s.NotchStatusHint = msg
+		s.notifyNotch(NoticeInfo, msg)
 		return
 	}
-	s.bannerUndoToast = ""
-	s.MainBannerToast = msg
+	s.notifyMain(NoticeErrorClearingUndo, msg)
 }
 
 // UndoLastDelete 原样撤回最近一次删除：按后进先出逐条弹出本次启动内的删除记录，
@@ -1809,18 +1501,15 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 	}
 
 	if s.IsLibraryReadOnly {
-		s.bannerUndoToast = ""
-		s.MainBannerToast = "当前库处于只读保护模式，撤回操作已被拦截（可先从备份恢复或重新选择库）"
+		s.notifyMain(NoticeErrorClearingUndo, "当前库处于只读保护模式，撤回操作已被拦截（可先从备份恢复或重新选择库）")
 		return nil
 	}
 	if s.CurrentLocation == nil || s.db == nil {
-		s.MainBannerToast = "撤回未完成：当前库位置或数据库不可用，请重新打开资产库后重试"
-		s.bannerUndoToast = s.MainBannerToast
+		s.notifyMain(NoticeUndoFailed, "撤回未完成：当前库位置或数据库不可用，请重新打开资产库后重试")
 		return nil
 	}
 	if snap.libraryRoot != s.CurrentLocation.RootPath {
-		s.MainBannerToast = "撤回未完成：删除记录不属于当前资产库，已中止文件恢复"
-		s.bannerUndoToast = s.MainBannerToast
+		s.notifyMain(NoticeUndoFailed, "撤回未完成：删除记录不属于当前资产库，已中止文件恢复")
 		return nil
 	}
 
@@ -1832,8 +1521,7 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 		desired := filepath.Join(s.CurrentLocation.RootPath, filepath.FromSlash(snap.relPath))
 		finalPath, err := restoreFileFromTrash(s.trash, *s.CurrentLocation, snap.trashPath, desired)
 		if err != nil {
-			s.MainBannerToast = fmt.Sprintf("撤回未完成：无法把文件从废纸篓放回（%v），条目仍为已删除", err)
-			s.bannerUndoToast = s.MainBannerToast
+			s.notifyMain(NoticeUndoFailed, fmt.Sprintf("撤回未完成：无法把文件从废纸篓放回（%v），条目仍为已删除", err))
 			return nil
 		}
 		restored.LocalFilePath = finalPath
@@ -1850,19 +1538,16 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 		if err := ds.restoreItem(ctx, restored, restored.RelativePath, restoredAtMs); err != nil {
 			// 数据库恢复失败：把刚放回的文件重新移入废纸篓，避免留下无记录的孤儿文件。
 			rollbackMsg := s.rollbackRestoredFile(ds, snap, restored)
-			s.MainBannerToast = fmt.Sprintf("撤回未完成：%v%s", err, rollbackMsg)
-			s.bannerUndoToast = s.MainBannerToast
+			s.notifyMain(NoticeUndoFailed, fmt.Sprintf("撤回未完成：%v%s", err, rollbackMsg))
 			return nil
 		}
 	}
 
 	s.deleteUndoStack = s.deleteUndoStack[:len(s.deleteUndoStack)-1]
-	s.bannerUndoToast = ""
 	targetIdx := min(snap.index, len(s.baseItems))
 	s.baseItems = slices.Insert(s.baseItems, targetIdx, restored)
-	s.SelectedItemID = restored.ID
 	s.invalidateSearchCache()
-	s.MainBannerToast = fmt.Sprintf("已恢复「%s」", restored.Title)
+	s.notifyMain(NoticeUndoDone, fmt.Sprintf("已恢复「%s」", restored.Title))
 	cp := restored
 	return &cp
 }
@@ -1894,96 +1579,45 @@ func (s *LibraryStore) rollbackRestoredFile(ds *dbStore, snap *deletedSnapshot, 
 	return fmt.Sprintf("；文件已回到废纸篓: %s", newTrashPath)
 }
 
-// UndoJustCapturedItem 在刘海整理小条点击「撤回」时立刻撤除刚收容条目：
+// JustCapturedUndoOutcome 描述「撤回刚收容条目」的处理结果，界面据此决定顶部面板状态。
+type JustCapturedUndoOutcome int
+
+const (
+	// JustCapturedUndoIgnored 条目不存在，未做任何处理。
+	JustCapturedUndoIgnored JustCapturedUndoOutcome = iota
+	// JustCapturedUndoPerformed 已撤除成功。
+	JustCapturedUndoPerformed
+	// JustCapturedUndoNeedsConfirm 是库内原文件，已挂起待确认删除。
+	JustCapturedUndoNeedsConfirm
+	// JustCapturedUndoFailed 撤回未执行（只读保护或删除流程失败）。
+	JustCapturedUndoFailed
+)
+
+// UndoJustCapturedItem 在顶部整理小条点击「撤回」时立刻撤除刚收容条目：
 // 文件条目同样完整撤回（库内副本或原文件进废纸篓），随后清空一步撤回快照。
-func (s *LibraryStore) UndoJustCapturedItem(id string) {
+func (s *LibraryStore) UndoJustCapturedItem(id string) JustCapturedUndoOutcome {
 	idx := slices.IndexFunc(s.baseItems, func(a AssetItem) bool { return a.ID == id })
 	if idx < 0 {
-		return
+		return JustCapturedUndoIgnored
 	}
 	item := s.baseItems[idx]
 
 	if s.IsLibraryReadOnly {
-		s.NotchStatusHint = "当前库处于只读保护模式，撤回操作已被拦截"
-		return
+		s.notifyNotch(NoticeInfo, "当前库处于只读保护模式，撤回操作已被拦截")
+		return JustCapturedUndoFailed
 	}
 	if item.Storage == "in_place" && item.RelativePath != "" {
 		s.PendingInPlaceDelete = &PendingInPlaceDelete{ItemID: item.ID, Title: item.Title, RelPath: item.RelativePath, fromNotch: true}
-		s.NotchStatusHint = fmt.Sprintf("「%s」是库内原文件，确认后才会移入系统废纸篓", item.Title)
-		s.NotchState = NotchPresentationState{Kind: NotchExpanded}
-		return
+		s.notifyNotch(NoticeInfo, fmt.Sprintf("「%s」是库内原文件，确认后才会移入系统废纸篓", item.Title))
+		return JustCapturedUndoNeedsConfirm
 	}
 
 	if outcome := s.deleteItemNow(idx, true, false); outcome != DeletePerformed {
-		return
+		return JustCapturedUndoFailed
 	}
-	s.bannerUndoToast = ""
-	s.NotchState = NotchPresentationState{Kind: NotchExpanded}
-	s.NotchStatusHint = fmt.Sprintf("已撤回刚收容的「%s」", item.Title)
-}
-
-// MARK: - 刘海状态机控制
-
-func (s *LibraryStore) ExpandNotch() {
-	if !s.HasActiveLibrary() {
-		s.ShowOnboardingWindow = true
-		s.NotchStatusHint = "请先选择一个资产库"
-		return
-	}
-	if s.NotchState.Kind == NotchOrganizeToast {
-		return
-	}
-	s.NotchState = NotchPresentationState{Kind: NotchExpanded}
-}
-
-func (s *LibraryStore) CollapseNotchIfUnpinned() {
-	if s.IsNotchPinned {
-		return
-	}
-	s.IsNotchSearchExpanded = false
-	s.IsNotchQuickTextOpen = false
-	s.NotchStatusHint = ""
-	s.NotchState = NotchPresentationState{Kind: NotchCollapsed}
-}
-
-func (s *LibraryStore) ForceCollapseNotch() {
-	s.IsNotchPinned = false
-	s.IsNotchSearchExpanded = false
-	s.IsNotchQuickTextOpen = false
-	s.NotchStatusHint = ""
-	s.NotchState = NotchPresentationState{Kind: NotchCollapsed}
-}
-
-func (s *LibraryStore) EnterNotchDropTarget() {
-	if !s.HasActiveLibrary() {
-		s.ShowOnboardingWindow = true
-		return
-	}
-	s.NotchState = NotchPresentationState{Kind: NotchDropTarget}
-}
-
-func (s *LibraryStore) ExitNotchDropTarget() {
-	if s.NotchState.Kind != NotchDropTarget {
-		return
-	}
-	if s.IsNotchPinned {
-		s.NotchState = NotchPresentationState{Kind: NotchExpanded}
-	} else {
-		s.NotchState = NotchPresentationState{Kind: NotchCollapsed}
-	}
-}
-
-func (s *LibraryStore) ToggleNotchPin() {
-	s.IsNotchPinned = !s.IsNotchPinned
-	if s.IsNotchPinned && s.NotchState.Kind == NotchCollapsed {
-		s.NotchState = NotchPresentationState{Kind: NotchExpanded}
-	}
-}
-
-func (s *LibraryStore) DismissOrganizeToast() {
-	if s.NotchState.Kind == NotchOrganizeToast {
-		s.NotchState = NotchPresentationState{Kind: NotchExpanded}
-	}
+	s.notifyMain(NoticeClearUndoBinding, "")
+	s.notifyNotch(NoticeInfo, fmt.Sprintf("已撤回刚收容的「%s」", item.Title))
+	return JustCapturedUndoPerformed
 }
 
 // MARK: - 内部辅助函数
@@ -1993,7 +1627,7 @@ func (s *LibraryStore) mutateItem(id string, update func(*AssetItem)) {
 	for i := range s.baseItems {
 		if s.baseItems[i].ID == id {
 			if s.IsLibraryReadOnly {
-				s.MainBannerToast = "当前库处于只读保护模式，编辑操作已被拦截（可先从备份恢复或重新选择库）"
+				s.notifyMain(NoticeError, "当前库处于只读保护模式，编辑操作已被拦截（可先从备份恢复或重新选择库）")
 				return
 			}
 			candidate := cloneItem(s.baseItems[i])
@@ -2015,19 +1649,19 @@ func (s *LibraryStore) mutateItem(id string, update func(*AssetItem)) {
 	}
 }
 
-func readImageDimensions(path string) (float64, string) {
+func readImageDimensions(path string) (float64, int, int) {
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, ""
+		return 0, 0, 0
 	}
 	defer f.Close()
 	cfg, _, err := image.DecodeConfig(f)
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		return 0, ""
+		return 0, 0, 0
 	}
 	ratio := float64(cfg.Width) / float64(cfg.Height)
 	ratio = min(max(ratio, 0.55), 2.1)
-	return ratio, fmt.Sprintf("%d × %d", cfg.Width, cfg.Height)
+	return ratio, cfg.Width, cfg.Height
 }
 
 func parseHTTPURL(raw string) (*url.URL, bool) {
@@ -2043,17 +1677,6 @@ func parseHTTPURL(raw string) (*url.URL, bool) {
 		return nil, false
 	}
 	return u, true
-}
-
-func formatByteCount(b int64) string {
-	if b < 1024 {
-		return fmt.Sprintf("%d B", b)
-	}
-	kb := float64(b) / 1024.0
-	if kb < 1024 {
-		return fmt.Sprintf("%.0f KB", kb)
-	}
-	return fmt.Sprintf("%.1f MB", kb/1024.0)
 }
 
 func truncateRunes(s string, maxRunes int) string {

@@ -63,11 +63,9 @@ func TestS5ReconcileAddsUnknownFile(t *testing.T) {
 	}
 
 	// 新增条目立即可搜（文件名进 FTS）
-	store.SearchQuery = "新图"
-	if hits := store.FilteredItems(); len(hits) != 1 || hits[0].ID != added.ID {
+	if hits := store.FilterItems(ItemQuery{Text: "新图"}); len(hits) != 1 || hits[0].ID != added.ID {
 		t.Fatalf("按新文件名搜索未命中: %+v", hits)
 	}
-	store.SearchQuery = ""
 
 	// 再对账一次不应有任何变更（幂等）
 	res, err = store.Reconcile()
@@ -197,15 +195,12 @@ func TestS5ReconcileDetectsRename(t *testing.T) {
 	}
 
 	// FTS 文件名同步更新：旧名搜不到，新名能搜到
-	store.SearchQuery = "新名"
-	if hits := store.FilteredItems(); len(hits) != 1 || hits[0].ID != id {
+	if hits := store.FilterItems(ItemQuery{Text: "新名"}); len(hits) != 1 || hits[0].ID != id {
 		t.Fatalf("按新文件名搜索未命中: %+v", hits)
 	}
-	store.SearchQuery = "原图"
-	if hits := store.FilteredItems(); len(hits) != 0 {
+	if hits := store.FilterItems(ItemQuery{Text: "原图"}); len(hits) != 0 {
 		t.Fatalf("旧文件名不应再被搜到: %+v", hits)
 	}
-	store.SearchQuery = ""
 }
 
 // TestS5ReconcileRequeuesChangedFile 覆盖「size/mtime 变化→刷新字段并重排 OCR/缩略图为 pending」。
@@ -458,8 +453,8 @@ func TestS5ReconcileAbortsWhenScanIncomplete(t *testing.T) {
 	if got := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE rel_path = ?`, "未登记.txt"); got != 0 {
 		t.Fatalf("中止的对账不得把未登记文件新增进库: got %d", got)
 	}
-	if !strings.Contains(store.MainBannerToast, "对账已中止") {
-		t.Fatalf("中止对账必须如实提示用户: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), "对账已中止") {
+		t.Fatalf("中止对账必须如实提示用户: %q", banner(t, store))
 	}
 
 	// 权限恢复后对账回到正常路径：子目录条目仍存在，未登记文件这一次才被新增
@@ -552,11 +547,9 @@ func TestS5ReconcileKeepsOldBodyWhenBodyUnreadable(t *testing.T) {
 	if got := queryInt(t, store, `SELECT size FROM items WHERE id = ?`, parseDBID(id)); got != sizeBefore {
 		t.Fatalf("中止的条目不得更新 size: got %d want %d", got, sizeBefore)
 	}
-	store.SearchQuery = "第一版正文"
-	if hits := store.FilteredItems(); len(hits) != 1 || hits[0].ID != id {
+	if hits := store.FilterItems(ItemQuery{Text: "第一版正文"}); len(hits) != 1 || hits[0].ID != id {
 		t.Fatalf("旧正文必须仍可被搜索命中: %+v", hits)
 	}
-	store.SearchQuery = ""
 	if got := s4FindItem(t, store, id).OCR.Kind; got != OCRStatusNotApplicable {
 		t.Fatalf("中止的条目不得改动 OCR 状态: got %q", got)
 	}

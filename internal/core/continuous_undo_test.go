@@ -21,7 +21,7 @@ func TestContinuousUndoRestoresEveryDeleteInReverseOrder(t *testing.T) {
 		}
 		created := store.IngestFiles([]string{src}, false)
 		if len(created) != 1 {
-			t.Fatalf("第 %d 条入库失败: %s", i+1, store.MainBannerToast)
+			t.Fatalf("第 %d 条入库失败: %s", i+1, banner(t, store))
 		}
 		item := created[0]
 		store.AddTag(item.ID, "连续撤回")
@@ -42,7 +42,7 @@ func TestContinuousUndoRestoresEveryDeleteInReverseOrder(t *testing.T) {
 		want := items[i]
 		restored := store.UndoLastDelete()
 		if restored == nil {
-			t.Fatalf("第 %d 次撤回失败: %s", len(items)-i, store.MainBannerToast)
+			t.Fatalf("第 %d 次撤回失败: %s", len(items)-i, banner(t, store))
 		}
 		if restored.ID != want.ID {
 			t.Fatalf("撤回顺序错误: got %s want %s", restored.ID, want.ID)
@@ -58,9 +58,10 @@ func TestContinuousUndoRestoresEveryDeleteInReverseOrder(t *testing.T) {
 		if err != nil || string(got) != "必须保留的内容-"+[]string{"甲", "乙", "丙"}[i] {
 			t.Fatalf("文件未原样恢复: %q err=%v", got, err)
 		}
-		store.SearchQuery = "OCR"
+		q := newTestQuery()
+		q.text = "OCR"
 		found := false
-		for _, item := range store.FilteredItems() {
+		for _, item := range q.items(store) {
 			if item.ID == want.ID {
 				found = true
 			}
@@ -195,8 +196,8 @@ func TestContinuousUndoUnavailableDatabaseDoesNotPopSnapshot(t *testing.T) {
 	if store.lastDeleted() != snap {
 		t.Fatal("数据库不可用时应保留原撤回快照")
 	}
-	if !strings.Contains(store.MainBannerToast, "数据库不可用") {
-		t.Fatalf("应明确提示数据库不可用: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), "数据库不可用") {
+		t.Fatalf("应明确提示数据库不可用: %q", banner(t, store))
 	}
 	if _, err := os.Stat(snap.trashPath); err != nil {
 		t.Fatalf("数据库不可用时文件不得离开废纸篓: %v", err)
@@ -228,8 +229,8 @@ func TestContinuousUndoRejectsSnapshotFromAnotherLibrary(t *testing.T) {
 	if store.lastDeleted() != snap {
 		t.Fatal("库身份校验失败时不得出栈")
 	}
-	if !strings.Contains(store.MainBannerToast, "不属于当前资产库") {
-		t.Fatalf("应明确提示快照不属于当前库: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), "不属于当前资产库") {
+		t.Fatalf("应明确提示快照不属于当前库: %q", banner(t, store))
 	}
 	if _, err := os.Stat(snap.trashPath); err != nil {
 		t.Fatalf("库身份校验失败时文件不得离开废纸篓: %v", err)
@@ -263,7 +264,7 @@ func TestContinuousUndoNotchInPlaceConfirmDoesNotPolluteStack(t *testing.T) {
 	if got := len(store.deleteUndoStack); got != 1 {
 		t.Fatalf("刘海确认不得追加连续撤回记录: got %d want 1", got)
 	}
-	if store.CanUndoFromBanner() {
+	if canUndoFromBanner(t, store) {
 		t.Fatal("刘海整理撤回的提示不得绑定此前删除的撤回按钮")
 	}
 	if _, err := os.Stat(originalPath); !os.IsNotExist(err) {

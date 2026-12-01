@@ -23,7 +23,7 @@ func TestS2SymlinkOutsideFileTreatedAsExternal(t *testing.T) {
 
 	created := store.IngestFiles([]string{filepath.Join(linkDir, "重要文件.txt")}, false)
 	if len(created) != 1 {
-		t.Fatalf("经符号链接的库外文件未入库: %+v（banner=%q）", created, store.MainBannerToast)
+		t.Fatalf("经符号链接的库外文件未入库: %+v（banner=%q）", created, banner(t, store))
 	}
 	item := created[0]
 	if item.Storage != "managed" {
@@ -84,8 +84,8 @@ func TestS2InPlaceDeleteRefusesSymlinkEscape(t *testing.T) {
 	if got := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE id = ? AND deleted_at IS NULL`, parseDBID(item.ID)); got != 1 {
 		t.Fatal("拒绝删除后不得写软删除")
 	}
-	if !strings.Contains(store.MainBannerToast, "库外") {
-		t.Fatalf("拒绝原因未提示: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), "库外") {
+		t.Fatalf("拒绝原因未提示: %q", banner(t, store))
 	}
 }
 
@@ -134,8 +134,8 @@ func TestS2UndoRefusesRestoreWhenParentEscapes(t *testing.T) {
 	if !store.HasUndoableDelete() {
 		t.Fatal("拒绝放回后仍应保留可撤回快照")
 	}
-	if !strings.Contains(store.MainBannerToast, "库内") && !strings.Contains(store.MainBannerToast, "库外") {
-		t.Fatalf("拒绝原因未提示: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), "库内") && !strings.Contains(banner(t, store), "库外") {
+		t.Fatalf("拒绝原因未提示: %q", banner(t, store))
 	}
 }
 

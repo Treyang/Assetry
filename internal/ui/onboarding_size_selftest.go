@@ -23,7 +23,7 @@ func RunOnboardingSizeSelfTest() error {
 func runOnboardingSizeCheck() error {
 	var testErr error
 	mygo.App.WhenReady(func() {
-		ctrl := &AppController{store: core.NewLibraryStore()}
+		ctrl := &AppController{store: core.NewLibraryStore(), view: NewViewState()}
 		defer ctrl.store.Close()
 
 		// 创建真实引导窗（隐藏）

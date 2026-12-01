@@ -97,7 +97,7 @@ func TestS4NextOCRJobClaimsOldestPendingImage(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 		if item == nil {
-			t.Fatalf("第 %d 张测试图入库失败: %s", i+1, store.MainBannerToast)
+			t.Fatalf("第 %d 张测试图入库失败: %s", i+1, banner(t, store))
 		}
 		if item.OCR.Kind != OCRStatusPending {
 			t.Fatalf("新入库图片应为 pending: got %s", item.OCR.Kind)
@@ -108,7 +108,7 @@ func TestS4NextOCRJobClaimsOldestPendingImage(t *testing.T) {
 	// 非图片不入队
 	note := store.IngestTextOrURL("这是一条纯文字笔记，不应进入 OCR 队列", false)
 	if note == nil {
-		t.Fatalf("文字条目入库失败: %s", store.MainBannerToast)
+		t.Fatalf("文字条目入库失败: %s", banner(t, store))
 	}
 	if note.OCR.Kind != OCRStatusNotApplicable {
 		t.Fatalf("非图片应为 not_applicable: got %s", note.OCR.Kind)
@@ -172,7 +172,7 @@ func TestS4OCRQueueDoesNotHandOutProcessingJobs(t *testing.T) {
 	store.SetClock(func() time.Time { return clock })
 	for i := 0; i < 3; i++ {
 		if item := store.IngestImageBytes(s4PNGBytes(), ".png", false); item == nil {
-			t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+			t.Fatalf("测试图入库失败: %s", banner(t, store))
 		}
 		clock = clock.Add(time.Second)
 	}
@@ -218,7 +218,7 @@ func TestS4ReopenRequeuesInterruptedProcessing(t *testing.T) {
 	root := store.CurrentLocation.RootPath
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	// 领取后不写结果，模拟 worker 正在跑时进程被杀
 	job, ok, err := store.NextOCRJob()
@@ -271,7 +271,7 @@ func TestS4CompleteOCRSuccessAndNoText(t *testing.T) {
 	clock = clock.Add(time.Second)
 	blank := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if withText == nil || blank == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 
 	const ocrText = "图中识别正文：资产清单与版本号"
@@ -330,7 +330,7 @@ func TestS4OCRFailureRetriesOnceThenFailedAndManualRetryResets(t *testing.T) {
 	store := newTestLibraryStore(t)
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 
 	stub := &stubOCRClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
@@ -405,7 +405,7 @@ func TestS4OCRTimeoutIsReportedAndRetried(t *testing.T) {
 	store.SetOCRTimeout(10 * time.Millisecond)
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 
 	var mu sync.Mutex
@@ -452,7 +452,7 @@ func TestS4OCRHelperMissingMarksFailedIO(t *testing.T) {
 	store := newTestLibraryStore(t)
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	// 环境变量指向不存在的文件：走真实解析与真实 SwiftOCRHelperClient 的失败路径
 	t.Setenv(OCRHelperEnvVar, filepath.Join(t.TempDir(), "missing-ocr-helper"))
@@ -495,7 +495,7 @@ func TestS4CompleteOCRDiscardsResultForDeletedItem(t *testing.T) {
 	store := newTestLibraryStore(t)
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	store.SetOCRClient(&stubOCRClient{})
 	job, ok, err := store.NextOCRJob()
@@ -504,7 +504,7 @@ func TestS4CompleteOCRDiscardsResultForDeletedItem(t *testing.T) {
 	}
 	// worker 在飞时用户删除了这条记录
 	if outcome := store.DeleteItem(item.ID); outcome != DeletePerformed {
-		t.Fatalf("删除测试条目失败: outcome=%d %s", outcome, store.MainBannerToast)
+		t.Fatalf("删除测试条目失败: outcome=%d %s", outcome, banner(t, store))
 	}
 
 	// 结果回来：静默丢弃，不写正文、不把状态写回 ready
@@ -523,7 +523,7 @@ func TestS4CompleteOCRDiscardsResultForDeletedItem(t *testing.T) {
 
 	// 撤回后条目可重新识别并拿到真实正文（不会永久卡在识别中）
 	if restored := store.UndoLastDelete(); restored == nil {
-		t.Fatalf("撤回已删除条目失败: %s", store.MainBannerToast)
+		t.Fatalf("撤回已删除条目失败: %s", banner(t, store))
 	}
 	if _, ok := runS4OCRWorkerOnce(t, store); !ok {
 		t.Fatalf("撤回后应能重新领取 OCR 任务")
@@ -541,7 +541,7 @@ func TestS4CompleteOCRDropsStaleRevisionResult(t *testing.T) {
 	store.SetClock(func() time.Time { return clock })
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	job, ok, err := store.NextOCRJob()
 	if err != nil || !ok {
@@ -593,7 +593,7 @@ func TestS4OCRQueueBlocksReadOnlyLibrary(t *testing.T) {
 	store := newTestLibraryStore(t)
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	job, ok, err := store.NextOCRJob()
 	if err != nil || !ok {
@@ -631,7 +631,7 @@ func TestS4InterruptedClaimDoesNotBurnRetryBudget(t *testing.T) {
 	root := store.CurrentLocation.RootPath
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	// 第一次领取后不写结果，模拟识别中途进程被杀
 	if _, ok, err := store.NextOCRJob(); err != nil || !ok {
