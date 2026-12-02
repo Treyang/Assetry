@@ -149,9 +149,18 @@ func (a *AppController) handleNotchHoverState(c *ui.Context, hovered bool) {
 	}
 }
 
-// 1. 收起态：无物理刘海屏正中贴顶 60×5 pt 半透明灰黑药丸，支持点击或悬停展开。
+// collapsedNotchWidth 根据主屏是否存在物理刘海返回收起态宿主窗口宽度：
+// 有物理刘海保持 160 pt，无刘海屏缩至 84 pt（PillWidth+24）避免压住顶部状态栏图标。
+func collapsedNotchWidth(hasPhysicalNotch bool) int {
+	if hasPhysicalNotch {
+		return NotchCollapsedW
+	}
+	return NotchCollapsedNoNotchW
+}
+
+// 1. 收起态：贴顶居中 60×5 pt 暖炭灰药丸，支持点击或悬停展开。
 func (a *AppController) renderNotchCollapsedPill(c *ui.Context) {
-	zone := ui.Column(c.Key("notch-pill-zone")).Size(float32(NotchCollapsedW), float32(NotchCollapsedH)).
+	zone := ui.Column(c.Key("notch-pill-zone")).Fill().
 		AlignItems(ui.Center).Padding(1, 0, 0, 0).Cursor(ui.CursorPointer)
 	if zone.Clicked() {
 		a.view.ExpandNotch(a.store)
@@ -165,7 +174,7 @@ func (a *AppController) renderNotchCollapsedPill(c *ui.Context) {
 	})
 }
 
-// 2. 展开态：680×252 pt 纯黑主体 + 左右各 6 pt 外翻耳翼（总宽 692 pt）+ 26 pt 底圆角。
+// 2. 展开态：680×252 pt 暖炭黑主体 + 左右各 6 pt 外翻耳翼（总宽 692 pt）+ 26 pt 底圆角。
 func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 	totalW := NotchExpandedWidth + NotchEarRadius*2
 	panel := ui.Column(c.Key("notch-expanded")).
@@ -175,33 +184,36 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 		Draw(func(p *ui.Painter, r ui.Rect) {
 			// 柔和底部投影
 			shadowRect := ui.Rect{X: r.X + NotchEarRadius, Y: r.Y + 4, W: r.W - NotchEarRadius*2, H: r.H - 4}
-			p.Shadow(shadowRect, NotchBottomRadius, 0, 8, 16, 0, ui.RGBA(0, 0, 0, 0.36))
+			p.Shadow(shadowRect, NotchBottomRadius, 0, 8, 16, 0, ui.RGBA(28, 22, 15, 0.36))
 			path := buildNotchPath(r, NotchEarRadius, NotchBottomRadius)
 			p.FillPath(path, ColorNotchBlack)
 		})
 
 	panel.Children(func() {
-		// 第 1 行：顶栏（左库名，右钉住 / 打开主窗 / 切库）
+		// 第 1 行：顶栏（左库名，中可省略提示文案，右钉住 / 打开主窗 / 切库）
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			dotColor := ColorNotchTeal
+			dotColor := ColorNotchAccent
 			if a.store.IsLibraryDisconnected {
 				dotColor = ColorNotchAmber
 			}
-			ui.Box(c).Size(7, 7).Radius(3.5).Background(dotColor)
-			ui.Text(c, "assetry").FontSize(12).Bold().TextColor(ColorNotchWhite)
-			ui.Text(c, "·").FontSize(12).TextColor(ColorNotchWhite.Alpha(0.4))
-			ui.Text(c, a.store.LibraryDisplayName()).FontSize(11.5).TextColor(ColorNotchWhite.Alpha(0.78))
+			ui.Box(c).Size(7, 7).Radius(3.5).Shrink(0).Background(dotColor)
+			ui.Text(c, "assetry").FontSize(12).Bold().TextColor(ColorNotchWhite).Shrink(0).NoWrap()
+			ui.Text(c, "·").FontSize(12).TextColor(ColorNotchMuted).Shrink(0).NoWrap()
+			ui.Text(c, a.store.LibraryDisplayName()).FontSize(11.5).TextColor(ColorNotchWhite.Alpha(0.82)).
+				Shrink(1).MinWidth(0).SingleLine().Ellipsis("…")
 
 			if a.store.IsLibraryDisconnected {
-				ui.Box(c).Padding(2, 6).Radius(8).Background(ui.Hex("#92400E").Alpha(0.7)).Children(func() {
-					ui.Text(c, "路径失联").FontSize(10).Bold().TextColor(ui.Hex("#FDE68A"))
+				ui.Box(c).Padding(2, 6).Radius(8).Shrink(0).Background(ColorWarnAccent.Alpha(0.32)).Children(func() {
+					ui.Text(c, "路径失联").FontSize(10).Bold().TextColor(ColorNotchAmber).NoWrap()
 				})
 			}
 
-			ui.Box(c).Grow(1)
-
 			if a.view.NotchStatusHint != "" {
-				ui.Text(c, a.view.NotchStatusHint).FontSize(10.5).TextColor(ui.Hex("#A7F3D0")).MaxWidth(240).NoWrap()
+				ui.Text(c, a.view.NotchStatusHint).FontSize(10.5).TextColor(ColorNotchAccent).
+					Grow(1).Shrink(1).MinWidth(0).SingleLine().Ellipsis("…").
+					Tooltip(a.view.NotchStatusHint)
+			} else {
+				ui.Box(c).Grow(1).MinWidth(0)
 			}
 
 			a.renderNotchTopButton(c, "pin", "钉", a.view.IsNotchPinned, "钉住 / 取消钉住刘海面板", func() {
@@ -248,8 +260,8 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 
 			if a.view.IsNotchSearchExpanded {
 				ui.Row(c.Key("notch-search-box")).Width(248).Height(24).Padding(0, 8).Gap(6).AlignItems(ui.Center).
-					Radius(7).Background(ui.Hex("#101818")).Border(1.2, ColorNotchTeal).Children(func() {
-					ui.Text(c, "搜").FontSize(10.5).Bold().TextColor(ColorNotchTeal)
+					Radius(7).Background(ColorNotchInputBg).Border(1.2, ColorNotchFocus).Children(func() {
+					ui.Text(c, "搜").FontSize(10.5).Bold().TextColor(ColorNotchAccent)
 					inp := ui.TextInput(c.Key("notch-search-input"), &a.view.NotchSearchQuery).
 						Placeholder("搜索标题、标签或图中文字…").FontSize(11).Grow(1).AutoFocus()
 					_ = inp
@@ -259,7 +271,7 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 						a.view.IsNotchSearchExpanded = false
 					}
 					closeBtn.Children(func() {
-						ui.Text(c, "收起").FontSize(10).TextColor(ColorNotchWhite.Alpha(0.68))
+						ui.Text(c, "收起").FontSize(10).TextColor(ColorNotchMuted)
 					})
 				})
 			} else {
@@ -295,17 +307,17 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 
 func (a *AppController) renderNotchTopButton(c *ui.Context, key, label string, active bool, tip string, onClick func()) {
 	bg := ColorNotchWhite.Alpha(0.10)
-	fg := ColorNotchWhite.Alpha(0.78)
+	fg := ColorNotchWhite.Alpha(0.82)
 	if active {
-		bg = ColorNotchTeal.Alpha(0.22)
-		fg = ColorNotchTeal
+		bg = ColorNotchAccent.Alpha(0.22)
+		fg = ColorNotchAccent
 	}
-	btn := ui.Box(c.Key("ntop-"+key)).Padding(3, 8).Radius(6).Background(bg).Cursor(ui.CursorPointer).Tooltip(tip)
+	btn := ui.Box(c.Key("ntop-"+key)).Padding(3, 8).Radius(6).Shrink(0).Background(bg).Cursor(ui.CursorPointer).Tooltip(tip)
 	if btn.Clicked() {
 		onClick()
 	}
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(10.5).Bold().TextColor(fg)
+		ui.Text(c, label).FontSize(10.5).Bold().TextColor(fg).NoWrap()
 	})
 }
 
@@ -313,21 +325,21 @@ func (a *AppController) renderNotchActionCard(c *ui.Context, key, title, badge, 
 	card := ui.Column(c.Key("nact-"+key)).Grow(1).FillHeight().Padding(9, 12).Gap(4).
 		Radius(12).Background(ColorNotchCard).Border(1, ColorNotchWhite.Alpha(0.08)).Cursor(ui.CursorPointer)
 	if card.Hovered() {
-		card.Background(ColorNotchCardHov).Border(1, ColorNotchTeal.Alpha(0.45))
+		card.Background(ColorNotchCardHov).Border(1, ColorNotchFocus.Alpha(0.55))
 	}
 	if card.Clicked() {
 		onClick()
 	}
 	card.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(7, 7).Radius(3.5).Background(ColorNotchTeal)
+			ui.Box(c).Size(7, 7).Radius(3.5).Background(ColorNotchAccent)
 			ui.Box(c).Grow(1)
 			ui.Box(c).Padding(2, 6).Radius(8).Background(ColorNotchWhite.Alpha(0.09)).Children(func() {
-				ui.Text(c, badge).FontSize(9.5).TextColor(ColorNotchWhite.Alpha(0.68))
+				ui.Text(c, badge).FontSize(9.5).TextColor(ColorNotchMuted)
 			})
 		})
 		ui.Text(c, title).FontSize(12).Bold().TextColor(ColorNotchWhite).NoWrap()
-		ui.Text(c, subtitle).FontSize(10).TextColor(ColorNotchWhite.Alpha(0.54)).NoWrap()
+		ui.Text(c, subtitle).FontSize(10).TextColor(ColorNotchMuted).NoWrap()
 	})
 }
 
@@ -643,18 +655,23 @@ func (a *AppController) renderOrganizeChip(c *ui.Context, key, title string, act
 	})
 }
 
-// notchWindowBounds 根据当前刘海状态与主屏居中坐标计算宿主窗口矩形（顶边严格贴齐 y=0）。
-func notchWindowBounds(kind NotchStateKind) mygo.Rectangle {
-	display := mygo.Screen.PrimaryDisplay()
+// notchWindowBoundsForDisplay 根据刘海状态、主屏尺寸与物理刘海判定计算宿主窗口矩形（顶边严格贴齐 y=0）。
+func notchWindowBoundsForDisplay(kind NotchStateKind, display mygo.Display, hasPhysicalNotch bool) mygo.Rectangle {
 	screenW := display.Bounds.Width
 	if screenW <= 0 {
 		screenW = 1440
 	}
-	w, h := NotchCollapsedW, NotchCollapsedH
+	w, h := collapsedNotchWidth(hasPhysicalNotch), NotchCollapsedH
 	if kind != NotchCollapsed {
 		w, h = NotchCanvasWidth, NotchCanvasHeight
 	}
 	x := display.Bounds.X + (screenW-w)/2
 	y := display.Bounds.Y
 	return mygo.Rectangle{X: x, Y: y, Width: w, Height: h}
+}
+
+// notchWindowBounds 根据当前刘海状态与主屏居中坐标计算宿主窗口矩形（顶边严格贴齐 y=0）。
+func notchWindowBounds(kind NotchStateKind) mygo.Rectangle {
+	display := mygo.Screen.PrimaryDisplay()
+	return notchWindowBoundsForDisplay(kind, display, primaryDisplayHasPhysicalNotch())
 }

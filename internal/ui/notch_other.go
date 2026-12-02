@@ -9,3 +9,7 @@ func applyNotchWindowTopmost(w *mygo.Window, bounds mygo.Rectangle) {
 		w.SetBounds(bounds)
 	}
 }
+
+func primaryDisplayHasPhysicalNotch() bool {
+	return false
+}
