@@ -1,6 +1,6 @@
 # assetry · 技术架构
 
-**更新**：2026-11-29　**关联**：v0.1 真实本地库 S0–S5 代码全部落地，真机验收中；S3/S4 的检索、OCR 队列、Helper 协议与审查修复见 4.2、4.4、4.8、4.9；S5 缩略图与对账见 4.5、4.6；v0.2 浏览器扩展见第六节，本地桥接与 SQLite V2 见第七节；2026-12-01 拍板的真相源分层、多挂载、MCP 进程边界与稳定资产身份见第八节；数据模型、库布局与接口契约以本文为准
+**更新**：2026-12-03　**关联**：v0.1 真实本地库 S0–S5 与 v0.2 浏览器扩展代码均已落地；006 界面状态移出 core 已合入；007 启动自动恢复上次主库、原生暖纸换肤（路线 A 第 1 步）、M4/M6/最小窗修复与扩展 `node --test` 单测见 3.1、4.6、6.3、8.6；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
@@ -22,8 +22,8 @@ flowchart TD
 
 | 模块 | 职责（一句话） | 入口文件/目录 | 备注（坑/边界） |
 |---|---|---|---|
-| `NotchUI` | 管顶部刘海定位、无刘海药丸、悬停展开/收起与拖放接入 | `internal/ui/notch.go` | `mygo` `Panel` + `Frameless` + `Transparent`；非刘海屏依 `60×5 pt` 药丸；用 `ui.Path` Metal 绘制顶部耳翼 |
-| `MainWindowUI` | 三栏主窗、自适应瀑布流、`Space` Quick Look 与检查器编辑 | `internal/ui/mainwindow.go` | 视觉规范见 `docs/references/refto-spec.md` 第 2.5 节；`TitleBarHiddenInset` 保留原生交通灯 |
+| `NotchUI` | 管顶部刘海定位、无刘海药丸、悬停展开/收起与拖放接入 | `internal/ui/notch.go` | `mygo` `Panel` + `Frameless` + `Transparent`；非刘海屏收起宿主窗缩至 `84×18 pt`（`PillWidth+24`）防压状态栏图标；暖炭黑 `#292923` 外壳 + `ui.Path` Metal 绘制顶部耳翼 |
+| `MainWindowUI` | 三栏主窗、自适应瀑布流、`Space` Quick Look 与检查器编辑 | `internal/ui/mainwindow.go` | 视觉规范沿用 `docs/prototypes/claude-redesign.html` 暖纸配色体系（路线 A 第 1 步，布局尺寸仍参考 `refto-spec.md`）；`TitleBarHiddenInset` 保留原生交通灯 |
 | `StorageCore` | 库打开/校验、SQLite 迁移、收容、搜索、OCR 队列、缩略图调度、对账与备份 | `internal/core/` | 唯一写库入口；所有状态/数据库变更只在主线程；保持 `CGO_ENABLED=0`；不持有任何界面状态：检索接收 `ItemQuery` 返回结果，提示通过注入的 `Notifier` 发出 |
 | `ViewState` | 刘海状态机、提示文案、主窗筛选/选中、原型演练投影与卡片展示计算 | `internal/ui/viewstate.go`、`internal/ui/cardpresent.go` | 只读 core 结果并叠加界面投影；提示条 3 秒自动关闭与撤回按钮绑定在 UI 判定 |
 | `VisionOCRHelper` | 独立小型 Swift CLI：Apple Vision 识别图片文字、Quick Look 生成缩略图 | `ocr-helper/` | 无网络依赖、零模型下载；JSON 输入/输出；`pdftext` 后补 |
@@ -46,7 +46,7 @@ flowchart TD
 ```
 
 - v0.1 **不写 `item.json`**；`item.json` 为 PRD P1，v0.1 后用 SQLite + 每日备份兜底。标签、备注与 OCR 文本只存 SQLite，不随文件写 sidecar。
-- 应用偏好（窗口等 UI 设置）可放 `mygo` prefs；库数据严禁放 `~/Library/Application Support`。v0.1 不自动恢复上次的库，因此不依赖偏好保存库路径（2026-12-01 已拍板改为启动时直接打开上次的库，见 8.6；实现前仍按本条运行）。
+- 应用偏好（窗口设置、主库路径指针等）可放应用配置目录；库数据严禁放 `~/Library/Application Support`。主库路径指针落盘于 `os.UserConfigDir()/assetry/last-library.json`（目录 `0700`、文件 `0600`、同目录原子 rename，仅存 `root_path` 指针，见 `internal/core/library_pointer.go` 与 8.6，2026-12-03 已实现）。
 - `files/` 平铺存放全部托管文件，不建 `YYYY-MM` 子目录；代码与界面中已无 `files/2026-11/` 原型文案。启动清空 `.assetry/tmp/` 前先确认它是库内真实目录（`Lstat` 不是符号链接，且真实路径在库内），否则拒绝清理。
 - 初始化库结构时 `files/`、`.assetry` 及其子目录（`thumbs/`、`backups/`、`tmp/`）都必须是库内真实目录：任何一级是符号链接、或真实路径落在库外，`PrepareLibraryStructure` 直接报错，库外一个目录都不建；库根本身经符号链接（如 `/var` → `/private/var`）照常允许。托管文件落位前（`placeStagedFile`）再校验一次 `files/`，符号链接指向库外就拒绝落位，否则托管文件会被写到用户库外。先校验再建的两步之间仍存在符号链接被替换的竞态窗口，单人本地使用记为已知边界。
 - **崩溃残留**：可能留下的都是固定前缀的隐藏文件——硬链接探测文件 `.assetry-link-probe-*`（0 字节，入库会跳过 0 字节文件）、写权限探测文件 `.assetry-write-probe-*`、放回暂存文件 `.assetry-restore-*.tmp`。S5 对账要忽略这些前缀，或改成需用户确认的清理；当前不自动扫描删除（按前缀扫描删除会误删用户自己的同名文件）。
@@ -230,7 +230,7 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - 触发：库打开时后台执行 + 手动「重新扫描」按钮；v0.1 不做实时文件监听。
 - 只做 `stat`，不算哈希；10 万文件实测约 0.38 s。
 - 新文件 → 新增 `in_place`；文件消失 → `missing=1`，保留记录；文件重新出现 → `missing=0`；大小/mtime 变化或同路径 inode 变化 → 刷新并重排 OCR/缩略图；同 inode 且 size/mtime 与旧记录一致、本次扫描中一旧路径消失一新路径出现 → 视为改名，保留标签与备注并更新 FTS 文件名；inode 相同但 size/mtime 不符时按替换或新文件处理，避免 inode 复用误判。
-- 库根目录不可达 → 「库离线」只读态：不标记 `missing`、不清表、不自动建新库；恢复后重新对账。
+- 库根目录不可达 → 「库离线」只读态：不标记 `missing`、不清表、不自动建新库；恢复后重新对账。启动恢复阶段遇到上次主库路径失联（`DirectoryMissing`）时同样进入「库离线」只读态（`db=nil`、不建目录）；`Reconcile()` 在 `db==nil` 时保留离线态，用户点击「重新检测 / 重试扫描」后由 UI 走 `selectLibrary` 重新挂载恢复。
 - 启动时清空 `tmp/`；对账顺带处理「已改名但未记录」的文件。
 
 ### 4.7 备份与损坏恢复
@@ -292,6 +292,12 @@ flowchart LR
 
 - **防伪信道**：`x-bridge.js` 与 `x-tap.js` 在 `document_start` 完成一次性随机 `channelId` + `channelSeed` 交接并立即擦除 DOM 属性；后续 `window.postMessage` 严格限定 `window.location.origin`（禁用 `"*"`），每条消息附带严格递增 `seq` 与 SHA-256 签名，防止页面脚本重放或冒充触发同步。
 - **限流与早停**：命中 HTTP `429` 或 `x-rate-limit-remaining <= 5` 立即停止自动滚动并在弹窗展示倒计时，被动监听保持运行；快速增量模式下当整页推文全部命中 `check` 返回的 `existing_ids` 时自动早停。
+
+### 6.3 纯逻辑单测（007）
+
+- 测试位于仓库根目录 `test/extension/`（`load.cjs`、`x-bridge.test.cjs`、`background.test.cjs` 与 `fixtures/` 脱敏夹具），不放进 `browser-extension/`，不引入 `package.json` 或 npm 依赖。
+- 加载器通过 Node 原生 `node:vm` 注入最小 `chrome`/`window`/`document`/`crypto` 替身加载原脚本：`background.js` 与运行在页面 `MAIN` 世界的 `x-tap.js` 零改动；运行在 `ISOLATED` 世界的 `x-bridge.js` 仅在 IIFE 末尾加一行受 `globalThis.__ASSETRY_EXT_TEST__ === true` 门控的只读测试出口。
+- 纳入 `./scripts/verify.sh` 第 10 步，每次自检运行 `node --test test/extension/`。
 
 ## 七、本地桥接服务与 SQLite V2（v0.2）
 
@@ -413,6 +419,6 @@ flowchart LR
 
 ### 8.6 启动与恢复行为（取代「不自动恢复上次的库」）
 
-- 完全退出后再启动：直接打开上次的主库并显示主窗口默认视图，不询问。主库路径存应用偏好（只存路径指针，库数据仍在主库内）；路径不可达按 4.6「库离线」处理，可重新选择；没有记录时进入引导窗。
+- 完全退出后再启动：直接打开上次的主库并显示主窗口默认视图，不询问。主库路径指针存 `os.UserConfigDir()/assetry/last-library.json`（只存路径指针，库数据仍在主库内）；`RestoreLastLibrary()` 严格区分五态（`RestoreNone / RestoreMounted / RestoreOffline / RestoreNotLibrary / RestoreFailed`）：路径不可达按 4.6「库离线」只读态处理且支持重新检测重连；目录存在但无 `.assetry` 索引时回引导窗报错、绝不自动建库；无记录或显式 `--onboarding` 时进入引导窗。
 - 关闭窗口 / 隐藏到 Dock 但进程未退出：重新激活保持原界面（筛选、搜索词、选中项），不询问。
-- 实现时间在 v0.4 日记挂载 spec 中确定；实现前仍按 3.1 的 v0.1 行为运行。
+- **2026-12-03 已提前落地实现**（`internal/core/library_pointer.go`、`internal/core/store.go`、`internal/ui/launch.go`，见 `docs/specs/007-p0-startup-skin-ext-tests.md`）。
