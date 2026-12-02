@@ -249,8 +249,8 @@ func (v *ViewState) ClearUndoBinding() {
 	v.bannerUndoToast = ""
 }
 
-// ApplyNotice 把 core 通知映射为界面状态；返回是否为「删除成功（可自动关闭）」。
-func (v *ViewState) ApplyNotice(n core.Notice) bool {
+// ApplyNotice 把 core 通知映射为界面状态。
+func (v *ViewState) ApplyNotice(n core.Notice) {
 	switch n.Channel {
 	case core.NoticeChannelMain:
 		switch n.Kind {
@@ -271,7 +271,6 @@ func (v *ViewState) ApplyNotice(n core.Notice) bool {
 		case core.NoticeDeleteSucceeded:
 			v.MainBannerToast = n.Text
 			v.bannerUndoToast = n.Text
-			return true
 		case core.NoticeUndoFailed:
 			v.MainBannerToast = n.Text
 			v.bannerUndoToast = n.Text
@@ -306,7 +305,6 @@ func (v *ViewState) ApplyNotice(n core.Notice) bool {
 			v.NotchStatusHint = n.Text
 		}
 	}
-	return false
 }
 
 // ExpandNotch 展开顶部面板；未绑定资产库时呼出引导窗并给出提示。

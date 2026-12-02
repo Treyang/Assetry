@@ -374,6 +374,22 @@ func (a *AppController) submitNotchQuickText() {
 	}
 }
 
+// undoJustCaptured 执行顶部整理小条的「撤回」动作并同步视图状态与窗口尺寸。
+func (a *AppController) undoJustCaptured(itemID string) {
+	a.organizeEditor = organizeEditorNone
+	idx := indexOfItem(a.store, itemID)
+	switch a.store.UndoJustCapturedItem(itemID) {
+	case core.JustCapturedUndoPerformed:
+		a.view.AfterItemRemoved(a.store, itemID, idx)
+	case core.JustCapturedUndoNeedsConfirm:
+		if a.view.NotchState.Kind == NotchOrganizeToast {
+			a.view.NotchState = NotchPresentationState{Kind: NotchExpanded}
+		}
+	}
+	a.syncNotchWindowBounds()
+	a.invalidateAll()
+}
+
 func (a *AppController) renderNotchFilterPill(c *ui.Context, key, title string, selected bool, onClick func()) {
 	bg := ColorNotchWhite.Alpha(0.09)
 	fg := ColorNotchWhite.Alpha(0.76)
@@ -555,18 +571,7 @@ func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
 				a.openPrimarySurface()
 			})
 			a.renderOrganizeChip(c, "undo", "撤回", false, func() {
-				a.organizeEditor = organizeEditorNone
-				idx := indexOfItem(a.store, itemID)
-				switch a.store.UndoJustCapturedItem(itemID) {
-				case core.JustCapturedUndoPerformed:
-					a.view.AfterItemRemoved(a.store, itemID, idx)
-				case core.JustCapturedUndoNeedsConfirm:
-					if a.view.NotchState.Kind == NotchOrganizeToast {
-						a.view.NotchState = NotchPresentationState{Kind: NotchExpanded}
-					}
-				}
-				a.syncNotchWindowBounds()
-				a.invalidateAll()
+				a.undoJustCaptured(itemID)
 			})
 
 			doneBtn := ui.Box(c.Key("org-done")).Size(24, 24).Radius(12).Background(ColorNotchGreen).Center().Cursor(ui.CursorPointer)

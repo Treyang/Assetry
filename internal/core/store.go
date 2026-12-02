@@ -331,7 +331,7 @@ func (s *LibraryStore) reportSearchError(err error, cacheKey string) {
 	s.notifyMain(NoticeError, fmt.Sprintf("全文索引检索失败：%v（本次退回逐条匹配，结果可能更慢）", err))
 }
 
-// AllTagsWithCounts 返回按频次降序、名称升序排列的标签统计。
+// AllTagsWithCounts 返回底层事实条目的标签频次统计（按频次降序、名称升序）；界面层含演练投影时请用 ViewState.AllTagsWithCounts。
 func (s *LibraryStore) AllTagsWithCounts() []TagCount {
 	return TagCounts(s.Items())
 }
@@ -357,12 +357,12 @@ func TagCounts(items []AssetItem) []TagCount {
 	return out
 }
 
-// TotalCount 返回当前视图池总条数。
+// TotalCount 返回底层事实条目总数；界面层含演练投影时请用 ViewState.TotalCount。
 func (s *LibraryStore) TotalCount() int {
 	return len(s.Items())
 }
 
-// UntaggedCount 返回当前未打标条目数。
+// UntaggedCount 返回底层事实未打标条目数；界面层含演练投影时请用 ViewState.UntaggedCount。
 func (s *LibraryStore) UntaggedCount() int {
 	return CountUntagged(s.Items())
 }
@@ -378,7 +378,7 @@ func CountUntagged(items []AssetItem) int {
 	return cnt
 }
 
-// CountForKind 返回指定类型的资产数量。
+// CountForKind 返回底层事实条目中指定类型的数量；界面层含演练投影时请用 ViewState.CountForKind。
 func (s *LibraryStore) CountForKind(kind AssetKind) int {
 	return CountKind(s.Items(), kind)
 }

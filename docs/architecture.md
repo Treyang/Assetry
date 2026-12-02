@@ -245,7 +245,7 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - 状态与数据库变更只在主线程；OCR、缩略图、对账 worker 通过 `win.Update` 回传结果，再由主线程写库/刷新。
 - 绘制代码只读；UI 不直接写盘，剪贴板落盘、文件复制、废纸篓操作全部在 core。
 - 界面状态只在 `internal/ui`：刘海状态机、提示文案、主窗筛选/选中、原型演练投影与卡片外观均由 `ViewState` / `cardpresent` 持有与计算，core 不读写这些字段（`verify.sh` 第 8 步守卫）。
-- core 不再直接写提示文案，改为经注入的 `Notifier.Notice(Notice{Channel, Kind, Text})` 通知界面：`Channel` 区分主窗与刘海，`Kind` 区分删除成功（可撤回）、错误、普通信息与撤回结果，界面据此复现 3 秒自动关闭、撤回按钮显示条件与刘海错误回到展开态；未注入时为空实现，不 panic。
+- core 不再直接写提示文案，改为经注入的 `Notifier.Notice(Notice{Channel, Kind, Text})` 通知界面：`Channel` 区分主窗与刘海，`Kind` 区分删除成功（可撤回）、错误、普通信息与撤回结果，界面据此更新提示文案、撤回按钮绑定与刘海错误回到展开态（删除成功提示的 3 秒自动关闭仍由删除调用点显式安排，沿用递增令牌防误关）；未注入时为空实现，不 panic。
 - 检索由界面把 `ItemQuery{Text, Filter, UntaggedOnly}` 与条目 ID 作为参数传给 core（`FilterItems` / `ItemByID`），core 只返回结果，不保存搜索词或选中项。
 - 所有跨线程结果携带条目 id 与版本，主线程丢弃过期结果；已删除或已变更条目的 OCR/缩略图结果不写回。
 - S4 由 `AppController.pumpOCR` 在主线程最多领取 2 个任务；worker 只执行 Helper 子进程，结果经 `win.Update` 回到主线程调用 `CompleteOCR`。`ocrGeneration` 在切库时递增，旧库在途结果不再回写新库；退出与只读状态停止领取。

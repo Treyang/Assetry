@@ -372,3 +372,73 @@ func TestNotchPinAndAnomalyRecovery(t *testing.T) {
 		}
 	}
 }
+
+// TestNotchOrganizeToastEndToEnd 验证顶部快速文本收容 → 整理小条 → 撤回刚收容的完整链路（store→controller→view）。
+func TestNotchOrganizeToastEndToEnd(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	ctrl.notchQuickDraft = "端到端验证整理小条"
+	ctrl.submitNotchQuickText()
+
+	items := ctrl.store.Items()
+	if len(items) != 1 {
+		t.Fatalf("应入库 1 条笔记: got %d", len(items))
+	}
+	item := items[0]
+	if ctrl.view.NotchState.Kind != NotchOrganizeToast || ctrl.view.NotchState.OrganizeItemID != item.ID {
+		t.Fatalf("收容后顶部应进入整理小条并绑定新条目: state=%+v, wantID=%s", ctrl.view.NotchState, item.ID)
+	}
+	if ctrl.view.SelectedItemID != item.ID {
+		t.Fatalf("收容后主窗应同步选中新条目: got=%s, want=%s", ctrl.view.SelectedItemID, item.ID)
+	}
+	if ctrl.notchQuickDraft != "" {
+		t.Fatalf("提交后草稿应清空: %q", ctrl.notchQuickDraft)
+	}
+
+	ctrl.undoJustCaptured(item.ID)
+	if ctrl.view.NotchState.Kind != NotchExpanded || ctrl.view.NotchState.OrganizeItemID != "" {
+		t.Fatalf("撤回刚收容后顶部应回到展开态: state=%+v", ctrl.view.NotchState)
+	}
+	if len(ctrl.store.Items()) != 0 {
+		t.Fatalf("撤回后库中条目应移除: got %d", len(ctrl.store.Items()))
+	}
+	if ctrl.view.SelectedItemID != "" {
+		t.Fatalf("撤回唯一条目后选中项应清空: got=%q", ctrl.view.SelectedItemID)
+	}
+	if ctrl.view.NotchStatusHint == "" {
+		t.Fatal("撤回刚收容后顶部应给出撤回提示")
+	}
+}
+
+// TestSwitchLibraryResetsSelectionToFirst 验证跨库切换时即使存在相同 rowid（a-1），也选中新库首条而非误留旧 ID。
+func TestSwitchLibraryResetsSelectionToFirst(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	// 库 A 写入 3 条，选中最早的一条（a-1）
+	ctrl.store.IngestTextOrURL("库A-1", false)
+	ctrl.store.IngestTextOrURL("库A-2", false)
+	ctrl.store.IngestTextOrURL("库A-3", false)
+	itemsA := ctrl.store.Items()
+	oldestA := itemsA[len(itemsA)-1]
+	ctrl.view.SelectedItemID = oldestA.ID
+
+	// 建库 B 并写入 3 条（rowid 同样是 a-1/a-2/a-3）
+	libB := filepath.Join(t.TempDir(), "libB")
+	if err := os.MkdirAll(libB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	seed := core.NewLibraryStore()
+	if !seed.SelectDirectory(libB, false) {
+		t.Fatalf("建库 B 失败: %s", seed.OnboardingErrorMessage)
+	}
+	seed.IngestTextOrURL("库B-1", false)
+	seed.IngestTextOrURL("库B-2", false)
+	seed.IngestTextOrURL("库B-3", false)
+	newestB := seed.Items()[0].ID
+	seed.Close()
+
+	if !ctrl.selectLibrary(libB, false) {
+		t.Fatalf("切到库 B 失败: %s", ctrl.store.OnboardingErrorMessage)
+	}
+	if ctrl.view.SelectedItemID != newestB {
+		t.Fatalf("换库后应选中新库最新条目 %s，实际误留为 %s", newestB, ctrl.view.SelectedItemID)
+	}
+}

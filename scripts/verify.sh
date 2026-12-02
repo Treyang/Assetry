@@ -87,7 +87,7 @@ echo "==> [8/9] internal/core 界面状态守卫（视图状态不得回流 core
 # 006 拍板：刘海、主窗、提示条与卡片外观状态只属于 internal/ui。
 # internal/core 非测试代码一旦出现下列标识即失败，防止后续改动把界面状态又搬回 core。
 FORBIDDEN_IDENTIFIERS='NotchState|NotchPresentationState|IsNotchPinned|IsNotchSearchExpanded|IsNotchQuickTextOpen|NotchStatusHint|MainBannerToast|bannerUndoToast|SelectedItemID|QuickLookItemID|IsInspectorVisible|IsSidebarCollapsed|MockVisualStyle|AccentHex|DimensionsText|FileSizeText|AnomalyMode'
-CORE_VIEW_STATE_HITS="$(git grep -nE "$FORBIDDEN_IDENTIFIERS" -- 'internal/core/*.go' ':!internal/core/*_test.go' || true)"
+CORE_VIEW_STATE_HITS="$(grep -rnE --include='*.go' --exclude='*_test.go' "$FORBIDDEN_IDENTIFIERS" internal/core || true)"
 if [[ -n "$CORE_VIEW_STATE_HITS" ]]; then
     echo "internal/core 非测试代码出现界面状态标识（应移入 internal/ui）："
     echo "$CORE_VIEW_STATE_HITS"

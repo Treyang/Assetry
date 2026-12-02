@@ -311,6 +311,8 @@ func (a *AppController) onLibraryBound() {
 	}
 	a.showMainWindow()
 	a.syncNotchWindowBounds()
+	// 换库、恢复备份、只读打开后清空旧选中项，避免跨库同 rowid（a-N）撞号误选旧条目。
+	a.view.SelectedItemID = ""
 	a.view.SyncSelectionAfterReload(a.store)
 	a.invalidateAll()
 	a.pumpOCR()
