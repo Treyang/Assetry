@@ -45,9 +45,9 @@ func (s *LibraryStore) IngestClipboard(payload ClipboardPayload, fromNotch bool)
 
 	msg := "剪贴板里现在没有可收容的图片、文字或链接"
 	if fromNotch {
-		s.NotchStatusHint = msg
+		s.notifyNotch(NoticeInfo, msg)
 	} else {
-		s.MainBannerToast = msg
+		s.notifyMain(NoticeInfo, msg)
 	}
 	return nil
 }
@@ -61,9 +61,9 @@ func (s *LibraryStore) IngestImageBytes(data []byte, ext string, fromNotch bool)
 	if len(data) == 0 {
 		msg := "剪贴板图片内容为空，未创建空白卡片"
 		if fromNotch {
-			s.NotchStatusHint = msg
+			s.notifyNotch(NoticeInfo, msg)
 		} else {
-			s.MainBannerToast = msg
+			s.notifyMain(NoticeInfo, msg)
 		}
 		return nil
 	}
@@ -75,9 +75,9 @@ func (s *LibraryStore) IngestImageBytes(data []byte, ext string, fromNotch bool)
 	if !ok {
 		msg := "剪贴板图片格式无法识别（仅支持 PNG / JPEG / GIF / TIFF 数据），未创建卡片"
 		if fromNotch {
-			s.NotchStatusHint = msg
+			s.notifyNotch(NoticeInfo, msg)
 		} else {
-			s.MainBannerToast = msg
+			s.notifyMain(NoticeInfo, msg)
 		}
 		return nil
 	}
@@ -118,17 +118,10 @@ func (s *LibraryStore) IngestImageBytes(data []byte, ext string, fromNotch bool)
 		return nil
 	}
 
-	if s.AnomalyMode == AnomalyEmptyLibrary {
-		s.AnomalyMode = AnomalyNone
-	}
-	s.SelectedItemID = saved.ID
-	s.SidebarFilter = SidebarFilter{Kind: FilterAll}
 	if fromNotch {
-		s.IsNotchQuickTextOpen = false
-		s.NotchStatusHint = ""
-		s.NotchState = NotchPresentationState{Kind: NotchOrganizeToast, OrganizeItemID: saved.ID}
+		s.notifyNotch(NoticeClear, "")
 	} else {
-		s.MainBannerToast = "已收容：" + saved.Title
+		s.notifyMain(NoticeInfo, "已收容："+saved.Title)
 	}
 	return &saved
 }

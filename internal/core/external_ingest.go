@@ -292,19 +292,15 @@ func (s *LibraryStore) insertExternalClipLink(in ExternalClipInput) (AssetItem, 
 
 	now := s.nowFn()
 	item := AssetItem{
-		Title:           title,
-		Kind:            AssetKindLink,
-		Note:            in.Note,
-		SourceURL:       urlColumn,
-		OCR:             OCRStatus{Kind: OCRStatusNotApplicable},
-		AspectRatio:     1.38,
-		DimensionsText:  "网页书签",
-		FileSizeText:    "—",
-		MockVisualStyle: StyleUIWireframe,
-		AccentHex:       "#0284C7",
-		CreatedAt:       now,
-		UpdatedAt:       now,
-		ThumbStatus:     OCRStatusNotApplicable,
+		Title:       title,
+		Kind:        AssetKindLink,
+		Note:        in.Note,
+		SourceURL:   urlColumn,
+		OCR:         OCRStatus{Kind: OCRStatusNotApplicable},
+		AspectRatio: 1.38,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		ThumbStatus: OCRStatusNotApplicable,
 	}
 	rec := itemRecordFor(item, "", "", title, "", nil, "", urlColumn, "")
 	meta, err := encodeExternalMeta(map[string]any{
@@ -320,7 +316,7 @@ func (s *LibraryStore) insertExternalClipLink(in ExternalClipInput) (AssetItem, 
 	if err != nil {
 		return AssetItem{}, err
 	}
-	s.MainBannerToast = "已从浏览器收容：" + saved.Title
+	s.notifyMain(NoticeInfo, "已从浏览器收容："+saved.Title)
 	return saved, nil
 }
 
@@ -354,19 +350,17 @@ func (s *LibraryStore) insertExternalClipNote(in ExternalClipInput) (AssetItem, 
 
 	now := s.nowFn()
 	item := AssetItem{
-		Title:           title,
-		Kind:            AssetKindNote,
-		Note:            in.Note,
-		SourceURL:       urlColumn,
-		OCR:             OCRStatus{Kind: OCRStatusNotApplicable},
-		AspectRatio:     1.18,
-		DimensionsText:  fmt.Sprintf("%d 字", utf8.RuneCountInString(body)),
-		FileSizeText:    fmt.Sprintf("%d KB", max(1, len(body)/1024)),
-		MockVisualStyle: StyleTypographicQuote,
-		AccentHex:       "#0D9384",
-		CreatedAt:       now,
-		UpdatedAt:       now,
-		ThumbStatus:     OCRStatusNotApplicable,
+		Title:         title,
+		Kind:          AssetKindNote,
+		Note:          in.Note,
+		SourceURL:     urlColumn,
+		OCR:           OCRStatus{Kind: OCRStatusNotApplicable},
+		AspectRatio:   1.18,
+		BodyRuneCount: utf8.RuneCountInString(body),
+		BodyBytes:     len(body),
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		ThumbStatus:   OCRStatusNotApplicable,
 	}
 	rec := itemRecordFor(item, "", "", title, "", nil, "", urlColumn, body)
 	meta, err := encodeExternalMeta(map[string]any{
@@ -382,7 +376,7 @@ func (s *LibraryStore) insertExternalClipNote(in ExternalClipInput) (AssetItem, 
 	if err != nil {
 		return AssetItem{}, err
 	}
-	s.MainBannerToast = "已从浏览器收容：" + saved.Title
+	s.notifyMain(NoticeInfo, "已从浏览器收容："+saved.Title)
 	return saved, nil
 }
 
@@ -424,7 +418,7 @@ func (s *LibraryStore) insertExternalClipImage(in ExternalClipInput) (AssetItem,
 	if err != nil {
 		return AssetItem{}, err
 	}
-	s.MainBannerToast = "已从浏览器收容：" + saved.Title
+	s.notifyMain(NoticeInfo, "已从浏览器收容："+saved.Title)
 	return saved, nil
 }
 
@@ -565,6 +559,7 @@ SELECT (SELECT MAX(id) FROM items), (SELECT id FROM tags WHERE name = ?)`,
 	rec.item.Storage = rec.storage
 	rec.item.RelativePath = rec.relPath
 	rec.item.Sha256 = rec.sha256
+	rec.item.ExternalSource = source
 	return rec.item, nil
 }
 
@@ -929,20 +924,17 @@ func (s *LibraryStore) insertExternalXLink(item ExternalSyncItem, batch External
 	}
 	now := s.nowFn()
 	asset := AssetItem{
-		Title:           name,
-		Kind:            AssetKindLink,
-		Note:            item.Note,
-		Tags:            tags,
-		SourceURL:       tweetURL,
-		OCR:             OCRStatus{Kind: OCRStatusNotApplicable},
-		AspectRatio:     1.38,
-		DimensionsText:  "X 书签",
-		FileSizeText:    "—",
-		MockVisualStyle: StyleUIWireframe,
-		AccentHex:       "#1D9BF0",
-		CreatedAt:       now,
-		UpdatedAt:       now,
-		ThumbStatus:     OCRStatusNotApplicable,
+		Title:          name,
+		Kind:           AssetKindLink,
+		Note:           item.Note,
+		Tags:           tags,
+		SourceURL:      tweetURL,
+		OCR:            OCRStatus{Kind: OCRStatusNotApplicable},
+		AspectRatio:    1.38,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		ThumbStatus:    OCRStatusNotApplicable,
+		ExternalSource: source,
 	}
 	rec := itemRecordFor(asset, "", "", name, "", nil, "", tweetURL, "")
 	meta, metaErr := encodeExternalMeta(buildXBookmarkMeta(item, batch.FolderName, "", ""))
@@ -974,19 +966,18 @@ func (s *LibraryStore) insertExternalXNote(item ExternalSyncItem, batch External
 	}
 	now := s.nowFn()
 	asset := AssetItem{
-		Title:           name,
-		Kind:            AssetKindNote,
-		Tags:            tags,
-		SourceURL:       tweetURL,
-		OCR:             OCRStatus{Kind: OCRStatusNotApplicable},
-		AspectRatio:     1.18,
-		DimensionsText:  fmt.Sprintf("%d 字", utf8.RuneCountInString(body)),
-		FileSizeText:    fmt.Sprintf("%d KB", max(1, len(body)/1024)),
-		MockVisualStyle: StyleTypographicQuote,
-		AccentHex:       "#1D9BF0",
-		CreatedAt:       now,
-		UpdatedAt:       now,
-		ThumbStatus:     OCRStatusNotApplicable,
+		Title:          name,
+		Kind:           AssetKindNote,
+		Tags:           tags,
+		SourceURL:      tweetURL,
+		OCR:            OCRStatus{Kind: OCRStatusNotApplicable},
+		AspectRatio:    1.18,
+		BodyRuneCount:  utf8.RuneCountInString(body),
+		BodyBytes:      len(body),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		ThumbStatus:    OCRStatusNotApplicable,
+		ExternalSource: source,
 	}
 	rec := itemRecordFor(asset, "", "", name, "", nil, "", tweetURL, body)
 	meta, metaErr := encodeExternalMeta(buildXBookmarkMeta(item, batch.FolderName, "", ""))

@@ -69,9 +69,7 @@ func (a *AppController) renderOnboardingView(c *ui.Context) {
 						row.Background(ColorInputBg)
 					}
 					if row.Clicked() {
-						if a.store.SelectDirectory(loc.RootPath, false) {
-							a.onLibraryBound()
-						}
+						a.selectLibrary(loc.RootPath, false)
 					}
 					row.Children(func() {
 						ui.Text(c, loc.DisplayName()).FontSize(12.5).Bold().TextColor(ColorTextPrimary)
@@ -99,9 +97,7 @@ func (a *AppController) renderNonEmptyConfirmCard(c *ui.Context) {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			recBtn := ui.Box(c.Key("rec-sub")).Grow(1).Padding(8, 12).Radius(8).Background(ColorTeal).Center().Cursor(ui.CursorPointer)
 			if recBtn.Clicked() {
-				if a.store.CreateRecommendedSubfolderAndBind(path) {
-					a.onLibraryBound()
-				}
+				a.createRecommendedSubfolderAndBind(path)
 			}
 			recBtn.Children(func() {
 				ui.Text(c, "新建 assetry-library 并挂载（推荐）").FontSize(12).Bold().TextColor(ColorWhite)
@@ -109,9 +105,7 @@ func (a *AppController) renderNonEmptyConfirmCard(c *ui.Context) {
 
 			useBtn := ui.Box(c.Key("use-direct")).Padding(8, 12).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 			if useBtn.Clicked() {
-				if a.store.SelectDirectory(path, true) {
-					a.onLibraryBound()
-				}
+				a.selectLibrary(path, true)
 			}
 			useBtn.Children(func() {
 				ui.Text(c, "仍直接使用").FontSize(12).TextColor(ColorTextPrimary)

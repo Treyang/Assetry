@@ -24,7 +24,8 @@ flowchart TD
 |---|---|---|---|
 | `NotchUI` | 管顶部刘海定位、无刘海药丸、悬停展开/收起与拖放接入 | `internal/ui/notch.go` | `mygo` `Panel` + `Frameless` + `Transparent`；非刘海屏依 `60×5 pt` 药丸；用 `ui.Path` Metal 绘制顶部耳翼 |
 | `MainWindowUI` | 三栏主窗、自适应瀑布流、`Space` Quick Look 与检查器编辑 | `internal/ui/mainwindow.go` | 视觉规范见 `docs/references/refto-spec.md` 第 2.5 节；`TitleBarHiddenInset` 保留原生交通灯 |
-| `StorageCore` | 库打开/校验、SQLite 迁移、收容、搜索、OCR 队列、缩略图调度、对账与备份 | `internal/core/` | 唯一写库入口；所有状态/数据库变更只在主线程；保持 `CGO_ENABLED=0` |
+| `StorageCore` | 库打开/校验、SQLite 迁移、收容、搜索、OCR 队列、缩略图调度、对账与备份 | `internal/core/` | 唯一写库入口；所有状态/数据库变更只在主线程；保持 `CGO_ENABLED=0`；不持有任何界面状态：检索接收 `ItemQuery` 返回结果，提示通过注入的 `Notifier` 发出 |
+| `ViewState` | 刘海状态机、提示文案、主窗筛选/选中、原型演练投影与卡片展示计算 | `internal/ui/viewstate.go`、`internal/ui/cardpresent.go` | 只读 core 结果并叠加界面投影；提示条 3 秒自动关闭与撤回按钮绑定在 UI 判定 |
 | `VisionOCRHelper` | 独立小型 Swift CLI：Apple Vision 识别图片文字、Quick Look 生成缩略图 | `ocr-helper/` | 无网络依赖、零模型下载；JSON 输入/输出；`pdftext` 后补 |
 | `mygo 适配层` | 用小型接口包住 SQLite、系统废纸篓与应用偏好 | `internal/core/` | 单测不碰真库；`mygo` 0.x 升级只改这一层；库数据禁止放应用数据目录 |
 | `LocalBridge` | 只监听 `127.0.0.1` 的本地 HTTP 服务：扩展配对、令牌鉴权、限流、请求校验、桌面端代下载图片 | `internal/core/bridge/` | 不碰 SQLite 与 `LibraryStore`，写库经 UI 层实现的 `Backend` 接口投递主线程；详见第七节 |
@@ -243,6 +244,9 @@ CREATE UNIQUE INDEX idx_items_rel_path
 
 - 状态与数据库变更只在主线程；OCR、缩略图、对账 worker 通过 `win.Update` 回传结果，再由主线程写库/刷新。
 - 绘制代码只读；UI 不直接写盘，剪贴板落盘、文件复制、废纸篓操作全部在 core。
+- 界面状态只在 `internal/ui`：刘海状态机、提示文案、主窗筛选/选中、原型演练投影与卡片外观均由 `ViewState` / `cardpresent` 持有与计算，core 不读写这些字段（`verify.sh` 第 8 步守卫）。
+- core 不再直接写提示文案，改为经注入的 `Notifier.Notice(Notice{Channel, Kind, Text})` 通知界面：`Channel` 区分主窗与刘海，`Kind` 区分删除成功（可撤回）、错误、普通信息与撤回结果，界面据此更新提示文案、撤回按钮绑定与刘海错误回到展开态（删除成功提示的 3 秒自动关闭仍由删除调用点显式安排，沿用递增令牌防误关）；未注入时为空实现，不 panic。
+- 检索由界面把 `ItemQuery{Text, Filter, UntaggedOnly}` 与条目 ID 作为参数传给 core（`FilterItems` / `ItemByID`），core 只返回结果，不保存搜索词或选中项。
 - 所有跨线程结果携带条目 id 与版本，主线程丢弃过期结果；已删除或已变更条目的 OCR/缩略图结果不写回。
 - S4 由 `AppController.pumpOCR` 在主线程最多领取 2 个任务；worker 只执行 Helper 子进程，结果经 `win.Update` 回到主线程调用 `CompleteOCR`。`ocrGeneration` 在切库时递增，旧库在途结果不再回写新库；退出与只读状态停止领取。
 

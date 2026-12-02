@@ -450,7 +450,7 @@ func TestS2ManagedIngestUnicodeNormalizationCollisionKeepsBoth(t *testing.T) {
 			first := store.IngestFiles([]string{firstSrc}, false)
 			second := store.IngestFiles([]string{secondSrc}, false)
 			if len(first) != 1 || len(second) != 1 {
-				t.Fatalf("两份文件都应入库: first=%d second=%d banner=%q", len(first), len(second), store.MainBannerToast)
+				t.Fatalf("两份文件都应入库: first=%d second=%d banner=%q", len(first), len(second), banner(t, store))
 			}
 			firstAbs := filepath.Join(store.CurrentLocation.RootPath, filepath.FromSlash(first[0].RelativePath))
 			secondAbs := filepath.Join(store.CurrentLocation.RootPath, filepath.FromSlash(second[0].RelativePath))

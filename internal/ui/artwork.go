@@ -192,20 +192,20 @@ func drawAssetArtwork(c *ui.Context, cache *bitmapCache, item core.AssetItem, wi
 				drawMissingPlaceholder(p, r, compact)
 				return
 			}
-			switch item.MockVisualStyle {
-			case core.StyleDarkNotchMock:
+			switch cardStyle(item) {
+			case StyleDarkNotchMock:
 				drawDarkNotchArtwork(p, r, compact)
-			case core.StyleArchitectureDiagram:
+			case StyleArchitectureDiagram:
 				drawArchitectureArtwork(p, r, compact)
-			case core.StyleDataChart:
+			case StyleDataChart:
 				drawDataChartArtwork(p, r, compact)
-			case core.StyleWarmPhotography:
+			case StyleWarmPhotography:
 				drawWarmPhotoArtwork(p, r, compact)
-			case core.StyleTypographicQuote:
+			case StyleTypographicQuote:
 				drawTypographicQuoteArtwork(p, r, item, compact)
-			case core.StyleEditorialPoster:
+			case StyleEditorialPoster:
 				drawEditorialPosterArtwork(p, r, compact)
-			case core.StyleCodeSnippetShot:
+			case StyleCodeSnippetShot:
 				drawCodeSnippetArtwork(p, r, compact)
 			default:
 				drawLinkPreviewArtwork(p, r, item, compact)
@@ -391,7 +391,7 @@ func drawWarmPhotoArtwork(p *ui.Painter, r ui.Rect, compact bool) {
 
 func drawTypographicQuoteArtwork(p *ui.Painter, r ui.Rect, item core.AssetItem, compact bool) {
 	p.Fill(r, ui.Hex("#FAFAF9"), 0)
-	accent := ui.Hex(item.AccentHex)
+	accent := ui.Hex(cardAccent(item))
 	pad := float32(12)
 	if compact {
 		pad = 6
@@ -469,7 +469,7 @@ func drawLinkPreviewArtwork(p *ui.Painter, r ui.Rect, item core.AssetItem, compa
 			{At: 1, Color: ColorWhite},
 		},
 	}, 0)
-	accent := ui.Hex(item.AccentHex)
+	accent := ui.Hex(cardAccent(item))
 	pad := float32(12)
 	if compact {
 		pad = 6

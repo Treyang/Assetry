@@ -45,7 +45,7 @@ func (a *AppController) startBridgeServer() {
 	if port == 0 {
 		resolved, err := bridge.PortFromEnv()
 		if err != nil {
-			a.store.MainBannerToast = "本地桥接端口配置无效：" + err.Error()
+			a.view.MainBannerToast = "本地桥接端口配置无效：" + err.Error()
 			a.invalidateAll()
 			return
 		}
@@ -55,7 +55,7 @@ func (a *AppController) startBridgeServer() {
 	if path == "" {
 		resolved, err := bridge.DefaultPairingPath()
 		if err != nil {
-			a.store.MainBannerToast = "浏览器扩展桥接启动失败：" + err.Error()
+			a.view.MainBannerToast = "浏览器扩展桥接启动失败：" + err.Error()
 			a.invalidateAll()
 			return
 		}
@@ -69,14 +69,14 @@ func (a *AppController) startBridgeServer() {
 		Approver:    &bridgePairApprover{ctrl: a},
 	})
 	if err != nil {
-		a.store.MainBannerToast = "浏览器扩展桥接启动失败：" + err.Error()
+		a.view.MainBannerToast = "浏览器扩展桥接启动失败：" + err.Error()
 		a.invalidateAll()
 		return
 	}
 	if err := server.Start(); err != nil {
 		// 端口被占用时绝不换端口、不崩溃：应用照常运行，主窗明确提示扩展暂不可用
 		log.Printf("assetry/bridge: 启动本地桥接失败: %v", err)
-		a.store.MainBannerToast = fmt.Sprintf("本地桥接端口 %d 被占用，浏览器扩展暂不可用", port)
+		a.view.MainBannerToast = fmt.Sprintf("本地桥接端口 %d 被占用，浏览器扩展暂不可用", port)
 		a.invalidateAll()
 		return
 	}
@@ -99,7 +99,7 @@ func (a *AppController) disconnectBrowserExtensions() {
 	server := a.bridge.server
 	if server == nil {
 		if a.store != nil {
-			a.store.MainBannerToast = "浏览器扩展桥接未运行，没有可断开的连接"
+			a.view.MainBannerToast = "浏览器扩展桥接未运行，没有可断开的连接"
 		}
 		a.invalidateAll()
 		return
@@ -107,11 +107,11 @@ func (a *AppController) disconnectBrowserExtensions() {
 	removed, err := server.RevokeAll()
 	switch {
 	case err != nil:
-		a.store.MainBannerToast = "断开浏览器扩展连接失败：" + err.Error()
+		a.view.MainBannerToast = "断开浏览器扩展连接失败：" + err.Error()
 	case removed == 0:
-		a.store.MainBannerToast = "当前没有已连接的浏览器扩展"
+		a.view.MainBannerToast = "当前没有已连接的浏览器扩展"
 	default:
-		a.store.MainBannerToast = fmt.Sprintf("已断开 %d 个浏览器扩展连接", removed)
+		a.view.MainBannerToast = fmt.Sprintf("已断开 %d 个浏览器扩展连接", removed)
 	}
 	a.invalidateAll()
 }
@@ -186,7 +186,7 @@ func (a *AppController) requestBridgePairing(req bridge.PairingRequest, timeout 
 			respond:     reply,
 		}
 		if a.store != nil {
-			a.store.MainBannerToast = "浏览器扩展请求连接 assetry，请确认是否允许"
+			a.view.MainBannerToast = "浏览器扩展请求连接 assetry，请确认是否允许"
 		}
 		// 主窗可能被隐藏：配对必须让用户真正看到确认卡
 		a.showMainWindow()
@@ -205,7 +205,7 @@ func (a *AppController) requestBridgePairing(req bridge.PairingRequest, timeout 
 			if a.bridge.pairing != nil && a.bridge.pairing.respond == reply {
 				a.bridge.pairing = nil
 				if a.store != nil {
-					a.store.MainBannerToast = "浏览器扩展配对请求已超时（60 秒内未确认）"
+					a.view.MainBannerToast = "浏览器扩展配对请求已超时（60 秒内未确认）"
 				}
 				a.invalidateAll()
 			}
@@ -227,9 +227,9 @@ func (a *AppController) resolveBridgePairing(approved bool) {
 	}
 	if a.store != nil {
 		if approved {
-			a.store.MainBannerToast = fmt.Sprintf("已允许浏览器扩展「%s」连接", prompt.clientName)
+			a.view.MainBannerToast = fmt.Sprintf("已允许浏览器扩展「%s」连接", prompt.clientName)
 		} else {
-			a.store.MainBannerToast = "已拒绝浏览器扩展的配对请求"
+			a.view.MainBannerToast = "已拒绝浏览器扩展的配对请求"
 		}
 	}
 	a.invalidateAll()

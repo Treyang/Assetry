@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -67,7 +66,7 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 	if statErr != nil || !rootInfo.IsDir() {
 		s.IsLibraryDisconnected = true
 		s.DisconnectedPathText = loc.RootPath
-		s.MainBannerToast = fmt.Sprintf("库目录「%s」不可达，已进入库离线只读态（记录原样保留，不标记缺失）", loc.DisplayName())
+		s.notifyMain(NoticeInfo, fmt.Sprintf("库目录「%s」不可达，已进入库离线只读态（记录原样保留，不标记缺失）", loc.DisplayName()))
 		return ReconcileResult{}, errLibraryOffline
 	}
 	wasDisconnected := s.IsLibraryDisconnected
@@ -86,7 +85,7 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 	disks, err := scanLibraryFiles(loc)
 	if err != nil {
 		msg := fmt.Errorf("库扫描未完成，本次对账已中止（库内记录未做任何改动）: %w", err)
-		s.MainBannerToast = msg.Error()
+		s.notifyMain(NoticeError, msg.Error())
 		return result, msg
 	}
 
@@ -243,7 +242,7 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 		s.reloadAfterReconcile()
 	}
 	if wasDisconnected {
-		s.MainBannerToast = "库目录已恢复可达，已完成一次对账"
+		s.notifyMain(NoticeInfo, "库目录已恢复可达，已完成一次对账")
 	}
 	return result, nil
 }
@@ -373,22 +372,12 @@ func (s *LibraryStore) reconcileSyncStat(ctx context.Context, ds *dbStore, row r
 
 // reloadAfterReconcile 对账改了库之后整体重读条目，保证内存与数据库一致（含 missing/缩略图装饰）。
 func (s *LibraryStore) reloadAfterReconcile() {
-	selected := s.SelectedItemID
 	items, err := s.loadItems()
 	if err != nil {
-		s.MainBannerToast = fmt.Sprintf("对账后重新读取条目失败：%v", err)
+		s.notifyMain(NoticeError, fmt.Sprintf("对账后重新读取条目失败：%v", err))
 		return
 	}
 	s.baseItems = items
-	if idx := slices.IndexFunc(items, func(a AssetItem) bool { return a.ID == selected }); idx >= 0 {
-		s.SelectedItemID = selected
-		return
-	}
-	if len(items) > 0 {
-		s.SelectedItemID = items[0].ID
-	} else {
-		s.SelectedItemID = ""
-	}
 }
 
 // reconcileInsertItem 把对账新发现的文件登记为 in_place 条目（不算哈希，文本类仍取正文进搜索）。

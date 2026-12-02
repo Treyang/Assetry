@@ -12,14 +12,14 @@ var deleteBannerTimer = func(d time.Duration, fn func()) { time.AfterFunc(d, fn)
 // 删除成功以外的提示（错误、待确认、恢复结果）不调用本方法，因此不会自动消失。
 func (a *AppController) scheduleDeleteBannerDismiss() {
 	token := a.bannerDismissGeneration.Add(1)
-	banner := a.store.MainBannerToast
+	banner := a.view.MainBannerToast
 	if banner == "" {
 		return
 	}
 	deleteBannerTimer(deleteBannerDismissDelay, func() {
 		apply := func() {
-			if a.bannerDismissGeneration.Load() == token && a.store.MainBannerToast == banner {
-				a.store.MainBannerToast = ""
+			if a.bannerDismissGeneration.Load() == token && a.view.MainBannerToast == banner {
+				a.view.MainBannerToast = ""
 				a.invalidateAll()
 			}
 		}
@@ -34,14 +34,16 @@ func (a *AppController) scheduleDeleteBannerDismiss() {
 // dismissBanner 用户手动关闭提示条：清文案并递增令牌，使已有自动关闭定时器失效。
 func (a *AppController) dismissBanner() {
 	a.bannerDismissGeneration.Add(1)
-	a.store.MainBannerToast = ""
+	a.view.MainBannerToast = ""
 	a.invalidateAll()
 }
 
 // undoDeleteAndRefresh 统一 Cmd+Z 与提示条「撤回」按钮的撤回路径。
 // 撤回结果提示（已恢复/撤回未完成）属于结果类信息，不安排自动消失。
 func (a *AppController) undoDeleteAndRefresh() {
-	a.store.UndoLastDelete()
+	if restored := a.store.UndoLastDelete(); restored != nil {
+		a.view.AfterUndo(*restored)
+	}
 	a.invalidateAll()
 	a.pumpOCR()
 	a.pumpThumb()

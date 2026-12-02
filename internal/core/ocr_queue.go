@@ -130,7 +130,7 @@ func (s *LibraryStore) CompleteOCR(job OCRJob, res OCRHelperResult, runErr error
 // RetryOCR 手动重试：ocr_attempts 清零并置 pending。
 func (s *LibraryStore) RetryOCR(id string) error {
 	if s.IsLibraryReadOnly {
-		s.MainBannerToast = "当前库处于只读保护模式，OCR 重试已被拦截"
+		s.notifyMain(NoticeError, "当前库处于只读保护模式，OCR 重试已被拦截")
 		return fmt.Errorf("当前库处于只读保护模式，无法重试 OCR")
 	}
 	if s.db == nil {
@@ -156,7 +156,7 @@ func (s *LibraryStore) RetryOCR(id string) error {
 		return err
 	}
 	s.invalidateSearchCache()
-	s.MainBannerToast = fmt.Sprintf("已重新排队识别「%s」", item.Title)
+	s.notifyMain(NoticeInfo, fmt.Sprintf("已重新排队识别「%s」", item.Title))
 	return nil
 }
 
@@ -181,7 +181,7 @@ func (s *LibraryStore) ResetInterruptedOCR() error {
 		string(OCRStatusPending), nowMs, string(OCRStatusProcessing))
 	if err != nil {
 		msg := fmt.Errorf("重置遗留 OCR 任务失败: %w", err)
-		s.MainBannerToast = fmt.Sprintf("%v（OCR 队列可能停滞）", msg)
+		s.notifyMain(NoticeError, fmt.Sprintf("%v（OCR 队列可能停滞）", msg))
 		return msg
 	}
 
@@ -215,7 +215,7 @@ func (s *LibraryStore) PendingOCRCount() int {
 WHERE deleted_at IS NULL AND kind = ? AND ocr_status IN (?, ?)`,
 		string(AssetKindImage), string(OCRStatusPending), string(OCRStatusProcessing))
 	if err != nil {
-		s.MainBannerToast = fmt.Sprintf("读取 OCR 队列数量失败：%v", err)
+		s.notifyMain(NoticeError, fmt.Sprintf("读取 OCR 队列数量失败：%v", err))
 		return 0
 	}
 	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {

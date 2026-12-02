@@ -61,8 +61,8 @@ func TestPersistenceRoundtripAcrossCloseAndReopen(t *testing.T) {
 		t.Fatalf("文本片段应识别为 note: %+v", note)
 	}
 	store.UpdateNote(note.ID, "编辑后的备注：Redlock 论战要点")
-	if updated := findItemByID(store, note.ID); updated == nil || updated.DimensionsText != "19 字" {
-		t.Fatalf("会话内编辑笔记后应即时同步字数规格: %+v", updated)
+	if updated := findItemByID(store, note.ID); updated == nil || updated.BodyRuneCount != 19 {
+		t.Fatalf("会话内编辑笔记后应即时同步正文字数: %+v", updated)
 	}
 
 	// 链接
@@ -123,8 +123,8 @@ func TestPersistenceRoundtripAcrossCloseAndReopen(t *testing.T) {
 	if noteItem.Kind != AssetKindNote || noteItem.Note != "编辑后的备注：Redlock 论战要点" {
 		t.Fatalf("笔记备注未恢复: kind=%s note=%q", noteItem.Kind, noteItem.Note)
 	}
-	if noteItem.DimensionsText != "19 字" {
-		t.Fatalf("编辑笔记后的字数规格在重开前后应一致为 19 字: got %q", noteItem.DimensionsText)
+	if noteItem.BodyRuneCount != 19 {
+		t.Fatalf("编辑笔记后的正文字数在重开前后应一致为 19 字: got %d", noteItem.BodyRuneCount)
 	}
 	if linkItem.Kind != AssetKindLink || linkItem.SourceURL != "https://go.dev/doc" {
 		t.Fatalf("链接未恢复: %+v", linkItem)
@@ -384,6 +384,7 @@ func TestCorruptNoBackupReadOnlyProtection(t *testing.T) {
 	}
 
 	store2 := NewLibraryStore()
+	store2.SetNotifier(newRecordNotifier())
 	if store2.SelectDirectory(root, false) {
 		t.Fatal("损坏库未恢复前 SelectDirectory 应返回 false")
 	}
@@ -403,12 +404,12 @@ func TestCorruptNoBackupReadOnlyProtection(t *testing.T) {
 	if item := store2.IngestTextOrURL("尝试写入", false); item != nil {
 		t.Fatal("只读模式不应允许收容文本")
 	}
-	if !strings.Contains(store2.MainBannerToast, "只读保护模式") {
-		t.Fatalf("只读拦截提示缺失: %q", store2.MainBannerToast)
+	if !strings.Contains(banner(t, store2), "只读保护模式") {
+		t.Fatalf("只读拦截提示缺失: %q", banner(t, store2))
 	}
 	store2.UpdateTitle("a-1", "尝试改标题")
-	if !strings.Contains(store2.MainBannerToast, "只读保护模式") {
-		t.Fatalf("只读编辑拦截提示缺失: %q", store2.MainBannerToast)
+	if !strings.Contains(banner(t, store2), "只读保护模式") {
+		t.Fatalf("只读编辑拦截提示缺失: %q", banner(t, store2))
 	}
 	t.Cleanup(func() { store2.Close() })
 }
@@ -496,20 +497,21 @@ func TestFTSTokenizeAndMatch(t *testing.T) {
 
 	store := newTestLibraryStore(t)
 	store.IngestTextOrURL("资管产品净值曲线研究笔记", false)
+	q := newTestQuery()
 
 	// 两字中文查询
-	store.SearchQuery = "净值"
-	if got := store.FilteredItems(); len(got) != 1 {
+	q.text = "净值"
+	if got := q.items(store); len(got) != 1 {
 		t.Fatalf("两字中文查询未命中: %d", len(got))
 	}
 	// 单字中文查询
-	store.SearchQuery = "曲"
-	if got := store.FilteredItems(); len(got) != 1 {
+	q.text = "曲"
+	if got := q.items(store); len(got) != 1 {
 		t.Fatalf("单字中文查询未命中: %d", len(got))
 	}
 	// 不命中
-	store.SearchQuery = "不存在词"
-	if got := store.FilteredItems(); len(got) != 0 {
+	q.text = "不存在词"
+	if got := q.items(store); len(got) != 0 {
 		t.Fatalf("不应命中: %d", len(got))
 	}
 }
@@ -534,8 +536,8 @@ func TestReadOnlyLibraryBlocksAllWrites(t *testing.T) {
 	if store.TotalCount() != 1 {
 		t.Fatal("只读模式删除未被拦截")
 	}
-	if !strings.Contains(store.MainBannerToast, "只读保护模式") {
-		t.Fatalf("拦截提示缺失: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), "只读保护模式") {
+		t.Fatalf("拦截提示缺失: %q", banner(t, store))
 	}
 	// 剪贴板文件粘贴在只读模式下也必须保留只读拦截提示，不能被“空剪贴板”覆盖
 	clipFile := filepath.Join(t.TempDir(), "clip.png")
@@ -543,8 +545,8 @@ func TestReadOnlyLibraryBlocksAllWrites(t *testing.T) {
 	if got := store.IngestClipboardContent("", []string{clipFile}, false); got != nil {
 		t.Fatal("只读模式剪贴板文件入库应被拦截")
 	}
-	if !strings.Contains(store.MainBannerToast, "只读保护模式") {
-		t.Fatalf("只读剪贴板文件拦截提示被错误覆盖: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), "只读保护模式") {
+		t.Fatalf("只读剪贴板文件拦截提示被错误覆盖: %q", banner(t, store))
 	}
 }
 

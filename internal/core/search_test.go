@@ -83,10 +83,13 @@ func newSearchFixture(t *testing.T) *searchFixture {
 	}
 }
 
-// searchIDs 用当前搜索词与侧栏筛选跑一次 FilteredItems，返回命中的条目 ID 列表（保持结果顺序）。
+// searchIDs 用「全部」筛选跑一次显式查询，返回命中的条目 ID 列表（保持结果顺序）。
 func searchIDs(store *LibraryStore, query string) []string {
-	store.SearchQuery = query
-	items := store.FilteredItems()
+	return idsOf(store.FilterItems(ItemQuery{Text: query, Filter: SidebarFilter{Kind: FilterAll}}))
+}
+
+// idsOf 提取条目 ID 列表，保持原顺序。
+func idsOf(items []AssetItem) []string {
 	ids := make([]string, 0, len(items))
 	for _, item := range items {
 		ids = append(ids, item.ID)
@@ -189,10 +192,10 @@ func TestS3SearchEscapesFTSSyntax(t *testing.T) {
 		`^资产`,
 		`资产{台账}`,
 	} {
-		store.MainBannerToast = ""
+		resetNotices(t, store)
 		got := searchIDs(store, query)
-		if strings.Contains(store.MainBannerToast, "全文索引检索失败") {
-			t.Fatalf("查询 %q 触发了 FTS 语法错误: %s", query, store.MainBannerToast)
+		if strings.Contains(banner(t, store), "全文索引检索失败") {
+			t.Fatalf("查询 %q 触发了 FTS 语法错误: %s", query, banner(t, store))
 		}
 		for _, id := range got {
 			if id == other.ID {
@@ -273,30 +276,33 @@ func TestS3SearchCombinesSidebarAndUntagged(t *testing.T) {
 	store.UpdateNote(image.ID, "组合筛 图片条目")
 	store.AddTag(image.ID, "筛选题")
 
-	store.SearchQuery = "组合筛"
-	if got := len(store.FilteredItems()); got != 3 {
+	q := newTestQuery()
+	q.text = "组合筛"
+	if got := len(q.items(store)); got != 3 {
 		t.Fatalf("无条件搜索应命中 3 条: got %d", got)
 	}
 
-	store.SidebarFilter = SidebarFilter{Kind: FilterByKind, AssetKind: AssetKindImage}
-	if got := searchIDs(store, "组合筛"); len(got) != 1 || got[0] != image.ID {
+	q.filter = SidebarFilter{Kind: FilterByKind, AssetKind: AssetKindImage}
+	if got := idsOf(q.items(store)); len(got) != 1 || got[0] != image.ID {
 		t.Fatalf("按类型筛选错误: %v", got)
 	}
 
-	store.SidebarFilter = SidebarFilter{Kind: FilterByTag, Tag: "筛选题"}
-	if got := searchIDs(store, "组合筛"); len(got) != 1 || got[0] != image.ID {
+	q.filter = SidebarFilter{Kind: FilterByTag, Tag: "筛选题"}
+	if got := idsOf(q.items(store)); len(got) != 1 || got[0] != image.ID {
 		t.Fatalf("按标签筛选错误: %v", got)
 	}
 
-	store.SidebarFilter = SidebarFilter{Kind: FilterUntagged}
-	assertSearchIDs(t, store, "组合筛", note.ID, link.ID)
+	q.filter = SidebarFilter{Kind: FilterUntagged}
+	if got := idsOf(q.items(store)); len(got) != 2 || !containsTag([]string{got[0], got[1]}, note.ID) || !containsTag([]string{got[0], got[1]}, link.ID) {
+		t.Fatalf("未打标筛选错误: %v", got)
+	}
 
 	// 刘海：搜索词 + 未打标开关
-	store.SidebarFilter = SidebarFilter{Kind: FilterAll}
-	store.NotchSearchQuery = "组合筛"
-	store.NotchFilterUntagged = true
+	q.filter = SidebarFilter{Kind: FilterAll}
+	q.notchText = "组合筛"
+	q.notchUntagged = true
 	notchIDs := make([]string, 0, 2)
-	for _, item := range store.NotchFilteredItems() {
+	for _, item := range q.notchItems(store) {
 		notchIDs = append(notchIDs, item.ID)
 	}
 	if len(notchIDs) != 2 {
@@ -307,8 +313,8 @@ func TestS3SearchCombinesSidebarAndUntagged(t *testing.T) {
 			t.Fatalf("刘海未打标搜索混入了带标签条目: %v", notchIDs)
 		}
 	}
-	store.NotchFilterUntagged = false
-	if got := len(store.NotchFilteredItems()); got != 3 {
+	q.notchUntagged = false
+	if got := len(q.notchItems(store)); got != 3 {
 		t.Fatalf("刘海无条件搜索应命中 3 条: got %d", got)
 	}
 }
@@ -368,8 +374,9 @@ func TestS3SearchReflectsWritesImmediately(t *testing.T) {
 func TestS3SearchResultsCarryLocalFilePath(t *testing.T) {
 	f := newSearchFixture(t)
 
-	f.store.SearchQuery = "入库池"
-	items := f.store.FilteredItems()
+	q := newTestQuery()
+	q.text = "入库池"
+	items := q.items(f.store)
 	if len(items) != 1 {
 		t.Fatalf("应命中 1 条 .go 条目: got %d", len(items))
 	}
@@ -384,19 +391,16 @@ func TestS3SearchResultsCarryLocalFilePath(t *testing.T) {
 	if item.RelativePath != "files/wal_pool.go" {
 		t.Fatalf("搜索结果相对路径错误: %q", item.RelativePath)
 	}
-	if item.FileSizeText == "" || item.DimensionsText == "" {
-		t.Fatalf("展示字段未回填: %+v", item)
-	}
-	if item.MockVisualStyle == "" || item.AccentHex == "" {
-		t.Fatalf("视觉字段未回填: %+v", item)
+	if item.SizeBytes <= 0 || item.Ext == "" {
+		t.Fatalf("文件事实字段未回填: %+v", item)
 	}
 	if _, err := os.Stat(item.LocalFilePath); err != nil {
 		t.Fatalf("回填的本地路径不可访问: %v", err)
 	}
 
 	// 备注与标签在搜索结果里同样要挂载
-	f.store.SearchQuery = "交互细节"
-	imgItems := f.store.FilteredItems()
+	q.text = "交互细节"
+	imgItems := q.items(f.store)
 	if len(imgItems) != 1 || len(imgItems[0].Tags) != 1 || imgItems[0].Tags[0] != "交互细节" {
 		t.Fatalf("搜索结果未挂载标签: %+v", imgItems)
 	}
@@ -496,10 +500,10 @@ func TestS3FTSDegradesToLikeForSingleChar(t *testing.T) {
 	}
 
 	// store 层：退回逐条匹配保证界面可用，并如实提示本次没走全文索引
-	store.MainBannerToast = ""
+	resetNotices(t, store)
 	assertSearchIDs(t, store, "兜底", item.ID)
-	if !strings.Contains(store.MainBannerToast, "全文索引检索失败") {
-		t.Fatalf("FTS 异常未如实提示: %q", store.MainBannerToast)
+	if !strings.Contains(banner(t, store), "全文索引检索失败") {
+		t.Fatalf("FTS 异常未如实提示: %q", banner(t, store))
 	}
 }
 
@@ -626,19 +630,19 @@ func BenchmarkS3TwoChar10k(b *testing.B) {
 		b.Fatalf("基准数据条目数不符: got %d want 10000", got)
 	}
 
-	store.SearchQuery = "资产"
+	q := newTestQuery()
+	q.text = "资产"
 	store.invalidateSearchCache()
-	if got := len(store.FilteredItems()); got != 100 {
+	if got := len(q.items(store)); got != 100 {
 		b.Fatalf("基准数据里应有 100 条「资产」命中: got %d", got)
 	}
 
 	b.Run("两字查询-资产", func(b *testing.B) {
-		store.SearchQuery = "资产"
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
 			// 每轮都让缓存失效，测的是真实 FTS 查询而不是缓存命中
 			store.invalidateSearchCache()
-			if got := len(store.FilteredItems()); got != 100 {
+			if got := len(q.items(store)); got != 100 {
 				b.Fatalf("命中数量异常: got %d want 100", got)
 			}
 		}
@@ -651,7 +655,7 @@ func TestS3FailedOCRDiagnosticNotSearchable(t *testing.T) {
 	store := newTestLibraryStore(t)
 	item := store.IngestImageBytes(s4PNGBytes(), ".png", false)
 	if item == nil {
-		t.Fatalf("测试图入库失败: %s", store.MainBannerToast)
+		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	// 让图片两次失败进入 failed，错误信息含「timeout」「超时」
 	store.SetOCRClient(&stubOCRClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
@@ -700,7 +704,7 @@ func TestS3LargeTextBodyFirst256KBSearchable(t *testing.T) {
 
 	created := store.IngestFiles([]string{path}, false)
 	if len(created) != 1 {
-		t.Fatalf("大文本入库失败: %s", store.MainBannerToast)
+		t.Fatalf("大文本入库失败: %s", banner(t, store))
 	}
 	id := created[0].ID
 	assertSearchIDs(t, store, "earlyword", id) // 开头命中
@@ -721,7 +725,7 @@ func TestS3LargeHTMLStrippedBeforeTruncation(t *testing.T) {
 		}
 		created := store.IngestFiles([]string{path}, false)
 		if len(created) != 1 {
-			t.Fatalf("HTML 入库失败: %s", store.MainBannerToast)
+			t.Fatalf("HTML 入库失败: %s", banner(t, store))
 		}
 		return store, created[0].ID
 	}

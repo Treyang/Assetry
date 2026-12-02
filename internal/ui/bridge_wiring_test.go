@@ -95,8 +95,8 @@ func TestBridgeStartPortBusyShowsHint(t *testing.T) {
 		t.Fatal("端口被占用时不应启动服务")
 	}
 	want := fmt.Sprintf("本地桥接端口 %d 被占用，浏览器扩展暂不可用", port)
-	if ctrl.store.MainBannerToast != want {
-		t.Fatalf("主窗提示不符: want %q got %q", want, ctrl.store.MainBannerToast)
+	if ctrl.view.MainBannerToast != want {
+		t.Fatalf("主窗提示不符: want %q got %q", want, ctrl.view.MainBannerToast)
 	}
 }
 
@@ -248,11 +248,11 @@ func TestBridgeEndToEndRealLibrary(t *testing.T) {
 	}, &clipResp); status != http.StatusOK {
 		t.Fatalf("笔记收容失败: %d", status)
 	}
-	ctrl.store.SearchQuery = "去重"
-	if hits := ctrl.store.FilteredItems(); len(hits) != 1 || hits[0].Kind != core.AssetKindNote {
+	ctrl.view.SearchQuery = "去重"
+	if hits := ctrl.view.FilteredItems(ctrl.store); len(hits) != 1 || hits[0].Kind != core.AssetKindNote {
 		t.Fatalf("笔记正文未进 FTS: %+v", hits)
 	}
-	ctrl.store.SearchQuery = ""
+	ctrl.view.SearchQuery = ""
 
 	// 4. multipart 图片真实落盘
 	png := testPNGBytes()
@@ -261,14 +261,14 @@ func TestBridgeEndToEndRealLibrary(t *testing.T) {
 		t.Fatalf("图片收容失败: %d %s", imageStatus, imageBody)
 	}
 	var imageItem *core.AssetItem
-	for _, item := range ctrl.store.Items() {
+	for _, item := range ctrl.view.Items(ctrl.store) {
 		if item.Title == "网页图片" {
 			copy := item
 			imageItem = &copy
 		}
 	}
 	if imageItem == nil || imageItem.LocalFilePath == "" {
-		t.Fatalf("图片条目未入库: %+v", ctrl.store.Items())
+		t.Fatalf("图片条目未入库: %+v", ctrl.view.Items(ctrl.store))
 	}
 	onDisk, err := os.ReadFile(imageItem.LocalFilePath)
 	if err != nil || !bytes.Equal(onDisk, png) {
@@ -345,7 +345,7 @@ func TestBridgeEndToEndRealLibrary(t *testing.T) {
 	}
 
 	var noteID string
-	for _, item := range ctrl.store.Items() {
+	for _, item := range ctrl.view.Items(ctrl.store) {
 		if item.Title == "X-demo-111" {
 			noteID = item.ID
 		}
@@ -379,7 +379,7 @@ func TestBridgeEndToEndRealLibrary(t *testing.T) {
 	if syncResp.Updated != 1 {
 		t.Fatalf("补标签应 updated 1: %+v", syncResp)
 	}
-	for _, item := range ctrl.store.Items() {
+	for _, item := range ctrl.view.Items(ctrl.store) {
 		if item.ID != noteID {
 			continue
 		}
@@ -564,12 +564,12 @@ func TestBridgeMainThreadTimeoutLeavesNoWrite(t *testing.T) {
 	gate.open()
 	time.Sleep(300 * time.Millisecond)
 
-	for _, item := range ctrl.store.Items() {
+	for _, item := range ctrl.view.Items(ctrl.store) {
 		if item.Title == "闸门挡住的新笔记" {
 			t.Fatalf("超时后闭包仍写入了库: %+v", item)
 		}
 	}
-	if got := len(ctrl.store.Items()); got != 0 {
+	if got := len(ctrl.view.Items(ctrl.store)); got != 0 {
 		t.Fatalf("库里不应有新行，实际 %d 条", got)
 	}
 }
@@ -600,7 +600,7 @@ func TestBridgeMainThreadStartedReturnsRealResult(t *testing.T) {
 	}
 
 	found := false
-	for _, item := range ctrl.store.Items() {
+	for _, item := range ctrl.view.Items(ctrl.store) {
 		if item.Title == "已开始执行的笔记" {
 			found = true
 			if item.ID != okBody.ItemID {
@@ -609,7 +609,7 @@ func TestBridgeMainThreadStartedReturnsRealResult(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("闭包已开始执行，库里应有该条目: %+v", ctrl.store.Items())
+		t.Fatalf("闭包已开始执行，库里应有该条目: %+v", ctrl.view.Items(ctrl.store))
 	}
 }
 
@@ -658,12 +658,12 @@ func TestBridgeSyncStartedAfterDeadlineWritesNothing(t *testing.T) {
 	if elapsed > 3*time.Second {
 		t.Fatalf("handler 应在闭包跑完后立即返回，实际等了 %s", elapsed)
 	}
-	for _, item := range ctrl.store.Items() {
+	for _, item := range ctrl.view.Items(ctrl.store) {
 		if strings.HasPrefix(item.Title, "X-demo-8101") {
 			t.Fatalf("截止后不应写入新卡片: %+v", item)
 		}
 	}
-	if got := len(ctrl.store.Items()); got != 0 {
+	if got := len(ctrl.view.Items(ctrl.store)); got != 0 {
 		t.Fatalf("库里不应有新行，实际 %d 条", got)
 	}
 }
