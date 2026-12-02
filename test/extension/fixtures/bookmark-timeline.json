@@ -1,0 +1,154 @@
+{
+  "data": {
+    "bookmark_timeline_v2": {
+      "timeline": {
+        "instructions": [
+          {
+            "type": "TimelineAddEntries",
+            "entries": [
+              {
+                "entryId": "cursor-top-1800000000000000003",
+                "sortIndex": "1800000000000000003",
+                "content": {
+                  "entryType": "TimelineTimelineCursor",
+                  "cursorType": "Top",
+                  "value": "demo-cursor-top"
+                }
+              },
+              {
+                "entryId": "tweet-1800000000000000002",
+                "sortIndex": "1800000000000000002",
+                "content": {
+                  "entryType": "TimelineTimelineItem",
+                  "itemContent": {
+                    "tweet_results": {
+                      "result": {
+                        "__typename": "Tweet",
+                        "rest_id": "1800000000000000002",
+                        "core": {
+                          "user_results": {
+                            "result": {
+                              "__typename": "User",
+                              "core": {
+                                "screen_name": "alice_demo",
+                                "name": "Alice 示例"
+                              },
+                              "avatar": {
+                                "image_url": "https://pbs.twimg.com/profile_images/100/demo_normal.jpg"
+                              },
+                              "legacy": {
+                                "screen_name": "alice_demo",
+                                "name": "Alice 示例",
+                                "profile_image_url_https": "https://pbs.twimg.com/profile_images/100/demo_normal.jpg"
+                              }
+                            }
+                          }
+                        },
+                        "legacy": {
+                          "id_str": "1800000000000000002",
+                          "created_at": "Tue Dec 02 08:00:00 +0000 2025",
+                          "full_text": "示例书签二：设计参考 https://t.co/demoLink",
+                          "entities": {
+                            "urls": [
+                              {
+                                "url": "https://t.co/demoLink",
+                                "expanded_url": "https://example.com/design-reference"
+                              }
+                            ],
+                            "media": []
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "entryId": "tweet-1800000000000000001",
+                "sortIndex": "1800000000000000001",
+                "content": {
+                  "entryType": "TimelineTimelineItem",
+                  "itemContent": {
+                    "tweet_results": {
+                      "result": {
+                        "__typename": "TweetWithVisibilityResults",
+                        "tweet": {
+                          "__typename": "Tweet",
+                          "rest_id": "1800000000000000001",
+                          "core": {
+                            "user_results": {
+                              "result": {
+                                "__typename": "User",
+                                "legacy": {
+                                  "screen_name": "bob_demo",
+                                  "name": "Bob 示例",
+                                  "profile_image_url_https": "https://pbs.twimg.com/profile_images/200/demo_normal.jpg"
+                                }
+                              }
+                            }
+                          },
+                          "legacy": {
+                            "id_str": "1800000000000000001",
+                            "created_at": "Mon Dec 01 09:30:00 +0000 2025",
+                            "full_text": "示例书签一：配图 https://t.co/demoMedia",
+                            "entities": {
+                              "urls": [],
+                              "media": [
+                                {
+                                  "url": "https://t.co/demoMedia"
+                                }
+                              ]
+                            },
+                            "extended_entities": {
+                              "media": [
+                                {
+                                  "type": "photo",
+                                  "url": "https://t.co/demoMedia",
+                                  "media_url_https": "https://pbs.twimg.com/media/DemoPhoto1?format=jpg&name=small",
+                                  "original_info": {
+                                    "width": 1200,
+                                    "height": 800
+                                  },
+                                  "sizes": {
+                                    "large": {
+                                      "w": 1200,
+                                      "h": 800
+                                    }
+                                  },
+                                  "ext_alt_text": "脱敏示例图片"
+                                }
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "entryId": "tweet-duplicate-1800000000000000002",
+                "sortIndex": "1800000000000000000",
+                "content": {
+                  "entryType": "TimelineTimelineItem",
+                  "itemContent": {
+                    "tweet_results": {
+                      "result": {
+                        "__typename": "Tweet",
+                        "rest_id": "1800000000000000002",
+                        "legacy": {
+                          "id_str": "1800000000000000002",
+                          "full_text": "重复条目应被去重"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
