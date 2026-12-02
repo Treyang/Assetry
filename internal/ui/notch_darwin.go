@@ -14,7 +14,9 @@ const (
 	nsWindowStyleMaskNonactivatingPanel = 1 << 7
 )
 
-// nsEdgeInsets 对应 AppKit NSEdgeInsets（四字段均为 CGFloat / float64）。
+// nsEdgeInsets 对应 AppKit NSEdgeInsets（4×CGFloat / float64 HFA，32 字节）。
+// purego v0.11.1 在 arm64 上走浮点寄存器 v0~v3 返回，在 amd64 上自动走 objc_msgSend_stret，ABI 安全；
+// 切勿往该结构体混入整型或填充字段，以免破坏 HFA 判定。
 type nsEdgeInsets struct {
 	Top    float64
 	Left   float64
@@ -39,7 +41,8 @@ func applyNotchWindowTopmost(w *mygo.Window, bounds mygo.Rectangle) {
 }
 
 // primaryDisplayHasPhysicalNotch 检测当前 macOS 主屏是否存在物理刘海：
-// 优先通过 AppKit NSScreen.mainScreen.safeAreaInsets.top > 0（macOS 12+）；
+// 优先通过 AppKit NSScreen.screens[0].safeAreaInsets.top > 0（macOS 12+，与 PrimaryDisplay 同源，
+// 避免双屏下 mainScreen 随焦点切屏导致收起态药丸宽度跳变）；
 // 拿不到时用 mygo.Screen.PrimaryDisplay() 的 WorkArea.Y - Bounds.Y > 30 兜底；
 // 任意异常均返回 false（按无刘海窄药丸 84 pt 处理，避免压盖状态栏图标）。
 func primaryDisplayHasPhysicalNotch() (hasNotch bool) {
@@ -50,12 +53,10 @@ func primaryDisplayHasPhysicalNotch() (hasNotch bool) {
 	}()
 
 	if cls := objc.GetClass("NSScreen"); cls != 0 {
-		screen := objc.ID(cls).Send(objc.RegisterName("mainScreen"))
-		if screen == 0 {
-			screens := objc.ID(cls).Send(objc.RegisterName("screens"))
-			if screens != 0 && objc.Send[uintptr](screens, objc.RegisterName("count")) > 0 {
-				screen = screens.Send(objc.RegisterName("objectAtIndex:"), uintptr(0))
-			}
+		var screen objc.ID
+		screens := objc.ID(cls).Send(objc.RegisterName("screens"))
+		if screens != 0 && objc.Send[uintptr](screens, objc.RegisterName("count")) > 0 {
+			screen = screens.Send(objc.RegisterName("objectAtIndex:"), uintptr(0))
 		}
 		if screen != 0 {
 			selSafeArea := objc.RegisterName("safeAreaInsets")

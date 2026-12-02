@@ -10,7 +10,7 @@ import (
 // 返回值表示恢复流程是否已接管首屏展示（false 时按既有 ShowOnboardingWindow 逻辑走）。
 // ForceOnboarding 由调用方跳过本函数，但仍需保证「不删除指针」。
 func (a *AppController) restoreLastLibraryOnLaunch() bool {
-	if a.store == nil {
+	if a.store == nil || a.opts.ForceOnboarding {
 		return false
 	}
 	outcome := a.store.RestoreLastLibrary()
@@ -20,7 +20,8 @@ func (a *AppController) restoreLastLibraryOnLaunch() bool {
 		return true
 
 	case core.RestoreOffline:
-		// 目录不可达：主窗离线只读态，绝不建库；不做选中项同步之外的任何写操作。
+		// 目录不可达：主窗离线只读态，绝不建库；离线态故意不调用 pumpOCR/pumpThumb，
+		// 待插回磁盘并点击重新检测挂载后由 onLibraryBound 接管后台队列。
 		a.showMainWindow()
 		a.view.SyncSelectionAfterReload(a.store)
 		a.syncNotchWindowBounds()

@@ -133,3 +133,34 @@ func TestRescanLibraryReconnectsAfterOfflineLaunch(t *testing.T) {
 		t.Fatalf("重新挂载后应继续对账并汇总: got %q", ctrl.view.MainBannerToast)
 	}
 }
+
+// TestForceOnboardingSkipsRestoreAndPreservesPointer 验证 --onboarding 跳过恢复且不删除指针文件。
+func TestForceOnboardingSkipsRestoreAndPreservesPointer(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "lib")
+	if err := core.PrepareLibraryStructure(core.NewLibraryLocation(root)); err != nil {
+		t.Fatal(err)
+	}
+	pointer := filepath.Join(t.TempDir(), "config", "assetry", "last-library.json")
+	writeLaunchPointer(t, pointer, root)
+	before, err := os.ReadFile(pointer)
+	if err != nil {
+		t.Fatalf("读取指针原文失败: %v", err)
+	}
+
+	ctrl := newLaunchTestController(t, pointer)
+	ctrl.opts.ForceOnboarding = true
+	if ctrl.restoreLastLibraryOnLaunch() {
+		t.Fatal("ForceOnboarding=true 时应跳过启动恢复")
+	}
+	if ctrl.store.HasActiveLibrary() || !ctrl.store.ShowOnboardingWindow {
+		t.Fatalf("ForceOnboarding=true 应保持引导窗且未挂库: active=%v onboarding=%v",
+			ctrl.store.HasActiveLibrary(), ctrl.store.ShowOnboardingWindow)
+	}
+	after, err := os.ReadFile(pointer)
+	if err != nil {
+		t.Fatalf("指针文件不应被删除: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("指针文件内容不应被改动:\ngot:  %s\nwant: %s", after, before)
+	}
+}
