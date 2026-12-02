@@ -1,6 +1,9 @@
 package appui
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -282,5 +285,90 @@ func TestApplyNoticeMapsKinds(t *testing.T) {
 	}
 	if v.NotchStatusHint != "写入失败" {
 		t.Fatalf("顶部错误提示未写入: %q", v.NotchStatusHint)
+	}
+}
+
+// TestNotchPinAndAnomalyRecovery 迁自 main 上 internal/core/store_test.go 的同名测试（spec 006 搬迁）：
+// 刘海钉住 / 强制收起、空库演练无损恢复、原文件缺失演练后重连真实文件恢复，断言语义保持不变。
+func TestNotchPinAndAnomalyRecovery(t *testing.T) {
+	root := t.TempDir()
+	store := core.NewLibraryStore()
+	store.SetNotifier(newViewTestNotifier())
+	libRoot := filepath.Join(root, "lib")
+	if err := os.MkdirAll(libRoot, 0o755); err != nil {
+		t.Fatalf("建库目录失败: %v", err)
+	}
+	if !store.SelectDirectory(libRoot, false) {
+		t.Fatalf("挂载测试库失败: %s", store.OnboardingErrorMessage)
+	}
+	t.Cleanup(store.Close)
+
+	srcDir := filepath.Join(root, "src")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatalf("建样本目录失败: %v", err)
+	}
+	var paths []string
+	for i := 0; i < 10; i++ {
+		p := filepath.Join(srcDir, fmt.Sprintf("样本-%02d.png", i))
+		if err := os.WriteFile(p, []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, byte(i)}, 0o644); err != nil {
+			t.Fatalf("写样本失败: %v", err)
+		}
+		paths = append(paths, p)
+	}
+	store.IngestFiles(paths, false)
+
+	view := NewViewState()
+	base := view.TotalCount(store)
+	if base != 10 {
+		t.Fatalf("样本应写入 10 条: got %d", base)
+	}
+
+	view.ExpandNotch(store)
+	if view.NotchState.Kind != NotchExpanded {
+		t.Fatal("刘海应展开")
+	}
+	view.ToggleNotchPin()
+	view.CollapseNotchIfUnpinned()
+	if view.NotchState.Kind != NotchExpanded {
+		t.Fatal("钉住状态下移出不应收起")
+	}
+	view.ForceCollapseNotch()
+	if view.NotchState.Kind != NotchCollapsed || view.IsNotchPinned {
+		t.Fatal("强制收起应解除钉住并收起")
+	}
+
+	view.ApplyAnomalyMode(store, AnomalyEmptyLibrary)
+	if view.TotalCount(store) != 0 {
+		t.Fatal("空库演练应返回 0 条")
+	}
+	view.ApplyAnomalyMode(store, AnomalyNone)
+	if view.TotalCount(store) != base {
+		t.Fatal("切回正常态应无损恢复底层数据")
+	}
+
+	// 原文件缺失演练 -> 重连真实文件恢复
+	view.ApplyAnomalyMode(store, AnomalyMissingFiles)
+	var missingID string
+	for _, it := range view.Items(store) {
+		if it.FileHealth.Missing {
+			missingID = it.ID
+			break
+		}
+	}
+	if missingID == "" {
+		t.Fatal("原文件缺失演练未标出缺失条目")
+	}
+	replacement := filepath.Join(root, "recovered.png")
+	if err := os.WriteFile(replacement, []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}, 0o644); err != nil {
+		t.Fatalf("写替换文件失败: %v", err)
+	}
+	if !store.RelinkMissingFile(missingID, replacement) {
+		t.Fatal("重连真实文件失败")
+	}
+	view.AfterRelink(missingID)
+	for _, it := range view.Items(store) {
+		if it.ID == missingID && (it.FileHealth.Missing || it.LocalFilePath != replacement) {
+			t.Fatalf("重连后状态未刷新: %+v", it)
+		}
 	}
 }
