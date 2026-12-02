@@ -14,6 +14,14 @@ const (
 	nsWindowStyleMaskNonactivatingPanel = 1 << 7
 )
 
+// nsEdgeInsets 对应 AppKit NSEdgeInsets（四字段均为 CGFloat / float64）。
+type nsEdgeInsets struct {
+	Top    float64
+	Left   float64
+	Bottom float64
+	Right  float64
+}
+
 // applyNotchWindowTopmost 将 macOS 刘海宿主窗口提升至 layer 27 压盖系统菜单栏，
 // 并把窗口顶部精确贴死屏幕最顶边 y=0。
 func applyNotchWindowTopmost(w *mygo.Window, bounds mygo.Rectangle) {
@@ -28,4 +36,39 @@ func applyNotchWindowTopmost(w *mygo.Window, bounds mygo.Rectangle) {
 	nsWin.Send(objc.RegisterName("setStyleMask:"), uintptr(nsWindowStyleMaskNonactivatingPanel))
 	nsWin.Send(objc.RegisterName("setLevel:"), uintptr(nsNotchOverlayLevel))
 	w.SetBounds(bounds)
+}
+
+// primaryDisplayHasPhysicalNotch 检测当前 macOS 主屏是否存在物理刘海：
+// 优先通过 AppKit NSScreen.mainScreen.safeAreaInsets.top > 0（macOS 12+）；
+// 拿不到时用 mygo.Screen.PrimaryDisplay() 的 WorkArea.Y - Bounds.Y > 30 兜底；
+// 任意异常均返回 false（按无刘海窄药丸 84 pt 处理，避免压盖状态栏图标）。
+func primaryDisplayHasPhysicalNotch() (hasNotch bool) {
+	defer func() {
+		if recover() != nil {
+			hasNotch = false
+		}
+	}()
+
+	if cls := objc.GetClass("NSScreen"); cls != 0 {
+		screen := objc.ID(cls).Send(objc.RegisterName("mainScreen"))
+		if screen == 0 {
+			screens := objc.ID(cls).Send(objc.RegisterName("screens"))
+			if screens != 0 && objc.Send[uintptr](screens, objc.RegisterName("count")) > 0 {
+				screen = screens.Send(objc.RegisterName("objectAtIndex:"), uintptr(0))
+			}
+		}
+		if screen != 0 {
+			selSafeArea := objc.RegisterName("safeAreaInsets")
+			if objc.Send[bool](screen, objc.RegisterName("respondsToSelector:"), selSafeArea) {
+				insets := objc.Send[nsEdgeInsets](screen, selSafeArea)
+				return insets.Top > 0
+			}
+		}
+	}
+
+	display := mygo.Screen.PrimaryDisplay()
+	if display.Bounds.Width <= 0 {
+		return false
+	}
+	return display.WorkArea.Y-display.Bounds.Y > 30
 }

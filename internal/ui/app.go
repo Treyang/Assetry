@@ -228,7 +228,7 @@ func (a *AppController) setupWindows() {
 		MinWidth:        MainWindowMinW,
 		MinHeight:       MainWindowMinH,
 		TitleBarStyle:   mygo.TitleBarHiddenInset,
-		BackgroundColor: "#FFFFFF",
+		BackgroundColor: "#F5F3EE",
 		Hidden:          true,
 		Content:         ui.View(a.renderMainWindowView),
 	})
@@ -247,7 +247,7 @@ func (a *AppController) setupWindows() {
 		Height:          410,
 		DisableResize:   true,
 		TitleBarStyle:   mygo.TitleBarHiddenInset,
-		BackgroundColor: "#FFFFFF",
+		BackgroundColor: "#F5F3EE",
 		Hidden:          true,
 		Content:         ui.View(a.renderOnboardingView),
 	})
@@ -884,14 +884,17 @@ func makeTransferDataForItem(item core.AssetItem) transfer.Data {
 
 func lightTheme() *ui.Theme {
 	t := ui.LightTheme()
-	t.Background = ColorWhite
-	t.Surface = ColorWhite
-	t.Border = ColorInputBorder
-	t.Accent = ColorTeal
-	t.AccentHover = ui.Hex("#0B7E71")
-	t.AccentText = ColorWhite
-	t.Text = ColorTextPrimary
-	t.TextMuted = ColorTextMuted
+	t.Background = ColorPaper
+	t.Surface = ColorSurface
+	t.SurfaceHover = ColorSoft
+	t.Border = ColorLine
+	t.Accent = ColorAccent
+	t.AccentHover = ColorAccentHover
+	t.AccentText = ColorSurface
+	t.Text = ColorInk
+	t.TextMuted = ColorMuted
+	t.Danger = ColorDanger
+	t.Success = ColorOnline
 	return t
 }
 
@@ -899,10 +902,12 @@ func darkTheme() *ui.Theme {
 	t := ui.DarkTheme()
 	t.Background = ColorNotchBlack
 	t.Surface = ColorNotchCard
+	t.SurfaceHover = ColorNotchCardHov
 	t.Border = ColorNotchWhite.Alpha(0.14)
-	t.Accent = ColorNotchTeal
+	t.Accent = ColorNotchAccent
 	t.AccentText = ColorNotchBlack
+	t.Focus = ColorNotchFocus
 	t.Text = ColorNotchWhite
-	t.TextMuted = ColorNotchWhite.Alpha(0.65)
+	t.TextMuted = ColorNotchMuted
 	return t
 }

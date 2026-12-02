@@ -221,8 +221,8 @@ func drawAssetArtwork(c *ui.Context, cache *bitmapCache, item core.AssetItem, wi
 func drawOCRBadge(p *ui.Painter, r ui.Rect) {
 	bw, bh := float32(78), float32(20)
 	badge := ui.Rect{X: r.X + r.W - bw - 8, Y: r.Y + 8, W: bw, H: bh}
-	p.Fill(badge, ui.RGBA(0, 0, 0, 0.72), 10)
-	p.Fill(ui.Rect{X: badge.X + 7, Y: badge.Y + 7, W: 6, H: 6}, ColorNotchTeal, 3)
+	p.Fill(badge, ColorNotchBlack.Alpha(0.84), 10)
+	p.Fill(ui.Rect{X: badge.X + 7, Y: badge.Y + 7, W: 6, H: 6}, ColorNotchAccent, 3)
 	p.Text(badge.X+17, badge.Y+4, "OCR 识字中", 10, ColorNotchWhite)
 }
 
@@ -241,8 +241,8 @@ func drawDarkNotchArtwork(p *ui.Painter, r ui.Rect, compact bool) {
 	p.FillGradient(r, ui.LinearGradient{
 		Angle: 180,
 		Stops: []ui.GradientStop{
-			{At: 0, Color: ui.Hex("#0F172A")},
-			{At: 1, Color: ui.Hex("#1E293B")},
+			{At: 0, Color: ColorNotchInputBg},
+			{At: 1, Color: ColorNotchCard},
 		},
 	}, 0)
 
@@ -254,9 +254,9 @@ func drawDarkNotchArtwork(p *ui.Painter, r ui.Rect, compact bool) {
 	}
 	nx := r.X + (r.W-nw)/2
 	ny := r.Y + 8
-	p.Shadow(ui.Rect{X: nx, Y: ny, W: nw, H: nh}, 10, 0, 4, 12, 0, ColorNotchTeal.Alpha(0.28))
+	p.Shadow(ui.Rect{X: nx, Y: ny, W: nw, H: nh}, 10, 0, 4, 12, 0, ColorNotchAccent.Alpha(0.28))
 	p.Fill(ui.Rect{X: nx, Y: ny, W: nw, H: nh}, ColorNotchBlack, 10)
-	p.Fill(ui.Rect{X: nx + 8, Y: ny + 7, W: 5, H: 5}, ColorNotchTeal, 2.5)
+	p.Fill(ui.Rect{X: nx + 8, Y: ny + 7, W: 5, H: 5}, ColorNotchAccent, 2.5)
 	p.Fill(ui.Rect{X: nx + 18, Y: ny + 8, W: nw * 0.35, H: 3}, ColorNotchWhite.Alpha(0.35), 1.5)
 
 	gap := float32(4)
@@ -264,15 +264,15 @@ func drawDarkNotchArtwork(p *ui.Painter, r ui.Rect, compact bool) {
 	cardH := nh * 0.42
 	for i := 0; i < 3; i++ {
 		cx := nx + 8 + float32(i)*(cardW+gap)
-		p.Fill(ui.Rect{X: cx, Y: ny + nh - cardH - 8, W: cardW, H: cardH}, ui.Hex("#1A1A1A"), 4)
+		p.Fill(ui.Rect{X: cx, Y: ny + nh - cardH - 8, W: cardW, H: cardH}, ColorNotchCard, 4)
 	}
 	if !compact {
-		p.Text(r.X+12, r.Y+r.H-20, "680 × 252 pt · 200 ms", 10, ColorNotchWhite.Alpha(0.76))
+		p.Text(r.X+12, r.Y+r.H-20, "680 × 252 pt · 200 ms", 10, ColorNotchMuted)
 	}
 }
 
 func drawArchitectureArtwork(p *ui.Painter, r ui.Rect, compact bool) {
-	p.Fill(r, ui.Hex("#F8FAFC"), 0)
+	p.Fill(r, ColorPaper, 0)
 	pad := float32(12)
 	if compact {
 		pad = 6
@@ -282,18 +282,18 @@ func drawArchitectureArtwork(p *ui.Painter, r ui.Rect, compact bool) {
 		topH = 14
 	}
 	topRect := ui.Rect{X: r.X + pad, Y: r.Y + pad, W: r.W - pad*2, H: topH}
-	p.Fill(topRect, ui.Hex("#E2E8F0"), 6)
+	p.Fill(topRect, ColorSoft, 6)
 	if !compact {
-		p.Text(topRect.X+12, topRect.Y+6, "Task Scheduler", 10.5, ui.Hex("#0F172A"))
+		p.Text(topRect.X+12, topRect.Y+6, "Task Scheduler", 10.5, ColorInk)
 	} else {
-		p.Text(topRect.X+8, topRect.Y+2, "API", 8.5, ui.Hex("#0F172A"))
+		p.Text(topRect.X+8, topRect.Y+2, "API", 8.5, ColorInk)
 	}
 
 	midY := topRect.Y + topRect.H + 14
 	if compact {
 		midY = topRect.Y + topRect.H + 7
 	}
-	p.Line(r.X+r.W/2, topRect.Y+topRect.H+2, r.X+r.W/2, midY-2, 1.4, ColorTeal)
+	p.Line(r.X+r.W/2, topRect.Y+topRect.H+2, r.X+r.W/2, midY-2, 1.4, ColorAccent)
 
 	labels := []string{"Lock", "Retry", "WAL"}
 	gap := float32(6)
@@ -308,31 +308,31 @@ func drawArchitectureArtwork(p *ui.Painter, r ui.Rect, compact bool) {
 	for i, lbl := range labels {
 		bx := r.X + pad + float32(i)*(bw+gap)
 		br := ui.Rect{X: bx, Y: midY, W: bw, H: bh}
-		p.Fill(br, ColorWhite, 6)
-		p.Stroke(br, ColorTeal.Alpha(0.5), 6, 1)
+		p.Fill(br, ColorSurface, 6)
+		p.Stroke(br, ColorAccent.Alpha(0.45), 6, 1)
 		if compact {
-			p.Text(br.X+5, br.Y+6, lbl, 8, ui.Hex("#0F172A"))
+			p.Text(br.X+5, br.Y+6, lbl, 8, ColorInk)
 		} else {
-			p.Text(br.X+10, br.Y+14, lbl, 10, ui.Hex("#0F172A"))
+			p.Text(br.X+10, br.Y+14, lbl, 10, ColorInk)
 		}
 	}
 
 	if !compact && midY+bh+36 < r.Y+r.H {
 		botRect := ui.Rect{X: r.X + pad, Y: midY + bh + 12, W: r.W - pad*2, H: 26}
-		p.Fill(botRect, ColorTeal.Alpha(0.12), 6)
-		p.Text(botRect.X+12, botRect.Y+7, "assetry.sqlite · FTS5", 10, ColorTeal)
+		p.Fill(botRect, ColorAccentSoft, 6)
+		p.Text(botRect.X+12, botRect.Y+7, "assetry.sqlite · FTS5", 10, ColorAccent)
 	}
 }
 
 func drawDataChartArtwork(p *ui.Painter, r ui.Rect, compact bool) {
-	p.Fill(r, ui.Hex("#F8FAFC"), 0)
+	p.Fill(r, ColorPaper, 0)
 	pad := float32(12)
 	if compact {
 		pad = 6
 	}
 	topOffset := pad
 	if !compact {
-		p.Text(r.X+pad, r.Y+pad, "Ablation Study · F1 (%)", 11, ui.Hex("#1E293B"))
+		p.Text(r.X+pad, r.Y+pad, "Ablation Study · F1 (%)", 11, ColorInk)
 		topOffset += 22
 	}
 
@@ -341,10 +341,10 @@ func drawDataChartArtwork(p *ui.Painter, r ui.Rect, compact bool) {
 		label string
 		color ui.Color
 	}{
-		{0.56, "Base", ui.Hex("#CBD5E1")},
-		{0.72, "+OCR", ui.Hex("#93C5FD")},
-		{0.84, "+FTS", ui.Hex("#3B82F6")},
-		{0.96, "Ours", ColorTeal},
+		{0.56, "Base", ColorLine},
+		{0.72, "+OCR", ColorOnline.Alpha(0.75)},
+		{0.84, "+FTS", ColorNotchAccent},
+		{0.96, "Ours", ColorAccent},
 	}
 
 	bottomPad := float32(22)
@@ -366,7 +366,7 @@ func drawDataChartArtwork(p *ui.Painter, r ui.Rect, compact bool) {
 		by := r.Y + topOffset + (availH - bh)
 		p.Fill(ui.Rect{X: bx, Y: by, W: bw, H: bh}, bar.color, 4)
 		if !compact {
-			p.Text(bx+2, r.Y+r.H-17, bar.label, 9.5, ui.Hex("#64748B"))
+			p.Text(bx+2, r.Y+r.H-17, bar.label, 9.5, ColorMuted)
 		}
 	}
 }
@@ -375,22 +375,22 @@ func drawWarmPhotoArtwork(p *ui.Painter, r ui.Rect, compact bool) {
 	p.FillGradient(r, ui.LinearGradient{
 		Angle: 135,
 		Stops: []ui.GradientStop{
-			{At: 0, Color: ui.Hex("#FDE68A")},
-			{At: 0.52, Color: ui.Hex("#F59E0B")},
-			{At: 1, Color: ui.Hex("#92400E")},
+			{At: 0, Color: ColorWarnBg},
+			{At: 0.52, Color: ColorNotchAccent},
+			{At: 1, Color: ColorAccent},
 		},
 	}, 0)
 	sun := r.W * 0.42
-	p.Fill(ui.Rect{X: r.X + r.W*0.14, Y: r.Y + r.H*0.12, W: sun, H: sun}, ColorNotchWhite.Alpha(0.28), sun/2)
+	p.Fill(ui.Rect{X: r.X + r.W*0.14, Y: r.Y + r.H*0.12, W: sun, H: sun}, ColorNotchWhite.Alpha(0.32), sun/2)
 	bandH := r.H * 0.24
-	p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - bandH, W: r.W, H: bandH}, ui.Hex("#78350F").Alpha(0.55), 0)
+	p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - bandH, W: r.W, H: bandH}, ColorInk.Alpha(0.45), 0)
 	if !compact {
-		p.Text(r.X+12, r.Y+r.H-bandH+12, "RAW · 35mm f/2.0", 10, ColorNotchWhite.Alpha(0.88))
+		p.Text(r.X+12, r.Y+r.H-bandH+12, "RAW · 35mm f/2.0", 10, ColorNotchWhite.Alpha(0.92))
 	}
 }
 
 func drawTypographicQuoteArtwork(p *ui.Painter, r ui.Rect, item core.AssetItem, compact bool) {
-	p.Fill(r, ui.Hex("#FAFAF9"), 0)
+	p.Fill(r, ColorPaper, 0)
 	accent := ui.Hex(cardAccent(item))
 	pad := float32(12)
 	if compact {
@@ -399,7 +399,7 @@ func drawTypographicQuoteArtwork(p *ui.Painter, r ui.Rect, item core.AssetItem, 
 	p.Fill(ui.Rect{X: r.X + pad, Y: r.Y + pad, W: 14, H: 3}, accent, 1.5)
 	if !compact {
 		badge := ui.Rect{X: r.X + r.W - 60, Y: r.Y + pad - 2, W: 48, H: 16}
-		p.Fill(badge, accent.Alpha(0.12), 8)
+		p.Fill(badge, accent.Alpha(0.14), 8)
 		p.Text(badge.X+7, badge.Y+3, "PROMPT", 9, accent)
 	}
 	body := item.Note
@@ -415,39 +415,39 @@ func drawTypographicQuoteArtwork(p *ui.Painter, r ui.Rect, item core.AssetItem, 
 	p.RichText(r.X+pad, textY, r.W-pad*2, ui.Span{
 		Text:  body,
 		Size:  fontSize,
-		Color: ui.Hex("#1F2937"),
+		Color: ColorTextSecondary,
 	})
 }
 
 func drawEditorialPosterArtwork(p *ui.Painter, r ui.Rect, compact bool) {
-	p.Fill(r, ui.Hex("#18181B"), 0)
+	p.Fill(r, ColorNotchBlack, 0)
 	pad := float32(14)
 	dot := float32(26)
 	if compact {
 		pad = 6
 		dot = 12
 	}
-	p.Fill(ui.Rect{X: r.X + pad, Y: r.Y + pad, W: dot, H: dot}, ui.Hex("#DC2626"), dot/2)
+	p.Fill(ui.Rect{X: r.X + pad, Y: r.Y + pad, W: dot, H: dot}, ColorAccent, dot/2)
 	if !compact {
-		p.Text(r.X+r.W-pad-18, r.Y+pad+4, "09", 12, ColorNotchWhite.Alpha(0.65))
+		p.Text(r.X+r.W-pad-18, r.Y+pad+4, "09", 12, ColorNotchMuted)
 		p.Text(r.X+pad, r.Y+r.H-88, "SWISS", 22, ColorNotchWhite)
 		p.Text(r.X+pad, r.Y+r.H-62, "GRID", 22, ColorNotchWhite)
 		p.Fill(ui.Rect{X: r.X + pad, Y: r.Y + r.H - 32, W: r.W - pad*2, H: 1}, ColorNotchWhite.Alpha(0.28), 0)
-		p.Text(r.X+pad, r.Y+r.H-22, "MARGIN 24PT · 12 COL", 9, ColorNotchWhite.Alpha(0.65))
+		p.Text(r.X+pad, r.Y+r.H-22, "MARGIN 24PT · 12 COL", 9, ColorNotchMuted)
 	} else {
 		p.Text(r.X+pad, r.Y+r.H-22, "SWISS", 11, ColorNotchWhite)
 	}
 }
 
 func drawCodeSnippetArtwork(p *ui.Painter, r ui.Rect, compact bool) {
-	p.Fill(r, ui.Hex("#0F172A"), 0)
+	p.Fill(r, ColorNotchBlack, 0)
 	pad := float32(12)
 	if compact {
 		pad = 6
 	}
-	p.Fill(ui.Rect{X: r.X + pad, Y: r.Y + pad, W: 5, H: 5}, ui.Hex("#EF4444"), 2.5)
-	p.Fill(ui.Rect{X: r.X + pad + 9, Y: r.Y + pad, W: 5, H: 5}, ui.Hex("#F59E0B"), 2.5)
-	p.Fill(ui.Rect{X: r.X + pad + 18, Y: r.Y + pad, W: 5, H: 5}, ui.Hex("#10B981"), 2.5)
+	p.Fill(ui.Rect{X: r.X + pad, Y: r.Y + pad, W: 5, H: 5}, ColorDanger, 2.5)
+	p.Fill(ui.Rect{X: r.X + pad + 9, Y: r.Y + pad, W: 5, H: 5}, ColorNotchAmber, 2.5)
+	p.Fill(ui.Rect{X: r.X + pad + 18, Y: r.Y + pad, W: 5, H: 5}, ColorOnline, 2.5)
 
 	code := "CREATE VIRTUAL TABLE items_fts\nUSING fts5(title, note, ocr,\n  tokenize='unicode61');"
 	fontSize := float32(10)
@@ -457,7 +457,7 @@ func drawCodeSnippetArtwork(p *ui.Painter, r ui.Rect, compact bool) {
 	p.RichText(r.X+pad, r.Y+pad+14, r.W-pad*2, ui.Span{
 		Text:  code,
 		Size:  fontSize,
-		Color: ui.Hex("#A7F3D0"),
+		Color: ColorNotchAccent,
 	})
 }
 
@@ -465,8 +465,8 @@ func drawLinkPreviewArtwork(p *ui.Painter, r ui.Rect, item core.AssetItem, compa
 	p.FillGradient(r, ui.LinearGradient{
 		Angle: 145,
 		Stops: []ui.GradientStop{
-			{At: 0, Color: ui.Hex("#EFF6FF")},
-			{At: 1, Color: ColorWhite},
+			{At: 0, Color: ColorPaper},
+			{At: 1, Color: ColorSurface},
 		},
 	}, 0)
 	accent := ui.Hex(cardAccent(item))
@@ -481,7 +481,7 @@ func drawLinkPreviewArtwork(p *ui.Painter, r ui.Rect, item core.AssetItem, compa
 		}
 	}
 	p.Fill(ui.Rect{X: r.X + pad, Y: r.Y + pad + 2, W: 8, H: 8}, accent, 4)
-	p.Text(r.X+pad+13, r.Y+pad, host, 9.5, ui.Hex("#475569"))
+	p.Text(r.X+pad+13, r.Y+pad, host, 9.5, ColorMuted)
 
 	titleSize := float32(12)
 	if compact {
@@ -491,7 +491,7 @@ func drawLinkPreviewArtwork(p *ui.Painter, r ui.Rect, item core.AssetItem, compa
 		Text:   item.Title,
 		Size:   titleSize,
 		Weight: 600,
-		Color:  ui.Hex("#0F172A"),
+		Color:  ColorInk,
 	}
 	_, titleH := p.RichText(r.X+pad, r.Y+pad+18, r.W-pad*2, titleSpan)
 	noteY := r.Y + pad + 18 + titleH + 6
@@ -499,7 +499,7 @@ func drawLinkPreviewArtwork(p *ui.Painter, r ui.Rect, item core.AssetItem, compa
 		p.RichText(r.X+pad, noteY, r.W-pad*2, ui.Span{
 			Text:  item.Note,
 			Size:  10.5,
-			Color: ui.Hex("#64748B"),
+			Color: ColorMuted,
 		})
 	}
 }
