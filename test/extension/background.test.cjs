@@ -1,0 +1,281 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { loadBackground } = require('./load.cjs');
+
+// installImageFetch 给沙箱注入一个固定大小的图片响应，避免任何真实网络请求。
+function installImageFetch(bg, { byteLength, mimeType = 'image/png', contentLength = byteLength }) {
+  bg.sandbox.fetch = async () => ({
+    ok: true,
+    headers: {
+      get(name) {
+        const key = String(name).toLowerCase();
+        if (key === 'content-length') {
+          return String(contentLength);
+        }
+        if (key === 'content-type') {
+          return mimeType;
+        }
+        return null;
+      }
+    },
+    arrayBuffer: async () => bg.makeBuffer(byteLength)
+  });
+}
+
+// callWithArgs 把参数放进沙箱全局，再执行一条表达式并转回普通对象。
+async function callWithArgs(bg, expression, args) {
+  bg.sandbox.__args = args;
+  return bg.runAsync(expression);
+}
+
+test('normalizePort 只接受 1024~65535，其余回落默认端口', () => {
+  const bg = loadBackground();
+  assert.equal(bg.run('normalizePort("41627")'), 41627);
+  assert.equal(bg.run('normalizePort(" 5173 ")'), 5173);
+  assert.equal(bg.run('normalizePort(41627)'), 41627);
+  assert.equal(bg.run('normalizePort("80")'), 41627);
+  assert.equal(bg.run('normalizePort("65536")'), 41627);
+  assert.equal(bg.run('normalizePort("abc")'), 41627);
+  assert.equal(bg.run('normalizePort(null)'), 41627);
+  assert.equal(bg.run('normalizePort("")'), 41627);
+});
+
+test('inferImageExt 依次按 MIME、URL format 与路径扩展名推断', () => {
+  const bg = loadBackground();
+  const infer = (mime, url) => bg.run(`inferImageExt(${JSON.stringify(mime)}, ${JSON.stringify(url)})`);
+  assert.equal(infer('image/jpeg', ''), 'jpg');
+  assert.equal(infer('image/jpg; charset=binary', ''), 'jpg');
+  assert.equal(infer('image/png', ''), 'png');
+  assert.equal(infer('image/webp', ''), 'webp');
+  assert.equal(infer('', 'https://pbs.twimg.com/media/Demo?format=webp&name=orig'), 'webp');
+  assert.equal(infer('', 'https://pbs.twimg.com/media/Demo.jpeg'), 'jpg');
+  assert.equal(infer('application/octet-stream', 'https://example.com/a.png?x=1'), 'png');
+  assert.equal(infer('application/octet-stream', 'https://example.com/no-ext'), 'jpg');
+  assert.equal(infer('application/octet-stream', 'not a url'), 'jpg');
+});
+
+test('sanitizeFilenamePart 清洗非法字符、保留中文并限制 48 字', () => {
+  const bg = loadBackground();
+  const sanitize = (value, fallback) => bg.run(
+    `sanitizeFilenamePart(${JSON.stringify(value)}, ${fallback === undefined ? 'undefined' : JSON.stringify(fallback)})`
+  );
+  assert.equal(sanitize('  hello  世界/../a '), 'hello_世界_a');
+  assert.equal(sanitize(''), 'item');
+  assert.equal(sanitize('   '), 'item');
+  assert.equal(sanitize('///'), 'item');
+  assert.equal(sanitize('', 'web-image'), 'web-image');
+  assert.equal(sanitize('a'.repeat(60)), 'a'.repeat(48));
+});
+
+test('formatTweetNote 组合作者、正文与引用段', () => {
+  const bg = loadBackground();
+  const note = bg.run(`formatTweetNote(${JSON.stringify({
+    author_name: 'Alice 示例',
+    author_handle: 'alice_demo',
+    text: '正文内容',
+    quoted_tweet: {
+      author_handle: 'bob_demo',
+      text: '被引用的正文',
+      url: 'https://x.com/bob_demo/status/9'
+    }
+  })})`);
+  assert.equal(
+    note,
+    'Alice 示例 (@alice_demo)\n\n正文内容\n\n--- 引用 @bob_demo ---\n被引用的正文\nhttps://x.com/bob_demo/status/9'
+  );
+
+  assert.equal(bg.run('formatTweetNote({ text: "只有正文" })'), '只有正文');
+  assert.equal(bg.run('formatTweetNote({})'), '');
+});
+
+test('preparePhotoCardPayload 按图拆卡使用 <tid>#<n>，并内联小图 base64', async () => {
+  const bg = loadBackground();
+  installImageFetch(bg, { byteLength: 64, mimeType: 'image/png' });
+
+  const item = await callWithArgs(
+    bg,
+    'preparePhotoCardPayload(__args.tweet, __args.photo, __args.index, __args.totalPhotos, __args.folderName, __args.tags)',
+    {
+      tweet: {
+        tweet_id: '42',
+        author_handle: 'alice_demo',
+        author_name: 'Alice 示例',
+        text: '两条配图',
+        url: 'https://x.com/alice_demo/status/42',
+        created_at: '2025-12-01T00:00:00.000Z',
+        created_at_ms: 1764547200000,
+        quoted_tweet: null
+      },
+      photo: {
+        type: 'photo',
+        url: 'https://pbs.twimg.com/media/DemoPhoto?format=png&name=orig',
+        fallback_url: 'https://pbs.twimg.com/media/DemoPhoto?format=png&name=small',
+        width: 1200,
+        height: 800,
+        alt_text: '示例图'
+      },
+      index: 1,
+      totalPhotos: 3,
+      folderName: '设计灵感',
+      tags: ['x-bookmark', 'x/设计灵感']
+    }
+  );
+
+  assert.equal(item.external_source, 'x_bookmark');
+  assert.equal(item.external_id, '42#1');
+  assert.equal(item.tweet_id, '42');
+  assert.equal(item.media_index, 1);
+  assert.equal(item.media_total, 3);
+  assert.equal(item.kind, 'image');
+  assert.equal(item.name, 'X-alice_demo-42-2.png');
+  assert.equal(item.folder_name, '设计灵感');
+  assert.deepEqual(item.tags, ['x-bookmark', 'x/设计灵感']);
+  assert.equal(item.image.mime_type, 'image/png');
+  assert.equal(item.image.size, 64);
+  assert.equal(item.image.width, 1200);
+  assert.equal(item.image.alt_text, '示例图');
+  assert.equal(typeof item.image.data_base64, 'string');
+  assert.ok(item.image.data_base64.length > 0);
+  assert.equal(item.image.inline_omitted, undefined);
+});
+
+test('preparePhotoCardPayload 超过 2.4MB 的图片标记 inline_omitted 不内联', async () => {
+  const bg = loadBackground();
+  const oversized = Math.floor(2.4 * 1024 * 1024) + 1;
+  installImageFetch(bg, { byteLength: oversized, mimeType: 'image/jpeg' });
+
+  const item = await callWithArgs(
+    bg,
+    'preparePhotoCardPayload(__args.tweet, __args.photo, __args.index, __args.totalPhotos, __args.folderName, __args.tags)',
+    {
+      tweet: {
+        tweet_id: '77',
+        author_handle: 'bob_demo',
+        author_name: 'Bob',
+        text: '大图',
+        url: 'https://x.com/bob_demo/status/77',
+        created_at: '',
+        created_at_ms: 0,
+        quoted_tweet: null
+      },
+      photo: {
+        type: 'photo',
+        url: 'https://pbs.twimg.com/media/BigPhoto?format=jpg&name=orig',
+        fallback_url: '',
+        width: 4000,
+        height: 3000,
+        alt_text: ''
+      },
+      index: 0,
+      totalPhotos: 1,
+      folderName: '',
+      tags: ['x-bookmark']
+    }
+  );
+
+  assert.equal(item.external_id, '77#0');
+  assert.equal(item.name, 'X-bob_demo-77-1.jpg');
+  assert.equal(item.image.size, oversized);
+  assert.equal(item.image.inline_omitted, true);
+  assert.equal(item.image.data_base64, undefined);
+});
+
+test('expandTweetsIntoSyncItems 按每张图拆成独立卡片', async () => {
+  const bg = loadBackground();
+  installImageFetch(bg, { byteLength: 32, mimeType: 'image/png' });
+
+  const items = await callWithArgs(
+    bg,
+    'expandTweetsIntoSyncItems(__args.tweets, __args.folderName)',
+    {
+      folderName: '灵感',
+      tweets: [
+        {
+          tweet_id: '900',
+          author_handle: 'carol_demo',
+          author_name: 'Carol',
+          text: '三张图',
+          url: 'https://x.com/carol_demo/status/900',
+          created_at: '',
+          created_at_ms: 0,
+          quoted_tweet: null,
+          media: [
+            { type: 'photo', url: 'https://pbs.twimg.com/media/A?format=png', fallback_url: '', width: 10, height: 10, alt_text: '' },
+            { type: 'photo', url: 'https://pbs.twimg.com/media/B?format=png', fallback_url: '', width: 10, height: 10, alt_text: '' }
+          ]
+        }
+      ]
+    }
+  );
+
+  assert.equal(items.length, 2);
+  assert.deepEqual(items.map((item) => item.external_id), ['900#0', '900#1']);
+  assert.deepEqual(items.map((item) => item.media_index), [0, 1]);
+  assert.deepEqual(items.map((item) => item.media_total), [2, 2]);
+  assert.deepEqual(items.map((item) => item.name), ['X-carol_demo-900-1.png', 'X-carol_demo-900-2.png']);
+  assert.deepEqual(items[0].tags, ['x-bookmark', 'x/灵感']);
+});
+
+test('splitItemsByJsonBudget 保证每片不超预算且顺序不丢', () => {
+  const bg = loadBackground();
+  const items = Array.from({ length: 9 }, (_, i) => ({
+    external_id: `tweet-${i}#0`,
+    text: '长'.repeat(500)
+  }));
+  bg.sandbox.__args = { items, maxBytes: 4096 };
+  const chunks = bg.run(
+    'splitItemsByJsonBudget(__args.items, __args.maxBytes).map((chunk) => ({ ids: chunk.map((item) => item.external_id), bytes: new TextEncoder().encode(JSON.stringify(chunk)).length }))'
+  );
+  const plainChunks = JSON.parse(JSON.stringify(chunks));
+
+  assert.ok(plainChunks.length > 1, '小预算应切成多片');
+  const ids = plainChunks.flatMap((chunk) => chunk.ids);
+  assert.deepEqual(ids, items.map((item) => item.external_id));
+  for (const chunk of plainChunks) {
+    assert.ok(chunk.bytes <= 4096, `分片超过预算: ${chunk.bytes}`);
+  }
+
+  bg.sandbox.__args = { items: [], maxBytes: 4096 };
+  assert.deepEqual(JSON.parse(JSON.stringify(bg.run('splitItemsByJsonBudget(__args.items, __args.maxBytes)'))), []);
+});
+
+test('限流阈值 5：剩余 5 次立即暂停，剩余 6 次不触发', async () => {
+  const bg = loadBackground();
+  bg.sandbox.__tabId = 7;
+
+  bg.sandbox.__payload = { tweets: [], httpStatus: 200, rateLimit: { remaining: 5 } };
+  const limited = await bg.runAsync('handleCapturedXBookmarks(__payload, __tabId)');
+  assert.deepEqual(limited, { ok: false, rateLimited: true });
+  assert.equal(bg.storage.data.assetry_rate_limit.limited, true);
+  assert.equal(bg.storage.data.assetry_rate_limit.remaining, 5);
+  assert.ok(bg.storage.data.assetry_rate_limit.retryAfterSec >= 1);
+  assert.ok(bg.calls.tabs.some((call) =>
+    call.tabId === 7 && call.message.type === 'STOP_AUTO_SCROLL' && call.message.reason === 'rate_limited'
+  ));
+  assert.ok(bg.calls.badges.includes('限'));
+
+  bg.sandbox.__payload = { tweets: [], httpStatus: 200, rateLimit: { remaining: 6 } };
+  const normal = await bg.runAsync('handleCapturedXBookmarks(__payload, __tabId)');
+  assert.deepEqual(normal, { ok: true, empty: true });
+  assert.equal(bg.storage.data.assetry_rate_limit.limited, false);
+  assert.equal(bg.storage.data.assetry_rate_limit.remaining, 6);
+});
+
+test('HTTP 429 无剩余配额信息时按默认 15 分钟窗口暂停', async () => {
+  const bg = loadBackground();
+  bg.sandbox.__tabId = 9;
+  bg.sandbox.__payload = { tweets: [], httpStatus: 429, rateLimit: {} };
+
+  const before = Date.now();
+  const result = await bg.runAsync('handleCapturedXBookmarks(__payload, __tabId)');
+  assert.deepEqual(result, { ok: false, rateLimited: true });
+  const state = bg.storage.data.assetry_rate_limit;
+  assert.equal(state.limited, true);
+  assert.ok(state.resetAt >= before + 14 * 60 * 1000, `缺少 15 分钟兜底窗口: ${state.resetAt - before}`);
+  assert.ok(bg.calls.tabs.some((call) =>
+    call.message.type === 'STOP_AUTO_SCROLL' && call.message.reason === 'rate_limited'
+  ));
+});

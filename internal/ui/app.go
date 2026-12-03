@@ -128,6 +128,12 @@ func Run(opts LaunchOptions) error {
 		bitmaps: newBitmapCache(),
 	}
 	ctrl.store.SetNotifier(ctrl)
+	// 上次资产库指针只落用户配置目录；取不到时关闭持久化，绝不阻断启动。
+	if pointerPath, err := core.DefaultLibraryPointerPath(); err == nil {
+		ctrl.store.SetLibraryPointerPath(pointerPath)
+	} else {
+		log.Printf("assetry/library: 资产库指针路径不可用，启动恢复已关闭: %v", err)
+	}
 
 	// 遵循已拍板 2B：关闭所有主窗口后不退出应用，保持 Dock 图标且顶部刘海持续常驻
 	mygo.App.OnWindowAllClosed(func() {})
@@ -150,7 +156,9 @@ func Run(opts LaunchOptions) error {
 		ctrl.setupWindows()
 		ctrl.startBridgeServer()
 
-		if opts.ForceOnboarding || ctrl.store.ShowOnboardingWindow {
+		if !opts.ForceOnboarding && ctrl.restoreLastLibraryOnLaunch() {
+			// restoreLastLibraryOnLaunch 已按恢复结果决定首屏（主窗或引导窗）。
+		} else if opts.ForceOnboarding || ctrl.store.ShowOnboardingWindow {
 			ctrl.showOnboardingWindow()
 		} else {
 			ctrl.showMainWindow()
@@ -228,7 +236,7 @@ func (a *AppController) setupWindows() {
 		MinWidth:        MainWindowMinW,
 		MinHeight:       MainWindowMinH,
 		TitleBarStyle:   mygo.TitleBarHiddenInset,
-		BackgroundColor: "#FFFFFF",
+		BackgroundColor: "#F5F3EE",
 		Hidden:          true,
 		Content:         ui.View(a.renderMainWindowView),
 	})
@@ -247,7 +255,7 @@ func (a *AppController) setupWindows() {
 		Height:          410,
 		DisableResize:   true,
 		TitleBarStyle:   mygo.TitleBarHiddenInset,
-		BackgroundColor: "#FFFFFF",
+		BackgroundColor: "#F5F3EE",
 		Hidden:          true,
 		Content:         ui.View(a.renderOnboardingView),
 	})
@@ -424,7 +432,7 @@ func (a *AppController) retryItemOCR(itemID string) {
 // pumpOCR 在主线程按并发上限 2 领取待识别图片任务，派发到后台 goroutine 执行，
 // 完成后经 win.Update 回主线程写库并继续拉取下一条任务。
 func (a *AppController) pumpOCR() {
-	if a.quitting || a.store == nil || !a.store.HasActiveLibrary() || a.store.IsLibraryReadOnly {
+	if a.quitting || a.store == nil || !a.store.HasActiveLibrary() || a.store.IsLibraryReadOnly || a.store.IsLibraryDisconnected {
 		return
 	}
 	dispatch := a.ocrDispatch
@@ -565,6 +573,7 @@ func (a *AppController) pumpThumb() {
 }
 
 // rescanLibrary 在主线程同步调用 Reconcile 对账资产库，并将结果汇总写入顶部横幅文案。
+// 启动时库目录失联（db 未打开）的离线态下，本入口同时承担「插回外接盘后重新挂载」的职责。
 func (a *AppController) rescanLibrary() {
 	if a.quitting || a.store == nil {
 		return
@@ -573,6 +582,23 @@ func (a *AppController) rescanLibrary() {
 		a.view.MainBannerToast = "尚未绑定资产库，请先选择本地资产库文件夹"
 		a.invalidateAll()
 		return
+	}
+	if a.store.IsLibraryDisconnected && !a.store.IsDatabaseOpen() {
+		target := a.disconnectedLibraryPath()
+		if target == "" {
+			a.view.MainBannerToast = "离线资产库路径未知，请重新选择库文件夹"
+			a.invalidateAll()
+			return
+		}
+		if !a.selectLibrary(target, false) {
+			msg := a.store.OnboardingErrorMessage
+			if msg == "" {
+				msg = "资产库仍不可达，请检查磁盘连接后重试"
+			}
+			a.view.MainBannerToast = "重新连接资产库失败：" + msg
+			a.invalidateAll()
+			return
+		}
 	}
 	reconcileFn := a.store.Reconcile
 	if a.reconcileOverride != nil {
@@ -884,14 +910,17 @@ func makeTransferDataForItem(item core.AssetItem) transfer.Data {
 
 func lightTheme() *ui.Theme {
 	t := ui.LightTheme()
-	t.Background = ColorWhite
-	t.Surface = ColorWhite
-	t.Border = ColorInputBorder
-	t.Accent = ColorTeal
-	t.AccentHover = ui.Hex("#0B7E71")
-	t.AccentText = ColorWhite
-	t.Text = ColorTextPrimary
-	t.TextMuted = ColorTextMuted
+	t.Background = ColorPaper
+	t.Surface = ColorSurface
+	t.SurfaceHover = ColorSoft
+	t.Border = ColorLine
+	t.Accent = ColorAccent
+	t.AccentHover = ColorAccentHover
+	t.AccentText = ColorSurface
+	t.Text = ColorInk
+	t.TextMuted = ColorMuted
+	t.Danger = ColorDanger
+	t.Success = ColorOnline
 	return t
 }
 
@@ -899,10 +928,12 @@ func darkTheme() *ui.Theme {
 	t := ui.DarkTheme()
 	t.Background = ColorNotchBlack
 	t.Surface = ColorNotchCard
+	t.SurfaceHover = ColorNotchCardHov
 	t.Border = ColorNotchWhite.Alpha(0.14)
-	t.Accent = ColorNotchTeal
+	t.Accent = ColorNotchAccent
 	t.AccentText = ColorNotchBlack
+	t.Focus = ColorNotchFocus
 	t.Text = ColorNotchWhite
-	t.TextMuted = ColorNotchWhite.Alpha(0.65)
+	t.TextMuted = ColorNotchMuted
 	return t
 }

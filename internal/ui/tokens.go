@@ -7,14 +7,15 @@ const (
 	PillWidth  float32 = 60
 	PillHeight float32 = 5
 
-	NotchExpandedWidth  float32 = 680
-	NotchExpandedHeight float32 = 252
-	NotchEarRadius      float32 = 6
-	NotchBottomRadius   float32 = 26
-	NotchCanvasWidth            = 760
-	NotchCanvasHeight           = 340
-	NotchCollapsedW             = 160
-	NotchCollapsedH             = 18
+	NotchExpandedWidth     float32 = 680
+	NotchExpandedHeight    float32 = 252
+	NotchEarRadius         float32 = 6
+	NotchBottomRadius      float32 = 26
+	NotchCanvasWidth               = 760
+	NotchCanvasHeight              = 340
+	NotchCollapsedW                = 160
+	NotchCollapsedNoNotchW         = int(PillWidth) + 24
+	NotchCollapsedH                = 18
 
 	NotchDropWidth      float32 = 612
 	NotchDropHeight     float32 = 186
@@ -32,34 +33,56 @@ const (
 )
 
 var (
-	// 顶部刘海配色
-	ColorPill         = ui.RGBA(70, 70, 70, 140.0/255.0)
-	ColorNotchBlack   = ui.RGB(0, 0, 0)
-	ColorNotchCard    = ui.Hex("#141414")
-	ColorNotchCardHov = ui.Hex("#1E1E1E")
-	ColorNotchTeal    = ui.Hex("#2BB3A3")
-	ColorNotchGreen   = ui.Hex("#34D399")
-	ColorNotchAmber   = ui.Hex("#F59E0B")
-	ColorNotchWhite   = ui.RGB(255, 255, 255)
+	// 顶部刘海暖炭黑配色（对齐 docs/prototypes/claude-redesign.html）
+	ColorPill         = ui.RGBA(61, 59, 54, 0.88)
+	ColorNotchBlack   = ui.Hex("#292923")
+	ColorNotchCard    = ui.Hex("#34342D")
+	ColorNotchCardHov = ui.Hex("#414037")
+	ColorNotchInputBg = ui.Hex("#22221D")
+	ColorNotchAccent  = ui.Hex("#DFA183")
+	ColorNotchFocus   = ui.Hex("#D89470")
+	ColorNotchTeal    = ColorNotchAccent // 兼容旧引用，统一指向暖陶土强调色
+	ColorNotchGreen   = ui.Hex("#779079")
+	ColorNotchAmber   = ui.Hex("#C98A3A")
+	ColorNotchWhite   = ui.Hex("#F8F5ED")
+	ColorNotchMuted   = ui.Hex("#AAA69C")
 
-	// 浅色极简主窗口配色
-	ColorWhite          = ui.RGB(255, 255, 255)
-	ColorSidebarSurface = ui.Hex("#F7F7F7")
-	ColorSidebarDivider = ui.Hex("#EEEEEE")
-	ColorInspectorBdr   = ui.Hex("#F0F0F0")
-	ColorCardBorder     = ui.Hex("#EAEAEA")
-	ColorInputBg        = ui.Hex("#F5F5F5")
-	ColorInputBorder    = ui.Hex("#E5E7EB")
-	ColorTeal           = ui.Hex("#0D9384")
-	ColorTextPrimary    = ui.Hex("#111827")
-	ColorTextSecondary  = ui.Hex("#374151")
-	ColorTextMuted      = ui.Hex("#6B7280")
-	ColorTextLight      = ui.Hex("#9CA3AF")
-	ColorDangerBg       = ui.Hex("#FEF2F2")
-	ColorDangerBorder   = ui.Hex("#FECACA")
-	ColorDangerText     = ui.Hex("#991B1B")
-	ColorDangerAccent   = ui.Hex("#DC2626")
-	ColorWarnBg         = ui.Hex("#FFFBEB")
-	ColorWarnBorder     = ui.Hex("#FDE68A")
-	ColorWarnAccent     = ui.Hex("#D97706")
+	// 暖纸主窗口配色体系（对齐 docs/prototypes/claude-redesign.html）
+	ColorPaper          = ui.Hex("#F5F3EE")
+	ColorSurface        = ui.Hex("#FCFBF8")
+	ColorSoft           = ui.Hex("#EEECE6")
+	ColorActiveRow      = ui.Hex("#E8E4DB")
+	ColorInk            = ui.Hex("#292822")
+	ColorInkHover       = ui.Hex("#454238")
+	ColorMuted          = ui.Hex("#716E65")
+	ColorLine           = ui.Hex("#DEDBD3")
+	ColorAccent         = ui.Hex("#C66142")
+	ColorAccentHover    = ui.Hex("#AE5135")
+	ColorAccentSoft     = ui.Hex("#F2E1D8")
+	ColorDanger         = ui.Hex("#A64538")
+	ColorOnline         = ui.Hex("#779079")
+	ColorToastBg        = ui.Hex("#2C2C26")
+	ColorQuickLookBg    = ui.Hex("#292923")
+	ColorQuickLookStage = ui.Hex("#22221D")
+
+	// 语义映射变量（统一指向暖纸色，确保全界面无残留冷白/青绿）
+	ColorWhite          = ColorSurface
+	ColorSidebarSurface = ColorPaper
+	ColorSidebarDivider = ColorLine
+	ColorInspectorBdr   = ColorLine
+	ColorCardBorder     = ColorLine
+	ColorInputBg        = ColorSoft
+	ColorInputBorder    = ColorLine
+	ColorTeal           = ColorAccent
+	ColorTextPrimary    = ColorInk
+	ColorTextSecondary  = ui.Hex("#4C463C")
+	ColorTextMuted      = ColorMuted
+	ColorTextLight      = ui.Hex("#858075")
+	ColorDangerBg       = ui.Hex("#F9ECE8")
+	ColorDangerBorder   = ui.Hex("#E6BEB5")
+	ColorDangerText     = ui.Hex("#8A3428")
+	ColorDangerAccent   = ColorDanger
+	ColorWarnBg         = ui.Hex("#FBF3E4")
+	ColorWarnBorder     = ui.Hex("#E7CFA2")
+	ColorWarnAccent     = ui.Hex("#A96B22")
 )

@@ -11,7 +11,7 @@ macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日�
 - **浏览器扩展（v0.2）**：`browser-extension/` 是 Chrome 与 Edge 共用的 Manifest V3 扩展，纯原生 JS、零构建、无 npm 依赖；经主程序内置的本地桥接服务（`127.0.0.1:41627`，`internal/core/bridge/`）收集网页内容与同步 X 书签。
 - **工具链边界**：本机使用 Homebrew Go 与 Apple Swift CommandLineTools（无完整 `Xcode.app`，**禁止**使用依赖 Xcode GUI 的 `xcodebuild` 命令或生成 `.xcodeproj`）。
 - **统一自检入口**：
-  - 全量验证（Go 格式检查/主程序构建/单测/健康检查 + Swift OCR Helper 构建/单测/健康检查 + 浏览器扩展 JS 语法与清单权限守卫）：`./scripts/verify.sh`
+  - 全量验证（Go 格式检查/主程序构建/单测/健康检查 + Swift OCR Helper 构建/单测/健康检查 + 测试专用构建守卫 + core 界面状态守卫 + 浏览器扩展 JS 语法、清单权限守卫与零依赖 `node --test` 纯逻辑单测）：`./scripts/verify.sh`
   - 单独构建运行主程序：`CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry && ./bin/assetry`
   - 单独测试核心逻辑：`go test ./internal/core/...`
 
@@ -22,6 +22,7 @@ macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日�
 - `internal/core/bridge/`：浏览器扩展本地桥接（配对、令牌鉴权、限流、请求校验、桌面端代下载图片），不碰 SQLite 与 `LibraryStore`
 - `internal/ui/`：`mygo` + `mygo/ui` 原生窗口（路径引导、顶部刘海悬浮操作盘、三栏极简主窗口），以及桥接与主线程的接线（`bridge_wiring.go`）
 - `browser-extension/`：Chrome / Edge 共用的 MV3 扩展源码
+- `test/extension/`：浏览器扩展零依赖 `node --test` 纯逻辑单测与脱敏夹具（不随扩展打包）
 - `ocr-helper/`：小型独立 Swift Apple Vision OCR Helper（仅负责端侧图片识字）
 - `scripts/`：构建与自检脚本（`verify.sh`）
 - `docs/`：`prd.md`（产品需求）、`architecture.md`（全仓唯一架构图）、`progress.md`（模块进度唯一权威）、`specs/`（单功能设计）、`references/`（参考资料如 `refto-spec.md`）

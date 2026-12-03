@@ -130,7 +130,7 @@ func (a *AppController) handleMainWindowShortcuts(c *ui.Context) {
 	}
 }
 
-// MARK: - 左侧边栏（200 pt，#F7F7F7）
+// MARK: - 左侧边栏（200 pt，#F5F3EE）
 
 func (a *AppController) renderSidebar(c *ui.Context) {
 	tb := c.TitleBar()
@@ -141,36 +141,36 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 		// 顶部库切换器（36 pt 高）+ Finder 打开按钮
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 			switcher := ui.Row(c.Key("lib-switch")).Grow(1).Height(36).Padding(0, 8).Gap(8).AlignItems(ui.Center).
-				Radius(9).Background(ColorWhite).Border(1, ui.Hex("#E6E6E6")).Cursor(ui.CursorPointer).
+				Radius(9).Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer).
 				Tooltip("切换或重选本地资产库文件夹")
 			if switcher.Clicked() {
 				a.openOnboardingWindow()
 			}
 			switcher.Children(func() {
 				ui.Box(c).Size(24, 24).Radius(7).Background(ColorNotchBlack).Center().Children(func() {
-					ui.Text(c, "库").FontSize(11).Bold().TextColor(ColorNotchTeal)
+					ui.Text(c, "库").FontSize(11).Bold().TextColor(ColorNotchAccent)
 				})
 				ui.Column(c).Grow(1).Gap(1).Children(func() {
-					ui.Text(c, a.store.LibraryDisplayName()).FontSize(12).Bold().TextColor(ColorTextPrimary).NoWrap()
+					ui.Text(c, a.store.LibraryDisplayName()).FontSize(12).Bold().TextColor(ColorInk).NoWrap()
 					sub := "本地文件夹"
 					if a.store.IsLibraryDisconnected {
 						sub = "离线只读"
 					} else if a.store.IsLibraryReadOnly {
 						sub = "只读保护模式"
 					}
-					ui.Text(c, sub).FontSize(9.5).TextColor(ColorTextMuted).NoWrap()
+					ui.Text(c, sub).FontSize(9.5).TextColor(ColorMuted).NoWrap()
 				})
-				ui.Text(c, "↕").FontSize(10).TextColor(ColorTextMuted)
+				ui.Text(c, "↕").FontSize(10).TextColor(ColorMuted)
 			})
 
-			finderBtn := ui.Box(c.Key("open-finder")).Size(30, 36).Radius(9).Background(ColorWhite).
-				Border(1, ui.Hex("#E6E6E6")).Center().Cursor(ui.CursorPointer).
+			finderBtn := ui.Box(c.Key("open-finder")).Size(30, 36).Radius(9).Background(ColorSurface).
+				Border(1, ColorLine).Center().Cursor(ui.CursorPointer).
 				Tooltip("在 Finder 中打开当前资产库目录")
 			if finderBtn.Clicked() {
 				a.revealCurrentLibraryInFinder()
 			}
 			finderBtn.Children(func() {
-				ui.Text(c, "目").FontSize(11).TextColor(ColorTextPrimary)
+				ui.Text(c, "目").FontSize(11).TextColor(ColorInk)
 			})
 		})
 
@@ -244,9 +244,9 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 			})
 
 			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				ui.Text(c, "原型异常态演示").FontSize(10.5).Bold().TextColor(ColorTextMuted)
-				dotC := ui.Hex("#10B981")
-				bdrC := ColorInputBorder
+				ui.Text(c, "原型异常态演示").FontSize(10.5).Bold().TextColor(ColorMuted)
+				dotC := ColorOnline
+				bdrC := ColorLine
 				if a.view.AnomalyMode != AnomalyNone {
 					dotC = ColorNotchAmber
 					bdrC = ColorNotchAmber
@@ -301,18 +301,18 @@ func (a *AppController) renderSidebarRow(c *ui.Context, key, icon, title string,
 	selected := a.view.SidebarFilter == filter
 	bg := ui.Transparent
 	textC := ColorTextSecondary
-	iconC := ColorTextMuted
+	iconC := ColorMuted
 	cntC := ColorTextLight
 	if selected {
-		bg = ColorTeal.Alpha(0.11)
-		textC = ColorTextPrimary
-		iconC = ColorTeal
-		cntC = ColorTeal
+		bg = ColorActiveRow
+		textC = ColorInk
+		iconC = ColorAccent
+		cntC = ColorAccent
 	}
 	row := ui.Row(c.Key("srow-"+key)).FillWidth().Height(27).Padding(0, 8).Gap(7).AlignItems(ui.Center).
 		Radius(7).Background(bg).Cursor(ui.CursorPointer)
 	if !selected && row.Hovered() {
-		row.Background(ColorTextPrimary.Alpha(0.04))
+		row.Background(ColorSoft)
 	}
 	if row.Clicked() {
 		a.view.SidebarFilter = filter
@@ -330,32 +330,69 @@ func (a *AppController) renderSidebarRow(c *ui.Context, key, icon, title string,
 // MARK: - 顶部工具栏（52 pt）
 
 func (a *AppController) renderMainToolbar(c *ui.Context) {
-	ui.Row(c).FillWidth().Height(ToolbarHeight).Padding(0, 16).Gap(10).AlignItems(ui.Center).
-		Background(ColorWhite).DragWindow().Children(func() {
+	winW, _ := c.Size()
+	canvasW := winW
+	if !a.view.IsSidebarCollapsed {
+		canvasW -= SidebarWidth + 1
+	}
+	if a.view.IsInspectorVisible {
+		canvasW -= InspectorWidth + 10
+	}
+	compact := canvasW < 420
+
+	padX := float32(16)
+	gap := float32(10)
+	btnSize := float32(28)
+	titleFont := float32(14)
+	searchPadX := float32(10)
+	searchGap := float32(6)
+	searchFont := float32(12)
+	if compact {
+		padX = 8
+		gap = 4
+		btnSize = 24
+		titleFont = 12.5
+		searchPadX = 6
+		searchGap = 4
+		searchFont = 11
+	}
+
+	ui.Row(c).FillWidth().Height(ToolbarHeight).Padding(0, padX).Gap(gap).AlignItems(ui.Center).
+		Background(ColorSurface).DragWindow().Children(func() {
 		// 折叠侧栏
-		a.renderToolbarIconBtn(c, "fold-side", "◧", false, "折叠 / 展开左侧边栏", func() {
+		a.renderToolbarIconBtn(c, "fold-side", "◧", false, btnSize, "折叠 / 展开左侧边栏", func() {
 			a.view.IsSidebarCollapsed = !a.view.IsSidebarCollapsed
 		})
 
 		ui.Column(c).Gap(1).Shrink(0).Children(func() {
-			ui.Text(c, a.currentViewTitle()).FontSize(14).Bold().TextColor(ColorTextPrimary).NoWrap()
-			ui.Text(c, fmt.Sprintf("%d 项素材", len(a.view.FilteredItems(a.store)))).FontSize(10.5).TextColor(ColorTextMuted).NoWrap()
+			ui.Text(c, a.currentViewTitle()).FontSize(titleFont).Bold().TextColor(ColorInk).NoWrap()
+			if !compact {
+				ui.Text(c, fmt.Sprintf("%d 项素材", len(a.view.FilteredItems(a.store)))).FontSize(10.5).TextColor(ColorMuted).NoWrap()
+			}
 		})
 
-		ui.Box(c).Grow(1).MinWidth(0)
+		if !compact {
+			ui.Box(c).Grow(1).MinWidth(0)
+		}
 
 		// 实时中文搜索框（覆盖标题、备注、标签、URL 及 OCR 文字）
-		searchBorder := ColorInputBorder
+		searchBorder := ColorLine
 		if a.view.SearchQuery != "" {
-			searchBorder = ColorTeal
+			searchBorder = ColorAccent
 		}
-		ui.Row(c.Key("main-search-wrap")).Basis(286).MaxWidth(286).MinWidth(60).Shrink(1).Height(30).Padding(0, 10).Gap(6).AlignItems(ui.Center).
-			Radius(8).Background(ColorInputBg).Border(1, searchBorder).Children(func() {
-			ui.Text(c, "⌕").FontSize(13).TextColor(ColorTextMuted)
+		searchWrap := ui.Row(c.Key("main-search-wrap")).MinWidth(140).Height(30).Padding(0, searchPadX).Gap(searchGap).AlignItems(ui.Center).
+			Radius(8).Background(ColorSurface).Border(1, searchBorder)
+		if compact {
+			searchWrap.Grow(1).Shrink(1)
+		} else {
+			searchWrap.Basis(286).MaxWidth(286).Shrink(1)
+		}
+		searchWrap.Children(func() {
+			ui.Text(c, "⌕").FontSize(12.5).TextColor(ColorMuted).Shrink(0)
 			ui.TextInput(c.Key("main-search-in"), &a.view.SearchQuery).
-				Placeholder("搜索标题、Prompt、标签或图中 OCR 文字…").FontSize(12).Grow(1)
+				Placeholder("搜索素材或图中文字…").FontSize(searchFont).Grow(1).MinWidth(0)
 			if a.view.SearchQuery != "" {
-				clr := ui.Box(c.Key("main-search-clr")).Padding(2, 4).Cursor(ui.CursorPointer)
+				clr := ui.Box(c.Key("main-search-clr")).Padding(2, 4).Shrink(0).Cursor(ui.CursorPointer)
 				if clr.Clicked() {
 					a.view.SearchQuery = ""
 				}
@@ -365,35 +402,35 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			}
 		})
 
-		a.renderToolbarIconBtn(c, "tb-paste", "贴", false, "粘贴剪贴板入库 (⌘V)", func() {
+		a.renderToolbarIconBtn(c, "tb-paste", "贴", false, btnSize, "粘贴剪贴板入库 (⌘V)", func() {
 			a.pasteClipboardIntoLibrary(false)
 		})
-		a.renderToolbarIconBtn(c, "tb-note", "记", false, "新建文字 / 链接卡片", func() {
+		a.renderToolbarIconBtn(c, "tb-note", "记", false, btnSize, "新建文字 / 链接卡片", func() {
 			a.quickNoteModalDraft = ""
 			a.isQuickNoteModalOpen = true
 		})
-		a.renderToolbarIconBtn(c, "tb-import", "+", false, "选择本地文件导入", func() {
+		a.renderToolbarIconBtn(c, "tb-import", "+", false, btnSize, "选择本地文件导入", func() {
 			a.importFilesAsync(false)
 		})
-		a.renderToolbarIconBtn(c, "tb-insp", "◨", a.view.IsInspectorVisible, "显示 / 隐藏右侧检查器 (I)", func() {
+		a.renderToolbarIconBtn(c, "tb-insp", "◨", a.view.IsInspectorVisible, btnSize, "显示 / 隐藏右侧检查器 (I)", func() {
 			a.view.IsInspectorVisible = !a.view.IsInspectorVisible
 		})
 	})
 }
 
-func (a *AppController) renderToolbarIconBtn(c *ui.Context, key, label string, active bool, tip string, onClick func()) {
-	bg := ColorInputBg
-	fg := ColorTextPrimary
+func (a *AppController) renderToolbarIconBtn(c *ui.Context, key, label string, active bool, size float32, tip string, onClick func()) {
+	bg := ColorSoft
+	fg := ColorInk
 	if active {
-		bg = ColorTeal.Alpha(0.12)
-		fg = ColorTeal
+		bg = ColorAccentSoft
+		fg = ColorAccent
 	}
-	btn := ui.Box(c.Key(key)).Size(28, 28).Shrink(0).Radius(7).Background(bg).Center().Cursor(ui.CursorPointer).Tooltip(tip)
+	btn := ui.Box(c.Key(key)).Size(size, size).Shrink(0).Radius(7).Background(bg).Center().Cursor(ui.CursorPointer).Tooltip(tip)
 	if btn.Clicked() {
 		onClick()
 	}
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(12.5).Bold().TextColor(fg)
+		ui.Text(c, label).FontSize(12).Bold().TextColor(fg)
 	})
 }
 
@@ -548,19 +585,19 @@ func (a *AppController) renderMasonryCard(c *ui.Context, item core.AssetItem, ca
 					} else {
 						limit := min(2, len(item.Tags))
 						for _, tag := range item.Tags[:limit] {
-							ui.Box(c).Padding(2, 6).Radius(9).Background(ColorTeal.Alpha(0.10)).Shrink(0).Children(func() {
-								ui.Text(c, "#"+tag).FontSize(10).Bold().TextColor(ColorTeal).NoWrap()
+							ui.Box(c).Padding(2, 6).Radius(9).Background(ColorAccentSoft).Shrink(0).Children(func() {
+								ui.Text(c, "#"+tag).FontSize(10).Bold().TextColor(ColorAccent).NoWrap()
 							})
 						}
 						if len(item.Tags) > 2 {
-							ui.Text(c, fmt.Sprintf("+%d", len(item.Tags)-2)).FontSize(10).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+							ui.Text(c, fmt.Sprintf("+%d", len(item.Tags)-2)).FontSize(10).TextColor(ColorMuted).NoWrap().Shrink(0)
 						}
 					}
 				})
 
 				if item.OCR.ExtractedText() != "" {
-					ui.Box(c).Padding(2, 5).Radius(4).Background(ui.Hex("#F3F4F6")).Shrink(0).Children(func() {
-						ui.Text(c, "OCR").FontSize(9).Bold().TextColor(ColorTextMuted).NoWrap()
+					ui.Box(c).Padding(2, 5).Radius(4).Background(ColorSoft).Shrink(0).Children(func() {
+						ui.Text(c, "OCR").FontSize(9).Bold().TextColor(ColorMuted).NoWrap()
 					})
 				}
 			})
@@ -687,15 +724,15 @@ func (a *AppController) renderDisconnectedFallback(c *ui.Context) {
 func (a *AppController) renderBannerToast(c *ui.Context) {
 	ui.Box(c).Absolute().Bottom(14).Left(16).Right(16).AlignItems(ui.Center).Children(func() {
 		ui.Row(c.Key("toast-pill")).MaxWidthPercent(100).Padding(8, 14).Gap(10).AlignItems(ui.Center).
-			Radius(18).Background(ui.RGBA(0, 0, 0, 0.86)).Children(func() {
-			ui.Text(c, a.view.MainBannerToast).FontSize(12).TextColor(ColorWhite).Shrink(1).MinWidth(0)
+			Radius(18).Background(ColorToastBg).Children(func() {
+			ui.Text(c, a.view.MainBannerToast).FontSize(12).TextColor(ColorNotchWhite).Shrink(1).MinWidth(0)
 			if a.view.CanUndoFromBanner(a.store) {
 				undo := ui.Box(c.Key("toast-undo")).Shrink(0).Cursor(ui.CursorPointer)
 				if undo.Clicked() {
 					a.undoDeleteAndRefresh()
 				}
 				undo.Children(func() {
-					ui.Text(c, "撤回").FontSize(12).Bold().TextColor(ColorNotchTeal).NoWrap()
+					ui.Text(c, "撤回").FontSize(12).Bold().TextColor(ColorNotchAccent).NoWrap()
 				})
 			}
 			dismiss := ui.Box(c.Key("toast-x")).Shrink(0).Cursor(ui.CursorPointer)
@@ -703,13 +740,13 @@ func (a *AppController) renderBannerToast(c *ui.Context) {
 				a.dismissBanner()
 			}
 			dismiss.Children(func() {
-				ui.Text(c, "✕").FontSize(10.5).TextColor(ColorWhite.Alpha(0.65)).NoWrap()
+				ui.Text(c, "✕").FontSize(10.5).TextColor(ColorNotchWhite.Alpha(0.65)).NoWrap()
 			})
 		})
 	})
 }
 
-// MARK: - 右侧悬浮轻检查器（296 pt，#F7F7F7 悬浮卡片）
+// MARK: - 右侧悬浮轻检查器（296 pt，#F5F3EE 悬浮卡片）
 
 func (a *AppController) renderInspector(c *ui.Context) {
 	item := a.view.SelectedItem(a.store)
@@ -1079,7 +1116,7 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, item core.AssetIte
 	}
 	backdrop.Children(func() {
 		modal := ui.Column(c.Key("ql-panel")).Width(780).Height(560).Radius(16).Clip().
-			Background(ui.Hex("#111827")).Border(1, ColorNotchWhite.Alpha(0.14))
+			Background(ColorQuickLookBg).Border(1, ColorNotchWhite.Alpha(0.14))
 		// 阻止点击面板内部冒泡到遮罩关闭
 		_ = modal.Clicked()
 
@@ -1107,7 +1144,7 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, item core.AssetIte
 			})
 
 			// 中央高清预览
-			ui.Box(c).FillWidth().Grow(1).Background(ui.Hex("#0B0F17")).Center().Children(func() {
+			ui.Box(c).FillWidth().Grow(1).Background(ColorQuickLookStage).Center().Children(func() {
 				ar := float32(min(max(item.AspectRatio, 0.6), 1.9))
 				pw := float32(620)
 				ph := pw / ar
@@ -1141,12 +1178,12 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, item core.AssetIte
 
 			// 底部备注与 OCR 摘要
 			if item.Note != "" || item.OCR.ExtractedText() != "" {
-				ui.Column(c).FillWidth().Padding(12, 18).Gap(5).Background(ui.Hex("#111827")).Children(func() {
+				ui.Column(c).FillWidth().Padding(12, 18).Gap(5).Background(ColorQuickLookBg).Children(func() {
 					if item.Note != "" {
-						ui.Text(c, item.Note).FontSize(12).Wrap().MaxLines(3).TextColor(ColorWhite.Alpha(0.9))
+						ui.Text(c, item.Note).FontSize(12).Wrap().MaxLines(3).TextColor(ColorNotchWhite.Alpha(0.9))
 					}
 					if ocr := item.OCR.ExtractedText(); ocr != "" {
-						ui.Text(c, "OCR："+ocr).FontSize(11).Wrap().MaxLines(2).TextColor(ColorNotchTeal)
+						ui.Text(c, "OCR："+ocr).FontSize(11).Wrap().MaxLines(2).TextColor(ColorNotchAccent)
 					}
 				})
 			}

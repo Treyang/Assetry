@@ -13,25 +13,25 @@ func (a *AppController) renderOnboardingView(c *ui.Context) {
 	tb := c.TitleBar()
 	topPad := max(float32(28), tb.Height+8)
 
-	ui.Column(c).Fill().Background(ColorWhite).Padding(topPad, 28, 24, 28).Gap(18).Children(func() {
+	ui.Column(c).Fill().Background(ColorPaper).Padding(topPad, 28, 24, 28).Gap(18).Children(func() {
 		// 标题栏可拖拽区域 + 头部品牌标识
 		ui.Row(c).Gap(12).AlignItems(ui.Center).DragWindow().Children(func() {
 			ui.Box(c).Size(36, 36).Radius(10).Background(ColorNotchBlack).Draw(func(p *ui.Painter, r ui.Rect) {
-				p.Stroke(ui.Rect{X: r.X + 8, Y: r.Y + 10, W: 20, H: 16}, ColorNotchTeal, 4, 1.8)
-				p.Fill(ui.Rect{X: r.X + 12, Y: r.Y + 10, W: 12, H: 4}, ColorNotchTeal, 2)
+				p.Stroke(ui.Rect{X: r.X + 8, Y: r.Y + 10, W: 20, H: 16}, ColorNotchAccent, 4, 1.8)
+				p.Fill(ui.Rect{X: r.X + 12, Y: r.Y + 10, W: 12, H: 4}, ColorNotchAccent, 2)
 			})
 			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Text(c, "欢迎使用 assetry").FontSize(19).Bold().TextColor(ColorTextPrimary)
-				ui.Text(c, "轻盈本地灵感库 · 顶部刘海秒收秒取（MyGo 原生 GPU 渲染）").FontSize(12).TextColor(ColorTextMuted)
+				ui.Text(c, "欢迎使用 assetry").FontSize(19).Bold().TextColor(ColorInk)
+				ui.Text(c, "轻盈本地灵感库 · 顶部刘海秒收秒取（MyGo 原生 GPU 渲染）").FontSize(12).TextColor(ColorMuted)
 			})
 			if a.store.HasActiveLibrary() {
-				btn := ui.Box(c.Key("back-main")).Padding(6, 12).Radius(8).Background(ColorInputBg).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
+				btn := ui.Box(c.Key("back-main")).Padding(6, 12).Radius(8).Background(ColorSoft).Border(1, ColorLine).Cursor(ui.CursorPointer)
 				if btn.Clicked() {
 					a.store.ShowOnboardingWindow = false
 					a.showMainWindow()
 				}
 				btn.Children(func() {
-					ui.Text(c, "返回主窗").FontSize(12).TextColor(ColorTextPrimary)
+					ui.Text(c, "返回主窗").FontSize(12).TextColor(ColorInk)
 				})
 			}
 		})
@@ -64,9 +64,9 @@ func (a *AppController) renderOnboardingView(c *ui.Context) {
 				for _, loc := range a.store.RecentLocations {
 					loc := loc
 					row := ui.Row(c.Key("recent-"+loc.RootPath)).FillWidth().Padding(7, 10).Gap(8).AlignItems(ui.Center).
-						Radius(8).Background(ColorSidebarSurface).Cursor(ui.CursorPointer)
+						Radius(8).Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer)
 					if row.Hovered() {
-						row.Background(ColorInputBg)
+						row.Background(ColorSoft)
 					}
 					if row.Clicked() {
 						a.selectLibrary(loc.RootPath, false)
@@ -127,22 +127,22 @@ func (a *AppController) renderOnboardingMainActions(c *ui.Context) {
 	ui.Column(c).FillWidth().Gap(10).Children(func() {
 		// 主卡片：选择本地文件夹
 		pickCard := ui.Row(c.Key("pick-folder")).FillWidth().Padding(14).Gap(14).AlignItems(ui.Center).
-			Radius(12).Background(ColorSidebarSurface).Border(1.5, ColorTeal.Alpha(0.45)).Cursor(ui.CursorPointer)
+			Radius(12).Background(ColorSurface).Border(1.5, ColorAccent.Alpha(0.55)).Cursor(ui.CursorPointer)
 		if pickCard.Hovered() {
-			pickCard.Background(ColorTeal.Alpha(0.06))
+			pickCard.Background(ColorAccentSoft.Alpha(0.55))
 		}
 		if pickCard.Clicked() {
 			a.chooseLibraryFolderAsync()
 		}
 		pickCard.Children(func() {
-			ui.Box(c).Size(40, 40).Radius(9).Background(ColorTeal.Alpha(0.14)).Center().Children(func() {
-				ui.Text(c, "库").FontSize(15).Bold().TextColor(ColorTeal)
+			ui.Box(c).Size(40, 40).Radius(9).Background(ColorAccentSoft).Center().Children(func() {
+				ui.Text(c, "库").FontSize(15).Bold().TextColor(ColorAccent)
 			})
 			ui.Column(c).Grow(1).Gap(3).Children(func() {
-				ui.Text(c, "选择本地文件夹作为资产库").FontSize(14).Bold().TextColor(ColorTextPrimary)
-				ui.Text(c, "可选全新空文件夹，或直接打开已迁移过来的旧库目录").FontSize(12).TextColor(ColorTextMuted)
+				ui.Text(c, "选择本地文件夹作为资产库").FontSize(14).Bold().TextColor(ColorInk)
+				ui.Text(c, "可选全新空文件夹，或直接打开已迁移过来的旧库目录").FontSize(12).TextColor(ColorMuted)
 			})
-			ui.Text(c, "›").FontSize(18).TextColor(ColorTextMuted)
+			ui.Text(c, "›").FontSize(18).TextColor(ColorMuted)
 		})
 	})
 }

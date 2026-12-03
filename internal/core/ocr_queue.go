@@ -27,6 +27,9 @@ type OCRJob struct {
 // NextOCRJob 按 created_at 升序领取下一条 pending 图片并标记 processing，attempts+1。
 // 无任务时 ok=false。只在主线程调用（单测注入替身客户端时同样）。
 func (s *LibraryStore) NextOCRJob() (job OCRJob, ok bool, err error) {
+	if s.IsLibraryDisconnected {
+		return OCRJob{}, false, fmt.Errorf("库路径已失联，OCR 队列暂停")
+	}
 	if s.db == nil {
 		return OCRJob{}, false, fmt.Errorf("数据库连接未建立，无法领取 OCR 任务")
 	}
@@ -79,6 +82,9 @@ ORDER BY created_at ASC, id ASC LIMIT 1`,
 // CompleteOCR 把 worker 回传的结果写库（ready/no_text/failed），并处理自动重试 1 次。
 // 已删除或版本已变的条目结果被丢弃。只在主线程调用。
 func (s *LibraryStore) CompleteOCR(job OCRJob, res OCRHelperResult, runErr error) error {
+	if s.IsLibraryDisconnected {
+		return fmt.Errorf("库路径已失联，OCR 结果未写入")
+	}
 	if s.db == nil {
 		return fmt.Errorf("数据库连接未建立，OCR 结果未写入")
 	}
@@ -129,6 +135,9 @@ func (s *LibraryStore) CompleteOCR(job OCRJob, res OCRHelperResult, runErr error
 
 // RetryOCR 手动重试：ocr_attempts 清零并置 pending。
 func (s *LibraryStore) RetryOCR(id string) error {
+	if s.IsLibraryDisconnected {
+		return fmt.Errorf("库路径已失联，无法重试 OCR")
+	}
 	if s.IsLibraryReadOnly {
 		s.notifyMain(NoticeError, "当前库处于只读保护模式，OCR 重试已被拦截")
 		return fmt.Errorf("当前库处于只读保护模式，无法重试 OCR")

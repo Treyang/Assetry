@@ -885,4 +885,5 @@
 
     return false;
   });
+  if (globalThis.__ASSETRY_EXT_TEST__ === true) { globalThis.__assetryXBridge = { sha256Hex, compareSortIndexDesc, findTimelineInstructions, unwrapTweetResult, extractUserInfo, expandTextUrls, buildOriginalPhotoUrl, extractMediaList, parseBookmarkGraphQL, verifyEnvelope }; }
 })();

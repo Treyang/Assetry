@@ -21,7 +21,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindImage, PixelWidth: 1360, PixelHeight: 918, SizeBytes: 428 * 1024, Ext: ".png"},
 			wantDims:   "1360 × 918",
 			wantSize:   "428 KB",
-			wantAccent: "#0D9384",
+			wantAccent: "#C66142",
 			wantStyle:  StyleWarmPhotography,
 		},
 		{
@@ -29,7 +29,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindImage, SizeBytes: 512, Ext: ".png"},
 			wantDims:   "PNG",
 			wantSize:   "512 B",
-			wantAccent: "#0D9384",
+			wantAccent: "#C66142",
 			wantStyle:  StyleWarmPhotography,
 		},
 		{
@@ -37,7 +37,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindImage, SizeBytes: 512},
 			wantDims:   "本地图片",
 			wantSize:   "512 B",
-			wantAccent: "#0D9384",
+			wantAccent: "#C66142",
 			wantStyle:  StyleWarmPhotography,
 		},
 		{
@@ -45,7 +45,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindText, Ext: ".txt", SizeBytes: 1200},
 			wantDims:   "TXT",
 			wantSize:   "1 KB",
-			wantAccent: "#475569",
+			wantAccent: "#716E65",
 			wantStyle:  StyleTypographicQuote,
 		},
 		{
@@ -53,7 +53,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindOther, SizeBytes: 2 * 1024 * 1024},
 			wantDims:   "本地文件",
 			wantSize:   "2.0 MB",
-			wantAccent: "#475569",
+			wantAccent: "#716E65",
 			wantStyle:  StyleCodeSnippetShot,
 		},
 		{
@@ -61,7 +61,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindCode, Ext: ".go", SizeBytes: 900},
 			wantDims:   "GO",
 			wantSize:   "900 B",
-			wantAccent: "#059669",
+			wantAccent: "#648269",
 			wantStyle:  StyleCodeSnippetShot,
 		},
 		{
@@ -69,7 +69,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindVideo, Ext: ".mp4", SizeBytes: 3 * 1024 * 1024},
 			wantDims:   "MP4",
 			wantSize:   "3.0 MB",
-			wantAccent: "#7C3AED",
+			wantAccent: "#7D638C",
 			wantStyle:  StyleCodeSnippetShot,
 		},
 		{
@@ -77,7 +77,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindLink, SourceURL: "https://go.dev/doc"},
 			wantDims:   "网页书签",
 			wantSize:   "—",
-			wantAccent: "#0284C7",
+			wantAccent: "#5C7C8A",
 			wantStyle:  StyleUIWireframe,
 		},
 		{
@@ -85,7 +85,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindLink, ExternalSource: core.ExternalSourceBrowserClip},
 			wantDims:   "网页书签",
 			wantSize:   "—",
-			wantAccent: "#0284C7",
+			wantAccent: "#5C7C8A",
 			wantStyle:  StyleUIWireframe,
 		},
 		{
@@ -101,7 +101,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindNote, BodyRuneCount: 118, BodyBytes: 1200},
 			wantDims:   "118 字",
 			wantSize:   "1 KB",
-			wantAccent: "#0D9384",
+			wantAccent: "#C66142",
 			wantStyle:  StyleTypographicQuote,
 		},
 		{
@@ -109,7 +109,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindNote, BodyRuneCount: 0, BodyBytes: 0},
 			wantDims:   "0 字",
 			wantSize:   "1 KB",
-			wantAccent: "#0D9384",
+			wantAccent: "#C66142",
 			wantStyle:  StyleTypographicQuote,
 		},
 		{
@@ -117,7 +117,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindNote, ExternalSource: core.ExternalSourceBrowserClip, BodyRuneCount: 92, BodyBytes: 940},
 			wantDims:   "92 字",
 			wantSize:   "1 KB",
-			wantAccent: "#0D9384",
+			wantAccent: "#C66142",
 			wantStyle:  StyleTypographicQuote,
 		},
 		{
@@ -133,7 +133,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindWeb, Ext: ".html", SizeBytes: 2048},
 			wantDims:   "HTML",
 			wantSize:   "2 KB",
-			wantAccent: "#0284C7",
+			wantAccent: "#5C7C8A",
 			wantStyle:  StyleUIWireframe,
 		},
 		{
@@ -141,7 +141,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindPDF, Ext: ".pdf", SizeBytes: 1024},
 			wantDims:   "PDF",
 			wantSize:   "1 KB",
-			wantAccent: "#DC2626",
+			wantAccent: "#A64538",
 			wantStyle:  StyleCodeSnippetShot,
 		},
 		{
@@ -149,7 +149,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindAudio, Ext: ".mp3", SizeBytes: 1024},
 			wantDims:   "MP3",
 			wantSize:   "1 KB",
-			wantAccent: "#DB2777",
+			wantAccent: "#A95B6E",
 			wantStyle:  StyleCodeSnippetShot,
 		},
 		{
@@ -157,7 +157,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindDoc, Ext: ".docx", SizeBytes: 1024},
 			wantDims:   "DOCX",
 			wantSize:   "1 KB",
-			wantAccent: "#2563EB",
+			wantAccent: "#4E6E8E",
 			wantStyle:  StyleCodeSnippetShot,
 		},
 		{
@@ -165,7 +165,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 			item:       core.AssetItem{Kind: core.AssetKindArchive, Ext: ".zip", SizeBytes: 1024},
 			wantDims:   "ZIP",
 			wantSize:   "1 KB",
-			wantAccent: "#D97706",
+			wantAccent: "#B27D3B",
 			wantStyle:  StyleCodeSnippetShot,
 		},
 	}

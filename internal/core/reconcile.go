@@ -69,13 +69,15 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 		s.notifyMain(NoticeInfo, fmt.Sprintf("库目录「%s」不可达，已进入库离线只读态（记录原样保留，不标记缺失）", loc.DisplayName()))
 		return ReconcileResult{}, errLibraryOffline
 	}
+	// 关键守卫：数据库连接未建立时不得提前清除离线标志（否则启动失联后在库根短暂可达、
+	// 但数据库仍未打开的窗口里，界面会误判为在线，点「重新检测」也挂不上库）。
+	if s.db == nil {
+		return result, fmt.Errorf("数据库连接未建立，无法对账")
+	}
 	wasDisconnected := s.IsLibraryDisconnected
 	s.IsLibraryDisconnected = false
 	s.DisconnectedPathText = ""
 
-	if s.db == nil {
-		return result, fmt.Errorf("数据库连接未建立，无法对账")
-	}
 	if s.IsLibraryReadOnly {
 		return result, fmt.Errorf("当前库处于只读保护模式，对账已跳过")
 	}

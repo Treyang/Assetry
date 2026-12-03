@@ -68,6 +68,9 @@ func thumbDisplayPath(loc *LibraryLocation, item AssetItem, status OCRStatusKind
 // NextThumbJob 按 created_at 升序领取下一条待生成缩略图的条目并标记 processing。
 // 适用范围：kind 非 link/note 且 rel_path 非空；无任务时 ok=false。只在主线程调用。
 func (s *LibraryStore) NextThumbJob() (job ThumbJob, ok bool, err error) {
+	if s.IsLibraryDisconnected {
+		return ThumbJob{}, false, fmt.Errorf("库路径已失联，缩略图队列暂停")
+	}
 	if s.db == nil {
 		return ThumbJob{}, false, fmt.Errorf("数据库连接未建立，无法领取缩略图任务")
 	}
@@ -131,6 +134,9 @@ ORDER BY created_at ASC, id ASC LIMIT 1`,
 // CompleteThumb 把 worker 回传的缩略图结果写库（ready/failed），并处理自动重试 1 次。
 // 已删除或版本已变的条目结果被丢弃。只在主线程调用。
 func (s *LibraryStore) CompleteThumb(job ThumbJob, res OCRHelperResult, runErr error) error {
+	if s.IsLibraryDisconnected {
+		return fmt.Errorf("库路径已失联，缩略图结果未写入")
+	}
 	if s.db == nil {
 		return fmt.Errorf("数据库连接未建立，缩略图结果未写入")
 	}
@@ -206,6 +212,9 @@ func (s *LibraryStore) rollbackThumbStatusToPending(id string, readyErr error) e
 
 // RetryThumb 清零重试计数并将条目缩略图状态置回 pending，供检查器/卡片手动重试按钮调用。
 func (s *LibraryStore) RetryThumb(id string) error {
+	if s.IsLibraryDisconnected {
+		return fmt.Errorf("库路径已失联，无法重试缩略图")
+	}
 	if s.IsLibraryReadOnly {
 		return fmt.Errorf("当前库处于只读保护模式，无法重试缩略图")
 	}

@@ -73,6 +73,22 @@ type DatabaseCorruptState struct {
 	ReadOnlyMode     bool
 }
 
+// LaunchRestoreOutcome 描述启动时恢复上次资产库的处理结果，驱动首屏展示哪个窗口。
+type LaunchRestoreOutcome int
+
+const (
+	// RestoreNone 没有指针或指针文件损坏：保持引导窗，不阻断启动。
+	RestoreNone LaunchRestoreOutcome = iota
+	// RestoreMounted 已成功挂载上次的资产库。
+	RestoreMounted
+	// RestoreOffline 上次库目录不可达：进主窗离线只读态，绝不创建任何目录。
+	RestoreOffline
+	// RestoreNotLibrary 目录存在但没有 assetry 索引：回引导窗报错，绝不自动建新库。
+	RestoreNotLibrary
+	// RestoreFailed 目录不可读写、已不是文件夹或数据库损坏：回引导窗展示白话错误。
+	RestoreFailed
+)
+
 // LibraryStore 驱动真实本地库全链路：路径引导、SQLite 持久化、瀑布流检索与检查器编辑。
 type LibraryStore struct {
 	// 库路径与引导状态
@@ -102,6 +118,10 @@ type LibraryStore struct {
 	nowFn                   func() time.Time
 	trash                   TrashService
 	lastManagedCopyStrategy string
+
+	// libraryPointerPath 是上次资产库指针文件的落盘路径；默认空 = 关闭持久化。
+	// 关闭时所有既有单测都不会碰真实用户 HOME；生产启动由 UI 层注入 DefaultLibraryPointerPath。
+	libraryPointerPath string
 
 	// S3 搜索缓存：key 为 query+filter+revision，任何写路径通过 invalidateSearchCache 失效
 	searchCache    map[string][]AssetItem
@@ -184,6 +204,103 @@ func (s *LibraryStore) SetClock(now func() time.Time) {
 	} else {
 		s.nowFn = now
 	}
+}
+
+// SetLibraryPointerPath 设置上次资产库指针文件路径；传空字符串关闭持久化（单测默认状态）。
+func (s *LibraryStore) SetLibraryPointerPath(p string) {
+	if s == nil {
+		return
+	}
+	s.libraryPointerPath = strings.TrimSpace(p)
+}
+
+// IsDatabaseOpen 返回当前是否持有可用的 SQLite 连接（库离线只读态下为 false）。
+func (s *LibraryStore) IsDatabaseOpen() bool {
+	return s != nil && s.db != nil
+}
+
+// rememberCurrentLibrary 把当前已挂载库根原子写入指针文件；写失败显式提示用户，绝不静默吞错。
+func (s *LibraryStore) rememberCurrentLibrary() {
+	if s == nil || s.libraryPointerPath == "" || s.CurrentLocation == nil {
+		return
+	}
+	if err := SaveLibraryPointer(s.libraryPointerPath, s.CurrentLocation.RootPath, s.nowFn()); err != nil {
+		s.notifyMain(NoticeError, fmt.Sprintf("记录上次资产库失败：%v（下次启动将回到引导窗）", err))
+	}
+}
+
+// RestoreLastLibrary 在启动时按指针恢复上次资产库，区分 5 种结果；绝不静默建新库或创建任何目录。
+func (s *LibraryStore) RestoreLastLibrary() LaunchRestoreOutcome {
+	if s == nil {
+		return RestoreNone
+	}
+	if s.libraryPointerPath == "" {
+		return RestoreNone
+	}
+	root, ok, err := LoadLibraryPointer(s.libraryPointerPath)
+	if err != nil {
+		// 指针文件损坏不阻断启动：回引导窗并提示重新选择，原文件保留供排查。
+		s.OnboardingErrorMessage = fmt.Sprintf("读取上次资产库记录失败：%v（可重新选择文件夹）", err)
+		s.ShowOnboardingWindow = true
+		return RestoreNone
+	}
+	if !ok {
+		return RestoreNone
+	}
+
+	res := ValidateDirectory(root)
+	switch res.Kind {
+	case DirectoryExistingLibrary:
+		if s.mountLocation(res.Location) {
+			return RestoreMounted
+		}
+		// 数据库损坏/权限失败等：mountLocation 已进入既有损坏恢复卡片并展示引导窗。
+		return RestoreFailed
+
+	case DirectoryMissing:
+		s.enterDisconnectedState(res.Location)
+		return RestoreOffline
+
+	case DirectoryEmpty, DirectoryNonEmptyNonLibrary:
+		// 目录还在但没有 assetry 索引：绝不调用 PrepareLibraryStructure 自动建库。
+		s.OnboardingErrorMessage = fmt.Sprintf("上次的资产库「%s」中未找到 assetry 索引，请重新选择", res.Location.DisplayName())
+		s.ShowOnboardingWindow = true
+		return RestoreNotLibrary
+
+	case DirectoryUnreadableOrUnwritable:
+		s.OnboardingErrorMessage = fmt.Sprintf("上次的资产库「%s」当前不可读写，请检查权限或重新选择文件夹", res.Location.DisplayName())
+		s.ShowOnboardingWindow = true
+		return RestoreFailed
+
+	case DirectoryNotADirectory:
+		s.OnboardingErrorMessage = fmt.Sprintf("上次的资产库路径「%s」已不是文件夹，请重新选择", res.Location.RootPath)
+		s.ShowOnboardingWindow = true
+		return RestoreFailed
+
+	default:
+		s.OnboardingErrorMessage = fmt.Sprintf("上次的资产库「%s」无法识别，请重新选择文件夹", res.Location.DisplayName())
+		s.ShowOnboardingWindow = true
+		return RestoreFailed
+	}
+}
+
+// enterDisconnectedState 进入主窗「库离线只读态」：只记住路径并保留界面，绝不创建目录。
+func (s *LibraryStore) enterDisconnectedState(loc LibraryLocation) {
+	s.clearDeleteUndoState()
+	s.closeDatabaseQuietly()
+	s.baseItems = nil
+	s.invalidateSearchCache()
+	s.CorruptState = DatabaseCorruptState{}
+	s.IsLibraryReadOnly = false
+	s.PendingNonEmptyConfirmPath = ""
+	s.PendingNonEmptyItemCount = 0
+	s.OnboardingErrorMessage = ""
+
+	cp := loc
+	s.CurrentLocation = &cp
+	s.IsLibraryDisconnected = true
+	s.DisconnectedPathText = loc.RootPath
+	s.ShowOnboardingWindow = false
 }
 
 // HasActiveLibrary 表示是否已成功挂载可用的本地文件夹（处于损坏待决策提示时不视为已就绪）。
@@ -520,6 +637,7 @@ func (s *LibraryStore) mountLocation(loc LibraryLocation) bool {
 	} else {
 		s.baseItems = items
 	}
+	s.rememberCurrentLibrary()
 	s.notifyMain(NoticeInfoIfEmpty, fmt.Sprintf("已挂载资产库：%s", loc.DisplayName()))
 	// S5 对账触发点：打开已有内容的库后跑一次（当前为同步占位，真正的后台调度由 UI 层接管，
 	// core 层不起 goroutine）。空库（首次初始化 / 条目已清空）不对账：初始化一个非空目录时
@@ -643,6 +761,7 @@ func (s *LibraryStore) RestoreFromLatestBackup() bool {
 		s.baseItems = items
 	}
 	s.ShowOnboardingWindow = false
+	s.rememberCurrentLibrary()
 	s.notifyMain(NoticeInfo, "已从最近每日备份恢复资产库")
 	return true
 }
@@ -668,6 +787,7 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 				s.baseItems = items
 			}
 			s.ShowOnboardingWindow = false
+			s.rememberCurrentLibrary()
 			s.notifyMain(NoticeInfo, "已进入只读保护模式：数据只可查看，全部写入暂被拦截")
 			return true
 		}
@@ -1288,6 +1408,10 @@ func (s *LibraryStore) SetItemOCR(id string, ocr OCRStatus) error {
 
 // RelinkMissingFile 为原文件缺失条目重新关联本地文件。
 func (s *LibraryStore) RelinkMissingFile(id, newPath string) bool {
+	if s.IsLibraryDisconnected || s.db == nil {
+		s.notifyMain(NoticeError, "当前库路径已失联，无法重连文件；插回磁盘并点击「重新检测」后再试")
+		return false
+	}
 	info, err := os.Stat(newPath)
 	if err != nil || info.IsDir() {
 		s.notifyMain(NoticeError, "所选文件不存在或是一个文件夹，无法重连")
@@ -1328,6 +1452,10 @@ func (s *LibraryStore) DeleteItem(id string) DeleteOutcome {
 		s.notifyMain(NoticeErrorClearingUndo, "当前库处于只读保护模式，删除操作已被拦截（可先从备份恢复或重新选择库）")
 		return DeleteFailed
 	}
+	if s.IsLibraryDisconnected || s.db == nil {
+		s.notifyMain(NoticeErrorClearingUndo, "当前库路径已失联，删除未执行；插回磁盘并点击「重新检测」后再试")
+		return DeleteFailed
+	}
 
 	// in_place 条目删除的是用户自己的文件：必须二次确认，绝不静默处理；
 	// 待确认期间清空横幅撤回绑定，避免提示条把上一次别的删除的「撤回」挂在本次确认文案旁边。
@@ -1344,6 +1472,10 @@ func (s *LibraryStore) DeleteItem(id string) DeleteOutcome {
 func (s *LibraryStore) ConfirmPendingInPlaceDelete() DeleteOutcome {
 	pending := s.PendingInPlaceDelete
 	if pending == nil {
+		return DeleteFailed
+	}
+	if s.IsLibraryDisconnected || s.db == nil {
+		s.notifyMain(NoticeErrorClearingUndo, "当前库路径已失联，删除未执行；插回磁盘并点击「重新检测」后再试")
 		return DeleteFailed
 	}
 	s.PendingInPlaceDelete = nil
@@ -1371,6 +1503,10 @@ func (s *LibraryStore) CancelPendingInPlaceDelete() {
 
 // deleteItemNow 真正执行删除：先把文件移入废纸篓，再软删除数据库记录；任一步失败都保留现场。
 func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool, recordUndo ...bool) DeleteOutcome {
+	if s.IsLibraryDisconnected || s.db == nil {
+		s.reportDeleteFailure(fmt.Errorf("当前库路径已失联"), true, fromNotch)
+		return DeleteFailed
+	}
 	item := s.baseItems[idx]
 	nowMs := s.nowFn().UnixMilli()
 	trashPath := ""
@@ -1504,6 +1640,10 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 		s.notifyMain(NoticeErrorClearingUndo, "当前库处于只读保护模式，撤回操作已被拦截（可先从备份恢复或重新选择库）")
 		return nil
 	}
+	if s.IsLibraryDisconnected {
+		s.notifyMain(NoticeUndoFailed, "撤回未完成：当前库路径已失联，请插回磁盘并重新检测后再试")
+		return nil
+	}
 	if s.CurrentLocation == nil || s.db == nil {
 		s.notifyMain(NoticeUndoFailed, "撤回未完成：当前库位置或数据库不可用，请重新打开资产库后重试")
 		return nil
@@ -1606,6 +1746,10 @@ func (s *LibraryStore) UndoJustCapturedItem(id string) JustCapturedUndoOutcome {
 		s.notifyNotch(NoticeInfo, "当前库处于只读保护模式，撤回操作已被拦截")
 		return JustCapturedUndoFailed
 	}
+	if s.IsLibraryDisconnected || s.db == nil {
+		s.notifyNotch(NoticeInfo, "当前库路径已失联，撤回未执行")
+		return JustCapturedUndoFailed
+	}
 	if item.Storage == "in_place" && item.RelativePath != "" {
 		s.PendingInPlaceDelete = &PendingInPlaceDelete{ItemID: item.ID, Title: item.Title, RelPath: item.RelativePath, fromNotch: true}
 		s.notifyNotch(NoticeInfo, fmt.Sprintf("「%s」是库内原文件，确认后才会移入系统废纸篓", item.Title))
@@ -1622,12 +1766,16 @@ func (s *LibraryStore) UndoJustCapturedItem(id string) JustCapturedUndoOutcome {
 
 // MARK: - 内部辅助函数
 
-// mutateItem 修改内存条目并同步写库（只读保护模式下拦截写入；写库失败时回滚内存副本绝不伪装成功）。
+// mutateItem 修改内存条目并同步写库（只读/离线时拦截写入；写库失败时回滚内存副本绝不伪装成功）。
 func (s *LibraryStore) mutateItem(id string, update func(*AssetItem)) {
 	for i := range s.baseItems {
 		if s.baseItems[i].ID == id {
 			if s.IsLibraryReadOnly {
 				s.notifyMain(NoticeError, "当前库处于只读保护模式，编辑操作已被拦截（可先从备份恢复或重新选择库）")
+				return
+			}
+			if s.IsLibraryDisconnected || s.db == nil {
+				s.notifyMain(NoticeError, "当前库路径已失联，编辑未保存；插回磁盘并点击「重新检测」后再试")
 				return
 			}
 			candidate := cloneItem(s.baseItems[i])

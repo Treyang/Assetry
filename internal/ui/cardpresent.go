@@ -40,43 +40,43 @@ func cardStyle(item core.AssetItem) MockVisualStyle {
 	return styleForKind(item.Kind)
 }
 
-// accentForKind 按类型挑选卡片强调色。
+// accentForKind 按类型挑选低饱和暖色调卡片强调色（对齐暖纸配色体系）。
 func accentForKind(kind core.AssetKind) string {
 	switch kind {
 	case core.AssetKindImage:
-		return "#0D9384"
+		return "#C66142"
 	case core.AssetKindVideo:
-		return "#7C3AED"
+		return "#7D638C"
 	case core.AssetKindAudio:
-		return "#DB2777"
+		return "#A95B6E"
 	case core.AssetKindPDF:
-		return "#DC2626"
+		return "#A64538"
 	case core.AssetKindDoc:
-		return "#2563EB"
+		return "#4E6E8E"
 	case core.AssetKindCode:
-		return "#059669"
+		return "#648269"
 	case core.AssetKindWeb:
-		return "#0284C7"
+		return "#5C7C8A"
 	case core.AssetKindArchive:
-		return "#D97706"
+		return "#B27D3B"
 	default:
-		return "#475569"
+		return "#716E65"
 	}
 }
 
-// cardAccent 返回卡片强调色：普通条目按类型，外部来源保留各自品牌色。
+// cardAccent 返回卡片强调色：普通条目按低饱和暖色调分色，外部 X 书签保留品牌蓝。
 func cardAccent(item core.AssetItem) string {
 	switch item.Kind {
 	case core.AssetKindLink:
 		if item.ExternalSource == core.ExternalSourceXBookmark {
 			return "#1D9BF0"
 		}
-		return "#0284C7"
+		return "#5C7C8A"
 	case core.AssetKindNote:
 		if item.ExternalSource == core.ExternalSourceXBookmark {
 			return "#1D9BF0"
 		}
-		return "#0D9384"
+		return "#C66142"
 	default:
 		return accentForKind(item.Kind)
 	}
