@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +15,9 @@ import (
 // errAIConfigPathUnset 表示 UI 层还没注入 AI 配置文件路径：此时 AI 摘要一律视作未开启
 // （绝不隐式读写真实用户配置目录，保证单测与异常环境下零副作用）。
 var errAIConfigPathUnset = errors.New("尚未设置 AI 配置文件路径：请先在设置页保存 AI 标题摘要配置")
+
+// errAIGroupTitleLocked 表示组卡在写库前一刻发现已被用户手工加锁：AI 标题必须中止，绝不覆盖。
+var errAIGroupTitleLocked = errors.New("组卡标题已被用户手工加锁，AI 标题未写入")
 
 // AI 标题摘要队列的状态值（写入已有 external_meta JSON 列，零表结构迁移）。
 const (
@@ -206,6 +210,16 @@ func (s *LibraryStore) NextAISummaryJob() (AISummaryJob, bool, error) {
 		if strings.ToLower(groupAITitleStatus(group)) != aiTitleStatusPending {
 			continue
 		}
+		// 内存可能落后于库：以数据库最新 title_locked 为准，已加锁的组卡绝不能再被领取
+		// （否则会反复发请求、结果又永远被丢弃，队列原地打转）
+		locked, lockErr := s.aiGroupLockedInDB(group)
+		if lockErr != nil {
+			return AISummaryJob{}, false, lockErr
+		}
+		if locked {
+			s.syncTitleLockedInMemory(group)
+			continue
+		}
 		job := buildAISummaryJob(group, cfg)
 		job.Generation = s.aiSummaryGeneration()
 		if err := s.writeAIGroupMeta(group, aiTitleStatusProcessing, "", ""); err != nil {
@@ -247,16 +261,16 @@ func (s *LibraryStore) CompleteAISummary(job AISummaryJob, title string, runErr 
 		return nil
 	}
 	if s.IsLibraryDisconnected {
-		return fmt.Errorf("库路径已失联，AI 标题结果未写入")
+		return s.abandonAIInFlight(job, "库路径已失联，AI 标题结果未写入")
 	}
 	if s.db == nil {
-		return fmt.Errorf("数据库连接未建立，AI 标题结果未写入")
+		return s.abandonAIInFlight(job, "数据库连接未建立，AI 标题结果未写入")
 	}
 	if s.IsLibraryReadOnly {
-		return fmt.Errorf("当前库处于只读保护模式，无法写入 AI 标题结果")
+		return s.abandonAIInFlight(job, "当前库处于只读保护模式，无法写入 AI 标题结果")
 	}
 	if strings.TrimSpace(job.ItemID) == "" {
-		return fmt.Errorf("AI 标题结果缺少条目 id，无法回写")
+		return s.abandonAIInFlight(job, "AI 标题结果缺少条目 id，无法回写")
 	}
 
 	group, ok := s.GroupForItem(job.ItemID)
@@ -268,7 +282,7 @@ func (s *LibraryStore) CompleteAISummary(job AISummaryJob, title string, runErr 
 	if anyMemberTitleLocked(group) {
 		// 用户在生成期间手改了标题：本次结果绝不覆盖，状态回到「未排队」
 		if err := s.writeAIGroupMeta(group, "", "", ""); err != nil {
-			return err
+			return s.abandonAIInFlight(job, fmt.Sprintf("AI 标题状态未写入：%v", err))
 		}
 		s.advanceAISummaryProgress(true, "")
 		return nil
@@ -277,7 +291,7 @@ func (s *LibraryStore) CompleteAISummary(job AISummaryJob, title string, runErr 
 	if runErr != nil {
 		message := sanitizeAIErrorMessage(runErr, s.AIConfig().APIKey)
 		if err := s.writeAIGroupMeta(group, aiTitleStatusFailed, "", message); err != nil {
-			return err
+			return s.abandonAIInFlight(job, fmt.Sprintf("AI 标题失败状态未写入：%v", err))
 		}
 		s.advanceAISummaryProgress(false, message)
 		return nil
@@ -287,7 +301,7 @@ func (s *LibraryStore) CompleteAISummary(job AISummaryJob, title string, runErr 
 	if newTitle == "" {
 		message := "AI 返回了空标题，已保留原规则标题"
 		if err := s.writeAIGroupMeta(group, aiTitleStatusFailed, "", message); err != nil {
-			return err
+			return s.abandonAIInFlight(job, fmt.Sprintf("AI 标题失败状态未写入：%v", err))
 		}
 		s.advanceAISummaryProgress(false, message)
 		return nil
@@ -298,10 +312,58 @@ func (s *LibraryStore) CompleteAISummary(job AISummaryJob, title string, runErr 
 		model = s.AIConfig().Model
 	}
 	if err := s.applyAIGroupTitle(group, newTitle, model); err != nil {
-		return err
+		if errors.Is(err, errAIGroupTitleLocked) {
+			// 写库前一刻发现用户已手工加锁：结果丢弃，状态回「未排队」，绝不覆盖标题
+			s.advanceAISummaryProgress(true, "")
+			return nil
+		}
+		// 写库失败：尝试回写 failed + 推进进度，不能让 aiProgress.Running 永远卡在 true
+		message := sanitizeAIErrorMessage(err, s.AIConfig().APIKey)
+		if writeErr := s.writeAIGroupMeta(group, aiTitleStatusFailed, "", message); writeErr != nil {
+			return s.abandonAIInFlight(job, message)
+		}
+		s.advanceAISummaryProgress(false, message)
+		return fmt.Errorf("AI 标题写入失败（已标记失败，可重试）: %w", err)
 	}
 	s.advanceAISummaryProgress(true, "")
 	return nil
+}
+
+// abandonAIInFlight 处理「结果无法写库」的兜底（库失联 / 只读 / 无连接 / 写库失败）：
+// 把内存里仍卡在 processing 的成员复位为未排队、结束进度并记 LastError，避免永久卡死；
+// 同时如实返回错误，绝不静默吞错。
+func (s *LibraryStore) abandonAIInFlight(job AISummaryJob, reason string) error {
+	s.resetAIProcessingInMemory(job, reason)
+	return errors.New(reason)
+}
+
+// resetAIProcessingInMemory 把本次任务涉及的成员从内存的 processing 复位为「未排队」，
+// 并把补生成进度收尾（Running=false + LastError）。数据库不可写时这是唯一能让界面不停在「生成中」的路径。
+func (s *LibraryStore) resetAIProcessingInMemory(job AISummaryJob, reason string) {
+	ids := make(map[string]bool, len(job.MemberIDs)+1)
+	if strings.TrimSpace(job.ItemID) != "" {
+		ids[job.ItemID] = true
+	}
+	for _, id := range job.MemberIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			ids[trimmed] = true
+		}
+	}
+	for i := range s.baseItems {
+		if !ids[s.baseItems[i].ID] {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(s.baseItems[i].AITitleStatus)) != aiTitleStatusProcessing {
+			continue
+		}
+		s.baseItems[i].AITitleStatus = ""
+	}
+	s.aiMu.Lock()
+	defer s.aiMu.Unlock()
+	s.aiProgress.Running = false
+	if trimmed := strings.TrimSpace(reason); trimmed != "" {
+		s.aiProgress.LastError = trimmed
+	}
 }
 
 // EnqueueNewCollectionAISummary 把新入库的收藏夹组卡标记为待生成（AI 未开启或配置不合法时是纯空操作）。
@@ -501,14 +563,41 @@ func anyMemberTitleLocked(group ItemGroup) bool {
 	return false
 }
 
-// groupAITitleStatus 返回组卡的 AI 标题状态：以封面优先，任一成员带状态即作为组状态。
+// groupAITitleStatus 严格按全组成员聚合组卡的 AI 标题状态（不能以首个非空值代表全组）：
+//
+//  1. 任一成员 processing → processing
+//  2. 否则任一成员 pending → pending
+//  3. 否则任一成员 failed → failed
+//  4. 否则全部成员 ready → ready
+//  5. 其余（如老成员 ready + 新并入成员 ""）→ ""（未全组就绪，允许入队补全）
 func groupAITitleStatus(group ItemGroup) string {
+	hasPending := false
+	hasFailed := false
+	allReady := true
 	for _, member := range group.Members {
-		if status := strings.TrimSpace(member.AITitleStatus); status != "" {
-			return status
+		status := strings.ToLower(strings.TrimSpace(member.AITitleStatus))
+		switch status {
+		case aiTitleStatusProcessing:
+			return aiTitleStatusProcessing
+		case aiTitleStatusPending:
+			hasPending = true
+		case aiTitleStatusFailed:
+			hasFailed = true
+		}
+		if status != aiTitleStatusReady {
+			allReady = false
 		}
 	}
-	return ""
+	switch {
+	case hasPending:
+		return aiTitleStatusPending
+	case hasFailed:
+		return aiTitleStatusFailed
+	case allReady && len(group.Members) > 0:
+		return aiTitleStatusReady
+	default:
+		return ""
+	}
 }
 
 // buildAISummaryJob 把组卡事实装成任务：X 帖子复用结构化正文解析，其他平台退回备注 / text 字段。
@@ -555,11 +644,13 @@ func buildAISummaryJob(group ItemGroup, cfg AIConfig) AISummaryJob {
 	}
 }
 
-// readAIGroupMetas 读取组内成员的 external_meta（解析成 map，坏 JSON 按空对象处理，不影响其它成员）。
-func (s *LibraryStore) readAIGroupMetas(ctx context.Context, ids []int64) (map[int64]map[string]any, error) {
+// readAIGroupMetas 读取组内成员的 external_meta（解析成 map）并返回每行的原串（CAS 校验用）。
+// 非空却不是合法 JSON 对象时明确报错：绝不静默当成空对象，否则会把已有的 title_locked 抹掉。
+func (s *LibraryStore) readAIGroupMetas(ctx context.Context, ids []int64) (map[int64]map[string]any, map[int64]string, error) {
 	metas := make(map[int64]map[string]any, len(ids))
+	raws := make(map[int64]string, len(ids))
 	if len(ids) == 0 {
-		return metas, nil
+		return metas, raws, nil
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
 	args := make([]any, 0, len(ids))
@@ -568,7 +659,7 @@ func (s *LibraryStore) readAIGroupMetas(ctx context.Context, ids []int64) (map[i
 	}
 	rows, err := s.db.Query(ctx, `SELECT id, COALESCE(external_meta, '') FROM items WHERE id IN (`+placeholders+`)`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("读取条目的外部元信息失败: %w", err)
+		return nil, nil, fmt.Errorf("读取条目的外部元信息失败: %w", err)
 	}
 	for _, row := range rows.Values {
 		if len(row) < 2 {
@@ -579,15 +670,136 @@ func (s *LibraryStore) readAIGroupMetas(ctx context.Context, ids []int64) (map[i
 			continue
 		}
 		rawMeta, _ := row[1].(string)
-		meta := map[string]any{}
-		if trimmed := strings.TrimSpace(rawMeta); trimmed != "" {
-			if err := json.Unmarshal([]byte(trimmed), &meta); err != nil {
-				meta = map[string]any{}
-			}
+		meta, decodeErr := decodeExistingExternalMeta(rawMeta)
+		if decodeErr != nil {
+			return nil, nil, fmt.Errorf("条目 %s 的 %w", dbItemID(dbID), decodeErr)
 		}
 		metas[dbID] = meta
+		raws[dbID] = rawMeta
 	}
-	return metas, nil
+	return metas, raws, nil
+}
+
+// aiMetaTitleLocked 判断一条已解析的 external_meta 是否带「手改标题锁」。
+func aiMetaTitleLocked(meta map[string]any) bool {
+	if meta == nil {
+		return false
+	}
+	locked, _ := meta["title_locked"].(bool)
+	return locked
+}
+
+// aiGroupLockedInDB 从数据库最新事实判断组内是否已有成员被手工加锁（内存可能落后于库）。
+// 读库失败时如实返回错误，绝不静默当成未加锁。
+func (s *LibraryStore) aiGroupLockedInDB(group ItemGroup) (bool, error) {
+	ids := make([]int64, 0, len(group.Members))
+	for _, member := range group.Members {
+		if id := itemDBID(member); id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	metas, _, err := s.readAIGroupMetas(ctx, ids)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		if aiMetaTitleLocked(metas[id]) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// syncTitleLockedInMemory 把组内成员的内存 TitleLocked 同步为 true（库里已经加锁的事实必须反映到界面）。
+func (s *LibraryStore) syncTitleLockedInMemory(group ItemGroup) {
+	ids := make(map[string]bool, len(group.Members))
+	for _, member := range group.Members {
+		ids[member.ID] = true
+	}
+	for i := range s.baseItems {
+		if ids[s.baseItems[i].ID] {
+			s.baseItems[i].TitleLocked = true
+		}
+	}
+}
+
+// aiMetaCASGuardKey 是 CAS 守卫专用的 meta 键：仅在事务内临时出现，用来把「CAS 未命中」变成事务失败。
+const aiMetaCASGuardKey = "assetry-ai-meta-cas-guard"
+
+// casMetaStatement 生成「原值 CAS 校验」的 external_meta 更新语句：
+// WHERE 带上读到的原串，并发刚改过这一列时不会命中（见 aiMetaCASGuardStatement）。
+func casMetaStatement(id int64, encoded, rawMeta string) sqlite.Statement {
+	return sqlite.Statement{
+		SQL:  `UPDATE items SET external_meta = ? WHERE id = ? AND COALESCE(external_meta, '') = ?`,
+		Args: []any{encoded, id, rawMeta},
+	}
+}
+
+// aiMetaCASGuardStatement 生成事务内的 CAS 守卫语句：
+// 若该行 external_meta 已不是期望值（CAS 没命中），这里插入一行违反 NOT NULL 约束的记录，
+// 让整个事务在 SQLite 内部回滚——彻底封死「检查—写入」窗口，绝不留下半截写入。
+func aiMetaCASGuardStatement(id int64, expected string) sqlite.Statement {
+	return sqlite.Statement{
+		SQL: `INSERT INTO meta(key, value)
+SELECT ?, NULL
+WHERE NOT EXISTS (SELECT 1 FROM items WHERE id = ? AND COALESCE(external_meta, '') = ?)`,
+		Args: []any{aiMetaCASGuardKey, id, expected},
+	}
+}
+
+// appendMetaCAS 把「CAS 守卫 + CAS 更新」成对追加进事务语句。
+// 守卫必须排在更新之前：它校验的是「更新前 external_meta 仍等于读到的原串」，
+// 一旦不一致就插入违规行让整个事务在 SQLite 内部回滚（守卫下标用于翻译错误信息）。
+func appendMetaCAS(stmts []sqlite.Statement, guardIndexes map[int]int64, id int64, update sqlite.Statement, expected string) []sqlite.Statement {
+	guardIndexes[len(stmts)] = id
+	stmts = append(stmts, aiMetaCASGuardStatement(id, expected))
+	return append(stmts, update)
+}
+
+// translateMetaCASError 把 CAS 守卫触发的事务失败翻译成直白中文错误；
+// 第二个返回值表示「确实是 CAS 守卫失败」，其它错误由调用方原样包裹。
+func translateMetaCASError(err error, guardIndexes map[int]int64) (error, bool) {
+	if err == nil {
+		return nil, false
+	}
+	var sqliteErr *sqlite.Error
+	if !errors.As(err, &sqliteErr) {
+		return err, false
+	}
+	// 错误文本形如「sqlite: statement N: ...」：按语句序号找到是哪一条守卫触发的
+	id := metaCASGuardIndex(err.Error(), guardIndexes)
+	if id <= 0 {
+		return err, false
+	}
+	return fmt.Errorf("条目 %s 的外部元信息在写入期间被并发修改，已中止本次写入（未做任何改动）", dbItemID(id)), true
+}
+
+// metaCASGuardIndex 从 SQLite 错误文本里解析失败的语句序号，命中守卫时返回对应条目主键。
+func metaCASGuardIndex(message string, guardIndexes map[int]int64) int64 {
+	const marker = "statement "
+	pos := strings.Index(message, marker)
+	if pos < 0 {
+		return 0
+	}
+	rest := message[pos+len(marker):]
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0
+	}
+	n, convErr := strconv.Atoi(rest[:end])
+	if convErr != nil {
+		return 0
+	}
+	// SQLite 语句序号从 1 开始，而 guardIndexes 记录的是 0 基下标
+	return guardIndexes[n-1]
 }
 
 // writeAIGroupMeta 把 AI 标题状态写进组内全部成员的 external_meta（同一个事务、严守 16KB 上限），
@@ -615,39 +827,56 @@ func (s *LibraryStore) writeAIGroupMeta(group ItemGroup, status, model, aiError 
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	metas, err := s.readAIGroupMetas(ctx, ids)
+	metas, raws, err := s.readAIGroupMetas(ctx, ids)
 	if err != nil {
 		return err
 	}
 	trimmedError := truncateRunes(strings.TrimSpace(aiError), 500)
-	stmts := make([]sqlite.Statement, 0, len(ids))
+	effectiveStatus, effectiveModel, effectiveError := status, model, trimmedError
+	// 写库前以数据库最新事实为准：任一成员已手工加锁就只保留 title_locked，不得覆写/清除刚写入的锁。
+	locked := false
+	for _, id := range ids {
+		if aiMetaTitleLocked(metas[id]) {
+			locked = true
+			break
+		}
+	}
+	if locked {
+		effectiveStatus, effectiveModel, effectiveError = "", "", ""
+		s.syncTitleLockedInMemory(group)
+	}
+	stmts := make([]sqlite.Statement, 0, len(ids)*2)
+	guardIndexes := make(map[int]int64, len(ids))
 	for _, id := range ids {
 		meta := metas[id]
 		if meta == nil {
 			meta = map[string]any{}
 		}
-		if status == "" {
+		if effectiveStatus == "" {
 			delete(meta, "ai_title_status")
 		} else {
-			meta["ai_title_status"] = status
+			meta["ai_title_status"] = effectiveStatus
 		}
-		if model == "" {
+		if effectiveModel == "" {
 			delete(meta, "ai_title_model")
 		} else {
-			meta["ai_title_model"] = model
+			meta["ai_title_model"] = effectiveModel
 		}
-		if trimmedError == "" {
+		if effectiveError == "" {
 			delete(meta, "ai_title_error")
 		} else {
-			meta["ai_title_error"] = trimmedError
+			meta["ai_title_error"] = effectiveError
 		}
 		encoded, err := encodeExternalMeta(meta)
 		if err != nil {
 			return fmt.Errorf("写入 AI 标题状态失败（条目 %d）: %w", id, err)
 		}
-		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE items SET external_meta = ? WHERE id = ?`, Args: []any{encoded, id}})
+		stmts = appendMetaCAS(stmts, guardIndexes, id, casMetaStatement(id, encoded, raws[id]), raws[id])
 	}
 	if _, err := s.db.Transaction(ctx, stmts); err != nil {
+		if casErr, ok := translateMetaCASError(err, guardIndexes); ok {
+			return fmt.Errorf("写入 AI 标题状态失败：%w", casErr)
+		}
 		return fmt.Errorf("写入 AI 标题状态失败: %w", err)
 	}
 
@@ -655,13 +884,9 @@ func (s *LibraryStore) writeAIGroupMeta(group ItemGroup, status, model, aiError 
 		if !idSet[s.baseItems[i].ID] {
 			continue
 		}
-		s.baseItems[i].AITitleStatus = status
-		if model == "" {
-			s.baseItems[i].AITitleModel = ""
-		} else {
-			s.baseItems[i].AITitleModel = model
-		}
-		s.baseItems[i].AITitleError = trimmedError
+		s.baseItems[i].AITitleStatus = effectiveStatus
+		s.baseItems[i].AITitleModel = effectiveModel
+		s.baseItems[i].AITitleError = effectiveError
 	}
 	return nil
 }
@@ -695,9 +920,16 @@ func (s *LibraryStore) applyAIGroupTitle(group ItemGroup, title, model string) e
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	metas, err := s.readAIGroupMetas(ctx, ids)
+	metas, raws, err := s.readAIGroupMetas(ctx, ids)
 	if err != nil {
 		return err
+	}
+	// 真正写库前再看一眼数据库最新事实：任一成员刚被手工加锁就立即中止，绝不写 items.name。
+	for _, id := range ids {
+		if aiMetaTitleLocked(metas[id]) {
+			s.syncTitleLockedInMemory(group)
+			return fmt.Errorf("组卡 %s：%w", group.Key, errAIGroupTitleLocked)
+		}
 	}
 	// 正文列单独读取：X 纯文字帖的正文只存在 items.body，内存 Note 为空
 	bodies := make(map[int64]string, len(ids))
@@ -723,7 +955,8 @@ func (s *LibraryStore) applyAIGroupTitle(group ItemGroup, title, model string) e
 	}
 
 	nowMs := s.nowFn().UnixMilli()
-	stmts := make([]sqlite.Statement, 0, len(members)*4)
+	stmts := make([]sqlite.Statement, 0, len(members)*5)
+	guardIndexes := make(map[int]int64, len(members))
 	for _, member := range members {
 		meta := metas[member.id]
 		if meta == nil {
@@ -740,11 +973,11 @@ func (s *LibraryStore) applyAIGroupTitle(group ItemGroup, title, model string) e
 		}
 		updated := member.item
 		updated.Title = title
+		stmts = appendMetaCAS(stmts, guardIndexes, member.id, sqlite.Statement{
+			SQL:  `UPDATE items SET name = ?, external_meta = ?, updated_at = ? WHERE id = ? AND COALESCE(external_meta, '') = ?`,
+			Args: []any{title, encoded, nowMs, member.id, raws[member.id]},
+		}, raws[member.id])
 		stmts = append(stmts,
-			sqlite.Statement{
-				SQL:  `UPDATE items SET name = ?, external_meta = ?, updated_at = ? WHERE id = ?`,
-				Args: []any{title, encoded, nowMs, member.id},
-			},
 			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{member.id}},
 			sqlite.Statement{
 				SQL:  `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
@@ -753,6 +986,9 @@ func (s *LibraryStore) applyAIGroupTitle(group ItemGroup, title, model string) e
 		)
 	}
 	if _, err := s.db.Transaction(ctx, stmts); err != nil {
+		if casErr, ok := translateMetaCASError(err, guardIndexes); ok {
+			return fmt.Errorf("写入 AI 标题失败：%w", casErr)
+		}
 		return fmt.Errorf("写入 AI 标题失败: %w", err)
 	}
 

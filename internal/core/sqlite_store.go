@@ -150,6 +150,25 @@ func (d *dbStore) queryItemBody(ctx context.Context, id int64) (string, error) {
 	return "", nil
 }
 
+// decodeExistingExternalMeta 解析数据库里已有的 external_meta，返回可安全改写的字段集合。
+// 空值 / 纯空白视为「还没有元信息」（返回空 map）；非空却不是合法 JSON 对象时返回错误：
+// 这类列无法安全合并，绝不能重置成空 map 后整块重写（那会把 title_locked 等已有字段抹掉）。
+func decodeExistingExternalMeta(rawMeta string) (map[string]any, error) {
+	trimmed := strings.TrimSpace(rawMeta)
+	if trimmed == "" {
+		return map[string]any{}, nil
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(trimmed), &decoded); err != nil {
+		return nil, fmt.Errorf("已有外部元信息不是合法 JSON（已中止写入，未做任何改动）: %w", err)
+	}
+	meta, ok := decoded.(map[string]any)
+	if !ok || meta == nil {
+		return nil, fmt.Errorf("已有外部元信息不是 JSON 对象（已中止写入，未做任何改动）")
+	}
+	return meta, nil
+}
+
 // buildItemMetaUpdates 在写条目的同一事务里准备 external_meta 的合并结果（零结构变更）：
 //   - 手改标题加锁：条目属于收藏夹（含 X 帖子）时写入 title_locked = true，AI 摘要永不覆盖；
 //   - 旧库 X 帖子保底：external_meta 尚未保存原帖正文时，把已从旧 Note 保全出的正文与引用回填，
@@ -170,11 +189,9 @@ func (d *dbStore) buildItemMetaUpdates(ctx context.Context, id int64, item Asset
 	if len(rows.Values) > 0 && len(rows.Values[0]) > 0 {
 		rawMeta, _ = rows.Values[0][0].(string)
 	}
-	meta := map[string]any{}
-	if trimmed := strings.TrimSpace(rawMeta); trimmed != "" {
-		if err := json.Unmarshal([]byte(trimmed), &meta); err != nil {
-			meta = map[string]any{}
-		}
+	meta, err := decodeExistingExternalMeta(rawMeta)
+	if err != nil {
+		return "", false, fmt.Errorf("条目 %s 的 %w", dbItemID(id), err)
 	}
 	changed := false
 

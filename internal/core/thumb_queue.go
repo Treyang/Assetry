@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -212,7 +213,7 @@ func (s *LibraryStore) CompleteThumb(job ThumbJob, res OCRHelperResult, runErr e
 		return nil
 	}
 	// 条目版本或文件路径在生成期间变了（编辑、重连、替换文件）：丢弃本次结果并重新排队
-	if job.Revision != s.itemRevision(item.ID) || job.AbsolutePath != s.thumbItemAbsolutePath(item) {
+	if !s.thumbJobMatchesItem(job, item) {
 		s.discardThumbStagingFile(job)
 		s.releaseThumbInflight(job)
 		return s.requeueStaleThumbResult(item)
@@ -233,6 +234,19 @@ func (s *LibraryStore) CompleteThumb(job ThumbJob, res OCRHelperResult, runErr e
 		return s.rollbackThumbStatusToPending(job.ItemID, err)
 	}
 	return nil
+}
+
+// thumbJobMatchesItem 判定回传结果是否仍对应条目当前事实（过期快照校验）：
+//   - 视频帖轻封面图（job.PosterURL 非空）：版本一致 + 封面地址未变 + 条目仍没有本地原文件；
+//   - 本地文件缩略图（job.PosterURL 为空）：版本一致 + 原文件路径未变。
+func (s *LibraryStore) thumbJobMatchesItem(job ThumbJob, item AssetItem) bool {
+	if job.Revision != s.itemRevision(item.ID) {
+		return false
+	}
+	if strings.TrimSpace(job.PosterURL) != "" {
+		return job.PosterURL == strings.TrimSpace(item.ExternalPosterURL) && s.thumbItemAbsolutePath(item) == ""
+	}
+	return job.AbsolutePath == s.thumbItemAbsolutePath(item)
 }
 
 // rollbackThumbStatusToPending 是「文件已改名成功、但写 ready 失败」的兜底：
@@ -449,10 +463,33 @@ func (s *LibraryStore) runPosterThumbJob(ctx context.Context, job ThumbJob, post
 	if int64(len(data)) > posterThumbMaxBytes {
 		return OCRHelperResult{}, fmt.Errorf("视频帖封面超过 %d 字节上限，已放弃", posterThumbMaxBytes)
 	}
+	// 落盘前先验魔数：HTML 错误页 / JSON / 随机文本绝不能被当成 ready 缩略图存进 thumbs/
+	if err := validateThumbImageBytes(data); err != nil {
+		return OCRHelperResult{}, fmt.Errorf("视频帖封面不是有效图片（%v）", err)
+	}
 	if err := writeThumbBytesAtomically(job.OutPath, data); err != nil {
 		return OCRHelperResult{}, err
 	}
 	return OCRHelperResult{Status: "ready"}, nil
+}
+
+// validateThumbImageBytes 用文件头魔数校验字节是否为真实图片（PNG / JPEG / GIF / TIFF / WebP）。
+// 只做文件头嗅探，不解码像素：目标是拦住「服务端返回错误页 / JSON」这类伪图片响应。
+func validateThumbImageBytes(data []byte) error {
+	switch {
+	case bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}):
+		return nil
+	case bytes.HasPrefix(data, []byte{0xFF, 0xD8, 0xFF}):
+		return nil
+	case bytes.HasPrefix(data, []byte("GIF87a")), bytes.HasPrefix(data, []byte("GIF89a")):
+		return nil
+	case bytes.HasPrefix(data, []byte{'I', 'I', 0x2A, 0x00}), bytes.HasPrefix(data, []byte{'M', 'M', 0x00, 0x2A}):
+		return nil
+	case len(data) >= 12 && bytes.HasPrefix(data, []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
+		return nil
+	default:
+		return fmt.Errorf("文件头不是 PNG / JPEG / GIF / TIFF / WebP")
+	}
 }
 
 // writeThumbBytesAtomically 把字节原子写进目标路径：同目录唯一临时文件 → fsync → rename，
@@ -599,7 +636,9 @@ func (s *LibraryStore) failThumb(job ThumbJob, item AssetItem, cause error) erro
 	if err := s.setItemThumbStatus(resolved, status); err != nil {
 		return err
 	}
-	if status == OCRStatusFailed {
+	if status == OCRStatusFailed && item.Kind != AssetKindLink {
+		// A3：视频帖轻封面图（link）失败不弹错误横幅，界面优雅回退为深炭暖灰小播放方卡，
+		// 保留 RetryThumb 手动重试；普通本地文件缩略图失败仍照旧报错。
 		s.notifyMain(NoticeError, fmt.Sprintf("「%s」缩略图生成失败：%v（可在检查器手动重试）", item.Title, cause))
 	}
 	return nil

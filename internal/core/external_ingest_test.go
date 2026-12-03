@@ -765,3 +765,68 @@ func TestSyncStopsStartingItemsAtDeadline(t *testing.T) {
 		t.Fatalf("重发后库里应有 2 行，实际 %d", got)
 	}
 }
+
+// TestBuildItemMetaUpdatesRejectsCorruptExternalMeta 覆盖 B2：数据库里 external_meta 损坏或不是 JSON 对象时，
+// 任何会改写它的编辑（备注 / 标签 / URL）都必须明确报错中止写库，绝不能重置成空对象后整块重写。
+func TestBuildItemMetaUpdatesRejectsCorruptExternalMeta(t *testing.T) {
+	brokenValues := []string{
+		"{bad",        // 非法 JSON
+		"[]",          // 合法 JSON 但不是对象
+		"null",        // 合法 JSON 但解析成 nil
+		`"just text"`, // 合法 JSON 但是字符串
+	}
+	for _, broken := range brokenValues {
+		t.Run(broken, func(t *testing.T) {
+			store := newTestLibraryStore(t)
+			item := syncNoteTweetForTest(t, store, "1818", "external_meta 损坏时的帖子正文")
+			dbID := parseDBID(item.ID)
+
+			// 直接写坏 external_meta，模拟历史脏数据
+			s5ExecSQL(t, store, `UPDATE items SET external_meta = ? WHERE id = ?`, broken, dbID)
+
+			edits := []struct {
+				name string
+				run  func()
+			}{
+				{name: "改备注", run: func() { store.UpdateNote(item.ID, "写备注不该抹掉已有元信息") }},
+				{name: "改标题", run: func() { store.UpdateTitle(item.ID, "写标题不该抹掉已有元信息") }},
+				{name: "加标签", run: func() { store.AddTag(item.ID, "标签") }},
+				{name: "改地址", run: func() { store.UpdateSourceURL(item.ID, "https://x.com/foo/status/1818") }},
+			}
+			for _, edit := range edits {
+				edit.run()
+				if got := queryText(t, store, `SELECT COALESCE(external_meta, '') FROM items WHERE id = ?`, dbID); got != broken {
+					t.Fatalf("%s 后 external_meta 必须原样保留: got %q want %q", edit.name, got, broken)
+				}
+			}
+			if !strings.Contains(banner(t, store), "外部元信息") {
+				t.Fatalf("应明确报错说明外部元信息无法合并: %q", banner(t, store))
+			}
+		})
+	}
+}
+
+// TestBuildItemMetaUpdatesKeepsTitleLockedOnLegacyTextBackfill 覆盖 B2：
+// external_meta 含 title_locked 但缺 text 时，旧帖正文回填不得抹掉 title_locked。
+func TestBuildItemMetaUpdatesKeepsTitleLockedOnLegacyTextBackfill(t *testing.T) {
+	store := newTestLibraryStore(t)
+	item := syncNoteTweetForTest(t, store, "1919", "旧库帖子原帖正文只存在旧 Note 里")
+	dbID := parseDBID(item.ID)
+
+	// 模拟旧库：external_meta 只有手改标题锁，没有 text 字段
+	s5ExecSQL(t, store, `UPDATE items SET external_meta = ? WHERE id = ?`, `{"title_locked":true}`, dbID)
+
+	// 触发旧帖正文回填路径：写新备注前先把旧 Note 里解析出的正文保全到 External*
+	store.UpdateNote(item.ID, "用户新写的个人备注")
+
+	meta := readItemMetaMap(t, store, item.ID)
+	if meta["title_locked"] != true {
+		t.Fatalf("旧帖正文回填绝不能抹掉 title_locked: %+v", meta)
+	}
+	if text, _ := meta["text"].(string); strings.TrimSpace(text) == "" {
+		t.Fatalf("应把旧 Note 里的原帖正文回填进 external_meta.text: %+v", meta)
+	}
+	if got := s4FindItem(t, store, item.ID).Note; got != "用户新写的个人备注" {
+		t.Fatalf("个人备注应写入: %q", got)
+	}
+}
