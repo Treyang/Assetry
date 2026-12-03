@@ -1,6 +1,6 @@
 # assetry · 进度总览
 
-**更新**：2026-12-03　**整体进度**：v0.1/v0.2 主体代码、006（界面状态移出 core）与 007（P0 提效闭环：启动自动恢复、原生暖纸换肤、M4/M6/最小窗修复、扩展 `node --test` 单测）已落地，待秋老师日常自用与真实 Chrome 登录 X 联调 · `verify.sh` 升级为 10 步
+**更新**：2026-12-03　**整体进度**：v0.1/v0.2 主体代码、006（界面状态移出 core）、007（P0 提效闭环）与 008（瀑布流连续自适应平滑过渡 + 全界面文案去重精简 + X 帖子逻辑聚合单卡）均已落地，待秋老师真机复验合入 `main` · `verify.sh` 10 步全绿
 
 ## 一、怎么看（状态约定）
 
@@ -46,5 +46,6 @@
 - [x] 愿景文档评审后修正（2026-12-01）：竞品矩阵与竞品类未闭环核验迁至 `docs/references/market-2026-11.md`；补入稳定资产身份 `uid`（V3，排在 v0.3 前，`architecture.md` 8.4）；日记 / 笔记文件夹只读挂载前移到 v0.4；工程前置定为「界面状态移出 core → 005 → core 拆包 + V3 `uid`」；删除无依据的「覆盖 95%–99%」。文档内矛盾项的处理方案待秋老师确认后再写入。
 - [x] 矛盾清单 C1–C10 与新拍板方向落地到文档（2026-12-01）：外部挂载默认 `read_only`、截图目录显式授权 `managed_trash`；切片快照统一放主库；分类锁定只存 SQLite；产物检验状态以 frontmatter 为准；MCP 改为增删改查 + L0–L2 分级审批（v0.3 开 L0/L1，新增 v0.3.1 审批箱）；资产区蒸馏规则与落盘关卡（vision 5.6、architecture 8.5）；启动恢复行为（architecture 8.6）。
 - [x] 006 界面状态移出 core（`docs/specs/006-ui-state-out-of-core.md`，工程前置第 ① 步，纯搬迁、行为不变）：2026-12-02 完成。刘海状态机、提示文案、主窗筛选/选中、原型演练投影与卡片外观全部移入 `internal/ui`（`ViewState` / `cardpresent.go`）；core 改为 `FilterItems(ItemQuery)` / `ItemByID` 显式查询与注入式 `Notifier` 通知，`AssetItem` 只保留事实字段并补齐字节数、像素尺寸、正文字数、外部来源；`./scripts/verify.sh` 9 步全绿（含新增第 8 步 core 界面状态守卫，改用 `grep` 覆盖未跟踪文件），`func Test` 192 个（core+ui，含 bridge 共 230 个）；core+ui 生产代码中文字面量集合搬迁前后完全一致。Pi DeepSeek 独立审查报 2 阻塞项（B1 跨库切库撞号选错首条、B2 刘海整理小条缺端到端测试）与建议项（S4 守卫漏未跟踪文件、S6 `ApplyNotice` 未使用返回值与文档口径、S7 统计方法注释），已全部修复并重跑 9 步全绿后合入 `main`；真机 GUI 3 步手测（刘海收容整理撤回、主窗中文搜索与 Quick Look、托管图删除 3 秒自动消失与 `Cmd+Z` 恢复）全部通过并截图核查。
-- [x] 007 P0 提效闭环（`docs/specs/007-p0-startup-skin-ext-tests.md`，2026-12-03）：① 提前落地重启自动恢复上次主库（`os.UserConfigDir()/assetry/last-library.json` 指针、`RestoreLastLibrary()` 五态、失联进主窗离线只读态且支持重新检测重连、`db==nil` 全守卫）；② 按路线 A 第 1 步将 `claude-redesign.html` 暖纸/陶土红/暖炭黑（`#292923`）视觉体系迁入原生 `mygo/ui`，卡片类型色改为低饱和暖色并同步更新 `cardpresent_test.go`；③ 修复 M4、M6 与 860×560 最小窗搜索框/检查器占位文字裁切；④ 新增零依赖 `test/extension/`（`node:vm` + `node --test` 24 个纯逻辑用例），`scripts/verify.sh` 升级至 10 步全绿；⑤ 固化 005 拍板结果并刷新全仓文档口径。
+- [x] 007 P0 提效闭环（`docs/specs/007-p0-startup-skin-ext-tests.md`，2026-12-03 已合入 `main`）：① 提前落地重启自动恢复上次主库（`os.UserConfigDir()/assetry/last-library.json` 指针、`RestoreLastLibrary()` 五态、失联进主窗离线只读态且支持重新检测重连、`db==nil` 全守卫）；② 按路线 A 第 1 步将 `claude-redesign.html` 暖纸/陶土红/暖炭黑（`#292923`）视觉体系迁入原生 `mygo/ui`，卡片类型色改为低饱和暖色并同步更新 `cardpresent_test.go`；③ 修复 M4、M6 与 860×560 最小窗搜索框/检查器占位文字裁切；④ 新增零依赖 `test/extension/`（`node:vm` + `node --test` 24 个纯逻辑用例），`scripts/verify.sh` 升级至 10 步全绿；⑤ 固化 005 拍板结果并刷新全仓文档口径。
+- [x] 008 瀑布流连续自适应平滑过渡 + 全界面文案精简 + X 帖子单卡聚合（`docs/specs/008-masonry-fluid-and-x-single-card.md`，2026-12-03）：① 瀑布流改用滞回列数规划（`[168, 260]` 理想 `210`、铺满缩放、大屏自然增列）+ 绝对定位逐卡 `ui.Smooth` 350ms 平滑补间与同列 `Jump` 实时跟手；② 全界面文案去重去专业名词（消双标题、去「原型异常态演示」与 `PROMPT`/`OCR`/`SQLite` 等技术词）；③ 查明 X 帖子多卡与 OCR 无关（系旧按图拆卡 + 右键未去重），采用方案 G 零迁移逻辑聚合单卡（`internal/core/item_groups.go` + 整组编辑/整组删除单次撤回 + 主窗/刘海/检查器多图切图与分段图中文字 + Quick Look 组内翻页 + 扩展 R3 混合媒体保视频），旧库既有拆卡数据开箱自动合为单卡；`verify.sh` 10 步全绿（扩展单测增至 25 项）。
 - [ ] v0.2 遗留（不阻断）：MAIN 与 ISOLATED 世界经 DOM 属性握手的安全性依赖加载时序，未在真实 Chrome 里核实；架构文档 4.3 写的 `note`/`link` 30 天自动清除在代码里没有实现（扩展纯逻辑自动化单测与最小窗口裁切已于 007 解决）。
