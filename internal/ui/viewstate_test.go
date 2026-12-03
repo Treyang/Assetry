@@ -442,3 +442,155 @@ func TestSwitchLibraryResetsSelectionToFirst(t *testing.T) {
 		t.Fatalf("换库后应选中新库最新条目 %s，实际误留为 %s", newestB, ctrl.view.SelectedItemID)
 	}
 }
+
+// TestViewStateGroupProjectionAndSidebarCounts 验证 X 多图组卡的视图投影、搜索第 3 张图 OCR 还原完整组与侧栏按组去重计数。
+func TestViewStateGroupProjectionAndSidebarCounts(t *testing.T) {
+	ctrl, libDir := newUITestController(t)
+
+	// 1. 同步 1 条 4 图 X 推文（共 4 行 items，共享标签 x-bookmark）
+	pngPath := writeTestPNG(t, libDir, "seed-group.png")
+	pngBytes, err := os.ReadFile(pngPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncItems := make([]core.ExternalSyncItem, 0, 4)
+	for i := 0; i < 4; i++ {
+		idx := i
+		syncItems = append(syncItems, core.ExternalSyncItem{
+			ExternalID:   "9001#" + string(rune('0'+i)),
+			TweetID:      "9001",
+			Kind:         "image",
+			Name:         "tweet-9001-" + string(rune('1'+i)) + ".png",
+			Note:         "4 图推文正文",
+			URL:          "https://x.com/demo/status/9001",
+			AuthorHandle: "demo",
+			MediaIndex:   &idx,
+			MediaTotal:   4,
+			Image: &core.ExternalImageInput{
+				URL:      "https://pbs.twimg.com/media/9001-" + string(rune('0'+i)) + ".png",
+				FileName: "tweet-9001-" + string(rune('1'+i)) + ".png",
+				Bytes:    pngBytes,
+			},
+		})
+	}
+	report, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
+		Source:     core.ExternalSourceXBookmark,
+		FolderName: "灵感",
+		Tags:       []string{"x-bookmark"},
+		Items:      syncItems,
+	})
+	if err != nil || report.Inserted != 4 {
+		t.Fatalf("同步 4 图推文失败: report=%+v err=%v", report, err)
+	}
+
+	// 2. 再加 1 条普通笔记 + 1 张单图（均未打标）
+	ctrl.store.IngestTextOrURL("独立笔记卡片", false)
+	singleImgPath := writeTestPNG(t, libDir, "single-untagged.png")
+	ctrl.store.IngestFiles([]string{singleImgPath}, false)
+
+	// 3. 给第 3 张图（9001#2）写入独有 OCR 文字（走真实 NextOCRJob → CompleteOCR 流程）
+	var thirdID string
+	for _, it := range ctrl.store.Items() {
+		if it.ExternalID == "9001#2" {
+			thirdID = it.ID
+			break
+		}
+	}
+	if thirdID == "" {
+		t.Fatal("未找到第 3 张推文图片 9001#2")
+	}
+	for {
+		job, ok, err := ctrl.store.NextOCRJob()
+		if err != nil {
+			t.Fatalf("领取 OCR 任务失败: %v", err)
+		}
+		if !ok {
+			break
+		}
+		res := core.OCRHelperResult{Status: "no_text"}
+		if job.ItemID == thirdID {
+			res = core.OCRHelperResult{Status: "ready", Text: "火星基地视觉规范"}
+		}
+		if err := ctrl.store.CompleteOCR(job, res, nil); err != nil {
+			t.Fatalf("写入 OCR 结果失败: %v", err)
+		}
+	}
+
+	// 4. 侧栏计数按组去重：4 图推文只计 1 组
+	if got := ctrl.view.TotalCount(ctrl.store); got != 3 {
+		t.Fatalf("TotalCount 应按组去重为 3: got=%d", got)
+	}
+	if got := ctrl.view.CountForKind(ctrl.store, core.AssetKindImage); got != 2 {
+		t.Fatalf("图片类型计数应为 2 组（1 组推文 + 1 张单图）: got=%d", got)
+	}
+	if got := ctrl.view.CountForKind(ctrl.store, core.AssetKindNote); got != 1 {
+		t.Fatalf("笔记类型计数应为 1: got=%d", got)
+	}
+	if got := ctrl.view.UntaggedCount(ctrl.store); got != 2 {
+		t.Fatalf("未打标计数应为 2（推文组已有标签不算未打标）: got=%d", got)
+	}
+	tagCounts := ctrl.view.AllTagsWithCounts(ctrl.store)
+	foundTag := false
+	for _, tc := range tagCounts {
+		if tc.Tag == "x-bookmark" {
+			foundTag = true
+			if tc.Count != 1 {
+				t.Fatalf("同组 4 成员共享标签 x-bookmark 应只计 1 次: got=%d", tc.Count)
+			}
+		}
+	}
+	if !foundTag {
+		t.Fatalf("AllTagsWithCounts 缺少 x-bookmark: %+v", tagCounts)
+	}
+
+	// 5. 搜第 3 张图 OCR 文字命中完整 4 图组（保留 4 成员而非残缺 1/1）
+	ctrl.view.SearchQuery = "火星基地视觉规范"
+	fg := ctrl.view.FilteredGroups(ctrl.store)
+	if len(fg) != 1 {
+		t.Fatalf("搜第 3 张图文字应命中 1 张组卡: got=%d", len(fg))
+	}
+	if len(fg[0].Members) != 4 || fg[0].Cover.ExternalID != "9001#0" || !fg[0].HasOCR {
+		t.Fatalf("命中组卡应保留完整 4 张图且封面为 #0、HasOCR=true: got=%+v", fg[0])
+	}
+
+	// 刘海搜索同样按组去重并还原完整组
+	ctrl.view.NotchSearchQuery = "火星基地视觉规范"
+	nfg := ctrl.view.NotchFilteredGroups(ctrl.store)
+	if len(nfg) != 1 || len(nfg[0].Members) != 4 {
+		t.Fatalf("刘海搜第 3 张图文字应返回完整 4 成员组: got=%+v", nfg)
+	}
+
+	// 选中非封面成员 #2，SelectedGroup 依然返回完整组
+	ctrl.view.SelectedItemID = thirdID
+	sg := ctrl.view.SelectedGroup(ctrl.store)
+	if sg == nil || len(sg.Members) != 4 || sg.Cover.ExternalID != "9001#0" {
+		t.Fatalf("选中组内第 3 张图时 SelectedGroup 应返回完整 4 成员组: got=%+v", sg)
+	}
+}
+
+// TestAfterGroupRemovedKeepsSurvivingMembers 验证整组删除部分失败时，仍留在库中的成员不被误当成已删。
+func TestAfterGroupRemovedKeepsSurvivingMembers(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	a := ctrl.store.IngestTextOrURL("保留成员", false)
+	b := ctrl.store.IngestTextOrURL("已删成员", false)
+	if a == nil || b == nil {
+		t.Fatal("入库失败")
+	}
+	ctrl.store.DeleteItem(b.ID)
+
+	ctrl.view.SelectedItemID = a.ID
+	ctrl.view.QuickLookItemID = a.ID
+	ctrl.view.NotchState = NotchPresentationState{Kind: NotchOrganizeToast, OrganizeItemID: a.ID}
+
+	// 模拟整组删除把全部成员 ID 传入，但 a 实际仍留在库中
+	ctrl.view.AfterGroupRemoved(ctrl.store, []string{a.ID, b.ID}, 0)
+	if ctrl.view.SelectedItemID != a.ID {
+		t.Fatalf("仍留在库中的成员应保持选中: got=%q want=%q", ctrl.view.SelectedItemID, a.ID)
+	}
+	if ctrl.view.QuickLookItemID != a.ID {
+		t.Fatalf("仍留在库中的成员不应被关掉 Quick Look: got=%q want=%q", ctrl.view.QuickLookItemID, a.ID)
+	}
+	if ctrl.view.NotchState.Kind != NotchOrganizeToast || ctrl.view.NotchState.OrganizeItemID != a.ID {
+		t.Fatalf("仍留在库中的成员不应被清掉整理小条: state=%+v", ctrl.view.NotchState)
+	}
+}

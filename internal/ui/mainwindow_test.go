@@ -124,7 +124,7 @@ func TestM2InPlaceConfirmCardFullyVisibleWithoutScroll(t *testing.T) {
 			tester.Frame()
 
 			titleText := fmt.Sprintf("「%s」是库内原文件（%s）。", item.Title, item.RelativePath)
-			descText := "确认后会把该文件移入系统废纸篓，条目软删除且可撤回；取消则文件完全不动。"
+			descText := "确认后会移入废纸篓，可按 ⌘Z 撤回；取消则原文件不动。"
 			checks := []string{titleText, descText, "确认移入废纸篓", "取消"}
 			panelLeft := float32(sz.w) - (InspectorWidth + 10)
 			panelRight := float32(sz.w) - 10
@@ -200,7 +200,7 @@ func TestM2InPlaceConfirmCardFullyVisibleWithoutScroll(t *testing.T) {
 		panelBottom := float32(MainWindowMinH - 10)
 		for _, text := range []string{
 			fmt.Sprintf("「%s」是库内原文件（%s）。", item.Title, item.RelativePath),
-			"确认后会把该文件移入系统废纸篓，条目软删除且可撤回；取消则文件完全不动。",
+			"确认后会移入废纸篓，可按 ⌘Z 撤回；取消则原文件不动。",
 			"确认移入废纸篓",
 			"取消",
 		} {
@@ -294,8 +294,8 @@ func TestM3BannerToastUndoSingleLineAndVisibility(t *testing.T) {
 	// 2) 在旧的 lastDeleted 仍在时，对 in_place 条目发起删除：待确认期间提示条不得出现「撤回」
 	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
 	tester.Frame()
-	if err := tester.Click("移除条目"); err != nil {
-		t.Fatalf("点击移除条目失败: %v", err)
+	if err := tester.Click("删除"); err != nil {
+		t.Fatalf("点击删除失败: %v", err)
 	}
 	if ctrl.store.PendingInPlaceDelete == nil || ctrl.store.PendingInPlaceDelete.ItemID != inPlaceItem.ID {
 		t.Fatalf("应挂起 in_place 待确认态: %+v", ctrl.store.PendingInPlaceDelete)
@@ -315,9 +315,9 @@ func TestM3BannerToastUndoSingleLineAndVisibility(t *testing.T) {
 		t.Fatalf("取消后库内原文件不应被移动: %v", err)
 	}
 
-	// 4) 重新点「移除条目」→ 点「确认移入废纸篓」→ 提示条出现单行「撤回」→ 点「撤回」恢复的正是该 in_place 条目
-	if err := tester.Click("移除条目"); err != nil {
-		t.Fatalf("二次点击移除条目失败: %v", err)
+	// 4) 重新点「删除」→ 点「确认移入废纸篓」→ 提示条出现单行「撤回」→ 点「撤回」恢复的正是该 in_place 条目
+	if err := tester.Click("删除"); err != nil {
+		t.Fatalf("二次点击删除失败: %v", err)
 	}
 	if err := tester.Click("确认移入废纸篓"); err != nil {
 		t.Fatalf("点击确认移入废纸篓失败: %v", err)
@@ -532,7 +532,7 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 		if _, ok := tester.Find("重试"); ok {
 			t.Fatal("回到 pending 后不应继续展示「重试」按钮")
 		}
-		if _, ok := tester.Find("已排队等待 Swift Vision Helper 识别，完成后自动可搜…"); !ok {
+		if _, ok := tester.Find("等待识别图中文字…"); !ok {
 			t.Fatal("回到 pending 后检查器应展示排队提示文案")
 		}
 	})
@@ -583,7 +583,7 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 			t.Fatalf("点击重试后条目应回到 pending 且 attempts=0: got=%+v", got)
 		}
 		tester.Frame()
-		if _, ok := tester.Find("已排队等待 Swift Vision Helper 识别，完成后自动可搜…"); !ok {
+		if _, ok := tester.Find("等待识别图中文字…"); !ok {
 			t.Fatal("pending 态应显示排队提示")
 		}
 		if ctrl.ocrInFlight != 0 {
@@ -622,8 +622,8 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 		if _, ok := tester.Find("重试识别出的中文文案"); !ok {
 			t.Fatal("检查器应刷新展示识别出的 OCR 正文")
 		}
-		if _, ok := tester.Find("复制 OCR"); !ok {
-			t.Fatal("ready 后检查器应展示「复制 OCR」按钮")
+		if _, ok := tester.Find("复制"); !ok {
+			t.Fatal("ready 后检查器应展示「复制」按钮")
 		}
 	})
 }
@@ -1177,5 +1177,177 @@ func TestS5RescanButtonAndOfflineBanner(t *testing.T) {
 	}
 	if ctrl.view.MainBannerToast != "重新扫描完成：恢复 1" {
 		t.Fatalf("恢复后横幅应汇总对账结果: got=%q", ctrl.view.MainBannerToast)
+	}
+}
+
+// TestXGroupCardGalleryInspectorAndGroupDeleteUndo 验证 X 4 图推文在主窗画廊、搜索、检查器切图、分段图中文字、
+// Quick Look 组内翻页以及整组删除 + 一键撤回全链路。
+func TestXGroupCardGalleryInspectorAndGroupDeleteUndo(t *testing.T) {
+	ctrl, libDir := newUITestController(t)
+
+	// 构造 4 图 X 推文（真实 PNG）+ 1 条普通笔记
+	pngPath := writeSolidPNG(t, libDir, "x-group-seed.png", color.RGBA{R: 60, G: 130, B: 190, A: 255})
+	pngBytes, err := os.ReadFile(pngPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncItems := make([]core.ExternalSyncItem, 0, 4)
+	for i := 0; i < 4; i++ {
+		idx := i
+		syncItems = append(syncItems, core.ExternalSyncItem{
+			ExternalID:   fmt.Sprintf("8801#%d", i),
+			TweetID:      "8801",
+			Kind:         "image",
+			Name:         fmt.Sprintf("X推文封面-%d.png", i+1),
+			Note:         "这是 4 图设计灵感推文",
+			URL:          "https://x.com/designer/status/8801",
+			AuthorHandle: "designer",
+			MediaIndex:   &idx,
+			MediaTotal:   4,
+			Image: &core.ExternalImageInput{
+				URL:      fmt.Sprintf("https://pbs.twimg.com/media/8801-%d.png", i),
+				FileName: fmt.Sprintf("X推文封面-%d.png", i+1),
+				Bytes:    pngBytes,
+			},
+		})
+	}
+	report, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
+		Source:     core.ExternalSourceXBookmark,
+		FolderName: "排版",
+		Tags:       []string{"灵感"},
+		Items:      syncItems,
+	})
+	if err != nil || report.Inserted != 4 {
+		t.Fatalf("同步 4 图推文失败: report=%+v err=%v", report, err)
+	}
+	noteItem := ctrl.store.IngestTextOrURL("普通对照笔记", false)
+	if noteItem == nil {
+		t.Fatal("普通笔记入库失败")
+	}
+
+	// 给第 1 张和第 3 张图写入 OCR 文字（走真实 NextOCRJob → CompleteOCR 队列流程）
+	var firstID, thirdID string
+	for _, it := range ctrl.store.Items() {
+		switch it.ExternalID {
+		case "8801#0":
+			firstID = it.ID
+		case "8801#2":
+			thirdID = it.ID
+		}
+	}
+	if firstID == "" || thirdID == "" {
+		t.Fatalf("缺少推文成员 ID: first=%q third=%q", firstID, thirdID)
+	}
+	for {
+		job, ok, err := ctrl.store.NextOCRJob()
+		if err != nil {
+			t.Fatalf("领取 OCR 任务失败: %v", err)
+		}
+		if !ok {
+			break
+		}
+		res := core.OCRHelperResult{Status: "no_text"}
+		switch job.ItemID {
+		case firstID:
+			res = core.OCRHelperResult{Status: "ready", Text: "第一张封面标题"}
+		case thirdID:
+			res = core.OCRHelperResult{Status: "ready", Text: "第三张独有关键词"}
+		}
+		if err := ctrl.store.CompleteOCR(job, res, nil); err != nil {
+			t.Fatalf("写入 OCR 结果失败: %v", err)
+		}
+	}
+
+	ctrl.view.SelectedItemID = firstID
+	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
+	tester.Frame()
+
+	// 1. 主窗画廊：4 图推文只渲染 1 张卡，显示「1/4」和「有字」
+	if _, ok := tester.Find("1/4"); !ok {
+		t.Fatal("主窗 4 图组卡应显示「1/4」角标")
+	}
+	if _, ok := tester.Find("有字"); !ok {
+		t.Fatal("组内有识别文字时主窗组卡底栏应显示「有字」标")
+	}
+
+	// 2. 搜第 3 张图 OCR 文字：工具栏显示「找到 1 项」，画廊保留「1/4」
+	ctrl.view.SearchQuery = "第三张独有关键词"
+	tester.Frame()
+	if _, ok := tester.Find("找到 1 项"); !ok {
+		t.Fatal("搜索第 3 张图文字命中整组时工具栏应显示「找到 1 项」")
+	}
+	if _, ok := tester.Find("1/4"); !ok {
+		t.Fatal("搜索第 3 张图命中后画廊仍应展示完整组「1/4」")
+	}
+	ctrl.view.SearchQuery = ""
+	tester.Frame()
+
+	// 3. 右侧详情栏：分段图中文字展示「图 1」「图 3」及文本，支持切换多图预览
+	if _, ok := tester.Find("图 1"); !ok {
+		t.Fatal("多图组详情栏应分段展示「图 1」")
+	}
+	if _, ok := tester.Find("图 3"); !ok {
+		t.Fatal("多图组详情栏应分段展示「图 3」")
+	}
+	if _, ok := tester.Find("第三张独有关键词"); !ok {
+		t.Fatal("多图组详情栏应展示第 3 张图的识别文字")
+	}
+
+	// 切换详情栏到第 2 张图（验证状态与顶部 2/4 角标联动）
+	ctrl.inspGroupMemberIdx = 1
+	tester.Frame()
+	if _, ok := tester.Find("2/4"); !ok {
+		t.Fatal("切换到第 2 张缩略图后详情栏预览角标应更新为「2/4」")
+	}
+
+	// 4. 打开 Quick Look：直接从 2/4 开始，按右方向键翻到 3/4，按 Esc 关闭
+	if err := tester.Click("预览"); err != nil {
+		t.Fatalf("点击详情栏「预览」失败: %v", err)
+	}
+	tester.Frame()
+	if ctrl.qlGroupMemberIdx != 1 {
+		t.Fatalf("Quick Look 应继承检查器当前成员下标 1: got=%d", ctrl.qlGroupMemberIdx)
+	}
+	tester.Key(0, ui.KeyRight)
+	tester.Frame()
+	if ctrl.qlGroupMemberIdx != 2 {
+		t.Fatalf("Quick Look 按右方向键应在组内翻到下标 2: got=%d", ctrl.qlGroupMemberIdx)
+	}
+	if _, ok := tester.Find("3/4"); !ok {
+		t.Fatal("Quick Look 翻到第 3 张图时顶栏应显示「3/4」")
+	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	if ctrl.view.QuickLookItemID != "" {
+		t.Fatalf("按 Esc 应关闭 Quick Look: got=%q", ctrl.view.QuickLookItemID)
+	}
+
+	// 5. 点「删除」整组删除 + 点横幅「撤回」一次恢复整组
+	if err := tester.Click("删除"); err != nil {
+		t.Fatalf("点击详情栏「删除」失败: %v", err)
+	}
+	tester.Frame()
+	if got := len(ctrl.store.Items()); got != 1 {
+		t.Fatalf("整组删除后库中应仅剩 1 条普通笔记: got=%d", got)
+	}
+	if ctrl.view.SelectedItemID != noteItem.ID {
+		t.Fatalf("整组删除后应自动选中下一张卡 %s: got=%s", noteItem.ID, ctrl.view.SelectedItemID)
+	}
+	if _, ok := tester.Find("撤回"); !ok {
+		t.Fatalf("整组删除后底部提示条应显示「撤回」按钮: toast=%q", ctrl.view.MainBannerToast)
+	}
+
+	if err := tester.Click("撤回"); err != nil {
+		t.Fatalf("点击横幅「撤回」失败: %v", err)
+	}
+	tester.Frame()
+	if got := len(ctrl.store.Items()); got != 5 {
+		t.Fatalf("一次撤回应恢复整组 4 张图（总计 5 行）: got=%d", got)
+	}
+	if got := ctrl.view.TotalCount(ctrl.store); got != 2 {
+		t.Fatalf("恢复整组后侧栏按组总数应回到 2: got=%d", got)
+	}
+	if _, ok := tester.Find("1/4"); !ok {
+		t.Fatal("恢复整组后主窗画廊应重新展示「1/4」组卡")
 	}
 }

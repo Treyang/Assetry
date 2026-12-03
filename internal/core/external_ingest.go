@@ -560,6 +560,9 @@ SELECT (SELECT MAX(id) FROM items), (SELECT id FROM tags WHERE name = ?)`,
 	rec.item.RelativePath = rec.relPath
 	rec.item.Sha256 = rec.sha256
 	rec.item.ExternalSource = source
+	// 刚入库就在内存里带上与重启加载完全一致的媒体事实，避免「同步后」与「重开后」两个世界
+	rec.item.ExternalID = externalID
+	rec.item.MediaIndex, rec.item.HasExternalVideo = externalMediaFacts(externalID, metaJSON)
 	return rec.item, nil
 }
 

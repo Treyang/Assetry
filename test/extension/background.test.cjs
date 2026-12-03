@@ -219,6 +219,69 @@ test('expandTweetsIntoSyncItems 按每张图拆成独立卡片', async () => {
   assert.deepEqual(items[0].tags, ['x-bookmark', 'x/灵感']);
 });
 
+test('expandTweetsIntoSyncItems 图+视频混合推文在 #0 保留视频信息', async () => {
+  const bg = loadBackground();
+  installImageFetch(bg, { byteLength: 24, mimeType: 'image/png' });
+
+  const items = await callWithArgs(
+    bg,
+    'expandTweetsIntoSyncItems(__args.tweets, __args.folderName)',
+    {
+      folderName: '视频合集',
+      tweets: [
+        {
+          tweet_id: '950',
+          author_handle: 'dave_demo',
+          author_name: 'Dave',
+          text: '两张图加一个视频',
+          url: 'https://x.com/dave_demo/status/950',
+          created_at: '',
+          created_at_ms: 0,
+          quoted_tweet: null,
+          media: [
+            { type: 'photo', url: 'https://pbs.twimg.com/media/P1?format=png', fallback_url: '', width: 20, height: 10, alt_text: '' },
+            { type: 'photo', url: 'https://pbs.twimg.com/media/P2?format=png', fallback_url: '', width: 20, height: 10, alt_text: '' },
+            {
+              type: 'video',
+              poster_url: 'https://pbs.twimg.com/media/V1.jpg',
+              fallback_poster_url: 'https://pbs.twimg.com/media/V1-fallback.jpg',
+              video_url: 'https://video.twimg.com/950.mp4',
+              duration_ms: 12000,
+              width: 1280,
+              height: 720
+            }
+          ]
+        }
+      ]
+    }
+  );
+
+  // 仍按图拆卡：external_id / media_total 契约不变，视频不另建卡片
+  assert.equal(items.length, 2);
+  assert.deepEqual(items.map((item) => item.external_id), ['950#0', '950#1']);
+  assert.deepEqual(items.map((item) => item.media_total), [2, 2]);
+
+  // #0 卡片携带视频信息（R3：不再整条丢弃）
+  assert.equal(items[0].media_type, 'video');
+  assert.equal(items[0].poster_url, 'https://pbs.twimg.com/media/V1.jpg');
+  assert.equal(items[0].video_url, 'https://video.twimg.com/950.mp4');
+  assert.deepEqual(items[0].media_items, [
+    {
+      type: 'video',
+      poster_url: 'https://pbs.twimg.com/media/V1.jpg',
+      video_url: 'https://video.twimg.com/950.mp4',
+      duration_ms: 12000,
+      width: 1280,
+      height: 720
+    }
+  ]);
+
+  // 后续图片卡不重复携带视频信息
+  assert.equal(items[1].media_items, undefined);
+  assert.equal(items[1].media_type, undefined);
+  assert.equal(items[1].video_url, undefined);
+});
+
 test('splitItemsByJsonBudget 保证每片不超预算且顺序不丢', () => {
   const bg = loadBackground();
   const items = Array.from({ length: 9 }, (_, i) => ({

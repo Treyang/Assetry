@@ -284,7 +284,7 @@ flowchart LR
 | `browser-extension/manifest.json` | 清单 | MV3 最小权限（`storage`/`activeTab`/`contextMenus` + 顶层 `commands`；`host_permissions` 限定 `x.com`/`twitter.com`/`pbs.twimg.com`/`127.0.0.1`） |
 | `browser-extension/content/x-tap.js` | `MAIN` · `document_start` | 缓存原生 API 后非阻塞 Hook `window.fetch` 与 `XMLHttpRequest.prototype`，匹配 `Bookmarks`/`BookmarkFolderTimeline`，附带限流响应头通过签名同源 `postMessage` 转发 |
 | `browser-extension/content/x-bridge.js` | `ISOLATED` · `document_start` | 生成一次性 256-bit 随机信道 ID 与签名种子（DOM 载体读后即焚），校验来源/单调序号/SHA-256 签名，解析 `TimelineAddEntries`（`sortIndex` 重排、`note_tweet` 长文、引用帖、原图/视频媒体、文件夹名），并执行 2.5~4s 随机抖动慢速滚动 |
-| `browser-extension/background.js` | Service Worker | 管理本地端口（默认 `41627`）与配对 Token；直连 `/v1/health`、`/v1/pair`、`/v1/status`、`/v1/items/clip`、`/v1/x/bookmarks/check`、`/v1/x/bookmarks/sync`；实现高清原图下载、按图拆卡（`<tweet_id>#<序号>`）、视频/GIF 仅传封面与原推链接、分片防超限、限流暂停与中文错误提示 |
+| `browser-extension/background.js` | Service Worker | 管理本地端口（默认 `41627`）与配对 Token；直连 `/v1/health`、`/v1/pair`、`/v1/status`、`/v1/items/clip`、`/v1/x/bookmarks/check`、`/v1/x/bookmarks/sync`；实现高清原图下载、按图存储（`<tweet_id>#<序号>`，混合图+视频推文在 `#0` 附带 `media_items`，纯视频/GIF 推文传封面与原推链接，展示层按 008 聚合为单帖卡片）、分片防超限、限流暂停与中文错误提示 |
 | `browser-extension/popup.html` / `popup.css` / `popup.js` | 扩展弹窗 | 展示桌面端与库状态、发起「连接 assetry」配对、编辑本地端口、触发「快速增量同步 / 全量同步 / 停止」、展示 X 限流冷却倒计时与同步统计 |
 | `browser-extension/icons/icon-{16,48,128}.png` | 图标资产 | 标准 16/48/128 像素 PNG 图标 |
 
@@ -297,7 +297,13 @@ flowchart LR
 
 - 测试位于仓库根目录 `test/extension/`（`load.cjs`、`x-bridge.test.cjs`、`background.test.cjs` 与 `fixtures/` 脱敏夹具），不放进 `browser-extension/`，不引入 `package.json` 或 npm 依赖。
 - 加载器通过 Node 原生 `node:vm` 注入最小 `chrome`/`window`/`document`/`crypto` 替身加载原脚本：`background.js` 与运行在页面 `MAIN` 世界的 `x-tap.js` 零改动；运行在 `ISOLATED` 世界的 `x-bridge.js` 仅在 IIFE 末尾加一行受 `globalThis.__ASSETRY_EXT_TEST__ === true` 门控的只读测试出口。
-- 纳入 `./scripts/verify.sh` 第 10 步，每次自检运行 `node --test test/extension/`。
+- 纳入 `./scripts/verify.sh` 第 10 步，每次自检运行 `node --test test/extension/`（含 25 个纯逻辑用例，覆盖图+视频混合媒体保留）。
+
+### 6.4 X 帖子单卡逻辑聚合（008）
+
+- 底层保持每张图片独立落盘于 `files/` 与独立 `items` 行（零 SQLite 迁移、不破坏对账/逐图 OCR/废纸篓，旧库既有拆卡数据自动生效）。
+- `internal/core/item_groups.go` 按 `SourceURL` 中的 `status/<tweet_id>`（或 `external_id` 推文 ID 前缀）派生内存分组键 `GroupKey`，通过 `GroupItems`、`GroupForItem`、`GroupMemberIDs` 聚合为单一帖子组卡；同步提供 `AddTagToGroup` / `RemoveTagFromGroup` / `UpdateGroupNote` / `UpdateGroupTitle` 与 `DeleteItemGroup`（整组删入废纸篓，打包为单条撤回批次供 `UndoLastDelete` 一次恢复）。
+- 主窗与刘海按组渲染（封面右上显示 `1/N` 与 `视频` 角标，侧栏计数按组去重，搜中任一成员还原完整组），检查器支持横排缩略图切图与分段「图中文字」，Quick Look 支持组内 `←/→` 翻页。
 
 ## 七、本地桥接服务与 SQLite V2（v0.2）
 

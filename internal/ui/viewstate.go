@@ -3,6 +3,8 @@ package appui
 import (
 	"path/filepath"
 	"slices"
+	"sort"
+	"strings"
 
 	"assetry/internal/core"
 )
@@ -164,6 +166,94 @@ func (v *ViewState) NotchFilteredItems(store *core.LibraryStore) []core.AssetIte
 	return v.projectFiltered(store, results)
 }
 
+// FilteredGroups 返回主窗口过滤后的组卡列表：搜中同组任一成员即还原该完整组卡。
+func (v *ViewState) FilteredGroups(store *core.LibraryStore) []core.ItemGroup {
+	if store == nil {
+		return nil
+	}
+	return v.groupsForFilteredHits(store, v.FilteredItems(store))
+}
+
+// NotchFilteredGroups 返回顶部面板过滤后的组卡列表：同组只呈现 1 张卡并保留完整成员。
+func (v *ViewState) NotchFilteredGroups(store *core.LibraryStore) []core.ItemGroup {
+	if store == nil {
+		return nil
+	}
+	return v.groupsForFilteredHits(store, v.NotchFilteredItems(store))
+}
+
+// groupsForFilteredHits 把命中成员列表按分组键去重，并从完整视图池还原对应完整 ItemGroup。
+func (v *ViewState) groupsForFilteredHits(store *core.LibraryStore, hits []core.AssetItem) []core.ItemGroup {
+	if len(hits) == 0 {
+		return nil
+	}
+	allGroups := core.GroupItems(v.Items(store))
+	byKey := make(map[string]core.ItemGroup, len(allGroups))
+	for _, g := range allGroups {
+		byKey[g.Key] = g
+	}
+	out := make([]core.ItemGroup, 0, len(hits))
+	seen := make(map[string]bool, len(hits))
+	for _, hit := range hits {
+		key := core.GroupKeyForItem(hit)
+		if key == "" {
+			key = hit.ID
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if full, ok := byKey[key]; ok {
+			out = append(out, full)
+			continue
+		}
+		if fallback := core.GroupItems([]core.AssetItem{hit}); len(fallback) > 0 {
+			out = append(out, fallback[0])
+		}
+	}
+	return out
+}
+
+// groupContainsItem 判断组卡内是否包含指定条目 ID（或组键本身）。
+func groupContainsItem(group core.ItemGroup, itemID string) bool {
+	if itemID == "" {
+		return false
+	}
+	if group.Key == itemID || group.Cover.ID == itemID {
+		return true
+	}
+	for _, member := range group.Members {
+		if member.ID == itemID {
+			return true
+		}
+	}
+	return false
+}
+
+// groupMemberIDs 返回组内全部成员 ID（封面在前）。
+func groupMemberIDs(group core.ItemGroup) []string {
+	ids := make([]string, 0, len(group.Members))
+	for _, m := range group.Members {
+		ids = append(ids, m.ID)
+	}
+	return ids
+}
+
+// groupTags 汇总组内去重后的标签列表（按首次出现顺序）。
+func groupTags(group core.ItemGroup) []string {
+	var tags []string
+	seen := make(map[string]bool)
+	for _, m := range group.Members {
+		for _, tag := range m.Tags {
+			if !seen[tag] {
+				seen[tag] = true
+				tags = append(tags, tag)
+			}
+		}
+	}
+	return tags
+}
+
 // projectFiltered 把 core 过滤结果映射到演练投影后的条目；演练关闭时原样返回。
 func (v *ViewState) projectFiltered(store *core.LibraryStore, results []core.AssetItem) []core.AssetItem {
 	if v.AnomalyMode == AnomalyNone {
@@ -188,9 +278,32 @@ func (v *ViewState) SelectedItem(store *core.LibraryStore) *core.AssetItem {
 	return firstItemByID(v.Items(store), v.SelectedItemID)
 }
 
+// SelectedGroup 返回当前选中条目所在的完整组卡；无选中或不在视图池中返回 nil。
+func (v *ViewState) SelectedGroup(store *core.LibraryStore) *core.ItemGroup {
+	return firstGroupByItemID(core.GroupItems(v.Items(store)), v.SelectedItemID)
+}
+
 // QuickLookItem 返回 Quick Look 悬浮大图对应的条目。
 func (v *ViewState) QuickLookItem(store *core.LibraryStore) *core.AssetItem {
 	return firstItemByID(v.Items(store), v.QuickLookItemID)
+}
+
+// QuickLookGroup 返回 Quick Look 悬浮大图对应的完整组卡。
+func (v *ViewState) QuickLookGroup(store *core.LibraryStore) *core.ItemGroup {
+	return firstGroupByItemID(core.GroupItems(v.Items(store)), v.QuickLookItemID)
+}
+
+func firstGroupByItemID(groups []core.ItemGroup, id string) *core.ItemGroup {
+	if id == "" {
+		return nil
+	}
+	for _, g := range groups {
+		if groupContainsItem(g, id) {
+			cp := g
+			return &cp
+		}
+	}
+	return nil
 }
 
 // ActiveOrganizeItem 返回整理小条对应的刚收容条目。
@@ -214,24 +327,52 @@ func firstItemByID(items []core.AssetItem, id string) *core.AssetItem {
 	return nil
 }
 
-// TotalCount 返回当前视图池总条数。
+// TotalCount 返回当前视图池按组去重后的总卡数。
 func (v *ViewState) TotalCount(store *core.LibraryStore) int {
-	return len(v.Items(store))
+	return len(core.GroupItems(v.Items(store)))
 }
 
-// UntaggedCount 返回当前未打标条目数。
+// UntaggedCount 返回当前按组去重后的未打标组数（组内任一成员有标签即视为已打标）。
 func (v *ViewState) UntaggedCount(store *core.LibraryStore) int {
-	return core.CountUntagged(v.Items(store))
+	n := 0
+	for _, g := range core.GroupItems(v.Items(store)) {
+		if len(groupTags(g)) == 0 {
+			n++
+		}
+	}
+	return n
 }
 
-// CountForKind 返回指定类型的资产数量。
+// CountForKind 返回指定类型的资产组数（按组封面类型计）。
 func (v *ViewState) CountForKind(store *core.LibraryStore, kind core.AssetKind) int {
-	return core.CountKind(v.Items(store), kind)
+	n := 0
+	for _, g := range core.GroupItems(v.Items(store)) {
+		if g.Cover.Kind == kind {
+			n++
+		}
+	}
+	return n
 }
 
-// AllTagsWithCounts 返回当前视图池的标签统计。
+// AllTagsWithCounts 返回当前视图池按组去重后的标签统计（同组多成员共享的标签只计 1 次）。
 func (v *ViewState) AllTagsWithCounts(store *core.LibraryStore) []core.TagCount {
-	return core.TagCounts(v.Items(store))
+	counts := make(map[string]int)
+	for _, g := range core.GroupItems(v.Items(store)) {
+		for _, tag := range groupTags(g) {
+			counts[tag]++
+		}
+	}
+	out := make([]core.TagCount, 0, len(counts))
+	for tag, cnt := range counts {
+		out = append(out, core.TagCount{Tag: tag, Count: cnt})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return strings.ToLower(out[i].Tag) < strings.ToLower(out[j].Tag)
+	})
+	return out
 }
 
 // CanUndoFromBanner 表示主窗口底部提示条当前是否应显示「撤回」按钮：
@@ -390,27 +531,45 @@ func (v *ViewState) AfterIngest(item core.AssetItem, fromNotch bool) {
 	}
 }
 
-// AfterItemRemoved 在删除成功后修正选中项、Quick Look 与整理小条。
+// AfterItemRemoved 在单条删除成功后修正选中项、Quick Look 与整理小条。
 func (v *ViewState) AfterItemRemoved(store *core.LibraryStore, id string, idxBefore int) {
-	if v.SelectedItemID == id {
-		items := store.Items()
-		if len(items) == 0 {
+	v.AfterGroupRemoved(store, []string{id}, idxBefore)
+}
+
+// AfterGroupRemoved 在整组删除成功后自动选中下一个组封面，并清理指向已删成员的 Quick Look 与整理小条。
+// 若存在部分成员删除失败而仍留在库中，这些成员不被视为已删，保留其选中/预览上下文。
+func (v *ViewState) AfterGroupRemoved(store *core.LibraryStore, removedIDs []string, groupIdxBefore int) {
+	removed := make(map[string]bool, len(removedIDs))
+	for _, id := range removedIDs {
+		if id == "" {
+			continue
+		}
+		if store != nil {
+			if _, exists := store.ItemByID(id); exists {
+				continue
+			}
+		}
+		removed[id] = true
+	}
+	if removed[v.SelectedItemID] {
+		groups := core.GroupItems(store.Items())
+		if len(groups) == 0 {
 			v.SelectedItemID = ""
 		} else {
-			next := idxBefore
+			next := groupIdxBefore
 			if next < 0 {
 				next = 0
 			}
-			if next >= len(items) {
-				next = len(items) - 1
+			if next >= len(groups) {
+				next = len(groups) - 1
 			}
-			v.SelectedItemID = items[next].ID
+			v.SelectedItemID = groups[next].Cover.ID
 		}
 	}
-	if v.QuickLookItemID == id {
+	if removed[v.QuickLookItemID] {
 		v.QuickLookItemID = ""
 	}
-	if v.NotchState.Kind == NotchOrganizeToast && v.NotchState.OrganizeItemID == id {
+	if v.NotchState.Kind == NotchOrganizeToast && removed[v.NotchState.OrganizeItemID] {
 		v.NotchState = NotchPresentationState{Kind: NotchExpanded}
 	}
 }
@@ -428,7 +587,7 @@ func (v *ViewState) AfterRelink(id string) {
 	v.relinkedInAnomalyIDs[id] = true
 }
 
-// SyncSelectionAfterReload 在库条目整体重读后修正选中项：能保留则保留，否则选第一条。
+// SyncSelectionAfterReload 在库条目整体重读后修正选中项：能保留则保留，否则选第一组封面。
 func (v *ViewState) SyncSelectionAfterReload(store *core.LibraryStore) {
 	items := store.Items()
 	for _, item := range items {
@@ -436,8 +595,9 @@ func (v *ViewState) SyncSelectionAfterReload(store *core.LibraryStore) {
 			return
 		}
 	}
-	if len(items) > 0 {
-		v.SelectedItemID = items[0].ID
+	groups := core.GroupItems(items)
+	if len(groups) > 0 {
+		v.SelectedItemID = groups[0].Cover.ID
 	} else {
 		v.SelectedItemID = ""
 	}
@@ -463,6 +623,19 @@ func indexOfItem(store *core.LibraryStore, id string) int {
 	}
 	for i, item := range store.Items() {
 		if item.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// indexOfGroup 返回条目所在组卡在 core 分组列表中的位置；不存在时为 -1。
+func indexOfGroup(store *core.LibraryStore, id string) int {
+	if store == nil || id == "" {
+		return -1
+	}
+	for i, g := range core.GroupItems(store.Items()) {
+		if groupContainsItem(g, id) {
 			return i
 		}
 	}

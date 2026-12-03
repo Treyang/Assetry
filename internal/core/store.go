@@ -29,6 +29,12 @@ type deletedSnapshot struct {
 	libraryRoot string
 }
 
+// deleteUndoEntry 是一次删除操作留下的撤回批次：
+// 单条删除只打包 1 个快照，整组删除把整组快照打包成同一批次，一次撤销即可整组恢复。
+type deleteUndoEntry struct {
+	items []*deletedSnapshot
+}
+
 // DeleteOutcome 描述一次删除请求的处理结果。
 type DeleteOutcome int
 
@@ -42,10 +48,12 @@ const (
 )
 
 // PendingInPlaceDelete 描述一条等待用户确认的 in_place 删除（删掉的是用户自己的文件）。
+// MemberIDs 非空且多于 1 项时表示这是一次整组删除（含库内原文件成员）。
 type PendingInPlaceDelete struct {
 	ItemID    string
 	Title     string
 	RelPath   string
+	MemberIDs []string
 	fromNotch bool
 }
 
@@ -106,7 +114,7 @@ type LibraryStore struct {
 	// 资产列表（事实数据；界面投影由调用方负责）
 	baseItems []AssetItem
 
-	deleteUndoStack []*deletedSnapshot
+	deleteUndoStack []deleteUndoEntry
 	// PendingInPlaceDelete 为等待用户确认的库内原文件删除（非 nil 时界面需展示确认提示）。
 	PendingInPlaceDelete *PendingInPlaceDelete
 
@@ -336,12 +344,30 @@ func (s *LibraryStore) clearDeleteUndoState() {
 	s.notifyMain(NoticeClearUndoBinding, "")
 }
 
-// lastDeleted 返回后进先出撤回栈顶的快照；没有删除记录时返回 nil。
+// lastDeleted 返回最近一次删除批次里最后删除的快照；栈为空时返回 nil。
+// 单条删除批次只有 1 个快照，返回值与旧版「最近一条删除」完全一致。
 func (s *LibraryStore) lastDeleted() *deletedSnapshot {
+	entry := s.lastUndoEntry()
+	if entry == nil || len(entry.items) == 0 {
+		return nil
+	}
+	return entry.items[len(entry.items)-1]
+}
+
+// lastUndoEntry 返回栈顶撤回批次；栈为空时返回 nil。
+func (s *LibraryStore) lastUndoEntry() *deleteUndoEntry {
 	if len(s.deleteUndoStack) == 0 {
 		return nil
 	}
-	return s.deleteUndoStack[len(s.deleteUndoStack)-1]
+	return &s.deleteUndoStack[len(s.deleteUndoStack)-1]
+}
+
+// pushUndoEntry 把一个删除批次的快照压入撤回栈。
+func (s *LibraryStore) pushUndoEntry(snapshots ...*deletedSnapshot) {
+	if len(snapshots) == 0 {
+		return
+	}
+	s.deleteUndoStack = append(s.deleteUndoStack, deleteUndoEntry{items: snapshots})
 }
 
 // Items 返回全部未删除条目的事实数据副本；界面展示投影由调用方负责。
@@ -416,6 +442,10 @@ func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []AssetItem
 	if err != nil {
 		s.reportSearchError(err, cacheKey)
 		return s.memorySearch(keywords)
+	}
+	// 命中行同样需要外部标识：界面按组卡展示搜索结果，缺了就会把同一帖拆回多张卡
+	if factsErr := ds.attachExternalFacts(ctx, items); factsErr != nil {
+		s.notifyMain(NoticeError, fmt.Sprintf("读取外部条目标识失败：%v（本次搜索结果可能按单条展示）", factsErr))
 	}
 	for i := range items {
 		s.decorateLoadedItem(&items[i])
@@ -874,6 +904,10 @@ func (s *LibraryStore) loadItems() ([]AssetItem, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 一并回填 external_id / external_meta 派生的媒体事实（组卡聚合与角标依赖它）
+	if err := ds.attachExternalFacts(ctx, items); err != nil {
+		return nil, err
+	}
 	// 重新加载即视为数据整体刷新：清空搜索缓存，避免旧库/旧数据的命中残留
 	s.invalidateSearchCache()
 	for i := range items {
@@ -1023,6 +1057,10 @@ func (s *LibraryStore) insertItemRecord(rec itemRecord) (AssetItem, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	ds := &dbStore{db: s.db}
+	// 本地收容条目不携带外部媒体序号：保持「未指定序号 = -1」的统一语义
+	if rec.item.ExternalSource == "" {
+		rec.item.MediaIndex = -1
+	}
 	saved, err := ds.insertItem(ctx, rec)
 	if err != nil {
 		return AssetItem{}, err
@@ -1377,6 +1415,34 @@ func (s *LibraryStore) RemoveTag(id, tag string) {
 	})
 }
 
+// AddTagToGroup 为组内全部成员追加标签（组卡编辑同步全组，逐成员走既有写库与 FTS 重建）。
+func (s *LibraryStore) AddTagToGroup(itemID, tag string) {
+	for _, id := range s.GroupMemberIDs(itemID) {
+		s.AddTag(id, tag)
+	}
+}
+
+// RemoveTagFromGroup 从组内全部成员移除标签。
+func (s *LibraryStore) RemoveTagFromGroup(itemID, tag string) {
+	for _, id := range s.GroupMemberIDs(itemID) {
+		s.RemoveTag(id, tag)
+	}
+}
+
+// UpdateGroupNote 把备注同步写到组内全部成员。
+func (s *LibraryStore) UpdateGroupNote(itemID, note string) {
+	for _, id := range s.GroupMemberIDs(itemID) {
+		s.UpdateNote(id, note)
+	}
+}
+
+// UpdateGroupTitle 把标题同步写到组内全部成员。
+func (s *LibraryStore) UpdateGroupTitle(itemID, title string) {
+	for _, id := range s.GroupMemberIDs(itemID) {
+		s.UpdateTitle(id, title)
+	}
+}
+
 // SetItemOCR 写入条目 OCR 状态、错误、尝试次数与正文（含 FTS 索引重建），供 OCR 队列/重试调用。
 func (s *LibraryStore) SetItemOCR(id string, ocr OCRStatus) error {
 	if s.IsLibraryReadOnly {
@@ -1468,6 +1534,44 @@ func (s *LibraryStore) DeleteItem(id string) DeleteOutcome {
 	return s.deleteItemNow(idx, false)
 }
 
+// DeleteItemGroup 删除整组素材：
+//   - 组内只有 1 个成员时直接委托 DeleteItem，单条删除的行为、文案与撤回 100% 不变；
+//   - 多成员组含 in_place 成员时先挂起待确认（PendingInPlaceDelete.MemberIDs），确认后整组删除；
+//   - 否则整组逐个移入系统废纸篓并软删除，成功的快照打包成同一条撤回记录，一次撤回整组恢复。
+func (s *LibraryStore) DeleteItemGroup(itemID string) DeleteOutcome {
+	members := s.GroupMemberIDs(itemID)
+	if len(members) == 0 {
+		return DeleteFailed
+	}
+	if len(members) == 1 {
+		return s.DeleteItem(itemID)
+	}
+
+	if s.IsLibraryReadOnly {
+		s.notifyMain(NoticeErrorClearingUndo, "当前库处于只读保护模式，删除操作已被拦截（可先从备份恢复或重新选择库）")
+		return DeleteFailed
+	}
+	if s.IsLibraryDisconnected || s.db == nil {
+		s.notifyMain(NoticeErrorClearingUndo, "当前库路径已失联，删除未执行；插回磁盘并点击「重新检测」后再试")
+		return DeleteFailed
+	}
+
+	// 组内含库内原文件（in_place）时整组一起等用户确认，绝不静默处理用户自己的文件
+	for _, id := range members {
+		item, ok := s.ItemByID(id)
+		if !ok || item.Storage != "in_place" || item.RelativePath == "" {
+			continue
+		}
+		s.PendingInPlaceDelete = &PendingInPlaceDelete{
+			ItemID: item.ID, Title: item.Title, RelPath: item.RelativePath, MemberIDs: members,
+		}
+		s.notifyMain(NoticeInfoClearingUndo, fmt.Sprintf("这组素材含库内原文件「%s」：确认后会把整组 %d 项移入系统废纸篓（稍后可撤回）", item.Title, len(members)))
+		return DeleteNeedsInPlaceConfirm
+	}
+	s.PendingInPlaceDelete = nil
+	return s.deleteGroupNow(members, false, true)
+}
+
 // ConfirmPendingInPlaceDelete 用户确认后执行 in_place 删除；无待确认项时返回 DeleteFailed。
 func (s *LibraryStore) ConfirmPendingInPlaceDelete() DeleteOutcome {
 	pending := s.PendingInPlaceDelete
@@ -1479,6 +1583,14 @@ func (s *LibraryStore) ConfirmPendingInPlaceDelete() DeleteOutcome {
 		return DeleteFailed
 	}
 	s.PendingInPlaceDelete = nil
+	// 含库内原文件成员的整组删除：确认后走同一套整组删除流程
+	if len(pending.MemberIDs) > 1 {
+		outcome := s.deleteGroupNow(pending.MemberIDs, false, !pending.fromNotch)
+		if outcome == DeletePerformed && pending.fromNotch {
+			s.notifyMain(NoticeClearUndoBinding, "")
+		}
+		return outcome
+	}
 	idx := slices.IndexFunc(s.baseItems, func(a AssetItem) bool { return a.ID == pending.ItemID })
 	if idx < 0 {
 		s.notifyMain(NoticeInfoClearingUndo, fmt.Sprintf("找不到待删除的条目「%s」，已取消", pending.Title))
@@ -1501,11 +1613,41 @@ func (s *LibraryStore) CancelPendingInPlaceDelete() {
 	s.notifyMain(NoticeInfoClearingUndo, "已取消删除，库内原文件未被改动")
 }
 
+// deleteRequest 描述一次单条删除的行为开关。
+type deleteRequest struct {
+	fromNotch  bool
+	recordUndo bool
+	// quiet 为 true 时不发单条成功 / 失败提示，由调用方（整组删除）统一汇报。
+	quiet bool
+}
+
+// deleteResult 是一次单条删除的结果；problem 是可直接展示的中文失败原因。
+type deleteResult struct {
+	snapshot *deletedSnapshot
+	outcome  DeleteOutcome
+	problem  string
+}
+
 // deleteItemNow 真正执行删除：先把文件移入废纸篓，再软删除数据库记录；任一步失败都保留现场。
 func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool, recordUndo ...bool) DeleteOutcome {
+	record := len(recordUndo) == 0 || recordUndo[0]
+	return s.deleteItemAt(idx, deleteRequest{fromNotch: fromNotch, recordUndo: record}).outcome
+}
+
+// deleteItemAt 是单条删除的唯一实现：单条删除与整组删除共用同一套文件 / 数据库处理；
+// quiet 时不发单条提示，把失败原因交回调用方统一汇报（整组删除据此如实汇总，不吞错）。
+func (s *LibraryStore) deleteItemAt(idx int, req deleteRequest) deleteResult {
+	// fail 构造失败结果：现场保留语义与提示文案和既有单条删除完全一致
+	fail := func(err error, preserved bool) deleteResult {
+		problem := deleteFailureText(err, preserved)
+		if !req.quiet {
+			s.notifyDeleteFailureText(problem, req.fromNotch)
+		}
+		return deleteResult{outcome: DeleteFailed, problem: problem}
+	}
+
 	if s.IsLibraryDisconnected || s.db == nil {
-		s.reportDeleteFailure(fmt.Errorf("当前库路径已失联"), true, fromNotch)
-		return DeleteFailed
+		return fail(fmt.Errorf("当前库路径已失联"), true)
 	}
 	item := s.baseItems[idx]
 	nowMs := s.nowFn().UnixMilli()
@@ -1516,33 +1658,29 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool, recordUndo ...bool
 
 	if item.RelativePath != "" {
 		if s.CurrentLocation == nil {
-			s.reportDeleteFailure(fmt.Errorf("库位置未知，无法定位文件"), true, fromNotch)
-			return DeleteFailed
+			return fail(fmt.Errorf("库位置未知，无法定位文件"), true)
 		}
 		absPath := filepath.Join(s.CurrentLocation.RootPath, filepath.FromSlash(item.RelativePath))
 		// 安全边界：只允许把库内文件移入废纸篓。按真实路径（解析符号链接后）重新校验，
 		// 链接指向库外的文件一律拒绝。
 		within, withinErr := RealPathWithinLibrary(*s.CurrentLocation, absPath)
 		if withinErr != nil {
-			s.reportDeleteFailure(fmt.Errorf("无法确认文件真实位置，已拒绝删除: %w", withinErr), true, fromNotch)
-			return DeleteFailed
+			return fail(fmt.Errorf("无法确认文件真实位置，已拒绝删除: %w", withinErr), true)
 		}
 		if !within {
-			s.reportDeleteFailure(fmt.Errorf("文件真实路径在库外（可能是符号链接），已拒绝删除: %s", absPath), true, fromNotch)
-			return DeleteFailed
+			return fail(fmt.Errorf("文件真实路径在库外（可能是符号链接），已拒绝删除: %s", absPath), true)
 		}
 		if _, statErr := os.Stat(absPath); statErr == nil {
 			path, trashErr := s.trash.MoveToTrash(absPath)
 			if trashErr != nil {
 				// 结果以系统调用返回为准：调用报错时不推断「文件已移动」，状态不明就中止
 				if _, stillThereErr := os.Stat(absPath); stillThereErr == nil {
-					s.reportDeleteFailure(fmt.Errorf("移入系统废纸篓失败: %w", trashErr), true, fromNotch)
+					return fail(fmt.Errorf("移入系统废纸篓失败: %w", trashErr), true)
 				} else if os.IsNotExist(stillThereErr) {
-					s.reportDeleteFailure(fmt.Errorf("移入系统废纸篓结果不明（系统报错: %v），原路径文件已消失，已中止删除且未做软删除，请到废纸篓确认文件位置", trashErr), false, fromNotch)
+					return fail(fmt.Errorf("移入系统废纸篓结果不明（系统报错: %v），原路径文件已消失，已中止删除且未做软删除，请到废纸篓确认文件位置", trashErr), false)
 				} else {
-					s.reportDeleteFailure(fmt.Errorf("移入系统废纸篓失败，且无法确认原文件状态: %v（检查错误: %v）", trashErr, stillThereErr), false, fromNotch)
+					return fail(fmt.Errorf("移入系统废纸篓失败，且无法确认原文件状态: %v（检查错误: %v）", trashErr, stillThereErr), false)
 				}
-				return DeleteFailed
 			}
 			fileMoved = true
 			if path == "" {
@@ -1556,8 +1694,7 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool, recordUndo ...bool
 			// 文件本就不在原位（已缺失）：只做软删除，由对账处理
 			fileWasMissing = true
 		} else {
-			s.reportDeleteFailure(fmt.Errorf("检查待删除文件失败: %w", statErr), true, fromNotch)
-			return DeleteFailed
+			return fail(fmt.Errorf("检查待删除文件失败: %w", statErr), true)
 		}
 	}
 
@@ -1569,30 +1706,28 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool, recordUndo ...bool
 			// 数据库写入失败：按文件实际状态回滚或如实报告，绝不声称现场完整
 			if trashPath != "" && trashedAbsPath != "" {
 				if putErr := s.trash.PutBack(trashPath, trashedAbsPath); putErr != nil {
-					s.reportDeleteFailure(fmt.Errorf("写入数据库失败: %w；文件回滚也失败: %v（文件仍在废纸篓: %s）", err, putErr, trashPath), false, fromNotch)
-					return DeleteFailed
+					return fail(fmt.Errorf("写入数据库失败: %w；文件回滚也失败: %v（文件仍在废纸篓: %s）", err, putErr, trashPath), false)
 				}
-				s.reportDeleteFailure(err, true, fromNotch)
+				return fail(err, true)
 			} else if fileMoved {
-				s.reportDeleteFailure(fmt.Errorf("写入数据库失败: %w；文件已移入废纸篓但系统未返回路径，当前位置不明", err), false, fromNotch)
+				return fail(fmt.Errorf("写入数据库失败: %w；文件已移入废纸篓但系统未返回路径，当前位置不明", err), false)
 			} else if fileWasMissing {
-				s.reportDeleteFailure(fmt.Errorf("写入数据库失败: %w（文件删除前就已缺失）", err), false, fromNotch)
-			} else {
-				s.reportDeleteFailure(err, true, fromNotch)
+				return fail(fmt.Errorf("写入数据库失败: %w（文件删除前就已缺失）", err), false)
 			}
-			return DeleteFailed
+			return fail(err, true)
 		}
 	}
 
+	libraryRoot := ""
+	if s.CurrentLocation != nil {
+		libraryRoot = s.CurrentLocation.RootPath
+	}
+	snap := &deletedSnapshot{
+		item: item, index: idx, relPath: item.RelativePath, trashPath: trashPath, libraryRoot: libraryRoot,
+	}
 	s.baseItems = slices.Delete(s.baseItems, idx, idx+1)
-	if len(recordUndo) == 0 || recordUndo[0] {
-		libraryRoot := ""
-		if s.CurrentLocation != nil {
-			libraryRoot = s.CurrentLocation.RootPath
-		}
-		s.deleteUndoStack = append(s.deleteUndoStack, &deletedSnapshot{
-			item: item, index: idx, relPath: item.RelativePath, trashPath: trashPath, libraryRoot: libraryRoot,
-		})
+	if req.recordUndo {
+		s.pushUndoEntry(snap)
 	}
 	s.invalidateSearchCache()
 
@@ -1600,11 +1735,68 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool, recordUndo ...bool
 		s.PendingInPlaceDelete = nil
 	}
 
-	msg := fmt.Sprintf("已移除「%s」", item.Title)
-	if trashPath != "" {
-		msg = fmt.Sprintf("已移除「%s」，文件已进系统废纸篓", item.Title)
-	} else if fileMoved {
-		msg = fmt.Sprintf("已移除「%s」；文件已移入废纸篓但系统未返回路径，撤回只能恢复条目信息", item.Title)
+	if !req.quiet {
+		msg := fmt.Sprintf("已移除「%s」", item.Title)
+		if trashPath != "" {
+			msg = fmt.Sprintf("已移除「%s」，文件已进系统废纸篓", item.Title)
+		} else if fileMoved {
+			msg = fmt.Sprintf("已移除「%s」；文件已移入废纸篓但系统未返回路径，撤回只能恢复条目信息", item.Title)
+		}
+		if req.fromNotch {
+			s.notifyNotch(NoticeInfo, msg)
+		} else {
+			s.notifyMain(NoticeDeleteSucceeded, msg)
+		}
+	}
+	return deleteResult{snapshot: snap, outcome: DeletePerformed}
+}
+
+// deleteGroupNow 逐个删除组内成员：每条成功删除的快照打包成同一条撤回记录，一次撤回整组恢复。
+// 失败的成员如实汇总进提示，已删成员仍然可撤回（绝不吞错，也不因个别失败丢掉整批）。
+func (s *LibraryStore) deleteGroupNow(memberIDs []string, fromNotch bool, recordUndo bool) DeleteOutcome {
+	order := make([]string, 0, len(memberIDs))
+	seen := make(map[string]bool, len(memberIDs))
+	for _, id := range memberIDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		order = append(order, id)
+	}
+
+	snaps := make([]*deletedSnapshot, 0, len(order))
+	problems := make([]string, 0, len(order))
+	for _, id := range order {
+		idx := slices.IndexFunc(s.baseItems, func(a AssetItem) bool { return a.ID == id })
+		if idx < 0 {
+			problems = append(problems, fmt.Sprintf("删除未完成：找不到条目「%s」", id))
+			continue
+		}
+		res := s.deleteItemAt(idx, deleteRequest{fromNotch: fromNotch, quiet: true})
+		if res.outcome != DeletePerformed {
+			problem := res.problem
+			if problem == "" {
+				problem = "删除未完成：原因不明"
+			}
+			problems = append(problems, problem)
+			continue
+		}
+		if res.snapshot != nil {
+			snaps = append(snaps, res.snapshot)
+		}
+	}
+
+	if len(snaps) == 0 {
+		s.notifyDeleteFailureText(strings.Join(problems, "；"), fromNotch)
+		return DeleteFailed
+	}
+	if recordUndo {
+		s.pushUndoEntry(snaps...)
+	}
+
+	msg := fmt.Sprintf("已删除整组素材（共 %d 项），可撤回", len(snaps))
+	if len(problems) > 0 {
+		msg = fmt.Sprintf("已删除整组素材中的 %d 项，%d 项未删除（%s）；已删项仍可撤回", len(snaps), len(problems), strings.Join(problems, "；"))
 	}
 	if fromNotch {
 		s.notifyNotch(NoticeInfo, msg)
@@ -1614,27 +1806,34 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool, recordUndo ...bool
 	return DeletePerformed
 }
 
-// reportDeleteFailure 把删除失败原因显式告诉用户（绝不静默吞错）。
-// preserved 表示文件与条目是否都还在原位；文件回滚失败或位置不明时不得声称「均已保留」。
-func (s *LibraryStore) reportDeleteFailure(err error, preserved bool, fromNotch bool) {
-	msg := fmt.Sprintf("删除未完成：%v", err)
+// deleteFailureText 组装删除失败提示：preserved 表示文件与条目是否都还在原位；
+// 文件回滚失败或位置不明时不得声称「均已保留」。
+func deleteFailureText(err error, preserved bool) string {
 	if preserved {
-		msg = fmt.Sprintf("删除未完成：%v（文件与条目均已保留）", err)
+		return fmt.Sprintf("删除未完成：%v（文件与条目均已保留）", err)
 	}
-	if fromNotch {
-		s.notifyNotch(NoticeInfo, msg)
-		return
-	}
-	s.notifyMain(NoticeErrorClearingUndo, msg)
+	return fmt.Sprintf("删除未完成：%v", err)
 }
 
-// UndoLastDelete 原样撤回最近一次删除：按后进先出逐条弹出本次启动内的删除记录，
+// notifyDeleteFailureText 按目标界面投放一条已组装好的删除失败提示（绝不静默吞错）。
+func (s *LibraryStore) notifyDeleteFailureText(text string, fromNotch bool) {
+	if fromNotch {
+		s.notifyNotch(NoticeInfo, text)
+		return
+	}
+	s.notifyMain(NoticeErrorClearingUndo, text)
+}
+
+// UndoLastDelete 原样撤回最近一次删除批次：按后进先出逐个恢复该批次全部成员，
 // 文件放回原相对路径（冲突加后缀），同 id、标签、备注、OCR 全部保留并重建 FTS 行。
+// 单条删除批次只有 1 个快照，返回值与既有行为完全一致；整组删除批次一次调用整组恢复。
+// 若批次里某个成员恢复失败，只把未恢复的快照留在栈顶（可重试），绝不静默丢弃。
 func (s *LibraryStore) UndoLastDelete() *AssetItem {
-	snap := s.lastDeleted()
-	if snap == nil {
+	entry := s.lastUndoEntry()
+	if entry == nil || len(entry.items) == 0 {
 		return nil
 	}
+	batch := entry.items
 
 	if s.IsLibraryReadOnly {
 		s.notifyMain(NoticeErrorClearingUndo, "当前库处于只读保护模式，撤回操作已被拦截（可先从备份恢复或重新选择库）")
@@ -1648,21 +1847,72 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 		s.notifyMain(NoticeUndoFailed, "撤回未完成：当前库位置或数据库不可用，请重新打开资产库后重试")
 		return nil
 	}
+
+	var primary *AssetItem
+	failures := make([]string, 0, len(batch))
+	failed := make(map[*deletedSnapshot]bool, len(batch))
+	// 逆序恢复：后删除的先恢复，与连续 Cmd+Z 的既有语义一致；
+	// 随迭代更新 primary，使整组恢复后优先返回最靠前（封面）成员。
+	for i := len(batch) - 1; i >= 0; i-- {
+		snap := batch[i]
+		restored, problem := s.restoreDeletedSnapshot(snap)
+		if problem != "" {
+			failed[snap] = true
+			failures = append(failures, problem)
+			continue
+		}
+		primary = restored
+	}
+
+	remaining := make([]*deletedSnapshot, 0, len(failed))
+	for _, snap := range batch {
+		if failed[snap] {
+			remaining = append(remaining, snap)
+		}
+	}
+	switch {
+	case len(remaining) == 0:
+		s.deleteUndoStack = s.deleteUndoStack[:len(s.deleteUndoStack)-1]
+	case len(remaining) == len(batch):
+		// 一条都没恢复：栈顶批次原样保留（快照指针不变），修好问题后可重试同一批
+	default:
+		s.deleteUndoStack[len(s.deleteUndoStack)-1] = deleteUndoEntry{items: remaining}
+	}
+
+	if len(failures) > 0 {
+		if len(batch) == 1 {
+			s.notifyMain(NoticeUndoFailed, "撤回未完成："+failures[0])
+			return nil
+		}
+		s.notifyMain(NoticeUndoFailed, fmt.Sprintf("撤回未完成：已恢复 %d 项、%d 项未恢复（%s），未恢复项仍可再撤回",
+			len(batch)-len(failures), len(failures), failures[0]))
+		return primary
+	}
+	if len(batch) == 1 && primary != nil {
+		s.notifyMain(NoticeUndoDone, fmt.Sprintf("已恢复「%s」", primary.Title))
+		return primary
+	}
+	s.notifyMain(NoticeUndoDone, fmt.Sprintf("已恢复整组素材（共 %d 项）", len(batch)))
+	return primary
+}
+
+// restoreDeletedSnapshot 按快照恢复单条已删除条目：文件先回原位，再恢复数据库记录；
+// 数据库恢复失败时把刚放回的文件重新移入废纸篓，避免留下无记录的孤儿文件。
+// 返回恢复后的条目与可直接展示的失败原因（空串表示成功）。
+func (s *LibraryStore) restoreDeletedSnapshot(snap *deletedSnapshot) (*AssetItem, string) {
 	if snap.libraryRoot != s.CurrentLocation.RootPath {
-		s.notifyMain(NoticeUndoFailed, "撤回未完成：删除记录不属于当前资产库，已中止文件恢复")
-		return nil
+		return nil, "删除记录不属于当前资产库，已中止文件恢复"
 	}
 
 	restored := cloneItem(snap.item)
 	restoredAtMs := s.nowFn().UnixMilli()
 
 	// 1. 文件先回原位（放回前校验父目录真实路径在库内；原路径被占时自动加后缀）
-	if snap.trashPath != "" && snap.relPath != "" && s.CurrentLocation != nil {
+	if snap.trashPath != "" && snap.relPath != "" {
 		desired := filepath.Join(s.CurrentLocation.RootPath, filepath.FromSlash(snap.relPath))
 		finalPath, err := restoreFileFromTrash(s.trash, *s.CurrentLocation, snap.trashPath, desired)
 		if err != nil {
-			s.notifyMain(NoticeUndoFailed, fmt.Sprintf("撤回未完成：无法把文件从废纸篓放回（%v），条目仍为已删除", err))
-			return nil
+			return nil, fmt.Sprintf("无法把文件从废纸篓放回（%v），条目仍为已删除", err)
 		}
 		restored.LocalFilePath = finalPath
 		restored.RelativePath = relPathFromRoot(*s.CurrentLocation, finalPath)
@@ -1678,18 +1928,15 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 		if err := ds.restoreItem(ctx, restored, restored.RelativePath, restoredAtMs); err != nil {
 			// 数据库恢复失败：把刚放回的文件重新移入废纸篓，避免留下无记录的孤儿文件。
 			rollbackMsg := s.rollbackRestoredFile(ds, snap, restored)
-			s.notifyMain(NoticeUndoFailed, fmt.Sprintf("撤回未完成：%v%s", err, rollbackMsg))
-			return nil
+			return nil, fmt.Sprintf("%v%s", err, rollbackMsg)
 		}
 	}
 
-	s.deleteUndoStack = s.deleteUndoStack[:len(s.deleteUndoStack)-1]
 	targetIdx := min(snap.index, len(s.baseItems))
 	s.baseItems = slices.Insert(s.baseItems, targetIdx, restored)
 	s.invalidateSearchCache()
-	s.notifyMain(NoticeUndoDone, fmt.Sprintf("已恢复「%s」", restored.Title))
 	cp := restored
-	return &cp
+	return &cp, ""
 }
 
 // rollbackRestoredFile 把撤回时已放回库内的文件重新移入废纸篓，并同步更新撤回快照与
