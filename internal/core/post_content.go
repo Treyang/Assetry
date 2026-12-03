@@ -54,7 +54,9 @@ func ParseExternalPost(item AssetItem) ExternalPostContent {
 		PublishedAt:  item.ExternalPublishedAt,
 		AltText:      item.ExternalAltText,
 	}
-	if strings.TrimSpace(item.Note) != "" {
+	// 仅当旧库缺少 ExternalPostText 时才从 Note 解析旧版 formatTweetNote 文本；
+	// 已有结构化 ExternalPostText 的新库绝不被用户事后写的个人备注覆盖正文。
+	if content.Text == "" && strings.TrimSpace(item.Note) != "" {
 		parsed := parseLegacyTweetNote(item.Note)
 		if content.AuthorName == "" {
 			content.AuthorName = parsed.AuthorName
@@ -62,11 +64,7 @@ func ParseExternalPost(item AssetItem) ExternalPostContent {
 		if content.AuthorHandle == "" {
 			content.AuthorHandle = parsed.AuthorHandle
 		}
-		// 若旧库缺少 ExternalPostText，直接取 Note 解析结果；
-		// 若用户在应用内编辑过 Note（与原快照不同），优先呈现编辑后的正文。
-		if content.Text == "" || (parsed.Text != "" && strings.TrimSpace(parsed.Text) != strings.TrimSpace(content.Text)) {
-			content.Text = parsed.Text
-		}
+		content.Text = parsed.Text
 		if content.QuotedAuthor == "" {
 			content.QuotedAuthor = parsed.QuotedAuthor
 		}
@@ -78,6 +76,52 @@ func ParseExternalPost(item AssetItem) ExternalPostContent {
 		}
 	}
 	return content
+}
+
+// ExtractUserPostNote 返回 X 帖子上用户手动写入的补充备注；
+// 若 Note 为空、或仍是自动入库生成的 formatTweetNote 脚手架（如「作者 (@handle)\n\n正文\n\n--- 引用 ---」），
+// 则返回空串，确保新入库与重启重开后的编辑草稿和展示口径完全一致。
+func ExtractUserPostNote(item AssetItem, post ExternalPostContent) string {
+	raw := strings.TrimSpace(item.Note)
+	if raw == "" {
+		return ""
+	}
+	if !post.IsPost {
+		return raw
+	}
+	// 旧库无结构化 ExternalPostText 时，Note 本身承载了原帖正文（已由 ParseExternalPost 解析展示），不重复作为个人备注。
+	if strings.TrimSpace(item.ExternalPostText) == "" {
+		return ""
+	}
+	// 与纯正文完全相同视为未额外备注
+	if raw == strings.TrimSpace(post.Text) {
+		return ""
+	}
+	// 识别同步入库时 formatTweetNote 拼出的作者+正文+引用脚手架，绝不把脚手架当作用户备注
+	parsed := parseLegacyTweetNote(raw)
+	if strings.TrimSpace(parsed.Text) == strings.TrimSpace(post.Text) &&
+		(parsed.AuthorHandle == "" || strings.EqualFold(parsed.AuthorHandle, strings.TrimSpace(post.AuthorHandle))) &&
+		(strings.TrimSpace(parsed.QuotedText) == "" || strings.TrimSpace(parsed.QuotedText) == strings.TrimSpace(post.QuotedText)) {
+		return ""
+	}
+	return raw
+}
+
+// ExtractGroupUserNote 返回组卡上用户手动写入的补充备注（封面优先，缺失时向同组成员查找）。
+func ExtractGroupUserNote(group ItemGroup) string {
+	post := ParseGroupPost(group)
+	if note := ExtractUserPostNote(group.Cover, post); note != "" {
+		return note
+	}
+	for _, m := range group.Members {
+		if m.ID == group.Cover.ID {
+			continue
+		}
+		if note := ExtractUserPostNote(m, post); note != "" {
+			return note
+		}
+	}
+	return ""
 }
 
 // parseLegacyTweetNote 还原旧版 browser-extension formatTweetNote 拼出的 note 文本：
@@ -278,7 +322,7 @@ func truncateDisplayText(s string) string {
 	if len(runes) <= budget {
 		return s
 	}
-	cut := runes[:budget]
+	cut := runes[:budget-1]
 	if !hasCJK {
 		for i := len(cut) - 1; i > 0; i-- {
 			if cut[i] == ' ' {

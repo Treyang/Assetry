@@ -1591,3 +1591,50 @@ func TestCallStopBeforeStartReturns500AndCancels(t *testing.T) {
 		t.Fatal("服务退出后闭包不应开始执行")
 	}
 }
+
+// TestHealthChallengeProofVerifiesPairedExtensionWithoutToken 验证 /v1/health?nonce 仅对已配对扩展返回
+// 基于 TokenSHA256 的身份证明，未配对扩展与无 nonce 请求不泄露任何证明信息。
+func TestHealthChallengeProofVerifiesPairedExtensionWithoutToken(t *testing.T) {
+	server := newTestServer(t, &fakeBackend{}, &fakeApprover{approve: true}, nil)
+	token, err := server.pairs.Add(testExtensionID, "assetry 扩展 (Chrome)")
+	if err != nil {
+		t.Fatalf("配对失败: %v", err)
+	}
+	nonce := "0123456789abcdef0123456789abcdef"
+
+	// 1. 已配对扩展带 nonce：返回正确 auth_proof
+	rec := doRequest(t, server, http.MethodGet, "/v1/health?nonce="+nonce, nil, requestOptions{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("health 应返回 200，实际 %d", rec.Code)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("解析 health 响应失败: %v", err)
+	}
+	wantProof, ok := server.pairs.HealthProof(testExtensionID, nonce)
+	if !ok || payload["auth_proof"] == "" || payload["auth_proof"] != wantProof {
+		t.Fatalf("auth_proof 不匹配: got=%q want=%q", payload["auth_proof"], wantProof)
+	}
+	// 核实公式与扩展侧完全一致：SHA256("assetry-health-v1:" + SHA256(token) + ":" + extID + ":" + nonce)
+	expectedFormula := hashToken("assetry-health-v1:" + hashToken(token) + ":" + testExtensionID + ":" + nonce)
+	if payload["auth_proof"] != expectedFormula {
+		t.Fatalf("auth_proof 与跨端约定公式不一致: got=%q want=%q", payload["auth_proof"], expectedFormula)
+	}
+
+	// 2. 未配对扩展带 nonce：不返回 auth_proof
+	unpairedOrigin := "chrome-extension://" + strings.Repeat("b", 32)
+	rec2 := doRequest(t, server, http.MethodGet, "/v1/health?nonce="+nonce, nil, requestOptions{origin: unpairedOrigin})
+	var payload2 map[string]string
+	_ = json.Unmarshal(rec2.Body.Bytes(), &payload2)
+	if payload2["auth_proof"] != "" {
+		t.Fatalf("未配对扩展不应收到 auth_proof: %+v", payload2)
+	}
+
+	// 3. 过短/非法 nonce：忽略，不返回 auth_proof
+	rec3 := doRequest(t, server, http.MethodGet, "/v1/health?nonce=short", nil, requestOptions{})
+	var payload3 map[string]string
+	_ = json.Unmarshal(rec3.Body.Bytes(), &payload3)
+	if payload3["auth_proof"] != "" {
+		t.Fatalf("非法 nonce 不应返回 auth_proof: %+v", payload3)
+	}
+}

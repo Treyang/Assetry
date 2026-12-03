@@ -1034,11 +1034,12 @@ func (a *AppController) renderInspector(c *ui.Context) {
 								})
 								if a.inspEditingPostNote {
 									nIn := ui.TextArea(c.Key("insp-note-"+group.Key), &a.inspNoteDraft).
-										FontSize(12).FillWidth().Height(120)
+										Placeholder("为这条帖子补充备注…").FontSize(12).FillWidth().Height(120)
 									if nIn.Changed() {
 										a.store.UpdateGroupNote(cover.ID, a.inspNoteDraft)
 									}
 								} else {
+									userNote := core.ExtractGroupUserNote(*group)
 									ui.Column(c).FillWidth().Padding(12).Gap(8).Radius(9).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
 										authorName := strings.TrimSpace(post.AuthorName)
 										handleLabel := "x.com"
@@ -1057,7 +1058,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 										bodyText := strings.TrimSpace(post.Text)
 										quotedText := strings.TrimSpace(post.QuotedText)
 										quotedAuthor := strings.TrimSpace(post.QuotedAuthor)
-										if bodyText == "" && quotedText == "" && quotedAuthor == "" {
+										if bodyText == "" && quotedText == "" && quotedAuthor == "" && userNote == "" {
 											ui.Text(c, "暂无帖子正文").FontSize(12).TextColor(ColorTextLight)
 										} else if bodyText != "" {
 											ui.Text(c, bodyText).FontSize(12).LineHeight(1.45).Wrap().Selectable().TextColor(ColorTextPrimary)
@@ -1082,6 +1083,13 @@ func (a *AppController) renderInspector(c *ui.Context) {
 														})
 													}
 												})
+											})
+										}
+										if userNote != "" {
+											ui.Box(c).FillWidth().Height(1).Background(ColorSidebarDivider)
+											ui.Column(c).FillWidth().Gap(3).Children(func() {
+												ui.Text(c, "备注").FontSize(10.5).Bold().TextColor(ColorTextMuted)
+												ui.Text(c, userNote).FontSize(11.5).LineHeight(1.4).Wrap().Selectable().TextColor(ColorTextSecondary)
 											})
 										}
 									})

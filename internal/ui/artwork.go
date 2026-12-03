@@ -326,7 +326,7 @@ func drawXPostTextCover(p *ui.Painter, r ui.Rect, handleLabel string, post core.
 	})
 }
 
-// xPostCoverExcerpt 从清洗后的正文（去链接、折叠空白）取前约 44 rune 的 1 句精炼微摘录（最多 2 行），
+// xPostCoverExcerpt 从清洗后的正文（去链接、折叠空白）取前约 32 rune 的 1 句精炼微摘录（稳保 ≤ 2 行），
 // 绝不塞 @handle 头行或整屏长文；正文为空或清洗后为空时回退到组卡展示标题。
 func xPostCoverExcerpt(post core.ExternalPostContent, group core.ItemGroup) string {
 	fields := strings.Fields(strings.TrimSpace(post.Text))
@@ -342,10 +342,10 @@ func xPostCoverExcerpt(post core.ExternalPostContent, group core.ItemGroup) stri
 		return core.DisplayTitleForGroup(group)
 	}
 	runes := []rune(text)
-	if len(runes) <= 44 {
+	if len(runes) <= 32 {
 		return text
 	}
-	return strings.TrimSpace(string(runes[:44])) + "…"
+	return strings.TrimSpace(string(runes[:31])) + "…"
 }
 
 func drawOCRBadge(p *ui.Painter, r ui.Rect) {

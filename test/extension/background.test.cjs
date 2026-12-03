@@ -386,19 +386,45 @@ test('41627 不可达时自动发现 41628 并更新存储', async () => {
   assert.equal(bg.storage.data.assetry_port, 41628);
 });
 
-test('多实例优先选鉴权就绪实例', async () => {
+const { createHash } = require('node:crypto');
+
+function makeHealthProof(token, extensionId, urlStr) {
+  const nonce = new URL(urlStr).searchParams.get('nonce') || '';
+  if (!nonce) return '';
+  const tokenHash = createHash('sha256').update(token).digest('hex');
+  return createHash('sha256').update(`assetry-health-v1:${tokenHash}:${extensionId}:${nonce}`).digest('hex');
+}
+
+test('多实例优先选鉴权就绪实例，且绝不向伪造端口泄露 Bearer Token', async () => {
+  const extId = 'a'.repeat(32);
+  const token = 'secret-pair-token';
   const bg = loadBackground({
-    storage: { assetry_port: 41627, assetry_token: 'tok', assetry_port_locked: false }
+    storage: { assetry_port: 41627, assetry_token: token, assetry_port_locked: false }
   });
+  const tokenSentPorts = [];
   bg.sandbox.fetch = makePortRoutingFetch(
     {
-      41630: async (url) => {
-        if (url.includes('/v1/health')) return jsonResponse(200, { app: 'assetry', protocol: 'v1' });
+      // 41627：旧 assetry 实例，已配对但库未挂载（验证不会卡死在首选端口）
+      41627: async (url, init) => {
+        if (init?.headers?.Authorization) tokenSentPorts.push(41627);
+        if (url.includes('/v1/health')) {
+          return jsonResponse(200, { app: 'assetry', protocol: 'v1', auth_proof: makeHealthProof(token, extId, url) });
+        }
         if (url.includes('/v1/status')) return jsonResponse(200, { library_status: 'unmounted' });
         throw new Error(`未预期的路径: ${url}`);
       },
-      41635: async (url) => {
+      // 41629：恶意伪造 /v1/health 服务（没有合法 auth_proof，绝不可收到 Token！）
+      41629: async (url, init) => {
+        if (init?.headers?.Authorization) tokenSentPorts.push(41629);
         if (url.includes('/v1/health')) return jsonResponse(200, { app: 'assetry', protocol: 'v1' });
+        throw new Error(`伪造端口不应收到 /v1/status: ${url}`);
+      },
+      // 41635：真正的已配对且 library_status === ready 实例
+      41635: async (url, init) => {
+        if (init?.headers?.Authorization) tokenSentPorts.push(41635);
+        if (url.includes('/v1/health')) {
+          return jsonResponse(200, { app: 'assetry', protocol: 'v1', auth_proof: makeHealthProof(token, extId, url) });
+        }
         if (url.includes('/v1/status')) return jsonResponse(200, { library_status: 'ready' });
         throw new Error(`未预期的路径: ${url}`);
       }
@@ -408,9 +434,46 @@ test('多实例优先选鉴权就绪实例', async () => {
     }
   );
 
-  const discovered = await bg.runAsync('discoverBridgePort({ preferredPort: 41627, token: "tok" })');
-  assert.equal(discovered, 41635, '应优先选 library_status === ready 的实例');
+  const discovered = await bg.runAsync(`discoverBridgePort({ preferredPort: 41627, token: "${token}" })`);
+  assert.equal(discovered, 41635, '即使首选端口 41627 在线但未挂载，也应择优已就绪的 41635');
   assert.equal(bg.storage.data.assetry_port, 41635);
+  assert.equal(tokenSentPorts.includes(41629), false, '未通过 auth_proof 校验的伪造端口绝不可收到 Bearer Token');
+});
+
+test('旧端口被其他 HTTP 服务占用返回 404 时自动发现新端口并重试成功', async () => {
+  const extId = 'a'.repeat(32);
+  const token = 'tok-404';
+  const bg = loadBackground({
+    storage: { assetry_port: 41627, assetry_token: token, assetry_port_locked: false }
+  });
+  bg.sandbox.fetch = makePortRoutingFetch(
+    {
+      41627: async () => jsonResponse(404, { error: 'not found from other app' }),
+      41628: async (url) => {
+        if (url.includes('/v1/health')) {
+          return jsonResponse(200, { app: 'assetry', protocol: 'v1', auth_proof: makeHealthProof(token, extId, url) });
+        }
+        if (url.includes('/v1/status')) {
+          return jsonResponse(200, { library_status: 'ready', library_name: '灵感库' });
+        }
+        throw new Error(`未预期的路径: ${url}`);
+      }
+    },
+    async () => {
+      throw new Error('ECONNREFUSED');
+    }
+  );
+
+  const healthRes = await bg.runAsync('bridgeFetch("/v1/health", { requireAuth: false, timeoutMs: 500, context: "health" })');
+  assert.equal(healthRes.ok, true, '41627 返回 404 时 health 应自动发现 41628 并成功');
+  assert.equal(bg.storage.data.assetry_port, 41628);
+
+  // 复位端口回 41627，测试非 /v1/health 的业务接口遇 404 同样自动发现并重试
+  bg.storage.data.assetry_port = 41627;
+  const statusRes = await bg.runAsync('bridgeFetch("/v1/status", { requireAuth: true, timeoutMs: 500, context: "status" })');
+  assert.equal(statusRes.ok, true, '41627 返回 404 时 /v1/status 应自动发现已验明身份的 41628 并成功');
+  assert.equal(statusRes.data.library_name, '灵感库');
+  assert.equal(bg.storage.data.assetry_port, 41628);
 });
 
 test('手动锁定端口不自动飘移', async () => {

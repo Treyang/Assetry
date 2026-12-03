@@ -428,6 +428,7 @@ func toCoreSyncBatch(batch bridge.SyncBatch) core.ExternalSyncBatch {
 				URL:          item.QuotedTweet.URL,
 				AuthorHandle: item.QuotedTweet.AuthorHandle,
 				AuthorName:   item.QuotedTweet.AuthorName,
+				Text:         item.QuotedTweet.Text,
 			}
 		}
 		if len(item.MediaItems) > 0 {

@@ -164,3 +164,97 @@ func TestStartBridgeServerDynamicPortAndExplicitConflict(t *testing.T) {
 		t.Fatalf("动态顺延成功后不应弹端口被占用警告: %q", ctrlDynamic.view.MainBannerToast)
 	}
 }
+
+// TestXPostBridgeSyncFreshVsReopenAndUserNoteConsistency 覆盖审查 B2/B3/B4 回归：
+// 1. B2：经 bridgeBackend.SyncBookmarks 同步含引用推文，新入库 QuotedText 与重启重开后完全一致；
+// 2. B3：纯文字 X 帖子新入库与重启重开后，编辑草稿（均为空、不含脚手架）与 primaryCopyText（均为纯正文）完全一致；
+// 3. B4：图片/文字帖写个人备注后，不覆盖 ParseExternalPost 原帖正文与摘要标题，详情页在帖子内容卡片底部单独展示备注。
+func TestXPostBridgeSyncFreshVsReopenAndUserNoteConsistency(t *testing.T) {
+	ctrl, libDir := newUITestController(t)
+	ctrl.bridge.dispatch = func(fn func()) { fn() }
+
+	tweetID := "2127818312345678999"
+	backend := &bridgeBackend{ctrl: ctrl}
+	call := bridge.NewCall()
+	res, err := backend.SyncBookmarks(call, bridge.SyncBatch{
+		Source: core.ExternalSourceXBookmark,
+		Tags:   []string{"x-bookmark"},
+		Items: []bridge.SyncItem{
+			{
+				ExternalSource: core.ExternalSourceXBookmark,
+				ExternalID:     tweetID,
+				TweetID:        tweetID,
+				Kind:           "note",
+				Name:           "X-demo-" + tweetID,
+				Text:           "原帖核心观点：本地优先才踏实",
+				Note:           "Demo (@demo)\n\n原帖核心观点：本地优先才踏实\n\n--- 引用 @quoted ---\n引用推文关键原话\nhttps://x.com/quoted/status/10001",
+				URL:            "https://x.com/demo/status/" + tweetID,
+				AuthorName:     "Demo",
+				AuthorHandle:   "demo",
+				QuotedTweet: &bridge.QuotedTweet{
+					AuthorHandle: "quoted",
+					Text:         "引用推文关键原话",
+					URL:          "https://x.com/quoted/status/10001",
+				},
+			},
+		},
+	})
+	if err != nil || res.Inserted != 1 {
+		t.Fatalf("bridgeBackend.SyncBookmarks 失败: res=%+v err=%v", res, err)
+	}
+
+	assertConsistent := func(phase string, c *AppController) {
+		t.Helper()
+		items := c.store.Items()
+		if len(items) != 1 {
+			t.Fatalf("[%s] 期望 1 条记录，实际 %d", phase, len(items))
+		}
+		g, ok := c.store.GroupForItem(items[0].ID)
+		if !ok {
+			t.Fatalf("[%s] 找不到组卡", phase)
+		}
+		post := core.ParseGroupPost(g)
+		if post.Text != "原帖核心观点：本地优先才踏实" {
+			t.Fatalf("[%s] 原帖正文不符: %q", phase, post.Text)
+		}
+		if post.QuotedText != "引用推文关键原话" {
+			t.Fatalf("[%s] 引用正文丢失（B2）: %q", phase, post.QuotedText)
+		}
+		if gotCopy := primaryCopyText(items[0]); gotCopy != "原帖核心观点：本地优先才踏实" {
+			t.Fatalf("[%s] primaryCopyText 不一致（B3）: %q", phase, gotCopy)
+		}
+		c.view.SelectedItemID = items[0].ID
+		c.syncInspectorGroupDrafts(&g)
+		if c.inspNoteDraft != "" {
+			t.Fatalf("[%s] 未手动备注时编辑草稿不应带脚手架（B3）: %q", phase, c.inspNoteDraft)
+		}
+	}
+
+	// 新入库状态
+	assertConsistent("fresh", ctrl)
+
+	// 模拟应用完全重启重开同一个 SQLite 库
+	ctrl.store.Close()
+	reopened := core.NewLibraryStore()
+	if !reopened.SelectDirectory(libDir, false) {
+		t.Fatalf("重启打开库失败: %s", reopened.OnboardingErrorMessage)
+	}
+	defer reopened.Close()
+	ctrl2 := &AppController{store: reopened, view: NewViewState(), bitmaps: newBitmapCache()}
+	assertConsistent("reopen", ctrl2)
+
+	// B4：写入用户个人备注后，原帖正文与摘要标题不被覆盖，且 ExtractGroupUserNote 返回个人备注
+	itemID := ctrl2.store.Items()[0].ID
+	ctrl2.store.UpdateGroupNote(itemID, "我的个人备注：周末参考")
+	g2, _ := ctrl2.store.GroupForItem(itemID)
+	postAfterNote := core.ParseGroupPost(g2)
+	if postAfterNote.Text != "原帖核心观点：本地优先才踏实" {
+		t.Fatalf("个人备注不应覆盖原帖正文（B4）: got %q", postAfterNote.Text)
+	}
+	if userNote := core.ExtractGroupUserNote(g2); userNote != "我的个人备注：周末参考" {
+		t.Fatalf("应准确提取用户个人备注: got %q", userNote)
+	}
+	if title := core.DisplayTitleForGroup(g2); strings.Contains(title, "我的个人备注") {
+		t.Fatalf("摘要标题不应被个人备注污染（B4）: got %q", title)
+	}
+}

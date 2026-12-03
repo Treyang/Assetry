@@ -68,6 +68,7 @@ type Server struct {
 	httpServer  *http.Server
 	port        int
 	dynamicPort bool
+	starting    bool
 
 	stopCh      chan struct{}
 	stopOnce    sync.Once
@@ -163,15 +164,22 @@ func applyOptionDefaults(opts *Options) {
 // 测试模式（Options.Port < 0）：由系统分配端口。
 func (s *Server) Start() error {
 	s.mu.Lock()
-	if s.httpServer != nil {
+	if s.httpServer != nil || s.starting {
 		s.mu.Unlock()
 		return errors.New("本地桥接服务已在运行")
 	}
+	s.starting = true
 	port := s.opts.Port
 	dynamicPort := s.dynamicPort
 	rangeStart := s.opts.PortRangeStart
 	rangeEnd := s.opts.PortRangeEnd
 	s.mu.Unlock()
+
+	clearStarting := func() {
+		s.mu.Lock()
+		s.starting = false
+		s.mu.Unlock()
+	}
 
 	var listener net.Listener
 	var actualPort int
@@ -181,12 +189,14 @@ func (s *Server) Start() error {
 	case dynamicPort:
 		listener, actualPort, err = listenDynamicPort(rangeStart, rangeEnd)
 		if err != nil {
+			clearStarting()
 			return err
 		}
 	case port > 0:
 		bind := fmt.Sprintf("127.0.0.1:%d", port)
 		listener, err = net.Listen("tcp", bind)
 		if err != nil {
+			clearStarting()
 			return fmt.Errorf("本地桥接端口 %d 被占用或无法监听: %w", port, err)
 		}
 		actualPort = port
@@ -194,6 +204,7 @@ func (s *Server) Start() error {
 		// port < 0：仅测试使用，由系统分配端口。
 		listener, err = net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
+			clearStarting()
 			return fmt.Errorf("本地桥接端口分配失败: %w", err)
 		}
 		if tcpAddr, ok := listener.Addr().(*net.TCPAddr); ok {
@@ -210,6 +221,7 @@ func (s *Server) Start() error {
 	}
 
 	s.mu.Lock()
+	s.starting = false
 	s.listener = listener
 	s.httpServer = httpServer
 	s.port = actualPort
@@ -320,10 +332,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !requireMethod(w, r, http.MethodGet) {
 			return
 		}
+		resp := map[string]string{"app": AppName, "protocol": ProtocolVersion}
 		if originPresent && s.pairs.HasExtension(extensionID) {
 			s.echoCORS(w, origin)
+			if nonce := strings.TrimSpace(r.URL.Query().Get("nonce")); nonce != "" {
+				if proof, ok := s.pairs.HealthProof(extensionID, nonce); ok {
+					resp["auth_proof"] = proof
+				}
+			}
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"app": AppName, "protocol": ProtocolVersion})
+		writeJSON(w, http.StatusOK, resp)
 	case "/v1/pair":
 		if !requireMethod(w, r, http.MethodPost) {
 			return

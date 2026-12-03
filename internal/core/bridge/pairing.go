@@ -144,6 +144,38 @@ func (s *PairingStore) Lookup(token string) (Pairing, bool) {
 	return found, hit
 }
 
+// HealthProof 为已配对扩展计算免明文令牌的 /v1/health 身份证明：
+// 使用落盘的 TokenHash 与随机 nonce 计算 SHA-256，防止扩展在多端口探测时向伪造服务泄露 Bearer Token。
+func (s *PairingStore) HealthProof(extensionID, nonce string) (string, bool) {
+	if !validHealthNonce(nonce) {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, pair := range s.pairs {
+		if pair.ExtensionID == extensionID {
+			sum := sha256.Sum256([]byte("assetry-health-v1:" + pair.TokenSHA256 + ":" + extensionID + ":" + nonce))
+			return hex.EncodeToString(sum[:]), true
+		}
+	}
+	return "", false
+}
+
+// validHealthNonce 校验健康探针质询 nonce：16~64 位安全 ASCII 字符。
+func validHealthNonce(nonce string) bool {
+	if len(nonce) < 16 || len(nonce) > 64 {
+		return false
+	}
+	for i := 0; i < len(nonce); i++ {
+		c := nonce[i]
+		isHexOrSafe := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '-' || c == '_'
+		if !isHexOrSafe {
+			return false
+		}
+	}
+	return true
+}
+
 // HasExtension 判断该扩展是否已配对（预检回显 ACAO 用）。
 func (s *PairingStore) HasExtension(extensionID string) bool {
 	s.mu.Lock()
