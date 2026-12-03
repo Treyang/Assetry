@@ -1,14 +1,18 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 // syncNoteTweetForTest 真实同步一条纯文字 X 推文，返回刚落库的条目。
@@ -719,5 +723,471 @@ func TestTitleLockPersistsAcrossReopen(t *testing.T) {
 	reloaded := s4FindItem(t, reopened, item.ID)
 	if !reloaded.TitleLocked || reloaded.Title != "手改并加锁的标题" {
 		t.Fatalf("重开库后应保留手改标题锁: %+v", reloaded)
+	}
+}
+
+// TestGroupAITitleStatusAggregatesAllMembers 覆盖 B4：多成员组的状态必须按全组聚合，
+// 不能拿首个非空值代表全组（否则「老成员 ready + 新并入成员 pending」会提前终止队列）。
+func TestGroupAITitleStatusAggregatesAllMembers(t *testing.T) {
+	cases := []struct {
+		name     string
+		statuses []string
+		want     string
+	}{
+		{name: "单成员 ready", statuses: []string{aiTitleStatusReady}, want: aiTitleStatusReady},
+		{name: "单成员 pending", statuses: []string{aiTitleStatusPending}, want: aiTitleStatusPending},
+		{name: "单成员空", statuses: []string{""}, want: ""},
+		{name: "ready+pending 不得算就绪", statuses: []string{aiTitleStatusReady, aiTitleStatusPending}, want: aiTitleStatusPending},
+		{name: "ready+空 不得算就绪", statuses: []string{aiTitleStatusReady, ""}, want: ""},
+		{name: "pending 优先于 failed", statuses: []string{aiTitleStatusFailed, aiTitleStatusPending}, want: aiTitleStatusPending},
+		{name: "processing 优先级最高", statuses: []string{aiTitleStatusReady, aiTitleStatusPending, aiTitleStatusProcessing}, want: aiTitleStatusProcessing},
+		{name: "failed 优先于全就绪判定", statuses: []string{aiTitleStatusReady, aiTitleStatusFailed}, want: aiTitleStatusFailed},
+		{name: "全部 ready 才算就绪", statuses: []string{aiTitleStatusReady, aiTitleStatusReady}, want: aiTitleStatusReady},
+		{name: "大写状态同样识别", statuses: []string{"READY", "Ready"}, want: aiTitleStatusReady},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			group := ItemGroup{Key: "x:1"}
+			for i, status := range tc.statuses {
+				group.Members = append(group.Members, AssetItem{ID: "a-" + strconv.Itoa(i+1), AITitleStatus: status})
+			}
+			if got := groupAITitleStatus(group); got != tc.want {
+				t.Fatalf("groupAITitleStatus(%v) = %q, want %q", tc.statuses, got, tc.want)
+			}
+		})
+	}
+	if got := groupAITitleStatus(ItemGroup{}); got != "" {
+		t.Fatalf("空组应返回空串: %q", got)
+	}
+}
+
+// TestAISummaryMultiMemberPartialReadyIsEnqueued 覆盖 B4 的队列影响：
+// 组内已有 ready 成员 + 新并入成员（pending/空）时，队列不得跳过该组。
+func TestAISummaryMultiMemberPartialReadyIsEnqueued(t *testing.T) {
+	harness := newAIChatTestServer(t, "多成员组补全后的统一标题")
+	store := newAISummaryTestStore(t, harness)
+
+	// 同一推文的两张图 → 同一个组卡（成员 0 为封面）
+	report, err := store.SyncExternalXBookmarks(ExternalSyncBatch{
+		Source: ExternalSourceXBookmark,
+		Items: []ExternalSyncItem{
+			{
+				ExternalID: "2020#0", TweetID: "2020", Kind: "image", Name: "X-bar-2020.png",
+				Text: "多图帖正文", URL: "https://x.com/bar/status/2020", AuthorHandle: "bar",
+				MediaIndex: intPtr(0), MediaTotal: 2,
+				Image: &ExternalImageInput{URL: "https://pbs.twimg.com/media/2020-0.png", FileName: "X-bar-2020.png", Bytes: s4PNGBytes()},
+			},
+			{
+				ExternalID: "2020#1", TweetID: "2020", Kind: "image", Name: "X-bar-2020-b.png",
+				Text: "多图帖正文", URL: "https://x.com/bar/status/2020", AuthorHandle: "bar",
+				MediaIndex: intPtr(1), MediaTotal: 2,
+				Image: &ExternalImageInput{URL: "https://pbs.twimg.com/media/2020-1.png", FileName: "X-bar-2020-b.png", Bytes: s4PNGBytes()},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("同步多图推文失败: %v", err)
+	}
+	if report.Inserted != 2 || report.Failed != 0 {
+		t.Fatalf("同步多图推文结果不符: %+v", report)
+	}
+	first := findItemByExternalID(t, store, "2020#0")
+	second := findItemByExternalID(t, store, "2020#1")
+	if first.ID == second.ID {
+		t.Fatalf("测试前提不成立：应落库两张图条目")
+	}
+	group := mustGroupForItem(t, store, first.ID)
+	if len(group.Members) != 2 {
+		t.Fatalf("测试前提不成立：应聚合出 2 成员组卡，实际 %d", len(group.Members))
+	}
+
+	// 模拟「老成员已就绪、新并入成员还没状态」：库与内存同时改写
+	readyID := group.Members[0].ID
+	staleID := group.Members[1].ID
+	for _, id := range []string{readyID, staleID} {
+		status := aiTitleStatusReady
+		if id == staleID {
+			status = ""
+		}
+		s5ExecSQL(t, store, `UPDATE items SET external_meta = ? WHERE id = ?`,
+			`{"ai_title_status":`+strconv.Quote(status)+`}`, parseDBID(id))
+	}
+	if !store.SelectDirectory(store.CurrentLocation.RootPath, false) {
+		t.Fatalf("重新加载测试库失败: %s", store.OnboardingErrorMessage)
+	}
+	reloaded := mustGroupForItem(t, store, readyID)
+	if got := groupAITitleStatus(reloaded); got == aiTitleStatusReady {
+		t.Fatalf("组内仍有未就绪成员时不得判定整组就绪")
+	}
+
+	progress, err := store.StartAISummaryBackfill()
+	if err != nil {
+		t.Fatalf("启动补生成失败: %v", err)
+	}
+	if progress.Total != 1 {
+		t.Fatalf("未全组就绪的组卡必须计入补生成: %+v", progress)
+	}
+	job, title, runErr := runOneAISummaryRound(t, store)
+	if runErr != nil {
+		t.Fatalf("生成标题失败: %v", runErr)
+	}
+	if title != "多成员组补全后的统一标题" {
+		t.Fatalf("生成的标题不符: %q", title)
+	}
+	if job.ItemID != readyID && job.ItemID != staleID {
+		t.Fatalf("任务条目应在该组内: %q", job.ItemID)
+	}
+	for _, id := range []string{readyID, staleID} {
+		updated := s4FindItem(t, store, id)
+		if updated.Title != "多成员组补全后的统一标题" || updated.AITitleStatus != aiTitleStatusReady {
+			t.Fatalf("成员 %s 应同步新标题与 ready 状态: title=%q status=%q", id, updated.Title, updated.AITitleStatus)
+		}
+	}
+	if got := groupAITitleStatus(mustGroupForItem(t, store, readyID)); got != aiTitleStatusReady {
+		t.Fatalf("补全后整组应就绪: %q", got)
+	}
+}
+
+// TestAISummaryCorruptGroupMetaAbortsWrite 覆盖 B3：组内 external_meta 损坏时明确报错，
+// 不得静默当成空对象把已有 title_locked 清掉。
+func TestAISummaryCorruptGroupMetaAbortsWrite(t *testing.T) {
+	harness := newAIChatTestServer(t, "损坏元信息下的标题")
+	store := newAISummaryTestStore(t, harness)
+	item := syncNoteTweetForTest(t, store, "2121", "external_meta 损坏的帖子正文")
+	dbID := parseDBID(item.ID)
+
+	job, ok, err := store.NextAISummaryJob()
+	if err != nil || !ok {
+		t.Fatalf("应领取到任务: ok=%v err=%v", ok, err)
+	}
+	s5ExecSQL(t, store, `UPDATE items SET external_meta = ? WHERE id = ?`, `{"title_locked":true, bad`, dbID)
+
+	ctx, cancel := store.AISummaryContext()
+	defer cancel()
+	title, runErr := store.RunAISummaryJob(ctx, job)
+	if runErr != nil {
+		t.Fatalf("生成标题失败: %v", runErr)
+	}
+	if err := store.CompleteAISummary(job, title, nil); err == nil {
+		t.Fatalf("external_meta 损坏时必须明确报错")
+	}
+	if got := queryText(t, store, `SELECT external_meta FROM items WHERE id = ?`, dbID); got != `{"title_locked":true, bad` {
+		t.Fatalf("损坏的 external_meta 必须原样保留: %q", got)
+	}
+	if got := s4FindItem(t, store, item.ID).Title; got == title {
+		t.Fatalf("写库失败时绝不能覆盖标题: %q", got)
+	}
+	if progress := store.AISummaryProgress(); progress.Running {
+		t.Fatalf("写库失败后进度不得永久卡在运行中: %+v", progress)
+	}
+}
+
+// TestAISummaryMidFlightSQLLockIsNeverOverwritten 覆盖 B3：在途 AI 期间通过 SQLite 直接加锁 +
+// 两个 worker 连续返回，必须既不覆盖标题也不抹掉 title_locked。
+func TestAISummaryMidFlightSQLLockIsNeverOverwritten(t *testing.T) {
+	harness := newAIChatTestServer(t, "AI 想写进去的标题")
+	store := newAISummaryTestStore(t, harness)
+	item := syncNoteTweetForTest(t, store, "2222", "在途期间被数据库直接加锁的帖子正文")
+	dbID := parseDBID(item.ID)
+
+	if _, err := store.StartAISummaryBackfill(); err != nil {
+		t.Fatalf("启动补生成失败: %v", err)
+	}
+	firstJob, ok, err := store.NextAISummaryJob()
+	if err != nil || !ok {
+		t.Fatalf("应领取到第一个任务: ok=%v err=%v", ok, err)
+	}
+	ctx, cancel := store.AISummaryContext()
+	title, runErr := store.RunAISummaryJob(ctx, firstJob)
+	cancel()
+	if runErr != nil {
+		t.Fatalf("生成标题失败: %v", runErr)
+	}
+
+	// 在途期间：另一条路径直接改库并加锁（模拟另一个进程/窗口手改标题）
+	s5ExecSQL(t, store, `UPDATE items SET name = ?, external_meta = ? WHERE id = ?`,
+		"数据库里手改的标题", `{"title_locked":true}`, dbID)
+
+	// 第一个 worker 回传：内存里还没加锁，写库前必须从数据库最新事实发现锁并中止
+	if err := store.CompleteAISummary(firstJob, title, nil); err != nil {
+		t.Fatalf("发现加锁后应静默丢弃结果而非报错: %v", err)
+	}
+	if got := queryText(t, store, `SELECT name FROM items WHERE id = ?`, dbID); got != "数据库里手改的标题" {
+		t.Fatalf("AI 绝不能覆盖数据库里手改的标题: %q", got)
+	}
+	if got := queryText(t, store, `SELECT external_meta FROM items WHERE id = ?`, dbID); !strings.Contains(got, `"title_locked":true`) {
+		t.Fatalf("AI 绝不能抹掉 title_locked: %q", got)
+	}
+	if !s4FindItem(t, store, item.ID).TitleLocked {
+		t.Fatalf("内存条目应同步为已加锁")
+	}
+
+	// 第二个 worker 连续返回：组卡已加锁，连任务都不该再被领取
+	if job, ok, err := store.NextAISummaryJob(); err != nil || ok {
+		t.Fatalf("已加锁组卡不应再被领取: ok=%v err=%v job=%+v", ok, err, job)
+	}
+	if err := store.CompleteAISummary(firstJob, "第二个 worker 的标题", nil); err != nil {
+		t.Fatalf("重复回传应被静默丢弃: %v", err)
+	}
+	if got := queryText(t, store, `SELECT name FROM items WHERE id = ?`, dbID); got != "数据库里手改的标题" {
+		t.Fatalf("重复回传也不得覆盖手改标题: %q", got)
+	}
+	if got := queryText(t, store, `SELECT external_meta FROM items WHERE id = ?`, dbID); !strings.Contains(got, `"title_locked":true`) {
+		t.Fatalf("重复回传也不得抹掉 title_locked: %q", got)
+	}
+}
+
+// TestAISummaryWriteFailureKeepsProgressHonest 覆盖 B3/B5：写库被注入失败时必须回写 failed、
+// 推进进度并结束 Running，不能把 processing 与「运行中」永久留在内存里。
+func TestAISummaryWriteFailureKeepsProgressHonest(t *testing.T) {
+	harness := newAIChatTestServer(t, "写库失败时不该落盘的标题")
+	store := newAISummaryTestStore(t, harness)
+	item := syncNoteTweetForTest(t, store, "2323", "写库失败测试的帖子正文")
+	originalTitle := s4FindItem(t, store, item.ID).Title
+
+	progress, err := store.StartAISummaryBackfill()
+	if err != nil || !progress.Running || progress.Total != 1 {
+		t.Fatalf("启动补生成失败: progress=%+v err=%v", progress, err)
+	}
+	job, ok, err := store.NextAISummaryJob()
+	if err != nil || !ok {
+		t.Fatalf("应领取到任务: ok=%v err=%v", ok, err)
+	}
+	ctx, cancel := store.AISummaryContext()
+	defer cancel()
+	title, runErr := store.RunAISummaryJob(ctx, job)
+	if runErr != nil {
+		t.Fatalf("生成标题失败: %v", runErr)
+	}
+
+	// 注入故障：任何把 name 改成 AI 标题的写库都失败（真实 SQLite 触发器，不打桩 core 逻辑）
+	s5ExecSQL(t, store, `CREATE TRIGGER ai_block_name BEFORE UPDATE OF name ON items
+WHEN NEW.name = '写库失败时不该落盘的标题'
+BEGIN SELECT RAISE(ABORT, '测试注入：写标题失败'); END`)
+
+	if err := store.CompleteAISummary(job, title, nil); err == nil {
+		t.Fatalf("写库失败时必须如实返回错误")
+	}
+	if got := s4FindItem(t, store, item.ID).Title; got != originalTitle {
+		t.Fatalf("写库失败不得改动标题: got %q want %q", got, originalTitle)
+	}
+	if got := s4FindItem(t, store, item.ID).AITitleStatus; got == aiTitleStatusProcessing {
+		t.Fatalf("写库失败后不得把成员永久留在 processing: %q", got)
+	}
+	after := store.AISummaryProgress()
+	if after.Running {
+		t.Fatalf("写库失败后进度必须收尾，不能永久 Running: %+v", after)
+	}
+	if after.Failed != 1 || after.LastError == "" {
+		t.Fatalf("写库失败应计入失败并记录原因: %+v", after)
+	}
+
+	// 失败状态已如实落库（failed 需手动/再次补生成才重试，不会自动重刷）
+	if got := s4FindItem(t, store, item.ID).AITitleStatus; got != aiTitleStatusFailed {
+		t.Fatalf("写库失败应记录 failed: %q", got)
+	}
+
+	// 数据库恢复后重新补生成即可再次领取并落盘
+	s5ExecSQL(t, store, `DROP TRIGGER ai_block_name`)
+	if _, err := store.StartAISummaryBackfill(); err != nil {
+		t.Fatalf("数据库恢复后重新补生成失败: %v", err)
+	}
+	if _, title, runErr := runOneAISummaryRound(t, store); runErr != nil || title != "写库失败时不该落盘的标题" {
+		t.Fatalf("数据库恢复后应能正常落盘: title=%q err=%v", title, runErr)
+	}
+	if got := s4FindItem(t, store, item.ID).Title; got != "写库失败时不该落盘的标题" {
+		t.Fatalf("数据库恢复后标题应更新: %q", got)
+	}
+}
+
+// TestAISummaryReadOnlyAndDisconnectedResetInFlight 覆盖 B5：只读 / 失联导致无法写库时，
+// 内存里的 processing 必须复位、进度必须结束，不能永久卡死。
+func TestAISummaryReadOnlyAndDisconnectedResetInFlight(t *testing.T) {
+	cases := []struct {
+		name  string
+		state func(*LibraryStore)
+		reset func(*LibraryStore)
+	}{
+		{name: "只读保护", state: func(s *LibraryStore) { s.IsLibraryReadOnly = true }, reset: func(s *LibraryStore) { s.IsLibraryReadOnly = false }},
+		{name: "库失联", state: func(s *LibraryStore) { s.IsLibraryDisconnected = true }, reset: func(s *LibraryStore) { s.IsLibraryDisconnected = false }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			harness := newAIChatTestServer(t, tc.name+"时的标题")
+			store := newAISummaryTestStore(t, harness)
+			item := syncNoteTweetForTest(t, store, "2424", tc.name+"场景下的帖子正文")
+			originalTitle := s4FindItem(t, store, item.ID).Title
+
+			if _, err := store.StartAISummaryBackfill(); err != nil {
+				t.Fatalf("启动补生成失败: %v", err)
+			}
+			job, ok, err := store.NextAISummaryJob()
+			if err != nil || !ok {
+				t.Fatalf("应领取到任务: ok=%v err=%v", ok, err)
+			}
+			ctx, cancel := store.AISummaryContext()
+			defer cancel()
+			title, runErr := store.RunAISummaryJob(ctx, job)
+			if runErr != nil {
+				t.Fatalf("生成标题失败: %v", runErr)
+			}
+			if got := s4FindItem(t, store, item.ID).AITitleStatus; got != aiTitleStatusProcessing {
+				t.Fatalf("领取后内存状态应为 processing: %q", got)
+			}
+
+			tc.state(store)
+			if err := store.CompleteAISummary(job, title, nil); err == nil {
+				t.Fatalf("%s 时应拒绝回写并如实报错", tc.name)
+			}
+			if got := s4FindItem(t, store, item.ID).AITitleStatus; got == aiTitleStatusProcessing {
+				t.Fatalf("%s 后内存不得永久停在 processing: %q", tc.name, got)
+			}
+			if progress := store.AISummaryProgress(); progress.Running {
+				t.Fatalf("%s 后进度必须收尾: %+v", tc.name, progress)
+			}
+			if got := s4FindItem(t, store, item.ID).Title; got != originalTitle {
+				t.Fatalf("%s 时标题不得变化: %q", tc.name, got)
+			}
+			tc.reset(store)
+		})
+	}
+}
+
+// TestAISummaryGenerationAdvancesOnReadOnlyOpenAndClose 覆盖 B5：
+// 只读打开 / 失联 / 关闭都必须推进 AI 队列代号，让旧结果彻底失去写库机会。
+func TestAISummaryGenerationAdvancesOnReadOnlyOpenAndClose(t *testing.T) {
+	harness := newAIChatTestServer(t, "代号推进测试标题")
+	store := newAISummaryTestStore(t, harness)
+	syncNoteTweetForTest(t, store, "2525", "代号推进测试的帖子正文")
+
+	before := store.aiSummaryGeneration()
+	store.Close()
+	if after := store.aiSummaryGeneration(); after <= before {
+		t.Fatalf("Close 必须推进 AI 队列代号: before=%d after=%d", before, after)
+	}
+	if progress := store.AISummaryProgress(); progress.Running {
+		t.Fatalf("Close 后进度必须结束: %+v", progress)
+	}
+
+	// 只读打开：另建一个 store 指向同一库，走 OpenInReadOnlyProtection
+	reopened := NewLibraryStore()
+	reopened.SetClock(func() time.Time { return time.Now() })
+	reopened.SetTrashService(newTempTrashService(t))
+	reopened.SetNotifier(newRecordNotifier())
+	t.Cleanup(func() { reopened.Close() })
+	if !reopened.SelectDirectory(store.CurrentLocation.RootPath, false) {
+		t.Fatalf("重开测试库失败: %s", reopened.OnboardingErrorMessage)
+	}
+	readOnlyBefore := reopened.aiSummaryGeneration()
+	reopened.closeDatabaseQuietly()
+	if !reopened.OpenInReadOnlyProtection() {
+		t.Fatalf("只读打开应成功")
+	}
+	if after := reopened.aiSummaryGeneration(); after <= readOnlyBefore {
+		t.Fatalf("只读打开必须推进 AI 队列代号: before=%d after=%d", readOnlyBefore, after)
+	}
+	if progress := reopened.AISummaryProgress(); progress.Running {
+		t.Fatalf("只读打开后进度必须结束: %+v", progress)
+	}
+
+	// 失联：同样要推进代号并结束进度
+	disconnected := NewLibraryStore()
+	disconnected.SetClock(func() time.Time { return time.Now() })
+	disconnected.SetTrashService(newTempTrashService(t))
+	disconnected.SetNotifier(newRecordNotifier())
+	t.Cleanup(func() { disconnected.Close() })
+	disconnected.enterDisconnectedState(NewLibraryLocation(t.TempDir()))
+	if progress := disconnected.AISummaryProgress(); progress.Running {
+		t.Fatalf("失联后进度必须结束: %+v", progress)
+	}
+}
+
+// TestAIGroupMetaCASRollsBackOnConcurrentChange 覆盖 B3 的「检查—写入窗口」封死：
+// 模拟读完全部元信息之后、真正写库之前被并发改过 external_meta，事务必须整体回滚、一条都不许落盘。
+func TestAIGroupMetaCASRollsBackOnConcurrentChange(t *testing.T) {
+	harness := newAIChatTestServer(t, "并发窗口测试标题")
+	store := newAISummaryTestStore(t, harness)
+	item := syncNoteTweetForTest(t, store, "2626", "并发窗口测试的帖子正文")
+	dbID := parseDBID(item.ID)
+	group := mustGroupForItem(t, store, item.ID)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	metas, raws, err := store.readAIGroupMetas(ctx, []int64{dbID})
+	if err != nil {
+		t.Fatalf("读取组元信息失败: %v", err)
+	}
+	if len(metas) != 1 {
+		t.Fatalf("应读到 1 条元信息: %+v", metas)
+	}
+	// 模拟并发写入：读完之后另一条路径改了 external_meta
+	concurrent := `{"title_locked":true,"note":"并发写入的内容"}`
+	s5ExecSQL(t, store, `UPDATE items SET external_meta = ? WHERE id = ?`, concurrent, dbID)
+
+	// 用读到的旧原串构造 CAS 事务：守卫必须发现不一致并让事务整体回滚
+	meta := metas[dbID]
+	meta["ai_title_status"] = aiTitleStatusReady
+	encoded, encErr := encodeExternalMeta(meta)
+	if encErr != nil {
+		t.Fatalf("序列化元信息失败: %v", encErr)
+	}
+	stmts := make([]sqlite.Statement, 0, 2)
+	guards := make(map[int]int64, 1)
+	stmts = appendMetaCAS(stmts, guards, dbID, casMetaStatement(dbID, encoded, raws[dbID]), raws[dbID])
+	_, txErr := store.db.Transaction(ctx, stmts)
+	if txErr == nil {
+		t.Fatalf("原值已被并发修改时 CAS 事务必须失败")
+	}
+	casErr, ok := translateMetaCASError(txErr, guards)
+	if !ok {
+		t.Fatalf("应识别为 CAS 冲突: %v", txErr)
+	}
+	if !strings.Contains(casErr.Error(), "并发修改") {
+		t.Fatalf("CAS 冲突错误文案不符: %v", casErr)
+	}
+	if got := queryText(t, store, `SELECT COALESCE(external_meta, '') FROM items WHERE id = ?`, dbID); got != concurrent {
+		t.Fatalf("CAS 冲突后不得留下半截写入: got %q want %q", got, concurrent)
+	}
+
+	// 再走一次真实的 applyAIGroupTitle：写库前的锁检查必须直接中止，绝不覆盖 name
+	if err := store.applyAIGroupTitle(group, "并发窗口测试标题", "test-model"); err == nil {
+		t.Fatalf("数据库已加锁时 applyAIGroupTitle 必须中止")
+	}
+	if got := queryText(t, store, `SELECT name FROM items WHERE id = ?`, dbID); got == "并发窗口测试标题" {
+		t.Fatalf("applyAIGroupTitle 绝不能写 items.name: %q", got)
+	}
+	if !s4FindItem(t, store, item.ID).TitleLocked {
+		t.Fatalf("内存条目应同步为已加锁")
+	}
+}
+
+// TestAISummaryClaimSkipsDBOnlyLock 覆盖 B3 的领取侧：加锁只落在数据库、内存还没同步时，
+// 队列必须按数据库事实跳过该组卡（否则会反复发请求、结果又永远被丢弃，队列原地打转）。
+func TestAISummaryClaimSkipsDBOnlyLock(t *testing.T) {
+	harness := newAIChatTestServer(t, "数据库加锁后的标题")
+	store := newAISummaryTestStore(t, harness)
+	// 先同步未加锁的、再同步要加锁的：新条目排在最前，保证领取时会先扫到「库里已加锁」那张
+	freeItem := syncNoteTweetForTest(t, store, "2828", "未加锁的帖子正文")
+	lockedItem := syncNoteTweetForTest(t, store, "2727", "只在数据库里加锁的帖子正文")
+
+	// 只改数据库：内存条目的 TitleLocked 仍为 false（保留 pending 状态，模拟「库里已排队 + 库里已加锁」）
+	s5ExecSQL(t, store, `UPDATE items SET external_meta = ? WHERE id = ?`,
+		`{"title_locked":true,"ai_title_status":"pending"}`, parseDBID(lockedItem.ID))
+	if s4FindItem(t, store, lockedItem.ID).TitleLocked {
+		t.Fatalf("测试前提不成立：内存条目此时不应已加锁")
+	}
+
+	job, ok, err := store.NextAISummaryJob()
+	if err != nil || !ok {
+		t.Fatalf("应能领取到未加锁组卡: ok=%v err=%v", ok, err)
+	}
+	if job.ItemID != freeItem.ID {
+		t.Fatalf("应跳过只在数据库里加锁的组卡: got %s want %s", job.ItemID, freeItem.ID)
+	}
+	if !s4FindItem(t, store, lockedItem.ID).TitleLocked {
+		t.Fatalf("领取时应把数据库的加锁事实同步到内存")
+	}
+	if got := queryText(t, store, `SELECT name FROM items WHERE id = ?`, parseDBID(lockedItem.ID)); got == "数据库加锁后的标题" {
+		t.Fatalf("被跳过的加锁组卡标题不得变化: %q", got)
 	}
 }

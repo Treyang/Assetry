@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -359,5 +360,245 @@ func TestThumbQueueSkipsLocalPlainLinks(t *testing.T) {
 	}
 	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(link.ID)); got != string(OCRStatusNotApplicable) {
 		t.Fatalf("普通链接应被校正为 not_applicable: got %q", got)
+	}
+}
+
+// TestThumbPosterRejectsNonImageBytes 覆盖 B6：封面下载结果不是真实图片（HTML 错误页 / JSON / 随机文本）
+// 时必须报错且绝不落盘成 ready 缩略图。
+func TestThumbPosterRejectsNonImageBytes(t *testing.T) {
+	bogus := map[string][]byte{
+		"HTML 错误页": []byte("<!DOCTYPE html><html><body>403 Forbidden</body></html>"),
+		"JSON 错误体": []byte(`{"errors":[{"message":"Not authorized"}]}`),
+		"随机文本":     []byte("this is definitely not an image payload"),
+		"截断的 RIFF": []byte("RIFF\x00\x00\x00\x00WEB"),
+	}
+	for name, payload := range bogus {
+		t.Run(name, func(t *testing.T) {
+			store := newTestLibraryStore(t)
+			loc := *store.CurrentLocation
+			item := syncVideoTweetForTest(t, store, "3030", "https://pbs.twimg.com/broken.jpg")
+			store.SetPosterFetcher((&posterFetchRecorder{runFn: func(ctx context.Context, posterURL, referer string) ([]byte, error) {
+				return payload, nil
+			}}).fetch)
+
+			job, ok, err := store.NextThumbJob()
+			if err != nil || !ok {
+				t.Fatalf("应领取到封面图任务: ok=%v err=%v", ok, err)
+			}
+			ctx, cancel := store.ThumbContext()
+			res, runErr := store.RunThumbJob(ctx, job)
+			cancel()
+			if runErr == nil {
+				t.Fatalf("非图片字节必须被拒绝，实际返回 ready=%+v", res)
+			}
+			if !strings.Contains(runErr.Error(), "有效图片") {
+				t.Fatalf("拒绝原因应说明不是有效图片: %v", runErr)
+			}
+			if strings.TrimSpace(res.Status) == "ready" {
+				t.Fatalf("非图片字节绝不能返回 ready: %+v", res)
+			}
+			if _, statErr := os.Stat(job.OutPath); !os.IsNotExist(statErr) {
+				t.Fatalf("被拒绝的字节绝不能落盘成 .tmp: %v", statErr)
+			}
+			if _, statErr := os.Stat(filepath.Join(loc.ThumbsDirPath(), item.ID+".jpg")); !os.IsNotExist(statErr) {
+				t.Fatalf("被拒绝的字节绝不能落盘成正式缩略图: %v", statErr)
+			}
+
+			// 走完失败兜底：首次回 pending 自动重试，第二次才 failed，且全程不展示缩略图
+			if err := store.CompleteThumb(job, res, runErr); err != nil {
+				t.Fatalf("失败回写不应报错: %v", err)
+			}
+			retryJob, ok, err := store.NextThumbJob()
+			if err != nil || !ok || retryJob.ItemID != item.ID {
+				t.Fatalf("首次失败应回 pending 自动重试: ok=%v err=%v", ok, err)
+			}
+			ctx2, cancel2 := store.ThumbContext()
+			res2, runErr2 := store.RunThumbJob(ctx2, retryJob)
+			cancel2()
+			if runErr2 == nil {
+				t.Fatalf("第二次仍应拒绝非图片字节")
+			}
+			if err := store.CompleteThumb(retryJob, res2, runErr2); err != nil {
+				t.Fatalf("第二次失败回写不应报错: %v", err)
+			}
+			failed := s4FindItem(t, store, item.ID)
+			if failed.ThumbStatus != OCRStatusFailed || failed.ThumbPath != "" {
+				t.Fatalf("非图片字节最终应 failed 且不展示缩略图: status=%q path=%q", failed.ThumbStatus, failed.ThumbPath)
+			}
+		})
+	}
+
+	// 真实图片字节仍然通过（PNG / JPEG / GIF / TIFF / WebP）
+	valid := map[string][]byte{
+		"PNG":  s4PNGBytes(),
+		"JPEG": {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F'},
+		"GIF":  []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00"),
+		"TIFF": {'I', 'I', 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00},
+		"WebP": []byte("RIFF\x24\x00\x00\x00WEBPVP8 \x18\x00\x00\x00"),
+	}
+	for name, payload := range valid {
+		if err := validateThumbImageBytes(payload); err != nil {
+			t.Fatalf("%s 图片字节应通过魔数校验: %v", name, err)
+		}
+	}
+}
+
+// TestThumbPosterStaleAfterSourceURLChange 覆盖 B6：UpdateSourceURL 改了地址后在途封面任务必须判为过期并重新排队。
+func TestThumbPosterStaleAfterSourceURLChange(t *testing.T) {
+	store := newTestLibraryStore(t)
+	loc := *store.CurrentLocation
+	item := syncVideoTweetForTest(t, store, "3131", "https://pbs.twimg.com/poster-3131.jpg")
+
+	fetcher := &posterFetchRecorder{}
+	store.SetPosterFetcher(fetcher.fetch)
+
+	job, ok, err := store.NextThumbJob()
+	if err != nil || !ok {
+		t.Fatalf("应领取到封面图任务: ok=%v err=%v", ok, err)
+	}
+	ctx, cancel := store.ThumbContext()
+	res, runErr := store.RunThumbJob(ctx, job)
+	cancel()
+	if runErr != nil {
+		t.Fatalf("下载封面图失败: %v", runErr)
+	}
+	if _, statErr := os.Stat(job.OutPath); statErr != nil {
+		t.Fatalf("测试前提不成立：应已写出 .tmp: %v", statErr)
+	}
+
+	// 在途期间用户改了来源地址：条目版本必须推进，旧结果被判为过期快照
+	before := store.itemRevision(item.ID)
+	store.UpdateSourceURL(item.ID, "https://x.com/foo/status/3131?ref=changed")
+	after := store.itemRevision(item.ID)
+	if after <= before {
+		t.Fatalf("UpdateSourceURL 必须推进条目版本: before=%d after=%d", before, after)
+	}
+
+	if err := store.CompleteThumb(job, res, nil); err != nil {
+		t.Fatalf("过期结果回写不应报错: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(loc.ThumbsDirPath(), item.ID+".jpg")); !os.IsNotExist(statErr) {
+		t.Fatalf("过期快照绝不能落成正式缩略图: %v", statErr)
+	}
+	if _, statErr := os.Stat(job.OutPath); !os.IsNotExist(statErr) {
+		t.Fatalf("过期快照的中转文件应被清掉: %v", statErr)
+	}
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusPending) {
+		t.Fatalf("过期快照应把条目放回 pending 重新排队: %q", got)
+	}
+	if next, ok, err := store.NextThumbJob(); err != nil || !ok || next.ItemID != item.ID {
+		t.Fatalf("条目应能被重新领取: ok=%v err=%v", ok, err)
+	} else if next.Revision <= job.Revision {
+		t.Fatalf("重新领取应分配更大的版本号: old=%d new=%d", job.Revision, next.Revision)
+	}
+}
+
+// TestThumbPosterStaleWhenPosterURLChanged 覆盖 B6：封面地址本身变了，在途任务同样必须过期。
+func TestThumbPosterStaleWhenPosterURLChanged(t *testing.T) {
+	store := newTestLibraryStore(t)
+	item := syncVideoTweetForTest(t, store, "3232", "https://pbs.twimg.com/poster-3232.jpg")
+	store.SetPosterFetcher((&posterFetchRecorder{}).fetch)
+
+	job, ok, err := store.NextThumbJob()
+	if err != nil || !ok {
+		t.Fatalf("应领取到封面图任务: ok=%v err=%v", ok, err)
+	}
+	ctx, cancel := store.ThumbContext()
+	res, runErr := store.RunThumbJob(ctx, job)
+	cancel()
+	if runErr != nil {
+		t.Fatalf("下载封面图失败: %v", runErr)
+	}
+
+	// 封面地址被同步流程改成新的：内存条目与数据库同时改写
+	idx := slices.IndexFunc(store.baseItems, func(a AssetItem) bool { return a.ID == item.ID })
+	if idx < 0 {
+		t.Fatalf("内存里找不到条目 %s", item.ID)
+	}
+	store.baseItems[idx].ExternalPosterURL = "https://pbs.twimg.com/poster-3232-new.jpg"
+	s5ExecSQL(t, store, `UPDATE items SET external_meta = ? WHERE id = ?`,
+		`{"poster_url":"https://pbs.twimg.com/poster-3232-new.jpg"}`, parseDBID(item.ID))
+
+	if err := store.CompleteThumb(job, res, nil); err != nil {
+		t.Fatalf("过期结果回写不应报错: %v", err)
+	}
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusPending) {
+		t.Fatalf("封面地址变化后旧结果应过期并重新排队: %q", got)
+	}
+}
+
+// TestThumbPosterFailureDoesNotShowErrorBanner 覆盖 A3：视频帖轻封面图最终失败时不弹主窗错误横幅，
+// 普通本地文件缩略图失败仍保持原有报错通知。
+func TestThumbPosterFailureDoesNotShowErrorBanner(t *testing.T) {
+	store := newTestLibraryStore(t)
+	item := syncVideoTweetForTest(t, store, "3333", "https://pbs.twimg.com/missing-3333.jpg")
+	store.SetPosterFetcher((&posterFetchRecorder{runFn: func(ctx context.Context, posterURL, referer string) ([]byte, error) {
+		return nil, errors.New("模拟：对方返回 HTTP 404")
+	}}).fetch)
+	resetNotices(t, store)
+
+	for attempt := 0; attempt < thumbMaxAttempts; attempt++ {
+		job, ok, err := store.NextThumbJob()
+		if err != nil || !ok {
+			t.Fatalf("第 %d 次应领取到封面图任务: ok=%v err=%v", attempt+1, ok, err)
+		}
+		ctx, cancel := store.ThumbContext()
+		res, runErr := store.RunThumbJob(ctx, job)
+		cancel()
+		if runErr == nil {
+			t.Fatalf("下载器报错时应返回错误")
+		}
+		if err := store.CompleteThumb(job, res, runErr); err != nil {
+			t.Fatalf("失败回写不应报错: %v", err)
+		}
+	}
+
+	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != OCRStatusFailed {
+		t.Fatalf("视频帖封面最终应 failed: %q", got)
+	}
+	if got := banner(t, store); got != "" {
+		t.Fatalf("视频帖封面失败不得弹主窗错误横幅: %q", got)
+	}
+	for _, notice := range noticesOf(t, store) {
+		if notice.Channel == NoticeChannelMain && notice.Kind == NoticeError {
+			t.Fatalf("视频帖封面失败不得发主窗错误通知: %+v", notice)
+		}
+	}
+
+	// 手动重试入口仍然保留
+	if err := store.RetryThumb(item.ID); err != nil {
+		t.Fatalf("视频帖封面失败后仍应可手动重试: %v", err)
+	}
+	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != OCRStatusPending {
+		t.Fatalf("手动重试应把条目放回 pending: %q", got)
+	}
+
+	// 对照：普通本地文件缩略图失败仍要报错（用独立库，避免与视频帖争抢队列）
+	localStore := newTestLibraryStore(t)
+	image := localStore.IngestImageBytes(s4PNGBytes(), ".png", false)
+	if image == nil {
+		t.Fatalf("测试图入库失败: %s", banner(t, localStore))
+	}
+	localStore.SetThumbClient(&s5ThumbClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
+		return OCRHelperResult{}, errors.New("模拟：Helper 崩溃")
+	}})
+	resetNotices(t, localStore)
+	for attempt := 0; attempt < thumbMaxAttempts; attempt++ {
+		job, ok, err := localStore.NextThumbJob()
+		if err != nil || !ok {
+			t.Fatalf("第 %d 次应领取到本地缩略图任务: ok=%v err=%v", attempt+1, ok, err)
+		}
+		ctx, cancel := localStore.ThumbContext()
+		res, runErr := localStore.RunThumbJob(ctx, job)
+		cancel()
+		if err := localStore.CompleteThumb(job, res, runErr); err != nil {
+			t.Fatalf("失败回写不应报错: %v", err)
+		}
+	}
+	if got := s4FindItem(t, localStore, image.ID).ThumbStatus; got != OCRStatusFailed {
+		t.Fatalf("本地缩略图最终应 failed: %q", got)
+	}
+	if !strings.Contains(banner(t, localStore), "缩略图生成失败") {
+		t.Fatalf("本地文件缩略图失败仍应弹主窗错误横幅: %q", banner(t, localStore))
 	}
 }

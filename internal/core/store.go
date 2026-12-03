@@ -309,6 +309,8 @@ func (s *LibraryStore) RestoreLastLibrary() LaunchRestoreOutcome {
 func (s *LibraryStore) enterDisconnectedState(loc LibraryLocation) {
 	s.clearDeleteUndoState()
 	s.closeDatabaseQuietly()
+	// 库失联：在飞的 AI 标题结果必须全部作废，进度立即结束，不能永久卡在「生成中」
+	s.invalidateAISummaryGeneration()
 	s.baseItems = nil
 	s.invalidateSearchCache()
 	s.CorruptState = DatabaseCorruptState{}
@@ -831,6 +833,9 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 	}
 	loc := *s.CurrentLocation
 	s.invalidateSearchCache()
+	// 只读打开同样是换库状态：推进 AI 队列代号并停止补生成进度，
+	// 否则写库模式下领取的 processing 任务会永久失去领取机会。
+	s.invalidateAISummaryGeneration()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -868,6 +873,8 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 // Close 关闭库：执行 WAL checkpoint、关闭连接并清空本次会话的撤回状态。
 func (s *LibraryStore) Close() {
 	s.clearDeleteUndoState()
+	// 关库要推进 AI 队列代号并结束进度：在飞结果一律作废，不把「生成中」留在界面
+	s.invalidateAISummaryGeneration()
 	s.closeDatabaseQuietly()
 }
 
@@ -1458,10 +1465,26 @@ func (s *LibraryStore) UpdateNote(id, note string) {
 }
 
 // UpdateSourceURL 更新来源 URL 并同步落库。
+// 来源地址是视频帖封面图任务的入参（PosterReferer）与任务判定依据：改地址必须推进条目版本，
+// 让仍在途的旧地址下载结果被判定为过期快照并重新排队。
 func (s *LibraryStore) UpdateSourceURL(id, rawURL string) {
+	trimmed := strings.TrimSpace(rawURL)
 	s.mutateItem(id, func(item *AssetItem) {
-		item.SourceURL = strings.TrimSpace(rawURL)
+		item.SourceURL = trimmed
 	})
+	if current, ok := s.itemByID(id); ok && strings.TrimSpace(current.SourceURL) == trimmed {
+		s.bumpItemRevision(id)
+	}
+}
+
+// itemByID 按条目 ID 取内存条目副本。
+func (s *LibraryStore) itemByID(id string) (AssetItem, bool) {
+	for i := range s.baseItems {
+		if s.baseItems[i].ID == id {
+			return s.baseItems[i], true
+		}
+	}
+	return AssetItem{}, false
 }
 
 // AddTag 为条目追加标签并同步落库（大小写不敏感去重）。
