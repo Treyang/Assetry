@@ -60,14 +60,16 @@ func (a *AppController) openSettingsView(section SettingsSectionKind) {
 }
 
 // syncSettingsAIDrafts 从 store 加载 AI 配置草稿；强制重置明文展开态以保护 API Key 不外露。
+// 当 force 为 false 且当前存在未保存草稿或正在编辑 Key 时，绝不静默覆盖用户输入。
 func (a *AppController) syncSettingsAIDrafts(force bool) {
-	if a.settingsAIDraftLoaded && !force {
+	if !force && a.settingsAIDraftLoaded && (a.settingsAIDirty || a.settingsAIEditingKey || a.isSettingsAIDraftModified()) {
 		return
 	}
 	cfg := core.DefaultAIConfig()
 	if a.store != nil {
 		cfg = a.store.AIConfig()
 	}
+	a.settingsAILoadedSnap = cfg
 	a.settingsAIEnabled = cfg.Enabled
 	a.settingsAIBaseURL = cfg.BaseURL
 	a.settingsAIModel = cfg.Model
@@ -79,7 +81,32 @@ func (a *AppController) syncSettingsAIDrafts(force bool) {
 	a.settingsAITimeoutText = strconv.Itoa(timeoutSec)
 	a.settingsAIShowKey = false
 	a.settingsAIEditingKey = false
+	a.settingsAIDirty = false
 	a.settingsAIDraftLoaded = true
+}
+
+// isSettingsAIDraftModified 判断当前设置页表单草稿是否偏离上次加载的已保存配置快照。
+func (a *AppController) isSettingsAIDraftModified() bool {
+	if !a.settingsAIDraftLoaded {
+		return false
+	}
+	snapTimeout := a.settingsAILoadedSnap.TimeoutSec
+	if snapTimeout <= 0 {
+		snapTimeout = 20
+	}
+	return a.settingsAIEnabled != a.settingsAILoadedSnap.Enabled ||
+		a.settingsAIBaseURL != a.settingsAILoadedSnap.BaseURL ||
+		a.settingsAIModel != a.settingsAILoadedSnap.Model ||
+		a.settingsAIAPIKey != a.settingsAILoadedSnap.APIKey ||
+		a.settingsAITimeoutText != strconv.Itoa(snapTimeout)
+}
+
+// isSettingsAIConfigExternallyChanged 判断底层已保存的 AI 配置是否已在外部发生变化。
+func (a *AppController) isSettingsAIConfigExternallyChanged() bool {
+	if !a.settingsAIDraftLoaded || a.store == nil {
+		return false
+	}
+	return a.store.AIConfig() != a.settingsAILoadedSnap
 }
 
 // buildDraftAIConfig 把当前设置页表单草稿组装成 core.AIConfig。
@@ -188,6 +215,24 @@ func (a *AppController) renderSettingsAISection(c *ui.Context) {
 			FontSize(12).Wrap().LineHeight(1.45).TextColor(ColorTextMuted)
 	})
 
+	if (a.settingsAIDirty || a.settingsAIEditingKey || a.isSettingsAIDraftModified()) && a.isSettingsAIConfigExternallyChanged() {
+		ui.Column(c.Key("settings-ai-external-change")).FillWidth().Padding(10, 12).Gap(8).Radius(10).
+			Background(ColorWarnBg).Border(1, ColorWarnBorder).AlignItems(ui.Start).Children(func() {
+			ui.Text(c, "检测到已保存的 AI 配置在外部发生变更，当前保留你的未保存编辑。").
+				FontSize(11.5).Wrap().LineHeight(1.4).TextColor(ColorWarnAccent)
+			reloadBtn := ui.Box(c.Key("settings-ai-reload-saved")).Padding(6, 12).Radius(7).
+				Background(ColorSurface).Border(1, ColorWarnBorder).Cursor(ui.CursorPointer)
+			if reloadBtn.Clicked() {
+				a.syncSettingsAIDrafts(true)
+				a.settingsAIStatusText = "已重新加载最新保存的 AI 配置"
+				a.settingsAIStatusIsErr = false
+			}
+			reloadBtn.Children(func() {
+				ui.Text(c, "重新加载已保存配置").FontSize(11.5).Bold().TextColor(ColorInk).NoWrap()
+			})
+		})
+	}
+
 	// 卡片 1：接口与模型配置
 	ui.Column(c.Key("settings-ai-card")).FillWidth().Padding(13, 15).Gap(10).Radius(12).
 		Background(ColorPaper).Border(1, ColorLine).Children(func() {
@@ -210,6 +255,7 @@ func (a *AppController) renderSettingsAISection(c *ui.Context) {
 				Background(toggleBg).Cursor(ui.CursorPointer)
 			if toggle.Clicked() {
 				a.settingsAIEnabled = !a.settingsAIEnabled
+				a.settingsAIDirty = true
 			}
 			toggle.Children(func() {
 				ui.Text(c, toggleLabel).FontSize(11.5).Bold().TextColor(toggleFg).NoWrap()
@@ -222,9 +268,12 @@ func (a *AppController) renderSettingsAISection(c *ui.Context) {
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			ui.Text(c, "接口地址（BaseURL）").FontSize(11.5).Bold().TextColor(ColorTextSecondary)
 			ui.Box(c).FillWidth().Padding(5, 10).Radius(8).Background(ColorSurface).Border(1, ColorLine).Children(func() {
-				ui.TextInput(c.Key("settings-ai-baseurl"), &a.settingsAIBaseURL).
+				baseInput := ui.TextInput(c.Key("settings-ai-baseurl"), &a.settingsAIBaseURL).
 					Placeholder("https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1").
 					FontSize(12).FillWidth()
+				if baseInput.Changed() {
+					a.settingsAIDirty = true
+				}
 			})
 		})
 
@@ -232,9 +281,12 @@ func (a *AppController) renderSettingsAISection(c *ui.Context) {
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			ui.Text(c, "模型名称（Model）").FontSize(11.5).Bold().TextColor(ColorTextSecondary)
 			ui.Box(c).FillWidth().Padding(5, 10).Radius(8).Background(ColorSurface).Border(1, ColorLine).Children(func() {
-				ui.TextInput(c.Key("settings-ai-model"), &a.settingsAIModel).
+				modelInput := ui.TextInput(c.Key("settings-ai-model"), &a.settingsAIModel).
 					Placeholder("deepseek-chat / qwen2.5:7b").
 					FontSize(12).FillWidth()
+				if modelInput.Changed() {
+					a.settingsAIDirty = true
+				}
 			})
 		})
 
@@ -295,6 +347,9 @@ func (a *AppController) renderSettingsAISection(c *ui.Context) {
 					if !a.settingsAIShowKey {
 						in.Password()
 					}
+					if in.Changed() {
+						a.settingsAIDirty = true
+					}
 				})
 			}
 		})
@@ -306,8 +361,11 @@ func (a *AppController) renderSettingsAISection(c *ui.Context) {
 				ui.Text(c, "默认 20 秒，允许范围 1~120 秒。").FontSize(10.5).TextColor(ColorTextMuted)
 			})
 			ui.Box(c).Width(92).Shrink(0).Padding(6, 10).Radius(8).Background(ColorSurface).Border(1, ColorLine).Children(func() {
-				ui.TextInput(c.Key("settings-ai-timeout"), &a.settingsAITimeoutText).
+				timeoutInput := ui.TextInput(c.Key("settings-ai-timeout"), &a.settingsAITimeoutText).
 					Placeholder("20").FontSize(12).FillWidth()
+				if timeoutInput.Changed() {
+					a.settingsAIDirty = true
+				}
 			})
 		})
 
