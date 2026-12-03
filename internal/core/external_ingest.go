@@ -510,6 +510,10 @@ func (s *LibraryStore) insertExternalRecord(rec itemRecord, source, externalID, 
 	s.bumpItemRevision(saved.ID)
 	s.baseItems = append([]AssetItem{saved}, s.baseItems...)
 	s.invalidateSearchCache()
+	// AI 已开启且配置合法时，新收藏夹组卡立即入队等后台异步出标题；未开启时这里是纯空操作。
+	if IsCollectionItem(saved) {
+		s.EnqueueNewCollectionAISummary([]string{saved.ID})
+	}
 	return saved, nil
 }
 
@@ -517,12 +521,13 @@ func (s *LibraryStore) insertExternalRecord(rec itemRecord, source, externalID, 
 func (d *dbStore) insertExternalItem(ctx context.Context, rec itemRecord, source, externalID, metaJSON string) (AssetItem, error) {
 	stmts := []sqlite.Statement{
 		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, external_source, external_id, external_meta)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
 				string(rec.item.Kind), nullableString(rec.storage), nullableString(rec.relPath), rec.name, nullableString(rec.ext),
 				rec.size, rec.mtime, nullableString(rec.sha256), nullableString(rec.sourcePath), nullableString(rec.url), nullableString(rec.body), nullableString(rec.item.Note),
 				rec.item.CreatedAt.UnixMilli(), rec.item.UpdatedAt.UnixMilli(),
 				string(rec.item.OCR.Kind), nullableString(rec.item.OCR.Error), rec.item.OCR.Attempts,
+				string(itemThumbStatusForInsert(rec.item)),
 				nullableString(source), nullableString(externalID), nullableString(metaJSON),
 			}},
 	}
@@ -565,7 +570,7 @@ SELECT (SELECT MAX(id) FROM items), (SELECT id FROM tags WHERE name = ?)`,
 	// 刚入库就在内存里带上与重启加载完全一致的媒体与帖子内容事实，避免「同步后」与「重开后」两个世界
 	rec.item.ExternalID = externalID
 	rec.item.MediaIndex, rec.item.HasExternalVideo = externalMediaFacts(externalID, metaJSON)
-	attachExternalContentFacts(&rec.item, metaJSON)
+	attachExternalMetaFacts(&rec.item, metaJSON)
 	return rec.item, nil
 }
 
@@ -936,6 +941,11 @@ func (s *LibraryStore) insertExternalXLink(item ExternalSyncItem, batch External
 		name = externalXDefaultName(item)
 	}
 	now := s.nowFn()
+	// 视频 / 动图帖有轻封面图地址时才排队拉缩略图；纯文字或普通链接帖不参与缩略图队列。
+	thumbStatus := OCRStatusNotApplicable
+	if strings.TrimSpace(item.PosterURL) != "" || firstMediaPosterURL(item.MediaItems) != "" {
+		thumbStatus = OCRStatusPending
+	}
 	asset := AssetItem{
 		Title:          name,
 		Kind:           AssetKindLink,
@@ -946,7 +956,7 @@ func (s *LibraryStore) insertExternalXLink(item ExternalSyncItem, batch External
 		AspectRatio:    1.38,
 		CreatedAt:      now,
 		UpdatedAt:      now,
-		ThumbStatus:    OCRStatusNotApplicable,
+		ThumbStatus:    thumbStatus,
 		ExternalSource: source,
 	}
 	rec := itemRecordFor(asset, "", "", name, "", nil, "", tweetURL, "")

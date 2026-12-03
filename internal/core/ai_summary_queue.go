@@ -1,0 +1,855 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+)
+
+// errAIConfigPathUnset 表示 UI 层还没注入 AI 配置文件路径：此时 AI 摘要一律视作未开启
+// （绝不隐式读写真实用户配置目录，保证单测与异常环境下零副作用）。
+var errAIConfigPathUnset = errors.New("尚未设置 AI 配置文件路径：请先在设置页保存 AI 标题摘要配置")
+
+// AI 标题摘要队列的状态值（写入已有 external_meta JSON 列，零表结构迁移）。
+const (
+	aiTitleStatusPending    = "pending"
+	aiTitleStatusProcessing = "processing"
+	aiTitleStatusReady      = "ready"
+	aiTitleStatusFailed     = "failed"
+)
+
+// AISummaryProgress 是一次「为已有帖子补生成摘要」的实时进度，供设置页展示。
+type AISummaryProgress struct {
+	Running   bool
+	Done      int
+	Total     int
+	Failed    int
+	LastError string
+}
+
+// AISummaryInput 是一条收藏夹组卡的只读输入快照：只含展示所需事实，绝不含任何凭证。
+type AISummaryInput struct {
+	// Platform 是平台标识（见 PlatformX 等常量）；空串表示未知平台。
+	Platform     string
+	AuthorName   string
+	AuthorHandle string
+	// Text 是原帖正文（非 X 平台退回备注或结构化 text 字段）。
+	Text string
+	// QuotedAuthor / QuotedText 是被引用内容的作者与正文。
+	QuotedAuthor string
+	QuotedText   string
+	// Note 是用户自己补写的备注（与正文区分开，供模型参考）。
+	Note string
+	// CurrentTitle 是当前展示标题（规则标题或用户手改标题），供模型参考。
+	CurrentTitle string
+	Tags         []string
+}
+
+// AISummaryJob 是一次已领取的 AI 标题摘要任务；由 NextAISummaryJob 产出，
+// 交给 worker 调 RunAISummaryJob，再把结果送回主线程交给 CompleteAISummary。
+type AISummaryJob struct {
+	// GroupKey 是组卡分组键（X 帖为 x:<tid>，普通条目为条目 ID）。
+	GroupKey string
+	// ItemID 是组卡封面成员 ID，回写时用它重新定位组卡。
+	ItemID string
+	// MemberIDs 是领取时刻的组内全部成员 ID 快照。
+	MemberIDs []string
+	// Model 是本次生成使用的模型名（成功后会写入 external_meta.ai_title_model）。
+	Model string
+	// Generation 是领取时的队列代号：配置变更、关闭、切库后旧结果一律作废。
+	Generation int64
+	// Input 是拼 prompt 用的只读输入快照。
+	Input AISummaryInput
+}
+
+// SetAIConfigPath 设置 AI 配置文件路径（生产启动由 UI 层注入 DefaultAIConfigPath 的结果）。
+// 未设置或传空字符串时 AI 摘要视作未开启：队列零任务、零网络，也绝不隐式读写真实用户配置目录。
+func (s *LibraryStore) SetAIConfigPath(path string) {
+	if s == nil {
+		return
+	}
+	s.aiConfigPath = strings.TrimSpace(path)
+}
+
+// SetAIClient 注入 AI 客户端（单测用替身）；nil 恢复默认的 OpenAI 兼容实现。
+func (s *LibraryStore) SetAIClient(c AIClient) {
+	if s == nil {
+		return
+	}
+	s.aiClient = c
+}
+
+// aiClientOrDefault 返回当前生效的 AI 客户端（未注入时使用 OpenAI 兼容实现）。
+func (s *LibraryStore) aiClientOrDefault() AIClient {
+	if s != nil && s.aiClient != nil {
+		return s.aiClient
+	}
+	return OpenAICompatClient{}
+}
+
+// aiConfigState 读取当前 AI 配置；未显式设置路径时返回 errAIConfigPathUnset（视为未开启）。
+// 配置文件损坏时返回明确错误（绝不静默当成「未开启」），调用方据此给出白话提示。
+func (s *LibraryStore) aiConfigState() (AIConfig, error) {
+	path := ""
+	if s != nil {
+		path = strings.TrimSpace(s.aiConfigPath)
+	}
+	if path == "" {
+		return DefaultAIConfig(), errAIConfigPathUnset
+	}
+	return LoadAIConfig(path)
+}
+
+// AIConfig 返回当前 AI 配置；配置不存在或读取失败时返回默认配置（关闭态）。
+// 需要把「配置损坏」如实暴露给用户时请用 UpdateAIConfig / StartAISummaryBackfill 的错误返回。
+func (s *LibraryStore) AIConfig() AIConfig {
+	cfg, err := s.aiConfigState()
+	if err != nil {
+		return DefaultAIConfig()
+	}
+	return cfg
+}
+
+// UpdateAIConfig 校验并原子保存 AI 配置，随后让在飞的旧任务作废（下次领取用新配置）。
+func (s *LibraryStore) UpdateAIConfig(cfg AIConfig) error {
+	path := ""
+	if s != nil {
+		path = strings.TrimSpace(s.aiConfigPath)
+	}
+	if path == "" {
+		return errAIConfigPathUnset
+	}
+	if err := SaveAIConfig(path, cfg); err != nil {
+		return err
+	}
+	// 配置换了：在飞的旧代号结果一律作废，processing 收回收待领取
+	s.invalidateAISummaryGeneration()
+	if s.db != nil && !s.IsLibraryReadOnly && !s.IsLibraryDisconnected {
+		if err := s.updateAIStatusRows(map[string]string{aiTitleStatusProcessing: aiTitleStatusPending}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TestAIConnection 用当前注入的客户端发一次最小请求，验证地址、模型与密钥是否可用。
+// 「测试连接」允许在开关未开时先测：只校验地址与模型，不要求 Enabled。
+func (s *LibraryStore) TestAIConnection(ctx context.Context, cfg AIConfig) (string, error) {
+	normalized := normalizeAIConfig(cfg)
+	if _, err := BuildChatCompletionsURL(normalized.BaseURL); err != nil {
+		return "", err
+	}
+	if normalized.Model == "" {
+		return "", fmt.Errorf("模型名称为空：请填写模型名，例如 qwen2.5:7b 或 gpt-4o-mini")
+	}
+	return s.aiClientOrDefault().TestConnection(ctx, normalized)
+}
+
+// AISummaryContext 返回带单条超时的 context，供 worker 在派发 AI 请求前调用。
+func (s *LibraryStore) AISummaryContext() (context.Context, context.CancelFunc) {
+	timeout := time.Duration(normalizeAIConfig(s.AIConfig()).TimeoutSec) * time.Second
+	return context.WithTimeout(context.Background(), timeout)
+}
+
+// validateAIConfigForUse 判断配置是否「够用」：未开启、地址非法或模型为空时一律视为不可用，
+// 队列据此保持零任务、零网络请求。
+func validateAIConfigForUse(cfg AIConfig) error {
+	if !cfg.Enabled {
+		return fmt.Errorf("AI 标题摘要未开启：请在设置里打开开关")
+	}
+	if _, err := BuildChatCompletionsURL(cfg.BaseURL); err != nil {
+		return err
+	}
+	if strings.TrimSpace(cfg.Model) == "" {
+		return fmt.Errorf("AI 模型名称为空：请填写模型名，例如 qwen2.5:7b 或 gpt-4o-mini")
+	}
+	return nil
+}
+
+// NextAISummaryJob 领取一条待生成的收藏夹组卡：把组内全部成员标记为 processing 并返回任务快照。
+// 未开启 AI、配置不完整、库只读/离线或没有 pending 组卡时返回 ok=false（绝不发起任何网络请求）。
+// 只在主线程调用；并发上限由调用方按 OCR 队列同款的「固定 2 个 worker」控制。
+func (s *LibraryStore) NextAISummaryJob() (AISummaryJob, bool, error) {
+	if s.IsLibraryDisconnected {
+		return AISummaryJob{}, false, fmt.Errorf("库路径已失联，AI 标题摘要队列暂停")
+	}
+	if s.db == nil {
+		return AISummaryJob{}, false, fmt.Errorf("数据库连接未建立，无法领取 AI 标题摘要任务")
+	}
+	if s.IsLibraryReadOnly {
+		return AISummaryJob{}, false, fmt.Errorf("当前库处于只读保护模式，AI 标题摘要任务领取已被拦截")
+	}
+	cfg, err := s.aiConfigState()
+	if err != nil {
+		if errors.Is(err, errAIConfigPathUnset) {
+			// 还没配置 AI：队列为空，不报错也不发请求
+			return AISummaryJob{}, false, nil
+		}
+		return AISummaryJob{}, false, fmt.Errorf("读取 AI 配置失败（未发起任何网络请求）: %w", err)
+	}
+	if err := validateAIConfigForUse(cfg); err != nil {
+		// 未开启或没配好：队列为空，不报错也不发请求
+		return AISummaryJob{}, false, nil
+	}
+	for _, group := range GroupItems(s.Items()) {
+		if !IsCollectionGroup(group) {
+			continue
+		}
+		if anyMemberTitleLocked(group) {
+			continue
+		}
+		if strings.ToLower(groupAITitleStatus(group)) != aiTitleStatusPending {
+			continue
+		}
+		job := buildAISummaryJob(group, cfg)
+		job.Generation = s.aiSummaryGeneration()
+		if err := s.writeAIGroupMeta(group, aiTitleStatusProcessing, "", ""); err != nil {
+			return AISummaryJob{}, false, err
+		}
+		return job, true, nil
+	}
+	return AISummaryJob{}, false, nil
+}
+
+// RunAISummaryJob 在 worker goroutine 中执行一次 AI 标题生成；不接触主线程状态。
+// 配置未开启/不完整时直接报错且不联网；结果必须回到主线程交给 CompleteAISummary。
+func (s *LibraryStore) RunAISummaryJob(ctx context.Context, job AISummaryJob) (string, error) {
+	cfg, err := s.aiConfigState()
+	if err != nil {
+		return "", fmt.Errorf("读取 AI 配置失败（未发起任何网络请求）: %w", err)
+	}
+	if err := validateAIConfigForUse(cfg); err != nil {
+		return "", err
+	}
+	if model := strings.TrimSpace(job.Model); model != "" {
+		cfg.Model = model
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(cfg.TimeoutSec)*time.Second)
+		defer cancel()
+	}
+	return s.aiClientOrDefault().SummarizeTitle(ctx, cfg, job.Input)
+}
+
+// CompleteAISummary 把 worker 回传的标题（或失败原因）写回组卡：
+//   - 结果代号过期（配置变更/关闭/切库）、组卡已删除、用户已手改锁定：直接丢弃，绝不覆盖；
+//   - 成功：同组全部成员改名并重建 FTS 行，external_meta 记 ready + 模型名、清错误；
+//   - 失败：只记 failed + 中文原因（不含明文 key），原规则标题原样保留。
+func (s *LibraryStore) CompleteAISummary(job AISummaryJob, title string, runErr error) error {
+	if job.Generation == 0 || job.Generation != s.aiSummaryGeneration() {
+		// 过期或缺失代号：配置已变更、补生成已停止、库已关闭或已切库，本次结果一律作废
+		return nil
+	}
+	if s.IsLibraryDisconnected {
+		return fmt.Errorf("库路径已失联，AI 标题结果未写入")
+	}
+	if s.db == nil {
+		return fmt.Errorf("数据库连接未建立，AI 标题结果未写入")
+	}
+	if s.IsLibraryReadOnly {
+		return fmt.Errorf("当前库处于只读保护模式，无法写入 AI 标题结果")
+	}
+	if strings.TrimSpace(job.ItemID) == "" {
+		return fmt.Errorf("AI 标题结果缺少条目 id，无法回写")
+	}
+
+	group, ok := s.GroupForItem(job.ItemID)
+	if !ok {
+		// 组卡已被删除：没有可落的对象，直接丢弃且不写任何其它条目
+		s.advanceAISummaryProgress(true, "")
+		return nil
+	}
+	if anyMemberTitleLocked(group) {
+		// 用户在生成期间手改了标题：本次结果绝不覆盖，状态回到「未排队」
+		if err := s.writeAIGroupMeta(group, "", "", ""); err != nil {
+			return err
+		}
+		s.advanceAISummaryProgress(true, "")
+		return nil
+	}
+
+	if runErr != nil {
+		message := sanitizeAIErrorMessage(runErr, s.AIConfig().APIKey)
+		if err := s.writeAIGroupMeta(group, aiTitleStatusFailed, "", message); err != nil {
+			return err
+		}
+		s.advanceAISummaryProgress(false, message)
+		return nil
+	}
+
+	newTitle := strings.TrimSpace(title)
+	if newTitle == "" {
+		message := "AI 返回了空标题，已保留原规则标题"
+		if err := s.writeAIGroupMeta(group, aiTitleStatusFailed, "", message); err != nil {
+			return err
+		}
+		s.advanceAISummaryProgress(false, message)
+		return nil
+	}
+
+	model := strings.TrimSpace(job.Model)
+	if model == "" {
+		model = s.AIConfig().Model
+	}
+	if err := s.applyAIGroupTitle(group, newTitle, model); err != nil {
+		return err
+	}
+	s.advanceAISummaryProgress(true, "")
+	return nil
+}
+
+// EnqueueNewCollectionAISummary 把新入库的收藏夹组卡标记为待生成（AI 未开启或配置不合法时是纯空操作）。
+// 只写 external_meta 的排队状态，不发起任何网络请求，热路径零延迟。
+func (s *LibraryStore) EnqueueNewCollectionAISummary(itemIDs []string) {
+	if s == nil || len(itemIDs) == 0 {
+		return
+	}
+	if s.db == nil || s.IsLibraryReadOnly || s.IsLibraryDisconnected {
+		return
+	}
+	cfg, err := s.aiConfigState()
+	if err != nil || validateAIConfigForUse(cfg) != nil {
+		return
+	}
+	interested := make(map[string]bool, len(itemIDs))
+	for _, id := range itemIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			interested[trimmed] = true
+		}
+	}
+	if len(interested) == 0 {
+		return
+	}
+	for _, group := range GroupItems(s.Items()) {
+		if !IsCollectionGroup(group) {
+			continue
+		}
+		hit := false
+		for _, member := range group.Members {
+			if interested[member.ID] {
+				hit = true
+				break
+			}
+		}
+		if !hit || anyMemberTitleLocked(group) {
+			continue
+		}
+		status := strings.ToLower(groupAITitleStatus(group))
+		if status == aiTitleStatusReady || status == aiTitleStatusPending || status == aiTitleStatusProcessing {
+			continue
+		}
+		if err := s.writeAIGroupMeta(group, aiTitleStatusPending, "", ""); err != nil {
+			s.notifyMain(NoticeError, fmt.Sprintf("AI 标题摘要排队失败：%v", err))
+		}
+	}
+}
+
+// StartAISummaryBackfill 为当前库里「归属收藏夹、未加 title_locked、且 ai_title_status != ready」的组卡排队，
+// 返回总计与实时进度。只写 external_meta 排队状态，不联网。
+func (s *LibraryStore) StartAISummaryBackfill() (AISummaryProgress, error) {
+	if s.IsLibraryDisconnected {
+		return AISummaryProgress{}, fmt.Errorf("当前库路径已失联，无法补生成 AI 标题")
+	}
+	if s.db == nil {
+		return AISummaryProgress{}, fmt.Errorf("数据库连接未建立，无法补生成 AI 标题")
+	}
+	if s.IsLibraryReadOnly {
+		return AISummaryProgress{}, fmt.Errorf("当前库处于只读保护模式，无法补生成 AI 标题")
+	}
+	cfg, err := s.aiConfigState()
+	if err != nil {
+		return AISummaryProgress{}, fmt.Errorf("读取 AI 配置失败（未发起任何网络请求）: %w", err)
+	}
+	if err := validateAIConfigForUse(cfg); err != nil {
+		return AISummaryProgress{}, err
+	}
+	if current := s.AISummaryProgress(); current.Running {
+		return current, fmt.Errorf("AI 标题补生成已在进行中：已完成 %d / 总计 %d，可先点停止", current.Done+current.Failed, current.Total)
+	}
+
+	total := 0
+	for _, group := range GroupItems(s.Items()) {
+		if !IsCollectionGroup(group) || anyMemberTitleLocked(group) {
+			continue
+		}
+		status := strings.ToLower(groupAITitleStatus(group))
+		if status == aiTitleStatusReady {
+			continue
+		}
+		total++
+		if status == aiTitleStatusPending || status == aiTitleStatusProcessing {
+			// 已在队列里的组卡只需计入总数，避免重复写库
+			continue
+		}
+		if err := s.writeAIGroupMeta(group, aiTitleStatusPending, "", ""); err != nil {
+			return AISummaryProgress{}, err
+		}
+	}
+
+	s.aiMu.Lock()
+	s.aiGeneration++
+	s.aiProgress = AISummaryProgress{Running: total > 0, Total: total}
+	s.aiMu.Unlock()
+	return s.AISummaryProgress(), nil
+}
+
+// StopAISummaryBackfill 停止补生成：作废在飞结果，并把排队中的状态清空，队列立即停摆。
+func (s *LibraryStore) StopAISummaryBackfill() {
+	s.invalidateAISummaryGeneration()
+	if s == nil || s.db == nil || s.IsLibraryReadOnly || s.IsLibraryDisconnected {
+		return
+	}
+	if err := s.updateAIStatusRows(map[string]string{
+		aiTitleStatusPending:    "",
+		aiTitleStatusProcessing: "",
+	}); err != nil {
+		s.notifyMain(NoticeError, fmt.Sprintf("停止 AI 标题补生成时清理队列失败：%v", err))
+	}
+}
+
+// AISummaryProgress 返回当前补生成进度快照。
+func (s *LibraryStore) AISummaryProgress() AISummaryProgress {
+	if s == nil {
+		return AISummaryProgress{}
+	}
+	s.aiMu.Lock()
+	defer s.aiMu.Unlock()
+	return s.aiProgress
+}
+
+// ResetInterruptedAISummary 在可写打开库时把上次进程遗留的 processing 收回收待领取；
+// 队列以 external_meta 为准，进程被杀时只有库里的在飞标记需要复位。
+func (s *LibraryStore) ResetInterruptedAISummary() error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("数据库连接未建立，无法重置 AI 标题摘要队列")
+	}
+	if s.IsLibraryReadOnly {
+		return fmt.Errorf("当前库处于只读保护模式，无法重置 AI 标题摘要队列")
+	}
+	s.invalidateAISummaryGeneration()
+	return s.updateAIStatusRows(map[string]string{aiTitleStatusProcessing: aiTitleStatusPending})
+}
+
+// MARK: - 内部实现
+
+// aiSummaryGeneration 返回当前队列代号（配置变更、停止、切库都会推进）。
+func (s *LibraryStore) aiSummaryGeneration() int64 {
+	s.aiMu.Lock()
+	defer s.aiMu.Unlock()
+	return s.aiGeneration
+}
+
+// invalidateAISummaryGeneration 推进代号并结束进度：此后所有在飞结果一律作废。
+func (s *LibraryStore) invalidateAISummaryGeneration() {
+	if s == nil {
+		return
+	}
+	s.aiMu.Lock()
+	defer s.aiMu.Unlock()
+	s.aiGeneration++
+	s.aiProgress.Running = false
+}
+
+// advanceAISummaryProgress 推进一次补生成进度；未在补生成时是纯空操作。
+// Done/Failed 之和不会超过 Total（补生成期间新入库的组卡不挤占批次名额）。
+func (s *LibraryStore) advanceAISummaryProgress(success bool, lastError string) {
+	s.aiMu.Lock()
+	defer s.aiMu.Unlock()
+	if !s.aiProgress.Running {
+		return
+	}
+	finished := s.aiProgress.Done + s.aiProgress.Failed
+	if finished < s.aiProgress.Total {
+		if success {
+			s.aiProgress.Done++
+		} else {
+			s.aiProgress.Failed++
+			if trimmed := strings.TrimSpace(lastError); trimmed != "" {
+				s.aiProgress.LastError = trimmed
+			}
+		}
+	}
+	if s.aiProgress.Done+s.aiProgress.Failed >= s.aiProgress.Total {
+		s.aiProgress.Running = false
+	}
+}
+
+// sanitizeAIErrorMessage 把失败原因压成可直接展示的中文单行文本，并确保明文密钥被替换成掩码。
+func sanitizeAIErrorMessage(err error, apiKey string) string {
+	message := strings.TrimSpace(err.Error())
+	if message == "" {
+		message = "AI 标题生成失败（原因不明）"
+	}
+	message = redactAPIKey(message, apiKey)
+	message = strings.Join(strings.Fields(message), " ")
+	return truncateRunes(message, 500)
+}
+
+// anyMemberTitleLocked 判断组内是否有成员被用户手改过标题：只要有一个，整组都不允许 AI 覆盖。
+func anyMemberTitleLocked(group ItemGroup) bool {
+	for _, member := range group.Members {
+		if member.TitleLocked {
+			return true
+		}
+	}
+	return false
+}
+
+// groupAITitleStatus 返回组卡的 AI 标题状态：以封面优先，任一成员带状态即作为组状态。
+func groupAITitleStatus(group ItemGroup) string {
+	for _, member := range group.Members {
+		if status := strings.TrimSpace(member.AITitleStatus); status != "" {
+			return status
+		}
+	}
+	return ""
+}
+
+// buildAISummaryJob 把组卡事实装成任务：X 帖子复用结构化正文解析，其他平台退回备注 / text 字段。
+func buildAISummaryJob(group ItemGroup, cfg AIConfig) AISummaryJob {
+	post := ParseGroupPost(group)
+	input := AISummaryInput{
+		Platform:     PlatformForGroup(group),
+		AuthorName:   post.AuthorName,
+		AuthorHandle: post.AuthorHandle,
+		Text:         post.Text,
+		QuotedAuthor: post.QuotedAuthor,
+		QuotedText:   post.QuotedText,
+		CurrentTitle: DisplayTitleForGroup(group),
+		Tags:         append([]string(nil), group.Cover.Tags...),
+	}
+	if input.AuthorName == "" {
+		input.AuthorName = strings.TrimSpace(group.Cover.ExternalAuthorName)
+	}
+	if input.AuthorHandle == "" {
+		input.AuthorHandle = strings.TrimSpace(group.Cover.ExternalAuthorHandle)
+	}
+	if strings.TrimSpace(input.Text) == "" {
+		// 非 X 平台的剪藏没有结构化正文：退回 external_meta.text / 备注作为可概括内容。
+		// 旧库 X 帖若本身无正文但引用或 alt 文本仍在，则不拿旧版 note 脚手架充当正文。
+		input.Text = strings.TrimSpace(group.Cover.ExternalPostText)
+		legacyPostHasContent := strings.TrimSpace(post.QuotedText) != "" || strings.TrimSpace(post.AltText) != ""
+		if input.Text == "" && !legacyPostHasContent {
+			input.Text = strings.TrimSpace(group.Cover.Note)
+		}
+	} else if note := ExtractGroupUserNote(group); note != "" {
+		input.Note = note
+	}
+
+	memberIDs := make([]string, 0, len(group.Members))
+	for _, member := range group.Members {
+		memberIDs = append(memberIDs, member.ID)
+	}
+	return AISummaryJob{
+		GroupKey:  group.Key,
+		ItemID:    group.Cover.ID,
+		MemberIDs: memberIDs,
+		Model:     cfg.Model,
+		Input:     input,
+	}
+}
+
+// readAIGroupMetas 读取组内成员的 external_meta（解析成 map，坏 JSON 按空对象处理，不影响其它成员）。
+func (s *LibraryStore) readAIGroupMetas(ctx context.Context, ids []int64) (map[int64]map[string]any, error) {
+	metas := make(map[int64]map[string]any, len(ids))
+	if len(ids) == 0 {
+		return metas, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := s.db.Query(ctx, `SELECT id, COALESCE(external_meta, '') FROM items WHERE id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("读取条目的外部元信息失败: %w", err)
+	}
+	for _, row := range rows.Values {
+		if len(row) < 2 {
+			continue
+		}
+		dbID, ok := row[0].(int64)
+		if !ok || dbID <= 0 {
+			continue
+		}
+		rawMeta, _ := row[1].(string)
+		meta := map[string]any{}
+		if trimmed := strings.TrimSpace(rawMeta); trimmed != "" {
+			if err := json.Unmarshal([]byte(trimmed), &meta); err != nil {
+				meta = map[string]any{}
+			}
+		}
+		metas[dbID] = meta
+	}
+	return metas, nil
+}
+
+// writeAIGroupMeta 把 AI 标题状态写进组内全部成员的 external_meta（同一个事务、严守 16KB 上限），
+// 并同步内存条目。status 为空串表示清掉排队状态；model / aiErr 为空串时清掉对应字段。
+func (s *LibraryStore) writeAIGroupMeta(group ItemGroup, status, model, aiError string) error {
+	if s.db == nil {
+		return fmt.Errorf("数据库连接未建立，AI 标题状态未写入")
+	}
+	if s.IsLibraryReadOnly {
+		return fmt.Errorf("当前库处于只读保护模式，无法写入 AI 标题状态")
+	}
+	ids := make([]int64, 0, len(group.Members))
+	for _, member := range group.Members {
+		if id := itemDBID(member); id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return fmt.Errorf("组卡 %s 缺少已落库成员，AI 标题状态未写入", group.Key)
+	}
+	idSet := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		idSet[dbItemID(id)] = true
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	metas, err := s.readAIGroupMetas(ctx, ids)
+	if err != nil {
+		return err
+	}
+	trimmedError := truncateRunes(strings.TrimSpace(aiError), 500)
+	stmts := make([]sqlite.Statement, 0, len(ids))
+	for _, id := range ids {
+		meta := metas[id]
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		if status == "" {
+			delete(meta, "ai_title_status")
+		} else {
+			meta["ai_title_status"] = status
+		}
+		if model == "" {
+			delete(meta, "ai_title_model")
+		} else {
+			meta["ai_title_model"] = model
+		}
+		if trimmedError == "" {
+			delete(meta, "ai_title_error")
+		} else {
+			meta["ai_title_error"] = trimmedError
+		}
+		encoded, err := encodeExternalMeta(meta)
+		if err != nil {
+			return fmt.Errorf("写入 AI 标题状态失败（条目 %d）: %w", id, err)
+		}
+		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE items SET external_meta = ? WHERE id = ?`, Args: []any{encoded, id}})
+	}
+	if _, err := s.db.Transaction(ctx, stmts); err != nil {
+		return fmt.Errorf("写入 AI 标题状态失败: %w", err)
+	}
+
+	for i := range s.baseItems {
+		if !idSet[s.baseItems[i].ID] {
+			continue
+		}
+		s.baseItems[i].AITitleStatus = status
+		if model == "" {
+			s.baseItems[i].AITitleModel = ""
+		} else {
+			s.baseItems[i].AITitleModel = model
+		}
+		s.baseItems[i].AITitleError = trimmedError
+	}
+	return nil
+}
+
+// applyAIGroupTitle 把 AI 标题同步写到组内全部成员：items.name + external_meta + FTS 行，
+// 保证搜索立刻能用新标题命中。只改标题与状态，绝不碰备注、标签与文件。
+func (s *LibraryStore) applyAIGroupTitle(group ItemGroup, title, model string) error {
+	if s.db == nil {
+		return fmt.Errorf("数据库连接未建立，AI 标题未写入")
+	}
+	if s.IsLibraryReadOnly {
+		return fmt.Errorf("当前库处于只读保护模式，无法写入 AI 标题")
+	}
+	type memberRow struct {
+		item AssetItem
+		id   int64
+	}
+	members := make([]memberRow, 0, len(group.Members))
+	ids := make([]int64, 0, len(group.Members))
+	for _, member := range group.Members {
+		id := itemDBID(member)
+		if id <= 0 {
+			continue
+		}
+		members = append(members, memberRow{item: member, id: id})
+		ids = append(ids, id)
+	}
+	if len(members) == 0 {
+		return fmt.Errorf("组卡 %s 缺少已落库成员，AI 标题未写入", group.Key)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	metas, err := s.readAIGroupMetas(ctx, ids)
+	if err != nil {
+		return err
+	}
+	// 正文列单独读取：X 纯文字帖的正文只存在 items.body，内存 Note 为空
+	bodies := make(map[int64]string, len(ids))
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := s.db.Query(ctx, `SELECT id, COALESCE(body, '') FROM items WHERE id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return fmt.Errorf("读取条目正文失败: %w", err)
+	}
+	for _, row := range rows.Values {
+		if len(row) < 2 {
+			continue
+		}
+		dbID, ok := row[0].(int64)
+		if !ok {
+			continue
+		}
+		body, _ := row[1].(string)
+		bodies[dbID] = body
+	}
+
+	nowMs := s.nowFn().UnixMilli()
+	stmts := make([]sqlite.Statement, 0, len(members)*4)
+	for _, member := range members {
+		meta := metas[member.id]
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		meta["ai_title_status"] = aiTitleStatusReady
+		if strings.TrimSpace(model) != "" {
+			meta["ai_title_model"] = model
+		}
+		delete(meta, "ai_title_error")
+		encoded, err := encodeExternalMeta(meta)
+		if err != nil {
+			return fmt.Errorf("写入 AI 标题状态失败（条目 %d）: %w", member.id, err)
+		}
+		updated := member.item
+		updated.Title = title
+		stmts = append(stmts,
+			sqlite.Statement{
+				SQL:  `UPDATE items SET name = ?, external_meta = ?, updated_at = ? WHERE id = ?`,
+				Args: []any{title, encoded, nowMs, member.id},
+			},
+			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{member.id}},
+			sqlite.Statement{
+				SQL:  `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
+				Args: []any{member.id, buildItemFTSBody(updated, bodies[member.id])},
+			},
+		)
+	}
+	if _, err := s.db.Transaction(ctx, stmts); err != nil {
+		return fmt.Errorf("写入 AI 标题失败: %w", err)
+	}
+
+	updatedAt := time.UnixMilli(nowMs)
+	for i := range s.baseItems {
+		for _, member := range members {
+			if s.baseItems[i].ID != dbItemID(member.id) {
+				continue
+			}
+			s.baseItems[i].Title = title
+			s.baseItems[i].UpdatedAt = updatedAt
+			s.baseItems[i].AITitleStatus = aiTitleStatusReady
+			if strings.TrimSpace(model) != "" {
+				s.baseItems[i].AITitleModel = model
+			}
+			s.baseItems[i].AITitleError = ""
+			break
+		}
+	}
+	s.invalidateSearchCache()
+	return nil
+}
+
+// updateAIStatusRows 扫描带 ai_title_status 的 external_meta，按 updates（旧值→新值，空串表示删除字段）改写，
+// 并同步内存条目。逐行独立 UPDATE、同一个事务提交，零表结构变更。
+func (s *LibraryStore) updateAIStatusRows(updates map[string]string) error {
+	if s.db == nil {
+		return fmt.Errorf("数据库连接未建立，无法整理 AI 标题状态")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rows, err := s.db.Query(ctx, `SELECT id, COALESCE(external_meta, '') FROM items
+WHERE deleted_at IS NULL AND IFNULL(external_meta, '') LIKE '%ai_title_status%'`)
+	if err != nil {
+		return fmt.Errorf("读取 AI 标题摘要队列失败: %w", err)
+	}
+
+	type aiStatusChange struct {
+		id       int64
+		metaJSON string
+		status   string
+	}
+	changes := make([]aiStatusChange, 0, len(rows.Values))
+	for _, row := range rows.Values {
+		if len(row) < 2 {
+			continue
+		}
+		dbID, ok := row[0].(int64)
+		if !ok || dbID <= 0 {
+			continue
+		}
+		rawMeta, _ := row[1].(string)
+		meta := map[string]any{}
+		if trimmed := strings.TrimSpace(rawMeta); trimmed != "" {
+			if err := json.Unmarshal([]byte(trimmed), &meta); err != nil {
+				continue
+			}
+		}
+		current, _ := meta["ai_title_status"].(string)
+		next, hit := updates[strings.ToLower(strings.TrimSpace(current))]
+		if !hit {
+			continue
+		}
+		if next == "" {
+			delete(meta, "ai_title_status")
+		} else {
+			meta["ai_title_status"] = next
+		}
+		encoded, err := encodeExternalMeta(meta)
+		if err != nil {
+			return fmt.Errorf("整理 AI 标题状态失败（条目 %d）: %w", dbID, err)
+		}
+		changes = append(changes, aiStatusChange{id: dbID, metaJSON: encoded, status: next})
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+
+	stmts := make([]sqlite.Statement, 0, len(changes))
+	for _, change := range changes {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `UPDATE items SET external_meta = ? WHERE id = ?`,
+			Args: []any{change.metaJSON, change.id},
+		})
+	}
+	if _, err := s.db.Transaction(ctx, stmts); err != nil {
+		return fmt.Errorf("整理 AI 标题状态失败: %w", err)
+	}
+
+	for _, change := range changes {
+		id := dbItemID(change.id)
+		for i := range s.baseItems {
+			if s.baseItems[i].ID == id {
+				s.baseItems[i].AITitleStatus = change.status
+				break
+			}
+		}
+	}
+	return nil
+}
