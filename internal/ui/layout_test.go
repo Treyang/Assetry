@@ -137,6 +137,15 @@ func findInputByPlaceholder(tester *ui.Tester, placeholder string) (ui.AccessInf
 	return ui.AccessInfo{}, false
 }
 
+func findRectByTextInXRange(tester *ui.Tester, text string, minX, maxX float32) (ui.Rect, bool) {
+	for _, info := range tester.AccessAll() {
+		if info.Name == text && info.Bounds.X >= minX && info.Bounds.X+info.Bounds.W <= maxX {
+			return info.Bounds, true
+		}
+	}
+	return ui.Rect{}, false
+}
+
 // TestMinWindow860x560SearchAndInspectorPlaceholdersVisible 验证最小窗口 860×560 下：
 //  1. 中栏工具栏进入紧凑模式，搜索框占位文字「搜索素材或图中文字…」完整可见且不与标题/按钮重叠；
 //  2. 右侧检查器标签与来源链接占位文字完整可见且不与「添加」按钮重叠。
@@ -157,17 +166,17 @@ func TestMinWindow860x560SearchAndInspectorPlaceholdersVisible(t *testing.T) {
 	inspLeft := canvasRight
 	inspRight := float32(MainWindowMinW) - 10
 
-	// 1. 中栏紧凑模式：隐藏副标题，搜索框占位文字单行完整可见且位于标题与右侧按钮之间。
-	if _, ok := tester.Find("1 项素材"); ok {
-		t.Error("860×560 最小窗中栏紧凑模式下应隐藏「N 项素材」副标题以释放搜索框宽度")
+	// 1. 中栏紧凑模式：不重复显示总数，搜索框占位文字单行完整可见且位于标题与右侧按钮之间。
+	if _, ok := tester.Find("找到 1 项"); ok {
+		t.Error("未搜索时不应在工具栏显示匹配数量")
 	}
-	titleRect, ok := tester.Find("全部灵感")
+	titleRect, ok := findRectByTextInXRange(tester, "全部", canvasLeft, canvasRight)
 	if !ok {
-		t.Fatal("最小窗工具栏未找到视图标题「全部灵感」")
+		t.Fatal("最小窗工具栏未找到视图标题「全部」")
 	}
-	searchInput, ok := findInputByPlaceholder(tester, "搜索素材或图中文字…")
+	searchInput, ok := findInputByPlaceholder(tester, "搜索标题、标签或图中文字")
 	if !ok {
-		t.Fatal("最小窗工具栏未找到占位文字为「搜索素材或图中文字…」的搜索输入框")
+		t.Fatal("最小窗工具栏未找到占位文字为「搜索标题、标签或图中文字」的搜索输入框")
 	}
 	searchPhRect := searchInput.Bounds
 	pasteRect, ok := tester.Find("贴")
@@ -237,10 +246,54 @@ func TestMinWindow860x560SearchAndInspectorPlaceholdersVisible(t *testing.T) {
 	t.Logf("860×560 实测: title=%+v searchIn=%+v paste=%+v inspBtn=%+v tagIn=%+v tagAdd=%+v urlIn=%+v",
 		titleRect, searchPhRect, pasteRect, inspToggleRect, tagPhRect, tagAddRect, urlPhRect)
 
-	// 3. 常规窗口 1100×720 下保持非紧凑模式，副标题正常展示。
+	// 3. 常规窗口 1100×720 下：未搜索时不与左栏重复显示总数；输入搜索词后展示匹配数。
 	wideTester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
 	wideTester.Frame()
-	if _, ok := wideTester.Find("1 项素材"); !ok {
-		t.Error("1100×720 常规窗口下应正常显示「1 项素材」副标题")
+	if _, ok := wideTester.Find("找到 1 项"); ok {
+		t.Error("未输入搜索词时工具栏不应重复显示条数")
+	}
+	ctrl.view.SearchQuery = "最小窗口"
+	wideTester.Frame()
+	if _, ok := wideTester.Find("找到 1 项"); !ok {
+		t.Error("1100×720 常规窗口输入搜索词后应显示匹配数量「找到 1 项」")
+	}
+}
+
+// TestMasonryLayoutSmoothTransitionNoJump 验证拖拽缩放窗口时，瀑布流单卡宽度自然过渡、
+// 跨列数阈值时绝不发生断崖式跳变，并在大屏自然扩展列数。
+func TestMasonryLayoutSmoothTransitionNoJump(t *testing.T) {
+	// 默认 1100 宽三栏全开时 availW = 1100 - 201 - 306 - 36 = 557 pt，应稳为 3 列。
+	defCols, defW := computeMasonryLayout(557)
+	if defCols != 3 || defW < masonryMinCardW || defW > masonryMaxCardW {
+		t.Fatalf("默认 1100 宽应为 3 列且单卡在舒适区间 [%.0f,%.0f]: cols=%d w=%.1f",
+			masonryMinCardW, masonryMaxCardW, defCols, defW)
+	}
+
+	prevCols, prevW := computeMasonryLayout(320)
+	for w := 321; w <= 2000; w++ {
+		cols, cardW := computeMasonryLayout(float32(w))
+		if cols < prevCols {
+			t.Fatalf("availW=%d 时列数不应回退: prev=%d cur=%d", w, prevCols, cols)
+		}
+		if cardW > masonryMaxCardW+0.01 {
+			t.Fatalf("availW=%d 时单卡宽不应超过上限 %.0f: got=%.2f", w, masonryMaxCardW, cardW)
+		}
+		// 任意 1px 窗口拖动：单卡宽度变化绝对值 <= 16.5pt 且相对跳变 <= 9%（旧算法跨列暴跌 26%~35%）
+		delta := cardW - prevW
+		if delta < 0 {
+			delta = -delta
+		}
+		rel := delta / max(prevW, cardW)
+		if delta > 16.5 || rel > 0.09 {
+			t.Fatalf("availW=%d->%d 单卡宽度跳变过大: cols %d->%d, width %.2f->%.2f (delta=%.2f, rel=%.1f%%)",
+				w-1, w, prevCols, cols, prevW, cardW, delta, rel*100)
+		}
+		prevCols, prevW = cols, cardW
+	}
+
+	// 大屏下应自然扩展至 5 列以上，而非卡死在 4 列把卡片拉肥。
+	wideCols, wideW := computeMasonryLayout(1200)
+	if wideCols < 5 || wideW > masonryMaxCardW+0.01 {
+		t.Fatalf("大屏 availW=1200 应自然扩展到 >=5 列且单卡受控: cols=%d w=%.1f", wideCols, wideW)
 	}
 }

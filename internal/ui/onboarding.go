@@ -22,7 +22,7 @@ func (a *AppController) renderOnboardingView(c *ui.Context) {
 			})
 			ui.Column(c).Grow(1).Gap(2).Children(func() {
 				ui.Text(c, "欢迎使用 assetry").FontSize(19).Bold().TextColor(ColorInk)
-				ui.Text(c, "轻盈本地灵感库 · 顶部刘海秒收秒取（MyGo 原生 GPU 渲染）").FontSize(12).TextColor(ColorMuted)
+				ui.Text(c, "本地灵感库 · 随手保存，随时找回").FontSize(12).TextColor(ColorMuted)
 			})
 			if a.store.HasActiveLibrary() {
 				btn := ui.Box(c.Key("back-main")).Padding(6, 12).Radius(8).Background(ColorSoft).Border(1, ColorLine).Cursor(ui.CursorPointer)
@@ -36,7 +36,7 @@ func (a *AppController) renderOnboardingView(c *ui.Context) {
 			}
 		})
 
-		ui.Text(c, "所有原文件与 .assetry/assetry.sqlite 索引库都只会放进选定的这一个文件夹里，不藏进系统隐蔽目录，拷走整个文件夹就能搬家。").
+		ui.Text(c, "所有文件和数据都保存在选定的这一个文件夹里，拷走就能换电脑，不会藏进系统目录。").
 			FontSize(12.5).LineHeight(1.45).Wrap().TextColor(ColorTextSecondary)
 
 		// 错误提示横幅
@@ -81,7 +81,7 @@ func (a *AppController) renderOnboardingView(c *ui.Context) {
 
 		ui.Box(c).Grow(1)
 
-		ui.Text(c, "v0.1：Go (mygo) 原生桌面壳 + 独立 Swift Apple Vision OCR Helper；索引已落盘 SQLite，每日首次打开自动备份，保留最近 7 份。").
+		ui.Text(c, "完全本地运行，每天首次打开自动备份（保留最近 7 份）。").
 			FontSize(11).Wrap().TextColor(ColorTextMuted)
 	})
 }
@@ -100,7 +100,7 @@ func (a *AppController) renderNonEmptyConfirmCard(c *ui.Context) {
 				a.createRecommendedSubfolderAndBind(path)
 			}
 			recBtn.Children(func() {
-				ui.Text(c, "新建 assetry-library 并挂载（推荐）").FontSize(12).Bold().TextColor(ColorWhite)
+				ui.Text(c, "新建 assetry-library 并使用（推荐）").FontSize(12).Bold().TextColor(ColorWhite)
 			})
 
 			useBtn := ui.Box(c.Key("use-direct")).Padding(8, 12).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
@@ -151,15 +151,15 @@ func (a *AppController) renderOnboardingMainActions(c *ui.Context) {
 func (a *AppController) renderDatabaseCorruptCard(c *ui.Context) {
 	cs := a.store.CorruptState
 	ui.Column(c).FillWidth().Padding(14).Gap(10).Radius(12).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
-		ui.Text(c, "资产库索引数据库损坏").FontSize(14).Bold().TextColor(ColorDangerText)
-		ui.Text(c, fmt.Sprintf("%s。为保护数据，assetry 不会自动清空重建空库，也不会把损坏文件复制进备份。", cs.ErrorText)).
+		ui.Text(c, "本地记录文件已损坏").FontSize(14).Bold().TextColor(ColorDangerText)
+		ui.Text(c, fmt.Sprintf("%s。为保护数据，不会自动清空或覆盖原备份。", cs.ErrorText)).
 			FontSize(12).LineHeight(1.4).Wrap().TextColor(ColorDangerAccent)
 
 		if cs.LatestBackupPath != "" {
 			ui.Text(c, fmt.Sprintf("检测到最近可用备份：%s", cs.LatestBackupPath)).
 				FontSize(11.5).Wrap().TextColor(ColorTextSecondary)
 		} else {
-			ui.Text(c, "没有可用的每日备份：恢复后仅能保留文件本体，标签、备注与 OCR 文字无法还原。").
+			ui.Text(c, "没有可用备份：仅能保留原文件，标签、备注与图中文字无法还原。").
 				FontSize(11.5).Wrap().TextColor(ColorTextSecondary)
 		}
 

@@ -232,10 +232,10 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 			a.renderNotchQuickTextComposer(c)
 		} else {
 			ui.Row(c).FillWidth().Height(68).Gap(8).Children(func() {
-				a.renderNotchActionCard(c, "paste", "粘贴剪贴板", "⌘V", "截图 / 文字 / 链接一键收入", func() {
+				a.renderNotchActionCard(c, "paste", "粘贴", "⌘V", "剪贴板里的图或文字", func() {
 					a.pasteClipboardIntoLibrary(true)
 				})
-				a.renderNotchActionCard(c, "note", "记一条文字 / 链接", "文字", "随手记 Prompt、灵感或网址", func() {
+				a.renderNotchActionCard(c, "note", "记笔记", "笔记", "随手记想法或网址", func() {
 					a.notchQuickDraft = ""
 					a.view.IsNotchSearchExpanded = false
 					a.view.IsNotchQuickTextOpen = true
@@ -243,7 +243,7 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 						a.notchWin.Focus()
 					}
 				})
-				a.renderNotchActionCard(c, "import", "选文件导入", "导入", "或直接把任意文件拖进顶部刘海", func() {
+				a.renderNotchActionCard(c, "import", "导入文件", "导入", "或直接拖到这里", func() {
 					a.importFilesAsync(true)
 				})
 			})
@@ -347,9 +347,9 @@ func (a *AppController) renderNotchQuickTextComposer(c *ui.Context) {
 	ui.Row(c).FillWidth().Height(68).Gap(8).Children(func() {
 		ui.Column(c).Grow(1).FillHeight().Padding(8, 12).Gap(4).Radius(11).
 			Background(ColorNotchCard).Border(1.2, ColorNotchTeal.Alpha(0.8)).Children(func() {
-			ui.Text(c, "快速记一条灵感 / Prompt / 网页链接").FontSize(10.5).Bold().TextColor(ColorNotchTeal)
+			ui.Text(c, "记一条笔记或网址").FontSize(10.5).Bold().TextColor(ColorNotchTeal)
 			inp := ui.TextInput(c.Key("notch-quick-input"), &a.notchQuickDraft).
-				Placeholder("输入文字或 http(s) 网址，回车即收容…").FontSize(12).FillWidth().AutoFocus()
+				Placeholder("输入文字或网址，回车保存…").FontSize(12).FillWidth().AutoFocus()
 			if inp.Submitted() {
 				a.submitNotchQuickText()
 			}
@@ -361,7 +361,7 @@ func (a *AppController) renderNotchQuickTextComposer(c *ui.Context) {
 				a.submitNotchQuickText()
 			}
 			okBtn.Children(func() {
-				ui.Text(c, "收容").FontSize(11.5).Bold().TextColor(ColorNotchBlack)
+				ui.Text(c, "保存").FontSize(11.5).Bold().TextColor(ColorNotchBlack)
 			})
 
 			cancelBtn := ui.Box(c.Key("nq-cancel")).FillWidth().Height(24).Radius(7).Background(ColorNotchWhite.Alpha(0.10)).Center().Cursor(ui.CursorPointer)
@@ -508,9 +508,9 @@ func (a *AppController) renderNotchDropTargetPanel(c *ui.Context) {
 			Background(ColorNotchTeal.Alpha(0.10)).
 			Border(1.8, ColorNotchTeal).BorderStyle(ui.BorderDashed).
 			Children(func() {
-				ui.Text(c, fmt.Sprintf("松开即可收容到「%s」", a.store.LibraryDisplayName())).
+				ui.Text(c, fmt.Sprintf("松开即可保存到「%s」", a.store.LibraryDisplayName())).
 					FontSize(14).Bold().TextColor(ColorNotchWhite)
-				ui.Text(c, "支持截图、图片文件、网页链接与文字片段；空文件与文件夹将自动跳过").
+				ui.Text(c, "支持图片、文件、网址和文字").
 					FontSize(11).TextColor(ColorNotchWhite.Alpha(0.68))
 			})
 	})
@@ -546,8 +546,8 @@ func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
 				if item != nil {
 					title = item.Title
 				}
-				ui.Text(c, "✓ 已收容："+title).FontSize(12).Bold().TextColor(ColorNotchWhite).NoWrap()
-				sub := "暂未打标签 · 可顺手整理或直接忽略"
+				ui.Text(c, "✓ 已保存："+title).FontSize(12).Bold().TextColor(ColorNotchWhite).SingleLine().Ellipsis("…")
+				sub := "可顺手加标签或备注"
 				if item != nil && len(item.Tags) > 0 {
 					sub = "#" + strings.Join(item.Tags, "  #")
 				}
@@ -619,7 +619,7 @@ func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
 		} else if a.organizeEditor == organizeEditorNote {
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 				inp := ui.TextInput(c.Key("org-note-in"), &a.organizeNoteDraft).
-					Placeholder("补充一句备注或 Prompt 要点…").FontSize(11.5).Grow(1).AutoFocus()
+					Placeholder("补充一句备注…").FontSize(11.5).Grow(1).AutoFocus()
 				if inp.Submitted() {
 					a.store.UpdateNote(itemID, a.organizeNoteDraft)
 					a.organizeEditor = organizeEditorNone

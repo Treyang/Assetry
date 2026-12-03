@@ -219,22 +219,22 @@ func drawAssetArtwork(c *ui.Context, cache *bitmapCache, item core.AssetItem, wi
 }
 
 func drawOCRBadge(p *ui.Painter, r ui.Rect) {
-	bw, bh := float32(78), float32(20)
+	bw, bh := float32(56), float32(20)
 	badge := ui.Rect{X: r.X + r.W - bw - 8, Y: r.Y + 8, W: bw, H: bh}
 	p.Fill(badge, ColorNotchBlack.Alpha(0.84), 10)
 	p.Fill(ui.Rect{X: badge.X + 7, Y: badge.Y + 7, W: 6, H: 6}, ColorNotchAccent, 3)
-	p.Text(badge.X+17, badge.Y+4, "OCR 识字中", 10, ColorNotchWhite)
+	p.Text(badge.X+17, badge.Y+4, "识字中", 10, ColorNotchWhite)
 }
 
 func drawMissingPlaceholder(p *ui.Painter, r ui.Rect, compact bool) {
 	p.Fill(r, ColorDangerBg, 0)
 	p.Stroke(ui.Rect{X: r.X + 6, Y: r.Y + 6, W: r.W - 12, H: r.H - 12}, ColorDangerBorder, 8, 1)
 	if compact {
-		p.Text(r.X+12, r.Y+r.H/2-6, "原图缺失", 10, ColorDangerAccent)
+		p.Text(r.X+12, r.Y+r.H/2-6, "文件缺失", 10, ColorDangerAccent)
 		return
 	}
-	p.Text(r.X+16, r.Y+r.H/2-18, "原文件缺失", 13, ColorDangerText)
-	p.Text(r.X+16, r.Y+r.H/2+4, "已保留备注与 OCR 文字，点右侧重连", 10.5, ColorDangerAccent)
+	p.Text(r.X+16, r.Y+r.H/2-18, "原文件已找不到", 13, ColorDangerText)
+	p.Text(r.X+16, r.Y+r.H/2+4, "可在右侧重新定位", 10.5, ColorDangerAccent)
 }
 
 func drawDarkNotchArtwork(p *ui.Painter, r ui.Rect, compact bool) {
@@ -397,17 +397,12 @@ func drawTypographicQuoteArtwork(p *ui.Painter, r ui.Rect, item core.AssetItem, 
 		pad = 6
 	}
 	p.Fill(ui.Rect{X: r.X + pad, Y: r.Y + pad, W: 14, H: 3}, accent, 1.5)
-	if !compact {
-		badge := ui.Rect{X: r.X + r.W - 60, Y: r.Y + pad - 2, W: 48, H: 16}
-		p.Fill(badge, accent.Alpha(0.14), 8)
-		p.Text(badge.X+7, badge.Y+3, "PROMPT", 9, accent)
-	}
 	body := item.Note
 	if body == "" {
 		body = item.Title
 	}
 	fontSize := float32(11.2)
-	textY := r.Y + pad + 18
+	textY := r.Y + pad + 14
 	if compact {
 		fontSize = 8.5
 		textY = r.Y + pad + 8
@@ -483,23 +478,24 @@ func drawLinkPreviewArtwork(p *ui.Painter, r ui.Rect, item core.AssetItem, compa
 	p.Fill(ui.Rect{X: r.X + pad, Y: r.Y + pad + 2, W: 8, H: 8}, accent, 4)
 	p.Text(r.X+pad+13, r.Y+pad, host, 9.5, ColorMuted)
 
-	titleSize := float32(12)
+	// 避免与卡片底栏标题重复：有备注/正文时预览区直接展示正文，无正文时才展示标题。
+	previewText := item.Note
+	textColor := ColorTextSecondary
+	textWeight := 400
+	textSize := float32(11)
+	if previewText == "" {
+		previewText = item.Title
+		textColor = ColorInk
+		textWeight = 600
+		textSize = 11.5
+	}
 	if compact {
-		titleSize = 9
+		textSize = 9
 	}
-	titleSpan := ui.Span{
-		Text:   item.Title,
-		Size:   titleSize,
-		Weight: 600,
-		Color:  ColorInk,
-	}
-	_, titleH := p.RichText(r.X+pad, r.Y+pad+18, r.W-pad*2, titleSpan)
-	noteY := r.Y + pad + 18 + titleH + 6
-	if !compact && item.Note != "" && noteY+16 < r.Y+r.H {
-		p.RichText(r.X+pad, noteY, r.W-pad*2, ui.Span{
-			Text:  item.Note,
-			Size:  10.5,
-			Color: ColorMuted,
-		})
-	}
+	p.RichText(r.X+pad, r.Y+pad+18, r.W-pad*2, ui.Span{
+		Text:   previewText,
+		Size:   textSize,
+		Weight: textWeight,
+		Color:  textColor,
+	})
 }

@@ -124,7 +124,7 @@ func TestM2InPlaceConfirmCardFullyVisibleWithoutScroll(t *testing.T) {
 			tester.Frame()
 
 			titleText := fmt.Sprintf("「%s」是库内原文件（%s）。", item.Title, item.RelativePath)
-			descText := "确认后会把该文件移入系统废纸篓，条目软删除且可撤回；取消则文件完全不动。"
+			descText := "确认后会移入废纸篓，可按 ⌘Z 撤回；取消则原文件不动。"
 			checks := []string{titleText, descText, "确认移入废纸篓", "取消"}
 			panelLeft := float32(sz.w) - (InspectorWidth + 10)
 			panelRight := float32(sz.w) - 10
@@ -200,7 +200,7 @@ func TestM2InPlaceConfirmCardFullyVisibleWithoutScroll(t *testing.T) {
 		panelBottom := float32(MainWindowMinH - 10)
 		for _, text := range []string{
 			fmt.Sprintf("「%s」是库内原文件（%s）。", item.Title, item.RelativePath),
-			"确认后会把该文件移入系统废纸篓，条目软删除且可撤回；取消则文件完全不动。",
+			"确认后会移入废纸篓，可按 ⌘Z 撤回；取消则原文件不动。",
 			"确认移入废纸篓",
 			"取消",
 		} {
@@ -294,8 +294,8 @@ func TestM3BannerToastUndoSingleLineAndVisibility(t *testing.T) {
 	// 2) 在旧的 lastDeleted 仍在时，对 in_place 条目发起删除：待确认期间提示条不得出现「撤回」
 	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
 	tester.Frame()
-	if err := tester.Click("移除条目"); err != nil {
-		t.Fatalf("点击移除条目失败: %v", err)
+	if err := tester.Click("删除"); err != nil {
+		t.Fatalf("点击删除失败: %v", err)
 	}
 	if ctrl.store.PendingInPlaceDelete == nil || ctrl.store.PendingInPlaceDelete.ItemID != inPlaceItem.ID {
 		t.Fatalf("应挂起 in_place 待确认态: %+v", ctrl.store.PendingInPlaceDelete)
@@ -315,9 +315,9 @@ func TestM3BannerToastUndoSingleLineAndVisibility(t *testing.T) {
 		t.Fatalf("取消后库内原文件不应被移动: %v", err)
 	}
 
-	// 4) 重新点「移除条目」→ 点「确认移入废纸篓」→ 提示条出现单行「撤回」→ 点「撤回」恢复的正是该 in_place 条目
-	if err := tester.Click("移除条目"); err != nil {
-		t.Fatalf("二次点击移除条目失败: %v", err)
+	// 4) 重新点「删除」→ 点「确认移入废纸篓」→ 提示条出现单行「撤回」→ 点「撤回」恢复的正是该 in_place 条目
+	if err := tester.Click("删除"); err != nil {
+		t.Fatalf("二次点击删除失败: %v", err)
 	}
 	if err := tester.Click("确认移入废纸篓"); err != nil {
 		t.Fatalf("点击确认移入废纸篓失败: %v", err)
@@ -532,7 +532,7 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 		if _, ok := tester.Find("重试"); ok {
 			t.Fatal("回到 pending 后不应继续展示「重试」按钮")
 		}
-		if _, ok := tester.Find("已排队等待 Swift Vision Helper 识别，完成后自动可搜…"); !ok {
+		if _, ok := tester.Find("等待识别图中文字…"); !ok {
 			t.Fatal("回到 pending 后检查器应展示排队提示文案")
 		}
 	})
@@ -583,7 +583,7 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 			t.Fatalf("点击重试后条目应回到 pending 且 attempts=0: got=%+v", got)
 		}
 		tester.Frame()
-		if _, ok := tester.Find("已排队等待 Swift Vision Helper 识别，完成后自动可搜…"); !ok {
+		if _, ok := tester.Find("等待识别图中文字…"); !ok {
 			t.Fatal("pending 态应显示排队提示")
 		}
 		if ctrl.ocrInFlight != 0 {
@@ -622,8 +622,8 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 		if _, ok := tester.Find("重试识别出的中文文案"); !ok {
 			t.Fatal("检查器应刷新展示识别出的 OCR 正文")
 		}
-		if _, ok := tester.Find("复制 OCR"); !ok {
-			t.Fatal("ready 后检查器应展示「复制 OCR」按钮")
+		if _, ok := tester.Find("复制"); !ok {
+			t.Fatal("ready 后检查器应展示「复制」按钮")
 		}
 	})
 }

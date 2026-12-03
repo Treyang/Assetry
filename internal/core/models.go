@@ -32,7 +32,7 @@ func AllAssetKinds() []AssetKind {
 func (k AssetKind) DisplayName() string {
 	switch k {
 	case AssetKindImage:
-		return "图片与截图"
+		return "图片"
 	case AssetKindVideo:
 		return "视频"
 	case AssetKindAudio:
@@ -44,15 +44,15 @@ func (k AssetKind) DisplayName() string {
 	case AssetKindCode:
 		return "代码"
 	case AssetKindText:
-		return "文本 / Prompt"
+		return "文本"
 	case AssetKindWeb:
 		return "网页"
 	case AssetKindArchive:
 		return "压缩包"
 	case AssetKindLink:
-		return "网页链接"
+		return "链接"
 	case AssetKindNote:
-		return "笔记片段"
+		return "笔记"
 	default:
 		return "其他"
 	}
