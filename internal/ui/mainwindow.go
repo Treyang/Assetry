@@ -483,8 +483,13 @@ func layoutMasonry(groups []core.ItemGroup, cols int, colW float32) ([]masonryPl
 				best = i
 			}
 		}
-		ar := float32(min(max(g.Cover.AspectRatio, 0.62), 1.85))
-		previewH := min(max(colW/ar, 118), 320)
+		var ar float32
+		if core.IsXPostGroup(g) && g.Cover.Kind != core.AssetKindImage {
+			ar = 1.32 // 无图 X 帖子统一 4:3 黄金比例封面
+		} else {
+			ar = float32(min(max(g.Cover.AspectRatio, 0.72), 1.50))
+		}
+		previewH := min(max(colW/ar, 136), 260)
 		totalCardH := previewH + masonryFooterH
 		y := colHeights[best]
 		if y > 0 {
@@ -566,6 +571,12 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group core.ItemGroup, c
 	item := group.Cover
 	isSel := groupContainsItem(group, a.view.SelectedItemID)
 	tags := groupTags(group)
+	isXPost := core.IsXPostGroup(group)
+	cardTitle := core.DisplayTitleForGroup(group)
+	cardTypeLabel := item.Kind.ShortLabel()
+	if isXPost {
+		cardTypeLabel = "X 帖子"
+	}
 
 	bdrW := float32(1)
 	bdrC := ColorCardBorder
@@ -591,7 +602,11 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group core.ItemGroup, c
 	card.Children(func() {
 		// 预览区（多图组或含视频右上角常驻小胶囊；其余操作仅悬停轻浮现）
 		ui.Box(c).Size(cardW, previewH).Clip().Children(func() {
-			drawAssetArtwork(c, a.bitmaps, item, cardW, previewH, false)
+			if isXPost {
+				drawXPostCoverArtwork(c, a.bitmaps, group, cardW, previewH, false)
+			} else {
+				drawAssetArtworkFitted(c, a.bitmaps, item, cardW, previewH, false, true)
+			}
 
 			if len(group.Members) > 1 || group.HasVideo {
 				ui.Row(c).Absolute().Top(8).Right(8).Gap(4).Children(func() {
@@ -611,7 +626,7 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group core.ItemGroup, c
 			if hovered {
 				// 左上角轻浮现类型胶囊
 				ui.Box(c).Absolute().Top(8).Left(8).Padding(3, 7).Radius(10).Background(ui.RGBA(0, 0, 0, 0.65)).Children(func() {
-					ui.Text(c, item.Kind.ShortLabel()).FontSize(9.5).Bold().TextColor(ColorWhite)
+					ui.Text(c, cardTypeLabel).FontSize(9.5).Bold().TextColor(ColorWhite)
 				})
 
 				// 右下角快捷复制与预览
@@ -646,7 +661,7 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group core.ItemGroup, c
 		// 卡片底栏：固定 masonryFooterH 高度，保证与 layoutMasonry 坐标严格一致、零重叠
 		ui.Column(c).FillWidth().Height(masonryFooterH).Padding(9, 10).Gap(5).Justify(ui.Center).Background(ColorWhite).Children(func() {
 			ui.Box(c).FillWidth().Clip().Children(func() {
-				ui.Text(c, item.Title).FontSize(12.5).Bold().TextColor(ColorTextPrimary).SingleLine().Ellipsis("…")
+				ui.Text(c, cardTitle).FontSize(12.5).Bold().TextColor(ColorTextPrimary).SingleLine().Ellipsis("…")
 			})
 
 			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
@@ -665,12 +680,6 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group core.ItemGroup, c
 						}
 					}
 				})
-
-				if group.HasOCR {
-					ui.Box(c).Padding(2, 5).Radius(4).Background(ColorSoft).Shrink(0).Children(func() {
-						ui.Text(c, "有字").FontSize(9).Bold().TextColor(ColorMuted).NoWrap()
-					})
-				}
 			})
 		})
 	})
@@ -819,6 +828,16 @@ func (a *AppController) renderBannerToast(c *ui.Context) {
 
 // MARK: - 右侧悬浮轻检查器（296 pt，#F5F3EE 悬浮卡片）
 
+// computeInspectorPreviewHeight 按真实宽高比计算详情页图片预览框高度，钳制到 [110, 420] pt；
+// aspectRatio <= 0（未知比例）时回退到 1.38 的默认值。
+func computeInspectorPreviewHeight(previewW float32, aspectRatio float32) float32 {
+	if aspectRatio <= 0 {
+		aspectRatio = 1.38
+	}
+	h := previewW / aspectRatio
+	return min(max(h, 110), 420)
+}
+
 func (a *AppController) renderInspector(c *ui.Context) {
 	group := a.view.SelectedGroup(a.store)
 	a.syncInspectorGroupDrafts(group)
@@ -844,39 +863,94 @@ func (a *AppController) renderInspector(c *ui.Context) {
 			activeMember := group.Members[activeIdx]
 			isMulti := len(group.Members) > 1
 			tags := groupTags(*group)
+			// 真实宽高比优先级：位图真实尺寸 > 像素宽高 > 记录的 AspectRatio；无图 X 帖子改为紧凑头卡，不占用假图大框。
+			// 非图片且非 X 帖子（普通文件/链接/代码截图等类型图标）保持旧有固定 152pt，避免自适应比例回退默认值把布局撑高。
+			activeBmp := resolveArtworkBitmap(a.bitmaps, activeMember)
+			noImagePost := core.IsXPostGroup(*group) && activeMember.Kind != core.AssetKindImage && activeBmp == nil
+			hasImagePreview := activeBmp != nil || activeMember.Kind == core.AssetKindImage
+			previewH := float32(152)
+			if hasImagePreview {
+				previewAR := float32(0)
+				if activeBmp != nil {
+					if bw, bh := activeBmp.Size(); bh > 0 {
+						previewAR = float32(bw) / float32(bh)
+					}
+				}
+				if previewAR <= 0 && activeMember.PixelHeight > 0 {
+					previewAR = float32(activeMember.PixelWidth) / float32(activeMember.PixelHeight)
+				}
+				if previewAR <= 0 {
+					previewAR = float32(activeMember.AspectRatio)
+				}
+				previewH = computeInspectorPreviewHeight(InspectorWidth-28, previewAR)
+			}
 
 			ui.Column(c).Fill().Children(func() {
 				ui.Scroll(c.Key("insp-scroll")).Grow(1).MinHeight(0).FillWidth().Scrollbars(false).Children(func() {
 					ui.Column(c).FillWidth().Padding(14).Gap(13).Children(func() {
-						// 预览缩略图 + 预览按钮（多图组额外展示序号与缩略图切换条）
-						ui.Box(c).FillWidth().Height(152).Radius(9).Clip().Border(1, ColorTextPrimary.Alpha(0.06)).Cursor(ui.CursorPointer).Children(func() {
-							art := drawAssetArtwork(c, a.bitmaps, activeMember, InspectorWidth-28, 152, false)
-							if art.Clicked() {
-								a.openQuickLookForGroup(*group, activeIdx)
+						// 预览区：无图 X 帖子改为紧凑「帖子来源头卡」，不占用假图大框；其余图片自适应真实宽高比完整无裁切
+						if noImagePost {
+							post := core.ParseGroupPost(*group)
+							handleLabel := "x.com"
+							if h := strings.TrimSpace(post.AuthorHandle); h != "" {
+								handleLabel = "@" + h
 							}
-							if isMulti || group.HasVideo {
-								ui.Row(c).Absolute().Top(8).Right(8).Gap(4).Children(func() {
+							authorName := strings.TrimSpace(post.AuthorName)
+							ui.Row(c).FillWidth().Padding(10, 12).Gap(8).AlignItems(ui.Center).Radius(9).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
+								ui.Box(c).Size(9, 9).Radius(5).Shrink(0).Background(ui.Hex("#1D9BF0"))
+								ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+										if authorName != "" {
+											ui.Text(c, authorName).FontSize(12).Bold().TextColor(ColorTextPrimary).SingleLine().Ellipsis("…")
+										}
+										ui.Text(c, handleLabel).FontSize(11).TextColor(ColorTextMuted).NoWrap()
+									})
 									if group.HasVideo {
-										ui.Box(c).Padding(2, 7).Radius(10).Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
-											ui.Text(c, "视频").FontSize(9.5).Bold().TextColor(ColorWhite).NoWrap()
-										})
-									}
-									if isMulti {
-										ui.Box(c).Padding(2, 7).Radius(10).Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
-											ui.Text(c, fmt.Sprintf("%d/%d", activeIdx+1, len(group.Members))).FontSize(9.5).Bold().TextColor(ColorWhite).NoWrap()
+										ui.Box(c).Padding(1, 6).Radius(8).Background(ColorAccentSoft).Shrink(0).Children(func() {
+											ui.Text(c, "视频").FontSize(9.5).Bold().TextColor(ColorAccent).NoWrap()
 										})
 									}
 								})
-							}
-							qlBtn := ui.Box(c.Key("insp-ql")).Absolute().Bottom(8).Right(8).Padding(4, 9).Radius(10).
-								Background(ui.RGBA(0, 0, 0, 0.68)).Cursor(ui.CursorPointer)
-							if qlBtn.Clicked() {
-								a.openQuickLookForGroup(*group, activeIdx)
-							}
-							qlBtn.Children(func() {
-								ui.Text(c, "预览").FontSize(10.5).Bold().TextColor(ColorWhite)
+								if cover.SourceURL != "" && (strings.HasPrefix(cover.SourceURL, "http://") || strings.HasPrefix(cover.SourceURL, "https://")) {
+									openPost := ui.Box(c.Key("insp-post-open")).Shrink(0).Padding(5, 10).Radius(8).Background(ColorAccentSoft).Cursor(ui.CursorPointer)
+									if openPost.Clicked() {
+										_ = mygo.Shell.OpenExternal(cover.SourceURL)
+									}
+									openPost.Children(func() {
+										ui.Text(c, "打开原帖 ↗").FontSize(10.5).Bold().TextColor(ColorAccent).NoWrap()
+									})
+								}
 							})
-						})
+						} else {
+							ui.Box(c).FillWidth().Height(previewH).Radius(9).Clip().Background(ColorPaper).Border(1, ColorTextPrimary.Alpha(0.06)).Cursor(ui.CursorPointer).Children(func() {
+								art := drawAssetArtworkFitted(c, a.bitmaps, activeMember, InspectorWidth-28, previewH, false, false)
+								if art.Clicked() {
+									a.openQuickLookForGroup(*group, activeIdx)
+								}
+								if isMulti || group.HasVideo {
+									ui.Row(c).Absolute().Top(8).Right(8).Gap(4).Children(func() {
+										if group.HasVideo {
+											ui.Box(c).Padding(2, 7).Radius(10).Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
+												ui.Text(c, "视频").FontSize(9.5).Bold().TextColor(ColorWhite).NoWrap()
+											})
+										}
+										if isMulti {
+											ui.Box(c).Padding(2, 7).Radius(10).Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
+												ui.Text(c, fmt.Sprintf("%d/%d", activeIdx+1, len(group.Members))).FontSize(9.5).Bold().TextColor(ColorWhite).NoWrap()
+											})
+										}
+									})
+								}
+								qlBtn := ui.Box(c.Key("insp-ql")).Absolute().Bottom(8).Right(8).Padding(4, 9).Radius(10).
+									Background(ui.RGBA(0, 0, 0, 0.68)).Cursor(ui.CursorPointer)
+								if qlBtn.Clicked() {
+									a.openQuickLookForGroup(*group, activeIdx)
+								}
+								qlBtn.Children(func() {
+									ui.Text(c, "预览").FontSize(10.5).Bold().TextColor(ColorWhite)
+								})
+							})
+						}
 
 						// 多图组横排缩略图切换条
 						if isMulti {
@@ -932,18 +1006,93 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							}
 						})
 
-						// 备注（多图组同步写入全组成员）
-						ui.Column(c).FillWidth().Gap(4).Children(func() {
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-								ui.Text(c, "备注").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
-								a.renderCopySmallBtn(c, "insp-note", a.inspNoteDraft, "复制")
+						// 帖子内容（X 帖子专属，已拍板 N1）/ 备注（非 X 帖子，多图组同步写入全组成员）
+						if core.IsXPostGroup(*group) {
+							post := core.ParseGroupPost(*group)
+							ui.Column(c).FillWidth().Gap(4).Children(func() {
+								ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+									ui.Text(c, "帖子内容").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
+									a.renderCopySmallBtn(c, "insp-post", post.Text, "复制")
+									editLbl := "编辑"
+									if a.inspEditingPostNote {
+										editLbl = "完成"
+									}
+									editBtn := ui.Box(c.Key("insp-post-edit")).Padding(3, 8).Radius(7).Background(ColorInputBg).Cursor(ui.CursorPointer)
+									if editBtn.Clicked() {
+										a.inspEditingPostNote = !a.inspEditingPostNote
+									}
+									editBtn.Children(func() {
+										ui.Text(c, editLbl).FontSize(10.5).Bold().TextColor(ColorTextPrimary).NoWrap()
+									})
+								})
+								if a.inspEditingPostNote {
+									nIn := ui.TextArea(c.Key("insp-note-"+group.Key), &a.inspNoteDraft).
+										FontSize(12).FillWidth().Height(120)
+									if nIn.Changed() {
+										a.store.UpdateGroupNote(cover.ID, a.inspNoteDraft)
+									}
+								} else {
+									ui.Column(c).FillWidth().Padding(12).Gap(8).Radius(9).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
+										authorName := strings.TrimSpace(post.AuthorName)
+										handleLabel := "x.com"
+										if h := strings.TrimSpace(post.AuthorHandle); h != "" {
+											handleLabel = "@" + h
+										}
+										ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+											if authorName != "" {
+												ui.Text(c, authorName).FontSize(12).Bold().TextColor(ColorTextPrimary).NoWrap()
+											}
+											ui.Text(c, handleLabel).FontSize(11).TextColor(ColorTextMuted).NoWrap()
+											if pa := strings.TrimSpace(post.PublishedAt); pa != "" {
+												ui.Text(c, pa).FontSize(10.5).TextColor(ColorTextLight).NoWrap()
+											}
+										})
+										bodyText := strings.TrimSpace(post.Text)
+										quotedText := strings.TrimSpace(post.QuotedText)
+										quotedAuthor := strings.TrimSpace(post.QuotedAuthor)
+										if bodyText == "" && quotedText == "" && quotedAuthor == "" {
+											ui.Text(c, "暂无帖子正文").FontSize(12).TextColor(ColorTextLight)
+										} else if bodyText != "" {
+											ui.Text(c, bodyText).FontSize(12).LineHeight(1.45).Wrap().Selectable().TextColor(ColorTextPrimary)
+										}
+										if quotedText != "" || quotedAuthor != "" {
+											ui.Row(c).FillWidth().Gap(8).Children(func() {
+												ui.Box(c).Width(3).Shrink(0).Radius(1.5).Background(ColorAccent.Alpha(0.5))
+												ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+													if quotedAuthor != "" {
+														ui.Text(c, quotedAuthor).FontSize(11).Bold().TextColor(ColorTextSecondary).NoWrap()
+													}
+													if quotedText != "" {
+														ui.Text(c, quotedText).FontSize(11.5).LineHeight(1.4).Wrap().TextColor(ColorTextSecondary)
+													}
+													if post.QuotedURL != "" && (strings.HasPrefix(post.QuotedURL, "http://") || strings.HasPrefix(post.QuotedURL, "https://")) {
+														qLink := ui.Box(c.Key("insp-quoted-open")).Cursor(ui.CursorPointer)
+														if qLink.Clicked() {
+															_ = mygo.Shell.OpenExternal(post.QuotedURL)
+														}
+														qLink.Children(func() {
+															ui.Text(c, "打开引用 ↗").FontSize(10).Bold().TextColor(ColorAccent).NoWrap()
+														})
+													}
+												})
+											})
+										}
+									})
+								}
 							})
-							nIn := ui.TextArea(c.Key("insp-note-"+group.Key), &a.inspNoteDraft).
-								FontSize(12).FillWidth().Height(96)
-							if nIn.Changed() {
-								a.store.UpdateGroupNote(cover.ID, a.inspNoteDraft)
-							}
-						})
+						} else {
+							ui.Column(c).FillWidth().Gap(4).Children(func() {
+								ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+									ui.Text(c, "备注").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
+									a.renderCopySmallBtn(c, "insp-note", a.inspNoteDraft, "复制")
+								})
+								nIn := ui.TextArea(c.Key("insp-note-"+group.Key), &a.inspNoteDraft).
+									FontSize(12).FillWidth().Height(96)
+								if nIn.Changed() {
+									a.store.UpdateGroupNote(cover.ID, a.inspNoteDraft)
+								}
+							})
+						}
 
 						// 标签增删（多图组同步写入全组成员）
 						ui.Column(c).FillWidth().Gap(6).Children(func() {
@@ -1436,7 +1585,7 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, group core.ItemGro
 		modal.Children(func() {
 			// 顶栏
 			ui.Row(c).FillWidth().Padding(12, 18).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, group.Cover.Title).FontSize(14).Bold().TextColor(ColorWhite).Grow(1).NoWrap()
+				ui.Text(c, core.DisplayTitleForGroup(group)).FontSize(14).Bold().TextColor(ColorWhite).Grow(1).NoWrap()
 				if len(group.Members) > 1 {
 					ui.Box(c).Padding(3, 8).Radius(10).Background(ColorNotchWhite.Alpha(0.14)).Shrink(0).Children(func() {
 						ui.Text(c, fmt.Sprintf("%d/%d", a.qlGroupMemberIdx+1, len(group.Members))).

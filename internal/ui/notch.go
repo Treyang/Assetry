@@ -492,7 +492,7 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 						}
 					})
 					ui.Box(c).Width(112).Clip().Children(func() {
-						ui.Text(c, item.Title).FontSize(10.5).TextColor(ColorNotchWhite.Alpha(0.88)).NoWrap()
+						ui.Text(c, core.DisplayTitleForGroup(group)).FontSize(10.5).TextColor(ColorNotchWhite.Alpha(0.88)).NoWrap()
 					})
 				})
 			}

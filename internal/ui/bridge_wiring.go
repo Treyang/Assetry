@@ -27,6 +27,9 @@ type bridgeState struct {
 	// pairingPath / port 供测试注入；生产由 DefaultPairingPath 与环境变量解析。
 	pairingPath string
 	port        int
+	// runtimePortPath 供测试注入 bridge-runtime.json 路径；生产由 DefaultRuntimePortPath 解析，
+	// 测试若只注入 pairingPath 而不注入本字段，则保持空串，避免写本机配置目录。
+	runtimePortPath string
 }
 
 // bridgePairingPrompt 是一条等待用户确认的扩展配对请求。
@@ -42,14 +45,16 @@ func (a *AppController) startBridgeServer() {
 		return
 	}
 	port := a.bridge.port
+	explicit := port != 0
 	if port == 0 {
-		resolved, err := bridge.PortFromEnv()
+		resolved, isExplicit, err := bridge.ResolvePortFromEnv()
 		if err != nil {
 			a.view.MainBannerToast = "本地桥接端口配置无效：" + err.Error()
 			a.invalidateAll()
 			return
 		}
 		port = resolved
+		explicit = isExplicit
 	}
 	path := a.bridge.pairingPath
 	if path == "" {
@@ -61,12 +66,21 @@ func (a *AppController) startBridgeServer() {
 		}
 		path = resolved
 	}
+	runtimePortPath := a.bridge.runtimePortPath
+	if runtimePortPath == "" && a.bridge.pairingPath == "" {
+		if resolved, err := bridge.DefaultRuntimePortPath(); err == nil {
+			runtimePortPath = resolved
+		} else {
+			log.Printf("assetry/bridge: 无法确定运行时端口文件路径，跳过写入: %v", err)
+		}
+	}
 
 	server, err := bridge.New(bridge.Options{
-		Port:        port,
-		PairingPath: path,
-		Backend:     &bridgeBackend{ctrl: a},
-		Approver:    &bridgePairApprover{ctrl: a},
+		Port:            port,
+		RuntimePortPath: runtimePortPath,
+		PairingPath:     path,
+		Backend:         &bridgeBackend{ctrl: a},
+		Approver:        &bridgePairApprover{ctrl: a},
 	})
 	if err != nil {
 		a.view.MainBannerToast = "浏览器扩展桥接启动失败：" + err.Error()
@@ -74,12 +88,18 @@ func (a *AppController) startBridgeServer() {
 		return
 	}
 	if err := server.Start(); err != nil {
-		// 端口被占用时绝不换端口、不崩溃：应用照常运行，主窗明确提示扩展暂不可用
+		// 端口被占用（显式锁定）或动态区间探测失败时绝不崩溃：应用照常运行，主窗明确提示扩展暂不可用
 		log.Printf("assetry/bridge: 启动本地桥接失败: %v", err)
-		a.view.MainBannerToast = fmt.Sprintf("本地桥接端口 %d 被占用，浏览器扩展暂不可用", port)
+		if explicit {
+			a.view.MainBannerToast = fmt.Sprintf("本地桥接端口 %d 被占用，浏览器扩展暂不可用", port)
+		} else {
+			a.view.MainBannerToast = "本地桥接启动失败，浏览器扩展暂不可用"
+		}
 		a.invalidateAll()
 		return
 	}
+	// 动态顺延到其他端口时不弹占用警告横幅，仅记录实际监听端口。
+	log.Printf("assetry/bridge: 本地桥接已监听 127.0.0.1:%d", server.Port())
 	a.bridge.server = server
 }
 

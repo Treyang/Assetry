@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"strings"
 	"sync"
 
 	"assetry/internal/core"
@@ -172,11 +173,28 @@ func resolveArtworkBitmap(cache *bitmapCache, item core.AssetItem) *ui.Bitmap {
 }
 
 // drawAssetArtwork 绘制统一的缩略图/视觉参考卡：优先渲染就绪缩略图，其次图片原图，缺失态给红底容灾占位，否则绘类型图标/参考样式。
+// 等价于 drawAssetArtworkFitted(..., cover=false)：默认 Contain 完整无裁切，向后兼容既有调用方。
 func drawAssetArtwork(c *ui.Context, cache *bitmapCache, item core.AssetItem, width, height float32, compact bool) ui.Element {
+	return drawAssetArtworkFitted(c, cache, item, width, height, compact, false)
+}
+
+// drawAssetArtworkFitted 在 drawAssetArtwork 基础上支持两种铺放策略：
+//   - cover=true（画廊卡片 & 缩略图小块）：Cover 满幅铺满裁切；竖长图（宽高比 < 0.72，如长截图）
+//     智能锚定顶部偏上，优先露出标题头部，其余居中；
+//   - cover=false（详情页大图 & Quick Look）：Contain 完整无裁切。
+func drawAssetArtworkFitted(c *ui.Context, cache *bitmapCache, item core.AssetItem, width, height float32, compact, cover bool) ui.Element {
 	box := ui.Box(c).Size(width, height).Clip()
 	if bmp := resolveArtworkBitmap(cache, item); bmp != nil {
 		box.Children(func() {
-			ui.Image(c, bmp).Size(width, height)
+			if cover {
+				posY := float32(0.5)
+				if bw, bh := bmp.Size(); bh > 0 && float32(bw)/float32(bh) < 0.72 {
+					posY = 0.08
+				}
+				ui.Image(c, bmp).Size(width, height).Fit(ui.Cover).ObjectPosition(0.5, posY)
+			} else {
+				ui.Image(c, bmp).Size(width, height).Fit(ui.Contain)
+			}
 		})
 		if item.OCR.Kind == core.OCRStatusProcessing && !compact {
 			box.DrawOver(func(p *ui.Painter, r ui.Rect) {
@@ -216,6 +234,118 @@ func drawAssetArtwork(c *ui.Context, cache *bitmapCache, item core.AssetItem, wi
 		})
 	})
 	return box
+}
+
+// drawXPostCoverArtwork 渲染画廊 X 帖子组卡封面（已拍板 U1/C1 风格）：
+// 有位图时走 Cover 满幅铺满；无位图时按视频帖 / 纯文字帖分别绘制统一暖色封面，不叠加角标。
+func drawXPostCoverArtwork(c *ui.Context, cache *bitmapCache, group core.ItemGroup, width, height float32, compact bool) ui.Element {
+	item := group.Cover
+	if resolveArtworkBitmap(cache, item) != nil {
+		return drawAssetArtworkFitted(c, cache, item, width, height, compact, true)
+	}
+
+	box := ui.Box(c).Size(width, height).Clip()
+	post := core.ParseGroupPost(group)
+	handleLabel := "x.com"
+	if handle := strings.TrimSpace(post.AuthorHandle); handle != "" {
+		handleLabel = "@" + handle
+	}
+	box.Draw(func(p *ui.Painter, r ui.Rect) {
+		p.Clip(r, 0, func() {
+			if group.HasVideo {
+				drawXPostVideoCover(p, r, handleLabel, compact)
+			} else {
+				drawXPostTextCover(p, r, handleLabel, post, group, compact)
+			}
+		})
+	})
+	return box
+}
+
+// drawXPostHandleBadge 绘制封面左上角统一的 X 蓝点 + @handle 轻量标识。
+func drawXPostHandleBadge(p *ui.Painter, r ui.Rect, handleLabel string, compact bool) {
+	pad, dot, fontSize := float32(10), float32(7), float32(10.5)
+	if compact {
+		pad, dot, fontSize = 6, 5, 8.5
+	}
+	cx, cy := r.X+pad+dot/2, r.Y+pad+dot/2
+	p.Fill(ui.Rect{X: cx - dot/2, Y: cy - dot/2, W: dot, H: dot}, ui.Hex("#1D9BF0"), dot/2)
+	p.Text(cx+dot/2+5, r.Y+pad-1, handleLabel, fontSize, ColorNotchWhite.Alpha(0.88))
+}
+
+// drawXPostVideoCover 绘制无封面图的视频帖封面：暖炭黑渐变底 + handle 标识 + 居中播放徽标。
+func drawXPostVideoCover(p *ui.Painter, r ui.Rect, handleLabel string, compact bool) {
+	p.FillGradient(r, ui.LinearGradient{
+		Angle: 180,
+		Stops: []ui.GradientStop{
+			{At: 0, Color: ColorNotchInputBg},
+			{At: 1, Color: ColorNotchCard},
+		},
+	}, 0)
+	drawXPostHandleBadge(p, r, handleLabel, compact)
+
+	badge := float32(44)
+	if compact {
+		badge = 30
+	}
+	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	p.Fill(ui.Rect{X: cx - badge/2, Y: cy - badge/2, W: badge, H: badge}, ColorNotchBlack.Alpha(0.5), badge/2)
+	s := badge * 0.32
+	tri := &ui.Path{}
+	tri.MoveTo(cx-s*0.45, cy-s*0.58)
+	tri.LineTo(cx-s*0.45, cy+s*0.58)
+	tri.LineTo(cx+s*0.62, cy)
+	tri.Close()
+	p.FillPath(tri, ColorNotchWhite)
+}
+
+// drawXPostTextCover 绘制无封面图的纯文字帖封面：暖纸渐变底 + handle 标识 + 居中短横线装饰 + 精炼微摘录。
+func drawXPostTextCover(p *ui.Painter, r ui.Rect, handleLabel string, post core.ExternalPostContent, group core.ItemGroup, compact bool) {
+	p.FillGradient(r, ui.LinearGradient{
+		Angle: 180,
+		Stops: []ui.GradientStop{
+			{At: 0, Color: ColorPaper},
+			{At: 1, Color: ColorSurface},
+		},
+	}, 0)
+	drawXPostHandleBadge(p, r, handleLabel, compact)
+
+	pad, dashW, fontSize := float32(16), float32(28), float32(12.5)
+	if compact {
+		pad, dashW, fontSize = 8, 16, 9.5
+	}
+	cx := r.X + r.W/2
+	dashY := r.Y + r.H*0.38
+	p.Fill(ui.Rect{X: cx - dashW/2, Y: dashY, W: dashW, H: 2}, ColorAccent.Alpha(0.45), 1)
+
+	excerpt := xPostCoverExcerpt(post, group)
+	p.RichText(r.X+pad, dashY+10, r.W-pad*2, ui.Span{
+		Text:  excerpt,
+		Size:  fontSize,
+		Color: ColorTextSecondary,
+	})
+}
+
+// xPostCoverExcerpt 从清洗后的正文（去链接、折叠空白）取前约 44 rune 的 1 句精炼微摘录（最多 2 行），
+// 绝不塞 @handle 头行或整屏长文；正文为空或清洗后为空时回退到组卡展示标题。
+func xPostCoverExcerpt(post core.ExternalPostContent, group core.ItemGroup) string {
+	fields := strings.Fields(strings.TrimSpace(post.Text))
+	cleaned := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if strings.HasPrefix(f, "http://") || strings.HasPrefix(f, "https://") {
+			continue
+		}
+		cleaned = append(cleaned, f)
+	}
+	text := strings.TrimSpace(strings.Join(cleaned, " "))
+	if text == "" {
+		return core.DisplayTitleForGroup(group)
+	}
+	runes := []rune(text)
+	if len(runes) <= 44 {
+		return text
+	}
+	return strings.TrimSpace(string(runes[:44])) + "…"
 }
 
 func drawOCRBadge(p *ui.Painter, r ui.Rect) {
