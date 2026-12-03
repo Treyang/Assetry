@@ -9,6 +9,7 @@ const (
 
 	NotchExpandedWidth     float32 = 680
 	NotchExpandedHeight    float32 = 252
+	NotchRecentShelfHeight float32 = 102
 	NotchEarRadius         float32 = 6
 	NotchBottomRadius      float32 = 26
 	NotchCanvasWidth               = 760

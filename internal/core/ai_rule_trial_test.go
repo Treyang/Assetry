@@ -320,3 +320,103 @@ func TestAIRuleTrialAppendNoteStructuredAndLegacyXPost(t *testing.T) {
 		t.Fatalf("旧库 X 帖写入备注时应把原帖正文保全回 external_meta.text: got=%v", metaText)
 	}
 }
+
+// TestAIRuleTrialAppendNoteRejectsTextlessXPostAndAppendsTwice 覆盖第 2 轮复审 R1：
+//  1. 无配文纯图 X 帖（ExternalPostText 为空且 note 仅有作者行）执行 note_append 必须明确拒绝并引导改用写入元信息，绝不污染原帖正文；
+//  2. 有正文 X 帖在已有用户备注基础上连续追加两次 note_append，均保留原用户备注与前一次 AI 块、绝不覆盖，且原帖正文保持不变。
+func TestAIRuleTrialAppendNoteRejectsTextlessXPostAndAppendsTwice(t *testing.T) {
+	store := newTestLibraryStore(t)
+	store.SetAIConfigPath(filepath.Join(t.TempDir(), "ai-config.json"))
+	settings := DefaultAISettings()
+	settings.Providers = []AIProvider{{ID: "p_rule", Name: "规则接口", BaseURL: "https://api.example.com/v1", TimeoutSec: 10}}
+	if err := SaveAISettings(store.aiConfigPath, settings); err != nil {
+		t.Fatal(err)
+	}
+	stub := &recordingRuleChatClient{output: "第一轮蒸馏结论"}
+	store.SetAIClient(stub)
+
+	// 1. 无配文纯图 X 帖：Text 为空、note 仅有 "PhotoOnly (@photoonly)"
+	report, err := store.SyncExternalXBookmarks(ExternalSyncBatch{
+		Source: ExternalSourceXBookmark,
+		Items: []ExternalSyncItem{{
+			ExternalID:   "8803#0",
+			TweetID:      "8803",
+			Kind:         "image",
+			Name:         "X-photo-8803.png",
+			Text:         "",
+			Note:         "PhotoOnly (@photoonly)",
+			URL:          "https://x.com/photoonly/status/8803",
+			AuthorName:   "PhotoOnly",
+			AuthorHandle: "photoonly",
+			MediaIndex:   intPtr(0),
+			MediaTotal:   1,
+			Image:        &ExternalImageInput{URL: "https://pbs.twimg.com/media/8803.png", FileName: "8803.png", Bytes: s4PNGBytes()},
+		}},
+	})
+	if err != nil || report.Inserted != 1 {
+		t.Fatalf("同步无配文纯图 X 帖失败: report=%+v err=%v", report, err)
+	}
+	textless := findItemByExternalID(t, store, "8803#0")
+
+	rule := validTestRule()
+	rule.ProviderID = "p_rule"
+	rule.Model = "rule-model"
+	rule.Output.Target = AIRuleOutputTargetNoteAppend
+
+	job, err := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: rule, ItemID: textless.ID})
+	if err != nil {
+		t.Fatalf("无配文纯图 X 帖准备试跑失败: %v", err)
+	}
+	res, err := store.RunAIRuleTrial(context.Background(), job)
+	if err != nil {
+		t.Fatalf("无配文纯图 X 帖试跑失败: %v", err)
+	}
+	if err := store.ApplyAIRuleTrial(res); err == nil || !strings.Contains(err.Error(), "写入条目元信息") {
+		t.Fatalf("无配文纯图 X 帖追加备注必须明确拒绝并引导改用写入条目元信息: err=%v", err)
+	}
+	if got := s4FindItem(t, store, textless.ID); got.Note != "PhotoOnly (@photoonly)" || got.ExternalPostText != "" {
+		t.Fatalf("被拒绝后无配文纯图 X 帖不得被写入任何 AI 内容: %+v", got)
+	}
+
+	// 2. 有正文 X 帖：先写一条用户手动备注，再连续两次 note_append，均必须追加不覆盖且不改原帖正文
+	normal := syncNoteTweetForTest(t, store, "8804", "有正文的推文内容")
+	store.UpdateGroupNote(normal.ID, "我自己的手工笔记")
+
+	job1, err := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: rule, ItemID: normal.ID})
+	if err != nil {
+		t.Fatalf("第一次准备试跑失败: %v", err)
+	}
+	res1, err := store.RunAIRuleTrial(context.Background(), job1)
+	if err != nil {
+		t.Fatalf("第一次试跑失败: %v", err)
+	}
+	if err := store.ApplyAIRuleTrial(res1); err != nil {
+		t.Fatalf("第一次写入备注失败: %v", err)
+	}
+
+	stub.output = "第二轮补充结论"
+	job2, err := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: rule, ItemID: normal.ID})
+	if err != nil {
+		t.Fatalf("第二次准备试跑失败: %v", err)
+	}
+	res2, err := store.RunAIRuleTrial(context.Background(), job2)
+	if err != nil {
+		t.Fatalf("第二次试跑失败: %v", err)
+	}
+	if err := store.ApplyAIRuleTrial(res2); err != nil {
+		t.Fatalf("第二次写入备注失败: %v", err)
+	}
+
+	grp, ok := store.GroupForItem(normal.ID)
+	if !ok {
+		t.Fatal("二次写入后应能定位组卡")
+	}
+	userNote := ExtractGroupUserNote(grp)
+	wantNote := "我自己的手工笔记\n\n--- AI · " + rule.Name + " ---\n第一轮蒸馏结论\n\n--- AI · " + rule.Name + " ---\n第二轮补充结论"
+	if userNote != wantNote {
+		t.Fatalf("连续两次追加备注必须保留原手工备注与两段 AI 块:\ngot =%q\nwant=%q", userNote, wantNote)
+	}
+	if got := ParseGroupPost(grp).Text; got != "有正文的推文内容" {
+		t.Fatalf("连续两次追加备注后原帖正文绝不能变化: got=%q", got)
+	}
+}

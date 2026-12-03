@@ -338,6 +338,41 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 
 	baseNote := ""
 	if isXGroup {
+		// R1 守卫：无配文纯图/视频 X 帖或手录 x.com 链接若无结构化正文且无法从非 AI 块脚手架恢复正文，
+		// 写入 note 会被 ParseExternalPost 误认作原帖正文；直接拒绝并引导改用「写入条目元信息」。
+		hasStructured := false
+		for _, member := range group.Members {
+			if strings.TrimSpace(member.ExternalPostText) != "" {
+				hasStructured = true
+				break
+			}
+		}
+		hasRecoverableLegacy := false
+		if !hasStructured {
+			for _, member := range group.Members {
+				row := dbRows[itemDBID(member)]
+				legacySrc := strings.TrimSpace(member.Note)
+				if legacySrc == "" {
+					legacySrc = strings.TrimSpace(row.note)
+				}
+				if legacySrc == "" {
+					legacySrc = strings.TrimSpace(row.body)
+				}
+				if legacySrc == "" || strings.HasPrefix(legacySrc, "--- AI · ") {
+					continue
+				}
+				probe := member
+				probe.Note = legacySrc
+				parsed := ParseExternalPost(probe)
+				if txt := strings.TrimSpace(parsed.Text); txt != "" && !strings.HasPrefix(txt, "--- AI · ") {
+					hasRecoverableLegacy = true
+					break
+				}
+			}
+		}
+		if !hasStructured && !hasRecoverableLegacy {
+			return fmt.Errorf("该 X 帖子没有可保全的原帖正文，不支持「追加到备注」（避免误作原帖正文），请改用「写入条目元信息」")
+		}
 		// X 帖子组以纯用户个人备注为基底，绝不把原帖作者/正文脚手架拼进用户备注
 		baseNote = strings.TrimSpace(ExtractGroupUserNote(group))
 	} else {
@@ -372,7 +407,7 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 		metaChanged := false
 
 		// 旧库 X 帖子尚未把原帖正文写入 external_meta.text：写新备注前先保全原帖正文与引用，防永久丢失或污染
-		// （图片/链接帖旧正文在 note 列，纯文字帖旧正文在 body 列并投影到 updated.Note）
+		// （图片/链接帖旧正文在 note 列，纯文字帖旧正文在 body 列并投影到 updated.Note；绝不把 AI 块当原帖正文）
 		if IsXPostItem(updated) && strings.TrimSpace(updated.ExternalPostText) == "" &&
 			(strings.TrimSpace(updated.Note) != "" || strings.TrimSpace(row.note) != "" || strings.TrimSpace(row.body) != "") {
 			if strings.TrimSpace(updated.Note) == "" {
@@ -382,68 +417,70 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 					updated.Note = row.body
 				}
 			}
-			legacy := ParseExternalPost(updated)
-			if strings.TrimSpace(legacy.Text) == "" {
-				legacy = legacyGroupPost
-			}
-			if strings.TrimSpace(legacy.Text) != "" {
-				updated.ExternalPostText = legacy.Text
-				if updated.ExternalAuthorName == "" {
-					updated.ExternalAuthorName = legacy.AuthorName
+			if !strings.HasPrefix(strings.TrimSpace(updated.Note), "--- AI · ") {
+				legacy := ParseExternalPost(updated)
+				if strings.TrimSpace(legacy.Text) == "" {
+					legacy = legacyGroupPost
 				}
-				if updated.ExternalAuthorHandle == "" {
-					updated.ExternalAuthorHandle = legacy.AuthorHandle
-				}
-				if updated.ExternalQuotedAuthor == "" {
-					updated.ExternalQuotedAuthor = legacy.QuotedAuthor
-				}
-				if updated.ExternalQuotedText == "" {
-					updated.ExternalQuotedText = legacy.QuotedText
-				}
-				if updated.ExternalQuotedURL == "" {
-					updated.ExternalQuotedURL = legacy.QuotedURL
-				}
-				meta, decErr := decodeExistingExternalMeta(row.meta)
-				if decErr != nil {
-					return fmt.Errorf("条目 %s 的外部元信息损坏，规则试跑结果未写入: %w", itemID, decErr)
-				}
-				if existingText, _ := meta["text"].(string); strings.TrimSpace(existingText) == "" {
-					meta["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(updated.ExternalPostText)), 8000)
-					if updated.ExternalAuthorName != "" {
-						if _, ok := meta["author_name"]; !ok {
-							meta["author_name"] = updated.ExternalAuthorName
-						}
+				if txt := strings.TrimSpace(legacy.Text); txt != "" && !strings.HasPrefix(txt, "--- AI · ") {
+					updated.ExternalPostText = legacy.Text
+					if updated.ExternalAuthorName == "" {
+						updated.ExternalAuthorName = legacy.AuthorName
 					}
-					if updated.ExternalAuthorHandle != "" {
-						if _, ok := meta["author_handle"]; !ok {
-							meta["author_handle"] = updated.ExternalAuthorHandle
-						}
+					if updated.ExternalAuthorHandle == "" {
+						updated.ExternalAuthorHandle = legacy.AuthorHandle
 					}
-					if updated.ExternalQuotedText != "" || updated.ExternalQuotedAuthor != "" || updated.ExternalQuotedURL != "" {
-						q, _ := meta["quoted_tweet"].(map[string]any)
-						if q == nil {
-							q = map[string]any{}
-						}
-						if existingQT, _ := q["text"].(string); strings.TrimSpace(existingQT) == "" && updated.ExternalQuotedText != "" {
-							q["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(updated.ExternalQuotedText)), 2000)
-						}
-						if _, ok := q["author_name"]; !ok && updated.ExternalQuotedAuthor != "" {
-							q["author_name"] = updated.ExternalQuotedAuthor
-						}
-						if _, ok := q["url"]; !ok && updated.ExternalQuotedURL != "" {
-							q["url"] = updated.ExternalQuotedURL
-						}
-						meta["quoted_tweet"] = q
+					if updated.ExternalQuotedAuthor == "" {
+						updated.ExternalQuotedAuthor = legacy.QuotedAuthor
 					}
-					rawBytes, encErr := json.Marshal(meta)
-					if encErr != nil {
-						return fmt.Errorf("序列化旧库 X 帖子保全元信息失败: %w", encErr)
+					if updated.ExternalQuotedText == "" {
+						updated.ExternalQuotedText = legacy.QuotedText
 					}
-					if len(rawBytes) > ExternalMetaMaxBytes {
-						return fmt.Errorf("%w：条目 %s", errAIRuleOutputTooLarge, itemID)
+					if updated.ExternalQuotedURL == "" {
+						updated.ExternalQuotedURL = legacy.QuotedURL
 					}
-					encodedMeta = string(rawBytes)
-					metaChanged = true
+					meta, decErr := decodeExistingExternalMeta(row.meta)
+					if decErr != nil {
+						return fmt.Errorf("条目 %s 的外部元信息损坏，规则试跑结果未写入: %w", itemID, decErr)
+					}
+					if existingText, _ := meta["text"].(string); strings.TrimSpace(existingText) == "" {
+						meta["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(updated.ExternalPostText)), 8000)
+						if updated.ExternalAuthorName != "" {
+							if _, ok := meta["author_name"]; !ok {
+								meta["author_name"] = updated.ExternalAuthorName
+							}
+						}
+						if updated.ExternalAuthorHandle != "" {
+							if _, ok := meta["author_handle"]; !ok {
+								meta["author_handle"] = updated.ExternalAuthorHandle
+							}
+						}
+						if updated.ExternalQuotedText != "" || updated.ExternalQuotedAuthor != "" || updated.ExternalQuotedURL != "" {
+							q, _ := meta["quoted_tweet"].(map[string]any)
+							if q == nil {
+								q = map[string]any{}
+							}
+							if existingQT, _ := q["text"].(string); strings.TrimSpace(existingQT) == "" && updated.ExternalQuotedText != "" {
+								q["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(updated.ExternalQuotedText)), 2000)
+							}
+							if _, ok := q["author_name"]; !ok && updated.ExternalQuotedAuthor != "" {
+								q["author_name"] = updated.ExternalQuotedAuthor
+							}
+							if _, ok := q["url"]; !ok && updated.ExternalQuotedURL != "" {
+								q["url"] = updated.ExternalQuotedURL
+							}
+							meta["quoted_tweet"] = q
+						}
+						rawBytes, encErr := json.Marshal(meta)
+						if encErr != nil {
+							return fmt.Errorf("序列化旧库 X 帖子保全元信息失败: %w", encErr)
+						}
+						if len(rawBytes) > ExternalMetaMaxBytes {
+							return fmt.Errorf("%w：条目 %s", errAIRuleOutputTooLarge, itemID)
+						}
+						encodedMeta = string(rawBytes)
+						metaChanged = true
+					}
 				}
 			}
 		}

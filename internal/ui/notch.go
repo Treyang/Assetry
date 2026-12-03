@@ -191,8 +191,8 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 	}
 	totalW := NotchExpandedWidth + NotchEarRadius*2
 	panelH := NotchExpandedHeight
-	if !a.prefs.Notch.ShowRecentShelf {
-		panelH = NotchExpandedHeight - 102
+	if !a.notchShowShelf() {
+		panelH = NotchExpandedHeight - NotchRecentShelfHeight
 	}
 	panel := ui.Column(c.Key("notch-expanded")).
 		Size(totalW, panelH).
@@ -319,8 +319,8 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 			})
 		})
 
-		// 第 4 行：最近卡片横向货架（按快捷栏偏好控制显隐）
-		if a.prefs.Notch.ShowRecentShelf {
+		// 第 4 行：最近卡片横向货架（库失联时始终保留以露出「重新定位」救命入口）
+		if a.notchShowShelf() {
 			a.renderNotchRecentShelf(c)
 		}
 	})
@@ -702,6 +702,12 @@ func notchWindowBoundsForDisplay(kind NotchStateKind, display mygo.Display, hasP
 	return notchWindowBoundsForDisplayAndPrefs(kind, display, hasPhysicalNotch, true)
 }
 
+// notchShowShelf 判断展开态刘海是否需要显示底部货架区（库失联时始终显示以保留「重新定位」入口）。
+func (a *AppController) notchShowShelf() bool {
+	a.ensurePrefs()
+	return a.prefs.Notch.ShowRecentShelf || (a.store != nil && a.store.IsLibraryDisconnected)
+}
+
 // notchWindowBoundsForDisplayAndPrefs 在考虑「最近收容架」显隐的前提下计算刘海宿主窗口矩形，
 // 隐藏收容架时同步收窄展开态窗口高度，避免底部留下透明点击拦截区。
 func notchWindowBoundsForDisplayAndPrefs(kind NotchStateKind, display mygo.Display, hasPhysicalNotch bool, showRecentShelf bool) mygo.Rectangle {
@@ -713,7 +719,7 @@ func notchWindowBoundsForDisplayAndPrefs(kind NotchStateKind, display mygo.Displ
 	if kind != NotchCollapsed {
 		w, h = NotchCanvasWidth, NotchCanvasHeight
 		if kind == NotchExpanded && !showRecentShelf {
-			h = NotchCanvasHeight - 102
+			h = NotchCanvasHeight - int(NotchRecentShelfHeight)
 		}
 	}
 	x := display.Bounds.X + (screenW-w)/2
@@ -727,9 +733,8 @@ func notchWindowBounds(kind NotchStateKind) mygo.Rectangle {
 	return notchWindowBoundsForDisplay(kind, display, primaryDisplayHasPhysicalNotch())
 }
 
-// notchWindowBoundsWithPrefs 结合当前快捷栏偏好计算刘海窗口矩形。
+// notchWindowBoundsWithPrefs 结合当前快捷栏偏好与失联态计算刘海窗口矩形。
 func (a *AppController) notchWindowBoundsWithPrefs(kind NotchStateKind) mygo.Rectangle {
-	a.ensurePrefs()
 	display := mygo.Screen.PrimaryDisplay()
-	return notchWindowBoundsForDisplayAndPrefs(kind, display, primaryDisplayHasPhysicalNotch(), a.prefs.Notch.ShowRecentShelf)
+	return notchWindowBoundsForDisplayAndPrefs(kind, display, primaryDisplayHasPhysicalNotch(), a.notchShowShelf())
 }
