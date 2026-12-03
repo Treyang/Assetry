@@ -537,12 +537,19 @@ func (v *ViewState) AfterItemRemoved(store *core.LibraryStore, id string, idxBef
 }
 
 // AfterGroupRemoved 在整组删除成功后自动选中下一个组封面，并清理指向已删成员的 Quick Look 与整理小条。
+// 若存在部分成员删除失败而仍留在库中，这些成员不被视为已删，保留其选中/预览上下文。
 func (v *ViewState) AfterGroupRemoved(store *core.LibraryStore, removedIDs []string, groupIdxBefore int) {
 	removed := make(map[string]bool, len(removedIDs))
 	for _, id := range removedIDs {
-		if id != "" {
-			removed[id] = true
+		if id == "" {
+			continue
 		}
+		if store != nil {
+			if _, exists := store.ItemByID(id); exists {
+				continue
+			}
+		}
+		removed[id] = true
 	}
 	if removed[v.SelectedItemID] {
 		groups := core.GroupItems(store.Items())

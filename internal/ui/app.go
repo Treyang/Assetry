@@ -427,7 +427,7 @@ func (a *AppController) retryItemOCR(itemID string) {
 	}
 	if err := a.ocrQueue().RetryOCR(itemID); err != nil {
 		log.Printf("assetry/ocr: RetryOCR(%s) failed: %v", itemID, err)
-		a.view.MainBannerToast = "重试 OCR 失败：" + err.Error()
+		a.view.MainBannerToast = "重试识字失败：" + err.Error()
 		a.invalidateAll()
 		return
 	}
@@ -483,7 +483,7 @@ func (a *AppController) pumpOCR() {
 				if gen == a.ocrGeneration {
 					if err := a.ocrQueue().CompleteOCR(job, res, runErr); err != nil {
 						log.Printf("assetry/ocr: CompleteOCR(%s) failed: %v", job.ItemID, err)
-						a.view.MainBannerToast = "保存 OCR 结果失败：" + err.Error()
+						a.view.MainBannerToast = "保存识字结果失败：" + err.Error()
 					}
 					a.invalidateAll()
 				}

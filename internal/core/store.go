@@ -1848,10 +1848,11 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 		return nil
 	}
 
-	var first *AssetItem
+	var primary *AssetItem
 	failures := make([]string, 0, len(batch))
 	failed := make(map[*deletedSnapshot]bool, len(batch))
-	// 逆序恢复：后删除的先恢复，与连续 Cmd+Z 的既有语义一致
+	// 逆序恢复：后删除的先恢复，与连续 Cmd+Z 的既有语义一致；
+	// 随迭代更新 primary，使整组恢复后优先返回最靠前（封面）成员。
 	for i := len(batch) - 1; i >= 0; i-- {
 		snap := batch[i]
 		restored, problem := s.restoreDeletedSnapshot(snap)
@@ -1860,9 +1861,7 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 			failures = append(failures, problem)
 			continue
 		}
-		if first == nil {
-			first = restored
-		}
+		primary = restored
 	}
 
 	remaining := make([]*deletedSnapshot, 0, len(failed))
@@ -1887,14 +1886,14 @@ func (s *LibraryStore) UndoLastDelete() *AssetItem {
 		}
 		s.notifyMain(NoticeUndoFailed, fmt.Sprintf("撤回未完成：已恢复 %d 项、%d 项未恢复（%s），未恢复项仍可再撤回",
 			len(batch)-len(failures), len(failures), failures[0]))
-		return first
+		return primary
 	}
-	if len(batch) == 1 && first != nil {
-		s.notifyMain(NoticeUndoDone, fmt.Sprintf("已恢复「%s」", first.Title))
-		return first
+	if len(batch) == 1 && primary != nil {
+		s.notifyMain(NoticeUndoDone, fmt.Sprintf("已恢复「%s」", primary.Title))
+		return primary
 	}
 	s.notifyMain(NoticeUndoDone, fmt.Sprintf("已恢复整组素材（共 %d 项）", len(batch)))
-	return first
+	return primary
 }
 
 // restoreDeletedSnapshot 按快照恢复单条已删除条目：文件先回原位，再恢复数据库记录；

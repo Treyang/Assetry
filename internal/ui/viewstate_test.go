@@ -567,3 +567,30 @@ func TestViewStateGroupProjectionAndSidebarCounts(t *testing.T) {
 		t.Fatalf("选中组内第 3 张图时 SelectedGroup 应返回完整 4 成员组: got=%+v", sg)
 	}
 }
+
+// TestAfterGroupRemovedKeepsSurvivingMembers 验证整组删除部分失败时，仍留在库中的成员不被误当成已删。
+func TestAfterGroupRemovedKeepsSurvivingMembers(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	a := ctrl.store.IngestTextOrURL("保留成员", false)
+	b := ctrl.store.IngestTextOrURL("已删成员", false)
+	if a == nil || b == nil {
+		t.Fatal("入库失败")
+	}
+	ctrl.store.DeleteItem(b.ID)
+
+	ctrl.view.SelectedItemID = a.ID
+	ctrl.view.QuickLookItemID = a.ID
+	ctrl.view.NotchState = NotchPresentationState{Kind: NotchOrganizeToast, OrganizeItemID: a.ID}
+
+	// 模拟整组删除把全部成员 ID 传入，但 a 实际仍留在库中
+	ctrl.view.AfterGroupRemoved(ctrl.store, []string{a.ID, b.ID}, 0)
+	if ctrl.view.SelectedItemID != a.ID {
+		t.Fatalf("仍留在库中的成员应保持选中: got=%q want=%q", ctrl.view.SelectedItemID, a.ID)
+	}
+	if ctrl.view.QuickLookItemID != a.ID {
+		t.Fatalf("仍留在库中的成员不应被关掉 Quick Look: got=%q want=%q", ctrl.view.QuickLookItemID, a.ID)
+	}
+	if ctrl.view.NotchState.Kind != NotchOrganizeToast || ctrl.view.NotchState.OrganizeItemID != a.ID {
+		t.Fatalf("仍留在库中的成员不应被清掉整理小条: state=%+v", ctrl.view.NotchState)
+	}
+}

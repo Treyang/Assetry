@@ -201,6 +201,7 @@ func TestGroupKeyIgnoresNonStatusURL(t *testing.T) {
 		{name: "photo 后缀", item: AssetItem{ID: "a-7", SourceURL: "https://x.com/demo/status/99/photo/3"}, want: "x:99"},
 		{name: "twitter 域名带参数", item: AssetItem{ID: "a-8", SourceURL: "https://twitter.com/demo/status/100?ref=bookmark"}, want: "x:100"},
 		{name: "mobile 域名带片段", item: AssetItem{ID: "a-9", SourceURL: "https://mobile.x.com/demo/status/101#m"}, want: "x:101"},
+		{name: "推文 ID 紧跟字母非有效 status URL", item: AssetItem{ID: "a-10", SourceURL: "https://x.com/demo/status/12a"}, want: ""},
 	}
 	for _, tc := range cases {
 		if got := GroupKeyForItem(tc.item); got != tc.want {

@@ -7,7 +7,7 @@ import (
 )
 
 // xStatusURLPattern 匹配 X / Twitter 帖子地址，忽略 handle、query、fragment 与 /photo/N 后缀。
-var xStatusURLPattern = regexp.MustCompile(`(?i)^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/[^/\s]+/status/(\d+)`)
+var xStatusURLPattern = regexp.MustCompile(`(?i)^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/[^/\s]+/status/(\d+)(?:$|[/?#])`)
 
 // ItemGroup 是画廊上的一张组卡：同一推文的多张图、同推文的右键收集与书签卡聚合在同一组。
 // Key 为分组键（"x:<tweetID>"，不分组条目为条目 ID），Cover 为封面成员，Members 为组内全部成员。
