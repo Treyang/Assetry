@@ -1,7 +1,7 @@
 # 009 · 本地桥接动态端口 + 统一帖子卡片、内容摘要标题与详情页重构
 
 - 创建：2026-12-03 ｜ 最近更新：2026-12-03
-- 状态：已完成（两轮独立审查阻塞项全部清零，待秋老师复验合入 `main`）（2026-12-03 秋老师全选推荐：1→U1、2→C1、3→N1；BE-1/BE-2/FE 与两轮 DeepSeek 审查 5 条阻塞项及残余边界均已彻底根治）
+- 状态：已合入 `main`（2026-12-03 秋老师手测通过并确认合入；1→U1、2→C1、3→N1；BE-1/BE-2/FE 与两轮 DeepSeek 审查 5 条阻塞项及残余边界均已彻底根治）
 - 关联：`docs/architecture.md`（第六、七节）、`docs/specs/004-browser-bridge-x-bookmark-sync.md`、`docs/specs/008-masonry-fluid-and-x-single-card.md`
 - 约束：保持 `CGO_ENABLED=0`、零新增第三方 Go/Swift/npm 依赖、零 SQLite 表结构迁移（保持 V2）、零新增扩展权限
 
