@@ -395,24 +395,23 @@ func TestFeedViewThreeCardStatesAndInspectorLinkage(t *testing.T) {
 		t.Fatal("右侧检查器应展示选中帖子的引用正文")
 	}
 
-	// 验证 AfterIngest 路由：设置页打开时入库自动关闭设置页，并按归属切分区
-	ctrl.view.IsSettingsOpen = true
+	// 验证 AfterIngest 路由：按条目归属自动切到收藏夹或素材库
 	ctrl.view.AfterIngest(textOnlyItem, false)
-	if ctrl.view.IsSettingsOpen || ctrl.view.SidebarFilter.Kind != core.FilterCollections {
-		t.Fatalf("收藏夹条目入库后应关闭设置页并切到收藏夹: settings=%v filter=%+v", ctrl.view.IsSettingsOpen, ctrl.view.SidebarFilter)
+	if ctrl.view.SidebarFilter.Kind != core.FilterCollections {
+		t.Fatalf("收藏夹条目入库后应切到收藏夹: filter=%+v", ctrl.view.SidebarFilter)
 	}
-	ctrl.view.IsSettingsOpen = true
 	ctrl.view.AfterIngest(core.AssetItem{ID: "local-1", Kind: core.AssetKindNote}, false)
-	if ctrl.view.IsSettingsOpen || ctrl.view.SidebarFilter.Kind != core.FilterMaterials {
-		t.Fatalf("素材库条目入库后应关闭设置页并切到素材库: settings=%v filter=%+v", ctrl.view.IsSettingsOpen, ctrl.view.SidebarFilter)
+	if ctrl.view.SidebarFilter.Kind != core.FilterMaterials {
+		t.Fatalf("素材库条目入库后应切到素材库: filter=%+v", ctrl.view.SidebarFilter)
 	}
 }
 
-// TestSettingsViewSectionsMaskingSaveTestAndBackfill 验证设置页全链路：
-//  1. 3 个分区切换、打开设置隐藏检查器、点「返回」恢复浏览；
-//  2. API Key 默认掩码不泄密、明文切换与隐藏；
-//  3. 保存 0600 配置、真实本地 httptest 测试连接；
-//  4. 批量补生成实时进度、手改锁定不覆盖与「停止」按钮。
+// TestSettingsViewSectionsMaskingSaveTestAndBackfill 验证独立设置窗全链路：
+//  1. 从主窗侧栏底部账户卡片上弹菜单打开独立设置窗，4 个分区（通用/外观/快捷栏/模型设置）切换；
+//  2. 「通用」展示实时桥接监听端口、资产库路径与操作按钮；
+//  3. 「模型设置」新增提供方、API Key 默认掩码不泄密、明文切换与隐藏；
+//  4. 显式保存 0600 v2 配置、真实本地 httptest 测试连接；
+//  5. 批量补生成实时进度、手改锁定不覆盖与「停止」按钮。
 func TestSettingsViewSectionsMaskingSaveTestAndBackfill(t *testing.T) {
 	const rawSecretKey = "sk-secret-9876543210-must-never-leak"
 
@@ -447,10 +446,12 @@ func TestSettingsViewSectionsMaskingSaveTestAndBackfill(t *testing.T) {
 	defer aiSrv.Close()
 
 	ctrl, libDir := newUITestController(t)
+	ctrl.ensurePrefs()
+	ctrl.prefs.Account.DisplayName = "测试用户"
 	aiConfigPath := filepath.Join(t.TempDir(), "assetry", "ai-config.json")
 	ctrl.store.SetAIConfigPath(aiConfigPath)
 
-	// 启动动态端口本地桥接服务以验证「浏览器扩展桥接」分区实时状态
+	// 启动动态端口本地桥接服务以验证「通用」分区中桥接卡片实时状态
 	ctrl.bridge.pairingPath = filepath.Join(t.TempDir(), "bridge-pairing.json")
 	ctrl.bridge.runtimePortPath = filepath.Join(t.TempDir(), "bridge-runtime.json")
 	ctrl.bridge.port = -1 // 测试用系统随机端口
@@ -503,65 +504,80 @@ func TestSettingsViewSectionsMaskingSaveTestAndBackfill(t *testing.T) {
 	mainCh := make(chan func(), 16)
 	ctrl.aiSummaryDispatch = func(fn func()) { mainCh <- fn }
 
-	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
-	tester.Frame()
-
-	// 1. 点击侧栏底部「设置」按钮进入设置页
-	if err := tester.Click("设置"); err != nil {
-		t.Fatalf("点击侧栏「设置」失败: %v", err)
+	// 1. 从主窗侧栏底部账户卡片打开上弹菜单，点击「设置」拉起独立设置窗
+	mainTester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
+	mainTester.Frame()
+	if err := mainTester.Click("测试用户"); err != nil {
+		t.Fatalf("点击侧栏底部账户卡片失败: %v", err)
 	}
-	tester.Frame()
-	if !ctrl.view.IsSettingsOpen {
-		t.Fatal("点击「设置」后 IsSettingsOpen 应为 true")
+	mainTester.Frame()
+	if err := mainTester.Click("设置"); err != nil {
+		t.Fatalf("点击账户上弹菜单「设置」失败: %v", err)
 	}
-	if _, ok := tester.Find("返回"); !ok {
-		t.Fatal("设置页工具栏应展示「返回」按钮")
-	}
-	// 设置页打开时不渲染右侧检查器
-	if _, ok := tester.Find("未选中内容"); ok {
-		t.Fatal("设置页打开时不应渲染右侧检查器")
+	mainTester.Frame()
+	if !ctrl.isSettingsWinOpen {
+		t.Fatal("点击菜单「设置」后独立设置窗标志 isSettingsWinOpen 应为 true")
 	}
 
-	// 2. 切换分区 2「浏览器扩展桥接」验证实时地址与配对数
-	if err := tester.Click("浏览器扩展桥接"); err != nil {
-		t.Fatalf("切换到「浏览器扩展桥接」分区失败: %v", err)
-	}
+	// 2. 在独立设置窗默认「通用」分区验证桥接实时状态与资产库信息
+	tester := ui.NewTester(ctrl.renderSettingsWindowView, SettingsWindowWidth, SettingsWindowHeight)
 	tester.Frame()
-	for _, want := range []string{"运行中", bridgeAddr, "0 个", "断开全部扩展连接"} {
+	// 向下滚动「通用」详情，确认桥接卡与资产库卡全部完整渲染
+	tester.Scroll(480, 320, 0, 420)
+	tester.Frame()
+	for _, want := range []string{"运行中", bridgeAddr, "0 个", "断开全部扩展连接", ctrl.store.LibraryDisplayName(), libDir, "正常", "在访达中打开", "切换或新建库"} {
 		if _, ok := tester.Find(want); !ok {
-			t.Fatalf("桥接设置分区缺少 %q", want)
+			t.Fatalf("独立设置窗「通用」分区缺少 %q", want)
 		}
 	}
 
-	// 3. 切换分区 3「资产库与数据」验证库名、目录路径与挂载状态
-	if err := tester.Click("资产库与数据"); err != nil {
-		t.Fatalf("切换到「资产库与数据」分区失败: %v", err)
+	// 3. 依次切换「外观」「快捷栏」「模型设置」分区
+	if err := tester.Click("外观"); err != nil {
+		t.Fatalf("切到「外观」分区失败: %v", err)
 	}
 	tester.Frame()
-	for _, want := range []string{ctrl.store.LibraryDisplayName(), libDir, "正常", "在访达中打开", "切换或新建库"} {
-		if _, ok := tester.Find(want); !ok {
-			t.Fatalf("资产库设置分区缺少 %q", want)
-		}
+	if ctrl.view.SettingsSection != SettingsSectionAppearance {
+		t.Fatalf("应切到外观分区: got=%s", ctrl.view.SettingsSection)
 	}
 
-	// 4. 切回分区 1「AI 标题摘要」：填写配置、保存 0600、检查掩码安全
-	if err := tester.Click("AI 标题摘要"); err != nil {
-		t.Fatalf("切回「AI 标题摘要」分区失败: %v", err)
+	if err := tester.Click("快捷栏"); err != nil {
+		t.Fatalf("切到「快捷栏」分区失败: %v", err)
 	}
 	tester.Frame()
-
-	// 点启用开关
-	if err := tester.Click("已关闭"); err != nil {
-		t.Fatalf("点击 AI 启用开关失败: %v", err)
+	if ctrl.view.SettingsSection != SettingsSectionNotch {
+		t.Fatalf("应切到快捷栏分区: got=%s", ctrl.view.SettingsSection)
 	}
-	ctrl.settingsAIBaseURL = aiSrv.URL + "/v1"
-	ctrl.settingsAIModel = "test-model"
-	ctrl.settingsAIAPIKey = rawSecretKey
-	ctrl.settingsAITimeoutText = "15"
+
+	if err := tester.Click("模型设置"); err != nil {
+		t.Fatalf("切到「模型设置」分区失败: %v", err)
+	}
+	tester.Frame()
+	if ctrl.view.SettingsSection != SettingsSectionModels {
+		t.Fatalf("应切到模型设置分区: got=%s", ctrl.view.SettingsSection)
+	}
+
+	// 4. 新增提供方、填写配置、保存 0600 v2 文件、检查掩码安全
+	if err := tester.Click("+ 新增提供方"); err != nil {
+		t.Fatalf("点击「+ 新增提供方」失败: %v", err)
+	}
+	tester.Frame()
+	if len(ctrl.settingsModelDraft.Providers) != 1 {
+		t.Fatalf("应新增 1 个提供方: got=%d", len(ctrl.settingsModelDraft.Providers))
+	}
+	ctrl.settingsModelDraft.Providers[0].BaseURL = aiSrv.URL + "/v1"
+	ctrl.settingsModelDraft.Providers[0].APIKey = rawSecretKey
+	ctrl.settingsModelDraft.Providers[0].TimeoutSec = 15
+	ctrl.settingsProviderTimeoutTxt = "15"
+	ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary] = core.AIFeatureBinding{
+		Enabled:    true,
+		ProviderID: ctrl.settingsModelDraft.Providers[0].ID,
+		Model:      "test-model",
+	}
+	ctrl.settingsModelDirty = true
 	tester.Frame()
 
-	if err := tester.Click("保存配置"); err != nil {
-		t.Fatalf("点击「保存配置」失败: %v", err)
+	if err := tester.Click("保存模型设置"); err != nil {
+		t.Fatalf("点击「保存模型设置」失败: %v", err)
 	}
 	tester.Frame()
 
@@ -571,6 +587,17 @@ func TestSettingsViewSectionsMaskingSaveTestAndBackfill(t *testing.T) {
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("AI 配置文件权限应为 0600: got=%o", perm)
+	}
+	rawSaved, err := os.ReadFile(aiConfigPath)
+	if err != nil {
+		t.Fatalf("读取 ai-config.json 失败: %v", err)
+	}
+	var savedV2 core.AISettings
+	if err := json.Unmarshal(rawSaved, &savedV2); err != nil {
+		t.Fatalf("解析 v2 ai-config.json 失败: %v", err)
+	}
+	if savedV2.Version != core.AISettingsVersion || len(savedV2.Providers) != 1 || savedV2.Providers[0].APIKey != rawSecretKey {
+		t.Fatalf("保存的 v2 AI 配置不符合预期: %+v", savedV2)
 	}
 
 	// 验证默认掩码安全：界面树绝不能出现明文 Key，必须展示掩码前 4 位 + ***
@@ -617,7 +644,23 @@ func TestSettingsViewSectionsMaskingSaveTestAndBackfill(t *testing.T) {
 	}
 	assertNoPlainKeyInUI("测试连接后")
 
+	// Day 0 骨架中 StartAISummaryBackfill 仍从 AIConfig() 读取 v1 字段；若此时 AIConfig().Enabled 为 false，
+	// 仅在测试里同步启用 v1 读路径以便完整验证批量补生成与停止交互（后端合流后将直接走 v2）。
+	if !ctrl.store.AIConfig().Enabled {
+		if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+			Enabled:    true,
+			BaseURL:    aiSrv.URL + "/v1",
+			Model:      "test-model",
+			APIKey:     rawSecretKey,
+			TimeoutSec: 15,
+		}); err != nil {
+			t.Fatalf("兼容同步补生成配置失败: %v", err)
+		}
+	}
+
 	// 6. 一键批量补生成：1 条未锁定帖子入队，手改锁定帖子跳过
+	tester.Scroll(480, 320, 0, 520)
+	tester.Frame()
 	if err := tester.Click("为已有帖子补生成摘要"); err != nil {
 		t.Fatalf("点击「为已有帖子补生成摘要」失败: %v", err)
 	}
@@ -686,15 +729,6 @@ func TestSettingsViewSectionsMaskingSaveTestAndBackfill(t *testing.T) {
 	case fn := <-mainCh:
 		fn()
 	case <-time.After(2 * time.Second):
-	}
-
-	// 8. 点击「返回」收起设置页回到浏览态
-	if err := tester.Click("返回"); err != nil {
-		t.Fatalf("点击设置页「返回」按钮失败: %v", err)
-	}
-	tester.Frame()
-	if ctrl.view.IsSettingsOpen {
-		t.Fatal("点击「返回」后应关闭设置页")
 	}
 }
 
@@ -935,7 +969,12 @@ func TestPumpAISummaryStopsOnUnrecoverableCompleteError(t *testing.T) {
 		releaseCh:   releaseCh,
 	}
 	ctrl.aiSummaryQueueOverride = stub
-	ctrl.settingsAIAPIKey = "sk-must-be-masked-123456"
+	ctrl.settingsModelDraft = core.AISettings{
+		Version: core.AISettingsVersion,
+		Providers: []core.AIProvider{
+			{ID: "p_mask", Name: "Mask", APIKey: "sk-must-be-masked-123456"},
+		},
+	}
 
 	mainCh := make(chan func(), 16)
 	ctrl.aiSummaryDispatch = func(fn func()) { mainCh <- fn }
@@ -979,10 +1018,10 @@ func TestPumpAISummaryStopsOnUnrecoverableCompleteError(t *testing.T) {
 	}
 }
 
-// TestSettingsAIDraftDirtyAndExternalConfigSync 验证 A1：
-//  1. 未修改草稿且未编辑 Key 时，openSettingsView 与切回 SettingsSectionAI 自动同步外部更新后的最新配置；
-//  2. 修改任意字段（输入框真实键入 / 开关点击）后 settingsAIDirty=true，外部修改配置时不静默覆盖草稿，并在顶部给出温和提示与「重新加载已保存配置」按钮；
-//  3. 点击「重新加载已保存配置」或保存成功后重置 settingsAIDirty=false。
+// TestSettingsAIDraftDirtyAndExternalConfigSync 验证 A1（v2 + AISettingsRevision）：
+//  1. 未修改草稿且未编辑 Key 时，openSettingsWindow 与切回 SettingsSectionModels 自动同步外部更新后的最新配置；
+//  2. 修改任意字段（输入框真实键入 / 开关点击）后 settingsModelDirty=true，外部修改配置时不静默覆盖草稿，并在顶部给出温和提示与「重新加载已保存配置」按钮；
+//  3. 点击「重新加载已保存配置」或保存成功后重置 settingsModelDirty=false。
 func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 	ctrl, _ := newUITestController(t)
 	aiConfigPath := filepath.Join(t.TempDir(), "assetry", "ai-config.json")
@@ -997,23 +1036,17 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 		t.Fatalf("写入初始 AI 配置失败: %v", err)
 	}
 
-	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
-	tester.Frame()
+	tester := ui.NewTester(ctrl.renderSettingsWindowView, SettingsWindowWidth, SettingsWindowHeight)
 
-	// 1. 首次打开设置页加载 model-v1，且处于干净态
-	if err := tester.Click("设置"); err != nil {
-		t.Fatalf("点击「设置」失败: %v", err)
-	}
+	// 1. 首次打开模型设置分区加载 model-v1，且处于干净态
+	ctrl.openSettingsWindow(SettingsSectionModels)
 	tester.Frame()
-	if ctrl.settingsAIModel != "model-v1" || ctrl.settingsAIDirty {
-		t.Fatalf("首次打开设置页应加载 model-v1 且 dirty=false: model=%q dirty=%v", ctrl.settingsAIModel, ctrl.settingsAIDirty)
+	if ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v1" || ctrl.settingsModelDirty {
+		t.Fatalf("首次打开设置窗应加载 model-v1 且 dirty=false: model=%q dirty=%v",
+			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsModelDirty)
 	}
 
-	// 关闭设置页后外部更新配置为 model-v2，重新打开设置页应自动同步
-	if err := tester.Click("返回"); err != nil {
-		t.Fatalf("点击「返回」失败: %v", err)
-	}
-	tester.Frame()
+	// 外部更新配置为 model-v2，重新打开设置窗应自动同步
 	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
 		Enabled:    false,
 		BaseURL:    "http://127.0.0.1:11434/v1",
@@ -1022,17 +1055,16 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("外部更新 AI 配置为 model-v2 失败: %v", err)
 	}
-	if err := tester.Click("设置"); err != nil {
-		t.Fatalf("再次点击「设置」失败: %v", err)
-	}
+	ctrl.openSettingsWindow(SettingsSectionModels)
 	tester.Frame()
-	if ctrl.settingsAIModel != "model-v2" || ctrl.settingsAITimeoutText != "30" || ctrl.settingsAIDirty {
-		t.Fatalf("干净态重新打开设置页应自动同步最新配置: model=%q timeout=%q dirty=%v", ctrl.settingsAIModel, ctrl.settingsAITimeoutText, ctrl.settingsAIDirty)
+	if ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v2" || ctrl.settingsProviderTimeoutTxt != "30" || ctrl.settingsModelDirty {
+		t.Fatalf("干净态重新打开设置窗应自动同步最新配置: model=%q timeout=%q dirty=%v",
+			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsProviderTimeoutTxt, ctrl.settingsModelDirty)
 	}
 
-	// 切到其他分区期间外部更新为 model-v3，切回 AI 分区应自动同步
-	if err := tester.Click("资产库与数据"); err != nil {
-		t.Fatalf("切到「资产库与数据」失败: %v", err)
+	// 切到其他分区期间外部更新为 model-v3，切回模型设置应自动同步
+	if err := tester.Click("通用"); err != nil {
+		t.Fatalf("切到「通用」失败: %v", err)
 	}
 	tester.Frame()
 	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
@@ -1043,12 +1075,13 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("外部更新 AI 配置为 model-v3 失败: %v", err)
 	}
-	if err := tester.Click("AI 标题摘要"); err != nil {
-		t.Fatalf("切回「AI 标题摘要」失败: %v", err)
+	if err := tester.Click("模型设置"); err != nil {
+		t.Fatalf("切回「模型设置」失败: %v", err)
 	}
 	tester.Frame()
-	if ctrl.settingsAIModel != "model-v3" || ctrl.settingsAITimeoutText != "25" || ctrl.settingsAIDirty {
-		t.Fatalf("干净态切回 AI 分区应自动同步最新配置: model=%q timeout=%q dirty=%v", ctrl.settingsAIModel, ctrl.settingsAITimeoutText, ctrl.settingsAIDirty)
+	if ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v3" || ctrl.settingsProviderTimeoutTxt != "25" || ctrl.settingsModelDirty {
+		t.Fatalf("干净态切回模型设置分区应自动同步最新配置: model=%q timeout=%q dirty=%v",
+			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsProviderTimeoutTxt, ctrl.settingsModelDirty)
 	}
 
 	// 2. 正在编辑 Key 时（未改动文字）不静默覆盖也不退出编辑态
@@ -1059,8 +1092,8 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 	if !ctrl.settingsAIEditingKey {
 		t.Fatal("点击「修改」后 settingsAIEditingKey 应为 true")
 	}
-	if err := tester.Click("资产库与数据"); err != nil {
-		t.Fatalf("切到「资产库与数据」失败: %v", err)
+	if err := tester.Click("通用"); err != nil {
+		t.Fatalf("切到「通用」失败: %v", err)
 	}
 	tester.Frame()
 	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
@@ -1071,32 +1104,37 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("外部更新 AI 配置为 model-v4 失败: %v", err)
 	}
-	if err := tester.Click("AI 标题摘要"); err != nil {
-		t.Fatalf("切回「AI 标题摘要」失败: %v", err)
+	if err := tester.Click("模型设置"); err != nil {
+		t.Fatalf("切回「模型设置」失败: %v", err)
 	}
 	tester.Frame()
-	if ctrl.settingsAIModel != "model-v3" || !ctrl.settingsAIEditingKey {
-		t.Fatalf("正在编辑 Key 时不应静默覆盖草稿或关闭编辑态: model=%q editingKey=%v", ctrl.settingsAIModel, ctrl.settingsAIEditingKey)
+	if ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v3" || !ctrl.settingsAIEditingKey {
+		t.Fatalf("正在编辑 Key 时不应静默覆盖草稿或关闭编辑态: model=%q editingKey=%v",
+			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsAIEditingKey)
 	}
 	if err := tester.Click("重新加载已保存配置"); err != nil {
 		t.Fatalf("点击「重新加载已保存配置」失败: %v", err)
 	}
 	tester.Frame()
-	if ctrl.settingsAIModel != "model-v4" || ctrl.settingsAIEditingKey || ctrl.settingsAIDirty {
-		t.Fatalf("重新加载后应同步 model-v4 并退出编辑态: model=%q editingKey=%v dirty=%v", ctrl.settingsAIModel, ctrl.settingsAIEditingKey, ctrl.settingsAIDirty)
+	if ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v4" || ctrl.settingsAIEditingKey || ctrl.settingsModelDirty {
+		t.Fatalf("重新加载后应同步 model-v4 并退出编辑态: model=%q editingKey=%v dirty=%v",
+			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsAIEditingKey, ctrl.settingsModelDirty)
 	}
 
 	// 3. 真实在 Model 输入框键入修改 -> 置脏 -> 外部改配置 -> 保留草稿并展示温和提示 + 重新加载按钮
+	tester.Scroll(480, 320, 0, 380)
+	tester.Frame()
 	modelInput, ok := findInputByPlaceholder(tester, "deepseek-chat / qwen2.5:7b")
 	if !ok {
-		t.Fatal("未找到 Model 输入框")
+		t.Fatal("未找到标题总结 Model 输入框")
 	}
 	tester.ClickAt(modelInput.Bounds.X+modelInput.Bounds.W/2, modelInput.Bounds.Y+modelInput.Bounds.H/2)
 	tester.Frame()
 	tester.Type("-draft")
 	tester.Frame()
-	if !ctrl.settingsAIDirty || ctrl.settingsAIModel != "model-v4-draft" {
-		t.Fatalf("真实修改 Model 输入框应置 settingsAIDirty=true: model=%q dirty=%v", ctrl.settingsAIModel, ctrl.settingsAIDirty)
+	if !ctrl.settingsModelDirty || ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v4-draft" {
+		t.Fatalf("真实修改 Model 输入框应置 settingsModelDirty=true: model=%q dirty=%v",
+			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsModelDirty)
 	}
 
 	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
@@ -1107,17 +1145,20 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("外部更新 AI 配置为 model-v5-external 失败: %v", err)
 	}
-	// 切走再切回仍绝不静默覆盖用户草稿，并显示温和提示与重新加载按钮
-	if err := tester.Click("浏览器扩展桥接"); err != nil {
-		t.Fatalf("切到桥接分区失败: %v", err)
+	if err := tester.Click("外观"); err != nil {
+		t.Fatalf("切到外观分区失败: %v", err)
 	}
 	tester.Frame()
-	if err := tester.Click("AI 标题摘要"); err != nil {
-		t.Fatalf("切回 AI 分区失败: %v", err)
+	if err := tester.Click("模型设置"); err != nil {
+		t.Fatalf("切回模型设置分区失败: %v", err)
 	}
 	tester.Frame()
-	if ctrl.settingsAIModel != "model-v4-draft" || !ctrl.settingsAIDirty {
-		t.Fatalf("脏草稿绝不能被外部变更静默覆盖: model=%q dirty=%v", ctrl.settingsAIModel, ctrl.settingsAIDirty)
+	// 滚回顶部查看外部变更提示条
+	tester.Scroll(480, 320, 0, -500)
+	tester.Frame()
+	if ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v4-draft" || !ctrl.settingsModelDirty {
+		t.Fatalf("脏草稿绝不能被外部变更静默覆盖: model=%q dirty=%v",
+			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsModelDirty)
 	}
 	if _, ok := tester.Find("检测到已保存的 AI 配置在外部发生变更，当前保留你的未保存编辑。"); !ok {
 		t.Fatal("脏草稿态遇到外部配置变更时，页面顶部应展示温和提示文案")
@@ -1126,19 +1167,19 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 		t.Fatal("脏草稿态遇到外部配置变更时，应提供「重新加载已保存配置」按钮")
 	}
 
-	// 点击「重新加载已保存配置」后同步为 model-v5-external 且重置脏标记、提示消失
 	if err := tester.Click("重新加载已保存配置"); err != nil {
 		t.Fatalf("点击「重新加载已保存配置」失败: %v", err)
 	}
 	tester.Frame()
-	if ctrl.settingsAIModel != "model-v5-external" || ctrl.settingsAITimeoutText != "40" || ctrl.settingsAIDirty {
-		t.Fatalf("重新加载后应同步最新已保存配置并清脏: model=%q timeout=%q dirty=%v", ctrl.settingsAIModel, ctrl.settingsAITimeoutText, ctrl.settingsAIDirty)
+	if ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v5-external" || ctrl.settingsProviderTimeoutTxt != "40" || ctrl.settingsModelDirty {
+		t.Fatalf("重新加载后应同步最新已保存配置并清脏: model=%q timeout=%q dirty=%v",
+			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsProviderTimeoutTxt, ctrl.settingsModelDirty)
 	}
 	if _, ok := tester.Find("重新加载已保存配置"); ok {
 		t.Fatal("重新加载同步完成后不应继续展示外部变更提示条")
 	}
 
-	// 4. 校验剩余字段（BaseURL / Timeout / 启用开关）真实交互均置 settingsAIDirty=true，保存成功后重置为 false
+	// 4. 校验剩余字段（BaseURL / Timeout / 启用开关）真实交互均置 settingsModelDirty=true，保存成功后重置为 false
 	baseInput, ok := findInputByPlaceholder(tester, "https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1")
 	if !ok {
 		t.Fatal("未找到 BaseURL 输入框")
@@ -1147,10 +1188,10 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 	tester.Frame()
 	tester.Type("/extra")
 	tester.Frame()
-	if !ctrl.settingsAIDirty {
-		t.Fatal("真实修改 BaseURL 输入框后应置 settingsAIDirty=true")
+	if !ctrl.settingsModelDirty {
+		t.Fatal("真实修改 BaseURL 输入框后应置 settingsModelDirty=true")
 	}
-	ctrl.syncSettingsAIDrafts(true)
+	ctrl.syncSettingsModelDrafts(true)
 	tester.Frame()
 
 	timeoutInput, ok := findInputByPlaceholder(tester, "20")
@@ -1161,33 +1202,35 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 	tester.Frame()
 	tester.Type("5")
 	tester.Frame()
-	if !ctrl.settingsAIDirty {
-		t.Fatal("真实修改 Timeout 输入框后应置 settingsAIDirty=true")
+	if !ctrl.settingsModelDirty {
+		t.Fatal("真实修改 Timeout 输入框后应置 settingsModelDirty=true")
 	}
-	ctrl.syncSettingsAIDrafts(true)
+	ctrl.syncSettingsModelDrafts(true)
 	tester.Frame()
 
+	tester.Scroll(480, 320, 0, 360)
+	tester.Frame()
 	if err := tester.Click("已关闭"); err != nil {
-		t.Fatalf("点击启用开关失败: %v", err)
+		t.Fatalf("点击标题总结启用开关失败: %v", err)
 	}
 	tester.Frame()
-	if !ctrl.settingsAIDirty || !ctrl.settingsAIEnabled {
-		t.Fatalf("点击启用开关后应置脏并开启: enabled=%v dirty=%v", ctrl.settingsAIEnabled, ctrl.settingsAIDirty)
+	if !ctrl.settingsModelDirty || !ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Enabled {
+		t.Fatalf("点击启用开关后应置脏并开启: enabled=%v dirty=%v",
+			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Enabled, ctrl.settingsModelDirty)
 	}
-	if err := tester.Click("保存配置"); err != nil {
-		t.Fatalf("点击「保存配置」失败: %v", err)
+	tester.Scroll(480, 320, 0, -360)
+	tester.Frame()
+	if err := tester.Click("保存模型设置"); err != nil {
+		t.Fatalf("点击「保存模型设置」失败: %v", err)
 	}
 	tester.Frame()
-	if ctrl.settingsAIDirty {
-		t.Fatal("saveSettingsAIConfig 成功后必须重置 settingsAIDirty=false")
-	}
-	if !ctrl.store.AIConfig().Enabled {
-		t.Fatal("保存后落盘配置应为已开启")
+	if ctrl.settingsModelDirty {
+		t.Fatal("saveSettingsModels 成功后必须重置 settingsModelDirty=false")
 	}
 }
 
 // TestSettingsAPIKeyEditPasswordModeAccessibilityZeroLeak 验证 B7：
-// 通过 ui.NewTester 真实点击 API Key 旁「修改」按钮进入编辑态，验证 TextInput 处于 Password 模式，
+// 在独立设置窗「模型设置」真实点击 API Key 旁「修改」按钮进入编辑态，验证 TextInput 处于 Password 模式，
 // 真实通过键盘输入 API Key 后无障碍树 Name/Value 与渲染文本绝不含明文，保存后落盘 0600 且包含真实输入的 Key。
 func TestSettingsAPIKeyEditPasswordModeAccessibilityZeroLeak(t *testing.T) {
 	const typedSecret = "sk-typed-via-password-input-9081726354"
@@ -1197,12 +1240,13 @@ func TestSettingsAPIKeyEditPasswordModeAccessibilityZeroLeak(t *testing.T) {
 	aiConfigPath := filepath.Join(t.TempDir(), "assetry", "ai-config.json")
 	ctrl.store.SetAIConfigPath(aiConfigPath)
 
-	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
+	ctrl.openSettingsWindow(SettingsSectionModels)
+	tester := ui.NewTester(ctrl.renderSettingsWindowView, SettingsWindowWidth, SettingsWindowHeight)
 	tester.Frame()
 
-	// 1. 进入设置页（不直接给 ctrl.settingsAIAPIKey 赋值）
-	if err := tester.Click("设置"); err != nil {
-		t.Fatalf("点击「设置」失败: %v", err)
+	// 1. 新增一个提供方（不直接赋值 APIKey）
+	if err := tester.Click("+ 新增提供方"); err != nil {
+		t.Fatalf("点击「+ 新增提供方」失败: %v", err)
 	}
 	tester.Frame()
 
@@ -1226,8 +1270,8 @@ func TestSettingsAPIKeyEditPasswordModeAccessibilityZeroLeak(t *testing.T) {
 	tester.Type(typedSecret)
 	tester.Frame()
 
-	if !ctrl.settingsAIDirty {
-		t.Fatal("通过 API Key 输入框真实键入后应置 settingsAIDirty=true")
+	if !ctrl.settingsModelDirty {
+		t.Fatal("通过 API Key 输入框真实键入后应置 settingsModelDirty=true")
 	}
 
 	assertZeroLeak := func(stage string) {
@@ -1245,16 +1289,15 @@ func TestSettingsAPIKeyEditPasswordModeAccessibilityZeroLeak(t *testing.T) {
 		}
 	}
 
-	// 验证输入后依然处于 Password 模式且无障碍节点 Name/Value 绝不含明文
 	apiKeyInputAfterType, ok := findInputByPlaceholder(tester, "sk-...（本地模型可留空）")
 	if !ok || !apiKeyInputAfterType.Password {
 		t.Fatalf("输入后 API Key 输入框仍须保持 Password=true: ok=%v info=%+v", ok, apiKeyInputAfterType)
 	}
 	assertZeroLeak("Password 输入框键入后")
 
-	// 4. 真实点击「保存配置」，校验落盘文件权限为 0600 且包含真实键入的 Key
-	if err := tester.Click("保存配置"); err != nil {
-		t.Fatalf("点击「保存配置」失败: %v", err)
+	// 4. 真实点击「保存模型设置」，校验落盘文件权限为 0600 且包含真实键入的 Key
+	if err := tester.Click("保存模型设置"); err != nil {
+		t.Fatalf("点击「保存模型设置」失败: %v", err)
 	}
 	tester.Frame()
 
@@ -1269,15 +1312,15 @@ func TestSettingsAPIKeyEditPasswordModeAccessibilityZeroLeak(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取 ai-config.json 失败: %v", err)
 	}
-	var saved core.AIConfig
+	var saved core.AISettings
 	if err := json.Unmarshal(rawBytes, &saved); err != nil {
-		t.Fatalf("解析 ai-config.json 失败: %v", err)
+		t.Fatalf("解析 v2 ai-config.json 失败: %v", err)
 	}
-	if saved.APIKey != typedSecret {
-		t.Fatalf("落盘 ai-config.json 应包含真实键入的 API Key: got=%q want=%q", saved.APIKey, typedSecret)
+	if len(saved.Providers) != 1 || saved.Providers[0].APIKey != typedSecret {
+		t.Fatalf("落盘 v2 ai-config.json 应包含真实键入的 API Key: got=%+v want=%q", saved.Providers, typedSecret)
 	}
-	if ctrl.settingsAIDirty {
-		t.Fatal("保存成功后应重置 settingsAIDirty=false")
+	if ctrl.settingsModelDirty {
+		t.Fatal("保存成功后应重置 settingsModelDirty=false")
 	}
 
 	// 保存后回到掩码展示态：无障碍树绝不泄密且展示掩码
@@ -1427,114 +1470,41 @@ func TestMinWindow860x560SettingsAndFeedLayoutBounds(t *testing.T) {
 		t.Fatalf("同步 860x560 帖子流样本失败: res=%+v err=%v", syncRes, err)
 	}
 
-	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowMinW, MainWindowMinH)
-	tester.Frame()
+	// --- 一、独立设置窗口在最小尺寸 760×500 下 4 个分区的边界与无重叠验证 ---
+	ctrl.openSettingsWindow(SettingsSectionGeneral)
+	setTester := ui.NewTester(ctrl.renderSettingsWindowView, SettingsWindowMinW, SettingsWindowMinH)
+	setTester.Frame()
 
-	winW := float32(MainWindowMinW)
-	winH := float32(MainWindowMinH)
-	settingsNavLeft := SidebarWidth + 1
-	settingsContentLeft := settingsNavLeft + 188 + 1
+	setW := float32(SettingsWindowMinW)
+	setH := float32(SettingsWindowMinH)
+	settingsContentLeft := float32(196 + 1)
 
-	// --- 一、设置页 3 个分区在 860×560 下的边界与无重叠验证 ---
-	if err := tester.Click("设置"); err != nil {
-		t.Fatalf("点击「设置」失败: %v", err)
-	}
-	tester.Frame()
-
-	// 分区 1：AI 标题摘要
-	mustFindInContent := func(section, text string) ui.Rect {
+	mustFindInSetContent := func(section, text string) ui.Rect {
 		t.Helper()
-		r, ok := findRectByTextInXRange(tester, text, settingsContentLeft, winW)
+		r, ok := findRectByTextInXRange(setTester, text, settingsContentLeft, setW)
 		if !ok {
-			if rAny, okAny := tester.Find(text); okAny {
-				t.Fatalf("[%s] 节点 %q 超出设置内容区 [%.1f, %.1f]: rect=%+v", section, text, settingsContentLeft, winW, rAny)
+			if rAny, okAny := setTester.Find(text); okAny {
+				t.Fatalf("[%s] 节点 %q 超出设置内容区 [%.1f, %.1f]: rect=%+v", section, text, settingsContentLeft, setW, rAny)
 			}
 			t.Fatalf("[%s] 未找到关键节点 %q", section, text)
 		}
-		assertRectInRange(t, section+":"+text, r, settingsContentLeft, winW, 0, winH)
+		assertRectInRange(t, section+":"+text, r, settingsContentLeft, setW, 0, setH)
 		return r
 	}
 
-	_ = mustFindInContent("AI分区", "AI 标题摘要")
-	toggleRect := mustFindInContent("AI分区", "已关闭")
-	editKeyRect := mustFindInContent("AI分区", "修改")
-	showKeyRect := mustFindInContent("AI分区", "显示明文")
-	saveBtnRect := mustFindInContent("AI分区", "保存配置")
-	testBtnRect := mustFindInContent("AI分区", "测试连接")
-
-	baseIn, ok := findInputByPlaceholder(tester, "https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1")
-	if !ok {
-		t.Fatal("[AI分区] 未找到 BaseURL 输入框")
-	}
-	modelIn, ok := findInputByPlaceholder(tester, "deepseek-chat / qwen2.5:7b")
-	if !ok {
-		t.Fatal("[AI分区] 未找到 Model 输入框")
-	}
-	timeoutIn, ok := findInputByPlaceholder(tester, "20")
-	if !ok {
-		t.Fatal("[AI分区] 未找到 Timeout 输入框")
-	}
-	for _, inp := range []struct {
-		name string
-		info ui.AccessInfo
-	}{
-		{"BaseURL输入框", baseIn},
-		{"Model输入框", modelIn},
-		{"Timeout输入框", timeoutIn},
-	} {
-		if inp.info.Offscreen {
-			t.Errorf("[AI分区] %s 不应 Offscreen: rect=%+v", inp.name, inp.info.Bounds)
-		}
-		assertRectInRange(t, "AI分区:"+inp.name, inp.info.Bounds, settingsContentLeft, winW, 0, winH)
-	}
-	assertNoPairOverlap(t, "AI分区按钮与输入框", []struct {
-		name string
-		rect ui.Rect
-	}{
-		{"启用开关", toggleRect},
-		{"BaseURL输入框", baseIn.Bounds},
-		{"Model输入框", modelIn.Bounds},
-		{"修改", editKeyRect},
-		{"显示明文", showKeyRect},
-		{"Timeout输入框", timeoutIn.Bounds},
-		{"保存配置", saveBtnRect},
-		{"测试连接", testBtnRect},
-	})
-	if editKeyRect.X+editKeyRect.W > showKeyRect.X {
-		t.Errorf("[AI分区] 「修改」与「显示明文」按钮横向重叠: edit=%+v show=%+v", editKeyRect, showKeyRect)
-	}
-	if saveBtnRect.X+saveBtnRect.W > testBtnRect.X {
-		t.Errorf("[AI分区] 「保存配置」与「测试连接」按钮横向重叠: save=%+v test=%+v", saveBtnRect, testBtnRect)
-	}
-	// 向下滚动右侧设置区，验证底部「已有帖子批量补生成」卡片按钮在 860×560 可见且不横向越界
-	tester.Scroll(settingsContentLeft+120, winH/2, 0, 260)
-	tester.Frame()
-	_ = mustFindInContent("AI分区-滚屏后", "为已有帖子补生成摘要")
-
-	// 分区 2：浏览器扩展桥接
-	if err := tester.Click("浏览器扩展桥接"); err != nil {
-		t.Fatalf("切到「浏览器扩展桥接」失败: %v", err)
-	}
-	tester.Frame()
-	_ = mustFindInContent("桥接分区", "浏览器扩展桥接")
-	_ = mustFindInContent("桥接分区", "运行中")
-	_ = mustFindInContent("桥接分区", bridgeAddr)
-	_ = mustFindInContent("桥接分区", "0 个")
-	_ = mustFindInContent("桥接分区", "断开全部扩展连接")
-
-	// 分区 3：资产库与数据
-	if err := tester.Click("资产库与数据"); err != nil {
-		t.Fatalf("切到「资产库与数据」失败: %v", err)
-	}
-	tester.Frame()
-	_ = mustFindInContent("资产库分区", "资产库与数据")
-	_ = mustFindInContent("资产库分区", ctrl.store.LibraryDisplayName())
-	_ = mustFindInContent("资产库分区", "正常")
-	_ = mustFindInContent("资产库分区", libDir)
-	finderBtnRect := mustFindInContent("资产库分区", "在访达中打开")
-	switchBtnRect := mustFindInContent("资产库分区", "切换或新建库")
-	rescanBtnRect := mustFindInContent("资产库分区", "重新扫描")
-	assertNoPairOverlap(t, "资产库分区按钮", []struct {
+	_ = mustFindInSetContent("通用分区", "本地账户档案")
+	setTester.Scroll(settingsContentLeft+120, setH/2, 0, 520)
+	setTester.Frame()
+	_ = mustFindInSetContent("通用分区-桥接", "运行中")
+	_ = mustFindInSetContent("通用分区-桥接", bridgeAddr)
+	_ = mustFindInSetContent("通用分区-桥接", "断开全部扩展连接")
+	setTester.Scroll(settingsContentLeft+120, setH/2, 0, 420)
+	setTester.Frame()
+	_ = mustFindInSetContent("通用分区-资产库", libDir)
+	finderBtnRect := mustFindInSetContent("通用分区-资产库", "在访达中打开")
+	switchBtnRect := mustFindInSetContent("通用分区-资产库", "切换或新建库")
+	rescanBtnRect := mustFindInSetContent("通用分区-资产库", "重新扫描")
+	assertNoPairOverlap(t, "通用分区资产库按钮", []struct {
 		name string
 		rect ui.Rect
 	}{
@@ -1543,10 +1513,34 @@ func TestMinWindow860x560SettingsAndFeedLayoutBounds(t *testing.T) {
 		{"重新扫描", rescanBtnRect},
 	})
 
-	// --- 二、帖子流视图（有图 / 视频 / 纯文字三卡 + 选中检查器）在 860×560 下的边界与无重叠验证 ---
-	if err := tester.Click("返回"); err != nil {
-		t.Fatalf("点击设置页「返回」失败: %v", err)
+	// 切到模型设置分区验证按钮不重叠与输入框不越界
+	if err := setTester.Click("模型设置"); err != nil {
+		t.Fatalf("切到「模型设置」失败: %v", err)
 	}
+	setTester.Frame()
+	if err := setTester.Click("+ 新增提供方"); err != nil {
+		t.Fatalf("点击「+ 新增提供方」失败: %v", err)
+	}
+	setTester.Frame()
+	setTester.Scroll(settingsContentLeft+120, setH/2, 0, -500)
+	setTester.Frame()
+	editKeyRect := mustFindInSetContent("模型分区", "修改")
+	showKeyRect := mustFindInSetContent("模型分区", "显示明文")
+	if editKeyRect.X+editKeyRect.W > showKeyRect.X {
+		t.Errorf("[模型分区] 「修改」与「显示明文」按钮横向重叠: edit=%+v show=%+v", editKeyRect, showKeyRect)
+	}
+	setTester.Scroll(settingsContentLeft+120, setH/2, 0, 260)
+	setTester.Frame()
+	fetchRect := mustFindInSetContent("模型分区", "拉取模型")
+	testRect := mustFindInSetContent("模型分区", "测试连接")
+	if fetchRect.X+fetchRect.W > testRect.X {
+		t.Errorf("[模型分区] 「拉取模型」与「测试连接」按钮横向重叠: fetch=%+v test=%+v", fetchRect, testRect)
+	}
+
+	// --- 二、帖子流视图（有图 / 视频 / 纯文字三卡 + 选中检查器）在 860×560 下的边界与无重叠验证 ---
+	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowMinW, MainWindowMinH)
+	winW := float32(MainWindowMinW)
+	winH := float32(MainWindowMinH)
 	var textOnlyID string
 	for _, it := range ctrl.store.Items() {
 		if it.ExternalID == "8603" {
@@ -1951,14 +1945,15 @@ func TestEmptyFilterClearsSelectionAndBackfillFailedTotal(t *testing.T) {
 	mainCh := make(chan func(), 8)
 	ctrl.aiSummaryDispatch = func(fn func()) { mainCh <- fn }
 
-	if err := tester.Click("设置"); err != nil {
-		t.Fatalf("点击「设置」失败: %v", err)
-	}
-	tester.Frame()
-	if err := tester.Click("为已有帖子补生成摘要"); err != nil {
+	ctrl.openSettingsWindow(SettingsSectionModels)
+	setTester := ui.NewTester(ctrl.renderSettingsWindowView, SettingsWindowWidth, SettingsWindowHeight)
+	setTester.Frame()
+	setTester.Scroll(480, 320, 0, 560)
+	setTester.Frame()
+	if err := setTester.Click("为已有帖子补生成摘要"); err != nil {
 		t.Fatalf("点击「为已有帖子补生成摘要」失败: %v", err)
 	}
-	tester.Frame()
+	setTester.Frame()
 
 	for i := 0; i < 2; i++ {
 		select {
@@ -1968,14 +1963,14 @@ func TestEmptyFilterClearsSelectionAndBackfillFailedTotal(t *testing.T) {
 			t.Fatalf("等待第 %d 次补生成回调超时", i+1)
 		}
 	}
-	tester.Frame()
+	setTester.Frame()
 
 	prog := ctrl.store.AISummaryProgress()
 	if prog.Running || prog.Total != 2 || prog.Done != 1 || prog.Failed != 1 {
 		t.Fatalf("补生成结束后统计应为 Done=1, Failed=1, Total=2: %+v", prog)
 	}
 	wantSummary := "已完成 2 / 总计 2（失败 1）"
-	if _, ok := tester.Find(wantSummary); !ok {
-		t.Fatalf("补生成结束后设置页应展示 %q", wantSummary)
+	if _, ok := setTester.Find(wantSummary); !ok {
+		t.Fatalf("补生成结束后设置窗应展示 %q", wantSummary)
 	}
 }

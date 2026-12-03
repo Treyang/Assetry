@@ -13,9 +13,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// renderMainWindowView 渲染 1100×720 pt 浅色极简三栏主窗口（左导航 + 中瀑布流 + 右悬浮检查器 + Quick Look 覆层）。
+// renderMainWindowView 渲染 1100×720 pt 极简三栏主窗口（左导航 + 中瀑布流/帖子流 + 右悬浮检查器 + Quick Look 覆层）。
 func (a *AppController) renderMainWindowView(c *ui.Context) {
-	c.SetTheme(lightTheme())
+	c.SetTheme(mainTheme())
 	a.handleMainWindowShortcuts(c)
 
 	root := ui.Box(c).Fill().Background(ColorWhite)
@@ -45,9 +45,7 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 
 				// 画布主体
 				ui.Box(c).Grow(1).MinWidth(0).FillWidth().Background(ColorWhite).Children(func() {
-					if a.view.IsSettingsOpen {
-						a.renderSettingsView(c)
-					} else if a.store.IsLibraryDisconnected {
+					if a.store.IsLibraryDisconnected {
 						a.renderDisconnectedFallback(c)
 					} else if a.view.ShouldRenderFeed(a.store) {
 						a.renderFeedView(c)
@@ -62,7 +60,7 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 								Border(2, ColorTeal).BorderStyle(ui.BorderDashed).
 								Children(func() {
 									ui.Box(c).Padding(10, 18).Radius(20).Background(ColorWhite).Children(func() {
-										ui.Text(c, "松开以收容到当前资产库").FontSize(14).Bold().TextColor(ColorTeal)
+										ui.Text(c, "松开以收容到当前资产库").FontSize(fs(14)).Bold().TextColor(ColorTeal)
 									})
 								})
 						})
@@ -74,8 +72,8 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 				})
 			})
 
-			// 右侧悬浮轻检查器（设置页打开时隐藏，留出充足呼吸宽度）
-			if a.view.IsInspectorVisible && !a.view.IsSettingsOpen {
+			// 右侧悬浮轻检查器
+			if a.view.IsInspectorVisible {
 				a.renderInspector(c)
 			}
 		})
@@ -109,13 +107,11 @@ func (a *AppController) handleMainWindowShortcuts(c *ui.Context) {
 			a.view.QuickLookItemID = ""
 		} else if a.isQuickNoteModalOpen {
 			a.isQuickNoteModalOpen = false
-		} else if a.view.IsSettingsOpen {
-			a.view.IsSettingsOpen = false
 		}
 	}
 
-	// Space / I / Cmd+V 仅在焦点不在文本输入控件且未打开设置页时触发，严禁干扰正常打字
-	if !c.FocusTakesText() && !a.view.IsSettingsOpen {
+	// Space / I / Cmd+V / Cmd+Z 仅在焦点不在文本输入控件时触发，严禁干扰正常打字（⌘, 仅在应用菜单全局注册）
+	if !c.FocusTakesText() {
 		if c.Shortcut(0, ui.KeySpace) {
 			if a.view.QuickLookItemID != "" {
 				a.view.QuickLookItemID = ""
@@ -157,19 +153,19 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 			}
 			switcher.Children(func() {
 				ui.Box(c).Size(24, 24).Shrink(0).Radius(7).Background(ColorNotchBlack).Center().Children(func() {
-					ui.Text(c, "库").FontSize(11).Bold().TextColor(ColorNotchAccent)
+					ui.Text(c, "库").FontSize(fs(11)).Bold().TextColor(ColorNotchAccent)
 				})
 				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, a.store.LibraryDisplayName()).FontSize(12).Bold().TextColor(ColorInk).SingleLine().Ellipsis("…")
+					ui.Text(c, a.store.LibraryDisplayName()).FontSize(fs(12)).Bold().TextColor(ColorInk).SingleLine().Ellipsis("…")
 					sub := "本地"
 					if a.store.IsLibraryDisconnected {
 						sub = "已离线"
 					} else if a.store.IsLibraryReadOnly {
 						sub = "只读"
 					}
-					ui.Text(c, sub).FontSize(9.5).TextColor(ColorMuted).NoWrap()
+					ui.Text(c, sub).FontSize(fs(9.5)).TextColor(ColorMuted).NoWrap()
 				})
-				ui.Text(c, "↕").FontSize(10).TextColor(ColorMuted).Shrink(0)
+				ui.Text(c, "↕").FontSize(fs(10)).TextColor(ColorMuted).Shrink(0)
 			})
 
 			finderBtn := ui.Box(c.Key("open-finder")).Size(38, 36).Shrink(0).Radius(9).Background(ColorSurface).
@@ -179,7 +175,7 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 				a.revealCurrentLibraryInFinder()
 			}
 			finderBtn.Children(func() {
-				ui.Text(c, "打开").FontSize(11).TextColor(ColorInk)
+				ui.Text(c, "打开").FontSize(fs(11)).TextColor(ColorInk)
 			})
 		})
 
@@ -196,7 +192,7 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 				})
 
 				ui.Column(c).FillWidth().Gap(3).Children(func() {
-					ui.Text(c, "类型").FontSize(10.5).Bold().TextColor(ColorTextMuted).Padding(0, 8)
+					ui.Text(c, "类型").FontSize(fs(10.5)).Bold().TextColor(ColorTextMuted).Padding(0, 8)
 					for _, kind := range core.AllAssetKinds() {
 						icon := "▣"
 						if kind == core.AssetKindText {
@@ -213,9 +209,9 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 
 				tags := a.view.AllTagsWithCounts(a.store)
 				ui.Column(c).FillWidth().Gap(3).Children(func() {
-					ui.Text(c, fmt.Sprintf("标签 (%d)", len(tags))).FontSize(10.5).Bold().TextColor(ColorTextMuted).Padding(0, 8)
+					ui.Text(c, fmt.Sprintf("标签 (%d)", len(tags))).FontSize(fs(10.5)).Bold().TextColor(ColorTextMuted).Padding(0, 8)
 					if len(tags) == 0 {
-						ui.Text(c, "暂无标签").FontSize(11.5).TextColor(ColorTextMuted).Padding(4, 8)
+						ui.Text(c, "暂无标签").FontSize(fs(11.5)).TextColor(ColorTextMuted).Padding(4, 8)
 					} else {
 						for _, tc := range tags {
 							a.renderSidebarRow(c, "tag-"+tc.Tag, "#", tc.Tag, tc.Count, core.SidebarFilter{
@@ -228,59 +224,14 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 			})
 		})
 
-		// 底部快捷操作：顶部快捷栏开关 + 重新扫描 + 设置
+		// 底部一行组合条：本地账户卡片（向上弹菜单）+ 右侧独立软件更新图标按钮
 		ui.Box(c).FillWidth().Height(1).Background(ColorSidebarDivider)
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			notchBtn := ui.Row(c.Key("toggle-notch-btn")).FillWidth().Padding(6, 9).Gap(6).AlignItems(ui.Center).
-				Radius(7).Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
-			if notchBtn.Clicked() {
-				a.toggleNotchPreview()
-			}
-			notchBtn.Children(func() {
-				ui.Box(c).Size(8, 8).Radius(2).Background(ColorTeal)
-				lbl := "顶部快捷栏"
-				if a.view.NotchState.Kind != NotchCollapsed {
-					lbl = "收起顶部栏"
-				}
-				ui.Text(c, lbl).FontSize(11.5).Bold().TextColor(ColorTextPrimary).NoWrap()
-			})
-
-			rescanBtn := ui.Row(c.Key("rescan-library-btn")).FillWidth().Padding(6, 9).Gap(6).AlignItems(ui.Center).
-				Radius(7).Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer).
-				Tooltip("检查文件夹里的文件变动")
-			if rescanBtn.Clicked() {
-				a.rescanLibrary()
-			}
-			rescanBtn.Children(func() {
-				ui.Text(c, "↻").FontSize(11.5).Bold().TextColor(ColorTeal)
-				ui.Text(c, "重新扫描").FontSize(11.5).Bold().TextColor(ColorTextPrimary).NoWrap()
-			})
-
-			setBg := ColorWhite
-			setBdr := ColorInputBorder
-			setIconC := ColorAccent
-			setTextC := ColorTextPrimary
-			if a.view.IsSettingsOpen {
-				setBg = ColorAccentSoft
-				setBdr = ColorAccent
-				setTextC = ColorAccent
-			}
-			settingsBtn := ui.Row(c.Key("open-settings-btn")).FillWidth().Padding(6, 9).Gap(6).AlignItems(ui.Center).
-				Radius(7).Background(setBg).Border(1, setBdr).Cursor(ui.CursorPointer).
-				Tooltip("配置 AI 标题摘要、浏览器扩展与资产库")
-			if settingsBtn.Clicked() {
-				a.openSettingsView("")
-			}
-			settingsBtn.Children(func() {
-				ui.Text(c, "⚙").FontSize(11.5).Bold().TextColor(setIconC)
-				ui.Text(c, "设置").FontSize(11.5).Bold().TextColor(setTextC).NoWrap()
-			})
-		})
+		a.renderSidebarAccountFooter(c)
 	})
 }
 
 func (a *AppController) renderSidebarRow(c *ui.Context, key, icon, title string, count int, filter core.SidebarFilter) {
-	selected := !a.view.IsSettingsOpen && a.view.SidebarFilter == filter
+	selected := a.view.SidebarFilter == filter
 	bg := ui.Transparent
 	textC := ColorTextSecondary
 	iconC := ColorMuted
@@ -298,23 +249,22 @@ func (a *AppController) renderSidebarRow(c *ui.Context, key, icon, title string,
 	}
 	if row.Clicked() {
 		a.view.SidebarFilter = filter
-		a.view.IsSettingsOpen = false
 		a.view.SyncSelectionAfterReload(a.store)
 	}
 	row.Children(func() {
-		ui.Text(c, icon).FontSize(11).TextColor(iconC).Width(13)
-		t := ui.Text(c, title).FontSize(12.5).TextColor(textC).Grow(1).NoWrap()
+		ui.Text(c, icon).FontSize(fs(11)).TextColor(iconC).Width(13)
+		t := ui.Text(c, title).FontSize(fs(12.5)).TextColor(textC).Grow(1).NoWrap()
 		if selected {
 			t.Bold()
 		}
-		ui.Text(c, fmt.Sprintf("%d", count)).FontSize(10.5).TextColor(cntC)
+		ui.Text(c, fmt.Sprintf("%d", count)).FontSize(fs(10.5)).TextColor(cntC)
 	})
 }
 
 // renderSidebarPlatformRow 渲染「收藏夹」下方缩进的动态平台子项（只展示库里已有数据的平台）。
 func (a *AppController) renderSidebarPlatformRow(c *ui.Context, pc core.PlatformCount) {
 	filter := core.SidebarFilter{Kind: core.FilterCollections, Platform: pc.Platform}
-	selected := !a.view.IsSettingsOpen && a.view.SidebarFilter == filter
+	selected := a.view.SidebarFilter == filter
 	bg := ui.Transparent
 	textC := ColorTextSecondary
 	dotC := ColorTextLight
@@ -332,42 +282,21 @@ func (a *AppController) renderSidebarPlatformRow(c *ui.Context, pc core.Platform
 	}
 	if row.Clicked() {
 		a.view.SidebarFilter = filter
-		a.view.IsSettingsOpen = false
 		a.view.SyncSelectionAfterReload(a.store)
 	}
 	row.Children(func() {
-		ui.Text(c, "·").FontSize(12).Bold().TextColor(dotC).Width(10)
-		t := ui.Text(c, pc.DisplayName).FontSize(12).TextColor(textC).Grow(1).NoWrap()
+		ui.Text(c, "·").FontSize(fs(12)).Bold().TextColor(dotC).Width(10)
+		t := ui.Text(c, pc.DisplayName).FontSize(fs(12)).TextColor(textC).Grow(1).NoWrap()
 		if selected {
 			t.Bold()
 		}
-		ui.Text(c, fmt.Sprintf("%d", pc.Count)).FontSize(10.5).TextColor(cntC)
+		ui.Text(c, fmt.Sprintf("%d", pc.Count)).FontSize(fs(10.5)).TextColor(cntC)
 	})
 }
 
 // MARK: - 顶部工具栏（52 pt）
 
 func (a *AppController) renderMainToolbar(c *ui.Context) {
-	if a.view.IsSettingsOpen {
-		ui.Row(c).FillWidth().Height(ToolbarHeight).Padding(0, 16).Gap(10).AlignItems(ui.Center).
-			Background(ColorSurface).DragWindow().Children(func() {
-			a.renderToolbarIconBtn(c, "fold-side", "◧", false, 28, "收起或展开侧边栏", func() {
-				a.view.IsSidebarCollapsed = !a.view.IsSidebarCollapsed
-			})
-			ui.Text(c, "设置").FontSize(14).Bold().TextColor(ColorInk).NoWrap()
-			ui.Box(c).Grow(1).MinWidth(0)
-			backBtn := ui.Box(c.Key("settings-back-btn")).Shrink(0).Padding(6, 14).Radius(8).
-				Background(ColorSoft).Border(1, ColorLine).Cursor(ui.CursorPointer)
-			if backBtn.Clicked() {
-				a.view.IsSettingsOpen = false
-			}
-			backBtn.Children(func() {
-				ui.Text(c, "返回").FontSize(12).Bold().TextColor(ColorInk).NoWrap()
-			})
-		})
-		return
-	}
-
 	winW, _ := c.Size()
 	canvasW := winW
 	if !a.view.IsSidebarCollapsed {
@@ -381,18 +310,18 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 	padX := float32(16)
 	gap := float32(10)
 	btnSize := float32(28)
-	titleFont := float32(14)
+	titleFont := fs(14)
 	searchPadX := float32(10)
 	searchGap := float32(6)
-	searchFont := float32(12)
+	searchFont := fs(12)
 	if compact {
 		padX = 8
 		gap = 4
 		btnSize = 24
-		titleFont = 12.5
+		titleFont = fs(12.5)
 		searchPadX = 6
 		searchGap = 4
-		searchFont = 11
+		searchFont = fs(11)
 	}
 
 	ui.Row(c).FillWidth().Height(ToolbarHeight).Padding(0, padX).Gap(gap).AlignItems(ui.Center).
@@ -406,7 +335,7 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			ui.Text(c, a.currentViewTitle()).FontSize(titleFont).Bold().TextColor(ColorInk).NoWrap()
 			// 仅搜索时显示匹配条数，平时不与左侧栏重复显示总数
 			if !compact && strings.TrimSpace(a.view.SearchQuery) != "" {
-				ui.Text(c, fmt.Sprintf("找到 %d 项", len(a.view.FilteredGroups(a.store)))).FontSize(11).TextColor(ColorMuted).NoWrap()
+				ui.Text(c, fmt.Sprintf("找到 %d 项", len(a.view.FilteredGroups(a.store)))).FontSize(fs(11)).TextColor(ColorMuted).NoWrap()
 			}
 		})
 
@@ -427,7 +356,7 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			searchWrap.Basis(286).MaxWidth(286).Shrink(1)
 		}
 		searchWrap.Children(func() {
-			ui.Text(c, "⌕").FontSize(12.5).TextColor(ColorMuted).Shrink(0)
+			ui.Text(c, "⌕").FontSize(fs(12.5)).TextColor(ColorMuted).Shrink(0)
 			ui.TextInput(c.Key("main-search-in"), &a.view.SearchQuery).
 				Placeholder("搜索标题、标签或图中文字").FontSize(searchFont).Grow(1).MinWidth(0)
 			if a.view.SearchQuery != "" {
@@ -436,7 +365,7 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 					a.view.SearchQuery = ""
 				}
 				clr.Children(func() {
-					ui.Text(c, "✕").FontSize(10).TextColor(ColorTextLight)
+					ui.Text(c, "✕").FontSize(fs(10)).TextColor(ColorTextLight)
 				})
 			}
 		})
@@ -469,7 +398,7 @@ func (a *AppController) renderToolbarIconBtn(c *ui.Context, key, label string, a
 		onClick()
 	}
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(12).Bold().TextColor(fg)
+		ui.Text(c, label).FontSize(fs(12)).Bold().TextColor(fg)
 	})
 }
 
@@ -707,12 +636,12 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group core.ItemGroup, c
 				ui.Row(c).Absolute().Top(8).Right(8).Gap(4).Children(func() {
 					if group.HasVideo {
 						ui.Box(c).Padding(2, 7).Radius(10).Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
-							ui.Text(c, "视频").FontSize(9.5).Bold().TextColor(ColorWhite).NoWrap()
+							ui.Text(c, "视频").FontSize(fs(9.5)).Bold().TextColor(ColorNotchWhite).NoWrap()
 						})
 					}
 					if len(group.Members) > 1 {
 						ui.Box(c).Padding(2, 7).Radius(10).Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
-							ui.Text(c, fmt.Sprintf("1/%d", len(group.Members))).FontSize(9.5).Bold().TextColor(ColorWhite).NoWrap()
+							ui.Text(c, fmt.Sprintf("1/%d", len(group.Members))).FontSize(fs(9.5)).Bold().TextColor(ColorNotchWhite).NoWrap()
 						})
 					}
 				})
@@ -721,7 +650,7 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group core.ItemGroup, c
 			if hovered {
 				// 左上角轻浮现类型胶囊
 				ui.Box(c).Absolute().Top(8).Left(8).Padding(3, 7).Radius(10).Background(ui.RGBA(0, 0, 0, 0.65)).Children(func() {
-					ui.Text(c, cardTypeLabel).FontSize(9.5).Bold().TextColor(ColorWhite)
+					ui.Text(c, cardTypeLabel).FontSize(fs(9.5)).Bold().TextColor(ColorNotchWhite)
 				})
 
 				// 右下角快捷复制与预览
@@ -738,7 +667,7 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group core.ItemGroup, c
 						a.copyPrimaryContent(item, "card-"+item.ID)
 					}
 					cpBtn.Children(func() {
-						ui.Text(c, copyLbl).FontSize(10).Bold().TextColor(ColorWhite)
+						ui.Text(c, copyLbl).FontSize(fs(10)).Bold().TextColor(ColorNotchWhite)
 					})
 
 					qlBtn := ui.Box(c.Key("ql-"+item.ID)).Padding(4, 8).Radius(10).Background(ui.RGBA(0, 0, 0, 0.72)).Cursor(ui.CursorPointer)
@@ -747,7 +676,7 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group core.ItemGroup, c
 						a.openQuickLookForGroup(group, 0)
 					}
 					qlBtn.Children(func() {
-						ui.Text(c, "预览").FontSize(10).Bold().TextColor(ColorWhite)
+						ui.Text(c, "预览").FontSize(fs(10)).Bold().TextColor(ColorNotchWhite)
 					})
 				})
 			}
@@ -756,22 +685,22 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group core.ItemGroup, c
 		// 卡片底栏：固定 masonryFooterH 高度，保证与 layoutMasonry 坐标严格一致、零重叠
 		ui.Column(c).FillWidth().Height(masonryFooterH).Padding(9, 10).Gap(5).Justify(ui.Center).Background(ColorWhite).Children(func() {
 			ui.Box(c).FillWidth().Clip().Children(func() {
-				ui.Text(c, cardTitle).FontSize(12.5).Bold().TextColor(ColorTextPrimary).SingleLine().Ellipsis("…")
+				ui.Text(c, cardTitle).FontSize(fs(12.5)).Bold().TextColor(ColorTextPrimary).SingleLine().Ellipsis("…")
 			})
 
 			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
 				ui.Row(c).Grow(1).Gap(5).AlignItems(ui.Center).Clip().Children(func() {
 					if len(tags) == 0 {
-						ui.Text(c, "未打标").FontSize(10).TextColor(ColorTextLight).NoWrap()
+						ui.Text(c, "未打标").FontSize(fs(10)).TextColor(ColorTextLight).NoWrap()
 					} else {
 						limit := min(2, len(tags))
 						for _, tag := range tags[:limit] {
 							ui.Box(c).Padding(2, 6).Radius(9).Background(ColorAccentSoft).Shrink(0).Children(func() {
-								ui.Text(c, "#"+tag).FontSize(10).Bold().TextColor(ColorAccent).NoWrap()
+								ui.Text(c, "#"+tag).FontSize(fs(10)).Bold().TextColor(ColorAccent).NoWrap()
 							})
 						}
 						if len(tags) > 2 {
-							ui.Text(c, fmt.Sprintf("+%d", len(tags)-2)).FontSize(10).TextColor(ColorMuted).NoWrap().Shrink(0)
+							ui.Text(c, fmt.Sprintf("+%d", len(tags)-2)).FontSize(fs(10)).TextColor(ColorMuted).NoWrap().Shrink(0)
 						}
 					}
 				})
@@ -788,8 +717,8 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 	ui.Column(c).Fill().Center().Gap(12).Padding(32).Children(func() {
 		switch {
 		case hasSearch:
-			ui.Text(c, fmt.Sprintf("没有找到匹配「%s」的内容", a.view.SearchQuery)).FontSize(15).Bold().TextColor(ColorTextPrimary)
-			ui.Text(c, "可搜标题、备注、标签、网址和图中文字").FontSize(12.5).TextColor(ColorTextMuted)
+			ui.Text(c, fmt.Sprintf("没有找到匹配「%s」的内容", a.view.SearchQuery)).FontSize(fs(15)).Bold().TextColor(ColorTextPrimary)
+			ui.Text(c, "可搜标题、备注、标签、网址和图中文字").FontSize(fs(12.5)).TextColor(ColorTextMuted)
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 				if target, label, cnt := a.view.CrossSectionSearchHint(a.store); cnt > 0 {
 					crossBtn := ui.Box(c.Key("cross-section-hint")).Padding(7, 14).Radius(8).
@@ -799,7 +728,7 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 					}
 					crossBtn.Children(func() {
 						ui.Text(c, fmt.Sprintf("在「%s」找到 %d 条结果 · 去查看", label, cnt)).
-							FontSize(12).Bold().TextColor(ColorSurface).NoWrap()
+							FontSize(fs(12)).Bold().TextColor(ColorSurface).NoWrap()
 					})
 				}
 				btn := ui.Box(c.Key("clear-filter")).Padding(7, 14).Radius(8).
@@ -809,7 +738,7 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 					a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
 				}
 				btn.Children(func() {
-					ui.Text(c, "清空筛选").FontSize(12).Bold().TextColor(ColorTextPrimary).NoWrap()
+					ui.Text(c, "清空筛选").FontSize(fs(12)).Bold().TextColor(ColorTextPrimary).NoWrap()
 				})
 			})
 
@@ -820,17 +749,17 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 					title = fmt.Sprintf("「%s」下还没有收藏帖子", spec.DisplayName)
 				}
 			}
-			ui.Text(c, title).FontSize(15.5).Bold().TextColor(ColorTextPrimary)
+			ui.Text(c, title).FontSize(fs(15.5)).Bold().TextColor(ColorTextPrimary)
 			ui.Text(c, "用浏览器扩展同步 X 书签，或剪藏 X、抖音、B站、YouTube、知乎的帖子链接，就会自动收进这里。").
-				FontSize(12.5).LineHeight(1.45).Wrap().MaxWidth(420).TextAlign(ui.Center).TextColor(ColorTextMuted)
+				FontSize(fs(12.5)).LineHeight(1.45).Wrap().MaxWidth(420).TextAlign(ui.Center).TextColor(ColorTextMuted)
 			ui.Row(c).Gap(10).Children(func() {
 				bridgeBtn := ui.Box(c.Key("empty-open-bridge")).Padding(8, 14).Radius(8).
 					Background(ColorAccent).Cursor(ui.CursorPointer)
 				if bridgeBtn.Clicked() {
-					a.openSettingsView(SettingsSectionBridge)
+					a.openSettingsWindow(SettingsSectionGeneral)
 				}
 				bridgeBtn.Children(func() {
-					ui.Text(c, "查看扩展桥接设置").FontSize(12).Bold().TextColor(ColorSurface).NoWrap()
+					ui.Text(c, "查看扩展桥接设置").FontSize(fs(12)).Bold().TextColor(ColorAccentText).NoWrap()
 				})
 
 				backMat := ui.Box(c.Key("empty-back-materials")).Padding(8, 14).Radius(8).
@@ -840,13 +769,13 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 					a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
 				}
 				backMat.Children(func() {
-					ui.Text(c, "回到素材库").FontSize(12).TextColor(ColorTextPrimary).NoWrap()
+					ui.Text(c, "回到素材库").FontSize(fs(12)).TextColor(ColorTextPrimary).NoWrap()
 				})
 			})
 
 		case isFilteredEmpty:
-			ui.Text(c, "当前分类下还没有内容").FontSize(15).Bold().TextColor(ColorTextPrimary)
-			ui.Text(c, "可切换其他分类，或清空筛选回到素材库").FontSize(12.5).TextColor(ColorTextMuted)
+			ui.Text(c, "当前分类下还没有内容").FontSize(fs(15)).Bold().TextColor(ColorTextPrimary)
+			ui.Text(c, "可切换其他分类，或清空筛选回到素材库").FontSize(fs(12.5)).TextColor(ColorTextMuted)
 			btn := ui.Box(c.Key("clear-filter")).Padding(7, 14).Radius(8).
 				Background(ColorInputBg).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 			if btn.Clicked() {
@@ -854,20 +783,20 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 				a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
 			}
 			btn.Children(func() {
-				ui.Text(c, "清空筛选").FontSize(12).Bold().TextColor(ColorTextPrimary)
+				ui.Text(c, "清空筛选").FontSize(fs(12)).Bold().TextColor(ColorTextPrimary)
 			})
 
 		default:
-			ui.Text(c, "这里还是空的").FontSize(15.5).Bold().TextColor(ColorTextPrimary)
+			ui.Text(c, "这里还是空的").FontSize(fs(15.5)).Bold().TextColor(ColorTextPrimary)
 			ui.Text(c, "拖入图片、文件，或按 ⌘V 直接粘贴").
-				FontSize(12.5).Wrap().MaxWidth(380).TextAlign(ui.Center).TextColor(ColorTextMuted)
+				FontSize(fs(12.5)).Wrap().MaxWidth(380).TextAlign(ui.Center).TextColor(ColorTextMuted)
 			ui.Row(c).Gap(10).Children(func() {
 				imp := ui.Box(c.Key("empty-import")).Padding(8, 14).Radius(8).Background(ColorTeal).Cursor(ui.CursorPointer)
 				if imp.Clicked() {
 					a.importFilesAsync(false)
 				}
 				imp.Children(func() {
-					ui.Text(c, "导入文件").FontSize(12).Bold().TextColor(ColorWhite)
+					ui.Text(c, "导入文件").FontSize(fs(12)).Bold().TextColor(ColorWhite)
 				})
 
 				note := ui.Box(c.Key("empty-quick-note")).Padding(8, 14).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
@@ -876,7 +805,7 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 					a.isQuickNoteModalOpen = true
 				}
 				note.Children(func() {
-					ui.Text(c, "记一条文字 / 链接").FontSize(12).TextColor(ColorTextPrimary)
+					ui.Text(c, "记一条文字 / 链接").FontSize(fs(12)).TextColor(ColorTextPrimary)
 				})
 			})
 		}
@@ -898,10 +827,10 @@ func (a *AppController) renderLibraryOfflineBanner(c *ui.Context) {
 		ui.Row(c).FillWidth().Padding(8, 16).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Box(c).Size(8, 8).Radius(4).Shrink(0).Background(ColorWarnAccent)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, "外接盘已拔出，当前库离线只读").FontSize(12).Bold().TextColor(ColorWarnAccent)
+				ui.Text(c, "外接盘已拔出，当前库离线只读").FontSize(fs(12)).Bold().TextColor(ColorWarnAccent)
 				if p := a.disconnectedLibraryPath(); p != "" {
 					ui.Text(c, fmt.Sprintf("目录「%s」暂不可达，已保留原有记录且不写入；插回后可点击重新检测。", p)).
-						FontSize(11).Wrap().TextColor(ColorTextSecondary)
+						FontSize(fs(11)).Wrap().TextColor(ColorTextSecondary)
 				}
 			})
 			retry := ui.Box(c.Key("offline-banner-rescan")).Shrink(0).Padding(5, 10).Radius(7).
@@ -910,7 +839,7 @@ func (a *AppController) renderLibraryOfflineBanner(c *ui.Context) {
 				a.rescanLibrary()
 			}
 			retry.Children(func() {
-				ui.Text(c, "重新检测").FontSize(11).Bold().TextColor(ColorWarnAccent).NoWrap()
+				ui.Text(c, "重新检测").FontSize(fs(11)).Bold().TextColor(ColorWarnAccent).NoWrap()
 			})
 		})
 		ui.Box(c).FillWidth().Height(1).Background(ColorWarnBorder)
@@ -919,9 +848,9 @@ func (a *AppController) renderLibraryOfflineBanner(c *ui.Context) {
 
 func (a *AppController) renderDisconnectedFallback(c *ui.Context) {
 	ui.Column(c).Fill().Center().Gap(12).Padding(32).Children(func() {
-		ui.Text(c, "当前资产库路径已失联").FontSize(17).Bold().TextColor(ColorTextPrimary)
+		ui.Text(c, "当前资产库路径已失联").FontSize(fs(17)).Bold().TextColor(ColorTextPrimary)
 		ui.Text(c, fmt.Sprintf("找不到「%s」。这通常发生在移动硬盘已拔出或文件夹被改名时。为保护原有数据，assetry 绝不会静默另建空库或覆写原目录。", a.disconnectedLibraryPath())).
-			FontSize(13).LineHeight(1.45).Wrap().MaxWidth(440).TextAlign(ui.Center).TextColor(ColorTextMuted)
+			FontSize(fs(13)).LineHeight(1.45).Wrap().MaxWidth(440).TextAlign(ui.Center).TextColor(ColorTextMuted)
 
 		ui.Row(c).Gap(10).Children(func() {
 			reloc := ui.Box(c.Key("disc-reloc")).Padding(8, 14).Radius(8).Background(ColorTeal).Cursor(ui.CursorPointer)
@@ -929,7 +858,7 @@ func (a *AppController) renderDisconnectedFallback(c *ui.Context) {
 				a.openOnboardingWindow()
 			}
 			reloc.Children(func() {
-				ui.Text(c, "重新定位 / 切换其他库").FontSize(12).Bold().TextColor(ColorWhite)
+				ui.Text(c, "重新定位 / 切换其他库").FontSize(fs(12)).Bold().TextColor(ColorWhite)
 			})
 
 			if a.store.IsLibraryDisconnected {
@@ -938,7 +867,7 @@ func (a *AppController) renderDisconnectedFallback(c *ui.Context) {
 					a.rescanLibrary()
 				}
 				retryScan.Children(func() {
-					ui.Text(c, "重试扫描").FontSize(12).Bold().TextColor(ColorWarnAccent)
+					ui.Text(c, "重试扫描").FontSize(fs(12)).Bold().TextColor(ColorWarnAccent)
 				})
 			}
 
@@ -948,7 +877,7 @@ func (a *AppController) renderDisconnectedFallback(c *ui.Context) {
 					a.view.ApplyAnomalyMode(a.store, AnomalyNone)
 				}
 				rec.Children(func() {
-					ui.Text(c, "退出失联演示并恢复").FontSize(12).TextColor(ColorTextPrimary)
+					ui.Text(c, "退出失联演示并恢复").FontSize(fs(12)).TextColor(ColorTextPrimary)
 				})
 			}
 		})
@@ -959,14 +888,14 @@ func (a *AppController) renderBannerToast(c *ui.Context) {
 	ui.Box(c).Absolute().Bottom(14).Left(16).Right(16).AlignItems(ui.Center).Children(func() {
 		ui.Row(c.Key("toast-pill")).MaxWidthPercent(100).Padding(8, 14).Gap(10).AlignItems(ui.Center).
 			Radius(18).Background(ColorToastBg).Children(func() {
-			ui.Text(c, a.view.MainBannerToast).FontSize(12).TextColor(ColorNotchWhite).Shrink(1).MinWidth(0)
+			ui.Text(c, a.view.MainBannerToast).FontSize(fs(12)).TextColor(ColorNotchWhite).Shrink(1).MinWidth(0)
 			if a.view.CanUndoFromBanner(a.store) {
 				undo := ui.Box(c.Key("toast-undo")).Shrink(0).Cursor(ui.CursorPointer)
 				if undo.Clicked() {
 					a.undoDeleteAndRefresh()
 				}
 				undo.Children(func() {
-					ui.Text(c, "撤回").FontSize(12).Bold().TextColor(ColorNotchAccent).NoWrap()
+					ui.Text(c, "撤回").FontSize(fs(12)).Bold().TextColor(ColorNotchAccent).NoWrap()
 				})
 			}
 			dismiss := ui.Box(c.Key("toast-x")).Shrink(0).Cursor(ui.CursorPointer)
@@ -974,7 +903,7 @@ func (a *AppController) renderBannerToast(c *ui.Context) {
 				a.dismissBanner()
 			}
 			dismiss.Children(func() {
-				ui.Text(c, "✕").FontSize(10.5).TextColor(ColorNotchWhite.Alpha(0.65)).NoWrap()
+				ui.Text(c, "✕").FontSize(fs(10.5)).TextColor(ColorNotchWhite.Alpha(0.65)).NoWrap()
 			})
 		})
 	})
@@ -1000,10 +929,11 @@ func (a *AppController) renderInspector(c *ui.Context) {
 		panel := ui.Box(c).Fill().Radius(12).Background(ColorSidebarSurface).Border(1, ColorInspectorBdr).Clip()
 		panel.Children(func() {
 			if group == nil || len(group.Members) == 0 {
+				a.inspNoteFocused = false
 				ui.Column(c).Fill().Center().Gap(8).Padding(20).Children(func() {
-					ui.Text(c, "未选中内容").FontSize(13.5).Bold().TextColor(ColorTextPrimary)
+					ui.Text(c, "未选中内容").FontSize(fs(13.5)).Bold().TextColor(ColorTextPrimary)
 					ui.Text(c, "点选左侧卡片查看和编辑详情").
-						FontSize(11.5).Wrap().TextAlign(ui.Center).TextColor(ColorTextMuted)
+						FontSize(fs(11.5)).Wrap().TextAlign(ui.Center).TextColor(ColorTextMuted)
 				})
 				return
 			}
@@ -1055,13 +985,13 @@ func (a *AppController) renderInspector(c *ui.Context) {
 								ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 										if authorName != "" {
-											ui.Text(c, authorName).FontSize(12).Bold().TextColor(ColorTextPrimary).SingleLine().Ellipsis("…")
+											ui.Text(c, authorName).FontSize(fs(12)).Bold().TextColor(ColorTextPrimary).SingleLine().Ellipsis("…")
 										}
-										ui.Text(c, handleLabel).FontSize(11).TextColor(ColorTextMuted).NoWrap()
+										ui.Text(c, handleLabel).FontSize(fs(11)).TextColor(ColorTextMuted).NoWrap()
 									})
 									if group.HasVideo {
 										ui.Box(c).Padding(1, 6).Radius(8).Background(ColorAccentSoft).Shrink(0).Children(func() {
-											ui.Text(c, "视频").FontSize(9.5).Bold().TextColor(ColorAccent).NoWrap()
+											ui.Text(c, "视频").FontSize(fs(9.5)).Bold().TextColor(ColorAccent).NoWrap()
 										})
 									}
 								})
@@ -1071,7 +1001,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 										_ = mygo.Shell.OpenExternal(cover.SourceURL)
 									}
 									openPost.Children(func() {
-										ui.Text(c, "打开原帖 ↗").FontSize(10.5).Bold().TextColor(ColorAccent).NoWrap()
+										ui.Text(c, "打开原帖 ↗").FontSize(fs(10.5)).Bold().TextColor(ColorAccent).NoWrap()
 									})
 								}
 							})
@@ -1085,12 +1015,12 @@ func (a *AppController) renderInspector(c *ui.Context) {
 									ui.Row(c).Absolute().Top(8).Right(8).Gap(4).Children(func() {
 										if group.HasVideo {
 											ui.Box(c).Padding(2, 7).Radius(10).Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
-												ui.Text(c, "视频").FontSize(9.5).Bold().TextColor(ColorWhite).NoWrap()
+												ui.Text(c, "视频").FontSize(fs(9.5)).Bold().TextColor(ColorNotchWhite).NoWrap()
 											})
 										}
 										if isMulti {
 											ui.Box(c).Padding(2, 7).Radius(10).Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
-												ui.Text(c, fmt.Sprintf("%d/%d", activeIdx+1, len(group.Members))).FontSize(9.5).Bold().TextColor(ColorWhite).NoWrap()
+												ui.Text(c, fmt.Sprintf("%d/%d", activeIdx+1, len(group.Members))).FontSize(fs(9.5)).Bold().TextColor(ColorNotchWhite).NoWrap()
 											})
 										}
 									})
@@ -1101,7 +1031,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 									a.openQuickLookForGroup(*group, activeIdx)
 								}
 								qlBtn.Children(func() {
-									ui.Text(c, "预览").FontSize(10.5).Bold().TextColor(ColorWhite)
+									ui.Text(c, "预览").FontSize(fs(10.5)).Bold().TextColor(ColorNotchWhite)
 								})
 							})
 						}
@@ -1137,24 +1067,24 @@ func (a *AppController) renderInspector(c *ui.Context) {
 						// 原文件缺失容灾告警条
 						if activeMember.FileHealth.Missing {
 							ui.Column(c).FillWidth().Padding(10).Gap(6).Radius(9).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
-								ui.Text(c, "原文件已找不到").FontSize(11.5).Bold().TextColor(ColorDangerText)
+								ui.Text(c, "原文件已找不到").FontSize(fs(11.5)).Bold().TextColor(ColorDangerText)
 								ui.Text(c, fmt.Sprintf("原位置：%s，备注与图中文字已保留。", activeMember.FileHealth.ExpectedRelativePath)).
-									FontSize(11).Wrap().TextColor(ColorDangerAccent)
+									FontSize(fs(11)).Wrap().TextColor(ColorDangerAccent)
 								relink := ui.Box(c.Key("insp-relink")).FillWidth().Padding(6, 10).Radius(7).Background(ColorDangerAccent).Center().Cursor(ui.CursorPointer)
 								if relink.Clicked() {
 									a.relinkMissingFileAsync(activeMember.ID)
 								}
 								relink.Children(func() {
-									ui.Text(c, "重新定位文件").FontSize(11.5).Bold().TextColor(ColorWhite)
+									ui.Text(c, "重新定位文件").FontSize(fs(11.5)).Bold().TextColor(ColorWhite)
 								})
 							})
 						}
 
 						// 标题（多图组同步写入全组成员）
 						ui.Column(c).FillWidth().Gap(4).Children(func() {
-							ui.Text(c, "标题").FontSize(11).Bold().TextColor(ColorTextMuted)
+							ui.Text(c, "标题").FontSize(fs(11)).Bold().TextColor(ColorTextMuted)
 							tIn := ui.TextInput(c.Key("insp-title-"+group.Key), &a.inspTitleDraft).
-								FontSize(12.5).Bold().FillWidth()
+								FontSize(fs(12.5)).Bold().FillWidth()
 							a.inspTitleFocused = tIn.Focused()
 							if tIn.Changed() {
 								a.store.UpdateGroupTitle(cover.ID, a.inspTitleDraft)
@@ -1166,7 +1096,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							post := core.ParseGroupPost(*group)
 							ui.Column(c).FillWidth().Gap(4).Children(func() {
 								ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-									ui.Text(c, "帖子内容").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
+									ui.Text(c, "帖子内容").FontSize(fs(11)).Bold().TextColor(ColorTextMuted).Grow(1)
 									copyText := strings.TrimSpace(post.Text)
 									if copyText == "" {
 										copyText = strings.TrimSpace(post.QuotedText)
@@ -1184,16 +1114,18 @@ func (a *AppController) renderInspector(c *ui.Context) {
 										a.inspEditingPostNote = !a.inspEditingPostNote
 									}
 									editBtn.Children(func() {
-										ui.Text(c, editLbl).FontSize(10.5).Bold().TextColor(ColorTextPrimary).NoWrap()
+										ui.Text(c, editLbl).FontSize(fs(10.5)).Bold().TextColor(ColorTextPrimary).NoWrap()
 									})
 								})
 								if a.inspEditingPostNote {
 									nIn := ui.TextArea(c.Key("insp-note-"+group.Key), &a.inspNoteDraft).
-										Placeholder("为这条帖子补充备注…").FontSize(12).FillWidth().Height(120)
+										Placeholder("为这条帖子补充备注…").FontSize(fs(12)).FillWidth().Height(120)
+									a.inspNoteFocused = nIn.Focused()
 									if nIn.Changed() {
 										a.store.UpdateGroupNote(cover.ID, a.inspNoteDraft)
 									}
 								} else {
+									a.inspNoteFocused = false
 									userNote := core.ExtractGroupUserNote(*group)
 									ui.Column(c).FillWidth().Padding(12).Gap(8).Radius(9).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
 										authorName := strings.TrimSpace(post.AuthorName)
@@ -1203,30 +1135,30 @@ func (a *AppController) renderInspector(c *ui.Context) {
 										}
 										ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 											if authorName != "" {
-												ui.Text(c, authorName).FontSize(12).Bold().TextColor(ColorTextPrimary).NoWrap()
+												ui.Text(c, authorName).FontSize(fs(12)).Bold().TextColor(ColorTextPrimary).NoWrap()
 											}
-											ui.Text(c, handleLabel).FontSize(11).TextColor(ColorTextMuted).NoWrap()
+											ui.Text(c, handleLabel).FontSize(fs(11)).TextColor(ColorTextMuted).NoWrap()
 											if pa := strings.TrimSpace(post.PublishedAt); pa != "" {
-												ui.Text(c, pa).FontSize(10.5).TextColor(ColorTextLight).NoWrap()
+												ui.Text(c, pa).FontSize(fs(10.5)).TextColor(ColorTextLight).NoWrap()
 											}
 										})
 										bodyText := strings.TrimSpace(post.Text)
 										quotedText := strings.TrimSpace(post.QuotedText)
 										quotedAuthor := strings.TrimSpace(post.QuotedAuthor)
 										if bodyText == "" && quotedText == "" && quotedAuthor == "" && userNote == "" {
-											ui.Text(c, "暂无帖子正文").FontSize(12).TextColor(ColorTextLight)
+											ui.Text(c, "暂无帖子正文").FontSize(fs(12)).TextColor(ColorTextLight)
 										} else if bodyText != "" {
-											ui.Text(c, bodyText).FontSize(12).LineHeight(1.45).Wrap().Selectable().TextColor(ColorTextPrimary)
+											ui.Text(c, bodyText).FontSize(fs(12)).LineHeight(1.45).Wrap().Selectable().TextColor(ColorTextPrimary)
 										}
 										if quotedText != "" || quotedAuthor != "" {
 											ui.Row(c).FillWidth().Gap(8).Children(func() {
 												ui.Box(c).Width(3).Shrink(0).Radius(1.5).Background(ColorAccent.Alpha(0.5))
 												ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 													if quotedAuthor != "" {
-														ui.Text(c, quotedAuthor).FontSize(11).Bold().TextColor(ColorTextSecondary).NoWrap()
+														ui.Text(c, quotedAuthor).FontSize(fs(11)).Bold().TextColor(ColorTextSecondary).NoWrap()
 													}
 													if quotedText != "" {
-														ui.Text(c, quotedText).FontSize(11.5).LineHeight(1.4).Wrap().TextColor(ColorTextSecondary)
+														ui.Text(c, quotedText).FontSize(fs(11.5)).LineHeight(1.4).Wrap().TextColor(ColorTextSecondary)
 													}
 													if post.QuotedURL != "" && (strings.HasPrefix(post.QuotedURL, "http://") || strings.HasPrefix(post.QuotedURL, "https://")) {
 														qLink := ui.Box(c.Key("insp-quoted-open")).Cursor(ui.CursorPointer)
@@ -1234,7 +1166,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 															_ = mygo.Shell.OpenExternal(post.QuotedURL)
 														}
 														qLink.Children(func() {
-															ui.Text(c, "打开引用 ↗").FontSize(10).Bold().TextColor(ColorAccent).NoWrap()
+															ui.Text(c, "打开引用 ↗").FontSize(fs(10)).Bold().TextColor(ColorAccent).NoWrap()
 														})
 													}
 												})
@@ -1243,8 +1175,8 @@ func (a *AppController) renderInspector(c *ui.Context) {
 										if userNote != "" {
 											ui.Box(c).FillWidth().Height(1).Background(ColorSidebarDivider)
 											ui.Column(c).FillWidth().Gap(3).Children(func() {
-												ui.Text(c, "备注").FontSize(10.5).Bold().TextColor(ColorTextMuted)
-												ui.Text(c, userNote).FontSize(11.5).LineHeight(1.4).Wrap().Selectable().TextColor(ColorTextSecondary)
+												ui.Text(c, "备注").FontSize(fs(10.5)).Bold().TextColor(ColorTextMuted)
+												ui.Text(c, userNote).FontSize(fs(11.5)).LineHeight(1.4).Wrap().Selectable().TextColor(ColorTextSecondary)
 											})
 										}
 									})
@@ -1253,11 +1185,12 @@ func (a *AppController) renderInspector(c *ui.Context) {
 						} else {
 							ui.Column(c).FillWidth().Gap(4).Children(func() {
 								ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-									ui.Text(c, "备注").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
+									ui.Text(c, "备注").FontSize(fs(11)).Bold().TextColor(ColorTextMuted).Grow(1)
 									a.renderCopySmallBtn(c, "insp-note", a.inspNoteDraft, "复制")
 								})
 								nIn := ui.TextArea(c.Key("insp-note-"+group.Key), &a.inspNoteDraft).
-									FontSize(12).FillWidth().Height(96)
+									FontSize(fs(12)).FillWidth().Height(96)
+								a.inspNoteFocused = nIn.Focused()
 								if nIn.Changed() {
 									a.store.UpdateGroupNote(cover.ID, a.inspNoteDraft)
 								}
@@ -1266,21 +1199,21 @@ func (a *AppController) renderInspector(c *ui.Context) {
 
 						// 标签增删（多图组同步写入全组成员）
 						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							ui.Text(c, "标签").FontSize(11).Bold().TextColor(ColorTextMuted)
+							ui.Text(c, "标签").FontSize(fs(11)).Bold().TextColor(ColorTextMuted)
 							if len(tags) > 0 {
 								ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
 									for _, tag := range tags {
 										tag := tag
 										ui.Row(c.Key("itag-"+group.Key+"-"+tag)).Padding(4, 8).Gap(4).AlignItems(ui.Center).
 											Radius(11).Background(ColorTeal.Alpha(0.12)).Children(func() {
-											ui.Text(c, "#"+tag).FontSize(11).Bold().TextColor(ColorTeal)
+											ui.Text(c, "#"+tag).FontSize(fs(11)).Bold().TextColor(ColorTeal)
 											rm := ui.Box(c.Key("itag-rm-" + group.Key + "-" + tag)).Cursor(ui.CursorPointer)
 											if rm.Clicked() {
 												a.store.RemoveTagFromGroup(cover.ID, tag)
 												a.view.AfterRemoveTag(a.store, tag)
 											}
 											rm.Children(func() {
-												ui.Text(c, "✕").FontSize(9).Bold().TextColor(ColorTeal.Alpha(0.75))
+												ui.Text(c, "✕").FontSize(fs(9)).Bold().TextColor(ColorTeal.Alpha(0.75))
 											})
 										})
 									}
@@ -1288,7 +1221,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							}
 							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 								tagIn := ui.TextInput(c.Key("insp-newtag-"+group.Key), &a.inspTagDraft).
-									Placeholder("添加标签后回车…").FontSize(11.5).Grow(1)
+									Placeholder("添加标签后回车…").FontSize(fs(11.5)).Grow(1)
 								if tagIn.Submitted() {
 									a.store.AddTagToGroup(cover.ID, a.inspTagDraft)
 									a.inspTagDraft = ""
@@ -1300,7 +1233,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 									a.inspTagDraft = ""
 								}
 								addBtn.Children(func() {
-									ui.Text(c, "添加").FontSize(11).TextColor(ColorTextPrimary)
+									ui.Text(c, "添加").FontSize(fs(11)).TextColor(ColorTextPrimary)
 								})
 							})
 						})
@@ -1308,7 +1241,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 						// 来源链接
 						ui.Column(c).FillWidth().Gap(4).Children(func() {
 							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, "来源链接").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
+								ui.Text(c, "来源链接").FontSize(fs(11)).Bold().TextColor(ColorTextMuted).Grow(1)
 								if cover.SourceURL != "" {
 									a.renderCopySmallBtn(c, "insp-url", cover.SourceURL, "复制")
 									if strings.HasPrefix(cover.SourceURL, "http://") || strings.HasPrefix(cover.SourceURL, "https://") {
@@ -1317,13 +1250,13 @@ func (a *AppController) renderInspector(c *ui.Context) {
 											_ = mygo.Shell.OpenExternal(cover.SourceURL)
 										}
 										openLink.Children(func() {
-											ui.Text(c, "打开 ↗").FontSize(10.5).Bold().TextColor(ColorTeal)
+											ui.Text(c, "打开 ↗").FontSize(fs(10.5)).Bold().TextColor(ColorTeal)
 										})
 									}
 								}
 							})
 							uIn := ui.TextInput(c.Key("insp-url-"+group.Key), &a.inspURLDraft).
-								Placeholder("可选，贴入来源网址…").FontSize(11).FillWidth()
+								Placeholder("可选，贴入来源网址…").FontSize(fs(11)).FillWidth()
 							if uIn.Changed() {
 								a.store.UpdateSourceURL(cover.ID, a.inspURLDraft)
 							}
@@ -1334,7 +1267,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 
 						// 基本信息
 						ui.Column(c).FillWidth().Gap(5).Children(func() {
-							ui.Text(c, "信息").FontSize(11).Bold().TextColor(ColorTextMuted)
+							ui.Text(c, "信息").FontSize(fs(11)).Bold().TextColor(ColorTextMuted)
 							ui.Column(c).FillWidth().Padding(10).Gap(5).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
 								renderMetaRow(c, "类型", cover.Kind.DisplayName())
 								dimText := cardDimensionsText(activeMember)
@@ -1371,9 +1304,9 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							if len(pending.MemberIDs) > 1 {
 								confirmTitle = fmt.Sprintf("这组内容含库内原文件「%s」（%s），共 %d 项。", pending.Title, pending.RelPath, len(pending.MemberIDs))
 							}
-							ui.Text(c, confirmTitle).FontSize(11).Bold().Wrap().TextColor(ColorDangerAccent)
+							ui.Text(c, confirmTitle).FontSize(fs(11)).Bold().Wrap().TextColor(ColorDangerAccent)
 							ui.Text(c, "确认后会移入废纸篓，可按 ⌘Z 撤回；取消则原文件不动。").
-								FontSize(10.5).Wrap().TextColor(ColorTextMuted)
+								FontSize(fs(10.5)).Wrap().TextColor(ColorTextMuted)
 							ui.Row(c).FillWidth().Gap(8).Children(func() {
 								confirm := ui.Box(c.Key("insp-del-confirm")).Grow(1).Padding(7, 8).Radius(7).Background(ColorDangerAccent).Center().Cursor(ui.CursorPointer)
 								if confirm.Clicked() {
@@ -1386,7 +1319,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 									a.invalidateAll()
 								}
 								confirm.Children(func() {
-									ui.Text(c, "确认移入废纸篓").FontSize(11).Bold().TextColor(ColorWhite).NoWrap()
+									ui.Text(c, "确认移入废纸篓").FontSize(fs(11)).Bold().TextColor(ColorWhite).NoWrap()
 								})
 								cancel := ui.Box(c.Key("insp-del-cancel")).Grow(1).Padding(7, 8).Radius(7).Background(ColorWhite).
 									Border(1, ColorInputBorder).Center().Cursor(ui.CursorPointer)
@@ -1395,7 +1328,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 									a.invalidateAll()
 								}
 								cancel.Children(func() {
-									ui.Text(c, "取消").FontSize(11).TextColor(ColorTextPrimary).NoWrap()
+									ui.Text(c, "取消").FontSize(fs(11)).TextColor(ColorTextPrimary).NoWrap()
 								})
 							})
 						})
@@ -1409,7 +1342,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 										mygo.Shell.ShowItemInFolder(activeMember.LocalFilePath)
 									}
 									rev.Children(func() {
-										ui.Text(c, "在访达显示").FontSize(11).TextColor(ColorTextPrimary).NoWrap()
+										ui.Text(c, "在访达显示").FontSize(fs(11)).TextColor(ColorTextPrimary).NoWrap()
 									})
 								}
 							}
@@ -1425,7 +1358,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 								a.invalidateAll()
 							}
 							del.Children(func() {
-								ui.Text(c, "删除").FontSize(11).Bold().TextColor(ColorDangerAccent).NoWrap()
+								ui.Text(c, "删除").FontSize(fs(11)).Bold().TextColor(ColorDangerAccent).NoWrap()
 							})
 						})
 					}
@@ -1453,7 +1386,7 @@ func (a *AppController) renderInspectorImageTextSection(c *ui.Context, group cor
 		}
 		ui.Column(c).FillWidth().Gap(5).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "图中文字").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
+				ui.Text(c, "图中文字").FontSize(fs(11)).Bold().TextColor(ColorTextMuted).Grow(1)
 				if txt := item.OCR.ExtractedText(); txt != "" {
 					a.renderCopySmallBtn(c, "insp-ocr", txt, "复制")
 				}
@@ -1461,19 +1394,19 @@ func (a *AppController) renderInspectorImageTextSection(c *ui.Context, group cor
 			switch item.OCR.Kind {
 			case core.OCRStatusPending:
 				ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
-					ui.Text(c, "等待识别图中文字…").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
+					ui.Text(c, "等待识别图中文字…").FontSize(fs(11.5)).Wrap().TextColor(ColorTextMuted)
 				})
 			case core.OCRStatusReady:
 				ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
-					ui.Text(c, item.OCR.Text).FontSize(11.5).LineHeight(1.4).Wrap().Selectable().TextColor(ColorTextSecondary)
+					ui.Text(c, item.OCR.Text).FontSize(fs(11.5)).LineHeight(1.4).Wrap().Selectable().TextColor(ColorTextSecondary)
 				})
 			case core.OCRStatusProcessing:
 				ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
-					ui.Text(c, "正在识别图中文字…").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
+					ui.Text(c, "正在识别图中文字…").FontSize(fs(11.5)).Wrap().TextColor(ColorTextMuted)
 				})
 			case core.OCRStatusNoText:
 				ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite.Alpha(0.75)).Children(func() {
-					ui.Text(c, "图中未检测到文字").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
+					ui.Text(c, "图中未检测到文字").FontSize(fs(11.5)).Wrap().TextColor(ColorTextMuted)
 				})
 			case core.OCRStatusFailed:
 				ui.Column(c).FillWidth().Padding(9).Gap(6).Radius(8).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
@@ -1481,17 +1414,17 @@ func (a *AppController) renderInspectorImageTextSection(c *ui.Context, group cor
 					if errMsg == "" {
 						errMsg = "未知错误"
 					}
-					ui.Text(c, "识别失败："+errMsg).FontSize(11.5).Wrap().TextColor(ColorDangerAccent)
+					ui.Text(c, "识别失败："+errMsg).FontSize(fs(11.5)).Wrap().TextColor(ColorDangerAccent)
 					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, fmt.Sprintf("已尝试 %d 次，可点击重试。", max(1, item.OCR.Attempts))).
-							FontSize(10.5).Wrap().TextColor(ColorTextMuted).Grow(1).MinWidth(0)
+							FontSize(fs(10.5)).Wrap().TextColor(ColorTextMuted).Grow(1).MinWidth(0)
 						retryBtn := ui.Box(c.Key("insp-ocr-retry")).Shrink(0).Padding(4, 10).Radius(6).
 							Background(ColorWhite).Border(1, ColorDangerBorder).Center().Cursor(ui.CursorPointer)
 						if retryBtn.Clicked() {
 							a.retryItemOCR(item.ID)
 						}
 						retryBtn.Children(func() {
-							ui.Text(c, "重试").FontSize(10.5).Bold().TextColor(ColorDangerAccent).NoWrap()
+							ui.Text(c, "重试").FontSize(fs(10.5)).Bold().TextColor(ColorDangerAccent).NoWrap()
 						})
 					})
 				})
@@ -1535,7 +1468,7 @@ func (a *AppController) renderInspectorImageTextSection(c *ui.Context, group cor
 
 	ui.Column(c).FillWidth().Gap(5).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "图中文字").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
+			ui.Text(c, "图中文字").FontSize(fs(11)).Bold().TextColor(ColorTextMuted).Grow(1)
 			if combinedText != "" {
 				a.renderCopySmallBtn(c, "insp-ocr", combinedText, "复制")
 			}
@@ -1559,7 +1492,7 @@ func (a *AppController) renderInspectorImageTextSection(c *ui.Context, group cor
 				box.Border(1, ColorInputBorder)
 			}
 			box.Children(func() {
-				ui.Text(c, msg).FontSize(11.5).Wrap().TextColor(ColorTextMuted)
+				ui.Text(c, msg).FontSize(fs(11.5)).Wrap().TextColor(ColorTextMuted)
 			})
 			return
 		}
@@ -1569,8 +1502,8 @@ func (a *AppController) renderInspectorImageTextSection(c *ui.Context, group cor
 			if txt := entry.member.OCR.ExtractedText(); txt != "" {
 				ui.Column(c.Key(fmt.Sprintf("insp-ocr-seg-%s", entry.member.ID))).FillWidth().Padding(9).Gap(4).Radius(8).
 					Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
-					ui.Text(c, fmt.Sprintf("图 %d", entry.num)).FontSize(10.5).Bold().TextColor(ColorTextMuted)
-					ui.Text(c, txt).FontSize(11.5).LineHeight(1.4).Wrap().Selectable().TextColor(ColorTextSecondary)
+					ui.Text(c, fmt.Sprintf("图 %d", entry.num)).FontSize(fs(10.5)).Bold().TextColor(ColorTextMuted)
+					ui.Text(c, txt).FontSize(fs(11.5)).LineHeight(1.4).Wrap().Selectable().TextColor(ColorTextSecondary)
 				})
 			} else if entry.member.OCR.Kind == core.OCRStatusFailed {
 				ui.Column(c.Key(fmt.Sprintf("insp-ocr-fail-%s", entry.member.ID))).FillWidth().Padding(9).Gap(6).Radius(8).
@@ -1579,17 +1512,17 @@ func (a *AppController) renderInspectorImageTextSection(c *ui.Context, group cor
 					if errMsg == "" {
 						errMsg = "未知错误"
 					}
-					ui.Text(c, fmt.Sprintf("图 %d 识别失败：%s", entry.num, errMsg)).FontSize(11.5).Wrap().TextColor(ColorDangerAccent)
+					ui.Text(c, fmt.Sprintf("图 %d 识别失败：%s", entry.num, errMsg)).FontSize(fs(11.5)).Wrap().TextColor(ColorDangerAccent)
 					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, fmt.Sprintf("已尝试 %d 次，可点击重试。", max(1, entry.member.OCR.Attempts))).
-							FontSize(10.5).Wrap().TextColor(ColorTextMuted).Grow(1).MinWidth(0)
+							FontSize(fs(10.5)).Wrap().TextColor(ColorTextMuted).Grow(1).MinWidth(0)
 						retryBtn := ui.Box(c.Key("insp-ocr-retry-"+entry.member.ID)).Shrink(0).Padding(4, 10).Radius(6).
 							Background(ColorWhite).Border(1, ColorDangerBorder).Center().Cursor(ui.CursorPointer)
 						if retryBtn.Clicked() {
 							a.retryItemOCR(entry.member.ID)
 						}
 						retryBtn.Children(func() {
-							ui.Text(c, "重试").FontSize(10.5).Bold().TextColor(ColorDangerAccent).NoWrap()
+							ui.Text(c, "重试").FontSize(fs(10.5)).Bold().TextColor(ColorDangerAccent).NoWrap()
 						})
 					})
 				})
@@ -1608,11 +1541,11 @@ func (a *AppController) renderBridgePairingCard(c *ui.Context) {
 		card := ui.Column(c.Key("bridge-pair-card")).Width(440).Padding(22).Gap(12).
 			Radius(14).Background(ColorWhite).Border(1, ColorInputBorder)
 		card.Children(func() {
-			ui.Text(c, "浏览器扩展请求连接 assetry").FontSize(15).Bold().TextColor(ColorTextPrimary)
+			ui.Text(c, "浏览器扩展请求连接 assetry").FontSize(fs(15)).Bold().TextColor(ColorTextPrimary)
 			ui.Text(c, fmt.Sprintf("%s · %s", prompt.clientName, prompt.extensionID)).
-				FontSize(11).NoWrap().TextColor(ColorTextMuted)
+				FontSize(fs(11)).NoWrap().TextColor(ColorTextMuted)
 			ui.Text(c, "允许后可保存网页内容与同步书签，可随时在菜单「断开浏览器扩展连接」里关闭。").
-				FontSize(12).LineHeight(1.45).Wrap().TextColor(ColorTextMuted)
+				FontSize(fs(12)).LineHeight(1.45).Wrap().TextColor(ColorTextMuted)
 			ui.Row(c).FillWidth().Gap(8).Children(func() {
 				allow := ui.Box(c.Key("bridge-pair-allow")).Grow(1).Padding(8, 10).Radius(8).
 					Background(ColorTeal).Center().Cursor(ui.CursorPointer)
@@ -1620,7 +1553,7 @@ func (a *AppController) renderBridgePairingCard(c *ui.Context) {
 					a.resolveBridgePairing(true)
 				}
 				allow.Children(func() {
-					ui.Text(c, "允许连接").FontSize(12).Bold().TextColor(ColorWhite).NoWrap()
+					ui.Text(c, "允许连接").FontSize(fs(12)).Bold().TextColor(ColorWhite).NoWrap()
 				})
 				deny := ui.Box(c.Key("bridge-pair-deny")).Grow(1).Padding(8, 10).Radius(8).
 					Background(ColorWhite).Border(1, ColorInputBorder).Center().Cursor(ui.CursorPointer)
@@ -1628,7 +1561,7 @@ func (a *AppController) renderBridgePairingCard(c *ui.Context) {
 					a.resolveBridgePairing(false)
 				}
 				deny.Children(func() {
-					ui.Text(c, "拒绝").FontSize(12).TextColor(ColorTextPrimary).NoWrap()
+					ui.Text(c, "拒绝").FontSize(fs(12)).TextColor(ColorTextPrimary).NoWrap()
 				})
 			})
 		})
@@ -1651,14 +1584,14 @@ func (a *AppController) renderCopySmallBtn(c *ui.Context, key, text, label strin
 		a.copyStringToClipboard(text, key)
 	}
 	btn.Children(func() {
-		ui.Text(c, lbl).FontSize(10.5).Bold().TextColor(fg)
+		ui.Text(c, lbl).FontSize(fs(10.5)).Bold().TextColor(fg)
 	})
 }
 
 func renderMetaRow(c *ui.Context, label, value string) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).FontSize(11).TextColor(ColorTextMuted).Grow(1)
-		ui.Text(c, value).FontSize(11).Bold().TextColor(ColorTextPrimary)
+		ui.Text(c, label).FontSize(fs(11)).TextColor(ColorTextMuted).Grow(1)
+		ui.Text(c, value).FontSize(fs(11)).Bold().TextColor(ColorTextPrimary)
 	})
 }
 
@@ -1755,21 +1688,21 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, group core.ItemGro
 		modal.Children(func() {
 			// 顶栏
 			ui.Row(c).FillWidth().Padding(12, 18).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, core.DisplayTitleForGroup(group)).FontSize(14).Bold().TextColor(ColorWhite).Grow(1).NoWrap()
+				ui.Text(c, core.DisplayTitleForGroup(group)).FontSize(fs(14)).Bold().TextColor(ColorNotchWhite).Grow(1).NoWrap()
 				if len(group.Members) > 1 {
 					ui.Box(c).Padding(3, 8).Radius(10).Background(ColorNotchWhite.Alpha(0.14)).Shrink(0).Children(func() {
 						ui.Text(c, fmt.Sprintf("%d/%d", a.qlGroupMemberIdx+1, len(group.Members))).
-							FontSize(11).Bold().TextColor(ColorWhite).NoWrap()
+							FontSize(fs(11)).Bold().TextColor(ColorNotchWhite).NoWrap()
 					})
 				}
-				ui.Text(c, fmt.Sprintf("%s · %s", cardDimensionsText(item), cardFileSizeText(item))).FontSize(11).TextColor(ColorWhite.Alpha(0.6))
+				ui.Text(c, fmt.Sprintf("%s · %s", cardDimensionsText(item), cardFileSizeText(item))).FontSize(fs(11)).TextColor(ColorNotchWhite.Alpha(0.6))
 
 				cp := ui.Box(c.Key("ql-copy")).Padding(5, 10).Radius(12).Background(ColorNotchWhite.Alpha(0.14)).Cursor(ui.CursorPointer)
 				if cp.Clicked() {
 					a.copyPrimaryContent(item, "ql-"+item.ID)
 				}
 				cp.Children(func() {
-					ui.Text(c, "复制内容").FontSize(11.5).Bold().TextColor(ColorWhite)
+					ui.Text(c, "复制内容").FontSize(fs(11.5)).Bold().TextColor(ColorNotchWhite)
 				})
 
 				cls := ui.Box(c.Key("ql-close")).Size(28, 28).Radius(14).Background(ColorNotchWhite.Alpha(0.14)).Center().Cursor(ui.CursorPointer)
@@ -1777,7 +1710,7 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, group core.ItemGro
 					a.view.QuickLookItemID = ""
 				}
 				cls.Children(func() {
-					ui.Text(c, "✕").FontSize(12).Bold().TextColor(ColorWhite)
+					ui.Text(c, "✕").FontSize(fs(12)).Bold().TextColor(ColorNotchWhite)
 				})
 			})
 
@@ -1798,7 +1731,7 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, group core.ItemGro
 					if prevBtn.Clicked() {
 						goPrev()
 					}
-					prevBtn.Children(func() { ui.Text(c, "‹").FontSize(18).Bold().TextColor(ColorWhite) })
+					prevBtn.Children(func() { ui.Text(c, "‹").FontSize(fs(18)).Bold().TextColor(ColorNotchWhite) })
 				}
 				if canNext {
 					nextBtn := ui.Box(c.Key("ql-next")).Absolute().Right(14).Size(34, 34).Radius(17).
@@ -1806,7 +1739,7 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, group core.ItemGro
 					if nextBtn.Clicked() {
 						goNext()
 					}
-					nextBtn.Children(func() { ui.Text(c, "›").FontSize(18).Bold().TextColor(ColorWhite) })
+					nextBtn.Children(func() { ui.Text(c, "›").FontSize(fs(18)).Bold().TextColor(ColorNotchWhite) })
 				}
 			})
 
@@ -1818,10 +1751,10 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, group core.ItemGro
 			if noteText != "" || item.OCR.ExtractedText() != "" {
 				ui.Column(c).FillWidth().Padding(12, 18).Gap(5).Background(ColorQuickLookBg).Children(func() {
 					if noteText != "" {
-						ui.Text(c, noteText).FontSize(12).Wrap().MaxLines(3).TextColor(ColorNotchWhite.Alpha(0.9))
+						ui.Text(c, noteText).FontSize(fs(12)).Wrap().MaxLines(3).TextColor(ColorNotchWhite.Alpha(0.9))
 					}
 					if ocr := item.OCR.ExtractedText(); ocr != "" {
-						ui.Text(c, "图中文字："+ocr).FontSize(11).Wrap().MaxLines(2).TextColor(ColorNotchAccent)
+						ui.Text(c, "图中文字："+ocr).FontSize(fs(11)).Wrap().MaxLines(2).TextColor(ColorNotchAccent)
 					}
 				})
 			}
@@ -1839,19 +1772,19 @@ func (a *AppController) renderQuickNoteModal(c *ui.Context) {
 			Background(ColorWhite).Border(1, ColorInputBorder)
 		_ = panel.Clicked()
 		panel.Children(func() {
-			ui.Text(c, "记一条笔记或链接").FontSize(15).Bold().TextColor(ColorTextPrimary)
+			ui.Text(c, "记一条笔记或链接").FontSize(fs(15)).Bold().TextColor(ColorTextPrimary)
 			ui.Text(c, "输入网址会自动存为链接，其他文字存为笔记。").
-				FontSize(12).Wrap().TextColor(ColorTextMuted)
+				FontSize(fs(12)).Wrap().TextColor(ColorTextMuted)
 
 			ui.TextArea(c.Key("qn-area"), &a.quickNoteModalDraft).
-				Placeholder("输入文字、摘录或网址…").FontSize(12.5).FillWidth().Height(140).AutoFocus()
+				Placeholder("输入文字、摘录或网址…").FontSize(fs(12.5)).FillWidth().Height(140).AutoFocus()
 
 			ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
 				cancel := ui.Box(c.Key("qn-cancel")).Padding(7, 14).Radius(8).Background(ColorInputBg).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 				if cancel.Clicked() {
 					a.isQuickNoteModalOpen = false
 				}
-				cancel.Children(func() { ui.Text(c, "取消").FontSize(12).TextColor(ColorTextPrimary) })
+				cancel.Children(func() { ui.Text(c, "取消").FontSize(fs(12)).TextColor(ColorTextPrimary) })
 
 				save := ui.Box(c.Key("qn-save")).Padding(7, 14).Radius(8).Background(ColorTeal).Cursor(ui.CursorPointer)
 				if save.Clicked() {
@@ -1863,7 +1796,7 @@ func (a *AppController) renderQuickNoteModal(c *ui.Context) {
 						a.pumpAISummary()
 					}
 				}
-				save.Children(func() { ui.Text(c, "保存").FontSize(12).Bold().TextColor(ColorWhite) })
+				save.Children(func() { ui.Text(c, "保存").FontSize(fs(12)).Bold().TextColor(ColorWhite) })
 			})
 		})
 	})

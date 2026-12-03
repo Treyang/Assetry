@@ -1088,11 +1088,13 @@ func TestS5PumpThumbConcurrencyAndGuards(t *testing.T) {
 	}
 }
 
-// TestS5RescanButtonAndOfflineBanner 验证侧栏「重新扫描」按钮、对账横幅汇总与独立真实「库离线」横幅。
+// TestS5RescanButtonAndOfflineBanner 验证侧栏底部账户卡片上弹菜单「重新扫描」、对账横幅汇总与独立真实「库离线」横幅。
 func TestS5RescanButtonAndOfflineBanner(t *testing.T) {
 	ctrl, _ := newUITestController(t)
+	ctrl.ensurePrefs()
+	ctrl.prefs.Account.DisplayName = "测试本地用户"
 
-	// 1) 点击侧栏「重新扫描」按钮：先测多计数汇总，再测无变化汇总，再测普通错误提示
+	// 1) 通过侧栏底部账户卡片打开上弹菜单点击「重新扫描」：先测多计数汇总，再测无变化汇总，再测普通错误提示
 	reconcileCalls := 0
 	var nextRes core.ReconcileResult
 	var nextErr error
@@ -1103,14 +1105,26 @@ func TestS5RescanButtonAndOfflineBanner(t *testing.T) {
 
 	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
 	tester.Frame()
-	if _, ok := tester.Find("重新扫描"); !ok {
-		t.Fatal("侧栏应展示「重新扫描」按钮")
+
+	clickRescanViaAccountMenu := func(step string) {
+		t.Helper()
+		if !ctrl.isAccountMenuOpen {
+			if err := tester.Click("测试本地用户"); err != nil {
+				t.Fatalf("[%s] 点击侧栏底部账户卡片失败: %v", step, err)
+			}
+			tester.Frame()
+		}
+		if _, ok := tester.Find("重新扫描"); !ok {
+			t.Fatalf("[%s] 账户卡片上弹菜单应展示「重新扫描」", step)
+		}
+		if err := tester.Click("重新扫描"); err != nil {
+			t.Fatalf("[%s] 点击菜单「重新扫描」失败: %v", step, err)
+		}
+		tester.Frame()
 	}
 
 	nextRes = core.ReconcileResult{Added: 2, Missing: 1, Restored: 1, Renamed: 1, Updated: 3}
-	if err := tester.Click("重新扫描"); err != nil {
-		t.Fatalf("点击「重新扫描」失败: %v", err)
-	}
+	clickRescanViaAccountMenu("多计数汇总")
 	if reconcileCalls != 1 {
 		t.Fatalf("点击应触发一次对账: got=%d", reconcileCalls)
 	}
@@ -1120,17 +1134,13 @@ func TestS5RescanButtonAndOfflineBanner(t *testing.T) {
 	}
 
 	nextRes = core.ReconcileResult{}
-	if err := tester.Click("重新扫描"); err != nil {
-		t.Fatalf("二次点击「重新扫描」失败: %v", err)
-	}
+	clickRescanViaAccountMenu("无变化汇总")
 	if ctrl.view.MainBannerToast != "重新扫描完成：资产库已是最新状态" {
 		t.Fatalf("无变化时横幅文案不符: got=%q", ctrl.view.MainBannerToast)
 	}
 
 	nextErr = errors.New("模拟扫描磁盘 I/O 异常")
-	if err := tester.Click("重新扫描"); err != nil {
-		t.Fatalf("三次点击「重新扫描」失败: %v", err)
-	}
+	clickRescanViaAccountMenu("磁盘异常")
 	if !strings.Contains(ctrl.view.MainBannerToast, "重新扫描失败：模拟扫描磁盘 I/O 异常") {
 		t.Fatalf("普通错误应展示在横幅提示中: got=%q", ctrl.view.MainBannerToast)
 	}
@@ -1142,9 +1152,7 @@ func TestS5RescanButtonAndOfflineBanner(t *testing.T) {
 		ctrl.store.IsLibraryDisconnected = true
 		return core.ReconcileResult{}, errors.New("库根目录不可达，已进入库离线只读态")
 	}
-	if err := tester.Click("重新扫描"); err != nil {
-		t.Fatalf("触发离线扫描失败: %v", err)
-	}
+	clickRescanViaAccountMenu("触发离线")
 	if ctrl.view.AnomalyMode != AnomalyNone {
 		t.Fatalf("真实离线不应修改原型演练开关 AnomalyMode: got=%s", ctrl.view.AnomalyMode)
 	}
