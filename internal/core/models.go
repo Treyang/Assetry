@@ -194,6 +194,17 @@ type AssetItem struct {
 	// HasExternalVideo 表示 external_meta 记录过视频 / 动图媒体（media_type 为 video / animated_gif，
 	// 或 media_items 非空）；组卡据此展示视频角标。
 	HasExternalVideo bool
+
+	// 以下为从 external_meta 解析出的 X 帖子结构化只读事实字段（零结构变更，纯内存派生）：
+	// 普通本地条目与非 X 外部条目这些字段均为空串。
+	ExternalAuthorName   string
+	ExternalAuthorHandle string
+	ExternalPostText     string
+	ExternalQuotedAuthor string
+	ExternalQuotedText   string
+	ExternalQuotedURL    string
+	ExternalPublishedAt  string
+	ExternalAltText      string
 }
 
 // IsUntagged 判断条目是否尚未归类任何标签。
