@@ -348,7 +348,36 @@ function describeBridgeError(httpStatus, body, port, context = 'request') {
   return serverMsg ? `操作失败（HTTP ${httpStatus}）：${serverMsg}` : `本地桥接返回异常状态（HTTP ${httpStatus}）`;
 }
 
-// ========================== 端口自动发现 ==========================
+// ========================== 端口自动发现与无令牌泄露握手 ==========================
+
+// verifiedBridgePorts 缓存已通过 /v1/health?nonce 密码学 auth_proof 校验的端口，
+// 任何 requireAuth=true 的请求在第一跳发出前都必须先命中该缓存或实时校验通过，
+// 确保在任何情况下都绝不向未验明身份的本地端口发送 Authorization: Bearer。
+const VERIFIED_PORT_TTL_MS = 60 * 1000;
+const verifiedBridgePorts = new Map();
+
+function isPortVerifiedForToken(port, token) {
+  if (!token) return false;
+  const entry = verifiedBridgePorts.get(port);
+  if (!entry) return false;
+  if (entry.token !== token || Date.now() - entry.verifiedAt > VERIFIED_PORT_TTL_MS) {
+    verifiedBridgePorts.delete(port);
+    return false;
+  }
+  return true;
+}
+
+function markPortVerified(port, token) {
+  if (port && token) {
+    verifiedBridgePorts.set(port, { token, verifiedAt: Date.now() });
+  }
+}
+
+function invalidateVerifiedPort(port) {
+  if (port) {
+    verifiedBridgePorts.delete(port);
+  }
+}
 
 async function sha256Hex(text) {
   const bytes = new TextEncoder().encode(String(text));
@@ -386,6 +415,9 @@ async function probeHealth(port, timeoutMs, { token = '', extensionId = '' } = {
       const tokenHash = await sha256Hex(token);
       const expected = await sha256Hex(`assetry-health-v1:${tokenHash}:${extensionId}:${nonce}`);
       verified = data.auth_proof.toLowerCase() === expected.toLowerCase();
+      if (verified) {
+        markPortVerified(port, token);
+      }
     }
     return { port, ok: valid, verified, data };
   } catch (_) {
@@ -420,8 +452,9 @@ async function probeLibraryStatus(port, token, timeoutMs) {
 
 // discoverBridgePortDetailed 探测并择优本机 assetry 桥接端口：
 // 1. 有 token 时必须先通过无凭证 /v1/health?nonce 密码学 auth_proof 校验，绝不把 Bearer Token 发给未验明身份的候选端口；
-// 2. 即使 preferredPort 健康，若已有 token 但尚未 ready，仍扫描全区间按 ready > 已验证在线 > 未配对在线 择优；
-// 3. 命中后持久化端口并 broadcastStateUpdate 同步弹窗。
+// 2. 即使 preferredPort 健康，若已有 token 但尚未 ready，仍扫描全区间按 ready > 已验证在线 择优；
+// 3. 有 token 但没有任何候选通过 auth_proof 时，绝不覆盖已存储端口，避免污染已配对配置；
+// 4. 命中后持久化端口并 broadcastStateUpdate 同步弹窗。
 async function discoverBridgePortDetailed({ preferredPort = null, token = '' } = {}) {
   const preferred = preferredPort ? normalizePort(preferredPort) : null;
   const extensionId = typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id ? chrome.runtime.id : '';
@@ -460,20 +493,18 @@ async function discoverBridgePortDetailed({ preferredPort = null, token = '' } =
   let chosenVerified = false;
   if (token) {
     const verifiedProbes = okProbes.filter((r) => r.verified);
-    if (verifiedProbes.length > 0) {
-      chosenVerified = true;
-      if (verifiedProbes.length === 1) {
-        chosen = verifiedProbes[0].port;
-      } else {
-        const statusProbes = await Promise.all(verifiedProbes.map((r) => probeLibraryStatus(r.port, token, 800)));
-        const ready = statusProbes.find((r) => r.libraryReady);
-        const httpOk = statusProbes.find((r) => r.httpOk);
-        chosen = (ready || httpOk || statusProbes[0]).port;
-      }
+    if (verifiedProbes.length === 0) {
+      // 有配对 token 但无任何候选通过 auth_proof：绝不覆盖存储端口、绝不发 Token
+      return { port: null, verified: false };
+    }
+    chosenVerified = true;
+    if (verifiedProbes.length === 1) {
+      chosen = verifiedProbes[0].port;
     } else {
-      // 无任何端口通过 auth_proof 校验：绝不向这些端口发送 Bearer Token，只切到首个合法 assetry 供用户重配。
-      chosen = okProbes[0].port;
-      chosenVerified = false;
+      const statusProbes = await Promise.all(verifiedProbes.map((r) => probeLibraryStatus(r.port, token, 800)));
+      const ready = statusProbes.find((r) => r.libraryReady);
+      const httpOk = statusProbes.find((r) => r.httpOk);
+      chosen = (ready || httpOk || statusProbes[0]).port;
     }
   }
 
@@ -511,7 +542,8 @@ const ASSETRY_KNOWN_ERROR_CODES = new Set([
   'main_thread_timeout',
   'main_thread_unavailable',
   'bridge_stopped',
-  'not_paired'
+  'not_paired',
+  'unverified_bridge'
 ]);
 
 async function bridgeFetch(path, options = {}) {
@@ -528,7 +560,7 @@ async function bridgeFetch(path, options = {}) {
   } = options;
 
   const config = await getConfig();
-  const port = portOverride ? normalizePort(portOverride) : config.port;
+  let port = portOverride ? normalizePort(portOverride) : config.port;
   const token = config.token;
 
   if (requireAuth && !token) {
@@ -538,6 +570,29 @@ async function bridgeFetch(path, options = {}) {
       code: 'not_paired',
       error: '扩展尚未与 assetry 配对，请先点击「连接 assetry」'
     };
+  }
+
+  // 安全前置门控：任何带 Bearer Token 的请求在发出前，必须确保目标端口已通过无凭证 auth_proof 验明身份，
+  // 防止旧端口被非 assetry 进程顶替时第一跳就泄露 Token。
+  if (requireAuth && !isPortVerifiedForToken(port, token)) {
+    const extensionId = typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id ? chrome.runtime.id : '';
+    const preCheck = await probeHealth(port, 1200, { token, extensionId });
+    if (!preCheck.verified) {
+      if (!_autoDiscoverAttempted && !config.portLocked) {
+        const discovered = await discoverBridgePortDetailed({ preferredPort: port, token });
+        if (discovered.port && discovered.verified) {
+          return bridgeFetch(path, { ...options, portOverride: discovered.port, _autoDiscoverAttempted: true });
+        }
+      }
+      return {
+        ok: false,
+        status: preCheck.ok ? 401 : 0,
+        code: preCheck.ok ? 'unverified_bridge' : 'unreachable',
+        error: preCheck.ok
+          ? '未能验证桌面端身份，配对令牌可能已失效或该端口非已配对的 assetry，请在弹窗重新配对'
+          : describeBridgeError(0, null, port, context)
+      };
+    }
   }
 
   const finalHeaders = { ...headers };
@@ -577,6 +632,9 @@ async function bridgeFetch(path, options = {}) {
     }
 
     if (!resp.ok) {
+      if (resp.status === 401 || resp.status === 403) {
+        invalidateVerifiedPort(port);
+      }
       result = {
         ok: false,
         status: resp.status,
@@ -589,6 +647,7 @@ async function bridgeFetch(path, options = {}) {
       result = { ok: true, status: resp.status, data };
     }
   } catch (err) {
+    invalidateVerifiedPort(port);
     const isTimeout = err && err.name === 'AbortError';
     result = {
       ok: false,
@@ -604,11 +663,6 @@ async function bridgeFetch(path, options = {}) {
     clearTimeout(timer);
   }
 
-  // 未锁定端口、尚未重试过时：
-  // - 连接失败（status === 0）
-  // - /v1/health 返回非 2xx 或非 assetry v1 响应体
-  // - 其他接口返回非 2xx 且响应码不属于 assetry 业务错误码（例如该端口已被其他 HTTP 服务占用返回 404/500），
-  //   经免鉴权 probeHealth 确认当前端口确实不是 assetry 后，触发一次自动发现并重试。
   const isHealthPath = path === '/v1/health';
   const healthWrongService =
     isHealthPath && (!result.ok || result.data?.app !== 'assetry' || result.data?.protocol !== 'v1');
@@ -616,6 +670,7 @@ async function bridgeFetch(path, options = {}) {
   if (!isHealthPath && !result.ok && result.status > 0 && !ASSETRY_KNOWN_ERROR_CODES.has(result.code.toLowerCase())) {
     const check = await probeHealth(port, 500);
     if (!check.ok) {
+      invalidateVerifiedPort(port);
       nonHealthWrongService = true;
     }
   }
@@ -627,7 +682,6 @@ async function bridgeFetch(path, options = {}) {
   if (shouldAutoDiscover) {
     const discovered = await discoverBridgePortDetailed({ preferredPort: port, token });
     if (discovered.port && discovered.port !== port) {
-      // 带鉴权请求绝不向未通过 auth_proof 校验的端口重试发送 Bearer Token
       if (!requireAuth || discovered.verified) {
         return bridgeFetch(path, { ...options, portOverride: discovered.port, _autoDiscoverAttempted: true });
       }
@@ -639,17 +693,20 @@ async function bridgeFetch(path, options = {}) {
 
 async function checkBridgeStatus(portOverride = null) {
   const config = await getConfig();
-  const port = portOverride ? normalizePort(portOverride) : config.port;
+  const initialPort = portOverride ? normalizePort(portOverride) : config.port;
   const paired = Boolean(config.token);
 
-  // 1. 先查免鉴权健康探针
+  // 1. 先查免鉴权健康探针（不显式传 portOverride 时允许自动发现并更新端口）
   const health = await bridgeFetch('/v1/health', {
     method: 'GET',
     requireAuth: false,
     timeoutMs: 4000,
-    portOverride: port,
+    portOverride: portOverride ? initialPort : null,
     context: 'health'
   });
+
+  const latestConfig = await getConfig();
+  const activePort = portOverride ? initialPort : latestConfig.port;
 
   if (!health.ok || health.data?.app !== 'assetry' || health.data?.protocol !== 'v1') {
     const statusObj = {
@@ -658,7 +715,7 @@ async function checkBridgeStatus(portOverride = null) {
       libraryStatus: 'offline_app',
       checkedAt: Date.now(),
       errorMessage: health.ok
-        ? `127.0.0.1:${port} 响应的服务不是 assetry v1`
+        ? `127.0.0.1:${activePort} 响应的服务不是 assetry v1`
         : health.error
     };
     await chrome.storage.local.set({ [STORAGE_KEYS.LAST_STATUS]: statusObj });
@@ -680,21 +737,21 @@ async function checkBridgeStatus(portOverride = null) {
     return statusObj;
   }
 
-  // 3. 已配对，查库状态
+  // 3. 已配对，查库状态（bridgeFetch 内置 auth_proof 前置门控，未验证端口绝不发 Token）
   const lib = await bridgeFetch('/v1/status', {
     method: 'GET',
     requireAuth: true,
     timeoutMs: 5000,
-    portOverride: port,
+    portOverride: portOverride ? initialPort : null,
     context: 'status'
   });
 
   if (!lib.ok) {
     const tokenInvalid = lib.status === 401 || lib.status === 403;
     const statusObj = {
-      bridgeOnline: true,
+      bridgeOnline: lib.status !== 0,
       paired: !tokenInvalid,
-      libraryStatus: tokenInvalid ? 'token_invalid' : 'error',
+      libraryStatus: lib.status === 0 ? 'offline_app' : tokenInvalid ? 'token_invalid' : 'error',
       checkedAt: Date.now(),
       errorMessage: lib.error
     };

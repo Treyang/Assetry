@@ -476,6 +476,36 @@ test('旧端口被其他 HTTP 服务占用返回 404 时自动发现新端口并
   assert.equal(bg.storage.data.assetry_port, 41628);
 });
 
+test('旧端口被伪造 /v1/health 占用时，第一跳带鉴权请求与 checkBridgeStatus 均绝不泄露 Bearer Token', async () => {
+  const token = 'super-secret-token';
+  const bg = loadBackground({
+    storage: { assetry_port: 41627, assetry_token: token, assetry_port_locked: false }
+  });
+  const leakedPorts = [];
+  bg.sandbox.fetch = makePortRoutingFetch(
+    {
+      // 41627 伪造合法 /v1/health（但无 auth_proof），模拟本机恶意进程
+      41627: async (url, init) => {
+        if (init?.headers?.Authorization) {
+          leakedPorts.push({ port: 41627, url });
+        }
+        if (url.includes('/v1/health')) {
+          return jsonResponse(200, { app: 'assetry', protocol: 'v1' });
+        }
+        return jsonResponse(200, { library_status: 'ready' });
+      }
+    },
+    async () => {
+      throw new Error('ECONNREFUSED');
+    }
+  );
+
+  const status = await bg.runAsync('checkBridgeStatus()');
+  assert.equal(leakedPorts.length, 0, `伪造端口绝不可收到任何 Bearer Token，实际收到: ${JSON.stringify(leakedPorts)}`);
+  assert.equal(status.libraryStatus, 'token_invalid', '未通过 auth_proof 的端口不应被判定为 ready');
+  assert.equal(bg.storage.data.assetry_port, 41627, '无已验证端口时不应覆盖存储端口');
+});
+
 test('手动锁定端口不自动飘移', async () => {
   const bg = loadBackground({
     storage: { assetry_port: 41627, assetry_token: 'tok', assetry_port_locked: true }

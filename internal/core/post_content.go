@@ -93,18 +93,33 @@ func ExtractUserPostNote(item AssetItem, post ExternalPostContent) string {
 	if strings.TrimSpace(item.ExternalPostText) == "" {
 		return ""
 	}
-	// 与纯正文完全相同视为未额外备注
-	if raw == strings.TrimSpace(post.Text) {
+	// 与纯正文完全相同（或超长正文在 external_meta 截断后的前缀一致）视为未额外备注
+	if postTextMatchesSnapshot(raw, post.Text) {
 		return ""
 	}
 	// 识别同步入库时 formatTweetNote 拼出的作者+正文+引用脚手架，绝不把脚手架当作用户备注
 	parsed := parseLegacyTweetNote(raw)
-	if strings.TrimSpace(parsed.Text) == strings.TrimSpace(post.Text) &&
+	if postTextMatchesSnapshot(parsed.Text, post.Text) &&
 		(parsed.AuthorHandle == "" || strings.EqualFold(parsed.AuthorHandle, strings.TrimSpace(post.AuthorHandle))) &&
-		(strings.TrimSpace(parsed.QuotedText) == "" || strings.TrimSpace(parsed.QuotedText) == strings.TrimSpace(post.QuotedText)) {
+		(strings.TrimSpace(parsed.QuotedText) == "" || postTextMatchesSnapshot(parsed.QuotedText, post.QuotedText)) {
 		return ""
 	}
 	return raw
+}
+
+// postTextMatchesSnapshot 判断 Note 中的文本是否与 external_meta 快照正文同源
+// （兼容超长正文/引用在 external_meta 中按字节上限截断的场景，防止把整段脚手架误判为用户备注）。
+func postTextMatchesSnapshot(candidate, snapshot string) bool {
+	c := strings.TrimSpace(candidate)
+	s := strings.TrimSpace(snapshot)
+	if c == s {
+		return true
+	}
+	if s == "" || len(c) <= len(s) {
+		return false
+	}
+	// 仅当快照已接近截断阈值时启用前缀匹配（正文 8000B / 引用 2000B 留出 UTF-8 边界余量）
+	return len(s) >= 1900 && strings.HasPrefix(c, s)
 }
 
 // ExtractGroupUserNote 返回组卡上用户手动写入的补充备注（封面优先，缺失时向同组成员查找）。

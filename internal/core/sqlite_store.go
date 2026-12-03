@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -96,7 +97,7 @@ func (d *dbStore) updateItemMutable(ctx context.Context, item AssetItem) error {
 		updatedAtMs = time.Now().UnixMilli()
 	}
 	stmts := []sqlite.Statement{}
-	if item.Kind == AssetKindNote {
+	if item.Kind == AssetKindNote && !IsXPostItem(item) {
 		existingBody = item.Note
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `UPDATE items SET name = ?, note = ?, body = ?, url = ?, updated_at = ? WHERE id = ?`,
@@ -107,6 +108,15 @@ func (d *dbStore) updateItemMutable(ctx context.Context, item AssetItem) error {
 			SQL:  `UPDATE items SET name = ?, note = ?, url = ?, updated_at = ? WHERE id = ?`,
 			Args: []any{item.Title, nullableString(item.Note), nullableString(item.SourceURL), updatedAtMs, id},
 		})
+	}
+	// 旧库 X 帖子首次写个人备注时，把已保全的 ExternalPostText/引用回填进 external_meta（零迁移、原帖永不丢）
+	if IsXPostItem(item) && strings.TrimSpace(item.ExternalPostText) != "" {
+		if mergedMeta, changed, metaErr := d.mergeLegacyPostMetaIfMissing(ctx, id, item); metaErr == nil && changed {
+			stmts = append(stmts, sqlite.Statement{
+				SQL:  `UPDATE items SET external_meta = ? WHERE id = ?`,
+				Args: []any{mergedMeta, id},
+			})
+		}
 	}
 	stmts = append(stmts,
 		sqlite.Statement{SQL: `DELETE FROM item_tags WHERE item_id = ?`, Args: []any{id}},
@@ -137,6 +147,60 @@ func (d *dbStore) queryItemBody(ctx context.Context, id int64) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// mergeLegacyPostMetaIfMissing 在旧库 X 帖子的 external_meta 尚未保存 text 时，
+// 把已从旧 Note 保全出的原帖正文与引用合并回 external_meta JSON（严守 16KB 预算），防止写备注覆盖原帖正文。
+func (d *dbStore) mergeLegacyPostMetaIfMissing(ctx context.Context, id int64, item AssetItem) (string, bool, error) {
+	rows, err := d.db.Query(ctx, `SELECT COALESCE(external_meta, '') FROM items WHERE id = ?`, id)
+	if err != nil {
+		return "", false, err
+	}
+	rawMeta := ""
+	if len(rows.Values) > 0 && len(rows.Values[0]) > 0 {
+		rawMeta, _ = rows.Values[0][0].(string)
+	}
+	meta := map[string]any{}
+	if trimmed := strings.TrimSpace(rawMeta); trimmed != "" {
+		if err := json.Unmarshal([]byte(trimmed), &meta); err != nil {
+			meta = map[string]any{}
+		}
+	}
+	if existingText, ok := meta["text"].(string); ok && strings.TrimSpace(existingText) != "" {
+		return "", false, nil
+	}
+	meta["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(item.ExternalPostText)), 8000)
+	if item.ExternalAuthorName != "" {
+		if _, exists := meta["author_name"]; !exists {
+			meta["author_name"] = item.ExternalAuthorName
+		}
+	}
+	if item.ExternalAuthorHandle != "" {
+		if _, exists := meta["author_handle"]; !exists {
+			meta["author_handle"] = item.ExternalAuthorHandle
+		}
+	}
+	if item.ExternalQuotedText != "" || item.ExternalQuotedAuthor != "" || item.ExternalQuotedURL != "" {
+		q, _ := meta["quoted_tweet"].(map[string]any)
+		if q == nil {
+			q = map[string]any{}
+		}
+		if existingQT, _ := q["text"].(string); strings.TrimSpace(existingQT) == "" && item.ExternalQuotedText != "" {
+			q["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(item.ExternalQuotedText)), 2000)
+		}
+		if _, exists := q["author_name"]; !exists && item.ExternalQuotedAuthor != "" {
+			q["author_name"] = item.ExternalQuotedAuthor
+		}
+		if _, exists := q["url"]; !exists && item.ExternalQuotedURL != "" {
+			q["url"] = item.ExternalQuotedURL
+		}
+		meta["quoted_tweet"] = q
+	}
+	encoded, err := encodeExternalMeta(meta)
+	if err != nil {
+		return "", false, err
+	}
+	return encoded, true, nil
 }
 
 // setItemOCR 在单个事务里更新 OCR 状态/错误/尝试次数、ocr_text 与 FTS 行。

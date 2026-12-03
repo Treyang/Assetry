@@ -307,6 +307,31 @@ func indexOf(s, sub string) int {
 	return -1
 }
 
+func TestExtractUserPostNoteLongTextTruncatedMetaNotDuplicated(t *testing.T) {
+	// 模拟 9000 字节超长正文在 external_meta 被截断到 8000 字节后，
+	// Note 里的完整 formatTweetNote 脚手架绝不能被误判为用户个人备注。
+	chunk := "LongPostBody0123456789"
+	full := ""
+	for len(full) < 9000 {
+		full += chunk
+	}
+	truncated := full[:8000]
+	item := AssetItem{
+		ID:                   "a-9001",
+		Kind:                 AssetKindNote,
+		ExternalSource:       ExternalSourceXBookmark,
+		ExternalID:           "2127818312345678900",
+		ExternalAuthorName:   "LongAuthor",
+		ExternalAuthorHandle: "longauthor",
+		ExternalPostText:     truncated,
+		Note:                 "LongAuthor (@longauthor)\n\n" + full,
+	}
+	post := ParseExternalPost(item)
+	if got := ExtractUserPostNote(item, post); got != "" {
+		t.Fatalf("超长截断脚手架不应被误判为用户备注，实际长度 %d", len(got))
+	}
+}
+
 func runeLen(s string) int {
 	n := 0
 	for range s {

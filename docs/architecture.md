@@ -297,7 +297,7 @@ flowchart LR
 
 - 测试位于仓库根目录 `test/extension/`（`load.cjs`、`x-bridge.test.cjs`、`background.test.cjs` 与 `fixtures/` 脱敏夹具），不放进 `browser-extension/`，不引入 `package.json` 或 npm 依赖。
 - 加载器通过 Node 原生 `node:vm` 注入最小 `chrome`/`window`/`document`/`crypto` 替身加载原脚本：`background.js` 与运行在页面 `MAIN` 世界的 `x-tap.js` 零改动；运行在 `ISOLATED` 世界的 `x-bridge.js` 仅在 IIFE 末尾加一行受 `globalThis.__ASSETRY_EXT_TEST__ === true` 门控的只读测试出口。
-- 纳入 `./scripts/verify.sh` 第 10 步，每次自检运行 `node --test test/extension/`（含 30 个纯逻辑用例，覆盖图+视频混合媒体保留、动态端口无令牌泄露握手与 404/多实例择优）。
+- 纳入 `./scripts/verify.sh` 第 10 步，每次自检运行 `node --test test/extension/`（含 31 个纯逻辑用例，覆盖图+视频混合媒体保留、全链路无令牌泄露握手与 404/多实例择优）。
 
 ### 6.4 X 帖子单卡逻辑聚合与统一呈现（008 / 009）
 
@@ -309,8 +309,8 @@ flowchart LR
 
 ### 7.1 本地桥接服务（`internal/core/bridge`）
 
-- 只监听 `127.0.0.1:<port>`：默认采用动态区间 `41627..41646` 顺延监听（全满回退 OS 分配 `127.0.0.1:0`），并在 `os.UserConfigDir()/assetry/bridge-runtime.json`（目录 `0700`、文件 `0600`）原子记录当前端口与 PID（退出时仅在 PID 匹配时清理，绝不写资产库目录）；仅当显式设置 `ASSETRY_BRIDGE_PORT` 时严格锁定单端口，冲突才提示「本地桥接端口 <port> 被占用，浏览器扩展暂不可用」。
-- 浏览器扩展自动发现零新增权限（已有 `http://127.0.0.1/*`）：通过免鉴权 `GET /v1/health?nonce=<random>` 与桌面端 `TokenSHA256` 派生 `auth_proof` 验明身份，**绝不向未验明身份的候选端口发送 Bearer Token**；多实例按「已验明身份且库就绪 > 已验明身份 > 首个合法实例」择优，记忆端口遇连接失败或非 assetry 404/错误响应时自动重发现并重试 1 次（手动锁定端口时保持锁定，弹窗支持「自动检测」解锁）。
+- 只监听 `127.0.0.1:<port>`：默认采用动态区间 `41627..41646` 顺延监听（全满回退 OS 分配 `127.0.0.1:0`；若 20 个端口全满回退到系统随机端口，扩展无法在默认区间自动扫到，可在弹窗手动填入日志或 `bridge-runtime.json` 中的端口），并在 `os.UserConfigDir()/assetry/bridge-runtime.json`（目录 `0700`、文件 `0600`）原子记录当前端口与 PID（退出时仅在 PID 匹配时清理，绝不写资产库目录）；仅当显式设置 `ASSETRY_BRIDGE_PORT` 时严格锁定单端口，冲突才提示「本地桥接端口 <port> 被占用，浏览器扩展暂不可用」。
+- 浏览器扩展自动发现零新增权限（已有 `http://127.0.0.1/*`）：所有带 `Authorization: Bearer` 的请求在发出第一跳前都必须先通过免鉴权 `GET /v1/health?nonce=<random>` 与桌面端 `TokenSHA256` 派生的 `auth_proof` 校验，**在任何情况下均绝不向未验明身份的端口发送 Bearer Token**；多实例按「已验明身份且库就绪 > 已验明身份」择优，记忆端口遇连接失败或非 assetry 404/错误响应时自动重发现并重试 1 次（手动锁定端口时保持锁定，弹窗支持「自动检测」解锁）。
 - 每次请求校验 `RemoteAddr` 为回环、`Host` 等于 `127.0.0.1:<port>`、`Origin` 为 `chrome-extension://<32 位 a–p>`；写请求必须带已配对扩展的 `Origin`，`GET /v1/status` 允许不带 `Origin` 但仍需 Bearer。绝不返回 `Access-Control-Allow-Origin: *`，只对已配对来源回显精确值，并处理 `OPTIONS` 预检（`GET, POST` / `Authorization, Content-Type` / `Access-Control-Allow-Private-Network: true`）。
 - 令牌为 `crypto/rand` 32 字节，明文只在配对成功响应出现一次；落盘只存 SHA-256 摘要、扩展 ID、客户端名与配对时间，位置 `os.UserConfigDir()/assetry/bridge-pairing.json`（目录 0700、文件 0600、临时文件 + rename），最多 8 个扩展，比对用常量时间；菜单「断开浏览器扩展连接」撤销全部配对。
 - 失败尝试按来源统计：1 分钟内无效令牌或配对请求累计 10 次返回 `429 + Retry-After`；携带有效令牌的请求不受影响。同一时刻只允许 1 个待确认配对，其余返回 `429 pair_pending`；配对最长等待 60 秒，拒绝、超时与退出都按拒绝处理。

@@ -258,3 +258,81 @@ func TestXPostBridgeSyncFreshVsReopenAndUserNoteConsistency(t *testing.T) {
 		t.Fatalf("摘要标题不应被个人备注污染（B4）: got %q", title)
 	}
 }
+
+// TestLegacyXPostWithoutMetaTextPreservesOriginalBodyWhenAddingNote 覆盖审查 Round 2 B4 残余：
+// 模拟 008 及以前入库的旧库 X 帖子（external_meta 无 text，原帖正文只存在 Note 中），
+// 用户写入个人备注后：① 原帖正文与引用被原子回填进 external_meta 永不丢失；
+// ② 摘要标题不被个人备注污染；③ 重启重开后原帖正文、引用与个人备注全部完整保留。
+func TestLegacyXPostWithoutMetaTextPreservesOriginalBodyWhenAddingNote(t *testing.T) {
+	ctrl, libDir := newUITestController(t)
+	tweetID := "2127818312345678777"
+	// 先用正常途径写入一条，再用裸库模拟 008 老数据（去掉 external_meta 里的 text 与 quoted_tweet.text，仅保留 Note）
+	res, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
+		Source: core.ExternalSourceXBookmark,
+		Tags:   []string{"x-bookmark"},
+		Items: []core.ExternalSyncItem{
+			{
+				ExternalID:   tweetID + "#0",
+				TweetID:      tweetID,
+				Kind:         "link",
+				Name:         "X-olduser-" + tweetID,
+				Text:         "", // 故意留空，模拟旧版入库 external_meta 没有 text 字段
+				Note:         "Old User (@olduser)\n\n这是旧库里唯一一份原帖正文\n\n--- 引用 @q ---\n旧库引用原话\nhttps://x.com/q/status/777",
+				URL:          "https://x.com/olduser/status/" + tweetID,
+				AuthorName:   "Old User",
+				AuthorHandle: "olduser",
+				MediaType:    "video",
+			},
+		},
+	})
+	if err != nil || res.Inserted != 1 {
+		t.Fatalf("写入旧库样本失败: res=%+v err=%v", res, err)
+	}
+
+	item := ctrl.store.Items()[0]
+	if item.ExternalPostText != "" {
+		t.Fatalf("前置条件不符：应模拟 external_meta 无 text，实际 %q", item.ExternalPostText)
+	}
+	gBefore, _ := ctrl.store.GroupForItem(item.ID)
+	if got := core.ParseGroupPost(gBefore).Text; got != "这是旧库里唯一一份原帖正文" {
+		t.Fatalf("编辑前应从旧 Note 解析原帖正文: %q", got)
+	}
+
+	// 用户写入个人备注
+	ctrl.store.UpdateGroupNote(item.ID, "我的旧库个人备注")
+
+	// 1. 内存中立即生效且原帖正文与引用零丢失
+	gAfter, _ := ctrl.store.GroupForItem(item.ID)
+	postAfter := core.ParseGroupPost(gAfter)
+	if postAfter.Text != "这是旧库里唯一一份原帖正文" {
+		t.Fatalf("旧库写备注后原帖正文丢失: got %q", postAfter.Text)
+	}
+	if postAfter.QuotedText != "旧库引用原话" {
+		t.Fatalf("旧库写备注后引用正文丢失: got %q", postAfter.QuotedText)
+	}
+	if got := core.ExtractGroupUserNote(gAfter); got != "我的旧库个人备注" {
+		t.Fatalf("应返回用户个人备注: got %q", got)
+	}
+	if title := core.DisplayTitleForGroup(gAfter); strings.Contains(title, "我的旧库个人备注") {
+		t.Fatalf("旧库写备注不应污染摘要标题: got %q", title)
+	}
+
+	// 2. 重启重开同一个库，原帖正文、引用与个人备注全部持久化健在
+	ctrl.store.Close()
+	reopened := core.NewLibraryStore()
+	if !reopened.SelectDirectory(libDir, false) {
+		t.Fatalf("重启打开旧库失败: %s", reopened.OnboardingErrorMessage)
+	}
+	defer reopened.Close()
+	gReopen, ok := reopened.GroupForItem(item.ID)
+	if !ok {
+		t.Fatal("重启后找不到旧库条目")
+	}
+	postReopen := core.ParseGroupPost(gReopen)
+	if postReopen.Text != "这是旧库里唯一一份原帖正文" || postReopen.QuotedText != "旧库引用原话" {
+		t.Fatalf("重启后旧库原帖正文/引用未持久化: %+v", postReopen)
+	}
+	if got := core.ExtractGroupUserNote(gReopen); got != "我的旧库个人备注" {
+		t.Fatalf("重启后个人备注未持久化: got %q", got)
+	}
+}
