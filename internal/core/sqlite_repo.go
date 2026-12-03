@@ -3,11 +3,13 @@ package core
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -507,6 +509,91 @@ func itemDBID(item AssetItem) int64 {
 		return -1
 	}
 	return id
+}
+
+// externalMetaFacts 是 external_meta 里与媒体口径相关的字段子集（V2 列，零结构变更）。
+type externalMetaFacts struct {
+	MediaIndex *int              `json:"media_index"`
+	MediaType  string            `json:"media_type"`
+	MediaItems []json.RawMessage `json:"media_items"`
+}
+
+// externalMediaFacts 从 external_id 与 external_meta 解析组卡需要的媒体事实：
+// MediaIndex（未指定时为 -1）与是否含视频 / 动图媒体（media_type 或 media_items）。
+func externalMediaFacts(externalID, metaJSON string) (int, bool) {
+	mediaIndex := parseExternalMediaIndex(externalID)
+	trimmed := strings.TrimSpace(metaJSON)
+	if trimmed == "" {
+		return mediaIndex, false
+	}
+	var facts externalMetaFacts
+	if err := json.Unmarshal([]byte(trimmed), &facts); err != nil {
+		// external_meta 坏掉不影响条目可用性：只退化成「无序号、无视频信息」
+		return mediaIndex, false
+	}
+	if mediaIndex < 0 && facts.MediaIndex != nil && *facts.MediaIndex >= 0 {
+		mediaIndex = *facts.MediaIndex
+	}
+	mediaType := strings.ToLower(strings.TrimSpace(facts.MediaType))
+	hasVideo := mediaType == "video" || mediaType == "animated_gif" || len(facts.MediaItems) > 0
+	return mediaIndex, hasVideo
+}
+
+// parseExternalMediaIndex 从 <tid>#<n> 形式的 external_id 解析媒体序号；无法解析返回 -1。
+func parseExternalMediaIndex(externalID string) int {
+	cut := strings.LastIndex(externalID, "#")
+	if cut < 0 || cut == len(externalID)-1 {
+		return -1
+	}
+	index, err := strconv.Atoi(externalID[cut+1:])
+	if err != nil || index < 0 {
+		return -1
+	}
+	return index
+}
+
+// attachExternalFacts 批量回填 external_id 与 external_meta 派生的事实字段
+// （ExternalID / MediaIndex / HasExternalVideo）：条目加载后调用，保证内存模型与落库一致。
+// 不改表结构与迁移版本：这两列从 V2 起就已存在，这里只读；未带外部序号的条目 MediaIndex = -1。
+func (d *dbStore) attachExternalFacts(ctx context.Context, items []AssetItem) error {
+	for i := range items {
+		items[i].MediaIndex = -1
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	index := make(map[int64]int, len(items))
+	for i := range items {
+		if id := itemDBID(items[i]); id > 0 {
+			index[id] = i
+		}
+	}
+	if len(index) == 0 {
+		return nil
+	}
+	rows, err := d.db.Query(ctx, `SELECT id, COALESCE(external_id, ''), COALESCE(external_meta, '') FROM items
+WHERE external_id IS NOT NULL OR external_meta IS NOT NULL`)
+	if err != nil {
+		return fmt.Errorf("读取外部条目标识失败: %w", err)
+	}
+	for _, row := range rows.Values {
+		if len(row) < 3 {
+			continue
+		}
+		dbID, ok := row[0].(int64)
+		if !ok {
+			continue
+		}
+		target, ok := index[dbID]
+		if !ok {
+			continue
+		}
+		externalID, _ := row[1].(string)
+		metaJSON, _ := row[2].(string)
+		items[target].ExternalID = externalID
+		items[target].MediaIndex, items[target].HasExternalVideo = externalMediaFacts(externalID, metaJSON)
+	}
+	return nil
 }
 
 // dbItemID 用数字主键生成条目 ID。

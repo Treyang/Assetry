@@ -815,7 +815,7 @@ function buildXSyncTags(folderName) {
   return tags;
 }
 
-async function preparePhotoCardPayload(tweet, photo, index, totalPhotos, folderName, tags) {
+async function preparePhotoCardPayload(tweet, photo, index, totalPhotos, folderName, tags, videos) {
   let downloaded = await fetchImageBlobSafe(photo.url, photo.fallback_url, MAX_CLIP_IMAGE_BYTES);
   // 若高清原图体积超过单包 JSON 内联安全阈值，尝试拉取备用图避免 413
   if (downloaded.ok && downloaded.size > MAX_INLINE_IMAGE_BYTES && photo.fallback_url && photo.fallback_url !== downloaded.url) {
@@ -864,7 +864,31 @@ async function preparePhotoCardPayload(tweet, photo, index, totalPhotos, folderN
     tags,
     media_index: index,
     media_total: totalPhotos,
-    image: imageMeta
+    image: imageMeta,
+    ...buildMixedMediaFields(videos)
+  };
+}
+
+// buildMixedMediaFields 把图 + 视频混合推文里的视频信息带到 #0 卡片上（R3）：
+// 既不拆出新卡、也不改 external_id 契约，只补 media_type / poster_url / video_url / media_items。
+function buildMixedMediaFields(videos) {
+  const list = Array.isArray(videos) ? videos.filter((v) => v && (v.type === 'video' || v.type === 'animated_gif')) : [];
+  if (list.length === 0) {
+    return {};
+  }
+  const primary = list[0];
+  return {
+    media_type: primary.type,
+    poster_url: primary.poster_url || primary.fallback_poster_url || '',
+    video_url: primary.video_url || '',
+    media_items: list.map((v) => ({
+      type: v.type,
+      poster_url: v.poster_url || v.fallback_poster_url || '',
+      video_url: v.video_url || '',
+      duration_ms: v.duration_ms || 0,
+      width: v.width || 0,
+      height: v.height || 0
+    }))
   };
 }
 
@@ -887,7 +911,9 @@ async function expandTweetsIntoSyncItems(tweets, folderName) {
           index: i,
           totalPhotos: photos.length,
           folderName: effectiveFolder,
-          tags
+          tags,
+          // R3：图 + 视频混合推文不再丢视频信息，统一挂到 #0 卡片上
+          videos: i === 0 ? videos : null
         });
       }
       continue;
@@ -957,7 +983,8 @@ async function expandTweetsIntoSyncItems(tweets, folderName) {
         task.index,
         task.totalPhotos,
         task.folderName,
-        task.tags
+        task.tags,
+        task.videos
       )
   );
 

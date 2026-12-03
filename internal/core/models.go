@@ -186,6 +186,14 @@ type AssetItem struct {
 	BodyBytes     int
 	// ExternalSource 为外部来源标识（落库列 external_source），普通本地条目为空。
 	ExternalSource string
+	// ExternalID 为外部来源的幂等标识（落库列 external_id，如 X 推文的 <tid>#<n>），本地条目为空。
+	ExternalID string
+	// MediaIndex 为外部条目的媒体序号：从 external_id 的 <tid>#<n> 或 external_meta.media_index 解析；
+	// 未指定序号时为 -1。
+	MediaIndex int
+	// HasExternalVideo 表示 external_meta 记录过视频 / 动图媒体（media_type 为 video / animated_gif，
+	// 或 media_items 非空）；组卡据此展示视频角标。
+	HasExternalVideo bool
 }
 
 // IsUntagged 判断条目是否尚未归类任何标签。
