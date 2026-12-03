@@ -255,11 +255,12 @@ func (a *AppController) resolveBridgePairing(approved bool) {
 	a.invalidateAll()
 }
 
-// refreshAfterBridgeWrite 让桥接写入的条目立刻出现在界面并进入 OCR / 缩略图队列（主线程）。
+// refreshAfterBridgeWrite 让桥接写入的条目立刻出现在界面并进入 OCR / 缩略图 / AI 标题队列（主线程）。
 func (a *AppController) refreshAfterBridgeWrite() {
 	a.invalidateAll()
 	a.pumpOCR()
 	a.pumpThumb()
+	a.pumpAISummary()
 }
 
 // bridgeBackend 把桥接调用包装成「主线程闭包」，HTTP handler 不直接碰 SQLite。

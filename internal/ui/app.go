@@ -10,14 +10,16 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/bridge"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
 const (
-	maxOCRConcurrency   = 2
-	maxThumbConcurrency = 2
+	maxOCRConcurrency       = 2
+	maxThumbConcurrency     = 2
+	maxAISummaryConcurrency = 2
 )
 
 // ocrQueueBackend 抽象 OCR 队列主线程契约，生产默认直连 *core.LibraryStore，测试可替换以验证调度逻辑。
@@ -35,6 +37,14 @@ type thumbQueueBackend interface {
 	RetryThumb(id string) error
 	ThumbContext() (context.Context, context.CancelFunc)
 	RunThumbJob(ctx context.Context, job core.ThumbJob) (core.OCRHelperResult, error)
+}
+
+// aiSummaryQueueBackend 抽象 AI 标题摘要队列契约，生产默认直连 *core.LibraryStore，测试可替换以验证并发调度与代际防护。
+type aiSummaryQueueBackend interface {
+	NextAISummaryJob() (core.AISummaryJob, bool, error)
+	RunAISummaryJob(ctx context.Context, job core.AISummaryJob) (string, error)
+	CompleteAISummary(job core.AISummaryJob, title string, runErr error) error
+	AISummaryContext() (context.Context, context.CancelFunc)
 }
 
 // ocrClientProvider 兼容 B 槽在 LibraryStore 暴露 OCRClient() 读取器后的自动对接。
@@ -88,6 +98,12 @@ type AppController struct {
 	thumbQueueOverride thumbQueueBackend
 	thumbDispatch      func(func())
 
+	// 后台 AI 标题摘要队列主线程调度状态（仅在主线程读写，固定并发 2）
+	aiSummaryInFlight      int
+	aiSummaryGeneration    uint64
+	aiSummaryQueueOverride aiSummaryQueueBackend
+	aiSummaryDispatch      func(func())
+
 	// 对账调用覆盖（生产默认直连 a.store.Reconcile，仅单测替换）
 	reconcileOverride func() (core.ReconcileResult, error)
 
@@ -107,6 +123,8 @@ type AppController struct {
 
 	// 主窗口局部状态与检查器草稿
 	masonryScroll        ui.ScrollState
+	feedScroll           ui.ScrollState
+	settingsScroll       ui.ScrollState
 	masonryCols          int
 	masonryReflowUntil   time.Time
 	isAnomalyMenuOpen    bool
@@ -118,12 +136,31 @@ type AppController struct {
 	qlGroupKey           string
 	qlGroupMemberIdx     int
 	inspTitleDraft       string
+	inspTitleFocused     bool
 	inspNoteDraft        string
 	inspURLDraft         string
 	inspTagDraft         string
 	inspEditingPostNote  bool
 	copiedTag            string
 	copiedUntil          time.Time
+
+	// 设置页草稿与测试连接状态（仅在主线程读写；明文 Key 绝不入日志）
+	settingsAIDraftLoaded bool
+	settingsAIDirty       bool
+	settingsAILoadedSnap  core.AIConfig
+	settingsAIEnabled     bool
+	settingsAIBaseURL     string
+	settingsAIModel       string
+	settingsAIAPIKey      string
+	settingsAITimeoutText string
+	settingsAIShowKey     bool
+	settingsAIEditingKey  bool
+	settingsAIStatusText  string
+	settingsAIStatusIsErr bool
+	settingsAITesting     bool
+	settingsAITestGen     uint64
+	settingsAITestText    string
+	settingsAITestIsErr   bool
 }
 
 // Run 启动基于 Go (mygo) 原生 GPU 渲染的 assetry 桌面应用。
@@ -141,6 +178,21 @@ func Run(opts LaunchOptions) error {
 	} else {
 		log.Printf("assetry/library: 资产库指针路径不可用，启动恢复已关闭: %v", err)
 	}
+	// AI 配置文件只落用户配置目录（0600），路径不可用时记录日志不阻断启动。
+	if aiConfigPath, err := core.DefaultAIConfigPath(); err == nil {
+		ctrl.store.SetAIConfigPath(aiConfigPath)
+	} else {
+		log.Printf("assetry/ai: AI 配置文件路径不可用，AI 标题摘要已关闭: %v", err)
+	}
+	// 视频帖轻封面图下载器复用 bridge.ImageFetcher（防 SSRF、大小上限、系统代理全套规则）。
+	posterFetcher := bridge.NewImageFetcher(bridge.ImageFetcherOptions{})
+	ctrl.store.SetPosterFetcher(func(ctx context.Context, posterURL, referer string) ([]byte, error) {
+		fetched, err := posterFetcher.Fetch(ctx, posterURL, "", referer)
+		if err != nil {
+			return nil, err
+		}
+		return fetched.Bytes, nil
+	})
 
 	// 遵循已拍板 2B：关闭所有主窗口后不退出应用，保持 Dock 图标且顶部刘海持续常驻
 	mygo.App.OnWindowAllClosed(func() {})
@@ -308,6 +360,9 @@ func (a *AppController) showOnboardingWindow() {
 func (a *AppController) openOnboardingWindow() {
 	a.ocrGeneration++
 	a.thumbGeneration++
+	a.aiSummaryGeneration++
+	a.settingsAITestGen++
+	a.settingsAITesting = false
 	if a.bitmaps != nil {
 		a.bitmaps.clear()
 	}
@@ -318,6 +373,12 @@ func (a *AppController) openOnboardingWindow() {
 func (a *AppController) onLibraryBound() {
 	a.ocrGeneration++
 	a.thumbGeneration++
+	a.aiSummaryGeneration++
+	a.settingsAITestGen++
+	a.settingsAITesting = false
+	a.settingsAIDraftLoaded = false
+	a.settingsAIDirty = false
+	a.settingsAILoadedSnap = core.AIConfig{}
 	if a.bitmaps != nil {
 		a.bitmaps.clear()
 	}
@@ -332,6 +393,7 @@ func (a *AppController) onLibraryBound() {
 	a.invalidateAll()
 	a.pumpOCR()
 	a.pumpThumb()
+	a.pumpAISummary()
 }
 
 // selectLibrary 绑定资产库：成功后同步选中项并重新加载界面；挂载尝试失败时清空选中项。
@@ -579,6 +641,106 @@ func (a *AppController) pumpThumb() {
 	}
 }
 
+// aiSummaryQueue 返回 AI 标题摘要队列后端；生产默认直连 *core.LibraryStore。
+func (a *AppController) aiSummaryQueue() aiSummaryQueueBackend {
+	if a.aiSummaryQueueOverride != nil {
+		return a.aiSummaryQueueOverride
+	}
+	return a.store
+}
+
+// pumpAISummary 在主线程按并发上限 2 领取待生成 AI 标题的收藏夹组卡，后台执行 RunAISummaryJob，
+// 完成后回主线程调 CompleteAISummary，并在当前选中该组且未锁定/未聚焦标题框时即时刷新草稿。
+func (a *AppController) pumpAISummary() {
+	if a.quitting || a.store == nil || !a.store.HasActiveLibrary() || a.store.IsLibraryReadOnly || a.store.IsLibraryDisconnected {
+		return
+	}
+	dispatch := a.aiSummaryDispatch
+	win := a.ocrDispatchWindow()
+	if dispatch == nil && win == nil {
+		return
+	}
+
+	queue := a.aiSummaryQueue()
+	gen := a.aiSummaryGeneration
+	started := false
+
+	for a.aiSummaryInFlight < maxAISummaryConcurrency {
+		job, ok, err := queue.NextAISummaryJob()
+		if err != nil {
+			log.Printf("assetry/ai: NextAISummaryJob failed: %s", sanitizeSettingsSecret(err.Error(), a.settingsAIAPIKey, a.store.AIConfig().APIKey))
+			break
+		}
+		if !ok {
+			break
+		}
+
+		ctx, cancel := queue.AISummaryContext()
+		a.aiSummaryInFlight++
+		started = true
+
+		go func(job core.AISummaryJob, queue aiSummaryQueueBackend, ctx context.Context, cancel context.CancelFunc, gen uint64, dispatch func(func()), win *mygo.Window) {
+			defer cancel()
+			title, runErr := queue.RunAISummaryJob(ctx, job)
+			finish := func() {
+				a.aiSummaryInFlight--
+				if a.aiSummaryInFlight < 0 {
+					a.aiSummaryInFlight = 0
+				}
+				if a.quitting {
+					return
+				}
+				if gen == a.aiSummaryGeneration {
+					if err := a.aiSummaryQueue().CompleteAISummary(job, title, runErr); err != nil {
+						storedKey := ""
+						if a.store != nil {
+							storedKey = a.store.AIConfig().APIKey
+						}
+						log.Printf("assetry/ai: CompleteAISummary(%s) failed: %s", job.GroupKey, sanitizeSettingsSecret(err.Error(), a.settingsAIAPIKey, storedKey))
+						a.invalidateAll()
+						return
+					}
+					if runErr == nil && strings.TrimSpace(title) != "" {
+						a.refreshInspectorTitleAfterAISummary(job)
+					}
+					a.invalidateAll()
+				}
+				a.pumpAISummary()
+			}
+			if dispatch != nil {
+				dispatch(finish)
+			} else if win != nil {
+				win.Update(finish)
+			}
+		}(job, queue, ctx, cancel, gen, dispatch, win)
+	}
+
+	if started {
+		a.invalidateAll()
+	}
+}
+
+// refreshInspectorTitleAfterAISummary 在 AI 标题写回成功后，若右侧检查器正展示该组、
+// 未手动锁定标题且标题输入框未聚焦，立即同步更新标题草稿。
+func (a *AppController) refreshInspectorTitleAfterAISummary(job core.AISummaryJob) {
+	if a.store == nil || a.view == nil || a.inspTitleFocused {
+		return
+	}
+	selGroup := a.view.SelectedGroup(a.store)
+	if selGroup == nil {
+		return
+	}
+	if selGroup.Key != job.GroupKey && !groupContainsItem(*selGroup, job.ItemID) {
+		return
+	}
+	for _, member := range selGroup.Members {
+		if member.TitleLocked {
+			return
+		}
+	}
+	a.inspTitleDraft = core.DisplayTitleForGroup(*selGroup)
+}
+
 // rescanLibrary 在主线程同步调用 Reconcile 对账资产库，并将结果汇总写入顶部横幅文案。
 // 启动时库目录失联（db 未打开）的离线态下，本入口同时承担「插回外接盘后重新挂载」的职责。
 func (a *AppController) rescanLibrary() {
@@ -629,6 +791,7 @@ func (a *AppController) rescanLibrary() {
 	a.invalidateAll()
 	a.pumpOCR()
 	a.pumpThumb()
+	a.pumpAISummary()
 }
 
 func formatReconcileBanner(res core.ReconcileResult) string {
@@ -859,6 +1022,7 @@ func (a *AppController) pasteClipboardIntoLibrary(fromNotch bool) {
 	a.invalidateAll()
 	a.pumpOCR()
 	a.pumpThumb()
+	a.pumpAISummary()
 }
 
 func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
@@ -871,6 +1035,7 @@ func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
 		a.invalidateAll()
 		a.pumpOCR()
 		a.pumpThumb()
+		a.pumpAISummary()
 		return
 	}
 	// 浏览器拖入的图片只有字节、没有本地路径：直接以字节入库
@@ -880,18 +1045,21 @@ func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
 		a.invalidateAll()
 		a.pumpOCR()
 		a.pumpThumb()
+		a.pumpAISummary()
 		return
 	}
 	if urls, err := drop.Data.URLs(); err == nil && len(urls) > 0 {
 		a.afterIngest(a.store.IngestTextOrURL(urls[0], fromNotch), fromNotch)
 		a.syncNotchWindowBounds()
 		a.invalidateAll()
+		a.pumpAISummary()
 		return
 	}
 	if b, err := drop.Data.Read(transfer.Text); err == nil && strings.TrimSpace(string(b)) != "" {
 		a.afterIngest(a.store.IngestTextOrURL(string(b), fromNotch), fromNotch)
 		a.syncNotchWindowBounds()
 		a.invalidateAll()
+		a.pumpAISummary()
 		return
 	}
 	if fromNotch {
@@ -964,11 +1132,7 @@ func makeTransferDataForItem(item core.AssetItem) transfer.Data {
 			return d
 		}
 	}
-	payload := item.Note
-	if payload == "" {
-		payload = item.Title
-	}
-	return transfer.TextData(payload)
+	return transfer.TextData(primaryCopyText(item))
 }
 
 func makeTransferDataForGroup(group core.ItemGroup) transfer.Data {

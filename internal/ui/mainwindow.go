@@ -45,8 +45,12 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 
 				// 画布主体
 				ui.Box(c).Grow(1).MinWidth(0).FillWidth().Background(ColorWhite).Children(func() {
-					if a.store.IsLibraryDisconnected {
+					if a.view.IsSettingsOpen {
+						a.renderSettingsView(c)
+					} else if a.store.IsLibraryDisconnected {
 						a.renderDisconnectedFallback(c)
+					} else if a.view.ShouldRenderFeed(a.store) {
+						a.renderFeedView(c)
 					} else {
 						a.renderMasonryGrid(c)
 					}
@@ -70,8 +74,8 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 				})
 			})
 
-			// 右侧悬浮轻检查器
-			if a.view.IsInspectorVisible {
+			// 右侧悬浮轻检查器（设置页打开时隐藏，留出充足呼吸宽度）
+			if a.view.IsInspectorVisible && !a.view.IsSettingsOpen {
 				a.renderInspector(c)
 			}
 		})
@@ -105,11 +109,13 @@ func (a *AppController) handleMainWindowShortcuts(c *ui.Context) {
 			a.view.QuickLookItemID = ""
 		} else if a.isQuickNoteModalOpen {
 			a.isQuickNoteModalOpen = false
+		} else if a.view.IsSettingsOpen {
+			a.view.IsSettingsOpen = false
 		}
 	}
 
-	// Space / I / Cmd+V 仅在焦点不在文本输入控件时触发，严禁干扰正常打字
-	if !c.FocusTakesText() {
+	// Space / I / Cmd+V 仅在焦点不在文本输入控件且未打开设置页时触发，严禁干扰正常打字
+	if !c.FocusTakesText() && !a.view.IsSettingsOpen {
 		if c.Shortcut(0, ui.KeySpace) {
 			if a.view.QuickLookItemID != "" {
 				a.view.QuickLookItemID = ""
@@ -177,11 +183,15 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 			})
 		})
 
-		// 中段可滚动导航（全部 / 未打标 / 类型 / 标签）
+		// 中段可滚动导航（素材库 / 收藏夹与动态平台子项 / 未打标 / 类型 / 标签）
 		ui.Scroll(c.Key("sidebar-scroll")).Grow(1).FillWidth().Scrollbars(false).Children(func() {
 			ui.Column(c).FillWidth().Gap(14).Children(func() {
 				ui.Column(c).FillWidth().Gap(2).Children(func() {
-					a.renderSidebarRow(c, "all", "⊞", "全部", a.view.TotalCount(a.store), core.SidebarFilter{Kind: core.FilterAll})
+					a.renderSidebarRow(c, "materials", "⊞", "素材库", a.view.MaterialsCount(a.store), core.SidebarFilter{Kind: core.FilterMaterials})
+					a.renderSidebarRow(c, "collections", "◈", "收藏夹", a.view.CollectionsCount(a.store), core.SidebarFilter{Kind: core.FilterCollections})
+					for _, pc := range a.view.CollectionPlatformCounts(a.store) {
+						a.renderSidebarPlatformRow(c, pc)
+					}
 					a.renderSidebarRow(c, "untagged", "○", "未打标", a.view.UntaggedCount(a.store), core.SidebarFilter{Kind: core.FilterUntagged})
 				})
 
@@ -218,7 +228,7 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 			})
 		})
 
-		// 底部快捷操作：顶部快捷栏开关 + 重新扫描
+		// 底部快捷操作：顶部快捷栏开关 + 重新扫描 + 设置
 		ui.Box(c).FillWidth().Height(1).Background(ColorSidebarDivider)
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
 			notchBtn := ui.Row(c.Key("toggle-notch-btn")).FillWidth().Padding(6, 9).Gap(6).AlignItems(ui.Center).
@@ -245,12 +255,32 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 				ui.Text(c, "↻").FontSize(11.5).Bold().TextColor(ColorTeal)
 				ui.Text(c, "重新扫描").FontSize(11.5).Bold().TextColor(ColorTextPrimary).NoWrap()
 			})
+
+			setBg := ColorWhite
+			setBdr := ColorInputBorder
+			setIconC := ColorAccent
+			setTextC := ColorTextPrimary
+			if a.view.IsSettingsOpen {
+				setBg = ColorAccentSoft
+				setBdr = ColorAccent
+				setTextC = ColorAccent
+			}
+			settingsBtn := ui.Row(c.Key("open-settings-btn")).FillWidth().Padding(6, 9).Gap(6).AlignItems(ui.Center).
+				Radius(7).Background(setBg).Border(1, setBdr).Cursor(ui.CursorPointer).
+				Tooltip("配置 AI 标题摘要、浏览器扩展与资产库")
+			if settingsBtn.Clicked() {
+				a.openSettingsView("")
+			}
+			settingsBtn.Children(func() {
+				ui.Text(c, "⚙").FontSize(11.5).Bold().TextColor(setIconC)
+				ui.Text(c, "设置").FontSize(11.5).Bold().TextColor(setTextC).NoWrap()
+			})
 		})
 	})
 }
 
 func (a *AppController) renderSidebarRow(c *ui.Context, key, icon, title string, count int, filter core.SidebarFilter) {
-	selected := a.view.SidebarFilter == filter
+	selected := !a.view.IsSettingsOpen && a.view.SidebarFilter == filter
 	bg := ui.Transparent
 	textC := ColorTextSecondary
 	iconC := ColorMuted
@@ -268,6 +298,8 @@ func (a *AppController) renderSidebarRow(c *ui.Context, key, icon, title string,
 	}
 	if row.Clicked() {
 		a.view.SidebarFilter = filter
+		a.view.IsSettingsOpen = false
+		a.view.SyncSelectionAfterReload(a.store)
 	}
 	row.Children(func() {
 		ui.Text(c, icon).FontSize(11).TextColor(iconC).Width(13)
@@ -279,9 +311,63 @@ func (a *AppController) renderSidebarRow(c *ui.Context, key, icon, title string,
 	})
 }
 
+// renderSidebarPlatformRow 渲染「收藏夹」下方缩进的动态平台子项（只展示库里已有数据的平台）。
+func (a *AppController) renderSidebarPlatformRow(c *ui.Context, pc core.PlatformCount) {
+	filter := core.SidebarFilter{Kind: core.FilterCollections, Platform: pc.Platform}
+	selected := !a.view.IsSettingsOpen && a.view.SidebarFilter == filter
+	bg := ui.Transparent
+	textC := ColorTextSecondary
+	dotC := ColorTextLight
+	cntC := ColorTextLight
+	if selected {
+		bg = ColorActiveRow
+		textC = ColorInk
+		dotC = ColorAccent
+		cntC = ColorAccent
+	}
+	row := ui.Row(c.Key("srow-platform-"+pc.Platform)).FillWidth().Height(25).Padding(0, 8, 0, 22).Gap(6).AlignItems(ui.Center).
+		Radius(7).Background(bg).Cursor(ui.CursorPointer)
+	if !selected && row.Hovered() {
+		row.Background(ColorSoft)
+	}
+	if row.Clicked() {
+		a.view.SidebarFilter = filter
+		a.view.IsSettingsOpen = false
+		a.view.SyncSelectionAfterReload(a.store)
+	}
+	row.Children(func() {
+		ui.Text(c, "·").FontSize(12).Bold().TextColor(dotC).Width(10)
+		t := ui.Text(c, pc.DisplayName).FontSize(12).TextColor(textC).Grow(1).NoWrap()
+		if selected {
+			t.Bold()
+		}
+		ui.Text(c, fmt.Sprintf("%d", pc.Count)).FontSize(10.5).TextColor(cntC)
+	})
+}
+
 // MARK: - 顶部工具栏（52 pt）
 
 func (a *AppController) renderMainToolbar(c *ui.Context) {
+	if a.view.IsSettingsOpen {
+		ui.Row(c).FillWidth().Height(ToolbarHeight).Padding(0, 16).Gap(10).AlignItems(ui.Center).
+			Background(ColorSurface).DragWindow().Children(func() {
+			a.renderToolbarIconBtn(c, "fold-side", "◧", false, 28, "收起或展开侧边栏", func() {
+				a.view.IsSidebarCollapsed = !a.view.IsSidebarCollapsed
+			})
+			ui.Text(c, "设置").FontSize(14).Bold().TextColor(ColorInk).NoWrap()
+			ui.Box(c).Grow(1).MinWidth(0)
+			backBtn := ui.Box(c.Key("settings-back-btn")).Shrink(0).Padding(6, 14).Radius(8).
+				Background(ColorSoft).Border(1, ColorLine).Cursor(ui.CursorPointer)
+			if backBtn.Clicked() {
+				a.view.IsSettingsOpen = false
+			}
+			backBtn.Children(func() {
+				ui.Text(c, "返回").FontSize(12).Bold().TextColor(ColorInk).NoWrap()
+			})
+		})
+		return
+	}
+
 	winW, _ := c.Size()
 	canvasW := winW
 	if !a.view.IsSidebarCollapsed {
@@ -389,8 +475,17 @@ func (a *AppController) renderToolbarIconBtn(c *ui.Context, key, label string, a
 
 func (a *AppController) currentViewTitle() string {
 	switch a.view.SidebarFilter.Kind {
+	case core.FilterMaterials:
+		return "素材库"
+	case core.FilterCollections:
+		if p := strings.TrimSpace(a.view.SidebarFilter.Platform); p != "" {
+			if spec, ok := core.PlatformInfo(p); ok && spec.DisplayName != "" {
+				return "收藏夹 · " + spec.DisplayName
+			}
+		}
+		return "收藏夹"
 	case core.FilterAll:
-		return "全部"
+		return "素材库"
 	case core.FilterUntagged:
 		return "未打标"
 	case core.FilterByKind:
@@ -398,7 +493,7 @@ func (a *AppController) currentViewTitle() string {
 	case core.FilterByTag:
 		return "#" + a.view.SidebarFilter.Tag
 	default:
-		return "全部"
+		return "素材库"
 	}
 }
 
@@ -686,24 +781,83 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group core.ItemGroup, c
 }
 
 func (a *AppController) renderEmptyCanvas(c *ui.Context) {
-	isFilteredEmpty := a.view.TotalCount(a.store) > 0 && (a.view.SearchQuery != "" || a.view.SidebarFilter.Kind != core.FilterAll)
+	hasSearch := strings.TrimSpace(a.view.SearchQuery) != ""
+	isCollectionsView := a.view.SidebarFilter.Kind == core.FilterCollections
+	isFilteredEmpty := a.view.TotalCount(a.store) > 0 && (hasSearch || a.view.SidebarFilter.Kind != core.FilterMaterials)
+
 	ui.Column(c).Fill().Center().Gap(12).Padding(32).Children(func() {
-		if isFilteredEmpty {
-			title := "当前分类下还没有内容"
-			if a.view.SearchQuery != "" {
-				title = fmt.Sprintf("没有找到匹配「%s」的内容", a.view.SearchQuery)
-			}
-			ui.Text(c, title).FontSize(15).Bold().TextColor(ColorTextPrimary)
+		switch {
+		case hasSearch:
+			ui.Text(c, fmt.Sprintf("没有找到匹配「%s」的内容", a.view.SearchQuery)).FontSize(15).Bold().TextColor(ColorTextPrimary)
 			ui.Text(c, "可搜标题、备注、标签、网址和图中文字").FontSize(12.5).TextColor(ColorTextMuted)
-			btn := ui.Box(c.Key("clear-filter")).Padding(7, 14).Radius(8).Background(ColorInputBg).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				if target, label, cnt := a.view.CrossSectionSearchHint(a.store); cnt > 0 {
+					crossBtn := ui.Box(c.Key("cross-section-hint")).Padding(7, 14).Radius(8).
+						Background(ColorAccent).Cursor(ui.CursorPointer)
+					if crossBtn.Clicked() {
+						a.view.SidebarFilter = target
+					}
+					crossBtn.Children(func() {
+						ui.Text(c, fmt.Sprintf("在「%s」找到 %d 条结果 · 去查看", label, cnt)).
+							FontSize(12).Bold().TextColor(ColorSurface).NoWrap()
+					})
+				}
+				btn := ui.Box(c.Key("clear-filter")).Padding(7, 14).Radius(8).
+					Background(ColorInputBg).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
+				if btn.Clicked() {
+					a.view.SearchQuery = ""
+					a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
+				}
+				btn.Children(func() {
+					ui.Text(c, "清空筛选").FontSize(12).Bold().TextColor(ColorTextPrimary).NoWrap()
+				})
+			})
+
+		case isCollectionsView:
+			title := "收藏夹里还没有帖子"
+			if p := strings.TrimSpace(a.view.SidebarFilter.Platform); p != "" {
+				if spec, ok := core.PlatformInfo(p); ok && spec.DisplayName != "" {
+					title = fmt.Sprintf("「%s」下还没有收藏帖子", spec.DisplayName)
+				}
+			}
+			ui.Text(c, title).FontSize(15.5).Bold().TextColor(ColorTextPrimary)
+			ui.Text(c, "用浏览器扩展同步 X 书签，或剪藏 X、抖音、B站、YouTube、知乎的帖子链接，就会自动收进这里。").
+				FontSize(12.5).LineHeight(1.45).Wrap().MaxWidth(420).TextAlign(ui.Center).TextColor(ColorTextMuted)
+			ui.Row(c).Gap(10).Children(func() {
+				bridgeBtn := ui.Box(c.Key("empty-open-bridge")).Padding(8, 14).Radius(8).
+					Background(ColorAccent).Cursor(ui.CursorPointer)
+				if bridgeBtn.Clicked() {
+					a.openSettingsView(SettingsSectionBridge)
+				}
+				bridgeBtn.Children(func() {
+					ui.Text(c, "查看扩展桥接设置").FontSize(12).Bold().TextColor(ColorSurface).NoWrap()
+				})
+
+				backMat := ui.Box(c.Key("empty-back-materials")).Padding(8, 14).Radius(8).
+					Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
+				if backMat.Clicked() {
+					a.view.SearchQuery = ""
+					a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
+				}
+				backMat.Children(func() {
+					ui.Text(c, "回到素材库").FontSize(12).TextColor(ColorTextPrimary).NoWrap()
+				})
+			})
+
+		case isFilteredEmpty:
+			ui.Text(c, "当前分类下还没有内容").FontSize(15).Bold().TextColor(ColorTextPrimary)
+			ui.Text(c, "可切换其他分类，或清空筛选回到素材库").FontSize(12.5).TextColor(ColorTextMuted)
+			btn := ui.Box(c.Key("clear-filter")).Padding(7, 14).Radius(8).
+				Background(ColorInputBg).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 			if btn.Clicked() {
 				a.view.SearchQuery = ""
-				a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterAll}
+				a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
 			}
 			btn.Children(func() {
 				ui.Text(c, "清空筛选").FontSize(12).Bold().TextColor(ColorTextPrimary)
 			})
-		} else {
+
+		default:
 			ui.Text(c, "这里还是空的").FontSize(15.5).Bold().TextColor(ColorTextPrimary)
 			ui.Text(c, "拖入图片、文件，或按 ⌘V 直接粘贴").
 				FontSize(12.5).Wrap().MaxWidth(380).TextAlign(ui.Center).TextColor(ColorTextMuted)
@@ -1001,6 +1155,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							ui.Text(c, "标题").FontSize(11).Bold().TextColor(ColorTextMuted)
 							tIn := ui.TextInput(c.Key("insp-title-"+group.Key), &a.inspTitleDraft).
 								FontSize(12.5).Bold().FillWidth()
+							a.inspTitleFocused = tIn.Focused()
 							if tIn.Changed() {
 								a.store.UpdateGroupTitle(cover.ID, a.inspTitleDraft)
 							}
@@ -1700,10 +1855,12 @@ func (a *AppController) renderQuickNoteModal(c *ui.Context) {
 
 				save := ui.Box(c.Key("qn-save")).Padding(7, 14).Radius(8).Background(ColorTeal).Cursor(ui.CursorPointer)
 				if save.Clicked() {
-					if a.store.IngestTextOrURL(a.quickNoteModalDraft, false) != nil {
+					if created := a.store.IngestTextOrURL(a.quickNoteModalDraft, false); created != nil {
+						a.afterIngest(created, false)
 						a.isQuickNoteModalOpen = false
 						a.quickNoteModalDraft = ""
 						a.invalidateAll()
+						a.pumpAISummary()
 					}
 				}
 				save.Children(func() { ui.Text(c, "保存").FontSize(12).Bold().TextColor(ColorWhite) })

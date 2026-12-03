@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -152,6 +153,17 @@ type LibraryStore struct {
 	itemRevisions   map[string]int64
 	// thumbInflight 记录当前正在生成中的缩略图任务版本，用于判定回传结果是否仍属于本次领取。
 	thumbInflight map[string]int64
+
+	// 视频帖轻封面图下载器：由 UI 层注入（复用 bridge.ImageFetcher 的安全校验），避免 core 反向依赖 bridge。
+	posterFetcher PosterFetchFunc
+
+	// AI 标题摘要：配置路径、可注入客户端、代号、当前补生成批次组键集合与补生成进度（队列状态以 external_meta 为准，零新建表）。
+	aiConfigPath string
+	aiClient     AIClient
+	aiMu         sync.Mutex
+	aiGeneration int64
+	aiBatchKeys  map[string]bool
+	aiProgress   AISummaryProgress
 }
 
 // NewLibraryStore 初始化状态仓库（不再有示例体验库入口）。
@@ -164,6 +176,8 @@ func NewLibraryStore() *LibraryStore {
 		ocrTimeout:           30 * time.Second,
 		itemRevisions:        make(map[string]int64),
 		thumbInflight:        make(map[string]int64),
+		// AI 队列代号从 1 起：0 作为「没有代号」的零值，永远不会被当成有效领取
+		aiGeneration: 1,
 	}
 }
 
@@ -296,6 +310,8 @@ func (s *LibraryStore) RestoreLastLibrary() LaunchRestoreOutcome {
 func (s *LibraryStore) enterDisconnectedState(loc LibraryLocation) {
 	s.clearDeleteUndoState()
 	s.closeDatabaseQuietly()
+	// 库失联：在飞的 AI 标题结果必须全部作废，进度立即结束，不能永久卡在「生成中」
+	s.invalidateAISummaryGeneration()
 	s.baseItems = nil
 	s.invalidateSearchCache()
 	s.CorruptState = DatabaseCorruptState{}
@@ -569,9 +585,20 @@ func (s *LibraryStore) matchesSidebarFilter(item AssetItem, filter SidebarFilter
 	case FilterUntagged:
 		return item.IsUntagged()
 	case FilterByKind:
-		return item.Kind == filter.AssetKind
+		// 类型筛选只统计 / 筛选素材库：收藏夹帖子走统一的帖子流，不参与类型分类
+		return !IsCollectionItem(item) && item.Kind == filter.AssetKind
 	case FilterByTag:
 		return slices.Contains(item.Tags, filter.Tag)
+	case FilterMaterials:
+		return !IsCollectionItem(item)
+	case FilterCollections:
+		if !IsCollectionItem(item) {
+			return false
+		}
+		if platform := strings.TrimSpace(filter.Platform); platform != "" {
+			return PlatformForItem(item) == platform
+		}
+		return true
 	default:
 		return true
 	}
@@ -741,6 +768,10 @@ func (s *LibraryStore) openDatabase() error {
 	// 可写打开成功：上次进程遗留的 processing 任务放回 pending（队列以 SQLite 为准，失败时方法自带横幅提示）
 	s.ResetInterruptedOCR()
 	s.ResetInterruptedThumb()
+	// AI 标题摘要队列同样以 external_meta 为准：上次进程留下的 processing 收回收待领取
+	if err := s.ResetInterruptedAISummary(); err != nil {
+		s.notifyMain(NoticeError, fmt.Sprintf("%v（AI 标题摘要队列可能停滞）", err))
+	}
 	return nil
 }
 
@@ -803,6 +834,9 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 	}
 	loc := *s.CurrentLocation
 	s.invalidateSearchCache()
+	// 只读打开同样是换库状态：推进 AI 队列代号并停止补生成进度，
+	// 否则写库模式下领取的 processing 任务会永久失去领取机会。
+	s.invalidateAISummaryGeneration()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -840,11 +874,15 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 // Close 关闭库：执行 WAL checkpoint、关闭连接并清空本次会话的撤回状态。
 func (s *LibraryStore) Close() {
 	s.clearDeleteUndoState()
+	// 关库要推进 AI 队列代号并结束进度：在飞结果一律作废，不把「生成中」留在界面
+	s.invalidateAISummaryGeneration()
 	s.closeDatabaseQuietly()
 }
 
 // closeDatabaseQuietly 关闭数据库连接；退出前尽力 checkpoint，失败时如实返回错误信息到横幅。
 func (s *LibraryStore) closeDatabaseQuietly() {
+	// 切库 / 关闭 / 失联都要推进 AI 队列代号：上一份库的在飞结果绝不能写到下一份库
+	s.invalidateAISummaryGeneration()
 	if s.db == nil {
 		return
 	}
@@ -1069,6 +1107,10 @@ func (s *LibraryStore) insertItemRecord(rec itemRecord) (AssetItem, error) {
 	s.bumpItemRevision(saved.ID)
 	s.baseItems = append([]AssetItem{saved}, s.baseItems...)
 	s.invalidateSearchCache()
+	// 手粘的 x.com / b23.tv 之类链接同样归收藏夹：AI 开启时一并入队（自动判别归属，普通素材库条目零操作）
+	if IsCollectionItem(saved) {
+		s.EnqueueNewCollectionAISummary([]string{saved.ID})
+	}
 	return saved, nil
 }
 
@@ -1240,6 +1282,16 @@ func (s *LibraryStore) decorateLoadedItem(item *AssetItem) {
 	if item.OCR.Kind == "" {
 		item.OCR.Kind = OCRStatusNotApplicable
 	}
+	if item.Kind != AssetKindLink {
+		return
+	}
+	// 链接条目只有「视频帖轻封面图」一类缩略图：没有合法封面图地址就不适用，绝不展示脏路径。
+	if strings.TrimSpace(item.ExternalPosterURL) == "" {
+		item.ThumbStatus = OCRStatusNotApplicable
+		item.ThumbPath = ""
+		return
+	}
+	item.ThumbPath = thumbDisplayPath(s.CurrentLocation, *item, item.ThumbStatus)
 }
 
 // IngestTextOrURL 收容纯文本、Prompt 或 http/https 网页链接；空白直接拒绝。
@@ -1364,6 +1416,7 @@ func (s *LibraryStore) reportStoreError(err error, fromNotch bool) {
 // MARK: - 编辑、重连、删除与撤回
 
 // UpdateTitle 更新标题并同步落库（含 FTS 索引重建）。
+// 收藏夹 / X 帖子的手改标题同时加锁（external_meta.title_locked），AI 摘要队列此后永不覆盖它。
 func (s *LibraryStore) UpdateTitle(id, title string) {
 	trimmed := strings.TrimSpace(title)
 	if trimmed == "" {
@@ -1371,6 +1424,9 @@ func (s *LibraryStore) UpdateTitle(id, title string) {
 	}
 	s.mutateItem(id, func(item *AssetItem) {
 		item.Title = trimmed
+		if IsCollectionItem(*item) || IsXPostItem(*item) {
+			item.TitleLocked = true
+		}
 	})
 }
 
@@ -1410,10 +1466,26 @@ func (s *LibraryStore) UpdateNote(id, note string) {
 }
 
 // UpdateSourceURL 更新来源 URL 并同步落库。
+// 来源地址是视频帖封面图任务的入参（PosterReferer）与任务判定依据：改地址必须推进条目版本，
+// 让仍在途的旧地址下载结果被判定为过期快照并重新排队。
 func (s *LibraryStore) UpdateSourceURL(id, rawURL string) {
+	trimmed := strings.TrimSpace(rawURL)
 	s.mutateItem(id, func(item *AssetItem) {
-		item.SourceURL = strings.TrimSpace(rawURL)
+		item.SourceURL = trimmed
 	})
+	if current, ok := s.itemByID(id); ok && strings.TrimSpace(current.SourceURL) == trimmed {
+		s.bumpItemRevision(id)
+	}
+}
+
+// itemByID 按条目 ID 取内存条目副本。
+func (s *LibraryStore) itemByID(id string) (AssetItem, bool) {
+	for i := range s.baseItems {
+		if s.baseItems[i].ID == id {
+			return s.baseItems[i], true
+		}
+	}
+	return AssetItem{}, false
 }
 
 // AddTag 为条目追加标签并同步落库（大小写不敏感去重）。

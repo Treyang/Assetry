@@ -109,14 +109,15 @@ func (d *dbStore) updateItemMutable(ctx context.Context, item AssetItem) error {
 			Args: []any{item.Title, nullableString(item.Note), nullableString(item.SourceURL), updatedAtMs, id},
 		})
 	}
-	// 旧库 X 帖子首次写个人备注时，把已保全的 ExternalPostText/引用回填进 external_meta（零迁移、原帖永不丢）
-	if IsXPostItem(item) && strings.TrimSpace(item.ExternalPostText) != "" {
-		if mergedMeta, changed, metaErr := d.mergeLegacyPostMetaIfMissing(ctx, id, item); metaErr == nil && changed {
-			stmts = append(stmts, sqlite.Statement{
-				SQL:  `UPDATE items SET external_meta = ? WHERE id = ?`,
-				Args: []any{mergedMeta, id},
-			})
-		}
+	// 旧库 X 帖子首次写个人备注时，把已保全的 ExternalPostText/引用回填进 external_meta（零迁移、原帖永不丢）；
+	// 同时把手改标题的 title_locked 锁一并合入。两处都只改 external_meta，合并成一次读取、一条 UPDATE。
+	if mergedMeta, changed, metaErr := d.buildItemMetaUpdates(ctx, id, item); metaErr != nil {
+		return fmt.Errorf("合并外部元信息失败: %w", metaErr)
+	} else if changed {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `UPDATE items SET external_meta = ? WHERE id = ?`,
+			Args: []any{mergedMeta, id},
+		})
 	}
 	stmts = append(stmts,
 		sqlite.Statement{SQL: `DELETE FROM item_tags WHERE item_id = ?`, Args: []any{id}},
@@ -149,9 +150,37 @@ func (d *dbStore) queryItemBody(ctx context.Context, id int64) (string, error) {
 	return "", nil
 }
 
-// mergeLegacyPostMetaIfMissing 在旧库 X 帖子的 external_meta 尚未保存 text 时，
-// 把已从旧 Note 保全出的原帖正文与引用合并回 external_meta JSON（严守 16KB 预算），防止写备注覆盖原帖正文。
-func (d *dbStore) mergeLegacyPostMetaIfMissing(ctx context.Context, id int64, item AssetItem) (string, bool, error) {
+// decodeExistingExternalMeta 解析数据库里已有的 external_meta，返回可安全改写的字段集合。
+// 空值 / 纯空白视为「还没有元信息」（返回空 map）；非空却不是合法 JSON 对象时返回错误：
+// 这类列无法安全合并，绝不能重置成空 map 后整块重写（那会把 title_locked 等已有字段抹掉）。
+func decodeExistingExternalMeta(rawMeta string) (map[string]any, error) {
+	trimmed := strings.TrimSpace(rawMeta)
+	if trimmed == "" {
+		return map[string]any{}, nil
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(trimmed), &decoded); err != nil {
+		return nil, fmt.Errorf("已有外部元信息不是合法 JSON（已中止写入，未做任何改动）: %w", err)
+	}
+	meta, ok := decoded.(map[string]any)
+	if !ok || meta == nil {
+		return nil, fmt.Errorf("已有外部元信息不是 JSON 对象（已中止写入，未做任何改动）")
+	}
+	return meta, nil
+}
+
+// buildItemMetaUpdates 在写条目的同一事务里准备 external_meta 的合并结果（零结构变更）：
+//   - 手改标题加锁：条目属于收藏夹（含 X 帖子）时写入 title_locked = true，AI 摘要永不覆盖；
+//   - 旧库 X 帖子保底：external_meta 尚未保存原帖正文时，把已从旧 Note 保全出的正文与引用回填，
+//     防止写个人备注把原帖正文弄丢。
+//
+// 返回 (合并后的 JSON, 是否需要更新, 错误)；两处都不需要改动时返回空串与 false。
+func (d *dbStore) buildItemMetaUpdates(ctx context.Context, id int64, item AssetItem) (string, bool, error) {
+	needLock := item.TitleLocked && (IsCollectionItem(item) || IsXPostItem(item))
+	needLegacy := IsXPostItem(item) && strings.TrimSpace(item.ExternalPostText) != ""
+	if !needLock && !needLegacy {
+		return "", false, nil
+	}
 	rows, err := d.db.Query(ctx, `SELECT COALESCE(external_meta, '') FROM items WHERE id = ?`, id)
 	if err != nil {
 		return "", false, err
@@ -160,41 +189,56 @@ func (d *dbStore) mergeLegacyPostMetaIfMissing(ctx context.Context, id int64, it
 	if len(rows.Values) > 0 && len(rows.Values[0]) > 0 {
 		rawMeta, _ = rows.Values[0][0].(string)
 	}
-	meta := map[string]any{}
-	if trimmed := strings.TrimSpace(rawMeta); trimmed != "" {
-		if err := json.Unmarshal([]byte(trimmed), &meta); err != nil {
-			meta = map[string]any{}
+	meta, err := decodeExistingExternalMeta(rawMeta)
+	if err != nil {
+		return "", false, fmt.Errorf("条目 %s 的 %w", dbItemID(id), err)
+	}
+	changed := false
+
+	if needLegacy {
+		existingText, _ := meta["text"].(string)
+		if strings.TrimSpace(existingText) == "" {
+			meta["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(item.ExternalPostText)), 8000)
+			if item.ExternalAuthorName != "" {
+				if _, exists := meta["author_name"]; !exists {
+					meta["author_name"] = item.ExternalAuthorName
+				}
+			}
+			if item.ExternalAuthorHandle != "" {
+				if _, exists := meta["author_handle"]; !exists {
+					meta["author_handle"] = item.ExternalAuthorHandle
+				}
+			}
+			if item.ExternalQuotedText != "" || item.ExternalQuotedAuthor != "" || item.ExternalQuotedURL != "" {
+				q, _ := meta["quoted_tweet"].(map[string]any)
+				if q == nil {
+					q = map[string]any{}
+				}
+				if existingQT, _ := q["text"].(string); strings.TrimSpace(existingQT) == "" && item.ExternalQuotedText != "" {
+					q["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(item.ExternalQuotedText)), 2000)
+				}
+				if _, exists := q["author_name"]; !exists && item.ExternalQuotedAuthor != "" {
+					q["author_name"] = item.ExternalQuotedAuthor
+				}
+				if _, exists := q["url"]; !exists && item.ExternalQuotedURL != "" {
+					q["url"] = item.ExternalQuotedURL
+				}
+				meta["quoted_tweet"] = q
+			}
+			changed = true
 		}
 	}
-	if existingText, ok := meta["text"].(string); ok && strings.TrimSpace(existingText) != "" {
+
+	if needLock {
+		locked, _ := meta["title_locked"].(bool)
+		if !locked {
+			meta["title_locked"] = true
+			changed = true
+		}
+	}
+
+	if !changed {
 		return "", false, nil
-	}
-	meta["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(item.ExternalPostText)), 8000)
-	if item.ExternalAuthorName != "" {
-		if _, exists := meta["author_name"]; !exists {
-			meta["author_name"] = item.ExternalAuthorName
-		}
-	}
-	if item.ExternalAuthorHandle != "" {
-		if _, exists := meta["author_handle"]; !exists {
-			meta["author_handle"] = item.ExternalAuthorHandle
-		}
-	}
-	if item.ExternalQuotedText != "" || item.ExternalQuotedAuthor != "" || item.ExternalQuotedURL != "" {
-		q, _ := meta["quoted_tweet"].(map[string]any)
-		if q == nil {
-			q = map[string]any{}
-		}
-		if existingQT, _ := q["text"].(string); strings.TrimSpace(existingQT) == "" && item.ExternalQuotedText != "" {
-			q["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(item.ExternalQuotedText)), 2000)
-		}
-		if _, exists := q["author_name"]; !exists && item.ExternalQuotedAuthor != "" {
-			q["author_name"] = item.ExternalQuotedAuthor
-		}
-		if _, exists := q["url"]; !exists && item.ExternalQuotedURL != "" {
-			q["url"] = item.ExternalQuotedURL
-		}
-		meta["quoted_tweet"] = q
 	}
 	encoded, err := encodeExternalMeta(meta)
 	if err != nil {
@@ -443,7 +487,13 @@ func fillItemFilePath(item *AssetItem, row []any, loc LibraryLocation) {
 		item.Ext = ext
 	}
 	if relPath == "" {
-		// link/note/测试夹具：不落文件，也就不进缩略图队列
+		if item.Kind == AssetKindLink {
+			// 链接条目只有「视频帖轻封面图」这一种缩略图：是否适用由 external_meta 的 poster_url 决定，
+			// 这里只保留数据库里的真实 thumb_status，展示路径交给 decorateLoadedItem 在外部事实回填后计算。
+			item.ThumbPath = ""
+			return
+		}
+		// note/测试夹具：不落文件，也就不进缩略图队列
 		item.ThumbStatus = OCRStatusNotApplicable
 		item.ThumbPath = ""
 		return
@@ -535,6 +585,15 @@ func (d *dbStore) attachTagsAndOCR(ctx context.Context, items []AssetItem, scope
 		}
 	}
 	return nil
+}
+
+// itemThumbStatusForInsert 决定落库时写入的 thumb_status：未显式指定时按 not_applicable 处理
+// （真正适用的图片 / 视频文件在入库前已置 pending）。
+func itemThumbStatusForInsert(item AssetItem) OCRStatusKind {
+	if item.ThumbStatus == "" {
+		return OCRStatusNotApplicable
+	}
+	return item.ThumbStatus
 }
 
 // parseDBID 从条目 ID 解析数字主键（itemDBID 的别名语义，负值表示无效）。

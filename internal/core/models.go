@@ -205,6 +205,18 @@ type AssetItem struct {
 	ExternalQuotedURL    string
 	ExternalPublishedAt  string
 	ExternalAltText      string
+
+	// 以下为 external_meta 派生的收藏夹只读事实字段（同样零结构变更、纯内存派生）：
+	// ExternalPosterURL 是视频帖 / 动图帖的轻封面图地址（顶层 poster_url 或 media_items[0].poster_url）。
+	ExternalPosterURL string
+	// TitleLocked 表示用户手改过标题：置位后 AI 标题摘要永不覆盖，重开库依然有效。
+	TitleLocked bool
+	// AITitleStatus 是 AI 标题摘要状态（空 / pending / processing / ready / failed）。
+	AITitleStatus string
+	// AITitleModel 是成功生成该标题时使用的模型名。
+	AITitleModel string
+	// AITitleError 是最近一次 AI 标题摘要失败的中文原因（绝不含明文 api_key）。
+	AITitleError string
 }
 
 // IsUntagged 判断条目是否尚未归类任何标签。
@@ -220,6 +232,10 @@ const (
 	FilterUntagged
 	FilterByKind
 	FilterByTag
+	// FilterMaterials 只筛选素材库（本机文件、普通网页剪藏），即不属于任何外部平台的条目。
+	FilterMaterials
+	// FilterCollections 只筛选收藏夹（外部内容平台帖子）；Platform 非空时再按平台收敛。
+	FilterCollections
 )
 
 // SidebarFilter 表示一次查询使用的筛选条件。
@@ -227,6 +243,8 @@ type SidebarFilter struct {
 	Kind      SidebarFilterKind
 	AssetKind AssetKind
 	Tag       string
+	// Platform 只在 FilterCollections 下生效：非空表示只看该平台（如 "x"），空串表示全部平台。
+	Platform string
 }
 
 // ItemQuery 是一次条目查询的显式参数；搜索词、筛选与未打标开关由界面保存后传入。
