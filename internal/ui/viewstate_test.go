@@ -516,12 +516,18 @@ func TestViewStateGroupProjectionAndSidebarCounts(t *testing.T) {
 		}
 	}
 
-	// 4. 侧栏计数按组去重：4 图推文只计 1 组
+	// 4. 侧栏计数按组去重：4 图推文只计 1 组且归属收藏夹；素材库含 1 条笔记 + 1 张单图
 	if got := ctrl.view.TotalCount(ctrl.store); got != 3 {
 		t.Fatalf("TotalCount 应按组去重为 3: got=%d", got)
 	}
-	if got := ctrl.view.CountForKind(ctrl.store, core.AssetKindImage); got != 2 {
-		t.Fatalf("图片类型计数应为 2 组（1 组推文 + 1 张单图）: got=%d", got)
+	if got := ctrl.view.MaterialsCount(ctrl.store); got != 2 {
+		t.Fatalf("MaterialsCount 应为 2（1 条笔记 + 1 张单图）: got=%d", got)
+	}
+	if got := ctrl.view.CollectionsCount(ctrl.store); got != 1 {
+		t.Fatalf("CollectionsCount 应为 1（4 图推文按组计 1）: got=%d", got)
+	}
+	if got := ctrl.view.CountForKind(ctrl.store, core.AssetKindImage); got != 1 {
+		t.Fatalf("图片类型计数应只统计素材库为 1（不含收藏夹推文）: got=%d", got)
 	}
 	if got := ctrl.view.CountForKind(ctrl.store, core.AssetKindNote); got != 1 {
 		t.Fatalf("笔记类型计数应为 1: got=%d", got)
@@ -543,7 +549,8 @@ func TestViewStateGroupProjectionAndSidebarCounts(t *testing.T) {
 		t.Fatalf("AllTagsWithCounts 缺少 x-bookmark: %+v", tagCounts)
 	}
 
-	// 5. 搜第 3 张图 OCR 文字命中完整 4 图组（保留 4 成员而非残缺 1/1）
+	// 5. 在收藏夹搜第 3 张图 OCR 文字命中完整 4 图组（保留 4 成员而非残缺 1/1）
+	ctrl.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
 	ctrl.view.SearchQuery = "火星基地视觉规范"
 	fg := ctrl.view.FilteredGroups(ctrl.store)
 	if len(fg) != 1 {

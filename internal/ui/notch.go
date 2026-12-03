@@ -478,7 +478,12 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 					}, transfer.DragOptions{Operations: transfer.Copy})
 				if card.Clicked() {
 					a.view.SelectedItemID = item.ID
-					a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterAll}
+					a.view.IsSettingsOpen = false
+					if core.IsCollectionGroup(group) {
+						a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+					} else {
+						a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
+					}
 					a.openPrimarySurface()
 				}
 				card.Children(func() {

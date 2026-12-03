@@ -174,9 +174,9 @@ func TestMinWindow860x560SearchAndInspectorPlaceholdersVisible(t *testing.T) {
 	if _, ok := tester.Find("找到 1 项"); ok {
 		t.Error("未搜索时不应在工具栏显示匹配数量")
 	}
-	titleRect, ok := findRectByTextInXRange(tester, "全部", canvasLeft, canvasRight)
+	titleRect, ok := findRectByTextInXRange(tester, "素材库", canvasLeft, canvasRight)
 	if !ok {
-		t.Fatal("最小窗工具栏未找到视图标题「全部」")
+		t.Fatal("最小窗工具栏未找到视图标题「素材库」")
 	}
 	searchInput, ok := findInputByPlaceholder(tester, "搜索标题、标签或图中文字")
 	if !ok {

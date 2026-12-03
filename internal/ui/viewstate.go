@@ -69,6 +69,15 @@ func (m PrototypeAnomalyMode) DisplayName() string {
 	}
 }
 
+// SettingsSectionKind 表示「设置」详情页左侧分类目录的分区标识。
+type SettingsSectionKind string
+
+const (
+	SettingsSectionAI      SettingsSectionKind = "ai"
+	SettingsSectionBridge  SettingsSectionKind = "bridge"
+	SettingsSectionLibrary SettingsSectionKind = "library"
+)
+
 // ViewState 持有全部界面视图状态；core 只接收查询参数并返回结果。
 type ViewState struct {
 	// 主窗与顶部面板的筛选、搜索与选中状态
@@ -80,6 +89,10 @@ type ViewState struct {
 	QuickLookItemID     string
 	IsInspectorVisible  bool
 	IsSidebarCollapsed  bool
+
+	// 设置页状态
+	IsSettingsOpen  bool
+	SettingsSection SettingsSectionKind
 
 	// 提示文案
 	MainBannerToast string
@@ -100,8 +113,9 @@ type ViewState struct {
 // NewViewState 返回与生产启动一致的默认视图状态。
 func NewViewState() *ViewState {
 	return &ViewState{
-		SidebarFilter:        core.SidebarFilter{Kind: core.FilterAll},
+		SidebarFilter:        core.SidebarFilter{Kind: core.FilterMaterials},
 		IsInspectorVisible:   true,
+		SettingsSection:      SettingsSectionAI,
 		NotchState:           NotchPresentationState{Kind: NotchCollapsed},
 		AnomalyMode:          AnomalyNone,
 		relinkedInAnomalyIDs: make(map[string]bool),
@@ -332,6 +346,33 @@ func (v *ViewState) TotalCount(store *core.LibraryStore) int {
 	return len(core.GroupItems(v.Items(store)))
 }
 
+// MaterialsCount 返回素材库（非外部内容平台）按组去重后的卡数。
+func (v *ViewState) MaterialsCount(store *core.LibraryStore) int {
+	n := 0
+	for _, g := range core.GroupItems(v.Items(store)) {
+		if !core.IsCollectionGroup(g) {
+			n++
+		}
+	}
+	return n
+}
+
+// CollectionsCount 返回收藏夹（外部内容平台）按组去重后的卡数。
+func (v *ViewState) CollectionsCount(store *core.LibraryStore) int {
+	n := 0
+	for _, g := range core.GroupItems(v.Items(store)) {
+		if core.IsCollectionGroup(g) {
+			n++
+		}
+	}
+	return n
+}
+
+// CollectionPlatformCounts 返回收藏夹里已有数据的平台及其组卡数（跳过 0 条平台）。
+func (v *ViewState) CollectionPlatformCounts(store *core.LibraryStore) []core.PlatformCount {
+	return core.GroupPlatformCounts(core.GroupItems(v.Items(store)))
+}
+
 // UntaggedCount 返回当前按组去重后的未打标组数（组内任一成员有标签即视为已打标）。
 func (v *ViewState) UntaggedCount(store *core.LibraryStore) int {
 	n := 0
@@ -343,15 +384,68 @@ func (v *ViewState) UntaggedCount(store *core.LibraryStore) int {
 	return n
 }
 
-// CountForKind 返回指定类型的资产组数（按组封面类型计）。
+// CountForKind 返回素材库中指定类型的资产组数（只统计非收藏夹组卡，与 core FilterByKind 口径一致）。
 func (v *ViewState) CountForKind(store *core.LibraryStore, kind core.AssetKind) int {
 	n := 0
 	for _, g := range core.GroupItems(v.Items(store)) {
+		if core.IsCollectionGroup(g) {
+			continue
+		}
 		if g.Cover.Kind == kind {
 			n++
 		}
 	}
 	return n
+}
+
+// ShouldRenderFeed 判断当前中栏是否应渲染横向帖子流：
+//   - 收藏夹（含单平台子类）固定走帖子流；
+//   - 标签 / 未打标筛选下，若命中结果非空且全部为收藏夹帖子也走帖子流；
+//   - 其余一律走瀑布流画廊。
+func (v *ViewState) ShouldRenderFeed(store *core.LibraryStore) bool {
+	if v.SidebarFilter.Kind == core.FilterCollections {
+		return true
+	}
+	if v.SidebarFilter.Kind != core.FilterByTag && v.SidebarFilter.Kind != core.FilterUntagged {
+		return false
+	}
+	groups := v.FilteredGroups(store)
+	if len(groups) == 0 {
+		return false
+	}
+	for _, g := range groups {
+		if !core.IsCollectionGroup(g) {
+			return false
+		}
+	}
+	return true
+}
+
+// CrossSectionSearchHint 在当前分区搜无结果时试查另一分区，命中则返回跨区跳转目标、分区名与组卡数。
+func (v *ViewState) CrossSectionSearchHint(store *core.LibraryStore) (target core.SidebarFilter, label string, count int) {
+	if store == nil || strings.TrimSpace(v.SearchQuery) == "" {
+		return core.SidebarFilter{}, "", 0
+	}
+	if len(v.FilteredGroups(store)) > 0 {
+		return core.SidebarFilter{}, "", 0
+	}
+	var alt core.SidebarFilter
+	switch v.SidebarFilter.Kind {
+	case core.FilterMaterials, core.FilterByKind:
+		alt = core.SidebarFilter{Kind: core.FilterCollections}
+		label = "收藏夹"
+	case core.FilterCollections:
+		alt = core.SidebarFilter{Kind: core.FilterMaterials}
+		label = "素材库"
+	default:
+		return core.SidebarFilter{}, "", 0
+	}
+	hits := store.FilterItems(core.ItemQuery{Text: v.SearchQuery, Filter: alt})
+	groups := v.groupsForFilteredHits(store, v.projectFiltered(store, hits))
+	if len(groups) == 0 {
+		return core.SidebarFilter{}, "", 0
+	}
+	return alt, label, len(groups)
 }
 
 // AllTagsWithCounts 返回当前视图池按组去重后的标签统计（同组多成员共享的标签只计 1 次）。
@@ -524,7 +618,12 @@ func (v *ViewState) DismissOrganizeToast() {
 // AfterIngest 在收容成功后同步选中项、筛选与顶部面板状态。
 func (v *ViewState) AfterIngest(item core.AssetItem, fromNotch bool) {
 	v.SelectedItemID = item.ID
-	v.SidebarFilter = core.SidebarFilter{Kind: core.FilterAll}
+	v.IsSettingsOpen = false
+	if core.IsCollectionItem(item) {
+		v.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+	} else {
+		v.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
+	}
 	if fromNotch {
 		v.IsNotchQuickTextOpen = false
 		v.NotchState = NotchPresentationState{Kind: NotchOrganizeToast, OrganizeItemID: item.ID}
@@ -572,6 +671,20 @@ func (v *ViewState) AfterGroupRemoved(store *core.LibraryStore, removedIDs []str
 	if v.NotchState.Kind == NotchOrganizeToast && removed[v.NotchState.OrganizeItemID] {
 		v.NotchState = NotchPresentationState{Kind: NotchExpanded}
 	}
+	// 若当前在收藏夹某个平台子类下，删空后该平台已无任何组卡，自动退回「收藏夹」全部平台视图
+	if v.SidebarFilter.Kind == core.FilterCollections && strings.TrimSpace(v.SidebarFilter.Platform) != "" {
+		platform := strings.TrimSpace(v.SidebarFilter.Platform)
+		stillHas := false
+		for _, g := range core.GroupItems(v.Items(store)) {
+			if core.PlatformForGroup(g) == platform {
+				stillHas = true
+				break
+			}
+		}
+		if !stillHas {
+			v.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+		}
+	}
 }
 
 // AfterUndo 在撤回成功后恢复选中项。
@@ -603,7 +716,7 @@ func (v *ViewState) SyncSelectionAfterReload(store *core.LibraryStore) {
 	}
 }
 
-// AfterRemoveTag 在移除标签后，如果当前按标签筛选的标签已不存在则回到全部。
+// AfterRemoveTag 在移除标签后，如果当前按标签筛选的标签已不存在则回到素材库。
 func (v *ViewState) AfterRemoveTag(store *core.LibraryStore, tag string) {
 	if v.SidebarFilter.Kind != core.FilterByTag {
 		return
@@ -613,7 +726,7 @@ func (v *ViewState) AfterRemoveTag(store *core.LibraryStore, tag string) {
 			return
 		}
 	}
-	v.SidebarFilter = core.SidebarFilter{Kind: core.FilterAll}
+	v.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
 }
 
 // indexOfItem 返回条目在 core 事实列表中的位置；不存在时为 -1。

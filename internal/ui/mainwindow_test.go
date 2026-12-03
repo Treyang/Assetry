@@ -1258,6 +1258,7 @@ func TestXGroupCardGalleryInspectorAndGroupDeleteUndo(t *testing.T) {
 		}
 	}
 
+	ctrl.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
 	ctrl.view.SelectedItemID = firstID
 	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
 	tester.Frame()
