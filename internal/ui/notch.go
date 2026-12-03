@@ -437,8 +437,8 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 		return
 	}
 
-	items := a.view.NotchFilteredItems(a.store)
-	if len(items) == 0 {
+	groups := a.view.NotchFilteredGroups(a.store)
+	if len(groups) == 0 {
 		msg := "这里还没有素材，拖张截图进来或点上方「粘贴剪贴板」试试"
 		if a.view.NotchSearchQuery != "" {
 			msg = fmt.Sprintf("没有找到匹配「%s」的素材", a.view.NotchSearchQuery)
@@ -459,12 +459,13 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 		return
 	}
 
-	limit := min(12, len(items))
+	limit := min(12, len(groups))
 	ui.ScrollHorizontal(c.Key("notch-shelf")).FillWidth().Height(92).Scrollbars(false).Children(func() {
 		ui.Row(c).Gap(8).Children(func() {
-			for _, item := range items[:limit] {
-				item := item
-				isSel := a.view.SelectedItemID == item.ID
+			for _, group := range groups[:limit] {
+				group := group
+				item := group.Cover
+				isSel := groupContainsItem(group, a.view.SelectedItemID)
 				borderColor := ColorNotchWhite.Alpha(0.10)
 				if isSel {
 					borderColor = ColorNotchTeal
@@ -473,7 +474,7 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 					Radius(10).Clip().Background(ColorNotchCard).Border(1, borderColor).Cursor(ui.CursorPointer).
 					Tooltip("点击在主窗口查看，或直接拖出到其他应用复用").
 					DragDataFrom(func() transfer.Data {
-						return makeTransferDataForItem(item)
+						return makeTransferDataForGroup(group)
 					}, transfer.DragOptions{Operations: transfer.Copy})
 				if card.Clicked() {
 					a.view.SelectedItemID = item.ID
@@ -481,7 +482,15 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 					a.openPrimarySurface()
 				}
 				card.Children(func() {
-					drawAssetArtwork(c, a.bitmaps, item, 112, 62, true).Radius(7)
+					ui.Box(c).Size(112, 62).Radius(7).Clip().Children(func() {
+						drawAssetArtwork(c, a.bitmaps, item, 112, 62, true)
+						if len(group.Members) > 1 {
+							ui.Box(c).Absolute().Top(4).Right(4).Padding(1, 5).Radius(7).
+								Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
+								ui.Text(c, fmt.Sprintf("1/%d", len(group.Members))).FontSize(8.5).Bold().TextColor(ColorWhite).NoWrap()
+							})
+						}
+					})
 					ui.Box(c).Width(112).Clip().Children(func() {
 						ui.Text(c, item.Title).FontSize(10.5).TextColor(ColorNotchWhite.Alpha(0.88)).NoWrap()
 					})

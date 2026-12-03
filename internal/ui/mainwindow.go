@@ -3,6 +3,7 @@ package appui
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -76,7 +77,7 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 		})
 
 		// Quick Look 悬浮大图覆层
-		if ql := a.view.QuickLookItem(a.store); ql != nil {
+		if ql := a.view.QuickLookGroup(a.store); ql != nil {
 			ui.Overlay(c, func() {
 				a.renderQuickLookOverlay(c, *ql)
 			})
@@ -112,6 +113,8 @@ func (a *AppController) handleMainWindowShortcuts(c *ui.Context) {
 		if c.Shortcut(0, ui.KeySpace) {
 			if a.view.QuickLookItemID != "" {
 				a.view.QuickLookItemID = ""
+			} else if grp := a.view.SelectedGroup(a.store); grp != nil {
+				a.openQuickLookForGroup(*grp, a.inspGroupMemberIdx)
 			} else if a.view.SelectedItemID != "" {
 				a.view.QuickLookItemID = a.view.SelectedItemID
 			}
@@ -317,7 +320,7 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			ui.Text(c, a.currentViewTitle()).FontSize(titleFont).Bold().TextColor(ColorInk).NoWrap()
 			// 仅搜索时显示匹配条数，平时不与左侧栏重复显示总数
 			if !compact && strings.TrimSpace(a.view.SearchQuery) != "" {
-				ui.Text(c, fmt.Sprintf("找到 %d 项", len(a.view.FilteredItems(a.store)))).FontSize(11).TextColor(ColorMuted).NoWrap()
+				ui.Text(c, fmt.Sprintf("找到 %d 项", len(a.view.FilteredGroups(a.store)))).FontSize(11).TextColor(ColorMuted).NoWrap()
 			}
 		})
 
@@ -402,29 +405,114 @@ func (a *AppController) currentViewTitle() string {
 // MARK: - 中栏瀑布流与空态
 
 const (
-	masonryColGap   float32 = 14
-	masonryMinCardW float32 = 176
-	masonryMaxCardW float32 = 192
+	masonryColGap     float32 = 14
+	masonryMinCardW   float32 = 168
+	masonryMaxCardW   float32 = 260
+	masonryIdealCardW float32 = 210
+	masonryFooterH    float32 = 58
+	masonryReflowDur          = 350 * time.Millisecond
 )
 
-// computeMasonryLayout 计算自适应瀑布流的列数与单卡宽度：
-// 单卡宽度严格钳制在 [176, 192] pt（超过上限后居中留白，直到足够自然增列），
-// 消除拖拽窗口跨列阈值时的单卡大小断崖跳变，并在大屏自然扩展至 5/6+ 列。
-func computeMasonryLayout(availW float32) (colCount int, colW float32) {
+// masonryPlacement 描述单张组卡在绝对定位画廊中的精确矩形位置与高度。
+type masonryPlacement struct {
+	Group    core.ItemGroup
+	X        float32
+	Y        float32
+	W        float32
+	PreviewH float32
+	TotalH   float32
+}
+
+// planMasonryColumns 计算连续自适应且带滞回防抖的瀑布流列数与单卡宽度：
+//   - 极窄宽（availW < 2*Min+Gap）保持 2 列，单卡不低于 120 pt；
+//   - 正常宽优先沿用 prevCols（只要对应 naturalW 仍在 [Min, Max] 滞回带内），边界微拖绝不反复横跳；
+//   - 否则枚举所有合法列数（从 2 起不封顶），挑 naturalW 最接近 Ideal 的列数；
+//   - colW 始终等于 naturalW，铺满整个中栏宽度，同列数拖拽窗口时卡片 1:1 实时缩放。
+func planMasonryColumns(availW float32, prevCols int) (cols int, colW float32) {
 	if availW < 2*masonryMinCardW+masonryColGap {
-		colCount = 2
+		cols = 2
 		colW = max(float32(120), (availW-masonryColGap)/2)
-		return colCount, colW
+		return cols, colW
 	}
-	colCount = max(2, int((availW+masonryColGap)/(masonryMinCardW+masonryColGap)))
-	naturalW := (availW - float32(colCount-1)*masonryColGap) / float32(colCount)
-	colW = min(naturalW, masonryMaxCardW)
-	return colCount, colW
+	if prevCols >= 2 {
+		w := (availW - float32(prevCols-1)*masonryColGap) / float32(prevCols)
+		if w >= masonryMinCardW && w <= masonryMaxCardW {
+			return prevCols, w
+		}
+	}
+	maxCols := max(2, int((availW+masonryColGap)/(masonryMinCardW+masonryColGap)))
+	bestCols := 0
+	var bestW float32
+	var bestDist float32
+	for n := 2; n <= maxCols; n++ {
+		w := (availW - float32(n-1)*masonryColGap) / float32(n)
+		if w < masonryMinCardW || w > masonryMaxCardW {
+			continue
+		}
+		dist := w - masonryIdealCardW
+		if dist < 0 {
+			dist = -dist
+		}
+		if bestCols == 0 || dist < bestDist {
+			bestCols = n
+			bestW = w
+			bestDist = dist
+		}
+	}
+	if bestCols == 0 {
+		bestCols = maxCols
+		bestW = (availW - float32(bestCols-1)*masonryColGap) / float32(bestCols)
+	}
+	return bestCols, bestW
+}
+
+// layoutMasonry 贪心把每张组卡放入当前累计高度最短的列，产出精确坐标、尺寸与画廊总高。
+func layoutMasonry(groups []core.ItemGroup, cols int, colW float32) ([]masonryPlacement, float32) {
+	if len(groups) == 0 {
+		return nil, 0
+	}
+	if cols < 1 {
+		cols = 1
+	}
+	colHeights := make([]float32, cols)
+	placements := make([]masonryPlacement, 0, len(groups))
+	for _, g := range groups {
+		best := 0
+		for i := 1; i < cols; i++ {
+			if colHeights[i] < colHeights[best] {
+				best = i
+			}
+		}
+		ar := float32(min(max(g.Cover.AspectRatio, 0.62), 1.85))
+		previewH := min(max(colW/ar, 118), 320)
+		totalCardH := previewH + masonryFooterH
+		y := colHeights[best]
+		if y > 0 {
+			y += masonryColGap
+		}
+		x := float32(best) * (colW + masonryColGap)
+		colHeights[best] = y + totalCardH
+		placements = append(placements, masonryPlacement{
+			Group:    g,
+			X:        x,
+			Y:        y,
+			W:        colW,
+			PreviewH: previewH,
+			TotalH:   totalCardH,
+		})
+	}
+	var totalH float32
+	for _, h := range colHeights {
+		if h > totalH {
+			totalH = h
+		}
+	}
+	return placements, totalH
 }
 
 func (a *AppController) renderMasonryGrid(c *ui.Context) {
-	items := a.view.FilteredItems(a.store)
-	if len(items) == 0 {
+	groups := a.view.FilteredGroups(a.store)
+	if len(groups) == 0 {
 		a.renderEmptyCanvas(c)
 		return
 	}
@@ -438,41 +526,46 @@ func (a *AppController) renderMasonryGrid(c *ui.Context) {
 		canvasW -= InspectorWidth + 10
 	}
 	availW := max(float32(280), canvasW-36)
-	colCount, colW := computeMasonryLayout(availW)
-
-	// 贪心分配到当前累计高度最短的列
-	columns := make([][]core.AssetItem, colCount)
-	heights := make([]float32, colCount)
-	for _, it := range items {
-		best := 0
-		for i := 1; i < colCount; i++ {
-			if heights[i] < heights[best] {
-				best = i
-			}
-		}
-		columns[best] = append(columns[best], it)
-		ar := float32(min(max(it.AspectRatio, 0.62), 1.85))
-		ph := min(max(colW/ar, 118), 320)
-		heights[best] += ph + 62
+	cols, colW := planMasonryColumns(availW, a.masonryCols)
+	if a.masonryCols > 0 && cols != a.masonryCols {
+		a.masonryReflowUntil = c.Now().Add(masonryReflowDur)
 	}
+	a.masonryCols = cols
+
+	placements, totalH := layoutMasonry(groups, cols, colW)
+	animating := !a.masonryReflowUntil.IsZero() && c.Now().Before(a.masonryReflowUntil)
 
 	ui.Scroll(c.Key("masonry-scroll")).Fill().TrackScroll(&a.masonryScroll).Children(func() {
-		ui.Row(c).FillWidth().Padding(16, 18).Gap(masonryColGap).AlignItems(ui.Start).Justify(ui.Center).Children(func() {
-			for colIdx := 0; colIdx < colCount; colIdx++ {
-				ui.Column(c.Key(fmt.Sprintf("mcol-%d", colIdx))).Width(colW).Shrink(0).Gap(14).Children(func() {
-					for _, item := range columns[colIdx] {
-						a.renderMasonryCard(c, item, colW)
+		ui.Box(c).FillWidth().Padding(16, 18).Children(func() {
+			ui.Box(c).FillWidth().Height(totalH).Children(func() {
+				for _, pl := range placements {
+					pl := pl
+					slot := ui.Box(c.Key("mslot-" + pl.Group.Cover.ID)).Absolute()
+					var ax, ay, aw, ah float32
+					if animating {
+						ax = slot.AnimateTo("mx", pl.X, ui.Smooth)
+						ay = slot.AnimateTo("my", pl.Y, ui.Smooth)
+						aw = slot.AnimateTo("mw", pl.W, ui.Smooth)
+						ah = slot.AnimateTo("mh", pl.PreviewH, ui.Smooth)
+					} else {
+						ax = slot.Jump("mx", pl.X)
+						ay = slot.Jump("my", pl.Y)
+						aw = slot.Jump("mw", pl.W)
+						ah = slot.Jump("mh", pl.PreviewH)
 					}
-				})
-			}
+					slot.Left(ax).Top(ay).Width(aw).Children(func() {
+						a.renderMasonryCard(c, pl.Group, aw, ah)
+					})
+				}
+			})
 		})
 	})
 }
 
-func (a *AppController) renderMasonryCard(c *ui.Context, item core.AssetItem, cardW float32) {
-	isSel := a.view.SelectedItemID == item.ID
-	ar := float32(min(max(item.AspectRatio, 0.62), 1.85))
-	previewH := min(max(cardW/ar, 118), 320)
+func (a *AppController) renderMasonryCard(c *ui.Context, group core.ItemGroup, cardW, previewH float32) {
+	item := group.Cover
+	isSel := groupContainsItem(group, a.view.SelectedItemID)
+	tags := groupTags(group)
 
 	bdrW := float32(1)
 	bdrC := ColorCardBorder
@@ -484,21 +577,36 @@ func (a *AppController) renderMasonryCard(c *ui.Context, item core.AssetItem, ca
 	card := ui.Column(c.Key("card-"+item.ID)).Width(cardW).Radius(12).Clip().
 		Background(ColorWhite).Border(bdrW, bdrC).Cursor(ui.CursorPointer).
 		DragDataFrom(func() transfer.Data {
-			return makeTransferDataForItem(item)
+			return makeTransferDataForGroup(group)
 		}, transfer.DragOptions{Operations: transfer.Copy})
 
 	hovered := card.Hovered()
 	if card.Clicks() >= 2 {
 		a.view.SelectedItemID = item.ID
-		a.view.QuickLookItemID = item.ID
+		a.openQuickLookForGroup(group, 0)
 	} else if card.Clicked() {
 		a.view.SelectedItemID = item.ID
 	}
 
 	card.Children(func() {
-		// 预览区（常态 100% 干净零遮挡，仅悬停时轻浮现类型标与复制/预览按钮）
+		// 预览区（多图组或含视频右上角常驻小胶囊；其余操作仅悬停轻浮现）
 		ui.Box(c).Size(cardW, previewH).Clip().Children(func() {
 			drawAssetArtwork(c, a.bitmaps, item, cardW, previewH, false)
+
+			if len(group.Members) > 1 || group.HasVideo {
+				ui.Row(c).Absolute().Top(8).Right(8).Gap(4).Children(func() {
+					if group.HasVideo {
+						ui.Box(c).Padding(2, 7).Radius(10).Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
+							ui.Text(c, "视频").FontSize(9.5).Bold().TextColor(ColorWhite).NoWrap()
+						})
+					}
+					if len(group.Members) > 1 {
+						ui.Box(c).Padding(2, 7).Radius(10).Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
+							ui.Text(c, fmt.Sprintf("1/%d", len(group.Members))).FontSize(9.5).Bold().TextColor(ColorWhite).NoWrap()
+						})
+					}
+				})
+			}
 
 			if hovered {
 				// 左上角轻浮现类型胶囊
@@ -526,7 +634,7 @@ func (a *AppController) renderMasonryCard(c *ui.Context, item core.AssetItem, ca
 					qlBtn := ui.Box(c.Key("ql-"+item.ID)).Padding(4, 8).Radius(10).Background(ui.RGBA(0, 0, 0, 0.72)).Cursor(ui.CursorPointer)
 					if qlBtn.Clicked() {
 						a.view.SelectedItemID = item.ID
-						a.view.QuickLookItemID = item.ID
+						a.openQuickLookForGroup(group, 0)
 					}
 					qlBtn.Children(func() {
 						ui.Text(c, "预览").FontSize(10).Bold().TextColor(ColorWhite)
@@ -535,30 +643,30 @@ func (a *AppController) renderMasonryCard(c *ui.Context, item core.AssetItem, ca
 			}
 		})
 
-		// 卡片底栏：单行省略标题 + 标签 + 图中含字标
-		ui.Column(c).FillWidth().Padding(9, 10).Gap(5).Background(ColorWhite).Children(func() {
+		// 卡片底栏：固定 masonryFooterH 高度，保证与 layoutMasonry 坐标严格一致、零重叠
+		ui.Column(c).FillWidth().Height(masonryFooterH).Padding(9, 10).Gap(5).Justify(ui.Center).Background(ColorWhite).Children(func() {
 			ui.Box(c).FillWidth().Clip().Children(func() {
 				ui.Text(c, item.Title).FontSize(12.5).Bold().TextColor(ColorTextPrimary).SingleLine().Ellipsis("…")
 			})
 
 			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
 				ui.Row(c).Grow(1).Gap(5).AlignItems(ui.Center).Clip().Children(func() {
-					if len(item.Tags) == 0 {
+					if len(tags) == 0 {
 						ui.Text(c, "未打标").FontSize(10).TextColor(ColorTextLight).NoWrap()
 					} else {
-						limit := min(2, len(item.Tags))
-						for _, tag := range item.Tags[:limit] {
+						limit := min(2, len(tags))
+						for _, tag := range tags[:limit] {
 							ui.Box(c).Padding(2, 6).Radius(9).Background(ColorAccentSoft).Shrink(0).Children(func() {
 								ui.Text(c, "#"+tag).FontSize(10).Bold().TextColor(ColorAccent).NoWrap()
 							})
 						}
-						if len(item.Tags) > 2 {
-							ui.Text(c, fmt.Sprintf("+%d", len(item.Tags)-2)).FontSize(10).TextColor(ColorMuted).NoWrap().Shrink(0)
+						if len(tags) > 2 {
+							ui.Text(c, fmt.Sprintf("+%d", len(tags)-2)).FontSize(10).TextColor(ColorMuted).NoWrap().Shrink(0)
 						}
 					}
 				})
 
-				if item.OCR.ExtractedText() != "" {
+				if group.HasOCR {
 					ui.Box(c).Padding(2, 5).Radius(4).Background(ColorSoft).Shrink(0).Children(func() {
 						ui.Text(c, "有字").FontSize(9).Bold().TextColor(ColorMuted).NoWrap()
 					})
@@ -712,13 +820,13 @@ func (a *AppController) renderBannerToast(c *ui.Context) {
 // MARK: - 右侧悬浮轻检查器（296 pt，#F5F3EE 悬浮卡片）
 
 func (a *AppController) renderInspector(c *ui.Context) {
-	item := a.view.SelectedItem(a.store)
-	a.syncInspectorDrafts(item)
+	group := a.view.SelectedGroup(a.store)
+	a.syncInspectorGroupDrafts(group)
 
 	ui.Box(c).Width(InspectorWidth+10).Shrink(0).FillHeight().Padding(8, 10, 10, 0).Background(ColorWhite).Children(func() {
 		panel := ui.Box(c).Fill().Radius(12).Background(ColorSidebarSurface).Border(1, ColorInspectorBdr).Clip()
 		panel.Children(func() {
-			if item == nil {
+			if group == nil || len(group.Members) == 0 {
 				ui.Column(c).Fill().Center().Gap(8).Padding(20).Children(func() {
 					ui.Text(c, "未选中内容").FontSize(13.5).Bold().TextColor(ColorTextPrimary)
 					ui.Text(c, "点选左侧卡片查看和编辑详情").
@@ -727,34 +835,86 @@ func (a *AppController) renderInspector(c *ui.Context) {
 				return
 			}
 
+			cover := group.Cover
+			activeIdx := a.inspGroupMemberIdx
+			if activeIdx < 0 || activeIdx >= len(group.Members) {
+				activeIdx = 0
+				a.inspGroupMemberIdx = 0
+			}
+			activeMember := group.Members[activeIdx]
+			isMulti := len(group.Members) > 1
+			tags := groupTags(*group)
+
 			ui.Column(c).Fill().Children(func() {
 				ui.Scroll(c.Key("insp-scroll")).Grow(1).MinHeight(0).FillWidth().Scrollbars(false).Children(func() {
 					ui.Column(c).FillWidth().Padding(14).Gap(13).Children(func() {
-						// 预览缩略图 + 预览按钮
+						// 预览缩略图 + 预览按钮（多图组额外展示序号与缩略图切换条）
 						ui.Box(c).FillWidth().Height(152).Radius(9).Clip().Border(1, ColorTextPrimary.Alpha(0.06)).Cursor(ui.CursorPointer).Children(func() {
-							art := drawAssetArtwork(c, a.bitmaps, *item, InspectorWidth-28, 152, false)
+							art := drawAssetArtwork(c, a.bitmaps, activeMember, InspectorWidth-28, 152, false)
 							if art.Clicked() {
-								a.view.QuickLookItemID = item.ID
+								a.openQuickLookForGroup(*group, activeIdx)
+							}
+							if isMulti || group.HasVideo {
+								ui.Row(c).Absolute().Top(8).Right(8).Gap(4).Children(func() {
+									if group.HasVideo {
+										ui.Box(c).Padding(2, 7).Radius(10).Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
+											ui.Text(c, "视频").FontSize(9.5).Bold().TextColor(ColorWhite).NoWrap()
+										})
+									}
+									if isMulti {
+										ui.Box(c).Padding(2, 7).Radius(10).Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
+											ui.Text(c, fmt.Sprintf("%d/%d", activeIdx+1, len(group.Members))).FontSize(9.5).Bold().TextColor(ColorWhite).NoWrap()
+										})
+									}
+								})
 							}
 							qlBtn := ui.Box(c.Key("insp-ql")).Absolute().Bottom(8).Right(8).Padding(4, 9).Radius(10).
 								Background(ui.RGBA(0, 0, 0, 0.68)).Cursor(ui.CursorPointer)
 							if qlBtn.Clicked() {
-								a.view.QuickLookItemID = item.ID
+								a.openQuickLookForGroup(*group, activeIdx)
 							}
 							qlBtn.Children(func() {
 								ui.Text(c, "预览").FontSize(10.5).Bold().TextColor(ColorWhite)
 							})
 						})
 
+						// 多图组横排缩略图切换条
+						if isMulti {
+							ui.ScrollHorizontal(c.Key("insp-thumbs-" + group.Key)).FillWidth().Height(40).Scrollbars(false).Children(func() {
+								ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+									for i, member := range group.Members {
+										i := i
+										member := member
+										bdrW := float32(1)
+										bdrC := ColorLine
+										if i == activeIdx {
+											bdrW = 2
+											bdrC = ColorAccent
+										}
+										thumb := ui.Box(c.Key(fmt.Sprintf("insp-thumb-%s-%d", group.Key, i))).
+											Size(46, 36).Shrink(0).Radius(6).Clip().
+											Border(bdrW, bdrC).Cursor(ui.CursorPointer).
+											Tooltip(fmt.Sprintf("第 %d 项", i+1))
+										if thumb.Clicked() {
+											a.inspGroupMemberIdx = i
+										}
+										thumb.Children(func() {
+											drawAssetArtwork(c, a.bitmaps, member, 46, 36, true)
+										})
+									}
+								})
+							})
+						}
+
 						// 原文件缺失容灾告警条
-						if item.FileHealth.Missing {
+						if activeMember.FileHealth.Missing {
 							ui.Column(c).FillWidth().Padding(10).Gap(6).Radius(9).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
 								ui.Text(c, "原文件已找不到").FontSize(11.5).Bold().TextColor(ColorDangerText)
-								ui.Text(c, fmt.Sprintf("原位置：%s，备注与图中文字已保留。", item.FileHealth.ExpectedRelativePath)).
+								ui.Text(c, fmt.Sprintf("原位置：%s，备注与图中文字已保留。", activeMember.FileHealth.ExpectedRelativePath)).
 									FontSize(11).Wrap().TextColor(ColorDangerAccent)
 								relink := ui.Box(c.Key("insp-relink")).FillWidth().Padding(6, 10).Radius(7).Background(ColorDangerAccent).Center().Cursor(ui.CursorPointer)
 								if relink.Clicked() {
-									a.relinkMissingFileAsync(item.ID)
+									a.relinkMissingFileAsync(activeMember.ID)
 								}
 								relink.Children(func() {
 									ui.Text(c, "重新定位文件").FontSize(11.5).Bold().TextColor(ColorWhite)
@@ -762,42 +922,42 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							})
 						}
 
-						// 标题
+						// 标题（多图组同步写入全组成员）
 						ui.Column(c).FillWidth().Gap(4).Children(func() {
 							ui.Text(c, "标题").FontSize(11).Bold().TextColor(ColorTextMuted)
-							tIn := ui.TextInput(c.Key("insp-title-"+item.ID), &a.inspTitleDraft).
+							tIn := ui.TextInput(c.Key("insp-title-"+group.Key), &a.inspTitleDraft).
 								FontSize(12.5).Bold().FillWidth()
 							if tIn.Changed() {
-								a.store.UpdateTitle(item.ID, a.inspTitleDraft)
+								a.store.UpdateGroupTitle(cover.ID, a.inspTitleDraft)
 							}
 						})
 
-						// 备注
+						// 备注（多图组同步写入全组成员）
 						ui.Column(c).FillWidth().Gap(4).Children(func() {
 							ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 								ui.Text(c, "备注").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
 								a.renderCopySmallBtn(c, "insp-note", a.inspNoteDraft, "复制")
 							})
-							nIn := ui.TextArea(c.Key("insp-note-"+item.ID), &a.inspNoteDraft).
+							nIn := ui.TextArea(c.Key("insp-note-"+group.Key), &a.inspNoteDraft).
 								FontSize(12).FillWidth().Height(96)
 							if nIn.Changed() {
-								a.store.UpdateNote(item.ID, a.inspNoteDraft)
+								a.store.UpdateGroupNote(cover.ID, a.inspNoteDraft)
 							}
 						})
 
-						// 标签增删
+						// 标签增删（多图组同步写入全组成员）
 						ui.Column(c).FillWidth().Gap(6).Children(func() {
 							ui.Text(c, "标签").FontSize(11).Bold().TextColor(ColorTextMuted)
-							if len(item.Tags) > 0 {
+							if len(tags) > 0 {
 								ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
-									for _, tag := range item.Tags {
+									for _, tag := range tags {
 										tag := tag
-										ui.Row(c.Key("itag-"+item.ID+"-"+tag)).Padding(4, 8).Gap(4).AlignItems(ui.Center).
+										ui.Row(c.Key("itag-"+group.Key+"-"+tag)).Padding(4, 8).Gap(4).AlignItems(ui.Center).
 											Radius(11).Background(ColorTeal.Alpha(0.12)).Children(func() {
 											ui.Text(c, "#"+tag).FontSize(11).Bold().TextColor(ColorTeal)
-											rm := ui.Box(c.Key("itag-rm-" + item.ID + "-" + tag)).Cursor(ui.CursorPointer)
+											rm := ui.Box(c.Key("itag-rm-" + group.Key + "-" + tag)).Cursor(ui.CursorPointer)
 											if rm.Clicked() {
-												a.store.RemoveTag(item.ID, tag)
+												a.store.RemoveTagFromGroup(cover.ID, tag)
 												a.view.AfterRemoveTag(a.store, tag)
 											}
 											rm.Children(func() {
@@ -808,16 +968,16 @@ func (a *AppController) renderInspector(c *ui.Context) {
 								})
 							}
 							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-								tagIn := ui.TextInput(c.Key("insp-newtag-"+item.ID), &a.inspTagDraft).
+								tagIn := ui.TextInput(c.Key("insp-newtag-"+group.Key), &a.inspTagDraft).
 									Placeholder("添加标签后回车…").FontSize(11.5).Grow(1)
 								if tagIn.Submitted() {
-									a.store.AddTag(item.ID, a.inspTagDraft)
+									a.store.AddTagToGroup(cover.ID, a.inspTagDraft)
 									a.inspTagDraft = ""
 								}
 								addBtn := ui.Box(c.Key("insp-tag-add")).Padding(6, 10).Radius(7).Background(ColorWhite).
 									Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 								if addBtn.Clicked() {
-									a.store.AddTag(item.ID, a.inspTagDraft)
+									a.store.AddTagToGroup(cover.ID, a.inspTagDraft)
 									a.inspTagDraft = ""
 								}
 								addBtn.Children(func() {
@@ -830,12 +990,12 @@ func (a *AppController) renderInspector(c *ui.Context) {
 						ui.Column(c).FillWidth().Gap(4).Children(func() {
 							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 								ui.Text(c, "来源链接").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
-								if item.SourceURL != "" {
-									a.renderCopySmallBtn(c, "insp-url", item.SourceURL, "复制")
-									if strings.HasPrefix(item.SourceURL, "http://") || strings.HasPrefix(item.SourceURL, "https://") {
+								if cover.SourceURL != "" {
+									a.renderCopySmallBtn(c, "insp-url", cover.SourceURL, "复制")
+									if strings.HasPrefix(cover.SourceURL, "http://") || strings.HasPrefix(cover.SourceURL, "https://") {
 										openLink := ui.Box(c.Key("insp-open-url")).Cursor(ui.CursorPointer)
 										if openLink.Clicked() {
-											_ = mygo.Shell.OpenExternal(item.SourceURL)
+											_ = mygo.Shell.OpenExternal(cover.SourceURL)
 										}
 										openLink.Children(func() {
 											ui.Text(c, "打开 ↗").FontSize(10.5).Bold().TextColor(ColorTeal)
@@ -843,71 +1003,39 @@ func (a *AppController) renderInspector(c *ui.Context) {
 									}
 								}
 							})
-							uIn := ui.TextInput(c.Key("insp-url-"+item.ID), &a.inspURLDraft).
+							uIn := ui.TextInput(c.Key("insp-url-"+group.Key), &a.inspURLDraft).
 								Placeholder("可选，贴入来源网址…").FontSize(11).FillWidth()
 							if uIn.Changed() {
-								a.store.UpdateSourceURL(item.ID, a.inspURLDraft)
+								a.store.UpdateSourceURL(cover.ID, a.inspURLDraft)
 							}
 						})
 
-						// 图中文字区块（图片专属）
-						if item.Kind == core.AssetKindImage {
-							ui.Column(c).FillWidth().Gap(5).Children(func() {
-								ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-									ui.Text(c, "图中文字").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
-									if txt := item.OCR.ExtractedText(); txt != "" {
-										a.renderCopySmallBtn(c, "insp-ocr", txt, "复制")
-									}
-								})
-								switch item.OCR.Kind {
-								case core.OCRStatusPending:
-									ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
-										ui.Text(c, "等待识别图中文字…").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
-									})
-								case core.OCRStatusReady:
-									ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
-										ui.Text(c, item.OCR.Text).FontSize(11.5).LineHeight(1.4).Wrap().Selectable().TextColor(ColorTextSecondary)
-									})
-								case core.OCRStatusProcessing:
-									ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
-										ui.Text(c, "正在识别图中文字…").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
-									})
-								case core.OCRStatusNoText:
-									ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite.Alpha(0.75)).Children(func() {
-										ui.Text(c, "图中未检测到文字").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
-									})
-								case core.OCRStatusFailed:
-									ui.Column(c).FillWidth().Padding(9).Gap(6).Radius(8).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
-										errMsg := strings.TrimSpace(item.OCR.Error)
-										if errMsg == "" {
-											errMsg = "未知错误"
-										}
-										ui.Text(c, "识别失败："+errMsg).FontSize(11.5).Wrap().TextColor(ColorDangerAccent)
-										ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-											ui.Text(c, fmt.Sprintf("已尝试 %d 次，可点击重试。", max(1, item.OCR.Attempts))).
-												FontSize(10.5).Wrap().TextColor(ColorTextMuted).Grow(1).MinWidth(0)
-											retryBtn := ui.Box(c.Key("insp-ocr-retry")).Shrink(0).Padding(4, 10).Radius(6).
-												Background(ColorWhite).Border(1, ColorDangerBorder).Center().Cursor(ui.CursorPointer)
-											if retryBtn.Clicked() {
-												a.retryItemOCR(item.ID)
-											}
-											retryBtn.Children(func() {
-												ui.Text(c, "重试").FontSize(10.5).Bold().TextColor(ColorDangerAccent).NoWrap()
-											})
-										})
-									})
-								}
-							})
-						}
+						// 图中文字区块（单图照旧；多图组按「图 1 / 图 2…」分段展示全组识字结果）
+						a.renderInspectorImageTextSection(c, *group)
 
 						// 基本信息
 						ui.Column(c).FillWidth().Gap(5).Children(func() {
 							ui.Text(c, "信息").FontSize(11).Bold().TextColor(ColorTextMuted)
 							ui.Column(c).FillWidth().Padding(10).Gap(5).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
-								renderMetaRow(c, "类型", item.Kind.DisplayName())
-								renderMetaRow(c, "尺寸", cardDimensionsText(*item))
-								renderMetaRow(c, "大小", cardFileSizeText(*item))
-								renderMetaRow(c, "保存时间", item.CreatedAt.Format("01-02 15:04"))
+								renderMetaRow(c, "类型", cover.Kind.DisplayName())
+								dimText := cardDimensionsText(activeMember)
+								if isMulti {
+									allImages := true
+									for _, m := range group.Members {
+										if m.Kind != core.AssetKindImage {
+											allImages = false
+											break
+										}
+									}
+									if allImages {
+										dimText = fmt.Sprintf("%d 张图 · %s", len(group.Members), dimText)
+									} else {
+										dimText = fmt.Sprintf("共 %d 项 · %s", len(group.Members), dimText)
+									}
+								}
+								renderMetaRow(c, "尺寸", dimText)
+								renderMetaRow(c, "大小", cardFileSizeText(activeMember))
+								renderMetaRow(c, "保存时间", cover.CreatedAt.Format("01-02 15:04"))
 							})
 						})
 					})
@@ -917,19 +1045,23 @@ func (a *AppController) renderInspector(c *ui.Context) {
 				// 避免在 720 pt 默认窗高或 560 pt 最小窗高下被滚动区裁切。
 				ui.Box(c).FillWidth().Height(1).Shrink(0).Background(ColorSidebarDivider)
 				ui.Box(c).FillWidth().Padding(10, 14, 12, 14).Shrink(0).Children(func() {
-					if pending := a.store.PendingInPlaceDelete; pending != nil && pending.ItemID == item.ID {
+					if pending := a.store.PendingInPlaceDelete; pendingMatchesGroup(pending, *group) {
 						// in_place 删除的是用户自己的库内文件：先给明确提示，再让用户拍板
 						ui.Column(c.Key("insp-del-confirm-card")).FillWidth().Gap(7).Padding(9).Radius(8).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
-							ui.Text(c, fmt.Sprintf("「%s」是库内原文件（%s）。", pending.Title, pending.RelPath)).
-								FontSize(11).Bold().Wrap().TextColor(ColorDangerAccent)
+							confirmTitle := fmt.Sprintf("「%s」是库内原文件（%s）。", pending.Title, pending.RelPath)
+							if len(pending.MemberIDs) > 1 {
+								confirmTitle = fmt.Sprintf("这组内容含库内原文件「%s」（%s），共 %d 项。", pending.Title, pending.RelPath, len(pending.MemberIDs))
+							}
+							ui.Text(c, confirmTitle).FontSize(11).Bold().Wrap().TextColor(ColorDangerAccent)
 							ui.Text(c, "确认后会移入废纸篓，可按 ⌘Z 撤回；取消则原文件不动。").
 								FontSize(10.5).Wrap().TextColor(ColorTextMuted)
 							ui.Row(c).FillWidth().Gap(8).Children(func() {
 								confirm := ui.Box(c.Key("insp-del-confirm")).Grow(1).Padding(7, 8).Radius(7).Background(ColorDangerAccent).Center().Cursor(ui.CursorPointer)
 								if confirm.Clicked() {
-									idx := indexOfItem(a.store, item.ID)
+									groupIdx := indexOfGroup(a.store, cover.ID)
+									removedIDs := groupMemberIDs(*group)
 									if a.store.ConfirmPendingInPlaceDelete() == core.DeletePerformed {
-										a.view.AfterItemRemoved(a.store, item.ID, idx)
+										a.view.AfterGroupRemoved(a.store, removedIDs, groupIdx)
 										a.scheduleDeleteBannerDismiss()
 									}
 									a.invalidateAll()
@@ -950,12 +1082,12 @@ func (a *AppController) renderInspector(c *ui.Context) {
 						})
 					} else {
 						ui.Row(c).FillWidth().Gap(8).Children(func() {
-							if item.LocalFilePath != "" {
-								if _, err := os.Stat(item.LocalFilePath); err == nil {
+							if activeMember.LocalFilePath != "" {
+								if _, err := os.Stat(activeMember.LocalFilePath); err == nil {
 									rev := ui.Box(c.Key("insp-reveal")).Grow(1).Padding(7, 8).Radius(7).Background(ColorWhite).
 										Border(1, ColorInputBorder).Center().Cursor(ui.CursorPointer)
 									if rev.Clicked() {
-										mygo.Shell.ShowItemInFolder(item.LocalFilePath)
+										mygo.Shell.ShowItemInFolder(activeMember.LocalFilePath)
 									}
 									rev.Children(func() {
 										ui.Text(c, "在访达显示").FontSize(11).TextColor(ColorTextPrimary).NoWrap()
@@ -965,9 +1097,10 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							del := ui.Box(c.Key("insp-del")).Grow(1).Padding(7, 8).Radius(7).Background(ColorDangerBg).
 								Border(1, ColorDangerBorder).Center().Cursor(ui.CursorPointer)
 							if del.Clicked() {
-								idx := indexOfItem(a.store, item.ID)
-								if a.store.DeleteItem(item.ID) == core.DeletePerformed {
-									a.view.AfterItemRemoved(a.store, item.ID, idx)
+								groupIdx := indexOfGroup(a.store, cover.ID)
+								removedIDs := groupMemberIDs(*group)
+								if a.store.DeleteItemGroup(cover.ID) == core.DeletePerformed {
+									a.view.AfterGroupRemoved(a.store, removedIDs, groupIdx)
 									a.scheduleDeleteBannerDismiss()
 								}
 								a.invalidateAll()
@@ -980,6 +1113,169 @@ func (a *AppController) renderInspector(c *ui.Context) {
 				})
 			})
 		})
+	})
+}
+
+func pendingMatchesGroup(pending *core.PendingInPlaceDelete, group core.ItemGroup) bool {
+	if pending == nil {
+		return false
+	}
+	if groupContainsItem(group, pending.ItemID) {
+		return true
+	}
+	return slices.Contains(pending.MemberIDs, group.Cover.ID)
+}
+
+func (a *AppController) renderInspectorImageTextSection(c *ui.Context, group core.ItemGroup) {
+	if len(group.Members) <= 1 {
+		item := group.Cover
+		if item.Kind != core.AssetKindImage {
+			return
+		}
+		ui.Column(c).FillWidth().Gap(5).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "图中文字").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
+				if txt := item.OCR.ExtractedText(); txt != "" {
+					a.renderCopySmallBtn(c, "insp-ocr", txt, "复制")
+				}
+			})
+			switch item.OCR.Kind {
+			case core.OCRStatusPending:
+				ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
+					ui.Text(c, "等待识别图中文字…").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
+				})
+			case core.OCRStatusReady:
+				ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
+					ui.Text(c, item.OCR.Text).FontSize(11.5).LineHeight(1.4).Wrap().Selectable().TextColor(ColorTextSecondary)
+				})
+			case core.OCRStatusProcessing:
+				ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
+					ui.Text(c, "正在识别图中文字…").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
+				})
+			case core.OCRStatusNoText:
+				ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite.Alpha(0.75)).Children(func() {
+					ui.Text(c, "图中未检测到文字").FontSize(11.5).Wrap().TextColor(ColorTextMuted)
+				})
+			case core.OCRStatusFailed:
+				ui.Column(c).FillWidth().Padding(9).Gap(6).Radius(8).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
+					errMsg := strings.TrimSpace(item.OCR.Error)
+					if errMsg == "" {
+						errMsg = "未知错误"
+					}
+					ui.Text(c, "识别失败："+errMsg).FontSize(11.5).Wrap().TextColor(ColorDangerAccent)
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, fmt.Sprintf("已尝试 %d 次，可点击重试。", max(1, item.OCR.Attempts))).
+							FontSize(10.5).Wrap().TextColor(ColorTextMuted).Grow(1).MinWidth(0)
+						retryBtn := ui.Box(c.Key("insp-ocr-retry")).Shrink(0).Padding(4, 10).Radius(6).
+							Background(ColorWhite).Border(1, ColorDangerBorder).Center().Cursor(ui.CursorPointer)
+						if retryBtn.Clicked() {
+							a.retryItemOCR(item.ID)
+						}
+						retryBtn.Children(func() {
+							ui.Text(c, "重试").FontSize(10.5).Bold().TextColor(ColorDangerAccent).NoWrap()
+						})
+					})
+				})
+			}
+		})
+		return
+	}
+
+	// 多图组：汇总全部图片成员的识字结果与失败项
+	type imgEntry struct {
+		num    int
+		member core.AssetItem
+	}
+	var imgEntries []imgEntry
+	var combinedParts []string
+	hasProcessing := false
+	hasPending := false
+	hasFailed := false
+	for _, m := range group.Members {
+		if m.Kind != core.AssetKindImage {
+			continue
+		}
+		num := len(imgEntries) + 1
+		imgEntries = append(imgEntries, imgEntry{num: num, member: m})
+		if txt := m.OCR.ExtractedText(); txt != "" {
+			combinedParts = append(combinedParts, fmt.Sprintf("图 %d\n%s", num, txt))
+		}
+		switch m.OCR.Kind {
+		case core.OCRStatusProcessing:
+			hasProcessing = true
+		case core.OCRStatusPending:
+			hasPending = true
+		case core.OCRStatusFailed:
+			hasFailed = true
+		}
+	}
+	if len(imgEntries) == 0 {
+		return
+	}
+	combinedText := strings.Join(combinedParts, "\n\n")
+
+	ui.Column(c).FillWidth().Gap(5).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "图中文字").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
+			if combinedText != "" {
+				a.renderCopySmallBtn(c, "insp-ocr", combinedText, "复制")
+			}
+		})
+
+		if len(combinedParts) == 0 && !hasFailed {
+			msg := "图中未检测到文字"
+			bg := ColorWhite.Alpha(0.75)
+			hasBorder := false
+			if hasProcessing {
+				msg = "正在识别图中文字…"
+				bg = ColorWhite
+				hasBorder = true
+			} else if hasPending {
+				msg = "等待识别图中文字…"
+				bg = ColorWhite
+				hasBorder = true
+			}
+			box := ui.Box(c).FillWidth().Padding(9).Radius(8).Background(bg)
+			if hasBorder {
+				box.Border(1, ColorInputBorder)
+			}
+			box.Children(func() {
+				ui.Text(c, msg).FontSize(11.5).Wrap().TextColor(ColorTextMuted)
+			})
+			return
+		}
+
+		for _, entry := range imgEntries {
+			entry := entry
+			if txt := entry.member.OCR.ExtractedText(); txt != "" {
+				ui.Column(c.Key(fmt.Sprintf("insp-ocr-seg-%s", entry.member.ID))).FillWidth().Padding(9).Gap(4).Radius(8).
+					Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
+					ui.Text(c, fmt.Sprintf("图 %d", entry.num)).FontSize(10.5).Bold().TextColor(ColorTextMuted)
+					ui.Text(c, txt).FontSize(11.5).LineHeight(1.4).Wrap().Selectable().TextColor(ColorTextSecondary)
+				})
+			} else if entry.member.OCR.Kind == core.OCRStatusFailed {
+				ui.Column(c.Key(fmt.Sprintf("insp-ocr-fail-%s", entry.member.ID))).FillWidth().Padding(9).Gap(6).Radius(8).
+					Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
+					errMsg := strings.TrimSpace(entry.member.OCR.Error)
+					if errMsg == "" {
+						errMsg = "未知错误"
+					}
+					ui.Text(c, fmt.Sprintf("图 %d 识别失败：%s", entry.num, errMsg)).FontSize(11.5).Wrap().TextColor(ColorDangerAccent)
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, fmt.Sprintf("已尝试 %d 次，可点击重试。", max(1, entry.member.OCR.Attempts))).
+							FontSize(10.5).Wrap().TextColor(ColorTextMuted).Grow(1).MinWidth(0)
+						retryBtn := ui.Box(c.Key("insp-ocr-retry-"+entry.member.ID)).Shrink(0).Padding(4, 10).Radius(6).
+							Background(ColorWhite).Border(1, ColorDangerBorder).Center().Cursor(ui.CursorPointer)
+						if retryBtn.Clicked() {
+							a.retryItemOCR(entry.member.ID)
+						}
+						retryBtn.Children(func() {
+							ui.Text(c, "重试").FontSize(10.5).Bold().TextColor(ColorDangerAccent).NoWrap()
+						})
+					})
+				})
+			}
+		}
 	})
 }
 
@@ -1049,29 +1345,83 @@ func renderMetaRow(c *ui.Context, label, value string) {
 
 // MARK: - Quick Look 悬浮大图覆层 & 快捷记文字弹窗
 
-func (a *AppController) renderQuickLookOverlay(c *ui.Context, item core.AssetItem) {
-	list := a.view.FilteredItems(a.store)
-	if len(list) == 0 {
-		list = a.view.Items(a.store)
+func (a *AppController) renderQuickLookOverlay(c *ui.Context, group core.ItemGroup) {
+	if len(group.Members) == 0 {
+		return
 	}
-	curIdx := -1
-	for i, it := range list {
-		if it.ID == item.ID {
-			curIdx = i
+	if a.qlGroupKey != group.Key {
+		a.qlGroupKey = group.Key
+		a.qlGroupMemberIdx = 0
+		for i, m := range group.Members {
+			if m.ID == a.view.QuickLookItemID {
+				a.qlGroupMemberIdx = i
+				break
+			}
+		}
+	}
+	if a.qlGroupMemberIdx < 0 || a.qlGroupMemberIdx >= len(group.Members) {
+		a.qlGroupMemberIdx = 0
+	}
+
+	groups := a.view.FilteredGroups(a.store)
+	if len(groups) == 0 {
+		groups = core.GroupItems(a.view.Items(a.store))
+	}
+	curGroupIdx := -1
+	for i, g := range groups {
+		if g.Key == group.Key {
+			curGroupIdx = i
 			break
 		}
 	}
 
-	if c.Shortcut(0, ui.KeyLeft) && curIdx > 0 {
-		prev := list[curIdx-1]
-		a.view.SelectedItemID = prev.ID
-		a.view.QuickLookItemID = prev.ID
+	canPrev := a.qlGroupMemberIdx > 0 || curGroupIdx > 0
+	canNext := a.qlGroupMemberIdx+1 < len(group.Members) || (curGroupIdx >= 0 && curGroupIdx+1 < len(groups))
+
+	goPrev := func() {
+		if a.qlGroupMemberIdx > 0 {
+			a.qlGroupMemberIdx--
+			return
+		}
+		if curGroupIdx > 0 {
+			prev := groups[curGroupIdx-1]
+			a.view.SelectedItemID = prev.Cover.ID
+			a.view.QuickLookItemID = prev.Cover.ID
+			a.qlGroupKey = prev.Key
+			a.qlGroupMemberIdx = max(0, len(prev.Members)-1)
+		}
 	}
-	if c.Shortcut(0, ui.KeyRight) && curIdx >= 0 && curIdx+1 < len(list) {
-		next := list[curIdx+1]
-		a.view.SelectedItemID = next.ID
-		a.view.QuickLookItemID = next.ID
+	goNext := func() {
+		if a.qlGroupMemberIdx+1 < len(group.Members) {
+			a.qlGroupMemberIdx++
+			return
+		}
+		if curGroupIdx >= 0 && curGroupIdx+1 < len(groups) {
+			next := groups[curGroupIdx+1]
+			a.view.SelectedItemID = next.Cover.ID
+			a.view.QuickLookItemID = next.Cover.ID
+			a.qlGroupKey = next.Key
+			a.qlGroupMemberIdx = 0
+		}
 	}
+
+	if c.Shortcut(0, ui.KeyLeft) && canPrev {
+		goPrev()
+	}
+	if c.Shortcut(0, ui.KeyRight) && canNext {
+		goNext()
+	}
+
+	// 翻页后重新钳制，确保本帧展示的成员与索引一致
+	if a.qlGroupKey != group.Key {
+		if updated := a.view.QuickLookGroup(a.store); updated != nil && len(updated.Members) > 0 {
+			group = *updated
+		}
+	}
+	if a.qlGroupMemberIdx < 0 || a.qlGroupMemberIdx >= len(group.Members) {
+		a.qlGroupMemberIdx = 0
+	}
+	item := group.Members[a.qlGroupMemberIdx]
 
 	backdrop := ui.Box(c.Key("ql-backdrop")).Fill().Background(ui.RGBA(0, 0, 0, 0.62)).Center()
 	if backdrop.Clicked() {
@@ -1086,7 +1436,13 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, item core.AssetIte
 		modal.Children(func() {
 			// 顶栏
 			ui.Row(c).FillWidth().Padding(12, 18).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, item.Title).FontSize(14).Bold().TextColor(ColorWhite).Grow(1).NoWrap()
+				ui.Text(c, group.Cover.Title).FontSize(14).Bold().TextColor(ColorWhite).Grow(1).NoWrap()
+				if len(group.Members) > 1 {
+					ui.Box(c).Padding(3, 8).Radius(10).Background(ColorNotchWhite.Alpha(0.14)).Shrink(0).Children(func() {
+						ui.Text(c, fmt.Sprintf("%d/%d", a.qlGroupMemberIdx+1, len(group.Members))).
+							FontSize(11).Bold().TextColor(ColorWhite).NoWrap()
+					})
+				}
 				ui.Text(c, fmt.Sprintf("%s · %s", cardDimensionsText(item), cardFileSizeText(item))).FontSize(11).TextColor(ColorWhite.Alpha(0.6))
 
 				cp := ui.Box(c.Key("ql-copy")).Padding(5, 10).Radius(12).Background(ColorNotchWhite.Alpha(0.14)).Cursor(ui.CursorPointer)
@@ -1117,33 +1473,33 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, item core.AssetIte
 				}
 				drawAssetArtwork(c, a.bitmaps, item, pw, ph, false).Radius(10)
 
-				if curIdx > 0 {
+				if canPrev {
 					prevBtn := ui.Box(c.Key("ql-prev")).Absolute().Left(14).Size(34, 34).Radius(17).
 						Background(ui.RGBA(0, 0, 0, 0.55)).Center().Cursor(ui.CursorPointer)
 					if prevBtn.Clicked() {
-						prev := list[curIdx-1]
-						a.view.SelectedItemID = prev.ID
-						a.view.QuickLookItemID = prev.ID
+						goPrev()
 					}
 					prevBtn.Children(func() { ui.Text(c, "‹").FontSize(18).Bold().TextColor(ColorWhite) })
 				}
-				if curIdx >= 0 && curIdx+1 < len(list) {
+				if canNext {
 					nextBtn := ui.Box(c.Key("ql-next")).Absolute().Right(14).Size(34, 34).Radius(17).
 						Background(ui.RGBA(0, 0, 0, 0.55)).Center().Cursor(ui.CursorPointer)
 					if nextBtn.Clicked() {
-						next := list[curIdx+1]
-						a.view.SelectedItemID = next.ID
-						a.view.QuickLookItemID = next.ID
+						goNext()
 					}
 					nextBtn.Children(func() { ui.Text(c, "›").FontSize(18).Bold().TextColor(ColorWhite) })
 				}
 			})
 
-			// 底部备注与 OCR 摘要
-			if item.Note != "" || item.OCR.ExtractedText() != "" {
+			// 底部备注与图中文字摘要
+			noteText := item.Note
+			if noteText == "" {
+				noteText = group.Cover.Note
+			}
+			if noteText != "" || item.OCR.ExtractedText() != "" {
 				ui.Column(c).FillWidth().Padding(12, 18).Gap(5).Background(ColorQuickLookBg).Children(func() {
-					if item.Note != "" {
-						ui.Text(c, item.Note).FontSize(12).Wrap().MaxLines(3).TextColor(ColorNotchWhite.Alpha(0.9))
+					if noteText != "" {
+						ui.Text(c, noteText).FontSize(12).Wrap().MaxLines(3).TextColor(ColorNotchWhite.Alpha(0.9))
 					}
 					if ocr := item.OCR.ExtractedText(); ocr != "" {
 						ui.Text(c, "图中文字："+ocr).FontSize(11).Wrap().MaxLines(2).TextColor(ColorNotchAccent)

@@ -1,8 +1,12 @@
 package appui
 
 import (
+	"fmt"
+	"math"
 	"testing"
+	"time"
 
+	"assetry/internal/core"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -259,41 +263,159 @@ func TestMinWindow860x560SearchAndInspectorPlaceholdersVisible(t *testing.T) {
 	}
 }
 
-// TestMasonryLayoutSmoothTransitionNoJump 验证拖拽缩放窗口时，瀑布流单卡宽度自然过渡、
-// 跨列数阈值时绝不发生断崖式跳变，并在大屏自然扩展列数。
+// TestMasonryLayoutSmoothTransitionNoJump 验证瀑布流连续自适应、滞回防抖、精确零重叠排布与切列平滑过渡：
+//  1. 同列数内 availW 递增时 colW 严格等于 naturalW，铺满中栏且实时递增；
+//  2. 全宽度扫描 [350, 2000] 列数单调不减、单卡宽稳居 [168, 260]，默认 1100 宽为 3 列，大屏扩展至 >=5 列；
+//  3. 滞回防抖：在切列边界 ±1px 来回扫 20 次，列数仅切换 1 次；
+//  4. layoutMasonry 产出零重叠矩形且总高严格等于最底端卡片底边；
+//  5. ui.Tester.Advance 验证切列动画在首帧平滑推进，400ms 后收敛且静置不空转。
 func TestMasonryLayoutSmoothTransitionNoJump(t *testing.T) {
-	// 默认 1100 宽三栏全开时 availW = 1100 - 201 - 306 - 36 = 557 pt，应稳为 3 列。
-	defCols, defW := computeMasonryLayout(557)
-	if defCols != 3 || defW < masonryMinCardW || defW > masonryMaxCardW {
-		t.Fatalf("默认 1100 宽应为 3 列且单卡在舒适区间 [%.0f,%.0f]: cols=%d w=%.1f",
-			masonryMinCardW, masonryMaxCardW, defCols, defW)
+	// 1. 默认 1100 宽三栏全开时 availW = 1100 - 201 - 306 - 36 = 557 pt，应稳为 3 列且铺满。
+	defCols, defW := planMasonryColumns(557, 0)
+	wantDefW := (557 - float32(defCols-1)*masonryColGap) / float32(defCols)
+	if defCols != 3 || defW < masonryMinCardW || defW > masonryMaxCardW || math.Abs(float64(defW-wantDefW)) > 0.01 {
+		t.Fatalf("默认 1100 宽应为 3 列且铺满 [%.0f,%.0f]: cols=%d w=%.2f want=%.2f",
+			masonryMinCardW, masonryMaxCardW, defCols, defW, wantDefW)
 	}
 
-	prevCols, prevW := computeMasonryLayout(320)
-	for w := 321; w <= 2000; w++ {
-		cols, cardW := computeMasonryLayout(float32(w))
+	// 同列数拖拽：availW 从 560 增至 700，保持 3 列且 colW 严格等于 naturalW 单调递增。
+	prevSameW := float32(0)
+	for w := 560; w <= 700; w += 10 {
+		cols, colW := planMasonryColumns(float32(w), 3)
+		want := (float32(w) - 2*masonryColGap) / 3
+		if cols != 3 {
+			t.Fatalf("同列数区间 availW=%d 不应切列: got=%d", w, cols)
+		}
+		if math.Abs(float64(colW-want)) > 0.01 {
+			t.Fatalf("availW=%d 单卡宽应严格铺满 naturalW=%.2f: got=%.2f", w, want, colW)
+		}
+		if colW <= prevSameW {
+			t.Fatalf("同列数增宽时单卡宽应严格递增: prev=%.2f cur=%.2f", prevSameW, colW)
+		}
+		prevSameW = colW
+	}
+
+	// 2. 全宽度扫描：列数单调不减，单卡宽始终落在 [168, 260]，大屏自然扩至 >=5 列。
+	prevCols, _ := planMasonryColumns(350, 0)
+	cutW := 0
+	cutFromCols := 0
+	for w := 351; w <= 2000; w++ {
+		cols, cardW := planMasonryColumns(float32(w), prevCols)
 		if cols < prevCols {
 			t.Fatalf("availW=%d 时列数不应回退: prev=%d cur=%d", w, prevCols, cols)
 		}
-		if cardW > masonryMaxCardW+0.01 {
-			t.Fatalf("availW=%d 时单卡宽不应超过上限 %.0f: got=%.2f", w, masonryMaxCardW, cardW)
+		if cardW < masonryMinCardW-0.01 || cardW > masonryMaxCardW+0.01 {
+			t.Fatalf("availW=%d 时单卡宽应处于 [%.0f,%.0f]: got=%.2f (cols=%d)",
+				w, masonryMinCardW, masonryMaxCardW, cardW, cols)
 		}
-		// 任意 1px 窗口拖动：单卡宽度变化绝对值 <= 16.5pt 且相对跳变 <= 9%（旧算法跨列暴跌 26%~35%）
-		delta := cardW - prevW
-		if delta < 0 {
-			delta = -delta
+		if cutW == 0 && prevCols == 3 && cols == 4 {
+			cutW = w
+			cutFromCols = prevCols
 		}
-		rel := delta / max(prevW, cardW)
-		if delta > 16.5 || rel > 0.09 {
-			t.Fatalf("availW=%d->%d 单卡宽度跳变过大: cols %d->%d, width %.2f->%.2f (delta=%.2f, rel=%.1f%%)",
-				w-1, w, prevCols, cols, prevW, cardW, delta, rel*100)
-		}
-		prevCols, prevW = cols, cardW
+		prevCols = cols
 	}
-
-	// 大屏下应自然扩展至 5 列以上，而非卡死在 4 列把卡片拉肥。
-	wideCols, wideW := computeMasonryLayout(1200)
-	if wideCols < 5 || wideW > masonryMaxCardW+0.01 {
+	if wideCols, wideW := planMasonryColumns(1200, 0); wideCols < 5 || wideW < masonryMinCardW || wideW > masonryMaxCardW {
 		t.Fatalf("大屏 availW=1200 应自然扩展到 >=5 列且单卡受控: cols=%d w=%.1f", wideCols, wideW)
 	}
+
+	// 3. 滞回防抖：在 3->4 切列边界 cutW 的 ±1px 来回扫 20 次，列数只切 1 次（绝不反复横跳）。
+	if cutW == 0 {
+		t.Fatal("未找到 3->4 切列边界")
+	}
+	curCols := cutFromCols
+	switches := 0
+	for i := 0; i < 20; i++ {
+		w := float32(cutW)
+		if i%2 == 1 {
+			w = float32(cutW - 1)
+		}
+		nextCols, _ := planMasonryColumns(w, curCols)
+		if nextCols != curCols {
+			switches++
+			curCols = nextCols
+		}
+	}
+	if switches != 1 {
+		t.Fatalf("切列边界 cutW=%d ±1px 来回扫 20 次应仅切换 1 次（滞回防抖）: got=%d", cutW, switches)
+	}
+
+	// 4. layoutMasonry 精确零重叠与总高校验。
+	ratios := []float64{0.65, 1.0, 1.45, 0.8, 1.75, 1.2, 0.7, 1.33, 0.9, 1.6, 1.1, 0.75}
+	groups := make([]core.ItemGroup, len(ratios))
+	for i, r := range ratios {
+		it := core.AssetItem{
+			ID:          fmt.Sprintf("m-%d", i),
+			Title:       fmt.Sprintf("卡片-%d", i),
+			Kind:        core.AssetKindImage,
+			AspectRatio: r,
+		}
+		groups[i] = core.ItemGroup{Key: it.ID, Cover: it, Members: []core.AssetItem{it}}
+	}
+	placements, totalH := layoutMasonry(groups, 3, defW)
+	if len(placements) != len(groups) {
+		t.Fatalf("layoutMasonry 产出数量不符: got=%d want=%d", len(placements), len(groups))
+	}
+	var maxBottom float32
+	for i, a := range placements {
+		if a.X < -0.01 || a.X+a.W > 557+0.5 || a.Y < 0 {
+			t.Fatalf("卡片 %d 坐标越界: %+v", i, a)
+		}
+		if b := a.Y + a.TotalH; b > maxBottom {
+			maxBottom = b
+		}
+		for j := i + 1; j < len(placements); j++ {
+			b := placements[j]
+			overlapX := a.X < b.X+b.W-0.01 && b.X < a.X+a.W-0.01
+			overlapY := a.Y < b.Y+b.TotalH-0.01 && b.Y < a.Y+a.TotalH-0.01
+			if overlapX && overlapY {
+				t.Fatalf("卡片 %d 与 %d 发生重叠: a=%+v b=%+v", i, j, a, b)
+			}
+		}
+	}
+	if math.Abs(float64(totalH-maxBottom)) > 0.01 {
+		t.Fatalf("画廊总高应等于最底端卡片底边: totalH=%.2f maxBottom=%.2f", totalH, maxBottom)
+	}
+
+	// 5. ui.Tester.Advance 验证切列动画：首帧平滑过渡，400ms 后完全收敛且静置不空转。
+	ctrl, _ := newUITestController(t)
+	for i := 1; i <= 6; i++ {
+		ctrl.store.IngestTextOrURL(fmt.Sprintf("动画卡片-%d", i), false)
+	}
+	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
+	tester.Frame()
+	if ctrl.masonryCols != 3 {
+		t.Fatalf("1100 宽初始应为 3 列: got=%d", ctrl.masonryCols)
+	}
+	beforeRect, ok := tester.Find("动画卡片-1")
+	if !ok {
+		t.Fatal("初始帧未找到「动画卡片-1」")
+	}
+
+	// 拉宽至 1450 pt（availW = 907 pt）触发 3 -> 4 列平滑重排
+	tester.SetSize(1450, MainWindowHeight)
+	tester.Frame()
+	if ctrl.masonryCols < 4 {
+		t.Fatalf("拉宽至 1450 pt 应切到 >=4 列: got=%d", ctrl.masonryCols)
+	}
+	tester.Advance(60 * time.Millisecond)
+	midRect, ok := tester.Find("动画卡片-1")
+	if !ok {
+		t.Fatal("动画推进中间帧未找到「动画卡片-1」")
+	}
+
+	// 推进 400ms 超过 350ms 动画窗口：应收敛到位且停止续帧（零空转）
+	tester.Advance(400 * time.Millisecond)
+	tester.Frame()
+	finalRect, ok := tester.Find("动画卡片-1")
+	if !ok {
+		t.Fatal("动画收敛后未找到「动画卡片-1」")
+	}
+	if math.Abs(float64(midRect.X-beforeRect.X)) < 0.5 || math.Abs(float64(midRect.X-finalRect.X)) < 0.5 {
+		t.Fatalf("60ms 中间帧应处于平滑补间过程（介于起点与终点之间）: before=%.2f mid=%.2f final=%.2f",
+			beforeRect.X, midRect.X, finalRect.X)
+	}
+	if tester.FramePending() {
+		t.Fatal("切列动画收敛 400ms 后不应继续请求续帧（零空转）")
+	}
+	t.Logf("切列动画实测: cols=%d before=%+v mid=%+v final=%+v", ctrl.masonryCols, beforeRect, midRect, finalRect)
 }

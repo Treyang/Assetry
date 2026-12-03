@@ -107,10 +107,16 @@ type AppController struct {
 
 	// 主窗口局部状态与检查器草稿
 	masonryScroll        ui.ScrollState
+	masonryCols          int
+	masonryReflowUntil   time.Time
 	isAnomalyMenuOpen    bool
 	isQuickNoteModalOpen bool
 	quickNoteModalDraft  string
 	inspDraftItemID      string
+	inspGroupKey         string
+	inspGroupMemberIdx   int
+	qlGroupKey           string
+	qlGroupMemberIdx     int
 	inspTitleDraft       string
 	inspNoteDraft        string
 	inspURLDraft         string
@@ -701,6 +707,39 @@ func (a *AppController) syncInspectorDrafts(item *core.AssetItem) {
 	}
 }
 
+func (a *AppController) syncInspectorGroupDrafts(group *core.ItemGroup) {
+	if group == nil {
+		a.inspGroupKey = ""
+		a.inspGroupMemberIdx = 0
+		a.inspDraftItemID = ""
+		return
+	}
+	if a.inspGroupKey != group.Key {
+		a.inspGroupKey = group.Key
+		a.inspGroupMemberIdx = 0
+		a.inspDraftItemID = group.Cover.ID
+		a.inspTitleDraft = group.Cover.Title
+		a.inspNoteDraft = group.Cover.Note
+		a.inspURLDraft = group.Cover.SourceURL
+		a.inspTagDraft = ""
+	}
+	if a.inspGroupMemberIdx < 0 || a.inspGroupMemberIdx >= len(group.Members) {
+		a.inspGroupMemberIdx = 0
+	}
+}
+
+func (a *AppController) openQuickLookForGroup(group core.ItemGroup, memberIdx int) {
+	if len(group.Members) == 0 {
+		return
+	}
+	if memberIdx < 0 || memberIdx >= len(group.Members) {
+		memberIdx = 0
+	}
+	a.qlGroupKey = group.Key
+	a.qlGroupMemberIdx = memberIdx
+	a.view.QuickLookItemID = group.Cover.ID
+}
+
 // MARK: - 系统对话框、剪贴板与拖放桥接
 
 func (a *AppController) chooseLibraryFolderAsync() {
@@ -906,6 +945,24 @@ func makeTransferDataForItem(item core.AssetItem) transfer.Data {
 		payload = item.Title
 	}
 	return transfer.TextData(payload)
+}
+
+func makeTransferDataForGroup(group core.ItemGroup) transfer.Data {
+	paths := make([]string, 0, len(group.Members))
+	for _, m := range group.Members {
+		if m.LocalFilePath == "" {
+			continue
+		}
+		if _, err := os.Stat(m.LocalFilePath); err == nil {
+			paths = append(paths, m.LocalFilePath)
+		}
+	}
+	if len(paths) > 0 {
+		if d, err := transfer.FileData(paths...); err == nil {
+			return d
+		}
+	}
+	return makeTransferDataForItem(group.Cover)
 }
 
 func lightTheme() *ui.Theme {
