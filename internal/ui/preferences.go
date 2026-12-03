@@ -1,0 +1,449 @@
+package appui
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"assetry/internal/core"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	// preferencesVersion 是 preferences.json 的当前结构版本号。
+	preferencesVersion = 1
+	// accountBioMaxRunes 是本地账户个人简介的最大字符数。
+	accountBioMaxRunes = 200
+	// notchHoverDelayMinMs / MaxMs / DefaultMs 约束顶部快捷栏悬停展开延迟（毫秒）。
+	notchHoverDelayMinMs     = 0
+	notchHoverDelayMaxMs     = 800
+	notchHoverDelayDefaultMs = 200
+	// fontScaleMin / Max / Default 约束全局主界面字号缩放范围。
+	fontScaleCompact  float32 = 0.9
+	fontScaleStandard float32 = 1.0
+	fontScaleRoomy    float32 = 1.1
+)
+
+// prefsDebounceDelay 是外观、账户与快捷栏偏好自动落盘的去抖时长；单测可按需覆写。
+var prefsDebounceDelay = 300 * time.Millisecond
+
+// UIPreferences 是落盘到 os.UserConfigDir()/assetry/preferences.json 的纯界面偏好。
+// 绝不写入资产库目录，也不回流到 internal/core。
+type UIPreferences struct {
+	Version    int             `json:"version"`
+	Account    AccountProfile  `json:"account"`
+	Appearance AppearancePrefs `json:"appearance"`
+	Notch      NotchPrefs      `json:"notch"`
+}
+
+// AccountProfile 保存纯本地展示的账户档案（不做云端登录与同步）。
+type AccountProfile struct {
+	DisplayName string `json:"display_name"`
+	Initials    string `json:"initials"`
+	AvatarTone  string `json:"avatar_tone"`
+	Email       string `json:"email"`
+	Role        string `json:"role"`
+	Bio         string `json:"bio"`
+}
+
+// AppearancePrefs 保存动态外观主题、自定义颜色、字体与全局字号缩放偏好。
+type AppearancePrefs struct {
+	Preset     string  `json:"preset"`
+	PrimaryHex string  `json:"primary_hex"`
+	SurfaceHex string  `json:"surface_hex"`
+	FontFamily string  `json:"font_family"`
+	FontScale  float32 `json:"font_scale"`
+}
+
+// NotchPrefs 保存顶部刘海快捷栏的显隐、悬停与模块开关偏好。
+type NotchPrefs struct {
+	Enabled          bool   `json:"enabled"`
+	HoverExpand      bool   `json:"hover_expand"`
+	HoverDelayMs     int    `json:"hover_delay_ms"`
+	ShowRecentShelf  bool   `json:"show_recent_shelf"`
+	ShowQuickText    bool   `json:"show_quick_text"`
+	ShowOrganizeHint bool   `json:"show_organize_hint"`
+	Style            string `json:"style"`
+}
+
+// avatarTonePreset 定义本地账户圆形头像的可选配色。
+type avatarTonePreset struct {
+	Key   string
+	Label string
+	Hex   string
+}
+
+var avatarTonePresets = []avatarTonePreset{
+	{Key: "terracotta", Label: "暖陶土", Hex: "#C66142"},
+	{Key: "sage", Label: "鼠尾草", Hex: "#4D7C5D"},
+	{Key: "mist", Label: "雾海蓝", Hex: "#3B6FA0"},
+	{Key: "amber", Label: "焦糖琥珀", Hex: "#B87A2A"},
+	{Key: "plum", Label: "暖梅紫", Hex: "#7D527B"},
+	{Key: "slate", Label: "石墨灰", Hex: "#4A525A"},
+}
+
+// notchStyleOption 描述顶部刘海快捷栏的可选视觉样式（预留后续扩展）。
+type notchStyleOption struct {
+	Key        string
+	Title      string
+	Subtitle   string
+	Available  bool
+	ComingSoon bool
+}
+
+var notchStyleOptions = []notchStyleOption{
+	{
+		Key:       "classic",
+		Title:     "暖炭经典",
+		Subtitle:  "贴顶外翻耳翼 + 深暖炭黑画布，高对比零打扰",
+		Available: true,
+	},
+	{
+		Key:        "frosted",
+		Title:      "磨砂轻透",
+		Subtitle:   "跟随桌面壁纸通透毛玻璃质感",
+		Available:  false,
+		ComingSoon: true,
+	},
+	{
+		Key:        "compact",
+		Title:      "极简微条",
+		Subtitle:   "压缩高度的纯快捷入口窄条",
+		Available:  false,
+		ComingSoon: true,
+	},
+}
+
+// defaultAccountDisplayName 优先读取当前系统用户姓名，退回用户名，最终兜底「本地用户」。
+func defaultAccountDisplayName() string {
+	if u, err := user.Current(); err == nil && u != nil {
+		if name := strings.TrimSpace(u.Name); name != "" {
+			return name
+		}
+		if uname := strings.TrimSpace(u.Username); uname != "" {
+			return uname
+		}
+	}
+	return "本地用户"
+}
+
+// DefaultAccountProfile 返回默认本地账户档案。
+func DefaultAccountProfile() AccountProfile {
+	return AccountProfile{
+		DisplayName: defaultAccountDisplayName(),
+		AvatarTone:  avatarTonePresets[0].Key,
+	}
+}
+
+// DefaultAppearancePrefs 返回默认暖纸白外观偏好。
+func DefaultAppearancePrefs() AppearancePrefs {
+	return AppearancePrefs{
+		Preset:    AppearancePresetWarmPaper,
+		FontScale: fontScaleStandard,
+	}
+}
+
+// DefaultNotchPrefs 返回默认顶部快捷栏偏好（全部核心体验默认开启）。
+func DefaultNotchPrefs() NotchPrefs {
+	return NotchPrefs{
+		Enabled:          true,
+		HoverExpand:      true,
+		HoverDelayMs:     notchHoverDelayDefaultMs,
+		ShowRecentShelf:  true,
+		ShowQuickText:    true,
+		ShowOrganizeHint: true,
+		Style:            "classic",
+	}
+}
+
+// DefaultPreferences 返回完整的默认界面偏好配置。
+func DefaultPreferences() UIPreferences {
+	return UIPreferences{
+		Version:    preferencesVersion,
+		Account:    DefaultAccountProfile(),
+		Appearance: DefaultAppearancePrefs(),
+		Notch:      DefaultNotchPrefs(),
+	}
+}
+
+// DefaultPreferencesPath 返回 os.UserConfigDir()/assetry/preferences.json。
+func DefaultPreferencesPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("读取用户配置目录失败: %w", err)
+	}
+	return filepath.Join(dir, "assetry", "preferences.json"), nil
+}
+
+// normalizePreferences 规范化并修补缺省字段与合法边界。
+func normalizePreferences(p UIPreferences) UIPreferences {
+	if p.Version <= 0 {
+		p.Version = preferencesVersion
+	}
+	// 账户档案规范化
+	p.Account.DisplayName = strings.TrimSpace(p.Account.DisplayName)
+	if p.Account.DisplayName == "" {
+		p.Account.DisplayName = defaultAccountDisplayName()
+	}
+	p.Account.Initials = truncateRunes(strings.TrimSpace(p.Account.Initials), 2)
+	p.Account.Email = strings.TrimSpace(p.Account.Email)
+	p.Account.Role = strings.TrimSpace(p.Account.Role)
+	p.Account.Bio = truncateRunes(strings.TrimSpace(p.Account.Bio), accountBioMaxRunes)
+	if !isValidAvatarTone(p.Account.AvatarTone) {
+		p.Account.AvatarTone = avatarTonePresets[0].Key
+	}
+
+	// 外观偏好规范化
+	if !isValidAppearancePreset(p.Appearance.Preset) {
+		p.Appearance.Preset = AppearancePresetWarmPaper
+	}
+	p.Appearance.PrimaryHex = strings.TrimSpace(p.Appearance.PrimaryHex)
+	if p.Appearance.PrimaryHex != "" {
+		if _, norm, err := parseHexColor(p.Appearance.PrimaryHex); err == nil {
+			p.Appearance.PrimaryHex = norm
+		} else {
+			p.Appearance.PrimaryHex = ""
+		}
+	}
+	p.Appearance.SurfaceHex = strings.TrimSpace(p.Appearance.SurfaceHex)
+	if p.Appearance.SurfaceHex != "" {
+		if _, norm, err := parseHexColor(p.Appearance.SurfaceHex); err == nil {
+			p.Appearance.SurfaceHex = norm
+		} else {
+			p.Appearance.SurfaceHex = ""
+		}
+	}
+	p.Appearance.FontFamily = strings.TrimSpace(p.Appearance.FontFamily)
+	p.Appearance.FontScale = clampFontScale(p.Appearance.FontScale)
+
+	// 快捷栏偏好规范化
+	if p.Notch.HoverDelayMs < notchHoverDelayMinMs {
+		p.Notch.HoverDelayMs = notchHoverDelayMinMs
+	}
+	if p.Notch.HoverDelayMs > notchHoverDelayMaxMs {
+		p.Notch.HoverDelayMs = notchHoverDelayMaxMs
+	}
+	if strings.TrimSpace(p.Notch.Style) != "classic" {
+		p.Notch.Style = "classic"
+	}
+	return p
+}
+
+// LoadPreferences 读取界面偏好文件：
+//   - 文件不存在或为空：返回默认值与 nil；
+//   - JSON 损坏：保留原文件绝不改写，返回默认值与明确错误；
+//   - 缺失字段自动以默认偏好补全。
+func LoadPreferences(path string) (UIPreferences, error) {
+	data, exists, err := core.ReadConfigFile(path)
+	if err != nil {
+		return DefaultPreferences(), err
+	}
+	if !exists || len(strings.TrimSpace(string(data))) == 0 {
+		return DefaultPreferences(), nil
+	}
+	// 先铺底默认值再反序列化，保证缺失的 bool 字段（如 notch.enabled）保留 true 默认值。
+	prefs := DefaultPreferences()
+	if err := json.Unmarshal(data, &prefs); err != nil {
+		return DefaultPreferences(), fmt.Errorf("界面偏好文件损坏（已保留原文件，首次重新保存前将自动备份）: %w", err)
+	}
+	return normalizePreferences(prefs), nil
+}
+
+// SavePreferences 以 0600 权限原子保存界面偏好文件。
+func SavePreferences(path string, prefs UIPreferences) error {
+	prefs = normalizePreferences(prefs)
+	prefs.Version = preferencesVersion
+	data, err := json.MarshalIndent(prefs, "", "  ")
+	if err != nil {
+		return fmt.Errorf("序列化界面偏好失败: %w", err)
+	}
+	return core.WriteConfigFileAtomic(path, data)
+}
+
+func isValidAvatarTone(key string) bool {
+	for _, preset := range avatarTonePresets {
+		if preset.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+func accountAvatarColor(tone string) ui.Color {
+	for _, preset := range avatarTonePresets {
+		if preset.Key == tone {
+			return ui.Hex(preset.Hex)
+		}
+	}
+	return ui.Hex(avatarTonePresets[0].Hex)
+}
+
+// accountDisplayInitials 返回头像圆内展示的 1~2 个首字：优先 Initials，否则取 DisplayName 首字。
+func accountDisplayInitials(p AccountProfile) string {
+	if s := strings.TrimSpace(p.Initials); s != "" {
+		return strings.ToUpper(truncateRunes(s, 2))
+	}
+	name := strings.TrimSpace(p.DisplayName)
+	if name == "" {
+		return "本"
+	}
+	r, _ := utf8.DecodeRuneInString(name)
+	if r == utf8.RuneError {
+		return "本"
+	}
+	return strings.ToUpper(string(r))
+}
+
+// accountSubtitle 返回侧栏卡片与菜单头部展示的副标题（优先身份/角色，次选本地邮箱，兜底「本地账户」）。
+func accountSubtitle(p AccountProfile) string {
+	if role := strings.TrimSpace(p.Role); role != "" {
+		return role
+	}
+	if email := strings.TrimSpace(p.Email); email != "" {
+		return email
+	}
+	return "本地账户"
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
+}
+
+// --- AppController 偏好加载、去抖保存与退出同步刷盘 ---
+
+// ensurePrefs 确保单测直接构造 AppController 时也能拿到完整有效的默认偏好，且绝不隐式写宿主机目录。
+func (a *AppController) ensurePrefs() {
+	if !a.prefsInitialized {
+		a.prefs = DefaultPreferences()
+		a.prefsInitialized = true
+	}
+}
+
+// setPreferencesPath 显式注入偏好文件路径（测试使用临时目录；未设置时绝不隐式写宿主机真实配置目录）。
+func (a *AppController) setPreferencesPath(path string) {
+	a.prefsMu.Lock()
+	a.prefsPath = strings.TrimSpace(path)
+	a.prefsMu.Unlock()
+}
+
+// loadPreferencesFromPath 从已注入的 prefsPath 读取偏好并应用外观；损坏时保留原文件并记录告警文案。
+func (a *AppController) loadPreferencesFromPath() error {
+	a.ensurePrefs()
+	a.prefsMu.Lock()
+	path := a.prefsPath
+	a.prefsMu.Unlock()
+	if path == "" {
+		return nil
+	}
+	prefs, err := LoadPreferences(path)
+	a.prefs = prefs
+	a.prefsInitialized = true
+	if err != nil {
+		a.prefsLoadErr = err.Error()
+		a.prefsNeedsCorruptBackup = true
+		_ = a.applyCurrentAppearance()
+		return err
+	}
+	a.prefsLoadErr = ""
+	a.prefsNeedsCorruptBackup = false
+	_ = a.applyCurrentAppearance()
+	return nil
+}
+
+// schedulePreferencesSave 启动或重置 300ms 去抖落盘定时器；未配置路径时只标脏不触碰磁盘。
+func (a *AppController) schedulePreferencesSave() {
+	a.ensurePrefs()
+	a.prefsMu.Lock()
+	a.prefsDirty = true
+	path := a.prefsPath
+	if path == "" {
+		a.prefsMu.Unlock()
+		return
+	}
+	if a.prefsSaveTimer != nil {
+		a.prefsSaveTimer.Stop()
+	}
+	delay := prefsDebounceDelay
+	if delay <= 0 {
+		a.prefsMu.Unlock()
+		if err := a.savePreferencesNow(); err != nil {
+			log.Printf("assetry/prefs: 保存界面偏好失败: %v", err)
+		}
+		return
+	}
+	a.prefsSaveTimer = time.AfterFunc(delay, func() {
+		if a.quitting {
+			return
+		}
+		if err := a.savePreferencesNow(); err != nil {
+			log.Printf("assetry/prefs: 去抖保存界面偏好失败: %v", err)
+		}
+	})
+	a.prefsMu.Unlock()
+}
+
+// savePreferencesNow 立即原子保存偏好；若此前读取到损坏文件，首次重存前先备份 preferences.corrupt-<ts>.json。
+func (a *AppController) savePreferencesNow() error {
+	a.prefsMu.Lock()
+	defer a.prefsMu.Unlock()
+
+	if a.prefsSaveTimer != nil {
+		a.prefsSaveTimer.Stop()
+		a.prefsSaveTimer = nil
+	}
+	path := strings.TrimSpace(a.prefsPath)
+	if path == "" {
+		return nil
+	}
+	if a.prefsNeedsCorruptBackup {
+		ts := time.Now().Format("20060102-150405")
+		backupPath := filepath.Join(filepath.Dir(path), fmt.Sprintf("preferences.corrupt-%s.json", ts))
+		if _, err := os.Stat(backupPath); err == nil {
+			backupPath = filepath.Join(filepath.Dir(path), fmt.Sprintf("preferences.corrupt-%s-%d.json", ts, time.Now().UnixNano()%1000000))
+		}
+		if err := core.BackupConfigFile(path, backupPath, true); err != nil {
+			return fmt.Errorf("备份损坏的偏好文件失败: %w", err)
+		}
+	}
+	snapshot := normalizePreferences(a.prefs)
+	if err := SavePreferences(path, snapshot); err != nil {
+		return err
+	}
+	a.prefs = snapshot
+	a.prefsDirty = false
+	a.prefsNeedsCorruptBackup = false
+	a.prefsLoadErr = ""
+	return nil
+}
+
+// flushPreferences 在应用退出（OnBeforeQuit）时同步刷盘，避免最后 300ms 内的修改丢失。
+func (a *AppController) flushPreferences() {
+	a.prefsMu.Lock()
+	if a.prefsSaveTimer != nil {
+		a.prefsSaveTimer.Stop()
+		a.prefsSaveTimer = nil
+	}
+	dirty := a.prefsDirty
+	hasPath := strings.TrimSpace(a.prefsPath) != ""
+	a.prefsMu.Unlock()
+
+	if !dirty || !hasPath {
+		return
+	}
+	if err := a.savePreferencesNow(); err != nil {
+		log.Printf("assetry/prefs: 退出前同步保存偏好失败: %v", err)
+	}
+}

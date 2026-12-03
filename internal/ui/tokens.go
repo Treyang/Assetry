@@ -27,6 +27,11 @@ const (
 	MainWindowMinW   = 860
 	MainWindowMinH   = 560
 
+	SettingsWindowWidth  = 880
+	SettingsWindowHeight = 620
+	SettingsWindowMinW   = 760
+	SettingsWindowMinH   = 500
+
 	SidebarWidth   float32 = 200
 	ToolbarHeight  float32 = 52
 	InspectorWidth float32 = 296
@@ -59,6 +64,7 @@ var (
 	ColorAccent         = ui.Hex("#C66142")
 	ColorAccentHover    = ui.Hex("#AE5135")
 	ColorAccentSoft     = ui.Hex("#F2E1D8")
+	ColorAccentText     = ui.Hex("#FCFBF8")
 	ColorDanger         = ui.Hex("#A64538")
 	ColorOnline         = ui.Hex("#779079")
 	ColorToastBg        = ui.Hex("#2C2C26")

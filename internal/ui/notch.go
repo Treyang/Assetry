@@ -102,20 +102,29 @@ func (a *AppController) renderNotchView(c *ui.Context) {
 }
 
 func (a *AppController) handleNotchHoverState(c *ui.Context, hovered bool) {
+	a.ensurePrefs()
 	now := c.Now()
 	if hovered {
 		a.notchLeaveAt = time.Time{}
 		if a.view.NotchState.Kind == NotchCollapsed {
+			if !a.prefs.Notch.HoverExpand {
+				a.notchHoverAt = time.Time{}
+				return
+			}
+			hoverDelay := time.Duration(a.prefs.Notch.HoverDelayMs) * time.Millisecond
+			if hoverDelay < 0 {
+				hoverDelay = 0
+			}
 			if a.notchHoverAt.IsZero() {
 				a.notchHoverAt = now
 			}
 			elapsed := now.Sub(a.notchHoverAt)
-			if elapsed >= 200*time.Millisecond {
+			if elapsed >= hoverDelay {
 				a.notchHoverAt = time.Time{}
 				a.view.ExpandNotch(a.store)
 				a.syncNotchWindowBounds()
 			} else {
-				c.After(200*time.Millisecond - elapsed)
+				c.After(hoverDelay - elapsed)
 			}
 		}
 		return
@@ -176,9 +185,17 @@ func (a *AppController) renderNotchCollapsedPill(c *ui.Context) {
 
 // 2. 展开态：680×252 pt 暖炭黑主体 + 左右各 6 pt 外翻耳翼（总宽 692 pt）+ 26 pt 底圆角。
 func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
+	a.ensurePrefs()
+	if !a.prefs.Notch.ShowQuickText && a.view.IsNotchQuickTextOpen {
+		a.view.IsNotchQuickTextOpen = false
+	}
 	totalW := NotchExpandedWidth + NotchEarRadius*2
+	panelH := NotchExpandedHeight
+	if !a.prefs.Notch.ShowRecentShelf {
+		panelH = NotchExpandedHeight - 102
+	}
 	panel := ui.Column(c.Key("notch-expanded")).
-		Size(totalW, NotchExpandedHeight).
+		Size(totalW, panelH).
 		Padding(10, 18+NotchEarRadius, 14, 18+NotchEarRadius).
 		Gap(10).
 		Draw(func(p *ui.Painter, r ui.Rect) {
@@ -227,22 +244,24 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 			})
 		})
 
-		// 第 2 行：已拍板 1A 精简 3 键（粘贴剪贴板 / 记一条文字或链接 / 选文件导入）
-		if a.view.IsNotchQuickTextOpen {
+		// 第 2 行：已拍板 1A 精简键（按快捷栏偏好控制快记文字入口显隐）
+		if a.view.IsNotchQuickTextOpen && a.prefs.Notch.ShowQuickText {
 			a.renderNotchQuickTextComposer(c)
 		} else {
 			ui.Row(c).FillWidth().Height(68).Gap(8).Children(func() {
 				a.renderNotchActionCard(c, "paste", "粘贴", "⌘V", "剪贴板里的图或文字", func() {
 					a.pasteClipboardIntoLibrary(true)
 				})
-				a.renderNotchActionCard(c, "note", "记笔记", "笔记", "随手记想法或网址", func() {
-					a.notchQuickDraft = ""
-					a.view.IsNotchSearchExpanded = false
-					a.view.IsNotchQuickTextOpen = true
-					if a.notchWin != nil {
-						a.notchWin.Focus()
-					}
-				})
+				if a.prefs.Notch.ShowQuickText {
+					a.renderNotchActionCard(c, "note", "记笔记", "笔记", "随手记想法或网址", func() {
+						a.notchQuickDraft = ""
+						a.view.IsNotchSearchExpanded = false
+						a.view.IsNotchQuickTextOpen = true
+						if a.notchWin != nil {
+							a.notchWin.Focus()
+						}
+					})
+				}
 				a.renderNotchActionCard(c, "import", "导入文件", "导入", "或直接拖到这里", func() {
 					a.importFilesAsync(true)
 				})
@@ -300,8 +319,10 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 			})
 		})
 
-		// 第 4 行：最近卡片横向货架（点击定位主窗，支持直接向外拖出复用）
-		a.renderNotchRecentShelf(c)
+		// 第 4 行：最近卡片横向货架（按快捷栏偏好控制显隐）
+		if a.prefs.Notch.ShowRecentShelf {
+			a.renderNotchRecentShelf(c)
+		}
 	})
 }
 
@@ -406,7 +427,7 @@ func (a *AppController) renderNotchFilterPill(c *ui.Context, key, title string, 
 	bg := ColorNotchWhite.Alpha(0.09)
 	fg := ColorNotchWhite.Alpha(0.76)
 	if selected {
-		bg = ColorWhite
+		bg = ColorNotchWhite
 		fg = ColorNotchBlack
 	}
 	pill := ui.Box(c.Key("npill-"+key)).Height(22).Padding(0, 10).Radius(11).Background(bg).Center().Cursor(ui.CursorPointer)
@@ -431,7 +452,7 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 				a.openOnboardingWindow()
 			}
 			reBtn.Children(func() {
-				ui.Text(c, "重新定位").FontSize(11).Bold().TextColor(ColorWhite)
+				ui.Text(c, "重新定位").FontSize(11).Bold().TextColor(ColorNotchWhite)
 			})
 		})
 		return
@@ -478,7 +499,6 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 					}, transfer.DragOptions{Operations: transfer.Copy})
 				if card.Clicked() {
 					a.view.SelectedItemID = item.ID
-					a.view.IsSettingsOpen = false
 					if core.IsCollectionGroup(group) {
 						a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
 					} else {
@@ -496,7 +516,7 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 						if len(group.Members) > 1 {
 							ui.Box(c).Absolute().Top(4).Right(4).Padding(1, 5).Radius(7).
 								Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
-								ui.Text(c, fmt.Sprintf("1/%d", len(group.Members))).FontSize(8.5).Bold().TextColor(ColorWhite).NoWrap()
+								ui.Text(c, fmt.Sprintf("1/%d", len(group.Members))).FontSize(8.5).Bold().TextColor(ColorNotchWhite).NoWrap()
 							})
 						}
 					})
