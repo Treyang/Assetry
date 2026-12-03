@@ -511,11 +511,59 @@ func itemDBID(item AssetItem) int64 {
 	return id
 }
 
-// externalMetaFacts 是 external_meta 里与媒体口径相关的字段子集（V2 列，零结构变更）。
+// externalMetaFacts 是 external_meta 里与媒体口径、X 帖子内容相关的字段子集（V2 列，零结构变更）。
 type externalMetaFacts struct {
-	MediaIndex *int              `json:"media_index"`
-	MediaType  string            `json:"media_type"`
-	MediaItems []json.RawMessage `json:"media_items"`
+	MediaIndex   *int                     `json:"media_index"`
+	MediaType    string                   `json:"media_type"`
+	MediaItems   []json.RawMessage        `json:"media_items"`
+	AuthorName   string                   `json:"author_name"`
+	AuthorHandle string                   `json:"author_handle"`
+	Text         string                   `json:"text"`
+	CreatedAt    string                   `json:"created_at"`
+	AltText      string                   `json:"alt_text"`
+	QuotedTweet  *externalQuotedMetaFacts `json:"quoted_tweet"`
+}
+
+// externalQuotedMetaFacts 是 external_meta.quoted_tweet 的字段子集。
+type externalQuotedMetaFacts struct {
+	AuthorName   string `json:"author_name"`
+	AuthorHandle string `json:"author_handle"`
+	Text         string `json:"text"`
+	URL          string `json:"url"`
+}
+
+// externalContentFacts 从 external_meta 解析 X 帖子结构化内容只读事实；JSON 异常或空时安全返回零值，
+// 不影响条目可用性。
+func externalContentFacts(metaJSON string) externalMetaFacts {
+	trimmed := strings.TrimSpace(metaJSON)
+	if trimmed == "" {
+		return externalMetaFacts{}
+	}
+	var facts externalMetaFacts
+	if err := json.Unmarshal([]byte(trimmed), &facts); err != nil {
+		return externalMetaFacts{}
+	}
+	return facts
+}
+
+// attachExternalContentFacts 把 externalContentFacts 解析出的字段回填到 AssetItem 的只读事实列。
+func attachExternalContentFacts(item *AssetItem, metaJSON string) {
+	facts := externalContentFacts(metaJSON)
+	item.ExternalAuthorName = facts.AuthorName
+	item.ExternalAuthorHandle = facts.AuthorHandle
+	item.ExternalPostText = facts.Text
+	item.ExternalPublishedAt = facts.CreatedAt
+	item.ExternalAltText = facts.AltText
+	if facts.QuotedTweet == nil {
+		return
+	}
+	quotedAuthor := strings.TrimSpace(facts.QuotedTweet.AuthorName)
+	if quotedAuthor == "" {
+		quotedAuthor = strings.TrimSpace(facts.QuotedTweet.AuthorHandle)
+	}
+	item.ExternalQuotedAuthor = quotedAuthor
+	item.ExternalQuotedText = facts.QuotedTweet.Text
+	item.ExternalQuotedURL = facts.QuotedTweet.URL
 }
 
 // externalMediaFacts 从 external_id 与 external_meta 解析组卡需要的媒体事实：
@@ -592,6 +640,7 @@ WHERE external_id IS NOT NULL OR external_meta IS NOT NULL`)
 		metaJSON, _ := row[2].(string)
 		items[target].ExternalID = externalID
 		items[target].MediaIndex, items[target].HasExternalVideo = externalMediaFacts(externalID, metaJSON)
+		attachExternalContentFacts(&items[target], metaJSON)
 	}
 	return nil
 }

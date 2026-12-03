@@ -1262,12 +1262,12 @@ func TestXGroupCardGalleryInspectorAndGroupDeleteUndo(t *testing.T) {
 	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
 	tester.Frame()
 
-	// 1. 主窗画廊：4 图推文只渲染 1 张卡，显示「1/4」和「有字」
+	// 1. 主窗画廊：4 图推文只渲染 1 张卡，显示「1/4」；已彻底删除「有字」UI（OCR 识别与详情页「图中文字」区块保留）
 	if _, ok := tester.Find("1/4"); !ok {
 		t.Fatal("主窗 4 图组卡应显示「1/4」角标")
 	}
-	if _, ok := tester.Find("有字"); !ok {
-		t.Fatal("组内有识别文字时主窗组卡底栏应显示「有字」标")
+	if _, ok := tester.Find("有字"); ok {
+		t.Fatal("画廊卡片底栏已彻底删除「有字」UI，不应再显示")
 	}
 
 	// 2. 搜第 3 张图 OCR 文字：工具栏显示「找到 1 项」，画廊保留「1/4」

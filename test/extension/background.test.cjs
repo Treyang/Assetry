@@ -31,6 +31,28 @@ async function callWithArgs(bg, expression, args) {
   return bg.runAsync(expression);
 }
 
+// jsonResponse 构造 probeHealth/probeLibraryStatus 需要的最小 fetch Response 替身。
+function jsonResponse(status, data) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: () => 'application/json' },
+    json: async () => data,
+    text: async () => JSON.stringify(data)
+  };
+}
+
+// makePortRoutingFetch 按 URL 里的端口号分发到对应 handler，未命中端口走 defaultHandler
+// （默认模拟端口不可达，抛出网络错误），用于端口自动发现相关测试。
+function makePortRoutingFetch(portHandlers, defaultHandler) {
+  return async (url) => {
+    const match = /:(\d+)\//.exec(url);
+    const port = match ? Number(match[1]) : null;
+    const handler = (port !== null && portHandlers[port]) || defaultHandler;
+    return handler(url);
+  };
+}
+
 test('normalizePort 只接受 1024~65535，其余回落默认端口', () => {
   const bg = loadBackground();
   assert.equal(bg.run('normalizePort("41627")'), 41627);
@@ -341,4 +363,186 @@ test('HTTP 429 无剩余配额信息时按默认 15 分钟窗口暂停', async (
   assert.ok(bg.calls.tabs.some((call) =>
     call.message.type === 'STOP_AUTO_SCROLL' && call.message.reason === 'rate_limited'
   ));
+});
+
+test('41627 不可达时自动发现 41628 并更新存储', async () => {
+  const bg = loadBackground({ storage: { assetry_port: 41627, assetry_port_locked: false } });
+  bg.sandbox.fetch = makePortRoutingFetch(
+    {
+      41628: async (url) => {
+        if (url.includes('/v1/health')) {
+          return jsonResponse(200, { app: 'assetry', protocol: 'v1' });
+        }
+        throw new Error(`未预期的路径: ${url}`);
+      }
+    },
+    async () => {
+      throw new Error('ECONNREFUSED');
+    }
+  );
+
+  const discovered = await bg.runAsync('discoverBridgePort({ preferredPort: 41627, token: "" })');
+  assert.equal(discovered, 41628);
+  assert.equal(bg.storage.data.assetry_port, 41628);
+});
+
+const { createHash } = require('node:crypto');
+
+function makeHealthProof(token, extensionId, urlStr) {
+  const nonce = new URL(urlStr).searchParams.get('nonce') || '';
+  if (!nonce) return '';
+  const tokenHash = createHash('sha256').update(token).digest('hex');
+  return createHash('sha256').update(`assetry-health-v1:${tokenHash}:${extensionId}:${nonce}`).digest('hex');
+}
+
+test('多实例优先选鉴权就绪实例，且绝不向伪造端口泄露 Bearer Token', async () => {
+  const extId = 'a'.repeat(32);
+  const token = 'secret-pair-token';
+  const bg = loadBackground({
+    storage: { assetry_port: 41627, assetry_token: token, assetry_port_locked: false }
+  });
+  const tokenSentPorts = [];
+  bg.sandbox.fetch = makePortRoutingFetch(
+    {
+      // 41627：旧 assetry 实例，已配对但库未挂载（验证不会卡死在首选端口）
+      41627: async (url, init) => {
+        if (init?.headers?.Authorization) tokenSentPorts.push(41627);
+        if (url.includes('/v1/health')) {
+          return jsonResponse(200, { app: 'assetry', protocol: 'v1', auth_proof: makeHealthProof(token, extId, url) });
+        }
+        if (url.includes('/v1/status')) return jsonResponse(200, { library_status: 'unmounted' });
+        throw new Error(`未预期的路径: ${url}`);
+      },
+      // 41629：恶意伪造 /v1/health 服务（没有合法 auth_proof，绝不可收到 Token！）
+      41629: async (url, init) => {
+        if (init?.headers?.Authorization) tokenSentPorts.push(41629);
+        if (url.includes('/v1/health')) return jsonResponse(200, { app: 'assetry', protocol: 'v1' });
+        throw new Error(`伪造端口不应收到 /v1/status: ${url}`);
+      },
+      // 41635：真正的已配对且 library_status === ready 实例
+      41635: async (url, init) => {
+        if (init?.headers?.Authorization) tokenSentPorts.push(41635);
+        if (url.includes('/v1/health')) {
+          return jsonResponse(200, { app: 'assetry', protocol: 'v1', auth_proof: makeHealthProof(token, extId, url) });
+        }
+        if (url.includes('/v1/status')) return jsonResponse(200, { library_status: 'ready' });
+        throw new Error(`未预期的路径: ${url}`);
+      }
+    },
+    async () => {
+      throw new Error('ECONNREFUSED');
+    }
+  );
+
+  const discovered = await bg.runAsync(`discoverBridgePort({ preferredPort: 41627, token: "${token}" })`);
+  assert.equal(discovered, 41635, '即使首选端口 41627 在线但未挂载，也应择优已就绪的 41635');
+  assert.equal(bg.storage.data.assetry_port, 41635);
+  assert.equal(tokenSentPorts.includes(41629), false, '未通过 auth_proof 校验的伪造端口绝不可收到 Bearer Token');
+});
+
+test('旧端口被其他 HTTP 服务占用返回 404 时自动发现新端口并重试成功', async () => {
+  const extId = 'a'.repeat(32);
+  const token = 'tok-404';
+  const bg = loadBackground({
+    storage: { assetry_port: 41627, assetry_token: token, assetry_port_locked: false }
+  });
+  bg.sandbox.fetch = makePortRoutingFetch(
+    {
+      41627: async () => jsonResponse(404, { error: 'not found from other app' }),
+      41628: async (url) => {
+        if (url.includes('/v1/health')) {
+          return jsonResponse(200, { app: 'assetry', protocol: 'v1', auth_proof: makeHealthProof(token, extId, url) });
+        }
+        if (url.includes('/v1/status')) {
+          return jsonResponse(200, { library_status: 'ready', library_name: '灵感库' });
+        }
+        throw new Error(`未预期的路径: ${url}`);
+      }
+    },
+    async () => {
+      throw new Error('ECONNREFUSED');
+    }
+  );
+
+  const healthRes = await bg.runAsync('bridgeFetch("/v1/health", { requireAuth: false, timeoutMs: 500, context: "health" })');
+  assert.equal(healthRes.ok, true, '41627 返回 404 时 health 应自动发现 41628 并成功');
+  assert.equal(bg.storage.data.assetry_port, 41628);
+
+  // 复位端口回 41627，测试非 /v1/health 的业务接口遇 404 同样自动发现并重试
+  bg.storage.data.assetry_port = 41627;
+  const statusRes = await bg.runAsync('bridgeFetch("/v1/status", { requireAuth: true, timeoutMs: 500, context: "status" })');
+  assert.equal(statusRes.ok, true, '41627 返回 404 时 /v1/status 应自动发现已验明身份的 41628 并成功');
+  assert.equal(statusRes.data.library_name, '灵感库');
+  assert.equal(bg.storage.data.assetry_port, 41628);
+});
+
+test('旧端口被伪造 /v1/health 占用时，第一跳带鉴权请求与 checkBridgeStatus 均绝不泄露 Bearer Token', async () => {
+  const token = 'super-secret-token';
+  const bg = loadBackground({
+    storage: { assetry_port: 41627, assetry_token: token, assetry_port_locked: false }
+  });
+  const leakedPorts = [];
+  bg.sandbox.fetch = makePortRoutingFetch(
+    {
+      // 41627 伪造合法 /v1/health（但无 auth_proof），模拟本机恶意进程
+      41627: async (url, init) => {
+        if (init?.headers?.Authorization) {
+          leakedPorts.push({ port: 41627, url });
+        }
+        if (url.includes('/v1/health')) {
+          return jsonResponse(200, { app: 'assetry', protocol: 'v1' });
+        }
+        return jsonResponse(200, { library_status: 'ready' });
+      }
+    },
+    async () => {
+      throw new Error('ECONNREFUSED');
+    }
+  );
+
+  const status = await bg.runAsync('checkBridgeStatus()');
+  assert.equal(leakedPorts.length, 0, `伪造端口绝不可收到任何 Bearer Token，实际收到: ${JSON.stringify(leakedPorts)}`);
+  assert.equal(status.libraryStatus, 'token_invalid', '未通过 auth_proof 的端口不应被判定为 ready');
+  assert.equal(bg.storage.data.assetry_port, 41627, '无已验证端口时不应覆盖存储端口');
+});
+
+test('手动锁定端口不自动飘移', async () => {
+  const bg = loadBackground({
+    storage: { assetry_port: 41627, assetry_token: 'tok', assetry_port_locked: true }
+  });
+  bg.sandbox.fetch = async () => {
+    throw new Error('ECONNREFUSED');
+  };
+
+  const result = await bg.runAsync(
+    'bridgeFetch("/v1/health", { requireAuth: false, timeoutMs: 500, context: "health" })'
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 0);
+  assert.equal(bg.storage.data.assetry_port, 41627, '锁定端口时不应被自动发现悄悄改动');
+});
+
+test('自动检测解锁发现', async () => {
+  const bg = loadBackground({
+    storage: { assetry_port: 41627, assetry_token: '', assetry_port_locked: true }
+  });
+  bg.sandbox.fetch = makePortRoutingFetch(
+    {
+      41629: async (url) => {
+        if (url.includes('/v1/health')) return jsonResponse(200, { app: 'assetry', protocol: 'v1' });
+        throw new Error(`未预期的路径: ${url}`);
+      }
+    },
+    async () => {
+      throw new Error('ECONNREFUSED');
+    }
+  );
+
+  // 模拟 AUTO_DETECT_PORT 消息处理：先清锁，再跑一次发现。
+  // 注意：set() resolve 为 undefined，不能走 runAsync（内部会 JSON.stringify(undefined) 报错），直接 await bg.run()。
+  await bg.run('chrome.storage.local.set({ assetry_port_locked: false })');
+  const discovered = await bg.runAsync('discoverBridgePort({ preferredPort: 41627, token: "" })');
+  assert.equal(discovered, 41629);
+  assert.equal(bg.storage.data.assetry_port_locked, false);
+  assert.equal(bg.storage.data.assetry_port, 41629);
 });

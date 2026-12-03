@@ -211,6 +211,7 @@ function loadBackground(options = {}) {
     btoa,
     Blob,
     FormData,
+    crypto: globalThis.crypto,
     fetch: options.fetch || (async () => {
       throw new Error('测试未注入 fetch：不应发生真实网络请求');
     })

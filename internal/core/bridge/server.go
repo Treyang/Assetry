@@ -16,8 +16,15 @@ import (
 
 // Options 是桥接服务的全部可注入参数；零值字段会退化成默认值（端口除外）。
 type Options struct {
-	// Port 为 0 时用默认 41627；负数表示由系统分配端口（仅测试使用）。
+	// Port 为 0 时走动态端口区间探测；正数表示显式锁定该端口（被占用即报错，不换端口）；
+	// 负数表示由系统分配端口（仅测试使用）。
 	Port int
+	// RuntimePortPath 是 bridge-runtime.json 的绝对路径；为空则不写运行时端口文件。
+	RuntimePortPath string
+	// PortRangeStart / PortRangeEnd 是动态端口模式下的探测区间（含两端），默认
+	// DefaultPortStart..DefaultPortEnd；单测可改成自定义小区间，避免碰本机真实的 41627。
+	PortRangeStart int
+	PortRangeEnd   int
 	// PairingPath 是 bridge-pairing.json 的绝对路径，必填。
 	PairingPath string
 	// Backend 是 UI 层实现的业务能力，必填。
@@ -56,10 +63,12 @@ type Server struct {
 	fetcher  *ImageFetcher
 	now      func() time.Time
 
-	mu         sync.Mutex
-	listener   net.Listener
-	httpServer *http.Server
-	port       int
+	mu          sync.Mutex
+	listener    net.Listener
+	httpServer  *http.Server
+	port        int
+	dynamicPort bool
+	starting    bool
 
 	stopCh      chan struct{}
 	stopOnce    sync.Once
@@ -68,6 +77,9 @@ type Server struct {
 
 // New 构造桥接服务（不监听端口），并加载已有配对凭证。
 func New(opts Options) (*Server, error) {
+	// 必须在 applyOptionDefaults 改写 opts 之前记录：显式传 0 表示走动态端口区间，
+	// 不能再被默认值悄悄改成固定端口。
+	dynamicPort := opts.Port == 0
 	applyOptionDefaults(&opts)
 	if opts.Backend == nil {
 		return nil, errors.New("bridge: 缺少 Backend 实现")
@@ -84,25 +96,35 @@ func New(opts Options) (*Server, error) {
 		fetcher = NewImageFetcher(ImageFetcherOptions{})
 	}
 	server := &Server{
-		opts:     opts,
-		backend:  opts.Backend,
-		approver: opts.Approver,
-		pairs:    pairs,
-		limiter:  newRateLimiter(opts.RateLimitFailures, opts.RateLimitWindow),
-		fetcher:  fetcher,
-		now:      opts.Now,
-		stopCh:   make(chan struct{}),
+		opts:        opts,
+		backend:     opts.Backend,
+		approver:    opts.Approver,
+		pairs:       pairs,
+		limiter:     newRateLimiter(opts.RateLimitFailures, opts.RateLimitWindow),
+		fetcher:     fetcher,
+		now:         opts.Now,
+		stopCh:      make(chan struct{}),
+		dynamicPort: dynamicPort,
 	}
-	if opts.Port > 0 {
+	switch {
+	case opts.Port > 0:
 		server.port = opts.Port
+	case dynamicPort:
+		// Start() 前仍默认设为 DefaultPort，兼容 newTestServer 直接调 ServeHTTP 的既有测试。
+		server.port = DefaultPort
 	}
+	// opts.Port < 0（仅测试用的系统分配端口）：server.port 保持 0，直到 Start() 得到真实端口。
 	return server, nil
 }
 
-// applyOptionDefaults 填充零值默认项。
+// applyOptionDefaults 填充零值默认项。注意：不再把 opts.Port == 0 强改成 DefaultPort——
+// opts.Port == 0 是「走动态端口区间」的显式信号，由 New() 在调用本函数前记录到 dynamicPort。
 func applyOptionDefaults(opts *Options) {
-	if opts.Port == 0 {
-		opts.Port = DefaultPort
+	if opts.PortRangeStart <= 0 {
+		opts.PortRangeStart = DefaultPortStart
+	}
+	if opts.PortRangeEnd <= 0 {
+		opts.PortRangeEnd = DefaultPortEnd
 	}
 	if opts.PairTimeout <= 0 {
 		opts.PairTimeout = DefaultPairTimeout
@@ -136,41 +158,81 @@ func applyOptionDefaults(opts *Options) {
 	}
 }
 
-// Start 在 127.0.0.1 上监听并开始服务；端口被占用时返回明确错误（不换端口）。
+// Start 在 127.0.0.1 上监听并开始服务。
+// 动态模式（dynamicPort）：依次尝试区间内每个端口，被占用自动试下一个，区间全满回退系统分配。
+// 显式模式（Options.Port > 0）：严格只绑定该端口，被占返回明确错误（不换端口）。
+// 测试模式（Options.Port < 0）：由系统分配端口。
 func (s *Server) Start() error {
 	s.mu.Lock()
-	if s.httpServer != nil {
+	if s.httpServer != nil || s.starting {
 		s.mu.Unlock()
 		return errors.New("本地桥接服务已在运行")
 	}
+	s.starting = true
 	port := s.opts.Port
-	bind := fmt.Sprintf("127.0.0.1:%d", port)
-	if port < 0 {
-		bind = "127.0.0.1:0"
-	}
-	listener, err := net.Listen("tcp", bind)
-	if err != nil {
+	dynamicPort := s.dynamicPort
+	rangeStart := s.opts.PortRangeStart
+	rangeEnd := s.opts.PortRangeEnd
+	s.mu.Unlock()
+
+	clearStarting := func() {
+		s.mu.Lock()
+		s.starting = false
 		s.mu.Unlock()
-		return fmt.Errorf("本地桥接端口 %d 被占用或无法监听: %w", port, err)
 	}
-	actualPort := port
-	if tcpAddr, ok := listener.Addr().(*net.TCPAddr); ok {
-		actualPort = tcpAddr.Port
+
+	var listener net.Listener
+	var actualPort int
+	var err error
+
+	switch {
+	case dynamicPort:
+		listener, actualPort, err = listenDynamicPort(rangeStart, rangeEnd)
+		if err != nil {
+			clearStarting()
+			return err
+		}
+	case port > 0:
+		bind := fmt.Sprintf("127.0.0.1:%d", port)
+		listener, err = net.Listen("tcp", bind)
+		if err != nil {
+			clearStarting()
+			return fmt.Errorf("本地桥接端口 %d 被占用或无法监听: %w", port, err)
+		}
+		actualPort = port
+	default:
+		// port < 0：仅测试使用，由系统分配端口。
+		listener, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			clearStarting()
+			return fmt.Errorf("本地桥接端口分配失败: %w", err)
+		}
+		if tcpAddr, ok := listener.Addr().(*net.TCPAddr); ok {
+			actualPort = tcpAddr.Port
+		}
 	}
-	server := &http.Server{
+
+	httpServer := &http.Server{
 		Handler:           s,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       75 * time.Second,
 		// WriteTimeout 必须大于 60 秒配对等待，否则人工确认期间写响应会被掐断
 		WriteTimeout: 90 * time.Second,
 	}
+
+	s.mu.Lock()
+	s.starting = false
 	s.listener = listener
-	s.httpServer = server
+	s.httpServer = httpServer
 	s.port = actualPort
 	s.mu.Unlock()
 
+	if s.opts.RuntimePortPath != "" {
+		_ = writeRuntimePort(s.opts.RuntimePortPath, actualPort, s.now())
+	}
+
 	go func() {
-		if serveErr := server.Serve(listener); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		if serveErr := httpServer.Serve(listener); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			// Serve 返回非关闭错误时不再有可用监听，交由 Stop/重启处理
 			_ = serveErr
 		}
@@ -178,7 +240,28 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// Stop 关闭服务：先拒绝所有等待中的配对，再优雅关闭 HTTP 连接。
+// listenDynamicPort 依次尝试 127.0.0.1:<p>（p 从 rangeStart 到 rangeEnd），
+// 全部被占用时回退 127.0.0.1:0 由系统分配端口。
+func listenDynamicPort(rangeStart, rangeEnd int) (net.Listener, int, error) {
+	for p := rangeStart; p <= rangeEnd; p++ {
+		bind := fmt.Sprintf("127.0.0.1:%d", p)
+		listener, err := net.Listen("tcp", bind)
+		if err == nil {
+			return listener, p, nil
+		}
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, 0, fmt.Errorf("本地桥接动态端口区间 %d~%d 均被占用，且系统分配端口也失败: %w", rangeStart, rangeEnd, err)
+	}
+	actualPort := 0
+	if tcpAddr, ok := listener.Addr().(*net.TCPAddr); ok {
+		actualPort = tcpAddr.Port
+	}
+	return listener, actualPort, nil
+}
+
+// Stop 关闭服务：先拒绝所有等待中的配对，再优雅关闭 HTTP 连接，最后清理运行时端口文件（仅当归属本进程）。
 func (s *Server) Stop() {
 	s.stopOnce.Do(func() { close(s.stopCh) })
 	s.mu.Lock()
@@ -186,6 +269,9 @@ func (s *Server) Stop() {
 	s.httpServer = nil
 	s.listener = nil
 	s.mu.Unlock()
+	if s.opts.RuntimePortPath != "" {
+		_ = removeRuntimePortIfOwned(s.opts.RuntimePortPath)
+	}
 	if server == nil {
 		return
 	}
@@ -246,10 +332,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !requireMethod(w, r, http.MethodGet) {
 			return
 		}
+		resp := map[string]string{"app": AppName, "protocol": ProtocolVersion}
 		if originPresent && s.pairs.HasExtension(extensionID) {
 			s.echoCORS(w, origin)
+			if nonce := strings.TrimSpace(r.URL.Query().Get("nonce")); nonce != "" {
+				if proof, ok := s.pairs.HealthProof(extensionID, nonce); ok {
+					resp["auth_proof"] = proof
+				}
+			}
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"app": AppName, "protocol": ProtocolVersion})
+		writeJSON(w, http.StatusOK, resp)
 	case "/v1/pair":
 		if !requireMethod(w, r, http.MethodPost) {
 			return

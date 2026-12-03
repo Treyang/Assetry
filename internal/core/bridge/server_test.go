@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1158,6 +1159,178 @@ func TestServerStartPortConflict(t *testing.T) {
 	}
 }
 
+// TestServerStartDynamicPortFallsForward 验证动态区间首端口被占用时自动顺延到下一个端口。
+func TestServerStartDynamicPortFallsForward(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { busy.Close() })
+	occupiedPort := busy.Addr().(*net.TCPAddr).Port
+	nextPort := occupiedPort + 1
+
+	// 先确认区间内下一个端口当前空闲（小概率竞争，测试环境可接受），否则跳过避免假失败。
+	probe, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", nextPort))
+	if err != nil {
+		t.Skip("下一个端口当前不可用，跳过本次顺延测试")
+	}
+	probe.Close()
+
+	dir := t.TempDir()
+	server, err := New(Options{
+		Port:           0,
+		PortRangeStart: occupiedPort,
+		PortRangeEnd:   nextPort,
+		PairingPath:    filepath.Join(dir, "bridge-pairing.json"),
+		Backend:        &fakeBackend{},
+		Approver:       &fakeApprover{approve: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatalf("动态端口启动失败: %v", err)
+	}
+	t.Cleanup(server.Stop)
+	if got := server.Port(); got != nextPort {
+		t.Fatalf("应顺延绑定到区间内下一个端口: got=%d want=%d", got, nextPort)
+	}
+}
+
+// TestServerStartDynamicPortRangeFullFallsBackToOS 验证动态区间全部被占用时回退系统分配端口。
+func TestServerStartDynamicPortRangeFullFallsBackToOS(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { busy.Close() })
+	occupiedPort := busy.Addr().(*net.TCPAddr).Port
+
+	dir := t.TempDir()
+	// 区间只有这一个端口，且已被占满。
+	server, err := New(Options{
+		Port:           0,
+		PortRangeStart: occupiedPort,
+		PortRangeEnd:   occupiedPort,
+		PairingPath:    filepath.Join(dir, "bridge-pairing.json"),
+		Backend:        &fakeBackend{},
+		Approver:       &fakeApprover{approve: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatalf("区间全满时应回退系统分配端口而不是报错: %v", err)
+	}
+	t.Cleanup(server.Stop)
+	if got := server.Port(); got == occupiedPort || got == 0 {
+		t.Fatalf("回退端口应是系统分配的另一个有效端口: got=%d", got)
+	}
+}
+
+// TestServerRuntimePortFileLifecycle 验证 Start 写入运行时端口文件、Stop 后按 PID 归属清理。
+func TestServerRuntimePortFileLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	// 放进尚不存在的子目录，才能真实验证 writeRuntimePort 自己新建目录时的 0700 权限；
+	// 若直接用 t.TempDir() 根目录，MkdirAll 对已存在目录不会改权限，断言会失真。
+	rPath := filepath.Join(dir, "assetry", "bridge-runtime.json")
+	server, err := New(Options{
+		Port:            -1, // 测试用：由系统分配，不碰本机真实的 41627
+		RuntimePortPath: rPath,
+		PairingPath:     filepath.Join(dir, "bridge-pairing.json"),
+		Backend:         &fakeBackend{},
+		Approver:        &fakeApprover{approve: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatalf("启动失败: %v", err)
+	}
+
+	data, err := os.ReadFile(rPath)
+	if err != nil {
+		t.Fatalf("应已写入运行时端口文件: %v", err)
+	}
+	var payload runtimePortFile
+	if err := json.Unmarshal(data, &payload); err != nil {
+		t.Fatalf("运行时端口文件不是合法 JSON: %v", err)
+	}
+	if payload.Port != server.Port() {
+		t.Fatalf("运行时端口文件记录端口不符: got=%d want=%d", payload.Port, server.Port())
+	}
+	if payload.PID != os.Getpid() {
+		t.Fatalf("运行时端口文件应记录当前进程 PID: got=%d want=%d", payload.PID, os.Getpid())
+	}
+	if _, err := time.Parse(time.RFC3339, payload.StartedAt); err != nil {
+		t.Fatalf("started_at 应是 RFC3339: %v", err)
+	}
+	if info, err := os.Stat(filepath.Dir(rPath)); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("运行时端口文件目录权限应为 0700: %v / %v", err, info)
+	}
+	if info, err := os.Stat(rPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("运行时端口文件权限应为 0600: %v / %v", err, info)
+	}
+
+	server.Stop()
+	if _, err := os.Stat(rPath); !os.IsNotExist(err) {
+		t.Fatalf("Stop 后应清理归属本进程的运行时端口文件: err=%v", err)
+	}
+}
+
+// TestRuntimePortFileNotRemovedWhenPIDMismatch 验证 PID 不匹配时绝不误删其他实例的运行时端口文件。
+func TestRuntimePortFileNotRemovedWhenPIDMismatch(t *testing.T) {
+	dir := t.TempDir()
+	rPath := filepath.Join(dir, "bridge-runtime.json")
+	foreign := runtimePortFile{
+		Port:      41630,
+		PID:       os.Getpid() + 999, // 伪造的另一进程 PID
+		StartedAt: time.Now().Format(time.RFC3339),
+	}
+	data, err := json.Marshal(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := removeRuntimePortIfOwned(rPath); err != nil {
+		t.Fatalf("PID 不匹配时不应报错: %v", err)
+	}
+	if _, err := os.Stat(rPath); err != nil {
+		t.Fatalf("PID 不匹配的运行时端口文件不应被删除: %v", err)
+	}
+}
+
+// TestResolvePortFromEnvAndLegacyCompat 验证 ResolvePortFromEnv 的三种返回形态，以及 PortFromEnv 的向后兼容。
+func TestResolvePortFromEnvAndLegacyCompat(t *testing.T) {
+	t.Setenv(PortEnvVar, "")
+	port, explicit, err := ResolvePortFromEnv()
+	if err != nil || explicit || port != 0 {
+		t.Fatalf("未设置环境变量时应返回 (0, false, nil): port=%d explicit=%v err=%v", port, explicit, err)
+	}
+	legacy, err := PortFromEnv()
+	if err != nil || legacy != DefaultPort {
+		t.Fatalf("PortFromEnv 未设置时应兼容返回默认端口: legacy=%d err=%v", legacy, err)
+	}
+
+	t.Setenv(PortEnvVar, "50000")
+	port, explicit, err = ResolvePortFromEnv()
+	if err != nil || !explicit || port != 50000 {
+		t.Fatalf("设置合法端口时应返回 (port, true, nil): port=%d explicit=%v err=%v", port, explicit, err)
+	}
+	legacy, err = PortFromEnv()
+	if err != nil || legacy != 50000 {
+		t.Fatalf("PortFromEnv 应原样返回合法端口: legacy=%d err=%v", legacy, err)
+	}
+
+	t.Setenv(PortEnvVar, "80")
+	if _, _, err := ResolvePortFromEnv(); err == nil {
+		t.Fatal("非法端口应返回错误")
+	}
+}
+
 // TestMethodNotAllowed 验证错误方法返回 405 且带 Allow 头。
 func TestMethodNotAllowed(t *testing.T) {
 	server := newTestServer(t, &fakeBackend{}, &fakeApprover{approve: true}, nil)
@@ -1416,5 +1589,52 @@ func TestCallStopBeforeStartReturns500AndCancels(t *testing.T) {
 	waitQueuedFinished(t, backend)
 	if queued[0].Started() {
 		t.Fatal("服务退出后闭包不应开始执行")
+	}
+}
+
+// TestHealthChallengeProofVerifiesPairedExtensionWithoutToken 验证 /v1/health?nonce 仅对已配对扩展返回
+// 基于 TokenSHA256 的身份证明，未配对扩展与无 nonce 请求不泄露任何证明信息。
+func TestHealthChallengeProofVerifiesPairedExtensionWithoutToken(t *testing.T) {
+	server := newTestServer(t, &fakeBackend{}, &fakeApprover{approve: true}, nil)
+	token, err := server.pairs.Add(testExtensionID, "assetry 扩展 (Chrome)")
+	if err != nil {
+		t.Fatalf("配对失败: %v", err)
+	}
+	nonce := "0123456789abcdef0123456789abcdef"
+
+	// 1. 已配对扩展带 nonce：返回正确 auth_proof
+	rec := doRequest(t, server, http.MethodGet, "/v1/health?nonce="+nonce, nil, requestOptions{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("health 应返回 200，实际 %d", rec.Code)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("解析 health 响应失败: %v", err)
+	}
+	wantProof, ok := server.pairs.HealthProof(testExtensionID, nonce)
+	if !ok || payload["auth_proof"] == "" || payload["auth_proof"] != wantProof {
+		t.Fatalf("auth_proof 不匹配: got=%q want=%q", payload["auth_proof"], wantProof)
+	}
+	// 核实公式与扩展侧完全一致：SHA256("assetry-health-v1:" + SHA256(token) + ":" + extID + ":" + nonce)
+	expectedFormula := hashToken("assetry-health-v1:" + hashToken(token) + ":" + testExtensionID + ":" + nonce)
+	if payload["auth_proof"] != expectedFormula {
+		t.Fatalf("auth_proof 与跨端约定公式不一致: got=%q want=%q", payload["auth_proof"], expectedFormula)
+	}
+
+	// 2. 未配对扩展带 nonce：不返回 auth_proof
+	unpairedOrigin := "chrome-extension://" + strings.Repeat("b", 32)
+	rec2 := doRequest(t, server, http.MethodGet, "/v1/health?nonce="+nonce, nil, requestOptions{origin: unpairedOrigin})
+	var payload2 map[string]string
+	_ = json.Unmarshal(rec2.Body.Bytes(), &payload2)
+	if payload2["auth_proof"] != "" {
+		t.Fatalf("未配对扩展不应收到 auth_proof: %+v", payload2)
+	}
+
+	// 3. 过短/非法 nonce：忽略，不返回 auth_proof
+	rec3 := doRequest(t, server, http.MethodGet, "/v1/health?nonce=short", nil, requestOptions{})
+	var payload3 map[string]string
+	_ = json.Unmarshal(rec3.Body.Bytes(), &payload3)
+	if payload3["auth_proof"] != "" {
+		t.Fatalf("非法 nonce 不应返回 auth_proof: %+v", payload3)
 	}
 }

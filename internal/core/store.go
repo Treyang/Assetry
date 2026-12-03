@@ -1375,10 +1375,34 @@ func (s *LibraryStore) UpdateTitle(id, title string) {
 }
 
 // UpdateNote 更新备注并同步落库（笔记类型同步刷新正文字数与字节数）。
+// 对旧库 X 帖子（external_meta 尚未存 text，原帖正文只存在旧 Note 中）：写新备注前先将解析出的
+// 原帖结构化正文与引用保全到 External* 字段（由 updateItemMetadata 一并原子回填 external_meta），
+// 确保原帖正文与摘要标题永不因写个人备注而丢失。
 func (s *LibraryStore) UpdateNote(id, note string) {
 	s.mutateItem(id, func(item *AssetItem) {
+		if IsXPostItem(*item) && strings.TrimSpace(item.ExternalPostText) == "" && strings.TrimSpace(item.Note) != "" {
+			legacy := ParseExternalPost(*item)
+			if legacy.Text != "" {
+				item.ExternalPostText = legacy.Text
+			}
+			if item.ExternalAuthorName == "" {
+				item.ExternalAuthorName = legacy.AuthorName
+			}
+			if item.ExternalAuthorHandle == "" {
+				item.ExternalAuthorHandle = legacy.AuthorHandle
+			}
+			if item.ExternalQuotedAuthor == "" {
+				item.ExternalQuotedAuthor = legacy.QuotedAuthor
+			}
+			if item.ExternalQuotedText == "" {
+				item.ExternalQuotedText = legacy.QuotedText
+			}
+			if item.ExternalQuotedURL == "" {
+				item.ExternalQuotedURL = legacy.QuotedURL
+			}
+		}
 		item.Note = note
-		if item.Kind == AssetKindNote {
+		if item.Kind == AssetKindNote && !IsXPostItem(*item) {
 			item.BodyRuneCount = utf8.RuneCountInString(note)
 			item.BodyBytes = len(note)
 		}

@@ -1,6 +1,6 @@
 # assetry · 技术架构
 
-**更新**：2026-12-03　**关联**：v0.1 真实本地库 S0–S5 与 v0.2 浏览器扩展代码均已落地；006 界面状态移出 core 已合入；007 启动自动恢复上次主库、原生暖纸换肤（路线 A 第 1 步）、M4/M6/最小窗修复与扩展 `node --test` 单测见 3.1、4.6、6.3、8.6；数据模型、库布局与接口契约以本文为准
+**更新**：2026-12-03　**关联**：v0.1 真实本地库 S0–S5 与 v0.2 浏览器扩展代码均已落地；006 界面状态移出 core、007 启动恢复与暖纸换肤、008 瀑布流平滑过渡与 X 帖子单卡聚合、009 动态桥接端口/扩展无泄露自动发现与统一帖子卡片/详情页重构均已落地；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
@@ -14,7 +14,7 @@ flowchart TD
     Core -.->|"JSON 子进程协议"| Helper["ocr-helper (Swift) · Apple Vision OCR + QLThumbnailGenerator"]
     Core --> Adapters["mygo 适配层 · sqlite / 废纸篓 / prefs / win.Update"]
     Adapters --> Mygo["github.com/egoist/mygo"]
-    Ext["browser-extension · MV3 扩展（Chrome / Edge）"] -->|"127.0.0.1:41627 /v1/*"| Bridge["LocalBridge (internal/core/bridge) · 配对 / 鉴权 / 限流 / 代下载"]
+    Ext["browser-extension · MV3 扩展（Chrome / Edge）"] -->|"127.0.0.1:41627..41646 /v1/*"| Bridge["LocalBridge (internal/core/bridge) · 动态端口 / 配对 / 鉴权 / 限流 / 代下载"]
     Bridge -.->|"Backend 接口：由 internal/ui/bridge_wiring.go 实现，经 mygo.RunOnMain 投递主线程"| Core
 ```
 
@@ -297,19 +297,20 @@ flowchart LR
 
 - 测试位于仓库根目录 `test/extension/`（`load.cjs`、`x-bridge.test.cjs`、`background.test.cjs` 与 `fixtures/` 脱敏夹具），不放进 `browser-extension/`，不引入 `package.json` 或 npm 依赖。
 - 加载器通过 Node 原生 `node:vm` 注入最小 `chrome`/`window`/`document`/`crypto` 替身加载原脚本：`background.js` 与运行在页面 `MAIN` 世界的 `x-tap.js` 零改动；运行在 `ISOLATED` 世界的 `x-bridge.js` 仅在 IIFE 末尾加一行受 `globalThis.__ASSETRY_EXT_TEST__ === true` 门控的只读测试出口。
-- 纳入 `./scripts/verify.sh` 第 10 步，每次自检运行 `node --test test/extension/`（含 25 个纯逻辑用例，覆盖图+视频混合媒体保留）。
+- 纳入 `./scripts/verify.sh` 第 10 步，每次自检运行 `node --test test/extension/`（含 31 个纯逻辑用例，覆盖图+视频混合媒体保留、全链路无令牌泄露握手与 404/多实例择优）。
 
-### 6.4 X 帖子单卡逻辑聚合（008）
+### 6.4 X 帖子单卡逻辑聚合与统一呈现（008 / 009）
 
 - 底层保持每张图片独立落盘于 `files/` 与独立 `items` 行（零 SQLite 迁移、不破坏对账/逐图 OCR/废纸篓，旧库既有拆卡数据自动生效）。
-- `internal/core/item_groups.go` 按 `SourceURL` 中的 `status/<tweet_id>`（或 `external_id` 推文 ID 前缀）派生内存分组键 `GroupKey`，通过 `GroupItems`、`GroupForItem`、`GroupMemberIDs` 聚合为单一帖子组卡；同步提供 `AddTagToGroup` / `RemoveTagFromGroup` / `UpdateGroupNote` / `UpdateGroupTitle` 与 `DeleteItemGroup`（整组删入废纸篓，打包为单条撤回批次供 `UndoLastDelete` 一次恢复）。
-- 主窗与刘海按组渲染（封面右上显示 `1/N` 与 `视频` 角标，侧栏计数按组去重，搜中任一成员还原完整组），检查器支持横排缩略图切图与分段「图中文字」，Quick Look 支持组内 `←/→` 翻页。
+- `internal/core/item_groups.go` 与 `internal/core/post_content.go` 按 `SourceURL` 中的 `status/<tweet_id>`（或 `external_id` 推文 ID 前缀）派生内存分组键 `GroupKey`，通过 `GroupItems`、`GroupForItem`、`GroupMemberIDs` 聚合为单一帖子组卡，并从 `external_meta`（兼容旧库 `formatTweetNote` 文本）解析结构化作者、正文、引用与离线内容摘要标题（`DisplayTitleForGroup`；磁盘文件名仍保安全短名，数据库标题存可读摘要，旧库 `X-<handle>-<id>` 标题自动实时焕新，用户手改标题优先保留）。
+- 主窗与刘海采用统一帖子画廊封面（有图一律 `ui.Cover` 满幅铺满并竖长图顶部偏上锚定，无图纯文字/视频走 U1 暖纸/暗炭封面；卡片底栏不展示「有字」角标）；右侧详情页对图片按真实比例自适应高度（`[110, 420]` pt，`ui.Contain` 无裁切），对无图 X 帖子渲染紧凑来源头卡，并提供专属「帖子内容」阅读与补充备注编辑卡片。
 
-## 七、本地桥接服务与 SQLite V2（v0.2）
+## 七、本地桥接服务与 SQLite V2（v0.2 / 009 动态端口）
 
 ### 7.1 本地桥接服务（`internal/core/bridge`）
 
-- 只监听 `127.0.0.1:<port>`（默认 `41627`，`ASSETRY_BRIDGE_PORT` 可覆盖），端口被占用时 `Start` 返回明确错误：应用照常运行，主窗提示「本地桥接端口 <port> 被占用，浏览器扩展暂不可用」，不换端口、不崩溃。
+- 只监听 `127.0.0.1:<port>`：默认采用动态区间 `41627..41646` 顺延监听（全满回退 OS 分配 `127.0.0.1:0`；若 20 个端口全满回退到系统随机端口，扩展无法在默认区间自动扫到，可在弹窗手动填入日志或 `bridge-runtime.json` 中的端口），并在 `os.UserConfigDir()/assetry/bridge-runtime.json`（目录 `0700`、文件 `0600`）原子记录当前端口与 PID（退出时仅在 PID 匹配时清理，绝不写资产库目录）；仅当显式设置 `ASSETRY_BRIDGE_PORT` 时严格锁定单端口，冲突才提示「本地桥接端口 <port> 被占用，浏览器扩展暂不可用」。
+- 浏览器扩展自动发现零新增权限（已有 `http://127.0.0.1/*`）：所有带 `Authorization: Bearer` 的请求在发出第一跳前都必须先通过免鉴权 `GET /v1/health?nonce=<random>` 与桌面端 `TokenSHA256` 派生的 `auth_proof` 校验，**在任何情况下均绝不向未验明身份的端口发送 Bearer Token**；多实例按「已验明身份且库就绪 > 已验明身份」择优，记忆端口遇连接失败或非 assetry 404/错误响应时自动重发现并重试 1 次（手动锁定端口时保持锁定，弹窗支持「自动检测」解锁）。
 - 每次请求校验 `RemoteAddr` 为回环、`Host` 等于 `127.0.0.1:<port>`、`Origin` 为 `chrome-extension://<32 位 a–p>`；写请求必须带已配对扩展的 `Origin`，`GET /v1/status` 允许不带 `Origin` 但仍需 Bearer。绝不返回 `Access-Control-Allow-Origin: *`，只对已配对来源回显精确值，并处理 `OPTIONS` 预检（`GET, POST` / `Authorization, Content-Type` / `Access-Control-Allow-Private-Network: true`）。
 - 令牌为 `crypto/rand` 32 字节，明文只在配对成功响应出现一次；落盘只存 SHA-256 摘要、扩展 ID、客户端名与配对时间，位置 `os.UserConfigDir()/assetry/bridge-pairing.json`（目录 0700、文件 0600、临时文件 + rename），最多 8 个扩展，比对用常量时间；菜单「断开浏览器扩展连接」撤销全部配对。
 - 失败尝试按来源统计：1 分钟内无效令牌或配对请求累计 10 次返回 `429 + Retry-After`；携带有效令牌的请求不受影响。同一时刻只允许 1 个待确认配对，其余返回 `429 pair_pending`；配对最长等待 60 秒，拒绝、超时与退出都按拒绝处理。
@@ -320,7 +321,7 @@ flowchart LR
 
 | 接口 | 鉴权 | 说明 |
 |---|---|---|
-| `GET /v1/health` | 无 | `{"app":"assetry","protocol":"v1"}`，不含库信息 |
+| `GET /v1/health` | 无（可选 nonce 质询） | `{"app":"assetry","protocol":"v1"}`；已配对扩展携带 `nonce` 时附带基于 `TokenSHA256` 派生的 `auth_proof` 供安全端口发现，不含库信息 |
 | `POST /v1/pair` | 人工确认 | 阻塞等待主窗确认（≤60 秒）；允许返回 `{"token":...}`，拒绝/超时 403，已有待确认 429 |
 | `GET /v1/status` | Bearer | `library_status` ∈ `ready/unmounted/read_only/disconnected` + `library_name`，不含路径 |
 | `POST /v1/items/clip` | Bearer | multipart 图片；JSON 链接 / 笔记片段；JSON 图片先查库状态再代下载 |

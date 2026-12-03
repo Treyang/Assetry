@@ -483,7 +483,11 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 				}
 				card.Children(func() {
 					ui.Box(c).Size(112, 62).Radius(7).Clip().Children(func() {
-						drawAssetArtwork(c, a.bitmaps, item, 112, 62, true)
+						if core.IsXPostGroup(group) {
+							drawXPostCoverArtwork(c, a.bitmaps, group, 112, 62, true)
+						} else {
+							drawAssetArtworkFitted(c, a.bitmaps, item, 112, 62, true, true)
+						}
 						if len(group.Members) > 1 {
 							ui.Box(c).Absolute().Top(4).Right(4).Padding(1, 5).Radius(7).
 								Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
@@ -492,7 +496,7 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 						}
 					})
 					ui.Box(c).Width(112).Clip().Children(func() {
-						ui.Text(c, item.Title).FontSize(10.5).TextColor(ColorNotchWhite.Alpha(0.88)).NoWrap()
+						ui.Text(c, core.DisplayTitleForGroup(group)).FontSize(10.5).TextColor(ColorNotchWhite.Alpha(0.88)).NoWrap()
 					})
 				})
 			}
@@ -553,7 +557,11 @@ func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
 			ui.Column(c).Grow(1).Gap(2).Children(func() {
 				title := "新素材"
 				if item != nil {
-					title = item.Title
+					if g, ok := a.store.GroupForItem(item.ID); ok {
+						title = core.DisplayTitleForGroup(g)
+					} else {
+						title = item.Title
+					}
 				}
 				ui.Text(c, "✓ 已保存："+title).FontSize(12).Bold().TextColor(ColorNotchWhite).SingleLine().Ellipsis("…")
 				sub := "可顺手加标签或备注"
