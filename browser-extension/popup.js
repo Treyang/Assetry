@@ -17,6 +17,7 @@
     portForm: document.getElementById('portForm'),
     portInput: document.getElementById('portInput'),
     savePortBtn: document.getElementById('savePortBtn'),
+    autoPortBtn: document.getElementById('autoPortBtn'),
     folderTag: document.getElementById('folderTag'),
     xTabHint: document.getElementById('xTabHint'),
     openBookmarksBtn: document.getElementById('openBookmarksBtn'),
@@ -85,7 +86,7 @@
     } else if (lib === 'ready') {
       pillText = '已就绪';
       pillClass = 'status-ready';
-      subtitle = status.libraryName ? `库：${status.libraryName}` : `127.0.0.1:${state.port} · 已连接`;
+      subtitle = status.libraryName ? `库：${status.libraryName} · :${state.port}` : `127.0.0.1:${state.port} · 已连接`;
     } else if (lib === 'unmounted') {
       pillText = '库未挂载';
       pillClass = 'status-warn';
@@ -363,6 +364,26 @@
       showInlineFeedback('success', `已切换本地端口为 ${resp.port}`);
     } finally {
       el.savePortBtn.disabled = false;
+    }
+  });
+
+  el.autoPortBtn.addEventListener('click', async () => {
+    el.autoPortBtn.disabled = true;
+    try {
+      const resp = await chrome.runtime.sendMessage({ type: 'AUTO_DETECT_PORT' });
+      if (!resp || !resp.ok) {
+        showInlineFeedback('error', resp?.error || '未检测到 assetry 桌面端，请确认已启动');
+        if (resp && resp.state) {
+          renderAll(resp.state);
+        }
+        return;
+      }
+      if (resp.state) {
+        renderAll(resp.state);
+      }
+      showInlineFeedback('success', `已自动发现并切换到端口 ${resp.port}`);
+    } finally {
+      el.autoPortBtn.disabled = false;
     }
   });
 
