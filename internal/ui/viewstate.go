@@ -700,36 +700,23 @@ func (v *ViewState) AfterRelink(id string) {
 	v.relinkedInAnomalyIDs[id] = true
 }
 
-// SyncSelectionAfterReload 在库条目整体重读后修正选中项：优先保留当前视图内仍存在的选中项，否则选中当前视图第一组封面（当前视图为空再回退全库首组）。
+// SyncSelectionAfterReload 在库条目整体重读或切换视图后修正选中项：
+// 优先保留当前视图内仍存在的选中项；否则选当前视图第一组封面；当前视图为空时清空选中，
+// 绝不把不可见（或其它分区）的条目留给右侧检查器。
 func (v *ViewState) SyncSelectionAfterReload(store *core.LibraryStore) {
-	items := store.Items()
+	visible := v.FilteredGroups(store)
+	if len(visible) == 0 {
+		v.SelectedItemID = ""
+		return
+	}
 	if v.SelectedItemID != "" {
-		visible := v.FilteredGroups(store)
 		for _, g := range visible {
 			if groupContainsItem(g, v.SelectedItemID) {
 				return
 			}
 		}
-		if len(visible) > 0 {
-			v.SelectedItemID = visible[0].Cover.ID
-			return
-		}
-		for _, item := range items {
-			if item.ID == v.SelectedItemID {
-				return
-			}
-		}
 	}
-	if visible := v.FilteredGroups(store); len(visible) > 0 {
-		v.SelectedItemID = visible[0].Cover.ID
-		return
-	}
-	groups := core.GroupItems(items)
-	if len(groups) > 0 {
-		v.SelectedItemID = groups[0].Cover.ID
-	} else {
-		v.SelectedItemID = ""
-	}
+	v.SelectedItemID = visible[0].Cover.ID
 }
 
 // AfterRemoveTag 在移除标签后，如果当前按标签筛选的标签已不存在则回到素材库。

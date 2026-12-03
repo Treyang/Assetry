@@ -438,7 +438,7 @@ func (a *AppController) renderSettingsAISection(c *ui.Context) {
 			})
 		} else {
 			if prog.Total > 0 {
-				summaryLine := fmt.Sprintf("已完成 %d / 总计 %d", prog.Done, prog.Total)
+				summaryLine := fmt.Sprintf("已完成 %d / 总计 %d", prog.Done+prog.Failed, prog.Total)
 				if prog.Failed > 0 {
 					summaryLine += fmt.Sprintf("（失败 %d）", prog.Failed)
 				}

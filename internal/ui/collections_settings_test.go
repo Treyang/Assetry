@@ -1861,3 +1861,121 @@ func TestFeedViewGroupDragTransferAndCmdZUndoCycle(t *testing.T) {
 		}
 	}
 }
+
+// TestEmptyFilterClearsSelectionAndBackfillFailedTotal 覆盖 A1 与 A2：
+//  1. A1：筛选/搜索结果为空时，SyncSelectionAfterReload 必须清空 SelectedItemID，右侧检查器展示「未选中内容」（不能保留不可见旧条目或兜底选中全局条目）；
+//  2. A2：补生成存在失败条目并结束后，设置页应展示「已完成 <Done+Failed> / 总计 <Total>（失败 <Failed>）」。
+func TestEmptyFilterClearsSelectionAndBackfillFailedTotal(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	ctrl.store.SetAIConfigPath(filepath.Join(t.TempDir(), "assetry", "ai-config.json"))
+	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+		Enabled:    false,
+		BaseURL:    "http://127.0.0.1:11434/v1",
+		Model:      "test-model",
+		TimeoutSec: 5,
+	}); err != nil {
+		t.Fatalf("写入 AI 测试配置失败: %v", err)
+	}
+
+	// 准备一条本地素材和两条收藏夹 X 帖子
+	mat := ctrl.store.IngestTextOrURL("仅在素材库可见的本地摘录", false)
+	if mat == nil {
+		t.Fatal("入库本地素材失败")
+	}
+	if _, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
+		Source: core.ExternalSourceXBookmark,
+		Items: []core.ExternalSyncItem{
+			{
+				ExternalID:   "9901",
+				TweetID:      "9901",
+				Kind:         "note",
+				Name:         "X-fail-9901",
+				Text:         "首条会成功生成的帖子",
+				URL:          "https://x.com/u/status/9901",
+				AuthorHandle: "u",
+			},
+			{
+				ExternalID:   "9902",
+				TweetID:      "9902",
+				Kind:         "note",
+				Name:         "X-fail-9902",
+				Text:         "第二条会触发失败的帖子",
+				URL:          "https://x.com/u/status/9902",
+				AuthorHandle: "u",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("同步 X 测试帖子失败: %v", err)
+	}
+
+	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
+	tester.Frame()
+
+	// 在搜索框输入不存在的关键词，使当前「素材库」列表为空
+	searchInput, ok := findInputByPlaceholder(tester, "搜索标题、标签或图中文字")
+	if !ok {
+		t.Fatal("未找到顶部搜索框")
+	}
+	tester.ClickAt(searchInput.Bounds.X+searchInput.Bounds.W/2, searchInput.Bounds.Y+searchInput.Bounds.H/2)
+	tester.Frame()
+	tester.Type("绝对不存在的关键词-xyz-999")
+	tester.Frame()
+
+	if got := len(ctrl.view.FilteredGroups(ctrl.store)); got != 0 {
+		t.Fatalf("空筛选条件应得到 0 个组卡: got=%d", got)
+	}
+	if ctrl.view.SelectedItemID != "" {
+		t.Fatalf("列表为空时 SelectedItemID 必须清空，不能残留旧条目或偷选全局条目: got=%q", ctrl.view.SelectedItemID)
+	}
+	if _, ok := tester.Find("未选中内容"); !ok {
+		t.Fatal("列表为空且清空选中后，右侧检查器应展示「未选中内容」")
+	}
+
+	// 切换到「设置 -> AI 标题摘要」，启用 AI 并跑一次 1 成功 + 1 失败的补生成并核对完成文案
+	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+		Enabled:    true,
+		BaseURL:    "http://127.0.0.1:11434/v1",
+		Model:      "test-model",
+		TimeoutSec: 5,
+	}); err != nil {
+		t.Fatalf("启用 AI 测试配置失败: %v", err)
+	}
+	ctrl.store.SetAIClient(&uiTestAIClient{
+		summarizeFn: func(ctx context.Context, cfg core.AIConfig, input core.AISummaryInput) (string, error) {
+			if strings.Contains(input.Text, "触发失败") {
+				return "", fmt.Errorf("上游测试报错")
+			}
+			return "成功标题", nil
+		},
+	})
+	mainCh := make(chan func(), 8)
+	ctrl.aiSummaryDispatch = func(fn func()) { mainCh <- fn }
+
+	if err := tester.Click("设置"); err != nil {
+		t.Fatalf("点击「设置」失败: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("为已有帖子补生成摘要"); err != nil {
+		t.Fatalf("点击「为已有帖子补生成摘要」失败: %v", err)
+	}
+	tester.Frame()
+
+	for i := 0; i < 2; i++ {
+		select {
+		case fn := <-mainCh:
+			fn()
+		case <-time.After(2 * time.Second):
+			t.Fatalf("等待第 %d 次补生成回调超时", i+1)
+		}
+	}
+	tester.Frame()
+
+	prog := ctrl.store.AISummaryProgress()
+	if prog.Running || prog.Total != 2 || prog.Done != 1 || prog.Failed != 1 {
+		t.Fatalf("补生成结束后统计应为 Done=1, Failed=1, Total=2: %+v", prog)
+	}
+	wantSummary := "已完成 2 / 总计 2（失败 1）"
+	if _, ok := tester.Find(wantSummary); !ok {
+		t.Fatalf("补生成结束后设置页应展示 %q", wantSummary)
+	}
+}

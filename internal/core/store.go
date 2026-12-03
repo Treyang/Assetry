@@ -157,11 +157,12 @@ type LibraryStore struct {
 	// 视频帖轻封面图下载器：由 UI 层注入（复用 bridge.ImageFetcher 的安全校验），避免 core 反向依赖 bridge。
 	posterFetcher PosterFetchFunc
 
-	// AI 标题摘要：配置路径、可注入客户端、代号与补生成进度（队列状态以 external_meta 为准，零新建表）。
+	// AI 标题摘要：配置路径、可注入客户端、代号、当前补生成批次组键集合与补生成进度（队列状态以 external_meta 为准，零新建表）。
 	aiConfigPath string
 	aiClient     AIClient
 	aiMu         sync.Mutex
 	aiGeneration int64
+	aiBatchKeys  map[string]bool
 	aiProgress   AISummaryProgress
 }
 

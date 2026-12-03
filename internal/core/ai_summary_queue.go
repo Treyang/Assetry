@@ -200,32 +200,54 @@ func (s *LibraryStore) NextAISummaryJob() (AISummaryJob, bool, error) {
 		// 未开启或没配好：队列为空，不报错也不发请求
 		return AISummaryJob{}, false, nil
 	}
-	for _, group := range GroupItems(s.Items()) {
-		if !IsCollectionGroup(group) {
-			continue
+	groups := GroupItems(s.Items())
+	var batchSnapshot map[string]bool
+	s.aiMu.Lock()
+	if s.aiProgress.Running && len(s.aiBatchKeys) > 0 {
+		batchSnapshot = make(map[string]bool, len(s.aiBatchKeys))
+		for k, v := range s.aiBatchKeys {
+			batchSnapshot[k] = v
 		}
-		if anyMemberTitleLocked(group) {
-			continue
+	}
+	s.aiMu.Unlock()
+
+	// 补生成进行中时优先领取本批次内的 pending 组卡，避免期间新收藏的帖子长期插队导致批次进度停滞；
+	// 若当前批次剩余任务都在 processing，则允许第二个并发槽位继续处理批次外的新入库帖子。
+	passes := []func(string) bool{func(string) bool { return true }}
+	if len(batchSnapshot) > 0 {
+		passes = []func(string) bool{
+			func(key string) bool { return batchSnapshot[key] },
+			func(key string) bool { return !batchSnapshot[key] },
 		}
-		if strings.ToLower(groupAITitleStatus(group)) != aiTitleStatusPending {
-			continue
+	}
+	for _, allowKey := range passes {
+		for _, group := range groups {
+			if !allowKey(group.Key) {
+				continue
+			}
+			if !IsCollectionGroup(group) || anyMemberTitleLocked(group) {
+				continue
+			}
+			if strings.ToLower(groupAITitleStatus(group)) != aiTitleStatusPending {
+				continue
+			}
+			// 内存可能落后于库：以数据库最新 title_locked 为准，已加锁的组卡绝不能再被领取
+			// （否则会反复发请求、结果又永远被丢弃，队列原地打转）
+			locked, lockErr := s.aiGroupLockedInDB(group)
+			if lockErr != nil {
+				return AISummaryJob{}, false, lockErr
+			}
+			if locked {
+				s.syncTitleLockedInMemory(group)
+				continue
+			}
+			job := buildAISummaryJob(group, cfg)
+			job.Generation = s.aiSummaryGeneration()
+			if err := s.writeAIGroupMeta(group, aiTitleStatusProcessing, "", ""); err != nil {
+				return AISummaryJob{}, false, err
+			}
+			return job, true, nil
 		}
-		// 内存可能落后于库：以数据库最新 title_locked 为准，已加锁的组卡绝不能再被领取
-		// （否则会反复发请求、结果又永远被丢弃，队列原地打转）
-		locked, lockErr := s.aiGroupLockedInDB(group)
-		if lockErr != nil {
-			return AISummaryJob{}, false, lockErr
-		}
-		if locked {
-			s.syncTitleLockedInMemory(group)
-			continue
-		}
-		job := buildAISummaryJob(group, cfg)
-		job.Generation = s.aiSummaryGeneration()
-		if err := s.writeAIGroupMeta(group, aiTitleStatusProcessing, "", ""); err != nil {
-			return AISummaryJob{}, false, err
-		}
-		return job, true, nil
 	}
 	return AISummaryJob{}, false, nil
 }
@@ -276,7 +298,7 @@ func (s *LibraryStore) CompleteAISummary(job AISummaryJob, title string, runErr 
 	group, ok := s.GroupForItem(job.ItemID)
 	if !ok {
 		// 组卡已被删除：没有可落的对象，直接丢弃且不写任何其它条目
-		s.advanceAISummaryProgress(true, "")
+		s.advanceAISummaryProgress(job.GroupKey, true, "")
 		return nil
 	}
 	if anyMemberTitleLocked(group) {
@@ -284,7 +306,7 @@ func (s *LibraryStore) CompleteAISummary(job AISummaryJob, title string, runErr 
 		if err := s.writeAIGroupMeta(group, "", "", ""); err != nil {
 			return s.abandonAIInFlight(job, fmt.Sprintf("AI 标题状态未写入：%v", err))
 		}
-		s.advanceAISummaryProgress(true, "")
+		s.advanceAISummaryProgress(job.GroupKey, true, "")
 		return nil
 	}
 
@@ -293,7 +315,7 @@ func (s *LibraryStore) CompleteAISummary(job AISummaryJob, title string, runErr 
 		if err := s.writeAIGroupMeta(group, aiTitleStatusFailed, "", message); err != nil {
 			return s.abandonAIInFlight(job, fmt.Sprintf("AI 标题失败状态未写入：%v", err))
 		}
-		s.advanceAISummaryProgress(false, message)
+		s.advanceAISummaryProgress(job.GroupKey, false, message)
 		return nil
 	}
 
@@ -303,7 +325,7 @@ func (s *LibraryStore) CompleteAISummary(job AISummaryJob, title string, runErr 
 		if err := s.writeAIGroupMeta(group, aiTitleStatusFailed, "", message); err != nil {
 			return s.abandonAIInFlight(job, fmt.Sprintf("AI 标题失败状态未写入：%v", err))
 		}
-		s.advanceAISummaryProgress(false, message)
+		s.advanceAISummaryProgress(job.GroupKey, false, message)
 		return nil
 	}
 
@@ -314,7 +336,7 @@ func (s *LibraryStore) CompleteAISummary(job AISummaryJob, title string, runErr 
 	if err := s.applyAIGroupTitle(group, newTitle, model); err != nil {
 		if errors.Is(err, errAIGroupTitleLocked) {
 			// 写库前一刻发现用户已手工加锁：结果丢弃，状态回「未排队」，绝不覆盖标题
-			s.advanceAISummaryProgress(true, "")
+			s.advanceAISummaryProgress(job.GroupKey, true, "")
 			return nil
 		}
 		// 写库失败：尝试回写 failed + 推进进度，不能让 aiProgress.Running 永远卡在 true
@@ -322,10 +344,10 @@ func (s *LibraryStore) CompleteAISummary(job AISummaryJob, title string, runErr 
 		if writeErr := s.writeAIGroupMeta(group, aiTitleStatusFailed, "", message); writeErr != nil {
 			return s.abandonAIInFlight(job, message)
 		}
-		s.advanceAISummaryProgress(false, message)
+		s.advanceAISummaryProgress(job.GroupKey, false, message)
 		return fmt.Errorf("AI 标题写入失败（已标记失败，可重试）: %w", err)
 	}
-	s.advanceAISummaryProgress(true, "")
+	s.advanceAISummaryProgress(job.GroupKey, true, "")
 	return nil
 }
 
@@ -435,7 +457,7 @@ func (s *LibraryStore) StartAISummaryBackfill() (AISummaryProgress, error) {
 		return current, fmt.Errorf("AI 标题补生成已在进行中：已完成 %d / 总计 %d，可先点停止", current.Done+current.Failed, current.Total)
 	}
 
-	total := 0
+	batchKeys := make(map[string]bool)
 	for _, group := range GroupItems(s.Items()) {
 		if !IsCollectionGroup(group) || anyMemberTitleLocked(group) {
 			continue
@@ -444,9 +466,9 @@ func (s *LibraryStore) StartAISummaryBackfill() (AISummaryProgress, error) {
 		if status == aiTitleStatusReady {
 			continue
 		}
-		total++
+		batchKeys[group.Key] = true
 		if status == aiTitleStatusPending || status == aiTitleStatusProcessing {
-			// 已在队列里的组卡只需计入总数，避免重复写库
+			// 已在队列里的组卡只需纳入本批次统计，避免重复写库，也不作废在途领取
 			continue
 		}
 		if err := s.writeAIGroupMeta(group, aiTitleStatusPending, "", ""); err != nil {
@@ -454,8 +476,11 @@ func (s *LibraryStore) StartAISummaryBackfill() (AISummaryProgress, error) {
 		}
 	}
 
+	total := len(batchKeys)
+	// 不递增 aiGeneration：同一可用配置与同一库下，已领取的自动队列任务应照常完成回写，
+	// 绝不能因点了一次补生成而被当成过期结果丢弃并永久留在 processing。
 	s.aiMu.Lock()
-	s.aiGeneration++
+	s.aiBatchKeys = batchKeys
 	s.aiProgress = AISummaryProgress{Running: total > 0, Total: total}
 	s.aiMu.Unlock()
 	return s.AISummaryProgress(), nil
@@ -515,17 +540,19 @@ func (s *LibraryStore) invalidateAISummaryGeneration() {
 	s.aiMu.Lock()
 	defer s.aiMu.Unlock()
 	s.aiGeneration++
+	s.aiBatchKeys = nil
 	s.aiProgress.Running = false
 }
 
-// advanceAISummaryProgress 推进一次补生成进度；未在补生成时是纯空操作。
-// Done/Failed 之和不会超过 Total（补生成期间新入库的组卡不挤占批次名额）。
-func (s *LibraryStore) advanceAISummaryProgress(success bool, lastError string) {
+// advanceAISummaryProgress 推进一次补生成进度；只统计当前批次登记过的组卡，
+// 既不会重复计数，也不会被批次期间新入库（或早于批次完成）的自动任务虚增进度。
+func (s *LibraryStore) advanceAISummaryProgress(groupKey string, success bool, lastError string) {
 	s.aiMu.Lock()
 	defer s.aiMu.Unlock()
-	if !s.aiProgress.Running {
+	if !s.aiProgress.Running || groupKey == "" || !s.aiBatchKeys[groupKey] {
 		return
 	}
+	delete(s.aiBatchKeys, groupKey)
 	finished := s.aiProgress.Done + s.aiProgress.Failed
 	if finished < s.aiProgress.Total {
 		if success {
@@ -537,8 +564,9 @@ func (s *LibraryStore) advanceAISummaryProgress(success bool, lastError string) 
 			}
 		}
 	}
-	if s.aiProgress.Done+s.aiProgress.Failed >= s.aiProgress.Total {
+	if s.aiProgress.Done+s.aiProgress.Failed >= s.aiProgress.Total || len(s.aiBatchKeys) == 0 {
 		s.aiProgress.Running = false
+		s.aiBatchKeys = nil
 	}
 }
 

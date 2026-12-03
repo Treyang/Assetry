@@ -1191,3 +1191,83 @@ func TestAISummaryClaimSkipsDBOnlyLock(t *testing.T) {
 		t.Fatalf("被跳过的加锁组卡标题不得变化: %q", got)
 	}
 }
+
+// TestAISummaryBackfillDoesNotStrandInFlightAutoJob 覆盖 B2：
+// 自动队列已领取在途任务 A（processing）期间触发 StartAISummaryBackfill，不得使 A 过期被丢弃并卡死在 processing；
+// 同时批次中新增入库的帖子 C 不得把进度顶过 Total。
+func TestAISummaryBackfillDoesNotStrandInFlightAutoJob(t *testing.T) {
+	harness := newAIChatTestServer(t, "新 AI 标题")
+	store := newTestLibraryStore(t)
+	store.SetAIConfigPath(filepath.Join(t.TempDir(), "assetry", "ai-config.json"))
+
+	// 1. 先关闭 AI 入库一条待补生成的历史帖子 B，再开启 AI 入库帖子 A（A 自动进入 pending）
+	disabledCfg := harness.config()
+	disabledCfg.Enabled = false
+	if err := store.UpdateAIConfig(disabledCfg); err != nil {
+		t.Fatalf("写入禁用 AI 配置失败: %v", err)
+	}
+	itemB := syncNoteTweetForTest(t, store, "7102", "历史未生成标题的帖子 B")
+	if err := store.UpdateAIConfig(harness.config()); err != nil {
+		t.Fatalf("开启 AI 配置失败: %v", err)
+	}
+	itemA := syncNoteTweetForTest(t, store, "7101", "自动队列先领取的在飞帖子 A")
+
+	// 2. 先领取 A（状态进入 processing，模拟 worker 正在请求模型）
+	jobA, ok, err := store.NextAISummaryJob()
+	if err != nil || !ok || jobA.ItemID != itemA.ID {
+		t.Fatalf("应先领取自动队列帖子 A: ok=%v err=%v job=%+v", ok, err, jobA)
+	}
+	if status := readItemMetaMap(t, store, itemA.ID)["ai_title_status"]; status != aiTitleStatusProcessing {
+		t.Fatalf("领取后 A 应处于 processing: %v", status)
+	}
+
+	// 3. 在 A 仍在飞时触发补生成：A 与 B 共 2 组计入批次，且不得递增 aiGeneration 导致 A 作废
+	prog, err := store.StartAISummaryBackfill()
+	if err != nil {
+		t.Fatalf("启动补生成失败: %v", err)
+	}
+	if !prog.Running || prog.Total != 2 || prog.Done != 0 || prog.Failed != 0 {
+		t.Fatalf("补生成初始进度不符: %+v", prog)
+	}
+
+	// 4. 在飞任务 A 正常返回并回写：标题应落库、状态变为 ready、批次进度记 1/2
+	ctxA, cancelA := store.AISummaryContext()
+	titleA, runErrA := store.RunAISummaryJob(ctxA, jobA)
+	cancelA()
+	if runErrA != nil {
+		t.Fatalf("执行在飞任务 A 失败: %v", runErrA)
+	}
+	if err := store.CompleteAISummary(jobA, titleA, nil); err != nil {
+		t.Fatalf("回写在飞任务 A 失败: %v", err)
+	}
+	gotA := s4FindItem(t, store, itemA.ID)
+	if gotA.Title != "新 AI 标题" || gotA.AITitleStatus != aiTitleStatusReady {
+		t.Fatalf("在飞任务 A 绝不能被补生成作废或卡死: %+v", gotA)
+	}
+	if mid := store.AISummaryProgress(); !mid.Running || mid.Done != 1 || mid.Total != 2 {
+		t.Fatalf("完成 A 后补生成进度应为 1/2 且仍在运行: %+v", mid)
+	}
+
+	// 5. 补生成运行期间新入库帖子 C：会入自动队列，但不能挤占或顶过批次 Total=2
+	itemC := syncNoteTweetForTest(t, store, "7103", "补生成期间新入库的帖子 C")
+
+	// 6. 跑完 B 与 C：补生成最终 Done=2/Total=2/Running=false，且 A/B/C 三条全部 ready
+	for i := 0; i < 2; i++ {
+		if _, _, err := runOneAISummaryRound(t, store); err != nil {
+			t.Fatalf("执行第 %d 个剩余任务失败: %v", i+1, err)
+		}
+	}
+	if job, more, err := store.NextAISummaryJob(); err != nil || more {
+		t.Fatalf("队列应已清空: more=%v err=%v job=%+v", more, err, job)
+	}
+	done := store.AISummaryProgress()
+	if done.Running || done.Total != 2 || done.Done != 2 || done.Failed != 0 {
+		t.Fatalf("补生成收尾进度不符（C 不得膨胀进度）: %+v", done)
+	}
+	for _, id := range []string{itemA.ID, itemB.ID, itemC.ID} {
+		got := s4FindItem(t, store, id)
+		if got.Title != "新 AI 标题" || got.AITitleStatus != aiTitleStatusReady {
+			t.Fatalf("条目 %s 应完成 AI 标题生成: %+v", id, got)
+		}
+	}
+}

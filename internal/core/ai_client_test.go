@@ -1,7 +1,9 @@
 package core
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net"
@@ -9,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -310,7 +313,7 @@ func TestOpenAICompatClientBlocksRedirectToLoopback(t *testing.T) {
 	// 用真实 302 走一遍完整重定向流程：客户端只挂重定向守卫（不挂拨号守卫，才能真的连到本机服务端）
 	client := OpenAICompatClient{HTTPClient: &http.Client{
 		Transport:     &http.Transport{},
-		CheckRedirect: aiRedirectGuard(false),
+		CheckRedirect: (OpenAICompatClient{}).aiRedirectGuard(false),
 	}}
 	cfg := AIConfig{Enabled: true, BaseURL: redirector.URL + "/v1", Model: "test-model", TimeoutSec: 5}
 	_, err := client.TestConnection(context.Background(), cfg)
@@ -344,7 +347,7 @@ func TestOpenAICompatClientStripsAuthOnCrossHostRedirect(t *testing.T) {
 
 	client := OpenAICompatClient{HTTPClient: &http.Client{
 		Transport:     &http.Transport{},
-		CheckRedirect: aiRedirectGuard(true),
+		CheckRedirect: (OpenAICompatClient{}).aiRedirectGuard(true),
 	}}
 	cfg := AIConfig{
 		Enabled:    true,
@@ -380,7 +383,7 @@ func TestOpenAICompatClientBlocksHTTPSDowngrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("构造请求失败: %v", err)
 	}
-	if err := aiRedirectGuard(false)(next, via); err == nil || !strings.Contains(err.Error(), "降级") {
+	if err := (OpenAICompatClient{}).aiRedirectGuard(false)(next, via); err == nil || !strings.Contains(err.Error(), "降级") {
 		t.Fatalf("https→http 降级重定向必须被拒绝: %v", err)
 	}
 
@@ -389,7 +392,7 @@ func TestOpenAICompatClientBlocksHTTPSDowngrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("构造请求失败: %v", err)
 	}
-	if err := aiRedirectGuard(true)(third, via); err == nil {
+	if err := (OpenAICompatClient{}).aiRedirectGuard(true)(third, via); err == nil {
 		t.Fatalf("重定向到公网 http 地址必须被 ValidateAIBaseURL 拒绝")
 	}
 
@@ -402,7 +405,7 @@ func TestOpenAICompatClientBlocksHTTPSDowngrade(t *testing.T) {
 		}
 		chain = append(chain, req)
 	}
-	if err := aiRedirectGuard(false)(chain[len(chain)-1], chain[:len(chain)-1]); err == nil || !strings.Contains(err.Error(), "重定向超过") {
+	if err := (OpenAICompatClient{}).aiRedirectGuard(false)(chain[len(chain)-1], chain[:len(chain)-1]); err == nil || !strings.Contains(err.Error(), "重定向超过") {
 		t.Fatalf("超过 %d 跳必须中止: %v", aiMaxRedirects, err)
 	}
 }
@@ -505,5 +508,105 @@ func TestOpenAICompatClientAllowsLocalProxy(t *testing.T) {
 	}}
 	if err := blocked.checkAIProxyTarget(context.Background(), "https://ai-via-proxy.example.com/v1"); err == nil {
 		t.Fatalf("经代理访问内网目标必须被拒绝")
+	}
+}
+
+// TestOpenAICompatClientProxyRedirectBlocksDeniedDNS 覆盖 B1 完整代理重定向链路：
+// 真实 guarded client 走本机代理成功访问 hop1（公网域名），收到 302 到 hop2（本地 DNS 解析到内网 IP）时，
+// aiRedirectGuard 在建连/发包给代理前必须通过 checkAIProxyTarget 拦下 hop2，代理侧绝不能收到对 hop2 的 CONNECT。
+func TestOpenAICompatClientProxyRedirectBlocksDeniedDNS(t *testing.T) {
+	dummyTLS := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer dummyTLS.Close()
+
+	var mu sync.Mutex
+	var connectHosts []string
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			http.Error(w, "only CONNECT supported", http.StatusMethodNotAllowed)
+			return
+		}
+		mu.Lock()
+		connectHosts = append(connectHosts, r.Host)
+		mu.Unlock()
+
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+			return
+		}
+		tlsConn := tls.Server(conn, &tls.Config{Certificates: dummyTLS.TLS.Certificates})
+		defer tlsConn.Close()
+		req, err := http.ReadRequest(bufio.NewReader(tlsConn))
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, req.Body)
+		_ = req.Body.Close()
+		_, _ = io.WriteString(tlsConn, "HTTP/1.1 302 Found\r\nLocation: https://evil-internal.example.com/v1/chat/completions\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+	}))
+	defer proxySrv.Close()
+
+	proxyURL, err := url.Parse(proxySrv.URL)
+	if err != nil {
+		t.Fatalf("解析测试代理地址失败: %v", err)
+	}
+	originalProxy := aiProxyFromEnvironment
+	aiProxyFromEnvironment = func(*http.Request) (*url.URL, error) {
+		return proxyURL, nil
+	}
+	t.Cleanup(func() { aiProxyFromEnvironment = originalProxy })
+
+	client := OpenAICompatClient{
+		lookupHost: func(_ context.Context, host string) ([]net.IP, error) {
+			switch host {
+			case "hop1.example.com":
+				return []net.IP{net.ParseIP("93.184.216.34")}, nil
+			case "evil-internal.example.com":
+				return []net.IP{net.ParseIP("10.0.0.1")}, nil
+			default:
+				return nil, net.UnknownNetworkError("unexpected host: " + host)
+			}
+		},
+	}
+
+	guarded, err := client.newGuardedHTTPClient("https://hop1.example.com/v1/chat/completions", 5*time.Second)
+	if err != nil {
+		t.Fatalf("构造真实守卫客户端失败: %v", err)
+	}
+	// 仅注入测试证书校验豁免，其余 Proxy/DialContext/CheckRedirect 均保持真实守卫链
+	guarded.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // 仅测试用自签证书
+	client.HTTPClient = guarded
+
+	cfg := AIConfig{
+		Enabled:    true,
+		BaseURL:    "https://hop1.example.com/v1",
+		Model:      "test-model",
+		APIKey:     testAIAPIKey,
+		TimeoutSec: 5,
+	}
+	_, err = client.TestConnection(context.Background(), cfg)
+	if err == nil {
+		t.Fatalf("经代理 302 跳转到解析为内网的域名时必须拦截")
+	}
+	if !strings.Contains(err.Error(), "代理") || !strings.Contains(err.Error(), "保留网段") {
+		t.Fatalf("拦截错误信息应包含代理与保留网段说明: %v", err)
+	}
+	if strings.Contains(err.Error(), testAIAPIKey) {
+		t.Fatalf("拦截错误信息绝不能泄露明文 API Key: %v", err)
+	}
+
+	mu.Lock()
+	hosts := append([]string(nil), connectHosts...)
+	mu.Unlock()
+	if len(hosts) != 1 || hosts[0] != "hop1.example.com:443" {
+		t.Fatalf("代理仅应收到首跳 hop1.example.com:443 的 CONNECT，绝不能向跳板目标发起连接: got=%v", hosts)
 	}
 }

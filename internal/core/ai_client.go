@@ -260,7 +260,7 @@ func (c OpenAICompatClient) newGuardedHTTPClient(endpoint string, timeout time.D
 		return nil, fmt.Errorf("AI 接口地址不合法：%s", endpoint)
 	}
 	initialLoopback := isAILoopbackHost(parsed.Hostname())
-	checkRedirect := aiRedirectGuard(initialLoopback)
+	checkRedirect := c.aiRedirectGuard(initialLoopback)
 	// 用户配置的代理（如本机 Clash / Surge）本身就是连接目标：它必须被放行，
 	// 真实目标域名已在 checkAIProxyTarget 里单独校验过。
 	proxyAddr := aiProxyAddress(parsed)
@@ -413,8 +413,8 @@ func (c OpenAICompatClient) checkAIProxyTarget(ctx context.Context, endpoint str
 	return nil
 }
 
-// aiRedirectGuard 生成重定向守卫：每一跳都必须重新校验地址，且绝不向跨 Host 目标转发 API Key。
-func aiRedirectGuard(initialLoopback bool) func(*http.Request, []*http.Request) error {
+// aiRedirectGuard 生成重定向守卫：每一跳都必须重新校验地址与代理本地 DNS 预检，且绝不向跨 Host 目标转发 API Key。
+func (c OpenAICompatClient) aiRedirectGuard(initialLoopback bool) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) > aiMaxRedirects {
 			return fmt.Errorf("AI 接口重定向超过 %d 跳，已中止本次请求", aiMaxRedirects)
@@ -431,6 +431,9 @@ func aiRedirectGuard(initialLoopback bool) func(*http.Request, []*http.Request) 
 		}
 		if !initialLoopback && isAILoopbackHost(req.URL.Hostname()) {
 			return fmt.Errorf("AI 接口重定向指向本机环回地址（%s）：已中止本次请求", req.URL.Host)
+		}
+		if err := c.checkAIProxyTarget(req.Context(), req.URL.String()); err != nil {
+			return err
 		}
 		if !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
 			// 跨 Host 重定向：API Key 绝不跟着跳转走，避免泄露给第三方或重定向目标
