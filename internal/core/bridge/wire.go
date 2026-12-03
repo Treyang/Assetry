@@ -16,8 +16,12 @@ import (
 
 // 桥接服务对外常量。
 const (
-	// DefaultPort 是本地桥接服务默认监听的端口。
-	DefaultPort = 41627
+	// DefaultPortStart 是本地桥接服务动态端口探测区间的起点，也是显式锁定时的默认端口。
+	DefaultPortStart = 41627
+	// DefaultPortEnd 是本地桥接服务动态端口探测区间的终点（含）。
+	DefaultPortEnd = 41646
+	// DefaultPort 是本地桥接服务默认监听的端口，等于动态区间起点。
+	DefaultPort = DefaultPortStart
 	// PortEnvVar 可覆盖默认端口（只影响本机端口，不改变只监听回环地址的策略）。
 	PortEnvVar = "ASSETRY_BRIDGE_PORT"
 	// ProtocolVersion 是 /v1/health 返回的协议版本。
@@ -220,6 +224,22 @@ func PortFromEnv() (int, error) {
 		return 0, fmt.Errorf("%s=%q 不是 1024~65535 之间的端口号", PortEnvVar, raw)
 	}
 	return port, nil
+}
+
+// ResolvePortFromEnv 解析 ASSETRY_BRIDGE_PORT：
+// 未设置时返回 (0, false, nil)，表示走动态端口区间探测；
+// 设置了合法 1024~65535 的端口时返回 (port, true, nil)，表示显式锁定；
+// 设置了非法值时返回明确错误。
+func ResolvePortFromEnv() (int, bool, error) {
+	raw := strings.TrimSpace(os.Getenv(PortEnvVar))
+	if raw == "" {
+		return 0, false, nil
+	}
+	port, err := strconv.Atoi(raw)
+	if err != nil || port < 1024 || port > 65535 {
+		return 0, false, fmt.Errorf("%s=%q 不是 1024~65535 之间的端口号", PortEnvVar, raw)
+	}
+	return port, true, nil
 }
 
 // statusText 返回 HTTP 状态码对应的中文短语（错误体里的 message 由调用方给）。

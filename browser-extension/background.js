@@ -2,7 +2,9 @@
 
 // ========================== 常量与默认配置 ==========================
 
-const DEFAULT_PORT = 41627;
+const DEFAULT_PORT_START = 41627;
+const DEFAULT_PORT_END = 41646;
+const DEFAULT_PORT = DEFAULT_PORT_START;
 const MIN_PORT = 1024;
 const MAX_PORT = 65535;
 const RATE_LIMIT_THRESHOLD = 5;
@@ -22,7 +24,9 @@ const STORAGE_KEYS = {
   LAST_STATUS: 'assetry_last_status',
   SYNC_STATE: 'assetry_sync_state',
   RATE_LIMIT: 'assetry_rate_limit',
-  LAST_FEEDBACK: 'assetry_last_feedback'
+  LAST_FEEDBACK: 'assetry_last_feedback',
+  // 用户手动保存过端口后置位，之后不再被自动发现悄悄改端口。
+  PORT_LOCKED: 'assetry_port_locked'
 };
 
 // ========================== 工具函数 ==========================
@@ -152,10 +156,11 @@ async function runWithConcurrency(items, limit, worker) {
 // ========================== 持久化状态存取 ==========================
 
 async function getConfig() {
-  const data = await chrome.storage.local.get([STORAGE_KEYS.PORT, STORAGE_KEYS.TOKEN]);
+  const data = await chrome.storage.local.get([STORAGE_KEYS.PORT, STORAGE_KEYS.TOKEN, STORAGE_KEYS.PORT_LOCKED]);
   return {
     port: normalizePort(data[STORAGE_KEYS.PORT]),
-    token: typeof data[STORAGE_KEYS.TOKEN] === 'string' ? data[STORAGE_KEYS.TOKEN].trim() : ''
+    token: typeof data[STORAGE_KEYS.TOKEN] === 'string' ? data[STORAGE_KEYS.TOKEN].trim() : '',
+    portLocked: Boolean(data[STORAGE_KEYS.PORT_LOCKED])
   };
 }
 
@@ -192,7 +197,8 @@ async function getAllState() {
     STORAGE_KEYS.LAST_STATUS,
     STORAGE_KEYS.SYNC_STATE,
     STORAGE_KEYS.RATE_LIMIT,
-    STORAGE_KEYS.LAST_FEEDBACK
+    STORAGE_KEYS.LAST_FEEDBACK,
+    STORAGE_KEYS.PORT_LOCKED
   ]);
 
   const rateLimit = {
@@ -206,6 +212,7 @@ async function getAllState() {
 
   return {
     port: normalizePort(stored[STORAGE_KEYS.PORT]),
+    portLocked: Boolean(stored[STORAGE_KEYS.PORT_LOCKED]),
     paired: Boolean(stored[STORAGE_KEYS.TOKEN]),
     lastStatus: stored[STORAGE_KEYS.LAST_STATUS] || {
       bridgeOnline: false,
@@ -341,6 +348,88 @@ function describeBridgeError(httpStatus, body, port, context = 'request') {
   return serverMsg ? `操作失败（HTTP ${httpStatus}）：${serverMsg}` : `本地桥接返回异常状态（HTTP ${httpStatus}）`;
 }
 
+// ========================== 端口自动发现 ==========================
+
+// probeHealth 探测单个端口的 /v1/health，timeoutMs 内没响应就当作不可用。
+async function probeHealth(port, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(`http://127.0.0.1:${port}/v1/health`, {
+      method: 'GET',
+      signal: controller.signal
+    });
+    if (!resp.ok) {
+      return { port, ok: false };
+    }
+    const data = await resp.json().catch(() => null);
+    const valid = Boolean(data && data.app === 'assetry' && data.protocol === 'v1');
+    return { port, ok: valid, data };
+  } catch (_) {
+    return { port, ok: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// probeLibraryStatus 带鉴权探测单个端口的 /v1/status，用于多候选端口择优。
+async function probeLibraryStatus(port, token, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(`http://127.0.0.1:${port}/v1/status`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal
+    });
+    const data = await resp.json().catch(() => null);
+    return {
+      port,
+      httpOk: resp.ok,
+      libraryReady: String(data?.library_status || '').toLowerCase() === 'ready'
+    };
+  } catch (_) {
+    return { port, httpOk: false, libraryReady: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// discoverBridgePort 先探首选端口，不通过则在默认区间并发探测，多候选时按鉴权状态择优。
+// 命中后把新端口写回 chrome.storage.local 并返回；全部探测失败返回 null。
+async function discoverBridgePort({ preferredPort = null, token = '' } = {}) {
+  const preferred = preferredPort ? normalizePort(preferredPort) : null;
+  if (preferred) {
+    const preferredResult = await probeHealth(preferred, 800);
+    if (preferredResult.ok) {
+      return preferred;
+    }
+  }
+
+  const candidatePorts = [];
+  for (let p = DEFAULT_PORT_START; p <= DEFAULT_PORT_END; p += 1) {
+    if (p !== preferred) {
+      candidatePorts.push(p);
+    }
+  }
+  const probes = await Promise.all(candidatePorts.map((p) => probeHealth(p, 600)));
+  const candidates = probes.filter((r) => r.ok).map((r) => r.port);
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  let chosen = candidates[0];
+  if (candidates.length > 1 && token) {
+    const statusProbes = await Promise.all(candidates.map((p) => probeLibraryStatus(p, token, 800)));
+    const ready = statusProbes.find((r) => r.libraryReady);
+    const httpOk = statusProbes.find((r) => r.httpOk);
+    chosen = (ready || httpOk || statusProbes[0]).port;
+  }
+
+  await chrome.storage.local.set({ [STORAGE_KEYS.PORT]: chosen });
+  return chosen;
+}
+
 async function bridgeFetch(path, options = {}) {
   const {
     method = 'GET',
@@ -349,7 +438,9 @@ async function bridgeFetch(path, options = {}) {
     requireAuth = true,
     timeoutMs = 15000,
     portOverride = null,
-    context = 'request'
+    context = 'request',
+    // 内部递归防护标记：由 bridgeFetch 自动发现重试时置 true，调用方不应传入。
+    _autoDiscoverAttempted = false
   } = options;
 
   const config = await getConfig();
@@ -379,6 +470,7 @@ async function bridgeFetch(path, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
+  let result;
   try {
     const resp = await fetch(`http://127.0.0.1:${port}${path}`, {
       method,
@@ -401,7 +493,7 @@ async function bridgeFetch(path, options = {}) {
     }
 
     if (!resp.ok) {
-      return {
+      result = {
         ok: false,
         status: resp.status,
         code: String(data?.code || data?.error_code || ''),
@@ -409,16 +501,12 @@ async function bridgeFetch(path, options = {}) {
         data,
         retryAfter: resp.headers.get('retry-after')
       };
+    } else {
+      result = { ok: true, status: resp.status, data };
     }
-
-    return {
-      ok: true,
-      status: resp.status,
-      data
-    };
   } catch (err) {
     const isTimeout = err && err.name === 'AbortError';
-    return {
+    result = {
       ok: false,
       status: 0,
       code: isTimeout ? 'timeout' : 'unreachable',
@@ -431,6 +519,21 @@ async function bridgeFetch(path, options = {}) {
   } finally {
     clearTimeout(timer);
   }
+
+  // 未锁定端口、尚未重试过、且连接失败或响应了非 assetry 服务时，自动发现新端口重试 1 次。
+  const looksLikeWrongService =
+    path === '/v1/health' && result.ok && (result.data?.app !== 'assetry' || result.data?.protocol !== 'v1');
+  const shouldAutoDiscover =
+    !_autoDiscoverAttempted && !config.portLocked && (result.status === 0 || looksLikeWrongService);
+
+  if (shouldAutoDiscover) {
+    const discoveredPort = await discoverBridgePort({ preferredPort: port, token });
+    if (discoveredPort && discoveredPort !== port) {
+      return bridgeFetch(path, { ...options, portOverride: discoveredPort, _autoDiscoverAttempted: true });
+    }
+  }
+
+  return result;
 }
 
 async function checkBridgeStatus(portOverride = null) {
@@ -1258,10 +1361,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             sendResponse({ ok: false, error: `端口号须为 ${MIN_PORT} ~ ${MAX_PORT} 之间的整数` });
             return;
           }
-          await chrome.storage.local.set({ [STORAGE_KEYS.PORT]: rawPort });
+          // 手动保存端口后锁定：自动发现不再悄悄改动，直到用户主动「自动检测」解锁。
+          await chrome.storage.local.set({ [STORAGE_KEYS.PORT]: rawPort, [STORAGE_KEYS.PORT_LOCKED]: true });
           const status = await checkBridgeStatus(rawPort);
           const state = await getAllState();
           sendResponse({ ok: true, port: rawPort, status, state });
+          return;
+        }
+
+        case 'AUTO_DETECT_PORT': {
+          await chrome.storage.local.set({ [STORAGE_KEYS.PORT_LOCKED]: false });
+          const { port: preferredPort, token } = await getConfig();
+          const discoveredPort = await discoverBridgePort({ preferredPort, token });
+          const status = await checkBridgeStatus(discoveredPort || preferredPort);
+          const state = await getAllState();
+          sendResponse({ ok: Boolean(discoveredPort), port: discoveredPort || preferredPort, status, state });
           return;
         }
 

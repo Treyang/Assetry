@@ -31,6 +31,28 @@ async function callWithArgs(bg, expression, args) {
   return bg.runAsync(expression);
 }
 
+// jsonResponse 构造 probeHealth/probeLibraryStatus 需要的最小 fetch Response 替身。
+function jsonResponse(status, data) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: () => 'application/json' },
+    json: async () => data,
+    text: async () => JSON.stringify(data)
+  };
+}
+
+// makePortRoutingFetch 按 URL 里的端口号分发到对应 handler，未命中端口走 defaultHandler
+// （默认模拟端口不可达，抛出网络错误），用于端口自动发现相关测试。
+function makePortRoutingFetch(portHandlers, defaultHandler) {
+  return async (url) => {
+    const match = /:(\d+)\//.exec(url);
+    const port = match ? Number(match[1]) : null;
+    const handler = (port !== null && portHandlers[port]) || defaultHandler;
+    return handler(url);
+  };
+}
+
 test('normalizePort 只接受 1024~65535，其余回落默认端口', () => {
   const bg = loadBackground();
   assert.equal(bg.run('normalizePort("41627")'), 41627);
@@ -341,4 +363,93 @@ test('HTTP 429 无剩余配额信息时按默认 15 分钟窗口暂停', async (
   assert.ok(bg.calls.tabs.some((call) =>
     call.message.type === 'STOP_AUTO_SCROLL' && call.message.reason === 'rate_limited'
   ));
+});
+
+test('41627 不可达时自动发现 41628 并更新存储', async () => {
+  const bg = loadBackground({ storage: { assetry_port: 41627, assetry_port_locked: false } });
+  bg.sandbox.fetch = makePortRoutingFetch(
+    {
+      41628: async (url) => {
+        if (url.includes('/v1/health')) {
+          return jsonResponse(200, { app: 'assetry', protocol: 'v1' });
+        }
+        throw new Error(`未预期的路径: ${url}`);
+      }
+    },
+    async () => {
+      throw new Error('ECONNREFUSED');
+    }
+  );
+
+  const discovered = await bg.runAsync('discoverBridgePort({ preferredPort: 41627, token: "" })');
+  assert.equal(discovered, 41628);
+  assert.equal(bg.storage.data.assetry_port, 41628);
+});
+
+test('多实例优先选鉴权就绪实例', async () => {
+  const bg = loadBackground({
+    storage: { assetry_port: 41627, assetry_token: 'tok', assetry_port_locked: false }
+  });
+  bg.sandbox.fetch = makePortRoutingFetch(
+    {
+      41630: async (url) => {
+        if (url.includes('/v1/health')) return jsonResponse(200, { app: 'assetry', protocol: 'v1' });
+        if (url.includes('/v1/status')) return jsonResponse(200, { library_status: 'unmounted' });
+        throw new Error(`未预期的路径: ${url}`);
+      },
+      41635: async (url) => {
+        if (url.includes('/v1/health')) return jsonResponse(200, { app: 'assetry', protocol: 'v1' });
+        if (url.includes('/v1/status')) return jsonResponse(200, { library_status: 'ready' });
+        throw new Error(`未预期的路径: ${url}`);
+      }
+    },
+    async () => {
+      throw new Error('ECONNREFUSED');
+    }
+  );
+
+  const discovered = await bg.runAsync('discoverBridgePort({ preferredPort: 41627, token: "tok" })');
+  assert.equal(discovered, 41635, '应优先选 library_status === ready 的实例');
+  assert.equal(bg.storage.data.assetry_port, 41635);
+});
+
+test('手动锁定端口不自动飘移', async () => {
+  const bg = loadBackground({
+    storage: { assetry_port: 41627, assetry_token: 'tok', assetry_port_locked: true }
+  });
+  bg.sandbox.fetch = async () => {
+    throw new Error('ECONNREFUSED');
+  };
+
+  const result = await bg.runAsync(
+    'bridgeFetch("/v1/health", { requireAuth: false, timeoutMs: 500, context: "health" })'
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 0);
+  assert.equal(bg.storage.data.assetry_port, 41627, '锁定端口时不应被自动发现悄悄改动');
+});
+
+test('自动检测解锁发现', async () => {
+  const bg = loadBackground({
+    storage: { assetry_port: 41627, assetry_token: '', assetry_port_locked: true }
+  });
+  bg.sandbox.fetch = makePortRoutingFetch(
+    {
+      41629: async (url) => {
+        if (url.includes('/v1/health')) return jsonResponse(200, { app: 'assetry', protocol: 'v1' });
+        throw new Error(`未预期的路径: ${url}`);
+      }
+    },
+    async () => {
+      throw new Error('ECONNREFUSED');
+    }
+  );
+
+  // 模拟 AUTO_DETECT_PORT 消息处理：先清锁，再跑一次发现。
+  // 注意：set() resolve 为 undefined，不能走 runAsync（内部会 JSON.stringify(undefined) 报错），直接 await bg.run()。
+  await bg.run('chrome.storage.local.set({ assetry_port_locked: false })');
+  const discovered = await bg.runAsync('discoverBridgePort({ preferredPort: 41627, token: "" })');
+  assert.equal(discovered, 41629);
+  assert.equal(bg.storage.data.assetry_port_locked, false);
+  assert.equal(bg.storage.data.assetry_port, 41629);
 });

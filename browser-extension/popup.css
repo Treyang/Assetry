@@ -222,7 +222,7 @@ body {
 .port-controls {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .host-prefix {
@@ -289,6 +289,18 @@ body {
 }
 
 .btn-secondary:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: var(--text-muted);
+  border-color: var(--border);
+  padding: 4px 8px;
+}
+
+.btn-ghost:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--accent);
 }
