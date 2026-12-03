@@ -65,6 +65,8 @@ type AISummaryJob struct {
 	MemberIDs []string
 	// Model 是本次生成使用的模型名（成功后会写入 external_meta.ai_title_model）。
 	Model string
+	// ProviderID 是领取任务时绑定的提供方，防止运行期间切换配置后串用密钥。
+	ProviderID string
 	// Generation 是领取时的队列代号：配置变更、关闭、切库后旧结果一律作废。
 	Generation int64
 	// Input 是拼 prompt 用的只读输入快照。
@@ -106,13 +108,34 @@ func (s *LibraryStore) aiConfigState() (AIConfig, error) {
 	if path == "" {
 		return DefaultAIConfig(), errAIConfigPathUnset
 	}
-	return LoadAIConfig(path)
+	settings, err := LoadAISettings(path)
+	if err != nil {
+		return DefaultAIConfig(), err
+	}
+	return settings.ResolveFeature(AIFeatureTitleSummary)
+}
+
+// aiTitleConfigState 一次读取同时返回功能配置与提供方 ID，避免任务快照读到两份文件内容。
+func (s *LibraryStore) aiTitleConfigState() (AIConfig, string, error) {
+	path := ""
+	if s != nil {
+		path = strings.TrimSpace(s.aiConfigPath)
+	}
+	if path == "" {
+		return DefaultAIConfig(), "", errAIConfigPathUnset
+	}
+	settings, err := LoadAISettings(path)
+	if err != nil {
+		return DefaultAIConfig(), "", err
+	}
+	cfg, err := settings.ResolveFeature(AIFeatureTitleSummary)
+	return cfg, strings.TrimSpace(settings.Features[AIFeatureTitleSummary].ProviderID), err
 }
 
 // AIConfig 返回当前 AI 配置；配置不存在或读取失败时返回默认配置（关闭态）。
 // 需要把「配置损坏」如实暴露给用户时请用 UpdateAIConfig / StartAISummaryBackfill 的错误返回。
 func (s *LibraryStore) AIConfig() AIConfig {
-	cfg, err := s.aiConfigState()
+	cfg, _, err := s.aiTitleConfigState()
 	if err != nil {
 		return DefaultAIConfig()
 	}
@@ -188,7 +211,7 @@ func (s *LibraryStore) NextAISummaryJob() (AISummaryJob, bool, error) {
 	if s.IsLibraryReadOnly {
 		return AISummaryJob{}, false, fmt.Errorf("当前库处于只读保护模式，AI 标题摘要任务领取已被拦截")
 	}
-	cfg, err := s.aiConfigState()
+	cfg, providerID, err := s.aiTitleConfigState()
 	if err != nil {
 		if errors.Is(err, errAIConfigPathUnset) {
 			// 还没配置 AI：队列为空，不报错也不发请求
@@ -242,6 +265,7 @@ func (s *LibraryStore) NextAISummaryJob() (AISummaryJob, bool, error) {
 				continue
 			}
 			job := buildAISummaryJob(group, cfg)
+			job.ProviderID = providerID
 			job.Generation = s.aiSummaryGeneration()
 			if err := s.writeAIGroupMeta(group, aiTitleStatusProcessing, "", ""); err != nil {
 				return AISummaryJob{}, false, err
@@ -261,6 +285,20 @@ func (s *LibraryStore) RunAISummaryJob(ctx context.Context, job AISummaryJob) (s
 	}
 	if err := validateAIConfigForUse(cfg); err != nil {
 		return "", err
+	}
+	if providerID := strings.TrimSpace(job.ProviderID); providerID != "" {
+		settings, settingsErr := LoadAISettings(s.aiConfigPath)
+		if settingsErr != nil {
+			return "", settingsErr
+		}
+		provider, found := settings.ResolveProvider(providerID)
+		if !found {
+			return "", fmt.Errorf("标题总结任务绑定的模型提供方 %s 已不存在，请重新保存配置", providerID)
+		}
+		cfg = normalizeAIConfig(AIConfig{Enabled: true, BaseURL: provider.BaseURL, Model: job.Model, APIKey: provider.APIKey, TimeoutSec: provider.TimeoutSec})
+		if err := validateAIConfigForUse(cfg); err != nil {
+			return "", err
+		}
 	}
 	if model := strings.TrimSpace(job.Model); model != "" {
 		cfg.Model = model

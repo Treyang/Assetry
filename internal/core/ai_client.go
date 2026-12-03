@@ -23,6 +23,11 @@ type AIClient interface {
 	SummarizeTitle(ctx context.Context, cfg AIConfig, in AISummaryInput) (string, error)
 }
 
+// AIChatCompleter 是规则试跑等通用对话场景的可选能力。
+type AIChatCompleter interface {
+	CompleteChat(ctx context.Context, cfg AIConfig, systemPrompt, userPrompt string, maxTokens int) (string, error)
+}
+
 // OpenAICompatClient 实现 OpenAI 兼容的 /chat/completions 客户端：
 // 填 Ollama / LM Studio 地址即走本地模型，填云端网关即走云端 API，零新增第三方依赖。
 // 绝不打印明文 api_key：错误信息里出现的密钥一律替换成掩码。
@@ -129,6 +134,15 @@ func (c OpenAICompatClient) SummarizeTitle(ctx context.Context, cfg AIConfig, in
 	return title, nil
 }
 
+// CompleteChat 执行一次通用对话，供单条规则试跑复用相同的网络守卫。
+func (c OpenAICompatClient) CompleteChat(ctx context.Context, cfg AIConfig, systemPrompt, userPrompt string, maxTokens int) (string, error) {
+	cfg = normalizeAIConfig(cfg)
+	if strings.TrimSpace(cfg.Model) == "" {
+		return "", fmt.Errorf("模型名称为空：请先为规则选择或填写模型名称")
+	}
+	return c.chat(ctx, cfg, []aiChatMessage{{Role: "system", Content: systemPrompt}, {Role: "user", Content: userPrompt}}, maxTokens, false)
+}
+
 // chat 发一次 chat/completions 请求并返回首条回复正文；所有错误信息都经过密钥脱敏。
 func (c OpenAICompatClient) chat(ctx context.Context, cfg AIConfig, messages []aiChatMessage, maxTokens int, creative bool) (string, error) {
 	endpoint, err := BuildChatCompletionsURL(cfg.BaseURL)
@@ -150,59 +164,15 @@ func (c OpenAICompatClient) chat(ctx context.Context, cfg AIConfig, messages []a
 	if err != nil {
 		return "", fmt.Errorf("生成 AI 请求体失败: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	data, err := c.doGuardedRequest(ctx, cfg, http.MethodPost, endpoint, body)
 	if err != nil {
-		return "", fmt.Errorf("AI 接口地址不合法: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	if cfg.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
-	}
-
-	client := c.HTTPClient
-	if client == nil {
-		guarded, guardErr := c.newGuardedHTTPClient(endpoint, timeout)
-		if guardErr != nil {
-			return "", guardErr
-		}
-		client = guarded
-		// 走了代理时连接建立在代理侧完成，DialContext 看不到真实目标：这里先本地解析目标并拦截内网地址
-		if proxyErr := c.checkAIProxyTarget(ctx, endpoint); proxyErr != nil {
-			return "", proxyErr
-		}
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-			return "", fmt.Errorf("AI 接口请求已取消")
-		}
-		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
-			return "", fmt.Errorf("AI 接口请求超时（%s）：检查接口地址是否正确、本机模型是否在运行", timeout)
-		}
-		return "", fmt.Errorf("AI 接口请求失败：%s", redactAPIKey(err.Error(), cfg.APIKey))
-	}
-	defer resp.Body.Close()
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, aiMaxResponseBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("读取 AI 响应失败：%s", redactAPIKey(err.Error(), cfg.APIKey))
-	}
-	if int64(len(data)) > aiMaxResponseBytes {
-		return "", fmt.Errorf("AI 响应超过 %d 字节上限，已放弃本次结果", aiMaxResponseBytes)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		excerpt := truncateRunes(strings.TrimSpace(redactAPIKey(string(data), cfg.APIKey)), 200)
-		if excerpt == "" {
-			excerpt = http.StatusText(resp.StatusCode)
-		}
-		return "", fmt.Errorf("AI 接口返回 HTTP %d：%s%s（密钥已隐藏）", resp.StatusCode, excerpt, aiStatusHint(resp.StatusCode))
+		return "", err
 	}
 
 	var parsed aiChatResponse
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		excerpt := truncateRunes(strings.TrimSpace(redactAPIKey(string(data), cfg.APIKey)), 160)
-		return "", fmt.Errorf("AI 接口返回的不是合法 JSON（HTTP %d）：%s", resp.StatusCode, excerpt)
+		return "", fmt.Errorf("AI 接口返回的不是合法 JSON：%s", excerpt)
 	}
 	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
 		return "", fmt.Errorf("AI 接口返回错误：%s", redactAPIKey(strings.TrimSpace(parsed.Error.Message), cfg.APIKey))
@@ -215,6 +185,64 @@ func (c OpenAICompatClient) chat(ctx context.Context, cfg AIConfig, messages []a
 		content = strings.TrimSpace(parsed.Choices[0].Text)
 	}
 	return content, nil
+}
+
+// doGuardedRequest 是所有 AI 网络请求的唯一出口：请求构造、拨号、代理、重定向、响应上限与脱敏完全共用。
+func (c OpenAICompatClient) doGuardedRequest(ctx context.Context, cfg AIConfig, method, endpoint string, body []byte) ([]byte, error) {
+	timeout := time.Duration(normalizeAIConfig(cfg).TimeoutSec) * time.Second
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("AI 接口地址不合法: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	if len(body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	}
+	client := c.HTTPClient
+	if client == nil {
+		guarded, guardErr := c.newGuardedHTTPClient(endpoint, timeout)
+		if guardErr != nil {
+			return nil, guardErr
+		}
+		client = guarded
+		if proxyErr := c.checkAIProxyTarget(ctx, endpoint); proxyErr != nil {
+			return nil, proxyErr
+		}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return nil, fmt.Errorf("AI 接口请求已取消")
+		}
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("AI 接口请求超时（%s）：检查接口地址是否正确、本机模型是否在运行", timeout)
+		}
+		return nil, fmt.Errorf("AI 接口请求失败：%s", redactAPIKey(err.Error(), cfg.APIKey))
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, aiMaxResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("读取 AI 响应失败：%s", redactAPIKey(err.Error(), cfg.APIKey))
+	}
+	if len(data) > aiMaxResponseBytes {
+		return nil, fmt.Errorf("AI 响应超过 %d 字节上限，已放弃本次结果", aiMaxResponseBytes)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		excerpt := truncateRunes(strings.TrimSpace(redactAPIKey(string(data), cfg.APIKey)), 200)
+		if excerpt == "" {
+			excerpt = http.StatusText(resp.StatusCode)
+		}
+		return nil, fmt.Errorf("AI 接口返回 HTTP %d：%s%s（密钥已隐藏）", resp.StatusCode, excerpt, aiStatusHint(resp.StatusCode))
+	}
+	return data, nil
 }
 
 // isAILoopbackHost 判断主机名是否为显式允许的本机环回地址（127.0.0.0/8、::1、localhost）。
