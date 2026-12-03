@@ -146,6 +146,8 @@ type AppController struct {
 
 	// 设置页草稿与测试连接状态（仅在主线程读写；明文 Key 绝不入日志）
 	settingsAIDraftLoaded bool
+	settingsAIDirty       bool
+	settingsAILoadedSnap  core.AIConfig
 	settingsAIEnabled     bool
 	settingsAIBaseURL     string
 	settingsAIModel       string
@@ -375,6 +377,8 @@ func (a *AppController) onLibraryBound() {
 	a.settingsAITestGen++
 	a.settingsAITesting = false
 	a.settingsAIDraftLoaded = false
+	a.settingsAIDirty = false
+	a.settingsAILoadedSnap = core.AIConfig{}
 	if a.bitmaps != nil {
 		a.bitmaps.clear()
 	}
@@ -688,8 +692,15 @@ func (a *AppController) pumpAISummary() {
 				}
 				if gen == a.aiSummaryGeneration {
 					if err := a.aiSummaryQueue().CompleteAISummary(job, title, runErr); err != nil {
-						log.Printf("assetry/ai: CompleteAISummary(%s) failed: %s", job.GroupKey, sanitizeSettingsSecret(err.Error(), a.settingsAIAPIKey, a.store.AIConfig().APIKey))
-					} else if runErr == nil && strings.TrimSpace(title) != "" {
+						storedKey := ""
+						if a.store != nil {
+							storedKey = a.store.AIConfig().APIKey
+						}
+						log.Printf("assetry/ai: CompleteAISummary(%s) failed: %s", job.GroupKey, sanitizeSettingsSecret(err.Error(), a.settingsAIAPIKey, storedKey))
+						a.invalidateAll()
+						return
+					}
+					if runErr == nil && strings.TrimSpace(title) != "" {
 						a.refreshInspectorTitleAfterAISummary(job)
 					}
 					a.invalidateAll()
@@ -1121,11 +1132,7 @@ func makeTransferDataForItem(item core.AssetItem) transfer.Data {
 			return d
 		}
 	}
-	payload := item.Note
-	if payload == "" {
-		payload = item.Title
-	}
-	return transfer.TextData(payload)
+	return transfer.TextData(primaryCopyText(item))
 }
 
 func makeTransferDataForGroup(group core.ItemGroup) transfer.Data {

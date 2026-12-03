@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -877,5 +878,986 @@ func TestAppControllerPumpAISummaryConcurrencyAndGenerationGuard(t *testing.T) {
 	ctrl.pumpAISummary()
 	if ctrl.aiSummaryInFlight != 0 {
 		t.Fatalf("quitting 时不应再领取新任务: inFlight=%d", ctrl.aiSummaryInFlight)
+	}
+}
+
+type stubFailCompleteAIQueue struct {
+	mu            sync.Mutex
+	jobs          []core.AISummaryJob
+	nextCalls     int
+	completeCalls int
+	completeErr   error
+	releaseCh     chan struct{}
+}
+
+func (q *stubFailCompleteAIQueue) NextAISummaryJob() (core.AISummaryJob, bool, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.nextCalls++
+	if len(q.jobs) == 0 {
+		return core.AISummaryJob{}, false, nil
+	}
+	job := q.jobs[0]
+	q.jobs = q.jobs[1:]
+	return job, true, nil
+}
+
+func (q *stubFailCompleteAIQueue) RunAISummaryJob(ctx context.Context, job core.AISummaryJob) (string, error) {
+	if q.releaseCh != nil {
+		<-q.releaseCh
+	}
+	return "新标题-" + job.GroupKey, nil
+}
+
+func (q *stubFailCompleteAIQueue) CompleteAISummary(job core.AISummaryJob, title string, runErr error) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.completeCalls++
+	return q.completeErr
+}
+
+func (q *stubFailCompleteAIQueue) AISummaryContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 2*time.Second)
+}
+
+// TestPumpAISummaryStopsOnUnrecoverableCompleteError 验证 B5：
+// CompleteAISummary 返回不可恢复错误时，记录脱敏日志并失效刷新后直接 return，不再继续调用 pumpAISummary 空转。
+func TestPumpAISummaryStopsOnUnrecoverableCompleteError(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	releaseCh := make(chan struct{})
+	stub := &stubFailCompleteAIQueue{
+		jobs: []core.AISummaryJob{
+			{GroupKey: "grp-1", ItemID: "item-1"},
+			{GroupKey: "grp-2", ItemID: "item-2"},
+			{GroupKey: "grp-3", ItemID: "item-3"},
+		},
+		completeErr: fmt.Errorf("database is read-only: secret sk-must-be-masked-123456"),
+		releaseCh:   releaseCh,
+	}
+	ctrl.aiSummaryQueueOverride = stub
+	ctrl.settingsAIAPIKey = "sk-must-be-masked-123456"
+
+	mainCh := make(chan func(), 16)
+	ctrl.aiSummaryDispatch = func(fn func()) { mainCh <- fn }
+
+	// 首次 pump 最多按并发上限 2 领取前 2 条，剩余 grp-3 留在队列中
+	ctrl.pumpAISummary()
+	if ctrl.aiSummaryInFlight != maxAISummaryConcurrency {
+		t.Fatalf("首次 pump 应启动 %d 条在途任务: got=%d", maxAISummaryConcurrency, ctrl.aiSummaryInFlight)
+	}
+	stub.mu.Lock()
+	initialNextCalls := stub.nextCalls
+	stub.mu.Unlock()
+	if initialNextCalls != 2 {
+		t.Fatalf("首次 pump 应仅调用 2 次 NextAISummaryJob: got=%d", initialNextCalls)
+	}
+
+	// 放行在途的 2 条任务，两者的 CompleteAISummary 均返回错误 -> 均直接 return，绝不再续拉 grp-3
+	close(releaseCh)
+	for i := 0; i < 2; i++ {
+		select {
+		case fn := <-mainCh:
+			fn()
+		case <-time.After(2 * time.Second):
+			t.Fatalf("等待第 %d 条任务回调超时", i+1)
+		}
+	}
+
+	if ctrl.aiSummaryInFlight != 0 {
+		t.Fatalf("两条失败任务完成后 aiSummaryInFlight 应归零: got=%d", ctrl.aiSummaryInFlight)
+	}
+	stub.mu.Lock()
+	afterNextCalls := stub.nextCalls
+	completeCalls := stub.completeCalls
+	remaining := len(stub.jobs)
+	stub.mu.Unlock()
+	if completeCalls != 2 {
+		t.Fatalf("应收到 2 次 CompleteAISummary 调用: got=%d", completeCalls)
+	}
+	if afterNextCalls != initialNextCalls || remaining != 1 {
+		t.Fatalf("CompleteAISummary 返回错误后绝不应继续调用 pumpAISummary 续拉第 3 条: nextCalls=%d remaining=%d", afterNextCalls, remaining)
+	}
+}
+
+// TestSettingsAIDraftDirtyAndExternalConfigSync 验证 A1：
+//  1. 未修改草稿且未编辑 Key 时，openSettingsView 与切回 SettingsSectionAI 自动同步外部更新后的最新配置；
+//  2. 修改任意字段（输入框真实键入 / 开关点击）后 settingsAIDirty=true，外部修改配置时不静默覆盖草稿，并在顶部给出温和提示与「重新加载已保存配置」按钮；
+//  3. 点击「重新加载已保存配置」或保存成功后重置 settingsAIDirty=false。
+func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	aiConfigPath := filepath.Join(t.TempDir(), "assetry", "ai-config.json")
+	ctrl.store.SetAIConfigPath(aiConfigPath)
+
+	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+		Enabled:    false,
+		BaseURL:    "http://127.0.0.1:11434/v1",
+		Model:      "model-v1",
+		TimeoutSec: 20,
+	}); err != nil {
+		t.Fatalf("写入初始 AI 配置失败: %v", err)
+	}
+
+	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
+	tester.Frame()
+
+	// 1. 首次打开设置页加载 model-v1，且处于干净态
+	if err := tester.Click("设置"); err != nil {
+		t.Fatalf("点击「设置」失败: %v", err)
+	}
+	tester.Frame()
+	if ctrl.settingsAIModel != "model-v1" || ctrl.settingsAIDirty {
+		t.Fatalf("首次打开设置页应加载 model-v1 且 dirty=false: model=%q dirty=%v", ctrl.settingsAIModel, ctrl.settingsAIDirty)
+	}
+
+	// 关闭设置页后外部更新配置为 model-v2，重新打开设置页应自动同步
+	if err := tester.Click("返回"); err != nil {
+		t.Fatalf("点击「返回」失败: %v", err)
+	}
+	tester.Frame()
+	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+		Enabled:    false,
+		BaseURL:    "http://127.0.0.1:11434/v1",
+		Model:      "model-v2",
+		TimeoutSec: 30,
+	}); err != nil {
+		t.Fatalf("外部更新 AI 配置为 model-v2 失败: %v", err)
+	}
+	if err := tester.Click("设置"); err != nil {
+		t.Fatalf("再次点击「设置」失败: %v", err)
+	}
+	tester.Frame()
+	if ctrl.settingsAIModel != "model-v2" || ctrl.settingsAITimeoutText != "30" || ctrl.settingsAIDirty {
+		t.Fatalf("干净态重新打开设置页应自动同步最新配置: model=%q timeout=%q dirty=%v", ctrl.settingsAIModel, ctrl.settingsAITimeoutText, ctrl.settingsAIDirty)
+	}
+
+	// 切到其他分区期间外部更新为 model-v3，切回 AI 分区应自动同步
+	if err := tester.Click("资产库与数据"); err != nil {
+		t.Fatalf("切到「资产库与数据」失败: %v", err)
+	}
+	tester.Frame()
+	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+		Enabled:    false,
+		BaseURL:    "http://127.0.0.1:11434/v1",
+		Model:      "model-v3",
+		TimeoutSec: 25,
+	}); err != nil {
+		t.Fatalf("外部更新 AI 配置为 model-v3 失败: %v", err)
+	}
+	if err := tester.Click("AI 标题摘要"); err != nil {
+		t.Fatalf("切回「AI 标题摘要」失败: %v", err)
+	}
+	tester.Frame()
+	if ctrl.settingsAIModel != "model-v3" || ctrl.settingsAITimeoutText != "25" || ctrl.settingsAIDirty {
+		t.Fatalf("干净态切回 AI 分区应自动同步最新配置: model=%q timeout=%q dirty=%v", ctrl.settingsAIModel, ctrl.settingsAITimeoutText, ctrl.settingsAIDirty)
+	}
+
+	// 2. 正在编辑 Key 时（未改动文字）不静默覆盖也不退出编辑态
+	if err := tester.Click("修改"); err != nil {
+		t.Fatalf("点击「修改」进入 Key 编辑态失败: %v", err)
+	}
+	tester.Frame()
+	if !ctrl.settingsAIEditingKey {
+		t.Fatal("点击「修改」后 settingsAIEditingKey 应为 true")
+	}
+	if err := tester.Click("资产库与数据"); err != nil {
+		t.Fatalf("切到「资产库与数据」失败: %v", err)
+	}
+	tester.Frame()
+	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+		Enabled:    false,
+		BaseURL:    "http://127.0.0.1:11434/v1",
+		Model:      "model-v4",
+		TimeoutSec: 25,
+	}); err != nil {
+		t.Fatalf("外部更新 AI 配置为 model-v4 失败: %v", err)
+	}
+	if err := tester.Click("AI 标题摘要"); err != nil {
+		t.Fatalf("切回「AI 标题摘要」失败: %v", err)
+	}
+	tester.Frame()
+	if ctrl.settingsAIModel != "model-v3" || !ctrl.settingsAIEditingKey {
+		t.Fatalf("正在编辑 Key 时不应静默覆盖草稿或关闭编辑态: model=%q editingKey=%v", ctrl.settingsAIModel, ctrl.settingsAIEditingKey)
+	}
+	if err := tester.Click("重新加载已保存配置"); err != nil {
+		t.Fatalf("点击「重新加载已保存配置」失败: %v", err)
+	}
+	tester.Frame()
+	if ctrl.settingsAIModel != "model-v4" || ctrl.settingsAIEditingKey || ctrl.settingsAIDirty {
+		t.Fatalf("重新加载后应同步 model-v4 并退出编辑态: model=%q editingKey=%v dirty=%v", ctrl.settingsAIModel, ctrl.settingsAIEditingKey, ctrl.settingsAIDirty)
+	}
+
+	// 3. 真实在 Model 输入框键入修改 -> 置脏 -> 外部改配置 -> 保留草稿并展示温和提示 + 重新加载按钮
+	modelInput, ok := findInputByPlaceholder(tester, "deepseek-chat / qwen2.5:7b")
+	if !ok {
+		t.Fatal("未找到 Model 输入框")
+	}
+	tester.ClickAt(modelInput.Bounds.X+modelInput.Bounds.W/2, modelInput.Bounds.Y+modelInput.Bounds.H/2)
+	tester.Frame()
+	tester.Type("-draft")
+	tester.Frame()
+	if !ctrl.settingsAIDirty || ctrl.settingsAIModel != "model-v4-draft" {
+		t.Fatalf("真实修改 Model 输入框应置 settingsAIDirty=true: model=%q dirty=%v", ctrl.settingsAIModel, ctrl.settingsAIDirty)
+	}
+
+	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+		Enabled:    false,
+		BaseURL:    "http://127.0.0.1:11434/v1",
+		Model:      "model-v5-external",
+		TimeoutSec: 40,
+	}); err != nil {
+		t.Fatalf("外部更新 AI 配置为 model-v5-external 失败: %v", err)
+	}
+	// 切走再切回仍绝不静默覆盖用户草稿，并显示温和提示与重新加载按钮
+	if err := tester.Click("浏览器扩展桥接"); err != nil {
+		t.Fatalf("切到桥接分区失败: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("AI 标题摘要"); err != nil {
+		t.Fatalf("切回 AI 分区失败: %v", err)
+	}
+	tester.Frame()
+	if ctrl.settingsAIModel != "model-v4-draft" || !ctrl.settingsAIDirty {
+		t.Fatalf("脏草稿绝不能被外部变更静默覆盖: model=%q dirty=%v", ctrl.settingsAIModel, ctrl.settingsAIDirty)
+	}
+	if _, ok := tester.Find("检测到已保存的 AI 配置在外部发生变更，当前保留你的未保存编辑。"); !ok {
+		t.Fatal("脏草稿态遇到外部配置变更时，页面顶部应展示温和提示文案")
+	}
+	if _, ok := tester.Find("重新加载已保存配置"); !ok {
+		t.Fatal("脏草稿态遇到外部配置变更时，应提供「重新加载已保存配置」按钮")
+	}
+
+	// 点击「重新加载已保存配置」后同步为 model-v5-external 且重置脏标记、提示消失
+	if err := tester.Click("重新加载已保存配置"); err != nil {
+		t.Fatalf("点击「重新加载已保存配置」失败: %v", err)
+	}
+	tester.Frame()
+	if ctrl.settingsAIModel != "model-v5-external" || ctrl.settingsAITimeoutText != "40" || ctrl.settingsAIDirty {
+		t.Fatalf("重新加载后应同步最新已保存配置并清脏: model=%q timeout=%q dirty=%v", ctrl.settingsAIModel, ctrl.settingsAITimeoutText, ctrl.settingsAIDirty)
+	}
+	if _, ok := tester.Find("重新加载已保存配置"); ok {
+		t.Fatal("重新加载同步完成后不应继续展示外部变更提示条")
+	}
+
+	// 4. 校验剩余字段（BaseURL / Timeout / 启用开关）真实交互均置 settingsAIDirty=true，保存成功后重置为 false
+	baseInput, ok := findInputByPlaceholder(tester, "https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1")
+	if !ok {
+		t.Fatal("未找到 BaseURL 输入框")
+	}
+	tester.ClickAt(baseInput.Bounds.X+baseInput.Bounds.W/2, baseInput.Bounds.Y+baseInput.Bounds.H/2)
+	tester.Frame()
+	tester.Type("/extra")
+	tester.Frame()
+	if !ctrl.settingsAIDirty {
+		t.Fatal("真实修改 BaseURL 输入框后应置 settingsAIDirty=true")
+	}
+	ctrl.syncSettingsAIDrafts(true)
+	tester.Frame()
+
+	timeoutInput, ok := findInputByPlaceholder(tester, "20")
+	if !ok {
+		t.Fatal("未找到 Timeout 输入框")
+	}
+	tester.ClickAt(timeoutInput.Bounds.X+timeoutInput.Bounds.W/2, timeoutInput.Bounds.Y+timeoutInput.Bounds.H/2)
+	tester.Frame()
+	tester.Type("5")
+	tester.Frame()
+	if !ctrl.settingsAIDirty {
+		t.Fatal("真实修改 Timeout 输入框后应置 settingsAIDirty=true")
+	}
+	ctrl.syncSettingsAIDrafts(true)
+	tester.Frame()
+
+	if err := tester.Click("已关闭"); err != nil {
+		t.Fatalf("点击启用开关失败: %v", err)
+	}
+	tester.Frame()
+	if !ctrl.settingsAIDirty || !ctrl.settingsAIEnabled {
+		t.Fatalf("点击启用开关后应置脏并开启: enabled=%v dirty=%v", ctrl.settingsAIEnabled, ctrl.settingsAIDirty)
+	}
+	if err := tester.Click("保存配置"); err != nil {
+		t.Fatalf("点击「保存配置」失败: %v", err)
+	}
+	tester.Frame()
+	if ctrl.settingsAIDirty {
+		t.Fatal("saveSettingsAIConfig 成功后必须重置 settingsAIDirty=false")
+	}
+	if !ctrl.store.AIConfig().Enabled {
+		t.Fatal("保存后落盘配置应为已开启")
+	}
+}
+
+// TestSettingsAPIKeyEditPasswordModeAccessibilityZeroLeak 验证 B7：
+// 通过 ui.NewTester 真实点击 API Key 旁「修改」按钮进入编辑态，验证 TextInput 处于 Password 模式，
+// 真实通过键盘输入 API Key 后无障碍树 Name/Value 与渲染文本绝不含明文，保存后落盘 0600 且包含真实输入的 Key。
+func TestSettingsAPIKeyEditPasswordModeAccessibilityZeroLeak(t *testing.T) {
+	const typedSecret = "sk-typed-via-password-input-9081726354"
+	const secretFragment = "typed-via-password-input"
+
+	ctrl, _ := newUITestController(t)
+	aiConfigPath := filepath.Join(t.TempDir(), "assetry", "ai-config.json")
+	ctrl.store.SetAIConfigPath(aiConfigPath)
+
+	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
+	tester.Frame()
+
+	// 1. 进入设置页（不直接给 ctrl.settingsAIAPIKey 赋值）
+	if err := tester.Click("设置"); err != nil {
+		t.Fatalf("点击「设置」失败: %v", err)
+	}
+	tester.Frame()
+
+	// 2. 真实点击 API Key 旁的「修改」按钮进入 Password 编辑态
+	if err := tester.Click("修改"); err != nil {
+		t.Fatalf("点击 API Key 旁「修改」按钮失败: %v", err)
+	}
+	tester.Frame()
+
+	apiKeyInput, ok := findInputByPlaceholder(tester, "sk-...（本地模型可留空）")
+	if !ok {
+		t.Fatal("点击「修改」后未找到 API Key 对应的 TextInput")
+	}
+	if !apiKeyInput.Password {
+		t.Fatalf("点击「修改」进入的 API Key 输入框必须处于 Password 模式: info=%+v", apiKeyInput)
+	}
+
+	// 3. 真实聚焦输入框并键入 API Key（完全走 TextInput 真实路径）
+	tester.ClickAt(apiKeyInput.Bounds.X+apiKeyInput.Bounds.W/2, apiKeyInput.Bounds.Y+apiKeyInput.Bounds.H/2)
+	tester.Frame()
+	tester.Type(typedSecret)
+	tester.Frame()
+
+	if !ctrl.settingsAIDirty {
+		t.Fatal("通过 API Key 输入框真实键入后应置 settingsAIDirty=true")
+	}
+
+	assertZeroLeak := func(stage string) {
+		t.Helper()
+		for _, node := range tester.AccessAll() {
+			if strings.Contains(node.Name, typedSecret) || strings.Contains(node.Value, typedSecret) || strings.Contains(node.Description, typedSecret) ||
+				strings.Contains(node.Name, secretFragment) || strings.Contains(node.Value, secretFragment) {
+				t.Fatalf("[%s] 无障碍树泄露了明文 API Key: node=%+v", stage, node)
+			}
+		}
+		for _, txt := range tester.Texts() {
+			if strings.Contains(txt, typedSecret) || strings.Contains(txt, secretFragment) {
+				t.Fatalf("[%s] 渲染文本泄露了明文 API Key: text=%q", stage, txt)
+			}
+		}
+	}
+
+	// 验证输入后依然处于 Password 模式且无障碍节点 Name/Value 绝不含明文
+	apiKeyInputAfterType, ok := findInputByPlaceholder(tester, "sk-...（本地模型可留空）")
+	if !ok || !apiKeyInputAfterType.Password {
+		t.Fatalf("输入后 API Key 输入框仍须保持 Password=true: ok=%v info=%+v", ok, apiKeyInputAfterType)
+	}
+	assertZeroLeak("Password 输入框键入后")
+
+	// 4. 真实点击「保存配置」，校验落盘文件权限为 0600 且包含真实键入的 Key
+	if err := tester.Click("保存配置"); err != nil {
+		t.Fatalf("点击「保存配置」失败: %v", err)
+	}
+	tester.Frame()
+
+	info, err := os.Stat(aiConfigPath)
+	if err != nil {
+		t.Fatalf("保存后未找到 ai-config.json: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("ai-config.json 文件权限应为 0600: got=%o", perm)
+	}
+	rawBytes, err := os.ReadFile(aiConfigPath)
+	if err != nil {
+		t.Fatalf("读取 ai-config.json 失败: %v", err)
+	}
+	var saved core.AIConfig
+	if err := json.Unmarshal(rawBytes, &saved); err != nil {
+		t.Fatalf("解析 ai-config.json 失败: %v", err)
+	}
+	if saved.APIKey != typedSecret {
+		t.Fatalf("落盘 ai-config.json 应包含真实键入的 API Key: got=%q want=%q", saved.APIKey, typedSecret)
+	}
+	if ctrl.settingsAIDirty {
+		t.Fatal("保存成功后应重置 settingsAIDirty=false")
+	}
+
+	// 保存后回到掩码展示态：无障碍树绝不泄密且展示掩码
+	assertZeroLeak("保存后默认掩码态")
+	if _, ok := tester.Find(core.MaskAPIKey(typedSecret)); !ok {
+		t.Fatalf("保存后应展示掩码 %q", core.MaskAPIKey(typedSecret))
+	}
+
+	// 5. 已有 Key 时再次点「修改」进入 Password 态：同样必须 Password=true 且无障碍零泄密
+	if err := tester.Click("修改"); err != nil {
+		t.Fatalf("已有 Key 时再次点击「修改」失败: %v", err)
+	}
+	tester.Frame()
+	reeditInput, ok := findInputByPlaceholder(tester, "sk-...（本地模型可留空）")
+	if !ok || !reeditInput.Password {
+		t.Fatalf("已有 Key 时进入修改态必须保持 Password=true: ok=%v info=%+v", ok, reeditInput)
+	}
+	assertZeroLeak("已有 Key 再次进入 Password 修改态")
+}
+
+func rectsOverlap(a, b ui.Rect) bool {
+	const eps float32 = 0.5
+	return a.X+eps < b.X+b.W && b.X+eps < a.X+a.W && a.Y+eps < b.Y+b.H && b.Y+eps < a.Y+a.H
+}
+
+func assertRectInRange(t *testing.T, label string, r ui.Rect, minX, maxX, minY, maxY float32) {
+	t.Helper()
+	if r.W <= 0 || r.H <= 0 {
+		t.Errorf("%s 出现非法非正宽高: rect=%+v", label, r)
+	}
+	if r.X < minX-0.5 || r.X+r.W > maxX+0.5 {
+		t.Errorf("%s 横向越界 [%.1f, %.1f]: rect=%+v", label, minX, maxX, r)
+	}
+	if r.Y < minY-0.5 || r.Y+r.H > maxY+0.5 {
+		t.Errorf("%s 纵向越界 [%.1f, %.1f]: rect=%+v", label, minY, maxY, r)
+	}
+}
+
+func assertNoPairOverlap(t *testing.T, groupName string, items []struct {
+	name string
+	rect ui.Rect
+}) {
+	t.Helper()
+	for i := 0; i < len(items); i++ {
+		for j := i + 1; j < len(items); j++ {
+			if rectsOverlap(items[i].rect, items[j].rect) {
+				t.Errorf("[%s] %q 与 %q 发生重叠: a=%+v b=%+v", groupName, items[i].name, items[j].name, items[i].rect, items[j].rect)
+			}
+		}
+	}
+}
+
+// TestMinWindow860x560SettingsAndFeedLayoutBounds 验证 A4（最小窗口布局边界）：
+//  1. 860×560 下设置页 3 个分区的关键文字、输入框与按钮均在可见范围内、无负数宽高、无横向越界或按钮重叠；
+//  2. 860×560 下帖子流视图（有图 / 视频 / 纯文字三卡 + 选中检查器）无越界或重叠。
+func TestMinWindow860x560SettingsAndFeedLayoutBounds(t *testing.T) {
+	ctrl, libDir := newUITestController(t)
+	ctrl.store.SetAIConfigPath(filepath.Join(t.TempDir(), "assetry", "ai-config.json"))
+
+	// 启动测试桥接服务，保证「浏览器扩展桥接」分区展示真实端口
+	ctrl.bridge.pairingPath = filepath.Join(t.TempDir(), "bridge-pairing.json")
+	ctrl.bridge.runtimePortPath = filepath.Join(t.TempDir(), "bridge-runtime.json")
+	ctrl.bridge.port = -1
+	ctrl.startBridgeServer()
+	defer ctrl.stopBridgeServer()
+	if ctrl.bridge.server == nil {
+		t.Fatalf("测试桥接服务启动失败")
+	}
+	bridgeAddr := ctrl.bridge.server.Addr()
+
+	// 准备三态帖子流样本：有图 2 图帖、视频帖、纯文字引用帖
+	samplePNG := writeSolidPNG(t, t.TempDir(), "minwin-feed.png", color.RGBA{R: 198, G: 97, B: 66, A: 255})
+	pngBytes, err := os.ReadFile(samplePNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx0, idx1 := 0, 1
+	syncRes, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
+		Source: core.ExternalSourceXBookmark,
+		Tags:   []string{"最小窗测试"},
+		Items: []core.ExternalSyncItem{
+			{
+				ExternalID:   "8601#0",
+				TweetID:      "8601",
+				Kind:         "image",
+				Name:         "X-minimg-8601",
+				Text:         "最小窗口有图帖子正文，检验窄屏下作者、角标与右侧缩略图不越界重叠",
+				URL:          "https://x.com/minimgauthor/status/8601",
+				AuthorName:   "窄屏有图测试作者名很长",
+				AuthorHandle: "minimgauthor_longhandle",
+				CreatedAt:    "2026-12-01",
+				MediaIndex:   &idx0,
+				MediaTotal:   2,
+				Image: &core.ExternalImageInput{
+					URL:      "https://pbs.twimg.com/media/8601-0.png",
+					FileName: "8601-0.png",
+					Bytes:    pngBytes,
+				},
+			},
+			{
+				ExternalID:   "8601#1",
+				TweetID:      "8601",
+				Kind:         "image",
+				Name:         "X-minimg-8601",
+				Text:         "最小窗口有图帖子正文，检验窄屏下作者、角标与右侧缩略图不越界重叠",
+				URL:          "https://x.com/minimgauthor/status/8601",
+				AuthorName:   "窄屏有图测试作者名很长",
+				AuthorHandle: "minimgauthor_longhandle",
+				CreatedAt:    "2026-12-01",
+				MediaIndex:   &idx1,
+				MediaTotal:   2,
+				Image: &core.ExternalImageInput{
+					URL:      "https://pbs.twimg.com/media/8601-1.png",
+					FileName: "8601-1.png",
+					Bytes:    pngBytes,
+				},
+			},
+			{
+				ExternalID:   "8602",
+				TweetID:      "8602",
+				Kind:         "link",
+				Name:         "X-minvid-8602",
+				Text:         "最小窗口视频帖正文：验证视频徽标与播放方卡在 860x560 下排版安全",
+				URL:          "https://x.com/minvid/status/8602",
+				AuthorName:   "视频作者",
+				AuthorHandle: "minvid",
+				MediaType:    "video",
+			},
+			{
+				ExternalID:   "8603",
+				TweetID:      "8603",
+				Kind:         "note",
+				Name:         "X-mintxt-8603",
+				Text:         "最小窗口纯文字帖正文：右侧无缩略图，文字自然铺满中栏不越界",
+				URL:          "https://x.com/mintxt/status/8603",
+				AuthorName:   "纯文字作者",
+				AuthorHandle: "mintxt",
+				QuotedTweet: &core.ExternalQuotedTweet{
+					AuthorHandle: "quoter",
+					Text:         "窄屏下引用预告行应单行省略不压右侧边界",
+					URL:          "https://x.com/quoter/status/1",
+				},
+			},
+		},
+	})
+	if err != nil || syncRes.Inserted != 4 {
+		t.Fatalf("同步 860x560 帖子流样本失败: res=%+v err=%v", syncRes, err)
+	}
+
+	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowMinW, MainWindowMinH)
+	tester.Frame()
+
+	winW := float32(MainWindowMinW)
+	winH := float32(MainWindowMinH)
+	settingsNavLeft := SidebarWidth + 1
+	settingsContentLeft := settingsNavLeft + 188 + 1
+
+	// --- 一、设置页 3 个分区在 860×560 下的边界与无重叠验证 ---
+	if err := tester.Click("设置"); err != nil {
+		t.Fatalf("点击「设置」失败: %v", err)
+	}
+	tester.Frame()
+
+	// 分区 1：AI 标题摘要
+	mustFindInContent := func(section, text string) ui.Rect {
+		t.Helper()
+		r, ok := findRectByTextInXRange(tester, text, settingsContentLeft, winW)
+		if !ok {
+			if rAny, okAny := tester.Find(text); okAny {
+				t.Fatalf("[%s] 节点 %q 超出设置内容区 [%.1f, %.1f]: rect=%+v", section, text, settingsContentLeft, winW, rAny)
+			}
+			t.Fatalf("[%s] 未找到关键节点 %q", section, text)
+		}
+		assertRectInRange(t, section+":"+text, r, settingsContentLeft, winW, 0, winH)
+		return r
+	}
+
+	_ = mustFindInContent("AI分区", "AI 标题摘要")
+	toggleRect := mustFindInContent("AI分区", "已关闭")
+	editKeyRect := mustFindInContent("AI分区", "修改")
+	showKeyRect := mustFindInContent("AI分区", "显示明文")
+	saveBtnRect := mustFindInContent("AI分区", "保存配置")
+	testBtnRect := mustFindInContent("AI分区", "测试连接")
+
+	baseIn, ok := findInputByPlaceholder(tester, "https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1")
+	if !ok {
+		t.Fatal("[AI分区] 未找到 BaseURL 输入框")
+	}
+	modelIn, ok := findInputByPlaceholder(tester, "deepseek-chat / qwen2.5:7b")
+	if !ok {
+		t.Fatal("[AI分区] 未找到 Model 输入框")
+	}
+	timeoutIn, ok := findInputByPlaceholder(tester, "20")
+	if !ok {
+		t.Fatal("[AI分区] 未找到 Timeout 输入框")
+	}
+	for _, inp := range []struct {
+		name string
+		info ui.AccessInfo
+	}{
+		{"BaseURL输入框", baseIn},
+		{"Model输入框", modelIn},
+		{"Timeout输入框", timeoutIn},
+	} {
+		if inp.info.Offscreen {
+			t.Errorf("[AI分区] %s 不应 Offscreen: rect=%+v", inp.name, inp.info.Bounds)
+		}
+		assertRectInRange(t, "AI分区:"+inp.name, inp.info.Bounds, settingsContentLeft, winW, 0, winH)
+	}
+	assertNoPairOverlap(t, "AI分区按钮与输入框", []struct {
+		name string
+		rect ui.Rect
+	}{
+		{"启用开关", toggleRect},
+		{"BaseURL输入框", baseIn.Bounds},
+		{"Model输入框", modelIn.Bounds},
+		{"修改", editKeyRect},
+		{"显示明文", showKeyRect},
+		{"Timeout输入框", timeoutIn.Bounds},
+		{"保存配置", saveBtnRect},
+		{"测试连接", testBtnRect},
+	})
+	if editKeyRect.X+editKeyRect.W > showKeyRect.X {
+		t.Errorf("[AI分区] 「修改」与「显示明文」按钮横向重叠: edit=%+v show=%+v", editKeyRect, showKeyRect)
+	}
+	if saveBtnRect.X+saveBtnRect.W > testBtnRect.X {
+		t.Errorf("[AI分区] 「保存配置」与「测试连接」按钮横向重叠: save=%+v test=%+v", saveBtnRect, testBtnRect)
+	}
+	// 向下滚动右侧设置区，验证底部「已有帖子批量补生成」卡片按钮在 860×560 可见且不横向越界
+	tester.Scroll(settingsContentLeft+120, winH/2, 0, 260)
+	tester.Frame()
+	_ = mustFindInContent("AI分区-滚屏后", "为已有帖子补生成摘要")
+
+	// 分区 2：浏览器扩展桥接
+	if err := tester.Click("浏览器扩展桥接"); err != nil {
+		t.Fatalf("切到「浏览器扩展桥接」失败: %v", err)
+	}
+	tester.Frame()
+	_ = mustFindInContent("桥接分区", "浏览器扩展桥接")
+	_ = mustFindInContent("桥接分区", "运行中")
+	_ = mustFindInContent("桥接分区", bridgeAddr)
+	_ = mustFindInContent("桥接分区", "0 个")
+	_ = mustFindInContent("桥接分区", "断开全部扩展连接")
+
+	// 分区 3：资产库与数据
+	if err := tester.Click("资产库与数据"); err != nil {
+		t.Fatalf("切到「资产库与数据」失败: %v", err)
+	}
+	tester.Frame()
+	_ = mustFindInContent("资产库分区", "资产库与数据")
+	_ = mustFindInContent("资产库分区", ctrl.store.LibraryDisplayName())
+	_ = mustFindInContent("资产库分区", "正常")
+	_ = mustFindInContent("资产库分区", libDir)
+	finderBtnRect := mustFindInContent("资产库分区", "在访达中打开")
+	switchBtnRect := mustFindInContent("资产库分区", "切换或新建库")
+	rescanBtnRect := mustFindInContent("资产库分区", "重新扫描")
+	assertNoPairOverlap(t, "资产库分区按钮", []struct {
+		name string
+		rect ui.Rect
+	}{
+		{"在访达中打开", finderBtnRect},
+		{"切换或新建库", switchBtnRect},
+		{"重新扫描", rescanBtnRect},
+	})
+
+	// --- 二、帖子流视图（有图 / 视频 / 纯文字三卡 + 选中检查器）在 860×560 下的边界与无重叠验证 ---
+	if err := tester.Click("返回"); err != nil {
+		t.Fatalf("点击设置页「返回」失败: %v", err)
+	}
+	var textOnlyID string
+	for _, it := range ctrl.store.Items() {
+		if it.ExternalID == "8603" {
+			textOnlyID = it.ID
+			break
+		}
+	}
+	ctrl.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+	ctrl.view.IsInspectorVisible = true
+	ctrl.view.SelectedItemID = textOnlyID
+	tester.Frame()
+
+	canvasLeft := SidebarWidth + 1
+	canvasRight := winW - (InspectorWidth + 10)
+	inspLeft := canvasRight
+	inspRight := winW - 10
+
+	// 校验帖子流中三张卡片的关键元素均在中栏范围内、无负数宽高，且无横向越界
+	feedMarkers := []string{
+		"窄屏有图测试作者名很长",
+		"@minimgauthor_longhandle",
+		"· 2026-12-01",
+		"1/2",
+		"视频作者",
+		"视频",
+		"纯文字作者",
+		"引用 quoter：窄屏下引用预告行应单行省略不压右侧边界",
+	}
+	for _, text := range feedMarkers {
+		r, ok := findRectByTextInXRange(tester, text, canvasLeft, canvasRight)
+		if !ok {
+			if rAny, okAny := tester.Find(text); okAny {
+				t.Fatalf("[860x560帖子流] 元素 %q 横向越出中栏 [%.1f, %.1f]: rect=%+v", text, canvasLeft, canvasRight, rAny)
+			}
+			t.Fatalf("[860x560帖子流] 未找到元素 %q", text)
+		}
+		if r.W <= 0 || r.H <= 0 {
+			t.Errorf("[860x560帖子流] 元素 %q 尺寸非法: rect=%+v", text, r)
+		}
+	}
+
+	// 检查窗口内所有非 Offscreen 节点均无负数宽高且不越过窗口左右边界
+	for _, node := range tester.AccessAll() {
+		if node.Offscreen {
+			continue
+		}
+		if node.Bounds.W < 0 || node.Bounds.H < 0 {
+			t.Errorf("[860x560帖子流] 节点出现负数宽高: node=%+v", node)
+		}
+		if node.Bounds.X < -0.5 || node.Bounds.X+node.Bounds.W > winW+0.5 {
+			t.Errorf("[860x560帖子流] 节点横向越出窗口 [0, %.1f]: node=%+v", winW, node)
+		}
+	}
+
+	// 检查有图卡顶行徽标、作者名、@handle、发布时间、1/2 角标彼此零重叠且均不越过右侧缩略图边界
+	cardInnerRight := canvasRight - 20 - 16
+	thumbLeft := cardInnerRight - feedThumbW
+	imgAuthorRect, ok := findRectByTextInXRange(tester, "窄屏有图测试作者名很长", canvasLeft, canvasRight)
+	if !ok {
+		t.Fatal("[860x560帖子流] 未找到有图卡作者名")
+	}
+	imgHandleRect, ok := findRectByTextInXRange(tester, "@minimgauthor_longhandle", canvasLeft, canvasRight)
+	if !ok {
+		t.Fatal("[860x560帖子流] 未找到有图卡 @handle")
+	}
+	imgDateRect, ok := findRectByTextInXRange(tester, "· 2026-12-01", canvasLeft, canvasRight)
+	if !ok {
+		t.Fatal("[860x560帖子流] 未找到有图卡发布时间")
+	}
+	imgBadgeRect, ok := findRectByTextInXRange(tester, "1/2", canvasLeft, canvasRight)
+	if !ok {
+		t.Fatal("[860x560帖子流] 未找到有图卡 1/2 角标")
+	}
+	for _, chk := range []struct {
+		name string
+		rect ui.Rect
+	}{
+		{"作者名", imgAuthorRect},
+		{"@handle", imgHandleRect},
+		{"发布时间", imgDateRect},
+	} {
+		if chk.rect.X+chk.rect.W > thumbLeft+1 {
+			t.Errorf("[860x560帖子流] 有图卡顶行 %s 溢出压住右侧缩略图: rect=%+v thumbLeft=%.1f", chk.name, chk.rect, thumbLeft)
+		}
+	}
+	assertNoPairOverlap(t, "860x560有图卡顶行", []struct {
+		name string
+		rect ui.Rect
+	}{
+		{"作者名", imgAuthorRect},
+		{"@handle", imgHandleRect},
+		{"发布时间", imgDateRect},
+		{"1/2角标", imgBadgeRect},
+	})
+
+	// 检查右侧检查器在 860×560 下展示选中帖子内容、关键按钮不越界不重叠
+	postSectionRect, ok := findRectByTextInXRange(tester, "帖子内容", inspLeft, inspRight)
+	if !ok {
+		t.Fatal("[860x560检查器] 未找到「帖子内容」区块")
+	}
+	assertRectInRange(t, "860x560检查器:帖子内容", postSectionRect, inspLeft, inspRight, 0, winH)
+
+	delRect, ok := findRectByTextInXRange(tester, "删除", inspLeft, inspRight)
+	if !ok {
+		t.Fatal("[860x560检查器] 未找到「删除」按钮")
+	}
+	assertRectInRange(t, "860x560检查器:删除按钮", delRect, inspLeft, inspRight, 0, winH)
+}
+
+// TestFeedViewGroupDragTransferAndCmdZUndoCycle 验证 A4（帖子流整组拖出数据源 + Cmd+Z 整组删除再撤回闭环）：
+//  1. makeTransferDataForGroup 对多图帖子流组卡导出全部本地图片路径，对外部链接导出 SourceURL，对纯文字导出正文；
+//  2. 在帖子流视图删除 X 2 图组卡后：组卡消失、收藏夹计数与平台计数更新、空平台子项自动消失；
+//  3. 按 Cmd+Z 后：整组 2 图与标签完整恢复，平台子项与组卡重新出现在帖子流中。
+func TestFeedViewGroupDragTransferAndCmdZUndoCycle(t *testing.T) {
+	ctrl, libDir := newUITestController(t)
+
+	samplePNG := writeSolidPNG(t, libDir, "feed-drag-seed.png", color.RGBA{R: 119, G: 144, B: 121, A: 255})
+	pngBytes, err := os.ReadFile(samplePNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	idx0, idx1 := 0, 1
+	syncRes, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
+		Source: core.ExternalSourceXBookmark,
+		Tags:   []string{"设计系统", "排版"},
+		Items: []core.ExternalSyncItem{
+			{
+				ExternalID:   "9801#0",
+				TweetID:      "9801",
+				Kind:         "image",
+				Name:         "X-drag-9801",
+				Text:         "多图帖子流拖出与撤回回归测试正文",
+				URL:          "https://x.com/draguser/status/9801",
+				AuthorName:   "拖出测试作者",
+				AuthorHandle: "draguser",
+				MediaIndex:   &idx0,
+				MediaTotal:   2,
+				Image: &core.ExternalImageInput{
+					URL:      "https://pbs.twimg.com/media/9801-0.png",
+					FileName: "9801-0.png",
+					Bytes:    pngBytes,
+				},
+			},
+			{
+				ExternalID:   "9801#1",
+				TweetID:      "9801",
+				Kind:         "image",
+				Name:         "X-drag-9801",
+				Text:         "多图帖子流拖出与撤回回归测试正文",
+				URL:          "https://x.com/draguser/status/9801",
+				AuthorName:   "拖出测试作者",
+				AuthorHandle: "draguser",
+				MediaIndex:   &idx1,
+				MediaTotal:   2,
+				Image: &core.ExternalImageInput{
+					URL:      "https://pbs.twimg.com/media/9801-1.png",
+					FileName: "9801-1.png",
+					Bytes:    pngBytes,
+				},
+			},
+			{
+				ExternalID:   "9802",
+				TweetID:      "9802",
+				Kind:         "note",
+				Name:         "X-text-9802",
+				Text:         "纯文字拖出回退文本",
+				Note:         "纯文字拖出回退文本",
+				URL:          "https://x.com/textuser/status/9802",
+				AuthorName:   "纯文字拖出作者",
+				AuthorHandle: "textuser",
+			},
+		},
+	})
+	if err != nil || syncRes.Inserted != 3 {
+		t.Fatalf("同步 X 拖出测试帖子失败: res=%+v err=%v", syncRes, err)
+	}
+
+	zhihuItem, err := ctrl.store.IngestExternalClip(core.ExternalClipInput{
+		Kind:      "link",
+		URL:       "https://zhuanlan.zhihu.com/p/9803",
+		SourceURL: "https://zhuanlan.zhihu.com/p/9803",
+		Title:     "知乎链接拖出对照帖",
+		Note:      "用于验证多平台计数与链接拖出",
+	})
+	if err != nil {
+		t.Fatalf("导入知乎链接收藏失败: %v", err)
+	}
+
+	var imgCoverID, textItemID string
+	for _, it := range ctrl.store.Items() {
+		switch it.ExternalID {
+		case "9801#0":
+			imgCoverID = it.ID
+		case "9802":
+			textItemID = it.ID
+		}
+	}
+	if imgCoverID == "" || textItemID == "" {
+		t.Fatalf("未找到测试条目 ID: img=%q text=%q", imgCoverID, textItemID)
+	}
+
+	// 1. 验证 makeTransferDataForGroup 整组拖出数据源
+	imgGroup, ok := ctrl.store.GroupForItem(imgCoverID)
+	if !ok || len(imgGroup.Members) != 2 {
+		t.Fatalf("应找到 2 图组卡: ok=%v len=%d", ok, len(imgGroup.Members))
+	}
+	dragFiles, err := makeTransferDataForGroup(imgGroup).Files()
+	if err != nil {
+		t.Fatalf("2 图组卡拖出数据源应包含本地文件路径: %v", err)
+	}
+	if len(dragFiles) != 2 {
+		t.Fatalf("2 图组卡整组拖出应返回 2 个文件路径: got=%v", dragFiles)
+	}
+	for i, p := range dragFiles {
+		if p != imgGroup.Members[i].LocalFilePath {
+			t.Errorf("拖出文件路径[%d]不匹配: got=%q want=%q", i, p, imgGroup.Members[i].LocalFilePath)
+		}
+		if _, statErr := os.Stat(p); statErr != nil {
+			t.Errorf("拖出文件[%d]不存在: path=%q err=%v", i, p, statErr)
+		}
+	}
+
+	zhihuGroup, ok := ctrl.store.GroupForItem(zhihuItem.ID)
+	if !ok {
+		t.Fatal("应找到知乎链接组卡")
+	}
+	dragURLs, err := makeTransferDataForGroup(zhihuGroup).URLs()
+	if err != nil || len(dragURLs) != 1 || dragURLs[0] != "https://zhuanlan.zhihu.com/p/9803" {
+		t.Fatalf("外部链接组卡拖出应导出 SourceURL: urls=%v err=%v", dragURLs, err)
+	}
+
+	textGroup, ok := ctrl.store.GroupForItem(textItemID)
+	if !ok {
+		t.Fatal("应找到纯文字组卡")
+	}
+	dragTextBytes, err := makeTransferDataForGroup(textGroup).Read(transfer.Text)
+	if err != nil || !strings.Contains(string(dragTextBytes), "纯文字拖出回退文本") {
+		t.Fatalf("纯文字组卡拖出应导出正文文本: text=%q err=%v", string(dragTextBytes), err)
+	}
+
+	// 先删掉纯文字 X 帖，让 X 平台只剩 9801 这 1 组 2 图卡，便于精确验证“删除后 X 平台子项消失，Cmd+Z 后 X 平台子项与 2 图组卡+标签一并恢复”
+	if outcome := ctrl.store.DeleteItemGroup(textItemID); outcome != core.DeletePerformed {
+		t.Fatalf("清理辅助纯文字 X 帖失败: %v", outcome)
+	}
+
+	// 2. 在帖子流视图选中 2 图 X 组卡，执行整组删除 -> Cmd+Z 撤回完整闭环
+	ctrl.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+	ctrl.view.IsInspectorVisible = true
+	ctrl.view.SelectedItemID = imgCoverID
+
+	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
+	tester.Frame()
+
+	if got := ctrl.view.CollectionsCount(ctrl.store); got != 2 {
+		t.Fatalf("删除前收藏夹组数应为 2: got=%d", got)
+	}
+	for _, want := range []string{"拖出测试作者", "1/2", "#设计系统", "#排版", "X", "知乎"} {
+		if _, ok := tester.Find(want); !ok {
+			t.Fatalf("删除前帖子流或侧栏应展示 %q", want)
+		}
+	}
+
+	// 点击检查器「删除」执行整组删除
+	if err := tester.Click("删除"); err != nil {
+		t.Fatalf("点击检查器「删除」失败: %v", err)
+	}
+	tester.Frame()
+
+	if got := ctrl.view.CollectionsCount(ctrl.store); got != 1 {
+		t.Fatalf("整组删除后收藏夹组数应降为 1: got=%d", got)
+	}
+	platformsAfterDelete := ctrl.view.CollectionPlatformCounts(ctrl.store)
+	if len(platformsAfterDelete) != 1 || platformsAfterDelete[0].Platform != core.PlatformZhihu {
+		t.Fatalf("删空 X 平台后平台统计应只剩知乎: got=%+v", platformsAfterDelete)
+	}
+	if _, ok := tester.Find("拖出测试作者"); ok {
+		t.Fatal("整组删除后原组卡不应继续出现在帖子流中")
+	}
+	if _, ok := tester.Find("1/2"); ok {
+		t.Fatal("整组删除后 1/2 角标不应继续出现在帖子流中")
+	}
+	if _, ok := tester.Find("X"); ok {
+		t.Fatal("删空 X 平台后侧栏不应再显示「X」平台子项")
+	}
+	if !ctrl.store.HasUndoableDelete() {
+		t.Fatal("整组删除后应存在可撤回记录")
+	}
+
+	// 按下 Cmd+Z 触发整组撤回
+	tester.Key(ui.Cmd, ui.KeyZ)
+	tester.Frame()
+
+	if got := ctrl.view.CollectionsCount(ctrl.store); got != 2 {
+		t.Fatalf("Cmd+Z 撤回后收藏夹组数应恢复为 2: got=%d", got)
+	}
+	restoredGroup, ok := ctrl.store.GroupForItem(imgCoverID)
+	if !ok || len(restoredGroup.Members) != 2 {
+		t.Fatalf("Cmd+Z 撤回后应恢复完整 2 图组卡: ok=%v len=%d", ok, len(restoredGroup.Members))
+	}
+	restoredTags := groupTags(restoredGroup)
+	if len(restoredTags) != 2 {
+		t.Fatalf("Cmd+Z 撤回后组卡标签应完整恢复: got=%v", restoredTags)
+	}
+	platformsAfterUndo := ctrl.view.CollectionPlatformCounts(ctrl.store)
+	if len(platformsAfterUndo) != 2 || platformsAfterUndo[0].Platform != core.PlatformX {
+		t.Fatalf("Cmd+Z 撤回后平台统计应恢复 X 与知乎: got=%+v", platformsAfterUndo)
+	}
+	for _, want := range []string{"拖出测试作者", "1/2", "#设计系统", "#排版", "X"} {
+		if _, ok := tester.Find(want); !ok {
+			t.Fatalf("Cmd+Z 撤回后帖子流与侧栏应重新展示 %q", want)
+		}
 	}
 }
