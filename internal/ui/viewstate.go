@@ -700,13 +700,29 @@ func (v *ViewState) AfterRelink(id string) {
 	v.relinkedInAnomalyIDs[id] = true
 }
 
-// SyncSelectionAfterReload 在库条目整体重读后修正选中项：能保留则保留，否则选第一组封面。
+// SyncSelectionAfterReload 在库条目整体重读后修正选中项：优先保留当前视图内仍存在的选中项，否则选中当前视图第一组封面（当前视图为空再回退全库首组）。
 func (v *ViewState) SyncSelectionAfterReload(store *core.LibraryStore) {
 	items := store.Items()
-	for _, item := range items {
-		if item.ID == v.SelectedItemID {
+	if v.SelectedItemID != "" {
+		visible := v.FilteredGroups(store)
+		for _, g := range visible {
+			if groupContainsItem(g, v.SelectedItemID) {
+				return
+			}
+		}
+		if len(visible) > 0 {
+			v.SelectedItemID = visible[0].Cover.ID
 			return
 		}
+		for _, item := range items {
+			if item.ID == v.SelectedItemID {
+				return
+			}
+		}
+	}
+	if visible := v.FilteredGroups(store); len(visible) > 0 {
+		v.SelectedItemID = visible[0].Cover.ID
+		return
 	}
 	groups := core.GroupItems(items)
 	if len(groups) > 0 {

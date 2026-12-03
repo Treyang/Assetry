@@ -1,6 +1,6 @@
 # assetry · 技术架构
 
-**更新**：2026-12-03　**关联**：v0.1 真实本地库 S0–S5 与 v0.2 浏览器扩展代码均已落地；006 界面状态移出 core、007 启动恢复与暖纸换肤、008 瀑布流平滑过渡与 X 帖子单卡聚合、009 动态桥接端口/扩展无泄露自动发现与统一帖子卡片/详情页重构均已落地；数据模型、库布局与接口契约以本文为准
+**更新**：2026-12-04　**关联**：v0.1 真实本地库 S0–S5 与 v0.2 浏览器扩展代码均已落地；006 界面状态移出 core、007 启动恢复与暖纸换肤、008 瀑布流平滑过渡与 X 帖子单卡聚合、009 动态桥接端口/扩展无泄露自动发现与统一帖子卡片/详情页重构、010 收藏夹帖子流分区/可扩展设置详情页与 AI 标题摘要队列均已落地；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
@@ -23,9 +23,9 @@ flowchart TD
 | 模块 | 职责（一句话） | 入口文件/目录 | 备注（坑/边界） |
 |---|---|---|---|
 | `NotchUI` | 管顶部刘海定位、无刘海药丸、悬停展开/收起与拖放接入 | `internal/ui/notch.go` | `mygo` `Panel` + `Frameless` + `Transparent`；非刘海屏收起宿主窗缩至 `84×18 pt`（`PillWidth+24`）防压状态栏图标；暖炭黑 `#292923` 外壳 + `ui.Path` Metal 绘制顶部耳翼 |
-| `MainWindowUI` | 三栏主窗、自适应瀑布流、`Space` Quick Look 与检查器编辑 | `internal/ui/mainwindow.go` | 视觉规范沿用 `docs/prototypes/claude-redesign.html` 暖纸配色体系（路线 A 第 1 步，布局尺寸仍参考 `refto-spec.md`）；`TitleBarHiddenInset` 保留原生交通灯 |
-| `StorageCore` | 库打开/校验、SQLite 迁移、收容、搜索、OCR 队列、缩略图调度、对账与备份 | `internal/core/` | 唯一写库入口；所有状态/数据库变更只在主线程；保持 `CGO_ENABLED=0`；不持有任何界面状态：检索接收 `ItemQuery` 返回结果，提示通过注入的 `Notifier` 发出 |
-| `ViewState` | 刘海状态机、提示文案、主窗筛选/选中、原型演练投影与卡片展示计算 | `internal/ui/viewstate.go`、`internal/ui/cardpresent.go` | 只读 core 结果并叠加界面投影；提示条 3 秒自动关闭与撤回按钮绑定在 UI 判定 |
+| `MainWindowUI` | 三栏主窗、素材库瀑布流、收藏夹帖子流、设置详情页、`Space` Quick Look 与检查器编辑 | `internal/ui/mainwindow.go`、`feedview.go`、`settingsview.go` | 视觉规范沿用 `docs/prototypes/claude-redesign.html` 暖纸配色体系（路线 A 第 1 步，布局尺寸仍参考 `refto-spec.md`）；`TitleBarHiddenInset` 保留原生交通灯；设置页支持分组注册扩展 |
+| `StorageCore` | 库打开/校验、SQLite 迁移、收容、搜索、OCR/缩略图/AI 摘要队列、平台分区、对账与备份 | `internal/core/` | 唯一写库入口；所有状态/数据库变更只在主线程；保持 `CGO_ENABLED=0`；不持有任何界面状态：检索接收 `ItemQuery` 返回结果，提示通过注入的 `Notifier` 发出 |
+| `ViewState` | 刘海状态机、提示文案、双区筛选/设置态路由、选中态、原型演练投影与卡片展示计算 | `internal/ui/viewstate.go`、`internal/ui/cardpresent.go` | 只读 core 结果并叠加界面投影；提示条 3 秒自动关闭与撤回按钮绑定在 UI 判定 |
 | `VisionOCRHelper` | 独立小型 Swift CLI：Apple Vision 识别图片文字、Quick Look 生成缩略图 | `ocr-helper/` | 无网络依赖、零模型下载；JSON 输入/输出；`pdftext` 后补 |
 | `mygo 适配层` | 用小型接口包住 SQLite、系统废纸篓与应用偏好 | `internal/core/` | 单测不碰真库；`mygo` 0.x 升级只改这一层；库数据禁止放应用数据目录 |
 | `LocalBridge` | 只监听 `127.0.0.1` 的本地 HTTP 服务：扩展配对、令牌鉴权、限流、请求校验、桌面端代下载图片 | `internal/core/bridge/` | 不碰 SQLite 与 `LibraryStore`，写库经 UI 层实现的 `Backend` 接口投递主线程；详见第七节 |
@@ -222,6 +222,7 @@ CREATE UNIQUE INDEX idx_items_rel_path
 ### 4.5 缩略图
 
 - Swift Helper 用 `QLThumbnailGenerator` 生成 `.assetry/thumbs/<id>.jpg`；失败回退类型图标。
+- 视频帖 `poster_url` 轻封面图拉取（010）：仅对 `kind='link'` 且 `external_meta` 含合法 `poster_url`（顶层或 `media_items[0]`）的条目入队，经注入的 `PosterFetchFunc`（UI 层复用 `bridge.ImageFetcher` 防 SSRF 与代理链路）拉取字节，并经图片魔数校验（PNG / JPEG / GIF / TIFF / WebP）后原子写入 `.assetry/thumbs/<id>.jpg` 并置 `thumb_status='ready'`；绝不写入 `files/`、不污染对账；拉取或格式失败时静默置 `failed`（不弹主窗错误横幅），由帖子流优雅回退为深炭暖灰小播放方卡，保留 `RetryThumb` 手动重试。
 - 内存缩略图缓存有上限（LRU），绘制路径只读缓存与缩略图，绝不解码原图。
 - 类型图标由 UI 绘制，不落盘；视频/音频/压缩包等没有可用 Quick Look 缩略图时使用图标。
 
@@ -257,6 +258,18 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - Go 侧设置 30 s 超时并负责终止子进程；退出码 1 时仍解析 stdout 的错误码；非 JSON 输出按 `io` 失败。Helper 不读网络、不下载模型。
 - Helper 定位顺序：`ASSETRY_OCR_HELPER`（配置错误直接报错）→ 可执行文件同目录 → 从可执行文件位置推导项目根下的 `ocr-helper/.build/debug/assetry-ocr-helper` → 当前工作目录下的同一开发路径；`.app` 内嵌与签名留到打包阶段。
 - S4 仅实现 `ocr`；`thumb` 与未知操作返回 `unsupported`。Swift 侧 `pdftext` 留到 v0.1 后，用 PDFKit 补；v0.1 不抽 PDF 正文。
+
+### 4.10 收藏夹双区分离、可扩展设置与 AI 标题摘要队列（010）
+
+- **平台识别与双区归属（`internal/core/platform.go`）**：按 `ExternalSource` 与 `SourceURL` 主机名识别外部内容平台（`x` / `douyin` / `bilibili` / `youtube` / `zhihu`）；命中平台且属于外部导入（`ExternalSource != ""` 或 `Storage == ""`）的条目归入「收藏夹」，固定使用横向帖子流（`internal/ui/feedview.go`）；本机拖入/粘贴/索引文件与普通网站剪藏归入「素材库」，保持瀑布流画廊。侧栏「类型」仅统计与筛选素材库；「收藏夹」下方动态列出组卡数 `> 0` 的平台子项；「标签」跨全库检索并在结果全为收藏夹组卡时切换帖子流；跨区搜无结果时展示跨区引导跳转。
+- **AI 配置文件与 SSRF / 凭据安全（`internal/core/ai_config.go`、`internal/core/ai_client.go`）**：
+  - 配置文件落盘于 `os.UserConfigDir()/assetry/ai-config.json`（目录 `0700`、文件 `0600`、同目录 temp + fsync + chmod + rename 原子写入），绝不写入资产库目录或日志；结构为 `{ "enabled", "base_url", "model", "api_key", "timeout_sec" }`（默认超时 20 秒）。
+  - `ValidateAIBaseURL` 仅放行本机环回 `http://`（`127.0.0.1` / `localhost` / `[::1]`，供 Ollama/LM Studio 使用）与公网 `https://`；`OpenAICompatClient` 对非环回目标在 `DialContext` 与 `net.Dialer.Control` 校验实际解析并连接的 IP（及代理目标本地 DNS 预检），拦截内网保留网段与 DNS 重绑定；`CheckRedirect` 最多 3 跳、重验地址、禁止 HTTPS→HTTP 降级与跳入环回/内网，且跨 Host 重定向剥离 `Authorization`。
+  - 设置页（`internal/ui/settingsview.go`）以 `core.MaskAPIKey` 掩码展示密钥，编辑入口默认启用 `TextInput.Password()`（无障碍树与日志零明文泄露），支持明文切换与脏草稿防覆盖保护。
+- **异步 AI 标题摘要队列（`internal/core/ai_summary_queue.go`）**：
+  - 仅在配置启用且合法时入队，未开启或未配置时零网络请求；主线程由 `AppController.pumpAISummary` 按固定并发 2 调度，失败遇库只读/失联/写库错误立即止损停拉。
+  - 用户在详情页手动改名（`UpdateTitle` / `UpdateGroupTitle`）自动写入 `external_meta.title_locked = true`；队列写回时先在数据库侧复验 `title_locked` 并用原值 CAS 事务守卫提交，多成员组按 `processing > pending > failed > 全员 ready > ""` 聚合状态；成功同步更新同组全部成员 `items.name` 与 `items_fts`，失败仅记 `ai_title_status="failed"` 与脱敏 `ai_title_error`，绝不覆写原规则标题。
+  - 只读打开（`OpenInReadOnlyProtection`）、失联（`enterDisconnectedState`）、关闭、切库与停止补生成（`StopAISummaryBackfill`）均推进队列代际作废在飞结果；`ResetInterruptedAISummary` 在可写开库时回收遗留 `processing` 状态。
 
 ## 五、数据流（核心路径）
 

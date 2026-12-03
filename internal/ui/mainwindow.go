@@ -299,6 +299,7 @@ func (a *AppController) renderSidebarRow(c *ui.Context, key, icon, title string,
 	if row.Clicked() {
 		a.view.SidebarFilter = filter
 		a.view.IsSettingsOpen = false
+		a.view.SyncSelectionAfterReload(a.store)
 	}
 	row.Children(func() {
 		ui.Text(c, icon).FontSize(11).TextColor(iconC).Width(13)
@@ -332,6 +333,7 @@ func (a *AppController) renderSidebarPlatformRow(c *ui.Context, pc core.Platform
 	if row.Clicked() {
 		a.view.SidebarFilter = filter
 		a.view.IsSettingsOpen = false
+		a.view.SyncSelectionAfterReload(a.store)
 	}
 	row.Children(func() {
 		ui.Text(c, "·").FontSize(12).Bold().TextColor(dotC).Width(10)

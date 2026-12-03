@@ -267,27 +267,23 @@ func (a *AppController) renderSettingsAISection(c *ui.Context) {
 		// BaseURL
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			ui.Text(c, "接口地址（BaseURL）").FontSize(11.5).Bold().TextColor(ColorTextSecondary)
-			ui.Box(c).FillWidth().Padding(5, 10).Radius(8).Background(ColorSurface).Border(1, ColorLine).Children(func() {
-				baseInput := ui.TextInput(c.Key("settings-ai-baseurl"), &a.settingsAIBaseURL).
-					Placeholder("https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1").
-					FontSize(12).FillWidth()
-				if baseInput.Changed() {
-					a.settingsAIDirty = true
-				}
-			})
+			baseInput := ui.TextInput(c.Key("settings-ai-baseurl"), &a.settingsAIBaseURL).
+				Placeholder("https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1").
+				FontSize(12).FillWidth()
+			if baseInput.Changed() {
+				a.settingsAIDirty = true
+			}
 		})
 
 		// Model
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			ui.Text(c, "模型名称（Model）").FontSize(11.5).Bold().TextColor(ColorTextSecondary)
-			ui.Box(c).FillWidth().Padding(5, 10).Radius(8).Background(ColorSurface).Border(1, ColorLine).Children(func() {
-				modelInput := ui.TextInput(c.Key("settings-ai-model"), &a.settingsAIModel).
-					Placeholder("deepseek-chat / qwen2.5:7b").
-					FontSize(12).FillWidth()
-				if modelInput.Changed() {
-					a.settingsAIDirty = true
-				}
-			})
+			modelInput := ui.TextInput(c.Key("settings-ai-model"), &a.settingsAIModel).
+				Placeholder("deepseek-chat / qwen2.5:7b").
+				FontSize(12).FillWidth()
+			if modelInput.Changed() {
+				a.settingsAIDirty = true
+			}
 		})
 
 		// API Key（默认严格掩码，绝不把明文写进界面树）
@@ -340,17 +336,15 @@ func (a *AppController) renderSettingsAISection(c *ui.Context) {
 					ui.Text(c, masked).FontSize(12).TextColor(maskedColor).Grow(1).SingleLine().Ellipsis("…")
 				})
 			} else {
-				ui.Box(c).FillWidth().Padding(6, 10).Radius(8).Background(ColorSurface).Border(1, ColorLine).Children(func() {
-					in := ui.TextInput(c.Key("settings-ai-apikey"), &a.settingsAIAPIKey).
-						Placeholder("sk-...（本地模型可留空）").
-						FontSize(12).FillWidth()
-					if !a.settingsAIShowKey {
-						in.Password()
-					}
-					if in.Changed() {
-						a.settingsAIDirty = true
-					}
-				})
+				in := ui.TextInput(c.Key("settings-ai-apikey"), &a.settingsAIAPIKey).
+					Placeholder("sk-...（本地模型可留空）").
+					FontSize(12).FillWidth()
+				if !a.settingsAIShowKey {
+					in.Password()
+				}
+				if in.Changed() {
+					a.settingsAIDirty = true
+				}
 			}
 		})
 
@@ -360,13 +354,11 @@ func (a *AppController) renderSettingsAISection(c *ui.Context) {
 				ui.Text(c, "单条超时（秒）").FontSize(11.5).Bold().TextColor(ColorTextSecondary)
 				ui.Text(c, "默认 20 秒，允许范围 1~120 秒。").FontSize(10.5).TextColor(ColorTextMuted)
 			})
-			ui.Box(c).Width(92).Shrink(0).Padding(6, 10).Radius(8).Background(ColorSurface).Border(1, ColorLine).Children(func() {
-				timeoutInput := ui.TextInput(c.Key("settings-ai-timeout"), &a.settingsAITimeoutText).
-					Placeholder("20").FontSize(12).FillWidth()
-				if timeoutInput.Changed() {
-					a.settingsAIDirty = true
-				}
-			})
+			timeoutInput := ui.TextInput(c.Key("settings-ai-timeout"), &a.settingsAITimeoutText).
+				Placeholder("20").FontSize(12).Width(92).Shrink(0)
+			if timeoutInput.Changed() {
+				a.settingsAIDirty = true
+			}
 		})
 
 		// 操作按钮行：保存配置 + 测试连接
@@ -452,13 +444,15 @@ func (a *AppController) renderSettingsAISection(c *ui.Context) {
 				}
 				ui.Text(c, summaryLine).FontSize(12).TextColor(ColorTextSecondary)
 			}
-			startBtn := ui.Box(c.Key("settings-ai-backfill-start")).Padding(8, 16).Radius(8).
-				Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer)
-			if startBtn.Clicked() {
-				a.startSettingsAIBackfill()
-			}
-			startBtn.Children(func() {
-				ui.Text(c, "为已有帖子补生成摘要").FontSize(12).Bold().TextColor(ColorInk).NoWrap()
+			ui.Row(c).FillWidth().Children(func() {
+				startBtn := ui.Box(c.Key("settings-ai-backfill-start")).Padding(8, 16).Radius(8).
+					Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer)
+				if startBtn.Clicked() {
+					a.startSettingsAIBackfill()
+				}
+				startBtn.Children(func() {
+					ui.Text(c, "为已有帖子补生成摘要").FontSize(12).Bold().TextColor(ColorInk).NoWrap()
+				})
 			})
 		}
 
@@ -637,13 +631,15 @@ func (a *AppController) renderSettingsBridgeSection(c *ui.Context) {
 		ui.Text(c, "本地桥接服务只监听本机 127.0.0.1，拒绝任意跨站通配访问；配对令牌仅以摘要形式保存在系统应用支持目录，绝不写入资产库。若更换浏览器或需要重新授权，可点击下方一键断开。").
 			FontSize(11.5).Wrap().LineHeight(1.5).TextColor(ColorTextMuted)
 
-		disconnectBtn := ui.Box(c.Key("settings-bridge-disconnect")).Padding(8, 16).Radius(8).
-			Background(ColorDangerBg).Border(1, ColorDangerBorder).Cursor(ui.CursorPointer)
-		if disconnectBtn.Clicked() {
-			a.disconnectBrowserExtensions()
-		}
-		disconnectBtn.Children(func() {
-			ui.Text(c, "断开全部扩展连接").FontSize(12).Bold().TextColor(ColorDanger).NoWrap()
+		ui.Row(c).FillWidth().Children(func() {
+			disconnectBtn := ui.Box(c.Key("settings-bridge-disconnect")).Padding(8, 16).Radius(8).
+				Background(ColorDangerBg).Border(1, ColorDangerBorder).Cursor(ui.CursorPointer)
+			if disconnectBtn.Clicked() {
+				a.disconnectBrowserExtensions()
+			}
+			disconnectBtn.Children(func() {
+				ui.Text(c, "断开全部扩展连接").FontSize(12).Bold().TextColor(ColorDanger).NoWrap()
+			})
 		})
 	})
 }
