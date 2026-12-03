@@ -124,6 +124,7 @@ type AIRuleTrialJob struct {
 	Generation int64
 	Input      AISummaryInput
 	OCRText    string
+	NoteRaw    string
 }
 
 // AIRuleTrialResult 是后台试跑产出的预览结果，仅在用户确认「写入」后交给 ApplyAIRuleTrial 落库。
@@ -140,6 +141,7 @@ type AIRuleTrialResult struct {
 	MemberIDs  []string
 	MetaRaw    []string
 	Generation int64
+	NoteRaw    string
 }
 
 // AIModelLister 独立定义拉取模型列表的能力，避免扩展 AIClient 破坏既有单测替身。
@@ -274,84 +276,6 @@ func (s AISettings) ResolveRuleConfig(rule AIFeatureRule) (AIConfig, string, err
 	}), provider.ID, nil
 }
 
-// --- 以下为 Day 0 契约占位签名，由后端 worktree 在对应文件中完整实现 ---
-
-// BuildModelsURL 规范化拼接 OpenAI 兼容的 /models 地址。
-func BuildModelsURL(baseURL string) (string, error) {
-	normalized, err := ValidateAIBaseURL(baseURL)
-	if err != nil {
-		return "", err
-	}
-	normalized = strings.TrimSuffix(normalized, "/chat/completions")
-	normalized = strings.TrimRight(normalized, "/")
-	if strings.HasSuffix(normalized, "/models") {
-		return normalized, nil
-	}
-	return normalized + "/models", nil
-}
-
-// LoadAISettings 读取 ai-config.json（支持 v1 内存升级、v2 原样加载、未知高版本/损坏保护）。
-func LoadAISettings(path string) (AISettings, error) {
-	cfg, err := LoadAIConfig(path)
-	if err != nil {
-		return DefaultAISettings(), err
-	}
-	settings := DefaultAISettings()
-	if cfg.BaseURL != "" || cfg.Model != "" || cfg.APIKey != "" || cfg.Enabled {
-		p := AIProvider{
-			ID:         "p_default_v1",
-			Name:       "默认接口",
-			Kind:       AIProviderKindOpenAICompat,
-			BaseURL:    cfg.BaseURL,
-			APIKey:     cfg.APIKey,
-			TimeoutSec: cfg.TimeoutSec,
-		}
-		settings.Providers = []AIProvider{p}
-		settings.Features[AIFeatureTitleSummary] = AIFeatureBinding{
-			Enabled:    cfg.Enabled,
-			ProviderID: p.ID,
-			Model:      cfg.Model,
-		}
-	}
-	return settings, nil
-}
-
-// SaveAISettings 校验并原子保存 v2 配置（后端 worktree 完善 v1 备份、损坏备份与字段校验）。
-func SaveAISettings(path string, settings AISettings) error {
-	settings.Version = AISettingsVersion
-	data, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return fmt.Errorf("序列化 AI 设置失败: %w", err)
-	}
-	return WriteConfigFileAtomic(path, data)
-}
-
-// ValidateAIRule 校验规则名称、提示词、作用域与输出参数。
-func ValidateAIRule(rule AIFeatureRule) error {
-	if strings.TrimSpace(rule.Name) == "" {
-		return errors.New("规则名称不能为空")
-	}
-	if strings.TrimSpace(rule.Prompt) == "" {
-		return errors.New("作用规则提示词不能为空")
-	}
-	return nil
-}
-
-// MatchAIRule 判断给定组卡是否命中规则的作用域（后端 worktree 完整实现）。
-func MatchAIRule(rule AIFeatureRule, group ItemGroup, libraryRoot string) bool {
-	if root := strings.TrimSpace(rule.Scope.LibraryRoot); root != "" && root != strings.TrimSpace(libraryRoot) {
-		return false
-	}
-	switch rule.Scope.Area {
-	case AIRuleAreaMaterials:
-		return !IsCollectionGroup(group)
-	case AIRuleAreaCollections:
-		return IsCollectionGroup(group)
-	default:
-		return true
-	}
-}
-
 // AISettings 返回当前库绑定的 v2 AI 设置；读取失败时返回安全默认值。
 func (s *LibraryStore) AISettings() AISettings {
 	if s == nil || strings.TrimSpace(s.aiConfigPath) == "" {
@@ -373,18 +297,6 @@ func (s *LibraryStore) AISettingsLoadError() error {
 	return err
 }
 
-// UpdateAISettings 保存 v2 AI 设置并重置在飞代号（后端 worktree 完善）。
-func (s *LibraryStore) UpdateAISettings(settings AISettings) error {
-	if s == nil || strings.TrimSpace(s.aiConfigPath) == "" {
-		return errAIConfigPathUnset
-	}
-	if err := SaveAISettings(s.aiConfigPath, settings); err != nil {
-		return err
-	}
-	s.invalidateAISummaryGeneration()
-	return nil
-}
-
 // TestAIProvider 用指定提供方与模型测试连通性。
 func (s *LibraryStore) TestAIProvider(ctx context.Context, provider AIProvider, model string) (string, error) {
 	return s.TestAIConnection(ctx, AIConfig{
@@ -394,38 +306,4 @@ func (s *LibraryStore) TestAIProvider(ctx context.Context, provider AIProvider, 
 		APIKey:     provider.APIKey,
 		TimeoutSec: provider.TimeoutSec,
 	})
-}
-
-// FetchAIModels 调用注入客户端（若实现 AIModelLister）拉取提供方的 /models 列表。
-func (s *LibraryStore) FetchAIModels(ctx context.Context, provider AIProvider) ([]string, error) {
-	lister, ok := s.aiClientOrDefault().(AIModelLister)
-	if !ok {
-		return nil, errors.New("当前 AI 客户端不支持拉取模型列表")
-	}
-	return lister.ListModels(ctx, normalizeAIConfig(AIConfig{
-		Enabled:    true,
-		BaseURL:    provider.BaseURL,
-		APIKey:     provider.APIKey,
-		TimeoutSec: provider.TimeoutSec,
-	}))
-}
-
-// PrepareAIRuleTrial 在主线程为单条规则试跑抓取只读快照（后端 worktree 完整实现）。
-func (s *LibraryStore) PrepareAIRuleTrial(_ AIRuleTrialInput) (AIRuleTrialJob, error) {
-	return AIRuleTrialJob{}, errors.New("规则试跑尚未实现")
-}
-
-// RunAIRuleTrial 在 worker 线程仅联网执行规则试跑，不写库（后端 worktree 完整实现）。
-func (s *LibraryStore) RunAIRuleTrial(_ context.Context, _ AIRuleTrialJob) (AIRuleTrialResult, error) {
-	return AIRuleTrialResult{}, errors.New("规则试跑尚未实现")
-}
-
-// ApplyAIRuleTrial 在主线程把用户确认的试跑结果安全写入条目（后端 worktree 完整实现）。
-func (s *LibraryStore) ApplyAIRuleTrial(_ AIRuleTrialResult) error {
-	return errors.New("规则试跑写入尚未实现")
-}
-
-// RuleOutputForItem 读取某条目已保存的指定规则产出（供检查器或预览展示）。
-func (s *LibraryStore) RuleOutputForItem(_, _ string) (text, model string, ok bool) {
-	return "", "", false
 }
