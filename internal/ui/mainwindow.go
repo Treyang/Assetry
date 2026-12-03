@@ -973,7 +973,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 											a.inspGroupMemberIdx = i
 										}
 										thumb.Children(func() {
-											drawAssetArtwork(c, a.bitmaps, member, 46, 36, true)
+											drawAssetArtworkFitted(c, a.bitmaps, member, 46, 36, true, true)
 										})
 									}
 								})
@@ -1012,7 +1012,14 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							ui.Column(c).FillWidth().Gap(4).Children(func() {
 								ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 									ui.Text(c, "帖子内容").FontSize(11).Bold().TextColor(ColorTextMuted).Grow(1)
-									a.renderCopySmallBtn(c, "insp-post", post.Text, "复制")
+									copyText := strings.TrimSpace(post.Text)
+									if copyText == "" {
+										copyText = strings.TrimSpace(post.QuotedText)
+									}
+									if copyText == "" {
+										copyText = a.inspNoteDraft
+									}
+									a.renderCopySmallBtn(c, "insp-post", copyText, "复制")
 									editLbl := "编辑"
 									if a.inspEditingPostNote {
 										editLbl = "完成"

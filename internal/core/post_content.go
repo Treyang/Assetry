@@ -54,7 +54,7 @@ func ParseExternalPost(item AssetItem) ExternalPostContent {
 		PublishedAt:  item.ExternalPublishedAt,
 		AltText:      item.ExternalAltText,
 	}
-	if content.Text == "" && strings.TrimSpace(item.Note) != "" {
+	if strings.TrimSpace(item.Note) != "" {
 		parsed := parseLegacyTweetNote(item.Note)
 		if content.AuthorName == "" {
 			content.AuthorName = parsed.AuthorName
@@ -62,7 +62,11 @@ func ParseExternalPost(item AssetItem) ExternalPostContent {
 		if content.AuthorHandle == "" {
 			content.AuthorHandle = parsed.AuthorHandle
 		}
-		content.Text = parsed.Text
+		// 若旧库缺少 ExternalPostText，直接取 Note 解析结果；
+		// 若用户在应用内编辑过 Note（与原快照不同），优先呈现编辑后的正文。
+		if content.Text == "" || (parsed.Text != "" && strings.TrimSpace(parsed.Text) != strings.TrimSpace(content.Text)) {
+			content.Text = parsed.Text
+		}
 		if content.QuotedAuthor == "" {
 			content.QuotedAuthor = parsed.QuotedAuthor
 		}

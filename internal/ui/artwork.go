@@ -262,15 +262,15 @@ func drawXPostCoverArtwork(c *ui.Context, cache *bitmapCache, group core.ItemGro
 	return box
 }
 
-// drawXPostHandleBadge 绘制封面左上角统一的 X 蓝点 + @handle 轻量标识。
-func drawXPostHandleBadge(p *ui.Painter, r ui.Rect, handleLabel string, compact bool) {
+// drawXPostHandleBadge 绘制封面左上角统一的 X 蓝点 + @handle 轻量标识（按底面明暗传入文字色）。
+func drawXPostHandleBadge(p *ui.Painter, r ui.Rect, handleLabel string, textColor ui.Color, compact bool) {
 	pad, dot, fontSize := float32(10), float32(7), float32(10.5)
 	if compact {
 		pad, dot, fontSize = 6, 5, 8.5
 	}
 	cx, cy := r.X+pad+dot/2, r.Y+pad+dot/2
 	p.Fill(ui.Rect{X: cx - dot/2, Y: cy - dot/2, W: dot, H: dot}, ui.Hex("#1D9BF0"), dot/2)
-	p.Text(cx+dot/2+5, r.Y+pad-1, handleLabel, fontSize, ColorNotchWhite.Alpha(0.88))
+	p.Text(cx+dot/2+5, r.Y+pad-1, handleLabel, fontSize, textColor)
 }
 
 // drawXPostVideoCover 绘制无封面图的视频帖封面：暖炭黑渐变底 + handle 标识 + 居中播放徽标。
@@ -282,7 +282,7 @@ func drawXPostVideoCover(p *ui.Painter, r ui.Rect, handleLabel string, compact b
 			{At: 1, Color: ColorNotchCard},
 		},
 	}, 0)
-	drawXPostHandleBadge(p, r, handleLabel, compact)
+	drawXPostHandleBadge(p, r, handleLabel, ColorNotchWhite.Alpha(0.88), compact)
 
 	badge := float32(44)
 	if compact {
@@ -308,7 +308,7 @@ func drawXPostTextCover(p *ui.Painter, r ui.Rect, handleLabel string, post core.
 			{At: 1, Color: ColorSurface},
 		},
 	}, 0)
-	drawXPostHandleBadge(p, r, handleLabel, compact)
+	drawXPostHandleBadge(p, r, handleLabel, ColorTextMuted, compact)
 
 	pad, dashW, fontSize := float32(16), float32(28), float32(12.5)
 	if compact {

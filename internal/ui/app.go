@@ -725,6 +725,9 @@ func (a *AppController) syncInspectorGroupDrafts(group *core.ItemGroup) {
 			a.inspTitleDraft = core.DisplayTitleForGroup(*group)
 		}
 		a.inspNoteDraft = group.Cover.Note
+		if a.inspNoteDraft == "" && core.IsXPostGroup(*group) {
+			a.inspNoteDraft = core.ParseGroupPost(*group).Text
+		}
 		a.inspURLDraft = group.Cover.SourceURL
 		a.inspTagDraft = ""
 		a.inspEditingPostNote = false
