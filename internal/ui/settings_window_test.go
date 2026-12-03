@@ -2,12 +2,15 @@ package appui
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"assetry/internal/core"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -534,5 +537,123 @@ func TestModelSettingsFetchModelsCustomRulesAndThreeStageTrial(t *testing.T) {
 	tester.Frame()
 	if len(ctrl.settingsModelDraft.Rules) != 1 || ctrl.settingsModelDraft.Rules[0].Kind != core.AIRuleKindDistill {
 		t.Fatalf("删除自定义规则后应仅剩内置内容蒸馏规则: got=%+v", ctrl.settingsModelDraft.Rules)
+	}
+}
+
+// TestResolveTrialTargetItemCachedAndNotchBoundsAndReviewRegressions 覆盖审查 B3 与高价值建议项：
+//  1. B3：大库下 resolveTrialTargetItem 不做 O(N²) 重复分组，且连续帧命中缓存；
+//  2. 建议 1：切换提供方时失效旧测试/拉取请求并复位进行中状态，不把 A 的状态挂到 B 下；
+//  3. 建议 2：已保存提供方拉取模型写回缓存后同步修订号，绝不误报「检测到外部变更」；
+//  4. 建议 3：离开模型设置分区或隐藏窗口时复位明文 Key 展开态；
+//  5. 建议 6：隐藏「最近收容架」后，展开态刘海窗口高度同步收窄 102pt。
+func TestResolveTrialTargetItemCachedAndNotchBoundsAndReviewRegressions(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	aiConfigPath := filepath.Join(t.TempDir(), "assetry", "ai-config.json")
+	ctrl.store.SetAIConfigPath(aiConfigPath)
+
+	// 1. 建议 6：隐藏最近收容架时刘海窗口高度同步收窄 102pt
+	display := mygo.Display{Bounds: mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900}}
+	withShelf := notchWindowBoundsForDisplayAndPrefs(NotchExpanded, display, false, true)
+	withoutShelf := notchWindowBoundsForDisplayAndPrefs(NotchExpanded, display, false, false)
+	if withShelf.Height-withoutShelf.Height != 102 {
+		t.Fatalf("隐藏最近收容架后刘海窗口高度应同步收窄 102pt: with=%d without=%d", withShelf.Height, withoutShelf.Height)
+	}
+
+	// 2. B3：批量写入 120 条素材 + 1 条收藏夹帖子，连续 25 次调用 resolveTrialTargetItem 应快速命中缓存并精准命中收藏夹帖
+	for i := 0; i < 120; i++ {
+		if it := ctrl.store.IngestTextOrURL(fmt.Sprintf("大库测试素材条目-%d", i), false); it == nil {
+			t.Fatalf("入库第 %d 条素材失败", i)
+		}
+	}
+	if _, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
+		Source: core.ExternalSourceXBookmark,
+		Items: []core.ExternalSyncItem{{
+			ExternalID:   "77701",
+			TweetID:      "77701",
+			Kind:         "note",
+			Name:         "X-perf-77701",
+			Text:         "大库末尾的收藏夹目标帖",
+			URL:          "https://x.com/u/status/77701",
+			AuthorHandle: "u",
+		}},
+	}); err != nil {
+		t.Fatalf("同步大库测试帖子失败: %v", err)
+	}
+	ctrl.view.SelectedItemID = ""
+	ctrl.settingsTrialTargetID = ""
+	distillRule := core.DefaultDistillRule()
+	start := time.Now()
+	for i := 0; i < 25; i++ {
+		got, inScope := ctrl.resolveTrialTargetItem(distillRule)
+		if got == nil || !inScope || got.ExternalID != "77701" {
+			t.Fatalf("第 %d 次解析应命中收藏夹目标帖: got=%+v inScope=%v", i, got, inScope)
+		}
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("25 次连续解析试跑目标耗时过长（疑似仍存在 O(N²) 退化）: %v", elapsed)
+	}
+
+	// 3. 建议 1/2/3：多提供方切换隔离、已保存提供方拉取模型不误报外部变更、切分区复位明文 Key
+	saved := core.DefaultAISettings()
+	saved.Providers = []core.AIProvider{
+		{ID: "p_alpha", Name: "Alpha", Kind: core.AIProviderKindOpenAICompat, BaseURL: "https://alpha.example.com/v1", APIKey: "sk-alpha-123456", TimeoutSec: 10},
+		{ID: "p_beta", Name: "Beta", Kind: core.AIProviderKindOpenAICompat, BaseURL: "https://beta.example.com/v1", APIKey: "sk-beta-654321", TimeoutSec: 10},
+	}
+	if err := ctrl.store.UpdateAISettings(saved); err != nil {
+		t.Fatalf("保存测试 AI 设置失败: %v", err)
+	}
+	lister := &uiTestModelListerClient{models: []string{"alpha-fast", "alpha-pro"}}
+	ctrl.store.SetAIClient(lister)
+
+	mainCh := make(chan func(), 8)
+	ctrl.aiSummaryDispatch = func(fn func()) { mainCh <- fn }
+	ctrl.openSettingsWindow(SettingsSectionModels)
+	ctrl.selectProviderByID("p_alpha")
+	ctrl.settingsAIShowKey = true
+	ctrl.settingsAIEditingKey = true
+
+	// 触发拉取模型并在完成前切换到 Beta：旧请求回调应作废，Beta 的状态应保持干净
+	ctrl.fetchSelectedProviderModels()
+	ctrl.selectProviderByID("p_beta")
+	if ctrl.settingsModelFetching || ctrl.settingsAITesting {
+		t.Fatal("切换提供方后应立即复位 fetching/testing 进行中状态")
+	}
+	select {
+	case fn := <-mainCh:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待 Alpha 拉取模型回调超时")
+	}
+	if ctrl.settingsModelFetchText != "" {
+		t.Fatalf("旧提供方 Alpha 的拉取文案绝不能显示在 Beta 下: got=%q", ctrl.settingsModelFetchText)
+	}
+
+	// 切回 Alpha 正常拉取一次：缓存写盘后不应误报「检测到外部变更」
+	ctrl.selectProviderByID("p_alpha")
+	ctrl.fetchSelectedProviderModels()
+	select {
+	case fn := <-mainCh:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待 Alpha 正常拉取回调超时")
+	}
+	if ctrl.isSettingsModelExternallyChanged() {
+		t.Fatal("拉取已保存提供方模型写回缓存后，不应误报「检测到外部变更」")
+	}
+	if ctrl.settingsModelDirty {
+		t.Fatal("干净态拉取已保存提供方模型后不应把表单错误置脏")
+	}
+
+	// 建议 3：离开模型分区时立即收起明文 Key，隐藏设置窗（干净态）时同步复位编辑态
+	ctrl.settingsAIShowKey = true
+	ctrl.settingsAIEditingKey = true
+	ctrl.resetSensitiveSettingsState(false)
+	if ctrl.settingsAIShowKey || !ctrl.settingsAIEditingKey {
+		t.Fatal("切换分区时必须收起明文 Key，同时保留密码框编辑态")
+	}
+	ctrl.settingsAIShowKey = true
+	ctrl.resetSensitiveSettingsState(true)
+	if ctrl.settingsAIShowKey || ctrl.settingsAIEditingKey {
+		t.Fatal("隐藏设置窗（干净态）后必须复位明文 Key 与编辑态")
 	}
 }

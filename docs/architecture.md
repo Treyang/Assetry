@@ -1,6 +1,6 @@
 # assetry · 技术架构
 
-**更新**：2026-12-04　**关联**：v0.1 真实本地库 S0–S5 与 v0.2 浏览器扩展代码均已落地；006 界面状态移出 core、007 启动恢复与暖纸换肤、008 瀑布流平滑过渡与 X 帖子单卡聚合、009 动态桥接端口/扩展无泄露自动发现与统一帖子卡片/详情页重构、010 收藏夹帖子流分区/可扩展设置详情页与 AI 标题摘要队列均已落地；数据模型、库布局与接口契约以本文为准
+**更新**：2026-12-04　**关联**：v0.1 真实本地库 S0–S5 与 v0.2 浏览器扩展代码均已落地；006 界面状态移出 core、007 启动恢复与暖纸换肤、008 瀑布流平滑过渡与 X 帖子单卡聚合、009 动态桥接端口/扩展无泄露自动发现与统一帖子卡片/详情页重构、010 收藏夹帖子流分区与 AI 标题摘要队列、011 账户卡片上弹菜单/独立原生设置窗口/动态主题与统一字号 token 化/多提供方 `/models` 拉取与规则三段式试跑均已落地；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
@@ -23,7 +23,8 @@ flowchart TD
 | 模块 | 职责（一句话） | 入口文件/目录 | 备注（坑/边界） |
 |---|---|---|---|
 | `NotchUI` | 管顶部刘海定位、无刘海药丸、悬停展开/收起与拖放接入 | `internal/ui/notch.go` | `mygo` `Panel` + `Frameless` + `Transparent`；非刘海屏收起宿主窗缩至 `84×18 pt`（`PillWidth+24`）防压状态栏图标；暖炭黑 `#292923` 外壳 + `ui.Path` Metal 绘制顶部耳翼 |
-| `MainWindowUI` | 三栏主窗、素材库瀑布流、收藏夹帖子流、设置详情页、`Space` Quick Look 与检查器编辑 | `internal/ui/mainwindow.go`、`feedview.go`、`settingsview.go` | 视觉规范沿用 `docs/prototypes/claude-redesign.html` 暖纸配色体系（路线 A 第 1 步，布局尺寸仍参考 `refto-spec.md`）；`TitleBarHiddenInset` 保留原生交通灯；设置页支持分组注册扩展 |
+| `MainWindowUI` | 三栏主窗、素材库瀑布流、收藏夹帖子流、侧栏底部账户卡片与上弹菜单、`Space` Quick Look 与检查器编辑 | `internal/ui/mainwindow.go`、`feedview.go`、`sidebar_account.go`、`appearance.go` | 支持 4 套预设主题（含墨玉暗夜）、主色/背景色自定义、系统字体与三档统一字号缩放 `fs()`；`TitleBarHiddenInset` 保留原生交通灯；顶部刘海保持深炭色与固定字号完全隔离 |
+| `SettingsWindowUI` | 独立原生左右分栏设置窗口（通用 / 外观 / 快捷栏 / 模型设置）与界面偏好持久化 | `internal/ui/settingswindow.go`、`settings_*.go`、`preferences.go` | `mygo.NewWindow`（`880×620`，关窗仅隐藏，应用菜单 `⌘,` 全局呼出不双触发）；界面偏好经 `core.WriteConfigFileAtomic` 写 `preferences.json`（`0600`），去抖仅在后台写主线程快照不回写正在编辑字段 |
 | `StorageCore` | 库打开/校验、SQLite 迁移、收容、搜索、OCR/缩略图/AI 摘要队列、平台分区、对账与备份 | `internal/core/` | 唯一写库入口；所有状态/数据库变更只在主线程；保持 `CGO_ENABLED=0`；不持有任何界面状态：检索接收 `ItemQuery` 返回结果，提示通过注入的 `Notifier` 发出 |
 | `ViewState` | 刘海状态机、提示文案、双区筛选/设置态路由、选中态、原型演练投影与卡片展示计算 | `internal/ui/viewstate.go`、`internal/ui/cardpresent.go` | 只读 core 结果并叠加界面投影；提示条 3 秒自动关闭与撤回按钮绑定在 UI 判定 |
 | `VisionOCRHelper` | 独立小型 Swift CLI：Apple Vision 识别图片文字、Quick Look 生成缩略图 | `ocr-helper/` | 无网络依赖、零模型下载；JSON 输入/输出；`pdftext` 后补 |
@@ -263,13 +264,19 @@ CREATE UNIQUE INDEX idx_items_rel_path
 
 - **平台识别与双区归属（`internal/core/platform.go`）**：按 `ExternalSource` 与 `SourceURL` 主机名识别外部内容平台（`x` / `douyin` / `bilibili` / `youtube` / `zhihu`）；命中平台且属于外部导入（`ExternalSource != ""` 或 `Storage == ""`）的条目归入「收藏夹」，固定使用横向帖子流（`internal/ui/feedview.go`）；本机拖入/粘贴/索引文件与普通网站剪藏归入「素材库」，保持瀑布流画廊。侧栏「类型」仅统计与筛选素材库；「收藏夹」下方动态列出组卡数 `> 0` 的平台子项；「标签」跨全库检索并在结果全为收藏夹组卡时切换帖子流；跨区搜无结果时展示跨区引导跳转。
 - **AI 配置文件与 SSRF / 凭据安全（`internal/core/ai_config.go`、`internal/core/ai_client.go`）**：
-  - 配置文件落盘于 `os.UserConfigDir()/assetry/ai-config.json`（目录 `0700`、文件 `0600`、同目录 temp + fsync + chmod + rename 原子写入），绝不写入资产库目录或日志；结构为 `{ "enabled", "base_url", "model", "api_key", "timeout_sec" }`（默认超时 20 秒）。
-  - `ValidateAIBaseURL` 仅放行本机环回 `http://`（`127.0.0.1` / `localhost` / `[::1]`，供 Ollama/LM Studio 使用）与公网 `https://`；`OpenAICompatClient` 对非环回目标在 `DialContext` 与 `net.Dialer.Control` 校验实际解析并连接的 IP（及代理目标本地 DNS 预检），拦截内网保留网段与 DNS 重绑定；`CheckRedirect` 最多 3 跳、重验地址、禁止 HTTPS→HTTP 降级与跳入环回/内网，且跨 Host 重定向剥离 `Authorization`。
-  - 设置页（`internal/ui/settingsview.go`）以 `core.MaskAPIKey` 掩码展示密钥，编辑入口默认启用 `TextInput.Password()`（无障碍树与日志零明文泄露），支持明文切换与脏草稿防覆盖保护。
+  - 配置文件落盘于 `os.UserConfigDir()/assetry/ai-config.json`（目录 `0700`、文件 `0600`、复用 `internal/core/configfile.go` 的 `WriteConfigFileAtomic` 原子写入），绝不写入资产库目录或日志；011 升级为 v2 多提供方结构（`{ "version": 2, "providers", "features", "rules" }`），兼容读取 010 v1 扁平配置（仅在内存升级、首次保存前自动备份 `ai-config.v1.bak.json`），更高未知版本只读拒写，损坏文件保留原文件并另存 `.corrupt-` 备份。
+  - `ValidateAIBaseURL` 仅放行本机环回 `http://`（`127.0.0.1` / `localhost` / `[::1]`，供 Ollama/LM Studio/Magpie 使用）与公网 `https://`；`OpenAICompatClient` 将 `chat` 与新增 `AIModelLister.ListModels`（`GET <BaseURL>/models`，兼容 `data[].id` 与 `models[].name`，去重排序上限 500）统一收敛到 `doGuardedRequest`，共用 `DialContext`/`Control` 防 DNS 重绑定、代理目标本地 DNS 预检、逐跳重定向守卫（最多 3 跳、禁 HTTPS→HTTP 降级、禁跳环回/内网、跨 Host 剥离 `Authorization`）、1MB 上限与 `redactAPIKey` 密钥脱敏。
+  - 独立设置窗口（`internal/ui/settingswindow.go`、`settings_models.go`）以 `core.MaskAPIKey` 掩码展示密钥，编辑入口默认启用 `TextInput.Password()`（无障碍树与日志零明文泄露），离开分区/隐藏窗口时收起明文展示，支持脏草稿防覆盖与缓存修订号外部变更提示。
 - **异步 AI 标题摘要队列（`internal/core/ai_summary_queue.go`）**：
-  - 仅在配置启用且合法时入队，未开启或未配置时零网络请求；主线程由 `AppController.pumpAISummary` 按固定并发 2 调度，失败遇库只读/失联/写库错误立即止损停拉。
+  - 按 `features["title_summary"]` 绑定的提供方与模型执行（任务记录 `ProviderID`），未开启或未配置时零网络请求；主线程由 `AppController.pumpAISummary` 按固定并发 2 调度，失败遇库只读/失联/写库错误立即止损停拉；批量补生成按 `aiBatchKeys` 优先领取且不作废在途自动任务。
   - 用户在详情页手动改名（`UpdateTitle` / `UpdateGroupTitle`）自动写入 `external_meta.title_locked = true`；队列写回时先在数据库侧复验 `title_locked` 并用原值 CAS 事务守卫提交，多成员组按 `processing > pending > failed > 全员 ready > ""` 聚合状态；成功同步更新同组全部成员 `items.name` 与 `items_fts`，失败仅记 `ai_title_status="failed"` 与脱敏 `ai_title_error`，绝不覆写原规则标题。
   - 只读打开（`OpenInReadOnlyProtection`）、失联（`enterDisconnectedState`）、关闭、切库与停止补生成（`StopAISummaryBackfill`）均推进队列代际作废在飞结果；`ResetInterruptedAISummary` 在可写开库时回收遗留 `processing` 状态。
+
+### 4.11 账户卡片、独立原生设置窗口、动态主题字号与规则三段式试跑（011）
+
+- **侧栏底部账户卡片与软件更新契约（`internal/ui/sidebar_account.go`、`internal/core/update.go`）**：主窗侧栏底部移除三排按钮，改为本地账户卡片（`ui.MenuBase` 向上弹出窗口顶层圆角菜单：设置 `⌘,`、重新扫描、切换资产库）与最右侧独立软件更新图标按钮；`UpdateService` 定义检查/下载/安装契约，本期默认注入 `UnconfiguredUpdateService` 如实反馈「尚未接入」，绝不伪造「已是最新」。
+- **动态外观、统一字号 token 化与偏好持久化（`internal/ui/appearance.go`、`internal/ui/preferences.go`）**：`preferences.json` 存本地账户档案、外观（4 套预设含墨玉暗夜、主色/底色 `#RRGGBB` 自定义、`ui.FontFamilies()` 系统字体、`FontScale` 三档 `0.9/1.0/1.1`）与快捷栏开关（显隐刘海、悬停开关/延迟、快记/最近收容架/整理小条开关）；`applyAppearance` 集中重算 `tokens.go` 主色与全部派生别名并同步两窗 `SetBackgroundColor`，主窗/帖子流/设置窗统一经 `fs()` 缩放字号；刘海采用独立 `ColorNotch*`/`ColorNotchWarn` 与固定字号，隐藏最近收容架时同步收窄展开态窗口高度 102pt。
+- **AI 功能规则与三段式单条试跑（`internal/core/ai_rules.go`、`internal/core/ai_rule_trial.go`）**：内置不可删「内容蒸馏」种子规则与可增删自定义规则（作用域含库路径/分区/平台/类型/标签，产出限定 `meta` 或 `note_append`，绝不抢写标题）；试跑分三段：`PrepareAIRuleTrial`（主线程抓取全组成员 `external_meta` 与 `note` 快照及 OCR 文本）→ `RunAIRuleTrial`（worker 经 `AIChatCompleter` 纯联网预览，不写库）→ `ApplyAIRuleTrial`（用户确认后在单事务内带 CAS 落库：`meta` 写入 `external_meta.ai_outputs[rule_id]` 并校验 16KB 上限；`note_append` 对 X 帖以 `ExtractGroupUserNote` 为基底、旧库帖先保全原帖正文到 `external_meta.text` 再同步写全组成员与重建 FTS）。
 
 ## 五、数据流（核心路径）
 

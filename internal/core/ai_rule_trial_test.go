@@ -199,3 +199,124 @@ func TestAIRuleTrialMissingItemAndUnsupportedClient(t *testing.T) {
 		t.Fatalf("无通用对话能力应明确报错: %v", err)
 	}
 }
+
+// TestAIRuleTrialAppendNoteStructuredAndLegacyXPost 覆盖审查 B2：
+//  1. 结构化多图 X 帖子追加备注时以 ExtractGroupUserNote 为基底（不含原帖脚手架），并同步写全组成员；
+//  2. 旧库无 ExternalPostText 的 X 帖子追加备注前必须先把原帖正文保全到 external_meta.text，AI 块绝不污染原帖正文。
+func TestAIRuleTrialAppendNoteStructuredAndLegacyXPost(t *testing.T) {
+	store := newTestLibraryStore(t)
+	store.SetAIConfigPath(filepath.Join(t.TempDir(), "ai-config.json"))
+	settings := DefaultAISettings()
+	settings.Providers = []AIProvider{{ID: "p_rule", Name: "规则接口", BaseURL: "https://api.example.com/v1", TimeoutSec: 10}}
+	if err := SaveAISettings(store.aiConfigPath, settings); err != nil {
+		t.Fatal(err)
+	}
+	store.SetAIClient(&recordingRuleChatClient{output: "蒸馏要点 A 与要点 B"})
+
+	// 用例 1：结构化多图 X 帖子（2 张图同组，note 为 formatTweetNote 脚手架）
+	report, err := store.SyncExternalXBookmarks(ExternalSyncBatch{
+		Source: ExternalSourceXBookmark,
+		Items: []ExternalSyncItem{
+			{
+				ExternalID:   "8801#0",
+				TweetID:      "8801",
+				Kind:         "image",
+				Name:         "X-multi-8801-0.png",
+				Text:         "结构化原帖真实正文内容",
+				Note:         "Author (@author)\n\n结构化原帖真实正文内容",
+				URL:          "https://x.com/author/status/8801",
+				AuthorName:   "Author",
+				AuthorHandle: "author",
+				MediaIndex:   intPtr(0),
+				MediaTotal:   2,
+				Image:        &ExternalImageInput{URL: "https://pbs.twimg.com/media/8801-0.png", FileName: "8801-0.png", Bytes: s4PNGBytes()},
+			},
+			{
+				ExternalID:   "8801#1",
+				TweetID:      "8801",
+				Kind:         "image",
+				Name:         "X-multi-8801-1.png",
+				Text:         "结构化原帖真实正文内容",
+				Note:         "Author (@author)\n\n结构化原帖真实正文内容",
+				URL:          "https://x.com/author/status/8801",
+				AuthorName:   "Author",
+				AuthorHandle: "author",
+				MediaIndex:   intPtr(1),
+				MediaTotal:   2,
+				Image:        &ExternalImageInput{URL: "https://pbs.twimg.com/media/8801-1.png", FileName: "8801-1.png", Bytes: s4PNGBytes()},
+			},
+		},
+	})
+	if err != nil || report.Inserted != 2 {
+		t.Fatalf("同步多图 X 帖失败: report=%+v err=%v", report, err)
+	}
+	cover := findItemByExternalID(t, store, "8801#0")
+	second := findItemByExternalID(t, store, "8801#1")
+
+	rule := validTestRule()
+	rule.ProviderID = "p_rule"
+	rule.Model = "rule-model"
+	rule.Output.Target = AIRuleOutputTargetNoteAppend
+	job, err := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: rule, ItemID: cover.ID})
+	if err != nil {
+		t.Fatalf("结构化 X 帖准备试跑失败: %v", err)
+	}
+	res, err := store.RunAIRuleTrial(context.Background(), job)
+	if err != nil {
+		t.Fatalf("结构化 X 帖试跑失败: %v", err)
+	}
+	if err := store.ApplyAIRuleTrial(res); err != nil {
+		t.Fatalf("结构化 X 帖写入备注失败: %v", err)
+	}
+	wantBlock := "--- AI · " + rule.Name + " ---\n蒸馏要点 A 与要点 B"
+	grp, ok := store.GroupForItem(cover.ID)
+	if !ok {
+		t.Fatal("写入后应能查到结构化 X 帖组卡")
+	}
+	if got := ExtractGroupUserNote(grp); got != wantBlock {
+		t.Fatalf("结构化 X 帖用户备注应只有 AI 块（不得拼入原帖脚手架）: got=%q want=%q", got, wantBlock)
+	}
+	if got := ParseGroupPost(grp).Text; got != "结构化原帖真实正文内容" {
+		t.Fatalf("结构化 X 帖原帖正文必须保持不变: got=%q", got)
+	}
+	if got0, got1 := s4FindItem(t, store, cover.ID).Note, s4FindItem(t, store, second.ID).Note; got0 != wantBlock || got1 != wantBlock {
+		t.Fatalf("多成员 X 帖组全部成员都应同步写入备注: m0=%q m1=%q", got0, got1)
+	}
+
+	// 用例 2：旧库 X 帖子（external_meta 无 text，原帖正文仅存在 note 脚手架里）
+	legacyItem := syncNoteTweetForTest(t, store, "8802", "旧库原帖唯一正文")
+	// 模拟旧库：抹掉数据库与内存中的 ExternalPostText / meta.text，只保留 note 里的 formatTweetNote 脚手架
+	s5ExecSQL(t, store, `UPDATE items SET external_meta = ? WHERE id = ?`, `{"tweet_id":"8802"}`, parseDBID(legacyItem.ID))
+	for i := range store.baseItems {
+		if store.baseItems[i].ID == legacyItem.ID {
+			store.baseItems[i].ExternalPostText = ""
+			store.baseItems[i].ExternalAuthorName = ""
+			store.baseItems[i].ExternalAuthorHandle = ""
+		}
+	}
+
+	legacyJob, err := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: rule, ItemID: legacyItem.ID})
+	if err != nil {
+		t.Fatalf("旧库 X 帖准备试跑失败: %v", err)
+	}
+	legacyRes, err := store.RunAIRuleTrial(context.Background(), legacyJob)
+	if err != nil {
+		t.Fatalf("旧库 X 帖试跑失败: %v", err)
+	}
+	if err := store.ApplyAIRuleTrial(legacyRes); err != nil {
+		t.Fatalf("旧库 X 帖写入备注失败: %v", err)
+	}
+	legacyGrp, ok := store.GroupForItem(legacyItem.ID)
+	if !ok {
+		t.Fatal("写入后应能查到旧库 X 帖组卡")
+	}
+	if got := ExtractGroupUserNote(legacyGrp); got != wantBlock {
+		t.Fatalf("旧库 X 帖用户备注应只有 AI 块: got=%q want=%q", got, wantBlock)
+	}
+	if got := ParseGroupPost(legacyGrp).Text; got != "旧库原帖唯一正文" {
+		t.Fatalf("旧库 X 帖原帖正文绝不能被 AI 块污染或丢失: got=%q", got)
+	}
+	if metaText := readItemMetaMap(t, store, legacyItem.ID)["text"]; metaText != "旧库原帖唯一正文" {
+		t.Fatalf("旧库 X 帖写入备注时应把原帖正文保全回 external_meta.text: got=%v", metaText)
+	}
+}

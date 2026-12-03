@@ -125,6 +125,7 @@ type AIRuleTrialJob struct {
 	Input      AISummaryInput
 	OCRText    string
 	NoteRaw    string
+	NoteRaws   []string
 }
 
 // AIRuleTrialResult 是后台试跑产出的预览结果，仅在用户确认「写入」后交给 ApplyAIRuleTrial 落库。
@@ -142,6 +143,7 @@ type AIRuleTrialResult struct {
 	MetaRaw    []string
 	Generation int64
 	NoteRaw    string
+	NoteRaws   []string
 }
 
 // AIModelLister 独立定义拉取模型列表的能力，避免扩展 AIClient 破坏既有单测替身。

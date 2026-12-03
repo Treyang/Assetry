@@ -57,9 +57,16 @@ func (s *LibraryStore) PrepareAIRuleTrial(in AIRuleTrialInput) (AIRuleTrialJob, 
 	if err != nil {
 		return AIRuleTrialJob{}, err
 	}
+	noteByID, err := s.readAIGroupNotes(ctx, ids)
+	if err != nil {
+		return AIRuleTrialJob{}, err
+	}
 	raws := make([]string, len(summary.MemberIDs))
+	noteRaws := make([]string, len(summary.MemberIDs))
 	for i, id := range summary.MemberIDs {
-		raws[i] = rawByID[parseDBID(id)]
+		dbID := parseDBID(id)
+		raws[i] = rawByID[dbID]
+		noteRaws[i] = noteByID[dbID]
 	}
 	ocrText, err := s.readAIRuleOCRText(ctx, ids)
 	if err != nil {
@@ -72,8 +79,33 @@ func (s *LibraryStore) PrepareAIRuleTrial(in AIRuleTrialInput) (AIRuleTrialJob, 
 	return AIRuleTrialJob{
 		Rule: in.Rule, ItemID: summary.ItemID, GroupKey: group.Key, MemberIDs: summary.MemberIDs, MetaRaw: raws,
 		ProviderID: providerID, Model: cfg.Model, InScope: MatchAIRule(in.Rule, group, root), Generation: s.aiSummaryGeneration(),
-		Input: summary.Input, OCRText: ocrText, NoteRaw: group.Cover.Note,
+		Input: summary.Input, OCRText: ocrText, NoteRaw: noteByID[itemDBID(group.Cover)], NoteRaws: noteRaws,
 	}, nil
+}
+
+func (s *LibraryStore) readAIGroupNotes(ctx context.Context, ids []int64) (map[int64]string, error) {
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := s.db.Query(ctx, `SELECT id, COALESCE(note, '') FROM items WHERE id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("读取组卡备注快照失败: %w", err)
+	}
+	out := make(map[int64]string, len(rows.Values))
+	for _, row := range rows.Values {
+		if len(row) < 2 {
+			continue
+		}
+		id, ok := row[0].(int64)
+		if !ok || id <= 0 {
+			continue
+		}
+		note, _ := row[1].(string)
+		out[id] = note
+	}
+	return out, nil
 }
 
 func (s *LibraryStore) readAIRuleOCRText(ctx context.Context, ids []int64) (string, error) {
@@ -102,7 +134,7 @@ func (s *LibraryStore) RunAIRuleTrial(ctx context.Context, job AIRuleTrialJob) (
 	result := AIRuleTrialResult{
 		RuleID: job.Rule.ID, RuleName: job.Rule.Name, ItemID: job.ItemID, GroupKey: job.GroupKey, Model: job.Model,
 		Target: job.Rule.Output.Target, Format: job.Rule.Output.Format, InScope: job.InScope,
-		MemberIDs: append([]string(nil), job.MemberIDs...), MetaRaw: append([]string(nil), job.MetaRaw...), Generation: job.Generation, NoteRaw: job.NoteRaw,
+		MemberIDs: append([]string(nil), job.MemberIDs...), MetaRaw: append([]string(nil), job.MetaRaw...), Generation: job.Generation, NoteRaw: job.NoteRaw, NoteRaws: append([]string(nil), job.NoteRaws...),
 	}
 	if err := ValidateAIRule(job.Rule); err != nil {
 		return result, err
@@ -243,54 +275,241 @@ func (s *LibraryStore) applyAIRuleMeta(group ItemGroup, result AIRuleTrialResult
 }
 
 func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult) error {
-	id := itemDBID(group.Cover)
+	if len(result.MemberIDs) != len(result.MetaRaw) || len(result.MemberIDs) != len(group.Members) {
+		return fmt.Errorf("试跑快照与当前组卡成员不一致，请重新试跑")
+	}
+	memberByID := make(map[string]AssetItem, len(group.Members))
+	for _, member := range group.Members {
+		memberByID[member.ID] = member
+	}
+	ids := make([]int64, 0, len(result.MemberIDs))
+	expectedNotes := make([]string, len(result.MemberIDs))
+	for i, itemID := range result.MemberIDs {
+		if _, exists := memberByID[itemID]; !exists {
+			return fmt.Errorf("试跑快照与当前组卡成员不一致，请重新试跑")
+		}
+		ids = append(ids, parseDBID(itemID))
+		if i < len(result.NoteRaws) {
+			expectedNotes[i] = result.NoteRaws[i]
+		} else {
+			expectedNotes[i] = result.NoteRaw
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	rows, err := s.db.Query(ctx, `SELECT COALESCE(note, ''), COALESCE(body, ''), COALESCE(external_meta, '') FROM items WHERE id = ?`, id)
-	if err != nil || len(rows.Values) == 0 {
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := s.db.Query(ctx, `SELECT id, COALESCE(note, ''), COALESCE(body, ''), COALESCE(external_meta, '') FROM items WHERE id IN (`+placeholders+`)`, args...)
+	if err != nil || len(rows.Values) != len(ids) {
 		return fmt.Errorf("读取组卡备注失败，规则试跑结果未写入")
 	}
-	row := rows.Values[0]
-	rawNote, _ := row[0].(string)
-	body, _ := row[1].(string)
-	rawMeta, _ := row[2].(string)
-	if rawNote != result.NoteRaw {
-		return fmt.Errorf("备注在试跑期间已修改，请重新试跑后再写入")
+	type dbNoteRow struct {
+		note string
+		body string
+		meta string
 	}
+	dbRows := make(map[int64]dbNoteRow, len(rows.Values))
+	for _, row := range rows.Values {
+		if len(row) < 4 {
+			continue
+		}
+		id, ok := row[0].(int64)
+		if !ok || id <= 0 {
+			continue
+		}
+		n, _ := row[1].(string)
+		b, _ := row[2].(string)
+		m, _ := row[3].(string)
+		dbRows[id] = dbNoteRow{note: n, body: b, meta: m}
+	}
+
 	block := "--- AI · " + strings.TrimSpace(result.RuleName) + " ---\n" + strings.TrimSpace(result.Output)
+	isXGroup := IsXPostItem(group.Cover)
+	for _, member := range group.Members {
+		if IsXPostItem(member) {
+			isXGroup = true
+			break
+		}
+	}
+
+	baseNote := ""
+	if isXGroup {
+		// X 帖子组以纯用户个人备注为基底，绝不把原帖作者/正文脚手架拼进用户备注
+		baseNote = strings.TrimSpace(ExtractGroupUserNote(group))
+	} else {
+		coverRow := dbRows[itemDBID(group.Cover)]
+		baseNote = strings.TrimRight(coverRow.note, " \t\r\n")
+	}
 	newNote := block
-	if strings.TrimSpace(rawNote) != "" {
-		newNote = strings.TrimRight(rawNote, " \t\r\n") + "\n\n" + block
+	if baseNote != "" {
+		newNote = baseNote + "\n\n" + block
 	}
-	updated := group.Cover
-	updated.Note = newNote
-	if updated.Kind == AssetKindNote && !IsXPostItem(updated) {
-		updated.BodyRuneCount = utf8.RuneCountInString(newNote)
-		updated.BodyBytes = len(newNote)
-	}
+
+	legacyGroupPost := ParseGroupPost(group)
 	nowMs := s.nowFn().UnixMilli()
-	stmts := []sqlite.Statement{aiMetaCASGuardStatement(id, rawMeta), {SQL: `INSERT INTO meta(key, value) SELECT ?, NULL WHERE NOT EXISTS (SELECT 1 FROM items WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?)`, Args: []any{"assetry-ai-note-cas-guard", id, rawNote, rawMeta}}, {
-		SQL:  `UPDATE items SET note = ?, updated_at = ? WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?`,
-		Args: []any{newNote, nowMs, id, rawNote, rawMeta},
-	}}
-	if updated.Kind == AssetKindNote && !IsXPostItem(updated) {
-		stmts[2] = sqlite.Statement{SQL: `UPDATE items SET note = ?, body = ?, updated_at = ? WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?`, Args: []any{newNote, newNote, nowMs, id, rawNote, rawMeta}}
+	stmts := make([]sqlite.Statement, 0, len(ids)*5)
+	updatedMembers := make([]AssetItem, 0, len(ids))
+
+	for i, itemID := range result.MemberIDs {
+		id := ids[i]
+		row, exists := dbRows[id]
+		if !exists {
+			return fmt.Errorf("条目 %s 已不存在，规则试跑结果未写入", itemID)
+		}
+		if row.note != expectedNotes[i] {
+			return fmt.Errorf("备注在试跑期间已修改，请重新试跑后再写入")
+		}
+		if row.meta != result.MetaRaw[i] {
+			return fmt.Errorf("条目 %s 的外部元信息已变化，请重新试跑", itemID)
+		}
+
+		updated := memberByID[itemID]
+		encodedMeta := row.meta
+		metaChanged := false
+
+		// 旧库 X 帖子尚未把原帖正文写入 external_meta.text：写新备注前先保全原帖正文与引用，防永久丢失或污染
+		// （图片/链接帖旧正文在 note 列，纯文字帖旧正文在 body 列并投影到 updated.Note）
+		if IsXPostItem(updated) && strings.TrimSpace(updated.ExternalPostText) == "" &&
+			(strings.TrimSpace(updated.Note) != "" || strings.TrimSpace(row.note) != "" || strings.TrimSpace(row.body) != "") {
+			if strings.TrimSpace(updated.Note) == "" {
+				if strings.TrimSpace(row.note) != "" {
+					updated.Note = row.note
+				} else {
+					updated.Note = row.body
+				}
+			}
+			legacy := ParseExternalPost(updated)
+			if strings.TrimSpace(legacy.Text) == "" {
+				legacy = legacyGroupPost
+			}
+			if strings.TrimSpace(legacy.Text) != "" {
+				updated.ExternalPostText = legacy.Text
+				if updated.ExternalAuthorName == "" {
+					updated.ExternalAuthorName = legacy.AuthorName
+				}
+				if updated.ExternalAuthorHandle == "" {
+					updated.ExternalAuthorHandle = legacy.AuthorHandle
+				}
+				if updated.ExternalQuotedAuthor == "" {
+					updated.ExternalQuotedAuthor = legacy.QuotedAuthor
+				}
+				if updated.ExternalQuotedText == "" {
+					updated.ExternalQuotedText = legacy.QuotedText
+				}
+				if updated.ExternalQuotedURL == "" {
+					updated.ExternalQuotedURL = legacy.QuotedURL
+				}
+				meta, decErr := decodeExistingExternalMeta(row.meta)
+				if decErr != nil {
+					return fmt.Errorf("条目 %s 的外部元信息损坏，规则试跑结果未写入: %w", itemID, decErr)
+				}
+				if existingText, _ := meta["text"].(string); strings.TrimSpace(existingText) == "" {
+					meta["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(updated.ExternalPostText)), 8000)
+					if updated.ExternalAuthorName != "" {
+						if _, ok := meta["author_name"]; !ok {
+							meta["author_name"] = updated.ExternalAuthorName
+						}
+					}
+					if updated.ExternalAuthorHandle != "" {
+						if _, ok := meta["author_handle"]; !ok {
+							meta["author_handle"] = updated.ExternalAuthorHandle
+						}
+					}
+					if updated.ExternalQuotedText != "" || updated.ExternalQuotedAuthor != "" || updated.ExternalQuotedURL != "" {
+						q, _ := meta["quoted_tweet"].(map[string]any)
+						if q == nil {
+							q = map[string]any{}
+						}
+						if existingQT, _ := q["text"].(string); strings.TrimSpace(existingQT) == "" && updated.ExternalQuotedText != "" {
+							q["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(updated.ExternalQuotedText)), 2000)
+						}
+						if _, ok := q["author_name"]; !ok && updated.ExternalQuotedAuthor != "" {
+							q["author_name"] = updated.ExternalQuotedAuthor
+						}
+						if _, ok := q["url"]; !ok && updated.ExternalQuotedURL != "" {
+							q["url"] = updated.ExternalQuotedURL
+						}
+						meta["quoted_tweet"] = q
+					}
+					rawBytes, encErr := json.Marshal(meta)
+					if encErr != nil {
+						return fmt.Errorf("序列化旧库 X 帖子保全元信息失败: %w", encErr)
+					}
+					if len(rawBytes) > ExternalMetaMaxBytes {
+						return fmt.Errorf("%w：条目 %s", errAIRuleOutputTooLarge, itemID)
+					}
+					encodedMeta = string(rawBytes)
+					metaChanged = true
+				}
+			}
+		}
+
+		updated.Note = newNote
+		updated.UpdatedAt = time.UnixMilli(nowMs)
+		ftsBodyInput := row.body
+		if updated.Kind == AssetKindNote && !IsXPostItem(updated) {
+			updated.BodyRuneCount = utf8.RuneCountInString(newNote)
+			updated.BodyBytes = len(newNote)
+			ftsBodyInput = newNote
+		}
+
+		stmts = append(stmts,
+			aiMetaCASGuardStatement(id, row.meta),
+			sqlite.Statement{
+				SQL:  `INSERT INTO meta(key, value) SELECT ?, NULL WHERE NOT EXISTS (SELECT 1 FROM items WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?)`,
+				Args: []any{"assetry-ai-note-cas-guard", id, row.note, row.meta},
+			},
+		)
+		switch {
+		case metaChanged:
+			stmts = append(stmts, sqlite.Statement{
+				SQL:  `UPDATE items SET note = ?, external_meta = ?, updated_at = ? WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?`,
+				Args: []any{newNote, encodedMeta, nowMs, id, row.note, row.meta},
+			})
+		case updated.Kind == AssetKindNote && !IsXPostItem(updated):
+			stmts = append(stmts, sqlite.Statement{
+				SQL:  `UPDATE items SET note = ?, body = ?, updated_at = ? WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?`,
+				Args: []any{newNote, newNote, nowMs, id, row.note, row.meta},
+			})
+		default:
+			stmts = append(stmts, sqlite.Statement{
+				SQL:  `UPDATE items SET note = ?, updated_at = ? WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?`,
+				Args: []any{newNote, nowMs, id, row.note, row.meta},
+			})
+		}
+		stmts = append(stmts,
+			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
+			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, buildItemFTSBody(updated, ftsBodyInput)}},
+		)
+		updatedMembers = append(updatedMembers, updated)
 	}
-	stmts = append(stmts,
-		sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
-		sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, buildItemFTSBody(updated, body)}},
-	)
+
 	if _, err := s.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("备注已变化或数据库写入失败，规则试跑结果未写入: %w", err)
 	}
+	updatedByID := make(map[string]AssetItem, len(updatedMembers))
+	for _, u := range updatedMembers {
+		updatedByID[u.ID] = u
+	}
 	for i := range s.baseItems {
-		if s.baseItems[i].ID == updated.ID {
-			s.baseItems[i].Note = newNote
-			s.baseItems[i].BodyRuneCount = updated.BodyRuneCount
-			s.baseItems[i].BodyBytes = updated.BodyBytes
-			s.baseItems[i].UpdatedAt = time.UnixMilli(nowMs)
-			break
+		u, ok := updatedByID[s.baseItems[i].ID]
+		if !ok {
+			continue
 		}
+		s.baseItems[i].Note = u.Note
+		s.baseItems[i].ExternalPostText = u.ExternalPostText
+		s.baseItems[i].ExternalAuthorName = u.ExternalAuthorName
+		s.baseItems[i].ExternalAuthorHandle = u.ExternalAuthorHandle
+		s.baseItems[i].ExternalQuotedAuthor = u.ExternalQuotedAuthor
+		s.baseItems[i].ExternalQuotedText = u.ExternalQuotedText
+		s.baseItems[i].ExternalQuotedURL = u.ExternalQuotedURL
+		s.baseItems[i].BodyRuneCount = u.BodyRuneCount
+		s.baseItems[i].BodyBytes = u.BodyBytes
+		s.baseItems[i].UpdatedAt = u.UpdatedAt
 	}
 	s.invalidateSearchCache()
 	return nil

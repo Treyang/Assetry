@@ -141,17 +141,14 @@ func (a *AppController) renderSettingsAppearanceSection(c *ui.Context) {
 					})
 				}
 			})
-			pBorder := ColorLine
+			pIn := ui.TextInput(c.Key("appearance-primary-hex"), &a.appearancePrimaryDraft).
+				Placeholder("#C66142（留空跟随预设）").FontSize(fs(12)).FillWidth()
 			if a.appearancePrimaryErr != "" {
-				pBorder = ColorDanger
+				pIn.Border(1.5, ColorDanger)
 			}
-			ui.Box(c).FillWidth().Padding(2).Radius(8).Border(1, pBorder).Background(ColorSurface).Children(func() {
-				pIn := ui.TextInput(c.Key("appearance-primary-hex"), &a.appearancePrimaryDraft).
-					Placeholder("#C66142（留空跟随预设）").FontSize(fs(12)).FillWidth()
-				if pIn.Changed() {
-					a.applyCustomPrimaryHex(a.appearancePrimaryDraft)
-				}
-			})
+			if pIn.Changed() {
+				a.applyCustomPrimaryHex(a.appearancePrimaryDraft)
+			}
 			if a.appearancePrimaryErr != "" {
 				ui.Text(c, a.appearancePrimaryErr).FontSize(fs(11)).Wrap().TextColor(ColorDangerText)
 			}
@@ -199,17 +196,14 @@ func (a *AppController) renderSettingsAppearanceSection(c *ui.Context) {
 					})
 				}
 			})
-			sBorder := ColorLine
+			sIn := ui.TextInput(c.Key("appearance-surface-hex"), &a.appearanceSurfaceDraft).
+				Placeholder("#F5F3EE（留空跟随预设）").FontSize(fs(12)).FillWidth()
 			if a.appearanceSurfaceErr != "" {
-				sBorder = ColorDanger
+				sIn.Border(1.5, ColorDanger)
 			}
-			ui.Box(c).FillWidth().Padding(2).Radius(8).Border(1, sBorder).Background(ColorSurface).Children(func() {
-				sIn := ui.TextInput(c.Key("appearance-surface-hex"), &a.appearanceSurfaceDraft).
-					Placeholder("#F5F3EE（留空跟随预设）").FontSize(fs(12)).FillWidth()
-				if sIn.Changed() {
-					a.applyCustomSurfaceHex(a.appearanceSurfaceDraft)
-				}
-			})
+			if sIn.Changed() {
+				a.applyCustomSurfaceHex(a.appearanceSurfaceDraft)
+			}
 			if a.appearanceSurfaceErr != "" {
 				ui.Text(c, a.appearanceSurfaceErr).FontSize(fs(11)).Wrap().TextColor(ColorDangerText)
 			}

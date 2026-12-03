@@ -151,7 +151,10 @@ func (s *LibraryStore) UpdateAIConfig(cfg AIConfig) error {
 	if path == "" {
 		return errAIConfigPathUnset
 	}
-	if err := SaveAIConfig(path, cfg); err != nil {
+	s.aiConfigMu.Lock()
+	err := SaveAIConfig(path, cfg)
+	s.aiConfigMu.Unlock()
+	if err != nil {
 		return err
 	}
 	// 配置换了：在飞的旧代号结果一律作废，processing 收回收待领取

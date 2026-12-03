@@ -351,24 +351,39 @@ func (a *AppController) loadPreferencesFromPath() error {
 	prefs, err := LoadPreferences(path)
 	a.prefs = prefs
 	a.prefsInitialized = true
+	a.prefsMu.Lock()
 	if err != nil {
 		a.prefsLoadErr = err.Error()
 		a.prefsNeedsCorruptBackup = true
-		_ = a.applyCurrentAppearance()
-		return err
+	} else {
+		a.prefsLoadErr = ""
+		a.prefsNeedsCorruptBackup = false
 	}
-	a.prefsLoadErr = ""
-	a.prefsNeedsCorruptBackup = false
+	a.prefsMu.Unlock()
 	_ = a.applyCurrentAppearance()
-	return nil
+	return err
+}
+
+// preferencesLoadError 线程安全读取偏好加载错误文案，供设置窗展示损坏提示。
+func (a *AppController) preferencesLoadError() string {
+	a.prefsMu.Lock()
+	defer a.prefsMu.Unlock()
+	return a.prefsLoadErr
 }
 
 // schedulePreferencesSave 启动或重置 300ms 去抖落盘定时器；未配置路径时只标脏不触碰磁盘。
+// 主线程在排期当下抓取只读规范化快照交由后台落盘，后台协程绝不读写 a.prefs，
+// 既消除数据竞争，也避免用户正在编辑（如末尾空格或清空重输）时输入框内容被覆盖。
 func (a *AppController) schedulePreferencesSave() {
 	a.ensurePrefs()
+	snapshot := normalizePreferences(a.prefs)
+
 	a.prefsMu.Lock()
 	a.prefsDirty = true
-	path := a.prefsPath
+	a.prefsSaveGen++
+	gen := a.prefsSaveGen
+	a.prefsPendingSnapshot = snapshot
+	path := strings.TrimSpace(a.prefsPath)
 	if path == "" {
 		a.prefsMu.Unlock()
 		return
@@ -379,30 +394,33 @@ func (a *AppController) schedulePreferencesSave() {
 	delay := prefsDebounceDelay
 	if delay <= 0 {
 		a.prefsMu.Unlock()
-		if err := a.savePreferencesNow(); err != nil {
+		if err := a.writePreferencesSnapshot(snapshot, gen); err != nil {
 			log.Printf("assetry/prefs: 保存界面偏好失败: %v", err)
 		}
 		return
 	}
 	a.prefsSaveTimer = time.AfterFunc(delay, func() {
-		if a.quitting {
+		a.prefsMu.Lock()
+		if a.prefsQuitting || gen != a.prefsSaveGen {
+			a.prefsMu.Unlock()
 			return
 		}
-		if err := a.savePreferencesNow(); err != nil {
+		pending := a.prefsPendingSnapshot
+		a.prefsMu.Unlock()
+		if err := a.writePreferencesSnapshot(pending, gen); err != nil {
 			log.Printf("assetry/prefs: 去抖保存界面偏好失败: %v", err)
 		}
 	})
 	a.prefsMu.Unlock()
 }
 
-// savePreferencesNow 立即原子保存偏好；若此前读取到损坏文件，首次重存前先备份 preferences.corrupt-<ts>.json。
-func (a *AppController) savePreferencesNow() error {
+// writePreferencesSnapshot 把已抓取的只读快照原子写盘（全程不触碰主线程正在编辑的 a.prefs）。
+func (a *AppController) writePreferencesSnapshot(snapshot UIPreferences, gen uint64) error {
 	a.prefsMu.Lock()
 	defer a.prefsMu.Unlock()
 
-	if a.prefsSaveTimer != nil {
-		a.prefsSaveTimer.Stop()
-		a.prefsSaveTimer = nil
+	if gen != 0 && gen != a.prefsSaveGen {
+		return nil
 	}
 	path := strings.TrimSpace(a.prefsPath)
 	if path == "" {
@@ -418,20 +436,39 @@ func (a *AppController) savePreferencesNow() error {
 			return fmt.Errorf("备份损坏的偏好文件失败: %w", err)
 		}
 	}
-	snapshot := normalizePreferences(a.prefs)
 	if err := SavePreferences(path, snapshot); err != nil {
 		return err
 	}
-	a.prefs = snapshot
-	a.prefsDirty = false
+	if gen == 0 || gen == a.prefsSaveGen {
+		a.prefsDirty = false
+	}
 	a.prefsNeedsCorruptBackup = false
 	a.prefsLoadErr = ""
 	return nil
 }
 
+// savePreferencesNow 在主线程立即取快照并原子保存偏好（绝不覆盖正在编辑的 a.prefs）。
+func (a *AppController) savePreferencesNow() error {
+	a.ensurePrefs()
+	snapshot := normalizePreferences(a.prefs)
+
+	a.prefsMu.Lock()
+	if a.prefsSaveTimer != nil {
+		a.prefsSaveTimer.Stop()
+		a.prefsSaveTimer = nil
+	}
+	a.prefsSaveGen++
+	gen := a.prefsSaveGen
+	a.prefsPendingSnapshot = snapshot
+	a.prefsMu.Unlock()
+
+	return a.writePreferencesSnapshot(snapshot, gen)
+}
+
 // flushPreferences 在应用退出（OnBeforeQuit）时同步刷盘，避免最后 300ms 内的修改丢失。
 func (a *AppController) flushPreferences() {
 	a.prefsMu.Lock()
+	a.prefsQuitting = true
 	if a.prefsSaveTimer != nil {
 		a.prefsSaveTimer.Stop()
 		a.prefsSaveTimer = nil

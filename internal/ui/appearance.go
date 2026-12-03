@@ -32,7 +32,7 @@ var appearancePresets = []appearancePresetDef{
 	{
 		Key:        AppearancePresetWarmPaper,
 		Title:      "暖纸白",
-		Subtitle:   "温和羊皮纸与暖陶土（默认）",
+		Subtitle:   "温和羊皮纸与暖陶土",
 		PaperHex:   "#F5F3EE",
 		SurfaceHex: "#FCFBF8",
 		AccentHex:  "#C66142",

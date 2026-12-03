@@ -106,6 +106,9 @@ type AppController struct {
 	prefsInitialized        bool
 	prefsPath               string
 	prefs                   UIPreferences
+	prefsPendingSnapshot    UIPreferences
+	prefsSaveGen            uint64
+	prefsQuitting           bool
 	prefsLoadErr            string
 	prefsNeedsCorruptBackup bool
 	prefsDirty              bool
@@ -204,6 +207,10 @@ type AppController struct {
 	settingsModelDirty         bool
 	settingsModelLoadedRev     string
 	settingsModelDraftRev      string
+	settingsModelDiskErr       error
+	settingsModelDiskRev       string
+	settingsModelSavedSecrets  []string
+	settingsModelDiskChecked   bool
 	settingsModelDraft         core.AISettings
 	settingsSelectedProviderID string
 	settingsProviderTimeoutTxt string
@@ -226,6 +233,10 @@ type AppController struct {
 	settingsRuleTagDraft       string
 	settingsRuleMaxCharTxt     string
 	settingsTrialTargetID      string
+	settingsTrialCacheBump     uint64
+	settingsTrialCacheKey      string
+	settingsTrialCachedItem    *core.AssetItem
+	settingsTrialCachedInScope bool
 	settingsTrialRunning       bool
 	settingsTrialGen           uint64
 	settingsTrialResult        *core.AIRuleTrialResult
@@ -435,6 +446,7 @@ func (a *AppController) setupWindows() {
 		}
 		e.PreventDefault()
 		a.isSettingsWinOpen = false
+		a.resetSensitiveSettingsState(true)
 		a.settingsWin.Hide()
 	})
 }
@@ -494,14 +506,11 @@ func (a *AppController) onLibraryBound() {
 	a.settingsAITestGen++
 	a.settingsModelFetchGen++
 	a.settingsTrialGen++
-	a.settingsAITesting = false
-	a.settingsModelFetching = false
 	a.settingsTrialRunning = false
 	a.settingsTrialResult = nil
-	a.settingsModelDraftLoaded = false
-	a.settingsModelDirty = false
-	a.settingsModelLoadedRev = ""
-	a.settingsModelDraftRev = ""
+	a.settingsTrialTargetID = ""
+	a.settingsTrialCacheBump++
+	a.refreshSettingsModelDiskSnapshot()
 	if a.bitmaps != nil {
 		a.bitmaps.clear()
 	}
@@ -998,7 +1007,7 @@ func (a *AppController) syncNotchWindowBounds() {
 	if a.notchWin == nil {
 		return
 	}
-	b := notchWindowBounds(a.view.NotchState.Kind)
+	b := a.notchWindowBoundsWithPrefs(a.view.NotchState.Kind)
 	applyNotchWindowTopmost(a.notchWin, b)
 	a.notchWin.Invalidate()
 }

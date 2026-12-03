@@ -220,7 +220,7 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 				Shrink(1).MinWidth(0).SingleLine().Ellipsis("…")
 
 			if a.store.IsLibraryDisconnected {
-				ui.Box(c).Padding(2, 6).Radius(8).Shrink(0).Background(ColorWarnAccent.Alpha(0.32)).Children(func() {
+				ui.Box(c).Padding(2, 6).Radius(8).Shrink(0).Background(ColorNotchWarn.Alpha(0.36)).Children(func() {
 					ui.Text(c, "路径失联").FontSize(10).Bold().TextColor(ColorNotchAmber).NoWrap()
 				})
 			}
@@ -447,7 +447,7 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 				ui.Text(c, "资产库目录已失联："+a.store.DisconnectedPathText).FontSize(11.5).Bold().TextColor(ColorNotchWhite)
 				ui.Text(c, "请接回硬盘后重新定位，或切到其他本地库；绝不会静默覆盖原数据").FontSize(10.5).TextColor(ColorNotchWhite.Alpha(0.62))
 			})
-			reBtn := ui.Box(c.Key("notch-reloc")).Padding(6, 12).Radius(8).Background(ColorWarnAccent).Cursor(ui.CursorPointer)
+			reBtn := ui.Box(c.Key("notch-reloc")).Padding(6, 12).Radius(8).Background(ColorNotchWarn).Cursor(ui.CursorPointer)
 			if reBtn.Clicked() {
 				a.openOnboardingWindow()
 			}
@@ -699,6 +699,12 @@ func (a *AppController) renderOrganizeChip(c *ui.Context, key, title string, act
 
 // notchWindowBoundsForDisplay 根据刘海状态、主屏尺寸与物理刘海判定计算宿主窗口矩形（顶边严格贴齐 y=0）。
 func notchWindowBoundsForDisplay(kind NotchStateKind, display mygo.Display, hasPhysicalNotch bool) mygo.Rectangle {
+	return notchWindowBoundsForDisplayAndPrefs(kind, display, hasPhysicalNotch, true)
+}
+
+// notchWindowBoundsForDisplayAndPrefs 在考虑「最近收容架」显隐的前提下计算刘海宿主窗口矩形，
+// 隐藏收容架时同步收窄展开态窗口高度，避免底部留下透明点击拦截区。
+func notchWindowBoundsForDisplayAndPrefs(kind NotchStateKind, display mygo.Display, hasPhysicalNotch bool, showRecentShelf bool) mygo.Rectangle {
 	screenW := display.Bounds.Width
 	if screenW <= 0 {
 		screenW = 1440
@@ -706,6 +712,9 @@ func notchWindowBoundsForDisplay(kind NotchStateKind, display mygo.Display, hasP
 	w, h := collapsedNotchWidth(hasPhysicalNotch), NotchCollapsedH
 	if kind != NotchCollapsed {
 		w, h = NotchCanvasWidth, NotchCanvasHeight
+		if kind == NotchExpanded && !showRecentShelf {
+			h = NotchCanvasHeight - 102
+		}
 	}
 	x := display.Bounds.X + (screenW-w)/2
 	y := display.Bounds.Y
@@ -716,4 +725,11 @@ func notchWindowBoundsForDisplay(kind NotchStateKind, display mygo.Display, hasP
 func notchWindowBounds(kind NotchStateKind) mygo.Rectangle {
 	display := mygo.Screen.PrimaryDisplay()
 	return notchWindowBoundsForDisplay(kind, display, primaryDisplayHasPhysicalNotch())
+}
+
+// notchWindowBoundsWithPrefs 结合当前快捷栏偏好计算刘海窗口矩形。
+func (a *AppController) notchWindowBoundsWithPrefs(kind NotchStateKind) mygo.Rectangle {
+	a.ensurePrefs()
+	display := mygo.Screen.PrimaryDisplay()
+	return notchWindowBoundsForDisplayAndPrefs(kind, display, primaryDisplayHasPhysicalNotch(), a.prefs.Notch.ShowRecentShelf)
 }

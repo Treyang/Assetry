@@ -89,26 +89,47 @@ func sanitizeSettingsSecret(text string, secrets ...string) string {
 	return out
 }
 
-// collectAllAISecrets 汇总草稿与已保存配置中全部提供方的 API Key，供日志与错误脱敏使用。
+// refreshSettingsModelDiskSnapshot 刷新已落盘 AI 配置的加载错误、内容指纹与已保存密钥缓存，
+// 避免 renderSettingsModelsSection 每帧重复读盘解析 JSON 与计算 SHA-256。
+func (a *AppController) refreshSettingsModelDiskSnapshot() {
+	b := a.aiBackend()
+	if b == nil {
+		a.settingsModelDiskErr = nil
+		a.settingsModelDiskRev = ""
+		a.settingsModelSavedSecrets = nil
+		a.settingsModelDiskChecked = true
+		return
+	}
+	a.settingsModelDiskErr = b.AISettingsLoadError()
+	saved := ensureAISettingsBaseline(b.AISettings())
+	a.settingsModelDiskRev = core.AISettingsRevision(saved)
+	secrets := make([]string, 0, len(saved.Providers)+1)
+	for _, p := range saved.Providers {
+		if k := strings.TrimSpace(p.APIKey); k != "" {
+			secrets = append(secrets, k)
+		}
+	}
+	if a.store != nil {
+		if k := strings.TrimSpace(a.store.AIConfig().APIKey); k != "" {
+			secrets = append(secrets, k)
+		}
+	}
+	a.settingsModelSavedSecrets = secrets
+	a.settingsModelDiskChecked = true
+}
+
+// collectAllAISecrets 汇总草稿与已缓存配置中全部提供方的 API Key，供日志与错误脱敏使用（不每帧读盘）。
 func (a *AppController) collectAllAISecrets(extra ...string) []string {
-	out := make([]string, 0, len(a.settingsModelDraft.Providers)+len(extra)+2)
+	if !a.settingsModelDiskChecked {
+		a.refreshSettingsModelDiskSnapshot()
+	}
+	out := make([]string, 0, len(a.settingsModelDraft.Providers)+len(a.settingsModelSavedSecrets)+len(extra))
 	for _, p := range a.settingsModelDraft.Providers {
 		if strings.TrimSpace(p.APIKey) != "" {
 			out = append(out, p.APIKey)
 		}
 	}
-	if b := a.aiBackend(); b != nil {
-		for _, p := range b.AISettings().Providers {
-			if strings.TrimSpace(p.APIKey) != "" {
-				out = append(out, p.APIKey)
-			}
-		}
-	}
-	if a.store != nil {
-		if k := strings.TrimSpace(a.store.AIConfig().APIKey); k != "" {
-			out = append(out, k)
-		}
-	}
+	out = append(out, a.settingsModelSavedSecrets...)
 	for _, e := range extra {
 		if strings.TrimSpace(e) != "" {
 			out = append(out, e)
@@ -120,6 +141,7 @@ func (a *AppController) collectAllAISecrets(extra ...string) []string {
 // syncSettingsModelDrafts 从底层加载 v2 AI 设置到草稿；强制重置明文展开态保护 API Key 不外露。
 // 当 force 为 false 且当前存在未保存草稿或正在编辑 Key 时，绝不静默覆盖用户输入。
 func (a *AppController) syncSettingsModelDrafts(force bool) {
+	a.refreshSettingsModelDiskSnapshot()
 	if !force && a.settingsModelDraftLoaded && (a.settingsModelDirty || a.settingsAIEditingKey || a.isSettingsModelDraftModified()) {
 		return
 	}
@@ -130,6 +152,7 @@ func (a *AppController) syncSettingsModelDrafts(force bool) {
 	saved = ensureAISettingsBaseline(saved)
 	a.settingsModelDraft = cloneAISettings(saved)
 	a.settingsModelLoadedRev = core.AISettingsRevision(saved)
+	a.settingsModelDiskRev = a.settingsModelLoadedRev
 	a.settingsModelDraftRev = core.AISettingsRevision(a.settingsModelDraft)
 	a.settingsModelDirty = false
 	a.settingsAIShowKey = false
@@ -150,12 +173,10 @@ func (a *AppController) isSettingsModelExternallyChanged() bool {
 	if !a.settingsModelDraftLoaded {
 		return false
 	}
-	b := a.aiBackend()
-	if b == nil {
-		return false
+	if !a.settingsModelDiskChecked {
+		a.refreshSettingsModelDiskSnapshot()
 	}
-	cur := ensureAISettingsBaseline(b.AISettings())
-	return core.AISettingsRevision(cur) != a.settingsModelLoadedRev
+	return a.settingsModelDiskRev != "" && a.settingsModelDiskRev != a.settingsModelLoadedRev
 }
 
 func (a *AppController) selectedProviderIndex() int {
@@ -191,9 +212,13 @@ func (a *AppController) selectProviderByID(id string) {
 		return
 	}
 	a.settingsSelectedProviderID = id
-	// 切换提供方时重置明文展开态，防止误露下一个提供方的 API Key
+	// 切换提供方时重置明文展开态与进行中的拉取/测试代号，防止旧提供方的异步结果串台到新提供方下
 	a.settingsAIShowKey = false
 	a.settingsAIEditingKey = false
+	a.settingsModelFetchGen++
+	a.settingsAITestGen++
+	a.settingsModelFetching = false
+	a.settingsAITesting = false
 	a.settingsModelFetchText = ""
 	a.settingsModelFetchIsErr = false
 	a.settingsAITestText = ""
@@ -353,11 +378,12 @@ func (a *AppController) renderSettingsModelsSection(c *ui.Context) {
 	}
 	renderSettingsSectionHeader(c, "模型设置", "配置云端或本机中转提供方（如 Magpie、DeepSeek、Ollama），拉取可用模型并按功能绑定规则。")
 
-	// 读取损坏/高版本配置告警
-	if b := a.aiBackend(); b != nil {
-		if loadErr := b.AISettingsLoadError(); loadErr != nil {
-			a.renderSettingsWarnBox(c, "settings-ai-load-err", "配置文件读取异常："+sanitizeSettingsSecret(loadErr.Error(), a.collectAllAISecrets()...))
-		}
+	// 读取损坏/高版本配置告警（使用已缓存的加载状态，不每帧读盘）
+	if !a.settingsModelDiskChecked {
+		a.refreshSettingsModelDiskSnapshot()
+	}
+	if a.settingsModelDiskErr != nil {
+		a.renderSettingsWarnBox(c, "settings-ai-load-err", "配置文件读取异常："+sanitizeSettingsSecret(a.settingsModelDiskErr.Error(), a.collectAllAISecrets()...))
 	}
 
 	// 外部配置变更温和提示（脏草稿或编辑 Key 时绝不静默覆盖）
@@ -916,11 +942,12 @@ func (a *AppController) renderSettingsRulesCard(c *ui.Context) {
 					a.settingsModelDirty = true
 				})
 				renderChoiceChip(c, "scope-lib-cur-"+rule.ID, "仅当前库", onlyCurrent, func() {
-					if curLibRoot != "" {
-						rule.Scope.LibraryRoot = curLibRoot
-					} else {
-						rule.Scope.LibraryRoot = "current"
+					if curLibRoot == "" {
+						a.settingsAIStatusText = "当前尚未绑定本地资产库，请先打开一个库后再限定为「仅当前库」"
+						a.settingsAIStatusIsErr = true
+						return
 					}
+					rule.Scope.LibraryRoot = curLibRoot
 					a.settingsModelDirty = true
 				})
 			})
@@ -1066,7 +1093,7 @@ func (a *AppController) renderRuleTrialPanel(c *ui.Context, rule core.AIFeatureR
 		Background(ColorSurface).Border(1, ColorLine).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "试跑与预览").FontSize(fs(12.5)).Bold().TextColor(ColorInk).Grow(1)
-			if a.store != nil && len(a.store.Items()) > 1 {
+			if a.store != nil && a.store.ItemCount() > 1 {
 				nextBtn := ui.Box(c.Key("trial-cycle-item")).Padding(4, 9).Radius(7).
 					Background(ColorPaper).Border(1, ColorLine).Cursor(ui.CursorPointer)
 				if nextBtn.Clicked() {
@@ -1285,13 +1312,10 @@ func (a *AppController) saveSettingsModels() {
 		return
 	}
 	reloaded := ensureAISettingsBaseline(b.AISettings())
-	// 兼容 Day 0 契约骨架（LoadAISettings 尚未回读 v2 JSON 时不清空刚保存的草稿列表）
-	if len(reloaded.Providers) == 0 && len(draft.Providers) > 0 {
-		a.settingsModelDraft = cloneAISettings(draft)
-	} else {
-		a.settingsModelDraft = cloneAISettings(reloaded)
-	}
+	a.settingsModelDraft = cloneAISettings(reloaded)
+	a.refreshSettingsModelDiskSnapshot()
 	a.settingsModelLoadedRev = core.AISettingsRevision(reloaded)
+	a.settingsModelDiskRev = a.settingsModelLoadedRev
 	a.settingsModelDraftRev = core.AISettingsRevision(a.settingsModelDraft)
 	a.settingsModelDirty = false
 	a.settingsAIShowKey = false
@@ -1342,23 +1366,45 @@ func (a *AppController) fetchSelectedProviderModels() {
 			}
 			a.settingsModelFetching = false
 			if err != nil {
-				safeErr := sanitizeSettingsSecret(err.Error(), a.collectAllAISecrets(provider.APIKey)...)
-				a.settingsModelFetchText = "拉取模型失败：" + safeErr
-				a.settingsModelFetchIsErr = true
+				if provider.ID == a.settingsSelectedProviderID {
+					safeErr := sanitizeSettingsSecret(err.Error(), a.collectAllAISecrets(provider.APIKey)...)
+					a.settingsModelFetchText = "拉取模型失败：" + safeErr
+					a.settingsModelFetchIsErr = true
+				}
 			} else {
+				wasClean := !a.settingsModelDirty && !a.isSettingsModelDraftModified()
+				normBase := strings.TrimRight(strings.TrimSpace(provider.BaseURL), "/")
 				for i := range a.settingsModelDraft.Providers {
 					if a.settingsModelDraft.Providers[i].ID == provider.ID {
 						a.settingsModelDraft.Providers[i].Models = core.AIModelCache{
 							FetchedAt: time.Now().Unix(),
 							IDs:       append([]string(nil), ids...),
-							BaseURL:   strings.TrimSpace(provider.BaseURL),
+							BaseURL:   normBase,
 						}
 						break
 					}
 				}
-				a.settingsModelDirty = true
-				a.settingsModelFetchText = fmt.Sprintf("已拉取 %d 个可用模型", len(ids))
-				a.settingsModelFetchIsErr = false
+				// 后端已自动把已保存提供方的模型缓存合并写盘：同步最新磁盘指纹，避免误报「检测到外部变更」
+				a.refreshSettingsModelDiskSnapshot()
+				savedHasProvider := false
+				if b != nil {
+					if _, ok := b.AISettings().ResolveProvider(provider.ID); ok {
+						savedHasProvider = true
+					}
+				}
+				if savedHasProvider {
+					a.settingsModelLoadedRev = a.settingsModelDiskRev
+					if wasClean {
+						a.settingsModelDraftRev = core.AISettingsRevision(a.settingsModelDraft)
+						a.settingsModelDirty = false
+					}
+				} else {
+					a.settingsModelDirty = true
+				}
+				if provider.ID == a.settingsSelectedProviderID {
+					a.settingsModelFetchText = fmt.Sprintf("已拉取 %d 个可用模型", len(ids))
+					a.settingsModelFetchIsErr = false
+				}
 			}
 			a.invalidateAll()
 		}
@@ -1419,7 +1465,7 @@ func (a *AppController) testSelectedProviderConnection() {
 		elapsed := time.Since(start)
 
 		finish := func() {
-			if a.quitting || gen != a.settingsAITestGen {
+			if a.quitting || gen != a.settingsAITestGen || provider.ID != a.settingsSelectedProviderID {
 				return
 			}
 			a.settingsAITesting = false
@@ -1485,44 +1531,93 @@ func (a *AppController) stopSettingsAIBackfill() {
 }
 
 // resolveTrialTargetItem 选择单条试跑目标条目：优先手动选定 -> 主窗当前选中 -> 作用域内最新 -> 库内最新。
+// 通过缓存与单次 GroupItems 扫描避免每帧 O(N²) 全库克隆与重复分组。
 func (a *AppController) resolveTrialTargetItem(rule core.AIFeatureRule) (*core.AssetItem, bool) {
-	if a.store == nil {
+	if a.store == nil || a.store.ItemCount() == 0 {
+		a.settingsTrialCacheKey = ""
+		a.settingsTrialCachedItem = nil
+		a.settingsTrialCachedInScope = false
 		return nil, false
 	}
 	libRoot := ""
 	if a.store.CurrentLocation != nil {
 		libRoot = a.store.CurrentLocation.RootPath
 	}
-	checkScope := func(it core.AssetItem) bool {
-		if grp, ok := a.store.GroupForItem(it.ID); ok {
-			return core.MatchAIRule(rule, grp, libRoot)
-		}
-		return core.MatchAIRule(rule, core.ItemGroup{Key: it.ID, Cover: it, Members: []core.AssetItem{it}}, libRoot)
+	selectedID := ""
+	if a.view != nil {
+		selectedID = a.view.SelectedItemID
 	}
-	if a.settingsTrialTargetID != "" {
-		if it, ok := a.store.ItemByID(a.settingsTrialTargetID); ok {
+	cacheKey := fmt.Sprintf("%d|%d|%s|%s|%s|%s|%s|%s|%s|%s",
+		a.store.ItemCount(),
+		a.settingsTrialCacheBump,
+		libRoot,
+		selectedID,
+		a.settingsTrialTargetID,
+		rule.Scope.LibraryRoot,
+		rule.Scope.Area,
+		strings.Join(rule.Scope.Platforms, ","),
+		strings.Join(rule.Scope.Kinds, ","),
+		strings.Join(rule.Scope.Tags, ","),
+	)
+	if a.settingsTrialCacheKey == cacheKey {
+		if a.settingsTrialCachedItem == nil {
+			return nil, false
+		}
+		cp := *a.settingsTrialCachedItem
+		return &cp, a.settingsTrialCachedInScope
+	}
+
+	var resolved *core.AssetItem
+	inScope := false
+
+	// 1. 显式指定或主窗选中：最多查 1 次组卡，不扫全库
+	for _, candidateID := range []string{a.settingsTrialTargetID, selectedID} {
+		if candidateID == "" {
+			continue
+		}
+		if grp, ok := a.store.GroupForItem(candidateID); ok {
+			cp := grp.Cover
+			resolved = &cp
+			inScope = core.MatchAIRule(rule, grp, libRoot)
+			break
+		}
+		if it, ok := a.store.ItemByID(candidateID); ok {
 			cp := it
-			return &cp, checkScope(it)
+			resolved = &cp
+			inScope = core.MatchAIRule(rule, core.ItemGroup{Key: it.ID, Cover: it, Members: []core.AssetItem{it}}, libRoot)
+			break
 		}
 	}
-	if a.view != nil && a.view.SelectedItemID != "" {
-		if it, ok := a.store.ItemByID(a.view.SelectedItemID); ok {
-			cp := it
-			return &cp, checkScope(it)
+
+	// 2. 未指定目标时：全库只执行一次 GroupItems，线性扫描（O(N) 而非 O(N²)）
+	if resolved == nil {
+		groups := core.GroupItems(a.store.Items())
+		if len(groups) > 0 {
+			for _, grp := range groups {
+				if core.MatchAIRule(rule, grp, libRoot) {
+					cp := grp.Cover
+					resolved = &cp
+					inScope = true
+					break
+				}
+			}
+			if resolved == nil {
+				cp := groups[0].Cover
+				resolved = &cp
+				inScope = false
+			}
 		}
 	}
-	items := a.store.Items()
-	if len(items) == 0 {
-		return nil, false
+
+	a.settingsTrialCacheKey = cacheKey
+	if resolved != nil {
+		cp := *resolved
+		a.settingsTrialCachedItem = &cp
+	} else {
+		a.settingsTrialCachedItem = nil
 	}
-	for _, it := range items {
-		if checkScope(it) {
-			cp := it
-			return &cp, true
-		}
-	}
-	cp := items[0]
-	return &cp, false
+	a.settingsTrialCachedInScope = inScope
+	return resolved, inScope
 }
 
 func (a *AppController) cycleTrialTargetItem() {

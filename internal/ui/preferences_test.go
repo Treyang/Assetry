@@ -215,3 +215,53 @@ func TestPreferencesCorruptProtectionAndDebounceFlush(t *testing.T) {
 	isolated.schedulePreferencesSave()
 	isolated.flushPreferences()
 }
+
+// TestPreferencesDebounceDoesNotOverwriteLiveInputAndIsRaceFree 覆盖审查 B1：
+// 300ms 去抖落盘在后台协程只写主线程抓好的快照，绝不回写覆盖正在编辑的 a.prefs
+// （末尾空格不会被吃掉、清空重输不会被系统名填回），并在 -race 下零数据竞争。
+func TestPreferencesDebounceDoesNotOverwriteLiveInputAndIsRaceFree(t *testing.T) {
+	oldDelay := prefsDebounceDelay
+	prefsDebounceDelay = 15 * time.Millisecond
+	t.Cleanup(func() { prefsDebounceDelay = oldDelay })
+
+	prefsPath := filepath.Join(t.TempDir(), "assetry", "preferences.json")
+	ctrl, _ := newUITestController(t)
+	ctrl.setPreferencesPath(prefsPath)
+	_ = ctrl.loadPreferencesFromPath()
+
+	// 1. 输入末尾空格并等待去抖落盘：内存保留 "Tree "，磁盘落规范化的 "Tree"
+	ctrl.prefs.Account.DisplayName = "Tree "
+	ctrl.schedulePreferencesSave()
+	time.Sleep(50 * time.Millisecond)
+
+	if ctrl.prefs.Account.DisplayName != "Tree " {
+		t.Fatalf("去抖保存绝不能回写吃掉正在输入的末尾空格: got=%q", ctrl.prefs.Account.DisplayName)
+	}
+	disk1, err := LoadPreferences(prefsPath)
+	if err != nil {
+		t.Fatalf("读取去抖落盘偏好失败: %v", err)
+	}
+	if disk1.Account.DisplayName != "Tree" {
+		t.Fatalf("磁盘偏好应为规范化后的值: got=%q", disk1.Account.DisplayName)
+	}
+
+	// 2. 清空显示名准备重输并停顿超过去抖时间，期间模拟继续编辑，验证 -race 零竞争且不被回填系统名
+	ctrl.prefs.Account.DisplayName = ""
+	ctrl.schedulePreferencesSave()
+	time.Sleep(5 * time.Millisecond)
+	ctrl.prefs.Account.DisplayName = "秋"
+	ctrl.schedulePreferencesSave()
+	time.Sleep(50 * time.Millisecond)
+
+	if ctrl.prefs.Account.DisplayName != "秋" {
+		t.Fatalf("清空重输期间绝不能被后台保存覆盖: got=%q", ctrl.prefs.Account.DisplayName)
+	}
+	disk2, err := LoadPreferences(prefsPath)
+	if err != nil {
+		t.Fatalf("二次读取偏好失败: %v", err)
+	}
+	if disk2.Account.DisplayName != "秋" {
+		t.Fatalf("最终磁盘偏好应保存最新输入: got=%q", disk2.Account.DisplayName)
+	}
+	ctrl.flushPreferences()
+}

@@ -59,7 +59,9 @@ func (a *AppController) openSettingsWindow(section SettingsSectionKind) {
 	a.isSettingsWinOpen = true
 	a.isAccountMenuOpen = false
 	if a.view.SettingsSection == SettingsSectionModels {
+		a.refreshSettingsModelDiskSnapshot()
 		a.syncSettingsModelDrafts(false)
+		a.settingsTrialCacheBump++
 	}
 	if a.view.SettingsSection == SettingsSectionAppearance {
 		a.syncAppearanceDrafts()
@@ -73,6 +75,15 @@ func (a *AppController) openSettingsWindow(section SettingsSectionKind) {
 	a.invalidateAll()
 }
 
+// resetSensitiveSettingsState 在隐藏设置窗或离开模型设置分区时立即收起明文 Key 展开态；
+// 若窗口关闭且当前无未保存修改，同时退出 Key 编辑态（保留切换分区时的密码框编辑态以免打断用户输入）。
+func (a *AppController) resetSensitiveSettingsState(windowHidden bool) {
+	a.settingsAIShowKey = false
+	if windowHidden && !a.settingsModelDirty && !a.isSettingsModelDraftModified() {
+		a.settingsAIEditingKey = false
+	}
+}
+
 // renderSettingsWindowView 渲染独立原生设置窗口（880×620 默认、760×500 最小，左栏 4 分区 + 右栏滚动详情）。
 func (a *AppController) renderSettingsWindowView(c *ui.Context) {
 	a.ensurePrefs()
@@ -80,6 +91,7 @@ func (a *AppController) renderSettingsWindowView(c *ui.Context) {
 
 	if c.Shortcut(0, ui.KeyEscape) && !c.FocusTakesText() {
 		a.isSettingsWinOpen = false
+		a.resetSensitiveSettingsState(true)
 		if a.settingsWin != nil {
 			a.settingsWin.Hide()
 		}
@@ -125,9 +137,15 @@ func (a *AppController) renderSettingsWindowView(c *ui.Context) {
 					row.Background(ColorSoft)
 				}
 				if row.Clicked() {
+					prevSec := a.view.SettingsSection
 					a.view.SettingsSection = sec.Kind
+					if prevSec == SettingsSectionModels && sec.Kind != SettingsSectionModels {
+						a.resetSensitiveSettingsState(false)
+					}
 					if sec.Kind == SettingsSectionModels {
+						a.refreshSettingsModelDiskSnapshot()
 						a.syncSettingsModelDrafts(false)
+						a.settingsTrialCacheBump++
 					} else if sec.Kind == SettingsSectionAppearance {
 						a.syncAppearanceDrafts()
 						a.prefetchSystemFonts()
@@ -157,8 +175,8 @@ func (a *AppController) renderSettingsWindowView(c *ui.Context) {
 			ui.Scroll(c.Key("settings-scroll-" + string(active.Kind))).Grow(1).MinWidth(0).FillWidth().Children(func() {
 				ui.Column(c).FillWidth().Padding(6, 24, 24, 24).AlignItems(ui.Start).Children(func() {
 					ui.Column(c).FillWidth().MaxWidth(640).Gap(14).Children(func() {
-						if a.prefsLoadErr != "" {
-							a.renderSettingsWarnBox(c, "settings-prefs-corrupt-warn", a.prefsLoadErr)
+						if loadErr := a.preferencesLoadError(); loadErr != "" {
+							a.renderSettingsWarnBox(c, "settings-prefs-corrupt-warn", loadErr)
 						}
 						active.Render(a, c)
 					})

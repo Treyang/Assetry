@@ -89,6 +89,8 @@ func (s *LibraryStore) FetchAIModels(ctx context.Context, provider AIProvider) (
 		return nil, err
 	}
 	if strings.TrimSpace(s.aiConfigPath) != "" && strings.TrimSpace(provider.ID) != "" {
+		s.aiConfigMu.Lock()
+		defer s.aiConfigMu.Unlock()
 		state, inspectErr := inspectAIConfigFile(s.aiConfigPath)
 		if inspectErr != nil {
 			return nil, inspectErr

@@ -267,7 +267,10 @@ func (s *LibraryStore) UpdateAISettings(settings AISettings) error {
 	if s == nil || strings.TrimSpace(s.aiConfigPath) == "" {
 		return errAIConfigPathUnset
 	}
-	if err := SaveAISettings(s.aiConfigPath, settings); err != nil {
+	s.aiConfigMu.Lock()
+	err := SaveAISettings(s.aiConfigPath, settings)
+	s.aiConfigMu.Unlock()
+	if err != nil {
 		return err
 	}
 	s.invalidateAISummaryGeneration()

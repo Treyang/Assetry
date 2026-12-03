@@ -49,6 +49,7 @@ var (
 	ColorNotchTeal    = ColorNotchAccent // 兼容旧引用，统一指向暖陶土强调色
 	ColorNotchGreen   = ui.Hex("#779079")
 	ColorNotchAmber   = ui.Hex("#C98A3A")
+	ColorNotchWarn    = ui.Hex("#B86E1A")
 	ColorNotchWhite   = ui.Hex("#F8F5ED")
 	ColorNotchMuted   = ui.Hex("#AAA69C")
 
