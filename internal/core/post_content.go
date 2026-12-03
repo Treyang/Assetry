@@ -444,10 +444,13 @@ func firstGroupOCRLine(group ItemGroup) string {
 	return ""
 }
 
-// DisplayTitleForGroup 返回组卡的展示标题：非 X 帖子直接用封面标题；
-// X 帖子若封面标题非空且不是旧版机器生成的无信息量标题（说明已是新摘要或用户手改过），直接用它；
-// 否则调用 SummarizeXPostTitle 现算一个摘要标题。
+// DisplayTitleForGroup 返回组卡的展示标题：用户手改过的标题（TitleLocked）永远原样返回；
+// 非 X 帖子直接用封面标题；X 帖子若封面标题非空且不是旧版机器生成的无信息量标题
+// （说明已是新摘要或用户手改过），直接用它；否则调用 SummarizeXPostTitle 现算一个摘要标题。
 func DisplayTitleForGroup(group ItemGroup) string {
+	if group.Cover.TitleLocked {
+		return group.Cover.Title
+	}
 	if !IsXPostGroup(group) {
 		return group.Cover.Title
 	}

@@ -511,7 +511,8 @@ func itemDBID(item AssetItem) int64 {
 	return id
 }
 
-// externalMetaFacts 是 external_meta 里与媒体口径、X 帖子内容相关的字段子集（V2 列，零结构变更）。
+// externalMetaFacts 是 external_meta 里与媒体口径、X 帖子内容、视频封面、AI 标题相关的字段子集
+// （V2 列，零结构变更）。
 type externalMetaFacts struct {
 	MediaIndex   *int                     `json:"media_index"`
 	MediaType    string                   `json:"media_type"`
@@ -522,6 +523,18 @@ type externalMetaFacts struct {
 	CreatedAt    string                   `json:"created_at"`
 	AltText      string                   `json:"alt_text"`
 	QuotedTweet  *externalQuotedMetaFacts `json:"quoted_tweet"`
+	// PosterURL 是视频帖 / 动图帖的轻封面图地址；旧版扩展也可能只把它放在 media_items[0]。
+	PosterURL string `json:"poster_url"`
+	// 以下四个字段承载「手改标题锁定」与 AI 标题摘要状态（零迁移，全部落在已有 JSON 列里）。
+	TitleLocked   bool   `json:"title_locked"`
+	AITitleStatus string `json:"ai_title_status"`
+	AITitleModel  string `json:"ai_title_model"`
+	AITitleError  string `json:"ai_title_error"`
+}
+
+// externalMediaPoster 是 media_items 里单条媒体的封面字段子集。
+type externalMediaPoster struct {
+	PosterURL string `json:"poster_url"`
 }
 
 // externalQuotedMetaFacts 是 external_meta.quoted_tweet 的字段子集。
@@ -546,14 +559,19 @@ func externalContentFacts(metaJSON string) externalMetaFacts {
 	return facts
 }
 
-// attachExternalContentFacts 把 externalContentFacts 解析出的字段回填到 AssetItem 的只读事实列。
-func attachExternalContentFacts(item *AssetItem, metaJSON string) {
+// attachExternalMetaFacts 把 externalMetaFacts 解析出的字段回填到 AssetItem 的只读事实列。
+func attachExternalMetaFacts(item *AssetItem, metaJSON string) {
 	facts := externalContentFacts(metaJSON)
 	item.ExternalAuthorName = facts.AuthorName
 	item.ExternalAuthorHandle = facts.AuthorHandle
 	item.ExternalPostText = facts.Text
 	item.ExternalPublishedAt = facts.CreatedAt
 	item.ExternalAltText = facts.AltText
+	item.ExternalPosterURL = externalPosterURL(facts)
+	item.TitleLocked = facts.TitleLocked
+	item.AITitleStatus = strings.TrimSpace(facts.AITitleStatus)
+	item.AITitleModel = strings.TrimSpace(facts.AITitleModel)
+	item.AITitleError = strings.TrimSpace(facts.AITitleError)
 	if facts.QuotedTweet == nil {
 		return
 	}
@@ -564,6 +582,34 @@ func attachExternalContentFacts(item *AssetItem, metaJSON string) {
 	item.ExternalQuotedAuthor = quotedAuthor
 	item.ExternalQuotedText = facts.QuotedTweet.Text
 	item.ExternalQuotedURL = facts.QuotedTweet.URL
+}
+
+// externalPosterURL 取视频帖 / 动图帖的轻封面图地址：优先顶层 poster_url，
+// 缺失时回退 media_items 里首个带 poster_url 的媒体。
+func externalPosterURL(facts externalMetaFacts) string {
+	if poster := strings.TrimSpace(facts.PosterURL); poster != "" {
+		return poster
+	}
+	for _, raw := range facts.MediaItems {
+		var one externalMediaPoster
+		if err := json.Unmarshal(raw, &one); err != nil {
+			continue
+		}
+		if poster := strings.TrimSpace(one.PosterURL); poster != "" {
+			return poster
+		}
+	}
+	return ""
+}
+
+// firstMediaPosterURL 从同步请求的媒体明细里取首个非空封面地址（视频帖 / 动图帖入库时判断是否需要排队拉封面）。
+func firstMediaPosterURL(items []ExternalMediaItem) string {
+	for _, item := range items {
+		if poster := strings.TrimSpace(item.PosterURL); poster != "" {
+			return poster
+		}
+	}
+	return ""
 }
 
 // externalMediaFacts 从 external_id 与 external_meta 解析组卡需要的媒体事实：
@@ -640,7 +686,7 @@ WHERE external_id IS NOT NULL OR external_meta IS NOT NULL`)
 		metaJSON, _ := row[2].(string)
 		items[target].ExternalID = externalID
 		items[target].MediaIndex, items[target].HasExternalVideo = externalMediaFacts(externalID, metaJSON)
-		attachExternalContentFacts(&items[target], metaJSON)
+		attachExternalMetaFacts(&items[target], metaJSON)
 	}
 	return nil
 }
