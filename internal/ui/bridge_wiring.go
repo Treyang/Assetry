@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"assetry/internal/core"
 	"assetry/internal/core/bridge"
+	"assetry/internal/core/ingest"
 
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
@@ -19,13 +19,13 @@ import (
 // bridgeIngestHooks 仅供单测注入两段式桥接替身，生产环境恒为 nil 并直连 core 契约函数。
 type bridgeIngestHooks struct {
 	ingestClipContext  func(ctx context.Context, in model.ExternalClipInput) (model.AssetItem, error)
-	beginImageTicket   func(ctx context.Context) (*core.IngestTicket, error)
-	prepareImage       func(ctx context.Context, ticket *core.IngestTicket, in model.ExternalClipInput) (*core.PreparedIngest, error)
-	commitImage        func(ctx context.Context, prep *core.PreparedIngest) (model.AssetItem, error)
-	discardPrepared    func(prep *core.PreparedIngest) error
+	beginImageTicket   func(ctx context.Context) (*ingest.IngestTicket, error)
+	prepareImage       func(ctx context.Context, ticket *ingest.IngestTicket, in model.ExternalClipInput) (*ingest.PreparedIngest, error)
+	commitImage        func(ctx context.Context, prep *ingest.PreparedIngest) (model.AssetItem, error)
+	discardPrepared    func(prep *ingest.PreparedIngest) error
 	lookupExternal     func(ctx context.Context, source string, externalIDs []string) (map[string]model.ExternalExistingState, error)
-	prepareSyncImage   func(ctx context.Context, ticket *core.IngestTicket, item model.ExternalSyncItem) (*core.PreparedIngest, error)
-	syncOneBookmark    func(ctx context.Context, batch model.ExternalSyncBatch, item model.ExternalSyncItem, prep *core.PreparedIngest) (string, error)
+	prepareSyncImage   func(ctx context.Context, ticket *ingest.IngestTicket, item model.ExternalSyncItem) (*ingest.PreparedIngest, error)
+	syncOneBookmark    func(ctx context.Context, batch model.ExternalSyncBatch, item model.ExternalSyncItem, prep *ingest.PreparedIngest) (string, error)
 	onAfterBridgeWrite func()
 }
 
@@ -440,35 +440,35 @@ func (b *bridgeBackend) ingestExternalClipContext(ctx context.Context, in model.
 	return b.ctrl.store.IngestExternalClipContext(ctx, in)
 }
 
-func (b *bridgeBackend) beginExternalImageTicket(ctx context.Context) (*core.IngestTicket, error) {
+func (b *bridgeBackend) beginExternalImageTicket(ctx context.Context) (*ingest.IngestTicket, error) {
 	if h := b.ctrl.bridge.ingestHooks; h != nil && h.beginImageTicket != nil {
 		return h.beginImageTicket(ctx)
 	}
 	return b.ctrl.store.BeginExternalImageTicket(ctx)
 }
 
-func (b *bridgeBackend) prepareExternalImage(ctx context.Context, ticket *core.IngestTicket, in model.ExternalClipInput) (*core.PreparedIngest, error) {
+func (b *bridgeBackend) prepareExternalImage(ctx context.Context, ticket *ingest.IngestTicket, in model.ExternalClipInput) (*ingest.PreparedIngest, error) {
 	if h := b.ctrl.bridge.ingestHooks; h != nil && h.prepareImage != nil {
 		return h.prepareImage(ctx, ticket, in)
 	}
-	return core.PrepareExternalImage(ctx, ticket, in)
+	return ingest.PrepareExternalImage(ctx, ticket, in)
 }
 
-func (b *bridgeBackend) commitExternalImage(ctx context.Context, prep *core.PreparedIngest) (model.AssetItem, error) {
+func (b *bridgeBackend) commitExternalImage(ctx context.Context, prep *ingest.PreparedIngest) (model.AssetItem, error) {
 	if h := b.ctrl.bridge.ingestHooks; h != nil && h.commitImage != nil {
 		return h.commitImage(ctx, prep)
 	}
 	return b.ctrl.store.CommitExternalImage(ctx, prep)
 }
 
-func (b *bridgeBackend) discardPreparedIngest(prep *core.PreparedIngest) error {
+func (b *bridgeBackend) discardPreparedIngest(prep *ingest.PreparedIngest) error {
 	if prep == nil {
 		return nil
 	}
 	if h := b.ctrl.bridge.ingestHooks; h != nil && h.discardPrepared != nil {
 		return h.discardPrepared(prep)
 	}
-	return core.DiscardPreparedIngest(prep)
+	return ingest.DiscardPreparedIngest(prep)
 }
 
 func (b *bridgeBackend) lookupExternalRecords(ctx context.Context, source string, externalIDs []string) (map[string]model.ExternalExistingState, error) {
@@ -478,14 +478,14 @@ func (b *bridgeBackend) lookupExternalRecords(ctx context.Context, source string
 	return b.ctrl.store.LookupExternalRecords(ctx, source, externalIDs)
 }
 
-func (b *bridgeBackend) prepareExternalSyncImage(ctx context.Context, ticket *core.IngestTicket, item model.ExternalSyncItem) (*core.PreparedIngest, error) {
+func (b *bridgeBackend) prepareExternalSyncImage(ctx context.Context, ticket *ingest.IngestTicket, item model.ExternalSyncItem) (*ingest.PreparedIngest, error) {
 	if h := b.ctrl.bridge.ingestHooks; h != nil && h.prepareSyncImage != nil {
 		return h.prepareSyncImage(ctx, ticket, item)
 	}
-	return core.PrepareExternalSyncImage(ctx, ticket, item)
+	return ingest.PrepareExternalSyncImage(ctx, ticket, item)
 }
 
-func (b *bridgeBackend) syncOneExternalXBookmark(ctx context.Context, batch model.ExternalSyncBatch, item model.ExternalSyncItem, prep *core.PreparedIngest) (string, error) {
+func (b *bridgeBackend) syncOneExternalXBookmark(ctx context.Context, batch model.ExternalSyncBatch, item model.ExternalSyncItem, prep *ingest.PreparedIngest) (string, error) {
 	if h := b.ctrl.bridge.ingestHooks; h != nil && h.syncOneBookmark != nil {
 		return h.syncOneBookmark(ctx, batch, item, prep)
 	}
@@ -530,7 +530,7 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 	}
 
 	// 阶段 0：主线程只读取票（不调用 call.Guard，不占 started，避免后续写盘阶段超时不可撤销）。
-	var ticket *core.IngestTicket
+	var ticket *ingest.IngestTicket
 	if err := b.ctrl.runBridgeOnMainReadOnly(reqCtx, call, func() error {
 		if b.ctrl.store == nil {
 			return bridge.Errorf(409, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
@@ -690,7 +690,7 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 
 	// 阶段 0：主线程只读拿票与批量去重查询（不调用外层 call.Guard）。
 	var (
-		ticket      *core.IngestTicket
+		ticket      *ingest.IngestTicket
 		existingMap map[string]model.ExternalExistingState
 	)
 	stage0Err := b.ctrl.runBridgeOnMainReadOnly(batchCtx, nil, func() error {
@@ -748,7 +748,7 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 			continue
 		}
 
-		var prep *core.PreparedIngest
+		var prep *ingest.PreparedIngest
 		state := existingMap[extID]
 		if !state.Exists && strings.EqualFold(strings.TrimSpace(item.Kind), "image") {
 			p, prepErr := b.prepareExternalSyncImage(batchCtx, ticket, item)
@@ -954,7 +954,7 @@ func isFatalBridgeSyncError(err error) bool {
 		return false
 	}
 	// 超时、取消与单条清理残留失败均属于单条结果，绝不能升级成整批致命错误吞掉其余条目计数。
-	if errors.Is(err, core.ErrIngestCanceled) || errors.Is(err, libfs.ErrIngestCleanup) ||
+	if errors.Is(err, ingest.ErrIngestCanceled) || errors.Is(err, libfs.ErrIngestCleanup) ||
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return false
 	}

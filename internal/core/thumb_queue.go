@@ -138,7 +138,7 @@ ORDER BY created_at ASC, id ASC LIMIT 1`,
 		// 链接条目：只有视频帖轻封面图才会进队列；解析不出合法地址就校正为不适用并继续找下一条
 		if claimed.Kind == model.AssetKindLink {
 			posterURL := strings.TrimSpace(claimed.ExternalPosterURL)
-			if _, valid := parseHTTPURL(posterURL); !valid {
+			if _, valid := model.ParseHTTPURL(posterURL); !valid {
 				if err := s.setItemThumbStatus(id, model.OCRStatusNotApplicable); err != nil {
 					return ThumbJob{}, false, fmt.Errorf("校正链接条目 %s 的缩略图状态失败: %w", id, err)
 				}
@@ -444,7 +444,7 @@ func (s *LibraryStore) RunThumbJob(ctx context.Context, job ThumbJob) (ocrhelper
 // runPosterThumbJob 拉取视频帖轻封面图并原子写入 .jpg.tmp：
 // 只写 <库>/.assetry/thumbs/，绝不写 files/，也不碰用户原文件。
 func (s *LibraryStore) runPosterThumbJob(ctx context.Context, job ThumbJob, posterURL string) (ocrhelper.OCRHelperResult, error) {
-	if _, ok := parseHTTPURL(posterURL); !ok {
+	if _, ok := model.ParseHTTPURL(posterURL); !ok {
 		return ocrhelper.OCRHelperResult{}, fmt.Errorf("封面图地址不合法（必须是 http/https）：%s", posterURL)
 	}
 	fetch := s.posterFetcher

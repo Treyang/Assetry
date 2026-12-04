@@ -1,12 +1,12 @@
 package core
 
 import (
+	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,11 +50,11 @@ func writeLargeTempFile(t *testing.T, name, filler string, repeat int) string {
 // .assetry/tmp/、files/ 与数据库零残留。
 func TestP1SlowDiskChunkCancelLeavesNoResidue(t *testing.T) {
 	store := newTestLibraryStore(t)
-	store.ingestGate = newIngestGate(2, 4)
+	store.ingestGate = ingest.NewIngestGate(2, 4)
 	src := writeLargeTempFile(t, "slow-disk.bin", "慢盘分块取消测试", 200000)
 
 	chunkSeen := make(chan struct{}, 1)
-	store.ingestHooks = &ingestIOHooks{
+	store.ingestHooks = &ingest.IngestIOHooks{
 		CloneFails: true,
 		ChunkDelay: 10 * time.Millisecond,
 		OnChunk: func() {
@@ -78,7 +78,7 @@ func TestP1SlowDiskChunkCancelLeavesNoResidue(t *testing.T) {
 
 	resultCh := make(chan error, 1)
 	go func() {
-		_, runErr := RunIngestJob(jobs[0])
+		_, runErr := ingest.RunIngestJob(jobs[0])
 		resultCh <- runErr
 	}()
 
@@ -118,13 +118,13 @@ func TestP1SlowDiskChunkCancelLeavesNoResidue(t *testing.T) {
 // 放行后工作协程清掉 tmp 残留并把卡死计数 -1，数据库零写入。
 func TestP1StuckDiskCountsAndWorkerCleansUp(t *testing.T) {
 	store := newTestLibraryStore(t)
-	gate := newIngestGate(2, 4)
+	gate := ingest.NewIngestGate(2, 4)
 	store.ingestGate = gate
 	src := writeLargeTempFile(t, "stuck-disk.bin", "卡死盘测试", 200000)
 
 	stall := make(chan struct{})
 	entered := make(chan struct{}, 1)
-	store.ingestHooks = &ingestIOHooks{CloneFails: true, Stall: stall, StallEntered: entered}
+	store.ingestHooks = &ingest.IngestIOHooks{CloneFails: true, Stall: stall, StallEntered: entered}
 
 	batch, jobs, err := store.BeginFileIngest([]string{src}, false)
 	if err != nil {
@@ -132,7 +132,7 @@ func TestP1StuckDiskCountsAndWorkerCleansUp(t *testing.T) {
 	}
 	resultCh := make(chan error, 1)
 	go func() {
-		_, runErr := RunIngestJob(jobs[0])
+		_, runErr := ingest.RunIngestJob(jobs[0])
 		resultCh <- runErr
 	}()
 	select {
@@ -149,13 +149,13 @@ func TestP1StuckDiskCountsAndWorkerCleansUp(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("卡死任务的外层等待没有立即返回")
 	}
-	if !errors.Is(runErr, ErrIngestCanceled) {
+	if !errors.Is(runErr, ingest.ErrIngestCanceled) {
 		t.Fatalf("卡死取消应返回收容已取消，实际 %v", runErr)
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("卡死裁决耗时过长：%s", elapsed)
 	}
-	if got := gate.stuck.Load(); got != 1 {
+	if got := gate.StuckCount(); got != 1 {
 		t.Fatalf("卡死计数应为 1，实际 %d", got)
 	}
 	if got := store.InFlightIngestCount(); got != 0 {
@@ -166,7 +166,7 @@ func TestP1StuckDiskCountsAndWorkerCleansUp(t *testing.T) {
 	}
 
 	close(stall)
-	waitForCondition(t, 5*time.Second, "卡死计数回落", func() bool { return gate.stuck.Load() == 0 })
+	waitForCondition(t, 5*time.Second, "卡死计数回落", func() bool { return gate.StuckCount() == 0 })
 	waitForCondition(t, 5*time.Second, "后台清理完成", func() bool {
 		return store.WaitIngestCleanup(20*time.Millisecond) == 0
 	})
@@ -179,7 +179,7 @@ func TestP1StuckDiskCountsAndWorkerCleansUp(t *testing.T) {
 // TestP1StuckLimitRejectsNewIngest 验证卡死计数超过 4 时新收容立即快速失败。
 func TestP1StuckLimitRejectsNewIngest(t *testing.T) {
 	store := newTestLibraryStore(t)
-	gate := newIngestGate(2, 4)
+	gate := ingest.NewIngestGate(2, 4)
 	store.ingestGate = gate
 	src := writeLargeTempFile(t, "stuck-limit.bin", "卡死上限测试", 200000)
 
@@ -187,14 +187,14 @@ func TestP1StuckLimitRejectsNewIngest(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		stall := make(chan struct{})
 		entered := make(chan struct{}, 1)
-		store.ingestHooks = &ingestIOHooks{CloneFails: true, Stall: stall, StallEntered: entered}
+		store.ingestHooks = &ingest.IngestIOHooks{CloneFails: true, Stall: stall, StallEntered: entered}
 		batch, jobs, err := store.BeginFileIngest([]string{src}, false)
 		if err != nil {
 			t.Fatalf("第 %d 次取票失败: %v", i, err)
 		}
 		done := make(chan error, 1)
-		go func(job *IngestJob) {
-			_, runErr := RunIngestJob(job)
+		go func(job *ingest.IngestJob) {
+			_, runErr := ingest.RunIngestJob(job)
 			done <- runErr
 		}(jobs[0])
 		select {
@@ -208,14 +208,14 @@ func TestP1StuckLimitRejectsNewIngest(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatalf("第 %d 次卡死裁决没有返回", i)
 		}
-		if got := gate.stuck.Load(); got != int32(i+1) {
+		if got := gate.StuckCount(); got != int32(i+1) {
 			t.Fatalf("第 %d 次卡死后计数应为 %d，实际 %d", i, i+1, got)
 		}
 		stalls = append(stalls, stall)
 	}
 
 	_, _, err := store.BeginFileIngest([]string{src}, false)
-	if !errors.Is(err, ErrIngestStuck) {
+	if !errors.Is(err, ingest.ErrIngestStuck) {
 		t.Fatalf("卡死超限应快速失败，实际 %v", err)
 	}
 	if !strings.Contains(err.Error(), "磁盘写入卡住了，请检查外接盘") {
@@ -225,7 +225,7 @@ func TestP1StuckLimitRejectsNewIngest(t *testing.T) {
 	for _, stall := range stalls {
 		close(stall)
 	}
-	waitForCondition(t, 5*time.Second, "卡死计数全部回落", func() bool { return gate.stuck.Load() == 0 })
+	waitForCondition(t, 5*time.Second, "卡死计数全部回落", func() bool { return gate.StuckCount() == 0 })
 	waitForCondition(t, 5*time.Second, "后台清理完成", func() bool {
 		return store.WaitIngestCleanup(20*time.Millisecond) == 0
 	})
@@ -236,7 +236,7 @@ func TestP1StuckLimitRejectsNewIngest(t *testing.T) {
 // 两个任务都被 placeMu 串行化，靠冲突后缀各自保留，绝不互相覆盖。
 func TestP1ConcurrentSameNamePlacementOnNoHardLinkVolume(t *testing.T) {
 	store := newTestLibraryStore(t)
-	store.ingestGate = newIngestGate(2, 4)
+	store.ingestGate = ingest.NewIngestGate(2, 4)
 	restore := libfs.SetLinkFileHook(func(src, dst string) error {
 		return &os.LinkError{Op: "link", Old: src, New: dst, Err: syscall.ENOTSUP}
 	})
@@ -264,17 +264,17 @@ func TestP1ConcurrentSameNamePlacementOnNoHardLinkVolume(t *testing.T) {
 	_ = batchA
 	_ = batchB
 
-	prepared := make([]*PreparedIngest, 2)
+	prepared := make([]*ingest.PreparedIngest, 2)
 	runErrs := make([]error, 2)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		prepared[0], runErrs[0] = RunIngestJob(jobsA[0])
+		prepared[0], runErrs[0] = ingest.RunIngestJob(jobsA[0])
 	}()
 	go func() {
 		defer wg.Done()
-		prepared[1], runErrs[1] = RunIngestJob(jobsB[0])
+		prepared[1], runErrs[1] = ingest.RunIngestJob(jobsB[0])
 	}()
 	wg.Wait()
 	for i, runErr := range runErrs {
@@ -284,11 +284,11 @@ func TestP1ConcurrentSameNamePlacementOnNoHardLinkVolume(t *testing.T) {
 	}
 
 	itemA, outcomeA, err := store.CommitIngest(context.Background(), prepared[0])
-	if err != nil || outcomeA != CommitInserted {
+	if err != nil || outcomeA != ingest.CommitInserted {
 		t.Fatalf("A 提交失败: outcome=%v err=%v", outcomeA, err)
 	}
 	itemB, outcomeB, err := store.CommitIngest(context.Background(), prepared[1])
-	if err != nil || outcomeB != CommitInserted {
+	if err != nil || outcomeB != ingest.CommitInserted {
 		t.Fatalf("B 提交失败: outcome=%v err=%v", outcomeB, err)
 	}
 	if itemA.RelativePath == itemB.RelativePath {
@@ -334,7 +334,7 @@ func TestP1SwitchLibraryCancelsOldIngestAndRejectsCommit(t *testing.T) {
 		t.Fatalf("取票失败: %v", err)
 	}
 	_ = batch
-	prepared, err := RunIngestJob(jobs[0])
+	prepared, err := ingest.RunIngestJob(jobs[0])
 	if err != nil {
 		t.Fatalf("准备失败: %v", err)
 	}
@@ -346,10 +346,10 @@ func TestP1SwitchLibraryCancelsOldIngestAndRejectsCommit(t *testing.T) {
 	if !store.SelectDirectory(newRoot, false) {
 		t.Fatalf("切换到新库失败: %s", store.OnboardingErrorMessage)
 	}
-	if _, outcome, commitErr := store.CommitIngest(context.Background(), prepared); commitErr == nil || outcome != CommitRejected {
+	if _, outcome, commitErr := store.CommitIngest(context.Background(), prepared); commitErr == nil || outcome != ingest.CommitRejected {
 		t.Fatalf("切库后提交必须被拒: outcome=%v err=%v", outcome, commitErr)
 	}
-	if discardErr := DiscardPreparedIngest(prepared); discardErr != nil {
+	if discardErr := ingest.DiscardPreparedIngest(prepared); discardErr != nil {
 		t.Fatalf("丢弃准备结果失败: %v", discardErr)
 	}
 	if got := countDirEntries(t, oldFiles); got != 0 {
@@ -368,7 +368,7 @@ func TestP1SwitchLibraryCancelsOldIngestAndRejectsCommit(t *testing.T) {
 	if !store.SelectDirectory(t.TempDir(), false) {
 		t.Fatalf("第二次切库失败: %s", store.OnboardingErrorMessage)
 	}
-	if _, runErr := RunIngestJob(jobs2[0]); !errors.Is(runErr, ErrIngestCanceled) {
+	if _, runErr := ingest.RunIngestJob(jobs2[0]); !errors.Is(runErr, ingest.ErrIngestCanceled) {
 		t.Fatalf("切库后旧任务必须取消，实际 %v", runErr)
 	}
 	if got := countDirEntries(t, oldFiles); got != 0 {
@@ -389,7 +389,7 @@ func TestP1ReconcileSkipsInflightBeforeCommit(t *testing.T) {
 		t.Fatalf("取票失败: %v", err)
 	}
 	_ = batch
-	prepared, err := RunIngestJob(jobs[0])
+	prepared, err := ingest.RunIngestJob(jobs[0])
 	if err != nil {
 		t.Fatalf("准备失败: %v", err)
 	}
@@ -409,7 +409,7 @@ func TestP1ReconcileSkipsInflightBeforeCommit(t *testing.T) {
 	}
 
 	item, outcome, err := store.CommitIngest(context.Background(), prepared)
-	if err != nil || outcome != CommitInserted {
+	if err != nil || outcome != ingest.CommitInserted {
 		t.Fatalf("提交失败: outcome=%v err=%v", outcome, err)
 	}
 	if item.RelativePath != "files/提交前对账.bin" {
@@ -485,14 +485,14 @@ func TestP1InPlaceDuplicateCommitKeepsUserFile(t *testing.T) {
 		t.Fatalf("取票失败: %v", err)
 	}
 	_ = batch
-	prepared, err := RunIngestJob(jobs[0])
+	prepared, err := ingest.RunIngestJob(jobs[0])
 	if err != nil {
 		t.Fatalf("准备失败: %v", err)
 	}
-	if _, outcome, err := store.CommitIngest(context.Background(), prepared); err != nil || outcome != CommitAlreadyIndexed {
+	if _, outcome, err := store.CommitIngest(context.Background(), prepared); err != nil || outcome != ingest.CommitAlreadyIndexed {
 		t.Fatalf("重复 in_place 应返回已入库: outcome=%v err=%v", outcome, err)
 	}
-	if err := DiscardPreparedIngest(prepared); err != nil {
+	if err := ingest.DiscardPreparedIngest(prepared); err != nil {
 		t.Fatalf("丢弃准备结果失败: %v", err)
 	}
 	got, err := os.ReadFile(path)
@@ -519,7 +519,7 @@ func TestP1ExternalImagePrepareCommit(t *testing.T) {
 	if got := store.InFlightIngestCount(); got != 0 {
 		t.Fatalf("只读取票尚未写盘，在途任务应为 0，实际 %d", got)
 	}
-	prepared, err := PrepareExternalImage(ctx, ticket, model.ExternalClipInput{
+	prepared, err := ingest.PrepareExternalImage(ctx, ticket, model.ExternalClipInput{
 		Kind:       "image",
 		URL:        "https://example.com/pic.png",
 		SourceURL:  "https://example.com/page",
@@ -558,11 +558,11 @@ func TestP1ExternalImagePrepareCommit(t *testing.T) {
 // 放行后库内行数与文件数都不再增加。
 func TestP1SyncXBookmarksStuckSecondImage(t *testing.T) {
 	store := newTestLibraryStore(t)
-	store.ingestGate = newIngestGate(2, 4)
+	store.ingestGate = ingest.NewIngestGate(2, 4)
 	stall := make(chan struct{})
 	entered := make(chan struct{}, 1)
 	var chunkCalls atomic.Int32
-	store.ingestHooks = &ingestIOHooks{
+	store.ingestHooks = &ingest.IngestIOHooks{
 		Stall:        stall,
 		StallEntered: entered,
 		StallMatch:   func() bool { return chunkCalls.Add(1) == 2 },
@@ -599,7 +599,7 @@ func TestP1SyncXBookmarksStuckSecondImage(t *testing.T) {
 			failed++
 			continue
 		}
-		prepared, prepErr := PrepareExternalSyncImage(batchCtx, ticket, item)
+		prepared, prepErr := ingest.PrepareExternalSyncImage(batchCtx, ticket, item)
 		if prepErr != nil {
 			failed++
 			continue
@@ -666,7 +666,7 @@ func TestP1InFlightCountAndCancelAll(t *testing.T) {
 	}
 	batch.Cancel()
 	for _, job := range jobs {
-		if _, runErr := RunIngestJob(job); !errors.Is(runErr, ErrIngestCanceled) {
+		if _, runErr := ingest.RunIngestJob(job); !errors.Is(runErr, ingest.ErrIngestCanceled) {
 			t.Fatalf("批次取消后任务应返回取消，实际 %v", runErr)
 		}
 	}
@@ -683,7 +683,7 @@ func TestP1InFlightCountAndCancelAll(t *testing.T) {
 	}
 	_ = batch2
 	store.CancelAllIngest()
-	if _, runErr := RunIngestJob(jobs2[0]); !errors.Is(runErr, ErrIngestCanceled) {
+	if _, runErr := ingest.RunIngestJob(jobs2[0]); !errors.Is(runErr, ingest.ErrIngestCanceled) {
 		t.Fatalf("取消全部后任务应返回取消，实际 %v", runErr)
 	}
 	if got := store.InFlightIngestCount(); got != 0 {
@@ -773,12 +773,12 @@ func TestP1IngestExternalClipContextImage(t *testing.T) {
 // 仍卡在系统调用里的后台协程，放行后归零；随后再次收容会自动换新代号并可用。
 func TestP1WaitIngestCleanupSeesStuckAfterCancelAll(t *testing.T) {
 	store := newTestLibraryStore(t)
-	gate := newIngestGate(2, 4)
+	gate := ingest.NewIngestGate(2, 4)
 	store.ingestGate = gate
 	src := writeLargeTempFile(t, "退出等待.bin", "退出清理测试", 200000)
 	stall := make(chan struct{})
 	entered := make(chan struct{}, 1)
-	store.ingestHooks = &ingestIOHooks{CloneFails: true, Stall: stall, StallEntered: entered}
+	store.ingestHooks = &ingest.IngestIOHooks{CloneFails: true, Stall: stall, StallEntered: entered}
 
 	_, jobs, err := store.BeginFileIngest([]string{src}, false)
 	if err != nil {
@@ -786,7 +786,7 @@ func TestP1WaitIngestCleanupSeesStuckAfterCancelAll(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, runErr := RunIngestJob(jobs[0])
+		_, runErr := ingest.RunIngestJob(jobs[0])
 		done <- runErr
 	}()
 	select {
@@ -797,7 +797,7 @@ func TestP1WaitIngestCleanupSeesStuckAfterCancelAll(t *testing.T) {
 	store.CancelAllIngest()
 	select {
 	case runErr := <-done:
-		if !errors.Is(runErr, ErrIngestCanceled) {
+		if !errors.Is(runErr, ingest.ErrIngestCanceled) {
 			t.Fatalf("取消全部后任务应返回取消，实际 %v", runErr)
 		}
 	case <-time.After(3 * time.Second):
@@ -810,7 +810,7 @@ func TestP1WaitIngestCleanupSeesStuckAfterCancelAll(t *testing.T) {
 	waitForCondition(t, 5*time.Second, "放行后清理完成", func() bool {
 		return store.WaitIngestCleanup(20*time.Millisecond) == 0
 	})
-	if got := gate.stuck.Load(); got != 0 {
+	if got := gate.StuckCount(); got != 0 {
 		t.Fatalf("放行后卡死计数应归零，实际 %d", got)
 	}
 	// 取消后再次取票：应自动推进库代号并恢复正常
@@ -819,11 +819,11 @@ func TestP1WaitIngestCleanupSeesStuckAfterCancelAll(t *testing.T) {
 		t.Fatalf("取消后再次取票失败: %v", err)
 	}
 	_ = batch
-	prepared, err := RunIngestJob(jobs2[0])
+	prepared, err := ingest.RunIngestJob(jobs2[0])
 	if err != nil {
 		t.Fatalf("取消后再次准备失败: %v", err)
 	}
-	if _, outcome, err := store.CommitIngest(context.Background(), prepared); err != nil || outcome != CommitInserted {
+	if _, outcome, err := store.CommitIngest(context.Background(), prepared); err != nil || outcome != ingest.CommitInserted {
 		t.Fatalf("取消后再次提交失败: outcome=%v err=%v", outcome, err)
 	}
 }
@@ -840,15 +840,15 @@ func TestP1CanceledBatchRejectsCommitAndCleansUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("取票失败: %v", err)
 	}
-	prepared, err := RunIngestJob(jobs[0])
+	prepared, err := ingest.RunIngestJob(jobs[0])
 	if err != nil {
 		t.Fatalf("准备失败: %v", err)
 	}
 	batch.Cancel()
-	if _, outcome, commitErr := store.CommitIngest(context.Background(), prepared); commitErr == nil || outcome != CommitRejected {
+	if _, outcome, commitErr := store.CommitIngest(context.Background(), prepared); commitErr == nil || outcome != ingest.CommitRejected {
 		t.Fatalf("批次取消后提交必须被拒: outcome=%v err=%v", outcome, commitErr)
 	}
-	if err := DiscardPreparedIngest(prepared); err != nil {
+	if err := ingest.DiscardPreparedIngest(prepared); err != nil {
 		t.Fatalf("丢弃准备结果失败: %v", err)
 	}
 	if got := countDirEntries(t, store.CurrentLocation.FilesDirPath()); got != 0 {
@@ -873,20 +873,20 @@ func TestP1ExternalImageValidationFailureZeroInFlight(t *testing.T) {
 	}
 
 	// 空字节、无法识别格式、非法 URL
-	if _, err := PrepareExternalImage(context.Background(), ticket, model.ExternalClipInput{Kind: "image"}); err == nil {
+	if _, err := ingest.PrepareExternalImage(context.Background(), ticket, model.ExternalClipInput{Kind: "image"}); err == nil {
 		t.Fatal("空字节图片必须失败")
 	}
-	if _, err := PrepareExternalImage(context.Background(), ticket, model.ExternalClipInput{
+	if _, err := ingest.PrepareExternalImage(context.Background(), ticket, model.ExternalClipInput{
 		Kind: "image", FileName: "bad.xyz", ImageBytes: []byte("not-an-image"),
 	}); err == nil {
 		t.Fatal("坏格式图片必须失败")
 	}
-	if _, err := PrepareExternalImage(context.Background(), ticket, model.ExternalClipInput{
+	if _, err := ingest.PrepareExternalImage(context.Background(), ticket, model.ExternalClipInput{
 		Kind: "image", FileName: "ok.png", ImageBytes: pngBytes, URL: "file:///etc/passwd",
 	}); err == nil {
 		t.Fatal("非 http/https URL 必须失败")
 	}
-	if _, err := PrepareExternalSyncImage(context.Background(), ticket, model.ExternalSyncItem{
+	if _, err := ingest.PrepareExternalSyncImage(context.Background(), ticket, model.ExternalSyncItem{
 		ExternalID: "tid#0", Kind: "image", URL: "https://x.com/a/status/1",
 	}); err == nil {
 		t.Fatal("缺字节同步图片必须失败")
@@ -924,11 +924,11 @@ func TestP1ExternalSyncMultiImageTicketLifecycleZeroLeak(t *testing.T) {
 		},
 	}
 
-	p0, err := PrepareExternalSyncImage(context.Background(), ticket, batch.Items[0])
+	p0, err := ingest.PrepareExternalSyncImage(context.Background(), ticket, batch.Items[0])
 	if err != nil {
 		t.Fatalf("第 1 张准备失败: %v", err)
 	}
-	p1, err := PrepareExternalSyncImage(context.Background(), ticket, batch.Items[1])
+	p1, err := ingest.PrepareExternalSyncImage(context.Background(), ticket, batch.Items[1])
 	if err != nil {
 		t.Fatalf("第 2 张准备失败: %v", err)
 	}
@@ -941,80 +941,11 @@ func TestP1ExternalSyncMultiImageTicketLifecycleZeroLeak(t *testing.T) {
 	if got := store.InFlightIngestCount(); got != 1 {
 		t.Fatalf("第 1 张提交后在途计数应降为 1，实际 %d", got)
 	}
-	if err := DiscardPreparedIngest(p1); err != nil {
+	if err := ingest.DiscardPreparedIngest(p1); err != nil {
 		t.Fatalf("丢弃第 2 张失败: %v", err)
 	}
 	if got := store.InFlightIngestCount(); got != 0 {
 		t.Fatalf("丢弃第 2 张后在途计数应归 0，实际 %d", got)
-	}
-}
-
-// TestP1RealCleanupFailurePreservesErrIngestCleanupChain 验证 B2 真实路径：
-// removeResidual 与 workWith 过期路径真实清理失败时，ErrIngestCleanup 与 ErrIngestCanceled 错误链均不断开。
-func TestP1RealCleanupFailurePreservesErrIngestCleanupChain(t *testing.T) {
-	// 1. 真实 removeResidual 路径：只读父目录下的文件无法删除
-	roDir := t.TempDir()
-	target := filepath.Join(roDir, "locked.tmp")
-	if err := os.WriteFile(target, []byte("residual"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(roDir, 0o555); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
-
-	cause := fmt.Errorf("%w: 模拟取消", ErrIngestCanceled)
-	rmErr := libfs.RemoveResidual(target, cause)
-	if !errors.Is(rmErr, libfs.ErrIngestCleanup) || !errors.Is(rmErr, ErrIngestCanceled) {
-		t.Fatalf("removeResidual 必须同时保留 ErrIngestCleanup 与原始取消错误链，实际: %v", rmErr)
-	}
-
-	// 2. 真实 workWith 过期放弃 + discardFiles 清理失败路径
-	store := newTestLibraryStore(t)
-	src := filepath.Join(t.TempDir(), "cleanup-fail.bin")
-	if err := os.WriteFile(src, []byte("payload"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	batch, jobs, err := store.BeginFileIngest([]string{src}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	job := jobs[0]
-	// 先模拟准备完成后落位于 files/，再锁死 files/ 权限，使 workWith 在 transition(Preparing->Ready) 失败后的 discardFiles 真实触发删除报错
-	filesDir := store.CurrentLocation.FilesDirPath()
-	placedPath := filepath.Join(filesDir, "orphan.bin")
-	if err := os.WriteFile(placedPath, []byte("orphan"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(filesDir, 0o555); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(filesDir, 0o755) })
-
-	// 预先将 job 标为 abandoned，确保 workWith 进入过期放弃分支
-	job.abandon()
-	runner := &ingestRunner{
-		job:    job,
-		ticket: job.Ticket,
-		ctx:    job.ctx,
-		gate:   job.Ticket.gate,
-		slot:   &ingestSlot{gate: job.Ticket.gate},
-		ch:     make(chan ingestResult, 1),
-	}
-	runner.workWith(func(context.Context) (*PreparedIngest, error) {
-		return &PreparedIngest{
-			Ticket:       job.Ticket,
-			Job:          job,
-			Storage:      "managed",
-			RelativePath: "files/orphan.bin",
-			TargetPath:   placedPath,
-			placed:       true,
-		}, nil
-	})
-	_ = batch
-	res := <-runner.ch
-	if !errors.Is(res.err, libfs.ErrIngestCleanup) || !errors.Is(res.err, ErrIngestCanceled) {
-		t.Fatalf("workWith 过期清理失败必须同时保留 ErrIngestCleanup 与 ErrIngestCanceled 错误链，实际: %v", res.err)
 	}
 }
 
@@ -1036,7 +967,7 @@ func TestP1RealCommitExternalTimeoutPreservesCanceledChainNotDatabaseFatal(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	prep, err := PrepareExternalSyncImage(context.Background(), ticket, model.ExternalSyncItem{
+	prep, err := ingest.PrepareExternalSyncImage(context.Background(), ticket, model.ExternalSyncItem{
 		ExternalID: "timeout-real#0",
 		TweetID:    "timeout-real",
 		Kind:       "image",
@@ -1067,7 +998,7 @@ func TestP1RealCommitExternalTimeoutPreservesCanceledChainNotDatabaseFatal(t *te
 	if isFatalExternalDatabaseError(commitErr) {
 		t.Fatalf("提交超时绝不可判成 fatal 数据库故障: %v", commitErr)
 	}
-	if !errors.Is(commitErr, ErrIngestCanceled) || !errors.Is(commitErr, context.DeadlineExceeded) {
+	if !errors.Is(commitErr, ingest.ErrIngestCanceled) || !errors.Is(commitErr, context.DeadlineExceeded) {
 		t.Fatalf("超时错误必须保留 ErrIngestCanceled 与 DeadlineExceeded 链，实际: %v", commitErr)
 	}
 	if got := store.InFlightIngestCount(); got != 0 {

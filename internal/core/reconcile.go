@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"assetry/internal/core/schema"
@@ -141,7 +142,7 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 			// 重新出现：清除缺失标记，内容确实变了才重排 OCR/缩略图
 			plan := rowSync{row: row, disk: disk, restored: true, requeue: rowContentChanged(row, disk)}
 			if plan.requeue {
-				body, err := readBodyForKind(row.kind, disk.absPath)
+				body, err := ingest.ReadBodyForKind(row.kind, disk.absPath)
 				if err != nil {
 					return result, fmt.Errorf("条目「%s」内容已变化但正文读取失败，本次对账已中止（未覆盖旧索引）: %w", row.name, err)
 				}
@@ -150,7 +151,7 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 			plans = append(plans, plan)
 		case rowContentChanged(row, disk):
 			// size/mtime（或同路径 inode）变化：刷新字段并重排 OCR/缩略图
-			body, err := readBodyForKind(row.kind, disk.absPath)
+			body, err := ingest.ReadBodyForKind(row.kind, disk.absPath)
 			if err != nil {
 				return result, fmt.Errorf("条目「%s」内容已变化但正文读取失败，本次对账已中止（未覆盖旧索引）: %w", row.name, err)
 			}
@@ -195,7 +196,7 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 	// 4. 磁盘上有、库里没有的文件：先尝试按 inode+size+mtime 识别为改名，再当作新增
 	// 正在后台收容、尚未提交的落位路径必须跳过：它们马上会由主线程提交产生正式记录，
 	// 对账提前登记会造成重复条目。
-	inflight := s.ingestRuntime.inflightSnapshot()
+	inflight := s.ingestRuntime.InflightSnapshot()
 	newFiles := make([]diskFileStat, 0, len(disks))
 	for rel, disk := range disks {
 		if present[rel] {
@@ -419,7 +420,7 @@ func (s *LibraryStore) reconcileInsertItem(disk diskFileStat) error {
 	kind := model.AssetKindFromFileExt(ext)
 
 	// 正文读不到时绝不建条目：宁可这次不登记，也不留一条永远搜不到内容的记录
-	body, err := readBodyForKind(kind, disk.absPath)
+	body, err := ingest.ReadBodyForKind(kind, disk.absPath)
 	if err != nil {
 		return fmt.Errorf("新增文件「%s」正文读取失败，本次对账已中止: %w", disk.relPath, err)
 	}
@@ -427,7 +428,7 @@ func (s *LibraryStore) reconcileInsertItem(disk diskFileStat) error {
 	if err != nil {
 		return err
 	}
-	rec := itemRecordFor(item, "in_place", disk.relPath, title, ext, info, disk.absPath, "", body)
+	rec := ingest.ItemRecordFor(item, "in_place", disk.relPath, title, ext, info, disk.absPath, "", body)
 	ds := &dbStore{db: s.db}
 	// 先显式查一次：若同一 rel_path 已入库（扫描与后台提交交错），直接按「已存在」跳过。
 	checkCtx, checkCancel := context.WithTimeout(context.Background(), 15*time.Second)

@@ -5,12 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
-	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +17,7 @@ import (
 
 	"assetry/internal/core/ai"
 	"assetry/internal/core/appconfig"
+	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"assetry/internal/core/schema"
@@ -63,22 +58,6 @@ type PendingInPlaceDelete struct {
 	RelPath   string
 	MemberIDs []string
 	fromNotch bool
-}
-
-// itemRecord 汇总一条 items 行的全部落库列值（AssetItem 之外的字段）。
-type itemRecord struct {
-	item       model.AssetItem
-	storage    string // 'managed' | 'in_place' | ''（link/note）
-	relPath    string
-	name       string
-	ext        string
-	size       int64
-	mtime      int64
-	sha256     string
-	sourcePath string
-	url        string
-	body       string
-	ocrText    string
 }
 
 // DatabaseCorruptState 描述数据库损坏待处理状态与可用的恢复手段。
@@ -138,9 +117,9 @@ type LibraryStore struct {
 	// P1 后台收容：库代号、协调器、写盘闸门与测试钩子。
 	// 这些字段只在主线程读写；后台阶段只持有 IngestTicket 里拍下的不可变指针。
 	ingestGen     uint64
-	ingestRuntime *ingestRuntime
-	ingestGate    *ingestGate
-	ingestHooks   *ingestIOHooks
+	ingestRuntime *ingest.IngestRuntime
+	ingestGate    *ingest.IngestGate
+	ingestHooks   *ingest.IngestIOHooks
 
 	// libraryPointerPath 是上次资产库指针文件的落盘路径；默认空 = 关闭持久化。
 	// 关闭时所有既有单测都不会碰真实用户 HOME；生产启动由 UI 层注入 DefaultLibraryPointerPath。
@@ -193,7 +172,7 @@ func NewLibraryStore() *LibraryStore {
 		itemRevisions:        make(map[string]int64),
 		thumbInflight:        make(map[string]int64),
 		ingestGen:            1,
-		ingestRuntime:        newIngestRuntime(),
+		ingestRuntime:        ingest.NewIngestRuntime(),
 		// AI 队列代号从 1 起：0 作为「没有代号」的零值，永远不会被当成有效领取
 		aiGeneration: 1,
 	}
@@ -1035,8 +1014,8 @@ func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []model.Asset
 }
 
 // runIngestJobSync 在当前协程顺序执行「准备 → 提交」两段，供同步兼容入口使用。
-func (s *LibraryStore) runIngestJobSync(job *IngestJob) (model.AssetItem, bool, error) {
-	prepared, err := RunIngestJob(job)
+func (s *LibraryStore) runIngestJobSync(job *ingest.IngestJob) (model.AssetItem, bool, error) {
+	prepared, err := ingest.RunIngestJob(job)
 	if err != nil {
 		return model.AssetItem{}, false, err
 	}
@@ -1044,30 +1023,30 @@ func (s *LibraryStore) runIngestJobSync(job *IngestJob) (model.AssetItem, bool, 
 		return model.AssetItem{}, false, errors.New("收容准备结果为空")
 	}
 	if prepared.Skipped {
-		_ = DiscardPreparedIngest(prepared)
+		_ = ingest.DiscardPreparedIngest(prepared)
 		return model.AssetItem{}, false, nil
 	}
 	item, outcome, err := s.CommitIngest(context.Background(), prepared)
 	if err != nil {
-		_ = DiscardPreparedIngest(prepared)
+		_ = ingest.DiscardPreparedIngest(prepared)
 		return model.AssetItem{}, false, err
 	}
-	if outcome != CommitInserted {
-		_ = DiscardPreparedIngest(prepared)
+	if outcome != ingest.CommitInserted {
+		_ = ingest.DiscardPreparedIngest(prepared)
 		return model.AssetItem{}, false, nil
 	}
 	return item, true, nil
 }
 
 // insertItemRecord 把 itemRecord 落库并同步进内存视图。
-func (s *LibraryStore) insertItemRecord(rec itemRecord) (model.AssetItem, error) {
+func (s *LibraryStore) insertItemRecord(rec ingest.ItemRecord) (model.AssetItem, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), ingestCommitTimeout)
 	defer cancel()
 	return s.insertItemRecordContext(ctx, rec)
 }
 
 // insertItemRecordContext 在给定上下文与超时内落库，并同步进内存视图。
-func (s *LibraryStore) insertItemRecordContext(ctx context.Context, rec itemRecord) (model.AssetItem, error) {
+func (s *LibraryStore) insertItemRecordContext(ctx context.Context, rec ingest.ItemRecord) (model.AssetItem, error) {
 	if s.db == nil {
 		return model.AssetItem{}, fmt.Errorf("数据库连接未建立，无法入库")
 	}
@@ -1076,8 +1055,8 @@ func (s *LibraryStore) insertItemRecordContext(ctx context.Context, rec itemReco
 	}
 	ds := &dbStore{db: s.db}
 	// 本地收容条目不携带外部媒体序号：保持「未指定序号 = -1」的统一语义
-	if rec.item.ExternalSource == "" {
-		rec.item.MediaIndex = -1
+	if rec.Item.ExternalSource == "" {
+		rec.Item.MediaIndex = -1
 	}
 	saved, err := ds.insertItem(ctx, rec)
 	if err != nil {
@@ -1094,102 +1073,9 @@ func (s *LibraryStore) insertItemRecordContext(ctx context.Context, rec itemReco
 	return saved, nil
 }
 
-// itemRecordFor 组装 itemRecord；info 为 nil（纯文本/链接条目）时 size 与 mtime 归零。
-func itemRecordFor(item model.AssetItem, storage, relPath, name, ext string, info os.FileInfo, sourcePath, url, body string) itemRecord {
-	var size int64
-	var mtime int64
-	if info != nil {
-		size = info.Size()
-		mtime = info.ModTime().UnixMilli()
-	}
-	return itemRecord{
-		item:       item,
-		storage:    storage,
-		relPath:    relPath,
-		name:       name,
-		ext:        ext,
-		size:       size,
-		mtime:      mtime,
-		sourcePath: sourcePath,
-		url:        url,
-		body:       body,
-	}
-}
-
-// extractBodyForKind 为文本类资产抽取正文（收容/重连等「新建条目」路径使用）。
-// 读取失败时退化为空串：这些路径本来就没有旧正文可掉，且调用方另有入库错误上报；
-// 对账这种「要用新正文覆盖旧索引」的场景必须改用 readBodyForKind，绝不能悄悄写空正文。
-func extractBodyForKind(kind model.AssetKind, path string, info os.FileInfo) string {
-	body, _ := readBodyForKind(kind, path)
-	return body
-}
-
-// readBodyForKind 为文本类资产抽取正文：读取前 256 KB（按 UTF-8 边界截断），HTML 先去标签再截断。
-// 非文本类返回空正文与 nil 错误（确实没有正文）；文本类读取失败必须返回错误，
-// 由调用方决定中止（对账）而不是拿空串当「这个文件没内容」。
-func readBodyForKind(kind model.AssetKind, path string) (string, error) {
-	if !model.IsSearchableTextKind(kind) {
-		return "", nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("打开文件失败: %w", err)
-	}
-	defer f.Close()
-	const maxBodyBytes = 256 * 1024
-	if kind == model.AssetKindWeb {
-		// HTML 必须先从完整原文去标签，再截断可见正文；否则原始 256 KB
-		// 之后的正文不会入索引，截断在标签内部时还会丢弃截入的可见文字。
-		b, err := io.ReadAll(f)
-		if err != nil {
-			return "", fmt.Errorf("读取文件失败: %w", err)
-		}
-		text := model.StripHTMLTags(string(b))
-		return model.TruncateUTF8Bytes([]byte(text), maxBodyBytes), nil
-	}
-	// 普通文本和代码只读取前 256 KB，多留 4 字节余量避免切断 UTF-8 字符。
-	b, err := io.ReadAll(io.LimitReader(f, maxBodyBytes+4))
-	if err != nil {
-		return "", fmt.Errorf("读取文件失败: %w", err)
-	}
-	return model.TruncateUTF8Bytes(b, maxBodyBytes), nil
-}
-
 // buildFileItemForDB 为落库构造文件类条目的事实字段。
 func (s *LibraryStore) buildFileItemForDB(path, base, ext string, kind model.AssetKind, title string, info os.FileInfo) (model.AssetItem, error) {
-	return buildFileItemForKind(path, ext, kind, title, info.Size(), s.nowFn()), nil
-}
-
-// buildFileItemForKind 是 buildFileItemForDB 的纯函数版：阶段 1 在后台构造条目事实时使用，不读 LibraryStore。
-func buildFileItemForKind(path, ext string, kind model.AssetKind, title string, size int64, now time.Time) model.AssetItem {
-	item := model.AssetItem{
-		Title:         title,
-		Kind:          kind,
-		AspectRatio:   1.24,
-		LocalFilePath: path,
-		SizeBytes:     size,
-		Ext:           ext,
-		CreatedAt:     now,
-		UpdatedAt:     now,
-	}
-
-	switch kind {
-	case model.AssetKindImage:
-		aspect, width, height := readImageDimensions(path)
-		if aspect <= 0 {
-			aspect = 1.28
-		}
-		item.AspectRatio = aspect
-		item.PixelWidth = width
-		item.PixelHeight = height
-		// S1 真实落库：新入库图片一律 pending，等 Swift Vision Helper 识别
-		item.OCR = model.OCRStatus{Kind: model.OCRStatusPending}
-		item.ThumbStatus = model.OCRStatusPending
-	default:
-		item.OCR = model.OCRStatus{Kind: model.OCRStatusNotApplicable}
-		item.ThumbStatus = model.OCRStatusNotApplicable
-	}
-	return item
+	return ingest.BuildFileItemForKind(path, ext, kind, title, info.Size(), s.nowFn()), nil
 }
 
 // decorateLoadedItem 为从库中读出的条目回填必要的默认事实字段。
@@ -1236,8 +1122,8 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *model.As
 
 	now := s.nowFn()
 	var item model.AssetItem
-	var rec itemRecord
-	if parsed, ok := parseHTTPURL(trimmed); ok {
+	var rec ingest.ItemRecord
+	if parsed, ok := model.ParseHTTPURL(trimmed); ok {
 		host := parsed.Host
 		if host == "" {
 			host = "网页链接"
@@ -1257,7 +1143,7 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *model.As
 			CreatedAt:   now,
 			UpdatedAt:   now,
 		}
-		rec = itemRecordFor(item, "", "", item.Title, "", nil, "", parsed.String(), "")
+		rec = ingest.ItemRecordFor(item, "", "", item.Title, "", nil, "", parsed.String(), "")
 	} else {
 		firstLine := trimmed
 		if idx := strings.IndexAny(trimmed, "\r\n"); idx >= 0 {
@@ -1276,7 +1162,7 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *model.As
 			UpdatedAt:     now,
 		}
 		// 文本片段：storage 与 rel_path 为 NULL，内容同时落 body 与 note
-		rec = itemRecordFor(item, "", "", item.Title, "", nil, "", "", trimmed)
+		rec = ingest.ItemRecordFor(item, "", "", item.Title, "", nil, "", "", trimmed)
 	}
 
 	saved, err := s.insertItemRecord(rec)
@@ -1497,7 +1383,7 @@ func (s *LibraryStore) RelinkMissingFile(id, newPath string) bool {
 		s.notifyMain(model.NoticeError, "所选文件不存在或是一个文件夹，无法重连")
 		return false
 	}
-	aspect, width, height := readImageDimensions(newPath)
+	aspect, width, height := ingest.ReadImageDimensions(newPath)
 
 	s.mutateItem(id, func(item *model.AssetItem) {
 		item.LocalFilePath = newPath
@@ -2056,36 +1942,6 @@ func (s *LibraryStore) mutateItem(id string, update func(*model.AssetItem)) {
 			return
 		}
 	}
-}
-
-func readImageDimensions(path string) (float64, int, int) {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, 0, 0
-	}
-	defer f.Close()
-	cfg, _, err := image.DecodeConfig(f)
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		return 0, 0, 0
-	}
-	ratio := float64(cfg.Width) / float64(cfg.Height)
-	ratio = min(max(ratio, 0.55), 2.1)
-	return ratio, cfg.Width, cfg.Height
-}
-
-func parseHTTPURL(raw string) (*url.URL, bool) {
-	lower := strings.ToLower(raw)
-	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
-		return nil, false
-	}
-	if strings.ContainsAny(raw, " \t\r\n") {
-		return nil, false
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return nil, false
-	}
-	return u, true
 }
 
 func cloneItem(a model.AssetItem) model.AssetItem {

@@ -15,6 +15,7 @@ import (
 	"assetry/internal/core/ai"
 	"assetry/internal/core/appconfig"
 	"assetry/internal/core/bridge"
+	"assetry/internal/core/ingest"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
@@ -127,12 +128,12 @@ type AppController struct {
 	ingestBusyGen       uint64
 	ingestTimerFn       func(d time.Duration, fn func()) (stop func())
 	ingestDispatch      func(func())
-	ingestRunJobFn      func(job *core.IngestJob) (*core.PreparedIngest, error)
-	ingestDiscardFn     func(p *core.PreparedIngest) error
-	ingestAbandonFn     func(job *core.IngestJob)
-	ingestBeginFilesFn  func(paths []string, fromNotch bool) (*core.IngestBatch, []*core.IngestJob, error)
-	ingestBeginImgFn    func(data []byte, ext string, fromNotch bool) (*core.IngestBatch, *core.IngestJob, error)
-	ingestCommitFn      func(ctx context.Context, p *core.PreparedIngest) (model.AssetItem, core.CommitOutcome, error)
+	ingestRunJobFn      func(job *ingest.IngestJob) (*ingest.PreparedIngest, error)
+	ingestDiscardFn     func(p *ingest.PreparedIngest) error
+	ingestAbandonFn     func(job *ingest.IngestJob)
+	ingestBeginFilesFn  func(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error)
+	ingestBeginImgFn    func(data []byte, ext string, fromNotch bool) (*ingest.IngestBatch, *ingest.IngestJob, error)
+	ingestCommitFn      func(ctx context.Context, p *ingest.PreparedIngest) (model.AssetItem, ingest.CommitOutcome, error)
 	ingestInFlightFn    func() int
 	ingestCancelAllFn   func()
 	ingestWaitCleanupFn func(timeout time.Duration) int

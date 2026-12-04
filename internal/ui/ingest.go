@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"assetry/internal/core"
+	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
@@ -25,7 +25,7 @@ const (
 // activeIngestBatch 记录主线程上正在进行的本地异步收容批次。
 type activeIngestBatch struct {
 	id        uint64
-	batch     *core.IngestBatch
+	batch     *ingest.IngestBatch
 	fromNotch bool
 	remaining int
 }
@@ -139,7 +139,7 @@ func (a *AppController) closeStore() {
 	}
 }
 
-func (a *AppController) beginFileIngest(paths []string, fromNotch bool) (*core.IngestBatch, []*core.IngestJob, error) {
+func (a *AppController) beginFileIngest(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
 	if a.ingestBeginFilesFn != nil {
 		return a.ingestBeginFilesFn(paths, fromNotch)
 	}
@@ -149,7 +149,7 @@ func (a *AppController) beginFileIngest(paths []string, fromNotch bool) (*core.I
 	return a.store.BeginFileIngest(paths, fromNotch)
 }
 
-func (a *AppController) beginImageBytesIngest(data []byte, ext string, fromNotch bool) (*core.IngestBatch, *core.IngestJob, error) {
+func (a *AppController) beginImageBytesIngest(data []byte, ext string, fromNotch bool) (*ingest.IngestBatch, *ingest.IngestJob, error) {
 	if a.ingestBeginImgFn != nil {
 		return a.ingestBeginImgFn(data, ext, fromNotch)
 	}
@@ -159,24 +159,24 @@ func (a *AppController) beginImageBytesIngest(data []byte, ext string, fromNotch
 	return a.store.BeginImageBytesIngest(data, ext, fromNotch)
 }
 
-func (a *AppController) runIngestJob(job *core.IngestJob) (*core.PreparedIngest, error) {
+func (a *AppController) runIngestJob(job *ingest.IngestJob) (*ingest.PreparedIngest, error) {
 	if a.ingestRunJobFn != nil {
 		return a.ingestRunJobFn(job)
 	}
-	return core.RunIngestJob(job)
+	return ingest.RunIngestJob(job)
 }
 
-func (a *AppController) discardPreparedIngest(prep *core.PreparedIngest) error {
+func (a *AppController) discardPreparedIngest(prep *ingest.PreparedIngest) error {
 	if prep == nil {
 		return nil
 	}
 	if a.ingestDiscardFn != nil {
 		return a.ingestDiscardFn(prep)
 	}
-	return core.DiscardPreparedIngest(prep)
+	return ingest.DiscardPreparedIngest(prep)
 }
 
-func (a *AppController) abandonIngestJob(job *core.IngestJob) {
+func (a *AppController) abandonIngestJob(job *ingest.IngestJob) {
 	if job == nil {
 		return
 	}
@@ -184,15 +184,15 @@ func (a *AppController) abandonIngestJob(job *core.IngestJob) {
 		a.ingestAbandonFn(job)
 		return
 	}
-	core.AbandonIngestJob(job)
+	ingest.AbandonIngestJob(job)
 }
 
-func (a *AppController) commitIngest(ctx context.Context, prep *core.PreparedIngest) (model.AssetItem, core.CommitOutcome, error) {
+func (a *AppController) commitIngest(ctx context.Context, prep *ingest.PreparedIngest) (model.AssetItem, ingest.CommitOutcome, error) {
 	if a.ingestCommitFn != nil {
 		return a.ingestCommitFn(ctx, prep)
 	}
 	if a.store == nil {
-		return model.AssetItem{}, core.CommitRejected, errors.New("资产库尚未初始化")
+		return model.AssetItem{}, ingest.CommitRejected, errors.New("资产库尚未初始化")
 	}
 	return a.store.CommitIngest(ctx, prep)
 }
@@ -232,7 +232,7 @@ func (a *AppController) startImageBytesIngest(data []byte, ext string, fromNotch
 	if batch == nil || job == nil {
 		return
 	}
-	a.launchIngestBatch(batch, []*core.IngestJob{job}, fromNotch)
+	a.launchIngestBatch(batch, []*ingest.IngestJob{job}, fromNotch)
 }
 
 // ingestTextAndRefresh 同步收容纯文本或链接（只写 SQLite 不碰盘），并刷新界面与 AI 摘要队列。
@@ -254,7 +254,7 @@ func (a *AppController) exitNotchDropToExpandedIfNeeded(fromNotch bool) {
 }
 
 // launchIngestBatch 登记活跃收容批次、按需启动 300ms 延迟提示计时器，并派发后台执行协程。
-func (a *AppController) launchIngestBatch(batch *core.IngestBatch, jobs []*core.IngestJob, fromNotch bool) {
+func (a *AppController) launchIngestBatch(batch *ingest.IngestBatch, jobs []*ingest.IngestJob, fromNotch bool) {
 	if a.activeIngests == nil {
 		a.activeIngests = make(map[uint64]*activeIngestBatch)
 	}
@@ -347,7 +347,7 @@ func (a *AppController) decrementBatchRemaining(batchID uint64) {
 
 // runIngestBatchWorker 在后台最多 2 个并发协程中领取阶段 1 写盘任务，并逐条回主线程执行阶段 2 提交。
 // 并发数与核心写盘闸门一致，避免多文件批量收容时一个慢/卡死任务堵死同批后续文件。
-func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*core.IngestJob) {
+func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*ingest.IngestJob) {
 	var (
 		mu             sync.Mutex
 		firstItem      *model.AssetItem
@@ -376,7 +376,7 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*c
 		mu.Unlock()
 	}
 
-	jobsCh := make(chan *core.IngestJob, len(jobs))
+	jobsCh := make(chan *ingest.IngestJob, len(jobs))
 	for _, job := range jobs {
 		jobsCh <- job
 	}
@@ -445,7 +445,7 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*c
 
 				type commitResult struct {
 					item    model.AssetItem
-					outcome core.CommitOutcome
+					outcome ingest.CommitOutcome
 					err     error
 				}
 				done := make(chan commitResult, 1)
@@ -457,12 +457,12 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*c
 					}
 					if a.quittingAtomic.Load() {
 						a.decrementBatchRemaining(entry.id)
-						done <- commitResult{outcome: core.CommitRejected, err: context.Canceled}
+						done <- commitResult{outcome: ingest.CommitRejected, err: context.Canceled}
 						return
 					}
 					item, outcome, commitErr := a.commitIngest(entry.batch.Ctx(), prep)
 					a.decrementBatchRemaining(entry.id)
-					if commitErr == nil && outcome == core.CommitInserted {
+					if commitErr == nil && outcome == ingest.CommitInserted {
 						a.afterIngest(&item, entry.fromNotch)
 						a.syncNotchWindowBounds()
 						a.invalidateAll()
@@ -497,7 +497,7 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*c
 				}
 
 				switch {
-				case res.err == nil && res.outcome == core.CommitInserted:
+				case res.err == nil && res.outcome == ingest.CommitInserted:
 					entry.batch.RecordSubmitted()
 					mu.Lock()
 					if firstItem == nil {
@@ -505,7 +505,7 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*c
 						firstItem = &cp
 					}
 					mu.Unlock()
-				case res.err == nil && res.outcome == core.CommitAlreadyIndexed:
+				case res.err == nil && res.outcome == ingest.CommitAlreadyIndexed:
 					// in_place 原地文件已在库中：绝不删除用户原文件。
 					mu.Lock()
 					alreadyIndexed++

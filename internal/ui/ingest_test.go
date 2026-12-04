@@ -14,6 +14,7 @@ import (
 	"assetry/internal/core"
 	"assetry/internal/core/bridge"
 
+	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
@@ -135,23 +136,23 @@ func TestAsyncIngestFastCompleteDoesNotFlashBusy(t *testing.T) {
 	}
 
 	committed := make(chan struct{}, 1)
-	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*core.IngestBatch, []*core.IngestJob, error) {
-		batch := core.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
-		jobs := make([]*core.IngestJob, 0, len(paths))
+	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
+		batch := ingest.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+		jobs := make([]*ingest.IngestJob, 0, len(paths))
 		for _, p := range paths {
-			jobs = append(jobs, &core.IngestJob{Batch: batch, SourcePath: p})
+			jobs = append(jobs, &ingest.IngestJob{Batch: batch, SourcePath: p})
 		}
 		return batch, jobs, nil
 	}
-	ctrl.ingestRunJobFn = func(job *core.IngestJob) (*core.PreparedIngest, error) {
-		return &core.PreparedIngest{Job: job, RelativePath: "files/fast.png"}, nil
+	ctrl.ingestRunJobFn = func(job *ingest.IngestJob) (*ingest.PreparedIngest, error) {
+		return &ingest.PreparedIngest{Job: job, RelativePath: "files/fast.png"}, nil
 	}
-	ctrl.ingestCommitFn = func(ctx context.Context, p *core.PreparedIngest) (model.AssetItem, core.CommitOutcome, error) {
+	ctrl.ingestCommitFn = func(ctx context.Context, p *ingest.PreparedIngest) (model.AssetItem, ingest.CommitOutcome, error) {
 		select {
 		case committed <- struct{}{}:
 		default:
 		}
-		return model.AssetItem{ID: "a-fast", Title: "快速素材", Kind: model.AssetKindImage}, core.CommitInserted, nil
+		return model.AssetItem{ID: "a-fast", Title: "快速素材", Kind: model.AssetKindImage}, ingest.CommitInserted, nil
 	}
 
 	mt.do(func() {
@@ -229,40 +230,40 @@ func TestAsyncIngestSlowShowsBusyBannerNotchLayoutAndCancel(t *testing.T) {
 	ctrl.ingestCancelAllFn = func() {
 		storeCancelCalls.Add(1)
 	}
-	ctrl.ingestDiscardFn = func(p *core.PreparedIngest) error {
+	ctrl.ingestDiscardFn = func(p *ingest.PreparedIngest) error {
 		discardedCount.Add(1)
 		return nil
 	}
-	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*core.IngestBatch, []*core.IngestJob, error) {
-		batch := core.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
-		jobs := make([]*core.IngestJob, 0, len(paths))
+	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
+		batch := ingest.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+		jobs := make([]*ingest.IngestJob, 0, len(paths))
 		for _, p := range paths {
-			jobs = append(jobs, &core.IngestJob{Batch: batch, SourcePath: p})
+			jobs = append(jobs, &ingest.IngestJob{Batch: batch, SourcePath: p})
 		}
 		return batch, jobs, nil
 	}
-	ctrl.ingestRunJobFn = func(job *core.IngestJob) (*core.PreparedIngest, error) {
+	ctrl.ingestRunJobFn = func(job *ingest.IngestJob) (*ingest.PreparedIngest, error) {
 		if strings.HasSuffix(job.SourcePath, "first.png") {
-			return &core.PreparedIngest{Job: job, RelativePath: "files/first.png"}, nil
+			return &ingest.PreparedIngest{Job: job, RelativePath: "files/first.png"}, nil
 		}
 		jobCount.Add(1)
 		close(secondStarted)
 		select {
 		case <-job.Batch.Ctx().Done():
 			<-releaseSecond
-			return &core.PreparedIngest{Job: job, RelativePath: "files/second.png"}, context.Canceled
+			return &ingest.PreparedIngest{Job: job, RelativePath: "files/second.png"}, context.Canceled
 		case <-releaseSecond:
-			return &core.PreparedIngest{Job: job, RelativePath: "files/second.png"}, nil
+			return &ingest.PreparedIngest{Job: job, RelativePath: "files/second.png"}, nil
 		}
 	}
-	ctrl.ingestCommitFn = func(ctx context.Context, p *core.PreparedIngest) (model.AssetItem, core.CommitOutcome, error) {
+	ctrl.ingestCommitFn = func(ctx context.Context, p *ingest.PreparedIngest) (model.AssetItem, ingest.CommitOutcome, error) {
 		if ctx.Err() != nil {
-			return model.AssetItem{}, core.CommitRejected, ctx.Err()
+			return model.AssetItem{}, ingest.CommitRejected, ctx.Err()
 		}
 		if strings.HasSuffix(p.RelativePath, "first.png") {
 			close(firstCommitted)
 		}
-		return model.AssetItem{ID: "a-first", Title: "首张大图", Kind: model.AssetKindImage}, core.CommitInserted, nil
+		return model.AssetItem{ID: "a-first", Title: "首张大图", Kind: model.AssetKindImage}, ingest.CommitInserted, nil
 	}
 
 	mt.do(func() {
@@ -414,31 +415,31 @@ func TestAsyncIngestOrganizeEditorKeepsFocusAndCommitOutcomes(t *testing.T) {
 		discardPaths []string
 		discardMu    sync.Mutex
 	)
-	ctrl.ingestDiscardFn = func(p *core.PreparedIngest) error {
+	ctrl.ingestDiscardFn = func(p *ingest.PreparedIngest) error {
 		discardMu.Lock()
 		discardPaths = append(discardPaths, p.RelativePath)
 		discardMu.Unlock()
 		return nil
 	}
-	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*core.IngestBatch, []*core.IngestJob, error) {
-		batch := core.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
-		jobs := make([]*core.IngestJob, 0, len(paths))
+	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
+		batch := ingest.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+		jobs := make([]*ingest.IngestJob, 0, len(paths))
 		for _, p := range paths {
-			jobs = append(jobs, &core.IngestJob{Batch: batch, SourcePath: p})
+			jobs = append(jobs, &ingest.IngestJob{Batch: batch, SourcePath: p})
 		}
 		return batch, jobs, nil
 	}
-	ctrl.ingestRunJobFn = func(job *core.IngestJob) (*core.PreparedIngest, error) {
-		return &core.PreparedIngest{Job: job, RelativePath: job.SourcePath}, nil
+	ctrl.ingestRunJobFn = func(job *ingest.IngestJob) (*ingest.PreparedIngest, error) {
+		return &ingest.PreparedIngest{Job: job, RelativePath: job.SourcePath}, nil
 	}
-	ctrl.ingestCommitFn = func(ctx context.Context, p *core.PreparedIngest) (model.AssetItem, core.CommitOutcome, error) {
+	ctrl.ingestCommitFn = func(ctx context.Context, p *ingest.PreparedIngest) (model.AssetItem, ingest.CommitOutcome, error) {
 		switch p.RelativePath {
 		case "ok.png":
-			return model.AssetItem{ID: "a-second", Title: "第二张图", Kind: model.AssetKindImage}, core.CommitInserted, nil
+			return model.AssetItem{ID: "a-second", Title: "第二张图", Kind: model.AssetKindImage}, ingest.CommitInserted, nil
 		case "in-place.png":
-			return model.AssetItem{}, core.CommitAlreadyIndexed, nil
+			return model.AssetItem{}, ingest.CommitAlreadyIndexed, nil
 		default:
-			return model.AssetItem{}, core.CommitRejected, errors.New("库已切换")
+			return model.AssetItem{}, ingest.CommitRejected, errors.New("库已切换")
 		}
 	}
 
@@ -682,15 +683,15 @@ func TestBridgeClipImageTwoPhaseAndPhaseStorageTimeout(t *testing.T) {
 		backend := &bridgeBackend{ctrl: ctrl}
 		call := bridge.NewCall()
 		ctrl.bridge.ingestHooks = &bridgeIngestHooks{
-			beginImageTicket: func(ctx context.Context) (*core.IngestTicket, error) {
+			beginImageTicket: func(ctx context.Context) (*ingest.IngestTicket, error) {
 				startedAtStage0 = call.Started()
-				return &core.IngestTicket{Gen: 1}, nil
+				return &ingest.IngestTicket{Gen: 1}, nil
 			},
-			prepareImage: func(ctx context.Context, ticket *core.IngestTicket, in model.ExternalClipInput) (*core.PreparedIngest, error) {
+			prepareImage: func(ctx context.Context, ticket *ingest.IngestTicket, in model.ExternalClipInput) (*ingest.PreparedIngest, error) {
 				phaseDuringPrepare = call.Phase()
-				return &core.PreparedIngest{Ticket: ticket, RelativePath: "files/clip.png"}, nil
+				return &ingest.PreparedIngest{Ticket: ticket, RelativePath: "files/clip.png"}, nil
 			},
-			commitImage: func(ctx context.Context, prep *core.PreparedIngest) (model.AssetItem, error) {
+			commitImage: func(ctx context.Context, prep *ingest.PreparedIngest) (model.AssetItem, error) {
 				return model.AssetItem{ID: "a-clip-1", Title: "网页图"}, nil
 			},
 			onAfterBridgeWrite: func() {
@@ -739,19 +740,19 @@ func TestBridgeClipImageTwoPhaseAndPhaseStorageTimeout(t *testing.T) {
 		backend := &bridgeBackend{ctrl: ctrl}
 		call := bridge.NewCall()
 		ctrl.bridge.ingestHooks = &bridgeIngestHooks{
-			beginImageTicket: func(ctx context.Context) (*core.IngestTicket, error) {
-				return &core.IngestTicket{Gen: 1}, nil
+			beginImageTicket: func(ctx context.Context) (*ingest.IngestTicket, error) {
+				return &ingest.IngestTicket{Gen: 1}, nil
 			},
-			prepareImage: func(ctx context.Context, ticket *core.IngestTicket, in model.ExternalClipInput) (*core.PreparedIngest, error) {
+			prepareImage: func(ctx context.Context, ticket *ingest.IngestTicket, in model.ExternalClipInput) (*ingest.PreparedIngest, error) {
 				close(enteredStorage)
 				<-releaseStorage
-				return &core.PreparedIngest{Ticket: ticket, RelativePath: "files/orphan.png"}, nil
+				return &ingest.PreparedIngest{Ticket: ticket, RelativePath: "files/orphan.png"}, nil
 			},
-			commitImage: func(ctx context.Context, prep *core.PreparedIngest) (model.AssetItem, error) {
+			commitImage: func(ctx context.Context, prep *ingest.PreparedIngest) (model.AssetItem, error) {
 				committed.Add(1)
 				return model.AssetItem{ID: "should-not-commit"}, nil
 			},
-			discardPrepared: func(prep *core.PreparedIngest) error {
+			discardPrepared: func(prep *ingest.PreparedIngest) error {
 				discarded.Add(1)
 				return nil
 			},
@@ -813,15 +814,15 @@ func TestBridgeSyncBookmarksTwoPhasePerItemIsolation(t *testing.T) {
 		itemCommitN  atomic.Int32
 	)
 	ctrl.bridge.ingestHooks = &bridgeIngestHooks{
-		beginImageTicket: func(ctx context.Context) (*core.IngestTicket, error) {
-			return &core.IngestTicket{Gen: 1}, nil
+		beginImageTicket: func(ctx context.Context) (*ingest.IngestTicket, error) {
+			return &ingest.IngestTicket{Gen: 1}, nil
 		},
 		lookupExternal: func(ctx context.Context, source string, externalIDs []string) (map[string]model.ExternalExistingState, error) {
 			return map[string]model.ExternalExistingState{
 				"existing#0": {Exists: true},
 			}, nil
 		},
-		prepareSyncImage: func(ctx context.Context, ticket *core.IngestTicket, item model.ExternalSyncItem) (*core.PreparedIngest, error) {
+		prepareSyncImage: func(ctx context.Context, ticket *ingest.IngestTicket, item model.ExternalSyncItem) (*ingest.PreparedIngest, error) {
 			mu.Lock()
 			preparedIDs = append(preparedIDs, item.ExternalID)
 			mu.Unlock()
@@ -829,9 +830,9 @@ func TestBridgeSyncBookmarksTwoPhasePerItemIsolation(t *testing.T) {
 			if item.ExternalID == "timeout#0" {
 				gate.close()
 			}
-			return &core.PreparedIngest{Ticket: ticket, ExternalID: item.ExternalID, RelativePath: "files/" + item.ExternalID + ".png"}, nil
+			return &ingest.PreparedIngest{Ticket: ticket, ExternalID: item.ExternalID, RelativePath: "files/" + item.ExternalID + ".png"}, nil
 		},
-		syncOneBookmark: func(ctx context.Context, batch model.ExternalSyncBatch, item model.ExternalSyncItem, prep *core.PreparedIngest) (string, error) {
+		syncOneBookmark: func(ctx context.Context, batch model.ExternalSyncBatch, item model.ExternalSyncItem, prep *ingest.PreparedIngest) (string, error) {
 			itemCommitN.Add(1)
 			switch item.ExternalID {
 			case "existing#0":
@@ -844,7 +845,7 @@ func TestBridgeSyncBookmarksTwoPhasePerItemIsolation(t *testing.T) {
 				return "inserted", nil
 			}
 		},
-		discardPrepared: func(prep *core.PreparedIngest) error {
+		discardPrepared: func(prep *ingest.PreparedIngest) error {
 			mu.Lock()
 			discardedIDs = append(discardedIDs, prep.ExternalID)
 			mu.Unlock()
@@ -1060,16 +1061,16 @@ func TestDiscardFailureNotSilentlySwallowed(t *testing.T) {
 
 	var reported atomic.Int32
 	ctrl.bridge.ingestHooks = &bridgeIngestHooks{
-		beginImageTicket: func(ctx context.Context) (*core.IngestTicket, error) {
-			return &core.IngestTicket{Gen: 1}, nil
+		beginImageTicket: func(ctx context.Context) (*ingest.IngestTicket, error) {
+			return &ingest.IngestTicket{Gen: 1}, nil
 		},
-		prepareImage: func(ctx context.Context, ticket *core.IngestTicket, in model.ExternalClipInput) (*core.PreparedIngest, error) {
-			return &core.PreparedIngest{Ticket: ticket, RelativePath: "files/stuck.png"}, nil
+		prepareImage: func(ctx context.Context, ticket *ingest.IngestTicket, in model.ExternalClipInput) (*ingest.PreparedIngest, error) {
+			return &ingest.PreparedIngest{Ticket: ticket, RelativePath: "files/stuck.png"}, nil
 		},
-		commitImage: func(ctx context.Context, prep *core.PreparedIngest) (model.AssetItem, error) {
+		commitImage: func(ctx context.Context, prep *ingest.PreparedIngest) (model.AssetItem, error) {
 			return model.AssetItem{}, errors.New("模拟提交失败")
 		},
-		discardPrepared: func(prep *core.PreparedIngest) error {
+		discardPrepared: func(prep *ingest.PreparedIngest) error {
 			reported.Add(1)
 			return errors.New("清理残留文件失败（残留文件: /tmp/stuck.png）")
 		},
@@ -1111,26 +1112,26 @@ func TestAsyncIngestConcurrentTwoWorkersWithinBatch(t *testing.T) {
 	releaseFirst := make(chan struct{})
 	secondCommitted := make(chan struct{})
 
-	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*core.IngestBatch, []*core.IngestJob, error) {
-		batch := core.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
-		jobs := make([]*core.IngestJob, 0, len(paths))
+	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
+		batch := ingest.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+		jobs := make([]*ingest.IngestJob, 0, len(paths))
 		for _, p := range paths {
-			jobs = append(jobs, &core.IngestJob{Batch: batch, SourcePath: p})
+			jobs = append(jobs, &ingest.IngestJob{Batch: batch, SourcePath: p})
 		}
 		return batch, jobs, nil
 	}
-	ctrl.ingestRunJobFn = func(job *core.IngestJob) (*core.PreparedIngest, error) {
+	ctrl.ingestRunJobFn = func(job *ingest.IngestJob) (*ingest.PreparedIngest, error) {
 		if strings.HasSuffix(job.SourcePath, "first.bin") {
 			close(firstStarted)
 			<-releaseFirst
 		}
-		return &core.PreparedIngest{Job: job, RelativePath: "files/" + filepath.Base(job.SourcePath)}, nil
+		return &ingest.PreparedIngest{Job: job, RelativePath: "files/" + filepath.Base(job.SourcePath)}, nil
 	}
-	ctrl.ingestCommitFn = func(ctx context.Context, p *core.PreparedIngest) (model.AssetItem, core.CommitOutcome, error) {
+	ctrl.ingestCommitFn = func(ctx context.Context, p *ingest.PreparedIngest) (model.AssetItem, ingest.CommitOutcome, error) {
 		if strings.HasSuffix(p.Job.SourcePath, "second.bin") {
 			close(secondCommitted)
 		}
-		return model.AssetItem{ID: p.Job.SourcePath, Title: filepath.Base(p.Job.SourcePath), Kind: model.AssetKindOther}, core.CommitInserted, nil
+		return model.AssetItem{ID: p.Job.SourcePath, Title: filepath.Base(p.Job.SourcePath), Kind: model.AssetKindOther}, ingest.CommitInserted, nil
 	}
 
 	mt.do(func() {
@@ -1185,25 +1186,25 @@ func TestAsyncIngestQuitDrainsRemainingJobsAndNeverDoubleDiscards(t *testing.T) 
 			mt.post(fn)
 		}()
 	}
-	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*core.IngestBatch, []*core.IngestJob, error) {
-		batch := core.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
-		jobs := make([]*core.IngestJob, 0, len(paths))
+	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
+		batch := ingest.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+		jobs := make([]*ingest.IngestJob, 0, len(paths))
 		for _, p := range paths {
-			jobs = append(jobs, &core.IngestJob{Batch: batch, SourcePath: p})
+			jobs = append(jobs, &ingest.IngestJob{Batch: batch, SourcePath: p})
 		}
 		return batch, jobs, nil
 	}
-	ctrl.ingestRunJobFn = func(job *core.IngestJob) (*core.PreparedIngest, error) {
-		return &core.PreparedIngest{Job: job, RelativePath: "files/" + filepath.Base(job.SourcePath)}, nil
+	ctrl.ingestRunJobFn = func(job *ingest.IngestJob) (*ingest.PreparedIngest, error) {
+		return &ingest.PreparedIngest{Job: job, RelativePath: "files/" + filepath.Base(job.SourcePath)}, nil
 	}
-	ctrl.ingestDiscardFn = func(p *core.PreparedIngest) error {
+	ctrl.ingestDiscardFn = func(p *ingest.PreparedIngest) error {
 		discarded.Add(1)
 		mu.Lock()
 		seenPrep[p.RelativePath]++
 		mu.Unlock()
 		return nil
 	}
-	ctrl.ingestAbandonFn = func(job *core.IngestJob) {
+	ctrl.ingestAbandonFn = func(job *ingest.IngestJob) {
 		abandoned.Add(1)
 	}
 
@@ -1249,13 +1250,13 @@ func TestAsyncIngestCancelCleanupErrorStillReported(t *testing.T) {
 	ctrl.ingestDispatch = mt.post
 	ctrl.ingestTimerFn = func(d time.Duration, fn func()) func() { return func() {} }
 
-	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*core.IngestBatch, []*core.IngestJob, error) {
-		batch := core.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
-		return batch, []*core.IngestJob{{Batch: batch, SourcePath: paths[0]}}, nil
+	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
+		batch := ingest.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+		return batch, []*ingest.IngestJob{{Batch: batch, SourcePath: paths[0]}}, nil
 	}
-	ctrl.ingestRunJobFn = func(job *core.IngestJob) (*core.PreparedIngest, error) {
+	ctrl.ingestRunJobFn = func(job *ingest.IngestJob) (*ingest.PreparedIngest, error) {
 		job.Batch.Cancel() // 模拟写盘途中被取消，随后后台兜底清理失败
-		return nil, errors.Join(core.ErrIngestCanceled, errors.Join(libfs.ErrIngestCleanup, errors.New("残留文件: /tmp/bad.tmp")))
+		return nil, errors.Join(ingest.ErrIngestCanceled, errors.Join(libfs.ErrIngestCleanup, errors.New("残留文件: /tmp/bad.tmp")))
 	}
 
 	mt.do(func() {
@@ -1282,16 +1283,16 @@ func TestBridgeSyncCleanupErrorNotElevatedToFatal(t *testing.T) {
 	ctrl.bridge.dispatch = mt.do
 
 	ctrl.bridge.ingestHooks = &bridgeIngestHooks{
-		beginImageTicket: func(ctx context.Context) (*core.IngestTicket, error) {
-			return &core.IngestTicket{Gen: 1}, nil
+		beginImageTicket: func(ctx context.Context) (*ingest.IngestTicket, error) {
+			return &ingest.IngestTicket{Gen: 1}, nil
 		},
 		lookupExternal: func(ctx context.Context, source string, externalIDs []string) (map[string]model.ExternalExistingState, error) {
 			return map[string]model.ExternalExistingState{}, nil
 		},
-		prepareSyncImage: func(ctx context.Context, ticket *core.IngestTicket, item model.ExternalSyncItem) (*core.PreparedIngest, error) {
-			return &core.PreparedIngest{Ticket: ticket, ExternalID: item.ExternalID, RelativePath: "files/" + item.ExternalID + ".png"}, nil
+		prepareSyncImage: func(ctx context.Context, ticket *ingest.IngestTicket, item model.ExternalSyncItem) (*ingest.PreparedIngest, error) {
+			return &ingest.PreparedIngest{Ticket: ticket, ExternalID: item.ExternalID, RelativePath: "files/" + item.ExternalID + ".png"}, nil
 		},
-		syncOneBookmark: func(ctx context.Context, batch model.ExternalSyncBatch, item model.ExternalSyncItem, prep *core.PreparedIngest) (string, error) {
+		syncOneBookmark: func(ctx context.Context, batch model.ExternalSyncBatch, item model.ExternalSyncItem, prep *ingest.PreparedIngest) (string, error) {
 			switch item.ExternalID {
 			case "cleanup-fail#0":
 				return "failed", errors.Join(libfs.ErrIngestCleanup, errors.New("无法删除 /tmp/cleanup-fail.png"))
@@ -1301,7 +1302,7 @@ func TestBridgeSyncCleanupErrorNotElevatedToFatal(t *testing.T) {
 				return "inserted", nil
 			}
 		},
-		discardPrepared: func(prep *core.PreparedIngest) error {
+		discardPrepared: func(prep *ingest.PreparedIngest) error {
 			if prep.ExternalID == "skip-cleanup-fail#0" {
 				return errors.Join(libfs.ErrIngestCleanup, errors.New("跳过清理失败 /tmp/skip.png"))
 			}
@@ -1330,7 +1331,7 @@ func TestBridgeSyncCleanupErrorNotElevatedToFatal(t *testing.T) {
 // 经真实 SyncBookmarks + 真实 SyncOneExternalXBookmark 进入第 2 条图片提交时触发超时（穿过前置守卫、命中提交写库超时），
 // 绝不升级为整批顶层错误，真实返回 inserted 1 / failed 1 且清理落位图片。
 func TestBridgeSyncRealTimeoutDoesNotElevateToFatal(t *testing.T) {
-	if isFatalBridgeSyncError(errors.Join(core.ErrIngestCanceled, context.DeadlineExceeded)) {
+	if isFatalBridgeSyncError(errors.Join(ingest.ErrIngestCanceled, context.DeadlineExceeded)) {
 		t.Fatal("带取消与超时链的错误不应被判定为 fatal")
 	}
 	ctrl, libDir := newUITestController(t)

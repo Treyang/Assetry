@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/ingest"
 	"assetry/internal/core/model"
 	"fmt"
 	"strings"
@@ -71,7 +72,7 @@ func (s *LibraryStore) IngestImageBytes(data []byte, ext string, fromNotch bool)
 		s.reportStoreError(fmt.Errorf("当前库处于只读保护模式，无法收容新图片（可先从备份恢复或重新选择库）"), fromNotch)
 		return nil
 	}
-	normalizedExt, ok := normalizeImageExt(ext, data)
+	normalizedExt, ok := ingest.NormalizeImageExt(ext, data)
 	if !ok {
 		notifyInfo("剪贴板图片格式无法识别（仅支持 PNG / JPEG / GIF / TIFF 数据），未创建卡片")
 		return nil
@@ -95,26 +96,4 @@ func (s *LibraryStore) IngestImageBytes(data []byte, ext string, fromNotch bool)
 		s.notifyMain(model.NoticeInfo, "已收容："+item.Title)
 	}
 	return &item
-}
-
-// normalizeImageExt 按文件头嗅探图片扩展名；无法识别时返回 false，绝不凭空造卡片。
-func normalizeImageExt(providedExt string, data []byte) (string, bool) {
-	switch {
-	case len(data) >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G':
-		return ".png", true
-	case len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF:
-		return ".jpg", true
-	case len(data) >= 4 && string(data[0:4]) == "GIF8":
-		return ".gif", true
-	case len(data) >= 4 && (string(data[0:4]) == "II\x2a\x00" || string(data[0:4]) == "MM\x00\x2a"):
-		return ".tiff", true
-	}
-	clean := strings.ToLower(strings.TrimSpace(providedExt))
-	if !strings.HasPrefix(clean, ".") {
-		clean = "." + clean
-	}
-	if model.AssetKindFromFileExt(clean) == model.AssetKindImage {
-		return clean, true
-	}
-	return "", false
 }

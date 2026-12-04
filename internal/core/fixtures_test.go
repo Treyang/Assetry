@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"fmt"
@@ -414,19 +415,19 @@ func (s *tempTrashService) PutBack(trashPath, dst string) error {
 func writeSampleItemsIntoLibrary(t testing.TB, store *LibraryStore, ref time.Time) []model.AssetItem {
 	t.Helper()
 	for _, sample := range SampleItems(ref) {
-		var rec itemRecord
-		rec.item = sample
-		rec.item.Tags = sample.Tags
-		rec.name = sample.Title
-		rec.body = sample.Note
-		rec.relPath = ""
+		var rec ingest.ItemRecord
+		rec.Item = sample
+		rec.Item.Tags = sample.Tags
+		rec.Name = sample.Title
+		rec.Body = sample.Note
+		rec.RelPath = ""
 		switch sample.Kind {
 		case model.AssetKindLink:
-			rec.url = sample.SourceURL
+			rec.URL = sample.SourceURL
 		case model.AssetKindText, model.AssetKindNote:
-			rec.url = ""
+			rec.URL = ""
 		}
-		rec.ocrText = sample.OCR.Text
+		rec.OCRText = sample.OCR.Text
 		saved, err := store.insertItemRecord(rec)
 		if err != nil {
 			t.Fatalf("写入示例条目失败: %v", err)

@@ -393,7 +393,7 @@ func (s *LibraryStore) DeleteRuleOutputForGroup(itemID, ruleID string) error {
 		} else {
 			meta["ai_outputs"] = outputs
 		}
-		encoded, encErr := encodeExternalMeta(meta)
+		encoded, encErr := model.EncodeExternalMeta(meta)
 		if encErr != nil {
 			return fmt.Errorf("更新规则产出失败: %w", encErr)
 		}

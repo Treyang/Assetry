@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"assetry/internal/core/schema"
@@ -28,19 +29,19 @@ type dbStore struct {
 }
 
 // insertItem 在单个事务（BEGIN IMMEDIATE）里原子写入 items、标签、ocr_text 与 items_fts；返回带数字 ID 的落库条目。
-func (d *dbStore) insertItem(ctx context.Context, rec itemRecord) (model.AssetItem, error) {
+func (d *dbStore) insertItem(ctx context.Context, rec ingest.ItemRecord) (model.AssetItem, error) {
 	stmts := []sqlite.Statement{
 		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
 			Args: []any{
-				string(rec.item.Kind), schema.NullableString(rec.storage), schema.NullableString(rec.relPath), rec.name, schema.NullableString(rec.ext),
-				rec.size, rec.mtime, schema.NullableString(rec.sha256), schema.NullableString(rec.sourcePath), schema.NullableString(rec.url), schema.NullableString(rec.body), schema.NullableString(rec.item.Note),
-				rec.item.CreatedAt.UnixMilli(), rec.item.UpdatedAt.UnixMilli(),
-				string(rec.item.OCR.Kind), schema.NullableString(rec.item.OCR.Error), rec.item.OCR.Attempts,
+				string(rec.Item.Kind), schema.NullableString(rec.Storage), schema.NullableString(rec.RelPath), rec.Name, schema.NullableString(rec.Ext),
+				rec.Size, rec.Mtime, schema.NullableString(rec.Sha256), schema.NullableString(rec.SourcePath), schema.NullableString(rec.URL), schema.NullableString(rec.Body), schema.NullableString(rec.Item.Note),
+				rec.Item.CreatedAt.UnixMilli(), rec.Item.UpdatedAt.UnixMilli(),
+				string(rec.Item.OCR.Kind), schema.NullableString(rec.Item.OCR.Error), rec.Item.OCR.Attempts,
 			}},
 	}
 
-	tags := append([]string(nil), rec.item.Tags...)
+	tags := append([]string(nil), rec.Item.Tags...)
 	slices.Sort(tags)
 	for _, tag := range tags {
 		stmts = append(stmts, sqlite.Statement{
@@ -55,26 +56,26 @@ SELECT (SELECT MAX(id) FROM items), (SELECT id FROM tags WHERE name = ?)`,
 			Args: []any{tag},
 		})
 	}
-	if rec.item.OCR.Kind == model.OCRStatusReady && rec.ocrText != "" {
+	if rec.Item.OCR.Kind == model.OCRStatusReady && rec.OCRText != "" {
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `INSERT OR REPLACE INTO ocr_text(item_id, text) VALUES ((SELECT MAX(id) FROM items), ?)`,
-			Args: []any{rec.ocrText},
+			Args: []any{rec.OCRText},
 		})
 	}
 	stmts = append(stmts, sqlite.Statement{
 		SQL:  `INSERT INTO items_fts(rowid, body) VALUES ((SELECT MAX(id) FROM items), ?)`,
-		Args: []any{schema.BuildItemFTSBody(rec.item, rec.body)},
+		Args: []any{schema.BuildItemFTSBody(rec.Item, rec.Body)},
 	})
 
 	results, err := d.db.Transaction(ctx, stmts)
 	if err != nil {
 		return model.AssetItem{}, fmt.Errorf("写入条目与索引失败: %w", err)
 	}
-	rec.item.ID = dbItemID(results[0].LastInsertID)
-	rec.item.Storage = rec.storage
-	rec.item.RelativePath = rec.relPath
-	rec.item.Sha256 = rec.sha256
-	return rec.item, nil
+	rec.Item.ID = dbItemID(results[0].LastInsertID)
+	rec.Item.Storage = rec.Storage
+	rec.Item.RelativePath = rec.RelPath
+	rec.Item.Sha256 = rec.Sha256
+	return rec.Item, nil
 }
 
 // updateItemMutable 在单个事务里更新标题/备注/URL/标签与 FTS 行。
@@ -235,7 +236,7 @@ func (d *dbStore) buildItemMetaUpdates(ctx context.Context, id int64, item model
 	if !changed {
 		return "", false, nil
 	}
-	encoded, err := encodeExternalMeta(meta)
+	encoded, err := model.EncodeExternalMeta(meta)
 	if err != nil {
 		return "", false, err
 	}
@@ -513,7 +514,7 @@ func fillItemFilePath(item *model.AssetItem, row []any, loc libfs.LibraryLocatio
 			item.SizeBytes = info.Size()
 		}
 		if item.Kind == model.AssetKindImage {
-			if aspect, width, height := readImageDimensions(item.LocalFilePath); width > 0 && height > 0 {
+			if aspect, width, height := ingest.ReadImageDimensions(item.LocalFilePath); width > 0 && height > 0 {
 				item.AspectRatio = aspect
 				item.PixelWidth = width
 				item.PixelHeight = height

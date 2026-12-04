@@ -1,12 +1,30 @@
-package core
+package ingest
 
 import (
-	"assetry/internal/core/libfs"
 	"context"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 )
+
+// ItemRecord 汇总一条 items 行的全部落库列值（AssetItem 之外的字段）。
+type ItemRecord struct {
+	Item       model.AssetItem
+	Storage    string // 'managed' | 'in_place' | ''（link/note）
+	RelPath    string
+	Name       string
+	Ext        string
+	Size       int64
+	Mtime      int64
+	Sha256     string
+	SourcePath string
+	URL        string
+	Body       string
+	OCRText    string
+}
 
 // CommitOutcome 描述阶段 2 主线程提交一条收容准备结果后的结论。
 type CommitOutcome int
@@ -30,9 +48,9 @@ type IngestTicket struct {
 	FromNotch bool
 
 	// 内部调度与落位协调句柄（阶段 1 只操作这些并发安全对象，不读取 LibraryStore 其它字段）
-	runtime *ingestRuntime
-	gate    *ingestGate
-	hooks   *ingestIOHooks
+	Runtime *IngestRuntime
+	Gate    *IngestGate
+	Hooks   *IngestIOHooks
 }
 
 // IngestBatch 表示一次本地异步收容批次（多文件或单张剪贴板/拖放图片）的取消与计数控制。
@@ -158,6 +176,14 @@ type IngestJob struct {
 	stopWatch func() bool
 }
 
+// Ctx 返回本任务的取消上下文。
+func (j *IngestJob) Ctx() context.Context {
+	if j == nil || j.ctx == nil {
+		return context.Background()
+	}
+	return j.ctx
+}
+
 // PreparedIngest 承载阶段 1 后台写盘与独占落位的产出，供阶段 2 在主线程提交或后台丢弃清理。
 type PreparedIngest struct {
 	Ticket           *IngestTicket
@@ -167,22 +193,22 @@ type PreparedIngest struct {
 	TargetPath       string
 	StagedPath       string
 	CopyStrategy     string
-	Record           itemRecord
+	Record           ItemRecord
 	ExternalSource   string
 	ExternalID       string
 	ExternalMetaJSON string
 	IsExternal       bool
 	Skipped          bool
 
-	// placed 表示 TargetPath 是本次收容落位的库内副本（清理时只删这个文件）；
+	// Placed 表示 TargetPath 是本次收容落位的库内副本（清理时只删这个文件）；
 	// in_place 与跳过项恒为 false，绝不触碰用户原文件。
-	placed bool
+	Placed bool
 }
 
 // 收容任务状态机：preparing → ready → committing（或任意准备/提交前状态 → abandoned）。
 const (
-	ingestStatePreparing int32 = iota
-	ingestStateReady
-	ingestStateCommitting
-	ingestStateAbandoned
+	StatePreparing int32 = iota
+	StateReady
+	StateCommitting
+	StateAbandoned
 )

@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -182,4 +183,52 @@ func parseExternalMediaIndex(externalID string) int {
 		return -1
 	}
 	return index
+}
+
+// EncodeExternalMeta 序列化 external_meta 并守住 16 KB 上限：
+// 超限时按「媒体明细 → 引用推文 → alt 文本 → 字符串截断」的顺序瘦身，瘦不下来就明确报错。
+func EncodeExternalMeta(meta map[string]any) (string, error) {
+	if len(meta) == 0 {
+		return "", nil
+	}
+	data, err := json.Marshal(meta)
+	if err != nil {
+		return "", fmt.Errorf("生成外部元信息失败: %w", err)
+	}
+	if len(data) <= ExternalMetaMaxBytes {
+		return string(data), nil
+	}
+	for _, key := range []string{"media_items", "quoted_tweet", "alt_text"} {
+		if _, ok := meta[key]; !ok {
+			continue
+		}
+		delete(meta, key)
+		if data, err = json.Marshal(meta); err != nil {
+			return "", fmt.Errorf("生成外部元信息失败: %w", err)
+		}
+		if len(data) <= ExternalMetaMaxBytes {
+			return string(data), nil
+		}
+	}
+	for round := 0; round < 3; round++ {
+		shrunk := false
+		for key, value := range meta {
+			text, ok := value.(string)
+			if !ok || len(text) <= 64 {
+				continue
+			}
+			meta[key] = TruncateUTF8Bytes([]byte(text), 64)
+			shrunk = true
+		}
+		if data, err = json.Marshal(meta); err != nil {
+			return "", fmt.Errorf("生成外部元信息失败: %w", err)
+		}
+		if len(data) <= ExternalMetaMaxBytes {
+			return string(data), nil
+		}
+		if !shrunk {
+			break
+		}
+	}
+	return "", fmt.Errorf("外部元信息超过 %d 字节上限，已拒绝写入该条", ExternalMetaMaxBytes)
 }

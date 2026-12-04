@@ -1056,7 +1056,7 @@ func (s *LibraryStore) writeAIGroupMetaForce(group model.ItemGroup, status, mode
 		} else {
 			meta["ai_title_error"] = effectiveError
 		}
-		encoded, err := encodeExternalMeta(meta)
+		encoded, err := model.EncodeExternalMeta(meta)
 		if err != nil {
 			return fmt.Errorf("写入 AI 标题状态失败（条目 %d）: %w", id, err)
 		}
@@ -1172,7 +1172,7 @@ func (s *LibraryStore) applyAIGroupTitleAndSummary(group model.ItemGroup, title,
 			meta["ai_summary"] = strings.TrimSpace(summary)
 		}
 		delete(meta, "ai_title_error")
-		encoded, err := encodeExternalMeta(meta)
+		encoded, err := model.EncodeExternalMeta(meta)
 		if err != nil {
 			return fmt.Errorf("写入 AI 标题与概要状态失败（条目 %d）: %w", member.id, err)
 		}
@@ -1281,7 +1281,7 @@ WHERE deleted_at IS NULL AND IFNULL(external_meta, '') LIKE '%ai_title_status%'`
 		} else {
 			meta["ai_title_status"] = next
 		}
-		encoded, err := encodeExternalMeta(meta)
+		encoded, err := model.EncodeExternalMeta(meta)
 		if err != nil {
 			return fmt.Errorf("整理 AI 标题状态失败（条目 %d）: %w", dbID, err)
 		}

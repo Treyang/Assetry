@@ -1184,7 +1184,7 @@ func TestAIGroupMetaCASRollsBackOnConcurrentChange(t *testing.T) {
 	// 用读到的旧原串构造 CAS 事务：守卫必须发现不一致并让事务整体回滚
 	meta := metas[dbID]
 	meta["ai_title_status"] = aiTitleStatusReady
-	encoded, encErr := encodeExternalMeta(meta)
+	encoded, encErr := model.EncodeExternalMeta(meta)
 	if encErr != nil {
 		t.Fatalf("序列化元信息失败: %v", encErr)
 	}

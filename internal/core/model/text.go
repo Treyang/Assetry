@@ -1,6 +1,7 @@
 package model
 
 import (
+	"net/url"
 	"strings"
 	"unicode/utf8"
 )
@@ -46,4 +47,20 @@ func StripHTMLTags(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// ParseHTTPURL 校验并返回规范的 http/https URL（拒绝含空白或缺少 host 的地址）。
+func ParseHTTPURL(raw string) (*url.URL, bool) {
+	lower := strings.ToLower(raw)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return nil, false
+	}
+	if strings.ContainsAny(raw, " \t\r\n") {
+		return nil, false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return nil, false
+	}
+	return u, true
 }
