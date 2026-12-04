@@ -148,3 +148,54 @@ if [[ -n "$UI_SYNC_INGEST_HITS" ]]; then
     exit 1
 fi
 echo "守卫通过：internal/ui 非测试代码不含同步文件收容调用"
+
+echo "==> [守卫] internal/core 子包依赖边界与零 CGO 守卫（R1-R5）"
+# 013 P2：守住子包单向依赖 DAG 与零 CGO 底线：
+# - R1：core 子包生产代码禁止反向依赖根包 assetry/internal/core
+# - R2：internal/core/bridge 生产代码保持独立，不依赖 core 或其子包
+# - R3：internal/core/ingest 生产与测试代码禁止依赖 sqlite 或 schema
+# - R4：internal/core/... 禁止依赖 mygo/ui
+# - R5：全仓保持 CGO_ENABLED=0，所有包 CgoFiles 必须为空
+while IFS='|' read -r pkg imports test_imports cgo_count; do
+    if [[ "$cgo_count" -ne 0 ]]; then
+        echo "R5 守卫失败：$pkg 包含 $cgo_count 个 CGO 文件"
+        exit 1
+    fi
+    if [[ "$pkg" == assetry/internal/core/* ]]; then
+        for imp in $imports; do
+            if [[ "$imp" == "assetry/internal/core" ]]; then
+                echo "R1 守卫失败：子包 $pkg 生产代码禁止反向依赖 assetry/internal/core"
+                exit 1
+            fi
+        done
+    fi
+    if [[ "$pkg" == "assetry/internal/core/bridge" ]]; then
+        for imp in $imports; do
+            if [[ "$imp" == "assetry/internal/core" || "$imp" == assetry/internal/core/* ]]; then
+                echo "R2 守卫失败：bridge 生产代码禁止依赖 $imp"
+                exit 1
+            fi
+        done
+    fi
+    if [[ "$pkg" == "assetry/internal/core/ingest" ]]; then
+        for imp in $imports $test_imports; do
+            if [[ "$imp" == "assetry/internal/core/schema" || "$imp" == *"sqlite"* ]]; then
+                echo "R3 守卫失败：ingest 禁止依赖 $imp"
+                exit 1
+            fi
+        done
+    fi
+    if [[ "$pkg" == "assetry/internal/core" || "$pkg" == assetry/internal/core/* ]]; then
+        for imp in $imports $test_imports; do
+            if [[ "$imp" == *"mygo/ui"* ]]; then
+                echo "R4 守卫失败：$pkg 禁止依赖 $imp"
+                exit 1
+            fi
+        done
+    fi
+done < <(go list -f '{{.ImportPath}}|{{join .Imports " "}}|{{join .TestImports " "}}|{{len .CgoFiles}}' ./...)
+echo "守卫通过：R1-R5 子包依赖边界与零 CGO 校验全部通过"
+
+echo "==> [竞态] CGO_ENABLED=0 go test -race ./internal/core/..."
+CGO_ENABLED=0 go test -race ./internal/core/...
+
