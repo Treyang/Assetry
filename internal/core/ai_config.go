@@ -21,11 +21,15 @@ const (
 // AIConfig 是设置页「AI 标题摘要」分区的全部配置；落盘位置见 DefaultAIConfigPath。
 // 绝不能写进资产库目录、日志或 git：只落在用户配置目录下的 ai-config.json（0600）。
 type AIConfig struct {
-	Enabled    bool   `json:"enabled"`
-	BaseURL    string `json:"base_url"`
-	Model      string `json:"model"`
-	APIKey     string `json:"api_key"`
-	TimeoutSec int    `json:"timeout_sec"`
+	Enabled         bool     `json:"enabled"`
+	BaseURL         string   `json:"base_url"`
+	Model           string   `json:"model"`
+	APIKey          string   `json:"api_key"`
+	TimeoutSec      int      `json:"timeout_sec"`
+	ContextWindow   int      `json:"context_window,omitempty"`
+	MaxOutputTokens int      `json:"max_output_tokens,omitempty"`
+	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
+	Temperature     *float64 `json:"temperature,omitempty"`
 }
 
 // DefaultAIConfig 返回默认配置：关闭、空地址、超时 20 秒。
@@ -61,90 +65,82 @@ func DefaultAIConfigPath() (string, error) {
 //   - 文件不存在：返回默认配置（关闭 + 超时 20 秒）；
 //   - 内容损坏：明确报错并返回默认配置，但绝不删除或覆盖原文件（交给用户确认后重存）。
 func LoadAIConfig(path string) (AIConfig, error) {
-	if strings.TrimSpace(path) == "" {
-		return DefaultAIConfig(), fmt.Errorf("AI 配置文件路径为空")
-	}
-	data, err := os.ReadFile(path)
+	state, err := inspectAIConfigFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return DefaultAIConfig(), nil
-		}
-		return DefaultAIConfig(), fmt.Errorf("读取 AI 配置失败: %w", err)
+		return DefaultAIConfig(), err
 	}
-	if len(strings.TrimSpace(string(data))) == 0 {
+	if !state.exists || strings.TrimSpace(string(state.data)) == "" {
 		return DefaultAIConfig(), nil
 	}
-	var cfg AIConfig
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return DefaultAIConfig(), fmt.Errorf("AI 配置文件内容损坏（已保留原文件，未做任何改写）: %w", err)
+	switch state.kind {
+	case aiConfigFileV1:
+		var cfg AIConfig
+		if err := json.Unmarshal(state.data, &cfg); err != nil {
+			return DefaultAIConfig(), fmt.Errorf("AI 配置文件内容损坏（已保留原文件，未做任何改写）: %w", err)
+		}
+		return normalizeAIConfig(cfg), nil
+	case aiConfigFileV2:
+		settings, err := decodeAISettings(state.data)
+		if err != nil {
+			return DefaultAIConfig(), err
+		}
+		return settings.ResolveFeature(AIFeatureTitleSummary)
+	case aiConfigFileFuture:
+		return DefaultAIConfig(), fmt.Errorf("AI 配置来自更新版本的 assetry（version=%d），当前版本只支持到 %d；为避免丢失配置，已拒绝读取", state.version, AISettingsVersion)
+	default:
+		return DefaultAIConfig(), fmt.Errorf("AI 配置文件内容损坏（已保留原文件，未做任何改写）：%s", state.detail)
 	}
-	return normalizeAIConfig(cfg), nil
 }
 
 // SaveAIConfig 原子写入 AI 配置：目录 0700、文件 0600、同目录临时文件 + fsync + chmod + rename。
 // 开启状态（Enabled=true）时必须通过 ValidateAIBaseURL 校验；关闭状态允许保存半成品配置，方便边填边存。
 func SaveAIConfig(path string, cfg AIConfig) error {
-	if strings.TrimSpace(path) == "" {
-		return fmt.Errorf("AI 配置文件路径为空")
+	state, err := inspectAIConfigFile(path)
+	if err != nil {
+		return err
 	}
 	cfg = normalizeAIConfig(cfg)
-	if cfg.Enabled {
-		normalized, err := ValidateAIBaseURL(cfg.BaseURL)
-		if err != nil {
-			return err
+	if state.exists && state.kind == aiConfigFileV2 {
+		settings, decodeErr := decodeAISettings(state.data)
+		if decodeErr != nil {
+			return decodeErr
 		}
-		cfg.BaseURL = normalized
-	} else if cfg.BaseURL != "" {
-		// 关闭状态不做强制校验，但能规范化就先规范化，避免下次打开时地址带尾斜杠
-		if normalized, err := ValidateAIBaseURL(cfg.BaseURL); err == nil {
-			cfg.BaseURL = normalized
+		binding := settings.Features[AIFeatureTitleSummary]
+		binding.Enabled = cfg.Enabled
+		binding.Model = cfg.Model
+		providerID := strings.TrimSpace(binding.ProviderID)
+		if providerID == "" {
+			providerID = "p_default_v1"
+			for {
+				if _, exists := settings.ResolveProvider(providerID); !exists {
+					break
+				}
+				providerID = NewAIProviderID()
+			}
+			binding.ProviderID = providerID
+			settings.Providers = append(settings.Providers, AIProvider{ID: providerID, Name: "默认接口", Kind: AIProviderKindOpenAICompat})
 		}
+		for i := range settings.Providers {
+			if settings.Providers[i].ID == providerID {
+				settings.Providers[i].BaseURL = cfg.BaseURL
+				settings.Providers[i].APIKey = cfg.APIKey
+				settings.Providers[i].TimeoutSec = cfg.TimeoutSec
+				if !strings.EqualFold(strings.TrimSpace(settings.Providers[i].Models.BaseURL), strings.TrimSpace(cfg.BaseURL)) {
+					settings.Providers[i].Models = AIModelCache{}
+				}
+				break
+			}
+		}
+		settings.Features[AIFeatureTitleSummary] = binding
+		return SaveAISettings(path, settings)
 	}
-
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("创建 AI 配置目录失败: %w", err)
+	settings := DefaultAISettings()
+	if cfg.BaseURL != "" || cfg.Model != "" || cfg.APIKey != "" || cfg.Enabled {
+		provider := AIProvider{ID: "p_default_v1", Name: "默认接口", Kind: AIProviderKindOpenAICompat, BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, TimeoutSec: cfg.TimeoutSec}
+		settings.Providers = []AIProvider{provider}
+		settings.Features[AIFeatureTitleSummary] = AIFeatureBinding{Enabled: cfg.Enabled, ProviderID: provider.ID, Model: cfg.Model}
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("设置 AI 配置目录权限失败: %w", err)
-	}
-
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf("序列化 AI 配置失败: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, ".ai-config-*.tmp")
-	if err != nil {
-		return fmt.Errorf("创建 AI 配置临时文件失败: %w", err)
-	}
-	tmpName := tmp.Name()
-	cleanup := func(cause error) error {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return cause
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		return cleanup(fmt.Errorf("设置 AI 配置文件权限失败: %w", err))
-	}
-	if _, err := tmp.Write(data); err != nil {
-		return cleanup(fmt.Errorf("写入 AI 配置失败: %w", err))
-	}
-	if err := tmp.Sync(); err != nil {
-		return cleanup(fmt.Errorf("fsync AI 配置失败: %w", err))
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("关闭 AI 配置临时文件失败: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("提交 AI 配置失败: %w", err)
-	}
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
+	return SaveAISettings(path, settings)
 }
 
 // ValidateAIBaseURL 校验并规范化 AI 接口地址（返回去掉尾斜杠的规范地址）：

@@ -1,11 +1,133 @@
 package core
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestAISettingsV1MigrationBackupAndCompatibility(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "assetry", "ai-config.json")
+	v1 := []byte(`{"enabled":true,"base_url":"https://api.example.com/v1/","model":"old-model","api_key":"test-v1-key","timeout_sec":9}`)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, v1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := LoadAISettings(path)
+	if err != nil || len(settings.Providers) != 1 || len(settings.Rules) != 1 {
+		t.Fatalf("v1 内存迁移失败: %+v err=%v", settings, err)
+	}
+	if settings.Providers[0].Name != "默认接口" || settings.Features[AIFeatureTitleSummary].Model != "old-model" || settings.Providers[0].TimeoutSec != 9 {
+		t.Fatalf("v1 字段迁移不符: %+v", settings)
+	}
+	raw, _ := os.ReadFile(path)
+	if string(raw) != string(v1) {
+		t.Fatal("读取 v1 不应改写磁盘")
+	}
+	settings.Providers = append(settings.Providers, AIProvider{ID: "p_other", Name: "其他", BaseURL: "https://other.example.com/v1", TimeoutSec: 20})
+	settings.Rules = append(settings.Rules, AIFeatureRule{ID: "r_custom", Name: "自定义", Kind: AIRuleKindCustom, Prompt: "提炼", Scope: AIRuleScope{Area: AIRuleAreaAll}, Output: AIRuleOutput{Target: AIRuleOutputTargetMeta, Format: AIRuleOutputFormatPlain, MaxChars: 600}})
+	if err := SaveAISettings(path, settings); err != nil {
+		t.Fatalf("保存 v2 失败: %v", err)
+	}
+	backup := filepath.Join(filepath.Dir(path), "ai-config.v1.bak.json")
+	backupRaw, err := os.ReadFile(backup)
+	if err != nil || string(backupRaw) != string(v1) {
+		t.Fatalf("v1 备份内容不符: %q err=%v", backupRaw, err)
+	}
+	if info, _ := os.Stat(backup); info.Mode().Perm() != 0o600 {
+		t.Fatalf("备份权限应为 0600: %04o", info.Mode().Perm())
+	}
+	legacy, err := LoadAIConfig(path)
+	if err != nil || legacy.BaseURL != "https://api.example.com/v1" || legacy.Model != "old-model" || !legacy.Enabled {
+		t.Fatalf("v2 兼容读取失败: %+v err=%v", legacy, err)
+	}
+	legacy.Model = "new-model"
+	if err := SaveAIConfig(path, legacy); err != nil {
+		t.Fatalf("旧接口保存 v2 失败: %v", err)
+	}
+	after, err := LoadAISettings(path)
+	if err != nil || len(after.Providers) != 2 || len(after.Rules) != 2 || after.Features[AIFeatureTitleSummary].Model != "new-model" {
+		t.Fatalf("旧接口保存不得丢失其他配置: %+v err=%v", after, err)
+	}
+}
+
+func TestAISettingsCorruptAndFutureProtection(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ai-config.json")
+	corrupt := []byte("{broken")
+	if err := os.WriteFile(path, corrupt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadAISettings(path); err == nil {
+		t.Fatal("损坏配置应报错")
+	}
+	if err := SaveAISettings(path, DefaultAISettings()); err != nil {
+		t.Fatalf("备份后应允许重存损坏配置: %v", err)
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, "ai-config.corrupt-*.json"))
+	if len(matches) != 1 {
+		t.Fatalf("应生成一个损坏备份: %v", matches)
+	}
+	if raw, _ := os.ReadFile(matches[0]); string(raw) != string(corrupt) {
+		t.Fatal("损坏备份必须保留原始字节")
+	}
+	if info, _ := os.Stat(matches[0]); info.Mode().Perm() != 0o600 {
+		t.Fatalf("损坏备份权限应为 0600: %04o", info.Mode().Perm())
+	}
+	future := []byte(`{"version":99,"providers":[{"id":"future"}]}`)
+	if err := os.WriteFile(path, future, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveAISettings(path, DefaultAISettings()); err == nil || !strings.Contains(err.Error(), "更新版本") {
+		t.Fatalf("高版本必须拒写: %v", err)
+	}
+	if raw, _ := os.ReadFile(path); string(raw) != string(future) {
+		t.Fatal("高版本文件不得被覆盖")
+	}
+}
+
+func TestAISettingsNormalizationAndDuplicateIDs(t *testing.T) {
+	settings := DefaultAISettings()
+	delete(settings.Features, AIFeatureTitleSummary)
+	settings.Providers = []AIProvider{{ID: "p_one", BaseURL: "https://api.example.com/v1/", TimeoutSec: 999}}
+	settings.Rules = nil
+	settings.Providers[0].Kind = ""
+	normalized, err := normalizeAISettings(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if normalized.Providers[0].TimeoutSec != 120 || normalized.Providers[0].Kind != AIProviderKindOpenAICompat || normalized.Rules[0].ID != "r_builtin_distill" {
+		t.Fatalf("规范化失败: %+v", normalized)
+	}
+	if _, ok := normalized.Features[AIFeatureTitleSummary]; !ok {
+		t.Fatal("缺少标题总结默认绑定")
+	}
+	settings.Providers = append(settings.Providers, settings.Providers[0])
+	if _, err := normalizeAISettings(settings); err == nil || !strings.Contains(err.Error(), "ID 重复") {
+		t.Fatalf("重复提供方 ID 应报错: %v", err)
+	}
+	settings.Providers = settings.Providers[:1]
+	settings.Rules = []AIFeatureRule{{ID: "same"}, {ID: "same"}}
+	if _, err := normalizeAISettings(settings); err == nil || !strings.Contains(err.Error(), "ID 重复") {
+		t.Fatalf("重复规则 ID 应报错: %v", err)
+	}
+}
+
+func TestAISettingsSavedAsV2(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ai-config.json")
+	if err := SaveAIConfig(path, AIConfig{BaseURL: "https://api.example.com/v1", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	data, _ := os.ReadFile(path)
+	if err := json.Unmarshal(data, &raw); err != nil || raw["version"] != float64(2) {
+		t.Fatalf("新保存配置应为 v2: %s err=%v", data, err)
+	}
+}
 
 // testAIAPIKey 是单测专用的假密钥（不是任何真实凭证），用于验证掩码与脱敏。
 const testAIAPIKey = "assetry-test-key-0000"

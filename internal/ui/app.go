@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -47,6 +48,26 @@ type aiSummaryQueueBackend interface {
 	AISummaryContext() (context.Context, context.CancelFunc)
 }
 
+// aiSummaryFullQueueBackend 扩展标题+完整概要双输出契约；生产默认由 *core.LibraryStore 实现，
+// 仅实现旧接口的单测替身仍可平滑走回退分支。
+type aiSummaryFullQueueBackend interface {
+	RunAISummaryJobFull(ctx context.Context, job core.AISummaryJob) (core.AISummaryOutput, error)
+	CompleteAISummaryOutput(job core.AISummaryJob, out core.AISummaryOutput, runErr error) error
+}
+
+// aiSettingsBackend 抽象 v2 多提供方 AI 配置、模型拉取与三段式规则试跑契约；
+// 生产默认直连 *core.LibraryStore，单测可注入替身验证完整交互。
+type aiSettingsBackend interface {
+	AISettings() core.AISettings
+	AISettingsLoadError() error
+	UpdateAISettings(settings core.AISettings) error
+	TestAIProvider(ctx context.Context, provider core.AIProvider, model string) (string, error)
+	FetchAIModels(ctx context.Context, provider core.AIProvider) ([]string, error)
+	PrepareAIRuleTrial(input core.AIRuleTrialInput) (core.AIRuleTrialJob, error)
+	RunAIRuleTrial(ctx context.Context, job core.AIRuleTrialJob) (core.AIRuleTrialResult, error)
+	ApplyAIRuleTrial(res core.AIRuleTrialResult) error
+}
+
 // ocrClientProvider 兼容 B 槽在 LibraryStore 暴露 OCRClient() 读取器后的自动对接。
 type ocrClientProvider interface {
 	OCRClient() core.OCRClient
@@ -80,10 +101,54 @@ type AppController struct {
 	view    *ViewState
 	bitmaps *bitmapCache
 
-	onboardingWin *mygo.Window
-	mainWin       *mygo.Window
-	notchWin      *mygo.Window
-	quitting      bool
+	onboardingWin     *mygo.Window
+	mainWin           *mygo.Window
+	notchWin          *mygo.Window
+	settingsWin       *mygo.Window
+	isSettingsWinOpen bool
+	quitting          bool
+
+	// 界面偏好（本地账户、外观、快捷栏），仅落用户配置目录，绝不写入资产库
+	prefsMu                 sync.Mutex
+	prefsInitialized        bool
+	prefsPath               string
+	prefs                   UIPreferences
+	prefsPendingSnapshot    UIPreferences
+	prefsSaveGen            uint64
+	prefsQuitting           bool
+	prefsLoadErr            string
+	prefsNeedsCorruptBackup bool
+	prefsDirty              bool
+	prefsSaveTimer          *time.Timer
+
+	// 软件更新服务与状态机（生产默认 UnconfiguredUpdateService）
+	updateSvc        core.UpdateService
+	updatePhase      core.UpdatePhase
+	updateStatusText string
+	updateInFlight   bool
+	updateGen        uint64
+	updateDispatch   func(func())
+
+	// 系统字体后台预取缓存
+	systemFontsMu      sync.Mutex
+	systemFonts        []string
+	systemFontsLoaded  bool
+	systemFontsLoading bool
+
+	// 外观页与快捷栏设置草稿
+	appearanceDraftSynced      bool
+	appearancePrimaryDraft     string
+	appearanceSurfaceDraft     string
+	appearancePrimaryErr       string
+	appearanceSurfaceErr       string
+	appearanceFontDraft        string
+	appearanceFontSearch       string
+	appearanceFontSizeMenuOpen bool
+	notchDelayDraftSynced      bool
+	notchDelayDraft            string
+
+	// 侧栏底部账户卡片上弹菜单状态
+	isAccountMenuOpen bool
 
 	// 后台 OCR 队列主线程调度状态（仅在主线程读写）
 	ocrInFlight      int
@@ -124,7 +189,6 @@ type AppController struct {
 	// 主窗口局部状态与检查器草稿
 	masonryScroll        ui.ScrollState
 	feedScroll           ui.ScrollState
-	settingsScroll       ui.ScrollState
 	masonryCols          int
 	masonryReflowUntil   time.Time
 	isAnomalyMenuOpen    bool
@@ -138,40 +202,87 @@ type AppController struct {
 	inspTitleDraft       string
 	inspTitleFocused     bool
 	inspNoteDraft        string
+	inspNoteFocused      bool
 	inspURLDraft         string
 	inspTagDraft         string
 	inspEditingPostNote  bool
 	copiedTag            string
 	copiedUntil          time.Time
 
-	// 设置页草稿与测试连接状态（仅在主线程读写；明文 Key 绝不入日志）
-	settingsAIDraftLoaded bool
-	settingsAIDirty       bool
-	settingsAILoadedSnap  core.AIConfig
-	settingsAIEnabled     bool
-	settingsAIBaseURL     string
-	settingsAIModel       string
-	settingsAIAPIKey      string
-	settingsAITimeoutText string
-	settingsAIShowKey     bool
-	settingsAIEditingKey  bool
-	settingsAIStatusText  string
-	settingsAIStatusIsErr bool
-	settingsAITesting     bool
-	settingsAITestGen     uint64
-	settingsAITestText    string
-	settingsAITestIsErr   bool
+	// 模型设置（v2 多提供方、拉取模型、规则编辑与三段式试跑；明文 Key 绝不入日志）
+	aiBackendOverride          aiSettingsBackend
+	settingsModelDraftLoaded   bool
+	settingsModelDirty         bool
+	settingsModelLoadedRev     string
+	settingsModelDraftRev      string
+	settingsModelDiskErr       error
+	settingsModelDiskRev       string
+	settingsModelSavedSecrets  []string
+	settingsModelDiskChecked   bool
+	settingsModelDraft         core.AISettings
+	settingsSelectedProviderID string
+	settingsProviderTimeoutTxt string
+	settingsAIShowKey          bool
+	settingsAIEditingKey       bool
+	settingsModelSearch        string
+	settingsModelDropdownOpen  bool
+	settingsModelCustomIDDraft string
+	settingsSelectedModelID    string
+	settingsModelCtxTxt        string
+	settingsModelMaxOutTxt     string
+	settingsModelTempTxt       string
+	settingsPoolPickerKey      string
+	settingsPoolPickerSearch   string
+	settingsModelFetching      bool
+	settingsModelFetchGen      uint64
+	settingsModelFetchText     string
+	settingsModelFetchIsErr    bool
+	settingsAIStatusText       string
+	settingsAIStatusIsErr      bool
+	settingsAITesting          bool
+	settingsAITestGen          uint64
+	settingsAITestText         string
+	settingsAITestIsErr        bool
+	settingsSelectedRuleID     string
+	settingsRulePlatDraft      string
+	settingsRuleKindDraft      string
+	settingsRuleTagDraft       string
+	settingsRuleMaxCharTxt     string
+	settingsTrialTargetID      string
+	settingsTrialCacheBump     uint64
+	settingsTrialCacheKey      string
+	settingsTrialCachedItem    *core.AssetItem
+	settingsTrialCachedInScope bool
+	settingsTrialRunning       bool
+	settingsTrialGen           uint64
+	settingsTrialResult        *core.AIRuleTrialResult
+	settingsTrialStatusText    string
+	settingsTrialStatusErr     bool
 }
 
 // Run 启动基于 Go (mygo) 原生 GPU 渲染的 assetry 桌面应用。
 func Run(opts LaunchOptions) error {
 	ctrl := &AppController{
-		opts:    opts,
-		store:   core.NewLibraryStore(),
-		view:    NewViewState(),
-		bitmaps: newBitmapCache(),
+		opts:             opts,
+		store:            core.NewLibraryStore(),
+		view:             NewViewState(),
+		bitmaps:          newBitmapCache(),
+		prefs:            DefaultPreferences(),
+		prefsInitialized: true,
+		updateSvc:        core.UnconfiguredUpdateService{},
+		updatePhase:      core.UpdatePhaseIdle,
 	}
 	ctrl.store.SetNotifier(ctrl)
+	// 界面偏好（本地账户、外观、快捷栏）只落用户配置目录，路径不可用时回落内存默认值不阻断启动。
+	if prefsPath, err := DefaultPreferencesPath(); err == nil {
+		ctrl.setPreferencesPath(prefsPath)
+		if loadErr := ctrl.loadPreferencesFromPath(); loadErr != nil {
+			log.Printf("assetry/prefs: 加载界面偏好失败，已保留原文件并使用默认值: %v", loadErr)
+		}
+	} else {
+		log.Printf("assetry/prefs: 界面偏好路径不可用，改用默认外观与快捷栏设置: %v", err)
+		_ = applyAppearance(ctrl.prefs.Appearance)
+	}
 	// 上次资产库指针只落用户配置目录；取不到时关闭持久化，绝不阻断启动。
 	if pointerPath, err := core.DefaultLibraryPointerPath(); err == nil {
 		ctrl.store.SetLibraryPointerPath(pointerPath)
@@ -198,6 +309,8 @@ func Run(opts LaunchOptions) error {
 	mygo.App.OnWindowAllClosed(func() {})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		ctrl.quitting = true
+		// 同步刷盘最后 300ms 内的去抖界面偏好修改，防止退出丢失
+		ctrl.flushPreferences()
 		// 先关本地桥接：待确认的配对按拒绝处理，绝不在库连接关闭后还接请求
 		ctrl.stopBridgeServer()
 		ctrl.store.Close() // 退出前执行 WAL checkpoint 并关闭数据库连接
@@ -214,6 +327,7 @@ func Run(opts LaunchOptions) error {
 		ctrl.setupAppMenu()
 		ctrl.setupWindows()
 		ctrl.startBridgeServer()
+		ctrl.prefetchSystemFonts()
 
 		if !opts.ForceOnboarding && ctrl.restoreLastLibraryOnLaunch() {
 			// restoreLastLibraryOnLaunch 已按恢复结果决定首屏（主窗或引导窗）。
@@ -223,13 +337,15 @@ func Run(opts LaunchOptions) error {
 			ctrl.showMainWindow()
 		}
 
-		if opts.ExpandNotchOnLaunch {
-			ctrl.view.IsNotchPinned = true
-			ctrl.view.ExpandNotch(ctrl.store)
+		if ctrl.prefs.Notch.Enabled {
+			if opts.ExpandNotchOnLaunch {
+				ctrl.view.IsNotchPinned = true
+				ctrl.view.ExpandNotch(ctrl.store)
+				ctrl.syncNotchWindowBounds()
+			}
+			ctrl.notchWin.ShowInactive()
 			ctrl.syncNotchWindowBounds()
 		}
-		ctrl.notchWin.ShowInactive()
-		ctrl.syncNotchWindowBounds()
 	})
 
 	return mygo.App.Run()
@@ -253,6 +369,7 @@ func (a *AppController) setupAppMenu() {
 			Label: "文件",
 			Submenu: []*mygo.MenuItem{
 				{Label: "打开 assetry 主窗口", Accelerator: "CmdOrCtrl+O", Click: func(*mygo.MenuItem, *mygo.Window) { a.openPrimarySurface() }},
+				{Label: "设置…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) { a.openSettingsWindow("") }},
 				{Label: "展开 / 收起顶部刘海", Accelerator: "CmdOrCtrl+K", Click: func(*mygo.MenuItem, *mygo.Window) { a.toggleNotchPreview() }},
 				{Label: "切换或选择资产库目录…", Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) { a.openOnboardingWindow() }},
 				{Label: "断开浏览器扩展连接", Click: func(*mygo.MenuItem, *mygo.Window) { a.disconnectBrowserExtensions() }},
@@ -295,7 +412,7 @@ func (a *AppController) setupWindows() {
 		MinWidth:        MainWindowMinW,
 		MinHeight:       MainWindowMinH,
 		TitleBarStyle:   mygo.TitleBarHiddenInset,
-		BackgroundColor: "#F5F3EE",
+		BackgroundColor: currentPaperHex,
 		Hidden:          true,
 		Content:         ui.View(a.renderMainWindowView),
 	})
@@ -324,6 +441,29 @@ func (a *AppController) setupWindows() {
 		}
 		e.PreventDefault()
 		a.onboardingWin.Hide()
+	})
+
+	// 4. 独立原生设置窗口（880×620 默认、760×500 最小，记忆窗口位置尺寸，关闭仅 Hide）
+	a.settingsWin = mygo.NewWindow(mygo.WindowOptions{
+		Title:           "assetry · 设置",
+		Width:           SettingsWindowWidth,
+		Height:          SettingsWindowHeight,
+		MinWidth:        SettingsWindowMinW,
+		MinHeight:       SettingsWindowMinH,
+		TitleBarStyle:   mygo.TitleBarHiddenInset,
+		BackgroundColor: currentPaperHex,
+		Hidden:          true,
+		StateKey:        "settings-window",
+		Content:         ui.View(a.renderSettingsWindowView),
+	})
+	a.settingsWin.OnClose(func(e *mygo.CloseEvent) {
+		if a.quitting {
+			return
+		}
+		e.PreventDefault()
+		a.isSettingsWinOpen = false
+		a.resetSensitiveSettingsState(true)
+		a.settingsWin.Hide()
 	})
 }
 
@@ -362,7 +502,12 @@ func (a *AppController) openOnboardingWindow() {
 	a.thumbGeneration++
 	a.aiSummaryGeneration++
 	a.settingsAITestGen++
+	a.settingsModelFetchGen++
+	a.settingsTrialGen++
 	a.settingsAITesting = false
+	a.settingsModelFetching = false
+	a.settingsTrialRunning = false
+	a.settingsTrialResult = nil
 	if a.bitmaps != nil {
 		a.bitmaps.clear()
 	}
@@ -375,10 +520,13 @@ func (a *AppController) onLibraryBound() {
 	a.thumbGeneration++
 	a.aiSummaryGeneration++
 	a.settingsAITestGen++
-	a.settingsAITesting = false
-	a.settingsAIDraftLoaded = false
-	a.settingsAIDirty = false
-	a.settingsAILoadedSnap = core.AIConfig{}
+	a.settingsModelFetchGen++
+	a.settingsTrialGen++
+	a.settingsTrialRunning = false
+	a.settingsTrialResult = nil
+	a.settingsTrialTargetID = ""
+	a.settingsTrialCacheBump++
+	a.refreshSettingsModelDiskSnapshot()
 	if a.bitmaps != nil {
 		a.bitmaps.clear()
 	}
@@ -436,10 +584,15 @@ func (a *AppController) afterIngest(item *core.AssetItem, fromNotch bool) {
 	if item == nil {
 		return
 	}
+	a.ensurePrefs()
 	if a.view.AnomalyMode == AnomalyEmptyLibrary {
 		a.view.AnomalyMode = AnomalyNone
 	}
-	a.view.AfterIngest(*item, fromNotch)
+	showOrganize := fromNotch && a.prefs.Notch.ShowOrganizeHint
+	a.view.AfterIngest(*item, showOrganize)
+	if fromNotch && !showOrganize {
+		a.view.IsNotchQuickTextOpen = false
+	}
 }
 
 // relinkItem 重新关联缺失条目，并记录演练期间的已重连状态。
@@ -477,10 +630,40 @@ func (a *AppController) ocrDispatchWindow() *mygo.Window {
 	if a.mainWin != nil {
 		return a.mainWin
 	}
+	if a.settingsWin != nil {
+		return a.settingsWin
+	}
 	if a.notchWin != nil {
 		return a.notchWin
 	}
 	return a.onboardingWin
+}
+
+// aiBackend 返回模型设置与规则试跑后端；生产默认直连 *core.LibraryStore。
+func (a *AppController) aiBackend() aiSettingsBackend {
+	if a.aiBackendOverride != nil {
+		return a.aiBackendOverride
+	}
+	if a.store == nil {
+		return nil
+	}
+	return a.store
+}
+
+// isInspectorEditingItemNote 判断主窗右侧检查器是否正聚焦编辑指定条目的备注草稿。
+func (a *AppController) isInspectorEditingItemNote(itemID string) bool {
+	if itemID == "" || (!a.inspNoteFocused && !a.inspEditingPostNote) {
+		return false
+	}
+	if a.inspDraftItemID == itemID {
+		return true
+	}
+	if a.store != nil && a.inspGroupKey != "" {
+		if grp, ok := a.store.GroupForItem(itemID); ok && grp.Key == a.inspGroupKey {
+			return true
+		}
+	}
+	return false
 }
 
 // retryItemOCR 在主线程触发单条图片 OCR 手动重试，并继续拉动后台队列。
@@ -668,7 +851,7 @@ func (a *AppController) pumpAISummary() {
 	for a.aiSummaryInFlight < maxAISummaryConcurrency {
 		job, ok, err := queue.NextAISummaryJob()
 		if err != nil {
-			log.Printf("assetry/ai: NextAISummaryJob failed: %s", sanitizeSettingsSecret(err.Error(), a.settingsAIAPIKey, a.store.AIConfig().APIKey))
+			log.Printf("assetry/ai: NextAISummaryJob failed: %s", sanitizeSettingsSecret(err.Error(), a.collectAllAISecrets()...))
 			break
 		}
 		if !ok {
@@ -681,7 +864,19 @@ func (a *AppController) pumpAISummary() {
 
 		go func(job core.AISummaryJob, queue aiSummaryQueueBackend, ctx context.Context, cancel context.CancelFunc, gen uint64, dispatch func(func()), win *mygo.Window) {
 			defer cancel()
-			title, runErr := queue.RunAISummaryJob(ctx, job)
+			var (
+				out    core.AISummaryOutput
+				runErr error
+				isFull bool
+			)
+			if fullQ, ok := queue.(aiSummaryFullQueueBackend); ok {
+				isFull = true
+				out, runErr = fullQ.RunAISummaryJobFull(ctx, job)
+			} else {
+				var title string
+				title, runErr = queue.RunAISummaryJob(ctx, job)
+				out.Title = title
+			}
 			finish := func() {
 				a.aiSummaryInFlight--
 				if a.aiSummaryInFlight < 0 {
@@ -691,16 +886,23 @@ func (a *AppController) pumpAISummary() {
 					return
 				}
 				if gen == a.aiSummaryGeneration {
-					if err := a.aiSummaryQueue().CompleteAISummary(job, title, runErr); err != nil {
-						storedKey := ""
-						if a.store != nil {
-							storedKey = a.store.AIConfig().APIKey
+					curQueue := a.aiSummaryQueue()
+					var completeErr error
+					if isFull {
+						if fullCur, ok := curQueue.(aiSummaryFullQueueBackend); ok {
+							completeErr = fullCur.CompleteAISummaryOutput(job, out, runErr)
+						} else {
+							completeErr = curQueue.CompleteAISummary(job, out.Title, runErr)
 						}
-						log.Printf("assetry/ai: CompleteAISummary(%s) failed: %s", job.GroupKey, sanitizeSettingsSecret(err.Error(), a.settingsAIAPIKey, storedKey))
+					} else {
+						completeErr = curQueue.CompleteAISummary(job, out.Title, runErr)
+					}
+					if completeErr != nil {
+						log.Printf("assetry/ai: CompleteAISummary(%s) failed: %s", job.GroupKey, sanitizeSettingsSecret(completeErr.Error(), a.collectAllAISecrets()...))
 						a.invalidateAll()
 						return
 					}
-					if runErr == nil && strings.TrimSpace(title) != "" {
+					if runErr == nil && strings.TrimSpace(out.Title) != "" && !job.SummaryOnly {
 						a.refreshInspectorTitleAfterAISummary(job)
 					}
 					a.invalidateAll()
@@ -739,6 +941,52 @@ func (a *AppController) refreshInspectorTitleAfterAISummary(job core.AISummaryJo
 		}
 	}
 	a.inspTitleDraft = core.DisplayTitleForGroup(*selGroup)
+}
+
+// triggerGroupAISummary 由右侧检查器「生成概要 / 重新生成」按钮触发：把当前组卡排队并立即启动队列。
+func (a *AppController) triggerGroupAISummary(itemID string) {
+	if a.store == nil || strings.TrimSpace(itemID) == "" {
+		return
+	}
+	if err := a.store.EnqueueGroupAISummary(itemID, true); err != nil {
+		if a.view != nil {
+			a.view.ApplyNotice(core.Notice{
+				Channel: core.NoticeChannelMain,
+				Kind:    core.NoticeError,
+				Text:    sanitizeSettingsSecret(err.Error(), a.collectAllAISecrets()...),
+			})
+		}
+		a.invalidateAll()
+		return
+	}
+	a.pumpAISummary()
+	a.invalidateAll()
+}
+
+// deleteGroupRuleOutput 删除组卡中某条 AI 规则写入的产出并刷新界面。
+func (a *AppController) deleteGroupRuleOutput(itemID, ruleID string) {
+	if a.store == nil || strings.TrimSpace(itemID) == "" || strings.TrimSpace(ruleID) == "" {
+		return
+	}
+	if err := a.store.DeleteRuleOutputForGroup(itemID, ruleID); err != nil {
+		if a.view != nil {
+			a.view.ApplyNotice(core.Notice{
+				Channel: core.NoticeChannelMain,
+				Kind:    core.NoticeError,
+				Text:    err.Error(),
+			})
+		}
+		a.invalidateAll()
+		return
+	}
+	if a.view != nil {
+		a.view.ApplyNotice(core.Notice{
+			Channel: core.NoticeChannelMain,
+			Kind:    core.NoticeInfo,
+			Text:    "已删除该条 AI 规则产出",
+		})
+	}
+	a.invalidateAll()
 }
 
 // rescanLibrary 在主线程同步调用 Reconcile 对账资产库，并将结果汇总写入顶部横幅文案。
@@ -818,6 +1066,10 @@ func formatReconcileBanner(res core.ReconcileResult) string {
 }
 
 func (a *AppController) toggleNotchPreview() {
+	a.ensurePrefs()
+	if !a.prefs.Notch.Enabled {
+		return
+	}
 	if a.view.NotchState.Kind == NotchCollapsed {
 		if !a.store.HasActiveLibrary() {
 			a.openOnboardingWindow()
@@ -840,7 +1092,7 @@ func (a *AppController) syncNotchWindowBounds() {
 	if a.notchWin == nil {
 		return
 	}
-	b := notchWindowBounds(a.view.NotchState.Kind)
+	b := a.notchWindowBoundsWithPrefs(a.view.NotchState.Kind)
 	applyNotchWindowTopmost(a.notchWin, b)
 	a.notchWin.Invalidate()
 }
@@ -848,6 +1100,9 @@ func (a *AppController) syncNotchWindowBounds() {
 func (a *AppController) invalidateAll() {
 	if a.mainWin != nil {
 		a.mainWin.Invalidate()
+	}
+	if a.settingsWin != nil {
+		a.settingsWin.Invalidate()
 	}
 	if a.notchWin != nil {
 		a.notchWin.Invalidate()
@@ -1151,22 +1406,6 @@ func makeTransferDataForGroup(group core.ItemGroup) transfer.Data {
 		}
 	}
 	return makeTransferDataForItem(group.Cover)
-}
-
-func lightTheme() *ui.Theme {
-	t := ui.LightTheme()
-	t.Background = ColorPaper
-	t.Surface = ColorSurface
-	t.SurfaceHover = ColorSoft
-	t.Border = ColorLine
-	t.Accent = ColorAccent
-	t.AccentHover = ColorAccentHover
-	t.AccentText = ColorSurface
-	t.Text = ColorInk
-	t.TextMuted = ColorMuted
-	t.Danger = ColorDanger
-	t.Success = ColorOnline
-	return t
 }
 
 func darkTheme() *ui.Theme {

@@ -45,6 +45,7 @@ func (a *AppController) renderFeedCard(c *ui.Context, group core.ItemGroup) {
 	tags := groupTags(group)
 	post := core.ParseGroupPost(group)
 	title := core.DisplayTitleForGroup(group)
+	aiSummary := groupAISummary(group)
 	excerpt := feedPostExcerpt(group, post, title)
 	platformLabel := feedPlatformDisplayName(group)
 
@@ -96,36 +97,41 @@ func (a *AppController) renderFeedCard(c *ui.Context, group core.ItemGroup) {
 				// 顶行：平台徽标 + 作者名 / @handle + 发布时间 + 多图/视频轻量徽标
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Box(c).Padding(2, 7).Radius(9).Background(ColorAccentSoft).Shrink(0).Children(func() {
-						ui.Text(c, platformLabel).FontSize(10).Bold().TextColor(ColorAccent).NoWrap()
+						ui.Text(c, platformLabel).FontSize(fs(10)).Bold().TextColor(ColorAccent).NoWrap()
 					})
 					if authorName != "" {
-						ui.Text(c, authorName).FontSize(11.5).Bold().TextColor(ColorTextPrimary).SingleLine().Ellipsis("…")
+						ui.Text(c, authorName).FontSize(fs(11.5)).Bold().TextColor(ColorTextPrimary).SingleLine().Ellipsis("…")
 					}
 					if authorHandle != "" {
-						ui.Text(c, "@"+authorHandle).FontSize(11).TextColor(ColorTextMuted).SingleLine().Ellipsis("…")
+						ui.Text(c, "@"+authorHandle).FontSize(fs(11)).TextColor(ColorTextMuted).SingleLine().Ellipsis("…")
 					}
 					if publishedAt != "" {
-						ui.Text(c, "· "+publishedAt).FontSize(10.5).TextColor(ColorTextLight).NoWrap().Shrink(0)
+						ui.Text(c, "· "+publishedAt).FontSize(fs(10.5)).TextColor(ColorTextLight).NoWrap().Shrink(0)
 					}
 					ui.Box(c).Grow(1).MinWidth(0)
 					if group.HasVideo {
 						ui.Box(c).Padding(2, 6).Radius(8).Background(ColorSoft).Shrink(0).Children(func() {
-							ui.Text(c, "视频").FontSize(9.5).Bold().TextColor(ColorTextSecondary).NoWrap()
+							ui.Text(c, "视频").FontSize(fs(9.5)).Bold().TextColor(ColorTextSecondary).NoWrap()
 						})
 					}
 					if len(group.Members) > 1 {
 						ui.Box(c).Padding(2, 6).Radius(8).Background(ColorSoft).Shrink(0).Children(func() {
-							ui.Text(c, fmt.Sprintf("1/%d", len(group.Members))).FontSize(9.5).Bold().TextColor(ColorTextSecondary).NoWrap()
+							ui.Text(c, fmt.Sprintf("1/%d", len(group.Members))).FontSize(fs(9.5)).Bold().TextColor(ColorTextSecondary).NoWrap()
 						})
 					}
 				})
 
 				// 标题（AI 摘要标题或规则/手改标题）
-				ui.Text(c, title).FontSize(14.5).Bold().LineHeight(1.32).Wrap().MaxLines(2).TextColor(ColorInk)
+				ui.Text(c, title).FontSize(fs(14.5)).Bold().LineHeight(1.32).Wrap().MaxLines(2).TextColor(ColorInk)
 
-				// 精炼正文摘录（约 2~3 行）
-				if excerpt != "" {
-					ui.Text(c, excerpt).FontSize(12.5).LineHeight(1.45).Wrap().MaxLines(3).TextColor(ColorTextSecondary)
+				// AI 概要优先展示；尚未生成概要时回退显示原帖正文摘录
+				if aiSummary != "" {
+					ui.Row(c).FillWidth().Padding(6, 9).Gap(7).Radius(8).Background(ColorAccentSoft.Alpha(0.55)).AlignItems(ui.Start).Children(func() {
+						ui.Box(c).Width(2.5).Height(16).Shrink(0).Radius(1.5).Background(ColorAccent)
+						ui.Text(c, aiSummary).FontSize(fs(12)).LineHeight(1.45).Wrap().MaxLines(3).TextColor(ColorTextPrimary).Grow(1).MinWidth(0)
+					})
+				} else if excerpt != "" {
+					ui.Text(c, excerpt).FontSize(fs(12.5)).LineHeight(1.45).Wrap().MaxLines(3).TextColor(ColorTextSecondary)
 				}
 
 				// 轻量引用预告行
@@ -135,7 +141,7 @@ func (a *AppController) renderFeedCard(c *ui.Context, group core.ItemGroup) {
 					quotePreview := feedQuotePreview(quotedAuthor, quotedText)
 					ui.Row(c).FillWidth().Padding(5, 8).Gap(7).Radius(7).Background(ColorPaper).AlignItems(ui.Center).Children(func() {
 						ui.Box(c).Width(2.5).Height(14).Shrink(0).Radius(1.5).Background(ColorAccent.Alpha(0.55))
-						ui.Text(c, quotePreview).FontSize(11.5).TextColor(ColorTextMuted).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+						ui.Text(c, quotePreview).FontSize(fs(11.5)).TextColor(ColorTextMuted).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
 					})
 				}
 
@@ -143,16 +149,16 @@ func (a *AppController) renderFeedCard(c *ui.Context, group core.ItemGroup) {
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Row(c).Grow(1).MinWidth(0).Gap(5).AlignItems(ui.Center).Clip().Children(func() {
 						if len(tags) == 0 {
-							ui.Text(c, "未打标").FontSize(10.5).TextColor(ColorTextLight).NoWrap()
+							ui.Text(c, "未打标").FontSize(fs(10.5)).TextColor(ColorTextLight).NoWrap()
 						} else {
 							limit := min(4, len(tags))
 							for _, tag := range tags[:limit] {
 								ui.Box(c).Padding(2, 7).Radius(9).Background(ColorAccentSoft).Shrink(0).Children(func() {
-									ui.Text(c, "#"+tag).FontSize(10).Bold().TextColor(ColorAccent).NoWrap()
+									ui.Text(c, "#"+tag).FontSize(fs(10)).Bold().TextColor(ColorAccent).NoWrap()
 								})
 							}
 							if len(tags) > limit {
-								ui.Text(c, fmt.Sprintf("+%d", len(tags)-limit)).FontSize(10).TextColor(ColorMuted).NoWrap().Shrink(0)
+								ui.Text(c, fmt.Sprintf("+%d", len(tags)-limit)).FontSize(fs(10)).TextColor(ColorMuted).NoWrap().Shrink(0)
 							}
 						}
 					})
@@ -164,7 +170,7 @@ func (a *AppController) renderFeedCard(c *ui.Context, group core.ItemGroup) {
 						copyLbl := "复制"
 						if copied {
 							copyBg = ColorAccent
-							copyFg = ColorSurface
+							copyFg = ColorAccentText
 							copyLbl = "已复制"
 						}
 						cpBtn := ui.Box(c.Key("feed-cp-"+cover.ID)).Shrink(0).Padding(3, 9).Radius(8).
@@ -173,7 +179,7 @@ func (a *AppController) renderFeedCard(c *ui.Context, group core.ItemGroup) {
 							a.copyPrimaryContent(cover, "feed-"+cover.ID)
 						}
 						cpBtn.Children(func() {
-							ui.Text(c, copyLbl).FontSize(10.5).Bold().TextColor(copyFg).NoWrap()
+							ui.Text(c, copyLbl).FontSize(fs(10.5)).Bold().TextColor(copyFg).NoWrap()
 						})
 
 						qlBtn := ui.Box(c.Key("feed-ql-"+cover.ID)).Shrink(0).Padding(3, 9).Radius(8).
@@ -183,7 +189,7 @@ func (a *AppController) renderFeedCard(c *ui.Context, group core.ItemGroup) {
 							a.openQuickLookForGroup(group, 0)
 						}
 						qlBtn.Children(func() {
-							ui.Text(c, "预览").FontSize(10.5).Bold().TextColor(ColorInk).NoWrap()
+							ui.Text(c, "预览").FontSize(fs(10.5)).Bold().TextColor(ColorInk).NoWrap()
 						})
 					}
 				})
@@ -216,7 +222,7 @@ func (a *AppController) renderFeedCardThumb(c *ui.Context, group core.ItemGroup,
 			if len(group.Members) > 1 {
 				ui.Box(c).Absolute().Bottom(5).Right(5).Padding(1, 6).Radius(8).
 					Background(ColorNotchBlack.Alpha(0.78)).Children(func() {
-					ui.Text(c, fmt.Sprintf("1/%d", len(group.Members))).FontSize(9).Bold().TextColor(ColorNotchWhite).NoWrap()
+					ui.Text(c, fmt.Sprintf("1/%d", len(group.Members))).FontSize(fs(9)).Bold().TextColor(ColorNotchWhite).NoWrap()
 				})
 			}
 		})
@@ -317,4 +323,50 @@ func stripURLsAndCollapseWhitespace(raw string) string {
 		out = append(out, f)
 	}
 	return strings.TrimSpace(strings.Join(out, " "))
+}
+
+// groupAISummary 提取组卡的 AI 完整概要（封面优先，兜底组内其余成员）。
+func groupAISummary(group core.ItemGroup) string {
+	if s := strings.TrimSpace(group.Cover.AISummary); s != "" {
+		return s
+	}
+	for _, m := range group.Members {
+		if s := strings.TrimSpace(m.AISummary); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// groupAIStatusInfo 汇总组卡的 AI 摘要状态、使用模型与失败提示。
+func groupAIStatusInfo(group core.ItemGroup) (status, model, errMsg string) {
+	status = strings.ToLower(strings.TrimSpace(group.Cover.AITitleStatus))
+	model = strings.TrimSpace(group.Cover.AITitleModel)
+	errMsg = strings.TrimSpace(group.Cover.AITitleError)
+	for _, m := range group.Members {
+		st := strings.ToLower(strings.TrimSpace(m.AITitleStatus))
+		if status == "" || st == "processing" || (st == "pending" && status != "processing") {
+			status = st
+		}
+		if model == "" {
+			model = strings.TrimSpace(m.AITitleModel)
+		}
+		if errMsg == "" {
+			errMsg = strings.TrimSpace(m.AITitleError)
+		}
+	}
+	return status, model, errMsg
+}
+
+// groupAIOutputs 返回组卡下持久化在 external_meta.ai_outputs 中的全部 AI 规则产出。
+func groupAIOutputs(group core.ItemGroup) []core.AIRuleOutputRecord {
+	if len(group.Cover.AIOutputs) > 0 {
+		return group.Cover.AIOutputs
+	}
+	for _, m := range group.Members {
+		if len(m.AIOutputs) > 0 {
+			return m.AIOutputs
+		}
+	}
+	return nil
 }

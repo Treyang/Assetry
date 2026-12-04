@@ -217,6 +217,20 @@ type AssetItem struct {
 	AITitleModel string
 	// AITitleError 是最近一次 AI 标题摘要失败的中文原因（绝不含明文 api_key）。
 	AITitleError string
+	// AISummary 是 AI 标题与概要队列生成的完整概要正文（落 external_meta.ai_summary，并进入 FTS5）。
+	AISummary string
+	// AIOutputs 是内容蒸馏与自定义规则写入 external_meta.ai_outputs 的只读事实列表（按规则名/ID 稳定排序）。
+	AIOutputs []AIRuleOutputRecord
+}
+
+// AIRuleOutputRecord 是条目上已落库的一条 AI 规则（如内容蒸馏或自定义规则）产出事实。
+type AIRuleOutputRecord struct {
+	RuleID    string
+	RuleName  string
+	Text      string
+	Model     string
+	Format    string
+	UpdatedAt string
 }
 
 // IsUntagged 判断条目是否尚未归类任何标签。

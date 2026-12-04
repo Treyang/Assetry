@@ -69,13 +69,14 @@ func (m PrototypeAnomalyMode) DisplayName() string {
 	}
 }
 
-// SettingsSectionKind 表示「设置」详情页左侧分类目录的分区标识。
+// SettingsSectionKind 表示独立设置窗口左侧分类目录的可扩展分区标识。
 type SettingsSectionKind string
 
 const (
-	SettingsSectionAI      SettingsSectionKind = "ai"
-	SettingsSectionBridge  SettingsSectionKind = "bridge"
-	SettingsSectionLibrary SettingsSectionKind = "library"
+	SettingsSectionGeneral    SettingsSectionKind = "general"
+	SettingsSectionAppearance SettingsSectionKind = "appearance"
+	SettingsSectionNotch      SettingsSectionKind = "notch"
+	SettingsSectionModels     SettingsSectionKind = "models"
 )
 
 // ViewState 持有全部界面视图状态；core 只接收查询参数并返回结果。
@@ -90,8 +91,7 @@ type ViewState struct {
 	IsInspectorVisible  bool
 	IsSidebarCollapsed  bool
 
-	// 设置页状态
-	IsSettingsOpen  bool
+	// 独立设置窗口上次激活分区
 	SettingsSection SettingsSectionKind
 
 	// 提示文案
@@ -115,7 +115,7 @@ func NewViewState() *ViewState {
 	return &ViewState{
 		SidebarFilter:        core.SidebarFilter{Kind: core.FilterMaterials},
 		IsInspectorVisible:   true,
-		SettingsSection:      SettingsSectionAI,
+		SettingsSection:      SettingsSectionGeneral,
 		NotchState:           NotchPresentationState{Kind: NotchCollapsed},
 		AnomalyMode:          AnomalyNone,
 		relinkedInAnomalyIDs: make(map[string]bool),
@@ -618,7 +618,6 @@ func (v *ViewState) DismissOrganizeToast() {
 // AfterIngest 在收容成功后同步选中项、筛选与顶部面板状态。
 func (v *ViewState) AfterIngest(item core.AssetItem, fromNotch bool) {
 	v.SelectedItemID = item.ID
-	v.IsSettingsOpen = false
 	if core.IsCollectionItem(item) {
 		v.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
 	} else {

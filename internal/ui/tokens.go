@@ -9,6 +9,7 @@ const (
 
 	NotchExpandedWidth     float32 = 680
 	NotchExpandedHeight    float32 = 252
+	NotchRecentShelfHeight float32 = 102
 	NotchEarRadius         float32 = 6
 	NotchBottomRadius      float32 = 26
 	NotchCanvasWidth               = 760
@@ -27,6 +28,11 @@ const (
 	MainWindowMinW   = 860
 	MainWindowMinH   = 560
 
+	SettingsWindowWidth  = 880
+	SettingsWindowHeight = 620
+	SettingsWindowMinW   = 760
+	SettingsWindowMinH   = 500
+
 	SidebarWidth   float32 = 200
 	ToolbarHeight  float32 = 52
 	InspectorWidth float32 = 296
@@ -44,6 +50,7 @@ var (
 	ColorNotchTeal    = ColorNotchAccent // 兼容旧引用，统一指向暖陶土强调色
 	ColorNotchGreen   = ui.Hex("#779079")
 	ColorNotchAmber   = ui.Hex("#C98A3A")
+	ColorNotchWarn    = ui.Hex("#B86E1A")
 	ColorNotchWhite   = ui.Hex("#F8F5ED")
 	ColorNotchMuted   = ui.Hex("#AAA69C")
 
@@ -59,6 +66,7 @@ var (
 	ColorAccent         = ui.Hex("#C66142")
 	ColorAccentHover    = ui.Hex("#AE5135")
 	ColorAccentSoft     = ui.Hex("#F2E1D8")
+	ColorAccentText     = ui.Hex("#FCFBF8")
 	ColorDanger         = ui.Hex("#A64538")
 	ColorOnline         = ui.Hex("#779079")
 	ColorToastBg        = ui.Hex("#2C2C26")

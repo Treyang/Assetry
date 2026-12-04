@@ -580,6 +580,60 @@ func TestAISummaryProgressZeroValue(t *testing.T) {
 	}
 }
 
+func TestAISummaryProviderSwitchUsesBoundProvider(t *testing.T) {
+	first := newAIChatTestServer(t, "第一个提供方标题")
+	second := newAIChatTestServer(t, "第二个提供方标题")
+	store := newTestLibraryStore(t)
+	store.SetAIConfigPath(filepath.Join(t.TempDir(), "ai-config.json"))
+	settings := DefaultAISettings()
+	settings.Providers = []AIProvider{
+		{ID: "p_first", Name: "第一", BaseURL: first.config().BaseURL, APIKey: "first-key", TimeoutSec: 5},
+		{ID: "p_second", Name: "第二", BaseURL: second.config().BaseURL, APIKey: "second-key", TimeoutSec: 5},
+	}
+	settings.Features[AIFeatureTitleSummary] = AIFeatureBinding{Enabled: true, ProviderID: "p_first", Model: "first-model"}
+	if err := store.UpdateAISettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	item := syncNoteTweetForTest(t, store, "3030", "多提供方切换测试正文")
+	if _, err := store.StartAISummaryBackfill(); err != nil {
+		t.Fatal(err)
+	}
+	job, ok, err := store.NextAISummaryJob()
+	if err != nil || !ok || job.ProviderID != "p_first" || job.Model != "first-model" {
+		t.Fatalf("任务绑定不符: %+v ok=%v err=%v", job, ok, err)
+	}
+	if _, err := store.RunAISummaryJob(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.requests) != 1 || len(second.requests) != 0 || first.requests[0].Model != "first-model" {
+		t.Fatalf("第一提供方请求不符: first=%d second=%d", len(first.requests), len(second.requests))
+	}
+	if err := store.CompleteAISummary(job, "第一个提供方标题", nil); err != nil {
+		t.Fatal(err)
+	}
+	store.UpdateTitle(item.ID, "切提供方前手改锁定")
+	settings.Features[AIFeatureTitleSummary] = AIFeatureBinding{Enabled: true, ProviderID: "p_second", Model: "second-model"}
+	if err := store.UpdateAISettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	other := syncNoteTweetForTest(t, store, "3031", "切换后应走第二提供方的正文")
+	_ = other
+	job, ok, err = store.NextAISummaryJob()
+	if err != nil || !ok || job.ProviderID != "p_second" {
+		t.Fatalf("切换后任务绑定不符: %+v ok=%v err=%v", job, ok, err)
+	}
+	if _, err := store.RunAISummaryJob(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.requests) != 1 || len(second.requests) != 1 || second.requests[0].Model != "second-model" || second.auth[0] != "Bearer second-key" {
+		t.Fatalf("第二提供方请求不符: first=%d second=%d auth=%v", len(first.requests), len(second.requests), second.auth)
+	}
+	job.ProviderID = "missing"
+	if _, err := store.RunAISummaryJob(context.Background(), job); err == nil || !strings.Contains(err.Error(), "不存在") {
+		t.Fatalf("已删除提供方应明确报错: %v", err)
+	}
+}
+
 // TestAISummaryProgressAdvancesOnlyWithinBatch 覆盖进度钳制：补生成期间新入库条目不会把 Done 顶过 Total。
 func TestAISummaryProgressAdvancesOnlyWithinBatch(t *testing.T) {
 	harness := newAIChatTestServer(t, "批次进度钳制标题")

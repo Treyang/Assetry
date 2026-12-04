@@ -160,9 +160,11 @@ type LibraryStore struct {
 	// AI 标题摘要：配置路径、可注入客户端、代号、当前补生成批次组键集合与补生成进度（队列状态以 external_meta 为准，零新建表）。
 	aiConfigPath string
 	aiClient     AIClient
+	aiConfigMu   sync.Mutex
 	aiMu         sync.Mutex
 	aiGeneration int64
 	aiBatchKeys  map[string]bool
+	aiManualKeys map[string]bool
 	aiProgress   AISummaryProgress
 }
 
@@ -393,6 +395,14 @@ func (s *LibraryStore) Items() []AssetItem {
 		out[i] = cloneItem(item)
 	}
 	return out
+}
+
+// ItemCount 返回当前库中未删除条目的数量（零拷贝，供 UI 轻量判断）。
+func (s *LibraryStore) ItemCount() int {
+	if s == nil {
+		return 0
+	}
+	return len(s.baseItems)
 }
 
 // ItemByID 按 ID 查找条目；未找到时返回 false。
@@ -2182,6 +2192,9 @@ func cloneItem(a AssetItem) AssetItem {
 	cp := a
 	if len(a.Tags) > 0 {
 		cp.Tags = slices.Clone(a.Tags)
+	}
+	if len(a.AIOutputs) > 0 {
+		cp.AIOutputs = slices.Clone(a.AIOutputs)
 	}
 	return cp
 }
