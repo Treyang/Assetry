@@ -94,6 +94,8 @@ type ClipRequest struct {
 	Body       string
 	FileName   string
 	ImageBytes []byte
+	// Ctx 携带请求上下文（含浏览器扩展断开取消与写盘阶段截止时间）；nil 表示不额外限制。
+	Ctx context.Context
 }
 
 // StatusPayload 是 /v1/status 的响应体，禁止包含绝对路径。
