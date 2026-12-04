@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -245,6 +246,8 @@ func (a *AppController) launchIngestBatch(batch *core.IngestBatch, jobs []*core.
 		a.activeIngests = make(map[uint64]*activeIngestBatch)
 	}
 	wasEmpty := len(a.activeIngests) == 0
+	// 新收容批次开始即失效过往一次性退出确认，保证下一次 Cmd+Q 必重新二次确认。
+	a.quitConfirmed = false
 	a.ingestSeq++
 	remaining := len(jobs)
 	if remaining < batch.Total() {
@@ -329,112 +332,163 @@ func (a *AppController) decrementBatchRemaining(batchID uint64) {
 	}
 }
 
-// runIngestBatchWorker 在后台协程中逐条执行阶段 1 写盘准备，并逐条回主线程执行阶段 2 提交。
+// runIngestBatchWorker 在后台最多 2 个并发协程中领取阶段 1 写盘任务，并逐条回主线程执行阶段 2 提交。
+// 并发数与核心写盘闸门一致，避免多文件批量收容时一个慢/卡死任务堵死同批后续文件。
 func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*core.IngestJob) {
-	var firstItem *core.AssetItem
-	var lastErr string
-	alreadyIndexed := 0
-
-	for _, job := range jobs {
-		if job == nil {
-			entry.batch.RecordSkipped()
-			a.dispatchIngestToMain(func() { a.decrementBatchRemaining(entry.id) })
-			continue
-		}
-		if entry.batch.Canceled() || a.quittingAtomic.Load() {
-			entry.batch.RecordAbandoned()
-			a.dispatchIngestToMain(func() { a.decrementBatchRemaining(entry.id) })
-			continue
-		}
-
-		prep, err := a.runIngestJob(job)
-		if err != nil {
-			if prep != nil {
-				_ = a.discardPreparedIngest(prep)
-			}
-			entry.batch.RecordAbandoned()
-			if !errors.Is(err, context.Canceled) && !entry.batch.Canceled() && strings.TrimSpace(err.Error()) != "" {
-				lastErr = err.Error()
-			}
-			a.dispatchIngestToMain(func() { a.decrementBatchRemaining(entry.id) })
-			continue
-		}
-		if prep == nil || prep.Skipped {
-			if prep != nil {
-				_ = a.discardPreparedIngest(prep)
-			}
-			entry.batch.RecordSkipped()
-			a.dispatchIngestToMain(func() { a.decrementBatchRemaining(entry.id) })
-			continue
-		}
-
-		type commitResult struct {
-			item    core.AssetItem
-			outcome core.CommitOutcome
-			err     error
-		}
-		done := make(chan commitResult, 1)
-		var commitEntered atomic.Bool
-		dispatched := a.dispatchIngestToMain(func() {
-			if a.quittingAtomic.Load() {
-				a.decrementBatchRemaining(entry.id)
-				done <- commitResult{outcome: core.CommitRejected, err: context.Canceled}
-				return
-			}
-			commitEntered.Store(true)
-			item, outcome, commitErr := a.commitIngest(entry.batch.Ctx(), prep)
-			a.decrementBatchRemaining(entry.id)
-			if commitErr == nil && outcome == core.CommitInserted {
-				a.afterIngest(&item, entry.fromNotch)
-				a.syncNotchWindowBounds()
-				a.invalidateAll()
-				a.pumpOCR()
-				a.pumpThumb()
-				a.pumpAISummary()
-			}
-			done <- commitResult{item: item, outcome: outcome, err: commitErr}
-		})
-		if !dispatched {
-			_ = a.discardPreparedIngest(prep)
-			entry.batch.RecordAbandoned()
-			continue
-		}
-
-		var res commitResult
-		select {
-		case res = <-done:
-		case <-a.quitDone():
-			if !commitEntered.Load() {
-				_ = a.discardPreparedIngest(prep)
-			}
-			entry.batch.RecordAbandoned()
+	var (
+		mu             sync.Mutex
+		firstItem      *core.AssetItem
+		lastErr        string
+		cleanupErr     string
+		alreadyIndexed int
+	)
+	recordErr := func(msg string) {
+		msg = strings.TrimSpace(msg)
+		if msg == "" {
 			return
 		}
-
-		switch {
-		case res.err == nil && res.outcome == core.CommitInserted:
-			entry.batch.RecordSubmitted()
-			if firstItem == nil {
-				cp := res.item
-				firstItem = &cp
-			}
-		case res.err == nil && res.outcome == core.CommitAlreadyIndexed:
-			// in_place 原地文件已在库中：绝不删除用户原文件。
-			alreadyIndexed++
-			entry.batch.RecordSkipped()
-		default:
-			_ = a.discardPreparedIngest(prep)
-			entry.batch.RecordAbandoned()
-			if res.err != nil && !errors.Is(res.err, context.Canceled) && strings.TrimSpace(res.err.Error()) != "" {
-				lastErr = res.err.Error()
-			}
-		}
+		mu.Lock()
+		lastErr = msg
+		mu.Unlock()
 	}
+	recordCleanupErr := func(err error) {
+		if err == nil {
+			return
+		}
+		mu.Lock()
+		cleanupErr = err.Error()
+		if lastErr == "" {
+			lastErr = err.Error()
+		}
+		mu.Unlock()
+	}
+
+	jobsCh := make(chan *core.IngestJob, len(jobs))
+	for _, job := range jobs {
+		jobsCh <- job
+	}
+	close(jobsCh)
+
+	workers := 2
+	if len(jobs) < workers {
+		workers = len(jobs)
+	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobsCh {
+				if job == nil {
+					entry.batch.RecordSkipped()
+					a.dispatchIngestToMain(func() { a.decrementBatchRemaining(entry.id) })
+					continue
+				}
+				if entry.batch.Canceled() || a.quittingAtomic.Load() {
+					entry.batch.RecordAbandoned()
+					a.dispatchIngestToMain(func() { a.decrementBatchRemaining(entry.id) })
+					continue
+				}
+
+				prep, err := a.runIngestJob(job)
+				if err != nil {
+					if prep != nil {
+						recordCleanupErr(a.discardPreparedIngest(prep))
+					}
+					entry.batch.RecordAbandoned()
+					if !errors.Is(err, context.Canceled) && !entry.batch.Canceled() {
+						recordErr(err.Error())
+					}
+					a.dispatchIngestToMain(func() { a.decrementBatchRemaining(entry.id) })
+					continue
+				}
+				if prep == nil || prep.Skipped {
+					if prep != nil {
+						recordCleanupErr(a.discardPreparedIngest(prep))
+					}
+					entry.batch.RecordSkipped()
+					a.dispatchIngestToMain(func() { a.decrementBatchRemaining(entry.id) })
+					continue
+				}
+
+				type commitResult struct {
+					item    core.AssetItem
+					outcome core.CommitOutcome
+					err     error
+				}
+				done := make(chan commitResult, 1)
+				var commitEntered atomic.Bool
+				dispatched := a.dispatchIngestToMain(func() {
+					if a.quittingAtomic.Load() {
+						a.decrementBatchRemaining(entry.id)
+						done <- commitResult{outcome: core.CommitRejected, err: context.Canceled}
+						return
+					}
+					commitEntered.Store(true)
+					item, outcome, commitErr := a.commitIngest(entry.batch.Ctx(), prep)
+					a.decrementBatchRemaining(entry.id)
+					if commitErr == nil && outcome == core.CommitInserted {
+						a.afterIngest(&item, entry.fromNotch)
+						a.syncNotchWindowBounds()
+						a.invalidateAll()
+						a.pumpOCR()
+						a.pumpThumb()
+						a.pumpAISummary()
+					}
+					done <- commitResult{item: item, outcome: outcome, err: commitErr}
+				})
+				if !dispatched {
+					recordCleanupErr(a.discardPreparedIngest(prep))
+					entry.batch.RecordAbandoned()
+					continue
+				}
+
+				var res commitResult
+				select {
+				case res = <-done:
+				case <-a.quitDone():
+					if !commitEntered.Load() {
+						recordCleanupErr(a.discardPreparedIngest(prep))
+					}
+					entry.batch.RecordAbandoned()
+					return
+				}
+
+				switch {
+				case res.err == nil && res.outcome == core.CommitInserted:
+					entry.batch.RecordSubmitted()
+					mu.Lock()
+					if firstItem == nil {
+						cp := res.item
+						firstItem = &cp
+					}
+					mu.Unlock()
+				case res.err == nil && res.outcome == core.CommitAlreadyIndexed:
+					// in_place 原地文件已在库中：绝不删除用户原文件。
+					mu.Lock()
+					alreadyIndexed++
+					mu.Unlock()
+					entry.batch.RecordSkipped()
+				default:
+					recordCleanupErr(a.discardPreparedIngest(prep))
+					entry.batch.RecordAbandoned()
+					if res.err != nil && !errors.Is(res.err, context.Canceled) {
+						recordErr(res.err.Error())
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
 
 	submitted, skipped, abandoned := entry.batch.Counts()
 	canceled := entry.batch.Canceled()
 	a.dispatchIngestToMain(func() {
-		a.finishIngestBatchOnMain(entry, firstItem, submitted, skipped, abandoned, alreadyIndexed, canceled, lastErr)
+		a.finishIngestBatchOnMain(entry, firstItem, submitted, skipped, abandoned, alreadyIndexed, canceled, lastErr, cleanupErr)
 	})
 }
 
@@ -445,6 +499,7 @@ func (a *AppController) finishIngestBatchOnMain(
 	submitted, skipped, abandoned, alreadyIndexed int,
 	canceled bool,
 	lastErr string,
+	cleanupErr string,
 ) {
 	delete(a.activeIngests, entry.id)
 	if len(a.activeIngests) == 0 {
@@ -452,17 +507,28 @@ func (a *AppController) finishIngestBatchOnMain(
 	}
 
 	msg := formatIngestBatchSummary(firstItem, submitted, skipped, abandoned, alreadyIndexed, canceled, lastErr)
+	if cleanupErr != "" {
+		if msg != "" {
+			msg = fmt.Sprintf("%s；%s", msg, cleanupErr)
+		} else {
+			msg = cleanupErr
+		}
+	}
+	kind := core.NoticeInfo
+	if cleanupErr != "" {
+		kind = core.NoticeError
+	}
 	if entry.fromNotch {
-		if submitted > 0 && skipped == 0 && abandoned == 0 {
+		if submitted > 0 && skipped == 0 && abandoned == 0 && cleanupErr == "" {
 			a.view.ApplyNotice(core.Notice{Channel: core.NoticeChannelNotch, Kind: core.NoticeClear})
 		} else if msg != "" {
-			a.view.ApplyNotice(core.Notice{Channel: core.NoticeChannelNotch, Kind: core.NoticeInfo, Text: msg})
-			if abandoned > 0 {
-				a.view.ApplyNotice(core.Notice{Channel: core.NoticeChannelMain, Kind: core.NoticeInfo, Text: msg})
+			a.view.ApplyNotice(core.Notice{Channel: core.NoticeChannelNotch, Kind: kind, Text: msg})
+			if abandoned > 0 || cleanupErr != "" {
+				a.view.ApplyNotice(core.Notice{Channel: core.NoticeChannelMain, Kind: kind, Text: msg})
 			}
 		}
 	} else if msg != "" {
-		a.view.ApplyNotice(core.Notice{Channel: core.NoticeChannelMain, Kind: core.NoticeInfo, Text: msg})
+		a.view.ApplyNotice(core.Notice{Channel: core.NoticeChannelMain, Kind: kind, Text: msg})
 	}
 	a.syncNotchWindowBounds()
 	a.invalidateAll()
@@ -575,7 +641,8 @@ func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 		return
 	}
 
-	// 3. 确认放行退出（幂等防止重复关库）。
+	// 3. 确认放行退出（消费一次性 quitConfirmed 令牌，并幂等防止重复关库）。
+	a.quitConfirmed = false
 	if a.quitting {
 		return
 	}

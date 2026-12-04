@@ -529,6 +529,30 @@ func newIngestJob(ticket *IngestTicket, batch *IngestBatch, sourcePath string, d
 	return job
 }
 
+// newExternalIngestJob 为单次外部图片写盘准备创建独立任务句柄：按任务精确加减 runtime.active，
+// 同时监听外部请求 ctx 与库级 ticket.Ctx 的取消。
+func newExternalIngestJob(ctx context.Context, ticket *IngestTicket) *IngestJob {
+	job := &IngestJob{
+		Ticket:  ticket,
+		IsImage: true,
+	}
+	job.state.Store(ingestStatePreparing)
+	base := context.Background()
+	if ticket != nil && ticket.Ctx != nil {
+		base = ticket.Ctx
+	}
+	jobCtx, cancel := context.WithCancel(base)
+	job.ctx = jobCtx
+	job.cancel = cancel
+	if ctx != nil {
+		job.stopWatch = context.AfterFunc(ctx, cancel)
+	}
+	if ticket != nil && ticket.runtime != nil {
+		ticket.runtime.addActive()
+	}
+	return job
+}
+
 // RunIngestJob 阶段 1（自由函数，不接触 LibraryStore）：执行后台写盘、校验、哈希、落位与正文抽取。
 //
 // 取消语义：排队阶段直接返回、零磁盘写入；准备阶段 CAS preparing → abandoned 后尽快返回；
@@ -538,8 +562,26 @@ func RunIngestJob(job *IngestJob) (*PreparedIngest, error) {
 	if job == nil || job.Ticket == nil {
 		return nil, errors.New("收容任务缺少票据")
 	}
+	runner := &ingestRunner{
+		job:    job,
+		ticket: job.Ticket,
+		ctx:    job.ctx,
+		gate:   job.Ticket.gate,
+		slot:   &ingestSlot{gate: job.Ticket.gate},
+		ch:     make(chan ingestResult, 1),
+	}
+	return executeIngestPrepare(job, runner.prepare)
+}
+
+// executeIngestPrepare 统一执行本地与外部收容的阶段 1 写盘、取消、宽限期卡死裁决与计数收敛。
+func executeIngestPrepare(job *IngestJob, prepareFn func(context.Context) (*PreparedIngest, error)) (*PreparedIngest, error) {
+	if job == nil || job.Ticket == nil {
+		return nil, errors.New("收容任务缺少票据")
+	}
 	ticket := job.Ticket
 	if ticket.runtime == nil || ticket.gate == nil {
+		job.abandon()
+		job.finish()
 		return nil, errors.New("收容任务缺少调度句柄")
 	}
 	ctx := job.ctx
@@ -572,7 +614,7 @@ func RunIngestJob(job *IngestJob) (*PreparedIngest, error) {
 	}
 	runner.slot.held.Store(true)
 
-	go runner.work()
+	go runner.workWith(prepareFn)
 
 	// waitCanceled 处理「库级上下文或批次已取消」：先给后台协程一个宽限期，超过即按卡死裁决。
 	waitCanceled := func() (*PreparedIngest, error) {
@@ -657,9 +699,9 @@ func (r *ingestRunner) finishStuck() {
 	}
 }
 
-// work 在后台协程执行写盘并交付结果；被外层判定卡死时负责兜底清理，绝不提交。
-func (r *ingestRunner) work() {
-	prepared, err := r.prepare()
+// workWith 在后台协程执行写盘并交付结果；被外层判定卡死时负责兜底清理，绝不提交。
+func (r *ingestRunner) workWith(prepareFn func(context.Context) (*PreparedIngest, error)) {
+	prepared, err := prepareFn(r.ctx)
 	if err != nil {
 		if r.ctx != nil && r.ctx.Err() != nil {
 			// 底层分块/落位感知到取消：统一包成可识别的「收容已取消」
@@ -670,11 +712,18 @@ func (r *ingestRunner) work() {
 		r.finishStuck()
 		return
 	}
+	if prepared != nil && prepared.Job == nil {
+		prepared.Job = r.job
+	}
 	if !r.job.transition(ingestStatePreparing, ingestStateReady) {
-		// 外层已放弃（或状态异常）：清掉本次落位/暂存文件，绝不提交
-		_ = prepared.discardFiles()
+		// 外层已放弃（或状态异常）：清掉本次落位/暂存文件，绝不提交；若清理本身失败则如实并入错误。
+		discardErr := prepared.discardFiles()
 		r.job.finish()
-		r.ch <- ingestResult{err: fmt.Errorf("%w: 准备结果已过期", ErrIngestCanceled)}
+		retErr := fmt.Errorf("%w: 准备结果已过期", ErrIngestCanceled)
+		if discardErr != nil {
+			retErr = fmt.Errorf("%w；%v", retErr, discardErr)
+		}
+		r.ch <- ingestResult{err: retErr}
 		r.finishStuck()
 		return
 	}
@@ -682,7 +731,7 @@ func (r *ingestRunner) work() {
 	r.finishStuck()
 }
 
-func (r *ingestRunner) prepare() (*PreparedIngest, error) {
+func (r *ingestRunner) prepare(context.Context) (*PreparedIngest, error) {
 	if r.job.IsImage {
 		return r.prepareImageBytes()
 	}
@@ -852,7 +901,6 @@ func DiscardPreparedIngest(p *PreparedIngest) error {
 		p.Job.abandon()
 		p.Job.finish()
 	}
-	p.Ticket.finishActive()
 	return err
 }
 

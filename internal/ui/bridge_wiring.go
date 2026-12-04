@@ -551,14 +551,17 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 	call.SetPhase(bridge.PhaseStorage)
 	prep, err := b.prepareExternalImage(reqCtx, ticket, in)
 	if err != nil {
+		var discardErr error
 		if prep != nil {
-			_ = b.discardPreparedIngest(prep)
+			discardErr = b.discardPreparedIngest(prep)
+			b.ctrl.reportBridgeCleanupError(discardErr)
 		}
-		return "", bridgeErrorFromStorage(err, call)
+		return "", appendCleanupErrToBridgeError(bridgeErrorFromStorage(err, call), discardErr)
 	}
 	if call.Canceled() || reqCtx.Err() != nil {
-		_ = b.discardPreparedIngest(prep)
-		return "", bridgeErrorFromStorage(reqCtx.Err(), call)
+		discardErr := b.discardPreparedIngest(prep)
+		b.ctrl.reportBridgeCleanupError(discardErr)
+		return "", appendCleanupErrToBridgeError(bridgeErrorFromStorage(reqCtx.Err(), call), discardErr)
 	}
 
 	// 阶段 2：切回主线程提交 SQLite 元数据；若超时取消或提交失败，由当前协程清理落位副本。
@@ -583,15 +586,17 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 		b.ctrl.refreshAfterBridgeWrite()
 	})
 	if !ok {
-		_ = b.discardPreparedIngest(prep)
-		return "", bridge.Errorf(500, "main_thread_unavailable", "assetry 主线程尚未就绪，本次未写入，可重试")
+		discardErr := b.discardPreparedIngest(prep)
+		b.ctrl.reportBridgeCleanupError(discardErr)
+		return "", appendCleanupErrToBridgeError(bridge.Errorf(500, "main_thread_unavailable", "assetry 主线程尚未就绪，本次未写入，可重试"), discardErr)
 	}
 	if !committed {
-		_ = b.discardPreparedIngest(prep)
+		discardErr := b.discardPreparedIngest(prep)
+		b.ctrl.reportBridgeCleanupError(discardErr)
 		if commitErr != nil {
-			return "", commitErr
+			return "", appendCleanupErrToBridgeError(commitErr, discardErr)
 		}
-		return "", bridge.Errorf(500, "main_thread_timeout", "主线程处理超时，本次未写入，可重试")
+		return "", appendCleanupErrToBridgeError(bridge.Errorf(500, "main_thread_timeout", "主线程处理超时，本次未写入，可重试"), discardErr)
 	}
 	return itemID, nil
 }
@@ -746,12 +751,17 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 		if !state.Exists && strings.EqualFold(strings.TrimSpace(item.Kind), "image") {
 			p, prepErr := b.prepareExternalSyncImage(batchCtx, ticket, item)
 			if prepErr != nil {
+				var discardErr error
 				if p != nil {
-					_ = b.discardPreparedIngest(p)
+					discardErr = b.discardPreparedIngest(p)
+					b.ctrl.reportBridgeCleanupError(discardErr)
 				}
 				msg := prepErr.Error()
 				if batchCtx.Err() != nil || errors.Is(prepErr, context.DeadlineExceeded) || errors.Is(prepErr, context.Canceled) {
 					msg = bridgeSyncDeadlineMessage
+				}
+				if discardErr != nil {
+					msg = fmt.Sprintf("%s；%v", msg, discardErr)
 				}
 				result.Failed++
 				result.Errors = append(result.Errors, bridge.ItemError{
@@ -764,10 +774,18 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 		}
 
 		if batchCtx.Err() != nil {
+			var discardErr error
 			if prep != nil {
-				_ = b.discardPreparedIngest(prep)
+				discardErr = b.discardPreparedIngest(prep)
+				b.ctrl.reportBridgeCleanupError(discardErr)
 			}
 			appendBridgeSyncDeadlineErrors(&result, coreBatch.Items[index:])
+			if discardErr != nil && len(result.Errors) > 0 {
+				idx := len(result.Errors) - len(coreBatch.Items[index:])
+				if idx >= 0 && idx < len(result.Errors) {
+					result.Errors[idx].Message = fmt.Sprintf("%s；%v", result.Errors[idx].Message, discardErr)
+				}
+			}
 			break
 		}
 
@@ -787,30 +805,42 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 			outcome, commitErr = b.syncOneExternalXBookmark(batchCtx, coreBatch, item, prep)
 		})
 		if dispatchErr != nil || !ran {
+			var discardErr error
 			if prep != nil {
-				_ = b.discardPreparedIngest(prep)
+				discardErr = b.discardPreparedIngest(prep)
+				b.ctrl.reportBridgeCleanupError(discardErr)
+			}
+			msg := bridgeSyncDeadlineMessage
+			if discardErr != nil {
+				msg = fmt.Sprintf("%s；%v", msg, discardErr)
 			}
 			result.Failed++
 			result.Errors = append(result.Errors, bridge.ItemError{
 				ExternalID: item.ExternalID,
-				Message:    bridgeSyncDeadlineMessage,
+				Message:    msg,
 			})
 			continue
 		}
 		if commitErr != nil {
+			var discardErr error
 			if prep != nil {
-				_ = b.discardPreparedIngest(prep)
+				discardErr = b.discardPreparedIngest(prep)
+				b.ctrl.reportBridgeCleanupError(discardErr)
 			}
 			if isFatalBridgeSyncError(commitErr) {
 				if result.Inserted > 0 || result.Updated > 0 {
 					b.ctrl.refreshAfterBridgeWriteAsync()
 				}
-				return result, bridgeErrorFromCore(commitErr)
+				return result, appendCleanupErrToBridgeError(bridgeErrorFromCore(commitErr), discardErr)
+			}
+			msg := commitErr.Error()
+			if discardErr != nil {
+				msg = fmt.Sprintf("%s；%v", msg, discardErr)
 			}
 			result.Failed++
 			result.Errors = append(result.Errors, bridge.ItemError{
 				ExternalID: item.ExternalID,
-				Message:    commitErr.Error(),
+				Message:    msg,
 			})
 			continue
 		}
@@ -824,18 +854,33 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 			existingMap[extID] = core.ExternalExistingState{Exists: true}
 		case "skipped":
 			if prep != nil {
-				_ = b.discardPreparedIngest(prep)
+				if discardErr := b.discardPreparedIngest(prep); discardErr != nil {
+					b.ctrl.reportBridgeCleanupError(discardErr)
+					result.Failed++
+					result.Errors = append(result.Errors, bridge.ItemError{
+						ExternalID: item.ExternalID,
+						Message:    fmt.Sprintf("书签已跳过，但清理多余图片失败：%v", discardErr),
+					})
+					existingMap[extID] = core.ExternalExistingState{Exists: true}
+					continue
+				}
 			}
 			result.Skipped++
 			existingMap[extID] = core.ExternalExistingState{Exists: true}
 		default:
+			var discardErr error
 			if prep != nil {
-				_ = b.discardPreparedIngest(prep)
+				discardErr = b.discardPreparedIngest(prep)
+				b.ctrl.reportBridgeCleanupError(discardErr)
+			}
+			msg := "同步返回未知状态，本次未写入"
+			if discardErr != nil {
+				msg = fmt.Sprintf("%s；%v", msg, discardErr)
 			}
 			result.Failed++
 			result.Errors = append(result.Errors, bridge.ItemError{
 				ExternalID: item.ExternalID,
-				Message:    "同步返回未知状态，本次未写入",
+				Message:    msg,
 			})
 		}
 	}
@@ -844,6 +889,33 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 		b.ctrl.refreshAfterBridgeWriteAsync()
 	}
 	return result, nil
+}
+
+func appendCleanupErrToBridgeError(base error, discardErr error) error {
+	if discardErr == nil {
+		return base
+	}
+	if base == nil {
+		return bridge.Errorf(500, "internal_error", "%v", discardErr)
+	}
+	var bridgeErr *bridge.Error
+	if errors.As(base, &bridgeErr) {
+		return bridge.Errorf(bridgeErr.Status, bridgeErr.Code, "%s；%v", bridgeErr.Message, discardErr)
+	}
+	return fmt.Errorf("%w；%v", base, discardErr)
+}
+
+func (a *AppController) reportBridgeCleanupError(discardErr error) {
+	if a == nil || discardErr == nil {
+		return
+	}
+	msg := discardErr.Error()
+	a.dispatchIngestToMain(func() {
+		if a.view != nil {
+			a.view.ApplyNotice(core.Notice{Channel: core.NoticeChannelMain, Kind: core.NoticeError, Text: msg})
+		}
+		a.invalidateAll()
+	})
 }
 
 func appendBridgeSyncDeadlineErrors(result *bridge.SyncResult, items []core.ExternalSyncItem) {

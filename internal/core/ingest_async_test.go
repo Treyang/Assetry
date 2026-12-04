@@ -510,8 +510,8 @@ func TestP1ExternalImagePrepareCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("取票失败: %v", err)
 	}
-	if got := store.InFlightIngestCount(); got != 1 {
-		t.Fatalf("外部取票后应有 1 个在途任务，实际 %d", got)
+	if got := store.InFlightIngestCount(); got != 0 {
+		t.Fatalf("只读取票尚未写盘，在途任务应为 0，实际 %d", got)
 	}
 	prepared, err := PrepareExternalImage(ctx, ticket, ExternalClipInput{
 		Kind:       "image",
@@ -523,6 +523,9 @@ func TestP1ExternalImagePrepareCommit(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("写盘准备失败: %v", err)
+	}
+	if got := store.InFlightIngestCount(); got != 1 {
+		t.Fatalf("写盘准备完成后在途任务应为 1，实际 %d", got)
 	}
 	item, err := store.CommitExternalImage(ctx, prepared)
 	if err != nil {
@@ -849,4 +852,93 @@ func TestP1CanceledBatchRejectsCommitAndCleansUp(t *testing.T) {
 		t.Fatalf("被拒的提交不应写库，实际 %d 行", got)
 	}
 	assertTmpDirEmpty(t, store)
+}
+
+// TestP1ExternalImageValidationFailureZeroInFlight 验证外部图片格式/URL 校验失败或提前返回绝不泄漏在途计数。
+func TestP1ExternalImageValidationFailureZeroInFlight(t *testing.T) {
+	store := newTestLibraryStore(t)
+	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R'}
+	ticket, err := store.BeginExternalImageTicket(context.Background())
+	if err != nil {
+		t.Fatalf("取票失败: %v", err)
+	}
+	if store.InFlightIngestCount() != 0 {
+		t.Fatalf("取票后尚未开始写盘，在途计数应为 0，实际 %d", store.InFlightIngestCount())
+	}
+
+	// 空字节、无法识别格式、非法 URL
+	if _, err := PrepareExternalImage(context.Background(), ticket, ExternalClipInput{Kind: "image"}); err == nil {
+		t.Fatal("空字节图片必须失败")
+	}
+	if _, err := PrepareExternalImage(context.Background(), ticket, ExternalClipInput{
+		Kind: "image", FileName: "bad.xyz", ImageBytes: []byte("not-an-image"),
+	}); err == nil {
+		t.Fatal("坏格式图片必须失败")
+	}
+	if _, err := PrepareExternalImage(context.Background(), ticket, ExternalClipInput{
+		Kind: "image", FileName: "ok.png", ImageBytes: pngBytes, URL: "file:///etc/passwd",
+	}); err == nil {
+		t.Fatal("非 http/https URL 必须失败")
+	}
+	if _, err := PrepareExternalSyncImage(context.Background(), ticket, ExternalSyncItem{
+		ExternalID: "tid#0", Kind: "image", URL: "https://x.com/a/status/1",
+	}); err == nil {
+		t.Fatal("缺字节同步图片必须失败")
+	}
+	if got := store.InFlightIngestCount(); got != 0 {
+		t.Fatalf("全部外部校验失败后在途计数应保持 0，实际 %d", got)
+	}
+}
+
+// TestP1ExternalSyncMultiImageTicketLifecycleZeroLeak 验证多图 X 书签共用一张票据时每张图精确加减在途计数、零泄漏。
+func TestP1ExternalSyncMultiImageTicketLifecycleZeroLeak(t *testing.T) {
+	store := newTestLibraryStore(t)
+	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R'}
+	ticket, err := store.BeginExternalImageTicket(context.Background())
+	if err != nil {
+		t.Fatalf("取票失败: %v", err)
+	}
+	batch := ExternalSyncBatch{
+		Source: ExternalSourceXBookmark,
+		Items: []ExternalSyncItem{
+			{
+				ExternalID: "9001#0",
+				TweetID:    "9001",
+				Kind:       "image",
+				URL:        "https://x.com/demo/status/9001",
+				Image:      &ExternalImageInput{FileName: "a.png", URL: "https://pbs.twimg.com/a.png", Bytes: pngBytes},
+			},
+			{
+				ExternalID: "9001#1",
+				TweetID:    "9001",
+				Kind:       "image",
+				URL:        "https://x.com/demo/status/9001",
+				Image:      &ExternalImageInput{FileName: "b.png", URL: "https://pbs.twimg.com/b.png", Bytes: pngBytes},
+			},
+		},
+	}
+
+	p0, err := PrepareExternalSyncImage(context.Background(), ticket, batch.Items[0])
+	if err != nil {
+		t.Fatalf("第 1 张准备失败: %v", err)
+	}
+	p1, err := PrepareExternalSyncImage(context.Background(), ticket, batch.Items[1])
+	if err != nil {
+		t.Fatalf("第 2 张准备失败: %v", err)
+	}
+	if got := store.InFlightIngestCount(); got != 2 {
+		t.Fatalf("两张图片均已落盘待提交，在途计数应为 2，实际 %d", got)
+	}
+	if out, err := store.SyncOneExternalXBookmark(context.Background(), batch, batch.Items[0], p0); err != nil || out != "inserted" {
+		t.Fatalf("第 1 张提交失败: out=%s err=%v", out, err)
+	}
+	if got := store.InFlightIngestCount(); got != 1 {
+		t.Fatalf("第 1 张提交后在途计数应降为 1，实际 %d", got)
+	}
+	if err := DiscardPreparedIngest(p1); err != nil {
+		t.Fatalf("丢弃第 2 张失败: %v", err)
+	}
+	if got := store.InFlightIngestCount(); got != 0 {
+		t.Fatalf("丢弃第 2 张后在途计数应归 0，实际 %d", got)
+	}
 }

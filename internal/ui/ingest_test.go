@@ -969,3 +969,180 @@ func TestAppControllerRealEndToEndAsyncFileIngest(t *testing.T) {
 		t.Fatalf(".assetry/tmp 不应有残留文件: %+v", tmpEntries)
 	}
 }
+
+// TestQuitConfirmationCancelThenRetryStillPromptsAndConsumesToken 验证阻塞项 3 修复：
+//   - 首次选择「继续收容」后，后续再次按 Cmd+Q 仍会弹出二次确认；
+//   - 选择「退出」触发步骤 3 消费 quitConfirmed 后，即使新发起收容也绝不绕过确认。
+func TestQuitConfirmationCancelThenRetryStillPromptsAndConsumesToken(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	mt := newTestMainThread(t)
+	ctrl.ingestDispatch = mt.post
+	ctrl.ingestInFlightFn = func() int { return 2 }
+
+	var prompts atomic.Int32
+	var appQuits atomic.Int32
+	allowQuit := false
+	ctrl.confirmQuitFn = func(n int) bool {
+		prompts.Add(1)
+		return allowQuit
+	}
+	ctrl.appQuitFn = func() {
+		appQuits.Add(1)
+		mt.post(func() {
+			ctrl.handleBeforeQuit(&mygo.QuitEvent{})
+		})
+	}
+
+	// 1. 第一次 Cmd+Q：用户选「继续收容」，quitting 仍为 false，不调用 appQuitFn
+	mt.do(func() {
+		ctrl.handleBeforeQuit(&mygo.QuitEvent{})
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var open bool
+		mt.do(func() { open = ctrl.quitPromptOpen })
+		if !open && prompts.Load() == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	mt.do(func() {
+		if ctrl.quitting || ctrl.quitConfirmed {
+			t.Fatalf("选择继续收容后不应置 quitting/quitConfirmed: quitting=%v confirmed=%v", ctrl.quitting, ctrl.quitConfirmed)
+		}
+	})
+
+	// 2. 第二次 Cmd+Q：依然弹窗；本次用户选「退出」
+	allowQuit = true
+	mt.do(func() {
+		ctrl.handleBeforeQuit(&mygo.QuitEvent{})
+	})
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && appQuits.Load() == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if prompts.Load() != 2 || appQuits.Load() != 1 {
+		t.Fatalf("取消退出后再次退出必须重新弹窗: prompts=%d quits=%d", prompts.Load(), appQuits.Load())
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var done bool
+		mt.do(func() { done = ctrl.quitting && !ctrl.quitConfirmed })
+		if done {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	mt.do(func() {
+		if ctrl.quitConfirmed {
+			t.Fatal("步骤 3 放行时必须消费重置 quitConfirmed")
+		}
+	})
+}
+
+// TestDiscardFailureNotSilentlySwallowed 验证阻塞项 4 修复：清理失败不再静默吞错。
+func TestDiscardFailureNotSilentlySwallowed(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	mt := newTestMainThread(t)
+	ctrl.ingestDispatch = mt.post
+	ctrl.bridge.dispatch = mt.do
+
+	var reported atomic.Int32
+	ctrl.bridge.ingestHooks = &bridgeIngestHooks{
+		beginImageTicket: func(ctx context.Context) (*core.IngestTicket, error) {
+			return &core.IngestTicket{Gen: 1}, nil
+		},
+		prepareImage: func(ctx context.Context, ticket *core.IngestTicket, in core.ExternalClipInput) (*core.PreparedIngest, error) {
+			return &core.PreparedIngest{Ticket: ticket, RelativePath: "files/stuck.png"}, nil
+		},
+		commitImage: func(ctx context.Context, prep *core.PreparedIngest) (core.AssetItem, error) {
+			return core.AssetItem{}, errors.New("模拟提交失败")
+		},
+		discardPrepared: func(prep *core.PreparedIngest) error {
+			reported.Add(1)
+			return errors.New("清理残留文件失败（残留文件: /tmp/stuck.png）")
+		},
+	}
+
+	backend := &bridgeBackend{ctrl: ctrl}
+	_, err := backend.Clip(bridge.NewCall(), bridge.ClipRequest{
+		Kind:       "image",
+		FileName:   "stuck.png",
+		ImageBytes: testPNGBytes(),
+	})
+	if err == nil || !strings.Contains(err.Error(), "残留文件") {
+		t.Fatalf("清理失败错误必须如实合并返回给调用方，实际 %v", err)
+	}
+	if reported.Load() != 1 {
+		t.Fatalf("应调用清理 1 次，实际 %d", reported.Load())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var toast string
+		mt.do(func() { toast = ctrl.view.MainBannerToast })
+		if strings.Contains(toast, "残留文件") {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("主窗提示条必须收到残留清理失败提示")
+}
+
+// TestAsyncIngestConcurrentTwoWorkersWithinBatch 验证同一批多个文件并发 2 worker：
+// 第 1 个文件阻塞在写盘阶段时，第 2 个文件仍可并发完成并提交。
+func TestAsyncIngestConcurrentTwoWorkersWithinBatch(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	mt := newTestMainThread(t)
+	ctrl.ingestDispatch = mt.post
+	ctrl.ingestTimerFn = func(d time.Duration, fn func()) func() { return func() {} }
+
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	secondCommitted := make(chan struct{})
+
+	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*core.IngestBatch, []*core.IngestJob, error) {
+		batch := core.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+		jobs := make([]*core.IngestJob, 0, len(paths))
+		for _, p := range paths {
+			jobs = append(jobs, &core.IngestJob{Batch: batch, SourcePath: p})
+		}
+		return batch, jobs, nil
+	}
+	ctrl.ingestRunJobFn = func(job *core.IngestJob) (*core.PreparedIngest, error) {
+		if strings.HasSuffix(job.SourcePath, "first.bin") {
+			close(firstStarted)
+			<-releaseFirst
+		}
+		return &core.PreparedIngest{Job: job, RelativePath: "files/" + filepath.Base(job.SourcePath)}, nil
+	}
+	ctrl.ingestCommitFn = func(ctx context.Context, p *core.PreparedIngest) (core.AssetItem, core.CommitOutcome, error) {
+		if strings.HasSuffix(p.Job.SourcePath, "second.bin") {
+			close(secondCommitted)
+		}
+		return core.AssetItem{ID: p.Job.SourcePath, Title: filepath.Base(p.Job.SourcePath), Kind: core.AssetKindOther}, core.CommitInserted, nil
+	}
+
+	mt.do(func() {
+		ctrl.ingestFilesFromDialog([]string{"/tmp/first.bin", "/tmp/second.bin"}, false)
+	})
+	<-firstStarted
+
+	select {
+	case <-secondCommitted:
+	case <-time.After(2 * time.Second):
+		close(releaseFirst)
+		t.Fatal("第 1 个文件阻塞期间，第 2 个文件未并发完成提交")
+	}
+	close(releaseFirst)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var done bool
+		mt.do(func() { done = len(ctrl.activeIngests) == 0 })
+		if done {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("批次未正常收尾")
+}

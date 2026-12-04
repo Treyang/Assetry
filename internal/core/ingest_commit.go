@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -147,7 +146,6 @@ func (s *LibraryStore) finishPreparedCommit(p *PreparedIngest, saved AssetItem) 
 	if p.Job != nil {
 		p.Job.finish()
 	}
-	p.Ticket.finishActive()
 	s.bumpItemRevision(saved.ID)
 	s.baseItems = append([]AssetItem{saved}, s.baseItems...)
 	s.invalidateSearchCache()
@@ -180,119 +178,32 @@ func (s *LibraryStore) BeginExternalImageTicket(ctx context.Context) (*IngestTic
 		}
 		return nil, externalErrorf(ExternalErrorDatabase, "%s", err.Error())
 	}
-	ticket.runtime.addActive()
-	ticket.counted = true
 	return ticket, nil
 }
 
-// runExternalIngestPrepare 用与本地收容相同的取消/卡死语义执行一次外部图片准备：
-// 后台协程写盘，外层在取消后宽限等待；卡死时立即归还槽位与在途计数，晚到的结果自行清理。
+// runExternalIngestPrepare 用与本地收容完全一致的取消/卡死执行器执行一次外部图片准备：
+// 真正开始写盘时才创建独立任务并在 runtime 计入 1 个在途任务，失败/取消/卡死立即精确清减，
+// 成功时把 Job 挂在 PreparedIngest 上，直到 Commit 或 Discard 时释放。
 func runExternalIngestPrepare(ctx context.Context, ticket *IngestTicket, prepare func(context.Context) (*PreparedIngest, error)) (*PreparedIngest, error) {
 	if ticket == nil || ticket.runtime == nil || ticket.gate == nil {
 		return nil, externalErrorf(ExternalErrorDatabase, "收容票据缺失，本次未写入")
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	base := context.Background()
-	if ticket.Ctx != nil {
-		base = ticket.Ctx
-	}
-	merged, cancelMerged := context.WithCancel(base)
-	stopWatch := context.AfterFunc(ctx, cancelMerged)
-	defer func() {
-		stopWatch()
-		cancelMerged()
-	}()
-	if err := merged.Err(); err != nil {
-		ticket.finishActive()
-		return nil, externalErrorf(ExternalErrorDatabase, "本次收容已取消：%v", err)
-	}
-	gate := ticket.gate
-	if gate.stuckExceeded() {
-		ticket.finishActive()
-		return nil, externalErrorf(ExternalErrorDatabase, "%s", ErrIngestStuck.Error())
-	}
-	if err := gate.acquire(merged); err != nil {
-		ticket.finishActive()
-		return nil, externalErrorf(ExternalErrorDatabase, "本次收容已取消：%v", err)
-	}
-	slot := &ingestSlot{gate: gate}
-	slot.held.Store(true)
-	ch := make(chan ingestResult, 1)
-	var state atomic.Int32
-	var stuck, workerDone atomic.Bool
-	declareStuck := func() {
-		if stuck.CompareAndSwap(false, true) {
-			gate.enterStuck()
-			ticket.runtime.cleaning.Add(1)
-			// 工作协程恰好已经收尾：撤回刚加上的计数，避免永久泄漏
-			if workerDone.Load() && stuck.CompareAndSwap(true, false) {
-				gate.leaveStuck()
-				if ticket.runtime.cleaning.Add(-1) < 0 {
-					ticket.runtime.cleaning.Store(0)
-				}
-			}
+	job := newExternalIngestJob(ctx, ticket)
+	prepared, err := executeIngestPrepare(job, prepare)
+	if err != nil {
+		if errors.Is(err, ErrIngestStuck) {
+			return nil, externalErrorf(ExternalErrorDatabase, "%s", ErrIngestStuck.Error())
 		}
+		var extErr *ExternalError
+		if errors.As(err, &extErr) {
+			return nil, err
+		}
+		if errors.Is(err, ErrIngestCanceled) {
+			return nil, externalErrorf(ExternalErrorDatabase, "%s", err.Error())
+		}
+		return nil, err
 	}
-	finishStuck := func() {
-		workerDone.Store(true)
-		if stuck.CompareAndSwap(true, false) {
-			gate.leaveStuck()
-			if ticket.runtime.cleaning.Add(-1) < 0 {
-				ticket.runtime.cleaning.Store(0)
-			}
-		}
-	}
-
-	go func() {
-		prepared, err := prepare(merged)
-		if err != nil {
-			state.Store(ingestStateAbandoned)
-			ch <- ingestResult{err: err}
-			finishStuck()
-			return
-		}
-		if !state.CompareAndSwap(ingestStatePreparing, ingestStateReady) {
-			_ = prepared.discardFiles()
-			ch <- ingestResult{err: fmt.Errorf("%w: 准备结果已过期", ErrIngestCanceled)}
-			finishStuck()
-			return
-		}
-		ch <- ingestResult{prepared: prepared}
-		finishStuck()
-	}()
-
-	select {
-	case result := <-ch:
-		slot.release()
-		if result.err != nil {
-			ticket.finishActive()
-		}
-		return result.prepared, result.err
-	case <-merged.Done():
-		select {
-		case result := <-ch:
-			slot.release()
-			if result.err != nil {
-				ticket.finishActive()
-			}
-			return result.prepared, result.err
-		case <-time.After(ingestStuckGrace):
-			if state.CompareAndSwap(ingestStatePreparing, ingestStateAbandoned) {
-				declareStuck()
-				slot.release()
-				ticket.finishActive()
-				return nil, externalErrorf(ExternalErrorDatabase, "本次收容已取消：%v", merged.Err())
-			}
-			result := <-ch
-			slot.release()
-			if result.err != nil {
-				ticket.finishActive()
-			}
-			return result.prepared, result.err
-		}
-	}
+	return prepared, nil
 }
 
 // externalImagePrepare 描述一次外部图片的纯写盘准备参数。
@@ -506,6 +417,9 @@ func (s *LibraryStore) commitPreparedExternal(ctx context.Context, p *PreparedIn
 	if err != nil {
 		return AssetItem{}, err
 	}
+	if p.Job != nil {
+		p.Job.transition(ingestStateReady, ingestStateCommitting)
+	}
 	s.finishPreparedCommit(p, saved)
 	return saved, nil
 }
@@ -542,7 +456,9 @@ func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in Externa
 		}
 		saved, err := s.CommitExternalImage(ctx, prepared)
 		if err != nil {
-			_ = DiscardPreparedIngest(prepared)
+			if dErr := DiscardPreparedIngest(prepared); dErr != nil {
+				return AssetItem{}, fmt.Errorf("%w；%v", err, dErr)
+			}
 			return AssetItem{}, err
 		}
 		s.notifyMain(NoticeInfo, "已从浏览器收容："+saved.Title)
@@ -819,7 +735,9 @@ func (s *LibraryStore) SyncOneExternalXBookmark(ctx context.Context, batch Exter
 	}
 	fail := func(err error) (string, error) {
 		if prep != nil {
-			_ = DiscardPreparedIngest(prep)
+			if dErr := DiscardPreparedIngest(prep); dErr != nil {
+				return "failed", fmt.Errorf("%w；%v", err, dErr)
+			}
 		}
 		return "failed", err
 	}
@@ -851,7 +769,9 @@ func (s *LibraryStore) SyncOneExternalXBookmark(ctx context.Context, batch Exter
 	}
 	if found {
 		if prep != nil {
-			_ = DiscardPreparedIngest(prep)
+			if dErr := DiscardPreparedIngest(prep); dErr != nil {
+				return "failed", fmt.Errorf("书签已存在，但清理多余图片失败：%w", dErr)
+			}
 		}
 		// 用户删掉的书签卡视为已处理过：计 skipped，不补标签、不改那一行，
 		// 否则会与唯一索引冲突、让撤回删除失败。
@@ -895,7 +815,9 @@ func (s *LibraryStore) SyncOneExternalXBookmark(ctx context.Context, batch Exter
 		if _, err := s.commitPreparedExternal(ctx, prep); err != nil {
 			if isSQLiteUniqueConstraint(err, "items.external_source") {
 				// 极端并发下同一条已被另一条投递写入：按已存在安全处理并清掉多余副本
-				_ = DiscardPreparedIngest(prep)
+				if dErr := DiscardPreparedIngest(prep); dErr != nil {
+					return "failed", fmt.Errorf("书签并发去重成功，但清理多余图片失败：%w", dErr)
+				}
 				return "skipped", nil
 			}
 			return fail(err)

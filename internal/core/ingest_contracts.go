@@ -26,6 +26,7 @@ type ExternalExistingState struct {
 }
 
 // IngestTicket 是阶段 0 在主线程拍摄的不可变收容快照，供阶段 1 在后台安全使用而不触碰 LibraryStore。
+// 取票本身不占在途任务计数；只有真正构造并派发单条准备任务（本地或外部）时才按任务精确加减计数。
 type IngestTicket struct {
 	Loc       LibraryLocation
 	Gen       uint64
@@ -37,19 +38,6 @@ type IngestTicket struct {
 	runtime *ingestRuntime
 	gate    *ingestGate
 	hooks   *ingestIOHooks
-
-	// counted 表示本票据已在 runtime 里登记了一个在途任务（外部收容用；本地收容按 job 计数）。
-	counted bool
-	// doneOnce 保证同一票据只注销一次在途计数。
-	doneOnce sync.Once
-}
-
-// finishActive 注销本票据登记的在途任务计数（未登记时为空操作，可重复调用）。
-func (t *IngestTicket) finishActive() {
-	if t == nil || !t.counted || t.runtime == nil {
-		return
-	}
-	t.doneOnce.Do(func() { t.runtime.doneActive() })
 }
 
 // IngestBatch 表示一次本地异步收容批次（多文件或单张剪贴板/拖放图片）的取消与计数控制。
