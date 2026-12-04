@@ -14,6 +14,7 @@ import (
 
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -383,7 +384,7 @@ func (s *LibraryStore) reconcileSyncStat(ctx context.Context, ds *dbStore, row r
 		{SQL: `UPDATE items SET missing = 0, size = ?, mtime = ?, inode = ?, updated_at = ? WHERE id = ?`,
 			Args: []any{disk.size, disk.mtime, int64(disk.inode), nowMs, row.id}},
 		{SQL: `UPDATE items SET ocr_status = ?, ocr_error = NULL, ocr_attempts = 0, thumb_status = ?, body = ? WHERE id = ?`,
-			Args: []any{string(ocrKind), string(model.OCRStatusPending), nullableString(body), row.id}},
+			Args: []any{string(ocrKind), string(model.OCRStatusPending), schema.NullableString(body), row.id}},
 		// 重排 OCR：旧正文先清空，避免搜索继续命中已过期的识别文字
 		{SQL: `DELETE FROM ocr_text WHERE item_id = ?`, Args: []any{row.id}},
 	}, fts...)
@@ -440,7 +441,7 @@ func (s *LibraryStore) reconcileInsertItem(disk diskFileStat) error {
 	}
 	saved, err := s.insertItemRecord(rec)
 	if err != nil {
-		if isSQLiteUniqueConstraint(err, "items.rel_path") {
+		if schema.IsSQLiteUniqueConstraint(err, "items.rel_path") {
 			return errReconcileAlreadyIndexed
 		}
 		return fmt.Errorf("新增对账条目失败（%s）: %w", disk.relPath, err)
@@ -570,7 +571,7 @@ func (d *dbStore) reconcileFTSStatements(ctx context.Context, row reconcileRow, 
 	}
 	return []sqlite.Statement{
 		{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{row.id}},
-		{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{row.id, buildItemFTSBody(item, body)}},
+		{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{row.id, schema.BuildItemFTSBody(item, body)}},
 	}, nil
 }
 

@@ -12,26 +12,11 @@ import (
 
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
-	"github.com/egoist/mygo/plugins/sqlite"
+	"assetry/internal/core/schema"
 )
 
 // ingestCommitTimeout 是单条主线程提交的写库超时上限；调用方截止时间更早时取剩余时间。
 const ingestCommitTimeout = 15 * time.Second
-
-// sqliteConstraintCode 是 SQLITE_CONSTRAINT 的主结果码。
-const sqliteConstraintCode = 19
-
-// isSQLiteUniqueConstraint 判断错误是否是指定列/索引上的唯一约束冲突。
-func isSQLiteUniqueConstraint(err error, contains string) bool {
-	if err == nil {
-		return false
-	}
-	var sqliteErr *sqlite.Error
-	if errors.As(err, &sqliteErr) && sqliteErr.Code == sqliteConstraintCode {
-		return contains == "" || strings.Contains(sqliteErr.Message, contains)
-	}
-	return contains != "" && strings.Contains(err.Error(), "UNIQUE constraint failed: "+contains)
-}
 
 // ingestWriteContext 从调用方上下文派生写库超时：上限 15s，且不超过调用方剩余截止时间。
 func ingestWriteContext(ctx context.Context) (context.Context, context.CancelFunc, error) {
@@ -121,7 +106,7 @@ func (s *LibraryStore) CommitIngest(ctx context.Context, p *PreparedIngest) (mod
 	}
 	saved, err := ds.insertItem(commitCtx, p.Record)
 	if err != nil {
-		if p.Record.storage == "in_place" && isSQLiteUniqueConstraint(err, "items.rel_path") {
+		if p.Record.storage == "in_place" && schema.IsSQLiteUniqueConstraint(err, "items.rel_path") {
 			// 原地文件已在库中：保留用户磁盘原文件零改动，如实返回「已入库」
 			p.Job.rejectCommit()
 			p.Job.finish()
@@ -815,7 +800,7 @@ func (s *LibraryStore) SyncOneExternalXBookmark(ctx context.Context, batch model
 		prep.ExternalID = externalID
 		prep.ExternalMetaJSON = metaJSON
 		if _, err := s.commitPreparedExternal(ctx, prep); err != nil {
-			if isSQLiteUniqueConstraint(err, "items.external_source") {
+			if schema.IsSQLiteUniqueConstraint(err, "items.external_source") {
 				// 极端并发下同一条已被另一条投递写入：按已存在安全处理并清掉多余副本
 				if dErr := DiscardPreparedIngest(prep); dErr != nil {
 					return "failed", fmt.Errorf("%w: 书签并发去重成功，但清理多余图片失败（%v）", libfs.ErrIngestCleanup, dErr)
@@ -831,7 +816,7 @@ func (s *LibraryStore) SyncOneExternalXBookmark(ctx context.Context, batch model
 			return fail(err)
 		}
 		if _, err := s.insertExternalRecordContext(ctx, rec, source, externalID, meta); err != nil {
-			if isSQLiteUniqueConstraint(err, "items.external_source") {
+			if schema.IsSQLiteUniqueConstraint(err, "items.external_source") {
 				return "skipped", nil
 			}
 			return "failed", err
@@ -843,7 +828,7 @@ func (s *LibraryStore) SyncOneExternalXBookmark(ctx context.Context, batch model
 			return fail(err)
 		}
 		if _, err := s.insertExternalRecordContext(ctx, rec, source, externalID, meta); err != nil {
-			if isSQLiteUniqueConstraint(err, "items.external_source") {
+			if schema.IsSQLiteUniqueConstraint(err, "items.external_source") {
 				return "skipped", nil
 			}
 			return "failed", err

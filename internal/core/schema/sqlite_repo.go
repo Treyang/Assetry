@@ -1,4 +1,4 @@
-package core
+package schema
 
 import (
 	"bytes"
@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -18,9 +17,9 @@ import (
 
 var sqliteMagicHeader = []byte("SQLite format 3\x00")
 
-// preflightExistingSQLiteHeader 在调用 sqlite.Open 前预检已有主库文件头（100 字节），
+// PreflightExistingSQLiteHeader 在调用 sqlite.Open 前预检已有主库文件头（100 字节），
 // 防止损坏成非 WAL 头或截断文件时 sqlite3_open/close 自动误删旁边的 -wal 故障现场。
-func preflightExistingSQLiteHeader(dbPath string) error {
+func PreflightExistingSQLiteHeader(dbPath string) error {
 	f, err := os.Open(dbPath)
 	if err != nil {
 		return err
@@ -30,11 +29,11 @@ func preflightExistingSQLiteHeader(dbPath string) error {
 	var hdr [100]byte
 	n, err := io.ReadFull(f, hdr[:])
 	if err != nil || n < 100 || !bytes.Equal(hdr[:16], sqliteMagicHeader) {
-		return &corruptError{detail: "数据库文件头已损坏或不是有效的 SQLite 3 文件"}
+		return NewCorruptError("数据库文件头已损坏或不是有效的 SQLite 3 文件")
 	}
 	if walInfo, walErr := os.Stat(dbPath + "-wal"); walErr == nil && !walInfo.IsDir() && walInfo.Size() > 0 {
 		if hdr[18] != 2 || hdr[19] != 2 {
-			return &corruptError{detail: "数据库文件头日志模式与现有 WAL 文件不匹配"}
+			return NewCorruptError("数据库文件头日志模式与现有 WAL 文件不匹配")
 		}
 	}
 	return nil
@@ -118,7 +117,7 @@ func SelfCheck() error {
 	}
 	defer db.Close()
 
-	if err := applyConnectionPragmas(ctx, db); err != nil {
+	if err := ApplyConnectionPragmas(ctx, db); err != nil {
 		return err
 	}
 	if err := MigrateDatabase(ctx, db); err != nil {
@@ -134,8 +133,8 @@ func SelfCheck() error {
 	return nil
 }
 
-// applyConnectionPragmas 在可写连接上统一设置 WAL、同步与外键约束。
-func applyConnectionPragmas(ctx context.Context, db *sqlite.DB) error {
+// ApplyConnectionPragmas 在可写连接上统一设置 WAL、同步与外键约束。
+func ApplyConnectionPragmas(ctx context.Context, db *sqlite.DB) error {
 	if _, err := db.Query(ctx, "PRAGMA journal_mode = WAL"); err != nil {
 		return fmt.Errorf("设置 WAL 日志模式失败: %w", err)
 	}
@@ -313,7 +312,7 @@ func ensurePreV2Backup(ctx context.Context, db *sqlite.DB, now time.Time) error 
 		return libfs.RemoveResidual(tmpPath, fmt.Errorf("提交迁移前副本失败，已拒绝迁移: %w", err))
 	}
 	libfs.SyncDirBestEffort(backupsDir)
-	if err := verifyAndCheckpointStagedDB(dst); err != nil {
+	if err := VerifyAndCheckpointStagedDB(dst); err != nil {
 		return fmt.Errorf("迁移前副本校验失败，已拒绝迁移（库结构未改动）: %w", err)
 	}
 	return nil
@@ -372,8 +371,8 @@ func mainDatabaseFilePath(ctx context.Context, db *sqlite.DB) (string, error) {
 	return "", nil
 }
 
-// quickCheck 在指定连接上执行 PRAGMA quick_check，返回 (是否通过, 首条信息)。
-func quickCheck(ctx context.Context, db *sqlite.DB) (bool, string) {
+// QuickCheck 在指定连接上执行 PRAGMA quick_check，返回 (是否通过, 首条信息)。
+func QuickCheck(ctx context.Context, db *sqlite.DB) (bool, string) {
 	rows, err := db.Query(ctx, "PRAGMA quick_check")
 	if err != nil {
 		return false, fmt.Sprintf("完整性检查执行失败: %v", err)
@@ -394,20 +393,20 @@ func CheckDatabaseFile(path string) error {
 		return fmt.Errorf("打开数据库失败: %w", err)
 	}
 	defer db.Close()
-	if ok, msg := quickCheck(ctx, db); !ok {
+	if ok, msg := QuickCheck(ctx, db); !ok {
 		return fmt.Errorf("数据库完整性检查未通过: %s", msg)
 	}
 	return nil
 }
 
-// buildItemFTSBody 拼接条目全文并按中文单字预分词（供 items_fts 正文使用）。
-func buildItemFTSBody(item model.AssetItem, extraBody string) string {
+// BuildItemFTSBody 拼接条目全文并按中文单字预分词（供 items_fts 正文使用）。
+func BuildItemFTSBody(item model.AssetItem, extraBody string) string {
 	parts := []string{
 		item.Title,
 		strings.Join(item.Tags, " "),
 		item.Note,
 		item.SourceURL,
-		ocrFTSText(item),
+		OCRFTSText(item),
 	}
 	if summary := strings.TrimSpace(item.AISummary); summary != "" {
 		parts = append(parts, summary)
@@ -420,21 +419,21 @@ func buildItemFTSBody(item model.AssetItem, extraBody string) string {
 	if extraBody != "" && extraBody != item.Note {
 		parts = append(parts, extraBody)
 	}
-	return tokenizeForFTS(strings.Join(parts, "\n"))
+	return TokenizeForFTS(strings.Join(parts, "\n"))
 }
 
-// ocrFTSText 返回进入 FTS 正文的 OCR 文本：仅 ready 的真实正文。
+// OCRFTSText 返回进入 FTS 正文的 OCR 文本：仅 ready 的真实正文。
 // failed 的 ocr_error 是诊断信息（含路径、错误码、"超时"等），不属于用户内容，
 // 进入索引会让搜「超时」「timeout」误命中没有任何相关文字的图片，故一律不进 FTS。
-func ocrFTSText(item model.AssetItem) string {
+func OCRFTSText(item model.AssetItem) string {
 	if item.OCR.Kind == model.OCRStatusReady {
 		return item.OCR.Text
 	}
 	return ""
 }
 
-// tokenizeForFTS 把中文按单字切开、其他词保留原词，用空格连接成 FTS5 友好正文。
-func tokenizeForFTS(s string) string {
+// TokenizeForFTS 把中文按单字切开、其他词保留原词，用空格连接成 FTS5 友好正文。
+func TokenizeForFTS(s string) string {
 	var b strings.Builder
 	var word strings.Builder
 	flushWord := func() {
@@ -468,87 +467,8 @@ func tokenizeForFTS(s string) string {
 	return b.String()
 }
 
-// itemTagIDs 生成条目标签的排序去重列表（大小写不敏感语义由 tags 表 COLLATE NOCASE 保证）。
-func itemTagIDs(stmts []sqlite.Statement, item model.AssetItem) []sqlite.Statement {
-	tags := append([]string(nil), item.Tags...)
-	sort.Strings(tags)
-	for _, tag := range tags {
-		stmts = append(stmts, sqlite.Statement{
-			SQL:  `INSERT OR IGNORE INTO tags(name) VALUES (?)`,
-			Args: []any{tag},
-		})
-	}
-	for _, tag := range tags {
-		stmts = append(stmts, sqlite.Statement{
-			SQL: `INSERT OR IGNORE INTO item_tags(item_id, tag_id)
-SELECT ?, (SELECT id FROM tags WHERE name = ?)`,
-			Args: []any{itemDBID(item), tag},
-		})
-	}
-	return stmts
-}
-
-// itemDBID 从条目 ID 解析数字主键；无法解析返回 -1（内部使用前必须已落库）。
-func itemDBID(item model.AssetItem) int64 {
-	var id int64
-	if _, err := fmt.Sscanf(item.ID, "a-%d", &id); err != nil {
-		return -1
-	}
-	return id
-}
-
-// attachExternalFacts 批量回填 external_id 与 external_meta 派生的事实字段
-// （ExternalID / MediaIndex / HasExternalVideo）：条目加载后调用，保证内存模型与落库一致。
-// 不改表结构与迁移版本：这两列从 V2 起就已存在，这里只读；未带外部序号的条目 MediaIndex = -1。
-func (d *dbStore) attachExternalFacts(ctx context.Context, items []model.AssetItem) error {
-	for i := range items {
-		items[i].MediaIndex = -1
-	}
-	if len(items) == 0 {
-		return nil
-	}
-	index := make(map[int64]int, len(items))
-	for i := range items {
-		if id := itemDBID(items[i]); id > 0 {
-			index[id] = i
-		}
-	}
-	if len(index) == 0 {
-		return nil
-	}
-	rows, err := d.db.Query(ctx, `SELECT id, COALESCE(external_id, ''), COALESCE(external_meta, '') FROM items
-WHERE external_id IS NOT NULL OR external_meta IS NOT NULL`)
-	if err != nil {
-		return fmt.Errorf("读取外部条目标识失败: %w", err)
-	}
-	for _, row := range rows.Values {
-		if len(row) < 3 {
-			continue
-		}
-		dbID, ok := row[0].(int64)
-		if !ok {
-			continue
-		}
-		target, ok := index[dbID]
-		if !ok {
-			continue
-		}
-		externalID, _ := row[1].(string)
-		metaJSON, _ := row[2].(string)
-		items[target].ExternalID = externalID
-		items[target].MediaIndex, items[target].HasExternalVideo = model.ExternalMediaFacts(externalID, metaJSON)
-		model.AttachExternalMetaFacts(&items[target], metaJSON)
-	}
-	return nil
-}
-
-// dbItemID 用数字主键生成条目 ID。
-func dbItemID(id int64) string {
-	return fmt.Sprintf("a-%d", id)
-}
-
-// verifyAndCheckpointStagedDB 在隔离目录打开备份副本，重放 WAL、执行 quick_check 并 checkpoint 成单文件。
-func verifyAndCheckpointStagedDB(stagedDB string) error {
+// VerifyAndCheckpointStagedDB 在隔离目录打开备份副本，重放 WAL、执行 quick_check 并 checkpoint 成单文件。
+func VerifyAndCheckpointStagedDB(stagedDB string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -556,7 +476,7 @@ func verifyAndCheckpointStagedDB(stagedDB string) error {
 	if err != nil {
 		return fmt.Errorf("打开备份副本失败: %w", err)
 	}
-	ok, msg := quickCheck(ctx, db)
+	ok, msg := QuickCheck(ctx, db)
 	if !ok {
 		_ = db.Close()
 		return fmt.Errorf("完整性检查未通过: %s", msg)

@@ -17,6 +17,7 @@ import (
 
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -270,12 +271,12 @@ func (d *dbStore) insertExternalItem(ctx context.Context, rec itemRecord, source
 		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, external_source, external_id, external_meta)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
-				string(rec.item.Kind), nullableString(rec.storage), nullableString(rec.relPath), rec.name, nullableString(rec.ext),
-				rec.size, rec.mtime, nullableString(rec.sha256), nullableString(rec.sourcePath), nullableString(rec.url), nullableString(rec.body), nullableString(rec.item.Note),
+				string(rec.item.Kind), schema.NullableString(rec.storage), schema.NullableString(rec.relPath), rec.name, schema.NullableString(rec.ext),
+				rec.size, rec.mtime, schema.NullableString(rec.sha256), schema.NullableString(rec.sourcePath), schema.NullableString(rec.url), schema.NullableString(rec.body), schema.NullableString(rec.item.Note),
 				rec.item.CreatedAt.UnixMilli(), rec.item.UpdatedAt.UnixMilli(),
-				string(rec.item.OCR.Kind), nullableString(rec.item.OCR.Error), rec.item.OCR.Attempts,
+				string(rec.item.OCR.Kind), schema.NullableString(rec.item.OCR.Error), rec.item.OCR.Attempts,
 				string(itemThumbStatusForInsert(rec.item)),
-				nullableString(source), nullableString(externalID), nullableString(metaJSON),
+				schema.NullableString(source), schema.NullableString(externalID), schema.NullableString(metaJSON),
 			}},
 	}
 
@@ -302,7 +303,7 @@ SELECT (SELECT MAX(id) FROM items), (SELECT id FROM tags WHERE name = ?)`,
 	}
 	stmts = append(stmts, sqlite.Statement{
 		SQL:  `INSERT INTO items_fts(rowid, body) VALUES ((SELECT MAX(id) FROM items), ?)`,
-		Args: []any{buildItemFTSBody(rec.item, rec.body)},
+		Args: []any{schema.BuildItemFTSBody(rec.item, rec.body)},
 	})
 
 	results, err := d.db.Transaction(ctx, stmts)
@@ -737,7 +738,7 @@ func buildXBookmarkMeta(item model.ExternalSyncItem, folderName, imageURL, altTe
 		"folder_name": folder,
 	}
 	if item.Text != "" {
-		meta["text"] = truncateUTF8Bytes([]byte(item.Text), 8000)
+		meta["text"] = model.TruncateUTF8Bytes([]byte(item.Text), 8000)
 	}
 	if item.AuthorHandle != "" {
 		meta["author_handle"] = item.AuthorHandle
@@ -763,7 +764,7 @@ func buildXBookmarkMeta(item model.ExternalSyncItem, folderName, imageURL, altTe
 			quoted["author_name"] = item.QuotedTweet.AuthorName
 		}
 		if item.QuotedTweet.Text != "" {
-			quoted["text"] = truncateUTF8Bytes([]byte(item.QuotedTweet.Text), 2000)
+			quoted["text"] = model.TruncateUTF8Bytes([]byte(item.QuotedTweet.Text), 2000)
 		}
 		if len(quoted) > 0 {
 			meta["quoted_tweet"] = quoted
@@ -880,7 +881,7 @@ func (s *LibraryStore) appendExternalTags(itemID int64, tags []string) error {
 			existingFTS = body
 		}
 	}
-	newFTS := strings.TrimSpace(existingFTS + " " + tokenizeForFTS(strings.Join(tags, " ")))
+	newFTS := strings.TrimSpace(existingFTS + " " + schema.TokenizeForFTS(strings.Join(tags, " ")))
 
 	stmts := make([]sqlite.Statement, 0, len(tags)*2+4)
 	for _, tag := range tags {
@@ -1061,7 +1062,7 @@ func encodeExternalMeta(meta map[string]any) (string, error) {
 			if !ok || len(text) <= 64 {
 				continue
 			}
-			meta[key] = truncateUTF8Bytes([]byte(text), 64)
+			meta[key] = model.TruncateUTF8Bytes([]byte(text), 64)
 			shrunk = true
 		}
 		if data, err = json.Marshal(meta); err != nil {

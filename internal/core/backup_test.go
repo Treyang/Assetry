@@ -11,6 +11,7 @@ import (
 
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -229,7 +230,7 @@ func TestDailyBackupAndRetention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := MigrateDatabase(ctx, db); err != nil {
+	if err := schema.MigrateDatabase(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -309,7 +310,7 @@ func TestCorruptDetectionDoesNotPolluteBackupAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 验证备份可读
-	if err := CheckDatabaseFile(backupPath); err != nil {
+	if err := schema.CheckDatabaseFile(backupPath); err != nil {
 		t.Fatalf("昨日备份应可用: %v", err)
 	}
 
@@ -460,7 +461,7 @@ func TestStartupCleansTmpDir(t *testing.T) {
 
 // TestSelfCheckRunsRealMigrateAndQuickCheck 验证 SelfCheck 在 :memory: 真实跑通 V1 建表迁移。
 func TestSelfCheckRunsRealMigrateAndQuickCheck(t *testing.T) {
-	if err := SelfCheck(); err != nil {
+	if err := schema.SelfCheck(); err != nil {
 		t.Fatalf("SelfCheck 未通过: %v", err)
 	}
 }
@@ -474,10 +475,10 @@ func TestMigrationIdempotent(t *testing.T) {
 	}
 	defer db.Close()
 
-	if err := MigrateDatabase(ctx, db); err != nil {
+	if err := schema.MigrateDatabase(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	if err := MigrateDatabase(ctx, db); err != nil {
+	if err := schema.MigrateDatabase(ctx, db); err != nil {
 		t.Fatalf("重复迁移应幂等: %v", err)
 	}
 	// user_version 正确写入
@@ -485,14 +486,14 @@ func TestMigrationIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := rows.Values[0][0].(int64); got != DatabaseUserVersion {
-		t.Fatalf("user_version 不对: got %d want %d", got, DatabaseUserVersion)
+	if got := rows.Values[0][0].(int64); got != schema.DatabaseUserVersion {
+		t.Fatalf("user_version 不对: got %d want %d", got, schema.DatabaseUserVersion)
 	}
 }
 
 // TestFTSTokenizeAndMatch 验证中文单字切分与 FTS 短语查询。
 func TestFTSTokenizeAndMatch(t *testing.T) {
-	tokenized := tokenizeForFTS("资产管家 assetry 2026")
+	tokenized := schema.TokenizeForFTS("资产管家 assetry 2026")
 	if tokenized != "资 产 管 家 assetry 2026" {
 		t.Fatalf("中文单字切分错误: %q", tokenized)
 	}
@@ -760,7 +761,7 @@ func TestRestoreFailurePreservesMainDBAndRejectsUncleanableWAL(t *testing.T) {
 	if err := os.WriteFile(badBackup, []byte("broken-backup-file"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := libfs.RestoreFromBackup(loc, day, verifyAndCheckpointStagedDB); err == nil {
+	if err := libfs.RestoreFromBackup(loc, day, schema.VerifyAndCheckpointStagedDB); err == nil {
 		t.Fatal("损坏的备份不应恢复成功")
 	}
 	afterBytes, err := os.ReadFile(loc.DatabasePath())
@@ -776,7 +777,7 @@ func TestRestoreFailurePreservesMainDBAndRejectsUncleanableWAL(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(loc.DatabasePath()+"-wal", "locked"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := libfs.RestoreFromBackup(loc, day, verifyAndCheckpointStagedDB); err == nil {
+	if err := libfs.RestoreFromBackup(loc, day, schema.VerifyAndCheckpointStagedDB); err == nil {
 		t.Fatal("旧 WAL 异常无法安全移走时必须中止恢复")
 	}
 	afterRollback, err := os.ReadFile(loc.DatabasePath())
@@ -788,10 +789,10 @@ func TestRestoreFailurePreservesMainDBAndRejectsUncleanableWAL(t *testing.T) {
 	if err := os.RemoveAll(loc.DatabasePath() + "-wal"); err != nil {
 		t.Fatal(err)
 	}
-	if err := libfs.RestoreFromBackup(loc, day, verifyAndCheckpointStagedDB); err != nil {
+	if err := libfs.RestoreFromBackup(loc, day, schema.VerifyAndCheckpointStagedDB); err != nil {
 		t.Fatalf("排除异常后恢复应成功: %v", err)
 	}
-	if err := CheckDatabaseFile(loc.DatabasePath()); err != nil {
+	if err := schema.CheckDatabaseFile(loc.DatabasePath()); err != nil {
 		t.Fatalf("恢复后的主库完整性校验失败: %v", err)
 	}
 }

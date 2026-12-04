@@ -6,6 +6,7 @@ import (
 	"log"
 
 	"assetry/internal/core"
+	"assetry/internal/core/schema"
 	appui "assetry/internal/ui"
 )
 
@@ -20,7 +21,7 @@ func main() {
 	flag.Parse()
 
 	if *check {
-		if err := core.SelfCheck(); err != nil {
+		if err := schema.SelfCheck(); err != nil {
 			log.Fatalf("健康自检未通过：%v", err)
 		}
 		fmt.Printf("%s %s (mygo) 健康自检通过（SQLite 原生库加载 + V1→V2 迁移 + quick_check 全部成功）\n", core.AppName, core.AppVersion)

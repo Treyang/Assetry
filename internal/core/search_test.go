@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -233,18 +234,18 @@ func TestS3BuildFTSMatchExpr(t *testing.T) {
 		{"   ", ""},
 	}
 	for _, c := range cases {
-		if got := buildFTSMatchExpr(c.kw); got != c.want {
-			t.Fatalf("buildFTSMatchExpr(%q) = %q want %q", c.kw, got, c.want)
+		if got := schema.BuildFTSMatchExpr(c.kw); got != c.want {
+			t.Fatalf("schema.BuildFTSMatchExpr(%q) = %q want %q", c.kw, got, c.want)
 		}
 	}
 
 	// 多关键词 AND 拼接
-	expr, ok := buildFTSMatchQuery([]string{"资产", "2026"})
+	expr, ok := schema.BuildFTSMatchQuery([]string{"资产", "2026"})
 	if !ok || expr != `"资 产" AND "2026"*` {
 		t.Fatalf("多关键词表达式错误: ok=%v expr=%q", ok, expr)
 	}
 	// 任一关键词无 token 时整句不命中（绝不放宽成剩余关键词）
-	if _, ok := buildFTSMatchQuery([]string{"资产", "***"}); ok {
+	if _, ok := schema.BuildFTSMatchQuery([]string{"资产", "***"}); ok {
 		t.Fatal("含纯符号关键词的查询不应被拼成有效表达式")
 	}
 }
@@ -511,10 +512,10 @@ func TestS3FTSDegradesToLikeForSingleChar(t *testing.T) {
 
 // TestS3EscapeLikePattern 验证 LIKE 兜底通配符转义（% 与 _ 只当普通字符）。
 func TestS3EscapeLikePattern(t *testing.T) {
-	if got := escapeLikePattern(`100%_x\`); got != `100\%\_x\\` {
+	if got := schema.EscapeLikePattern(`100%_x\`); got != `100\%\_x\\` {
 		t.Fatalf("LIKE 模式转义错误: %q", got)
 	}
-	if got := escapeLikePattern("资产"); got != "资产" {
+	if got := schema.EscapeLikePattern("资产"); got != "资产" {
 		t.Fatalf("普通中文不应被改动: %q", got)
 	}
 }
@@ -605,7 +606,7 @@ func seedSearchBenchItems(tb testing.TB, store *LibraryStore, n int) {
 			}
 			fts := sqlite.Statement{
 				SQL:  "INSERT INTO items_fts(rowid, body) VALUES ((SELECT MAX(id) FROM items), ?)",
-				Args: []any{buildItemFTSBody(item, note)},
+				Args: []any{schema.BuildItemFTSBody(item, note)},
 			}
 			stmts = append(stmts, stmt, fts)
 		}

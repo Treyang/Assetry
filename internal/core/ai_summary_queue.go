@@ -11,6 +11,7 @@ import (
 
 	"assetry/internal/core/ai"
 	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -1199,7 +1200,7 @@ func (s *LibraryStore) applyAIGroupTitleAndSummary(group model.ItemGroup, title,
 			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{member.id}},
 			sqlite.Statement{
 				SQL:  `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
-				Args: []any{member.id, buildItemFTSBody(updated, bodies[member.id])},
+				Args: []any{member.id, schema.BuildItemFTSBody(updated, bodies[member.id])},
 			},
 		)
 	}

@@ -1,4 +1,4 @@
-package core
+package schema
 
 import (
 	"context"
@@ -57,7 +57,7 @@ func newV1SampleDatabase(t *testing.T, root string) string {
 	for i, row := range v1SampleRows() {
 		if _, err := db.Execute(ctx,
 			`INSERT INTO items (kind, name, url, body, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			row.kind, row.name, nullableString(row.url), nullableString(row.body), nullableString(row.note), now+int64(i), now+int64(i),
+			row.kind, row.name, NullableString(row.url), NullableString(row.body), NullableString(row.note), now+int64(i), now+int64(i),
 		); err != nil {
 			t.Fatalf("写入 V1 样本行失败: %v", err)
 		}

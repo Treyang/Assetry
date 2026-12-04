@@ -10,6 +10,7 @@ import (
 
 	"assetry/internal/core/ai"
 	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -301,7 +302,7 @@ func (s *LibraryStore) applyAIRuleMeta(group model.ItemGroup, result ai.AIRuleTr
 		stmts = appendMetaCAS(stmts, guardIndexes, id, casMetaStatement(id, encoded, raws[id]), raws[id])
 		stmts = append(stmts,
 			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
-			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, buildItemFTSBody(updated, bodies[id])}},
+			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, schema.BuildItemFTSBody(updated, bodies[id])}},
 		)
 	}
 	if _, err := s.db.Transaction(ctx, stmts); err != nil {
@@ -403,7 +404,7 @@ func (s *LibraryStore) DeleteRuleOutputForGroup(itemID, ruleID string) error {
 		stmts = appendMetaCAS(stmts, guardIndexes, id, casMetaStatement(id, encoded, raws[id]), raws[id])
 		stmts = append(stmts,
 			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
-			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, buildItemFTSBody(updated, bodies[id])}},
+			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, schema.BuildItemFTSBody(updated, bodies[id])}},
 		)
 	}
 	if len(stmts) == 0 {
@@ -594,7 +595,7 @@ func (s *LibraryStore) applyAIRuleNote(group model.ItemGroup, result ai.AIRuleTr
 						return fmt.Errorf("条目 %s 的外部元信息损坏，规则试跑结果未写入: %w", itemID, decErr)
 					}
 					if existingText, _ := meta["text"].(string); strings.TrimSpace(existingText) == "" {
-						meta["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(updated.ExternalPostText)), 8000)
+						meta["text"] = model.TruncateUTF8Bytes([]byte(strings.TrimSpace(updated.ExternalPostText)), 8000)
 						if updated.ExternalAuthorName != "" {
 							if _, ok := meta["author_name"]; !ok {
 								meta["author_name"] = updated.ExternalAuthorName
@@ -611,7 +612,7 @@ func (s *LibraryStore) applyAIRuleNote(group model.ItemGroup, result ai.AIRuleTr
 								q = map[string]any{}
 							}
 							if existingQT, _ := q["text"].(string); strings.TrimSpace(existingQT) == "" && updated.ExternalQuotedText != "" {
-								q["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(updated.ExternalQuotedText)), 2000)
+								q["text"] = model.TruncateUTF8Bytes([]byte(strings.TrimSpace(updated.ExternalQuotedText)), 2000)
 							}
 							if _, ok := q["author_name"]; !ok && updated.ExternalQuotedAuthor != "" {
 								q["author_name"] = updated.ExternalQuotedAuthor
@@ -670,7 +671,7 @@ func (s *LibraryStore) applyAIRuleNote(group model.ItemGroup, result ai.AIRuleTr
 		}
 		stmts = append(stmts,
 			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
-			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, buildItemFTSBody(updated, ftsBodyInput)}},
+			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, schema.BuildItemFTSBody(updated, ftsBodyInput)}},
 		)
 		updatedMembers = append(updatedMembers, updated)
 	}

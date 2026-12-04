@@ -25,6 +25,7 @@ import (
 	"assetry/internal/core/appconfig"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -747,7 +748,7 @@ func (s *LibraryStore) openDatabase() error {
 	_, statErr := os.Stat(dbPath)
 	isNew := statErr != nil && os.IsNotExist(statErr)
 	if !isNew {
-		if err := preflightExistingSQLiteHeader(dbPath); err != nil {
+		if err := schema.PreflightExistingSQLiteHeader(dbPath); err != nil {
 			s.db = nil
 			return err
 		}
@@ -762,10 +763,10 @@ func (s *LibraryStore) openDatabase() error {
 
 	// 已存在的库先做完整性校验：损坏则立即关连接、绝不污染备份；校验通过后先在迁移前完成当日首开备份
 	if !isNew {
-		if ok, msg := quickCheck(ctx, db); !ok {
+		if ok, msg := schema.QuickCheck(ctx, db); !ok {
 			db.Close()
 			s.db = nil
-			return &corruptError{detail: msg}
+			return schema.NewCorruptError(msg)
 		}
 		if _, _, err := libfs.BackupDatabaseOnOpen(loc, s.nowFn()); err != nil {
 			// 备份失败不阻断使用，但必须如实提示
@@ -775,12 +776,12 @@ func (s *LibraryStore) openDatabase() error {
 		}
 	}
 
-	if err := applyConnectionPragmas(ctx, db); err != nil {
+	if err := schema.ApplyConnectionPragmas(ctx, db); err != nil {
 		db.Close()
 		s.db = nil
 		return err
 	}
-	if err := MigrateDatabase(ctx, db); err != nil {
+	if err := schema.MigrateDatabase(ctx, db); err != nil {
 		db.Close()
 		s.db = nil
 		return err
@@ -800,15 +801,6 @@ func (s *LibraryStore) openDatabase() error {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("%v（AI 标题摘要队列可能停滞）", err))
 	}
 	return nil
-}
-
-// corruptError 标记数据库损坏（区别于权限/加载失败等普通错误）。
-type corruptError struct {
-	detail string
-}
-
-func (e *corruptError) Error() string {
-	return fmt.Sprintf("数据库损坏: %s", e.detail)
 }
 
 // handleDatabaseOpenFailure 数据库打开失败时的统一处置：暴露损坏待处理状态。
@@ -831,7 +823,7 @@ func (s *LibraryStore) RestoreFromLatestBackup() bool {
 		return false
 	}
 	loc := *s.CurrentLocation
-	if err := libfs.RestoreFromBackup(loc, s.nowFn(), verifyAndCheckpointStagedDB); err != nil {
+	if err := libfs.RestoreFromBackup(loc, s.nowFn(), schema.VerifyAndCheckpointStagedDB); err != nil {
 		s.CorruptState.ErrorText = fmt.Sprintf("从备份恢复失败：%v", err)
 		return false
 	}
@@ -871,7 +863,7 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 
 	db, err := sqlite.Open(ctx, loc.DatabasePath(), sqlite.OpenOptions{ReadOnly: true, BusyTimeout: 5 * time.Second})
 	if err == nil {
-		ok, chkMsg := quickCheck(ctx, db)
+		ok, chkMsg := schema.QuickCheck(ctx, db)
 		if ok {
 			s.db = db
 			s.IsLibraryReadOnly = true
@@ -1136,7 +1128,7 @@ func extractBodyForKind(kind model.AssetKind, path string, info os.FileInfo) str
 // 非文本类返回空正文与 nil 错误（确实没有正文）；文本类读取失败必须返回错误，
 // 由调用方决定中止（对账）而不是拿空串当「这个文件没内容」。
 func readBodyForKind(kind model.AssetKind, path string) (string, error) {
-	if !isSearchableTextKind(kind) {
+	if !model.IsSearchableTextKind(kind) {
 		return "", nil
 	}
 	f, err := os.Open(path)
@@ -1152,58 +1144,15 @@ func readBodyForKind(kind model.AssetKind, path string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("读取文件失败: %w", err)
 		}
-		text := stripHTMLTags(string(b))
-		return truncateUTF8Bytes([]byte(text), maxBodyBytes), nil
+		text := model.StripHTMLTags(string(b))
+		return model.TruncateUTF8Bytes([]byte(text), maxBodyBytes), nil
 	}
 	// 普通文本和代码只读取前 256 KB，多留 4 字节余量避免切断 UTF-8 字符。
 	b, err := io.ReadAll(io.LimitReader(f, maxBodyBytes+4))
 	if err != nil {
 		return "", fmt.Errorf("读取文件失败: %w", err)
 	}
-	return truncateUTF8Bytes(b, maxBodyBytes), nil
-}
-
-// truncateUTF8Bytes 把字节串截断到不超过 max，且不切断末尾的 UTF-8 多字节字符。
-func truncateUTF8Bytes(b []byte, max int) string {
-	if len(b) <= max {
-		return string(b)
-	}
-	cut := b[:max]
-	// 回退到合法 UTF-8 边界（最多回退 3 字节）
-	for len(cut) > 0 && !utf8.Valid(cut) {
-		cut = cut[:len(cut)-1]
-	}
-	return string(cut)
-}
-
-// isSearchableTextKind 判定哪些类型的正文会进入搜索。
-func isSearchableTextKind(kind model.AssetKind) bool {
-	switch kind {
-	case model.AssetKindText, model.AssetKindCode, model.AssetKindWeb:
-		return true
-	default:
-		return false
-	}
-}
-
-// stripHTMLTags 粗粒度去除 HTML 标签（仅用于搜索正文，不追求 DOM 级正确）。
-func stripHTMLTags(s string) string {
-	var b strings.Builder
-	depth := 0
-	for _, r := range s {
-		if r == '<' {
-			depth++
-			continue
-		}
-		if r == '>' && depth > 0 {
-			depth--
-			continue
-		}
-		if depth == 0 {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return model.TruncateUTF8Bytes(b, maxBodyBytes), nil
 }
 
 // buildFileItemForDB 为落库构造文件类条目的事实字段。
