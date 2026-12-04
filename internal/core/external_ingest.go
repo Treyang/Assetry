@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 )
@@ -272,114 +271,12 @@ func (s *LibraryStore) IngestExternalClip(in ExternalClipInput) (AssetItem, erro
 
 // insertExternalClipLink 落一条 browser_clip 链接卡片。
 func (s *LibraryStore) insertExternalClipLink(in ExternalClipInput) (AssetItem, error) {
-	linkURL, err := normalizeExternalHTTPURL(in.URL)
-	if err != nil {
-		return AssetItem{}, err
-	}
-	if linkURL == "" {
-		return AssetItem{}, externalErrorf(ExternalErrorInvalidInput, "链接条目缺少 url")
-	}
-	sourceURL, err := normalizeExternalHTTPURL(in.SourceURL)
-	if err != nil {
-		return AssetItem{}, err
-	}
-	urlColumn := sourceURL
-	if urlColumn == "" {
-		urlColumn = linkURL
-	}
-	title := cleanExternalTitle(in.Title)
-	if title == "" {
-		title = cleanExternalTitle(linkURL)
-	}
-
-	now := s.nowFn()
-	item := AssetItem{
-		Title:       title,
-		Kind:        AssetKindLink,
-		Note:        in.Note,
-		SourceURL:   urlColumn,
-		OCR:         OCRStatus{Kind: OCRStatusNotApplicable},
-		AspectRatio: 1.38,
-		CreatedAt:   now,
-		UpdatedAt:   now,
-		ThumbStatus: OCRStatusNotApplicable,
-	}
-	rec := itemRecordFor(item, "", "", title, "", nil, "", urlColumn, "")
-	meta, err := encodeExternalMeta(map[string]any{
-		"kind":       "link",
-		"url":        linkURL,
-		"source_url": sourceURL,
-		"title":      title,
-	})
-	if err != nil {
-		return AssetItem{}, err
-	}
-	saved, err := s.insertExternalRecord(rec, ExternalSourceBrowserClip, "", meta)
-	if err != nil {
-		return AssetItem{}, err
-	}
-	s.notifyMain(NoticeInfo, "已从浏览器收容："+saved.Title)
-	return saved, nil
+	return s.insertExternalClipLinkContext(context.Background(), in)
 }
 
 // insertExternalClipNote 落一条 browser_clip 笔记片段（正文进 body，备注进 note 列）。
 func (s *LibraryStore) insertExternalClipNote(in ExternalClipInput) (AssetItem, error) {
-	body := strings.TrimSpace(in.Body)
-	if body == "" {
-		return AssetItem{}, externalErrorf(ExternalErrorInvalidInput, "笔记片段缺少正文")
-	}
-	sourceURL, err := normalizeExternalHTTPURL(in.SourceURL)
-	if err != nil {
-		return AssetItem{}, err
-	}
-	pageURL, err := normalizeExternalHTTPURL(in.URL)
-	if err != nil {
-		return AssetItem{}, err
-	}
-	urlColumn := sourceURL
-	if urlColumn == "" {
-		urlColumn = pageURL
-	}
-	title := cleanExternalTitle(in.Title)
-	if title == "" {
-		firstLine := body
-		if idx := strings.IndexAny(body, "\r\n"); idx >= 0 {
-			firstLine = strings.TrimSpace(body[:idx])
-		}
-		title = truncateRunes(filenameSafeText(firstLine), 28)
-	}
-	title = truncateRunes(title, 120)
-
-	now := s.nowFn()
-	item := AssetItem{
-		Title:         title,
-		Kind:          AssetKindNote,
-		Note:          in.Note,
-		SourceURL:     urlColumn,
-		OCR:           OCRStatus{Kind: OCRStatusNotApplicable},
-		AspectRatio:   1.18,
-		BodyRuneCount: utf8.RuneCountInString(body),
-		BodyBytes:     len(body),
-		CreatedAt:     now,
-		UpdatedAt:     now,
-		ThumbStatus:   OCRStatusNotApplicable,
-	}
-	rec := itemRecordFor(item, "", "", title, "", nil, "", urlColumn, body)
-	meta, err := encodeExternalMeta(map[string]any{
-		"kind":       "note",
-		"url":        pageURL,
-		"source_url": sourceURL,
-		"title":      title,
-	})
-	if err != nil {
-		return AssetItem{}, err
-	}
-	saved, err := s.insertExternalRecord(rec, ExternalSourceBrowserClip, "", meta)
-	if err != nil {
-		return AssetItem{}, err
-	}
-	s.notifyMain(NoticeInfo, "已从浏览器收容："+saved.Title)
-	return saved, nil
+	return s.insertExternalClipNoteContext(context.Background(), in)
 }
 
 // insertExternalClipImage 把图片字节独占落位到库内 files/，再落一条 browser_clip 图片卡片。
@@ -497,11 +394,24 @@ func (s *LibraryStore) storeExternalImage(in externalImageWrite) (AssetItem, err
 
 // insertExternalRecord 落库并同步内存视图（新条目置顶、版本号递增、搜索缓存失效）。
 func (s *LibraryStore) insertExternalRecord(rec itemRecord, source, externalID, metaJSON string) (AssetItem, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), ingestCommitTimeout)
+	defer cancel()
+	return s.insertExternalRecordContext(ctx, rec, source, externalID, metaJSON)
+}
+
+// insertExternalRecordContext 在给定上下文与超时内落库并同步内存视图。
+func (s *LibraryStore) insertExternalRecordContext(ctx context.Context, rec itemRecord, source, externalID, metaJSON string) (AssetItem, error) {
 	if s.db == nil {
 		return AssetItem{}, externalErrorf(ExternalErrorDatabase, "数据库连接未建立，无法入库")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, ingestCommitTimeout)
+		defer cancel()
+	}
 	ds := &dbStore{db: s.db}
 	saved, err := ds.insertExternalItem(ctx, rec, source, externalID, metaJSON)
 	if err != nil {
@@ -932,37 +842,9 @@ func (s *LibraryStore) syncExternalXItem(item ExternalSyncItem, batch ExternalSy
 
 // insertExternalXLink 落视频 / GIF 推文的链接卡片（封面与原视频地址进 external_meta）。
 func (s *LibraryStore) insertExternalXLink(item ExternalSyncItem, batch ExternalSyncBatch, source, externalID string, tags []string) (externalSyncOutcome, string, error) {
-	tweetURL, err := normalizeExternalHTTPURL(item.URL)
+	rec, meta, err := buildExternalXLinkRecord(item, batch, source, tags, s.nowFn())
 	if err != nil {
 		return externalOutcomeFailed, err.Error(), nil
-	}
-	name := resolveXItemTitle(item.Name, item, "")
-	if name == "" {
-		name = externalXDefaultName(item)
-	}
-	now := s.nowFn()
-	// 视频 / 动图帖有轻封面图地址时才排队拉缩略图；纯文字或普通链接帖不参与缩略图队列。
-	thumbStatus := OCRStatusNotApplicable
-	if strings.TrimSpace(item.PosterURL) != "" || firstMediaPosterURL(item.MediaItems) != "" {
-		thumbStatus = OCRStatusPending
-	}
-	asset := AssetItem{
-		Title:          name,
-		Kind:           AssetKindLink,
-		Note:           item.Note,
-		Tags:           tags,
-		SourceURL:      tweetURL,
-		OCR:            OCRStatus{Kind: OCRStatusNotApplicable},
-		AspectRatio:    1.38,
-		CreatedAt:      now,
-		UpdatedAt:      now,
-		ThumbStatus:    thumbStatus,
-		ExternalSource: source,
-	}
-	rec := itemRecordFor(asset, "", "", name, "", nil, "", tweetURL, "")
-	meta, metaErr := encodeExternalMeta(buildXBookmarkMeta(item, batch.FolderName, "", ""))
-	if metaErr != nil {
-		return externalOutcomeFailed, metaErr.Error(), nil
 	}
 	if _, err := s.insertExternalRecord(rec, source, externalID, meta); err != nil {
 		return externalOutcomeFailed, "", err
@@ -972,40 +854,9 @@ func (s *LibraryStore) insertExternalXLink(item ExternalSyncItem, batch External
 
 // insertExternalXNote 落纯文字推文卡片（正文进 body，note 列留空）。
 func (s *LibraryStore) insertExternalXNote(item ExternalSyncItem, batch ExternalSyncBatch, source, externalID string, tags []string) (externalSyncOutcome, string, error) {
-	body := strings.TrimSpace(item.Note)
-	if body == "" {
-		body = strings.TrimSpace(item.Text)
-	}
-	if body == "" {
-		return externalOutcomeFailed, "纯文字推文没有正文内容", nil
-	}
-	tweetURL, err := normalizeExternalHTTPURL(item.URL)
+	rec, meta, err := buildExternalXNoteRecord(item, batch, source, tags, s.nowFn())
 	if err != nil {
 		return externalOutcomeFailed, err.Error(), nil
-	}
-	name := resolveXItemTitle(item.Name, item, "")
-	if name == "" {
-		name = externalXDefaultName(item)
-	}
-	now := s.nowFn()
-	asset := AssetItem{
-		Title:          name,
-		Kind:           AssetKindNote,
-		Tags:           tags,
-		SourceURL:      tweetURL,
-		OCR:            OCRStatus{Kind: OCRStatusNotApplicable},
-		AspectRatio:    1.18,
-		BodyRuneCount:  utf8.RuneCountInString(body),
-		BodyBytes:      len(body),
-		CreatedAt:      now,
-		UpdatedAt:      now,
-		ThumbStatus:    OCRStatusNotApplicable,
-		ExternalSource: source,
-	}
-	rec := itemRecordFor(asset, "", "", name, "", nil, "", tweetURL, body)
-	meta, metaErr := encodeExternalMeta(buildXBookmarkMeta(item, batch.FolderName, "", ""))
-	if metaErr != nil {
-		return externalOutcomeFailed, metaErr.Error(), nil
 	}
 	if _, err := s.insertExternalRecord(rec, source, externalID, meta); err != nil {
 		return externalOutcomeFailed, "", err

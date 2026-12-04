@@ -184,8 +184,10 @@ func (s *Server) handleClipJSON(w http.ResponseWriter, r *http.Request) {
 		Title:     body.Title,
 		Note:      body.Note,
 		Body:      body.Body,
+		// 扩展断开（请求上下文结束）时业务层据此停止写盘/等待主线程
+		Ctx: r.Context(),
 	}
-	itemID, err := callBackend(s, func(call *Call) (string, error) { return s.backend.Clip(call, req) })
+	itemID, err := callBackendContext(s, r.Context(), s.opts.CallTimeout, func(call *Call) (string, error) { return s.backend.Clip(call, req) })
 	if err != nil {
 		writeBackendError(w, err)
 		return
@@ -207,11 +209,16 @@ func (s *Server) handleClipJSONImage(w http.ResponseWriter, r *http.Request, raw
 	if !s.ensureLibraryWritable(w) {
 		return
 	}
-	image, err := s.fetcher.Fetch(r.Context(), rawURL, title, sourceURL)
+	downloadCtx, cancelDownload := context.WithTimeout(r.Context(), DefaultStorageDeadline)
+	image, err := s.fetcher.Fetch(downloadCtx, rawURL, title, sourceURL)
+	cancelDownload()
 	if err != nil {
 		writeBackendError(w, err)
 		return
 	}
+	// 代下载本身 30s、下载完成后的写盘与提交再给 30s，总上限 60s，仍小于扩展侧 65s。
+	reqCtx, cancelReq := context.WithTimeout(r.Context(), DefaultStorageDeadline)
+	defer cancelReq()
 	req := ClipRequest{
 		Kind:       "image",
 		URL:        strings.TrimSpace(rawURL),
@@ -220,8 +227,9 @@ func (s *Server) handleClipJSONImage(w http.ResponseWriter, r *http.Request, raw
 		Note:       note,
 		FileName:   image.FileName,
 		ImageBytes: image.Bytes,
+		Ctx:        reqCtx,
 	}
-	itemID, err := callBackend(s, func(call *Call) (string, error) { return s.backend.Clip(call, req) })
+	itemID, err := callBackendContext(s, reqCtx, s.opts.CallTimeout, func(call *Call) (string, error) { return s.backend.Clip(call, req) })
 	if err != nil {
 		writeBackendError(w, err)
 		return
@@ -252,6 +260,9 @@ func (s *Server) ensureLibraryWritable(w http.ResponseWriter) bool {
 
 // handleClipMultipart 处理 multipart 图片收容：文件字段 file，其余为文本字段。
 func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
+	// 从收到请求起给写盘阶段 30s 绝对截止时间；业务层必须把它传给收容准备。
+	storageCtx, cancelStorage := context.WithTimeout(r.Context(), DefaultStorageDeadline)
+	defer cancelStorage()
 	r.Body = http.MaxBytesReader(w, r.Body, s.opts.MaxMultipartBytes)
 	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		var maxErr *http.MaxBytesError
@@ -316,8 +327,9 @@ func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
 		Note:       r.FormValue("note"),
 		FileName:   fileName,
 		ImageBytes: data,
+		Ctx:        storageCtx,
 	}
-	itemID, err := callBackend(s, func(call *Call) (string, error) { return s.backend.Clip(call, req) })
+	itemID, err := callBackendContext(s, storageCtx, s.opts.CallTimeout, func(call *Call) (string, error) { return s.backend.Clip(call, req) })
 	if err != nil {
 		writeBackendError(w, err)
 		return
@@ -410,7 +422,9 @@ func (s *Server) handleXBookmarksSync(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, buildSyncResult(body.Items))
 		return
 	}
-	result, err := callBackendWithin(s, wait, func(call *Call) (SyncResult, error) { return s.backend.SyncBookmarks(call, batch) })
+	result, err := callBackendContext(s, deadlineCtx, wait, func(call *Call) (SyncResult, error) {
+		return s.backend.SyncBookmarks(call, batch)
+	})
 	if err != nil {
 		writeBackendError(w, err)
 		return
@@ -463,7 +477,7 @@ func (s *Server) fillSyncImages(ctx context.Context, deadline time.Time, items [
 		}
 		return nil
 	}
-	existing, err := callBackendWithin(s, time.Until(deadline), func(call *Call) ([]string, error) {
+	existing, err := callBackendContext(s, ctx, time.Until(deadline), func(call *Call) ([]string, error) {
 		return s.backend.ExistingExternalIDs(call, "x_bookmark", ids)
 	})
 	if err != nil {

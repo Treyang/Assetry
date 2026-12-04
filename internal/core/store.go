@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -128,6 +129,13 @@ type LibraryStore struct {
 	trash                   TrashService
 	lastManagedCopyStrategy string
 
+	// P1 后台收容：库代号、协调器、写盘闸门与测试钩子。
+	// 这些字段只在主线程读写；后台阶段只持有 IngestTicket 里拍下的不可变指针。
+	ingestGen     uint64
+	ingestRuntime *ingestRuntime
+	ingestGate    *ingestGate
+	ingestHooks   *ingestIOHooks
+
 	// libraryPointerPath 是上次资产库指针文件的落盘路径；默认空 = 关闭持久化。
 	// 关闭时所有既有单测都不会碰真实用户 HOME；生产启动由 UI 层注入 DefaultLibraryPointerPath。
 	libraryPointerPath string
@@ -178,6 +186,8 @@ func NewLibraryStore() *LibraryStore {
 		ocrTimeout:           30 * time.Second,
 		itemRevisions:        make(map[string]int64),
 		thumbInflight:        make(map[string]int64),
+		ingestGen:            1,
+		ingestRuntime:        newIngestRuntime(),
 		// AI 队列代号从 1 起：0 作为「没有代号」的零值，永远不会被当成有效领取
 		aiGeneration: 1,
 	}
@@ -718,6 +728,8 @@ func (s *LibraryStore) mountLocation(loc LibraryLocation) bool {
 
 // openDatabase 打开（必要时创建）库索引数据库并完成校验、每日首开备份、迁移与临时目录清理。
 func (s *LibraryStore) openDatabase() error {
+	// 每次可写打开都推进库代号：旧库的在途收容一律作废，绝不写进新库
+	s.rotateIngestRuntime()
 	loc := *s.CurrentLocation
 	if err := PrepareLibraryStructure(loc); err != nil {
 		return err
@@ -842,6 +854,8 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 	if s.CurrentLocation == nil {
 		return false
 	}
+	// 只读保护也是换库状态：推进收容代号并取消旧库在途任务，避免旧任务随后提交
+	s.rotateIngestRuntime()
 	loc := *s.CurrentLocation
 	s.invalidateSearchCache()
 	// 只读打开同样是换库状态：推进 AI 队列代号并停止补生成进度，
@@ -891,6 +905,8 @@ func (s *LibraryStore) Close() {
 
 // closeDatabaseQuietly 关闭数据库连接；退出前尽力 checkpoint，失败时如实返回错误信息到横幅。
 func (s *LibraryStore) closeDatabaseQuietly() {
+	// 切库 / 关闭 / 失联都推进收容代号：旧库的在途写盘与待提交结果全部作废
+	s.rotateIngestRuntime()
 	// 切库 / 关闭 / 失联都要推进 AI 队列代号：上一份库的在飞结果绝不能写到下一份库
 	s.invalidateAISummaryGeneration()
 	if s.db == nil {
@@ -968,15 +984,21 @@ func (s *LibraryStore) loadItems() ([]AssetItem, error) {
 
 // IngestFiles 收容本机文件；自动跳过目录、缺失路径与 0 字节文件。
 // 库外文件复制进 files/（临时目录 → fsync → 原子改名，冲突生成「名 (2).ext」）；库内文件原地索引。
+// 这是「在当前协程顺序执行三段式」的兼容组合入口：生产 UI 必须改用 BeginFileIngest + RunIngestJob。
 func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []AssetItem {
 	if !s.ensureLibraryReady(fromNotch) {
+		return nil
+	}
+	_, jobs, err := s.BeginFileIngest(paths, fromNotch)
+	if err != nil {
+		s.reportStoreError(err, fromNotch)
 		return nil
 	}
 
 	var created []AssetItem
 	skipped := 0
-	for _, p := range paths {
-		item, ok, err := s.ingestOneFile(p)
+	for _, job := range jobs {
+		item, ok, err := s.runIngestJobSync(job)
 		if err != nil {
 			s.reportStoreError(err, fromNotch)
 			continue
@@ -1015,95 +1037,46 @@ func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []AssetItem {
 	return created
 }
 
-// ingestOneFile 收容单个文件；返回 (条目, 是否有效, 错误)。
-func (s *LibraryStore) ingestOneFile(rawPath string) (AssetItem, bool, error) {
-	absPath, err := filepath.Abs(rawPath)
+// runIngestJobSync 在当前协程顺序执行「准备 → 提交」两段，供同步兼容入口使用。
+func (s *LibraryStore) runIngestJobSync(job *IngestJob) (AssetItem, bool, error) {
+	prepared, err := RunIngestJob(job)
 	if err != nil {
+		return AssetItem{}, false, err
+	}
+	if prepared == nil {
+		return AssetItem{}, false, errors.New("收容准备结果为空")
+	}
+	if prepared.Skipped {
+		_ = DiscardPreparedIngest(prepared)
 		return AssetItem{}, false, nil
 	}
-	info, err := os.Stat(absPath)
-	if err != nil || info.IsDir() || info.Size() <= 0 {
+	item, outcome, err := s.CommitIngest(context.Background(), prepared)
+	if err != nil {
+		_ = DiscardPreparedIngest(prepared)
+		return AssetItem{}, false, err
+	}
+	if outcome != CommitInserted {
+		_ = DiscardPreparedIngest(prepared)
 		return AssetItem{}, false, nil
 	}
-	if s.IsLibraryReadOnly {
-		return AssetItem{}, false, fmt.Errorf("当前库处于只读保护模式，无法收容新文件（可先从备份恢复或重新选择库）")
-	}
-
-	loc := *s.CurrentLocation
-	ext := strings.ToLower(filepath.Ext(absPath))
-	base := filepath.Base(absPath)
-	title := strings.TrimSuffix(base, filepath.Ext(base))
-	if title == "" {
-		title = base
-	}
-
-	kind := AssetKindFromFileExt(ext)
-
-	// 库内文件：in_place 原地索引，不复制、不改动用户原文件。
-	// 是否在库内按解析符号链接后的真实路径判断：链接指向库外的文件按库外文件托管复制。
-	within, withinErr := RealPathWithinLibrary(loc, absPath)
-	if withinErr != nil {
-		return AssetItem{}, false, fmt.Errorf("校验文件真实位置失败: %w", withinErr)
-	}
-	if within {
-		item, err := s.buildFileItemForDB(absPath, base, ext, kind, title, info)
-		if err != nil {
-			return AssetItem{}, false, err
-		}
-		sum, err := sha256File(absPath)
-		if err != nil {
-			return AssetItem{}, false, fmt.Errorf("计算原地索引文件 sha256 失败: %w", err)
-		}
-		rec := itemRecordFor(item, "in_place", relPathFromRoot(loc, absPath), title, ext, info, absPath, "", extractBodyForKind(kind, absPath, info))
-		rec.sha256 = sum
-		saved, err := s.insertItemRecord(rec)
-		if err != nil {
-			return AssetItem{}, false, err
-		}
-		return saved, true, nil
-	}
-
-	// 库外文件：tmp -> fsync -> 独占落位到 files/<目标名>。
-	// 同名判定以文件系统自己为准（大小写、NFC/NFD 规范化形式都由内核按卷规则比较）：
-	// 目标已存在就失败并换下一个「名 (N).ext」后缀，绝不覆盖已有文件。
-	stagedPath := filepath.Join(loc.TmpDirPath(), fmt.Sprintf("ingest-%d.tmp", s.nowFn().UnixNano()))
-	strategy, err := cloneOrCopyFile(absPath, stagedPath)
-	if err != nil {
-		return AssetItem{}, false, fmt.Errorf("复制文件入库失败: %w", err)
-	}
-	targetName, err := placeStagedFile(loc, stagedPath, base)
-	if err != nil {
-		return AssetItem{}, false, removeResidual(stagedPath, err)
-	}
-	targetPath := filepath.Join(loc.FilesDirPath(), targetName)
-	s.lastManagedCopyStrategy = strategy
-
-	sum, err := sha256File(targetPath)
-	if err != nil {
-		return AssetItem{}, false, removeResidual(targetPath, fmt.Errorf("计算入库文件 sha256 失败: %w", err))
-	}
-	item, err := s.buildFileItemForDB(targetPath, targetName, ext, kind, title, info)
-	if err != nil {
-		// 数据库侧构造失败：清理刚复制进 files/ 的新副本，不留孤儿文件
-		return AssetItem{}, false, removeResidual(targetPath, err)
-	}
-	rec := itemRecordFor(item, "managed", filepath.ToSlash(filepath.Join("files", targetName)), title, ext, info, absPath, "", extractBodyForKind(kind, absPath, info))
-	rec.sha256 = sum
-	saved, err := s.insertItemRecord(rec)
-	if err != nil {
-		// 数据库写入失败：清理刚复制进 files/ 的新副本，绝不改删库外原文件
-		return AssetItem{}, false, removeResidual(targetPath, err)
-	}
-	return saved, true, nil
+	return item, true, nil
 }
 
 // insertItemRecord 把 itemRecord 落库并同步进内存视图。
 func (s *LibraryStore) insertItemRecord(rec itemRecord) (AssetItem, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), ingestCommitTimeout)
+	defer cancel()
+	return s.insertItemRecordContext(ctx, rec)
+}
+
+// insertItemRecordContext 在给定上下文与超时内落库，并同步进内存视图。
+func (s *LibraryStore) insertItemRecordContext(ctx context.Context, rec itemRecord) (AssetItem, error) {
 	if s.db == nil {
 		return AssetItem{}, fmt.Errorf("数据库连接未建立，无法入库")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	ds := &dbStore{db: s.db}
 	// 本地收容条目不携带外部媒体序号：保持「未指定序号 = -1」的统一语义
 	if rec.item.ExternalSource == "" {
@@ -1252,14 +1225,17 @@ func stripHTMLTags(s string) string {
 
 // buildFileItemForDB 为落库构造文件类条目的事实字段。
 func (s *LibraryStore) buildFileItemForDB(path, base, ext string, kind AssetKind, title string, info os.FileInfo) (AssetItem, error) {
-	now := s.nowFn()
+	return buildFileItemForKind(path, ext, kind, title, info.Size(), s.nowFn()), nil
+}
 
+// buildFileItemForKind 是 buildFileItemForDB 的纯函数版：阶段 1 在后台构造条目事实时使用，不读 LibraryStore。
+func buildFileItemForKind(path, ext string, kind AssetKind, title string, size int64, now time.Time) AssetItem {
 	item := AssetItem{
 		Title:         title,
 		Kind:          kind,
 		AspectRatio:   1.24,
 		LocalFilePath: path,
-		SizeBytes:     info.Size(),
+		SizeBytes:     size,
 		Ext:           ext,
 		CreatedAt:     now,
 		UpdatedAt:     now,
@@ -1281,7 +1257,7 @@ func (s *LibraryStore) buildFileItemForDB(path, base, ext string, kind AssetKind
 		item.OCR = OCRStatus{Kind: OCRStatusNotApplicable}
 		item.ThumbStatus = OCRStatusNotApplicable
 	}
-	return item, nil
+	return item
 }
 
 // decorateLoadedItem 为从库中读出的条目回填必要的默认事实字段。

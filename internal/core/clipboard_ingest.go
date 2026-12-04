@@ -1,11 +1,7 @@
 package core
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -54,17 +50,20 @@ func (s *LibraryStore) IngestClipboard(payload ClipboardPayload, fromNotch bool)
 
 // IngestImageBytes 把剪贴板/拖放的图片字节直接写入库内 files/（不落系统临时目录）。
 // 文件名用毫秒时间戳，同一毫秒多次粘贴靠冲突后缀全部保留。
+// 这是「在当前协程顺序执行三段式」的兼容组合入口：生产 UI 必须改用 BeginImageBytesIngest + RunIngestJob。
 func (s *LibraryStore) IngestImageBytes(data []byte, ext string, fromNotch bool) *AssetItem {
 	if !s.ensureLibraryReady(fromNotch) {
 		return nil
 	}
-	if len(data) == 0 {
-		msg := "剪贴板图片内容为空，未创建空白卡片"
+	notifyInfo := func(msg string) {
 		if fromNotch {
 			s.notifyNotch(NoticeInfo, msg)
 		} else {
 			s.notifyMain(NoticeInfo, msg)
 		}
+	}
+	if len(data) == 0 {
+		notifyInfo("剪贴板图片内容为空，未创建空白卡片")
 		return nil
 	}
 	if s.IsLibraryReadOnly {
@@ -73,57 +72,28 @@ func (s *LibraryStore) IngestImageBytes(data []byte, ext string, fromNotch bool)
 	}
 	normalizedExt, ok := normalizeImageExt(ext, data)
 	if !ok {
-		msg := "剪贴板图片格式无法识别（仅支持 PNG / JPEG / GIF / TIFF 数据），未创建卡片"
-		if fromNotch {
-			s.notifyNotch(NoticeInfo, msg)
-		} else {
-			s.notifyMain(NoticeInfo, msg)
-		}
+		notifyInfo("剪贴板图片格式无法识别（仅支持 PNG / JPEG / GIF / TIFF 数据），未创建卡片")
 		return nil
 	}
-
-	loc := *s.CurrentLocation
-	rawName := fmt.Sprintf("剪贴板-%s%s", s.nowFn().Format("20060102-150405.000"), normalizedExt)
-	tmpPath := filepath.Join(loc.TmpDirPath(), fmt.Sprintf("paste-%d.tmp", s.nowFn().UnixNano()))
-	if err := writeBytesToTemp(data, tmpPath); err != nil {
+	_, job, err := s.BeginImageBytesIngest(data, normalizedExt, fromNotch)
+	if err != nil {
 		s.reportStoreError(err, fromNotch)
 		return nil
 	}
-	targetName, err := placeStagedFile(loc, tmpPath, rawName)
+	item, created, err := s.runIngestJobSync(job)
 	if err != nil {
-		s.reportStoreError(removeResidual(tmpPath, err), fromNotch)
+		s.reportStoreError(err, fromNotch)
 		return nil
 	}
-	targetPath := filepath.Join(loc.FilesDirPath(), targetName)
-
-	info, err := os.Stat(targetPath)
-	if err != nil {
-		s.reportStoreError(removeResidual(targetPath, fmt.Errorf("读取刚写入的图片失败: %w", err)), fromNotch)
+	if !created {
 		return nil
 	}
-	title := strings.TrimSuffix(targetName, filepath.Ext(targetName))
-	item, err := s.buildFileItemForDB(targetPath, targetName, normalizedExt, AssetKindImage, title, info)
-	if err != nil {
-		s.reportStoreError(removeResidual(targetPath, err), fromNotch)
-		return nil
-	}
-	sum := sha256.Sum256(data)
-	rec := itemRecordFor(item, "managed", filepath.ToSlash(filepath.Join("files", targetName)), title, normalizedExt, info, "", "", "")
-	rec.sha256 = hex.EncodeToString(sum[:])
-
-	saved, err := s.insertItemRecord(rec)
-	if err != nil {
-		// 数据库写入失败：清理刚落盘的图片副本，不留孤儿文件，也绝不伪造成功
-		s.reportStoreError(removeResidual(targetPath, err), fromNotch)
-		return nil
-	}
-
 	if fromNotch {
 		s.notifyNotch(NoticeClear, "")
 	} else {
-		s.notifyMain(NoticeInfo, "已收容："+saved.Title)
+		s.notifyMain(NoticeInfo, "已收容："+item.Title)
 	}
-	return &saved
+	return &item
 }
 
 // normalizeImageExt 按文件头嗅探图片扩展名；无法识别时返回 false，绝不凭空造卡片。

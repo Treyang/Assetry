@@ -18,13 +18,18 @@ import (
 // errLibraryOffline 标记对账时库根目录不可达（如外接盘拔出）。
 var errLibraryOffline = errors.New("库根目录不可达，已进入库离线只读态")
 
+// errReconcileAlreadyIndexed 表示扫描到的新文件其实已由正常收容入库（唯一索引冲突），
+// 对账按「已存在」跳过而不中止整轮。
+var errReconcileAlreadyIndexed = errors.New("文件已由正常收容入库")
+
 // ReconcileResult 汇总一次对账的变更计数，供 UI 横幅/日志展示。
 type ReconcileResult struct {
-	Added    int // 新发现的 in_place 文件
-	Missing  int // 本次新标记为缺失的条目
-	Restored int // 本次从缺失恢复为存在的条目
-	Renamed  int // 识别为改名（同 inode，旧路径消失新路径出现）的条目
-	Updated  int // size/mtime 变化需要重排 OCR/缩略图的条目
+	Added           int // 新发现的 in_place 文件
+	Missing         int // 本次新标记为缺失的条目
+	Restored        int // 本次从缺失恢复为存在的条目
+	Renamed         int // 识别为改名（同 inode，旧路径消失新路径出现）的条目
+	Updated         int // size/mtime 变化需要重排 OCR/缩略图的条目
+	SkippedInFlight int // 命中在途落位（或与正常收容撞唯一索引）而跳过的文件
 }
 
 // diskFileStat 是一次对账扫描得到的磁盘文件快照（只含 stat 信息，不含哈希与正文）。
@@ -64,6 +69,8 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 	// 1. 先确认库根可达：不可达时只读态，绝不标记缺失、不清表、不新建库
 	rootInfo, statErr := os.Stat(loc.RootPath)
 	if statErr != nil || !rootInfo.IsDir() {
+		// 库失联：在途收容已无法落位或提交，推进代号并取消旧库任务
+		s.rotateIngestRuntime()
 		s.IsLibraryDisconnected = true
 		s.DisconnectedPathText = loc.RootPath
 		s.notifyMain(NoticeInfo, fmt.Sprintf("库目录「%s」不可达，已进入库离线只读态（记录原样保留，不标记缺失）", loc.DisplayName()))
@@ -183,9 +190,16 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 	}
 
 	// 4. 磁盘上有、库里没有的文件：先尝试按 inode+size+mtime 识别为改名，再当作新增
+	// 正在后台收容、尚未提交的落位路径必须跳过：它们马上会由主线程提交产生正式记录，
+	// 对账提前登记会造成重复条目。
+	inflight := s.ingestRuntime.inflightSnapshot()
 	newFiles := make([]diskFileStat, 0, len(disks))
 	for rel, disk := range disks {
 		if present[rel] {
+			continue
+		}
+		if _, busy := inflight[rel]; busy {
+			result.SkippedInFlight++
 			continue
 		}
 		newFiles = append(newFiles, disk)
@@ -222,6 +236,11 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 			continue
 		}
 		if err := s.reconcileInsertItem(disk); err != nil {
+			if errors.Is(err, errReconcileAlreadyIndexed) {
+				// 极罕见：扫描与后台提交正好交错，文件已由正常收容入库；跳过而不中止整轮对账
+				result.SkippedInFlight++
+				continue
+			}
 			return result, err
 		}
 		result.Added++
@@ -406,8 +425,22 @@ func (s *LibraryStore) reconcileInsertItem(disk diskFileStat) error {
 		return err
 	}
 	rec := itemRecordFor(item, "in_place", disk.relPath, title, ext, info, disk.absPath, "", body)
+	ds := &dbStore{db: s.db}
+	// 先显式查一次：若同一 rel_path 已入库（扫描与后台提交交错），直接按「已存在」跳过。
+	checkCtx, checkCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	exists, existsErr := ds.itemExistsByRelPath(checkCtx, disk.relPath)
+	checkCancel()
+	if existsErr != nil {
+		return fmt.Errorf("检查对账新增文件是否已入库失败（%s）: %w", disk.relPath, existsErr)
+	}
+	if exists {
+		return errReconcileAlreadyIndexed
+	}
 	saved, err := s.insertItemRecord(rec)
 	if err != nil {
+		if isSQLiteUniqueConstraint(err, "items.rel_path") {
+			return errReconcileAlreadyIndexed
+		}
 		return fmt.Errorf("新增对账条目失败（%s）: %w", disk.relPath, err)
 	}
 	// insertItem 不写 inode 列：落库后补写一次，后续改名识别与内容比对都依赖它
@@ -418,6 +451,15 @@ func (s *LibraryStore) reconcileInsertItem(disk diskFileStat) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	return (&dbStore{db: s.db}).reconcileSetInodeBaseline(ctx, dbID, disk)
+}
+
+// itemExistsByRelPath 判断给定相对路径是否已有未删除的条目（对账新增前的竞态预检）。
+func (d *dbStore) itemExistsByRelPath(ctx context.Context, relPath string) (bool, error) {
+	rows, err := d.db.Query(ctx, `SELECT 1 FROM items WHERE rel_path = ? AND deleted_at IS NULL LIMIT 1`, relPath)
+	if err != nil {
+		return false, err
+	}
+	return len(rows.Values) > 0, nil
 }
 
 // reconcileRows 读取需要参与对账的文件类条目快照。

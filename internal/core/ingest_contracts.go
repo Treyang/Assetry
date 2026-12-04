@@ -32,10 +32,24 @@ type IngestTicket struct {
 	Ctx       context.Context
 	Now       time.Time
 	FromNotch bool
-	// 内部调度与落位协调句柄（阶段 1 只操作这两个并发安全对象，不读取 LibraryStore 其它字段）
-	runtime any
-	gate    any
-	hooks   any
+
+	// 内部调度与落位协调句柄（阶段 1 只操作这些并发安全对象，不读取 LibraryStore 其它字段）
+	runtime *ingestRuntime
+	gate    *ingestGate
+	hooks   *ingestIOHooks
+
+	// counted 表示本票据已在 runtime 里登记了一个在途任务（外部收容用；本地收容按 job 计数）。
+	counted bool
+	// doneOnce 保证同一票据只注销一次在途计数。
+	doneOnce sync.Once
+}
+
+// finishActive 注销本票据登记的在途任务计数（未登记时为空操作，可重复调用）。
+func (t *IngestTicket) finishActive() {
+	if t == nil || !t.counted || t.runtime == nil {
+		return
+	}
+	t.doneOnce.Do(func() { t.runtime.doneActive() })
 }
 
 // IngestBatch 表示一次本地异步收容批次（多文件或单张剪贴板/拖放图片）的取消与计数控制。
@@ -150,7 +164,15 @@ type IngestJob struct {
 	ImageBytes []byte
 	ImageExt   string
 	IsImage    bool
-	state      atomic.Int32
+	// ImageFileName 是图片字节收容时的建议文件名主干（外部收容用；本地剪贴板为空时按时间戳生成）。
+	ImageFileName string
+
+	state    atomic.Int32
+	finished atomic.Bool
+
+	ctx       context.Context
+	cancel    context.CancelFunc
+	stopWatch func() bool
 }
 
 // PreparedIngest 承载阶段 1 后台写盘与独占落位的产出，供阶段 2 在主线程提交或后台丢弃清理。
@@ -168,82 +190,16 @@ type PreparedIngest struct {
 	ExternalMetaJSON string
 	IsExternal       bool
 	Skipped          bool
+
+	// placed 表示 TargetPath 是本次收容落位的库内副本（清理时只删这个文件）；
+	// in_place 与跳过项恒为 false，绝不触碰用户原文件。
+	placed bool
 }
 
-// 以下方法签名在阶段 P1 公共契约阶段先锁定，供前后端并行开发各自通过编译与测试；
-// 真实实现由 P1 后端任务在 ingest_stage.go / ingest_commit.go / external_ingest.go 中落地。
-
-// BeginFileIngest 阶段 0：为主线程本地文件拖入/导入创建异步收容批次与任务列表。
-func (s *LibraryStore) BeginFileIngest(paths []string, fromNotch bool) (*IngestBatch, []*IngestJob, error) {
-	// P1 后端落地前临时占位：避免编译报错
-	return nil, nil, nil
-}
-
-// BeginImageBytesIngest 阶段 0：为主线程剪贴板/拖放图片字节创建异步收容批次与任务。
-func (s *LibraryStore) BeginImageBytesIngest(data []byte, ext string, fromNotch bool) (*IngestBatch, *IngestJob, error) {
-	return nil, nil, nil
-}
-
-// RunIngestJob 阶段 1（自由函数，不接触 LibraryStore）：执行后台写盘、校验、哈希、落位与正文抽取。
-func RunIngestJob(job *IngestJob) (*PreparedIngest, error) {
-	return nil, nil
-}
-
-// DiscardPreparedIngest 清理未提交或被拒的临时文件与本次落位文件，并注销在途落位表；绝不触碰 in_place 原文件。
-func DiscardPreparedIngest(p *PreparedIngest) error {
-	return nil
-}
-
-// CommitIngest 阶段 2（主线程）：复验库代号与可写状态后单事务落库，并更新内存视图与队列。
-func (s *LibraryStore) CommitIngest(ctx context.Context, p *PreparedIngest) (AssetItem, CommitOutcome, error) {
-	return AssetItem{}, CommitRejected, nil
-}
-
-// BeginExternalImageTicket 阶段 0（主线程只读）：校验库可写与卡死上限，返回外部图片后台写盘票据。
-func (s *LibraryStore) BeginExternalImageTicket(ctx context.Context) (*IngestTicket, error) {
-	return nil, nil
-}
-
-// PrepareExternalImage 阶段 1（自由函数，可在 HTTP handler 协程执行）：为通用浏览器收图执行后台写盘与落位。
-func PrepareExternalImage(ctx context.Context, ticket *IngestTicket, in ExternalClipInput) (*PreparedIngest, error) {
-	return nil, nil
-}
-
-// PrepareExternalSyncImage 阶段 1（自由函数，可在 HTTP handler 协程执行）：为 X 书签同步图片执行后台写盘与落位。
-func PrepareExternalSyncImage(ctx context.Context, ticket *IngestTicket, item ExternalSyncItem) (*PreparedIngest, error) {
-	return nil, nil
-}
-
-// CommitExternalImage 阶段 2（主线程）：把准备好的浏览器收图提交写入 SQLite。
-func (s *LibraryStore) CommitExternalImage(ctx context.Context, p *PreparedIngest) (AssetItem, error) {
-	return AssetItem{}, nil
-}
-
-// IngestExternalClipContext 带请求上下文的外部剪藏入口（用于 link / note 在主线程限期写入）。
-func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in ExternalClipInput) (AssetItem, error) {
-	return s.IngestExternalClip(in)
-}
-
-// LookupExternalRecords 批量查询外部条目存在状态（含软删除行），供 X 书签阶段 0 去重。
-func (s *LibraryStore) LookupExternalRecords(ctx context.Context, source string, externalIDs []string) (map[string]ExternalExistingState, error) {
-	return map[string]ExternalExistingState{}, nil
-}
-
-// SyncOneExternalXBookmark 在主线程单事务提交一条 X 书签条目（已存在则按需补标签，新图使用预落位结果 prep）。
-// 返回 outcome（"inserted" / "updated" / "skipped"）。
-func (s *LibraryStore) SyncOneExternalXBookmark(ctx context.Context, batch ExternalSyncBatch, item ExternalSyncItem, prep *PreparedIngest) (string, error) {
-	return "", nil
-}
-
-// InFlightIngestCount 返回当前正在后台准备或等待提交的本地/外部收容任务数。
-func (s *LibraryStore) InFlightIngestCount() int {
-	return 0
-}
-
-// CancelAllIngest 取消当前全部在途收容任务（切库、关闭、用户点击取消或退出时调用）。
-func (s *LibraryStore) CancelAllIngest() {}
-
-// WaitIngestCleanup 在给定超时内等待未卡死的后台清理完成，返回仍未退出的任务数。
-func (s *LibraryStore) WaitIngestCleanup(timeout time.Duration) int {
-	return 0
-}
+// 收容任务状态机：preparing → ready → committing（或任意准备/提交前状态 → abandoned）。
+const (
+	ingestStatePreparing int32 = iota
+	ingestStateReady
+	ingestStateCommitting
+	ingestStateAbandoned
+)
