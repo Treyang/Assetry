@@ -3,6 +3,8 @@ package appui
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -892,5 +894,78 @@ func TestBridgeSyncBookmarksTwoPhasePerItemIsolation(t *testing.T) {
 	}
 	if gotDiscard != "race-skip#0,timeout#0" {
 		t.Fatalf("skipped 与超时撤销的新图均须清理，实际清理列表: %q", gotDiscard)
+	}
+}
+
+// TestAppControllerRealEndToEndAsyncFileIngest 验证合流后不依赖测试钩子的真实异步收容闭环：
+// 真实 AppController + 真实 LibraryStore + 真实文件复制/in_place 索引 + 真实 SQLite 提交。
+func TestAppControllerRealEndToEndAsyncFileIngest(t *testing.T) {
+	ctrl, libDir := newUITestController(t)
+	mt := newTestMainThread(t)
+	ctrl.ingestDispatch = mt.post
+	ctrl.ingestTimerFn = func(d time.Duration, fn func()) func() {
+		return func() {}
+	}
+
+	// 1. 库外真实文件（managed）
+	extDir := t.TempDir()
+	extPath := filepath.Join(extDir, "hello-async.txt")
+	if err := os.WriteFile(extPath, []byte("异步收容真盘落库内容"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 2. 库内真实文件（in_place）
+	inPlacePath := filepath.Join(libDir, "local-note.md")
+	if err := os.WriteFile(inPlacePath, []byte("# 原地索引标题\n正文内容"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	mt.post(func() {
+		ctrl.startFileIngest([]string{extPath, inPlacePath}, false)
+		close(done)
+	})
+	<-done
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var inFlight int
+		var count int
+		chk := make(chan struct{})
+		mt.post(func() {
+			inFlight = ctrl.inFlightIngestCount()
+			count = len(ctrl.store.Items())
+			close(chk)
+		})
+		<-chk
+		if inFlight == 0 && count == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	var items []core.AssetItem
+	var busy bool
+	chk := make(chan struct{})
+	mt.post(func() {
+		items = ctrl.store.Items()
+		busy = ctrl.view.IngestBusy
+		close(chk)
+	})
+	<-chk
+
+	if busy {
+		t.Fatal("收容完成后 IngestBusy 应恢复为 false")
+	}
+	if len(items) != 2 {
+		t.Fatalf("应入库 2 条真实资产，实际 %d", len(items))
+	}
+	if ctrl.store.InFlightIngestCount() != 0 {
+		t.Fatalf("完成后在途计数应归 0，实际 %d", ctrl.store.InFlightIngestCount())
+	}
+	if hits := ctrl.store.FilterItems(core.ItemQuery{Text: "真盘落库"}); len(hits) != 1 {
+		t.Fatalf("异步收容文本应已建 FTS 索引，实际命中 %d", len(hits))
+	}
+	if tmpEntries, err := os.ReadDir(filepath.Join(libDir, ".assetry", "tmp")); err == nil && len(tmpEntries) != 0 {
+		t.Fatalf(".assetry/tmp 不应有残留文件: %+v", tmpEntries)
 	}
 }

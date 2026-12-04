@@ -543,26 +543,8 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 		return "", bridgeErrorFromContext(err, call)
 	}
 
-	// 兼容前后端并行开发期间 ingest_contracts.go 占位骨架返回 (nil, nil) 的场景；
-	// 真实后端合入后 BeginExternalImageTicket 必返回非 nil ticket 或 error，此分支不会触发。
 	if ticket == nil {
-		if b.ctrl.bridge.ingestHooks != nil {
-			return "", bridge.Errorf(500, "internal_error", "获取图片收容票据失败，本次未写入，可重试")
-		}
-		var itemID string
-		err := b.ctrl.runBridgeOnMainErr(call, func() error {
-			if b.ctrl.store == nil {
-				return bridge.Errorf(409, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
-			}
-			item, err := b.ctrl.store.IngestExternalClip(in)
-			if err != nil {
-				return bridgeErrorFromCore(err)
-			}
-			itemID = item.ID
-			b.ctrl.refreshAfterBridgeWrite()
-			return nil
-		})
-		return itemID, err
+		return "", bridge.Errorf(500, "internal_error", "获取图片收容票据失败，本次未写入，可重试")
 	}
 
 	// 阶段 1：当前 HTTP handler 协程执行写盘准备（切到 PhaseStorage，超时返回 storage_write_timeout）。
@@ -731,50 +713,8 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 		existingMap = make(map[string]core.ExternalExistingState)
 	}
 
-	// 兼容前后端并行开发期间 ingest_contracts.go 占位骨架返回 (nil, nil) 的场景；
-	// 真实后端合入后 BeginExternalImageTicket 必返回非 nil ticket 或 error，此分支不会触发。
 	if ticket == nil {
-		if b.ctrl.bridge.ingestHooks != nil {
-			return result, bridge.Errorf(500, "internal_error", "获取书签同步票据失败，本次未写入，可重试")
-		}
-		if batchCtx.Err() != nil {
-			appendBridgeSyncDeadlineErrors(&result, coreBatch.Items)
-			return result, nil
-		}
-		var (
-			report  core.ExternalSyncReport
-			syncErr error
-		)
-		itemTimeout := remainingBridgeSyncTimeout(batchCtx, bridge.DefaultCallTimeout)
-		if err := b.ctrl.runOnMainWithin(bridge.NewCall(), itemTimeout, func() {
-			if b.ctrl.store == nil {
-				syncErr = bridge.Errorf(409, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
-				return
-			}
-			r, err := b.ctrl.store.SyncExternalXBookmarks(coreBatch)
-			if err != nil {
-				syncErr = bridgeErrorFromCore(err)
-				return
-			}
-			report = r
-		}); err != nil {
-			appendBridgeSyncDeadlineErrors(&result, coreBatch.Items)
-			return result, nil
-		}
-		if syncErr != nil {
-			return result, syncErr
-		}
-		result.Inserted = report.Inserted
-		result.Updated = report.Updated
-		result.Skipped = report.Skipped
-		result.Failed = report.Failed
-		for _, itemErr := range report.Errors {
-			result.Errors = append(result.Errors, bridge.ItemError{ExternalID: itemErr.ExternalID, Message: itemErr.Message})
-		}
-		if result.Inserted > 0 || result.Updated > 0 {
-			b.ctrl.refreshAfterBridgeWriteAsync()
-		}
-		return result, nil
+		return result, bridge.Errorf(500, "internal_error", "获取书签同步票据失败，本次未写入，可重试")
 	}
 
 	// 逐条处理：新图片在当前 handler 协程写盘准备，再每条独立 itemCall 提交主线程。
