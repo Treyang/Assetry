@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"context"
 	"crypto/sha256"
@@ -34,9 +35,6 @@ var ErrIngestCanceled = errors.New("收容已取消")
 
 // ErrIngestLibraryUnavailable 表示库尚未就绪（未挂载、离线或只读），阶段 0 直接拒绝取票。
 var ErrIngestLibraryUnavailable = errors.New("资产库尚未就绪，无法收容")
-
-// ErrIngestCleanup 表示取消/被拒后的临时文件或落位副本清理失败（绝不能静默吞掉）。
-var ErrIngestCleanup = errors.New("清理残留文件失败")
 
 // ingestTempSeq 让同一纳秒内的多次暂存写入也不会撞名。
 var ingestTempSeq atomic.Int64
@@ -117,7 +115,7 @@ func (r *ingestRuntime) inflightSnapshot() map[string]struct{} {
 
 // ingestRelPathForName 把落位文件名折算成对账使用的标准相对路径（files/<名>）。
 func ingestRelPathForName(name string) string {
-	return filepath.ToSlash(filepath.Join(FilesDirName, name))
+	return filepath.ToSlash(filepath.Join(libfs.FilesDirName, name))
 }
 
 // ingestGate 是写盘并发与卡死计数的闸门。
@@ -304,11 +302,11 @@ func (reader ingestIO) copyFile(src, dst string) (string, error) {
 		if n > 0 {
 			if err := reader.hooks.beforeChunk(reader.context()); err != nil {
 				_ = out.Close()
-				return "", removeResidual(dst, err)
+				return "", libfs.RemoveResidual(dst, err)
 			}
 			if _, writeErr := writer.Write(buf[:n]); writeErr != nil {
 				_ = out.Close()
-				return "", removeResidual(dst, fmt.Errorf("写入临时文件失败: %w", writeErr))
+				return "", libfs.RemoveResidual(dst, fmt.Errorf("写入临时文件失败: %w", writeErr))
 			}
 		}
 		if errors.Is(readErr, io.EOF) {
@@ -316,15 +314,15 @@ func (reader ingestIO) copyFile(src, dst string) (string, error) {
 		}
 		if readErr != nil {
 			_ = out.Close()
-			return "", removeResidual(dst, fmt.Errorf("读取待复制文件失败: %w", readErr))
+			return "", libfs.RemoveResidual(dst, fmt.Errorf("读取待复制文件失败: %w", readErr))
 		}
 	}
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
-		return "", removeResidual(dst, fmt.Errorf("fsync 临时文件失败: %w", err))
+		return "", libfs.RemoveResidual(dst, fmt.Errorf("fsync 临时文件失败: %w", err))
 	}
 	if err := out.Close(); err != nil {
-		return "", removeResidual(dst, fmt.Errorf("关闭临时文件失败: %w", err))
+		return "", libfs.RemoveResidual(dst, fmt.Errorf("关闭临时文件失败: %w", err))
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
@@ -346,20 +344,20 @@ func (reader ingestIO) writeBytes(tmpPath string, data []byte) (string, error) {
 		end := min(start+ingestCopyChunkSize, len(data))
 		if err := reader.hooks.beforeChunk(reader.context()); err != nil {
 			_ = out.Close()
-			return "", removeResidual(tmpPath, err)
+			return "", libfs.RemoveResidual(tmpPath, err)
 		}
 		if _, writeErr := out.Write(data[start:end]); writeErr != nil {
 			_ = out.Close()
-			return "", removeResidual(tmpPath, fmt.Errorf("写入临时文件失败: %w", writeErr))
+			return "", libfs.RemoveResidual(tmpPath, fmt.Errorf("写入临时文件失败: %w", writeErr))
 		}
 		h.Write(data[start:end])
 	}
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
-		return "", removeResidual(tmpPath, fmt.Errorf("fsync 临时文件失败: %w", err))
+		return "", libfs.RemoveResidual(tmpPath, fmt.Errorf("fsync 临时文件失败: %w", err))
 	}
 	if err := out.Close(); err != nil {
-		return "", removeResidual(tmpPath, fmt.Errorf("关闭临时文件失败: %w", err))
+		return "", libfs.RemoveResidual(tmpPath, fmt.Errorf("关闭临时文件失败: %w", err))
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
@@ -368,22 +366,22 @@ func (reader ingestIO) writeBytes(tmpPath string, data []byte) (string, error) {
 // 两条路径都 fsync 并返回内容 sha256 与实际策略。
 func (reader ingestIO) stageManagedFile(src, staged string) (string, string, error) {
 	if reader.hooks == nil || !reader.hooks.CloneFails {
-		if err := tryCloneFile(src, staged); err == nil {
-			if err := fsyncFile(staged); err != nil {
-				return "", "", removeResidual(staged, err)
+		if err := libfs.TryCloneFile(src, staged); err == nil {
+			if err := libfs.FsyncFile(staged); err != nil {
+				return "", "", libfs.RemoveResidual(staged, err)
 			}
 			sum, err := reader.hashFile(staged)
 			if err != nil {
-				return "", "", removeResidual(staged, err)
+				return "", "", libfs.RemoveResidual(staged, err)
 			}
-			return sum, copyStrategyClone, nil
+			return sum, libfs.CopyStrategyClone, nil
 		}
 	}
 	sum, err := reader.copyFile(src, staged)
 	if err != nil {
 		return "", "", err
 	}
-	return sum, copyStrategyCopy, nil
+	return sum, libfs.CopyStrategyCopy, nil
 }
 
 // placeIngestStaged 持库级 placeMu 独占落位到 files/，并在锁内登记在途落位表。
@@ -393,14 +391,14 @@ func placeIngestStaged(ticket *IngestTicket, diskIO ingestIO, stagedPath, rawNam
 	}
 	rt := ticket.runtime
 	if rt == nil {
-		return placeStagedFile(ticket.Loc, stagedPath, rawName)
+		return libfs.PlaceStagedFile(ticket.Loc, stagedPath, rawName)
 	}
 	rt.placeMu.Lock()
 	defer rt.placeMu.Unlock()
 	if err := diskIO.context().Err(); err != nil {
 		return "", err
 	}
-	name, err := placeStagedFile(ticket.Loc, stagedPath, rawName)
+	name, err := libfs.PlaceStagedFile(ticket.Loc, stagedPath, rawName)
 	if err != nil {
 		return "", err
 	}
@@ -413,7 +411,7 @@ func discardPlacedTarget(ticket *IngestTicket, targetPath, relPath string) error
 	var errs []error
 	if targetPath != "" {
 		if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
-			errs = append(errs, fmt.Errorf("%w: %v（残留文件: %s）", ErrIngestCleanup, err, targetPath))
+			errs = append(errs, fmt.Errorf("%w: %v（残留文件: %s）", libfs.ErrIngestCleanup, err, targetPath))
 		}
 	}
 	if ticket != nil && ticket.runtime != nil {
@@ -766,7 +764,7 @@ func (r *ingestRunner) prepareFile() (*PreparedIngest, error) {
 	}
 	kind := model.AssetKindFromFileExt(ext)
 
-	within, withinErr := RealPathWithinLibrary(loc, absPath)
+	within, withinErr := libfs.RealPathWithinLibrary(loc, absPath)
 	if withinErr != nil {
 		return nil, fmt.Errorf("校验文件真实位置失败: %w", withinErr)
 	}
@@ -778,7 +776,7 @@ func (r *ingestRunner) prepareFile() (*PreparedIngest, error) {
 		}
 		body := extractBodyForKind(kind, absPath, info)
 		item := buildFileItemForKind(absPath, ext, kind, title, info.Size(), ticket.Now)
-		rec := itemRecordFor(item, "in_place", relPathFromRoot(loc, absPath), title, ext, info, absPath, "", body)
+		rec := itemRecordFor(item, "in_place", libfs.RelPathFromRoot(loc, absPath), title, ext, info, absPath, "", body)
 		rec.sha256 = sum
 		return &PreparedIngest{Ticket: ticket, Job: job, Record: rec}, nil
 	}
@@ -792,7 +790,7 @@ func (r *ingestRunner) prepareFile() (*PreparedIngest, error) {
 	body := extractBodyForKind(kind, absPath, info)
 	name, err := placeIngestStaged(ticket, diskIO, stagedPath, base)
 	if err != nil {
-		return nil, removeResidual(stagedPath, fmt.Errorf("提交入库文件失败: %w", err))
+		return nil, libfs.RemoveResidual(stagedPath, fmt.Errorf("提交入库文件失败: %w", err))
 	}
 	relPath := ingestRelPathForName(name)
 	targetPath := filepath.Join(loc.FilesDirPath(), name)
@@ -844,7 +842,7 @@ func (r *ingestRunner) prepareImageBytes() (*PreparedIngest, error) {
 	}
 	name, err := placeIngestStaged(ticket, diskIO, tmpPath, rawName)
 	if err != nil {
-		return nil, removeResidual(tmpPath, err)
+		return nil, libfs.RemoveResidual(tmpPath, err)
 	}
 	relPath := ingestRelPathForName(name)
 	targetPath := filepath.Join(loc.FilesDirPath(), name)
@@ -886,7 +884,7 @@ func (p *PreparedIngest) discardFiles() error {
 	}
 	if stagedPath != "" {
 		if err := os.Remove(stagedPath); err != nil && !os.IsNotExist(err) {
-			errs = append(errs, fmt.Errorf("%w: 暂存文件 %v（残留文件: %s）", ErrIngestCleanup, err, stagedPath))
+			errs = append(errs, fmt.Errorf("%w: 暂存文件 %v（残留文件: %s）", libfs.ErrIngestCleanup, err, stagedPath))
 		}
 	}
 	p.placed = false

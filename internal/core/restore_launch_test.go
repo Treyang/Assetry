@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"assetry/internal/core/appconfig"
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 )
 
@@ -15,7 +16,7 @@ import (
 func newPreparedLibrary(t *testing.T) string {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "lib")
-	if err := PrepareLibraryStructure(NewLibraryLocation(root)); err != nil {
+	if err := libfs.PrepareLibraryStructure(libfs.NewLibraryLocation(root)); err != nil {
 		t.Fatalf("初始化测试库失败: %v", err)
 	}
 	return root
@@ -128,10 +129,10 @@ func TestRestoreLastLibraryEmptyDirectoryDoesNotCreateLibrary(t *testing.T) {
 	if !strings.Contains(store.OnboardingErrorMessage, "未找到 assetry 索引") {
 		t.Fatalf("应提示未找到索引: got %q", store.OnboardingErrorMessage)
 	}
-	if _, err := os.Stat(filepath.Join(root, MetaDirName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, libfs.MetaDirName)); !os.IsNotExist(err) {
 		t.Fatalf("绝不自动创建 .assetry: stat err=%v", err)
 	}
-	if _, err := os.Stat(filepath.Join(root, FilesDirName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, libfs.FilesDirName)); !os.IsNotExist(err) {
 		t.Fatalf("绝不自动创建 files: stat err=%v", err)
 	}
 	if store.HasActiveLibrary() || store.IsDatabaseOpen() {
@@ -155,7 +156,7 @@ func TestRestoreLastLibraryNonEmptyNonLibraryKeepsUserFiles(t *testing.T) {
 	if got := store.RestoreLastLibrary(); got != RestoreNotLibrary {
 		t.Fatalf("非空非库目录应返回 RestoreNotLibrary: got %v", got)
 	}
-	if _, err := os.Stat(filepath.Join(root, MetaDirName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, libfs.MetaDirName)); !os.IsNotExist(err) {
 		t.Fatalf("绝不自动创建 .assetry: stat err=%v", err)
 	}
 	if data, err := os.ReadFile(userFile); err != nil || string(data) != "不要动我" {
@@ -182,7 +183,7 @@ func TestRestoreLastLibraryFailedForFileOrCorruptDatabase(t *testing.T) {
 
 	t.Run("数据库损坏", func(t *testing.T) {
 		root := newPreparedLibrary(t)
-		dbPath := NewLibraryLocation(root).DatabasePath()
+		dbPath := libfs.NewLibraryLocation(root).DatabasePath()
 		if err := os.WriteFile(dbPath, []byte("这不是一个 SQLite 数据库"), 0o644); err != nil {
 			t.Fatal(err)
 		}

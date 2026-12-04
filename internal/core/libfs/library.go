@@ -1,4 +1,4 @@
-package core
+package libfs
 
 import (
 	"fmt"
@@ -6,12 +6,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-)
-
-// AppName 与 AppVersion 供界面与健康自检统一展示。
-const (
-	AppName    = "assetry"
-	AppVersion = "0.1.0-alpha"
 )
 
 // RecommendedSubfolderName 是用户误选非空目录时默认推荐新建的隔离库子目录名。
@@ -333,7 +327,7 @@ func evalRealPath(path string) (string, error) {
 
 // LatestBackup 返回每日备份目录中文件名日期最新的一份备份路径；无任何备份时返回空字符串。
 func LatestBackup(loc LibraryLocation) string {
-	names, err := listBackupNames(loc)
+	names, err := ListBackupNames(loc)
 	if err != nil || len(names) == 0 {
 		return ""
 	}
@@ -341,8 +335,8 @@ func LatestBackup(loc LibraryLocation) string {
 	return filepath.Join(loc.BackupsDirPath(), names[0])
 }
 
-// listBackupNames 列出 backups 目录下全部 `YYYYMMDD.db` 备份文件名（升序）。
-func listBackupNames(loc LibraryLocation) ([]string, error) {
+// ListBackupNames 列出 backups 目录下全部 `YYYYMMDD.db` 备份文件名（升序）。
+func ListBackupNames(loc LibraryLocation) ([]string, error) {
 	entries, err := os.ReadDir(loc.BackupsDirPath())
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -385,4 +379,26 @@ func isDirectoryWritable(dir string) bool {
 	_ = tmp.Close()
 	_ = os.Remove(probePath)
 	return true
+}
+
+// ResolveManagedTargetName 在 files/ 下为外部文件解析目标名：大小写不敏感判重，冲突生成「名 (2).ext」。
+func ResolveManagedTargetName(loc LibraryLocation, originalName string) (string, error) {
+	full, err := ResolveAvailablePath(loc.FilesDirPath(), originalName)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Base(full), nil
+}
+
+// RelPathFromRoot 计算库内路径相对库根的 POSIX 风格相对路径。
+func RelPathFromRoot(loc LibraryLocation, path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path
+	}
+	rel, err := filepath.Rel(loc.RootPath, abs)
+	if err != nil {
+		return path
+	}
+	return filepath.ToSlash(rel)
 }

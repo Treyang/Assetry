@@ -1,4 +1,4 @@
-package core
+package libfs
 
 import (
 	"strings"
@@ -55,7 +55,7 @@ func TestCollisionNameTruncatesLongStemByRunes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := collisionName(tt.input, tt.n)
+			got := CollisionName(tt.input, tt.n)
 			if tt.n == 1 {
 				if got != tt.input {
 					t.Errorf("n=1 应返回原名: got=%q want=%q", got, tt.input)
@@ -84,7 +84,7 @@ func TestCollisionNameTruncatesLongStemByRunes(t *testing.T) {
 func TestCollisionNamePreservesRuneBoundaries(t *testing.T) {
 	// 80 个「资」+ 1 个「a」：如果按字节截断会在「a」中间切断
 	input := strings.Repeat("资", 80) + "a.txt"
-	got := collisionName(input, 2)
+	got := CollisionName(input, 2)
 	// 结果必须是合法 UTF-8
 	if !utf8.ValidString(got) {
 		t.Fatalf("结果不是合法 UTF-8: %q", got)

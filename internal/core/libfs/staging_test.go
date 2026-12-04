@@ -1,4 +1,4 @@
-package core
+package libfs
 
 import (
 	"bytes"
@@ -32,7 +32,7 @@ func TestS2PlaceFileNoReplaceTreatsEPermAsPermissionNotVolumeCapability(t *testi
 	}
 	withInjectedLinkError(t, syscall.EPERM)
 
-	err := placeFileNoReplace(src, dst)
+	err := PlaceFileNoReplace(src, dst)
 	if err == nil {
 		t.Fatalf("EPERM 且目标卷支持硬链接时必须报错，不能悄悄回退到检查后改名")
 	}
@@ -71,7 +71,7 @@ func TestS2PlaceFileNoReplaceFallsBackWhenVolumeLacksHardLinks(t *testing.T) {
 	}
 	withInjectedLinkError(t, syscall.ENOTSUP)
 
-	if err := placeFileNoReplace(src, dst); err != nil {
+	if err := PlaceFileNoReplace(src, dst); err != nil {
 		t.Fatalf("卷不支持硬链接时应回退到改名落位: %v", err)
 	}
 	if got, readErr := os.ReadFile(dst); readErr != nil || string(got) != "不支持硬链接的卷也要能落位" {
@@ -92,7 +92,7 @@ func TestS2WriteBytesToTempRefusesExistingFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := writeBytesToTemp([]byte("新的一次粘贴内容"), tmpPath)
+	err := WriteBytesToTemp([]byte("新的一次粘贴内容"), tmpPath)
 	if err == nil {
 		t.Fatal("暂存文件已存在时必须失败，不能截断覆盖")
 	}
@@ -117,7 +117,7 @@ func TestS2StageFileToTempRefusesExistingFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := stageFileToTemp(src, tmpPath); err == nil {
+	if err := StageFileToTemp(src, tmpPath); err == nil {
 		t.Fatal("暂存文件已存在时必须失败，不能截断覆盖")
 	}
 	if got, readErr := os.ReadFile(tmpPath); readErr != nil || string(got) != string(original) {
@@ -216,7 +216,7 @@ func TestS2RestoreStageHandlesLongFileNames(t *testing.T) {
 			if base := filepath.Base(staged); strings.Contains(base, tc.name) {
 				t.Fatalf("暂存文件名仍拼了原文件名（%d 字节）: %s", len(tc.name), base)
 			}
-			if err := placeFileNoReplace(staged, dst); err != nil {
+			if err := PlaceFileNoReplace(staged, dst); err != nil {
 				t.Fatalf("原文件名 %d 字节时放回失败: %v", len(tc.name), err)
 			}
 			if err := os.Remove(src); err != nil {
@@ -261,7 +261,7 @@ func TestS2RestoreStageKeepsNeighbourUserFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("暂存到目标同目录失败: %v", err)
 	}
-	if err := placeFileNoReplace(staged, dst); err != nil {
+	if err := PlaceFileNoReplace(staged, dst); err != nil {
 		t.Fatalf("落位放回失败: %v", err)
 	}
 	if err := os.Remove(src); err != nil {

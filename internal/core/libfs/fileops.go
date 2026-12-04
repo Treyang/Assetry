@@ -1,4 +1,4 @@
-package core
+package libfs
 
 import (
 	"crypto/sha256"
@@ -14,34 +14,37 @@ import (
 
 // 托管收容采用的复制策略标识，供实测与诊断核对（跨卷或非 APFS 时退化为普通复制）。
 const (
-	copyStrategyClone = "clone"
-	copyStrategyCopy  = "copy"
+	CopyStrategyClone = "clone"
+	CopyStrategyCopy  = "copy"
 )
 
-// errPathExists 由 placeFileNoReplace 返回：目标路径已存在（可能是大小写或 Unicode
-// 规范化形式不同、但被文件系统视为同一个名字）。调用方应换下一个冲突后缀重试。
-var errPathExists = errors.New("目标路径已存在")
+// ErrIngestCleanup 表示取消/被拒后的临时文件或落位副本清理失败（绝不能静默吞掉）。
+var ErrIngestCleanup = errors.New("清理残留文件失败")
 
-// cloneOrCopyFile 把 src 复制到 dst：同卷 APFS 优先 clonefile（块共享，不额外占空间），
+// ErrPathExists 由 PlaceFileNoReplace 返回：目标路径已存在（可能是大小写或 Unicode
+// 规范化形式不同、但被文件系统视为同一个名字）。调用方应换下一个冲突后缀重试。
+var ErrPathExists = errors.New("目标路径已存在")
+
+// CloneOrCopyFile 把 src 复制到 dst：同卷 APFS 优先 clonefile（块共享，不额外占空间），
 // 克隆不可用时退化为 tmp → fsync → 改名 的普通复制。返回实际采用的策略。
-func cloneOrCopyFile(src, dst string) (string, error) {
+func CloneOrCopyFile(src, dst string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return "", fmt.Errorf("创建复制目标目录失败: %w", err)
 	}
-	if err := tryCloneFile(src, dst); err == nil {
-		if syncErr := fsyncFile(dst); syncErr != nil {
-			return "", removeResidual(dst, syncErr)
+	if err := TryCloneFile(src, dst); err == nil {
+		if syncErr := FsyncFile(dst); syncErr != nil {
+			return "", RemoveResidual(dst, syncErr)
 		}
-		return copyStrategyClone, nil
+		return CopyStrategyClone, nil
 	}
-	if err := stageFileToTemp(src, dst); err != nil {
+	if err := StageFileToTemp(src, dst); err != nil {
 		return "", err
 	}
-	return copyStrategyCopy, nil
+	return CopyStrategyCopy, nil
 }
 
-// fsyncFile 打开已落盘文件执行 fsync，确保克隆/复制结果真正落盘。
-func fsyncFile(path string) error {
+// FsyncFile 打开已落盘文件执行 fsync，确保克隆/复制结果真正落盘。
+func FsyncFile(path string) error {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return fmt.Errorf("打开待 fsync 文件失败: %w", err)
@@ -56,9 +59,9 @@ func fsyncFile(path string) error {
 	return nil
 }
 
-// writeBytesToTemp 把字节写入暂存文件并 fsync，不改名到正式位置（落位由 placeStagedFile 负责）。
+// WriteBytesToTemp 把字节写入暂存文件并 fsync，不改名到正式位置（落位由 PlaceStagedFile 负责）。
 // 暂存文件以 O_EXCL 创建：同名文件已存在时直接失败，绝不截断覆盖别人的内容。
-func writeBytesToTemp(data []byte, tmpPath string) error {
+func WriteBytesToTemp(data []byte, tmpPath string) error {
 	if err := os.MkdirAll(filepath.Dir(tmpPath), 0o755); err != nil {
 		return fmt.Errorf("创建临时目录失败: %w", err)
 	}
@@ -71,29 +74,29 @@ func writeBytesToTemp(data []byte, tmpPath string) error {
 	}
 	if _, err := out.Write(data); err != nil {
 		_ = out.Close()
-		return removeResidual(tmpPath, fmt.Errorf("写入临时文件失败: %w", err))
+		return RemoveResidual(tmpPath, fmt.Errorf("写入临时文件失败: %w", err))
 	}
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
-		return removeResidual(tmpPath, fmt.Errorf("fsync 临时文件失败: %w", err))
+		return RemoveResidual(tmpPath, fmt.Errorf("fsync 临时文件失败: %w", err))
 	}
 	if err := out.Close(); err != nil {
-		return removeResidual(tmpPath, fmt.Errorf("关闭临时文件失败: %w", err))
+		return RemoveResidual(tmpPath, fmt.Errorf("关闭临时文件失败: %w", err))
 	}
 	return nil
 }
 
-// removeResidual 清理失败现场文件；清理本身失败时把残留路径并入错误，绝不静默吞错。
+// RemoveResidual 清理失败现场文件；清理本身失败时把残留路径并入错误，绝不静默吞错。
 // 文件已经不存在时视为没有残留，不算新的错误。
-func removeResidual(path string, cause error) error {
+func RemoveResidual(path string, cause error) error {
 	if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
 		return fmt.Errorf("%w；%w: %v（残留文件: %s）", cause, ErrIngestCleanup, rmErr, path)
 	}
 	return cause
 }
 
-// sha256File 流式计算文件内容 sha256（十六进制小写）。
-func sha256File(path string) (string, error) {
+// Sha256File 流式计算文件内容 sha256（十六进制小写）。
+func Sha256File(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("打开文件计算 sha256 失败: %w", err)
@@ -106,8 +109,8 @@ func sha256File(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// collisionName 返回同名冲突时的第 n 个候选文件名：n=1 保留原名，n>=2 追加「 (n)」。
-func collisionName(name string, n int) string {
+// CollisionName 返回同名冲突时的第 n 个候选文件名：n=1 保留原名，n>=2 追加「 (n)」。
+func CollisionName(name string, n int) string {
 	if n <= 1 {
 		return name
 	}
@@ -127,6 +130,13 @@ func collisionName(name string, n int) string {
 // 生产代码恒为 os.Link。
 var linkFile = os.Link
 
+// SetLinkFileHook 仅供单测注入 linkFile 失败码，返回恢复函数。
+func SetLinkFileHook(fn func(src, dst string) error) func() {
+	prev := linkFile
+	linkFile = fn
+	return func() { linkFile = prev }
+}
+
 // placeFileNoReplace 把 src 落位为 dst：目标已存在时返回包裹 errPathExists 的错误，绝不覆盖。
 // 同名判断交给文件系统自己：先用 linkFile 落位（目标已存在时内核返回 EEXIST，大小写与
 // Unicode 规范化形式差异都由内核按卷规则判定），成功后再删除 src。文件系统确实不支持
@@ -135,7 +145,7 @@ var linkFile = os.Link
 // EPERM 不当作「卷不支持硬链接」：它可能来自访问权限（macOS 隐私保护 TCC、目录权限、
 // 只读标志），此时退化到有竞态的回退路径会白白丢掉独占落位保证，因此先用探测文件
 // 判定目标卷是否真支持硬链接，支持则直接报错。
-func placeFileNoReplace(src, dst string) error {
+func PlaceFileNoReplace(src, dst string) error {
 	if err := linkFile(src, dst); err == nil {
 		if rmErr := os.Remove(src); rmErr != nil {
 			if undoErr := os.Remove(dst); undoErr != nil {
@@ -145,7 +155,7 @@ func placeFileNoReplace(src, dst string) error {
 		}
 		return nil
 	} else if errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("%s: %w", dst, errPathExists)
+		return fmt.Errorf("%s: %w", dst, ErrPathExists)
 	} else if errors.Is(err, syscall.EPERM) {
 		supported, probeErr := volumeSupportsHardLinks(filepath.Dir(dst))
 		if probeErr != nil {
@@ -160,13 +170,13 @@ func placeFileNoReplace(src, dst string) error {
 
 	// 确认不支持硬链接的卷：按文件系统自己的名字解析先查后改。
 	if _, statErr := os.Lstat(dst); statErr == nil {
-		return fmt.Errorf("%s: %w", dst, errPathExists)
+		return fmt.Errorf("%s: %w", dst, ErrPathExists)
 	} else if !os.IsNotExist(statErr) {
 		return fmt.Errorf("检查目标路径失败: %w", statErr)
 	}
 	if err := os.Rename(src, dst); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("%s: %w", dst, errPathExists)
+			return fmt.Errorf("%s: %w", dst, ErrPathExists)
 		}
 		return fmt.Errorf("改名落位失败: %w", err)
 	}
@@ -214,40 +224,40 @@ func volumeSupportsHardLinks(dir string) (bool, error) {
 // 返回最终文件名。目标是否同名以文件系统自己的判断为准（覆盖大小写与 NFC/NFD 差异）。
 // 落位前再校验一次 files/ 的真实位置：它不是库内真实目录（符号链接、指向库外）时拒绝落位，
 // 避免托管文件被写到用户库外。
-func placeStagedFile(loc LibraryLocation, stagedPath, originalName string) (string, error) {
+func PlaceStagedFile(loc LibraryLocation, stagedPath, originalName string) (string, error) {
 	dir := loc.FilesDirPath()
 	if err := ensureRealDirWithinLibrary(loc, dir, FilesDirName, "落位入库文件"); err != nil {
 		return "", err
 	}
 	// 预解析沿用「大小写不敏感」的既有命名策略，减少一次 EEXIST 往返；
-	// 最终是否同名仍由 placeFileNoReplace 交给文件系统判定。
-	firstName, err := resolveManagedTargetName(loc, originalName)
+	// 最终是否同名仍由 PlaceFileNoReplace 交给文件系统判定。
+	firstName, err := ResolveManagedTargetName(loc, originalName)
 	if err != nil {
 		return "", err
 	}
-	if err := placeFileNoReplace(stagedPath, filepath.Join(dir, firstName)); err == nil {
-		syncDirBestEffort(dir)
+	if err := PlaceFileNoReplace(stagedPath, filepath.Join(dir, firstName)); err == nil {
+		SyncDirBestEffort(dir)
 		return firstName, nil
-	} else if !errors.Is(err, errPathExists) {
+	} else if !errors.Is(err, ErrPathExists) {
 		return "", fmt.Errorf("提交入库文件失败: %w", err)
 	}
 	// 预解析与落位之间出现同名（或文件系统判定与字面比较不一致）：换下一个后缀再试
 	for n := 2; ; n++ {
-		name := collisionName(originalName, n)
-		err := placeFileNoReplace(stagedPath, filepath.Join(dir, name))
+		name := CollisionName(originalName, n)
+		err := PlaceFileNoReplace(stagedPath, filepath.Join(dir, name))
 		if err == nil {
-			syncDirBestEffort(dir)
+			SyncDirBestEffort(dir)
 			return name, nil
 		}
-		if errors.Is(err, errPathExists) {
+		if errors.Is(err, ErrPathExists) {
 			continue
 		}
 		return "", fmt.Errorf("提交入库文件失败: %w", err)
 	}
 }
 
-// resolveAvailablePath 在 dir 下为 name 解析不冲突的完整路径：冲突时生成「名 (2).ext」（大小写不敏感比较）。
-func resolveAvailablePath(dir, name string) (string, error) {
+// ResolveAvailablePath 在 dir 下为 name 解析不冲突的完整路径：冲突时生成「名 (2).ext」（大小写不敏感比较）。
+func ResolveAvailablePath(dir, name string) (string, error) {
 	tryName := name
 	for counter := 2; ; counter++ {
 		candidate := filepath.Join(dir, tryName)
@@ -258,7 +268,7 @@ func resolveAvailablePath(dir, name string) (string, error) {
 		if !conflict {
 			return candidate, nil
 		}
-		tryName = collisionName(name, counter)
+		tryName = CollisionName(name, counter)
 	}
 }
 

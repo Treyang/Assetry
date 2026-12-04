@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
@@ -16,8 +17,8 @@ import (
 // TestPrepareLibraryStructureCreatesAllDirs 验证建库目录结构（files/ + .assetry/{thumbs,backups,tmp}）。
 func TestPrepareLibraryStructureCreatesAllDirs(t *testing.T) {
 	root := t.TempDir()
-	loc := NewLibraryLocation(root)
-	if err := PrepareLibraryStructure(loc); err != nil {
+	loc := libfs.NewLibraryLocation(root)
+	if err := libfs.PrepareLibraryStructure(loc); err != nil {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{loc.FilesDirPath(), loc.MetaDirPath(), loc.ThumbsDirPath(), loc.BackupsDirPath(), loc.TmpDirPath()} {
@@ -202,10 +203,10 @@ func TestSameNameConflictSuffix(t *testing.T) {
 	}
 
 	// 大小写不敏感判重：已入库 CASE.png 后，同名仅大小写不同的 case.png 也应生成后缀
-	if err := copyFileAtomic(srcA, filepath.Join(ext, "case.tmp"), filepath.Join(filesDir, "CASE.png")); err != nil {
+	if err := libfs.CopyFileAtomic(srcA, filepath.Join(ext, "case.tmp"), filepath.Join(filesDir, "CASE.png")); err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := resolveManagedTargetName(*store.CurrentLocation, "case.png")
+	resolved, err := libfs.ResolveManagedTargetName(*store.CurrentLocation, "case.png")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,8 +218,8 @@ func TestSameNameConflictSuffix(t *testing.T) {
 // TestDailyBackupAndRetention 验证每日首开备份：当天不覆盖 + 跨 9 天只留最近 7 份。
 func TestDailyBackupAndRetention(t *testing.T) {
 	root := t.TempDir()
-	loc := NewLibraryLocation(root)
-	if err := PrepareLibraryStructure(loc); err != nil {
+	loc := libfs.NewLibraryLocation(root)
+	if err := libfs.PrepareLibraryStructure(loc); err != nil {
 		t.Fatal(err)
 	}
 
@@ -236,36 +237,36 @@ func TestDailyBackupAndRetention(t *testing.T) {
 	base := time.Date(2026, 11, 20, 9, 0, 0, 0, time.Local)
 
 	// 第一天首次打开：应建备份
-	created, _, err := BackupDatabaseOnOpen(loc, base)
+	created, _, err := libfs.BackupDatabaseOnOpen(loc, base)
 	if err != nil || !created {
 		t.Fatalf("首开备份失败: created=%v err=%v", created, err)
 	}
 	// 同一天再开：绝不覆盖
-	created2, _, err := BackupDatabaseOnOpen(loc, base.Add(3*time.Hour))
+	created2, _, err := libfs.BackupDatabaseOnOpen(loc, base.Add(3*time.Hour))
 	if err != nil || created2 {
 		t.Fatalf("同一天不应覆盖备份: created=%v err=%v", created2, err)
 	}
 	// 验证当天只有一份
-	if names, _ := listBackupNames(loc); len(names) != 1 || names[0] != "20261120.db" {
+	if names, _ := libfs.ListBackupNames(loc); len(names) != 1 || names[0] != "20261120.db" {
 		t.Fatalf("当日备份命名错误: %v", names)
 	}
 
 	// 跨 9 天：每天首开各生成一份
 	for i := 1; i <= 8; i++ {
 		day := base.AddDate(0, 0, i)
-		if _, _, err := BackupDatabaseOnOpen(loc, day); err != nil {
+		if _, _, err := libfs.BackupDatabaseOnOpen(loc, day); err != nil {
 			t.Fatalf("第 %d 天备份失败: %v", i, err)
 		}
-		if err := PruneBackups(loc); err != nil {
+		if err := libfs.PruneBackups(loc); err != nil {
 			t.Fatalf("第 %d 天清理失败: %v", i, err)
 		}
 	}
-	names, err := listBackupNames(loc)
+	names, err := libfs.ListBackupNames(loc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(names) != BackupKeepCount {
-		t.Fatalf("备份保留份数错误: got %d want %d (%v)", len(names), BackupKeepCount, names)
+	if len(names) != libfs.BackupKeepCount {
+		t.Fatalf("备份保留份数错误: got %d want %d (%v)", len(names), libfs.BackupKeepCount, names)
 	}
 	// 共 9 天（20~28）只保留最近 7 份：22..28
 	wantOldest := "20261122.db"
@@ -299,12 +300,12 @@ func TestCorruptDetectionDoesNotPolluteBackupAndRestore(t *testing.T) {
 	loc := *store.CurrentLocation
 	yesterday := time.Now().AddDate(0, 0, -1)
 	backupPath := filepath.Join(loc.BackupsDirPath(), yesterday.Format("20060102")+".db")
-	if err := copyFileAtomic(loc.DatabasePath(), filepath.Join(loc.TmpDirPath(), "seed.tmp"), backupPath); err != nil {
+	if err := libfs.CopyFileAtomic(loc.DatabasePath(), filepath.Join(loc.TmpDirPath(), "seed.tmp"), backupPath); err != nil {
 		t.Fatal(err)
 	}
 	// 把昨日备份里的数据补齐（直接用当天的库复制是不含最新写入的，重新用 store 生成一份）
 	store.Close()
-	if err := copyFileAtomic(loc.DatabasePath(), filepath.Join(loc.TmpDirPath(), "seed2.tmp"), backupPath); err != nil {
+	if err := libfs.CopyFileAtomic(loc.DatabasePath(), filepath.Join(loc.TmpDirPath(), "seed2.tmp"), backupPath); err != nil {
 		t.Fatal(err)
 	}
 	// 验证备份可读
@@ -339,7 +340,7 @@ func TestCorruptDetectionDoesNotPolluteBackupAndRestore(t *testing.T) {
 	}
 
 	// 当天不应出现被污染的备份（backups 里仍只有昨天那份）
-	if names, _ := listBackupNames(loc); len(names) != 1 {
+	if names, _ := libfs.ListBackupNames(loc); len(names) != 1 {
 		t.Fatalf("损坏库被复制进了备份目录: %v", names)
 	}
 
@@ -666,7 +667,7 @@ func TestBackupWALFailureRollsBackAndAllowsSameDayRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	created, _, err := BackupDatabaseOnOpen(loc, day)
+	created, _, err := libfs.BackupDatabaseOnOpen(loc, day)
 	if err == nil || created {
 		store.Close()
 		t.Fatalf("WAL 落位失败时 BackupDatabaseOnOpen 应返回错误: created=%v err=%v", created, err)
@@ -682,7 +683,7 @@ func TestBackupWALFailureRollsBackAndAllowsSameDayRetry(t *testing.T) {
 		store.Close()
 		t.Fatal(err)
 	}
-	createdRetry, gotPath, err := BackupDatabaseOnOpen(loc, day.Add(10*time.Minute))
+	createdRetry, gotPath, err := libfs.BackupDatabaseOnOpen(loc, day.Add(10*time.Minute))
 	store.Close()
 	if err != nil || !createdRetry || gotPath != targetBackup {
 		t.Fatalf("同日重试备份失败: created=%v path=%s err=%v", createdRetry, gotPath, err)
@@ -746,7 +747,7 @@ func TestRestoreFailurePreservesMainDBAndRejectsUncleanableWAL(t *testing.T) {
 
 	// 先生成一份合法备份
 	day := time.Date(2026, 11, 26, 9, 0, 0, 0, time.Local)
-	if _, _, err := BackupDatabaseOnOpen(loc, day); err != nil {
+	if _, _, err := libfs.BackupDatabaseOnOpen(loc, day); err != nil {
 		t.Fatalf("生成合法备份失败: %v", err)
 	}
 
@@ -759,7 +760,7 @@ func TestRestoreFailurePreservesMainDBAndRejectsUncleanableWAL(t *testing.T) {
 	if err := os.WriteFile(badBackup, []byte("broken-backup-file"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := RestoreFromBackup(loc, day); err == nil {
+	if err := libfs.RestoreFromBackup(loc, day, verifyAndCheckpointStagedDB); err == nil {
 		t.Fatal("损坏的备份不应恢复成功")
 	}
 	afterBytes, err := os.ReadFile(loc.DatabasePath())
@@ -775,7 +776,7 @@ func TestRestoreFailurePreservesMainDBAndRejectsUncleanableWAL(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(loc.DatabasePath()+"-wal", "locked"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := RestoreFromBackup(loc, day); err == nil {
+	if err := libfs.RestoreFromBackup(loc, day, verifyAndCheckpointStagedDB); err == nil {
 		t.Fatal("旧 WAL 异常无法安全移走时必须中止恢复")
 	}
 	afterRollback, err := os.ReadFile(loc.DatabasePath())
@@ -787,7 +788,7 @@ func TestRestoreFailurePreservesMainDBAndRejectsUncleanableWAL(t *testing.T) {
 	if err := os.RemoveAll(loc.DatabasePath() + "-wal"); err != nil {
 		t.Fatal(err)
 	}
-	if err := RestoreFromBackup(loc, day); err != nil {
+	if err := libfs.RestoreFromBackup(loc, day, verifyAndCheckpointStagedDB); err != nil {
 		t.Fatalf("排除异常后恢复应成功: %v", err)
 	}
 	if err := CheckDatabaseFile(loc.DatabasePath()); err != nil {

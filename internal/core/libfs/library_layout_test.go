@@ -1,4 +1,4 @@
-package core
+package libfs
 
 import (
 	"os"
@@ -129,7 +129,7 @@ func TestS2PlaceStagedFileRefusesSymlinkedFilesDirOutsideLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := placeStagedFile(NewLibraryLocation(root), stagedPath, "报告.pdf")
+	_, err := PlaceStagedFile(NewLibraryLocation(root), stagedPath, "报告.pdf")
 	if err == nil {
 		t.Fatal("files 符号链接指向库外时必须拒绝落位")
 	}

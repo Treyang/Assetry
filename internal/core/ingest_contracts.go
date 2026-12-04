@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/libfs"
 	"context"
 	"sync"
 	"sync/atomic"
@@ -22,7 +23,7 @@ const (
 // IngestTicket 是阶段 0 在主线程拍摄的不可变收容快照，供阶段 1 在后台安全使用而不触碰 LibraryStore。
 // 取票本身不占在途任务计数；只有真正构造并派发单条准备任务（本地或外部）时才按任务精确加减计数。
 type IngestTicket struct {
-	Loc       LibraryLocation
+	Loc       libfs.LibraryLocation
 	Gen       uint64
 	Ctx       context.Context
 	Now       time.Time

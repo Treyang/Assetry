@@ -1,7 +1,6 @@
-package core
+package libfs
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -9,8 +8,6 @@ import (
 	"path/filepath"
 	"sort"
 	"time"
-
-	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 // BackupKeepCount 每日首开备份保留份数。
@@ -66,11 +63,11 @@ func BackupDatabaseOnOpen(loc LibraryLocation, now time.Time) (bool, string, err
 	}()
 
 	// 第一阶段：在 tmp 目录完整写入并 fsync 主库（以及存在的非空 WAL）
-	if err := stageFileToTemp(dbPath, tmpBackup); err != nil {
+	if err := StageFileToTemp(dbPath, tmpBackup); err != nil {
 		return false, backupPath, fmt.Errorf("准备主库备份临时文件失败: %w", err)
 	}
 	if hasWAL {
-		if err := stageFileToTemp(dbPath+"-wal", tmpWal); err != nil {
+		if err := StageFileToTemp(dbPath+"-wal", tmpWal); err != nil {
 			return false, backupPath, fmt.Errorf("准备主库 WAL 备份临时文件失败: %w", err)
 		}
 	}
@@ -97,13 +94,13 @@ func BackupDatabaseOnOpen(loc LibraryLocation, now time.Time) (bool, string, err
 		}
 		return false, backupPath, fmt.Errorf("提交主库备份失败: %w", err)
 	}
-	syncDirBestEffort(backupDir)
+	SyncDirBestEffort(backupDir)
 	return true, backupPath, nil
 }
 
 // PruneBackups 按文件名日期保留最近 BackupKeepCount 份备份（连同对应 -wal 清理超出份数的旧备份）。
 func PruneBackups(loc LibraryLocation) error {
-	names, err := listBackupNames(loc)
+	names, err := ListBackupNames(loc)
 	if err != nil {
 		return fmt.Errorf("列出备份失败: %w", err)
 	}
@@ -127,7 +124,7 @@ func PruneBackups(loc LibraryLocation) error {
 // 1) 备份或临时校验失败时，原主库及 -wal/-shm 完全不碰；
 // 2) 切换前将旧主库、旧 -wal、旧 -shm 全部显式移走（任一移走失败立即回滚并报错，绝不忽略旧 WAL 残留污染新库）；
 // 3) 若新主库改名落位失败，自动把刚移走的旧主库与附属文件回滚归位。
-func RestoreFromBackup(loc LibraryLocation, corruptKeepTimestamp time.Time) error {
+func RestoreFromBackup(loc LibraryLocation, corruptKeepTimestamp time.Time, verifyDB func(stagedDB string) error) error {
 	backup := LatestBackup(loc)
 	if backup == "" {
 		return fmt.Errorf("没有可用的每日备份")
@@ -146,7 +143,7 @@ func RestoreFromBackup(loc LibraryLocation, corruptKeepTimestamp time.Time) erro
 	}()
 
 	stagedDB := filepath.Join(stageDir, "assetry.sqlite")
-	if err := stageFileToTemp(backup, stagedDB); err != nil {
+	if err := StageFileToTemp(backup, stagedDB); err != nil {
 		return fmt.Errorf("读取最近备份失败（%s）: %w", backup, err)
 	}
 	if walInfo, err := os.Stat(backup + "-wal"); err == nil {
@@ -154,7 +151,7 @@ func RestoreFromBackup(loc LibraryLocation, corruptKeepTimestamp time.Time) erro
 			return fmt.Errorf("备份 WAL 路径异常为目录: %s", backup+"-wal")
 		}
 		if walInfo.Size() > 0 {
-			if err := stageFileToTemp(backup+"-wal", stagedDB+"-wal"); err != nil {
+			if err := StageFileToTemp(backup+"-wal", stagedDB+"-wal"); err != nil {
 				return fmt.Errorf("读取最近备份 WAL 失败: %w", err)
 			}
 		}
@@ -163,8 +160,10 @@ func RestoreFromBackup(loc LibraryLocation, corruptKeepTimestamp time.Time) erro
 	}
 
 	// 在隔离目录打开备份副本，重放 WAL、执行 quick_check 并 checkpoint 成单文件干净库
-	if err := verifyAndCheckpointStagedDB(stagedDB); err != nil {
-		return fmt.Errorf("最近备份校验未通过（%s）: %w", backup, err)
+	if verifyDB != nil {
+		if err := verifyDB(stagedDB); err != nil {
+			return fmt.Errorf("最近备份校验未通过（%s）: %w", backup, err)
+		}
 	}
 
 	dbPath := loc.DatabasePath()
@@ -219,42 +218,8 @@ func RestoreFromBackup(loc LibraryLocation, corruptKeepTimestamp time.Time) erro
 
 	// 恢复成功后无需保留旧 -shm 共享内存索引文件，仅保留 .corrupt-* 与其 -wal 供排障
 	_ = os.Remove(corruptBase + "-shm")
-	syncDirBestEffort(filepath.Dir(dbPath))
+	SyncDirBestEffort(filepath.Dir(dbPath))
 	return nil
-}
-
-func verifyAndCheckpointStagedDB(stagedDB string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	db, err := sqlite.Open(ctx, stagedDB, sqlite.OpenOptions{BusyTimeout: 5 * time.Second})
-	if err != nil {
-		return fmt.Errorf("打开备份副本失败: %w", err)
-	}
-	ok, msg := quickCheck(ctx, db)
-	if !ok {
-		_ = db.Close()
-		return fmt.Errorf("完整性检查未通过: %s", msg)
-	}
-	if _, err := db.Query(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-		_ = db.Close()
-		return fmt.Errorf("归并备份 WAL 失败: %w", err)
-	}
-	if err := db.Close(); err != nil {
-		return fmt.Errorf("关闭备份验证连接失败: %w", err)
-	}
-	_ = os.Remove(stagedDB + "-wal")
-	_ = os.Remove(stagedDB + "-shm")
-
-	f, err := os.OpenFile(stagedDB, os.O_RDWR, 0)
-	if err != nil {
-		return fmt.Errorf("打开归并后备份文件失败: %w", err)
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("fsync 恢复文件失败: %w", err)
-	}
-	return f.Close()
 }
 
 func uniqueCorruptKeepBase(dbPath string, ts time.Time) string {
@@ -279,9 +244,9 @@ func corruptKeepExists(base string) bool {
 	return false
 }
 
-// stageFileToTemp 将源文件完整写入临时文件并执行 fsync，不改名到正式位置。
+// StageFileToTemp 将源文件完整写入临时文件并执行 fsync，不改名到正式位置。
 // 暂存文件以 O_EXCL 创建：同名文件已存在时直接失败，绝不截断覆盖已有文件。
-func stageFileToTemp(src, tmpPath string) error {
+func StageFileToTemp(src, tmpPath string) error {
 	if err := os.MkdirAll(filepath.Dir(tmpPath), 0o755); err != nil {
 		return err
 	}
@@ -306,39 +271,40 @@ func stageFileToTemp(src, tmpPath string) error {
 func copyIntoStagedFile(in io.Reader, out *os.File, tmpPath string) error {
 	if _, err := out.ReadFrom(in); err != nil {
 		_ = out.Close()
-		return removeResidual(tmpPath, err)
+		return RemoveResidual(tmpPath, err)
 	}
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
-		return removeResidual(tmpPath, fmt.Errorf("fsync 临时文件失败: %w", err))
+		return RemoveResidual(tmpPath, fmt.Errorf("fsync 临时文件失败: %w", err))
 	}
 	if err := out.Close(); err != nil {
-		return removeResidual(tmpPath, err)
+		return RemoveResidual(tmpPath, err)
 	}
 	return nil
 }
 
-// copyFileAtomic 通过 src -> tmp -> fsync -> rename(dst) 实现单文件原子复制。
-func copyFileAtomic(src, tmpPath, dst string) error {
-	if err := stageFileToTemp(src, tmpPath); err != nil {
+// CopyFileAtomic 通过 src -> tmp -> fsync -> rename(dst) 实现单文件原子复制。
+func CopyFileAtomic(src, tmpPath, dst string) error {
+	if err := StageFileToTemp(src, tmpPath); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, dst); err != nil {
-		return removeResidual(tmpPath, err)
+		return RemoveResidual(tmpPath, err)
 	}
 	return nil
 }
 
-func syncDirBestEffort(dir string) {
+// SyncDirBestEffort 尽力同步目录元数据，保证新建/改名记录持久落盘。
+func SyncDirBestEffort(dir string) {
 	if d, err := os.Open(dir); err == nil {
 		_ = d.Sync()
 		_ = d.Close()
 	}
 }
 
-// listBackupDatesSortedDesc 供测试与展示使用：列出备份日期（降序）。
-func listBackupDatesSortedDesc(loc LibraryLocation) ([]string, error) {
-	names, err := listBackupNames(loc)
+// ListBackupDatesSortedDesc 供测试与展示使用：列出备份日期（降序）。
+func ListBackupDatesSortedDesc(loc LibraryLocation) ([]string, error) {
+	names, err := ListBackupNames(loc)
 	if err != nil {
 		return nil, err
 	}

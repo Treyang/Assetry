@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
 )
@@ -423,11 +424,11 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*c
 				if err != nil {
 					if prep != nil {
 						recordCleanupErr(a.discardPreparedIngest(prep))
-					} else if errors.Is(err, core.ErrIngestCleanup) {
+					} else if errors.Is(err, libfs.ErrIngestCleanup) {
 						recordCleanupErr(err)
 					}
 					entry.batch.RecordAbandoned()
-					if !errors.Is(err, core.ErrIngestCleanup) && !errors.Is(err, context.Canceled) && !entry.batch.Canceled() {
+					if !errors.Is(err, libfs.ErrIngestCleanup) && !errors.Is(err, context.Canceled) && !entry.batch.Canceled() {
 						recordErr(err.Error())
 					}
 					a.dispatchIngestToMain(func() { a.decrementBatchRemaining(entry.id) })

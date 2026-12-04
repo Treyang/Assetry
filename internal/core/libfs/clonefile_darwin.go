@@ -1,6 +1,6 @@
 //go:build darwin
 
-package core
+package libfs
 
 import (
 	"fmt"
@@ -15,9 +15,9 @@ var (
 	clonefileErr  error
 )
 
-// tryCloneFile 调用 libSystem 的 clonefile(2) 生成 APFS 克隆文件。
+// TryCloneFile 调用 libSystem 的 clonefile(2) 生成 APFS 克隆文件。
 // 跨卷、非 APFS 或目标已存在时返回错误，由调用方回退普通复制；CGO 关闭时经 purego 调用原生符号。
-func tryCloneFile(src, dst string) error {
+func TryCloneFile(src, dst string) error {
 	clonefileOnce.Do(func() {
 		lib, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_NOW)
 		if err != nil {

@@ -14,6 +14,7 @@ import (
 	"assetry/internal/core"
 	"assetry/internal/core/bridge"
 
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -1254,7 +1255,7 @@ func TestAsyncIngestCancelCleanupErrorStillReported(t *testing.T) {
 	}
 	ctrl.ingestRunJobFn = func(job *core.IngestJob) (*core.PreparedIngest, error) {
 		job.Batch.Cancel() // 模拟写盘途中被取消，随后后台兜底清理失败
-		return nil, errors.Join(core.ErrIngestCanceled, errors.Join(core.ErrIngestCleanup, errors.New("残留文件: /tmp/bad.tmp")))
+		return nil, errors.Join(core.ErrIngestCanceled, errors.Join(libfs.ErrIngestCleanup, errors.New("残留文件: /tmp/bad.tmp")))
 	}
 
 	mt.do(func() {
@@ -1293,7 +1294,7 @@ func TestBridgeSyncCleanupErrorNotElevatedToFatal(t *testing.T) {
 		syncOneBookmark: func(ctx context.Context, batch model.ExternalSyncBatch, item model.ExternalSyncItem, prep *core.PreparedIngest) (string, error) {
 			switch item.ExternalID {
 			case "cleanup-fail#0":
-				return "failed", errors.Join(core.ErrIngestCleanup, errors.New("无法删除 /tmp/cleanup-fail.png"))
+				return "failed", errors.Join(libfs.ErrIngestCleanup, errors.New("无法删除 /tmp/cleanup-fail.png"))
 			case "skip-cleanup-fail#0":
 				return "skipped", nil
 			default:
@@ -1302,7 +1303,7 @@ func TestBridgeSyncCleanupErrorNotElevatedToFatal(t *testing.T) {
 		},
 		discardPrepared: func(prep *core.PreparedIngest) error {
 			if prep.ExternalID == "skip-cleanup-fail#0" {
-				return errors.Join(core.ErrIngestCleanup, errors.New("跳过清理失败 /tmp/skip.png"))
+				return errors.Join(libfs.ErrIngestCleanup, errors.New("跳过清理失败 /tmp/skip.png"))
 			}
 			return nil
 		},
@@ -1380,7 +1381,7 @@ func TestBridgeSyncRealTimeoutDoesNotElevateToFatal(t *testing.T) {
 	if ctrl.store.InFlightIngestCount() != 0 {
 		t.Fatalf("同步完成后在途计数应归 0，实际 %d", ctrl.store.InFlightIngestCount())
 	}
-	if entries, err := os.ReadDir(filepath.Join(libDir, core.FilesDirName)); err != nil || len(entries) != 0 {
+	if entries, err := os.ReadDir(filepath.Join(libDir, libfs.FilesDirName)); err != nil || len(entries) != 0 {
 		t.Fatalf("超时失败的图片不得残留在 files/: err=%v entries=%v", err, entries)
 	}
 }

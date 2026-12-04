@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
@@ -1151,7 +1152,7 @@ func TestAISummaryGenerationAdvancesOnReadOnlyOpenAndClose(t *testing.T) {
 	disconnected.SetTrashService(newTempTrashService(t))
 	disconnected.SetNotifier(newRecordNotifier())
 	t.Cleanup(func() { disconnected.Close() })
-	disconnected.enterDisconnectedState(NewLibraryLocation(t.TempDir()))
+	disconnected.enterDisconnectedState(libfs.NewLibraryLocation(t.TempDir()))
 	if progress := disconnected.AISummaryProgress(); progress.Running {
 		t.Fatalf("失联后进度必须结束: %+v", progress)
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"assetry/internal/core"
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 )
 
@@ -836,7 +837,7 @@ func (v *ViewState) ApplyAnomalyMode(store *core.LibraryStore, mode PrototypeAno
 }
 
 // relPathFromLibraryRoot 计算库内路径相对库根的 POSIX 风格相对路径。
-func relPathFromLibraryRoot(loc core.LibraryLocation, path string) string {
+func relPathFromLibraryRoot(loc libfs.LibraryLocation, path string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return path

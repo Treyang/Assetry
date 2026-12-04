@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
@@ -277,7 +278,7 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 // 另外只把「确定不存在」（fs.ErrNotExist，例如扫描过程中文件被外部删掉）当作该文件不在快照里。
 // 其余任何错误（权限不足、I/O 错误、符号链接无法解析等无法归类的失败）都必须让整个函数返回错误，
 // 由 Reconcile 直接中止本次对账、不写任何库变更——宁可这次不对账，也不能拿不完整快照去改库。
-func scanLibraryFiles(loc LibraryLocation) (map[string]diskFileStat, error) {
+func scanLibraryFiles(loc libfs.LibraryLocation) (map[string]diskFileStat, error) {
 	metaDir := loc.MetaDirPath()
 	found := make(map[string]diskFileStat)
 
@@ -313,7 +314,7 @@ func scanLibraryFiles(loc LibraryLocation) (map[string]diskFileStat, error) {
 			return nil
 		}
 		if entry.Type()&fs.ModeSymlink != 0 {
-			within, withinErr := RealPathWithinLibrary(loc, path)
+			within, withinErr := libfs.RealPathWithinLibrary(loc, path)
 			if withinErr != nil {
 				return fmt.Errorf("解析符号链接「%s」失败: %w", path, withinErr)
 			}
@@ -322,7 +323,7 @@ func scanLibraryFiles(loc LibraryLocation) (map[string]diskFileStat, error) {
 				return nil
 			}
 		}
-		rel := relPathFromRoot(loc, path)
+		rel := libfs.RelPathFromRoot(loc, path)
 		found[rel] = diskFileStat{
 			relPath: rel,
 			absPath: filepath.Join(loc.RootPath, filepath.FromSlash(rel)),

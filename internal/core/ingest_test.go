@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"context"
 	"crypto/sha256"
@@ -169,11 +170,11 @@ func TestS2ManagedIngestClonesOnSameVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(dir, "clone-dst.bin")
-	strategy, err := cloneOrCopyFile(src, dst)
+	strategy, err := libfs.CloneOrCopyFile(src, dst)
 	if err != nil {
 		t.Fatalf("克隆复制失败: %v", err)
 	}
-	if strategy != copyStrategyClone {
+	if strategy != libfs.CopyStrategyClone {
 		t.Fatalf("同 APFS 卷应走 clonefile: got %q", strategy)
 	}
 	got, err := os.ReadFile(dst)
@@ -198,7 +199,7 @@ func TestS2ManagedIngestClonesOnSameVolume(t *testing.T) {
 	if len(created) != 1 {
 		t.Fatalf("克隆源入库失败: %+v", created)
 	}
-	if store.lastManagedCopyStrategy != copyStrategyClone {
+	if store.lastManagedCopyStrategy != libfs.CopyStrategyClone {
 		t.Fatalf("managed 收容未走 clonefile: got %q", store.lastManagedCopyStrategy)
 	}
 }
@@ -499,7 +500,7 @@ func TestRemoveResidualFoldsCleanupError(t *testing.T) {
 		t.Fatal(err)
 	}
 	cause := errors.New("原始失败")
-	err := removeResidual(residual, cause)
+	err := libfs.RemoveResidual(residual, cause)
 	if !errors.Is(err, cause) {
 		t.Fatalf("原始错误未保留: %v", err)
 	}

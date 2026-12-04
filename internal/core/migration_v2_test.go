@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"assetry/internal/core/libfs"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -36,7 +37,7 @@ func v1SampleRows() []v1SampleRow {
 // 库放在 <root>/.assetry/assetry.sqlite，与生产库布局一致，便于断言迁移前副本的落点。
 func newV1SampleDatabase(t *testing.T, root string) string {
 	t.Helper()
-	metaDir := filepath.Join(root, MetaDirName)
+	metaDir := filepath.Join(root, libfs.MetaDirName)
 	if err := os.MkdirAll(metaDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +151,7 @@ func TestMigrateV1ToV2KeepsDataAndBackup(t *testing.T) {
 	}
 
 	// 迁移前副本：必须存在、命名正确，且内容仍是迁移前的 V1 状态
-	backupsDir := filepath.Join(root, MetaDirName, "backups")
+	backupsDir := filepath.Join(root, libfs.MetaDirName, "backups")
 	entries, err := os.ReadDir(backupsDir)
 	if err != nil {
 		t.Fatalf("读取备份目录失败: %v", err)
@@ -206,7 +207,7 @@ func TestMigrateReopenIdempotent(t *testing.T) {
 
 func countPreV2Backups(t *testing.T, root string) int {
 	t.Helper()
-	entries, err := os.ReadDir(filepath.Join(root, MetaDirName, "backups"))
+	entries, err := os.ReadDir(filepath.Join(root, libfs.MetaDirName, "backups"))
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
@@ -316,7 +317,7 @@ func TestMigrateFutureVersionRejected(t *testing.T) {
 func TestMigrateReusesDailyBackup(t *testing.T) {
 	root := t.TempDir()
 	dbPath := newV1SampleDatabase(t, root)
-	backupsDir := filepath.Join(root, MetaDirName, "backups")
+	backupsDir := filepath.Join(root, libfs.MetaDirName, "backups")
 	if err := os.MkdirAll(backupsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +347,7 @@ func TestMigrateRefusesWithoutBackup(t *testing.T) {
 	root := t.TempDir()
 	dbPath := newV1SampleDatabase(t, root)
 	// 用同名文件占住 backups 目录：建目录与写副本都会失败
-	backupsDir := filepath.Join(root, MetaDirName, "backups")
+	backupsDir := filepath.Join(root, libfs.MetaDirName, "backups")
 	if err := os.WriteFile(backupsDir, []byte("not-a-dir"), 0o644); err != nil {
 		t.Fatal(err)
 	}

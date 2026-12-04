@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"fmt"
 	"os"
@@ -384,7 +385,7 @@ func (s *tempTrashService) MoveToTrash(path string) (string, error) {
 	if err := os.MkdirAll(s.root, 0o755); err != nil {
 		return "", err
 	}
-	dst, err := resolveAvailablePath(s.root, filepath.Base(path))
+	dst, err := libfs.ResolveAvailablePath(s.root, filepath.Base(path))
 	if err != nil {
 		return "", err
 	}
@@ -400,7 +401,7 @@ func (s *tempTrashService) PutBack(trashPath, dst string) error {
 		s.failNextPutBack = false
 		return fmt.Errorf("模拟：废纸篓放回失败")
 	}
-	if err := placeFileNoReplace(trashPath, dst); err != nil {
+	if err := libfs.PlaceFileNoReplace(trashPath, dst); err != nil {
 		return err
 	}
 	if s.afterPutBack != nil {

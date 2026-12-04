@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
@@ -371,7 +372,7 @@ func (d *dbStore) hardDeleteItem(ctx context.Context, id string) error {
 }
 
 // loadAllItems 读取全部未软删除条目（含标签与 OCR），按 created_at 降序（新入库在前）。
-func (d *dbStore) loadAllItems(ctx context.Context, loc LibraryLocation) ([]model.AssetItem, error) {
+func (d *dbStore) loadAllItems(ctx context.Context, loc libfs.LibraryLocation) ([]model.AssetItem, error) {
 	rows, err := d.db.Query(ctx, `SELECT `+itemSelectColumns+`
 FROM items WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`)
 	if err != nil {
@@ -387,7 +388,7 @@ FROM items WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`)
 }
 
 // scanItemRows 把 items 查询结果还原为条目并回填文件路径与展示字段（标签/OCR 由调用方挂载）。
-func scanItemRows(rows sqlite.Rows, loc LibraryLocation) []model.AssetItem {
+func scanItemRows(rows sqlite.Rows, loc libfs.LibraryLocation) []model.AssetItem {
 	items := make([]model.AssetItem, 0, len(rows.Values))
 	for _, row := range rows.Values {
 		item := assetItemFromRow(row)
@@ -460,7 +461,7 @@ func assetItemFromRow(row []any) model.AssetItem {
 }
 
 // fillItemFilePath 从落库列回填文件类条目的本地路径与图片尺寸事实（重开恢复用）。
-func fillItemFilePath(item *model.AssetItem, row []any, loc LibraryLocation) {
+func fillItemFilePath(item *model.AssetItem, row []any, loc libfs.LibraryLocation) {
 	getStr := func(i int) string {
 		if i < len(row) && row[i] != nil {
 			if s, ok := row[i].(string); ok {
@@ -608,7 +609,7 @@ func parseDBID(id string) int64 {
 
 // ftsSearchItems 执行 FTS5 全文检索（多关键词 AND），按 created_at DESC, id DESC 返回，
 // 并回填文件路径、标签、OCR 与展示字段。keywords 为空时读取全部条目，loc 必须是真实库位置。
-func (d *dbStore) ftsSearchItems(ctx context.Context, keywords []string, loc LibraryLocation) ([]model.AssetItem, error) {
+func (d *dbStore) ftsSearchItems(ctx context.Context, keywords []string, loc libfs.LibraryLocation) ([]model.AssetItem, error) {
 	if len(keywords) == 0 {
 		return d.loadAllItems(ctx, loc)
 	}
@@ -636,7 +637,7 @@ ORDER BY created_at DESC, id DESC`, expr)
 
 // likeSearchItems 是仅单字查询才使用的 LIKE 兜底通路（FTS 索引异常时使用），
 // 覆盖文件名、备注、标签、URL、正文与 OCR 正文。
-func (d *dbStore) likeSearchItems(ctx context.Context, keyword string, loc LibraryLocation) ([]model.AssetItem, error) {
+func (d *dbStore) likeSearchItems(ctx context.Context, keyword string, loc libfs.LibraryLocation) ([]model.AssetItem, error) {
 	pattern := "%" + escapeLikePattern(keyword) + "%"
 	rows, err := d.db.Query(ctx, `SELECT `+itemSelectColumns+`
 FROM items
@@ -656,7 +657,7 @@ ORDER BY created_at DESC, id DESC`, pattern, pattern, pattern, pattern, pattern,
 }
 
 // attachAndReturn 把 items 结果行还原为条目并挂载标签与 OCR 正文（只读命中行）。
-func (d *dbStore) attachAndReturn(ctx context.Context, rows sqlite.Rows, loc LibraryLocation) ([]model.AssetItem, error) {
+func (d *dbStore) attachAndReturn(ctx context.Context, rows sqlite.Rows, loc libfs.LibraryLocation) ([]model.AssetItem, error) {
 	items := scanItemRows(rows, loc)
 	if err := d.attachTagsAndOCR(ctx, items, itemDBIDs(items)); err != nil {
 		return nil, err

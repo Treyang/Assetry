@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"assetry/internal/core"
+	"assetry/internal/core/libfs"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -91,7 +92,7 @@ func (a *AppController) renderNonEmptyConfirmCard(c *ui.Context) {
 	ui.Column(c).FillWidth().Padding(14).Gap(10).Radius(12).Background(ColorWarnBg).Border(1, ColorWarnBorder).Children(func() {
 		ui.Text(c, fmt.Sprintf("这个文件夹里已有 %d 项其他文件", a.store.PendingNonEmptyItemCount)).
 			FontSize(14).Bold().TextColor(ColorTextPrimary)
-		ui.Text(c, fmt.Sprintf("「%s」不是空的（也不含已有 assetry 库）。为防和原有文件混在一块，建议在它里面新建子目录 %s。", path, core.RecommendedSubfolderName)).
+		ui.Text(c, fmt.Sprintf("「%s」不是空的（也不含已有 assetry 库）。为防和原有文件混在一块，建议在它里面新建子目录 %s。", path, libfs.RecommendedSubfolderName)).
 			FontSize(12).LineHeight(1.4).Wrap().TextColor(ColorTextSecondary)
 
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {

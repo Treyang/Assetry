@@ -1,4 +1,4 @@
-package core
+package libfs
 
 import (
 	"errors"
@@ -20,11 +20,11 @@ type TrashService interface {
 	PutBack(trashPath, dst string) error
 }
 
-// systemTrashService 基于 mygo Shell 的原生废纸篓实现（必须在应用主循环内调用）。
-type systemTrashService struct{}
+// SystemTrashService 基于 mygo Shell 的原生废纸篓实现（必须在应用主循环内调用）。
+type SystemTrashService struct{}
 
 // MoveToTrash 调用 NSFileManager 把文件移入系统废纸篓，并取回废纸篓内的实际路径。
-func (systemTrashService) MoveToTrash(path string) (string, error) {
+func (SystemTrashService) MoveToTrash(path string) (string, error) {
 	trashPath, err := mygo.Shell.TrashItemResult(path)
 	if err != nil {
 		return "", err
@@ -32,11 +32,11 @@ func (systemTrashService) MoveToTrash(path string) (string, error) {
 	return trashPath, nil
 }
 
-// PutBack 把废纸篓内的文件放回原位置；目标已存在时返回 errPathExists，跨卷时退化为复制后删除。
-func (systemTrashService) PutBack(trashPath, dst string) error {
-	err := placeFileNoReplace(trashPath, dst)
+// PutBack 把废纸篓内的文件放回原位置；目标已存在时返回 ErrPathExists，跨卷时退化为复制后删除。
+func (SystemTrashService) PutBack(trashPath, dst string) error {
+	err := PlaceFileNoReplace(trashPath, dst)
 	if err == nil {
-		syncDirBestEffort(filepath.Dir(dst))
+		SyncDirBestEffort(filepath.Dir(dst))
 		return nil
 	}
 	if !errors.Is(err, syscall.EXDEV) {
@@ -47,10 +47,10 @@ func (systemTrashService) PutBack(trashPath, dst string) error {
 	if stageErr != nil {
 		return fmt.Errorf("从废纸篓复制文件失败: %w", stageErr)
 	}
-	if placeErr := placeFileNoReplace(tmpPath, dst); placeErr != nil {
-		return removeResidual(tmpPath, fmt.Errorf("放回原位置失败: %w", placeErr))
+	if placeErr := PlaceFileNoReplace(tmpPath, dst); placeErr != nil {
+		return RemoveResidual(tmpPath, fmt.Errorf("放回原位置失败: %w", placeErr))
 	}
-	syncDirBestEffort(filepath.Dir(dst))
+	SyncDirBestEffort(filepath.Dir(dst))
 	if err := os.Remove(trashPath); err != nil {
 		return fmt.Errorf("清理废纸篓原件失败: %w（残留: %s）", err, trashPath)
 	}
@@ -96,12 +96,12 @@ func stageFileToSiblingTemp(src, dst string) (string, error) {
 // MoveToSystemTrash 把文件移入系统废纸篓并返回废纸篓内的实际路径。
 // 供真实废纸篓集成实测（`assetry --trash-selftest`）调用，必须在 mygo 应用主循环内执行。
 func MoveToSystemTrash(path string) (string, error) {
-	return systemTrashService{}.MoveToTrash(path)
+	return SystemTrashService{}.MoveToTrash(path)
 }
 
-// restoreFileFromTrash 把废纸篓内的文件放回 desiredPath。放回前校验目标父目录的真实路径
+// RestoreFileFromTrash 把废纸篓内的文件放回 desiredPath。放回前校验目标父目录的真实路径
 // 必须在库内（符号链接指向库外时拒绝放回）；目标已存在时按「名 (2).ext」避让。返回最终落位路径。
-func restoreFileFromTrash(trash TrashService, loc LibraryLocation, trashPath, desiredPath string) (string, error) {
+func RestoreFileFromTrash(trash TrashService, loc LibraryLocation, trashPath, desiredPath string) (string, error) {
 	dir := filepath.Dir(desiredPath)
 	if err := ensureParentWithinLibrary(loc, dir); err != nil {
 		return "", err
@@ -115,12 +115,12 @@ func restoreFileFromTrash(trash TrashService, loc LibraryLocation, trashPath, de
 	}
 	base := filepath.Base(desiredPath)
 	for n := 1; ; n++ {
-		target := filepath.Join(dir, collisionName(base, n))
+		target := filepath.Join(dir, CollisionName(base, n))
 		err := trash.PutBack(trashPath, target)
 		if err == nil {
 			return target, nil
 		}
-		if errors.Is(err, errPathExists) {
+		if errors.Is(err, ErrPathExists) {
 			continue
 		}
 		return "", err

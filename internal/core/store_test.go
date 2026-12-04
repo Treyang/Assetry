@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"os"
 	"path/filepath"
@@ -10,8 +11,8 @@ import (
 )
 
 func TestLibraryLocationSelfContainedAndNormalized(t *testing.T) {
-	plain := NewLibraryLocation("/tmp/assetry-a")
-	trailing := NewLibraryLocation("/tmp/assetry-a/")
+	plain := libfs.NewLibraryLocation("/tmp/assetry-a")
+	trailing := libfs.NewLibraryLocation("/tmp/assetry-a/")
 
 	if plain.RootPath != trailing.RootPath {
 		t.Fatalf("尾斜杠标准化不一致: %q vs %q", plain.RootPath, trailing.RootPath)
@@ -38,7 +39,7 @@ func TestValidateDirectoryClassifiesAllStates(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(emptyDir, ".DS_Store"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if res := ValidateDirectory(emptyDir); res.Kind != DirectoryEmpty {
+	if res := libfs.ValidateDirectory(emptyDir); res.Kind != libfs.DirectoryEmpty {
 		t.Fatalf("空目录分类错误: got %v", res.Kind)
 	}
 
@@ -47,7 +48,7 @@ func TestValidateDirectoryClassifiesAllStates(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(existingDir, ".assetry"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if res := ValidateDirectory(existingDir); res.Kind != DirectoryExistingLibrary {
+	if res := libfs.ValidateDirectory(existingDir); res.Kind != libfs.DirectoryExistingLibrary {
 		t.Fatalf("已有库分类错误: got %v", res.Kind)
 	}
 
@@ -56,7 +57,7 @@ func TestValidateDirectoryClassifiesAllStates(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(filesOnlyDir, "files"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if res := ValidateDirectory(filesOnlyDir); res.Kind != DirectoryExistingLibrary {
+	if res := libfs.ValidateDirectory(filesOnlyDir); res.Kind != libfs.DirectoryExistingLibrary {
 		t.Fatalf("files 目录库分类错误: got %v", res.Kind)
 	}
 
@@ -67,18 +68,18 @@ func TestValidateDirectoryClassifiesAllStates(t *testing.T) {
 	}
 	_ = os.WriteFile(filepath.Join(busyDir, "note.txt"), []byte("hello"), 0o644)
 	_ = os.WriteFile(filepath.Join(busyDir, "report.pdf"), []byte("world"), 0o644)
-	if res := ValidateDirectory(busyDir); res.Kind != DirectoryNonEmptyNonLibrary || res.ItemCount != 2 {
+	if res := libfs.ValidateDirectory(busyDir); res.Kind != libfs.DirectoryNonEmptyNonLibrary || res.ItemCount != 2 {
 		t.Fatalf("非空目录分类错误: got kind=%v count=%d", res.Kind, res.ItemCount)
 	}
 
 	// 4. 单个文件
 	singleFile := filepath.Join(busyDir, "note.txt")
-	if res := ValidateDirectory(singleFile); res.Kind != DirectoryNotADirectory {
+	if res := libfs.ValidateDirectory(singleFile); res.Kind != libfs.DirectoryNotADirectory {
 		t.Fatalf("单文件应返回 DirectoryNotADirectory, got %v", res.Kind)
 	}
 
 	// 5. 不存在路径
-	if res := ValidateDirectory(filepath.Join(root, "missing")); res.Kind != DirectoryMissing {
+	if res := libfs.ValidateDirectory(filepath.Join(root, "missing")); res.Kind != libfs.DirectoryMissing {
 		t.Fatalf("缺失路径应返回 DirectoryMissing, got %v", res.Kind)
 	}
 }
@@ -96,7 +97,7 @@ func TestNonEmptyConfirmationAndRecommendedSubfolder(t *testing.T) {
 	if ok := store.SelectDirectory(downloads, false); ok {
 		t.Fatal("非空目录未二次确认前不应直接挂载")
 	}
-	if store.PendingNonEmptyConfirmPath != NewLibraryLocation(downloads).RootPath || store.PendingNonEmptyItemCount != 1 {
+	if store.PendingNonEmptyConfirmPath != libfs.NewLibraryLocation(downloads).RootPath || store.PendingNonEmptyItemCount != 1 {
 		t.Fatalf("二次确认状态不正确: path=%q count=%d", store.PendingNonEmptyConfirmPath, store.PendingNonEmptyItemCount)
 	}
 
@@ -106,8 +107,8 @@ func TestNonEmptyConfirmationAndRecommendedSubfolder(t *testing.T) {
 	if !store.HasActiveLibrary() || store.ShowOnboardingWindow {
 		t.Fatal("创建推荐子目录后应成功挂载并关闭引导")
 	}
-	if store.CurrentLocation.DisplayName() != RecommendedSubfolderName {
-		t.Fatalf("期望目录名 %s, got %s", RecommendedSubfolderName, store.CurrentLocation.DisplayName())
+	if store.CurrentLocation.DisplayName() != libfs.RecommendedSubfolderName {
+		t.Fatalf("期望目录名 %s, got %s", libfs.RecommendedSubfolderName, store.CurrentLocation.DisplayName())
 	}
 	if _, err := os.Stat(store.CurrentLocation.FilesDirPath()); err != nil {
 		t.Fatalf("files 子目录未创建: %v", err)

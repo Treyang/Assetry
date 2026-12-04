@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"errors"
 	"os"
@@ -341,7 +342,7 @@ func TestS5ReconcileSkipsMetadataDir(t *testing.T) {
 		t.Fatalf(".assetry 下的文件不应被登记为资产: %+v", res)
 	}
 	for _, item := range store.baseItems {
-		if strings.HasPrefix(item.RelativePath, MetaDirName) {
+		if strings.HasPrefix(item.RelativePath, libfs.MetaDirName) {
 			t.Fatalf("对账不得索引元数据目录内容: %+v", item)
 		}
 	}

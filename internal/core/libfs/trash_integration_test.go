@@ -1,6 +1,6 @@
 //go:build darwin
 
-package core
+package libfs
 
 import (
 	"bytes"
@@ -43,7 +43,7 @@ func TestS2RealSystemTrashPutBack(t *testing.T) {
 		t.Skip("未设置 ASSETRY_TRASH_INTEGRATION=1，跳过真实系统废纸篓集成测试")
 	}
 
-	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatalf("定位仓库根目录失败: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestS2RealSystemTrashPutBack(t *testing.T) {
 	}
 
 	// 2. 取回：直接走生产代码的 PutBack（与撤回同一条实现，纯文件系统操作，不需要应用主循环）
-	if putErr := (systemTrashService{}).PutBack(out.TrashPath, probePath); putErr != nil {
+	if putErr := (SystemTrashService{}).PutBack(out.TrashPath, probePath); putErr != nil {
 		// 如实记录现场：EPERM 必须连完整报错与执行进程一起落进证据里
 		exe, exeErr := os.Executable()
 		t.Logf("PutBack 原样报错: %v", putErr)
@@ -300,7 +300,7 @@ func TestS2RealSystemTrashCrossVolumePutBack(t *testing.T) {
 		t.Skip("未设置 ASSETRY_TRASH_INTEGRATION_XVOL_BASE，跳过跨卷放回实测")
 	}
 
-	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatalf("定位仓库根目录失败: %v", err)
 	}
@@ -378,7 +378,7 @@ func TestS2RealSystemTrashCrossVolumePutBack(t *testing.T) {
 
 	// 2. 取回：直接走生产代码的 PutBack
 	dst := filepath.Join(targetDir, probeName)
-	if putErr := (systemTrashService{}).PutBack(trashPath, dst); putErr != nil {
+	if putErr := (SystemTrashService{}).PutBack(trashPath, dst); putErr != nil {
 		exe, exeErr := os.Executable()
 		t.Logf("PutBack 原样报错: %v", putErr)
 		t.Logf("执行进程：pid=%d exe=%s（exe 解析错误: %v）argv=%v", os.Getpid(), exe, exeErr, os.Args)

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"os"
 	"path/filepath"
@@ -149,8 +150,8 @@ func TestContinuousUndoFailedLibrarySwitchClearsUndoState(t *testing.T) {
 	}
 
 	brokenRoot := t.TempDir()
-	brokenLoc := NewLibraryLocation(brokenRoot)
-	if err := PrepareLibraryStructure(brokenLoc); err != nil {
+	brokenLoc := libfs.NewLibraryLocation(brokenRoot)
+	if err := libfs.PrepareLibraryStructure(brokenLoc); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(brokenLoc.DatabasePath(), []byte("不是 SQLite 数据库"), 0o644); err != nil {
@@ -218,8 +219,8 @@ func TestContinuousUndoRejectsSnapshotFromAnotherLibrary(t *testing.T) {
 		t.Fatalf("删除失败: %v", outcome)
 	}
 	snap := store.lastDeleted()
-	otherLoc := NewLibraryLocation(t.TempDir())
-	if err := PrepareLibraryStructure(otherLoc); err != nil {
+	otherLoc := libfs.NewLibraryLocation(t.TempDir())
+	if err := libfs.PrepareLibraryStructure(otherLoc); err != nil {
 		t.Fatal(err)
 	}
 	store.CurrentLocation = &otherLoc

@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"assetry/internal/core/appconfig"
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
@@ -105,8 +106,8 @@ const (
 // LibraryStore 驱动真实本地库全链路：路径引导、SQLite 持久化、瀑布流检索与检查器编辑。
 type LibraryStore struct {
 	// 库路径与引导状态
-	CurrentLocation            *LibraryLocation
-	RecentLocations            []LibraryLocation
+	CurrentLocation            *libfs.LibraryLocation
+	RecentLocations            []libfs.LibraryLocation
 	IsLibraryReadOnly          bool
 	IsLibraryDisconnected      bool
 	DisconnectedPathText       string
@@ -129,7 +130,7 @@ type LibraryStore struct {
 	// SQLite 连接、废纸篓适配器与可注入时钟
 	db                      *sqlite.DB
 	nowFn                   func() time.Time
-	trash                   TrashService
+	trash                   libfs.TrashService
 	lastManagedCopyStrategy string
 
 	// P1 后台收容：库代号、协调器、写盘闸门与测试钩子。
@@ -185,7 +186,7 @@ func NewLibraryStore() *LibraryStore {
 		notifier:             model.NoopNotifier{},
 		nowFn:                time.Now,
 		ShowOnboardingWindow: true,
-		trash:                systemTrashService{},
+		trash:                libfs.SystemTrashService{},
 		ocrTimeout:           30 * time.Second,
 		itemRevisions:        make(map[string]int64),
 		thumbInflight:        make(map[string]int64),
@@ -226,9 +227,9 @@ func (s *LibraryStore) invalidateSearchCache() {
 }
 
 // SetTrashService 替换废纸篓实现（单测注入临时目录实现，保证不碰真实系统废纸篓）；nil 恢复系统实现。
-func (s *LibraryStore) SetTrashService(trash TrashService) {
+func (s *LibraryStore) SetTrashService(trash libfs.TrashService) {
 	if trash == nil {
-		s.trash = systemTrashService{}
+		s.trash = libfs.SystemTrashService{}
 		return
 	}
 	s.trash = trash
@@ -285,31 +286,31 @@ func (s *LibraryStore) RestoreLastLibrary() LaunchRestoreOutcome {
 		return RestoreNone
 	}
 
-	res := ValidateDirectory(root)
+	res := libfs.ValidateDirectory(root)
 	switch res.Kind {
-	case DirectoryExistingLibrary:
+	case libfs.DirectoryExistingLibrary:
 		if s.mountLocation(res.Location) {
 			return RestoreMounted
 		}
 		// 数据库损坏/权限失败等：mountLocation 已进入既有损坏恢复卡片并展示引导窗。
 		return RestoreFailed
 
-	case DirectoryMissing:
+	case libfs.DirectoryMissing:
 		s.enterDisconnectedState(res.Location)
 		return RestoreOffline
 
-	case DirectoryEmpty, DirectoryNonEmptyNonLibrary:
+	case libfs.DirectoryEmpty, libfs.DirectoryNonEmptyNonLibrary:
 		// 目录还在但没有 assetry 索引：绝不调用 PrepareLibraryStructure 自动建库。
 		s.OnboardingErrorMessage = fmt.Sprintf("上次的资产库「%s」中未找到 assetry 索引，请重新选择", res.Location.DisplayName())
 		s.ShowOnboardingWindow = true
 		return RestoreNotLibrary
 
-	case DirectoryUnreadableOrUnwritable:
+	case libfs.DirectoryUnreadableOrUnwritable:
 		s.OnboardingErrorMessage = fmt.Sprintf("上次的资产库「%s」当前不可读写，请检查权限或重新选择文件夹", res.Location.DisplayName())
 		s.ShowOnboardingWindow = true
 		return RestoreFailed
 
-	case DirectoryNotADirectory:
+	case libfs.DirectoryNotADirectory:
 		s.OnboardingErrorMessage = fmt.Sprintf("上次的资产库路径「%s」已不是文件夹，请重新选择", res.Location.RootPath)
 		s.ShowOnboardingWindow = true
 		return RestoreFailed
@@ -322,7 +323,7 @@ func (s *LibraryStore) RestoreLastLibrary() LaunchRestoreOutcome {
 }
 
 // enterDisconnectedState 进入主窗「库离线只读态」：只记住路径并保留界面，绝不创建目录。
-func (s *LibraryStore) enterDisconnectedState(loc LibraryLocation) {
+func (s *LibraryStore) enterDisconnectedState(loc libfs.LibraryLocation) {
 	s.clearDeleteUndoState()
 	s.closeDatabaseQuietly()
 	// 库失联：在飞的 AI 标题结果必须全部作废，进度立即结束，不能永久卡在「生成中」
@@ -631,23 +632,23 @@ func (s *LibraryStore) matchesSidebarFilter(item model.AssetItem, filter model.S
 
 // SelectDirectory 校验并绑定指定本地文件夹；非空非库目录在未二次确认前暂停并弹出提示。
 func (s *LibraryStore) SelectDirectory(rawPath string, allowNonEmptyDirectly bool) bool {
-	res := ValidateDirectory(rawPath)
+	res := libfs.ValidateDirectory(rawPath)
 	s.OnboardingErrorMessage = ""
 
 	switch res.Kind {
-	case DirectoryExistingLibrary:
+	case libfs.DirectoryExistingLibrary:
 		return s.mountLocation(res.Location)
 
-	case DirectoryEmpty:
-		if err := PrepareLibraryStructure(res.Location); err != nil {
+	case libfs.DirectoryEmpty:
+		if err := libfs.PrepareLibraryStructure(res.Location); err != nil {
 			s.OnboardingErrorMessage = fmt.Sprintf("创建目录结构失败：%v", err)
 			return false
 		}
 		return s.mountLocation(res.Location)
 
-	case DirectoryNonEmptyNonLibrary:
+	case libfs.DirectoryNonEmptyNonLibrary:
 		if allowNonEmptyDirectly {
-			if err := PrepareLibraryStructure(res.Location); err != nil {
+			if err := libfs.PrepareLibraryStructure(res.Location); err != nil {
 				s.OnboardingErrorMessage = fmt.Sprintf("初始化库目录失败：%v", err)
 				return false
 			}
@@ -657,15 +658,15 @@ func (s *LibraryStore) SelectDirectory(rawPath string, allowNonEmptyDirectly boo
 		s.PendingNonEmptyItemCount = res.ItemCount
 		return false
 
-	case DirectoryUnreadableOrUnwritable:
+	case libfs.DirectoryUnreadableOrUnwritable:
 		s.OnboardingErrorMessage = fmt.Sprintf("目录「%s」为只读或无写入权限，无法读写 assetry.sqlite，请重新选择或授予可写权限。", filepath.Base(res.RawPath))
 		return false
 
-	case DirectoryMissing:
+	case libfs.DirectoryMissing:
 		s.OnboardingErrorMessage = fmt.Sprintf("找不到目录「%s」，请确认硬盘已连接或重新选择文件夹。", res.RawPath)
 		return false
 
-	case DirectoryNotADirectory:
+	case libfs.DirectoryNotADirectory:
 		s.OnboardingErrorMessage = fmt.Sprintf("「%s」是单个文件而不是文件夹，请选择文件夹。", filepath.Base(res.RawPath))
 		return false
 
@@ -675,7 +676,7 @@ func (s *LibraryStore) SelectDirectory(rawPath string, allowNonEmptyDirectly boo
 }
 
 // mountLocation 挂载库：打开（或新建）数据库、迁移、备份并载入条目。
-func (s *LibraryStore) mountLocation(loc LibraryLocation) bool {
+func (s *LibraryStore) mountLocation(loc libfs.LibraryLocation) bool {
 	// 无论新库能否打开，都不能让旧库撤回快照或待确认删除跟随 CurrentLocation 进入新库。
 	s.clearDeleteUndoState()
 	s.IsLibraryDisconnected = false
@@ -693,7 +694,7 @@ func (s *LibraryStore) mountLocation(loc LibraryLocation) bool {
 	s.IsLibraryReadOnly = false
 	s.ShowOnboardingWindow = false
 
-	filtered := make([]LibraryLocation, 0, len(s.RecentLocations)+1)
+	filtered := make([]libfs.LibraryLocation, 0, len(s.RecentLocations)+1)
 	filtered = append(filtered, loc)
 	for _, existing := range s.RecentLocations {
 		if existing.RootPath != loc.RootPath {
@@ -734,7 +735,7 @@ func (s *LibraryStore) openDatabase() error {
 	// 每次可写打开都推进库代号：旧库的在途收容一律作废，绝不写进新库
 	s.rotateIngestRuntime()
 	loc := *s.CurrentLocation
-	if err := PrepareLibraryStructure(loc); err != nil {
+	if err := libfs.PrepareLibraryStructure(loc); err != nil {
 		return err
 	}
 	dbPath := loc.DatabasePath()
@@ -765,10 +766,10 @@ func (s *LibraryStore) openDatabase() error {
 			s.db = nil
 			return &corruptError{detail: msg}
 		}
-		if _, _, err := BackupDatabaseOnOpen(loc, s.nowFn()); err != nil {
+		if _, _, err := libfs.BackupDatabaseOnOpen(loc, s.nowFn()); err != nil {
 			// 备份失败不阻断使用，但必须如实提示
 			s.notifyMain(model.NoticeError, fmt.Sprintf("今日备份未完成：%v", err))
-		} else if err := PruneBackups(loc); err != nil {
+		} else if err := libfs.PruneBackups(loc); err != nil {
 			s.notifyMain(model.NoticeError, fmt.Sprintf("清理旧备份未完成：%v", err))
 		}
 	}
@@ -785,7 +786,7 @@ func (s *LibraryStore) openDatabase() error {
 	}
 
 	// 可写打开：每次启动清空 tmp 残留（只碰 .assetry/tmp/）
-	if err := CleanTmpDir(loc); err != nil {
+	if err := libfs.CleanTmpDir(loc); err != nil {
 		db.Close()
 		s.db = nil
 		return err
@@ -810,11 +811,11 @@ func (e *corruptError) Error() string {
 }
 
 // handleDatabaseOpenFailure 数据库打开失败时的统一处置：暴露损坏待处理状态。
-func (s *LibraryStore) handleDatabaseOpenFailure(loc LibraryLocation, err error) {
+func (s *LibraryStore) handleDatabaseOpenFailure(loc libfs.LibraryLocation, err error) {
 	s.CorruptState = DatabaseCorruptState{
 		IsActive:         true,
 		ErrorText:        err.Error(),
-		LatestBackupPath: LatestBackup(loc),
+		LatestBackupPath: libfs.LatestBackup(loc),
 		ReadOnlyMode:     false,
 	}
 	s.baseItems = nil
@@ -829,7 +830,7 @@ func (s *LibraryStore) RestoreFromLatestBackup() bool {
 		return false
 	}
 	loc := *s.CurrentLocation
-	if err := RestoreFromBackup(loc, s.nowFn()); err != nil {
+	if err := libfs.RestoreFromBackup(loc, s.nowFn(), verifyAndCheckpointStagedDB); err != nil {
 		s.CorruptState.ErrorText = fmt.Sprintf("从备份恢复失败：%v", err)
 		return false
 	}
@@ -942,10 +943,10 @@ func (s *LibraryStore) CancelPendingNonEmptyConfirmation() {
 
 // CreateRecommendedSubfolderAndBind 在非空父目录下创建 assetry-library 并挂载。
 func (s *LibraryStore) CreateRecommendedSubfolderAndBind(parentPath string) bool {
-	sub := RecommendedSubfolderPath(parentPath)
-	loc := NewLibraryLocation(sub)
-	if err := PrepareLibraryStructure(loc); err != nil {
-		s.OnboardingErrorMessage = fmt.Sprintf("无法在「%s」下创建 %s：%v", filepath.Base(parentPath), RecommendedSubfolderName, err)
+	sub := libfs.RecommendedSubfolderPath(parentPath)
+	loc := libfs.NewLibraryLocation(sub)
+	if err := libfs.PrepareLibraryStructure(loc); err != nil {
+		s.OnboardingErrorMessage = fmt.Sprintf("无法在「%s」下创建 %s：%v", filepath.Base(parentPath), libfs.RecommendedSubfolderName, err)
 		return false
 	}
 	return s.SelectDirectory(sub, true)
@@ -1120,28 +1121,6 @@ func itemRecordFor(item model.AssetItem, storage, relPath, name, ext string, inf
 		url:        url,
 		body:       body,
 	}
-}
-
-// resolveManagedTargetName 在 files/ 下为外部文件解析目标名：大小写不敏感判重，冲突生成「名 (2).ext」。
-func resolveManagedTargetName(loc LibraryLocation, originalName string) (string, error) {
-	full, err := resolveAvailablePath(loc.FilesDirPath(), originalName)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Base(full), nil
-}
-
-// relPathFromRoot 计算库内路径相对库根的 POSIX 风格相对路径。
-func relPathFromRoot(loc LibraryLocation, path string) string {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return path
-	}
-	rel, err := filepath.Rel(loc.RootPath, abs)
-	if err != nil {
-		return path
-	}
-	return filepath.ToSlash(rel)
 }
 
 // extractBodyForKind 为文本类资产抽取正文（收容/重连等「新建条目」路径使用）。
@@ -1748,7 +1727,7 @@ func (s *LibraryStore) deleteItemAt(idx int, req deleteRequest) deleteResult {
 		absPath := filepath.Join(s.CurrentLocation.RootPath, filepath.FromSlash(item.RelativePath))
 		// 安全边界：只允许把库内文件移入废纸篓。按真实路径（解析符号链接后）重新校验，
 		// 链接指向库外的文件一律拒绝。
-		within, withinErr := RealPathWithinLibrary(*s.CurrentLocation, absPath)
+		within, withinErr := libfs.RealPathWithinLibrary(*s.CurrentLocation, absPath)
 		if withinErr != nil {
 			return fail(fmt.Errorf("无法确认文件真实位置，已拒绝删除: %w", withinErr), true)
 		}
@@ -1995,12 +1974,12 @@ func (s *LibraryStore) restoreDeletedSnapshot(snap *deletedSnapshot) (*model.Ass
 	// 1. 文件先回原位（放回前校验父目录真实路径在库内；原路径被占时自动加后缀）
 	if snap.trashPath != "" && snap.relPath != "" {
 		desired := filepath.Join(s.CurrentLocation.RootPath, filepath.FromSlash(snap.relPath))
-		finalPath, err := restoreFileFromTrash(s.trash, *s.CurrentLocation, snap.trashPath, desired)
+		finalPath, err := libfs.RestoreFileFromTrash(s.trash, *s.CurrentLocation, snap.trashPath, desired)
 		if err != nil {
 			return nil, fmt.Sprintf("无法把文件从废纸篓放回（%v），条目仍为已删除", err)
 		}
 		restored.LocalFilePath = finalPath
-		restored.RelativePath = relPathFromRoot(*s.CurrentLocation, finalPath)
+		restored.RelativePath = libfs.RelPathFromRoot(*s.CurrentLocation, finalPath)
 		restored.FileHealth = model.FileHealth{}
 	}
 	restored.UpdatedAt = time.UnixMilli(restoredAtMs)

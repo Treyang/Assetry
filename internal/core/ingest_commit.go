@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
@@ -235,7 +236,7 @@ func prepareExternalImageBytes(ctx context.Context, ticket *IngestTicket, spec e
 	}
 	name, err := placeIngestStaged(ticket, io, tmpPath, spec.RawName)
 	if err != nil {
-		return nil, removeResidual(tmpPath, fmt.Errorf("提交入库图片失败: %w", err))
+		return nil, libfs.RemoveResidual(tmpPath, fmt.Errorf("提交入库图片失败: %w", err))
 	}
 	relPath := ingestRelPathForName(name)
 	targetPath := filepath.Join(loc.FilesDirPath(), name)
@@ -771,7 +772,7 @@ func (s *LibraryStore) SyncOneExternalXBookmark(ctx context.Context, batch model
 	if found {
 		if prep != nil {
 			if dErr := DiscardPreparedIngest(prep); dErr != nil {
-				return "failed", fmt.Errorf("%w: 书签已存在，但清理多余图片失败（%v）", ErrIngestCleanup, dErr)
+				return "failed", fmt.Errorf("%w: 书签已存在，但清理多余图片失败（%v）", libfs.ErrIngestCleanup, dErr)
 			}
 		}
 		// 用户删掉的书签卡视为已处理过：计 skipped，不补标签、不改那一行，
@@ -817,7 +818,7 @@ func (s *LibraryStore) SyncOneExternalXBookmark(ctx context.Context, batch model
 			if isSQLiteUniqueConstraint(err, "items.external_source") {
 				// 极端并发下同一条已被另一条投递写入：按已存在安全处理并清掉多余副本
 				if dErr := DiscardPreparedIngest(prep); dErr != nil {
-					return "failed", fmt.Errorf("%w: 书签并发去重成功，但清理多余图片失败（%v）", ErrIngestCleanup, dErr)
+					return "failed", fmt.Errorf("%w: 书签并发去重成功，但清理多余图片失败（%v）", libfs.ErrIngestCleanup, dErr)
 				}
 				return "skipped", nil
 			}

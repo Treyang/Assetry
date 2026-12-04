@@ -11,6 +11,7 @@ import (
 	"assetry/internal/core"
 	"assetry/internal/core/bridge"
 
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
 )
@@ -828,7 +829,7 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 				discardErr = b.discardPreparedIngest(prep)
 				b.ctrl.reportBridgeCleanupError(discardErr)
 			}
-			if errors.Is(commitErr, core.ErrIngestCleanup) {
+			if errors.Is(commitErr, libfs.ErrIngestCleanup) {
 				b.ctrl.reportBridgeCleanupError(commitErr)
 			}
 			if isFatalBridgeSyncError(commitErr) {
@@ -953,7 +954,7 @@ func isFatalBridgeSyncError(err error) bool {
 		return false
 	}
 	// 超时、取消与单条清理残留失败均属于单条结果，绝不能升级成整批致命错误吞掉其余条目计数。
-	if errors.Is(err, core.ErrIngestCanceled) || errors.Is(err, core.ErrIngestCleanup) ||
+	if errors.Is(err, core.ErrIngestCanceled) || errors.Is(err, libfs.ErrIngestCleanup) ||
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return false
 	}

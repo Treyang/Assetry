@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
@@ -305,13 +306,13 @@ func ensurePreV2Backup(ctx context.Context, db *sqlite.DB, now time.Time) error 
 		return err
 	}
 	tmpPath := dst + ".tmp"
-	if err := stageFileToTemp(dbPath, tmpPath); err != nil {
+	if err := libfs.StageFileToTemp(dbPath, tmpPath); err != nil {
 		return fmt.Errorf("生成迁移前副本失败，已拒绝迁移: %w", err)
 	}
 	if err := os.Rename(tmpPath, dst); err != nil {
-		return removeResidual(tmpPath, fmt.Errorf("提交迁移前副本失败，已拒绝迁移: %w", err))
+		return libfs.RemoveResidual(tmpPath, fmt.Errorf("提交迁移前副本失败，已拒绝迁移: %w", err))
 	}
-	syncDirBestEffort(backupsDir)
+	libfs.SyncDirBestEffort(backupsDir)
 	if err := verifyAndCheckpointStagedDB(dst); err != nil {
 		return fmt.Errorf("迁移前副本校验失败，已拒绝迁移（库结构未改动）: %w", err)
 	}
@@ -544,4 +545,39 @@ WHERE external_id IS NOT NULL OR external_meta IS NOT NULL`)
 // dbItemID 用数字主键生成条目 ID。
 func dbItemID(id int64) string {
 	return fmt.Sprintf("a-%d", id)
+}
+
+// verifyAndCheckpointStagedDB 在隔离目录打开备份副本，重放 WAL、执行 quick_check 并 checkpoint 成单文件。
+func verifyAndCheckpointStagedDB(stagedDB string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	db, err := sqlite.Open(ctx, stagedDB, sqlite.OpenOptions{BusyTimeout: 5 * time.Second})
+	if err != nil {
+		return fmt.Errorf("打开备份副本失败: %w", err)
+	}
+	ok, msg := quickCheck(ctx, db)
+	if !ok {
+		_ = db.Close()
+		return fmt.Errorf("完整性检查未通过: %s", msg)
+	}
+	if _, err := db.Query(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("归并备份 WAL 失败: %w", err)
+	}
+	if err := db.Close(); err != nil {
+		return fmt.Errorf("关闭备份验证连接失败: %w", err)
+	}
+	_ = os.Remove(stagedDB + "-wal")
+	_ = os.Remove(stagedDB + "-shm")
+
+	f, err := os.OpenFile(stagedDB, os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("打开归并后备份文件失败: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("fsync 恢复文件失败: %w", err)
+	}
+	return f.Close()
 }

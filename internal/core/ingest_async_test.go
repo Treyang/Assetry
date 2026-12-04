@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"bytes"
 	"context"
@@ -236,7 +237,10 @@ func TestP1StuckLimitRejectsNewIngest(t *testing.T) {
 func TestP1ConcurrentSameNamePlacementOnNoHardLinkVolume(t *testing.T) {
 	store := newTestLibraryStore(t)
 	store.ingestGate = newIngestGate(2, 4)
-	withInjectedLinkError(t, syscall.ENOTSUP)
+	restore := libfs.SetLinkFileHook(func(src, dst string) error {
+		return &os.LinkError{Op: "link", Old: src, New: dst, Err: syscall.ENOTSUP}
+	})
+	t.Cleanup(restore)
 
 	dirA := t.TempDir()
 	dirB := t.TempDir()
@@ -960,8 +964,8 @@ func TestP1RealCleanupFailurePreservesErrIngestCleanupChain(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
 
 	cause := fmt.Errorf("%w: 模拟取消", ErrIngestCanceled)
-	rmErr := removeResidual(target, cause)
-	if !errors.Is(rmErr, ErrIngestCleanup) || !errors.Is(rmErr, ErrIngestCanceled) {
+	rmErr := libfs.RemoveResidual(target, cause)
+	if !errors.Is(rmErr, libfs.ErrIngestCleanup) || !errors.Is(rmErr, ErrIngestCanceled) {
 		t.Fatalf("removeResidual 必须同时保留 ErrIngestCleanup 与原始取消错误链，实际: %v", rmErr)
 	}
 
@@ -1009,7 +1013,7 @@ func TestP1RealCleanupFailurePreservesErrIngestCleanupChain(t *testing.T) {
 	})
 	_ = batch
 	res := <-runner.ch
-	if !errors.Is(res.err, ErrIngestCleanup) || !errors.Is(res.err, ErrIngestCanceled) {
+	if !errors.Is(res.err, libfs.ErrIngestCleanup) || !errors.Is(res.err, ErrIngestCanceled) {
 		t.Fatalf("workWith 过期清理失败必须同时保留 ErrIngestCleanup 与 ErrIngestCanceled 错误链，实际: %v", res.err)
 	}
 }

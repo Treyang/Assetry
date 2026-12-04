@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/libfs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -144,8 +145,8 @@ func TestS2UndoRefusesRestoreWhenParentEscapes(t *testing.T) {
 func TestS2CleanTmpDirRefusesSymlink(t *testing.T) {
 	t.Run("tmp 本身是符号链接", func(t *testing.T) {
 		root := t.TempDir()
-		loc := NewLibraryLocation(root)
-		if err := PrepareLibraryStructure(loc); err != nil {
+		loc := libfs.NewLibraryLocation(root)
+		if err := libfs.PrepareLibraryStructure(loc); err != nil {
 			t.Fatal(err)
 		}
 		outsideDir := t.TempDir()
@@ -159,7 +160,7 @@ func TestS2CleanTmpDirRefusesSymlink(t *testing.T) {
 		if err := os.Symlink(outsideDir, loc.TmpDirPath()); err != nil {
 			t.Fatal(err)
 		}
-		if err := CleanTmpDir(loc); err == nil {
+		if err := libfs.CleanTmpDir(loc); err == nil {
 			t.Fatal("tmp 是符号链接时必须拒绝清理")
 		}
 		if _, err := os.Stat(sentinel); err != nil {
@@ -169,8 +170,8 @@ func TestS2CleanTmpDirRefusesSymlink(t *testing.T) {
 
 	t.Run("tmp 父目录是符号链接", func(t *testing.T) {
 		root := t.TempDir()
-		loc := NewLibraryLocation(root)
-		if err := PrepareLibraryStructure(loc); err != nil {
+		loc := libfs.NewLibraryLocation(root)
+		if err := libfs.PrepareLibraryStructure(loc); err != nil {
 			t.Fatal(err)
 		}
 		outsideMeta := t.TempDir()
@@ -188,7 +189,7 @@ func TestS2CleanTmpDirRefusesSymlink(t *testing.T) {
 		if err := os.Symlink(outsideMeta, loc.MetaDirPath()); err != nil {
 			t.Fatal(err)
 		}
-		if err := CleanTmpDir(loc); err == nil {
+		if err := libfs.CleanTmpDir(loc); err == nil {
 			t.Fatal("tmp 真实路径在库外时必须拒绝清理")
 		}
 		if _, err := os.Stat(sentinel); err != nil {

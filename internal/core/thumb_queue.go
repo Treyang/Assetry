@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"assetry/internal/core/ocrhelper"
 	"bytes"
@@ -72,17 +73,17 @@ func (s *LibraryStore) thumbItemAbsolutePath(item model.AssetItem) string {
 }
 
 // thumbStagingPath 返回 Helper 输出用的中转路径：<库>/.assetry/thumbs/<id>.jpg.tmp。
-func thumbStagingPath(loc LibraryLocation, id string) string {
+func thumbStagingPath(loc libfs.LibraryLocation, id string) string {
 	return filepath.Join(loc.ThumbsDirPath(), id+".jpg.tmp")
 }
 
 // thumbFinalPath 返回缩略图正式落位路径：<库>/.assetry/thumbs/<id>.jpg。
-func thumbFinalPath(loc LibraryLocation, id string) string {
+func thumbFinalPath(loc libfs.LibraryLocation, id string) string {
 	return filepath.Join(loc.ThumbsDirPath(), id+".jpg")
 }
 
 // thumbDisplayPath 返回条目应当展示的缩略图路径：只有 ready 且条目在适用范围内才给路径。
-func thumbDisplayPath(loc *LibraryLocation, item model.AssetItem, status model.OCRStatusKind) string {
+func thumbDisplayPath(loc *libfs.LibraryLocation, item model.AssetItem, status model.OCRStatusKind) string {
 	if loc == nil || status != model.OCRStatusReady || !thumbApplicable(item) {
 		return ""
 	}
@@ -161,7 +162,7 @@ ORDER BY created_at ASC, id ASC LIMIT 1`,
 // 每次领取都分配一个全新的版本号：它同时充当「这次领取的令牌」，
 // 旧任务的结果回传时版本必然不等，不会被当成当前任务的结果。
 // 用严格单调递增的计数器而不是 updated_at 毫秒：同一毫秒内的多次内容变化用毫秒无法区分。
-func (s *LibraryStore) claimThumbJob(item model.AssetItem, loc LibraryLocation, job ThumbJob) (ThumbJob, bool, error) {
+func (s *LibraryStore) claimThumbJob(item model.AssetItem, loc libfs.LibraryLocation, job ThumbJob) (ThumbJob, bool, error) {
 	if err := s.setItemThumbStatus(item.ID, model.OCRStatusProcessing); err != nil {
 		return ThumbJob{}, false, fmt.Errorf("标记条目 %s 为缩略图生成中失败: %w", item.ID, err)
 	}
@@ -525,7 +526,7 @@ func writeThumbBytesAtomically(path string, data []byte) error {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("提交封面图失败: %w", err)
 	}
-	syncDirBestEffort(dir)
+	libfs.SyncDirBestEffort(dir)
 	return nil
 }
 

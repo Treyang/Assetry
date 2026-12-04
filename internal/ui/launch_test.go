@@ -9,6 +9,7 @@ import (
 
 	"assetry/internal/core"
 	"assetry/internal/core/appconfig"
+	"assetry/internal/core/libfs"
 )
 
 // newLaunchTestController 创建只含 store/view 的控制器，不依赖真实窗口。
@@ -37,7 +38,7 @@ func writeLaunchPointer(t *testing.T, path, root string) {
 // TestRestoreLastLibraryOnLaunchMounted 验证启动恢复成功时直接进主窗。
 func TestRestoreLastLibraryOnLaunchMounted(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "lib")
-	if err := core.PrepareLibraryStructure(core.NewLibraryLocation(root)); err != nil {
+	if err := libfs.PrepareLibraryStructure(libfs.NewLibraryLocation(root)); err != nil {
 		t.Fatal(err)
 	}
 	pointer := filepath.Join(t.TempDir(), "config", "assetry", "last-library.json")
@@ -85,7 +86,7 @@ func TestRestoreLastLibraryOnLaunchNotLibraryKeepsOnboarding(t *testing.T) {
 	if !strings.Contains(ctrl.store.OnboardingErrorMessage, "未找到 assetry 索引") {
 		t.Fatalf("应提示未找到索引: got %q", ctrl.store.OnboardingErrorMessage)
 	}
-	if _, err := os.Stat(filepath.Join(root, core.MetaDirName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, libfs.MetaDirName)); !os.IsNotExist(err) {
 		t.Fatalf("绝不自动建库: %v", err)
 	}
 }
@@ -116,7 +117,7 @@ func TestRescanLibraryReconnectsAfterOfflineLaunch(t *testing.T) {
 	}
 
 	// 2) 插回外接盘（库结构还在）：重新检测应重新挂载并恢复在线。
-	if err := core.PrepareLibraryStructure(core.NewLibraryLocation(root)); err != nil {
+	if err := libfs.PrepareLibraryStructure(libfs.NewLibraryLocation(root)); err != nil {
 		t.Fatalf("模拟插回磁盘失败: %v", err)
 	}
 	ctrl.rescanLibrary()
@@ -138,7 +139,7 @@ func TestRescanLibraryReconnectsAfterOfflineLaunch(t *testing.T) {
 // TestForceOnboardingSkipsRestoreAndPreservesPointer 验证 --onboarding 跳过恢复且不删除指针文件。
 func TestForceOnboardingSkipsRestoreAndPreservesPointer(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "lib")
-	if err := core.PrepareLibraryStructure(core.NewLibraryLocation(root)); err != nil {
+	if err := libfs.PrepareLibraryStructure(libfs.NewLibraryLocation(root)); err != nil {
 		t.Fatal(err)
 	}
 	pointer := filepath.Join(t.TempDir(), "config", "assetry", "last-library.json")

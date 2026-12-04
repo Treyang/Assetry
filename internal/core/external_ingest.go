@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
@@ -180,18 +181,18 @@ func (s *LibraryStore) storeExternalImage(in externalImageWrite) (model.AssetIte
 	loc := *s.CurrentLocation
 	rawName := sanitizeExternalFileName(in.FileName, in.Ext)
 	tmpPath := filepath.Join(loc.TmpDirPath(), fmt.Sprintf("bridge-%d-%d.tmp", s.nowFn().UnixNano(), externalTempSeq.Add(1)))
-	if err := writeBytesToTemp(in.Bytes, tmpPath); err != nil {
+	if err := libfs.WriteBytesToTemp(in.Bytes, tmpPath); err != nil {
 		return model.AssetItem{}, fmt.Errorf("写入暂存图片失败: %w", err)
 	}
-	targetName, err := placeStagedFile(loc, tmpPath, rawName)
+	targetName, err := libfs.PlaceStagedFile(loc, tmpPath, rawName)
 	if err != nil {
-		return model.AssetItem{}, removeResidual(tmpPath, fmt.Errorf("提交入库图片失败: %w", err))
+		return model.AssetItem{}, libfs.RemoveResidual(tmpPath, fmt.Errorf("提交入库图片失败: %w", err))
 	}
 	targetPath := filepath.Join(loc.FilesDirPath(), targetName)
 
 	info, err := os.Stat(targetPath)
 	if err != nil {
-		return model.AssetItem{}, removeResidual(targetPath, fmt.Errorf("读取刚写入的图片失败: %w", err))
+		return model.AssetItem{}, libfs.RemoveResidual(targetPath, fmt.Errorf("读取刚写入的图片失败: %w", err))
 	}
 	title := cleanExternalTitle(in.Title)
 	if title == "" {
@@ -199,7 +200,7 @@ func (s *LibraryStore) storeExternalImage(in externalImageWrite) (model.AssetIte
 	}
 	item, err := s.buildFileItemForDB(targetPath, targetName, in.Ext, model.AssetKindImage, title, info)
 	if err != nil {
-		return model.AssetItem{}, removeResidual(targetPath, err)
+		return model.AssetItem{}, libfs.RemoveResidual(targetPath, err)
 	}
 	if in.Note != "" {
 		item.Note = in.Note
@@ -209,7 +210,7 @@ func (s *LibraryStore) storeExternalImage(in externalImageWrite) (model.AssetIte
 	}
 	item.SourceURL = in.URLColumn
 	sum := sha256.Sum256(in.Bytes)
-	rec := itemRecordFor(item, "managed", filepath.ToSlash(filepath.Join(FilesDirName, targetName)), title, in.Ext, info, "", in.URLColumn, "")
+	rec := itemRecordFor(item, "managed", filepath.ToSlash(filepath.Join(libfs.FilesDirName, targetName)), title, in.Ext, info, "", in.URLColumn, "")
 	rec.sha256 = hex.EncodeToString(sum[:])
 
 	meta := in.Meta
@@ -219,11 +220,11 @@ func (s *LibraryStore) storeExternalImage(in externalImageWrite) (model.AssetIte
 	meta["filename"] = targetName
 	metaJSON, err := encodeExternalMeta(meta)
 	if err != nil {
-		return model.AssetItem{}, removeResidual(targetPath, err)
+		return model.AssetItem{}, libfs.RemoveResidual(targetPath, err)
 	}
 	saved, err := s.insertExternalRecord(rec, in.Source, in.ExternalID, metaJSON)
 	if err != nil {
-		return model.AssetItem{}, removeResidual(targetPath, err)
+		return model.AssetItem{}, libfs.RemoveResidual(targetPath, err)
 	}
 	return saved, nil
 }
