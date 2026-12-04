@@ -107,6 +107,31 @@ type AppController struct {
 	settingsWin       *mygo.Window
 	isSettingsWinOpen bool
 	quitting          bool
+	quittingAtomic    atomic.Bool
+	quitMu            sync.Mutex
+	quitCh            chan struct{}
+	quitChClosed      bool
+	quitConfirmed     bool
+	quitPromptOpen    bool
+	confirmQuitFn     func(inFlight int) bool
+	appQuitFn         func()
+
+	// 本地异步收容批次与 300ms 延迟提示状态（主线程读写；Fn 字段仅供单测注入替身）
+	activeIngests       map[uint64]*activeIngestBatch
+	ingestSeq           uint64
+	ingestBusyTimerStop func()
+	ingestBusyGen       uint64
+	ingestTimerFn       func(d time.Duration, fn func()) (stop func())
+	ingestDispatch      func(func())
+	ingestRunJobFn      func(job *core.IngestJob) (*core.PreparedIngest, error)
+	ingestDiscardFn     func(p *core.PreparedIngest) error
+	ingestBeginFilesFn  func(paths []string, fromNotch bool) (*core.IngestBatch, []*core.IngestJob, error)
+	ingestBeginImgFn    func(data []byte, ext string, fromNotch bool) (*core.IngestBatch, *core.IngestJob, error)
+	ingestCommitFn      func(ctx context.Context, p *core.PreparedIngest) (core.AssetItem, core.CommitOutcome, error)
+	ingestInFlightFn    func() int
+	ingestCancelAllFn   func()
+	ingestWaitCleanupFn func(timeout time.Duration) int
+	ingestStoreCloseFn  func()
 
 	// 界面偏好（本地账户、外观、快捷栏），仅落用户配置目录，绝不写入资产库
 	prefsMu                 sync.Mutex
@@ -307,13 +332,8 @@ func Run(opts LaunchOptions) error {
 
 	// 遵循已拍板 2B：关闭所有主窗口后不退出应用，保持 Dock 图标且顶部刘海持续常驻
 	mygo.App.OnWindowAllClosed(func() {})
-	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
-		ctrl.quitting = true
-		// 同步刷盘最后 300ms 内的去抖界面偏好修改，防止退出丢失
-		ctrl.flushPreferences()
-		// 先关本地桥接：待确认的配对按拒绝处理，绝不在库连接关闭后还接请求
-		ctrl.stopBridgeServer()
-		ctrl.store.Close() // 退出前执行 WAL checkpoint 并关闭数据库连接
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		ctrl.handleBeforeQuit(e)
 	})
 
 	// 点击 Dock 图标时重新拉起主窗口（未绑库时呼出路径引导窗）
@@ -498,6 +518,8 @@ func (a *AppController) showOnboardingWindow() {
 }
 
 func (a *AppController) openOnboardingWindow() {
+	a.cancelAllActiveAndStoreIngest()
+	a.resetIngestBusyUI()
 	a.ocrGeneration++
 	a.thumbGeneration++
 	a.aiSummaryGeneration++
@@ -587,6 +609,10 @@ func (a *AppController) afterIngest(item *core.AssetItem, fromNotch bool) {
 	a.ensurePrefs()
 	if a.view.AnomalyMode == AnomalyEmptyLibrary {
 		a.view.AnomalyMode = AnomalyNone
+	}
+	// 刘海整理小条正在输入标签或备注时，后台后续完成的收容不抢夺输入焦点，仅随重绘更新最近收容架。
+	if fromNotch && a.view.NotchState.Kind == NotchOrganizeToast && a.organizeEditor != organizeEditorNone {
+		return
 	}
 	showOrganize := fromNotch && a.prefs.Notch.ShowOrganizeHint
 	a.view.AfterIngest(*item, showOrganize)
@@ -1215,14 +1241,7 @@ func (a *AppController) importFilesAsync(fromNotch bool) {
 		}
 		if target != nil {
 			target.Update(func() {
-				created := a.store.IngestFiles(paths, fromNotch)
-				if len(created) > 0 {
-					a.afterIngest(&created[0], fromNotch)
-				}
-				a.syncNotchWindowBounds()
-				a.invalidateAll()
-				a.pumpOCR()
-				a.pumpThumb()
+				a.ingestFilesFromDialog(paths, fromNotch)
 			})
 		}
 	}()
@@ -1256,65 +1275,46 @@ func (a *AppController) revealCurrentLibraryInFinder() {
 }
 
 func (a *AppController) pasteClipboardIntoLibrary(fromNotch bool) {
-	var payload core.ClipboardPayload
-
 	if paths, err := mygo.Clipboard.ReadFiles(); err == nil && len(paths) > 0 {
-		payload.FilePaths = paths
-	} else if pngBytes, err := mygo.Clipboard.ReadFormat(transfer.PNG); err == nil && len(pngBytes) > 0 {
-		// 截图以原始字节直接进库，不落系统临时目录（S2 约定）
-		payload.ImageBytes = pngBytes
-		payload.ImageExt = ".png"
-	} else if b, err := mygo.Clipboard.ReadFormat(transfer.Text); err == nil && len(b) > 0 {
-		payload.Text = string(b)
-	} else if urls, err := mygo.Clipboard.Read(transfer.URIList); err == nil {
-		if uList, uErr := urls.URLs(); uErr == nil && len(uList) > 0 {
-			payload.Text = uList[0]
+		a.startFileIngest(paths, fromNotch)
+		return
+	}
+	if pngBytes, err := mygo.Clipboard.ReadFormat(transfer.PNG); err == nil && len(pngBytes) > 0 {
+		// 截图以原始字节经后台异步写盘进库，不落系统临时目录（S2 + P1 约定）
+		a.startImageBytesIngest(pngBytes, ".png", fromNotch)
+		return
+	}
+	if b, err := mygo.Clipboard.ReadFormat(transfer.Text); err == nil && strings.TrimSpace(string(b)) != "" {
+		a.ingestTextAndRefresh(string(b), fromNotch)
+		return
+	}
+	if urls, err := mygo.Clipboard.Read(transfer.URIList); err == nil {
+		if uList, uErr := urls.URLs(); uErr == nil && len(uList) > 0 && strings.TrimSpace(uList[0]) != "" {
+			a.ingestTextAndRefresh(uList[0], fromNotch)
+			return
 		}
 	}
-
-	a.afterIngest(a.store.IngestClipboard(payload, fromNotch), fromNotch)
-	a.syncNotchWindowBounds()
-	a.invalidateAll()
-	a.pumpOCR()
-	a.pumpThumb()
-	a.pumpAISummary()
+	a.reportIngestNotice("剪贴板里现在没有可收容的图片、文字或链接", fromNotch)
 }
 
 func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
 	if paths, err := drop.Data.Files(); err == nil && len(paths) > 0 {
-		created := a.store.IngestFiles(paths, fromNotch)
-		if len(created) > 0 {
-			a.afterIngest(&created[0], fromNotch)
-		}
-		a.syncNotchWindowBounds()
-		a.invalidateAll()
-		a.pumpOCR()
-		a.pumpThumb()
-		a.pumpAISummary()
+		a.exitNotchDropToExpandedIfNeeded(fromNotch)
+		a.startFileIngest(paths, fromNotch)
 		return
 	}
-	// 浏览器拖入的图片只有字节、没有本地路径：直接以字节入库
+	// 浏览器拖入的图片只有字节、没有本地路径：以原始字节走异步写盘入库
 	if pngBytes, err := drop.Data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 {
-		a.afterIngest(a.store.IngestImageBytes(pngBytes, ".png", fromNotch), fromNotch)
-		a.syncNotchWindowBounds()
-		a.invalidateAll()
-		a.pumpOCR()
-		a.pumpThumb()
-		a.pumpAISummary()
+		a.exitNotchDropToExpandedIfNeeded(fromNotch)
+		a.startImageBytesIngest(pngBytes, ".png", fromNotch)
 		return
 	}
 	if urls, err := drop.Data.URLs(); err == nil && len(urls) > 0 {
-		a.afterIngest(a.store.IngestTextOrURL(urls[0], fromNotch), fromNotch)
-		a.syncNotchWindowBounds()
-		a.invalidateAll()
-		a.pumpAISummary()
+		a.ingestTextAndRefresh(urls[0], fromNotch)
 		return
 	}
 	if b, err := drop.Data.Read(transfer.Text); err == nil && strings.TrimSpace(string(b)) != "" {
-		a.afterIngest(a.store.IngestTextOrURL(string(b), fromNotch), fromNotch)
-		a.syncNotchWindowBounds()
-		a.invalidateAll()
-		a.pumpAISummary()
+		a.ingestTextAndRefresh(string(b), fromNotch)
 		return
 	}
 	if fromNotch {

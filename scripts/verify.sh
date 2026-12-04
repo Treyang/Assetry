@@ -136,3 +136,15 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 node --version
 node --test test/extension/
+
+echo "==> [守卫] internal/ui 异步收容守卫（非测试代码禁调同步文件收容接口）"
+# 013 P1：UI 非测试代码必须改用 BeginFileIngest / BeginImageBytesIngest 异步收容，
+# 禁止直接调用同步文件/图片/剪贴板收容入口（IngestFiles / IngestImageBytes / IngestClipboard）。
+UI_SYNC_INGEST_PATTERN='\.IngestFiles\(|\.IngestImageBytes\(|\.IngestClipboard\('
+UI_SYNC_INGEST_HITS="$(grep -rnE --include='*.go' --exclude='*_test.go' "$UI_SYNC_INGEST_PATTERN" internal/ui || true)"
+if [[ -n "$UI_SYNC_INGEST_HITS" ]]; then
+    echo "internal/ui 非测试代码出现禁用的同步文件收容调用（应改用 BeginFileIngest / BeginImageBytesIngest）："
+    echo "$UI_SYNC_INGEST_HITS"
+    exit 1
+fi
+echo "守卫通过：internal/ui 非测试代码不含同步文件收容调用"

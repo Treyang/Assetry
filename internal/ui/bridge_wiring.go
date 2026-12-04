@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -13,6 +14,19 @@ import (
 	"github.com/egoist/mygo"
 )
 
+// bridgeIngestHooks 仅供单测注入两段式桥接替身，生产环境恒为 nil 并直连 core 契约函数。
+type bridgeIngestHooks struct {
+	ingestClipContext  func(ctx context.Context, in core.ExternalClipInput) (core.AssetItem, error)
+	beginImageTicket   func(ctx context.Context) (*core.IngestTicket, error)
+	prepareImage       func(ctx context.Context, ticket *core.IngestTicket, in core.ExternalClipInput) (*core.PreparedIngest, error)
+	commitImage        func(ctx context.Context, prep *core.PreparedIngest) (core.AssetItem, error)
+	discardPrepared    func(prep *core.PreparedIngest) error
+	lookupExternal     func(ctx context.Context, source string, externalIDs []string) (map[string]core.ExternalExistingState, error)
+	prepareSyncImage   func(ctx context.Context, ticket *core.IngestTicket, item core.ExternalSyncItem) (*core.PreparedIngest, error)
+	syncOneBookmark    func(ctx context.Context, batch core.ExternalSyncBatch, item core.ExternalSyncItem, prep *core.PreparedIngest) (string, error)
+	onAfterBridgeWrite func()
+}
+
 // bridgeState 汇总浏览器扩展本地桥接的运行期状态（只在主线程读写）。
 type bridgeState struct {
 	// server 为 nil 表示桥接未启动（端口被占用、凭证文件损坏或测试环境）。
@@ -24,6 +38,8 @@ type bridgeState struct {
 	// dispatchDelay 仅单测使用：闭包已开始执行后额外等待一段时间，
 	// 用来验证「闭包已开始执行时 handler 等它跑完，不中途报 500」。
 	dispatchDelay time.Duration
+	// ingestHooks 仅供单测注入 B7/B8 两段式钩子，生产为 nil。
+	ingestHooks *bridgeIngestHooks
 	// pairingPath / port 供测试注入；生产由 DefaultPairingPath 与环境变量解析。
 	pairingPath string
 	port        int
@@ -145,7 +161,7 @@ func (a *AppController) runBridgeOnMain(fn func()) bool {
 		a.bridge.dispatch(fn)
 		return true
 	}
-	if a.quitting {
+	if a.quittingAtomic.Load() {
 		return false
 	}
 	ran := false
@@ -175,7 +191,7 @@ func (a *AppController) runBridgeOnMainCall(call *bridge.Call, fn func()) bool {
 		a.bridge.dispatch(guarded)
 		return true
 	}
-	if a.quitting {
+	if a.quittingAtomic.Load() {
 		return false
 	}
 	ran := false
@@ -184,6 +200,110 @@ func (a *AppController) runBridgeOnMainCall(call *bridge.Call, fn func()) bool {
 		guarded()
 	})
 	return ran
+}
+
+// runBridgeOnMainReadOnly 在主线程执行阶段 0 只读查询/取票，不调用 call.Guard（绝不提前置 started=true），
+// 避免外层在后续 PhaseStorage 阶段因 started=true 无法在超时时取消。
+// 开始前检查 call.Canceled() 与 ctx.Err()，若在排队等待期间 ctx 结束则立即返回。
+func (a *AppController) runBridgeOnMainReadOnly(ctx context.Context, call *bridge.Call, fn func() error) error {
+	if fn == nil {
+		return nil
+	}
+	if call != nil && call.Canceled() {
+		return bridge.Errorf(500, "main_thread_timeout", "主线程处理超时，本次未写入，可重试")
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if a.bridge.dispatch == nil && a.quittingAtomic.Load() {
+		return bridge.Errorf(500, "main_thread_unavailable", "assetry 主线程尚未就绪，本次未写入，可重试")
+	}
+
+	delay := a.bridge.dispatchDelay
+	ch := make(chan error, 1)
+	go func() {
+		var runErr error
+		ok := a.runBridgeOnMain(func() {
+			if call != nil && call.Canceled() {
+				runErr = bridge.Errorf(500, "main_thread_timeout", "主线程处理超时，本次未写入，可重试")
+				return
+			}
+			if ctx != nil && ctx.Err() != nil {
+				runErr = ctx.Err()
+				return
+			}
+			if delay > 0 {
+				time.Sleep(delay)
+			}
+			if (call != nil && call.Canceled()) || (ctx != nil && ctx.Err() != nil) {
+				if ctx != nil && ctx.Err() != nil {
+					runErr = ctx.Err()
+				} else {
+					runErr = bridge.Errorf(500, "main_thread_timeout", "主线程处理超时，本次未写入，可重试")
+				}
+				return
+			}
+			runErr = fn()
+		})
+		if !ok {
+			ch <- bridge.Errorf(500, "main_thread_unavailable", "assetry 主线程尚未就绪，本次未写入，可重试")
+			return
+		}
+		ch <- runErr
+	}()
+
+	if ctx == nil {
+		return <-ch
+	}
+	select {
+	case err := <-ch:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// runOnMainWithin 在给定 timeout 内把 fn 经 call.Guard 投递到主线程执行：
+//   - 到点尚未开始执行：call.Cancel() 成功撤销，立即返回超时错误（保证零写入）；
+//   - 已经开始执行：等待其跑完返回真实结果，避免「已写入却报超时」。
+func (a *AppController) runOnMainWithin(call *bridge.Call, timeout time.Duration, fn func()) error {
+	if fn == nil {
+		return nil
+	}
+	if call == nil {
+		call = bridge.NewCall()
+	}
+	if timeout <= 0 {
+		call.Cancel()
+		return bridge.Errorf(500, "main_thread_timeout", "桌面端处理超时，本次未写入，下次同步会重试")
+	}
+
+	done := make(chan bool, 1)
+	go func() {
+		done <- a.runBridgeOnMainCall(call, fn)
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case ok := <-done:
+		if !ok {
+			return bridge.Errorf(500, "main_thread_unavailable", "assetry 主线程尚未就绪，本次未写入，可重试")
+		}
+		if call.Canceled() && !call.Started() {
+			return bridge.Errorf(500, "main_thread_timeout", "桌面端处理超时，本次未写入，下次同步会重试")
+		}
+		return nil
+	case <-timer.C:
+		if call.Cancel() {
+			return bridge.Errorf(500, "main_thread_timeout", "桌面端处理超时，本次未写入，下次同步会重试")
+		}
+		ok := <-done
+		if !ok {
+			return bridge.Errorf(500, "main_thread_unavailable", "assetry 主线程尚未就绪，本次未写入，可重试")
+		}
+		return nil
+	}
 }
 
 // runBridgeOnMainErr 是 runBridgeOnMainCall 的带错误版本：主线程不可用时返回 500。
@@ -257,10 +377,38 @@ func (a *AppController) resolveBridgePairing(approved bool) {
 
 // refreshAfterBridgeWrite 让桥接写入的条目立刻出现在界面并进入 OCR / 缩略图 / AI 标题队列（主线程）。
 func (a *AppController) refreshAfterBridgeWrite() {
+	if a.bridge.ingestHooks != nil && a.bridge.ingestHooks.onAfterBridgeWrite != nil {
+		a.bridge.ingestHooks.onAfterBridgeWrite()
+	}
 	a.invalidateAll()
 	a.pumpOCR()
 	a.pumpThumb()
 	a.pumpAISummary()
+}
+
+// refreshAfterBridgeWriteAsync 在批处理结束后异步切回主线程合并刷新界面一次。
+func (a *AppController) refreshAfterBridgeWriteAsync() {
+	if a.mainWin != nil {
+		a.mainWin.Update(func() {
+			a.refreshAfterBridgeWrite()
+		})
+		return
+	}
+	if a.ingestDispatch != nil {
+		a.ingestDispatch(func() {
+			a.refreshAfterBridgeWrite()
+		})
+		return
+	}
+	if a.bridge.dispatch != nil {
+		a.bridge.dispatch(func() {
+			a.refreshAfterBridgeWrite()
+		})
+		return
+	}
+	if !a.quittingAtomic.Load() {
+		a.refreshAfterBridgeWrite()
+	}
 }
 
 // bridgeBackend 把桥接调用包装成「主线程闭包」，HTTP handler 不直接碰 SQLite。
@@ -283,31 +431,187 @@ func (b *bridgeBackend) LibraryStatus(call *bridge.Call) (bridge.StatusPayload, 
 	return payload, err
 }
 
-// Clip 收容一条浏览器剪藏。
+func (b *bridgeBackend) ingestExternalClipContext(ctx context.Context, in core.ExternalClipInput) (core.AssetItem, error) {
+	if h := b.ctrl.bridge.ingestHooks; h != nil && h.ingestClipContext != nil {
+		return h.ingestClipContext(ctx, in)
+	}
+	return b.ctrl.store.IngestExternalClipContext(ctx, in)
+}
+
+func (b *bridgeBackend) beginExternalImageTicket(ctx context.Context) (*core.IngestTicket, error) {
+	if h := b.ctrl.bridge.ingestHooks; h != nil && h.beginImageTicket != nil {
+		return h.beginImageTicket(ctx)
+	}
+	return b.ctrl.store.BeginExternalImageTicket(ctx)
+}
+
+func (b *bridgeBackend) prepareExternalImage(ctx context.Context, ticket *core.IngestTicket, in core.ExternalClipInput) (*core.PreparedIngest, error) {
+	if h := b.ctrl.bridge.ingestHooks; h != nil && h.prepareImage != nil {
+		return h.prepareImage(ctx, ticket, in)
+	}
+	return core.PrepareExternalImage(ctx, ticket, in)
+}
+
+func (b *bridgeBackend) commitExternalImage(ctx context.Context, prep *core.PreparedIngest) (core.AssetItem, error) {
+	if h := b.ctrl.bridge.ingestHooks; h != nil && h.commitImage != nil {
+		return h.commitImage(ctx, prep)
+	}
+	return b.ctrl.store.CommitExternalImage(ctx, prep)
+}
+
+func (b *bridgeBackend) discardPreparedIngest(prep *core.PreparedIngest) error {
+	if prep == nil {
+		return nil
+	}
+	if h := b.ctrl.bridge.ingestHooks; h != nil && h.discardPrepared != nil {
+		return h.discardPrepared(prep)
+	}
+	return core.DiscardPreparedIngest(prep)
+}
+
+func (b *bridgeBackend) lookupExternalRecords(ctx context.Context, source string, externalIDs []string) (map[string]core.ExternalExistingState, error) {
+	if h := b.ctrl.bridge.ingestHooks; h != nil && h.lookupExternal != nil {
+		return h.lookupExternal(ctx, source, externalIDs)
+	}
+	return b.ctrl.store.LookupExternalRecords(ctx, source, externalIDs)
+}
+
+func (b *bridgeBackend) prepareExternalSyncImage(ctx context.Context, ticket *core.IngestTicket, item core.ExternalSyncItem) (*core.PreparedIngest, error) {
+	if h := b.ctrl.bridge.ingestHooks; h != nil && h.prepareSyncImage != nil {
+		return h.prepareSyncImage(ctx, ticket, item)
+	}
+	return core.PrepareExternalSyncImage(ctx, ticket, item)
+}
+
+func (b *bridgeBackend) syncOneExternalXBookmark(ctx context.Context, batch core.ExternalSyncBatch, item core.ExternalSyncItem, prep *core.PreparedIngest) (string, error) {
+	if h := b.ctrl.bridge.ingestHooks; h != nil && h.syncOneBookmark != nil {
+		return h.syncOneBookmark(ctx, batch, item, prep)
+	}
+	return b.ctrl.store.SyncOneExternalXBookmark(ctx, batch, item, prep)
+}
+
+// Clip 收容一条浏览器剪藏：
+//   - link / note 只写 SQLite，直接经主线程 IngestExternalClipContext 限期写入；
+//   - image 走 B8 三段式：主线程只读取票 → handler 协程 PhaseStorage 写盘准备 → 主线程极短提交，
+//     超时或提交失败由 handler 协程调用 DiscardPreparedIngest 清理磁盘残留。
 func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string, error) {
-	var itemID string
-	err := b.ctrl.runBridgeOnMainErr(call, func() error {
+	reqCtx := req.Ctx
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	in := core.ExternalClipInput{
+		Kind:       req.Kind,
+		URL:        req.URL,
+		SourceURL:  req.SourceURL,
+		Title:      req.Title,
+		Note:       req.Note,
+		Body:       req.Body,
+		FileName:   req.FileName,
+		ImageBytes: req.ImageBytes,
+	}
+
+	if !strings.EqualFold(strings.TrimSpace(req.Kind), "image") {
+		var itemID string
+		err := b.ctrl.runBridgeOnMainErr(call, func() error {
+			if b.ctrl.store == nil {
+				return bridge.Errorf(409, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
+			}
+			item, err := b.ingestExternalClipContext(reqCtx, in)
+			if err != nil {
+				return bridgeErrorFromCore(err)
+			}
+			itemID = item.ID
+			b.ctrl.refreshAfterBridgeWrite()
+			return nil
+		})
+		return itemID, err
+	}
+
+	// 阶段 0：主线程只读取票（不调用 call.Guard，不占 started，避免后续写盘阶段超时不可撤销）。
+	var ticket *core.IngestTicket
+	if err := b.ctrl.runBridgeOnMainReadOnly(reqCtx, call, func() error {
 		if b.ctrl.store == nil {
 			return bridge.Errorf(409, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
 		}
-		item, err := b.ctrl.store.IngestExternalClip(core.ExternalClipInput{
-			Kind:       req.Kind,
-			URL:        req.URL,
-			SourceURL:  req.SourceURL,
-			Title:      req.Title,
-			Note:       req.Note,
-			Body:       req.Body,
-			FileName:   req.FileName,
-			ImageBytes: req.ImageBytes,
+		t, tErr := b.beginExternalImageTicket(reqCtx)
+		if tErr != nil {
+			return bridgeErrorFromCore(tErr)
+		}
+		ticket = t
+		return nil
+	}); err != nil {
+		return "", bridgeErrorFromContext(err, call)
+	}
+
+	// 兼容前后端并行开发期间 ingest_contracts.go 占位骨架返回 (nil, nil) 的场景；
+	// 真实后端合入后 BeginExternalImageTicket 必返回非 nil ticket 或 error，此分支不会触发。
+	if ticket == nil {
+		if b.ctrl.bridge.ingestHooks != nil {
+			return "", bridge.Errorf(500, "internal_error", "获取图片收容票据失败，本次未写入，可重试")
+		}
+		var itemID string
+		err := b.ctrl.runBridgeOnMainErr(call, func() error {
+			if b.ctrl.store == nil {
+				return bridge.Errorf(409, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
+			}
+			item, err := b.ctrl.store.IngestExternalClip(in)
+			if err != nil {
+				return bridgeErrorFromCore(err)
+			}
+			itemID = item.ID
+			b.ctrl.refreshAfterBridgeWrite()
+			return nil
 		})
+		return itemID, err
+	}
+
+	// 阶段 1：当前 HTTP handler 协程执行写盘准备（切到 PhaseStorage，超时返回 storage_write_timeout）。
+	call.SetPhase(bridge.PhaseStorage)
+	prep, err := b.prepareExternalImage(reqCtx, ticket, in)
+	if err != nil {
+		if prep != nil {
+			_ = b.discardPreparedIngest(prep)
+		}
+		return "", bridgeErrorFromStorage(err, call)
+	}
+	if call.Canceled() || reqCtx.Err() != nil {
+		_ = b.discardPreparedIngest(prep)
+		return "", bridgeErrorFromStorage(reqCtx.Err(), call)
+	}
+
+	// 阶段 2：切回主线程提交 SQLite 元数据；若超时取消或提交失败，由当前协程清理落位副本。
+	call.SetPhase(bridge.PhaseMainThread)
+	var (
+		itemID    string
+		commitErr error
+		committed bool
+	)
+	ok := b.ctrl.runBridgeOnMainCall(call, func() {
+		if b.ctrl.store == nil {
+			commitErr = bridge.Errorf(409, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
+			return
+		}
+		item, err := b.commitExternalImage(reqCtx, prep)
 		if err != nil {
-			return bridgeErrorFromCore(err)
+			commitErr = bridgeErrorFromCore(err)
+			return
 		}
 		itemID = item.ID
+		committed = true
 		b.ctrl.refreshAfterBridgeWrite()
-		return nil
 	})
-	return itemID, err
+	if !ok {
+		_ = b.discardPreparedIngest(prep)
+		return "", bridge.Errorf(500, "main_thread_unavailable", "assetry 主线程尚未就绪，本次未写入，可重试")
+	}
+	if !committed {
+		_ = b.discardPreparedIngest(prep)
+		if commitErr != nil {
+			return "", commitErr
+		}
+		return "", bridge.Errorf(500, "main_thread_timeout", "主线程处理超时，本次未写入，可重试")
+	}
+	return itemID, nil
 }
 
 // ExistingTweetIDs 返回已完整归档的推文 ID。
@@ -356,16 +660,109 @@ func (b *bridgeBackend) ExistingExternalIDs(call *bridge.Call, source string, ex
 	return existing, nil
 }
 
-// SyncBookmarks 幂等写入一批 X 书签。
+const bridgeSyncDeadlineMessage = "桌面端处理超时，本次未写入，下次同步会重试"
+
+// SyncBookmarks 按 B7 两段式幂等写入一批 X 书签：
+//   - 入口先 MarkStarted，确保外层等待批次按自身截止时间（batch.Ctx）收尾；
+//   - 阶段 0 主线程只读拿取写盘票据与批量去重表；
+//   - 逐条在 handler 协程准备新图，再为每条单独建 itemCall 经 runOnMainWithin 提交；
+//   - 整批结束后若有新增或更新，异步合并刷新主界面一次。
 func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch) (bridge.SyncResult, error) {
 	result := bridge.SyncResult{Errors: []bridge.ItemError{}}
-	err := b.ctrl.runBridgeOnMainErr(call, func() error {
+	if !call.MarkStarted() {
+		return result, bridge.Errorf(500, "main_thread_timeout", "主线程处理超时，本次未写入，可重试")
+	}
+
+	coreBatch := toCoreSyncBatch(batch)
+	source := strings.TrimSpace(coreBatch.Source)
+	if source == "" {
+		source = core.ExternalSourceXBookmark
+	}
+	if source != core.ExternalSourceXBookmark {
+		return result, bridge.Errorf(400, "invalid_parameter", "不支持的同步来源: %q（只支持 x_bookmark）", batch.Source)
+	}
+	coreBatch.Source = source
+
+	batchCtx := batch.Ctx
+	if batchCtx == nil {
+		batchCtx = context.Background()
+	}
+	if batchCtx.Err() != nil {
+		appendBridgeSyncDeadlineErrors(&result, coreBatch.Items)
+		return result, nil
+	}
+
+	extIDs := make([]string, 0, len(coreBatch.Items))
+	for _, item := range coreBatch.Items {
+		if id := strings.TrimSpace(item.ExternalID); id != "" {
+			extIDs = append(extIDs, id)
+		}
+	}
+
+	// 阶段 0：主线程只读拿票与批量去重查询（不调用外层 call.Guard）。
+	var (
+		ticket      *core.IngestTicket
+		existingMap map[string]core.ExternalExistingState
+	)
+	stage0Err := b.ctrl.runBridgeOnMainReadOnly(batchCtx, nil, func() error {
 		if b.ctrl.store == nil {
 			return bridge.Errorf(409, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
 		}
-		report, err := b.ctrl.store.SyncExternalXBookmarks(toCoreSyncBatch(batch))
+		t, err := b.beginExternalImageTicket(batchCtx)
 		if err != nil {
 			return bridgeErrorFromCore(err)
+		}
+		existing, err := b.lookupExternalRecords(batchCtx, source, extIDs)
+		if err != nil {
+			return bridgeErrorFromCore(err)
+		}
+		ticket = t
+		existingMap = existing
+		return nil
+	})
+	if stage0Err != nil {
+		if errors.Is(stage0Err, context.DeadlineExceeded) || errors.Is(stage0Err, context.Canceled) || batchCtx.Err() != nil {
+			appendBridgeSyncDeadlineErrors(&result, coreBatch.Items)
+			return result, nil
+		}
+		return result, stage0Err
+	}
+	if existingMap == nil {
+		existingMap = make(map[string]core.ExternalExistingState)
+	}
+
+	// 兼容前后端并行开发期间 ingest_contracts.go 占位骨架返回 (nil, nil) 的场景；
+	// 真实后端合入后 BeginExternalImageTicket 必返回非 nil ticket 或 error，此分支不会触发。
+	if ticket == nil {
+		if b.ctrl.bridge.ingestHooks != nil {
+			return result, bridge.Errorf(500, "internal_error", "获取书签同步票据失败，本次未写入，可重试")
+		}
+		if batchCtx.Err() != nil {
+			appendBridgeSyncDeadlineErrors(&result, coreBatch.Items)
+			return result, nil
+		}
+		var (
+			report  core.ExternalSyncReport
+			syncErr error
+		)
+		itemTimeout := remainingBridgeSyncTimeout(batchCtx, bridge.DefaultCallTimeout)
+		if err := b.ctrl.runOnMainWithin(bridge.NewCall(), itemTimeout, func() {
+			if b.ctrl.store == nil {
+				syncErr = bridge.Errorf(409, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
+				return
+			}
+			r, err := b.ctrl.store.SyncExternalXBookmarks(coreBatch)
+			if err != nil {
+				syncErr = bridgeErrorFromCore(err)
+				return
+			}
+			report = r
+		}); err != nil {
+			appendBridgeSyncDeadlineErrors(&result, coreBatch.Items)
+			return result, nil
+		}
+		if syncErr != nil {
+			return result, syncErr
 		}
 		result.Inserted = report.Inserted
 		result.Updated = report.Updated
@@ -374,10 +771,214 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 		for _, itemErr := range report.Errors {
 			result.Errors = append(result.Errors, bridge.ItemError{ExternalID: itemErr.ExternalID, Message: itemErr.Message})
 		}
-		b.ctrl.refreshAfterBridgeWrite()
+		if result.Inserted > 0 || result.Updated > 0 {
+			b.ctrl.refreshAfterBridgeWriteAsync()
+		}
+		return result, nil
+	}
+
+	// 逐条处理：新图片在当前 handler 协程写盘准备，再每条独立 itemCall 提交主线程。
+	for index, item := range coreBatch.Items {
+		if batchCtx.Err() != nil {
+			appendBridgeSyncDeadlineErrors(&result, coreBatch.Items[index:])
+			break
+		}
+		if item.PrepareError != "" {
+			result.Failed++
+			result.Errors = append(result.Errors, bridge.ItemError{
+				ExternalID: item.ExternalID,
+				Message:    item.PrepareError,
+			})
+			continue
+		}
+		extID := strings.TrimSpace(item.ExternalID)
+		if extID == "" {
+			result.Failed++
+			result.Errors = append(result.Errors, bridge.ItemError{
+				ExternalID: item.ExternalID,
+				Message:    "条目缺少 external_id",
+			})
+			continue
+		}
+
+		var prep *core.PreparedIngest
+		state := existingMap[extID]
+		if !state.Exists && strings.EqualFold(strings.TrimSpace(item.Kind), "image") {
+			p, prepErr := b.prepareExternalSyncImage(batchCtx, ticket, item)
+			if prepErr != nil {
+				if p != nil {
+					_ = b.discardPreparedIngest(p)
+				}
+				msg := prepErr.Error()
+				if batchCtx.Err() != nil || errors.Is(prepErr, context.DeadlineExceeded) || errors.Is(prepErr, context.Canceled) {
+					msg = bridgeSyncDeadlineMessage
+				}
+				result.Failed++
+				result.Errors = append(result.Errors, bridge.ItemError{
+					ExternalID: item.ExternalID,
+					Message:    msg,
+				})
+				continue
+			}
+			prep = p
+		}
+
+		if batchCtx.Err() != nil {
+			if prep != nil {
+				_ = b.discardPreparedIngest(prep)
+			}
+			appendBridgeSyncDeadlineErrors(&result, coreBatch.Items[index:])
+			break
+		}
+
+		itemTimeout := remainingBridgeSyncTimeout(batchCtx, bridge.DefaultCallTimeout)
+		itemCall := bridge.NewCall()
+		var (
+			outcome   string
+			commitErr error
+			ran       bool
+		)
+		dispatchErr := b.ctrl.runOnMainWithin(itemCall, itemTimeout, func() {
+			ran = true
+			if b.ctrl.store == nil {
+				commitErr = bridge.Errorf(409, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
+				return
+			}
+			outcome, commitErr = b.syncOneExternalXBookmark(batchCtx, coreBatch, item, prep)
+		})
+		if dispatchErr != nil || !ran {
+			if prep != nil {
+				_ = b.discardPreparedIngest(prep)
+			}
+			result.Failed++
+			result.Errors = append(result.Errors, bridge.ItemError{
+				ExternalID: item.ExternalID,
+				Message:    bridgeSyncDeadlineMessage,
+			})
+			continue
+		}
+		if commitErr != nil {
+			if prep != nil {
+				_ = b.discardPreparedIngest(prep)
+			}
+			if isFatalBridgeSyncError(commitErr) {
+				if result.Inserted > 0 || result.Updated > 0 {
+					b.ctrl.refreshAfterBridgeWriteAsync()
+				}
+				return result, bridgeErrorFromCore(commitErr)
+			}
+			result.Failed++
+			result.Errors = append(result.Errors, bridge.ItemError{
+				ExternalID: item.ExternalID,
+				Message:    commitErr.Error(),
+			})
+			continue
+		}
+
+		switch outcome {
+		case "inserted":
+			result.Inserted++
+			existingMap[extID] = core.ExternalExistingState{Exists: true}
+		case "updated":
+			result.Updated++
+			existingMap[extID] = core.ExternalExistingState{Exists: true}
+		case "skipped":
+			if prep != nil {
+				_ = b.discardPreparedIngest(prep)
+			}
+			result.Skipped++
+			existingMap[extID] = core.ExternalExistingState{Exists: true}
+		default:
+			if prep != nil {
+				_ = b.discardPreparedIngest(prep)
+			}
+			result.Failed++
+			result.Errors = append(result.Errors, bridge.ItemError{
+				ExternalID: item.ExternalID,
+				Message:    "同步返回未知状态，本次未写入",
+			})
+		}
+	}
+
+	if result.Inserted > 0 || result.Updated > 0 {
+		b.ctrl.refreshAfterBridgeWriteAsync()
+	}
+	return result, nil
+}
+
+func appendBridgeSyncDeadlineErrors(result *bridge.SyncResult, items []core.ExternalSyncItem) {
+	for _, item := range items {
+		msg := item.PrepareError
+		if msg == "" {
+			msg = bridgeSyncDeadlineMessage
+		}
+		result.Failed++
+		result.Errors = append(result.Errors, bridge.ItemError{
+			ExternalID: item.ExternalID,
+			Message:    msg,
+		})
+	}
+}
+
+func remainingBridgeSyncTimeout(ctx context.Context, fallback time.Duration) time.Duration {
+	if ctx != nil {
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining := time.Until(deadline)
+			if remaining < fallback {
+				return remaining
+			}
+		}
+	}
+	return fallback
+}
+
+func isFatalBridgeSyncError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var bridgeErr *bridge.Error
+	if errors.As(err, &bridgeErr) {
+		return true
+	}
+	var externalErr *core.ExternalError
+	if errors.As(err, &externalErr) {
+		switch externalErr.Kind {
+		case core.ExternalErrorUnmounted, core.ExternalErrorReadOnly, core.ExternalErrorDisconnected, core.ExternalErrorDatabase:
+			return true
+		}
+	}
+	return false
+}
+
+func bridgeErrorFromContext(err error, call *bridge.Call) error {
+	if err == nil {
 		return nil
-	})
-	return result, err
+	}
+	var bridgeErr *bridge.Error
+	if errors.As(err, &bridgeErr) {
+		return bridgeErr
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || (call != nil && call.Canceled()) {
+		if call != nil && call.Phase() == bridge.PhaseStorage {
+			return bridge.Errorf(500, "storage_write_timeout", "写入磁盘超时，本次未入库，可重试")
+		}
+		return bridge.Errorf(500, "main_thread_timeout", "主线程处理超时，本次未写入，可重试")
+	}
+	return bridgeErrorFromCore(err)
+}
+
+func bridgeErrorFromStorage(err error, call *bridge.Call) error {
+	if err == nil {
+		return bridge.Errorf(500, "storage_write_timeout", "写入磁盘超时，本次未入库，可重试")
+	}
+	var bridgeErr *bridge.Error
+	if errors.As(err, &bridgeErr) {
+		return bridgeErr
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || (call != nil && call.Canceled()) {
+		return bridge.Errorf(500, "storage_write_timeout", "写入磁盘超时，本次未入库，可重试")
+	}
+	return bridgeErrorFromCore(err)
 }
 
 // bridgePairApprover 把配对确认投递到主窗。

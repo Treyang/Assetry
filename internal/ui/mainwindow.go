@@ -66,7 +66,7 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 						})
 					}
 
-					if a.view.MainBannerToast != "" {
+					if a.view.IngestBusy || a.view.MainBannerToast != "" {
 						a.renderBannerToast(c)
 					}
 				})
@@ -886,25 +886,48 @@ func (a *AppController) renderDisconnectedFallback(c *ui.Context) {
 
 func (a *AppController) renderBannerToast(c *ui.Context) {
 	ui.Box(c).Absolute().Bottom(14).Left(16).Right(16).AlignItems(ui.Center).Children(func() {
-		ui.Row(c.Key("toast-pill")).MaxWidthPercent(100).Padding(8, 14).Gap(10).AlignItems(ui.Center).
-			Radius(18).Background(ColorToastBg).Children(func() {
-			ui.Text(c, a.view.MainBannerToast).FontSize(fs(12)).TextColor(ColorNotchWhite).Shrink(1).MinWidth(0)
-			if a.view.CanUndoFromBanner(a.store) {
-				undo := ui.Box(c.Key("toast-undo")).Shrink(0).Cursor(ui.CursorPointer)
-				if undo.Clicked() {
-					a.undoDeleteAndRefresh()
-				}
-				undo.Children(func() {
-					ui.Text(c, "撤回").FontSize(fs(12)).Bold().TextColor(ColorNotchAccent).NoWrap()
+		ui.Column(c).MaxWidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+			if a.view.IngestBusy {
+				ui.Row(c.Key("ingest-busy-pill")).MaxWidthPercent(100).Padding(8, 14).Gap(10).AlignItems(ui.Center).
+					Radius(18).Background(ColorToastBg).Children(func() {
+					ui.Box(c).Size(7, 7).Radius(3.5).Shrink(0).Background(ColorNotchAccent)
+					ui.Text(c, "收纳中...").FontSize(fs(12)).TextColor(ColorNotchWhite).NoWrap()
+					if !a.view.IngestCancelRequested {
+						cancel := ui.Box(c.Key("ingest-busy-cancel")).Padding(2, 8).Radius(10).Shrink(0).
+							Background(ColorNotchWhite.Alpha(0.14)).Cursor(ui.CursorPointer)
+						if cancel.Clicked() {
+							a.cancelActiveIngests()
+						}
+						cancel.Children(func() {
+							ui.Text(c, "取消").FontSize(fs(11.5)).Bold().TextColor(ColorNotchAccent).NoWrap()
+						})
+					} else {
+						ui.Text(c, "正在取消...").FontSize(fs(11.5)).TextColor(ColorNotchMuted).Shrink(0).NoWrap()
+					}
 				})
 			}
-			dismiss := ui.Box(c.Key("toast-x")).Shrink(0).Cursor(ui.CursorPointer)
-			if dismiss.Clicked() {
-				a.dismissBanner()
+			if a.view.MainBannerToast != "" {
+				ui.Row(c.Key("toast-pill")).MaxWidthPercent(100).Padding(8, 14).Gap(10).AlignItems(ui.Center).
+					Radius(18).Background(ColorToastBg).Children(func() {
+					ui.Text(c, a.view.MainBannerToast).FontSize(fs(12)).TextColor(ColorNotchWhite).Shrink(1).MinWidth(0)
+					if a.view.CanUndoFromBanner(a.store) {
+						undo := ui.Box(c.Key("toast-undo")).Shrink(0).Cursor(ui.CursorPointer)
+						if undo.Clicked() {
+							a.undoDeleteAndRefresh()
+						}
+						undo.Children(func() {
+							ui.Text(c, "撤回").FontSize(fs(12)).Bold().TextColor(ColorNotchAccent).NoWrap()
+						})
+					}
+					dismiss := ui.Box(c.Key("toast-x")).Shrink(0).Cursor(ui.CursorPointer)
+					if dismiss.Clicked() {
+						a.dismissBanner()
+					}
+					dismiss.Children(func() {
+						ui.Text(c, "✕").FontSize(fs(10.5)).TextColor(ColorNotchWhite.Alpha(0.65)).NoWrap()
+					})
+				})
 			}
-			dismiss.Children(func() {
-				ui.Text(c, "✕").FontSize(fs(10.5)).TextColor(ColorNotchWhite.Alpha(0.65)).NoWrap()
-			})
 		})
 	})
 }

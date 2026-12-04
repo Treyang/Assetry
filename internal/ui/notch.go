@@ -225,7 +225,23 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 				})
 			}
 
-			if a.view.NotchStatusHint != "" {
+			if a.view.IngestBusy {
+				ui.Row(c.Key("notch-ingest-busy")).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Text(c, "收纳中...").FontSize(10.5).TextColor(ColorNotchAccent).Shrink(1).MinWidth(0).SingleLine().Ellipsis("…")
+					if !a.view.IngestCancelRequested {
+						cancelBtn := ui.Box(c.Key("notch-ingest-cancel")).Padding(2, 7).Radius(6).Shrink(0).
+							Background(ColorNotchWhite.Alpha(0.14)).Cursor(ui.CursorPointer)
+						if cancelBtn.Clicked() {
+							a.cancelActiveIngests()
+						}
+						cancelBtn.Children(func() {
+							ui.Text(c, "取消").FontSize(10).Bold().TextColor(ColorNotchWhite).NoWrap()
+						})
+					} else {
+						ui.Text(c, "正在取消...").FontSize(10).TextColor(ColorNotchMuted).Shrink(0).NoWrap()
+					}
+				})
+			} else if a.view.NotchStatusHint != "" {
 				ui.Text(c, a.view.NotchStatusHint).FontSize(10.5).TextColor(ColorNotchAccent).
 					Grow(1).Shrink(1).MinWidth(0).SingleLine().Ellipsis("…").
 					Tooltip(a.view.NotchStatusHint)
@@ -589,11 +605,29 @@ func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
 					}
 				}
 				ui.Text(c, "✓ 已保存："+title).FontSize(12).Bold().TextColor(ColorNotchWhite).SingleLine().Ellipsis("…")
-				sub := "可顺手加标签或备注"
-				if item != nil && len(item.Tags) > 0 {
-					sub = "#" + strings.Join(item.Tags, "  #")
+				if a.view.IngestBusy {
+					ui.Row(c.Key("notch-org-ingest-busy")).AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Text(c, "收纳中...").FontSize(10.5).TextColor(ColorNotchAccent).NoWrap()
+						if !a.view.IngestCancelRequested {
+							cancelBtn := ui.Box(c.Key("notch-org-ingest-cancel")).Padding(1, 6).Radius(5).Shrink(0).
+								Background(ColorNotchWhite.Alpha(0.14)).Cursor(ui.CursorPointer)
+							if cancelBtn.Clicked() {
+								a.cancelActiveIngests()
+							}
+							cancelBtn.Children(func() {
+								ui.Text(c, "取消").FontSize(9.5).Bold().TextColor(ColorNotchWhite).NoWrap()
+							})
+						} else {
+							ui.Text(c, "正在取消...").FontSize(9.5).TextColor(ColorNotchMuted).NoWrap()
+						}
+					})
+				} else {
+					sub := "可顺手加标签或备注"
+					if item != nil && len(item.Tags) > 0 {
+						sub = "#" + strings.Join(item.Tags, "  #")
+					}
+					ui.Text(c, sub).FontSize(10.5).TextColor(ColorNotchTeal).NoWrap()
 				}
-				ui.Text(c, sub).FontSize(10.5).TextColor(ColorNotchTeal).NoWrap()
 			})
 
 			a.renderOrganizeChip(c, "tag", "标签", a.organizeEditor == organizeEditorTag, func() {

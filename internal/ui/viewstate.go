@@ -99,6 +99,10 @@ type ViewState struct {
 	bannerUndoToast string
 	NotchStatusHint string
 
+	// 异步收容进行中提示（超过 300ms 未完成时展示，绝不显示具体 N/M 计数）
+	IngestBusy            bool
+	IngestCancelRequested bool
+
 	// 顶部面板状态机
 	NotchState            NotchPresentationState
 	IsNotchPinned         bool
@@ -482,6 +486,22 @@ func (v *ViewState) CanUndoFromBanner(store *core.LibraryStore) bool {
 // ClearUndoBinding 解除提示条与删除/撤回流程的绑定。
 func (v *ViewState) ClearUndoBinding() {
 	v.bannerUndoToast = ""
+}
+
+// SetIngestBusy 切换异步收容进行中状态；退出进行中态时自动复位取消标记。
+// 不触碰 MainBannerToast 与 bannerUndoToast，与删除撤回提示互不冲突。
+func (v *ViewState) SetIngestBusy(busy bool) {
+	v.IngestBusy = busy
+	if !busy {
+		v.IngestCancelRequested = false
+	}
+}
+
+// MarkIngestCancelRequested 标记用户已点击取消当前收容，等待后台清理收尾。
+func (v *ViewState) MarkIngestCancelRequested() {
+	if v.IngestBusy {
+		v.IngestCancelRequested = true
+	}
 }
 
 // ApplyNotice 把 core 通知映射为界面状态。
