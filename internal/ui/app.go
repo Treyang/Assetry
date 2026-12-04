@@ -125,6 +125,7 @@ type AppController struct {
 	ingestDispatch      func(func())
 	ingestRunJobFn      func(job *core.IngestJob) (*core.PreparedIngest, error)
 	ingestDiscardFn     func(p *core.PreparedIngest) error
+	ingestAbandonFn     func(job *core.IngestJob)
 	ingestBeginFilesFn  func(paths []string, fromNotch bool) (*core.IngestBatch, []*core.IngestJob, error)
 	ingestBeginImgFn    func(data []byte, ext string, fromNotch bool) (*core.IngestBatch, *core.IngestJob, error)
 	ingestCommitFn      func(ctx context.Context, p *core.PreparedIngest) (core.AssetItem, core.CommitOutcome, error)

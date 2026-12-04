@@ -827,6 +827,9 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 				discardErr = b.discardPreparedIngest(prep)
 				b.ctrl.reportBridgeCleanupError(discardErr)
 			}
+			if errors.Is(commitErr, core.ErrIngestCleanup) {
+				b.ctrl.reportBridgeCleanupError(commitErr)
+			}
 			if isFatalBridgeSyncError(commitErr) {
 				if result.Inserted > 0 || result.Updated > 0 {
 					b.ctrl.refreshAfterBridgeWriteAsync()
@@ -948,9 +951,14 @@ func isFatalBridgeSyncError(err error) bool {
 	if err == nil {
 		return false
 	}
+	// 超时、取消与单条清理残留失败均属于单条结果，绝不能升级成整批致命错误吞掉其余条目计数。
+	if errors.Is(err, core.ErrIngestCanceled) || errors.Is(err, core.ErrIngestCleanup) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
+	}
 	var bridgeErr *bridge.Error
 	if errors.As(err, &bridgeErr) {
-		return true
+		return bridgeErr.Code == "library_unmounted" || bridgeErr.Code == "library_read_only" || bridgeErr.Code == "library_disconnected"
 	}
 	var externalErr *core.ExternalError
 	if errors.As(err, &externalErr) {

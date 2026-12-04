@@ -34,6 +34,9 @@ var ErrIngestCanceled = errors.New("收容已取消")
 // ErrIngestLibraryUnavailable 表示库尚未就绪（未挂载、离线或只读），阶段 0 直接拒绝取票。
 var ErrIngestLibraryUnavailable = errors.New("资产库尚未就绪，无法收容")
 
+// ErrIngestCleanup 表示取消/被拒后的临时文件或落位副本清理失败（绝不能静默吞掉）。
+var ErrIngestCleanup = errors.New("清理残留文件失败")
+
 // ingestTempSeq 让同一纳秒内的多次暂存写入也不会撞名。
 var ingestTempSeq atomic.Int64
 
@@ -409,7 +412,7 @@ func discardPlacedTarget(ticket *IngestTicket, targetPath, relPath string) error
 	var errs []error
 	if targetPath != "" {
 		if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
-			errs = append(errs, fmt.Errorf("清理本次落位文件失败: %w（残留文件: %s）", err, targetPath))
+			errs = append(errs, fmt.Errorf("%w: %v（残留文件: %s）", ErrIngestCleanup, err, targetPath))
 		}
 	}
 	if ticket != nil && ticket.runtime != nil {
@@ -882,7 +885,7 @@ func (p *PreparedIngest) discardFiles() error {
 	}
 	if stagedPath != "" {
 		if err := os.Remove(stagedPath); err != nil && !os.IsNotExist(err) {
-			errs = append(errs, fmt.Errorf("清理暂存文件失败: %w（残留文件: %s）", err, stagedPath))
+			errs = append(errs, fmt.Errorf("%w: 暂存文件 %v（残留文件: %s）", ErrIngestCleanup, err, stagedPath))
 		}
 	}
 	p.placed = false
@@ -902,6 +905,15 @@ func DiscardPreparedIngest(p *PreparedIngest) error {
 		p.Job.finish()
 	}
 	return err
+}
+
+// AbandonIngestJob 放弃尚未进入阶段 1 的任务并注销其在途计数（已启动或已结束时幂等安全）。
+func AbandonIngestJob(job *IngestJob) {
+	if job == nil {
+		return
+	}
+	job.abandon()
+	job.finish()
 }
 
 // currentIngestRuntime 返回当前库代号的收容协调器（只在主线程调用）。

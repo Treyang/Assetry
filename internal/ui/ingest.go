@@ -174,6 +174,17 @@ func (a *AppController) discardPreparedIngest(prep *core.PreparedIngest) error {
 	return core.DiscardPreparedIngest(prep)
 }
 
+func (a *AppController) abandonIngestJob(job *core.IngestJob) {
+	if job == nil {
+		return
+	}
+	if a.ingestAbandonFn != nil {
+		a.ingestAbandonFn(job)
+		return
+	}
+	core.AbandonIngestJob(job)
+}
+
 func (a *AppController) commitIngest(ctx context.Context, prep *core.PreparedIngest) (core.AssetItem, core.CommitOutcome, error) {
 	if a.ingestCommitFn != nil {
 		return a.ingestCommitFn(ctx, prep)
@@ -377,6 +388,18 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*c
 		workers = 1
 	}
 
+	drainRemaining := func() {
+		for rem := range jobsCh {
+			if rem == nil {
+				entry.batch.RecordSkipped()
+			} else {
+				a.abandonIngestJob(rem)
+				entry.batch.RecordAbandoned()
+			}
+			a.dispatchIngestToMain(func() { a.decrementBatchRemaining(entry.id) })
+		}
+	}
+
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
@@ -389,6 +412,7 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*c
 					continue
 				}
 				if entry.batch.Canceled() || a.quittingAtomic.Load() {
+					a.abandonIngestJob(job)
 					entry.batch.RecordAbandoned()
 					a.dispatchIngestToMain(func() { a.decrementBatchRemaining(entry.id) })
 					continue
@@ -398,9 +422,11 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*c
 				if err != nil {
 					if prep != nil {
 						recordCleanupErr(a.discardPreparedIngest(prep))
+					} else if errors.Is(err, core.ErrIngestCleanup) {
+						recordCleanupErr(err)
 					}
 					entry.batch.RecordAbandoned()
-					if !errors.Is(err, context.Canceled) && !entry.batch.Canceled() {
+					if !errors.Is(err, core.ErrIngestCleanup) && !errors.Is(err, context.Canceled) && !entry.batch.Canceled() {
 						recordErr(err.Error())
 					}
 					a.dispatchIngestToMain(func() { a.decrementBatchRemaining(entry.id) })
@@ -421,14 +447,17 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*c
 					err     error
 				}
 				done := make(chan commitResult, 1)
-				var commitEntered atomic.Bool
+				// prepOwner 用 CAS 保证「主线程提交」与「退出信号接管」对 prep 清理的互斥所有权，绝不重复清理。
+				var prepOwner atomic.Int32
 				dispatched := a.dispatchIngestToMain(func() {
+					if !prepOwner.CompareAndSwap(0, 1) {
+						return
+					}
 					if a.quittingAtomic.Load() {
 						a.decrementBatchRemaining(entry.id)
 						done <- commitResult{outcome: core.CommitRejected, err: context.Canceled}
 						return
 					}
-					commitEntered.Store(true)
 					item, outcome, commitErr := a.commitIngest(entry.batch.Ctx(), prep)
 					a.decrementBatchRemaining(entry.id)
 					if commitErr == nil && outcome == core.CommitInserted {
@@ -444,18 +473,25 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*c
 				if !dispatched {
 					recordCleanupErr(a.discardPreparedIngest(prep))
 					entry.batch.RecordAbandoned()
+					a.dispatchIngestToMain(func() { a.decrementBatchRemaining(entry.id) })
 					continue
 				}
 
 				var res commitResult
+				exitingAfterDone := false
 				select {
 				case res = <-done:
 				case <-a.quitDone():
-					if !commitEntered.Load() {
+					if prepOwner.CompareAndSwap(0, 2) {
 						recordCleanupErr(a.discardPreparedIngest(prep))
+						entry.batch.RecordAbandoned()
+						a.dispatchIngestToMain(func() { a.decrementBatchRemaining(entry.id) })
+						drainRemaining()
+						return
 					}
-					entry.batch.RecordAbandoned()
-					return
+					// 主线程闭包已开始提交：等待单次短提交完成并走统一收敛，避免提前丢弃结果或重复清理。
+					res = <-done
+					exitingAfterDone = true
 				}
 
 				switch {
@@ -479,6 +515,10 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*c
 					if res.err != nil && !errors.Is(res.err, context.Canceled) {
 						recordErr(res.err.Error())
 					}
+				}
+				if exitingAfterDone {
+					drainRemaining()
+					return
 				}
 			}
 		}()

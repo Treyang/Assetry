@@ -392,10 +392,10 @@ func (s *LibraryStore) externalCommitGuard(ctx context.Context, ticket *IngestTi
 		return externalErrorf(ExternalErrorDisconnected, "资产库当前离线或不可用：请检查外接磁盘或库目录状态")
 	}
 	if ctx != nil && ctx.Err() != nil {
-		return externalErrorf(ExternalErrorDatabase, "本次收容已取消：%v", ctx.Err())
+		return fmt.Errorf("%w: %v", ErrIngestCanceled, ctx.Err())
 	}
 	if ticket.Ctx != nil && ticket.Ctx.Err() != nil {
-		return externalErrorf(ExternalErrorDatabase, "本次收容已取消，未写入条目")
+		return fmt.Errorf("%w: 库级操作已取消", ErrIngestCanceled)
 	}
 	return nil
 }
@@ -752,7 +752,7 @@ func (s *LibraryStore) SyncOneExternalXBookmark(ctx context.Context, batch Exter
 		return fail(externalErrorf(ExternalErrorInvalidInput, "不支持的同步来源: %q（只支持 x_bookmark）", batch.Source))
 	}
 	if err := ctx.Err(); err != nil {
-		return fail(externalErrorf(ExternalErrorDatabase, "桌面端处理超时，本次未写入，下次同步会重试"))
+		return fail(fmt.Errorf("%w: 桌面端处理超时，本次未写入，下次同步会重试", ErrIngestCanceled))
 	}
 	if item.PrepareError != "" {
 		return fail(externalErrorf(ExternalErrorInvalidInput, "%s", item.PrepareError))
@@ -770,7 +770,7 @@ func (s *LibraryStore) SyncOneExternalXBookmark(ctx context.Context, batch Exter
 	if found {
 		if prep != nil {
 			if dErr := DiscardPreparedIngest(prep); dErr != nil {
-				return "failed", fmt.Errorf("书签已存在，但清理多余图片失败：%w", dErr)
+				return "failed", fmt.Errorf("%w: 书签已存在，但清理多余图片失败（%v）", ErrIngestCleanup, dErr)
 			}
 		}
 		// 用户删掉的书签卡视为已处理过：计 skipped，不补标签、不改那一行，
@@ -816,7 +816,7 @@ func (s *LibraryStore) SyncOneExternalXBookmark(ctx context.Context, batch Exter
 			if isSQLiteUniqueConstraint(err, "items.external_source") {
 				// 极端并发下同一条已被另一条投递写入：按已存在安全处理并清掉多余副本
 				if dErr := DiscardPreparedIngest(prep); dErr != nil {
-					return "failed", fmt.Errorf("书签并发去重成功，但清理多余图片失败：%w", dErr)
+					return "failed", fmt.Errorf("%w: 书签并发去重成功，但清理多余图片失败（%v）", ErrIngestCleanup, dErr)
 				}
 				return "skipped", nil
 			}

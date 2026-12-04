@@ -220,6 +220,7 @@ func TestAsyncIngestSlowShowsBusyBannerNotchLayoutAndCancel(t *testing.T) {
 		jobCount         atomic.Int32
 		discardedCount   atomic.Int32
 		storeCancelCalls atomic.Int32
+		firstCommitted   = make(chan struct{})
 		secondStarted    = make(chan struct{})
 		releaseSecond    = make(chan struct{})
 	)
@@ -239,10 +240,10 @@ func TestAsyncIngestSlowShowsBusyBannerNotchLayoutAndCancel(t *testing.T) {
 		return batch, jobs, nil
 	}
 	ctrl.ingestRunJobFn = func(job *core.IngestJob) (*core.PreparedIngest, error) {
-		idx := jobCount.Add(1)
-		if idx == 1 {
+		if strings.HasSuffix(job.SourcePath, "first.png") {
 			return &core.PreparedIngest{Job: job, RelativePath: "files/first.png"}, nil
 		}
+		jobCount.Add(1)
 		close(secondStarted)
 		select {
 		case <-job.Batch.Ctx().Done():
@@ -256,6 +257,9 @@ func TestAsyncIngestSlowShowsBusyBannerNotchLayoutAndCancel(t *testing.T) {
 		if ctx.Err() != nil {
 			return core.AssetItem{}, core.CommitRejected, ctx.Err()
 		}
+		if strings.HasSuffix(p.RelativePath, "first.png") {
+			close(firstCommitted)
+		}
 		return core.AssetItem{ID: "a-first", Title: "首张大图", Kind: core.AssetKindImage}, core.CommitInserted, nil
 	}
 
@@ -264,7 +268,12 @@ func TestAsyncIngestSlowShowsBusyBannerNotchLayoutAndCancel(t *testing.T) {
 		ctrl.startFileIngest([]string{"/tmp/first.png", "/tmp/second.png"}, false)
 	})
 
-	// 等第 2 条进入慢盘写盘阻塞。
+	// 等第 1 条提交完成且第 2 条进入慢盘写盘阻塞。
+	select {
+	case <-firstCommitted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("第 1 条任务未完成提交")
+	}
 	select {
 	case <-secondStarted:
 	case <-time.After(2 * time.Second):
@@ -1145,4 +1154,172 @@ func TestAsyncIngestConcurrentTwoWorkersWithinBatch(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("批次未正常收尾")
+}
+
+// TestAsyncIngestQuitDrainsRemainingJobsAndNeverDoubleDiscards 验证第 2 轮审查 B1：
+// 退出信号到来时，通道中尚未执行的剩余任务全部被 AbandonIngestJob 注销，且同一份 prep 绝不重复清理。
+func TestAsyncIngestQuitDrainsRemainingJobsAndNeverDoubleDiscards(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	mt := newTestMainThread(t)
+	ctrl.ingestTimerFn = func(d time.Duration, fn func()) func() { return func() {} }
+
+	var (
+		abandoned atomic.Int32
+		discarded atomic.Int32
+		mu        sync.Mutex
+		seenPrep  = make(map[string]int)
+	)
+	enteredCommitDispatch := make(chan struct{}, 2)
+	releaseMainThread := make(chan struct{})
+
+	// 阻塞型主线程派发，模拟 quitDone 时主线程闭包还在排队等待。
+	ctrl.ingestDispatch = func(fn func()) {
+		go func() {
+			select {
+			case enteredCommitDispatch <- struct{}{}:
+			default:
+			}
+			<-releaseMainThread
+			mt.post(fn)
+		}()
+	}
+	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*core.IngestBatch, []*core.IngestJob, error) {
+		batch := core.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+		jobs := make([]*core.IngestJob, 0, len(paths))
+		for _, p := range paths {
+			jobs = append(jobs, &core.IngestJob{Batch: batch, SourcePath: p})
+		}
+		return batch, jobs, nil
+	}
+	ctrl.ingestRunJobFn = func(job *core.IngestJob) (*core.PreparedIngest, error) {
+		return &core.PreparedIngest{Job: job, RelativePath: "files/" + filepath.Base(job.SourcePath)}, nil
+	}
+	ctrl.ingestDiscardFn = func(p *core.PreparedIngest) error {
+		discarded.Add(1)
+		mu.Lock()
+		seenPrep[p.RelativePath]++
+		mu.Unlock()
+		return nil
+	}
+	ctrl.ingestAbandonFn = func(job *core.IngestJob) {
+		abandoned.Add(1)
+	}
+
+	mt.do(func() {
+		ctrl.startFileIngest([]string{"/tmp/1.bin", "/tmp/2.bin", "/tmp/3.bin", "/tmp/4.bin", "/tmp/5.bin"}, false)
+	})
+	<-enteredCommitDispatch
+
+	// 触发退出放行，再放开主线程调度。
+	mt.do(func() {
+		ctrl.markQuitting()
+	})
+	close(releaseMainThread)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if int(discarded.Load()+abandoned.Load()) >= 5 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// 短暂再观察一次确认无重复清理发生
+	time.Sleep(30 * time.Millisecond)
+
+	mu.Lock()
+	for path, count := range seenPrep {
+		if count != 1 {
+			mu.Unlock()
+			t.Fatalf("文件 %s 被重复清理或漏清理: count=%d", path, count)
+		}
+	}
+	mu.Unlock()
+	if total := discarded.Load() + abandoned.Load(); total != 5 {
+		t.Fatalf("5 条任务必须全部收尾（清理+注销）且无泄漏，实际 discarded=%d abandoned=%d", discarded.Load(), abandoned.Load())
+	}
+}
+
+// TestAsyncIngestCancelCleanupErrorStillReported 验证第 2 轮审查 B2：
+// 即使批次处于已取消状态，RunIngestJob 返回 ErrIngestCleanup 时仍必须把清理失败如实报给用户。
+func TestAsyncIngestCancelCleanupErrorStillReported(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	mt := newTestMainThread(t)
+	ctrl.ingestDispatch = mt.post
+	ctrl.ingestTimerFn = func(d time.Duration, fn func()) func() { return func() {} }
+
+	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*core.IngestBatch, []*core.IngestJob, error) {
+		batch := core.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+		return batch, []*core.IngestJob{{Batch: batch, SourcePath: paths[0]}}, nil
+	}
+	ctrl.ingestRunJobFn = func(job *core.IngestJob) (*core.PreparedIngest, error) {
+		job.Batch.Cancel() // 模拟写盘途中被取消，随后后台兜底清理失败
+		return nil, errors.Join(core.ErrIngestCanceled, errors.Join(core.ErrIngestCleanup, errors.New("残留文件: /tmp/bad.tmp")))
+	}
+
+	mt.do(func() {
+		ctrl.startFileIngest([]string{"/tmp/bad.bin"}, false)
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var toast string
+		mt.do(func() { toast = ctrl.view.MainBannerToast })
+		if strings.Contains(toast, "清理残留文件失败") && strings.Contains(toast, "bad.tmp") {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("取消状态下的清理残留错误绝不能被吞掉")
+}
+
+// TestBridgeSyncCleanupErrorNotElevatedToFatal 验证第 2 轮审查 B3：
+// 单条书签清理失败（无论失败项还是跳过项）绝不升级为整批 fatal 500，其余条目继续正常计数并如实记录 Errors。
+func TestBridgeSyncCleanupErrorNotElevatedToFatal(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	mt := newTestMainThread(t)
+	ctrl.ingestDispatch = mt.post
+	ctrl.bridge.dispatch = mt.do
+
+	ctrl.bridge.ingestHooks = &bridgeIngestHooks{
+		beginImageTicket: func(ctx context.Context) (*core.IngestTicket, error) {
+			return &core.IngestTicket{Gen: 1}, nil
+		},
+		lookupExternal: func(ctx context.Context, source string, externalIDs []string) (map[string]core.ExternalExistingState, error) {
+			return map[string]core.ExternalExistingState{}, nil
+		},
+		prepareSyncImage: func(ctx context.Context, ticket *core.IngestTicket, item core.ExternalSyncItem) (*core.PreparedIngest, error) {
+			return &core.PreparedIngest{Ticket: ticket, ExternalID: item.ExternalID, RelativePath: "files/" + item.ExternalID + ".png"}, nil
+		},
+		syncOneBookmark: func(ctx context.Context, batch core.ExternalSyncBatch, item core.ExternalSyncItem, prep *core.PreparedIngest) (string, error) {
+			switch item.ExternalID {
+			case "cleanup-fail#0":
+				return "failed", errors.Join(core.ErrIngestCleanup, errors.New("无法删除 /tmp/cleanup-fail.png"))
+			case "skip-cleanup-fail#0":
+				return "skipped", nil
+			default:
+				return "inserted", nil
+			}
+		},
+		discardPrepared: func(prep *core.PreparedIngest) error {
+			if prep.ExternalID == "skip-cleanup-fail#0" {
+				return errors.Join(core.ErrIngestCleanup, errors.New("跳过清理失败 /tmp/skip.png"))
+			}
+			return nil
+		},
+	}
+
+	backend := &bridgeBackend{ctrl: ctrl}
+	res, err := backend.SyncBookmarks(bridge.NewCall(), bridge.SyncBatch{
+		Source: "x_bookmark",
+		Items: []bridge.SyncItem{
+			{ExternalID: "cleanup-fail#0", Kind: "image", ImageBytes: testPNGBytes(), Image: &bridge.SyncImage{Filename: "a.png"}},
+			{ExternalID: "skip-cleanup-fail#0", Kind: "image", ImageBytes: testPNGBytes(), Image: &bridge.SyncImage{Filename: "b.png"}},
+			{ExternalID: "ok#0", Kind: "image", ImageBytes: testPNGBytes(), Image: &bridge.SyncImage{Filename: "c.png"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("单条清理失败绝不应升级为整批顶层错误: %v", err)
+	}
+	if res.Inserted != 1 || res.Failed != 2 || len(res.Errors) != 2 {
+		t.Fatalf("应正常完成后续条目并记录 2 条清理错误: %+v", res)
+	}
 }
