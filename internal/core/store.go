@@ -17,6 +17,7 @@ import (
 
 	"assetry/internal/core/ai"
 	"assetry/internal/core/appconfig"
+	"assetry/internal/core/identity"
 	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
@@ -110,6 +111,7 @@ type LibraryStore struct {
 
 	// SQLite 连接、废纸篓适配器与可注入时钟
 	db                      *sqlite.DB
+	libraryUID              string
 	nowFn                   func() time.Time
 	trash                   libfs.TrashService
 	lastManagedCopyStrategy string
@@ -407,6 +409,25 @@ func (s *LibraryStore) ItemByID(id string) (model.AssetItem, bool) {
 	}
 	for _, item := range s.baseItems {
 		if item.ID == id {
+			return cloneItem(item), true
+		}
+	}
+	return model.AssetItem{}, false
+}
+
+// LibraryUID 返回当前已挂载资产库的 26 位 ULID 标识；未挂载或 pre-V3 只读库返回空串。
+func (s *LibraryStore) LibraryUID() string {
+	return s.libraryUID
+}
+
+// ItemByUID 按稳定 ULID 查找条目（大小写不敏感）；未找到或标识非法时返回 false。
+func (s *LibraryStore) ItemByUID(uid string) (model.AssetItem, bool) {
+	canonical, ok := identity.ParseULID(uid)
+	if !ok {
+		return model.AssetItem{}, false
+	}
+	for _, item := range s.baseItems {
+		if item.UID == canonical {
 			return cloneItem(item), true
 		}
 	}
@@ -760,11 +781,12 @@ func (s *LibraryStore) openDatabase() error {
 		s.db = nil
 		return err
 	}
-	if err := schema.MigrateDatabase(ctx, db); err != nil {
+	if err := schema.MigrateDatabase(ctx, db, s.prepareMigrateOptions(loc)); err != nil {
 		db.Close()
 		s.db = nil
 		return err
 	}
+	s.reconcileLibraryUIDOnOpen(ctx, db, loc, false)
 
 	// 可写打开：每次启动清空 tmp 残留（只碰 .assetry/tmp/）
 	if err := libfs.CleanTmpDir(loc); err != nil {
@@ -779,6 +801,90 @@ func (s *LibraryStore) openDatabase() error {
 	if err := s.ResetInterruptedAISummary(); err != nil {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("%v（AI 标题摘要队列可能停滞）", err))
 	}
+	return nil
+}
+
+// prepareMigrateOptions 读取磁盘上的 .assetry/library-id 作为首次升级 V3 时的候选库身份；
+// 若尚未落盘或格式无效，则生成新的 ULID（最终落库结果仍以 SQLite meta['library_uid'] 为准）。
+func (s *LibraryStore) prepareMigrateOptions(loc libfs.LibraryLocation) schema.MigrateOptions {
+	if data, err := os.ReadFile(loc.LibraryIDPath()); err == nil {
+		if norm, ok := identity.ParseULID(strings.TrimSpace(string(data))); ok {
+			return schema.MigrateOptions{LibraryUID: norm}
+		}
+	}
+	return schema.MigrateOptions{LibraryUID: identity.NewULID(s.nowFn())}
+}
+
+// reconcileLibraryUIDOnOpen 对账 SQLite meta['library_uid'] 与 .assetry/library-id 副本：
+// 数据库存在则以数据库为准；文件缺失且非只读时原子补写 0644 副本；若两者冲突则提示用户并绝不静默覆写。
+func (s *LibraryStore) reconcileLibraryUIDOnOpen(ctx context.Context, db *sqlite.DB, loc libfs.LibraryLocation, readOnly bool) {
+	metaUID, err := schema.ReadLibraryUID(ctx, db)
+	if err != nil {
+		s.libraryUID = ""
+		s.notifyMain(model.NoticeError, err.Error())
+		return
+	}
+	s.libraryUID = metaUID
+	if metaUID == "" {
+		return
+	}
+
+	idPath := loc.LibraryIDPath()
+	data, readErr := os.ReadFile(idPath)
+	if readErr == nil {
+		rawFile := strings.TrimSpace(string(data))
+		fileUID, ok := identity.ParseULID(rawFile)
+		if !ok || fileUID != metaUID {
+			s.notifyMain(model.NoticeError, fmt.Sprintf("检测到库身份标识副本与数据库不一致（以数据库 %s 为准，%s 未覆写）", metaUID, libfs.LibraryIDFileName))
+		}
+		return
+	}
+	if !os.IsNotExist(readErr) {
+		s.notifyMain(model.NoticeError, fmt.Sprintf("读取库身份标识副本失败（以数据库为准）：%v", readErr))
+		return
+	}
+	if readOnly {
+		return
+	}
+	if err := writeLibraryIDAtomically(loc, metaUID); err != nil {
+		s.notifyMain(model.NoticeError, fmt.Sprintf("写入库身份标识副本失败：%v", err))
+	}
+}
+
+// writeLibraryIDAtomically 以 0644 权限原子写入 .assetry/library-id。
+func writeLibraryIDAtomically(loc libfs.LibraryLocation, libraryUID string) error {
+	metaDir := loc.MetaDirPath()
+	tmpFile, err := os.CreateTemp(metaDir, "library-id-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.WriteString(libraryUID + "\n"); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Chmod(0o644); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, loc.LibraryIDPath()); err != nil {
+		return err
+	}
+	cleanup = false
+	libfs.SyncDirBestEffort(metaDir)
 	return nil
 }
 
@@ -850,6 +956,7 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 			if items, lErr := s.loadItems(); lErr == nil {
 				s.baseItems = items
 			}
+			s.reconcileLibraryUIDOnOpen(ctx, db, *s.CurrentLocation, true)
 			s.ShowOnboardingWindow = false
 			s.rememberCurrentLibrary()
 			s.notifyMain(model.NoticeInfo, "已进入只读保护模式：数据只可查看，全部写入暂被拦截")
@@ -863,6 +970,7 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 
 	// 完全打不开：空列表只读展示
 	s.db = nil
+	s.libraryUID = ""
 	s.IsLibraryReadOnly = true
 	s.CorruptState.IsActive = false
 	s.baseItems = nil
@@ -899,6 +1007,7 @@ func (s *LibraryStore) closeDatabaseQuietly() {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("关闭数据库连接失败：%v", err))
 	}
 	s.db = nil
+	s.libraryUID = ""
 	s.IsLibraryReadOnly = false
 	// 连接已关：条目版本号与在飞任务一起作废（重开库后从 0 起算，旧任务结果一律丢弃）
 	clear(s.itemRevisions)

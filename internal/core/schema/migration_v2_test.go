@@ -3,6 +3,7 @@ package schema
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"assetry/internal/core/identity"
 	"assetry/internal/core/libfs"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
@@ -109,8 +111,8 @@ func TestMigrateV1ToV2KeepsDataAndBackup(t *testing.T) {
 	if len(before) != len(v1SampleRows()) {
 		t.Fatalf("V1 样本行数不符: %d", len(before))
 	}
-	if err := MigrateDatabase(context.Background(), db); err != nil {
-		t.Fatalf("V1→V2 迁移失败: %v", err)
+	if err := MigrateDatabase(context.Background(), db, MigrateOptions{}); err != nil {
+		t.Fatalf("V1→V3 迁移失败: %v", err)
 	}
 
 	after := readItemsLegacyColumns(t, db)
@@ -118,8 +120,8 @@ func TestMigrateV1ToV2KeepsDataAndBackup(t *testing.T) {
 		t.Fatalf("迁移改动了历史列数据:\nbefore=%v\nafter=%v", before, after)
 	}
 
-	if got := readUserVersion(t, db); got != 2 {
-		t.Fatalf("迁移后 user_version 应为 2，实际 %d", got)
+	if got := readUserVersion(t, db); got != DatabaseUserVersion {
+		t.Fatalf("迁移后 user_version 应为 %d，实际 %d", DatabaseUserVersion, got)
 	}
 
 	columns, err := tableColumns(context.Background(), db, "items")
@@ -183,7 +185,7 @@ func TestMigrateReopenIdempotent(t *testing.T) {
 	dbPath := newV1SampleDatabase(t, root)
 
 	db := openMigrationDB(t, dbPath)
-	if err := MigrateDatabase(context.Background(), db); err != nil {
+	if err := MigrateDatabase(context.Background(), db, MigrateOptions{}); err != nil {
 		t.Fatalf("首次迁移失败: %v", err)
 	}
 	first := readItemsLegacyColumns(t, db)
@@ -191,11 +193,11 @@ func TestMigrateReopenIdempotent(t *testing.T) {
 
 	// 重开（模拟应用重启）后再跑一次迁移
 	reopened := openMigrationDB(t, dbPath)
-	if err := MigrateDatabase(context.Background(), reopened); err != nil {
+	if err := MigrateDatabase(context.Background(), reopened, MigrateOptions{}); err != nil {
 		t.Fatalf("重开后迁移应幂等: %v", err)
 	}
-	if got := readUserVersion(t, reopened); got != 2 {
-		t.Fatalf("重开后 user_version 应为 2，实际 %d", got)
+	if got := readUserVersion(t, reopened); got != DatabaseUserVersion {
+		t.Fatalf("重开后 user_version 应为 %d，实际 %d", DatabaseUserVersion, got)
 	}
 	if again := readItemsLegacyColumns(t, reopened); !reflect.DeepEqual(first, again) {
 		t.Fatalf("重开迁移后数据变化:\nfirst=%v\nagain=%v", first, again)
@@ -259,11 +261,11 @@ func TestMigrateCrashStateResumes(t *testing.T) {
 				t.Fatalf("崩溃中间态的 user_version 应仍为 1，实际 %d", got)
 			}
 
-			if err := MigrateDatabase(context.Background(), db); err != nil {
+			if err := MigrateDatabase(context.Background(), db, MigrateOptions{}); err != nil {
 				t.Fatalf("崩溃中间态迁移失败: %v", err)
 			}
-			if got := readUserVersion(t, db); got != 2 {
-				t.Fatalf("补跑后 user_version 应为 2，实际 %d", got)
+			if got := readUserVersion(t, db); got != DatabaseUserVersion {
+				t.Fatalf("补跑后 user_version 应为 %d，实际 %d", DatabaseUserVersion, got)
 			}
 			columns, err := tableColumns(context.Background(), db, "items")
 			if err != nil {
@@ -291,17 +293,18 @@ func TestMigrateFutureVersionRejected(t *testing.T) {
 	root := t.TempDir()
 	dbPath := newV1SampleDatabase(t, root)
 	db := openMigrationDB(t, dbPath)
-	if _, err := db.Execute(context.Background(), "PRAGMA user_version = 3"); err != nil {
+	futureVer := DatabaseUserVersion + 1
+	if _, err := db.Execute(context.Background(), fmt.Sprintf("PRAGMA user_version = %d", futureVer)); err != nil {
 		t.Fatal(err)
 	}
-	err := MigrateDatabase(context.Background(), db)
+	err := MigrateDatabase(context.Background(), db, MigrateOptions{})
 	if err == nil {
 		t.Fatal("未来版本库必须拒绝迁移")
 	}
 	if !strings.Contains(err.Error(), "高于当前程序支持") {
 		t.Fatalf("错误信息未说明版本过高: %v", err)
 	}
-	if got := readUserVersion(t, db); got != 3 {
+	if got := readUserVersion(t, db); got != futureVer {
 		t.Fatalf("拒绝迁移时不得改写版本号，实际 %d", got)
 	}
 	columns, cErr := tableColumns(context.Background(), db, "items")
@@ -331,11 +334,11 @@ func TestMigrateReusesDailyBackup(t *testing.T) {
 	}
 
 	db := openMigrationDB(t, dbPath)
-	if err := MigrateDatabase(context.Background(), db); err != nil {
+	if err := MigrateDatabase(context.Background(), db, MigrateOptions{}); err != nil {
 		t.Fatalf("复用当日备份时迁移失败: %v", err)
 	}
-	if got := readUserVersion(t, db); got != 2 {
-		t.Fatalf("迁移后 user_version 应为 2，实际 %d", got)
+	if got := readUserVersion(t, db); got != DatabaseUserVersion {
+		t.Fatalf("迁移后 user_version 应为 %d，实际 %d", DatabaseUserVersion, got)
 	}
 	if got := countPreV2Backups(t, root); got != 0 {
 		t.Fatalf("当日备份已存在时不应再生成迁移前副本，实际 %d 份", got)
@@ -353,7 +356,7 @@ func TestMigrateRefusesWithoutBackup(t *testing.T) {
 	}
 
 	db := openMigrationDB(t, dbPath)
-	err := MigrateDatabase(context.Background(), db)
+	err := MigrateDatabase(context.Background(), db, MigrateOptions{})
 	if err == nil {
 		t.Fatal("备份不可用时必须拒绝迁移")
 	}
@@ -372,22 +375,22 @@ func TestMigrateRefusesWithoutBackup(t *testing.T) {
 	}
 }
 
-// TestMigrateFreshDatabaseToV2 验证全新库按 0 → V1 → V2 一次到位。
+// TestMigrateFreshDatabaseToV2 验证全新库按 0 → V1 → V2 → V3 一次到位。
 func TestMigrateFreshDatabaseToV2(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "fresh.sqlite")
 	db := openMigrationDB(t, dbPath)
-	if err := MigrateDatabase(context.Background(), db); err != nil {
+	if err := MigrateDatabase(context.Background(), db, MigrateOptions{}); err != nil {
 		t.Fatalf("全新库迁移失败: %v", err)
 	}
-	if got := readUserVersion(t, db); got != 2 {
-		t.Fatalf("全新库 user_version 应为 2，实际 %d", got)
+	if got := readUserVersion(t, db); got != DatabaseUserVersion {
+		t.Fatalf("全新库 user_version 应为 %d，实际 %d", DatabaseUserVersion, got)
 	}
 	columns, err := tableColumns(context.Background(), db, "items")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !columns["external_meta"] {
-		t.Fatal("全新库缺少 V2 列")
+	if !columns["external_meta"] || !columns["uid"] {
+		t.Fatal("全新库缺少 V2/V3 列")
 	}
 	// 全新库没有历史数据可保护，不应凭空生成迁移前副本
 	if _, err := os.Stat(filepath.Join(filepath.Dir(dbPath), "backups")); !os.IsNotExist(err) {
@@ -402,14 +405,14 @@ func TestUniqueExternalRefAllowsReinsertAfterSoftDelete(t *testing.T) {
 	dbPath := newV1SampleDatabase(t, root)
 	db := openMigrationDB(t, dbPath)
 	ctx := context.Background()
-	if err := MigrateDatabase(ctx, db); err != nil {
+	if err := MigrateDatabase(ctx, db, MigrateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
 	insert := func() error {
 		_, err := db.Execute(ctx,
-			`INSERT INTO items (kind, name, external_source, external_id, created_at, updated_at) VALUES ('note', ?, 'x_bookmark', '123#0', 1, 1)`,
-			"推文卡片")
+			`INSERT INTO items (kind, name, external_source, external_id, created_at, updated_at, uid) VALUES ('note', ?, 'x_bookmark', '123#0', 1, 1, ?)`,
+			"推文卡片", identity.NewULID(time.Now()))
 		return err
 	}
 	if err := insert(); err != nil {

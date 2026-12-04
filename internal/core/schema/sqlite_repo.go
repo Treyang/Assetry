@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"assetry/internal/core/identity"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -40,7 +41,14 @@ func PreflightExistingSQLiteHeader(dbPath string) error {
 }
 
 // DatabaseUserVersion 当前库结构版本；历史迁移脚本一旦落盘严禁修改。
-const DatabaseUserVersion = 2
+const DatabaseUserVersion = 3
+
+// MigrateOptions 配置库结构迁移所需的外部上下文。
+type MigrateOptions struct {
+	// LibraryUID 是库身份 26 位 ULID；当 V3 首次迁移且 meta 表尚无 library_uid 时使用。
+	// 留空或格式非法时由迁移流程自动生成新的 ULID。
+	LibraryUID string
+}
 
 // v1MigrationStatements 按执行顺序逐条列出 V1 建表与建索引语句（每条 Statement 只放单条 SQL）。
 var v1MigrationStatements = []sqlite.Statement{
@@ -106,7 +114,7 @@ var v2MigrationStatements = []sqlite.Statement{
 	{SQL: `CREATE UNIQUE INDEX idx_items_external_ref ON items(external_source, external_id) WHERE external_source IS NOT NULL AND external_id IS NOT NULL AND deleted_at IS NULL`},
 }
 
-// SelfCheck 无头健康自检：真实加载 mygo/plugins/sqlite，在 :memory: 跑通 V1→V2 迁移并执行 quick_check。
+// SelfCheck 无头健康自检：真实加载 mygo/plugins/sqlite，在 :memory: 跑通 V1→V2→V3 迁移并执行 quick_check。
 func SelfCheck() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -120,7 +128,7 @@ func SelfCheck() error {
 	if err := ApplyConnectionPragmas(ctx, db); err != nil {
 		return err
 	}
-	if err := MigrateDatabase(ctx, db); err != nil {
+	if err := MigrateDatabase(ctx, db, MigrateOptions{}); err != nil {
 		return err
 	}
 	rows, err := db.Query(ctx, "PRAGMA quick_check")
@@ -148,8 +156,8 @@ func ApplyConnectionPragmas(ctx context.Context, db *sqlite.DB) error {
 }
 
 // MigrateDatabase 按 user_version 执行尚未应用的迁移；版本号用字面量语句写入（PRAGMA 不支持占位符）。
-// 路径只有三条：0 → V1 → V2、1 → V2、2 → 不动；高于当前程序支持的版本明确报错，绝不静默放行。
-func MigrateDatabase(ctx context.Context, db *sqlite.DB) error {
+// 路径：0 → V1 → V2 → V3、1 → V2 → V3、2 → V3、3 → 不动；高于当前程序支持的版本明确报错，绝不静默放行。
+func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) error {
 	version, err := readDatabaseUserVersion(ctx, db)
 	if err != nil {
 		return fmt.Errorf("读取库结构版本失败: %w", err)
@@ -161,6 +169,7 @@ func MigrateDatabase(ctx context.Context, db *sqlite.DB) error {
 		return nil
 	}
 
+	startVersion := version
 	switch version {
 	case 0:
 		// 迁移整体放一个事务，保证 V1 建表原子性
@@ -170,26 +179,209 @@ func MigrateDatabase(ctx context.Context, db *sqlite.DB) error {
 		if _, err := db.Execute(ctx, "PRAGMA user_version = 1"); err != nil {
 			return fmt.Errorf("写入 V1 库结构版本失败: %w", err)
 		}
-	case 1:
-		// 已有 V1 数据：必须先拿到迁移前副本，拿不到就拒绝改表
-		if err := ensurePreV2Backup(ctx, db, time.Now()); err != nil {
-			return err
-		}
+		version = 1
+	case 1, 2:
 	default:
-		return fmt.Errorf("不支持的库结构版本: %d（当前程序支持 0、1 与 %d）", version, DatabaseUserVersion)
+		return fmt.Errorf("不支持的库结构版本: %d（当前程序支持 0、1、2 与 %d）", version, DatabaseUserVersion)
 	}
 
-	// V2：DDL 与版本号写入放在同一个事务里。若历史尝试留下了部分列（DDL 已提交、版本号未写入），
-	// 先查 PRAGMA table_info / sqlite_master 跳过已有对象，绝不在 duplicate column 上卡死。
-	stmts, err := pendingV2Statements(ctx, db)
-	if err != nil {
-		return err
+	if version == 1 {
+		// 已有 V1 数据：必须先拿到迁移前副本，拿不到就拒绝改表
+		if startVersion == 1 {
+			if err := ensurePreMigrationBackup(ctx, db, time.Now(), "pre-v2"); err != nil {
+				return err
+			}
+		}
+		// V2：DDL 与版本号写入放在同一个事务里。若历史尝试留下了部分列（DDL 已提交、版本号未写入），
+		// 先查 PRAGMA table_info / sqlite_master 跳过已有对象，绝不在 duplicate column 上卡死。
+		stmts, err := pendingV2Statements(ctx, db)
+		if err != nil {
+			return err
+		}
+		stmts = append(stmts, sqlite.Statement{SQL: "PRAGMA user_version = 2"})
+		if _, err := db.Transaction(ctx, stmts); err != nil {
+			return fmt.Errorf("V2 增量迁移失败: %w", err)
+		}
+		version = 2
 	}
-	stmts = append(stmts, sqlite.Statement{SQL: fmt.Sprintf("PRAGMA user_version = %d", DatabaseUserVersion)})
-	if _, err := db.Transaction(ctx, stmts); err != nil {
-		return fmt.Errorf("V2 增量迁移失败: %w", err)
+
+	if version == 2 {
+		if startVersion > 0 {
+			if err := ensurePreMigrationBackup(ctx, db, time.Now(), "pre-v3"); err != nil {
+				return err
+			}
+		}
+		if err := migrateToV3(ctx, db, opts); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// ReadLibraryUID 从 meta 表读取 library_uid；缺省返回空串，格式非法时明确返回错误。
+func ReadLibraryUID(ctx context.Context, db *sqlite.DB) (string, error) {
+	rows, err := db.Query(ctx, `SELECT value FROM meta WHERE key = 'library_uid' LIMIT 1`)
+	if err != nil {
+		return "", fmt.Errorf("读取 library_uid 失败: %w", err)
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 || rows.Values[0][0] == nil {
+		return "", nil
+	}
+	raw := strings.TrimSpace(fmt.Sprint(rows.Values[0][0]))
+	if raw == "" {
+		return "", nil
+	}
+	norm, ok := identity.ParseULID(raw)
+	if !ok {
+		return "", fmt.Errorf("数据库 meta.library_uid 格式非法: %q", raw)
+	}
+	return norm, nil
+}
+
+// migrateToV3 单事务原子执行 V3 增量迁移：新增 uid 列、按 library_uid 确定性回填历史行、
+// 建唯一索引与非空/不可变触发器、写入 meta.library_uid，最后置 PRAGMA user_version = 3。
+func migrateToV3(ctx context.Context, db *sqlite.DB, opts MigrateOptions) error {
+	libraryUID, err := ReadLibraryUID(ctx, db)
+	if err != nil {
+		return fmt.Errorf("V3 增量迁移失败: %w", err)
+	}
+	if libraryUID == "" {
+		if normOpt, ok := identity.ParseULID(opts.LibraryUID); ok {
+			libraryUID = normOpt
+		} else {
+			libraryUID = identity.NewULID(time.Now())
+		}
+	}
+
+	columns, err := tableColumns(ctx, db, "items")
+	if err != nil {
+		return fmt.Errorf("读取 items 表结构失败: %w", err)
+	}
+
+	var stmts []sqlite.Statement
+	hasUIDCol := columns["uid"]
+	if !hasUIDCol {
+		stmts = append(stmts, sqlite.Statement{SQL: `ALTER TABLE items ADD COLUMN uid TEXT`})
+	}
+
+	backfillQuery := `SELECT id, created_at FROM items ORDER BY id ASC`
+	if hasUIDCol {
+		backfillQuery = `SELECT id, created_at FROM items WHERE uid IS NULL OR uid = '' ORDER BY id ASC`
+	}
+	rows, err := db.Query(ctx, backfillQuery)
+	if err != nil {
+		return fmt.Errorf("读取待回填历史条目失败: %w", err)
+	}
+	stmts = appendV3BackfillStatements(stmts, libraryUID, rows.Values)
+
+	hasIdxUID, err := sqliteObjectExists(ctx, db, "index", "idx_items_uid")
+	if err != nil {
+		return fmt.Errorf("读取 uid 索引结构失败: %w", err)
+	}
+	if !hasIdxUID {
+		stmts = append(stmts, sqlite.Statement{SQL: `CREATE UNIQUE INDEX idx_items_uid ON items(uid)`})
+	}
+
+	hasTrgRequired, err := sqliteObjectExists(ctx, db, "trigger", "trg_items_uid_required")
+	if err != nil {
+		return fmt.Errorf("读取 uid 必填触发器失败: %w", err)
+	}
+	if !hasTrgRequired {
+		stmts = append(stmts, sqlite.Statement{SQL: `CREATE TRIGGER trg_items_uid_required
+BEFORE INSERT ON items
+WHEN NEW.uid IS NULL OR length(NEW.uid) <> 26 OR NEW.uid GLOB '*[^0-9A-HJ-KM-NP-TV-Z]*'
+BEGIN
+    SELECT RAISE(ABORT, 'items.uid 缺失或格式错误');
+END`})
+	}
+
+	hasTrgImmutable, err := sqliteObjectExists(ctx, db, "trigger", "trg_items_uid_immutable")
+	if err != nil {
+		return fmt.Errorf("读取 uid 不可变触发器失败: %w", err)
+	}
+	if !hasTrgImmutable {
+		stmts = append(stmts, sqlite.Statement{SQL: `CREATE TRIGGER trg_items_uid_immutable
+BEFORE UPDATE OF uid ON items
+WHEN OLD.uid IS NOT NULL AND NEW.uid IS NOT OLD.uid
+BEGIN
+    SELECT RAISE(ABORT, 'items.uid 不可修改');
+END`})
+	}
+
+	stmts = append(stmts,
+		sqlite.Statement{
+			SQL:  `INSERT OR IGNORE INTO meta(key, value) VALUES ('library_uid', ?)`,
+			Args: []any{libraryUID},
+		},
+		sqlite.Statement{SQL: "PRAGMA user_version = 3"},
+	)
+
+	if _, err := db.Transaction(ctx, stmts); err != nil {
+		return fmt.Errorf("V3 增量迁移失败: %w", err)
+	}
+	return nil
+}
+
+const v3BackfillChunkSize = 250
+
+func appendV3BackfillStatements(stmts []sqlite.Statement, libraryUID string, rows [][]any) []sqlite.Statement {
+	for start := 0; start < len(rows); start += v3BackfillChunkSize {
+		end := start + v3BackfillChunkSize
+		if end > len(rows) {
+			end = len(rows)
+		}
+		chunk := rows[start:end]
+
+		var sqlBuf strings.Builder
+		sqlBuf.WriteString("UPDATE items SET uid = CASE id ")
+		caseArgs := make([]any, 0, len(chunk)*2)
+		inArgs := make([]any, 0, len(chunk))
+		for _, row := range chunk {
+			if len(row) < 2 {
+				continue
+			}
+			id, ok := row[0].(int64)
+			if !ok {
+				continue
+			}
+			createdAt, _ := row[1].(int64)
+			uid := identity.DeterministicULID(libraryUID, createdAt, fmt.Sprintf("assetry-uid-v3|%d|%d", id, createdAt))
+			sqlBuf.WriteString("WHEN ? THEN ? ")
+			caseArgs = append(caseArgs, id, uid)
+			inArgs = append(inArgs, id)
+		}
+		if len(inArgs) == 0 {
+			continue
+		}
+		sqlBuf.WriteString("END WHERE id IN (")
+		for i := range inArgs {
+			if i > 0 {
+				sqlBuf.WriteByte(',')
+			}
+			sqlBuf.WriteByte('?')
+		}
+		sqlBuf.WriteByte(')')
+
+		args := make([]any, 0, len(caseArgs)+len(inArgs))
+		args = append(args, caseArgs...)
+		args = append(args, inArgs...)
+		stmts = append(stmts, sqlite.Statement{SQL: sqlBuf.String(), Args: args})
+	}
+	return stmts
+}
+
+// historicalV1V2SQLStrings 返回 V1 与 V2 的冻结迁移 SQL 列表，供冻结测试校验历史语句未被意外改写。
+func historicalV1V2SQLStrings() []string {
+	out := make([]string, 0, len(v1MigrationStatements)+1+len(v2MigrationStatements)+1)
+	for _, s := range v1MigrationStatements {
+		out = append(out, s.SQL)
+	}
+	out = append(out, "PRAGMA user_version = 1")
+	for _, s := range v2MigrationStatements {
+		out = append(out, s.SQL)
+	}
+	out = append(out, "PRAGMA user_version = 2")
+	return out
 }
 
 // readDatabaseUserVersion 读取 PRAGMA user_version（缺省视为 0）。
@@ -270,10 +462,10 @@ func sqliteObjectExists(ctx context.Context, db *sqlite.DB, kind, name string) (
 	return ok && count > 0, nil
 }
 
-// ensurePreV2Backup 保证在修改 V1 库结构前已有一份可用副本：
-// 当日每日备份已成功则直接复用；否则在 .assetry/backups/ 独占生成 pre-v2-<YYYYMMDD-HHMMSS>.db。
+// ensurePreMigrationBackup 保证在修改库结构前已有一份可用副本：
+// 当日每日备份已成功则直接复用；否则在 .assetry/backups/ 独占生成 <prefix>-<YYYYMMDD-HHMMSS>.db。
 // 该命名既不会被 7 份轮转当成每日备份误删，也不会被 LatestBackup 选中。
-func ensurePreV2Backup(ctx context.Context, db *sqlite.DB, now time.Time) error {
+func ensurePreMigrationBackup(ctx context.Context, db *sqlite.DB, now time.Time, prefix string) error {
 	dbPath, err := mainDatabaseFilePath(ctx, db)
 	if err != nil {
 		return fmt.Errorf("读取主库文件位置失败: %w", err)
@@ -300,7 +492,7 @@ func ensurePreV2Backup(ctx context.Context, db *sqlite.DB, now time.Time) error 
 		return fmt.Errorf("迁移前检查点失败，无法生成可信的迁移前副本，已拒绝迁移: %w", err)
 	}
 
-	dst, err := nextPreV2BackupPath(backupsDir, now)
+	dst, err := nextPreMigrationBackupPath(backupsDir, now, prefix)
 	if err != nil {
 		return err
 	}
@@ -318,13 +510,13 @@ func ensurePreV2Backup(ctx context.Context, db *sqlite.DB, now time.Time) error 
 	return nil
 }
 
-// nextPreV2BackupPath 返回一个尚未被占用的 pre-v2 副本路径（同一秒多次尝试时追加序号）。
-func nextPreV2BackupPath(backupsDir string, now time.Time) (string, error) {
+// nextPreMigrationBackupPath 返回一个尚未被占用的迁移前副本路径（同一秒多次尝试时追加序号）。
+func nextPreMigrationBackupPath(backupsDir string, now time.Time, prefix string) (string, error) {
 	stamp := now.Format("20060102-150405")
 	for n := 0; ; n++ {
-		name := "pre-v2-" + stamp + ".db"
+		name := prefix + "-" + stamp + ".db"
 		if n > 0 {
-			name = fmt.Sprintf("pre-v2-%s-%d.db", stamp, n+1)
+			name = fmt.Sprintf("%s-%s-%d.db", prefix, stamp, n+1)
 		}
 		candidate := filepath.Join(backupsDir, name)
 		if _, err := os.Lstat(candidate); err == nil {

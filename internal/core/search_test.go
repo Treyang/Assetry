@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"assetry/internal/core/identity"
 	"assetry/internal/core/model"
 	"assetry/internal/core/schema"
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -597,11 +598,11 @@ func seedSearchBenchItems(tb testing.TB, store *LibraryStore, n int) {
 				OCR:       model.OCRStatus{Kind: model.OCRStatusNotApplicable},
 			}
 			stmt := sqlite.Statement{
-				SQL: "INSERT INTO items (kind, name, note, body, created_at, updated_at, ocr_status, thumb_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+				SQL: "INSERT INTO items (kind, name, note, body, created_at, updated_at, ocr_status, thumb_status, uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
 				Args: []any{
 					string(item.Kind), title, note, note,
 					item.CreatedAt.UnixMilli(), item.UpdatedAt.UnixMilli(),
-					string(item.OCR.Kind), "pending",
+					string(item.OCR.Kind), "pending", identity.NewULID(item.CreatedAt),
 				},
 			}
 			fts := sqlite.Statement{

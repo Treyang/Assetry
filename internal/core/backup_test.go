@@ -230,7 +230,7 @@ func TestDailyBackupAndRetention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := schema.MigrateDatabase(ctx, db); err != nil {
+	if err := schema.MigrateDatabase(ctx, db, schema.MigrateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -475,10 +475,10 @@ func TestMigrationIdempotent(t *testing.T) {
 	}
 	defer db.Close()
 
-	if err := schema.MigrateDatabase(ctx, db); err != nil {
+	if err := schema.MigrateDatabase(ctx, db, schema.MigrateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := schema.MigrateDatabase(ctx, db); err != nil {
+	if err := schema.MigrateDatabase(ctx, db, schema.MigrateOptions{}); err != nil {
 		t.Fatalf("重复迁移应幂等: %v", err)
 	}
 	// user_version 正确写入

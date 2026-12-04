@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"assetry/internal/core/identity"
 	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
@@ -262,16 +263,22 @@ func (s *LibraryStore) insertExternalRecordContext(ctx context.Context, rec inge
 
 // insertExternalItem 在单个事务里写入含 external_* 列的条目、标签、OCR 正文与 FTS 行。
 func (d *dbStore) insertExternalItem(ctx context.Context, rec ingest.ItemRecord, source, externalID, metaJSON string) (model.AssetItem, error) {
+	uid := rec.Item.UID
+	if norm, ok := identity.ParseULID(uid); ok {
+		uid = norm
+	} else {
+		uid = identity.NewULID(rec.Item.CreatedAt)
+	}
 	stmts := []sqlite.Statement{
-		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, external_source, external_id, external_meta)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, external_source, external_id, external_meta, uid)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
 				string(rec.Item.Kind), schema.NullableString(rec.Storage), schema.NullableString(rec.RelPath), rec.Name, schema.NullableString(rec.Ext),
 				rec.Size, rec.Mtime, schema.NullableString(rec.Sha256), schema.NullableString(rec.SourcePath), schema.NullableString(rec.URL), schema.NullableString(rec.Body), schema.NullableString(rec.Item.Note),
 				rec.Item.CreatedAt.UnixMilli(), rec.Item.UpdatedAt.UnixMilli(),
 				string(rec.Item.OCR.Kind), schema.NullableString(rec.Item.OCR.Error), rec.Item.OCR.Attempts,
 				string(itemThumbStatusForInsert(rec.Item)),
-				schema.NullableString(source), schema.NullableString(externalID), schema.NullableString(metaJSON),
+				schema.NullableString(source), schema.NullableString(externalID), schema.NullableString(metaJSON), uid,
 			}},
 	}
 
@@ -306,6 +313,7 @@ SELECT (SELECT MAX(id) FROM items), (SELECT id FROM tags WHERE name = ?)`,
 		return model.AssetItem{}, fmt.Errorf("写入外部条目与索引失败: %w", err)
 	}
 	rec.Item.ID = dbItemID(results[0].LastInsertID)
+	rec.Item.UID = uid
 	rec.Item.Storage = rec.Storage
 	rec.Item.RelativePath = rec.RelPath
 	rec.Item.Sha256 = rec.Sha256

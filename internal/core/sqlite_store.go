@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"assetry/internal/core/identity"
 	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
@@ -19,25 +20,31 @@ import (
 )
 
 // itemSelectColumns 是 items 行读取的统一列顺序：assetItemFromRow 与 fillItemFilePath 依赖该顺序。
-// 末尾追加的 thumb_status（19）由 assetItemFromRow 读取，external_source（20）用于区分外部来源；
-// inode（18）本轮由对账单独查询使用，这里一并带上是为了统一「读整行」的口径。
-const itemSelectColumns = `id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, external_source`
+// 末尾追加的 thumb_status（19）由 assetItemFromRow 读取，external_source（20）用于区分外部来源，
+// uid（21）为 V3 引入的永久资产标识；inode（18）本轮由对账单独查询使用，这里一并带上是为了统一「读整行」的口径。
+const itemSelectColumns = `id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, external_source, uid`
 
 // dbStore 封装单条 SQLite 连接上的条目/标签/备注/OCR 落库与读取。
 type dbStore struct {
 	db *sqlite.DB
 }
 
-// insertItem 在单个事务（BEGIN IMMEDIATE）里原子写入 items、标签、ocr_text 与 items_fts；返回带数字 ID 的落库条目。
+// insertItem 在单个事务（BEGIN IMMEDIATE）里原子写入 items、标签、ocr_text 与 items_fts；返回带数字 ID 与 ULID 的落库条目。
 func (d *dbStore) insertItem(ctx context.Context, rec ingest.ItemRecord) (model.AssetItem, error) {
+	uid := rec.Item.UID
+	if norm, ok := identity.ParseULID(uid); ok {
+		uid = norm
+	} else {
+		uid = identity.NewULID(rec.Item.CreatedAt)
+	}
 	stmts := []sqlite.Statement{
-		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, uid)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
 			Args: []any{
 				string(rec.Item.Kind), schema.NullableString(rec.Storage), schema.NullableString(rec.RelPath), rec.Name, schema.NullableString(rec.Ext),
 				rec.Size, rec.Mtime, schema.NullableString(rec.Sha256), schema.NullableString(rec.SourcePath), schema.NullableString(rec.URL), schema.NullableString(rec.Body), schema.NullableString(rec.Item.Note),
 				rec.Item.CreatedAt.UnixMilli(), rec.Item.UpdatedAt.UnixMilli(),
-				string(rec.Item.OCR.Kind), schema.NullableString(rec.Item.OCR.Error), rec.Item.OCR.Attempts,
+				string(rec.Item.OCR.Kind), schema.NullableString(rec.Item.OCR.Error), rec.Item.OCR.Attempts, uid,
 			}},
 	}
 
@@ -72,6 +79,7 @@ SELECT (SELECT MAX(id) FROM items), (SELECT id FROM tags WHERE name = ?)`,
 		return model.AssetItem{}, fmt.Errorf("写入条目与索引失败: %w", err)
 	}
 	rec.Item.ID = dbItemID(results[0].LastInsertID)
+	rec.Item.UID = uid
 	rec.Item.Storage = rec.Storage
 	rec.Item.RelativePath = rec.RelPath
 	rec.Item.Sha256 = rec.Sha256
@@ -423,6 +431,7 @@ func assetItemFromRow(row []any) model.AssetItem {
 	}
 	item := model.AssetItem{
 		ID:             dbItemID(getInt(0)),
+		UID:            getStr(21),
 		Kind:           kind,
 		Title:          getStr(4),
 		Note:           note,

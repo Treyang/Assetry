@@ -17,6 +17,9 @@ const MetaDirName = ".assetry"
 // FilesDirName 存放托管资产文件的目录名（库根下平铺）。
 const FilesDirName = "files"
 
+// LibraryIDFileName 存放库唯一身份标识副本的元数据文件名（位于 .assetry/ 下）。
+const LibraryIDFileName = "library-id"
+
 // LibraryLocation 描述用户指定的自包含资源库根目录布局，确保数据与程序安装路径完全解耦。
 type LibraryLocation struct {
 	RootPath string
@@ -59,6 +62,11 @@ func (l LibraryLocation) BackupsDirPath() string {
 // TmpDirPath 返回收容临时文件目录路径（启动时清空）。
 func (l LibraryLocation) TmpDirPath() string {
 	return filepath.Join(l.MetaDirPath(), "tmp")
+}
+
+// LibraryIDPath 返回库身份标识副本文件路径（.assetry/library-id）。
+func (l LibraryLocation) LibraryIDPath() string {
+	return filepath.Join(l.MetaDirPath(), LibraryIDFileName)
 }
 
 // DisplayName 返回末级文件夹名称供侧栏与刘海展示。

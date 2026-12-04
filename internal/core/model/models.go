@@ -150,7 +150,9 @@ type FileHealth struct {
 
 // AssetItem 表示资产库中的单条灵感素材实体；只承载事实数据，展示文字与配色由界面计算。
 type AssetItem struct {
-	ID          string
+	ID string
+	// UID 是条目全局永久不变的 26 位 ULID 标识（V3 落库列 uid）。
+	UID         string
 	Title       string
 	Kind        AssetKind
 	Note        string
