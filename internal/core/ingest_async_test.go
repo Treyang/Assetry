@@ -1013,8 +1013,17 @@ func TestP1RealCleanupFailurePreservesErrIngestCleanupChain(t *testing.T) {
 	}
 }
 
+// expiredAfterGuardCtx 用于精准覆盖「穿过 externalCommitGuard 后在 ingestWriteContext 过期」的第 413 行分支。
+type expiredAfterGuardCtx struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c expiredAfterGuardCtx) Deadline() (time.Time, bool) { return c.deadline, true }
+func (c expiredAfterGuardCtx) Err() error                  { return nil }
+
 // TestP1RealCommitExternalTimeoutPreservesCanceledChainNotDatabaseFatal 验证 B3 真实路径：
-// commitPreparedExternal 遇 context.DeadlineExceeded 时不再转成 ExternalErrorDatabase，保留取消链供桥接单条计 failed。
+// 覆盖 externalCommitGuard 守卫后在 ingestWriteContext（第 413 行）过期的完整超时路径，确保不转成 ExternalErrorDatabase。
 func TestP1RealCommitExternalTimeoutPreservesCanceledChainNotDatabaseFatal(t *testing.T) {
 	store := newTestLibraryStore(t)
 	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R'}
@@ -1033,11 +1042,22 @@ func TestP1RealCommitExternalTimeoutPreservesCanceledChainNotDatabaseFatal(t *te
 		t.Fatal(err)
 	}
 
-	expiredCtx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	defer cancel()
-	_, commitErr := store.commitPreparedExternal(expiredCtx, prep)
-	if commitErr == nil {
-		t.Fatal("已过期上下文必须导致提交超时错误")
+	// 穿过第 395 行守卫后精准命中第 413 行 ingestWriteContext 超时分支，经完整 SyncOneExternalXBookmark 路径返回。
+	afterGuardCtx := expiredAfterGuardCtx{
+		Context:  context.Background(),
+		deadline: time.Now().Add(-time.Second),
+	}
+	batch := ExternalSyncBatch{Source: ExternalSourceXBookmark}
+	item := ExternalSyncItem{
+		ExternalID: "timeout-real#0",
+		TweetID:    "timeout-real",
+		Kind:       "image",
+		URL:        "https://x.com/demo/status/1",
+		Image:      &ExternalImageInput{FileName: "t.png", URL: "https://pbs.twimg.com/t.png", Bytes: pngBytes},
+	}
+	outcome, commitErr := store.SyncOneExternalXBookmark(afterGuardCtx, batch, item, prep)
+	if outcome != "failed" || commitErr == nil {
+		t.Fatalf("已过期上下文必须返回 failed 与超时错误，实际 out=%s err=%v", outcome, commitErr)
 	}
 	if isFatalExternalDatabaseError(commitErr) {
 		t.Fatalf("提交超时绝不可判成 fatal 数据库故障: %v", commitErr)
@@ -1045,10 +1065,10 @@ func TestP1RealCommitExternalTimeoutPreservesCanceledChainNotDatabaseFatal(t *te
 	if !errors.Is(commitErr, ErrIngestCanceled) || !errors.Is(commitErr, context.DeadlineExceeded) {
 		t.Fatalf("超时错误必须保留 ErrIngestCanceled 与 DeadlineExceeded 链，实际: %v", commitErr)
 	}
-	if err := DiscardPreparedIngest(prep); err != nil {
-		t.Fatalf("超时后清理落位文件失败: %v", err)
-	}
 	if got := store.InFlightIngestCount(); got != 0 {
-		t.Fatalf("清理后在途计数应归 0，实际 %d", got)
+		t.Fatalf("失败清理后在途计数应归 0，实际 %d", got)
+	}
+	if got := countDirEntries(t, store.CurrentLocation.FilesDirPath()); got != 0 {
+		t.Fatalf("失败后 files/ 不应残留图片，实际 %d", got)
 	}
 }

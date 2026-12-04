@@ -1325,33 +1325,61 @@ func TestBridgeSyncCleanupErrorNotElevatedToFatal(t *testing.T) {
 }
 
 // TestBridgeSyncRealTimeoutDoesNotElevateToFatal 验证 B3 真实路径：
-// 真实 Core 返回带上下文超时/取消链的错误时，isFatalBridgeSyncError 绝不误升为整批 fatal。
+// 经真实 SyncBookmarks + 真实 SyncOneExternalXBookmark 进入第 2 条图片提交时触发超时（穿过前置守卫、命中提交写库超时），
+// 绝不升级为整批顶层错误，真实返回 inserted 1 / failed 1 且清理落位图片。
 func TestBridgeSyncRealTimeoutDoesNotElevateToFatal(t *testing.T) {
 	if isFatalBridgeSyncError(errors.Join(core.ErrIngestCanceled, context.DeadlineExceeded)) {
 		t.Fatal("带取消与超时链的错误不应被判定为 fatal")
 	}
-	ctrl, _ := newUITestController(t)
+	ctrl, libDir := newUITestController(t)
 	mt := newTestMainThread(t)
 	ctrl.ingestDispatch = mt.post
-	ctrl.bridge.dispatch = mt.do
 
-	// 用真实 store（不注入 syncOneBookmark 替身），测试第 1 条成功后第 2 条遇已超时上下文时仍返回 SyncResult 而非顶层 500
+	var (
+		batchCancel context.CancelFunc
+		dispatchN   atomic.Int32
+	)
+	// 第 1 次为阶段 0 取票去重，第 2 次为第 1 条成功提交，第 3 次（第 2 条图片已落盘进入主线程提交）在进 SyncOneExternalXBookmark 前触发截止过期。
+	ctrl.bridge.dispatch = func(fn func()) {
+		n := dispatchN.Add(1)
+		mt.do(func() {
+			if n == 3 && batchCancel != nil {
+				batchCancel()
+			}
+			fn()
+		})
+	}
+
+	var ctx context.Context
+	ctx, batchCancel = context.WithTimeout(context.Background(), 5*time.Second)
+	defer batchCancel()
+
 	backend := &bridgeBackend{ctrl: ctrl}
-	batchCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-
 	res, err := backend.SyncBookmarks(bridge.NewCall(), bridge.SyncBatch{
 		Source: "x_bookmark",
-		Ctx:    batchCtx,
+		Ctx:    ctx,
 		Items: []bridge.SyncItem{
 			{ExternalID: "real-note-1", TweetID: "101", Kind: "note", Text: "第一条真落库", URL: "https://x.com/a/status/101"},
-			{ExternalID: "real-bad-2", TweetID: "102", Kind: "image", URL: "https://x.com/a/status/102", PrepareError: "模拟前置失败"},
+			{
+				ExternalID: "real-img-timeout#0",
+				TweetID:    "102",
+				Kind:       "image",
+				URL:        "https://x.com/a/status/102",
+				ImageBytes: testPNGBytes(),
+				Image:      &bridge.SyncImage{Filename: "timeout.png", URL: "https://pbs.twimg.com/t.png"},
+			},
 		},
 	})
 	if err != nil {
-		t.Fatalf("真实 SyncBookmarks 不应返回顶层错误: %v", err)
+		t.Fatalf("真实 SyncBookmarks 提交超时绝不应返回顶层错误: %v", err)
 	}
-	if res.Inserted != 1 || res.Failed != 1 || len(res.Errors) != 1 {
+	if res.Inserted != 1 || res.Failed != 1 || len(res.Errors) != 1 || res.Errors[0].ExternalID != "real-img-timeout#0" {
 		t.Fatalf("应返回 inserted 1 / failed 1: %+v", res)
+	}
+	if ctrl.store.InFlightIngestCount() != 0 {
+		t.Fatalf("同步完成后在途计数应归 0，实际 %d", ctrl.store.InFlightIngestCount())
+	}
+	if entries, err := os.ReadDir(filepath.Join(libDir, core.FilesDirName)); err != nil || len(entries) != 0 {
+		t.Fatalf("超时失败的图片不得残留在 files/: err=%v entries=%v", err, entries)
 	}
 }
