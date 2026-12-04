@@ -124,7 +124,7 @@ func TestMigrateV1ToV2KeepsDataAndBackup(t *testing.T) {
 		t.Fatalf("迁移后 user_version 应为 %d，实际 %d", DatabaseUserVersion, got)
 	}
 
-	columns, err := tableColumns(context.Background(), db, "items")
+	columns, err := TableColumns(context.Background(), db, "items")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestMigrateCrashStateResumes(t *testing.T) {
 			if got := readUserVersion(t, db); got != DatabaseUserVersion {
 				t.Fatalf("补跑后 user_version 应为 %d，实际 %d", DatabaseUserVersion, got)
 			}
-			columns, err := tableColumns(context.Background(), db, "items")
+			columns, err := TableColumns(context.Background(), db, "items")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -307,7 +307,7 @@ func TestMigrateFutureVersionRejected(t *testing.T) {
 	if got := readUserVersion(t, db); got != futureVer {
 		t.Fatalf("拒绝迁移时不得改写版本号，实际 %d", got)
 	}
-	columns, cErr := tableColumns(context.Background(), db, "items")
+	columns, cErr := TableColumns(context.Background(), db, "items")
 	if cErr != nil {
 		t.Fatal(cErr)
 	}
@@ -366,7 +366,7 @@ func TestMigrateRefusesWithoutBackup(t *testing.T) {
 	if got := readUserVersion(t, db); got != 1 {
 		t.Fatalf("拒绝迁移时版本号不应变化，实际 %d", got)
 	}
-	columns, cErr := tableColumns(context.Background(), db, "items")
+	columns, cErr := TableColumns(context.Background(), db, "items")
 	if cErr != nil {
 		t.Fatal(cErr)
 	}
@@ -385,7 +385,7 @@ func TestMigrateFreshDatabaseToV2(t *testing.T) {
 	if got := readUserVersion(t, db); got != DatabaseUserVersion {
 		t.Fatalf("全新库 user_version 应为 %d，实际 %d", DatabaseUserVersion, got)
 	}
-	columns, err := tableColumns(context.Background(), db, "items")
+	columns, err := TableColumns(context.Background(), db, "items")
 	if err != nil {
 		t.Fatal(err)
 	}

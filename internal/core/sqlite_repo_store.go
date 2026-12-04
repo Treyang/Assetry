@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -55,6 +56,14 @@ func (d *dbStore) attachExternalFacts(ctx context.Context, items []model.AssetIt
 		}
 	}
 	if len(index) == 0 {
+		return nil
+	}
+	cols, err := schema.TableColumns(ctx, d.db, "items")
+	if err != nil {
+		return fmt.Errorf("检查外部列失败: %w", err)
+	}
+	if !cols["external_id"] || !cols["external_meta"] {
+		// V1 只读回退库尚未建外部列：跳过外部事实回填，保持正常显示历史本地条目
 		return nil
 	}
 	rows, err := d.db.Query(ctx, `SELECT id, COALESCE(external_id, ''), COALESCE(external_meta, '') FROM items

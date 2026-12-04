@@ -373,9 +373,34 @@ func (d *dbStore) hardDeleteItem(ctx context.Context, id string) error {
 	return nil
 }
 
+// itemSelectColumnsFor 根据实际 items 表列结构返回与 assetItemFromRow 0..21 列严格对齐的 SELECT 列清单，
+// 兼容未迁移到 V3（或 V1）的只读保护库。
+func (d *dbStore) itemSelectColumnsFor(ctx context.Context) (string, error) {
+	cols, err := schema.TableColumns(ctx, d.db, "items")
+	if err != nil {
+		return "", fmt.Errorf("检查 items 列结构失败: %w", err)
+	}
+	if cols["external_source"] && cols["uid"] {
+		return itemSelectColumns, nil
+	}
+	extCol := "'' AS external_source"
+	if cols["external_source"] {
+		extCol = "external_source"
+	}
+	uidCol := "'' AS uid"
+	if cols["uid"] {
+		uidCol = "uid"
+	}
+	return "id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, " + extCol + ", " + uidCol, nil
+}
+
 // loadAllItems 读取全部未软删除条目（含标签与 OCR），按 created_at 降序（新入库在前）。
 func (d *dbStore) loadAllItems(ctx context.Context, loc libfs.LibraryLocation) ([]model.AssetItem, error) {
-	rows, err := d.db.Query(ctx, `SELECT `+itemSelectColumns+`
+	selectCols, err := d.itemSelectColumnsFor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.db.Query(ctx, `SELECT `+selectCols+`
 FROM items WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("读取条目列表失败: %w", err)
@@ -621,7 +646,11 @@ func (d *dbStore) ftsSearchItems(ctx context.Context, keywords []string, loc lib
 		// 关键词分词后没有任何可检索 token（如纯符号）：不命中任何条目，绝不退化成「返回全部」
 		return nil, nil
 	}
-	rows, err := d.db.Query(ctx, `SELECT `+itemSelectColumns+`
+	selectCols, err := d.itemSelectColumnsFor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.db.Query(ctx, `SELECT `+selectCols+`
 FROM items WHERE deleted_at IS NULL AND id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)
 ORDER BY created_at DESC, id DESC`, expr)
 	if err != nil {
@@ -641,8 +670,12 @@ ORDER BY created_at DESC, id DESC`, expr)
 // likeSearchItems 是仅单字查询才使用的 LIKE 兜底通路（FTS 索引异常时使用），
 // 覆盖文件名、备注、标签、URL、正文与 OCR 正文。
 func (d *dbStore) likeSearchItems(ctx context.Context, keyword string, loc libfs.LibraryLocation) ([]model.AssetItem, error) {
+	selectCols, err := d.itemSelectColumnsFor(ctx)
+	if err != nil {
+		return nil, err
+	}
 	pattern := "%" + schema.EscapeLikePattern(keyword) + "%"
-	rows, err := d.db.Query(ctx, `SELECT `+itemSelectColumns+`
+	rows, err := d.db.Query(ctx, `SELECT `+selectCols+`
 FROM items
 WHERE deleted_at IS NULL AND (
 	name LIKE ? ESCAPE '\'

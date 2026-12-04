@@ -804,13 +804,11 @@ func (s *LibraryStore) openDatabase() error {
 	return nil
 }
 
-// prepareMigrateOptions 读取磁盘上的 .assetry/library-id 作为首次升级 V3 时的候选库身份；
-// 若尚未落盘或格式无效，则生成新的 ULID（最终落库结果仍以 SQLite meta['library_uid'] 为准）。
+// prepareMigrateOptions 准备迁移选项：仅当磁盘上既无合法文件也无损坏文件占位时才预生成新候选 ULID；
+// 若 .assetry/library-id 已存在（无论合法还是损坏）均交由 schema 迁移前的三方校验统一裁决。
 func (s *LibraryStore) prepareMigrateOptions(loc libfs.LibraryLocation) schema.MigrateOptions {
-	if data, err := os.ReadFile(loc.LibraryIDPath()); err == nil {
-		if norm, ok := identity.ParseULID(strings.TrimSpace(string(data))); ok {
-			return schema.MigrateOptions{LibraryUID: norm}
-		}
+	if _, err := os.Stat(loc.LibraryIDPath()); err == nil {
+		return schema.MigrateOptions{}
 	}
 	return schema.MigrateOptions{LibraryUID: identity.NewULID(s.nowFn())}
 }
@@ -953,9 +951,16 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 			s.db = db
 			s.IsLibraryReadOnly = true
 			s.CorruptState = DatabaseCorruptState{}
-			if items, lErr := s.loadItems(); lErr == nil {
-				s.baseItems = items
+			items, lErr := s.loadItems()
+			if lErr != nil {
+				s.baseItems = nil
+				s.reconcileLibraryUIDOnOpen(ctx, db, *s.CurrentLocation, true)
+				s.ShowOnboardingWindow = false
+				s.rememberCurrentLibrary()
+				s.notifyMain(model.NoticeError, fmt.Sprintf("只读保护模式读取条目失败：%v", lErr))
+				return true
 			}
+			s.baseItems = items
 			s.reconcileLibraryUIDOnOpen(ctx, db, *s.CurrentLocation, true)
 			s.ShowOnboardingWindow = false
 			s.rememberCurrentLibrary()

@@ -16,7 +16,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
-func TestV3LibraryUIDPersistenceConflictAndReadOnly(t *testing.T) {
+func TestV3LibraryUIDPersistenceAndConflictResolution(t *testing.T) {
 	root := t.TempDir()
 	rec := newRecordNotifier()
 	store := NewLibraryStore()
@@ -304,4 +304,138 @@ func TestV3BackupRestoreAndReMigrationFromPreV3PreservesUIDs(t *testing.T) {
 		}
 	}
 	s2.Close()
+}
+
+func TestV3ReadOnlyFallbackLoadsPreV3V2AndV3ItemsWithoutSwallowingErrors(t *testing.T) {
+	t.Run("V2数据库迁移被拒后只读回退仍可读全量历史条目", func(t *testing.T) {
+		root := t.TempDir()
+		loc := libfs.NewLibraryLocation(root)
+		if err := libfs.PrepareLibraryStructure(loc); err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		rawDB, err := sqlite.Open(ctx, loc.DatabasePath(), sqlite.OpenOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rawDB.Transaction(ctx, []sqlite.Statement{
+			{SQL: `CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, storage TEXT CHECK (storage IN ('managed','in_place','linked')), rel_path TEXT, name TEXT NOT NULL, ext TEXT, size INTEGER NOT NULL DEFAULT 0, mtime INTEGER, inode INTEGER, sha256 TEXT, source_path TEXT, url TEXT, body TEXT, note TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, trash_path TEXT, missing INTEGER NOT NULL DEFAULT 0, ocr_status TEXT NOT NULL DEFAULT 'pending', ocr_error TEXT, ocr_attempts INTEGER NOT NULL DEFAULT 0, thumb_status TEXT NOT NULL DEFAULT 'pending', external_source TEXT, external_id TEXT, external_meta TEXT)`},
+			{SQL: `CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE)`},
+			{SQL: `CREATE TABLE item_tags (item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE, PRIMARY KEY (item_id, tag_id))`},
+			{SQL: `CREATE TABLE ocr_text (item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, text TEXT NOT NULL)`},
+			{SQL: `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`},
+			{SQL: `CREATE VIRTUAL TABLE items_fts USING fts5(body)`},
+			{SQL: `INSERT INTO items (kind, name, note, body, created_at, updated_at) VALUES ('note', '只读旧条 A', '包含只读检索词', '包含只读检索词', 1733357400100, 1733357400100)`},
+			{SQL: `INSERT INTO items (kind, name, url, created_at, updated_at) VALUES ('link', '只读旧条 B', 'https://example.net/b', 1733357400200, 1733357400200)`},
+			{SQL: `INSERT INTO items_fts (rowid, body) VALUES (1, '只 读 旧 条 A 包 含 只 读 检 索 词')`},
+			{SQL: `INSERT INTO items_fts (rowid, body) VALUES (2, '只 读 旧 条 B')`},
+			{SQL: `PRAGMA user_version = 2`},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rawDB.Close()
+
+		// 占住 backups 目录让 V2→V3 迁移被拒绝
+		if err := os.RemoveAll(loc.BackupsDirPath()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(loc.BackupsDirPath(), []byte("blocked"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		rec := newRecordNotifier()
+		store := NewLibraryStore()
+		store.SetNotifier(rec)
+		if store.SelectDirectory(root, false) {
+			t.Fatal("备份被阻断时 V2 升级应失败并停留在损坏/待处理态")
+		}
+		if !store.OpenInReadOnlyProtection() {
+			t.Fatal("OpenInReadOnlyProtection 应成功以只读方式打开完整 V2 库")
+		}
+		defer store.Close()
+
+		if !store.IsLibraryReadOnly {
+			t.Fatal("应处于只读保护态")
+		}
+		if store.LibraryUID() != "" {
+			t.Fatalf("未升级 V3 的 V2 只读库 LibraryUID 应为空，实际 %q", store.LibraryUID())
+		}
+		items := store.Items()
+		if len(items) != 2 {
+			t.Fatalf("V2 只读回退绝不可静默返回空列表: got %d want 2 (notices=%+v)", len(items), rec.notices)
+		}
+		hits := store.FilterItems(model.ItemQuery{Text: "检索"})
+		if len(hits) != 1 || hits[0].Title != "只读旧条 A" {
+			t.Fatalf("V2 只读回退下的搜索应正常工作: hits=%+v", hits)
+		}
+		if item := store.IngestTextOrURL("只读期间禁止写入", false); item != nil {
+			t.Fatal("只读保护模式下写入必须被拦截")
+		}
+	})
+
+	t.Run("V3只读保护回退保留LibraryUID与条目UID", func(t *testing.T) {
+		store := newTestLibraryStore(t)
+		root := store.CurrentLocation.RootPath
+		libUID := store.LibraryUID()
+		created := store.IngestTextOrURL("V3 只读测试条目", false)
+		if created == nil || !identity.IsCanonicalULID(created.UID) {
+			t.Fatalf("入库 V3 样本失败: %+v", created)
+		}
+		store.Close()
+
+		ro := NewLibraryStore()
+		ro.CurrentLocation = &libfs.LibraryLocation{RootPath: root}
+		if !ro.OpenInReadOnlyProtection() {
+			t.Fatal("V3 只读打开失败")
+		}
+		defer ro.Close()
+		if ro.LibraryUID() != libUID {
+			t.Fatalf("V3 只读模式 LibraryUID 不匹配: got %q want %q", ro.LibraryUID(), libUID)
+		}
+		got, ok := ro.ItemByUID(created.UID)
+		if !ok || got.Title != created.Title {
+			t.Fatalf("V3 只读模式应能按 UID 查回条目: ok=%v got=%+v", ok, got)
+		}
+		if ro.IngestTextOrURL("禁止写入", false) != nil {
+			t.Fatal("V3 只读模式下写入必须被拦截")
+		}
+	})
+
+	t.Run("只读模式下loadItems失败绝不静默吞错", func(t *testing.T) {
+		root := t.TempDir()
+		loc := libfs.NewLibraryLocation(root)
+		if err := libfs.PrepareLibraryStructure(loc); err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		rawDB, err := sqlite.Open(ctx, loc.DatabasePath(), sqlite.OpenOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// 合法 SQLite 文件（通过 quick_check）但缺少 items 表，触发 loadItems 明确失败
+		if _, err := rawDB.Execute(ctx, `CREATE TABLE dummy(x INTEGER)`); err != nil {
+			t.Fatal(err)
+		}
+		rawDB.Close()
+
+		rec := newRecordNotifier()
+		store := NewLibraryStore()
+		store.SetNotifier(rec)
+		store.CurrentLocation = &loc
+		if !store.OpenInReadOnlyProtection() {
+			t.Fatal("应进入只读状态以报告加载错误")
+		}
+		defer store.Close()
+
+		foundErr := false
+		for _, n := range rec.notices {
+			if n.Kind == model.NoticeError && strings.Contains(n.Text, "只读保护模式读取条目失败") {
+				foundErr = true
+				break
+			}
+		}
+		if !foundErr {
+			t.Fatalf("loadItems 失败时必须给出明确错误提示，实际通知: %+v", rec.notices)
+		}
+	})
 }

@@ -248,7 +248,7 @@ func TestMigrateV3ReusesDailyBackupAndRefusesWithoutBackup(t *testing.T) {
 	if got := readUserVersion(t, db2); got != 2 {
 		t.Fatalf("拒绝 V3 迁移时版本号应保持 2，实际 %d", got)
 	}
-	cols, err := tableColumns(context.Background(), db2, "items")
+	cols, err := TableColumns(context.Background(), db2, "items")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,5 +454,180 @@ func TestMigrateV3Backfill100kRowsPerformance(t *testing.T) {
 	}
 	if elapsed > 20*time.Second {
 		t.Fatalf("10 万行 V2→V3 回填耗时过长: %v (> 20s)", elapsed)
+	}
+}
+
+func TestMigrateV3RejectsInvalidExistingUIDAndDuplicates(t *testing.T) {
+	badCases := []struct {
+		name string
+		uid  string
+	}{
+		{name: "小写ULID", uid: "01aryz6s41tsv4rrffq69g5fav"},
+		{name: "非法字符O", uid: "01ARYZ6S41TSV4RRFFQ69G5FAO"},
+		{name: "首字符溢出", uid: "81ARYZ6S41TSV4RRFFQ69G5FAV"},
+		{name: "长度不足", uid: "SHORT"},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dbPath := newV2SampleDatabase(t, root)
+			db := openMigrationDB(t, dbPath)
+			ctx := context.Background()
+			if _, err := db.Execute(ctx, `ALTER TABLE items ADD COLUMN uid TEXT`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Execute(ctx, `UPDATE items SET uid = ? WHERE id = 1`, tc.uid); err != nil {
+				t.Fatal(err)
+			}
+			err := MigrateDatabase(ctx, db, MigrateOptions{})
+			if err == nil {
+				t.Fatalf("已有非规范 uid %q 必须拒绝升级到 V3", tc.uid)
+			}
+			if got := readUserVersion(t, db); got != 2 {
+				t.Fatalf("拒绝迁移时版本号应保持 2，实际 %d", got)
+			}
+		})
+	}
+
+	t.Run("重复已有规范ULID触发唯一索引回滚", func(t *testing.T) {
+		root := t.TempDir()
+		dbPath := newV2SampleDatabase(t, root)
+		db := openMigrationDB(t, dbPath)
+		ctx := context.Background()
+		dupUID := identity.NewULID(time.UnixMilli(1733357200000))
+		if _, err := db.Execute(ctx, `ALTER TABLE items ADD COLUMN uid TEXT`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Execute(ctx, `UPDATE items SET uid = ? WHERE id IN (1, 2)`, dupUID); err != nil {
+			t.Fatal(err)
+		}
+		err := MigrateDatabase(ctx, db, MigrateOptions{})
+		if err == nil {
+			t.Fatal("重复已有 uid 必须导致 V3 迁移回滚失败")
+		}
+		if got := readUserVersion(t, db); got != 2 {
+			t.Fatalf("回滚后版本号应保持 2，实际 %d", got)
+		}
+	})
+}
+
+func TestMigrateV3ThreeWayLibraryUIDResolution(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("meta缺失且磁盘library-id合法时直接采用文件身份", func(t *testing.T) {
+		root := t.TempDir()
+		dbPath := newV2SampleDatabase(t, root)
+		fileUID := identity.NewULID(time.UnixMilli(1733357300000))
+		if err := os.WriteFile(filepath.Join(root, libfs.MetaDirName, libfs.LibraryIDFileName), []byte(fileUID+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		db := openMigrationDB(t, dbPath)
+		if err := MigrateDatabase(ctx, db, MigrateOptions{}); err != nil {
+			t.Fatalf("应直接采用合法文件身份完成迁移: %v", err)
+		}
+		got, err := ReadLibraryUID(ctx, db)
+		if err != nil || got != fileUID {
+			t.Fatalf("meta.library_uid 应等于文件身份: got=%q err=%v want=%q", got, err, fileUID)
+		}
+	})
+
+	t.Run("meta缺失且磁盘library-id与传入opts冲突时拒绝覆写", func(t *testing.T) {
+		root := t.TempDir()
+		dbPath := newV2SampleDatabase(t, root)
+		fileUID := identity.NewULID(time.UnixMilli(1733357300111))
+		otherUID := identity.NewULID(time.UnixMilli(1733357300222))
+		if err := os.WriteFile(filepath.Join(root, libfs.MetaDirName, libfs.LibraryIDFileName), []byte(fileUID+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		db := openMigrationDB(t, dbPath)
+		if err := MigrateDatabase(ctx, db, MigrateOptions{LibraryUID: otherUID}); err == nil {
+			t.Fatal("磁盘 library-id 与传入身份冲突且无 meta 时必须拒绝迁移")
+		}
+		if got := readUserVersion(t, db); got != 2 {
+			t.Fatalf("冲突拒绝后版本号应保持 2，实际 %d", got)
+		}
+	})
+
+	t.Run("meta缺失且磁盘library-id损坏时拒绝生成新身份", func(t *testing.T) {
+		root := t.TempDir()
+		dbPath := newV2SampleDatabase(t, root)
+		if err := os.WriteFile(filepath.Join(root, libfs.MetaDirName, libfs.LibraryIDFileName), []byte("corrupt-id"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		db := openMigrationDB(t, dbPath)
+		if err := MigrateDatabase(ctx, db, MigrateOptions{}); err == nil {
+			t.Fatal("损坏的磁盘 library-id 且无 meta 时必须拒绝迁移")
+		}
+		if got := readUserVersion(t, db); got != 2 {
+			t.Fatalf("拒绝后版本号应保持 2，实际 %d", got)
+		}
+	})
+
+	t.Run("meta已存在且与磁盘library-id冲突时以meta为准且不改文件", func(t *testing.T) {
+		root := t.TempDir()
+		dbPath := newV2SampleDatabase(t, root)
+		metaUID := identity.NewULID(time.UnixMilli(1733357300333))
+		fileUID := identity.NewULID(time.UnixMilli(1733357300444))
+		idPath := filepath.Join(root, libfs.MetaDirName, libfs.LibraryIDFileName)
+		if err := os.WriteFile(idPath, []byte(fileUID+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		db := openMigrationDB(t, dbPath)
+		if _, err := db.Execute(ctx, `INSERT INTO meta(key, value) VALUES ('library_uid', ?)`, metaUID); err != nil {
+			t.Fatal(err)
+		}
+		if err := MigrateDatabase(ctx, db, MigrateOptions{}); err != nil {
+			t.Fatalf("meta 权威模式下迁移失败: %v", err)
+		}
+		got, err := ReadLibraryUID(ctx, db)
+		if err != nil || got != metaUID {
+			t.Fatalf("必须保持 meta 身份: got=%q err=%v want=%q", got, err, metaUID)
+		}
+		raw, err := os.ReadFile(idPath)
+		if err != nil || strings.TrimSpace(string(raw)) != fileUID {
+			t.Fatalf("绝不能静默覆写磁盘 library-id: got=%q err=%v", strings.TrimSpace(string(raw)), err)
+		}
+	})
+}
+
+func TestMigrateV3CorruptDailyBackupCreatesPreV3Backup(t *testing.T) {
+	root := t.TempDir()
+	dbPath := newV2SampleDatabase(t, root)
+	backupsDir := filepath.Join(root, libfs.MetaDirName, "backups")
+	if err := os.MkdirAll(backupsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	daily := filepath.Join(backupsDir, time.Now().Format("20060102")+".db")
+	if err := os.WriteFile(daily, []byte("not-a-valid-sqlite-backup-file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	db := openMigrationDB(t, dbPath)
+	if err := MigrateDatabase(context.Background(), db, MigrateOptions{}); err != nil {
+		t.Fatalf("当日备份损坏时应自动补做 pre-v3 副本后继续迁移: %v", err)
+	}
+	preV3 := countPrefixFiles(t, backupsDir, "pre-v3-")
+	if len(preV3) != 1 {
+		t.Fatalf("当日备份损坏时必须生成 1 份真实 pre-v3 备份，实际 %v", preV3)
+	}
+	if got := readUserVersion(t, db); got != 3 {
+		t.Fatalf("迁移后版本号应为 3，实际 %d", got)
+	}
+}
+
+func TestMigrateV3RejectsAbnormalCreatedAt(t *testing.T) {
+	root := t.TempDir()
+	dbPath := newV2SampleDatabase(t, root)
+	db := openMigrationDB(t, dbPath)
+	ctx := context.Background()
+	// 利用 SQLite 动态类型插入非整数 created_at，核查回填不会静默强转为 0
+	if _, err := db.Execute(ctx, `INSERT INTO items (kind, name, created_at, updated_at) VALUES ('note', '异常时间戳', 'bad-ts', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateDatabase(ctx, db, MigrateOptions{}); err == nil {
+		t.Fatal("异常非整数 created_at 必须拒绝迁移")
+	}
+	if got := readUserVersion(t, db); got != 2 {
+		t.Fatalf("拒绝迁移后版本号应保持 2，实际 %d", got)
 	}
 }
