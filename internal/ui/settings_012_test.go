@@ -129,12 +129,15 @@ func Test012FeedAndInspectorRenderAISummaryRuleOutputsAndActions(t *testing.T) {
 	tester := ui.NewTester(ctrl.renderMainWindowView, 1160, 780)
 	tester.Frame()
 
-	// 1. 帖子流卡片与右侧检查器都应真实展示 AI 概要与模型徽标、以及 AI 规则产出
-	if _, ok := tester.Find("AI · qwen2.5:14b"); !ok {
-		t.Fatal("帖子流卡片应展示 AI 模型徽标")
+	// 1. 帖子流卡片不显示多余的 AI 成功/失败状态标，但展示概要；右侧检查器展示「AI 概要」与「AI 规则产出」
+	if _, ok := tester.Find("AI · qwen2.5:14b"); ok {
+		t.Fatal("帖子流卡片不应展示多余的 AI 状态/模型徽标")
+	}
+	if _, ok := tester.Find("AI 失败"); ok {
+		t.Fatal("帖子流卡片不应展示 AI 失败徽标")
 	}
 	if _, ok := tester.Find("AI 概要"); !ok {
-		t.Fatal("右侧检查器应展示「AI 概要」卡片")
+		t.Fatal("右侧检查器应展示「AI 概要」标题")
 	}
 	if _, ok := tester.Find(stub.summary); !ok {
 		t.Fatal("界面应展示完整的 AI 概要文本")
@@ -145,11 +148,23 @@ func Test012FeedAndInspectorRenderAISummaryRuleOutputsAndActions(t *testing.T) {
 	if _, ok := tester.Find(stub.ruleOut); !ok {
 		t.Fatal("右侧检查器应展示规则产出正文")
 	}
+	if _, ok := tester.Find("重新生成"); ok {
+		t.Fatal("检查器重生成按钮应仅保留图标，不显示冗余按钮文案")
+	}
 
-	// 2. 点击「重新生成」应触发第二版概要更新
+	// 已总结过的条目在再次点击批量 AI 总结时必须跳过，不重复总结
+	prog, err := ctrl.store.StartAISummaryBackfill()
+	if err != nil {
+		t.Fatalf("再次触发批量补生成失败: %v", err)
+	}
+	if prog.Total != 0 || prog.Running {
+		t.Fatalf("已总结帖子不应重复入队批量总结: prog=%+v", prog)
+	}
+
+	// 2. 点击检查器「↻」图标按钮应触发第二版概要更新
 	stub.summary = "第二版重新生成的完整概要：补充了缓存淘汰与增量重建策略。"
-	if err := tester.Click("重新生成"); err != nil {
-		t.Fatalf("点击检查器「重新生成」按钮失败: %v", err)
+	if err := tester.Click("↻"); err != nil {
+		t.Fatalf("点击检查器「↻」重生成图标按钮失败: %v", err)
 	}
 	select {
 	case fn := <-mainCh:
@@ -272,7 +287,7 @@ func Test012ModelPoolMultiSelectPerModelParamsAndDownstreamPicker(t *testing.T) 
 	}
 }
 
-func Test012PerModuleAppearanceCustomizationIsolationAndPersistence(t *testing.T) {
+func Test012ColorWellAndCompactFontSizeRegulator(t *testing.T) {
 	t.Cleanup(func() {
 		_ = applyAppearance(DefaultAppearancePrefs())
 	})
@@ -284,96 +299,61 @@ func Test012PerModuleAppearanceCustomizationIsolationAndPersistence(t *testing.T
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 	ctrl.setPreferencesPath(prefsPath)
 	ctrl.ensurePrefs()
-
-	// 1. 切全局为鼠尾草 + 1.1x：6 个主模块继承全局，notch 保持深炭黑与 1.0x 固定字号
-	ctrl.prefs.Appearance.Preset = AppearancePresetSage
-	ctrl.prefs.Appearance.FontScale = fontScaleRoomy
-	if err := ctrl.applyCurrentAppearance(); err != nil {
-		t.Fatalf("应用全局外观失败: %v", err)
-	}
-	sideBase := ctrl.resolveModuleStyle(AppearanceModuleSidebar)
-	if sideBase.HasOverride || sideBase.FontScale != fontScaleRoomy {
-		t.Fatalf("未自定义时左侧边栏应跟随全局 1.1x: %+v", sideBase)
-	}
-	notchBase := ctrl.resolveModuleStyle(AppearanceModuleNotch)
-	if notchBase.HasOverride || notchBase.FontScale != 1.0 || notchBase.Bg != ColorNotchBlack {
-		t.Fatalf("未自定义时刘海栏应保持独立深炭黑与 1.0x: %+v", notchBase)
-	}
-
-	// 2. 打开外观设置页并滚动到「分模块自定义」卡片，验证 7 个模块标签完整呈现
 	ctrl.openSettingsWindow(SettingsSectionAppearance)
+
 	tester := ui.NewTester(ctrl.renderSettingsWindowView, 960, 760)
 	tester.Frame()
-	tester.Scroll(480, 360, 0, 1200)
+
+	// 1. 主色与背景色设置栏均渲染了原生调色盘（ui.ColorWell），不再出现过早的分模块自定义卡片
+	if _, ok := tester.Find("分模块自定义"); ok {
+		t.Fatal("外观设置页不应展示过早引入的分模块自定义卡片")
+	}
+	if _, ok := tester.Find("主色调色盘"); !ok {
+		t.Fatal("强调主色栏应提供主色调色盘控件")
+	}
+	if _, ok := tester.Find("背景色调色盘"); !ok {
+		t.Fatal("窗口背景色栏应提供背景色调色盘控件")
+	}
+
+	// 2. 紧凑单行「字号大小」调节器（[ 13 ] px ⌄）：点击展开弹出层并切到 16 px，实时生效并落盘 0600
+	tester.Scroll(480, 360, 0, 340)
 	tester.Frame()
-	if _, ok := tester.Find("分模块自定义"); !ok {
-		t.Fatal("外观设置页应展示「分模块自定义」卡片")
+	if _, ok := tester.Find("字号大小"); !ok {
+		t.Fatal("外观设置页应展示「字号大小」调节栏")
 	}
-	for _, def := range appearanceModuleDefs {
-		if _, ok := tester.Find(def.Title); !ok {
-			t.Fatalf("缺少模块自定义标签: %s", def.Title)
-		}
+	if _, ok := tester.Find("13"); !ok {
+		t.Fatal("默认基准字号应显示为 13 px")
 	}
-
-	// 写入左侧边栏与刘海栏独立覆写
-	ctrl.updateModuleAppearance(AppearanceModuleSidebar, func(m *ModuleAppearancePrefs) {
-		m.FontFamily = "Menlo"
-		m.FontScale = 1.2
-		m.BgHex = "#182026"
-		m.TextHex = "#F4F6F8"
-		m.AccentHex = "#4DA3FF"
-	})
-	ctrl.updateModuleAppearance(AppearanceModuleNotch, func(m *ModuleAppearancePrefs) {
-		m.BgHex = "#1F2430"
-		m.AccentHex = "#FF9F43"
-	})
-
-	sideCustom := ctrl.resolveModuleStyle(AppearanceModuleSidebar)
-	if !sideCustom.HasOverride || sideCustom.FontFamily != "Menlo" || sideCustom.FontScale != 1.2 || formatHexColor(sideCustom.Bg) != "#182026" {
-		t.Fatalf("左侧边栏模块覆写未生效: %+v", sideCustom)
+	if err := tester.Click("13"); err != nil {
+		t.Fatalf("点击字号大小调节器展开下拉失败: %v", err)
 	}
-	feedStillGlobal := ctrl.resolveModuleStyle(AppearanceModuleFeed)
-	if feedStillGlobal.HasOverride || feedStillGlobal.FontFamily == "Menlo" {
-		t.Fatalf("未自定义的帖子流模块不应被侧边栏覆写串台: %+v", feedStillGlobal)
+	tester.Frame()
+	if err := tester.Click("16 px"); err != nil {
+		t.Fatalf("选择 16 px 字号失败: %v", err)
+	}
+	tester.Frame()
+	if got := fontSizePxFromScale(ctrl.prefs.Appearance.FontScale); got != 16 {
+		t.Fatalf("选择 16 px 后 FontScale 换算应为 16: got=%d scale=%.4f", got, ctrl.prefs.Appearance.FontScale)
+	}
+	if mainTheme().FontSize < 15.9 || mainTheme().FontSize > 16.1 {
+		t.Fatalf("mainTheme().FontSize 应同步更新为 16px: got=%.2f", mainTheme().FontSize)
 	}
 
-	// 3. 验证 withModuleAppearance 作用域渲染后严格恢复全局令牌，不产生串色
-	globalPaperBefore := ColorPaper
-	globalScaleBefore := currentFontScale
-	var insidePaper ui.Color
-	var insideScale float32
-	ctrl.withModuleAppearance(AppearanceModuleSidebar, func(m resolvedModuleStyle) {
-		insidePaper = ColorPaper
-		insideScale = currentFontScale
-	})
-	if formatHexColor(insidePaper) != "#182026" || insideScale != 1.2 {
-		t.Fatalf("withModuleAppearance 作用域内应使用模块令牌: paper=%s scale=%v", formatHexColor(insidePaper), insideScale)
-	}
-	if ColorPaper != globalPaperBefore || currentFontScale != globalScaleBefore {
-		t.Fatalf("withModuleAppearance 退出后必须完整恢复全局令牌: paper=%v scale=%v", ColorPaper, currentFontScale)
-	}
-
-	// 4. 持久化往返（preferences.json 0600 权限 + LoadPreferences 完整还原）
 	loaded, err := LoadPreferences(prefsPath)
 	if err != nil {
 		t.Fatalf("重新加载 preferences.json 失败: %v", err)
 	}
-	if loaded.Appearance.Modules[AppearanceModuleSidebar].BgHex != "#182026" ||
-		loaded.Appearance.Modules[AppearanceModuleSidebar].FontFamily != "Menlo" ||
-		loaded.Appearance.Modules[AppearanceModuleNotch].AccentHex != "#FF9F43" {
-		t.Fatalf("分模块外观覆写未正确持久化: %+v", loaded.Appearance.Modules)
+	if got := fontSizePxFromScale(loaded.Appearance.FontScale); got != 16 {
+		t.Fatalf("落盘后的字号应保持 16 px: got=%d", got)
 	}
 	info, err := os.Stat(prefsPath)
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("preferences.json 权限应为 0600: err=%v mode=%o", err, info.Mode().Perm())
 	}
 
-	// 5. 恢复跟随全局应清理该模块覆写，不影响其它模块
-	ctrl.resetModuleAppearance(AppearanceModuleSidebar)
-	if _, exists := ctrl.prefs.Appearance.Modules[AppearanceModuleSidebar]; exists {
-		t.Fatal("恢复跟随全局后应删除侧边栏模块覆写")
-	}
-	if !strings.EqualFold(formatHexColor(ctrl.resolveModuleStyle(AppearanceModuleNotch).Bg), "#1F2430") {
-		t.Fatal("重置侧边栏时不应影响刘海栏既有覆写")
+	// 3. 确认未残留任何自定义模块结构，且自定义主色/背景色后仍可恢复默认
+	ctrl.applyCustomPrimaryHex("#2A6F97")
+	if !strings.EqualFold(ctrl.prefs.Appearance.PrimaryHex, "#2A6F97") {
+		t.Fatalf("自定义主色未写入偏好: got=%q", ctrl.prefs.Appearance.PrimaryHex)
 	}
 }

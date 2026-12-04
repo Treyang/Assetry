@@ -24,42 +24,16 @@ const (
 	notchHoverDelayMinMs     = 0
 	notchHoverDelayMaxMs     = 800
 	notchHoverDelayDefaultMs = 200
-	// fontScaleMin / Max / Default 约束全局主界面字号缩放范围。
+	// fontScaleMin / Max / Default 约束全局主界面字号缩放范围（基准 13px，支持 10px~18px）。
+	fontSizeBasePx    float32 = 13
+	fontSizeMinPx             = 10
+	fontSizeMaxPx             = 18
+	fontScaleMin      float32 = 10.0 / 13.0
+	fontScaleMax      float32 = 18.0 / 13.0
 	fontScaleCompact  float32 = 0.9
 	fontScaleStandard float32 = 1.0
 	fontScaleRoomy    float32 = 1.1
-	// moduleFontScaleMin / Max 约束单模块独立字号缩放范围（0 表示跟随全局）。
-	moduleFontScaleMin float32 = 0.85
-	moduleFontScaleMax float32 = 1.25
 )
-
-// 7 个支持独立字体、字号与颜色自定义的界面模块键名。
-const (
-	AppearanceModuleSidebar   = "sidebar"
-	AppearanceModuleToolbar   = "toolbar"
-	AppearanceModuleMaterials = "materials"
-	AppearanceModuleFeed      = "feed"
-	AppearanceModuleInspector = "inspector"
-	AppearanceModuleSettings  = "settings"
-	AppearanceModuleNotch     = "notch"
-)
-
-// appearanceModuleDef 描述一个可独立自定义外观的界面区域。
-type appearanceModuleDef struct {
-	Key      string
-	Title    string
-	Subtitle string
-}
-
-var appearanceModuleDefs = []appearanceModuleDef{
-	{Key: AppearanceModuleSidebar, Title: "左侧边栏", Subtitle: "导航列表、库切换器与底部账户卡"},
-	{Key: AppearanceModuleToolbar, Title: "顶部工具栏", Subtitle: "搜索框、视图标题与快捷按钮栏"},
-	{Key: AppearanceModuleMaterials, Title: "素材库卡片", Subtitle: "瀑布流画布与本地素材卡片"},
-	{Key: AppearanceModuleFeed, Title: "收藏夹帖子流", Subtitle: "横向帖子流卡片、AI 概要与标签"},
-	{Key: AppearanceModuleInspector, Title: "右侧检查器", Subtitle: "详情编辑、AI 概要卡、规则产出与图中文字"},
-	{Key: AppearanceModuleSettings, Title: "独立设置窗", Subtitle: "设置窗口导航与各配置面板"},
-	{Key: AppearanceModuleNotch, Title: "顶部刘海栏", Subtitle: "留空保持深炭黑独立样式；填写后独立生效"},
-}
 
 // prefsDebounceDelay 是外观、账户与快捷栏偏好自动落盘的去抖时长；单测可按需覆写。
 var prefsDebounceDelay = 300 * time.Millisecond
@@ -83,24 +57,13 @@ type AccountProfile struct {
 	Bio         string `json:"bio"`
 }
 
-// AppearancePrefs 保存动态外观主题、自定义颜色、字体、全局字号缩放与 7 模块独立覆写。
+// AppearancePrefs 保存动态外观主题、自定义颜色、字体与全局字号缩放偏好。
 type AppearancePrefs struct {
-	Preset     string                           `json:"preset"`
-	PrimaryHex string                           `json:"primary_hex"`
-	SurfaceHex string                           `json:"surface_hex"`
-	FontFamily string                           `json:"font_family"`
-	FontScale  float32                          `json:"font_scale"`
-	Modules    map[string]ModuleAppearancePrefs `json:"modules,omitempty"`
-}
-
-// ModuleAppearancePrefs 保存单个界面模块的独立字体、字号与 4 项语义配色覆写（留空/0 表示跟随全局）。
-type ModuleAppearancePrefs struct {
-	FontFamily string  `json:"font_family,omitempty"`
-	FontScale  float32 `json:"font_scale,omitempty"`
-	BgHex      string  `json:"bg_hex,omitempty"`
-	SurfaceHex string  `json:"surface_hex,omitempty"`
-	TextHex    string  `json:"text_hex,omitempty"`
-	AccentHex  string  `json:"accent_hex,omitempty"`
+	Preset     string  `json:"preset"`
+	PrimaryHex string  `json:"primary_hex"`
+	SurfaceHex string  `json:"surface_hex"`
+	FontFamily string  `json:"font_family"`
+	FontScale  float32 `json:"font_scale"`
 }
 
 // NotchPrefs 保存顶部刘海快捷栏的显隐、悬停与模块开关偏好。
@@ -263,8 +226,6 @@ func normalizePreferences(p UIPreferences) UIPreferences {
 	}
 	p.Appearance.FontFamily = strings.TrimSpace(p.Appearance.FontFamily)
 	p.Appearance.FontScale = clampFontScale(p.Appearance.FontScale)
-	// 始终重建新 map，避免后台去抖快照与主线程 a.prefs 共享底层 map 引发数据竞争。
-	p.Appearance.Modules = normalizeAppearanceModules(p.Appearance.Modules)
 
 	// 快捷栏偏好规范化
 	if p.Notch.HoverDelayMs < notchHoverDelayMinMs {
@@ -308,87 +269,6 @@ func SavePreferences(path string, prefs UIPreferences) error {
 		return fmt.Errorf("序列化界面偏好失败: %w", err)
 	}
 	return core.WriteConfigFileAtomic(path, data)
-}
-
-func isValidAppearanceModuleKey(key string) bool {
-	for _, def := range appearanceModuleDefs {
-		if def.Key == key {
-			return true
-		}
-	}
-	return false
-}
-
-func findAppearanceModuleDef(key string) appearanceModuleDef {
-	for _, def := range appearanceModuleDefs {
-		if def.Key == key {
-			return def
-		}
-	}
-	return appearanceModuleDefs[0]
-}
-
-func clampModuleFontScale(scale float32) float32 {
-	if scale <= 0 {
-		return 0
-	}
-	if scale < moduleFontScaleMin {
-		return moduleFontScaleMin
-	}
-	if scale > moduleFontScaleMax {
-		return moduleFontScaleMax
-	}
-	return scale
-}
-
-func isModuleAppearanceEmpty(m ModuleAppearancePrefs) bool {
-	return strings.TrimSpace(m.FontFamily) == "" &&
-		m.FontScale <= 0 &&
-		strings.TrimSpace(m.BgHex) == "" &&
-		strings.TrimSpace(m.SurfaceHex) == "" &&
-		strings.TrimSpace(m.TextHex) == "" &&
-		strings.TrimSpace(m.AccentHex) == ""
-}
-
-func normalizeModuleAppearance(m ModuleAppearancePrefs) ModuleAppearancePrefs {
-	m.FontFamily = strings.TrimSpace(m.FontFamily)
-	m.FontScale = clampModuleFontScale(m.FontScale)
-	normHex := func(raw string) string {
-		s := strings.TrimSpace(raw)
-		if s == "" {
-			return ""
-		}
-		if _, norm, err := parseHexColor(s); err == nil {
-			return norm
-		}
-		return ""
-	}
-	m.BgHex = normHex(m.BgHex)
-	m.SurfaceHex = normHex(m.SurfaceHex)
-	m.TextHex = normHex(m.TextHex)
-	m.AccentHex = normHex(m.AccentHex)
-	return m
-}
-
-func normalizeAppearanceModules(src map[string]ModuleAppearancePrefs) map[string]ModuleAppearancePrefs {
-	if len(src) == 0 {
-		return nil
-	}
-	out := make(map[string]ModuleAppearancePrefs, len(src))
-	for k, v := range src {
-		if !isValidAppearanceModuleKey(k) {
-			continue
-		}
-		nv := normalizeModuleAppearance(v)
-		if isModuleAppearanceEmpty(nv) {
-			continue
-		}
-		out[k] = nv
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 func isValidAvatarTone(key string) bool {

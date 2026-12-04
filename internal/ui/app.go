@@ -136,25 +136,16 @@ type AppController struct {
 	systemFontsLoading bool
 
 	// 外观页与快捷栏设置草稿
-	appearanceDraftSynced     bool
-	appearancePrimaryDraft    string
-	appearanceSurfaceDraft    string
-	appearancePrimaryErr      string
-	appearanceSurfaceErr      string
-	appearanceFontDraft       string
-	appearanceFontSearch      string
-	appearanceModuleSelected  string
-	appearanceModuleFontDraft string
-	appearanceModuleBgDraft   string
-	appearanceModuleSurfDraft string
-	appearanceModuleTextDraft string
-	appearanceModuleAccDraft  string
-	appearanceModuleBgErr     string
-	appearanceModuleSurfErr   string
-	appearanceModuleTextErr   string
-	appearanceModuleAccErr    string
-	notchDelayDraftSynced     bool
-	notchDelayDraft           string
+	appearanceDraftSynced      bool
+	appearancePrimaryDraft     string
+	appearanceSurfaceDraft     string
+	appearancePrimaryErr       string
+	appearanceSurfaceErr       string
+	appearanceFontDraft        string
+	appearanceFontSearch       string
+	appearanceFontSizeMenuOpen bool
+	notchDelayDraftSynced      bool
+	notchDelayDraft            string
 
 	// 侧栏底部账户卡片上弹菜单状态
 	isAccountMenuOpen bool

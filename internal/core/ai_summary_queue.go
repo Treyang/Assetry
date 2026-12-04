@@ -580,7 +580,7 @@ func (s *LibraryStore) EnqueueNewCollectionAISummary(itemIDs []string) {
 			continue
 		}
 		status := strings.ToLower(groupAITitleStatus(group))
-		if status == aiTitleStatusReady || status == aiTitleStatusPending || status == aiTitleStatusProcessing {
+		if status == aiTitleStatusReady || status == aiTitleStatusPending || status == aiTitleStatusProcessing || anyMemberHasAISummary(group) {
 			continue
 		}
 		if err := s.writeAIGroupMeta(group, aiTitleStatusPending, "", ""); err != nil {
@@ -618,7 +618,7 @@ func (s *LibraryStore) StartAISummaryBackfill() (AISummaryProgress, error) {
 			continue
 		}
 		status := strings.ToLower(groupAITitleStatus(group))
-		if status == aiTitleStatusReady {
+		if status == aiTitleStatusReady || anyMemberHasAISummary(group) {
 			continue
 		}
 		batchKeys[group.Key] = true
@@ -741,6 +741,19 @@ func sanitizeAIErrorMessage(err error, apiKey string) string {
 func anyMemberTitleLocked(group ItemGroup) bool {
 	for _, member := range group.Members {
 		if member.TitleLocked {
+			return true
+		}
+	}
+	return false
+}
+
+// anyMemberHasAISummary 判断组内是否已有持久化 AI 概要，供批量总结跳过已总结条目。
+func anyMemberHasAISummary(group ItemGroup) bool {
+	if strings.TrimSpace(group.Cover.AISummary) != "" {
+		return true
+	}
+	for _, member := range group.Members {
+		if strings.TrimSpace(member.AISummary) != "" {
 			return true
 		}
 	}

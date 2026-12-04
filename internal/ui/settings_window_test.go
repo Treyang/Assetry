@@ -233,7 +233,7 @@ func TestSettingsWindowFourSectionsAndNotchPrefsDriveNotchView(t *testing.T) {
 		check string
 	}{
 		{"通用", SettingsSectionGeneral, "本地账户档案"},
-		{"外观", SettingsSectionAppearance, "全局字号比例"},
+		{"外观", SettingsSectionAppearance, "字号大小"},
 		{"快捷栏", SettingsSectionNotch, "刘海视觉样式"},
 		{"模型设置", SettingsSectionModels, "内容蒸馏与自定义规则"},
 	} {

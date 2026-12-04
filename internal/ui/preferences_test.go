@@ -93,7 +93,7 @@ func TestPreferencesReadWritePermissionsAndDefaults(t *testing.T) {
 	if len([]rune(loaded.Account.Bio)) != accountBioMaxRunes {
 		t.Fatalf("Bio 应截断至 %d 字: got=%d", accountBioMaxRunes, len([]rune(loaded.Account.Bio)))
 	}
-	if loaded.Appearance.Preset != AppearancePresetGraphite || loaded.Appearance.PrimaryHex != "#3B6FA0" || loaded.Appearance.FontScale != fontScaleRoomy {
+	if loaded.Appearance.Preset != AppearancePresetGraphite || loaded.Appearance.PrimaryHex != "#3B6FA0" || loaded.Appearance.FontScale != fontScaleMax {
 		t.Fatalf("外观偏好规范化与往返不符: %+v", loaded.Appearance)
 	}
 	if loaded.Notch.Enabled || loaded.Notch.HoverDelayMs != notchHoverDelayMaxMs || loaded.Notch.Style != "classic" {

@@ -140,18 +140,18 @@ func TestAppearancePresetsAliasesNotchIsolationAndInvalidHex(t *testing.T) {
 func TestAppearanceFontScaleAffectsMainAndSettingsNotNotch(t *testing.T) {
 	t.Cleanup(func() { _ = applyAppearance(DefaultAppearancePrefs()) })
 
-	// 数值与钳制验证
+	// 数值与钳制验证（基准 13px，支持 10px~18px）
 	_ = applyAppearance(AppearancePrefs{Preset: AppearancePresetWarmPaper, FontScale: 0.5})
-	if math.Abs(float64(fs(12)-10.8)) > 0.01 {
-		t.Fatalf("低于 0.9 应钳制为 0.9x: fs(12)=%.3f", fs(12))
+	if math.Abs(float64(fs(13)-10.0)) > 0.05 {
+		t.Fatalf("低于 10px 应钳制为 10px: fs(13)=%.3f", fs(13))
 	}
 	_ = applyAppearance(AppearancePrefs{Preset: AppearancePresetWarmPaper, FontScale: 1.0})
 	if math.Abs(float64(fs(12)-12.0)) > 0.01 || math.Abs(float64(mainTheme().FontSize-13.0)) > 0.01 {
 		t.Fatalf("1.0x 下 fs(12)=%.3f themeFontSize=%.3f", fs(12), mainTheme().FontSize)
 	}
-	_ = applyAppearance(AppearancePrefs{Preset: AppearancePresetWarmPaper, FontScale: 1.5})
-	if math.Abs(float64(fs(12)-13.2)) > 0.01 || math.Abs(float64(mainTheme().FontSize-14.3)) > 0.02 {
-		t.Fatalf("高于 1.1 应钳制为 1.1x: fs(12)=%.3f themeFontSize=%.3f", fs(12), mainTheme().FontSize)
+	_ = applyAppearance(AppearancePrefs{Preset: AppearancePresetWarmPaper, FontScale: 2.0})
+	if math.Abs(float64(fs(13)-18.0)) > 0.05 || math.Abs(float64(mainTheme().FontSize-18.0)) > 0.05 {
+		t.Fatalf("高于 18px 应钳制为 18px: fs(13)=%.3f themeFontSize=%.3f", fs(13), mainTheme().FontSize)
 	}
 
 	// 真实渲染尺寸验证：紧凑 0.9x vs 舒展 1.1x

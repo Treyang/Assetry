@@ -21,29 +21,20 @@ const (
 // renderFeedView 渲染「收藏夹」固定采用的统一横向帖子流视图：
 // 有图帖、有视频封面帖、无图纯文字帖全部走统一两栏横向卡片，居中留出舒适阅读宽度。
 func (a *AppController) renderFeedView(c *ui.Context) {
-	a.withModuleAppearance(AppearanceModuleFeed, func(m resolvedModuleStyle) {
-		groups := a.view.FilteredGroups(a.store)
-		if len(groups) == 0 {
-			a.renderEmptyCanvas(c)
-			return
-		}
+	groups := a.view.FilteredGroups(a.store)
+	if len(groups) == 0 {
+		a.renderEmptyCanvas(c)
+		return
+	}
 
-		renderScroll := func() {
-			ui.Scroll(c.Key("feed-scroll")).Fill().TrackScroll(&a.feedScroll).Children(func() {
-				ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(16, 20).Children(func() {
-					ui.Column(c).FillWidth().MaxWidth(feedMaxWidth).Gap(10).Children(func() {
-						for _, group := range groups {
-							a.renderFeedCard(c, group)
-						}
-					})
-				})
+	ui.Scroll(c.Key("feed-scroll")).Fill().TrackScroll(&a.feedScroll).Children(func() {
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(16, 20).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(feedMaxWidth).Gap(10).Children(func() {
+				for _, group := range groups {
+					a.renderFeedCard(c, group)
+				}
 			})
-		}
-		if m.HasOverride {
-			ui.Themed(c, m.Theme).Fill().Background(ColorPaper).Children(renderScroll)
-		} else {
-			renderScroll()
-		}
+		})
 	})
 }
 
@@ -55,7 +46,6 @@ func (a *AppController) renderFeedCard(c *ui.Context, group core.ItemGroup) {
 	post := core.ParseGroupPost(group)
 	title := core.DisplayTitleForGroup(group)
 	aiSummary := groupAISummary(group)
-	aiStatus, aiModel, _ := groupAIStatusInfo(group)
 	excerpt := feedPostExcerpt(group, post, title)
 	platformLabel := feedPlatformDisplayName(group)
 
@@ -119,11 +109,6 @@ func (a *AppController) renderFeedCard(c *ui.Context, group core.ItemGroup) {
 						ui.Text(c, "· "+publishedAt).FontSize(fs(10.5)).TextColor(ColorTextLight).NoWrap().Shrink(0)
 					}
 					ui.Box(c).Grow(1).MinWidth(0)
-					if badgeText, badgeBg, badgeFg := feedAIBadge(aiStatus, aiModel, aiSummary); badgeText != "" {
-						ui.Box(c).Padding(2, 6).Radius(8).Background(badgeBg).Shrink(0).Children(func() {
-							ui.Text(c, badgeText).FontSize(fs(9.5)).Bold().TextColor(badgeFg).NoWrap()
-						})
-					}
 					if group.HasVideo {
 						ui.Box(c).Padding(2, 6).Radius(8).Background(ColorSoft).Shrink(0).Children(func() {
 							ui.Text(c, "视频").FontSize(fs(9.5)).Bold().TextColor(ColorTextSecondary).NoWrap()
@@ -384,25 +369,4 @@ func groupAIOutputs(group core.ItemGroup) []core.AIRuleOutputRecord {
 		}
 	}
 	return nil
-}
-
-// feedAIBadge 计算帖子流顶行右侧的轻量 AI 状态/模型徽标文案与配色。
-func feedAIBadge(status, model, summary string) (string, ui.Color, ui.Color) {
-	switch status {
-	case "processing", "pending":
-		return "AI 摘要中…", ColorAccentSoft, ColorAccent
-	case "failed":
-		return "AI 失败", ColorDangerBg, ColorDangerText
-	}
-	if summary != "" || model != "" {
-		if model != "" {
-			runes := []rune(model)
-			if len(runes) > 16 {
-				model = string(runes[:15]) + "…"
-			}
-			return "AI · " + model, ColorAccentSoft, ColorAccent
-		}
-		return "AI", ColorAccentSoft, ColorAccent
-	}
-	return "", ui.Color{}, ui.Color{}
 }

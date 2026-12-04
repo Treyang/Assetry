@@ -67,39 +67,37 @@ func buildNotchPath(r ui.Rect, ear, bottom float32) *ui.Path {
 
 // renderNotchView 渲染屏幕顶部刘海悬浮面板的 4 种状态（收起药丸 / 展开盘 / 拖入目标 / 整理小条）。
 func (a *AppController) renderNotchView(c *ui.Context) {
-	a.withModuleAppearance(AppearanceModuleNotch, func(m resolvedModuleStyle) {
-		c.SetTheme(m.Theme)
-		c.Root().Background(ui.Transparent)
+	c.SetTheme(darkTheme())
+	c.Root().Background(ui.Transparent)
 
-		// 顶层拖放监听：拖拽文件靠近收起药丸或展开面板时即刻切入虚线收集框
-		root := ui.Column(c).Fill().AlignItems(ui.Center).Background(ui.Transparent)
+	// 顶层拖放监听：拖拽文件靠近收起药丸或展开面板时即刻切入虚线收集框
+	root := ui.Column(c).Fill().AlignItems(ui.Center).Background(ui.Transparent)
 
-		if _, over := ui.DataDragOver(root, notchDropOpts); over {
-			if a.view.NotchState.Kind != NotchDropTarget {
-				a.view.EnterNotchDropTarget(a.store)
-				a.syncNotchWindowBounds()
-			}
+	if _, over := ui.DataDragOver(root, notchDropOpts); over {
+		if a.view.NotchState.Kind != NotchDropTarget {
+			a.view.EnterNotchDropTarget(a.store)
+			a.syncNotchWindowBounds()
 		}
-		if drop, ok := ui.DropData(root, notchDropOpts); ok {
-			a.handleDropTransfer(drop, true)
+	}
+	if drop, ok := ui.DropData(root, notchDropOpts); ok {
+		a.handleDropTransfer(drop, true)
+	}
+
+	// 悬停 200ms 展开 + 移出延迟收起
+	hovered := root.Hovered()
+	a.handleNotchHoverState(c, hovered)
+
+	root.Children(func() {
+		switch a.view.NotchState.Kind {
+		case NotchCollapsed:
+			a.renderNotchCollapsedPill(c)
+		case NotchExpanded:
+			a.renderNotchExpandedPanel(c)
+		case NotchDropTarget:
+			a.renderNotchDropTargetPanel(c)
+		case NotchOrganizeToast:
+			a.renderNotchOrganizeToast(c)
 		}
-
-		// 悬停 200ms 展开 + 移出延迟收起
-		hovered := root.Hovered()
-		a.handleNotchHoverState(c, hovered)
-
-		root.Children(func() {
-			switch a.view.NotchState.Kind {
-			case NotchCollapsed:
-				a.renderNotchCollapsedPill(c)
-			case NotchExpanded:
-				a.renderNotchExpandedPanel(c)
-			case NotchDropTarget:
-				a.renderNotchDropTargetPanel(c)
-			case NotchOrganizeToast:
-				a.renderNotchOrganizeToast(c)
-			}
-		})
 	})
 }
 
