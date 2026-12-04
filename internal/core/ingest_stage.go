@@ -724,7 +724,7 @@ func (r *ingestRunner) workWith(prepareFn func(context.Context) (*PreparedIngest
 		r.job.finish()
 		retErr := fmt.Errorf("%w: 准备结果已过期", ErrIngestCanceled)
 		if discardErr != nil {
-			retErr = fmt.Errorf("%w；%v", retErr, discardErr)
+			retErr = fmt.Errorf("%w；%w", retErr, discardErr)
 		}
 		r.ch <- ingestResult{err: retErr}
 		r.finishStuck()

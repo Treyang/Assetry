@@ -1323,3 +1323,35 @@ func TestBridgeSyncCleanupErrorNotElevatedToFatal(t *testing.T) {
 		t.Fatalf("应正常完成后续条目并记录 2 条清理错误: %+v", res)
 	}
 }
+
+// TestBridgeSyncRealTimeoutDoesNotElevateToFatal 验证 B3 真实路径：
+// 真实 Core 返回带上下文超时/取消链的错误时，isFatalBridgeSyncError 绝不误升为整批 fatal。
+func TestBridgeSyncRealTimeoutDoesNotElevateToFatal(t *testing.T) {
+	if isFatalBridgeSyncError(errors.Join(core.ErrIngestCanceled, context.DeadlineExceeded)) {
+		t.Fatal("带取消与超时链的错误不应被判定为 fatal")
+	}
+	ctrl, _ := newUITestController(t)
+	mt := newTestMainThread(t)
+	ctrl.ingestDispatch = mt.post
+	ctrl.bridge.dispatch = mt.do
+
+	// 用真实 store（不注入 syncOneBookmark 替身），测试第 1 条成功后第 2 条遇已超时上下文时仍返回 SyncResult 而非顶层 500
+	backend := &bridgeBackend{ctrl: ctrl}
+	batchCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	res, err := backend.SyncBookmarks(bridge.NewCall(), bridge.SyncBatch{
+		Source: "x_bookmark",
+		Ctx:    batchCtx,
+		Items: []bridge.SyncItem{
+			{ExternalID: "real-note-1", TweetID: "101", Kind: "note", Text: "第一条真落库", URL: "https://x.com/a/status/101"},
+			{ExternalID: "real-bad-2", TweetID: "102", Kind: "image", URL: "https://x.com/a/status/102", PrepareError: "模拟前置失败"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("真实 SyncBookmarks 不应返回顶层错误: %v", err)
+	}
+	if res.Inserted != 1 || res.Failed != 1 || len(res.Errors) != 1 {
+		t.Fatalf("应返回 inserted 1 / failed 1: %+v", res)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -940,5 +941,114 @@ func TestP1ExternalSyncMultiImageTicketLifecycleZeroLeak(t *testing.T) {
 	}
 	if got := store.InFlightIngestCount(); got != 0 {
 		t.Fatalf("丢弃第 2 张后在途计数应归 0，实际 %d", got)
+	}
+}
+
+// TestP1RealCleanupFailurePreservesErrIngestCleanupChain 验证 B2 真实路径：
+// removeResidual 与 workWith 过期路径真实清理失败时，ErrIngestCleanup 与 ErrIngestCanceled 错误链均不断开。
+func TestP1RealCleanupFailurePreservesErrIngestCleanupChain(t *testing.T) {
+	// 1. 真实 removeResidual 路径：只读父目录下的文件无法删除
+	roDir := t.TempDir()
+	target := filepath.Join(roDir, "locked.tmp")
+	if err := os.WriteFile(target, []byte("residual"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
+
+	cause := fmt.Errorf("%w: 模拟取消", ErrIngestCanceled)
+	rmErr := removeResidual(target, cause)
+	if !errors.Is(rmErr, ErrIngestCleanup) || !errors.Is(rmErr, ErrIngestCanceled) {
+		t.Fatalf("removeResidual 必须同时保留 ErrIngestCleanup 与原始取消错误链，实际: %v", rmErr)
+	}
+
+	// 2. 真实 workWith 过期放弃 + discardFiles 清理失败路径
+	store := newTestLibraryStore(t)
+	src := filepath.Join(t.TempDir(), "cleanup-fail.bin")
+	if err := os.WriteFile(src, []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	batch, jobs, err := store.BeginFileIngest([]string{src}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := jobs[0]
+	// 先模拟准备完成后落位于 files/，再锁死 files/ 权限，使 workWith 在 transition(Preparing->Ready) 失败后的 discardFiles 真实触发删除报错
+	filesDir := store.CurrentLocation.FilesDirPath()
+	placedPath := filepath.Join(filesDir, "orphan.bin")
+	if err := os.WriteFile(placedPath, []byte("orphan"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filesDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filesDir, 0o755) })
+
+	// 预先将 job 标为 abandoned，确保 workWith 进入过期放弃分支
+	job.abandon()
+	runner := &ingestRunner{
+		job:    job,
+		ticket: job.Ticket,
+		ctx:    job.ctx,
+		gate:   job.Ticket.gate,
+		slot:   &ingestSlot{gate: job.Ticket.gate},
+		ch:     make(chan ingestResult, 1),
+	}
+	runner.workWith(func(context.Context) (*PreparedIngest, error) {
+		return &PreparedIngest{
+			Ticket:       job.Ticket,
+			Job:          job,
+			Storage:      "managed",
+			RelativePath: "files/orphan.bin",
+			TargetPath:   placedPath,
+			placed:       true,
+		}, nil
+	})
+	_ = batch
+	res := <-runner.ch
+	if !errors.Is(res.err, ErrIngestCleanup) || !errors.Is(res.err, ErrIngestCanceled) {
+		t.Fatalf("workWith 过期清理失败必须同时保留 ErrIngestCleanup 与 ErrIngestCanceled 错误链，实际: %v", res.err)
+	}
+}
+
+// TestP1RealCommitExternalTimeoutPreservesCanceledChainNotDatabaseFatal 验证 B3 真实路径：
+// commitPreparedExternal 遇 context.DeadlineExceeded 时不再转成 ExternalErrorDatabase，保留取消链供桥接单条计 failed。
+func TestP1RealCommitExternalTimeoutPreservesCanceledChainNotDatabaseFatal(t *testing.T) {
+	store := newTestLibraryStore(t)
+	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R'}
+	ticket, err := store.BeginExternalImageTicket(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	prep, err := PrepareExternalSyncImage(context.Background(), ticket, ExternalSyncItem{
+		ExternalID: "timeout-real#0",
+		TweetID:    "timeout-real",
+		Kind:       "image",
+		URL:        "https://x.com/demo/status/1",
+		Image:      &ExternalImageInput{FileName: "t.png", URL: "https://pbs.twimg.com/t.png", Bytes: pngBytes},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	expiredCtx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, commitErr := store.commitPreparedExternal(expiredCtx, prep)
+	if commitErr == nil {
+		t.Fatal("已过期上下文必须导致提交超时错误")
+	}
+	if isFatalExternalDatabaseError(commitErr) {
+		t.Fatalf("提交超时绝不可判成 fatal 数据库故障: %v", commitErr)
+	}
+	if !errors.Is(commitErr, ErrIngestCanceled) || !errors.Is(commitErr, context.DeadlineExceeded) {
+		t.Fatalf("超时错误必须保留 ErrIngestCanceled 与 DeadlineExceeded 链，实际: %v", commitErr)
+	}
+	if err := DiscardPreparedIngest(prep); err != nil {
+		t.Fatalf("超时后清理落位文件失败: %v", err)
+	}
+	if got := store.InFlightIngestCount(); got != 0 {
+		t.Fatalf("清理后在途计数应归 0，实际 %d", got)
 	}
 }

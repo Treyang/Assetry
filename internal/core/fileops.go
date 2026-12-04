@@ -87,7 +87,7 @@ func writeBytesToTemp(data []byte, tmpPath string) error {
 // 文件已经不存在时视为没有残留，不算新的错误。
 func removeResidual(path string, cause error) error {
 	if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
-		return fmt.Errorf("%w；清理残留文件失败: %v（残留文件: %s）", cause, rmErr, path)
+		return fmt.Errorf("%w；%w: %v（残留文件: %s）", cause, ErrIngestCleanup, rmErr, path)
 	}
 	return cause
 }

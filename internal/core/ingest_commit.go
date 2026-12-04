@@ -392,7 +392,7 @@ func (s *LibraryStore) externalCommitGuard(ctx context.Context, ticket *IngestTi
 		return externalErrorf(ExternalErrorDisconnected, "资产库当前离线或不可用：请检查外接磁盘或库目录状态")
 	}
 	if ctx != nil && ctx.Err() != nil {
-		return fmt.Errorf("%w: %v", ErrIngestCanceled, ctx.Err())
+		return fmt.Errorf("%w: %w", ErrIngestCanceled, ctx.Err())
 	}
 	if ticket.Ctx != nil && ticket.Ctx.Err() != nil {
 		return fmt.Errorf("%w: 库级操作已取消", ErrIngestCanceled)
@@ -410,7 +410,7 @@ func (s *LibraryStore) commitPreparedExternal(ctx context.Context, p *PreparedIn
 	}
 	commitCtx, cancel, err := ingestWriteContext(ctx)
 	if err != nil {
-		return AssetItem{}, externalErrorf(ExternalErrorDatabase, "提交已超时，本次未入库：%v", err)
+		return AssetItem{}, fmt.Errorf("%w: 提交已超时，本次未入库：%w", ErrIngestCanceled, err)
 	}
 	defer cancel()
 	saved, err := (&dbStore{db: s.db}).insertExternalItem(commitCtx, p.Record, p.ExternalSource, p.ExternalID, p.ExternalMetaJSON)
@@ -457,7 +457,7 @@ func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in Externa
 		saved, err := s.CommitExternalImage(ctx, prepared)
 		if err != nil {
 			if dErr := DiscardPreparedIngest(prepared); dErr != nil {
-				return AssetItem{}, fmt.Errorf("%w；%v", err, dErr)
+				return AssetItem{}, fmt.Errorf("%w；%w", err, dErr)
 			}
 			return AssetItem{}, err
 		}
@@ -736,7 +736,7 @@ func (s *LibraryStore) SyncOneExternalXBookmark(ctx context.Context, batch Exter
 	fail := func(err error) (string, error) {
 		if prep != nil {
 			if dErr := DiscardPreparedIngest(prep); dErr != nil {
-				return "failed", fmt.Errorf("%w；%v", err, dErr)
+				return "failed", fmt.Errorf("%w；%w", err, dErr)
 			}
 		}
 		return "failed", err
