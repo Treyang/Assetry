@@ -18,7 +18,15 @@ macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日�
 ## 3. 目录结构
 
 - `cmd/assetry/`：Go 主程序命令行与启动入口
-- `internal/core/`：领域模型、目录存储校验、状态机、OCR Helper 调度桥接与单测
+- `internal/core/`：领域聚合协调（`LibraryStore`）、队列调度、对账与 SQL 读写接线
+- `internal/core/appconfig/`：原子配置文件工具（`configfile.go`）
+- `internal/core/ocrhelper/`：Apple Vision / Quick Look Helper 进程协议与客户端
+- `internal/core/model/`：纯粹领域模型（`AssetItem` / `Notice` / 平台识别 / 帖子聚合 / 文本辅助 / 外部输入）
+- `internal/core/libfs/`：库路径布局校验、安全文件克隆/移动、每日备份/恢复与废纸篓适配器
+- `internal/core/ai/`：OpenAI 兼容网络客户端（SSRF 防护）、AI 配置/模型池与内置/自定义规则
+- `internal/core/identity/`：ULID 生成与校验、确定性 HMAC 回填与 `assetry://<library_uid>/<uid>` URI 解析
+- `internal/core/schema/`：SQLite 建表、V1/V2/V3 增量迁移、pre-migration 备份、FTS5 预分词与结构自检
+- `internal/core/ingest/`：005 异步可取消收容三段式准备（阶段 0/1 并发写盘闸门、IO 钩子与取消清理）
 - `internal/core/bridge/`：浏览器扩展本地桥接（配对、令牌鉴权、限流、请求校验、桌面端代下载图片），不碰 SQLite 与 `LibraryStore`
 - `internal/ui/`：`mygo` + `mygo/ui` 原生窗口（路径引导、顶部刘海悬浮操作盘、三栏极简主窗口），以及桥接与主线程的接线（`bridge_wiring.go`）
 - `browser-extension/`：Chrome / Edge 共用的 MV3 扩展源码

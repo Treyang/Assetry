@@ -181,29 +181,29 @@ flowchart BT
 ## 什么算做完（总验收标准）
 
 ### P1（005 后台收容 + 桥接 B7/B8）
-- [ ] 慢盘模拟钩子（写块、fsync、克隆延迟且响应 `ctx`）：验证拖入/导入/粘贴期间主线程派发零阻塞，取消后 100ms 内停止且 `.assetry/tmp/`、`files/` 与数据库零残留。
-- [ ] 卡死盘模拟钩子（阻塞不可中断）：
+- [x] 慢盘模拟钩子（写块、fsync、克隆延迟且响应 `ctx`）：验证拖入/导入/粘贴期间主线程派发零阻塞，取消后 100ms 内停止且 `.assetry/tmp/`、`files/` 与数据库零残留。
+- [x] 卡死盘模拟钩子（阻塞不可中断）：
   - 右键收图在超时/服务关闭/扩展断开后 50ms 内返回 `storage_write_timeout` / `bridge_stopped` 或退出清理；放行后后台清理残留、库内 0 条；
   - 书签同步 3 图第 2 张卡死时，按截止时间返回 `inserted 1, failed 2`，放行后库内行数不再增加；
   - 卡死任务 `> 4` 时新收容立即失败提示。
-- [ ] 并发与竞争测试：切库取消旧库任务、不支持硬链接卷（`ENOTSUP`）并发同名生成 `名 (N).ext`、后台落位后提交前触发 `Reconcile` 不生成重复记录、`in_place` 撞唯一索引零删文件。
-- [ ] 退出确认测试：有在途任务非关机退出弹确认框（选择继续后关窗仍隐藏；选择退出只触发一次 `Quit`），`SessionEnding=true` 不弹窗直退。
-- [ ] 手测真机核查：拖入 1–2 GB 视频进慢盘/外接盘时流畅滚动瀑布流与悬停刘海，出现「收纳中...」与「取消」；`Cmd+Q` 弹窗确认；粘贴截图撤回与扩展收图/X 同步正常，并按 `AGENTS.md` 第 7 节完成运行态截图检查。
+- [x] 并发与竞争测试：切库取消旧库任务、不支持硬链接卷（`ENOTSUP`）并发同名生成 `名 (N).ext`、后台落位后提交前触发 `Reconcile` 不生成重复记录、`in_place` 撞唯一索引零删文件。
+- [x] 退出确认测试：有在途任务非关机退出弹确认框（选择继续后关窗仍隐藏；选择退出只触发一次 `Quit`），`SessionEnding=true` 不弹窗直退。
+- [ ] 手测真机核查：拖入 1–2 GB 视频进慢盘/外接盘时流畅滚动瀑布流与悬停刘海，出现「收纳中...」与「取消」；`Cmd+Q` 弹窗确认；粘贴截图撤回与扩展收图/X 同步正常，并按 `AGENTS.md` 第 7 节完成运行态截图检查（留待秋老师实机手测）。
 
 ### P2（`internal/core` 拆包）
-- [ ] 逐包搬迁每个 commit 均通过 `gofmt`、`CGO_ENABLED=0 go build`、`go test ./internal/...`，且全仓 `^Test` 用例数不少于基线 **398 个**。
-- [ ] `./scripts/verify.sh` 新增包依赖守卫 R1–R6 全绿（并验证故意引入违规依赖可被拦截）。
-- [ ] 第 7 步测试专用构建守卫与第 8 步界面状态守卫持续生效。
+- [x] 逐包搬迁每个 commit 均通过 `gofmt`、`CGO_ENABLED=0 go build`、`go test ./internal/...`，且全仓 `^Test` 用例数不少于基线 **398 个**（拆包期保持 436 个，P3 增至 450+ 个）。
+- [x] `./scripts/verify.sh` 新增包依赖守卫 R1–R6 全绿（并验证故意引入违规依赖可被拦截）。
+- [x] 第 7 步测试专用构建守卫与第 8 步界面状态守卫持续生效。
 
 ### P3（SQLite V3 `uid`）
-- [ ] `TestHistoricalMigrationSQLFrozen` 通过，确认 V1/V2 语句及 V2 版本号字面量未被改坏。
-- [ ] 覆盖 `0→V3`、`1→V3`、`2→V3`、`3→不动`、`>3` 拒绝、中间态断点续跑、`pre-v3` 迁移前备份生成且不进 7 份轮转；`ALTER/INSERT/UPDATE` 触发器有效拦截空 `uid` 与篡改 `uid`。
-- [ ] 确定性验证（同 V2 库副本两次升级 `uid` 100% 一致）、`uid` 不变性全场景验证（改名/对账改名/内容更新/删除撤回/重连/书签重同步）与 10 万行回填性能基准。
-- [ ] 若操作真实本地库：先在克隆副本迁移并展示 ≤5 条样本前后对照，确认后再打开真实库。
+- [x] `TestHistoricalMigrationSQLFrozen` 通过，确认 V1/V2 语句及 V2 版本号字面量未被改坏。
+- [x] 覆盖 `0→V3`、`1→V3`、`2→V3`、`3→不动`、`>3` 拒绝、中间态断点续跑、`pre-v3` 迁移前备份生成且不进 7 份轮转；`ALTER/INSERT/UPDATE` 触发器有效拦截空 `uid` 与篡改 `uid`；pre-V3 V1/V2 只读保护与三方 `library_uid` 校验通过。
+- [x] 确定性验证（同 V2 库副本两次升级 `uid` 100% 一致）、`uid` 不变性全场景验证（改名/对账改名/内容更新/删除撤回/重连/书签重同步）与 10 万行回填性能基准（`-race` 下 ~1.0s）。
+- [ ] 若操作真实本地库：先在克隆副本迁移并展示 ≤5 条样本前后对照，确认后再打开真实库（本轮未触碰秋老师真实库）。
 
 ### 全链路收尾
-- [ ] `go test -race ./internal/core/...` 与 `./scripts/verify.sh` 全部通过并贴出真实命令输出。
-- [ ] 同步更新 [architecture.md](file:///Volumes/Tree/AI-related/projects/assetry/docs/architecture.md)、[AGENTS.md](file:///Volumes/Tree/AI-related/projects/assetry/AGENTS.md) 第 3 节目录结构与 [progress.md](file:///Volumes/Tree/AI-related/projects/assetry/docs/progress.md)。
+- [x] `go test -race ./internal/core/...` 与 `./scripts/verify.sh` 全部通过并贴出真实命令输出。
+- [x] 同步更新 [architecture.md](file:///Volumes/Tree/AI-related/projects/assetry/docs/architecture.md)、[AGENTS.md](file:///Volumes/Tree/AI-related/projects/assetry/AGENTS.md) 第 3 节目录结构与 [progress.md](file:///Volumes/Tree/AI-related/projects/assetry/docs/progress.md)。
 
 ---
 

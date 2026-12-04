@@ -616,18 +616,69 @@ func TestMigrateV3CorruptDailyBackupCreatesPreV3Backup(t *testing.T) {
 }
 
 func TestMigrateV3RejectsAbnormalCreatedAt(t *testing.T) {
-	root := t.TempDir()
-	dbPath := newV2SampleDatabase(t, root)
-	db := openMigrationDB(t, dbPath)
-	ctx := context.Background()
-	// 利用 SQLite 动态类型插入非整数 created_at，核查回填不会静默强转为 0
-	if _, err := db.Execute(ctx, `INSERT INTO items (kind, name, created_at, updated_at) VALUES ('note', '异常时间戳', 'bad-ts', 1)`); err != nil {
-		t.Fatal(err)
-	}
-	if err := MigrateDatabase(ctx, db, MigrateOptions{}); err == nil {
-		t.Fatal("异常非整数 created_at 必须拒绝迁移")
-	}
-	if got := readUserVersion(t, db); got != 2 {
-		t.Fatalf("拒绝迁移后版本号应保持 2，实际 %d", got)
-	}
+	t.Run("非整数created_at拒绝迁移", func(t *testing.T) {
+		root := t.TempDir()
+		dbPath := newV2SampleDatabase(t, root)
+		db := openMigrationDB(t, dbPath)
+		ctx := context.Background()
+		// 利用 SQLite 动态类型插入非整数 created_at，核查回填不会静默强转为 0
+		if _, err := db.Execute(ctx, `INSERT INTO items (kind, name, created_at, updated_at) VALUES ('note', '异常时间戳', 'bad-ts', 1)`); err != nil {
+			t.Fatal(err)
+		}
+		if err := MigrateDatabase(ctx, db, MigrateOptions{}); err == nil {
+			t.Fatal("异常非整数 created_at 必须拒绝迁移")
+		}
+		if got := readUserVersion(t, db); got != 2 {
+			t.Fatalf("拒绝迁移后版本号应保持 2，实际 %d", got)
+		}
+	})
+
+	t.Run("非整数id拒绝迁移", func(t *testing.T) {
+		root := t.TempDir()
+		loc := libfs.NewLibraryLocation(root)
+		if err := libfs.PrepareLibraryStructure(loc); err != nil {
+			t.Fatal(err)
+		}
+		db := openMigrationDB(t, loc.DatabasePath())
+		ctx := context.Background()
+		if _, err := db.Transaction(ctx, []sqlite.Statement{
+			{SQL: `CREATE TABLE items (id TEXT, kind TEXT, name TEXT, created_at INTEGER, updated_at INTEGER, external_source TEXT, external_id TEXT, external_meta TEXT)`},
+			{SQL: `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`},
+			{SQL: `INSERT INTO items (id, kind, name, created_at, updated_at) VALUES ('not-int', 'note', '坏主键', 1000, 1000)`},
+			{SQL: `PRAGMA user_version = 2`},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := MigrateDatabase(ctx, db, MigrateOptions{}); err == nil {
+			t.Fatal("异常非整数 id 必须拒绝迁移")
+		}
+		if got := readUserVersion(t, db); got != 2 {
+			t.Fatalf("拒绝迁移后版本号应保持 2，实际 %d", got)
+		}
+	})
+
+	t.Run("负值created_at统一按0参与时间编码与HMAC", func(t *testing.T) {
+		root := t.TempDir()
+		dbPath := newV2SampleDatabase(t, root)
+		db := openMigrationDB(t, dbPath)
+		ctx := context.Background()
+		res, err := db.Execute(ctx, `INSERT INTO items (kind, name, created_at, updated_at) VALUES ('note', '负时间戳样本', -12345, 1)`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		negRowID := res.LastInsertID
+		libUID := identity.NewULID(time.UnixMilli(1733357500000))
+		if err := MigrateDatabase(ctx, db, MigrateOptions{LibraryUID: libUID}); err != nil {
+			t.Fatalf("合法整数负时间戳归零迁移失败: %v", err)
+		}
+		rows, err := db.Query(ctx, `SELECT uid FROM items WHERE id = ?`, negRowID)
+		if err != nil || len(rows.Values) != 1 {
+			t.Fatalf("读取负时间戳条目失败: err=%v rows=%v", err, rows.Values)
+		}
+		gotUID := rows.Values[0][0].(string)
+		wantUID := identity.DeterministicULID(libUID, 0, fmt.Sprintf("assetry-uid-v3|%d|0", negRowID))
+		if gotUID != wantUID {
+			t.Fatalf("负时间戳应使用同一个 0 参与编码与 HMAC: got %q want %q", gotUID, wantUID)
+		}
+	})
 }

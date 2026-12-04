@@ -361,10 +361,12 @@ func migrateToV3(ctx context.Context, db *sqlite.DB, opts MigrateOptions) error 
 		targets = append(targets, v3BackfillTarget{id: id, createdAtMs: createdAt})
 	}
 
+	updateStart := len(stmts)
 	stmts, planned, err := appendV3BackfillStatements(stmts, libraryUID, targets)
 	if err != nil {
 		return err
 	}
+	updateEnd := len(stmts)
 	if planned != len(targets) {
 		return fmt.Errorf("V3 增量迁移失败: 回填条数核验不符 (planned=%d want=%d)", planned, len(targets))
 	}
@@ -411,8 +413,19 @@ END`})
 		sqlite.Statement{SQL: "PRAGMA user_version = 3"},
 	)
 
-	if _, err := db.Transaction(ctx, stmts); err != nil {
+	results, err := db.Transaction(ctx, stmts)
+	if err != nil {
 		return fmt.Errorf("V3 增量迁移失败: %w", err)
+	}
+	if len(results) != len(stmts) {
+		return fmt.Errorf("V3 增量迁移失败: 事务返回语句数异常 (got=%d want=%d)", len(results), len(stmts))
+	}
+	var actualUpdated int64
+	for i := updateStart; i < updateEnd; i++ {
+		actualUpdated += results[i].Changes
+	}
+	if actualUpdated != int64(len(targets)) {
+		return fmt.Errorf("V3 增量迁移失败: 实际回填受影响行数不符 (updated=%d want=%d)", actualUpdated, len(targets))
 	}
 	return nil
 }

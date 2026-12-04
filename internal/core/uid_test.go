@@ -307,6 +307,57 @@ func TestV3BackupRestoreAndReMigrationFromPreV3PreservesUIDs(t *testing.T) {
 }
 
 func TestV3ReadOnlyFallbackLoadsPreV3V2AndV3ItemsWithoutSwallowingErrors(t *testing.T) {
+	t.Run("V1数据库迁移被拒后只读回退仍可读全量历史条目", func(t *testing.T) {
+		root := t.TempDir()
+		loc := libfs.NewLibraryLocation(root)
+		if err := libfs.PrepareLibraryStructure(loc); err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		rawDB, err := sqlite.Open(ctx, loc.DatabasePath(), sqlite.OpenOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rawDB.Transaction(ctx, []sqlite.Statement{
+			{SQL: `CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, storage TEXT CHECK (storage IN ('managed','in_place','linked')), rel_path TEXT, name TEXT NOT NULL, ext TEXT, size INTEGER NOT NULL DEFAULT 0, mtime INTEGER, inode INTEGER, sha256 TEXT, source_path TEXT, url TEXT, body TEXT, note TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, trash_path TEXT, missing INTEGER NOT NULL DEFAULT 0, ocr_status TEXT NOT NULL DEFAULT 'pending', ocr_error TEXT, ocr_attempts INTEGER NOT NULL DEFAULT 0, thumb_status TEXT NOT NULL DEFAULT 'pending')`},
+			{SQL: `CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE)`},
+			{SQL: `CREATE TABLE item_tags (item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE, PRIMARY KEY (item_id, tag_id))`},
+			{SQL: `CREATE TABLE ocr_text (item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, text TEXT NOT NULL)`},
+			{SQL: `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`},
+			{SQL: `CREATE VIRTUAL TABLE items_fts USING fts5(body)`},
+			{SQL: `INSERT INTO items (kind, name, note, body, created_at, updated_at) VALUES ('note', 'V1 只读旧条', 'V1 原始关键词', 'V1 原始关键词', 1733357400000, 1733357400000)`},
+			{SQL: `INSERT INTO items_fts (rowid, body) VALUES (1, 'V1 只 读 旧 条 V1 原 始 关 键 词')`},
+			{SQL: `PRAGMA user_version = 1`},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rawDB.Close()
+
+		if err := os.RemoveAll(loc.BackupsDirPath()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(loc.BackupsDirPath(), []byte("blocked"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		store := NewLibraryStore()
+		if store.SelectDirectory(root, false) {
+			t.Fatal("备份被阻断时 V1 升级应失败")
+		}
+		if !store.OpenInReadOnlyProtection() {
+			t.Fatal("V1 库只读打开失败")
+		}
+		defer store.Close()
+
+		if len(store.Items()) != 1 || store.Items()[0].Title != "V1 只读旧条" {
+			t.Fatalf("V1 只读回退应正常加载全部条目: items=%+v", store.Items())
+		}
+		hits := store.FilterItems(model.ItemQuery{Text: "原始"})
+		if len(hits) != 1 {
+			t.Fatalf("V1 只读回退搜索应命中 1 条: hits=%+v", hits)
+		}
+	})
+
 	t.Run("V2数据库迁移被拒后只读回退仍可读全量历史条目", func(t *testing.T) {
 		root := t.TempDir()
 		loc := libfs.NewLibraryLocation(root)
