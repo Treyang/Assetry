@@ -1,0 +1,7 @@
+#AOCI-ROOT-MANIFEST: 1
+#Format-Version: cognition-volumes/v1
+#Locale: zh-CN
+#Project: macOS 优先的原生轻量灵感与本地资产管家，采用纯 Go (mygo Metal UI) + SQLite + Swift Apple Vision/Quick Look Helper + MV3 浏览器扩展，以顶部刘海悬浮收容、单文件夹自包含存储、瀑布流/收藏夹浏览、端侧 OCR 与中文全文检索管理多格式素材。
+#Global-Invariants: 1) SQLite 写入与内存状态变更仅限主线程，耗盘收容须经三段式异步后台准备与在途落位表协调；2) 全仓保持 CGO_ENABLED=0，internal/core 9 子包严守 R1–R5 单向依赖且禁止 UI 状态回流（verify.sh 强守卫）；3) 库数据严禁写入系统应用数据目录，V1/V2 历史 SQLite 迁移冻结不可修改，升级前强制保留不可轮转备份；4) 本地桥接仅监听 127.0.0.1，禁通配 CORS 与高危扩展权限，代下载拒内网 SSRF，正式构建禁含 selftest 入口。
+#Volume: id=meta kind=meta path=aoci.meta.txt format=meta-v1 depends=- state=enabled
+#Volume: id=code kind=code path=aoci.code.txt format=object-fras-v2 depends=meta state=enabled
