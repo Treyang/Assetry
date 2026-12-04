@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/model"
 )
 
 // testPNGBytes 生成一张真实 PNG（下载与落盘逐字节比对用）。
@@ -501,7 +502,7 @@ func (b *realCoreBackend) LibraryStatus(*Call) (StatusPayload, error) {
 }
 
 func (b *realCoreBackend) Clip(_ *Call, req ClipRequest) (string, error) {
-	item, err := b.store.IngestExternalClip(core.ExternalClipInput{
+	item, err := b.store.IngestExternalClip(model.ExternalClipInput{
 		Kind:       req.Kind,
 		URL:        req.URL,
 		SourceURL:  req.SourceURL,
@@ -546,10 +547,10 @@ func (b *realCoreBackend) SyncBookmarks(_ *Call, batch SyncBatch) (SyncResult, e
 }
 
 // coreBatchForTest 把桥接载荷转换成 core 同步输入（与 UI 适配层同构，仅测试使用）。
-func coreBatchForTest(batch SyncBatch) core.ExternalSyncBatch {
-	converted := core.ExternalSyncBatch{Source: batch.Source, FolderName: batch.FolderName, Tags: batch.Tags}
+func coreBatchForTest(batch SyncBatch) model.ExternalSyncBatch {
+	converted := model.ExternalSyncBatch{Source: batch.Source, FolderName: batch.FolderName, Tags: batch.Tags}
 	for _, item := range batch.Items {
-		one := core.ExternalSyncItem{
+		one := model.ExternalSyncItem{
 			ExternalID: item.ExternalID, TweetID: item.TweetID, Kind: item.Kind, Name: item.Name,
 			Text: item.Text, Note: item.Note, URL: item.URL, AuthorHandle: item.AuthorHandle,
 			AuthorName: item.AuthorName, CreatedAt: item.CreatedAt, CreatedAtMs: item.CreatedAtMs,
@@ -562,18 +563,18 @@ func coreBatchForTest(batch SyncBatch) core.ExternalSyncBatch {
 			one.MediaIndex = &index
 		}
 		if item.QuotedTweet != nil {
-			one.QuotedTweet = &core.ExternalQuotedTweet{
+			one.QuotedTweet = &model.ExternalQuotedTweet{
 				URL: item.QuotedTweet.URL, AuthorHandle: item.QuotedTweet.AuthorHandle, AuthorName: item.QuotedTweet.AuthorName,
 			}
 		}
 		for _, media := range item.MediaItems {
-			one.MediaItems = append(one.MediaItems, core.ExternalMediaItem{
+			one.MediaItems = append(one.MediaItems, model.ExternalMediaItem{
 				Type: media.Type, PosterURL: media.PosterURL, VideoURL: media.VideoURL,
 				DurationMs: media.DurationMs, Width: media.Width, Height: media.Height,
 			})
 		}
 		if item.Image != nil {
-			one.Image = &core.ExternalImageInput{
+			one.Image = &model.ExternalImageInput{
 				URL: item.Image.URL, FallbackURL: item.Image.FallbackURL, MIMEType: item.Image.MIMEType,
 				FileName: item.Image.Filename, AltText: item.Image.AltText, Size: item.Image.Size,
 				Width: item.Image.Width, Height: item.Image.Height, Bytes: item.ImageBytes,
@@ -589,18 +590,18 @@ func mapCoreBridgeError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var externalErr *core.ExternalError
+	var externalErr *model.ExternalError
 	if errors.As(err, &externalErr) {
 		switch externalErr.Kind {
-		case core.ExternalErrorUnmounted:
+		case model.ExternalErrorUnmounted:
 			return Errorf(409, "library_unmounted", "%s", externalErr.Message)
-		case core.ExternalErrorReadOnly:
+		case model.ExternalErrorReadOnly:
 			return Errorf(423, "library_read_only", "%s", externalErr.Message)
-		case core.ExternalErrorDisconnected:
+		case model.ExternalErrorDisconnected:
 			return Errorf(503, "library_disconnected", "%s", externalErr.Message)
-		case core.ExternalErrorImageBytesRequired:
+		case model.ExternalErrorImageBytesRequired:
 			return Errorf(422, "image_bytes_required", "%s", externalErr.Message)
-		case core.ExternalErrorInvalidInput:
+		case model.ExternalErrorInvalidInput:
 			return Errorf(400, "invalid_parameter", "%s", externalErr.Message)
 		}
 	}
@@ -658,7 +659,7 @@ func TestClipJSONImageDownloadsIntoRealLibrary(t *testing.T) {
 		t.Fatalf("响应不符: %v %s", err, rec.Body.String())
 	}
 
-	var saved *core.AssetItem
+	var saved *model.AssetItem
 	for _, item := range backend.store.Items() {
 		if item.Title == "网页下载图" {
 			copy := item
@@ -668,7 +669,7 @@ func TestClipJSONImageDownloadsIntoRealLibrary(t *testing.T) {
 	if saved == nil {
 		t.Fatalf("库内找不到代下载的图片条目: %+v", backend.store.Items())
 	}
-	if saved.Kind != core.AssetKindImage || saved.LocalFilePath == "" {
+	if saved.Kind != model.AssetKindImage || saved.LocalFilePath == "" {
 		t.Fatalf("条目类型或文件路径不符: %+v", saved)
 	}
 	onDisk, err := os.ReadFile(saved.LocalFilePath)
@@ -684,7 +685,7 @@ func TestClipJSONImageDownloadsIntoRealLibrary(t *testing.T) {
 	if saved.SourceURL != "https://example.com/page" {
 		t.Fatalf("url 列应为来源网页: %q", saved.SourceURL)
 	}
-	if hits := backend.store.FilterItems(core.ItemQuery{Text: "网页下载图"}); len(hits) != 1 || hits[0].ID != saved.ID {
+	if hits := backend.store.FilterItems(model.ItemQuery{Text: "网页下载图"}); len(hits) != 1 || hits[0].ID != saved.ID {
 		t.Fatalf("代下载图片未能按 title 检索: %+v", hits)
 	}
 }
@@ -825,9 +826,9 @@ func TestSyncTwimgLargeImageBackfill(t *testing.T) {
 		t.Fatalf("应只下载 1 次（非 twimg 不下载），实际 %d", downloads.Load())
 	}
 
-	var saved *core.AssetItem
+	var saved *model.AssetItem
 	for _, item := range backend.store.Items() {
-		if item.Kind == core.AssetKindImage {
+		if item.Kind == model.AssetKindImage {
 			copy := item
 			saved = &copy
 		}
@@ -1023,7 +1024,7 @@ func TestSyncRespectsAbsoluteDeadlineWhileSlotsBusy(t *testing.T) {
 	if len(visible) != 1 {
 		t.Fatalf("应只写入纯文字条目（补图条目不得建空卡），实际 %d 条", len(visible))
 	}
-	if visible[0].Title != "X-demo-777" || visible[0].Kind != core.AssetKindNote {
+	if visible[0].Title != "X-demo-777" || visible[0].Kind != model.AssetKindNote {
 		t.Fatalf("写入的条目不符: %+v", visible[0])
 	}
 }

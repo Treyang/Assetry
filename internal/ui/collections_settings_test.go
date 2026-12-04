@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
@@ -46,10 +47,10 @@ func TestCollectionsMaterialsIsolationDynamicPlatformsAndCrossSearch(t *testing.
 		t.Fatal(err)
 	}
 	idx0, idx1 := 0, 1
-	syncRes, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
-		Source: core.ExternalSourceXBookmark,
+	syncRes, err := ctrl.store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
 		Tags:   []string{"x-only-tag"},
-		Items: []core.ExternalSyncItem{
+		Items: []model.ExternalSyncItem{
 			{
 				ExternalID:   "7001#0",
 				TweetID:      "7001",
@@ -62,7 +63,7 @@ func TestCollectionsMaterialsIsolationDynamicPlatformsAndCrossSearch(t *testing.
 				AuthorHandle: "demo",
 				MediaIndex:   &idx0,
 				MediaTotal:   2,
-				Image: &core.ExternalImageInput{
+				Image: &model.ExternalImageInput{
 					URL:      "https://pbs.twimg.com/media/7001-0.png",
 					FileName: "7001-0.png",
 					Bytes:    pngBytes,
@@ -80,7 +81,7 @@ func TestCollectionsMaterialsIsolationDynamicPlatformsAndCrossSearch(t *testing.
 				AuthorHandle: "demo",
 				MediaIndex:   &idx1,
 				MediaTotal:   2,
-				Image: &core.ExternalImageInput{
+				Image: &model.ExternalImageInput{
 					URL:      "https://pbs.twimg.com/media/7001-1.png",
 					FileName: "7001-1.png",
 					Bytes:    pngBytes,
@@ -92,7 +93,7 @@ func TestCollectionsMaterialsIsolationDynamicPlatformsAndCrossSearch(t *testing.
 		t.Fatalf("同步 X 2 图推文失败: res=%+v err=%v", syncRes, err)
 	}
 
-	zhihuItem, err := ctrl.store.IngestExternalClip(core.ExternalClipInput{
+	zhihuItem, err := ctrl.store.IngestExternalClip(model.ExternalClipInput{
 		Kind:      "link",
 		URL:       "https://zhuanlan.zhihu.com/p/123456",
 		SourceURL: "https://zhuanlan.zhihu.com/p/123456",
@@ -104,7 +105,7 @@ func TestCollectionsMaterialsIsolationDynamicPlatformsAndCrossSearch(t *testing.
 	}
 
 	// 验证初始状态与计数口径
-	if ctrl.view.SidebarFilter.Kind != core.FilterMaterials {
+	if ctrl.view.SidebarFilter.Kind != model.FilterMaterials {
 		t.Fatalf("默认筛选应为 FilterMaterials: got=%+v", ctrl.view.SidebarFilter)
 	}
 	if got := ctrl.view.MaterialsCount(ctrl.store); got != 2 {
@@ -113,12 +114,12 @@ func TestCollectionsMaterialsIsolationDynamicPlatformsAndCrossSearch(t *testing.
 	if got := ctrl.view.CollectionsCount(ctrl.store); got != 2 {
 		t.Fatalf("CollectionsCount 应为 2: got=%d", got)
 	}
-	if got := ctrl.view.CountForKind(ctrl.store, core.AssetKindImage); got != 1 {
+	if got := ctrl.view.CountForKind(ctrl.store, model.AssetKindImage); got != 1 {
 		t.Fatalf("图片类型计数应只计素材库 1 张，不计 X 推文: got=%d", got)
 	}
 
 	platforms := ctrl.view.CollectionPlatformCounts(ctrl.store)
-	if len(platforms) != 2 || platforms[0].Platform != core.PlatformX || platforms[1].Platform != core.PlatformZhihu {
+	if len(platforms) != 2 || platforms[0].Platform != model.PlatformX || platforms[1].Platform != model.PlatformZhihu {
 		t.Fatalf("平台子项应只包含有数据的 X 与知乎: got=%+v", platforms)
 	}
 
@@ -147,11 +148,11 @@ func TestCollectionsMaterialsIsolationDynamicPlatformsAndCrossSearch(t *testing.
 	if ctrl.view.ShouldRenderFeed(ctrl.store) {
 		t.Fatal("素材库不应走帖子流")
 	}
-	ctrl.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+	ctrl.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
 	if !ctrl.view.ShouldRenderFeed(ctrl.store) {
 		t.Fatal("收藏夹应恒定走帖子流")
 	}
-	ctrl.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterByTag, Tag: "x-only-tag"}
+	ctrl.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterByTag, Tag: "x-only-tag"}
 	if !ctrl.view.ShouldRenderFeed(ctrl.store) {
 		t.Fatal("仅命中收藏夹帖子的标签筛选应走帖子流")
 	}
@@ -162,7 +163,7 @@ func TestCollectionsMaterialsIsolationDynamicPlatformsAndCrossSearch(t *testing.
 	}
 
 	// 3. 跨区搜索引导：在素材库搜收藏夹关键词 -> 点击引导切到收藏夹并命中
-	ctrl.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
+	ctrl.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
 	ctrl.view.SearchQuery = "收藏夹独有关键词"
 	tester.Frame()
 	crossToCol := "在「收藏夹」找到 1 条结果 · 去查看"
@@ -173,7 +174,7 @@ func TestCollectionsMaterialsIsolationDynamicPlatformsAndCrossSearch(t *testing.
 		t.Fatalf("点击跨区跳转收藏夹按钮失败: %v", err)
 	}
 	tester.Frame()
-	if ctrl.view.SidebarFilter.Kind != core.FilterCollections {
+	if ctrl.view.SidebarFilter.Kind != model.FilterCollections {
 		t.Fatalf("点击跨区引导后应切到 FilterCollections: got=%+v", ctrl.view.SidebarFilter)
 	}
 	if len(ctrl.view.FilteredGroups(ctrl.store)) != 1 {
@@ -181,7 +182,7 @@ func TestCollectionsMaterialsIsolationDynamicPlatformsAndCrossSearch(t *testing.
 	}
 
 	// 反向：在收藏夹（含单平台）搜素材库关键词 -> 点击引导切回素材库
-	ctrl.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections, Platform: core.PlatformX}
+	ctrl.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections, Platform: model.PlatformX}
 	ctrl.view.SearchQuery = "素材库独有关键词"
 	tester.Frame()
 	crossToMat := "在「素材库」找到 1 条结果 · 去查看"
@@ -192,13 +193,13 @@ func TestCollectionsMaterialsIsolationDynamicPlatformsAndCrossSearch(t *testing.
 		t.Fatalf("点击跨区跳转素材库按钮失败: %v", err)
 	}
 	tester.Frame()
-	if ctrl.view.SidebarFilter.Kind != core.FilterMaterials {
+	if ctrl.view.SidebarFilter.Kind != model.FilterMaterials {
 		t.Fatalf("点击跨区引导后应切回 FilterMaterials: got=%+v", ctrl.view.SidebarFilter)
 	}
 	ctrl.view.SearchQuery = ""
 
 	// 4. 单平台删空后自动消失并退回 FilterCollections{}
-	ctrl.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections, Platform: core.PlatformZhihu}
+	ctrl.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections, Platform: model.PlatformZhihu}
 	tester.Frame()
 	if got := ctrl.currentViewTitle(); got != "收藏夹 · 知乎" {
 		t.Fatalf("单平台视图标题应为「收藏夹 · 知乎」: got=%q", got)
@@ -208,7 +209,7 @@ func TestCollectionsMaterialsIsolationDynamicPlatformsAndCrossSearch(t *testing.
 		t.Fatalf("删除知乎收藏失败: %v", outcome)
 	}
 	ctrl.view.AfterGroupRemoved(ctrl.store, []string{zhihuItem.ID}, idx)
-	if ctrl.view.SidebarFilter != (core.SidebarFilter{Kind: core.FilterCollections}) {
+	if ctrl.view.SidebarFilter != (model.SidebarFilter{Kind: model.FilterCollections}) {
 		t.Fatalf("知乎平台删空后应自动退回全部收藏夹: got=%+v", ctrl.view.SidebarFilter)
 	}
 	tester.Frame()
@@ -237,10 +238,10 @@ func TestFeedViewThreeCardStatesAndInspectorLinkage(t *testing.T) {
 	})
 
 	idx0, idx1 := 0, 1
-	res, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
-		Source: core.ExternalSourceXBookmark,
+	res, err := ctrl.store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
 		Tags:   []string{"feed-test"},
-		Items: []core.ExternalSyncItem{
+		Items: []model.ExternalSyncItem{
 			// 1. 有图 2 图帖
 			{
 				ExternalID:   "8101#0",
@@ -253,7 +254,7 @@ func TestFeedViewThreeCardStatesAndInspectorLinkage(t *testing.T) {
 				AuthorHandle: "imgauthor",
 				MediaIndex:   &idx0,
 				MediaTotal:   2,
-				Image: &core.ExternalImageInput{
+				Image: &model.ExternalImageInput{
 					URL:      "https://pbs.twimg.com/media/8101-0.png",
 					FileName: "8101-0.png",
 					Bytes:    pngBytes,
@@ -270,7 +271,7 @@ func TestFeedViewThreeCardStatesAndInspectorLinkage(t *testing.T) {
 				AuthorHandle: "imgauthor",
 				MediaIndex:   &idx1,
 				MediaTotal:   2,
-				Image: &core.ExternalImageInput{
+				Image: &model.ExternalImageInput{
 					URL:      "https://pbs.twimg.com/media/8101-1.png",
 					FileName: "8101-1.png",
 					Bytes:    pngBytes,
@@ -312,7 +313,7 @@ func TestFeedViewThreeCardStatesAndInspectorLinkage(t *testing.T) {
 				URL:          "https://x.com/textonly/status/8104",
 				AuthorName:   "纯文作者",
 				AuthorHandle: "textonly",
-				QuotedTweet: &core.ExternalQuotedTweet{
+				QuotedTweet: &model.ExternalQuotedTweet{
 					AuthorHandle: "quoteduser",
 					Text:         "被引用的核心金句",
 					URL:          "https://x.com/quoteduser/status/99",
@@ -346,7 +347,7 @@ func TestFeedViewThreeCardStatesAndInspectorLinkage(t *testing.T) {
 		}
 	}
 
-	var vidOKItem, textOnlyItem core.AssetItem
+	var vidOKItem, textOnlyItem model.AssetItem
 	for _, it := range ctrl.store.Items() {
 		switch it.ExternalID {
 		case "8102":
@@ -355,7 +356,7 @@ func TestFeedViewThreeCardStatesAndInspectorLinkage(t *testing.T) {
 			textOnlyItem = it
 		}
 	}
-	if vidOKItem.ThumbStatus != core.OCRStatusReady || vidOKItem.ThumbPath == "" {
+	if vidOKItem.ThumbStatus != model.OCRStatusReady || vidOKItem.ThumbPath == "" {
 		t.Fatalf("视频帖 8102 封面缩略图应就绪: status=%s path=%q", vidOKItem.ThumbStatus, vidOKItem.ThumbPath)
 	}
 	if !strings.HasPrefix(vidOKItem.ThumbPath, filepath.Join(libDir, ".assetry", "thumbs")) {
@@ -366,7 +367,7 @@ func TestFeedViewThreeCardStatesAndInspectorLinkage(t *testing.T) {
 	}
 
 	// 切到收藏夹并渲染帖子流
-	ctrl.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+	ctrl.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
 	ctrl.view.IsInspectorVisible = true
 	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
 	tester.Frame()
@@ -398,11 +399,11 @@ func TestFeedViewThreeCardStatesAndInspectorLinkage(t *testing.T) {
 
 	// 验证 AfterIngest 路由：按条目归属自动切到收藏夹或素材库
 	ctrl.view.AfterIngest(textOnlyItem, false)
-	if ctrl.view.SidebarFilter.Kind != core.FilterCollections {
+	if ctrl.view.SidebarFilter.Kind != model.FilterCollections {
 		t.Fatalf("收藏夹条目入库后应切到收藏夹: filter=%+v", ctrl.view.SidebarFilter)
 	}
-	ctrl.view.AfterIngest(core.AssetItem{ID: "local-1", Kind: core.AssetKindNote}, false)
-	if ctrl.view.SidebarFilter.Kind != core.FilterMaterials {
+	ctrl.view.AfterIngest(model.AssetItem{ID: "local-1", Kind: model.AssetKindNote}, false)
+	if ctrl.view.SidebarFilter.Kind != model.FilterMaterials {
 		t.Fatalf("素材库条目入库后应切到素材库: filter=%+v", ctrl.view.SidebarFilter)
 	}
 }
@@ -464,9 +465,9 @@ func TestSettingsViewSectionsMaskingSaveTestAndBackfill(t *testing.T) {
 	bridgeAddr := ctrl.bridge.server.Addr()
 
 	// 同步 2 条 X 帖子：1 条普通、1 条手动锁标题
-	syncRes, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
-		Source: core.ExternalSourceXBookmark,
-		Items: []core.ExternalSyncItem{
+	syncRes, err := ctrl.store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{
 			{
 				ExternalID:   "9101",
 				TweetID:      "9101",
@@ -682,18 +683,18 @@ func TestSettingsViewSectionsMaskingSaveTestAndBackfill(t *testing.T) {
 	tester.Frame()
 
 	gUnlocked, ok := ctrl.store.GroupForItem(unlockedID)
-	if !ok || !strings.Contains(core.DisplayTitleForGroup(gUnlocked), "本地模型提炼的干货标题") {
-		t.Fatalf("未锁定帖子应被 AI 更新为干货标题: got=%q", core.DisplayTitleForGroup(gUnlocked))
+	if !ok || !strings.Contains(model.DisplayTitleForGroup(gUnlocked), "本地模型提炼的干货标题") {
+		t.Fatalf("未锁定帖子应被 AI 更新为干货标题: got=%q", model.DisplayTitleForGroup(gUnlocked))
 	}
 	gLocked, ok := ctrl.store.GroupForItem(lockedID)
-	if !ok || core.DisplayTitleForGroup(gLocked) != "我亲手改的标题绝不覆盖" {
-		t.Fatalf("手改锁定标题绝不能被 AI 覆盖: got=%q", core.DisplayTitleForGroup(gLocked))
+	if !ok || model.DisplayTitleForGroup(gLocked) != "我亲手改的标题绝不覆盖" {
+		t.Fatalf("手改锁定标题绝不能被 AI 覆盖: got=%q", model.DisplayTitleForGroup(gLocked))
 	}
 
 	// 7. 验证「停止」按钮：新增一条待补生成帖子并阻塞服务端，点「停止」后立即停摆且递增代号
-	_, err = ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
-		Source: core.ExternalSourceXBookmark,
-		Items: []core.ExternalSyncItem{
+	_, err = ctrl.store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{
 			{
 				ExternalID:   "9103",
 				TweetID:      "9103",
@@ -762,10 +763,10 @@ func TestAppControllerPumpAISummaryConcurrencyAndGenerationGuard(t *testing.T) {
 	}
 
 	// 同步 3 条 X 帖子（同步开启 AI 时会自动入队 pending）
-	items := make([]core.ExternalSyncItem, 0, 3)
+	items := make([]model.ExternalSyncItem, 0, 3)
 	for i := 1; i <= 3; i++ {
 		tid := fmt.Sprintf("950%d", i)
-		items = append(items, core.ExternalSyncItem{
+		items = append(items, model.ExternalSyncItem{
 			ExternalID:   tid,
 			TweetID:      tid,
 			Kind:         "note",
@@ -775,8 +776,8 @@ func TestAppControllerPumpAISummaryConcurrencyAndGenerationGuard(t *testing.T) {
 			AuthorHandle: "u",
 		})
 	}
-	if _, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
-		Source: core.ExternalSourceXBookmark,
+	if _, err := ctrl.store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
 		Items:  items,
 	}); err != nil {
 		t.Fatalf("同步 3 条 X 帖子失败: %v", err)
@@ -869,9 +870,9 @@ func TestAppControllerPumpAISummaryConcurrencyAndGenerationGuard(t *testing.T) {
 			return "过期代号的污染标题", nil
 		},
 	})
-	_, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
-		Source: core.ExternalSourceXBookmark,
-		Items: []core.ExternalSyncItem{
+	_, err := ctrl.store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{
 			{
 				ExternalID:   "9504",
 				TweetID:      "9504",
@@ -904,7 +905,7 @@ func TestAppControllerPumpAISummaryConcurrencyAndGenerationGuard(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("等待过期任务回传超时")
 	}
-	if g4, ok := ctrl.store.GroupForItem(fourthID); ok && strings.Contains(core.DisplayTitleForGroup(g4), "过期代号的污染标题") {
+	if g4, ok := ctrl.store.GroupForItem(fourthID); ok && strings.Contains(model.DisplayTitleForGroup(g4), "过期代号的污染标题") {
 		t.Fatal("切库后过期任务结果不应写回库中")
 	}
 
@@ -1399,10 +1400,10 @@ func TestMinWindow860x560SettingsAndFeedLayoutBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	idx0, idx1 := 0, 1
-	syncRes, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
-		Source: core.ExternalSourceXBookmark,
+	syncRes, err := ctrl.store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
 		Tags:   []string{"最小窗测试"},
-		Items: []core.ExternalSyncItem{
+		Items: []model.ExternalSyncItem{
 			{
 				ExternalID:   "8601#0",
 				TweetID:      "8601",
@@ -1415,7 +1416,7 @@ func TestMinWindow860x560SettingsAndFeedLayoutBounds(t *testing.T) {
 				CreatedAt:    "2026-12-01",
 				MediaIndex:   &idx0,
 				MediaTotal:   2,
-				Image: &core.ExternalImageInput{
+				Image: &model.ExternalImageInput{
 					URL:      "https://pbs.twimg.com/media/8601-0.png",
 					FileName: "8601-0.png",
 					Bytes:    pngBytes,
@@ -1433,7 +1434,7 @@ func TestMinWindow860x560SettingsAndFeedLayoutBounds(t *testing.T) {
 				CreatedAt:    "2026-12-01",
 				MediaIndex:   &idx1,
 				MediaTotal:   2,
-				Image: &core.ExternalImageInput{
+				Image: &model.ExternalImageInput{
 					URL:      "https://pbs.twimg.com/media/8601-1.png",
 					FileName: "8601-1.png",
 					Bytes:    pngBytes,
@@ -1459,7 +1460,7 @@ func TestMinWindow860x560SettingsAndFeedLayoutBounds(t *testing.T) {
 				URL:          "https://x.com/mintxt/status/8603",
 				AuthorName:   "纯文字作者",
 				AuthorHandle: "mintxt",
-				QuotedTweet: &core.ExternalQuotedTweet{
+				QuotedTweet: &model.ExternalQuotedTweet{
 					AuthorHandle: "quoter",
 					Text:         "窄屏下引用预告行应单行省略不压右侧边界",
 					URL:          "https://x.com/quoter/status/1",
@@ -1549,7 +1550,7 @@ func TestMinWindow860x560SettingsAndFeedLayoutBounds(t *testing.T) {
 			break
 		}
 	}
-	ctrl.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+	ctrl.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
 	ctrl.view.IsInspectorVisible = true
 	ctrl.view.SelectedItemID = textOnlyID
 	tester.Frame()
@@ -1665,10 +1666,10 @@ func TestFeedViewGroupDragTransferAndCmdZUndoCycle(t *testing.T) {
 	}
 
 	idx0, idx1 := 0, 1
-	syncRes, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
-		Source: core.ExternalSourceXBookmark,
+	syncRes, err := ctrl.store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
 		Tags:   []string{"设计系统", "排版"},
-		Items: []core.ExternalSyncItem{
+		Items: []model.ExternalSyncItem{
 			{
 				ExternalID:   "9801#0",
 				TweetID:      "9801",
@@ -1680,7 +1681,7 @@ func TestFeedViewGroupDragTransferAndCmdZUndoCycle(t *testing.T) {
 				AuthorHandle: "draguser",
 				MediaIndex:   &idx0,
 				MediaTotal:   2,
-				Image: &core.ExternalImageInput{
+				Image: &model.ExternalImageInput{
 					URL:      "https://pbs.twimg.com/media/9801-0.png",
 					FileName: "9801-0.png",
 					Bytes:    pngBytes,
@@ -1697,7 +1698,7 @@ func TestFeedViewGroupDragTransferAndCmdZUndoCycle(t *testing.T) {
 				AuthorHandle: "draguser",
 				MediaIndex:   &idx1,
 				MediaTotal:   2,
-				Image: &core.ExternalImageInput{
+				Image: &model.ExternalImageInput{
 					URL:      "https://pbs.twimg.com/media/9801-1.png",
 					FileName: "9801-1.png",
 					Bytes:    pngBytes,
@@ -1720,7 +1721,7 @@ func TestFeedViewGroupDragTransferAndCmdZUndoCycle(t *testing.T) {
 		t.Fatalf("同步 X 拖出测试帖子失败: res=%+v err=%v", syncRes, err)
 	}
 
-	zhihuItem, err := ctrl.store.IngestExternalClip(core.ExternalClipInput{
+	zhihuItem, err := ctrl.store.IngestExternalClip(model.ExternalClipInput{
 		Kind:      "link",
 		URL:       "https://zhuanlan.zhihu.com/p/9803",
 		SourceURL: "https://zhuanlan.zhihu.com/p/9803",
@@ -1789,7 +1790,7 @@ func TestFeedViewGroupDragTransferAndCmdZUndoCycle(t *testing.T) {
 	}
 
 	// 2. 在帖子流视图选中 2 图 X 组卡，执行整组删除 -> Cmd+Z 撤回完整闭环
-	ctrl.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+	ctrl.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
 	ctrl.view.IsInspectorVisible = true
 	ctrl.view.SelectedItemID = imgCoverID
 
@@ -1815,7 +1816,7 @@ func TestFeedViewGroupDragTransferAndCmdZUndoCycle(t *testing.T) {
 		t.Fatalf("整组删除后收藏夹组数应降为 1: got=%d", got)
 	}
 	platformsAfterDelete := ctrl.view.CollectionPlatformCounts(ctrl.store)
-	if len(platformsAfterDelete) != 1 || platformsAfterDelete[0].Platform != core.PlatformZhihu {
+	if len(platformsAfterDelete) != 1 || platformsAfterDelete[0].Platform != model.PlatformZhihu {
 		t.Fatalf("删空 X 平台后平台统计应只剩知乎: got=%+v", platformsAfterDelete)
 	}
 	if _, ok := tester.Find("拖出测试作者"); ok {
@@ -1847,7 +1848,7 @@ func TestFeedViewGroupDragTransferAndCmdZUndoCycle(t *testing.T) {
 		t.Fatalf("Cmd+Z 撤回后组卡标签应完整恢复: got=%v", restoredTags)
 	}
 	platformsAfterUndo := ctrl.view.CollectionPlatformCounts(ctrl.store)
-	if len(platformsAfterUndo) != 2 || platformsAfterUndo[0].Platform != core.PlatformX {
+	if len(platformsAfterUndo) != 2 || platformsAfterUndo[0].Platform != model.PlatformX {
 		t.Fatalf("Cmd+Z 撤回后平台统计应恢复 X 与知乎: got=%+v", platformsAfterUndo)
 	}
 	for _, want := range []string{"拖出测试作者", "1/2", "#设计系统", "#排版", "X"} {
@@ -1877,9 +1878,9 @@ func TestEmptyFilterClearsSelectionAndBackfillFailedTotal(t *testing.T) {
 	if mat == nil {
 		t.Fatal("入库本地素材失败")
 	}
-	if _, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
-		Source: core.ExternalSourceXBookmark,
-		Items: []core.ExternalSyncItem{
+	if _, err := ctrl.store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{
 			{
 				ExternalID:   "9901",
 				TweetID:      "9901",

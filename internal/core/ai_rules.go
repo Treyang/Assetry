@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -50,13 +51,13 @@ func normalizeAIRule(rule *AIFeatureRule) {
 }
 
 // MatchAIRule 是纯函数：所有筛选条件之间取且，同一条件内取或。
-func MatchAIRule(rule AIFeatureRule, group ItemGroup, libraryRoot string) bool {
+func MatchAIRule(rule AIFeatureRule, group model.ItemGroup, libraryRoot string) bool {
 	if root := strings.TrimSpace(rule.Scope.LibraryRoot); root != "" {
 		if strings.TrimSpace(libraryRoot) == "" || filepath.Clean(root) != filepath.Clean(strings.TrimSpace(libraryRoot)) {
 			return false
 		}
 	}
-	isCollection := IsCollectionGroup(group)
+	isCollection := model.IsCollectionGroup(group)
 	switch rule.Scope.Area {
 	case AIRuleAreaMaterials:
 		if isCollection {
@@ -67,7 +68,7 @@ func MatchAIRule(rule AIFeatureRule, group ItemGroup, libraryRoot string) bool {
 			return false
 		}
 	}
-	if isCollection && !matchAnyString(rule.Scope.Platforms, []string{PlatformForGroup(group)}, true) {
+	if isCollection && !matchAnyString(rule.Scope.Platforms, []string{model.PlatformForGroup(group)}, true) {
 		return false
 	}
 	kinds := make([]string, 0, len(group.Members))

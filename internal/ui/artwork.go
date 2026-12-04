@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -133,7 +133,7 @@ var (
 )
 
 func init() {
-	t := reflect.TypeOf(core.AssetItem{})
+	t := reflect.TypeOf(model.AssetItem{})
 	if f, ok := t.FieldByName("ThumbStatus"); ok && f.Type.Kind() == reflect.String {
 		assetThumbStatusFieldIdx = f.Index[0]
 	}
@@ -142,29 +142,29 @@ func init() {
 	}
 }
 
-func resolveItemThumbFields(item core.AssetItem) (core.OCRStatusKind, string) {
+func resolveItemThumbFields(item model.AssetItem) (model.OCRStatusKind, string) {
 	if assetThumbStatusFieldIdx < 0 || assetThumbPathFieldIdx < 0 {
 		return "", ""
 	}
 	v := reflect.ValueOf(item)
-	status := core.OCRStatusKind(v.Field(assetThumbStatusFieldIdx).String())
+	status := model.OCRStatusKind(v.Field(assetThumbStatusFieldIdx).String())
 	path := v.Field(assetThumbPathFieldIdx).String()
 	return status, path
 }
 
 // resolveArtworkBitmap 按「缩略图 ready → 原图解码（仅图片）→ 返回 nil 走类型图标/占位」优先级获取可绘制位图。
-func resolveArtworkBitmap(cache *bitmapCache, item core.AssetItem) *ui.Bitmap {
+func resolveArtworkBitmap(cache *bitmapCache, item model.AssetItem) *ui.Bitmap {
 	if item.FileHealth.Missing || cache == nil {
 		return nil
 	}
 	thumbStatus, thumbPath := itemThumbResolver(item)
-	if thumbStatus == core.OCRStatusReady && thumbPath != "" {
+	if thumbStatus == model.OCRStatusReady && thumbPath != "" {
 		if bmp := cache.get(thumbPath); bmp != nil {
 			return bmp
 		}
 	}
 	// 次优先：仅图片条目在缩略图尚未就绪时回退解码原图；非图片绝不读原文件解码，避免大文件内存尖峰。
-	if (item.Kind == core.AssetKindImage || item.Kind == "") && item.LocalFilePath != "" {
+	if (item.Kind == model.AssetKindImage || item.Kind == "") && item.LocalFilePath != "" {
 		if bmp := cache.get(item.LocalFilePath); bmp != nil {
 			return bmp
 		}
@@ -174,7 +174,7 @@ func resolveArtworkBitmap(cache *bitmapCache, item core.AssetItem) *ui.Bitmap {
 
 // drawAssetArtwork 绘制统一的缩略图/视觉参考卡：优先渲染就绪缩略图，其次图片原图，缺失态给红底容灾占位，否则绘类型图标/参考样式。
 // 等价于 drawAssetArtworkFitted(..., cover=false)：默认 Contain 完整无裁切，向后兼容既有调用方。
-func drawAssetArtwork(c *ui.Context, cache *bitmapCache, item core.AssetItem, width, height float32, compact bool) ui.Element {
+func drawAssetArtwork(c *ui.Context, cache *bitmapCache, item model.AssetItem, width, height float32, compact bool) ui.Element {
 	return drawAssetArtworkFitted(c, cache, item, width, height, compact, false)
 }
 
@@ -182,7 +182,7 @@ func drawAssetArtwork(c *ui.Context, cache *bitmapCache, item core.AssetItem, wi
 //   - cover=true（画廊卡片 & 缩略图小块）：Cover 满幅铺满裁切；竖长图（宽高比 < 0.72，如长截图）
 //     智能锚定顶部偏上，优先露出标题头部，其余居中；
 //   - cover=false（详情页大图 & Quick Look）：Contain 完整无裁切。
-func drawAssetArtworkFitted(c *ui.Context, cache *bitmapCache, item core.AssetItem, width, height float32, compact, cover bool) ui.Element {
+func drawAssetArtworkFitted(c *ui.Context, cache *bitmapCache, item model.AssetItem, width, height float32, compact, cover bool) ui.Element {
 	box := ui.Box(c).Size(width, height).Clip()
 	if bmp := resolveArtworkBitmap(cache, item); bmp != nil {
 		box.Children(func() {
@@ -196,7 +196,7 @@ func drawAssetArtworkFitted(c *ui.Context, cache *bitmapCache, item core.AssetIt
 				ui.Image(c, bmp).Size(width, height).Fit(ui.Contain)
 			}
 		})
-		if item.OCR.Kind == core.OCRStatusProcessing && !compact {
+		if item.OCR.Kind == model.OCRStatusProcessing && !compact {
 			box.DrawOver(func(p *ui.Painter, r ui.Rect) {
 				drawOCRBadge(p, r)
 			})
@@ -228,7 +228,7 @@ func drawAssetArtworkFitted(c *ui.Context, cache *bitmapCache, item core.AssetIt
 			default:
 				drawLinkPreviewArtwork(p, r, item, compact)
 			}
-			if item.OCR.Kind == core.OCRStatusProcessing && !compact {
+			if item.OCR.Kind == model.OCRStatusProcessing && !compact {
 				drawOCRBadge(p, r)
 			}
 		})
@@ -238,14 +238,14 @@ func drawAssetArtworkFitted(c *ui.Context, cache *bitmapCache, item core.AssetIt
 
 // drawXPostCoverArtwork 渲染画廊 X 帖子组卡封面（已拍板 U1/C1 风格）：
 // 有位图时走 Cover 满幅铺满；无位图时按视频帖 / 纯文字帖分别绘制统一暖色封面，不叠加角标。
-func drawXPostCoverArtwork(c *ui.Context, cache *bitmapCache, group core.ItemGroup, width, height float32, compact bool) ui.Element {
+func drawXPostCoverArtwork(c *ui.Context, cache *bitmapCache, group model.ItemGroup, width, height float32, compact bool) ui.Element {
 	item := group.Cover
 	if resolveArtworkBitmap(cache, item) != nil {
 		return drawAssetArtworkFitted(c, cache, item, width, height, compact, true)
 	}
 
 	box := ui.Box(c).Size(width, height).Clip()
-	post := core.ParseGroupPost(group)
+	post := model.ParseGroupPost(group)
 	handleLabel := "x.com"
 	if handle := strings.TrimSpace(post.AuthorHandle); handle != "" {
 		handleLabel = "@" + handle
@@ -300,7 +300,7 @@ func drawXPostVideoCover(p *ui.Painter, r ui.Rect, handleLabel string, compact b
 }
 
 // drawXPostTextCover 绘制无封面图的纯文字帖封面：暖纸渐变底 + handle 标识 + 居中短横线装饰 + 精炼微摘录。
-func drawXPostTextCover(p *ui.Painter, r ui.Rect, handleLabel string, post core.ExternalPostContent, group core.ItemGroup, compact bool) {
+func drawXPostTextCover(p *ui.Painter, r ui.Rect, handleLabel string, post model.ExternalPostContent, group model.ItemGroup, compact bool) {
 	p.FillGradient(r, ui.LinearGradient{
 		Angle: 180,
 		Stops: []ui.GradientStop{
@@ -328,7 +328,7 @@ func drawXPostTextCover(p *ui.Painter, r ui.Rect, handleLabel string, post core.
 
 // xPostCoverExcerpt 从清洗后的正文（去链接、折叠空白）取前约 32 rune 的 1 句精炼微摘录（稳保 ≤ 2 行），
 // 绝不塞 @handle 头行或整屏长文；正文为空或清洗后为空时回退到组卡展示标题。
-func xPostCoverExcerpt(post core.ExternalPostContent, group core.ItemGroup) string {
+func xPostCoverExcerpt(post model.ExternalPostContent, group model.ItemGroup) string {
 	fields := strings.Fields(strings.TrimSpace(post.Text))
 	cleaned := make([]string, 0, len(fields))
 	for _, f := range fields {
@@ -339,7 +339,7 @@ func xPostCoverExcerpt(post core.ExternalPostContent, group core.ItemGroup) stri
 	}
 	text := strings.TrimSpace(strings.Join(cleaned, " "))
 	if text == "" {
-		return core.DisplayTitleForGroup(group)
+		return model.DisplayTitleForGroup(group)
 	}
 	runes := []rune(text)
 	if len(runes) <= 32 {
@@ -519,7 +519,7 @@ func drawWarmPhotoArtwork(p *ui.Painter, r ui.Rect, compact bool) {
 	}
 }
 
-func drawTypographicQuoteArtwork(p *ui.Painter, r ui.Rect, item core.AssetItem, compact bool) {
+func drawTypographicQuoteArtwork(p *ui.Painter, r ui.Rect, item model.AssetItem, compact bool) {
 	p.Fill(r, ColorPaper, 0)
 	accent := ui.Hex(cardAccent(item))
 	pad := float32(12)
@@ -586,7 +586,7 @@ func drawCodeSnippetArtwork(p *ui.Painter, r ui.Rect, compact bool) {
 	})
 }
 
-func drawLinkPreviewArtwork(p *ui.Painter, r ui.Rect, item core.AssetItem, compact bool) {
+func drawLinkPreviewArtwork(p *ui.Painter, r ui.Rect, item model.AssetItem, compact bool) {
 	p.FillGradient(r, ui.LinearGradient{
 		Angle: 145,
 		Stops: []ui.GradientStop{

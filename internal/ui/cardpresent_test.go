@@ -3,14 +3,14 @@ package appui
 import (
 	"testing"
 
-	"assetry/internal/core"
+	"assetry/internal/core/model"
 )
 
 // TestCardPresentationMatchesPreMoveOutput 用搬迁前的展示输出作期望值，逐类型核对卡片规格、大小与配色。
 func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 	cases := []struct {
 		name       string
-		item       core.AssetItem
+		item       model.AssetItem
 		wantDims   string
 		wantSize   string
 		wantAccent string
@@ -18,7 +18,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 	}{
 		{
 			name:       "图片按像素尺寸与字节数",
-			item:       core.AssetItem{Kind: core.AssetKindImage, PixelWidth: 1360, PixelHeight: 918, SizeBytes: 428 * 1024, Ext: ".png"},
+			item:       model.AssetItem{Kind: model.AssetKindImage, PixelWidth: 1360, PixelHeight: 918, SizeBytes: 428 * 1024, Ext: ".png"},
 			wantDims:   "1360 × 918",
 			wantSize:   "428 KB",
 			wantAccent: "#C66142",
@@ -26,7 +26,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "图片缺像素时回退扩展名",
-			item:       core.AssetItem{Kind: core.AssetKindImage, SizeBytes: 512, Ext: ".png"},
+			item:       model.AssetItem{Kind: model.AssetKindImage, SizeBytes: 512, Ext: ".png"},
 			wantDims:   "PNG",
 			wantSize:   "512 B",
 			wantAccent: "#C66142",
@@ -34,7 +34,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "图片缺像素且无扩展名时回退本地图片",
-			item:       core.AssetItem{Kind: core.AssetKindImage, SizeBytes: 512},
+			item:       model.AssetItem{Kind: model.AssetKindImage, SizeBytes: 512},
 			wantDims:   "本地图片",
 			wantSize:   "512 B",
 			wantAccent: "#C66142",
@@ -42,7 +42,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "普通文件按大写扩展名与字节数",
-			item:       core.AssetItem{Kind: core.AssetKindText, Ext: ".txt", SizeBytes: 1200},
+			item:       model.AssetItem{Kind: model.AssetKindText, Ext: ".txt", SizeBytes: 1200},
 			wantDims:   "TXT",
 			wantSize:   "1 KB",
 			wantAccent: "#716E65",
@@ -50,7 +50,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "缺扩展名文件回退本地文件",
-			item:       core.AssetItem{Kind: core.AssetKindOther, SizeBytes: 2 * 1024 * 1024},
+			item:       model.AssetItem{Kind: model.AssetKindOther, SizeBytes: 2 * 1024 * 1024},
 			wantDims:   "本地文件",
 			wantSize:   "2.0 MB",
 			wantAccent: "#716E65",
@@ -58,7 +58,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "代码文件配色与样式",
-			item:       core.AssetItem{Kind: core.AssetKindCode, Ext: ".go", SizeBytes: 900},
+			item:       model.AssetItem{Kind: model.AssetKindCode, Ext: ".go", SizeBytes: 900},
 			wantDims:   "GO",
 			wantSize:   "900 B",
 			wantAccent: "#648269",
@@ -66,7 +66,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "视频配色",
-			item:       core.AssetItem{Kind: core.AssetKindVideo, Ext: ".mp4", SizeBytes: 3 * 1024 * 1024},
+			item:       model.AssetItem{Kind: model.AssetKindVideo, Ext: ".mp4", SizeBytes: 3 * 1024 * 1024},
 			wantDims:   "MP4",
 			wantSize:   "3.0 MB",
 			wantAccent: "#7D638C",
@@ -74,7 +74,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "本地链接为网页书签且无大小",
-			item:       core.AssetItem{Kind: core.AssetKindLink, SourceURL: "https://go.dev/doc"},
+			item:       model.AssetItem{Kind: model.AssetKindLink, SourceURL: "https://go.dev/doc"},
 			wantDims:   "网页书签",
 			wantSize:   "—",
 			wantAccent: "#5C7C8A",
@@ -82,7 +82,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "浏览器剪藏链接保持网页书签配色",
-			item:       core.AssetItem{Kind: core.AssetKindLink, ExternalSource: core.ExternalSourceBrowserClip},
+			item:       model.AssetItem{Kind: model.AssetKindLink, ExternalSource: model.ExternalSourceBrowserClip},
 			wantDims:   "网页书签",
 			wantSize:   "—",
 			wantAccent: "#5C7C8A",
@@ -90,7 +90,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "X 书签链接使用 X 蓝",
-			item:       core.AssetItem{Kind: core.AssetKindLink, ExternalSource: core.ExternalSourceXBookmark},
+			item:       model.AssetItem{Kind: model.AssetKindLink, ExternalSource: model.ExternalSourceXBookmark},
 			wantDims:   "X 书签",
 			wantSize:   "—",
 			wantAccent: "#1D9BF0",
@@ -98,7 +98,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "本地笔记按字数与 KB",
-			item:       core.AssetItem{Kind: core.AssetKindNote, BodyRuneCount: 118, BodyBytes: 1200},
+			item:       model.AssetItem{Kind: model.AssetKindNote, BodyRuneCount: 118, BodyBytes: 1200},
 			wantDims:   "118 字",
 			wantSize:   "1 KB",
 			wantAccent: "#C66142",
@@ -106,7 +106,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "空笔记至少 1 KB",
-			item:       core.AssetItem{Kind: core.AssetKindNote, BodyRuneCount: 0, BodyBytes: 0},
+			item:       model.AssetItem{Kind: model.AssetKindNote, BodyRuneCount: 0, BodyBytes: 0},
 			wantDims:   "0 字",
 			wantSize:   "1 KB",
 			wantAccent: "#C66142",
@@ -114,7 +114,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "浏览器剪藏笔记配色",
-			item:       core.AssetItem{Kind: core.AssetKindNote, ExternalSource: core.ExternalSourceBrowserClip, BodyRuneCount: 92, BodyBytes: 940},
+			item:       model.AssetItem{Kind: model.AssetKindNote, ExternalSource: model.ExternalSourceBrowserClip, BodyRuneCount: 92, BodyBytes: 940},
 			wantDims:   "92 字",
 			wantSize:   "1 KB",
 			wantAccent: "#C66142",
@@ -122,7 +122,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "X 书签笔记使用 X 蓝",
-			item:       core.AssetItem{Kind: core.AssetKindNote, ExternalSource: core.ExternalSourceXBookmark, BodyRuneCount: 92, BodyBytes: 940},
+			item:       model.AssetItem{Kind: model.AssetKindNote, ExternalSource: model.ExternalSourceXBookmark, BodyRuneCount: 92, BodyBytes: 940},
 			wantDims:   "92 字",
 			wantSize:   "1 KB",
 			wantAccent: "#1D9BF0",
@@ -130,7 +130,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "网页类型走线框样式",
-			item:       core.AssetItem{Kind: core.AssetKindWeb, Ext: ".html", SizeBytes: 2048},
+			item:       model.AssetItem{Kind: model.AssetKindWeb, Ext: ".html", SizeBytes: 2048},
 			wantDims:   "HTML",
 			wantSize:   "2 KB",
 			wantAccent: "#5C7C8A",
@@ -138,7 +138,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "PDF 配色",
-			item:       core.AssetItem{Kind: core.AssetKindPDF, Ext: ".pdf", SizeBytes: 1024},
+			item:       model.AssetItem{Kind: model.AssetKindPDF, Ext: ".pdf", SizeBytes: 1024},
 			wantDims:   "PDF",
 			wantSize:   "1 KB",
 			wantAccent: "#A64538",
@@ -146,7 +146,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "音频配色",
-			item:       core.AssetItem{Kind: core.AssetKindAudio, Ext: ".mp3", SizeBytes: 1024},
+			item:       model.AssetItem{Kind: model.AssetKindAudio, Ext: ".mp3", SizeBytes: 1024},
 			wantDims:   "MP3",
 			wantSize:   "1 KB",
 			wantAccent: "#A95B6E",
@@ -154,7 +154,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "文档配色",
-			item:       core.AssetItem{Kind: core.AssetKindDoc, Ext: ".docx", SizeBytes: 1024},
+			item:       model.AssetItem{Kind: model.AssetKindDoc, Ext: ".docx", SizeBytes: 1024},
 			wantDims:   "DOCX",
 			wantSize:   "1 KB",
 			wantAccent: "#4E6E8E",
@@ -162,7 +162,7 @@ func TestCardPresentationMatchesPreMoveOutput(t *testing.T) {
 		},
 		{
 			name:       "压缩包配色",
-			item:       core.AssetItem{Kind: core.AssetKindArchive, Ext: ".zip", SizeBytes: 1024},
+			item:       model.AssetItem{Kind: model.AssetKindArchive, Ext: ".zip", SizeBytes: 1024},
 			wantDims:   "ZIP",
 			wantSize:   "1 KB",
 			wantAccent: "#B27D3B",

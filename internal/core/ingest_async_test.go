@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"bytes"
 	"context"
 	"errors"
@@ -514,7 +515,7 @@ func TestP1ExternalImagePrepareCommit(t *testing.T) {
 	if got := store.InFlightIngestCount(); got != 0 {
 		t.Fatalf("只读取票尚未写盘，在途任务应为 0，实际 %d", got)
 	}
-	prepared, err := PrepareExternalImage(ctx, ticket, ExternalClipInput{
+	prepared, err := PrepareExternalImage(ctx, ticket, model.ExternalClipInput{
 		Kind:       "image",
 		URL:        "https://example.com/pic.png",
 		SourceURL:  "https://example.com/page",
@@ -532,10 +533,10 @@ func TestP1ExternalImagePrepareCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("提交失败: %v", err)
 	}
-	if item.Kind != AssetKindImage || item.Storage != "managed" {
+	if item.Kind != model.AssetKindImage || item.Storage != "managed" {
 		t.Fatalf("外部图片条目字段不符: %+v", item)
 	}
-	if got := queryText(t, store, `SELECT external_source FROM items WHERE id = ?`, parseDBID(item.ID)); got != ExternalSourceBrowserClip {
+	if got := queryText(t, store, `SELECT external_source FROM items WHERE id = ?`, parseDBID(item.ID)); got != model.ExternalSourceBrowserClip {
 		t.Fatalf("外部来源未落库: %q", got)
 	}
 	abs := filepath.Join(store.CurrentLocation.RootPath, filepath.FromSlash(item.RelativePath))
@@ -569,17 +570,17 @@ func TestP1SyncXBookmarksStuckSecondImage(t *testing.T) {
 	}
 	batchCtx, cancelBatch := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancelBatch()
-	batch := ExternalSyncBatch{Source: ExternalSourceXBookmark, Ctx: batchCtx}
+	batch := model.ExternalSyncBatch{Source: model.ExternalSourceXBookmark, Ctx: batchCtx}
 
 	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03}
-	itemAt := func(id string) ExternalSyncItem {
-		return ExternalSyncItem{
+	itemAt := func(id string) model.ExternalSyncItem {
+		return model.ExternalSyncItem{
 			ExternalID: id,
 			TweetID:    strings.TrimPrefix(id, "t"),
 			Kind:       "image",
 			Name:       "书签图片 " + id,
 			URL:        "https://x.com/someone/status/1",
-			Image: &ExternalImageInput{
+			Image: &model.ExternalImageInput{
 				URL:      "https://pbs.twimg.com/media/" + id + ".png",
 				FileName: id + ".png",
 				Bytes:    pngBytes,
@@ -689,9 +690,9 @@ func TestP1InFlightCountAndCancelAll(t *testing.T) {
 // TestP1LookupExternalRecordsIncludesSoftDeleted 验证阶段 0 去重查询覆盖软删除行。
 func TestP1LookupExternalRecordsIncludesSoftDeleted(t *testing.T) {
 	store := newTestLibraryStore(t)
-	report, err := store.SyncExternalXBookmarks(ExternalSyncBatch{
-		Source: ExternalSourceXBookmark,
-		Items: []ExternalSyncItem{{
+	report, err := store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{{
 			ExternalID: "t-soft-delete",
 			TweetID:    "1",
 			Kind:       "note",
@@ -719,7 +720,7 @@ func TestP1LookupExternalRecordsIncludesSoftDeleted(t *testing.T) {
 		t.Fatalf("删除书签失败: outcome=%v", outcome)
 	}
 
-	records, err := store.LookupExternalRecords(context.Background(), ExternalSourceXBookmark, []string{"t-soft-delete", "t-missing"})
+	records, err := store.LookupExternalRecords(context.Background(), model.ExternalSourceXBookmark, []string{"t-soft-delete", "t-missing"})
 	if err != nil {
 		t.Fatalf("批量查询失败: %v", err)
 	}
@@ -736,7 +737,7 @@ func TestP1LookupExternalRecordsIncludesSoftDeleted(t *testing.T) {
 func TestP1IngestExternalClipContextImage(t *testing.T) {
 	store := newTestLibraryStore(t)
 	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x10, 0x20, 0x30}
-	item, err := store.IngestExternalClipContext(context.Background(), ExternalClipInput{
+	item, err := store.IngestExternalClipContext(context.Background(), model.ExternalClipInput{
 		Kind:       "image",
 		URL:        "https://example.com/ctx.png",
 		SourceURL:  "https://example.com/ctx-page",
@@ -747,7 +748,7 @@ func TestP1IngestExternalClipContextImage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("带上下文收图失败: %v", err)
 	}
-	if item.Kind != AssetKindImage || item.ExternalSource != ExternalSourceBrowserClip {
+	if item.Kind != model.AssetKindImage || item.ExternalSource != model.ExternalSourceBrowserClip {
 		t.Fatalf("收图条目字段不符: %+v", item)
 	}
 	abs := filepath.Join(store.CurrentLocation.RootPath, filepath.FromSlash(item.RelativePath))
@@ -868,20 +869,20 @@ func TestP1ExternalImageValidationFailureZeroInFlight(t *testing.T) {
 	}
 
 	// 空字节、无法识别格式、非法 URL
-	if _, err := PrepareExternalImage(context.Background(), ticket, ExternalClipInput{Kind: "image"}); err == nil {
+	if _, err := PrepareExternalImage(context.Background(), ticket, model.ExternalClipInput{Kind: "image"}); err == nil {
 		t.Fatal("空字节图片必须失败")
 	}
-	if _, err := PrepareExternalImage(context.Background(), ticket, ExternalClipInput{
+	if _, err := PrepareExternalImage(context.Background(), ticket, model.ExternalClipInput{
 		Kind: "image", FileName: "bad.xyz", ImageBytes: []byte("not-an-image"),
 	}); err == nil {
 		t.Fatal("坏格式图片必须失败")
 	}
-	if _, err := PrepareExternalImage(context.Background(), ticket, ExternalClipInput{
+	if _, err := PrepareExternalImage(context.Background(), ticket, model.ExternalClipInput{
 		Kind: "image", FileName: "ok.png", ImageBytes: pngBytes, URL: "file:///etc/passwd",
 	}); err == nil {
 		t.Fatal("非 http/https URL 必须失败")
 	}
-	if _, err := PrepareExternalSyncImage(context.Background(), ticket, ExternalSyncItem{
+	if _, err := PrepareExternalSyncImage(context.Background(), ticket, model.ExternalSyncItem{
 		ExternalID: "tid#0", Kind: "image", URL: "https://x.com/a/status/1",
 	}); err == nil {
 		t.Fatal("缺字节同步图片必须失败")
@@ -899,22 +900,22 @@ func TestP1ExternalSyncMultiImageTicketLifecycleZeroLeak(t *testing.T) {
 	if err != nil {
 		t.Fatalf("取票失败: %v", err)
 	}
-	batch := ExternalSyncBatch{
-		Source: ExternalSourceXBookmark,
-		Items: []ExternalSyncItem{
+	batch := model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{
 			{
 				ExternalID: "9001#0",
 				TweetID:    "9001",
 				Kind:       "image",
 				URL:        "https://x.com/demo/status/9001",
-				Image:      &ExternalImageInput{FileName: "a.png", URL: "https://pbs.twimg.com/a.png", Bytes: pngBytes},
+				Image:      &model.ExternalImageInput{FileName: "a.png", URL: "https://pbs.twimg.com/a.png", Bytes: pngBytes},
 			},
 			{
 				ExternalID: "9001#1",
 				TweetID:    "9001",
 				Kind:       "image",
 				URL:        "https://x.com/demo/status/9001",
-				Image:      &ExternalImageInput{FileName: "b.png", URL: "https://pbs.twimg.com/b.png", Bytes: pngBytes},
+				Image:      &model.ExternalImageInput{FileName: "b.png", URL: "https://pbs.twimg.com/b.png", Bytes: pngBytes},
 			},
 		},
 	}
@@ -1031,12 +1032,12 @@ func TestP1RealCommitExternalTimeoutPreservesCanceledChainNotDatabaseFatal(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	prep, err := PrepareExternalSyncImage(context.Background(), ticket, ExternalSyncItem{
+	prep, err := PrepareExternalSyncImage(context.Background(), ticket, model.ExternalSyncItem{
 		ExternalID: "timeout-real#0",
 		TweetID:    "timeout-real",
 		Kind:       "image",
 		URL:        "https://x.com/demo/status/1",
-		Image:      &ExternalImageInput{FileName: "t.png", URL: "https://pbs.twimg.com/t.png", Bytes: pngBytes},
+		Image:      &model.ExternalImageInput{FileName: "t.png", URL: "https://pbs.twimg.com/t.png", Bytes: pngBytes},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1047,13 +1048,13 @@ func TestP1RealCommitExternalTimeoutPreservesCanceledChainNotDatabaseFatal(t *te
 		Context:  context.Background(),
 		deadline: time.Now().Add(-time.Second),
 	}
-	batch := ExternalSyncBatch{Source: ExternalSourceXBookmark}
-	item := ExternalSyncItem{
+	batch := model.ExternalSyncBatch{Source: model.ExternalSourceXBookmark}
+	item := model.ExternalSyncItem{
 		ExternalID: "timeout-real#0",
 		TweetID:    "timeout-real",
 		Kind:       "image",
 		URL:        "https://x.com/demo/status/1",
-		Image:      &ExternalImageInput{FileName: "t.png", URL: "https://pbs.twimg.com/t.png", Bytes: pngBytes},
+		Image:      &model.ExternalImageInput{FileName: "t.png", URL: "https://pbs.twimg.com/t.png", Bytes: pngBytes},
 	}
 	outcome, commitErr := store.SyncOneExternalXBookmark(afterGuardCtx, batch, item, prep)
 	if outcome != "failed" || commitErr == nil {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"assetry/internal/core/appconfig"
+	"assetry/internal/core/model"
 )
 
 // newPreparedLibrary 创建一个已初始化的空资产库目录（含 .assetry 与 files）。
@@ -300,23 +301,23 @@ func TestOfflineStateCoreAPIsNeverPanic(t *testing.T) {
 	if got := store.RestoreLastLibrary(); got != RestoreOffline {
 		t.Fatalf("前置离线恢复失败: got %v", got)
 	}
-	store.baseItems = []AssetItem{{
+	store.baseItems = []model.AssetItem{{
 		ID:          "a-1",
 		Title:       "离线卡片",
-		Kind:        AssetKindNote,
+		Kind:        model.AssetKindNote,
 		Note:        "内容",
 		Tags:        []string{"离线"},
 		AspectRatio: 1,
 	}}
 	store.invalidateSearchCache()
 
-	if items := store.FilterItems(ItemQuery{}); len(items) != 1 || items[0].ID != "a-1" {
+	if items := store.FilterItems(model.ItemQuery{}); len(items) != 1 || items[0].ID != "a-1" {
 		t.Fatalf("离线态空查询应返回内存条目: %+v", items)
 	}
-	if items := store.FilterItems(ItemQuery{Text: "离线"}); len(items) != 1 {
+	if items := store.FilterItems(model.ItemQuery{Text: "离线"}); len(items) != 1 {
 		t.Fatalf("离线态关键词检索应退回内存匹配: %+v", items)
 	}
-	if items := store.FilterItems(ItemQuery{UntaggedOnly: true}); len(items) != 0 {
+	if items := store.FilterItems(model.ItemQuery{UntaggedOnly: true}); len(items) != 0 {
 		t.Fatalf("离线态未打标过滤应可用: %+v", items)
 	}
 
@@ -344,7 +345,7 @@ func TestOfflineStateCoreAPIsNeverPanic(t *testing.T) {
 	if err := store.RetryThumb("a-1"); err == nil {
 		t.Fatal("离线态缩略图重试应返回错误")
 	}
-	if err := store.SetItemOCR("a-1", OCRStatus{Kind: OCRStatusReady, Text: "x"}); err == nil {
+	if err := store.SetItemOCR("a-1", model.OCRStatus{Kind: model.OCRStatusReady, Text: "x"}); err == nil {
 		t.Fatal("离线态写 OCR 应返回错误")
 	}
 
@@ -374,7 +375,7 @@ func TestOfflineStateCoreAPIsNeverPanic(t *testing.T) {
 		t.Fatal("离线态重连文件应返回 false")
 	}
 
-	if status, _ := store.BridgeStatus(); status != BridgeLibraryDisconnected {
+	if status, _ := store.BridgeStatus(); status != model.BridgeLibraryDisconnected {
 		t.Fatalf("桥接状态应为 disconnected: got %q", status)
 	}
 	if store.IngestFiles([]string{filepath.Join(t.TempDir(), "a.png")}, false) != nil {

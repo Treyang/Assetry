@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
@@ -39,12 +39,12 @@ func (a *AppController) renderFeedView(c *ui.Context) {
 }
 
 // renderFeedCard 渲染单条横向帖子流卡片：左侧元信息/标题/正文摘录/引用/底行，右侧按需放固定圆角方图。
-func (a *AppController) renderFeedCard(c *ui.Context, group core.ItemGroup) {
+func (a *AppController) renderFeedCard(c *ui.Context, group model.ItemGroup) {
 	cover := group.Cover
 	isSel := groupContainsItem(group, a.view.SelectedItemID)
 	tags := groupTags(group)
-	post := core.ParseGroupPost(group)
-	title := core.DisplayTitleForGroup(group)
+	post := model.ParseGroupPost(group)
+	title := model.DisplayTitleForGroup(group)
 	aiSummary := groupAISummary(group)
 	excerpt := feedPostExcerpt(group, post, title)
 	platformLabel := feedPlatformDisplayName(group)
@@ -63,7 +63,7 @@ func (a *AppController) renderFeedCard(c *ui.Context, group core.ItemGroup) {
 	}
 
 	bmp := resolveArtworkBitmap(a.bitmaps, cover)
-	showRightThumb := bmp != nil || cover.Kind == core.AssetKindImage || group.HasVideo
+	showRightThumb := bmp != nil || cover.Kind == model.AssetKindImage || group.HasVideo
 
 	bdrW := float32(1)
 	bdrC := ColorCardBorder
@@ -207,7 +207,7 @@ func (a *AppController) renderFeedCard(c *ui.Context, group core.ItemGroup) {
 //   - 有位图（含已下载的视频 poster_url 缩略图）：Cover 满幅渲染（竖长图偏上锚定 0.08），按需叠加播放标 / 1/N；
 //   - 无位图且为视频帖：复用深炭暖灰播放方卡视觉风格；
 //   - 无位图且为图片条目：回退统一缺失/占位绘制。
-func (a *AppController) renderFeedCardThumb(c *ui.Context, group core.ItemGroup, bmp *ui.Bitmap, platformLabel, authorHandle string) {
+func (a *AppController) renderFeedCardThumb(c *ui.Context, group model.ItemGroup, bmp *ui.Bitmap, platformLabel, authorHandle string) {
 	cover := group.Cover
 	thumb := ui.Box(c.Key("feed-thumb-"+cover.ID)).Size(feedThumbW, feedThumbH).Shrink(0).
 		Radius(feedThumbRad).Clip().Background(ColorPaper).Border(1, ColorLine)
@@ -268,21 +268,21 @@ func drawFeedPlayOverlay(p *ui.Painter, r ui.Rect) {
 }
 
 // feedPlatformDisplayName 返回组卡对应的外部平台展示名（兜底「收藏」）。
-func feedPlatformDisplayName(group core.ItemGroup) string {
-	pid := core.PlatformForGroup(group)
-	if spec, ok := core.PlatformInfo(pid); ok && spec.DisplayName != "" {
+func feedPlatformDisplayName(group model.ItemGroup) string {
+	pid := model.PlatformForGroup(group)
+	if spec, ok := model.PlatformInfo(pid); ok && spec.DisplayName != "" {
 		return spec.DisplayName
 	}
 	return "收藏"
 }
 
 // feedPostExcerpt 提取帖子流正文精炼摘录：去裸链接与连续空白，避免与标题完全重复，超长截断。
-func feedPostExcerpt(group core.ItemGroup, post core.ExternalPostContent, title string) string {
+func feedPostExcerpt(group model.ItemGroup, post model.ExternalPostContent, title string) string {
 	raw := strings.TrimSpace(post.Text)
 	if raw == "" {
 		raw = strings.TrimSpace(group.Cover.ExternalPostText)
 	}
-	if raw == "" && !core.IsXPostGroup(group) {
+	if raw == "" && !model.IsXPostGroup(group) {
 		raw = strings.TrimSpace(group.Cover.Note)
 	}
 	if raw == "" {
@@ -326,7 +326,7 @@ func stripURLsAndCollapseWhitespace(raw string) string {
 }
 
 // groupAISummary 提取组卡的 AI 完整概要（封面优先，兜底组内其余成员）。
-func groupAISummary(group core.ItemGroup) string {
+func groupAISummary(group model.ItemGroup) string {
 	if s := strings.TrimSpace(group.Cover.AISummary); s != "" {
 		return s
 	}
@@ -339,7 +339,7 @@ func groupAISummary(group core.ItemGroup) string {
 }
 
 // groupAIStatusInfo 汇总组卡的 AI 摘要状态、使用模型与失败提示。
-func groupAIStatusInfo(group core.ItemGroup) (status, model, errMsg string) {
+func groupAIStatusInfo(group model.ItemGroup) (status, model, errMsg string) {
 	status = strings.ToLower(strings.TrimSpace(group.Cover.AITitleStatus))
 	model = strings.TrimSpace(group.Cover.AITitleModel)
 	errMsg = strings.TrimSpace(group.Cover.AITitleError)
@@ -359,7 +359,7 @@ func groupAIStatusInfo(group core.ItemGroup) (status, model, errMsg string) {
 }
 
 // groupAIOutputs 返回组卡下持久化在 external_meta.ai_outputs 中的全部 AI 规则产出。
-func groupAIOutputs(group core.ItemGroup) []core.AIRuleOutputRecord {
+func groupAIOutputs(group model.ItemGroup) []model.AIRuleOutputRecord {
 	if len(group.Cover.AIOutputs) > 0 {
 		return group.Cover.AIOutputs
 	}

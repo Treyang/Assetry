@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,7 +158,7 @@ func TestChineseSearchMatchesOCRAndFilters(t *testing.T) {
 	}
 
 	q.text = ""
-	q.filter = SidebarFilter{Kind: FilterUntagged}
+	q.filter = model.SidebarFilter{Kind: model.FilterUntagged}
 	untagged := q.items(store)
 	if len(untagged) != store.UntaggedCount() || len(untagged) == 0 {
 		t.Fatalf("未打标筛选数量异常: got %d want %d", len(untagged), store.UntaggedCount())
@@ -168,7 +169,7 @@ func TestChineseSearchMatchesOCRAndFilters(t *testing.T) {
 		}
 	}
 
-	q.filter = SidebarFilter{Kind: FilterAll}
+	q.filter = model.SidebarFilter{Kind: model.FilterAll}
 	q.text = "绝不可能命中的随机串9988"
 	if len(q.items(store)) != 0 {
 		t.Fatal("不匹配关键词应返回空切片")
@@ -203,7 +204,7 @@ func TestIngestionGuardsAndUndo(t *testing.T) {
 
 	// 合法链接进刘海 -> 切入整理小条 -> 整理小条撤回
 	link := store.IngestTextOrURL("https://go.dev/doc", true)
-	if link == nil || link.Kind != AssetKindLink {
+	if link == nil || link.Kind != model.AssetKindLink {
 		t.Fatalf("合法链接未识别为 link: %+v", link)
 	}
 	if got := notchHint(t, store); got != "" {

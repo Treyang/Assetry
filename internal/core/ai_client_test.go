@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"bufio"
 	"context"
 	"crypto/tls"
@@ -90,7 +91,7 @@ func TestOpenAICompatClientTestConnection(t *testing.T) {
 // TestOpenAICompatClientSummarizeTitle 覆盖标题后处理：去引号/序号/多行/句末标点与长度兜底。
 func TestOpenAICompatClientSummarizeTitle(t *testing.T) {
 	input := AISummaryInput{
-		Platform:     PlatformX,
+		Platform:     model.PlatformX,
 		AuthorName:   "Foo",
 		AuthorHandle: "foo",
 		Text:         "把本地向量检索的召回率从 78% 提到 92% 的七个参数调整经验",

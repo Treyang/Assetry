@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -515,16 +516,16 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 					}, transfer.DragOptions{Operations: transfer.Copy})
 				if card.Clicked() {
 					a.view.SelectedItemID = item.ID
-					if core.IsCollectionGroup(group) {
-						a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+					if model.IsCollectionGroup(group) {
+						a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
 					} else {
-						a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
+						a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
 					}
 					a.openPrimarySurface()
 				}
 				card.Children(func() {
 					ui.Box(c).Size(112, 62).Radius(7).Clip().Children(func() {
-						if core.IsXPostGroup(group) {
+						if model.IsXPostGroup(group) {
 							drawXPostCoverArtwork(c, a.bitmaps, group, 112, 62, true)
 						} else {
 							drawAssetArtworkFitted(c, a.bitmaps, item, 112, 62, true, true)
@@ -537,7 +538,7 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 						}
 					})
 					ui.Box(c).Width(112).Clip().Children(func() {
-						ui.Text(c, core.DisplayTitleForGroup(group)).FontSize(10.5).TextColor(ColorNotchWhite.Alpha(0.88)).NoWrap()
+						ui.Text(c, model.DisplayTitleForGroup(group)).FontSize(10.5).TextColor(ColorNotchWhite.Alpha(0.88)).NoWrap()
 					})
 				})
 			}
@@ -599,7 +600,7 @@ func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
 				title := "新素材"
 				if item != nil {
 					if g, ok := a.store.GroupForItem(item.ID); ok {
-						title = core.DisplayTitleForGroup(g)
+						title = model.DisplayTitleForGroup(g)
 					} else {
 						title = item.Title
 					}

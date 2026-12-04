@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"assetry/internal/core"
 	"assetry/internal/core/bridge"
+	"assetry/internal/core/model"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -249,7 +249,7 @@ func TestBridgeEndToEndRealLibrary(t *testing.T) {
 		t.Fatalf("笔记收容失败: %d", status)
 	}
 	ctrl.view.SearchQuery = "去重"
-	if hits := ctrl.view.FilteredItems(ctrl.store); len(hits) != 1 || hits[0].Kind != core.AssetKindNote {
+	if hits := ctrl.view.FilteredItems(ctrl.store); len(hits) != 1 || hits[0].Kind != model.AssetKindNote {
 		t.Fatalf("笔记正文未进 FTS: %+v", hits)
 	}
 	ctrl.view.SearchQuery = ""
@@ -260,7 +260,7 @@ func TestBridgeEndToEndRealLibrary(t *testing.T) {
 	if imageStatus != http.StatusOK {
 		t.Fatalf("图片收容失败: %d %s", imageStatus, imageBody)
 	}
-	var imageItem *core.AssetItem
+	var imageItem *model.AssetItem
 	for _, item := range ctrl.view.Items(ctrl.store) {
 		if item.Title == "网页图片" {
 			copy := item
@@ -274,7 +274,7 @@ func TestBridgeEndToEndRealLibrary(t *testing.T) {
 	if err != nil || !bytes.Equal(onDisk, png) {
 		t.Fatalf("入库图片字节不一致: err=%v", err)
 	}
-	if imageItem.OCR.Kind != core.OCRStatusPending {
+	if imageItem.OCR.Kind != model.OCRStatusPending {
 		t.Fatalf("新图片应排队 OCR: %s", imageItem.OCR.Kind)
 	}
 

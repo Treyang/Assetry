@@ -15,72 +15,17 @@ import (
 	"sync/atomic"
 	"time"
 
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
-)
-
-// 外部来源标识（写入 items.external_source）。
-const (
-	ExternalSourceBrowserClip = "browser_clip"
-	ExternalSourceXBookmark   = "x_bookmark"
-)
-
-// ExternalMetaMaxBytes 是 items.external_meta 允许的最大 JSON 字节数。
-const ExternalMetaMaxBytes = 16 * 1024
-
-// 外部条目标签约束：单个标签最多 64 字，单条最多 10 个标签。
-const (
-	ExternalTagMaxRunes  = 64
-	ExternalTagsMaxCount = 10
 )
 
 // externalTempSeq 让同一纳秒内的多次暂存写入也不会撞名。
 var externalTempSeq atomic.Int64
 
-// BridgeLibraryStatus 是桥接服务对外暴露的库状态（只给状态，不含任何路径）。
-type BridgeLibraryStatus string
-
-const (
-	BridgeLibraryReady        BridgeLibraryStatus = "ready"
-	BridgeLibraryUnmounted    BridgeLibraryStatus = "unmounted"
-	BridgeLibraryReadOnly     BridgeLibraryStatus = "read_only"
-	BridgeLibraryDisconnected BridgeLibraryStatus = "disconnected"
-)
-
-// ExternalErrorKind 描述外部入库失败的业务原因，由桥接层映射成对应 HTTP 状态码。
-type ExternalErrorKind int
-
-const (
-	// ExternalErrorInvalidInput 参数不合法（400）。
-	ExternalErrorInvalidInput ExternalErrorKind = iota
-	// ExternalErrorUnmounted 尚未挂载资产库（409）。
-	ExternalErrorUnmounted
-	// ExternalErrorReadOnly 库处于只读保护（423）。
-	ExternalErrorReadOnly
-	// ExternalErrorDisconnected 库路径失联（503）。
-	ExternalErrorDisconnected
-	// ExternalErrorImageBytesRequired 图片条目没有图片字节（422）。
-	ExternalErrorImageBytesRequired
-	// ExternalErrorDatabase 数据库级错误（500）。
-	ExternalErrorDatabase
-)
-
-// ExternalError 是外部入库路径唯一会返回的错误类型，Message 恒为可直接展示的中文说明。
-type ExternalError struct {
-	Kind    ExternalErrorKind
-	Message string
-}
-
-func (e *ExternalError) Error() string { return e.Message }
-
-// externalErrorf 构造一条带业务原因的外部入库错误。
-func externalErrorf(kind ExternalErrorKind, format string, args ...any) *ExternalError {
-	return &ExternalError{Kind: kind, Message: fmt.Sprintf(format, args...)}
-}
-
 // BridgeStatus 返回桥接服务需要的库状态与展示名；返回值不含绝对路径。
-func (s *LibraryStore) BridgeStatus() (BridgeLibraryStatus, string) {
+func (s *LibraryStore) BridgeStatus() (model.BridgeLibraryStatus, string) {
 	if s == nil {
-		return BridgeLibraryUnmounted, ""
+		return model.BridgeLibraryUnmounted, ""
 	}
 	name := ""
 	if s.CurrentLocation != nil {
@@ -88,123 +33,14 @@ func (s *LibraryStore) BridgeStatus() (BridgeLibraryStatus, string) {
 	}
 	switch {
 	case !s.HasActiveLibrary():
-		return BridgeLibraryUnmounted, name
+		return model.BridgeLibraryUnmounted, name
 	case s.IsLibraryDisconnected:
-		return BridgeLibraryDisconnected, name
+		return model.BridgeLibraryDisconnected, name
 	case s.IsLibraryReadOnly:
-		return BridgeLibraryReadOnly, name
+		return model.BridgeLibraryReadOnly, name
 	default:
-		return BridgeLibraryReady, name
+		return model.BridgeLibraryReady, name
 	}
-}
-
-// ExternalClipInput 描述一次来自浏览器扩展的通用收集请求；图片字节由桥接层解码后传入。
-type ExternalClipInput struct {
-	// Kind 只能是 link / note / image。
-	Kind string
-	// URL 是链接地址；图片条目里是图片直链。
-	URL string
-	// SourceURL 是来源网页地址。
-	SourceURL string
-	// Title 是标题（图片条目可为空，空则用文件名主干）。
-	Title string
-	// Note 是备注列内容。
-	Note string
-	// Body 是 note 条目的正文。
-	Body string
-	// FileName 是图片条目提交的文件名（会被消毒，客户端无法用它指定路径）。
-	FileName string
-	// ImageBytes 是图片原始字节。
-	ImageBytes []byte
-}
-
-// ExternalQuotedTweet 是被引用推文的精简信息。
-type ExternalQuotedTweet struct {
-	URL          string
-	AuthorHandle string
-	AuthorName   string
-	// Text 是被引用推文的正文；旧版本只并入 note、不单独传，可能为空，核心层安全降级处理。
-	Text string
-}
-
-// ExternalMediaItem 是视频/GIF 等多媒体的精简信息。
-type ExternalMediaItem struct {
-	Type       string
-	PosterURL  string
-	VideoURL   string
-	DurationMs int64
-	Width      int
-	Height     int
-}
-
-// ExternalImageInput 是一条推文图片的原始数据。
-type ExternalImageInput struct {
-	URL         string
-	FallbackURL string
-	MIMEType    string
-	FileName    string
-	AltText     string
-	Size        int64
-	Width       int
-	Height      int
-	// Bytes 是桥接层解码后的图片字节；为空表示扩展没拿到图片（inline_omitted 或下载失败）。
-	Bytes []byte
-}
-
-// ExternalSyncItem 是 X 书签同步里的单条推文卡片。
-type ExternalSyncItem struct {
-	ExternalID   string
-	TweetID      string
-	Kind         string
-	Name         string
-	Text         string
-	Note         string
-	URL          string
-	AuthorHandle string
-	AuthorName   string
-	CreatedAt    string
-	CreatedAtMs  int64
-	QuotedTweet  *ExternalQuotedTweet
-	FolderName   string
-	Tags         []string
-	MediaIndex   *int
-	MediaTotal   int
-	MediaType    string
-	PosterURL    string
-	VideoURL     string
-	MediaItems   []ExternalMediaItem
-	Image        *ExternalImageInput
-	// PrepareError 由桥接层填写（如 base64 解码失败）：该条直接计 failed，不进库。
-	PrepareError string
-}
-
-// ExternalSyncBatch 是一批 X 书签同步请求。
-type ExternalSyncBatch struct {
-	Source     string
-	FolderName string
-	Tags       []string
-	Items      []ExternalSyncItem
-	// Ctx 带着整批的截止时间：每开始处理一条前检查，到点就不再开始新条目；nil 表示不限时。
-	Ctx context.Context
-}
-
-// externalSyncDeadlineMessage 是截止时间到了、还没开始处理的条目的失败原因。
-// 文案与桥接层 syncDeadlineMessage 保持一致，扩展看到的提示才统一。
-const externalSyncDeadlineMessage = "桌面端处理超时，本次未写入，下次同步会重试"
-
-// ExternalSyncItemError 描述单条同步失败的外部 ID 与中文原因。
-type ExternalSyncItemError struct {
-	ExternalID string
-	Message    string
-}
-
-// ExternalSyncReport 是一批同步的汇总结果。
-type ExternalSyncReport struct {
-	Inserted int
-	Updated  int
-	Skipped  int
-	Failed   int
-	Errors   []ExternalSyncItemError
 }
 
 // externalSyncOutcome 是单条同步的处理结论。
@@ -220,16 +56,16 @@ const (
 // requireExternalWritable 校验外部写入前的库状态；只读/未挂载/失联分别给出明确业务错误。
 func (s *LibraryStore) requireExternalWritable() error {
 	if !s.HasActiveLibrary() {
-		return externalErrorf(ExternalErrorUnmounted, "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
+		return model.ExternalErrorf(model.ExternalErrorUnmounted, "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
 	}
 	if s.IsLibraryDisconnected {
-		return externalErrorf(ExternalErrorDisconnected, "资产库当前离线或不可用：请检查外接磁盘或库目录状态")
+		return model.ExternalErrorf(model.ExternalErrorDisconnected, "资产库当前离线或不可用：请检查外接磁盘或库目录状态")
 	}
 	if s.IsLibraryReadOnly {
-		return externalErrorf(ExternalErrorReadOnly, "资产库处于只读保护状态，无法写入新条目")
+		return model.ExternalErrorf(model.ExternalErrorReadOnly, "资产库处于只读保护状态，无法写入新条目")
 	}
 	if s.db == nil {
-		return externalErrorf(ExternalErrorDatabase, "数据库连接未建立，无法写入条目")
+		return model.ExternalErrorf(model.ExternalErrorDatabase, "数据库连接未建立，无法写入条目")
 	}
 	return nil
 }
@@ -237,22 +73,22 @@ func (s *LibraryStore) requireExternalWritable() error {
 // requireExternalReadable 校验只读查询前的库状态：只读库照常可查。
 func (s *LibraryStore) requireExternalReadable() error {
 	if !s.HasActiveLibrary() {
-		return externalErrorf(ExternalErrorUnmounted, "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
+		return model.ExternalErrorf(model.ExternalErrorUnmounted, "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
 	}
 	if s.IsLibraryDisconnected {
-		return externalErrorf(ExternalErrorDisconnected, "资产库当前离线或不可用：请检查外接磁盘或库目录状态")
+		return model.ExternalErrorf(model.ExternalErrorDisconnected, "资产库当前离线或不可用：请检查外接磁盘或库目录状态")
 	}
 	if s.db == nil {
-		return externalErrorf(ExternalErrorDatabase, "数据库连接未建立，无法查询")
+		return model.ExternalErrorf(model.ExternalErrorDatabase, "数据库连接未建立，无法查询")
 	}
 	return nil
 }
 
 // IngestExternalClip 把浏览器扩展提交的链接 / 笔记片段 / 图片入库。
 // 图片必须带真实字节；只给图片地址时返回 ExternalErrorImageBytesRequired，绝不自行下载或建空卡。
-func (s *LibraryStore) IngestExternalClip(in ExternalClipInput) (AssetItem, error) {
+func (s *LibraryStore) IngestExternalClip(in model.ExternalClipInput) (model.AssetItem, error) {
 	if err := s.requireExternalWritable(); err != nil {
-		return AssetItem{}, err
+		return model.AssetItem{}, err
 	}
 	switch strings.ToLower(strings.TrimSpace(in.Kind)) {
 	case "link":
@@ -261,37 +97,37 @@ func (s *LibraryStore) IngestExternalClip(in ExternalClipInput) (AssetItem, erro
 		return s.insertExternalClipNote(in)
 	case "image":
 		if len(in.ImageBytes) == 0 {
-			return AssetItem{}, externalErrorf(ExternalErrorImageBytesRequired, "图片条目缺少图片字节：请让扩展重新下载原图后再提交（桌面端不会自行下载图片）")
+			return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorImageBytesRequired, "图片条目缺少图片字节：请让扩展重新下载原图后再提交（桌面端不会自行下载图片）")
 		}
 		return s.insertExternalClipImage(in)
 	default:
-		return AssetItem{}, externalErrorf(ExternalErrorInvalidInput, "不支持的收容类型: %q（只支持 link / note / image）", in.Kind)
+		return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorInvalidInput, "不支持的收容类型: %q（只支持 link / note / image）", in.Kind)
 	}
 }
 
 // insertExternalClipLink 落一条 browser_clip 链接卡片。
-func (s *LibraryStore) insertExternalClipLink(in ExternalClipInput) (AssetItem, error) {
+func (s *LibraryStore) insertExternalClipLink(in model.ExternalClipInput) (model.AssetItem, error) {
 	return s.insertExternalClipLinkContext(context.Background(), in)
 }
 
 // insertExternalClipNote 落一条 browser_clip 笔记片段（正文进 body，备注进 note 列）。
-func (s *LibraryStore) insertExternalClipNote(in ExternalClipInput) (AssetItem, error) {
+func (s *LibraryStore) insertExternalClipNote(in model.ExternalClipInput) (model.AssetItem, error) {
 	return s.insertExternalClipNoteContext(context.Background(), in)
 }
 
 // insertExternalClipImage 把图片字节独占落位到库内 files/，再落一条 browser_clip 图片卡片。
-func (s *LibraryStore) insertExternalClipImage(in ExternalClipInput) (AssetItem, error) {
+func (s *LibraryStore) insertExternalClipImage(in model.ExternalClipInput) (model.AssetItem, error) {
 	ext, ok := normalizeImageExt(filepath.Ext(in.FileName), in.ImageBytes)
 	if !ok {
-		return AssetItem{}, externalErrorf(ExternalErrorInvalidInput, "图片格式无法识别（仅支持 PNG / JPEG / GIF / TIFF 数据）")
+		return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorInvalidInput, "图片格式无法识别（仅支持 PNG / JPEG / GIF / TIFF 数据）")
 	}
 	imageURL, err := normalizeExternalHTTPURL(in.URL)
 	if err != nil {
-		return AssetItem{}, err
+		return model.AssetItem{}, err
 	}
 	sourceURL, err := normalizeExternalHTTPURL(in.SourceURL)
 	if err != nil {
-		return AssetItem{}, err
+		return model.AssetItem{}, err
 	}
 	urlColumn := sourceURL
 	if urlColumn == "" {
@@ -305,7 +141,7 @@ func (s *LibraryStore) insertExternalClipImage(in ExternalClipInput) (AssetItem,
 		Title:      title,
 		Note:       in.Note,
 		URLColumn:  urlColumn,
-		Source:     ExternalSourceBrowserClip,
+		Source:     model.ExternalSourceBrowserClip,
 		ExternalID: "",
 		Meta: map[string]any{
 			"kind":       "image",
@@ -315,9 +151,9 @@ func (s *LibraryStore) insertExternalClipImage(in ExternalClipInput) (AssetItem,
 		},
 	})
 	if err != nil {
-		return AssetItem{}, err
+		return model.AssetItem{}, err
 	}
-	s.notifyMain(NoticeInfo, "已从浏览器收容："+saved.Title)
+	s.notifyMain(model.NoticeInfo, "已从浏览器收容："+saved.Title)
 	return saved, nil
 }
 
@@ -337,33 +173,33 @@ type externalImageWrite struct {
 
 // storeExternalImage 用既有「暂存 → placeStagedFile 独占落位」流程写入库内 files/，
 // 写入成功但落库失败时清理刚写的副本，绝不留下孤儿文件。
-func (s *LibraryStore) storeExternalImage(in externalImageWrite) (AssetItem, error) {
+func (s *LibraryStore) storeExternalImage(in externalImageWrite) (model.AssetItem, error) {
 	if s.CurrentLocation == nil {
-		return AssetItem{}, externalErrorf(ExternalErrorUnmounted, "尚未挂载资产库，无法写入图片")
+		return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorUnmounted, "尚未挂载资产库，无法写入图片")
 	}
 	loc := *s.CurrentLocation
 	rawName := sanitizeExternalFileName(in.FileName, in.Ext)
 	tmpPath := filepath.Join(loc.TmpDirPath(), fmt.Sprintf("bridge-%d-%d.tmp", s.nowFn().UnixNano(), externalTempSeq.Add(1)))
 	if err := writeBytesToTemp(in.Bytes, tmpPath); err != nil {
-		return AssetItem{}, fmt.Errorf("写入暂存图片失败: %w", err)
+		return model.AssetItem{}, fmt.Errorf("写入暂存图片失败: %w", err)
 	}
 	targetName, err := placeStagedFile(loc, tmpPath, rawName)
 	if err != nil {
-		return AssetItem{}, removeResidual(tmpPath, fmt.Errorf("提交入库图片失败: %w", err))
+		return model.AssetItem{}, removeResidual(tmpPath, fmt.Errorf("提交入库图片失败: %w", err))
 	}
 	targetPath := filepath.Join(loc.FilesDirPath(), targetName)
 
 	info, err := os.Stat(targetPath)
 	if err != nil {
-		return AssetItem{}, removeResidual(targetPath, fmt.Errorf("读取刚写入的图片失败: %w", err))
+		return model.AssetItem{}, removeResidual(targetPath, fmt.Errorf("读取刚写入的图片失败: %w", err))
 	}
 	title := cleanExternalTitle(in.Title)
 	if title == "" {
 		title = cleanExternalTitle(strings.TrimSuffix(targetName, filepath.Ext(targetName)))
 	}
-	item, err := s.buildFileItemForDB(targetPath, targetName, in.Ext, AssetKindImage, title, info)
+	item, err := s.buildFileItemForDB(targetPath, targetName, in.Ext, model.AssetKindImage, title, info)
 	if err != nil {
-		return AssetItem{}, removeResidual(targetPath, err)
+		return model.AssetItem{}, removeResidual(targetPath, err)
 	}
 	if in.Note != "" {
 		item.Note = in.Note
@@ -383,26 +219,26 @@ func (s *LibraryStore) storeExternalImage(in externalImageWrite) (AssetItem, err
 	meta["filename"] = targetName
 	metaJSON, err := encodeExternalMeta(meta)
 	if err != nil {
-		return AssetItem{}, removeResidual(targetPath, err)
+		return model.AssetItem{}, removeResidual(targetPath, err)
 	}
 	saved, err := s.insertExternalRecord(rec, in.Source, in.ExternalID, metaJSON)
 	if err != nil {
-		return AssetItem{}, removeResidual(targetPath, err)
+		return model.AssetItem{}, removeResidual(targetPath, err)
 	}
 	return saved, nil
 }
 
 // insertExternalRecord 落库并同步内存视图（新条目置顶、版本号递增、搜索缓存失效）。
-func (s *LibraryStore) insertExternalRecord(rec itemRecord, source, externalID, metaJSON string) (AssetItem, error) {
+func (s *LibraryStore) insertExternalRecord(rec itemRecord, source, externalID, metaJSON string) (model.AssetItem, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), ingestCommitTimeout)
 	defer cancel()
 	return s.insertExternalRecordContext(ctx, rec, source, externalID, metaJSON)
 }
 
 // insertExternalRecordContext 在给定上下文与超时内落库并同步内存视图。
-func (s *LibraryStore) insertExternalRecordContext(ctx context.Context, rec itemRecord, source, externalID, metaJSON string) (AssetItem, error) {
+func (s *LibraryStore) insertExternalRecordContext(ctx context.Context, rec itemRecord, source, externalID, metaJSON string) (model.AssetItem, error) {
 	if s.db == nil {
-		return AssetItem{}, externalErrorf(ExternalErrorDatabase, "数据库连接未建立，无法入库")
+		return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorDatabase, "数据库连接未建立，无法入库")
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -415,20 +251,20 @@ func (s *LibraryStore) insertExternalRecordContext(ctx context.Context, rec item
 	ds := &dbStore{db: s.db}
 	saved, err := ds.insertExternalItem(ctx, rec, source, externalID, metaJSON)
 	if err != nil {
-		return AssetItem{}, err
+		return model.AssetItem{}, err
 	}
 	s.bumpItemRevision(saved.ID)
-	s.baseItems = append([]AssetItem{saved}, s.baseItems...)
+	s.baseItems = append([]model.AssetItem{saved}, s.baseItems...)
 	s.invalidateSearchCache()
 	// AI 已开启且配置合法时，新收藏夹组卡立即入队等后台异步出标题；未开启时这里是纯空操作。
-	if IsCollectionItem(saved) {
+	if model.IsCollectionItem(saved) {
 		s.EnqueueNewCollectionAISummary([]string{saved.ID})
 	}
 	return saved, nil
 }
 
 // insertExternalItem 在单个事务里写入含 external_* 列的条目、标签、OCR 正文与 FTS 行。
-func (d *dbStore) insertExternalItem(ctx context.Context, rec itemRecord, source, externalID, metaJSON string) (AssetItem, error) {
+func (d *dbStore) insertExternalItem(ctx context.Context, rec itemRecord, source, externalID, metaJSON string) (model.AssetItem, error) {
 	stmts := []sqlite.Statement{
 		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, external_source, external_id, external_meta)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -457,7 +293,7 @@ SELECT (SELECT MAX(id) FROM items), (SELECT id FROM tags WHERE name = ?)`,
 			Args: []any{tag},
 		})
 	}
-	if rec.item.OCR.Kind == OCRStatusReady && rec.ocrText != "" {
+	if rec.item.OCR.Kind == model.OCRStatusReady && rec.ocrText != "" {
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `INSERT OR REPLACE INTO ocr_text(item_id, text) VALUES ((SELECT MAX(id) FROM items), ?)`,
 			Args: []any{rec.ocrText},
@@ -470,7 +306,7 @@ SELECT (SELECT MAX(id) FROM items), (SELECT id FROM tags WHERE name = ?)`,
 
 	results, err := d.db.Transaction(ctx, stmts)
 	if err != nil {
-		return AssetItem{}, fmt.Errorf("写入外部条目与索引失败: %w", err)
+		return model.AssetItem{}, fmt.Errorf("写入外部条目与索引失败: %w", err)
 	}
 	rec.item.ID = dbItemID(results[0].LastInsertID)
 	rec.item.Storage = rec.storage
@@ -479,8 +315,8 @@ SELECT (SELECT MAX(id) FROM items), (SELECT id FROM tags WHERE name = ?)`,
 	rec.item.ExternalSource = source
 	// 刚入库就在内存里带上与重启加载完全一致的媒体与帖子内容事实，避免「同步后」与「重开后」两个世界
 	rec.item.ExternalID = externalID
-	rec.item.MediaIndex, rec.item.HasExternalVideo = externalMediaFacts(externalID, metaJSON)
-	attachExternalMetaFacts(&rec.item, metaJSON)
+	rec.item.MediaIndex, rec.item.HasExternalVideo = model.ExternalMediaFacts(externalID, metaJSON)
+	model.AttachExternalMetaFacts(&rec.item, metaJSON)
 	return rec.item, nil
 }
 
@@ -535,11 +371,11 @@ func (s *LibraryStore) ExistingXBookmarkTweetIDs(tweetIDs []string) ([]string, e
 	mediaTotals := make(map[string]int)
 	for _, row := range firstRows {
 		tweetID := strings.TrimSuffix(row.externalID, "#0")
-		if row.kind == string(AssetKindLink) {
+		if row.kind == string(model.AssetKindLink) {
 			existing[tweetID] = true
 			continue
 		}
-		if row.kind != string(AssetKindImage) {
+		if row.kind != string(model.AssetKindImage) {
 			continue
 		}
 		mediaTotals[tweetID] = externalMediaTotal(row.metaJSON)
@@ -594,7 +430,7 @@ func (s *LibraryStore) ExistingExternalIDs(source string, externalIDs []string) 
 	}
 	cleanSource := strings.TrimSpace(source)
 	if cleanSource == "" {
-		return nil, externalErrorf(ExternalErrorInvalidInput, "缺少外部来源标识")
+		return nil, model.ExternalErrorf(model.ExternalErrorInvalidInput, "缺少外部来源标识")
 	}
 	ids := make([]string, 0, len(externalIDs))
 	seen := make(map[string]bool, len(externalIDs))
@@ -664,7 +500,7 @@ func (s *LibraryStore) queryExternalRows(ctx context.Context, externalIDs []stri
 		chunk := externalIDs[start:end]
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
 		args := make([]any, 0, len(chunk)+1)
-		args = append(args, ExternalSourceXBookmark)
+		args = append(args, model.ExternalSourceXBookmark)
 		for _, id := range chunk {
 			args = append(args, id)
 		}
@@ -710,17 +546,17 @@ func externalMediaTotal(metaJSON string) int {
 
 // SyncExternalXBookmarks 幂等写入一批 X 书签卡片：
 // 新条目入库；已存在的条目只补缺失标签（补了算 updated，否则 skipped），绝不覆盖用户改过的名称与备注。
-func (s *LibraryStore) SyncExternalXBookmarks(batch ExternalSyncBatch) (ExternalSyncReport, error) {
-	report := ExternalSyncReport{Errors: []ExternalSyncItemError{}}
+func (s *LibraryStore) SyncExternalXBookmarks(batch model.ExternalSyncBatch) (model.ExternalSyncReport, error) {
+	report := model.ExternalSyncReport{Errors: []model.ExternalSyncItemError{}}
 	if err := s.requireExternalWritable(); err != nil {
 		return report, err
 	}
 	source := strings.TrimSpace(batch.Source)
 	if source == "" {
-		source = ExternalSourceXBookmark
+		source = model.ExternalSourceXBookmark
 	}
-	if source != ExternalSourceXBookmark {
-		return report, externalErrorf(ExternalErrorInvalidInput, "不支持的同步来源: %q（只支持 x_bookmark）", batch.Source)
+	if source != model.ExternalSourceXBookmark {
+		return report, model.ExternalErrorf(model.ExternalErrorInvalidInput, "不支持的同步来源: %q（只支持 x_bookmark）", batch.Source)
 	}
 
 	for index, item := range batch.Items {
@@ -730,10 +566,10 @@ func (s *LibraryStore) SyncExternalXBookmarks(batch ExternalSyncBatch) (External
 			for _, rest := range batch.Items[index:] {
 				message := rest.PrepareError
 				if message == "" {
-					message = externalSyncDeadlineMessage
+					message = model.ExternalSyncDeadlineMessage
 				}
 				report.Failed++
-				report.Errors = append(report.Errors, ExternalSyncItemError{ExternalID: rest.ExternalID, Message: message})
+				report.Errors = append(report.Errors, model.ExternalSyncItemError{ExternalID: rest.ExternalID, Message: message})
 			}
 			break
 		}
@@ -743,7 +579,7 @@ func (s *LibraryStore) SyncExternalXBookmarks(batch ExternalSyncBatch) (External
 				return report, err
 			}
 			report.Failed++
-			report.Errors = append(report.Errors, ExternalSyncItemError{ExternalID: item.ExternalID, Message: err.Error()})
+			report.Errors = append(report.Errors, model.ExternalSyncItemError{ExternalID: item.ExternalID, Message: err.Error()})
 			continue
 		}
 		switch outcome {
@@ -755,14 +591,14 @@ func (s *LibraryStore) SyncExternalXBookmarks(batch ExternalSyncBatch) (External
 			report.Skipped++
 		default:
 			report.Failed++
-			report.Errors = append(report.Errors, ExternalSyncItemError{ExternalID: item.ExternalID, Message: message})
+			report.Errors = append(report.Errors, model.ExternalSyncItemError{ExternalID: item.ExternalID, Message: message})
 		}
 	}
 	return report, nil
 }
 
 // syncExternalXItem 处理单条推文卡片；返回的第三个值非 nil 表示数据库级错误（整批中止）。
-func (s *LibraryStore) syncExternalXItem(item ExternalSyncItem, batch ExternalSyncBatch, source string) (externalSyncOutcome, string, error) {
+func (s *LibraryStore) syncExternalXItem(item model.ExternalSyncItem, batch model.ExternalSyncBatch, source string) (externalSyncOutcome, string, error) {
 	if item.PrepareError != "" {
 		return externalOutcomeFailed, item.PrepareError, nil
 	}
@@ -809,8 +645,8 @@ func (s *LibraryStore) syncExternalXItem(item ExternalSyncItem, batch ExternalSy
 		}
 		baseTitle := strings.TrimSuffix(cleanExternalTitle(item.Name), filepath.Ext(item.Name))
 		imageTitle := baseTitle
-		if baseTitle == "" || IsAutoGeneratedXTitle(item.Name) {
-			if summary := generatedXPostTitle(item, item.Image.AltText); summary != "" {
+		if baseTitle == "" || model.IsAutoGeneratedXTitle(item.Name) {
+			if summary := model.GeneratedXPostTitle(item, item.Image.AltText); summary != "" {
 				imageTitle = summary
 			}
 		}
@@ -841,7 +677,7 @@ func (s *LibraryStore) syncExternalXItem(item ExternalSyncItem, batch ExternalSy
 }
 
 // insertExternalXLink 落视频 / GIF 推文的链接卡片（封面与原视频地址进 external_meta）。
-func (s *LibraryStore) insertExternalXLink(item ExternalSyncItem, batch ExternalSyncBatch, source, externalID string, tags []string) (externalSyncOutcome, string, error) {
+func (s *LibraryStore) insertExternalXLink(item model.ExternalSyncItem, batch model.ExternalSyncBatch, source, externalID string, tags []string) (externalSyncOutcome, string, error) {
 	rec, meta, err := buildExternalXLinkRecord(item, batch, source, tags, s.nowFn())
 	if err != nil {
 		return externalOutcomeFailed, err.Error(), nil
@@ -853,7 +689,7 @@ func (s *LibraryStore) insertExternalXLink(item ExternalSyncItem, batch External
 }
 
 // insertExternalXNote 落纯文字推文卡片（正文进 body，note 列留空）。
-func (s *LibraryStore) insertExternalXNote(item ExternalSyncItem, batch ExternalSyncBatch, source, externalID string, tags []string) (externalSyncOutcome, string, error) {
+func (s *LibraryStore) insertExternalXNote(item model.ExternalSyncItem, batch model.ExternalSyncBatch, source, externalID string, tags []string) (externalSyncOutcome, string, error) {
 	rec, meta, err := buildExternalXNoteRecord(item, batch, source, tags, s.nowFn())
 	if err != nil {
 		return externalOutcomeFailed, err.Error(), nil
@@ -865,7 +701,7 @@ func (s *LibraryStore) insertExternalXNote(item ExternalSyncItem, batch External
 }
 
 // externalXDefaultName 在扩展没给名称时按推文内容拼一个可读名称。
-func externalXDefaultName(item ExternalSyncItem) string {
+func externalXDefaultName(item model.ExternalSyncItem) string {
 	handle := strings.TrimSpace(item.AuthorHandle)
 	if handle == "" {
 		handle = "x"
@@ -879,10 +715,10 @@ func externalXDefaultName(item ExternalSyncItem) string {
 // resolveXItemTitle 决定写入 items.name 的标题：原名为空或是旧版机器生成的无信息量标题
 // （X-<handle>-<推文ID>(-<序号>)?(.<ext>)?），且能从推文内容（正文/旧版 note/引用/alt 文本）
 // 提炼出有意义的摘要时，改用该摘要；否则保留调用方传入的清洗后原名（可能为空，由调用方套用默认命名）。
-func resolveXItemTitle(originalName string, item ExternalSyncItem, altText string) string {
+func resolveXItemTitle(originalName string, item model.ExternalSyncItem, altText string) string {
 	cleaned := cleanExternalTitle(originalName)
-	if cleaned == "" || IsAutoGeneratedXTitle(originalName) {
-		if summary := generatedXPostTitle(item, altText); summary != "" {
+	if cleaned == "" || model.IsAutoGeneratedXTitle(originalName) {
+		if summary := model.GeneratedXPostTitle(item, altText); summary != "" {
 			return summary
 		}
 	}
@@ -890,7 +726,7 @@ func resolveXItemTitle(originalName string, item ExternalSyncItem, altText strin
 }
 
 // buildXBookmarkMeta 组装 X 书签条目的精简 external_meta（≤16 KB 由 encodeExternalMeta 保证）。
-func buildXBookmarkMeta(item ExternalSyncItem, folderName, imageURL, altText string) map[string]any {
+func buildXBookmarkMeta(item model.ExternalSyncItem, folderName, imageURL, altText string) map[string]any {
 	folder := strings.TrimSpace(item.FolderName)
 	if folder == "" {
 		folder = strings.TrimSpace(folderName)
@@ -1101,15 +937,15 @@ func effectiveExternalTags(itemTags, batchTags []string) []string {
 
 // normalizeExternalTags 去空白、去重（大小写不敏感）、单标签 ≤64 字、最多 10 个。
 func normalizeExternalTags(tags []string) []string {
-	out := make([]string, 0, min(len(tags), ExternalTagsMaxCount))
+	out := make([]string, 0, min(len(tags), model.ExternalTagsMaxCount))
 	seen := make(map[string]bool, len(tags))
 	for _, raw := range tags {
 		clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
 		if clean == "" {
 			continue
 		}
-		if runes := []rune(clean); len(runes) > ExternalTagMaxRunes {
-			clean = string(runes[:ExternalTagMaxRunes])
+		if runes := []rune(clean); len(runes) > model.ExternalTagMaxRunes {
+			clean = string(runes[:model.ExternalTagMaxRunes])
 		}
 		key := strings.ToLower(clean)
 		if seen[key] {
@@ -1117,7 +953,7 @@ func normalizeExternalTags(tags []string) []string {
 		}
 		seen[key] = true
 		out = append(out, clean)
-		if len(out) >= ExternalTagsMaxCount {
+		if len(out) >= model.ExternalTagsMaxCount {
 			break
 		}
 	}
@@ -1165,7 +1001,7 @@ func normalizeExternalHTTPURL(raw string) (string, error) {
 	}
 	parsed, ok := parseHTTPURL(trimmed)
 	if !ok {
-		return "", externalErrorf(ExternalErrorInvalidInput, "地址必须是以 http:// 或 https:// 开头的网页地址（不接受本地路径或其他协议）")
+		return "", model.ExternalErrorf(model.ExternalErrorInvalidInput, "地址必须是以 http:// 或 https:// 开头的网页地址（不接受本地路径或其他协议）")
 	}
 	return parsed.String(), nil
 }
@@ -1202,7 +1038,7 @@ func encodeExternalMeta(meta map[string]any) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("生成外部元信息失败: %w", err)
 	}
-	if len(data) <= ExternalMetaMaxBytes {
+	if len(data) <= model.ExternalMetaMaxBytes {
 		return string(data), nil
 	}
 	for _, key := range []string{"media_items", "quoted_tweet", "alt_text"} {
@@ -1213,7 +1049,7 @@ func encodeExternalMeta(meta map[string]any) (string, error) {
 		if data, err = json.Marshal(meta); err != nil {
 			return "", fmt.Errorf("生成外部元信息失败: %w", err)
 		}
-		if len(data) <= ExternalMetaMaxBytes {
+		if len(data) <= model.ExternalMetaMaxBytes {
 			return string(data), nil
 		}
 	}
@@ -1230,14 +1066,14 @@ func encodeExternalMeta(meta map[string]any) (string, error) {
 		if data, err = json.Marshal(meta); err != nil {
 			return "", fmt.Errorf("生成外部元信息失败: %w", err)
 		}
-		if len(data) <= ExternalMetaMaxBytes {
+		if len(data) <= model.ExternalMetaMaxBytes {
 			return string(data), nil
 		}
 		if !shrunk {
 			break
 		}
 	}
-	return "", fmt.Errorf("外部元信息超过 %d 字节上限，已拒绝写入该条", ExternalMetaMaxBytes)
+	return "", fmt.Errorf("外部元信息超过 %d 字节上限，已拒绝写入该条", model.ExternalMetaMaxBytes)
 }
 
 // isFatalExternalDatabaseError 判断错误是否属于数据库级故障（整批中止，如实报 500），
@@ -1246,9 +1082,9 @@ func isFatalExternalDatabaseError(err error) bool {
 	if err == nil {
 		return false
 	}
-	var externalErr *ExternalError
+	var externalErr *model.ExternalError
 	if errors.As(err, &externalErr) {
-		return externalErr.Kind == ExternalErrorDatabase
+		return externalErr.Kind == model.ExternalErrorDatabase
 	}
 	var sqliteErr *sqlite.Error
 	if errors.As(err, &sqliteErr) {

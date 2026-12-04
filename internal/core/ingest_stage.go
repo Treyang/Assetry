@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -763,7 +764,7 @@ func (r *ingestRunner) prepareFile() (*PreparedIngest, error) {
 	if title == "" {
 		title = base
 	}
-	kind := AssetKindFromFileExt(ext)
+	kind := model.AssetKindFromFileExt(ext)
 
 	within, withinErr := RealPathWithinLibrary(loc, absPath)
 	if withinErr != nil {
@@ -856,7 +857,7 @@ func (r *ingestRunner) prepareImageBytes() (*PreparedIngest, error) {
 		return nil, errors.Join(cause, discardPlacedTarget(ticket, targetPath, relPath))
 	}
 	title := strings.TrimSuffix(name, filepath.Ext(name))
-	item := buildFileItemForKind(targetPath, ext, AssetKindImage, title, info.Size(), ticket.Now)
+	item := buildFileItemForKind(targetPath, ext, model.AssetKindImage, title, info.Size(), ticket.Now)
 	rec := itemRecordFor(item, "managed", relPath, title, ext, info, "", "", "")
 	rec.sha256 = sum
 	return &PreparedIngest{

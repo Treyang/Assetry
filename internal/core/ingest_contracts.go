@@ -19,12 +19,6 @@ const (
 	CommitRejected
 )
 
-// ExternalExistingState 描述主线程批量去重时查到的外部条目存在状态。
-type ExternalExistingState struct {
-	Exists      bool
-	SoftDeleted bool
-}
-
 // IngestTicket 是阶段 0 在主线程拍摄的不可变收容快照，供阶段 1 在后台安全使用而不触碰 LibraryStore。
 // 取票本身不占在途任务计数；只有真正构造并派发单条准备任务（本地或外部）时才按任务精确加减计数。
 type IngestTicket struct {

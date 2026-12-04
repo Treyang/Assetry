@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -2012,7 +2013,7 @@ func (a *AppController) stopSettingsAIBackfill() {
 
 // resolveTrialTargetItem 选择单条试跑目标条目：优先手动选定 -> 主窗当前选中 -> 作用域内最新 -> 库内最新。
 // 通过缓存与单次 GroupItems 扫描避免每帧 O(N²) 全库克隆与重复分组。
-func (a *AppController) resolveTrialTargetItem(rule core.AIFeatureRule) (*core.AssetItem, bool) {
+func (a *AppController) resolveTrialTargetItem(rule core.AIFeatureRule) (*model.AssetItem, bool) {
 	if a.store == nil || a.store.ItemCount() == 0 {
 		a.settingsTrialCacheKey = ""
 		a.settingsTrialCachedItem = nil
@@ -2047,7 +2048,7 @@ func (a *AppController) resolveTrialTargetItem(rule core.AIFeatureRule) (*core.A
 		return &cp, a.settingsTrialCachedInScope
 	}
 
-	var resolved *core.AssetItem
+	var resolved *model.AssetItem
 	inScope := false
 
 	// 1. 显式指定或主窗选中：最多查 1 次组卡，不扫全库
@@ -2064,14 +2065,14 @@ func (a *AppController) resolveTrialTargetItem(rule core.AIFeatureRule) (*core.A
 		if it, ok := a.store.ItemByID(candidateID); ok {
 			cp := it
 			resolved = &cp
-			inScope = core.MatchAIRule(rule, core.ItemGroup{Key: it.ID, Cover: it, Members: []core.AssetItem{it}}, libRoot)
+			inScope = core.MatchAIRule(rule, model.ItemGroup{Key: it.ID, Cover: it, Members: []model.AssetItem{it}}, libRoot)
 			break
 		}
 	}
 
 	// 2. 未指定目标时：全库只执行一次 GroupItems，线性扫描（O(N) 而非 O(N²)）
 	if resolved == nil {
-		groups := core.GroupItems(a.store.Items())
+		groups := model.GroupItems(a.store.Items())
 		if len(groups) > 0 {
 			for _, grp := range groups {
 				if core.MatchAIRule(rule, grp, libRoot) {

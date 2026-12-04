@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,19 +11,19 @@ import (
 )
 
 // SampleItems 生成 10 条覆盖不同宽高比、类型、OCR 文案与未打标状态的原型灵感素材。
-func SampleItems(ref time.Time) []AssetItem {
+func SampleItems(ref time.Time) []model.AssetItem {
 	if ref.IsZero() {
 		ref = time.Now()
 	}
-	return []AssetItem{
+	return []model.AssetItem{
 		{
 			ID:          "A1000001-0001",
 			Title:       "macOS 刘海悬停动效尺寸测量",
-			Kind:        AssetKindImage,
+			Kind:        model.AssetKindImage,
 			Note:        "顶部耳翼外扩 6pt，底部 26pt 圆角，悬停 200ms 展开避免鼠标路过误触发。",
 			Tags:        []string{"交互细节", "macOS", "刘海"},
 			SourceURL:   "https://developer.apple.com/design/human-interface-guidelines/",
-			OCR:         OCRStatus{Kind: OCRStatusReady, Text: "680 × 252 pt · 顶部耳翼 692 pt · 悬停延时 200 ms · 药丸 60×5 pt"},
+			OCR:         model.OCRStatus{Kind: model.OCRStatusReady, Text: "680 × 252 pt · 顶部耳翼 692 pt · 悬停延时 200 ms · 药丸 60×5 pt"},
 			AspectRatio: 1.48,
 			SizeBytes:   428 * 1024,
 			PixelWidth:  1360,
@@ -34,10 +35,10 @@ func SampleItems(ref time.Time) []AssetItem {
 		{
 			ID:          "A1000001-0002",
 			Title:       "高可用任务队列架构白板图",
-			Kind:        AssetKindImage,
+			Kind:        model.AssetKindImage,
 			Note:        "分布式锁与幂等重试状态机参考图，下次写后端设计方案直接拖进文档。",
 			Tags:        []string{"架构图", "后端"},
-			OCR:         OCRStatus{Kind: OCRStatusReady, Text: "分布式锁 / 幂等重试 / 死信队列 / Worker 心跳续约 15s / SQLite WAL"},
+			OCR:         model.OCRStatus{Kind: model.OCRStatusReady, Text: "分布式锁 / 幂等重试 / 死信队列 / Worker 心跳续约 15s / SQLite WAL"},
 			AspectRatio: 0.78,
 			SizeBytes:   612 * 1024,
 			PixelWidth:  1080,
@@ -49,11 +50,11 @@ func SampleItems(ref time.Time) []AssetItem {
 		{
 			ID:          "A1000001-0003",
 			Title:       "论文消融实验对比图（F1=92.4%）",
-			Kind:        AssetKindImage,
+			Kind:        model.AssetKindImage,
 			Note:        "组会汇报可借鉴这种浅底细线柱状配色，图例直接贴在柱顶不绕眼。",
 			Tags:        []string{"科研", "图表"},
 			SourceURL:   "https://arxiv.org/abs/2501.00001",
-			OCR:         OCRStatus{Kind: OCRStatusReady, Text: "Ablation Study F1=92.4% (+3.8%) · Baseline 88.6% · Latency 14.2ms"},
+			OCR:         model.OCRStatus{Kind: model.OCRStatusReady, Text: "Ablation Study F1=92.4% (+3.8%) · Baseline 88.6% · Latency 14.2ms"},
 			AspectRatio: 1.32,
 			SizeBytes:   319 * 1024,
 			PixelWidth:  1584,
@@ -65,10 +66,10 @@ func SampleItems(ref time.Time) []AssetItem {
 		{
 			ID:          "A1000001-0004",
 			Title:       "晨光木桌极简静物摄影",
-			Kind:        AssetKindImage,
+			Kind:        model.AssetKindImage,
 			Note:        "干净的自然侧逆光与大面积留白，适合做演示封面底图。",
 			Tags:        nil,
-			OCR:         OCRStatus{Kind: OCRStatusNoText},
+			OCR:         model.OCRStatus{Kind: model.OCRStatusNoText},
 			AspectRatio: 0.72,
 			SizeBytes:   1433600,
 			PixelWidth:  1200,
@@ -80,10 +81,10 @@ func SampleItems(ref time.Time) []AssetItem {
 		{
 			ID:            "A1000001-0005",
 			Title:         "Prompt：学术综述精炼提纯模板",
-			Kind:          AssetKindText,
+			Kind:          model.AssetKindText,
 			Note:          "请把下面三段实验观察整理为对比结构：先给结论一句，再用「方法假设 / 核心改动 / 误差来源 / 可复现边界」四栏对齐，禁用空泛形容词，所有数值保留原文小数位。",
 			Tags:          []string{"Prompt", "科研"},
-			OCR:           OCRStatus{Kind: OCRStatusNotApplicable},
+			OCR:           model.OCRStatus{Kind: model.OCRStatusNotApplicable},
 			AspectRatio:   1.15,
 			BodyRuneCount: 118,
 			BodyBytes:     1200,
@@ -94,11 +95,11 @@ func SampleItems(ref time.Time) []AssetItem {
 		{
 			ID:          "A1000001-0006",
 			Title:       "Swiss Editorial 海报排版栅格",
-			Kind:        AssetKindImage,
+			Kind:        model.AssetKindImage,
 			Note:        "主标题粗黑无衬线配左下角极细等宽参数块，留白占比接近 45%。",
 			Tags:        []string{"排版", "设计灵感"},
 			SourceURL:   "https://typographicposters.com",
-			OCR:         OCRStatus{Kind: OCRStatusReady, Text: "GRID 12 COL · MARGIN 24PT · NEUE HAAS GROTESK · ISSUE 09"},
+			OCR:         model.OCRStatus{Kind: model.OCRStatusReady, Text: "GRID 12 COL · MARGIN 24PT · NEUE HAAS GROTESK · ISSUE 09"},
 			AspectRatio: 0.74,
 			SizeBytes:   540 * 1024,
 			PixelWidth:  1000,
@@ -110,10 +111,10 @@ func SampleItems(ref time.Time) []AssetItem {
 		{
 			ID:          "A1000001-0007",
 			Title:       "SQLite FTS5 中文二元组分词笔记",
-			Kind:        AssetKindImage,
+			Kind:        model.AssetKindImage,
 			Note:        "截图里包含关键 SQL 建表与 unicode61 bigram 切分要点。",
 			Tags:        []string{"后端", "SQLite"},
-			OCR:         OCRStatus{Kind: OCRStatusProcessing},
+			OCR:         model.OCRStatus{Kind: model.OCRStatusProcessing},
 			AspectRatio: 1.54,
 			SizeBytes:   276 * 1024,
 			PixelWidth:  1848,
@@ -125,11 +126,11 @@ func SampleItems(ref time.Time) []AssetItem {
 		{
 			ID:          "A1000001-0008",
 			Title:       "Apple Vision VNRecognizeTextRequest 官方文档",
-			Kind:        AssetKindLink,
+			Kind:        model.AssetKindLink,
 			Note:        "macOS 15 本地 OCR 可由小型 Swift Helper 调 accurate 模式并指定 zh-Hans 与 en-US 自动混排识别。",
 			Tags:        []string{"macOS", "文档"},
 			SourceURL:   "https://developer.apple.com/documentation/vision/vnrecognizetextrequest",
-			OCR:         OCRStatus{Kind: OCRStatusNotApplicable},
+			OCR:         model.OCRStatus{Kind: model.OCRStatusNotApplicable},
 			AspectRatio: 1.42,
 			CreatedAt:   ref.Add(-10 * time.Hour),
 			UpdatedAt:   ref.Add(-10 * time.Hour),
@@ -137,10 +138,10 @@ func SampleItems(ref time.Time) []AssetItem {
 		{
 			ID:            "A1000001-0009",
 			Title:         "Prompt：产品界面去冗余检查清单",
-			Kind:          AssetKindText,
+			Kind:          model.AssetKindText,
 			Note:          "审查这个桌面窗口：1. 找出首屏超过 3 层嵌套边框的地方；2. 标记不常用却常驻占宽度的按钮；3. 把纯装饰图标替换为直接可点击的状态提示。",
 			Tags:          nil,
-			OCR:           OCRStatus{Kind: OCRStatusNotApplicable},
+			OCR:           model.OCRStatus{Kind: model.OCRStatusNotApplicable},
 			AspectRatio:   1.22,
 			BodyRuneCount: 92,
 			BodyBytes:     940,
@@ -151,11 +152,11 @@ func SampleItems(ref time.Time) []AssetItem {
 		{
 			ID:          "A1000001-0010",
 			Title:       "Local-First Software 离线优先设计原则",
-			Kind:        AssetKindLink,
+			Kind:        model.AssetKindLink,
 			Note:        "单文件夹自包含与本地真相源（JSON Sidecar + 可再生索引）的设计背书来源。",
 			Tags:        []string{"架构图", "文档"},
 			SourceURL:   "https://www.inkandswitch.com/local-first/",
-			OCR:         OCRStatus{Kind: OCRStatusNotApplicable},
+			OCR:         model.OCRStatus{Kind: model.OCRStatusNotApplicable},
 			AspectRatio: 1.38,
 			CreatedAt:   ref.Add(-24 * time.Hour),
 			UpdatedAt:   ref.Add(-24 * time.Hour),
@@ -166,7 +167,7 @@ func SampleItems(ref time.Time) []AssetItem {
 // recordNotifier 记录 core 发出的全部通知，并按界面语义维护当前提示文案，供测试逐字断言。
 type recordNotifier struct {
 	mu         sync.Mutex
-	notices    []Notice
+	notices    []model.Notice
 	mainBanner string
 	undoToast  string
 	notchHint  string
@@ -176,34 +177,34 @@ type recordNotifier struct {
 func newRecordNotifier() *recordNotifier { return &recordNotifier{} }
 
 // Notice 记录通知并更新模拟的界面提示状态。
-func (r *recordNotifier) Notice(n Notice) {
+func (r *recordNotifier) Notice(n model.Notice) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.notices = append(r.notices, n)
 	switch n.Channel {
-	case NoticeChannelMain:
+	case model.NoticeChannelMain:
 		switch n.Kind {
-		case NoticeInfo, NoticeInfoClearingUndo, NoticeError, NoticeErrorClearingUndo,
-			NoticeDeleteSucceeded, NoticeUndoFailed, NoticeUndoDone:
+		case model.NoticeInfo, model.NoticeInfoClearingUndo, model.NoticeError, model.NoticeErrorClearingUndo,
+			model.NoticeDeleteSucceeded, model.NoticeUndoFailed, model.NoticeUndoDone:
 			r.mainBanner = n.Text
-		case NoticeInfoIfEmpty:
+		case model.NoticeInfoIfEmpty:
 			if r.mainBanner == "" {
 				r.mainBanner = n.Text
 			}
-		case NoticeClear:
+		case model.NoticeClear:
 			r.mainBanner = ""
 		}
 		switch n.Kind {
-		case NoticeInfoClearingUndo, NoticeErrorClearingUndo, NoticeUndoDone, NoticeClearUndoBinding:
+		case model.NoticeInfoClearingUndo, model.NoticeErrorClearingUndo, model.NoticeUndoDone, model.NoticeClearUndoBinding:
 			r.undoToast = ""
-		case NoticeDeleteSucceeded, NoticeUndoFailed:
+		case model.NoticeDeleteSucceeded, model.NoticeUndoFailed:
 			r.undoToast = n.Text
 		}
-	case NoticeChannelNotch:
+	case model.NoticeChannelNotch:
 		switch n.Kind {
-		case NoticeClear:
+		case model.NoticeClear:
 			r.notchHint = ""
-		case NoticeInfoIfEmpty:
+		case model.NoticeInfoIfEmpty:
 			if r.notchHint == "" {
 				r.notchHint = n.Text
 			}
@@ -235,10 +236,10 @@ func (r *recordNotifier) notchHintText() string {
 }
 
 // all 返回到目前为止收到的全部通知副本。
-func (r *recordNotifier) all() []Notice {
+func (r *recordNotifier) all() []model.Notice {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]Notice(nil), r.notices...)
+	return append([]model.Notice(nil), r.notices...)
 }
 
 // reset 清空记录与模拟提示状态。
@@ -307,7 +308,7 @@ func resetNotices(t testing.TB, store *LibraryStore) {
 }
 
 // noticesOf 返回测试库收到的全部通知。
-func noticesOf(t testing.TB, store *LibraryStore) []Notice {
+func noticesOf(t testing.TB, store *LibraryStore) []model.Notice {
 	t.Helper()
 	return recorderOf(t, store).all()
 }
@@ -315,7 +316,7 @@ func noticesOf(t testing.TB, store *LibraryStore) []Notice {
 // testQuery 保存单个测试用例的显式查询参数（搜索词、筛选与未打标开关）。
 type testQuery struct {
 	text          string
-	filter        SidebarFilter
+	filter        model.SidebarFilter
 	untagged      bool
 	notchText     string
 	notchUntagged bool
@@ -323,19 +324,19 @@ type testQuery struct {
 
 // newTestQuery 返回默认「全部」筛选的查询参数。
 func newTestQuery() *testQuery {
-	return &testQuery{filter: SidebarFilter{Kind: FilterAll}}
+	return &testQuery{filter: model.SidebarFilter{Kind: model.FilterAll}}
 }
 
 // items 用当前参数查询主窗条目。
-func (q *testQuery) items(store *LibraryStore) []AssetItem {
-	return store.FilterItems(ItemQuery{Text: q.text, Filter: q.filter, UntaggedOnly: q.untagged})
+func (q *testQuery) items(store *LibraryStore) []model.AssetItem {
+	return store.FilterItems(model.ItemQuery{Text: q.text, Filter: q.filter, UntaggedOnly: q.untagged})
 }
 
 // notchItems 用当前刘海参数查询条目。
-func (q *testQuery) notchItems(store *LibraryStore) []AssetItem {
-	return store.FilterItems(ItemQuery{
+func (q *testQuery) notchItems(store *LibraryStore) []model.AssetItem {
+	return store.FilterItems(model.ItemQuery{
 		Text:         q.notchText,
-		Filter:       SidebarFilter{Kind: FilterAll},
+		Filter:       model.SidebarFilter{Kind: model.FilterAll},
 		UntaggedOnly: q.notchUntagged,
 	})
 }
@@ -409,7 +410,7 @@ func (s *tempTrashService) PutBack(trashPath, dst string) error {
 }
 
 // writeSampleItemsIntoLibrary 把示例夹具真实写入测试库（生产二进制零示例数据，夹具只在 _test.go 存在）。
-func writeSampleItemsIntoLibrary(t testing.TB, store *LibraryStore, ref time.Time) []AssetItem {
+func writeSampleItemsIntoLibrary(t testing.TB, store *LibraryStore, ref time.Time) []model.AssetItem {
 	t.Helper()
 	for _, sample := range SampleItems(ref) {
 		var rec itemRecord
@@ -419,9 +420,9 @@ func writeSampleItemsIntoLibrary(t testing.TB, store *LibraryStore, ref time.Tim
 		rec.body = sample.Note
 		rec.relPath = ""
 		switch sample.Kind {
-		case AssetKindLink:
+		case model.AssetKindLink:
 			rec.url = sample.SourceURL
-		case AssetKindText, AssetKindNote:
+		case model.AssetKindText, model.AssetKindNote:
 			rec.url = ""
 		}
 		rec.ocrText = sample.OCR.Text
@@ -429,7 +430,7 @@ func writeSampleItemsIntoLibrary(t testing.TB, store *LibraryStore, ref time.Tim
 		if err != nil {
 			t.Fatalf("写入示例条目失败: %v", err)
 		}
-		if sample.OCR.Kind != OCRStatusReady && sample.OCR.Kind != OCRStatusPending {
+		if sample.OCR.Kind != model.OCRStatusReady && sample.OCR.Kind != model.OCRStatusPending {
 			if err := store.SetItemOCR(saved.ID, sample.OCR); err != nil {
 				t.Fatalf("写入示例 OCR 状态失败: %v", err)
 			}

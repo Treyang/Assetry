@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"fmt"
 	"strings"
 )
@@ -18,7 +19,7 @@ type ClipboardPayload struct {
 }
 
 // IngestClipboard 按「文件路径 → 图片字节 → 文本/链接」的优先级收容剪贴板内容。
-func (s *LibraryStore) IngestClipboard(payload ClipboardPayload, fromNotch bool) *AssetItem {
+func (s *LibraryStore) IngestClipboard(payload ClipboardPayload, fromNotch bool) *model.AssetItem {
 	if !s.ensureLibraryReady(fromNotch) {
 		return nil
 	}
@@ -41,9 +42,9 @@ func (s *LibraryStore) IngestClipboard(payload ClipboardPayload, fromNotch bool)
 
 	msg := "剪贴板里现在没有可收容的图片、文字或链接"
 	if fromNotch {
-		s.notifyNotch(NoticeInfo, msg)
+		s.notifyNotch(model.NoticeInfo, msg)
 	} else {
-		s.notifyMain(NoticeInfo, msg)
+		s.notifyMain(model.NoticeInfo, msg)
 	}
 	return nil
 }
@@ -51,15 +52,15 @@ func (s *LibraryStore) IngestClipboard(payload ClipboardPayload, fromNotch bool)
 // IngestImageBytes 把剪贴板/拖放的图片字节直接写入库内 files/（不落系统临时目录）。
 // 文件名用毫秒时间戳，同一毫秒多次粘贴靠冲突后缀全部保留。
 // 这是「在当前协程顺序执行三段式」的兼容组合入口：生产 UI 必须改用 BeginImageBytesIngest + RunIngestJob。
-func (s *LibraryStore) IngestImageBytes(data []byte, ext string, fromNotch bool) *AssetItem {
+func (s *LibraryStore) IngestImageBytes(data []byte, ext string, fromNotch bool) *model.AssetItem {
 	if !s.ensureLibraryReady(fromNotch) {
 		return nil
 	}
 	notifyInfo := func(msg string) {
 		if fromNotch {
-			s.notifyNotch(NoticeInfo, msg)
+			s.notifyNotch(model.NoticeInfo, msg)
 		} else {
-			s.notifyMain(NoticeInfo, msg)
+			s.notifyMain(model.NoticeInfo, msg)
 		}
 	}
 	if len(data) == 0 {
@@ -89,9 +90,9 @@ func (s *LibraryStore) IngestImageBytes(data []byte, ext string, fromNotch bool)
 		return nil
 	}
 	if fromNotch {
-		s.notifyNotch(NoticeClear, "")
+		s.notifyNotch(model.NoticeClear, "")
 	} else {
-		s.notifyMain(NoticeInfo, "已收容："+item.Title)
+		s.notifyMain(model.NoticeInfo, "已收容："+item.Title)
 	}
 	return &item
 }
@@ -112,7 +113,7 @@ func normalizeImageExt(providedExt string, data []byte) (string, bool) {
 	if !strings.HasPrefix(clean, ".") {
 		clean = "." + clean
 	}
-	if AssetKindFromFileExt(clean) == AssetKindImage {
+	if model.AssetKindFromFileExt(clean) == model.AssetKindImage {
 		return clean, true
 	}
 	return "", false

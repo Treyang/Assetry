@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +18,7 @@ func TestNotifierNotInjectedDoesNotPanic(t *testing.T) {
 	}
 	t.Cleanup(store.Close)
 
-	if _, ok := store.notifier.(noopNotifier); !ok {
+	if _, ok := store.notifier.(model.NoopNotifier); !ok {
 		t.Fatalf("默认通知接收者应为空实现: %T", store.notifier)
 	}
 	item := store.IngestTextOrURL("空通知接收者", false)
@@ -55,7 +56,7 @@ func TestNotifierDeleteAndUndoNotices(t *testing.T) {
 		t.Fatalf("删除应只发一条通知: %+v", notices)
 	}
 	want := "已移除「通知逐字」，文件已进系统废纸篓"
-	if notices[0].Channel != NoticeChannelMain || notices[0].Kind != NoticeDeleteSucceeded || notices[0].Text != want {
+	if notices[0].Channel != model.NoticeChannelMain || notices[0].Kind != model.NoticeDeleteSucceeded || notices[0].Text != want {
 		t.Fatalf("删除成功通知不符: %+v want text=%q", notices[0], want)
 	}
 
@@ -69,7 +70,7 @@ func TestNotifierDeleteAndUndoNotices(t *testing.T) {
 		t.Fatalf("撤回应只发一条通知: %+v", notices)
 	}
 	wantUndo := "已恢复「通知逐字」"
-	if notices[0].Channel != NoticeChannelMain || notices[0].Kind != NoticeUndoDone || notices[0].Text != wantUndo {
+	if notices[0].Channel != model.NoticeChannelMain || notices[0].Kind != model.NoticeUndoDone || notices[0].Text != wantUndo {
 		t.Fatalf("撤回成功通知不符: %+v want text=%q", notices[0], wantUndo)
 	}
 }
@@ -84,7 +85,7 @@ func TestNotifierNotchChannelOnIngest(t *testing.T) {
 		t.Fatal("顶部收容失败")
 	}
 	notices := rec.all()
-	if len(notices) != 1 || notices[0].Channel != NoticeChannelNotch || notices[0].Kind != NoticeClear || notices[0].Text != "" {
+	if len(notices) != 1 || notices[0].Channel != model.NoticeChannelNotch || notices[0].Kind != model.NoticeClear || notices[0].Text != "" {
 		t.Fatalf("顶部收容通知不符: %+v", notices)
 	}
 
@@ -93,7 +94,7 @@ func TestNotifierNotchChannelOnIngest(t *testing.T) {
 		t.Fatal("主窗收容失败")
 	}
 	notices = rec.all()
-	if len(notices) != 1 || notices[0].Channel != NoticeChannelMain || notices[0].Kind != NoticeInfo || notices[0].Text != "已收容：主窗收容" {
+	if len(notices) != 1 || notices[0].Channel != model.NoticeChannelMain || notices[0].Kind != model.NoticeInfo || notices[0].Text != "已收容：主窗收容" {
 		t.Fatalf("主窗收容通知不符: %+v", notices)
 	}
 }
@@ -114,7 +115,7 @@ func TestNotifierInPlaceConfirmClearsUndoBinding(t *testing.T) {
 		t.Fatalf("应要求确认: %v", outcome)
 	}
 	notices := rec.all()
-	if len(notices) != 1 || notices[0].Kind != NoticeInfoClearingUndo {
+	if len(notices) != 1 || notices[0].Kind != model.NoticeInfoClearingUndo {
 		t.Fatalf("待确认提示应解除撤回绑定: %+v", notices)
 	}
 	want := "「原文件通知」是库内原文件：确认后会把该文件移入系统废纸篓（稍后可撤回）"
@@ -127,7 +128,7 @@ func TestNotifierInPlaceConfirmClearsUndoBinding(t *testing.T) {
 		t.Fatalf("确认删除失败: %v", outcome)
 	}
 	notices = rec.all()
-	if len(notices) != 1 || notices[0].Kind != NoticeDeleteSucceeded {
+	if len(notices) != 1 || notices[0].Kind != model.NoticeDeleteSucceeded {
 		t.Fatalf("确认删除应发删除成功通知: %+v", notices)
 	}
 	if !strings.Contains(notices[0].Text, "已移除「原文件通知」，文件已进系统废纸篓") {
@@ -148,16 +149,16 @@ func TestFilterItemsExplicitQueryAndItemByID(t *testing.T) {
 	}
 	store.AddTag(image.ID, "显式")
 
-	if got := store.FilterItems(ItemQuery{Text: "显式查询"}); len(got) != 1 || got[0].ID != note.ID {
+	if got := store.FilterItems(model.ItemQuery{Text: "显式查询"}); len(got) != 1 || got[0].ID != note.ID {
 		t.Fatalf("文本查询不符: %+v", got)
 	}
-	if got := store.FilterItems(ItemQuery{Filter: SidebarFilter{Kind: FilterByKind, AssetKind: AssetKindImage}}); len(got) != 1 || got[0].ID != image.ID {
+	if got := store.FilterItems(model.ItemQuery{Filter: model.SidebarFilter{Kind: model.FilterByKind, AssetKind: model.AssetKindImage}}); len(got) != 1 || got[0].ID != image.ID {
 		t.Fatalf("类型筛选不符: %+v", got)
 	}
-	if got := store.FilterItems(ItemQuery{Filter: SidebarFilter{Kind: FilterByTag, Tag: "显式"}}); len(got) != 1 || got[0].ID != image.ID {
+	if got := store.FilterItems(model.ItemQuery{Filter: model.SidebarFilter{Kind: model.FilterByTag, Tag: "显式"}}); len(got) != 1 || got[0].ID != image.ID {
 		t.Fatalf("标签筛选不符: %+v", got)
 	}
-	if got := store.FilterItems(ItemQuery{UntaggedOnly: true}); len(got) != 1 || got[0].ID != note.ID {
+	if got := store.FilterItems(model.ItemQuery{UntaggedOnly: true}); len(got) != 1 || got[0].ID != note.ID {
 		t.Fatalf("未打标筛选不符: %+v", got)
 	}
 
@@ -203,17 +204,17 @@ func TestAssetItemCarriesFacts(t *testing.T) {
 		t.Fatalf("正文字数/字节数不符: %+v", note)
 	}
 
-	saved, err := store.IngestExternalClip(ExternalClipInput{
+	saved, err := store.IngestExternalClip(model.ExternalClipInput{
 		Kind: "link", URL: "https://example.com/fact", Title: "外部事实",
 	})
 	if err != nil {
 		t.Fatalf("外部收容失败: %v", err)
 	}
-	if saved.ExternalSource != ExternalSourceBrowserClip {
+	if saved.ExternalSource != model.ExternalSourceBrowserClip {
 		t.Fatalf("外部来源未回填: %q", saved.ExternalSource)
 	}
 	reloaded, ok := store.ItemByID(saved.ID)
-	if !ok || reloaded.ExternalSource != ExternalSourceBrowserClip {
+	if !ok || reloaded.ExternalSource != model.ExternalSourceBrowserClip {
 		t.Fatalf("外部来源未随条目返回: %+v", reloaded)
 	}
 }

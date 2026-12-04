@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"assetry/internal/core"
+	"assetry/internal/core/model"
 )
 
 // viewTestNotifier 把 core 通知直接投递给指定 ViewState，并记录最后一条主窗文案。
@@ -19,13 +20,13 @@ type viewTestNotifier struct {
 }
 
 // Notice 实现 core.Notifier。
-func (n *viewTestNotifier) Notice(notice core.Notice) {
+func (n *viewTestNotifier) Notice(notice model.Notice) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.view != nil {
 		n.view.ApplyNotice(notice)
 	}
-	if notice.Channel == core.NoticeChannelMain && notice.Text != "" {
+	if notice.Channel == model.NoticeChannelMain && notice.Text != "" {
 		n.last = notice.Text
 	}
 }
@@ -152,7 +153,7 @@ func TestNotchStateMachineTransitions(t *testing.T) {
 			start: NotchPresentationState{Kind: NotchExpanded},
 			run: func(v *ViewState) {
 				v.IsNotchQuickTextOpen = true
-				v.AfterIngest(core.AssetItem{ID: "a-9"}, true)
+				v.AfterIngest(model.AssetItem{ID: "a-9"}, true)
 			},
 			want: NotchPresentationState{Kind: NotchOrganizeToast, OrganizeItemID: "a-9"},
 		},
@@ -269,18 +270,18 @@ func TestApplyNoticeMapsKinds(t *testing.T) {
 		t.Fatal("删除成功应绑定撤回文案")
 	}
 
-	v.ApplyNotice(core.Notice{Channel: core.NoticeChannelMain, Kind: core.NoticeClearUndoBinding})
+	v.ApplyNotice(model.Notice{Channel: model.NoticeChannelMain, Kind: model.NoticeClearUndoBinding})
 	if v.bannerUndoToast != "" {
 		t.Fatal("解除绑定后撤回文案应清空")
 	}
 
-	v.ApplyNotice(core.Notice{Channel: core.NoticeChannelNotch, Kind: core.NoticeInfo, Text: "顶部提示"})
+	v.ApplyNotice(model.Notice{Channel: model.NoticeChannelNotch, Kind: model.NoticeInfo, Text: "顶部提示"})
 	if v.NotchStatusHint != "顶部提示" {
 		t.Fatalf("顶部提示未写入: %q", v.NotchStatusHint)
 	}
 
 	v.NotchState = NotchPresentationState{Kind: NotchDropTarget}
-	v.ApplyNotice(core.Notice{Channel: core.NoticeChannelNotch, Kind: core.NoticeError, Text: "写入失败"})
+	v.ApplyNotice(model.Notice{Channel: model.NoticeChannelNotch, Kind: model.NoticeError, Text: "写入失败"})
 	if v.NotchState.Kind != NotchExpanded {
 		t.Fatalf("顶部错误应让面板从拖入态回到展开态: %+v", v.NotchState)
 	}
@@ -454,10 +455,10 @@ func TestViewStateGroupProjectionAndSidebarCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	syncItems := make([]core.ExternalSyncItem, 0, 4)
+	syncItems := make([]model.ExternalSyncItem, 0, 4)
 	for i := 0; i < 4; i++ {
 		idx := i
-		syncItems = append(syncItems, core.ExternalSyncItem{
+		syncItems = append(syncItems, model.ExternalSyncItem{
 			ExternalID:   "9001#" + string(rune('0'+i)),
 			TweetID:      "9001",
 			Kind:         "image",
@@ -467,15 +468,15 @@ func TestViewStateGroupProjectionAndSidebarCounts(t *testing.T) {
 			AuthorHandle: "demo",
 			MediaIndex:   &idx,
 			MediaTotal:   4,
-			Image: &core.ExternalImageInput{
+			Image: &model.ExternalImageInput{
 				URL:      "https://pbs.twimg.com/media/9001-" + string(rune('0'+i)) + ".png",
 				FileName: "tweet-9001-" + string(rune('1'+i)) + ".png",
 				Bytes:    pngBytes,
 			},
 		})
 	}
-	report, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
-		Source:     core.ExternalSourceXBookmark,
+	report, err := ctrl.store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source:     model.ExternalSourceXBookmark,
 		FolderName: "灵感",
 		Tags:       []string{"x-bookmark"},
 		Items:      syncItems,
@@ -527,10 +528,10 @@ func TestViewStateGroupProjectionAndSidebarCounts(t *testing.T) {
 	if got := ctrl.view.CollectionsCount(ctrl.store); got != 1 {
 		t.Fatalf("CollectionsCount 应为 1（4 图推文按组计 1）: got=%d", got)
 	}
-	if got := ctrl.view.CountForKind(ctrl.store, core.AssetKindImage); got != 1 {
+	if got := ctrl.view.CountForKind(ctrl.store, model.AssetKindImage); got != 1 {
 		t.Fatalf("图片类型计数应只统计素材库为 1（不含收藏夹推文）: got=%d", got)
 	}
-	if got := ctrl.view.CountForKind(ctrl.store, core.AssetKindNote); got != 1 {
+	if got := ctrl.view.CountForKind(ctrl.store, model.AssetKindNote); got != 1 {
 		t.Fatalf("笔记类型计数应为 1: got=%d", got)
 	}
 	if got := ctrl.view.UntaggedCount(ctrl.store); got != 2 {
@@ -551,7 +552,7 @@ func TestViewStateGroupProjectionAndSidebarCounts(t *testing.T) {
 	}
 
 	// 5. 在收藏夹搜第 3 张图 OCR 文字命中完整 4 图组（保留 4 成员而非残缺 1/1）
-	ctrl.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+	ctrl.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
 	ctrl.view.SearchQuery = "火星基地视觉规范"
 	fg := ctrl.view.FilteredGroups(ctrl.store)
 	if len(fg) != 1 {

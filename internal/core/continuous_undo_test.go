@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +13,7 @@ import (
 // 连续删除 3 条后按后进先出逐条恢复，文件内容、标签、备注、OCR 与 FTS 均保留。
 func TestContinuousUndoRestoresEveryDeleteInReverseOrder(t *testing.T) {
 	store := newTestLibraryStore(t)
-	items := make([]AssetItem, 0, 3)
+	items := make([]model.AssetItem, 0, 3)
 	for i, name := range []string{"甲", "乙", "丙"} {
 		src := filepath.Join(t.TempDir(), name+".txt")
 		content := []byte("必须保留的内容-" + name)
@@ -26,7 +27,7 @@ func TestContinuousUndoRestoresEveryDeleteInReverseOrder(t *testing.T) {
 		item := created[0]
 		store.AddTag(item.ID, "连续撤回")
 		store.UpdateNote(item.ID, "备注-"+name)
-		if err := store.SetItemOCR(item.ID, OCRStatus{Kind: OCRStatusReady, Text: "OCR-" + name}); err != nil {
+		if err := store.SetItemOCR(item.ID, model.OCRStatus{Kind: model.OCRStatusReady, Text: "OCR-" + name}); err != nil {
 			t.Fatal(err)
 		}
 		items = append(items, item)
@@ -79,7 +80,7 @@ func TestContinuousUndoRestoresEveryDeleteInReverseOrder(t *testing.T) {
 // 也不能跳过它去恢复更早的条目。
 func TestContinuousUndoFailedRestoreStaysOnStack(t *testing.T) {
 	store := newTestLibraryStore(t)
-	items := make([]AssetItem, 0, 2)
+	items := make([]model.AssetItem, 0, 2)
 	for _, name := range []string{"旧条目", "新条目"} {
 		item := store.IngestTextOrURL("连续撤回 "+name, false)
 		if item == nil {

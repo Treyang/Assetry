@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"assetry/internal/core/appconfig"
+	"assetry/internal/core/model"
 )
 
 // Test012SummarizeTitleAndSummaryAndModelParams 覆盖：
@@ -47,7 +48,7 @@ func Test012SummarizeTitleAndSummaryAndModelParams(t *testing.T) {
 		Temperature:     &temp,
 	}
 	out, err := (OpenAICompatClient{}).SummarizeTitleAndSummary(context.Background(), cfg, AISummaryInput{
-		Platform: PlatformX,
+		Platform: model.PlatformX,
 		Text:     longBody + "【尾部关键结论XYZ】",
 		OCRText:  "截图文字：召回率从78%升至92%",
 	})
@@ -189,7 +190,7 @@ func Test012SummaryQueuePersistenceFTSAndLockedSummaryOnly(t *testing.T) {
 		t.Fatalf("标题与概要应同时落库并同步内存: title=%q summary=%q", after.Title, after.AISummary)
 	}
 	// 搜概要中的关键词应命中 FTS5
-	hits := store.FilterItems(ItemQuery{Text: "独角兽架构拆解", Filter: SidebarFilter{Kind: FilterAll}})
+	hits := store.FilterItems(model.ItemQuery{Text: "独角兽架构拆解", Filter: model.SidebarFilter{Kind: model.FilterAll}})
 	if len(hits) != 1 || hits[0].ID != item.ID {
 		t.Fatalf("AI 概要应进入 FTS5 检索: hits=%+v", hits)
 	}

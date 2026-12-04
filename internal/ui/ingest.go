@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
 )
 
@@ -185,12 +186,12 @@ func (a *AppController) abandonIngestJob(job *core.IngestJob) {
 	core.AbandonIngestJob(job)
 }
 
-func (a *AppController) commitIngest(ctx context.Context, prep *core.PreparedIngest) (core.AssetItem, core.CommitOutcome, error) {
+func (a *AppController) commitIngest(ctx context.Context, prep *core.PreparedIngest) (model.AssetItem, core.CommitOutcome, error) {
 	if a.ingestCommitFn != nil {
 		return a.ingestCommitFn(ctx, prep)
 	}
 	if a.store == nil {
-		return core.AssetItem{}, core.CommitRejected, errors.New("资产库尚未初始化")
+		return model.AssetItem{}, core.CommitRejected, errors.New("资产库尚未初始化")
 	}
 	return a.store.CommitIngest(ctx, prep)
 }
@@ -348,7 +349,7 @@ func (a *AppController) decrementBatchRemaining(batchID uint64) {
 func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*core.IngestJob) {
 	var (
 		mu             sync.Mutex
-		firstItem      *core.AssetItem
+		firstItem      *model.AssetItem
 		lastErr        string
 		cleanupErr     string
 		alreadyIndexed int
@@ -442,7 +443,7 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*c
 				}
 
 				type commitResult struct {
-					item    core.AssetItem
+					item    model.AssetItem
 					outcome core.CommitOutcome
 					err     error
 				}
@@ -535,7 +536,7 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*c
 // finishIngestBatchOnMain 在主线程收尾批次：移除活跃记录、无在途批次时关闭「收纳中...」并汇报结果。
 func (a *AppController) finishIngestBatchOnMain(
 	entry *activeIngestBatch,
-	firstItem *core.AssetItem,
+	firstItem *model.AssetItem,
 	submitted, skipped, abandoned, alreadyIndexed int,
 	canceled bool,
 	lastErr string,
@@ -554,21 +555,21 @@ func (a *AppController) finishIngestBatchOnMain(
 			msg = cleanupErr
 		}
 	}
-	kind := core.NoticeInfo
+	kind := model.NoticeInfo
 	if cleanupErr != "" {
-		kind = core.NoticeError
+		kind = model.NoticeError
 	}
 	if entry.fromNotch {
 		if submitted > 0 && skipped == 0 && abandoned == 0 && cleanupErr == "" {
-			a.view.ApplyNotice(core.Notice{Channel: core.NoticeChannelNotch, Kind: core.NoticeClear})
+			a.view.ApplyNotice(model.Notice{Channel: model.NoticeChannelNotch, Kind: model.NoticeClear})
 		} else if msg != "" {
-			a.view.ApplyNotice(core.Notice{Channel: core.NoticeChannelNotch, Kind: kind, Text: msg})
+			a.view.ApplyNotice(model.Notice{Channel: model.NoticeChannelNotch, Kind: kind, Text: msg})
 			if abandoned > 0 || cleanupErr != "" {
-				a.view.ApplyNotice(core.Notice{Channel: core.NoticeChannelMain, Kind: kind, Text: msg})
+				a.view.ApplyNotice(model.Notice{Channel: model.NoticeChannelMain, Kind: kind, Text: msg})
 			}
 		}
 	} else if msg != "" {
-		a.view.ApplyNotice(core.Notice{Channel: core.NoticeChannelMain, Kind: kind, Text: msg})
+		a.view.ApplyNotice(model.Notice{Channel: model.NoticeChannelMain, Kind: kind, Text: msg})
 	}
 	a.syncNotchWindowBounds()
 	a.invalidateAll()
@@ -576,7 +577,7 @@ func (a *AppController) finishIngestBatchOnMain(
 
 // formatIngestBatchSummary 按实际提交/跳过/放弃结果生成简洁的中文汇总文案。
 func formatIngestBatchSummary(
-	firstItem *core.AssetItem,
+	firstItem *model.AssetItem,
 	submitted, skipped, abandoned, alreadyIndexed int,
 	canceled bool,
 	lastErr string,
@@ -616,12 +617,12 @@ func (a *AppController) reportIngestStartError(err error, fromNotch bool) {
 	if msg == "" {
 		return
 	}
-	ch := core.NoticeChannelMain
+	ch := model.NoticeChannelMain
 	if fromNotch {
-		ch = core.NoticeChannelNotch
+		ch = model.NoticeChannelNotch
 	}
 	if a.view != nil {
-		a.view.ApplyNotice(core.Notice{Channel: ch, Kind: core.NoticeError, Text: msg})
+		a.view.ApplyNotice(model.Notice{Channel: ch, Kind: model.NoticeError, Text: msg})
 	}
 	a.syncNotchWindowBounds()
 	a.invalidateAll()
@@ -631,12 +632,12 @@ func (a *AppController) reportIngestNotice(msg string, fromNotch bool) {
 	if msg == "" {
 		return
 	}
-	ch := core.NoticeChannelMain
+	ch := model.NoticeChannelMain
 	if fromNotch {
-		ch = core.NoticeChannelNotch
+		ch = model.NoticeChannelNotch
 	}
 	if a.view != nil {
-		a.view.ApplyNotice(core.Notice{Channel: ch, Kind: core.NoticeInfo, Text: msg})
+		a.view.ApplyNotice(model.Notice{Channel: ch, Kind: model.NoticeInfo, Text: msg})
 	}
 	a.syncNotchWindowBounds()
 	a.invalidateAll()

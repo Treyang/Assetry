@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"strings"
 	"testing"
 )
@@ -38,9 +39,9 @@ func TestValidateAIRule(t *testing.T) {
 }
 
 func TestMatchAIRuleScopes(t *testing.T) {
-	collection := ItemGroup{Cover: AssetItem{ID: "1", Kind: AssetKindImage, SourceURL: "https://x.com/a/status/123456", Tags: []string{"AI"}}, Members: []AssetItem{{Kind: AssetKindImage, Tags: []string{"AI"}}, {Kind: AssetKindNote}}}
+	collection := model.ItemGroup{Cover: model.AssetItem{ID: "1", Kind: model.AssetKindImage, SourceURL: "https://x.com/a/status/123456", Tags: []string{"AI"}}, Members: []model.AssetItem{{Kind: model.AssetKindImage, Tags: []string{"AI"}}, {Kind: model.AssetKindNote}}}
 	collection.Key = "x:123456"
-	material := ItemGroup{Key: "2", Cover: AssetItem{ID: "2", Kind: AssetKindPDF, Tags: []string{"论文"}}, Members: []AssetItem{{Kind: AssetKindPDF, Tags: []string{"论文"}}}}
+	material := model.ItemGroup{Key: "2", Cover: model.AssetItem{ID: "2", Kind: model.AssetKindPDF, Tags: []string{"论文"}}, Members: []model.AssetItem{{Kind: model.AssetKindPDF, Tags: []string{"论文"}}}}
 	rule := validTestRule()
 	rule.Scope.LibraryRoot = "/library"
 	if !MatchAIRule(rule, collection, "/library") || MatchAIRule(rule, collection, "/other") || MatchAIRule(rule, collection, "") {
@@ -48,18 +49,18 @@ func TestMatchAIRuleScopes(t *testing.T) {
 	}
 	rule.Scope.LibraryRoot = ""
 	rule.Scope.Area = AIRuleAreaCollections
-	rule.Scope.Platforms = []string{PlatformX}
-	rule.Scope.Kinds = []string{string(AssetKindNote)}
+	rule.Scope.Platforms = []string{model.PlatformX}
+	rule.Scope.Kinds = []string{string(model.AssetKindNote)}
 	rule.Scope.Tags = []string{"ai"}
 	if !MatchAIRule(rule, collection, "/library") || MatchAIRule(rule, material, "/library") {
 		t.Fatal("收藏夹、平台、类型、标签组合匹配不符")
 	}
-	rule.Scope.Platforms = []string{PlatformYouTube}
+	rule.Scope.Platforms = []string{model.PlatformYouTube}
 	if MatchAIRule(rule, collection, "/library") {
 		t.Fatal("平台不匹配时不应命中")
 	}
 	rule.Scope.Platforms = nil
-	rule.Scope.Kinds = []string{string(AssetKindVideo)}
+	rule.Scope.Kinds = []string{string(model.AssetKindVideo)}
 	if MatchAIRule(rule, collection, "/library") {
 		t.Fatal("类型不匹配时不应命中")
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"assetry/internal/core"
+	"assetry/internal/core/model"
 )
 
 // NotchStateKind 表示屏幕顶部悬浮操作盘的状态机阶段。
@@ -85,7 +86,7 @@ type ViewState struct {
 	SearchQuery         string
 	NotchSearchQuery    string
 	NotchFilterUntagged bool
-	SidebarFilter       core.SidebarFilter
+	SidebarFilter       model.SidebarFilter
 	SelectedItemID      string
 	QuickLookItemID     string
 	IsInspectorVisible  bool
@@ -117,7 +118,7 @@ type ViewState struct {
 // NewViewState 返回与生产启动一致的默认视图状态。
 func NewViewState() *ViewState {
 	return &ViewState{
-		SidebarFilter:        core.SidebarFilter{Kind: core.FilterMaterials},
+		SidebarFilter:        model.SidebarFilter{Kind: model.FilterMaterials},
 		IsInspectorVisible:   true,
 		SettingsSection:      SettingsSectionGeneral,
 		NotchState:           NotchPresentationState{Kind: NotchCollapsed},
@@ -127,7 +128,7 @@ func NewViewState() *ViewState {
 }
 
 // Items 返回界面可见条目：在 core 事实列表之上叠加原型演练投影。
-func (v *ViewState) Items(store *core.LibraryStore) []core.AssetItem {
+func (v *ViewState) Items(store *core.LibraryStore) []model.AssetItem {
 	if store == nil {
 		return nil
 	}
@@ -139,7 +140,7 @@ func (v *ViewState) Items(store *core.LibraryStore) []core.AssetItem {
 		remaining := 2
 		for i := range base {
 			item := &base[i]
-			if item.Kind != core.AssetKindImage || remaining <= 0 || v.relinkedInAnomalyIDs[item.ID] {
+			if item.Kind != model.AssetKindImage || remaining <= 0 || v.relinkedInAnomalyIDs[item.ID] {
 				continue
 			}
 			remaining--
@@ -147,15 +148,15 @@ func (v *ViewState) Items(store *core.LibraryStore) []core.AssetItem {
 			if store.CurrentLocation != nil && item.LocalFilePath != "" {
 				expectedRel = relPathFromLibraryRoot(*store.CurrentLocation, item.LocalFilePath)
 			}
-			item.FileHealth = core.FileHealth{Missing: true, ExpectedRelativePath: expectedRel}
+			item.FileHealth = model.FileHealth{Missing: true, ExpectedRelativePath: expectedRel}
 		}
 	case AnomalyOCRProcessing:
 		remaining := 2
 		for i := range base {
 			item := &base[i]
-			if item.Kind == core.AssetKindImage && remaining > 0 {
+			if item.Kind == model.AssetKindImage && remaining > 0 {
 				remaining--
-				item.OCR = core.OCRStatus{Kind: core.OCRStatusProcessing}
+				item.OCR = model.OCRStatus{Kind: model.OCRStatusProcessing}
 			}
 		}
 	}
@@ -163,29 +164,29 @@ func (v *ViewState) Items(store *core.LibraryStore) []core.AssetItem {
 }
 
 // FilteredItems 返回主窗口过滤后的展示结果（搜索与筛选在 core 执行，演练投影在此叠加）。
-func (v *ViewState) FilteredItems(store *core.LibraryStore) []core.AssetItem {
+func (v *ViewState) FilteredItems(store *core.LibraryStore) []model.AssetItem {
 	if store == nil {
 		return nil
 	}
-	results := store.FilterItems(core.ItemQuery{Text: v.SearchQuery, Filter: v.SidebarFilter})
+	results := store.FilterItems(model.ItemQuery{Text: v.SearchQuery, Filter: v.SidebarFilter})
 	return v.projectFiltered(store, results)
 }
 
 // NotchFilteredItems 返回顶部面板展示的最近或筛选结果。
-func (v *ViewState) NotchFilteredItems(store *core.LibraryStore) []core.AssetItem {
+func (v *ViewState) NotchFilteredItems(store *core.LibraryStore) []model.AssetItem {
 	if store == nil {
 		return nil
 	}
-	results := store.FilterItems(core.ItemQuery{
+	results := store.FilterItems(model.ItemQuery{
 		Text:         v.NotchSearchQuery,
-		Filter:       core.SidebarFilter{Kind: core.FilterAll},
+		Filter:       model.SidebarFilter{Kind: model.FilterAll},
 		UntaggedOnly: v.NotchFilterUntagged,
 	})
 	return v.projectFiltered(store, results)
 }
 
 // FilteredGroups 返回主窗口过滤后的组卡列表：搜中同组任一成员即还原该完整组卡。
-func (v *ViewState) FilteredGroups(store *core.LibraryStore) []core.ItemGroup {
+func (v *ViewState) FilteredGroups(store *core.LibraryStore) []model.ItemGroup {
 	if store == nil {
 		return nil
 	}
@@ -193,7 +194,7 @@ func (v *ViewState) FilteredGroups(store *core.LibraryStore) []core.ItemGroup {
 }
 
 // NotchFilteredGroups 返回顶部面板过滤后的组卡列表：同组只呈现 1 张卡并保留完整成员。
-func (v *ViewState) NotchFilteredGroups(store *core.LibraryStore) []core.ItemGroup {
+func (v *ViewState) NotchFilteredGroups(store *core.LibraryStore) []model.ItemGroup {
 	if store == nil {
 		return nil
 	}
@@ -201,19 +202,19 @@ func (v *ViewState) NotchFilteredGroups(store *core.LibraryStore) []core.ItemGro
 }
 
 // groupsForFilteredHits 把命中成员列表按分组键去重，并从完整视图池还原对应完整 ItemGroup。
-func (v *ViewState) groupsForFilteredHits(store *core.LibraryStore, hits []core.AssetItem) []core.ItemGroup {
+func (v *ViewState) groupsForFilteredHits(store *core.LibraryStore, hits []model.AssetItem) []model.ItemGroup {
 	if len(hits) == 0 {
 		return nil
 	}
-	allGroups := core.GroupItems(v.Items(store))
-	byKey := make(map[string]core.ItemGroup, len(allGroups))
+	allGroups := model.GroupItems(v.Items(store))
+	byKey := make(map[string]model.ItemGroup, len(allGroups))
 	for _, g := range allGroups {
 		byKey[g.Key] = g
 	}
-	out := make([]core.ItemGroup, 0, len(hits))
+	out := make([]model.ItemGroup, 0, len(hits))
 	seen := make(map[string]bool, len(hits))
 	for _, hit := range hits {
-		key := core.GroupKeyForItem(hit)
+		key := model.GroupKeyForItem(hit)
 		if key == "" {
 			key = hit.ID
 		}
@@ -225,7 +226,7 @@ func (v *ViewState) groupsForFilteredHits(store *core.LibraryStore, hits []core.
 			out = append(out, full)
 			continue
 		}
-		if fallback := core.GroupItems([]core.AssetItem{hit}); len(fallback) > 0 {
+		if fallback := model.GroupItems([]model.AssetItem{hit}); len(fallback) > 0 {
 			out = append(out, fallback[0])
 		}
 	}
@@ -233,7 +234,7 @@ func (v *ViewState) groupsForFilteredHits(store *core.LibraryStore, hits []core.
 }
 
 // groupContainsItem 判断组卡内是否包含指定条目 ID（或组键本身）。
-func groupContainsItem(group core.ItemGroup, itemID string) bool {
+func groupContainsItem(group model.ItemGroup, itemID string) bool {
 	if itemID == "" {
 		return false
 	}
@@ -249,7 +250,7 @@ func groupContainsItem(group core.ItemGroup, itemID string) bool {
 }
 
 // groupMemberIDs 返回组内全部成员 ID（封面在前）。
-func groupMemberIDs(group core.ItemGroup) []string {
+func groupMemberIDs(group model.ItemGroup) []string {
 	ids := make([]string, 0, len(group.Members))
 	for _, m := range group.Members {
 		ids = append(ids, m.ID)
@@ -258,7 +259,7 @@ func groupMemberIDs(group core.ItemGroup) []string {
 }
 
 // groupTags 汇总组内去重后的标签列表（按首次出现顺序）。
-func groupTags(group core.ItemGroup) []string {
+func groupTags(group model.ItemGroup) []string {
 	var tags []string
 	seen := make(map[string]bool)
 	for _, m := range group.Members {
@@ -273,16 +274,16 @@ func groupTags(group core.ItemGroup) []string {
 }
 
 // projectFiltered 把 core 过滤结果映射到演练投影后的条目；演练关闭时原样返回。
-func (v *ViewState) projectFiltered(store *core.LibraryStore, results []core.AssetItem) []core.AssetItem {
+func (v *ViewState) projectFiltered(store *core.LibraryStore, results []model.AssetItem) []model.AssetItem {
 	if v.AnomalyMode == AnomalyNone {
 		return results
 	}
 	projected := v.Items(store)
-	index := make(map[string]core.AssetItem, len(projected))
+	index := make(map[string]model.AssetItem, len(projected))
 	for _, item := range projected {
 		index[item.ID] = item
 	}
-	out := make([]core.AssetItem, 0, len(results))
+	out := make([]model.AssetItem, 0, len(results))
 	for _, hit := range results {
 		if shown, ok := index[hit.ID]; ok {
 			out = append(out, shown)
@@ -292,26 +293,26 @@ func (v *ViewState) projectFiltered(store *core.LibraryStore, results []core.Ass
 }
 
 // SelectedItem 返回当前选中条目；无选中或不在视图池中返回 nil。
-func (v *ViewState) SelectedItem(store *core.LibraryStore) *core.AssetItem {
+func (v *ViewState) SelectedItem(store *core.LibraryStore) *model.AssetItem {
 	return firstItemByID(v.Items(store), v.SelectedItemID)
 }
 
 // SelectedGroup 返回当前选中条目所在的完整组卡；无选中或不在视图池中返回 nil。
-func (v *ViewState) SelectedGroup(store *core.LibraryStore) *core.ItemGroup {
-	return firstGroupByItemID(core.GroupItems(v.Items(store)), v.SelectedItemID)
+func (v *ViewState) SelectedGroup(store *core.LibraryStore) *model.ItemGroup {
+	return firstGroupByItemID(model.GroupItems(v.Items(store)), v.SelectedItemID)
 }
 
 // QuickLookItem 返回 Quick Look 悬浮大图对应的条目。
-func (v *ViewState) QuickLookItem(store *core.LibraryStore) *core.AssetItem {
+func (v *ViewState) QuickLookItem(store *core.LibraryStore) *model.AssetItem {
 	return firstItemByID(v.Items(store), v.QuickLookItemID)
 }
 
 // QuickLookGroup 返回 Quick Look 悬浮大图对应的完整组卡。
-func (v *ViewState) QuickLookGroup(store *core.LibraryStore) *core.ItemGroup {
-	return firstGroupByItemID(core.GroupItems(v.Items(store)), v.QuickLookItemID)
+func (v *ViewState) QuickLookGroup(store *core.LibraryStore) *model.ItemGroup {
+	return firstGroupByItemID(model.GroupItems(v.Items(store)), v.QuickLookItemID)
 }
 
-func firstGroupByItemID(groups []core.ItemGroup, id string) *core.ItemGroup {
+func firstGroupByItemID(groups []model.ItemGroup, id string) *model.ItemGroup {
 	if id == "" {
 		return nil
 	}
@@ -325,14 +326,14 @@ func firstGroupByItemID(groups []core.ItemGroup, id string) *core.ItemGroup {
 }
 
 // ActiveOrganizeItem 返回整理小条对应的刚收容条目。
-func (v *ViewState) ActiveOrganizeItem(store *core.LibraryStore) *core.AssetItem {
+func (v *ViewState) ActiveOrganizeItem(store *core.LibraryStore) *model.AssetItem {
 	if v.NotchState.Kind != NotchOrganizeToast || v.NotchState.OrganizeItemID == "" {
 		return nil
 	}
 	return firstItemByID(v.Items(store), v.NotchState.OrganizeItemID)
 }
 
-func firstItemByID(items []core.AssetItem, id string) *core.AssetItem {
+func firstItemByID(items []model.AssetItem, id string) *model.AssetItem {
 	if id == "" {
 		return nil
 	}
@@ -347,14 +348,14 @@ func firstItemByID(items []core.AssetItem, id string) *core.AssetItem {
 
 // TotalCount 返回当前视图池按组去重后的总卡数。
 func (v *ViewState) TotalCount(store *core.LibraryStore) int {
-	return len(core.GroupItems(v.Items(store)))
+	return len(model.GroupItems(v.Items(store)))
 }
 
 // MaterialsCount 返回素材库（非外部内容平台）按组去重后的卡数。
 func (v *ViewState) MaterialsCount(store *core.LibraryStore) int {
 	n := 0
-	for _, g := range core.GroupItems(v.Items(store)) {
-		if !core.IsCollectionGroup(g) {
+	for _, g := range model.GroupItems(v.Items(store)) {
+		if !model.IsCollectionGroup(g) {
 			n++
 		}
 	}
@@ -364,8 +365,8 @@ func (v *ViewState) MaterialsCount(store *core.LibraryStore) int {
 // CollectionsCount 返回收藏夹（外部内容平台）按组去重后的卡数。
 func (v *ViewState) CollectionsCount(store *core.LibraryStore) int {
 	n := 0
-	for _, g := range core.GroupItems(v.Items(store)) {
-		if core.IsCollectionGroup(g) {
+	for _, g := range model.GroupItems(v.Items(store)) {
+		if model.IsCollectionGroup(g) {
 			n++
 		}
 	}
@@ -373,14 +374,14 @@ func (v *ViewState) CollectionsCount(store *core.LibraryStore) int {
 }
 
 // CollectionPlatformCounts 返回收藏夹里已有数据的平台及其组卡数（跳过 0 条平台）。
-func (v *ViewState) CollectionPlatformCounts(store *core.LibraryStore) []core.PlatformCount {
-	return core.GroupPlatformCounts(core.GroupItems(v.Items(store)))
+func (v *ViewState) CollectionPlatformCounts(store *core.LibraryStore) []model.PlatformCount {
+	return model.GroupPlatformCounts(model.GroupItems(v.Items(store)))
 }
 
 // UntaggedCount 返回当前按组去重后的未打标组数（组内任一成员有标签即视为已打标）。
 func (v *ViewState) UntaggedCount(store *core.LibraryStore) int {
 	n := 0
-	for _, g := range core.GroupItems(v.Items(store)) {
+	for _, g := range model.GroupItems(v.Items(store)) {
 		if len(groupTags(g)) == 0 {
 			n++
 		}
@@ -389,10 +390,10 @@ func (v *ViewState) UntaggedCount(store *core.LibraryStore) int {
 }
 
 // CountForKind 返回素材库中指定类型的资产组数（只统计非收藏夹组卡，与 core FilterByKind 口径一致）。
-func (v *ViewState) CountForKind(store *core.LibraryStore, kind core.AssetKind) int {
+func (v *ViewState) CountForKind(store *core.LibraryStore, kind model.AssetKind) int {
 	n := 0
-	for _, g := range core.GroupItems(v.Items(store)) {
-		if core.IsCollectionGroup(g) {
+	for _, g := range model.GroupItems(v.Items(store)) {
+		if model.IsCollectionGroup(g) {
 			continue
 		}
 		if g.Cover.Kind == kind {
@@ -407,10 +408,10 @@ func (v *ViewState) CountForKind(store *core.LibraryStore, kind core.AssetKind) 
 //   - 标签 / 未打标筛选下，若命中结果非空且全部为收藏夹帖子也走帖子流；
 //   - 其余一律走瀑布流画廊。
 func (v *ViewState) ShouldRenderFeed(store *core.LibraryStore) bool {
-	if v.SidebarFilter.Kind == core.FilterCollections {
+	if v.SidebarFilter.Kind == model.FilterCollections {
 		return true
 	}
-	if v.SidebarFilter.Kind != core.FilterByTag && v.SidebarFilter.Kind != core.FilterUntagged {
+	if v.SidebarFilter.Kind != model.FilterByTag && v.SidebarFilter.Kind != model.FilterUntagged {
 		return false
 	}
 	groups := v.FilteredGroups(store)
@@ -418,7 +419,7 @@ func (v *ViewState) ShouldRenderFeed(store *core.LibraryStore) bool {
 		return false
 	}
 	for _, g := range groups {
-		if !core.IsCollectionGroup(g) {
+		if !model.IsCollectionGroup(g) {
 			return false
 		}
 	}
@@ -426,43 +427,43 @@ func (v *ViewState) ShouldRenderFeed(store *core.LibraryStore) bool {
 }
 
 // CrossSectionSearchHint 在当前分区搜无结果时试查另一分区，命中则返回跨区跳转目标、分区名与组卡数。
-func (v *ViewState) CrossSectionSearchHint(store *core.LibraryStore) (target core.SidebarFilter, label string, count int) {
+func (v *ViewState) CrossSectionSearchHint(store *core.LibraryStore) (target model.SidebarFilter, label string, count int) {
 	if store == nil || strings.TrimSpace(v.SearchQuery) == "" {
-		return core.SidebarFilter{}, "", 0
+		return model.SidebarFilter{}, "", 0
 	}
 	if len(v.FilteredGroups(store)) > 0 {
-		return core.SidebarFilter{}, "", 0
+		return model.SidebarFilter{}, "", 0
 	}
-	var alt core.SidebarFilter
+	var alt model.SidebarFilter
 	switch v.SidebarFilter.Kind {
-	case core.FilterMaterials, core.FilterByKind:
-		alt = core.SidebarFilter{Kind: core.FilterCollections}
+	case model.FilterMaterials, model.FilterByKind:
+		alt = model.SidebarFilter{Kind: model.FilterCollections}
 		label = "收藏夹"
-	case core.FilterCollections:
-		alt = core.SidebarFilter{Kind: core.FilterMaterials}
+	case model.FilterCollections:
+		alt = model.SidebarFilter{Kind: model.FilterMaterials}
 		label = "素材库"
 	default:
-		return core.SidebarFilter{}, "", 0
+		return model.SidebarFilter{}, "", 0
 	}
-	hits := store.FilterItems(core.ItemQuery{Text: v.SearchQuery, Filter: alt})
+	hits := store.FilterItems(model.ItemQuery{Text: v.SearchQuery, Filter: alt})
 	groups := v.groupsForFilteredHits(store, v.projectFiltered(store, hits))
 	if len(groups) == 0 {
-		return core.SidebarFilter{}, "", 0
+		return model.SidebarFilter{}, "", 0
 	}
 	return alt, label, len(groups)
 }
 
 // AllTagsWithCounts 返回当前视图池按组去重后的标签统计（同组多成员共享的标签只计 1 次）。
-func (v *ViewState) AllTagsWithCounts(store *core.LibraryStore) []core.TagCount {
+func (v *ViewState) AllTagsWithCounts(store *core.LibraryStore) []model.TagCount {
 	counts := make(map[string]int)
-	for _, g := range core.GroupItems(v.Items(store)) {
+	for _, g := range model.GroupItems(v.Items(store)) {
 		for _, tag := range groupTags(g) {
 			counts[tag]++
 		}
 	}
-	out := make([]core.TagCount, 0, len(counts))
+	out := make([]model.TagCount, 0, len(counts))
 	for tag, cnt := range counts {
-		out = append(out, core.TagCount{Tag: tag, Count: cnt})
+		out = append(out, model.TagCount{Tag: tag, Count: cnt})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Count != out[j].Count {
@@ -505,53 +506,53 @@ func (v *ViewState) MarkIngestCancelRequested() {
 }
 
 // ApplyNotice 把 core 通知映射为界面状态。
-func (v *ViewState) ApplyNotice(n core.Notice) {
+func (v *ViewState) ApplyNotice(n model.Notice) {
 	switch n.Channel {
-	case core.NoticeChannelMain:
+	case model.NoticeChannelMain:
 		switch n.Kind {
-		case core.NoticeInfo:
+		case model.NoticeInfo:
 			v.MainBannerToast = n.Text
-		case core.NoticeInfoClearingUndo:
+		case model.NoticeInfoClearingUndo:
 			v.MainBannerToast = n.Text
 			v.bannerUndoToast = ""
-		case core.NoticeInfoIfEmpty:
+		case model.NoticeInfoIfEmpty:
 			if v.MainBannerToast == "" {
 				v.MainBannerToast = n.Text
 			}
-		case core.NoticeError:
+		case model.NoticeError:
 			v.MainBannerToast = n.Text
-		case core.NoticeErrorClearingUndo:
-			v.MainBannerToast = n.Text
-			v.bannerUndoToast = ""
-		case core.NoticeDeleteSucceeded:
-			v.MainBannerToast = n.Text
-			v.bannerUndoToast = n.Text
-		case core.NoticeUndoFailed:
-			v.MainBannerToast = n.Text
-			v.bannerUndoToast = n.Text
-		case core.NoticeUndoDone:
+		case model.NoticeErrorClearingUndo:
 			v.MainBannerToast = n.Text
 			v.bannerUndoToast = ""
-		case core.NoticeClear:
+		case model.NoticeDeleteSucceeded:
+			v.MainBannerToast = n.Text
+			v.bannerUndoToast = n.Text
+		case model.NoticeUndoFailed:
+			v.MainBannerToast = n.Text
+			v.bannerUndoToast = n.Text
+		case model.NoticeUndoDone:
+			v.MainBannerToast = n.Text
+			v.bannerUndoToast = ""
+		case model.NoticeClear:
 			v.MainBannerToast = ""
-		case core.NoticeClearUndoBinding:
+		case model.NoticeClearUndoBinding:
 			v.bannerUndoToast = ""
 		}
-	case core.NoticeChannelNotch:
+	case model.NoticeChannelNotch:
 		switch n.Kind {
-		case core.NoticeClear:
+		case model.NoticeClear:
 			v.NotchStatusHint = ""
-		case core.NoticeOnboardingRequired:
+		case model.NoticeOnboardingRequired:
 			v.NotchStatusHint = n.Text
 			v.NotchState = NotchPresentationState{Kind: NotchCollapsed}
-		case core.NoticeInfoIfEmpty:
+		case model.NoticeInfoIfEmpty:
 			if v.NotchStatusHint == "" {
 				v.NotchStatusHint = n.Text
 			}
 			if v.NotchState.Kind == NotchDropTarget {
 				v.NotchState = NotchPresentationState{Kind: NotchExpanded}
 			}
-		case core.NoticeError:
+		case model.NoticeError:
 			v.NotchStatusHint = n.Text
 			if v.NotchState.Kind == NotchDropTarget {
 				v.NotchState = NotchPresentationState{Kind: NotchExpanded}
@@ -636,12 +637,12 @@ func (v *ViewState) DismissOrganizeToast() {
 }
 
 // AfterIngest 在收容成功后同步选中项、筛选与顶部面板状态。
-func (v *ViewState) AfterIngest(item core.AssetItem, fromNotch bool) {
+func (v *ViewState) AfterIngest(item model.AssetItem, fromNotch bool) {
 	v.SelectedItemID = item.ID
-	if core.IsCollectionItem(item) {
-		v.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+	if model.IsCollectionItem(item) {
+		v.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
 	} else {
-		v.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
+		v.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
 	}
 	if fromNotch {
 		v.IsNotchQuickTextOpen = false
@@ -670,7 +671,7 @@ func (v *ViewState) AfterGroupRemoved(store *core.LibraryStore, removedIDs []str
 		removed[id] = true
 	}
 	if removed[v.SelectedItemID] {
-		groups := core.GroupItems(store.Items())
+		groups := model.GroupItems(store.Items())
 		if len(groups) == 0 {
 			v.SelectedItemID = ""
 		} else {
@@ -691,23 +692,23 @@ func (v *ViewState) AfterGroupRemoved(store *core.LibraryStore, removedIDs []str
 		v.NotchState = NotchPresentationState{Kind: NotchExpanded}
 	}
 	// 若当前在收藏夹某个平台子类下，删空后该平台已无任何组卡，自动退回「收藏夹」全部平台视图
-	if v.SidebarFilter.Kind == core.FilterCollections && strings.TrimSpace(v.SidebarFilter.Platform) != "" {
+	if v.SidebarFilter.Kind == model.FilterCollections && strings.TrimSpace(v.SidebarFilter.Platform) != "" {
 		platform := strings.TrimSpace(v.SidebarFilter.Platform)
 		stillHas := false
-		for _, g := range core.GroupItems(v.Items(store)) {
-			if core.PlatformForGroup(g) == platform {
+		for _, g := range model.GroupItems(v.Items(store)) {
+			if model.PlatformForGroup(g) == platform {
 				stillHas = true
 				break
 			}
 		}
 		if !stillHas {
-			v.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+			v.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
 		}
 	}
 }
 
 // AfterUndo 在撤回成功后恢复选中项。
-func (v *ViewState) AfterUndo(restored core.AssetItem) {
+func (v *ViewState) AfterUndo(restored model.AssetItem) {
 	v.SelectedItemID = restored.ID
 }
 
@@ -740,7 +741,7 @@ func (v *ViewState) SyncSelectionAfterReload(store *core.LibraryStore) {
 
 // AfterRemoveTag 在移除标签后，如果当前按标签筛选的标签已不存在则回到素材库。
 func (v *ViewState) AfterRemoveTag(store *core.LibraryStore, tag string) {
-	if v.SidebarFilter.Kind != core.FilterByTag {
+	if v.SidebarFilter.Kind != model.FilterByTag {
 		return
 	}
 	for _, item := range v.Items(store) {
@@ -748,7 +749,7 @@ func (v *ViewState) AfterRemoveTag(store *core.LibraryStore, tag string) {
 			return
 		}
 	}
-	v.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
+	v.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
 }
 
 // indexOfItem 返回条目在 core 事实列表中的位置；不存在时为 -1。
@@ -769,7 +770,7 @@ func indexOfGroup(store *core.LibraryStore, id string) int {
 	if store == nil || id == "" {
 		return -1
 	}
-	for i, g := range core.GroupItems(store.Items()) {
+	for i, g := range model.GroupItems(store.Items()) {
 		if groupContainsItem(g, id) {
 			return i
 		}
@@ -825,7 +826,7 @@ func (v *ViewState) ApplyAnomalyMode(store *core.LibraryStore, mode PrototypeAno
 		store.IsLibraryDisconnected = false
 		store.OnboardingErrorMessage = ""
 		for _, item := range v.Items(store) {
-			if item.OCR.Kind == core.OCRStatusProcessing {
+			if item.OCR.Kind == model.OCRStatusProcessing {
 				v.SelectedItemID = item.ID
 				break
 			}

@@ -1,4 +1,4 @@
-package core
+package model
 
 import (
 	"regexp"
@@ -330,7 +330,7 @@ func firstSentence(s string) string {
 func truncateDisplayText(s string) string {
 	runes := []rune(s)
 	budget := 42
-	hasCJK := containsCJK(s)
+	hasCJK := ContainsCJK(s)
 	if hasCJK {
 		budget = 26
 	}
@@ -349,14 +349,36 @@ func truncateDisplayText(s string) string {
 	return strings.TrimRight(string(cut), " ") + "…"
 }
 
-// containsCJK 判断字符串是否含中日韩文字（复用 isCJKRune 的既有判定口径）。
-func containsCJK(s string) bool {
+// ContainsCJK 判断字符串是否含中日韩文字（复用 IsCJKRune 的既有判定口径）。
+func ContainsCJK(s string) bool {
 	for _, r := range s {
-		if isCJKRune(r) {
+		if IsCJKRune(r) {
 			return true
 		}
 	}
 	return false
+}
+
+// IsCJKRune 判断是否为中日韩统一表意文字或全角符号区段（字符级切分范围）。
+func IsCJKRune(r rune) bool {
+	switch {
+	case r >= 0x2E80 && r <= 0x2FDF: // CJK 部首补充 / 康熙部首
+		return true
+	case r >= 0x3000 && r <= 0x303F: // CJK 标点
+		return true
+	case r >= 0x3040 && r <= 0x30FF: // 日文假名
+		return true
+	case r >= 0x3400 && r <= 0x4DBF: // CJK 扩展 A
+		return true
+	case r >= 0x4E00 && r <= 0x9FFF: // CJK 基本区
+		return true
+	case r >= 0xF900 && r <= 0xFAFF: // CJK 兼容表意
+		return true
+	case r >= 0xFF00 && r <= 0xFFEF: // 全角形式
+		return true
+	default:
+		return false
+	}
 }
 
 // titleFromText 把一段候选正文清洗、断句、截断成可用标题；清洗后无有效内容时返回空串，
@@ -503,9 +525,9 @@ func postContentFromSyncItem(item ExternalSyncItem, altText string) ExternalPost
 	return content
 }
 
-// generatedXPostTitle 尝试从一条待入库的 X 帖子同步条目生成摘要标题；
+// GeneratedXPostTitle 尝试从一条待入库的 X 帖子同步条目生成摘要标题；
 // 正文、引用正文、alt 文本都为空（提炼不出任何有意义内容）时返回空串，调用方应退回既有默认命名。
-func generatedXPostTitle(item ExternalSyncItem, altText string) string {
+func GeneratedXPostTitle(item ExternalSyncItem, altText string) string {
 	content := postContentFromSyncItem(item, altText)
 	if content.Text == "" && content.QuotedText == "" && content.AltText == "" {
 		return ""

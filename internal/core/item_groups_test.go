@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,13 +12,13 @@ import (
 
 // syncXTweetImages 用真实 X 书签同步链路把一条推文的 count 张图落到测试库，
 // 返回 external_id → 条目（用于断言聚合、编辑与删除撤回的真实数据）。
-func syncXTweetImages(t *testing.T, store *LibraryStore, tweetID string, count int) map[string]AssetItem {
+func syncXTweetImages(t *testing.T, store *LibraryStore, tweetID string, count int) map[string]model.AssetItem {
 	t.Helper()
 	png := smallPNG(t)
-	items := make([]ExternalSyncItem, 0, count)
+	items := make([]model.ExternalSyncItem, 0, count)
 	for i := 0; i < count; i++ {
 		filename := fmt.Sprintf("X-demo-%s-%d.png", tweetID, i+1)
-		items = append(items, ExternalSyncItem{
+		items = append(items, model.ExternalSyncItem{
 			ExternalID:   fmt.Sprintf("%s#%d", tweetID, i),
 			TweetID:      tweetID,
 			Kind:         "image",
@@ -28,20 +29,20 @@ func syncXTweetImages(t *testing.T, store *LibraryStore, tweetID string, count i
 			AuthorName:   "Demo",
 			MediaIndex:   intPtr(i),
 			MediaTotal:   count,
-			Image: &ExternalImageInput{
+			Image: &model.ExternalImageInput{
 				URL:      fmt.Sprintf("https://pbs.twimg.com/media/%s-%d.png", tweetID, i),
 				FileName: filename,
 				Bytes:    png,
 			},
 		})
 	}
-	report, err := store.SyncExternalXBookmarks(ExternalSyncBatch{
-		Source: ExternalSourceXBookmark, FolderName: "设计", Tags: []string{"x-bookmark"}, Items: items,
+	report, err := store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark, FolderName: "设计", Tags: []string{"x-bookmark"}, Items: items,
 	})
 	if err != nil || report.Inserted != count || report.Failed != 0 {
 		t.Fatalf("X 图片同步失败: report=%+v err=%v", report, err)
 	}
-	out := make(map[string]AssetItem, count)
+	out := make(map[string]model.AssetItem, count)
 	for _, item := range store.Items() {
 		if strings.HasPrefix(item.ExternalID, tweetID+"#") {
 			out[item.ExternalID] = item
@@ -70,7 +71,7 @@ func reopenTestLibrary(t *testing.T, store *LibraryStore) *LibraryStore {
 }
 
 // libraryFilePath 返回条目在库内的绝对路径。
-func libraryFilePath(t *testing.T, store *LibraryStore, item AssetItem) string {
+func libraryFilePath(t *testing.T, store *LibraryStore, item model.AssetItem) string {
 	t.Helper()
 	if store.CurrentLocation == nil || item.RelativePath == "" {
 		t.Fatalf("条目缺少库内相对路径: %+v", item)
@@ -85,7 +86,7 @@ func TestGroupItemsCollapsesMultiImageTweet(t *testing.T) {
 
 	for i := 0; i < 4; i++ {
 		item := images[fmt.Sprintf("4101#%d", i)]
-		if item.ExternalSource != ExternalSourceXBookmark {
+		if item.ExternalSource != model.ExternalSourceXBookmark {
 			t.Fatalf("第 %d 张外部来源未回填: %+v", i, item)
 		}
 		if item.MediaIndex != i {
@@ -94,12 +95,12 @@ func TestGroupItemsCollapsesMultiImageTweet(t *testing.T) {
 		if item.HasExternalVideo {
 			t.Fatalf("纯图片推文不应带视频信息: %+v", item)
 		}
-		if key := GroupKeyForItem(item); key != "x:4101" {
+		if key := model.GroupKeyForItem(item); key != "x:4101" {
 			t.Fatalf("第 %d 张分组键错误: %q", i, key)
 		}
 	}
 
-	groups := GroupItems(store.Items())
+	groups := model.GroupItems(store.Items())
 	if len(groups) != 1 {
 		t.Fatalf("4 张图应聚合成 1 组，实际 %d", len(groups))
 	}
@@ -138,7 +139,7 @@ func TestGroupKeyCollapsesSameTweetCollects(t *testing.T) {
 	store := newTestLibraryStore(t)
 	images := syncXTweetImages(t, store, "4102", 1)
 
-	clipLink, err := store.IngestExternalClip(ExternalClipInput{
+	clipLink, err := store.IngestExternalClip(model.ExternalClipInput{
 		Kind:      "link",
 		URL:       "https://pbs.twimg.com/media/clip-link.png",
 		SourceURL: "https://twitter.com/demo/status/4102/photo/2?s=20&t=abc",
@@ -147,7 +148,7 @@ func TestGroupKeyCollapsesSameTweetCollects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("右键收集链接失败: %v", err)
 	}
-	clipImage, err := store.IngestExternalClip(ExternalClipInput{
+	clipImage, err := store.IngestExternalClip(model.ExternalClipInput{
 		Kind:       "image",
 		URL:        "https://pbs.twimg.com/media/clip-image.png",
 		SourceURL:  "https://x.com/demo/status/4102?ref=bookmark#m",
@@ -159,14 +160,14 @@ func TestGroupKeyCollapsesSameTweetCollects(t *testing.T) {
 		t.Fatalf("右键收集图片失败: %v", err)
 	}
 
-	if key := GroupKeyForItem(clipLink); key != "x:4102" {
+	if key := model.GroupKeyForItem(clipLink); key != "x:4102" {
 		t.Fatalf("右键链接应归入同组: %q", key)
 	}
-	if key := GroupKeyForItem(clipImage); key != "x:4102" {
+	if key := model.GroupKeyForItem(clipImage); key != "x:4102" {
 		t.Fatalf("右键图片应归入同组: %q", key)
 	}
 
-	groups := GroupItems(store.Items())
+	groups := model.GroupItems(store.Items())
 	if len(groups) != 1 || groups[0].Key != "x:4102" {
 		t.Fatalf("同一推文应聚合为 1 组，实际 %+v", groups)
 	}
@@ -177,7 +178,7 @@ func TestGroupKeyCollapsesSameTweetCollects(t *testing.T) {
 		t.Fatalf("封面应优先取序号最小的图片: %q", groups[0].Cover.ExternalID)
 	}
 	// 图片排在链接之前
-	if groups[0].Members[len(groups[0].Members)-1].Kind != AssetKindLink {
+	if groups[0].Members[len(groups[0].Members)-1].Kind != model.AssetKindLink {
 		t.Fatalf("链接应排在图片之后: %+v", groups[0].Members)
 	}
 	if ids := store.GroupMemberIDs(clipLink.ID); len(ids) != 3 || ids[0] != images["4102#0"].ID {
@@ -189,22 +190,22 @@ func TestGroupKeyCollapsesSameTweetCollects(t *testing.T) {
 func TestGroupKeyIgnoresNonStatusURL(t *testing.T) {
 	cases := []struct {
 		name string
-		item AssetItem
+		item model.AssetItem
 		want string
 	}{
-		{name: "普通网页", item: AssetItem{ID: "a-1", SourceURL: "https://example.com/articles/1"}, want: ""},
-		{name: "非 status 的 X 主页", item: AssetItem{ID: "a-2", SourceURL: "https://x.com/demo"}, want: ""},
-		{name: "博客 status 路径", item: AssetItem{ID: "a-3", SourceURL: "https://example.com/demo/status/123"}, want: ""},
-		{name: "书签卡无数字 ID", item: AssetItem{ID: "a-4", ExternalSource: ExternalSourceXBookmark, ExternalID: "abc#1"}, want: ""},
-		{name: "书签卡纯数字 ID", item: AssetItem{ID: "a-5", ExternalSource: ExternalSourceXBookmark, ExternalID: "77#1"}, want: "x:77"},
-		{name: "browser_clip 不按 external_id 分组", item: AssetItem{ID: "a-6", ExternalSource: ExternalSourceBrowserClip, ExternalID: "88#0"}, want: ""},
-		{name: "photo 后缀", item: AssetItem{ID: "a-7", SourceURL: "https://x.com/demo/status/99/photo/3"}, want: "x:99"},
-		{name: "twitter 域名带参数", item: AssetItem{ID: "a-8", SourceURL: "https://twitter.com/demo/status/100?ref=bookmark"}, want: "x:100"},
-		{name: "mobile 域名带片段", item: AssetItem{ID: "a-9", SourceURL: "https://mobile.x.com/demo/status/101#m"}, want: "x:101"},
-		{name: "推文 ID 紧跟字母非有效 status URL", item: AssetItem{ID: "a-10", SourceURL: "https://x.com/demo/status/12a"}, want: ""},
+		{name: "普通网页", item: model.AssetItem{ID: "a-1", SourceURL: "https://example.com/articles/1"}, want: ""},
+		{name: "非 status 的 X 主页", item: model.AssetItem{ID: "a-2", SourceURL: "https://x.com/demo"}, want: ""},
+		{name: "博客 status 路径", item: model.AssetItem{ID: "a-3", SourceURL: "https://example.com/demo/status/123"}, want: ""},
+		{name: "书签卡无数字 ID", item: model.AssetItem{ID: "a-4", ExternalSource: model.ExternalSourceXBookmark, ExternalID: "abc#1"}, want: ""},
+		{name: "书签卡纯数字 ID", item: model.AssetItem{ID: "a-5", ExternalSource: model.ExternalSourceXBookmark, ExternalID: "77#1"}, want: "x:77"},
+		{name: "browser_clip 不按 external_id 分组", item: model.AssetItem{ID: "a-6", ExternalSource: model.ExternalSourceBrowserClip, ExternalID: "88#0"}, want: ""},
+		{name: "photo 后缀", item: model.AssetItem{ID: "a-7", SourceURL: "https://x.com/demo/status/99/photo/3"}, want: "x:99"},
+		{name: "twitter 域名带参数", item: model.AssetItem{ID: "a-8", SourceURL: "https://twitter.com/demo/status/100?ref=bookmark"}, want: "x:100"},
+		{name: "mobile 域名带片段", item: model.AssetItem{ID: "a-9", SourceURL: "https://mobile.x.com/demo/status/101#m"}, want: "x:101"},
+		{name: "推文 ID 紧跟字母非有效 status URL", item: model.AssetItem{ID: "a-10", SourceURL: "https://x.com/demo/status/12a"}, want: ""},
 	}
 	for _, tc := range cases {
-		if got := GroupKeyForItem(tc.item); got != tc.want {
+		if got := model.GroupKeyForItem(tc.item); got != tc.want {
 			t.Fatalf("%s 分组键错误: got %q want %q", tc.name, got, tc.want)
 		}
 	}
@@ -215,7 +216,7 @@ func TestGroupKeyIgnoresNonStatusURL(t *testing.T) {
 	if link == nil {
 		t.Fatal("链接入库失败")
 	}
-	groups := GroupItems(store.Items())
+	groups := model.GroupItems(store.Items())
 	if len(groups) != 1 || groups[0].Key != link.ID || len(groups[0].Members) != 1 {
 		t.Fatalf("非 X 帖子不应分组: %+v", groups)
 	}
@@ -233,20 +234,20 @@ func TestExternalMediaFactsPersistAfterReopen(t *testing.T) {
 	store := newTestLibraryStore(t)
 	images := syncXTweetImages(t, store, "4200", 3)
 
-	videoReport, err := store.SyncExternalXBookmarks(ExternalSyncBatch{
-		Source: ExternalSourceXBookmark, Tags: []string{"x-bookmark"},
-		Items: []ExternalSyncItem{{
+	videoReport, err := store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark, Tags: []string{"x-bookmark"},
+		Items: []model.ExternalSyncItem{{
 			ExternalID: "4201#0", TweetID: "4201", Kind: "link", Name: "X-demo-4201",
 			Note: "视频推文备注", URL: "https://x.com/demo/status/4201",
 			AuthorHandle: "demo", AuthorName: "Demo",
 			MediaType: "video", PosterURL: "https://pbs.twimg.com/poster.jpg", VideoURL: "https://video.twimg.com/a.mp4",
-			MediaItems: []ExternalMediaItem{{Type: "video", PosterURL: "https://pbs.twimg.com/poster.jpg", VideoURL: "https://video.twimg.com/a.mp4"}},
+			MediaItems: []model.ExternalMediaItem{{Type: "video", PosterURL: "https://pbs.twimg.com/poster.jpg", VideoURL: "https://video.twimg.com/a.mp4"}},
 		}},
 	})
 	if err != nil || videoReport.Inserted != 1 {
 		t.Fatalf("视频推文同步失败: %+v err=%v", videoReport, err)
 	}
-	var videoItem AssetItem
+	var videoItem model.AssetItem
 	for _, item := range store.Items() {
 		if item.ExternalID == "4201#0" {
 			videoItem = item
@@ -286,7 +287,7 @@ func TestExternalMediaFactsPersistAfterReopen(t *testing.T) {
 		t.Fatalf("重开后视频卡事实字段不一致: %+v", gotVideo)
 	}
 
-	groups := GroupItems(reopened.Items())
+	groups := model.GroupItems(reopened.Items())
 	if len(groups) != 2 {
 		t.Fatalf("重开后应仍是 2 组，实际 %d", len(groups))
 	}
@@ -332,10 +333,10 @@ func TestGroupEditsSyncAllMembersAndPersist(t *testing.T) {
 		}
 	}
 	// FTS 同步：搜索整组标签与备注都能命中全部 3 条
-	if hits := store.FilterItems(ItemQuery{Text: "整组标签"}); len(hits) != 3 {
+	if hits := store.FilterItems(model.ItemQuery{Text: "整组标签"}); len(hits) != 3 {
 		t.Fatalf("整组标签未进入全部成员的 FTS: %d", len(hits))
 	}
-	if hits := store.FilterItems(ItemQuery{Text: "三张图共用"}); len(hits) != 3 {
+	if hits := store.FilterItems(model.ItemQuery{Text: "三张图共用"}); len(hits) != 3 {
 		t.Fatalf("整组备注未进入全部成员的 FTS: %d", len(hits))
 	}
 
@@ -369,7 +370,7 @@ func TestDeleteItemGroupTrashesAllAndSingleUndoRestores(t *testing.T) {
 	store.AddTagToGroup(coverID, "整组")
 	store.UpdateGroupNote(coverID, "整组备注")
 	for externalID, item := range images {
-		if err := store.SetItemOCR(item.ID, OCRStatus{Kind: OCRStatusReady, Text: "图注 " + externalID}); err != nil {
+		if err := store.SetItemOCR(item.ID, model.OCRStatus{Kind: model.OCRStatusReady, Text: "图注 " + externalID}); err != nil {
 			t.Fatalf("写入 OCR 失败: %v", err)
 		}
 	}
@@ -428,7 +429,7 @@ func TestDeleteItemGroupTrashesAllAndSingleUndoRestores(t *testing.T) {
 		if item.Note != "整组备注" {
 			t.Fatalf("%s 备注未恢复: %q", item.ExternalID, item.Note)
 		}
-		if item.OCR.Kind != OCRStatusReady || item.OCR.Text != "图注 "+item.ExternalID {
+		if item.OCR.Kind != model.OCRStatusReady || item.OCR.Text != "图注 "+item.ExternalID {
 			t.Fatalf("%s OCR 未恢复: %+v", item.ExternalID, item.OCR)
 		}
 		dbID := parseDBID(item.ID)
@@ -442,7 +443,7 @@ func TestDeleteItemGroupTrashesAllAndSingleUndoRestores(t *testing.T) {
 			t.Fatalf("%s FTS 行未重建", item.ExternalID)
 		}
 	}
-	if hits := store.FilterItems(ItemQuery{Text: "图注"}); len(hits) != 4 {
+	if hits := store.FilterItems(model.ItemQuery{Text: "图注"}); len(hits) != 4 {
 		t.Fatalf("整组撤回后 OCR 正文未全部进入 FTS: %d", len(hits))
 	}
 	if entries, err := os.ReadDir(trashRoot); err != nil || len(entries) != 0 {
@@ -450,7 +451,7 @@ func TestDeleteItemGroupTrashesAllAndSingleUndoRestores(t *testing.T) {
 	}
 
 	// 整组恢复后仍是一个 4 成员组卡
-	groups := GroupItems(store.Items())
+	groups := model.GroupItems(store.Items())
 	if len(groups) != 1 || len(groups[0].Members) != 4 || groups[0].Cover.ExternalID != "4400#0" {
 		t.Fatalf("整组撤回后组卡结构不对: %+v", groups)
 	}
@@ -525,7 +526,7 @@ func TestDeleteItemGroupWithInPlaceMemberNeedsConfirmThenUndo(t *testing.T) {
 	if entries, err := os.ReadDir(tempTrashRoot(t, store)); err != nil || len(entries) != 0 {
 		t.Fatalf("整组撤回后废纸篓应清空: %v err=%v", entries, err)
 	}
-	if groups := GroupItems(store.Items()); len(groups) != 1 || len(groups[0].Members) != 2 {
+	if groups := model.GroupItems(store.Items()); len(groups) != 1 || len(groups[0].Members) != 2 {
 		t.Fatalf("整组撤回后组卡结构不对: %+v", groups)
 	}
 }

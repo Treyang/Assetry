@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -78,7 +79,7 @@ func Test012FeedAndInspectorRenderAISummaryRuleOutputsAndActions(t *testing.T) {
 	}
 
 	// 入库一条收藏夹帖子
-	item, err := ctrl.store.IngestExternalClip(core.ExternalClipInput{
+	item, err := ctrl.store.IngestExternalClip(model.ExternalClipInput{
 		Kind:      "link",
 		URL:       "https://zhuanlan.zhihu.com/p/9001",
 		SourceURL: "https://zhuanlan.zhihu.com/p/9001",
@@ -122,7 +123,7 @@ func Test012FeedAndInspectorRenderAISummaryRuleOutputsAndActions(t *testing.T) {
 
 	mainCh := make(chan func(), 16)
 	ctrl.aiSummaryDispatch = func(fn func()) { mainCh <- fn }
-	ctrl.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+	ctrl.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
 	ctrl.view.SelectedItemID = item.ID
 	ctrl.view.IsInspectorVisible = true
 

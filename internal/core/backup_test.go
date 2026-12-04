@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -45,7 +46,7 @@ func TestPersistenceRoundtripAcrossCloseAndReopen(t *testing.T) {
 	if len(img) != 1 {
 		t.Fatalf("图片入库失败: %v", img)
 	}
-	if img[0].OCR.Kind != OCRStatusPending {
+	if img[0].OCR.Kind != model.OCRStatusPending {
 		t.Fatalf("新入库图片 OCR 应为 pending: got %s", img[0].OCR.Kind)
 	}
 	if _, err := os.Stat(filepath.Join(root, "files", "海报.png")); err != nil {
@@ -57,7 +58,7 @@ func TestPersistenceRoundtripAcrossCloseAndReopen(t *testing.T) {
 
 	// 笔记（文本片段）
 	note := store.IngestTextOrURL("分布式锁选型笔记：etcd 与 Redis 红锁对比", false)
-	if note == nil || note.Kind != AssetKindNote {
+	if note == nil || note.Kind != model.AssetKindNote {
 		t.Fatalf("文本片段应识别为 note: %+v", note)
 	}
 	store.UpdateNote(note.ID, "编辑后的备注：Redlock 论战要点")
@@ -67,19 +68,19 @@ func TestPersistenceRoundtripAcrossCloseAndReopen(t *testing.T) {
 
 	// 链接
 	link := store.IngestTextOrURL("https://go.dev/doc", false)
-	if link == nil || link.Kind != AssetKindLink {
+	if link == nil || link.Kind != model.AssetKindLink {
 		t.Fatalf("链接应识别为 link: %+v", link)
 	}
 
 	// 重复收容同一个链接与同一时刻多条笔记：验证 rel_path 为 NULL 不触发唯一索引冲突
 	dupLink := store.IngestTextOrURL("https://go.dev/doc", false)
-	if dupLink == nil || dupLink.Kind != AssetKindLink {
+	if dupLink == nil || dupLink.Kind != model.AssetKindLink {
 		t.Fatalf("重复链接收容不应因唯一索引失败: %+v", dupLink)
 	}
 	store.DeleteItem(dupLink.ID)
 	store.deleteUndoStack = nil
 	// 写 OCR 结果（模拟 Helper 完成）
-	if err := store.SetItemOCR(imgID, OCRStatus{Kind: OCRStatusReady, Text: "海报主标题文字"}); err != nil {
+	if err := store.SetItemOCR(imgID, model.OCRStatus{Kind: model.OCRStatusReady, Text: "海报主标题文字"}); err != nil {
 		t.Fatalf("写入 OCR 失败: %v", err)
 	}
 
@@ -96,7 +97,7 @@ func TestPersistenceRoundtripAcrossCloseAndReopen(t *testing.T) {
 		t.Fatalf("重开后条目数不对: got %d want 3", got)
 	}
 
-	var imgItem, noteItem, linkItem *AssetItem
+	var imgItem, noteItem, linkItem *model.AssetItem
 	for _, it := range store2.Items() {
 		switch it.ID {
 		case imgID:
@@ -114,19 +115,19 @@ func TestPersistenceRoundtripAcrossCloseAndReopen(t *testing.T) {
 		t.Fatalf("重开后 ID 未完整恢复: img=%v note=%v link=%v", imgItem, noteItem, linkItem)
 	}
 
-	if imgItem.OCR.Kind != OCRStatusReady || imgItem.OCR.Text != "海报主标题文字" {
+	if imgItem.OCR.Kind != model.OCRStatusReady || imgItem.OCR.Text != "海报主标题文字" {
 		t.Fatalf("OCR 状态与正文未恢复: %+v", imgItem.OCR)
 	}
 	if len(imgItem.Tags) != 2 || !containsTag(imgItem.Tags, "设计") || !containsTag(imgItem.Tags, "排版") {
 		t.Fatalf("标签未恢复: %v", imgItem.Tags)
 	}
-	if noteItem.Kind != AssetKindNote || noteItem.Note != "编辑后的备注：Redlock 论战要点" {
+	if noteItem.Kind != model.AssetKindNote || noteItem.Note != "编辑后的备注：Redlock 论战要点" {
 		t.Fatalf("笔记备注未恢复: kind=%s note=%q", noteItem.Kind, noteItem.Note)
 	}
 	if noteItem.BodyRuneCount != 19 {
 		t.Fatalf("编辑笔记后的正文字数在重开前后应一致为 19 字: got %d", noteItem.BodyRuneCount)
 	}
-	if linkItem.Kind != AssetKindLink || linkItem.SourceURL != "https://go.dev/doc" {
+	if linkItem.Kind != model.AssetKindLink || linkItem.SourceURL != "https://go.dev/doc" {
 		t.Fatalf("链接未恢复: %+v", linkItem)
 	}
 	if imgItem.LocalFilePath == "" {
@@ -550,7 +551,7 @@ func TestReadOnlyLibraryBlocksAllWrites(t *testing.T) {
 	}
 }
 
-func findItemByID(store *LibraryStore, id string) *AssetItem {
+func findItemByID(store *LibraryStore, id string) *model.AssetItem {
 	for _, it := range store.Items() {
 		if it.ID == id {
 			cp := it
@@ -583,24 +584,24 @@ func TestLinkNoteDoNotCreateFiles(t *testing.T) {
 
 // TestAssetKindCoverage 验证全部类型判定与展示名。
 func TestAssetKindCoverage(t *testing.T) {
-	cases := map[string]AssetKind{
-		".png": AssetKindImage, ".mp4": AssetKindVideo, ".mp3": AssetKindAudio,
-		".pdf": AssetKindPDF, ".docx": AssetKindDoc, ".go": AssetKindCode,
-		".txt": AssetKindText, ".html": AssetKindWeb, ".zip": AssetKindArchive,
-		".unknown": AssetKindOther,
+	cases := map[string]model.AssetKind{
+		".png": model.AssetKindImage, ".mp4": model.AssetKindVideo, ".mp3": model.AssetKindAudio,
+		".pdf": model.AssetKindPDF, ".docx": model.AssetKindDoc, ".go": model.AssetKindCode,
+		".txt": model.AssetKindText, ".html": model.AssetKindWeb, ".zip": model.AssetKindArchive,
+		".unknown": model.AssetKindOther,
 	}
 	for ext, want := range cases {
-		if got := AssetKindFromFileExt(ext); got != want {
+		if got := model.AssetKindFromFileExt(ext); got != want {
 			t.Fatalf("类型判定错误 %s: got %s want %s", ext, got, want)
 		}
 	}
-	for _, kind := range AllAssetKinds() {
+	for _, kind := range model.AllAssetKinds() {
 		if kind.DisplayName() == "" || kind.ShortLabel() == "" {
 			t.Fatalf("类型 %s 缺少中文展示名", kind)
 		}
 	}
 	// OCR 状态覆盖
-	for _, st := range []OCRStatusKind{OCRStatusPending, OCRStatusProcessing, OCRStatusReady, OCRStatusNoText, OCRStatusFailed, OCRStatusNotApplicable} {
+	for _, st := range []model.OCRStatusKind{model.OCRStatusPending, model.OCRStatusProcessing, model.OCRStatusReady, model.OCRStatusNoText, model.OCRStatusFailed, model.OCRStatusNotApplicable} {
 		if st == "" {
 			t.Fatalf("OCR 状态 %s 为空", st)
 		}
@@ -625,7 +626,7 @@ func TestNewImageOcrIsPendingNotFakeReady(t *testing.T) {
 	if len(created) != 1 {
 		t.Fatal("图片入库失败")
 	}
-	if created[0].OCR.Kind != OCRStatusPending {
+	if created[0].OCR.Kind != model.OCRStatusPending {
 		t.Fatalf("新图 OCR 应为 pending: %s", created[0].OCR.Kind)
 	}
 	if created[0].OCR.Text != "" {

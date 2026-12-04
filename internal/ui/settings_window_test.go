@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -565,9 +566,9 @@ func TestResolveTrialTargetItemCachedAndNotchBoundsAndReviewRegressions(t *testi
 			t.Fatalf("入库第 %d 条素材失败", i)
 		}
 	}
-	if _, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
-		Source: core.ExternalSourceXBookmark,
-		Items: []core.ExternalSyncItem{{
+	if _, err := ctrl.store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{{
 			ExternalID:   "77701",
 			TweetID:      "77701",
 			Kind:         "note",

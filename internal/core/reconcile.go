@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -44,7 +45,7 @@ type diskFileStat struct {
 // reconcileRow 是对账需要的一条数据库记录快照。
 type reconcileRow struct {
 	id      int64
-	kind    AssetKind
+	kind    model.AssetKind
 	storage string
 	relPath string
 	name    string
@@ -73,7 +74,7 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 		s.rotateIngestRuntime()
 		s.IsLibraryDisconnected = true
 		s.DisconnectedPathText = loc.RootPath
-		s.notifyMain(NoticeInfo, fmt.Sprintf("库目录「%s」不可达，已进入库离线只读态（记录原样保留，不标记缺失）", loc.DisplayName()))
+		s.notifyMain(model.NoticeInfo, fmt.Sprintf("库目录「%s」不可达，已进入库离线只读态（记录原样保留，不标记缺失）", loc.DisplayName()))
 		return ReconcileResult{}, errLibraryOffline
 	}
 	// 关键守卫：数据库连接未建立时不得提前清除离线标志（否则启动失联后在库根短暂可达、
@@ -94,7 +95,7 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 	disks, err := scanLibraryFiles(loc)
 	if err != nil {
 		msg := fmt.Errorf("库扫描未完成，本次对账已中止（库内记录未做任何改动）: %w", err)
-		s.notifyMain(NoticeError, msg.Error())
+		s.notifyMain(model.NoticeError, msg.Error())
 		return result, msg
 	}
 
@@ -263,7 +264,7 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 		s.reloadAfterReconcile()
 	}
 	if wasDisconnected {
-		s.notifyMain(NoticeInfo, "库目录已恢复可达，已完成一次对账")
+		s.notifyMain(model.NoticeInfo, "库目录已恢复可达，已完成一次对账")
 	}
 	return result, nil
 }
@@ -362,18 +363,18 @@ func rowContentChanged(row reconcileRow, disk diskFileStat) bool {
 }
 
 // ocrStatusForFileKind 返回文件类条目重排 OCR 时的目标状态：图片 pending，其余类型不参与识别。
-func ocrStatusForFileKind(kind AssetKind) OCRStatusKind {
-	if kind == AssetKindImage {
-		return OCRStatusPending
+func ocrStatusForFileKind(kind model.AssetKind) model.OCRStatusKind {
+	if kind == model.AssetKindImage {
+		return model.OCRStatusPending
 	}
-	return OCRStatusNotApplicable
+	return model.OCRStatusNotApplicable
 }
 
 // reconcileSyncStat 刷新条目的 stat 字段并清除缺失标记，同时把 OCR/缩略图重排为 pending。
 // body 必须由调用方先读好（读取失败要在写库前就中止），这里绝不自己吞掉读取错误写空正文。
 func (s *LibraryStore) reconcileSyncStat(ctx context.Context, ds *dbStore, row reconcileRow, disk diskFileStat, body string, nowMs int64) error {
 	ocrKind := ocrStatusForFileKind(row.kind)
-	fts, err := ds.reconcileFTSStatements(ctx, row, row.name, body, OCRStatus{Kind: ocrKind})
+	fts, err := ds.reconcileFTSStatements(ctx, row, row.name, body, model.OCRStatus{Kind: ocrKind})
 	if err != nil {
 		return err
 	}
@@ -381,7 +382,7 @@ func (s *LibraryStore) reconcileSyncStat(ctx context.Context, ds *dbStore, row r
 		{SQL: `UPDATE items SET missing = 0, size = ?, mtime = ?, inode = ?, updated_at = ? WHERE id = ?`,
 			Args: []any{disk.size, disk.mtime, int64(disk.inode), nowMs, row.id}},
 		{SQL: `UPDATE items SET ocr_status = ?, ocr_error = NULL, ocr_attempts = 0, thumb_status = ?, body = ? WHERE id = ?`,
-			Args: []any{string(ocrKind), string(OCRStatusPending), nullableString(body), row.id}},
+			Args: []any{string(ocrKind), string(model.OCRStatusPending), nullableString(body), row.id}},
 		// 重排 OCR：旧正文先清空，避免搜索继续命中已过期的识别文字
 		{SQL: `DELETE FROM ocr_text WHERE item_id = ?`, Args: []any{row.id}},
 	}, fts...)
@@ -395,7 +396,7 @@ func (s *LibraryStore) reconcileSyncStat(ctx context.Context, ds *dbStore, row r
 func (s *LibraryStore) reloadAfterReconcile() {
 	items, err := s.loadItems()
 	if err != nil {
-		s.notifyMain(NoticeError, fmt.Sprintf("对账后重新读取条目失败：%v", err))
+		s.notifyMain(model.NoticeError, fmt.Sprintf("对账后重新读取条目失败：%v", err))
 		return
 	}
 	s.baseItems = items
@@ -413,7 +414,7 @@ func (s *LibraryStore) reconcileInsertItem(disk diskFileStat) error {
 	if title == "" {
 		title = base
 	}
-	kind := AssetKindFromFileExt(ext)
+	kind := model.AssetKindFromFileExt(ext)
 
 	// 正文读不到时绝不建条目：宁可这次不登记，也不留一条永远搜不到内容的记录
 	body, err := readBodyForKind(kind, disk.absPath)
@@ -479,7 +480,7 @@ ORDER BY id ASC`)
 		row := reconcileRow{}
 		row.id, _ = raw[0].(int64)
 		if kind, ok := raw[1].(string); ok {
-			row.kind = AssetKind(kind)
+			row.kind = model.AssetKind(kind)
 		}
 		row.storage, _ = raw[2].(string)
 		row.relPath, _ = raw[3].(string)
@@ -548,7 +549,7 @@ func (d *dbStore) reconcileRenameItem(ctx context.Context, row reconcileRow, dis
 }
 
 // reconcileFTSStatements 重建条目的 FTS 行（文件名/备注/标签/URL + OCR 正文 + 可选新正文）。
-func (d *dbStore) reconcileFTSStatements(ctx context.Context, row reconcileRow, title, body string, ocr OCRStatus) ([]sqlite.Statement, error) {
+func (d *dbStore) reconcileFTSStatements(ctx context.Context, row reconcileRow, title, body string, ocr model.OCRStatus) ([]sqlite.Statement, error) {
 	note, url, err := d.reconcileItemNoteAndURL(ctx, row.id)
 	if err != nil {
 		return nil, err
@@ -557,7 +558,7 @@ func (d *dbStore) reconcileFTSStatements(ctx context.Context, row reconcileRow, 
 	if err != nil {
 		return nil, err
 	}
-	item := AssetItem{
+	item := model.AssetItem{
 		ID:        dbItemID(row.id),
 		Kind:      row.kind,
 		Title:     title,
@@ -610,19 +611,19 @@ func (d *dbStore) reconcileItemTags(ctx context.Context, id int64) ([]string, er
 }
 
 // reconcileOCRState 读取条目的 OCR 状态与已落库正文（改名重建 FTS 时保持识别结果不变）。
-func (d *dbStore) reconcileOCRState(ctx context.Context, id int64) (OCRStatus, error) {
+func (d *dbStore) reconcileOCRState(ctx context.Context, id int64) (model.OCRStatus, error) {
 	rows, err := d.db.Query(ctx, `SELECT ocr_status, IFNULL((SELECT text FROM ocr_text WHERE item_id = items.id), '') FROM items WHERE id = ?`, id)
 	if err != nil {
-		return OCRStatus{}, fmt.Errorf("读取条目 OCR 状态失败: %w", err)
+		return model.OCRStatus{}, fmt.Errorf("读取条目 OCR 状态失败: %w", err)
 	}
 	if len(rows.Values) == 0 {
-		return OCRStatus{}, nil
+		return model.OCRStatus{}, nil
 	}
 	row := rows.Values[0]
-	status := OCRStatus{}
+	status := model.OCRStatus{}
 	if len(row) > 0 {
 		if kind, ok := row[0].(string); ok {
-			status.Kind = OCRStatusKind(kind)
+			status.Kind = model.OCRStatusKind(kind)
 		}
 	}
 	if len(row) > 1 {

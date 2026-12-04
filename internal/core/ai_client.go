@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -576,7 +577,7 @@ func buildAISummaryUserPrompt(in AISummaryInput, maxFieldRunes int) string {
 	}
 	var b strings.Builder
 	platformName := "本地素材"
-	if spec, ok := PlatformInfo(in.Platform); ok {
+	if spec, ok := model.PlatformInfo(in.Platform); ok {
 		platformName = spec.DisplayName
 	} else if strings.TrimSpace(in.Platform) != "" {
 		platformName = strings.TrimSpace(in.Platform)
@@ -625,7 +626,7 @@ func buildAISummaryUserPrompt(in AISummaryInput, maxFieldRunes int) string {
 func buildAITitleUserPrompt(in AISummaryInput) string {
 	var b strings.Builder
 	platformName := "社交媒体"
-	if spec, ok := PlatformInfo(in.Platform); ok {
+	if spec, ok := model.PlatformInfo(in.Platform); ok {
 		platformName = spec.DisplayName
 	}
 	b.WriteString("平台：" + platformName + "\n")
@@ -706,7 +707,7 @@ func sanitizeAITitle(raw string) string {
 	if title == "" {
 		return ""
 	}
-	if containsCJK(title) {
+	if model.ContainsCJK(title) {
 		if runes := []rune(title); len(runes) > aiTitleMaxCJKRunes {
 			title = strings.TrimRight(string(runes[:aiTitleMaxCJKRunes]), " ,，。；;") + "…"
 		}
@@ -739,7 +740,7 @@ func sanitizeAISummaryTitle(raw string) string {
 	if title == "" {
 		return ""
 	}
-	if containsCJK(title) {
+	if model.ContainsCJK(title) {
 		if runes := []rune(title); len(runes) > 32 {
 			title = strings.TrimRight(string(runes[:32]), " ,，。；;") + "…"
 		}

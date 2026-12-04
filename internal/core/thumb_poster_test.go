@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"assetry/internal/core/ocrhelper"
 	"bytes"
 	"context"
@@ -60,11 +61,11 @@ func (r *posterFetchRecorder) lastCall(t *testing.T) posterFetchCall {
 }
 
 // syncVideoTweetForTest 真实同步一条视频帖（kind=link，带 poster_url），返回刚落库的条目。
-func syncVideoTweetForTest(t *testing.T, store *LibraryStore, tweetID, posterURL string) AssetItem {
+func syncVideoTweetForTest(t *testing.T, store *LibraryStore, tweetID, posterURL string) model.AssetItem {
 	t.Helper()
-	report, err := store.SyncExternalXBookmarks(ExternalSyncBatch{
-		Source: ExternalSourceXBookmark,
-		Items: []ExternalSyncItem{{
+	report, err := store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{{
 			ExternalID: tweetID + "#0",
 			TweetID:    tweetID,
 			Kind:       "link",
@@ -75,7 +76,7 @@ func syncVideoTweetForTest(t *testing.T, store *LibraryStore, tweetID, posterURL
 			MediaType:  "video",
 			PosterURL:  posterURL,
 			VideoURL:   "https://video.twimg.com/a.mp4",
-			MediaItems: []ExternalMediaItem{{Type: "video", PosterURL: posterURL, VideoURL: "https://video.twimg.com/a.mp4"}},
+			MediaItems: []model.ExternalMediaItem{{Type: "video", PosterURL: posterURL, VideoURL: "https://video.twimg.com/a.mp4"}},
 		}},
 	})
 	if err != nil {
@@ -90,7 +91,7 @@ func syncVideoTweetForTest(t *testing.T, store *LibraryStore, tweetID, posterURL
 		}
 	}
 	t.Fatalf("同步后找不到视频帖条目 %s", tweetID)
-	return AssetItem{}
+	return model.AssetItem{}
 }
 
 // countDirEntries 统计目录下的条目数（目录不存在视为 0）。
@@ -114,10 +115,10 @@ func TestThumbPosterFetchesVideoCoverIntoThumbs(t *testing.T) {
 	loc := *store.CurrentLocation
 	item := syncVideoTweetForTest(t, store, "222", "https://pbs.twimg.com/poster.jpg")
 
-	if item.Kind != AssetKindLink {
+	if item.Kind != model.AssetKindLink {
 		t.Fatalf("视频帖应为 link 条目: %q", item.Kind)
 	}
-	if item.ThumbStatus != OCRStatusPending {
+	if item.ThumbStatus != model.OCRStatusPending {
 		t.Fatalf("带 poster_url 的视频帖应排队缩略图: got %q", item.ThumbStatus)
 	}
 	if item.ExternalPosterURL != "https://pbs.twimg.com/poster.jpg" {
@@ -151,7 +152,7 @@ func TestThumbPosterFetchesVideoCoverIntoThumbs(t *testing.T) {
 	if job.OutPath != wantStaging {
 		t.Fatalf("封面图中转路径不符: got %q want %q", job.OutPath, wantStaging)
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusProcessing) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(model.OCRStatusProcessing) {
 		t.Fatalf("领取后数据库状态应为 processing: got %q", got)
 	}
 
@@ -190,12 +191,12 @@ func TestThumbPosterFetchesVideoCoverIntoThumbs(t *testing.T) {
 	if _, err := os.Stat(wantStaging); !os.IsNotExist(err) {
 		t.Fatalf(".jpg.tmp 应已改名为正式文件: %v", err)
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusReady) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(model.OCRStatusReady) {
 		t.Fatalf("完成后数据库状态应为 ready: got %q", got)
 	}
 
 	ready := s4FindItem(t, store, item.ID)
-	if ready.ThumbStatus != OCRStatusReady || ready.ThumbPath != finalPath {
+	if ready.ThumbStatus != model.OCRStatusReady || ready.ThumbPath != finalPath {
 		t.Fatalf("完成后内存条目应展示缩略图: status=%q path=%q", ready.ThumbStatus, ready.ThumbPath)
 	}
 	if filesAfter := countDirEntries(t, loc.FilesDirPath()); filesAfter != filesBefore {
@@ -220,7 +221,7 @@ func TestThumbPosterFetchesVideoCoverIntoThumbs(t *testing.T) {
 	}
 	t.Cleanup(func() { reopened.Close() })
 	reloaded := s4FindItem(t, reopened, item.ID)
-	if reloaded.ThumbStatus != OCRStatusReady || reloaded.ThumbPath != finalPath {
+	if reloaded.ThumbStatus != model.OCRStatusReady || reloaded.ThumbPath != finalPath {
 		t.Fatalf("重开库后应保留封面图缩略图: status=%q path=%q", reloaded.ThumbStatus, reloaded.ThumbPath)
 	}
 }
@@ -255,11 +256,11 @@ func TestThumbPosterFailureFallsBackGracefully(t *testing.T) {
 	}
 
 	runOnce()
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusPending) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(model.OCRStatusPending) {
 		t.Fatalf("首次失败应回 pending 自动重试: got %q", got)
 	}
 	runOnce()
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusFailed) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(model.OCRStatusFailed) {
 		t.Fatalf("第二次失败应进入 failed: got %q", got)
 	}
 	if _, ok, err := store.NextThumbJob(); err != nil || ok {
@@ -294,7 +295,7 @@ func TestThumbPosterInvalidURLMarkedNotApplicable(t *testing.T) {
 	if _, ok, err := store.NextThumbJob(); err != nil || ok {
 		t.Fatalf("非法封面图地址不应派发任务: ok=%v err=%v", ok, err)
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusNotApplicable) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(model.OCRStatusNotApplicable) {
 		t.Fatalf("非法封面图地址应校正为 not_applicable: got %q", got)
 	}
 	if fetcher.callCount() != 0 {
@@ -320,7 +321,7 @@ func TestThumbPosterWithoutFetcherReportsError(t *testing.T) {
 	if _, runErr := store.RunThumbJob(ctx, job); runErr == nil || !strings.Contains(runErr.Error(), "未配置封面图下载器") {
 		t.Fatalf("未注入下载器时应明确报错: %v", runErr)
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusProcessing) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(model.OCRStatusProcessing) {
 		t.Fatalf("领取后状态应保持 processing，等 CompleteThumb 兜底: got %q", got)
 	}
 }
@@ -329,15 +330,15 @@ func TestThumbPosterWithoutFetcherReportsError(t *testing.T) {
 func TestThumbApplicableBoundaries(t *testing.T) {
 	cases := []struct {
 		name string
-		item AssetItem
+		item model.AssetItem
 		want bool
 	}{
-		{"托管图片", AssetItem{Kind: AssetKindImage, RelativePath: "files/a.png"}, true},
-		{"原地索引 PDF", AssetItem{Kind: AssetKindPDF, RelativePath: "报告.pdf"}, true},
-		{"带封面的视频帖", AssetItem{Kind: AssetKindLink, ExternalPosterURL: "https://pbs.twimg.com/p.jpg"}, true},
-		{"普通链接", AssetItem{Kind: AssetKindLink}, false},
-		{"纯文字帖", AssetItem{Kind: AssetKindNote}, false},
-		{"缺相对路径的文件条目", AssetItem{Kind: AssetKindImage}, false},
+		{"托管图片", model.AssetItem{Kind: model.AssetKindImage, RelativePath: "files/a.png"}, true},
+		{"原地索引 PDF", model.AssetItem{Kind: model.AssetKindPDF, RelativePath: "报告.pdf"}, true},
+		{"带封面的视频帖", model.AssetItem{Kind: model.AssetKindLink, ExternalPosterURL: "https://pbs.twimg.com/p.jpg"}, true},
+		{"普通链接", model.AssetItem{Kind: model.AssetKindLink}, false},
+		{"纯文字帖", model.AssetItem{Kind: model.AssetKindNote}, false},
+		{"缺相对路径的文件条目", model.AssetItem{Kind: model.AssetKindImage}, false},
 	}
 	for _, tc := range cases {
 		if got := thumbApplicable(tc.item); got != tc.want {
@@ -353,13 +354,13 @@ func TestThumbQueueSkipsLocalPlainLinks(t *testing.T) {
 	if link == nil {
 		t.Fatalf("普通链接入库失败: %s", banner(t, store))
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(link.ID)); got != string(OCRStatusPending) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(link.ID)); got != string(model.OCRStatusPending) {
 		t.Fatalf("测试前提不成立：旧版本普通链接会以 pending 落库: got %q", got)
 	}
 	if _, ok, err := store.NextThumbJob(); err != nil || ok {
 		t.Fatalf("普通链接不应派发缩略图任务: ok=%v err=%v", ok, err)
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(link.ID)); got != string(OCRStatusNotApplicable) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(link.ID)); got != string(model.OCRStatusNotApplicable) {
 		t.Fatalf("普通链接应被校正为 not_applicable: got %q", got)
 	}
 }
@@ -423,7 +424,7 @@ func TestThumbPosterRejectsNonImageBytes(t *testing.T) {
 				t.Fatalf("第二次失败回写不应报错: %v", err)
 			}
 			failed := s4FindItem(t, store, item.ID)
-			if failed.ThumbStatus != OCRStatusFailed || failed.ThumbPath != "" {
+			if failed.ThumbStatus != model.OCRStatusFailed || failed.ThumbPath != "" {
 				t.Fatalf("非图片字节最终应 failed 且不展示缩略图: status=%q path=%q", failed.ThumbStatus, failed.ThumbPath)
 			}
 		})
@@ -484,7 +485,7 @@ func TestThumbPosterStaleAfterSourceURLChange(t *testing.T) {
 	if _, statErr := os.Stat(job.OutPath); !os.IsNotExist(statErr) {
 		t.Fatalf("过期快照的中转文件应被清掉: %v", statErr)
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusPending) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(model.OCRStatusPending) {
 		t.Fatalf("过期快照应把条目放回 pending 重新排队: %q", got)
 	}
 	if next, ok, err := store.NextThumbJob(); err != nil || !ok || next.ItemID != item.ID {
@@ -512,7 +513,7 @@ func TestThumbPosterStaleWhenPosterURLChanged(t *testing.T) {
 	}
 
 	// 封面地址被同步流程改成新的：内存条目与数据库同时改写
-	idx := slices.IndexFunc(store.baseItems, func(a AssetItem) bool { return a.ID == item.ID })
+	idx := slices.IndexFunc(store.baseItems, func(a model.AssetItem) bool { return a.ID == item.ID })
 	if idx < 0 {
 		t.Fatalf("内存里找不到条目 %s", item.ID)
 	}
@@ -523,7 +524,7 @@ func TestThumbPosterStaleWhenPosterURLChanged(t *testing.T) {
 	if err := store.CompleteThumb(job, res, nil); err != nil {
 		t.Fatalf("过期结果回写不应报错: %v", err)
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusPending) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(model.OCRStatusPending) {
 		t.Fatalf("封面地址变化后旧结果应过期并重新排队: %q", got)
 	}
 }
@@ -554,14 +555,14 @@ func TestThumbPosterFailureDoesNotShowErrorBanner(t *testing.T) {
 		}
 	}
 
-	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != OCRStatusFailed {
+	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != model.OCRStatusFailed {
 		t.Fatalf("视频帖封面最终应 failed: %q", got)
 	}
 	if got := banner(t, store); got != "" {
 		t.Fatalf("视频帖封面失败不得弹主窗错误横幅: %q", got)
 	}
 	for _, notice := range noticesOf(t, store) {
-		if notice.Channel == NoticeChannelMain && notice.Kind == NoticeError {
+		if notice.Channel == model.NoticeChannelMain && notice.Kind == model.NoticeError {
 			t.Fatalf("视频帖封面失败不得发主窗错误通知: %+v", notice)
 		}
 	}
@@ -570,7 +571,7 @@ func TestThumbPosterFailureDoesNotShowErrorBanner(t *testing.T) {
 	if err := store.RetryThumb(item.ID); err != nil {
 		t.Fatalf("视频帖封面失败后仍应可手动重试: %v", err)
 	}
-	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != OCRStatusPending {
+	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != model.OCRStatusPending {
 		t.Fatalf("手动重试应把条目放回 pending: %q", got)
 	}
 
@@ -596,7 +597,7 @@ func TestThumbPosterFailureDoesNotShowErrorBanner(t *testing.T) {
 			t.Fatalf("失败回写不应报错: %v", err)
 		}
 	}
-	if got := s4FindItem(t, localStore, image.ID).ThumbStatus; got != OCRStatusFailed {
+	if got := s4FindItem(t, localStore, image.ID).ThumbStatus; got != model.OCRStatusFailed {
 		t.Fatalf("本地缩略图最终应 failed: %q", got)
 	}
 	if !strings.Contains(banner(t, localStore), "缩略图生成失败") {

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -182,8 +183,8 @@ func TestM2InPlaceConfirmCardFullyVisibleWithoutScroll(t *testing.T) {
 		ctrl.store.AddTag(item.ID, "灵感")
 		ctrl.store.AddTag(item.ID, "排版")
 		ctrl.store.AddTag(item.ID, "视觉参考")
-		if err := ctrl.store.SetItemOCR(item.ID, core.OCRStatus{
-			Kind: core.OCRStatusReady,
+		if err := ctrl.store.SetItemOCR(item.ID, model.OCRStatus{
+			Kind: model.OCRStatusReady,
 			Text: "第一行识别文字\n第二行识别文字\n第三行识别文字\n第四行识别文字",
 		}); err != nil {
 			t.Fatalf("写入 OCR 失败: %v", err)
@@ -373,7 +374,7 @@ func newUITestOCRQueue(store *core.LibraryStore) *uiTestOCRQueue {
 	}
 }
 
-func (q *uiTestOCRQueue) enqueue(item core.AssetItem) {
+func (q *uiTestOCRQueue) enqueue(item model.AssetItem) {
 	q.nextRevision++
 	q.queue = append(q.queue, core.OCRJob{
 		ItemID:       item.ID,
@@ -389,8 +390,8 @@ func (q *uiTestOCRQueue) NextOCRJob() (core.OCRJob, bool, error) {
 	}
 	job := q.queue[0]
 	q.queue = q.queue[1:]
-	if err := q.store.SetItemOCR(job.ItemID, core.OCRStatus{
-		Kind:     core.OCRStatusProcessing,
+	if err := q.store.SetItemOCR(job.ItemID, model.OCRStatus{
+		Kind:     model.OCRStatusProcessing,
 		Attempts: 1,
 	}); err != nil {
 		return core.OCRJob{}, false, err
@@ -402,25 +403,25 @@ func (q *uiTestOCRQueue) CompleteOCR(job core.OCRJob, res ocrhelper.OCRHelperRes
 	q.completeCalls++
 	q.completedJobs = append(q.completedJobs, job)
 	if runErr != nil {
-		return q.store.SetItemOCR(job.ItemID, core.OCRStatus{
-			Kind:     core.OCRStatusFailed,
+		return q.store.SetItemOCR(job.ItemID, model.OCRStatus{
+			Kind:     model.OCRStatusFailed,
 			Error:    runErr.Error(),
 			Attempts: 1,
 		})
 	}
 	switch res.Status {
 	case "ready":
-		return q.store.SetItemOCR(job.ItemID, core.OCRStatus{
-			Kind: core.OCRStatusReady,
+		return q.store.SetItemOCR(job.ItemID, model.OCRStatus{
+			Kind: model.OCRStatusReady,
 			Text: res.Text,
 		})
 	case "no_text":
-		return q.store.SetItemOCR(job.ItemID, core.OCRStatus{
-			Kind: core.OCRStatusNoText,
+		return q.store.SetItemOCR(job.ItemID, model.OCRStatus{
+			Kind: model.OCRStatusNoText,
 		})
 	default:
-		return q.store.SetItemOCR(job.ItemID, core.OCRStatus{
-			Kind:     core.OCRStatusFailed,
+		return q.store.SetItemOCR(job.ItemID, model.OCRStatus{
+			Kind:     model.OCRStatusFailed,
 			Error:    res.Error,
 			Attempts: 1,
 		})
@@ -429,7 +430,7 @@ func (q *uiTestOCRQueue) CompleteOCR(job core.OCRJob, res ocrhelper.OCRHelperRes
 
 func (q *uiTestOCRQueue) RetryOCR(id string) error {
 	q.retriedIDs = append(q.retriedIDs, id)
-	var target *core.AssetItem
+	var target *model.AssetItem
 	for _, it := range q.store.Items() {
 		if it.ID == id {
 			cp := it
@@ -440,8 +441,8 @@ func (q *uiTestOCRQueue) RetryOCR(id string) error {
 	if target == nil {
 		return fmt.Errorf("未找到条目 %s", id)
 	}
-	if err := q.store.SetItemOCR(id, core.OCRStatus{
-		Kind:     core.OCRStatusPending,
+	if err := q.store.SetItemOCR(id, model.OCRStatus{
+		Kind:     model.OCRStatusPending,
 		Attempts: 0,
 	}); err != nil {
 		return err
@@ -487,8 +488,8 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 			t.Fatalf("图片入库失败: %+v", created)
 		}
 		item := created[0]
-		if err := ctrl.store.SetItemOCR(item.ID, core.OCRStatus{
-			Kind:     core.OCRStatusFailed,
+		if err := ctrl.store.SetItemOCR(item.ID, model.OCRStatus{
+			Kind:     model.OCRStatusFailed,
 			Error:    "未找到 assetry-ocr-helper",
 			Attempts: 2,
 		}); err != nil {
@@ -526,7 +527,7 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 			t.Fatalf("重试不应报错: toast=%q", ctrl.view.MainBannerToast)
 		}
 		got := ctrl.view.SelectedItem(ctrl.store)
-		if got == nil || got.OCR.Kind != core.OCRStatusPending || got.OCR.Attempts != 0 {
+		if got == nil || got.OCR.Kind != model.OCRStatusPending || got.OCR.Attempts != 0 {
 			t.Fatalf("点击「重试」后条目应回到 pending 且 attempts=0: got=%+v", got)
 		}
 		tester.Frame()
@@ -561,8 +562,8 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 			t.Fatalf("图片入库失败: %+v", created)
 		}
 		item := created[0]
-		if err := ctrl.store.SetItemOCR(item.ID, core.OCRStatus{
-			Kind:     core.OCRStatusFailed,
+		if err := ctrl.store.SetItemOCR(item.ID, model.OCRStatus{
+			Kind:     model.OCRStatusFailed,
 			Error:    "图片解码失败",
 			Attempts: 2,
 		}); err != nil {
@@ -580,7 +581,7 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 			t.Fatalf("应调用 RetryOCR(%s): got=%v", item.ID, queue.retriedIDs)
 		}
 		got := ctrl.view.SelectedItem(ctrl.store)
-		if got == nil || got.OCR.Kind != core.OCRStatusPending || got.OCR.Attempts != 0 {
+		if got == nil || got.OCR.Kind != model.OCRStatusPending || got.OCR.Attempts != 0 {
 			t.Fatalf("点击重试后条目应回到 pending 且 attempts=0: got=%+v", got)
 		}
 		tester.Frame()
@@ -616,7 +617,7 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 			t.Fatalf("完成后 ocrInFlight 应归零: got=%d", ctrl.ocrInFlight)
 		}
 		got = ctrl.view.SelectedItem(ctrl.store)
-		if got == nil || got.OCR.Kind != core.OCRStatusReady || got.OCR.Text != "重试识别出的中文文案" {
+		if got == nil || got.OCR.Kind != model.OCRStatusReady || got.OCR.Text != "重试识别出的中文文案" {
 			t.Fatalf("完成后条目应更新为 ready 且含正文: got=%+v", got)
 		}
 		tester.Frame()
@@ -635,7 +636,7 @@ func TestS4PumpOCRConcurrencyAndGuards(t *testing.T) {
 	queue := newUITestOCRQueue(ctrl.store)
 	ctrl.ocrQueueOverride = queue
 
-	var items []core.AssetItem
+	var items []model.AssetItem
 	for i := 1; i <= 3; i++ {
 		p := writeTestPNG(t, libDir, fmt.Sprintf("shots/batch-%d.png", i))
 		created := ctrl.store.IngestFiles([]string{p}, false)
@@ -843,12 +844,12 @@ func TestS5DrawAssetArtworkThumbPriority(t *testing.T) {
 			decoded = append(decoded, path)
 			return decodeScaledBitmapFromDisk(path)
 		}
-		itemThumbResolver = func(core.AssetItem) (core.OCRStatusKind, string) {
-			return core.OCRStatusReady, thumbFile
+		itemThumbResolver = func(model.AssetItem) (model.OCRStatusKind, string) {
+			return model.OCRStatusReady, thumbFile
 		}
-		item := core.AssetItem{
+		item := model.AssetItem{
 			ID:            "item-thumb-ready",
-			Kind:          core.AssetKindImage,
+			Kind:          model.AssetKindImage,
 			LocalFilePath: origFile,
 		}
 		if bmp := resolveArtworkBitmap(cache, item); bmp == nil {
@@ -866,12 +867,12 @@ func TestS5DrawAssetArtworkThumbPriority(t *testing.T) {
 			decoded = append(decoded, path)
 			return decodeScaledBitmapFromDisk(path)
 		}
-		itemThumbResolver = func(core.AssetItem) (core.OCRStatusKind, string) {
-			return core.OCRStatusPending, thumbFile
+		itemThumbResolver = func(model.AssetItem) (model.OCRStatusKind, string) {
+			return model.OCRStatusPending, thumbFile
 		}
-		item := core.AssetItem{
+		item := model.AssetItem{
 			ID:            "item-img-pending",
-			Kind:          core.AssetKindImage,
+			Kind:          model.AssetKindImage,
 			LocalFilePath: origFile,
 		}
 		if bmp := resolveArtworkBitmap(cache, item); bmp == nil {
@@ -889,12 +890,12 @@ func TestS5DrawAssetArtworkThumbPriority(t *testing.T) {
 			decoded = append(decoded, path)
 			return decodeScaledBitmapFromDisk(path)
 		}
-		itemThumbResolver = func(core.AssetItem) (core.OCRStatusKind, string) {
-			return core.OCRStatusPending, ""
+		itemThumbResolver = func(model.AssetItem) (model.OCRStatusKind, string) {
+			return model.OCRStatusPending, ""
 		}
-		item := core.AssetItem{
+		item := model.AssetItem{
 			ID:            "item-video",
-			Kind:          core.AssetKindVideo,
+			Kind:          model.AssetKindVideo,
 			LocalFilePath: videoFile,
 		}
 		if bmp := resolveArtworkBitmap(cache, item); bmp != nil {
@@ -905,8 +906,8 @@ func TestS5DrawAssetArtworkThumbPriority(t *testing.T) {
 		}
 
 		// 缩略图就绪后，视频卡片应走缩略图位图
-		itemThumbResolver = func(core.AssetItem) (core.OCRStatusKind, string) {
-			return core.OCRStatusReady, thumbFile
+		itemThumbResolver = func(model.AssetItem) (model.OCRStatusKind, string) {
+			return model.OCRStatusReady, thumbFile
 		}
 		if bmp := resolveArtworkBitmap(cache, item); bmp == nil {
 			t.Fatal("非图片缩略图就绪后应正常解码缩略图")
@@ -1200,10 +1201,10 @@ func TestXGroupCardGalleryInspectorAndGroupDeleteUndo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	syncItems := make([]core.ExternalSyncItem, 0, 4)
+	syncItems := make([]model.ExternalSyncItem, 0, 4)
 	for i := 0; i < 4; i++ {
 		idx := i
-		syncItems = append(syncItems, core.ExternalSyncItem{
+		syncItems = append(syncItems, model.ExternalSyncItem{
 			ExternalID:   fmt.Sprintf("8801#%d", i),
 			TweetID:      "8801",
 			Kind:         "image",
@@ -1213,15 +1214,15 @@ func TestXGroupCardGalleryInspectorAndGroupDeleteUndo(t *testing.T) {
 			AuthorHandle: "designer",
 			MediaIndex:   &idx,
 			MediaTotal:   4,
-			Image: &core.ExternalImageInput{
+			Image: &model.ExternalImageInput{
 				URL:      fmt.Sprintf("https://pbs.twimg.com/media/8801-%d.png", i),
 				FileName: fmt.Sprintf("X推文封面-%d.png", i+1),
 				Bytes:    pngBytes,
 			},
 		})
 	}
-	report, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
-		Source:     core.ExternalSourceXBookmark,
+	report, err := ctrl.store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source:     model.ExternalSourceXBookmark,
 		FolderName: "排版",
 		Tags:       []string{"灵感"},
 		Items:      syncItems,
@@ -1267,7 +1268,7 @@ func TestXGroupCardGalleryInspectorAndGroupDeleteUndo(t *testing.T) {
 		}
 	}
 
-	ctrl.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+	ctrl.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
 	ctrl.view.SelectedItemID = firstID
 	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
 	tester.Frame()

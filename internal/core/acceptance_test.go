@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,14 +31,14 @@ func TestV01AcceptanceFullFlow(t *testing.T) {
 	// 2. 多格式入库（在库目录直接创建真实样本）
 	samples := []struct {
 		file    string
-		want    AssetKind
+		want    model.AssetKind
 		content []byte
 	}{
-		{"sample.mp3", AssetKindAudio, []byte("fake mp3 audio data for testing")},
-		{"sample.mp4", AssetKindVideo, []byte("fake mp4 video data for testing")},
-		{"sample.go", AssetKindCode, []byte("package main\nfunc main() { println(\"hello\") }\n")},
-		{"sample.html", AssetKindWeb, []byte("<html><body>assetry 网页正文</body></html>")},
-		{"sample.zip", AssetKindArchive, []byte("fake zip archive data")},
+		{"sample.mp3", model.AssetKindAudio, []byte("fake mp3 audio data for testing")},
+		{"sample.mp4", model.AssetKindVideo, []byte("fake mp4 video data for testing")},
+		{"sample.go", model.AssetKindCode, []byte("package main\nfunc main() { println(\"hello\") }\n")},
+		{"sample.html", model.AssetKindWeb, []byte("<html><body>assetry 网页正文</body></html>")},
+		{"sample.zip", model.AssetKindArchive, []byte("fake zip archive data")},
 	}
 	paths := make([]string, 0, len(samples))
 	for _, s := range samples {
@@ -64,7 +65,7 @@ func TestV01AcceptanceFullFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	ocrItems := store.IngestFiles([]string{ocrPath}, false)
-	if len(ocrItems) != 1 || ocrItems[0].Kind != AssetKindImage {
+	if len(ocrItems) != 1 || ocrItems[0].Kind != model.AssetKindImage {
 		t.Fatal("OCR 图片入库失败")
 	}
 
@@ -81,7 +82,7 @@ func TestV01AcceptanceFullFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	tiffItems := store.IngestFiles([]string{tiffPath}, false)
-	if len(tiffItems) != 1 || tiffItems[0].Kind != AssetKindImage {
+	if len(tiffItems) != 1 || tiffItems[0].Kind != model.AssetKindImage {
 		t.Fatal("TIFF 入库失败")
 	}
 
@@ -109,15 +110,15 @@ func TestV01AcceptanceFullFlow(t *testing.T) {
 	}
 
 	// 8. 缩略图队列（验证图片条目初始为 pending）
-	if ocrItems[0].ThumbStatus != OCRStatusPending {
+	if ocrItems[0].ThumbStatus != model.OCRStatusPending {
 		t.Fatalf("图片缩略图状态应为 pending: %s", ocrItems[0].ThumbStatus)
 	}
-	if tiffItems[0].ThumbStatus != OCRStatusPending {
+	if tiffItems[0].ThumbStatus != model.OCRStatusPending {
 		t.Fatalf("TIFF 缩略图状态应为 pending: %s", tiffItems[0].ThumbStatus)
 	}
 
 	// 9. OCR 队列（验证图片条目初始为 pending）
-	if ocrItems[0].OCR.Kind != OCRStatusPending {
+	if ocrItems[0].OCR.Kind != model.OCRStatusPending {
 		t.Fatalf("图片 OCR 状态应为 pending: %s", ocrItems[0].OCR.Kind)
 	}
 

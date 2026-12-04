@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -230,7 +231,7 @@ func (s *LibraryStore) NextAISummaryJob() (AISummaryJob, bool, error) {
 		// 未开启或没配好：队列为空，不报错也不发请求
 		return AISummaryJob{}, false, nil
 	}
-	groups := GroupItems(s.Items())
+	groups := model.GroupItems(s.Items())
 	var batchSnapshot map[string]bool
 	s.aiMu.Lock()
 	if s.aiProgress.Running && len(s.aiBatchKeys) > 0 {
@@ -262,7 +263,7 @@ func (s *LibraryStore) NextAISummaryJob() (AISummaryJob, bool, error) {
 			// 若组卡属于正常自动队列且已加锁则跳过；若由用户显式发起单条「重新生成概要」（标记在 aiManualSummaryKeys），
 			// 则允许以 SummaryOnly=true 仅更新 ai_summary 而绝不覆盖手改标题。
 			isManualForce := s.isManualAISummaryKey(group.Key)
-			if !IsCollectionGroup(group) && !isManualForce {
+			if !model.IsCollectionGroup(group) && !isManualForce {
 				continue
 			}
 			lockedInMem := anyMemberTitleLocked(group)
@@ -469,7 +470,7 @@ func (s *LibraryStore) EnqueueGroupAISummary(itemID string, force bool) error {
 	if !ok {
 		return fmt.Errorf("找不到要生成概要的条目")
 	}
-	if !force && !IsCollectionGroup(group) {
+	if !force && !model.IsCollectionGroup(group) {
 		return fmt.Errorf("当前条目不属于收藏夹，无法自动排队")
 	}
 	s.markManualAISummaryKey(group.Key)
@@ -565,8 +566,8 @@ func (s *LibraryStore) EnqueueNewCollectionAISummary(itemIDs []string) {
 	if len(interested) == 0 {
 		return
 	}
-	for _, group := range GroupItems(s.Items()) {
-		if !IsCollectionGroup(group) {
+	for _, group := range model.GroupItems(s.Items()) {
+		if !model.IsCollectionGroup(group) {
 			continue
 		}
 		hit := false
@@ -584,7 +585,7 @@ func (s *LibraryStore) EnqueueNewCollectionAISummary(itemIDs []string) {
 			continue
 		}
 		if err := s.writeAIGroupMeta(group, aiTitleStatusPending, "", ""); err != nil {
-			s.notifyMain(NoticeError, fmt.Sprintf("AI 标题摘要排队失败：%v", err))
+			s.notifyMain(model.NoticeError, fmt.Sprintf("AI 标题摘要排队失败：%v", err))
 		}
 	}
 }
@@ -613,8 +614,8 @@ func (s *LibraryStore) StartAISummaryBackfill() (AISummaryProgress, error) {
 	}
 
 	batchKeys := make(map[string]bool)
-	for _, group := range GroupItems(s.Items()) {
-		if !IsCollectionGroup(group) || anyMemberTitleLocked(group) {
+	for _, group := range model.GroupItems(s.Items()) {
+		if !model.IsCollectionGroup(group) || anyMemberTitleLocked(group) {
 			continue
 		}
 		status := strings.ToLower(groupAITitleStatus(group))
@@ -651,7 +652,7 @@ func (s *LibraryStore) StopAISummaryBackfill() {
 		aiTitleStatusPending:    "",
 		aiTitleStatusProcessing: "",
 	}); err != nil {
-		s.notifyMain(NoticeError, fmt.Sprintf("停止 AI 标题补生成时清理队列失败：%v", err))
+		s.notifyMain(model.NoticeError, fmt.Sprintf("停止 AI 标题补生成时清理队列失败：%v", err))
 	}
 }
 
@@ -738,7 +739,7 @@ func sanitizeAIErrorMessage(err error, apiKey string) string {
 }
 
 // anyMemberTitleLocked 判断组内是否有成员被用户手改过标题：只要有一个，整组都不允许 AI 覆盖。
-func anyMemberTitleLocked(group ItemGroup) bool {
+func anyMemberTitleLocked(group model.ItemGroup) bool {
 	for _, member := range group.Members {
 		if member.TitleLocked {
 			return true
@@ -748,7 +749,7 @@ func anyMemberTitleLocked(group ItemGroup) bool {
 }
 
 // anyMemberHasAISummary 判断组内是否已有持久化 AI 概要，供批量总结跳过已总结条目。
-func anyMemberHasAISummary(group ItemGroup) bool {
+func anyMemberHasAISummary(group model.ItemGroup) bool {
 	if strings.TrimSpace(group.Cover.AISummary) != "" {
 		return true
 	}
@@ -767,7 +768,7 @@ func anyMemberHasAISummary(group ItemGroup) bool {
 //  3. 否则任一成员 failed → failed
 //  4. 否则全部成员 ready → ready
 //  5. 其余（如老成员 ready + 新并入成员 ""）→ ""（未全组就绪，允许入队补全）
-func groupAITitleStatus(group ItemGroup) string {
+func groupAITitleStatus(group model.ItemGroup) string {
 	hasPending := false
 	hasFailed := false
 	allReady := true
@@ -798,16 +799,16 @@ func groupAITitleStatus(group ItemGroup) string {
 }
 
 // buildAISummaryJob 把组卡事实装成任务：X 帖子复用结构化正文解析，其他平台退回备注 / text 字段。
-func buildAISummaryJob(group ItemGroup, cfg AIConfig) AISummaryJob {
-	post := ParseGroupPost(group)
+func buildAISummaryJob(group model.ItemGroup, cfg AIConfig) AISummaryJob {
+	post := model.ParseGroupPost(group)
 	input := AISummaryInput{
-		Platform:     PlatformForGroup(group),
+		Platform:     model.PlatformForGroup(group),
 		AuthorName:   post.AuthorName,
 		AuthorHandle: post.AuthorHandle,
 		Text:         post.Text,
 		QuotedAuthor: post.QuotedAuthor,
 		QuotedText:   post.QuotedText,
-		CurrentTitle: DisplayTitleForGroup(group),
+		CurrentTitle: model.DisplayTitleForGroup(group),
 		Tags:         append([]string(nil), group.Cover.Tags...),
 	}
 	if input.AuthorName == "" {
@@ -824,7 +825,7 @@ func buildAISummaryJob(group ItemGroup, cfg AIConfig) AISummaryJob {
 		if input.Text == "" && !legacyPostHasContent {
 			input.Text = strings.TrimSpace(group.Cover.Note)
 		}
-	} else if note := ExtractGroupUserNote(group); note != "" {
+	} else if note := model.ExtractGroupUserNote(group); note != "" {
 		input.Note = note
 	}
 
@@ -888,7 +889,7 @@ func aiMetaTitleLocked(meta map[string]any) bool {
 
 // aiGroupLockedInDB 从数据库最新事实判断组内是否已有成员被手工加锁（内存可能落后于库）。
 // 读库失败时如实返回错误，绝不静默当成未加锁。
-func (s *LibraryStore) aiGroupLockedInDB(group ItemGroup) (bool, error) {
+func (s *LibraryStore) aiGroupLockedInDB(group model.ItemGroup) (bool, error) {
 	ids := make([]int64, 0, len(group.Members))
 	for _, member := range group.Members {
 		if id := itemDBID(member); id > 0 {
@@ -913,7 +914,7 @@ func (s *LibraryStore) aiGroupLockedInDB(group ItemGroup) (bool, error) {
 }
 
 // syncTitleLockedInMemory 把组内成员的内存 TitleLocked 同步为 true（库里已经加锁的事实必须反映到界面）。
-func (s *LibraryStore) syncTitleLockedInMemory(group ItemGroup) {
+func (s *LibraryStore) syncTitleLockedInMemory(group model.ItemGroup) {
 	ids := make(map[string]bool, len(group.Members))
 	for _, member := range group.Members {
 		ids[member.ID] = true
@@ -1001,13 +1002,13 @@ func metaCASGuardIndex(message string, guardIndexes map[int]int64) int64 {
 
 // writeAIGroupMeta 把 AI 标题状态写进组内全部成员的 external_meta（同一个事务、严守 16KB 上限），
 // 并同步内存条目。status 为空串表示清掉排队状态；model / aiErr 为空串时清掉对应字段。
-func (s *LibraryStore) writeAIGroupMeta(group ItemGroup, status, model, aiError string) error {
+func (s *LibraryStore) writeAIGroupMeta(group model.ItemGroup, status, model, aiError string) error {
 	return s.writeAIGroupMetaForce(group, status, model, aiError, false)
 }
 
 // writeAIGroupMetaForce 同 writeAIGroupMeta；当 allowWhenLocked 为 true（显式单条重生成概要）时，
 // 保留既有 title_locked 锁不变，仅允许更新排队/处理/失败状态以完成仅概要刷新。
-func (s *LibraryStore) writeAIGroupMetaForce(group ItemGroup, status, model, aiError string, allowWhenLocked bool) error {
+func (s *LibraryStore) writeAIGroupMetaForce(group model.ItemGroup, status, model, aiError string, allowWhenLocked bool) error {
 	if s.db == nil {
 		return fmt.Errorf("数据库连接未建立，AI 标题状态未写入")
 	}
@@ -1098,12 +1099,12 @@ func (s *LibraryStore) writeAIGroupMetaForce(group ItemGroup, status, model, aiE
 }
 
 // applyAIGroupTitle 把 AI 标题同步写到组内全部成员（委托给 applyAIGroupTitleAndSummary）。
-func (s *LibraryStore) applyAIGroupTitle(group ItemGroup, title, model string) error {
+func (s *LibraryStore) applyAIGroupTitle(group model.ItemGroup, title, model string) error {
 	return s.applyAIGroupTitleAndSummary(group, title, "", model, false)
 }
 
 // applyAIGroupTitleAndSummary 原子更新同组全部成员的标题（未锁且非 SummaryOnly 时）、ai_summary 概要正文、状态与 FTS5。
-func (s *LibraryStore) applyAIGroupTitleAndSummary(group ItemGroup, title, summary, model string, summaryOnly bool) error {
+func (s *LibraryStore) applyAIGroupTitleAndSummary(group model.ItemGroup, title, summary, modelName string, summaryOnly bool) error {
 	if s.IsLibraryDisconnected {
 		return fmt.Errorf("库路径已失联，无法写入 AI 标题与概要")
 	}
@@ -1114,7 +1115,7 @@ func (s *LibraryStore) applyAIGroupTitleAndSummary(group ItemGroup, title, summa
 		return fmt.Errorf("当前库处于只读保护模式，无法写入 AI 标题与概要")
 	}
 	type memberRow struct {
-		item AssetItem
+		item model.AssetItem
 		id   int64
 	}
 	members := make([]memberRow, 0, len(group.Members))
@@ -1182,8 +1183,8 @@ func (s *LibraryStore) applyAIGroupTitleAndSummary(group ItemGroup, title, summa
 			meta = map[string]any{}
 		}
 		meta["ai_title_status"] = aiTitleStatusReady
-		if strings.TrimSpace(model) != "" {
-			meta["ai_title_model"] = model
+		if strings.TrimSpace(modelName) != "" {
+			meta["ai_title_model"] = modelName
 		}
 		if strings.TrimSpace(summary) != "" {
 			meta["ai_summary"] = strings.TrimSpace(summary)
@@ -1242,8 +1243,8 @@ func (s *LibraryStore) applyAIGroupTitleAndSummary(group ItemGroup, title, summa
 			}
 			s.baseItems[i].UpdatedAt = updatedAt
 			s.baseItems[i].AITitleStatus = aiTitleStatusReady
-			if strings.TrimSpace(model) != "" {
-				s.baseItems[i].AITitleModel = model
+			if strings.TrimSpace(modelName) != "" {
+				s.baseItems[i].AITitleModel = modelName
 			}
 			s.baseItems[i].AITitleError = ""
 			break
