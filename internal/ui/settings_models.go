@@ -9,19 +9,21 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/ai"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo/ui"
 )
 
 // cloneAISettings 深拷贝 v2 AI 设置，避免草稿编辑污染已保存快照或并发切片共享。
-func cloneAISettings(src core.AISettings) core.AISettings {
-	out := core.AISettings{
+func cloneAISettings(src ai.AISettings) ai.AISettings {
+	out := ai.AISettings{
 		Version:   src.Version,
-		Providers: make([]core.AIProvider, len(src.Providers)),
-		Features:  make(map[string]core.AIFeatureBinding, len(src.Features)),
-		Rules:     make([]core.AIFeatureRule, len(src.Rules)),
+		Providers: make([]ai.AIProvider, len(src.Providers)),
+		Features:  make(map[string]ai.AIFeatureBinding, len(src.Features)),
+		Rules:     make([]ai.AIFeatureRule, len(src.Rules)),
 	}
 	if out.Version <= 0 {
-		out.Version = core.AISettingsVersion
+		out.Version = ai.AISettingsVersion
 	}
 	for i, p := range src.Providers {
 		cp := p
@@ -29,7 +31,7 @@ func cloneAISettings(src core.AISettings) core.AISettings {
 			cp.Models.IDs = append([]string(nil), p.Models.IDs...)
 		}
 		if len(p.EnabledModels) > 0 {
-			cp.EnabledModels = make([]core.AIEnabledModel, len(p.EnabledModels))
+			cp.EnabledModels = make([]ai.AIEnabledModel, len(p.EnabledModels))
 			for j, em := range p.EnabledModels {
 				cem := em
 				if em.Temperature != nil {
@@ -61,28 +63,28 @@ func cloneAISettings(src core.AISettings) core.AISettings {
 }
 
 // ensureAISettingsBaseline 确保 Features 包含内置功能键且 Rules 包含内置「内容蒸馏」规则。
-func ensureAISettingsBaseline(s core.AISettings) core.AISettings {
+func ensureAISettingsBaseline(s ai.AISettings) ai.AISettings {
 	if s.Version <= 0 {
-		s.Version = core.AISettingsVersion
+		s.Version = ai.AISettingsVersion
 	}
 	if s.Features == nil {
-		s.Features = make(map[string]core.AIFeatureBinding)
+		s.Features = make(map[string]ai.AIFeatureBinding)
 	}
-	if _, ok := s.Features[core.AIFeatureTitleSummary]; !ok {
-		s.Features[core.AIFeatureTitleSummary] = core.AIFeatureBinding{Enabled: false}
+	if _, ok := s.Features[ai.AIFeatureTitleSummary]; !ok {
+		s.Features[ai.AIFeatureTitleSummary] = ai.AIFeatureBinding{Enabled: false}
 	}
-	if _, ok := s.Features[core.AIFeatureDistill]; !ok {
-		s.Features[core.AIFeatureDistill] = core.AIFeatureBinding{Enabled: false}
+	if _, ok := s.Features[ai.AIFeatureDistill]; !ok {
+		s.Features[ai.AIFeatureDistill] = ai.AIFeatureBinding{Enabled: false}
 	}
 	hasDistill := false
 	for _, r := range s.Rules {
-		if r.Kind == core.AIRuleKindDistill {
+		if r.Kind == ai.AIRuleKindDistill {
 			hasDistill = true
 			break
 		}
 	}
 	if !hasDistill {
-		s.Rules = append([]core.AIFeatureRule{core.DefaultDistillRule()}, s.Rules...)
+		s.Rules = append([]ai.AIFeatureRule{ai.DefaultDistillRule()}, s.Rules...)
 	}
 	return s
 }
@@ -95,7 +97,7 @@ func sanitizeSettingsSecret(text string, secrets ...string) string {
 		if trimmed == "" {
 			continue
 		}
-		out = strings.ReplaceAll(out, trimmed, core.MaskAPIKey(trimmed))
+		out = strings.ReplaceAll(out, trimmed, ai.MaskAPIKey(trimmed))
 	}
 	return out
 }
@@ -113,7 +115,7 @@ func (a *AppController) refreshSettingsModelDiskSnapshot() {
 	}
 	a.settingsModelDiskErr = b.AISettingsLoadError()
 	saved := ensureAISettingsBaseline(b.AISettings())
-	a.settingsModelDiskRev = core.AISettingsRevision(saved)
+	a.settingsModelDiskRev = ai.AISettingsRevision(saved)
 	secrets := make([]string, 0, len(saved.Providers)+1)
 	for _, p := range saved.Providers {
 		if k := strings.TrimSpace(p.APIKey); k != "" {
@@ -156,15 +158,15 @@ func (a *AppController) syncSettingsModelDrafts(force bool) {
 	if !force && a.settingsModelDraftLoaded && (a.settingsModelDirty || a.settingsAIEditingKey || a.isSettingsModelDraftModified()) {
 		return
 	}
-	saved := core.DefaultAISettings()
+	saved := ai.DefaultAISettings()
 	if b := a.aiBackend(); b != nil {
 		saved = b.AISettings()
 	}
 	saved = ensureAISettingsBaseline(saved)
 	a.settingsModelDraft = cloneAISettings(saved)
-	a.settingsModelLoadedRev = core.AISettingsRevision(saved)
+	a.settingsModelLoadedRev = ai.AISettingsRevision(saved)
 	a.settingsModelDiskRev = a.settingsModelLoadedRev
-	a.settingsModelDraftRev = core.AISettingsRevision(a.settingsModelDraft)
+	a.settingsModelDraftRev = ai.AISettingsRevision(a.settingsModelDraft)
 	a.settingsModelDirty = false
 	a.settingsAIShowKey = false
 	a.settingsAIEditingKey = false
@@ -177,7 +179,7 @@ func (a *AppController) isSettingsModelDraftModified() bool {
 	if !a.settingsModelDraftLoaded {
 		return false
 	}
-	return core.AISettingsRevision(a.settingsModelDraft) != a.settingsModelDraftRev
+	return ai.AISettingsRevision(a.settingsModelDraft) != a.settingsModelDraftRev
 }
 
 func (a *AppController) isSettingsModelExternallyChanged() bool {
@@ -273,7 +275,7 @@ func (a *AppController) syncSelectedModelParamDrafts() {
 		a.settingsModelTempTxt = ""
 		return
 	}
-	em := core.NormalizeAIEnabledModel(p.EnabledModels[selIdx])
+	em := ai.NormalizeAIEnabledModel(p.EnabledModels[selIdx])
 	a.settingsModelCtxTxt = strconv.Itoa(em.ContextWindow)
 	a.settingsModelMaxOutTxt = strconv.Itoa(em.MaxOutputTokens)
 	if em.Temperature != nil {
@@ -284,7 +286,7 @@ func (a *AppController) syncSelectedModelParamDrafts() {
 }
 
 // toggleProviderEnabledModel 在当前提供方的启用模型池中勾选或取消指定模型 ID。
-func (a *AppController) toggleProviderEnabledModel(p *core.AIProvider, modelID string) {
+func (a *AppController) toggleProviderEnabledModel(p *ai.AIProvider, modelID string) {
 	id := strings.TrimSpace(modelID)
 	if p == nil || id == "" {
 		return
@@ -300,27 +302,27 @@ func (a *AppController) toggleProviderEnabledModel(p *core.AIProvider, modelID s
 			return
 		}
 	}
-	added := core.NormalizeAIEnabledModel(core.AIEnabledModel{ID: id})
+	added := ai.NormalizeAIEnabledModel(ai.AIEnabledModel{ID: id})
 	p.EnabledModels = append(p.EnabledModels, added)
 	// 若标题与概要尚未绑定模型，首次勾选模型时顺手绑定，减少一次选择
-	ts := a.settingsModelDraft.Features[core.AIFeatureTitleSummary]
+	ts := a.settingsModelDraft.Features[ai.AIFeatureTitleSummary]
 	if strings.TrimSpace(ts.Model) == "" {
 		ts.ProviderID = p.ID
 		ts.Model = id
-		a.settingsModelDraft.Features[core.AIFeatureTitleSummary] = ts
+		a.settingsModelDraft.Features[ai.AIFeatureTitleSummary] = ts
 	}
 	a.settingsModelDirty = true
 	a.syncSelectedModelParamDrafts()
 }
 
 // addCustomEnabledModel 把用户手动输入的模型 ID 加入当前提供方的启用模型池。
-func (a *AppController) addCustomEnabledModel(p *core.AIProvider, rawID string) {
+func (a *AppController) addCustomEnabledModel(p *ai.AIProvider, rawID string) {
 	id := strings.TrimSpace(rawID)
 	if p == nil || id == "" {
 		return
 	}
 	if _, exists := p.FindEnabledModel(id); !exists {
-		p.EnabledModels = append(p.EnabledModels, core.NormalizeAIEnabledModel(core.AIEnabledModel{ID: id}))
+		p.EnabledModels = append(p.EnabledModels, ai.NormalizeAIEnabledModel(ai.AIEnabledModel{ID: id}))
 	}
 	a.settingsSelectedModelID = id
 	a.settingsModelCustomIDDraft = ""
@@ -347,7 +349,7 @@ func (a *AppController) ensureSelectedRuleSynced() {
 		a.settingsRulePlatDraft = ""
 		a.settingsRuleKindDraft = ""
 		a.settingsRuleTagDraft = ""
-		a.settingsRuleMaxCharTxt = strconv.Itoa(core.AIRuleOutputDefaultMax)
+		a.settingsRuleMaxCharTxt = strconv.Itoa(ai.AIRuleOutputDefaultMax)
 		return
 	}
 	r := a.settingsModelDraft.Rules[idx]
@@ -357,7 +359,7 @@ func (a *AppController) ensureSelectedRuleSynced() {
 	a.settingsRuleTagDraft = strings.Join(r.Scope.Tags, ", ")
 	mc := r.Output.MaxChars
 	if mc <= 0 {
-		mc = core.AIRuleOutputDefaultMax
+		mc = ai.AIRuleOutputDefaultMax
 	}
 	a.settingsRuleMaxCharTxt = strconv.Itoa(mc)
 }
@@ -374,20 +376,20 @@ func (a *AppController) selectRuleByID(id string) {
 }
 
 func (a *AppController) addDraftProvider(name, baseURL string) {
-	p := core.AIProvider{
-		ID:         core.NewAIProviderID(),
+	p := ai.AIProvider{
+		ID:         ai.NewAIProviderID(),
 		Name:       name,
-		Kind:       core.AIProviderKindOpenAICompat,
+		Kind:       ai.AIProviderKindOpenAICompat,
 		BaseURL:    baseURL,
 		TimeoutSec: 20,
 	}
 	a.settingsModelDraft.Providers = append(a.settingsModelDraft.Providers, p)
 	a.settingsModelDraft = ensureAISettingsBaseline(a.settingsModelDraft)
 	// 若标题总结尚未绑定提供方，顺手绑定到新建的提供方，减少一次点击
-	ts := a.settingsModelDraft.Features[core.AIFeatureTitleSummary]
+	ts := a.settingsModelDraft.Features[ai.AIFeatureTitleSummary]
 	if strings.TrimSpace(ts.ProviderID) == "" {
 		ts.ProviderID = p.ID
-		a.settingsModelDraft.Features[core.AIFeatureTitleSummary] = ts
+		a.settingsModelDraft.Features[ai.AIFeatureTitleSummary] = ts
 	}
 	a.settingsModelDirty = true
 	a.selectProviderByID(p.ID)
@@ -433,21 +435,21 @@ func (a *AppController) addDraftCustomRule() {
 			defaultModel = p.Models.IDs[0]
 		}
 	}
-	r := core.AIFeatureRule{
-		ID:         core.NewAIRuleID(),
+	r := ai.AIFeatureRule{
+		ID:         ai.NewAIRuleID(),
 		Name:       fmt.Sprintf("自定义规则 %d", len(a.settingsModelDraft.Rules)),
-		Kind:       core.AIRuleKindCustom,
+		Kind:       ai.AIRuleKindCustom,
 		Enabled:    true,
 		ProviderID: defaultProvID,
 		Model:      defaultModel,
-		Scope: core.AIRuleScope{
-			Area: core.AIRuleAreaAll,
+		Scope: ai.AIRuleScope{
+			Area: ai.AIRuleAreaAll,
 		},
 		Prompt: "请根据条目内容提炼关键结论与可执行要点。",
-		Output: core.AIRuleOutput{
-			Target:   core.AIRuleOutputTargetMeta,
-			Format:   core.AIRuleOutputFormatBullets,
-			MaxChars: core.AIRuleOutputDefaultMax,
+		Output: ai.AIRuleOutput{
+			Target:   ai.AIRuleOutputTargetMeta,
+			Format:   ai.AIRuleOutputFormatBullets,
+			MaxChars: ai.AIRuleOutputDefaultMax,
 		},
 	}
 	a.settingsModelDraft.Rules = append(a.settingsModelDraft.Rules, r)
@@ -460,7 +462,7 @@ func (a *AppController) deleteDraftRule(id string) {
 		if r.ID != id {
 			continue
 		}
-		if r.Kind == core.AIRuleKindDistill {
+		if r.Kind == ai.AIRuleKindDistill {
 			// 内置内容蒸馏不可删除
 			return
 		}
@@ -668,7 +670,7 @@ func (a *AppController) renderSettingsProvidersCard(c *ui.Context) {
 					})
 
 					if !a.settingsAIShowKey && !a.settingsAIEditingKey {
-						masked := core.MaskAPIKey(p.APIKey)
+						masked := ai.MaskAPIKey(p.APIKey)
 						maskedColor := ColorInk
 						if masked == "" {
 							masked = "未填写（本地 Ollama / LM Studio 可留空）"
@@ -785,7 +787,7 @@ func (a *AppController) renderSettingsProvidersCard(c *ui.Context) {
 
 func (a *AppController) renderSettingsTitleSummaryCard(c *ui.Context) {
 	a.settingsModelDraft = ensureAISettingsBaseline(a.settingsModelDraft)
-	ts := a.settingsModelDraft.Features[core.AIFeatureTitleSummary]
+	ts := a.settingsModelDraft.Features[ai.AIFeatureTitleSummary]
 
 	ui.Column(c.Key("settings-feature-titlesummary")).FillWidth().Padding(15).Gap(10).Radius(12).
 		Background(ColorPaper).Border(1, ColorLine).Children(func() {
@@ -797,7 +799,7 @@ func (a *AppController) renderSettingsTitleSummaryCard(c *ui.Context) {
 			})
 			renderSettingsTogglePill(c, "settings-ai-toggle", ts.Enabled, func() {
 				ts.Enabled = !ts.Enabled
-				a.settingsModelDraft.Features[core.AIFeatureTitleSummary] = ts
+				a.settingsModelDraft.Features[ai.AIFeatureTitleSummary] = ts
 				a.settingsModelDirty = true
 			})
 		})
@@ -806,20 +808,20 @@ func (a *AppController) renderSettingsTitleSummaryCard(c *ui.Context) {
 		a.renderEnabledModelPoolDropdown(c, "ts-pool", "从已配置模型池选择", ts.ProviderID, ts.Model, func(pid, mid string) {
 			ts.ProviderID = pid
 			ts.Model = mid
-			a.settingsModelDraft.Features[core.AIFeatureTitleSummary] = ts
+			a.settingsModelDraft.Features[ai.AIFeatureTitleSummary] = ts
 			a.settingsModelDirty = true
 		})
 
 		// 选择提供方
 		a.renderProviderSelectorRow(c, "ts-prov", "绑定提供方", ts.ProviderID, func(pid string) {
 			ts.ProviderID = pid
-			a.settingsModelDraft.Features[core.AIFeatureTitleSummary] = ts
+			a.settingsModelDraft.Features[ai.AIFeatureTitleSummary] = ts
 			a.settingsModelDirty = true
 		})
 
 		// 模型选择（点选已拉取模型 + 手动输入兜底）
 		a.renderModelPickerField(c, "ts-model", "模型名称（Model）", "deepseek-chat / qwen2.5:7b", ts.ProviderID, &ts.Model, func() {
-			a.settingsModelDraft.Features[core.AIFeatureTitleSummary] = ts
+			a.settingsModelDraft.Features[ai.AIFeatureTitleSummary] = ts
 			a.settingsModelDirty = true
 		})
 
@@ -930,7 +932,7 @@ func (a *AppController) renderSettingsRulesCard(c *ui.Context) {
 				if lbl == "" {
 					lbl = "未命名规则"
 				}
-				if r.Kind == core.AIRuleKindDistill {
+				if r.Kind == ai.AIRuleKindDistill {
 					lbl += " · 内置"
 				}
 				chip := ui.Box(c.Key("rule-tab-"+r.ID)).Padding(5, 11).Radius(14).
@@ -949,7 +951,7 @@ func (a *AppController) renderSettingsRulesCard(c *ui.Context) {
 			return
 		}
 		rule := &a.settingsModelDraft.Rules[idx]
-		isBuiltin := rule.Kind == core.AIRuleKindDistill
+		isBuiltin := rule.Kind == ai.AIRuleKindDistill
 
 		ui.Box(c).FillWidth().Height(1).Background(ColorLine)
 
@@ -1029,20 +1031,20 @@ func (a *AppController) renderSettingsRulesCard(c *ui.Context) {
 			// 分区：全部 / 素材库 / 收藏夹
 			area := rule.Scope.Area
 			if area == "" {
-				area = core.AIRuleAreaAll
+				area = ai.AIRuleAreaAll
 			}
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "分区").FontSize(fs(11.5)).TextColor(ColorTextMuted).Width(56)
-				renderChoiceChip(c, "scope-area-all-"+rule.ID, "全部", area == core.AIRuleAreaAll, func() {
-					rule.Scope.Area = core.AIRuleAreaAll
+				renderChoiceChip(c, "scope-area-all-"+rule.ID, "全部", area == ai.AIRuleAreaAll, func() {
+					rule.Scope.Area = ai.AIRuleAreaAll
 					a.settingsModelDirty = true
 				})
-				renderChoiceChip(c, "scope-area-mat-"+rule.ID, "素材库", area == core.AIRuleAreaMaterials, func() {
-					rule.Scope.Area = core.AIRuleAreaMaterials
+				renderChoiceChip(c, "scope-area-mat-"+rule.ID, "素材库", area == ai.AIRuleAreaMaterials, func() {
+					rule.Scope.Area = ai.AIRuleAreaMaterials
 					a.settingsModelDirty = true
 				})
-				renderChoiceChip(c, "scope-area-col-"+rule.ID, "收藏夹", area == core.AIRuleAreaCollections, func() {
-					rule.Scope.Area = core.AIRuleAreaCollections
+				renderChoiceChip(c, "scope-area-col-"+rule.ID, "收藏夹", area == ai.AIRuleAreaCollections, func() {
+					rule.Scope.Area = ai.AIRuleAreaCollections
 					a.settingsModelDirty = true
 				})
 			})
@@ -1083,13 +1085,13 @@ func (a *AppController) renderSettingsRulesCard(c *ui.Context) {
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "作用规则（Prompt）").FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary).Grow(1)
-				ui.Text(c, fmt.Sprintf("%d / %d", len([]rune(rule.Prompt)), core.AIRulePromptMaxRunes)).
+				ui.Text(c, fmt.Sprintf("%d / %d", len([]rune(rule.Prompt)), ai.AIRulePromptMaxRunes)).
 					FontSize(fs(10.5)).TextColor(ColorTextLight).NoWrap()
 			})
 			pIn := ui.TextArea(c.Key("rule-prompt-"+rule.ID), &rule.Prompt).
 				Placeholder("描述你想让模型如何处理条目内容…").FontSize(fs(12)).FillWidth().Height(84)
 			if pIn.Changed() {
-				rule.Prompt = truncateRunes(rule.Prompt, core.AIRulePromptMaxRunes)
+				rule.Prompt = truncateRunes(rule.Prompt, ai.AIRulePromptMaxRunes)
 				a.settingsModelDirty = true
 			}
 		})
@@ -1100,36 +1102,36 @@ func (a *AppController) renderSettingsRulesCard(c *ui.Context) {
 
 			target := rule.Output.Target
 			if target == "" {
-				target = core.AIRuleOutputTargetMeta
+				target = ai.AIRuleOutputTargetMeta
 			}
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "产出位置").FontSize(fs(11.5)).TextColor(ColorTextMuted).Width(56)
-				renderChoiceChip(c, "out-target-meta-"+rule.ID, "条目元信息", target == core.AIRuleOutputTargetMeta, func() {
-					rule.Output.Target = core.AIRuleOutputTargetMeta
+				renderChoiceChip(c, "out-target-meta-"+rule.ID, "条目元信息", target == ai.AIRuleOutputTargetMeta, func() {
+					rule.Output.Target = ai.AIRuleOutputTargetMeta
 					a.settingsModelDirty = true
 				})
-				renderChoiceChip(c, "out-target-note-"+rule.ID, "追加到备注", target == core.AIRuleOutputTargetNoteAppend, func() {
-					rule.Output.Target = core.AIRuleOutputTargetNoteAppend
+				renderChoiceChip(c, "out-target-note-"+rule.ID, "追加到备注", target == ai.AIRuleOutputTargetNoteAppend, func() {
+					rule.Output.Target = ai.AIRuleOutputTargetNoteAppend
 					a.settingsModelDirty = true
 				})
 			})
 
 			format := rule.Output.Format
 			if format == "" {
-				format = core.AIRuleOutputFormatBullets
+				format = ai.AIRuleOutputFormatBullets
 			}
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "产出样式").FontSize(fs(11.5)).TextColor(ColorTextMuted).Width(56)
-				renderChoiceChip(c, "out-fmt-plain-"+rule.ID, "纯文本", format == core.AIRuleOutputFormatPlain, func() {
-					rule.Output.Format = core.AIRuleOutputFormatPlain
+				renderChoiceChip(c, "out-fmt-plain-"+rule.ID, "纯文本", format == ai.AIRuleOutputFormatPlain, func() {
+					rule.Output.Format = ai.AIRuleOutputFormatPlain
 					a.settingsModelDirty = true
 				})
-				renderChoiceChip(c, "out-fmt-bullets-"+rule.ID, "要点列表", format == core.AIRuleOutputFormatBullets, func() {
-					rule.Output.Format = core.AIRuleOutputFormatBullets
+				renderChoiceChip(c, "out-fmt-bullets-"+rule.ID, "要点列表", format == ai.AIRuleOutputFormatBullets, func() {
+					rule.Output.Format = ai.AIRuleOutputFormatBullets
 					a.settingsModelDirty = true
 				})
-				renderChoiceChip(c, "out-fmt-md-"+rule.ID, "Markdown", format == core.AIRuleOutputFormatMarkdown, func() {
-					rule.Output.Format = core.AIRuleOutputFormatMarkdown
+				renderChoiceChip(c, "out-fmt-md-"+rule.ID, "Markdown", format == ai.AIRuleOutputFormatMarkdown, func() {
+					rule.Output.Format = ai.AIRuleOutputFormatMarkdown
 					a.settingsModelDirty = true
 				})
 			})
@@ -1140,17 +1142,17 @@ func (a *AppController) renderSettingsRulesCard(c *ui.Context) {
 					Placeholder("600").FontSize(fs(11.5)).Width(84).Shrink(0)
 				if mcIn.Changed() {
 					if n, err := strconv.Atoi(strings.TrimSpace(a.settingsRuleMaxCharTxt)); err == nil {
-						if n < core.AIRuleOutputMinChars {
-							n = core.AIRuleOutputMinChars
+						if n < ai.AIRuleOutputMinChars {
+							n = ai.AIRuleOutputMinChars
 						}
-						if n > core.AIRuleOutputMaxChars {
-							n = core.AIRuleOutputMaxChars
+						if n > ai.AIRuleOutputMaxChars {
+							n = ai.AIRuleOutputMaxChars
 						}
 						rule.Output.MaxChars = n
 						a.settingsModelDirty = true
 					}
 				}
-				ui.Text(c, fmt.Sprintf("范围 %d~%d 字", core.AIRuleOutputMinChars, core.AIRuleOutputMaxChars)).
+				ui.Text(c, fmt.Sprintf("范围 %d~%d 字", ai.AIRuleOutputMinChars, ai.AIRuleOutputMaxChars)).
 					FontSize(fs(10.5)).TextColor(ColorTextLight)
 			})
 		})
@@ -1160,7 +1162,7 @@ func (a *AppController) renderSettingsRulesCard(c *ui.Context) {
 	})
 }
 
-func (a *AppController) renderRuleTrialPanel(c *ui.Context, rule core.AIFeatureRule) {
+func (a *AppController) renderRuleTrialPanel(c *ui.Context, rule ai.AIFeatureRule) {
 	targetItem, inScope := a.resolveTrialTargetItem(rule)
 
 	ui.Column(c.Key("settings-rule-trial")).FillWidth().Padding(11).Gap(8).Radius(10).
@@ -1262,7 +1264,7 @@ func (a *AppController) renderRuleTrialPanel(c *ui.Context, rule core.AIFeatureR
 // MARK: - 公共模型设置控件辅助
 
 // renderProviderModelPoolSection 渲染单个提供方下的「统一下拉搜索多选模型池 + 单模型参数配置」区域。
-func (a *AppController) renderProviderModelPoolSection(c *ui.Context, p *core.AIProvider) {
+func (a *AppController) renderProviderModelPoolSection(c *ui.Context, p *ai.AIProvider) {
 	ui.Column(c.Key("settings-provider-pool-"+p.ID)).FillWidth().Padding(8, 10).Gap(6).Radius(9).
 		Background(ColorSurface).Border(1, ColorLine).Children(func() {
 		// 统一「下拉 + 搜索」触发条
@@ -1393,7 +1395,7 @@ func (a *AppController) renderProviderModelPoolSection(c *ui.Context, p *core.AI
 }
 
 // renderEnabledModelParamsEditor 渲染单个启用模型的参数编辑表单（别名/上下文/最大输出/思考强度/温度/视觉）。
-func (a *AppController) renderEnabledModelParamsEditor(c *ui.Context, p *core.AIProvider, idx int) {
+func (a *AppController) renderEnabledModelParamsEditor(c *ui.Context, p *ai.AIProvider, idx int) {
 	if idx < 0 || idx >= len(p.EnabledModels) {
 		return
 	}
@@ -1449,9 +1451,9 @@ func (a *AppController) renderEnabledModelParamsEditor(c *ui.Context, p *core.AI
 			ctxIn := ui.TextInput(c.Key(keyPrefix+"-ctx-input"), &a.settingsModelCtxTxt).
 				Placeholder("32000").FontSize(fs(11)).Width(78).Shrink(0)
 			if ctxIn.Changed() {
-				if n, err := strconv.Atoi(strings.TrimSpace(a.settingsModelCtxTxt)); err == nil && n >= core.AIModelMinContext {
-					if n > core.AIModelMaxContext {
-						n = core.AIModelMaxContext
+				if n, err := strconv.Atoi(strings.TrimSpace(a.settingsModelCtxTxt)); err == nil && n >= ai.AIModelMinContext {
+					if n > ai.AIModelMaxContext {
+						n = ai.AIModelMaxContext
 					}
 					em.ContextWindow = n
 					a.settingsModelDirty = true
@@ -1474,9 +1476,9 @@ func (a *AppController) renderEnabledModelParamsEditor(c *ui.Context, p *core.AI
 			outIn := ui.TextInput(c.Key(keyPrefix+"-maxout-input"), &a.settingsModelMaxOutTxt).
 				Placeholder("1024").FontSize(fs(11)).Width(72).Shrink(0)
 			if outIn.Changed() {
-				if n, err := strconv.Atoi(strings.TrimSpace(a.settingsModelMaxOutTxt)); err == nil && n >= core.AIModelMinMaxOutput {
-					if n > core.AIModelMaxMaxOutput {
-						n = core.AIModelMaxMaxOutput
+				if n, err := strconv.Atoi(strings.TrimSpace(a.settingsModelMaxOutTxt)); err == nil && n >= ai.AIModelMinMaxOutput {
+					if n > ai.AIModelMaxMaxOutput {
+						n = ai.AIModelMaxMaxOutput
 					}
 					em.MaxOutputTokens = n
 					a.settingsModelDirty = true
@@ -1490,12 +1492,12 @@ func (a *AppController) renderEnabledModelParamsEditor(c *ui.Context, p *core.AI
 			for _, opt := range []struct {
 				label, val string
 			}{
-				{"默认", core.AIReasoningDefault},
-				{"关闭", core.AIReasoningOff},
-				{"低", core.AIReasoningLow},
-				{"中", core.AIReasoningMedium},
-				{"高", core.AIReasoningHigh},
-				{"极高", core.AIReasoningXHigh},
+				{"默认", ai.AIReasoningDefault},
+				{"关闭", ai.AIReasoningOff},
+				{"低", ai.AIReasoningLow},
+				{"中", ai.AIReasoningMedium},
+				{"高", ai.AIReasoningHigh},
+				{"极高", ai.AIReasoningXHigh},
 			} {
 				opt := opt
 				renderChoiceChip(c, keyPrefix+"-reason-"+opt.label, opt.label, em.ReasoningEffort == opt.val, func() {
@@ -1630,8 +1632,8 @@ func (a *AppController) renderEnabledModelPoolDropdown(c *ui.Context, pickerKey,
 }
 
 // formatModelParamsBrief 把单模型参数浓缩成简短标签（如「128K · 输出4096 · 思考:高」）。
-func formatModelParamsBrief(em core.AIEnabledModel) string {
-	n := core.NormalizeAIEnabledModel(em)
+func formatModelParamsBrief(em ai.AIEnabledModel) string {
+	n := ai.NormalizeAIEnabledModel(em)
 	ctxLabel := fmt.Sprintf("%dK", n.ContextWindow/1000)
 	if n.ContextWindow < 1000 {
 		ctxLabel = strconv.Itoa(n.ContextWindow)
@@ -1648,15 +1650,15 @@ func formatModelParamsBrief(em core.AIEnabledModel) string {
 
 func reasoningEffortLabel(effort string) string {
 	switch strings.ToLower(strings.TrimSpace(effort)) {
-	case core.AIReasoningOff:
+	case ai.AIReasoningOff:
 		return "关"
-	case core.AIReasoningLow:
+	case ai.AIReasoningLow:
 		return "低"
-	case core.AIReasoningMedium:
+	case ai.AIReasoningMedium:
 		return "中"
-	case core.AIReasoningHigh:
+	case ai.AIReasoningHigh:
 		return "高"
-	case core.AIReasoningXHigh:
+	case ai.AIReasoningXHigh:
 		return "极高"
 	default:
 		return ""
@@ -1772,9 +1774,9 @@ func (a *AppController) saveSettingsModels() {
 		return
 	}
 	draft := cloneAISettings(a.settingsModelDraft)
-	draft.Version = core.AISettingsVersion
+	draft.Version = ai.AISettingsVersion
 	for _, r := range draft.Rules {
-		if err := core.ValidateAIRule(r); err != nil {
+		if err := ai.ValidateAIRule(r); err != nil {
 			a.settingsAIStatusText = "保存失败：" + err.Error()
 			a.settingsAIStatusIsErr = true
 			a.invalidateAll()
@@ -1790,9 +1792,9 @@ func (a *AppController) saveSettingsModels() {
 	reloaded := ensureAISettingsBaseline(b.AISettings())
 	a.settingsModelDraft = cloneAISettings(reloaded)
 	a.refreshSettingsModelDiskSnapshot()
-	a.settingsModelLoadedRev = core.AISettingsRevision(reloaded)
+	a.settingsModelLoadedRev = ai.AISettingsRevision(reloaded)
 	a.settingsModelDiskRev = a.settingsModelLoadedRev
-	a.settingsModelDraftRev = core.AISettingsRevision(a.settingsModelDraft)
+	a.settingsModelDraftRev = ai.AISettingsRevision(a.settingsModelDraft)
 	a.settingsModelDirty = false
 	a.settingsAIShowKey = false
 	a.settingsAIEditingKey = false
@@ -1852,7 +1854,7 @@ func (a *AppController) fetchSelectedProviderModels() {
 				normBase := strings.TrimRight(strings.TrimSpace(provider.BaseURL), "/")
 				for i := range a.settingsModelDraft.Providers {
 					if a.settingsModelDraft.Providers[i].ID == provider.ID {
-						a.settingsModelDraft.Providers[i].Models = core.AIModelCache{
+						a.settingsModelDraft.Providers[i].Models = ai.AIModelCache{
 							FetchedAt: time.Now().Unix(),
 							IDs:       append([]string(nil), ids...),
 							BaseURL:   normBase,
@@ -1871,7 +1873,7 @@ func (a *AppController) fetchSelectedProviderModels() {
 				if savedHasProvider {
 					a.settingsModelLoadedRev = a.settingsModelDiskRev
 					if wasClean {
-						a.settingsModelDraftRev = core.AISettingsRevision(a.settingsModelDraft)
+						a.settingsModelDraftRev = ai.AISettingsRevision(a.settingsModelDraft)
 						a.settingsModelDirty = false
 					}
 				} else {
@@ -1908,7 +1910,7 @@ func (a *AppController) testSelectedProviderConnection() {
 	}
 	provider := a.settingsModelDraft.Providers[idx]
 	testModel := ""
-	if ts, ok := a.settingsModelDraft.Features[core.AIFeatureTitleSummary]; ok && ts.ProviderID == provider.ID && strings.TrimSpace(ts.Model) != "" {
+	if ts, ok := a.settingsModelDraft.Features[ai.AIFeatureTitleSummary]; ok && ts.ProviderID == provider.ID && strings.TrimSpace(ts.Model) != "" {
 		testModel = strings.TrimSpace(ts.Model)
 	}
 	if testModel == "" && len(provider.EnabledModels) > 0 {
@@ -1918,7 +1920,7 @@ func (a *AppController) testSelectedProviderConnection() {
 		testModel = provider.Models.IDs[0]
 	}
 	if testModel == "" {
-		if ts, ok := a.settingsModelDraft.Features[core.AIFeatureTitleSummary]; ok {
+		if ts, ok := a.settingsModelDraft.Features[ai.AIFeatureTitleSummary]; ok {
 			testModel = strings.TrimSpace(ts.Model)
 		}
 	}
@@ -2012,7 +2014,7 @@ func (a *AppController) stopSettingsAIBackfill() {
 
 // resolveTrialTargetItem 选择单条试跑目标条目：优先手动选定 -> 主窗当前选中 -> 作用域内最新 -> 库内最新。
 // 通过缓存与单次 GroupItems 扫描避免每帧 O(N²) 全库克隆与重复分组。
-func (a *AppController) resolveTrialTargetItem(rule core.AIFeatureRule) (*core.AssetItem, bool) {
+func (a *AppController) resolveTrialTargetItem(rule ai.AIFeatureRule) (*model.AssetItem, bool) {
 	if a.store == nil || a.store.ItemCount() == 0 {
 		a.settingsTrialCacheKey = ""
 		a.settingsTrialCachedItem = nil
@@ -2047,7 +2049,7 @@ func (a *AppController) resolveTrialTargetItem(rule core.AIFeatureRule) (*core.A
 		return &cp, a.settingsTrialCachedInScope
 	}
 
-	var resolved *core.AssetItem
+	var resolved *model.AssetItem
 	inScope := false
 
 	// 1. 显式指定或主窗选中：最多查 1 次组卡，不扫全库
@@ -2058,23 +2060,23 @@ func (a *AppController) resolveTrialTargetItem(rule core.AIFeatureRule) (*core.A
 		if grp, ok := a.store.GroupForItem(candidateID); ok {
 			cp := grp.Cover
 			resolved = &cp
-			inScope = core.MatchAIRule(rule, grp, libRoot)
+			inScope = ai.MatchAIRule(rule, grp, libRoot)
 			break
 		}
 		if it, ok := a.store.ItemByID(candidateID); ok {
 			cp := it
 			resolved = &cp
-			inScope = core.MatchAIRule(rule, core.ItemGroup{Key: it.ID, Cover: it, Members: []core.AssetItem{it}}, libRoot)
+			inScope = ai.MatchAIRule(rule, model.ItemGroup{Key: it.ID, Cover: it, Members: []model.AssetItem{it}}, libRoot)
 			break
 		}
 	}
 
 	// 2. 未指定目标时：全库只执行一次 GroupItems，线性扫描（O(N) 而非 O(N²)）
 	if resolved == nil {
-		groups := core.GroupItems(a.store.Items())
+		groups := model.GroupItems(a.store.Items())
 		if len(groups) > 0 {
 			for _, grp := range groups {
-				if core.MatchAIRule(rule, grp, libRoot) {
+				if ai.MatchAIRule(rule, grp, libRoot) {
 					cp := grp.Cover
 					resolved = &cp
 					inScope = true
@@ -2126,18 +2128,18 @@ func (a *AppController) cycleTrialTargetItem() {
 }
 
 // startSelectedRuleTrial 走三段式试跑的前两段：主线程 Prepare → 后台 worker Run（绝不写库）。
-func (a *AppController) startSelectedRuleTrial(rule core.AIFeatureRule, itemID string) {
+func (a *AppController) startSelectedRuleTrial(rule ai.AIFeatureRule, itemID string) {
 	b := a.aiBackend()
 	if b == nil || a.quitting {
 		return
 	}
-	if err := core.ValidateAIRule(rule); err != nil {
+	if err := ai.ValidateAIRule(rule); err != nil {
 		a.settingsTrialStatusText = "规则校验未通过：" + err.Error()
 		a.settingsTrialStatusErr = true
 		a.invalidateAll()
 		return
 	}
-	job, err := b.PrepareAIRuleTrial(core.AIRuleTrialInput{
+	job, err := b.PrepareAIRuleTrial(ai.AIRuleTrialInput{
 		Rule:   rule,
 		ItemID: itemID,
 	})
@@ -2198,7 +2200,7 @@ func (a *AppController) applyCurrentRuleTrial() {
 	if b == nil || res == nil {
 		return
 	}
-	if res.Target == core.AIRuleOutputTargetNoteAppend && a.isInspectorEditingItemNote(res.ItemID) {
+	if res.Target == ai.AIRuleOutputTargetNoteAppend && a.isInspectorEditingItemNote(res.ItemID) {
 		a.settingsTrialStatusText = "右侧检查器正在编辑该条目的备注草稿，请先保存或退出备注编辑后再写入，以免覆盖未保存内容"
 		a.settingsTrialStatusErr = true
 		a.invalidateAll()

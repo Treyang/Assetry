@@ -11,6 +11,7 @@ import (
 	"assetry/internal/core"
 	"assetry/internal/core/bridge"
 
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -44,10 +45,10 @@ func TestXPostCardSummaryInspectorContentAndEditToggle(t *testing.T) {
 
 	// 写入一条模拟旧库机器标题 + 带引用正文的纯文字 X 帖子
 	tweetID := "2127818312345678901"
-	res, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
-		Source: core.ExternalSourceXBookmark,
+	res, err := ctrl.store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
 		Tags:   []string{"x-bookmark"},
-		Items: []core.ExternalSyncItem{
+		Items: []model.ExternalSyncItem{
 			{
 				ExternalID:   tweetID,
 				TweetID:      tweetID,
@@ -58,7 +59,7 @@ func TestXPostCardSummaryInspectorContentAndEditToggle(t *testing.T) {
 				URL:          "https://x.com/N1n3VASthR33H/status/" + tweetID,
 				AuthorName:   "d!l3+ttant3",
 				AuthorHandle: "N1n3VASthR33H",
-				QuotedTweet: &core.ExternalQuotedTweet{
+				QuotedTweet: &model.ExternalQuotedTweet{
 					AuthorHandle: "someone",
 					Text:         "参考工作流分享",
 					URL:          "https://x.com/someone/status/1234567890",
@@ -177,11 +178,11 @@ func TestXPostBridgeSyncFreshVsReopenAndUserNoteConsistency(t *testing.T) {
 	backend := &bridgeBackend{ctrl: ctrl}
 	call := bridge.NewCall()
 	res, err := backend.SyncBookmarks(call, bridge.SyncBatch{
-		Source: core.ExternalSourceXBookmark,
+		Source: model.ExternalSourceXBookmark,
 		Tags:   []string{"x-bookmark"},
 		Items: []bridge.SyncItem{
 			{
-				ExternalSource: core.ExternalSourceXBookmark,
+				ExternalSource: model.ExternalSourceXBookmark,
 				ExternalID:     tweetID,
 				TweetID:        tweetID,
 				Kind:           "note",
@@ -213,7 +214,7 @@ func TestXPostBridgeSyncFreshVsReopenAndUserNoteConsistency(t *testing.T) {
 		if !ok {
 			t.Fatalf("[%s] 找不到组卡", phase)
 		}
-		post := core.ParseGroupPost(g)
+		post := model.ParseGroupPost(g)
 		if post.Text != "原帖核心观点：本地优先才踏实" {
 			t.Fatalf("[%s] 原帖正文不符: %q", phase, post.Text)
 		}
@@ -247,14 +248,14 @@ func TestXPostBridgeSyncFreshVsReopenAndUserNoteConsistency(t *testing.T) {
 	itemID := ctrl2.store.Items()[0].ID
 	ctrl2.store.UpdateGroupNote(itemID, "我的个人备注：周末参考")
 	g2, _ := ctrl2.store.GroupForItem(itemID)
-	postAfterNote := core.ParseGroupPost(g2)
+	postAfterNote := model.ParseGroupPost(g2)
 	if postAfterNote.Text != "原帖核心观点：本地优先才踏实" {
 		t.Fatalf("个人备注不应覆盖原帖正文（B4）: got %q", postAfterNote.Text)
 	}
-	if userNote := core.ExtractGroupUserNote(g2); userNote != "我的个人备注：周末参考" {
+	if userNote := model.ExtractGroupUserNote(g2); userNote != "我的个人备注：周末参考" {
 		t.Fatalf("应准确提取用户个人备注: got %q", userNote)
 	}
-	if title := core.DisplayTitleForGroup(g2); strings.Contains(title, "我的个人备注") {
+	if title := model.DisplayTitleForGroup(g2); strings.Contains(title, "我的个人备注") {
 		t.Fatalf("摘要标题不应被个人备注污染（B4）: got %q", title)
 	}
 }
@@ -267,10 +268,10 @@ func TestLegacyXPostWithoutMetaTextPreservesOriginalBodyWhenAddingNote(t *testin
 	ctrl, libDir := newUITestController(t)
 	tweetID := "2127818312345678777"
 	// 先用正常途径写入一条，再用裸库模拟 008 老数据（去掉 external_meta 里的 text 与 quoted_tweet.text，仅保留 Note）
-	res, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
-		Source: core.ExternalSourceXBookmark,
+	res, err := ctrl.store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
 		Tags:   []string{"x-bookmark"},
-		Items: []core.ExternalSyncItem{
+		Items: []model.ExternalSyncItem{
 			{
 				ExternalID:   tweetID + "#0",
 				TweetID:      tweetID,
@@ -294,7 +295,7 @@ func TestLegacyXPostWithoutMetaTextPreservesOriginalBodyWhenAddingNote(t *testin
 		t.Fatalf("前置条件不符：应模拟 external_meta 无 text，实际 %q", item.ExternalPostText)
 	}
 	gBefore, _ := ctrl.store.GroupForItem(item.ID)
-	if got := core.ParseGroupPost(gBefore).Text; got != "这是旧库里唯一一份原帖正文" {
+	if got := model.ParseGroupPost(gBefore).Text; got != "这是旧库里唯一一份原帖正文" {
 		t.Fatalf("编辑前应从旧 Note 解析原帖正文: %q", got)
 	}
 
@@ -303,17 +304,17 @@ func TestLegacyXPostWithoutMetaTextPreservesOriginalBodyWhenAddingNote(t *testin
 
 	// 1. 内存中立即生效且原帖正文与引用零丢失
 	gAfter, _ := ctrl.store.GroupForItem(item.ID)
-	postAfter := core.ParseGroupPost(gAfter)
+	postAfter := model.ParseGroupPost(gAfter)
 	if postAfter.Text != "这是旧库里唯一一份原帖正文" {
 		t.Fatalf("旧库写备注后原帖正文丢失: got %q", postAfter.Text)
 	}
 	if postAfter.QuotedText != "旧库引用原话" {
 		t.Fatalf("旧库写备注后引用正文丢失: got %q", postAfter.QuotedText)
 	}
-	if got := core.ExtractGroupUserNote(gAfter); got != "我的旧库个人备注" {
+	if got := model.ExtractGroupUserNote(gAfter); got != "我的旧库个人备注" {
 		t.Fatalf("应返回用户个人备注: got %q", got)
 	}
-	if title := core.DisplayTitleForGroup(gAfter); strings.Contains(title, "我的旧库个人备注") {
+	if title := model.DisplayTitleForGroup(gAfter); strings.Contains(title, "我的旧库个人备注") {
 		t.Fatalf("旧库写备注不应污染摘要标题: got %q", title)
 	}
 
@@ -328,11 +329,11 @@ func TestLegacyXPostWithoutMetaTextPreservesOriginalBodyWhenAddingNote(t *testin
 	if !ok {
 		t.Fatal("重启后找不到旧库条目")
 	}
-	postReopen := core.ParseGroupPost(gReopen)
+	postReopen := model.ParseGroupPost(gReopen)
 	if postReopen.Text != "这是旧库里唯一一份原帖正文" || postReopen.QuotedText != "旧库引用原话" {
 		t.Fatalf("重启后旧库原帖正文/引用未持久化: %+v", postReopen)
 	}
-	if got := core.ExtractGroupUserNote(gReopen); got != "我的旧库个人备注" {
+	if got := model.ExtractGroupUserNote(gReopen); got != "我的旧库个人备注" {
 		t.Fatalf("重启后个人备注未持久化: got %q", got)
 	}
 }

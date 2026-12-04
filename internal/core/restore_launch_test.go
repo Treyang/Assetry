@@ -6,13 +6,17 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"assetry/internal/core/appconfig"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 )
 
 // newPreparedLibrary 创建一个已初始化的空资产库目录（含 .assetry 与 files）。
 func newPreparedLibrary(t *testing.T) string {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "lib")
-	if err := PrepareLibraryStructure(NewLibraryLocation(root)); err != nil {
+	if err := libfs.PrepareLibraryStructure(libfs.NewLibraryLocation(root)); err != nil {
 		t.Fatalf("初始化测试库失败: %v", err)
 	}
 	return root
@@ -31,7 +35,7 @@ func newPointerStore(t *testing.T) (*LibraryStore, string) {
 // writePointer 用正式落盘函数写一条指针，避免测试自己造格式。
 func writePointer(t *testing.T, path, root string) {
 	t.Helper()
-	if err := SaveLibraryPointer(path, root, time.UnixMilli(1764700000000)); err != nil {
+	if err := appconfig.SaveLibraryPointer(path, root, time.UnixMilli(1764700000000)); err != nil {
 		t.Fatalf("写入测试指针失败: %v", err)
 	}
 }
@@ -68,7 +72,7 @@ func TestRestoreLastLibraryMountedAndRemembers(t *testing.T) {
 	}
 
 	// 挂载成功会回写指针：路径仍是同一个库，文件可继续被下次启动读取。
-	loaded, ok, err := LoadLibraryPointer(pointer)
+	loaded, ok, err := appconfig.LoadLibraryPointer(pointer)
 	if err != nil || !ok || loaded != filepath.Clean(root) {
 		t.Fatalf("挂载成功后指针未正确回写: root=%q ok=%v err=%v", loaded, ok, err)
 	}
@@ -125,10 +129,10 @@ func TestRestoreLastLibraryEmptyDirectoryDoesNotCreateLibrary(t *testing.T) {
 	if !strings.Contains(store.OnboardingErrorMessage, "未找到 assetry 索引") {
 		t.Fatalf("应提示未找到索引: got %q", store.OnboardingErrorMessage)
 	}
-	if _, err := os.Stat(filepath.Join(root, MetaDirName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, libfs.MetaDirName)); !os.IsNotExist(err) {
 		t.Fatalf("绝不自动创建 .assetry: stat err=%v", err)
 	}
-	if _, err := os.Stat(filepath.Join(root, FilesDirName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, libfs.FilesDirName)); !os.IsNotExist(err) {
 		t.Fatalf("绝不自动创建 files: stat err=%v", err)
 	}
 	if store.HasActiveLibrary() || store.IsDatabaseOpen() {
@@ -152,7 +156,7 @@ func TestRestoreLastLibraryNonEmptyNonLibraryKeepsUserFiles(t *testing.T) {
 	if got := store.RestoreLastLibrary(); got != RestoreNotLibrary {
 		t.Fatalf("非空非库目录应返回 RestoreNotLibrary: got %v", got)
 	}
-	if _, err := os.Stat(filepath.Join(root, MetaDirName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, libfs.MetaDirName)); !os.IsNotExist(err) {
 		t.Fatalf("绝不自动创建 .assetry: stat err=%v", err)
 	}
 	if data, err := os.ReadFile(userFile); err != nil || string(data) != "不要动我" {
@@ -179,7 +183,7 @@ func TestRestoreLastLibraryFailedForFileOrCorruptDatabase(t *testing.T) {
 
 	t.Run("数据库损坏", func(t *testing.T) {
 		root := newPreparedLibrary(t)
-		dbPath := NewLibraryLocation(root).DatabasePath()
+		dbPath := libfs.NewLibraryLocation(root).DatabasePath()
 		if err := os.WriteFile(dbPath, []byte("这不是一个 SQLite 数据库"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -233,7 +237,7 @@ func TestMountLocationRemembersPointer(t *testing.T) {
 	if !store.SelectDirectory(root, false) {
 		t.Fatalf("挂载新库失败: %s", store.OnboardingErrorMessage)
 	}
-	loaded, ok, err := LoadLibraryPointer(pointer)
+	loaded, ok, err := appconfig.LoadLibraryPointer(pointer)
 	if err != nil || !ok {
 		t.Fatalf("挂载后未写入指针: ok=%v err=%v", ok, err)
 	}
@@ -280,12 +284,12 @@ func TestOpenInReadOnlyProtectionRemembersPointer(t *testing.T) {
 	if !store.IsLibraryReadOnly {
 		t.Fatal("应标记只读保护")
 	}
-	loaded, ok, err := LoadLibraryPointer(secondPointer)
+	loaded, ok, err := appconfig.LoadLibraryPointer(secondPointer)
 	if err != nil || !ok || loaded != filepath.Clean(root) {
 		t.Fatalf("只读打开后未记住当前库: root=%q ok=%v err=%v", loaded, ok, err)
 	}
 	// 旧指针保持不变（本次只更新当前注入的指针文件）
-	if old, ok, err := LoadLibraryPointer(firstPointer); err != nil || !ok || old != filepath.Clean(root) {
+	if old, ok, err := appconfig.LoadLibraryPointer(firstPointer); err != nil || !ok || old != filepath.Clean(root) {
 		t.Fatalf("旧指针不应被意外破坏: root=%q ok=%v err=%v", old, ok, err)
 	}
 }
@@ -298,23 +302,23 @@ func TestOfflineStateCoreAPIsNeverPanic(t *testing.T) {
 	if got := store.RestoreLastLibrary(); got != RestoreOffline {
 		t.Fatalf("前置离线恢复失败: got %v", got)
 	}
-	store.baseItems = []AssetItem{{
+	store.baseItems = []model.AssetItem{{
 		ID:          "a-1",
 		Title:       "离线卡片",
-		Kind:        AssetKindNote,
+		Kind:        model.AssetKindNote,
 		Note:        "内容",
 		Tags:        []string{"离线"},
 		AspectRatio: 1,
 	}}
 	store.invalidateSearchCache()
 
-	if items := store.FilterItems(ItemQuery{}); len(items) != 1 || items[0].ID != "a-1" {
+	if items := store.FilterItems(model.ItemQuery{}); len(items) != 1 || items[0].ID != "a-1" {
 		t.Fatalf("离线态空查询应返回内存条目: %+v", items)
 	}
-	if items := store.FilterItems(ItemQuery{Text: "离线"}); len(items) != 1 {
+	if items := store.FilterItems(model.ItemQuery{Text: "离线"}); len(items) != 1 {
 		t.Fatalf("离线态关键词检索应退回内存匹配: %+v", items)
 	}
-	if items := store.FilterItems(ItemQuery{UntaggedOnly: true}); len(items) != 0 {
+	if items := store.FilterItems(model.ItemQuery{UntaggedOnly: true}); len(items) != 0 {
 		t.Fatalf("离线态未打标过滤应可用: %+v", items)
 	}
 
@@ -342,7 +346,7 @@ func TestOfflineStateCoreAPIsNeverPanic(t *testing.T) {
 	if err := store.RetryThumb("a-1"); err == nil {
 		t.Fatal("离线态缩略图重试应返回错误")
 	}
-	if err := store.SetItemOCR("a-1", OCRStatus{Kind: OCRStatusReady, Text: "x"}); err == nil {
+	if err := store.SetItemOCR("a-1", model.OCRStatus{Kind: model.OCRStatusReady, Text: "x"}); err == nil {
 		t.Fatal("离线态写 OCR 应返回错误")
 	}
 
@@ -372,7 +376,7 @@ func TestOfflineStateCoreAPIsNeverPanic(t *testing.T) {
 		t.Fatal("离线态重连文件应返回 false")
 	}
 
-	if status, _ := store.BridgeStatus(); status != BridgeLibraryDisconnected {
+	if status, _ := store.BridgeStatus(); status != model.BridgeLibraryDisconnected {
 		t.Fatalf("桥接状态应为 disconnected: got %q", status)
 	}
 	if store.IngestFiles([]string{filepath.Join(t.TempDir(), "a.png")}, false) != nil {

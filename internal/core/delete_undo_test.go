@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -75,7 +76,7 @@ func TestS2UndoRestoresSameItemWithTagsNoteOCRAndFTS(t *testing.T) {
 	store.AddTag(item.ID, "设计")
 	store.AddTag(item.ID, "排版")
 	store.UpdateNote(item.ID, "这条备注必须在撤回后原样回来")
-	if err := store.SetItemOCR(item.ID, OCRStatus{Kind: OCRStatusReady, Text: "WAL checkpoint 中文正文"}); err != nil {
+	if err := store.SetItemOCR(item.ID, model.OCRStatus{Kind: model.OCRStatusReady, Text: "WAL checkpoint 中文正文"}); err != nil {
 		t.Fatalf("写入 OCR 失败: %v", err)
 	}
 	beforePtr := findItemByID(store, item.ID)
@@ -105,7 +106,7 @@ func TestS2UndoRestoresSameItemWithTagsNoteOCRAndFTS(t *testing.T) {
 	if restored.Note != before.Note {
 		t.Fatalf("撤回后备注未恢复: %q", restored.Note)
 	}
-	if restored.OCR.Kind != OCRStatusReady || restored.OCR.Text != before.OCR.Text {
+	if restored.OCR.Kind != model.OCRStatusReady || restored.OCR.Text != before.OCR.Text {
 		t.Fatalf("撤回后 OCR 文本未恢复: %+v", restored.OCR)
 	}
 

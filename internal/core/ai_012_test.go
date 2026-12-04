@@ -8,6 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"assetry/internal/core/ai"
+	"assetry/internal/core/appconfig"
+	"assetry/internal/core/model"
 )
 
 // Test012SummarizeTitleAndSummaryAndModelParams 覆盖：
@@ -33,7 +37,7 @@ func Test012SummarizeTitleAndSummaryAndModelParams(t *testing.T) {
 
 	temp := 0.2
 	longBody := strings.Repeat("这是超过旧版1200字截断上限的深度技术正文内容。", 120) // ~2640 runes
-	cfg := AIConfig{
+	cfg := ai.AIConfig{
 		Enabled:         true,
 		BaseURL:         srv.URL + "/v1",
 		Model:           "reasoner-pro",
@@ -41,11 +45,11 @@ func Test012SummarizeTitleAndSummaryAndModelParams(t *testing.T) {
 		TimeoutSec:      10,
 		ContextWindow:   128000,
 		MaxOutputTokens: 2048,
-		ReasoningEffort: AIReasoningHigh,
+		ReasoningEffort: ai.AIReasoningHigh,
 		Temperature:     &temp,
 	}
-	out, err := (OpenAICompatClient{}).SummarizeTitleAndSummary(context.Background(), cfg, AISummaryInput{
-		Platform: PlatformX,
+	out, err := (ai.OpenAICompatClient{}).SummarizeTitleAndSummary(context.Background(), cfg, ai.AISummaryInput{
+		Platform: model.PlatformX,
 		Text:     longBody + "【尾部关键结论XYZ】",
 		OCRText:  "截图文字：召回率从78%升至92%",
 	})
@@ -61,7 +65,7 @@ func Test012SummarizeTitleAndSummaryAndModelParams(t *testing.T) {
 	if lastReq.MaxTokens != 2048 {
 		t.Fatalf("max_tokens 应透传模型配置 2048: got=%d", lastReq.MaxTokens)
 	}
-	if lastReq.ReasoningEffort != AIReasoningHigh {
+	if lastReq.ReasoningEffort != ai.AIReasoningHigh {
 		t.Fatalf("reasoning_effort 应透传 high: got=%q", lastReq.ReasoningEffort)
 	}
 	if lastReq.Temperature == nil || *lastReq.Temperature != 0.2 {
@@ -79,7 +83,7 @@ func Test012SummarizeTitleAndSummaryAndModelParams(t *testing.T) {
 	}
 
 	// 多行纯文本兜底解析
-	fallback := parseAISummaryOutput("一篇精炼的标题\n\n第一条核心要点\n第二条核心要点")
+	fallback := ai.ParseAISummaryOutput("一篇精炼的标题\n\n第一条核心要点\n第二条核心要点")
 	if fallback.Title != "一篇精炼的标题" || !strings.Contains(fallback.Summary, "第一条核心要点") || !strings.Contains(fallback.Summary, "第二条核心要点") {
 		t.Fatalf("多行纯文本兜底解析不符: %+v", fallback)
 	}
@@ -101,10 +105,10 @@ func Test012EnabledModelsPoolCompatAndResolution(t *testing.T) {
   },
   "rules": []
 }`
-	if err := WriteConfigFileAtomic(path, []byte(rawLegacyV2)); err != nil {
+	if err := appconfig.WriteConfigFileAtomic(path, []byte(rawLegacyV2)); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := LoadAISettings(path)
+	loaded, err := ai.LoadAISettings(path)
 	if err != nil {
 		t.Fatalf("加载旧 v2 失败: %v", err)
 	}
@@ -115,21 +119,21 @@ func Test012EnabledModelsPoolCompatAndResolution(t *testing.T) {
 
 	// 配置详细参数并保存，再校验 ResolveFeature 与 ResolveRuleConfig 透传
 	temp := 0.4
-	loaded.Providers[0].EnabledModels = []AIEnabledModel{
-		{ID: "deepseek-chat", Alias: "深度求索", ContextWindow: 128000, MaxOutputTokens: 4096, ReasoningEffort: AIReasoningMedium, Temperature: &temp, SupportsVision: true},
+	loaded.Providers[0].EnabledModels = []ai.AIEnabledModel{
+		{ID: "deepseek-chat", Alias: "深度求索", ContextWindow: 128000, MaxOutputTokens: 4096, ReasoningEffort: ai.AIReasoningMedium, Temperature: &temp, SupportsVision: true},
 	}
-	if err := SaveAISettings(path, loaded); err != nil {
+	if err := ai.SaveAISettings(path, loaded); err != nil {
 		t.Fatalf("保存含参数模型池失败: %v", err)
 	}
-	reloaded, err := LoadAISettings(path)
+	reloaded, err := ai.LoadAISettings(path)
 	if err != nil {
 		t.Fatalf("重读失败: %v", err)
 	}
-	cfg, err := reloaded.ResolveFeature(AIFeatureTitleSummary)
+	cfg, err := reloaded.ResolveFeature(ai.AIFeatureTitleSummary)
 	if err != nil {
 		t.Fatalf("ResolveFeature 失败: %v", err)
 	}
-	if cfg.ContextWindow != 128000 || cfg.MaxOutputTokens != 4096 || cfg.ReasoningEffort != AIReasoningMedium || cfg.Temperature == nil || *cfg.Temperature != 0.4 {
+	if cfg.ContextWindow != 128000 || cfg.MaxOutputTokens != 4096 || cfg.ReasoningEffort != ai.AIReasoningMedium || cfg.Temperature == nil || *cfg.Temperature != 0.4 {
 		t.Fatalf("ResolveFeature 应透传已启用模型参数: %+v", cfg)
 	}
 }
@@ -151,21 +155,21 @@ func Test012SummaryQueuePersistenceFTSAndLockedSummaryOnly(t *testing.T) {
 
 	store := newTestLibraryStore(t)
 	store.SetAIConfigPath(filepath.Join(t.TempDir(), "ai-config.json"))
-	settings := DefaultAISettings()
-	settings.Providers = []AIProvider{{
+	settings := ai.DefaultAISettings()
+	settings.Providers = []ai.AIProvider{{
 		ID:         "p_srv",
 		Name:       "本地模拟",
-		Kind:       AIProviderKindOpenAICompat,
+		Kind:       ai.AIProviderKindOpenAICompat,
 		BaseURL:    srv.URL + "/v1",
 		TimeoutSec: 10,
-		EnabledModels: []AIEnabledModel{{
+		EnabledModels: []ai.AIEnabledModel{{
 			ID:              "demo-pro",
 			ContextWindow:   64000,
 			MaxOutputTokens: 2048,
-			ReasoningEffort: AIReasoningLow,
+			ReasoningEffort: ai.AIReasoningLow,
 		}},
 	}}
-	settings.Features[AIFeatureTitleSummary] = AIFeatureBinding{Enabled: true, ProviderID: "p_srv", Model: "demo-pro"}
+	settings.Features[ai.AIFeatureTitleSummary] = ai.AIFeatureBinding{Enabled: true, ProviderID: "p_srv", Model: "demo-pro"}
 	if err := store.UpdateAISettings(settings); err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +191,7 @@ func Test012SummaryQueuePersistenceFTSAndLockedSummaryOnly(t *testing.T) {
 		t.Fatalf("标题与概要应同时落库并同步内存: title=%q summary=%q", after.Title, after.AISummary)
 	}
 	// 搜概要中的关键词应命中 FTS5
-	hits := store.FilterItems(ItemQuery{Text: "独角兽架构拆解", Filter: SidebarFilter{Kind: FilterAll}})
+	hits := store.FilterItems(model.ItemQuery{Text: "独角兽架构拆解", Filter: model.SidebarFilter{Kind: model.FilterAll}})
 	if len(hits) != 1 || hits[0].ID != item.ID {
 		t.Fatalf("AI 概要应进入 FTS5 检索: hits=%+v", hits)
 	}
@@ -201,7 +205,7 @@ func Test012SummaryQueuePersistenceFTSAndLockedSummaryOnly(t *testing.T) {
 	if err != nil || !ok || !job2.SummaryOnly {
 		t.Fatalf("锁定标题组卡手动重生成应以 SummaryOnly=true 领取: ok=%v err=%v job=%+v", ok, err, job2)
 	}
-	if err := store.CompleteAISummaryOutput(job2, AISummaryOutput{Title: "绝不能覆盖的AI标题", Summary: "更新后的第二版完整概要"}, nil); err != nil {
+	if err := store.CompleteAISummaryOutput(job2, ai.AISummaryOutput{Title: "绝不能覆盖的AI标题", Summary: "更新后的第二版完整概要"}, nil); err != nil {
 		t.Fatalf("SummaryOnly 回写失败: %v", err)
 	}
 	afterLocked := s4FindItem(t, store, item.ID)
@@ -213,9 +217,9 @@ func Test012SummaryQueuePersistenceFTSAndLockedSummaryOnly(t *testing.T) {
 	rule := validTestRule()
 	rule.ProviderID = "p_srv"
 	rule.Model = "demo-pro"
-	rule.Output.Target = AIRuleOutputTargetMeta
+	rule.Output.Target = ai.AIRuleOutputTargetMeta
 	store.SetAIClient(&recordingRuleChatClient{output: "蒸馏产出：三条关键方法论"})
-	tJob, err := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: rule, ItemID: item.ID})
+	tJob, err := store.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: rule, ItemID: item.ID})
 	if err != nil {
 		t.Fatalf("准备试跑失败: %v", err)
 	}

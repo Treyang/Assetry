@@ -1,6 +1,6 @@
 # assetry · 技术架构
 
-**更新**：2026-12-04　**关联**：v0.1 真实本地库 S0–S5 与 v0.2 浏览器扩展代码均已落地；006 界面状态移出 core、007 启动恢复与暖纸换肤、008 瀑布流平滑过渡与 X 帖子单卡聚合、009 动态桥接端口/扩展无泄露自动发现与统一帖子卡片/详情页重构、010 收藏夹帖子流分区与 AI 标题摘要队列、011 账户卡片上弹菜单/独立原生设置窗口/动态主题与统一字号 token 化/多提供方 `/models` 拉取与规则三段式试跑均已落地；数据模型、库布局与接口契约以本文为准
+**更新**：2026-12-05　**关联**：v0.1/v0.2 主体代码、006–012 与 **013（异步后台可取消收容 + `internal/core` 9 子包分层 + SQLite V3 稳定资产身份 `uid`）** 均已落地；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
@@ -10,7 +10,8 @@
 flowchart TD
     Notch["NotchUI · mygo Panel 顶部药丸与刘海操作盘"] --> Core["StorageCore (internal/core) · 库路径 / 索引 / 收容 / 搜索 / OCR 队列 / 对账 / 备份"]
     MainUI["MainWindowUI · mygo/ui 三栏主窗口 + Quick Look"] --> Core
-    Core --> Disk["用户选定库文件夹 · files/ + .assetry/（assetry.sqlite、thumbs/、backups/、tmp/）"]
+    Core["StorageCore (internal/core) · 协调与持久接线"] --> CoreSub["internal/core/{appconfig,ocrhelper,model,libfs,ai,identity,schema,ingest}"]
+    Core --> Disk["用户选定库文件夹 · files/ + .assetry/（assetry.sqlite、library-id、thumbs/、backups/、tmp/）"]
     Core -.->|"JSON 子进程协议"| Helper["ocr-helper (Swift) · Apple Vision OCR + QLThumbnailGenerator"]
     Core --> Adapters["mygo 适配层 · sqlite / 废纸篓 / prefs / win.Update"]
     Adapters --> Mygo["github.com/egoist/mygo"]
@@ -25,7 +26,9 @@ flowchart TD
 | `NotchUI` | 管顶部刘海定位、无刘海药丸、悬停展开/收起与拖放接入 | `internal/ui/notch.go` | `mygo` `Panel` + `Frameless` + `Transparent`；非刘海屏收起宿主窗缩至 `84×18 pt`（`PillWidth+24`）防压状态栏图标；暖炭黑 `#292923` 外壳 + `ui.Path` Metal 绘制顶部耳翼 |
 | `MainWindowUI` | 三栏主窗、素材库瀑布流、收藏夹帖子流、侧栏底部账户卡片与上弹菜单、`Space` Quick Look 与检查器编辑 | `internal/ui/mainwindow.go`、`feedview.go`、`sidebar_account.go`、`appearance.go` | 支持 4 套预设主题（含墨玉暗夜）、主色/背景色自定义、系统字体与三档统一字号缩放 `fs()`；`TitleBarHiddenInset` 保留原生交通灯；顶部刘海保持深炭色与固定字号完全隔离 |
 | `SettingsWindowUI` | 独立原生左右分栏设置窗口（通用 / 外观 / 快捷栏 / 模型设置）与界面偏好持久化 | `internal/ui/settingswindow.go`、`settings_*.go`、`preferences.go` | `mygo.NewWindow`（`880×620`，关窗仅隐藏，应用菜单 `⌘,` 全局呼出不双触发）；界面偏好经 `core.WriteConfigFileAtomic` 写 `preferences.json`（`0600`），去抖仅在后台写主线程快照不回写正在编辑字段 |
-| `StorageCore` | 库打开/校验、SQLite 迁移、收容、搜索、OCR/缩略图/AI 摘要队列、平台分区、对账与备份 | `internal/core/` | 唯一写库入口；所有状态/数据库变更只在主线程；保持 `CGO_ENABLED=0`；不持有任何界面状态：检索接收 `ItemQuery` 返回结果，提示通过注入的 `Notifier` 发出 |
+| `StorageCore` | 库打开/校验、OCR/缩略图/AI 摘要队列调度、对账、异步收容提交与只读兼容读取 | `internal/core/` + 9 个领域子包 | 唯一写库入口；子包单向依赖受 `verify.sh` R1–R5 守卫强制约束，`CGO_ENABLED=0` |
+| `StorageCore/identity` & `schema` | Crockford Base32 ULID、`assetry://` URI、SQLite V1–V3 迁移、pre-migration 副本、FTS5 分词与只读列探测 | `internal/core/identity/`、`internal/core/schema/` | V1/V2 历史 DDL 与字面量版本号冻结（SHA-256 锁定）；V3 单事务原子回填历史 `uid` 并用触发器与唯一索引保护不变性 |
+| `StorageCore/ingest` | 本地/粘贴/外部图片三段式异步准备、库级取消与进程级卡死写盘上限（`stuckLimit=4`） | `internal/core/ingest/`、`internal/core/ingest_commit.go` | 只碰文件系统与 `model`/`libfs`，禁止依赖 `sqlite` 或 `schema`；取消或被拒时零分配 `uid` |
 | `ViewState` | 刘海状态机、提示文案、双区筛选/设置态路由、选中态、原型演练投影与卡片展示计算 | `internal/ui/viewstate.go`、`internal/ui/cardpresent.go` | 只读 core 结果并叠加界面投影；提示条 3 秒自动关闭与撤回按钮绑定在 UI 判定 |
 | `VisionOCRHelper` | 独立小型 Swift CLI：Apple Vision 识别图片文字、Quick Look 生成缩略图 | `ocr-helper/` | 无网络依赖、零模型下载；JSON 输入/输出；`pdftext` 后补 |
 | `mygo 适配层` | 用小型接口包住 SQLite、系统废纸篓与应用偏好 | `internal/core/` | 单测不碰真库；`mygo` 0.x 升级只改这一层；库数据禁止放应用数据目录 |
@@ -41,8 +44,9 @@ flowchart TD
 ├── files/                    # managed 文件平铺；in_place 文件可位于库内任意子目录
 └── .assetry/
     ├── assetry.sqlite        # 主索引库
+    ├── library-id            # 26 位 ULID 库身份文本副本（0644 原子写入，与 meta.library_uid 互备）
     ├── thumbs/<item-id>.jpg  # 缩略图
-    ├── backups/<YYYYMMDD>.db # 每日首开备份，保留 7 份
+    ├── backups/<YYYYMMDD>.db # 每日首开备份，保留 7 份（迁移副本 pre-v2-*/pre-v3-* 不参与轮转）
     └── tmp/                  # 收容临时文件，启动时清空
 ```
 
@@ -360,11 +364,14 @@ flowchart LR
 | `POST /v1/x/bookmarks/check` | Bearer | 返回已完整归档的推文 ID（纯文字 `tid`；视频/GIF `tid#0` 且 `kind=link`；图片要求 `tid#0…tid#(media_total-1)` 全部存在） |
 | `POST /v1/x/bookmarks/sync` | Bearer | 幂等写入，返回 `inserted/updated/skipped/failed/errors`；已存在条目只补缺失标签，绝不覆盖用户改过的名称与备注 |
 
-### 7.2 SQLite V2
+### 7.2 SQLite V2 与 V3（`internal/core/schema`）
 
-- `PRAGMA user_version` 2：`items` 追加 `external_source` / `external_id` / `external_meta`，并建部分唯一索引 `idx_items_external_ref(external_source, external_id) WHERE 三者非空 AND deleted_at IS NULL`。历史 V1 脚本逐字未改。
-- 路径只有 0 → V1 → V2、1 → V2、2 → 不动；高于 2 明确报错、不降级不改表。V2 DDL 与版本号写入在同一事务内，并用 `PRAGMA table_info` / `sqlite_master` 跳过已存在对象，因此「DDL 已提交、版本号未写入」的崩溃中间态能继续迁移。
-- 迁移前必须有副本：当日每日备份已成功则复用，否则在 `.assetry/backups/pre-v2-<YYYYMMDD-HHMMSS>.db` 生成（该命名不会被 7 份轮转删除，也不会被 `LatestBackup` 选中）；副本失败则拒绝迁移，绝不在无备份时改表。
+- **V2（`PRAGMA user_version = 2`）**：`items` 追加 `external_source` / `external_id` / `external_meta`，并建部分唯一索引 `idx_items_external_ref(external_source, external_id) WHERE 三者非空 AND deleted_at IS NULL`。历史 V1 与 V2 语句（含字面量 `PRAGMA user_version = 1` / `2`）永久冻结并由 `TestHistoricalMigrationSQLFrozen` 做 SHA-256 锁定。
+- **V3（`PRAGMA user_version = 3`）**：
+  - `items` 新增 26 位大写 Crockford Base32 ULID 列 `uid`（`itemSelectColumns` 列序 21，旧 V1/V2 库在只读保护打开时经 `TableColumns` 自动补空列别名兼容展示，绝不返回虚假空列表）；建 `CREATE UNIQUE INDEX idx_items_uid ON items(uid)`，以及 `trg_items_uid_required`（拒绝 `NULL` / 非 26 位 / 非法字符写入）和 `trg_items_uid_immutable`（禁止修改非空 `uid`）。
+  - 历史行（含软删除行）按 `DeterministicULID(library_uid, created_at, "assetry-uid-v3|<id>|<created_at>")` 在单事务内以 250 行分批 `CASE` 原子回填并核验受影响行数；负时间戳统一归零；存在非规范既有 `uid`、异常列类型或重复值时拒绝升级并保持原版本号不变。
+  - `meta['library_uid']` 写入 26 位 ULID 并在主库 `.assetry/library-id` 保存 `0644` 副本；V3 迁移前执行 `meta` / 文件 / 传入参数三方校验（`meta` 优先；无 `meta` 且文件合法时采用文件身份；文件损坏时拒绝静默生成新身份；重开冲突时以 `meta` 为准提示且绝不覆写磁盘副本）。
+  - 路径支持 `0 → V1 → V2 → V3`、`1 → V2 → V3`、`2 → V3`、`3 → 不动`、`>3` 拒绝打开；存在历史数据的库升级前先复用经 `VerifyAndCheckpointStagedDB` 校验通过的当日备份，否则强制生成不进 7 份轮转的 `pre-v2-*.db` / `pre-v3-*.db`，失败则拒绝迁移。
 
 ### 7.3 桌面端代下载图片（`internal/core/bridge/imagefetch.go`）
 
@@ -409,7 +416,7 @@ flowchart LR
 - 代下载不带 `Cookie`：需要登录态才能访问的图片下载不了，扩展仍可把图片拖到刘海收集。
 - 不支持 AVIF；按 `Accept` 协商格式的 CDN 会返回可识别格式。
 - `scutil` 不可用（非 macOS 或权限异常）时一律直连；`198.18.0.0/15` 放行意味着该网段可达，这是为 fake-ip 代理模式保留的已知取舍。
-- 单条写入中途不能取消（审查 B7、B8，2026-11-29 秋老师确认先记为已知边界）：书签同步正在处理的那一条、右键收集正在写的那张图，写图片文件（`writeBytesToTemp` 的 `Write` 与 `Sync`）没有超时，数据库操作各自 15 秒、不跟批次截止时间走；闭包开始执行后 handler 会一直等它写完。这些写盘都在主线程做，v0.1 的拖入、导入、粘贴收集同样如此，所以硬盘卡死时整个应用会一起卡住。单条超过约 10 秒时，扩展会报超时，但那一条已经写入：书签重发会跳过；右键收集不去重，重发会多一张重复卡。彻底修复见 `docs/specs/005-ingest-off-main-thread.md`。
+- **005 / 013 已落地边界说明**（原 2026-11-29 遗留 B7、B8 已于 013 P1 修复）：拖入/导入/粘贴写盘及扩展收图/X 书签大图下载后的本地落位均已移出主线程（`internal/core/ingest`），支持任务级/批级与 `r.Context()` 取消、孤儿写盘句柄统一受进程级卡死上限（`limit=4`）约束，并在失败/取消/超时路径保留 `ErrIngestCleanup` 链；UI 非重入关闭在有在途任务时弹窗确认且通过 `verify.sh` 禁止直接调用同步文件收容接口。SQLite 事务写入那几毫秒仍在主线程串行收敛，这是单连接并发收敛的已知边界。
 - 扩展收集链接与笔记的等待上限是 35 秒，大于桌面端开始写之前最多等的 30 秒（`CallTimeout`），避免主线程忙时「扩展报超时、卡片已写入」。查询类请求（`/v1/status`、`/v1/x/bookmarks/check`）的扩展等待仍短于 30 秒，超时只是查询作废，不会写库。
 
 ## 八、后续版本已拍板的架构方向（2026-12-01）
@@ -444,11 +451,10 @@ flowchart LR
 - 进程模型定为「`stdio` 薄代理 → App 内 `127.0.0.1` 服务」：复用第七节桥接的配对、令牌鉴权与限流，每个客户端单独配对并记录授权级别；`stdio` 进程不得直接读写 SQLite；App 未运行时返回明确错误。
 - 已核实 `mygo/plugins/sqlite` v0.10.0 支持 `OpenOptions.ReadOnly`（`database.go:34`），App 进程内可另开只读连接专供 MCP / 桥接查询，不必让查询经 `RunOnMain` 与界面争用主线程；写操作仍只走主线程。
 
-### 8.4 稳定资产身份（V3，排在 v0.3 之前）
+### 8.4 稳定资产身份（V3，已落地）
 
-- 每个条目新增永久不变的 `uid`（ULID），`meta` 记录 `library_uid`；自增 `id` 只在库内使用。
-- 对外引用（MCP 返回值、蒸馏产物 `source_ref`、外部 Agent 引用、访问记录、后续导出）一律用 `uid`，格式 `assetry://<library_uid>/<uid>`，附定位提示（挂载 + `rel_path` + 大小 + `sha256`）。
-- 改名、移动、对账识别改名、切换挂载位置时 `uid` 不变；V3 迁移回填历史行，严禁修改已落盘迁移；DDL 与「SQLite 丢失后如何找回 `uid`」在 V3 spec 中拍板后补入 3.4。
+- 每个条目已拥有永久不变的 `uid`（26 位大写 Crockford ULID），`meta` 与 `.assetry/library-id` 记录 `library_uid`（格式 `assetry://<library_uid>/<uid>`，支持大小写不敏感校验与 `LibraryStore.ItemByUID` 查询）；自增 `id` 仅作库内主键。
+- 改名、移动、对账识别改名、编辑元数据、删除撤回、失联重连与书签重同步均保持原 `uid` 不变；005 后台取消或被拒时不分配 `uid`。多挂载（v0.5）下整库目录克隆带来的同 `library_uid` 碰撞记为 V3 已知边界，留待 v0.5 多挂载阶段处理。
 
 ### 8.5 资产区与蒸馏落盘关卡（v0.4）
 

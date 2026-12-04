@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/ai"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -21,15 +23,15 @@ type uiTestModelListerClient struct {
 	calls  int
 }
 
-func (c *uiTestModelListerClient) SummarizeTitle(_ context.Context, _ core.AIConfig, _ core.AISummaryInput) (string, error) {
+func (c *uiTestModelListerClient) SummarizeTitle(_ context.Context, _ ai.AIConfig, _ ai.AISummaryInput) (string, error) {
 	return "测试摘要", nil
 }
 
-func (c *uiTestModelListerClient) TestConnection(_ context.Context, _ core.AIConfig) (string, error) {
+func (c *uiTestModelListerClient) TestConnection(_ context.Context, _ ai.AIConfig) (string, error) {
 	return "ok", nil
 }
 
-func (c *uiTestModelListerClient) ListModels(_ context.Context, _ core.AIConfig) ([]string, error) {
+func (c *uiTestModelListerClient) ListModels(_ context.Context, _ ai.AIConfig) ([]string, error) {
 	c.calls++
 	if c.err != nil {
 		return nil, c.err
@@ -45,16 +47,16 @@ type uiTestTrialBackend struct {
 	prepareCalls int
 	runCalls     int
 	applyCalls   int
-	appliedRes   []core.AIRuleTrialResult
+	appliedRes   []ai.AIRuleTrialResult
 	inScope      bool
 	runOutput    string
 }
 
-func (b *uiTestTrialBackend) PrepareAIRuleTrial(input core.AIRuleTrialInput) (core.AIRuleTrialJob, error) {
+func (b *uiTestTrialBackend) PrepareAIRuleTrial(input ai.AIRuleTrialInput) (ai.AIRuleTrialJob, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.prepareCalls++
-	return core.AIRuleTrialJob{
+	return ai.AIRuleTrialJob{
 		Rule:    input.Rule,
 		ItemID:  input.ItemID,
 		Model:   input.Rule.Model,
@@ -62,11 +64,11 @@ func (b *uiTestTrialBackend) PrepareAIRuleTrial(input core.AIRuleTrialInput) (co
 	}, nil
 }
 
-func (b *uiTestTrialBackend) RunAIRuleTrial(_ context.Context, job core.AIRuleTrialJob) (core.AIRuleTrialResult, error) {
+func (b *uiTestTrialBackend) RunAIRuleTrial(_ context.Context, job ai.AIRuleTrialJob) (ai.AIRuleTrialResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.runCalls++
-	return core.AIRuleTrialResult{
+	return ai.AIRuleTrialResult{
 		RuleID:   job.Rule.ID,
 		RuleName: job.Rule.Name,
 		ItemID:   job.ItemID,
@@ -78,12 +80,12 @@ func (b *uiTestTrialBackend) RunAIRuleTrial(_ context.Context, job core.AIRuleTr
 	}, nil
 }
 
-func (b *uiTestTrialBackend) ApplyAIRuleTrial(res core.AIRuleTrialResult) error {
+func (b *uiTestTrialBackend) ApplyAIRuleTrial(res ai.AIRuleTrialResult) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.applyCalls++
 	b.appliedRes = append(b.appliedRes, res)
-	if res.Target == core.AIRuleOutputTargetNoteAppend {
+	if res.Target == ai.AIRuleOutputTargetNoteAppend {
 		if it, ok := b.LibraryStore.ItemByID(res.ItemID); ok {
 			b.LibraryStore.UpdateGroupNote(it.ID, strings.TrimSpace(it.Note+"\n"+res.Output))
 		}
@@ -383,7 +385,7 @@ func TestModelSettingsFetchModelsCustomRulesAndThreeStageTrial(t *testing.T) {
 		t.Fatalf("点击选择 deepseek-reasoner 失败: %v", err)
 	}
 	tester.Frame()
-	if got := ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model; got != "deepseek-reasoner" {
+	if got := ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model; got != "deepseek-reasoner" {
 		t.Fatalf("点击拉取的模型后应绑定到标题总结: got=%q", got)
 	}
 
@@ -405,7 +407,7 @@ func TestModelSettingsFetchModelsCustomRulesAndThreeStageTrial(t *testing.T) {
 	tester.Frame()
 	tester.Type("-manual")
 	tester.Frame()
-	if got := ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model; got != "deepseek-reasoner-manual" {
+	if got := ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model; got != "deepseek-reasoner-manual" {
 		t.Fatalf("手动输入模型名兜底未生效: got=%q", got)
 	}
 
@@ -438,7 +440,7 @@ func TestModelSettingsFetchModelsCustomRulesAndThreeStageTrial(t *testing.T) {
 	}
 	tester.Frame()
 	customRule := ctrl.settingsModelDraft.Rules[1]
-	if customRule.Output.Target != core.AIRuleOutputTargetNoteAppend {
+	if customRule.Output.Target != ai.AIRuleOutputTargetNoteAppend {
 		t.Fatalf("自定义规则产出位置应切换为 note_append: got=%q", customRule.Output.Target)
 	}
 
@@ -535,7 +537,7 @@ func TestModelSettingsFetchModelsCustomRulesAndThreeStageTrial(t *testing.T) {
 		t.Fatalf("点击「删除规则」失败: %v", err)
 	}
 	tester.Frame()
-	if len(ctrl.settingsModelDraft.Rules) != 1 || ctrl.settingsModelDraft.Rules[0].Kind != core.AIRuleKindDistill {
+	if len(ctrl.settingsModelDraft.Rules) != 1 || ctrl.settingsModelDraft.Rules[0].Kind != ai.AIRuleKindDistill {
 		t.Fatalf("删除自定义规则后应仅剩内置内容蒸馏规则: got=%+v", ctrl.settingsModelDraft.Rules)
 	}
 }
@@ -565,9 +567,9 @@ func TestResolveTrialTargetItemCachedAndNotchBoundsAndReviewRegressions(t *testi
 			t.Fatalf("入库第 %d 条素材失败", i)
 		}
 	}
-	if _, err := ctrl.store.SyncExternalXBookmarks(core.ExternalSyncBatch{
-		Source: core.ExternalSourceXBookmark,
-		Items: []core.ExternalSyncItem{{
+	if _, err := ctrl.store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{{
 			ExternalID:   "77701",
 			TweetID:      "77701",
 			Kind:         "note",
@@ -581,7 +583,7 @@ func TestResolveTrialTargetItemCachedAndNotchBoundsAndReviewRegressions(t *testi
 	}
 	ctrl.view.SelectedItemID = ""
 	ctrl.settingsTrialTargetID = ""
-	distillRule := core.DefaultDistillRule()
+	distillRule := ai.DefaultDistillRule()
 	start := time.Now()
 	for i := 0; i < 25; i++ {
 		got, inScope := ctrl.resolveTrialTargetItem(distillRule)
@@ -594,10 +596,10 @@ func TestResolveTrialTargetItemCachedAndNotchBoundsAndReviewRegressions(t *testi
 	}
 
 	// 3. 建议 1/2/3：多提供方切换隔离、已保存提供方拉取模型不误报外部变更、切分区复位明文 Key
-	saved := core.DefaultAISettings()
-	saved.Providers = []core.AIProvider{
-		{ID: "p_alpha", Name: "Alpha", Kind: core.AIProviderKindOpenAICompat, BaseURL: "https://alpha.example.com/v1", APIKey: "sk-alpha-123456", TimeoutSec: 10},
-		{ID: "p_beta", Name: "Beta", Kind: core.AIProviderKindOpenAICompat, BaseURL: "https://beta.example.com/v1", APIKey: "sk-beta-654321", TimeoutSec: 10},
+	saved := ai.DefaultAISettings()
+	saved.Providers = []ai.AIProvider{
+		{ID: "p_alpha", Name: "Alpha", Kind: ai.AIProviderKindOpenAICompat, BaseURL: "https://alpha.example.com/v1", APIKey: "sk-alpha-123456", TimeoutSec: 10},
+		{ID: "p_beta", Name: "Beta", Kind: ai.AIProviderKindOpenAICompat, BaseURL: "https://beta.example.com/v1", APIKey: "sk-beta-654321", TimeoutSec: 10},
 	}
 	if err := ctrl.store.UpdateAISettings(saved); err != nil {
 		t.Fatalf("保存测试 AI 设置失败: %v", err)

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +14,7 @@ import (
 // 连续删除 3 条后按后进先出逐条恢复，文件内容、标签、备注、OCR 与 FTS 均保留。
 func TestContinuousUndoRestoresEveryDeleteInReverseOrder(t *testing.T) {
 	store := newTestLibraryStore(t)
-	items := make([]AssetItem, 0, 3)
+	items := make([]model.AssetItem, 0, 3)
 	for i, name := range []string{"甲", "乙", "丙"} {
 		src := filepath.Join(t.TempDir(), name+".txt")
 		content := []byte("必须保留的内容-" + name)
@@ -26,7 +28,7 @@ func TestContinuousUndoRestoresEveryDeleteInReverseOrder(t *testing.T) {
 		item := created[0]
 		store.AddTag(item.ID, "连续撤回")
 		store.UpdateNote(item.ID, "备注-"+name)
-		if err := store.SetItemOCR(item.ID, OCRStatus{Kind: OCRStatusReady, Text: "OCR-" + name}); err != nil {
+		if err := store.SetItemOCR(item.ID, model.OCRStatus{Kind: model.OCRStatusReady, Text: "OCR-" + name}); err != nil {
 			t.Fatal(err)
 		}
 		items = append(items, item)
@@ -79,7 +81,7 @@ func TestContinuousUndoRestoresEveryDeleteInReverseOrder(t *testing.T) {
 // 也不能跳过它去恢复更早的条目。
 func TestContinuousUndoFailedRestoreStaysOnStack(t *testing.T) {
 	store := newTestLibraryStore(t)
-	items := make([]AssetItem, 0, 2)
+	items := make([]model.AssetItem, 0, 2)
 	for _, name := range []string{"旧条目", "新条目"} {
 		item := store.IngestTextOrURL("连续撤回 "+name, false)
 		if item == nil {
@@ -148,8 +150,8 @@ func TestContinuousUndoFailedLibrarySwitchClearsUndoState(t *testing.T) {
 	}
 
 	brokenRoot := t.TempDir()
-	brokenLoc := NewLibraryLocation(brokenRoot)
-	if err := PrepareLibraryStructure(brokenLoc); err != nil {
+	brokenLoc := libfs.NewLibraryLocation(brokenRoot)
+	if err := libfs.PrepareLibraryStructure(brokenLoc); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(brokenLoc.DatabasePath(), []byte("不是 SQLite 数据库"), 0o644); err != nil {
@@ -217,8 +219,8 @@ func TestContinuousUndoRejectsSnapshotFromAnotherLibrary(t *testing.T) {
 		t.Fatalf("删除失败: %v", outcome)
 	}
 	snap := store.lastDeleted()
-	otherLoc := NewLibraryLocation(t.TempDir())
-	if err := PrepareLibraryStructure(otherLoc); err != nil {
+	otherLoc := libfs.NewLibraryLocation(t.TempDir())
+	if err := libfs.PrepareLibraryStructure(otherLoc); err != nil {
 		t.Fatal(err)
 	}
 	store.CurrentLocation = &otherLoc

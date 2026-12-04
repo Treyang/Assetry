@@ -51,6 +51,9 @@ const (
 	DefaultPairTimeout = 60 * time.Second
 	// DefaultCallTimeout 是等待主线程完成业务调用的最长时间（超时返回 500）。
 	DefaultCallTimeout = 30 * time.Second
+	// DefaultStorageDeadline 是单次收图从开始写盘到提交的绝对写盘上限；
+	// JSON 代下载请求的总上限为下载 30s + 写盘 30s，仍小于扩展侧 65s 超时。
+	DefaultStorageDeadline = 30 * time.Second
 	// DefaultRateLimitWindow 是失败尝试的统计窗口。
 	DefaultRateLimitWindow = time.Minute
 	// DefaultRateLimitFailures 是窗口内允许的失败尝试数，超过后返回 429。
@@ -94,6 +97,8 @@ type ClipRequest struct {
 	Body       string
 	FileName   string
 	ImageBytes []byte
+	// Ctx 携带请求上下文（含浏览器扩展断开取消与写盘阶段截止时间）；nil 表示不额外限制。
+	Ctx context.Context
 }
 
 // StatusPayload 是 /v1/status 的响应体，禁止包含绝对路径。

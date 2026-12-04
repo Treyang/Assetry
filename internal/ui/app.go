@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"assetry/internal/core/ocrhelper"
 	"context"
 	"fmt"
 	"log"
@@ -11,7 +12,11 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/ai"
+	"assetry/internal/core/appconfig"
 	"assetry/internal/core/bridge"
+	"assetry/internal/core/ingest"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -26,7 +31,7 @@ const (
 // ocrQueueBackend 抽象 OCR 队列主线程契约，生产默认直连 *core.LibraryStore，测试可替换以验证调度逻辑。
 type ocrQueueBackend interface {
 	NextOCRJob() (core.OCRJob, bool, error)
-	CompleteOCR(job core.OCRJob, res core.OCRHelperResult, runErr error) error
+	CompleteOCR(job core.OCRJob, res ocrhelper.OCRHelperResult, runErr error) error
 	RetryOCR(id string) error
 	OCRContext() (context.Context, context.CancelFunc)
 }
@@ -34,10 +39,10 @@ type ocrQueueBackend interface {
 // thumbQueueBackend 抽象缩略图队列契约，生产默认直连 *core.LibraryStore，测试可替换以验证并发调度与代际防护。
 type thumbQueueBackend interface {
 	NextThumbJob() (core.ThumbJob, bool, error)
-	CompleteThumb(job core.ThumbJob, res core.OCRHelperResult, runErr error) error
+	CompleteThumb(job core.ThumbJob, res ocrhelper.OCRHelperResult, runErr error) error
 	RetryThumb(id string) error
 	ThumbContext() (context.Context, context.CancelFunc)
-	RunThumbJob(ctx context.Context, job core.ThumbJob) (core.OCRHelperResult, error)
+	RunThumbJob(ctx context.Context, job core.ThumbJob) (ocrhelper.OCRHelperResult, error)
 }
 
 // aiSummaryQueueBackend 抽象 AI 标题摘要队列契约，生产默认直连 *core.LibraryStore，测试可替换以验证并发调度与代际防护。
@@ -51,38 +56,38 @@ type aiSummaryQueueBackend interface {
 // aiSummaryFullQueueBackend 扩展标题+完整概要双输出契约；生产默认由 *core.LibraryStore 实现，
 // 仅实现旧接口的单测替身仍可平滑走回退分支。
 type aiSummaryFullQueueBackend interface {
-	RunAISummaryJobFull(ctx context.Context, job core.AISummaryJob) (core.AISummaryOutput, error)
-	CompleteAISummaryOutput(job core.AISummaryJob, out core.AISummaryOutput, runErr error) error
+	RunAISummaryJobFull(ctx context.Context, job core.AISummaryJob) (ai.AISummaryOutput, error)
+	CompleteAISummaryOutput(job core.AISummaryJob, out ai.AISummaryOutput, runErr error) error
 }
 
 // aiSettingsBackend 抽象 v2 多提供方 AI 配置、模型拉取与三段式规则试跑契约；
 // 生产默认直连 *core.LibraryStore，单测可注入替身验证完整交互。
 type aiSettingsBackend interface {
-	AISettings() core.AISettings
+	AISettings() ai.AISettings
 	AISettingsLoadError() error
-	UpdateAISettings(settings core.AISettings) error
-	TestAIProvider(ctx context.Context, provider core.AIProvider, model string) (string, error)
-	FetchAIModels(ctx context.Context, provider core.AIProvider) ([]string, error)
-	PrepareAIRuleTrial(input core.AIRuleTrialInput) (core.AIRuleTrialJob, error)
-	RunAIRuleTrial(ctx context.Context, job core.AIRuleTrialJob) (core.AIRuleTrialResult, error)
-	ApplyAIRuleTrial(res core.AIRuleTrialResult) error
+	UpdateAISettings(settings ai.AISettings) error
+	TestAIProvider(ctx context.Context, provider ai.AIProvider, model string) (string, error)
+	FetchAIModels(ctx context.Context, provider ai.AIProvider) ([]string, error)
+	PrepareAIRuleTrial(input ai.AIRuleTrialInput) (ai.AIRuleTrialJob, error)
+	RunAIRuleTrial(ctx context.Context, job ai.AIRuleTrialJob) (ai.AIRuleTrialResult, error)
+	ApplyAIRuleTrial(res ai.AIRuleTrialResult) error
 }
 
 // ocrClientProvider 兼容 B 槽在 LibraryStore 暴露 OCRClient() 读取器后的自动对接。
 type ocrClientProvider interface {
-	OCRClient() core.OCRClient
+	OCRClient() ocrhelper.OCRClient
 }
 
 // defaultOCRClient 在 LibraryStore 未导出 OCRClient 读取器时，按契约解析 Helper 并执行识别。
 type defaultOCRClient struct{}
 
-func (defaultOCRClient) Run(ctx context.Context, req core.OCRRequest) (core.OCRHelperResult, error) {
-	binPath, err := core.ResolveOCRHelperPath()
+func (defaultOCRClient) Run(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
+	binPath, err := ocrhelper.ResolveOCRHelperPath()
 	if err != nil {
-		return core.OCRHelperResult{}, err
+		return ocrhelper.OCRHelperResult{}, err
 	}
-	client := core.SwiftOCRHelperClient{BinaryPath: binPath}
-	if runner, ok := any(client).(core.OCRClient); ok {
+	client := ocrhelper.SwiftOCRHelperClient{BinaryPath: binPath}
+	if runner, ok := any(client).(ocrhelper.OCRClient); ok {
 		return runner.Run(ctx, req)
 	}
 	return client.RecognizeImage(ctx, req.Path)
@@ -107,6 +112,32 @@ type AppController struct {
 	settingsWin       *mygo.Window
 	isSettingsWinOpen bool
 	quitting          bool
+	quittingAtomic    atomic.Bool
+	quitMu            sync.Mutex
+	quitCh            chan struct{}
+	quitChClosed      bool
+	quitConfirmed     bool
+	quitPromptOpen    bool
+	confirmQuitFn     func(inFlight int) bool
+	appQuitFn         func()
+
+	// 本地异步收容批次与 300ms 延迟提示状态（主线程读写；Fn 字段仅供单测注入替身）
+	activeIngests       map[uint64]*activeIngestBatch
+	ingestSeq           uint64
+	ingestBusyTimerStop func()
+	ingestBusyGen       uint64
+	ingestTimerFn       func(d time.Duration, fn func()) (stop func())
+	ingestDispatch      func(func())
+	ingestRunJobFn      func(job *ingest.IngestJob) (*ingest.PreparedIngest, error)
+	ingestDiscardFn     func(p *ingest.PreparedIngest) error
+	ingestAbandonFn     func(job *ingest.IngestJob)
+	ingestBeginFilesFn  func(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error)
+	ingestBeginImgFn    func(data []byte, ext string, fromNotch bool) (*ingest.IngestBatch, *ingest.IngestJob, error)
+	ingestCommitFn      func(ctx context.Context, p *ingest.PreparedIngest) (model.AssetItem, ingest.CommitOutcome, error)
+	ingestInFlightFn    func() int
+	ingestCancelAllFn   func()
+	ingestWaitCleanupFn func(timeout time.Duration) int
+	ingestStoreCloseFn  func()
 
 	// 界面偏好（本地账户、外观、快捷栏），仅落用户配置目录，绝不写入资产库
 	prefsMu                 sync.Mutex
@@ -153,7 +184,7 @@ type AppController struct {
 	// 后台 OCR 队列主线程调度状态（仅在主线程读写）
 	ocrInFlight      int
 	ocrGeneration    uint64
-	ocrClient        core.OCRClient
+	ocrClient        ocrhelper.OCRClient
 	ocrQueueOverride ocrQueueBackend
 	ocrDispatch      func(func())
 
@@ -219,7 +250,7 @@ type AppController struct {
 	settingsModelDiskRev       string
 	settingsModelSavedSecrets  []string
 	settingsModelDiskChecked   bool
-	settingsModelDraft         core.AISettings
+	settingsModelDraft         ai.AISettings
 	settingsSelectedProviderID string
 	settingsProviderTimeoutTxt string
 	settingsAIShowKey          bool
@@ -251,11 +282,11 @@ type AppController struct {
 	settingsTrialTargetID      string
 	settingsTrialCacheBump     uint64
 	settingsTrialCacheKey      string
-	settingsTrialCachedItem    *core.AssetItem
+	settingsTrialCachedItem    *model.AssetItem
 	settingsTrialCachedInScope bool
 	settingsTrialRunning       bool
 	settingsTrialGen           uint64
-	settingsTrialResult        *core.AIRuleTrialResult
+	settingsTrialResult        *ai.AIRuleTrialResult
 	settingsTrialStatusText    string
 	settingsTrialStatusErr     bool
 }
@@ -284,13 +315,13 @@ func Run(opts LaunchOptions) error {
 		_ = applyAppearance(ctrl.prefs.Appearance)
 	}
 	// 上次资产库指针只落用户配置目录；取不到时关闭持久化，绝不阻断启动。
-	if pointerPath, err := core.DefaultLibraryPointerPath(); err == nil {
+	if pointerPath, err := appconfig.DefaultLibraryPointerPath(); err == nil {
 		ctrl.store.SetLibraryPointerPath(pointerPath)
 	} else {
 		log.Printf("assetry/library: 资产库指针路径不可用，启动恢复已关闭: %v", err)
 	}
 	// AI 配置文件只落用户配置目录（0600），路径不可用时记录日志不阻断启动。
-	if aiConfigPath, err := core.DefaultAIConfigPath(); err == nil {
+	if aiConfigPath, err := ai.DefaultAIConfigPath(); err == nil {
 		ctrl.store.SetAIConfigPath(aiConfigPath)
 	} else {
 		log.Printf("assetry/ai: AI 配置文件路径不可用，AI 标题摘要已关闭: %v", err)
@@ -307,13 +338,8 @@ func Run(opts LaunchOptions) error {
 
 	// 遵循已拍板 2B：关闭所有主窗口后不退出应用，保持 Dock 图标且顶部刘海持续常驻
 	mygo.App.OnWindowAllClosed(func() {})
-	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
-		ctrl.quitting = true
-		// 同步刷盘最后 300ms 内的去抖界面偏好修改，防止退出丢失
-		ctrl.flushPreferences()
-		// 先关本地桥接：待确认的配对按拒绝处理，绝不在库连接关闭后还接请求
-		ctrl.stopBridgeServer()
-		ctrl.store.Close() // 退出前执行 WAL checkpoint 并关闭数据库连接
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		ctrl.handleBeforeQuit(e)
 	})
 
 	// 点击 Dock 图标时重新拉起主窗口（未绑库时呼出路径引导窗）
@@ -354,7 +380,7 @@ func Run(opts LaunchOptions) error {
 // Notice 实现 core.Notifier：把 core 的通知写入视图状态并触发重绘。
 // 删除成功提示的 3 秒自动关闭仍由删除调用点显式 scheduleDeleteBannerDismiss 安排，
 // 以便沿用既有的递增令牌防误关机制。
-func (a *AppController) Notice(n core.Notice) {
+func (a *AppController) Notice(n model.Notice) {
 	if a.view == nil {
 		return
 	}
@@ -498,6 +524,8 @@ func (a *AppController) showOnboardingWindow() {
 }
 
 func (a *AppController) openOnboardingWindow() {
+	a.cancelAllActiveAndStoreIngest()
+	a.resetIngestBusyUI()
 	a.ocrGeneration++
 	a.thumbGeneration++
 	a.aiSummaryGeneration++
@@ -580,13 +608,17 @@ func (a *AppController) createRecommendedSubfolderAndBind(parentPath string) boo
 }
 
 // afterIngest 在收容成功后同步选中项与顶部面板状态，并退出「空库空态」演练。
-func (a *AppController) afterIngest(item *core.AssetItem, fromNotch bool) {
+func (a *AppController) afterIngest(item *model.AssetItem, fromNotch bool) {
 	if item == nil {
 		return
 	}
 	a.ensurePrefs()
 	if a.view.AnomalyMode == AnomalyEmptyLibrary {
 		a.view.AnomalyMode = AnomalyNone
+	}
+	// 刘海整理小条正在输入标签或备注时，后台后续完成的收容不抢夺输入焦点，仅随重绘更新最近收容架。
+	if fromNotch && a.view.NotchState.Kind == NotchOrganizeToast && a.organizeEditor != organizeEditorNone {
+		return
 	}
 	showOrganize := fromNotch && a.prefs.Notch.ShowOrganizeHint
 	a.view.AfterIngest(*item, showOrganize)
@@ -613,7 +645,7 @@ func (a *AppController) ocrQueue() ocrQueueBackend {
 }
 
 // resolveOCRClient 返回用于 worker 子进程调用的 OCRClient。
-func (a *AppController) resolveOCRClient() core.OCRClient {
+func (a *AppController) resolveOCRClient() ocrhelper.OCRClient {
 	if a.ocrClient != nil {
 		return a.ocrClient
 	}
@@ -712,10 +744,10 @@ func (a *AppController) pumpOCR() {
 		a.ocrInFlight++
 		started = true
 
-		go func(job core.OCRJob, client core.OCRClient, ctx context.Context, cancel context.CancelFunc, gen uint64, dispatch func(func()), win *mygo.Window) {
+		go func(job core.OCRJob, client ocrhelper.OCRClient, ctx context.Context, cancel context.CancelFunc, gen uint64, dispatch func(func()), win *mygo.Window) {
 			defer cancel()
-			res, runErr := client.Run(ctx, core.OCRRequest{
-				Op:   core.OCROpOCR,
+			res, runErr := client.Run(ctx, ocrhelper.OCRRequest{
+				Op:   ocrhelper.OCROpOCR,
 				Path: job.AbsolutePath,
 			})
 			finish := func() {
@@ -865,7 +897,7 @@ func (a *AppController) pumpAISummary() {
 		go func(job core.AISummaryJob, queue aiSummaryQueueBackend, ctx context.Context, cancel context.CancelFunc, gen uint64, dispatch func(func()), win *mygo.Window) {
 			defer cancel()
 			var (
-				out    core.AISummaryOutput
+				out    ai.AISummaryOutput
 				runErr error
 				isFull bool
 			)
@@ -940,7 +972,7 @@ func (a *AppController) refreshInspectorTitleAfterAISummary(job core.AISummaryJo
 			return
 		}
 	}
-	a.inspTitleDraft = core.DisplayTitleForGroup(*selGroup)
+	a.inspTitleDraft = model.DisplayTitleForGroup(*selGroup)
 }
 
 // triggerGroupAISummary 由右侧检查器「生成概要 / 重新生成」按钮触发：把当前组卡排队并立即启动队列。
@@ -950,9 +982,9 @@ func (a *AppController) triggerGroupAISummary(itemID string) {
 	}
 	if err := a.store.EnqueueGroupAISummary(itemID, true); err != nil {
 		if a.view != nil {
-			a.view.ApplyNotice(core.Notice{
-				Channel: core.NoticeChannelMain,
-				Kind:    core.NoticeError,
+			a.view.ApplyNotice(model.Notice{
+				Channel: model.NoticeChannelMain,
+				Kind:    model.NoticeError,
 				Text:    sanitizeSettingsSecret(err.Error(), a.collectAllAISecrets()...),
 			})
 		}
@@ -970,9 +1002,9 @@ func (a *AppController) deleteGroupRuleOutput(itemID, ruleID string) {
 	}
 	if err := a.store.DeleteRuleOutputForGroup(itemID, ruleID); err != nil {
 		if a.view != nil {
-			a.view.ApplyNotice(core.Notice{
-				Channel: core.NoticeChannelMain,
-				Kind:    core.NoticeError,
+			a.view.ApplyNotice(model.Notice{
+				Channel: model.NoticeChannelMain,
+				Kind:    model.NoticeError,
 				Text:    err.Error(),
 			})
 		}
@@ -980,9 +1012,9 @@ func (a *AppController) deleteGroupRuleOutput(itemID, ruleID string) {
 		return
 	}
 	if a.view != nil {
-		a.view.ApplyNotice(core.Notice{
-			Channel: core.NoticeChannelMain,
-			Kind:    core.NoticeInfo,
+		a.view.ApplyNotice(model.Notice{
+			Channel: model.NoticeChannelMain,
+			Kind:    model.NoticeInfo,
 			Text:    "已删除该条 AI 规则产出",
 		})
 	}
@@ -1112,7 +1144,7 @@ func (a *AppController) invalidateAll() {
 	}
 }
 
-func (a *AppController) syncInspectorDrafts(item *core.AssetItem) {
+func (a *AppController) syncInspectorDrafts(item *model.AssetItem) {
 	if item == nil {
 		a.inspDraftItemID = ""
 		return
@@ -1126,7 +1158,7 @@ func (a *AppController) syncInspectorDrafts(item *core.AssetItem) {
 	}
 }
 
-func (a *AppController) syncInspectorGroupDrafts(group *core.ItemGroup) {
+func (a *AppController) syncInspectorGroupDrafts(group *model.ItemGroup) {
 	if group == nil {
 		a.inspGroupKey = ""
 		a.inspGroupMemberIdx = 0
@@ -1139,11 +1171,11 @@ func (a *AppController) syncInspectorGroupDrafts(group *core.ItemGroup) {
 		a.inspGroupMemberIdx = 0
 		a.inspDraftItemID = group.Cover.ID
 		a.inspTitleDraft = group.Cover.Title
-		if core.IsXPostGroup(*group) && core.IsAutoGeneratedXTitle(group.Cover.Title) {
-			a.inspTitleDraft = core.DisplayTitleForGroup(*group)
+		if model.IsXPostGroup(*group) && model.IsAutoGeneratedXTitle(group.Cover.Title) {
+			a.inspTitleDraft = model.DisplayTitleForGroup(*group)
 		}
-		if core.IsXPostGroup(*group) {
-			a.inspNoteDraft = core.ExtractGroupUserNote(*group)
+		if model.IsXPostGroup(*group) {
+			a.inspNoteDraft = model.ExtractGroupUserNote(*group)
 		} else {
 			a.inspNoteDraft = group.Cover.Note
 		}
@@ -1156,7 +1188,7 @@ func (a *AppController) syncInspectorGroupDrafts(group *core.ItemGroup) {
 	}
 }
 
-func (a *AppController) openQuickLookForGroup(group core.ItemGroup, memberIdx int) {
+func (a *AppController) openQuickLookForGroup(group model.ItemGroup, memberIdx int) {
 	if len(group.Members) == 0 {
 		return
 	}
@@ -1215,14 +1247,7 @@ func (a *AppController) importFilesAsync(fromNotch bool) {
 		}
 		if target != nil {
 			target.Update(func() {
-				created := a.store.IngestFiles(paths, fromNotch)
-				if len(created) > 0 {
-					a.afterIngest(&created[0], fromNotch)
-				}
-				a.syncNotchWindowBounds()
-				a.invalidateAll()
-				a.pumpOCR()
-				a.pumpThumb()
+				a.ingestFilesFromDialog(paths, fromNotch)
 			})
 		}
 	}()
@@ -1256,65 +1281,46 @@ func (a *AppController) revealCurrentLibraryInFinder() {
 }
 
 func (a *AppController) pasteClipboardIntoLibrary(fromNotch bool) {
-	var payload core.ClipboardPayload
-
 	if paths, err := mygo.Clipboard.ReadFiles(); err == nil && len(paths) > 0 {
-		payload.FilePaths = paths
-	} else if pngBytes, err := mygo.Clipboard.ReadFormat(transfer.PNG); err == nil && len(pngBytes) > 0 {
-		// 截图以原始字节直接进库，不落系统临时目录（S2 约定）
-		payload.ImageBytes = pngBytes
-		payload.ImageExt = ".png"
-	} else if b, err := mygo.Clipboard.ReadFormat(transfer.Text); err == nil && len(b) > 0 {
-		payload.Text = string(b)
-	} else if urls, err := mygo.Clipboard.Read(transfer.URIList); err == nil {
-		if uList, uErr := urls.URLs(); uErr == nil && len(uList) > 0 {
-			payload.Text = uList[0]
+		a.startFileIngest(paths, fromNotch)
+		return
+	}
+	if pngBytes, err := mygo.Clipboard.ReadFormat(transfer.PNG); err == nil && len(pngBytes) > 0 {
+		// 截图以原始字节经后台异步写盘进库，不落系统临时目录（S2 + P1 约定）
+		a.startImageBytesIngest(pngBytes, ".png", fromNotch)
+		return
+	}
+	if b, err := mygo.Clipboard.ReadFormat(transfer.Text); err == nil && strings.TrimSpace(string(b)) != "" {
+		a.ingestTextAndRefresh(string(b), fromNotch)
+		return
+	}
+	if urls, err := mygo.Clipboard.Read(transfer.URIList); err == nil {
+		if uList, uErr := urls.URLs(); uErr == nil && len(uList) > 0 && strings.TrimSpace(uList[0]) != "" {
+			a.ingestTextAndRefresh(uList[0], fromNotch)
+			return
 		}
 	}
-
-	a.afterIngest(a.store.IngestClipboard(payload, fromNotch), fromNotch)
-	a.syncNotchWindowBounds()
-	a.invalidateAll()
-	a.pumpOCR()
-	a.pumpThumb()
-	a.pumpAISummary()
+	a.reportIngestNotice("剪贴板里现在没有可收容的图片、文字或链接", fromNotch)
 }
 
 func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
 	if paths, err := drop.Data.Files(); err == nil && len(paths) > 0 {
-		created := a.store.IngestFiles(paths, fromNotch)
-		if len(created) > 0 {
-			a.afterIngest(&created[0], fromNotch)
-		}
-		a.syncNotchWindowBounds()
-		a.invalidateAll()
-		a.pumpOCR()
-		a.pumpThumb()
-		a.pumpAISummary()
+		a.exitNotchDropToExpandedIfNeeded(fromNotch)
+		a.startFileIngest(paths, fromNotch)
 		return
 	}
-	// 浏览器拖入的图片只有字节、没有本地路径：直接以字节入库
+	// 浏览器拖入的图片只有字节、没有本地路径：以原始字节走异步写盘入库
 	if pngBytes, err := drop.Data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 {
-		a.afterIngest(a.store.IngestImageBytes(pngBytes, ".png", fromNotch), fromNotch)
-		a.syncNotchWindowBounds()
-		a.invalidateAll()
-		a.pumpOCR()
-		a.pumpThumb()
-		a.pumpAISummary()
+		a.exitNotchDropToExpandedIfNeeded(fromNotch)
+		a.startImageBytesIngest(pngBytes, ".png", fromNotch)
 		return
 	}
 	if urls, err := drop.Data.URLs(); err == nil && len(urls) > 0 {
-		a.afterIngest(a.store.IngestTextOrURL(urls[0], fromNotch), fromNotch)
-		a.syncNotchWindowBounds()
-		a.invalidateAll()
-		a.pumpAISummary()
+		a.ingestTextAndRefresh(urls[0], fromNotch)
 		return
 	}
 	if b, err := drop.Data.Read(transfer.Text); err == nil && strings.TrimSpace(string(b)) != "" {
-		a.afterIngest(a.store.IngestTextOrURL(string(b), fromNotch), fromNotch)
-		a.syncNotchWindowBounds()
-		a.invalidateAll()
-		a.pumpAISummary()
+		a.ingestTextAndRefresh(string(b), fromNotch)
 		return
 	}
 	if fromNotch {
@@ -1323,7 +1329,7 @@ func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
 	}
 }
 
-func (a *AppController) copyPrimaryContent(item core.AssetItem, key string) {
+func (a *AppController) copyPrimaryContent(item model.AssetItem, key string) {
 	if item.LocalFilePath != "" {
 		if _, err := os.Stat(item.LocalFilePath); err == nil {
 			if err := mygo.Clipboard.WriteFiles(item.LocalFilePath); err == nil {
@@ -1337,12 +1343,12 @@ func (a *AppController) copyPrimaryContent(item core.AssetItem, key string) {
 }
 
 // primaryCopyText 决定非文件条目的主复制文本：保证 X 帖子在新入库与重启重开后行为完全一致。
-func primaryCopyText(item core.AssetItem) string {
-	if item.Kind == core.AssetKindLink && item.SourceURL != "" {
+func primaryCopyText(item model.AssetItem) string {
+	if item.Kind == model.AssetKindLink && item.SourceURL != "" {
 		return item.SourceURL
 	}
-	if core.IsXPostItem(item) {
-		post := core.ParseExternalPost(item)
+	if model.IsXPostItem(item) {
+		post := model.ParseExternalPost(item)
 		if t := strings.TrimSpace(post.Text); t != "" {
 			return t
 		}
@@ -1374,7 +1380,7 @@ func (a *AppController) markCopied(key, toast string) {
 	a.invalidateAll()
 }
 
-func makeTransferDataForItem(item core.AssetItem) transfer.Data {
+func makeTransferDataForItem(item model.AssetItem) transfer.Data {
 	if item.LocalFilePath != "" {
 		if _, err := os.Stat(item.LocalFilePath); err == nil {
 			if d, err := transfer.FileData(item.LocalFilePath); err == nil {
@@ -1382,7 +1388,7 @@ func makeTransferDataForItem(item core.AssetItem) transfer.Data {
 			}
 		}
 	}
-	if item.Kind == core.AssetKindLink && item.SourceURL != "" {
+	if item.Kind == model.AssetKindLink && item.SourceURL != "" {
 		if d, err := transfer.URLData(item.SourceURL); err == nil {
 			return d
 		}
@@ -1390,7 +1396,7 @@ func makeTransferDataForItem(item core.AssetItem) transfer.Data {
 	return transfer.TextData(primaryCopyText(item))
 }
 
-func makeTransferDataForGroup(group core.ItemGroup) transfer.Data {
+func makeTransferDataForGroup(group model.ItemGroup) transfer.Data {
 	paths := make([]string, 0, len(group.Members))
 	for _, m := range group.Members {
 		if m.LocalFilePath == "" {

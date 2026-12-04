@@ -9,6 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"assetry/internal/core/ai"
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -36,26 +39,6 @@ type AISummaryProgress struct {
 	LastError string
 }
 
-// AISummaryInput 是一条收藏夹组卡的只读输入快照：只含展示所需事实，绝不含任何凭证。
-type AISummaryInput struct {
-	// Platform 是平台标识（见 PlatformX 等常量）；空串表示未知平台。
-	Platform     string
-	AuthorName   string
-	AuthorHandle string
-	// Text 是原帖正文（非 X 平台退回备注或结构化 text 字段）。
-	Text string
-	// QuotedAuthor / QuotedText 是被引用内容的作者与正文。
-	QuotedAuthor string
-	QuotedText   string
-	// Note 是用户自己补写的备注（与正文区分开，供模型参考）。
-	Note string
-	// CurrentTitle 是当前展示标题（规则标题或用户手改标题），供模型参考。
-	CurrentTitle string
-	// OCRText 是组内图片经 Apple Vision 识别出的文字内容（012 补齐，防纯图帖信息缺失）。
-	OCRText string
-	Tags    []string
-}
-
 // AISummaryJob 是一次已领取的 AI 标题摘要任务；由 NextAISummaryJob 产出，
 // 交给 worker 调 RunAISummaryJob，再把结果送回主线程交给 CompleteAISummary。
 type AISummaryJob struct {
@@ -74,7 +57,7 @@ type AISummaryJob struct {
 	// SummaryOnly 为 true 时仅更新 external_meta.ai_summary，绝不改写已锁定的 items.name 标题。
 	SummaryOnly bool
 	// Input 是拼 prompt 用的只读输入快照。
-	Input AISummaryInput
+	Input ai.AISummaryInput
 }
 
 // SetAIConfigPath 设置 AI 配置文件路径（生产启动由 UI 层注入 DefaultAIConfigPath 的结果）。
@@ -87,7 +70,7 @@ func (s *LibraryStore) SetAIConfigPath(path string) {
 }
 
 // SetAIClient 注入 AI 客户端（单测用替身）；nil 恢复默认的 OpenAI 兼容实现。
-func (s *LibraryStore) SetAIClient(c AIClient) {
+func (s *LibraryStore) SetAIClient(c ai.AIClient) {
 	if s == nil {
 		return
 	}
@@ -95,59 +78,59 @@ func (s *LibraryStore) SetAIClient(c AIClient) {
 }
 
 // aiClientOrDefault 返回当前生效的 AI 客户端（未注入时使用 OpenAI 兼容实现）。
-func (s *LibraryStore) aiClientOrDefault() AIClient {
+func (s *LibraryStore) aiClientOrDefault() ai.AIClient {
 	if s != nil && s.aiClient != nil {
 		return s.aiClient
 	}
-	return OpenAICompatClient{}
+	return ai.OpenAICompatClient{}
 }
 
 // aiConfigState 读取当前 AI 配置；未显式设置路径时返回 errAIConfigPathUnset（视为未开启）。
 // 配置文件损坏时返回明确错误（绝不静默当成「未开启」），调用方据此给出白话提示。
-func (s *LibraryStore) aiConfigState() (AIConfig, error) {
+func (s *LibraryStore) aiConfigState() (ai.AIConfig, error) {
 	path := ""
 	if s != nil {
 		path = strings.TrimSpace(s.aiConfigPath)
 	}
 	if path == "" {
-		return DefaultAIConfig(), errAIConfigPathUnset
+		return ai.DefaultAIConfig(), errAIConfigPathUnset
 	}
-	settings, err := LoadAISettings(path)
+	settings, err := ai.LoadAISettings(path)
 	if err != nil {
-		return DefaultAIConfig(), err
+		return ai.DefaultAIConfig(), err
 	}
-	return settings.ResolveFeature(AIFeatureTitleSummary)
+	return settings.ResolveFeature(ai.AIFeatureTitleSummary)
 }
 
 // aiTitleConfigState 一次读取同时返回功能配置与提供方 ID，避免任务快照读到两份文件内容。
-func (s *LibraryStore) aiTitleConfigState() (AIConfig, string, error) {
+func (s *LibraryStore) aiTitleConfigState() (ai.AIConfig, string, error) {
 	path := ""
 	if s != nil {
 		path = strings.TrimSpace(s.aiConfigPath)
 	}
 	if path == "" {
-		return DefaultAIConfig(), "", errAIConfigPathUnset
+		return ai.DefaultAIConfig(), "", errAIConfigPathUnset
 	}
-	settings, err := LoadAISettings(path)
+	settings, err := ai.LoadAISettings(path)
 	if err != nil {
-		return DefaultAIConfig(), "", err
+		return ai.DefaultAIConfig(), "", err
 	}
-	cfg, err := settings.ResolveFeature(AIFeatureTitleSummary)
-	return cfg, strings.TrimSpace(settings.Features[AIFeatureTitleSummary].ProviderID), err
+	cfg, err := settings.ResolveFeature(ai.AIFeatureTitleSummary)
+	return cfg, strings.TrimSpace(settings.Features[ai.AIFeatureTitleSummary].ProviderID), err
 }
 
 // AIConfig 返回当前 AI 配置；配置不存在或读取失败时返回默认配置（关闭态）。
 // 需要把「配置损坏」如实暴露给用户时请用 UpdateAIConfig / StartAISummaryBackfill 的错误返回。
-func (s *LibraryStore) AIConfig() AIConfig {
+func (s *LibraryStore) AIConfig() ai.AIConfig {
 	cfg, _, err := s.aiTitleConfigState()
 	if err != nil {
-		return DefaultAIConfig()
+		return ai.DefaultAIConfig()
 	}
 	return cfg
 }
 
 // UpdateAIConfig 校验并原子保存 AI 配置，随后让在飞的旧任务作废（下次领取用新配置）。
-func (s *LibraryStore) UpdateAIConfig(cfg AIConfig) error {
+func (s *LibraryStore) UpdateAIConfig(cfg ai.AIConfig) error {
 	path := ""
 	if s != nil {
 		path = strings.TrimSpace(s.aiConfigPath)
@@ -156,7 +139,7 @@ func (s *LibraryStore) UpdateAIConfig(cfg AIConfig) error {
 		return errAIConfigPathUnset
 	}
 	s.aiConfigMu.Lock()
-	err := SaveAIConfig(path, cfg)
+	err := ai.SaveAIConfig(path, cfg)
 	s.aiConfigMu.Unlock()
 	if err != nil {
 		return err
@@ -173,9 +156,9 @@ func (s *LibraryStore) UpdateAIConfig(cfg AIConfig) error {
 
 // TestAIConnection 用当前注入的客户端发一次最小请求，验证地址、模型与密钥是否可用。
 // 「测试连接」允许在开关未开时先测：只校验地址与模型，不要求 Enabled。
-func (s *LibraryStore) TestAIConnection(ctx context.Context, cfg AIConfig) (string, error) {
-	normalized := normalizeAIConfig(cfg)
-	if _, err := BuildChatCompletionsURL(normalized.BaseURL); err != nil {
+func (s *LibraryStore) TestAIConnection(ctx context.Context, cfg ai.AIConfig) (string, error) {
+	normalized := ai.NormalizeAIConfig(cfg)
+	if _, err := ai.BuildChatCompletionsURL(normalized.BaseURL); err != nil {
 		return "", err
 	}
 	if normalized.Model == "" {
@@ -186,17 +169,17 @@ func (s *LibraryStore) TestAIConnection(ctx context.Context, cfg AIConfig) (stri
 
 // AISummaryContext 返回带单条超时的 context，供 worker 在派发 AI 请求前调用。
 func (s *LibraryStore) AISummaryContext() (context.Context, context.CancelFunc) {
-	timeout := time.Duration(normalizeAIConfig(s.AIConfig()).TimeoutSec) * time.Second
+	timeout := time.Duration(ai.NormalizeAIConfig(s.AIConfig()).TimeoutSec) * time.Second
 	return context.WithTimeout(context.Background(), timeout)
 }
 
 // validateAIConfigForUse 判断配置是否「够用」：未开启、地址非法或模型为空时一律视为不可用，
 // 队列据此保持零任务、零网络请求。
-func validateAIConfigForUse(cfg AIConfig) error {
+func validateAIConfigForUse(cfg ai.AIConfig) error {
 	if !cfg.Enabled {
 		return fmt.Errorf("AI 标题摘要未开启：请在设置里打开开关")
 	}
-	if _, err := BuildChatCompletionsURL(cfg.BaseURL); err != nil {
+	if _, err := ai.BuildChatCompletionsURL(cfg.BaseURL); err != nil {
 		return err
 	}
 	if strings.TrimSpace(cfg.Model) == "" {
@@ -230,7 +213,7 @@ func (s *LibraryStore) NextAISummaryJob() (AISummaryJob, bool, error) {
 		// 未开启或没配好：队列为空，不报错也不发请求
 		return AISummaryJob{}, false, nil
 	}
-	groups := GroupItems(s.Items())
+	groups := model.GroupItems(s.Items())
 	var batchSnapshot map[string]bool
 	s.aiMu.Lock()
 	if s.aiProgress.Running && len(s.aiBatchKeys) > 0 {
@@ -262,7 +245,7 @@ func (s *LibraryStore) NextAISummaryJob() (AISummaryJob, bool, error) {
 			// 若组卡属于正常自动队列且已加锁则跳过；若由用户显式发起单条「重新生成概要」（标记在 aiManualSummaryKeys），
 			// 则允许以 SummaryOnly=true 仅更新 ai_summary 而绝不覆盖手改标题。
 			isManualForce := s.isManualAISummaryKey(group.Key)
-			if !IsCollectionGroup(group) && !isManualForce {
+			if !model.IsCollectionGroup(group) && !isManualForce {
 				continue
 			}
 			lockedInMem := anyMemberTitleLocked(group)
@@ -306,33 +289,33 @@ func (s *LibraryStore) NextAISummaryJob() (AISummaryJob, bool, error) {
 
 // RunAISummaryJobFull 在 worker goroutine 中执行一次「AI 标题 + 完整概要」生成，不接触主线程状态。
 // 注入客户端实现 AITitleSummaryClient 时同时产出精炼标题与完整概要；旧替身自动回落到 SummarizeTitle。
-func (s *LibraryStore) RunAISummaryJobFull(ctx context.Context, job AISummaryJob) (AISummaryOutput, error) {
+func (s *LibraryStore) RunAISummaryJobFull(ctx context.Context, job AISummaryJob) (ai.AISummaryOutput, error) {
 	cfg, err := s.aiConfigState()
 	if err != nil {
-		return AISummaryOutput{}, fmt.Errorf("读取 AI 配置失败（未发起任何网络请求）: %w", err)
+		return ai.AISummaryOutput{}, fmt.Errorf("读取 AI 配置失败（未发起任何网络请求）: %w", err)
 	}
 	if err := validateAIConfigForUse(cfg); err != nil {
-		return AISummaryOutput{}, err
+		return ai.AISummaryOutput{}, err
 	}
 	if providerID := strings.TrimSpace(job.ProviderID); providerID != "" {
-		settings, settingsErr := LoadAISettings(s.aiConfigPath)
+		settings, settingsErr := ai.LoadAISettings(s.aiConfigPath)
 		if settingsErr != nil {
-			return AISummaryOutput{}, settingsErr
+			return ai.AISummaryOutput{}, settingsErr
 		}
 		provider, found := settings.ResolveProvider(providerID)
 		if !found {
-			return AISummaryOutput{}, fmt.Errorf("标题总结任务绑定的模型提供方 %s 已不存在，请重新保存配置", providerID)
+			return ai.AISummaryOutput{}, fmt.Errorf("标题总结任务绑定的模型提供方 %s 已不存在，请重新保存配置", providerID)
 		}
-		nextCfg := AIConfig{Enabled: true, BaseURL: provider.BaseURL, Model: job.Model, APIKey: provider.APIKey, TimeoutSec: provider.TimeoutSec}
+		nextCfg := ai.AIConfig{Enabled: true, BaseURL: provider.BaseURL, Model: job.Model, APIKey: provider.APIKey, TimeoutSec: provider.TimeoutSec}
 		if em, ok := provider.FindEnabledModel(job.Model); ok {
 			nextCfg.ContextWindow = em.ContextWindow
 			nextCfg.MaxOutputTokens = em.MaxOutputTokens
 			nextCfg.ReasoningEffort = em.ReasoningEffort
 			nextCfg.Temperature = em.Temperature
 		}
-		cfg = normalizeAIConfig(nextCfg)
+		cfg = ai.NormalizeAIConfig(nextCfg)
 		if err := validateAIConfigForUse(cfg); err != nil {
-			return AISummaryOutput{}, err
+			return ai.AISummaryOutput{}, err
 		}
 	}
 	if model := strings.TrimSpace(job.Model); model != "" {
@@ -344,14 +327,14 @@ func (s *LibraryStore) RunAISummaryJobFull(ctx context.Context, job AISummaryJob
 		defer cancel()
 	}
 	client := s.aiClientOrDefault()
-	if fullClient, ok := client.(AITitleSummaryClient); ok {
+	if fullClient, ok := client.(ai.AITitleSummaryClient); ok {
 		return fullClient.SummarizeTitleAndSummary(ctx, cfg, job.Input)
 	}
 	title, err := client.SummarizeTitle(ctx, cfg, job.Input)
 	if err != nil {
-		return AISummaryOutput{}, err
+		return ai.AISummaryOutput{}, err
 	}
-	return AISummaryOutput{Title: title}, nil
+	return ai.AISummaryOutput{Title: title}, nil
 }
 
 // RunAISummaryJob 兼容既有单标题调用入口（底层复用 RunAISummaryJobFull）。
@@ -365,7 +348,7 @@ func (s *LibraryStore) RunAISummaryJob(ctx context.Context, job AISummaryJob) (s
 
 // CompleteAISummary 兼容旧回写入口（只带标题时委托 CompleteAISummaryOutput）。
 func (s *LibraryStore) CompleteAISummary(job AISummaryJob, title string, runErr error) error {
-	return s.CompleteAISummaryOutput(job, AISummaryOutput{Title: title}, runErr)
+	return s.CompleteAISummaryOutput(job, ai.AISummaryOutput{Title: title}, runErr)
 }
 
 // CompleteAISummaryOutput 把 worker 回传的「标题 + 完整概要」（或失败原因）写回组卡：
@@ -374,7 +357,7 @@ func (s *LibraryStore) CompleteAISummary(job AISummaryJob, title string, runErr 
 //   - SummaryOnly（用户显式重生成概要且标题已锁）：只写 external_meta.ai_summary，绝不改写 items.name；
 //   - 成功：同组全部成员写入标题（未锁时）与 ai_summary、重建 FTS 行；
 //   - 失败：只记 failed + 中文原因（不含明文 key），原内容原样保留。
-func (s *LibraryStore) CompleteAISummaryOutput(job AISummaryJob, out AISummaryOutput, runErr error) error {
+func (s *LibraryStore) CompleteAISummaryOutput(job AISummaryJob, out ai.AISummaryOutput, runErr error) error {
 	if job.Generation == 0 || job.Generation != s.aiSummaryGeneration() {
 		// 过期或缺失代号：配置已变更、补生成已停止、库已关闭或已切库，本次结果一律作废
 		return nil
@@ -469,7 +452,7 @@ func (s *LibraryStore) EnqueueGroupAISummary(itemID string, force bool) error {
 	if !ok {
 		return fmt.Errorf("找不到要生成概要的条目")
 	}
-	if !force && !IsCollectionGroup(group) {
+	if !force && !model.IsCollectionGroup(group) {
 		return fmt.Errorf("当前条目不属于收藏夹，无法自动排队")
 	}
 	s.markManualAISummaryKey(group.Key)
@@ -565,8 +548,8 @@ func (s *LibraryStore) EnqueueNewCollectionAISummary(itemIDs []string) {
 	if len(interested) == 0 {
 		return
 	}
-	for _, group := range GroupItems(s.Items()) {
-		if !IsCollectionGroup(group) {
+	for _, group := range model.GroupItems(s.Items()) {
+		if !model.IsCollectionGroup(group) {
 			continue
 		}
 		hit := false
@@ -584,7 +567,7 @@ func (s *LibraryStore) EnqueueNewCollectionAISummary(itemIDs []string) {
 			continue
 		}
 		if err := s.writeAIGroupMeta(group, aiTitleStatusPending, "", ""); err != nil {
-			s.notifyMain(NoticeError, fmt.Sprintf("AI 标题摘要排队失败：%v", err))
+			s.notifyMain(model.NoticeError, fmt.Sprintf("AI 标题摘要排队失败：%v", err))
 		}
 	}
 }
@@ -613,8 +596,8 @@ func (s *LibraryStore) StartAISummaryBackfill() (AISummaryProgress, error) {
 	}
 
 	batchKeys := make(map[string]bool)
-	for _, group := range GroupItems(s.Items()) {
-		if !IsCollectionGroup(group) || anyMemberTitleLocked(group) {
+	for _, group := range model.GroupItems(s.Items()) {
+		if !model.IsCollectionGroup(group) || anyMemberTitleLocked(group) {
 			continue
 		}
 		status := strings.ToLower(groupAITitleStatus(group))
@@ -651,7 +634,7 @@ func (s *LibraryStore) StopAISummaryBackfill() {
 		aiTitleStatusPending:    "",
 		aiTitleStatusProcessing: "",
 	}); err != nil {
-		s.notifyMain(NoticeError, fmt.Sprintf("停止 AI 标题补生成时清理队列失败：%v", err))
+		s.notifyMain(model.NoticeError, fmt.Sprintf("停止 AI 标题补生成时清理队列失败：%v", err))
 	}
 }
 
@@ -732,13 +715,13 @@ func sanitizeAIErrorMessage(err error, apiKey string) string {
 	if message == "" {
 		message = "AI 标题生成失败（原因不明）"
 	}
-	message = redactAPIKey(message, apiKey)
+	message = ai.RedactAPIKey(message, apiKey)
 	message = strings.Join(strings.Fields(message), " ")
-	return truncateRunes(message, 500)
+	return model.TruncateRunes(message, 500)
 }
 
 // anyMemberTitleLocked 判断组内是否有成员被用户手改过标题：只要有一个，整组都不允许 AI 覆盖。
-func anyMemberTitleLocked(group ItemGroup) bool {
+func anyMemberTitleLocked(group model.ItemGroup) bool {
 	for _, member := range group.Members {
 		if member.TitleLocked {
 			return true
@@ -748,7 +731,7 @@ func anyMemberTitleLocked(group ItemGroup) bool {
 }
 
 // anyMemberHasAISummary 判断组内是否已有持久化 AI 概要，供批量总结跳过已总结条目。
-func anyMemberHasAISummary(group ItemGroup) bool {
+func anyMemberHasAISummary(group model.ItemGroup) bool {
 	if strings.TrimSpace(group.Cover.AISummary) != "" {
 		return true
 	}
@@ -767,7 +750,7 @@ func anyMemberHasAISummary(group ItemGroup) bool {
 //  3. 否则任一成员 failed → failed
 //  4. 否则全部成员 ready → ready
 //  5. 其余（如老成员 ready + 新并入成员 ""）→ ""（未全组就绪，允许入队补全）
-func groupAITitleStatus(group ItemGroup) string {
+func groupAITitleStatus(group model.ItemGroup) string {
 	hasPending := false
 	hasFailed := false
 	allReady := true
@@ -798,16 +781,16 @@ func groupAITitleStatus(group ItemGroup) string {
 }
 
 // buildAISummaryJob 把组卡事实装成任务：X 帖子复用结构化正文解析，其他平台退回备注 / text 字段。
-func buildAISummaryJob(group ItemGroup, cfg AIConfig) AISummaryJob {
-	post := ParseGroupPost(group)
-	input := AISummaryInput{
-		Platform:     PlatformForGroup(group),
+func buildAISummaryJob(group model.ItemGroup, cfg ai.AIConfig) AISummaryJob {
+	post := model.ParseGroupPost(group)
+	input := ai.AISummaryInput{
+		Platform:     model.PlatformForGroup(group),
 		AuthorName:   post.AuthorName,
 		AuthorHandle: post.AuthorHandle,
 		Text:         post.Text,
 		QuotedAuthor: post.QuotedAuthor,
 		QuotedText:   post.QuotedText,
-		CurrentTitle: DisplayTitleForGroup(group),
+		CurrentTitle: model.DisplayTitleForGroup(group),
 		Tags:         append([]string(nil), group.Cover.Tags...),
 	}
 	if input.AuthorName == "" {
@@ -824,7 +807,7 @@ func buildAISummaryJob(group ItemGroup, cfg AIConfig) AISummaryJob {
 		if input.Text == "" && !legacyPostHasContent {
 			input.Text = strings.TrimSpace(group.Cover.Note)
 		}
-	} else if note := ExtractGroupUserNote(group); note != "" {
+	} else if note := model.ExtractGroupUserNote(group); note != "" {
 		input.Note = note
 	}
 
@@ -888,7 +871,7 @@ func aiMetaTitleLocked(meta map[string]any) bool {
 
 // aiGroupLockedInDB 从数据库最新事实判断组内是否已有成员被手工加锁（内存可能落后于库）。
 // 读库失败时如实返回错误，绝不静默当成未加锁。
-func (s *LibraryStore) aiGroupLockedInDB(group ItemGroup) (bool, error) {
+func (s *LibraryStore) aiGroupLockedInDB(group model.ItemGroup) (bool, error) {
 	ids := make([]int64, 0, len(group.Members))
 	for _, member := range group.Members {
 		if id := itemDBID(member); id > 0 {
@@ -913,7 +896,7 @@ func (s *LibraryStore) aiGroupLockedInDB(group ItemGroup) (bool, error) {
 }
 
 // syncTitleLockedInMemory 把组内成员的内存 TitleLocked 同步为 true（库里已经加锁的事实必须反映到界面）。
-func (s *LibraryStore) syncTitleLockedInMemory(group ItemGroup) {
+func (s *LibraryStore) syncTitleLockedInMemory(group model.ItemGroup) {
 	ids := make(map[string]bool, len(group.Members))
 	for _, member := range group.Members {
 		ids[member.ID] = true
@@ -1001,13 +984,13 @@ func metaCASGuardIndex(message string, guardIndexes map[int]int64) int64 {
 
 // writeAIGroupMeta 把 AI 标题状态写进组内全部成员的 external_meta（同一个事务、严守 16KB 上限），
 // 并同步内存条目。status 为空串表示清掉排队状态；model / aiErr 为空串时清掉对应字段。
-func (s *LibraryStore) writeAIGroupMeta(group ItemGroup, status, model, aiError string) error {
+func (s *LibraryStore) writeAIGroupMeta(group model.ItemGroup, status, model, aiError string) error {
 	return s.writeAIGroupMetaForce(group, status, model, aiError, false)
 }
 
 // writeAIGroupMetaForce 同 writeAIGroupMeta；当 allowWhenLocked 为 true（显式单条重生成概要）时，
 // 保留既有 title_locked 锁不变，仅允许更新排队/处理/失败状态以完成仅概要刷新。
-func (s *LibraryStore) writeAIGroupMetaForce(group ItemGroup, status, model, aiError string, allowWhenLocked bool) error {
+func (s *LibraryStore) writeAIGroupMetaForce(group model.ItemGroup, status, modelName, aiError string, allowWhenLocked bool) error {
 	if s.db == nil {
 		return fmt.Errorf("数据库连接未建立，AI 标题状态未写入")
 	}
@@ -1034,8 +1017,8 @@ func (s *LibraryStore) writeAIGroupMetaForce(group ItemGroup, status, model, aiE
 	if err != nil {
 		return err
 	}
-	trimmedError := truncateRunes(strings.TrimSpace(aiError), 500)
-	effectiveStatus, effectiveModel, effectiveError := status, model, trimmedError
+	trimmedError := model.TruncateRunes(strings.TrimSpace(aiError), 500)
+	effectiveStatus, effectiveModel, effectiveError := status, modelName, trimmedError
 	// 写库前以数据库最新事实为准：任一成员已手工加锁时保留 title_locked，
 	// 自动队列直接清掉排队态；仅显式单条刷新概要（allowWhenLocked）允许推进状态。
 	locked := false
@@ -1073,7 +1056,7 @@ func (s *LibraryStore) writeAIGroupMetaForce(group ItemGroup, status, model, aiE
 		} else {
 			meta["ai_title_error"] = effectiveError
 		}
-		encoded, err := encodeExternalMeta(meta)
+		encoded, err := model.EncodeExternalMeta(meta)
 		if err != nil {
 			return fmt.Errorf("写入 AI 标题状态失败（条目 %d）: %w", id, err)
 		}
@@ -1098,12 +1081,12 @@ func (s *LibraryStore) writeAIGroupMetaForce(group ItemGroup, status, model, aiE
 }
 
 // applyAIGroupTitle 把 AI 标题同步写到组内全部成员（委托给 applyAIGroupTitleAndSummary）。
-func (s *LibraryStore) applyAIGroupTitle(group ItemGroup, title, model string) error {
+func (s *LibraryStore) applyAIGroupTitle(group model.ItemGroup, title, model string) error {
 	return s.applyAIGroupTitleAndSummary(group, title, "", model, false)
 }
 
 // applyAIGroupTitleAndSummary 原子更新同组全部成员的标题（未锁且非 SummaryOnly 时）、ai_summary 概要正文、状态与 FTS5。
-func (s *LibraryStore) applyAIGroupTitleAndSummary(group ItemGroup, title, summary, model string, summaryOnly bool) error {
+func (s *LibraryStore) applyAIGroupTitleAndSummary(group model.ItemGroup, title, summary, modelName string, summaryOnly bool) error {
 	if s.IsLibraryDisconnected {
 		return fmt.Errorf("库路径已失联，无法写入 AI 标题与概要")
 	}
@@ -1114,7 +1097,7 @@ func (s *LibraryStore) applyAIGroupTitleAndSummary(group ItemGroup, title, summa
 		return fmt.Errorf("当前库处于只读保护模式，无法写入 AI 标题与概要")
 	}
 	type memberRow struct {
-		item AssetItem
+		item model.AssetItem
 		id   int64
 	}
 	members := make([]memberRow, 0, len(group.Members))
@@ -1182,14 +1165,14 @@ func (s *LibraryStore) applyAIGroupTitleAndSummary(group ItemGroup, title, summa
 			meta = map[string]any{}
 		}
 		meta["ai_title_status"] = aiTitleStatusReady
-		if strings.TrimSpace(model) != "" {
-			meta["ai_title_model"] = model
+		if strings.TrimSpace(modelName) != "" {
+			meta["ai_title_model"] = modelName
 		}
 		if strings.TrimSpace(summary) != "" {
 			meta["ai_summary"] = strings.TrimSpace(summary)
 		}
 		delete(meta, "ai_title_error")
-		encoded, err := encodeExternalMeta(meta)
+		encoded, err := model.EncodeExternalMeta(meta)
 		if err != nil {
 			return fmt.Errorf("写入 AI 标题与概要状态失败（条目 %d）: %w", member.id, err)
 		}
@@ -1217,7 +1200,7 @@ func (s *LibraryStore) applyAIGroupTitleAndSummary(group ItemGroup, title, summa
 			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{member.id}},
 			sqlite.Statement{
 				SQL:  `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
-				Args: []any{member.id, buildItemFTSBody(updated, bodies[member.id])},
+				Args: []any{member.id, schema.BuildItemFTSBody(updated, bodies[member.id])},
 			},
 		)
 	}
@@ -1242,8 +1225,8 @@ func (s *LibraryStore) applyAIGroupTitleAndSummary(group ItemGroup, title, summa
 			}
 			s.baseItems[i].UpdatedAt = updatedAt
 			s.baseItems[i].AITitleStatus = aiTitleStatusReady
-			if strings.TrimSpace(model) != "" {
-				s.baseItems[i].AITitleModel = model
+			if strings.TrimSpace(modelName) != "" {
+				s.baseItems[i].AITitleModel = modelName
 			}
 			s.baseItems[i].AITitleError = ""
 			break
@@ -1298,7 +1281,7 @@ WHERE deleted_at IS NULL AND IFNULL(external_meta, '') LIKE '%ai_title_status%'`
 		} else {
 			meta["ai_title_status"] = next
 		}
-		encoded, err := encodeExternalMeta(meta)
+		encoded, err := model.EncodeExternalMeta(meta)
 		if err != nil {
 			return fmt.Errorf("整理 AI 标题状态失败（条目 %d）: %w", dbID, err)
 		}

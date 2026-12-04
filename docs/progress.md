@@ -1,6 +1,6 @@
 # assetry · 进度总览
 
-**更新**：2026-12-04　**整体进度**：v0.1/v0.2 主体代码、006–012（含 011 账户卡片/独立设置窗口/动态主题字号/多提供方与规则试跑，以及 012 AI 标题与完整概要闭环/多选参数模型池/原生调色盘与紧凑字号调节器）均已合入 `main` · `-race` 与 `verify.sh` 10 步全绿
+**更新**：2026-12-05　**整体进度**：v0.1/v0.2 主体代码与 006–013（含 013 三段整合：005 异步可取消收容与 B7/B8 修复、`internal/core` 9 子包分层与依赖守卫、SQLite V3 稳定资产 `uid` 与 `library_uid`）均已合入 `main` · `-race` 与 `verify.sh` 全绿
 
 ## 一、怎么看（状态约定）
 
@@ -40,7 +40,7 @@
 - [ ] 秋老师试玩真实库，反馈视觉、手感与多格式入库问题。
 - [x] v0.2 浏览器扩展与本地桥接（2026-11-29 合入 `main`）：扩展前端与 Go 桥接服务按 `004-browser-bridge-x-bookmark-sync.md` 合流；独立审查修复 6 个阻塞项（IPv6 区域标识绕过内网检查、sync 超时与迟到写库、扩展图片下载无超时、删除后再同步重复建卡、写库阶段不服从截止时间）；扩展收集链接与笔记的等待从 20 秒改为 35 秒；`verify.sh` 新增第 8 步扩展 JS 语法与清单权限守卫，8 步全绿（268 个用例）；桌面端 GUI 验收通过。
 - [ ] v0.2 真实浏览器联调：在 Chrome 加载 `browser-extension/` 并配对，登录 X 打开书签页，确认被动拦截、按图拆卡、限流暂停与右键收集。需要秋老师本人的 X 登录状态。
-- [ ] 005 入库写盘移出主线程（`docs/specs/005-ingest-off-main-thread.md`，**2026-12-03 开放问题已拍板**：1→A 后台落位与在途表、2→A 文案统一「收纳中...」不带计数+取消、3→B 退出弹窗确认并已核实 `mygo.QuitEvent.PreventDefault` 可行性，待 P1 实现）：修复审查 B7、B8（单条写入中途不能取消、硬盘卡死时扩展报超时但已写入），并让拖入大文件时界面不被慢硬盘卡住。预计约 2300 行（含测试），建议单独一轮 `/dev-relay`。
+- [x] 005 / 013 入库写盘移出主线程、`internal/core` 拆包与 SQLite V3 稳定资产 `uid`（`docs/specs/013-async-ingest-core-split-v3-uid.md`，2026-12-05 已合入 `main`）：① **P1（005）**：文件/图片字节/外部收图与 X 书签写盘移入后台双阶段可取消流水线，修复 B7/B8、卡死句柄上限（`stuckLimit=4`）、在途任务期间非重入 `Cmd+Q` 退出二次确认，UI 异步守卫阻止调用同步入口；② **P2（`core` 拆包）**：按叶子 DAG 一次切换为 9 个子包（`appconfig` / `ocrhelper` / `model` / `libfs` / `ai` / `identity` / `schema` / `ingest` / `bridge`）+ 根包 `internal/core`，`verify.sh` 新增 R1–R5 子包依赖边界/零 CGO 守卫与 `-race` 常驻检查并经正反测试验证；③ **P3（V3 `uid`）**：落地 Crockford Base32 ULID、`assetry://<library_uid>/<uid>` URI、锁定冻结 V1+V2 DDL SHA-256 与字面量版本、单事务原子回填（10 万行 `-race` ~1.0s）、强制 `pre-v3` 安全副本、三方 `library_uid` 校验与 pre-V3 V1/V2 只读保护兼容查询。P1/P2/P3 均经 Kimi-K3.1-Pro（max）跨家族只读复审闭环全部阻塞项，并通过隔离沙盒真机 GUI（V2→V3 升级、标签/搜索/刘海快记、改名对账 `uid` 不变、`Cmd+Q` 退出归并）与真实同卷/跨卷系统废纸篓实测。
 - [ ] Claude 风格 UI 探索原型（2026-12-01）：`docs/prototypes/claude-redesign.html` 为主方案，另有画廊与工作台对照稿；独立对抗审查后修正删除撤回、键盘焦点与误导性状态文案，合并批量拖入暂存整理。仅页面内存演示，未接真实库；供秋老师试玩后拍板，不计入原生 UI 完成度。
 - [x] 愿景文档修订（2026-12-01）：按秋老师拍板的产品主轴（非实体资产管理与沉淀，Agent 方向聚焦产品内蒸馏 + MCP 开放）修订 `docs/vision-and-architecture.md`；定下真相源分层与「主库 + 外部挂载」方案（`architecture.md` 第八节）；路线图改为 v0.3 本地只读 MCP → v0.4 蒸馏 MVP → v0.5 多挂载 → v0.6 体验增强 → v0.7 远程 MCP；原型分类草案原样迁至 `docs/specs/backlog-archetype-classifier.md`。
 - [x] 愿景文档评审后修正（2026-12-01）：竞品矩阵与竞品类未闭环核验迁至 `docs/references/market-2026-11.md`；补入稳定资产身份 `uid`（V3，排在 v0.3 前，`architecture.md` 8.4）；日记 / 笔记文件夹只读挂载前移到 v0.4；工程前置定为「界面状态移出 core → 005 → core 拆包 + V3 `uid`」；删除无依据的「覆盖 95%–99%」。文档内矛盾项的处理方案待秋老师确认后再写入。

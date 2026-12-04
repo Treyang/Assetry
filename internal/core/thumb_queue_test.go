@@ -1,6 +1,8 @@
 package core
 
 import (
+	"assetry/internal/core/model"
+	"assetry/internal/core/ocrhelper"
 	"context"
 	"os"
 	"path/filepath"
@@ -19,11 +21,11 @@ func s5JPEGBytes() []byte {
 // 测试绝不需要真的起 Swift 子进程，也不 mock core 内部状态。
 type s5ThumbClient struct {
 	mu    sync.Mutex
-	calls []OCRRequest
-	runFn func(ctx context.Context, req OCRRequest) (OCRHelperResult, error)
+	calls []ocrhelper.OCRRequest
+	runFn func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error)
 }
 
-func (c *s5ThumbClient) Run(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
+func (c *s5ThumbClient) Run(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
 	c.mu.Lock()
 	c.calls = append(c.calls, req)
 	fn := c.runFn
@@ -32,9 +34,9 @@ func (c *s5ThumbClient) Run(ctx context.Context, req OCRRequest) (OCRHelperResul
 		return fn(ctx, req)
 	}
 	if err := os.WriteFile(req.Out, s5JPEGBytes(), 0o644); err != nil {
-		return OCRHelperResult{}, err
+		return ocrhelper.OCRHelperResult{}, err
 	}
-	return OCRHelperResult{Status: "ready"}, nil
+	return ocrhelper.OCRHelperResult{Status: "ready"}, nil
 }
 
 func (c *s5ThumbClient) callCount() int {
@@ -43,7 +45,7 @@ func (c *s5ThumbClient) callCount() int {
 	return len(c.calls)
 }
 
-func (c *s5ThumbClient) lastCall(t *testing.T) OCRRequest {
+func (c *s5ThumbClient) lastCall(t *testing.T) ocrhelper.OCRRequest {
 	t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -53,7 +55,7 @@ func (c *s5ThumbClient) lastCall(t *testing.T) OCRRequest {
 	return c.calls[len(c.calls)-1]
 }
 
-func (c *s5ThumbClient) setRunFn(fn func(ctx context.Context, req OCRRequest) (OCRHelperResult, error)) {
+func (c *s5ThumbClient) setRunFn(fn func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error)) {
 	c.mu.Lock()
 	c.runFn = fn
 	c.mu.Unlock()
@@ -152,10 +154,10 @@ func TestS5NextThumbJobClaimsPendingFiles(t *testing.T) {
 		}
 
 		claimed := s4FindItem(t, store, wantID)
-		if claimed.ThumbStatus != OCRStatusProcessing {
+		if claimed.ThumbStatus != model.OCRStatusProcessing {
 			t.Fatalf("领取后内存状态应为 processing: got %q", claimed.ThumbStatus)
 		}
-		if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(wantID)); got != string(OCRStatusProcessing) {
+		if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(wantID)); got != string(model.OCRStatusProcessing) {
 			t.Fatalf("领取后数据库状态应为 processing: got %q", got)
 		}
 	}
@@ -175,7 +177,7 @@ func TestS5NextThumbJobClaimsPendingFiles(t *testing.T) {
 			continue
 		}
 		found = true
-		if it.ThumbStatus != OCRStatusNotApplicable || it.ThumbPath != "" {
+		if it.ThumbStatus != model.OCRStatusNotApplicable || it.ThumbPath != "" {
 			t.Fatalf("非文件条目应为 not_applicable 且无缩略图路径: %+v", it)
 		}
 	}
@@ -207,7 +209,7 @@ func TestS5ThumbQueueMarksClaimedItemsProcessing(t *testing.T) {
 	if first.ItemID == second.ItemID {
 		t.Fatalf("同一条目被重复领取: %s", first.ItemID)
 	}
-	if got := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE thumb_status = ?`, string(OCRStatusProcessing)); got != 2 {
+	if got := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE thumb_status = ?`, string(model.OCRStatusProcessing)); got != 2 {
 		t.Fatalf("数据库中 processing 条目数应为 2: got %d", got)
 	}
 	// 并发上限由 UI 调度控制；队列本身不再派发已领取的条目，这里验证第三次领取拿到最后一条
@@ -242,7 +244,7 @@ func TestS5CompleteThumbPromotesTmpToFinal(t *testing.T) {
 		t.Fatalf("Helper 应被调用 1 次: got %d", client.callCount())
 	}
 	req := client.lastCall(t)
-	if req.Op != OCROpThumb || req.Path != job.AbsolutePath || req.Out != job.OutPath {
+	if req.Op != ocrhelper.OCROpThumb || req.Path != job.AbsolutePath || req.Out != job.OutPath {
 		t.Fatalf("Helper 请求不符合契约: %+v", req)
 	}
 
@@ -262,13 +264,13 @@ func TestS5CompleteThumbPromotesTmpToFinal(t *testing.T) {
 	}
 
 	done := s4FindItem(t, store, item.ID)
-	if done.ThumbStatus != OCRStatusReady {
+	if done.ThumbStatus != model.OCRStatusReady {
 		t.Fatalf("成功后内存状态应为 ready: got %q", done.ThumbStatus)
 	}
 	if done.ThumbPath != finalPath {
 		t.Fatalf("成功后应给出缩略图展示路径: got %q want %q", done.ThumbPath, finalPath)
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusReady) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(model.OCRStatusReady) {
 		t.Fatalf("成功后数据库状态应为 ready: got %q", got)
 	}
 	if got := store.PendingThumbCount(); got != 0 {
@@ -284,28 +286,28 @@ func TestS5ThumbFailureRetriesOnceThenFailed(t *testing.T) {
 	if item == nil {
 		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
-	store.SetThumbClient(&s5ThumbClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
+	store.SetThumbClient(&s5ThumbClient{runFn: func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
 		// Helper 失败时不产出任何文件
-		return OCRHelperResult{Status: "error", Code: OCRCodeDecodeFailed, Error: "图片损坏"}, nil
+		return ocrhelper.OCRHelperResult{Status: "error", Code: ocrhelper.OCRCodeDecodeFailed, Error: "图片损坏"}, nil
 	}})
 
 	if _, ok := runS5ThumbWorkerOnce(t, store); !ok {
 		t.Fatalf("首次应能领取")
 	}
-	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != OCRStatusPending {
+	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != model.OCRStatusPending {
 		t.Fatalf("首次失败应自动回 pending 重试: got %q", got)
 	}
 	if _, ok := runS5ThumbWorkerOnce(t, store); !ok {
 		t.Fatalf("自动重试应能再次领取")
 	}
 	failed := s4FindItem(t, store, item.ID)
-	if failed.ThumbStatus != OCRStatusFailed {
+	if failed.ThumbStatus != model.OCRStatusFailed {
 		t.Fatalf("第二次失败应进入 failed: got %q", failed.ThumbStatus)
 	}
 	if failed.ThumbPath != "" {
 		t.Fatalf("failed 条目不应给出缩略图路径: %q", failed.ThumbPath)
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusFailed) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(model.OCRStatusFailed) {
 		t.Fatalf("数据库状态应为 failed: got %q", got)
 	}
 	if !strings.Contains(banner(t, store), "缩略图生成失败") {
@@ -316,13 +318,13 @@ func TestS5ThumbFailureRetriesOnceThenFailed(t *testing.T) {
 	if err := store.RetryThumb(item.ID); err != nil {
 		t.Fatalf("手动重试缩略图失败: %v", err)
 	}
-	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != OCRStatusPending {
+	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != model.OCRStatusPending {
 		t.Fatalf("手动重试后应回到 pending: got %q", got)
 	}
 	if _, ok := runS5ThumbWorkerOnce(t, store); !ok {
 		t.Fatalf("手动重试后应能领取")
 	}
-	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != OCRStatusPending {
+	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != model.OCRStatusPending {
 		t.Fatalf("手动重试后的首次失败应回 pending（预算已清零）: got %q", got)
 	}
 
@@ -332,7 +334,7 @@ func TestS5ThumbFailureRetriesOnceThenFailed(t *testing.T) {
 		t.Fatalf("恢复后应能领取")
 	}
 	recovered := s4FindItem(t, store, item.ID)
-	if recovered.ThumbStatus != OCRStatusReady {
+	if recovered.ThumbStatus != model.OCRStatusReady {
 		t.Fatalf("Helper 恢复后应 ready: got %q", recovered.ThumbStatus)
 	}
 	if _, err := os.Stat(recovered.ThumbPath); err != nil {
@@ -360,17 +362,17 @@ func TestS5InterruptedThumbClaimResetsToPending(t *testing.T) {
 		t.Fatalf("重开同一库失败: %s", reopened.OnboardingErrorMessage)
 	}
 
-	if got := queryText(t, reopened, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusPending) {
+	if got := queryText(t, reopened, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(model.OCRStatusPending) {
 		t.Fatalf("重开后遗留 processing 应复位为 pending: got %q", got)
 	}
-	if got := s4FindItem(t, reopened, item.ID).ThumbStatus; got != OCRStatusPending {
+	if got := s4FindItem(t, reopened, item.ID).ThumbStatus; got != model.OCRStatusPending {
 		t.Fatalf("重开后内存状态应为 pending: got %q", got)
 	}
 	reopened.SetThumbClient(&s5ThumbClient{})
 	if _, ok := runS5ThumbWorkerOnce(t, reopened); !ok {
 		t.Fatalf("重开后应能重新领取缩略图任务")
 	}
-	if got := s4FindItem(t, reopened, item.ID).ThumbStatus; got != OCRStatusReady {
+	if got := s4FindItem(t, reopened, item.ID).ThumbStatus; got != model.OCRStatusReady {
 		t.Fatalf("重开后重新生成应 ready: got %q", got)
 	}
 }
@@ -400,13 +402,13 @@ func TestS5CompleteThumbDiscardsDeletedItemResult(t *testing.T) {
 	if _, statErr := os.Stat(job.OutPath); statErr != nil {
 		t.Fatalf("测试前提不成立：替身应已写出中转文件: %v", statErr)
 	}
-	if err := store.CompleteThumb(job, OCRHelperResult{Status: "ready"}, nil); err != nil {
+	if err := store.CompleteThumb(job, ocrhelper.OCRHelperResult{Status: "ready"}, nil); err != nil {
 		t.Fatalf("已删除条目的结果应被丢弃而不是报错: %v", err)
 	}
 	if _, statErr := os.Stat(job.OutPath); !os.IsNotExist(statErr) {
 		t.Fatalf("已删除条目的中转文件应被清理: %v", statErr)
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusPending) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(model.OCRStatusPending) {
 		t.Fatalf("软删除行应把遗留 processing 复位为 pending: got %q", got)
 	}
 	finalPath := strings.TrimSuffix(job.OutPath, ".tmp")
@@ -433,10 +435,10 @@ func TestS5ThumbQueueBlocksReadOnlyLibrary(t *testing.T) {
 	if _, _, err := store.NextThumbJob(); err == nil {
 		t.Fatalf("只读库不应派发新缩略图任务")
 	}
-	if err := store.CompleteThumb(job, OCRHelperResult{Status: "ready"}, nil); err == nil {
+	if err := store.CompleteThumb(job, ocrhelper.OCRHelperResult{Status: "ready"}, nil); err == nil {
 		t.Fatalf("只读库回写缩略图结果应报错")
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusProcessing) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(model.OCRStatusProcessing) {
 		t.Fatalf("只读库拦截后状态不得变化: got %q", got)
 	}
 	if err := store.RetryThumb(item.ID); err == nil {
@@ -484,7 +486,7 @@ func TestS5CompleteThumbFallsBackToPendingWhenReadyWriteFails(t *testing.T) {
 WHEN NEW.thumb_status = 'ready'
 BEGIN SELECT RAISE(ABORT, '测试注入：写 ready 失败'); END`)
 
-	completeErr := store.CompleteThumb(job, OCRHelperResult{Status: "ready"}, nil)
+	completeErr := store.CompleteThumb(job, ocrhelper.OCRHelperResult{Status: "ready"}, nil)
 	if completeErr == nil {
 		t.Fatalf("写 ready 失败时必须如实返回错误，不能假装成功")
 	}
@@ -499,10 +501,10 @@ BEGIN SELECT RAISE(ABORT, '测试注入：写 ready 失败'); END`)
 	}
 
 	// 关键断言：不卡 processing，数据库与内存都回到 pending
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusPending) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(model.OCRStatusPending) {
 		t.Fatalf("写 ready 失败后应回退 pending，实际数据库状态 %q", got)
 	}
-	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != OCRStatusPending {
+	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != model.OCRStatusPending {
 		t.Fatalf("写 ready 失败后内存状态应回退 pending: got %q", got)
 	}
 	if got := s4FindItem(t, store, item.ID).ThumbPath; got != "" {
@@ -530,7 +532,7 @@ BEGIN SELECT RAISE(ABORT, '测试注入：写 ready 失败'); END`)
 		t.Fatalf("数据库恢复后回写缩略图结果应成功: %v", err)
 	}
 	done := s4FindItem(t, store, item.ID)
-	if done.ThumbStatus != OCRStatusReady {
+	if done.ThumbStatus != model.OCRStatusReady {
 		t.Fatalf("数据库恢复后应 ready: got %q", done.ThumbStatus)
 	}
 	if _, err := os.Stat(done.ThumbPath); err != nil {
@@ -560,29 +562,29 @@ func TestS5ResetInterruptedThumbCoversAllProcessingRows(t *testing.T) {
 		t.Fatalf("领取任务失败: ok=%v err=%v", ok, err)
 	}
 	// 另外构造两种「万一真的卡住」的边界态：非适用条目的 processing、软删除行的 processing
-	s5ExecSQL(t, store, `UPDATE items SET thumb_status = ? WHERE id = ?`, string(OCRStatusProcessing), parseDBID(note.ID))
+	s5ExecSQL(t, store, `UPDATE items SET thumb_status = ? WHERE id = ?`, string(model.OCRStatusProcessing), parseDBID(note.ID))
 	if outcome := store.DeleteItem(softDeleted.ID); outcome != DeletePerformed {
 		t.Fatalf("删除测试条目失败: outcome=%d %s", outcome, banner(t, store))
 	}
-	s5ExecSQL(t, store, `UPDATE items SET thumb_status = ? WHERE id = ?`, string(OCRStatusProcessing), parseDBID(softDeleted.ID))
+	s5ExecSQL(t, store, `UPDATE items SET thumb_status = ? WHERE id = ?`, string(model.OCRStatusProcessing), parseDBID(softDeleted.ID))
 
-	if got := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE thumb_status = ?`, string(OCRStatusProcessing)); got != 3 {
+	if got := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE thumb_status = ?`, string(model.OCRStatusProcessing)); got != 3 {
 		t.Fatalf("测试前提不成立：应有 3 条 processing，实际 %d", got)
 	}
 
 	if err := store.ResetInterruptedThumb(); err != nil {
 		t.Fatalf("重置遗留缩略图任务失败: %v", err)
 	}
-	if got := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE thumb_status = ?`, string(OCRStatusProcessing)); got != 0 {
+	if got := queryInt(t, store, `SELECT COUNT(*) FROM items WHERE thumb_status = ?`, string(model.OCRStatusProcessing)); got != 0 {
 		t.Fatalf("复位后不得残留任何 processing 行: got %d", got)
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(softDeleted.ID)); got != string(OCRStatusPending) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(softDeleted.ID)); got != string(model.OCRStatusPending) {
 		t.Fatalf("软删除行也要复位为 pending（撤回后才能重新生成）: got %q", got)
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(note.ID)); got != string(OCRStatusPending) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(note.ID)); got != string(model.OCRStatusPending) {
 		t.Fatalf("非适用条目的残留 processing 也要收回 pending: got %q", got)
 	}
-	if got := s4FindItem(t, store, image.ID).ThumbStatus; got != OCRStatusPending {
+	if got := s4FindItem(t, store, image.ID).ThumbStatus; got != model.OCRStatusPending {
 		t.Fatalf("内存状态也要同步为 pending: got %q", got)
 	}
 	// 复位后队列能把图片重新领回来
@@ -645,10 +647,10 @@ func TestS5StaleThumbResultDiscardedAfterSameMillisecondContentChange(t *testing
 	}
 
 	// 旧任务结果回传：必须被丢弃（不写 ready、不动状态、不覆盖新任务的中转文件）
-	if err := store.CompleteThumb(jobOld, OCRHelperResult{Status: "ready"}, nil); err != nil {
+	if err := store.CompleteThumb(jobOld, ocrhelper.OCRHelperResult{Status: "ready"}, nil); err != nil {
 		t.Fatalf("过期结果应被安静丢弃而不是报错: %v", err)
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(id)); got != string(OCRStatusProcessing) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(id)); got != string(model.OCRStatusProcessing) {
 		t.Fatalf("过期结果不得改写状态（新任务仍在飞）: got %q", got)
 	}
 	finalPath := strings.TrimSuffix(jobNew.OutPath, ".tmp")
@@ -660,11 +662,11 @@ func TestS5StaleThumbResultDiscardedAfterSameMillisecondContentChange(t *testing
 	}
 
 	// 新任务结果正常落位：缩略图内容必须是新内容生成的那张
-	if err := store.CompleteThumb(jobNew, OCRHelperResult{Status: "ready"}, nil); err != nil {
+	if err := store.CompleteThumb(jobNew, ocrhelper.OCRHelperResult{Status: "ready"}, nil); err != nil {
 		t.Fatalf("新任务结果回写失败: %v", err)
 	}
 	done := s4FindItem(t, store, id)
-	if done.ThumbStatus != OCRStatusReady {
+	if done.ThumbStatus != model.OCRStatusReady {
 		t.Fatalf("新任务完成后应 ready: got %q", done.ThumbStatus)
 	}
 	data, err := os.ReadFile(finalPath)
@@ -742,10 +744,10 @@ func TestS5ThumbResultFromPreviousClaimDiscarded(t *testing.T) {
 		t.Fatalf("写入新领取的中转文件失败: %v", err)
 	}
 
-	if err := store.CompleteThumb(jobOld, OCRHelperResult{Status: "ready"}, nil); err != nil {
+	if err := store.CompleteThumb(jobOld, ocrhelper.OCRHelperResult{Status: "ready"}, nil); err != nil {
 		t.Fatalf("上一次领取的结果应被安静丢弃: %v", err)
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusProcessing) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(model.OCRStatusProcessing) {
 		t.Fatalf("上一次领取的结果不得改写当前在飞任务的状态: got %q", got)
 	}
 	finalPath := strings.TrimSuffix(jobNew.OutPath, ".tmp")
@@ -753,10 +755,10 @@ func TestS5ThumbResultFromPreviousClaimDiscarded(t *testing.T) {
 		t.Fatalf("上一次领取的结果不得落位: %v", statErr)
 	}
 
-	if err := store.CompleteThumb(jobNew, OCRHelperResult{Status: "ready"}, nil); err != nil {
+	if err := store.CompleteThumb(jobNew, ocrhelper.OCRHelperResult{Status: "ready"}, nil); err != nil {
 		t.Fatalf("当前领取的结果回写失败: %v", err)
 	}
-	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != OCRStatusReady {
+	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != model.OCRStatusReady {
 		t.Fatalf("当前领取完成后应 ready: got %q", got)
 	}
 	data, err := os.ReadFile(finalPath)

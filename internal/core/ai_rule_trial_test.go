@@ -1,6 +1,8 @@
 package core
 
 import (
+	"assetry/internal/core/ai"
+	"assetry/internal/core/model"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -10,7 +12,7 @@ import (
 )
 
 type recordingRuleChatClient struct {
-	AIClient
+	ai.AIClient
 	system string
 	user   string
 	model  string
@@ -18,7 +20,7 @@ type recordingRuleChatClient struct {
 	calls  int
 }
 
-func (c *recordingRuleChatClient) CompleteChat(_ context.Context, cfg AIConfig, system, user string, _ int) (string, error) {
+func (c *recordingRuleChatClient) CompleteChat(_ context.Context, cfg ai.AIConfig, system, user string, _ int) (string, error) {
 	c.calls++
 	c.system, c.user, c.model = system, user, cfg.Model
 	return c.output, nil
@@ -26,19 +28,19 @@ func (c *recordingRuleChatClient) CompleteChat(_ context.Context, cfg AIConfig, 
 
 type titleOnlyAIClient struct{}
 
-func (titleOnlyAIClient) TestConnection(context.Context, AIConfig) (string, error) { return "", nil }
-func (titleOnlyAIClient) SummarizeTitle(context.Context, AIConfig, AISummaryInput) (string, error) {
+func (titleOnlyAIClient) TestConnection(context.Context, ai.AIConfig) (string, error) { return "", nil }
+func (titleOnlyAIClient) SummarizeTitle(context.Context, ai.AIConfig, ai.AISummaryInput) (string, error) {
 	return "", nil
 }
 
-func prepareRuleTrialFixture(t *testing.T, target, output string) (*LibraryStore, AssetItem, *recordingRuleChatClient) {
+func prepareRuleTrialFixture(t *testing.T, target, output string) (*LibraryStore, model.AssetItem, *recordingRuleChatClient) {
 	t.Helper()
 	store := newTestLibraryStore(t)
 	item := syncNoteTweetForTest(t, store, "3111", "用于规则试跑的本地检索正文")
 	store.SetAIConfigPath(filepath.Join(t.TempDir(), "ai-config.json"))
-	settings := DefaultAISettings()
-	settings.Providers = []AIProvider{{ID: "p_rule", Name: "规则接口", BaseURL: "https://api.example.com/v1", TimeoutSec: 20}}
-	if err := SaveAISettings(store.aiConfigPath, settings); err != nil {
+	settings := ai.DefaultAISettings()
+	settings.Providers = []ai.AIProvider{{ID: "p_rule", Name: "规则接口", BaseURL: "https://api.example.com/v1", TimeoutSec: 20}}
+	if err := ai.SaveAISettings(store.aiConfigPath, settings); err != nil {
 		t.Fatal(err)
 	}
 	client := &recordingRuleChatClient{output: output}
@@ -47,8 +49,13 @@ func prepareRuleTrialFixture(t *testing.T, target, output string) (*LibraryStore
 }
 
 func TestAIRuleTrialPrepareRunAndApplyMeta(t *testing.T) {
-	store, item, client := prepareRuleTrialFixture(t, AIRuleOutputTargetMeta, "  核心结论：先测后改。  ")
-	job, err := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: func() AIFeatureRule { r := validTestRule(); r.ProviderID = "p_rule"; r.Model = "rule-model"; return r }(), ItemID: item.ID})
+	store, item, client := prepareRuleTrialFixture(t, ai.AIRuleOutputTargetMeta, "  核心结论：先测后改。  ")
+	job, err := store.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: func() ai.AIFeatureRule {
+		r := validTestRule()
+		r.ProviderID = "p_rule"
+		r.Model = "rule-model"
+		return r
+	}(), ItemID: item.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,15 +82,20 @@ func TestAIRuleTrialPrepareRunAndApplyMeta(t *testing.T) {
 	meta := readItemMetaMap(t, store, item.ID)
 	outputs := meta["ai_outputs"].(map[string]any)
 	entry := outputs[job.Rule.ID].(map[string]any)
-	if entry["rule_name"] != job.Rule.Name || entry["format"] != AIRuleOutputFormatPlain || entry["updated_at"] == "" {
+	if entry["rule_name"] != job.Rule.Name || entry["format"] != ai.AIRuleOutputFormatPlain || entry["updated_at"] == "" {
 		t.Fatalf("规则元信息字段不全: %+v", entry)
 	}
 }
 
 func TestAIRuleTrialIncludesOCRText(t *testing.T) {
-	store, item, client := prepareRuleTrialFixture(t, AIRuleOutputTargetMeta, "识别到 OCR")
+	store, item, client := prepareRuleTrialFixture(t, ai.AIRuleOutputTargetMeta, "识别到 OCR")
 	s5ExecSQL(t, store, `INSERT INTO ocr_text(item_id, text) VALUES (?, ?)`, parseDBID(item.ID), "图片里的 OCR 关键事实")
-	job, err := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: func() AIFeatureRule { r := validTestRule(); r.ProviderID = "p_rule"; r.Model = "rule-model"; return r }(), ItemID: item.ID})
+	job, err := store.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: func() ai.AIFeatureRule {
+		r := validTestRule()
+		r.ProviderID = "p_rule"
+		r.Model = "rule-model"
+		return r
+	}(), ItemID: item.ID})
 	if err != nil || job.OCRText != "图片里的 OCR 关键事实" {
 		t.Fatalf("OCR 快照不符: %q err=%v", job.OCRText, err)
 	}
@@ -96,12 +108,12 @@ func TestAIRuleTrialIncludesOCRText(t *testing.T) {
 }
 
 func TestAIRuleTrialAppendNoteAndFTS(t *testing.T) {
-	store, item, _ := prepareRuleTrialFixture(t, AIRuleOutputTargetNoteAppend, "追加后的 AI 要点")
-	job, err := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: func() AIFeatureRule {
+	store, item, _ := prepareRuleTrialFixture(t, ai.AIRuleOutputTargetNoteAppend, "追加后的 AI 要点")
+	job, err := store.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: func() ai.AIFeatureRule {
 		r := validTestRule()
 		r.ProviderID = "p_rule"
 		r.Model = "rule-model"
-		r.Output.Target = AIRuleOutputTargetNoteAppend
+		r.Output.Target = ai.AIRuleOutputTargetNoteAppend
 		return r
 	}(), ItemID: item.ID})
 	if err != nil {
@@ -119,14 +131,19 @@ func TestAIRuleTrialAppendNoteAndFTS(t *testing.T) {
 	if !strings.Contains(after.Note, "--- AI · 测试规则 ---\n追加后的 AI 要点") || after.Title != before.Title || after.TitleLocked != before.TitleLocked {
 		t.Fatalf("备注追加不得触碰标题: before=%+v after=%+v", before, after)
 	}
-	if hits := store.FilterItems(ItemQuery{Text: "追加后的"}); len(hits) != 1 {
+	if hits := store.FilterItems(model.ItemQuery{Text: "追加后的"}); len(hits) != 1 {
 		t.Fatalf("追加备注应同步 FTS: %v", idsOf(hits))
 	}
 }
 
 func TestAIRuleTrialProtections(t *testing.T) {
-	store, item, _ := prepareRuleTrialFixture(t, AIRuleOutputTargetMeta, "不能覆盖新修改")
-	job, _ := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: func() AIFeatureRule { r := validTestRule(); r.ProviderID = "p_rule"; r.Model = "rule-model"; return r }(), ItemID: item.ID})
+	store, item, _ := prepareRuleTrialFixture(t, ai.AIRuleOutputTargetMeta, "不能覆盖新修改")
+	job, _ := store.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: func() ai.AIFeatureRule {
+		r := validTestRule()
+		r.ProviderID = "p_rule"
+		r.Model = "rule-model"
+		return r
+	}(), ItemID: item.ID})
 	result, err := store.RunAIRuleTrial(context.Background(), job)
 	if err != nil {
 		t.Fatal(err)
@@ -161,8 +178,8 @@ func TestAIRuleTrialProtections(t *testing.T) {
 func s_aiGenerationForTest(store *LibraryStore) int64 { return store.aiSummaryGeneration() }
 
 func TestAIRuleTrialSizeLimitAndTruncation(t *testing.T) {
-	store, item, client := prepareRuleTrialFixture(t, AIRuleOutputTargetMeta, strings.Repeat("界", 100))
-	job, _ := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: func() AIFeatureRule {
+	store, item, client := prepareRuleTrialFixture(t, ai.AIRuleOutputTargetMeta, strings.Repeat("界", 100))
+	job, _ := store.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: func() ai.AIFeatureRule {
 		r := validTestRule()
 		r.ProviderID = "p_rule"
 		r.Model = "rule-model"
@@ -173,7 +190,7 @@ func TestAIRuleTrialSizeLimitAndTruncation(t *testing.T) {
 	if err != nil || utf8.RuneCountInString(result.Output) != 80 || client.calls != 1 {
 		t.Fatalf("输出应按 rune 截断: %d err=%v", utf8.RuneCountInString(result.Output), err)
 	}
-	huge := strings.Repeat("x", ExternalMetaMaxBytes)
+	huge := strings.Repeat("x", model.ExternalMetaMaxBytes)
 	s5ExecSQL(t, store, `UPDATE items SET external_meta = ? WHERE id = ?`, fmt.Sprintf(`{"padding":%q}`, huge), parseDBID(item.ID))
 	job.MetaRaw = []string{queryText(t, store, `SELECT external_meta FROM items WHERE id = ?`, parseDBID(item.ID))}
 	result.MetaRaw = job.MetaRaw
@@ -184,16 +201,16 @@ func TestAIRuleTrialSizeLimitAndTruncation(t *testing.T) {
 
 func TestAIRuleTrialMissingItemAndUnsupportedClient(t *testing.T) {
 	store := newTestLibraryStore(t)
-	if _, err := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: validTestRule(), ItemID: "missing"}); err == nil || !strings.Contains(err.Error(), "找不到") {
+	if _, err := store.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: validTestRule(), ItemID: "missing"}); err == nil || !strings.Contains(err.Error(), "找不到") {
 		t.Fatalf("条目不存在应明确报错: %v", err)
 	}
 	store.SetAIConfigPath(filepath.Join(t.TempDir(), "ai-config.json"))
-	settings := DefaultAISettings()
-	settings.Providers = []AIProvider{{ID: "p", BaseURL: "https://api.example.com/v1"}}
-	if err := SaveAISettings(store.aiConfigPath, settings); err != nil {
+	settings := ai.DefaultAISettings()
+	settings.Providers = []ai.AIProvider{{ID: "p", BaseURL: "https://api.example.com/v1"}}
+	if err := ai.SaveAISettings(store.aiConfigPath, settings); err != nil {
 		t.Fatal(err)
 	}
-	job := AIRuleTrialJob{Rule: validTestRule(), ProviderID: "p", Model: "m"}
+	job := ai.AIRuleTrialJob{Rule: validTestRule(), ProviderID: "p", Model: "m"}
 	store.SetAIClient(titleOnlyAIClient{})
 	if _, err := store.RunAIRuleTrial(context.Background(), job); err == nil || !strings.Contains(err.Error(), "不支持") {
 		t.Fatalf("无通用对话能力应明确报错: %v", err)
@@ -206,17 +223,17 @@ func TestAIRuleTrialMissingItemAndUnsupportedClient(t *testing.T) {
 func TestAIRuleTrialAppendNoteStructuredAndLegacyXPost(t *testing.T) {
 	store := newTestLibraryStore(t)
 	store.SetAIConfigPath(filepath.Join(t.TempDir(), "ai-config.json"))
-	settings := DefaultAISettings()
-	settings.Providers = []AIProvider{{ID: "p_rule", Name: "规则接口", BaseURL: "https://api.example.com/v1", TimeoutSec: 10}}
-	if err := SaveAISettings(store.aiConfigPath, settings); err != nil {
+	settings := ai.DefaultAISettings()
+	settings.Providers = []ai.AIProvider{{ID: "p_rule", Name: "规则接口", BaseURL: "https://api.example.com/v1", TimeoutSec: 10}}
+	if err := ai.SaveAISettings(store.aiConfigPath, settings); err != nil {
 		t.Fatal(err)
 	}
 	store.SetAIClient(&recordingRuleChatClient{output: "蒸馏要点 A 与要点 B"})
 
 	// 用例 1：结构化多图 X 帖子（2 张图同组，note 为 formatTweetNote 脚手架）
-	report, err := store.SyncExternalXBookmarks(ExternalSyncBatch{
-		Source: ExternalSourceXBookmark,
-		Items: []ExternalSyncItem{
+	report, err := store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{
 			{
 				ExternalID:   "8801#0",
 				TweetID:      "8801",
@@ -229,7 +246,7 @@ func TestAIRuleTrialAppendNoteStructuredAndLegacyXPost(t *testing.T) {
 				AuthorHandle: "author",
 				MediaIndex:   intPtr(0),
 				MediaTotal:   2,
-				Image:        &ExternalImageInput{URL: "https://pbs.twimg.com/media/8801-0.png", FileName: "8801-0.png", Bytes: s4PNGBytes()},
+				Image:        &model.ExternalImageInput{URL: "https://pbs.twimg.com/media/8801-0.png", FileName: "8801-0.png", Bytes: s4PNGBytes()},
 			},
 			{
 				ExternalID:   "8801#1",
@@ -243,7 +260,7 @@ func TestAIRuleTrialAppendNoteStructuredAndLegacyXPost(t *testing.T) {
 				AuthorHandle: "author",
 				MediaIndex:   intPtr(1),
 				MediaTotal:   2,
-				Image:        &ExternalImageInput{URL: "https://pbs.twimg.com/media/8801-1.png", FileName: "8801-1.png", Bytes: s4PNGBytes()},
+				Image:        &model.ExternalImageInput{URL: "https://pbs.twimg.com/media/8801-1.png", FileName: "8801-1.png", Bytes: s4PNGBytes()},
 			},
 		},
 	})
@@ -256,8 +273,8 @@ func TestAIRuleTrialAppendNoteStructuredAndLegacyXPost(t *testing.T) {
 	rule := validTestRule()
 	rule.ProviderID = "p_rule"
 	rule.Model = "rule-model"
-	rule.Output.Target = AIRuleOutputTargetNoteAppend
-	job, err := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: rule, ItemID: cover.ID})
+	rule.Output.Target = ai.AIRuleOutputTargetNoteAppend
+	job, err := store.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: rule, ItemID: cover.ID})
 	if err != nil {
 		t.Fatalf("结构化 X 帖准备试跑失败: %v", err)
 	}
@@ -273,10 +290,10 @@ func TestAIRuleTrialAppendNoteStructuredAndLegacyXPost(t *testing.T) {
 	if !ok {
 		t.Fatal("写入后应能查到结构化 X 帖组卡")
 	}
-	if got := ExtractGroupUserNote(grp); got != wantBlock {
+	if got := model.ExtractGroupUserNote(grp); got != wantBlock {
 		t.Fatalf("结构化 X 帖用户备注应只有 AI 块（不得拼入原帖脚手架）: got=%q want=%q", got, wantBlock)
 	}
-	if got := ParseGroupPost(grp).Text; got != "结构化原帖真实正文内容" {
+	if got := model.ParseGroupPost(grp).Text; got != "结构化原帖真实正文内容" {
 		t.Fatalf("结构化 X 帖原帖正文必须保持不变: got=%q", got)
 	}
 	if got0, got1 := s4FindItem(t, store, cover.ID).Note, s4FindItem(t, store, second.ID).Note; got0 != wantBlock || got1 != wantBlock {
@@ -295,7 +312,7 @@ func TestAIRuleTrialAppendNoteStructuredAndLegacyXPost(t *testing.T) {
 		}
 	}
 
-	legacyJob, err := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: rule, ItemID: legacyItem.ID})
+	legacyJob, err := store.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: rule, ItemID: legacyItem.ID})
 	if err != nil {
 		t.Fatalf("旧库 X 帖准备试跑失败: %v", err)
 	}
@@ -310,10 +327,10 @@ func TestAIRuleTrialAppendNoteStructuredAndLegacyXPost(t *testing.T) {
 	if !ok {
 		t.Fatal("写入后应能查到旧库 X 帖组卡")
 	}
-	if got := ExtractGroupUserNote(legacyGrp); got != wantBlock {
+	if got := model.ExtractGroupUserNote(legacyGrp); got != wantBlock {
 		t.Fatalf("旧库 X 帖用户备注应只有 AI 块: got=%q want=%q", got, wantBlock)
 	}
-	if got := ParseGroupPost(legacyGrp).Text; got != "旧库原帖唯一正文" {
+	if got := model.ParseGroupPost(legacyGrp).Text; got != "旧库原帖唯一正文" {
 		t.Fatalf("旧库 X 帖原帖正文绝不能被 AI 块污染或丢失: got=%q", got)
 	}
 	if metaText := readItemMetaMap(t, store, legacyItem.ID)["text"]; metaText != "旧库原帖唯一正文" {
@@ -327,18 +344,18 @@ func TestAIRuleTrialAppendNoteStructuredAndLegacyXPost(t *testing.T) {
 func TestAIRuleTrialAppendNoteRejectsTextlessXPostAndAppendsTwice(t *testing.T) {
 	store := newTestLibraryStore(t)
 	store.SetAIConfigPath(filepath.Join(t.TempDir(), "ai-config.json"))
-	settings := DefaultAISettings()
-	settings.Providers = []AIProvider{{ID: "p_rule", Name: "规则接口", BaseURL: "https://api.example.com/v1", TimeoutSec: 10}}
-	if err := SaveAISettings(store.aiConfigPath, settings); err != nil {
+	settings := ai.DefaultAISettings()
+	settings.Providers = []ai.AIProvider{{ID: "p_rule", Name: "规则接口", BaseURL: "https://api.example.com/v1", TimeoutSec: 10}}
+	if err := ai.SaveAISettings(store.aiConfigPath, settings); err != nil {
 		t.Fatal(err)
 	}
 	stub := &recordingRuleChatClient{output: "第一轮蒸馏结论"}
 	store.SetAIClient(stub)
 
 	// 1. 无配文纯图 X 帖：Text 为空、note 仅有 "PhotoOnly (@photoonly)"
-	report, err := store.SyncExternalXBookmarks(ExternalSyncBatch{
-		Source: ExternalSourceXBookmark,
-		Items: []ExternalSyncItem{{
+	report, err := store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{{
 			ExternalID:   "8803#0",
 			TweetID:      "8803",
 			Kind:         "image",
@@ -350,7 +367,7 @@ func TestAIRuleTrialAppendNoteRejectsTextlessXPostAndAppendsTwice(t *testing.T) 
 			AuthorHandle: "photoonly",
 			MediaIndex:   intPtr(0),
 			MediaTotal:   1,
-			Image:        &ExternalImageInput{URL: "https://pbs.twimg.com/media/8803.png", FileName: "8803.png", Bytes: s4PNGBytes()},
+			Image:        &model.ExternalImageInput{URL: "https://pbs.twimg.com/media/8803.png", FileName: "8803.png", Bytes: s4PNGBytes()},
 		}},
 	})
 	if err != nil || report.Inserted != 1 {
@@ -361,9 +378,9 @@ func TestAIRuleTrialAppendNoteRejectsTextlessXPostAndAppendsTwice(t *testing.T) 
 	rule := validTestRule()
 	rule.ProviderID = "p_rule"
 	rule.Model = "rule-model"
-	rule.Output.Target = AIRuleOutputTargetNoteAppend
+	rule.Output.Target = ai.AIRuleOutputTargetNoteAppend
 
-	job, err := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: rule, ItemID: textless.ID})
+	job, err := store.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: rule, ItemID: textless.ID})
 	if err != nil {
 		t.Fatalf("无配文纯图 X 帖准备试跑失败: %v", err)
 	}
@@ -382,7 +399,7 @@ func TestAIRuleTrialAppendNoteRejectsTextlessXPostAndAppendsTwice(t *testing.T) 
 	normal := syncNoteTweetForTest(t, store, "8804", "有正文的推文内容")
 	store.UpdateGroupNote(normal.ID, "我自己的手工笔记")
 
-	job1, err := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: rule, ItemID: normal.ID})
+	job1, err := store.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: rule, ItemID: normal.ID})
 	if err != nil {
 		t.Fatalf("第一次准备试跑失败: %v", err)
 	}
@@ -395,7 +412,7 @@ func TestAIRuleTrialAppendNoteRejectsTextlessXPostAndAppendsTwice(t *testing.T) 
 	}
 
 	stub.output = "第二轮补充结论"
-	job2, err := store.PrepareAIRuleTrial(AIRuleTrialInput{Rule: rule, ItemID: normal.ID})
+	job2, err := store.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: rule, ItemID: normal.ID})
 	if err != nil {
 		t.Fatalf("第二次准备试跑失败: %v", err)
 	}
@@ -411,12 +428,12 @@ func TestAIRuleTrialAppendNoteRejectsTextlessXPostAndAppendsTwice(t *testing.T) 
 	if !ok {
 		t.Fatal("二次写入后应能定位组卡")
 	}
-	userNote := ExtractGroupUserNote(grp)
+	userNote := model.ExtractGroupUserNote(grp)
 	wantNote := "我自己的手工笔记\n\n--- AI · " + rule.Name + " ---\n第一轮蒸馏结论\n\n--- AI · " + rule.Name + " ---\n第二轮补充结论"
 	if userNote != wantNote {
 		t.Fatalf("连续两次追加备注必须保留原手工备注与两段 AI 块:\ngot =%q\nwant=%q", userNote, wantNote)
 	}
-	if got := ParseGroupPost(grp).Text; got != "有正文的推文内容" {
+	if got := model.ParseGroupPost(grp).Text; got != "有正文的推文内容" {
 		t.Fatalf("连续两次追加备注后原帖正文绝不能变化: got=%q", got)
 	}
 }

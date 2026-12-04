@@ -8,38 +8,41 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"assetry/internal/core/ai"
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 // PrepareAIRuleTrial 在主线程抓取完整只读快照，包括用于 CAS 的原串与当前代号。
-func (s *LibraryStore) PrepareAIRuleTrial(in AIRuleTrialInput) (AIRuleTrialJob, error) {
+func (s *LibraryStore) PrepareAIRuleTrial(in ai.AIRuleTrialInput) (ai.AIRuleTrialJob, error) {
 	if s == nil || s.db == nil {
-		return AIRuleTrialJob{}, fmt.Errorf("数据库连接未建立，无法准备规则试跑")
+		return ai.AIRuleTrialJob{}, fmt.Errorf("数据库连接未建立，无法准备规则试跑")
 	}
 	if s.IsLibraryDisconnected {
-		return AIRuleTrialJob{}, fmt.Errorf("库路径已失联，无法准备规则试跑")
+		return ai.AIRuleTrialJob{}, fmt.Errorf("库路径已失联，无法准备规则试跑")
 	}
-	normalizeAIRule(&in.Rule)
-	if err := ValidateAIRule(in.Rule); err != nil {
-		return AIRuleTrialJob{}, err
+	ai.NormalizeAIRule(&in.Rule)
+	if err := ai.ValidateAIRule(in.Rule); err != nil {
+		return ai.AIRuleTrialJob{}, err
 	}
 	group, ok := s.GroupForItem(strings.TrimSpace(in.ItemID))
 	if !ok {
-		return AIRuleTrialJob{}, fmt.Errorf("找不到条目 %s 所在的组卡，无法试跑", in.ItemID)
+		return ai.AIRuleTrialJob{}, fmt.Errorf("找不到条目 %s 所在的组卡，无法试跑", in.ItemID)
 	}
 	if strings.TrimSpace(s.aiConfigPath) == "" {
-		return AIRuleTrialJob{}, errAIConfigPathUnset
+		return ai.AIRuleTrialJob{}, errAIConfigPathUnset
 	}
-	settings, err := LoadAISettings(s.aiConfigPath)
+	settings, err := ai.LoadAISettings(s.aiConfigPath)
 	if err != nil {
-		return AIRuleTrialJob{}, err
+		return ai.AIRuleTrialJob{}, err
 	}
 	cfg, providerID, err := settings.ResolveRuleConfig(in.Rule)
 	if err != nil {
-		return AIRuleTrialJob{}, err
+		return ai.AIRuleTrialJob{}, err
 	}
-	if _, err := BuildChatCompletionsURL(cfg.BaseURL); err != nil {
-		return AIRuleTrialJob{}, err
+	if _, err := ai.BuildChatCompletionsURL(cfg.BaseURL); err != nil {
+		return ai.AIRuleTrialJob{}, err
 	}
 	summary := buildAISummaryJob(group, cfg)
 	ids := make([]int64, 0, len(group.Members))
@@ -49,17 +52,17 @@ func (s *LibraryStore) PrepareAIRuleTrial(in AIRuleTrialInput) (AIRuleTrialJob, 
 		}
 	}
 	if len(ids) == 0 {
-		return AIRuleTrialJob{}, fmt.Errorf("组卡缺少已落库成员，无法试跑")
+		return ai.AIRuleTrialJob{}, fmt.Errorf("组卡缺少已落库成员，无法试跑")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_, rawByID, err := s.readAIGroupMetas(ctx, ids)
 	if err != nil {
-		return AIRuleTrialJob{}, err
+		return ai.AIRuleTrialJob{}, err
 	}
 	noteByID, err := s.readAIGroupNotes(ctx, ids)
 	if err != nil {
-		return AIRuleTrialJob{}, err
+		return ai.AIRuleTrialJob{}, err
 	}
 	raws := make([]string, len(summary.MemberIDs))
 	noteRaws := make([]string, len(summary.MemberIDs))
@@ -70,15 +73,15 @@ func (s *LibraryStore) PrepareAIRuleTrial(in AIRuleTrialInput) (AIRuleTrialJob, 
 	}
 	ocrText, err := s.readAIRuleOCRText(ctx, ids)
 	if err != nil {
-		return AIRuleTrialJob{}, err
+		return ai.AIRuleTrialJob{}, err
 	}
 	root := ""
 	if s.CurrentLocation != nil {
 		root = s.CurrentLocation.RootPath
 	}
-	return AIRuleTrialJob{
+	return ai.AIRuleTrialJob{
 		Rule: in.Rule, ItemID: summary.ItemID, GroupKey: group.Key, MemberIDs: summary.MemberIDs, MetaRaw: raws,
-		ProviderID: providerID, Model: cfg.Model, InScope: MatchAIRule(in.Rule, group, root), Generation: s.aiSummaryGeneration(),
+		ProviderID: providerID, Model: cfg.Model, InScope: ai.MatchAIRule(in.Rule, group, root), Generation: s.aiSummaryGeneration(),
 		Input: summary.Input, OCRText: ocrText, NoteRaw: noteByID[itemDBID(group.Cover)], NoteRaws: noteRaws,
 	}, nil
 }
@@ -130,19 +133,19 @@ func (s *LibraryStore) readAIRuleOCRText(ctx context.Context, ids []int64) (stri
 }
 
 // RunAIRuleTrial 只构造提示词并调用模型，不读写数据库。
-func (s *LibraryStore) RunAIRuleTrial(ctx context.Context, job AIRuleTrialJob) (AIRuleTrialResult, error) {
-	result := AIRuleTrialResult{
+func (s *LibraryStore) RunAIRuleTrial(ctx context.Context, job ai.AIRuleTrialJob) (ai.AIRuleTrialResult, error) {
+	result := ai.AIRuleTrialResult{
 		RuleID: job.Rule.ID, RuleName: job.Rule.Name, ItemID: job.ItemID, GroupKey: job.GroupKey, Model: job.Model,
 		Target: job.Rule.Output.Target, Format: job.Rule.Output.Format, InScope: job.InScope,
 		MemberIDs: append([]string(nil), job.MemberIDs...), MetaRaw: append([]string(nil), job.MetaRaw...), Generation: job.Generation, NoteRaw: job.NoteRaw, NoteRaws: append([]string(nil), job.NoteRaws...),
 	}
-	if err := ValidateAIRule(job.Rule); err != nil {
+	if err := ai.ValidateAIRule(job.Rule); err != nil {
 		return result, err
 	}
 	if strings.TrimSpace(job.ProviderID) == "" {
 		return result, fmt.Errorf("规则试跑缺少模型提供方")
 	}
-	settings, err := LoadAISettings(s.aiConfigPath)
+	settings, err := ai.LoadAISettings(s.aiConfigPath)
 	if err != nil {
 		return result, err
 	}
@@ -150,25 +153,25 @@ func (s *LibraryStore) RunAIRuleTrial(ctx context.Context, job AIRuleTrialJob) (
 	if !ok {
 		return result, fmt.Errorf("规则试跑绑定的模型提供方不存在，请重新选择")
 	}
-	cfg := AIConfig{Enabled: true, BaseURL: provider.BaseURL, Model: job.Model, APIKey: provider.APIKey, TimeoutSec: provider.TimeoutSec}
+	cfg := ai.AIConfig{Enabled: true, BaseURL: provider.BaseURL, Model: job.Model, APIKey: provider.APIKey, TimeoutSec: provider.TimeoutSec}
 	if em, ok := provider.FindEnabledModel(job.Model); ok {
 		cfg.ContextWindow = em.ContextWindow
 		cfg.MaxOutputTokens = em.MaxOutputTokens
 		cfg.ReasoningEffort = em.ReasoningEffort
 		cfg.Temperature = em.Temperature
 	}
-	cfg = normalizeAIConfig(cfg)
-	completer, ok := s.aiClientOrDefault().(AIChatCompleter)
+	cfg = ai.NormalizeAIConfig(cfg)
+	completer, ok := s.aiClientOrDefault().(ai.AIChatCompleter)
 	if !ok {
 		return result, fmt.Errorf("当前 AI 客户端不支持规则试跑，请使用支持通用对话的客户端")
 	}
-	budget := promptRuneBudget(cfg.ContextWindow)
+	budget := ai.PromptRuneBudget(cfg.ContextWindow)
 	systemPrompt := job.Rule.Prompt + "\n\n" + aiRuleFormatInstruction(job.Rule.Output.Format) + fmt.Sprintf("\n输出最多 %d 个字符，不要输出规则之外的解释。", job.Rule.Output.MaxChars)
 	input := job.Input
 	if strings.TrimSpace(job.OCRText) != "" {
 		input.OCRText = job.OCRText
 	}
-	userPrompt := buildAISummaryUserPrompt(input, budget)
+	userPrompt := ai.BuildAISummaryUserPrompt(input, budget)
 	output, err := completer.CompleteChat(ctx, cfg, systemPrompt, userPrompt, job.Rule.Output.MaxChars*2)
 	if err != nil {
 		return result, err
@@ -186,9 +189,9 @@ func (s *LibraryStore) RunAIRuleTrial(ctx context.Context, job AIRuleTrialJob) (
 
 func aiRuleFormatInstruction(format string) string {
 	switch format {
-	case AIRuleOutputFormatBullets:
+	case ai.AIRuleOutputFormatBullets:
 		return "请用要点列表输出，每行一个要点。"
-	case AIRuleOutputFormatMarkdown:
+	case ai.AIRuleOutputFormatMarkdown:
 		return "请使用简洁 Markdown 输出。"
 	default:
 		return "请使用纯文本输出，不要添加 Markdown 标记。"
@@ -196,7 +199,7 @@ func aiRuleFormatInstruction(format string) string {
 }
 
 // ApplyAIRuleTrial 在用户确认后落库；任一 CAS 条件不满足即整笔回滚。
-func (s *LibraryStore) ApplyAIRuleTrial(result AIRuleTrialResult) error {
+func (s *LibraryStore) ApplyAIRuleTrial(result ai.AIRuleTrialResult) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("数据库连接未建立，规则试跑结果未写入")
 	}
@@ -217,16 +220,16 @@ func (s *LibraryStore) ApplyAIRuleTrial(result AIRuleTrialResult) error {
 		return fmt.Errorf("条目所在组卡已不存在或发生变化，请重新试跑")
 	}
 	switch result.Target {
-	case AIRuleOutputTargetMeta:
+	case ai.AIRuleOutputTargetMeta:
 		return s.applyAIRuleMeta(group, result)
-	case AIRuleOutputTargetNoteAppend:
+	case ai.AIRuleOutputTargetNoteAppend:
 		return s.applyAIRuleNote(group, result)
 	default:
 		return fmt.Errorf("产出位置不合法，规则试跑结果未写入")
 	}
 }
 
-func (s *LibraryStore) applyAIRuleMeta(group ItemGroup, result AIRuleTrialResult) error {
+func (s *LibraryStore) applyAIRuleMeta(group model.ItemGroup, result ai.AIRuleTrialResult) error {
 	if len(result.MemberIDs) != len(result.MetaRaw) || len(result.MemberIDs) != len(group.Members) {
 		return fmt.Errorf("试跑快照与当前组卡成员不一致，请重新试跑")
 	}
@@ -263,7 +266,7 @@ func (s *LibraryStore) applyAIRuleMeta(group ItemGroup, result AIRuleTrialResult
 			}
 		}
 	}
-	memberByID := make(map[string]AssetItem, len(group.Members))
+	memberByID := make(map[string]model.AssetItem, len(group.Members))
 	for _, m := range group.Members {
 		memberByID[m.ID] = m
 	}
@@ -289,17 +292,17 @@ func (s *LibraryStore) applyAIRuleMeta(group ItemGroup, result AIRuleTrialResult
 		if encodeErr != nil {
 			return fmt.Errorf("生成 AI 规则元信息失败: %w", encodeErr)
 		}
-		if len(data) > ExternalMetaMaxBytes {
-			return fmt.Errorf("%w：条目 %s", errAIRuleOutputTooLarge, result.MemberIDs[i])
+		if len(data) > model.ExternalMetaMaxBytes {
+			return fmt.Errorf("%w：条目 %s", ai.ErrAIRuleOutputTooLarge, result.MemberIDs[i])
 		}
 		encoded := string(data)
 		encodedByID[result.MemberIDs[i]] = encoded
 		updated := memberByID[result.MemberIDs[i]]
-		attachExternalMetaFacts(&updated, encoded)
+		model.AttachExternalMetaFacts(&updated, encoded)
 		stmts = appendMetaCAS(stmts, guardIndexes, id, casMetaStatement(id, encoded, raws[id]), raws[id])
 		stmts = append(stmts,
 			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
-			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, buildItemFTSBody(updated, bodies[id])}},
+			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, schema.BuildItemFTSBody(updated, bodies[id])}},
 		)
 	}
 	if _, err := s.db.Transaction(ctx, stmts); err != nil {
@@ -310,7 +313,7 @@ func (s *LibraryStore) applyAIRuleMeta(group ItemGroup, result AIRuleTrialResult
 	}
 	for i := range s.baseItems {
 		if enc, ok := encodedByID[s.baseItems[i].ID]; ok {
-			attachExternalMetaFacts(&s.baseItems[i], enc)
+			model.AttachExternalMetaFacts(&s.baseItems[i], enc)
 		}
 	}
 	s.invalidateSearchCache()
@@ -337,7 +340,7 @@ func (s *LibraryStore) DeleteRuleOutputForGroup(itemID, ruleID string) error {
 		return fmt.Errorf("条目不存在")
 	}
 	ids := make([]int64, 0, len(group.Members))
-	memberByID := make(map[string]AssetItem, len(group.Members))
+	memberByID := make(map[string]model.AssetItem, len(group.Members))
 	for _, m := range group.Members {
 		if id := itemDBID(m); id > 0 {
 			ids = append(ids, id)
@@ -390,18 +393,18 @@ func (s *LibraryStore) DeleteRuleOutputForGroup(itemID, ruleID string) error {
 		} else {
 			meta["ai_outputs"] = outputs
 		}
-		encoded, encErr := encodeExternalMeta(meta)
+		encoded, encErr := model.EncodeExternalMeta(meta)
 		if encErr != nil {
 			return fmt.Errorf("更新规则产出失败: %w", encErr)
 		}
 		itemKey := dbItemID(id)
 		encodedByID[itemKey] = encoded
 		updated := memberByID[itemKey]
-		attachExternalMetaFacts(&updated, encoded)
+		model.AttachExternalMetaFacts(&updated, encoded)
 		stmts = appendMetaCAS(stmts, guardIndexes, id, casMetaStatement(id, encoded, raws[id]), raws[id])
 		stmts = append(stmts,
 			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
-			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, buildItemFTSBody(updated, bodies[id])}},
+			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, schema.BuildItemFTSBody(updated, bodies[id])}},
 		)
 	}
 	if len(stmts) == 0 {
@@ -415,18 +418,18 @@ func (s *LibraryStore) DeleteRuleOutputForGroup(itemID, ruleID string) error {
 	}
 	for i := range s.baseItems {
 		if enc, ok := encodedByID[s.baseItems[i].ID]; ok {
-			attachExternalMetaFacts(&s.baseItems[i], enc)
+			model.AttachExternalMetaFacts(&s.baseItems[i], enc)
 		}
 	}
 	s.invalidateSearchCache()
 	return nil
 }
 
-func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult) error {
+func (s *LibraryStore) applyAIRuleNote(group model.ItemGroup, result ai.AIRuleTrialResult) error {
 	if len(result.MemberIDs) != len(result.MetaRaw) || len(result.MemberIDs) != len(group.Members) {
 		return fmt.Errorf("试跑快照与当前组卡成员不一致，请重新试跑")
 	}
-	memberByID := make(map[string]AssetItem, len(group.Members))
+	memberByID := make(map[string]model.AssetItem, len(group.Members))
 	for _, member := range group.Members {
 		memberByID[member.ID] = member
 	}
@@ -476,9 +479,9 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 	}
 
 	block := "--- AI · " + strings.TrimSpace(result.RuleName) + " ---\n" + strings.TrimSpace(result.Output)
-	isXGroup := IsXPostItem(group.Cover)
+	isXGroup := model.IsXPostItem(group.Cover)
 	for _, member := range group.Members {
-		if IsXPostItem(member) {
+		if model.IsXPostItem(member) {
 			isXGroup = true
 			break
 		}
@@ -511,7 +514,7 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 				}
 				probe := member
 				probe.Note = legacySrc
-				parsed := ParseExternalPost(probe)
+				parsed := model.ParseExternalPost(probe)
 				if txt := strings.TrimSpace(parsed.Text); txt != "" && !strings.HasPrefix(txt, "--- AI · ") {
 					hasRecoverableLegacy = true
 					break
@@ -522,7 +525,7 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 			return fmt.Errorf("该 X 帖子没有可保全的原帖正文，不支持「追加到备注」（避免误作原帖正文），请改用「写入条目元信息」")
 		}
 		// X 帖子组以纯用户个人备注为基底，绝不把原帖作者/正文脚手架拼进用户备注
-		baseNote = strings.TrimSpace(ExtractGroupUserNote(group))
+		baseNote = strings.TrimSpace(model.ExtractGroupUserNote(group))
 	} else {
 		coverRow := dbRows[itemDBID(group.Cover)]
 		baseNote = strings.TrimRight(coverRow.note, " \t\r\n")
@@ -532,10 +535,10 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 		newNote = baseNote + "\n\n" + block
 	}
 
-	legacyGroupPost := ParseGroupPost(group)
+	legacyGroupPost := model.ParseGroupPost(group)
 	nowMs := s.nowFn().UnixMilli()
 	stmts := make([]sqlite.Statement, 0, len(ids)*5)
-	updatedMembers := make([]AssetItem, 0, len(ids))
+	updatedMembers := make([]model.AssetItem, 0, len(ids))
 
 	for i, itemID := range result.MemberIDs {
 		id := ids[i]
@@ -556,7 +559,7 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 
 		// 旧库 X 帖子尚未把原帖正文写入 external_meta.text：写新备注前先保全原帖正文与引用，防永久丢失或污染
 		// （图片/链接帖旧正文在 note 列，纯文字帖旧正文在 body 列并投影到 updated.Note；绝不把 AI 块当原帖正文）
-		if IsXPostItem(updated) && strings.TrimSpace(updated.ExternalPostText) == "" &&
+		if model.IsXPostItem(updated) && strings.TrimSpace(updated.ExternalPostText) == "" &&
 			(strings.TrimSpace(updated.Note) != "" || strings.TrimSpace(row.note) != "" || strings.TrimSpace(row.body) != "") {
 			if strings.TrimSpace(updated.Note) == "" {
 				if strings.TrimSpace(row.note) != "" {
@@ -566,7 +569,7 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 				}
 			}
 			if !strings.HasPrefix(strings.TrimSpace(updated.Note), "--- AI · ") {
-				legacy := ParseExternalPost(updated)
+				legacy := model.ParseExternalPost(updated)
 				if strings.TrimSpace(legacy.Text) == "" {
 					legacy = legacyGroupPost
 				}
@@ -592,7 +595,7 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 						return fmt.Errorf("条目 %s 的外部元信息损坏，规则试跑结果未写入: %w", itemID, decErr)
 					}
 					if existingText, _ := meta["text"].(string); strings.TrimSpace(existingText) == "" {
-						meta["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(updated.ExternalPostText)), 8000)
+						meta["text"] = model.TruncateUTF8Bytes([]byte(strings.TrimSpace(updated.ExternalPostText)), 8000)
 						if updated.ExternalAuthorName != "" {
 							if _, ok := meta["author_name"]; !ok {
 								meta["author_name"] = updated.ExternalAuthorName
@@ -609,7 +612,7 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 								q = map[string]any{}
 							}
 							if existingQT, _ := q["text"].(string); strings.TrimSpace(existingQT) == "" && updated.ExternalQuotedText != "" {
-								q["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(updated.ExternalQuotedText)), 2000)
+								q["text"] = model.TruncateUTF8Bytes([]byte(strings.TrimSpace(updated.ExternalQuotedText)), 2000)
 							}
 							if _, ok := q["author_name"]; !ok && updated.ExternalQuotedAuthor != "" {
 								q["author_name"] = updated.ExternalQuotedAuthor
@@ -623,8 +626,8 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 						if encErr != nil {
 							return fmt.Errorf("序列化旧库 X 帖子保全元信息失败: %w", encErr)
 						}
-						if len(rawBytes) > ExternalMetaMaxBytes {
-							return fmt.Errorf("%w：条目 %s", errAIRuleOutputTooLarge, itemID)
+						if len(rawBytes) > model.ExternalMetaMaxBytes {
+							return fmt.Errorf("%w：条目 %s", ai.ErrAIRuleOutputTooLarge, itemID)
 						}
 						encodedMeta = string(rawBytes)
 						metaChanged = true
@@ -636,7 +639,7 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 		updated.Note = newNote
 		updated.UpdatedAt = time.UnixMilli(nowMs)
 		ftsBodyInput := row.body
-		if updated.Kind == AssetKindNote && !IsXPostItem(updated) {
+		if updated.Kind == model.AssetKindNote && !model.IsXPostItem(updated) {
 			updated.BodyRuneCount = utf8.RuneCountInString(newNote)
 			updated.BodyBytes = len(newNote)
 			ftsBodyInput = newNote
@@ -655,7 +658,7 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 				SQL:  `UPDATE items SET note = ?, external_meta = ?, updated_at = ? WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?`,
 				Args: []any{newNote, encodedMeta, nowMs, id, row.note, row.meta},
 			})
-		case updated.Kind == AssetKindNote && !IsXPostItem(updated):
+		case updated.Kind == model.AssetKindNote && !model.IsXPostItem(updated):
 			stmts = append(stmts, sqlite.Statement{
 				SQL:  `UPDATE items SET note = ?, body = ?, updated_at = ? WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?`,
 				Args: []any{newNote, newNote, nowMs, id, row.note, row.meta},
@@ -668,7 +671,7 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 		}
 		stmts = append(stmts,
 			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
-			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, buildItemFTSBody(updated, ftsBodyInput)}},
+			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, schema.BuildItemFTSBody(updated, ftsBodyInput)}},
 		)
 		updatedMembers = append(updatedMembers, updated)
 	}
@@ -676,7 +679,7 @@ func (s *LibraryStore) applyAIRuleNote(group ItemGroup, result AIRuleTrialResult
 	if _, err := s.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("备注已变化或数据库写入失败，规则试跑结果未写入: %w", err)
 	}
-	updatedByID := make(map[string]AssetItem, len(updatedMembers))
+	updatedByID := make(map[string]model.AssetItem, len(updatedMembers))
 	for _, u := range updatedMembers {
 		updatedByID[u.ID] = u
 	}

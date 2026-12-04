@@ -2,6 +2,16 @@ package bridge
 
 import "sync"
 
+// CallPhase 标识一次桥接调用当前所处的执行阶段，用于在超时时返回精准的错误码。
+type CallPhase int
+
+const (
+	// PhaseMainThread 表示调用正在等待或执行主线程提交（默认，超时返回 main_thread_timeout）。
+	PhaseMainThread CallPhase = iota
+	// PhaseStorage 表示调用正在后台或 handler 协程执行写盘准备（超时返回 storage_write_timeout）。
+	PhaseStorage
+)
+
 // Call 标记一次「投递到主线程执行」的业务调用状态。
 //
 // 派发层（UI 层）必须在闭包真正开始执行前调用 Guard 或 MarkStarted：
@@ -11,10 +21,25 @@ type Call struct {
 	mu       sync.Mutex
 	started  bool
 	canceled bool
+	phase    CallPhase
 }
 
 // NewCall 创建一次调用状态。
 func NewCall() *Call { return &Call{} }
+
+// SetPhase 更新当前调用所处的阶段；已开始或已取消后仍可记录阶段，供外层超时判定。
+func (c *Call) SetPhase(phase CallPhase) {
+	c.mu.Lock()
+	c.phase = phase
+	c.mu.Unlock()
+}
+
+// Phase 返回当前调用所处的阶段。
+func (c *Call) Phase() CallPhase {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.phase
+}
 
 // Guard 包裹闭包：已被取消则直接返回，否则标记开始执行并调用 fn。
 // 派发层应写成 mygo.RunOnMain(func() { call.Guard(fn) }) 这种形式。

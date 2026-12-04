@@ -12,15 +12,18 @@ import (
 	"testing"
 	"time"
 
+	"assetry/internal/core/ai"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 // syncNoteTweetForTest 真实同步一条纯文字 X 推文，返回刚落库的条目。
-func syncNoteTweetForTest(t *testing.T, store *LibraryStore, tweetID, text string) AssetItem {
+func syncNoteTweetForTest(t *testing.T, store *LibraryStore, tweetID, text string) model.AssetItem {
 	t.Helper()
-	report, err := store.SyncExternalXBookmarks(ExternalSyncBatch{
-		Source: ExternalSourceXBookmark,
-		Items: []ExternalSyncItem{{
+	report, err := store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{{
 			ExternalID:   tweetID,
 			TweetID:      tweetID,
 			Kind:         "note",
@@ -42,11 +45,11 @@ func syncNoteTweetForTest(t *testing.T, store *LibraryStore, tweetID, text strin
 }
 
 // syncImageTweetForTest 真实同步一条单图 X 推文，返回刚落库的图片条目。
-func syncImageTweetForTest(t *testing.T, store *LibraryStore, tweetID, fileName string) AssetItem {
+func syncImageTweetForTest(t *testing.T, store *LibraryStore, tweetID, fileName string) model.AssetItem {
 	t.Helper()
-	report, err := store.SyncExternalXBookmarks(ExternalSyncBatch{
-		Source: ExternalSourceXBookmark,
-		Items: []ExternalSyncItem{{
+	report, err := store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{{
 			ExternalID:   tweetID + "#0",
 			TweetID:      tweetID,
 			Kind:         "image",
@@ -56,7 +59,7 @@ func syncImageTweetForTest(t *testing.T, store *LibraryStore, tweetID, fileName 
 			AuthorHandle: "bar",
 			MediaIndex:   intPtr(0),
 			MediaTotal:   1,
-			Image: &ExternalImageInput{
+			Image: &model.ExternalImageInput{
 				URL:      "https://pbs.twimg.com/media/" + tweetID + ".png",
 				FileName: fileName,
 				Bytes:    s4PNGBytes(),
@@ -73,7 +76,7 @@ func syncImageTweetForTest(t *testing.T, store *LibraryStore, tweetID, fileName 
 }
 
 // findItemByExternalID 按 external_id 在内存条目里定位条目。
-func findItemByExternalID(t *testing.T, store *LibraryStore, externalID string) AssetItem {
+func findItemByExternalID(t *testing.T, store *LibraryStore, externalID string) model.AssetItem {
 	t.Helper()
 	for _, item := range store.Items() {
 		if item.ExternalID == externalID {
@@ -81,7 +84,7 @@ func findItemByExternalID(t *testing.T, store *LibraryStore, externalID string) 
 		}
 	}
 	t.Fatalf("找不到 external_id=%s 的条目", externalID)
-	return AssetItem{}
+	return model.AssetItem{}
 }
 
 // newAISummaryTestStore 建真实临时库并把 AI 配置指向假服务端（真实写 ai-config.json）。
@@ -222,7 +225,7 @@ func TestAISummaryBackfillGeneratesTitlesAndIndexesFTS(t *testing.T) {
 	}
 
 	// 同组全部成员改名 + 状态就绪 + FTS 命中新标题
-	for _, item := range []AssetItem{note, image} {
+	for _, item := range []model.AssetItem{note, image} {
 		updated := s4FindItem(t, store, item.ID)
 		if updated.Title != "本地向量检索调优的七个关键参数" {
 			t.Fatalf("条目 %s 标题未同步: %q", item.ID, updated.Title)
@@ -239,7 +242,7 @@ func TestAISummaryBackfillGeneratesTitlesAndIndexesFTS(t *testing.T) {
 		}
 	}
 
-	hits := store.FilterItems(ItemQuery{Text: "向量检索", Filter: SidebarFilter{Kind: FilterAll}})
+	hits := store.FilterItems(model.ItemQuery{Text: "向量检索", Filter: model.SidebarFilter{Kind: model.FilterAll}})
 	if got := idsOf(hits); len(got) != 2 {
 		t.Fatalf("新标题应重建 FTS 并可检索: got %v", got)
 	}
@@ -265,7 +268,7 @@ func TestAISummaryManualTitleLockIsNeverOverwritten(t *testing.T) {
 	if locked := meta["title_locked"]; locked != true {
 		t.Fatalf("手改标题应把 title_locked 写进 external_meta: %+v", meta)
 	}
-	if got := DisplayTitleForGroup(mustGroupForItem(t, store, locked.ID)); got != "我的手工标题" {
+	if got := model.DisplayTitleForGroup(mustGroupForItem(t, store, locked.ID)); got != "我的手工标题" {
 		t.Fatalf("加锁组卡展示标题应直接用手改标题: %q", got)
 	}
 
@@ -340,7 +343,7 @@ func TestAISummaryFailureKeepsOriginalTitle(t *testing.T) {
 
 	store := newTestLibraryStore(t)
 	store.SetAIConfigPath(filepath.Join(t.TempDir(), "assetry", "ai-config.json"))
-	if err := store.UpdateAIConfig(AIConfig{
+	if err := store.UpdateAIConfig(ai.AIConfig{
 		Enabled: true, BaseURL: server.URL + "/v1", Model: "test-model", APIKey: testAIAPIKey, TimeoutSec: 5,
 	}); err != nil {
 		t.Fatalf("保存 AI 测试配置失败: %v", err)
@@ -350,7 +353,7 @@ func TestAISummaryFailureKeepsOriginalTitle(t *testing.T) {
 	if strings.TrimSpace(originalTitle) == "" {
 		t.Fatalf("测试前提不成立：规则标题不应为空")
 	}
-	ruleHits := idsOf(store.FilterItems(ItemQuery{Text: "失败也不能丢", Filter: SidebarFilter{Kind: FilterAll}}))
+	ruleHits := idsOf(store.FilterItems(model.ItemQuery{Text: "失败也不能丢", Filter: model.SidebarFilter{Kind: model.FilterAll}}))
 	if len(ruleHits) != 1 {
 		t.Fatalf("测试前提不成立：原名应可检索: %v", ruleHits)
 	}
@@ -392,7 +395,7 @@ func TestAISummaryFailureKeepsOriginalTitle(t *testing.T) {
 	if _, exists := meta["ai_title_model"]; exists {
 		t.Fatalf("失败时不应写模型名: %+v", meta)
 	}
-	if got := idsOf(store.FilterItems(ItemQuery{Text: "失败也不能丢", Filter: SidebarFilter{Kind: FilterAll}})); len(got) != 1 {
+	if got := idsOf(store.FilterItems(model.ItemQuery{Text: "失败也不能丢", Filter: model.SidebarFilter{Kind: model.FilterAll}})); len(got) != 1 {
 		t.Fatalf("失败后原规则标题仍应可检索: %v", got)
 	}
 	if progress := store.AISummaryProgress(); progress.Running || progress.Failed != 1 || progress.Done != 0 || progress.LastError == "" {
@@ -477,7 +480,7 @@ func TestAISummaryStopAndInterruptedReset(t *testing.T) {
 	if got := s4FindItem(t, store, job.ItemID).Title; got == title {
 		t.Fatalf("停止后过期代号结果不得写库: %q", got)
 	}
-	for _, item := range []AssetItem{first, second} {
+	for _, item := range []model.AssetItem{first, second} {
 		if status, exists := readItemMetaMap(t, store, item.ID)["ai_title_status"]; exists {
 			t.Fatalf("停止后应清空排队状态: %s => %v", item.ID, status)
 		}
@@ -585,12 +588,12 @@ func TestAISummaryProviderSwitchUsesBoundProvider(t *testing.T) {
 	second := newAIChatTestServer(t, "第二个提供方标题")
 	store := newTestLibraryStore(t)
 	store.SetAIConfigPath(filepath.Join(t.TempDir(), "ai-config.json"))
-	settings := DefaultAISettings()
-	settings.Providers = []AIProvider{
+	settings := ai.DefaultAISettings()
+	settings.Providers = []ai.AIProvider{
 		{ID: "p_first", Name: "第一", BaseURL: first.config().BaseURL, APIKey: "first-key", TimeoutSec: 5},
 		{ID: "p_second", Name: "第二", BaseURL: second.config().BaseURL, APIKey: "second-key", TimeoutSec: 5},
 	}
-	settings.Features[AIFeatureTitleSummary] = AIFeatureBinding{Enabled: true, ProviderID: "p_first", Model: "first-model"}
+	settings.Features[ai.AIFeatureTitleSummary] = ai.AIFeatureBinding{Enabled: true, ProviderID: "p_first", Model: "first-model"}
 	if err := store.UpdateAISettings(settings); err != nil {
 		t.Fatal(err)
 	}
@@ -612,7 +615,7 @@ func TestAISummaryProviderSwitchUsesBoundProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.UpdateTitle(item.ID, "切提供方前手改锁定")
-	settings.Features[AIFeatureTitleSummary] = AIFeatureBinding{Enabled: true, ProviderID: "p_second", Model: "second-model"}
+	settings.Features[ai.AIFeatureTitleSummary] = ai.AIFeatureBinding{Enabled: true, ProviderID: "p_second", Model: "second-model"}
 	if err := store.UpdateAISettings(settings); err != nil {
 		t.Fatal(err)
 	}
@@ -660,7 +663,7 @@ func TestAISummaryProgressAdvancesOnlyWithinBatch(t *testing.T) {
 }
 
 // mustGroupForItem 取条目所在组卡（找不到直接失败）。
-func mustGroupForItem(t *testing.T, store *LibraryStore, itemID string) ItemGroup {
+func mustGroupForItem(t *testing.T, store *LibraryStore, itemID string) model.ItemGroup {
 	t.Helper()
 	group, ok := store.GroupForItem(itemID)
 	if !ok {
@@ -801,16 +804,16 @@ func TestGroupAITitleStatusAggregatesAllMembers(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			group := ItemGroup{Key: "x:1"}
+			group := model.ItemGroup{Key: "x:1"}
 			for i, status := range tc.statuses {
-				group.Members = append(group.Members, AssetItem{ID: "a-" + strconv.Itoa(i+1), AITitleStatus: status})
+				group.Members = append(group.Members, model.AssetItem{ID: "a-" + strconv.Itoa(i+1), AITitleStatus: status})
 			}
 			if got := groupAITitleStatus(group); got != tc.want {
 				t.Fatalf("groupAITitleStatus(%v) = %q, want %q", tc.statuses, got, tc.want)
 			}
 		})
 	}
-	if got := groupAITitleStatus(ItemGroup{}); got != "" {
+	if got := groupAITitleStatus(model.ItemGroup{}); got != "" {
 		t.Fatalf("空组应返回空串: %q", got)
 	}
 }
@@ -822,20 +825,20 @@ func TestAISummaryMultiMemberPartialReadyIsEnqueued(t *testing.T) {
 	store := newAISummaryTestStore(t, harness)
 
 	// 同一推文的两张图 → 同一个组卡（成员 0 为封面）
-	report, err := store.SyncExternalXBookmarks(ExternalSyncBatch{
-		Source: ExternalSourceXBookmark,
-		Items: []ExternalSyncItem{
+	report, err := store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{
 			{
 				ExternalID: "2020#0", TweetID: "2020", Kind: "image", Name: "X-bar-2020.png",
 				Text: "多图帖正文", URL: "https://x.com/bar/status/2020", AuthorHandle: "bar",
 				MediaIndex: intPtr(0), MediaTotal: 2,
-				Image: &ExternalImageInput{URL: "https://pbs.twimg.com/media/2020-0.png", FileName: "X-bar-2020.png", Bytes: s4PNGBytes()},
+				Image: &model.ExternalImageInput{URL: "https://pbs.twimg.com/media/2020-0.png", FileName: "X-bar-2020.png", Bytes: s4PNGBytes()},
 			},
 			{
 				ExternalID: "2020#1", TweetID: "2020", Kind: "image", Name: "X-bar-2020-b.png",
 				Text: "多图帖正文", URL: "https://x.com/bar/status/2020", AuthorHandle: "bar",
 				MediaIndex: intPtr(1), MediaTotal: 2,
-				Image: &ExternalImageInput{URL: "https://pbs.twimg.com/media/2020-1.png", FileName: "X-bar-2020-b.png", Bytes: s4PNGBytes()},
+				Image: &model.ExternalImageInput{URL: "https://pbs.twimg.com/media/2020-1.png", FileName: "X-bar-2020-b.png", Bytes: s4PNGBytes()},
 			},
 		},
 	})
@@ -1150,7 +1153,7 @@ func TestAISummaryGenerationAdvancesOnReadOnlyOpenAndClose(t *testing.T) {
 	disconnected.SetTrashService(newTempTrashService(t))
 	disconnected.SetNotifier(newRecordNotifier())
 	t.Cleanup(func() { disconnected.Close() })
-	disconnected.enterDisconnectedState(NewLibraryLocation(t.TempDir()))
+	disconnected.enterDisconnectedState(libfs.NewLibraryLocation(t.TempDir()))
 	if progress := disconnected.AISummaryProgress(); progress.Running {
 		t.Fatalf("失联后进度必须结束: %+v", progress)
 	}
@@ -1181,7 +1184,7 @@ func TestAIGroupMetaCASRollsBackOnConcurrentChange(t *testing.T) {
 	// 用读到的旧原串构造 CAS 事务：守卫必须发现不一致并让事务整体回滚
 	meta := metas[dbID]
 	meta["ai_title_status"] = aiTitleStatusReady
-	encoded, encErr := encodeExternalMeta(meta)
+	encoded, encErr := model.EncodeExternalMeta(meta)
 	if encErr != nil {
 		t.Fatalf("序列化元信息失败: %v", encErr)
 	}

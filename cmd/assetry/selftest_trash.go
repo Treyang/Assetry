@@ -9,7 +9,7 @@ import (
 	"log"
 	"os"
 
-	"assetry/internal/core"
+	"assetry/internal/core/libfs"
 	appui "assetry/internal/ui"
 	"github.com/egoist/mygo"
 )
@@ -57,7 +57,7 @@ func runTrashSelfTest(path string) error {
 	var trashPath string
 	var trashErr error
 	mygo.App.WhenReady(func() {
-		trashPath, trashErr = core.MoveToSystemTrash(path)
+		trashPath, trashErr = libfs.MoveToSystemTrash(path)
 		mygo.App.Quit()
 	})
 	if err := mygo.App.Run(); err != nil {

@@ -11,41 +11,44 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"assetry/internal/core/identity"
+	"assetry/internal/core/ingest"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 // itemSelectColumns 是 items 行读取的统一列顺序：assetItemFromRow 与 fillItemFilePath 依赖该顺序。
-// 末尾追加的 thumb_status（19）由 assetItemFromRow 读取，external_source（20）用于区分外部来源；
-// inode（18）本轮由对账单独查询使用，这里一并带上是为了统一「读整行」的口径。
-const itemSelectColumns = `id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, external_source`
+// 末尾追加的 thumb_status（19）由 assetItemFromRow 读取，external_source（20）用于区分外部来源，
+// uid（21）为 V3 引入的永久资产标识；inode（18）本轮由对账单独查询使用，这里一并带上是为了统一「读整行」的口径。
+const itemSelectColumns = `id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, external_source, uid`
 
 // dbStore 封装单条 SQLite 连接上的条目/标签/备注/OCR 落库与读取。
 type dbStore struct {
 	db *sqlite.DB
 }
 
-// nullableString 把空字符串转为 SQL NULL（如 link/note 的 storage 与 rel_path）。
-func nullableString(s string) any {
-	if s == "" {
-		return nil
+// insertItem 在单个事务（BEGIN IMMEDIATE）里原子写入 items、标签、ocr_text 与 items_fts；返回带数字 ID 与 ULID 的落库条目。
+func (d *dbStore) insertItem(ctx context.Context, rec ingest.ItemRecord) (model.AssetItem, error) {
+	uid := rec.Item.UID
+	if norm, ok := identity.ParseULID(uid); ok {
+		uid = norm
+	} else {
+		uid = identity.NewULID(rec.Item.CreatedAt)
 	}
-	return s
-}
-
-// insertItem 在单个事务（BEGIN IMMEDIATE）里原子写入 items、标签、ocr_text 与 items_fts；返回带数字 ID 的落库条目。
-func (d *dbStore) insertItem(ctx context.Context, rec itemRecord) (AssetItem, error) {
 	stmts := []sqlite.Statement{
-		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, uid)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
 			Args: []any{
-				string(rec.item.Kind), nullableString(rec.storage), nullableString(rec.relPath), rec.name, nullableString(rec.ext),
-				rec.size, rec.mtime, nullableString(rec.sha256), nullableString(rec.sourcePath), nullableString(rec.url), nullableString(rec.body), nullableString(rec.item.Note),
-				rec.item.CreatedAt.UnixMilli(), rec.item.UpdatedAt.UnixMilli(),
-				string(rec.item.OCR.Kind), nullableString(rec.item.OCR.Error), rec.item.OCR.Attempts,
+				string(rec.Item.Kind), schema.NullableString(rec.Storage), schema.NullableString(rec.RelPath), rec.Name, schema.NullableString(rec.Ext),
+				rec.Size, rec.Mtime, schema.NullableString(rec.Sha256), schema.NullableString(rec.SourcePath), schema.NullableString(rec.URL), schema.NullableString(rec.Body), schema.NullableString(rec.Item.Note),
+				rec.Item.CreatedAt.UnixMilli(), rec.Item.UpdatedAt.UnixMilli(),
+				string(rec.Item.OCR.Kind), schema.NullableString(rec.Item.OCR.Error), rec.Item.OCR.Attempts, uid,
 			}},
 	}
 
-	tags := append([]string(nil), rec.item.Tags...)
+	tags := append([]string(nil), rec.Item.Tags...)
 	slices.Sort(tags)
 	for _, tag := range tags {
 		stmts = append(stmts, sqlite.Statement{
@@ -60,30 +63,31 @@ SELECT (SELECT MAX(id) FROM items), (SELECT id FROM tags WHERE name = ?)`,
 			Args: []any{tag},
 		})
 	}
-	if rec.item.OCR.Kind == OCRStatusReady && rec.ocrText != "" {
+	if rec.Item.OCR.Kind == model.OCRStatusReady && rec.OCRText != "" {
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `INSERT OR REPLACE INTO ocr_text(item_id, text) VALUES ((SELECT MAX(id) FROM items), ?)`,
-			Args: []any{rec.ocrText},
+			Args: []any{rec.OCRText},
 		})
 	}
 	stmts = append(stmts, sqlite.Statement{
 		SQL:  `INSERT INTO items_fts(rowid, body) VALUES ((SELECT MAX(id) FROM items), ?)`,
-		Args: []any{buildItemFTSBody(rec.item, rec.body)},
+		Args: []any{schema.BuildItemFTSBody(rec.Item, rec.Body)},
 	})
 
 	results, err := d.db.Transaction(ctx, stmts)
 	if err != nil {
-		return AssetItem{}, fmt.Errorf("写入条目与索引失败: %w", err)
+		return model.AssetItem{}, fmt.Errorf("写入条目与索引失败: %w", err)
 	}
-	rec.item.ID = dbItemID(results[0].LastInsertID)
-	rec.item.Storage = rec.storage
-	rec.item.RelativePath = rec.relPath
-	rec.item.Sha256 = rec.sha256
-	return rec.item, nil
+	rec.Item.ID = dbItemID(results[0].LastInsertID)
+	rec.Item.UID = uid
+	rec.Item.Storage = rec.Storage
+	rec.Item.RelativePath = rec.RelPath
+	rec.Item.Sha256 = rec.Sha256
+	return rec.Item, nil
 }
 
 // updateItemMutable 在单个事务里更新标题/备注/URL/标签与 FTS 行。
-func (d *dbStore) updateItemMutable(ctx context.Context, item AssetItem) error {
+func (d *dbStore) updateItemMutable(ctx context.Context, item model.AssetItem) error {
 	id := itemDBID(item)
 	if id <= 0 {
 		return fmt.Errorf("条目尚未落库，无法更新: %s", item.ID)
@@ -97,16 +101,16 @@ func (d *dbStore) updateItemMutable(ctx context.Context, item AssetItem) error {
 		updatedAtMs = time.Now().UnixMilli()
 	}
 	stmts := []sqlite.Statement{}
-	if item.Kind == AssetKindNote && !IsXPostItem(item) {
+	if item.Kind == model.AssetKindNote && !model.IsXPostItem(item) {
 		existingBody = item.Note
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `UPDATE items SET name = ?, note = ?, body = ?, url = ?, updated_at = ? WHERE id = ?`,
-			Args: []any{item.Title, nullableString(item.Note), nullableString(item.Note), nullableString(item.SourceURL), updatedAtMs, id},
+			Args: []any{item.Title, schema.NullableString(item.Note), schema.NullableString(item.Note), schema.NullableString(item.SourceURL), updatedAtMs, id},
 		})
 	} else {
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `UPDATE items SET name = ?, note = ?, url = ?, updated_at = ? WHERE id = ?`,
-			Args: []any{item.Title, nullableString(item.Note), nullableString(item.SourceURL), updatedAtMs, id},
+			Args: []any{item.Title, schema.NullableString(item.Note), schema.NullableString(item.SourceURL), updatedAtMs, id},
 		})
 	}
 	// 旧库 X 帖子首次写个人备注时，把已保全的 ExternalPostText/引用回填进 external_meta（零迁移、原帖永不丢）；
@@ -128,7 +132,7 @@ func (d *dbStore) updateItemMutable(ctx context.Context, item AssetItem) error {
 		sqlite.Statement{SQL: `DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM item_tags)`},
 		sqlite.Statement{
 			SQL:  `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
-			Args: []any{id, buildItemFTSBody(item, existingBody)},
+			Args: []any{id, schema.BuildItemFTSBody(item, existingBody)},
 		},
 	)
 	if _, err := d.db.Transaction(ctx, stmts); err != nil {
@@ -175,9 +179,9 @@ func decodeExistingExternalMeta(rawMeta string) (map[string]any, error) {
 //     防止写个人备注把原帖正文弄丢。
 //
 // 返回 (合并后的 JSON, 是否需要更新, 错误)；两处都不需要改动时返回空串与 false。
-func (d *dbStore) buildItemMetaUpdates(ctx context.Context, id int64, item AssetItem) (string, bool, error) {
-	needLock := item.TitleLocked && (IsCollectionItem(item) || IsXPostItem(item))
-	needLegacy := IsXPostItem(item) && strings.TrimSpace(item.ExternalPostText) != ""
+func (d *dbStore) buildItemMetaUpdates(ctx context.Context, id int64, item model.AssetItem) (string, bool, error) {
+	needLock := item.TitleLocked && (model.IsCollectionItem(item) || model.IsXPostItem(item))
+	needLegacy := model.IsXPostItem(item) && strings.TrimSpace(item.ExternalPostText) != ""
 	if !needLock && !needLegacy {
 		return "", false, nil
 	}
@@ -198,7 +202,7 @@ func (d *dbStore) buildItemMetaUpdates(ctx context.Context, id int64, item Asset
 	if needLegacy {
 		existingText, _ := meta["text"].(string)
 		if strings.TrimSpace(existingText) == "" {
-			meta["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(item.ExternalPostText)), 8000)
+			meta["text"] = model.TruncateUTF8Bytes([]byte(strings.TrimSpace(item.ExternalPostText)), 8000)
 			if item.ExternalAuthorName != "" {
 				if _, exists := meta["author_name"]; !exists {
 					meta["author_name"] = item.ExternalAuthorName
@@ -215,7 +219,7 @@ func (d *dbStore) buildItemMetaUpdates(ctx context.Context, id int64, item Asset
 					q = map[string]any{}
 				}
 				if existingQT, _ := q["text"].(string); strings.TrimSpace(existingQT) == "" && item.ExternalQuotedText != "" {
-					q["text"] = truncateUTF8Bytes([]byte(strings.TrimSpace(item.ExternalQuotedText)), 2000)
+					q["text"] = model.TruncateUTF8Bytes([]byte(strings.TrimSpace(item.ExternalQuotedText)), 2000)
 				}
 				if _, exists := q["author_name"]; !exists && item.ExternalQuotedAuthor != "" {
 					q["author_name"] = item.ExternalQuotedAuthor
@@ -240,7 +244,7 @@ func (d *dbStore) buildItemMetaUpdates(ctx context.Context, id int64, item Asset
 	if !changed {
 		return "", false, nil
 	}
-	encoded, err := encodeExternalMeta(meta)
+	encoded, err := model.EncodeExternalMeta(meta)
 	if err != nil {
 		return "", false, err
 	}
@@ -248,7 +252,7 @@ func (d *dbStore) buildItemMetaUpdates(ctx context.Context, id int64, item Asset
 }
 
 // setItemOCR 在单个事务里更新 OCR 状态/错误/尝试次数、ocr_text 与 FTS 行。
-func (d *dbStore) setItemOCR(ctx context.Context, item AssetItem) error {
+func (d *dbStore) setItemOCR(ctx context.Context, item model.AssetItem) error {
 	id := itemDBID(item)
 	if id <= 0 {
 		return fmt.Errorf("条目尚未落库，无法写入 OCR 状态: %s", item.ID)
@@ -258,7 +262,7 @@ func (d *dbStore) setItemOCR(ctx context.Context, item AssetItem) error {
 		return err
 	}
 	ocrText := ""
-	if item.OCR.Kind == OCRStatusReady {
+	if item.OCR.Kind == model.OCRStatusReady {
 		ocrText = item.OCR.Text
 	}
 	updatedAtMs := item.UpdatedAt.UnixMilli()
@@ -267,7 +271,7 @@ func (d *dbStore) setItemOCR(ctx context.Context, item AssetItem) error {
 	}
 	stmts := []sqlite.Statement{
 		{SQL: `UPDATE items SET ocr_status = ?, ocr_error = ?, ocr_attempts = ?, updated_at = ? WHERE id = ?`,
-			Args: []any{string(item.OCR.Kind), nullableString(item.OCR.Error), item.OCR.Attempts, updatedAtMs, id}},
+			Args: []any{string(item.OCR.Kind), schema.NullableString(item.OCR.Error), item.OCR.Attempts, updatedAtMs, id}},
 		{SQL: `DELETE FROM ocr_text WHERE item_id = ?`, Args: []any{id}},
 	}
 	if ocrText != "" {
@@ -282,7 +286,7 @@ func (d *dbStore) setItemOCR(ctx context.Context, item AssetItem) error {
 	})
 	stmts = append(stmts, sqlite.Statement{
 		SQL:  `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
-		Args: []any{id, buildItemFTSBody(item, existingBody)},
+		Args: []any{id, schema.BuildItemFTSBody(item, existingBody)},
 	})
 	if _, err := d.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("写入 OCR 状态失败: %w", err)
@@ -301,7 +305,7 @@ func (d *dbStore) softDeleteItem(ctx context.Context, id string, trashPath strin
 	}
 	stmts := []sqlite.Statement{
 		{SQL: `UPDATE items SET deleted_at = ?, trash_path = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
-			Args: []any{deletedAtMs, nullableString(trashPath), deletedAtMs, dbID}},
+			Args: []any{deletedAtMs, schema.NullableString(trashPath), deletedAtMs, dbID}},
 		{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}},
 	}
 	if _, err := d.db.Transaction(ctx, stmts); err != nil {
@@ -318,7 +322,7 @@ func (d *dbStore) updateTrashPath(ctx context.Context, id string, trashPath stri
 	}
 	stmts := []sqlite.Statement{
 		{SQL: `UPDATE items SET trash_path = ? WHERE id = ? AND deleted_at IS NOT NULL`,
-			Args: []any{nullableString(trashPath), dbID}},
+			Args: []any{schema.NullableString(trashPath), dbID}},
 	}
 	if _, err := d.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("更新废纸篓路径失败: %w", err)
@@ -327,7 +331,7 @@ func (d *dbStore) updateTrashPath(ctx context.Context, id string, trashPath stri
 }
 
 // restoreItem 清除软删除、按撤回后的真实相对路径更新 rel_path 并重建 FTS 行。
-func (d *dbStore) restoreItem(ctx context.Context, item AssetItem, relPath string, restoredAtMs int64) error {
+func (d *dbStore) restoreItem(ctx context.Context, item model.AssetItem, relPath string, restoredAtMs int64) error {
 	dbID := itemDBID(item)
 	if dbID <= 0 {
 		return fmt.Errorf("条目尚未落库，无法撤回: %s", item.ID)
@@ -341,10 +345,10 @@ func (d *dbStore) restoreItem(ctx context.Context, item AssetItem, relPath strin
 	}
 	stmts := []sqlite.Statement{
 		{SQL: `UPDATE items SET deleted_at = NULL, trash_path = NULL, rel_path = ?, updated_at = ? WHERE id = ?`,
-			Args: []any{nullableString(relPath), restoredAtMs, dbID}},
+			Args: []any{schema.NullableString(relPath), restoredAtMs, dbID}},
 		{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}},
 		{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
-			Args: []any{dbID, buildItemFTSBody(item, existingBody)}},
+			Args: []any{dbID, schema.BuildItemFTSBody(item, existingBody)}},
 	}
 	if _, err := d.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("撤回条目失败: %w", err)
@@ -369,9 +373,34 @@ func (d *dbStore) hardDeleteItem(ctx context.Context, id string) error {
 	return nil
 }
 
+// itemSelectColumnsFor 根据实际 items 表列结构返回与 assetItemFromRow 0..21 列严格对齐的 SELECT 列清单，
+// 兼容未迁移到 V3（或 V1）的只读保护库。
+func (d *dbStore) itemSelectColumnsFor(ctx context.Context) (string, error) {
+	cols, err := schema.TableColumns(ctx, d.db, "items")
+	if err != nil {
+		return "", fmt.Errorf("检查 items 列结构失败: %w", err)
+	}
+	if cols["external_source"] && cols["uid"] {
+		return itemSelectColumns, nil
+	}
+	extCol := "'' AS external_source"
+	if cols["external_source"] {
+		extCol = "external_source"
+	}
+	uidCol := "'' AS uid"
+	if cols["uid"] {
+		uidCol = "uid"
+	}
+	return "id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, " + extCol + ", " + uidCol, nil
+}
+
 // loadAllItems 读取全部未软删除条目（含标签与 OCR），按 created_at 降序（新入库在前）。
-func (d *dbStore) loadAllItems(ctx context.Context, loc LibraryLocation) ([]AssetItem, error) {
-	rows, err := d.db.Query(ctx, `SELECT `+itemSelectColumns+`
+func (d *dbStore) loadAllItems(ctx context.Context, loc libfs.LibraryLocation) ([]model.AssetItem, error) {
+	selectCols, err := d.itemSelectColumnsFor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.db.Query(ctx, `SELECT `+selectCols+`
 FROM items WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("读取条目列表失败: %w", err)
@@ -386,8 +415,8 @@ FROM items WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`)
 }
 
 // scanItemRows 把 items 查询结果还原为条目并回填文件路径与展示字段（标签/OCR 由调用方挂载）。
-func scanItemRows(rows sqlite.Rows, loc LibraryLocation) []AssetItem {
-	items := make([]AssetItem, 0, len(rows.Values))
+func scanItemRows(rows sqlite.Rows, loc libfs.LibraryLocation) []model.AssetItem {
+	items := make([]model.AssetItem, 0, len(rows.Values))
 	for _, row := range rows.Values {
 		item := assetItemFromRow(row)
 		fillItemFilePath(&item, row, loc)
@@ -397,7 +426,7 @@ func scanItemRows(rows sqlite.Rows, loc LibraryLocation) []AssetItem {
 }
 
 // assetItemFromRow 把一行 items 记录还原为 AssetItem（展示字段由 store 层回填）。
-func assetItemFromRow(row []any) AssetItem {
+func assetItemFromRow(row []any) model.AssetItem {
 	getStr := func(i int) string {
 		if i < len(row) && row[i] != nil {
 			if s, ok := row[i].(string); ok {
@@ -419,14 +448,15 @@ func assetItemFromRow(row []any) AssetItem {
 	if updated.IsZero() || updated.UnixMilli() <= 0 {
 		updated = created
 	}
-	kind := AssetKind(getStr(1))
+	kind := model.AssetKind(getStr(1))
 	body := getStr(9)
 	note := getStr(10)
-	if kind == AssetKindNote && note == "" && body != "" {
+	if kind == model.AssetKindNote && note == "" && body != "" {
 		note = body
 	}
-	item := AssetItem{
+	item := model.AssetItem{
 		ID:             dbItemID(getInt(0)),
+		UID:            getStr(21),
 		Kind:           kind,
 		Title:          getStr(4),
 		Note:           note,
@@ -435,31 +465,31 @@ func assetItemFromRow(row []any) AssetItem {
 		UpdatedAt:      updated,
 		Storage:        getStr(2),
 		Sha256:         getStr(17),
-		ThumbStatus:    OCRStatusKind(getStr(19)),
+		ThumbStatus:    model.OCRStatusKind(getStr(19)),
 		Ext:            getStr(5),
 		SizeBytes:      getInt(6),
 		ExternalSource: getStr(20),
-		OCR: OCRStatus{
-			Kind:     OCRStatusKind(getStr(14)),
+		OCR: model.OCRStatus{
+			Kind:     model.OCRStatusKind(getStr(14)),
 			Error:    getStr(15),
 			Attempts: int(getInt(16)),
 		},
 	}
-	if kind == AssetKindNote {
+	if kind == model.AssetKindNote {
 		item.BodyRuneCount = utf8.RuneCountInString(note)
 		item.BodyBytes = len(note)
 	}
 	switch kind {
-	case AssetKindLink:
+	case model.AssetKindLink:
 		item.AspectRatio = 1.38
-	case AssetKindNote:
+	case model.AssetKindNote:
 		item.AspectRatio = 1.18
 	}
 	return item
 }
 
 // fillItemFilePath 从落库列回填文件类条目的本地路径与图片尺寸事实（重开恢复用）。
-func fillItemFilePath(item *AssetItem, row []any, loc LibraryLocation) {
+func fillItemFilePath(item *model.AssetItem, row []any, loc libfs.LibraryLocation) {
 	getStr := func(i int) string {
 		if i < len(row) && row[i] != nil {
 			if s, ok := row[i].(string); ok {
@@ -487,14 +517,14 @@ func fillItemFilePath(item *AssetItem, row []any, loc LibraryLocation) {
 		item.Ext = ext
 	}
 	if relPath == "" {
-		if item.Kind == AssetKindLink {
+		if item.Kind == model.AssetKindLink {
 			// 链接条目只有「视频帖轻封面图」这一种缩略图：是否适用由 external_meta 的 poster_url 决定，
 			// 这里只保留数据库里的真实 thumb_status，展示路径交给 decorateLoadedItem 在外部事实回填后计算。
 			item.ThumbPath = ""
 			return
 		}
 		// note/测试夹具：不落文件，也就不进缩略图队列
-		item.ThumbStatus = OCRStatusNotApplicable
+		item.ThumbStatus = model.OCRStatusNotApplicable
 		item.ThumbPath = ""
 		return
 	}
@@ -510,15 +540,15 @@ func fillItemFilePath(item *AssetItem, row []any, loc LibraryLocation) {
 	// 缩略图展示路径只在 ready 时给出：原图缺失也照样能展示已有缩略图
 	item.ThumbPath = thumbDisplayPath(&loc, *item, item.ThumbStatus)
 	if dbMissing != 0 {
-		item.FileHealth = FileHealth{Missing: true, ExpectedRelativePath: relPath}
+		item.FileHealth = model.FileHealth{Missing: true, ExpectedRelativePath: relPath}
 		return
 	}
 	if info, err := os.Stat(item.LocalFilePath); err == nil {
 		if item.SizeBytes <= 0 {
 			item.SizeBytes = info.Size()
 		}
-		if item.Kind == AssetKindImage {
-			if aspect, width, height := readImageDimensions(item.LocalFilePath); width > 0 && height > 0 {
+		if item.Kind == model.AssetKindImage {
+			if aspect, width, height := ingest.ReadImageDimensions(item.LocalFilePath); width > 0 && height > 0 {
 				item.AspectRatio = aspect
 				item.PixelWidth = width
 				item.PixelHeight = height
@@ -527,13 +557,13 @@ func fillItemFilePath(item *AssetItem, row []any, loc LibraryLocation) {
 			}
 		}
 	} else {
-		item.FileHealth = FileHealth{Missing: true, ExpectedRelativePath: relPath}
+		item.FileHealth = model.FileHealth{Missing: true, ExpectedRelativePath: relPath}
 	}
 }
 
 // attachTagsAndOCR 为条目批量挂载标签与 OCR 正文。
 // scope 为空表示按全表读取（loadAllItems 用）；非空时只读这些条目，避免搜索结果连带全表正文。
-func (d *dbStore) attachTagsAndOCR(ctx context.Context, items []AssetItem, scope []int64) error {
+func (d *dbStore) attachTagsAndOCR(ctx context.Context, items []model.AssetItem, scope []int64) error {
 	if len(items) == 0 {
 		return nil
 	}
@@ -589,9 +619,9 @@ func (d *dbStore) attachTagsAndOCR(ctx context.Context, items []AssetItem, scope
 
 // itemThumbStatusForInsert 决定落库时写入的 thumb_status：未显式指定时按 not_applicable 处理
 // （真正适用的图片 / 视频文件在入库前已置 pending）。
-func itemThumbStatusForInsert(item AssetItem) OCRStatusKind {
+func itemThumbStatusForInsert(item model.AssetItem) model.OCRStatusKind {
 	if item.ThumbStatus == "" {
-		return OCRStatusNotApplicable
+		return model.OCRStatusNotApplicable
 	}
 	return item.ThumbStatus
 }
@@ -607,21 +637,25 @@ func parseDBID(id string) int64 {
 
 // ftsSearchItems 执行 FTS5 全文检索（多关键词 AND），按 created_at DESC, id DESC 返回，
 // 并回填文件路径、标签、OCR 与展示字段。keywords 为空时读取全部条目，loc 必须是真实库位置。
-func (d *dbStore) ftsSearchItems(ctx context.Context, keywords []string, loc LibraryLocation) ([]AssetItem, error) {
+func (d *dbStore) ftsSearchItems(ctx context.Context, keywords []string, loc libfs.LibraryLocation) ([]model.AssetItem, error) {
 	if len(keywords) == 0 {
 		return d.loadAllItems(ctx, loc)
 	}
-	expr, ok := buildFTSMatchQuery(keywords)
+	expr, ok := schema.BuildFTSMatchQuery(keywords)
 	if !ok {
 		// 关键词分词后没有任何可检索 token（如纯符号）：不命中任何条目，绝不退化成「返回全部」
 		return nil, nil
 	}
-	rows, err := d.db.Query(ctx, `SELECT `+itemSelectColumns+`
+	selectCols, err := d.itemSelectColumnsFor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.db.Query(ctx, `SELECT `+selectCols+`
 FROM items WHERE deleted_at IS NULL AND id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)
 ORDER BY created_at DESC, id DESC`, expr)
 	if err != nil {
 		// FTS 异常时仅单字查询退回 LIKE 兜底
-		if single, isSingle := singleRuneKeyword(keywords); isSingle {
+		if single, isSingle := schema.SingleRuneKeyword(keywords); isSingle {
 			items, likeErr := d.likeSearchItems(ctx, single, loc)
 			if likeErr != nil {
 				return nil, fmt.Errorf("搜索执行失败: %v（单字 LIKE 兜底同样失败: %w）", err, likeErr)
@@ -635,9 +669,13 @@ ORDER BY created_at DESC, id DESC`, expr)
 
 // likeSearchItems 是仅单字查询才使用的 LIKE 兜底通路（FTS 索引异常时使用），
 // 覆盖文件名、备注、标签、URL、正文与 OCR 正文。
-func (d *dbStore) likeSearchItems(ctx context.Context, keyword string, loc LibraryLocation) ([]AssetItem, error) {
-	pattern := "%" + escapeLikePattern(keyword) + "%"
-	rows, err := d.db.Query(ctx, `SELECT `+itemSelectColumns+`
+func (d *dbStore) likeSearchItems(ctx context.Context, keyword string, loc libfs.LibraryLocation) ([]model.AssetItem, error) {
+	selectCols, err := d.itemSelectColumnsFor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pattern := "%" + schema.EscapeLikePattern(keyword) + "%"
+	rows, err := d.db.Query(ctx, `SELECT `+selectCols+`
 FROM items
 WHERE deleted_at IS NULL AND (
 	name LIKE ? ESCAPE '\'
@@ -655,7 +693,7 @@ ORDER BY created_at DESC, id DESC`, pattern, pattern, pattern, pattern, pattern,
 }
 
 // attachAndReturn 把 items 结果行还原为条目并挂载标签与 OCR 正文（只读命中行）。
-func (d *dbStore) attachAndReturn(ctx context.Context, rows sqlite.Rows, loc LibraryLocation) ([]AssetItem, error) {
+func (d *dbStore) attachAndReturn(ctx context.Context, rows sqlite.Rows, loc libfs.LibraryLocation) ([]model.AssetItem, error) {
 	items := scanItemRows(rows, loc)
 	if err := d.attachTagsAndOCR(ctx, items, itemDBIDs(items)); err != nil {
 		return nil, err
@@ -664,7 +702,7 @@ func (d *dbStore) attachAndReturn(ctx context.Context, rows sqlite.Rows, loc Lib
 }
 
 // itemDBIDs 取出条目的数字主键（用于把标签/OCR 读取限定在结果集内）。
-func itemDBIDs(items []AssetItem) []int64 {
+func itemDBIDs(items []model.AssetItem) []int64 {
 	if len(items) == 0 {
 		return nil
 	}
@@ -675,91 +713,4 @@ func itemDBIDs(items []AssetItem) []int64 {
 		}
 	}
 	return ids
-}
-
-// buildFTSMatchQuery 把用户关键词拼成 FTS5 查询表达式：每个关键词一个短语，短语之间 AND。
-// 返回 ok = false 表示至少一个关键词在分词后没有可检索 token（纯符号等），此时整句无法可靠命中。
-func buildFTSMatchQuery(keywords []string) (string, bool) {
-	exprs := make([]string, 0, len(keywords))
-	for _, kw := range keywords {
-		expr := buildFTSMatchExpr(kw)
-		if expr == "" {
-			return "", false
-		}
-		exprs = append(exprs, expr)
-	}
-	if len(exprs) == 0 {
-		return "", false
-	}
-	return strings.Join(exprs, " AND "), true
-}
-
-// buildFTSMatchExpr 把单个用户关键词转成转义后的 FTS5 短语表达式：
-// 中文按单字展开成连续短语（资产 → "资 产"），中英混排沿用同一分词（资产2026 → "资 产 2026"*），
-// 末词为非中文时加前缀匹配（assets → "assets"*）。返回空字符串表示该词没有可检索 token。
-func buildFTSMatchExpr(kw string) string {
-	tokens := make([]string, 0, 8)
-	for _, raw := range strings.Fields(tokenizeForFTS(kw)) {
-		escaped := strings.Fields(escapeFTSToken(raw))
-		if len(escaped) == 0 {
-			// 该片段只由 FTS 语法字符组成（如 ***）：正文里本来也没有对应 token，跳过即可
-			continue
-		}
-		tokens = append(tokens, escaped...)
-	}
-	if len(tokens) == 0 {
-		return ""
-	}
-	phrase := `"` + strings.Join(tokens, " ") + `"`
-	if !isSingleCJKToken(tokens[len(tokens)-1]) {
-		phrase += "*"
-	}
-	return phrase
-}
-
-// isSingleCJKToken 判断 token 是否为单个中文字符（tokenizeForFTS 保证中文 token 只有一个字）。
-func isSingleCJKToken(token string) bool {
-	runes := []rune(token)
-	return len(runes) == 1 && isCJKRune(runes[0])
-}
-
-// escapeFTSToken 把 FTS5 查词语法字符替换为空格，防止用户输入被解释成 FTS 语法（注入）。
-// 引号与星号分别是短语边界与前缀操作符，必须在进入引号前剔除；
-// 替换成空格而非直接删除，保证 a-b / C++ 这类词按正文的同一分词边界拆开。
-func escapeFTSToken(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch r {
-		case '"', '*', '(', ')', ':', '^', '-', '+', '{', '}':
-			b.WriteByte(' ')
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
-// escapeLikePattern 转义 LIKE 模式里的通配符与转义符本身（配合 ESCAPE 使用）。
-func escapeLikePattern(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch r {
-		case '\\', '%', '_':
-			b.WriteByte('\\')
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
-
-// singleRuneKeyword 判断是否为「单字查询」：只有一个关键词且只有一个字符。
-func singleRuneKeyword(keywords []string) (string, bool) {
-	if len(keywords) != 1 {
-		return "", false
-	}
-	kw := strings.TrimSpace(keywords[0])
-	if utf8.RuneCountInString(kw) != 1 {
-		return "", false
-	}
-	return kw, true
 }

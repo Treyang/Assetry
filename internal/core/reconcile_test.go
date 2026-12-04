@@ -1,6 +1,8 @@
 package core
 
 import (
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,7 +12,7 @@ import (
 )
 
 // s5ItemByRelPath 按库内相对路径从内存列表取条目（不存在时直接失败）。
-func s5ItemByRelPath(t *testing.T, store *LibraryStore, relPath string) AssetItem {
+func s5ItemByRelPath(t *testing.T, store *LibraryStore, relPath string) model.AssetItem {
 	t.Helper()
 	for _, item := range store.baseItems {
 		if item.RelativePath == relPath {
@@ -18,7 +20,7 @@ func s5ItemByRelPath(t *testing.T, store *LibraryStore, relPath string) AssetIte
 		}
 	}
 	t.Fatalf("内存列表里找不到相对路径 %s 的条目（现有 %d 条）", relPath, len(store.baseItems))
-	return AssetItem{}
+	return model.AssetItem{}
 }
 
 // TestS5ReconcileAddsUnknownFile 覆盖「新文件→新增 in_place」：不算哈希但写入 inode 与 FTS 文件名。
@@ -43,7 +45,7 @@ func TestS5ReconcileAddsUnknownFile(t *testing.T) {
 	if added.Storage != "in_place" {
 		t.Fatalf("对账新增文件应为 in_place: got %q", added.Storage)
 	}
-	if added.Kind != AssetKindImage {
+	if added.Kind != model.AssetKindImage {
 		t.Fatalf("按扩展名应为图片: got %q", added.Kind)
 	}
 	if added.Title != "新图" {
@@ -55,7 +57,7 @@ func TestS5ReconcileAddsUnknownFile(t *testing.T) {
 	if added.LocalFilePath != abs {
 		t.Fatalf("本地路径应指向真实文件: got %q want %q", added.LocalFilePath, abs)
 	}
-	if added.ThumbStatus != OCRStatusPending || added.OCR.Kind != OCRStatusPending {
+	if added.ThumbStatus != model.OCRStatusPending || added.OCR.Kind != model.OCRStatusPending {
 		t.Fatalf("新增图片应同时排队 OCR 与缩略图: ocr=%q thumb=%q", added.OCR.Kind, added.ThumbStatus)
 	}
 	if got := queryInt(t, store, `SELECT inode FROM items WHERE id = ?`, parseDBID(added.ID)); got == 0 {
@@ -63,7 +65,7 @@ func TestS5ReconcileAddsUnknownFile(t *testing.T) {
 	}
 
 	// 新增条目立即可搜（文件名进 FTS）
-	if hits := store.FilterItems(ItemQuery{Text: "新图"}); len(hits) != 1 || hits[0].ID != added.ID {
+	if hits := store.FilterItems(model.ItemQuery{Text: "新图"}); len(hits) != 1 || hits[0].ID != added.ID {
 		t.Fatalf("按新文件名搜索未命中: %+v", hits)
 	}
 
@@ -195,10 +197,10 @@ func TestS5ReconcileDetectsRename(t *testing.T) {
 	}
 
 	// FTS 文件名同步更新：旧名搜不到，新名能搜到
-	if hits := store.FilterItems(ItemQuery{Text: "新名"}); len(hits) != 1 || hits[0].ID != id {
+	if hits := store.FilterItems(model.ItemQuery{Text: "新名"}); len(hits) != 1 || hits[0].ID != id {
 		t.Fatalf("按新文件名搜索未命中: %+v", hits)
 	}
-	if hits := store.FilterItems(ItemQuery{Text: "原图"}); len(hits) != 0 {
+	if hits := store.FilterItems(model.ItemQuery{Text: "原图"}); len(hits) != 0 {
 		t.Fatalf("旧文件名不应再被搜到: %+v", hits)
 	}
 }
@@ -218,7 +220,7 @@ func TestS5ReconcileRequeuesChangedFile(t *testing.T) {
 	if _, ok := runS5ThumbWorkerOnce(t, store); !ok {
 		t.Fatalf("应能领取缩略图任务")
 	}
-	if ready := s4FindItem(t, store, id); ready.OCR.Kind != OCRStatusReady || ready.ThumbStatus != OCRStatusReady {
+	if ready := s4FindItem(t, store, id); ready.OCR.Kind != model.OCRStatusReady || ready.ThumbStatus != model.OCRStatusReady {
 		t.Fatalf("测试前提不成立：OCR/缩略图应已就绪: ocr=%q thumb=%q", ready.OCR.Kind, ready.ThumbStatus)
 	}
 	if res, err := store.Reconcile(); err != nil || res != (ReconcileResult{}) {
@@ -243,16 +245,16 @@ func TestS5ReconcileRequeuesChangedFile(t *testing.T) {
 		t.Fatalf("变更对账计数错误: %+v", res)
 	}
 	updated := s4FindItem(t, store, id)
-	if updated.OCR.Kind != OCRStatusPending {
+	if updated.OCR.Kind != model.OCRStatusPending {
 		t.Fatalf("内容变化后 OCR 应重排为 pending: got %q", updated.OCR.Kind)
 	}
-	if updated.ThumbStatus != OCRStatusPending || updated.ThumbPath != "" {
+	if updated.ThumbStatus != model.OCRStatusPending || updated.ThumbPath != "" {
 		t.Fatalf("内容变化后缩略图应重排为 pending 且不展示旧缩略图: status=%q path=%q", updated.ThumbStatus, updated.ThumbPath)
 	}
-	if got := queryText(t, store, `SELECT ocr_status FROM items WHERE id = ?`, parseDBID(id)); got != string(OCRStatusPending) {
+	if got := queryText(t, store, `SELECT ocr_status FROM items WHERE id = ?`, parseDBID(id)); got != string(model.OCRStatusPending) {
 		t.Fatalf("数据库 ocr_status 应为 pending: got %q", got)
 	}
-	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(id)); got != string(OCRStatusPending) {
+	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(id)); got != string(model.OCRStatusPending) {
 		t.Fatalf("数据库 thumb_status 应为 pending: got %q", got)
 	}
 	if n := queryInt(t, store, `SELECT COUNT(*) FROM ocr_text WHERE item_id = ?`, parseDBID(id)); n != 0 {
@@ -340,7 +342,7 @@ func TestS5ReconcileSkipsMetadataDir(t *testing.T) {
 		t.Fatalf(".assetry 下的文件不应被登记为资产: %+v", res)
 	}
 	for _, item := range store.baseItems {
-		if strings.HasPrefix(item.RelativePath, MetaDirName) {
+		if strings.HasPrefix(item.RelativePath, libfs.MetaDirName) {
 			t.Fatalf("对账不得索引元数据目录内容: %+v", item)
 		}
 	}
@@ -547,10 +549,10 @@ func TestS5ReconcileKeepsOldBodyWhenBodyUnreadable(t *testing.T) {
 	if got := queryInt(t, store, `SELECT size FROM items WHERE id = ?`, parseDBID(id)); got != sizeBefore {
 		t.Fatalf("中止的条目不得更新 size: got %d want %d", got, sizeBefore)
 	}
-	if hits := store.FilterItems(ItemQuery{Text: "第一版正文"}); len(hits) != 1 || hits[0].ID != id {
+	if hits := store.FilterItems(model.ItemQuery{Text: "第一版正文"}); len(hits) != 1 || hits[0].ID != id {
 		t.Fatalf("旧正文必须仍可被搜索命中: %+v", hits)
 	}
-	if got := s4FindItem(t, store, id).OCR.Kind; got != OCRStatusNotApplicable {
+	if got := s4FindItem(t, store, id).OCR.Kind; got != model.OCRStatusNotApplicable {
 		t.Fatalf("中止的条目不得改动 OCR 状态: got %q", got)
 	}
 

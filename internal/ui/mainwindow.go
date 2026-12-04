@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -66,7 +67,7 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 						})
 					}
 
-					if a.view.MainBannerToast != "" {
+					if a.view.IngestBusy || a.view.MainBannerToast != "" {
 						a.renderBannerToast(c)
 					}
 				})
@@ -183,25 +184,25 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 		ui.Scroll(c.Key("sidebar-scroll")).Grow(1).FillWidth().Scrollbars(false).Children(func() {
 			ui.Column(c).FillWidth().Gap(14).Children(func() {
 				ui.Column(c).FillWidth().Gap(2).Children(func() {
-					a.renderSidebarRow(c, "materials", "⊞", "素材库", a.view.MaterialsCount(a.store), core.SidebarFilter{Kind: core.FilterMaterials})
-					a.renderSidebarRow(c, "collections", "◈", "收藏夹", a.view.CollectionsCount(a.store), core.SidebarFilter{Kind: core.FilterCollections})
+					a.renderSidebarRow(c, "materials", "⊞", "素材库", a.view.MaterialsCount(a.store), model.SidebarFilter{Kind: model.FilterMaterials})
+					a.renderSidebarRow(c, "collections", "◈", "收藏夹", a.view.CollectionsCount(a.store), model.SidebarFilter{Kind: model.FilterCollections})
 					for _, pc := range a.view.CollectionPlatformCounts(a.store) {
 						a.renderSidebarPlatformRow(c, pc)
 					}
-					a.renderSidebarRow(c, "untagged", "○", "未打标", a.view.UntaggedCount(a.store), core.SidebarFilter{Kind: core.FilterUntagged})
+					a.renderSidebarRow(c, "untagged", "○", "未打标", a.view.UntaggedCount(a.store), model.SidebarFilter{Kind: model.FilterUntagged})
 				})
 
 				ui.Column(c).FillWidth().Gap(3).Children(func() {
 					ui.Text(c, "类型").FontSize(fs(10.5)).Bold().TextColor(ColorTextMuted).Padding(0, 8)
-					for _, kind := range core.AllAssetKinds() {
+					for _, kind := range model.AllAssetKinds() {
 						icon := "▣"
-						if kind == core.AssetKindText {
+						if kind == model.AssetKindText {
 							icon = "¶"
-						} else if kind == core.AssetKindLink {
+						} else if kind == model.AssetKindLink {
 							icon = "↗"
 						}
-						a.renderSidebarRow(c, "kind-"+string(kind), icon, kind.DisplayName(), a.view.CountForKind(a.store, kind), core.SidebarFilter{
-							Kind:      core.FilterByKind,
+						a.renderSidebarRow(c, "kind-"+string(kind), icon, kind.DisplayName(), a.view.CountForKind(a.store, kind), model.SidebarFilter{
+							Kind:      model.FilterByKind,
 							AssetKind: kind,
 						})
 					}
@@ -214,8 +215,8 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 						ui.Text(c, "暂无标签").FontSize(fs(11.5)).TextColor(ColorTextMuted).Padding(4, 8)
 					} else {
 						for _, tc := range tags {
-							a.renderSidebarRow(c, "tag-"+tc.Tag, "#", tc.Tag, tc.Count, core.SidebarFilter{
-								Kind: core.FilterByTag,
+							a.renderSidebarRow(c, "tag-"+tc.Tag, "#", tc.Tag, tc.Count, model.SidebarFilter{
+								Kind: model.FilterByTag,
 								Tag:  tc.Tag,
 							})
 						}
@@ -230,7 +231,7 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 	})
 }
 
-func (a *AppController) renderSidebarRow(c *ui.Context, key, icon, title string, count int, filter core.SidebarFilter) {
+func (a *AppController) renderSidebarRow(c *ui.Context, key, icon, title string, count int, filter model.SidebarFilter) {
 	selected := a.view.SidebarFilter == filter
 	bg := ui.Transparent
 	textC := ColorTextSecondary
@@ -262,8 +263,8 @@ func (a *AppController) renderSidebarRow(c *ui.Context, key, icon, title string,
 }
 
 // renderSidebarPlatformRow 渲染「收藏夹」下方缩进的动态平台子项（只展示库里已有数据的平台）。
-func (a *AppController) renderSidebarPlatformRow(c *ui.Context, pc core.PlatformCount) {
-	filter := core.SidebarFilter{Kind: core.FilterCollections, Platform: pc.Platform}
+func (a *AppController) renderSidebarPlatformRow(c *ui.Context, pc model.PlatformCount) {
+	filter := model.SidebarFilter{Kind: model.FilterCollections, Platform: pc.Platform}
 	selected := a.view.SidebarFilter == filter
 	bg := ui.Transparent
 	textC := ColorTextSecondary
@@ -404,22 +405,22 @@ func (a *AppController) renderToolbarIconBtn(c *ui.Context, key, label string, a
 
 func (a *AppController) currentViewTitle() string {
 	switch a.view.SidebarFilter.Kind {
-	case core.FilterMaterials:
+	case model.FilterMaterials:
 		return "素材库"
-	case core.FilterCollections:
+	case model.FilterCollections:
 		if p := strings.TrimSpace(a.view.SidebarFilter.Platform); p != "" {
-			if spec, ok := core.PlatformInfo(p); ok && spec.DisplayName != "" {
+			if spec, ok := model.PlatformInfo(p); ok && spec.DisplayName != "" {
 				return "收藏夹 · " + spec.DisplayName
 			}
 		}
 		return "收藏夹"
-	case core.FilterAll:
+	case model.FilterAll:
 		return "素材库"
-	case core.FilterUntagged:
+	case model.FilterUntagged:
 		return "未打标"
-	case core.FilterByKind:
+	case model.FilterByKind:
 		return a.view.SidebarFilter.AssetKind.DisplayName()
-	case core.FilterByTag:
+	case model.FilterByTag:
 		return "#" + a.view.SidebarFilter.Tag
 	default:
 		return "素材库"
@@ -439,7 +440,7 @@ const (
 
 // masonryPlacement 描述单张组卡在绝对定位画廊中的精确矩形位置与高度。
 type masonryPlacement struct {
-	Group    core.ItemGroup
+	Group    model.ItemGroup
 	X        float32
 	Y        float32
 	W        float32
@@ -491,7 +492,7 @@ func planMasonryColumns(availW float32, prevCols int) (cols int, colW float32) {
 }
 
 // layoutMasonry 贪心把每张组卡放入当前累计高度最短的列，产出精确坐标、尺寸与画廊总高。
-func layoutMasonry(groups []core.ItemGroup, cols int, colW float32) ([]masonryPlacement, float32) {
+func layoutMasonry(groups []model.ItemGroup, cols int, colW float32) ([]masonryPlacement, float32) {
 	if len(groups) == 0 {
 		return nil, 0
 	}
@@ -508,7 +509,7 @@ func layoutMasonry(groups []core.ItemGroup, cols int, colW float32) ([]masonryPl
 			}
 		}
 		var ar float32
-		if core.IsXPostGroup(g) && g.Cover.Kind != core.AssetKindImage {
+		if model.IsXPostGroup(g) && g.Cover.Kind != model.AssetKindImage {
 			ar = 1.32 // 无图 X 帖子统一 4:3 黄金比例封面
 		} else {
 			ar = float32(min(max(g.Cover.AspectRatio, 0.72), 1.50))
@@ -591,12 +592,12 @@ func (a *AppController) renderMasonryGrid(c *ui.Context) {
 	})
 }
 
-func (a *AppController) renderMasonryCard(c *ui.Context, group core.ItemGroup, cardW, previewH float32) {
+func (a *AppController) renderMasonryCard(c *ui.Context, group model.ItemGroup, cardW, previewH float32) {
 	item := group.Cover
 	isSel := groupContainsItem(group, a.view.SelectedItemID)
 	tags := groupTags(group)
-	isXPost := core.IsXPostGroup(group)
-	cardTitle := core.DisplayTitleForGroup(group)
+	isXPost := model.IsXPostGroup(group)
+	cardTitle := model.DisplayTitleForGroup(group)
 	cardTypeLabel := item.Kind.ShortLabel()
 	if isXPost {
 		cardTypeLabel = "X 帖子"
@@ -711,8 +712,8 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group core.ItemGroup, c
 
 func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 	hasSearch := strings.TrimSpace(a.view.SearchQuery) != ""
-	isCollectionsView := a.view.SidebarFilter.Kind == core.FilterCollections
-	isFilteredEmpty := a.view.TotalCount(a.store) > 0 && (hasSearch || a.view.SidebarFilter.Kind != core.FilterMaterials)
+	isCollectionsView := a.view.SidebarFilter.Kind == model.FilterCollections
+	isFilteredEmpty := a.view.TotalCount(a.store) > 0 && (hasSearch || a.view.SidebarFilter.Kind != model.FilterMaterials)
 
 	ui.Column(c).Fill().Center().Gap(12).Padding(32).Children(func() {
 		switch {
@@ -735,7 +736,7 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 					Background(ColorInputBg).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 				if btn.Clicked() {
 					a.view.SearchQuery = ""
-					a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
+					a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
 				}
 				btn.Children(func() {
 					ui.Text(c, "清空筛选").FontSize(fs(12)).Bold().TextColor(ColorTextPrimary).NoWrap()
@@ -745,7 +746,7 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 		case isCollectionsView:
 			title := "收藏夹里还没有帖子"
 			if p := strings.TrimSpace(a.view.SidebarFilter.Platform); p != "" {
-				if spec, ok := core.PlatformInfo(p); ok && spec.DisplayName != "" {
+				if spec, ok := model.PlatformInfo(p); ok && spec.DisplayName != "" {
 					title = fmt.Sprintf("「%s」下还没有收藏帖子", spec.DisplayName)
 				}
 			}
@@ -766,7 +767,7 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 					Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 				if backMat.Clicked() {
 					a.view.SearchQuery = ""
-					a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
+					a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
 				}
 				backMat.Children(func() {
 					ui.Text(c, "回到素材库").FontSize(fs(12)).TextColor(ColorTextPrimary).NoWrap()
@@ -780,7 +781,7 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 				Background(ColorInputBg).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 			if btn.Clicked() {
 				a.view.SearchQuery = ""
-				a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
+				a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
 			}
 			btn.Children(func() {
 				ui.Text(c, "清空筛选").FontSize(fs(12)).Bold().TextColor(ColorTextPrimary)
@@ -886,25 +887,48 @@ func (a *AppController) renderDisconnectedFallback(c *ui.Context) {
 
 func (a *AppController) renderBannerToast(c *ui.Context) {
 	ui.Box(c).Absolute().Bottom(14).Left(16).Right(16).AlignItems(ui.Center).Children(func() {
-		ui.Row(c.Key("toast-pill")).MaxWidthPercent(100).Padding(8, 14).Gap(10).AlignItems(ui.Center).
-			Radius(18).Background(ColorToastBg).Children(func() {
-			ui.Text(c, a.view.MainBannerToast).FontSize(fs(12)).TextColor(ColorNotchWhite).Shrink(1).MinWidth(0)
-			if a.view.CanUndoFromBanner(a.store) {
-				undo := ui.Box(c.Key("toast-undo")).Shrink(0).Cursor(ui.CursorPointer)
-				if undo.Clicked() {
-					a.undoDeleteAndRefresh()
-				}
-				undo.Children(func() {
-					ui.Text(c, "撤回").FontSize(fs(12)).Bold().TextColor(ColorNotchAccent).NoWrap()
+		ui.Column(c).MaxWidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+			if a.view.IngestBusy {
+				ui.Row(c.Key("ingest-busy-pill")).MaxWidthPercent(100).Padding(8, 14).Gap(10).AlignItems(ui.Center).
+					Radius(18).Background(ColorToastBg).Children(func() {
+					ui.Box(c).Size(7, 7).Radius(3.5).Shrink(0).Background(ColorNotchAccent)
+					ui.Text(c, "收纳中...").FontSize(fs(12)).TextColor(ColorNotchWhite).NoWrap()
+					if !a.view.IngestCancelRequested {
+						cancel := ui.Box(c.Key("ingest-busy-cancel")).Padding(2, 8).Radius(10).Shrink(0).
+							Background(ColorNotchWhite.Alpha(0.14)).Cursor(ui.CursorPointer)
+						if cancel.Clicked() {
+							a.cancelActiveIngests()
+						}
+						cancel.Children(func() {
+							ui.Text(c, "取消").FontSize(fs(11.5)).Bold().TextColor(ColorNotchAccent).NoWrap()
+						})
+					} else {
+						ui.Text(c, "正在取消...").FontSize(fs(11.5)).TextColor(ColorNotchMuted).Shrink(0).NoWrap()
+					}
 				})
 			}
-			dismiss := ui.Box(c.Key("toast-x")).Shrink(0).Cursor(ui.CursorPointer)
-			if dismiss.Clicked() {
-				a.dismissBanner()
+			if a.view.MainBannerToast != "" {
+				ui.Row(c.Key("toast-pill")).MaxWidthPercent(100).Padding(8, 14).Gap(10).AlignItems(ui.Center).
+					Radius(18).Background(ColorToastBg).Children(func() {
+					ui.Text(c, a.view.MainBannerToast).FontSize(fs(12)).TextColor(ColorNotchWhite).Shrink(1).MinWidth(0)
+					if a.view.CanUndoFromBanner(a.store) {
+						undo := ui.Box(c.Key("toast-undo")).Shrink(0).Cursor(ui.CursorPointer)
+						if undo.Clicked() {
+							a.undoDeleteAndRefresh()
+						}
+						undo.Children(func() {
+							ui.Text(c, "撤回").FontSize(fs(12)).Bold().TextColor(ColorNotchAccent).NoWrap()
+						})
+					}
+					dismiss := ui.Box(c.Key("toast-x")).Shrink(0).Cursor(ui.CursorPointer)
+					if dismiss.Clicked() {
+						a.dismissBanner()
+					}
+					dismiss.Children(func() {
+						ui.Text(c, "✕").FontSize(fs(10.5)).TextColor(ColorNotchWhite.Alpha(0.65)).NoWrap()
+					})
+				})
 			}
-			dismiss.Children(func() {
-				ui.Text(c, "✕").FontSize(fs(10.5)).TextColor(ColorNotchWhite.Alpha(0.65)).NoWrap()
-			})
 		})
 	})
 }
@@ -950,8 +974,8 @@ func (a *AppController) renderInspector(c *ui.Context) {
 			// 真实宽高比优先级：位图真实尺寸 > 像素宽高 > 记录的 AspectRatio；无图 X 帖子改为紧凑头卡，不占用假图大框。
 			// 非图片且非 X 帖子（普通文件/链接/代码截图等类型图标）保持旧有固定 152pt，避免自适应比例回退默认值把布局撑高。
 			activeBmp := resolveArtworkBitmap(a.bitmaps, activeMember)
-			noImagePost := core.IsXPostGroup(*group) && activeMember.Kind != core.AssetKindImage && activeBmp == nil
-			hasImagePreview := activeBmp != nil || activeMember.Kind == core.AssetKindImage
+			noImagePost := model.IsXPostGroup(*group) && activeMember.Kind != model.AssetKindImage && activeBmp == nil
+			hasImagePreview := activeBmp != nil || activeMember.Kind == model.AssetKindImage
 			previewH := float32(152)
 			if hasImagePreview {
 				previewAR := float32(0)
@@ -974,7 +998,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 					ui.Column(c).FillWidth().Padding(14).Gap(13).Children(func() {
 						// 预览区：无图 X 帖子改为紧凑「帖子来源头卡」，不占用假图大框；其余图片自适应真实宽高比完整无裁切
 						if noImagePost {
-							post := core.ParseGroupPost(*group)
+							post := model.ParseGroupPost(*group)
 							handleLabel := "x.com"
 							if h := strings.TrimSpace(post.AuthorHandle); h != "" {
 								handleLabel = "@" + h
@@ -1096,15 +1120,15 @@ func (a *AppController) renderInspector(c *ui.Context) {
 						aiSumTop := groupAISummary(*group) != "" || func() bool {
 							st, _, _ := groupAIStatusInfo(*group)
 							return st != ""
-						}() || core.IsCollectionGroup(*group)
+						}() || model.IsCollectionGroup(*group)
 						if aiSumTop {
 							a.renderInspectorAISummaryCard(c, *group)
 						}
 						a.renderInspectorAIRuleOutputsCard(c, *group)
 
 						// 帖子内容（X 帖子专属，已拍板 N1）/ 备注（非 X 帖子，多图组同步写入全组成员）
-						if core.IsXPostGroup(*group) {
-							post := core.ParseGroupPost(*group)
+						if model.IsXPostGroup(*group) {
+							post := model.ParseGroupPost(*group)
 							ui.Column(c).FillWidth().Gap(4).Children(func() {
 								ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 									ui.Text(c, "帖子内容").FontSize(fs(11)).Bold().TextColor(ColorTextMuted).Grow(1)
@@ -1137,7 +1161,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 									}
 								} else {
 									a.inspNoteFocused = false
-									userNote := core.ExtractGroupUserNote(*group)
+									userNote := model.ExtractGroupUserNote(*group)
 									ui.Column(c).FillWidth().Padding(12).Gap(8).Radius(9).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
 										authorName := strings.TrimSpace(post.AuthorName)
 										handleLabel := "x.com"
@@ -1289,7 +1313,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 								if isMulti {
 									allImages := true
 									for _, m := range group.Members {
-										if m.Kind != core.AssetKindImage {
+										if m.Kind != model.AssetKindImage {
 											allImages = false
 											break
 										}
@@ -1383,7 +1407,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 	})
 }
 
-func pendingMatchesGroup(pending *core.PendingInPlaceDelete, group core.ItemGroup) bool {
+func pendingMatchesGroup(pending *core.PendingInPlaceDelete, group model.ItemGroup) bool {
 	if pending == nil {
 		return false
 	}
@@ -1393,10 +1417,10 @@ func pendingMatchesGroup(pending *core.PendingInPlaceDelete, group core.ItemGrou
 	return slices.Contains(pending.MemberIDs, group.Cover.ID)
 }
 
-func (a *AppController) renderInspectorImageTextSection(c *ui.Context, group core.ItemGroup) {
+func (a *AppController) renderInspectorImageTextSection(c *ui.Context, group model.ItemGroup) {
 	if len(group.Members) <= 1 {
 		item := group.Cover
-		if item.Kind != core.AssetKindImage {
+		if item.Kind != model.AssetKindImage {
 			return
 		}
 		ui.Column(c).FillWidth().Gap(5).Children(func() {
@@ -1407,23 +1431,23 @@ func (a *AppController) renderInspectorImageTextSection(c *ui.Context, group cor
 				}
 			})
 			switch item.OCR.Kind {
-			case core.OCRStatusPending:
+			case model.OCRStatusPending:
 				ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
 					ui.Text(c, "等待识别图中文字…").FontSize(fs(11.5)).Wrap().TextColor(ColorTextMuted)
 				})
-			case core.OCRStatusReady:
+			case model.OCRStatusReady:
 				ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
 					ui.Text(c, item.OCR.Text).FontSize(fs(11.5)).LineHeight(1.4).Wrap().Selectable().TextColor(ColorTextSecondary)
 				})
-			case core.OCRStatusProcessing:
+			case model.OCRStatusProcessing:
 				ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
 					ui.Text(c, "正在识别图中文字…").FontSize(fs(11.5)).Wrap().TextColor(ColorTextMuted)
 				})
-			case core.OCRStatusNoText:
+			case model.OCRStatusNoText:
 				ui.Box(c).FillWidth().Padding(9).Radius(8).Background(ColorWhite.Alpha(0.75)).Children(func() {
 					ui.Text(c, "图中未检测到文字").FontSize(fs(11.5)).Wrap().TextColor(ColorTextMuted)
 				})
-			case core.OCRStatusFailed:
+			case model.OCRStatusFailed:
 				ui.Column(c).FillWidth().Padding(9).Gap(6).Radius(8).Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
 					errMsg := strings.TrimSpace(item.OCR.Error)
 					if errMsg == "" {
@@ -1451,7 +1475,7 @@ func (a *AppController) renderInspectorImageTextSection(c *ui.Context, group cor
 	// 多图组：汇总全部图片成员的识字结果与失败项
 	type imgEntry struct {
 		num    int
-		member core.AssetItem
+		member model.AssetItem
 	}
 	var imgEntries []imgEntry
 	var combinedParts []string
@@ -1459,7 +1483,7 @@ func (a *AppController) renderInspectorImageTextSection(c *ui.Context, group cor
 	hasPending := false
 	hasFailed := false
 	for _, m := range group.Members {
-		if m.Kind != core.AssetKindImage {
+		if m.Kind != model.AssetKindImage {
 			continue
 		}
 		num := len(imgEntries) + 1
@@ -1468,11 +1492,11 @@ func (a *AppController) renderInspectorImageTextSection(c *ui.Context, group cor
 			combinedParts = append(combinedParts, fmt.Sprintf("图 %d\n%s", num, txt))
 		}
 		switch m.OCR.Kind {
-		case core.OCRStatusProcessing:
+		case model.OCRStatusProcessing:
 			hasProcessing = true
-		case core.OCRStatusPending:
+		case model.OCRStatusPending:
 			hasPending = true
-		case core.OCRStatusFailed:
+		case model.OCRStatusFailed:
 			hasFailed = true
 		}
 	}
@@ -1520,7 +1544,7 @@ func (a *AppController) renderInspectorImageTextSection(c *ui.Context, group cor
 					ui.Text(c, fmt.Sprintf("图 %d", entry.num)).FontSize(fs(10.5)).Bold().TextColor(ColorTextMuted)
 					ui.Text(c, txt).FontSize(fs(11.5)).LineHeight(1.4).Wrap().Selectable().TextColor(ColorTextSecondary)
 				})
-			} else if entry.member.OCR.Kind == core.OCRStatusFailed {
+			} else if entry.member.OCR.Kind == model.OCRStatusFailed {
 				ui.Column(c.Key(fmt.Sprintf("insp-ocr-fail-%s", entry.member.ID))).FillWidth().Padding(9).Gap(6).Radius(8).
 					Background(ColorDangerBg).Border(1, ColorDangerBorder).Children(func() {
 					errMsg := strings.TrimSpace(entry.member.OCR.Error)
@@ -1585,7 +1609,7 @@ func (a *AppController) renderBridgePairingCard(c *ui.Context) {
 
 // renderInspectorAISummaryCard 在右侧检查器展示「AI 概要」：
 // 仅保留紧凑图标按钮（悬停显示精简功能提示），无冗余引导文案；有概要或失败信息时直接呈现正文。
-func (a *AppController) renderInspectorAISummaryCard(c *ui.Context, group core.ItemGroup) {
+func (a *AppController) renderInspectorAISummaryCard(c *ui.Context, group model.ItemGroup) {
 	cover := group.Cover
 	aiSummary := groupAISummary(group)
 	aiStatus, _, aiErr := groupAIStatusInfo(group)
@@ -1633,7 +1657,7 @@ func (a *AppController) renderInspectorAISummaryCard(c *ui.Context, group core.I
 }
 
 // renderInspectorAIRuleOutputsCard 在右侧检查器展示组卡中由自定义 AI 规则写回的持久化产出。
-func (a *AppController) renderInspectorAIRuleOutputsCard(c *ui.Context, group core.ItemGroup) {
+func (a *AppController) renderInspectorAIRuleOutputsCard(c *ui.Context, group model.ItemGroup) {
 	outputs := groupAIOutputs(group)
 	if len(outputs) == 0 {
 		return
@@ -1707,7 +1731,7 @@ func renderMetaRow(c *ui.Context, label, value string) {
 
 // MARK: - Quick Look 悬浮大图覆层 & 快捷记文字弹窗
 
-func (a *AppController) renderQuickLookOverlay(c *ui.Context, group core.ItemGroup) {
+func (a *AppController) renderQuickLookOverlay(c *ui.Context, group model.ItemGroup) {
 	if len(group.Members) == 0 {
 		return
 	}
@@ -1727,7 +1751,7 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, group core.ItemGro
 
 	groups := a.view.FilteredGroups(a.store)
 	if len(groups) == 0 {
-		groups = core.GroupItems(a.view.Items(a.store))
+		groups = model.GroupItems(a.view.Items(a.store))
 	}
 	curGroupIdx := -1
 	for i, g := range groups {
@@ -1798,7 +1822,7 @@ func (a *AppController) renderQuickLookOverlay(c *ui.Context, group core.ItemGro
 		modal.Children(func() {
 			// 顶栏
 			ui.Row(c).FillWidth().Padding(12, 18).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, core.DisplayTitleForGroup(group)).FontSize(fs(14)).Bold().TextColor(ColorNotchWhite).Grow(1).NoWrap()
+				ui.Text(c, model.DisplayTitleForGroup(group)).FontSize(fs(14)).Bold().TextColor(ColorNotchWhite).Grow(1).NoWrap()
 				if len(group.Members) > 1 {
 					ui.Box(c).Padding(3, 8).Radius(10).Background(ColorNotchWhite.Alpha(0.14)).Shrink(0).Children(func() {
 						ui.Text(c, fmt.Sprintf("%d/%d", a.qlGroupMemberIdx+1, len(group.Members))).

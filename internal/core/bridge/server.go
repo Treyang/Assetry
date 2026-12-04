@@ -71,6 +71,8 @@ type Server struct {
 	starting    bool
 
 	stopCh      chan struct{}
+	stopCtx     context.Context
+	stopCancel  context.CancelFunc
 	stopOnce    sync.Once
 	pendingPair atomic.Int32
 }
@@ -106,6 +108,7 @@ func New(opts Options) (*Server, error) {
 		stopCh:      make(chan struct{}),
 		dynamicPort: dynamicPort,
 	}
+	server.stopCtx, server.stopCancel = context.WithCancel(context.Background())
 	switch {
 	case opts.Port > 0:
 		server.port = opts.Port
@@ -263,7 +266,12 @@ func listenDynamicPort(rangeStart, rangeEnd int) (net.Listener, int, error) {
 
 // Stop 关闭服务：先拒绝所有等待中的配对，再优雅关闭 HTTP 连接，最后清理运行时端口文件（仅当归属本进程）。
 func (s *Server) Stop() {
-	s.stopOnce.Do(func() { close(s.stopCh) })
+	s.stopOnce.Do(func() {
+		close(s.stopCh)
+		if s.stopCancel != nil {
+			s.stopCancel()
+		}
+	})
 	s.mu.Lock()
 	server := s.httpServer
 	s.httpServer = nil
@@ -497,15 +505,36 @@ type outcome[T any] struct {
 	err   error
 }
 
-// callBackend 把业务调用投递到主线程并等待结果，超时语义见 callBackendWithin。
+// callBackend 把业务调用投递到主线程并等待结果，超时语义见 callBackendContext。
 func callBackend[T any](s *Server, fn func(call *Call) (T, error)) (T, error) {
-	return callBackendWithin[T](s, s.opts.CallTimeout, fn)
+	return callBackendContext[T](s, nil, s.opts.CallTimeout, fn)
 }
 
-// callBackendWithin 在 timeout 内等待主线程执行 fn（fn 内部负责把闭包投递到主线程并调用 Call.Guard）：
-//   - 到点闭包还没开始执行：置取消标记后返回 500 main_thread_timeout，保证没写库、可以重试；
-//   - 闭包已经开始执行：等它跑完返回真实结果，绝不中途报失败，避免「已写库却报失败」。
-func callBackendWithin[T any](s *Server, timeout time.Duration, fn func(call *Call) (T, error)) (T, error) {
+// callBackendContext 在 timeout 内等待主线程执行 fn（fn 内部负责把闭包投递到主线程并调用 Call.Guard），
+// 同时监听请求上下文（浏览器扩展断开）与服务停止：
+//   - 到点闭包还没开始执行：置取消标记后返回 500；写盘阶段返回 storage_write_timeout，否则 main_thread_timeout；
+//   - 闭包已经开始执行：等它跑完返回真实结果，绝不中途报失败，避免「已写库却报失败」；
+//   - 服务停止：返回 500 bridge_stopped；扩展断开：立即取消尚未开始的工作并停止等待。
+func callBackendContext[T any](s *Server, ctx context.Context, timeout time.Duration, fn func(call *Call) (T, error)) (T, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var zero T
+	if err := ctx.Err(); err != nil {
+		return zero, Errorf(http.StatusInternalServerError, "request_canceled", "浏览器扩展连接已断开，本次未写入，可重试")
+	}
+	// 请求上下文可能带更早的截止时间：等待不能越过扩展侧断开的时刻
+	if deadline, ok := ctx.Deadline(); ok {
+		if remaining := time.Until(deadline); remaining < timeout {
+			timeout = remaining
+		}
+	}
+	if s.stopCtx != nil && s.stopCtx.Err() != nil {
+		return zero, Errorf(http.StatusInternalServerError, "bridge_stopped", "本地桥接服务正在退出，本次未写入，可重试")
+	}
+	if timeout <= 0 {
+		return zero, Errorf(http.StatusInternalServerError, "main_thread_timeout", "主线程处理超时（%s），本次未写入，可重试", timeout)
+	}
 	call := NewCall()
 	ch := make(chan outcome[T], 1)
 	go func() {
@@ -523,15 +552,22 @@ func callBackendWithin[T any](s *Server, timeout time.Duration, fn func(call *Ca
 			result := <-ch
 			return result.value, result.err
 		}
-		var zero T
+		if call.Phase() == PhaseStorage {
+			return zero, Errorf(http.StatusInternalServerError, "storage_write_timeout", "写入磁盘超时，本次未入库，可重试")
+		}
 		return zero, Errorf(http.StatusInternalServerError, "main_thread_timeout", "主线程处理超时（%s），本次未写入，可重试", timeout)
 	case <-s.stopCh:
 		if !call.Cancel() {
 			result := <-ch
 			return result.value, result.err
 		}
-		var zero T
 		return zero, Errorf(http.StatusInternalServerError, "bridge_stopped", "本地桥接服务正在退出，本次未写入，可重试")
+	case <-ctx.Done():
+		// 客户端断开：尚未开始的工作立即取消；已开始的闭包无法撤销，但不再占用等待方
+		if call.Cancel() {
+			return zero, Errorf(http.StatusInternalServerError, "request_canceled", "浏览器扩展连接已断开，本次未写入，可重试")
+		}
+		return zero, ctx.Err()
 	}
 }
 

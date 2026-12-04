@@ -1,6 +1,8 @@
 package core
 
 import (
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -77,14 +79,14 @@ func TestS2MultiFormatManagedIngest(t *testing.T) {
 	type sample struct {
 		name string
 		data []byte
-		kind AssetKind
+		kind model.AssetKind
 	}
 	samples := []sample{
-		{"studio-track.mp3", []byte("\xFF\xFB\x90\x44 假音频字节 fake-mp3-payload"), AssetKindAudio},
-		{"screen-clip.mp4", []byte("\x00\x00\x00\x18ftypmp42 假视频字节 fake-mp4-payload"), AssetKindVideo},
-		{"wal_pool.go", []byte("package pool\n\n// 资产入库池\nfunc Warm() {}\n"), AssetKindCode},
-		{"dashboard.html", []byte("<html><head><style>.a{color:red}</style></head><body><h1>资产 管家</h1></body></html>"), AssetKindWeb},
-		{"snapshot.zip", []byte("PK\x03\x04 假压缩包字节 fake-zip-payload"), AssetKindArchive},
+		{"studio-track.mp3", []byte("\xFF\xFB\x90\x44 假音频字节 fake-mp3-payload"), model.AssetKindAudio},
+		{"screen-clip.mp4", []byte("\x00\x00\x00\x18ftypmp42 假视频字节 fake-mp4-payload"), model.AssetKindVideo},
+		{"wal_pool.go", []byte("package pool\n\n// 资产入库池\nfunc Warm() {}\n"), model.AssetKindCode},
+		{"dashboard.html", []byte("<html><head><style>.a{color:red}</style></head><body><h1>资产 管家</h1></body></html>"), model.AssetKindWeb},
+		{"snapshot.zip", []byte("PK\x03\x04 假压缩包字节 fake-zip-payload"), model.AssetKindArchive},
 	}
 
 	for _, s := range samples {
@@ -168,11 +170,11 @@ func TestS2ManagedIngestClonesOnSameVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(dir, "clone-dst.bin")
-	strategy, err := cloneOrCopyFile(src, dst)
+	strategy, err := libfs.CloneOrCopyFile(src, dst)
 	if err != nil {
 		t.Fatalf("克隆复制失败: %v", err)
 	}
-	if strategy != copyStrategyClone {
+	if strategy != libfs.CopyStrategyClone {
 		t.Fatalf("同 APFS 卷应走 clonefile: got %q", strategy)
 	}
 	got, err := os.ReadFile(dst)
@@ -197,7 +199,7 @@ func TestS2ManagedIngestClonesOnSameVolume(t *testing.T) {
 	if len(created) != 1 {
 		t.Fatalf("克隆源入库失败: %+v", created)
 	}
-	if store.lastManagedCopyStrategy != copyStrategyClone {
+	if store.lastManagedCopyStrategy != libfs.CopyStrategyClone {
 		t.Fatalf("managed 收容未走 clonefile: got %q", store.lastManagedCopyStrategy)
 	}
 }
@@ -270,7 +272,7 @@ func TestS2ManagedCollisionSuffixCaseInsensitive(t *testing.T) {
 	if third[0].RelativePath != "files/报表 (3).PDF" {
 		t.Fatalf("大小写变体也算冲突: %q", third[0].RelativePath)
 	}
-	for _, item := range []AssetItem{first[0], second[0], third[0]} {
+	for _, item := range []model.AssetItem{first[0], second[0], third[0]} {
 		abs := filepath.Join(store.CurrentLocation.RootPath, filepath.FromSlash(item.RelativePath))
 		if _, err := os.Stat(abs); err != nil {
 			t.Fatalf("冲突命名后的文件不存在: %s (%v)", abs, err)
@@ -302,7 +304,7 @@ func TestS2ClipboardBytesSameSecondKeepsBoth(t *testing.T) {
 	if second.RelativePath != "files/剪贴板-20261127-150405.128 (2).png" {
 		t.Fatalf("同毫秒第二份应加冲突后缀: %q", second.RelativePath)
 	}
-	for _, item := range []AssetItem{*first, *second} {
+	for _, item := range []model.AssetItem{*first, *second} {
 		abs := filepath.Join(store.CurrentLocation.RootPath, filepath.FromSlash(item.RelativePath))
 		got, err := os.ReadFile(abs)
 		if err != nil {
@@ -311,7 +313,7 @@ func TestS2ClipboardBytesSameSecondKeepsBoth(t *testing.T) {
 		if sha256OfBytes(got) != sha256OfBytes(pngBytes) {
 			t.Fatalf("剪贴板图片内容被改动: %s", abs)
 		}
-		if item.Kind != AssetKindImage || item.OCR.Kind != OCRStatusPending {
+		if item.Kind != model.AssetKindImage || item.OCR.Kind != model.OCRStatusPending {
 			t.Fatalf("剪贴板图片类型/OCR 状态错误: kind=%s ocr=%s", item.Kind, item.OCR.Kind)
 		}
 	}
@@ -407,7 +409,7 @@ func assertTmpDirEmpty(t *testing.T, store *LibraryStore) {
 }
 
 // findItemByTitle 按标题模糊查找条目（测试辅助）。
-func findItemByTitle(store *LibraryStore, titlePart string) *AssetItem {
+func findItemByTitle(store *LibraryStore, titlePart string) *model.AssetItem {
 	for _, item := range store.Items() {
 		if strings.Contains(item.Title, titlePart) {
 			cp := item
@@ -498,7 +500,7 @@ func TestRemoveResidualFoldsCleanupError(t *testing.T) {
 		t.Fatal(err)
 	}
 	cause := errors.New("原始失败")
-	err := removeResidual(residual, cause)
+	err := libfs.RemoveResidual(residual, cause)
 	if !errors.Is(err, cause) {
 		t.Fatalf("原始错误未保留: %v", err)
 	}

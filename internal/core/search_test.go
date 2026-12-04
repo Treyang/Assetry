@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/ocrhelper"
 	"context"
 	"fmt"
 	"os"
@@ -9,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"assetry/internal/core/identity"
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -39,14 +43,14 @@ func newSearchFixture(t *testing.T) *searchFixture {
 		}
 		return p
 	}
-	ingestOne := func(name, content string) AssetItem {
+	ingestOne := func(name, content string) model.AssetItem {
 		created := store.IngestFiles([]string{writeSource(name, content)}, false)
 		if len(created) != 1 {
 			t.Fatalf("入库 %s 失败: %+v", name, created)
 		}
 		return created[0]
 	}
-	ingestText := func(text string) AssetItem {
+	ingestText := func(text string) model.AssetItem {
 		item := store.IngestTextOrURL(text, false)
 		if item == nil {
 			t.Fatalf("收容文本片段失败: %q", text)
@@ -64,7 +68,7 @@ func newSearchFixture(t *testing.T) *searchFixture {
 	if image == nil {
 		t.Fatal("图片字节收容失败")
 	}
-	if err := store.SetItemOCR(image.ID, OCRStatus{Kind: OCRStatusReady, Text: "光谱仪读数 42.5", Attempts: 1}); err != nil {
+	if err := store.SetItemOCR(image.ID, model.OCRStatus{Kind: model.OCRStatusReady, Text: "光谱仪读数 42.5", Attempts: 1}); err != nil {
 		t.Fatalf("写入 OCR 正文失败: %v", err)
 	}
 	store.AddTag(image.ID, "交互细节")
@@ -85,11 +89,11 @@ func newSearchFixture(t *testing.T) *searchFixture {
 
 // searchIDs 用「全部」筛选跑一次显式查询，返回命中的条目 ID 列表（保持结果顺序）。
 func searchIDs(store *LibraryStore, query string) []string {
-	return idsOf(store.FilterItems(ItemQuery{Text: query, Filter: SidebarFilter{Kind: FilterAll}}))
+	return idsOf(store.FilterItems(model.ItemQuery{Text: query, Filter: model.SidebarFilter{Kind: model.FilterAll}}))
 }
 
 // idsOf 提取条目 ID 列表，保持原顺序。
-func idsOf(items []AssetItem) []string {
+func idsOf(items []model.AssetItem) []string {
 	ids := make([]string, 0, len(items))
 	for _, item := range items {
 		ids = append(ids, item.ID)
@@ -231,18 +235,18 @@ func TestS3BuildFTSMatchExpr(t *testing.T) {
 		{"   ", ""},
 	}
 	for _, c := range cases {
-		if got := buildFTSMatchExpr(c.kw); got != c.want {
-			t.Fatalf("buildFTSMatchExpr(%q) = %q want %q", c.kw, got, c.want)
+		if got := schema.BuildFTSMatchExpr(c.kw); got != c.want {
+			t.Fatalf("schema.BuildFTSMatchExpr(%q) = %q want %q", c.kw, got, c.want)
 		}
 	}
 
 	// 多关键词 AND 拼接
-	expr, ok := buildFTSMatchQuery([]string{"资产", "2026"})
+	expr, ok := schema.BuildFTSMatchQuery([]string{"资产", "2026"})
 	if !ok || expr != `"资 产" AND "2026"*` {
 		t.Fatalf("多关键词表达式错误: ok=%v expr=%q", ok, expr)
 	}
 	// 任一关键词无 token 时整句不命中（绝不放宽成剩余关键词）
-	if _, ok := buildFTSMatchQuery([]string{"资产", "***"}); ok {
+	if _, ok := schema.BuildFTSMatchQuery([]string{"资产", "***"}); ok {
 		t.Fatal("含纯符号关键词的查询不应被拼成有效表达式")
 	}
 }
@@ -282,23 +286,23 @@ func TestS3SearchCombinesSidebarAndUntagged(t *testing.T) {
 		t.Fatalf("无条件搜索应命中 3 条: got %d", got)
 	}
 
-	q.filter = SidebarFilter{Kind: FilterByKind, AssetKind: AssetKindImage}
+	q.filter = model.SidebarFilter{Kind: model.FilterByKind, AssetKind: model.AssetKindImage}
 	if got := idsOf(q.items(store)); len(got) != 1 || got[0] != image.ID {
 		t.Fatalf("按类型筛选错误: %v", got)
 	}
 
-	q.filter = SidebarFilter{Kind: FilterByTag, Tag: "筛选题"}
+	q.filter = model.SidebarFilter{Kind: model.FilterByTag, Tag: "筛选题"}
 	if got := idsOf(q.items(store)); len(got) != 1 || got[0] != image.ID {
 		t.Fatalf("按标签筛选错误: %v", got)
 	}
 
-	q.filter = SidebarFilter{Kind: FilterUntagged}
+	q.filter = model.SidebarFilter{Kind: model.FilterUntagged}
 	if got := idsOf(q.items(store)); len(got) != 2 || !containsTag([]string{got[0], got[1]}, note.ID) || !containsTag([]string{got[0], got[1]}, link.ID) {
 		t.Fatalf("未打标筛选错误: %v", got)
 	}
 
 	// 刘海：搜索词 + 未打标开关
-	q.filter = SidebarFilter{Kind: FilterAll}
+	q.filter = model.SidebarFilter{Kind: model.FilterAll}
 	q.notchText = "组合筛"
 	q.notchUntagged = true
 	notchIDs := make([]string, 0, 2)
@@ -352,7 +356,7 @@ func TestS3SearchReflectsWritesImmediately(t *testing.T) {
 	if fresh == nil {
 		t.Fatal("图片收容失败")
 	}
-	if err := store.SetItemOCR(fresh.ID, OCRStatus{Kind: OCRStatusReady, Text: "校准图谱", Attempts: 1}); err != nil {
+	if err := store.SetItemOCR(fresh.ID, model.OCRStatus{Kind: model.OCRStatusReady, Text: "校准图谱", Attempts: 1}); err != nil {
 		t.Fatalf("写入 OCR 失败: %v", err)
 	}
 	assertSearchIDs(t, store, "校准图谱", fresh.ID)
@@ -456,7 +460,7 @@ func TestS3FTSDegradesToLikeForSingleChar(t *testing.T) {
 	if image == nil {
 		t.Fatal("图片收容失败")
 	}
-	if err := store.SetItemOCR(image.ID, OCRStatus{Kind: OCRStatusReady, Text: "镭射测距 3.2m", Attempts: 1}); err != nil {
+	if err := store.SetItemOCR(image.ID, model.OCRStatus{Kind: model.OCRStatusReady, Text: "镭射测距 3.2m", Attempts: 1}); err != nil {
 		t.Fatalf("写入 OCR 失败: %v", err)
 	}
 
@@ -509,10 +513,10 @@ func TestS3FTSDegradesToLikeForSingleChar(t *testing.T) {
 
 // TestS3EscapeLikePattern 验证 LIKE 兜底通配符转义（% 与 _ 只当普通字符）。
 func TestS3EscapeLikePattern(t *testing.T) {
-	if got := escapeLikePattern(`100%_x\`); got != `100\%\_x\\` {
+	if got := schema.EscapeLikePattern(`100%_x\`); got != `100\%\_x\\` {
 		t.Fatalf("LIKE 模式转义错误: %q", got)
 	}
-	if got := escapeLikePattern("资产"); got != "资产" {
+	if got := schema.EscapeLikePattern("资产"); got != "资产" {
 		t.Fatalf("普通中文不应被改动: %q", got)
 	}
 }
@@ -531,7 +535,7 @@ func TestS3EmptyKeywordsLoadAllItemsWithRealLocation(t *testing.T) {
 	if len(items) != len(f.store.Items()) {
 		t.Fatalf("空关键词应返回全部条目: got %d want %d", len(items), len(f.store.Items()))
 	}
-	byID := make(map[string]AssetItem, len(items))
+	byID := make(map[string]model.AssetItem, len(items))
 	for _, item := range items {
 		byID[item.ID] = item
 	}
@@ -585,25 +589,25 @@ func seedSearchBenchItems(tb testing.TB, store *LibraryStore, n int) {
 				title = fmt.Sprintf("资产样本 第%d号", i)
 			}
 			note := fmt.Sprintf("合成检索语料 编号 %d 用于两字查询基准", i)
-			item := AssetItem{
-				Kind:      AssetKindNote,
+			item := model.AssetItem{
+				Kind:      model.AssetKindNote,
 				Title:     title,
 				Note:      note,
 				CreatedAt: base.Add(time.Duration(i) * time.Second),
 				UpdatedAt: base.Add(time.Duration(i) * time.Second),
-				OCR:       OCRStatus{Kind: OCRStatusNotApplicable},
+				OCR:       model.OCRStatus{Kind: model.OCRStatusNotApplicable},
 			}
 			stmt := sqlite.Statement{
-				SQL: "INSERT INTO items (kind, name, note, body, created_at, updated_at, ocr_status, thumb_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+				SQL: "INSERT INTO items (kind, name, note, body, created_at, updated_at, ocr_status, thumb_status, uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
 				Args: []any{
 					string(item.Kind), title, note, note,
 					item.CreatedAt.UnixMilli(), item.UpdatedAt.UnixMilli(),
-					string(item.OCR.Kind), "pending",
+					string(item.OCR.Kind), "pending", identity.NewULID(item.CreatedAt),
 				},
 			}
 			fts := sqlite.Statement{
 				SQL:  "INSERT INTO items_fts(rowid, body) VALUES ((SELECT MAX(id) FROM items), ?)",
-				Args: []any{buildItemFTSBody(item, note)},
+				Args: []any{schema.BuildItemFTSBody(item, note)},
 			}
 			stmts = append(stmts, stmt, fts)
 		}
@@ -658,15 +662,15 @@ func TestS3FailedOCRDiagnosticNotSearchable(t *testing.T) {
 		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	// 让图片两次失败进入 failed，错误信息含「timeout」「超时」
-	store.SetOCRClient(&stubOCRClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
-		return OCRHelperResult{Status: "error", Code: OCRCodeTimeout, Error: "识别超时 timeout"}, nil
+	store.SetOCRClient(&stubOCRClient{runFn: func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
+		return ocrhelper.OCRHelperResult{Status: "error", Code: ocrhelper.OCRCodeTimeout, Error: "识别超时 timeout"}, nil
 	}})
 	for i := 0; i < 2; i++ {
 		if _, ok := runS4OCRWorkerOnce(t, store); !ok {
 			t.Fatalf("第 %d 次领取失败", i+1)
 		}
 	}
-	if got := s4FindItem(t, store, item.ID); got.OCR.Kind != OCRStatusFailed {
+	if got := s4FindItem(t, store, item.ID); got.OCR.Kind != model.OCRStatusFailed {
 		t.Fatalf("两次失败应进入 failed: got %s", got.OCR.Kind)
 	}
 	// 搜诊断词不应命中这张图（文件名/备注里都没有）

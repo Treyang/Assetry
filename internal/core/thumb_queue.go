@@ -1,6 +1,9 @@
 package core
 
 import (
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
+	"assetry/internal/core/ocrhelper"
 	"bytes"
 	"context"
 	"errors"
@@ -48,18 +51,18 @@ const posterThumbMaxBytes = 20 << 20
 // thumbApplicable 判断条目是否在缩略图适用范围内：
 //   - 普通文件条目：非 link/note 且 rel_path 非空（managed 与 in_place 都适用）；
 //   - 链接条目：只有带 non-empty poster_url 的视频帖 / 动图帖适用（轻封面图）。
-func thumbApplicable(item AssetItem) bool {
-	if item.Kind == AssetKindLink {
+func thumbApplicable(item model.AssetItem) bool {
+	if item.Kind == model.AssetKindLink {
 		return strings.TrimSpace(item.ExternalPosterURL) != ""
 	}
-	if item.Kind == AssetKindNote {
+	if item.Kind == model.AssetKindNote {
 		return false
 	}
 	return strings.TrimSpace(item.RelativePath) != ""
 }
 
 // thumbItemAbsolutePath 返回条目原文件的绝对路径：优先内存里的本地路径，否则按库根拼相对路径。
-func (s *LibraryStore) thumbItemAbsolutePath(item AssetItem) string {
+func (s *LibraryStore) thumbItemAbsolutePath(item model.AssetItem) string {
 	if path := strings.TrimSpace(item.LocalFilePath); path != "" {
 		return path
 	}
@@ -70,18 +73,18 @@ func (s *LibraryStore) thumbItemAbsolutePath(item AssetItem) string {
 }
 
 // thumbStagingPath 返回 Helper 输出用的中转路径：<库>/.assetry/thumbs/<id>.jpg.tmp。
-func thumbStagingPath(loc LibraryLocation, id string) string {
+func thumbStagingPath(loc libfs.LibraryLocation, id string) string {
 	return filepath.Join(loc.ThumbsDirPath(), id+".jpg.tmp")
 }
 
 // thumbFinalPath 返回缩略图正式落位路径：<库>/.assetry/thumbs/<id>.jpg。
-func thumbFinalPath(loc LibraryLocation, id string) string {
+func thumbFinalPath(loc libfs.LibraryLocation, id string) string {
 	return filepath.Join(loc.ThumbsDirPath(), id+".jpg")
 }
 
 // thumbDisplayPath 返回条目应当展示的缩略图路径：只有 ready 且条目在适用范围内才给路径。
-func thumbDisplayPath(loc *LibraryLocation, item AssetItem, status OCRStatusKind) string {
-	if loc == nil || status != OCRStatusReady || !thumbApplicable(item) {
+func thumbDisplayPath(loc *libfs.LibraryLocation, item model.AssetItem, status model.OCRStatusKind) string {
+	if loc == nil || status != model.OCRStatusReady || !thumbApplicable(item) {
 		return ""
 	}
 	return thumbFinalPath(*loc, item.ID)
@@ -112,7 +115,7 @@ func (s *LibraryStore) NextThumbJob() (job ThumbJob, ok bool, err error) {
 WHERE deleted_at IS NULL AND thumb_status = ?
   AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '') OR kind = ?)
 ORDER BY created_at ASC, id ASC LIMIT 1`,
-			string(OCRStatusPending), string(AssetKindLink), string(AssetKindNote), string(AssetKindLink))
+			string(model.OCRStatusPending), string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink))
 		cancel()
 		if err != nil {
 			return ThumbJob{}, false, fmt.Errorf("查询待生成缩略图的条目失败: %w", err)
@@ -126,17 +129,17 @@ ORDER BY created_at ASC, id ASC LIMIT 1`,
 		}
 		id := dbItemID(dbID)
 
-		idx := slices.IndexFunc(s.baseItems, func(a AssetItem) bool { return a.ID == id })
+		idx := slices.IndexFunc(s.baseItems, func(a model.AssetItem) bool { return a.ID == id })
 		if idx < 0 {
 			return ThumbJob{}, false, fmt.Errorf("待生成缩略图条目 %s 不在当前内存列表中（数据库与内存不一致）", id)
 		}
 		claimed := s.baseItems[idx]
 
 		// 链接条目：只有视频帖轻封面图才会进队列；解析不出合法地址就校正为不适用并继续找下一条
-		if claimed.Kind == AssetKindLink {
+		if claimed.Kind == model.AssetKindLink {
 			posterURL := strings.TrimSpace(claimed.ExternalPosterURL)
-			if _, valid := parseHTTPURL(posterURL); !valid {
-				if err := s.setItemThumbStatus(id, OCRStatusNotApplicable); err != nil {
+			if _, valid := model.ParseHTTPURL(posterURL); !valid {
+				if err := s.setItemThumbStatus(id, model.OCRStatusNotApplicable); err != nil {
 					return ThumbJob{}, false, fmt.Errorf("校正链接条目 %s 的缩略图状态失败: %w", id, err)
 				}
 				continue
@@ -159,8 +162,8 @@ ORDER BY created_at ASC, id ASC LIMIT 1`,
 // 每次领取都分配一个全新的版本号：它同时充当「这次领取的令牌」，
 // 旧任务的结果回传时版本必然不等，不会被当成当前任务的结果。
 // 用严格单调递增的计数器而不是 updated_at 毫秒：同一毫秒内的多次内容变化用毫秒无法区分。
-func (s *LibraryStore) claimThumbJob(item AssetItem, loc LibraryLocation, job ThumbJob) (ThumbJob, bool, error) {
-	if err := s.setItemThumbStatus(item.ID, OCRStatusProcessing); err != nil {
+func (s *LibraryStore) claimThumbJob(item model.AssetItem, loc libfs.LibraryLocation, job ThumbJob) (ThumbJob, bool, error) {
+	if err := s.setItemThumbStatus(item.ID, model.OCRStatusProcessing); err != nil {
 		return ThumbJob{}, false, fmt.Errorf("标记条目 %s 为缩略图生成中失败: %w", item.ID, err)
 	}
 	revision := s.bumpItemRevision(item.ID)
@@ -176,7 +179,7 @@ func (s *LibraryStore) claimThumbJob(item AssetItem, loc LibraryLocation, job Th
 
 // CompleteThumb 把 worker 回传的缩略图结果写库（ready/failed），并处理自动重试 1 次。
 // 已删除或版本已变的条目结果被丢弃。只在主线程调用。
-func (s *LibraryStore) CompleteThumb(job ThumbJob, res OCRHelperResult, runErr error) error {
+func (s *LibraryStore) CompleteThumb(job ThumbJob, res ocrhelper.OCRHelperResult, runErr error) error {
 	if s.IsLibraryDisconnected {
 		return fmt.Errorf("库路径已失联，缩略图结果未写入")
 	}
@@ -190,7 +193,7 @@ func (s *LibraryStore) CompleteThumb(job ThumbJob, res OCRHelperResult, runErr e
 		return fmt.Errorf("缩略图结果缺少条目 id，无法回写")
 	}
 
-	idx := slices.IndexFunc(s.baseItems, func(a AssetItem) bool { return a.ID == job.ItemID })
+	idx := slices.IndexFunc(s.baseItems, func(a model.AssetItem) bool { return a.ID == job.ItemID })
 	if idx < 0 {
 		// 条目已删除（软删除或彻底移除）：结果没有可落的对象，直接丢弃；
 		// 软删除行若还留着 processing，顺手放回 pending，撤回后仍会重新生成。
@@ -207,7 +210,7 @@ func (s *LibraryStore) CompleteThumb(job ThumbJob, res OCRHelperResult, runErr e
 	}
 
 	// 状态已被重启恢复、手动重试等路径改写：这次结果属于过期快照
-	if item.ThumbStatus != OCRStatusProcessing {
+	if item.ThumbStatus != model.OCRStatusProcessing {
 		s.discardThumbStagingFile(job)
 		s.releaseThumbInflight(job)
 		return nil
@@ -228,7 +231,7 @@ func (s *LibraryStore) CompleteThumb(job ThumbJob, res OCRHelperResult, runErr e
 	}
 	s.clearThumbAttempts(job.ItemID)
 	s.releaseThumbInflight(job)
-	if err := s.setItemThumbStatus(job.ItemID, OCRStatusReady); err != nil {
+	if err := s.setItemThumbStatus(job.ItemID, model.OCRStatusReady); err != nil {
 		// 缩略图文件已落位但写数据库失败。此时绝不能把条目留在 processing：
 		// NextThumbJob 只领 pending，留在 processing 就永久卡死，没有任何自动/手动路径能救回来。
 		return s.rollbackThumbStatusToPending(job.ItemID, err)
@@ -239,7 +242,7 @@ func (s *LibraryStore) CompleteThumb(job ThumbJob, res OCRHelperResult, runErr e
 // thumbJobMatchesItem 判定回传结果是否仍对应条目当前事实（过期快照校验）：
 //   - 视频帖轻封面图（job.PosterURL 非空）：版本一致 + 封面地址未变 + 条目仍没有本地原文件；
 //   - 本地文件缩略图（job.PosterURL 为空）：版本一致 + 原文件路径未变。
-func (s *LibraryStore) thumbJobMatchesItem(job ThumbJob, item AssetItem) bool {
+func (s *LibraryStore) thumbJobMatchesItem(job ThumbJob, item model.AssetItem) bool {
 	if job.Revision != s.itemRevision(item.ID) {
 		return false
 	}
@@ -254,15 +257,15 @@ func (s *LibraryStore) thumbJobMatchesItem(job ThumbJob, item AssetItem) bool {
 // 注意：若数据库连接本身已不可用（连接已关/盘掉），pending 也写不进去，那是「数据库层面」不可救，
 // 不属于状态机漏洞；此时至少不吞错、并把内存状态校正为 pending，不把界面永久钉在生成中。
 func (s *LibraryStore) rollbackThumbStatusToPending(id string, readyErr error) error {
-	if pendingErr := s.setItemThumbStatus(id, OCRStatusPending); pendingErr == nil {
+	if pendingErr := s.setItemThumbStatus(id, model.OCRStatusPending); pendingErr == nil {
 		msg := fmt.Errorf("缩略图已落位但写入 ready 失败（已回退 pending 等待重试）: %w", readyErr)
-		s.notifyMain(NoticeError, msg.Error())
+		s.notifyMain(model.NoticeError, msg.Error())
 		return msg
 	}
 	// 数据库彻底不可用：内存状态必须与 pending 一致，否则界面会永远显示「生成中」
-	s.forceThumbStatusInMemory(id, OCRStatusPending)
+	s.forceThumbStatusInMemory(id, model.OCRStatusPending)
 	msg := fmt.Errorf("缩略图已落位但写入 ready 失败（%v），且回退 pending 也失败（数据库当前不可用，下次写库成功后由重启复位兜底）", readyErr)
-	s.notifyMain(NoticeError, msg.Error())
+	s.notifyMain(model.NoticeError, msg.Error())
 	return msg
 }
 
@@ -277,7 +280,7 @@ func (s *LibraryStore) RetryThumb(id string) error {
 	if s.db == nil {
 		return fmt.Errorf("数据库连接未建立，无法重试缩略图")
 	}
-	idx := slices.IndexFunc(s.baseItems, func(a AssetItem) bool { return a.ID == id })
+	idx := slices.IndexFunc(s.baseItems, func(a model.AssetItem) bool { return a.ID == id })
 	if idx < 0 {
 		return fmt.Errorf("找不到条目: %s", id)
 	}
@@ -285,15 +288,15 @@ func (s *LibraryStore) RetryThumb(id string) error {
 	if !thumbApplicable(item) {
 		return fmt.Errorf("「%s」不在缩略图生成范围内", item.Title)
 	}
-	if item.ThumbStatus == OCRStatusReady {
+	if item.ThumbStatus == model.OCRStatusReady {
 		return fmt.Errorf("「%s」已有缩略图，无需重试", item.Title)
 	}
 
 	s.clearThumbAttempts(id)
-	if err := s.setItemThumbStatus(id, OCRStatusPending); err != nil {
+	if err := s.setItemThumbStatus(id, model.OCRStatusPending); err != nil {
 		return err
 	}
-	s.notifyMain(NoticeInfo, fmt.Sprintf("已重新排队生成缩略图「%s」", item.Title))
+	s.notifyMain(model.NoticeInfo, fmt.Sprintf("已重新排队生成缩略图「%s」", item.Title))
 	return nil
 }
 
@@ -314,19 +317,19 @@ func (s *LibraryStore) ResetInterruptedThumb() error {
 	// 否则任何一条边界状态（软删除行、被改成 processing 的非适用条目）都会成为永久卡死的漏洞。
 	// 不改 updated_at：缩略图状态变化不是内容变化，不该让在飞的 OCR 任务误判版本过期。
 	res, err := s.db.Execute(ctx, `UPDATE items SET thumb_status = ? WHERE thumb_status = ?`,
-		string(OCRStatusPending), string(OCRStatusProcessing))
+		string(model.OCRStatusPending), string(model.OCRStatusProcessing))
 	if err != nil {
 		msg := fmt.Errorf("重置遗留缩略图任务失败: %w", err)
-		s.notifyMain(NoticeError, fmt.Sprintf("%v（缩略图队列可能停滞）", msg))
+		s.notifyMain(model.NoticeError, fmt.Sprintf("%v（缩略图队列可能停滞）", msg))
 		return msg
 	}
 
 	memoryChanged := 0
 	for i := range s.baseItems {
-		if s.baseItems[i].ThumbStatus != OCRStatusProcessing {
+		if s.baseItems[i].ThumbStatus != model.OCRStatusProcessing {
 			continue
 		}
-		s.baseItems[i].ThumbStatus = OCRStatusPending
+		s.baseItems[i].ThumbStatus = model.OCRStatusPending
 		s.baseItems[i].ThumbPath = ""
 		memoryChanged++
 	}
@@ -352,10 +355,10 @@ func (s *LibraryStore) PendingThumbCount() int {
 WHERE deleted_at IS NULL AND thumb_status IN (?, ?)
   AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '')
        OR (kind = ? AND IFNULL(external_meta, '') LIKE '%poster_url%'))`,
-		string(OCRStatusPending), string(OCRStatusProcessing),
-		string(AssetKindLink), string(AssetKindNote), string(AssetKindLink))
+		string(model.OCRStatusPending), string(model.OCRStatusProcessing),
+		string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink))
 	if err != nil {
-		s.notifyMain(NoticeError, fmt.Sprintf("读取缩略图队列数量失败：%v", err))
+		s.notifyMain(model.NoticeError, fmt.Sprintf("读取缩略图队列数量失败：%v", err))
 		return 0
 	}
 	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
@@ -373,7 +376,7 @@ WHERE deleted_at IS NULL AND thumb_status IN (?, ?)
 }
 
 // SetThumbClient 注入缩略图 Helper 客户端（可替身用于单测）。
-func (s *LibraryStore) SetThumbClient(c OCRClient) {
+func (s *LibraryStore) SetThumbClient(c ocrhelper.OCRClient) {
 	s.thumbClient = c
 }
 
@@ -409,13 +412,13 @@ func (s *LibraryStore) ThumbContext() (context.Context, context.CancelFunc) {
 //   - 否则：调用 Swift Helper 从原文件生成缩略图。
 //
 // 不接触主线程状态；结果必须回到主线程交给 CompleteThumb。
-func (s *LibraryStore) RunThumbJob(ctx context.Context, job ThumbJob) (OCRHelperResult, error) {
+func (s *LibraryStore) RunThumbJob(ctx context.Context, job ThumbJob) (ocrhelper.OCRHelperResult, error) {
 	if strings.TrimSpace(job.OutPath) == "" {
-		return OCRHelperResult{}, fmt.Errorf("缩略图任务缺少输出路径（条目 %s）", job.ItemID)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("缩略图任务缺少输出路径（条目 %s）", job.ItemID)
 	}
 	// thumbs 目录正常由 PrepareLibraryStructure 建好；这里补一次，避免目录被用户删掉后整队列失败
 	if err := os.MkdirAll(filepath.Dir(job.OutPath), 0o755); err != nil {
-		return OCRHelperResult{}, fmt.Errorf("创建缩略图输出目录失败: %w", err)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("创建缩略图输出目录失败: %w", err)
 	}
 
 	if posterURL := strings.TrimSpace(job.PosterURL); posterURL != "" {
@@ -423,11 +426,11 @@ func (s *LibraryStore) RunThumbJob(ctx context.Context, job ThumbJob) (OCRHelper
 	}
 
 	if strings.TrimSpace(job.AbsolutePath) == "" {
-		return OCRHelperResult{}, fmt.Errorf("缩略图任务缺少原文件路径（条目 %s）", job.ItemID)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("缩略图任务缺少原文件路径（条目 %s）", job.ItemID)
 	}
 	client := s.thumbClient
 	if client == nil {
-		client = SwiftOCRHelperClient{}
+		client = ocrhelper.SwiftOCRHelperClient{}
 	}
 	// 调用方没带 deadline 时补上库配置的单张超时，防止子进程卡死
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
@@ -435,18 +438,18 @@ func (s *LibraryStore) RunThumbJob(ctx context.Context, job ThumbJob) (OCRHelper
 		ctx, cancel = context.WithTimeout(ctx, s.effectiveThumbTimeout())
 		defer cancel()
 	}
-	return client.Run(ctx, OCRRequest{Op: OCROpThumb, Path: job.AbsolutePath, Out: job.OutPath})
+	return client.Run(ctx, ocrhelper.OCRRequest{Op: ocrhelper.OCROpThumb, Path: job.AbsolutePath, Out: job.OutPath})
 }
 
 // runPosterThumbJob 拉取视频帖轻封面图并原子写入 .jpg.tmp：
 // 只写 <库>/.assetry/thumbs/，绝不写 files/，也不碰用户原文件。
-func (s *LibraryStore) runPosterThumbJob(ctx context.Context, job ThumbJob, posterURL string) (OCRHelperResult, error) {
-	if _, ok := parseHTTPURL(posterURL); !ok {
-		return OCRHelperResult{}, fmt.Errorf("封面图地址不合法（必须是 http/https）：%s", posterURL)
+func (s *LibraryStore) runPosterThumbJob(ctx context.Context, job ThumbJob, posterURL string) (ocrhelper.OCRHelperResult, error) {
+	if _, ok := model.ParseHTTPURL(posterURL); !ok {
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("封面图地址不合法（必须是 http/https）：%s", posterURL)
 	}
 	fetch := s.posterFetcher
 	if fetch == nil {
-		return OCRHelperResult{}, fmt.Errorf("未配置封面图下载器，无法拉取视频帖封面（条目 %s）", job.ItemID)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("未配置封面图下载器，无法拉取视频帖封面（条目 %s）", job.ItemID)
 	}
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
@@ -455,22 +458,22 @@ func (s *LibraryStore) runPosterThumbJob(ctx context.Context, job ThumbJob, post
 	}
 	data, err := fetch(ctx, posterURL, strings.TrimSpace(job.PosterReferer))
 	if err != nil {
-		return OCRHelperResult{}, fmt.Errorf("下载视频帖封面失败: %w", err)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("下载视频帖封面失败: %w", err)
 	}
 	if len(data) == 0 {
-		return OCRHelperResult{}, fmt.Errorf("下载到的视频帖封面为空")
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("下载到的视频帖封面为空")
 	}
 	if int64(len(data)) > posterThumbMaxBytes {
-		return OCRHelperResult{}, fmt.Errorf("视频帖封面超过 %d 字节上限，已放弃", posterThumbMaxBytes)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("视频帖封面超过 %d 字节上限，已放弃", posterThumbMaxBytes)
 	}
 	// 落盘前先验魔数：HTML 错误页 / JSON / 随机文本绝不能被当成 ready 缩略图存进 thumbs/
 	if err := validateThumbImageBytes(data); err != nil {
-		return OCRHelperResult{}, fmt.Errorf("视频帖封面不是有效图片（%v）", err)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("视频帖封面不是有效图片（%v）", err)
 	}
 	if err := writeThumbBytesAtomically(job.OutPath, data); err != nil {
-		return OCRHelperResult{}, err
+		return ocrhelper.OCRHelperResult{}, err
 	}
-	return OCRHelperResult{Status: "ready"}, nil
+	return ocrhelper.OCRHelperResult{Status: "ready"}, nil
 }
 
 // validateThumbImageBytes 用文件头魔数校验字节是否为真实图片（PNG / JPEG / GIF / TIFF / WebP）。
@@ -523,7 +526,7 @@ func writeThumbBytesAtomically(path string, data []byte) error {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("提交封面图失败: %w", err)
 	}
-	syncDirBestEffort(dir)
+	libfs.SyncDirBestEffort(dir)
 	return nil
 }
 
@@ -531,7 +534,7 @@ func writeThumbBytesAtomically(path string, data []byte) error {
 
 // setItemThumbStatus 只写 thumb_status 列并同步内存条目。
 // 不重建 FTS、不动 updated_at：缩略图状态不属于用户内容，也不该让在飞的 OCR 任务误判版本过期。
-func (s *LibraryStore) setItemThumbStatus(id string, status OCRStatusKind) error {
+func (s *LibraryStore) setItemThumbStatus(id string, status model.OCRStatusKind) error {
 	if s.db == nil {
 		return fmt.Errorf("数据库连接未建立，缩略图状态未写入")
 	}
@@ -548,7 +551,7 @@ func (s *LibraryStore) setItemThumbStatus(id string, status OCRStatusKind) error
 		return fmt.Errorf("写入缩略图状态失败: %w", err)
 	}
 
-	idx := slices.IndexFunc(s.baseItems, func(a AssetItem) bool { return a.ID == id })
+	idx := slices.IndexFunc(s.baseItems, func(a model.AssetItem) bool { return a.ID == id })
 	if idx >= 0 {
 		s.baseItems[idx].ThumbStatus = status
 		s.baseItems[idx].ThumbPath = thumbDisplayPath(s.CurrentLocation, s.baseItems[idx], status)
@@ -557,8 +560,8 @@ func (s *LibraryStore) setItemThumbStatus(id string, status OCRStatusKind) error
 }
 
 // forceThumbStatusInMemory 只改内存条目状态（不写库），用于数据库不可用时保证界面不停在「生成中」。
-func (s *LibraryStore) forceThumbStatusInMemory(id string, status OCRStatusKind) {
-	idx := slices.IndexFunc(s.baseItems, func(a AssetItem) bool { return a.ID == id })
+func (s *LibraryStore) forceThumbStatusInMemory(id string, status model.OCRStatusKind) {
+	idx := slices.IndexFunc(s.baseItems, func(a model.AssetItem) bool { return a.ID == id })
 	if idx < 0 {
 		return
 	}
@@ -612,7 +615,7 @@ func (s *LibraryStore) promoteThumbFile(job ThumbJob) error {
 }
 
 // failThumb 记录一次缩略图失败：首次失败自动回 pending 重试，第二次才 failed。
-func (s *LibraryStore) failThumb(job ThumbJob, item AssetItem, cause error) error {
+func (s *LibraryStore) failThumb(job ThumbJob, item model.AssetItem, cause error) error {
 	s.discardThumbStagingFile(job)
 	s.releaseThumbInflight(job)
 	if cause == nil {
@@ -629,27 +632,27 @@ func (s *LibraryStore) failThumb(job ThumbJob, item AssetItem, cause error) erro
 	}
 	s.thumbAttemptsByID[resolved] = attempts
 
-	status := OCRStatusPending
+	status := model.OCRStatusPending
 	if attempts >= thumbMaxAttempts {
-		status = OCRStatusFailed
+		status = model.OCRStatusFailed
 	}
 	if err := s.setItemThumbStatus(resolved, status); err != nil {
 		return err
 	}
-	if status == OCRStatusFailed && item.Kind != AssetKindLink {
+	if status == model.OCRStatusFailed && item.Kind != model.AssetKindLink {
 		// A3：视频帖轻封面图（link）失败不弹错误横幅，界面优雅回退为深炭暖灰小播放方卡，
 		// 保留 RetryThumb 手动重试；普通本地文件缩略图失败仍照旧报错。
-		s.notifyMain(NoticeError, fmt.Sprintf("「%s」缩略图生成失败：%v（可在检查器手动重试）", item.Title, cause))
+		s.notifyMain(model.NoticeError, fmt.Sprintf("「%s」缩略图生成失败：%v（可在检查器手动重试）", item.Title, cause))
 	}
 	return nil
 }
 
 // requeueStaleThumbResult 丢弃过期结果后把仍在生成中的条目放回 pending，避免永久卡在 processing。
-func (s *LibraryStore) requeueStaleThumbResult(item AssetItem) error {
-	if item.ThumbStatus != OCRStatusProcessing {
+func (s *LibraryStore) requeueStaleThumbResult(item model.AssetItem) error {
+	if item.ThumbStatus != model.OCRStatusProcessing {
 		return nil
 	}
-	return s.setItemThumbStatus(item.ID, OCRStatusPending)
+	return s.setItemThumbStatus(item.ID, model.OCRStatusPending)
 }
 
 // dropThumbResultForDeletedItem 丢弃已删除条目的结果；软删除行上残留的 processing 复位为 pending。
@@ -665,7 +668,7 @@ func (s *LibraryStore) dropThumbResultForDeletedItem(id string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if _, err := s.db.Execute(ctx, `UPDATE items SET thumb_status = ? WHERE id = ? AND deleted_at IS NOT NULL AND thumb_status = ?`,
-		string(OCRStatusPending), dbID, string(OCRStatusProcessing)); err != nil {
+		string(model.OCRStatusPending), dbID, string(model.OCRStatusProcessing)); err != nil {
 		return fmt.Errorf("清理已删除条目的缩略图状态失败: %w", err)
 	}
 	return nil
@@ -702,7 +705,7 @@ func (s *LibraryStore) clearThumbAttempts(id string) {
 }
 
 // thumbFailureCause 把一次失败的 Helper 调用归一成可直接展示的中文原因（附契约错误码）。
-func thumbFailureCause(res OCRHelperResult, runErr error, timeout time.Duration) error {
+func thumbFailureCause(res ocrhelper.OCRHelperResult, runErr error, timeout time.Duration) error {
 	if runErr != nil {
 		if errors.Is(runErr, context.DeadlineExceeded) {
 			return fmt.Errorf("缩略图生成超时（单张超时 %s）", timeout)
@@ -726,11 +729,11 @@ func thumbFailureCause(res OCRHelperResult, runErr error, timeout time.Duration)
 // thumbCodeDefaultMessage 返回各错误码的兜底中文说明（Helper 没给说明时使用）。
 func thumbCodeDefaultMessage(code string) string {
 	switch normalizeOCRCode(code) {
-	case OCRCodeUnsupported:
+	case ocrhelper.OCRCodeUnsupported:
 		return "该文件类型不支持生成缩略图"
-	case OCRCodeDecodeFailed:
+	case ocrhelper.OCRCodeDecodeFailed:
 		return "无法解码文件内容"
-	case OCRCodeTimeout:
+	case ocrhelper.OCRCodeTimeout:
 		return "缩略图生成超时"
 	default:
 		return "缩略图 Helper 调用失败"

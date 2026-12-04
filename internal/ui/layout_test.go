@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -341,15 +341,15 @@ func TestMasonryLayoutSmoothTransitionNoJump(t *testing.T) {
 
 	// 4. layoutMasonry 精确零重叠与总高校验。
 	ratios := []float64{0.65, 1.0, 1.45, 0.8, 1.75, 1.2, 0.7, 1.33, 0.9, 1.6, 1.1, 0.75}
-	groups := make([]core.ItemGroup, len(ratios))
+	groups := make([]model.ItemGroup, len(ratios))
 	for i, r := range ratios {
-		it := core.AssetItem{
+		it := model.AssetItem{
 			ID:          fmt.Sprintf("m-%d", i),
 			Title:       fmt.Sprintf("卡片-%d", i),
-			Kind:        core.AssetKindImage,
+			Kind:        model.AssetKindImage,
 			AspectRatio: r,
 		}
-		groups[i] = core.ItemGroup{Key: it.ID, Cover: it, Members: []core.AssetItem{it}}
+		groups[i] = model.ItemGroup{Key: it.ID, Cover: it, Members: []model.AssetItem{it}}
 	}
 	placements, totalH := layoutMasonry(groups, 3, defW)
 	if len(placements) != len(groups) {

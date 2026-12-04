@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -225,7 +226,23 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 				})
 			}
 
-			if a.view.NotchStatusHint != "" {
+			if a.view.IngestBusy {
+				ui.Row(c.Key("notch-ingest-busy")).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Text(c, "收纳中...").FontSize(10.5).TextColor(ColorNotchAccent).Shrink(1).MinWidth(0).SingleLine().Ellipsis("…")
+					if !a.view.IngestCancelRequested {
+						cancelBtn := ui.Box(c.Key("notch-ingest-cancel")).Padding(2, 7).Radius(6).Shrink(0).
+							Background(ColorNotchWhite.Alpha(0.14)).Cursor(ui.CursorPointer)
+						if cancelBtn.Clicked() {
+							a.cancelActiveIngests()
+						}
+						cancelBtn.Children(func() {
+							ui.Text(c, "取消").FontSize(10).Bold().TextColor(ColorNotchWhite).NoWrap()
+						})
+					} else {
+						ui.Text(c, "正在取消...").FontSize(10).TextColor(ColorNotchMuted).Shrink(0).NoWrap()
+					}
+				})
+			} else if a.view.NotchStatusHint != "" {
 				ui.Text(c, a.view.NotchStatusHint).FontSize(10.5).TextColor(ColorNotchAccent).
 					Grow(1).Shrink(1).MinWidth(0).SingleLine().Ellipsis("…").
 					Tooltip(a.view.NotchStatusHint)
@@ -499,16 +516,16 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 					}, transfer.DragOptions{Operations: transfer.Copy})
 				if card.Clicked() {
 					a.view.SelectedItemID = item.ID
-					if core.IsCollectionGroup(group) {
-						a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterCollections}
+					if model.IsCollectionGroup(group) {
+						a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
 					} else {
-						a.view.SidebarFilter = core.SidebarFilter{Kind: core.FilterMaterials}
+						a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
 					}
 					a.openPrimarySurface()
 				}
 				card.Children(func() {
 					ui.Box(c).Size(112, 62).Radius(7).Clip().Children(func() {
-						if core.IsXPostGroup(group) {
+						if model.IsXPostGroup(group) {
 							drawXPostCoverArtwork(c, a.bitmaps, group, 112, 62, true)
 						} else {
 							drawAssetArtworkFitted(c, a.bitmaps, item, 112, 62, true, true)
@@ -521,7 +538,7 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 						}
 					})
 					ui.Box(c).Width(112).Clip().Children(func() {
-						ui.Text(c, core.DisplayTitleForGroup(group)).FontSize(10.5).TextColor(ColorNotchWhite.Alpha(0.88)).NoWrap()
+						ui.Text(c, model.DisplayTitleForGroup(group)).FontSize(10.5).TextColor(ColorNotchWhite.Alpha(0.88)).NoWrap()
 					})
 				})
 			}
@@ -583,17 +600,35 @@ func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
 				title := "新素材"
 				if item != nil {
 					if g, ok := a.store.GroupForItem(item.ID); ok {
-						title = core.DisplayTitleForGroup(g)
+						title = model.DisplayTitleForGroup(g)
 					} else {
 						title = item.Title
 					}
 				}
 				ui.Text(c, "✓ 已保存："+title).FontSize(12).Bold().TextColor(ColorNotchWhite).SingleLine().Ellipsis("…")
-				sub := "可顺手加标签或备注"
-				if item != nil && len(item.Tags) > 0 {
-					sub = "#" + strings.Join(item.Tags, "  #")
+				if a.view.IngestBusy {
+					ui.Row(c.Key("notch-org-ingest-busy")).AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Text(c, "收纳中...").FontSize(10.5).TextColor(ColorNotchAccent).NoWrap()
+						if !a.view.IngestCancelRequested {
+							cancelBtn := ui.Box(c.Key("notch-org-ingest-cancel")).Padding(1, 6).Radius(5).Shrink(0).
+								Background(ColorNotchWhite.Alpha(0.14)).Cursor(ui.CursorPointer)
+							if cancelBtn.Clicked() {
+								a.cancelActiveIngests()
+							}
+							cancelBtn.Children(func() {
+								ui.Text(c, "取消").FontSize(9.5).Bold().TextColor(ColorNotchWhite).NoWrap()
+							})
+						} else {
+							ui.Text(c, "正在取消...").FontSize(9.5).TextColor(ColorNotchMuted).NoWrap()
+						}
+					})
+				} else {
+					sub := "可顺手加标签或备注"
+					if item != nil && len(item.Tags) > 0 {
+						sub = "#" + strings.Join(item.Tags, "  #")
+					}
+					ui.Text(c, sub).FontSize(10.5).TextColor(ColorNotchTeal).NoWrap()
 				}
-				ui.Text(c, sub).FontSize(10.5).TextColor(ColorNotchTeal).NoWrap()
 			})
 
 			a.renderOrganizeChip(c, "tag", "标签", a.organizeEditor == organizeEditorTag, func() {
