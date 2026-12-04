@@ -156,9 +156,33 @@ echo "==> [守卫] internal/core 子包依赖边界与零 CGO 守卫（R1-R5）"
 # - R3：internal/core/ingest 生产与测试代码禁止依赖 sqlite 或 schema
 # - R4：internal/core/... 禁止依赖 mygo/ui
 # - R5：全仓保持 CGO_ENABLED=0，所有包 CgoFiles 必须为空
-while IFS='|' read -r pkg imports test_imports cgo_count; do
-    if [[ "$cgo_count" -ne 0 ]]; then
-        echo "R5 守卫失败：$pkg 包含 $cgo_count 个 CGO 文件"
+DEPS_FILE="$SELFTEST_GUARD_DIR/core-deps.txt"
+CGO_ENABLED=0 go list -f '{{.ImportPath}}|{{join .Imports " "}}|{{join .TestImports " "}}|{{join .XTestImports " "}}|{{len .CgoFiles}}' ./... > "$DEPS_FILE"
+if [[ ! -s "$DEPS_FILE" ]]; then
+    echo "R1-R5 守卫失败：go list 未返回任何包列表"
+    exit 1
+fi
+EXPECTED_CORE_PKGS=(
+    "assetry/internal/core"
+    "assetry/internal/core/ai"
+    "assetry/internal/core/appconfig"
+    "assetry/internal/core/bridge"
+    "assetry/internal/core/identity"
+    "assetry/internal/core/ingest"
+    "assetry/internal/core/libfs"
+    "assetry/internal/core/model"
+    "assetry/internal/core/ocrhelper"
+    "assetry/internal/core/schema"
+)
+for expected_pkg in "${EXPECTED_CORE_PKGS[@]}"; do
+    if ! grep -q "^${expected_pkg}|" "$DEPS_FILE"; then
+        echo "R1-R5 守卫失败：缺少预期包 $expected_pkg"
+        exit 1
+    fi
+done
+while IFS='|' read -r pkg imports test_imports xtest_imports cgo_count; do
+    if [[ ! "$cgo_count" =~ ^[0-9]+$ ]] || [[ "$cgo_count" -ne 0 ]]; then
+        echo "R5 守卫失败：$pkg CgoFiles=$cgo_count 非零或异常"
         exit 1
     fi
     if [[ "$pkg" == assetry/internal/core/* ]]; then
@@ -178,22 +202,22 @@ while IFS='|' read -r pkg imports test_imports cgo_count; do
         done
     fi
     if [[ "$pkg" == "assetry/internal/core/ingest" ]]; then
-        for imp in $imports $test_imports; do
-            if [[ "$imp" == "assetry/internal/core/schema" || "$imp" == *"sqlite"* ]]; then
+        for imp in $imports $test_imports $xtest_imports; do
+            if [[ "$imp" == "assetry/internal/core/schema" || "$imp" == assetry/internal/core/schema/* || "$imp" == *"sqlite"* ]]; then
                 echo "R3 守卫失败：ingest 禁止依赖 $imp"
                 exit 1
             fi
         done
     fi
     if [[ "$pkg" == "assetry/internal/core" || "$pkg" == assetry/internal/core/* ]]; then
-        for imp in $imports $test_imports; do
-            if [[ "$imp" == *"mygo/ui"* ]]; then
+        for imp in $imports $test_imports $xtest_imports; do
+            if [[ "$imp" == *"mygo/ui"* || "$imp" == "assetry/internal/ui" || "$imp" == assetry/internal/ui/* ]]; then
                 echo "R4 守卫失败：$pkg 禁止依赖 $imp"
                 exit 1
             fi
         done
     fi
-done < <(go list -f '{{.ImportPath}}|{{join .Imports " "}}|{{join .TestImports " "}}|{{len .CgoFiles}}' ./...)
+done < "$DEPS_FILE"
 echo "守卫通过：R1-R5 子包依赖边界与零 CGO 校验全部通过"
 
 echo "==> [竞态] CGO_ENABLED=0 go test -race ./internal/core/..."

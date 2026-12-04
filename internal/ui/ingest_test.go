@@ -137,7 +137,7 @@ func TestAsyncIngestFastCompleteDoesNotFlashBusy(t *testing.T) {
 
 	committed := make(chan struct{}, 1)
 	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
-		batch := ingest.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+		batch := ingest.NewIngestBatch(context.Background(), fromNotch, len(paths))
 		jobs := make([]*ingest.IngestJob, 0, len(paths))
 		for _, p := range paths {
 			jobs = append(jobs, &ingest.IngestJob{Batch: batch, SourcePath: p})
@@ -235,7 +235,7 @@ func TestAsyncIngestSlowShowsBusyBannerNotchLayoutAndCancel(t *testing.T) {
 		return nil
 	}
 	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
-		batch := ingest.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+		batch := ingest.NewIngestBatch(context.Background(), fromNotch, len(paths))
 		jobs := make([]*ingest.IngestJob, 0, len(paths))
 		for _, p := range paths {
 			jobs = append(jobs, &ingest.IngestJob{Batch: batch, SourcePath: p})
@@ -422,7 +422,7 @@ func TestAsyncIngestOrganizeEditorKeepsFocusAndCommitOutcomes(t *testing.T) {
 		return nil
 	}
 	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
-		batch := ingest.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+		batch := ingest.NewIngestBatch(context.Background(), fromNotch, len(paths))
 		jobs := make([]*ingest.IngestJob, 0, len(paths))
 		for _, p := range paths {
 			jobs = append(jobs, &ingest.IngestJob{Batch: batch, SourcePath: p})
@@ -1113,7 +1113,7 @@ func TestAsyncIngestConcurrentTwoWorkersWithinBatch(t *testing.T) {
 	secondCommitted := make(chan struct{})
 
 	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
-		batch := ingest.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+		batch := ingest.NewIngestBatch(context.Background(), fromNotch, len(paths))
 		jobs := make([]*ingest.IngestJob, 0, len(paths))
 		for _, p := range paths {
 			jobs = append(jobs, &ingest.IngestJob{Batch: batch, SourcePath: p})
@@ -1187,7 +1187,7 @@ func TestAsyncIngestQuitDrainsRemainingJobsAndNeverDoubleDiscards(t *testing.T) 
 		}()
 	}
 	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
-		batch := ingest.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+		batch := ingest.NewIngestBatch(context.Background(), fromNotch, len(paths))
 		jobs := make([]*ingest.IngestJob, 0, len(paths))
 		for _, p := range paths {
 			jobs = append(jobs, &ingest.IngestJob{Batch: batch, SourcePath: p})
@@ -1251,7 +1251,7 @@ func TestAsyncIngestCancelCleanupErrorStillReported(t *testing.T) {
 	ctrl.ingestTimerFn = func(d time.Duration, fn func()) func() { return func() {} }
 
 	ctrl.ingestBeginFilesFn = func(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
-		batch := ingest.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+		batch := ingest.NewIngestBatch(context.Background(), fromNotch, len(paths))
 		return batch, []*ingest.IngestJob{{Batch: batch, SourcePath: paths[0]}}, nil
 	}
 	ctrl.ingestRunJobFn = func(job *ingest.IngestJob) (*ingest.PreparedIngest, error) {

@@ -67,8 +67,8 @@ type IngestBatch struct {
 	done      int
 }
 
-// NewIngestBatchForTest 供跨包单测构造可控批次句柄。
-func NewIngestBatchForTest(ctx context.Context, fromNotch bool, total int) *IngestBatch {
+// NewIngestBatch 构造带可取消上下文的异步收容批次句柄。
+func NewIngestBatch(ctx context.Context, fromNotch bool, total int) *IngestBatch {
 	if ctx == nil {
 		ctx = context.Background()
 	}

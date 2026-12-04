@@ -51,7 +51,7 @@ func TestP1RealCleanupFailurePreservesErrIngestCleanupChain(t *testing.T) {
 		Runtime: rt,
 		Gate:    gate,
 	}
-	batch := NewIngestBatchForTest(context.Background(), false, 1)
+	batch := NewIngestBatch(context.Background(), false, 1)
 	job := NewIngestJob(ticket, batch, src, nil, "", false)
 
 	filesDir := loc.FilesDirPath()

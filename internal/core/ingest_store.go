@@ -89,7 +89,7 @@ func (s *LibraryStore) BeginFileIngest(paths []string, fromNotch bool) (*ingest.
 	if err != nil {
 		return nil, nil, err
 	}
-	batch := ingest.NewIngestBatchForTest(context.Background(), fromNotch, len(paths))
+	batch := ingest.NewIngestBatch(context.Background(), fromNotch, len(paths))
 	jobs := make([]*ingest.IngestJob, 0, len(paths))
 	for _, source := range paths {
 		jobs = append(jobs, ingest.NewIngestJob(ticket, batch, source, nil, "", false))
@@ -110,7 +110,7 @@ func (s *LibraryStore) BeginImageBytesIngest(data []byte, ext string, fromNotch 
 	if err != nil {
 		return nil, nil, err
 	}
-	batch := ingest.NewIngestBatchForTest(context.Background(), fromNotch, 1)
+	batch := ingest.NewIngestBatch(context.Background(), fromNotch, 1)
 	job := ingest.NewIngestJob(ticket, batch, "", append([]byte(nil), data...), normalizedExt, true)
 	return batch, job, nil
 }
