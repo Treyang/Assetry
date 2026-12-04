@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/ocrhelper"
 	"context"
 	"errors"
 	"fmt"
@@ -81,7 +82,7 @@ ORDER BY created_at ASC, id ASC LIMIT 1`,
 
 // CompleteOCR 把 worker 回传的结果写库（ready/no_text/failed），并处理自动重试 1 次。
 // 已删除或版本已变的条目结果被丢弃。只在主线程调用。
-func (s *LibraryStore) CompleteOCR(job OCRJob, res OCRHelperResult, runErr error) error {
+func (s *LibraryStore) CompleteOCR(job OCRJob, res ocrhelper.OCRHelperResult, runErr error) error {
 	if s.IsLibraryDisconnected {
 		return fmt.Errorf("库路径已失联，OCR 结果未写入")
 	}
@@ -242,7 +243,7 @@ WHERE deleted_at IS NULL AND kind = ? AND ocr_status IN (?, ?)`,
 }
 
 // SetOCRClient 注入 Helper 客户端（单测用替身）；nil 恢复 Swift 子进程实现。
-func (s *LibraryStore) SetOCRClient(c OCRClient) {
+func (s *LibraryStore) SetOCRClient(c ocrhelper.OCRClient) {
 	s.ocrClient = c
 }
 
@@ -260,13 +261,13 @@ func (s *LibraryStore) OCRContext() (context.Context, context.CancelFunc) {
 
 // RunOCRJob 用当前注入的客户端（nil 时回落到 Swift 子进程实现）跑一次任务。
 // worker 在独立 goroutine 里调用；本方法不写数据库，结果必须回到主线程交给 CompleteOCR。
-func (s *LibraryStore) RunOCRJob(ctx context.Context, job OCRJob) (OCRHelperResult, error) {
+func (s *LibraryStore) RunOCRJob(ctx context.Context, job OCRJob) (ocrhelper.OCRHelperResult, error) {
 	if strings.TrimSpace(job.AbsolutePath) == "" {
-		return OCRHelperResult{}, fmt.Errorf("OCR 任务缺少图片路径（条目 %s）", job.ItemID)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("OCR 任务缺少图片路径（条目 %s）", job.ItemID)
 	}
 	client := s.ocrClient
 	if client == nil {
-		client = SwiftOCRHelperClient{}
+		client = ocrhelper.SwiftOCRHelperClient{}
 	}
 	// 调用方没带 deadline 时补上库配置的单张超时，防止子进程卡死
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
@@ -274,7 +275,7 @@ func (s *LibraryStore) RunOCRJob(ctx context.Context, job OCRJob) (OCRHelperResu
 		ctx, cancel = context.WithTimeout(ctx, s.effectiveOCRTimeout())
 		defer cancel()
 	}
-	return client.Run(ctx, OCRRequest{Op: OCROpOCR, Path: job.AbsolutePath})
+	return client.Run(ctx, ocrhelper.OCRRequest{Op: ocrhelper.OCROpOCR, Path: job.AbsolutePath})
 }
 
 // effectiveOCRTimeout 返回实际生效的单张超时（未配置时回落到默认 30 s）。
@@ -334,15 +335,15 @@ WHERE id = ? AND deleted_at IS NOT NULL AND ocr_status = ?`,
 
 // classifyOCRResult 把一次 Helper 调用归一成三类结果：
 // ready（有真实正文）、no_text（确认无字）、failed（附错误码与中文原因）。
-func classifyOCRResult(res OCRHelperResult, runErr error, timeout time.Duration) (kind OCRStatusKind, text string, failure string) {
+func classifyOCRResult(res ocrhelper.OCRHelperResult, runErr error, timeout time.Duration) (kind OCRStatusKind, text string, failure string) {
 	if runErr != nil {
 		if errors.Is(runErr, context.DeadlineExceeded) {
-			return OCRStatusFailed, "", ocrFailureText(OCRCodeTimeout, fmt.Sprintf("识别超时（%s）", timeout))
+			return OCRStatusFailed, "", ocrFailureText(ocrhelper.OCRCodeTimeout, fmt.Sprintf("识别超时（%s）", timeout))
 		}
 		if errors.Is(runErr, context.Canceled) {
-			return OCRStatusFailed, "", ocrFailureText(OCRCodeTimeout, "识别被取消")
+			return OCRStatusFailed, "", ocrFailureText(ocrhelper.OCRCodeTimeout, "识别被取消")
 		}
-		return OCRStatusFailed, "", ocrFailureText(OCRCodeIO, runErr.Error())
+		return OCRStatusFailed, "", ocrFailureText(ocrhelper.OCRCodeIO, runErr.Error())
 	}
 
 	switch strings.TrimSpace(res.Status) {
@@ -360,7 +361,7 @@ func classifyOCRResult(res OCRHelperResult, runErr error, timeout time.Duration)
 		if message == "" {
 			message = ocrCodeDefaultMessage(code)
 		}
-		if code == OCRCodeTimeout {
+		if code == ocrhelper.OCRCodeTimeout {
 			message = fmt.Sprintf("%s（单张超时 %s）", message, timeout)
 		}
 		return OCRStatusFailed, "", ocrFailureText(code, message)
@@ -382,25 +383,25 @@ func ocrFailureText(code, message string) string {
 // normalizeOCRCode 只允许契约里的四个错误码，其余（含空）统一按 io 处理。
 func normalizeOCRCode(code string) string {
 	switch strings.ToLower(strings.TrimSpace(code)) {
-	case OCRCodeUnsupported:
-		return OCRCodeUnsupported
-	case OCRCodeDecodeFailed:
-		return OCRCodeDecodeFailed
-	case OCRCodeTimeout:
-		return OCRCodeTimeout
+	case ocrhelper.OCRCodeUnsupported:
+		return ocrhelper.OCRCodeUnsupported
+	case ocrhelper.OCRCodeDecodeFailed:
+		return ocrhelper.OCRCodeDecodeFailed
+	case ocrhelper.OCRCodeTimeout:
+		return ocrhelper.OCRCodeTimeout
 	default:
-		return OCRCodeIO
+		return ocrhelper.OCRCodeIO
 	}
 }
 
 // ocrCodeDefaultMessage 返回各错误码的兜底中文说明（Helper 没给说明时使用）。
 func ocrCodeDefaultMessage(code string) string {
 	switch normalizeOCRCode(code) {
-	case OCRCodeUnsupported:
+	case ocrhelper.OCRCodeUnsupported:
 		return "图片格式不受 Apple Vision 支持"
-	case OCRCodeDecodeFailed:
+	case ocrhelper.OCRCodeDecodeFailed:
 		return "无法解码图片内容"
-	case OCRCodeTimeout:
+	case ocrhelper.OCRCodeTimeout:
 		return "识别超时"
 	default:
 		return "OCR Helper 调用失败"

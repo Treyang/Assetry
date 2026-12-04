@@ -1,4 +1,4 @@
-package core
+package ocrhelper
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // OCRHelperResult 对应小型 Swift Apple Vision Helper 输出的标准 JSON 契约。
@@ -193,4 +194,12 @@ func helperFailureDetail(exitCode int, stderrBytes, stdoutBytes []byte) string {
 // helperOutputExcerpt 截取处理后的原始输出，避免把整段噪音塞进数据库错误字段。
 func helperOutputExcerpt(raw []byte) string {
 	return truncateRunes(strings.TrimSpace(string(raw)), ocrHelperOutputExcerptRunes)
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:maxRunes]) + "…"
 }

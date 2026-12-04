@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/ocrhelper"
 	"bytes"
 	"context"
 	"errors"
@@ -176,7 +177,7 @@ func (s *LibraryStore) claimThumbJob(item AssetItem, loc LibraryLocation, job Th
 
 // CompleteThumb 把 worker 回传的缩略图结果写库（ready/failed），并处理自动重试 1 次。
 // 已删除或版本已变的条目结果被丢弃。只在主线程调用。
-func (s *LibraryStore) CompleteThumb(job ThumbJob, res OCRHelperResult, runErr error) error {
+func (s *LibraryStore) CompleteThumb(job ThumbJob, res ocrhelper.OCRHelperResult, runErr error) error {
 	if s.IsLibraryDisconnected {
 		return fmt.Errorf("库路径已失联，缩略图结果未写入")
 	}
@@ -373,7 +374,7 @@ WHERE deleted_at IS NULL AND thumb_status IN (?, ?)
 }
 
 // SetThumbClient 注入缩略图 Helper 客户端（可替身用于单测）。
-func (s *LibraryStore) SetThumbClient(c OCRClient) {
+func (s *LibraryStore) SetThumbClient(c ocrhelper.OCRClient) {
 	s.thumbClient = c
 }
 
@@ -409,13 +410,13 @@ func (s *LibraryStore) ThumbContext() (context.Context, context.CancelFunc) {
 //   - 否则：调用 Swift Helper 从原文件生成缩略图。
 //
 // 不接触主线程状态；结果必须回到主线程交给 CompleteThumb。
-func (s *LibraryStore) RunThumbJob(ctx context.Context, job ThumbJob) (OCRHelperResult, error) {
+func (s *LibraryStore) RunThumbJob(ctx context.Context, job ThumbJob) (ocrhelper.OCRHelperResult, error) {
 	if strings.TrimSpace(job.OutPath) == "" {
-		return OCRHelperResult{}, fmt.Errorf("缩略图任务缺少输出路径（条目 %s）", job.ItemID)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("缩略图任务缺少输出路径（条目 %s）", job.ItemID)
 	}
 	// thumbs 目录正常由 PrepareLibraryStructure 建好；这里补一次，避免目录被用户删掉后整队列失败
 	if err := os.MkdirAll(filepath.Dir(job.OutPath), 0o755); err != nil {
-		return OCRHelperResult{}, fmt.Errorf("创建缩略图输出目录失败: %w", err)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("创建缩略图输出目录失败: %w", err)
 	}
 
 	if posterURL := strings.TrimSpace(job.PosterURL); posterURL != "" {
@@ -423,11 +424,11 @@ func (s *LibraryStore) RunThumbJob(ctx context.Context, job ThumbJob) (OCRHelper
 	}
 
 	if strings.TrimSpace(job.AbsolutePath) == "" {
-		return OCRHelperResult{}, fmt.Errorf("缩略图任务缺少原文件路径（条目 %s）", job.ItemID)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("缩略图任务缺少原文件路径（条目 %s）", job.ItemID)
 	}
 	client := s.thumbClient
 	if client == nil {
-		client = SwiftOCRHelperClient{}
+		client = ocrhelper.SwiftOCRHelperClient{}
 	}
 	// 调用方没带 deadline 时补上库配置的单张超时，防止子进程卡死
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
@@ -435,18 +436,18 @@ func (s *LibraryStore) RunThumbJob(ctx context.Context, job ThumbJob) (OCRHelper
 		ctx, cancel = context.WithTimeout(ctx, s.effectiveThumbTimeout())
 		defer cancel()
 	}
-	return client.Run(ctx, OCRRequest{Op: OCROpThumb, Path: job.AbsolutePath, Out: job.OutPath})
+	return client.Run(ctx, ocrhelper.OCRRequest{Op: ocrhelper.OCROpThumb, Path: job.AbsolutePath, Out: job.OutPath})
 }
 
 // runPosterThumbJob 拉取视频帖轻封面图并原子写入 .jpg.tmp：
 // 只写 <库>/.assetry/thumbs/，绝不写 files/，也不碰用户原文件。
-func (s *LibraryStore) runPosterThumbJob(ctx context.Context, job ThumbJob, posterURL string) (OCRHelperResult, error) {
+func (s *LibraryStore) runPosterThumbJob(ctx context.Context, job ThumbJob, posterURL string) (ocrhelper.OCRHelperResult, error) {
 	if _, ok := parseHTTPURL(posterURL); !ok {
-		return OCRHelperResult{}, fmt.Errorf("封面图地址不合法（必须是 http/https）：%s", posterURL)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("封面图地址不合法（必须是 http/https）：%s", posterURL)
 	}
 	fetch := s.posterFetcher
 	if fetch == nil {
-		return OCRHelperResult{}, fmt.Errorf("未配置封面图下载器，无法拉取视频帖封面（条目 %s）", job.ItemID)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("未配置封面图下载器，无法拉取视频帖封面（条目 %s）", job.ItemID)
 	}
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
@@ -455,22 +456,22 @@ func (s *LibraryStore) runPosterThumbJob(ctx context.Context, job ThumbJob, post
 	}
 	data, err := fetch(ctx, posterURL, strings.TrimSpace(job.PosterReferer))
 	if err != nil {
-		return OCRHelperResult{}, fmt.Errorf("下载视频帖封面失败: %w", err)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("下载视频帖封面失败: %w", err)
 	}
 	if len(data) == 0 {
-		return OCRHelperResult{}, fmt.Errorf("下载到的视频帖封面为空")
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("下载到的视频帖封面为空")
 	}
 	if int64(len(data)) > posterThumbMaxBytes {
-		return OCRHelperResult{}, fmt.Errorf("视频帖封面超过 %d 字节上限，已放弃", posterThumbMaxBytes)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("视频帖封面超过 %d 字节上限，已放弃", posterThumbMaxBytes)
 	}
 	// 落盘前先验魔数：HTML 错误页 / JSON / 随机文本绝不能被当成 ready 缩略图存进 thumbs/
 	if err := validateThumbImageBytes(data); err != nil {
-		return OCRHelperResult{}, fmt.Errorf("视频帖封面不是有效图片（%v）", err)
+		return ocrhelper.OCRHelperResult{}, fmt.Errorf("视频帖封面不是有效图片（%v）", err)
 	}
 	if err := writeThumbBytesAtomically(job.OutPath, data); err != nil {
-		return OCRHelperResult{}, err
+		return ocrhelper.OCRHelperResult{}, err
 	}
-	return OCRHelperResult{Status: "ready"}, nil
+	return ocrhelper.OCRHelperResult{Status: "ready"}, nil
 }
 
 // validateThumbImageBytes 用文件头魔数校验字节是否为真实图片（PNG / JPEG / GIF / TIFF / WebP）。
@@ -702,7 +703,7 @@ func (s *LibraryStore) clearThumbAttempts(id string) {
 }
 
 // thumbFailureCause 把一次失败的 Helper 调用归一成可直接展示的中文原因（附契约错误码）。
-func thumbFailureCause(res OCRHelperResult, runErr error, timeout time.Duration) error {
+func thumbFailureCause(res ocrhelper.OCRHelperResult, runErr error, timeout time.Duration) error {
 	if runErr != nil {
 		if errors.Is(runErr, context.DeadlineExceeded) {
 			return fmt.Errorf("缩略图生成超时（单张超时 %s）", timeout)
@@ -726,11 +727,11 @@ func thumbFailureCause(res OCRHelperResult, runErr error, timeout time.Duration)
 // thumbCodeDefaultMessage 返回各错误码的兜底中文说明（Helper 没给说明时使用）。
 func thumbCodeDefaultMessage(code string) string {
 	switch normalizeOCRCode(code) {
-	case OCRCodeUnsupported:
+	case ocrhelper.OCRCodeUnsupported:
 		return "该文件类型不支持生成缩略图"
-	case OCRCodeDecodeFailed:
+	case ocrhelper.OCRCodeDecodeFailed:
 		return "无法解码文件内容"
-	case OCRCodeTimeout:
+	case ocrhelper.OCRCodeTimeout:
 		return "缩略图生成超时"
 	default:
 		return "缩略图 Helper 调用失败"

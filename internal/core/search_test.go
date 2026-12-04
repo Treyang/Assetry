@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/ocrhelper"
 	"context"
 	"fmt"
 	"os"
@@ -658,8 +659,8 @@ func TestS3FailedOCRDiagnosticNotSearchable(t *testing.T) {
 		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	// 让图片两次失败进入 failed，错误信息含「timeout」「超时」
-	store.SetOCRClient(&stubOCRClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
-		return OCRHelperResult{Status: "error", Code: OCRCodeTimeout, Error: "识别超时 timeout"}, nil
+	store.SetOCRClient(&stubOCRClient{runFn: func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
+		return ocrhelper.OCRHelperResult{Status: "error", Code: ocrhelper.OCRCodeTimeout, Error: "识别超时 timeout"}, nil
 	}})
 	for i := 0; i < 2; i++ {
 		if _, ok := runS4OCRWorkerOnce(t, store); !ok {

@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"assetry/internal/core/ocrhelper"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -507,9 +508,9 @@ func TestViewStateGroupProjectionAndSidebarCounts(t *testing.T) {
 		if !ok {
 			break
 		}
-		res := core.OCRHelperResult{Status: "no_text"}
+		res := ocrhelper.OCRHelperResult{Status: "no_text"}
 		if job.ItemID == thirdID {
-			res = core.OCRHelperResult{Status: "ready", Text: "火星基地视觉规范"}
+			res = ocrhelper.OCRHelperResult{Status: "ready", Text: "火星基地视觉规范"}
 		}
 		if err := ctrl.store.CompleteOCR(job, res, nil); err != nil {
 			t.Fatalf("写入 OCR 结果失败: %v", err)

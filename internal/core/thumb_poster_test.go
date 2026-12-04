@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/ocrhelper"
 	"bytes"
 	"context"
 	"errors"
@@ -579,8 +580,8 @@ func TestThumbPosterFailureDoesNotShowErrorBanner(t *testing.T) {
 	if image == nil {
 		t.Fatalf("测试图入库失败: %s", banner(t, localStore))
 	}
-	localStore.SetThumbClient(&s5ThumbClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
-		return OCRHelperResult{}, errors.New("模拟：Helper 崩溃")
+	localStore.SetThumbClient(&s5ThumbClient{runFn: func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
+		return ocrhelper.OCRHelperResult{}, errors.New("模拟：Helper 崩溃")
 	}})
 	resetNotices(t, localStore)
 	for attempt := 0; attempt < thumbMaxAttempts; attempt++ {

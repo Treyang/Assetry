@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/ocrhelper"
 	"context"
 	"os"
 	"path/filepath"
@@ -19,11 +20,11 @@ func s5JPEGBytes() []byte {
 // 测试绝不需要真的起 Swift 子进程，也不 mock core 内部状态。
 type s5ThumbClient struct {
 	mu    sync.Mutex
-	calls []OCRRequest
-	runFn func(ctx context.Context, req OCRRequest) (OCRHelperResult, error)
+	calls []ocrhelper.OCRRequest
+	runFn func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error)
 }
 
-func (c *s5ThumbClient) Run(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
+func (c *s5ThumbClient) Run(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
 	c.mu.Lock()
 	c.calls = append(c.calls, req)
 	fn := c.runFn
@@ -32,9 +33,9 @@ func (c *s5ThumbClient) Run(ctx context.Context, req OCRRequest) (OCRHelperResul
 		return fn(ctx, req)
 	}
 	if err := os.WriteFile(req.Out, s5JPEGBytes(), 0o644); err != nil {
-		return OCRHelperResult{}, err
+		return ocrhelper.OCRHelperResult{}, err
 	}
-	return OCRHelperResult{Status: "ready"}, nil
+	return ocrhelper.OCRHelperResult{Status: "ready"}, nil
 }
 
 func (c *s5ThumbClient) callCount() int {
@@ -43,7 +44,7 @@ func (c *s5ThumbClient) callCount() int {
 	return len(c.calls)
 }
 
-func (c *s5ThumbClient) lastCall(t *testing.T) OCRRequest {
+func (c *s5ThumbClient) lastCall(t *testing.T) ocrhelper.OCRRequest {
 	t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -53,7 +54,7 @@ func (c *s5ThumbClient) lastCall(t *testing.T) OCRRequest {
 	return c.calls[len(c.calls)-1]
 }
 
-func (c *s5ThumbClient) setRunFn(fn func(ctx context.Context, req OCRRequest) (OCRHelperResult, error)) {
+func (c *s5ThumbClient) setRunFn(fn func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error)) {
 	c.mu.Lock()
 	c.runFn = fn
 	c.mu.Unlock()
@@ -242,7 +243,7 @@ func TestS5CompleteThumbPromotesTmpToFinal(t *testing.T) {
 		t.Fatalf("Helper 应被调用 1 次: got %d", client.callCount())
 	}
 	req := client.lastCall(t)
-	if req.Op != OCROpThumb || req.Path != job.AbsolutePath || req.Out != job.OutPath {
+	if req.Op != ocrhelper.OCROpThumb || req.Path != job.AbsolutePath || req.Out != job.OutPath {
 		t.Fatalf("Helper 请求不符合契约: %+v", req)
 	}
 
@@ -284,9 +285,9 @@ func TestS5ThumbFailureRetriesOnceThenFailed(t *testing.T) {
 	if item == nil {
 		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
-	store.SetThumbClient(&s5ThumbClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
+	store.SetThumbClient(&s5ThumbClient{runFn: func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
 		// Helper 失败时不产出任何文件
-		return OCRHelperResult{Status: "error", Code: OCRCodeDecodeFailed, Error: "图片损坏"}, nil
+		return ocrhelper.OCRHelperResult{Status: "error", Code: ocrhelper.OCRCodeDecodeFailed, Error: "图片损坏"}, nil
 	}})
 
 	if _, ok := runS5ThumbWorkerOnce(t, store); !ok {
@@ -400,7 +401,7 @@ func TestS5CompleteThumbDiscardsDeletedItemResult(t *testing.T) {
 	if _, statErr := os.Stat(job.OutPath); statErr != nil {
 		t.Fatalf("测试前提不成立：替身应已写出中转文件: %v", statErr)
 	}
-	if err := store.CompleteThumb(job, OCRHelperResult{Status: "ready"}, nil); err != nil {
+	if err := store.CompleteThumb(job, ocrhelper.OCRHelperResult{Status: "ready"}, nil); err != nil {
 		t.Fatalf("已删除条目的结果应被丢弃而不是报错: %v", err)
 	}
 	if _, statErr := os.Stat(job.OutPath); !os.IsNotExist(statErr) {
@@ -433,7 +434,7 @@ func TestS5ThumbQueueBlocksReadOnlyLibrary(t *testing.T) {
 	if _, _, err := store.NextThumbJob(); err == nil {
 		t.Fatalf("只读库不应派发新缩略图任务")
 	}
-	if err := store.CompleteThumb(job, OCRHelperResult{Status: "ready"}, nil); err == nil {
+	if err := store.CompleteThumb(job, ocrhelper.OCRHelperResult{Status: "ready"}, nil); err == nil {
 		t.Fatalf("只读库回写缩略图结果应报错")
 	}
 	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusProcessing) {
@@ -484,7 +485,7 @@ func TestS5CompleteThumbFallsBackToPendingWhenReadyWriteFails(t *testing.T) {
 WHEN NEW.thumb_status = 'ready'
 BEGIN SELECT RAISE(ABORT, '测试注入：写 ready 失败'); END`)
 
-	completeErr := store.CompleteThumb(job, OCRHelperResult{Status: "ready"}, nil)
+	completeErr := store.CompleteThumb(job, ocrhelper.OCRHelperResult{Status: "ready"}, nil)
 	if completeErr == nil {
 		t.Fatalf("写 ready 失败时必须如实返回错误，不能假装成功")
 	}
@@ -645,7 +646,7 @@ func TestS5StaleThumbResultDiscardedAfterSameMillisecondContentChange(t *testing
 	}
 
 	// 旧任务结果回传：必须被丢弃（不写 ready、不动状态、不覆盖新任务的中转文件）
-	if err := store.CompleteThumb(jobOld, OCRHelperResult{Status: "ready"}, nil); err != nil {
+	if err := store.CompleteThumb(jobOld, ocrhelper.OCRHelperResult{Status: "ready"}, nil); err != nil {
 		t.Fatalf("过期结果应被安静丢弃而不是报错: %v", err)
 	}
 	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(id)); got != string(OCRStatusProcessing) {
@@ -660,7 +661,7 @@ func TestS5StaleThumbResultDiscardedAfterSameMillisecondContentChange(t *testing
 	}
 
 	// 新任务结果正常落位：缩略图内容必须是新内容生成的那张
-	if err := store.CompleteThumb(jobNew, OCRHelperResult{Status: "ready"}, nil); err != nil {
+	if err := store.CompleteThumb(jobNew, ocrhelper.OCRHelperResult{Status: "ready"}, nil); err != nil {
 		t.Fatalf("新任务结果回写失败: %v", err)
 	}
 	done := s4FindItem(t, store, id)
@@ -742,7 +743,7 @@ func TestS5ThumbResultFromPreviousClaimDiscarded(t *testing.T) {
 		t.Fatalf("写入新领取的中转文件失败: %v", err)
 	}
 
-	if err := store.CompleteThumb(jobOld, OCRHelperResult{Status: "ready"}, nil); err != nil {
+	if err := store.CompleteThumb(jobOld, ocrhelper.OCRHelperResult{Status: "ready"}, nil); err != nil {
 		t.Fatalf("上一次领取的结果应被安静丢弃: %v", err)
 	}
 	if got := queryText(t, store, `SELECT thumb_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusProcessing) {
@@ -753,7 +754,7 @@ func TestS5ThumbResultFromPreviousClaimDiscarded(t *testing.T) {
 		t.Fatalf("上一次领取的结果不得落位: %v", statErr)
 	}
 
-	if err := store.CompleteThumb(jobNew, OCRHelperResult{Status: "ready"}, nil); err != nil {
+	if err := store.CompleteThumb(jobNew, ocrhelper.OCRHelperResult{Status: "ready"}, nil); err != nil {
 		t.Fatalf("当前领取的结果回写失败: %v", err)
 	}
 	if got := s4FindItem(t, store, item.ID).ThumbStatus; got != OCRStatusReady {

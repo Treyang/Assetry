@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/ocrhelper"
 	"context"
 	"os"
 	"path/filepath"
@@ -19,18 +20,18 @@ func s4PNGBytes() []byte {
 // 默认返回一条真实的 ready 正文；测试绝不需要真的起 Swift 子进程。
 type stubOCRClient struct {
 	mu    sync.Mutex
-	calls []OCRRequest
-	runFn func(ctx context.Context, req OCRRequest) (OCRHelperResult, error)
+	calls []ocrhelper.OCRRequest
+	runFn func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error)
 }
 
-func (c *stubOCRClient) Run(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
+func (c *stubOCRClient) Run(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
 	c.mu.Lock()
 	c.calls = append(c.calls, req)
 	c.mu.Unlock()
 	if c.runFn != nil {
 		return c.runFn(ctx, req)
 	}
-	return OCRHelperResult{Status: "ready", Text: "图中识别正文"}, nil
+	return ocrhelper.OCRHelperResult{Status: "ready", Text: "图中识别正文"}, nil
 }
 
 func (c *stubOCRClient) callCount() int {
@@ -39,7 +40,7 @@ func (c *stubOCRClient) callCount() int {
 	return len(c.calls)
 }
 
-func (c *stubOCRClient) lastCall(t *testing.T) OCRRequest {
+func (c *stubOCRClient) lastCall(t *testing.T) ocrhelper.OCRRequest {
 	t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -50,7 +51,7 @@ func (c *stubOCRClient) lastCall(t *testing.T) OCRRequest {
 }
 
 // setRunFn 替换替身返回值（手动重试后再成功的场景用）。
-func (c *stubOCRClient) setRunFn(fn func(ctx context.Context, req OCRRequest) (OCRHelperResult, error)) {
+func (c *stubOCRClient) setRunFn(fn func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error)) {
 	c.mu.Lock()
 	c.runFn = fn
 	c.mu.Unlock()
@@ -193,7 +194,7 @@ func TestS4OCRQueueDoesNotHandOutProcessingJobs(t *testing.T) {
 	}
 
 	// 完成第一个（ready），队列里仍有第二个在飞与第三个 pending
-	if err := store.CompleteOCR(first, OCRHelperResult{Status: "ready", Text: "第一张图的正文"}, nil); err != nil {
+	if err := store.CompleteOCR(first, ocrhelper.OCRHelperResult{Status: "ready", Text: "第一张图的正文"}, nil); err != nil {
 		t.Fatalf("回写第一个任务失败: %v", err)
 	}
 	if got := store.PendingOCRCount(); got != 2 {
@@ -275,11 +276,11 @@ func TestS4CompleteOCRSuccessAndNoText(t *testing.T) {
 	}
 
 	const ocrText = "图中识别正文：资产清单与版本号"
-	stub := &stubOCRClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
+	stub := &stubOCRClient{runFn: func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
 		if req.Path == withText.LocalFilePath {
-			return OCRHelperResult{Status: "ready", Text: ocrText}, nil
+			return ocrhelper.OCRHelperResult{Status: "ready", Text: ocrText}, nil
 		}
-		return OCRHelperResult{Status: "no_text"}, nil
+		return ocrhelper.OCRHelperResult{Status: "no_text"}, nil
 	}}
 	store.SetOCRClient(stub)
 
@@ -291,7 +292,7 @@ func TestS4CompleteOCRSuccessAndNoText(t *testing.T) {
 		t.Fatalf("应按 created_at 升序先领第一张: got %s want %s", job.ItemID, withText.ID)
 	}
 	call := stub.lastCall(t)
-	if call.Op != OCROpOCR || call.Path != job.AbsolutePath {
+	if call.Op != ocrhelper.OCROpOCR || call.Path != job.AbsolutePath {
 		t.Fatalf("替身收到的请求不符合约定: %+v", call)
 	}
 
@@ -333,8 +334,8 @@ func TestS4OCRFailureRetriesOnceThenFailedAndManualRetryResets(t *testing.T) {
 		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 
-	stub := &stubOCRClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
-		return OCRHelperResult{Status: "error", Code: OCRCodeDecodeFailed, Error: "无法解码图片内容"}, nil
+	stub := &stubOCRClient{runFn: func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
+		return ocrhelper.OCRHelperResult{Status: "error", Code: ocrhelper.OCRCodeDecodeFailed, Error: "无法解码图片内容"}, nil
 	}}
 	store.SetOCRClient(stub)
 
@@ -349,7 +350,7 @@ func TestS4OCRFailureRetriesOnceThenFailedAndManualRetryResets(t *testing.T) {
 	if afterFirst.OCR.Attempts != 1 {
 		t.Fatalf("首次失败应保留真实尝试次数 1: got %d", afterFirst.OCR.Attempts)
 	}
-	if !strings.Contains(afterFirst.OCR.Error, OCRCodeDecodeFailed) || !strings.Contains(afterFirst.OCR.Error, "无法解码图片内容") {
+	if !strings.Contains(afterFirst.OCR.Error, ocrhelper.OCRCodeDecodeFailed) || !strings.Contains(afterFirst.OCR.Error, "无法解码图片内容") {
 		t.Fatalf("首次失败应记录错误码与原因: %q", afterFirst.OCR.Error)
 	}
 	if got := queryText(t, store, `SELECT ocr_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusPending) {
@@ -384,8 +385,8 @@ func TestS4OCRFailureRetriesOnceThenFailedAndManualRetryResets(t *testing.T) {
 	}
 
 	// 修好 Helper 后重试成功：只算新一轮的 1 次尝试
-	stub.setRunFn(func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
-		return OCRHelperResult{Status: "ready", Text: "重试后识别到的正文"}, nil
+	stub.setRunFn(func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
+		return ocrhelper.OCRHelperResult{Status: "ready", Text: "重试后识别到的正文"}, nil
 	})
 	if _, ok := runS4OCRWorkerOnce(t, store); !ok {
 		t.Fatalf("手动重试后应能领取")
@@ -410,13 +411,13 @@ func TestS4OCRTimeoutIsReportedAndRetried(t *testing.T) {
 
 	var mu sync.Mutex
 	var deadlines []bool
-	store.SetOCRClient(&stubOCRClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
+	store.SetOCRClient(&stubOCRClient{runFn: func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
 		_, hasDeadline := ctx.Deadline()
 		mu.Lock()
 		deadlines = append(deadlines, hasDeadline)
 		mu.Unlock()
 		<-ctx.Done()
-		return OCRHelperResult{}, ctx.Err()
+		return ocrhelper.OCRHelperResult{}, ctx.Err()
 	}})
 
 	start := time.Now()
@@ -437,7 +438,7 @@ func TestS4OCRTimeoutIsReportedAndRetried(t *testing.T) {
 	if got.OCR.Attempts != 2 {
 		t.Fatalf("两次超时 attempts 应为 2: got %d", got.OCR.Attempts)
 	}
-	if !strings.Contains(got.OCR.Error, OCRCodeTimeout) || !strings.Contains(got.OCR.Error, "超时") {
+	if !strings.Contains(got.OCR.Error, ocrhelper.OCRCodeTimeout) || !strings.Contains(got.OCR.Error, "超时") {
 		t.Fatalf("失败信息应写明超时与错误码: %q", got.OCR.Error)
 	}
 	mu.Lock()
@@ -455,8 +456,8 @@ func TestS4OCRHelperMissingMarksFailedIO(t *testing.T) {
 		t.Fatalf("测试图入库失败: %s", banner(t, store))
 	}
 	// 环境变量指向不存在的文件：走真实解析与真实 SwiftOCRHelperClient 的失败路径
-	t.Setenv(OCRHelperEnvVar, filepath.Join(t.TempDir(), "missing-ocr-helper"))
-	store.SetOCRClient(SwiftOCRHelperClient{})
+	t.Setenv(ocrhelper.OCRHelperEnvVar, filepath.Join(t.TempDir(), "missing-ocr-helper"))
+	store.SetOCRClient(ocrhelper.SwiftOCRHelperClient{})
 
 	for round := 1; round <= 2; round++ {
 		if _, ok := runS4OCRWorkerOnce(t, store); !ok {
@@ -467,10 +468,10 @@ func TestS4OCRHelperMissingMarksFailedIO(t *testing.T) {
 	if got.OCR.Kind != OCRStatusFailed {
 		t.Fatalf("Helper 缺失应 failed: got %s", got.OCR.Kind)
 	}
-	if !strings.Contains(got.OCR.Error, OCRCodeIO) {
+	if !strings.Contains(got.OCR.Error, ocrhelper.OCRCodeIO) {
 		t.Fatalf("Helper 缺失应记录 io 错误码: %q", got.OCR.Error)
 	}
-	if !strings.Contains(got.OCR.Error, OCRHelperEnvVar) || !strings.Contains(got.OCR.Error, "未找到 OCR Helper") {
+	if !strings.Contains(got.OCR.Error, ocrhelper.OCRHelperEnvVar) || !strings.Contains(got.OCR.Error, "未找到 OCR Helper") {
 		t.Fatalf("失败信息应指向 Helper 路径解析问题: %q", got.OCR.Error)
 	}
 
@@ -478,8 +479,8 @@ func TestS4OCRHelperMissingMarksFailedIO(t *testing.T) {
 	if err := store.RetryOCR(item.ID); err != nil {
 		t.Fatalf("Helper 修好后手动重试失败: %v", err)
 	}
-	store.SetOCRClient(&stubOCRClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
-		return OCRHelperResult{Status: "ready", Text: "Helper 恢复后识别到的正文"}, nil
+	store.SetOCRClient(&stubOCRClient{runFn: func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
+		return ocrhelper.OCRHelperResult{Status: "ready", Text: "Helper 恢复后识别到的正文"}, nil
 	}})
 	if _, ok := runS4OCRWorkerOnce(t, store); !ok {
 		t.Fatalf("重试应能领取")
@@ -508,7 +509,7 @@ func TestS4CompleteOCRDiscardsResultForDeletedItem(t *testing.T) {
 	}
 
 	// 结果回来：静默丢弃，不写正文、不把状态写回 ready
-	if err := store.CompleteOCR(job, OCRHelperResult{Status: "ready", Text: "已删除条目的过期正文"}, nil); err != nil {
+	if err := store.CompleteOCR(job, ocrhelper.OCRHelperResult{Status: "ready", Text: "已删除条目的过期正文"}, nil); err != nil {
 		t.Fatalf("已删除条目的结果应被丢弃而不是报错: %v", err)
 	}
 	if got := queryText(t, store, `SELECT ocr_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusPending) {
@@ -556,7 +557,7 @@ func TestS4CompleteOCRDropsStaleRevisionResult(t *testing.T) {
 	}
 
 	// 过期结果丢弃：不写正文，条目回到 pending 等下一轮
-	if err := store.CompleteOCR(job, OCRHelperResult{Status: "ready", Text: "旧版本的过期正文"}, nil); err != nil {
+	if err := store.CompleteOCR(job, ocrhelper.OCRHelperResult{Status: "ready", Text: "旧版本的过期正文"}, nil); err != nil {
 		t.Fatalf("版本已变的过期结果应被丢弃而不是报错: %v", err)
 	}
 	stale := s4FindItem(t, store, item.ID)
@@ -579,7 +580,7 @@ func TestS4CompleteOCRDropsStaleRevisionResult(t *testing.T) {
 	if next.Revision == job.Revision {
 		t.Fatalf("重新领取后的条目版本应已更新: %d", next.Revision)
 	}
-	if err := store.CompleteOCR(next, OCRHelperResult{Status: "ready", Text: "新版本正文"}, nil); err != nil {
+	if err := store.CompleteOCR(next, ocrhelper.OCRHelperResult{Status: "ready", Text: "新版本正文"}, nil); err != nil {
 		t.Fatalf("新版本结果写入失败: %v", err)
 	}
 	final := s4FindItem(t, store, item.ID)
@@ -606,7 +607,7 @@ func TestS4OCRQueueBlocksReadOnlyLibrary(t *testing.T) {
 	if _, _, err := store.NextOCRJob(); err == nil {
 		t.Fatalf("只读库不应派发新任务")
 	}
-	if err := store.CompleteOCR(job, OCRHelperResult{Status: "ready", Text: "只读库不该写入的正文"}, nil); err == nil {
+	if err := store.CompleteOCR(job, ocrhelper.OCRHelperResult{Status: "ready", Text: "只读库不该写入的正文"}, nil); err == nil {
 		t.Fatalf("只读库回写 OCR 结果应报错")
 	}
 	if got := queryText(t, store, `SELECT ocr_status FROM items WHERE id = ?`, parseDBID(item.ID)); got != string(OCRStatusProcessing) {
@@ -647,8 +648,8 @@ func TestS4InterruptedClaimDoesNotBurnRetryBudget(t *testing.T) {
 	}
 
 	// 重开后 helper 真实失败一次
-	reopened.SetOCRClient(&stubOCRClient{runFn: func(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
-		return OCRHelperResult{Status: "error", Code: OCRCodeDecodeFailed, Error: "图片损坏"}, nil
+	reopened.SetOCRClient(&stubOCRClient{runFn: func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
+		return ocrhelper.OCRHelperResult{Status: "error", Code: ocrhelper.OCRCodeDecodeFailed, Error: "图片损坏"}, nil
 	}})
 	if _, ok := runS4OCRWorkerOnce(t, reopened); !ok {
 		t.Fatalf("重开后应能领取任务")

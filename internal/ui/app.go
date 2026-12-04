@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"assetry/internal/core/ocrhelper"
 	"context"
 	"fmt"
 	"log"
@@ -27,7 +28,7 @@ const (
 // ocrQueueBackend 抽象 OCR 队列主线程契约，生产默认直连 *core.LibraryStore，测试可替换以验证调度逻辑。
 type ocrQueueBackend interface {
 	NextOCRJob() (core.OCRJob, bool, error)
-	CompleteOCR(job core.OCRJob, res core.OCRHelperResult, runErr error) error
+	CompleteOCR(job core.OCRJob, res ocrhelper.OCRHelperResult, runErr error) error
 	RetryOCR(id string) error
 	OCRContext() (context.Context, context.CancelFunc)
 }
@@ -35,10 +36,10 @@ type ocrQueueBackend interface {
 // thumbQueueBackend 抽象缩略图队列契约，生产默认直连 *core.LibraryStore，测试可替换以验证并发调度与代际防护。
 type thumbQueueBackend interface {
 	NextThumbJob() (core.ThumbJob, bool, error)
-	CompleteThumb(job core.ThumbJob, res core.OCRHelperResult, runErr error) error
+	CompleteThumb(job core.ThumbJob, res ocrhelper.OCRHelperResult, runErr error) error
 	RetryThumb(id string) error
 	ThumbContext() (context.Context, context.CancelFunc)
-	RunThumbJob(ctx context.Context, job core.ThumbJob) (core.OCRHelperResult, error)
+	RunThumbJob(ctx context.Context, job core.ThumbJob) (ocrhelper.OCRHelperResult, error)
 }
 
 // aiSummaryQueueBackend 抽象 AI 标题摘要队列契约，生产默认直连 *core.LibraryStore，测试可替换以验证并发调度与代际防护。
@@ -71,19 +72,19 @@ type aiSettingsBackend interface {
 
 // ocrClientProvider 兼容 B 槽在 LibraryStore 暴露 OCRClient() 读取器后的自动对接。
 type ocrClientProvider interface {
-	OCRClient() core.OCRClient
+	OCRClient() ocrhelper.OCRClient
 }
 
 // defaultOCRClient 在 LibraryStore 未导出 OCRClient 读取器时，按契约解析 Helper 并执行识别。
 type defaultOCRClient struct{}
 
-func (defaultOCRClient) Run(ctx context.Context, req core.OCRRequest) (core.OCRHelperResult, error) {
-	binPath, err := core.ResolveOCRHelperPath()
+func (defaultOCRClient) Run(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
+	binPath, err := ocrhelper.ResolveOCRHelperPath()
 	if err != nil {
-		return core.OCRHelperResult{}, err
+		return ocrhelper.OCRHelperResult{}, err
 	}
-	client := core.SwiftOCRHelperClient{BinaryPath: binPath}
-	if runner, ok := any(client).(core.OCRClient); ok {
+	client := ocrhelper.SwiftOCRHelperClient{BinaryPath: binPath}
+	if runner, ok := any(client).(ocrhelper.OCRClient); ok {
 		return runner.Run(ctx, req)
 	}
 	return client.RecognizeImage(ctx, req.Path)
@@ -180,7 +181,7 @@ type AppController struct {
 	// 后台 OCR 队列主线程调度状态（仅在主线程读写）
 	ocrInFlight      int
 	ocrGeneration    uint64
-	ocrClient        core.OCRClient
+	ocrClient        ocrhelper.OCRClient
 	ocrQueueOverride ocrQueueBackend
 	ocrDispatch      func(func())
 
@@ -641,7 +642,7 @@ func (a *AppController) ocrQueue() ocrQueueBackend {
 }
 
 // resolveOCRClient 返回用于 worker 子进程调用的 OCRClient。
-func (a *AppController) resolveOCRClient() core.OCRClient {
+func (a *AppController) resolveOCRClient() ocrhelper.OCRClient {
 	if a.ocrClient != nil {
 		return a.ocrClient
 	}
@@ -740,10 +741,10 @@ func (a *AppController) pumpOCR() {
 		a.ocrInFlight++
 		started = true
 
-		go func(job core.OCRJob, client core.OCRClient, ctx context.Context, cancel context.CancelFunc, gen uint64, dispatch func(func()), win *mygo.Window) {
+		go func(job core.OCRJob, client ocrhelper.OCRClient, ctx context.Context, cancel context.CancelFunc, gen uint64, dispatch func(func()), win *mygo.Window) {
 			defer cancel()
-			res, runErr := client.Run(ctx, core.OCRRequest{
-				Op:   core.OCROpOCR,
+			res, runErr := client.Run(ctx, ocrhelper.OCRRequest{
+				Op:   ocrhelper.OCROpOCR,
 				Path: job.AbsolutePath,
 			})
 			finish := func() {

@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"assetry/internal/core/ocrhelper"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -334,7 +335,7 @@ func TestFeedViewThreeCardStatesAndInspectorLinkage(t *testing.T) {
 		}
 		if job.PosterURL == "" {
 			// 普通图片缩略图测试环境无 Swift Helper，跳过即可（resolveArtworkBitmap 会直接解码原图）
-			_ = ctrl.store.CompleteThumb(job, core.OCRHelperResult{Status: "error", Error: "test-skip"}, nil)
+			_ = ctrl.store.CompleteThumb(job, ocrhelper.OCRHelperResult{Status: "error", Error: "test-skip"}, nil)
 			continue
 		}
 		ctx, cancel := ctrl.store.ThumbContext()

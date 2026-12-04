@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/ocrhelper"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -181,7 +182,7 @@ func TestExternalClipImageRealBytes(t *testing.T) {
 	if !found || job.ItemID != item.ID {
 		t.Fatalf("新图片未进入 OCR 队列: found=%v job=%+v", found, job)
 	}
-	if err := store.CompleteOCR(job, OCRHelperResult{Status: "ready", Text: "图片里的文字"}, nil); err != nil {
+	if err := store.CompleteOCR(job, ocrhelper.OCRHelperResult{Status: "ready", Text: "图片里的文字"}, nil); err != nil {
 		t.Fatalf("回写 OCR 失败: %v", err)
 	}
 	if hits := store.FilterItems(ItemQuery{Text: "图片里"}); len(hits) != 1 || hits[0].ID != item.ID {

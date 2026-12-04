@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/ocrhelper"
 	"context"
 	"errors"
 	"fmt"
@@ -146,11 +147,11 @@ type LibraryStore struct {
 	searchRevision int64
 
 	// S4 OCR 调度：client 可注入替身，timeout 默认 30s
-	ocrClient  OCRClient
+	ocrClient  ocrhelper.OCRClient
 	ocrTimeout time.Duration
 
 	// S5 缩略图调度：client 可注入替身，timeout 默认 30s（复用 OCRClient 接口与 Helper 协议）
-	thumbClient  OCRClient
+	thumbClient  ocrhelper.OCRClient
 	thumbTimeout time.Duration
 	// thumbAttemptsByID 记录本进程内各条目的缩略图失败次数（S5 零 DDL，无 thumb_attempts 列）
 	thumbAttemptsByID map[string]int

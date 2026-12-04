@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"assetry/internal/core/ocrhelper"
 	"bytes"
 	"context"
 	"errors"
@@ -345,10 +346,10 @@ func TestM3BannerToastUndoSingleLineAndVisibility(t *testing.T) {
 }
 
 type uiTestOCRClient struct {
-	runFn func(ctx context.Context, req core.OCRRequest) (core.OCRHelperResult, error)
+	runFn func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error)
 }
 
-func (c *uiTestOCRClient) Run(ctx context.Context, req core.OCRRequest) (core.OCRHelperResult, error) {
+func (c *uiTestOCRClient) Run(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
 	return c.runFn(ctx, req)
 }
 
@@ -397,7 +398,7 @@ func (q *uiTestOCRQueue) NextOCRJob() (core.OCRJob, bool, error) {
 	return job, true, nil
 }
 
-func (q *uiTestOCRQueue) CompleteOCR(job core.OCRJob, res core.OCRHelperResult, runErr error) error {
+func (q *uiTestOCRQueue) CompleteOCR(job core.OCRJob, res ocrhelper.OCRHelperResult, runErr error) error {
 	q.completeCalls++
 	q.completedJobs = append(q.completedJobs, job)
 	if runErr != nil {
@@ -473,8 +474,8 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 	t.Run("真实LibraryStore下failed卡展示重试按钮并点击触发RetryOCR", func(t *testing.T) {
 		ctrl, libDir := newUITestController(t)
 		fakeClient := &uiTestOCRClient{
-			runFn: func(ctx context.Context, req core.OCRRequest) (core.OCRHelperResult, error) {
-				return core.OCRHelperResult{Status: "ready", Text: "识别成功正文"}, nil
+			runFn: func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
+				return ocrhelper.OCRHelperResult{Status: "ready", Text: "识别成功正文"}, nil
 			},
 		}
 		ctrl.store.SetOCRClient(fakeClient)
@@ -542,13 +543,13 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 		queue := newUITestOCRQueue(ctrl.store)
 		ctrl.ocrQueueOverride = queue
 
-		var gotReq core.OCRRequest
+		var gotReq ocrhelper.OCRRequest
 		var hasDeadline bool
 		fakeClient := &uiTestOCRClient{
-			runFn: func(ctx context.Context, req core.OCRRequest) (core.OCRHelperResult, error) {
+			runFn: func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
 				gotReq = req
 				_, hasDeadline = ctx.Deadline()
-				return core.OCRHelperResult{Status: "ready", Text: "重试识别出的中文文案"}, nil
+				return ocrhelper.OCRHelperResult{Status: "ready", Text: "重试识别出的中文文案"}, nil
 			},
 		}
 		ctrl.store.SetOCRClient(fakeClient)
@@ -608,7 +609,7 @@ func TestS4InspectorOCRFailedRetryButton(t *testing.T) {
 		if !hasDeadline {
 			t.Fatal("OCRClient.Run 收到的 context 应带超时 deadline")
 		}
-		if gotReq.Op != core.OCROpOCR || gotReq.Path != item.LocalFilePath {
+		if gotReq.Op != ocrhelper.OCROpOCR || gotReq.Path != item.LocalFilePath {
 			t.Fatalf("OCRRequest 不符合契约: got=%+v wantPath=%s", gotReq, item.LocalFilePath)
 		}
 		if ctrl.ocrInFlight != 0 {
@@ -652,7 +653,7 @@ func TestS4PumpOCRConcurrencyAndGuards(t *testing.T) {
 	var releaseOnce sync.Once
 
 	ctrl.ocrClient = &uiTestOCRClient{
-		runFn: func(ctx context.Context, req core.OCRRequest) (core.OCRHelperResult, error) {
+		runFn: func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
 			cur := active.Add(1)
 			for {
 				prev := maxActive.Load()
@@ -663,7 +664,7 @@ func TestS4PumpOCRConcurrencyAndGuards(t *testing.T) {
 			startedCh <- req.Path
 			<-releaseCh
 			active.Add(-1)
-			return core.OCRHelperResult{Status: "ready", Text: "ok-" + filepath.Base(req.Path)}, nil
+			return ocrhelper.OCRHelperResult{Status: "ready", Text: "ok-" + filepath.Base(req.Path)}, nil
 		},
 	}
 
@@ -709,9 +710,9 @@ func TestS4PumpOCRConcurrencyAndGuards(t *testing.T) {
 	// 切库代际防护：在途任务返回时若已切换库，应丢弃 CompleteOCR 不污染新库
 	blockStale := make(chan struct{})
 	ctrl.ocrClient = &uiTestOCRClient{
-		runFn: func(ctx context.Context, req core.OCRRequest) (core.OCRHelperResult, error) {
+		runFn: func(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
 			<-blockStale
-			return core.OCRHelperResult{Status: "ready", Text: "stale"}, nil
+			return ocrhelper.OCRHelperResult{Status: "ready", Text: "stale"}, nil
 		},
 	}
 	queue.enqueue(items[0])
@@ -922,7 +923,7 @@ type uiTestThumbQueue struct {
 	nextCalls     int
 	completeCalls int
 	timeout       time.Duration
-	runFn         func(ctx context.Context, job core.ThumbJob) (core.OCRHelperResult, error)
+	runFn         func(ctx context.Context, job core.ThumbJob) (ocrhelper.OCRHelperResult, error)
 }
 
 func (q *uiTestThumbQueue) NextThumbJob() (core.ThumbJob, bool, error) {
@@ -935,7 +936,7 @@ func (q *uiTestThumbQueue) NextThumbJob() (core.ThumbJob, bool, error) {
 	return job, true, nil
 }
 
-func (q *uiTestThumbQueue) CompleteThumb(job core.ThumbJob, res core.OCRHelperResult, runErr error) error {
+func (q *uiTestThumbQueue) CompleteThumb(job core.ThumbJob, res ocrhelper.OCRHelperResult, runErr error) error {
 	q.completeCalls++
 	q.completedJobs = append(q.completedJobs, job)
 	return nil
@@ -953,7 +954,7 @@ func (q *uiTestThumbQueue) ThumbContext() (context.Context, context.CancelFunc) 
 	return context.WithTimeout(context.Background(), d)
 }
 
-func (q *uiTestThumbQueue) RunThumbJob(ctx context.Context, job core.ThumbJob) (core.OCRHelperResult, error) {
+func (q *uiTestThumbQueue) RunThumbJob(ctx context.Context, job core.ThumbJob) (ocrhelper.OCRHelperResult, error) {
 	return q.runFn(ctx, job)
 }
 
@@ -969,9 +970,9 @@ func TestS5PumpThumbConcurrencyAndGuards(t *testing.T) {
 
 	queue := &uiTestThumbQueue{
 		timeout: 5 * time.Second,
-		runFn: func(ctx context.Context, job core.ThumbJob) (core.OCRHelperResult, error) {
+		runFn: func(ctx context.Context, job core.ThumbJob) (ocrhelper.OCRHelperResult, error) {
 			if _, ok := ctx.Deadline(); !ok {
-				return core.OCRHelperResult{}, errors.New("缺少超时 deadline")
+				return ocrhelper.OCRHelperResult{}, errors.New("缺少超时 deadline")
 			}
 			cur := active.Add(1)
 			for {
@@ -983,7 +984,7 @@ func TestS5PumpThumbConcurrencyAndGuards(t *testing.T) {
 			startedCh <- job.ItemID
 			<-releaseCh
 			active.Add(-1)
-			return core.OCRHelperResult{Status: "ready"}, nil
+			return ocrhelper.OCRHelperResult{Status: "ready"}, nil
 		},
 	}
 
@@ -1051,9 +1052,9 @@ func TestS5PumpThumbConcurrencyAndGuards(t *testing.T) {
 
 	// 2) 切库代际防护：在途任务返回时若 thumbGeneration 已递增，丢弃 CompleteThumb
 	blockStale := make(chan struct{})
-	queue.runFn = func(ctx context.Context, job core.ThumbJob) (core.OCRHelperResult, error) {
+	queue.runFn = func(ctx context.Context, job core.ThumbJob) (ocrhelper.OCRHelperResult, error) {
 		<-blockStale
-		return core.OCRHelperResult{Status: "ready"}, nil
+		return ocrhelper.OCRHelperResult{Status: "ready"}, nil
 	}
 	queue.queue = append(queue.queue, core.ThumbJob{ItemID: "stale-thumb", Revision: 9})
 	ctrl.pumpThumb()
@@ -1254,12 +1255,12 @@ func TestXGroupCardGalleryInspectorAndGroupDeleteUndo(t *testing.T) {
 		if !ok {
 			break
 		}
-		res := core.OCRHelperResult{Status: "no_text"}
+		res := ocrhelper.OCRHelperResult{Status: "no_text"}
 		switch job.ItemID {
 		case firstID:
-			res = core.OCRHelperResult{Status: "ready", Text: "第一张封面标题"}
+			res = ocrhelper.OCRHelperResult{Status: "ready", Text: "第一张封面标题"}
 		case thirdID:
-			res = core.OCRHelperResult{Status: "ready", Text: "第三张独有关键词"}
+			res = ocrhelper.OCRHelperResult{Status: "ready", Text: "第三张独有关键词"}
 		}
 		if err := ctrl.store.CompleteOCR(job, res, nil); err != nil {
 			t.Fatalf("写入 OCR 结果失败: %v", err)
