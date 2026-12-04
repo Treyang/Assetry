@@ -28,6 +28,17 @@ func cloneAISettings(src core.AISettings) core.AISettings {
 		if len(p.Models.IDs) > 0 {
 			cp.Models.IDs = append([]string(nil), p.Models.IDs...)
 		}
+		if len(p.EnabledModels) > 0 {
+			cp.EnabledModels = make([]core.AIEnabledModel, len(p.EnabledModels))
+			for j, em := range p.EnabledModels {
+				cem := em
+				if em.Temperature != nil {
+					v := *em.Temperature
+					cem.Temperature = &v
+				}
+				cp.EnabledModels[j] = cem
+			}
+		}
 		out.Providers[i] = cp
 	}
 	for k, v := range src.Features {
@@ -205,6 +216,7 @@ func (a *AppController) ensureSelectedProviderSynced() {
 		timeout = 20
 	}
 	a.settingsProviderTimeoutTxt = strconv.Itoa(timeout)
+	a.syncSelectedModelParamDrafts()
 }
 
 func (a *AppController) selectProviderByID(id string) {
@@ -215,6 +227,9 @@ func (a *AppController) selectProviderByID(id string) {
 	// 切换提供方时重置明文展开态与进行中的拉取/测试代号，防止旧提供方的异步结果串台到新提供方下
 	a.settingsAIShowKey = false
 	a.settingsAIEditingKey = false
+	a.settingsModelDropdownOpen = false
+	a.settingsModelCustomIDDraft = ""
+	a.settingsSelectedModelID = ""
 	a.settingsModelFetchGen++
 	a.settingsAITestGen++
 	a.settingsModelFetching = false
@@ -224,6 +239,93 @@ func (a *AppController) selectProviderByID(id string) {
 	a.settingsAITestText = ""
 	a.settingsAITestIsErr = false
 	a.ensureSelectedProviderSynced()
+}
+
+// syncSelectedModelParamDrafts 把当前提供方选中的启用模型参数同步到数字输入框草稿。
+func (a *AppController) syncSelectedModelParamDrafts() {
+	idx := a.selectedProviderIndex()
+	if idx < 0 {
+		a.settingsSelectedModelID = ""
+		a.settingsModelCtxTxt = ""
+		a.settingsModelMaxOutTxt = ""
+		a.settingsModelTempTxt = ""
+		return
+	}
+	p := a.settingsModelDraft.Providers[idx]
+	if len(p.EnabledModels) == 0 {
+		a.settingsSelectedModelID = ""
+		a.settingsModelCtxTxt = ""
+		a.settingsModelMaxOutTxt = ""
+		a.settingsModelTempTxt = ""
+		return
+	}
+	selIdx := -1
+	for i, em := range p.EnabledModels {
+		if em.ID == a.settingsSelectedModelID {
+			selIdx = i
+			break
+		}
+	}
+	if selIdx < 0 {
+		a.settingsSelectedModelID = ""
+		a.settingsModelCtxTxt = ""
+		a.settingsModelMaxOutTxt = ""
+		a.settingsModelTempTxt = ""
+		return
+	}
+	em := core.NormalizeAIEnabledModel(p.EnabledModels[selIdx])
+	a.settingsModelCtxTxt = strconv.Itoa(em.ContextWindow)
+	a.settingsModelMaxOutTxt = strconv.Itoa(em.MaxOutputTokens)
+	if em.Temperature != nil {
+		a.settingsModelTempTxt = strconv.FormatFloat(*em.Temperature, 'f', -1, 64)
+	} else {
+		a.settingsModelTempTxt = ""
+	}
+}
+
+// toggleProviderEnabledModel 在当前提供方的启用模型池中勾选或取消指定模型 ID。
+func (a *AppController) toggleProviderEnabledModel(p *core.AIProvider, modelID string) {
+	id := strings.TrimSpace(modelID)
+	if p == nil || id == "" {
+		return
+	}
+	for i, em := range p.EnabledModels {
+		if em.ID == id {
+			p.EnabledModels = slices.Delete(p.EnabledModels, i, i+1)
+			if a.settingsSelectedModelID == id {
+				a.settingsSelectedModelID = ""
+			}
+			a.settingsModelDirty = true
+			a.syncSelectedModelParamDrafts()
+			return
+		}
+	}
+	added := core.NormalizeAIEnabledModel(core.AIEnabledModel{ID: id})
+	p.EnabledModels = append(p.EnabledModels, added)
+	// 若标题与概要尚未绑定模型，首次勾选模型时顺手绑定，减少一次选择
+	ts := a.settingsModelDraft.Features[core.AIFeatureTitleSummary]
+	if strings.TrimSpace(ts.Model) == "" {
+		ts.ProviderID = p.ID
+		ts.Model = id
+		a.settingsModelDraft.Features[core.AIFeatureTitleSummary] = ts
+	}
+	a.settingsModelDirty = true
+	a.syncSelectedModelParamDrafts()
+}
+
+// addCustomEnabledModel 把用户手动输入的模型 ID 加入当前提供方的启用模型池。
+func (a *AppController) addCustomEnabledModel(p *core.AIProvider, rawID string) {
+	id := strings.TrimSpace(rawID)
+	if p == nil || id == "" {
+		return
+	}
+	if _, exists := p.FindEnabledModel(id); !exists {
+		p.EnabledModels = append(p.EnabledModels, core.NormalizeAIEnabledModel(core.AIEnabledModel{ID: id}))
+	}
+	a.settingsSelectedModelID = id
+	a.settingsModelCustomIDDraft = ""
+	a.settingsModelDirty = true
+	a.syncSelectedModelParamDrafts()
 }
 
 func (a *AppController) selectedRuleIndex() int {
@@ -648,56 +750,13 @@ func (a *AppController) renderSettingsProvidersCard(c *ui.Context) {
 					a.renderSettingsFeedbackBox(c, "settings-ai-test-res", a.settingsAITestText, a.settingsAITestIsErr)
 				}
 
-				// 已拉取的模型缓存列表（含 BaseURL 变更过期提示与关键词搜索点选）
+				// 已拉取的模型缓存列表（含 BaseURL 变更过期提示 + 统一下拉搜索多选模型池 + 单模型参数配置）
 				cacheBase := strings.TrimRight(strings.TrimSpace(p.Models.BaseURL), "/")
 				curBase := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
 				if cacheBase != "" && curBase != "" && cacheBase != curBase {
 					a.renderSettingsWarnBox(c, "settings-models-stale", "当前接口地址与上次拉取模型时的地址不一致，建议重新点击「拉取模型」。")
 				}
-				if len(p.Models.IDs) > 0 {
-					ui.Column(c.Key("settings-fetched-models")).FillWidth().Padding(10).Gap(8).Radius(9).
-						Background(ColorSurface).Border(1, ColorLine).Children(func() {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-							ui.Text(c, fmt.Sprintf("已拉取模型（%d 个，点击绑定到标题总结）", len(p.Models.IDs))).
-								FontSize(fs(11)).Bold().TextColor(ColorTextSecondary).Grow(1)
-						})
-						ui.TextInput(c.Key("settings-model-search"), &a.settingsModelSearch).
-							Placeholder("搜索模型名称…").FontSize(fs(11.5)).FillWidth()
-
-						filtered := filterModelIDs(p.Models.IDs, a.settingsModelSearch, 30)
-						tsBind := a.settingsModelDraft.Features[core.AIFeatureTitleSummary]
-						if len(filtered) == 0 {
-							ui.Text(c, "未搜到匹配模型，也可在下方功能区手动输入模型名。").FontSize(fs(11)).TextColor(ColorTextLight)
-						} else {
-							ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
-								for _, mid := range filtered {
-									mid := mid
-									isPicked := tsBind.ProviderID == p.ID && tsBind.Model == mid
-									bg := ColorPaper
-									fg := ColorInk
-									bdr := ColorLine
-									if isPicked {
-										bg = ColorAccentSoft
-										fg = ColorAccent
-										bdr = ColorAccent
-									}
-									chip := ui.Box(c.Key("fetched-model-"+mid)).Padding(4, 9).Radius(12).
-										Background(bg).Border(1, bdr).Cursor(ui.CursorPointer)
-									if chip.Clicked() {
-										ts := a.settingsModelDraft.Features[core.AIFeatureTitleSummary]
-										ts.ProviderID = p.ID
-										ts.Model = mid
-										a.settingsModelDraft.Features[core.AIFeatureTitleSummary] = ts
-										a.settingsModelDirty = true
-									}
-									chip.Children(func() {
-										ui.Text(c, mid).FontSize(fs(11)).TextColor(fg).NoWrap()
-									})
-								}
-							})
-						}
-					})
-				}
+				a.renderProviderModelPoolSection(c, p)
 			}
 		}
 
@@ -732,8 +791,8 @@ func (a *AppController) renderSettingsTitleSummaryCard(c *ui.Context) {
 		Background(ColorPaper).Border(1, ColorLine).Children(func() {
 		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, "标题总结（内置）").FontSize(fs(13.5)).Bold().TextColor(ColorInk)
-				ui.Text(c, "后台按并发 2 总结 12~20 字干货标题，手动修改锁定的标题永远不会被覆盖。").
+				ui.Text(c, "标题与概要（内置）").FontSize(fs(13.5)).Bold().TextColor(ColorInk)
+				ui.Text(c, "后台按并发 2 自动生成精炼标题与完整概要，手动修改锁定的标题永远不会被覆盖。").
 					FontSize(fs(11.5)).Wrap().TextColor(ColorTextMuted)
 			})
 			renderSettingsTogglePill(c, "settings-ai-toggle", ts.Enabled, func() {
@@ -741,6 +800,14 @@ func (a *AppController) renderSettingsTitleSummaryCard(c *ui.Context) {
 				a.settingsModelDraft.Features[core.AIFeatureTitleSummary] = ts
 				a.settingsModelDirty = true
 			})
+		})
+
+		// 从已配置模型池下拉搜索选择（一步同时选定提供方与模型并自动继承单模型参数）
+		a.renderEnabledModelPoolDropdown(c, "ts-pool", "从已配置模型池选择", ts.ProviderID, ts.Model, func(pid, mid string) {
+			ts.ProviderID = pid
+			ts.Model = mid
+			a.settingsModelDraft.Features[core.AIFeatureTitleSummary] = ts
+			a.settingsModelDirty = true
 		})
 
 		// 选择提供方
@@ -915,6 +982,13 @@ func (a *AppController) renderSettingsRulesCard(c *ui.Context) {
 		if idx >= len(a.settingsModelDraft.Rules) || a.settingsModelDraft.Rules[idx].ID != a.settingsSelectedRuleID {
 			return
 		}
+
+		// 从已配置模型池下拉搜索选择
+		a.renderEnabledModelPoolDropdown(c, "rule-pool-"+rule.ID, "从已配置模型池选择", rule.ProviderID, rule.Model, func(pid, mid string) {
+			rule.ProviderID = pid
+			rule.Model = mid
+			a.settingsModelDirty = true
+		})
 
 		// 提供方与模型绑定
 		a.renderProviderSelectorRow(c, "rule-prov-"+rule.ID, "规则提供方", rule.ProviderID, func(pid string) {
@@ -1187,6 +1261,408 @@ func (a *AppController) renderRuleTrialPanel(c *ui.Context, rule core.AIFeatureR
 
 // MARK: - 公共模型设置控件辅助
 
+// renderProviderModelPoolSection 渲染单个提供方下的「统一下拉搜索多选模型池 + 单模型参数配置」区域。
+func (a *AppController) renderProviderModelPoolSection(c *ui.Context, p *core.AIProvider) {
+	ui.Column(c.Key("settings-provider-pool-"+p.ID)).FillWidth().Padding(8, 10).Gap(6).Radius(9).
+		Background(ColorSurface).Border(1, ColorLine).Children(func() {
+		// 统一「下拉 + 搜索」触发条
+		chevron := "▾"
+		if a.settingsModelDropdownOpen {
+			chevron = "▴"
+		}
+		summaryText := fmt.Sprintf("管理可用模型池：已启用 %d 个", len(p.EnabledModels))
+		if len(p.Models.IDs) > 0 {
+			summaryText += fmt.Sprintf(" / 已拉取 %d 个", len(p.Models.IDs))
+		}
+		trigger := ui.Row(c.Key("settings-model-pool-toggle-"+p.ID)).FillWidth().Padding(6, 10).Radius(8).
+			Background(ColorPaper).Border(1, ColorLine).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+		if trigger.Clicked() {
+			a.settingsModelDropdownOpen = !a.settingsModelDropdownOpen
+		}
+		trigger.Children(func() {
+			ui.Text(c, summaryText).FontSize(fs(11.5)).Bold().TextColor(ColorInk).Grow(1).SingleLine().Ellipsis("…")
+			ui.Text(c, chevron).FontSize(fs(11.5)).Bold().TextColor(ColorTextMuted).Shrink(0).NoWrap()
+		})
+
+		// 展开态：统一搜索框 + 多选勾选列表 + 手动添加模型 ID
+		if a.settingsModelDropdownOpen {
+			ui.Column(c.Key("settings-fetched-models")).FillWidth().Padding(8).Gap(6).Radius(8).
+				Background(ColorPaper).Border(1, ColorLine).Children(func() {
+				if len(p.Models.IDs) > 0 {
+					ui.TextInput(c.Key("settings-model-search"), &a.settingsModelSearch).
+						Placeholder("搜索模型名称…").FontSize(fs(11.5)).FillWidth()
+
+					filtered := filterModelIDs(p.Models.IDs, a.settingsModelSearch, 40)
+					if len(filtered) == 0 {
+						ui.Text(c, "未搜到匹配模型，可在下方手动添加模型 ID。").FontSize(fs(11)).TextColor(ColorTextLight)
+					} else {
+						ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
+							for _, mid := range filtered {
+								mid := mid
+								_, checked := p.FindEnabledModel(mid)
+								bg := ColorSurface
+								fg := ColorInk
+								bdr := ColorLine
+								mark := "☐"
+								if checked {
+									bg = ColorAccentSoft
+									fg = ColorAccent
+									bdr = ColorAccent
+									mark = "☑"
+								}
+								chip := ui.Row(c.Key("fetched-model-"+mid)).Padding(3, 8).Gap(4).Radius(11).
+									Background(bg).Border(1, bdr).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+								if chip.Clicked() {
+									a.toggleProviderEnabledModel(p, mid)
+								}
+								chip.Children(func() {
+									ui.Text(c, mark).FontSize(fs(10.5)).Bold().TextColor(fg).NoWrap()
+									ui.Text(c, mid).FontSize(fs(11)).TextColor(fg).NoWrap()
+								})
+							}
+						})
+					}
+				} else {
+					ui.Text(c, "尚未拉取远端模型列表，可先点击上方「拉取模型」，或直接在下方手动添加模型 ID。").
+						FontSize(fs(11)).Wrap().TextColor(ColorTextMuted)
+				}
+
+				// 手动添加自定义模型 ID
+				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					cIn := ui.TextInput(c.Key("provider-custom-model-"+p.ID), &a.settingsModelCustomIDDraft).
+						Placeholder("手动输入自定义模型 ID…").FontSize(fs(11.5)).Grow(1)
+					if cIn.Submitted() {
+						a.addCustomEnabledModel(p, a.settingsModelCustomIDDraft)
+					}
+					addBtn := ui.Box(c.Key("provider-custom-model-add-"+p.ID)).Shrink(0).Padding(5, 10).Radius(7).
+						Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer)
+					if addBtn.Clicked() {
+						a.addCustomEnabledModel(p, a.settingsModelCustomIDDraft)
+					}
+					addBtn.Children(func() {
+						ui.Text(c, "+ 加入模型池").FontSize(fs(11)).Bold().TextColor(ColorInk).NoWrap()
+					})
+				})
+			})
+		}
+
+		// 已启用模型池列表（点击任意模型胶囊展开/收起其上下文、最大输出与思考强度参数）
+		if len(p.EnabledModels) > 0 {
+			ui.Row(c).FillWidth().Gap(5).Wrap().AlignItems(ui.Center).Children(func() {
+				for _, em := range p.EnabledModels {
+					em := em
+					isSel := em.ID == a.settingsSelectedModelID
+					bg := ColorPaper
+					fg := ColorTextPrimary
+					bdr := ColorLine
+					if isSel {
+						bg = ColorAccentSoft
+						fg = ColorAccent
+						bdr = ColorAccent
+					}
+					pill := ui.Box(c.Key("enabled-model-pill-"+p.ID+"-"+em.ID)).Padding(3, 9).Radius(11).
+						Background(bg).Border(1, bdr).Cursor(ui.CursorPointer)
+					if pill.Clicked() {
+						if a.settingsSelectedModelID == em.ID {
+							a.settingsSelectedModelID = ""
+						} else {
+							a.settingsSelectedModelID = em.ID
+						}
+						a.syncSelectedModelParamDrafts()
+					}
+					pill.Children(func() {
+						ui.Text(c, em.DisplayName()+" · "+formatModelParamsBrief(em)).
+							FontSize(fs(10.5)).Bold().TextColor(fg).NoWrap()
+					})
+				}
+			})
+
+			// 查找当前选中的启用模型并渲染参数编辑器
+			selIdx := -1
+			for i := range p.EnabledModels {
+				if p.EnabledModels[i].ID == a.settingsSelectedModelID {
+					selIdx = i
+					break
+				}
+			}
+			if selIdx >= 0 {
+				a.renderEnabledModelParamsEditor(c, p, selIdx)
+			}
+		}
+	})
+}
+
+// renderEnabledModelParamsEditor 渲染单个启用模型的参数编辑表单（别名/上下文/最大输出/思考强度/温度/视觉）。
+func (a *AppController) renderEnabledModelParamsEditor(c *ui.Context, p *core.AIProvider, idx int) {
+	if idx < 0 || idx >= len(p.EnabledModels) {
+		return
+	}
+	em := &p.EnabledModels[idx]
+	keyPrefix := "em-" + p.ID + "-" + em.ID
+
+	ui.Column(c.Key(keyPrefix+"-editor")).FillWidth().Padding(10).Gap(8).Radius(8).
+		Background(ColorPaper).Border(1, ColorLine).Children(func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "模型参数："+em.ID).FontSize(fs(11.5)).Bold().TextColor(ColorInk).Grow(1).SingleLine().Ellipsis("…")
+			rmBtn := ui.Box(c.Key(keyPrefix+"-remove")).Shrink(0).Padding(3, 8).Radius(6).
+				Background(ColorDangerBg).Border(1, ColorDangerBorder).Cursor(ui.CursorPointer)
+			if rmBtn.Clicked() {
+				a.toggleProviderEnabledModel(p, em.ID)
+			}
+			rmBtn.Children(func() {
+				ui.Text(c, "移出模型池").FontSize(fs(10)).Bold().TextColor(ColorDangerText).NoWrap()
+			})
+		})
+		if idx >= len(p.EnabledModels) || p.EnabledModels[idx].ID != a.settingsSelectedModelID {
+			return
+		}
+
+		// 别名
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "显示别名").FontSize(fs(11)).TextColor(ColorTextMuted).Width(68)
+			aliasIn := ui.TextInput(c.Key(keyPrefix+"-alias"), &em.Alias).
+				Placeholder("可选，如：快模型 / 深度思考").FontSize(fs(11.5)).Grow(1)
+			if aliasIn.Changed() {
+				a.settingsModelDirty = true
+			}
+		})
+
+		// 上下文窗口
+		ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "上下文窗口").FontSize(fs(11)).TextColor(ColorTextMuted).Width(68)
+			for _, preset := range []struct {
+				label string
+				val   int
+			}{
+				{"32K", 32000},
+				{"64K", 64000},
+				{"128K", 128000},
+				{"200K", 200000},
+			} {
+				preset := preset
+				renderChoiceChip(c, keyPrefix+"-ctx-"+preset.label, preset.label, em.ContextWindow == preset.val, func() {
+					em.ContextWindow = preset.val
+					a.settingsModelCtxTxt = strconv.Itoa(preset.val)
+					a.settingsModelDirty = true
+				})
+			}
+			ctxIn := ui.TextInput(c.Key(keyPrefix+"-ctx-input"), &a.settingsModelCtxTxt).
+				Placeholder("32000").FontSize(fs(11)).Width(78).Shrink(0)
+			if ctxIn.Changed() {
+				if n, err := strconv.Atoi(strings.TrimSpace(a.settingsModelCtxTxt)); err == nil && n >= core.AIModelMinContext {
+					if n > core.AIModelMaxContext {
+						n = core.AIModelMaxContext
+					}
+					em.ContextWindow = n
+					a.settingsModelDirty = true
+				}
+			}
+		})
+
+		// 最大输出 Tokens
+		ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "最大输出").FontSize(fs(11)).TextColor(ColorTextMuted).Width(68)
+			for _, preset := range []int{1024, 2048, 4096, 8192} {
+				preset := preset
+				lbl := strconv.Itoa(preset)
+				renderChoiceChip(c, keyPrefix+"-maxout-"+lbl, lbl, em.MaxOutputTokens == preset, func() {
+					em.MaxOutputTokens = preset
+					a.settingsModelMaxOutTxt = lbl
+					a.settingsModelDirty = true
+				})
+			}
+			outIn := ui.TextInput(c.Key(keyPrefix+"-maxout-input"), &a.settingsModelMaxOutTxt).
+				Placeholder("1024").FontSize(fs(11)).Width(72).Shrink(0)
+			if outIn.Changed() {
+				if n, err := strconv.Atoi(strings.TrimSpace(a.settingsModelMaxOutTxt)); err == nil && n >= core.AIModelMinMaxOutput {
+					if n > core.AIModelMaxMaxOutput {
+						n = core.AIModelMaxMaxOutput
+					}
+					em.MaxOutputTokens = n
+					a.settingsModelDirty = true
+				}
+			}
+		})
+
+		// 思考强度（Reasoning Effort）
+		ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "思考强度").FontSize(fs(11)).TextColor(ColorTextMuted).Width(68)
+			for _, opt := range []struct {
+				label, val string
+			}{
+				{"默认", core.AIReasoningDefault},
+				{"关闭", core.AIReasoningOff},
+				{"低", core.AIReasoningLow},
+				{"中", core.AIReasoningMedium},
+				{"高", core.AIReasoningHigh},
+				{"极高", core.AIReasoningXHigh},
+			} {
+				opt := opt
+				renderChoiceChip(c, keyPrefix+"-reason-"+opt.label, opt.label, em.ReasoningEffort == opt.val, func() {
+					em.ReasoningEffort = opt.val
+					a.settingsModelDirty = true
+				})
+			}
+		})
+
+		// 温度 + 视觉能力
+		ui.Row(c).FillWidth().Gap(10).Wrap().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "温度(0~2)").FontSize(fs(11)).TextColor(ColorTextMuted).Width(68)
+			tempIn := ui.TextInput(c.Key(keyPrefix+"-temp"), &a.settingsModelTempTxt).
+				Placeholder("留空默认").FontSize(fs(11)).Width(78).Shrink(0)
+			if tempIn.Changed() {
+				raw := strings.TrimSpace(a.settingsModelTempTxt)
+				if raw == "" {
+					em.Temperature = nil
+					a.settingsModelDirty = true
+				} else if v, err := strconv.ParseFloat(raw, 64); err == nil && v >= 0 && v <= 2 {
+					em.Temperature = &v
+					a.settingsModelDirty = true
+				}
+			}
+			ui.Text(c, "支持视觉").FontSize(fs(11)).TextColor(ColorTextMuted).NoWrap()
+			renderSettingsTogglePill(c, keyPrefix+"-vision", em.SupportsVision, func() {
+				em.SupportsVision = !em.SupportsVision
+				a.settingsModelDirty = true
+			})
+		})
+	})
+}
+
+// renderEnabledModelPoolDropdown 渲染下游功能（标题与概要 / 内容蒸馏 / 自定义规则）的统一「下拉 + 搜索」模型池选择器。
+func (a *AppController) renderEnabledModelPoolDropdown(c *ui.Context, pickerKey, label, selectedProvID, selectedModel string, onPick func(providerID, modelID string)) {
+	pool := a.settingsModelDraft.AllEnabledModels()
+	isOpen := a.settingsPoolPickerKey == pickerKey
+
+	// 解析当前绑定展示文案
+	currentLabel := "从已配置模型池选择…"
+	currentMeta := ""
+	for _, opt := range pool {
+		if opt.ProviderID == selectedProvID && opt.Model.ID == selectedModel {
+			currentLabel = opt.ProviderName + " · " + opt.Model.DisplayName()
+			currentMeta = formatModelParamsBrief(opt.Model)
+			break
+		}
+	}
+	if currentMeta == "" && strings.TrimSpace(selectedModel) != "" {
+		currentLabel = strings.TrimSpace(selectedModel)
+		if prov, ok := a.settingsModelDraft.ResolveProvider(selectedProvID); ok && strings.TrimSpace(prov.Name) != "" {
+			currentLabel = strings.TrimSpace(prov.Name) + " · " + currentLabel
+		}
+	}
+
+	ui.Column(c.Key(pickerKey + "-wrap")).FillWidth().Gap(4).Children(func() {
+		chevron := "▾"
+		if isOpen {
+			chevron = "▴"
+		}
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, label).FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary).Shrink(0).NoWrap()
+			trig := ui.Row(c.Key(pickerKey+"-trigger")).Grow(1).MinWidth(0).Padding(5, 9).Gap(6).Radius(8).
+				Background(ColorSurface).Border(1, ColorLine).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+			if trig.Clicked() {
+				if isOpen {
+					a.settingsPoolPickerKey = ""
+				} else {
+					a.settingsPoolPickerKey = pickerKey
+					a.settingsPoolPickerSearch = ""
+				}
+			}
+			trig.Children(func() {
+				ui.Text(c, currentLabel).FontSize(fs(11.5)).Bold().TextColor(ColorInk).Grow(1).SingleLine().Ellipsis("…")
+				if currentMeta != "" {
+					ui.Box(c).Padding(1, 6).Radius(7).Background(ColorAccentSoft).Shrink(0).Children(func() {
+						ui.Text(c, currentMeta).FontSize(fs(10)).Bold().TextColor(ColorAccent).NoWrap()
+					})
+				}
+				ui.Text(c, chevron).FontSize(fs(11.5)).Bold().TextColor(ColorTextMuted).Shrink(0).NoWrap()
+			})
+		})
+
+		if isOpen {
+			ui.Column(c.Key(pickerKey+"-menu")).FillWidth().Padding(8).Gap(6).Radius(8).
+				Background(ColorSurface).Border(1, ColorAccent.Alpha(0.5)).Children(func() {
+				if len(pool) == 0 {
+					ui.Text(c, "模型池为空：请先在上方「模型提供方」里勾选要启用的模型。").
+						FontSize(fs(11)).Wrap().TextColor(ColorTextMuted)
+					return
+				}
+				ui.TextInput(c.Key(pickerKey+"-search"), &a.settingsPoolPickerSearch).
+					Placeholder("搜索已启用模型…").FontSize(fs(11.5)).FillWidth()
+
+				q := strings.ToLower(strings.TrimSpace(a.settingsPoolPickerSearch))
+				shown := 0
+				for _, opt := range pool {
+					opt := opt
+					hay := strings.ToLower(opt.ProviderName + " " + opt.Model.ID + " " + opt.Model.Alias)
+					if q != "" && !strings.Contains(hay, q) {
+						continue
+					}
+					shown++
+					isSel := opt.ProviderID == selectedProvID && opt.Model.ID == selectedModel
+					bg := ColorPaper
+					fg := ColorInk
+					bdr := ColorLine
+					if isSel {
+						bg = ColorAccentSoft
+						fg = ColorAccent
+						bdr = ColorAccent
+					}
+					row := ui.Row(c.Key(pickerKey+"-opt-"+opt.ProviderID+"-"+opt.Model.ID)).FillWidth().
+						Padding(6, 9).Gap(8).Radius(7).Background(bg).Border(1, bdr).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+					if row.Clicked() {
+						onPick(opt.ProviderID, opt.Model.ID)
+						a.settingsPoolPickerKey = ""
+					}
+					row.Children(func() {
+						ui.Text(c, opt.ProviderName+" · "+opt.Model.DisplayName()).
+							FontSize(fs(11.5)).Bold().TextColor(fg).Grow(1).SingleLine().Ellipsis("…")
+						ui.Text(c, formatModelParamsBrief(opt.Model)).
+							FontSize(fs(10)).TextColor(ColorTextMuted).Shrink(0).NoWrap()
+					})
+				}
+				if shown == 0 {
+					ui.Text(c, "没有匹配的已启用模型").FontSize(fs(11)).TextColor(ColorTextLight)
+				}
+			})
+		}
+	})
+}
+
+// formatModelParamsBrief 把单模型参数浓缩成简短标签（如「128K · 输出4096 · 思考:高」）。
+func formatModelParamsBrief(em core.AIEnabledModel) string {
+	n := core.NormalizeAIEnabledModel(em)
+	ctxLabel := fmt.Sprintf("%dK", n.ContextWindow/1000)
+	if n.ContextWindow < 1000 {
+		ctxLabel = strconv.Itoa(n.ContextWindow)
+	}
+	parts := []string{ctxLabel, fmt.Sprintf("输出%d", n.MaxOutputTokens)}
+	if r := reasoningEffortLabel(n.ReasoningEffort); r != "" {
+		parts = append(parts, "思考:"+r)
+	}
+	if n.SupportsVision {
+		parts = append(parts, "视觉")
+	}
+	return strings.Join(parts, " · ")
+}
+
+func reasoningEffortLabel(effort string) string {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case core.AIReasoningOff:
+		return "关"
+	case core.AIReasoningLow:
+		return "低"
+	case core.AIReasoningMedium:
+		return "中"
+	case core.AIReasoningHigh:
+		return "高"
+	case core.AIReasoningXHigh:
+		return "极高"
+	default:
+		return ""
+	}
+}
+
 func (a *AppController) renderProviderSelectorRow(c *ui.Context, keyPrefix, label, selectedID string, onSelect func(string)) {
 	ui.Column(c).FillWidth().Gap(4).Children(func() {
 		ui.Text(c, label).FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary)
@@ -1404,6 +1880,7 @@ func (a *AppController) fetchSelectedProviderModels() {
 				if provider.ID == a.settingsSelectedProviderID {
 					a.settingsModelFetchText = fmt.Sprintf("已拉取 %d 个可用模型", len(ids))
 					a.settingsModelFetchIsErr = false
+					a.settingsModelDropdownOpen = true
 				}
 			}
 			a.invalidateAll()
@@ -1433,6 +1910,9 @@ func (a *AppController) testSelectedProviderConnection() {
 	testModel := ""
 	if ts, ok := a.settingsModelDraft.Features[core.AIFeatureTitleSummary]; ok && ts.ProviderID == provider.ID && strings.TrimSpace(ts.Model) != "" {
 		testModel = strings.TrimSpace(ts.Model)
+	}
+	if testModel == "" && len(provider.EnabledModels) > 0 {
+		testModel = provider.EnabledModels[0].ID
 	}
 	if testModel == "" && len(provider.Models.IDs) > 0 {
 		testModel = provider.Models.IDs[0]

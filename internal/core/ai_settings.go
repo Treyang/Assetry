@@ -164,6 +164,45 @@ func normalizeAISettings(settings AISettings) (AISettings, error) {
 		if provider.Models.IDs == nil {
 			provider.Models.IDs = []string{}
 		}
+		// 规范化已启用模型池（去重保序，清洗上下文/输出上限/思考强度/温度）
+		if len(provider.EnabledModels) > 0 {
+			seenModels := make(map[string]bool, len(provider.EnabledModels))
+			cleaned := make([]AIEnabledModel, 0, len(provider.EnabledModels))
+			for _, m := range provider.EnabledModels {
+				nm := NormalizeAIEnabledModel(m)
+				if nm.ID == "" || seenModels[nm.ID] {
+					continue
+				}
+				seenModels[nm.ID] = true
+				cleaned = append(cleaned, nm)
+			}
+			provider.EnabledModels = cleaned
+		}
+	}
+	// 向下兼容：若某提供方尚未维护 EnabledModels，则自动把当前 Features / Rules 已绑定的模型收入模型池
+	for i := range settings.Providers {
+		p := &settings.Providers[i]
+		if len(p.EnabledModels) > 0 {
+			continue
+		}
+		seen := make(map[string]bool)
+		addCompat := func(pid, mid string) {
+			if strings.TrimSpace(pid) != p.ID {
+				return
+			}
+			mid = strings.TrimSpace(mid)
+			if mid == "" || seen[mid] {
+				return
+			}
+			seen[mid] = true
+			p.EnabledModels = append(p.EnabledModels, NormalizeAIEnabledModel(AIEnabledModel{ID: mid}))
+		}
+		for _, binding := range settings.Features {
+			addCompat(binding.ProviderID, binding.Model)
+		}
+		for _, rule := range settings.Rules {
+			addCompat(rule.ProviderID, rule.Model)
+		}
 	}
 	ruleIDs := make(map[string]bool)
 	hasBuiltinDistill := false

@@ -39,6 +39,20 @@ const (
 	AIRuleOutputMinChars   = 80
 	AIRuleOutputMaxChars   = 2000
 	AIRuleOutputDefaultMax = 600
+
+	AIModelDefaultContext   = 32000
+	AIModelMinContext       = 1024
+	AIModelMaxContext       = 2000000
+	AIModelDefaultMaxOutput = 1024
+	AIModelMinMaxOutput     = 64
+	AIModelMaxMaxOutput     = 65536
+
+	AIReasoningDefault = ""
+	AIReasoningOff     = "off"
+	AIReasoningLow     = "low"
+	AIReasoningMedium  = "medium"
+	AIReasoningHigh    = "high"
+	AIReasoningXHigh   = "xhigh"
 )
 
 // AISettings 是 v2 版 ai-config.json 的落盘结构（权限 0600，仅落用户配置目录）。
@@ -52,13 +66,114 @@ type AISettings struct {
 
 // AIProvider 描述一个云端模型或本机中转模型提供方（如 DeepSeek、Magpie、Ollama）。
 type AIProvider struct {
-	ID         string       `json:"id"`
-	Name       string       `json:"name"`
-	Kind       string       `json:"kind"`
-	BaseURL    string       `json:"base_url"`
-	APIKey     string       `json:"api_key"`
-	TimeoutSec int          `json:"timeout_sec"`
-	Models     AIModelCache `json:"models"`
+	ID            string           `json:"id"`
+	Name          string           `json:"name"`
+	Kind          string           `json:"kind"`
+	BaseURL       string           `json:"base_url"`
+	APIKey        string           `json:"api_key"`
+	TimeoutSec    int              `json:"timeout_sec"`
+	Models        AIModelCache     `json:"models"`
+	EnabledModels []AIEnabledModel `json:"enabled_models,omitempty"`
+}
+
+// AIEnabledModel 描述在某个提供方下被用户勾选启用、并单独配置好上下文与思考强度等参数的模型。
+type AIEnabledModel struct {
+	ID              string   `json:"id"`
+	Alias           string   `json:"alias,omitempty"`
+	ContextWindow   int      `json:"context_window,omitempty"`
+	MaxOutputTokens int      `json:"max_output_tokens,omitempty"`
+	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
+	Temperature     *float64 `json:"temperature,omitempty"`
+	SupportsVision  bool     `json:"supports_vision,omitempty"`
+}
+
+// AIModelPoolOption 表示下游功能可直接挑选的一个已启用模型选项。
+type AIModelPoolOption struct {
+	ProviderID   string
+	ProviderName string
+	Model        AIEnabledModel
+}
+
+// NormalizeAIEnabledModel 清洗单个已启用模型的上下文窗口、输出上限、思考强度与温度边界。
+func NormalizeAIEnabledModel(m AIEnabledModel) AIEnabledModel {
+	m.ID = strings.TrimSpace(m.ID)
+	m.Alias = strings.TrimSpace(m.Alias)
+	if m.ContextWindow <= 0 {
+		m.ContextWindow = AIModelDefaultContext
+	} else if m.ContextWindow < AIModelMinContext {
+		m.ContextWindow = AIModelMinContext
+	} else if m.ContextWindow > AIModelMaxContext {
+		m.ContextWindow = AIModelMaxContext
+	}
+	if m.MaxOutputTokens <= 0 {
+		m.MaxOutputTokens = AIModelDefaultMaxOutput
+	} else if m.MaxOutputTokens < AIModelMinMaxOutput {
+		m.MaxOutputTokens = AIModelMinMaxOutput
+	} else if m.MaxOutputTokens > AIModelMaxMaxOutput {
+		m.MaxOutputTokens = AIModelMaxMaxOutput
+	}
+	switch strings.ToLower(strings.TrimSpace(m.ReasoningEffort)) {
+	case AIReasoningOff, AIReasoningLow, AIReasoningMedium, AIReasoningHigh, AIReasoningXHigh:
+		m.ReasoningEffort = strings.ToLower(strings.TrimSpace(m.ReasoningEffort))
+	default:
+		m.ReasoningEffort = AIReasoningDefault
+	}
+	if m.Temperature != nil {
+		v := *m.Temperature
+		if v < 0 {
+			v = 0
+		}
+		if v > 2 {
+			v = 2
+		}
+		m.Temperature = &v
+	}
+	return m
+}
+
+// DisplayName 返回模型优先展示名称（有别名时显示别名，否则显示模型 ID）。
+func (m AIEnabledModel) DisplayName() string {
+	if a := strings.TrimSpace(m.Alias); a != "" {
+		return a
+	}
+	return strings.TrimSpace(m.ID)
+}
+
+// FindEnabledModel 按模型 ID 查找该提供方下已启用的模型参数。
+func (p AIProvider) FindEnabledModel(modelID string) (AIEnabledModel, bool) {
+	id := strings.TrimSpace(modelID)
+	if id == "" {
+		return AIEnabledModel{}, false
+	}
+	for _, m := range p.EnabledModels {
+		if strings.TrimSpace(m.ID) == id {
+			return NormalizeAIEnabledModel(m), true
+		}
+	}
+	return AIEnabledModel{}, false
+}
+
+// AllEnabledModels 汇总所有提供方下已勾选启用的模型池，供下游功能直接挑选。
+func (s AISettings) AllEnabledModels() []AIModelPoolOption {
+	out := make([]AIModelPoolOption, 0)
+	for _, p := range s.Providers {
+		pName := strings.TrimSpace(p.Name)
+		if pName == "" {
+			pName = p.ID
+		}
+		for _, m := range p.EnabledModels {
+			nm := NormalizeAIEnabledModel(m)
+			if nm.ID == "" {
+				continue
+			}
+			out = append(out, AIModelPoolOption{
+				ProviderID:   p.ID,
+				ProviderName: pName,
+				Model:        nm,
+			})
+		}
+	}
+	return out
 }
 
 // AIModelCache 保存某提供方最近一次从 /models 拉取到的模型列表缓存。
@@ -238,13 +353,20 @@ func (s AISettings) ResolveFeature(featureID string) (AIConfig, error) {
 	if !found {
 		return AIConfig{Enabled: false, Model: strings.TrimSpace(binding.Model), TimeoutSec: defaultAITimeoutSec}, fmt.Errorf("功能 %s 绑定的模型提供方不存在，请重新选择", featureID)
 	}
-	return normalizeAIConfig(AIConfig{
+	cfg := AIConfig{
 		Enabled:    binding.Enabled,
 		BaseURL:    provider.BaseURL,
 		Model:      binding.Model,
 		APIKey:     provider.APIKey,
 		TimeoutSec: provider.TimeoutSec,
-	}), nil
+	}
+	if em, ok := provider.FindEnabledModel(binding.Model); ok {
+		cfg.ContextWindow = em.ContextWindow
+		cfg.MaxOutputTokens = em.MaxOutputTokens
+		cfg.ReasoningEffort = em.ReasoningEffort
+		cfg.Temperature = em.Temperature
+	}
+	return normalizeAIConfig(cfg), nil
 }
 
 // ResolveRuleConfig 解析规则执行用的单次 AIConfig（规则未单独指定提供方/模型时回落到 distill 功能绑定）。
@@ -269,13 +391,20 @@ func (s AISettings) ResolveRuleConfig(rule AIFeatureRule) (AIConfig, string, err
 	if model == "" {
 		return DefaultAIConfig(), provider.ID, errors.New("请先为该规则选择或填写模型名称")
 	}
-	return normalizeAIConfig(AIConfig{
+	cfg := AIConfig{
 		Enabled:    true,
 		BaseURL:    provider.BaseURL,
 		Model:      model,
 		APIKey:     provider.APIKey,
 		TimeoutSec: provider.TimeoutSec,
-	}), provider.ID, nil
+	}
+	if em, ok := provider.FindEnabledModel(model); ok {
+		cfg.ContextWindow = em.ContextWindow
+		cfg.MaxOutputTokens = em.MaxOutputTokens
+		cfg.ReasoningEffort = em.ReasoningEffort
+		cfg.Temperature = em.Temperature
+	}
+	return normalizeAIConfig(cfg), provider.ID, nil
 }
 
 // AISettings 返回当前库绑定的 v2 AI 设置；读取失败时返回安全默认值。

@@ -164,6 +164,7 @@ type LibraryStore struct {
 	aiMu         sync.Mutex
 	aiGeneration int64
 	aiBatchKeys  map[string]bool
+	aiManualKeys map[string]bool
 	aiProgress   AISummaryProgress
 }
 
@@ -2191,6 +2192,9 @@ func cloneItem(a AssetItem) AssetItem {
 	cp := a
 	if len(a.Tags) > 0 {
 		cp.Tags = slices.Clone(a.Tags)
+	}
+	if len(a.AIOutputs) > 0 {
+		cp.AIOutputs = slices.Clone(a.AIOutputs)
 	}
 	return cp
 }

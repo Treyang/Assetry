@@ -48,6 +48,13 @@ type aiSummaryQueueBackend interface {
 	AISummaryContext() (context.Context, context.CancelFunc)
 }
 
+// aiSummaryFullQueueBackend 扩展标题+完整概要双输出契约；生产默认由 *core.LibraryStore 实现，
+// 仅实现旧接口的单测替身仍可平滑走回退分支。
+type aiSummaryFullQueueBackend interface {
+	RunAISummaryJobFull(ctx context.Context, job core.AISummaryJob) (core.AISummaryOutput, error)
+	CompleteAISummaryOutput(job core.AISummaryJob, out core.AISummaryOutput, runErr error) error
+}
+
 // aiSettingsBackend 抽象 v2 多提供方 AI 配置、模型拉取与三段式规则试跑契约；
 // 生产默认直连 *core.LibraryStore，单测可注入替身验证完整交互。
 type aiSettingsBackend interface {
@@ -129,15 +136,25 @@ type AppController struct {
 	systemFontsLoading bool
 
 	// 外观页与快捷栏设置草稿
-	appearanceDraftSynced  bool
-	appearancePrimaryDraft string
-	appearanceSurfaceDraft string
-	appearancePrimaryErr   string
-	appearanceSurfaceErr   string
-	appearanceFontDraft    string
-	appearanceFontSearch   string
-	notchDelayDraftSynced  bool
-	notchDelayDraft        string
+	appearanceDraftSynced     bool
+	appearancePrimaryDraft    string
+	appearanceSurfaceDraft    string
+	appearancePrimaryErr      string
+	appearanceSurfaceErr      string
+	appearanceFontDraft       string
+	appearanceFontSearch      string
+	appearanceModuleSelected  string
+	appearanceModuleFontDraft string
+	appearanceModuleBgDraft   string
+	appearanceModuleSurfDraft string
+	appearanceModuleTextDraft string
+	appearanceModuleAccDraft  string
+	appearanceModuleBgErr     string
+	appearanceModuleSurfErr   string
+	appearanceModuleTextErr   string
+	appearanceModuleAccErr    string
+	notchDelayDraftSynced     bool
+	notchDelayDraft           string
 
 	// 侧栏底部账户卡片上弹菜单状态
 	isAccountMenuOpen bool
@@ -217,6 +234,14 @@ type AppController struct {
 	settingsAIShowKey          bool
 	settingsAIEditingKey       bool
 	settingsModelSearch        string
+	settingsModelDropdownOpen  bool
+	settingsModelCustomIDDraft string
+	settingsSelectedModelID    string
+	settingsModelCtxTxt        string
+	settingsModelMaxOutTxt     string
+	settingsModelTempTxt       string
+	settingsPoolPickerKey      string
+	settingsPoolPickerSearch   string
 	settingsModelFetching      bool
 	settingsModelFetchGen      uint64
 	settingsModelFetchText     string
@@ -848,7 +873,19 @@ func (a *AppController) pumpAISummary() {
 
 		go func(job core.AISummaryJob, queue aiSummaryQueueBackend, ctx context.Context, cancel context.CancelFunc, gen uint64, dispatch func(func()), win *mygo.Window) {
 			defer cancel()
-			title, runErr := queue.RunAISummaryJob(ctx, job)
+			var (
+				out    core.AISummaryOutput
+				runErr error
+				isFull bool
+			)
+			if fullQ, ok := queue.(aiSummaryFullQueueBackend); ok {
+				isFull = true
+				out, runErr = fullQ.RunAISummaryJobFull(ctx, job)
+			} else {
+				var title string
+				title, runErr = queue.RunAISummaryJob(ctx, job)
+				out.Title = title
+			}
 			finish := func() {
 				a.aiSummaryInFlight--
 				if a.aiSummaryInFlight < 0 {
@@ -858,12 +895,23 @@ func (a *AppController) pumpAISummary() {
 					return
 				}
 				if gen == a.aiSummaryGeneration {
-					if err := a.aiSummaryQueue().CompleteAISummary(job, title, runErr); err != nil {
-						log.Printf("assetry/ai: CompleteAISummary(%s) failed: %s", job.GroupKey, sanitizeSettingsSecret(err.Error(), a.collectAllAISecrets()...))
+					curQueue := a.aiSummaryQueue()
+					var completeErr error
+					if isFull {
+						if fullCur, ok := curQueue.(aiSummaryFullQueueBackend); ok {
+							completeErr = fullCur.CompleteAISummaryOutput(job, out, runErr)
+						} else {
+							completeErr = curQueue.CompleteAISummary(job, out.Title, runErr)
+						}
+					} else {
+						completeErr = curQueue.CompleteAISummary(job, out.Title, runErr)
+					}
+					if completeErr != nil {
+						log.Printf("assetry/ai: CompleteAISummary(%s) failed: %s", job.GroupKey, sanitizeSettingsSecret(completeErr.Error(), a.collectAllAISecrets()...))
 						a.invalidateAll()
 						return
 					}
-					if runErr == nil && strings.TrimSpace(title) != "" {
+					if runErr == nil && strings.TrimSpace(out.Title) != "" && !job.SummaryOnly {
 						a.refreshInspectorTitleAfterAISummary(job)
 					}
 					a.invalidateAll()
@@ -902,6 +950,52 @@ func (a *AppController) refreshInspectorTitleAfterAISummary(job core.AISummaryJo
 		}
 	}
 	a.inspTitleDraft = core.DisplayTitleForGroup(*selGroup)
+}
+
+// triggerGroupAISummary 由右侧检查器「生成概要 / 重新生成」按钮触发：把当前组卡排队并立即启动队列。
+func (a *AppController) triggerGroupAISummary(itemID string) {
+	if a.store == nil || strings.TrimSpace(itemID) == "" {
+		return
+	}
+	if err := a.store.EnqueueGroupAISummary(itemID, true); err != nil {
+		if a.view != nil {
+			a.view.ApplyNotice(core.Notice{
+				Channel: core.NoticeChannelMain,
+				Kind:    core.NoticeError,
+				Text:    sanitizeSettingsSecret(err.Error(), a.collectAllAISecrets()...),
+			})
+		}
+		a.invalidateAll()
+		return
+	}
+	a.pumpAISummary()
+	a.invalidateAll()
+}
+
+// deleteGroupRuleOutput 删除组卡中某条 AI 规则写入的产出并刷新界面。
+func (a *AppController) deleteGroupRuleOutput(itemID, ruleID string) {
+	if a.store == nil || strings.TrimSpace(itemID) == "" || strings.TrimSpace(ruleID) == "" {
+		return
+	}
+	if err := a.store.DeleteRuleOutputForGroup(itemID, ruleID); err != nil {
+		if a.view != nil {
+			a.view.ApplyNotice(core.Notice{
+				Channel: core.NoticeChannelMain,
+				Kind:    core.NoticeError,
+				Text:    err.Error(),
+			})
+		}
+		a.invalidateAll()
+		return
+	}
+	if a.view != nil {
+		a.view.ApplyNotice(core.Notice{
+			Channel: core.NoticeChannelMain,
+			Kind:    core.NoticeInfo,
+			Text:    "已删除该条 AI 规则产出",
+		})
+	}
+	a.invalidateAll()
 }
 
 // rescanLibrary 在主线程同步调用 Reconcile 对账资产库，并将结果汇总写入顶部横幅文案。

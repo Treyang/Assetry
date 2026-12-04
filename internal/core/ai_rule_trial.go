@@ -150,16 +150,25 @@ func (s *LibraryStore) RunAIRuleTrial(ctx context.Context, job AIRuleTrialJob) (
 	if !ok {
 		return result, fmt.Errorf("规则试跑绑定的模型提供方不存在，请重新选择")
 	}
-	cfg := normalizeAIConfig(AIConfig{Enabled: true, BaseURL: provider.BaseURL, Model: job.Model, APIKey: provider.APIKey, TimeoutSec: provider.TimeoutSec})
+	cfg := AIConfig{Enabled: true, BaseURL: provider.BaseURL, Model: job.Model, APIKey: provider.APIKey, TimeoutSec: provider.TimeoutSec}
+	if em, ok := provider.FindEnabledModel(job.Model); ok {
+		cfg.ContextWindow = em.ContextWindow
+		cfg.MaxOutputTokens = em.MaxOutputTokens
+		cfg.ReasoningEffort = em.ReasoningEffort
+		cfg.Temperature = em.Temperature
+	}
+	cfg = normalizeAIConfig(cfg)
 	completer, ok := s.aiClientOrDefault().(AIChatCompleter)
 	if !ok {
 		return result, fmt.Errorf("当前 AI 客户端不支持规则试跑，请使用支持通用对话的客户端")
 	}
+	budget := promptRuneBudget(cfg.ContextWindow)
 	systemPrompt := job.Rule.Prompt + "\n\n" + aiRuleFormatInstruction(job.Rule.Output.Format) + fmt.Sprintf("\n输出最多 %d 个字符，不要输出规则之外的解释。", job.Rule.Output.MaxChars)
-	userPrompt := buildAITitleUserPrompt(job.Input)
-	if text := limitAIPromptText(job.OCRText); text != "" {
-		userPrompt += "\n素材 OCR 识别文本：\n" + text
+	input := job.Input
+	if strings.TrimSpace(job.OCRText) != "" {
+		input.OCRText = job.OCRText
 	}
+	userPrompt := buildAISummaryUserPrompt(input, budget)
 	output, err := completer.CompleteChat(ctx, cfg, systemPrompt, userPrompt, job.Rule.Output.MaxChars*2)
 	if err != nil {
 		return result, err
@@ -238,9 +247,30 @@ func (s *LibraryStore) applyAIRuleMeta(group ItemGroup, result AIRuleTrialResult
 	if err != nil {
 		return err
 	}
+	bodies := make(map[int64]string, len(ids))
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	bArgs := make([]any, 0, len(ids))
+	for _, id := range ids {
+		bArgs = append(bArgs, id)
+	}
+	if bRows, bErr := s.db.Query(ctx, `SELECT id, COALESCE(body, '') FROM items WHERE id IN (`+placeholders+`)`, bArgs...); bErr == nil {
+		for _, row := range bRows.Values {
+			if len(row) >= 2 {
+				if dbID, ok := row[0].(int64); ok {
+					body, _ := row[1].(string)
+					bodies[dbID] = body
+				}
+			}
+		}
+	}
+	memberByID := make(map[string]AssetItem, len(group.Members))
+	for _, m := range group.Members {
+		memberByID[m.ID] = m
+	}
 	now := s.nowFn().Format(time.RFC3339)
-	stmts := make([]sqlite.Statement, 0, len(ids)*2)
+	stmts := make([]sqlite.Statement, 0, len(ids)*4)
 	guardIndexes := make(map[int]int64, len(ids))
+	encodedByID := make(map[string]string, len(ids))
 	for i, id := range ids {
 		if raws[id] != result.MetaRaw[i] {
 			return fmt.Errorf("条目 %s 的外部元信息已变化，请重新试跑", result.MemberIDs[i])
@@ -263,7 +293,14 @@ func (s *LibraryStore) applyAIRuleMeta(group ItemGroup, result AIRuleTrialResult
 			return fmt.Errorf("%w：条目 %s", errAIRuleOutputTooLarge, result.MemberIDs[i])
 		}
 		encoded := string(data)
+		encodedByID[result.MemberIDs[i]] = encoded
+		updated := memberByID[result.MemberIDs[i]]
+		attachExternalMetaFacts(&updated, encoded)
 		stmts = appendMetaCAS(stmts, guardIndexes, id, casMetaStatement(id, encoded, raws[id]), raws[id])
+		stmts = append(stmts,
+			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
+			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, buildItemFTSBody(updated, bodies[id])}},
+		)
 	}
 	if _, err := s.db.Transaction(ctx, stmts); err != nil {
 		if casErr, ok := translateMetaCASError(err, guardIndexes); ok {
@@ -271,6 +308,117 @@ func (s *LibraryStore) applyAIRuleMeta(group ItemGroup, result AIRuleTrialResult
 		}
 		return fmt.Errorf("写入 AI 规则产出失败: %w", err)
 	}
+	for i := range s.baseItems {
+		if enc, ok := encodedByID[s.baseItems[i].ID]; ok {
+			attachExternalMetaFacts(&s.baseItems[i], enc)
+		}
+	}
+	s.invalidateSearchCache()
+	return nil
+}
+
+// DeleteRuleOutputForGroup 删除组内全部成员上某条 AI 规则的元信息产出，并同步内存与 FTS5。
+func (s *LibraryStore) DeleteRuleOutputForGroup(itemID, ruleID string) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("数据库连接未建立，无法删除规则产出")
+	}
+	if s.IsLibraryDisconnected {
+		return fmt.Errorf("当前库路径已失联，无法删除规则产出")
+	}
+	if s.IsLibraryReadOnly {
+		return fmt.Errorf("当前库处于只读保护模式，无法删除规则产出")
+	}
+	ruleID = strings.TrimSpace(ruleID)
+	if ruleID == "" {
+		return fmt.Errorf("缺少规则 ID")
+	}
+	group, ok := s.GroupForItem(strings.TrimSpace(itemID))
+	if !ok {
+		return fmt.Errorf("条目不存在")
+	}
+	ids := make([]int64, 0, len(group.Members))
+	memberByID := make(map[string]AssetItem, len(group.Members))
+	for _, m := range group.Members {
+		if id := itemDBID(m); id > 0 {
+			ids = append(ids, id)
+			memberByID[m.ID] = m
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	metas, raws, err := s.readAIGroupMetas(ctx, ids)
+	if err != nil {
+		return err
+	}
+	bodies := make(map[int64]string, len(ids))
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	bArgs := make([]any, 0, len(ids))
+	for _, id := range ids {
+		bArgs = append(bArgs, id)
+	}
+	if bRows, bErr := s.db.Query(ctx, `SELECT id, COALESCE(body, '') FROM items WHERE id IN (`+placeholders+`)`, bArgs...); bErr == nil {
+		for _, row := range bRows.Values {
+			if len(row) >= 2 {
+				if dbID, ok := row[0].(int64); ok {
+					body, _ := row[1].(string)
+					bodies[dbID] = body
+				}
+			}
+		}
+	}
+	stmts := make([]sqlite.Statement, 0, len(ids)*4)
+	guardIndexes := make(map[int]int64, len(ids))
+	encodedByID := make(map[string]string, len(ids))
+	for _, id := range ids {
+		meta := metas[id]
+		if meta == nil {
+			continue
+		}
+		outputs, _ := meta["ai_outputs"].(map[string]any)
+		if outputs == nil {
+			continue
+		}
+		if _, exists := outputs[ruleID]; !exists {
+			continue
+		}
+		delete(outputs, ruleID)
+		if len(outputs) == 0 {
+			delete(meta, "ai_outputs")
+		} else {
+			meta["ai_outputs"] = outputs
+		}
+		encoded, encErr := encodeExternalMeta(meta)
+		if encErr != nil {
+			return fmt.Errorf("更新规则产出失败: %w", encErr)
+		}
+		itemKey := dbItemID(id)
+		encodedByID[itemKey] = encoded
+		updated := memberByID[itemKey]
+		attachExternalMetaFacts(&updated, encoded)
+		stmts = appendMetaCAS(stmts, guardIndexes, id, casMetaStatement(id, encoded, raws[id]), raws[id])
+		stmts = append(stmts,
+			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
+			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, buildItemFTSBody(updated, bodies[id])}},
+		)
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+	if _, err := s.db.Transaction(ctx, stmts); err != nil {
+		if casErr, ok := translateMetaCASError(err, guardIndexes); ok {
+			return casErr
+		}
+		return fmt.Errorf("删除规则产出失败: %w", err)
+	}
+	for i := range s.baseItems {
+		if enc, ok := encodedByID[s.baseItems[i].ID]; ok {
+			attachExternalMetaFacts(&s.baseItems[i], enc)
+		}
+	}
+	s.invalidateSearchCache()
 	return nil
 }
 

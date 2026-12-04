@@ -21,11 +21,15 @@ const (
 // AIConfig 是设置页「AI 标题摘要」分区的全部配置；落盘位置见 DefaultAIConfigPath。
 // 绝不能写进资产库目录、日志或 git：只落在用户配置目录下的 ai-config.json（0600）。
 type AIConfig struct {
-	Enabled    bool   `json:"enabled"`
-	BaseURL    string `json:"base_url"`
-	Model      string `json:"model"`
-	APIKey     string `json:"api_key"`
-	TimeoutSec int    `json:"timeout_sec"`
+	Enabled         bool     `json:"enabled"`
+	BaseURL         string   `json:"base_url"`
+	Model           string   `json:"model"`
+	APIKey          string   `json:"api_key"`
+	TimeoutSec      int      `json:"timeout_sec"`
+	ContextWindow   int      `json:"context_window,omitempty"`
+	MaxOutputTokens int      `json:"max_output_tokens,omitempty"`
+	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
+	Temperature     *float64 `json:"temperature,omitempty"`
 }
 
 // DefaultAIConfig 返回默认配置：关闭、空地址、超时 20 秒。

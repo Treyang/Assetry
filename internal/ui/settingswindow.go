@@ -87,98 +87,100 @@ func (a *AppController) resetSensitiveSettingsState(windowHidden bool) {
 // renderSettingsWindowView 渲染独立原生设置窗口（880×620 默认、760×500 最小，左栏 4 分区 + 右栏滚动详情）。
 func (a *AppController) renderSettingsWindowView(c *ui.Context) {
 	a.ensurePrefs()
-	c.SetTheme(mainTheme())
+	a.withModuleAppearance(AppearanceModuleSettings, func(m resolvedModuleStyle) {
+		c.SetTheme(m.Theme)
 
-	if c.Shortcut(0, ui.KeyEscape) && !c.FocusTakesText() {
-		a.isSettingsWinOpen = false
-		a.resetSensitiveSettingsState(true)
-		if a.settingsWin != nil {
-			a.settingsWin.Hide()
+		if c.Shortcut(0, ui.KeyEscape) && !c.FocusTakesText() {
+			a.isSettingsWinOpen = false
+			a.resetSensitiveSettingsState(true)
+			if a.settingsWin != nil {
+				a.settingsWin.Hide()
+			}
 		}
-	}
 
-	sections := allSettingsSections()
-	active := sections[0]
-	for _, sec := range sections {
-		if sec.Kind == a.view.SettingsSection {
-			active = sec
-			break
+		sections := allSettingsSections()
+		active := sections[0]
+		for _, sec := range sections {
+			if sec.Kind == a.view.SettingsSection {
+				active = sec
+				break
+			}
 		}
-	}
 
-	tb := c.TitleBar()
-	topPad := max(float32(34), tb.Height+8)
+		tb := c.TitleBar()
+		topPad := max(float32(34), tb.Height+8)
 
-	ui.Row(c.Key("settings-win-root")).Fill().Background(ColorSurface).Children(func() {
-		// 左侧可扩展分类导航栏
-		ui.Column(c.Key("settings-nav")).Width(196).Shrink(0).FillHeight().
-			Background(ColorPaper).Padding(topPad, 10, 14, 10).Gap(4).Children(func() {
-			ui.Row(c).FillWidth().Padding(0, 8, 8, 8).AlignItems(ui.Center).DragWindow().Children(func() {
-				ui.Text(c, "设置").FontSize(fs(14)).Bold().TextColor(ColorInk).Grow(1).NoWrap()
-				ui.Text(c, "⌘,").FontSize(fs(10.5)).TextColor(ColorTextLight).NoWrap()
+		ui.Row(c.Key("settings-win-root")).Fill().Background(ColorSurface).Children(func() {
+			// 左侧可扩展分类导航栏
+			ui.Column(c.Key("settings-nav")).Width(196).Shrink(0).FillHeight().
+				Background(ColorPaper).Padding(topPad, 10, 14, 10).Gap(4).Children(func() {
+				ui.Row(c).FillWidth().Padding(0, 8, 8, 8).AlignItems(ui.Center).DragWindow().Children(func() {
+					ui.Text(c, "设置").FontSize(fs(14)).Bold().TextColor(ColorInk).Grow(1).NoWrap()
+					ui.Text(c, "⌘,").FontSize(fs(10.5)).TextColor(ColorTextLight).NoWrap()
+				})
+
+				for _, sec := range sections {
+					sec := sec
+					isCur := sec.Kind == active.Kind
+					bg := ui.Transparent
+					titleC := ColorTextSecondary
+					subC := ColorTextLight
+					iconC := ColorMuted
+					if isCur {
+						bg = ColorActiveRow
+						titleC = ColorInk
+						subC = ColorMuted
+						iconC = ColorAccent
+					}
+					row := ui.Row(c.Key("settings-nav-"+string(sec.Kind))).FillWidth().Padding(8, 10).Gap(8).
+						AlignItems(ui.Center).Radius(8).Background(bg).Cursor(ui.CursorPointer)
+					if !isCur && row.Hovered() {
+						row.Background(ColorSoft)
+					}
+					if row.Clicked() {
+						prevSec := a.view.SettingsSection
+						a.view.SettingsSection = sec.Kind
+						if prevSec == SettingsSectionModels && sec.Kind != SettingsSectionModels {
+							a.resetSensitiveSettingsState(false)
+						}
+						if sec.Kind == SettingsSectionModels {
+							a.refreshSettingsModelDiskSnapshot()
+							a.syncSettingsModelDrafts(false)
+							a.settingsTrialCacheBump++
+						} else if sec.Kind == SettingsSectionAppearance {
+							a.syncAppearanceDrafts()
+							a.prefetchSystemFonts()
+						}
+					}
+					row.Children(func() {
+						ui.Text(c, sec.Icon).FontSize(fs(12)).Bold().TextColor(iconC).Width(16)
+						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+							t := ui.Text(c, sec.Title).FontSize(fs(12.5)).TextColor(titleC).NoWrap()
+							if isCur {
+								t.Bold()
+							}
+							ui.Text(c, sec.Subtitle).FontSize(fs(10)).TextColor(subC).SingleLine().Ellipsis("…")
+						})
+					})
+				}
+
+				ui.Box(c).Grow(1)
+				ui.Text(c, "assetry "+a.currentAppVersion()).FontSize(fs(10.5)).TextColor(ColorTextLight).Padding(0, 8)
 			})
 
-			for _, sec := range sections {
-				sec := sec
-				isCur := sec.Kind == active.Kind
-				bg := ui.Transparent
-				titleC := ColorTextSecondary
-				subC := ColorTextLight
-				iconC := ColorMuted
-				if isCur {
-					bg = ColorActiveRow
-					titleC = ColorInk
-					subC = ColorMuted
-					iconC = ColorAccent
-				}
-				row := ui.Row(c.Key("settings-nav-"+string(sec.Kind))).FillWidth().Padding(8, 10).Gap(8).
-					AlignItems(ui.Center).Radius(8).Background(bg).Cursor(ui.CursorPointer)
-				if !isCur && row.Hovered() {
-					row.Background(ColorSoft)
-				}
-				if row.Clicked() {
-					prevSec := a.view.SettingsSection
-					a.view.SettingsSection = sec.Kind
-					if prevSec == SettingsSectionModels && sec.Kind != SettingsSectionModels {
-						a.resetSensitiveSettingsState(false)
-					}
-					if sec.Kind == SettingsSectionModels {
-						a.refreshSettingsModelDiskSnapshot()
-						a.syncSettingsModelDrafts(false)
-						a.settingsTrialCacheBump++
-					} else if sec.Kind == SettingsSectionAppearance {
-						a.syncAppearanceDrafts()
-						a.prefetchSystemFonts()
-					}
-				}
-				row.Children(func() {
-					ui.Text(c, sec.Icon).FontSize(fs(12)).Bold().TextColor(iconC).Width(16)
-					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-						t := ui.Text(c, sec.Title).FontSize(fs(12.5)).TextColor(titleC).NoWrap()
-						if isCur {
-							t.Bold()
-						}
-						ui.Text(c, sec.Subtitle).FontSize(fs(10)).TextColor(subC).SingleLine().Ellipsis("…")
-					})
-				})
-			}
+			ui.Box(c).Width(1).Shrink(0).FillHeight().Background(ColorLine)
 
-			ui.Box(c).Grow(1)
-			ui.Text(c, "assetry "+a.currentAppVersion()).FontSize(fs(10.5)).TextColor(ColorTextLight).Padding(0, 8)
-		})
-
-		ui.Box(c).Width(1).Shrink(0).FillHeight().Background(ColorLine)
-
-		// 右侧内容区（顶部留出透明拖拽条 + 滚动详情）
-		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Background(ColorSurface).Children(func() {
-			ui.Box(c).FillWidth().Height(max(float32(18), tb.Height)).Shrink(0).DragWindow()
-			ui.Scroll(c.Key("settings-scroll-" + string(active.Kind))).Grow(1).MinWidth(0).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().Padding(6, 24, 24, 24).AlignItems(ui.Start).Children(func() {
-					ui.Column(c).FillWidth().MaxWidth(640).Gap(14).Children(func() {
-						if loadErr := a.preferencesLoadError(); loadErr != "" {
-							a.renderSettingsWarnBox(c, "settings-prefs-corrupt-warn", loadErr)
-						}
-						active.Render(a, c)
+			// 右侧内容区（顶部留出透明拖拽条 + 滚动详情）
+			ui.Column(c).Grow(1).MinWidth(0).FillHeight().Background(ColorSurface).Children(func() {
+				ui.Box(c).FillWidth().Height(max(float32(18), tb.Height)).Shrink(0).DragWindow()
+				ui.Scroll(c.Key("settings-scroll-" + string(active.Kind))).Grow(1).MinWidth(0).FillWidth().Children(func() {
+					ui.Column(c).FillWidth().Padding(6, 24, 24, 24).AlignItems(ui.Start).Children(func() {
+						ui.Column(c).FillWidth().MaxWidth(640).Gap(14).Children(func() {
+							if loadErr := a.preferencesLoadError(); loadErr != "" {
+								a.renderSettingsWarnBox(c, "settings-prefs-corrupt-warn", loadErr)
+							}
+							active.Render(a, c)
+						})
 					})
 				})
 			})

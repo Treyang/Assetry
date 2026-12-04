@@ -409,6 +409,14 @@ func buildItemFTSBody(item AssetItem, extraBody string) string {
 		item.SourceURL,
 		ocrFTSText(item),
 	}
+	if summary := strings.TrimSpace(item.AISummary); summary != "" {
+		parts = append(parts, summary)
+	}
+	for _, out := range item.AIOutputs {
+		if text := strings.TrimSpace(out.Text); text != "" {
+			parts = append(parts, text)
+		}
+	}
 	if extraBody != "" && extraBody != item.Note {
 		parts = append(parts, extraBody)
 	}
@@ -525,11 +533,22 @@ type externalMetaFacts struct {
 	QuotedTweet  *externalQuotedMetaFacts `json:"quoted_tweet"`
 	// PosterURL 是视频帖 / 动图帖的轻封面图地址；旧版扩展也可能只把它放在 media_items[0]。
 	PosterURL string `json:"poster_url"`
-	// 以下四个字段承载「手改标题锁定」与 AI 标题摘要状态（零迁移，全部落在已有 JSON 列里）。
-	TitleLocked   bool   `json:"title_locked"`
-	AITitleStatus string `json:"ai_title_status"`
-	AITitleModel  string `json:"ai_title_model"`
-	AITitleError  string `json:"ai_title_error"`
+	// 以下字段承载「手改标题锁定」、AI 标题与概要及规则产出（零迁移，全部落在已有 JSON 列里）。
+	TitleLocked   bool                            `json:"title_locked"`
+	AITitleStatus string                          `json:"ai_title_status"`
+	AITitleModel  string                          `json:"ai_title_model"`
+	AITitleError  string                          `json:"ai_title_error"`
+	AISummary     string                          `json:"ai_summary"`
+	AIOutputs     map[string]externalAIOutputFact `json:"ai_outputs"`
+}
+
+// externalAIOutputFact 是 external_meta.ai_outputs[rule_id] 的字段子集。
+type externalAIOutputFact struct {
+	RuleName  string `json:"rule_name"`
+	Text      string `json:"text"`
+	Model     string `json:"model"`
+	Format    string `json:"format"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 // externalMediaPoster 是 media_items 里单条媒体的封面字段子集。
@@ -572,6 +591,37 @@ func attachExternalMetaFacts(item *AssetItem, metaJSON string) {
 	item.AITitleStatus = strings.TrimSpace(facts.AITitleStatus)
 	item.AITitleModel = strings.TrimSpace(facts.AITitleModel)
 	item.AITitleError = strings.TrimSpace(facts.AITitleError)
+	item.AISummary = strings.TrimSpace(facts.AISummary)
+	if len(facts.AIOutputs) > 0 {
+		records := make([]AIRuleOutputRecord, 0, len(facts.AIOutputs))
+		for ruleID, entry := range facts.AIOutputs {
+			text := strings.TrimSpace(entry.Text)
+			if text == "" {
+				continue
+			}
+			name := strings.TrimSpace(entry.RuleName)
+			if name == "" {
+				name = ruleID
+			}
+			records = append(records, AIRuleOutputRecord{
+				RuleID:    strings.TrimSpace(ruleID),
+				RuleName:  name,
+				Text:      text,
+				Model:     strings.TrimSpace(entry.Model),
+				Format:    strings.TrimSpace(entry.Format),
+				UpdatedAt: strings.TrimSpace(entry.UpdatedAt),
+			})
+		}
+		sort.Slice(records, func(i, j int) bool {
+			if records[i].UpdatedAt != records[j].UpdatedAt {
+				return records[i].UpdatedAt > records[j].UpdatedAt
+			}
+			return records[i].RuleID < records[j].RuleID
+		})
+		item.AIOutputs = records
+	} else {
+		item.AIOutputs = nil
+	}
 	if facts.QuotedTweet == nil {
 		return
 	}

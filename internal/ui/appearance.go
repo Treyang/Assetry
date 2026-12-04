@@ -458,3 +458,277 @@ func (a *AppController) cachedSystemFonts() ([]string, bool) {
 	copy(out, a.systemFonts)
 	return out, a.systemFontsLoaded
 }
+
+// MARK: - 7 模块独立外观解析与作用域切换
+
+// resolvedModuleStyle 是单个界面模块合并全局主题与模块级覆写后的最终渲染样式。
+type resolvedModuleStyle struct {
+	HasOverride bool
+	Bg          ui.Color
+	Surface     ui.Color
+	Soft        ui.Color
+	Line        ui.Color
+	Text        ui.Color
+	TextSec     ui.Color
+	TextMuted   ui.Color
+	TextLight   ui.Color
+	Accent      ui.Color
+	AccentSoft  ui.Color
+	AccentText  ui.Color
+	FontFamily  string
+	FontScale   float32
+	Dark        bool
+	Theme       *ui.Theme
+}
+
+// resolveModuleStyle 计算指定模块的最终配色、字体、字号比例与局部 Theme。
+// 未配置覆写时 HasOverride=false：主窗口 6 个模块跟随全局，notch 保持深炭黑与固定字号完全隔离。
+func (a *AppController) resolveModuleStyle(moduleKey string) resolvedModuleStyle {
+	a.ensurePrefs()
+	isNotch := moduleKey == AppearanceModuleNotch
+
+	var ov ModuleAppearancePrefs
+	if a.prefs.Appearance.Modules != nil {
+		ov = normalizeModuleAppearance(a.prefs.Appearance.Modules[moduleKey])
+	}
+	hasOv := !isModuleAppearanceEmpty(ov)
+
+	if isNotch {
+		baseTheme := darkTheme()
+		st := resolvedModuleStyle{
+			HasOverride: hasOv,
+			Bg:          ColorNotchBlack,
+			Surface:     ColorNotchCard,
+			Soft:        ColorNotchCardHov,
+			Line:        ColorNotchCardHov,
+			Text:        ColorNotchWhite,
+			TextSec:     ColorNotchWhite.MixOklab(ColorNotchBlack, 0.2),
+			TextMuted:   ColorNotchMuted,
+			TextLight:   ColorNotchMuted,
+			Accent:      ColorNotchAccent,
+			AccentSoft:  ColorNotchAccent.Alpha(0.22),
+			AccentText:  bestContrastText(ColorNotchAccent),
+			FontFamily:  "",
+			FontScale:   1.0,
+			Dark:        true,
+			Theme:       baseTheme,
+		}
+		if !hasOv {
+			return st
+		}
+		if ov.BgHex != "" {
+			if c, _, err := parseHexColor(ov.BgHex); err == nil {
+				st.Bg = c
+				st.Dark = relativeLuminance(c) < 0.28
+				if ov.SurfaceHex == "" {
+					if st.Dark {
+						st.Surface = c.MixOklab(ui.Hex("#FFFFFF"), 0.08)
+					} else {
+						st.Surface = c.MixOklab(ui.Hex("#FFFFFF"), 0.52)
+					}
+				}
+			}
+		}
+		if ov.SurfaceHex != "" {
+			if c, _, err := parseHexColor(ov.SurfaceHex); err == nil {
+				st.Surface = c
+			}
+		}
+		if ov.TextHex != "" {
+			if c, _, err := parseHexColor(ov.TextHex); err == nil {
+				st.Text = c
+				st.TextSec = c.MixOklab(st.Bg, 0.22)
+				st.TextMuted = c.MixOklab(st.Bg, 0.42)
+				st.TextLight = c.MixOklab(st.Bg, 0.56)
+			}
+		}
+		if ov.AccentHex != "" {
+			if c, _, err := parseHexColor(ov.AccentHex); err == nil {
+				st.Accent = c
+				st.AccentSoft = st.Surface.MixOklab(c, 0.22)
+				st.AccentText = bestContrastText(c)
+			}
+		}
+		if ov.FontFamily != "" {
+			st.FontFamily = ov.FontFamily
+		}
+		if ov.FontScale > 0 {
+			st.FontScale = clampModuleFontScale(ov.FontScale)
+		}
+		t := darkTheme()
+		t.Dark = st.Dark
+		t.Background = st.Bg
+		t.Surface = st.Surface
+		t.Text = st.Text
+		t.TextMuted = st.TextMuted
+		t.Accent = st.Accent
+		t.AccentText = st.AccentText
+		t.Font = st.FontFamily
+		t.FontSize = 13 * st.FontScale
+		st.Theme = t
+		return st
+	}
+
+	// 主窗口 6 大模块：默认完全继承全局动态外观
+	baseTheme := mainTheme()
+	st := resolvedModuleStyle{
+		HasOverride: hasOv,
+		Bg:          ColorPaper,
+		Surface:     ColorSurface,
+		Soft:        ColorSoft,
+		Line:        ColorLine,
+		Text:        ColorInk,
+		TextSec:     ColorTextSecondary,
+		TextMuted:   ColorMuted,
+		TextLight:   ColorTextLight,
+		Accent:      ColorAccent,
+		AccentSoft:  ColorAccentSoft,
+		AccentText:  ColorAccentText,
+		FontFamily:  currentFontFamily,
+		FontScale:   clampFontScale(currentFontScale),
+		Dark:        currentAppearanceDark,
+		Theme:       baseTheme,
+	}
+	if !hasOv {
+		return st
+	}
+	if ov.BgHex != "" {
+		if c, _, err := parseHexColor(ov.BgHex); err == nil {
+			st.Bg = c
+			st.Dark = relativeLuminance(c) < 0.22
+			if ov.SurfaceHex == "" {
+				if moduleKey == AppearanceModuleToolbar {
+					// 工具栏主底色绘制在 ColorSurface 上：只设背景色时同步作用到工具栏条
+					st.Surface = c
+				} else if st.Dark {
+					st.Surface = c.MixOklab(ui.Hex("#FFFFFF"), 0.06)
+				} else {
+					st.Surface = c.MixOklab(ui.Hex("#FFFFFF"), 0.58)
+				}
+			}
+			if ov.TextHex == "" {
+				if st.Dark {
+					st.Text = ui.Hex("#F1EFE9")
+					st.TextSec = ui.Hex("#CCC8BF")
+					st.TextMuted = ui.Hex("#A39F97")
+					st.TextLight = ui.Hex("#7E7B74")
+				} else {
+					st.Text = ui.Hex("#292822")
+					st.TextSec = ui.Hex("#4C463C")
+					st.TextMuted = ui.Hex("#716E65")
+					st.TextLight = ui.Hex("#858075")
+				}
+			}
+			st.Soft = st.Bg.MixOklab(st.Text, 0.06)
+			st.Line = st.Bg.MixOklab(st.Text, 0.14)
+		}
+	}
+	if ov.SurfaceHex != "" {
+		if c, _, err := parseHexColor(ov.SurfaceHex); err == nil {
+			st.Surface = c
+		}
+	}
+	if ov.TextHex != "" {
+		if c, _, err := parseHexColor(ov.TextHex); err == nil {
+			st.Text = c
+			st.TextSec = c.MixOklab(st.Bg, 0.24)
+			st.TextMuted = c.MixOklab(st.Bg, 0.44)
+			st.TextLight = c.MixOklab(st.Bg, 0.58)
+		}
+	}
+	if ov.AccentHex != "" {
+		if c, _, err := parseHexColor(ov.AccentHex); err == nil {
+			st.Accent = guardAccentContrast(c, st.Surface, st.Text)
+			st.AccentSoft = st.Surface.MixOklab(st.Accent, 0.18)
+			st.AccentText = bestContrastText(st.Accent)
+		}
+	}
+	if ov.FontFamily != "" {
+		st.FontFamily = ov.FontFamily
+	}
+	if ov.FontScale > 0 {
+		st.FontScale = clampModuleFontScale(ov.FontScale)
+	}
+	t := mainTheme()
+	t.Dark = st.Dark
+	t.Background = st.Bg
+	t.Surface = st.Surface
+	t.SurfaceHover = st.Soft
+	t.Border = st.Line
+	t.Text = st.Text
+	t.TextMuted = st.TextMuted
+	t.Accent = st.Accent
+	t.AccentText = st.AccentText
+	t.Focus = st.Accent
+	t.Font = st.FontFamily
+	t.FontSize = 13 * st.FontScale
+	st.Theme = t
+	return st
+}
+
+// withModuleAppearance 在主线程渲染指定模块期间临时应用该模块的独立颜色/字体/字号令牌，
+// 渲染结束立即通过 defer 完整恢复全局令牌，避免任何跨模块串色或污染全局状态。
+func (a *AppController) withModuleAppearance(moduleKey string, fn func(resolvedModuleStyle)) {
+	m := a.resolveModuleStyle(moduleKey)
+	if !m.HasOverride {
+		fn(m)
+		return
+	}
+	if moduleKey == AppearanceModuleNotch {
+		prevBlack, prevCard, prevCardHov, prevInput := ColorNotchBlack, ColorNotchCard, ColorNotchCardHov, ColorNotchInputBg
+		prevWhite, prevMuted, prevAccent, prevTeal, prevPill := ColorNotchWhite, ColorNotchMuted, ColorNotchAccent, ColorNotchTeal, ColorPill
+		defer func() {
+			ColorNotchBlack, ColorNotchCard, ColorNotchCardHov, ColorNotchInputBg = prevBlack, prevCard, prevCardHov, prevInput
+			ColorNotchWhite, ColorNotchMuted, ColorNotchAccent, ColorNotchTeal, ColorPill = prevWhite, prevMuted, prevAccent, prevTeal, prevPill
+		}()
+		ColorNotchBlack = m.Bg
+		ColorPill = m.Bg
+		ColorNotchCard = m.Surface
+		ColorNotchCardHov = m.Surface.MixOklab(m.Text, 0.1)
+		ColorNotchInputBg = m.Bg.MixOklab(m.Surface, 0.35)
+		ColorNotchWhite = m.Text
+		ColorNotchMuted = m.TextMuted
+		ColorNotchAccent = m.Accent
+		ColorNotchTeal = m.Accent
+		fn(m)
+		return
+	}
+
+	prevPaper, prevSidebarSurface, prevSurface, prevWhite := ColorPaper, ColorSidebarSurface, ColorSurface, ColorWhite
+	prevSoft, prevInputBg, prevLine, prevCardBdr, prevSideDiv, prevInspBdr, prevInputBdr := ColorSoft, ColorInputBg, ColorLine, ColorCardBorder, ColorSidebarDivider, ColorInspectorBdr, ColorInputBorder
+	prevInk, prevTextPrimary, prevTextSec, prevMuted, prevTextMuted, prevTextLight := ColorInk, ColorTextPrimary, ColorTextSecondary, ColorMuted, ColorTextMuted, ColorTextLight
+	prevAccent, prevTeal, prevAccentSoft, prevAccentText := ColorAccent, ColorTeal, ColorAccentSoft, ColorAccentText
+	prevScale, prevFont := currentFontScale, currentFontFamily
+	defer func() {
+		ColorPaper, ColorSidebarSurface, ColorSurface, ColorWhite = prevPaper, prevSidebarSurface, prevSurface, prevWhite
+		ColorSoft, ColorInputBg, ColorLine, ColorCardBorder, ColorSidebarDivider, ColorInspectorBdr, ColorInputBorder = prevSoft, prevInputBg, prevLine, prevCardBdr, prevSideDiv, prevInspBdr, prevInputBdr
+		ColorInk, ColorTextPrimary, ColorTextSecondary, ColorMuted, ColorTextMuted, ColorTextLight = prevInk, prevTextPrimary, prevTextSec, prevMuted, prevTextMuted, prevTextLight
+		ColorAccent, ColorTeal, ColorAccentSoft, ColorAccentText = prevAccent, prevTeal, prevAccentSoft, prevAccentText
+		currentFontScale, currentFontFamily = prevScale, prevFont
+	}()
+
+	ColorPaper = m.Bg
+	ColorSidebarSurface = m.Bg
+	ColorSurface = m.Surface
+	ColorWhite = m.Surface
+	ColorSoft = m.Soft
+	ColorInputBg = m.Soft
+	ColorLine = m.Line
+	ColorCardBorder = m.Line
+	ColorSidebarDivider = m.Line
+	ColorInspectorBdr = m.Line
+	ColorInputBorder = m.Line
+	ColorInk = m.Text
+	ColorTextPrimary = m.Text
+	ColorTextSecondary = m.TextSec
+	ColorMuted = m.TextMuted
+	ColorTextMuted = m.TextMuted
+	ColorTextLight = m.TextLight
+	ColorAccent = m.Accent
+	ColorTeal = m.Accent
+	ColorAccentSoft = m.AccentSoft
+	ColorAccentText = m.AccentText
+	currentFontScale = m.FontScale
+	currentFontFamily = m.FontFamily
+	fn(m)
+}

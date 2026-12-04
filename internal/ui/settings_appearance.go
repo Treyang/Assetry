@@ -17,6 +17,33 @@ func (a *AppController) syncAppearanceDrafts() {
 	a.appearancePrimaryErr = ""
 	a.appearanceSurfaceErr = ""
 	a.appearanceDraftSynced = true
+	a.syncSelectedModuleAppearanceDrafts()
+}
+
+func (a *AppController) selectedAppearanceModuleKey() string {
+	if isValidAppearanceModuleKey(a.appearanceModuleSelected) {
+		return a.appearanceModuleSelected
+	}
+	return AppearanceModuleSidebar
+}
+
+func (a *AppController) syncSelectedModuleAppearanceDrafts() {
+	a.ensurePrefs()
+	key := a.selectedAppearanceModuleKey()
+	a.appearanceModuleSelected = key
+	var ov ModuleAppearancePrefs
+	if a.prefs.Appearance.Modules != nil {
+		ov = a.prefs.Appearance.Modules[key]
+	}
+	a.appearanceModuleFontDraft = ov.FontFamily
+	a.appearanceModuleBgDraft = ov.BgHex
+	a.appearanceModuleSurfDraft = ov.SurfaceHex
+	a.appearanceModuleTextDraft = ov.TextHex
+	a.appearanceModuleAccDraft = ov.AccentHex
+	a.appearanceModuleBgErr = ""
+	a.appearanceModuleSurfErr = ""
+	a.appearanceModuleTextErr = ""
+	a.appearanceModuleAccErr = ""
 }
 
 // renderSettingsAppearanceSection 渲染独立设置窗口「外观」分区：
@@ -358,6 +385,216 @@ func (a *AppController) renderSettingsAppearanceSection(c *ui.Context) {
 			}
 		}
 	})
+
+	// 卡片 5：分模块自定义（7 个区域独立配置字体、字号比例与 4 项配色，留空跟随全局）
+	a.renderSettingsModuleAppearanceCard(c)
+}
+
+// renderSettingsModuleAppearanceCard 渲染 7 个模块的独立外观自定义卡片。
+func (a *AppController) renderSettingsModuleAppearanceCard(c *ui.Context) {
+	key := a.selectedAppearanceModuleKey()
+	modDef := findAppearanceModuleDef(key)
+	var ov ModuleAppearancePrefs
+	if a.prefs.Appearance.Modules != nil {
+		ov = a.prefs.Appearance.Modules[key]
+	}
+	hasOv := !isModuleAppearanceEmpty(ov)
+	resolved := a.resolveModuleStyle(key)
+
+	ui.Column(c.Key("settings-appearance-modules")).FillWidth().Padding(15).Gap(10).Radius(12).
+		Background(ColorPaper).Border(1, ColorLine).Children(func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, "分模块自定义").FontSize(fs(13.5)).Bold().TextColor(ColorInk)
+				ui.Text(c, "为 7 个界面区域分别指定字体、字号与颜色；留空字段自动跟随全局外观（刘海留空保持深炭样式）。").
+					FontSize(fs(11)).Wrap().TextColor(ColorTextMuted)
+			})
+			if hasOv {
+				rstBtn := ui.Box(c.Key("appearance-mod-reset-"+key)).Shrink(0).Padding(5, 10).Radius(7).
+					Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer)
+				if rstBtn.Clicked() {
+					a.resetModuleAppearance(key)
+				}
+				rstBtn.Children(func() {
+					ui.Text(c, "恢复跟随全局").FontSize(fs(11)).Bold().TextColor(ColorInk).NoWrap()
+				})
+			}
+		})
+
+		// 7 模块切换胶囊
+		ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+			for _, def := range appearanceModuleDefs {
+				def := def
+				isCur := def.Key == key
+				modCustom := a.prefs.Appearance.Modules != nil && !isModuleAppearanceEmpty(a.prefs.Appearance.Modules[def.Key])
+				bg := ColorSurface
+				fg := ColorTextSecondary
+				bdr := ColorLine
+				if isCur {
+					bg = ColorAccentSoft
+					fg = ColorAccent
+					bdr = ColorAccent
+				}
+				lbl := def.Title
+				if modCustom {
+					lbl += " •"
+				}
+				tab := ui.Box(c.Key("appearance-mod-tab-"+def.Key)).Padding(4, 10).Radius(12).
+					Background(bg).Border(1, bdr).Cursor(ui.CursorPointer)
+				if tab.Clicked() {
+					a.appearanceModuleSelected = def.Key
+					a.syncSelectedModuleAppearanceDrafts()
+				}
+				tab.Children(func() {
+					ui.Text(c, lbl).FontSize(fs(11)).Bold().TextColor(fg).NoWrap()
+				})
+			}
+		})
+
+		// 当前模块配置详情卡
+		ui.Column(c.Key("appearance-mod-editor-"+key)).FillWidth().Padding(11).Gap(9).Radius(9).
+			Background(ColorSurface).Border(1, ColorLine).Children(func() {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+					ui.Text(c, modDef.Title).FontSize(fs(12.5)).Bold().TextColor(ColorInk)
+					ui.Text(c, modDef.Subtitle).FontSize(fs(10.5)).TextColor(ColorTextMuted)
+				})
+				// 实时迷你预览徽标
+				ui.Row(c).Padding(4, 9).Gap(5).Radius(8).Background(resolved.Bg).Border(1, resolved.Line).AlignItems(ui.Center).Shrink(0).Children(func() {
+					ui.Box(c).Size(10, 10).Radius(5).Background(resolved.Accent)
+					ui.Text(c, "预览").FontSize(11 * resolved.FontScale).Bold().TextColor(resolved.Text).NoWrap()
+				})
+			})
+
+			// 模块字体
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "模块字体").FontSize(fs(11)).TextColor(ColorTextMuted).Width(60)
+				fIn := ui.TextInput(c.Key("mod-font-"+key), &a.appearanceModuleFontDraft).
+					Placeholder("留空跟随全局（如 Menlo / PingFang SC）").FontSize(fs(11.5)).Grow(1).MinWidth(0)
+				if fIn.Submitted() {
+					a.updateModuleAppearance(key, func(m *ModuleAppearancePrefs) {
+						m.FontFamily = strings.TrimSpace(a.appearanceModuleFontDraft)
+					})
+				}
+				apBtn := ui.Box(c.Key("mod-font-apply-"+key)).Shrink(0).Padding(5, 10).Radius(7).
+					Background(ColorPaper).Border(1, ColorLine).Cursor(ui.CursorPointer)
+				if apBtn.Clicked() {
+					a.updateModuleAppearance(key, func(m *ModuleAppearancePrefs) {
+						m.FontFamily = strings.TrimSpace(a.appearanceModuleFontDraft)
+					})
+				}
+				apBtn.Children(func() {
+					ui.Text(c, "应用").FontSize(fs(11)).Bold().TextColor(ColorInk).NoWrap()
+				})
+			})
+
+			// 模块字号比例
+			ui.Row(c).FillWidth().Gap(5).Wrap().AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "模块字号").FontSize(fs(11)).TextColor(ColorTextMuted).Width(60)
+				for _, opt := range []struct {
+					label string
+					val   float32
+				}{
+					{"跟随全局", 0},
+					{"0.85x", 0.85},
+					{"0.9x", 0.9},
+					{"1.0x", 1.0},
+					{"1.1x", 1.1},
+					{"1.2x", 1.2},
+				} {
+					opt := opt
+					selected := (opt.val == 0 && ov.FontScale <= 0) || (opt.val > 0 && math.Abs(float64(ov.FontScale-opt.val)) < 0.02)
+					renderChoiceChip(c, "mod-scale-"+key+"-"+opt.label, opt.label, selected, func() {
+						a.updateModuleAppearance(key, func(m *ModuleAppearancePrefs) {
+							m.FontScale = opt.val
+						})
+					})
+				}
+			})
+
+			// 4 项独立配色（2×2 网格）
+			ui.Row(c).FillWidth().Gap(8).Children(func() {
+				a.renderModuleHexField(c, key, "bg", "背景色", "#RRGGBB 留空跟随全局", &a.appearanceModuleBgDraft, &a.appearanceModuleBgErr, func(norm string) {
+					a.updateModuleAppearance(key, func(m *ModuleAppearancePrefs) { m.BgHex = norm })
+				})
+				a.renderModuleHexField(c, key, "surface", "表面/卡片色", "#RRGGBB 留空跟随全局", &a.appearanceModuleSurfDraft, &a.appearanceModuleSurfErr, func(norm string) {
+					a.updateModuleAppearance(key, func(m *ModuleAppearancePrefs) { m.SurfaceHex = norm })
+				})
+			})
+			ui.Row(c).FillWidth().Gap(8).Children(func() {
+				a.renderModuleHexField(c, key, "text", "文字色", "#RRGGBB 留空跟随全局", &a.appearanceModuleTextDraft, &a.appearanceModuleTextErr, func(norm string) {
+					a.updateModuleAppearance(key, func(m *ModuleAppearancePrefs) { m.TextHex = norm })
+				})
+				a.renderModuleHexField(c, key, "accent", "强调色", "#RRGGBB 留空跟随全局", &a.appearanceModuleAccDraft, &a.appearanceModuleAccErr, func(norm string) {
+					a.updateModuleAppearance(key, func(m *ModuleAppearancePrefs) { m.AccentHex = norm })
+				})
+			})
+		})
+	})
+}
+
+func (a *AppController) renderModuleHexField(c *ui.Context, modKey, fieldKey, label, placeholder string, draft *string, errText *string, onValid func(norm string)) {
+	ui.Column(c.Key("mod-hex-col-" + modKey + "-" + fieldKey)).Grow(1).MinWidth(0).Gap(3).Children(func() {
+		ui.Text(c, label).FontSize(fs(10.5)).Bold().TextColor(ColorTextMuted)
+		in := ui.TextInput(c.Key("mod-hex-"+modKey+"-"+fieldKey), draft).
+			Placeholder(placeholder).FontSize(fs(11.5)).FillWidth()
+		if *errText != "" {
+			in.Border(1.5, ColorDanger)
+		}
+		if in.Changed() {
+			trimmed := strings.TrimSpace(*draft)
+			if trimmed == "" {
+				*errText = ""
+				onValid("")
+			} else if _, norm, err := parseHexColor(trimmed); err != nil {
+				*errText = err.Error()
+				a.invalidateAll()
+			} else {
+				*errText = ""
+				*draft = norm
+				onValid(norm)
+			}
+		}
+		if *errText != "" {
+			ui.Text(c, *errText).FontSize(fs(10)).Wrap().TextColor(ColorDangerText)
+		}
+	})
+}
+
+func (a *AppController) updateModuleAppearance(key string, mutate func(*ModuleAppearancePrefs)) {
+	if !isValidAppearanceModuleKey(key) {
+		return
+	}
+	a.ensurePrefs()
+	if a.prefs.Appearance.Modules == nil {
+		a.prefs.Appearance.Modules = make(map[string]ModuleAppearancePrefs)
+	}
+	cur := a.prefs.Appearance.Modules[key]
+	mutate(&cur)
+	cur = normalizeModuleAppearance(cur)
+	if isModuleAppearanceEmpty(cur) {
+		delete(a.prefs.Appearance.Modules, key)
+		if len(a.prefs.Appearance.Modules) == 0 {
+			a.prefs.Appearance.Modules = nil
+		}
+	} else {
+		a.prefs.Appearance.Modules[key] = cur
+	}
+	_ = a.applyCurrentAppearance()
+	a.schedulePreferencesSave()
+}
+
+func (a *AppController) resetModuleAppearance(key string) {
+	a.ensurePrefs()
+	if a.prefs.Appearance.Modules != nil {
+		delete(a.prefs.Appearance.Modules, key)
+		if len(a.prefs.Appearance.Modules) == 0 {
+			a.prefs.Appearance.Modules = nil
+		}
+	}
+	a.syncSelectedModuleAppearanceDrafts()
+	_ = a.applyCurrentAppearance()
+	a.schedulePreferencesSave()
 }
 
 func (a *AppController) applyCustomPrimaryHex(raw string) {

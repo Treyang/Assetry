@@ -278,6 +278,17 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - **动态外观、统一字号 token 化与偏好持久化（`internal/ui/appearance.go`、`internal/ui/preferences.go`）**：`preferences.json` 存本地账户档案、外观（4 套预设含墨玉暗夜、主色/底色 `#RRGGBB` 自定义、`ui.FontFamilies()` 系统字体、`FontScale` 三档 `0.9/1.0/1.1`）与快捷栏开关（显隐刘海、悬停开关/延迟、快记/最近收容架/整理小条开关）；`applyAppearance` 集中重算 `tokens.go` 主色与全部派生别名并同步两窗 `SetBackgroundColor`，主窗/帖子流/设置窗统一经 `fs()` 缩放字号；刘海采用独立 `ColorNotch*`/`ColorNotchWarn` 与固定字号，隐藏最近收容架时同步收窄展开态窗口高度 102pt。
 - **AI 功能规则与三段式单条试跑（`internal/core/ai_rules.go`、`internal/core/ai_rule_trial.go`）**：内置不可删「内容蒸馏」种子规则与可增删自定义规则（作用域含库路径/分区/平台/类型/标签，产出限定 `meta` 或 `note_append`，绝不抢写标题）；试跑分三段：`PrepareAIRuleTrial`（主线程抓取全组成员 `external_meta` 与 `note` 快照及 OCR 文本）→ `RunAIRuleTrial`（worker 经 `AIChatCompleter` 纯联网预览，不写库）→ `ApplyAIRuleTrial`（用户确认后在单事务内带 CAS 落库：`meta` 写入 `external_meta.ai_outputs[rule_id]` 并校验 16KB 上限；`note_append` 对 X 帖以 `ExtractGroupUserNote` 为基底、旧库帖先保全原帖正文到 `external_meta.text` 再同步写全组成员与重建 FTS）。
 
+### 4.12 AI 完整标题与概要、多选参数模型池与 7 模块独立外观（012）
+
+- **标题与完整概要双输出闭环（`internal/core/ai_client.go`、`ai_summary_queue.go`、`sqlite_repo.go`）**：
+  - 新增 `AITitleSummaryClient.SummarizeTitleAndSummary`（兼容既有 `AIClient.SummarizeTitle` 替身），单次请求结构化返回精炼标题与完整概要（100~300 字要点或段落，上限 1200 字，支持 JSON / Markdown 代码块 / 多行纯文本容错解析）；领取任务自动读入组内 `ocr_text`，并按所选模型的 `ContextWindow`、`MaxOutputTokens`、`ReasoningEffort`、`Temperature` 动态放大输入长度与输出上限，避免思考模型被截断。
+  - 概要落盘于已有 `external_meta.ai_summary`（零 SQLite 迁移），`buildItemFTSBody` 同时索引 `AISummary` 与 `AIOutputs`；检查器手动点击「生成概要 / 重新生成」（`EnqueueGroupAISummary`）对已锁定标题（`title_locked=true`）仅走 `SummaryOnly=true` 更新 `ai_summary`，绝不覆盖手改标题；收藏夹帖子流卡片（`feedview.go`）展示 AI 模型/状态徽标与 3 行概要预览，右侧检查器（`mainwindow.go`）展示「AI 概要」卡片与「AI 规则产出」卡片（支持复制、重新生成与 `DeleteRuleOutputForGroup` 删除单条产出）。
+- **多选参数模型池与统一下拉搜索选择器（`internal/core/ai_contracts.go`、`ai_settings.go`、`internal/ui/settings_models.go`）**：
+  - `AIProvider.EnabledModels []AIEnabledModel`（v2 向后兼容可选字段，旧配置无此字段时自动汇总已有功能/规则绑定模型兼容入池）支持单模型独立配置 `Alias`、`ContextWindow`（`1024..2000000`，默认 `32000`）、`MaxOutputTokens`（`64..65536`，默认 `1024`）、`ReasoningEffort`（默认/关闭/低/中/高/极高）、`Temperature`（可选 `0..2`）与 `SupportsVision`。
+  - 提供方内采用「搜索框 + 多选列表 + 手动添加」一体式下拉面板勾选启用模型；下游「标题与概要」「内容蒸馏」「自定义规则」通过统一「下拉 + 搜索」控件直接从 `AISettings.AllEnabledModels()` 选定模型，请求自动携带该模型的配置参数。
+- **7 模块独立外观自定义（`internal/ui/preferences.go`、`appearance.go`、`settings_appearance.go`）**：
+  - `AppearancePrefs.Modules map[string]ModuleAppearancePrefs` 覆盖 7 个界面区域（`sidebar` / `toolbar` / `materials` / `feed` / `inspector` / `settings` / `notch`），支持独立配置 `FontFamily`、`FontScale`（`0` 跟随全局，非 `0` 钳制 `[0.85, 1.25]`）、`BgHex`、`SurfaceHex`、`TextHex`、`AccentHex`；留空字段自动继承全局外观（`notch` 留空保持深炭黑与固定字号隔离）；主线程渲染通过 `withModuleAppearance` + `ui.Themed` 作用域切换并在退出时严格还原全局令牌，后台落盘快照始终深拷贝独立 map 消除并发竞争。
+
 ## 五、数据流（核心路径）
 
 1. **拖入收容**：文件/图片/音视频拖向刘海或主窗 → `StorageCore` 判定类型 → managed 复制（同卷 clonefile）或 in_place 索引 → 事务写 `items` + FTS → 缩略图/OCR 入队 → `win.Update` 刷新货架与刘海整理条。
