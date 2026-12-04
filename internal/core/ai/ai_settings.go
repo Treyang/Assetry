@@ -1,4 +1,4 @@
-package core
+package ai
 
 import (
 	"encoding/json"
@@ -162,7 +162,7 @@ func normalizeAISettings(settings AISettings) (AISettings, error) {
 			}
 		}
 		provider.APIKey = strings.TrimSpace(provider.APIKey)
-		provider.TimeoutSec = normalizeAIConfig(AIConfig{TimeoutSec: provider.TimeoutSec}).TimeoutSec
+		provider.TimeoutSec = NormalizeAIConfig(AIConfig{TimeoutSec: provider.TimeoutSec}).TimeoutSec
 		if provider.Models.IDs == nil {
 			provider.Models.IDs = []string{}
 		}
@@ -218,7 +218,7 @@ func normalizeAISettings(settings AISettings) (AISettings, error) {
 			return DefaultAISettings(), fmt.Errorf("AI 规则 ID 重复：%s", rule.ID)
 		}
 		ruleIDs[rule.ID] = true
-		normalizeAIRule(rule)
+		NormalizeAIRule(rule)
 		if rule.ID == "r_builtin_distill" && rule.Kind == AIRuleKindDistill {
 			hasBuiltinDistill = true
 		}
@@ -303,22 +303,5 @@ func validateAISettings(settings AISettings) error {
 	return nil
 }
 
-// UpdateAISettings 保存 v2 设置，作废旧任务并回收处理中状态。
-func (s *LibraryStore) UpdateAISettings(settings AISettings) error {
-	if s == nil || strings.TrimSpace(s.aiConfigPath) == "" {
-		return errAIConfigPathUnset
-	}
-	s.aiConfigMu.Lock()
-	err := SaveAISettings(s.aiConfigPath, settings)
-	s.aiConfigMu.Unlock()
-	if err != nil {
-		return err
-	}
-	s.invalidateAISummaryGeneration()
-	if s.db != nil && !s.IsLibraryReadOnly && !s.IsLibraryDisconnected {
-		return s.updateAIStatusRows(map[string]string{aiTitleStatusProcessing: aiTitleStatusPending})
-	}
-	return nil
-}
-
-var errAIRuleOutputTooLarge = errors.New("AI 产出写入后会超过 16KB 元信息上限，请调小字数上限")
+// ErrAIRuleOutputTooLarge 表示规则产出写入后会超出 external_meta 16KB 上限。
+var ErrAIRuleOutputTooLarge = errors.New("AI 产出写入后会超过 16KB 元信息上限，请调小字数上限")

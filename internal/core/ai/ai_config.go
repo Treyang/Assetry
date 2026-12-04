@@ -1,4 +1,4 @@
-package core
+package ai
 
 import (
 	"encoding/json"
@@ -37,8 +37,8 @@ func DefaultAIConfig() AIConfig {
 	return AIConfig{TimeoutSec: defaultAITimeoutSec}
 }
 
-// normalizeAIConfig 去掉首尾空白，并把超时收敛到 [1, maxAITimeoutSec] 区间（缺省 20 秒）。
-func normalizeAIConfig(cfg AIConfig) AIConfig {
+// NormalizeAIConfig 去掉首尾空白，并把超时收敛到 [1, maxAITimeoutSec] 区间（缺省 20 秒）。
+func NormalizeAIConfig(cfg AIConfig) AIConfig {
 	cfg.BaseURL = strings.TrimSpace(cfg.BaseURL)
 	cfg.Model = strings.TrimSpace(cfg.Model)
 	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
@@ -78,7 +78,7 @@ func LoadAIConfig(path string) (AIConfig, error) {
 		if err := json.Unmarshal(state.data, &cfg); err != nil {
 			return DefaultAIConfig(), fmt.Errorf("AI 配置文件内容损坏（已保留原文件，未做任何改写）: %w", err)
 		}
-		return normalizeAIConfig(cfg), nil
+		return NormalizeAIConfig(cfg), nil
 	case aiConfigFileV2:
 		settings, err := decodeAISettings(state.data)
 		if err != nil {
@@ -99,7 +99,7 @@ func SaveAIConfig(path string, cfg AIConfig) error {
 	if err != nil {
 		return err
 	}
-	cfg = normalizeAIConfig(cfg)
+	cfg = NormalizeAIConfig(cfg)
 	if state.exists && state.kind == aiConfigFileV2 {
 		settings, decodeErr := decodeAISettings(state.data)
 		if decodeErr != nil {
@@ -234,9 +234,9 @@ func MaskAPIKey(key string) string {
 	return string(runes[:4]) + "***"
 }
 
-// redactAPIKey 把文本里可能出现的明文 api_key 全部替换成掩码形式，
+// RedactAPIKey 把文本里可能出现的明文 api_key 全部替换成掩码形式，
 // 保证错误提示、日志与返回值里永不出现明文密钥。
-func redactAPIKey(text, apiKey string) string {
+func RedactAPIKey(text, apiKey string) string {
 	key := strings.TrimSpace(apiKey)
 	if key == "" {
 		return text

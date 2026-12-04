@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/ai"
 	"assetry/internal/core/appconfig"
 	"assetry/internal/core/bridge"
 	"assetry/internal/core/model"
@@ -54,21 +55,21 @@ type aiSummaryQueueBackend interface {
 // aiSummaryFullQueueBackend 扩展标题+完整概要双输出契约；生产默认由 *core.LibraryStore 实现，
 // 仅实现旧接口的单测替身仍可平滑走回退分支。
 type aiSummaryFullQueueBackend interface {
-	RunAISummaryJobFull(ctx context.Context, job core.AISummaryJob) (core.AISummaryOutput, error)
-	CompleteAISummaryOutput(job core.AISummaryJob, out core.AISummaryOutput, runErr error) error
+	RunAISummaryJobFull(ctx context.Context, job core.AISummaryJob) (ai.AISummaryOutput, error)
+	CompleteAISummaryOutput(job core.AISummaryJob, out ai.AISummaryOutput, runErr error) error
 }
 
 // aiSettingsBackend 抽象 v2 多提供方 AI 配置、模型拉取与三段式规则试跑契约；
 // 生产默认直连 *core.LibraryStore，单测可注入替身验证完整交互。
 type aiSettingsBackend interface {
-	AISettings() core.AISettings
+	AISettings() ai.AISettings
 	AISettingsLoadError() error
-	UpdateAISettings(settings core.AISettings) error
-	TestAIProvider(ctx context.Context, provider core.AIProvider, model string) (string, error)
-	FetchAIModels(ctx context.Context, provider core.AIProvider) ([]string, error)
-	PrepareAIRuleTrial(input core.AIRuleTrialInput) (core.AIRuleTrialJob, error)
-	RunAIRuleTrial(ctx context.Context, job core.AIRuleTrialJob) (core.AIRuleTrialResult, error)
-	ApplyAIRuleTrial(res core.AIRuleTrialResult) error
+	UpdateAISettings(settings ai.AISettings) error
+	TestAIProvider(ctx context.Context, provider ai.AIProvider, model string) (string, error)
+	FetchAIModels(ctx context.Context, provider ai.AIProvider) ([]string, error)
+	PrepareAIRuleTrial(input ai.AIRuleTrialInput) (ai.AIRuleTrialJob, error)
+	RunAIRuleTrial(ctx context.Context, job ai.AIRuleTrialJob) (ai.AIRuleTrialResult, error)
+	ApplyAIRuleTrial(res ai.AIRuleTrialResult) error
 }
 
 // ocrClientProvider 兼容 B 槽在 LibraryStore 暴露 OCRClient() 读取器后的自动对接。
@@ -248,7 +249,7 @@ type AppController struct {
 	settingsModelDiskRev       string
 	settingsModelSavedSecrets  []string
 	settingsModelDiskChecked   bool
-	settingsModelDraft         core.AISettings
+	settingsModelDraft         ai.AISettings
 	settingsSelectedProviderID string
 	settingsProviderTimeoutTxt string
 	settingsAIShowKey          bool
@@ -284,7 +285,7 @@ type AppController struct {
 	settingsTrialCachedInScope bool
 	settingsTrialRunning       bool
 	settingsTrialGen           uint64
-	settingsTrialResult        *core.AIRuleTrialResult
+	settingsTrialResult        *ai.AIRuleTrialResult
 	settingsTrialStatusText    string
 	settingsTrialStatusErr     bool
 }
@@ -319,7 +320,7 @@ func Run(opts LaunchOptions) error {
 		log.Printf("assetry/library: 资产库指针路径不可用，启动恢复已关闭: %v", err)
 	}
 	// AI 配置文件只落用户配置目录（0600），路径不可用时记录日志不阻断启动。
-	if aiConfigPath, err := core.DefaultAIConfigPath(); err == nil {
+	if aiConfigPath, err := ai.DefaultAIConfigPath(); err == nil {
 		ctrl.store.SetAIConfigPath(aiConfigPath)
 	} else {
 		log.Printf("assetry/ai: AI 配置文件路径不可用，AI 标题摘要已关闭: %v", err)
@@ -895,7 +896,7 @@ func (a *AppController) pumpAISummary() {
 		go func(job core.AISummaryJob, queue aiSummaryQueueBackend, ctx context.Context, cancel context.CancelFunc, gen uint64, dispatch func(func()), win *mygo.Window) {
 			defer cancel()
 			var (
-				out    core.AISummaryOutput
+				out    ai.AISummaryOutput
 				runErr error
 				isFull bool
 			)

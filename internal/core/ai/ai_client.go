@@ -1,4 +1,4 @@
-package core
+package ai
 
 import (
 	"assetry/internal/core/model"
@@ -122,7 +122,7 @@ const aiTestConnectionPrompt = "这是一次连通性测试，请只回复四个
 
 // TestConnection 发一次最小请求验证「地址 + 模型 + 密钥」是否可用，返回可直接展示的中文结果。
 func (c OpenAICompatClient) TestConnection(ctx context.Context, cfg AIConfig) (string, error) {
-	cfg = normalizeAIConfig(cfg)
+	cfg = NormalizeAIConfig(cfg)
 	if strings.TrimSpace(cfg.Model) == "" {
 		return "", fmt.Errorf("模型名称为空：请填写模型名，例如 qwen2.5:7b 或 gpt-4o-mini")
 	}
@@ -133,13 +133,13 @@ func (c OpenAICompatClient) TestConnection(ctx context.Context, cfg AIConfig) (s
 	if content == "" {
 		return fmt.Sprintf("连接成功：模型 %s 已响应（未返回正文）", cfg.Model), nil
 	}
-	return fmt.Sprintf("连接成功：模型 %s 回复「%s」", cfg.Model, truncateRunes(content, 40)), nil
+	return fmt.Sprintf("连接成功：模型 %s 回复「%s」", cfg.Model, model.TruncateRunes(content, 40)), nil
 }
 
 // SummarizeTitle 用标准 chat/completions 生成一句 12~20 字（或 6~10 词）的干货标题；
 // 返回值已经过清洗与长度兜底，绝不包含引号、序号、换行或解释废话。
 func (c OpenAICompatClient) SummarizeTitle(ctx context.Context, cfg AIConfig, in AISummaryInput) (string, error) {
-	cfg = normalizeAIConfig(cfg)
+	cfg = NormalizeAIConfig(cfg)
 	if strings.TrimSpace(cfg.Model) == "" {
 		return "", fmt.Errorf("模型名称为空：请填写模型名后再生成标题")
 	}
@@ -159,19 +159,19 @@ func (c OpenAICompatClient) SummarizeTitle(ctx context.Context, cfg AIConfig, in
 
 // SummarizeTitleAndSummary 一次调用同时生成精炼标题与完整概要（含图片 OCR 与按上下文动态放宽的输入预算）。
 func (c OpenAICompatClient) SummarizeTitleAndSummary(ctx context.Context, cfg AIConfig, in AISummaryInput) (AISummaryOutput, error) {
-	cfg = normalizeAIConfig(cfg)
+	cfg = NormalizeAIConfig(cfg)
 	if strings.TrimSpace(cfg.Model) == "" {
 		return AISummaryOutput{}, fmt.Errorf("模型名称为空：请先选择或填写模型名后再生成标题与概要")
 	}
-	budget := promptRuneBudget(cfg.ContextWindow)
+	budget := PromptRuneBudget(cfg.ContextWindow)
 	content, err := c.chat(ctx, cfg, []aiChatMessage{
 		{Role: "system", Content: aiTitleAndSummarySystemPrompt},
-		{Role: "user", Content: buildAISummaryUserPrompt(in, budget)},
+		{Role: "user", Content: BuildAISummaryUserPrompt(in, budget)},
 	}, AIModelDefaultMaxOutput, true, true)
 	if err != nil {
 		return AISummaryOutput{}, err
 	}
-	out := parseAISummaryOutput(content)
+	out := ParseAISummaryOutput(content)
 	if out.Title == "" && out.Summary == "" {
 		return AISummaryOutput{}, fmt.Errorf("AI 未返回有效的标题或概要，已保留原内容")
 	}
@@ -180,7 +180,7 @@ func (c OpenAICompatClient) SummarizeTitleAndSummary(ctx context.Context, cfg AI
 
 // CompleteChat 执行一次通用对话，供单条规则试跑复用相同的网络守卫与模型参数透传。
 func (c OpenAICompatClient) CompleteChat(ctx context.Context, cfg AIConfig, systemPrompt, userPrompt string, maxTokens int) (string, error) {
-	cfg = normalizeAIConfig(cfg)
+	cfg = NormalizeAIConfig(cfg)
 	if strings.TrimSpace(cfg.Model) == "" {
 		return "", fmt.Errorf("模型名称为空：请先为规则选择或填写模型名称")
 	}
@@ -232,11 +232,11 @@ func (c OpenAICompatClient) chat(ctx context.Context, cfg AIConfig, messages []a
 
 	var parsed aiChatResponse
 	if err := json.Unmarshal(data, &parsed); err != nil {
-		excerpt := truncateRunes(strings.TrimSpace(redactAPIKey(string(data), cfg.APIKey)), 160)
+		excerpt := model.TruncateRunes(strings.TrimSpace(RedactAPIKey(string(data), cfg.APIKey)), 160)
 		return "", fmt.Errorf("AI 接口返回的不是合法 JSON：%s", excerpt)
 	}
 	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
-		return "", fmt.Errorf("AI 接口返回错误：%s", redactAPIKey(strings.TrimSpace(parsed.Error.Message), cfg.APIKey))
+		return "", fmt.Errorf("AI 接口返回错误：%s", RedactAPIKey(strings.TrimSpace(parsed.Error.Message), cfg.APIKey))
 	}
 	if len(parsed.Choices) == 0 {
 		return "", fmt.Errorf("AI 接口未返回任何结果：请确认 BaseURL 是 OpenAI 兼容接口（需支持 /chat/completions）")
@@ -250,7 +250,7 @@ func (c OpenAICompatClient) chat(ctx context.Context, cfg AIConfig, messages []a
 
 // doGuardedRequest 是所有 AI 网络请求的唯一出口：请求构造、拨号、代理、重定向、响应上限与脱敏完全共用。
 func (c OpenAICompatClient) doGuardedRequest(ctx context.Context, cfg AIConfig, method, endpoint string, body []byte) ([]byte, error) {
-	timeout := time.Duration(normalizeAIConfig(cfg).TimeoutSec) * time.Second
+	timeout := time.Duration(NormalizeAIConfig(cfg).TimeoutSec) * time.Second
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -286,18 +286,18 @@ func (c OpenAICompatClient) doGuardedRequest(ctx context.Context, cfg AIConfig, 
 		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
 			return nil, fmt.Errorf("AI 接口请求超时（%s）：检查接口地址是否正确、本机模型是否在运行", timeout)
 		}
-		return nil, fmt.Errorf("AI 接口请求失败：%s", redactAPIKey(err.Error(), cfg.APIKey))
+		return nil, fmt.Errorf("AI 接口请求失败：%s", RedactAPIKey(err.Error(), cfg.APIKey))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, aiMaxResponseBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("读取 AI 响应失败：%s", redactAPIKey(err.Error(), cfg.APIKey))
+		return nil, fmt.Errorf("读取 AI 响应失败：%s", RedactAPIKey(err.Error(), cfg.APIKey))
 	}
 	if len(data) > aiMaxResponseBytes {
 		return nil, fmt.Errorf("AI 响应超过 %d 字节上限，已放弃本次结果", aiMaxResponseBytes)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		excerpt := truncateRunes(strings.TrimSpace(redactAPIKey(string(data), cfg.APIKey)), 200)
+		excerpt := model.TruncateRunes(strings.TrimSpace(RedactAPIKey(string(data), cfg.APIKey)), 200)
 		if excerpt == "" {
 			excerpt = http.StatusText(resp.StatusCode)
 		}
@@ -548,8 +548,8 @@ func aiStatusHint(status int) string {
 	}
 }
 
-// promptRuneBudget 按模型上下文窗口动态决定单个正文输入字段的字符预算（不再硬砍 1200 字）。
-func promptRuneBudget(contextWindow int) int {
+// PromptRuneBudget 按模型上下文窗口动态决定单个正文输入字段的字符预算（不再硬砍 1200 字）。
+func PromptRuneBudget(contextWindow int) int {
 	if contextWindow <= 0 {
 		contextWindow = AIModelDefaultContext
 	}
@@ -563,17 +563,17 @@ func promptRuneBudget(contextWindow int) int {
 	return budget
 }
 
-// buildAISummaryUserPrompt 按动态字符预算把帖子/素材事实（含图片 OCR）拼成完整 user 消息。
-func buildAISummaryUserPrompt(in AISummaryInput, maxFieldRunes int) string {
+// BuildAISummaryUserPrompt 按动态字符预算把帖子/素材事实（含图片 OCR）拼成完整 user 消息。
+func BuildAISummaryUserPrompt(in AISummaryInput, maxFieldRunes int) string {
 	if maxFieldRunes <= 0 {
-		maxFieldRunes = promptRuneBudget(AIModelDefaultContext)
+		maxFieldRunes = PromptRuneBudget(AIModelDefaultContext)
 	}
 	limit := func(raw string) string {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
 			return ""
 		}
-		return truncateRunes(trimmed, maxFieldRunes)
+		return model.TruncateRunes(trimmed, maxFieldRunes)
 	}
 	var b strings.Builder
 	platformName := "本地素材"
@@ -613,7 +613,7 @@ func buildAISummaryUserPrompt(in AISummaryInput, maxFieldRunes int) string {
 		b.WriteString("用户备注：\n" + note + "\n")
 	}
 	if title := strings.TrimSpace(in.CurrentTitle); title != "" {
-		b.WriteString("现有标题（仅供参考）：" + truncateRunes(title, 120) + "\n")
+		b.WriteString("现有标题（仅供参考）：" + model.TruncateRunes(title, 120) + "\n")
 	}
 	if len(in.Tags) > 0 {
 		b.WriteString("标签：" + strings.Join(in.Tags, "、") + "\n")
@@ -657,7 +657,7 @@ func buildAITitleUserPrompt(in AISummaryInput) string {
 		b.WriteString("我的备注：\n" + note + "\n")
 	}
 	if title := strings.TrimSpace(in.CurrentTitle); title != "" {
-		b.WriteString("现有标题（仅供参考，信息量不足就忽略）：" + truncateRunes(title, 120) + "\n")
+		b.WriteString("现有标题（仅供参考，信息量不足就忽略）：" + model.TruncateRunes(title, 120) + "\n")
 	}
 	if len(in.Tags) > 0 {
 		b.WriteString("标签：" + strings.Join(in.Tags, "、") + "\n")
@@ -672,7 +672,7 @@ func limitAIPromptText(raw string) string {
 	if trimmed == "" {
 		return ""
 	}
-	return truncateRunes(trimmed, aiPromptTextMaxRunes)
+	return model.TruncateRunes(trimmed, aiPromptTextMaxRunes)
 }
 
 // aiTitlePrefixPattern 匹配模型偶尔加上的「标题：」「Title:」前缀。
@@ -752,10 +752,10 @@ func sanitizeAISummaryTitle(raw string) string {
 	return title
 }
 
-// parseAISummaryOutput 解析模型返回的「标题 + 完整概要」：
+// ParseAISummaryOutput 解析模型返回的「标题 + 完整概要」：
 //  1. 优先剥离 Markdown 代码块并解 JSON（支持 title/summary 与中文键 标题/概要）；
 //  2. 若模型未严格按 JSON 返回，则退化为首行作标题、余下非空段落作完整概要，绝不把概要丢掉。
-func parseAISummaryOutput(raw string) AISummaryOutput {
+func ParseAISummaryOutput(raw string) AISummaryOutput {
 	cleaned := strings.TrimSpace(raw)
 	if cleaned == "" {
 		return AISummaryOutput{}
@@ -839,5 +839,5 @@ func sanitizeAISummaryBody(raw string) string {
 	if trimmed == "" {
 		return ""
 	}
-	return truncateRunes(trimmed, 1200)
+	return model.TruncateRunes(trimmed, 1200)
 }

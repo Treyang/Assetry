@@ -1,6 +1,7 @@
-package core
+package ai
 
 import (
+	"assetry/internal/core/model"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -43,7 +44,7 @@ func (c OpenAICompatClient) ListModels(ctx context.Context, cfg AIConfig) ([]str
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
-		excerpt := truncateRunes(strings.TrimSpace(redactAPIKey(string(data), cfg.APIKey)), 160)
+		excerpt := model.TruncateRunes(strings.TrimSpace(RedactAPIKey(string(data), cfg.APIKey)), 160)
 		return nil, fmt.Errorf("模型列表接口返回的不是合法 JSON：%s", excerpt)
 	}
 	seen := make(map[string]bool)
@@ -75,45 +76,38 @@ func (c OpenAICompatClient) ListModels(ctx context.Context, cfg AIConfig) ([]str
 	return models, nil
 }
 
-// FetchAIModels 拉取模型并只合并已保存提供方的缓存；草稿提供方不落盘。
-func (s *LibraryStore) FetchAIModels(ctx context.Context, provider AIProvider) ([]string, error) {
-	if _, err := BuildModelsURL(provider.BaseURL); err != nil {
-		return nil, err
+// UpdateProviderModelCache 将拉取到的模型列表写入指定已保存提供方的模型缓存；
+// 若配置文件为未来版本则拒绝写回。调用方需自行加锁保护同一配置文件的并发写回。
+func UpdateProviderModelCache(configPath, providerID, baseURL string, models []string, fetchedAt int64) error {
+	if strings.TrimSpace(configPath) == "" || strings.TrimSpace(providerID) == "" {
+		return nil
 	}
-	lister, ok := s.aiClientOrDefault().(AIModelLister)
-	if !ok {
-		return nil, fmt.Errorf("当前 AI 客户端不支持拉取模型列表")
+	state, inspectErr := inspectAIConfigFile(configPath)
+	if inspectErr != nil {
+		return inspectErr
 	}
-	models, err := lister.ListModels(ctx, normalizeAIConfig(AIConfig{Enabled: true, BaseURL: provider.BaseURL, APIKey: provider.APIKey, TimeoutSec: provider.TimeoutSec}))
-	if err != nil {
-		return nil, err
+	if state.exists && state.kind == aiConfigFileFuture {
+		return fmt.Errorf("配置来自更新版本的 assetry，模型缓存未写回")
 	}
-	if strings.TrimSpace(s.aiConfigPath) != "" && strings.TrimSpace(provider.ID) != "" {
-		s.aiConfigMu.Lock()
-		defer s.aiConfigMu.Unlock()
-		state, inspectErr := inspectAIConfigFile(s.aiConfigPath)
-		if inspectErr != nil {
-			return nil, inspectErr
+	if state.exists && state.kind == aiConfigFileV2 {
+		settings, decodeErr := LoadAISettings(configPath)
+		if decodeErr != nil {
+			return decodeErr
 		}
-		if state.exists && state.kind == aiConfigFileFuture {
-			return nil, fmt.Errorf("配置来自更新版本的 assetry，模型缓存未写回")
-		}
-		if state.exists && state.kind == aiConfigFileV2 {
-			settings, decodeErr := LoadAISettings(s.aiConfigPath)
-			if decodeErr != nil {
-				return nil, decodeErr
+		for i := range settings.Providers {
+			if settings.Providers[i].ID != providerID {
+				continue
 			}
-			for i := range settings.Providers {
-				if settings.Providers[i].ID != provider.ID {
-					continue
-				}
-				settings.Providers[i].Models = AIModelCache{FetchedAt: s.nowFn().Unix(), IDs: append([]string(nil), models...), BaseURL: strings.TrimRight(strings.TrimSpace(provider.BaseURL), "/")}
-				if saveErr := SaveAISettings(s.aiConfigPath, settings); saveErr != nil {
-					return nil, fmt.Errorf("模型列表已拉取，但缓存保存失败: %w", saveErr)
-				}
-				break
+			settings.Providers[i].Models = AIModelCache{
+				FetchedAt: fetchedAt,
+				IDs:       append([]string(nil), models...),
+				BaseURL:   strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 			}
+			if saveErr := SaveAISettings(configPath, settings); saveErr != nil {
+				return fmt.Errorf("模型列表已拉取，但缓存保存失败: %w", saveErr)
+			}
+			break
 		}
 	}
-	return models, nil
+	return nil
 }

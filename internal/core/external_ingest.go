@@ -979,7 +979,7 @@ func missingExternalTags(existing, desired []string) []string {
 
 // cleanExternalTitle 把外部标题压成单行可读文本：去掉换行、制表与控制字符并截断 120 字。
 func cleanExternalTitle(raw string) string {
-	return truncateRunes(filenameSafeText(raw), 120)
+	return model.TruncateRunes(filenameSafeText(raw), 120)
 }
 
 // filenameSafeText 去掉控制字符与换行，保留其余可见文本。
@@ -1025,7 +1025,7 @@ func sanitizeExternalFileName(raw, ext string) string {
 	if stem == "" || stem == "." || stem == ".." {
 		stem = "外部图片"
 	}
-	stem = truncateRunes(stem, 120)
+	stem = model.TruncateRunes(stem, 120)
 	return stem + ext
 }
 

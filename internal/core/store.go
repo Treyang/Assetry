@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"assetry/internal/core/ai"
 	"assetry/internal/core/appconfig"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
@@ -171,7 +172,7 @@ type LibraryStore struct {
 
 	// AI 标题摘要：配置路径、可注入客户端、代号、当前补生成批次组键集合与补生成进度（队列状态以 external_meta 为准，零新建表）。
 	aiConfigPath string
-	aiClient     AIClient
+	aiClient     ai.AIClient
 	aiConfigMu   sync.Mutex
 	aiMu         sync.Mutex
 	aiGeneration int64
@@ -1298,7 +1299,7 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *model.As
 			title = host + " · " + tail
 		}
 		item = model.AssetItem{
-			Title:       truncateRunes(title, 48),
+			Title:       model.TruncateRunes(title, 48),
 			Kind:        model.AssetKindLink,
 			Note:        trimmed,
 			SourceURL:   parsed.String(),
@@ -1313,7 +1314,7 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *model.As
 		if idx := strings.IndexAny(trimmed, "\r\n"); idx >= 0 {
 			firstLine = strings.TrimSpace(trimmed[:idx])
 		}
-		title := truncateRunes(firstLine, 28)
+		title := model.TruncateRunes(firstLine, 28)
 		item = model.AssetItem{
 			Title:         title,
 			Kind:          model.AssetKindNote,
@@ -2136,14 +2137,6 @@ func parseHTTPURL(raw string) (*url.URL, bool) {
 		return nil, false
 	}
 	return u, true
-}
-
-func truncateRunes(s string, maxRunes int) string {
-	if utf8.RuneCountInString(s) <= maxRunes {
-		return s
-	}
-	r := []rune(s)
-	return string(r[:maxRunes]) + "…"
 }
 
 func cloneItem(a model.AssetItem) model.AssetItem {

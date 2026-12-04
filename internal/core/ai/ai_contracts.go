@@ -1,4 +1,4 @@
-package core
+package ai
 
 import (
 	"context"
@@ -261,6 +261,26 @@ type AIRuleTrialResult struct {
 	NoteRaws   []string
 }
 
+// AISummaryInput 是一条收藏夹组卡的只读输入快照：只含展示所需事实，绝不含任何凭证。
+type AISummaryInput struct {
+	// Platform 是平台标识（见 model.PlatformX 等常量）；空串表示未知平台。
+	Platform     string
+	AuthorName   string
+	AuthorHandle string
+	// Text 是原帖正文（非 X 平台退回备注或结构化 text 字段）。
+	Text string
+	// QuotedAuthor / QuotedText 是被引用内容的作者与正文。
+	QuotedAuthor string
+	QuotedText   string
+	// Note 是用户自己补写的备注（与正文区分开，供模型参考）。
+	Note string
+	// CurrentTitle 是当前展示标题（规则标题或用户手改标题），供模型参考。
+	CurrentTitle string
+	// OCRText 是组内图片经 Apple Vision 识别出的文字内容（012 补齐，防纯图帖信息缺失）。
+	OCRText string
+	Tags    []string
+}
+
 // AIModelLister 独立定义拉取模型列表的能力，避免扩展 AIClient 破坏既有单测替身。
 type AIModelLister interface {
 	ListModels(ctx context.Context, cfg AIConfig) ([]string, error)
@@ -366,7 +386,7 @@ func (s AISettings) ResolveFeature(featureID string) (AIConfig, error) {
 		cfg.ReasoningEffort = em.ReasoningEffort
 		cfg.Temperature = em.Temperature
 	}
-	return normalizeAIConfig(cfg), nil
+	return NormalizeAIConfig(cfg), nil
 }
 
 // ResolveRuleConfig 解析规则执行用的单次 AIConfig（规则未单独指定提供方/模型时回落到 distill 功能绑定）。
@@ -404,37 +424,5 @@ func (s AISettings) ResolveRuleConfig(rule AIFeatureRule) (AIConfig, string, err
 		cfg.ReasoningEffort = em.ReasoningEffort
 		cfg.Temperature = em.Temperature
 	}
-	return normalizeAIConfig(cfg), provider.ID, nil
-}
-
-// AISettings 返回当前库绑定的 v2 AI 设置；读取失败时返回安全默认值。
-func (s *LibraryStore) AISettings() AISettings {
-	if s == nil || strings.TrimSpace(s.aiConfigPath) == "" {
-		return DefaultAISettings()
-	}
-	settings, err := LoadAISettings(s.aiConfigPath)
-	if err != nil {
-		return DefaultAISettings()
-	}
-	return settings
-}
-
-// AISettingsLoadError 返回读取 ai-config.json 时的原始错误（供设置窗展示损坏/版本警告）。
-func (s *LibraryStore) AISettingsLoadError() error {
-	if s == nil || strings.TrimSpace(s.aiConfigPath) == "" {
-		return nil
-	}
-	_, err := LoadAISettings(s.aiConfigPath)
-	return err
-}
-
-// TestAIProvider 用指定提供方与模型测试连通性。
-func (s *LibraryStore) TestAIProvider(ctx context.Context, provider AIProvider, model string) (string, error) {
-	return s.TestAIConnection(ctx, AIConfig{
-		Enabled:    true,
-		BaseURL:    provider.BaseURL,
-		Model:      model,
-		APIKey:     provider.APIKey,
-		TimeoutSec: provider.TimeoutSec,
-	})
+	return NormalizeAIConfig(cfg), provider.ID, nil
 }

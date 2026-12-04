@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"assetry/internal/core/ai"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -342,7 +343,7 @@ func TestAISummaryFailureKeepsOriginalTitle(t *testing.T) {
 
 	store := newTestLibraryStore(t)
 	store.SetAIConfigPath(filepath.Join(t.TempDir(), "assetry", "ai-config.json"))
-	if err := store.UpdateAIConfig(AIConfig{
+	if err := store.UpdateAIConfig(ai.AIConfig{
 		Enabled: true, BaseURL: server.URL + "/v1", Model: "test-model", APIKey: testAIAPIKey, TimeoutSec: 5,
 	}); err != nil {
 		t.Fatalf("保存 AI 测试配置失败: %v", err)
@@ -587,12 +588,12 @@ func TestAISummaryProviderSwitchUsesBoundProvider(t *testing.T) {
 	second := newAIChatTestServer(t, "第二个提供方标题")
 	store := newTestLibraryStore(t)
 	store.SetAIConfigPath(filepath.Join(t.TempDir(), "ai-config.json"))
-	settings := DefaultAISettings()
-	settings.Providers = []AIProvider{
+	settings := ai.DefaultAISettings()
+	settings.Providers = []ai.AIProvider{
 		{ID: "p_first", Name: "第一", BaseURL: first.config().BaseURL, APIKey: "first-key", TimeoutSec: 5},
 		{ID: "p_second", Name: "第二", BaseURL: second.config().BaseURL, APIKey: "second-key", TimeoutSec: 5},
 	}
-	settings.Features[AIFeatureTitleSummary] = AIFeatureBinding{Enabled: true, ProviderID: "p_first", Model: "first-model"}
+	settings.Features[ai.AIFeatureTitleSummary] = ai.AIFeatureBinding{Enabled: true, ProviderID: "p_first", Model: "first-model"}
 	if err := store.UpdateAISettings(settings); err != nil {
 		t.Fatal(err)
 	}
@@ -614,7 +615,7 @@ func TestAISummaryProviderSwitchUsesBoundProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.UpdateTitle(item.ID, "切提供方前手改锁定")
-	settings.Features[AIFeatureTitleSummary] = AIFeatureBinding{Enabled: true, ProviderID: "p_second", Model: "second-model"}
+	settings.Features[ai.AIFeatureTitleSummary] = ai.AIFeatureBinding{Enabled: true, ProviderID: "p_second", Model: "second-model"}
 	if err := store.UpdateAISettings(settings); err != nil {
 		t.Fatal(err)
 	}

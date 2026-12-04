@@ -619,9 +619,9 @@ func (s *LibraryStore) insertExternalClipNoteContext(ctx context.Context, in mod
 		if idx := strings.IndexAny(body, "\r\n"); idx >= 0 {
 			firstLine = strings.TrimSpace(body[:idx])
 		}
-		title = truncateRunes(filenameSafeText(firstLine), 28)
+		title = model.TruncateRunes(filenameSafeText(firstLine), 28)
 	}
-	title = truncateRunes(title, 120)
+	title = model.TruncateRunes(title, 120)
 
 	now := s.nowFn()
 	item := model.AssetItem{

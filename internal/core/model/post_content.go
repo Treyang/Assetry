@@ -542,3 +542,12 @@ func GeneratedXPostTitle(item ExternalSyncItem, altText string) string {
 	}
 	return SummarizeXPostTitle(content, "", kind, hasVideo, 0)
 }
+
+// TruncateRunes 按 Unicode 码点上限截断字符串，超出部分补省略号。
+func TruncateRunes(s string, maxRunes int) string {
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:maxRunes]) + "…"
+}

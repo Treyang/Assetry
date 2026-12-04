@@ -1,4 +1,4 @@
-package core
+package ai
 
 import (
 	"assetry/internal/core/model"

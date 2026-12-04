@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"assetry/internal/core"
+	"assetry/internal/core/ai"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo/ui"
 )
@@ -19,28 +19,28 @@ type stub012FullAIClient struct {
 	title       string
 	summary     string
 	ruleOut     string
-	lastSummary core.AIConfig
+	lastSummary ai.AIConfig
 }
 
-func (s *stub012FullAIClient) SummarizeTitle(_ context.Context, cfg core.AIConfig, _ core.AISummaryInput) (string, error) {
+func (s *stub012FullAIClient) SummarizeTitle(_ context.Context, cfg ai.AIConfig, _ ai.AISummaryInput) (string, error) {
 	s.lastSummary = cfg
 	return s.title, nil
 }
 
-func (s *stub012FullAIClient) SummarizeTitleAndSummary(_ context.Context, cfg core.AIConfig, _ core.AISummaryInput) (core.AISummaryOutput, error) {
+func (s *stub012FullAIClient) SummarizeTitleAndSummary(_ context.Context, cfg ai.AIConfig, _ ai.AISummaryInput) (ai.AISummaryOutput, error) {
 	s.lastSummary = cfg
-	return core.AISummaryOutput{Title: s.title, Summary: s.summary}, nil
+	return ai.AISummaryOutput{Title: s.title, Summary: s.summary}, nil
 }
 
-func (s *stub012FullAIClient) TestConnection(_ context.Context, _ core.AIConfig) (string, error) {
+func (s *stub012FullAIClient) TestConnection(_ context.Context, _ ai.AIConfig) (string, error) {
 	return "连接正常", nil
 }
 
-func (s *stub012FullAIClient) ListModels(_ context.Context, _ core.AIConfig) ([]string, error) {
+func (s *stub012FullAIClient) ListModels(_ context.Context, _ ai.AIConfig) ([]string, error) {
 	return append([]string(nil), s.models...), nil
 }
 
-func (s *stub012FullAIClient) CompleteChat(_ context.Context, _ core.AIConfig, _, _ string, _ int) (string, error) {
+func (s *stub012FullAIClient) CompleteChat(_ context.Context, _ ai.AIConfig, _, _ string, _ int) (string, error) {
 	return s.ruleOut, nil
 }
 
@@ -56,24 +56,24 @@ func Test012FeedAndInspectorRenderAISummaryRuleOutputsAndActions(t *testing.T) {
 		ruleOut: "核心要点：1) 单库双索引；2) 零外部依赖；3) 写库前做 CAS 校验。",
 	}
 	ctrl.store.SetAIClient(stub)
-	if err := ctrl.store.UpdateAISettings(core.AISettings{
-		Version: core.AISettingsVersion,
-		Providers: []core.AIProvider{{
+	if err := ctrl.store.UpdateAISettings(ai.AISettings{
+		Version: ai.AISettingsVersion,
+		Providers: []ai.AIProvider{{
 			ID:         "p_local",
 			Name:       "LocalTest",
-			Kind:       core.AIProviderKindOpenAICompat,
+			Kind:       ai.AIProviderKindOpenAICompat,
 			BaseURL:    "http://127.0.0.1:11434/v1",
 			TimeoutSec: 15,
-			EnabledModels: []core.AIEnabledModel{{
+			EnabledModels: []ai.AIEnabledModel{{
 				ID:              "qwen2.5:14b",
 				ContextWindow:   64000,
 				MaxOutputTokens: 2048,
 			}},
 		}},
-		Features: map[string]core.AIFeatureBinding{
-			core.AIFeatureTitleSummary: {Enabled: true, ProviderID: "p_local", Model: "qwen2.5:14b"},
+		Features: map[string]ai.AIFeatureBinding{
+			ai.AIFeatureTitleSummary: {Enabled: true, ProviderID: "p_local", Model: "qwen2.5:14b"},
 		},
-		Rules: []core.AIFeatureRule{core.DefaultDistillRule()},
+		Rules: []ai.AIFeatureRule{ai.DefaultDistillRule()},
 	}); err != nil {
 		t.Fatalf("写入 AI 设置失败: %v", err)
 	}
@@ -105,11 +105,11 @@ func Test012FeedAndInspectorRenderAISummaryRuleOutputsAndActions(t *testing.T) {
 	}
 
 	// 写回一条自定义规则产出到 external_meta.ai_outputs
-	rule := core.DefaultDistillRule()
+	rule := ai.DefaultDistillRule()
 	rule.ProviderID = "p_local"
 	rule.Model = "qwen2.5:14b"
-	rule.Output.Target = core.AIRuleOutputTargetMeta
-	tJob, err := ctrl.store.PrepareAIRuleTrial(core.AIRuleTrialInput{Rule: rule, ItemID: item.ID})
+	rule.Output.Target = ai.AIRuleOutputTargetMeta
+	tJob, err := ctrl.store.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: rule, ItemID: item.ID})
 	if err != nil {
 		t.Fatalf("PrepareAIRuleTrial 失败: %v", err)
 	}
@@ -269,21 +269,21 @@ func Test012ModelPoolMultiSelectPerModelParamsAndDownstreamPicker(t *testing.T) 
 	tester.Frame()
 
 	// 开启标题与概要开关并保存
-	ts := ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary]
+	ts := ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary]
 	ts.Enabled = true
-	ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary] = ts
+	ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary] = ts
 	ctrl.saveSettingsModels()
 
 	// 验证落盘后 ResolveFeature 自动带上 128K / 4096 / high 单模型参数
-	reloaded, err := core.LoadAISettings(aiPath)
+	reloaded, err := ai.LoadAISettings(aiPath)
 	if err != nil {
 		t.Fatalf("重新加载保存后的 AI 设置失败: %v", err)
 	}
-	cfg, err := reloaded.ResolveFeature(core.AIFeatureTitleSummary)
+	cfg, err := reloaded.ResolveFeature(ai.AIFeatureTitleSummary)
 	if err != nil {
 		t.Fatalf("解析标题与概要配置失败: %v", err)
 	}
-	if cfg.Model != "deepseek-reasoner" || cfg.ContextWindow != 128000 || cfg.MaxOutputTokens != 4096 || cfg.ReasoningEffort != core.AIReasoningHigh {
+	if cfg.Model != "deepseek-reasoner" || cfg.ContextWindow != 128000 || cfg.MaxOutputTokens != 4096 || cfg.ReasoningEffort != ai.AIReasoningHigh {
 		t.Fatalf("单模型参数未正确落盘并注入: cfg=%+v", cfg)
 	}
 }

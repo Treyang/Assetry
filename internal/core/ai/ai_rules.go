@@ -1,4 +1,4 @@
-package core
+package ai
 
 import (
 	"assetry/internal/core/model"
@@ -38,7 +38,7 @@ func ValidateAIRule(rule AIFeatureRule) error {
 	return nil
 }
 
-func normalizeAIRule(rule *AIFeatureRule) {
+func NormalizeAIRule(rule *AIFeatureRule) {
 	rule.Name = strings.TrimSpace(rule.Name)
 	rule.ProviderID = strings.TrimSpace(rule.ProviderID)
 	rule.Model = strings.TrimSpace(rule.Model)

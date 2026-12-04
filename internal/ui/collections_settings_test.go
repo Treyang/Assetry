@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/ai"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -570,7 +571,7 @@ func TestSettingsViewSectionsMaskingSaveTestAndBackfill(t *testing.T) {
 	ctrl.settingsModelDraft.Providers[0].APIKey = rawSecretKey
 	ctrl.settingsModelDraft.Providers[0].TimeoutSec = 15
 	ctrl.settingsProviderTimeoutTxt = "15"
-	ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary] = core.AIFeatureBinding{
+	ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary] = ai.AIFeatureBinding{
 		Enabled:    true,
 		ProviderID: ctrl.settingsModelDraft.Providers[0].ID,
 		Model:      "test-model",
@@ -594,11 +595,11 @@ func TestSettingsViewSectionsMaskingSaveTestAndBackfill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取 ai-config.json 失败: %v", err)
 	}
-	var savedV2 core.AISettings
+	var savedV2 ai.AISettings
 	if err := json.Unmarshal(rawSaved, &savedV2); err != nil {
 		t.Fatalf("解析 v2 ai-config.json 失败: %v", err)
 	}
-	if savedV2.Version != core.AISettingsVersion || len(savedV2.Providers) != 1 || savedV2.Providers[0].APIKey != rawSecretKey {
+	if savedV2.Version != ai.AISettingsVersion || len(savedV2.Providers) != 1 || savedV2.Providers[0].APIKey != rawSecretKey {
 		t.Fatalf("保存的 v2 AI 配置不符合预期: %+v", savedV2)
 	}
 
@@ -612,8 +613,8 @@ func TestSettingsViewSectionsMaskingSaveTestAndBackfill(t *testing.T) {
 		}
 	}
 	assertNoPlainKeyInUI("保存后默认掩码态")
-	if _, ok := tester.Find(core.MaskAPIKey(rawSecretKey)); !ok {
-		t.Fatalf("默认掩码态应展示 %q", core.MaskAPIKey(rawSecretKey))
+	if _, ok := tester.Find(ai.MaskAPIKey(rawSecretKey)); !ok {
+		t.Fatalf("默认掩码态应展示 %q", ai.MaskAPIKey(rawSecretKey))
 	}
 
 	// 点「显示明文」→ 出现明文，再点「隐藏」→ 再次彻底消失
@@ -649,7 +650,7 @@ func TestSettingsViewSectionsMaskingSaveTestAndBackfill(t *testing.T) {
 	// Day 0 骨架中 StartAISummaryBackfill 仍从 AIConfig() 读取 v1 字段；若此时 AIConfig().Enabled 为 false，
 	// 仅在测试里同步启用 v1 读路径以便完整验证批量补生成与停止交互（后端合流后将直接走 v2）。
 	if !ctrl.store.AIConfig().Enabled {
-		if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+		if err := ctrl.store.UpdateAIConfig(ai.AIConfig{
 			Enabled:    true,
 			BaseURL:    aiSrv.URL + "/v1",
 			Model:      "test-model",
@@ -735,14 +736,14 @@ func TestSettingsViewSectionsMaskingSaveTestAndBackfill(t *testing.T) {
 }
 
 type uiTestAIClient struct {
-	summarizeFn func(ctx context.Context, cfg core.AIConfig, input core.AISummaryInput) (string, error)
+	summarizeFn func(ctx context.Context, cfg ai.AIConfig, input ai.AISummaryInput) (string, error)
 }
 
-func (c *uiTestAIClient) SummarizeTitle(ctx context.Context, cfg core.AIConfig, input core.AISummaryInput) (string, error) {
+func (c *uiTestAIClient) SummarizeTitle(ctx context.Context, cfg ai.AIConfig, input ai.AISummaryInput) (string, error) {
 	return c.summarizeFn(ctx, cfg, input)
 }
 
-func (c *uiTestAIClient) TestConnection(ctx context.Context, cfg core.AIConfig) (string, error) {
+func (c *uiTestAIClient) TestConnection(ctx context.Context, cfg ai.AIConfig) (string, error) {
 	return "ok", nil
 }
 
@@ -753,7 +754,7 @@ func (c *uiTestAIClient) TestConnection(ctx context.Context, cfg core.AIConfig) 
 func TestAppControllerPumpAISummaryConcurrencyAndGenerationGuard(t *testing.T) {
 	ctrl, _ := newUITestController(t)
 	ctrl.store.SetAIConfigPath(filepath.Join(t.TempDir(), "ai-config.json"))
-	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+	if err := ctrl.store.UpdateAIConfig(ai.AIConfig{
 		Enabled:    true,
 		BaseURL:    "http://127.0.0.1:11434/v1",
 		Model:      "qwen2.5:7b",
@@ -789,7 +790,7 @@ func TestAppControllerPumpAISummaryConcurrencyAndGenerationGuard(t *testing.T) {
 	var releaseOnce sync.Once
 
 	ctrl.store.SetAIClient(&uiTestAIClient{
-		summarizeFn: func(ctx context.Context, cfg core.AIConfig, input core.AISummaryInput) (string, error) {
+		summarizeFn: func(ctx context.Context, cfg ai.AIConfig, input ai.AISummaryInput) (string, error) {
 			cur := active.Add(1)
 			for {
 				prev := maxActive.Load()
@@ -865,7 +866,7 @@ func TestAppControllerPumpAISummaryConcurrencyAndGenerationGuard(t *testing.T) {
 	// 切库代际防护：在途任务返回前递增 aiSummaryGeneration，过期结果不写回
 	blockStale := make(chan struct{})
 	ctrl.store.SetAIClient(&uiTestAIClient{
-		summarizeFn: func(ctx context.Context, cfg core.AIConfig, input core.AISummaryInput) (string, error) {
+		summarizeFn: func(ctx context.Context, cfg ai.AIConfig, input ai.AISummaryInput) (string, error) {
 			<-blockStale
 			return "过期代号的污染标题", nil
 		},
@@ -971,9 +972,9 @@ func TestPumpAISummaryStopsOnUnrecoverableCompleteError(t *testing.T) {
 		releaseCh:   releaseCh,
 	}
 	ctrl.aiSummaryQueueOverride = stub
-	ctrl.settingsModelDraft = core.AISettings{
-		Version: core.AISettingsVersion,
-		Providers: []core.AIProvider{
+	ctrl.settingsModelDraft = ai.AISettings{
+		Version: ai.AISettingsVersion,
+		Providers: []ai.AIProvider{
 			{ID: "p_mask", Name: "Mask", APIKey: "sk-must-be-masked-123456"},
 		},
 	}
@@ -1029,7 +1030,7 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 	aiConfigPath := filepath.Join(t.TempDir(), "assetry", "ai-config.json")
 	ctrl.store.SetAIConfigPath(aiConfigPath)
 
-	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+	if err := ctrl.store.UpdateAIConfig(ai.AIConfig{
 		Enabled:    false,
 		BaseURL:    "http://127.0.0.1:11434/v1",
 		Model:      "model-v1",
@@ -1043,13 +1044,13 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 	// 1. 首次打开模型设置分区加载 model-v1，且处于干净态
 	ctrl.openSettingsWindow(SettingsSectionModels)
 	tester.Frame()
-	if ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v1" || ctrl.settingsModelDirty {
+	if ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model != "model-v1" || ctrl.settingsModelDirty {
 		t.Fatalf("首次打开设置窗应加载 model-v1 且 dirty=false: model=%q dirty=%v",
-			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsModelDirty)
+			ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model, ctrl.settingsModelDirty)
 	}
 
 	// 外部更新配置为 model-v2，重新打开设置窗应自动同步
-	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+	if err := ctrl.store.UpdateAIConfig(ai.AIConfig{
 		Enabled:    false,
 		BaseURL:    "http://127.0.0.1:11434/v1",
 		Model:      "model-v2",
@@ -1059,9 +1060,9 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 	}
 	ctrl.openSettingsWindow(SettingsSectionModels)
 	tester.Frame()
-	if ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v2" || ctrl.settingsProviderTimeoutTxt != "30" || ctrl.settingsModelDirty {
+	if ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model != "model-v2" || ctrl.settingsProviderTimeoutTxt != "30" || ctrl.settingsModelDirty {
 		t.Fatalf("干净态重新打开设置窗应自动同步最新配置: model=%q timeout=%q dirty=%v",
-			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsProviderTimeoutTxt, ctrl.settingsModelDirty)
+			ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model, ctrl.settingsProviderTimeoutTxt, ctrl.settingsModelDirty)
 	}
 
 	// 切到其他分区期间外部更新为 model-v3，切回模型设置应自动同步
@@ -1069,7 +1070,7 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 		t.Fatalf("切到「通用」失败: %v", err)
 	}
 	tester.Frame()
-	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+	if err := ctrl.store.UpdateAIConfig(ai.AIConfig{
 		Enabled:    false,
 		BaseURL:    "http://127.0.0.1:11434/v1",
 		Model:      "model-v3",
@@ -1081,9 +1082,9 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 		t.Fatalf("切回「模型设置」失败: %v", err)
 	}
 	tester.Frame()
-	if ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v3" || ctrl.settingsProviderTimeoutTxt != "25" || ctrl.settingsModelDirty {
+	if ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model != "model-v3" || ctrl.settingsProviderTimeoutTxt != "25" || ctrl.settingsModelDirty {
 		t.Fatalf("干净态切回模型设置分区应自动同步最新配置: model=%q timeout=%q dirty=%v",
-			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsProviderTimeoutTxt, ctrl.settingsModelDirty)
+			ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model, ctrl.settingsProviderTimeoutTxt, ctrl.settingsModelDirty)
 	}
 
 	// 2. 正在编辑 Key 时（未改动文字）不静默覆盖也不退出编辑态
@@ -1098,7 +1099,7 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 		t.Fatalf("切到「通用」失败: %v", err)
 	}
 	tester.Frame()
-	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+	if err := ctrl.store.UpdateAIConfig(ai.AIConfig{
 		Enabled:    false,
 		BaseURL:    "http://127.0.0.1:11434/v1",
 		Model:      "model-v4",
@@ -1110,17 +1111,17 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 		t.Fatalf("切回「模型设置」失败: %v", err)
 	}
 	tester.Frame()
-	if ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v3" || !ctrl.settingsAIEditingKey {
+	if ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model != "model-v3" || !ctrl.settingsAIEditingKey {
 		t.Fatalf("正在编辑 Key 时不应静默覆盖草稿或关闭编辑态: model=%q editingKey=%v",
-			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsAIEditingKey)
+			ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model, ctrl.settingsAIEditingKey)
 	}
 	if err := tester.Click("重新加载已保存配置"); err != nil {
 		t.Fatalf("点击「重新加载已保存配置」失败: %v", err)
 	}
 	tester.Frame()
-	if ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v4" || ctrl.settingsAIEditingKey || ctrl.settingsModelDirty {
+	if ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model != "model-v4" || ctrl.settingsAIEditingKey || ctrl.settingsModelDirty {
 		t.Fatalf("重新加载后应同步 model-v4 并退出编辑态: model=%q editingKey=%v dirty=%v",
-			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsAIEditingKey, ctrl.settingsModelDirty)
+			ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model, ctrl.settingsAIEditingKey, ctrl.settingsModelDirty)
 	}
 
 	// 3. 真实在 Model 输入框键入修改 -> 置脏 -> 外部改配置 -> 保留草稿并展示温和提示 + 重新加载按钮
@@ -1134,12 +1135,12 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 	tester.Frame()
 	tester.Type("-draft")
 	tester.Frame()
-	if !ctrl.settingsModelDirty || ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v4-draft" {
+	if !ctrl.settingsModelDirty || ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model != "model-v4-draft" {
 		t.Fatalf("真实修改 Model 输入框应置 settingsModelDirty=true: model=%q dirty=%v",
-			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsModelDirty)
+			ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model, ctrl.settingsModelDirty)
 	}
 
-	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+	if err := ctrl.store.UpdateAIConfig(ai.AIConfig{
 		Enabled:    false,
 		BaseURL:    "http://127.0.0.1:11434/v1",
 		Model:      "model-v5-external",
@@ -1158,9 +1159,9 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 	// 滚回顶部查看外部变更提示条
 	tester.Scroll(480, 320, 0, -500)
 	tester.Frame()
-	if ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v4-draft" || !ctrl.settingsModelDirty {
+	if ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model != "model-v4-draft" || !ctrl.settingsModelDirty {
 		t.Fatalf("脏草稿绝不能被外部变更静默覆盖: model=%q dirty=%v",
-			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsModelDirty)
+			ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model, ctrl.settingsModelDirty)
 	}
 	if _, ok := tester.Find("检测到已保存的 AI 配置在外部发生变更，当前保留你的未保存编辑。"); !ok {
 		t.Fatal("脏草稿态遇到外部配置变更时，页面顶部应展示温和提示文案")
@@ -1173,9 +1174,9 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 		t.Fatalf("点击「重新加载已保存配置」失败: %v", err)
 	}
 	tester.Frame()
-	if ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model != "model-v5-external" || ctrl.settingsProviderTimeoutTxt != "40" || ctrl.settingsModelDirty {
+	if ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model != "model-v5-external" || ctrl.settingsProviderTimeoutTxt != "40" || ctrl.settingsModelDirty {
 		t.Fatalf("重新加载后应同步最新已保存配置并清脏: model=%q timeout=%q dirty=%v",
-			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Model, ctrl.settingsProviderTimeoutTxt, ctrl.settingsModelDirty)
+			ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Model, ctrl.settingsProviderTimeoutTxt, ctrl.settingsModelDirty)
 	}
 	if _, ok := tester.Find("重新加载已保存配置"); ok {
 		t.Fatal("重新加载同步完成后不应继续展示外部变更提示条")
@@ -1216,9 +1217,9 @@ func TestSettingsAIDraftDirtyAndExternalConfigSync(t *testing.T) {
 		t.Fatalf("点击标题总结启用开关失败: %v", err)
 	}
 	tester.Frame()
-	if !ctrl.settingsModelDirty || !ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Enabled {
+	if !ctrl.settingsModelDirty || !ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Enabled {
 		t.Fatalf("点击启用开关后应置脏并开启: enabled=%v dirty=%v",
-			ctrl.settingsModelDraft.Features[core.AIFeatureTitleSummary].Enabled, ctrl.settingsModelDirty)
+			ctrl.settingsModelDraft.Features[ai.AIFeatureTitleSummary].Enabled, ctrl.settingsModelDirty)
 	}
 	tester.Scroll(480, 320, 0, -360)
 	tester.Frame()
@@ -1314,7 +1315,7 @@ func TestSettingsAPIKeyEditPasswordModeAccessibilityZeroLeak(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取 ai-config.json 失败: %v", err)
 	}
-	var saved core.AISettings
+	var saved ai.AISettings
 	if err := json.Unmarshal(rawBytes, &saved); err != nil {
 		t.Fatalf("解析 v2 ai-config.json 失败: %v", err)
 	}
@@ -1327,8 +1328,8 @@ func TestSettingsAPIKeyEditPasswordModeAccessibilityZeroLeak(t *testing.T) {
 
 	// 保存后回到掩码展示态：无障碍树绝不泄密且展示掩码
 	assertZeroLeak("保存后默认掩码态")
-	if _, ok := tester.Find(core.MaskAPIKey(typedSecret)); !ok {
-		t.Fatalf("保存后应展示掩码 %q", core.MaskAPIKey(typedSecret))
+	if _, ok := tester.Find(ai.MaskAPIKey(typedSecret)); !ok {
+		t.Fatalf("保存后应展示掩码 %q", ai.MaskAPIKey(typedSecret))
 	}
 
 	// 5. 已有 Key 时再次点「修改」进入 Password 态：同样必须 Password=true 且无障碍零泄密
@@ -1864,7 +1865,7 @@ func TestFeedViewGroupDragTransferAndCmdZUndoCycle(t *testing.T) {
 func TestEmptyFilterClearsSelectionAndBackfillFailedTotal(t *testing.T) {
 	ctrl, _ := newUITestController(t)
 	ctrl.store.SetAIConfigPath(filepath.Join(t.TempDir(), "assetry", "ai-config.json"))
-	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+	if err := ctrl.store.UpdateAIConfig(ai.AIConfig{
 		Enabled:    false,
 		BaseURL:    "http://127.0.0.1:11434/v1",
 		Model:      "test-model",
@@ -1928,7 +1929,7 @@ func TestEmptyFilterClearsSelectionAndBackfillFailedTotal(t *testing.T) {
 	}
 
 	// 切换到「设置 -> AI 标题摘要」，启用 AI 并跑一次 1 成功 + 1 失败的补生成并核对完成文案
-	if err := ctrl.store.UpdateAIConfig(core.AIConfig{
+	if err := ctrl.store.UpdateAIConfig(ai.AIConfig{
 		Enabled:    true,
 		BaseURL:    "http://127.0.0.1:11434/v1",
 		Model:      "test-model",
@@ -1937,7 +1938,7 @@ func TestEmptyFilterClearsSelectionAndBackfillFailedTotal(t *testing.T) {
 		t.Fatalf("启用 AI 测试配置失败: %v", err)
 	}
 	ctrl.store.SetAIClient(&uiTestAIClient{
-		summarizeFn: func(ctx context.Context, cfg core.AIConfig, input core.AISummaryInput) (string, error) {
+		summarizeFn: func(ctx context.Context, cfg ai.AIConfig, input ai.AISummaryInput) (string, error) {
 			if strings.Contains(input.Text, "触发失败") {
 				return "", fmt.Errorf("上游测试报错")
 			}
