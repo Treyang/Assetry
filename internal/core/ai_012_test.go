@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"assetry/internal/core/appconfig"
 )
 
 // Test012SummarizeTitleAndSummaryAndModelParams 覆盖：
@@ -101,7 +103,7 @@ func Test012EnabledModelsPoolCompatAndResolution(t *testing.T) {
   },
   "rules": []
 }`
-	if err := WriteConfigFileAtomic(path, []byte(rawLegacyV2)); err != nil {
+	if err := appconfig.WriteConfigFileAtomic(path, []byte(rawLegacyV2)); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := LoadAISettings(path)

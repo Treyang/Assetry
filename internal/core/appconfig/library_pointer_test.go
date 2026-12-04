@@ -1,4 +1,4 @@
-package core
+package appconfig
 
 import (
 	"encoding/json"

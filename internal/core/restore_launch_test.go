@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"assetry/internal/core/appconfig"
 )
 
 // newPreparedLibrary 创建一个已初始化的空资产库目录（含 .assetry 与 files）。
@@ -31,7 +33,7 @@ func newPointerStore(t *testing.T) (*LibraryStore, string) {
 // writePointer 用正式落盘函数写一条指针，避免测试自己造格式。
 func writePointer(t *testing.T, path, root string) {
 	t.Helper()
-	if err := SaveLibraryPointer(path, root, time.UnixMilli(1764700000000)); err != nil {
+	if err := appconfig.SaveLibraryPointer(path, root, time.UnixMilli(1764700000000)); err != nil {
 		t.Fatalf("写入测试指针失败: %v", err)
 	}
 }
@@ -68,7 +70,7 @@ func TestRestoreLastLibraryMountedAndRemembers(t *testing.T) {
 	}
 
 	// 挂载成功会回写指针：路径仍是同一个库，文件可继续被下次启动读取。
-	loaded, ok, err := LoadLibraryPointer(pointer)
+	loaded, ok, err := appconfig.LoadLibraryPointer(pointer)
 	if err != nil || !ok || loaded != filepath.Clean(root) {
 		t.Fatalf("挂载成功后指针未正确回写: root=%q ok=%v err=%v", loaded, ok, err)
 	}
@@ -233,7 +235,7 @@ func TestMountLocationRemembersPointer(t *testing.T) {
 	if !store.SelectDirectory(root, false) {
 		t.Fatalf("挂载新库失败: %s", store.OnboardingErrorMessage)
 	}
-	loaded, ok, err := LoadLibraryPointer(pointer)
+	loaded, ok, err := appconfig.LoadLibraryPointer(pointer)
 	if err != nil || !ok {
 		t.Fatalf("挂载后未写入指针: ok=%v err=%v", ok, err)
 	}
@@ -280,12 +282,12 @@ func TestOpenInReadOnlyProtectionRemembersPointer(t *testing.T) {
 	if !store.IsLibraryReadOnly {
 		t.Fatal("应标记只读保护")
 	}
-	loaded, ok, err := LoadLibraryPointer(secondPointer)
+	loaded, ok, err := appconfig.LoadLibraryPointer(secondPointer)
 	if err != nil || !ok || loaded != filepath.Clean(root) {
 		t.Fatalf("只读打开后未记住当前库: root=%q ok=%v err=%v", loaded, ok, err)
 	}
 	// 旧指针保持不变（本次只更新当前注入的指针文件）
-	if old, ok, err := LoadLibraryPointer(firstPointer); err != nil || !ok || old != filepath.Clean(root) {
+	if old, ok, err := appconfig.LoadLibraryPointer(firstPointer); err != nil || !ok || old != filepath.Clean(root) {
 		t.Fatalf("旧指针不应被意外破坏: root=%q ok=%v err=%v", old, ok, err)
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"assetry/internal/core/appconfig"
 )
 
 type aiConfigFileKind int
@@ -28,7 +30,7 @@ type aiConfigFileState struct {
 
 // inspectAIConfigFile 只识别文件版本与完整性，不做任何磁盘改写。
 func inspectAIConfigFile(path string) (aiConfigFileState, error) {
-	data, exists, err := ReadConfigFile(path)
+	data, exists, err := appconfig.ReadConfigFile(path)
 	if err != nil {
 		return aiConfigFileState{}, fmt.Errorf("读取 AI 配置失败: %w", err)
 	}
@@ -245,13 +247,13 @@ func SaveAISettings(path string, settings AISettings) error {
 	}
 	dir := filepath.Dir(path)
 	if state.exists && state.kind == aiConfigFileV1 {
-		if err := BackupConfigFile(path, filepath.Join(dir, "ai-config.v1.bak.json"), false); err != nil {
+		if err := appconfig.BackupConfigFile(path, filepath.Join(dir, "ai-config.v1.bak.json"), false); err != nil {
 			return fmt.Errorf("备份旧版 AI 配置失败，已中止保存: %w", err)
 		}
 	}
 	if state.exists && state.kind == aiConfigFileCorrupt {
 		name := fmt.Sprintf("ai-config.corrupt-%s.json", time.Now().Format("20060102-150405.000000000"))
-		if err := BackupConfigFile(path, filepath.Join(dir, name), false); err != nil {
+		if err := appconfig.BackupConfigFile(path, filepath.Join(dir, name), false); err != nil {
 			return fmt.Errorf("备份损坏的 AI 配置失败，已中止保存: %w", err)
 		}
 	}
@@ -259,7 +261,7 @@ func SaveAISettings(path string, settings AISettings) error {
 	if err != nil {
 		return fmt.Errorf("序列化 AI 设置失败: %w", err)
 	}
-	return WriteConfigFileAtomic(path, data)
+	return appconfig.WriteConfigFileAtomic(path, data)
 }
 
 func validateAISettings(settings AISettings) error {

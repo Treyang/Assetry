@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"assetry/internal/core/appconfig"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -258,7 +259,7 @@ func (s *LibraryStore) rememberCurrentLibrary() {
 	if s == nil || s.libraryPointerPath == "" || s.CurrentLocation == nil {
 		return
 	}
-	if err := SaveLibraryPointer(s.libraryPointerPath, s.CurrentLocation.RootPath, s.nowFn()); err != nil {
+	if err := appconfig.SaveLibraryPointer(s.libraryPointerPath, s.CurrentLocation.RootPath, s.nowFn()); err != nil {
 		s.notifyMain(NoticeError, fmt.Sprintf("记录上次资产库失败：%v（下次启动将回到引导窗）", err))
 	}
 }
@@ -271,7 +272,7 @@ func (s *LibraryStore) RestoreLastLibrary() LaunchRestoreOutcome {
 	if s.libraryPointerPath == "" {
 		return RestoreNone
 	}
-	root, ok, err := LoadLibraryPointer(s.libraryPointerPath)
+	root, ok, err := appconfig.LoadLibraryPointer(s.libraryPointerPath)
 	if err != nil {
 		// 指针文件损坏不阻断启动：回引导窗并提示重新选择，原文件保留供排查。
 		s.OnboardingErrorMessage = fmt.Sprintf("读取上次资产库记录失败：%v（可重新选择文件夹）", err)

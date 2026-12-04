@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"assetry/internal/core"
+	"assetry/internal/core/appconfig"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -245,7 +245,7 @@ func normalizePreferences(p UIPreferences) UIPreferences {
 //   - JSON 损坏：保留原文件绝不改写，返回默认值与明确错误；
 //   - 缺失字段自动以默认偏好补全。
 func LoadPreferences(path string) (UIPreferences, error) {
-	data, exists, err := core.ReadConfigFile(path)
+	data, exists, err := appconfig.ReadConfigFile(path)
 	if err != nil {
 		return DefaultPreferences(), err
 	}
@@ -268,7 +268,7 @@ func SavePreferences(path string, prefs UIPreferences) error {
 	if err != nil {
 		return fmt.Errorf("序列化界面偏好失败: %w", err)
 	}
-	return core.WriteConfigFileAtomic(path, data)
+	return appconfig.WriteConfigFileAtomic(path, data)
 }
 
 func isValidAvatarTone(key string) bool {
@@ -437,7 +437,7 @@ func (a *AppController) writePreferencesSnapshot(snapshot UIPreferences, gen uin
 		if _, err := os.Stat(backupPath); err == nil {
 			backupPath = filepath.Join(filepath.Dir(path), fmt.Sprintf("preferences.corrupt-%s-%d.json", ts, time.Now().UnixNano()%1000000))
 		}
-		if err := core.BackupConfigFile(path, backupPath, true); err != nil {
+		if err := appconfig.BackupConfigFile(path, backupPath, true); err != nil {
 			return fmt.Errorf("备份损坏的偏好文件失败: %w", err)
 		}
 	}

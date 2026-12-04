@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/appconfig"
 )
 
 // newLaunchTestController 创建只含 store/view 的控制器，不依赖真实窗口。
@@ -28,7 +29,7 @@ func newLaunchTestController(t *testing.T, pointerPath string) *AppController {
 // writeLaunchPointer 用正式落盘函数写入上次库指针。
 func writeLaunchPointer(t *testing.T, path, root string) {
 	t.Helper()
-	if err := core.SaveLibraryPointer(path, root, time.UnixMilli(1764700000000)); err != nil {
+	if err := appconfig.SaveLibraryPointer(path, root, time.UnixMilli(1764700000000)); err != nil {
 		t.Fatalf("写入测试指针失败: %v", err)
 	}
 }

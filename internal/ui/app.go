@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"assetry/internal/core"
+	"assetry/internal/core/appconfig"
 	"assetry/internal/core/bridge"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
@@ -310,7 +311,7 @@ func Run(opts LaunchOptions) error {
 		_ = applyAppearance(ctrl.prefs.Appearance)
 	}
 	// 上次资产库指针只落用户配置目录；取不到时关闭持久化，绝不阻断启动。
-	if pointerPath, err := core.DefaultLibraryPointerPath(); err == nil {
+	if pointerPath, err := appconfig.DefaultLibraryPointerPath(); err == nil {
 		ctrl.store.SetLibraryPointerPath(pointerPath)
 	} else {
 		log.Printf("assetry/library: 资产库指针路径不可用，启动恢复已关闭: %v", err)
