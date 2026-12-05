@@ -287,6 +287,24 @@ func (a *AppController) renderSettingsLibraryCard(c *ui.Context) {
 				legacyBtn.Children(func() {
 					ui.Text(c, "导入旧版资产库…").FontSize(fs(12)).Bold().TextColor(ColorInk).NoWrap()
 				})
+
+				expMdBtn := ui.Box(c.Key("settings-hub-export-md")).Padding(7, 14).Radius(8).
+					Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer)
+				if expMdBtn.Clicked() {
+					a.exportCollectionsMarkdownAsync()
+				}
+				expMdBtn.Children(func() {
+					ui.Text(c, "导出收藏夹 Markdown…").FontSize(fs(12)).TextColor(ColorInk).NoWrap()
+				})
+
+				expJsonBtn := ui.Box(c.Key("settings-hub-export-json")).Padding(7, 14).Radius(8).
+					Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer)
+				if expJsonBtn.Clicked() {
+					a.exportLibraryMetadataJSONAsync()
+				}
+				expJsonBtn.Children(func() {
+					ui.Text(c, "导出元数据 JSON…").FontSize(fs(12)).TextColor(ColorInk).NoWrap()
+				})
 			} else {
 				switchBtn := ui.Box(c.Key("settings-lib-switch")).Padding(7, 14).Radius(8).
 					Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer)

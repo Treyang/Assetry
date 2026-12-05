@@ -146,9 +146,16 @@ func (a *AppController) beginFileIngest(paths []string, fromNotch bool) (*ingest
 	if a.store == nil {
 		return nil, nil, errors.New("资产库尚未初始化")
 	}
-	if !fromNotch && a.store.IsHubMode() && a.view != nil && a.view.SidebarFilter.Kind == model.FilterByMount && a.view.SidebarFilter.MountUID != "" {
-		if m, ok := a.store.MountByUID(a.view.SidebarFilter.MountUID); ok && m.State == model.MountStateOnline && m.Capability.CanWrite() {
-			return a.store.BeginMountFileIngest(m.UID, paths, fromNotch)
+	if a.store.IsHubMode() {
+		if fromNotch {
+			a.ensurePrefs()
+			if m, ok := a.store.ResolveWritableDropMount(a.prefs.Notch.DefaultDropMountUID); ok {
+				return a.store.BeginMountFileIngest(m.UID, paths, fromNotch)
+			}
+		} else if a.view != nil && a.view.SidebarFilter.Kind == model.FilterByMount && a.view.SidebarFilter.MountUID != "" {
+			if m, ok := a.store.MountByUID(a.view.SidebarFilter.MountUID); ok && m.State == model.MountStateOnline && m.Capability.CanWrite() {
+				return a.store.BeginMountFileIngest(m.UID, paths, fromNotch)
+			}
 		}
 	}
 	return a.store.BeginFileIngest(paths, fromNotch)
@@ -161,9 +168,16 @@ func (a *AppController) beginImageBytesIngest(data []byte, ext string, fromNotch
 	if a.store == nil {
 		return nil, nil, errors.New("资产库尚未初始化")
 	}
-	if !fromNotch && a.store.IsHubMode() && a.view != nil && a.view.SidebarFilter.Kind == model.FilterByMount && a.view.SidebarFilter.MountUID != "" {
-		if m, ok := a.store.MountByUID(a.view.SidebarFilter.MountUID); ok && m.State == model.MountStateOnline && m.Capability.CanWrite() {
-			return a.store.BeginMountImageBytesIngest(m.UID, data, ext, fromNotch)
+	if a.store.IsHubMode() {
+		if fromNotch {
+			a.ensurePrefs()
+			if m, ok := a.store.ResolveWritableDropMount(a.prefs.Notch.DefaultDropMountUID); ok {
+				return a.store.BeginMountImageBytesIngest(m.UID, data, ext, fromNotch)
+			}
+		} else if a.view != nil && a.view.SidebarFilter.Kind == model.FilterByMount && a.view.SidebarFilter.MountUID != "" {
+			if m, ok := a.store.MountByUID(a.view.SidebarFilter.MountUID); ok && m.State == model.MountStateOnline && m.Capability.CanWrite() {
+				return a.store.BeginMountImageBytesIngest(m.UID, data, ext, fromNotch)
+			}
 		}
 	}
 	return a.store.BeginImageBytesIngest(data, ext, fromNotch)
@@ -662,6 +676,7 @@ func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 			return
 		}
 		a.markQuitting()
+		a.stopWorkbenchFileWatch()
 		a.cancelAllActiveAndStoreIngest()
 		a.flushPreferences()
 		a.stopBridgeServer()
@@ -699,6 +714,7 @@ func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 		return
 	}
 	a.markQuitting()
+	a.stopWorkbenchFileWatch()
 	a.cancelAllActiveAndStoreIngest()
 	a.flushPreferences()
 	a.stopBridgeServer()

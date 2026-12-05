@@ -68,13 +68,14 @@ type AppearancePrefs struct {
 
 // NotchPrefs 保存顶部刘海快捷栏的显隐、悬停与模块开关偏好。
 type NotchPrefs struct {
-	Enabled          bool   `json:"enabled"`
-	HoverExpand      bool   `json:"hover_expand"`
-	HoverDelayMs     int    `json:"hover_delay_ms"`
-	ShowRecentShelf  bool   `json:"show_recent_shelf"`
-	ShowQuickText    bool   `json:"show_quick_text"`
-	ShowOrganizeHint bool   `json:"show_organize_hint"`
-	Style            string `json:"style"`
+	Enabled             bool   `json:"enabled"`
+	HoverExpand         bool   `json:"hover_expand"`
+	HoverDelayMs        int    `json:"hover_delay_ms"`
+	ShowRecentShelf     bool   `json:"show_recent_shelf"`
+	ShowQuickText       bool   `json:"show_quick_text"`
+	ShowOrganizeHint    bool   `json:"show_organize_hint"`
+	Style               string `json:"style"`
+	DefaultDropMountUID string `json:"default_drop_mount_uid,omitempty"`
 }
 
 // avatarTonePreset 定义本地账户圆形头像的可选配色。

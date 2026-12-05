@@ -109,6 +109,13 @@ func (a *AppController) renderFeedCard(c *ui.Context, group model.ItemGroup) {
 						ui.Text(c, "· "+publishedAt).FontSize(fs(10.5)).TextColor(ColorTextLight).NoWrap().Shrink(0)
 					}
 					ui.Box(c).Grow(1).MinWidth(0)
+					if a.store != nil && a.store.IsHubMode() && cover.UID != "" {
+						if savedUIDs, _ := a.store.SavedAssetUIDsForSource(cover.UID); len(savedUIDs) > 0 {
+							ui.Box(c).Padding(2, 6).Radius(8).Background(ColorOnline.Alpha(0.16)).Shrink(0).Children(func() {
+								ui.Text(c, "已转存").FontSize(fs(9.5)).Bold().TextColor(ColorOnline).NoWrap()
+							})
+						}
+					}
 					if group.HasVideo {
 						ui.Box(c).Padding(2, 6).Radius(8).Background(ColorSoft).Shrink(0).Children(func() {
 							ui.Text(c, "视频").FontSize(fs(9.5)).Bold().TextColor(ColorTextSecondary).NoWrap()

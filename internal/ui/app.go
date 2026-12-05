@@ -16,10 +16,12 @@ import (
 	"assetry/internal/core/appconfig"
 	"assetry/internal/core/bridge"
 	"assetry/internal/core/ingest"
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 const (
@@ -313,6 +315,40 @@ type AppController struct {
 	mountScanPendingByUID map[string]bool
 	lastFocusScanAt       time.Time
 	isKindGroupMenuOpen   bool
+
+	// 014 M4：文件夹工作台原生编辑器、单文件 WatchFiles 与新建/重命名状态
+	editorItemID          string
+	editorState           *editor.State
+	editorBaseline        libfs.TextFileSnapshot
+	editorReadOnly        bool
+	editorExternalChanged bool
+	editorConflictActive  bool
+	editorStatusText      string
+	editorWatchGen        uint64
+	editorWatchCancel     func()
+	editorWatchDispatch   func(func())
+	inspRenameItemID      string
+	inspRenameDraft       string
+	isNewMdModalOpen      bool
+	newMdMountUID         string
+	newMdSourceItemID     string
+	newMdTitleDraft       string
+	newMdErrText          string
+	isNewSubdirModalOpen  bool
+	newSubdirMountUID     string
+	newSubdirNameDraft    string
+	newSubdirErrText      string
+
+	// 014 M5：独立收藏夹快记弹窗与「转存为资产」选择弹窗
+	isCollNoteModalOpen bool
+	collNoteTitleDraft  string
+	collNoteBodyDraft   string
+	collNoteURLDraft    string
+	collNoteTagsDraft   string
+	collNoteErrText     string
+	saveToAssetItemID   string
+	saveToAssetMountUID string
+	saveToAssetErrText  string
 }
 
 // Run 启动基于 Go (mygo) 原生 GPU 渲染的 assetry 桌面应用。
@@ -591,6 +627,11 @@ func (a *AppController) openOnboardingWindow() {
 }
 
 func (a *AppController) onLibraryBound() {
+	a.stopWorkbenchFileWatch()
+	a.editorItemID = ""
+	a.editorState = nil
+	a.editorConflictActive = false
+	a.editorExternalChanged = false
 	a.mountScanGen++
 	clear(a.mountScanActiveByUID)
 	clear(a.mountScanPendingByUID)

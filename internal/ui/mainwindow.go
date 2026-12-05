@@ -45,9 +45,11 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 				if a.store.IsLibraryDisconnected {
 					a.renderLibraryOfflineBanner(c)
 				}
-				// 014：待导入旧版资产库非阻塞横幅 & 单挂载离线横幅
+				// 014：待导入旧版资产库非阻塞横幅、单挂载离线横幅、工作台工具条与收藏夹操作条
 				a.renderLegacyImportBanner(c)
 				a.renderActiveMountOfflineBanner(c)
+				a.renderMountWorkbenchBar(c)
+				a.renderCollectionActionBar(c)
 
 				// 画布主体
 				ui.Box(c).Grow(1).MinWidth(0).FillWidth().Background(ColorWhite).Children(func() {
@@ -55,6 +57,8 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 						a.renderMainWindowDatabaseCorruptFallback(c)
 					} else if a.store.IsLibraryDisconnected {
 						a.renderDisconnectedFallback(c)
+					} else if a.shouldRenderDocumentWorkbench() {
+						a.renderDocumentWorkbenchView(c)
 					} else if a.view.ShouldRenderFeed(a.store) {
 						a.renderFeedView(c)
 					} else {
@@ -117,6 +121,35 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 			})
 		}
 
+		// 014 M4：非文档工作台视图下以覆层呈现原生文本编辑器
+		if a.editorItemID != "" && !a.shouldRenderDocumentWorkbench() {
+			ui.Overlay(c, func() {
+				a.renderWorkbenchEditorPane(c, true)
+			})
+		}
+
+		// 014 M4/M5：新建笔记、建子目录、收藏夹快记、转存为资产弹窗
+		if a.isNewMdModalOpen {
+			ui.Overlay(c, func() {
+				a.renderNewMarkdownModal(c)
+			})
+		}
+		if a.isNewSubdirModalOpen {
+			ui.Overlay(c, func() {
+				a.renderNewSubdirModal(c)
+			})
+		}
+		if a.isCollNoteModalOpen {
+			ui.Overlay(c, func() {
+				a.renderCollectionNoteModal(c)
+			})
+		}
+		if a.saveToAssetItemID != "" {
+			ui.Overlay(c, func() {
+				a.renderSaveToAssetModal(c)
+			})
+		}
+
 		// 014 M3：搜索栏 6 大类型下拉菜单
 		if a.isKindGroupMenuOpen {
 			ui.Overlay(c, func() {
@@ -139,6 +172,16 @@ func (a *AppController) handleMainWindowShortcuts(c *ui.Context) {
 			a.view.QuickLookItemID = ""
 		} else if a.isKindGroupMenuOpen {
 			a.isKindGroupMenuOpen = false
+		} else if a.saveToAssetItemID != "" {
+			a.saveToAssetItemID = ""
+		} else if a.isCollNoteModalOpen {
+			a.isCollNoteModalOpen = false
+		} else if a.isNewMdModalOpen {
+			a.isNewMdModalOpen = false
+		} else if a.isNewSubdirModalOpen {
+			a.isNewSubdirModalOpen = false
+		} else if a.editorItemID != "" && !a.shouldRenderDocumentWorkbench() {
+			a.closeWorkbenchEditor()
 		} else if a.legacyImportPreview != nil {
 			a.legacyImportPreview = nil
 			a.legacyImportErrText = ""
@@ -488,8 +531,12 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			a.pasteClipboardIntoLibrary(false)
 		})
 		a.renderToolbarIconBtn(c, "tb-note", "记", false, btnSize, "记笔记或链接", func() {
-			a.quickNoteModalDraft = ""
-			a.isQuickNoteModalOpen = true
+			if a.store != nil && a.store.IsHubMode() {
+				a.openCollectionNoteModal()
+			} else {
+				a.quickNoteModalDraft = ""
+				a.isQuickNoteModalOpen = true
+			}
 		})
 		a.renderToolbarIconBtn(c, "tb-import", "+", false, btnSize, "导入文件", func() {
 			a.importFilesAsync(false)
@@ -1293,8 +1340,10 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							}
 						})
 
-						// 014：原地标为资产/原始资料一键切换 + 双向血缘跳转
+						// 014：原地标为资产/原始资料一键切换 + 双向血缘跳转 + 工作台操作 + 收藏转存为资产
 						a.renderInspectorTierAndRelationsCard(c, *group)
+						a.renderInspectorWorkbenchActions(c, *group)
+						a.renderInspectorSaveToAssetCard(c, *group)
 
 						// 收藏夹条目或已有 AI 概要/状态的条目，在标题下方直接突出展示 AI 概要与规则产出；
 						// 普通本地素材尚未生成过概要时放在「图中文字」下方，保持小窗口首屏紧凑。

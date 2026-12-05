@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -200,7 +201,57 @@ func (a *AppController) renderSettingsNotchSection(c *ui.Context) {
 		})
 	})
 
-	// 卡片 3：刘海样式选择（预留扩展结构，规划样式明确标注「即将推出」）
+	// 卡片 3：刘海默认拖入落点（014 M5：默认内置收件箱，可切换至任一在线可写文件夹）
+	if a.store != nil && a.store.IsHubMode() {
+		ui.Column(c.Key("settings-notch-drop-target")).FillWidth().Padding(15).Gap(10).Radius(12).
+			Background(ColorPaper).Border(1, ColorLine).Children(func() {
+			ui.Text(c, "拖入文件默认落点").FontSize(fs(13.5)).Bold().TextColor(ColorInk)
+			ui.Text(c, "向顶部刘海拖入文件或粘贴图片时保存到的目标文件夹（粘贴纯文本与链接固定落入收藏夹）。").
+				FontSize(fs(11.5)).Wrap().TextColor(ColorTextMuted)
+			ui.Row(c).FillWidth().Gap(8).Wrap().Children(func() {
+				// 选项 0：内置收件箱（默认）
+				inboxSelected := strings.TrimSpace(np.DefaultDropMountUID) == ""
+				inboxBg, inboxBdr, inboxFg := ColorSurface, ColorLine, ColorTextSecondary
+				if inboxSelected {
+					inboxBg, inboxBdr, inboxFg = ColorAccentSoft, ColorAccent, ColorAccent
+				}
+				inboxBtn := ui.Box(c.Key("notch-drop-inbox")).Padding(6, 12).Radius(8).
+					Background(inboxBg).Border(1, inboxBdr).Cursor(ui.CursorPointer)
+				if inboxBtn.Clicked() {
+					np.DefaultDropMountUID = ""
+					a.schedulePreferencesSave()
+					a.invalidateAll()
+				}
+				inboxBtn.Children(func() {
+					ui.Text(c, "收件箱（默认）").FontSize(fs(11.5)).Bold().TextColor(inboxFg).NoWrap()
+				})
+
+				for _, m := range a.store.VisibleMounts() {
+					if m.Kind == model.MountKindSystemInbox || m.State != model.MountStateOnline || !m.Capability.CanWrite() {
+						continue
+					}
+					m := m
+					sel := strings.EqualFold(np.DefaultDropMountUID, m.UID)
+					bg, bdr, fg := ColorSurface, ColorLine, ColorTextSecondary
+					if sel {
+						bg, bdr, fg = ColorAccentSoft, ColorAccent, ColorAccent
+					}
+					btn := ui.Box(c.Key("notch-drop-"+m.UID)).Padding(6, 12).Radius(8).
+						Background(bg).Border(1, bdr).Cursor(ui.CursorPointer)
+					if btn.Clicked() {
+						np.DefaultDropMountUID = m.UID
+						a.schedulePreferencesSave()
+						a.invalidateAll()
+					}
+					btn.Children(func() {
+						ui.Text(c, m.DisplayName).FontSize(fs(11.5)).Bold().TextColor(fg).NoWrap()
+					})
+				}
+			})
+		})
+	}
+
+	// 卡片 4：刘海样式选择（预留扩展结构，规划样式明确标注「即将推出」）
 	ui.Column(c.Key("settings-notch-styles")).FillWidth().Padding(15).Gap(10).Radius(12).
 		Background(ColorPaper).Border(1, ColorLine).Children(func() {
 		ui.Text(c, "刘海视觉样式").FontSize(fs(13.5)).Bold().TextColor(ColorInk)
