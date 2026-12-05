@@ -139,7 +139,7 @@ func (a *AppController) renderInspectorSaveToAssetCard(c *ui.Context, group mode
 	if a.store == nil || !a.store.IsHubMode() {
 		return
 	}
-	if !isGroupInCollection(group) {
+	if !isGroupInCollection(a.store, group) {
 		return
 	}
 	cover := group.Cover

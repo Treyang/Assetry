@@ -459,12 +459,12 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 	}
 	compact := canvasW < 420
 
-	padX := float32(16)
-	gap := float32(10)
+	padX := float32(12)
+	gap := float32(7)
 	btnSize := float32(28)
 	titleFont := fs(14)
-	searchPadX := float32(10)
-	searchGap := float32(6)
+	searchPadX := float32(8)
+	searchGap := float32(5)
 	searchFont := fs(12)
 	if compact {
 		padX = 8
@@ -509,7 +509,7 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			a.renderSearchKindGroupTrigger(c)
 			ui.Box(c).Width(2).Shrink(0)
 			ui.TextInput(c.Key("main-search-in"), &a.view.SearchQuery).
-				Placeholder("搜索标题、标签或文字").FontSize(searchFont).Grow(1).MinWidth(0)
+				Placeholder("搜索标题、标签或图中文字").FontSize(searchFont).Grow(1).MinWidth(0)
 			if a.view.SearchQuery != "" {
 				clr := ui.Box(c.Key("main-search-clr")).Padding(2, 4).Shrink(0).Cursor(ui.CursorPointer)
 				if clr.Clicked() {

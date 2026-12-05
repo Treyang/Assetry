@@ -491,23 +491,20 @@ func (v *ViewState) DefaultHomeFilter(store *core.LibraryStore) model.SidebarFil
 }
 
 // isGroupInCollection 判断组卡是否归属于收藏夹：
-// 显式标注 Space='collection' 返回 true；显式标注 Space='mount' 一律返回 false（绝不因带外链 URL 误判正式资产）；
-// 仅历史空 Space 数据回退旧平台识别。
-func isGroupInCollection(g model.ItemGroup) bool {
-	if g.Cover.Space == model.ItemSpaceCollection {
-		return true
+//   - Hub 模式下严格以 Space='collection' 为准，绝不把携带平台 URL 的正式资产（Space='mount'）误判为收藏夹；
+//   - 非 Hub 历史单库模式下回退到 model.IsCollectionGroup，保持既有单库收藏夹计数与筛选语义不变。
+func isGroupInCollection(store *core.LibraryStore, g model.ItemGroup) bool {
+	if store != nil && store.IsHubMode() {
+		return g.Cover.Space == model.ItemSpaceCollection
 	}
-	if g.Cover.Space == model.ItemSpaceMount {
-		return false
-	}
-	return model.IsCollectionGroup(g)
+	return g.Cover.Space == model.ItemSpaceCollection || model.IsCollectionGroup(g)
 }
 
 // MaterialsCount 返回素材库（非收藏夹，即全部挂载文件）按组去重后的卡数。
 func (v *ViewState) MaterialsCount(store *core.LibraryStore) int {
 	n := 0
 	for _, g := range model.GroupItems(v.Items(store)) {
-		if !isGroupInCollection(g) {
+		if !isGroupInCollection(store, g) {
 			n++
 		}
 	}
@@ -518,7 +515,7 @@ func (v *ViewState) MaterialsCount(store *core.LibraryStore) int {
 func (v *ViewState) AssetsCount(store *core.LibraryStore) int {
 	n := 0
 	for _, g := range model.GroupItems(v.Items(store)) {
-		if !isGroupInCollection(g) && g.Cover.AssetTier == model.AssetTierAsset {
+		if !isGroupInCollection(store, g) && g.Cover.AssetTier == model.AssetTierAsset {
 			n++
 		}
 	}
@@ -529,7 +526,7 @@ func (v *ViewState) AssetsCount(store *core.LibraryStore) int {
 func (v *ViewState) SourcesCount(store *core.LibraryStore) int {
 	n := 0
 	for _, g := range model.GroupItems(v.Items(store)) {
-		if !isGroupInCollection(g) && g.Cover.AssetTier == model.AssetTierSource {
+		if !isGroupInCollection(store, g) && g.Cover.AssetTier == model.AssetTierSource {
 			n++
 		}
 	}
@@ -543,7 +540,7 @@ func (v *ViewState) MountItemCount(store *core.LibraryStore, mountUID string) in
 	}
 	n := 0
 	for _, g := range model.GroupItems(v.Items(store)) {
-		if strings.EqualFold(g.Cover.MountUID, mountUID) && !isGroupInCollection(g) {
+		if strings.EqualFold(g.Cover.MountUID, mountUID) && !isGroupInCollection(store, g) {
 			n++
 		}
 	}
@@ -554,7 +551,7 @@ func (v *ViewState) MountItemCount(store *core.LibraryStore, mountUID string) in
 func (v *ViewState) CollectionsCount(store *core.LibraryStore) int {
 	n := 0
 	for _, g := range model.GroupItems(v.Items(store)) {
-		if isGroupInCollection(g) {
+		if isGroupInCollection(store, g) {
 			n++
 		}
 	}
@@ -607,7 +604,7 @@ func (v *ViewState) ShouldRenderFeed(store *core.LibraryStore) bool {
 		return false
 	}
 	for _, g := range groups {
-		if !isGroupInCollection(g) {
+		if !isGroupInCollection(store, g) {
 			return false
 		}
 	}

@@ -189,7 +189,7 @@ func (a *AppController) renderHubTierScopeTabs(c *ui.Context) {
 				bg = ColorSurface
 				fg = ColorInk
 			}
-			btn := ui.Box(c.Key(tab.key)).Padding(4, 9).Radius(6).Background(bg).Cursor(ui.CursorPointer)
+			btn := ui.Box(c.Key(tab.key)).Padding(4, 7).Radius(6).Background(bg).Cursor(ui.CursorPointer)
 			if btn.Clicked() {
 				a.view.SetSidebarFilter(tab.filter)
 				a.view.SyncSelectionAfterReload(a.store)
