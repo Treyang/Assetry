@@ -436,14 +436,15 @@ flowchart LR
 - 原型分类锁定只存 SQLite，不另写 `.assetry/overrides.json`。
 - 蒸馏产物检验状态以 frontmatter 为准：界面 `✓/✕` 只改 `status` 一行，写回前比对 mtime，文件已被外部编辑则提示冲突、不覆盖；统计从扫描 frontmatter 生成的 `derivations` 派生表计算。
 
-### 8.2 多目录挂载（v0.4 单个日记挂载 → v0.5 多挂载）
+### 8.2 多目录挂载与三层空间（014 拍板修订，2026-12-06）
 
-- v0.4 先只读挂载 1 个日记 / 笔记文件夹，作为蒸馏的认知型输入；`mounts` 表按多挂载设计一次到位，v0.5 只放开挂载数量。
-
-- 主库即用户选定的库文件夹，`.assetry/` 与蒸馏产物都留在主库内；库数据仍不写 `~/Library/Application Support`。
-- 外部挂载登记在主库 SQLite 的 `mounts` 表（路径 + 卷标识 + 能力 + 在线状态），条目使用 `storage='linked'`；默认能力 `read_only`：**不向外部挂载目录写任何文件**（含快照），也不删除其中文件（4.3）；用户可对单个挂载显式授权 `managed_trash`（如截图目录），只允许移入系统废纸篓且可撤回，仍不写入新文件。进化切片快照统一放主库 `.assetry/snapshots/`。
-- 挂载离线时只读保留条目，不标记 `missing`、不清表，可重新指定位置。
-- 待 spec 补齐：新迁移（V3 已用于 `uid`；`mounts` 表、`items.mount_id`、`idx_items_rel_path` 加挂载维度）、排除规则、FSEvents 增量对账、TCC 授权提示、挂载列表持久化（启动恢复行为见 8.6）。
+- **去主库心智 + 可见数据目录**：取消「单主库」界面概念与启动前置选库窗。首启静默创建可见数据目录 `~/assetry/`（刻意避开 `~/Documents` 防 iCloud 同步损坏 SQLite，拒绝落入 `~/Library/Mobile Documents`，设置页可迁移），内含 `.assetry/hub.sqlite`（全局唯一索引，含每日 7 份备份与迁移不可轮转副本）、内置 `收件箱/` 与 `收藏夹/media/`；「库数据不写入系统应用目录」红线原样保留。所有用户文件夹均为平级挂载点，外部文件夹内**绝不写入 `.assetry/`、标记文件或 sidecar**。
+- **双层解耦模型（资产 vs 原始资料）**：
+  - 文件夹级：在 `mounts` 表登记真实根路径、卷/dev/inode、工作台模板（`gallery / journal / docs`）、默认归属（`default_tier: asset / source / mixed`）与能力（`capability: read_write / managed_trash / read_only`）。**资产、原始资料、混合文件夹一律默认 `read_write`**（按需可切 `read_only` 保护），后台任务（OCR/缩略图/AI）对用户目录绝对零写入；删除一律走系统废纸篓 + 撤回，永不硬删。
+  - 条目级：`items` 新增 `mount_id`、`space ('mount' | 'collection')`、`asset_tier ('asset' | 'source')`、`tier_locked`；单条文件可原地一键切换「资产 ↔ 原始资料」（零复制、置 `tier_locked=1`，重扫或改文件夹默认归属均不覆盖）；跨条目双向血缘由 `item_relations(from_uid, to_uid, kind)` 记录（支持 1 对多，供原始资料→提炼资产与收藏→转存资产复用）。
+  - 收藏夹独立：`items.space='collection'`，承接浏览器剪藏、X 书签、刘海文本/URL 与记事本快记，不算正式资产、不污染主页资产页。
+- **离线与兼容**：挂载不可达时仅该挂载置 `offline`，条目只读保留、不标缺失不清表，可「重新指定位置」（校验 `dev/inode` 或抽样 `sha256`）；「移除文件夹」仅软标记，原磁盘文件零改动。已有老 V3 资产库采用主页非阻塞横幅 → 只读 ≤5 样本预演 → 只读导入为「旧资产库」挂载，旧库磁盘零写入可回滚，并通过 `mounts.legacy_library_uid` 兼容旧 `assetry://` URI。
+- 具体实施规格与 SQLite V4 DDL 见 `docs/specs/014-multi-mount-direct-home.md`。
 
 ### 8.3 MCP 进程边界与权限分级（v0.3 / v0.3.1）
 
@@ -462,8 +463,8 @@ flowchart LR
 - 内置模型与外置 Agent 的产物都先写 `.assetry/staging/`，经确定性校验（schema、来源 `uid` 存在且对提交方可见、目的地可写、仅 Markdown、大小与文件名、去重）后落盘；内部产物直接为 `auto`，外部产物进审批箱，批准后为 `curated`。`read_only` 挂载不能作为目的地。
 - 产物标记 `role: derived`，默认不再被蒸馏；`derivations` 血缘表由扫描 frontmatter 生成、可重建。具体字段在 v0.4 spec 中拍板。
 
-### 8.6 启动与恢复行为（取代「不自动恢复上次的库」）
+### 8.6 启动与恢复行为（014 修订：直进主页）
 
-- 完全退出后再启动：直接打开上次的主库并显示主窗口默认视图，不询问。主库路径指针存 `os.UserConfigDir()/assetry/last-library.json`（只存路径指针，库数据仍在主库内）；`RestoreLastLibrary()` 严格区分五态（`RestoreNone / RestoreMounted / RestoreOffline / RestoreNotLibrary / RestoreFailed`）：路径不可达按 4.6「库离线」只读态处理且支持重新检测重连；目录存在但无 `.assetry` 索引时回引导窗报错、绝不自动建库；无记录或显式 `--onboarding` 时进入引导窗。
-- 关闭窗口 / 隐藏到 Dock 但进程未退出：重新激活保持原界面（筛选、搜索词、选中项），不询问。
-- **2026-12-03 已提前落地实现**（`internal/core/library_pointer.go`、`internal/core/store.go`、`internal/ui/launch.go`，见 `docs/specs/007-p0-startup-skin-ext-tests.md`）。
+- **014 新口径（2026-12-06 拍板）**：取消独立启动选库前置引导窗，打开软件即自动打开可见数据目录 `~/assetry/`（或用户迁移后的数据目录）并直接进入三栏主窗口默认「资产」视图；若检测到旧版 `last-library.json` 指向老 V3 资产库，在主窗顶部展示非阻塞导入横幅（只读预演后可导入为挂载）。数据库损坏三选一恢复卡迁入主窗内完成。
+- 关闭窗口 / 隐藏到 Dock 但进程未退出时，重新激活保持原界面（空间、文件夹、筛选、搜索词、选中项），不询问。
+- 历史阶段（007，`last-library.json` 指针恢复）保留用于识别老 V3 资产库以便引导导入。

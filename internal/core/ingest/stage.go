@@ -138,6 +138,42 @@ func (r *IngestRuntime) RemoveInflight(relPath string) {
 	r.mu.Unlock()
 }
 
+// MountInflightKey 返回按挂载 ID 隔离的在途落位键，避免双挂载同名文件互相误判跳过。
+func MountInflightKey(mountID int64, relPath string) string {
+	return fmt.Sprintf("m:%d:%s", mountID, filepath.ToSlash(strings.TrimSpace(relPath)))
+}
+
+// RegisterMountInflight 登记指定挂载下的在途落位相对路径。
+func (r *IngestRuntime) RegisterMountInflight(mountID int64, relPath string) {
+	if r == nil || mountID <= 0 || strings.TrimSpace(relPath) == "" {
+		return
+	}
+	r.mu.Lock()
+	r.inflight[MountInflightKey(mountID, relPath)] = struct{}{}
+	r.mu.Unlock()
+}
+
+// RemoveMountInflight 注销指定挂载下的在途落位相对路径。
+func (r *IngestRuntime) RemoveMountInflight(mountID int64, relPath string) {
+	if r == nil || mountID <= 0 || strings.TrimSpace(relPath) == "" {
+		return
+	}
+	r.mu.Lock()
+	delete(r.inflight, MountInflightKey(mountID, relPath))
+	r.mu.Unlock()
+}
+
+// IsMountPathInflight 查询指定挂载下的相对路径是否正处于在途落位中（绝不跨挂载误判）。
+func (r *IngestRuntime) IsMountPathInflight(mountID int64, relPath string) bool {
+	if r == nil || mountID <= 0 || strings.TrimSpace(relPath) == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.inflight[MountInflightKey(mountID, relPath)]
+	return ok
+}
+
 // InflightSnapshot 返回当前在途落位相对路径快照（供对账跳过正在入库的文件）。
 func (r *IngestRuntime) InflightSnapshot() map[string]struct{} {
 	if r == nil {
@@ -433,29 +469,49 @@ func (reader ingestIO) stageManagedFile(src, staged string) (string, string, err
 	return sum, libfs.CopyStrategyCopy, nil
 }
 
-// placeIngestStaged 持库级 placeMu 独占落位到 files/，并在锁内登记在途落位表。
-func placeIngestStaged(ticket *IngestTicket, diskIO ingestIO, stagedPath, rawName string) (string, error) {
+// placeIngestStaged 持库级 placeMu 独占落位，并在锁内按单库或 (mountID, relPath) 登记在途落位表。
+// 返回最终文件名、相对路径与绝对目标路径。
+func placeIngestStaged(ticket *IngestTicket, diskIO ingestIO, stagedPath, rawName string) (name string, relPath string, targetPath string, err error) {
 	if ticket == nil {
-		return "", errors.New("收容票据缺失，无法落位")
+		return "", "", "", errors.New("收容票据缺失，无法落位")
+	}
+	isMountTarget := ticket.MountID > 0 && strings.TrimSpace(ticket.MountRoot) != ""
+	place := func() (string, string, string, error) {
+		if isMountTarget {
+			n, pErr := libfs.PlaceStagedFileIntoDir(ticket.MountRoot, stagedPath, rawName)
+			if pErr != nil {
+				return "", "", "", pErr
+			}
+			return n, n, filepath.Join(ticket.MountRoot, n), nil
+		}
+		n, pErr := libfs.PlaceStagedFile(ticket.Loc, stagedPath, rawName)
+		if pErr != nil {
+			return "", "", "", pErr
+		}
+		return n, IngestRelPathForName(n), filepath.Join(ticket.Loc.FilesDirPath(), n), nil
 	}
 	rt := ticket.Runtime
 	if rt == nil {
-		return libfs.PlaceStagedFile(ticket.Loc, stagedPath, rawName)
+		return place()
 	}
 	rt.placeMu.Lock()
 	defer rt.placeMu.Unlock()
 	if err := diskIO.context().Err(); err != nil {
-		return "", err
+		return "", "", "", err
 	}
-	name, err := libfs.PlaceStagedFile(ticket.Loc, stagedPath, rawName)
+	name, relPath, targetPath, err = place()
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
-	rt.addInflight(name)
-	return name, nil
+	if isMountTarget {
+		rt.RegisterMountInflight(ticket.MountID, relPath)
+	} else {
+		rt.addInflight(name)
+	}
+	return name, relPath, targetPath, nil
 }
 
-// discardPlacedTarget 删除本次落位的库内副本并注销在途落位表（绝不触碰 in_place 用户原文件）。
+// discardPlacedTarget 删除本次落位的库内副本并按票据作用域注销在途落位表（绝不触碰 in_place 用户原文件）。
 func discardPlacedTarget(ticket *IngestTicket, targetPath, relPath string) error {
 	var errs []error
 	if targetPath != "" {
@@ -464,7 +520,11 @@ func discardPlacedTarget(ticket *IngestTicket, targetPath, relPath string) error
 		}
 	}
 	if ticket != nil && ticket.Runtime != nil {
-		ticket.Runtime.RemoveInflight(relPath)
+		if ticket.MountID > 0 {
+			ticket.Runtime.RemoveMountInflight(ticket.MountID, relPath)
+		} else {
+			ticket.Runtime.RemoveInflight(relPath)
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -813,41 +873,58 @@ func (r *ingestRunner) prepareFile() (*PreparedIngest, error) {
 	}
 	kind := model.AssetKindFromFileExt(ext)
 
-	within, withinErr := libfs.RealPathWithinLibrary(loc, absPath)
+	applyTicketMountMeta := func(item *model.AssetItem) {
+		if ticket.MountID > 0 {
+			item.MountID = ticket.MountID
+			item.MountUID = ticket.MountUID
+			if ticket.Space != "" {
+				item.Space = ticket.Space
+			} else {
+				item.Space = model.ItemSpaceMount
+			}
+			item.AssetTier = ticket.DefaultTier
+		}
+	}
+
+	targetLoc := loc
+	if ticket.MountID > 0 && strings.TrimSpace(ticket.MountRoot) != "" {
+		targetLoc = libfs.NewLibraryLocation(ticket.MountRoot)
+	}
+	within, withinErr := libfs.RealPathWithin(targetLoc.RootPath, absPath)
 	if withinErr != nil {
 		return nil, fmt.Errorf("校验文件真实位置失败: %w", withinErr)
 	}
 	if within {
-		// 库内文件：原地索引，不复制、不改动用户原文件，也不登记在途落位。
+		// 目标目录内文件：原地索引，不复制、不改动用户原文件，也不登记在途落位。
 		sum, err := diskIO.hashFile(absPath)
 		if err != nil {
 			return nil, fmt.Errorf("计算原地索引文件 sha256 失败: %w", err)
 		}
 		body := ExtractBodyForKind(kind, absPath, info)
 		item := BuildFileItemForKind(absPath, ext, kind, title, info.Size(), ticket.Now)
-		rec := ItemRecordFor(item, "in_place", libfs.RelPathFromRoot(loc, absPath), title, ext, info, absPath, "", body)
+		applyTicketMountMeta(&item)
+		rec := ItemRecordFor(item, "in_place", libfs.RelPathFromRoot(targetLoc, absPath), title, ext, info, absPath, "", body)
 		rec.Sha256 = sum
 		return &PreparedIngest{Ticket: ticket, Job: job, Record: rec}, nil
 	}
 
-	// 库外文件：先写 .assetry/tmp/（O_EXCL），再独占落位到 files/。
+	// 目录外文件：先写 .assetry/tmp/（O_EXCL），再独占落位到目标目录（单库 files/ 或挂载根）。
 	stagedPath := filepath.Join(loc.TmpDirPath(), fmt.Sprintf("ingest-%d-%d.tmp", ticket.Now.UnixNano(), ingestTempSeq.Add(1)))
 	sum, strategy, err := diskIO.stageManagedFile(absPath, stagedPath)
 	if err != nil {
 		return nil, fmt.Errorf("复制文件入库失败: %w", err)
 	}
 	body := ExtractBodyForKind(kind, absPath, info)
-	name, err := placeIngestStaged(ticket, diskIO, stagedPath, base)
+	_, relPath, targetPath, err := placeIngestStaged(ticket, diskIO, stagedPath, base)
 	if err != nil {
 		return nil, libfs.RemoveResidual(stagedPath, fmt.Errorf("提交入库文件失败: %w", err))
 	}
-	relPath := IngestRelPathForName(name)
-	targetPath := filepath.Join(loc.FilesDirPath(), name)
 	// 落位完成后才收到取消：立刻回收本次副本，绝不留下无主文件
 	if err := r.ctx.Err(); err != nil {
 		return nil, errors.Join(err, discardPlacedTarget(ticket, targetPath, relPath))
 	}
 	item := BuildFileItemForKind(targetPath, ext, kind, title, info.Size(), ticket.Now)
+	applyTicketMountMeta(&item)
 	rec := ItemRecordFor(item, "managed", relPath, title, ext, info, absPath, "", body)
 	rec.Sha256 = sum
 	return &PreparedIngest{
@@ -862,7 +939,7 @@ func (r *ingestRunner) prepareFile() (*PreparedIngest, error) {
 	}, nil
 }
 
-// prepareImageBytes 准备一条图片字节收容：分块写暂存、内存算 sha256、独占落位到 files/。
+// prepareImageBytes 准备一条图片字节收容：分块写暂存、内存算 sha256、独占落位到目标目录。
 func (r *ingestRunner) prepareImageBytes() (*PreparedIngest, error) {
 	job := r.job
 	ticket := job.Ticket
@@ -889,12 +966,10 @@ func (r *ingestRunner) prepareImageBytes() (*PreparedIngest, error) {
 	if err != nil {
 		return nil, err
 	}
-	name, err := placeIngestStaged(ticket, diskIO, tmpPath, rawName)
+	name, relPath, targetPath, err := placeIngestStaged(ticket, diskIO, tmpPath, rawName)
 	if err != nil {
 		return nil, libfs.RemoveResidual(tmpPath, err)
 	}
-	relPath := IngestRelPathForName(name)
-	targetPath := filepath.Join(loc.FilesDirPath(), name)
 	if err := r.ctx.Err(); err != nil {
 		return nil, errors.Join(err, discardPlacedTarget(ticket, targetPath, relPath))
 	}
@@ -905,6 +980,16 @@ func (r *ingestRunner) prepareImageBytes() (*PreparedIngest, error) {
 	}
 	title := strings.TrimSuffix(name, filepath.Ext(name))
 	item := BuildFileItemForKind(targetPath, ext, model.AssetKindImage, title, info.Size(), ticket.Now)
+	if ticket.MountID > 0 {
+		item.MountID = ticket.MountID
+		item.MountUID = ticket.MountUID
+		if ticket.Space != "" {
+			item.Space = ticket.Space
+		} else {
+			item.Space = model.ItemSpaceMount
+		}
+		item.AssetTier = ticket.DefaultTier
+	}
 	rec := ItemRecordFor(item, "managed", relPath, title, ext, info, "", "", "")
 	rec.Sha256 = sum
 	return &PreparedIngest{

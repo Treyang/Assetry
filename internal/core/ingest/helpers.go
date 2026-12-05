@@ -435,12 +435,10 @@ func prepareExternalImageBytes(ctx context.Context, ticket *IngestTicket, spec e
 	if err != nil {
 		return nil, fmt.Errorf("写入暂存图片失败: %w", err)
 	}
-	name, err := placeIngestStaged(ticket, diskIO, tmpPath, spec.RawName)
+	name, relPath, targetPath, err := placeIngestStaged(ticket, diskIO, tmpPath, spec.RawName)
 	if err != nil {
 		return nil, libfs.RemoveResidual(tmpPath, fmt.Errorf("提交入库图片失败: %w", err))
 	}
-	relPath := IngestRelPathForName(name)
-	targetPath := filepath.Join(loc.FilesDirPath(), name)
 	if err := diskIO.context().Err(); err != nil {
 		return nil, errors.Join(err, discardPlacedTarget(ticket, targetPath, relPath))
 	}

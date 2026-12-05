@@ -99,14 +99,21 @@ func (s *LibraryStore) CommitIngest(ctx context.Context, p *ingest.PreparedInges
 	}
 	defer cancel()
 
-	ds := &dbStore{db: s.db}
+	if p.Ticket != nil && p.Ticket.MountID > 0 {
+		m, ok := s.MountByID(p.Ticket.MountID)
+		if !ok || m.State != model.MountStateOnline || !m.Capability.CanWrite() || !strings.EqualFold(m.UID, p.Ticket.MountUID) || m.RootPath != p.Ticket.MountRoot {
+			return reject(fmt.Errorf("目标挂载文件夹状态已变化或不可写，已放弃提交"))
+		}
+	}
+
+	ds := s.newDBStore()
 	// 本地收容条目不携带外部媒体序号：保持「未指定序号 = -1」的统一语义
 	if p.Record.Item.ExternalSource == "" {
 		p.Record.Item.MediaIndex = -1
 	}
 	saved, err := ds.insertItem(commitCtx, p.Record)
 	if err != nil {
-		if p.Record.Storage == "in_place" && schema.IsSQLiteUniqueConstraint(err, "items.rel_path") {
+		if p.Record.Storage == "in_place" && schema.IsSQLiteRelPathUniqueConstraint(err) {
 			// 原地文件已在库中：保留用户磁盘原文件零改动，如实返回「已入库」
 			p.Job.RejectCommit()
 			p.Job.Finish()
@@ -124,7 +131,11 @@ func (s *LibraryStore) CommitIngest(ctx context.Context, p *ingest.PreparedInges
 // finishPreparedCommit 在提交成功后统一注销在途落位并刷新内存视图与队列。
 func (s *LibraryStore) finishPreparedCommit(p *ingest.PreparedIngest, saved model.AssetItem) {
 	if p.Placed && p.RelativePath != "" && p.Ticket != nil && p.Ticket.Runtime != nil {
-		p.Ticket.Runtime.RemoveInflight(p.RelativePath)
+		if p.Ticket.MountID > 0 {
+			p.Ticket.Runtime.RemoveMountInflight(p.Ticket.MountID, p.RelativePath)
+		} else {
+			p.Ticket.Runtime.RemoveInflight(p.RelativePath)
+		}
 	}
 	// 文件已转为正式条目：清掉落位字段，避免误调 Discard 时删掉刚提交的文件
 	p.Placed = false

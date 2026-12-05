@@ -17,6 +17,11 @@ const BackupKeepCount = 7
 // 若存在非空 -wal，先在 tmp 同时准备好主库与 WAL，并先提交 -wal 再提交 .db（提交标记）；
 // 任一步失败均回滚清理，绝不留下缺 WAL 的残缺当日备份阻断后续重试。
 func BackupDatabaseOnOpen(loc LibraryLocation, now time.Time) (bool, string, error) {
+	return BackupDatabaseFileOnOpen(loc, loc.DatabasePath(), now)
+}
+
+// BackupDatabaseFileOnOpen 对指定 SQLite 文件（如 assetry.sqlite 或 hub.sqlite）执行每日首开双阶段原子备份。
+func BackupDatabaseFileOnOpen(loc LibraryLocation, dbPath string, now time.Time) (bool, string, error) {
 	date := now.Format("20060102")
 	backupDir := loc.BackupsDirPath()
 	backupPath := filepath.Join(backupDir, date+".db")
@@ -29,7 +34,6 @@ func BackupDatabaseOnOpen(loc LibraryLocation, now time.Time) (bool, string, err
 		return false, backupPath, fmt.Errorf("检查当日备份失败: %w", err)
 	}
 
-	dbPath := loc.DatabasePath()
 	if info, err := os.Stat(dbPath); err != nil {
 		return false, backupPath, fmt.Errorf("主库文件不可读: %w", err)
 	} else if info.IsDir() {

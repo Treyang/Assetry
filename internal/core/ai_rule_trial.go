@@ -75,10 +75,7 @@ func (s *LibraryStore) PrepareAIRuleTrial(in ai.AIRuleTrialInput) (ai.AIRuleTria
 	if err != nil {
 		return ai.AIRuleTrialJob{}, err
 	}
-	root := ""
-	if s.CurrentLocation != nil {
-		root = s.CurrentLocation.RootPath
-	}
+	root, _ := s.MountRootForItem(group.Cover)
 	return ai.AIRuleTrialJob{
 		Rule: in.Rule, ItemID: summary.ItemID, GroupKey: group.Key, MemberIDs: summary.MemberIDs, MetaRaw: raws,
 		ProviderID: providerID, Model: cfg.Model, InScope: ai.MatchAIRule(in.Rule, group, root), Generation: s.aiSummaryGeneration(),

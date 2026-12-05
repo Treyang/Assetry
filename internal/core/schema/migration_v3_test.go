@@ -98,8 +98,8 @@ func TestMigrateV2ToV3BackfillsAllAndCreatesPreV3Backup(t *testing.T) {
 	if err := MigrateDatabase(ctx, db, MigrateOptions{LibraryUID: libUID}); err != nil {
 		t.Fatalf("V2→V3 迁移失败: %v", err)
 	}
-	if got := readUserVersion(t, db); got != 3 {
-		t.Fatalf("迁移后 user_version 应为 3，实际 %d", got)
+	if got := readUserVersion(t, db); got != DatabaseUserVersion {
+		t.Fatalf("迁移后 user_version 应为 %d，实际 %d", DatabaseUserVersion, got)
 	}
 	gotLibUID, err := ReadLibraryUID(ctx, db)
 	if err != nil || gotLibUID != libUID {
@@ -326,8 +326,8 @@ func TestMigrateV3CrashRecoveryIdempotent(t *testing.T) {
 			if err := MigrateDatabase(context.Background(), db, MigrateOptions{LibraryUID: libUID}); err != nil {
 				t.Fatalf("V3 中间态续跑失败: %v", err)
 			}
-			if got := readUserVersion(t, db); got != 3 {
-				t.Fatalf("续跑后版本号应为 3，实际 %d", got)
+			if got := readUserVersion(t, db); got != DatabaseUserVersion {
+				t.Fatalf("续跑后版本号应为 %d，实际 %d", DatabaseUserVersion, got)
 			}
 			rows, err := db.Query(context.Background(), `SELECT id, uid FROM items ORDER BY id`)
 			if err != nil {
@@ -439,8 +439,8 @@ func TestMigrateV3Backfill100kRowsPerformance(t *testing.T) {
 	elapsed := time.Since(startTime)
 	t.Logf("10 万行 V2→V3 回填耗时（含 pre-v3 备份、索引与触发器）: %v", elapsed)
 
-	if got := readUserVersion(t, db); got != 3 {
-		t.Fatalf("迁移后版本号应为 3，实际 %d", got)
+	if got := readUserVersion(t, db); got != DatabaseUserVersion {
+		t.Fatalf("迁移后版本号应为 %d，实际 %d", DatabaseUserVersion, got)
 	}
 	cntRows, err := db.Query(ctx, `SELECT COUNT(*), COUNT(DISTINCT uid) FROM items WHERE uid IS NOT NULL AND length(uid) = 26`)
 	if err != nil {
@@ -610,8 +610,8 @@ func TestMigrateV3CorruptDailyBackupCreatesPreV3Backup(t *testing.T) {
 	if len(preV3) != 1 {
 		t.Fatalf("当日备份损坏时必须生成 1 份真实 pre-v3 备份，实际 %v", preV3)
 	}
-	if got := readUserVersion(t, db); got != 3 {
-		t.Fatalf("迁移后版本号应为 3，实际 %d", got)
+	if got := readUserVersion(t, db); got != DatabaseUserVersion {
+		t.Fatalf("迁移后版本号应为 %d，实际 %d", DatabaseUserVersion, got)
 	}
 }
 

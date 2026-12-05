@@ -39,6 +39,17 @@ func IsSQLiteUniqueConstraint(err error, contains string) bool {
 	return contains != "" && strings.Contains(err.Error(), "UNIQUE constraint failed: "+contains)
 }
 
+// IsSQLiteRelPathUniqueConstraint 判断错误是否是条目路径唯一约束冲突
+// （兼容 V1–V3 单列 items.rel_path 与 V4 表达式索引 idx_items_mount_rel_path）。
+func IsSQLiteRelPathUniqueConstraint(err error) bool {
+	if IsSQLiteUniqueConstraint(err, "items.rel_path") ||
+		IsSQLiteUniqueConstraint(err, "idx_items_mount_rel_path") ||
+		IsSQLiteUniqueConstraint(err, "index 'idx_items_mount_rel_path'") {
+		return true
+	}
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed") && strings.Contains(err.Error(), "idx_items_mount_rel_path")
+}
+
 // NullableString 把空字符串转为 SQL NULL（如 link/note 的 storage 与 rel_path）。
 func NullableString(s string) any {
 	if s == "" {

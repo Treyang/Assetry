@@ -66,10 +66,7 @@ func (s *LibraryStore) thumbItemAbsolutePath(item model.AssetItem) string {
 	if path := strings.TrimSpace(item.LocalFilePath); path != "" {
 		return path
 	}
-	if item.RelativePath == "" || s.CurrentLocation == nil {
-		return ""
-	}
-	return filepath.Join(s.CurrentLocation.RootPath, filepath.FromSlash(item.RelativePath))
+	return s.ItemAbsPath(item)
 }
 
 // thumbStagingPath 返回 Helper 输出用的中转路径：<库>/.assetry/thumbs/<id>.jpg.tmp。
@@ -111,10 +108,17 @@ func (s *LibraryStore) NextThumbJob() (job ThumbJob, ok bool, err error) {
 
 	for scanned := 0; scanned < thumbClaimScanLimit; scanned++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		rows, err := s.db.Query(ctx, `SELECT id FROM items
+		claimSQL := `SELECT id FROM items
 WHERE deleted_at IS NULL AND thumb_status = ?
   AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '') OR kind = ?)
-ORDER BY created_at ASC, id ASC LIMIT 1`,
+ORDER BY created_at ASC, id ASC LIMIT 1`
+		if s.hubMode {
+			claimSQL = `SELECT id FROM items
+WHERE deleted_at IS NULL AND thumb_status = ?
+  AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '' AND mount_id IN (SELECT id FROM mounts WHERE state = 'online')) OR kind = ?)
+ORDER BY created_at ASC, id ASC LIMIT 1`
+		}
+		rows, err := s.db.Query(ctx, claimSQL,
 			string(model.OCRStatusPending), string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink))
 		cancel()
 		if err != nil {
@@ -214,6 +218,12 @@ func (s *LibraryStore) CompleteThumb(job ThumbJob, res ocrhelper.OCRHelperResult
 		s.discardThumbStagingFile(job)
 		s.releaseThumbInflight(job)
 		return nil
+	}
+	// 若生成期间归属挂载变离线，丢弃暂存并放回 pending，不写失败结果
+	if s.isItemMountOffline(item) {
+		s.discardThumbStagingFile(job)
+		s.releaseThumbInflight(job)
+		return s.requeueStaleThumbResult(item)
 	}
 	// 条目版本或文件路径在生成期间变了（编辑、重连、替换文件）：丢弃本次结果并重新排队
 	if !s.thumbJobMatchesItem(job, item) {

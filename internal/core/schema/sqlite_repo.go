@@ -41,7 +41,7 @@ func PreflightExistingSQLiteHeader(dbPath string) error {
 }
 
 // DatabaseUserVersion 当前库结构版本；历史迁移脚本一旦落盘严禁修改。
-const DatabaseUserVersion = 3
+const DatabaseUserVersion = 4
 
 // MigrateOptions 配置库结构迁移所需的外部上下文。
 type MigrateOptions struct {
@@ -114,7 +114,7 @@ var v2MigrationStatements = []sqlite.Statement{
 	{SQL: `CREATE UNIQUE INDEX idx_items_external_ref ON items(external_source, external_id) WHERE external_source IS NOT NULL AND external_id IS NOT NULL AND deleted_at IS NULL`},
 }
 
-// SelfCheck 无头健康自检：真实加载 mygo/plugins/sqlite，在 :memory: 跑通 V1→V2→V3 迁移并执行 quick_check。
+// SelfCheck 无头健康自检：真实加载 mygo/plugins/sqlite，在 :memory: 跑通 V1→V2→V3→V4 迁移并执行 quick_check。
 func SelfCheck() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -156,7 +156,7 @@ func ApplyConnectionPragmas(ctx context.Context, db *sqlite.DB) error {
 }
 
 // MigrateDatabase 按 user_version 执行尚未应用的迁移；版本号用字面量语句写入（PRAGMA 不支持占位符）。
-// 路径：0 → V1 → V2 → V3、1 → V2 → V3、2 → V3、3 → 不动；高于当前程序支持的版本明确报错，绝不静默放行。
+// 路径：0 → V1 → V2 → V3 → V4、1 → V2 → V3 → V4、2 → V3 → V4、3 → V4、4 → 不动；高于当前程序支持的版本明确报错，绝不静默放行。
 func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) error {
 	version, err := readDatabaseUserVersion(ctx, db)
 	if err != nil {
@@ -180,9 +180,9 @@ func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) er
 			return fmt.Errorf("写入 V1 库结构版本失败: %w", err)
 		}
 		version = 1
-	case 1, 2:
+	case 1, 2, 3:
 	default:
-		return fmt.Errorf("不支持的库结构版本: %d（当前程序支持 0、1、2 与 %d）", version, DatabaseUserVersion)
+		return fmt.Errorf("不支持的库结构版本: %d（当前程序支持 0、1、2、3 与 %d）", version, DatabaseUserVersion)
 	}
 
 	if version == 1 {
@@ -212,6 +212,18 @@ func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) er
 			}
 		}
 		if err := migrateToV3(ctx, db, opts); err != nil {
+			return err
+		}
+		version = 3
+	}
+
+	if version == 3 {
+		if startVersion > 0 {
+			if err := ensureDedicatedPreMigrationBackup(ctx, db, time.Now(), "pre-v4"); err != nil {
+				return err
+			}
+		}
+		if err := migrateToV4(ctx, db); err != nil {
 			return err
 		}
 	}
@@ -430,6 +442,111 @@ END`})
 	return nil
 }
 
+// migrateToV4 单事务原子执行 V4 增量迁移（014 多文件夹挂载 + 资产/原始资料双层解耦 + 双向血缘表）：
+// 建 mounts 与 item_relations 表，为 items 追加 mount_id/space/asset_tier/tier_locked 四列，
+// 将旧单列唯一索引 idx_items_rel_path 升维为 (mount_id, rel_path)，最后置 PRAGMA user_version = 4。
+// 若先前中断留下部分对象，按 PRAGMA table_info / sqlite_master 幂等跳过。
+func migrateToV4(ctx context.Context, db *sqlite.DB) error {
+	var stmts []sqlite.Statement
+
+	hasMounts, err := sqliteObjectExists(ctx, db, "table", "mounts")
+	if err != nil {
+		return fmt.Errorf("检查 mounts 表失败: %w", err)
+	}
+	if !hasMounts {
+		stmts = append(stmts, sqlite.Statement{SQL: `CREATE TABLE mounts (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid                TEXT NOT NULL UNIQUE,
+    kind               TEXT NOT NULL CHECK (kind IN ('user','system_inbox','system_collections','legacy_library')),
+    default_tier       TEXT NOT NULL DEFAULT 'asset' CHECK (default_tier IN ('asset','source','mixed')),
+    template           TEXT NOT NULL DEFAULT 'gallery' CHECK (template IN ('gallery','journal','docs')),
+    capability         TEXT NOT NULL DEFAULT 'read_write' CHECK (capability IN ('read_only','managed_trash','read_write')),
+    display_name       TEXT NOT NULL,
+    root_path          TEXT NOT NULL,
+    volume_uuid        TEXT,
+    root_dev           INTEGER,
+    root_inode         INTEGER,
+    legacy_library_uid TEXT,
+    exclude_rules      TEXT,
+    state              TEXT NOT NULL DEFAULT 'online' CHECK (state IN ('online','offline','removed')),
+    sort_order         INTEGER NOT NULL DEFAULT 0,
+    created_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL,
+    last_scan_at       INTEGER
+)`})
+	}
+
+	hasRelations, err := sqliteObjectExists(ctx, db, "table", "item_relations")
+	if err != nil {
+		return fmt.Errorf("检查 item_relations 表失败: %w", err)
+	}
+	if !hasRelations {
+		stmts = append(stmts, sqlite.Statement{SQL: `CREATE TABLE item_relations (
+    from_uid   TEXT NOT NULL,
+    to_uid     TEXT NOT NULL,
+    kind       TEXT NOT NULL CHECK (kind IN ('derived_from','promoted_from','saved_from')),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (from_uid, to_uid, kind)
+)`})
+	}
+
+	columns, err := TableColumns(ctx, db, "items")
+	if err != nil {
+		return fmt.Errorf("读取 items 表结构失败: %w", err)
+	}
+	colAdditions := []struct {
+		name string
+		sql  string
+	}{
+		{"mount_id", `ALTER TABLE items ADD COLUMN mount_id INTEGER REFERENCES mounts(id)`},
+		{"space", `ALTER TABLE items ADD COLUMN space TEXT`},
+		{"asset_tier", `ALTER TABLE items ADD COLUMN asset_tier TEXT CHECK (asset_tier IN ('asset','source'))`},
+		{"tier_locked", `ALTER TABLE items ADD COLUMN tier_locked INTEGER NOT NULL DEFAULT 0`},
+	}
+	for _, col := range colAdditions {
+		if !columns[col.name] {
+			stmts = append(stmts, sqlite.Statement{SQL: col.sql})
+		}
+	}
+
+	hasLegacyRelIdx, err := sqliteObjectExists(ctx, db, "index", "idx_items_rel_path")
+	if err != nil {
+		return fmt.Errorf("检查旧路径唯一索引失败: %w", err)
+	}
+	if hasLegacyRelIdx {
+		stmts = append(stmts, sqlite.Statement{SQL: `DROP INDEX idx_items_rel_path`})
+	}
+
+	indexes := []struct {
+		name string
+		sql  string
+	}{
+		{"idx_mounts_root", `CREATE UNIQUE INDEX idx_mounts_root ON mounts(root_path) WHERE state != 'removed'`},
+		{"idx_mounts_legacy", `CREATE UNIQUE INDEX idx_mounts_legacy ON mounts(legacy_library_uid) WHERE legacy_library_uid IS NOT NULL`},
+		{"idx_item_relations_to", `CREATE INDEX idx_item_relations_to ON item_relations(to_uid)`},
+		{"idx_items_mount_rel_path", `CREATE UNIQUE INDEX idx_items_mount_rel_path ON items(COALESCE(mount_id, 0), rel_path) WHERE rel_path IS NOT NULL AND deleted_at IS NULL`},
+		{"idx_items_mount", `CREATE INDEX idx_items_mount ON items(mount_id)`},
+		{"idx_items_space", `CREATE INDEX idx_items_space ON items(space)`},
+		{"idx_items_tier", `CREATE INDEX idx_items_tier ON items(asset_tier)`},
+		{"idx_items_ext", `CREATE INDEX idx_items_ext ON items(ext)`},
+	}
+	for _, idx := range indexes {
+		exists, idxErr := sqliteObjectExists(ctx, db, "index", idx.name)
+		if idxErr != nil {
+			return fmt.Errorf("检查索引 %s 失败: %w", idx.name, idxErr)
+		}
+		if !exists {
+			stmts = append(stmts, sqlite.Statement{SQL: idx.sql})
+		}
+	}
+
+	stmts = append(stmts, sqlite.Statement{SQL: "PRAGMA user_version = 4"})
+	if _, err := db.Transaction(ctx, stmts); err != nil {
+		return fmt.Errorf("V4 增量迁移失败: %w", err)
+	}
+	return nil
+}
+
 const v3BackfillChunkSize = 250
 
 func appendV3BackfillStatements(stmts []sqlite.Statement, libraryUID string, targets []v3BackfillTarget) ([]sqlite.Statement, int, error) {
@@ -565,6 +682,16 @@ func sqliteObjectExists(ctx context.Context, db *sqlite.DB, kind, name string) (
 // 当日每日备份已成功则直接复用；否则在 .assetry/backups/ 独占生成 <prefix>-<YYYYMMDD-HHMMSS>.db。
 // 该命名既不会被 7 份轮转当成每日备份误删，也不会被 LatestBackup 选中。
 func ensurePreMigrationBackup(ctx context.Context, db *sqlite.DB, now time.Time, prefix string) error {
+	return createPreMigrationBackup(ctx, db, now, prefix, true)
+}
+
+// ensureDedicatedPreMigrationBackup 强制生成一份独立的不可轮转迁移前副本（绝不复用当日日备），
+// 防止当日打开后已有新写入导致日备不能代表迁移前真实状态。
+func ensureDedicatedPreMigrationBackup(ctx context.Context, db *sqlite.DB, now time.Time, prefix string) error {
+	return createPreMigrationBackup(ctx, db, now, prefix, false)
+}
+
+func createPreMigrationBackup(ctx context.Context, db *sqlite.DB, now time.Time, prefix string, allowReuseDaily bool) error {
 	dbPath, err := mainDatabaseFilePath(ctx, db)
 	if err != nil {
 		return fmt.Errorf("读取主库文件位置失败: %w", err)
@@ -574,13 +701,15 @@ func ensurePreMigrationBackup(ctx context.Context, db *sqlite.DB, now time.Time,
 		return nil
 	}
 	backupsDir := filepath.Join(filepath.Dir(dbPath), "backups")
-	dailyPath := filepath.Join(backupsDir, now.Format("20060102")+".db")
-	if info, statErr := os.Stat(dailyPath); statErr == nil {
-		if verifyDailyBackupReusable(dailyPath, info) {
-			return nil
+	if allowReuseDaily {
+		dailyPath := filepath.Join(backupsDir, now.Format("20060102")+".db")
+		if info, statErr := os.Stat(dailyPath); statErr == nil {
+			if verifyDailyBackupReusable(dailyPath, info) {
+				return nil
+			}
+		} else if !os.IsNotExist(statErr) {
+			return fmt.Errorf("检查当日备份失败，已拒绝迁移: %w", statErr)
 		}
-	} else if !os.IsNotExist(statErr) {
-		return fmt.Errorf("检查当日备份失败，已拒绝迁移: %w", statErr)
 	}
 
 	if err := os.MkdirAll(backupsDir, 0o755); err != nil {

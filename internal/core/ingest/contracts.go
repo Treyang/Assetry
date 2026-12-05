@@ -47,6 +47,13 @@ type IngestTicket struct {
 	Now       time.Time
 	FromNotch bool
 
+	// 014 多文件夹挂载目标上下文：MountID > 0 时落位平铺到 MountRoot 并按 (MountID, relPath) 登记在途。
+	MountID     int64
+	MountUID    string
+	MountRoot   string
+	DefaultTier model.AssetTier
+	Space       model.ItemSpace
+
 	// 内部调度与落位协调句柄（阶段 1 只操作这些并发安全对象，不读取 LibraryStore 其它字段）
 	Runtime *IngestRuntime
 	Gate    *IngestGate

@@ -20,13 +20,14 @@ import (
 )
 
 // itemSelectColumns 是 items 行读取的统一列顺序：assetItemFromRow 与 fillItemFilePath 依赖该顺序。
-// 末尾追加的 thumb_status（19）由 assetItemFromRow 读取，external_source（20）用于区分外部来源，
-// uid（21）为 V3 引入的永久资产标识；inode（18）本轮由对账单独查询使用，这里一并带上是为了统一「读整行」的口径。
-const itemSelectColumns = `id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, external_source, uid`
+// 末尾追加的 thumb_status（19）、external_source（20）、uid（21）与 014 V4 四列
+// mount_id（22）、space（23）、asset_tier（24）、tier_locked（25）统一口径。
+const itemSelectColumns = `id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, external_source, uid, mount_id, space, asset_tier, tier_locked`
 
 // dbStore 封装单条 SQLite 连接上的条目/标签/备注/OCR 落库与读取。
 type dbStore struct {
-	db *sqlite.DB
+	db     *sqlite.DB
+	mounts map[int64]model.Mount
 }
 
 // insertItem 在单个事务（BEGIN IMMEDIATE）里原子写入 items、标签、ocr_text 与 items_fts；返回带数字 ID 与 ULID 的落库条目。
@@ -37,14 +38,31 @@ func (d *dbStore) insertItem(ctx context.Context, rec ingest.ItemRecord) (model.
 	} else {
 		uid = identity.NewULID(rec.Item.CreatedAt)
 	}
+	var mountIDArg any
+	if rec.Item.MountID > 0 {
+		mountIDArg = rec.Item.MountID
+	}
+	space := rec.Item.Space
+	if space == "" {
+		space = model.ItemSpaceMount
+	}
+	var tierArg any
+	if rec.Item.AssetTier == model.AssetTierAsset || rec.Item.AssetTier == model.AssetTierSource {
+		tierArg = string(rec.Item.AssetTier)
+	}
+	tierLocked := 0
+	if rec.Item.TierLocked {
+		tierLocked = 1
+	}
 	stmts := []sqlite.Statement{
-		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, uid)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, uid, mount_id, space, asset_tier, tier_locked)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
 			Args: []any{
 				string(rec.Item.Kind), schema.NullableString(rec.Storage), schema.NullableString(rec.RelPath), rec.Name, schema.NullableString(rec.Ext),
 				rec.Size, rec.Mtime, schema.NullableString(rec.Sha256), schema.NullableString(rec.SourcePath), schema.NullableString(rec.URL), schema.NullableString(rec.Body), schema.NullableString(rec.Item.Note),
 				rec.Item.CreatedAt.UnixMilli(), rec.Item.UpdatedAt.UnixMilli(),
 				string(rec.Item.OCR.Kind), schema.NullableString(rec.Item.OCR.Error), rec.Item.OCR.Attempts, uid,
+				mountIDArg, string(space), tierArg, tierLocked,
 			}},
 	}
 
@@ -373,14 +391,14 @@ func (d *dbStore) hardDeleteItem(ctx context.Context, id string) error {
 	return nil
 }
 
-// itemSelectColumnsFor 根据实际 items 表列结构返回与 assetItemFromRow 0..21 列严格对齐的 SELECT 列清单，
-// 兼容未迁移到 V3（或 V1）的只读保护库。
+// itemSelectColumnsFor 根据实际 items 表列结构返回与 assetItemFromRow 0..25 列严格对齐的 SELECT 列清单，
+// 兼容未迁移到 V4/V3/V2 的只读保护库。
 func (d *dbStore) itemSelectColumnsFor(ctx context.Context) (string, error) {
 	cols, err := schema.TableColumns(ctx, d.db, "items")
 	if err != nil {
 		return "", fmt.Errorf("检查 items 列结构失败: %w", err)
 	}
-	if cols["external_source"] && cols["uid"] {
+	if cols["external_source"] && cols["uid"] && cols["mount_id"] && cols["space"] && cols["asset_tier"] && cols["tier_locked"] {
 		return itemSelectColumns, nil
 	}
 	extCol := "'' AS external_source"
@@ -391,7 +409,24 @@ func (d *dbStore) itemSelectColumnsFor(ctx context.Context) (string, error) {
 	if cols["uid"] {
 		uidCol = "uid"
 	}
-	return "id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, " + extCol + ", " + uidCol, nil
+	mountCol := "0 AS mount_id"
+	if cols["mount_id"] {
+		mountCol = "mount_id"
+	}
+	spaceCol := "'mount' AS space"
+	if cols["space"] {
+		spaceCol = "space"
+	}
+	tierCol := "'' AS asset_tier"
+	if cols["asset_tier"] {
+		tierCol = "asset_tier"
+	}
+	lockedCol := "0 AS tier_locked"
+	if cols["tier_locked"] {
+		lockedCol = "tier_locked"
+	}
+	return "id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, " +
+		extCol + ", " + uidCol + ", " + mountCol + ", " + spaceCol + ", " + tierCol + ", " + lockedCol, nil
 }
 
 // loadAllItems 读取全部未软删除条目（含标签与 OCR），按 created_at 降序（新入库在前）。
@@ -406,7 +441,7 @@ FROM items WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`)
 		return nil, fmt.Errorf("读取条目列表失败: %w", err)
 	}
 
-	items := scanItemRows(rows, loc)
+	items := scanItemRows(rows, loc, d.mounts)
 	// 批量读取标签与 OCR 正文
 	if err := d.attachTagsAndOCR(ctx, items, nil); err != nil {
 		return nil, err
@@ -415,11 +450,11 @@ FROM items WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`)
 }
 
 // scanItemRows 把 items 查询结果还原为条目并回填文件路径与展示字段（标签/OCR 由调用方挂载）。
-func scanItemRows(rows sqlite.Rows, loc libfs.LibraryLocation) []model.AssetItem {
+func scanItemRows(rows sqlite.Rows, loc libfs.LibraryLocation, mounts map[int64]model.Mount) []model.AssetItem {
 	items := make([]model.AssetItem, 0, len(rows.Values))
 	for _, row := range rows.Values {
 		item := assetItemFromRow(row)
-		fillItemFilePath(&item, row, loc)
+		fillItemFilePath(&item, row, loc, mounts)
 		items = append(items, item)
 	}
 	return items
@@ -454,9 +489,17 @@ func assetItemFromRow(row []any) model.AssetItem {
 	if kind == model.AssetKindNote && note == "" && body != "" {
 		note = body
 	}
+	space := model.ItemSpace(getStr(23))
+	if space == "" {
+		space = model.ItemSpaceMount
+	}
 	item := model.AssetItem{
 		ID:             dbItemID(getInt(0)),
 		UID:            getStr(21),
+		MountID:        getInt(22),
+		Space:          space,
+		AssetTier:      model.AssetTier(getStr(24)),
+		TierLocked:     getInt(25) != 0,
 		Kind:           kind,
 		Title:          getStr(4),
 		Note:           note,
@@ -488,8 +531,8 @@ func assetItemFromRow(row []any) model.AssetItem {
 	return item
 }
 
-// fillItemFilePath 从落库列回填文件类条目的本地路径与图片尺寸事实（重开恢复用）。
-func fillItemFilePath(item *model.AssetItem, row []any, loc libfs.LibraryLocation) {
+// fillItemFilePath 从落库列回填文件类条目的本地路径与图片尺寸事实（支持多挂载根解析与离线保护）。
+func fillItemFilePath(item *model.AssetItem, row []any, loc libfs.LibraryLocation, mounts map[int64]model.Mount) {
 	getStr := func(i int) string {
 		if i < len(row) && row[i] != nil {
 			if s, ok := row[i].(string); ok {
@@ -516,6 +559,22 @@ func fillItemFilePath(item *model.AssetItem, row []any, loc libfs.LibraryLocatio
 	if item.Ext == "" {
 		item.Ext = ext
 	}
+
+	// 回填挂载根与挂载 UID；若对应挂载离线，条目只读保留、绝不标记缺失
+	fileRoot := loc.RootPath
+	mountOffline := false
+	if item.MountID > 0 && mounts != nil {
+		if m, ok := mounts[item.MountID]; ok {
+			item.MountUID = m.UID
+			if m.RootPath != "" {
+				fileRoot = m.RootPath
+			}
+			if m.State == model.MountStateOffline {
+				mountOffline = true
+			}
+		}
+	}
+
 	if relPath == "" {
 		if item.Kind == model.AssetKindLink {
 			// 链接条目只有「视频帖轻封面图」这一种缩略图：是否适用由 external_meta 的 poster_url 决定，
@@ -532,13 +591,18 @@ func fillItemFilePath(item *model.AssetItem, row []any, loc libfs.LibraryLocatio
 	if dbSize > 0 && item.SizeBytes <= 0 {
 		item.SizeBytes = dbSize
 	}
-	if loc.RootPath == "" {
+	if fileRoot == "" {
 		return
 	}
-	// 真实文件条目：按库根拼回绝对路径
-	item.LocalFilePath = filepath.Join(loc.RootPath, filepath.FromSlash(relPath))
-	// 缩略图展示路径只在 ready 时给出：原图缺失也照样能展示已有缩略图
-	item.ThumbPath = thumbDisplayPath(&loc, *item, item.ThumbStatus)
+	// 真实文件条目：按挂载根（或历史库根）拼回绝对路径
+	item.LocalFilePath = filepath.Join(fileRoot, filepath.FromSlash(relPath))
+	// 缩略图统一落在数据目录 .assetry/thumbs/ 下：原图缺失或挂载离线也照样展示已有缩略图
+	if loc.RootPath != "" {
+		item.ThumbPath = thumbDisplayPath(&loc, *item, item.ThumbStatus)
+	}
+	if mountOffline {
+		return
+	}
 	if dbMissing != 0 {
 		item.FileHealth = model.FileHealth{Missing: true, ExpectedRelativePath: relPath}
 		return
@@ -694,7 +758,7 @@ ORDER BY created_at DESC, id DESC`, pattern, pattern, pattern, pattern, pattern,
 
 // attachAndReturn 把 items 结果行还原为条目并挂载标签与 OCR 正文（只读命中行）。
 func (d *dbStore) attachAndReturn(ctx context.Context, rows sqlite.Rows, loc libfs.LibraryLocation) ([]model.AssetItem, error) {
-	items := scanItemRows(rows, loc)
+	items := scanItemRows(rows, loc, d.mounts)
 	if err := d.attachTagsAndOCR(ctx, items, itemDBIDs(items)); err != nil {
 		return nil, err
 	}

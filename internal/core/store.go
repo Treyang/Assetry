@@ -31,6 +31,8 @@ type deletedSnapshot struct {
 	relPath     string
 	trashPath   string
 	libraryRoot string
+	mountUID    string
+	mountRoot   string
 }
 
 // deleteUndoEntry 是一次删除操作留下的撤回批次：
@@ -126,6 +128,13 @@ type LibraryStore struct {
 	// libraryPointerPath 是上次资产库指针文件的落盘路径；默认空 = 关闭持久化。
 	// 关闭时所有既有单测都不会碰真实用户 HOME；生产启动由 UI 层注入 DefaultLibraryPointerPath。
 	libraryPointerPath string
+
+	// 014 多文件夹挂载 Hub 模式状态与挂载表内存索引（只在主线程读写）
+	hubMode        bool
+	hubPointerPath string
+	mounts         []model.Mount
+	mountsByID     map[int64]*model.Mount
+	mountsByUID    map[string]*model.Mount
 
 	// S3 搜索缓存：key 为 query+filter+revision，任何写路径通过 invalidateSearchCache 失效
 	searchCache    map[string][]model.AssetItem
@@ -441,9 +450,50 @@ func (s *LibraryStore) FilterItems(q model.ItemQuery) []model.AssetItem {
 	if len(keywords) > 0 {
 		source = s.searchHits(keywords)
 	}
+	var extSet map[string]bool
+	if len(q.Exts) > 0 {
+		extSet = make(map[string]bool, len(q.Exts))
+		for _, e := range q.Exts {
+			if norm := model.NormalizeExt(e); norm != "" {
+				extSet[norm] = true
+			}
+		}
+	}
+	var mountSet map[string]bool
+	if len(q.MountUIDs) > 0 {
+		mountSet = make(map[string]bool, len(q.MountUIDs))
+		for _, u := range q.MountUIDs {
+			if norm, ok := identity.ParseULID(u); ok {
+				mountSet[norm] = true
+			} else if trimmed := strings.TrimSpace(u); trimmed != "" {
+				mountSet[trimmed] = true
+			}
+		}
+	}
 	out := make([]model.AssetItem, 0, len(source))
 	for _, item := range source {
 		if q.UntaggedOnly && !item.IsUntagged() {
+			continue
+		}
+		if q.Space != "" {
+			itemSpace := item.Space
+			if itemSpace == "" {
+				itemSpace = model.ItemSpaceMount
+			}
+			if itemSpace != q.Space {
+				continue
+			}
+		}
+		if q.AssetTier != "" && item.AssetTier != q.AssetTier {
+			continue
+		}
+		if len(mountSet) > 0 && !mountSet[item.MountUID] {
+			continue
+		}
+		if q.KindGroup != "" && model.KindGroupOf(item.Kind) != q.KindGroup {
+			continue
+		}
+		if len(extSet) > 0 && !extSet[model.NormalizeExt(item.Ext)] {
 			continue
 		}
 		if s.matchesSidebarFilter(item, q.Filter) {
@@ -479,7 +529,7 @@ func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []model.Ass
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	ds := &dbStore{db: s.db}
+	ds := s.newDBStore()
 	items, err := ds.ftsSearchItems(ctx, keywords, *s.CurrentLocation)
 	if err != nil {
 		s.reportSearchError(err, cacheKey)
@@ -618,6 +668,12 @@ func (s *LibraryStore) matchesSidebarFilter(item model.AssetItem, filter model.S
 	case model.FilterMaterials:
 		return !model.IsCollectionItem(item)
 	case model.FilterCollections:
+		if item.Space == model.ItemSpaceCollection {
+			if platform := strings.TrimSpace(filter.Platform); platform != "" {
+				return model.PlatformForItem(item) == platform
+			}
+			return true
+		}
 		if !model.IsCollectionItem(item) {
 			return false
 		}
@@ -625,6 +681,15 @@ func (s *LibraryStore) matchesSidebarFilter(item model.AssetItem, filter model.S
 			return model.PlatformForItem(item) == platform
 		}
 		return true
+	case model.FilterAssets:
+		return item.Space != model.ItemSpaceCollection && item.AssetTier == model.AssetTierAsset
+	case model.FilterSources:
+		return item.Space != model.ItemSpaceCollection && item.AssetTier == model.AssetTierSource
+	case model.FilterByMount:
+		if filter.MountUID == "" {
+			return false
+		}
+		return strings.EqualFold(item.MountUID, filter.MountUID)
 	default:
 		return true
 	}
@@ -1053,7 +1118,7 @@ func (s *LibraryStore) loadItems() ([]model.AssetItem, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	ds := &dbStore{db: s.db}
+	ds := s.newDBStore()
 	items, err := ds.loadAllItems(ctx, *s.CurrentLocation)
 	if err != nil {
 		return nil, err
@@ -1537,6 +1602,12 @@ func (s *LibraryStore) DeleteItem(id string) DeleteOutcome {
 		return DeleteFailed
 	}
 
+	// 多挂载能力与在线状态守卫（Hub 模式失败关闭，绝不放行缺失挂载归属的带路径条目）
+	if err := s.checkItemDeletable(item); err != nil {
+		s.notifyMain(model.NoticeErrorClearingUndo, err.Error())
+		return DeleteFailed
+	}
+
 	// in_place 条目删除的是用户自己的文件：必须二次确认，绝不静默处理；
 	// 待确认期间清空横幅撤回绑定，避免提示条把上一次别的删除的「撤回」挂在本次确认文案旁边。
 	if item.Storage == "in_place" && item.RelativePath != "" {
@@ -1568,6 +1639,16 @@ func (s *LibraryStore) DeleteItemGroup(itemID string) DeleteOutcome {
 	if s.IsLibraryDisconnected || s.db == nil {
 		s.notifyMain(model.NoticeErrorClearingUndo, "当前库路径已失联，删除未执行；插回磁盘并点击「重新检测」后再试")
 		return DeleteFailed
+	}
+
+	// 逐成员前置校验挂载归属、在线态与删除权限（Hub 模式失败关闭）
+	for _, id := range members {
+		if item, ok := s.ItemByID(id); ok {
+			if err := s.checkItemDeletable(item); err != nil {
+				s.notifyMain(model.NoticeErrorClearingUndo, err.Error())
+				return DeleteFailed
+			}
+		}
 	}
 
 	// 组内含库内原文件（in_place）时整组一起等用户确认，绝不静默处理用户自己的文件
@@ -1670,14 +1751,26 @@ func (s *LibraryStore) deleteItemAt(idx int, req deleteRequest) deleteResult {
 	fileMoved := false
 	fileWasMissing := false
 
+	var mountUID string
+	var mountRoot string
+	if err := s.checkItemDeletable(item); err != nil {
+		return fail(err, true)
+	}
+	if m, hasMount := s.MountForItem(item); hasMount {
+		mountUID = m.UID
+		mountRoot = m.RootPath
+	}
+
 	if item.RelativePath != "" {
-		if s.CurrentLocation == nil {
+		targetRoot, ok := s.MountRootForItem(item)
+		if !ok {
 			return fail(fmt.Errorf("库位置未知，无法定位文件"), true)
 		}
-		absPath := filepath.Join(s.CurrentLocation.RootPath, filepath.FromSlash(item.RelativePath))
-		// 安全边界：只允许把库内文件移入废纸篓。按真实路径（解析符号链接后）重新校验，
-		// 链接指向库外的文件一律拒绝。
-		within, withinErr := libfs.RealPathWithinLibrary(*s.CurrentLocation, absPath)
+		mountRoot = targetRoot
+		absPath := filepath.Join(targetRoot, filepath.FromSlash(item.RelativePath))
+		// 安全边界：只允许把挂载根或库内文件移入废纸篓。按真实路径（解析符号链接后）重新校验，
+		// 链接指向目录外的文件一律拒绝。
+		within, withinErr := libfs.RealPathWithin(targetRoot, absPath)
 		if withinErr != nil {
 			return fail(fmt.Errorf("无法确认文件真实位置，已拒绝删除: %w", withinErr), true)
 		}
@@ -1738,6 +1831,7 @@ func (s *LibraryStore) deleteItemAt(idx int, req deleteRequest) deleteResult {
 	}
 	snap := &deletedSnapshot{
 		item: item, index: idx, relPath: item.RelativePath, trashPath: trashPath, libraryRoot: libraryRoot,
+		mountUID: mountUID, mountRoot: mountRoot,
 	}
 	s.baseItems = slices.Delete(s.baseItems, idx, idx+1)
 	if req.recordUndo {
@@ -1921,15 +2015,40 @@ func (s *LibraryStore) restoreDeletedSnapshot(snap *deletedSnapshot) (*model.Ass
 	restored := cloneItem(snap.item)
 	restoredAtMs := s.nowFn().UnixMilli()
 
-	// 1. 文件先回原位（放回前校验父目录真实路径在库内；原路径被占时自动加后缀）
+	// 1. 文件先回原位（Hub 模式失败关闭：必须命中在线且可删写的有效挂载，绝不回退到 Hub 根）
 	if snap.trashPath != "" && snap.relPath != "" {
-		desired := filepath.Join(s.CurrentLocation.RootPath, filepath.FromSlash(snap.relPath))
-		finalPath, err := libfs.RestoreFileFromTrash(s.trash, *s.CurrentLocation, snap.trashPath, desired)
+		var targetRoot string
+		if snap.mountUID != "" {
+			m, ok := s.MountByUID(snap.mountUID)
+			if !ok || m.State != model.MountStateOnline {
+				return nil, "目标文件夹已离线或已移除，无法放回文件"
+			}
+			if !m.Capability.CanTrash() {
+				return nil, fmt.Sprintf("目标文件夹「%s」已设为只读保护，无法放回文件", m.DisplayName)
+			}
+			targetRoot = m.RootPath
+		} else if s.hubMode {
+			m, ok := s.MountForItem(snap.item)
+			if !ok || m.State != model.MountStateOnline {
+				return nil, "删除快照缺少有效的在线归属文件夹，已拒绝放回文件"
+			}
+			if !m.Capability.CanTrash() {
+				return nil, fmt.Sprintf("目标文件夹「%s」已设为只读保护，无法放回文件", m.DisplayName)
+			}
+			targetRoot = m.RootPath
+		} else if snap.mountRoot != "" {
+			targetRoot = snap.mountRoot
+		} else {
+			targetRoot = s.CurrentLocation.RootPath
+		}
+		targetLoc := libfs.NewLibraryLocation(targetRoot)
+		desired := filepath.Join(targetLoc.RootPath, filepath.FromSlash(snap.relPath))
+		finalPath, err := libfs.RestoreFileFromTrash(s.trash, targetLoc, snap.trashPath, desired)
 		if err != nil {
 			return nil, fmt.Sprintf("无法把文件从废纸篓放回（%v），条目仍为已删除", err)
 		}
 		restored.LocalFilePath = finalPath
-		restored.RelativePath = libfs.RelPathFromRoot(*s.CurrentLocation, finalPath)
+		restored.RelativePath = libfs.RelPathFromRoot(targetLoc, finalPath)
 		restored.FileHealth = model.FileHealth{}
 	}
 	restored.UpdatedAt = time.UnixMilli(restoredAtMs)
@@ -2011,6 +2130,10 @@ func (s *LibraryStore) UndoJustCapturedItem(id string) JustCapturedUndoOutcome {
 		s.notifyNotch(model.NoticeInfo, "当前库路径已失联，撤回未执行")
 		return JustCapturedUndoFailed
 	}
+	if err := s.checkItemDeletable(item); err != nil {
+		s.notifyNotch(model.NoticeInfo, err.Error())
+		return JustCapturedUndoFailed
+	}
 	if item.Storage == "in_place" && item.RelativePath != "" {
 		s.PendingInPlaceDelete = &PendingInPlaceDelete{ItemID: item.ID, Title: item.Title, RelPath: item.RelativePath, fromNotch: true}
 		s.notifyNotch(model.NoticeInfo, fmt.Sprintf("「%s」是库内原文件，确认后才会移入系统废纸篓", item.Title))
@@ -2037,6 +2160,10 @@ func (s *LibraryStore) mutateItem(id string, update func(*model.AssetItem)) {
 			}
 			if s.IsLibraryDisconnected || s.db == nil {
 				s.notifyMain(model.NoticeError, "当前库路径已失联，编辑未保存；插回磁盘并点击「重新检测」后再试")
+				return
+			}
+			if err := s.checkItemMetadataWritable(s.baseItems[i]); err != nil {
+				s.notifyMain(model.NoticeError, err.Error())
 				return
 			}
 			candidate := cloneItem(s.baseItems[i])

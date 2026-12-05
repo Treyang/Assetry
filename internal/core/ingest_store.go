@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"assetry/internal/core/ingest"
+	"assetry/internal/core/model"
 )
 
 // currentIngestRuntime 返回当前库代号的收容协调器（只在主线程调用）。
@@ -81,6 +82,37 @@ func (s *LibraryStore) beginIngestTicket(fromNotch bool, readonlyMessage string)
 		Gate:      gate,
 		Hooks:     s.ingestHooks,
 	}, nil
+}
+
+// BeginMountFileIngest 阶段 0：为指定可写挂载文件夹创建异步三段式收容批次与任务列表。
+// 文件将平铺独占落位到目标挂载根目录（不建 files/ 与 .assetry/），并按 (mountID, relPath) 登记在途落位表。
+func (s *LibraryStore) BeginMountFileIngest(mountUID string, paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
+	m, ok := s.MountByUID(mountUID)
+	if !ok || m.State == model.MountStateRemoved {
+		return nil, nil, fmt.Errorf("找不到目标挂载文件夹: %s", mountUID)
+	}
+	if m.State != model.MountStateOnline {
+		return nil, nil, fmt.Errorf("文件夹「%s」当前离线，无法收容新文件", m.DisplayName)
+	}
+	if !m.Capability.CanWrite() {
+		return nil, nil, fmt.Errorf("文件夹「%s」已设为只读保护，无法收容新文件", m.DisplayName)
+	}
+	ticket, err := s.beginIngestTicket(fromNotch, "当前库处于只读保护模式，无法收容新文件")
+	if err != nil {
+		return nil, nil, err
+	}
+	ticket.MountID = m.ID
+	ticket.MountUID = m.UID
+	ticket.MountRoot = m.RootPath
+	ticket.DefaultTier = m.DefaultTier.DefaultTierForScannedFile()
+	ticket.Space = model.ItemSpaceMount
+
+	batch := ingest.NewIngestBatch(context.Background(), fromNotch, len(paths))
+	jobs := make([]*ingest.IngestJob, 0, len(paths))
+	for _, source := range paths {
+		jobs = append(jobs, ingest.NewIngestJob(ticket, batch, source, nil, "", false))
+	}
+	return batch, jobs, nil
 }
 
 // BeginFileIngest 阶段 0：为主线程本地文件拖入/导入创建异步收容批次与任务列表。

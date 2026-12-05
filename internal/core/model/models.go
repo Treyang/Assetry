@@ -219,6 +219,17 @@ type AssetItem struct {
 	AITitleModel string
 	// AITitleError 是最近一次 AI 标题摘要失败的中文原因（绝不含明文 api_key）。
 	AITitleError string
+	// 以下为 014 多文件夹挂载与资产/原始资料双层解耦的只读事实字段：
+	// MountID / MountUID 标识条目归属的挂载点（纯收藏夹条目可能为内置收藏挂载或 0）。
+	MountID  int64
+	MountUID string
+	// Space 标识逻辑空间（mount 挂载空间 / collection 独立收藏夹空间）；历史数据空串按 mount 解释。
+	Space ItemSpace
+	// AssetTier 表示内容生命周期阶段（asset 正式资产 / source 原始资料）；收藏夹条目可为空。
+	AssetTier AssetTier
+	// TierLocked 表示用户已手动锁定 AssetTier，重扫或修改文件夹默认归属均不覆盖。
+	TierLocked bool
+
 	// AISummary 是 AI 标题与概要队列生成的完整概要正文（落 external_meta.ai_summary，并进入 FTS5）。
 	AISummary string
 	// AIOutputs 是内容蒸馏与自定义规则写入 external_meta.ai_outputs 的只读事实列表（按规则名/ID 稳定排序）。
@@ -252,6 +263,12 @@ const (
 	FilterMaterials
 	// FilterCollections 只筛选收藏夹（外部内容平台帖子）；Platform 非空时再按平台收敛。
 	FilterCollections
+	// FilterAssets 只筛选资产层（014 主页默认视图：space=mount 且 asset_tier=asset）。
+	FilterAssets
+	// FilterSources 只筛选原始资料层（014：space=mount 且 asset_tier=source）。
+	FilterSources
+	// FilterByMount 只筛选指定挂载文件夹下的条目（配合 MountUID）。
+	FilterByMount
 )
 
 // SidebarFilter 表示一次查询使用的筛选条件。
@@ -261,6 +278,8 @@ type SidebarFilter struct {
 	Tag       string
 	// Platform 只在 FilterCollections 下生效：非空表示只看该平台（如 "x"），空串表示全部平台。
 	Platform string
+	// MountUID 只在 FilterByMount 下生效：指定要查看的挂载点 ULID。
+	MountUID string
 }
 
 // ItemQuery 是一次条目查询的显式参数；搜索词、筛选与未打标开关由界面保存后传入。
@@ -268,6 +287,12 @@ type ItemQuery struct {
 	Text         string
 	Filter       SidebarFilter
 	UntaggedOnly bool
+	// Space / AssetTier / MountUIDs / KindGroup / Exts 为 014 显式组合检索参数，均由界面按需传入。
+	Space     ItemSpace
+	AssetTier AssetTier
+	MountUIDs []string
+	KindGroup KindGroup
+	Exts      []string
 }
 
 // TagCount 表示侧栏标签及其出现频次。

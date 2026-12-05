@@ -24,7 +24,7 @@ func main() {
 		if err := schema.SelfCheck(); err != nil {
 			log.Fatalf("健康自检未通过：%v", err)
 		}
-		fmt.Printf("%s %s (mygo) 健康自检通过（SQLite 原生库加载 + V1→V2→V3 迁移 + quick_check 全部成功）\n", core.AppName, core.AppVersion)
+		fmt.Printf("%s %s (mygo) 健康自检通过（SQLite 原生库加载 + V1→V2→V3→V4 迁移 + quick_check 全部成功）\n", core.AppName, core.AppVersion)
 		return
 	}
 

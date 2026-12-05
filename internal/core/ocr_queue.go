@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -41,9 +40,16 @@ func (s *LibraryStore) NextOCRJob() (job OCRJob, ok bool, err error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	rows, err := s.db.Query(ctx, `SELECT id FROM items
+	claimSQL := `SELECT id FROM items
 WHERE deleted_at IS NULL AND kind = ? AND ocr_status = ? AND rel_path IS NOT NULL AND rel_path <> ''
-ORDER BY created_at ASC, id ASC LIMIT 1`,
+ORDER BY created_at ASC, id ASC LIMIT 1`
+	if s.hubMode {
+		claimSQL = `SELECT id FROM items
+WHERE deleted_at IS NULL AND kind = ? AND ocr_status = ? AND rel_path IS NOT NULL AND rel_path <> ''
+  AND mount_id IN (SELECT id FROM mounts WHERE state = 'online')
+ORDER BY created_at ASC, id ASC LIMIT 1`
+	}
+	rows, err := s.db.Query(ctx, claimSQL,
 		string(model.AssetKindImage), string(model.OCRStatusPending))
 	if err != nil {
 		return OCRJob{}, false, fmt.Errorf("查询待识别图片失败: %w", err)
@@ -105,6 +111,10 @@ func (s *LibraryStore) CompleteOCR(job OCRJob, res ocrhelper.OCRHelperResult, ru
 	// 状态已被重启恢复、手动重试等路径改写：这次结果属于过期快照
 	if item.OCR.Kind != model.OCRStatusProcessing {
 		return nil
+	}
+	// 若识别期间归属挂载离线，不写入失败/陈旧结果，放回 pending 待恢复在线后再跑
+	if s.isItemMountOffline(item) {
+		return s.requeueStaleOCRResult(item)
 	}
 	// 条目版本或文件路径在识别期间变了（编辑、重连、替换文件）：丢弃本次结果并重新排队
 	if job.Revision != item.UpdatedAt.UnixMilli() || job.AbsolutePath != s.ocrItemAbsolutePath(item) {
@@ -287,15 +297,12 @@ func (s *LibraryStore) effectiveOCRTimeout() time.Duration {
 	return 30 * time.Second
 }
 
-// ocrItemAbsolutePath 返回条目的图片绝对路径：优先内存里的本地路径，否则按库根拼相对路径。
+// ocrItemAbsolutePath 返回条目的图片绝对路径：优先内存里的本地路径，否则按条目挂载根拼相对路径。
 func (s *LibraryStore) ocrItemAbsolutePath(item model.AssetItem) string {
 	if path := strings.TrimSpace(item.LocalFilePath); path != "" {
 		return path
 	}
-	if item.RelativePath == "" || s.CurrentLocation == nil {
-		return ""
-	}
-	return filepath.Join(s.CurrentLocation.RootPath, filepath.FromSlash(item.RelativePath))
+	return s.ItemAbsPath(item)
 }
 
 // requeueStaleOCRResult 丢弃过期结果后把仍在识别的条目放回 pending，避免永久卡在 processing。

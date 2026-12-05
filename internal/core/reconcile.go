@@ -65,6 +65,33 @@ type reconcileRow struct {
 // 但落库复用既有 win.Update → 主线程写入模式，禁止跨线程直接改 baseItems）。
 func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 	var result ReconcileResult
+	if s.hubMode {
+		// Hub 模式下严禁把数据目录根当单库全量扫描（会误将其他挂载条目全部标 missing）：
+		// 统一改为先刷新各挂载在线态，再对每个在线用户/内置非隐藏挂载执行独立快照对账。
+		if s.db == nil {
+			return result, fmt.Errorf("数据库连接未建立，无法对账")
+		}
+		if s.IsLibraryReadOnly {
+			return result, fmt.Errorf("当前库处于只读保护模式，对账已跳过")
+		}
+		s.RefreshMountOnlineStates()
+		for _, m := range s.Mounts() {
+			if m.IsSystemHidden() || m.State != model.MountStateOnline {
+				continue
+			}
+			sub, err := s.ReconcileMount(m.UID)
+			if err != nil {
+				return result, err
+			}
+			result.Added += sub.Added
+			result.Missing += sub.Missing
+			result.Restored += sub.Restored
+			result.Renamed += sub.Renamed
+			result.Updated += sub.Updated
+			result.SkippedInFlight += sub.SkippedInFlight
+		}
+		return result, nil
+	}
 	if s.CurrentLocation == nil {
 		return result, fmt.Errorf("尚未挂载资产库，无法对账")
 	}
@@ -442,7 +469,7 @@ func (s *LibraryStore) reconcileInsertItem(disk diskFileStat) error {
 	}
 	saved, err := s.insertItemRecord(rec)
 	if err != nil {
-		if schema.IsSQLiteUniqueConstraint(err, "items.rel_path") {
+		if schema.IsSQLiteRelPathUniqueConstraint(err) {
 			return errReconcileAlreadyIndexed
 		}
 		return fmt.Errorf("新增对账条目失败（%s）: %w", disk.relPath, err)

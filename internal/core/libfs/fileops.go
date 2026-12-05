@@ -294,3 +294,78 @@ func pathConflict(dir, name string) (bool, error) {
 	}
 	return false, nil
 }
+
+// PlaceStagedFileIntoDir 把暂存文件独占落位到指定挂载目录（平铺在目录根，绝不建 files/ 子目录）。
+// 同卷优先硬链接独占落位；跨卷（EXDEV）时用 O_CREATE|O_EXCL 独占创建并拷贝，冲突自动递增后缀，绝不覆盖已有文件。
+func PlaceStagedFileIntoDir(targetDir, stagedPath, originalName string) (string, error) {
+	info, err := os.Lstat(targetDir)
+	if err != nil {
+		return "", fmt.Errorf("检查目标挂载目录失败: %w", err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("目标路径不是目录: %s", targetDir)
+	}
+	realDir, err := evalRealPath(targetDir)
+	if err != nil {
+		return "", fmt.Errorf("解析目标挂载目录真实路径失败: %w", err)
+	}
+	for n := 1; n <= 10000; n++ {
+		name := CollisionName(originalName, n)
+		dst := filepath.Join(realDir, name)
+		within, wErr := RealPathWithin(realDir, dst)
+		if wErr != nil || !within {
+			return "", fmt.Errorf("目标文件真实路径越出挂载目录，已拒绝落位: %s", dst)
+		}
+		err := placeFileNoReplaceOrCrossDevice(stagedPath, dst)
+		if err == nil {
+			SyncDirBestEffort(realDir)
+			return name, nil
+		}
+		if errors.Is(err, ErrPathExists) {
+			continue
+		}
+		return "", err
+	}
+	return "", fmt.Errorf("同名文件过多，无法为 %s 分配不冲突的目标文件名", originalName)
+}
+
+func placeFileNoReplaceOrCrossDevice(src, dst string) error {
+	err := PlaceFileNoReplace(src, dst)
+	if err == nil || errors.Is(err, ErrPathExists) {
+		return err
+	}
+	if !errors.Is(err, syscall.EXDEV) {
+		return err
+	}
+	in, openErr := os.Open(src)
+	if openErr != nil {
+		return fmt.Errorf("打开暂存文件失败: %w", openErr)
+	}
+	defer in.Close()
+
+	out, createErr := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if createErr != nil {
+		if os.IsExist(createErr) {
+			return fmt.Errorf("%s: %w", dst, ErrPathExists)
+		}
+		return fmt.Errorf("跨卷创建目标文件失败: %w", createErr)
+	}
+	if _, copyErr := io.Copy(out, in); copyErr != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return fmt.Errorf("跨卷拷贝落位文件失败: %w", copyErr)
+	}
+	if syncErr := out.Sync(); syncErr != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return fmt.Errorf("跨卷刷盘落位文件失败: %w", syncErr)
+	}
+	if closeErr := out.Close(); closeErr != nil {
+		_ = os.Remove(dst)
+		return fmt.Errorf("关闭跨卷落位文件失败: %w", closeErr)
+	}
+	if rmErr := os.Remove(src); rmErr != nil && !os.IsNotExist(rmErr) {
+		return fmt.Errorf("跨卷落位后清理暂存文件失败: %w", rmErr)
+	}
+	return nil
+}
