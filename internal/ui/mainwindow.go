@@ -38,6 +38,8 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 			ui.Column(c).Grow(1).MinWidth(0).FillHeight().Background(ColorWhite).Children(func() {
 				a.renderMainToolbar(c)
 				ui.Box(c).FillWidth().Height(1).Background(ColorSidebarDivider)
+				// 014 M3：动态二级筛选条（选定大类/标签/跨空间时浮现）
+				a.renderSecondaryFilterBar(c)
 
 				// 真实库离线只读横幅：独立判断 IsLibraryDisconnected，不与原型异常演示开关混在一起
 				if a.store.IsLibraryDisconnected {
@@ -115,6 +117,13 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 			})
 		}
 
+		// 014 M3：搜索栏 6 大类型下拉菜单
+		if a.isKindGroupMenuOpen {
+			ui.Overlay(c, func() {
+				a.renderKindGroupDropdownOverlay(c)
+			})
+		}
+
 		// 浏览器扩展配对确认卡：放在最上层，库未挂载/离线时也必须能看到
 		if a.bridge.pairing != nil {
 			ui.Overlay(c, func() {
@@ -128,6 +137,8 @@ func (a *AppController) handleMainWindowShortcuts(c *ui.Context) {
 	if c.Shortcut(0, ui.KeyEscape) {
 		if a.view.QuickLookItemID != "" {
 			a.view.QuickLookItemID = ""
+		} else if a.isKindGroupMenuOpen {
+			a.isKindGroupMenuOpen = false
 		} else if a.legacyImportPreview != nil {
 			a.legacyImportPreview = nil
 			a.legacyImportErrText = ""
@@ -138,6 +149,11 @@ func (a *AppController) handleMainWindowShortcuts(c *ui.Context) {
 		} else if a.isQuickNoteModalOpen {
 			a.isQuickNoteModalOpen = false
 		}
+	}
+	// ⌘⇧F：一键切换跨空间全局检索（即使焦点在搜索框内也可生效）
+	if a.store != nil && a.store.IsHubMode() && c.Shortcut(ui.Cmd|ui.Shift, ui.KeyF) {
+		a.view.ToggleCrossSpaceSearch()
+		a.view.SyncSelectionAfterReload(a.store)
 	}
 
 	// Space / I / Cmd+V / Cmd+Z 仅在焦点不在文本输入控件时触发，严禁干扰正常打字（⌘, 仅在应用菜单全局注册）
@@ -279,11 +295,34 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 
 				tags := a.view.AllTagsWithCounts(a.store)
 				ui.Column(c).FillWidth().Gap(3).Children(func() {
-					ui.Text(c, fmt.Sprintf("标签 (%d)", len(tags))).FontSize(fs(10.5)).Bold().TextColor(ColorTextMuted).Padding(0, 8)
+					ui.Row(c).FillWidth().Padding(0, 8).AlignItems(ui.Center).Children(func() {
+						lbl := fmt.Sprintf("标签 (%d)", len(tags))
+						if a.store.IsHubMode() {
+							lbl = fmt.Sprintf("常用标签 (%d)", len(tags))
+						}
+						ui.Text(c, lbl).FontSize(fs(10.5)).Bold().TextColor(ColorTextMuted).Grow(1)
+						if a.store.IsHubMode() && len(tags) > 5 {
+							togLbl := "展开"
+							if a.view.SidebarTagsExpanded {
+								togLbl = "收起"
+							}
+							tog := ui.Box(c.Key("sidebar-tags-toggle")).Padding(1, 5).Radius(4).Cursor(ui.CursorPointer)
+							if tog.Clicked() {
+								a.view.SidebarTagsExpanded = !a.view.SidebarTagsExpanded
+							}
+							tog.Children(func() {
+								ui.Text(c, togLbl).FontSize(fs(10)).Bold().TextColor(ColorAccent)
+							})
+						}
+					})
 					if len(tags) == 0 {
 						ui.Text(c, "暂无标签").FontSize(fs(11.5)).TextColor(ColorTextMuted).Padding(4, 8)
 					} else {
-						for _, tc := range tags {
+						shownTags := tags
+						if a.store.IsHubMode() && !a.view.SidebarTagsExpanded && len(shownTags) > 5 {
+							shownTags = shownTags[:5]
+						}
+						for _, tc := range shownTags {
 							a.renderSidebarRow(c, "tag-"+tc.Tag, "#", tc.Tag, tc.Count, model.SidebarFilter{
 								Kind: model.FilterByTag,
 								Tag:  tc.Tag,
@@ -416,19 +455,20 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			ui.Box(c).Grow(1).MinWidth(0)
 		}
 
-		// 实时中文搜索框
+		// 实时中文搜索框（最左侧内置 6 大类型下拉 + 右侧作用域切换胶囊）
 		searchBorder := ColorLine
-		if a.view.SearchQuery != "" {
+		if a.view.SearchQuery != "" || a.view.HasActiveSecondaryFilters() {
 			searchBorder = ColorAccent
 		}
-		searchWrap := ui.Row(c.Key("main-search-wrap")).MinWidth(140).Height(30).Padding(0, searchPadX).Gap(searchGap).AlignItems(ui.Center).
+		searchWrap := ui.Row(c.Key("main-search-wrap")).MinWidth(160).Height(30).Padding(0, searchPadX).Gap(searchGap).AlignItems(ui.Center).
 			Radius(8).Background(ColorSurface).Border(1, searchBorder)
 		if compact {
 			searchWrap.Grow(1).Shrink(1)
 		} else {
-			searchWrap.Basis(286).MaxWidth(286).Shrink(1)
+			searchWrap.Basis(340).MaxWidth(380).Shrink(1)
 		}
 		searchWrap.Children(func() {
+			a.renderSearchKindGroupTrigger(c)
 			ui.Text(c, "⌕").FontSize(fs(12.5)).TextColor(ColorMuted).Shrink(0)
 			ui.TextInput(c.Key("main-search-in"), &a.view.SearchQuery).
 				Placeholder("搜索标题、标签或图中文字").FontSize(searchFont).Grow(1).MinWidth(0)
@@ -441,6 +481,7 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 					ui.Text(c, "✕").FontSize(fs(10)).TextColor(ColorTextLight)
 				})
 			}
+			a.renderSearchScopeToggle(c)
 		})
 
 		a.renderToolbarIconBtn(c, "tb-paste", "贴", false, btnSize, "粘贴 (⌘V)", func() {

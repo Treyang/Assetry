@@ -287,12 +287,13 @@ type ItemQuery struct {
 	Text         string
 	Filter       SidebarFilter
 	UntaggedOnly bool
-	// Space / AssetTier / MountUIDs / KindGroup / Exts 为 014 显式组合检索参数，均由界面按需传入。
+	// Space / AssetTier / MountUIDs / KindGroup / Exts / Tags 为 014 显式组合检索参数，均由界面按需传入。
 	Space     ItemSpace
 	AssetTier AssetTier
 	MountUIDs []string
 	KindGroup KindGroup
 	Exts      []string
+	Tags      []string
 }
 
 // TagCount 表示侧栏标签及其出现频次。

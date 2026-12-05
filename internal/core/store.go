@@ -496,6 +496,21 @@ func (s *LibraryStore) FilterItems(q model.ItemQuery) []model.AssetItem {
 		if len(extSet) > 0 && !extSet[model.NormalizeExt(item.Ext)] {
 			continue
 		}
+		if len(q.Tags) > 0 {
+			matchedAll := true
+			for _, reqTag := range q.Tags {
+				if reqTag == "" {
+					continue
+				}
+				if !slices.Contains(item.Tags, reqTag) {
+					matchedAll = false
+					break
+				}
+			}
+			if !matchedAll {
+				continue
+			}
+		}
 		if s.matchesSidebarFilter(item, q.Filter) {
 			out = append(out, cloneItem(item))
 		}

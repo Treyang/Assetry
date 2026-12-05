@@ -312,6 +312,7 @@ type AppController struct {
 	mountScanActiveByUID  map[string]bool
 	mountScanPendingByUID map[string]bool
 	lastFocusScanAt       time.Time
+	isKindGroupMenuOpen   bool
 }
 
 // Run 启动基于 Go (mygo) 原生 GPU 渲染的 assetry 桌面应用。

@@ -85,6 +85,12 @@ const (
 type ViewState struct {
 	// 主窗与顶部面板的筛选、搜索与选中状态
 	SearchQuery         string
+	SearchKindGroup     model.KindGroup
+	SearchExts          []string
+	SearchTags          []string
+	SearchAllSpaces     bool
+	SearchShowMoreExts  bool
+	SidebarTagsExpanded bool
 	NotchSearchQuery    string
 	NotchFilterUntagged bool
 	SidebarFilter       model.SidebarFilter
@@ -164,13 +170,114 @@ func (v *ViewState) Items(store *core.LibraryStore) []model.AssetItem {
 	return base
 }
 
+// ActiveItemQuery 组装当前主窗口的完整显式查询（作用域跟随侧栏/顶栏，⌘⇧F 开启跨空间全局检索）。
+func (v *ViewState) ActiveItemQuery(store *core.LibraryStore) model.ItemQuery {
+	filter := v.SidebarFilter
+	if v.SearchAllSpaces {
+		filter = model.SidebarFilter{Kind: model.FilterAll}
+	}
+	kindGroup := v.SearchKindGroup
+	exts := append([]string(nil), v.SearchExts...)
+	tags := append([]string(nil), v.SearchTags...)
+	// 纯收藏夹视图（未开跨空间）不应用 6 大类与文件扩展名过滤
+	if !v.SearchAllSpaces && filter.Kind == model.FilterCollections {
+		kindGroup = model.KindGroupAll
+		exts = nil
+	}
+	return model.ItemQuery{
+		Text:      v.SearchQuery,
+		Filter:    filter,
+		KindGroup: kindGroup,
+		Exts:      exts,
+		Tags:      tags,
+	}
+}
+
 // FilteredItems 返回主窗口过滤后的展示结果（搜索与筛选在 core 执行，演练投影在此叠加）。
 func (v *ViewState) FilteredItems(store *core.LibraryStore) []model.AssetItem {
 	if store == nil {
 		return nil
 	}
-	results := store.FilterItems(model.ItemQuery{Text: v.SearchQuery, Filter: v.SidebarFilter})
+	results := store.FilterItems(v.ActiveItemQuery(store))
 	return v.projectFiltered(store, results)
+}
+
+// ShouldShowSecondaryFilterBar 判断是否应在工具栏下方浮现动态二级筛选条。
+func (v *ViewState) ShouldShowSecondaryFilterBar() bool {
+	return v.SearchKindGroup != model.KindGroupAll || len(v.SearchExts) > 0 || len(v.SearchTags) > 0 || v.SearchAllSpaces
+}
+
+// HasActiveSecondaryFilters 判断是否存在已激活的二级组合筛选（大类 / 格式 / 标签 / 跨空间）。
+func (v *ViewState) HasActiveSecondaryFilters() bool {
+	return v.ShouldShowSecondaryFilterBar()
+}
+
+// ToggleSearchExt 切换二级筛选条中的文件扩展名选中态。
+func (v *ViewState) ToggleSearchExt(ext string) {
+	norm := model.NormalizeExt(ext)
+	if norm == "" {
+		return
+	}
+	if idx := slices.Index(v.SearchExts, norm); idx >= 0 {
+		v.SearchExts = slices.Delete(v.SearchExts, idx, idx+1)
+		return
+	}
+	v.SearchExts = append(v.SearchExts, norm)
+}
+
+// ToggleSearchTag 切换二级筛选条中的高频子标签选中态。
+func (v *ViewState) ToggleSearchTag(tag string) {
+	t := strings.TrimSpace(tag)
+	if t == "" {
+		return
+	}
+	if idx := slices.Index(v.SearchTags, t); idx >= 0 {
+		v.SearchTags = slices.Delete(v.SearchTags, idx, idx+1)
+		return
+	}
+	v.SearchTags = append(v.SearchTags, t)
+}
+
+// ToggleCrossSpaceSearch 切换 ⌘⇧F 跨空间全局检索模式。
+func (v *ViewState) ToggleCrossSpaceSearch() {
+	v.SearchAllSpaces = !v.SearchAllSpaces
+}
+
+// ClearSearchFilters 重置搜索关键词与所有二级筛选条件。
+func (v *ViewState) ClearSearchFilters() {
+	v.SearchQuery = ""
+	v.SearchKindGroup = model.KindGroupAll
+	v.SearchExts = nil
+	v.SearchTags = nil
+	v.SearchAllSpaces = false
+	v.SearchShowMoreExts = false
+}
+
+// AvailableExtsForScope 动态统计当前作用域 + 选定大类（不含自身格式/标签选中约束）下真实存在的扩展名频次。
+func (v *ViewState) AvailableExtsForScope(store *core.LibraryStore) []core.ExtCount {
+	if store == nil {
+		return nil
+	}
+	q := v.ActiveItemQuery(store)
+	q.Exts = nil
+	q.Tags = nil
+	items := v.projectFiltered(store, store.FilterItems(q))
+	return core.ExtCounts(items)
+}
+
+// TopTagsForScope 动态统计当前作用域 + 选定大类 + 已选格式下按频次降序的前 limit 个高频标签。
+func (v *ViewState) TopTagsForScope(store *core.LibraryStore, limit int) []model.TagCount {
+	if store == nil {
+		return nil
+	}
+	q := v.ActiveItemQuery(store)
+	q.Tags = nil
+	items := v.projectFiltered(store, store.FilterItems(q))
+	all := core.TagCounts(items)
+	if limit > 0 && len(all) > limit {
+		return all[:limit]
+	}
+	return all
 }
 
 // NotchFilteredItems 返回顶部面板展示的最近或筛选结果。
