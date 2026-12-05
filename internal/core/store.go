@@ -681,8 +681,20 @@ func (s *LibraryStore) matchesSidebarFilter(item model.AssetItem, filter model.S
 	case model.FilterByTag:
 		return slices.Contains(item.Tags, filter.Tag)
 	case model.FilterMaterials:
+		if s.hubMode {
+			return item.Space != model.ItemSpaceCollection
+		}
 		return item.Space != model.ItemSpaceCollection && !model.IsCollectionItem(item)
 	case model.FilterCollections:
+		if s.hubMode {
+			if item.Space != model.ItemSpaceCollection {
+				return false
+			}
+			if platform := strings.TrimSpace(filter.Platform); platform != "" {
+				return model.PlatformForItem(item) == platform
+			}
+			return true
+		}
 		if item.Space == model.ItemSpaceCollection {
 			if platform := strings.TrimSpace(filter.Platform); platform != "" {
 				return model.PlatformForItem(item) == platform

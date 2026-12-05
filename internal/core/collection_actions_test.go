@@ -358,36 +358,48 @@ func TestM5CollectionSaveXGroupImagesToAssetCopiesFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("多图整组转存失败: %v", err)
 	}
-	if len(result.CreatedItems) != 2 || result.RelationCount != 2 {
-		t.Fatalf("多图整组应生成 2 个资产与 2 条血缘，实际 items=%d relations=%d", len(result.CreatedItems), result.RelationCount)
+	// B2 语义：带正文的 2 图推文整组转存应生成 2 张复制图片 + 1 份保留正文的帖子 Markdown（共 3 项，4 条血缘）
+	if len(result.CreatedItems) != 3 || result.RelationCount != 4 {
+		t.Fatalf("带正文多图整组应生成 3 个资产（2 图 + 1 帖子 MD）与 4 条血缘，实际 items=%d relations=%d", len(result.CreatedItems), result.RelationCount)
 	}
 	for _, created := range result.CreatedItems {
 		if created.Space != model.ItemSpaceMount || created.AssetTier != model.AssetTierAsset || !created.TierLocked {
-			t.Fatalf("复制资产必须落挂载空间、asset 阶段且锁定: %+v", created)
+			t.Fatalf("转存资产必须落挂载空间、asset 阶段且锁定: %+v", created)
 		}
 		if created.Storage != "in_place" || created.MountID != mount.ID {
-			t.Fatalf("复制资产挂载/存储语义不符: %+v", created)
+			t.Fatalf("转存资产挂载/存储语义不符: %+v", created)
 		}
 		absPath := store.ItemAbsPath(created)
 		if filepath.Dir(absPath) != mount.RootPath {
-			t.Fatalf("复制文件必须落在目标文件夹根目录: %s", absPath)
+			t.Fatalf("转存文件必须落在目标文件夹根目录: %s", absPath)
 		}
 		if _, err := os.Stat(absPath); err != nil {
-			t.Fatalf("复制文件不存在: %v", err)
+			t.Fatalf("转存文件不存在: %v", err)
 		}
 		if len(created.Tags) != 2 {
-			t.Fatalf("复制资产必须保留原标签，实际 %#v", created.Tags)
+			t.Fatalf("转存资产必须保留原标签，实际 %#v", created.Tags)
 		}
 	}
 
 	var copiedFirst model.AssetItem
+	var postMD model.AssetItem
 	for _, created := range result.CreatedItems {
-		if created.Title == "组图一" {
+		if created.Title == "组图一" && created.Kind == model.AssetKindImage {
 			copiedFirst = created
+		}
+		if strings.HasSuffix(created.RelativePath, ".md") {
+			postMD = created
 		}
 	}
 	if copiedFirst.UID == "" {
 		t.Fatalf("未找到第一张图片对应的复制资产: %#v", result.CreatedItems)
+	}
+	if postMD.UID == "" {
+		t.Fatalf("带正文的 X 多图整组转存必须同步生成保留正文的 Markdown: %#v", result.CreatedItems)
+	}
+	mdBytes, err := os.ReadFile(store.ItemAbsPath(postMD))
+	if err != nil || !strings.Contains(string(mdBytes), "这是一条多图推文的正文") || !strings.Contains(string(mdBytes), "多图推文的 AI 概要") {
+		t.Fatalf("转存的帖子 Markdown 未保留正文与 AI 概要: err=%v content=%q", err, string(mdBytes))
 	}
 	if copiedFirst.OCR.ExtractedText() != "图一识别文字" {
 		t.Fatalf("复制资产必须保留 OCR 正文，实际 %q", copiedFirst.OCR.ExtractedText())
@@ -398,16 +410,6 @@ func TestM5CollectionSaveXGroupImagesToAssetCopiesFiles(t *testing.T) {
 	}
 	if !bytes.Equal(copiedBytes, firstBytes) {
 		t.Fatal("复制图片内容必须与原收藏图片一致")
-	}
-
-	entries, err := os.ReadDir(mount.RootPath)
-	if err != nil {
-		t.Fatalf("读取目标文件夹失败: %v", err)
-	}
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".md") {
-			t.Fatalf("有本地图片的组卡不应额外生成 Markdown: %s", entry.Name())
-		}
 	}
 
 	for _, original := range []model.AssetItem{first, second} {
@@ -422,16 +424,57 @@ func TestM5CollectionSaveXGroupImagesToAssetCopiesFiles(t *testing.T) {
 		if err != nil {
 			t.Fatalf("查询原图已转存资产失败: %v", err)
 		}
-		if len(savedUIDs) != 1 {
-			t.Fatalf("每张原图应恰好对应 1 个转存资产，实际 %#v", savedUIDs)
+		if len(savedUIDs) != 2 {
+			t.Fatalf("每张原图应同时关联自身复制图与伴随帖子 Markdown（共 2 个资产），实际 %#v", savedUIDs)
 		}
 	}
 
-	if got := len(store.FilterItems(model.ItemQuery{Filter: model.SidebarFilter{Kind: model.FilterAssets}})); got != 2 {
-		t.Fatalf("资产页应出现 2 个转存资产，实际 %d", got)
+	if got := len(store.FilterItems(model.ItemQuery{Filter: model.SidebarFilter{Kind: model.FilterAssets}})); got != 3 {
+		t.Fatalf("资产页应出现 3 个转存资产（2 图 + 1 MD），实际 %d", got)
 	}
 	if got := len(store.FilterItems(model.ItemQuery{Filter: model.SidebarFilter{Kind: model.FilterCollections}})); got != 2 {
 		t.Fatalf("收藏夹应保留 2 张原图，实际 %d", got)
+	}
+
+	// B1 回归：刚转存出来的正式资产（space='mount'）即使保留着 x.com 来源 URL，也绝不允许再次被当成收藏夹条目转存
+	if _, err := store.SaveCollectionGroupToAsset(copiedFirst.ID, mount.UID); err == nil {
+		t.Fatal("B1 回归失败：space='mount' 的正式资产（即使带 X URL）必须拒绝转存")
+	}
+
+	// B3 回归：多图收藏组若其中一张原图丢失，整组转存必须失败关闭，绝不静默跳过漏转
+	if err := os.Remove(store.ItemAbsPath(second)); err != nil {
+		t.Fatalf("删除第二张测试原图失败: %v", err)
+	}
+	if _, err := store.SaveCollectionGroupToAsset(first.ID, mount.UID); err == nil {
+		t.Fatal("B3 回归失败：组内存在缺失媒体文件时必须失败关闭，绝不能静默丢弃组成员")
+	}
+}
+
+func TestM5ReviewB4TextMultiMemberGroupWritesRelationsForAllMembers(t *testing.T) {
+	store := m5OpenHubStore(t)
+	mount := m5AddWritableMount(t, store, "归档目录")
+
+	// 同推文 URL 的两条无本地媒体收藏成员（同一组卡）
+	m1, err := store.CreateCollectionNote("多成员纯文帖 1", "第一段帖子正文", "https://x.com/alice/status/88887777", []string{"同步"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, err := store.CreateCollectionNote("多成员纯文帖 2", "第二段补充正文", "https://x.com/alice/status/88887777", []string{"同步"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := store.SaveCollectionGroupToAsset(m1.ID, mount.UID)
+	if err != nil {
+		t.Fatalf("纯文多成员组转存失败: %v", err)
+	}
+	if len(res.CreatedItems) != 1 || res.RelationCount != 2 {
+		t.Fatalf("应生成 1 份 Markdown 并为全部 2 个成员写入 saved_from 血缘: items=%d rels=%d", len(res.CreatedItems), res.RelationCount)
+	}
+	for _, orig := range []model.AssetItem{m1, m2} {
+		uids, err := store.SavedAssetUIDsForSource(orig.UID)
+		if err != nil || len(uids) != 1 || uids[0] != res.CreatedItems[0].UID {
+			t.Fatalf("B4 回归失败：成员 %s 未记录已转存血缘: uids=%v err=%v", orig.UID, uids, err)
+		}
 	}
 }
 

@@ -143,7 +143,7 @@ func (a *AppController) renderInspectorSaveToAssetCard(c *ui.Context, group mode
 		return
 	}
 	cover := group.Cover
-	savedUIDs, _ := a.store.SavedAssetUIDsForSource(cover.UID)
+	savedUIDs := a.groupSavedAssetUIDs(group)
 	isSaved := len(savedUIDs) > 0
 
 	ui.Row(c.Key("insp-save-asset-bar")).FillWidth().Padding(8, 10).Gap(8).AlignItems(ui.Center).

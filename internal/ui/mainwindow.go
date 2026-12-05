@@ -507,9 +507,9 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			Radius(8).Background(ColorSurface).Border(1, searchBorder)
 		searchWrap.Children(func() {
 			a.renderSearchKindGroupTrigger(c)
-			ui.Text(c, "⌕").FontSize(fs(12)).TextColor(ColorMuted).Shrink(0)
+			ui.Box(c).Width(2).Shrink(0)
 			ui.TextInput(c.Key("main-search-in"), &a.view.SearchQuery).
-				Placeholder("搜索标题、标签或图中文字").FontSize(searchFont).Grow(1).MinWidth(0)
+				Placeholder("搜索标题、标签或文字").FontSize(searchFont).Grow(1).MinWidth(0)
 			if a.view.SearchQuery != "" {
 				clr := ui.Box(c.Key("main-search-clr")).Padding(2, 4).Shrink(0).Cursor(ui.CursorPointer)
 				if clr.Clicked() {

@@ -733,12 +733,9 @@ func (a *AppController) renderInspectorTierAndRelationsCard(c *ui.Context, group
 		})
 	}
 
-	// 2. 双向血缘卡片（来源资料 / 衍生资产，点击直跳）
-	if cover.UID == "" {
-		return
-	}
-	sources, derived, err := a.store.RelationsForUID(cover.UID)
-	if err != nil || (len(sources) == 0 && len(derived) == 0) {
+	// 2. 双向血缘卡片（汇总整组全部成员的来源资料 / 衍生资产，避免非封面成员的血缘被遗漏）
+	sources, derived := a.groupRelations(group)
+	if len(sources) == 0 && len(derived) == 0 {
 		return
 	}
 	ui.Column(c.Key("insp-relations-section")).FillWidth().Gap(6).Children(func() {
@@ -767,6 +764,62 @@ func (a *AppController) renderInspectorTierAndRelationsCard(c *ui.Context, group
 			}
 		})
 	})
+}
+
+func (a *AppController) groupRelations(group model.ItemGroup) (sources []model.ItemRelation, derived []model.ItemRelation) {
+	if a.store == nil {
+		return nil, nil
+	}
+	seenSrc := make(map[string]bool)
+	seenDrv := make(map[string]bool)
+	for _, m := range group.Members {
+		if m.UID == "" {
+			continue
+		}
+		srcs, drvs, err := a.store.RelationsForUID(m.UID)
+		if err != nil {
+			continue
+		}
+		for _, r := range srcs {
+			key := r.FromUID + "|" + r.ToUID + "|" + string(r.Kind)
+			if !seenSrc[key] {
+				seenSrc[key] = true
+				sources = append(sources, r)
+			}
+		}
+		for _, r := range drvs {
+			key := r.FromUID + "|" + r.ToUID + "|" + string(r.Kind)
+			if !seenDrv[key] {
+				seenDrv[key] = true
+				derived = append(derived, r)
+			}
+		}
+	}
+	return sources, derived
+}
+
+func (a *AppController) groupSavedAssetUIDs(group model.ItemGroup) []string {
+	if a.store == nil {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool)
+	for _, m := range group.Members {
+		if m.UID == "" {
+			continue
+		}
+		uids, err := a.store.SavedAssetUIDsForSource(m.UID)
+		if err != nil {
+			continue
+		}
+		for _, u := range uids {
+			if !seen[u] {
+				seen[u] = true
+				out = append(out, u)
+			}
+		}
+	}
+	return out
 }
 
 func (a *AppController) renderRelationJumpRow(c *ui.Context, key, targetUID, kindLabel string) {

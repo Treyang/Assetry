@@ -490,10 +490,15 @@ func (v *ViewState) DefaultHomeFilter(store *core.LibraryStore) model.SidebarFil
 	return model.SidebarFilter{Kind: model.FilterMaterials}
 }
 
-// isGroupInCollection 判断组卡是否归属于收藏夹（014 显式 Space=collection 或旧平台判定）。
+// isGroupInCollection 判断组卡是否归属于收藏夹：
+// 显式标注 Space='collection' 返回 true；显式标注 Space='mount' 一律返回 false（绝不因带外链 URL 误判正式资产）；
+// 仅历史空 Space 数据回退旧平台识别。
 func isGroupInCollection(g model.ItemGroup) bool {
 	if g.Cover.Space == model.ItemSpaceCollection {
 		return true
+	}
+	if g.Cover.Space == model.ItemSpaceMount {
+		return false
 	}
 	return model.IsCollectionGroup(g)
 }

@@ -225,7 +225,7 @@ func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string)
 	if !ok {
 		return result, fmt.Errorf("找不到收藏条目: %s", itemID)
 	}
-	if targetItem.Space != model.ItemSpaceCollection && !model.IsCollectionItem(targetItem) {
+	if !s.isCollectionEntry(targetItem) {
 		return result, fmt.Errorf("条目「%s」不属于收藏夹，无法转存", targetItem.Title)
 	}
 	group, ok := s.GroupForItem(itemID)
@@ -233,10 +233,10 @@ func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string)
 		return result, fmt.Errorf("找不到收藏条目: %s", itemID)
 	}
 	// 转存得到的新资产会保留来源链接，按组键也会落进同一组卡；
-	// 这里只取真正的收藏夹成员，避免把已转存资产再次当作待转存来源。
+	// Hub 模式下严格仅取 Space='collection' 的真正收藏成员，绝不误把正式资产当作待转存来源。
 	members := make([]model.AssetItem, 0, len(group.Members))
 	for _, member := range group.Members {
-		if member.Space != model.ItemSpaceCollection && !model.IsCollectionItem(member) {
+		if !s.isCollectionEntry(member) {
 			continue
 		}
 		members = append(members, member)
@@ -246,7 +246,7 @@ func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string)
 	}
 	collectionGroup := model.ItemGroup{Key: group.Key, Members: members}
 	collectionGroup.Cover = members[0]
-	if group.Cover.Space == model.ItemSpaceCollection || model.IsCollectionItem(group.Cover) {
+	if s.isCollectionEntry(group.Cover) {
 		collectionGroup.Cover = group.Cover
 	}
 	for _, member := range members {
@@ -259,11 +259,18 @@ func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string)
 	}
 
 	now := s.nowFn()
-	plans := make([]collectionSavePlan, 0, len(members))
-	mediaSources := s.collectionCopyableMedia(members)
+	plans := make([]collectionSavePlan, 0, len(members)+1)
+	mediaSources, mediaErr := s.collectionCopyableMedia(members)
+	if mediaErr != nil {
+		return result, mediaErr
+	}
 	if len(mediaSources) > 0 {
 		for _, source := range mediaSources {
 			plans = append(plans, collectionCopyPlan(source))
+		}
+		// 带正文、引用、AI 概要或用户备注的多图/图文帖：同步生成帖子 Markdown，防止整组转存丢失帖子正文
+		if collectionGroupHasTextContent(collectionGroup) {
+			plans = append(plans, collectionMarkdownPlan(collectionGroup))
 		}
 	} else {
 		plans = append(plans, collectionMarkdownPlan(collectionGroup))
@@ -402,17 +409,23 @@ func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string)
 		created = append(created, saved)
 		createdUIDs = append(createdUIDs, saved.UID)
 
-		if _, ok := identity.ParseULID(plan.sourceUID); !ok {
+		if len(plan.sourceUIDs) == 0 {
 			return fail(fmt.Errorf("来源收藏条目缺少有效 UID，已拒绝写入血缘（%s）", plan.title))
 		}
-		relRes, relErr := s.db.Execute(ctx,
-			`INSERT OR IGNORE INTO item_relations (from_uid, to_uid, kind, created_at) VALUES (?, ?, ?, ?)`,
-			saved.UID, plan.sourceUID, string(model.RelationSavedFrom), now.UnixMilli())
-		if relErr != nil {
-			return fail(fmt.Errorf("写入 saved_from 血缘失败（%s）: %w", plan.title, relErr))
-		}
-		if relRes.Changes > 0 {
-			result.RelationCount++
+		for _, srcUID := range plan.sourceUIDs {
+			normSrc, ok := identity.ParseULID(srcUID)
+			if !ok {
+				return fail(fmt.Errorf("来源收藏条目缺少有效 UID，已拒绝写入血缘（%s）", plan.title))
+			}
+			relRes, relErr := s.db.Execute(ctx,
+				`INSERT OR IGNORE INTO item_relations (from_uid, to_uid, kind, created_at) VALUES (?, ?, ?, ?)`,
+				saved.UID, normSrc, string(model.RelationSavedFrom), now.UnixMilli())
+			if relErr != nil {
+				return fail(fmt.Errorf("写入 saved_from 血缘失败（%s）: %w", plan.title, relErr))
+			}
+			if relRes.Changes > 0 {
+				result.RelationCount++
+			}
 		}
 	}
 
@@ -503,7 +516,7 @@ func (s *LibraryStore) ExportCollectionsMarkdown(destPath string) (ExportCollect
 	}
 	items := make([]model.AssetItem, 0)
 	for _, item := range s.Items() {
-		if item.Space == model.ItemSpaceCollection || model.IsCollectionItem(item) {
+		if s.isCollectionEntry(item) {
 			items = append(items, item)
 		}
 	}
@@ -642,15 +655,25 @@ type collectionMediaSource struct {
 	absPath string
 }
 
+// isCollectionEntry 判断条目是否真正归属收藏夹：
+// Hub 模式下严格以 Space='collection' 为准，绝不把携带平台 URL 的正式资产（Space='mount'）误判为收藏夹；
+// 仅非 Hub 历史单库模式下回退到 model.IsCollectionItem。
+func (s *LibraryStore) isCollectionEntry(item model.AssetItem) bool {
+	if s != nil && s.hubMode {
+		return item.Space == model.ItemSpaceCollection
+	}
+	return item.Space == model.ItemSpaceCollection || model.IsCollectionItem(item)
+}
+
 // collectionSavePlan 描述一个待创建资产的文件来源与落库事实。
 type collectionSavePlan struct {
-	sourceUID string
-	title     string
-	kind      model.AssetKind
-	note      string
-	tags      []string
-	sourceURL string
-	ocr       model.OCRStatus
+	sourceUIDs []string
+	title      string
+	kind       model.AssetKind
+	note       string
+	tags       []string
+	sourceURL  string
+	ocr        model.OCRStatus
 
 	aspectRatio   float64
 	pixelWidth    int
@@ -665,29 +688,51 @@ type collectionSavePlan struct {
 	placedExt     string
 }
 
-// collectionCopyableMedia 返回组内存在真实可读本地文件的媒体成员；文件缺失或不可读时跳过。
-func (s *LibraryStore) collectionCopyableMedia(members []model.AssetItem) []collectionMediaSource {
+// collectionCopyableMedia 校验并返回组内所有带本地文件的媒体成员；
+// 失败关闭：只要任一带本地文件路径的成员缺失或不可读，立即报错中止整组转存，绝不静默丢弃组成员。
+func (s *LibraryStore) collectionCopyableMedia(members []model.AssetItem) ([]collectionMediaSource, error) {
 	out := make([]collectionMediaSource, 0, len(members))
 	for _, member := range members {
 		if strings.TrimSpace(member.RelativePath) == "" {
 			continue
 		}
+		if member.FileHealth.Missing {
+			return nil, fmt.Errorf("收藏媒体文件「%s」已缺失，已中止整组转存（避免漏转成员）", member.Title)
+		}
 		absPath := s.ItemAbsPath(member)
 		if absPath == "" {
-			continue
+			return nil, fmt.Errorf("无法定位收藏媒体文件「%s」的本地路径，已中止整组转存", member.Title)
 		}
 		info, err := os.Stat(absPath)
 		if err != nil || !info.Mode().IsRegular() {
-			continue
+			return nil, fmt.Errorf("收藏媒体文件「%s」缺失或不可访问，已中止整组转存", member.Title)
 		}
 		f, openErr := os.Open(absPath)
 		if openErr != nil {
-			continue
+			return nil, fmt.Errorf("无法读取收藏媒体文件「%s」: %w", member.Title, openErr)
 		}
 		_ = f.Close()
 		out = append(out, collectionMediaSource{member: member, absPath: absPath})
 	}
-	return out
+	return out, nil
+}
+
+// collectionGroupHasTextContent 判断收藏组卡是否带有需要伴随保存的帖子正文、引用、AI 概要或个人备注。
+func collectionGroupHasTextContent(group model.ItemGroup) bool {
+	post := model.ParseGroupPost(group)
+	if strings.TrimSpace(collectionGroupBody(group, post)) != "" {
+		return true
+	}
+	if strings.TrimSpace(collectionQuotedBlock(post)) != "" {
+		return true
+	}
+	if strings.TrimSpace(collectionGroupAISummary(group)) != "" {
+		return true
+	}
+	if strings.TrimSpace(collectionGroupNote(group)) != "" {
+		return true
+	}
+	return false
 }
 
 // collectionCopyPlan 为单个媒体成员构造「复制原文件」的转存计划。
@@ -714,7 +759,7 @@ func collectionCopyPlan(source collectionMediaSource) collectionSavePlan {
 		ocr = model.OCRStatus{Kind: model.OCRStatusNotApplicable}
 	}
 	return collectionSavePlan{
-		sourceUID:   member.UID,
+		sourceUIDs:  []string{member.UID},
 		title:       title,
 		kind:        kind,
 		note:        member.Note,
@@ -741,12 +786,19 @@ func collectionMarkdownPlan(group model.ItemGroup) collectionSavePlan {
 		IncludeSavedState: false,
 		IncludeLocalMedia: false,
 	})
-	sourceUID := group.Cover.UID
-	if sourceUID == "" && len(group.Members) > 0 {
-		sourceUID = group.Members[0].UID
+	sourceUIDs := make([]string, 0, len(group.Members))
+	seenUID := make(map[string]bool, len(group.Members))
+	for _, m := range group.Members {
+		if norm, ok := identity.ParseULID(m.UID); ok && !seenUID[norm] {
+			seenUID[norm] = true
+			sourceUIDs = append(sourceUIDs, norm)
+		}
+	}
+	if len(sourceUIDs) == 0 && group.Cover.UID != "" {
+		sourceUIDs = append(sourceUIDs, group.Cover.UID)
 	}
 	return collectionSavePlan{
-		sourceUID:   sourceUID,
+		sourceUIDs:  sourceUIDs,
 		title:       title,
 		kind:        model.AssetKindText,
 		note:        collectionGroupNote(group),
