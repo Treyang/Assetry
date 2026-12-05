@@ -4,7 +4,41 @@ import (
 	"log"
 
 	"assetry/internal/core"
+	"assetry/internal/core/model"
 )
+
+// launchHubOnStart 是 014 默认启动入口：取消前置选库引导窗，静默初始化 ~/assetry/（或已迁移的数据目录），
+// 直进三栏主窗口并默认展示「资产」可筛选总览页；若 hub.sqlite 损坏也在主窗内嵌损坏恢复卡。
+func (a *AppController) launchHubOnStart(customDataDir string) bool {
+	if a.store == nil || a.opts.ForceOnboarding {
+		return false
+	}
+	err := a.store.OpenHub(customDataDir)
+	// Hub 模式默认视图一律为「资产」总览页
+	a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterAssets}
+	if err != nil {
+		log.Printf("assetry/hub: 打开统一数据目录失败: %v", err)
+		if !a.store.CorruptState.IsActive {
+			a.view.MainBannerToast = "打开数据目录失败：" + err.Error()
+		}
+		a.showMainWindow()
+		a.syncNotchWindowBounds()
+		a.invalidateAll()
+		return true
+	}
+
+	// 检测是否存在待迁移的旧版 V3 单库（仅做轻量路径探测，绝不写旧库）
+	if legacyDir, ok := a.store.DetectPendingLegacyLibrary(); ok {
+		a.pendingLegacyDir = legacyDir
+		a.legacyBannerDismissed = false
+	} else {
+		a.pendingLegacyDir = ""
+	}
+
+	a.onLibraryBound()
+	a.scanAllMountsAsync()
+	return true
+}
 
 // restoreLastLibraryOnLaunch 在应用就绪后尝试恢复上次资产库，并按结果决定首屏。
 // 返回值表示恢复流程是否已接管首屏展示（false 时按既有 ShowOnboardingWindow 逻辑走）。

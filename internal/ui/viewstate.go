@@ -352,22 +352,74 @@ func (v *ViewState) TotalCount(store *core.LibraryStore) int {
 	return len(model.GroupItems(v.Items(store)))
 }
 
-// MaterialsCount 返回素材库（非外部内容平台）按组去重后的卡数。
+// DefaultHomeFilter 返回当前模式下的主页默认筛选：Hub 模式默认「资产」，旧单库模式保持「素材库」。
+func (v *ViewState) DefaultHomeFilter(store *core.LibraryStore) model.SidebarFilter {
+	if store != nil && store.IsHubMode() {
+		return model.SidebarFilter{Kind: model.FilterAssets}
+	}
+	return model.SidebarFilter{Kind: model.FilterMaterials}
+}
+
+// isGroupInCollection 判断组卡是否归属于收藏夹（014 显式 Space=collection 或旧平台判定）。
+func isGroupInCollection(g model.ItemGroup) bool {
+	if g.Cover.Space == model.ItemSpaceCollection {
+		return true
+	}
+	return model.IsCollectionGroup(g)
+}
+
+// MaterialsCount 返回素材库（非收藏夹，即全部挂载文件）按组去重后的卡数。
 func (v *ViewState) MaterialsCount(store *core.LibraryStore) int {
 	n := 0
 	for _, g := range model.GroupItems(v.Items(store)) {
-		if !model.IsCollectionGroup(g) {
+		if !isGroupInCollection(g) {
 			n++
 		}
 	}
 	return n
 }
 
-// CollectionsCount 返回收藏夹（外部内容平台）按组去重后的卡数。
+// AssetsCount 返回正式资产层（space=mount 且 asset_tier=asset）按组去重后的卡数。
+func (v *ViewState) AssetsCount(store *core.LibraryStore) int {
+	n := 0
+	for _, g := range model.GroupItems(v.Items(store)) {
+		if !isGroupInCollection(g) && g.Cover.AssetTier == model.AssetTierAsset {
+			n++
+		}
+	}
+	return n
+}
+
+// SourcesCount 返回原始资料层（space=mount 且 asset_tier=source）按组去重后的卡数。
+func (v *ViewState) SourcesCount(store *core.LibraryStore) int {
+	n := 0
+	for _, g := range model.GroupItems(v.Items(store)) {
+		if !isGroupInCollection(g) && g.Cover.AssetTier == model.AssetTierSource {
+			n++
+		}
+	}
+	return n
+}
+
+// MountItemCount 返回指定挂载文件夹下按组去重后的条目数。
+func (v *ViewState) MountItemCount(store *core.LibraryStore, mountUID string) int {
+	if mountUID == "" {
+		return 0
+	}
+	n := 0
+	for _, g := range model.GroupItems(v.Items(store)) {
+		if strings.EqualFold(g.Cover.MountUID, mountUID) && !isGroupInCollection(g) {
+			n++
+		}
+	}
+	return n
+}
+
+// CollectionsCount 返回收藏夹按组去重后的卡数。
 func (v *ViewState) CollectionsCount(store *core.LibraryStore) int {
 	n := 0
 	for _, g := range model.GroupItems(v.Items(store)) {
-		if model.IsCollectionGroup(g) {
+		if isGroupInCollection(g) {
 			n++
 		}
 	}
@@ -437,12 +489,17 @@ func (v *ViewState) CrossSectionSearchHint(store *core.LibraryStore) (target mod
 	}
 	var alt model.SidebarFilter
 	switch v.SidebarFilter.Kind {
-	case model.FilterMaterials, model.FilterByKind:
+	case model.FilterMaterials, model.FilterByKind, model.FilterAssets, model.FilterSources, model.FilterByMount:
 		alt = model.SidebarFilter{Kind: model.FilterCollections}
 		label = "收藏夹"
 	case model.FilterCollections:
-		alt = model.SidebarFilter{Kind: model.FilterMaterials}
-		label = "素材库"
+		if store.IsHubMode() {
+			alt = model.SidebarFilter{Kind: model.FilterMaterials}
+			label = "全部文件"
+		} else {
+			alt = model.SidebarFilter{Kind: model.FilterMaterials}
+			label = "素材库"
+		}
 	default:
 		return model.SidebarFilter{}, "", 0
 	}
@@ -640,8 +697,19 @@ func (v *ViewState) DismissOrganizeToast() {
 // AfterIngest 在收容成功后同步选中项、筛选与顶部面板状态。
 func (v *ViewState) AfterIngest(item model.AssetItem, fromNotch bool) {
 	v.SelectedItemID = item.ID
-	if model.IsCollectionItem(item) {
+	if item.Space == model.ItemSpaceCollection || model.IsCollectionItem(item) {
 		v.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
+	} else if item.MountUID != "" {
+		// Hub 模式下收容的文件：若当前正在查看目标文件夹则保留当前文件夹视图；否则按资产/原始资料切换
+		if v.SidebarFilter.Kind == model.FilterByMount && strings.EqualFold(v.SidebarFilter.MountUID, item.MountUID) {
+			// 保持当前文件夹视图
+		} else if item.AssetTier == model.AssetTierAsset {
+			v.SidebarFilter = model.SidebarFilter{Kind: model.FilterAssets}
+		} else if item.AssetTier == model.AssetTierSource {
+			v.SidebarFilter = model.SidebarFilter{Kind: model.FilterSources}
+		} else {
+			v.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
+		}
 	} else {
 		v.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
 	}
@@ -740,7 +808,7 @@ func (v *ViewState) SyncSelectionAfterReload(store *core.LibraryStore) {
 	v.SelectedItemID = visible[0].Cover.ID
 }
 
-// AfterRemoveTag 在移除标签后，如果当前按标签筛选的标签已不存在则回到素材库。
+// AfterRemoveTag 在移除标签后，如果当前按标签筛选的标签已不存在则回到默认主页视图。
 func (v *ViewState) AfterRemoveTag(store *core.LibraryStore, tag string) {
 	if v.SidebarFilter.Kind != model.FilterByTag {
 		return
@@ -750,7 +818,7 @@ func (v *ViewState) AfterRemoveTag(store *core.LibraryStore, tag string) {
 			return
 		}
 	}
-	v.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
+	v.SidebarFilter = v.DefaultHomeFilter(store)
 }
 
 // indexOfItem 返回条目在 core 事实列表中的位置；不存在时为 -1。

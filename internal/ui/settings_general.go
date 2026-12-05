@@ -212,17 +212,23 @@ func (a *AppController) renderSettingsBridgeCard(c *ui.Context) {
 }
 
 func (a *AppController) renderSettingsLibraryCard(c *ui.Context) {
+	isHub := a.store != nil && a.store.IsHubMode()
 	libName := "未绑定资产库"
 	libPath := "尚未选择本地文件夹"
 	mountState := "未绑定"
 	if a.store != nil {
 		libName = a.store.LibraryDisplayName()
+		if isHub {
+			libName = fmt.Sprintf("统一数据目录（%d 个已挂文件夹）", len(a.store.VisibleMounts()))
+		}
 		if a.store.CurrentLocation != nil {
 			libPath = a.store.CurrentLocation.RootPath
 		} else if p := a.disconnectedLibraryPath(); p != "" {
 			libPath = p
 		}
 		switch {
+		case a.store.CorruptState.IsActive:
+			mountState = "索引损坏待恢复"
 		case !a.store.HasActiveLibrary():
 			mountState = "未绑定"
 		case a.store.IsLibraryDisconnected:
@@ -236,17 +242,21 @@ func (a *AppController) renderSettingsLibraryCard(c *ui.Context) {
 
 	ui.Column(c.Key("settings-lib-info")).FillWidth().Padding(15).Gap(10).Radius(12).
 		Background(ColorPaper).Border(1, ColorLine).Children(func() {
-		ui.Text(c, "资产库与数据").FontSize(fs(13.5)).Bold().TextColor(ColorInk)
-		renderSettingsKVRow(c, "当前资产库", libName)
+		cardTitle := "资产库与数据"
+		if isHub {
+			cardTitle = "数据目录与文件夹"
+		}
+		ui.Text(c, cardTitle).FontSize(fs(13.5)).Bold().TextColor(ColorInk)
+		renderSettingsKVRow(c, "当前状态", libName)
 		renderSettingsKVRow(c, "挂载状态", mountState)
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			ui.Text(c, "目录路径").FontSize(fs(12)).TextColor(ColorTextMuted)
+			ui.Text(c, "数据目录路径").FontSize(fs(12)).TextColor(ColorTextMuted)
 			ui.Box(c).FillWidth().Padding(8, 10).Radius(8).Background(ColorSurface).Border(1, ColorLine).Children(func() {
 				ui.Text(c, libPath).FontSize(fs(11.5)).Wrap().Selectable().TextColor(ColorTextPrimary)
 			})
 		})
 		ui.Box(c).FillWidth().Height(1).Background(ColorLine)
-		ui.Text(c, "每日自动备份：每天首次可写打开资产库时，自动将数据库快照备份至库内 .assetry/backups/ 并保留最近 7 份。").
+		ui.Text(c, "每日自动备份：每天首次可写打开时，自动将索引数据库备份至 .assetry/backups/ 并保留最近 7 份；绝不向您的自定义文件夹内写入 .assetry。").
 			FontSize(fs(11.5)).Wrap().LineHeight(1.45).TextColor(ColorTextMuted)
 
 		ui.Row(c).FillWidth().Gap(10).Wrap().Children(func() {
@@ -259,14 +269,34 @@ func (a *AppController) renderSettingsLibraryCard(c *ui.Context) {
 				ui.Text(c, "在访达中打开").FontSize(fs(12)).Bold().TextColor(ColorInk).NoWrap()
 			})
 
-			switchBtn := ui.Box(c.Key("settings-lib-switch")).Padding(7, 14).Radius(8).
-				Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer)
-			if switchBtn.Clicked() {
-				a.openOnboardingWindow()
+			if isHub {
+				moveBtn := ui.Box(c.Key("settings-hub-migrate")).Padding(7, 14).Radius(8).
+					Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer)
+				if moveBtn.Clicked() {
+					a.pickMigrateHubDataDirAsync()
+				}
+				moveBtn.Children(func() {
+					ui.Text(c, "移动数据目录…").FontSize(fs(12)).Bold().TextColor(ColorInk).NoWrap()
+				})
+
+				legacyBtn := ui.Box(c.Key("settings-hub-legacy")).Padding(7, 14).Radius(8).
+					Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer)
+				if legacyBtn.Clicked() {
+					a.pickLegacyLibraryToImportAsync()
+				}
+				legacyBtn.Children(func() {
+					ui.Text(c, "导入旧版资产库…").FontSize(fs(12)).Bold().TextColor(ColorInk).NoWrap()
+				})
+			} else {
+				switchBtn := ui.Box(c.Key("settings-lib-switch")).Padding(7, 14).Radius(8).
+					Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer)
+				if switchBtn.Clicked() {
+					a.openOnboardingWindow()
+				}
+				switchBtn.Children(func() {
+					ui.Text(c, "切换或新建库").FontSize(fs(12)).Bold().TextColor(ColorInk).NoWrap()
+				})
 			}
-			switchBtn.Children(func() {
-				ui.Text(c, "切换或新建库").FontSize(fs(12)).Bold().TextColor(ColorInk).NoWrap()
-			})
 
 			rescanBtn := ui.Box(c.Key("settings-lib-rescan")).Padding(7, 14).Radius(8).
 				Background(ColorAccent).Cursor(ui.CursorPointer)
@@ -274,7 +304,11 @@ func (a *AppController) renderSettingsLibraryCard(c *ui.Context) {
 				a.rescanLibrary()
 			}
 			rescanBtn.Children(func() {
-				ui.Text(c, "重新扫描").FontSize(fs(12)).Bold().TextColor(ColorAccentText).NoWrap()
+				rescanLbl := "重新扫描"
+				if isHub {
+					rescanLbl = "重新扫描全部文件夹"
+				}
+				ui.Text(c, rescanLbl).FontSize(fs(12)).Bold().TextColor(ColorAccentText).NoWrap()
 			})
 		})
 	})

@@ -289,6 +289,26 @@ type AppController struct {
 	settingsTrialResult        *ai.AIRuleTrialResult
 	settingsTrialStatusText    string
 	settingsTrialStatusErr     bool
+
+	// 014 M2：多挂载文件夹管理、旧 V3 库预演导入与后台挂载扫描
+	pendingLegacyDir      string
+	legacyBannerDismissed bool
+	legacyImportPreview   *core.LegacyImportPreview
+	legacyImportNameDraft string
+	legacyImportErrText   string
+	isAddMountModalOpen   bool
+	addMountPathDraft     string
+	addMountNameDraft     string
+	addMountTierDraft     model.MountDefaultTier
+	addMountTemplateDraft model.MountTemplate
+	addMountCapDraft      model.MountCapability
+	addMountErrText       string
+	manageMountUID        string
+	manageMountNameDraft  string
+	manageMountErrText    string
+	mountScanGen          uint64
+	mountScanDispatch     func(func())
+	lastFocusScanAt       time.Time
 }
 
 // Run 启动基于 Go (mygo) 原生 GPU 渲染的 assetry 桌面应用。
@@ -318,7 +338,13 @@ func Run(opts LaunchOptions) error {
 	if pointerPath, err := appconfig.DefaultLibraryPointerPath(); err == nil {
 		ctrl.store.SetLibraryPointerPath(pointerPath)
 	} else {
-		log.Printf("assetry/library: 资产库指针路径不可用，启动恢复已关闭: %v", err)
+		log.Printf("assetry/library: 资产库指针路径不可用，旧库检测已关闭: %v", err)
+	}
+	// 014 可见数据目录指针（hub-dir.json）同样只落用户配置目录。
+	if hubPtrPath, err := appconfig.DefaultHubPointerPath(); err == nil {
+		ctrl.store.SetHubPointerPath(hubPtrPath)
+	} else {
+		log.Printf("assetry/hub: 数据目录指针路径不可用，将使用默认 ~/assetry: %v", err)
 	}
 	// AI 配置文件只落用户配置目录（0600），路径不可用时记录日志不阻断启动。
 	if aiConfigPath, err := ai.DefaultAIConfigPath(); err == nil {
@@ -355,8 +381,8 @@ func Run(opts LaunchOptions) error {
 		ctrl.startBridgeServer()
 		ctrl.prefetchSystemFonts()
 
-		if !opts.ForceOnboarding && ctrl.restoreLastLibraryOnLaunch() {
-			// restoreLastLibraryOnLaunch 已按恢复结果决定首屏（主窗或引导窗）。
+		if !opts.ForceOnboarding && ctrl.launchHubOnStart("") {
+			// 014 默认直进主页，取消前置启动选库引导窗。
 		} else if opts.ForceOnboarding || ctrl.store.ShowOnboardingWindow {
 			ctrl.showOnboardingWindow()
 		} else {
@@ -397,7 +423,14 @@ func (a *AppController) setupAppMenu() {
 				{Label: "打开 assetry 主窗口", Accelerator: "CmdOrCtrl+O", Click: func(*mygo.MenuItem, *mygo.Window) { a.openPrimarySurface() }},
 				{Label: "设置…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) { a.openSettingsWindow("") }},
 				{Label: "展开 / 收起顶部刘海", Accelerator: "CmdOrCtrl+K", Click: func(*mygo.MenuItem, *mygo.Window) { a.toggleNotchPreview() }},
-				{Label: "切换或选择资产库目录…", Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) { a.openOnboardingWindow() }},
+				{Label: "添加本地文件夹…", Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) {
+					if a.store != nil && a.store.IsHubMode() {
+						a.showMainWindow()
+						a.openAddMountModal("")
+					} else {
+						a.openOnboardingWindow()
+					}
+				}},
 				{Label: "断开浏览器扩展连接", Click: func(*mygo.MenuItem, *mygo.Window) { a.disconnectBrowserExtensions() }},
 				mygo.Separator(),
 				{Role: mygo.RoleClose},
@@ -449,6 +482,16 @@ func (a *AppController) setupWindows() {
 		e.PreventDefault()
 		a.mainWin.Hide()
 	})
+	a.mainWin.OnFocus(func() {
+		if a.quitting || a.store == nil || !a.store.IsHubMode() || a.store.CorruptState.IsActive || a.store.IsLibraryReadOnly {
+			return
+		}
+		if time.Since(a.lastFocusScanAt) < 3*time.Second {
+			return
+		}
+		a.lastFocusScanAt = time.Now()
+		a.scanAllMountsAsync()
+	})
 
 	// 3. 首次启动 / 切换库路径引导窗（560×410 pt）
 	a.onboardingWin = mygo.NewWindow(mygo.WindowOptions{
@@ -494,7 +537,7 @@ func (a *AppController) setupWindows() {
 }
 
 func (a *AppController) openPrimarySurface() {
-	if a.store.HasActiveLibrary() {
+	if a.store.IsHubMode() || a.store.HasActiveLibrary() {
 		a.showMainWindow()
 	} else {
 		a.showOnboardingWindow()
@@ -544,6 +587,7 @@ func (a *AppController) openOnboardingWindow() {
 }
 
 func (a *AppController) onLibraryBound() {
+	a.mountScanGen++
 	a.ocrGeneration++
 	a.thumbGeneration++
 	a.aiSummaryGeneration++
@@ -1025,6 +1069,12 @@ func (a *AppController) deleteGroupRuleOutput(itemID, ruleID string) {
 // 启动时库目录失联（db 未打开）的离线态下，本入口同时承担「插回外接盘后重新挂载」的职责。
 func (a *AppController) rescanLibrary() {
 	if a.quitting || a.store == nil {
+		return
+	}
+	if a.store.IsHubMode() {
+		a.view.MainBannerToast = "正在后台扫描全部已挂载文件夹…"
+		a.scanAllMountsAsync()
+		a.invalidateAll()
 		return
 	}
 	if !a.store.HasActiveLibrary() {

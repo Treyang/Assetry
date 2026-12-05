@@ -43,10 +43,15 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 				if a.store.IsLibraryDisconnected {
 					a.renderLibraryOfflineBanner(c)
 				}
+				// 014：待导入旧版资产库非阻塞横幅 & 单挂载离线横幅
+				a.renderLegacyImportBanner(c)
+				a.renderActiveMountOfflineBanner(c)
 
 				// 画布主体
 				ui.Box(c).Grow(1).MinWidth(0).FillWidth().Background(ColorWhite).Children(func() {
-					if a.store.IsLibraryDisconnected {
+					if a.store.CorruptState.IsActive {
+						a.renderMainWindowDatabaseCorruptFallback(c)
+					} else if a.store.IsLibraryDisconnected {
 						a.renderDisconnectedFallback(c)
 					} else if a.view.ShouldRenderFeed(a.store) {
 						a.renderFeedView(c)
@@ -93,6 +98,23 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 			})
 		}
 
+		// 014：添加文件夹弹窗 / 管理文件夹弹窗 / 旧版资产库预演弹窗
+		if a.isAddMountModalOpen {
+			ui.Overlay(c, func() {
+				a.renderAddMountModal(c)
+			})
+		}
+		if a.manageMountUID != "" {
+			ui.Overlay(c, func() {
+				a.renderManageMountModal(c)
+			})
+		}
+		if a.legacyImportPreview != nil {
+			ui.Overlay(c, func() {
+				a.renderLegacyImportPreviewModal(c)
+			})
+		}
+
 		// 浏览器扩展配对确认卡：放在最上层，库未挂载/离线时也必须能看到
 		if a.bridge.pairing != nil {
 			ui.Overlay(c, func() {
@@ -106,6 +128,13 @@ func (a *AppController) handleMainWindowShortcuts(c *ui.Context) {
 	if c.Shortcut(0, ui.KeyEscape) {
 		if a.view.QuickLookItemID != "" {
 			a.view.QuickLookItemID = ""
+		} else if a.legacyImportPreview != nil {
+			a.legacyImportPreview = nil
+			a.legacyImportErrText = ""
+		} else if a.isAddMountModalOpen {
+			a.isAddMountModalOpen = false
+		} else if a.manageMountUID != "" {
+			a.manageMountUID = ""
 		} else if a.isQuickNoteModalOpen {
 			a.isQuickNoteModalOpen = false
 		}
@@ -144,34 +173,58 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 
 	ui.Column(c).Width(SidebarWidth).Shrink(0).FillHeight().Background(ColorSidebarSurface).
 		Padding(topPad, 10, 12, 10).Gap(12).Children(func() {
-		// 顶部库切换器（36 pt 高）+ 访达打开按钮
+		// 顶部数据目录头（Hub 模式直进主页，不再弹选库窗；旧单库模式保留切库入口）
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			switcher := ui.Row(c.Key("lib-switch")).Grow(1).MinWidth(0).Height(36).Padding(0, 8).Gap(8).AlignItems(ui.Center).
-				Radius(9).Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer).
-				Tooltip("切换文件夹")
-			if switcher.Clicked() {
-				a.openOnboardingWindow()
+			if a.store.IsHubMode() {
+				hubBtn := ui.Row(c.Key("hub-home-header")).Grow(1).MinWidth(0).Height(36).Padding(0, 8).Gap(8).AlignItems(ui.Center).
+					Radius(9).Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer).
+					Tooltip("打开数据目录与设置")
+				if hubBtn.Clicked() {
+					a.openSettingsWindow(SettingsSectionGeneral)
+				}
+				hubBtn.Children(func() {
+					ui.Box(c).Size(24, 24).Shrink(0).Radius(7).Background(ColorNotchBlack).Center().Children(func() {
+						ui.Text(c, "A").FontSize(fs(11.5)).Bold().TextColor(ColorNotchAccent)
+					})
+					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+						ui.Text(c, "assetry").FontSize(fs(12)).Bold().TextColor(ColorInk).SingleLine().Ellipsis("…")
+						sub := "多文件夹"
+						if a.store.CorruptState.IsActive {
+							sub = "待恢复"
+						} else if a.store.IsLibraryReadOnly {
+							sub = "只读保护"
+						}
+						ui.Text(c, sub).FontSize(fs(9.5)).TextColor(ColorMuted).NoWrap()
+					})
+				})
+			} else {
+				switcher := ui.Row(c.Key("lib-switch")).Grow(1).MinWidth(0).Height(36).Padding(0, 8).Gap(8).AlignItems(ui.Center).
+					Radius(9).Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer).
+					Tooltip("切换文件夹")
+				if switcher.Clicked() {
+					a.openOnboardingWindow()
+				}
+				switcher.Children(func() {
+					ui.Box(c).Size(24, 24).Shrink(0).Radius(7).Background(ColorNotchBlack).Center().Children(func() {
+						ui.Text(c, "库").FontSize(fs(11)).Bold().TextColor(ColorNotchAccent)
+					})
+					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+						ui.Text(c, a.store.LibraryDisplayName()).FontSize(fs(12)).Bold().TextColor(ColorInk).SingleLine().Ellipsis("…")
+						sub := "本地"
+						if a.store.IsLibraryDisconnected {
+							sub = "已离线"
+						} else if a.store.IsLibraryReadOnly {
+							sub = "只读"
+						}
+						ui.Text(c, sub).FontSize(fs(9.5)).TextColor(ColorMuted).NoWrap()
+					})
+					ui.Text(c, "↕").FontSize(fs(10)).TextColor(ColorMuted).Shrink(0)
+				})
 			}
-			switcher.Children(func() {
-				ui.Box(c).Size(24, 24).Shrink(0).Radius(7).Background(ColorNotchBlack).Center().Children(func() {
-					ui.Text(c, "库").FontSize(fs(11)).Bold().TextColor(ColorNotchAccent)
-				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, a.store.LibraryDisplayName()).FontSize(fs(12)).Bold().TextColor(ColorInk).SingleLine().Ellipsis("…")
-					sub := "本地"
-					if a.store.IsLibraryDisconnected {
-						sub = "已离线"
-					} else if a.store.IsLibraryReadOnly {
-						sub = "只读"
-					}
-					ui.Text(c, sub).FontSize(fs(9.5)).TextColor(ColorMuted).NoWrap()
-				})
-				ui.Text(c, "↕").FontSize(fs(10)).TextColor(ColorMuted).Shrink(0)
-			})
 
 			finderBtn := ui.Box(c.Key("open-finder")).Size(38, 36).Shrink(0).Radius(9).Background(ColorSurface).
 				Border(1, ColorLine).Center().Cursor(ui.CursorPointer).
-				Tooltip("在访达中打开文件夹")
+				Tooltip("在访达中打开数据目录")
 			if finderBtn.Clicked() {
 				a.revealCurrentLibraryInFinder()
 			}
@@ -180,33 +233,49 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 			})
 		})
 
-		// 中段可滚动导航（素材库 / 收藏夹与动态平台子项 / 未打标 / 类型 / 标签）
+		// 中段可滚动导航
 		ui.Scroll(c.Key("sidebar-scroll")).Grow(1).FillWidth().Scrollbars(false).Children(func() {
 			ui.Column(c).FillWidth().Gap(14).Children(func() {
-				ui.Column(c).FillWidth().Gap(2).Children(func() {
-					a.renderSidebarRow(c, "materials", "⊞", "素材库", a.view.MaterialsCount(a.store), model.SidebarFilter{Kind: model.FilterMaterials})
-					a.renderSidebarRow(c, "collections", "◈", "收藏夹", a.view.CollectionsCount(a.store), model.SidebarFilter{Kind: model.FilterCollections})
-					for _, pc := range a.view.CollectionPlatformCounts(a.store) {
-						a.renderSidebarPlatformRow(c, pc)
-					}
-					a.renderSidebarRow(c, "untagged", "○", "未打标", a.view.UntaggedCount(a.store), model.SidebarFilter{Kind: model.FilterUntagged})
-				})
-
-				ui.Column(c).FillWidth().Gap(3).Children(func() {
-					ui.Text(c, "类型").FontSize(fs(10.5)).Bold().TextColor(ColorTextMuted).Padding(0, 8)
-					for _, kind := range model.AllAssetKinds() {
-						icon := "▣"
-						if kind == model.AssetKindText {
-							icon = "¶"
-						} else if kind == model.AssetKindLink {
-							icon = "↗"
+				if a.store.IsHubMode() {
+					// 014 空间入口（资产 / 原始资料 / 收藏夹 + 动态平台 / 未打标）
+					ui.Column(c).FillWidth().Gap(2).Children(func() {
+						a.renderSidebarRow(c, "assets", "✦", "资产", a.view.AssetsCount(a.store), model.SidebarFilter{Kind: model.FilterAssets})
+						a.renderSidebarRow(c, "sources", "◌", "原始资料", a.view.SourcesCount(a.store), model.SidebarFilter{Kind: model.FilterSources})
+						a.renderSidebarRow(c, "collections", "◈", "收藏夹", a.view.CollectionsCount(a.store), model.SidebarFilter{Kind: model.FilterCollections})
+						for _, pc := range a.view.CollectionPlatformCounts(a.store) {
+							a.renderSidebarPlatformRow(c, pc)
 						}
-						a.renderSidebarRow(c, "kind-"+string(kind), icon, kind.DisplayName(), a.view.CountForKind(a.store, kind), model.SidebarFilter{
-							Kind:      model.FilterByKind,
-							AssetKind: kind,
-						})
-					}
-				})
+						a.renderSidebarRow(c, "untagged", "○", "未打标", a.view.UntaggedCount(a.store), model.SidebarFilter{Kind: model.FilterUntagged})
+					})
+
+					// 014 自定义文件夹区
+					a.renderSidebarMountsSection(c)
+				} else {
+					ui.Column(c).FillWidth().Gap(2).Children(func() {
+						a.renderSidebarRow(c, "materials", "⊞", "素材库", a.view.MaterialsCount(a.store), model.SidebarFilter{Kind: model.FilterMaterials})
+						a.renderSidebarRow(c, "collections", "◈", "收藏夹", a.view.CollectionsCount(a.store), model.SidebarFilter{Kind: model.FilterCollections})
+						for _, pc := range a.view.CollectionPlatformCounts(a.store) {
+							a.renderSidebarPlatformRow(c, pc)
+						}
+						a.renderSidebarRow(c, "untagged", "○", "未打标", a.view.UntaggedCount(a.store), model.SidebarFilter{Kind: model.FilterUntagged})
+					})
+
+					ui.Column(c).FillWidth().Gap(3).Children(func() {
+						ui.Text(c, "类型").FontSize(fs(10.5)).Bold().TextColor(ColorTextMuted).Padding(0, 8)
+						for _, kind := range model.AllAssetKinds() {
+							icon := "▣"
+							if kind == model.AssetKindText {
+								icon = "¶"
+							} else if kind == model.AssetKindLink {
+								icon = "↗"
+							}
+							a.renderSidebarRow(c, "kind-"+string(kind), icon, kind.DisplayName(), a.view.CountForKind(a.store, kind), model.SidebarFilter{
+								Kind:      model.FilterByKind,
+								AssetKind: kind,
+							})
+						}
+					})
+				}
 
 				tags := a.view.AllTagsWithCounts(a.store)
 				ui.Column(c).FillWidth().Gap(3).Children(func() {
@@ -332,8 +401,11 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			a.view.IsSidebarCollapsed = !a.view.IsSidebarCollapsed
 		})
 
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 			ui.Text(c, a.currentViewTitle()).FontSize(titleFont).Bold().TextColor(ColorInk).NoWrap()
+			if !compact {
+				a.renderHubTierScopeTabs(c)
+			}
 			// 仅搜索时显示匹配条数，平时不与左侧栏重复显示总数
 			if !compact && strings.TrimSpace(a.view.SearchQuery) != "" {
 				ui.Text(c, fmt.Sprintf("找到 %d 项", len(a.view.FilteredGroups(a.store)))).FontSize(fs(11)).TextColor(ColorMuted).NoWrap()
@@ -405,7 +477,21 @@ func (a *AppController) renderToolbarIconBtn(c *ui.Context, key, label string, a
 
 func (a *AppController) currentViewTitle() string {
 	switch a.view.SidebarFilter.Kind {
+	case model.FilterAssets:
+		return "资产"
+	case model.FilterSources:
+		return "原始资料"
+	case model.FilterByMount:
+		if a.store != nil {
+			if m, ok := a.store.MountByUID(a.view.SidebarFilter.MountUID); ok {
+				return m.DisplayName
+			}
+		}
+		return "文件夹"
 	case model.FilterMaterials:
+		if a.store != nil && a.store.IsHubMode() {
+			return "全部文件"
+		}
 		return "素材库"
 	case model.FilterCollections:
 		if p := strings.TrimSpace(a.view.SidebarFilter.Platform); p != "" {
@@ -415,6 +501,9 @@ func (a *AppController) currentViewTitle() string {
 		}
 		return "收藏夹"
 	case model.FilterAll:
+		if a.store != nil && a.store.IsHubMode() {
+			return "全部"
+		}
 		return "素材库"
 	case model.FilterUntagged:
 		return "未打标"
@@ -423,6 +512,9 @@ func (a *AppController) currentViewTitle() string {
 	case model.FilterByTag:
 		return "#" + a.view.SidebarFilter.Tag
 	default:
+		if a.store != nil && a.store.IsHubMode() {
+			return "资产"
+		}
 		return "素材库"
 	}
 }
@@ -713,7 +805,12 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group model.ItemGroup, 
 func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 	hasSearch := strings.TrimSpace(a.view.SearchQuery) != ""
 	isCollectionsView := a.view.SidebarFilter.Kind == model.FilterCollections
-	isFilteredEmpty := a.view.TotalCount(a.store) > 0 && (hasSearch || a.view.SidebarFilter.Kind != model.FilterMaterials)
+	isHub := a.store != nil && a.store.IsHubMode()
+	defaultKind := model.FilterMaterials
+	if isHub {
+		defaultKind = model.FilterAssets
+	}
+	isFilteredEmpty := a.view.TotalCount(a.store) > 0 && (hasSearch || a.view.SidebarFilter.Kind != defaultKind)
 
 	ui.Column(c).Fill().Center().Gap(12).Padding(32).Children(func() {
 		switch {
@@ -736,7 +833,7 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 					Background(ColorInputBg).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 				if btn.Clicked() {
 					a.view.SearchQuery = ""
-					a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
+					a.view.SidebarFilter = a.view.DefaultHomeFilter(a.store)
 				}
 				btn.Children(func() {
 					ui.Text(c, "清空筛选").FontSize(fs(12)).Bold().TextColor(ColorTextPrimary).NoWrap()
@@ -767,10 +864,14 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 					Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 				if backMat.Clicked() {
 					a.view.SearchQuery = ""
-					a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
+					a.view.SidebarFilter = a.view.DefaultHomeFilter(a.store)
 				}
 				backMat.Children(func() {
-					ui.Text(c, "回到素材库").FontSize(fs(12)).TextColor(ColorTextPrimary).NoWrap()
+					backLbl := "回到素材库"
+					if a.store.IsHubMode() {
+						backLbl = "回到资产"
+					}
+					ui.Text(c, backLbl).FontSize(fs(12)).TextColor(ColorTextPrimary).NoWrap()
 				})
 			})
 
@@ -788,10 +889,46 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 			})
 
 		default:
+			if isHub && a.view.SidebarFilter.Kind == model.FilterAssets && a.view.SourcesCount(a.store) > 0 {
+				ui.Text(c, "资产页还没有内容").FontSize(fs(15.5)).Bold().TextColor(ColorTextPrimary)
+				ui.Text(c, fmt.Sprintf("「原始资料」里有 %d 项内容，点击任意一项即可一键原地标为正式资产。", a.view.SourcesCount(a.store))).
+					FontSize(fs(12.5)).Wrap().MaxWidth(400).TextAlign(ui.Center).TextColor(ColorTextMuted)
+				ui.Row(c).Gap(10).Children(func() {
+					goSrc := ui.Box(c.Key("empty-go-sources")).Padding(8, 14).Radius(8).Background(ColorAccent).Cursor(ui.CursorPointer)
+					if goSrc.Clicked() {
+						a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterSources}
+						a.view.SyncSelectionAfterReload(a.store)
+					}
+					goSrc.Children(func() {
+						ui.Text(c, "去查看原始资料").FontSize(fs(12)).Bold().TextColor(ColorAccentText)
+					})
+					addDir := ui.Box(c.Key("empty-add-mount")).Padding(8, 14).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
+					if addDir.Clicked() {
+						a.openAddMountModal("")
+					}
+					addDir.Children(func() {
+						ui.Text(c, "＋ 添加文件夹").FontSize(fs(12)).TextColor(ColorTextPrimary)
+					})
+				})
+				return
+			}
 			ui.Text(c, "这里还是空的").FontSize(fs(15.5)).Bold().TextColor(ColorTextPrimary)
-			ui.Text(c, "拖入图片、文件，或按 ⌘V 直接粘贴").
+			emptySub := "拖入图片、文件，或按 ⌘V 直接粘贴"
+			if isHub {
+				emptySub = "点击「＋ 添加文件夹」挂载本地目录，或直接拖入文件、按 ⌘V 粘贴"
+			}
+			ui.Text(c, emptySub).
 				FontSize(fs(12.5)).Wrap().MaxWidth(380).TextAlign(ui.Center).TextColor(ColorTextMuted)
 			ui.Row(c).Gap(10).Children(func() {
+				if isHub {
+					addDir := ui.Box(c.Key("empty-add-mount")).Padding(8, 14).Radius(8).Background(ColorAccent).Cursor(ui.CursorPointer)
+					if addDir.Clicked() {
+						a.openAddMountModal("")
+					}
+					addDir.Children(func() {
+						ui.Text(c, "＋ 添加文件夹").FontSize(fs(12)).Bold().TextColor(ColorAccentText)
+					})
+				}
 				imp := ui.Box(c.Key("empty-import")).Padding(8, 14).Radius(8).Background(ColorTeal).Cursor(ui.CursorPointer)
 				if imp.Clicked() {
 					a.importFilesAsync(false)
@@ -1114,6 +1251,9 @@ func (a *AppController) renderInspector(c *ui.Context) {
 								a.store.UpdateGroupTitle(cover.ID, a.inspTitleDraft)
 							}
 						})
+
+						// 014：原地标为资产/原始资料一键切换 + 双向血缘跳转
+						a.renderInspectorTierAndRelationsCard(c, *group)
 
 						// 收藏夹条目或已有 AI 概要/状态的条目，在标题下方直接突出展示 AI 概要与规则产出；
 						// 普通本地素材尚未生成过概要时放在「图中文字」下方，保持小窗口首屏紧凑。

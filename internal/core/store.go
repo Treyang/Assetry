@@ -666,7 +666,7 @@ func (s *LibraryStore) matchesSidebarFilter(item model.AssetItem, filter model.S
 	case model.FilterByTag:
 		return slices.Contains(item.Tags, filter.Tag)
 	case model.FilterMaterials:
-		return !model.IsCollectionItem(item)
+		return item.Space != model.ItemSpaceCollection && !model.IsCollectionItem(item)
 	case model.FilterCollections:
 		if item.Space == model.ItemSpaceCollection {
 			if platform := strings.TrimSpace(filter.Platform); platform != "" {
