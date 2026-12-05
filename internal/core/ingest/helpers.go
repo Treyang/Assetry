@@ -459,6 +459,16 @@ func prepareExternalImageBytes(ctx context.Context, ticket *IngestTicket, spec e
 		item.Tags = append([]string(nil), spec.Tags...)
 	}
 	item.SourceURL = spec.URLColumn
+	if ticket.MountID > 0 {
+		item.MountID = ticket.MountID
+		item.MountUID = ticket.MountUID
+	}
+	if ticket.Space != "" {
+		item.Space = ticket.Space
+	}
+	if ticket.DefaultTier != "" {
+		item.AssetTier = ticket.DefaultTier
+	}
 	rec := ItemRecordFor(item, "managed", relPath, title, spec.Ext, info, "", spec.URLColumn, "")
 	rec.Sha256 = sum
 

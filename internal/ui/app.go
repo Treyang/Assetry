@@ -308,6 +308,9 @@ type AppController struct {
 	manageMountErrText    string
 	mountScanGen          uint64
 	mountScanDispatch     func(func())
+	mountScanSeqByUID     map[string]uint64
+	mountScanActiveByUID  map[string]bool
+	mountScanPendingByUID map[string]bool
 	lastFocusScanAt       time.Time
 }
 
@@ -588,6 +591,8 @@ func (a *AppController) openOnboardingWindow() {
 
 func (a *AppController) onLibraryBound() {
 	a.mountScanGen++
+	clear(a.mountScanActiveByUID)
+	clear(a.mountScanPendingByUID)
 	a.ocrGeneration++
 	a.thumbGeneration++
 	a.aiSummaryGeneration++

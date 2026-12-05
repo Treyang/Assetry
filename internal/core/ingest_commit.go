@@ -176,6 +176,17 @@ func (s *LibraryStore) BeginExternalImageTicket(ctx context.Context) (*ingest.In
 		}
 		return nil, model.ExternalErrorf(model.ExternalErrorDatabase, "%s", err.Error())
 	}
+	if s.hubMode {
+		coll, ok := s.CollectionsMount()
+		if !ok || coll.State != model.MountStateOnline || !coll.Capability.CanWrite() {
+			return nil, model.ExternalErrorf(model.ExternalErrorReadOnly, "内置收藏夹媒体目录不可用或只读，无法保存外部图片")
+		}
+		ticket.MountID = coll.ID
+		ticket.MountUID = coll.UID
+		ticket.MountRoot = coll.RootPath
+		ticket.Space = model.ItemSpaceCollection
+		ticket.DefaultTier = ""
+	}
 	return ticket, nil
 }
 
@@ -221,7 +232,7 @@ func (s *LibraryStore) commitPreparedExternal(ctx context.Context, p *ingest.Pre
 		return model.AssetItem{}, fmt.Errorf("%w: 提交已超时，本次未入库：%w", ingest.ErrIngestCanceled, err)
 	}
 	defer cancel()
-	saved, err := (&dbStore{db: s.db}).insertExternalItem(commitCtx, p.Record, p.ExternalSource, p.ExternalID, p.ExternalMetaJSON)
+	saved, err := s.newDBStore().insertExternalItem(commitCtx, p.Record, p.ExternalSource, p.ExternalID, p.ExternalMetaJSON)
 	if err != nil {
 		return model.AssetItem{}, err
 	}

@@ -1684,9 +1684,9 @@ func (s *LibraryStore) DeleteItem(id string) DeleteOutcome {
 		return DeleteFailed
 	}
 
-	// in_place 条目删除的是用户自己的文件：必须二次确认，绝不静默处理；
+	// in_place 条目以及 Hub 模式下用户/旧库挂载内的所有原文件删除前必须二次确认，绝不静默处理；
 	// 待确认期间清空横幅撤回绑定，避免提示条把上一次别的删除的「撤回」挂在本次确认文案旁边。
-	if item.Storage == "in_place" && item.RelativePath != "" {
+	if s.requiresInPlaceDeleteConfirm(item) {
 		s.PendingInPlaceDelete = &PendingInPlaceDelete{ItemID: item.ID, Title: item.Title, RelPath: item.RelativePath}
 		s.notifyMain(model.NoticeInfoClearingUndo, fmt.Sprintf("「%s」是库内原文件：确认后会把该文件移入系统废纸篓（稍后可撤回）", item.Title))
 		return DeleteNeedsInPlaceConfirm
@@ -1727,10 +1727,10 @@ func (s *LibraryStore) DeleteItemGroup(itemID string) DeleteOutcome {
 		}
 	}
 
-	// 组内含库内原文件（in_place）时整组一起等用户确认，绝不静默处理用户自己的文件
+	// 组内含库内原文件或用户/旧库挂载原文件时整组一起等用户确认，绝不静默处理用户自己的文件
 	for _, id := range members {
 		item, ok := s.ItemByID(id)
-		if !ok || item.Storage != "in_place" || item.RelativePath == "" {
+		if !ok || !s.requiresInPlaceDeleteConfirm(item) {
 			continue
 		}
 		s.PendingInPlaceDelete = &PendingInPlaceDelete{
@@ -1741,6 +1741,25 @@ func (s *LibraryStore) DeleteItemGroup(itemID string) DeleteOutcome {
 	}
 	s.PendingInPlaceDelete = nil
 	return s.deleteGroupNow(members, false, true)
+}
+
+// requiresInPlaceDeleteConfirm 判断删除指定条目是否必须弹二次确认卡：
+// 除显式 storage='in_place' 外，Hub 模式下归属用户挂载或旧资产库挂载的所有本地原文件一律强制二次确认。
+func (s *LibraryStore) requiresInPlaceDeleteConfirm(item model.AssetItem) bool {
+	if item.RelativePath == "" {
+		return false
+	}
+	if item.Storage == "in_place" {
+		return true
+	}
+	if s.hubMode {
+		if m, ok := s.MountForItem(item); ok {
+			if m.Kind == model.MountKindUser || m.Kind == model.MountKindLegacyLibrary {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ConfirmPendingInPlaceDelete 用户确认后执行 in_place 删除；无待确认项时返回 DeleteFailed。

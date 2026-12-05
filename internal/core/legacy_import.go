@@ -182,6 +182,10 @@ VALUES (?, 'legacy_library', 'asset', 'gallery', 'read_write', ?, ?, ?, ?, ?, 'o
 		tags := append([]string(nil), snapshot.tags[row.ID]...)
 		ocrText := snapshot.ocr[row.ID]
 		item := row.toAssetItem(uid, tags, ocrText)
+		// 旧库原文件以原路径挂载进 Hub，统一记为 in_place，删除时必走二次确认（绝不绕过确认直接扔进废纸篓）
+		if item.RelativePath != "" {
+			item.Storage = "in_place"
+		}
 		space := model.ItemSpaceMount
 		var tierArg any
 		if row.isCollection(item) {

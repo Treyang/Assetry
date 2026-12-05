@@ -801,12 +801,11 @@ func (a *AppController) setGroupAssetTier(group model.ItemGroup, tier model.Asse
 	if a.store == nil {
 		return
 	}
-	for _, m := range group.Members {
-		if err := a.store.SetItemAssetTier(m.ID, tier); err != nil {
-			a.view.MainBannerToast = "切换内容阶段失败：" + err.Error()
-			a.invalidateAll()
-			return
-		}
+	ids := groupMemberIDs(group)
+	if err := a.store.SetItemsAssetTier(ids, tier); err != nil {
+		a.view.MainBannerToast = "切换内容阶段失败：" + err.Error()
+		a.invalidateAll()
+		return
 	}
 	if tier == model.AssetTierAsset {
 		a.view.MainBannerToast = "已原地标为正式资产（零复制，原文件位置不变）"
@@ -870,7 +869,23 @@ func (a *AppController) scanSingleMountAsync(mountUID string) {
 	if !ok || m.State == model.MountStateRemoved {
 		return
 	}
+	if a.mountScanSeqByUID == nil {
+		a.mountScanSeqByUID = make(map[string]uint64)
+	}
+	if a.mountScanActiveByUID == nil {
+		a.mountScanActiveByUID = make(map[string]bool)
+	}
+	if a.mountScanPendingByUID == nil {
+		a.mountScanPendingByUID = make(map[string]bool)
+	}
+	// 按挂载串行化：同一挂载正在扫描时仅登记 pending，等本轮结束后自动补跑最新一轮，杜绝并发与旧快照覆盖
+	if a.mountScanActiveByUID[m.UID] {
+		a.mountScanPendingByUID[m.UID] = true
+		return
+	}
 	gen := a.mountScanGen
+	a.mountScanSeqByUID[m.UID]++
+	seq := a.mountScanSeqByUID[m.UID]
 	dispatch := a.mountScanDispatch
 	win := a.ocrDispatchWindow()
 	if dispatch == nil && win == nil {
@@ -887,36 +902,45 @@ func (a *AppController) scanSingleMountAsync(mountUID string) {
 		return
 	}
 
-	go func(mount model.Mount, gen uint64) {
+	a.mountScanActiveByUID[m.UID] = true
+	go func(mount model.Mount, gen, seq uint64) {
 		snap, err := core.ScanMountFilesAsync(context.Background(), mount, core.DefaultMountScanMaxFiles)
 		finish := func() {
-			if a.quitting || gen != a.mountScanGen || a.store == nil {
+			if a.quitting || a.store == nil {
 				return
 			}
+			if gen != a.mountScanGen || seq != a.mountScanSeqByUID[mount.UID] {
+				return
+			}
+			delete(a.mountScanActiveByUID, mount.UID)
+			pending := a.mountScanPendingByUID[mount.UID]
+			delete(a.mountScanPendingByUID, mount.UID)
+
 			if err != nil {
 				a.view.MainBannerToast = fmt.Sprintf("扫描「%s」失败：%v", mount.DisplayName, err)
 				a.invalidateAll()
-				return
+			} else {
+				res, applyErr := a.store.ApplyMountScanSnapshot(snap)
+				if applyErr != nil {
+					a.view.MainBannerToast = fmt.Sprintf("更新「%s」索引失败：%v", mount.DisplayName, applyErr)
+					a.invalidateAll()
+				} else if res.Added > 0 || res.Updated > 0 || res.Renamed > 0 || res.Missing > 0 || res.Restored > 0 {
+					a.view.SyncSelectionAfterReload(a.store)
+					a.pumpOCR()
+					a.pumpThumb()
+					a.invalidateAll()
+				}
 			}
-			res, applyErr := a.store.ApplyMountScanSnapshot(snap)
-			if applyErr != nil {
-				a.view.MainBannerToast = fmt.Sprintf("更新「%s」索引失败：%v", mount.DisplayName, applyErr)
-				a.invalidateAll()
-				return
+			if pending {
+				a.scanSingleMountAsync(mount.UID)
 			}
-			if res.Added > 0 || res.Updated > 0 || res.Renamed > 0 || res.Missing > 0 || res.Restored > 0 {
-				a.view.SyncSelectionAfterReload(a.store)
-				a.pumpOCR()
-				a.pumpThumb()
-			}
-			a.invalidateAll()
 		}
 		if dispatch != nil {
 			dispatch(finish)
 		} else if win != nil {
 			win.Update(finish)
 		}
-	}(m, gen)
+	}(m, gen, seq)
 }
 
 // MARK: - 异步目录选择对话框（添加文件夹 / 重定位离线文件夹 / 迁移数据目录 / 手动选旧库导入）

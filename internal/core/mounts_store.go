@@ -568,6 +568,72 @@ func (s *LibraryStore) SetItemAssetTier(itemID string, tier model.AssetTier) err
 	return nil
 }
 
+// SetItemsAssetTier 在单事务中原子切换整组条目的资产/原始资料状态并加锁，避免中途失败留下半截状态。
+func (s *LibraryStore) SetItemsAssetTier(itemIDs []string, tier model.AssetTier) error {
+	if s.db == nil || s.IsLibraryReadOnly {
+		return fmt.Errorf("当前不可写，无法修改资产状态")
+	}
+	if tier != model.AssetTierAsset && tier != model.AssetTierSource {
+		return fmt.Errorf("无效的内容阶段: %q", tier)
+	}
+	if len(itemIDs) == 0 {
+		return nil
+	}
+	indices := make([]int, 0, len(itemIDs))
+	dbIDs := make([]int64, 0, len(itemIDs))
+	seen := make(map[string]bool, len(itemIDs))
+	for _, id := range itemIDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		idx := -1
+		for i := range s.baseItems {
+			if s.baseItems[i].ID == id {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return fmt.Errorf("找不到条目: %s", id)
+		}
+		item := s.baseItems[idx]
+		if item.Space == model.ItemSpaceCollection {
+			return fmt.Errorf("收藏夹条目不属于资产或原始资料，请使用「转存为资产」")
+		}
+		if err := s.checkItemMetadataWritable(item); err != nil {
+			return err
+		}
+		dbID := itemDBID(item)
+		if dbID <= 0 {
+			return fmt.Errorf("条目尚未落库: %s", id)
+		}
+		indices = append(indices, idx)
+		dbIDs = append(dbIDs, dbID)
+	}
+	nowMs := s.nowFn().UnixMilli()
+	stmts := make([]sqlite.Statement, 0, len(dbIDs))
+	for _, dbID := range dbIDs {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `UPDATE items SET asset_tier = ?, tier_locked = 1, updated_at = ? WHERE id = ?`,
+			Args: []any{string(tier), nowMs, dbID},
+		})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := s.db.Transaction(ctx, stmts); err != nil {
+		return fmt.Errorf("批量更新条目资产状态失败: %w", err)
+	}
+	now := time.UnixMilli(nowMs)
+	for _, idx := range indices {
+		s.baseItems[idx].AssetTier = tier
+		s.baseItems[idx].TierLocked = true
+		s.baseItems[idx].UpdatedAt = now
+	}
+	s.invalidateSearchCache()
+	return nil
+}
+
 // AddItemRelation 写入一条跨条目双向血缘记录（fromUID 衍生/提升/转存自 toUID），支持 1 对多，幂等去重。
 func (s *LibraryStore) AddItemRelation(fromUID, toUID string, kind model.RelationKind) error {
 	if s.db == nil || s.IsLibraryReadOnly {

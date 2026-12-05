@@ -383,3 +383,69 @@ func TestM2MainWindowCorruptCardRestore(t *testing.T) {
 			ctrl3.store.CorruptState.IsActive, ctrl3.store.HasActiveLibrary())
 	}
 }
+
+func TestM2ReviewB4MountScanSerializesAndDropsStaleSeq(t *testing.T) {
+	ctrl, hubDir := newTestHubController(t)
+	if !ctrl.launchHubOnStart(hubDir) {
+		t.Fatal("launchHubOnStart 失败")
+	}
+	dir := filepath.Join(t.TempDir(), "serial-scan")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file1 := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(file1, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, err := ctrl.store.AddMount(dir, core.AddMountOptions{DisplayName: "串行测试"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 捕获主线程派发闭包，验证并发调用同一挂载不会同时起 2 个扫描，而是记录 pending 并在第 1 轮结束后补跑
+	callbacks := make(chan func(), 4)
+	ctrl.mountScanDispatch = func(fn func()) {
+		callbacks <- fn
+	}
+
+	ctrl.scanSingleMountAsync(m.UID)
+	firstSeq := ctrl.mountScanSeqByUID[m.UID]
+	// 第 1 轮在途时再次请求：应被合并为 pending，序号不变
+	ctrl.scanSingleMountAsync(m.UID)
+	if ctrl.mountScanSeqByUID[m.UID] != firstSeq {
+		t.Fatalf("同挂载在途时不应起并发扫描: first=%d got=%d", firstSeq, ctrl.mountScanSeqByUID[m.UID])
+	}
+	if !ctrl.mountScanPendingByUID[m.UID] {
+		t.Fatal("同挂载在途时新请求应登记 pending")
+	}
+
+	// 在第 1 轮回调前新增第二个文件，验证第 1 轮结束后自动补跑第 2 轮扫出新文件
+	file2 := filepath.Join(dir, "b.txt")
+	if err := os.WriteFile(file2, []byte("world"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var cb1 func()
+	select {
+	case cb1 = <-callbacks:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待第 1 轮扫描回调超时")
+	}
+	cb1()
+
+	// 第 1 轮完成后应自动启动第 2 轮（seq 递增）
+	if ctrl.mountScanSeqByUID[m.UID] != firstSeq+1 {
+		t.Fatalf("第 1 轮结束后应自动触发 pending 第 2 轮扫描: got=%d want=%d", ctrl.mountScanSeqByUID[m.UID], firstSeq+1)
+	}
+	var cb2 func()
+	select {
+	case cb2 = <-callbacks:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待第 2 轮扫描回调超时")
+	}
+	cb2()
+
+	if got := ctrl.view.MountItemCount(ctrl.store, m.UID); got != 2 {
+		t.Fatalf("串行补跑后应完整索引 2 个文件: got=%d", got)
+	}
+}

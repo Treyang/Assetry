@@ -246,7 +246,17 @@ func (s *LibraryStore) insertExternalRecordContext(ctx context.Context, rec inge
 		ctx, cancel = context.WithTimeout(ctx, ingestCommitTimeout)
 		defer cancel()
 	}
-	ds := &dbStore{db: s.db}
+	if s.hubMode {
+		rec.Item.Space = model.ItemSpaceCollection
+		rec.Item.AssetTier = ""
+		if rec.RelPath != "" && rec.Item.MountID == 0 {
+			if coll, ok := s.CollectionsMount(); ok {
+				rec.Item.MountID = coll.ID
+				rec.Item.MountUID = coll.UID
+			}
+		}
+	}
+	ds := s.newDBStore()
 	saved, err := ds.insertExternalItem(ctx, rec, source, externalID, metaJSON)
 	if err != nil {
 		return model.AssetItem{}, err
@@ -261,7 +271,7 @@ func (s *LibraryStore) insertExternalRecordContext(ctx context.Context, rec inge
 	return saved, nil
 }
 
-// insertExternalItem 在单个事务里写入含 external_* 列的条目、标签、OCR 正文与 FTS 行。
+// insertExternalItem 在单个事务里写入含 external_* 列与 014 V4 空间/挂载列的条目、标签、OCR 正文与 FTS 行。
 func (d *dbStore) insertExternalItem(ctx context.Context, rec ingest.ItemRecord, source, externalID, metaJSON string) (model.AssetItem, error) {
 	uid := rec.Item.UID
 	if norm, ok := identity.ParseULID(uid); ok {
@@ -269,9 +279,25 @@ func (d *dbStore) insertExternalItem(ctx context.Context, rec ingest.ItemRecord,
 	} else {
 		uid = identity.NewULID(rec.Item.CreatedAt)
 	}
+	var mountIDArg any
+	if rec.Item.MountID > 0 {
+		mountIDArg = rec.Item.MountID
+	}
+	space := rec.Item.Space
+	if space == "" {
+		space = model.ItemSpaceMount
+	}
+	var tierArg any
+	if rec.Item.AssetTier == model.AssetTierAsset || rec.Item.AssetTier == model.AssetTierSource {
+		tierArg = string(rec.Item.AssetTier)
+	}
+	tierLocked := 0
+	if rec.Item.TierLocked {
+		tierLocked = 1
+	}
 	stmts := []sqlite.Statement{
-		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, external_source, external_id, external_meta, uid)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, external_source, external_id, external_meta, uid, mount_id, space, asset_tier, tier_locked)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
 				string(rec.Item.Kind), schema.NullableString(rec.Storage), schema.NullableString(rec.RelPath), rec.Name, schema.NullableString(rec.Ext),
 				rec.Size, rec.Mtime, schema.NullableString(rec.Sha256), schema.NullableString(rec.SourcePath), schema.NullableString(rec.URL), schema.NullableString(rec.Body), schema.NullableString(rec.Item.Note),
@@ -279,6 +305,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				string(rec.Item.OCR.Kind), schema.NullableString(rec.Item.OCR.Error), rec.Item.OCR.Attempts,
 				string(itemThumbStatusForInsert(rec.Item)),
 				schema.NullableString(source), schema.NullableString(externalID), schema.NullableString(metaJSON), uid,
+				mountIDArg, string(space), tierArg, tierLocked,
 			}},
 	}
 
@@ -317,6 +344,12 @@ SELECT (SELECT MAX(id) FROM items), (SELECT id FROM tags WHERE name = ?)`,
 	rec.Item.Storage = rec.Storage
 	rec.Item.RelativePath = rec.RelPath
 	rec.Item.Sha256 = rec.Sha256
+	rec.Item.Space = space
+	if rec.Item.MountID > 0 && rec.Item.MountUID == "" && d.mounts != nil {
+		if m, ok := d.mounts[rec.Item.MountID]; ok {
+			rec.Item.MountUID = m.UID
+		}
+	}
 	rec.Item.ExternalSource = source
 	// 刚入库就在内存里带上与重启加载完全一致的媒体与帖子内容事实，避免「同步后」与「重开后」两个世界
 	rec.Item.ExternalID = externalID
