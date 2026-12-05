@@ -181,11 +181,35 @@ func (s *LibraryStore) storeExternalImage(in externalImageWrite) (model.AssetIte
 	if err := libfs.WriteBytesToTemp(in.Bytes, tmpPath); err != nil {
 		return model.AssetItem{}, fmt.Errorf("写入暂存图片失败: %w", err)
 	}
-	targetName, err := libfs.PlaceStagedFile(loc, tmpPath, rawName)
-	if err != nil {
-		return model.AssetItem{}, libfs.RemoveResidual(tmpPath, fmt.Errorf("提交入库图片失败: %w", err))
+	var (
+		targetName string
+		targetPath string
+		relPath    string
+		mountID    int64
+		mountUID   string
+		err        error
+	)
+	if s.hubMode {
+		coll, ok := s.CollectionsMount()
+		if !ok || coll.State != model.MountStateOnline || !coll.Capability.CanWrite() {
+			return model.AssetItem{}, libfs.RemoveResidual(tmpPath, model.ExternalErrorf(model.ExternalErrorReadOnly, "内置收藏夹媒体目录不可用或只读，无法保存外部图片"))
+		}
+		targetName, err = libfs.PlaceStagedFileIntoDir(coll.RootPath, tmpPath, rawName)
+		if err != nil {
+			return model.AssetItem{}, libfs.RemoveResidual(tmpPath, fmt.Errorf("提交收藏夹图片失败: %w", err))
+		}
+		targetPath = filepath.Join(coll.RootPath, targetName)
+		relPath = targetName
+		mountID = coll.ID
+		mountUID = coll.UID
+	} else {
+		targetName, err = libfs.PlaceStagedFile(loc, tmpPath, rawName)
+		if err != nil {
+			return model.AssetItem{}, libfs.RemoveResidual(tmpPath, fmt.Errorf("提交入库图片失败: %w", err))
+		}
+		targetPath = filepath.Join(loc.FilesDirPath(), targetName)
+		relPath = filepath.ToSlash(filepath.Join(libfs.FilesDirName, targetName))
 	}
-	targetPath := filepath.Join(loc.FilesDirPath(), targetName)
 
 	info, err := os.Stat(targetPath)
 	if err != nil {
@@ -206,8 +230,14 @@ func (s *LibraryStore) storeExternalImage(in externalImageWrite) (model.AssetIte
 		item.Tags = append([]string(nil), in.Tags...)
 	}
 	item.SourceURL = in.URLColumn
+	if s.hubMode {
+		item.MountID = mountID
+		item.MountUID = mountUID
+		item.Space = model.ItemSpaceCollection
+		item.AssetTier = ""
+	}
 	sum := sha256.Sum256(in.Bytes)
-	rec := ingest.ItemRecordFor(item, "managed", filepath.ToSlash(filepath.Join(libfs.FilesDirName, targetName)), title, in.Ext, info, "", in.URLColumn, "")
+	rec := ingest.ItemRecordFor(item, "managed", relPath, title, in.Ext, info, "", in.URLColumn, "")
 	rec.Sha256 = hex.EncodeToString(sum[:])
 
 	meta := in.Meta

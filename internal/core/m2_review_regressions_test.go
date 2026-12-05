@@ -86,6 +86,57 @@ func TestM2ReviewB1ExternalImageLandsInCollectionsMediaAndDeletesCleanly(t *test
 	if _, err := os.Stat(expectedPath); err != nil {
 		t.Fatalf("撤回后收藏夹媒体文件应原位恢复: %v", err)
 	}
+
+	// 覆盖公开同步入口：IngestExternalClip 与 SyncExternalXBookmarks 均必须落入 收藏夹/media/，绝不建 files/
+	clipItem, err := store.IngestExternalClip(model.ExternalClipInput{
+		Kind:       "image",
+		URL:        "https://example.com/pic.png",
+		SourceURL:  "https://example.com/post",
+		Title:      "同步剪藏图",
+		FileName:   "sync-clip.png",
+		ImageBytes: m2TestPNGBytes(),
+	})
+	if err != nil {
+		t.Fatalf("IngestExternalClip(image) 失败: %v", err)
+	}
+	if clipItem.Space != model.ItemSpaceCollection || clipItem.MountID != coll.ID || strings.HasPrefix(clipItem.RelativePath, "files/") {
+		t.Fatalf("IngestExternalClip 落库空间/路径异常: space=%q mount=%d rel=%q", clipItem.Space, clipItem.MountID, clipItem.RelativePath)
+	}
+	if _, err := os.Stat(store.ItemAbsPath(clipItem)); err != nil {
+		t.Fatalf("IngestExternalClip 真实落盘路径与数据库不一致: path=%q err=%v", store.ItemAbsPath(clipItem), err)
+	}
+
+	report, err := store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{{
+			ExternalID: "123456789#0",
+			TweetID:    "123456789",
+			Kind:       "image",
+			Name:       "同步X书签图",
+			URL:        "https://x.com/u/status/123456789",
+			Image: &model.ExternalImageInput{
+				URL:      "https://pbs.twimg.com/media/sync-x.png",
+				FileName: "sync-x.png",
+				Bytes:    m2TestPNGBytes(),
+			},
+		}},
+	})
+	if err != nil || report.Inserted != 1 {
+		t.Fatalf("SyncExternalXBookmarks(image) 失败: report=%+v err=%v", report, err)
+	}
+	if _, statErr := os.Stat(filepath.Join(hubDir, "files")); !os.IsNotExist(statErr) {
+		t.Fatalf("公开同步入口绝不应在 Hub 根下创建旧 files/ 目录: err=%v", statErr)
+	}
+	for _, it := range store.Items() {
+		if it.ExternalID == "123456789#0" {
+			if it.Space != model.ItemSpaceCollection || it.MountID != coll.ID || strings.HasPrefix(it.RelativePath, "files/") {
+				t.Fatalf("SyncExternalXBookmarks 落库空间/路径异常: %+v", it)
+			}
+			if _, err := os.Stat(store.ItemAbsPath(it)); err != nil {
+				t.Fatalf("SyncExternalXBookmarks 真实落盘路径与数据库不一致: path=%q err=%v", store.ItemAbsPath(it), err)
+			}
+		}
+	}
 }
 
 func TestM2ReviewB2LegacyImportedFileRequiresDeleteConfirmation(t *testing.T) {
@@ -182,12 +233,21 @@ func TestM2ReviewB3MigrateHubRejectsWhileInFlightIngestActive(t *testing.T) {
 		t.Fatal("等待后台写盘进入阻塞超时")
 	}
 
-	// 尝试迁移数据目录：必须拒绝且保持原目录完好可读
+	// 尝试迁移数据目录：首次必须拒绝且保持原目录完好可读
 	migErr := store.MigrateHubDataDir(newDir)
 	if migErr == nil {
 		t.Fatal("存在未结束在途收容时 MigrateHubDataDir 必须拒绝迁移")
 	}
 	if store.HubDataDir() != hubDir || !store.IsDatabaseOpen() {
 		t.Fatalf("拒绝迁移后应保持原数据目录和数据库连接完好: dir=%q open=%v", store.HubDataDir(), store.IsDatabaseOpen())
+	}
+
+	// 保持阻塞不解除，立即发起第二次迁移重试：cleaning 仍非零，第二次也必须拒绝，绝不能绕过门禁
+	migErr2 := store.MigrateHubDataDir(newDir)
+	if migErr2 == nil {
+		t.Fatal("首次拒绝后卡死任务仍在清理中，第二次 MigrateHubDataDir 同样必须拒绝迁移")
+	}
+	if store.HubDataDir() != hubDir || !store.IsDatabaseOpen() {
+		t.Fatalf("二次拒绝迁移后应保持原数据目录和数据库连接完好: dir=%q open=%v", store.HubDataDir(), store.IsDatabaseOpen())
 	}
 }

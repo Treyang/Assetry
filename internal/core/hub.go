@@ -410,13 +410,14 @@ func (s *LibraryStore) MigrateHubDataDir(newRawDir string) error {
 		return fmt.Errorf("新数据目录与当前数据目录相同，无需迁移")
 	}
 
-	// 迁移前必须确保全部在途写盘收容已停止清理（防止慢盘协程继续向旧目录落位导致漏拷或产生无索引残留）：
-	// 若存在在途任务，先取消并在有界时间内等待其退出；仍有未结束任务则直接拒绝迁移，保持原目录完好可用。
+	// 迁移前必须确保全部在途与清理中的写盘收容已彻底清零（防止慢盘或卡死清理中的协程继续向旧目录落位）：
+	// 无论 InFlightIngestCount 是否归零，每次迁移都必须经过 WaitIngestCleanup 门禁覆盖 cleaning 计数；
+	// 仍有未结束任务则立即拒绝迁移并保持原目录完好可用。
 	if s.InFlightIngestCount() > 0 {
 		s.CancelAllIngest()
-		if rem := s.WaitIngestCleanup(2 * time.Second); rem > 0 || s.InFlightIngestCount() > 0 {
-			return fmt.Errorf("当前仍有 %d 项后台文件写入尚未结束，请等待完成后再移动数据目录", max(rem, s.InFlightIngestCount()))
-		}
+	}
+	if rem := s.WaitIngestCleanup(2 * time.Second); rem > 0 || s.InFlightIngestCount() > 0 {
+		return fmt.Errorf("当前仍有 %d 项后台文件写入或清理尚未结束，请等待完成后再移动数据目录", max(rem, s.InFlightIngestCount()))
 	}
 	// 轮换收容运行时并关闭当前数据库（含 WAL checkpoint），保证复制到的是单文件干净索引。
 	s.rotateIngestRuntime()
