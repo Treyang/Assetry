@@ -399,12 +399,20 @@ func ResolveManagedTargetName(loc LibraryLocation, originalName string) (string,
 }
 
 // RelPathFromRoot 计算库内路径相对库根的 POSIX 风格相对路径。
+// 库根与目标路径统一按真实路径比较，避免 APFS 符号链接（如 /var → /private/var）
+// 导致挂载目录内的原地索引算出越界的相对路径。
 func RelPathFromRoot(loc LibraryLocation, path string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return path
 	}
-	rel, err := filepath.Rel(loc.RootPath, abs)
+	root := loc.RootPath
+	if realRoot, rootErr := evalRealPath(root); rootErr == nil {
+		if realAbs, absErr := evalRealPath(abs); absErr == nil {
+			root, abs = realRoot, realAbs
+		}
+	}
+	rel, err := filepath.Rel(root, abs)
 	if err != nil {
 		return path
 	}

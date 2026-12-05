@@ -966,18 +966,28 @@ func (s *LibraryStore) handleDatabaseOpenFailure(loc libfs.LibraryLocation, err 
 }
 
 // RestoreFromLatestBackup 从最近备份恢复主库（坏文件先改名留存），随后重新挂载校验。
+// Hub 模式下恢复的是 <数据目录>/.assetry/hub.sqlite，恢复后重载挂载表与条目。
 func (s *LibraryStore) RestoreFromLatestBackup() bool {
 	if s.CurrentLocation == nil {
 		return false
 	}
 	loc := *s.CurrentLocation
-	if err := libfs.RestoreFromBackup(loc, s.nowFn(), schema.VerifyAndCheckpointStagedDB); err != nil {
+	dbPath := loc.DatabasePath()
+	if s.hubMode {
+		dbPath = loc.HubDatabasePath()
+	}
+	// 恢复要先换掉磁盘上的主库文件：必须先关掉可能仍打开的连接（含 WAL checkpoint）
+	s.closeDatabaseQuietly()
+	if err := libfs.RestoreDatabaseFileFromBackup(loc, dbPath, s.nowFn(), schema.VerifyAndCheckpointStagedDB); err != nil {
 		s.CorruptState.ErrorText = fmt.Sprintf("从备份恢复失败：%v", err)
 		return false
 	}
 	// 恢复后重新挂载
 	s.CorruptState = DatabaseCorruptState{}
 	s.invalidateSearchCache()
+	if s.hubMode {
+		return s.reopenHubAfterRecovery(loc)
+	}
 	if err := s.openDatabase(); err != nil {
 		s.handleDatabaseOpenFailure(loc, err)
 		return false
@@ -991,6 +1001,40 @@ func (s *LibraryStore) RestoreFromLatestBackup() bool {
 	s.ShowOnboardingWindow = false
 	s.rememberCurrentLibrary()
 	s.notifyMain(model.NoticeInfo, "已从最近每日备份恢复资产库")
+	return true
+}
+
+// reopenHubAfterRecovery 在 Hub 模式恢复备份成功后重新打开 hub.sqlite，
+// 并依次重建系统挂载、重载挂载表、刷新在线状态与条目视图。
+func (s *LibraryStore) reopenHubAfterRecovery(loc libfs.LibraryLocation) bool {
+	s.IsLibraryReadOnly = false
+	s.IsLibraryDisconnected = false
+	s.DisconnectedPathText = ""
+	s.baseItems = nil
+	s.mounts = nil
+	s.mountsByID = nil
+	s.mountsByUID = nil
+	fail := func(err error) bool {
+		s.handleDatabaseOpenFailure(loc, err)
+		return false
+	}
+	if err := s.openHubDatabase(loc); err != nil {
+		return fail(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := s.ensureSystemMounts(ctx, loc); err != nil {
+		return fail(err)
+	}
+	if err := s.reloadMountsFromDB(ctx); err != nil {
+		return fail(err)
+	}
+	s.RefreshMountOnlineStates()
+	if err := s.reloadItemsFromDB(); err != nil {
+		return fail(fmt.Errorf("恢复后读取条目失败：%w", err))
+	}
+	s.ShowOnboardingWindow = false
+	s.notifyMain(model.NoticeInfo, "已从最近每日备份恢复数据目录索引")
 	return true
 }
 
@@ -1009,26 +1053,50 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	db, err := sqlite.Open(ctx, loc.DatabasePath(), sqlite.OpenOptions{ReadOnly: true, BusyTimeout: 5 * time.Second})
+	readOnlyDatabasePath := loc.DatabasePath()
+	if s.hubMode {
+		readOnlyDatabasePath = loc.HubDatabasePath()
+	}
+
+	db, err := sqlite.Open(ctx, readOnlyDatabasePath, sqlite.OpenOptions{ReadOnly: true, BusyTimeout: 5 * time.Second})
 	if err == nil {
 		ok, chkMsg := schema.QuickCheck(ctx, db)
 		if ok {
 			s.db = db
 			s.IsLibraryReadOnly = true
+			s.IsLibraryDisconnected = false
+			s.DisconnectedPathText = ""
 			s.CorruptState = DatabaseCorruptState{}
+			s.reconcileLibraryUIDOnOpen(ctx, db, loc, true)
+			if s.hubMode {
+				// Hub 模式只读打开：先重载挂载表（条目路径解析依赖它），再重载条目。
+				if mErr := s.reloadMountsFromDB(ctx); mErr != nil {
+					s.baseItems = nil
+					s.mounts = nil
+					s.mountsByID = nil
+					s.mountsByUID = nil
+					s.ShowOnboardingWindow = false
+					s.notifyMain(model.NoticeError, fmt.Sprintf("只读保护模式读取挂载列表失败：%v", mErr))
+					return true
+				}
+				s.RefreshMountOnlineStates()
+			}
 			items, lErr := s.loadItems()
 			if lErr != nil {
 				s.baseItems = nil
-				s.reconcileLibraryUIDOnOpen(ctx, db, *s.CurrentLocation, true)
 				s.ShowOnboardingWindow = false
-				s.rememberCurrentLibrary()
+				if !s.hubMode {
+					s.rememberCurrentLibrary()
+				}
 				s.notifyMain(model.NoticeError, fmt.Sprintf("只读保护模式读取条目失败：%v", lErr))
 				return true
 			}
 			s.baseItems = items
-			s.reconcileLibraryUIDOnOpen(ctx, db, *s.CurrentLocation, true)
 			s.ShowOnboardingWindow = false
-			s.rememberCurrentLibrary()
+			if !s.hubMode {
+				// Hub 模式绝不写旧库指针 last-library.json（它是老 V3 库的导入线索）
+				s.rememberCurrentLibrary()
+			}
 			s.notifyMain(model.NoticeInfo, "已进入只读保护模式：数据只可查看，全部写入暂被拦截")
 			return true
 		}
@@ -1044,6 +1112,9 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 	s.IsLibraryReadOnly = true
 	s.CorruptState.IsActive = false
 	s.baseItems = nil
+	s.mounts = nil
+	s.mountsByID = nil
+	s.mountsByUID = nil
 	s.ShowOnboardingWindow = false
 	s.notifyMain(model.NoticeInfo, "已进入只读保护模式：数据库暂不可读，仅可查看空列表")
 	return true
@@ -1342,6 +1413,11 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *model.As
 		}
 		// 文本片段：storage 与 rel_path 为 NULL，内容同时落 body 与 note
 		rec = ingest.ItemRecordFor(item, "", "", item.Title, "", nil, "", "", trimmed)
+	}
+
+	if s.hubMode {
+		// 014 第 5 节：Hub 模式下纯文本 / 链接一律归独立收藏夹空间，不污染主页资产页
+		rec.Item.Space = model.ItemSpaceCollection
 	}
 
 	saved, err := s.insertItemRecord(rec)

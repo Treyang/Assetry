@@ -189,6 +189,17 @@ type MountValidationResult struct {
 // 拒绝非目录、系统危险目录（/、~、~/Library、/System、/Applications 等）、
 // 与数据目录或任意已有挂载重复/互为父子嵌套的路径。
 func ValidateMountCandidate(rawPath, dataDir string, existingRoots []string) (MountValidationResult, error) {
+	return validateMountCandidate(rawPath, dataDir, existingRoots, true)
+}
+
+// ValidateMountCandidateReadOnly 与 ValidateMountCandidate 校验规则完全一致，
+// 但绝不在目标目录内创建写探测文件（014 旧库只读导入要求对旧库目录零写入）。
+// Writable 按权限位估算，不做实际写探测。
+func ValidateMountCandidateReadOnly(rawPath, dataDir string, existingRoots []string) (MountValidationResult, error) {
+	return validateMountCandidate(rawPath, dataDir, existingRoots, false)
+}
+
+func validateMountCandidate(rawPath, dataDir string, existingRoots []string, probeWritable bool) (MountValidationResult, error) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
 		return MountValidationResult{}, fmt.Errorf("文件夹路径不能为空")
@@ -250,12 +261,16 @@ func ValidateMountCandidate(rawPath, dataDir string, existingRoots []string) (Mo
 	if name == "" || name == "." || name == string(filepath.Separator) {
 		name = realRoot
 	}
+	writable := info.Mode().Perm()&0o222 != 0
+	if probeWritable {
+		writable = isDirectoryWritable(realRoot)
+	}
 	return MountValidationResult{
 		RealRootPath:  realRoot,
 		DisplayName:   name,
 		Dev:           dev,
 		Inode:         inode,
-		Writable:      isDirectoryWritable(realRoot),
+		Writable:      writable,
 		InICloudDrive: IsPathUnderICloudDrive(realRoot),
 	}, nil
 }

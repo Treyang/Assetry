@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -124,11 +125,21 @@ func PruneBackups(loc LibraryLocation) error {
 	return nil
 }
 
-// RestoreFromBackup 先在隔离临时目录完整复制、重放 WAL 并校验备份，通过后再可逆切换主库：
+// RestoreFromBackup 从最近每日备份恢复历史单库模式的主库（<库根>/.assetry/assetry.sqlite）。
+// 委托给 RestoreDatabaseFileFromBackup，保证单库与 Hub（hub.sqlite）两条恢复路径共用同一套安全逻辑。
+func RestoreFromBackup(loc LibraryLocation, corruptKeepTimestamp time.Time, verifyDB func(stagedDB string) error) error {
+	return RestoreDatabaseFileFromBackup(loc, loc.DatabasePath(), corruptKeepTimestamp, verifyDB)
+}
+
+// RestoreDatabaseFileFromBackup 从每日备份恢复指定 SQLite 文件（assetry.sqlite 或 hub.sqlite）：
+// 先在隔离临时目录完整复制、重放 WAL 并校验备份，通过后再可逆切换主库：
 // 1) 备份或临时校验失败时，原主库及 -wal/-shm 完全不碰；
 // 2) 切换前将旧主库、旧 -wal、旧 -shm 全部显式移走（任一移走失败立即回滚并报错，绝不忽略旧 WAL 残留污染新库）；
 // 3) 若新主库改名落位失败，自动把刚移走的旧主库与附属文件回滚归位。
-func RestoreFromBackup(loc LibraryLocation, corruptKeepTimestamp time.Time, verifyDB func(stagedDB string) error) error {
+func RestoreDatabaseFileFromBackup(loc LibraryLocation, dbPath string, corruptKeepTimestamp time.Time, verifyDB func(stagedDB string) error) error {
+	if strings.TrimSpace(dbPath) == "" {
+		return fmt.Errorf("待恢复的数据库文件路径为空")
+	}
 	backup := LatestBackup(loc)
 	if backup == "" {
 		return fmt.Errorf("没有可用的每日备份")
@@ -146,7 +157,7 @@ func RestoreFromBackup(loc LibraryLocation, corruptKeepTimestamp time.Time, veri
 		_ = os.RemoveAll(stageDir)
 	}()
 
-	stagedDB := filepath.Join(stageDir, "assetry.sqlite")
+	stagedDB := filepath.Join(stageDir, filepath.Base(dbPath))
 	if err := StageFileToTemp(backup, stagedDB); err != nil {
 		return fmt.Errorf("读取最近备份失败（%s）: %w", backup, err)
 	}
@@ -170,7 +181,6 @@ func RestoreFromBackup(loc LibraryLocation, corruptKeepTimestamp time.Time, veri
 		}
 	}
 
-	dbPath := loc.DatabasePath()
 	corruptBase := uniqueCorruptKeepBase(dbPath, corruptKeepTimestamp)
 
 	type movedEntry struct {

@@ -4,12 +4,17 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
+	"time"
 
+	"assetry/internal/core/appconfig"
 	"assetry/internal/core/identity"
 	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 )
 
 func TestM1HubOpenMultiMountScanFilterDualTierAndRelations(t *testing.T) {
@@ -627,5 +632,519 @@ func TestM1Round2EndToEndIngestInflightUndoAndZeroIdentityGuards(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(hubDir, "evil.txt")); !os.IsNotExist(err) {
 		t.Fatalf("废纸篓文件绝不能被恢复到 Hub 根目录")
+	}
+}
+
+// seedHubSampleData 在 Hub 中准备「一个收件箱文件 + 一个用户挂载文件」，返回用户挂载与条目数。
+func seedHubSampleData(t *testing.T, store *LibraryStore, hubDir, workDir string) (model.Mount, int) {
+	t.Helper()
+	inbox, ok := store.InboxMount()
+	if !ok {
+		t.Fatalf("内置收件箱挂载缺失")
+	}
+	if err := os.WriteFile(filepath.Join(hubDir, libfs.InboxDirName, "收件箱样本.md"), []byte("收件箱样本内容"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ReconcileMount(inbox.UID); err != nil {
+		t.Fatalf("扫描收件箱失败: %v", err)
+	}
+	m, err := store.AddMount(workDir, AddMountOptions{DisplayName: "工作目录"})
+	if err != nil {
+		t.Fatalf("登记用户挂载失败: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "memo.md"), []byte("工作目录日记内容"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ReconcileMount(m.UID); err != nil {
+		t.Fatalf("扫描用户挂载失败: %v", err)
+	}
+	return m, len(store.Items())
+}
+
+// corruptHubDatabase 把 hub.sqlite 覆盖成垃圾字节并清掉残留 WAL/SHM，模拟真实损坏现场。
+func corruptHubDatabase(t *testing.T, loc libfs.LibraryLocation) {
+	t.Helper()
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := os.Remove(loc.HubDatabasePath() + suffix); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	junk := []byte("SQLite format 3\x00但后面全是垃圾字节，这不是一个有效的数据库 garbage garbage garbage")
+	if err := os.WriteFile(loc.HubDatabasePath(), junk, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHubCorruptDatabaseRestoreAndReadOnlyProtection(t *testing.T) {
+	base := t.TempDir()
+	hubDir := filepath.Join(base, "hub")
+	workDir := filepath.Join(base, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewLibraryStore()
+	if err := store.OpenHub(hubDir); err != nil {
+		t.Fatalf("OpenHub 失败: %v", err)
+	}
+	workMount, wantItems := seedHubSampleData(t, store, hubDir, workDir)
+	store.Close()
+
+	loc := libfs.NewLibraryLocation(hubDir)
+	backupPath := filepath.Join(loc.BackupsDirPath(), "20260101.db")
+	if err := libfs.CopyFileAtomic(loc.HubDatabasePath(), filepath.Join(loc.TmpDirPath(), "seed-hub-backup.tmp"), backupPath); err != nil {
+		t.Fatalf("种子备份失败: %v", err)
+	}
+	if err := schema.CheckDatabaseFile(backupPath); err != nil {
+		t.Fatalf("种子备份不可用: %v", err)
+	}
+
+	corruptHubDatabase(t, loc)
+
+	store2 := NewLibraryStore()
+	// 损坏的 hub.sqlite：可写打开必须失败，并停留在损坏待处理状态（不再指向 assetry.sqlite）
+	if err := store2.OpenHub(hubDir); err == nil {
+		t.Fatal("损坏 hub.sqlite 的可写打开必须失败")
+	}
+	if !store2.CorruptState.IsActive {
+		t.Fatalf("损坏状态未激活: %+v", store2.CorruptState)
+	}
+	if store2.CorruptState.LatestBackupPath == "" {
+		t.Fatal("损坏状态必须携带最近可用备份路径")
+	}
+	if !store2.IsHubMode() {
+		t.Fatal("损坏后仍应保持 Hub 模式，恢复目标必须是 hub.sqlite")
+	}
+	// 完全损坏时只读保护模式也必须能安全进入（空列表只读展示），绝不 panic
+	if !store2.OpenInReadOnlyProtection() {
+		t.Fatal("损坏库也必须能进入只读保护模式")
+	}
+	if !store2.IsLibraryReadOnly {
+		t.Fatal("应标记只读保护")
+	}
+	// 只读残留状态后仍能走 Hub 备份恢复，并重载 mounts 与 items
+	if !store2.RestoreFromLatestBackup() {
+		t.Fatalf("Hub 备份恢复失败: %s", store2.CorruptState.ErrorText)
+	}
+	if store2.IsLibraryReadOnly || store2.CorruptState.IsActive {
+		t.Fatalf("恢复成功后应回到可写状态: readOnly=%v corrupt=%+v", store2.IsLibraryReadOnly, store2.CorruptState)
+	}
+	if got := len(store2.Items()); got != wantItems {
+		t.Fatalf("恢复后条目数不符: got=%d want=%d", got, wantItems)
+	}
+	if len(store2.Mounts()) != 3 {
+		t.Fatalf("恢复后挂载数应保持 3（收件箱 + 收藏夹 + 工作目录），实际 %d", len(store2.Mounts()))
+	}
+	if restoredMount, ok := store2.MountByUID(workMount.UID); !ok || restoredMount.RootPath != workMount.RootPath {
+		t.Fatalf("恢复后用户挂载丢失或路径变化: %+v", restoredMount)
+	}
+	for _, item := range store2.Items() {
+		abs := store2.ItemAbsPath(item)
+		if abs == "" {
+			t.Fatalf("恢复后条目无法解析绝对路径: %+v", item)
+		}
+		if _, err := os.Stat(abs); err != nil {
+			t.Fatalf("恢复后条目指向的文件不存在: %s (%v)", abs, err)
+		}
+	}
+	if matches, _ := filepath.Glob(loc.HubDatabasePath() + ".corrupt-*"); len(matches) == 0 {
+		t.Fatal("损坏的 hub.sqlite 应改名留存备查")
+	}
+	store2.Close()
+
+	// 模拟「可写打开失败（tmp 清理被阻塞）、但 hub.sqlite 本身完好」：随后必须能进只读保护模式并重载挂载与条目
+	stuckDir := filepath.Join(loc.TmpDirPath(), "stuck")
+	if err := os.MkdirAll(stuckDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stuckDir, "keep.tmp"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stuckDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(stuckDir, 0o755)
+	})
+
+	pointerPath := filepath.Join(base, "config", "assetry", "last-library.json")
+	store3 := NewLibraryStore()
+	store3.SetLibraryPointerPath(pointerPath)
+	if err := store3.OpenHub(hubDir); err == nil {
+		t.Fatal("tmp 清理失败时的可写打开必须报错")
+	}
+	// 解除阻塞（相当于用户放弃可写打开、选择只读保护）
+	if err := os.Chmod(stuckDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(stuckDir); err != nil {
+		t.Fatal(err)
+	}
+	store3.ShowOnboardingWindow = true
+	if !store3.OpenInReadOnlyProtection() {
+		t.Fatal("Hub 只读保护模式打开失败")
+	}
+	defer store3.Close()
+	if !store3.IsLibraryReadOnly {
+		t.Fatal("应处于只读保护模式")
+	}
+	if store3.ShowOnboardingWindow {
+		t.Fatal("只读保护模式应直接进主窗")
+	}
+	if got := len(store3.Items()); got != wantItems {
+		t.Fatalf("只读保护必须重载全部条目: got=%d want=%d", got, wantItems)
+	}
+	if len(store3.Mounts()) != 3 {
+		t.Fatalf("只读保护必须重载挂载列表（收件箱 + 收藏夹 + 工作目录），实际 %d", len(store3.Mounts()))
+	}
+	if _, ok := store3.InboxMount(); !ok {
+		t.Fatal("只读保护下内置收件箱必须可见")
+	}
+	// Hub 模式绝不写旧库指针 last-library.json（它是老 V3 库导入线索）
+	if _, err := os.Stat(pointerPath); !os.IsNotExist(err) {
+		t.Fatalf("Hub 只读保护模式不得写入 last-library.json: err=%v", err)
+	}
+	// 只读保护下全部写入被拦截
+	if item := store3.IngestTextOrURL("尝试写入只读库", false); item != nil {
+		t.Fatal("只读保护模式不应允许收容文本")
+	}
+}
+
+func TestMigrateHubDataDirCopiesStructureAndRejectsUnsafeTargets(t *testing.T) {
+	base := t.TempDir()
+	oldHub := filepath.Join(base, "hub-old")
+	newHub := filepath.Join(base, "hub-new")
+	workDir := filepath.Join(base, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	pointerPath := filepath.Join(base, "config", "assetry", "hub-dir.json")
+	if err := appconfig.SaveHubPointer(pointerPath, oldHub, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	store := NewLibraryStore()
+	store.SetHubPointerPath(pointerPath)
+	if err := store.OpenHub(""); err != nil {
+		t.Fatalf("按 hub-dir.json 指针打开旧数据目录失败: %v", err)
+	}
+	defer store.Close()
+	workMount, wantItems := seedHubSampleData(t, store, oldHub, workDir)
+	itemUIDs := make([]string, 0, wantItems)
+	for _, item := range store.Items() {
+		itemUIDs = append(itemUIDs, item.UID)
+	}
+	sort.Strings(itemUIDs)
+	mountCount := len(store.Mounts())
+
+	if err := store.MigrateHubDataDir(newHub); err != nil {
+		t.Fatalf("MigrateHubDataDir 失败: %v", err)
+	}
+	realNew, err := libfs.EvalRealPath(newHub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.HubDataDir() != realNew {
+		t.Fatalf("迁移后当前数据目录未切换: got=%q want=%q", store.HubDataDir(), realNew)
+	}
+	if !store.IsDatabaseOpen() {
+		t.Fatal("迁移后数据库必须已打开")
+	}
+	if got := len(store.Items()); got != wantItems {
+		t.Fatalf("迁移后条目数不符: got=%d want=%d", got, wantItems)
+	}
+	if len(store.Mounts()) != mountCount {
+		t.Fatalf("迁移后挂载数不符: got=%d want=%d", len(store.Mounts()), mountCount)
+	}
+	afterUIDs := make([]string, 0, wantItems)
+	for _, item := range store.Items() {
+		afterUIDs = append(afterUIDs, item.UID)
+	}
+	sort.Strings(afterUIDs)
+	if strings.Join(afterUIDs, ",") != strings.Join(itemUIDs, ",") {
+		t.Fatalf("迁移不得改变条目 uid: got=%v want=%v", afterUIDs, itemUIDs)
+	}
+	pointerTarget, ok, err := appconfig.LoadHubPointer(pointerPath)
+	if err != nil || !ok || pointerTarget != realNew {
+		t.Fatalf("迁移后 hub-dir.json 指针未指向新目录: target=%q ok=%v err=%v", pointerTarget, ok, err)
+	}
+	for _, rel := range []string{
+		filepath.Join(".assetry", libfs.HubDatabaseFileName),
+		filepath.Join(libfs.InboxDirName, "收件箱样本.md"),
+		filepath.Join(libfs.CollectionsDirName, libfs.CollectionsMediaSubdirName),
+	} {
+		if _, err := os.Stat(filepath.Join(realNew, rel)); err != nil {
+			t.Fatalf("新数据目录缺少 %s: %v", rel, err)
+		}
+	}
+	// 旧条目路径必须指向新数据目录内的文件（收件箱条目跟着数据目录迁移）
+	for _, item := range store.Items() {
+		abs := store.ItemAbsPath(item)
+		if abs == "" {
+			t.Fatalf("迁移后条目无法解析绝对路径: %+v", item)
+		}
+		if _, err := os.Stat(abs); err != nil {
+			t.Fatalf("迁移后条目文件不可达: %s (%v)", abs, err)
+		}
+		if item.MountUID == workMount.UID {
+			continue // 用户挂载目录不搬移，仍在原位置
+		}
+		if !strings.HasPrefix(abs, realNew+string(os.PathSeparator)) {
+			t.Fatalf("数据目录内条目应随迁移指向新目录: %s", abs)
+		}
+	}
+	// 旧数据目录原样保留（复制而非搬移，可回滚）
+	for _, rel := range []string{
+		filepath.Join(".assetry", libfs.HubDatabaseFileName),
+		filepath.Join(libfs.InboxDirName, "收件箱样本.md"),
+	} {
+		if _, err := os.Stat(filepath.Join(oldHub, rel)); err != nil {
+			t.Fatalf("迁移绝不能删除旧数据目录内容（%s）: %v", rel, err)
+		}
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonEmptyTarget := filepath.Join(base, "non-empty-target")
+	if err := os.MkdirAll(nonEmptyTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nonEmptyFile := filepath.Join(nonEmptyTarget, "已有文件.txt")
+	if err := os.WriteFile(nonEmptyFile, []byte("不得覆盖"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rejectCases := []struct {
+		name   string
+		target string
+	}{
+		{"嵌套在当前数据目录内", filepath.Join(realNew, "inner")},
+		{"与已有挂载嵌套", filepath.Join(workMount.RootPath, "inner")},
+		{"系统根目录", string(filepath.Separator)},
+		{"家目录", home},
+		{"系统资源库目录", filepath.Join(home, "Library")},
+		{"iCloud Drive", filepath.Join(home, "Library", "Mobile Documents", "com~apple~CloudDocs", "assetry-migrate-test")},
+		{"非空目标目录", nonEmptyTarget},
+	}
+	for _, tc := range rejectCases {
+		if err := store.MigrateHubDataDir(tc.target); err == nil {
+			t.Fatalf("%s 必须拒绝迁移: %s", tc.name, tc.target)
+		}
+		if store.HubDataDir() != realNew {
+			t.Fatalf("%s 被拒绝后当前数据目录不得变化: %q", tc.name, store.HubDataDir())
+		}
+		if !store.IsDatabaseOpen() || len(store.Items()) != wantItems {
+			t.Fatalf("%s 被拒绝后数据库与条目必须保持可用", tc.name)
+		}
+		if _, err := os.Stat(filepath.Join(realNew, "inner")); !os.IsNotExist(err) {
+			t.Fatalf("%s 被拒绝后不得创建任何目标目录内容", tc.name)
+		}
+	}
+	if data, err := os.ReadFile(nonEmptyFile); err != nil || string(data) != "不得覆盖" {
+		t.Fatalf("非空目标目录中的已有文件必须原样保留: data=%q err=%v", string(data), err)
+	}
+
+	// 复制阶段失败必须自动回滚：在 .assetry/thumbs 放入符号链接使复制明确失败，随后重新打开原数据目录
+	symlinkPath := filepath.Join(realNew, libfs.MetaDirName, "thumbs", "broken-link")
+	if err := os.Symlink(filepath.Join(base, "does-not-exist.png"), symlinkPath); err != nil {
+		t.Fatal(err)
+	}
+	rollbackTarget := filepath.Join(base, "hub-rollback-target")
+	if err := store.MigrateHubDataDir(rollbackTarget); err == nil {
+		t.Fatal("复制失败时必须报错并回滚")
+	}
+	if store.HubDataDir() != realNew {
+		t.Fatalf("回滚后必须重新打开原数据目录: got=%q want=%q", store.HubDataDir(), realNew)
+	}
+	if !store.IsDatabaseOpen() || len(store.Items()) != wantItems {
+		t.Fatal("回滚后数据库与条目必须保持完整可用")
+	}
+	if pointerTarget, ok, err := appconfig.LoadHubPointer(pointerPath); err != nil || !ok || pointerTarget != realNew {
+		t.Fatalf("回滚后 hub-dir.json 指针必须回到原数据目录: target=%q ok=%v err=%v", pointerTarget, ok, err)
+	}
+	if err := os.Remove(symlinkPath); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHubDefaultIngestRoutesToInboxAndCollection(t *testing.T) {
+	base := t.TempDir()
+	hubDir := filepath.Join(base, "hub")
+	mountDir := filepath.Join(base, "work")
+	extDir := filepath.Join(base, "external")
+	for _, dir := range []string{mountDir, extDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	extFile := filepath.Join(extDir, "拖入文档.md")
+	if err := os.WriteFile(extFile, []byte("从外部拖入的文档内容"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inMountFile := filepath.Join(mountDir, "原地笔记.md")
+	if err := os.WriteFile(inMountFile, []byte("已在挂载目录内的笔记"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewLibraryStore()
+	if err := store.OpenHub(hubDir); err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	inbox, ok := store.InboxMount()
+	if !ok {
+		t.Fatal("内置收件箱缺失")
+	}
+	m, err := store.AddMount(mountDir, AddMountOptions{DisplayName: "工作目录"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3, 4}
+
+	inboxEntryCount := func() int {
+		entries, err := os.ReadDir(inbox.RootPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(entries)
+	}
+	countBefore := inboxEntryCount()
+
+	// 1. 普通外部文件：默认平铺落入内置收件箱，绝不写 Hub 根的 files/
+	_, jobs, err := store.BeginFileIngest([]string{extFile}, false)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("BeginFileIngest 失败: jobs=%d err=%v", len(jobs), err)
+	}
+	if jobs[0].Ticket.MountUID != inbox.UID || jobs[0].Ticket.MountRoot != inbox.RootPath {
+		t.Fatalf("Hub 模式外部文件票据未绑定内置收件箱: %+v", jobs[0].Ticket)
+	}
+	prepared, err := ingest.RunIngestJob(jobs[0])
+	if err != nil || !prepared.Placed {
+		t.Fatalf("收容准备失败: prepared=%+v err=%v", prepared, err)
+	}
+	inboxTarget := filepath.Join(inbox.RootPath, filepath.Base(extFile))
+	if _, err := os.Stat(inboxTarget); err != nil {
+		t.Fatalf("外部文件未落入内置收件箱: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(hubDir, libfs.FilesDirName)); !os.IsNotExist(err) {
+		t.Fatal("Hub 模式绝不能创建没有挂载归属的 files/ 目录")
+	}
+	saved, outcome, err := store.CommitIngest(context.Background(), prepared)
+	if err != nil || outcome != ingest.CommitInserted {
+		t.Fatalf("提交收件箱文件失败: outcome=%v err=%v", outcome, err)
+	}
+	if saved.MountUID != inbox.UID || saved.Space != model.ItemSpaceMount || saved.AssetTier != model.AssetTierSource {
+		t.Fatalf("收件箱条目归属/空间/阶段不符: %+v", saved)
+	}
+	if saved.LocalFilePath != inboxTarget {
+		t.Fatalf("收件箱条目绝对路径不符: got=%q want=%q", saved.LocalFilePath, inboxTarget)
+	}
+
+	// 2. 粘贴图片字节：同样默认落内置收件箱
+	_, job, err := store.BeginImageBytesIngest(pngBytes, ".png", false)
+	if err != nil {
+		t.Fatalf("BeginImageBytesIngest 失败: %v", err)
+	}
+	if job.Ticket.MountUID != inbox.UID {
+		t.Fatalf("粘贴图片票据未绑定内置收件箱: %+v", job.Ticket)
+	}
+	imgPrepared, err := ingest.RunIngestJob(job)
+	if err != nil || !imgPrepared.Placed {
+		t.Fatalf("图片收容准备失败: %+v err=%v", imgPrepared, err)
+	}
+	imgSaved, outcome, err := store.CommitIngest(context.Background(), imgPrepared)
+	if err != nil || outcome != ingest.CommitInserted {
+		t.Fatalf("提交粘贴图片失败: outcome=%v err=%v", outcome, err)
+	}
+	if imgSaved.MountUID != inbox.UID || imgSaved.Kind != model.AssetKindImage {
+		t.Fatalf("粘贴图片未归内置收件箱: %+v", imgSaved)
+	}
+	if !strings.HasPrefix(imgSaved.LocalFilePath, inbox.RootPath+string(os.PathSeparator)) {
+		t.Fatalf("粘贴图片未落入收件箱目录: %s", imgSaved.LocalFilePath)
+	}
+	if inboxEntryCount() != countBefore+2 {
+		t.Fatalf("收件箱应新增 2 个文件，实际 %d", inboxEntryCount()-countBefore)
+	}
+
+	// 3. 纯文本 / 链接：Hub 模式下默认落独立收藏夹空间
+	note := store.IngestTextOrURL("收藏夹速记：Hub 模式默认落点", false)
+	if note == nil || note.Space != model.ItemSpaceCollection || note.AssetTier != "" || note.MountID != 0 {
+		t.Fatalf("Hub 模式纯文本必须落 space=collection 且无资产阶段: %+v", note)
+	}
+	link := store.IngestTextOrURL("https://go.dev/doc", false)
+	if link == nil || link.Space != model.ItemSpaceCollection {
+		t.Fatalf("Hub 模式链接必须落 space=collection: %+v", link)
+	}
+
+	// 4. 已在可写挂载内的文件：原地索引，不复制进收件箱
+	countBeforeInPlace := inboxEntryCount()
+	_, inPlaceJobs, err := store.BeginFileIngest([]string{inMountFile}, false)
+	if err != nil || len(inPlaceJobs) != 1 {
+		t.Fatalf("BeginFileIngest(挂载内文件) 失败: %v", err)
+	}
+	if inPlaceJobs[0].Ticket.MountUID != m.UID {
+		t.Fatalf("挂载内文件票据必须绑定所属挂载: %+v", inPlaceJobs[0].Ticket)
+	}
+	inPlacePrepared, err := ingest.RunIngestJob(inPlaceJobs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inPlacePrepared.Record.Storage != "in_place" {
+		t.Fatalf("挂载内文件应原地索引（不复制）: %+v", inPlacePrepared.Record)
+	}
+	inPlaceSaved, outcome, err := store.CommitIngest(context.Background(), inPlacePrepared)
+	if err != nil || outcome != ingest.CommitInserted {
+		t.Fatalf("提交原地索引失败: outcome=%v err=%v", outcome, err)
+	}
+	if inPlaceSaved.MountUID != m.UID || inPlaceSaved.RelativePath != filepath.Base(inMountFile) {
+		t.Fatalf("原地索引条目归属不符: %+v", inPlaceSaved)
+	}
+	if _, err := os.Stat(inMountFile); err != nil {
+		t.Fatalf("原地索引绝不能移动用户原文件: %v", err)
+	}
+	if inboxEntryCount() != countBeforeInPlace {
+		t.Fatal("挂载内文件原地索引不得复制进收件箱")
+	}
+
+	// 5. 显式指定挂载的图片字节收容：平铺落位到目标挂载根
+	_, mountJob, err := store.BeginMountImageBytesIngest(m.UID, pngBytes, ".png", false)
+	if err != nil {
+		t.Fatalf("BeginMountImageBytesIngest 失败: %v", err)
+	}
+	if mountJob.Ticket.MountID != m.ID || mountJob.Ticket.MountRoot != m.RootPath || mountJob.Ticket.DefaultTier != m.DefaultTier.DefaultTierForScannedFile() {
+		t.Fatalf("指定挂载图片票据字段不符: %+v", mountJob.Ticket)
+	}
+	mountPrepared, err := ingest.RunIngestJob(mountJob)
+	if err != nil || !mountPrepared.Placed {
+		t.Fatalf("指定挂载图片准备失败: %+v err=%v", mountPrepared, err)
+	}
+	mountSaved, outcome, err := store.CommitIngest(context.Background(), mountPrepared)
+	if err != nil || outcome != ingest.CommitInserted {
+		t.Fatalf("提交指定挂载图片失败: outcome=%v err=%v", outcome, err)
+	}
+	if mountSaved.MountUID != m.UID {
+		t.Fatalf("指定挂载图片未归属目标挂载: %+v", mountSaved)
+	}
+	if filepath.Dir(mountSaved.LocalFilePath) != m.RootPath {
+		t.Fatalf("指定挂载图片必须平铺落在挂载根目录: %s", mountSaved.LocalFilePath)
+	}
+
+	// 6. 只读保护挂载：显式收容被拒绝；默认拖入改落收件箱（复制而不写只读目录）
+	if err := store.UpdateMountCapability(m.UID, model.MountCapabilityReadOnly); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.BeginMountImageBytesIngest(m.UID, pngBytes, ".png", false); err == nil {
+		t.Fatal("只读挂载的显式图片收容必须被拒绝")
+	}
+	_, readOnlyJobs, err := store.BeginFileIngest([]string{inMountFile}, false)
+	if err != nil || len(readOnlyJobs) != 1 {
+		t.Fatalf("只读挂载内文件默认拖入失败: %v", err)
+	}
+	if readOnlyJobs[0].Ticket.MountUID != inbox.UID {
+		t.Fatalf("只读挂载内文件必须改落内置收件箱: %+v", readOnlyJobs[0].Ticket)
+	}
+	if err := store.UpdateMountCapability(m.UID, model.MountCapabilityReadWrite); err != nil {
+		t.Fatal(err)
 	}
 }
