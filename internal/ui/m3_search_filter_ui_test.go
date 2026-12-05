@@ -79,7 +79,7 @@ func TestM3AntiBloatSearchKindGroupsDynamicChipsAndCrossSpace(t *testing.T) {
 	}
 
 	// 2. 点击搜索框最左侧 6 大类下拉并选中「代码」，验证二级筛选条浮现且超过 6 格式折叠「更多」
-	if err := tester.Click("全部类型"); err != nil {
+	if err := tester.Click("类型"); err != nil {
 		t.Fatalf("点击 6 大类下拉触发器失败: %v", err)
 	}
 	tester.Frame()
@@ -106,20 +106,51 @@ func TestM3AntiBloatSearchKindGroupsDynamicChipsAndCrossSpace(t *testing.T) {
 		t.Fatal("点击「更多」后应展开全部格式")
 	}
 
-	// 3. 格式 chip + 高频标签 chip + 关键词 AND 实时组合过滤
+	// 3. 真实点击格式 chip 与高频标签 chip，验证与关键词实时 AND 组合过滤
 	ctrl.view.SearchQuery = "架构设计"
-	ctrl.view.ToggleSearchTag("核心")
+	tester.Frame()
+	if err := tester.Click("#核心"); err != nil {
+		t.Fatalf("点击高频标签 chip #核心 失败: %v", err)
+	}
+	tester.Frame()
 	if got := len(ctrl.view.FilteredItems(ctrl.store)); got != 2 {
 		t.Fatalf("「架构设计」+ 代码大类 + #核心 应命中 .go 与 .ts 共 2 条，got=%d", got)
 	}
-	ctrl.view.ToggleSearchExt(".go")
+	if err := tester.Click("GO"); err != nil {
+		t.Fatalf("点击格式 chip GO 失败: %v", err)
+	}
+	tester.Frame()
 	hits := ctrl.view.FilteredItems(ctrl.store)
 	if len(hits) != 1 || hits[0].ID != goItem.ID {
-		t.Fatalf("再叠加 .go 格式应精确命中 a.go，got=%+v", hits)
+		t.Fatalf("再点击 GO 格式 chip 应精确命中 a.go，got=%+v", hits)
 	}
 
-	// 4. 作用域跟随 vs ⌘⇧F 跨空间检索
+	// B1 回归：从文件夹 A（已选 .go 与 #核心）切换到只有 .md 的文件夹 B，旧二级筛选自动重置，绝不把 B 过滤成空
+	dirB := filepath.Join(t.TempDir(), "only-md")
+	_ = os.MkdirAll(dirB, 0o755)
+	_ = os.WriteFile(filepath.Join(dirB, "readme.md"), []byte("# 独立文档"), 0o644)
+	mountB, err := ctrl.store.AddMount(dirB, core.AddMountOptions{DisplayName: "文档目录B", DefaultTier: model.MountDefaultTierAsset})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.store.ReconcileMount(mountB.UID); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.view.SearchQuery = ""
+	ctrl.view.SetSearchKindGroup(model.KindGroupAll)
+	ctrl.view.ToggleSearchExt(".go")
+	ctrl.view.ToggleSearchTag("核心")
+	ctrl.view.SetSidebarFilter(model.SidebarFilter{Kind: model.FilterByMount, MountUID: mountB.UID})
+	if len(ctrl.view.SearchExts) != 0 || len(ctrl.view.SearchTags) != 0 {
+		t.Fatalf("切换作用域后旧格式与标签条件应自动清空: exts=%v tags=%v", ctrl.view.SearchExts, ctrl.view.SearchTags)
+	}
+	if got := len(ctrl.view.FilteredItems(ctrl.store)); got != 1 {
+		t.Fatalf("切换到文档目录 B 后不应被旧条件过滤成空: got=%d", got)
+	}
+
+	// 4. 作用域跟随 vs ⌘⇧F 跨空间检索 + A2 回归（从收藏夹开启跨空间命中混合结果时走瀑布流而非帖子流）
 	ctrl.view.ClearSearchFilters()
+	ctrl.view.SetSidebarFilter(model.SidebarFilter{Kind: model.FilterAssets})
 	ctrl.view.SearchQuery = "架构设计"
 	scopedHits := ctrl.view.FilteredItems(ctrl.store)
 	for _, it := range scopedHits {
@@ -127,6 +158,8 @@ func TestM3AntiBloatSearchKindGroupsDynamicChipsAndCrossSpace(t *testing.T) {
 			t.Fatal("默认在「资产」作用域搜索时不应混入收藏夹条目")
 		}
 	}
+	ctrl.view.SetSidebarFilter(model.SidebarFilter{Kind: model.FilterCollections})
+	ctrl.view.SearchQuery = "架构设计"
 	ctrl.view.ToggleCrossSpaceSearch()
 	allSpaceHits := ctrl.view.FilteredItems(ctrl.store)
 	foundColl := false
@@ -138,5 +171,8 @@ func TestM3AntiBloatSearchKindGroupsDynamicChipsAndCrossSpace(t *testing.T) {
 	}
 	if !foundColl || len(allSpaceHits) <= len(scopedHits) {
 		t.Fatalf("开启跨空间检索后应同时搜出收藏夹条目: scoped=%d all=%d", len(scopedHits), len(allSpaceHits))
+	}
+	if ctrl.view.ShouldRenderFeed(ctrl.store) {
+		t.Fatal("从收藏夹开启跨空间后命中混合结果（含普通资产）时不应强制使用收藏夹帖子流")
 	}
 }

@@ -126,7 +126,7 @@ func (a *AppController) renderSidebarMountRow(c *ui.Context, m model.Mount) {
 		row.Background(ColorSoft)
 	}
 	if row.Clicked() {
-		a.view.SidebarFilter = filter
+		a.view.SetSidebarFilter(filter)
 		a.view.SyncSelectionAfterReload(a.store)
 	}
 	row.Children(func() {
@@ -191,7 +191,7 @@ func (a *AppController) renderHubTierScopeTabs(c *ui.Context) {
 			}
 			btn := ui.Box(c.Key(tab.key)).Padding(4, 9).Radius(6).Background(bg).Cursor(ui.CursorPointer)
 			if btn.Clicked() {
-				a.view.SidebarFilter = tab.filter
+				a.view.SetSidebarFilter(tab.filter)
 				a.view.SyncSelectionAfterReload(a.store)
 			}
 			btn.Children(func() {

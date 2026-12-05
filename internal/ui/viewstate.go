@@ -212,6 +212,29 @@ func (v *ViewState) HasActiveSecondaryFilters() bool {
 	return v.ShouldShowSecondaryFilterBar()
 }
 
+// SetSidebarFilter 切换侧栏/顶栏作用域；作用域变化时自动清空旧二级格式/标签条件，防止残留隐形过滤。
+func (v *ViewState) SetSidebarFilter(filter model.SidebarFilter) {
+	if v.SidebarFilter == filter {
+		return
+	}
+	v.SidebarFilter = filter
+	v.SearchExts = nil
+	v.SearchTags = nil
+	v.SearchShowMoreExts = false
+	v.SearchAllSpaces = false
+}
+
+// SetSearchKindGroup 切换 6 大类型筛选；大类变化时清空旧格式与标签子筛选，防止残留隐形过滤。
+func (v *ViewState) SetSearchKindGroup(group model.KindGroup) {
+	if v.SearchKindGroup == group {
+		return
+	}
+	v.SearchKindGroup = group
+	v.SearchExts = nil
+	v.SearchTags = nil
+	v.SearchShowMoreExts = false
+}
+
 // ToggleSearchExt 切换二级筛选条中的文件扩展名选中态。
 func (v *ViewState) ToggleSearchExt(ext string) {
 	norm := model.NormalizeExt(ext)
@@ -564,14 +587,14 @@ func (v *ViewState) CountForKind(store *core.LibraryStore, kind model.AssetKind)
 }
 
 // ShouldRenderFeed 判断当前中栏是否应渲染横向帖子流：
-//   - 收藏夹（含单平台子类）固定走帖子流；
-//   - 标签 / 未打标筛选下，若命中结果非空且全部为收藏夹帖子也走帖子流；
+//   - 收藏夹（含单平台子类）在未开启跨空间全局检索时固定走帖子流；
+//   - 跨空间全局检索 / 标签 / 未打标筛选下，仅当命中结果非空且全部为收藏夹条目时走帖子流，混合结果走瀑布流画廊；
 //   - 其余一律走瀑布流画廊。
 func (v *ViewState) ShouldRenderFeed(store *core.LibraryStore) bool {
-	if v.SidebarFilter.Kind == model.FilterCollections {
+	if !v.SearchAllSpaces && v.SidebarFilter.Kind == model.FilterCollections {
 		return true
 	}
-	if v.SidebarFilter.Kind != model.FilterByTag && v.SidebarFilter.Kind != model.FilterUntagged {
+	if !v.SearchAllSpaces && v.SidebarFilter.Kind != model.FilterByTag && v.SidebarFilter.Kind != model.FilterUntagged {
 		return false
 	}
 	groups := v.FilteredGroups(store)
@@ -579,7 +602,7 @@ func (v *ViewState) ShouldRenderFeed(store *core.LibraryStore) bool {
 		return false
 	}
 	for _, g := range groups {
-		if !model.IsCollectionGroup(g) {
+		if !isGroupInCollection(g) {
 			return false
 		}
 	}

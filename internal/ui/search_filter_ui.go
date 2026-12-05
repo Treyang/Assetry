@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"assetry/internal/core"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo/ui"
 )
@@ -22,16 +23,19 @@ func (a *AppController) renderSearchKindGroupTrigger(c *ui.Context) {
 	if a.view.SidebarFilter.Kind == model.FilterCollections && !a.view.SearchAllSpaces {
 		return
 	}
-	label := a.view.SearchKindGroup.DisplayName()
+	label := "类型"
 	active := a.view.SearchKindGroup != model.KindGroupAll
+	if active {
+		label = a.view.SearchKindGroup.DisplayName()
+	}
 	bg := ColorSoft
 	fg := ColorTextSecondary
 	if active {
 		bg = ColorAccentSoft
 		fg = ColorAccent
 	}
-	btn := ui.Row(c.Key("search-kind-trigger")).Padding(3, 7).Gap(3).AlignItems(ui.Center).
-		Radius(6).Background(bg).Shrink(0).Cursor(ui.CursorPointer).Tooltip("按 6 大类型筛选")
+	btn := ui.Row(c.Key("search-kind-trigger")).Padding(2, 6).Gap(2).AlignItems(ui.Center).
+		Radius(6).Background(bg).Shrink(0).Cursor(ui.CursorPointer).Tooltip("按 6 大类型筛选或切换全部空间 (⌘⇧F)")
 	if btn.Clicked() {
 		a.isKindGroupMenuOpen = !a.isKindGroupMenuOpen
 	}
@@ -44,31 +48,19 @@ func (a *AppController) renderSearchKindGroupTrigger(c *ui.Context) {
 	})
 }
 
-// renderSearchScopeToggle 渲染搜索框右侧的作用域切换胶囊（当前范围 ↔ 全部空间，快捷键 ⌘⇧F）。
+// renderSearchScopeToggle 仅在跨空间检索开启时于搜索框右侧展示紧凑徽标（常态不占输入宽度，可经下拉或 ⌘⇧F 切换）。
 func (a *AppController) renderSearchScopeToggle(c *ui.Context) {
-	if a.store == nil || !a.store.IsHubMode() {
+	if a.store == nil || !a.store.IsHubMode() || !a.view.SearchAllSpaces {
 		return
 	}
-	allSpaces := a.view.SearchAllSpaces
-	label := "当前"
-	bg := ColorSoft
-	fg := ColorTextMuted
-	if allSpaces {
-		label = "全部空间"
-		bg = ColorAccentSoft
-		fg = ColorAccent
-	}
-	btn := ui.Box(c.Key("search-scope-toggle")).Padding(2, 6).Radius(5).Background(bg).Shrink(0).
-		Cursor(ui.CursorPointer).Tooltip("切换检索范围：当前位置 / 全部空间 (⌘⇧F)")
+	btn := ui.Box(c.Key("search-scope-toggle")).Padding(2, 6).Radius(5).Background(ColorAccentSoft).Shrink(0).
+		Cursor(ui.CursorPointer).Tooltip("点击切回当前位置检索 (⌘⇧F)")
 	if btn.Clicked() {
 		a.view.ToggleCrossSpaceSearch()
 		a.view.SyncSelectionAfterReload(a.store)
 	}
 	btn.Children(func() {
-		t := ui.Text(c, label).FontSize(fs(10)).TextColor(fg).NoWrap()
-		if allSpaces {
-			t.Bold()
-		}
+		ui.Text(c, "全空间").FontSize(fs(10)).Bold().TextColor(ColorAccent).NoWrap()
 	})
 }
 
@@ -100,11 +92,7 @@ func (a *AppController) renderKindGroupDropdownOverlay(c *ui.Context) {
 					row.Background(ColorSoft)
 				}
 				if row.Clicked() {
-					if a.view.SearchKindGroup != g {
-						a.view.SearchKindGroup = g
-						a.view.SearchExts = nil
-						a.view.SearchShowMoreExts = false
-					}
+					a.view.SetSearchKindGroup(g)
 					a.isKindGroupMenuOpen = false
 					a.view.SyncSelectionAfterReload(a.store)
 				}
@@ -118,6 +106,29 @@ func (a *AppController) renderKindGroupDropdownOverlay(c *ui.Context) {
 					}
 				})
 			}
+			ui.Box(c).FillWidth().Height(1).Background(ColorLine)
+			scopeRow := ui.Row(c.Key("kind-opt-cross-space")).FillWidth().Padding(6, 10).Gap(6).AlignItems(ui.Center).
+				Radius(7).Cursor(ui.CursorPointer)
+			if a.view.SearchAllSpaces {
+				scopeRow.Background(ColorAccentSoft)
+			} else if scopeRow.Hovered() {
+				scopeRow.Background(ColorSoft)
+			}
+			if scopeRow.Clicked() {
+				a.view.ToggleCrossSpaceSearch()
+				a.isKindGroupMenuOpen = false
+				a.view.SyncSelectionAfterReload(a.store)
+			}
+			scopeRow.Children(func() {
+				fg := ColorTextPrimary
+				if a.view.SearchAllSpaces {
+					fg = ColorAccent
+				}
+				ui.Text(c, "全部空间 ⌘⇧F").FontSize(fs(11.5)).Bold().TextColor(fg).Grow(1).NoWrap()
+				if a.view.SearchAllSpaces {
+					ui.Text(c, "✓").FontSize(fs(11)).Bold().TextColor(ColorAccent)
+				}
+			})
 		})
 	})
 }
@@ -133,7 +144,32 @@ func (a *AppController) renderSecondaryFilterBar(c *ui.Context) {
 	}
 
 	exts := a.view.AvailableExtsForScope(a.store)
+	// 双保险：确保任何已选但未在当前聚合列表出现的格式依然可见且可点击取消，杜绝隐形过滤
+	for _, selExt := range a.view.SearchExts {
+		found := false
+		for _, ec := range exts {
+			if ec.Ext == selExt {
+				found = true
+				break
+			}
+		}
+		if !found {
+			exts = append([]core.ExtCount{{Ext: selExt, Label: strings.ToUpper(strings.TrimPrefix(selExt, ".")), Count: 0}}, exts...)
+		}
+	}
 	tags := a.view.TopTagsForScope(a.store, maxVisibleTagChips)
+	for _, selTag := range a.view.SearchTags {
+		found := false
+		for _, tc := range tags {
+			if tc.Tag == selTag {
+				found = true
+				break
+			}
+		}
+		if !found {
+			tags = append([]model.TagCount{{Tag: selTag, Count: 0}}, tags...)
+		}
+	}
 
 	ui.Column(c.Key("secondary-filter-bar")).FillWidth().Background(ColorPaper).Children(func() {
 		ui.Row(c).FillWidth().Padding(7, 16).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {

@@ -400,7 +400,7 @@ func (a *AppController) renderSidebarRow(c *ui.Context, key, icon, title string,
 		row.Background(ColorSoft)
 	}
 	if row.Clicked() {
-		a.view.SidebarFilter = filter
+		a.view.SetSidebarFilter(filter)
 		a.view.SyncSelectionAfterReload(a.store)
 	}
 	row.Children(func() {
@@ -433,7 +433,7 @@ func (a *AppController) renderSidebarPlatformRow(c *ui.Context, pc model.Platfor
 		row.Background(ColorSoft)
 	}
 	if row.Clicked() {
-		a.view.SidebarFilter = filter
+		a.view.SetSidebarFilter(filter)
 		a.view.SyncSelectionAfterReload(a.store)
 	}
 	row.Children(func() {
@@ -483,10 +483,13 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			a.view.IsSidebarCollapsed = !a.view.IsSidebarCollapsed
 		})
 
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Text(c, a.currentViewTitle()).FontSize(titleFont).Bold().TextColor(ColorInk).NoWrap()
-			if !compact {
+		showTierTabs := !compact && a.store != nil && a.store.IsHubMode() &&
+			(a.view.SidebarFilter.Kind == model.FilterAssets || a.view.SidebarFilter.Kind == model.FilterSources || a.view.SidebarFilter.Kind == model.FilterMaterials)
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if showTierTabs {
 				a.renderHubTierScopeTabs(c)
+			} else {
+				ui.Text(c, a.currentViewTitle()).FontSize(titleFont).Bold().TextColor(ColorInk).NoWrap()
 			}
 			// 仅搜索时显示匹配条数，平时不与左侧栏重复显示总数
 			if !compact && strings.TrimSpace(a.view.SearchQuery) != "" {
@@ -494,25 +497,17 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			}
 		})
 
-		if !compact {
-			ui.Box(c).Grow(1).MinWidth(0)
-		}
-
-		// 实时中文搜索框（最左侧内置 6 大类型下拉 + 右侧作用域切换胶囊）
+		// 实时中文搜索框（最左侧内置 6 大类型下拉，Grow(1) 充分舒展防文字裁切）
 		searchBorder := ColorLine
 		if a.view.SearchQuery != "" || a.view.HasActiveSecondaryFilters() {
 			searchBorder = ColorAccent
 		}
-		searchWrap := ui.Row(c.Key("main-search-wrap")).MinWidth(160).Height(30).Padding(0, searchPadX).Gap(searchGap).AlignItems(ui.Center).
+		searchWrap := ui.Row(c.Key("main-search-wrap")).Grow(1).MinWidth(170).MaxWidth(420).Height(30).
+			Padding(0, searchPadX).Gap(searchGap).AlignItems(ui.Center).
 			Radius(8).Background(ColorSurface).Border(1, searchBorder)
-		if compact {
-			searchWrap.Grow(1).Shrink(1)
-		} else {
-			searchWrap.Basis(340).MaxWidth(380).Shrink(1)
-		}
 		searchWrap.Children(func() {
 			a.renderSearchKindGroupTrigger(c)
-			ui.Text(c, "⌕").FontSize(fs(12.5)).TextColor(ColorMuted).Shrink(0)
+			ui.Text(c, "⌕").FontSize(fs(12)).TextColor(ColorMuted).Shrink(0)
 			ui.TextInput(c.Key("main-search-in"), &a.view.SearchQuery).
 				Placeholder("搜索标题、标签或图中文字").FontSize(searchFont).Grow(1).MinWidth(0)
 			if a.view.SearchQuery != "" {
@@ -898,7 +893,7 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 	if isHub {
 		defaultKind = model.FilterAssets
 	}
-	isFilteredEmpty := a.view.TotalCount(a.store) > 0 && (hasSearch || a.view.SidebarFilter.Kind != defaultKind)
+	isFilteredEmpty := a.view.TotalCount(a.store) > 0 && (hasSearch || a.view.HasActiveSecondaryFilters() || a.view.SidebarFilter.Kind != defaultKind)
 
 	ui.Column(c).Fill().Center().Gap(12).Padding(32).Children(func() {
 		switch {
@@ -920,8 +915,9 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 				btn := ui.Box(c.Key("clear-filter")).Padding(7, 14).Radius(8).
 					Background(ColorInputBg).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 				if btn.Clicked() {
-					a.view.SearchQuery = ""
-					a.view.SidebarFilter = a.view.DefaultHomeFilter(a.store)
+					a.view.ClearSearchFilters()
+					a.view.SetSidebarFilter(a.view.DefaultHomeFilter(a.store))
+					a.view.SyncSelectionAfterReload(a.store)
 				}
 				btn.Children(func() {
 					ui.Text(c, "清空筛选").FontSize(fs(12)).Bold().TextColor(ColorTextPrimary).NoWrap()
@@ -951,8 +947,9 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 				backMat := ui.Box(c.Key("empty-back-materials")).Padding(8, 14).Radius(8).
 					Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 				if backMat.Clicked() {
-					a.view.SearchQuery = ""
-					a.view.SidebarFilter = a.view.DefaultHomeFilter(a.store)
+					a.view.ClearSearchFilters()
+					a.view.SetSidebarFilter(a.view.DefaultHomeFilter(a.store))
+					a.view.SyncSelectionAfterReload(a.store)
 				}
 				backMat.Children(func() {
 					backLbl := "回到素材库"
@@ -965,12 +962,13 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 
 		case isFilteredEmpty:
 			ui.Text(c, "当前分类下还没有内容").FontSize(fs(15)).Bold().TextColor(ColorTextPrimary)
-			ui.Text(c, "可切换其他分类，或清空筛选回到素材库").FontSize(fs(12.5)).TextColor(ColorTextMuted)
+			ui.Text(c, "可切换其他分类，或清空筛选回到默认视图").FontSize(fs(12.5)).TextColor(ColorTextMuted)
 			btn := ui.Box(c.Key("clear-filter")).Padding(7, 14).Radius(8).
 				Background(ColorInputBg).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 			if btn.Clicked() {
-				a.view.SearchQuery = ""
-				a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
+				a.view.ClearSearchFilters()
+				a.view.SetSidebarFilter(a.view.DefaultHomeFilter(a.store))
+				a.view.SyncSelectionAfterReload(a.store)
 			}
 			btn.Children(func() {
 				ui.Text(c, "清空筛选").FontSize(fs(12)).Bold().TextColor(ColorTextPrimary)
