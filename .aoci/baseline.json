@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-04T18:31:07Z",
-  "updated_at": "2026-12-06T13:40:28Z",
+  "updated_at": "2026-12-06T16:07:01Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -29,9 +29,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "b081fdc8af779c276e24dbea6acf1ef3daa2e7c3e4978e4b1bb799173834c2ec",
-      "size": 72704,
-      "normalized_sha256": "b081fdc8af779c276e24dbea6acf1ef3daa2e7c3e4978e4b1bb799173834c2ec"
+      "sha256": "904f7bdb6c0fe98f2ab792825eac6660b25c98c530ea058e5d952d47e2002297",
+      "size": 73927,
+      "normalized_sha256": "904f7bdb6c0fe98f2ab792825eac6660b25c98c530ea058e5d952d47e2002297"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -132,9 +132,9 @@
     },
     "docs/progress.md": {
       "role": "index",
-      "sha256": "d4f8572d1a0bd799245997608b19b15235036eea6dac1276c2cc4d913c5451b6",
-      "size": 23509,
-      "normalized_sha256": "d4f8572d1a0bd799245997608b19b15235036eea6dac1276c2cc4d913c5451b6"
+      "sha256": "be458fdeaabfec5cad86ab360a5f583e7e560c96bb9fde8d7f07054ebbf4684b",
+      "size": 23976,
+      "normalized_sha256": "be458fdeaabfec5cad86ab360a5f583e7e560c96bb9fde8d7f07054ebbf4684b"
     },
     "docs/prototypes/claude-gallery.html": {
       "role": "index",
@@ -246,9 +246,15 @@
     },
     "docs/specs/014-multi-mount-direct-home.md": {
       "role": "index",
-      "sha256": "afc7250875dfd3f8fb712800c80f3db6a9e62c67059c36501daaa8d7ff0332f0",
-      "size": 19333,
-      "normalized_sha256": "afc7250875dfd3f8fb712800c80f3db6a9e62c67059c36501daaa8d7ff0332f0"
+      "sha256": "11cfb572911a3573b44a72487e2dcbb51835c2703f1c2dd1280eeda0b7ef2144",
+      "size": 19406,
+      "normalized_sha256": "11cfb572911a3573b44a72487e2dcbb51835c2703f1c2dd1280eeda0b7ef2144"
+    },
+    "docs/specs/015-tree-plugin-gateway-vue-shell.md": {
+      "role": "index",
+      "sha256": "7cb7c1ebcb9c046ac7a4a05a5596226200329eaf11086084d3da503cec503b4b",
+      "size": 12857,
+      "normalized_sha256": "7cb7c1ebcb9c046ac7a4a05a5596226200329eaf11086084d3da503cec503b4b"
     },
     "docs/specs/backlog-archetype-classifier.md": {
       "role": "index",
@@ -258,9 +264,9 @@
     },
     "docs/vision-and-architecture.md": {
       "role": "index",
-      "sha256": "95d31a6a96fb095d572e604735a5cbe43114cf3250cfffdd1578d560fc4c0c90",
-      "size": 37209,
-      "normalized_sha256": "95d31a6a96fb095d572e604735a5cbe43114cf3250cfffdd1578d560fc4c0c90"
+      "sha256": "d10474f28bd660577a43937334d36e1de3f59fc1d892234e69383ad1eec94d14",
+      "size": 38578,
+      "normalized_sha256": "d10474f28bd660577a43937334d36e1de3f59fc1d892234e69383ad1eec94d14"
     },
     "go.mod": {
       "role": "index",
