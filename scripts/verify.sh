@@ -19,8 +19,8 @@ fi
 echo "==> [2/10] go build (mygo 主程序, CGO_ENABLED=0)"
 CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry
 
-echo "==> [3/10] go test -v (core 领域 + UI 视图状态单测)"
-go test -v ./internal/...
+echo "==> [3/11] go test -v (cmd + core + facade + plugin + mcp + UI 单测)"
+go test -v ./cmd/... ./internal/...
 
 echo "==> [4/10] ./bin/assetry --check"
 ./bin/assetry --check
@@ -231,6 +231,6 @@ while IFS='|' read -r pkg imports test_imports xtest_imports cgo_count; do
 done < "$DEPS_FILE"
 echo "守卫通过：R1-R5 子包依赖边界与零 CGO 校验全部通过"
 
-echo "==> [竞态] CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/..."
-CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/...
+echo "==> [竞态] CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/... ./internal/mcp/..."
+CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/... ./internal/mcp/...
 

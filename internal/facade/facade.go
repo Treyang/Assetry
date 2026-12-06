@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"assetry/internal/core"
@@ -132,18 +133,18 @@ func (s *Service) dispatchMain(ctx context.Context, fn func() error) error {
 	}
 	done := make(chan error, 1)
 	go func() {
-		ran := false
+		var ran atomic.Bool
 		defer func() {
 			if r := recover(); r != nil {
 				// 投递本身失败（事件循环未就绪/已退出/宿主实现 panic）：转成错误返回
 				done <- fmt.Errorf("%w（%v）", errMainThreadUnavailable, r)
-			} else if !ran {
+			} else if !ran.Load() {
 				// RunOnMain 在事件循环关闭后会直接丢弃闭包：绝不无限等待
 				done <- errMainThreadUnavailable
 			}
 		}()
 		s.runOnMain(func() {
-			ran = true
+			ran.Store(true)
 			if err := ctx.Err(); err != nil {
 				done <- err
 				return

@@ -19,6 +19,8 @@ import (
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"assetry/internal/facade"
+	"assetry/internal/mcp"
+	"assetry/internal/plugin"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -114,6 +116,9 @@ type AppController struct {
 	mainWin           *mygo.Window
 	vueWin            *mygo.Window
 	facadeSvc         *facade.Service
+	pluginHost        *plugin.Host
+	approvalInbox     *mcp.ApprovalInbox
+	pluginWins        map[string]*mygo.Window
 	notchWin          *mygo.Window
 	settingsWin       *mygo.Window
 	isSettingsWinOpen bool

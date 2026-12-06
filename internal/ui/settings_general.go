@@ -360,5 +360,7 @@ func (a *AppController) renderSettingsLibraryCard(c *ui.Context) {
 				})
 			})
 		})
+
+		a.renderSettingsPluginsAndMCPCards(c)
 	}
 }

@@ -130,6 +130,13 @@ func (a *AppController) ensureVueShellProtocols() {
 				log.Printf("assetry/vue: 注册 assetry-media 协议失败: %v", err)
 			}
 		}
+		if !mygo.Protocol.IsHandled("assetry-plugin") {
+			if host := a.ensurePluginHost(); host != nil {
+				if err := mygo.Protocol.Handle("assetry-plugin", host.Handler()); err != nil {
+					log.Printf("assetry/plugin: 注册 assetry-plugin 协议失败: %v", err)
+				}
+			}
+		}
 	})
 }
 
