@@ -255,7 +255,7 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 		if err != nil {
 			return err
 		}
-		matches := st.FilterItems(query)
+		matches := filterByRelPathPrefix(st.FilterItems(query), req)
 		groups := model.GroupItems(matches)
 		total := len(groups)
 		limit := req.Limit
@@ -278,14 +278,14 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 		extQuery.Exts = nil
 		extQuery.Tags = nil
 		extDTOs := make([]ExtCountDTO, 0)
-		for _, ec := range core.ExtCounts(st.FilterItems(extQuery)) {
+		for _, ec := range core.ExtCounts(filterByRelPathPrefix(st.FilterItems(extQuery), req)) {
 			extDTOs = append(extDTOs, ExtCountDTO{Ext: ec.Ext, Label: ec.Label, Count: ec.Count})
 		}
 
 		// 高频标签候选：只去掉标签约束，保留格式约束，最多 12 个
 		tagQuery := query
 		tagQuery.Tags = nil
-		topTags := core.TagCounts(st.FilterItems(tagQuery))
+		topTags := core.TagCounts(filterByRelPathPrefix(st.FilterItems(tagQuery), req))
 		if len(topTags) > topTagLimit {
 			topTags = topTags[:topTagLimit]
 		}
@@ -307,6 +307,26 @@ const (
 	mediaScheme        = "assetry-media"
 	maxTreeDepth       = 3
 )
+
+// filterByRelPathPrefix 在单挂载目录树选中子目录时按相对路径前缀收敛结果（全库搜索未锁定范围时不限制）。
+func filterByRelPathPrefix(items []model.AssetItem, req SearchRequest) []model.AssetItem {
+	relPrefix := strings.Trim(strings.TrimSpace(req.RelPath), "/")
+	if relPrefix == "" {
+		return items
+	}
+	if strings.TrimSpace(req.Query) != "" && !req.ScopePinned {
+		return items
+	}
+	out := make([]model.AssetItem, 0, len(items))
+	slashPrefix := relPrefix + "/"
+	for _, it := range items {
+		norm := strings.Trim(filepath.ToSlash(strings.TrimSpace(it.RelativePath)), "/")
+		if norm == relPrefix || strings.HasPrefix(norm, slashPrefix) {
+			out = append(out, it)
+		}
+	}
+	return out
+}
 
 // buildItemQuery 把前端检索请求翻译成 core 的显式查询参数。
 func buildItemQuery(req SearchRequest) (model.ItemQuery, error) {
@@ -545,6 +565,9 @@ func (s *Service) SaveTextFile(ctx context.Context, req SaveTextRequest) (Editab
 	err := s.withStore(ctx, func(st *core.LibraryStore) error {
 		itemID := strings.TrimSpace(req.ItemID)
 		expected := libfs.TextFileSnapshot{Size: req.Expected.Size, MtimeNs: req.Expected.MtimeNs, Sha256: req.Expected.Sha256}
+		if expected.Sha256 == "" && req.BaseSha256 != "" {
+			expected = libfs.TextFileSnapshot{Size: req.BaseSize, MtimeNs: req.BaseMtimeNs, Sha256: req.BaseSha256}
+		}
 		_, snap, err := st.SaveEditableTextItem(itemID, req.Content, expected)
 		if err != nil {
 			if errors.Is(err, libfs.ErrExternalConflict) {
@@ -662,6 +685,7 @@ func (s *Service) AddTag(ctx context.Context, req BatchTagRequest) (BatchResultD
 			return err
 		}
 		out.Affected = added
+		out.Updated = added
 		s.notifyChanged("tag")
 		return nil
 	})
@@ -678,6 +702,7 @@ func (s *Service) RemoveTag(ctx context.Context, req RemoveTagRequest) (BatchRes
 		}
 		st.RemoveTagFromGroup(itemID, req.Tag)
 		out.Affected = len(st.GroupMemberIDs(itemID))
+		out.Updated = out.Affected
 		s.notifyChanged("tag")
 		return nil
 	})
@@ -696,6 +721,7 @@ func (s *Service) SetTier(ctx context.Context, req SetTierRequest) (BatchResultD
 			return err
 		}
 		out.Affected = len(req.ItemIDs)
+		out.Updated = out.Affected
 		s.notifyChanged("tier")
 		return nil
 	})
@@ -711,6 +737,7 @@ func (s *Service) MoveToMount(ctx context.Context, req MoveToMountRequest) (Batc
 			return err
 		}
 		out.Affected = moved
+		out.Updated = moved
 		s.notifyChanged("move")
 		return nil
 	})
@@ -968,6 +995,9 @@ func fileURLForMarkdown(absPath string) string {
 func (s *Service) AddMount(ctx context.Context, req AddMountRequest) (MountDTO, error) {
 	var out MountDTO
 	err := s.withStore(ctx, func(st *core.LibraryStore) error {
+		if strings.TrimSpace(req.DisplayName) == "" && strings.TrimSpace(req.Name) != "" {
+			req.DisplayName = req.Name
+		}
 		opts, err := addMountOptions(req)
 		if err != nil {
 			return err
@@ -1091,6 +1121,7 @@ func (s *Service) IngestDroppedFiles(ctx context.Context, req DropFilesRequest) 
 			return err
 		}
 		out.Affected = accepted
+		out.Updated = accepted
 		s.notifyChanged("ingest")
 		return nil
 	})

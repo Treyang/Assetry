@@ -5,7 +5,7 @@ import { isMountWritable } from '../utils/format'
 import IconSvg from './IconSvg.vue'
 
 export interface PendingDeleteConfirm {
-  itemIds: number[]
+  itemIds: string[]
   pendingTitle?: string
   pendingCount?: number
   message?: string
@@ -30,7 +30,7 @@ const emit = defineEmits<{
   (e: 'close-save-smart-view'): void
   (e: 'submit-save-smart-view', name: string): void
   (e: 'close-delete-confirm'): void
-  (e: 'confirm-delete', itemIds: number[]): void
+  (e: 'confirm-delete', itemIds: string[]): void
 }>()
 
 const addMountDialogRef = ref<HTMLDialogElement | null>(null)

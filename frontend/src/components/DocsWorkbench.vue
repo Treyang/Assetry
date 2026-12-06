@@ -7,17 +7,17 @@ import IconSvg from './IconSvg.vue'
 
 const props = defineProps<{
   groups: ItemGroupDTO[]
-  selectedIds: Set<number>
-  primarySelectedId: number | null
+  selectedIds: Set<string>
+  primarySelectedId: string | null
   activeDetail: ItemDetailDTO | null
   activeMount: MountDTO | null
   loading: boolean
 }>()
 
 const emit = defineEmits<{
-  (e: 'select-item', itemId: number, ev: MouseEvent | KeyboardEvent): void
-  (e: 'open-item', itemId: number): void
-  (e: 'context-menu', payload: { itemId: number; x: number; y: number }): void
+  (e: 'select-item', itemId: string, ev: MouseEvent | KeyboardEvent): void
+  (e: 'open-item', itemId: string): void
+  (e: 'context-menu', payload: { itemId: string; x: number; y: number }): void
   (e: 'create-journal-today'): void
   (e: 'open-create-note'): void
   (e: 'toast', message: string): void
@@ -45,7 +45,7 @@ const isDirty = computed(
   () => textMeta.value !== null && draftContent.value !== textMeta.value.content,
 )
 
-async function loadDocument(itemId: number) {
+async function loadDocument(itemId: string) {
   const seq = ++loadSeq
   loadingText.value = true
   loadError.value = ''
@@ -139,7 +139,7 @@ defineExpose({
   getContainerEl(): HTMLElement | null {
     return listRef.value
   },
-  focusItem(itemId: number) {
+  focusItem(itemId: string) {
     const el = listRef.value?.querySelector<HTMLElement>(`[data-item-id="${itemId}"]`)
     if (el) {
       el.focus()

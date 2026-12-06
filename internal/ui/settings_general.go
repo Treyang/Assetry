@@ -330,4 +330,35 @@ func (a *AppController) renderSettingsLibraryCard(c *ui.Context) {
 			})
 		})
 	})
+
+	// 卡片 5（Hub 模式）：S2 实验性 Vue 3 主窗双窗并行开关
+	if isHub {
+		ui.Column(c.Key("settings-general-vue-shell")).FillWidth().Padding(15).Gap(10).Radius(12).
+			Background(ColorPaper).Border(1, ColorLine).Children(func() {
+			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Text(c, "实验性 Vue 3 主窗（双窗并行）").FontSize(fs(13.5)).Bold().TextColor(ColorInk)
+					ui.Text(c, "与原生主窗和顶部刘海同进程共存，支持三区文件夹树与全部 M1 日常操作；默认仍保留原生主窗。").
+						FontSize(fs(11)).Wrap().TextColor(ColorTextMuted)
+				})
+				sw := ui.Switch(c.Key("settings-vue-shell-switch"), &a.prefs.ExperimentalVueShell)
+				if sw.Changed() {
+					a.schedulePreferencesSave()
+					if a.prefs.ExperimentalVueShell {
+						a.showVueMainWindow()
+					}
+				}
+			})
+			ui.Row(c).FillWidth().Gap(8).Children(func() {
+				openVueBtn := ui.Box(c.Key("settings-open-vue-win")).Padding(7, 14).Radius(8).
+					Background(ColorSurface).Border(1, ColorLine).Cursor(ui.CursorPointer)
+				if openVueBtn.Clicked() {
+					a.showVueMainWindow()
+				}
+				openVueBtn.Children(func() {
+					ui.Text(c, "立即打开 Vue 3 主窗").FontSize(fs(12)).Bold().TextColor(ColorInk).NoWrap()
+				})
+			})
+		})
+	}
 }

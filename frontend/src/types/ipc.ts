@@ -58,7 +58,7 @@ export interface SearchReq {
 }
 
 export interface ItemSummaryDTO {
-  id: number
+  id: string
   uid: string
   title: string
   kind: string
@@ -126,7 +126,7 @@ export interface ItemDetailDTO extends ItemSummaryDTO {
 }
 
 export interface TextFileDTO {
-  itemId: number
+  itemId: string
   content: string
   size: number
   mtimeNs: number
@@ -134,7 +134,7 @@ export interface TextFileDTO {
 }
 
 export interface SaveTextFileReq {
-  itemId: number
+  itemId: string
   content: string
   baseSize: number
   baseMtimeNs: number
@@ -150,38 +150,39 @@ export interface CreateNoteReq {
 }
 
 export interface UpdateItemMetaReq {
-  itemId: number
+  itemId: string
   title?: string
   note?: string
 }
 
 export interface AddTagReq {
-  itemIds: number[]
+  itemIds: string[]
   tag: string
 }
 
 export interface RemoveTagReq {
-  itemId: number
+  itemId: string
   tag: string
 }
 
 export interface SetTierReq {
-  itemIds: number[]
+  itemIds: string[]
   tier: 'asset' | 'source'
 }
 
 export interface MoveToMountReq {
-  itemIds: number[]
+  itemIds: string[]
   targetMountUid: string
 }
 
 export interface BatchMutationResp {
   updated: number
+  affected?: number
   message?: string
 }
 
 export interface DeleteItemsReq {
-  itemIds: number[]
+  itemIds: string[]
   confirmed?: boolean
 }
 
@@ -195,18 +196,18 @@ export interface DeleteItemsResp {
 
 export interface UndoDeleteResp {
   restored: boolean
-  itemId?: number
+  itemId?: string
   title?: string
   canUndo: boolean
 }
 
 export interface OpenItemReq {
-  itemId: number
+  itemId: string
   action: OpenAction
 }
 
 export interface CopyRefReq {
-  itemId: number
+  itemId: string
   kind: CopyRefKind
 }
 

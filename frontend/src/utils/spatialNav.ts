@@ -9,9 +9,9 @@ export type SpatialDirection = 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRig
  */
 export function findNextSpatialItem(
   container: HTMLElement,
-  currentId: number | null,
+  currentId: string | null,
   direction: SpatialDirection,
-): number | null {
+): string | null {
   const elements = Array.from(
     container.querySelectorAll<HTMLElement>('[data-item-id]'),
   ).filter((el) => {
@@ -25,13 +25,13 @@ export function findNextSpatialItem(
   if (elements.length === 0) return null
 
   const currentEl =
-    currentId !== null
-      ? elements.find((el) => Number(el.dataset.itemId) === currentId) ?? null
+    currentId !== null && currentId !== ''
+      ? elements.find((el) => el.dataset.itemId === currentId) ?? null
       : null
 
   if (!currentEl) {
-    const firstId = Number(elements[0].dataset.itemId)
-    return Number.isFinite(firstId) ? firstId : null
+    const firstId = elements[0].dataset.itemId ?? ''
+    return firstId !== '' ? firstId : null
   }
 
   const cur = currentEl.getBoundingClientRect()
@@ -40,7 +40,7 @@ export function findNextSpatialItem(
   const tolerance = 4
 
   interface ScoredCandidate {
-    id: number
+    id: string
     overlaps: boolean
     primaryGap: number
     perpOffset: number
@@ -50,8 +50,8 @@ export function findNextSpatialItem(
 
   for (const el of elements) {
     if (el === currentEl) continue
-    const id = Number(el.dataset.itemId)
-    if (!Number.isFinite(id)) continue
+    const id = el.dataset.itemId ?? ''
+    if (!id) continue
 
     const rect = el.getBoundingClientRect()
     const cx = rect.left + rect.width / 2

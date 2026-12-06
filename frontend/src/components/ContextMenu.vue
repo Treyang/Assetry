@@ -14,11 +14,11 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'open-item', payload: { itemId: number; action: OpenAction }): void
-  (e: 'copy-ref', payload: { itemId: number; kind: CopyRefKind }): void
-  (e: 'toggle-tier', payload: { itemId: number; tier: 'asset' | 'source' }): void
-  (e: 'move-to-mount', payload: { itemId: number; targetMountUid: string }): void
-  (e: 'delete-item', itemId: number): void
+  (e: 'open-item', payload: { itemId: string; action: OpenAction }): void
+  (e: 'copy-ref', payload: { itemId: string; kind: CopyRefKind }): void
+  (e: 'toggle-tier', payload: { itemId: string; tier: 'asset' | 'source' }): void
+  (e: 'move-to-mount', payload: { itemId: string; targetMountUid: string }): void
+  (e: 'delete-item', itemId: string): void
 }>()
 
 const showMoveList = ref(false)

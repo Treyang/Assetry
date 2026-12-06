@@ -91,6 +91,7 @@ type SearchRequest struct {
 	Query       string   `json:"query"`
 	Scope       string   `json:"scope"`
 	MountUID    string   `json:"mountUid"`
+	RelPath     string   `json:"relPath"`
 	Platform    string   `json:"platform"`
 	KindGroup   string   `json:"kindGroup"`
 	Exts        []string `json:"exts"`
@@ -156,11 +157,14 @@ type TextBaselineDTO struct {
 	Sha256  string `json:"sha256"`
 }
 
-// SaveTextRequest 是一次文本保存请求。
+// SaveTextRequest 是一次文本保存请求（同时兼容 expected 嵌套基线与扁平 baseSize/baseMtimeNs/baseSha256）。
 type SaveTextRequest struct {
-	ItemID   string          `json:"itemId"`
-	Content  string          `json:"content"`
-	Expected TextBaselineDTO `json:"expected"`
+	ItemID      string          `json:"itemId"`
+	Content     string          `json:"content"`
+	Expected    TextBaselineDTO `json:"expected"`
+	BaseSize    int64           `json:"baseSize,omitempty"`
+	BaseMtimeNs int64           `json:"baseMtimeNs,omitempty"`
+	BaseSha256  string          `json:"baseSha256,omitempty"`
 }
 
 // CreateNoteRequest 是一次新建笔记请求：MountUID 为空时新建独立收藏夹笔记。
@@ -204,9 +208,11 @@ type MoveToMountRequest struct {
 	TargetMountUID string   `json:"targetMountUid"`
 }
 
-// BatchResultDTO 是批量操作的结果（Affected 为实际生效条目数）。
+// BatchResultDTO 是批量操作的结果（Affected / Updated 同步输出，方便前后端调用方读取）。
 type BatchResultDTO struct {
-	Affected int `json:"affected"`
+	Affected int    `json:"affected"`
+	Updated  int    `json:"updated"`
+	Message  string `json:"message,omitempty"`
 }
 
 // DeleteItemsRequest 是一次删除请求；Confirmed 为 true 时确认执行库内原文件删除。
@@ -254,6 +260,7 @@ type CopyRefResponse struct {
 type AddMountRequest struct {
 	Path        string `json:"path"`
 	DisplayName string `json:"displayName"`
+	Name        string `json:"name,omitempty"`
 	DefaultTier string `json:"defaultTier"`
 	Template    string `json:"template"`
 	Capability  string `json:"capability"`

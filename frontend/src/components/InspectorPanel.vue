@@ -19,13 +19,13 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'update-meta', payload: { itemId: number; title?: string; note?: string }): void
-  (e: 'toggle-tier', payload: { itemId: number; tier: 'asset' | 'source' }): void
-  (e: 'add-tag', payload: { itemId: number; tag: string }): void
-  (e: 'remove-tag', payload: { itemId: number; tag: string }): void
-  (e: 'open-item', payload: { itemId: number; action: OpenAction }): void
-  (e: 'copy-ref', payload: { itemId: number; kind: CopyRefKind }): void
-  (e: 'delete-item', itemId: number): void
+  (e: 'update-meta', payload: { itemId: string; title?: string; note?: string }): void
+  (e: 'toggle-tier', payload: { itemId: string; tier: 'asset' | 'source' }): void
+  (e: 'add-tag', payload: { itemId: string; tag: string }): void
+  (e: 'remove-tag', payload: { itemId: string; tag: string }): void
+  (e: 'open-item', payload: { itemId: string; action: OpenAction }): void
+  (e: 'copy-ref', payload: { itemId: string; kind: CopyRefKind }): void
+  (e: 'delete-item', itemId: string): void
   (e: 'jump-to-source', uid: string): void
   (e: 'toast', message: string): void
 }>()

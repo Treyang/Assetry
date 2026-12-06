@@ -69,9 +69,9 @@ const treeByMount = reactive<Record<string, TreeNodeDTO[]>>({})
 const loadingTreeMounts = reactive<Record<string, boolean>>({})
 
 // 多选与检查器状态
-const selectedIds = ref<Set<number>>(new Set())
-const primarySelectedId = ref<number | null>(null)
-const lastAnchorId = ref<number | null>(null)
+const selectedIds = ref<Set<string>>(new Set())
+const primarySelectedId = ref<string | null>(null)
+const lastAnchorId = ref<string | null>(null)
 const inspectorEnabled = ref(true)
 const activeDetail = ref<ItemDetailDTO | null>(null)
 const loadingDetail = ref(false)
@@ -84,7 +84,7 @@ const addMountOpen = ref(false)
 const createNoteOpen = ref(false)
 const saveSmartViewOpen = ref(false)
 const deleteConfirm = ref<PendingDeleteConfirm | null>(null)
-const ctxMenu = reactive<{ open: boolean; itemId: number | null; x: number; y: number }>({
+const ctxMenu = reactive<{ open: boolean; itemId: string | null; x: number; y: number }>({
   open: false,
   itemId: null,
   x: 0,
@@ -314,7 +314,7 @@ function scheduleSearch(delayMs = 150) {
 
 function syncSelectionWithGroups() {
   const visibleIdSet = new Set(groups.value.map((g) => g.cover.id))
-  const next = new Set<number>()
+  const next = new Set<string>()
   for (const id of selectedIds.value) {
     if (visibleIdSet.has(id)) next.add(id)
   }
@@ -349,7 +349,7 @@ function syncSelectionWithGroups() {
   }
 }
 
-async function loadItemDetail(idOrUid: number | string) {
+async function loadItemDetail(idOrUid: string) {
   if (!isDesktopConnected()) return
   const seq = ++detailSeq
   loadingDetail.value = true
@@ -466,7 +466,7 @@ watch(kindGroup, () => void runSearch())
 watch(activePlatform, () => void runSearch())
 
 // 多选交互（单选 / ⌘ 切换 / ⇧ 连选）
-function handleSelectItem(itemId: number, ev: MouseEvent | KeyboardEvent) {
+function handleSelectItem(itemId: string, ev: MouseEvent | KeyboardEvent) {
   ctxMenu.open = false
   const isToggle = ev.metaKey || ev.ctrlKey
   const isRange = ev.shiftKey
@@ -477,7 +477,7 @@ function handleSelectItem(itemId: number, ev: MouseEvent | KeyboardEvent) {
     const end = orderedIds.indexOf(itemId)
     if (start !== -1 && end !== -1) {
       const [lo, hi] = start < end ? [start, end] : [end, start]
-      const next = isToggle ? new Set(selectedIds.value) : new Set<number>()
+      const next = isToggle ? new Set(selectedIds.value) : new Set<string>()
       for (let i = lo; i <= hi; i += 1) {
         next.add(orderedIds[i])
       }
@@ -539,7 +539,7 @@ function selectAllVisible() {
 }
 
 // 业务操作（调用后端锁定 IPC）
-async function handleOpenItem(payload: { itemId: number; action: OpenAction }) {
+async function handleOpenItem(payload: { itemId: string; action: OpenAction }) {
   try {
     await assetryClient.openItem(payload)
   } catch (err) {
@@ -547,7 +547,7 @@ async function handleOpenItem(payload: { itemId: number; action: OpenAction }) {
   }
 }
 
-async function handleCopyRef(payload: { itemId: number; kind: CopyRefKind }) {
+async function handleCopyRef(payload: { itemId: string; kind: CopyRefKind }) {
   try {
     const resp = await assetryClient.copyRef(payload)
     if (resp?.text) {
@@ -559,7 +559,7 @@ async function handleCopyRef(payload: { itemId: number; kind: CopyRefKind }) {
   }
 }
 
-async function handleUpdateItemMeta(payload: { itemId: number; title?: string; note?: string }) {
+async function handleUpdateItemMeta(payload: { itemId: string; title?: string; note?: string }) {
   try {
     const updated = await assetryClient.updateItemMeta(payload)
     activeDetail.value = updated
@@ -570,7 +570,7 @@ async function handleUpdateItemMeta(payload: { itemId: number; title?: string; n
   }
 }
 
-async function handleAddTag(itemIds: number[], tag: string) {
+async function handleAddTag(itemIds: string[], tag: string) {
   try {
     const resp = await assetryClient.addTag({ itemIds, tag })
     showToast(resp.message || `已添加标签 #${tag}`)
@@ -580,7 +580,7 @@ async function handleAddTag(itemIds: number[], tag: string) {
   }
 }
 
-async function handleRemoveTag(payload: { itemId: number; tag: string }) {
+async function handleRemoveTag(payload: { itemId: string; tag: string }) {
   try {
     const resp = await assetryClient.removeTag(payload)
     showToast(resp.message || `已移除标签 #${payload.tag}`)
@@ -590,7 +590,7 @@ async function handleRemoveTag(payload: { itemId: number; tag: string }) {
   }
 }
 
-async function handleSetTier(itemIds: number[], tier: 'asset' | 'source') {
+async function handleSetTier(itemIds: string[], tier: 'asset' | 'source') {
   try {
     const resp = await assetryClient.setTier({ itemIds, tier })
     showToast(resp.message || (tier === 'asset' ? '已标为精选资产' : '已取消精选标记'))
@@ -600,7 +600,7 @@ async function handleSetTier(itemIds: number[], tier: 'asset' | 'source') {
   }
 }
 
-async function handleMoveToMount(itemIds: number[], targetMountUid: string) {
+async function handleMoveToMount(itemIds: string[], targetMountUid: string) {
   try {
     const resp = await assetryClient.moveToMount({ itemIds, targetMountUid })
     showToast(resp.message || `已移动 ${resp.updated} 项`)
@@ -610,7 +610,7 @@ async function handleMoveToMount(itemIds: number[], targetMountUid: string) {
   }
 }
 
-async function requestDeleteItems(itemIds: number[], confirmed = false) {
+async function requestDeleteItems(itemIds: string[], confirmed = false) {
   if (itemIds.length === 0) return
   try {
     const resp = await assetryClient.deleteItems({ itemIds, confirmed })
@@ -816,7 +816,7 @@ function handleDeleteSmartView(id: string) {
 }
 
 // 右键菜单触发
-function handleOpenContextMenu(payload: { itemId: number; x: number; y: number }) {
+function handleOpenContextMenu(payload: { itemId: string; x: number; y: number }) {
   if (!selectedIds.value.has(payload.itemId)) {
     selectedIds.value = new Set([payload.itemId])
     primarySelectedId.value = payload.itemId
@@ -836,7 +836,7 @@ function getActiveSpatialContainer(): HTMLElement | null {
   return galleryRef.value?.getContainerEl() ?? null
 }
 
-function focusItemInActiveView(itemId: number) {
+function focusItemInActiveView(itemId: string) {
   if (activeViewMode.value === 'docs') docsRef.value?.focusItem(itemId)
   else if (activeViewMode.value === 'collections') feedRef.value?.focusItem(itemId)
   else galleryRef.value?.focusItem(itemId)

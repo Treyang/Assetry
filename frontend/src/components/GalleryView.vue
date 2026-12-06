@@ -6,17 +6,17 @@ import IconSvg from './IconSvg.vue'
 
 const props = defineProps<{
   groups: ItemGroupDTO[]
-  selectedIds: Set<number>
-  primarySelectedId: number | null
+  selectedIds: Set<string>
+  primarySelectedId: string | null
   loading: boolean
   connected: boolean
   hasActiveFilters: boolean
 }>()
 
 const emit = defineEmits<{
-  (e: 'select-item', itemId: number, ev: MouseEvent | KeyboardEvent): void
-  (e: 'open-item', itemId: number): void
-  (e: 'context-menu', payload: { itemId: number; x: number; y: number }): void
+  (e: 'select-item', itemId: string, ev: MouseEvent | KeyboardEvent): void
+  (e: 'open-item', itemId: string): void
+  (e: 'context-menu', payload: { itemId: string; x: number; y: number }): void
   (e: 'clear-filters'): void
   (e: 'open-create-note'): void
 }>()
@@ -27,7 +27,7 @@ defineExpose({
   getContainerEl(): HTMLElement | null {
     return containerRef.value
   },
-  focusItem(itemId: number) {
+  focusItem(itemId: string) {
     const el = containerRef.value?.querySelector<HTMLElement>(`[data-item-id="${itemId}"]`)
     if (el) {
       el.focus()
@@ -85,7 +85,7 @@ function handleMenuButton(group: ItemGroupDTO, ev: MouseEvent) {
   emit('context-menu', { itemId: group.cover.id, x: rect.left, y: rect.bottom + 4 })
 }
 
-function isSelected(itemId: number): boolean {
+function isSelected(itemId: string): boolean {
   return props.selectedIds.has(itemId)
 }
 

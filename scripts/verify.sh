@@ -8,8 +8,8 @@ cd "$ROOT_DIR"
 
 mkdir -p bin
 
-echo "==> [1/10] gofmt 检查 (cmd + internal)"
-UNFORMATTED="$(gofmt -l cmd internal)"
+echo "==> [1/11] gofmt 检查 (cmd + internal + frontend)"
+UNFORMATTED="$(gofmt -l cmd internal frontend)"
 if [[ -n "$UNFORMATTED" ]]; then
     echo "以下 Go 文件未通过 gofmt，请先执行 gofmt -w："
     echo "$UNFORMATTED"
@@ -138,6 +138,16 @@ fi
 node --version
 node --test test/extension/
 
+echo "==> [11/11] Vue 3 前端类型检查、构建与嵌入式资源验证"
+if ! command -v pnpm >/dev/null 2>&1; then
+    echo "未找到 pnpm：前端检查需要 pnpm"
+    exit 1
+fi
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir frontend typecheck
+pnpm --dir frontend build
+CGO_ENABLED=0 go test -v ./frontend/...
+
 echo "==> [守卫] internal/ui 异步收容守卫（非测试代码禁调同步文件收容接口）"
 # 013 P1：UI 非测试代码必须改用 BeginFileIngest / BeginImageBytesIngest 异步收容，
 # 禁止直接调用同步文件/图片/剪贴板收容入口（IngestFiles / IngestImageBytes / IngestClipboard）。
@@ -221,6 +231,6 @@ while IFS='|' read -r pkg imports test_imports xtest_imports cgo_count; do
 done < "$DEPS_FILE"
 echo "守卫通过：R1-R5 子包依赖边界与零 CGO 校验全部通过"
 
-echo "==> [竞态] CGO_ENABLED=0 go test -race ./internal/core/..."
-CGO_ENABLED=0 go test -race ./internal/core/...
+echo "==> [竞态] CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/..."
+CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/...
 

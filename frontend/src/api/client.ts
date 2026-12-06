@@ -121,7 +121,7 @@ export const assetryClient = {
     }
   },
 
-  async getItem(idOrUid: number | string): Promise<ItemDetailDTO> {
+  async getItem(idOrUid: string): Promise<ItemDetailDTO> {
     const raw = await callDesktop<ItemDetailDTO>('GetItem', '读取条目详情', idOrUid)
     return {
       ...raw,
@@ -130,12 +130,20 @@ export const assetryClient = {
     }
   },
 
-  async readTextFile(itemId: number): Promise<TextFileDTO> {
+  async readTextFile(itemId: string): Promise<TextFileDTO> {
     return callDesktop<TextFileDTO>('ReadTextFile', '读取文档正文', itemId)
   },
 
   async saveTextFile(req: SaveTextFileReq): Promise<TextFileDTO> {
-    return callDesktop<TextFileDTO>('SaveTextFile', '保存文档正文', req)
+    return callDesktop<TextFileDTO>('SaveTextFile', '保存文档正文', {
+      itemId: req.itemId,
+      content: req.content,
+      expected: {
+        size: req.baseSize,
+        mtimeNs: req.baseMtimeNs,
+        sha256: req.baseSha256,
+      },
+    })
   },
 
   async createNote(req: CreateNoteReq): Promise<ItemDetailDTO> {
@@ -179,7 +187,11 @@ export const assetryClient = {
   },
 
   async addMount(req: AddMountReq): Promise<MountDTO> {
-    return callDesktop<MountDTO>('AddMount', '挂载文件夹', req)
+    return callDesktop<MountDTO>('AddMount', '挂载文件夹', {
+      path: req.path,
+      displayName: req.name ?? '',
+      capability: req.capability,
+    })
   },
 
   async createWorkspaceMount(req: CreateWorkspaceMountReq): Promise<MountDTO> {
@@ -206,8 +218,21 @@ export const assetryClient = {
     if (!isDesktopConnected()) {
       return []
     }
-    const raw = await callDesktop<TreeNodeDTO[]>('ListTreeNodes', '读取子目录', mountUid)
-    return Array.isArray(raw) ? raw : []
+    const raw = await callDesktop<unknown[]>('ListTreeNodes', '读取子目录', mountUid)
+    if (!Array.isArray(raw)) {
+      return []
+    }
+    const normalizeNode = (item: unknown): TreeNodeDTO => {
+      const obj = (item ?? {}) as Record<string, unknown>
+      const children = Array.isArray(obj.children) ? obj.children.map(normalizeNode) : undefined
+      return {
+        name: String(obj.name ?? ''),
+        relPath: String(obj.relPath ?? obj.path ?? ''),
+        count: Number(obj.count ?? obj.totalCount ?? obj.fileCount ?? 0),
+        children,
+      }
+    }
+    return raw.map(normalizeNode).filter((n) => n.relPath !== '')
   },
 
   onFileDrop(handler: (payload: FileDropPayload) => void): () => void {

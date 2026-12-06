@@ -6,17 +6,17 @@ import IconSvg from './IconSvg.vue'
 
 defineProps<{
   groups: ItemGroupDTO[]
-  selectedIds: Set<number>
-  primarySelectedId: number | null
+  selectedIds: Set<string>
+  primarySelectedId: string | null
   activePlatform: string
   loading: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'update:platform', val: string): void
-  (e: 'select-item', itemId: number, ev: MouseEvent | KeyboardEvent): void
-  (e: 'open-item', itemId: number): void
-  (e: 'context-menu', payload: { itemId: number; x: number; y: number }): void
+  (e: 'select-item', itemId: string, ev: MouseEvent | KeyboardEvent): void
+  (e: 'open-item', itemId: string): void
+  (e: 'context-menu', payload: { itemId: string; x: number; y: number }): void
 }>()
 
 const containerRef = ref<HTMLElement | null>(null)
@@ -25,7 +25,7 @@ defineExpose({
   getContainerEl(): HTMLElement | null {
     return containerRef.value
   },
-  focusItem(itemId: number) {
+  focusItem(itemId: string) {
     const el = containerRef.value?.querySelector<HTMLElement>(`[data-item-id="${itemId}"]`)
     if (el) {
       el.focus()

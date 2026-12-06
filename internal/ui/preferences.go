@@ -60,6 +60,7 @@ type UIPreferences struct {
 	Notch                  NotchPrefs        `json:"notch"`
 	SmartViews             []SmartViewPreset `json:"smart_views,omitempty"`
 	LastWorkspaceParentDir string            `json:"last_workspace_parent_dir,omitempty"`
+	ExperimentalVueShell   bool              `json:"experimental_vue_shell,omitempty"`
 }
 
 // AccountProfile 保存纯本地展示的账户档案（不做云端登录与同步）。

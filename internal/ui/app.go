@@ -18,6 +18,7 @@ import (
 	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
+	"assetry/internal/facade"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -97,8 +98,9 @@ func (defaultOCRClient) Run(ctx context.Context, req ocrhelper.OCRRequest) (ocrh
 
 // LaunchOptions 控制启动模式，便于普通启动与自动化真机核查。
 type LaunchOptions struct {
-	ExpandNotchOnLaunch bool
-	ForceOnboarding     bool
+	ExpandNotchOnLaunch  bool
+	ForceOnboarding      bool
+	ExperimentalVueShell bool
 }
 
 // AppController 统一协调引导窗、顶部刘海悬浮操作盘、三栏主窗口、系统菜单与剪贴板/拖放动作。
@@ -110,6 +112,8 @@ type AppController struct {
 
 	onboardingWin     *mygo.Window
 	mainWin           *mygo.Window
+	vueWin            *mygo.Window
+	facadeSvc         *facade.Service
 	notchWin          *mygo.Window
 	settingsWin       *mygo.Window
 	isSettingsWinOpen bool
@@ -450,6 +454,7 @@ func Run(opts LaunchOptions) error {
 	mygo.App.WhenReady(func() {
 		ctrl.setupAppMenu()
 		ctrl.setupWindows()
+		ctrl.ensureVueShellProtocols()
 		ctrl.startBridgeServer()
 		ctrl.prefetchSystemFonts()
 		ctrl.prefetchInstalledApps()
@@ -610,7 +615,9 @@ func (a *AppController) setupWindows() {
 }
 
 func (a *AppController) openPrimarySurface() {
-	if a.store.IsHubMode() || a.store.HasActiveLibrary() {
+	if a.store.IsHubMode() && a.shouldLaunchVueShell() {
+		a.showVueMainWindow()
+	} else if a.store.IsHubMode() || a.store.HasActiveLibrary() {
 		a.showMainWindow()
 	} else {
 		a.showOnboardingWindow()

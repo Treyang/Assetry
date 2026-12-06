@@ -36,6 +36,9 @@ func (a *AppController) launchHubOnStart(customDataDir string) bool {
 	}
 
 	a.onLibraryBound()
+	if a.shouldLaunchVueShell() {
+		a.showVueMainWindow()
+	}
 	a.scanAllMountsAsync()
 	return true
 }
