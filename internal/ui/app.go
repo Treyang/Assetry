@@ -112,25 +112,28 @@ type AppController struct {
 	view    *ViewState
 	bitmaps *bitmapCache
 
-	onboardingWin     *mygo.Window
-	mainWin           *mygo.Window
-	vueWin            *mygo.Window
-	facadeSvc         *facade.Service
-	pluginHost        *plugin.Host
-	approvalInbox     *mcp.ApprovalInbox
-	pluginWins        map[string]*mygo.Window
-	notchWin          *mygo.Window
-	settingsWin       *mygo.Window
-	isSettingsWinOpen bool
-	quitting          bool
-	quittingAtomic    atomic.Bool
-	quitMu            sync.Mutex
-	quitCh            chan struct{}
-	quitChClosed      bool
-	quitConfirmed     bool
-	quitPromptOpen    bool
-	confirmQuitFn     func(inFlight int) bool
-	appQuitFn         func()
+	onboardingWin        *mygo.Window
+	mainWin              *mygo.Window
+	vueWin               *mygo.Window
+	facadeSvc            *facade.Service
+	pluginHost           *plugin.Host
+	approvalInbox        *mcp.ApprovalInbox
+	pluginWins           map[string]*mygo.Window
+	mcpIPCStop           func()
+	hubWriterLockRelease func()
+	mcpActionBusyID      string
+	notchWin             *mygo.Window
+	settingsWin          *mygo.Window
+	isSettingsWinOpen    bool
+	quitting             bool
+	quittingAtomic       atomic.Bool
+	quitMu               sync.Mutex
+	quitCh               chan struct{}
+	quitChClosed         bool
+	quitConfirmed        bool
+	quitPromptOpen       bool
+	confirmQuitFn        func(inFlight int) bool
+	appQuitFn            func()
 
 	// 本地异步收容批次与 300ms 延迟提示状态（主线程读写；Fn 字段仅供单测注入替身）
 	activeIngests       map[uint64]*activeIngestBatch
@@ -653,6 +656,8 @@ func (a *AppController) showOnboardingWindow() {
 }
 
 func (a *AppController) openOnboardingWindow() {
+	a.stopLocalMCPIPCServer()
+	a.pluginHost = nil
 	a.stopActiveMountWatch()
 	a.cancelAllActiveAndStoreIngest()
 	a.resetIngestBusyUI()
@@ -674,6 +679,8 @@ func (a *AppController) openOnboardingWindow() {
 }
 
 func (a *AppController) onLibraryBound() {
+	a.stopLocalMCPIPCServer()
+	a.pluginHost = nil
 	a.stopWorkbenchFileWatch()
 	a.stopActiveMountWatch()
 	clear(a.promptMetaCache)
@@ -702,6 +709,7 @@ func (a *AppController) onLibraryBound() {
 		a.onboardingWin.Hide()
 	}
 	a.showMainWindow()
+	a.startLocalMCPIPCServer()
 	a.syncNotchWindowBounds()
 	// 换库、恢复备份、只读打开后清空旧选中项，避免跨库同 rowid（a-N）撞号误选旧条目。
 	a.view.SelectSingleItem("")

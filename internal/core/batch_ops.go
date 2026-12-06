@@ -123,6 +123,54 @@ func (s *LibraryStore) AddTagToItems(itemIDs []string, rawTag string) (int, erro
 	return updated, nil
 }
 
+// AddTagSingleItem 只为指定单条条目追加标签，绝不跨挂载或跨收藏夹展开同组成员（供受限插件作用域使用）。
+func (s *LibraryStore) AddTagSingleItem(id, rawTag string) (int, error) {
+	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawTag), "#"))
+	if clean == "" {
+		return 0, fmt.Errorf("标签不能为空")
+	}
+	if s == nil || s.db == nil {
+		return 0, fmt.Errorf("数据库连接未建立，标签未写入")
+	}
+	if s.IsLibraryReadOnly {
+		return 0, fmt.Errorf("当前库处于只读保护模式，无法写入标签")
+	}
+	if s.IsLibraryDisconnected {
+		return 0, fmt.Errorf("当前库路径已失联，无法写入标签")
+	}
+	idx := -1
+	for i := range s.baseItems {
+		if s.baseItems[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return 0, fmt.Errorf("找不到条目: %s", id)
+	}
+	item := s.baseItems[idx]
+	for _, existing := range item.Tags {
+		if strings.EqualFold(existing, clean) {
+			return 0, nil
+		}
+	}
+	if err := s.checkItemMetadataWritable(item); err != nil {
+		return 0, err
+	}
+	ds := &dbStore{db: s.db}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	candidate := cloneItem(item)
+	candidate.Tags = append(candidate.Tags, clean)
+	candidate.UpdatedAt = s.nowFn()
+	if err := ds.updateItemMutable(ctx, candidate); err != nil {
+		return 0, fmt.Errorf("写入标签失败: %w", err)
+	}
+	s.baseItems[idx] = candidate
+	s.invalidateSearchCache()
+	return 1, nil
+}
+
 // moveItemPlan 描述一条待移动条目的源文件、内容基线、目标落点与新相对路径。
 type moveItemPlan struct {
 	index      int

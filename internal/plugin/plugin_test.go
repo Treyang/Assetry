@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -980,5 +981,58 @@ func TestBindMountRejectsUnknownPluginAndEmptyMount(t *testing.T) {
 	}
 	if err := fixture.host.UnbindMount("not-installed", fixture.mountA); !errors.Is(err, ErrPluginNotFound) {
 		t.Fatalf("未知插件解绑应报 ErrPluginNotFound，实际: %v", err)
+	}
+}
+
+// TestSDKTagAndTierNeverCrossMountOrCollectionGroup 回归 B3：
+// 即使挂载 A 中的转存条目与收藏夹原帖共享同一个 X SourceURL 分组键，
+// 绑定 A 的插件调用 /_sdk/tag 或 /_sdk/tier 也绝不得越权修改收藏夹或未绑定文件夹内的同组成员。
+func TestSDKTagAndTierNeverCrossMountOrCollectionGroup(t *testing.T) {
+	fixture := newPluginFixture(t)
+	if err := fixture.host.BindMount("image-gen-gallery", fixture.mountA); err != nil {
+		t.Fatal(err)
+	}
+	// 在收藏夹建一条带 X 推文链接的笔记，再把它转存为挂载 A 的资产（两者共享同一 X 推文分组键）
+	tweetURL := "https://x.com/example/status/1999888777666555444"
+	collItem, err := fixture.store.CreateCollectionNote("原帖收藏", "原帖正文", tweetURL, nil)
+	if err != nil {
+		t.Fatalf("创建收藏夹原帖失败: %v", err)
+	}
+	saved, err := fixture.store.SaveCollectionGroupToAsset(collItem.ID, fixture.mountA)
+	if err != nil {
+		t.Fatalf("转存收藏夹条目到挂载 A 失败: %v", err)
+	}
+	if len(saved.CreatedItems) == 0 {
+		t.Fatal("转存应生成至少 1 条挂载 A 资产")
+	}
+	savedID := saved.CreatedItems[0].ID
+
+	// 确认两者确实被 GroupMemberIDs 归入同一逻辑组
+	members := fixture.store.GroupMemberIDs(savedID)
+	if len(members) < 2 {
+		t.Fatalf("预期原帖与转存资产共享同一分组键，实际成员: %v", members)
+	}
+
+	// 插件仅绑定 mountA，对 savedID 调用 /_sdk/tag
+	handler := fixture.host.Handler()
+	req := httptest.NewRequest(http.MethodPost, "assetry-plugin://image-gen-gallery/_sdk/tag",
+		strings.NewReader(fmt.Sprintf(`{"mountUid":%q,"itemId":%q,"tag":"仅限A目录"}`, fixture.mountA, savedID)))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("绑定目录内单条打标应成功: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 挂载 A 条目应被打上标签，而收藏夹原帖绝不得被连带修改！
+	gotSaved, ok := fixture.store.ItemByID(savedID)
+	if !ok || !slices.Contains(gotSaved.Tags, "仅限A目录") {
+		t.Fatalf("绑定目录条目应带新标签: %+v", gotSaved.Tags)
+	}
+	gotColl, ok := fixture.store.ItemByID(collItem.ID)
+	if !ok {
+		t.Fatal("收藏夹原帖不应丢失")
+	}
+	if slices.Contains(gotColl.Tags, "仅限A目录") {
+		t.Fatalf("插件绝不能越权把标签写入未绑定的收藏夹同组成员: %+v", gotColl.Tags)
 	}
 }

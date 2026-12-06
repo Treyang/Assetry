@@ -9,12 +9,90 @@ import (
 	"slices"
 	"strings"
 
+	"assetry/internal/core"
 	"assetry/internal/core/model"
 	"assetry/internal/mcp"
 	"assetry/internal/plugin"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
+
+type uiPluginMCPAdapter struct {
+	host *plugin.Host
+}
+
+func (a uiPluginMCPAdapter) ListMCPTools() []mcp.ExternalToolSpec {
+	if a.host == nil {
+		return nil
+	}
+	declared := a.host.ListDeclaredTools()
+	out := make([]mcp.ExternalToolSpec, 0, len(declared))
+	for _, spec := range declared {
+		out = append(out, mcp.ExternalToolSpec{
+			Name:        spec.Name,
+			Description: spec.Description,
+			Level:       spec.Level,
+		})
+	}
+	return out
+}
+
+func (a uiPluginMCPAdapter) CallMCPTool(ctx context.Context, name string, args map[string]any) (any, error) {
+	if a.host == nil {
+		return nil, fmt.Errorf("插件宿主未初始化")
+	}
+	return a.host.CallDeclaredTool(ctx, name, args)
+}
+
+// startLocalMCPIPCServer 在桌面端启动本地 Unix 域套接字 MCP 服务并持有 Hub 独占写锁，
+// 使 --mcp 外部 Agent 直接共享当前桌面端的唯一 LibraryStore、内存列表与撤回栈。
+func (a *AppController) startLocalMCPIPCServer() {
+	if a.store == nil || !a.store.IsHubMode() || a.mcpIPCStop != nil {
+		return
+	}
+	// 无真实 GUI 窗口（如无头单元测试）时不监听宿主机真实配置目录下的套接字，避免污染宿主机环境
+	if a.mainWin == nil && a.vueWin == nil {
+		return
+	}
+	if a.hubWriterLockRelease == nil {
+		if rel, err := mcp.AcquireHubWriterLock(a.store.HubDataDir()); err == nil {
+			a.hubWriterLockRelease = rel
+		} else {
+			log.Printf("assetry/mcp: 获取 Hub 独占写锁提示: %v", err)
+		}
+	}
+	sockPath, err := mcp.DefaultIPCSocketPath()
+	if err != nil {
+		return
+	}
+	inbox := a.ensureApprovalInbox(false)
+	if inbox == nil {
+		return
+	}
+	srv := mcp.NewServer(mcp.ServerOptions{
+		Facade:        a.buildFacadeService(),
+		Approvals:     inbox,
+		PluginTools:   uiPluginMCPAdapter{host: a.ensurePluginHost()},
+		ServerVersion: core.AppVersion,
+	})
+	stop, err := mcp.StartUnixIPCServer(context.Background(), sockPath, srv)
+	if err != nil {
+		log.Printf("assetry/mcp: 启动本地 MCP IPC 失败（不阻断桌面端）: %v", err)
+		return
+	}
+	a.mcpIPCStop = stop
+}
+
+func (a *AppController) stopLocalMCPIPCServer() {
+	if a.mcpIPCStop != nil {
+		a.mcpIPCStop()
+		a.mcpIPCStop = nil
+	}
+	if a.hubWriterLockRelease != nil {
+		a.hubWriterLockRelease()
+		a.hubWriterLockRelease = nil
+	}
+}
 
 // ensurePluginHost 在 Hub 模式下按需初始化 M3 轻 Web 插件宿主（内置生图画廊 + 用户 plugins/ 目录）。
 func (a *AppController) ensurePluginHost() *plugin.Host {
@@ -236,25 +314,41 @@ func (a *AppController) renderSettingsPluginsAndMCPCards(c *ui.Context) {
 							})
 						})
 						ui.Row(c).FillWidth().Gap(6).Children(func() {
+							busy := a.mcpActionBusyID == tk.ID
 							if tk.Status == mcp.ApprovalPending {
 								okBtn := ui.Box(c.Key("mcp-approve-"+tk.ID)).Padding(4, 10).Radius(6).
 									Background(ColorAccent).Cursor(ui.CursorPointer)
-								if okBtn.Clicked() {
+								if !busy && okBtn.Clicked() {
+									a.mcpActionBusyID = tk.ID
 									svc := a.buildFacadeService()
-									if _, err := inbox.Approve(context.Background(), tk.ID, svc); err != nil {
-										a.view.MainBannerToast = "批准执行失败：" + err.Error()
-									} else {
-										a.view.MainBannerToast = "已批准执行 L2 请求：" + tk.Summary
-									}
-									a.invalidateAll()
+									tkID, tkSummary := tk.ID, tk.Summary
+									go func() {
+										_, err := inbox.Approve(context.Background(), tkID, svc)
+										mygo.RunOnMain(func() {
+											if a.mcpActionBusyID == tkID {
+												a.mcpActionBusyID = ""
+											}
+											if err != nil {
+												a.view.MainBannerToast = "批准执行失败：" + err.Error()
+											} else {
+												a.view.MainBannerToast = "已批准执行 L2 请求：" + tkSummary
+											}
+											a.notifyVueStateChanged("mcp:approve")
+											a.invalidateAll()
+										})
+									}()
 								}
 								okBtn.Children(func() {
-									ui.Text(c, "批准执行").FontSize(fs(11)).Bold().TextColor(ColorAccentText).NoWrap()
+									lbl := "批准执行"
+									if busy {
+										lbl = "执行中…"
+									}
+									ui.Text(c, lbl).FontSize(fs(11)).Bold().TextColor(ColorAccentText).NoWrap()
 								})
 
 								rejBtn := ui.Box(c.Key("mcp-reject-"+tk.ID)).Padding(4, 10).Radius(6).
 									Background(ColorDangerBg).Border(1, ColorDangerBorder).Cursor(ui.CursorPointer)
-								if rejBtn.Clicked() {
+								if !busy && rejBtn.Clicked() {
 									if _, err := inbox.Reject(tk.ID, "用户在桌面端审批箱拒绝"); err != nil {
 										a.view.MainBannerToast = "拒绝失败：" + err.Error()
 									} else {
@@ -268,17 +362,32 @@ func (a *AppController) renderSettingsPluginsAndMCPCards(c *ui.Context) {
 							} else if tk.Status == mcp.ApprovalApproved && tk.CanRevert {
 								revBtn := ui.Box(c.Key("mcp-revert-"+tk.ID)).Padding(4, 10).Radius(6).
 									Background(ColorPaper).Border(1, ColorLine).Cursor(ui.CursorPointer)
-								if revBtn.Clicked() {
+								if !busy && revBtn.Clicked() {
+									a.mcpActionBusyID = tk.ID
 									svc := a.buildFacadeService()
-									if _, err := inbox.Revert(context.Background(), tk.ID, svc); err != nil {
-										a.view.MainBannerToast = "撤回失败：" + err.Error()
-									} else {
-										a.view.MainBannerToast = "已撤回该次 L2 操作"
-									}
-									a.invalidateAll()
+									tkID := tk.ID
+									go func() {
+										_, err := inbox.Revert(context.Background(), tkID, svc)
+										mygo.RunOnMain(func() {
+											if a.mcpActionBusyID == tkID {
+												a.mcpActionBusyID = ""
+											}
+											if err != nil {
+												a.view.MainBannerToast = "撤回失败：" + err.Error()
+											} else {
+												a.view.MainBannerToast = "已撤回该次 L2 操作"
+											}
+											a.notifyVueStateChanged("mcp:revert")
+											a.invalidateAll()
+										})
+									}()
 								}
 								revBtn.Children(func() {
-									ui.Text(c, "撤回操作").FontSize(fs(11)).Bold().TextColor(ColorInk).NoWrap()
+									lbl := "撤回操作"
+									if busy {
+										lbl = "撤回中…"
+									}
+									ui.Text(c, lbl).FontSize(fs(11)).Bold().TextColor(ColorInk).NoWrap()
 								})
 							}
 						})

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"assetry/internal/core"
@@ -86,18 +87,26 @@ func TestVueShellDualWindowPreferencesAndFacadeDropIngest(t *testing.T) {
 	if err := os.WriteFile(sample, []byte("dropped from finder into vue shell"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	doneCh := make(chan struct{}, 1)
+	doneCh := make(chan struct{})
+	var doneOnce sync.Once
+	var mainMu sync.Mutex
 	ctrl.ingestDispatch = func(fn func()) {
+		mainMu.Lock()
 		fn()
-		select {
-		case doneCh <- struct{}{}:
-		default:
+		finished := len(ctrl.activeIngests) == 0
+		mainMu.Unlock()
+		if finished {
+			doneOnce.Do(func() { close(doneCh) })
 		}
 	}
-	// 用同线程 runner 构造能力门面并验证 IngestDroppedFiles
+	// 用串行主线程 runner 构造能力门面并验证 IngestDroppedFiles
 	svc := facade.NewService(facade.Options{
-		Store:     ctrl.store,
-		RunOnMain: func(fn func()) { fn() },
+		Store: ctrl.store,
+		RunOnMain: func(fn func()) {
+			mainMu.Lock()
+			defer mainMu.Unlock()
+			fn()
+		},
 		DropIngest: func(paths []string, targetMountUID string) (int, error) {
 			return ctrl.ingestDroppedPathsForMount(paths, targetMountUID)
 		},
@@ -111,7 +120,9 @@ func TestVueShellDualWindowPreferencesAndFacadeDropIngest(t *testing.T) {
 	}
 	<-doneCh
 	// 确认取消或清理无残余
+	mainMu.Lock()
 	ctrl.cancelAllActiveAndStoreIngest()
+	mainMu.Unlock()
 	_ = ctrl.store.WaitIngestCleanup(0)
 	_ = ingest.CommitInserted
 	_ = core.AppName

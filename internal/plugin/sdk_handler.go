@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	// pluginCSP 严格限制插件页面：只允许同源资源与内联样式/脚本，彻底阻断插件外连窃取数据。
-	pluginCSP = "default-src 'self' 'unsafe-inline' data: blob:; connect-src 'self'; img-src 'self' data: blob:"
+	// pluginCSP 严格限制插件页面：只允许同源资源与内联样式/脚本，显式禁止外连、iframe 嵌套、表单提交与插件对象。
+	pluginCSP = "default-src 'self' 'unsafe-inline' data: blob:; connect-src 'self'; img-src 'self' data: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 	// sdkMaxBodyBytes 是 Host SDK JSON 请求体上限。
 	sdkMaxBodyBytes = 1 << 20
 	// maxStaticFileBytes 是非 Seeker 文件回退读入内存的上限（插件静态资源本应很小）。
@@ -293,7 +293,7 @@ func (h *Host) handleSDKTag(w http.ResponseWriter, r *http.Request, entry *plugi
 		writeJSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
-	result, err := h.facade.AddTag(r.Context(), facade.BatchTagRequest{ItemIDs: []string{detail.ID}, Tag: tag})
+	result, err := h.facade.AddTagScopedToMount(r.Context(), mountUID, detail.ID, tag)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "追加标签失败: "+err.Error())
 		return
@@ -334,7 +334,7 @@ func (h *Host) handleSDKTier(w http.ResponseWriter, r *http.Request, entry *plug
 		writeJSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
-	result, err := h.facade.SetTier(r.Context(), facade.SetTierRequest{ItemIDs: []string{detail.ID}, Tier: tier})
+	result, err := h.facade.SetTierScopedToMount(r.Context(), mountUID, detail.ID, tier)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "切换归属失败: "+err.Error())
 		return

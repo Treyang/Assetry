@@ -682,6 +682,7 @@ func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 		a.cancelAllActiveAndStoreIngest()
 		a.flushPreferences()
 		a.stopBridgeServer()
+		a.stopLocalMCPIPCServer()
 		a.closeStore()
 		return
 	}
@@ -721,6 +722,7 @@ func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 	a.cancelAllActiveAndStoreIngest()
 	a.flushPreferences()
 	a.stopBridgeServer()
+	a.stopLocalMCPIPCServer()
 	a.waitStoreIngestCleanup(quitIngestCleanupTimeout)
 	a.closeStore()
 }

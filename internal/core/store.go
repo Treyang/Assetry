@@ -365,6 +365,46 @@ func (s *LibraryStore) HasUndoableDelete() bool {
 	return len(s.deleteUndoStack) > 0
 }
 
+// CanUndoDeleteMatching 判断当前删除撤回栈顶批次的条目 ID 集合是否与给定 itemIDs 精确一致（不含跨重启假可撤回）。
+func (s *LibraryStore) CanUndoDeleteMatching(itemIDs []string) bool {
+	if len(s.deleteUndoStack) == 0 || len(itemIDs) == 0 {
+		return false
+	}
+	top := s.deleteUndoStack[len(s.deleteUndoStack)-1]
+	if len(top.items) == 0 {
+		return false
+	}
+	topSet := make(map[string]bool, len(top.items))
+	for _, snap := range top.items {
+		if snap != nil && snap.item.ID != "" {
+			topSet[snap.item.ID] = true
+		}
+	}
+	wantSet := make(map[string]bool, len(itemIDs))
+	for _, id := range itemIDs {
+		if id != "" {
+			wantSet[id] = true
+		}
+	}
+	if len(topSet) != len(wantSet) {
+		return false
+	}
+	for id := range wantSet {
+		if !topSet[id] {
+			return false
+		}
+	}
+	return true
+}
+
+// UndoDeleteMatching 仅当删除撤回栈顶精确匹配 itemIDs 时才执行撤回，防止误撤其他审批批次或后续删除。
+func (s *LibraryStore) UndoDeleteMatching(itemIDs []string) (*model.AssetItem, bool) {
+	if !s.CanUndoDeleteMatching(itemIDs) {
+		return nil, false
+	}
+	return s.UndoLastDelete(), true
+}
+
 // clearDeleteUndoState 清除仅属于当前库会话的撤回与待确认删除状态，并通知界面解除提示条撤回绑定。
 func (s *LibraryStore) clearDeleteUndoState() {
 	s.deleteUndoStack = nil

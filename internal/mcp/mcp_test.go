@@ -1129,3 +1129,193 @@ func mustMarshalJSON(v any) []byte {
 	}
 	return b
 }
+
+// MARK: - 11. 回归测试：跨进程审批箱不丢单、删除撤回精确绑定、移动撤回部分失败与 Unix IPC 共享唯一 Store
+
+func TestApprovalInboxCrossProcessMergeNoLostUpdates(t *testing.T) {
+	f := newMCPFixture(t)
+	// 模拟两个独立进程（桌面 GUI 与外部 --mcp）各自持有一个 ApprovalInbox 实例指向同一审批文件
+	inboxA, err := NewApprovalInbox(f.approvalsPath)
+	if err != nil {
+		t.Fatalf("打开审批箱 A 失败: %v", err)
+	}
+	inboxB, err := NewApprovalInbox(f.approvalsPath)
+	if err != nil {
+		t.Fatalf("打开审批箱 B 失败: %v", err)
+	}
+
+	noteItem := f.itemByRel(f.shelfUID, "note.md")
+	coverItem := f.itemByRel(f.shelfUID, "cover.png")
+
+	tk1, err := inboxA.Enqueue(ToolDeleteItems, "删除 note.md", map[string]any{"itemIds": []string{noteItem.ID}, "reason": "进程A-1"})
+	if err != nil {
+		t.Fatalf("进程 A 入队失败: %v", err)
+	}
+	tk2, err := inboxB.Enqueue(ToolMoveItems, "移动 cover.png", map[string]any{"itemIds": []string{coverItem.ID}, "targetMountUid": f.secondUID, "reason": "进程B-1"})
+	if err != nil {
+		t.Fatalf("进程 B 入队失败: %v", err)
+	}
+	if _, err := inboxB.Reject(tk2.ID, "进程B拒绝"); err != nil {
+		t.Fatalf("进程 B 拒绝失败: %v", err)
+	}
+	tk3, err := inboxA.Enqueue(ToolDeleteItems, "再次申请删除", map[string]any{"itemIds": []string{coverItem.ID}, "reason": "进程A-2"})
+	if err != nil {
+		t.Fatalf("进程 A 二次入队失败: %v", err)
+	}
+
+	all := inboxB.List()
+	if len(all) != 3 {
+		t.Fatalf("跨实例并发读写后应完整保留 3 张审批单，实际 %d 张", len(all))
+	}
+	got1, ok1 := inboxB.Get(tk1.ID)
+	got2, ok2 := inboxA.Get(tk2.ID)
+	got3, ok3 := inboxB.Get(tk3.ID)
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("期望 3 张审批单都可读回: ok=%v,%v,%v", ok1, ok2, ok3)
+	}
+	if got1.Status != ApprovalPending || got2.Status != ApprovalRejected || got3.Status != ApprovalPending {
+		t.Fatalf("审批状态未跨实例同步: tk1=%s tk2=%s tk3=%s", got1.Status, got2.Status, got3.Status)
+	}
+}
+
+func TestL2DeleteRevertRejectsWrongStackTopAndCrossRestart(t *testing.T) {
+	f := newMCPFixture(t)
+	noteItem := f.itemByRel(f.shelfUID, "note.md")
+	coverItem := f.itemByRel(f.shelfUID, "cover.png")
+
+	// 1. 通过审批单删除 note.md
+	tk, err := f.inbox.Enqueue(ToolDeleteItems, "删除 note.md", map[string]any{"itemIds": []string{noteItem.ID}, "reason": "测试栈顶校验"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved, err := f.inbox.Approve(context.Background(), tk.ID, f.svc)
+	if err != nil {
+		t.Fatalf("批准删除失败: %v", err)
+	}
+	if !approved.CanRevert {
+		t.Fatal("刚批准的删除单应标记 CanRevert=true")
+	}
+
+	// 2. 用户随后直接删除了 cover.png，导致撤回栈顶不再是 note.md
+	if out := f.store.DeleteItem(coverItem.ID); out == core.DeleteNeedsInPlaceConfirm {
+		if f.store.ConfirmPendingInPlaceDelete() != core.DeletePerformed {
+			t.Fatal("确认删除 cover.png 失败")
+		}
+	} else if out != core.DeletePerformed {
+		t.Fatalf("用户直接删除 cover.png 失败: outcome=%v", out)
+	}
+	if _, err := f.inbox.Revert(context.Background(), tk.ID, f.svc); err == nil {
+		t.Fatal("撤回栈顶已是另一条目时，Revert 必须拒绝且绝不误弹出 cover.png")
+	}
+	// cover.png 仍处于删除状态，未被误弹出
+	if _, exists := f.store.ItemByID(coverItem.ID); exists {
+		t.Fatal("cover.png 不应被非匹配的审批单撤回误恢复")
+	}
+	// 且审批单应诚实清除 CanRevert
+	gotAfterMismatch, _ := f.inbox.Get(tk.ID)
+	if gotAfterMismatch.CanRevert {
+		t.Fatal("撤回栈顶已变更后应诚实将 CanRevert 置为 false")
+	}
+
+	// 3. 模拟重启后（全新 Store，空撤回栈）另一张已批准删除单同样诚实失败并清 CanRevert
+	readmeItem := f.itemByRel(f.shelfUID, "proj/readme.md")
+	tk2, err := f.inbox.Enqueue(ToolDeleteItems, "删除 readme.md", map[string]any{"itemIds": []string{readmeItem.ID}, "reason": "重启撤回测试"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.inbox.Approve(context.Background(), tk2.ID, f.svc); err != nil {
+		t.Fatalf("批准删除 readme.md 失败: %v", err)
+	}
+	// 用新 Store 模拟进程重启（空内存撤回栈）
+	restartedStore := core.NewLibraryStore()
+	if err := restartedStore.OpenHub(f.hubDir); err != nil {
+		t.Fatalf("模拟重启打开 Hub 失败: %v", err)
+	}
+	t.Cleanup(restartedStore.Close)
+	restartedSvc := facade.NewService(facade.Options{Store: restartedStore, RunOnMain: func(fn func()) { fn() }})
+	if _, err := f.inbox.Revert(context.Background(), tk2.ID, restartedSvc); err == nil {
+		t.Fatal("重启后空撤回栈必须拒绝撤回删除")
+	}
+	gotAfterRestart, _ := f.inbox.Get(tk2.ID)
+	if gotAfterRestart.CanRevert {
+		t.Fatal("重启后无法撤回的删除审批单应诚实将 CanRevert 置为 false")
+	}
+}
+
+func TestL2MoveRevertPartialFailureKeepsRemainingOrigMounts(t *testing.T) {
+	f := newMCPFixture(t)
+	noteItem := f.itemByRel(f.shelfUID, "note.md")
+	coverItem := f.itemByRel(f.shelfUID, "cover.png")
+
+	tk, err := f.inbox.Enqueue(ToolMoveItems, "批量移动到副书架", map[string]any{
+		"itemIds":        []string{noteItem.ID, coverItem.ID},
+		"targetMountUid": f.secondUID,
+		"reason":         "测试部分失败",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.inbox.Approve(context.Background(), tk.ID, f.svc); err != nil {
+		t.Fatalf("批准移动失败: %v", err)
+	}
+
+	// 人为在原主书架放置同名冲突文件，并删掉已移动的 cover.png 制造不可移回错误
+	writeFixtureFile(t, filepath.Join(f.shelfDir, "note.md"), []byte("conflict"))
+	if out := f.store.DeleteItem(coverItem.ID); out == core.DeleteNeedsInPlaceConfirm {
+		if f.store.ConfirmPendingInPlaceDelete() != core.DeletePerformed {
+			t.Fatal("确认删除已移动的 cover.png 失败")
+		}
+	} else if out != core.DeletePerformed {
+		t.Fatalf("删除已移动的 cover.png 失败: outcome=%v", out)
+	}
+
+	if _, err := f.inbox.Revert(context.Background(), tk.ID, f.svc); err == nil {
+		t.Fatal("部分条目无法移回时，Revert 必须报错而非伪装全部撤回")
+	}
+	got, _ := f.inbox.Get(tk.ID)
+	if got.Status == ApprovalReverted {
+		t.Fatalf("部分失败后审批单绝不能标记为 reverted，got=%s", got.Status)
+	}
+}
+
+func TestUnixIPCProxySharesSingleLiveStore(t *testing.T) {
+	f := newMCPFixture(t)
+	sockDir, err := os.MkdirTemp("/tmp", "assetry-ipc-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "mcp.sock")
+
+	stop, err := StartUnixIPCServer(context.Background(), sockPath, f.server)
+	if err != nil {
+		t.Fatalf("启动 Unix IPC 失败: %v", err)
+	}
+	t.Cleanup(stop)
+
+	noteItem := f.itemByRel(f.shelfUID, "note.md")
+	reqLine := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"assetry_add_tag","arguments":{"itemIds":[%q],"tag":"ipc-shared"}}}`, noteItem.ID) + "\n"
+	var out bytes.Buffer
+	connected, err := ProxyStdioToUnixIPC(context.Background(), sockPath, strings.NewReader(reqLine), &out)
+	if !connected || err != nil {
+		t.Fatalf("ProxyStdioToUnixIPC 失败: connected=%v err=%v", connected, err)
+	}
+	if !strings.Contains(out.String(), `\"updated\":1`) {
+		t.Fatalf("IPC 返回应包含 updated:1: %s", out.String())
+	}
+	// 验证变更实时体现在宿主的同一份内存 LibraryStore 中（零双写脑裂）
+	updated, ok := f.store.ItemByID(noteItem.ID)
+	if !ok {
+		t.Fatal("宿主内存 Store 找不到条目")
+	}
+	found := false
+	for _, tg := range updated.Tags {
+		if tg == "ipc-shared" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("通过 Unix IPC 写入的标签未实时出现在宿主唯一 Store 中: %v", updated.Tags)
+	}
+}

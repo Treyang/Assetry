@@ -137,6 +137,7 @@ func (a *AppController) ensureVueShellProtocols() {
 				}
 			}
 		}
+		a.startLocalMCPIPCServer()
 	})
 }
 

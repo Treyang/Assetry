@@ -707,6 +707,66 @@ func (s *Service) AddTag(ctx context.Context, req BatchTagRequest) (BatchResultD
 	return out, err
 }
 
+// AddTagScopedToMount 仅对指定挂载文件夹内的单条条目追加标签，绝不跨挂载或收藏夹展开同组成员（防插件越权）。
+func (s *Service) AddTagScopedToMount(ctx context.Context, mountUID, itemID, tag string) (BatchResultDTO, error) {
+	var out BatchResultDTO
+	err := s.withStore(ctx, func(st *core.LibraryStore) error {
+		id := strings.TrimSpace(itemID)
+		mUID := strings.TrimSpace(mountUID)
+		it, ok := st.ItemByID(id)
+		if !ok {
+			return fmt.Errorf("找不到条目: %s", id)
+		}
+		if it.Space != model.ItemSpaceMount || !strings.EqualFold(it.MountUID, mUID) {
+			return fmt.Errorf("条目不属于指定挂载文件夹 %s，已拒绝跨挂载写入", mUID)
+		}
+		added, err := st.AddTagSingleItem(it.ID, tag)
+		if err != nil {
+			return err
+		}
+		out.Affected = added
+		out.Updated = added
+		if added > 0 {
+			s.notifyChanged("tag:add")
+		}
+		return nil
+	})
+	return out, err
+}
+
+// SetTierScopedToMount 仅对指定挂载文件夹内的单条条目切换精选/原始资料阶段，绝不跨挂载或收藏夹展开同组成员。
+func (s *Service) SetTierScopedToMount(ctx context.Context, mountUID, itemID, tier string) (BatchResultDTO, error) {
+	var out BatchResultDTO
+	err := s.withStore(ctx, func(st *core.LibraryStore) error {
+		id := strings.TrimSpace(itemID)
+		mUID := strings.TrimSpace(mountUID)
+		it, ok := st.ItemByID(id)
+		if !ok {
+			return fmt.Errorf("找不到条目: %s", id)
+		}
+		if it.Space != model.ItemSpaceMount || !strings.EqualFold(it.MountUID, mUID) {
+			return fmt.Errorf("条目不属于指定挂载文件夹 %s，已拒绝跨挂载修改", mUID)
+		}
+		var parsed model.AssetTier
+		switch strings.ToLower(strings.TrimSpace(tier)) {
+		case "asset":
+			parsed = model.AssetTierAsset
+		case "source":
+			parsed = model.AssetTierSource
+		default:
+			return fmt.Errorf("无效的内容阶段: %q（仅支持 asset / source）", tier)
+		}
+		if err := st.SetItemsAssetTier([]string{it.ID}, parsed); err != nil {
+			return err
+		}
+		out.Affected = 1
+		out.Updated = 1
+		s.notifyChanged("tier:set")
+		return nil
+	})
+	return out, err
+}
+
 // RemoveTag 从指定条目所在组内全部成员移除标签。
 func (s *Service) RemoveTag(ctx context.Context, req RemoveTagRequest) (BatchResultDTO, error) {
 	var out BatchResultDTO
@@ -851,6 +911,47 @@ func (s *Service) UndoDelete(ctx context.Context) (UndoResultDTO, error) {
 		return nil
 	})
 	return out, err
+}
+
+// UndoDeleteForItems 仅当当前删除撤回栈顶与 itemIDs 精确匹配时才执行撤回，防止跨重启假撤回或误撤其他批次。
+func (s *Service) UndoDeleteForItems(ctx context.Context, itemIDs []string) (UndoResultDTO, error) {
+	var out UndoResultDTO
+	err := s.withStore(ctx, func(st *core.LibraryStore) error {
+		restored, matched := st.UndoDeleteMatching(itemIDs)
+		canUndo := st.HasUndoableDelete()
+		if !matched {
+			out = UndoResultDTO{
+				Restored: false,
+				CanUndo:  canUndo,
+				Message:  "该审批单对应的删除批次已不在撤回栈顶或应用已重启，无法自动撤回，请从系统废纸篓手动恢复",
+			}
+			return nil
+		}
+		if restored == nil {
+			out = UndoResultDTO{Restored: false, CanUndo: canUndo, Message: "撤回删除失败，请检查废纸篓文件是否仍在"}
+			return nil
+		}
+		out = UndoResultDTO{
+			Restored: true,
+			ItemID:   restored.ID,
+			Title:    restored.Title,
+			Message:  "已恢复「" + restored.Title + "」",
+			CanUndo:  canUndo,
+		}
+		s.notifyChanged("undo")
+		return nil
+	})
+	return out, err
+}
+
+// CanUndoDeleteForItems 判断给定条目 ID 集合当前是否位于撤回栈顶且可精确撤回。
+func (s *Service) CanUndoDeleteForItems(ctx context.Context, itemIDs []string) (bool, error) {
+	var ok bool
+	err := s.withStore(ctx, func(st *core.LibraryStore) error {
+		ok = st.CanUndoDeleteMatching(itemIDs)
+		return nil
+	})
+	return ok, err
 }
 
 // pendingExactMatches 双向精确比对展开后的请求条目集合与当前挂起待确认集合，防子集匹配或串批误删。

@@ -106,3 +106,26 @@ func TestRunHeadlessMCPStdioEndToEndWithPluginProxyAndApproval(t *testing.T) {
 		t.Fatalf("未批准前磁盘原文件绝不能被删除: %v", statErr)
 	}
 }
+
+func TestRunHeadlessMCPRejectsConcurrentHubWriterLock(t *testing.T) {
+	hubDir := filepath.Join(t.TempDir(), "hub")
+	if err := os.MkdirAll(hubDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	release, err := mcp.AcquireHubWriterLock(hubDir)
+	if err != nil {
+		t.Fatalf("首次获取 Hub 独占写锁失败: %v", err)
+	}
+	defer release()
+
+	var stdout bytes.Buffer
+	err = runHeadlessMCP(context.Background(), headlessMCPOptions{
+		HubDir:        hubDir,
+		BindingsPath:  filepath.Join(t.TempDir(), "bindings.json"),
+		ApprovalsPath: filepath.Join(t.TempDir(), "approvals.json"),
+		IPCSocketPath: filepath.Join(t.TempDir(), "nonexistent.sock"),
+	}, strings.NewReader(""), &stdout)
+	if err == nil {
+		t.Fatal("Hub 独占写锁已被占用时，无头 MCP 必须拒绝重复打开防双写脑裂")
+	}
+}
