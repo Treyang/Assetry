@@ -5,14 +5,16 @@
 - **范围纪律**：本文档为 `assetry` 后续版本的长期演进蓝图与止损规范，**不替代 `docs/architecture.md` 的实施契约**。本文的架构方向进入实施前，须先写单页 spec，拍板后的数据结构与接口契约写入 `docs/architecture.md`；两者冲突时以 `docs/architecture.md` 为准。
 - **版本号约定**：v0.1 = 单库引擎（S0–S5）；v0.2 = 浏览器扩展与 X 书签同步（已按此命名进入代码与 `progress.md`）；本文路线图从 v0.3 起编号，见第六节。
 
-## 一、当前工作区工程基线（v0.1 现状）
+## 一、当前工作区工程基线（2026-12-06 已刷新）
 
-- **技术栈**：Go `1.27.4`（`CGO_ENABLED=0` 纯 Go）+ `github.com/egoist/mygo v0.10.0`（Metal GPU 原生界面 + `mygo/plugins/sqlite` + 内置 `ui.WebView`）+ `github.com/ebitengine/purego v0.11.1`；端侧 OCR Helper 为独立 Swift 6 包（`ocr-helper/`），调用 macOS 原生 Apple `Vision`（`VNRecognizeTextRequest`，零模型下载）。本机使用 Homebrew Go 与 Apple Swift CommandLineTools（无完整 `Xcode.app`）。
-- **验证体系**：`./scripts/verify.sh` 8 步全量检查（`gofmt`、`CGO_ENABLED=0 go build`、`internal/core` 单测、`assetry --check`、Swift 构建/单测、Helper 健康检查、正式产物不含 `--trash-selftest` 守卫、浏览器扩展 JS 语法与 MV3 清单权限守卫）。
-- **v0.1 进度（约 85%）**：S0 决策、S1 SQLite 持久化/WAL/每日原子备份/去示例、S2 同卷 `clonefile` + `in_place` 原地索引 + 废纸篓删除与原样撤回（含 3 轮返修与 M1–M3 人工终验）、S3（FTS5 中文字符级搜索，10k 两字基准 ~0.33ms）、S4（Apple Vision OCR 异步队列 + Swift Helper JSON 协议）、S5（`QLThumbnailGenerator` 缩略图 + UI 类型图标回退 + `stat` 对账；5.4 节三层缩略图中的纯 Go 头部快解层与离屏回退层尚未实现）代码均已合入 `main`，当前处于真机 GUI 验收阶段。
-- **v0.2 进度**：浏览器扩展（MV3，Chrome/Edge 共用）与本地桥接服务（`127.0.0.1:41627`、SQLite V2 迁移、桌面端代下载图片）已合入 `main`，桌面端 GUI 验收通过，待真实 Chrome 登录 X 联调；`docs/specs/005-ingest-off-main-thread.md`（入库写盘移出主线程）为草稿，待拍板。
-- **既有工程底线**：SQLite 写入与 UI 状态变更仅限主线程（005 落地后文件 I/O 移到后台，SQLite 提交仍回主线程）；库数据严禁写入 `~/Library/Application Support`；严禁修改已落盘的历史迁移脚本。
-- **已知工程债**：`internal/core` 已有 41 个文件（超过 `AGENTS.md`「单包 > 30 文件即拆分」信号，`store.go` 约 2000 行），在开工 MCP、蒸馏与多挂载前需按领域拆包。此外 `LibraryStore` 混入了刘海状态机、主窗横幅、选中项与 Quick Look 等界面状态，`AssetItem` 带卡片配色与展示文本，已违反 5.5 第 1 条；拆包第一步先把这些界面状态移到 `internal/ui`（2026-12-01 拍板，见 6.2 工程前置）。
+- **技术栈**：Go `1.27.4`（`CGO_ENABLED=0` 纯 Go）+ `github.com/egoist/mygo v0.10.0`（Metal GPU 原生界面 + `mygo/plugins/sqlite` + 原生 `mygo/ui/editor` + 内置 `ui.WebView`）+ `github.com/ebitengine/purego v0.11.1`；端侧 OCR Helper 为独立 Swift 6 包（`ocr-helper/`），调用 macOS 原生 Apple `Vision` 与 `QuickLookThumbnailing`（零模型下载）。本机使用 Homebrew Go 与 Apple Swift CommandLineTools（无完整 `Xcode.app`）。
+- **验证体系**：`./scripts/verify.sh` 全量自检（`gofmt`、`CGO_ENABLED=0 go build`、`internal/core` 全量单测与 `-race` 竞态检查、`assetry --check` V1→V4 迁移健康检查、Swift 构建/单测/健康检查、默认构建零 selftest 守卫、core 界面状态与 R1–R5 子包依赖守卫、UI 异步收容守卫、浏览器扩展 JS 语法/清单权限守卫与零依赖 `node --test` 纯逻辑单测）。
+- **已落地能力（全部合入 `main`）**：
+  - **v0.1/v0.2 底座（001–004、007–012）**：原生三栏主窗与刘海操作盘、Apple Vision OCR + Quick Look 缩略图、中文 FTS5 秒搜、系统废纸篓与连续 `Cmd+Z` 撤回、MV3 浏览器扩展与 `127.0.0.1` 动态端口本地桥接（含密码学 `auth_proof` 校验）、多主题调色盘与独立设置窗、多提供方 AI 模型池 + 标题概要队列 + 规则三段式试跑（剩 Chrome 真实登录 X 联调被动拦截）。
+  - **工程前置三步已全部完成（006 / 013）**：UI 状态彻底迁出 core；005 后台可取消三段式异步收容根治 B7/B8；`internal/core` 拆分为 9 个单向依赖子包（`appconfig`/`ocrhelper`/`model`/`libfs`/`ai`/`identity`/`schema`/`ingest`/`bridge`）；SQLite V3 稳定 ULID `uid` 与 `assetry://` URI 全量落地。
+  - **多目录挂载已提前落地（014）**：取消单主库选库引导窗，直进 `~/assetry/` 可见数据目录主页；SQLite V4（`mounts`、`item_relations`、`items` 四列）确立「资产 / 原始资料 / 独立收藏夹」双层三空间解耦、防臃肿 6 大类检索与动态二级筛选、`docs`/`journal` 文件夹工作台与原生编辑器（单文件监听 + 三元组防冲突）、旧 V3 库只读零写入导入及收藏夹整组转存为资产（带 `saved_from` 血缘）。
+- **既有工程底线**：SQLite 写入与 UI 状态变更仅限主线程（文件 I/O 在后台可取消协程完成，SQLite 提交回主线程）；库数据严禁写入 `~/Library/Application Support`；外部挂载目录零 `.assetry` 污染；严禁修改已落盘的历史迁移脚本（V1–V3 冻结）。
+- **下一顺位阶段**：按 6.2 路线图，工程前置与原 v0.5 多目录挂载均已提前完成，下一顺位可直接进入 **v0.3 本地 MCP（L0 读取 + L1 新增标注）→ v0.3.1 MCP 审批箱（L2 修改/删除）**，或推进 **v0.4 认知蒸馏 MVP** / **v0.6 Tendedero 挂线刘海与截屏接管**。
 
 ## 二、竞品与开源生态检索（已迁出）
 

@@ -1,6 +1,7 @@
 package libfs
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -59,9 +60,9 @@ func FsyncFile(path string) error {
 	return nil
 }
 
-// WriteBytesToTemp 把字节写入暂存文件并 fsync，不改名到正式位置（落位由 PlaceStagedFile 负责）。
-// 暂存文件以 O_EXCL 创建：同名文件已存在时直接失败，绝不截断覆盖别人的内容。
-func WriteBytesToTemp(data []byte, tmpPath string) error {
+// stageReaderToTemp 把输入流独占写入暂存文件并 fsync，不改名到正式位置。
+// 暂存文件以 O_EXCL 创建：同名文件已存在时直接失败，绝不截断覆盖已有文件。
+func stageReaderToTemp(in io.Reader, tmpPath string) error {
 	if err := os.MkdirAll(filepath.Dir(tmpPath), 0o755); err != nil {
 		return fmt.Errorf("创建临时目录失败: %w", err)
 	}
@@ -72,18 +73,13 @@ func WriteBytesToTemp(data []byte, tmpPath string) error {
 		}
 		return fmt.Errorf("创建临时文件失败: %w", err)
 	}
-	if _, err := out.Write(data); err != nil {
-		_ = out.Close()
-		return RemoveResidual(tmpPath, fmt.Errorf("写入临时文件失败: %w", err))
-	}
-	if err := out.Sync(); err != nil {
-		_ = out.Close()
-		return RemoveResidual(tmpPath, fmt.Errorf("fsync 临时文件失败: %w", err))
-	}
-	if err := out.Close(); err != nil {
-		return RemoveResidual(tmpPath, fmt.Errorf("关闭临时文件失败: %w", err))
-	}
-	return nil
+	return copyIntoStagedFile(in, out, tmpPath)
+}
+
+// WriteBytesToTemp 把字节写入暂存文件并 fsync，不改名到正式位置（落位由 PlaceStagedFile 负责）。
+// 暂存文件以 O_EXCL 创建：同名文件已存在时直接失败，绝不截断覆盖别人的内容。
+func WriteBytesToTemp(data []byte, tmpPath string) error {
+	return stageReaderToTemp(bytes.NewReader(data), tmpPath)
 }
 
 // RemoveResidual 清理失败现场文件；清理本身失败时把残留路径并入错误，绝不静默吞错。

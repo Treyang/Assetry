@@ -64,11 +64,12 @@ echo "==> [7/10] 测试专用构建守卫（自测入口不得进正式产物）
 SELFTEST_GUARD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/assetry-selftest-guard.XXXXXX")"
 trap 'rm -rf "$SELFTEST_GUARD_DIR"' EXIT
 CGO_ENABLED=0 go build -tags assetry_selftest -o "$SELFTEST_GUARD_DIR/assetry-selftest" ./cmd/assetry
-if ! "$SELFTEST_GUARD_DIR/assetry-selftest" --help 2>&1 | grep -q -- "-trash-selftest"; then
+SELFTEST_HELP="$("$SELFTEST_GUARD_DIR/assetry-selftest" --help 2>&1 || true)"
+if ! grep -q -- "-trash-selftest" <<<"$SELFTEST_HELP"; then
     echo "测试专用构建缺少 --trash-selftest 自测入口，请检查 cmd/assetry 下的 build tag 文件"
     exit 1
 fi
-if ! "$SELFTEST_GUARD_DIR/assetry-selftest" --help 2>&1 | grep -q -- "-onboarding-size-check"; then
+if ! grep -q -- "-onboarding-size-check" <<<"$SELFTEST_HELP"; then
     echo "测试专用构建缺少 --onboarding-size-check 自测入口，请检查 cmd/assetry 下的 build tag 文件"
     exit 1
 fi

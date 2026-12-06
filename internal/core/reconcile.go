@@ -34,6 +34,7 @@ type ReconcileResult struct {
 	Renamed         int // 识别为改名（同 inode，旧路径消失新路径出现）的条目
 	Updated         int // size/mtime 变化需要重排 OCR/缩略图的条目
 	SkippedInFlight int // 命中在途落位（或与正常收容撞唯一索引）而跳过的文件
+	Purged          int // 本次物理清除的过期普通软删除行（废纸篓已空或超 30 天 note/link，不含外部墓碑）
 }
 
 // diskFileStat 是一次对账扫描得到的磁盘文件快照（只含 stat 信息，不含哈希与正文）。
@@ -89,6 +90,12 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 			result.Renamed += sub.Renamed
 			result.Updated += sub.Updated
 			result.SkippedInFlight += sub.SkippedInFlight
+			result.Purged += sub.Purged
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if purged, err := s.purgeExpiredSoftDeletes(ctx); err == nil {
+			result.Purged += purged
 		}
 		return result, nil
 	}
@@ -293,10 +300,68 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 	if changed {
 		s.reloadAfterReconcile()
 	}
+	// 6. 对账收尾清理普通软删除行（废纸篓已空的文件行 + 满 30 天普通 note/link），外部书签/剪藏保留作墓碑
+	if purgedTrash, err := s.purgeGoneTrashedFiles(ctx, nil); err == nil {
+		result.Purged += purgedTrash
+	}
+	if purgedExpired, err := s.purgeExpiredSoftDeletes(ctx); err == nil {
+		result.Purged += purgedExpired
+	}
 	if wasDisconnected {
 		s.notifyMain(model.NoticeInfo, "库目录已恢复可达，已完成一次对账")
 	}
 	return result, nil
+}
+
+// purgeGoneTrashedFiles 在对账收尾检查普通文件软删除行对应的废纸篓路径：
+// 仅当废纸篓目录本身在线可达且目标文件明确不存在（os.ErrNotExist）时物理清除该软删除行，
+// 外接盘离线或无权访问时保守跳过，外部书签/剪藏软删除行始终保留作墓碑。
+func (s *LibraryStore) purgeGoneTrashedFiles(ctx context.Context, mountID *int64) (int, error) {
+	if s.db == nil || s.IsLibraryReadOnly || s.IsLibraryDisconnected {
+		return 0, nil
+	}
+	ds := &dbStore{db: s.db}
+	candidates, err := ds.softDeletedFileRows(ctx, mountID)
+	if err != nil || len(candidates) == 0 {
+		return 0, err
+	}
+	var toDeleteDBIDs []int64
+	var toDeleteItemIDs []string
+	for _, row := range candidates {
+		trashDir := filepath.Dir(row.trashPath)
+		dirInfo, dirErr := os.Stat(trashDir)
+		if dirErr != nil || !dirInfo.IsDir() {
+			// 废纸篓目录不可达（如外接盘未挂载或无权限）：保守跳过，绝不误清
+			continue
+		}
+		if _, statErr := os.Lstat(row.trashPath); errors.Is(statErr, os.ErrNotExist) {
+			toDeleteDBIDs = append(toDeleteDBIDs, row.id)
+			toDeleteItemIDs = append(toDeleteItemIDs, dbItemID(row.id))
+		}
+	}
+	if len(toDeleteDBIDs) == 0 {
+		return 0, nil
+	}
+	if err := ds.hardDeleteItemsByIDs(ctx, toDeleteDBIDs); err != nil {
+		return 0, err
+	}
+	s.removeFromDeleteUndoStack(toDeleteItemIDs)
+	return len(toDeleteDBIDs), nil
+}
+
+// purgeExpiredSoftDeletes 清理软删除满 30 天的普通 note/link 行（保留外部书签/剪藏墓碑）。
+func (s *LibraryStore) purgeExpiredSoftDeletes(ctx context.Context) (int, error) {
+	if s.db == nil || s.IsLibraryReadOnly || s.IsLibraryDisconnected {
+		return 0, nil
+	}
+	ds := &dbStore{db: s.db}
+	cutoffMs := s.nowFn().Add(-SoftDeleteRetention).UnixMilli()
+	purgedIDs, err := ds.purgeExpiredSoftDeletedNotesAndLinks(ctx, cutoffMs)
+	if err != nil || len(purgedIDs) == 0 {
+		return 0, err
+	}
+	s.removeFromDeleteUndoStack(purgedIDs)
+	return len(purgedIDs), nil
 }
 
 // scanLibraryFiles 遍历库根下全部资产文件（跳过 .assetry 元数据目录）并只取 stat 信息。

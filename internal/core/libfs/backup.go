@@ -1,7 +1,6 @@
 package libfs
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -261,23 +260,12 @@ func corruptKeepExists(base string) bool {
 // StageFileToTemp 将源文件完整写入临时文件并执行 fsync，不改名到正式位置。
 // 暂存文件以 O_EXCL 创建：同名文件已存在时直接失败，绝不截断覆盖已有文件。
 func StageFileToTemp(src, tmpPath string) error {
-	if err := os.MkdirAll(filepath.Dir(tmpPath), 0o755); err != nil {
-		return err
-	}
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-
-	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("暂存文件已存在，已拒绝覆盖: %s", tmpPath)
-		}
-		return err
-	}
-	return copyIntoStagedFile(in, out, tmpPath)
+	return stageReaderToTemp(in, tmpPath)
 }
 
 // copyIntoStagedFile 把已打开源文件的内容写入已创建的暂存文件并 fsync，失败时清理残留。

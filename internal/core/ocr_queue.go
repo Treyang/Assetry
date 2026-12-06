@@ -18,6 +18,9 @@ const OCRMaxConcurrency = 2
 // OCRMaxAttempts 是自动尝试上限：首次失败后自动重试 1 次，再失败即 failed。
 const OCRMaxAttempts = 2
 
+// ocrClaimScanLimit 是单次领取最多跳过的异常 pending 行数，避免一条内存/路径不一致的脏行卡死整条队列。
+const ocrClaimScanLimit = 64
+
 // OCRJob 是主线程从队列领取的一次识字任务；携带条目 id 与版本用于回传时丢弃过期结果。
 type OCRJob struct {
 	ItemID       string
@@ -42,49 +45,59 @@ func (s *LibraryStore) NextOCRJob() (job OCRJob, ok bool, err error) {
 	defer cancel()
 	claimSQL := `SELECT id FROM items
 WHERE deleted_at IS NULL AND kind = ? AND ocr_status = ? AND rel_path IS NOT NULL AND rel_path <> ''
-ORDER BY created_at ASC, id ASC LIMIT 1`
+ORDER BY created_at ASC, id ASC LIMIT ?`
 	if s.hubMode {
 		claimSQL = `SELECT id FROM items
 WHERE deleted_at IS NULL AND kind = ? AND ocr_status = ? AND rel_path IS NOT NULL AND rel_path <> ''
   AND mount_id IN (SELECT id FROM mounts WHERE state = 'online')
-ORDER BY created_at ASC, id ASC LIMIT 1`
+ORDER BY created_at ASC, id ASC LIMIT ?`
 	}
 	rows, err := s.db.Query(ctx, claimSQL,
-		string(model.AssetKindImage), string(model.OCRStatusPending))
+		string(model.AssetKindImage), string(model.OCRStatusPending), ocrClaimScanLimit)
 	if err != nil {
 		return OCRJob{}, false, fmt.Errorf("查询待识别图片失败: %w", err)
 	}
-	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+	if len(rows.Values) == 0 {
 		return OCRJob{}, false, nil
 	}
-	dbID, castOK := rows.Values[0][0].(int64)
-	if !castOK || dbID <= 0 {
-		return OCRJob{}, false, fmt.Errorf("待识别条目的主键无效: %v", rows.Values[0])
-	}
-	id := dbItemID(dbID)
 
-	idx := slices.IndexFunc(s.baseItems, func(a model.AssetItem) bool { return a.ID == id })
-	if idx < 0 {
-		return OCRJob{}, false, fmt.Errorf("待识别条目 %s 不在当前内存列表中（数据库与内存不一致）", id)
-	}
-	// 先算路径再改状态：缺路径时报错不能留下 processing 残局
-	absolutePath := s.ocrItemAbsolutePath(s.baseItems[idx])
-	if absolutePath == "" {
-		return OCRJob{}, false, fmt.Errorf("条目 %s 缺少可识别的文件路径", id)
+	for _, raw := range rows.Values {
+		if len(raw) == 0 {
+			continue
+		}
+		dbID, castOK := raw[0].(int64)
+		if !castOK || dbID <= 0 {
+			continue
+		}
+		id := dbItemID(dbID)
+
+		idx := slices.IndexFunc(s.baseItems, func(a model.AssetItem) bool { return a.ID == id })
+		if idx < 0 {
+			// 数据库与内存不一致的异常 pending 行直接跳过，不阻断后续正常图片识别
+			continue
+		}
+		// 先算路径再改状态：缺路径时跳过该行，不留下 processing 残局也不卡死整条队列
+		absolutePath := s.ocrItemAbsolutePath(s.baseItems[idx])
+		if absolutePath == "" {
+			continue
+		}
+
+		// 状态与尝试次数统一走 SetItemOCR 落库（含 OCR 正文与 FTS 行同步）
+		attempts := s.baseItems[idx].OCR.Attempts + 1
+		if err := s.SetItemOCR(id, model.OCRStatus{Kind: model.OCRStatusProcessing, Attempts: attempts}); err != nil {
+			return OCRJob{}, false, fmt.Errorf("标记条目 %s 为识别中失败: %w", id, err)
+		}
+
+		claimed := s.baseItems[idx]
+		return OCRJob{
+			ItemID:       claimed.ID,
+			Revision:     claimed.UpdatedAt.UnixMilli(),
+			AbsolutePath: absolutePath,
+		}, true, nil
 	}
 
-	// 状态与尝试次数统一走 SetItemOCR 落库（含 OCR 正文与 FTS 行同步）
-	attempts := s.baseItems[idx].OCR.Attempts + 1
-	if err := s.SetItemOCR(id, model.OCRStatus{Kind: model.OCRStatusProcessing, Attempts: attempts}); err != nil {
-		return OCRJob{}, false, fmt.Errorf("标记条目 %s 为识别中失败: %w", id, err)
-	}
-
-	claimed := s.baseItems[idx]
-	return OCRJob{
-		ItemID:       claimed.ID,
-		Revision:     claimed.UpdatedAt.UnixMilli(),
-		AbsolutePath: absolutePath,
-	}, true, nil
+	// 扫描窗口内全是异常 pending 行：安全停止本轮领取而不报错阻塞调用方
+	return OCRJob{}, false, nil
 }
 
 // CompleteOCR 把 worker 回传的结果写库（ready/no_text/failed），并处理自动重试 1 次。

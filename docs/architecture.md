@@ -1,6 +1,6 @@
 # assetry · 技术架构
 
-**更新**：2026-12-05　**关联**：v0.1/v0.2 主体代码、006–012 与 **013（异步后台可取消收容 + `internal/core` 9 子包分层 + SQLite V3 稳定资产身份 `uid`）** 均已落地；数据模型、库布局与接口契约以本文为准
+**更新**：2026-12-06　**关联**：v0.1/v0.2 主体代码、006–013 与 **014（去主库可见数据目录 `~/assetry/`、多文件夹挂载、SQLite V4、防臃肿检索、文件夹工作台与独立收藏夹）** 均已落地；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
@@ -11,7 +11,7 @@ flowchart TD
     Notch["NotchUI · mygo Panel 顶部药丸与刘海操作盘"] --> Core["StorageCore (internal/core) · 库路径 / 索引 / 收容 / 搜索 / OCR 队列 / 对账 / 备份"]
     MainUI["MainWindowUI · mygo/ui 三栏主窗口 + Quick Look"] --> Core
     Core["StorageCore (internal/core) · 协调与持久接线"] --> CoreSub["internal/core/{appconfig,ocrhelper,model,libfs,ai,identity,schema,ingest}"]
-    Core --> Disk["用户选定库文件夹 · files/ + .assetry/（assetry.sqlite、library-id、thumbs/、backups/、tmp/）"]
+    Core --> Disk["可见数据目录 ~/assetry/（.assetry/hub.sqlite、收件箱/、收藏夹/media/）+ 多用户挂载目录（零 .assetry 污染）"]
     Core -.->|"JSON 子进程协议"| Helper["ocr-helper (Swift) · Apple Vision OCR + QLThumbnailGenerator"]
     Core --> Adapters["mygo 适配层 · sqlite / 废纸篓 / prefs / win.Update"]
     Adapters --> Mygo["github.com/egoist/mygo"]
@@ -24,10 +24,10 @@ flowchart TD
 | 模块 | 职责（一句话） | 入口文件/目录 | 备注（坑/边界） |
 |---|---|---|---|
 | `NotchUI` | 管顶部刘海定位、无刘海药丸、悬停展开/收起与拖放接入 | `internal/ui/notch.go` | `mygo` `Panel` + `Frameless` + `Transparent`；非刘海屏收起宿主窗缩至 `84×18 pt`（`PillWidth+24`）防压状态栏图标；暖炭黑 `#292923` 外壳 + `ui.Path` Metal 绘制顶部耳翼 |
-| `MainWindowUI` | 三栏主窗、素材库瀑布流、收藏夹帖子流、侧栏底部账户卡片与上弹菜单、`Space` Quick Look 与检查器编辑 | `internal/ui/mainwindow.go`、`feedview.go`、`sidebar_account.go`、`appearance.go` | 支持 4 套预设主题（含墨玉暗夜）、主色/背景色自定义、系统字体与三档统一字号缩放 `fs()`；`TitleBarHiddenInset` 保留原生交通灯；顶部刘海保持深炭色与固定字号完全隔离 |
-| `SettingsWindowUI` | 独立原生左右分栏设置窗口（通用 / 外观 / 快捷栏 / 模型设置）与界面偏好持久化 | `internal/ui/settingswindow.go`、`settings_*.go`、`preferences.go` | `mygo.NewWindow`（`880×620`，关窗仅隐藏，应用菜单 `⌘,` 全局呼出不双触发）；界面偏好经 `core.WriteConfigFileAtomic` 写 `preferences.json`（`0600`），去抖仅在后台写主线程快照不回写正在编辑字段 |
-| `StorageCore` | 库打开/校验、OCR/缩略图/AI 摘要队列调度、对账、异步收容提交与只读兼容读取 | `internal/core/` + 9 个领域子包 | 唯一写库入口；子包单向依赖受 `verify.sh` R1–R5 守卫强制约束，`CGO_ENABLED=0` |
-| `StorageCore/identity` & `schema` | Crockford Base32 ULID、`assetry://` URI、SQLite V1–V3 迁移、pre-migration 副本、FTS5 分词与只读列探测 | `internal/core/identity/`、`internal/core/schema/` | V1/V2 历史 DDL 与字面量版本号冻结（SHA-256 锁定）；V3 单事务原子回填历史 `uid` 并用触发器与唯一索引保护不变性 |
+| `MainWindowUI` | 三栏主窗、资产/原始资料/全部切换、防臃肿 6 大类与二级筛选、瀑布流/帖子流/文档与日记工作台、侧栏文件夹与账户菜单、`Space` Quick Look 与检查器 | `internal/ui/mainwindow.go`、`mounts_ui.go`、`search_filter_ui.go`、`workbench_ui.go`、`collection_ui.go`、`feedview.go`、`legacy_import_ui.go` | 默认直进主页，支持 4 套预设主题、原生调色盘自定义、系统字体与像素字号调节 `fs()`；`TitleBarHiddenInset` 保留原生交通灯；顶部刘海保持独立深炭外观 |
+| `SettingsWindowUI` | 独立原生左右分栏设置窗口（通用 / 外观 / 快捷栏 / 模型设置）与界面偏好持久化 | `internal/ui/settingswindow.go`、`settings_*.go`、`preferences.go` | `mygo.NewWindow`（`880×620`，关窗仅隐藏，应用菜单 `⌘,` 全局呼出不双触发）；通用页含数据目录迁移/旧库导入/导出入口；偏好写 `preferences.json`（`0600`）绝不回流 core |
+| `StorageCore` | Hub 多挂载打开/迁移、旧库零写入导入、工作台文件原语、OCR/缩略图/AI 摘要队列调度、对账、异步收容提交与只读兼容读取 | `internal/core/` + 9 个领域子包 | 唯一写库入口；子包单向依赖受 `verify.sh` R1–R5 守卫强制约束，`CGO_ENABLED=0` |
+| `StorageCore/identity` & `schema` | Crockford Base32 ULID、`assetry://` URI、SQLite V1–V4 迁移、不可轮转 pre-migration 副本、FTS5 分词与只读列探测 | `internal/core/identity/`、`internal/core/schema/` | V1/V2/V3 历史 DDL 与字面量版本号冻结；V3 回填稳定 `uid`，V4 增量建 `mounts`/`item_relations` 与 `items` 归属 4 列并保留独立 `pre-v4` 备份 |
 | `StorageCore/ingest` | 本地/粘贴/外部图片三段式异步准备、库级取消与进程级卡死写盘上限（`stuckLimit=4`） | `internal/core/ingest/`、`internal/core/ingest_commit.go` | 只碰文件系统与 `model`/`libfs`，禁止依赖 `sqlite` 或 `schema`；取消或被拒时零分配 `uid` |
 | `ViewState` | 刘海状态机、提示文案、双区筛选/设置态路由、选中态、原型演练投影与卡片展示计算 | `internal/ui/viewstate.go`、`internal/ui/cardpresent.go` | 只读 core 结果并叠加界面投影；提示条 3 秒自动关闭与撤回按钮绑定在 UI 判定 |
 | `VisionOCRHelper` | 独立小型 Swift CLI：Apple Vision 识别图片文字、Quick Look 生成缩略图 | `ocr-helper/` | 无网络依赖、零模型下载；JSON 输入/输出；`pdftext` 后补 |
@@ -51,7 +51,7 @@ flowchart TD
 ```
 
 - v0.1 **不写 `item.json`**；`item.json` 为 PRD P1，v0.1 后用 SQLite + 每日备份兜底。标签、备注与 OCR 文本只存 SQLite，不随文件写 sidecar。
-- 应用偏好（窗口设置、主库路径指针等）可放应用配置目录；库数据严禁放 `~/Library/Application Support`。主库路径指针落盘于 `os.UserConfigDir()/assetry/last-library.json`（目录 `0700`、文件 `0600`、同目录原子 rename，仅存 `root_path` 指针，见 `internal/core/library_pointer.go` 与 8.6，2026-12-03 已实现）。
+- 应用偏好（窗口设置、数据目录指针等）可放应用配置目录；库数据严禁放 `~/Library/Application Support`。014 Hub 自定义数据目录指针落盘于 `os.UserConfigDir()/assetry/hub-dir.json`（`internal/core/appconfig/hub_pointer.go`），历史单库指针 `last-library.json`（`internal/core/appconfig/library_pointer.go`）保留用于识别老 V3 资产库以引导只读导入（均目录 `0700`、文件 `0600`、同目录原子 rename，仅存路径指针）。
 - `files/` 平铺存放全部托管文件，不建 `YYYY-MM` 子目录；代码与界面中已无 `files/2026-11/` 原型文案。启动清空 `.assetry/tmp/` 前先确认它是库内真实目录（`Lstat` 不是符号链接，且真实路径在库内），否则拒绝清理。
 - 初始化库结构时 `files/`、`.assetry` 及其子目录（`thumbs/`、`backups/`、`tmp/`）都必须是库内真实目录：任何一级是符号链接、或真实路径落在库外，`PrepareLibraryStructure` 直接报错，库外一个目录都不建；库根本身经符号链接（如 `/var` → `/private/var`）照常允许。托管文件落位前（`placeStagedFile`）再校验一次 `files/`，符号链接指向库外就拒绝落位，否则托管文件会被写到用户库外。先校验再建的两步之间仍存在符号链接被替换的竞态窗口，单人本地使用记为已知边界。
 - **崩溃残留**：可能留下的都是固定前缀的隐藏文件——硬链接探测文件 `.assetry-link-probe-*`（0 字节，入库会跳过 0 字节文件）、写权限探测文件 `.assetry-write-probe-*`、放回暂存文件 `.assetry-restore-*.tmp`。S5 对账要忽略这些前缀，或改成需用户确认的清理；当前不自动扫描删除（按前缀扫描删除会误删用户自己的同名文件）。
@@ -90,7 +90,7 @@ flowchart TD
 
 ### 3.4 SQLite 表结构与索引
 
-`mygo/plugins/sqlite` 提供单连接（FULLMUTEX、操作串行）；打开参数 `BusyTimeout=5s`。迁移用 `PRAGMA user_version`，已落盘的历史迁移脚本严禁修改。打开时执行 `PRAGMA quick_check`。下面是 V1 建表语句（原样保留）；v0.2 起库结构为 V2，在此之上给 `items` 追加 `external_source` / `external_id` / `external_meta` 三列与部分唯一索引 `idx_items_external_ref`，见 7.2。
+`mygo/plugins/sqlite` 提供单连接（FULLMUTEX、操作串行）；打开参数 `BusyTimeout=5s`。迁移用 `PRAGMA user_version`，已落盘的历史迁移脚本严禁修改。打开时执行 `PRAGMA quick_check`。下面是 V1 建表语句（原样保留）；后续增量迁移依次为 V2（外部来源三列与去重索引，见 7.2）、V3（稳定 ULID `uid`，见 8.4）、V4（`mounts`、`item_relations`、`items` 四列与多挂载路径唯一索引，见 8.2 与 `docs/specs/014-multi-mount-direct-home.md`）。
 
 ```sql
 PRAGMA journal_mode = WAL;
@@ -188,7 +188,7 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - 兜底：正常路径两字与单字都走 FTS 短语，不依赖 LIKE；仅当 FTS 异常时，1 字查询退回 LIKE。
 - 范围：文件名、标签、备注、来源 URL、文本正文、OCR 正文；多条关键词沿用「同时满足」语义。OCR `failed` 的诊断文本只供展示，不进入 FTS。
 - 主窗 `FilteredItems` 与刘海 `NotchFilteredItems` 已接 `items_fts`，查询结果回填路径与展示字段；缓存按搜索条件与修订号复用，所有写路径调用 `invalidateSearchCache()`。
-- 普通文本/代码读取前 256 KB；HTML 完整读取并去标签，再按可见正文的前 256 KB 做 UTF-8 边界截断。既有库重开不会自动重写历史 FTS；如需清除旧版本已写入的 failed 诊断，另行执行重索引。
+- 普通文本/代码读取前 256 KB；HTML 完整读取并去标签，再按可见正文的前 256 KB 做 UTF-8 边界截断。打开可写库时会自动执行一次幂等清理（`meta['fts_failed_ocr_cleaned']='1'`），清除早期旧库可能残留进 `items_fts` / `ocr_text` 的 `failed` OCR 诊断文本；同时提供 `LibraryStore.RebuildFTS()` 支持按需全量重索引。
 - 目标：10k 条目常用两字查询 < 50 ms；S3 真实临时库基准 `333662 ns/op`（约 0.33 ms）。
 
 ### 4.3 删除与撤回
@@ -197,7 +197,7 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - `in_place` 条目删除的是用户自己的文件，必须明确提示后执行；`linked`（v0.2+）所在挂载默认 `read_only`，永远不删库外原文件；仅用户显式授权 `managed_trash` 的挂载允许移入系统废纸篓且可撤回（8.2）。
 - 撤回：把文件从 `trash_path` 放回原 `rel_path`（冲突加后缀），恢复同 id、同标签、同备注、同 OCR 文本，并重建 FTS 行。应用内撤回按本次启动内删除记录的后进先出顺序逐条恢复；v0.1 无独立回收站界面。Finder「放回原处」是否可用取决于 `mygo` 的废纸篓调用，S2 实测；不可用时应用内撤回仍须成立。
 - 文件若被 Finder 放回原路径，对账在 `rel_path` 重新出现且 inode 与软删除记录一致时清除 `deleted_at/trash_path`，恢复原条目与 FTS，不新建重复行。
-- `note`/`link` 软删除，30 天后清除；文件条目的废纸篓路径不存在时，对账清除该行及其 FTS 行。
+- 普通 `note`/`link` 软删除满 30 天后物理清除（打开可写库或对账时执行）；普通文件条目的废纸篓路径在对账时若确认废纸篓目录在线且文件已不存在（`os.ErrNotExist`），则物理清除该行、其 FTS 行、关联血缘与孤立标签，并同步剔除内存撤回栈（外接盘/废纸篓目录不可达时保守跳过）。**凡带 `external_source` + `external_id` 的外部书签/剪藏软删除行永久保留作墓碑**，绝不物理清除（保障 7.6 永不重同步契约）。
 
 **S2 实现契约（已落地、单测覆盖）**：
 
@@ -407,7 +407,7 @@ flowchart LR
 
 用户删掉的 X 书签卡（软删除行）视为已处理过：`check` 的「已存在」口径、sync 的去重、补图前的 `external_id` 去重都把软删除行算作已存在，再次同步时计 skipped，既不重建卡片、也不补标签、更不改那一行；唯一索引保持不变。想重新收回来要先撤回删除，否则重复建卡会与唯一索引冲突、导致撤回失败。
 
-注意：4.3 写的「`note`/`link` 软删除 30 天后清除」「废纸篓路径不存在时对账清除该行」目前在代码里没有实现（`hardDeleteItem` 没有调用方），软删除行会一直保留，所以本规则目前总是成立。以后实现自动清除时，被清除的书签卡会在下次同步时重新出现，需要一并决定是否另外保留一份「已删除的外部 ID」记录。
+- 已落地（2026-12-06）：普通 `note`/`link` 软删除满 30 天及废纸篓已空的普通文件软删除行会自动物理清除；而带 `external_source` + `external_id` 的外部书签/剪藏软删除行被明确排除在自动清除之外、永久保留作轻量墓碑（其 FTS 行已删不占检索），无需额外建表即可永久保证删除过的书签卡不会再次同步回来。
 
 ### 7.7 已知边界
 

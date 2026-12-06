@@ -374,21 +374,13 @@ func (d *dbStore) restoreItem(ctx context.Context, item model.AssetItem, relPath
 	return nil
 }
 
-// hardDeleteItem 彻底移除条目行（连同标签关联、OCR 正文与 FTS 行，外键级联处理关联表）。
+// hardDeleteItem 彻底移除单条条目行（连同标签关联、血缘、OCR 正文与 FTS 行）。
 func (d *dbStore) hardDeleteItem(ctx context.Context, id string) error {
 	dbID := parseDBID(id)
 	if dbID <= 0 {
 		return fmt.Errorf("条目尚未落库，无法彻底移除: %s", id)
 	}
-	stmts := []sqlite.Statement{
-		{SQL: `DELETE FROM items WHERE id = ?`, Args: []any{dbID}},
-		{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}},
-		{SQL: `DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM item_tags)`},
-	}
-	if _, err := d.db.Transaction(ctx, stmts); err != nil {
-		return fmt.Errorf("彻底移除条目失败: %w", err)
-	}
-	return nil
+	return d.hardDeleteItemsByIDs(ctx, []int64{dbID})
 }
 
 // itemSelectColumnsFor 根据实际 items 表列结构返回与 assetItemFromRow 0..25 列严格对齐的 SELECT 列清单，
@@ -763,6 +755,208 @@ func (d *dbStore) attachAndReturn(ctx context.Context, rows sqlite.Rows, loc lib
 		return nil, err
 	}
 	return items, nil
+}
+
+// SoftDeleteRetention 是普通 note/link 软删除行的自动清除保留时长（架构 4.3 契约：30 天）。
+// 带 external_source + external_id 的外部书签/剪藏软删除行保留作墓碑，不受此清除影响（架构 7.6）。
+const SoftDeleteRetention = 30 * 24 * time.Hour
+
+// metaKeyFTSFailedOCRCleaned 记录是否已完成历史 failed OCR 诊断的 FTS 一次性清理。
+const metaKeyFTSFailedOCRCleaned = "fts_failed_ocr_cleaned"
+
+// softDeletedFileRow 是对账阶段待核验废纸篓是否已空的软删除文件行。
+type softDeletedFileRow struct {
+	id        int64
+	trashPath string
+}
+
+// cleanLegacyFailedOCRFTSOnce 在打开可写库时执行一次幂等清理：
+// 清除早期版本可能写入 ocr_text / items_fts 的 OCR failed 诊断文本，之后写入 meta 标记不再重复扫描。
+func (d *dbStore) cleanLegacyFailedOCRFTSOnce(ctx context.Context, items []model.AssetItem) (int, error) {
+	rows, err := d.db.Query(ctx, `SELECT value FROM meta WHERE key = ?`, metaKeyFTSFailedOCRCleaned)
+	if err != nil {
+		return 0, fmt.Errorf("读取 FTS 历史清理标记失败: %w", err)
+	}
+	if len(rows.Values) > 0 && len(rows.Values[0]) > 0 {
+		if val, ok := rows.Values[0][0].(string); ok && val == "1" {
+			return 0, nil
+		}
+	}
+
+	var failedItems []model.AssetItem
+	for _, it := range items {
+		if it.OCR.Kind == model.OCRStatusFailed && itemDBID(it) > 0 {
+			failedItems = append(failedItems, it)
+		}
+	}
+
+	stmts := make([]sqlite.Statement, 0, len(failedItems)*2+2)
+	stmts = append(stmts, sqlite.Statement{
+		SQL:  `DELETE FROM ocr_text WHERE item_id IN (SELECT id FROM items WHERE ocr_status = ?)`,
+		Args: []any{string(model.OCRStatusFailed)},
+	})
+	for _, it := range failedItems {
+		dbID := itemDBID(it)
+		existingBody, err := d.queryItemBody(ctx, dbID)
+		if err != nil {
+			return 0, err
+		}
+		cleanItem := it
+		cleanItem.OCR.Text = ""
+		stmts = append(stmts,
+			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}},
+			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{dbID, schema.BuildItemFTSBody(cleanItem, existingBody)}},
+		)
+	}
+	stmts = append(stmts, sqlite.Statement{
+		SQL:  `INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`,
+		Args: []any{metaKeyFTSFailedOCRCleaned},
+	})
+	if _, err := d.db.Transaction(ctx, stmts); err != nil {
+		return 0, fmt.Errorf("清理历史 failed OCR FTS 诊断失败: %w", err)
+	}
+	return len(failedItems), nil
+}
+
+// rebuildAllFTS 在单事务内按全部活跃条目重建 items_fts，同时清除非 ready 条目的多余 ocr_text 行。
+func (d *dbStore) rebuildAllFTS(ctx context.Context, items []model.AssetItem) error {
+	bodyRows, err := d.db.Query(ctx, `SELECT id, IFNULL(body, '') FROM items WHERE deleted_at IS NULL`)
+	if err != nil {
+		return fmt.Errorf("读取条目正文用于重建 FTS 失败: %w", err)
+	}
+	bodies := make(map[int64]string, len(bodyRows.Values))
+	for _, raw := range bodyRows.Values {
+		if len(raw) < 2 {
+			continue
+		}
+		id, ok := raw[0].(int64)
+		if !ok || id <= 0 {
+			continue
+		}
+		body, _ := raw[1].(string)
+		bodies[id] = body
+	}
+
+	stmts := make([]sqlite.Statement, 0, len(items)+3)
+	stmts = append(stmts,
+		sqlite.Statement{SQL: `DELETE FROM ocr_text WHERE item_id IN (SELECT id FROM items WHERE ocr_status <> ?)`, Args: []any{string(model.OCRStatusReady)}},
+		sqlite.Statement{SQL: `DELETE FROM items_fts`},
+	)
+	for _, it := range items {
+		dbID := itemDBID(it)
+		if dbID <= 0 {
+			continue
+		}
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
+			Args: []any{dbID, schema.BuildItemFTSBody(it, bodies[dbID])},
+		})
+	}
+	stmts = append(stmts, sqlite.Statement{
+		SQL:  `INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`,
+		Args: []any{metaKeyFTSFailedOCRCleaned},
+	})
+	if _, err := d.db.Transaction(ctx, stmts); err != nil {
+		return fmt.Errorf("重建全文检索索引失败: %w", err)
+	}
+	return nil
+}
+
+// purgeExpiredSoftDeletedNotesAndLinks 物理清除软删除满 30 天的普通 note/link 行；
+// 带 external_source 与 external_id 的外部书签/剪藏软删除行保留作墓碑，绝不清除。
+func (d *dbStore) purgeExpiredSoftDeletedNotesAndLinks(ctx context.Context, cutoffMs int64) ([]string, error) {
+	rows, err := d.db.Query(ctx, `SELECT id FROM items
+WHERE deleted_at IS NOT NULL
+  AND deleted_at <= ?
+  AND kind IN (?, ?)
+  AND (COALESCE(TRIM(external_source), '') = '' OR COALESCE(TRIM(external_id), '') = '')
+ORDER BY id ASC`,
+		cutoffMs, string(model.AssetKindNote), string(model.AssetKindLink))
+	if err != nil {
+		return nil, fmt.Errorf("查询过期软删除文本/链接失败: %w", err)
+	}
+	var dbIDs []int64
+	var itemIDs []string
+	for _, raw := range rows.Values {
+		if len(raw) == 0 {
+			continue
+		}
+		id, ok := raw[0].(int64)
+		if !ok || id <= 0 {
+			continue
+		}
+		dbIDs = append(dbIDs, id)
+		itemIDs = append(itemIDs, dbItemID(id))
+	}
+	if len(dbIDs) == 0 {
+		return nil, nil
+	}
+	if err := d.hardDeleteItemsByIDs(ctx, dbIDs); err != nil {
+		return nil, err
+	}
+	return itemIDs, nil
+}
+
+// softDeletedFileRows 查出带废纸篓路径的普通文件软删除行（跳过外部书签/剪藏墓碑行）。
+// mountID 非 nil 时仅限定该挂载（Hub 模式按在线挂载分别核验）。
+func (d *dbStore) softDeletedFileRows(ctx context.Context, mountID *int64) ([]softDeletedFileRow, error) {
+	query := `SELECT id, trash_path FROM items
+WHERE deleted_at IS NOT NULL
+  AND kind NOT IN (?, ?)
+  AND trash_path IS NOT NULL AND TRIM(trash_path) <> ''
+  AND (COALESCE(TRIM(external_source), '') = '' OR COALESCE(TRIM(external_id), '') = '')`
+	args := []any{string(model.AssetKindNote), string(model.AssetKindLink)}
+	if mountID != nil {
+		query += ` AND mount_id = ?`
+		args = append(args, *mountID)
+	}
+	query += ` ORDER BY id ASC`
+
+	rows, err := d.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("查询待核验废纸篓的软删除条目失败: %w", err)
+	}
+	out := make([]softDeletedFileRow, 0, len(rows.Values))
+	for _, raw := range rows.Values {
+		if len(raw) < 2 {
+			continue
+		}
+		id, ok := raw[0].(int64)
+		trashPath, pathOK := raw[1].(string)
+		if !ok || id <= 0 || !pathOK || strings.TrimSpace(trashPath) == "" {
+			continue
+		}
+		out = append(out, softDeletedFileRow{id: id, trashPath: trashPath})
+	}
+	return out, nil
+}
+
+// hardDeleteItemsByIDs 在单个事务内批量物理清除指定条目、其 FTS 行、关联血缘及孤立标签。
+func (d *dbStore) hardDeleteItemsByIDs(ctx context.Context, dbIDs []int64) error {
+	if len(dbIDs) == 0 {
+		return nil
+	}
+	stmts := make([]sqlite.Statement, 0, len(dbIDs)*3+1)
+	for _, id := range dbIDs {
+		if id <= 0 {
+			continue
+		}
+		stmts = append(stmts,
+			sqlite.Statement{SQL: `DELETE FROM item_relations WHERE from_uid IN (SELECT uid FROM items WHERE id = ?) OR to_uid IN (SELECT uid FROM items WHERE id = ?)`, Args: []any{id, id}},
+			sqlite.Statement{SQL: `DELETE FROM items WHERE id = ?`, Args: []any{id}},
+			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
+		)
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+	stmts = append(stmts, sqlite.Statement{
+		SQL: `DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM item_tags)`,
+	})
+	if _, err := d.db.Transaction(ctx, stmts); err != nil {
+		return fmt.Errorf("批量物理清除软删除条目失败: %w", err)
+	}
+	return nil
 }
 
 // itemDBIDs 取出条目的数字主键（用于把标签/OCR 读取限定在结果集内）。

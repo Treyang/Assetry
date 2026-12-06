@@ -101,6 +101,7 @@ func (s *LibraryStore) OpenHub(customDataDir string) error {
 	if err := s.reloadItemsFromDB(); err != nil {
 		return err
 	}
+	s.maintainOnWritableOpen()
 	s.ShowOnboardingWindow = false
 	return nil
 }

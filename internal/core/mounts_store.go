@@ -1048,6 +1048,10 @@ func (s *LibraryStore) ApplyMountScanSnapshot(snap MountScanSnapshot) (Reconcile
 			return result, err
 		}
 	}
+	// 对账收尾：检查本在线挂载下普通软删除文件是否已从废纸篓清空（外部书签/剪藏保留作墓碑）
+	if purged, err := s.purgeGoneTrashedFiles(ctx, &m.ID); err == nil {
+		result.Purged += purged
+	}
 	return result, nil
 }
 

@@ -394,6 +394,78 @@ func (s *LibraryStore) pushUndoEntry(snapshots ...*deletedSnapshot) {
 	s.deleteUndoStack = append(s.deleteUndoStack, deleteUndoEntry{items: snapshots})
 }
 
+// removeFromDeleteUndoStack 将已被物理清除的软删除条目从内存撤回栈中剔除，防止撤回撞空。
+func (s *LibraryStore) removeFromDeleteUndoStack(purgedIDs []string) {
+	if len(purgedIDs) == 0 || len(s.deleteUndoStack) == 0 {
+		return
+	}
+	purged := make(map[string]struct{}, len(purgedIDs))
+	for _, id := range purgedIDs {
+		purged[id] = struct{}{}
+	}
+	keptEntries := make([]deleteUndoEntry, 0, len(s.deleteUndoStack))
+	for _, entry := range s.deleteUndoStack {
+		keptItems := make([]*deletedSnapshot, 0, len(entry.items))
+		for _, snap := range entry.items {
+			if snap == nil {
+				continue
+			}
+			if _, gone := purged[snap.item.ID]; gone {
+				continue
+			}
+			keptItems = append(keptItems, snap)
+		}
+		if len(keptItems) > 0 {
+			keptEntries = append(keptEntries, deleteUndoEntry{items: keptItems})
+		}
+	}
+	s.deleteUndoStack = keptEntries
+	if len(s.deleteUndoStack) == 0 {
+		s.notifyMain(model.NoticeClearUndoBinding, "")
+	}
+}
+
+// RebuildFTS 按当前全部活跃条目重新构建全文检索索引，并清除非 ready 条目的多余 ocr_text 记录。
+// 仅在可写且在线的库上执行；只读保护或失联状态下直接拒绝。
+func (s *LibraryStore) RebuildFTS() error {
+	if s.IsLibraryDisconnected {
+		return fmt.Errorf("库路径已失联，无法重建检索索引")
+	}
+	if s.db == nil {
+		return fmt.Errorf("数据库连接未建立，无法重建检索索引")
+	}
+	if s.IsLibraryReadOnly {
+		return fmt.Errorf("当前库处于只读保护模式，重建检索索引已被拦截")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ds := &dbStore{db: s.db}
+	if err := ds.rebuildAllFTS(ctx, s.baseItems); err != nil {
+		return err
+	}
+	s.invalidateSearchCache()
+	return nil
+}
+
+// maintainOnWritableOpen 在可写库加载完活跃条目后执行幂等、轻量的后台自洁：
+// 1) 一次性清除历史旧库可能残留进 FTS 的 failed OCR 诊断文本；
+// 2) 物理清除软删除满 30 天的普通 note/link 行（外部书签/剪藏行保留作墓碑）。
+func (s *LibraryStore) maintainOnWritableOpen() {
+	if s.db == nil || s.IsLibraryReadOnly || s.IsLibraryDisconnected {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ds := &dbStore{db: s.db}
+	if cleaned, err := ds.cleanLegacyFailedOCRFTSOnce(ctx, s.baseItems); err == nil && cleaned > 0 {
+		s.invalidateSearchCache()
+	}
+	cutoffMs := s.nowFn().Add(-SoftDeleteRetention).UnixMilli()
+	if purgedIDs, err := ds.purgeExpiredSoftDeletedNotesAndLinks(ctx, cutoffMs); err == nil && len(purgedIDs) > 0 {
+		s.removeFromDeleteUndoStack(purgedIDs)
+	}
+}
+
 // Items 返回全部未删除条目的事实数据副本；界面展示投影由调用方负责。
 func (s *LibraryStore) Items() []model.AssetItem {
 	out := make([]model.AssetItem, len(s.baseItems))
@@ -811,6 +883,7 @@ func (s *LibraryStore) mountLocation(loc libfs.LibraryLocation) bool {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("读取库内条目失败：%v", err))
 	} else {
 		s.baseItems = items
+		s.maintainOnWritableOpen()
 	}
 	s.rememberCurrentLibrary()
 	s.notifyMain(model.NoticeInfoIfEmpty, fmt.Sprintf("已挂载资产库：%s", loc.DisplayName()))
@@ -1024,6 +1097,7 @@ func (s *LibraryStore) RestoreFromLatestBackup() bool {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("恢复后读取条目失败：%v", err))
 	} else {
 		s.baseItems = items
+		s.maintainOnWritableOpen()
 	}
 	s.ShowOnboardingWindow = false
 	s.rememberCurrentLibrary()
@@ -1060,6 +1134,7 @@ func (s *LibraryStore) reopenHubAfterRecovery(loc libfs.LibraryLocation) bool {
 	if err := s.reloadItemsFromDB(); err != nil {
 		return fail(fmt.Errorf("恢复后读取条目失败：%w", err))
 	}
+	s.maintainOnWritableOpen()
 	s.ShowOnboardingWindow = false
 	s.notifyMain(model.NoticeInfo, "已从最近每日备份恢复数据目录索引")
 	return true
