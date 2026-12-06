@@ -1,17 +1,22 @@
 # assetry · 技术架构
 
-**更新**：2026-12-06　**关联**：v0.1/v0.2 主体代码、006–013 与 **014（去主库可见数据目录 `~/assetry/`、多文件夹挂载、SQLite V4、防臃肿检索、文件夹工作台与独立收藏夹）** 均已落地；数据模型、库布局与接口契约以本文为准
+**更新**：2026-12-07　**关联**：v0.1/v0.2 主体代码、006–014 与 **015（日常体验与界面减法、Go 能力门面 `internal/facade`、S2 双窗 Vue 3 实验主窗 `frontend/`、单档轻 Web 插件 `internal/plugin` 及纯 Go 本地 MCP `internal/mcp`）** 均已落地；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
-> 依赖只能沿箭头方向流动，UI 层不得绕过 `StorageCore` 直接读写磁盘或 SQLite；库数据不得写入系统应用数据目录。
+> 依赖只能沿箭头方向流动，UI 层、插件层与 MCP 层均经 `StorageCore` 或 `Facade` 访问本地库，不得绕过主线程写库约束；库数据不得写入系统应用数据目录。
 
 ```mermaid
 flowchart TD
-    Notch["NotchUI · mygo Panel 顶部药丸与刘海操作盘"] --> Core["StorageCore (internal/core) · 库路径 / 索引 / 收容 / 搜索 / OCR 队列 / 对账 / 备份"]
-    MainUI["MainWindowUI · mygo/ui 三栏主窗口 + Quick Look"] --> Core
-    Core["StorageCore (internal/core) · 协调与持久接线"] --> CoreSub["internal/core/{appconfig,ocrhelper,model,libfs,ai,identity,schema,ingest}"]
-    Core --> Disk["可见数据目录 ~/assetry/（.assetry/hub.sqlite、收件箱/、收藏夹/media/）+ 多用户挂载目录（零 .assetry 污染）"]
+    Notch["NotchUI · mygo Panel 顶部药丸与刘海操作盘（Metal 原生）"] --> Core["StorageCore (internal/core) · 库路径 / 索引 / 收容 / 搜索 / OCR 队列 / 对账 / 备份"]
+    MainUI["MainWindowUI · mygo/ui 原生三栏主窗口（默认入口）"] --> Core
+    VueUI["VueShell (frontend/) · S2 双窗实验主窗（Vue 3 + TS · assetry-app://）"] -->|"mygo.BindAs IPC + assetry-media://"| Facade["Facade (internal/facade) · 22 个主线程串行能力接口"]
+    PluginHost["PluginHost (internal/plugin) · Untrusted 沙箱 WebView（assetry-plugin://）"] -->|"/_sdk/* 挂载隔离读写"| Facade
+    MCP["LocalMCP (internal/mcp + cmd/assetry --mcp) · L0/L1/L2 工具与审批箱"] -->|"Unix IPC mcp-ipc.sock / 独占无头"| Facade
+    MCP -.->|"仅聚合 L0 只读工具"| PluginHost
+    Facade -->|"mygo.RunOnMain 串行写库"| Core
+    Core --> CoreSub["internal/core/{appconfig,ocrhelper,model,libfs,ai,identity,schema,ingest}"]
+    Core --> Disk["可见数据目录 ~/assetry/（.assetry/hub.sqlite、收件箱/、收藏夹/media/、workspaces/）+ 多用户挂载目录（零 .assetry 污染）"]
     Core -.->|"JSON 子进程协议"| Helper["ocr-helper (Swift) · Apple Vision OCR + QLThumbnailGenerator"]
     Core --> Adapters["mygo 适配层 · sqlite / 废纸篓 / prefs / win.Update"]
     Adapters --> Mygo["github.com/egoist/mygo"]
@@ -34,6 +39,10 @@ flowchart TD
 | `mygo 适配层` | 用小型接口包住 SQLite、系统废纸篓与应用偏好 | `internal/core/` | 单测不碰真库；`mygo` 0.x 升级只改这一层；库数据禁止放应用数据目录 |
 | `LocalBridge` | 只监听 `127.0.0.1` 的本地 HTTP 服务：扩展配对、令牌鉴权、限流、请求校验、桌面端代下载图片 | `internal/core/bridge/` | 不碰 SQLite 与 `LibraryStore`，写库经 UI 层实现的 `Backend` 接口投递主线程；详见第七节 |
 | `BrowserExtension` | Chrome / Edge 共用的 MV3 扩展：右键与快捷键收集、X 书签被动拦截与同步 | `browser-extension/` | 纯原生 JS、零构建，只申请最小权限；详见第六节 |
+| `Facade` | 能力门面层：面向 Vue 3 主窗、轻 Web 插件与本地 MCP 提供 22 个主线程串行 JSON 接口及 `assetry-media://` 只读流式媒体服务 | `internal/facade/` | 独立于 `internal/core` 与 `internal/ui`；所有库读写经 `RunOnMain` 收敛主线程；`mtimeNs` 用十进制字符串防 JS 53 位精度截断；详见第九节 |
+| `VueShell` | S2 双窗并行实验主窗：基于 Vue 3 + Vite + TS 的清爽三区界面，与原生 Metal 刘海同进程共存 | `frontend/`、`internal/ui/vue_window.go` | 默认关闭（`--vue-shell` 或设置开关开启）；原生主窗保持默认入口；静态产物经 `go:embed` 随单二进制打包；拖入走 `vueWin.OnFileDrop` |
+| `PluginHost` | 单档轻 Web 插件宿主：加载内置及用户 `manifest.json + index.html`，通过 `Untrusted: true` 沙箱与 `assetry-plugin://<id>/_sdk/*` 严格按绑定文件夹授权 | `internal/plugin/`、`internal/ui/plugin_mcp_wiring.go` | 内置 `image-gen-gallery`；1 对多绑定落本机 `plugins-bindings.json`，零污染挂载目录；写入强制限定绑定文件夹，严禁跨挂载或组卡外扩 |
+| `LocalMCP` | 纯 Go 零新依赖本地 MCP 服务端（JSON-RPC 2.0）：提供 12 个 L0/L1/L2 工具、L0 插件工具代理、跨进程双锁 L2 审批箱与 Unix 域套接字 IPC 共享单写者 | `internal/mcp/`、`cmd/assetry/mcp_cli.go` | `assetry --mcp` 优先代理连入运行中 GUI 的 `mcp-ipc.sock`；离线无头模式先获取规范化路径 Hub 独占写锁；审批箱 `mcp-approvals.json` 落本机配置目录 |
 
 ## 三、库布局与数据契约
 
@@ -468,3 +477,32 @@ flowchart LR
 - **014 新口径（2026-12-06 拍板）**：取消独立启动选库前置引导窗，打开软件即自动打开可见数据目录 `~/assetry/`（或用户迁移后的数据目录）并直接进入三栏主窗口默认「资产」视图；若检测到旧版 `last-library.json` 指向老 V3 资产库，在主窗顶部展示非阻塞导入横幅（只读预演后可导入为挂载）。数据库损坏三选一恢复卡迁入主窗内完成。
 - 关闭窗口 / 隐藏到 Dock 但进程未退出时，重新激活保持原界面（空间、文件夹、筛选、搜索词、选中项），不询问。
 - 历史阶段（007，`last-library.json` 指针恢复）保留用于识别老 V3 资产库以便引导导入。
+
+## 九、015 能力门面、S2 Vue 3 双窗、轻 Web 插件与本地 MCP（已落地，2026-12-07）
+
+> 对应规格：`docs/specs/015-tree-plugin-gateway-vue-shell.md`。`internal/facade`、`internal/plugin`、`internal/mcp` 均作为 `internal/core` 同级包放置，保持 R1–R5 单向依赖与 `CGO_ENABLED=0` 零违例。
+
+### 9.1 Go 能力门面（`internal/facade/`）
+
+- **主线程串行不变量**：`Service` 通过注入的 `RunOnMain` 调度所有对 `*core.LibraryStore` 的读写访问，调用方（WebView IPC、插件 SDK、MCP 协程）均不直接触碰 SQLite 或 UI 控件。
+- **跨语言安全契约**：条目主键统一为字符串 ID；文件基线修改时间 `mtimeNs` 采用十进制字符串传输以规避 JS 53 位浮点截断；删除需二次确认时做精确集合比对（`pendingExactMatches`），防止单次提交 `Confirmed: true` 绕过确认门控；`OpenHandler` 对 HTTP/HTTPS 链接定向至 `mygo.Shell.OpenExternal`。
+- **只读媒体协议**：包级函数 `NewMediaHandler(svc)` 提供 `assetry-media://item/<uid>` 与 `assetry-media://thumb/<uid>`，采用 `http.ServeContent` 流式响应并对 HTML/SVG/JS 强制非可执行 MIME + `X-Content-Type-Options: nosniff`。
+
+### 9.2 S2 双窗并行 Vue 3 实验主窗（`frontend/` + `internal/ui/vue_window.go`）
+
+- 默认启动保持原生 `mygo/ui` 主窗口；通过命令行 `--vue-shell` 或设置页开关启用实验性 Vue 3 主窗，与原生 Metal 顶部刘海同进程共存，打开 Vue 3 主窗时自动隐藏原生主窗。
+- 前端依赖最小化收敛在 `frontend/`（`vue` + `vite` / `@vitejs/plugin-vue` / `typescript` / `vue-tsc`，`pnpm` 锁文件管理），经 `frontend/embed.go` 嵌入主二进制并通过 `assetry-app://app/` 提供静态资源；文件拖入唯一入口为 Go 侧 `vueWin.OnFileDrop` 接入异步三段式收容管线。
+- 业务变更通知通过 `assetry:changed` 事件主动推送至 Vue 窗，覆盖删除、对账、异步收容、通知与 MCP 审批执行。
+
+### 9.3 单档轻 Web 插件宿主（`internal/plugin/`）
+
+- 支持单档结构 `manifest.json + index.html`（内置 `builtin/image-gen-gallery/` 与用户目录 `~/assetry/plugins/`），文件夹与插件 1 对多绑定落盘于 `os.UserConfigDir()/assetry/plugins-bindings.json`（`0600`），挂载文件夹零污染。
+- 插件页面强制运行于 `mygo.PageOptions{Untrusted: true}` 沙箱 WebView（零 `window.mygo` 暴露），配合严格 CSP（禁 `frame-src`/`object-src`/`base-uri`/`form-action`/`frame-ancestors`）仅允许访问同源 `assetry-plugin://<id>/_sdk/*`。
+- `/_sdk/tag` 与 `/_sdk/tier` 走 `Facade.AddTagScopedToMount` / `SetTierScopedToMount` 单条挂载隔离写接口，严禁跨绑定挂载或借组卡外扩修改其他文件夹条目；插件声明工具经 `ListDeclaredTools` / `CallDeclaredTool` 暴露给 MCP 时强制仅放行 `L0` 只读工具。
+
+### 9.4 纯 Go 本地 MCP 与 L2 人工审批箱（`internal/mcp/` + `cmd/assetry/mcp_cli.go`）
+
+- **协议与工具分层**：纯 Go 标准库实现换行分隔 JSON-RPC 2.0（MCP `2024-11-05`），暴露 5 个 L0 只读工具、4 个 L1 安全增量写工具、3 个 L2 审批工具及插件聚合的 L0 工具；stdio 输出流严格纯净，不混入任何调试日志。
+- **单写者与共享运行态**：桌面端在 `onLibraryBound()` 持有规范化路径 Hub 独占写锁（`hub-writer.lock`）后启动 `os.UserConfigDir()/assetry/mcp-ipc.sock`（`0600`）；未拿到写锁时失败关闭不监听 IPC。`assetry --mcp` 优先代理接入该 Unix 域套接字与桌面端共享唯一 `LibraryStore`、内存列表与删除撤回栈；桌面端未运行时再获取同一 Hub 独占写锁以单线程无头模式启动。
+- **跨进程双锁审批箱**：`ApprovalInbox` 持久化于 `os.UserConfigDir()/assetry/mcp-approvals.json`（`0600`），采用两级进程文件锁（`execLock` 串行化跨进程 `Approve`/`Revert` 全事务，`fileLock` 保护微秒级 `reloadLocked`/`persistLocked` 合并，不阻塞 `Enqueue`/`List`/`Get`/`Reject`）。桌面设置页审批回调在后台协程执行后经 `mygo.RunOnMain` 刷新界面，杜绝主线程重入死锁。
+- **诚实撤回边界**：L2 删除审批单精确绑定 `deletedMemberIds` 校验删除撤回栈顶（栈顶变化或跨重启时拒绝撤回并诚实置 `CanRevert=false`）；多成员删除或移动撤回发生部分失败时保留剩余未恢复项与 `CanRevert=true` 供修复后重试，绝不伪装整批撤回完成。

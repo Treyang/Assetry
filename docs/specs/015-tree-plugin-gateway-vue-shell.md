@@ -1,7 +1,7 @@
 # 015 · 日常体验解锁、014 界面减法、极简能力门面与双窗平滑迁 Vue 3
 
-- 创建：2026-12-06 ｜ 最近更新：2026-12-07（结合本机真实数据与双模型生产实践审计完成终极瘦身：选定「减法 + S2 双窗渐进迁 Vue 3」）
-- 状态：已批准（已同步修订 `docs/vision-and-architecture.md` 止损线，已在分支 `feat/015-m1-daily-ux` 就绪，待启动 M1 代码实施）
+- 创建：2026-12-06 ｜ 最近更新：2026-12-07（M1–M4 已在分支 `feat/015-m1-daily-ux` 全量实现并通过跨家族只读复审、隔离实机 GUI/Vue/MCP 验收与 11 步 `verify.sh`）
+- 状态：已在 `feat/015-m1-daily-ux` 完成 M1–M4 实现与验证，待秋老师确认合入 `main`
 
 ---
 
@@ -99,11 +99,11 @@ flowchart TD
 ## 什么算做完（按阶段里程碑验收）
 
 - [x] **文档与止损线对齐（开工前）**：修订 `docs/vision-and-architecture.md` 旧止损线，使之与本 Spec 的 M1→M4 顺序一致（2026-12-07 已完成）。
-- [ ] **M1 验收（日常体验解锁 + 014 减法）**：首页默认全部、全库搜索、双击/回车默认 App 打开、多选批量操作（含撤回）、`⌘F`/方向键/`⌘⌫` 键盘流、复制路径/Markdown 链接、`workspaces/` 例外与构建垃圾排除全部真机验证通过并附截图；`./scripts/verify.sh` 全绿。
-- [ ] **M2 验收（极简门面 + S2 双窗迁 Vue 3）**：能力门面（含主线程写库竞态单测）全绿；Vue 实验主窗与原生 Metal 刘海同进程稳定共存，清爽三区布局、真实 `OnFileDrop` 拖入及 M1 全部日常能力对齐原生主窗且旧单测未塌后再切默认。
-- [ ] **M3 验收（按需，14 天实测触发）**：单档轻 Web 插件宿主跑通首个真实枝桠（生图画廊），验证「绑定/新建文件夹 → 插件渲染 → 资产入 Core → 卸载零丢文件」。
-- [ ] **M4 验收（软件成型后）**：本地 MCP（L0/L1/L2）接入真实 Agent 跑通外置图书馆读写与审批撤回。
-- [ ] **收尾同步**：每个里程碑完成后更新 `docs/progress.md`、`docs/architecture.md` 并执行 AOCI 增量维护。
+- [x] **M1 验收（日常体验解锁 + 014 减法）**：首页默认「全部（按最近排序）」+ 顶栏「仅看精选」开关、默认全库搜索与胶囊范围筛选、双击/回车默认 App 打开与右键「打开方式…」、`⌘`/`⇧` 多选批量打标/标精选/移动/移入废纸篓（含同目录隔离回滚与 `⌘Z` 撤回）、完整键盘流（`⌘F`/方向键/回车/`⌘⌫`/`Space`/`I`）、一键复制路径与 Markdown 链接、权限收口为可写/只读两档、内容自动推断视图与 PNG/同名 `.md` Prompt 解析、`workspaces/` 白名单与构建垃圾排除、小型文本库按需递归监听均已落地；经 Kimi-K3.1-Pro 两轮复审闭环阻塞项并通过隔离 `HOME` 实机 GUI 截图核验。
+- [x] **M2 验收（极简门面 + S2 双窗迁 Vue 3）**：`internal/facade`（22 个 JSON IPC 方法 + 主线程 `RunOnMain` 串行写库 + `assetry-media://` 流式只读句柄，20 协程 `-race` 通过）；`frontend/`（Vue 3 + TypeScript + Vite 最小 5 依赖 + `go:embed`，gzip 58.4 kB）经 `--vue-shell` 与设置开关启用 S2 双窗并行，与原生 Metal 顶部刘海（84×18pt）同进程共存并保持原生主窗为默认入口；经 Kimi-K3.1-Pro 复审闭环阻塞项并通过隔离实机复拍核验顶栏红黄绿交通灯留白。
+- [x] **M3 验收（单档轻 Web 插件宿主）**：`internal/plugin` 落地单档 `manifest.json + index.html` 宿主、`Untrusted: true` 沙箱 WebView、严格同源 `assetry-plugin://<id>/_sdk/*` 挂载边界与 CSP 加固、1 对多文件夹绑定（落本机配置目录 `plugins-bindings.json`，零污染挂载文件夹）以及内置 `image-gen-gallery` 生图画廊插件与 L0 `list_prompts` 工具声明。
+- [x] **M4 验收（本地 MCP 与 L0/L1/L2 审批箱）**：`internal/mcp`（零新增 Go 依赖）落地 12 个 L0/L1/L2 工具与 L0 插件工具代理、跨进程双锁审批箱（`mcp-approvals.json` 文件锁 + 独立 `Approve`/`Revert` 执行锁，支持精确栈顶删除撤回与部分失败重试）；桌面端与 `assetry --mcp` 通过 `mcp-ipc.sock` Unix 域套接字共享唯一 `LibraryStore` 并以规范化路径 Hub 独占写锁防止双写；经 Kimi-K3.1-Pro 三轮复审达成 0 Blocking，实机 live IPC 与无头 stdio 均验证通过。
+- [x] **收尾同步**：已同步更新 `docs/progress.md`、`docs/architecture.md` 并执行 AOCI 增量维护。
 
 ---
 
