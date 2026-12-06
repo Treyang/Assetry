@@ -597,6 +597,7 @@ func (a *AppController) finishIngestBatchOnMain(
 		a.view.ApplyNotice(model.Notice{Channel: model.NoticeChannelMain, Kind: kind, Text: msg})
 	}
 	a.syncNotchWindowBounds()
+	a.notifyVueStateChanged("ingest")
 	a.invalidateAll()
 }
 

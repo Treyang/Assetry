@@ -129,7 +129,7 @@ export interface TextFileDTO {
   itemId: string
   content: string
   size: number
-  mtimeNs: number
+  mtimeNs: string
   sha256: string
 }
 
@@ -137,7 +137,7 @@ export interface SaveTextFileReq {
   itemId: string
   content: string
   baseSize: number
-  baseMtimeNs: number
+  baseMtimeNs: string
   baseSha256: string
 }
 

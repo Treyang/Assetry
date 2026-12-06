@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -559,15 +560,28 @@ func (s *Service) ReadTextFile(ctx context.Context, itemID string) (EditableText
 	return out, err
 }
 
-// SaveTextFile 原子保存正文：写盘前复验三元组基线，外部程序已改动时返回可识别的冲突错误。
+// SaveTextFile 原子保存正文：写盘前复验三元组基线（MtimeNs 为精确十进制纳秒串），外部程序已改动时返回可识别的冲突错误。
 func (s *Service) SaveTextFile(ctx context.Context, req SaveTextRequest) (EditableTextDTO, error) {
 	var out EditableTextDTO
 	err := s.withStore(ctx, func(st *core.LibraryStore) error {
 		itemID := strings.TrimSpace(req.ItemID)
-		expected := libfs.TextFileSnapshot{Size: req.Expected.Size, MtimeNs: req.Expected.MtimeNs, Sha256: req.Expected.Sha256}
-		if expected.Sha256 == "" && req.BaseSha256 != "" {
-			expected = libfs.TextFileSnapshot{Size: req.BaseSize, MtimeNs: req.BaseMtimeNs, Sha256: req.BaseSha256}
+		rawMtime := strings.TrimSpace(req.Expected.MtimeNs)
+		baseSize := req.Expected.Size
+		baseSha := req.Expected.Sha256
+		if baseSha == "" && req.BaseSha256 != "" {
+			baseSize = req.BaseSize
+			rawMtime = strings.TrimSpace(req.BaseMtimeNs)
+			baseSha = req.BaseSha256
 		}
+		var mtimeNs int64
+		if rawMtime != "" {
+			parsed, parseErr := strconv.ParseInt(rawMtime, 10, 64)
+			if parseErr != nil {
+				return fmt.Errorf("文本保存基线时间戳格式无效（%q）: %w", rawMtime, parseErr)
+			}
+			mtimeNs = parsed
+		}
+		expected := libfs.TextFileSnapshot{Size: baseSize, MtimeNs: mtimeNs, Sha256: baseSha}
 		_, snap, err := st.SaveEditableTextItem(itemID, req.Content, expected)
 		if err != nil {
 			if errors.Is(err, libfs.ErrExternalConflict) {
@@ -588,7 +602,7 @@ func editableTextDTO(itemID string, snap libfs.TextFileSnapshot) EditableTextDTO
 		ItemID:  itemID,
 		Content: snap.Content,
 		Size:    snap.Size,
-		MtimeNs: snap.MtimeNs,
+		MtimeNs: strconv.FormatInt(snap.MtimeNs, 10),
 		Sha256:  snap.Sha256,
 	}
 }
@@ -746,13 +760,43 @@ func (s *Service) MoveToMount(ctx context.Context, req MoveToMountRequest) (Batc
 
 // MARK: - 删除与撤回
 
-// DeleteItems 删除条目组；命中库内原文件时先返回待确认，二次确认后再真正执行。
+// DeleteItems 删除条目组；命中库内原文件时先返回待确认，仅当已存在精确匹配的待确认批次时 Confirmed=true 才会真正执行，
+// 杜绝单次 Confirmed=true 请求绕过二次确认直接删文件。
 func (s *Service) DeleteItems(ctx context.Context, req DeleteItemsRequest) (DeleteResultDTO, error) {
 	var out DeleteResultDTO
 	err := s.withStore(ctx, func(st *core.LibraryStore) error {
 		if len(req.ItemIDs) == 0 {
 			return errors.New("删除请求缺少条目 ID")
 		}
+		if req.Confirmed {
+			pending := st.PendingInPlaceDelete
+			if pending == nil || !pendingExactMatches(st, req.ItemIDs, pending) {
+				out = DeleteResultDTO{
+					Outcome: "failed",
+					Message: "待确认删除批次不存在或与当前请求条目不匹配，请先发起删除并重新确认",
+					CanUndo: st.HasUndoableDelete(),
+				}
+				return nil
+			}
+			pendingCount := pendingMemberCount(pending)
+			if st.ConfirmPendingInPlaceDelete() == core.DeletePerformed {
+				out = DeleteResultDTO{
+					Outcome:      "performed",
+					Message:      "已移入系统废纸篓（可撤回）",
+					CanUndo:      st.HasUndoableDelete(),
+					PendingCount: pendingCount,
+				}
+				s.notifyChanged("delete")
+				return nil
+			}
+			out = DeleteResultDTO{
+				Outcome: "failed",
+				Message: "删除未执行：废纸篓不可用或索引写入失败，现场已保留",
+				CanUndo: st.HasUndoableDelete(),
+			}
+			return nil
+		}
+
 		outcome := st.DeleteItemGroups(req.ItemIDs)
 		switch outcome {
 		case core.DeletePerformed:
@@ -769,25 +813,12 @@ func (s *Service) DeleteItems(ctx context.Context, req DeleteItemsRequest) (Dele
 				out = DeleteResultDTO{Outcome: "failed", Message: "删除未执行：待确认信息缺失，请重试"}
 				return nil
 			}
-			if req.Confirmed && pendingMatches(req.ItemIDs, pending) {
-				if st.ConfirmPendingInPlaceDelete() == core.DeletePerformed {
-					out = DeleteResultDTO{
-						Outcome:      "performed",
-						Message:      "已移入系统废纸篓（可撤回）",
-						CanUndo:      st.HasUndoableDelete(),
-						PendingCount: len(pending.MemberIDs),
-					}
-					s.notifyChanged("delete")
-					return nil
-				}
-				out = DeleteResultDTO{Outcome: "failed", Message: "删除未执行：废纸篓不可用或索引写入失败，现场已保留"}
-				return nil
-			}
 			out = DeleteResultDTO{
 				Outcome:      "needs_confirm",
 				Message:      fmt.Sprintf("所选条目含库内原文件「%s」，确认后会移入系统废纸篓（可撤回）", pending.Title),
 				PendingTitle: pending.Title,
 				PendingCount: pendingMemberCount(pending),
+				CanUndo:      st.HasUndoableDelete(),
 			}
 			return nil
 		default:
@@ -821,21 +852,45 @@ func (s *Service) UndoDelete(ctx context.Context) (UndoResultDTO, error) {
 	return out, err
 }
 
-// pendingMatches 判断本次确认请求是否与当前挂起的待确认删除一致，防止误删别的条目。
-func pendingMatches(reqIDs []string, pending *core.PendingInPlaceDelete) bool {
-	if pending == nil || len(reqIDs) == 0 {
+// pendingExactMatches 双向精确比对展开后的请求条目集合与当前挂起待确认集合，防子集匹配或串批误删。
+func pendingExactMatches(st *core.LibraryStore, reqIDs []string, pending *core.PendingInPlaceDelete) bool {
+	if st == nil || pending == nil || len(reqIDs) == 0 {
 		return false
 	}
 	members := pending.MemberIDs
-	if len(members) <= 1 {
+	if len(members) == 0 && pending.ItemID != "" {
 		members = []string{pending.ItemID}
 	}
-	memberSet := make(map[string]bool, len(members))
+	pendingSet := make(map[string]bool, len(members))
 	for _, id := range members {
-		memberSet[id] = true
+		if id != "" {
+			pendingSet[id] = true
+		}
 	}
+	if len(pendingSet) == 0 {
+		return false
+	}
+	reqSet := make(map[string]bool, len(reqIDs))
 	for _, id := range reqIDs {
-		if !memberSet[id] {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		expanded := st.GroupMemberIDs(id)
+		if len(expanded) == 0 {
+			reqSet[id] = true
+			continue
+		}
+		for _, mid := range expanded {
+			if mid != "" {
+				reqSet[mid] = true
+			}
+		}
+	}
+	if len(reqSet) != len(pendingSet) {
+		return false
+	}
+	for id := range reqSet {
+		if !pendingSet[id] {
 			return false
 		}
 	}

@@ -141,19 +141,19 @@ type ItemDetailDTO struct {
 	CanEditText   bool              `json:"canEditText"`
 }
 
-// EditableTextDTO 是文本文件的编辑基线（内容 + 三元组，保存时原样回传防外部覆盖）。
+// EditableTextDTO 是文本文件的编辑基线（内容 + 三元组；MtimeNs 用十进制字符串防 JS Number 53 位精度截断）。
 type EditableTextDTO struct {
 	ItemID  string `json:"itemId"`
 	Content string `json:"content"`
 	Size    int64  `json:"size"`
-	MtimeNs int64  `json:"mtimeNs"`
+	MtimeNs string `json:"mtimeNs"`
 	Sha256  string `json:"sha256"`
 }
 
-// TextBaselineDTO 是保存前复验的三元组基线（大小 + mtime + 内容哈希）。
+// TextBaselineDTO 是保存前复验的三元组基线（大小 + 十进制字符串纳秒 mtime + 内容哈希）。
 type TextBaselineDTO struct {
 	Size    int64  `json:"size"`
-	MtimeNs int64  `json:"mtimeNs"`
+	MtimeNs string `json:"mtimeNs"`
 	Sha256  string `json:"sha256"`
 }
 
@@ -163,7 +163,7 @@ type SaveTextRequest struct {
 	Content     string          `json:"content"`
 	Expected    TextBaselineDTO `json:"expected"`
 	BaseSize    int64           `json:"baseSize,omitempty"`
-	BaseMtimeNs int64           `json:"baseMtimeNs,omitempty"`
+	BaseMtimeNs string          `json:"baseMtimeNs,omitempty"`
 	BaseSha256  string          `json:"baseSha256,omitempty"`
 }
 

@@ -550,8 +550,13 @@ async function handleOpenItem(payload: { itemId: string; action: OpenAction }) {
 async function handleCopyRef(payload: { itemId: string; kind: CopyRefKind }) {
   try {
     const resp = await assetryClient.copyRef(payload)
-    if (resp?.text) {
-      await copyToClipboard(resp.text)
+    // 桌面端 Go 侧已通过 mygo.Clipboard 原子写入，无需在 WebView 二次覆盖；仅非桌面预览时回退浏览器剪贴板
+    if (!isDesktopConnected() && resp?.text) {
+      const ok = await copyToClipboard(resp.text)
+      if (!ok) {
+        showToast('浏览器剪贴板写入失败')
+        return
+      }
     }
     showToast(payload.kind === 'markdown' ? '已复制 Markdown 链接' : '已复制文件路径')
   } catch (err) {
@@ -953,23 +958,11 @@ function handleGlobalKeydown(ev: KeyboardEvent) {
   }
 }
 
-// 桌面事件订阅
-let unsubDrop: (() => void) | null = null
+// 桌面事件订阅（原生 OnFileDrop 由 Go 侧 vueWin.OnFileDrop 统一收容并推 assetry:changed，前端绝不重复收容）
 let unsubChanged: (() => void) | null = null
 
 onMounted(async () => {
   window.addEventListener('keydown', handleGlobalKeydown)
-
-  unsubDrop = assetryClient.onFileDrop(async ({ paths }) => {
-    const targetMountUid = defaultWritableMountUid.value || undefined
-    try {
-      const resp = await assetryClient.ingestDroppedFiles({ paths, targetMountUid })
-      showToast(resp.message || `已收容 ${resp.updated || paths.length} 个文件`)
-      await refreshAll(true)
-    } catch (err) {
-      handleError(err, '收容拖入文件失败')
-    }
-  })
 
   unsubChanged = assetryClient.onAssetryChanged(() => {
     if (changedDebounceTimer !== null) {
@@ -986,7 +979,6 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleGlobalKeydown)
-  unsubDrop?.()
   unsubChanged?.()
   if (searchDebounceTimer !== null) window.clearTimeout(searchDebounceTimer)
   if (changedDebounceTimer !== null) window.clearTimeout(changedDebounceTimer)

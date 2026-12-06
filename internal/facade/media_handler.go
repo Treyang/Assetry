@@ -55,9 +55,26 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "媒体读取失败", http.StatusInternalServerError)
 		return
 	}
+	f, openErr := os.Open(target)
+	if openErr != nil {
+		writeMediaNotFound(w)
+		return
+	}
+	defer f.Close()
+	info, statErr := f.Stat()
+	if statErr != nil || !info.Mode().IsRegular() {
+		writeMediaNotFound(w)
+		return
+	}
 	w.Header().Set("Cache-Control", "private, max-age=60")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	http.ServeFile(w, r, target)
+	// 禁止把已索引的 HTML/SVG/JS 文件以可执行脚本 MIME 返回给自定义协议源，杜绝存储型 XSS
+	ext := strings.ToLower(filepath.Ext(target))
+	switch ext {
+	case ".html", ".htm", ".xhtml", ".svg", ".js", ".mjs", ".xml":
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	}
+	http.ServeContent(w, r, filepath.Base(target), info.ModTime(), f)
 }
 
 // parseMediaPath 从请求里解析路由与条目 UID：

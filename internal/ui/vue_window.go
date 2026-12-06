@@ -39,6 +39,8 @@ func (a *AppController) buildFacadeService() *facade.Service {
 		Store:     a.store,
 		RunOnMain: mygo.RunOnMain,
 		OpenHandler: func(action, target string) error {
+			lower := strings.ToLower(strings.TrimSpace(target))
+			isHTTP := strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 			switch action {
 			case "reveal":
 				mygo.Shell.ShowItemInFolder(target)
@@ -48,6 +50,9 @@ func (a *AppController) buildFacadeService() *facade.Service {
 			case "quicklook":
 				return mygo.Shell.PreviewItem(target)
 			default:
+				if isHTTP {
+					return mygo.Shell.OpenExternal(target)
+				}
 				return mygo.Shell.OpenPath(target)
 			}
 		},

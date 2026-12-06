@@ -906,6 +906,7 @@ func (a *AppController) scanSingleMountAsync(mountUID string) {
 					a.syncActiveMountWatch()
 					a.pumpOCR()
 					a.pumpThumb()
+					a.notifyVueStateChanged("scan")
 					a.invalidateAll()
 				}
 			}

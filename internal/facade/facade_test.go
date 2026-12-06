@@ -3,12 +3,14 @@ package facade
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -430,7 +432,7 @@ func TestEveryStoreMethodDispatchesToMainThread(t *testing.T) {
 				Content: "# 笔记\n\n主线程投递后的正文",
 				Expected: TextBaselineDTO{
 					Size:    int64(len(raw)),
-					MtimeNs: info.ModTime().UnixNano(),
+					MtimeNs: strconv.FormatInt(info.ModTime().UnixNano(), 10),
 					Sha256:  libfs.HashTextContent(raw),
 				},
 			})
@@ -1019,7 +1021,7 @@ func TestSaveTextFileConflictPropagationAndRecovery(t *testing.T) {
 	if _, err := f.svc.SaveTextFile(context.Background(), SaveTextRequest{
 		ItemID:   secondNote.ID,
 		Content:  "只读写入",
-		Expected: TextBaselineDTO{Size: secondNote.SizeBytes, MtimeNs: 0, Sha256: ""},
+		Expected: TextBaselineDTO{Size: secondNote.SizeBytes, MtimeNs: "0", Sha256: ""},
 	}); err == nil {
 		t.Fatal("只读文件夹内的保存必须被拦截")
 	}
@@ -1050,13 +1052,25 @@ func TestSaveTextFileConflictPropagationAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("重新读取基线失败: %v", err)
 	}
+	// 回归 B3：通过真实 JSON 序列化/反序列化往返验证 mtimeNs 字符串不失真（不会受 JS 53 位精度截断）
+	encodedFresh, err := json.Marshal(fresh)
+	if err != nil {
+		t.Fatalf("序列化 EditableTextDTO 失败: %v", err)
+	}
+	var decodedFresh EditableTextDTO
+	if err := json.Unmarshal(encodedFresh, &decodedFresh); err != nil {
+		t.Fatalf("反序列化 EditableTextDTO 失败: %v", err)
+	}
+	if decodedFresh.MtimeNs == "" || decodedFresh.MtimeNs != fresh.MtimeNs {
+		t.Fatalf("JSON 往返后 mtimeNs 字符串应精确保持不变: got=%q want=%q", decodedFresh.MtimeNs, fresh.MtimeNs)
+	}
 	saved, err := f.svc.SaveTextFile(context.Background(), SaveTextRequest{
 		ItemID:  note.ID,
 		Content: "# 笔记\n\n门面写入的正文",
 		Expected: TextBaselineDTO{
-			Size:    fresh.Size,
-			MtimeNs: fresh.MtimeNs,
-			Sha256:  fresh.Sha256,
+			Size:    decodedFresh.Size,
+			MtimeNs: decodedFresh.MtimeNs,
+			Sha256:  decodedFresh.Sha256,
 		},
 	})
 	if err != nil {
@@ -1080,6 +1094,18 @@ func TestDeleteItemsConfirmedLoopAndUndo(t *testing.T) {
 	note := f.itemByRel(f.shelfUID, "note.md")
 	cover := f.itemByRel(f.shelfUID, "cover.png")
 
+	// 0. 回归 B2：无待确认批次时直接传 Confirmed=true 绝不能绕过确认删文件
+	bypassRes, err := f.svc.DeleteItems(context.Background(), DeleteItemsRequest{ItemIDs: []string{note.ID}, Confirmed: true})
+	if err != nil {
+		t.Fatalf("单次确认请求不应返回异常错误: %v", err)
+	}
+	if bypassRes.Outcome != "failed" {
+		t.Fatalf("无挂起待确认批次时 Confirmed=true 必须失败拒绝，got=%+v", bypassRes)
+	}
+	if _, err := os.Stat(f.absPath(f.shelfDir, "note.md")); err != nil {
+		t.Fatalf("被拦截的单次确认请求绝不能删除原文件: %v", err)
+	}
+
 	// 1. 首次删除命中库内原文件：只挂起待确认，磁盘文件必须还在
 	res, err := f.svc.DeleteItems(context.Background(), DeleteItemsRequest{ItemIDs: []string{note.ID}})
 	if err != nil {
@@ -1092,14 +1118,18 @@ func TestDeleteItemsConfirmedLoopAndUndo(t *testing.T) {
 		t.Fatalf("待确认阶段绝不能动磁盘文件: %v", err)
 	}
 
-	// 2. 确认匹配防线：挂起项之外的条目一律不得被确认执行
-	if pendingMatches([]string{cover.ID}, f.store.PendingInPlaceDelete) {
+	// 2. 确认匹配防线：挂起项之外的条目一律不得被确认执行，且不得覆盖既有挂起项
+	mismatchRes, err := f.svc.DeleteItems(context.Background(), DeleteItemsRequest{ItemIDs: []string{cover.ID}, Confirmed: true})
+	if err != nil || mismatchRes.Outcome != "failed" {
+		t.Fatalf("不匹配条目确认必须失败且保留原挂起项: res=%+v err=%v", mismatchRes, err)
+	}
+	if pendingExactMatches(f.store, []string{cover.ID}, f.store.PendingInPlaceDelete) {
 		t.Fatal("不在待确认批次内的条目绝不能匹配成功")
 	}
-	if pendingMatches(nil, f.store.PendingInPlaceDelete) || pendingMatches([]string{note.ID}, nil) {
+	if pendingExactMatches(f.store, nil, f.store.PendingInPlaceDelete) || pendingExactMatches(f.store, []string{note.ID}, nil) {
 		t.Fatal("空请求或空挂起项必须判为不匹配")
 	}
-	if !pendingMatches([]string{note.ID}, f.store.PendingInPlaceDelete) {
+	if !pendingExactMatches(f.store, []string{note.ID}, f.store.PendingInPlaceDelete) {
 		t.Fatal("同一条目的确认应匹配当前挂起项")
 	}
 

@@ -489,6 +489,7 @@ func (a *AppController) Notice(n model.Notice) {
 		return
 	}
 	a.view.ApplyNotice(n)
+	a.notifyVueStateChanged("notice")
 	a.invalidateAll()
 }
 
