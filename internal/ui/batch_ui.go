@@ -264,6 +264,7 @@ func (a *AppController) deleteSelectedItems() core.DeleteOutcome {
 }
 
 // confirmPendingInPlaceDelete 统一执行待确认的库内原文件（单条或整批）删除，完成后支持单次 ⌘Z 撤回。
+// 确认前再次核验待确认批次成员是否全部仍在当前可见结果内，杜绝搜索/筛选变更后误删不可见旧选择。
 func (a *AppController) confirmPendingInPlaceDelete() core.DeleteOutcome {
 	if a.store == nil || a.store.PendingInPlaceDelete == nil {
 		return core.DeleteFailed
@@ -277,6 +278,25 @@ func (a *AppController) confirmPendingInPlaceDelete() core.DeleteOutcome {
 	removedIDs := append([]string(nil), pending.MemberIDs...)
 	if len(removedIDs) == 0 && firstID != "" {
 		removedIDs = a.store.GroupMemberIDs(firstID)
+	}
+	if a.view != nil && len(removedIDs) > 0 {
+		visible := a.view.FilteredGroups(a.store)
+		for _, id := range removedIDs {
+			found := false
+			for _, g := range visible {
+				if groupContainsItem(g, id) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				a.store.CancelPendingInPlaceDelete()
+				a.view.SyncSelectionAfterReload(a.store)
+				a.view.MainBannerToast = "筛选结果已变化，已取消旧的待确认删除"
+				a.invalidateAll()
+				return core.DeleteFailed
+			}
+		}
 	}
 	outcome := a.store.ConfirmPendingInPlaceDelete()
 	if outcome == core.DeletePerformed {

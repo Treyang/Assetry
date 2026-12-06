@@ -312,13 +312,16 @@ func (v *ViewState) ToggleSearchScopePinned() {
 	v.SearchScopePinned = !v.SearchScopePinned
 }
 
-// SetSearchQuery 统一更新主窗搜索词并立即同步可见选中集，防止旧结果里的不可见多选残留被误操作。
+// SetSearchQuery 统一更新主窗搜索词并立即同步可见选中集，同时取消旧的待确认删除批次，防止旧结果里的不可见多选残留被误操作。
 func (v *ViewState) SetSearchQuery(store *core.LibraryStore, query string) {
 	v.SearchQuery = query
 	if strings.TrimSpace(query) == "" {
 		v.SearchScopePinned = false
 	}
 	if store != nil {
+		if store.PendingInPlaceDelete != nil {
+			store.CancelPendingInPlaceDelete()
+		}
 		v.SyncSelectionAfterReload(store)
 	}
 }

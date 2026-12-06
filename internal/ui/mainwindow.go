@@ -590,6 +590,9 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 				if strings.TrimSpace(a.view.SearchQuery) == "" {
 					a.view.SearchScopePinned = false
 				}
+				if a.store != nil && a.store.PendingInPlaceDelete != nil {
+					a.store.CancelPendingInPlaceDelete()
+				}
 				a.view.SyncSelectionAfterReload(a.store)
 			}
 			if a.pendingFocusSearch {

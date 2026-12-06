@@ -982,4 +982,40 @@ func TestM1ReviewB1SearchChangePrunesInvisibleSelectionBeforeBatchActions(t *tes
 	if _, okB := ctrl.store.ItemByID(idB); !okB {
 		t.Fatal("不可见旧条目 B 不应被误删")
 	}
+
+	// 3. 回归 B1-1：多选库内原文件触发二次确认后，修改搜索词使旧选择不可见，待确认删除必须被取消且确认入口拒绝执行
+	ctrl.view.SetSearchQuery(ctrl.store, "")
+	ctrl.view.SelectSingleItem(idA)
+	ctrl.view.ToggleItemSelection(idB)
+	if out := ctrl.deleteSelectedItems(); out != core.DeleteNeedsInPlaceConfirm {
+		t.Fatalf("库内原文件批量删除应先进入二次确认: got=%v", out)
+	}
+	if ctrl.store.PendingInPlaceDelete == nil {
+		t.Fatal("预期挂起 PendingInPlaceDelete")
+	}
+	// 场景 3a：走 SetSearchQuery 修改搜索词应立即取消待确认
+	ctrl.view.SetSearchQuery(ctrl.store, "zebra")
+	if ctrl.store.PendingInPlaceDelete != nil {
+		t.Fatal("SetSearchQuery 变更后应立即取消旧的 PendingInPlaceDelete")
+	}
+	// 场景 3b：即使外部直接修改 SearchQuery 绕过 UI 输入，confirmPendingInPlaceDelete 也必须拒绝删不可见条目
+	ctrl.view.SetSearchQuery(ctrl.store, "")
+	ctrl.view.SelectSingleItem(idA)
+	ctrl.view.ToggleItemSelection(idB)
+	if out := ctrl.deleteSelectedItems(); out != core.DeleteNeedsInPlaceConfirm {
+		t.Fatalf("再次触发批量删除应进入二次确认: got=%v", out)
+	}
+	ctrl.view.SearchQuery = "zebra"
+	if out := ctrl.confirmPendingInPlaceDelete(); out == core.DeletePerformed {
+		t.Fatal("搜索变化使待确认批次不可见后，confirmPendingInPlaceDelete 绝不能执行删除")
+	}
+	if ctrl.store.PendingInPlaceDelete != nil {
+		t.Fatal("拒绝执行后应清理失效的 PendingInPlaceDelete")
+	}
+	if _, okA := ctrl.store.ItemByID(idA); !okA {
+		t.Fatal("旧选择 A 不应被待确认按钮误删")
+	}
+	if _, okB := ctrl.store.ItemByID(idB); !okB {
+		t.Fatal("旧选择 B 不应被待确认按钮误删")
+	}
 }

@@ -171,8 +171,9 @@ type LibraryStore struct {
 	aiManualKeys map[string]bool
 	aiProgress   AISummaryProgress
 
-	// 测试钩子：MoveItemsToMount 删除源文件前触发，用于确定性模拟外部程序替换源文件。
-	moveBeforeRemoveHook func(srcAbs string)
+	// 测试钩子：MoveItemsToMount 隔离前与隔离后触发，用于确定性模拟外部程序替换源文件。
+	moveBeforeRemoveHook    func(srcAbs string)
+	moveAfterQuarantineHook func(srcAbs string)
 }
 
 // NewLibraryStore 初始化状态仓库（不再有示例体验库入口）。

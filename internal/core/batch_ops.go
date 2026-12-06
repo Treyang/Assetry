@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -50,11 +52,11 @@ func (s *LibraryStore) AddTagToItems(itemIDs []string, rawTag string) (int, erro
 		return 0, fmt.Errorf("数据库连接未建立，标签未写入")
 	}
 	if s.IsLibraryReadOnly {
-		s.notifyMain(model.NoticeError, "当前库处于只读保护模式，批量打标已被拦截（可先从备份恢复或重新选择库）")
+		s.notifyMain(model.NoticeErrorClearingUndo, "当前库处于只读保护模式，批量打标已被拦截（可先从备份恢复或重新选择库）")
 		return 0, fmt.Errorf("当前库处于只读保护模式，无法批量打标")
 	}
 	if s.IsLibraryDisconnected {
-		s.notifyMain(model.NoticeError, "当前库路径已失联，批量打标未写入；插回磁盘并点击「重新检测」后再试")
+		s.notifyMain(model.NoticeErrorClearingUndo, "当前库路径已失联，批量打标未写入；插回磁盘并点击「重新检测」后再试")
 		return 0, fmt.Errorf("当前库路径已失联，无法批量打标")
 	}
 
@@ -375,7 +377,10 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 		s.unregisterCollectionPlacement(target.ID, rel)
 	}
 
-	// 阶段三：删除旧文件前再次核对源文件基线；若已被外部程序替换，绝不删源文件，立即回滚该项 DB 行与目标副本。
+	// 阶段三：对源文件执行「同目录原子 rename 隔离 → 复验隔离文件基线 → 仅删已验旧字节」闭环，
+	// 彻底消除校验与 os.Remove 之间的 TOCTOU 窗口：
+	//   - 若外部程序在 rename 前替换了源文件，隔离文件基线必不匹配，立即无覆写放回原路径并回滚 DB 与目标副本；
+	//   - 若外部程序在 rename 后向原路径写入了新文件，我们仅删隔离文件，新版本原路径纹丝不动。
 	deleteProblems := make([]string, 0)
 	movedCount := 0
 	for i := range plans {
@@ -384,7 +389,12 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 		if s.moveBeforeRemoveHook != nil {
 			s.moveBeforeRemoveHook(plan.srcAbs)
 		}
-		if !sourceFileMatchesBaseline(plan.srcAbs, plan.srcSize, plan.srcMtimeNs, plan.srcSha256) {
+
+		var randBuf [8]byte
+		_, _ = rand.Read(randBuf[:])
+		quarantinePath := filepath.Join(filepath.Dir(plan.srcAbs), ".assetry-move-rm-"+hex.EncodeToString(randBuf[:]))
+
+		rollbackMovedItem := func(reason string) {
 			dbID := itemDBID(plan.item)
 			origMountArg := any(nil)
 			if plan.item.MountID > 0 {
@@ -407,15 +417,56 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 				},
 			}
 			if _, rbErr := s.db.Transaction(ctx, rollbackStmts); rbErr != nil {
-				deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」源文件被外部修改，保留了原文件，但回滚索引失败（%v）", plan.item.Title, rbErr))
-			} else {
-				_ = os.Remove(plan.dstAbs)
-				deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」在移动期间被外部程序修改，已保留新版本源文件并中止该项移动", plan.item.Title))
+				deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」%s，但回滚索引失败（%v）", plan.item.Title, reason, rbErr))
+				return
 			}
+			// 回滚清理目标副本前先核对内容哈希，防止误删被外部程序刚替换的目标文件；清理失败如实披露残留路径
+			if curDstHash, hErr := libfs.Sha256File(plan.dstAbs); hErr == nil && curDstHash == plan.srcSha256 {
+				if rmDstErr := os.Remove(plan.dstAbs); rmDstErr != nil && !os.IsNotExist(rmDstErr) {
+					deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」%s，但清理目标副本残留失败（%s: %v）", plan.item.Title, reason, plan.dstAbs, rmDstErr))
+					return
+				}
+			} else if hErr != nil && !os.IsNotExist(hErr) {
+				deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」%s，目标副本未能校验清理（%s: %v）", plan.item.Title, reason, plan.dstAbs, hErr))
+				return
+			}
+			deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」%s", plan.item.Title, reason))
+		}
+
+		// 第一步：同目录原子隔离源文件
+		if renErr := os.Rename(plan.srcAbs, quarantinePath); renErr != nil {
+			if os.IsNotExist(renErr) {
+				// 原路径已被外部移除，仍视为移动成功（目标副本已安全落位并提交 DB）
+				s.baseItems[plan.index] = moved
+				s.bumpItemRevision(moved.ID)
+				movedCount++
+				continue
+			}
+			rollbackMovedItem(fmt.Sprintf("隔离旧文件失败（%v），已中止该项移动并保留原文件", renErr))
 			continue
 		}
-		if rmErr := os.Remove(plan.srcAbs); rmErr != nil && !os.IsNotExist(rmErr) {
-			deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」原文件未能删除（%v），可能被重新扫描为新条目", moved.Title, rmErr))
+		if s.moveAfterQuarantineHook != nil {
+			s.moveAfterQuarantineHook(plan.srcAbs)
+		}
+
+		// 第二步：复验隔离文件的 (Size, MtimeNs, Sha256) 是否仍是复制前的精确旧版本
+		if !sourceFileMatchesBaseline(quarantinePath, plan.srcSize, plan.srcMtimeNs, plan.srcSha256) {
+			// 隔离出来的是外部程序刚替换的新版本：优先无覆写硬链接放回原路径，再移除隔离名
+			if linkErr := os.Link(quarantinePath, plan.srcAbs); linkErr == nil {
+				_ = os.Remove(quarantinePath)
+			} else {
+				// 若原路径此时又被外部写入了更新版本，绝不覆写，把隔离文件恢复到同目录不冲突路径保留双份
+				conflictName := libfs.CollisionName(filepath.Base(plan.srcAbs), 1)
+				conflictPath := filepath.Join(filepath.Dir(plan.srcAbs), conflictName)
+				_ = os.Rename(quarantinePath, conflictPath)
+			}
+			rollbackMovedItem("在移动期间被外部程序修改，已保留新版本源文件并中止该项移动")
+			continue
+		}
+
+		// 第三步：隔离文件经核验确为旧版本，直接删除隔离路径（即使原路径此时已有外部新文件也绝不受伤）
+		if rmErr := os.Remove(quarantinePath); rmErr != nil && !os.IsNotExist(rmErr) {
+			deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」隔离旧文件未能删除（%s: %v）", moved.Title, quarantinePath, rmErr))
 		}
 		s.baseItems[plan.index] = moved
 		s.bumpItemRevision(moved.ID)
@@ -423,12 +474,12 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 	}
 	s.invalidateSearchCache()
 
-	if len(deleteProblems) > 0 {
-		s.notifyMain(model.NoticeErrorClearingUndo, fmt.Sprintf("已移动 %d 项，但%s", movedCount, strings.Join(deleteProblems, "；")))
+	allProblems := append(problems, deleteProblems...)
+	if len(allProblems) > 0 {
+		s.notifyMain(model.NoticeErrorClearingUndo, fmt.Sprintf("已移动 %d 项，但%s", movedCount, strings.Join(allProblems, "；")))
 	} else {
 		s.notifyMain(model.NoticeInfo, fmt.Sprintf("已移动 %d 项到「%s」", movedCount, target.DisplayName))
 	}
-	allProblems := append(problems, deleteProblems...)
 	return movedCount, joinBatchProblems("批量移动部分完成", allProblems)
 }
 

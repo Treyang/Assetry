@@ -662,3 +662,41 @@ func TestMoveItemsToMountProtectsExternallyReplacedSource(t *testing.T) {
 type notifierFunc func(model.Notice)
 
 func (fn notifierFunc) Notice(n model.Notice) { fn(n) }
+
+// TestMoveItemsToMountQuarantineProtectsPostRenameWrite 回归 B2-1：
+// 源文件经同目录原子 rename 隔离后，即便外部程序在同一瞬间向原路径写入新文件，
+// 后续删除仅作用在隔离文件上，原路径的新文件完好无损。
+func TestMoveItemsToMountQuarantineProtectsPostRenameWrite(t *testing.T) {
+	f := newBatchOpsFixture(t)
+	srcPath := filepath.Join(f.first.RootPath, "agent-doc.md")
+	if err := os.WriteFile(srcPath, []byte("v1-moved-to-second"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile(t, f.first)
+	itemID := f.store.Items()[0].ID
+
+	wroteAfterQuarantine := false
+	f.store.moveAfterQuarantineHook = func(p string) {
+		if p == srcPath {
+			wroteAfterQuarantine = true
+			_ = os.WriteFile(p, []byte("v2-created-right-after-quarantine"), 0o644)
+		}
+	}
+	defer func() { f.store.moveAfterQuarantineHook = nil }()
+
+	moved, err := f.store.MoveItemsToMount([]string{itemID}, f.second.UID)
+	if !wroteAfterQuarantine {
+		t.Fatal("隔离后钩子未触发")
+	}
+	if err != nil || moved != 1 {
+		t.Fatalf("隔离后移动应正常完成: moved=%d err=%v", moved, err)
+	}
+	gotNew, err := os.ReadFile(srcPath)
+	if err != nil || string(gotNew) != "v2-created-right-after-quarantine" {
+		t.Fatalf("隔离后外部新写入的原路径文件绝不能被删: err=%v got=%q", err, string(gotNew))
+	}
+	gotDst, err := os.ReadFile(filepath.Join(f.second.RootPath, "agent-doc.md"))
+	if err != nil || string(gotDst) != "v1-moved-to-second" {
+		t.Fatalf("目标目录应完整保留被移动的旧版本: err=%v got=%q", err, string(gotDst))
+	}
+}
