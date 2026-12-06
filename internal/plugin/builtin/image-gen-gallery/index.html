@@ -1,0 +1,578 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>生图画廊</title>
+<style>
+  :root {
+    --paper: #f6f0e5;
+    --paper-deep: #ecdfcd;
+    --card: #fffaf2;
+    --ink: #3d332b;
+    --muted: #8b7869;
+    --clay: #b4553e;
+    --clay-deep: #8f3a28;
+    --clay-soft: #f3d9cf;
+    --gold: #c9964a;
+    --line: #e4d5c2;
+    --shadow: 0 14px 34px rgba(104, 72, 48, 0.10);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background:
+      radial-gradient(1200px 600px at 10% -10%, rgba(201, 150, 74, 0.10), transparent 60%),
+      radial-gradient(900px 500px at 110% 10%, rgba(180, 85, 62, 0.08), transparent 55%),
+      var(--paper);
+    color: var(--ink);
+    font-family: "PingFang SC", "Hiragino Sans GB", "Songti SC", "Noto Serif SC", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .shell { max-width: 1320px; margin: 0 auto; padding: 34px 34px 64px; }
+  .topbar {
+    display: flex; align-items: flex-end; justify-content: space-between; gap: 24px;
+    padding-bottom: 20px; border-bottom: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: 16px; }
+  .seal {
+    width: 52px; height: 52px; border-radius: 16px;
+    display: grid; place-items: center;
+    color: #fff8ee; font-size: 25px;
+    background: linear-gradient(145deg, #c46850, var(--clay-deep));
+    box-shadow: 0 8px 20px rgba(143, 58, 40, 0.26), inset 0 1px 0 rgba(255,255,255,0.25);
+  }
+  h1 { margin: 0; font-size: 24px; letter-spacing: 0.08em; font-weight: 700; }
+  .subtitle { margin: 5px 0 0; color: var(--muted); font-size: 12.5px; letter-spacing: 0.10em; }
+  .toolbar { display: flex; align-items: center; gap: 14px; }
+  .search {
+    display: flex; align-items: center; gap: 9px;
+    min-width: 278px; padding: 10px 14px;
+    background: rgba(255, 250, 242, 0.82);
+    border: 1px solid var(--line); border-radius: 999px;
+    box-shadow: inset 0 1px 2px rgba(90, 60, 40, 0.04);
+  }
+  .search span { color: var(--clay); font-size: 16px; }
+  .search input {
+    width: 100%; border: 0; outline: 0; background: transparent;
+    color: var(--ink); font: inherit; font-size: 13px;
+  }
+  .search input::placeholder { color: #b6a495; }
+  .count { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .state {
+    margin: 72px auto; max-width: 520px; text-align: center;
+    color: var(--muted); font-size: 14px; line-height: 2;
+    padding: 34px 30px; border: 1px dashed var(--line); border-radius: 22px;
+    background: rgba(255, 250, 242, 0.55);
+  }
+  .state strong { display: block; color: var(--ink); font-size: 17px; letter-spacing: 0.06em; margin-bottom: 8px; }
+  .grid {
+    margin-top: 28px;
+    display: grid; gap: 24px;
+    grid-template-columns: repeat(auto-fill, minmax(286px, 1fr));
+    align-items: start;
+  }
+  .card {
+    position: relative; overflow: hidden;
+    background: var(--card);
+    border: 1px solid rgba(210, 190, 166, 0.7);
+    border-radius: 20px;
+    box-shadow: var(--shadow);
+    transition: transform 160ms ease, box-shadow 160ms ease;
+  }
+  .card:hover { transform: translateY(-3px); box-shadow: 0 20px 44px rgba(104, 72, 48, 0.16); }
+  .thumb {
+    position: relative; aspect-ratio: 4 / 3;
+    background:
+      linear-gradient(135deg, #efe2d0, #e4d1bb);
+    overflow: hidden;
+  }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb .placeholder {
+    width: 100%; height: 100%; display: grid; place-items: center;
+    color: rgba(109, 80, 60, 0.5); font-size: 34px;
+  }
+  .thumb .number {
+    position: absolute; top: 12px; left: 12px;
+    padding: 4px 9px; border-radius: 999px;
+    background: rgba(61, 51, 43, 0.58); color: #fff8ee;
+    font-size: 10.5px; letter-spacing: 0.10em; backdrop-filter: blur(6px);
+  }
+  .thumb .tier-pill {
+    position: absolute; top: 12px; right: 12px;
+    padding: 5px 10px; border-radius: 999px;
+    background: rgba(255, 248, 238, 0.92); color: var(--clay-deep);
+    font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em;
+    box-shadow: 0 4px 10px rgba(80, 50, 30, 0.16);
+  }
+  .body { padding: 18px 18px 16px; }
+  .title { margin: 0; font-size: 15.5px; line-height: 1.5; font-weight: 700; letter-spacing: 0.02em; }
+  .meta {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
+    margin-top: 10px; color: var(--muted); font-size: 11px;
+  }
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 3px 8px; border-radius: 999px;
+    background: var(--paper-deep); color: #715b49; font-size: 10.5px;
+  }
+  .badge.source { background: var(--clay-soft); color: var(--clay-deep); }
+  .prompt-box {
+    margin-top: 14px; padding: 12px 13px;
+    background: #f7efe2; border: 1px solid rgba(218, 199, 175, 0.8);
+    border-radius: 13px;
+  }
+  .prompt-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .prompt-label { color: var(--clay-deep); font-size: 10.5px; font-weight: 700; letter-spacing: 0.12em; }
+  .prompt-text {
+    margin: 7px 0 0; color: #4d4035; font-size: 12.5px; line-height: 1.75;
+    white-space: pre-wrap; word-break: break-word;
+    max-height: 124px; overflow: auto;
+  }
+  .muted-line { margin: 7px 0 0; color: var(--muted); font-size: 12px; }
+  details.negative { margin-top: 9px; }
+  details.negative summary {
+    cursor: pointer; color: var(--clay-deep); font-size: 11px;
+    letter-spacing: 0.08em; user-select: none;
+  }
+  details.negative p { margin: 7px 0 0; color: #6a594b; font-size: 11.5px; line-height: 1.7; white-space: pre-wrap; }
+  .params {
+    margin-top: 10px; padding: 9px 11px;
+    background: rgba(236, 223, 205, 0.55); border-radius: 10px;
+    color: #6f5c4c; font-family: "SF Mono", Menlo, monospace; font-size: 10.5px;
+    line-height: 1.65; white-space: pre-wrap; word-break: break-word;
+    max-height: 82px; overflow: auto;
+  }
+  .params-label {
+    display: block; margin-bottom: 4px;
+    color: var(--clay-deep); font-family: "PingFang SC", "Hiragino Sans GB", sans-serif;
+    font-size: 10px; font-weight: 700; letter-spacing: 0.12em;
+  }
+  .footer {
+    display: flex; flex-wrap: wrap; gap: 7px;
+    margin-top: 14px; padding-top: 13px; border-top: 1px dashed var(--line);
+  }
+  button {
+    font: inherit; cursor: pointer; border: 0;
+    transition: background 140ms ease, color 140ms ease, transform 100ms ease;
+  }
+  button:active { transform: scale(0.97); }
+  .btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 7px 10px; border-radius: 9px;
+    background: var(--paper-deep); color: #6c5746;
+    font-size: 11px; line-height: 1;
+  }
+  .btn:hover { background: #e4d2bc; color: var(--ink); }
+  .btn.clay { background: var(--clay); color: #fff8ee; }
+  .btn.clay:hover { background: var(--clay-deep); }
+  .btn.ghost { background: transparent; border: 1px solid var(--line); color: var(--muted); }
+  .btn.ghost:hover { border-color: var(--clay); color: var(--clay-deep); }
+  .btn:disabled { opacity: 0.55; cursor: default; transform: none; }
+  .copy-btn {
+    padding: 4px 8px; border-radius: 7px;
+    background: rgba(180, 85, 62, 0.10); color: var(--clay-deep);
+    font-size: 10px; line-height: 1;
+  }
+  .copy-btn:hover { background: rgba(180, 85, 62, 0.18); }
+  .tag-editor {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    width: 100%; margin-top: 3px; padding: 8px;
+    background: #f7efe2; border-radius: 10px;
+  }
+  .tag-editor input {
+    flex: 1 1 100px; min-width: 90px; padding: 6px 8px;
+    border: 1px solid var(--line); border-radius: 7px; outline: 0;
+    background: #fffdf8; color: var(--ink); font: inherit; font-size: 11px;
+  }
+  .tag-editor input:focus { border-color: var(--clay); }
+  .chip {
+    padding: 4px 8px; border-radius: 999px;
+    background: #fffdf8; border: 1px solid var(--line);
+    color: #715b49; font-size: 10px;
+  }
+  .chip:hover { border-color: var(--clay); color: var(--clay-deep); }
+  .toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 18px);
+    padding: 10px 18px; border-radius: 999px;
+    background: rgba(61, 51, 43, 0.92); color: #fff8ee;
+    font-size: 12px; letter-spacing: 0.03em;
+    opacity: 0; pointer-events: none; transition: all 200ms ease;
+    box-shadow: 0 10px 26px rgba(50, 35, 24, 0.24);
+    max-width: min(86vw, 560px); text-align: center;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast.error { background: rgba(143, 58, 40, 0.95); }
+  .hidden { display: none !important; }
+  @media (max-width: 720px) {
+    .shell { padding: 22px 18px 48px; }
+    .topbar { align-items: stretch; flex-direction: column; gap: 16px; }
+    .toolbar { flex-direction: column; align-items: stretch; }
+    .search { min-width: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="seal">✦</div>
+      <div>
+        <h1>生图画廊</h1>
+        <p class="subtitle">把成图和它的 Prompt 一起收好 · 本地只读浏览</p>
+      </div>
+    </div>
+    <div class="toolbar">
+      <label class="search">
+        <span>⌕</span>
+        <input id="filter" type="search" placeholder="按 Prompt 关键词过滤…" autocomplete="off">
+      </label>
+      <span id="count" class="count"></span>
+    </div>
+  </header>
+  <section id="state" class="state">
+    <strong>正在翻找画纸…</strong>
+    正在读取绑定文件夹里的成图与 Prompt。
+  </section>
+  <main id="grid" class="grid hidden" aria-label="生图画廊列表"></main>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script>
+(() => {
+  'use strict';
+
+  const mountUid = new URLSearchParams(window.location.search).get('mountUid') || '';
+  const stateEl = document.getElementById('state');
+  const gridEl = document.getElementById('grid');
+  const countEl = document.getElementById('count');
+  const filterEl = document.getElementById('filter');
+  const toastEl = document.getElementById('toast');
+  let items = [];
+  let toastTimer = 0;
+
+  const sourceLabels = {
+    png_meta: 'PNG 元数据',
+    sibling_md: '同名 .md'
+  };
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function toast(message, kind) {
+    toastEl.textContent = message;
+    toastEl.className = 'toast show' + (kind === 'error' ? ' error' : '');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      toastEl.className = 'toast';
+    }, 2600);
+  }
+
+  async function api(path, payload) {
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {})
+    });
+    let data = null;
+    try { data = await response.json(); } catch (_) { /* 非 JSON 错误体统一走状态码 */ }
+    if (!response.ok) {
+      const reason = data && data.error ? data.error : '请求失败（' + response.status + '）';
+      throw new Error(reason);
+    }
+    return data || {};
+  }
+
+  function showState(title, detail, isError) {
+    stateEl.classList.remove('hidden');
+    stateEl.replaceChildren();
+    stateEl.appendChild(el('strong', '', title));
+    stateEl.appendChild(document.createTextNode(detail));
+    stateEl.style.borderColor = isError ? 'rgba(180, 85, 62, 0.45)' : '';
+  }
+
+  function hideState() {
+    stateEl.classList.add('hidden');
+  }
+
+  function readableSource(source) {
+    return sourceLabels[source] || source || '未知来源';
+  }
+
+  function dimensions(item) {
+    if (!item.pixelWidth || !item.pixelHeight) return '';
+    return item.pixelWidth + ' × ' + item.pixelHeight;
+  }
+
+  function promptTextOf(item) {
+    return item.promptMeta && item.promptMeta.prompt ? item.promptMeta.prompt : '';
+  }
+
+  async function copyText(text) {
+    if (!text) return false;
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', 'readonly');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+      area.remove();
+      return ok;
+    }
+  }
+
+  async function copyPrompt(item) {
+    const text = promptTextOf(item);
+    if (!text) {
+      toast('这张图没有可复制的 Prompt', 'error');
+      return;
+    }
+    const ok = await copyText(text);
+    toast(ok ? 'Prompt 已复制到剪贴板' : '复制失败，请手动选择文本', ok ? '' : 'error');
+  }
+
+  async function markFeatured(item) {
+    if (item.assetTier === 'asset') return;
+    try {
+      await api('/_sdk/tier', { mountUid: mountUid, itemId: item.id, tier: 'asset' });
+      item.assetTier = 'asset';
+      render();
+      toast('已标为精选 ✦');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
+  async function addTag(item, tag) {
+    const cleaned = String(tag || '').trim();
+    if (!cleaned) return false;
+    try {
+      await api('/_sdk/tag', { mountUid: mountUid, itemId: item.id, tag: cleaned });
+      if (!Array.isArray(item.tags)) item.tags = [];
+      if (!item.tags.includes(cleaned)) item.tags.push(cleaned);
+      render();
+      toast('已追加标签「' + cleaned + '」');
+      return true;
+    } catch (error) {
+      toast(error.message, 'error');
+      return false;
+    }
+  }
+
+  function openTagEditor(card, item) {
+    const existing = card.querySelector('.tag-editor');
+    if (existing) {
+      existing.querySelector('input').focus();
+      return;
+    }
+    const editor = el('div', 'tag-editor');
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = '新标签，回车确认';
+    input.maxLength = 40;
+    const submit = el('button', 'chip', '追加');
+    submit.type = 'button';
+    submit.addEventListener('click', async () => {
+      if (await addTag(item, input.value)) return;
+      input.focus();
+    });
+    input.addEventListener('keydown', async (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        await addTag(item, input.value);
+      }
+      if (event.key === 'Escape') editor.remove();
+    });
+    editor.appendChild(input);
+    editor.appendChild(submit);
+    ['生图', '已发', '待修'].forEach((quick) => {
+      const chip = el('button', 'chip', quick);
+      chip.type = 'button';
+      chip.addEventListener('click', () => addTag(item, quick));
+      editor.appendChild(chip);
+    });
+    card.appendChild(editor);
+    input.focus();
+  }
+
+  async function savePromptAsNote(item) {
+    const prompt = promptTextOf(item);
+    if (!prompt) {
+      toast('这张图没有可保存的 Prompt', 'error');
+      return;
+    }
+    const meta = item.promptMeta || {};
+    const lines = ['# ' + (item.title || '生图 Prompt'), '', '## 正向 Prompt', '', prompt];
+    if (meta.negativePrompt) {
+      lines.push('', '## 反向 Prompt', '', meta.negativePrompt);
+    }
+    if (meta.parameters) {
+      lines.push('', '## 采样参数', '', '```', meta.parameters, '```');
+    }
+    lines.push('', '> 来源：' + readableSource(meta.source) + ' ｜ 条目 UID：' + item.uid);
+    try {
+      await api('/_sdk/create-note', {
+        mountUid: mountUid,
+        title: (item.title || '生图 Prompt') + ' · Prompt',
+        body: lines.join('\n'),
+        tags: ['生图', 'prompt']
+      });
+      toast('Prompt 已存为笔记');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
+  function buildCard(item, index) {
+    const card = el('article', 'card');
+    const searchParts = [
+      item.title, promptTextOf(item),
+      item.promptMeta && item.promptMeta.negativePrompt,
+      item.promptMeta && item.promptMeta.parameters,
+      (item.tags || []).join(' ')
+    ];
+    card.dataset.search = searchParts.filter(Boolean).join(' ').toLowerCase();
+
+    const thumb = el('div', 'thumb');
+    if (item.mediaUrl && item.kind === 'image') {
+      const image = document.createElement('img');
+      image.loading = 'lazy';
+      image.decoding = 'async';
+      image.alt = item.title || '生图成图';
+      image.src = item.mediaUrl;
+      image.addEventListener('error', () => {
+        image.remove();
+        thumb.appendChild(el('div', 'placeholder', '⛰'));
+      });
+      thumb.appendChild(image);
+    } else {
+      thumb.appendChild(el('div', 'placeholder', '⛰'));
+    }
+    thumb.appendChild(el('span', 'number', String(index + 1).padStart(2, '0')));
+    if (item.assetTier === 'asset') {
+      thumb.appendChild(el('span', 'tier-pill', '✦ 精选'));
+    }
+    card.appendChild(thumb);
+
+    const body = el('div', 'body');
+    body.appendChild(el('h2', 'title', item.title || '未命名成图'));
+
+    const meta = el('div', 'meta');
+    if (item.promptMeta && item.promptMeta.source) {
+      meta.appendChild(el('span', 'badge source', readableSource(item.promptMeta.source)));
+    }
+    if (dimensions(item)) meta.appendChild(el('span', 'badge', dimensions(item)));
+    (item.tags || []).forEach((tag) => meta.appendChild(el('span', 'badge', '#' + tag)));
+    if (!meta.childNodes.length) meta.appendChild(el('span', 'badge', '本地图片'));
+    body.appendChild(meta);
+
+    const promptBox = el('div', 'prompt-box');
+    const promptHead = el('div', 'prompt-head');
+    promptHead.appendChild(el('span', 'prompt-label', '正向 Prompt'));
+    const copyButton = el('button', 'copy-btn', '复制');
+    copyButton.type = 'button';
+    copyButton.addEventListener('click', () => copyPrompt(item));
+    promptHead.appendChild(copyButton);
+    promptBox.appendChild(promptHead);
+    if (promptTextOf(item)) {
+      promptBox.appendChild(el('p', 'prompt-text', promptTextOf(item)));
+    } else {
+      promptBox.appendChild(el('p', 'muted-line', '这张成图还没有可读的 Prompt。'));
+    }
+    body.appendChild(promptBox);
+
+    const negative = item.promptMeta && item.promptMeta.negativePrompt;
+    if (negative) {
+      const details = el('details', 'negative');
+      details.appendChild(el('summary', '', '反向 Prompt'));
+      details.appendChild(el('p', '', negative));
+      body.appendChild(details);
+    }
+    const parameters = item.promptMeta && item.promptMeta.parameters;
+    if (parameters) {
+      const params = el('div', 'params');
+      params.appendChild(el('span', 'params-label', '采样参数'));
+      params.appendChild(document.createTextNode(parameters));
+      body.appendChild(params);
+    }
+
+    const footer = el('div', 'footer');
+    const featured = el('button', 'btn clay', item.assetTier === 'asset' ? '✓ 已精选' : '✦ 标为精选');
+    featured.type = 'button';
+    featured.disabled = item.assetTier === 'asset';
+    featured.addEventListener('click', () => markFeatured(item));
+    footer.appendChild(featured);
+
+    const tagButton = el('button', 'btn', '＋ 追加标签');
+    tagButton.type = 'button';
+    tagButton.addEventListener('click', () => openTagEditor(card, item));
+    footer.appendChild(tagButton);
+
+    const noteButton = el('button', 'btn ghost', '存为笔记');
+    noteButton.type = 'button';
+    noteButton.addEventListener('click', () => savePromptAsNote(item));
+    footer.appendChild(noteButton);
+    body.appendChild(footer);
+
+    card.appendChild(body);
+    return card;
+  }
+
+  function applyFilter() {
+    const keyword = filterEl.value.trim().toLowerCase();
+    const cards = Array.from(gridEl.querySelectorAll('.card'));
+    let visible = 0;
+    cards.forEach((card) => {
+      const matched = !keyword || (card.dataset.search || '').includes(keyword);
+      card.classList.toggle('hidden', !matched);
+      if (matched) visible += 1;
+    });
+    countEl.textContent = keyword
+      ? '筛选 ' + visible + ' / ' + items.length + ' 张'
+      : '共 ' + items.length + ' 张成图';
+  }
+
+  function render() {
+    gridEl.replaceChildren();
+    if (!items.length) {
+      gridEl.classList.add('hidden');
+      showState('这个文件夹还没有成图', '把带 Prompt 的图片放进绑定文件夹后，回到这里刷新即可。', false);
+      countEl.textContent = '共 0 张成图';
+      return;
+    }
+    hideState();
+    gridEl.classList.remove('hidden');
+    items.forEach((item, index) => gridEl.appendChild(buildCard(item, index)));
+    applyFilter();
+  }
+
+  async function load() {
+    if (!mountUid) {
+      showState('缺少文件夹参数', '请从文件夹菜单打开生图画廊，不要在空白页直接访问。', true);
+      return;
+    }
+    try {
+      const data = await api('/_sdk/query', { mountUid: mountUid, limit: 500 });
+      items = Array.isArray(data.items) ? data.items.filter((item) => item.kind === 'image') : [];
+      render();
+    } catch (error) {
+      showState('读取失败', error.message, true);
+    }
+  }
+
+  filterEl.addEventListener('input', applyFilter);
+  load();
+})();
+</script>
+</body>
+</html>
