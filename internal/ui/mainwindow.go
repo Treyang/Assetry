@@ -583,8 +583,15 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 		searchWrap.Children(func() {
 			a.renderSearchKindGroupTrigger(c)
 			ui.Box(c).Width(2).Shrink(0)
+			prevSearchQuery := a.view.SearchQuery
 			searchIn := ui.TextInput(c.Key("main-search-in"), &a.view.SearchQuery).
 				Placeholder("搜索标题、标签或图中文字").FontSize(searchFont).Grow(1).MinWidth(0)
+			if a.view.SearchQuery != prevSearchQuery {
+				if strings.TrimSpace(a.view.SearchQuery) == "" {
+					a.view.SearchScopePinned = false
+				}
+				a.view.SyncSelectionAfterReload(a.store)
+			}
 			if a.pendingFocusSearch {
 				searchIn.Focus()
 				a.pendingFocusSearch = false
@@ -592,8 +599,7 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			if a.view.SearchQuery != "" {
 				clr := ui.Box(c.Key("main-search-clr")).Padding(2, 4).Shrink(0).Cursor(ui.CursorPointer)
 				if clr.Clicked() {
-					a.view.SearchQuery = ""
-					a.view.SearchScopePinned = false
+					a.view.SetSearchQuery(a.store, "")
 				}
 				clr.Children(func() {
 					ui.Text(c, "✕").FontSize(fs(10)).TextColor(ColorTextLight)

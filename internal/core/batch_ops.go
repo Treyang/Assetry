@@ -112,7 +112,7 @@ func (s *LibraryStore) AddTagToItems(itemIDs []string, rawTag string) (int, erro
 	}
 	if len(problems) > 0 {
 		text := fmt.Sprintf("批量打标未全部完成：%s", strings.Join(problems, "；"))
-		s.notifyMain(model.NoticeError, text)
+		s.notifyMain(model.NoticeErrorClearingUndo, text)
 		return updated, errors.New(text)
 	}
 	if updated == 0 {
@@ -121,32 +121,51 @@ func (s *LibraryStore) AddTagToItems(itemIDs []string, rawTag string) (int, erro
 	return updated, nil
 }
 
-// moveItemPlan 描述一条待移动条目的源文件、目标落点与新相对路径。
+// moveItemPlan 描述一条待移动条目的源文件、内容基线、目标落点与新相对路径。
 type moveItemPlan struct {
-	index    int
-	item     model.AssetItem
-	srcAbs   string
-	fileName string
-	dstAbs   string
-	dstRel   string
+	index      int
+	item       model.AssetItem
+	srcAbs     string
+	fileName   string
+	srcSize    int64
+	srcMtimeNs int64
+	srcSha256  string
+	origBody   string
+	dstAbs     string
+	dstRel     string
+}
+
+func sourceFileMatchesBaseline(srcAbs string, size, mtimeNs int64, sha string) bool {
+	info, err := os.Stat(srcAbs)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if info.Size() != size || info.ModTime().UnixNano() != mtimeNs {
+		return false
+	}
+	curHash, err := libfs.Sha256File(srcAbs)
+	if err != nil {
+		return false
+	}
+	return curHash == sha
 }
 
 // MoveItemsToMount 把多选条目（自动展开整组成员后去重）移动到 Hub 内的另一个可写文件夹：
 //   - 仅 Hub 模式可用；目标必须在线、可写、且不是内置收藏夹目录；
 //   - 跳过已在目标文件夹的条目与无本地文件的 link / note 条目；
-//   - 先把文件独占落位到目标文件夹根目录（同卷克隆/跨卷拷贝），
-//     再在单个事务里更新 mount_id / rel_path / storage / space 与 FTS 行，最后才删除旧文件：
-//     数据库提交失败时回滚清理新落盘文件，源文件与条目状态完整保留，绝不丢用户文件。
+//   - 先记录源文件 (Size, MtimeNs, Sha256) 基线并独占落位到目标文件夹根目录（同卷克隆/跨卷拷贝），
+//     提交前与删除旧文件前双重复验源文件基线：若复制或提交期间被外部程序/Agent 修改，
+//     立即中止该项移动、保留新版本源文件并回滚目标副本与数据库行，绝不覆盖或误删用户新改动。
 func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string) (int, error) {
 	if s == nil || !s.hubMode || s.CurrentLocation == nil {
 		return 0, fmt.Errorf("仅在统一数据目录（Hub）模式下支持批量移动文件夹")
 	}
 	if s.IsLibraryReadOnly {
-		s.notifyMain(model.NoticeError, "当前库处于只读保护模式，批量移动已被拦截（可先从备份恢复或重新选择库）")
+		s.notifyMain(model.NoticeErrorClearingUndo, "当前库处于只读保护模式，批量移动已被拦截（可先从备份恢复或重新选择库）")
 		return 0, fmt.Errorf("当前库处于只读保护模式，无法批量移动")
 	}
 	if s.IsLibraryDisconnected || s.db == nil {
-		s.notifyMain(model.NoticeError, "当前库路径已失联，批量移动未执行；插回磁盘并点击「重新检测」后再试")
+		s.notifyMain(model.NoticeErrorClearingUndo, "当前库路径已失联，批量移动未执行；插回磁盘并点击「重新检测」后再试")
 		return 0, fmt.Errorf("当前库路径已失联，无法批量移动")
 	}
 
@@ -213,11 +232,19 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 			problems = append(problems, fmt.Sprintf("「%s」源文件已缺失，已跳过", item.Title))
 			continue
 		}
+		srcHash, hashErr := libfs.Sha256File(srcAbs)
+		if hashErr != nil {
+			problems = append(problems, fmt.Sprintf("「%s」读取源文件指纹失败（%v），已跳过", item.Title, hashErr))
+			continue
+		}
 		plans = append(plans, moveItemPlan{
-			index:    idx,
-			item:     item,
-			srcAbs:   srcAbs,
-			fileName: filepath.Base(srcAbs),
+			index:      idx,
+			item:       item,
+			srcAbs:     srcAbs,
+			fileName:   filepath.Base(srcAbs),
+			srcSize:    info.Size(),
+			srcMtimeNs: info.ModTime().UnixNano(),
+			srcSha256:  srcHash,
 		})
 	}
 	if len(plans) == 0 {
@@ -247,12 +274,19 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	activePlans := make([]moveItemPlan, 0, len(plans))
 	for i := range plans {
-		plan := &plans[i]
+		plan := plans[i]
 		tmpPath := s.collectionTempPath("move")
 		if stageErr := libfs.StageFileToTemp(plan.srcAbs, tmpPath); stageErr != nil {
 			_ = os.Remove(tmpPath)
 			return cleanupPlaced(fmt.Errorf("暂存「%s」失败: %w", plan.item.Title, stageErr))
+		}
+		// 复制完成后立刻核对源文件基线：若复制期间被外部程序替换，丢弃暂存并保留源文件
+		if !sourceFileMatchesBaseline(plan.srcAbs, plan.srcSize, plan.srcMtimeNs, plan.srcSha256) {
+			_ = os.Remove(tmpPath)
+			problems = append(problems, fmt.Sprintf("「%s」在移动复制期间被外部程序修改，已中止该项移动并保留源文件", plan.item.Title))
+			continue
 		}
 		placedName, placeErr := libfs.PlaceStagedFileIntoDir(target.RootPath, tmpPath, plan.fileName)
 		if placeErr != nil {
@@ -278,6 +312,15 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 		plan.dstAbs = placedPath
 		plan.dstRel = relSlash
 		s.registerCollectionPlacement(target.ID, relSlash)
+		activePlans = append(activePlans, plan)
+	}
+	plans = activePlans
+	if len(plans) == 0 {
+		err := joinBatchProblems("批量移动未执行", problems)
+		if err != nil {
+			s.notifyMain(model.NoticeErrorClearingUndo, err.Error())
+		}
+		return 0, err
 	}
 
 	// 阶段二：单事务更新归属、相对路径、存储语义与 FTS 行。
@@ -289,7 +332,8 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 	nowMs := now.UnixMilli()
 	stmts := make([]sqlite.Statement, 0, len(plans)*3+1)
 	movedItems := make([]model.AssetItem, 0, len(plans))
-	for _, plan := range plans {
+	for i := range plans {
+		plan := &plans[i]
 		dbID := itemDBID(plan.item)
 		if dbID <= 0 {
 			return cleanupPlaced(fmt.Errorf("条目「%s」尚未落库，无法移动", plan.item.Title))
@@ -298,6 +342,7 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 		if bodyErr != nil {
 			return cleanupPlaced(bodyErr)
 		}
+		plan.origBody = existingBody
 		moved := cloneItem(plan.item)
 		moved.MountID = target.ID
 		moved.MountUID = target.UID
@@ -330,26 +375,61 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 		s.unregisterCollectionPlacement(target.ID, rel)
 	}
 
-	// 阶段三：数据库已提交，再删除旧文件；删除失败只如实告警，绝不影响已经正确的索引状态。
+	// 阶段三：删除旧文件前再次核对源文件基线；若已被外部程序替换，绝不删源文件，立即回滚该项 DB 行与目标副本。
 	deleteProblems := make([]string, 0)
+	movedCount := 0
 	for i := range plans {
 		plan := &plans[i]
 		moved := movedItems[i]
+		if s.moveBeforeRemoveHook != nil {
+			s.moveBeforeRemoveHook(plan.srcAbs)
+		}
+		if !sourceFileMatchesBaseline(plan.srcAbs, plan.srcSize, plan.srcMtimeNs, plan.srcSha256) {
+			dbID := itemDBID(plan.item)
+			origMountArg := any(nil)
+			if plan.item.MountID > 0 {
+				origMountArg = plan.item.MountID
+			}
+			origSpace := string(plan.item.Space)
+			if origSpace == "" {
+				origSpace = string(model.ItemSpaceMount)
+			}
+			rollbackStmts := []sqlite.Statement{
+				{
+					SQL: `UPDATE items SET mount_id = ?, rel_path = ?, storage = ?, space = ?, updated_at = ? WHERE id = ?`,
+					Args: []any{origMountArg, schema.NullableString(plan.item.RelativePath), schema.NullableString(plan.item.Storage),
+						origSpace, plan.item.UpdatedAt.UnixMilli(), dbID},
+				},
+				{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}},
+				{
+					SQL:  `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
+					Args: []any{dbID, schema.BuildItemFTSBody(plan.item, plan.origBody)},
+				},
+			}
+			if _, rbErr := s.db.Transaction(ctx, rollbackStmts); rbErr != nil {
+				deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」源文件被外部修改，保留了原文件，但回滚索引失败（%v）", plan.item.Title, rbErr))
+			} else {
+				_ = os.Remove(plan.dstAbs)
+				deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」在移动期间被外部程序修改，已保留新版本源文件并中止该项移动", plan.item.Title))
+			}
+			continue
+		}
 		if rmErr := os.Remove(plan.srcAbs); rmErr != nil && !os.IsNotExist(rmErr) {
 			deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」原文件未能删除（%v），可能被重新扫描为新条目", moved.Title, rmErr))
 		}
 		s.baseItems[plan.index] = moved
 		s.bumpItemRevision(moved.ID)
+		movedCount++
 	}
 	s.invalidateSearchCache()
 
 	if len(deleteProblems) > 0 {
-		s.notifyMain(model.NoticeError, fmt.Sprintf("已移动 %d 项，但%s", len(movedItems), strings.Join(deleteProblems, "；")))
+		s.notifyMain(model.NoticeErrorClearingUndo, fmt.Sprintf("已移动 %d 项，但%s", movedCount, strings.Join(deleteProblems, "；")))
 	} else {
-		s.notifyMain(model.NoticeInfo, fmt.Sprintf("已移动 %d 项到「%s」", len(movedItems), target.DisplayName))
+		s.notifyMain(model.NoticeInfo, fmt.Sprintf("已移动 %d 项到「%s」", movedCount, target.DisplayName))
 	}
 	allProblems := append(problems, deleteProblems...)
-	return len(movedItems), joinBatchProblems("批量移动部分完成", allProblems)
+	return movedCount, joinBatchProblems("批量移动部分完成", allProblems)
 }
 
 // joinBatchProblems 把逐条跳过/失败原因组装成可直接展示的错误；没有问题时返回 nil。

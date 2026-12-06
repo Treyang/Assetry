@@ -909,3 +909,77 @@ func TestM1SmallTextMountRecursiveWatchAndCleanup(t *testing.T) {
 		t.Fatalf("应用退出时应彻底停止目录监听: uid=%q", ctrl.mountWatchUID)
 	}
 }
+
+// TestM1ReviewB1SearchChangePrunesInvisibleSelectionBeforeBatchActions 回归 B1：
+// 多选 A/B 后修改搜索词使 A/B 不可见时，SetSearchQuery 立即裁剪旧选择；
+// 即使外部直接改写 SearchQuery，批量删除/移动/打标也会二次过滤不可见条目，绝不误删旧结果。
+func TestM1ReviewB1SearchChangePrunesInvisibleSelectionBeforeBatchActions(t *testing.T) {
+	ctrl, hubDir := newTestHubController(t)
+	if !ctrl.launchHubOnStart(hubDir) {
+		t.Fatal("launchHubOnStart 失败")
+	}
+	dir1 := filepath.Join(t.TempDir(), "folder-1")
+	dir2 := filepath.Join(t.TempDir(), "folder-2")
+	_ = os.MkdirAll(dir1, 0o755)
+	_ = os.MkdirAll(dir2, 0o755)
+	m1, err := ctrl.store.AddMount(dir1, core.AddMountOptions{DisplayName: "目录一"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, err := ctrl.store.AddMount(dir2, core.AddMountOptions{DisplayName: "目录二"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(m1.RootPath, "alpha-a.txt"), []byte("alpha content A"), 0o644)
+	_ = os.WriteFile(filepath.Join(m1.RootPath, "alpha-b.txt"), []byte("alpha content B"), 0o644)
+	_ = os.WriteFile(filepath.Join(m1.RootPath, "zebra-c.txt"), []byte("zebra content C"), 0o644)
+	_, _ = ctrl.store.ReconcileMount(m1.UID)
+
+	var idA, idB, idC string
+	for _, it := range ctrl.store.Items() {
+		switch {
+		case strings.Contains(it.Title, "alpha-a"):
+			idA = it.ID
+		case strings.Contains(it.Title, "alpha-b"):
+			idB = it.ID
+		case strings.Contains(it.Title, "zebra-c"):
+			idC = it.ID
+		}
+	}
+	if idA == "" || idB == "" || idC == "" {
+		t.Fatalf("测试条目未就绪: A=%q B=%q C=%q", idA, idB, idC)
+	}
+
+	// 1. 多选 A 与 B，然后经 SetSearchQuery 搜索 "zebra" 使 A/B 不可见
+	ctrl.view.SelectSingleItem(idA)
+	ctrl.view.ToggleItemSelection(idB)
+	if ctrl.view.SelectedCount() != 2 {
+		t.Fatalf("应选中 2 项: got %d", ctrl.view.SelectedCount())
+	}
+	ctrl.view.SetSearchQuery(ctrl.store, "zebra")
+	if ctrl.view.IsItemSelected(idA) || ctrl.view.IsItemSelected(idB) {
+		t.Fatalf("搜索变更后不可见旧选择 A/B 必须被清除: selected=%v", ctrl.view.EffectiveSelectedIDs())
+	}
+	if !ctrl.view.IsItemSelected(idC) {
+		t.Fatalf("搜索变更后应切换到当前可见项 C: selected=%v", ctrl.view.EffectiveSelectedIDs())
+	}
+
+	// 2. 再次多选 A 与 B，但模拟直接改写 SearchQuery 为无匹配词后触发批量删除与移动
+	ctrl.view.SetSearchQuery(ctrl.store, "")
+	ctrl.view.SelectSingleItem(idA)
+	ctrl.view.ToggleItemSelection(idB)
+	ctrl.view.SearchQuery = "no-such-keyword-xyz"
+
+	if outcome := ctrl.deleteSelectedItems(); outcome == core.DeletePerformed {
+		t.Fatal("不可见旧选择绝不应被批量删除执行")
+	}
+	if _, err := ctrl.batchMoveToMount(m2.UID); err == nil {
+		t.Fatal("不可见旧选择绝不应被批量移动执行")
+	}
+	if _, okA := ctrl.store.ItemByID(idA); !okA {
+		t.Fatal("不可见旧条目 A 不应被误删")
+	}
+	if _, okB := ctrl.store.ItemByID(idB); !okB {
+		t.Fatal("不可见旧条目 B 不应被误删")
+	}
+}

@@ -577,3 +577,88 @@ func TestReadImagePromptMetadataIntegrationWithMount(t *testing.T) {
 		t.Fatalf("扫描入库的图片应能读到同名 .md Prompt: %+v", meta)
 	}
 }
+
+// TestMoveItemsToMountProtectsExternallyReplacedSource 回归 B2 与 A1：
+// 移动复制完成后若外部程序替换源文件，绝不删除新版本源文件，同时回滚目标副本与数据库归属，且错误通知清除旧撤回绑定。
+func TestMoveItemsToMountProtectsExternallyReplacedSource(t *testing.T) {
+	f := newBatchOpsFixture(t)
+	srcPath := filepath.Join(f.first.RootPath, "rules.md")
+	if err := os.WriteFile(srcPath, []byte("old-version-v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile(t, f.first)
+	items := f.store.Items()
+	if len(items) != 1 {
+		t.Fatalf("预期 1 条记录，实际 %d", len(items))
+	}
+	itemID := items[0].ID
+
+	var lastNoticeKind model.NoticeKind
+	f.store.SetNotifier(notifierFunc(func(n model.Notice) {
+		if n.Channel == model.NoticeChannelMain {
+			lastNoticeKind = n.Kind
+		}
+	}))
+
+	replaced := false
+	f.store.moveBeforeRemoveHook = func(p string) {
+		if p == srcPath {
+			replaced = true
+			_ = os.WriteFile(p, []byte("brand-new-agent-edit-v2"), 0o644)
+		}
+	}
+	defer func() { f.store.moveBeforeRemoveHook = nil }()
+
+	moved, err := f.store.MoveItemsToMount([]string{itemID}, f.second.UID)
+	if !replaced {
+		t.Fatal("测试钩子未被触发")
+	}
+	if err == nil {
+		t.Fatal("源文件被外部替换后 MoveItemsToMount 应返回冲突错误")
+	}
+	if moved != 0 {
+		t.Fatalf("冲突项不应计为已移动: got %d", moved)
+	}
+	if lastNoticeKind != model.NoticeErrorClearingUndo {
+		t.Fatalf("移动冲突错误应使用 NoticeErrorClearingUndo 防止残留旧撤回条: got %v", lastNoticeKind)
+	}
+
+	// 新版本源文件必须完好留在原目录
+	gotSrc, readErr := os.ReadFile(srcPath)
+	if readErr != nil {
+		t.Fatalf("新版本源文件不应被删除: %v", readErr)
+	}
+	if string(gotSrc) != "brand-new-agent-edit-v2" {
+		t.Fatalf("源文件内容应保持最新外部修改: got %q", string(gotSrc))
+	}
+
+	// 目标目录不应残留旧副本
+	dstPath := filepath.Join(f.secondDir, "rules.md")
+	if _, statErr := os.Stat(dstPath); !os.IsNotExist(statErr) {
+		t.Fatalf("目标目录旧副本应已回滚清理: statErr=%v", statErr)
+	}
+
+	// 数据库与内存归属应回滚为原挂载
+	cur, ok := f.store.ItemByID(itemID)
+	if !ok {
+		t.Fatal("条目不应丢失")
+	}
+	if cur.MountUID != f.first.UID {
+		t.Fatalf("内存条目应回滚回原挂载: got %q want %q", cur.MountUID, f.first.UID)
+	}
+	// 重开 Hub 验证持久化 DB 也已完整回滚
+	f.store.Close()
+	reopened := NewLibraryStore()
+	defer reopened.Close()
+	if openErr := reopened.OpenHub(f.hubDir); openErr != nil {
+		t.Fatalf("重开 Hub 失败: %v", openErr)
+	}
+	persisted, ok := reopened.ItemByID(itemID)
+	if !ok || persisted.MountUID != f.first.UID {
+		t.Fatalf("数据库条目应回滚回原挂载: ok=%v mount=%q", ok, persisted.MountUID)
+	}
+}
+
+type notifierFunc func(model.Notice)
+
+func (fn notifierFunc) Notice(n model.Notice) { fn(n) }

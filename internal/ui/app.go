@@ -368,11 +368,12 @@ type AppController struct {
 
 	promptMetaCache map[promptCacheKey]libfs.PromptMetadata
 
-	mountWatchCancel   func()
-	mountWatchUID      string
-	mountWatchGen      uint64
-	mountWatchDispatch func(func())
-	mountWatchDebounce time.Duration
+	mountWatchCancel    func()
+	mountWatchUID       string
+	mountWatchWarnedUID string
+	mountWatchGen       uint64
+	mountWatchDispatch  func(func())
+	mountWatchDebounce  time.Duration
 
 	// 仅供单测注入的系统外壳/剪贴板替身（生产默认直连 mygo.Shell / mygo.Clipboard）
 	shellOpenPathFn      func(path string) error

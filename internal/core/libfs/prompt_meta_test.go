@@ -299,3 +299,27 @@ func TestParseA1111Parameters(t *testing.T) {
 		}
 	}
 }
+
+// TestReadImagePromptMetadataComfyUIFiltersNonPromptNodes 回归 A2：
+// ComfyUI 工作流只提取提示词编码节点（如 CLIPTextEncode），忽略 Note/SaveImage 等无关节点的 text 字段。
+func TestReadImagePromptMetadataComfyUIFiltersNonPromptNodes(t *testing.T) {
+	workflow := `{"1":{"class_type":"Note","inputs":{"text":"工作流作者注释，不应混入提示词"}},` +
+		`"2":{"class_type":"SaveImage","inputs":{"text":"output_prefix_001"}},` +
+		`"3":{"class_type":"CLIPTextEncode","inputs":{"text":"cinematic tea house at dusk"}}}`
+	path := writeTempImage(t, "comfy_filter.png", buildTestPNG(t, testTextChunk("prompt", workflow)))
+	meta := ReadImagePromptMetadata(path)
+	if meta.Prompt != "cinematic tea house at dusk" {
+		t.Fatalf("应仅提取 CLIPTextEncode 提示词并忽略 Note/SaveImage: got %q", meta.Prompt)
+	}
+	if strings.Contains(meta.Prompt, "工作流作者注释") || strings.Contains(meta.Prompt, "output_prefix_001") {
+		t.Fatalf("不应混入无关节点文本: %q", meta.Prompt)
+	}
+
+	// 若工作流中没有任何可识别的提示词节点，保留原始 JSON 不混拼无关注释
+	onlyNote := `{"1":{"class_type":"Note","inputs":{"text":"仅注释"}}}`
+	path2 := writeTempImage(t, "comfy_note_only.png", buildTestPNG(t, testTextChunk("prompt", onlyNote)))
+	meta2 := ReadImagePromptMetadata(path2)
+	if meta2.Prompt != onlyNote {
+		t.Fatalf("无提示词节点时应保留原始 JSON: got %q", meta2.Prompt)
+	}
+}

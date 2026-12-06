@@ -636,8 +636,15 @@ func (a *AppController) syncActiveMountWatch() {
 	watcher, err := mygo.WatchFiles(ctx, m.RootPath, mygo.FileWatchOptions{Recursive: true})
 	if err != nil {
 		cancel()
+		a.mountWatchUID = ""
+		a.mountWatchCancel = nil
+		if !strings.EqualFold(a.mountWatchWarnedUID, m.UID) {
+			a.mountWatchWarnedUID = m.UID
+			a.view.MainBannerToast = fmt.Sprintf("文件夹「%s」实时监听未就绪，已降级为切窗自动刷新（%v）", m.DisplayName, err)
+		}
 		return
 	}
+	a.mountWatchWarnedUID = ""
 
 	a.mountWatchGen++
 	gen := a.mountWatchGen
@@ -665,12 +672,31 @@ func (a *AppController) syncActiveMountWatch() {
 		_ = watcher.Close()
 	}
 
-	go func(mountUID string, gen uint64) {
+	go func(mountUID, mountName string, gen uint64) {
 		defer watcher.Close()
 		defer stopTimer()
 		for {
 			events, nErr := watcher.Next(ctx)
 			if nErr != nil {
+				if ctx.Err() == nil {
+					fallback := func() {
+						if a.quitting || gen != a.mountWatchGen || !strings.EqualFold(a.mountWatchUID, mountUID) {
+							return
+						}
+						a.mountWatchUID = ""
+						a.mountWatchCancel = nil
+						if !strings.EqualFold(a.mountWatchWarnedUID, mountUID) {
+							a.mountWatchWarnedUID = mountUID
+							a.view.MainBannerToast = fmt.Sprintf("文件夹「%s」实时监听已断开，已降级为切窗自动刷新", mountName)
+							a.invalidateAll()
+						}
+					}
+					if dispatch != nil {
+						dispatch(fallback)
+					} else if win != nil {
+						win.Update(fallback)
+					}
+				}
 				return
 			}
 			if len(events) == 0 {
@@ -702,7 +728,7 @@ func (a *AppController) syncActiveMountWatch() {
 			})
 			timerMu.Unlock()
 		}
-	}(m.UID, gen)
+	}(m.UID, m.DisplayName, gen)
 }
 
 // stopActiveMountWatch 立即取消并清理当前活跃的目录递归监听与去抖定时器。

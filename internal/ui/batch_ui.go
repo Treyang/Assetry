@@ -117,9 +117,10 @@ func (a *AppController) batchAddTag(rawTag string) (int, error) {
 	if a.store == nil || a.view == nil {
 		return 0, fmt.Errorf("当前库未就绪")
 	}
-	ids := a.view.EffectiveSelectedIDs()
+	ids := a.view.VisibleSelectedIDs(a.store)
 	if len(ids) == 0 {
-		return 0, fmt.Errorf("未选中任何条目")
+		a.view.SyncSelectionAfterReload(a.store)
+		return 0, fmt.Errorf("未选中任何当前可见条目")
 	}
 	count, err := a.store.AddTagToItems(ids, rawTag)
 	if err == nil {
@@ -134,7 +135,11 @@ func (a *AppController) batchSetAssetTier(tier model.AssetTier) error {
 	if a.store == nil || a.view == nil {
 		return fmt.Errorf("当前库未就绪")
 	}
-	ids := a.view.EffectiveSelectedIDs()
+	ids := a.view.VisibleSelectedIDs(a.store)
+	if len(ids) == 0 {
+		a.view.SyncSelectionAfterReload(a.store)
+		return fmt.Errorf("未选中任何当前可见条目")
+	}
 	memberIDs := make([]string, 0, len(ids))
 	seen := make(map[string]bool, len(ids))
 	skippedColl := 0
@@ -184,9 +189,11 @@ func (a *AppController) batchMoveToMount(targetMountUID string) (int, error) {
 	if a.store == nil || a.view == nil {
 		return 0, fmt.Errorf("当前库未就绪")
 	}
-	ids := a.view.EffectiveSelectedIDs()
+	ids := a.view.VisibleSelectedIDs(a.store)
 	if len(ids) == 0 {
-		return 0, fmt.Errorf("未选中任何条目")
+		a.isBatchMoveModalOpen = false
+		a.view.SyncSelectionAfterReload(a.store)
+		return 0, fmt.Errorf("未选中任何当前可见条目")
 	}
 	moved, err := a.store.MoveItemsToMount(ids, targetMountUID)
 	a.isBatchMoveModalOpen = false
@@ -211,13 +218,14 @@ func (a *AppController) deleteSingleGroup(group model.ItemGroup) core.DeleteOutc
 	return outcome
 }
 
-// deleteSelectedItems 删除当前全部选中项：多选走 store.DeleteItemGroups，单选走 store.DeleteItemGroup。
+// deleteSelectedItems 删除当前全部可见选中项：多选走 store.DeleteItemGroups，单选走 store.DeleteItemGroup。
 func (a *AppController) deleteSelectedItems() core.DeleteOutcome {
 	if a.store == nil || a.view == nil {
 		return core.DeleteFailed
 	}
-	ids := a.view.EffectiveSelectedIDs()
+	ids := a.view.VisibleSelectedIDs(a.store)
 	if len(ids) == 0 {
+		a.view.SyncSelectionAfterReload(a.store)
 		return core.DeleteFailed
 	}
 	firstIdx := indexOfGroup(a.store, ids[0])

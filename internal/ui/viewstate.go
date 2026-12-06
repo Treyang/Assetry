@@ -312,6 +312,40 @@ func (v *ViewState) ToggleSearchScopePinned() {
 	v.SearchScopePinned = !v.SearchScopePinned
 }
 
+// SetSearchQuery 统一更新主窗搜索词并立即同步可见选中集，防止旧结果里的不可见多选残留被误操作。
+func (v *ViewState) SetSearchQuery(store *core.LibraryStore, query string) {
+	v.SearchQuery = query
+	if strings.TrimSpace(query) == "" {
+		v.SearchScopePinned = false
+	}
+	if store != nil {
+		v.SyncSelectionAfterReload(store)
+	}
+}
+
+// VisibleSelectedIDs 返回当前可见结果中依然被选中的条目 ID（不自动替补无关首条），
+// 供批量删除/移动/打标做二次防线，杜绝误改不可见旧选择。
+func (v *ViewState) VisibleSelectedIDs(store *core.LibraryStore) []string {
+	raw := v.EffectiveSelectedIDs()
+	if len(raw) == 0 || store == nil {
+		return nil
+	}
+	visible := v.FilteredGroups(store)
+	if len(visible) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, id := range raw {
+		for _, g := range visible {
+			if groupContainsItem(g, id) {
+				out = append(out, id)
+				break
+			}
+		}
+	}
+	return out
+}
+
 // ClearSearchFilters 重置搜索关键词与所有二级筛选条件。
 func (v *ViewState) ClearSearchFilters() {
 	v.SearchQuery = ""

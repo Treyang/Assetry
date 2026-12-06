@@ -280,8 +280,8 @@ func parseA1111Parameters(raw string) (positive, negative, parameters string) {
 	return strings.TrimSpace(rest), "", parameters
 }
 
-// comfyPromptText 尽量把 ComfyUI 工作流 JSON 里的文本节点还原成可读 Prompt；
-// 不是 JSON、解析失败或没有文本节点时原样返回（由调用方截断），绝不丢用户的原始内容。
+// comfyPromptText 把 ComfyUI 工作流 JSON 里的提示词编码节点（如 CLIPTextEncode）还原成可读 Prompt；
+// 过滤掉 SaveImage、Note、文件名等无关节点的 text 字段；不是工作流或无匹配节点时原样返回。
 func comfyPromptText(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if !strings.HasPrefix(trimmed, "{") && !strings.HasPrefix(trimmed, "[") {
@@ -291,12 +291,75 @@ func comfyPromptText(raw string) string {
 	if err := json.Unmarshal([]byte(trimmed), &decoded); err != nil {
 		return trimmed
 	}
+	if rootMap, ok := decoded.(map[string]any); ok {
+		if texts, isWorkflow := extractComfyWorkflowPrompts(rootMap); isWorkflow {
+			if len(texts) == 0 {
+				return trimmed
+			}
+			return strings.Join(texts, "\n\n")
+		}
+	}
 	texts := make([]string, 0, 4)
 	collectJSONTexts(decoded, &texts)
 	if len(texts) == 0 {
 		return trimmed
 	}
 	return strings.Join(texts, "\n\n")
+}
+
+func isComfyPromptClassType(classType string) bool {
+	ct := strings.ToLower(strings.TrimSpace(classType))
+	if ct == "" {
+		return false
+	}
+	// 明确排除非提示词节点（保存图片、注释、预览、文件名）
+	if strings.Contains(ct, "save") || strings.Contains(ct, "note") ||
+		strings.Contains(ct, "preview") || strings.Contains(ct, "filename") {
+		return false
+	}
+	return strings.Contains(ct, "cliptextencode") ||
+		strings.Contains(ct, "textencode") ||
+		strings.Contains(ct, "prompt")
+}
+
+func extractComfyWorkflowPrompts(root map[string]any) ([]string, bool) {
+	keys := make([]string, 0, len(root))
+	for k := range root {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	isWorkflow := false
+	out := make([]string, 0, 4)
+	for _, k := range keys {
+		nodeObj, ok := root[k].(map[string]any)
+		if !ok {
+			continue
+		}
+		classType, hasClass := nodeObj["class_type"].(string)
+		if !hasClass {
+			continue
+		}
+		isWorkflow = true
+		if !isComfyPromptClassType(classType) {
+			continue
+		}
+		inputs, ok := nodeObj["inputs"].(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, field := range []string{"text", "text_g", "text_l", "prompt", "positive", "negative"} {
+			if val, ok := inputs[field].(string); ok {
+				if clean := strings.TrimSpace(val); clean != "" {
+					out = append(out, clean)
+					if len(out) >= promptMaxTextNodesInJSON {
+						return out, true
+					}
+				}
+			}
+		}
+	}
+	return out, isWorkflow
 }
 
 // collectJSONTexts 按固定顺序收集 JSON 里键名为 text 的非空字符串值（最多 promptMaxTextNodesInJSON 条）。
