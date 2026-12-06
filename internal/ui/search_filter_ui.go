@@ -46,6 +46,9 @@ func (a *AppController) renderSearchKindGroupTrigger(c *ui.Context) {
 		}
 		ui.Text(c, "⌄").FontSize(fs(10)).TextColor(fg).NoWrap()
 	})
+	ui.Popover(c.Key("search-kind-popover"), btn, &a.isKindGroupMenuOpen, func() {
+		a.renderKindGroupDropdownMenu(c)
+	})
 }
 
 // renderSearchScopeToggle 仅在跨空间检索开启时于搜索框右侧展示紧凑徽标（常态不占输入宽度，可经下拉或 ⌘⇧F 切换）。
@@ -64,71 +67,62 @@ func (a *AppController) renderSearchScopeToggle(c *ui.Context) {
 	})
 }
 
-// renderKindGroupDropdownOverlay 渲染 6 大类型下拉菜单覆层（点击任一项即切换并关闭菜单）。
-func (a *AppController) renderKindGroupDropdownOverlay(c *ui.Context) {
-	if !a.isKindGroupMenuOpen {
-		return
-	}
-	backdrop := ui.Box(c.Key("kind-menu-backdrop")).Fill().Background(ui.Transparent)
-	if backdrop.Clicked() {
-		a.isKindGroupMenuOpen = false
-	}
-	backdrop.Children(func() {
-		ui.Column(c.Key("kind-menu-card")).Absolute().Top(ToolbarHeight+4).Right(156).
-			Width(156).Padding(6).Gap(2).Radius(10).Background(ColorWhite).Border(1, ColorLine).Children(func() {
-			options := append([]model.KindGroup{model.KindGroupAll}, model.AllKindGroups()...)
-			for _, g := range options {
-				g := g
-				selected := a.view.SearchKindGroup == g
-				bg := ui.Transparent
-				fg := ColorTextPrimary
-				if selected {
-					bg = ColorAccentSoft
-					fg = ColorAccent
-				}
-				row := ui.Row(c.Key("kind-opt-"+string(g))).FillWidth().Padding(6, 10).Gap(6).AlignItems(ui.Center).
-					Radius(7).Background(bg).Cursor(ui.CursorPointer)
-				if !selected && row.Hovered() {
-					row.Background(ColorSoft)
-				}
-				if row.Clicked() {
-					a.view.SetSearchKindGroup(g)
-					a.isKindGroupMenuOpen = false
-					a.view.SyncSelectionAfterReload(a.store)
-				}
-				row.Children(func() {
-					t := ui.Text(c, g.DisplayName()).FontSize(fs(12)).TextColor(fg).Grow(1).NoWrap()
-					if selected {
-						t.Bold()
-					}
-					if selected {
-						ui.Text(c, "✓").FontSize(fs(11)).Bold().TextColor(ColorAccent)
-					}
-				})
+// renderKindGroupDropdownMenu 渲染锚定在「类型 ⌄」按钮正下方的 6 大类型下拉菜单（点击任一项即切换并关闭菜单）。
+func (a *AppController) renderKindGroupDropdownMenu(c *ui.Context) {
+	ui.Column(c.Key("kind-menu-card")).
+		Width(156).Padding(6).Gap(2).Radius(10).Background(ColorWhite).Border(1, ColorLine).Children(func() {
+		options := append([]model.KindGroup{model.KindGroupAll}, model.AllKindGroups()...)
+		for _, g := range options {
+			g := g
+			selected := a.view.SearchKindGroup == g
+			bg := ui.Transparent
+			fg := ColorTextPrimary
+			if selected {
+				bg = ColorAccentSoft
+				fg = ColorAccent
 			}
-			ui.Box(c).FillWidth().Height(1).Background(ColorLine)
-			scopeRow := ui.Row(c.Key("kind-opt-cross-space")).FillWidth().Padding(6, 10).Gap(6).AlignItems(ui.Center).
-				Radius(7).Cursor(ui.CursorPointer)
-			if a.view.SearchAllSpaces {
-				scopeRow.Background(ColorAccentSoft)
-			} else if scopeRow.Hovered() {
-				scopeRow.Background(ColorSoft)
+			row := ui.Row(c.Key("kind-opt-"+string(g))).FillWidth().Padding(6, 10).Gap(6).AlignItems(ui.Center).
+				Radius(7).Background(bg).Cursor(ui.CursorPointer)
+			if !selected && row.Hovered() {
+				row.Background(ColorSoft)
 			}
-			if scopeRow.Clicked() {
-				a.view.ToggleCrossSpaceSearch()
+			if row.Clicked() {
+				a.view.SetSearchKindGroup(g)
 				a.isKindGroupMenuOpen = false
 				a.view.SyncSelectionAfterReload(a.store)
 			}
-			scopeRow.Children(func() {
-				fg := ColorTextPrimary
-				if a.view.SearchAllSpaces {
-					fg = ColorAccent
+			row.Children(func() {
+				t := ui.Text(c, g.DisplayName()).FontSize(fs(12)).TextColor(fg).Grow(1).NoWrap()
+				if selected {
+					t.Bold()
 				}
-				ui.Text(c, "全部空间 ⌘⇧F").FontSize(fs(11.5)).Bold().TextColor(fg).Grow(1).NoWrap()
-				if a.view.SearchAllSpaces {
+				if selected {
 					ui.Text(c, "✓").FontSize(fs(11)).Bold().TextColor(ColorAccent)
 				}
 			})
+		}
+		ui.Box(c).FillWidth().Height(1).Background(ColorLine)
+		scopeRow := ui.Row(c.Key("kind-opt-cross-space")).FillWidth().Padding(6, 10).Gap(6).AlignItems(ui.Center).
+			Radius(7).Cursor(ui.CursorPointer)
+		if a.view.SearchAllSpaces {
+			scopeRow.Background(ColorAccentSoft)
+		} else if scopeRow.Hovered() {
+			scopeRow.Background(ColorSoft)
+		}
+		if scopeRow.Clicked() {
+			a.view.ToggleCrossSpaceSearch()
+			a.isKindGroupMenuOpen = false
+			a.view.SyncSelectionAfterReload(a.store)
+		}
+		scopeRow.Children(func() {
+			fg := ColorTextPrimary
+			if a.view.SearchAllSpaces {
+				fg = ColorAccent
+			}
+			ui.Text(c, "全部空间 ⌘⇧F").FontSize(fs(11.5)).Bold().TextColor(fg).Grow(1).NoWrap()
+			if a.view.SearchAllSpaces {
+				ui.Text(c, "✓").FontSize(fs(11)).Bold().TextColor(ColorAccent)
+			}
 		})
 	})
 }

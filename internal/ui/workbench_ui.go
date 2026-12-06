@@ -424,6 +424,10 @@ func (a *AppController) renderWorkbenchEditorPane(c *ui.Context, asOverlay bool)
 				})
 			})
 			ui.Box(c).FillWidth().Height(1).Background(ColorSidebarDivider)
+			// 同帧点击「关闭」已将 editorState 置 nil，必须立刻结束渲染，防止继续向 editor.View 传入 nil 导致崩溃
+			if a.editorState == nil || a.editorItemID == "" {
+				return
+			}
 
 			// 外部修改冲突卡：仅提供「重新载入」与「另存为副本」，绝不静默覆盖
 			if a.editorConflictActive || a.editorExternalChanged {
@@ -464,6 +468,9 @@ func (a *AppController) renderWorkbenchEditorPane(c *ui.Context, asOverlay bool)
 			}
 
 			// 原生 mygo/ui/editor 编辑区
+			if a.editorState == nil || a.editorState.Buffer == nil {
+				return
+			}
 			ui.Box(c).Grow(1).MinHeight(0).FillWidth().Padding(8, 12).Children(func() {
 				editor.View(c.Key("wb-editor-view-"+a.editorItemID), a.editorState).Fill()
 			})

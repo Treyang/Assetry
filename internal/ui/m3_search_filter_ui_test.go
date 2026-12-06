@@ -78,11 +78,23 @@ func TestM3AntiBloatSearchKindGroupsDynamicChipsAndCrossSpace(t *testing.T) {
 		t.Fatal("Hub 模式侧栏不应再显示旧版 12 项细碎「类型」列表")
 	}
 
-	// 2. 点击搜索框最左侧 6 大类下拉并选中「代码」，验证二级筛选条浮现且超过 6 格式折叠「更多」
+	// 2. 点击搜索框最左侧 6 大类下拉并选中「代码」，验证菜单对齐在触发器正下方且超过 6 格式折叠「更多」
+	trigRect, ok := tester.Find("类型")
+	if !ok {
+		t.Fatal("未找到 6 大类下拉触发器「类型」")
+	}
 	if err := tester.Click("类型"); err != nil {
 		t.Fatalf("点击 6 大类下拉触发器失败: %v", err)
 	}
 	tester.Frame()
+	codeOptRect, ok := tester.Find("代码")
+	if !ok {
+		t.Fatal("展开 6 大类下拉后未找到「代码」选项")
+	}
+	dx := codeOptRect.X - trigRect.X
+	if dx < -40 || dx > 60 || codeOptRect.Y <= trigRect.Y {
+		t.Fatalf("6 大类下拉菜单应锚定在「类型」按钮正下方，避免偏到检查器上方: trig=%+v opt=%+v", trigRect, codeOptRect)
+	}
 	if err := tester.Click("代码"); err != nil {
 		t.Fatalf("选择「代码」大类失败: %v", err)
 	}

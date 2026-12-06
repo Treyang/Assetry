@@ -150,13 +150,6 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 			})
 		}
 
-		// 014 M3：搜索栏 6 大类型下拉菜单
-		if a.isKindGroupMenuOpen {
-			ui.Overlay(c, func() {
-				a.renderKindGroupDropdownOverlay(c)
-			})
-		}
-
 		// 浏览器扩展配对确认卡：放在最上层，库未挂载/离线时也必须能看到
 		if a.bridge.pairing != nil {
 			ui.Overlay(c, func() {

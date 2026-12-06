@@ -102,6 +102,29 @@ func TestM4WorkbenchJournalDocsEditorConflictAndReadOnly(t *testing.T) {
 		t.Fatalf("另存为副本后原文件仍必须保持外部内容完好: got=%q", string(diskNow2))
 	}
 
+	// 回归：内嵌文档工作台点击右上角「关闭」按钮，同帧绝不向 editor.View 传 nil 导致 SIGSEGV
+	if err := tester.Click("关闭"); err != nil {
+		t.Fatalf("内嵌工作台点击「关闭」按钮失败: %v", err)
+	}
+	tester.Frame()
+	if ctrl.editorItemID != "" || ctrl.editorState != nil {
+		t.Fatalf("点击「关闭」后编辑器状态应彻底清空: itemID=%q state=%v", ctrl.editorItemID, ctrl.editorState)
+	}
+
+	// 回归：在非工作台视图（资产总览）以弹窗覆层打开编辑器后点击「关闭」，同样不得崩溃
+	ctrl.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterAssets}
+	if !ctrl.openWorkbenchEditor(journalItem.ID) {
+		t.Fatal("在资产总览视图打开弹窗编辑器失败")
+	}
+	tester.Frame()
+	if err := tester.Click("关闭"); err != nil {
+		t.Fatalf("弹窗覆层编辑器点击「关闭」按钮失败: %v", err)
+	}
+	tester.Frame()
+	if ctrl.editorItemID != "" || ctrl.editorState != nil {
+		t.Fatalf("弹窗编辑器点击「关闭」后状态应彻底清空: itemID=%q state=%v", ctrl.editorItemID, ctrl.editorState)
+	}
+
 	// 4. 基于原始资料新建笔记（混合目录就地新建，自动写双向血缘，检查器可跳）
 	mixedDir := filepath.Join(t.TempDir(), "research-mixed")
 	_ = os.MkdirAll(mixedDir, 0o755)
