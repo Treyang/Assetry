@@ -398,11 +398,24 @@ func (s *LibraryStore) CanUndoDeleteMatching(itemIDs []string) bool {
 }
 
 // UndoDeleteMatching 仅当删除撤回栈顶精确匹配 itemIDs 时才执行撤回，防止误撤其他审批批次或后续删除。
-func (s *LibraryStore) UndoDeleteMatching(itemIDs []string) (*model.AssetItem, bool) {
+// 若批次中仅部分成员恢复成功，remainingIDs 返回仍留在栈顶的未恢复条目 ID，调用方绝不得伪装全部撤回成功。
+func (s *LibraryStore) UndoDeleteMatching(itemIDs []string) (*model.AssetItem, bool, []string) {
 	if !s.CanUndoDeleteMatching(itemIDs) {
-		return nil, false
+		return nil, false, nil
 	}
-	return s.UndoLastDelete(), true
+	beforeLen := len(s.deleteUndoStack)
+	primary := s.UndoLastDelete()
+	if len(s.deleteUndoStack) == beforeLen && beforeLen > 0 {
+		top := s.deleteUndoStack[len(s.deleteUndoStack)-1]
+		remaining := make([]string, 0, len(top.items))
+		for _, snap := range top.items {
+			if snap != nil && snap.item.ID != "" {
+				remaining = append(remaining, snap.item.ID)
+			}
+		}
+		return primary, true, remaining
+	}
+	return primary, true, nil
 }
 
 // clearDeleteUndoState 清除仅属于当前库会话的撤回与待确认删除状态，并通知界面解除提示条撤回绑定。

@@ -1319,3 +1319,98 @@ func TestUnixIPCProxySharesSingleLiveStore(t *testing.T) {
 		t.Fatalf("通过 Unix IPC 写入的标签未实时出现在宿主唯一 Store 中: %v", updated.Tags)
 	}
 }
+
+func TestCrossProcessApproveSerializedByExecLock(t *testing.T) {
+	f := newMCPFixture(t)
+	inboxA, err := NewApprovalInbox(f.approvalsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inboxB, err := NewApprovalInbox(f.approvalsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteItem := f.itemByRel(f.shelfUID, "note.md")
+	tk, err := inboxA.Enqueue(ToolMoveItems, "移动到副书架", map[string]any{
+		"itemIds":        []string{noteItem.ID},
+		"targetMountUid": f.secondUID,
+		"reason":         "并发双实例审批",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var okCount atomic.Int32
+	var wg sync.WaitGroup
+	for _, bx := range []*ApprovalInbox{inboxA, inboxB} {
+		bx := bx
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := bx.Approve(context.Background(), tk.ID, f.svc); err == nil {
+				okCount.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := okCount.Load(); got != 1 {
+		t.Fatalf("跨实例并发 Approve 同一审批单必须仅成功 1 次，实际 %d 次", got)
+	}
+}
+
+func TestL2DeleteRevertPartialFailureKeepsRemainingAndRetryable(t *testing.T) {
+	f := newMCPFixture(t)
+	noteItem := f.itemByRel(f.shelfUID, "note.md")
+	coverItem := f.itemByRel(f.shelfUID, "cover.png")
+
+	tk, err := f.inbox.Enqueue(ToolDeleteItems, "批量删除 2 项", map[string]any{
+		"itemIds": []string{noteItem.ID, coverItem.ID},
+		"reason":  "测试部分撤回失败",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.inbox.Approve(context.Background(), tk.ID, f.svc); err != nil {
+		t.Fatalf("批准删除失败: %v", err)
+	}
+
+	// 临时移走废纸篓里的 note.md 制造 2 项中 1 项恢复成功、1 项恢复失败
+	trashNote := filepath.Join(f.baseDir, "trash", "note.md")
+	backupNote := filepath.Join(f.baseDir, "note.md.bak")
+	if err := os.Rename(trashNote, backupNote); err != nil {
+		t.Fatalf("移走废纸篓文件失败: %v", err)
+	}
+
+	if _, err := f.inbox.Revert(context.Background(), tk.ID, f.svc); err == nil {
+		t.Fatal("多成员删除撤回仅部分成功时必须返回错误，绝不得伪装完成")
+	}
+	gotMid, _ := f.inbox.Get(tk.ID)
+	if gotMid.Status == ApprovalReverted {
+		t.Fatalf("部分失败后审批单绝不能标为 reverted，got=%s", gotMid.Status)
+	}
+	if !gotMid.CanRevert {
+		t.Fatal("部分失败后剩余未恢复项仍在栈顶，审批单应保持 CanRevert=true 可重试")
+	}
+	// cover.png 应已恢复，note.md 仍在未恢复列表
+	if _, ok := f.store.ItemByID(coverItem.ID); !ok {
+		t.Fatal("可恢复的 cover.png 应已放回")
+	}
+	if _, ok := f.store.ItemByID(noteItem.ID); ok {
+		t.Fatal("废纸篓缺失的 note.md 不应被误标恢复")
+	}
+
+	// 放回废纸篓文件后二次撤回应成功恢复剩余项并标为 reverted
+	if err := os.Rename(backupNote, trashNote); err != nil {
+		t.Fatal(err)
+	}
+	finalTk, err := f.inbox.Revert(context.Background(), tk.ID, f.svc)
+	if err != nil {
+		t.Fatalf("修复废纸篓后重试撤回应成功: %v", err)
+	}
+	if finalTk.Status != ApprovalReverted || finalTk.CanRevert {
+		t.Fatalf("全部恢复后应标为 reverted 且 CanRevert=false: status=%s canRevert=%v", finalTk.Status, finalTk.CanRevert)
+	}
+	if _, ok := f.store.ItemByID(noteItem.ID); !ok {
+		t.Fatal("重试撤回后 note.md 应已恢复")
+	}
+}

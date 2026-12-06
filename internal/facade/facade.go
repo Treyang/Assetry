@@ -914,16 +914,31 @@ func (s *Service) UndoDelete(ctx context.Context) (UndoResultDTO, error) {
 }
 
 // UndoDeleteForItems 仅当当前删除撤回栈顶与 itemIDs 精确匹配时才执行撤回，防止跨重启假撤回或误撤其他批次。
+// 若仅部分成员恢复成功，Restored 为 false 并透传 RemainingIDs，绝不伪装整批完成。
 func (s *Service) UndoDeleteForItems(ctx context.Context, itemIDs []string) (UndoResultDTO, error) {
 	var out UndoResultDTO
 	err := s.withStore(ctx, func(st *core.LibraryStore) error {
-		restored, matched := st.UndoDeleteMatching(itemIDs)
+		restored, matched, remainingIDs := st.UndoDeleteMatching(itemIDs)
 		canUndo := st.HasUndoableDelete()
 		if !matched {
 			out = UndoResultDTO{
 				Restored: false,
 				CanUndo:  canUndo,
 				Message:  "该审批单对应的删除批次已不在撤回栈顶或应用已重启，无法自动撤回，请从系统废纸篓手动恢复",
+			}
+			return nil
+		}
+		if len(remainingIDs) > 0 {
+			out = UndoResultDTO{
+				Restored:     false,
+				CanUndo:      canUndo,
+				RemainingIDs: remainingIDs,
+				Message:      fmt.Sprintf("撤回未完全完成：仍有 %d 项未能恢复（请检查废纸篓文件或挂载在线状态后重试）", len(remainingIDs)),
+			}
+			if restored != nil {
+				out.ItemID = restored.ID
+				out.Title = restored.Title
+				s.notifyChanged("undo")
 			}
 			return nil
 		}

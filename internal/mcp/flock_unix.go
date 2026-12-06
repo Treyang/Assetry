@@ -26,9 +26,26 @@ func withFileLock(lockPath string, fn func() error) error {
 	return fn()
 }
 
+// canonicalizeLockHubDir 尽量解析符号链接与绝对路径，确保 /var 与 /private/var 等路径别名命中同一把 Hub 写锁。
+func canonicalizeLockHubDir(hubDir string) string {
+	abs, err := filepath.Abs(hubDir)
+	if err != nil {
+		abs = filepath.Clean(hubDir)
+	}
+	if realPath, err := filepath.EvalSymlinks(abs); err == nil {
+		return realPath
+	}
+	// 目录尚未创建时尝试解析其已存在的父目录
+	parent := filepath.Dir(abs)
+	if realParent, err := filepath.EvalSymlinks(parent); err == nil {
+		return filepath.Join(realParent, filepath.Base(abs))
+	}
+	return abs
+}
+
 // AcquireHubWriterLock 对指定 Hub 数据目录获取非阻塞独占写者锁（用于防止 --mcp 无头模式与 GUI 双写同一库导致内存快照漂移）。
 func AcquireHubWriterLock(hubDir string) (func(), error) {
-	lockPath := filepath.Join(hubDir, ".assetry", "hub-writer.lock")
+	lockPath := filepath.Join(canonicalizeLockHubDir(hubDir), ".assetry", "hub-writer.lock")
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, fmt.Errorf("创建 Hub 写锁目录失败: %w", err)
 	}

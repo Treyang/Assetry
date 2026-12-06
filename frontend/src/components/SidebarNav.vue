@@ -390,8 +390,8 @@ function isTagActive(tag: string): boolean {
 }
 
 .brand-head {
-  height: var(--topbar-h);
-  padding: 0 14px;
+  /* 为 macOS TitleBarHiddenInset 红黄绿交通灯留出顶部安全区 */
+  padding: 38px 14px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;

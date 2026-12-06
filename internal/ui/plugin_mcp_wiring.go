@@ -55,11 +55,13 @@ func (a *AppController) startLocalMCPIPCServer() {
 		return
 	}
 	if a.hubWriterLockRelease == nil {
-		if rel, err := mcp.AcquireHubWriterLock(a.store.HubDataDir()); err == nil {
-			a.hubWriterLockRelease = rel
-		} else {
-			log.Printf("assetry/mcp: 获取 Hub 独占写锁提示: %v", err)
+		rel, err := mcp.AcquireHubWriterLock(a.store.HubDataDir())
+		if err != nil {
+			// 未拿到 Hub 独占写锁时失败关闭，绝不监听 IPC 套接字造成双写脑裂
+			log.Printf("assetry/mcp: 未获取 Hub 独占写锁，已跳过本地 MCP IPC 启动: %v", err)
+			return
 		}
+		a.hubWriterLockRelease = rel
 	}
 	sockPath, err := mcp.DefaultIPCSocketPath()
 	if err != nil {

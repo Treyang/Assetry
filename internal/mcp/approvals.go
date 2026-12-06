@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strconv"
 	"strings"
@@ -193,9 +194,11 @@ func (in *ApprovalInbox) List() []ApprovalTicket {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 
-	_ = withFileLock(in.lockPath(), func() error {
+	if err := withFileLock(in.lockPath(), func() error {
 		return in.reloadLocked()
-	})
+	}); err != nil {
+		log.Printf("assetry/mcp: 读取审批箱列表重载失败（使用上次内存快照）: %v", err)
+	}
 
 	out := make([]ApprovalTicket, 0, len(in.tickets))
 	for _, t := range in.tickets {
@@ -230,9 +233,11 @@ func (in *ApprovalInbox) Get(id string) (ApprovalTicket, bool) {
 	}
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	_ = withFileLock(in.lockPath(), func() error {
+	if err := withFileLock(in.lockPath(), func() error {
 		return in.reloadLocked()
-	})
+	}); err != nil {
+		log.Printf("assetry/mcp: 读取审批单 %s 重载失败（使用上次内存快照）: %v", key, err)
+	}
 	t, ok := in.tickets[key]
 	if !ok {
 		return ApprovalTicket{}, false
@@ -306,103 +311,116 @@ func (in *ApprovalInbox) Approve(ctx context.Context, id string, svc *facade.Ser
 	in.execMu.Lock()
 	defer in.execMu.Unlock()
 
-	in.mu.Lock()
-	var snapshot ApprovalTicket
-	if err := withFileLock(in.lockPath(), func() error {
-		if err := in.reloadLocked(); err != nil {
-			return err
-		}
-		ticket, ok := in.tickets[key]
-		if !ok {
-			return fmt.Errorf("找不到审批单: %s", key)
-		}
-		if in.inFlight[key] {
-			snapshot = deepCopyTicket(ticket)
-			return fmt.Errorf("审批单 %s 正在执行中，请勿重复批准", key)
-		}
-		if ticket.Status != ApprovalPending {
-			snapshot = deepCopyTicket(ticket)
-			return fmt.Errorf("审批单 %s 当前状态为 %s，仅待审批状态允许批准", key, ticket.Status)
-		}
-		in.inFlight[key] = true
-		snapshot = deepCopyTicket(ticket)
-		return nil
-	}); err != nil {
-		in.mu.Unlock()
-		return snapshot, err
-	}
-	in.mu.Unlock()
-
-	defer func() {
-		in.mu.Lock()
-		delete(in.inFlight, key)
-		in.mu.Unlock()
-	}()
-
 	var (
-		result    map[string]any
-		note      string
-		canRevert bool
-		execErr   error
+		retTicket ApprovalTicket
+		retErr    error
 	)
-
-	switch snapshot.Tool {
-	case ToolDeleteItems:
-		result, note, canRevert, execErr = executeApprovedDelete(ctx, snapshot.Args, svc)
-	case ToolMoveItems:
-		result, note, canRevert, execErr = executeApprovedMove(ctx, snapshot.Args, svc)
-	case ToolSaveText:
-		result, note, execErr = executeApprovedSaveText(ctx, snapshot.Args, svc)
-		canRevert = false
-	default:
-		execErr = fmt.Errorf("不支持审批执行的工具: %q", snapshot.Tool)
-	}
-
-	in.mu.Lock()
-	defer in.mu.Unlock()
-
-	var finalTicket ApprovalTicket
-	if lockErr := withFileLock(in.lockPath(), func() error {
-		if err := in.reloadLocked(); err != nil {
-			return err
-		}
-		current, exists := in.tickets[key]
-		if !exists {
-			current = snapshot
-		}
-		prev := deepCopyTicket(current)
-		if execErr != nil {
-			// 执行未通过（如文本外部冲突或只读拦截）：保留 pending 状态并如实记录失败原因，绝不静默覆盖
-			current.DecisionNote = execErr.Error()
-			if result != nil {
-				current.Result = deepCopyMap(result)
+	// 跨进程执行锁（独立于数据文件锁）：串行化多进程 Approve/Revert，同时不阻塞 Enqueue/List/Get
+	if lockErr := withFileLock(in.execLockPath(), func() error {
+		in.mu.Lock()
+		var snapshot ApprovalTicket
+		if err := withFileLock(in.lockPath(), func() error {
+			if err := in.reloadLocked(); err != nil {
+				return err
 			}
+			ticket, ok := in.tickets[key]
+			if !ok {
+				return fmt.Errorf("找不到审批单: %s", key)
+			}
+			if in.inFlight[key] {
+				snapshot = deepCopyTicket(ticket)
+				return fmt.Errorf("审批单 %s 正在执行中，请勿重复批准", key)
+			}
+			if ticket.Status != ApprovalPending {
+				snapshot = deepCopyTicket(ticket)
+				return fmt.Errorf("审批单 %s 当前状态为 %s，仅待审批状态允许批准", key, ticket.Status)
+			}
+			in.inFlight[key] = true
+			snapshot = deepCopyTicket(ticket)
+			return nil
+		}); err != nil {
+			in.mu.Unlock()
+			retTicket, retErr = snapshot, err
+			return nil
+		}
+		in.mu.Unlock()
+
+		defer func() {
+			in.mu.Lock()
+			delete(in.inFlight, key)
+			in.mu.Unlock()
+		}()
+
+		var (
+			result    map[string]any
+			note      string
+			canRevert bool
+			execErr   error
+		)
+
+		switch snapshot.Tool {
+		case ToolDeleteItems:
+			result, note, canRevert, execErr = executeApprovedDelete(ctx, snapshot.Args, svc)
+		case ToolMoveItems:
+			result, note, canRevert, execErr = executeApprovedMove(ctx, snapshot.Args, svc)
+		case ToolSaveText:
+			result, note, execErr = executeApprovedSaveText(ctx, snapshot.Args, svc)
+			canRevert = false
+		default:
+			execErr = fmt.Errorf("不支持审批执行的工具: %q", snapshot.Tool)
+		}
+
+		in.mu.Lock()
+		defer in.mu.Unlock()
+
+		var finalTicket ApprovalTicket
+		if err := withFileLock(in.lockPath(), func() error {
+			if err := in.reloadLocked(); err != nil {
+				return err
+			}
+			current, exists := in.tickets[key]
+			if !exists {
+				current = snapshot
+			}
+			prev := deepCopyTicket(current)
+			if execErr != nil {
+				// 执行未通过（如文本外部冲突或只读拦截）：保留 pending 状态并如实记录失败原因，绝不静默覆盖
+				current.DecisionNote = execErr.Error()
+				if result != nil {
+					current.Result = deepCopyMap(result)
+				}
+				in.tickets[key] = current
+				if persistErr := in.persistLocked(); persistErr != nil {
+					in.tickets[key] = prev
+					finalTicket = deepCopyTicket(prev)
+					return fmt.Errorf("%w（同时保存失败记录出错: %v）", execErr, persistErr)
+				}
+				finalTicket = deepCopyTicket(current)
+				return execErr
+			}
+
+			current.Status = ApprovalApproved
+			current.DecidedAt = time.Now().UTC().Format(time.RFC3339Nano)
+			current.DecisionNote = note
+			current.Result = deepCopyMap(result)
+			current.CanRevert = canRevert
 			in.tickets[key] = current
-			if persistErr := in.persistLocked(); persistErr != nil {
+			if err := in.persistLocked(); err != nil {
 				in.tickets[key] = prev
-				finalTicket = deepCopyTicket(prev)
-				return fmt.Errorf("%w（同时保存失败记录出错: %v）", execErr, persistErr)
+				return err
 			}
 			finalTicket = deepCopyTicket(current)
-			return execErr
+			return nil
+		}); err != nil {
+			retTicket, retErr = finalTicket, err
+			return nil
 		}
-
-		current.Status = ApprovalApproved
-		current.DecidedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		current.DecisionNote = note
-		current.Result = deepCopyMap(result)
-		current.CanRevert = canRevert
-		in.tickets[key] = current
-		if err := in.persistLocked(); err != nil {
-			in.tickets[key] = prev
-			return err
-		}
-		finalTicket = deepCopyTicket(current)
+		retTicket, retErr = finalTicket, nil
 		return nil
 	}); lockErr != nil {
-		return finalTicket, lockErr
+		return ApprovalTicket{}, lockErr
 	}
-	return finalTicket, nil
+	return retTicket, retErr
 }
 
 // Revert 撤回一条已批准且允许撤回（CanRevert == true）的 L2 变更。
@@ -421,136 +439,167 @@ func (in *ApprovalInbox) Revert(ctx context.Context, id string, svc *facade.Serv
 	in.execMu.Lock()
 	defer in.execMu.Unlock()
 
-	in.mu.Lock()
-	var snapshot ApprovalTicket
-	if err := withFileLock(in.lockPath(), func() error {
-		if err := in.reloadLocked(); err != nil {
-			return err
-		}
-		ticket, ok := in.tickets[key]
-		if !ok {
-			return fmt.Errorf("找不到审批单: %s", key)
-		}
-		if in.inFlight[key] {
-			snapshot = deepCopyTicket(ticket)
-			return fmt.Errorf("审批单 %s 正在执行中，请稍候", key)
-		}
-		if ticket.Status != ApprovalApproved || !ticket.CanRevert {
-			snapshot = deepCopyTicket(ticket)
-			return fmt.Errorf("审批单 %s 当前不可撤回（status=%s, canRevert=%v）", key, ticket.Status, ticket.CanRevert)
-		}
-		in.inFlight[key] = true
-		snapshot = deepCopyTicket(ticket)
-		return nil
-	}); err != nil {
-		in.mu.Unlock()
-		return snapshot, err
-	}
-	in.mu.Unlock()
-
-	defer func() {
-		in.mu.Lock()
-		delete(in.inFlight, key)
-		in.mu.Unlock()
-	}()
-
 	var (
-		revertInfo       map[string]any
-		note             string
-		revertErr        error
-		clearCanRevertOn bool
-		remainingOrig    map[string]string
+		retTicket ApprovalTicket
+		retErr    error
 	)
-
-	switch snapshot.Tool {
-	case ToolDeleteItems:
-		// 回归 B4：严格绑定本次审批单删掉的精确成员 ID，栈顶不匹配或跨重启时绝不误撤其他删除
-		deletedIDs := extractDeletedMemberIDs(snapshot)
-		undoRes, err := svc.UndoDeleteForItems(ctx, deletedIDs)
-		if err != nil {
-			revertErr = err
-		} else if !undoRes.Restored {
-			msg := strings.TrimSpace(undoRes.Message)
-			if msg == "" {
-				msg = "该删除批次已不在撤回栈顶或应用已重启，无法自动撤回"
+	if lockErr := withFileLock(in.execLockPath(), func() error {
+		in.mu.Lock()
+		var snapshot ApprovalTicket
+		if err := withFileLock(in.lockPath(), func() error {
+			if err := in.reloadLocked(); err != nil {
+				return err
 			}
-			clearCanRevertOn = true
-			revertErr = errors.New(msg)
-		} else {
-			note = undoRes.Message
-			revertInfo = map[string]any{
-				"restored": undoRes.Restored,
-				"itemId":   undoRes.ItemID,
-				"title":    undoRes.Title,
-				"message":  undoRes.Message,
+			ticket, ok := in.tickets[key]
+			if !ok {
+				return fmt.Errorf("找不到审批单: %s", key)
 			}
-		}
-	case ToolMoveItems:
-		revertInfo, note, remainingOrig, revertErr = executeRevertMove(ctx, snapshot.Result, svc)
-	default:
-		revertErr = fmt.Errorf("工具 %q 不支持自动撤回", snapshot.Tool)
-	}
-
-	if revertErr != nil {
-		if clearCanRevertOn || remainingOrig != nil {
-			in.mu.Lock()
-			_ = withFileLock(in.lockPath(), func() error {
-				if err := in.reloadLocked(); err != nil {
-					return err
-				}
-				cur, ok := in.tickets[key]
-				if !ok {
-					return nil
-				}
-				if clearCanRevertOn {
-					cur.CanRevert = false
-					cur.DecisionNote = revertErr.Error()
-				}
-				if remainingOrig != nil && cur.Result != nil {
-					cur.Result["origMounts"] = remainingOrig
-					cur.DecisionNote = revertErr.Error()
-				}
-				in.tickets[key] = cur
-				snapshot = deepCopyTicket(cur)
-				return in.persistLocked()
-			})
+			if in.inFlight[key] {
+				snapshot = deepCopyTicket(ticket)
+				return fmt.Errorf("审批单 %s 正在执行中，请稍候", key)
+			}
+			if ticket.Status != ApprovalApproved || !ticket.CanRevert {
+				snapshot = deepCopyTicket(ticket)
+				return fmt.Errorf("审批单 %s 当前不可撤回（status=%s, canRevert=%v）", key, ticket.Status, ticket.CanRevert)
+			}
+			in.inFlight[key] = true
+			snapshot = deepCopyTicket(ticket)
+			return nil
+		}); err != nil {
 			in.mu.Unlock()
+			retTicket, retErr = snapshot, err
+			return nil
 		}
-		return deepCopyTicket(snapshot), revertErr
-	}
+		in.mu.Unlock()
 
-	in.mu.Lock()
-	defer in.mu.Unlock()
+		defer func() {
+			in.mu.Lock()
+			delete(in.inFlight, key)
+			in.mu.Unlock()
+		}()
 
-	var finalTicket ApprovalTicket
-	if lockErr := withFileLock(in.lockPath(), func() error {
-		if err := in.reloadLocked(); err != nil {
-			return err
+		var (
+			revertInfo          map[string]any
+			note                string
+			revertErr           error
+			clearCanRevertOn    bool
+			remainingOrig       map[string]string
+			remainingDeletedIDs []string
+		)
+
+		switch snapshot.Tool {
+		case ToolDeleteItems:
+			// 回归 B4：严格绑定本次审批单删掉的精确成员 ID；部分恢复失败时绝不伪装完成，保留剩余成员 ID 供重试
+			deletedIDs := extractDeletedMemberIDs(snapshot)
+			undoRes, err := svc.UndoDeleteForItems(ctx, deletedIDs)
+			if err != nil {
+				revertErr = err
+			} else if len(undoRes.RemainingIDs) > 0 {
+				msg := strings.TrimSpace(undoRes.Message)
+				if msg == "" {
+					msg = fmt.Sprintf("撤回未完全完成：仍有 %d 项未能恢复", len(undoRes.RemainingIDs))
+				}
+				remainingDeletedIDs = append([]string(nil), undoRes.RemainingIDs...)
+				revertErr = errors.New(msg)
+			} else if !undoRes.Restored {
+				msg := strings.TrimSpace(undoRes.Message)
+				if msg == "" {
+					msg = "该删除批次已不在撤回栈顶或应用已重启，无法自动撤回"
+				}
+				clearCanRevertOn = true
+				revertErr = errors.New(msg)
+			} else {
+				note = undoRes.Message
+				revertInfo = map[string]any{
+					"restored": undoRes.Restored,
+					"itemId":   undoRes.ItemID,
+					"title":    undoRes.Title,
+					"message":  undoRes.Message,
+				}
+			}
+		case ToolMoveItems:
+			revertInfo, note, remainingOrig, revertErr = executeRevertMove(ctx, snapshot.Result, svc)
+		default:
+			revertErr = fmt.Errorf("工具 %q 不支持自动撤回", snapshot.Tool)
 		}
-		current, exists := in.tickets[key]
-		if !exists {
-			current = snapshot
+
+		if revertErr != nil {
+			if clearCanRevertOn || remainingOrig != nil || len(remainingDeletedIDs) > 0 {
+				in.mu.Lock()
+				if persistErr := withFileLock(in.lockPath(), func() error {
+					if err := in.reloadLocked(); err != nil {
+						return err
+					}
+					cur, ok := in.tickets[key]
+					if !ok {
+						return nil
+					}
+					if clearCanRevertOn {
+						cur.CanRevert = false
+						cur.DecisionNote = revertErr.Error()
+					}
+					if remainingOrig != nil && cur.Result != nil {
+						cur.Result["origMounts"] = remainingOrig
+						cur.DecisionNote = revertErr.Error()
+					}
+					if len(remainingDeletedIDs) > 0 {
+						if cur.Result == nil {
+							cur.Result = map[string]any{}
+						}
+						cur.Result["deletedMemberIds"] = remainingDeletedIDs
+						cur.CanRevert = true
+						cur.DecisionNote = revertErr.Error()
+					}
+					in.tickets[key] = cur
+					snapshot = deepCopyTicket(cur)
+					return in.persistLocked()
+				}); persistErr != nil {
+					revertErr = fmt.Errorf("%w（同时落盘撤回状态失败: %v）", revertErr, persistErr)
+				}
+				in.mu.Unlock()
+			}
+			retTicket, retErr = deepCopyTicket(snapshot), revertErr
+			return nil
 		}
-		prev := deepCopyTicket(current)
-		current.Status = ApprovalReverted
-		current.CanRevert = false
-		current.DecidedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		current.DecisionNote = note
-		if current.Result == nil {
-			current.Result = map[string]any{}
+
+		in.mu.Lock()
+		defer in.mu.Unlock()
+
+		var finalTicket ApprovalTicket
+		if err := withFileLock(in.lockPath(), func() error {
+			if err := in.reloadLocked(); err != nil {
+				return err
+			}
+			current, exists := in.tickets[key]
+			if !exists {
+				current = snapshot
+			}
+			prev := deepCopyTicket(current)
+			current.Status = ApprovalReverted
+			current.CanRevert = false
+			current.DecidedAt = time.Now().UTC().Format(time.RFC3339Nano)
+			current.DecisionNote = note
+			if current.Result == nil {
+				current.Result = map[string]any{}
+			}
+			current.Result["revert"] = deepCopyMap(revertInfo)
+			in.tickets[key] = current
+			if err := in.persistLocked(); err != nil {
+				in.tickets[key] = prev
+				return err
+			}
+			finalTicket = deepCopyTicket(current)
+			return nil
+		}); err != nil {
+			retTicket, retErr = ApprovalTicket{}, err
+			return nil
 		}
-		current.Result["revert"] = deepCopyMap(revertInfo)
-		in.tickets[key] = current
-		if err := in.persistLocked(); err != nil {
-			in.tickets[key] = prev
-			return err
-		}
-		finalTicket = deepCopyTicket(current)
+		retTicket, retErr = finalTicket, nil
 		return nil
 	}); lockErr != nil {
 		return ApprovalTicket{}, lockErr
 	}
-	return finalTicket, nil
+	return retTicket, retErr
 }
 
 // executeApprovedDelete 执行人工已批准的删除：若命中库内原文件二次确认，则显式提交 Confirmed=true 完成移入废纸篓。
@@ -762,6 +811,10 @@ func resolveCanonicalItemIDs(ctx context.Context, svc *facade.Service, ids []str
 
 func (in *ApprovalInbox) lockPath() string {
 	return in.path + ".lock"
+}
+
+func (in *ApprovalInbox) execLockPath() string {
+	return in.path + ".exec.lock"
 }
 
 // reloadLocked 在持有 in.mu 与跨进程文件锁时从磁盘重读全部审批单，合并跨进程最新变更。

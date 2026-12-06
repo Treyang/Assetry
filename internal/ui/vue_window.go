@@ -137,7 +137,6 @@ func (a *AppController) ensureVueShellProtocols() {
 				}
 			}
 		}
-		a.startLocalMCPIPCServer()
 	})
 }
 
@@ -150,6 +149,9 @@ func (a *AppController) showVueMainWindow() {
 	a.ensureVueShellProtocols()
 	if a.onboardingWin != nil {
 		a.onboardingWin.Hide()
+	}
+	if a.mainWin != nil {
+		a.mainWin.Hide()
 	}
 	if a.vueWin == nil {
 		a.vueWin = mygo.NewWindow(mygo.WindowOptions{
