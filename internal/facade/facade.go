@@ -578,14 +578,19 @@ func (s *Service) CreateNote(ctx context.Context, req CreateNoteRequest) (ItemDe
 	err := s.withStore(ctx, func(st *core.LibraryStore) error {
 		mountUID := strings.TrimSpace(req.MountUID)
 		tags := normalizeTags(req.Tags)
+		var item model.AssetItem
 		if mountUID != "" && req.JournalToday {
-			// 只确保当天日记文件存在，不把本条笔记正文写进日记
-			if _, _, err := st.OpenOrCreateJournalToday(mountUID, time.Time{}); err != nil {
+			journalItem, _, err := st.OpenOrCreateJournalToday(mountUID, time.Time{})
+			if err != nil {
 				return err
 			}
-		}
-		var item model.AssetItem
-		if mountUID != "" {
+			item = journalItem
+			for _, tag := range tags {
+				if _, err := st.AddTagToItems([]string{item.ID}, tag); err != nil {
+					return err
+				}
+			}
+		} else if mountUID != "" {
 			created, err := st.CreateMountMarkdown(mountUID, "", req.Title, req.Body, nil)
 			if err != nil {
 				return err

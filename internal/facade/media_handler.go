@@ -16,8 +16,9 @@ import (
 // 媒体协议处理器：只服务 assetry-media://item/<uid> 与 assetry-media://thumb/<uid>，
 // 绝不接受任意绝对路径参数，杜绝路径穿越与「任何本地文件都能被页面读取」的越权。
 
-// MediaHandler 返回挂到 mygo.Protocol.Handle("assetry-media", ...) 的处理器。
-func (s *Service) MediaHandler() http.Handler {
+// NewMediaHandler 返回挂到 mygo.Protocol.Handle("assetry-media", ...) 的处理器。
+// 刻意作为包级函数而非 Service 方法，避免 mygo.BindAs 把非 JSON 的 http.Handler 暴露到前端 IPC。
+func NewMediaHandler(s *Service) http.Handler {
 	return http.HandlerFunc(s.serveMedia)
 }
 

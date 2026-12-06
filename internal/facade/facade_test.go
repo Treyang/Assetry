@@ -872,21 +872,22 @@ func TestCreateNoteJournalAndCollectionPaths(t *testing.T) {
 		t.Fatalf("笔记文件应真实写盘: %v", err)
 	}
 
-	// 日记模式：先确保当天日记存在，再新建本条笔记
+	// 日记模式：直接建/开当天日记并返回该日记条目（不额外多建一条空白笔记）
 	journal, err := f.svc.CreateNote(context.Background(), CreateNoteRequest{
 		MountUID:     f.shelfUID,
-		Title:        "日记模式笔记",
-		Body:         "# 日记模式",
 		JournalToday: true,
 	})
 	if err != nil {
-		t.Fatalf("日记模式新建笔记失败: %v", err)
+		t.Fatalf("日记模式新建/打开日记失败: %v", err)
 	}
 	if journal.ID == "" {
-		t.Fatal("日记模式应返回新建笔记条目")
+		t.Fatal("日记模式应返回当天日记条目")
 	}
 	now := time.Now()
 	journalRel := filepath.ToSlash(filepath.Join(fmt.Sprintf("%04d", now.Year()), fmt.Sprintf("%02d", int(now.Month())), now.Format("2006-01-02")+".md"))
+	if journal.RelativePath != journalRel {
+		t.Fatalf("日记模式应直接返回当天日记相对路径: got=%q want=%q", journal.RelativePath, journalRel)
+	}
 	if _, err := os.Stat(f.absPath(f.shelfDir, journalRel)); err != nil {
 		t.Fatalf("日记模式应确保当天日记文件存在: %v", err)
 	}
@@ -1280,7 +1281,7 @@ func TestMediaHandlerServesItemAndRejectsUntrusted(t *testing.T) {
 	f := newFixture(t)
 	cover := f.itemByRel(f.shelfUID, "cover.png")
 	pdf := f.itemByRel(f.shelfUID, "paper.pdf")
-	handler := f.svc.MediaHandler()
+	handler := NewMediaHandler(f.svc)
 
 	serve := func(method, target string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, target, nil)
