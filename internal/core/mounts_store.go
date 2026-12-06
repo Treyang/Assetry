@@ -1114,6 +1114,80 @@ WHERE mount_id = ? AND deleted_at IS NULL AND rel_path IS NOT NULL AND rel_path 
 	return out, nil
 }
 
+// mountViewModeTextExts 是目录视图推断视为「文本」的扩展名集合。
+var mountViewModeTextExts = map[string]bool{
+	".md":       true,
+	".markdown": true,
+	".txt":      true,
+}
+
+// isTextViewModeItem 判断条目是否属于文本/Markdown（列表视图的主要载体）。
+func isTextViewModeItem(item model.AssetItem) bool {
+	if item.Kind == model.AssetKindText {
+		return true
+	}
+	return mountViewModeTextExts[model.NormalizeExt(item.Ext)]
+}
+
+// isTextualMountEntry 判断条目是否属于文本/代码/Markdown（小型规则库递归监听的判定口径）。
+func isTextualMountEntry(item model.AssetItem) bool {
+	if item.Kind == model.AssetKindText || item.Kind == model.AssetKindCode {
+		return true
+	}
+	return mountViewModeTextExts[model.NormalizeExt(item.Ext)]
+}
+
+// InferMountViewMode 按挂载下的真实内容推断目录视图模式，返回 "docs" 或 "gallery"：
+// 有活跃条目时，文本/Markdown 占比 ≥ 50% 出 docs 列表，否则出 gallery 画廊；
+// 尚无条目时按挂载模板回退：文档/日记模板出 docs，其余出 gallery。
+func InferMountViewMode(m model.Mount, items []model.AssetItem) string {
+	total, textCount := 0, 0
+	for _, item := range items {
+		if item.MountUID != m.UID {
+			continue
+		}
+		total++
+		if isTextViewModeItem(item) {
+			textCount++
+		}
+	}
+	if total > 0 {
+		if textCount > 0 && textCount*2 >= total {
+			return "docs"
+		}
+		return "gallery"
+	}
+	if m.Template == model.MountTemplateDocs || m.Template == model.MountTemplateJournal {
+		return "docs"
+	}
+	return "gallery"
+}
+
+// SmallTextMountMaxItems 是「小型文本目录」的条目数上限（超过后不再按需开启递归监听）。
+const SmallTextMountMaxItems = 200
+
+// IsSmallTextMount 判断挂载是否值得按需开启 mygo.WatchFiles 递归监听：
+// 在线、非系统隐藏、活跃条目数在 1~200 之间，且文本/代码/Markdown 占比 ≥ 60%。
+func IsSmallTextMount(m model.Mount, items []model.AssetItem) bool {
+	if m.State != model.MountStateOnline || m.IsSystemHidden() {
+		return false
+	}
+	total, textCount := 0, 0
+	for _, item := range items {
+		if item.MountUID != m.UID {
+			continue
+		}
+		total++
+		if isTextualMountEntry(item) {
+			textCount++
+		}
+	}
+	if total == 0 || total > SmallTextMountMaxItems {
+		return false
+	}
+	return textCount*100 >= total*60
+}
+
 // ExtCount 表示扩展名在当前结果集中的出现次数，供搜索栏动态格式 chips 展示。
 type ExtCount struct {
 	Ext   string

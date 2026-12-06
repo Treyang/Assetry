@@ -2099,9 +2099,9 @@ func (s *LibraryStore) deleteGroupNow(memberIDs []string, fromNotch bool, record
 		s.pushUndoEntry(snaps...)
 	}
 
-	msg := fmt.Sprintf("已删除整组素材（共 %d 项），可撤回", len(snaps))
+	msg := fmt.Sprintf("已移除 %d 项，可一次撤回", len(snaps))
 	if len(problems) > 0 {
-		msg = fmt.Sprintf("已删除整组素材中的 %d 项，%d 项未删除（%s）；已删项仍可撤回", len(snaps), len(problems), strings.Join(problems, "；"))
+		msg = fmt.Sprintf("已移除 %d 项，%d 项未删除（%s）；已删项仍可撤回", len(snaps), len(problems), strings.Join(problems, "；"))
 	}
 	if fromNotch {
 		s.notifyNotch(model.NoticeInfo, msg)
@@ -2197,7 +2197,7 @@ func (s *LibraryStore) UndoLastDelete() *model.AssetItem {
 		s.notifyMain(model.NoticeUndoDone, fmt.Sprintf("已恢复「%s」", primary.Title))
 		return primary
 	}
-	s.notifyMain(model.NoticeUndoDone, fmt.Sprintf("已恢复整组素材（共 %d 项）", len(batch)))
+	s.notifyMain(model.NoticeUndoDone, fmt.Sprintf("已恢复 %d 项", len(batch)))
 	return primary
 }
 

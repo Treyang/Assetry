@@ -1,0 +1,416 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
+	"github.com/egoist/mygo/plugins/sqlite"
+)
+
+// expandBatchItemIDs 把多选条目展开成「含整组成员」的去重 ID 列表，保持用户原始选择顺序。
+// 条目不存在时静默跳过；空串与重复 ID 不会重复处理。
+func (s *LibraryStore) expandBatchItemIDs(itemIDs []string) []string {
+	if s == nil || len(itemIDs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(itemIDs))
+	seen := make(map[string]bool, len(itemIDs))
+	for _, id := range itemIDs {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		for _, member := range s.GroupMemberIDs(id) {
+			if member == "" || seen[member] {
+				continue
+			}
+			seen[member] = true
+			out = append(out, member)
+		}
+	}
+	return out
+}
+
+// AddTagToItems 为多选条目（自动展开整组成员后去重）批量追加同一个标签，
+// 逐条复用既有的标签落库与 FTS 重建逻辑，只处理当前可写条目并返回成功更新条数。
+// 已有该标签（大小写不敏感）的条目跳过不计；读取只读/离线挂载的条目如实汇总进错误，绝不静默吞掉。
+func (s *LibraryStore) AddTagToItems(itemIDs []string, rawTag string) (int, error) {
+	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawTag), "#"))
+	if clean == "" {
+		return 0, fmt.Errorf("标签不能为空")
+	}
+	if s == nil || s.db == nil {
+		return 0, fmt.Errorf("数据库连接未建立，标签未写入")
+	}
+	if s.IsLibraryReadOnly {
+		s.notifyMain(model.NoticeError, "当前库处于只读保护模式，批量打标已被拦截（可先从备份恢复或重新选择库）")
+		return 0, fmt.Errorf("当前库处于只读保护模式，无法批量打标")
+	}
+	if s.IsLibraryDisconnected {
+		s.notifyMain(model.NoticeError, "当前库路径已失联，批量打标未写入；插回磁盘并点击「重新检测」后再试")
+		return 0, fmt.Errorf("当前库路径已失联，无法批量打标")
+	}
+
+	ids := s.expandBatchItemIDs(itemIDs)
+	if len(ids) == 0 {
+		return 0, nil
+	}
+
+	ds := &dbStore{db: s.db}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	updated := 0
+	problems := make([]string, 0, len(ids))
+	for _, id := range ids {
+		idx := -1
+		for i := range s.baseItems {
+			if s.baseItems[i].ID == id {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			continue
+		}
+		item := s.baseItems[idx]
+		already := false
+		for _, existing := range item.Tags {
+			if strings.EqualFold(existing, clean) {
+				already = true
+				break
+			}
+		}
+		if already {
+			continue
+		}
+		if err := s.checkItemMetadataWritable(item); err != nil {
+			problems = append(problems, fmt.Sprintf("「%s」%v", item.Title, err))
+			continue
+		}
+		candidate := cloneItem(item)
+		candidate.Tags = append(candidate.Tags, clean)
+		candidate.UpdatedAt = s.nowFn()
+		if err := ds.updateItemMutable(ctx, candidate); err != nil {
+			problems = append(problems, fmt.Sprintf("「%s」写入标签失败: %v", item.Title, err))
+			continue
+		}
+		s.baseItems[idx] = candidate
+		updated++
+	}
+
+	if updated > 0 {
+		s.invalidateSearchCache()
+		s.notifyMain(model.NoticeInfo, fmt.Sprintf("已为 %d 项添加标签「%s」", updated, clean))
+	}
+	if len(problems) > 0 {
+		text := fmt.Sprintf("批量打标未全部完成：%s", strings.Join(problems, "；"))
+		s.notifyMain(model.NoticeError, text)
+		return updated, errors.New(text)
+	}
+	if updated == 0 {
+		s.notifyMain(model.NoticeInfoIfEmpty, fmt.Sprintf("所选条目已有标签「%s」", clean))
+	}
+	return updated, nil
+}
+
+// moveItemPlan 描述一条待移动条目的源文件、目标落点与新相对路径。
+type moveItemPlan struct {
+	index    int
+	item     model.AssetItem
+	srcAbs   string
+	fileName string
+	dstAbs   string
+	dstRel   string
+}
+
+// MoveItemsToMount 把多选条目（自动展开整组成员后去重）移动到 Hub 内的另一个可写文件夹：
+//   - 仅 Hub 模式可用；目标必须在线、可写、且不是内置收藏夹目录；
+//   - 跳过已在目标文件夹的条目与无本地文件的 link / note 条目；
+//   - 先把文件独占落位到目标文件夹根目录（同卷克隆/跨卷拷贝），
+//     再在单个事务里更新 mount_id / rel_path / storage / space 与 FTS 行，最后才删除旧文件：
+//     数据库提交失败时回滚清理新落盘文件，源文件与条目状态完整保留，绝不丢用户文件。
+func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string) (int, error) {
+	if s == nil || !s.hubMode || s.CurrentLocation == nil {
+		return 0, fmt.Errorf("仅在统一数据目录（Hub）模式下支持批量移动文件夹")
+	}
+	if s.IsLibraryReadOnly {
+		s.notifyMain(model.NoticeError, "当前库处于只读保护模式，批量移动已被拦截（可先从备份恢复或重新选择库）")
+		return 0, fmt.Errorf("当前库处于只读保护模式，无法批量移动")
+	}
+	if s.IsLibraryDisconnected || s.db == nil {
+		s.notifyMain(model.NoticeError, "当前库路径已失联，批量移动未执行；插回磁盘并点击「重新检测」后再试")
+		return 0, fmt.Errorf("当前库路径已失联，无法批量移动")
+	}
+
+	target, ok := s.MountByUID(targetMountUID)
+	if !ok || target.State == model.MountStateRemoved {
+		return 0, fmt.Errorf("目标文件夹不存在或已被移除")
+	}
+	if target.State != model.MountStateOnline {
+		return 0, fmt.Errorf("目标文件夹「%s」当前离线，无法移入", target.DisplayName)
+	}
+	if target.Capability != model.MountCapabilityReadWrite {
+		return 0, fmt.Errorf("目标文件夹「%s」已设为只读保护，无法移入", target.DisplayName)
+	}
+	if target.IsSystemHidden() {
+		return 0, fmt.Errorf("目标文件夹「%s」是内置收藏夹目录，不能作为移动目标", target.DisplayName)
+	}
+
+	ids := s.expandBatchItemIDs(itemIDs)
+	if len(ids) == 0 {
+		return 0, nil
+	}
+
+	plans := make([]moveItemPlan, 0, len(ids))
+	problems := make([]string, 0)
+	for _, id := range ids {
+		idx := -1
+		for i := range s.baseItems {
+			if s.baseItems[i].ID == id {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			continue
+		}
+		item := s.baseItems[idx]
+		if item.MountID == target.ID || (item.MountUID != "" && item.MountUID == target.UID) {
+			continue // 已在目标文件夹：无需移动
+		}
+		if item.RelativePath == "" || item.Kind == model.AssetKindLink || item.Kind == model.AssetKindNote {
+			continue // 无本地文件的条目没有可移动的实体
+		}
+		if item.Space == model.ItemSpaceCollection {
+			problems = append(problems, fmt.Sprintf("「%s」是收藏夹条目，请使用「转存为资产」移动到文件夹", item.Title))
+			continue
+		}
+		srcMount, mounted := s.MountForItem(item)
+		if !mounted || srcMount.State != model.MountStateOnline {
+			problems = append(problems, fmt.Sprintf("「%s」所属文件夹当前离线或已移除，已跳过", item.Title))
+			continue
+		}
+		if !srcMount.Capability.CanTrash() {
+			problems = append(problems, fmt.Sprintf("「%s」所属文件夹「%s」已设为只读保护，已跳过", item.Title, srcMount.DisplayName))
+			continue
+		}
+		srcAbs := filepath.Join(srcMount.RootPath, filepath.FromSlash(item.RelativePath))
+		within, withinErr := libfs.RealPathWithin(srcMount.RootPath, srcAbs)
+		if withinErr != nil || !within {
+			problems = append(problems, fmt.Sprintf("「%s」源文件真实路径不在文件夹内（可能是符号链接），已跳过", item.Title))
+			continue
+		}
+		info, statErr := os.Stat(srcAbs)
+		if statErr != nil || info.IsDir() {
+			problems = append(problems, fmt.Sprintf("「%s」源文件已缺失，已跳过", item.Title))
+			continue
+		}
+		plans = append(plans, moveItemPlan{
+			index:    idx,
+			item:     item,
+			srcAbs:   srcAbs,
+			fileName: filepath.Base(srcAbs),
+		})
+	}
+	if len(plans) == 0 {
+		return 0, joinBatchProblems("批量移动未执行", problems)
+	}
+
+	// 阶段一：逐个独占落位到目标文件夹根目录，并登记在途落位防对账误判为新文件。
+	placedPaths := make([]string, 0, len(plans))
+	inflightRels := make([]string, 0, len(plans))
+	cleanupPlaced := func(cause error) (int, error) {
+		var cleanupErrs []error
+		for _, rel := range inflightRels {
+			s.unregisterCollectionPlacement(target.ID, rel)
+		}
+		for _, p := range placedPaths {
+			if rmErr := os.Remove(p); rmErr != nil && !os.IsNotExist(rmErr) {
+				cleanupErrs = append(cleanupErrs, fmt.Errorf("清理刚落位的文件失败（%s）: %w", p, rmErr))
+			}
+		}
+		if len(cleanupErrs) > 0 {
+			return 0, errors.Join(append([]error{cause}, cleanupErrs...)...)
+		}
+		return 0, cause
+	}
+
+	ds := &dbStore{db: s.db}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	for i := range plans {
+		plan := &plans[i]
+		tmpPath := s.collectionTempPath("move")
+		if stageErr := libfs.StageFileToTemp(plan.srcAbs, tmpPath); stageErr != nil {
+			_ = os.Remove(tmpPath)
+			return cleanupPlaced(fmt.Errorf("暂存「%s」失败: %w", plan.item.Title, stageErr))
+		}
+		placedName, placeErr := libfs.PlaceStagedFileIntoDir(target.RootPath, tmpPath, plan.fileName)
+		if placeErr != nil {
+			if rmErr := libfs.RemoveResidual(tmpPath, placeErr); rmErr != nil {
+				return cleanupPlaced(fmt.Errorf("落位「%s」失败: %w", plan.item.Title, rmErr))
+			}
+			return cleanupPlaced(fmt.Errorf("落位「%s」失败: %w", plan.item.Title, placeErr))
+		}
+		placedPath := filepath.Join(target.RootPath, placedName)
+		within, withinErr := libfs.RealPathWithin(target.RootPath, placedPath)
+		if withinErr != nil || !within {
+			_ = os.Remove(placedPath)
+			return cleanupPlaced(fmt.Errorf("落位后的真实路径越出目标文件夹，已拒绝移动: %s", placedPath))
+		}
+		relPath, relErr := filepath.Rel(target.RootPath, placedPath)
+		if relErr != nil {
+			_ = os.Remove(placedPath)
+			return cleanupPlaced(fmt.Errorf("计算落位相对路径失败: %w", relErr))
+		}
+		relSlash := filepath.ToSlash(relPath)
+		placedPaths = append(placedPaths, placedPath)
+		inflightRels = append(inflightRels, relSlash)
+		plan.dstAbs = placedPath
+		plan.dstRel = relSlash
+		s.registerCollectionPlacement(target.ID, relSlash)
+	}
+
+	// 阶段二：单事务更新归属、相对路径、存储语义与 FTS 行。
+	storage := "in_place"
+	if target.Kind == model.MountKindSystemInbox {
+		storage = "managed"
+	}
+	now := s.nowFn()
+	nowMs := now.UnixMilli()
+	stmts := make([]sqlite.Statement, 0, len(plans)*3+1)
+	movedItems := make([]model.AssetItem, 0, len(plans))
+	for _, plan := range plans {
+		dbID := itemDBID(plan.item)
+		if dbID <= 0 {
+			return cleanupPlaced(fmt.Errorf("条目「%s」尚未落库，无法移动", plan.item.Title))
+		}
+		existingBody, bodyErr := ds.queryItemBody(ctx, dbID)
+		if bodyErr != nil {
+			return cleanupPlaced(bodyErr)
+		}
+		moved := cloneItem(plan.item)
+		moved.MountID = target.ID
+		moved.MountUID = target.UID
+		moved.RelativePath = plan.dstRel
+		moved.LocalFilePath = plan.dstAbs
+		moved.Storage = storage
+		moved.Space = model.ItemSpaceMount
+		moved.UpdatedAt = now
+		moved.FileHealth = model.FileHealth{}
+		movedItems = append(movedItems, moved)
+		stmts = append(stmts,
+			sqlite.Statement{
+				SQL: `UPDATE items SET mount_id = ?, rel_path = ?, storage = ?, space = ?, updated_at = ? WHERE id = ?`,
+				Args: []any{target.ID, schema.NullableString(plan.dstRel), schema.NullableString(storage),
+					string(model.ItemSpaceMount), nowMs, dbID},
+			},
+			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}},
+			sqlite.Statement{
+				SQL:  `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`,
+				Args: []any{dbID, schema.BuildItemFTSBody(moved, existingBody)},
+			},
+		)
+	}
+	if len(stmts) > 0 {
+		if _, txErr := s.db.Transaction(ctx, stmts); txErr != nil {
+			return cleanupPlaced(fmt.Errorf("写入移动结果失败: %w", txErr))
+		}
+	}
+	for _, rel := range inflightRels {
+		s.unregisterCollectionPlacement(target.ID, rel)
+	}
+
+	// 阶段三：数据库已提交，再删除旧文件；删除失败只如实告警，绝不影响已经正确的索引状态。
+	deleteProblems := make([]string, 0)
+	for i := range plans {
+		plan := &plans[i]
+		moved := movedItems[i]
+		if rmErr := os.Remove(plan.srcAbs); rmErr != nil && !os.IsNotExist(rmErr) {
+			deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」原文件未能删除（%v），可能被重新扫描为新条目", moved.Title, rmErr))
+		}
+		s.baseItems[plan.index] = moved
+		s.bumpItemRevision(moved.ID)
+	}
+	s.invalidateSearchCache()
+
+	if len(deleteProblems) > 0 {
+		s.notifyMain(model.NoticeError, fmt.Sprintf("已移动 %d 项，但%s", len(movedItems), strings.Join(deleteProblems, "；")))
+	} else {
+		s.notifyMain(model.NoticeInfo, fmt.Sprintf("已移动 %d 项到「%s」", len(movedItems), target.DisplayName))
+	}
+	allProblems := append(problems, deleteProblems...)
+	return len(movedItems), joinBatchProblems("批量移动部分完成", allProblems)
+}
+
+// joinBatchProblems 把逐条跳过/失败原因组装成可直接展示的错误；没有问题时返回 nil。
+func joinBatchProblems(prefix string, problems []string) error {
+	if len(problems) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s：%s", prefix, strings.Join(problems, "；"))
+}
+
+// DeleteItemGroups 批量删除多选条目（自动展开整组成员后去重）：
+//   - 只选到 1 条时与既有单条删除行为、文案、撤回完全一致；
+//   - 含需要二次确认的库内原文件时，挂起同一个 PendingInPlaceDelete（ItemIDs 为整批成员，
+//     标题注明条数），用户确认后整批一起删除；
+//   - 无需确认时直接整批软删除并移入系统废纸篓，所有快照打包成同一条撤回记录，
+//     一次 UndoLastDelete 即可完整恢复整批被删条目。
+func (s *LibraryStore) DeleteItemGroups(itemIDs []string) DeleteOutcome {
+	members := s.expandBatchItemIDs(itemIDs)
+	if len(members) == 0 {
+		return DeleteFailed
+	}
+	if len(members) == 1 {
+		return s.DeleteItem(members[0])
+	}
+
+	if s.IsLibraryReadOnly {
+		s.notifyMain(model.NoticeErrorClearingUndo, "当前库处于只读保护模式，删除操作已被拦截（可先从备份恢复或重新选择库）")
+		return DeleteFailed
+	}
+	if s.IsLibraryDisconnected || s.db == nil {
+		s.notifyMain(model.NoticeErrorClearingUndo, "当前库路径已失联，删除未执行；插回磁盘并点击「重新检测」后再试")
+		return DeleteFailed
+	}
+
+	// 逐条前置校验挂载归属、在线态与删除权限（Hub 模式失败关闭）
+	for _, id := range members {
+		item, ok := s.ItemByID(id)
+		if !ok {
+			continue
+		}
+		if err := s.checkItemDeletable(item); err != nil {
+			s.notifyMain(model.NoticeErrorClearingUndo, err.Error())
+			return DeleteFailed
+		}
+	}
+
+	// 含库内原文件时整批一起等用户确认，绝不静默删除用户自己的文件
+	for _, id := range members {
+		item, ok := s.ItemByID(id)
+		if !ok || !s.requiresInPlaceDeleteConfirm(item) {
+			continue
+		}
+		s.PendingInPlaceDelete = &PendingInPlaceDelete{
+			ItemID:    item.ID,
+			Title:     fmt.Sprintf("%s 等 %d 项", item.Title, len(members)),
+			RelPath:   item.RelativePath,
+			MemberIDs: members,
+		}
+		s.notifyMain(model.NoticeInfoClearingUndo, fmt.Sprintf("所选 %d 项中含库内原文件「%s」：确认后会把 %d 项一起移入系统废纸篓（稍后可一次撤回）", len(members), item.Title, len(members)))
+		return DeleteNeedsInPlaceConfirm
+	}
+	s.PendingInPlaceDelete = nil
+	return s.deleteGroupNow(members, false, true)
+}
