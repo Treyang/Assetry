@@ -210,7 +210,7 @@ func (a *AppController) confirmLegacyLibraryImport() {
 	a.legacyImportErrText = ""
 	a.pendingLegacyDir = ""
 	a.legacyBannerDismissed = true
-	a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterAssets}
+	a.view.SidebarFilter = a.view.DefaultHomeFilter(a.store)
 	a.view.SyncSelectionAfterReload(a.store)
 	a.view.MainBannerToast = fmt.Sprintf("已无损导入「%s」：共 %d 条（资产 %d、收藏夹 %d）",
 		res.Mount.DisplayName, res.ImportedItems, res.AssetCount, res.CollectionCount)

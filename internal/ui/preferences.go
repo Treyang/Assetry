@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"assetry/internal/core/appconfig"
+	"assetry/internal/core/model"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -38,13 +39,27 @@ const (
 // prefsDebounceDelay 是外观、账户与快捷栏偏好自动落盘的去抖时长；单测可按需覆写。
 var prefsDebounceDelay = 300 * time.Millisecond
 
+// SmartViewPreset 保存用户自定义的查询预设（落盘在 preferences.json，绝不回流 internal/core）。
+type SmartViewPreset struct {
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	Query      string          `json:"query,omitempty"`
+	KindGroup  model.KindGroup `json:"kind_group,omitempty"`
+	Exts       []string        `json:"exts,omitempty"`
+	Tags       []string        `json:"tags,omitempty"`
+	AssetsOnly bool            `json:"assets_only,omitempty"`
+	MountUID   string          `json:"mount_uid,omitempty"`
+}
+
 // UIPreferences 是落盘到 os.UserConfigDir()/assetry/preferences.json 的纯界面偏好。
 // 绝不写入资产库目录，也不回流到 internal/core。
 type UIPreferences struct {
-	Version    int             `json:"version"`
-	Account    AccountProfile  `json:"account"`
-	Appearance AppearancePrefs `json:"appearance"`
-	Notch      NotchPrefs      `json:"notch"`
+	Version                int               `json:"version"`
+	Account                AccountProfile    `json:"account"`
+	Appearance             AppearancePrefs   `json:"appearance"`
+	Notch                  NotchPrefs        `json:"notch"`
+	SmartViews             []SmartViewPreset `json:"smart_views,omitempty"`
+	LastWorkspaceParentDir string            `json:"last_workspace_parent_dir,omitempty"`
 }
 
 // AccountProfile 保存纯本地展示的账户档案（不做云端登录与同步）。
@@ -238,7 +253,60 @@ func normalizePreferences(p UIPreferences) UIPreferences {
 	if strings.TrimSpace(p.Notch.Style) != "classic" {
 		p.Notch.Style = "classic"
 	}
+
+	// 智能视图规范化并深拷贝切片，杜绝后台写盘与主线程读写产生数据竞争
+	p.SmartViews = normalizeSmartViews(p.SmartViews)
+	p.LastWorkspaceParentDir = strings.TrimSpace(p.LastWorkspaceParentDir)
 	return p
+}
+
+func normalizeSmartViews(in []SmartViewPreset) []SmartViewPreset {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]SmartViewPreset, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, sv := range in {
+		id := strings.TrimSpace(sv.ID)
+		name := strings.TrimSpace(sv.Name)
+		if id == "" || name == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		clean := SmartViewPreset{
+			ID:         id,
+			Name:       truncateRunes(name, 48),
+			Query:      strings.TrimSpace(sv.Query),
+			KindGroup:  sv.KindGroup,
+			AssetsOnly: sv.AssetsOnly,
+			MountUID:   strings.TrimSpace(sv.MountUID),
+		}
+		if len(sv.Exts) > 0 {
+			seenExt := make(map[string]bool, len(sv.Exts))
+			for _, ext := range sv.Exts {
+				norm := model.NormalizeExt(ext)
+				if norm != "" && !seenExt[norm] {
+					seenExt[norm] = true
+					clean.Exts = append(clean.Exts, norm)
+				}
+			}
+		}
+		if len(sv.Tags) > 0 {
+			seenTag := make(map[string]bool, len(sv.Tags))
+			for _, tag := range sv.Tags {
+				t := strings.TrimSpace(tag)
+				if t != "" && !seenTag[t] {
+					seenTag[t] = true
+					clean.Tags = append(clean.Tags, t)
+				}
+			}
+		}
+		out = append(out, clean)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // LoadPreferences 读取界面偏好文件：

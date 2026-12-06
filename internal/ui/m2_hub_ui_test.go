@@ -44,13 +44,13 @@ func TestM2DirectHomeLaunchAndFolderLifecycle(t *testing.T) {
 	if !ctrl.store.IsHubMode() || !ctrl.store.HasActiveLibrary() {
 		t.Fatalf("应处于 Hub 模式且库已就绪: hub=%v active=%v", ctrl.store.IsHubMode(), ctrl.store.HasActiveLibrary())
 	}
-	if ctrl.view.SidebarFilter.Kind != model.FilterAssets {
-		t.Fatalf("主页默认视图应为 FilterAssets: got=%+v", ctrl.view.SidebarFilter)
+	if ctrl.view.SidebarFilter.Kind != model.FilterAll {
+		t.Fatalf("主页默认视图应为 FilterAll: got=%+v", ctrl.view.SidebarFilter)
 	}
 
 	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
 	tester.Frame()
-	for _, want := range []string{"资产", "原始资料", "收藏夹", "收件箱", "添加文件夹"} {
+	for _, want := range []string{"全部", "仅看精选", "收藏夹", "收件箱", "添加文件夹"} {
 		if _, ok := tester.Find(want); !ok {
 			t.Fatalf("首启空主页侧栏/主窗应展示 %q", want)
 		}
@@ -93,8 +93,8 @@ func TestM2DirectHomeLaunchAndFolderLifecycle(t *testing.T) {
 	srcItem := items[0]
 	ctrl.view.SelectedItemID = srcItem.ID
 	tester.Frame()
-	if err := tester.Click("✦ 正式资产"); err != nil {
-		t.Fatalf("点击原地标为资产按钮失败: %v", err)
+	if err := tester.Click("✦ 标为资产（精选）"); err != nil {
+		t.Fatalf("点击原地标为资产开关失败: %v", err)
 	}
 	tester.Frame()
 	if ctrl.view.AssetsCount(ctrl.store) != 1 || ctrl.view.SourcesCount(ctrl.store) != 0 {
@@ -186,24 +186,24 @@ func TestM2BidirectionalRelationsJumpInInspector(t *testing.T) {
 
 	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
 
-	// 选中资产，检查器应展示「来源资料 (1)」，点击直跳原始资料
+	// 选中资产，检查器应展示简洁「来源」链接，点击直跳原始资料（不再展示重型「已衍生资产」面板）
 	ctrl.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterAssets}
 	ctrl.view.SelectedItemID = astItem.ID
 	tester.Frame()
-	if _, ok := tester.Find("来源资料 (1)"); !ok {
-		t.Fatal("资产检查器应展示「来源资料 (1)」")
+	if _, ok := tester.Find("来源"); !ok {
+		t.Fatal("资产检查器应展示「来源」链接")
 	}
 	if !ctrl.jumpToItemByUID(rawItem.UID) {
 		t.Fatal("从资产跳至来源资料失败")
 	}
-	if ctrl.view.SelectedItemID != rawItem.ID || ctrl.view.SidebarFilter.Kind != model.FilterSources {
-		t.Fatalf("跳转后应选中原始资料并切入原始资料视图: id=%s filter=%+v", ctrl.view.SelectedItemID, ctrl.view.SidebarFilter)
+	if ctrl.view.SelectedItemID != rawItem.ID || ctrl.view.SidebarFilter.Kind != model.FilterAll {
+		t.Fatalf("跳转后应选中来源资料并切入全部视图: id=%s filter=%+v", ctrl.view.SelectedItemID, ctrl.view.SidebarFilter)
 	}
 
-	// 反向：选中原始资料，检查器应展示「已衍生资产 (1)」
+	// 反向：选中原始资料，检查器不应再展示「已衍生资产」重面板
 	tester.Frame()
-	if _, ok := tester.Find("已衍生资产 (1)"); !ok {
-		t.Fatal("原始资料检查器应展示「已衍生资产 (1)」")
+	if _, ok := tester.Find("已衍生资产 (1)"); ok {
+		t.Fatal("015 界面减法后不应再展示「已衍生资产」重面板")
 	}
 }
 

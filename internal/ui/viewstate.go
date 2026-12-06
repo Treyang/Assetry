@@ -88,13 +88,16 @@ type ViewState struct {
 	SearchKindGroup     model.KindGroup
 	SearchExts          []string
 	SearchTags          []string
-	SearchAllSpaces     bool
+	SearchScopePinned   bool
 	SearchShowMoreExts  bool
 	SidebarTagsExpanded bool
+	ActiveSmartViewID   string
 	NotchSearchQuery    string
 	NotchFilterUntagged bool
 	SidebarFilter       model.SidebarFilter
 	SelectedItemID      string
+	SelectedItemIDs     []string
+	SelectionAnchorID   string
 	QuickLookItemID     string
 	IsInspectorVisible  bool
 	IsSidebarCollapsed  bool
@@ -170,17 +173,48 @@ func (v *ViewState) Items(store *core.LibraryStore) []model.AssetItem {
 	return base
 }
 
-// ActiveItemQuery 组装当前主窗口的完整显式查询（作用域跟随侧栏/顶栏，⌘⇧F 开启跨空间全局检索）。
+// IsLocalScope 判断当前侧栏是否处于局部范围（而非「全部」）。
+func (v *ViewState) IsLocalScope(store *core.LibraryStore) bool {
+	if store == nil || !store.IsHubMode() {
+		return false
+	}
+	return v.SidebarFilter.Kind != model.FilterAll
+}
+
+// IsFullLibrarySearchActive 判断当前在 Hub 模式下是否因输入关键词或跨目录标签筛选而自动走全库检索（含收藏夹）。
+// 当用户未点击「仅限当前」锁定范围（SearchScopePinned=false）时，在局部目录/收藏夹内搜关键词默认走全库。
+func (v *ViewState) IsFullLibrarySearchActive(store *core.LibraryStore) bool {
+	if store == nil || !store.IsHubMode() || v.SearchScopePinned {
+		return false
+	}
+	if v.SidebarFilter.Kind == model.FilterAll {
+		return false
+	}
+	if strings.TrimSpace(v.SearchQuery) != "" {
+		return true
+	}
+	// 在非 FilterByTag 的局部范围下点选二级标签 chip 时，默认跨全库按标签检索
+	if len(v.SearchTags) > 0 && v.SidebarFilter.Kind != model.FilterByTag {
+		return true
+	}
+	return false
+}
+
+// ActiveItemQuery 组装当前主窗口的完整显式查询：
+//   - Hub 模式下输入搜索词默认走全库检索（含收藏夹），除非用户显式点击「仅限当前」置位 SearchScopePinned；
+//   - 无搜索词时按当前侧栏/文件夹范围展示；
+//   - 历史非 Hub 单库模式保持原有分区语义不变。
 func (v *ViewState) ActiveItemQuery(store *core.LibraryStore) model.ItemQuery {
 	filter := v.SidebarFilter
-	if v.SearchAllSpaces {
+	fullLibSearch := v.IsFullLibrarySearchActive(store)
+	if fullLibSearch {
 		filter = model.SidebarFilter{Kind: model.FilterAll}
 	}
 	kindGroup := v.SearchKindGroup
 	exts := append([]string(nil), v.SearchExts...)
 	tags := append([]string(nil), v.SearchTags...)
-	// 纯收藏夹视图（未开跨空间）不应用 6 大类与文件扩展名过滤
-	if !v.SearchAllSpaces && filter.Kind == model.FilterCollections {
+	// 纯收藏夹视图（未走全库检索）不应用 6 大类与文件扩展名过滤
+	if !fullLibSearch && filter.Kind == model.FilterCollections {
 		kindGroup = model.KindGroupAll
 		exts = nil
 	}
@@ -204,15 +238,23 @@ func (v *ViewState) FilteredItems(store *core.LibraryStore) []model.AssetItem {
 
 // ShouldShowSecondaryFilterBar 判断是否应在工具栏下方浮现动态二级筛选条。
 func (v *ViewState) ShouldShowSecondaryFilterBar() bool {
-	return v.SearchKindGroup != model.KindGroupAll || len(v.SearchExts) > 0 || len(v.SearchTags) > 0 || v.SearchAllSpaces
+	return v.SearchKindGroup != model.KindGroupAll || len(v.SearchExts) > 0 || len(v.SearchTags) > 0
 }
 
-// HasActiveSecondaryFilters 判断是否存在已激活的二级组合筛选（大类 / 格式 / 标签 / 跨空间）。
+// HasActiveSecondaryFilters 判断是否存在已激活的二级组合筛选（大类 / 格式 / 标签）。
 func (v *ViewState) HasActiveSecondaryFilters() bool {
 	return v.ShouldShowSecondaryFilterBar()
 }
 
-// SetSidebarFilter 切换侧栏/顶栏作用域；作用域变化时自动清空旧二级格式/标签条件，防止残留隐形过滤。
+// CanSaveAsSmartView 判断当前是否存在可存为「智能视图」的搜索或筛选条件。
+func (v *ViewState) CanSaveAsSmartView() bool {
+	return strings.TrimSpace(v.SearchQuery) != "" ||
+		v.HasActiveSecondaryFilters() ||
+		v.SidebarFilter.Kind == model.FilterByTag ||
+		v.SidebarFilter.Kind == model.FilterAssets
+}
+
+// SetSidebarFilter 切换侧栏/顶栏作用域；作用域变化时自动清空旧二级格式/标签条件与范围锁定，防止残留隐形过滤。
 func (v *ViewState) SetSidebarFilter(filter model.SidebarFilter) {
 	if v.SidebarFilter == filter {
 		return
@@ -221,7 +263,8 @@ func (v *ViewState) SetSidebarFilter(filter model.SidebarFilter) {
 	v.SearchExts = nil
 	v.SearchTags = nil
 	v.SearchShowMoreExts = false
-	v.SearchAllSpaces = false
+	v.SearchScopePinned = false
+	v.ActiveSmartViewID = ""
 }
 
 // SetSearchKindGroup 切换 6 大类型筛选；大类变化时清空旧格式与标签子筛选，防止残留隐形过滤。
@@ -233,6 +276,7 @@ func (v *ViewState) SetSearchKindGroup(group model.KindGroup) {
 	v.SearchExts = nil
 	v.SearchTags = nil
 	v.SearchShowMoreExts = false
+	v.ActiveSmartViewID = ""
 }
 
 // ToggleSearchExt 切换二级筛选条中的文件扩展名选中态。
@@ -241,6 +285,7 @@ func (v *ViewState) ToggleSearchExt(ext string) {
 	if norm == "" {
 		return
 	}
+	v.ActiveSmartViewID = ""
 	if idx := slices.Index(v.SearchExts, norm); idx >= 0 {
 		v.SearchExts = slices.Delete(v.SearchExts, idx, idx+1)
 		return
@@ -254,6 +299,7 @@ func (v *ViewState) ToggleSearchTag(tag string) {
 	if t == "" {
 		return
 	}
+	v.ActiveSmartViewID = ""
 	if idx := slices.Index(v.SearchTags, t); idx >= 0 {
 		v.SearchTags = slices.Delete(v.SearchTags, idx, idx+1)
 		return
@@ -261,9 +307,9 @@ func (v *ViewState) ToggleSearchTag(tag string) {
 	v.SearchTags = append(v.SearchTags, t)
 }
 
-// ToggleCrossSpaceSearch 切换 ⌘⇧F 跨空间全局检索模式。
-func (v *ViewState) ToggleCrossSpaceSearch() {
-	v.SearchAllSpaces = !v.SearchAllSpaces
+// ToggleSearchScopePinned 切换搜索范围锁定状态（false=默认全库检索，true=仅限当前文件夹/收藏夹）。
+func (v *ViewState) ToggleSearchScopePinned() {
+	v.SearchScopePinned = !v.SearchScopePinned
 }
 
 // ClearSearchFilters 重置搜索关键词与所有二级筛选条件。
@@ -272,8 +318,9 @@ func (v *ViewState) ClearSearchFilters() {
 	v.SearchKindGroup = model.KindGroupAll
 	v.SearchExts = nil
 	v.SearchTags = nil
-	v.SearchAllSpaces = false
+	v.SearchScopePinned = false
 	v.SearchShowMoreExts = false
+	v.ActiveSmartViewID = ""
 }
 
 // AvailableExtsForScope 动态统计当前作用域 + 选定大类（不含自身格式/标签选中约束）下真实存在的扩展名频次。
@@ -482,10 +529,185 @@ func (v *ViewState) TotalCount(store *core.LibraryStore) int {
 	return len(model.GroupItems(v.Items(store)))
 }
 
-// DefaultHomeFilter 返回当前模式下的主页默认筛选：Hub 模式默认「资产」，旧单库模式保持「素材库」。
+// MARK: - 多选状态机（单选 / ⌘ 点选 / ⇧ 连选 / ⌘A 全选）
+
+// SelectSingleItem 设为单选某一条目并同步主焦点与连选锚点。
+func (v *ViewState) SelectSingleItem(id string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		v.SelectedItemID = ""
+		v.SelectedItemIDs = nil
+		v.SelectionAnchorID = ""
+		return
+	}
+	v.SelectedItemID = id
+	v.SelectedItemIDs = []string{id}
+	v.SelectionAnchorID = id
+}
+
+// ToggleItemSelection 响应 ⌘+点击：已选中则取消，未选中则加入多选集合；保持主焦点同步。
+func (v *ViewState) ToggleItemSelection(id string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	// 兼容直接设置 SelectedItemID 的既有路径：先把主焦点并入多选集合
+	if len(v.SelectedItemIDs) == 0 && v.SelectedItemID != "" {
+		v.SelectedItemIDs = []string{v.SelectedItemID}
+	}
+	if idx := slices.Index(v.SelectedItemIDs, id); idx >= 0 {
+		v.SelectedItemIDs = slices.Delete(v.SelectedItemIDs, idx, idx+1)
+		if v.SelectedItemID == id {
+			if len(v.SelectedItemIDs) > 0 {
+				v.SelectedItemID = v.SelectedItemIDs[len(v.SelectedItemIDs)-1]
+			} else {
+				v.SelectedItemID = ""
+			}
+		}
+		if v.SelectionAnchorID == id {
+			v.SelectionAnchorID = v.SelectedItemID
+		}
+		return
+	}
+	v.SelectedItemIDs = append(v.SelectedItemIDs, id)
+	v.SelectedItemID = id
+	v.SelectionAnchorID = id
+}
+
+// SelectItemRange 响应 ⇧+点击：从锚点到目标条目按有序可见列表做闭区间连选。
+func (v *ViewState) SelectItemRange(orderedIDs []string, targetID string) {
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		return
+	}
+	anchor := strings.TrimSpace(v.SelectionAnchorID)
+	if anchor == "" {
+		anchor = strings.TrimSpace(v.SelectedItemID)
+	}
+	if anchor == "" {
+		v.SelectSingleItem(targetID)
+		return
+	}
+	aIdx := slices.Index(orderedIDs, anchor)
+	tIdx := slices.Index(orderedIDs, targetID)
+	if aIdx < 0 || tIdx < 0 {
+		v.SelectSingleItem(targetID)
+		return
+	}
+	lo, hi := aIdx, tIdx
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	next := make([]string, 0, hi-lo+1)
+	seen := make(map[string]bool, hi-lo+1)
+	for _, id := range orderedIDs[lo : hi+1] {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		next = append(next, id)
+	}
+	v.SelectedItemIDs = next
+	v.SelectedItemID = targetID
+	v.SelectionAnchorID = anchor
+}
+
+// SelectAllItems 响应 ⌘A：全选当前可见列表的全部条目。
+func (v *ViewState) SelectAllItems(orderedIDs []string) {
+	if len(orderedIDs) == 0 {
+		v.SelectSingleItem("")
+		return
+	}
+	next := make([]string, 0, len(orderedIDs))
+	seen := make(map[string]bool, len(orderedIDs))
+	for _, id := range orderedIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		next = append(next, id)
+	}
+	if len(next) == 0 {
+		v.SelectSingleItem("")
+		return
+	}
+	v.SelectedItemIDs = next
+	if v.SelectedItemID == "" || !seen[v.SelectedItemID] {
+		v.SelectedItemID = next[0]
+	}
+	if v.SelectionAnchorID == "" || !seen[v.SelectionAnchorID] {
+		v.SelectionAnchorID = v.SelectedItemID
+	}
+}
+
+// IsItemSelected 判断指定条目 ID 是否处于当前选中集合中。
+func (v *ViewState) IsItemSelected(id string) bool {
+	if id == "" {
+		return false
+	}
+	if v.SelectedItemID == id {
+		return true
+	}
+	return slices.Contains(v.SelectedItemIDs, id)
+}
+
+// IsGroupSelected 判断指定组卡（封面或任一成员）是否处于当前选中集合中。
+func (v *ViewState) IsGroupSelected(group model.ItemGroup) bool {
+	if groupContainsItem(group, v.SelectedItemID) {
+		return true
+	}
+	for _, id := range v.SelectedItemIDs {
+		if groupContainsItem(group, id) {
+			return true
+		}
+	}
+	return false
+}
+
+// EffectiveSelectedIDs 返回去重后的当前全部选中条目 ID（兼容仅设置 SelectedItemID 的路径）。
+func (v *ViewState) EffectiveSelectedIDs() []string {
+	if len(v.SelectedItemIDs) == 0 {
+		if v.SelectedItemID == "" {
+			return nil
+		}
+		return []string{v.SelectedItemID}
+	}
+	out := make([]string, 0, len(v.SelectedItemIDs)+1)
+	seen := make(map[string]bool, len(v.SelectedItemIDs)+1)
+	for _, id := range v.SelectedItemIDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	if v.SelectedItemID != "" && !seen[v.SelectedItemID] {
+		out = append(out, v.SelectedItemID)
+	}
+	return out
+}
+
+// SelectedCount 返回当前多选集合中的有效条目数。
+func (v *ViewState) SelectedCount() int {
+	return len(v.EffectiveSelectedIDs())
+}
+
+// ClearMultiSelection 退出多选并退回到主焦点单项选中（若无主焦点则清空）。
+func (v *ViewState) ClearMultiSelection() {
+	if v.SelectedItemID != "" {
+		v.SelectedItemIDs = []string{v.SelectedItemID}
+		v.SelectionAnchorID = v.SelectedItemID
+		return
+	}
+	v.SelectedItemIDs = nil
+	v.SelectionAnchorID = ""
+}
+
+// DefaultHomeFilter 返回当前模式下的主页默认筛选：Hub 模式默认「全部（按最近排序）」，旧单库模式保持「素材库」。
 func (v *ViewState) DefaultHomeFilter(store *core.LibraryStore) model.SidebarFilter {
 	if store != nil && store.IsHubMode() {
-		return model.SidebarFilter{Kind: model.FilterAssets}
+		return model.SidebarFilter{Kind: model.FilterAll}
 	}
 	return model.SidebarFilter{Kind: model.FilterMaterials}
 }
@@ -589,14 +811,15 @@ func (v *ViewState) CountForKind(store *core.LibraryStore, kind model.AssetKind)
 }
 
 // ShouldRenderFeed 判断当前中栏是否应渲染横向帖子流：
-//   - 收藏夹（含单平台子类）在未开启跨空间全局检索时固定走帖子流；
-//   - 跨空间全局检索 / 标签 / 未打标筛选下，仅当命中结果非空且全部为收藏夹条目时走帖子流，混合结果走瀑布流画廊；
+//   - 收藏夹（含单平台子类）在未走全库检索时固定走帖子流；
+//   - 全库检索 / 标签 / 未打标筛选下，仅当命中结果非空且全部为收藏夹条目时走帖子流，混合结果走瀑布流画廊；
 //   - 其余一律走瀑布流画廊。
 func (v *ViewState) ShouldRenderFeed(store *core.LibraryStore) bool {
-	if !v.SearchAllSpaces && v.SidebarFilter.Kind == model.FilterCollections {
+	fullLib := v.IsFullLibrarySearchActive(store)
+	if !fullLib && v.SidebarFilter.Kind == model.FilterCollections {
 		return true
 	}
-	if !v.SearchAllSpaces && v.SidebarFilter.Kind != model.FilterByTag && v.SidebarFilter.Kind != model.FilterUntagged {
+	if !fullLib && v.SidebarFilter.Kind != model.FilterByTag && v.SidebarFilter.Kind != model.FilterUntagged {
 		return false
 	}
 	groups := v.FilteredGroups(store)
@@ -828,19 +1051,22 @@ func (v *ViewState) DismissOrganizeToast() {
 
 // AfterIngest 在收容成功后同步选中项、筛选与顶部面板状态。
 func (v *ViewState) AfterIngest(item model.AssetItem, fromNotch bool) {
-	v.SelectedItemID = item.ID
+	v.SelectSingleItem(item.ID)
 	if item.Space == model.ItemSpaceCollection || model.IsCollectionItem(item) {
-		v.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
+		if v.SidebarFilter.Kind != model.FilterAll {
+			v.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
+		}
 	} else if item.MountUID != "" {
-		// Hub 模式下收容的文件：若当前正在查看目标文件夹则保留当前文件夹视图；否则按资产/原始资料切换
+		// Hub 模式下收容的文件：若当前正在查看目标文件夹或「全部」，保持当前视图；
+		// 仅看精选且收容的是资产也保持；否则切到「全部」确保立即可见
 		if v.SidebarFilter.Kind == model.FilterByMount && strings.EqualFold(v.SidebarFilter.MountUID, item.MountUID) {
 			// 保持当前文件夹视图
-		} else if item.AssetTier == model.AssetTierAsset {
-			v.SidebarFilter = model.SidebarFilter{Kind: model.FilterAssets}
-		} else if item.AssetTier == model.AssetTierSource {
-			v.SidebarFilter = model.SidebarFilter{Kind: model.FilterSources}
+		} else if v.SidebarFilter.Kind == model.FilterAll {
+			// 保持「全部」视图
+		} else if v.SidebarFilter.Kind == model.FilterAssets && item.AssetTier == model.AssetTierAsset {
+			// 保持「仅看精选」视图
 		} else {
-			v.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
+			v.SidebarFilter = model.SidebarFilter{Kind: model.FilterAll}
 		}
 	} else {
 		v.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
@@ -871,20 +1097,46 @@ func (v *ViewState) AfterGroupRemoved(store *core.LibraryStore, removedIDs []str
 		}
 		removed[id] = true
 	}
-	if removed[v.SelectedItemID] {
-		groups := model.GroupItems(store.Items())
-		if len(groups) == 0 {
-			v.SelectedItemID = ""
-		} else {
-			next := groupIdxBefore
-			if next < 0 {
-				next = 0
+	// 先从多选集合剔除已删除的条目
+	if len(v.SelectedItemIDs) > 0 {
+		kept := make([]string, 0, len(v.SelectedItemIDs))
+		for _, id := range v.SelectedItemIDs {
+			if id == "" || removed[id] {
+				continue
 			}
-			if next >= len(groups) {
-				next = len(groups) - 1
+			if store != nil {
+				if _, exists := store.ItemByID(id); !exists {
+					continue
+				}
 			}
-			v.SelectedItemID = groups[next].Cover.ID
+			kept = append(kept, id)
 		}
+		v.SelectedItemIDs = kept
+	}
+	if removed[v.SelectionAnchorID] {
+		v.SelectionAnchorID = ""
+	}
+	if removed[v.SelectedItemID] {
+		if len(v.SelectedItemIDs) > 0 {
+			v.SelectedItemID = v.SelectedItemIDs[0]
+		} else {
+			groups := model.GroupItems(store.Items())
+			if len(groups) == 0 {
+				v.SelectedItemID = ""
+			} else {
+				next := groupIdxBefore
+				if next < 0 {
+					next = 0
+				}
+				if next >= len(groups) {
+					next = len(groups) - 1
+				}
+				v.SelectSingleItem(groups[next].Cover.ID)
+			}
+		}
+	}
+	if v.SelectionAnchorID == "" && v.SelectedItemID != "" {
+		v.SelectionAnchorID = v.SelectedItemID
 	}
 	if removed[v.QuickLookItemID] {
 		v.QuickLookItemID = ""
@@ -910,7 +1162,7 @@ func (v *ViewState) AfterGroupRemoved(store *core.LibraryStore, removedIDs []str
 
 // AfterUndo 在撤回成功后恢复选中项。
 func (v *ViewState) AfterUndo(restored model.AssetItem) {
-	v.SelectedItemID = restored.ID
+	v.SelectSingleItem(restored.ID)
 }
 
 // AfterRelink 记录演练期间已重新关联的条目。
@@ -921,23 +1173,59 @@ func (v *ViewState) AfterRelink(id string) {
 	v.relinkedInAnomalyIDs[id] = true
 }
 
-// SyncSelectionAfterReload 在库条目整体重读或切换视图后修正选中项：
+// SyncSelectionAfterReload 在库条目整体重读或切换视图后修正选中项与多选集合：
 // 优先保留当前视图内仍存在的选中项；否则选当前视图第一组封面；当前视图为空时清空选中，
 // 绝不把不可见（或其它分区）的条目留给右侧检查器。
 func (v *ViewState) SyncSelectionAfterReload(store *core.LibraryStore) {
 	visible := v.FilteredGroups(store)
 	if len(visible) == 0 {
-		v.SelectedItemID = ""
+		v.SelectSingleItem("")
 		return
 	}
-	if v.SelectedItemID != "" {
+	isVisible := func(id string) bool {
+		if id == "" {
+			return false
+		}
 		for _, g := range visible {
-			if groupContainsItem(g, v.SelectedItemID) {
-				return
+			if groupContainsItem(g, id) {
+				return true
 			}
 		}
+		return false
 	}
-	v.SelectedItemID = visible[0].Cover.ID
+	if len(v.SelectedItemIDs) > 0 {
+		kept := make([]string, 0, len(v.SelectedItemIDs))
+		seen := make(map[string]bool, len(v.SelectedItemIDs))
+		for _, id := range v.SelectedItemIDs {
+			if !seen[id] && isVisible(id) {
+				seen[id] = true
+				kept = append(kept, id)
+			}
+		}
+		v.SelectedItemIDs = kept
+	}
+	if v.SelectionAnchorID != "" && !isVisible(v.SelectionAnchorID) {
+		v.SelectionAnchorID = ""
+	}
+	if isVisible(v.SelectedItemID) {
+		if len(v.SelectedItemIDs) == 0 {
+			v.SelectedItemIDs = []string{v.SelectedItemID}
+		} else if !slices.Contains(v.SelectedItemIDs, v.SelectedItemID) {
+			v.SelectedItemIDs = append(v.SelectedItemIDs, v.SelectedItemID)
+		}
+		if v.SelectionAnchorID == "" {
+			v.SelectionAnchorID = v.SelectedItemID
+		}
+		return
+	}
+	if len(v.SelectedItemIDs) > 0 {
+		v.SelectedItemID = v.SelectedItemIDs[0]
+		if v.SelectionAnchorID == "" {
+			v.SelectionAnchorID = v.SelectedItemID
+		}
+		return
+	}
+	v.SelectSingleItem(visible[0].Cover.ID)
 }
 
 // AfterRemoveTag 在移除标签后，如果当前按标签筛选的标签已不存在则回到默认主页视图。

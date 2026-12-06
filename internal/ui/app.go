@@ -349,6 +349,37 @@ type AppController struct {
 	saveToAssetItemID   string
 	saveToAssetMountUID string
 	saveToAssetErrText  string
+
+	// 015 M1：日常操作、多选批量、智能视图、新建工作区、生图 Prompt 缓存与按需目录监听
+	pendingFocusSearch     bool
+	batchTagDraft          string
+	isBatchMoveModalOpen   bool
+	isSmartViewModalOpen   bool
+	smartViewNameDraft     string
+	smartViewErrText       string
+	addMountCreateMode     bool
+	addMountParentDirDraft string
+	addMountNewNameDraft   string
+
+	installedAppsMu      sync.Mutex
+	installedApps        []OpenWithApp
+	installedAppsLoaded  bool
+	installedAppsLoading bool
+
+	promptMetaCache map[promptCacheKey]libfs.PromptMetadata
+
+	mountWatchCancel   func()
+	mountWatchUID      string
+	mountWatchGen      uint64
+	mountWatchDispatch func(func())
+	mountWatchDebounce time.Duration
+
+	// 仅供单测注入的系统外壳/剪贴板替身（生产默认直连 mygo.Shell / mygo.Clipboard）
+	shellOpenPathFn      func(path string) error
+	shellOpenExternalFn  func(url string) error
+	shellShowInFolderFn  func(path string)
+	openWithAppFn        func(app OpenWithApp, path string) error
+	clipboardWriteTextFn func(text string)
 }
 
 // Run 启动基于 Go (mygo) 原生 GPU 渲染的 assetry 桌面应用。
@@ -420,6 +451,7 @@ func Run(opts LaunchOptions) error {
 		ctrl.setupWindows()
 		ctrl.startBridgeServer()
 		ctrl.prefetchSystemFonts()
+		ctrl.prefetchInstalledApps()
 
 		if !opts.ForceOnboarding && ctrl.launchHubOnStart("") {
 			// 014 默认直进主页，取消前置启动选库引导窗。
@@ -607,6 +639,7 @@ func (a *AppController) showOnboardingWindow() {
 }
 
 func (a *AppController) openOnboardingWindow() {
+	a.stopActiveMountWatch()
 	a.cancelAllActiveAndStoreIngest()
 	a.resetIngestBusyUI()
 	a.ocrGeneration++
@@ -628,6 +661,8 @@ func (a *AppController) openOnboardingWindow() {
 
 func (a *AppController) onLibraryBound() {
 	a.stopWorkbenchFileWatch()
+	a.stopActiveMountWatch()
+	clear(a.promptMetaCache)
 	a.editorItemID = ""
 	a.editorState = nil
 	a.editorConflictActive = false
@@ -655,8 +690,9 @@ func (a *AppController) onLibraryBound() {
 	a.showMainWindow()
 	a.syncNotchWindowBounds()
 	// 换库、恢复备份、只读打开后清空旧选中项，避免跨库同 rowid（a-N）撞号误选旧条目。
-	a.view.SelectedItemID = ""
+	a.view.SelectSingleItem("")
 	a.view.SyncSelectionAfterReload(a.store)
+	a.syncActiveMountWatch()
 	a.invalidateAll()
 	a.pumpOCR()
 	a.pumpThumb()

@@ -50,6 +50,8 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 				a.renderActiveMountOfflineBanner(c)
 				a.renderMountWorkbenchBar(c)
 				a.renderCollectionActionBar(c)
+				// 015 M1：多选批量操作栏
+				a.renderBatchActionBar(c)
 
 				// 画布主体
 				ui.Box(c).Grow(1).MinWidth(0).FillWidth().Background(ColorWhite).Children(func() {
@@ -149,6 +151,16 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 				a.renderSaveToAssetModal(c)
 			})
 		}
+		if a.isBatchMoveModalOpen {
+			ui.Overlay(c, func() {
+				a.renderBatchMoveModal(c)
+			})
+		}
+		if a.isSmartViewModalOpen {
+			ui.Overlay(c, func() {
+				a.renderSmartViewModal(c)
+			})
+		}
 
 		// 浏览器扩展配对确认卡：放在最上层，库未挂载/离线时也必须能看到
 		if a.bridge.pairing != nil {
@@ -159,12 +171,32 @@ func (a *AppController) renderMainWindowView(c *ui.Context) {
 	})
 }
 
+func (a *AppController) hasOpenModal() bool {
+	return a.view.QuickLookItemID != "" ||
+		a.isQuickNoteModalOpen ||
+		a.isAddMountModalOpen ||
+		a.manageMountUID != "" ||
+		a.legacyImportPreview != nil ||
+		a.isNewMdModalOpen ||
+		a.isNewSubdirModalOpen ||
+		a.isCollNoteModalOpen ||
+		a.saveToAssetItemID != "" ||
+		a.isBatchMoveModalOpen ||
+		a.isSmartViewModalOpen ||
+		a.bridge.pairing != nil ||
+		(a.editorItemID != "" && !a.shouldRenderDocumentWorkbench())
+}
+
 func (a *AppController) handleMainWindowShortcuts(c *ui.Context) {
 	if c.Shortcut(0, ui.KeyEscape) {
 		if a.view.QuickLookItemID != "" {
 			a.view.QuickLookItemID = ""
 		} else if a.isKindGroupMenuOpen {
 			a.isKindGroupMenuOpen = false
+		} else if a.isSmartViewModalOpen {
+			a.isSmartViewModalOpen = false
+		} else if a.isBatchMoveModalOpen {
+			a.isBatchMoveModalOpen = false
 		} else if a.saveToAssetItemID != "" {
 			a.saveToAssetItemID = ""
 		} else if a.isCollNoteModalOpen {
@@ -184,16 +216,41 @@ func (a *AppController) handleMainWindowShortcuts(c *ui.Context) {
 			a.manageMountUID = ""
 		} else if a.isQuickNoteModalOpen {
 			a.isQuickNoteModalOpen = false
+		} else if a.view.SelectedCount() > 1 {
+			a.view.ClearMultiSelection()
 		}
 	}
-	// ⌘⇧F：一键切换跨空间全局检索（即使焦点在搜索框内也可生效）
-	if a.store != nil && a.store.IsHubMode() && c.Shortcut(ui.Cmd|ui.Shift, ui.KeyF) {
-		a.view.ToggleCrossSpaceSearch()
-		a.view.SyncSelectionAfterReload(a.store)
+
+	hasModal := a.hasOpenModal()
+
+	// ⌘F：无论当前焦点在哪都聚焦主窗搜索框（模态窗开启时不抢焦）
+	if !hasModal && c.Shortcut(ui.Cmd, ui.KeyF) {
+		a.pendingFocusSearch = true
+		a.invalidateAll()
 	}
 
-	// Space / I / Cmd+V / Cmd+Z 仅在焦点不在文本输入控件时触发，严禁干扰正常打字（⌘, 仅在应用菜单全局注册）
-	if !c.FocusTakesText() {
+	// Space / I / 方向键 / 回车 / ⌘⌫ / ⌘A / ⌘V / ⌘Z 仅在无模态窗且焦点不在文本输入控件时触发
+	if !hasModal && !c.FocusTakesText() {
+		if c.Shortcut(0, ui.KeyLeft) {
+			a.moveSelectionByKey(ui.KeyLeft)
+		} else if c.Shortcut(0, ui.KeyRight) {
+			a.moveSelectionByKey(ui.KeyRight)
+		} else if c.Shortcut(0, ui.KeyUp) {
+			a.moveSelectionByKey(ui.KeyUp)
+		} else if c.Shortcut(0, ui.KeyDown) {
+			a.moveSelectionByKey(ui.KeyDown)
+		}
+		if c.Shortcut(0, ui.KeyEnter) {
+			if sel := a.view.SelectedItem(a.store); sel != nil {
+				a.openItemWithDefaultApp(*sel)
+			}
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyBackspace) {
+			a.deleteSelectedItems()
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyA) {
+			a.selectAllVisibleItems()
+		}
 		if c.Shortcut(0, ui.KeySpace) {
 			if a.view.QuickLookItemID != "" {
 				a.view.QuickLookItemID = ""
@@ -289,10 +346,9 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 		ui.Scroll(c.Key("sidebar-scroll")).Grow(1).FillWidth().Scrollbars(false).Children(func() {
 			ui.Column(c).FillWidth().Gap(14).Children(func() {
 				if a.store.IsHubMode() {
-					// 014 空间入口（资产 / 原始资料 / 收藏夹 + 动态平台 / 未打标）
+					// 015 M1 空间入口（全部 / 收藏夹 + 动态平台 / 未打标）
 					ui.Column(c).FillWidth().Gap(2).Children(func() {
-						a.renderSidebarRow(c, "assets", "✦", "资产", a.view.AssetsCount(a.store), model.SidebarFilter{Kind: model.FilterAssets})
-						a.renderSidebarRow(c, "sources", "◌", "原始资料", a.view.SourcesCount(a.store), model.SidebarFilter{Kind: model.FilterSources})
+						a.renderSidebarRow(c, "all", "⊞", "全部", a.view.TotalCount(a.store), model.SidebarFilter{Kind: model.FilterAll})
 						a.renderSidebarRow(c, "collections", "◈", "收藏夹", a.view.CollectionsCount(a.store), model.SidebarFilter{Kind: model.FilterCollections})
 						for _, pc := range a.view.CollectionPlatformCounts(a.store) {
 							a.renderSidebarPlatformRow(c, pc)
@@ -300,7 +356,10 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 						a.renderSidebarRow(c, "untagged", "○", "未打标", a.view.UntaggedCount(a.store), model.SidebarFilter{Kind: model.FilterUntagged})
 					})
 
-					// 014 自定义文件夹区
+					// 015 M1：用户保存的智能视图
+					a.renderSidebarSmartViewsSection(c)
+
+					// 自定义文件夹区
 					a.renderSidebarMountsSection(c)
 				} else {
 					ui.Column(c).FillWidth().Gap(2).Children(func() {
@@ -395,6 +454,7 @@ func (a *AppController) renderSidebarRow(c *ui.Context, key, icon, title string,
 	if row.Clicked() {
 		a.view.SetSidebarFilter(filter)
 		a.view.SyncSelectionAfterReload(a.store)
+		a.syncActiveMountWatch()
 	}
 	row.Children(func() {
 		ui.Text(c, icon).FontSize(fs(11)).TextColor(iconC).Width(13)
@@ -428,6 +488,7 @@ func (a *AppController) renderSidebarPlatformRow(c *ui.Context, pc model.Platfor
 	if row.Clicked() {
 		a.view.SetSidebarFilter(filter)
 		a.view.SyncSelectionAfterReload(a.store)
+		a.syncActiveMountWatch()
 	}
 	row.Children(func() {
 		ui.Text(c, "·").FontSize(fs(12)).Bold().TextColor(dotC).Width(10)
@@ -476,13 +537,34 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			a.view.IsSidebarCollapsed = !a.view.IsSidebarCollapsed
 		})
 
-		showTierTabs := !compact && a.store != nil && a.store.IsHubMode() &&
-			(a.view.SidebarFilter.Kind == model.FilterAssets || a.view.SidebarFilter.Kind == model.FilterSources || a.view.SidebarFilter.Kind == model.FilterMaterials)
+		showAssetsOnlyToggle := a.store != nil && a.store.IsHubMode() &&
+			(a.view.SidebarFilter.Kind == model.FilterAll || a.view.SidebarFilter.Kind == model.FilterAssets)
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-			if showTierTabs {
-				a.renderHubTierScopeTabs(c)
-			} else {
-				ui.Text(c, a.currentViewTitle()).FontSize(titleFont).Bold().TextColor(ColorInk).NoWrap()
+			ui.Text(c, a.currentViewTitle()).FontSize(titleFont).Bold().TextColor(ColorInk).NoWrap()
+			if showAssetsOnlyToggle {
+				isAssetsOnly := a.view.SidebarFilter.Kind == model.FilterAssets
+				bg, bdr, fg := ColorSoft, ColorLine, ColorTextSecondary
+				if isAssetsOnly {
+					bg, bdr, fg = ColorAccentSoft, ColorAccent, ColorAccent
+				}
+				togBtn := ui.Box(c.Key("hub-assets-only-toggle")).Padding(3, 8).Radius(7).
+					Background(bg).Border(1, bdr).Cursor(ui.CursorPointer).Shrink(0).
+					Tooltip("一键切换「全部」与「仅看精选资产」")
+				if togBtn.Clicked() {
+					if isAssetsOnly {
+						a.view.SetSidebarFilter(model.SidebarFilter{Kind: model.FilterAll})
+					} else {
+						a.view.SetSidebarFilter(model.SidebarFilter{Kind: model.FilterAssets})
+					}
+					a.view.SyncSelectionAfterReload(a.store)
+					a.syncActiveMountWatch()
+				}
+				togBtn.Children(func() {
+					t := ui.Text(c, "仅看精选").FontSize(fs(11)).TextColor(fg).NoWrap()
+					if isAssetsOnly {
+						t.Bold()
+					}
+				})
 			}
 			// 仅搜索时显示匹配条数，平时不与左侧栏重复显示总数
 			if !compact && strings.TrimSpace(a.view.SearchQuery) != "" {
@@ -490,7 +572,7 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			}
 		})
 
-		// 实时中文搜索框（最左侧内置 6 大类型下拉，Grow(1) 充分舒展防文字裁切）
+		// 实时中文搜索框（最左侧内置 6 大类型下拉，右侧按需展示范围胶囊）
 		searchBorder := ColorLine
 		if a.view.SearchQuery != "" || a.view.HasActiveSecondaryFilters() {
 			searchBorder = ColorAccent
@@ -501,12 +583,17 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 		searchWrap.Children(func() {
 			a.renderSearchKindGroupTrigger(c)
 			ui.Box(c).Width(2).Shrink(0)
-			ui.TextInput(c.Key("main-search-in"), &a.view.SearchQuery).
+			searchIn := ui.TextInput(c.Key("main-search-in"), &a.view.SearchQuery).
 				Placeholder("搜索标题、标签或图中文字").FontSize(searchFont).Grow(1).MinWidth(0)
+			if a.pendingFocusSearch {
+				searchIn.Focus()
+				a.pendingFocusSearch = false
+			}
 			if a.view.SearchQuery != "" {
 				clr := ui.Box(c.Key("main-search-clr")).Padding(2, 4).Shrink(0).Cursor(ui.CursorPointer)
 				if clr.Clicked() {
 					a.view.SearchQuery = ""
+					a.view.SearchScopePinned = false
 				}
 				clr.Children(func() {
 					ui.Text(c, "✕").FontSize(fs(10)).TextColor(ColorTextLight)
@@ -514,6 +601,18 @@ func (a *AppController) renderMainToolbar(c *ui.Context) {
 			}
 			a.renderSearchScopeToggle(c)
 		})
+
+		if !compact && a.store != nil && a.store.IsHubMode() && a.view.CanSaveAsSmartView() && !a.view.ShouldShowSecondaryFilterBar() {
+			svQuick := ui.Box(c.Key("tb-save-smart-view")).Padding(4, 8).Radius(7).
+				Background(ColorAccentSoft).Border(1, ColorAccent.Alpha(0.3)).Shrink(0).Cursor(ui.CursorPointer).
+				Tooltip("将当前搜索或筛选存为侧栏智能视图")
+			if svQuick.Clicked() {
+				a.openSaveSmartViewModal()
+			}
+			svQuick.Children(func() {
+				ui.Text(c, "存为智能视图").FontSize(fs(10.5)).Bold().TextColor(ColorAccent).NoWrap()
+			})
+		}
 
 		a.renderToolbarIconBtn(c, "tb-paste", "贴", false, btnSize, "粘贴 (⌘V)", func() {
 			a.pasteClipboardIntoLibrary(false)
@@ -589,7 +688,7 @@ func (a *AppController) currentViewTitle() string {
 		return "#" + a.view.SidebarFilter.Tag
 	default:
 		if a.store != nil && a.store.IsHubMode() {
-			return "资产"
+			return "全部"
 		}
 		return "素材库"
 	}
@@ -731,6 +830,10 @@ func (a *AppController) renderMasonryGrid(c *ui.Context) {
 	a.masonryCols = cols
 
 	placements, totalH := layoutMasonry(groups, cols, colW)
+	orderedIDs := make([]string, 0, len(groups))
+	for _, g := range groups {
+		orderedIDs = append(orderedIDs, g.Cover.ID)
+	}
 	animating := !a.masonryReflowUntil.IsZero() && c.Now().Before(a.masonryReflowUntil)
 
 	ui.Scroll(c.Key("masonry-scroll")).Fill().TrackScroll(&a.masonryScroll).Children(func() {
@@ -752,7 +855,7 @@ func (a *AppController) renderMasonryGrid(c *ui.Context) {
 						ah = slot.Jump("mh", pl.PreviewH)
 					}
 					slot.Left(ax).Top(ay).Width(aw).Children(func() {
-						a.renderMasonryCard(c, pl.Group, aw, ah)
+						a.renderMasonryCard(c, pl.Group, orderedIDs, aw, ah)
 					})
 				}
 			})
@@ -760,9 +863,10 @@ func (a *AppController) renderMasonryGrid(c *ui.Context) {
 	})
 }
 
-func (a *AppController) renderMasonryCard(c *ui.Context, group model.ItemGroup, cardW, previewH float32) {
+func (a *AppController) renderMasonryCard(c *ui.Context, group model.ItemGroup, orderedIDs []string, cardW, previewH float32) {
 	item := group.Cover
-	isSel := groupContainsItem(group, a.view.SelectedItemID)
+	isSel := a.view.IsGroupSelected(group)
+	isMultiSel := a.view.SelectedCount() > 1 && isSel
 	tags := groupTags(group)
 	isXPost := model.IsXPostGroup(group)
 	cardTitle := model.DisplayTitleForGroup(group)
@@ -776,20 +880,24 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group model.ItemGroup, 
 	if isSel {
 		bdrW = 2
 		bdrC = ColorTeal
+		if isMultiSel {
+			bdrC = ColorAccent
+		}
 	}
 
 	card := ui.Column(c.Key("card-"+item.ID)).Width(cardW).Radius(12).Clip().
 		Background(ColorWhite).Border(bdrW, bdrC).Cursor(ui.CursorPointer).
 		DragDataFrom(func() transfer.Data {
-			return makeTransferDataForGroup(group)
+			return a.makeTransferDataForDrag(group)
 		}, transfer.DragOptions{Operations: transfer.Copy})
+	a.attachItemContextMenu(card, group)
 
 	hovered := card.Hovered()
 	if card.Clicks() >= 2 {
-		a.view.SelectedItemID = item.ID
-		a.openQuickLookForGroup(group, 0)
+		a.view.SelectSingleItem(item.ID)
+		a.openItemWithDefaultApp(item)
 	} else if card.Clicked() {
-		a.view.SelectedItemID = item.ID
+		a.handleCardClick(orderedIDs, group, card.ClickModifiers())
 	}
 
 	card.Children(func() {
@@ -801,8 +909,8 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group model.ItemGroup, 
 				drawAssetArtworkFitted(c, a.bitmaps, item, cardW, previewH, false, true)
 			}
 
-			if len(group.Members) > 1 || group.HasVideo {
-				ui.Row(c).Absolute().Top(8).Right(8).Gap(4).Children(func() {
+			if len(group.Members) > 1 || group.HasVideo || isMultiSel {
+				ui.Row(c).Absolute().Top(8).Right(8).Gap(4).AlignItems(ui.Center).Children(func() {
 					if group.HasVideo {
 						ui.Box(c).Padding(2, 7).Radius(10).Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
 							ui.Text(c, "视频").FontSize(fs(9.5)).Bold().TextColor(ColorNotchWhite).NoWrap()
@@ -811,6 +919,11 @@ func (a *AppController) renderMasonryCard(c *ui.Context, group model.ItemGroup, 
 					if len(group.Members) > 1 {
 						ui.Box(c).Padding(2, 7).Radius(10).Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
 							ui.Text(c, fmt.Sprintf("1/%d", len(group.Members))).FontSize(fs(9.5)).Bold().TextColor(ColorNotchWhite).NoWrap()
+						})
+					}
+					if isMultiSel {
+						ui.Box(c).Size(20, 20).Radius(10).Background(ColorAccent).Border(1.5, ColorWhite).Center().Children(func() {
+							ui.Text(c, "✓").FontSize(fs(10.5)).Bold().TextColor(ColorAccentText)
 						})
 					}
 				})
@@ -884,7 +997,7 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 	isHub := a.store != nil && a.store.IsHubMode()
 	defaultKind := model.FilterMaterials
 	if isHub {
-		defaultKind = model.FilterAssets
+		defaultKind = model.FilterAll
 	}
 	isFilteredEmpty := a.view.TotalCount(a.store) > 0 && (hasSearch || a.view.HasActiveSecondaryFilters() || a.view.SidebarFilter.Kind != defaultKind)
 
@@ -947,7 +1060,7 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 				backMat.Children(func() {
 					backLbl := "回到素材库"
 					if a.store.IsHubMode() {
-						backLbl = "回到资产"
+						backLbl = "回到全部"
 					}
 					ui.Text(c, backLbl).FontSize(fs(12)).TextColor(ColorTextPrimary).NoWrap()
 				})
@@ -968,18 +1081,18 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 			})
 
 		default:
-			if isHub && a.view.SidebarFilter.Kind == model.FilterAssets && a.view.SourcesCount(a.store) > 0 {
-				ui.Text(c, "资产页还没有内容").FontSize(fs(15.5)).Bold().TextColor(ColorTextPrimary)
-				ui.Text(c, fmt.Sprintf("「原始资料」里有 %d 项内容，点击任意一项即可一键原地标为正式资产。", a.view.SourcesCount(a.store))).
+			if isHub && a.view.SidebarFilter.Kind == model.FilterAssets && a.view.TotalCount(a.store) > 0 {
+				ui.Text(c, "还没有精选资产").FontSize(fs(15.5)).Bold().TextColor(ColorTextPrimary)
+				ui.Text(c, fmt.Sprintf("库里已有 %d 项内容，选中任意条目打开「✦ 标为资产（精选）」即可在此快速汇总。", a.view.TotalCount(a.store))).
 					FontSize(fs(12.5)).Wrap().MaxWidth(400).TextAlign(ui.Center).TextColor(ColorTextMuted)
 				ui.Row(c).Gap(10).Children(func() {
-					goSrc := ui.Box(c.Key("empty-go-sources")).Padding(8, 14).Radius(8).Background(ColorAccent).Cursor(ui.CursorPointer)
-					if goSrc.Clicked() {
-						a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterSources}
+					goAll := ui.Box(c.Key("empty-go-all")).Padding(8, 14).Radius(8).Background(ColorAccent).Cursor(ui.CursorPointer)
+					if goAll.Clicked() {
+						a.view.SetSidebarFilter(model.SidebarFilter{Kind: model.FilterAll})
 						a.view.SyncSelectionAfterReload(a.store)
 					}
-					goSrc.Children(func() {
-						ui.Text(c, "去查看原始资料").FontSize(fs(12)).Bold().TextColor(ColorAccentText)
+					goAll.Children(func() {
+						ui.Text(c, "查看全部内容").FontSize(fs(12)).Bold().TextColor(ColorAccentText)
 					})
 					addDir := ui.Box(c.Key("empty-add-mount")).Padding(8, 14).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Cursor(ui.CursorPointer)
 					if addDir.Clicked() {
@@ -1521,6 +1634,9 @@ func (a *AppController) renderInspector(c *ui.Context) {
 						// 图中文字区块（单图照旧；多图组按「图 1 / 图 2…」分段展示全组识字结果）
 						a.renderInspectorImageTextSection(c, *group)
 
+						// 015 M1：生图 Prompt 元数据只读卡片（PNG 元数据或同名 .md）
+						a.renderInspectorPromptCard(c, activeMember)
+
 						if !aiSumTop {
 							a.renderInspectorAISummaryCard(c, *group)
 						}
@@ -1570,13 +1686,7 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							ui.Row(c).FillWidth().Gap(8).Children(func() {
 								confirm := ui.Box(c.Key("insp-del-confirm")).Grow(1).Padding(7, 8).Radius(7).Background(ColorDangerAccent).Center().Cursor(ui.CursorPointer)
 								if confirm.Clicked() {
-									groupIdx := indexOfGroup(a.store, cover.ID)
-									removedIDs := groupMemberIDs(*group)
-									if a.store.ConfirmPendingInPlaceDelete() == core.DeletePerformed {
-										a.view.AfterGroupRemoved(a.store, removedIDs, groupIdx)
-										a.scheduleDeleteBannerDismiss()
-									}
-									a.invalidateAll()
+									a.confirmPendingInPlaceDelete()
 								}
 								confirm.Children(func() {
 									ui.Text(c, "确认移入废纸篓").FontSize(fs(11)).Bold().TextColor(ColorWhite).NoWrap()
@@ -1593,32 +1703,74 @@ func (a *AppController) renderInspector(c *ui.Context) {
 							})
 						})
 					} else {
-						ui.Row(c).FillWidth().Gap(8).Children(func() {
-							if activeMember.LocalFilePath != "" {
-								if _, err := os.Stat(activeMember.LocalFilePath); err == nil {
+						activePath := a.resolveItemFilePath(activeMember)
+						hasPath := activePath != ""
+						hasFileOnDisk := false
+						if hasPath {
+							if _, err := os.Stat(activePath); err == nil {
+								hasFileOnDisk = true
+							}
+						}
+						hasRef := hasPath || strings.TrimSpace(activeMember.SourceURL) != "" || strings.TrimSpace(activeMember.Title) != ""
+
+						ui.Column(c).FillWidth().Gap(7).Children(func() {
+							if hasPath || hasRef {
+								ui.Row(c).FillWidth().Gap(6).Children(func() {
+									if hasPath {
+										pathCopied := a.copiedTag == "path-"+activeMember.ID && time.Now().Before(a.copiedUntil)
+										pathLbl := "复制路径"
+										pathFg := ColorTextPrimary
+										if pathCopied {
+											pathLbl = "✓ 已复制路径"
+											pathFg = ColorTeal
+										}
+										cpPath := ui.Box(c.Key("insp-copy-path")).Grow(1).Padding(6, 7).Radius(7).Background(ColorWhite).
+											Border(1, ColorInputBorder).Center().Cursor(ui.CursorPointer)
+										if cpPath.Clicked() {
+											a.copyItemFilePath(activeMember)
+										}
+										cpPath.Children(func() {
+											ui.Text(c, pathLbl).FontSize(fs(10.5)).TextColor(pathFg).NoWrap()
+										})
+									}
+									if hasRef {
+										mdCopied := a.copiedTag == "md-"+activeMember.ID && time.Now().Before(a.copiedUntil)
+										mdLbl := "复制 MD 链接"
+										mdFg := ColorTextPrimary
+										if mdCopied {
+											mdLbl = "✓ 已复制 MD"
+											mdFg = ColorTeal
+										}
+										cpMD := ui.Box(c.Key("insp-copy-md")).Grow(1).Padding(6, 7).Radius(7).Background(ColorWhite).
+											Border(1, ColorInputBorder).Center().Cursor(ui.CursorPointer)
+										if cpMD.Clicked() {
+											a.copyItemMarkdownLink(activeMember)
+										}
+										cpMD.Children(func() {
+											ui.Text(c, mdLbl).FontSize(fs(10.5)).TextColor(mdFg).NoWrap()
+										})
+									}
+								})
+							}
+							ui.Row(c).FillWidth().Gap(8).Children(func() {
+								if hasFileOnDisk {
 									rev := ui.Box(c.Key("insp-reveal")).Grow(1).Padding(7, 8).Radius(7).Background(ColorWhite).
 										Border(1, ColorInputBorder).Center().Cursor(ui.CursorPointer)
 									if rev.Clicked() {
-										mygo.Shell.ShowItemInFolder(activeMember.LocalFilePath)
+										a.revealItemInFinder(activeMember)
 									}
 									rev.Children(func() {
 										ui.Text(c, "在访达显示").FontSize(fs(11)).TextColor(ColorTextPrimary).NoWrap()
 									})
 								}
-							}
-							del := ui.Box(c.Key("insp-del")).Grow(1).Padding(7, 8).Radius(7).Background(ColorDangerBg).
-								Border(1, ColorDangerBorder).Center().Cursor(ui.CursorPointer)
-							if del.Clicked() {
-								groupIdx := indexOfGroup(a.store, cover.ID)
-								removedIDs := groupMemberIDs(*group)
-								if a.store.DeleteItemGroup(cover.ID) == core.DeletePerformed {
-									a.view.AfterGroupRemoved(a.store, removedIDs, groupIdx)
-									a.scheduleDeleteBannerDismiss()
+								del := ui.Box(c.Key("insp-del")).Grow(1).Padding(7, 8).Radius(7).Background(ColorDangerBg).
+									Border(1, ColorDangerBorder).Center().Cursor(ui.CursorPointer)
+								if del.Clicked() {
+									a.deleteSingleGroup(*group)
 								}
-								a.invalidateAll()
-							}
-							del.Children(func() {
-								ui.Text(c, "删除").FontSize(fs(11)).Bold().TextColor(ColorDangerAccent).NoWrap()
+								del.Children(func() {
+									ui.Text(c, "删除").FontSize(fs(11)).Bold().TextColor(ColorDangerAccent).NoWrap()
+								})
 							})
 						})
 					}

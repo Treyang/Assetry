@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"assetry/internal/core"
+	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -34,11 +35,11 @@ func mountRowIcon(m model.Mount) string {
 func mountCapabilityLabel(c model.MountCapability) string {
 	switch c {
 	case model.MountCapabilityReadOnly:
-		return "只读保护"
+		return "只读"
 	case model.MountCapabilityManagedTrash:
 		return "仅废纸篓"
 	default:
-		return "可读写"
+		return "可写"
 	}
 }
 
@@ -128,6 +129,7 @@ func (a *AppController) renderSidebarMountRow(c *ui.Context, m model.Mount) {
 	if row.Clicked() {
 		a.view.SetSidebarFilter(filter)
 		a.view.SyncSelectionAfterReload(a.store)
+		a.syncActiveMountWatch()
 	}
 	row.Children(func() {
 		ui.Text(c, mountRowIcon(m)).FontSize(fs(11)).TextColor(iconC).Width(13)
@@ -160,49 +162,7 @@ func (a *AppController) renderSidebarMountRow(c *ui.Context, m model.Mount) {
 	})
 }
 
-// MARK: - 顶栏「资产 / 原始资料 / 全部」分段切换条 & 单挂载离线横幅
-
-func (a *AppController) renderHubTierScopeTabs(c *ui.Context) {
-	if a.store == nil || !a.store.IsHubMode() {
-		return
-	}
-	kind := a.view.SidebarFilter.Kind
-	if kind != model.FilterAssets && kind != model.FilterSources && kind != model.FilterMaterials {
-		return
-	}
-	tabs := []struct {
-		key    string
-		label  string
-		filter model.SidebarFilter
-	}{
-		{"tier-assets", "资产", model.SidebarFilter{Kind: model.FilterAssets}},
-		{"tier-sources", "原始资料", model.SidebarFilter{Kind: model.FilterSources}},
-		{"tier-all", "全部", model.SidebarFilter{Kind: model.FilterMaterials}},
-	}
-	ui.Row(c.Key("hub-tier-tabs")).Padding(2).Gap(2).Radius(8).Background(ColorSoft).AlignItems(ui.Center).Shrink(0).Children(func() {
-		for _, tab := range tabs {
-			tab := tab
-			active := a.view.SidebarFilter == tab.filter
-			bg := ui.Transparent
-			fg := ColorTextMuted
-			if active {
-				bg = ColorSurface
-				fg = ColorInk
-			}
-			btn := ui.Box(c.Key(tab.key)).Padding(4, 7).Radius(6).Background(bg).Cursor(ui.CursorPointer)
-			if btn.Clicked() {
-				a.view.SetSidebarFilter(tab.filter)
-				a.view.SyncSelectionAfterReload(a.store)
-			}
-			btn.Children(func() {
-				txt := ui.Text(c, tab.label).FontSize(fs(11.5)).TextColor(fg).NoWrap()
-				if active {
-					txt.Bold()
-				}
-			})
-		}
-	})
-}
+// MARK: - 单挂载离线横幅
 
 // renderActiveMountOfflineBanner 当用户正在浏览某个处于 offline 状态的挂载文件夹时，在主窗顶部展示非阻塞离线提示条。
 func (a *AppController) renderActiveMountOfflineBanner(c *ui.Context) {
@@ -251,14 +211,34 @@ func (a *AppController) renderActiveMountOfflineBanner(c *ui.Context) {
 
 // MARK: - 添加文件夹弹窗 & 管理文件夹弹窗
 
+// defaultWorkspaceParentDir 返回新建工作区文件夹时的默认父目录：
+// 优先记忆的上次父目录（preferences.json），否则回退到 <hubDataDir>/workspaces。
+func (a *AppController) defaultWorkspaceParentDir() string {
+	a.ensurePrefs()
+	if saved := strings.TrimSpace(a.prefs.LastWorkspaceParentDir); saved != "" {
+		return saved
+	}
+	return a.hubWorkspacesDir()
+}
+
+func (a *AppController) hubWorkspacesDir() string {
+	if a.store != nil && a.store.CurrentLocation != nil && strings.TrimSpace(a.store.CurrentLocation.RootPath) != "" {
+		return libfs.NewLibraryLocation(a.store.CurrentLocation.RootPath).WorkspacesDirPath()
+	}
+	return ""
+}
+
 func (a *AppController) openAddMountModal(initialPath string) {
 	a.isAddMountModalOpen = true
+	a.addMountCreateMode = false
 	a.addMountPathDraft = strings.TrimSpace(initialPath)
 	if a.addMountPathDraft != "" {
 		a.addMountNameDraft = filepath.Base(a.addMountPathDraft)
 	} else {
 		a.addMountNameDraft = ""
 	}
+	a.addMountNewNameDraft = ""
+	a.addMountParentDirDraft = a.defaultWorkspaceParentDir()
 	a.addMountTierDraft = model.MountDefaultTierAsset
 	a.addMountTemplateDraft = model.MountTemplateGallery
 	a.addMountCapDraft = model.MountCapabilityReadWrite
@@ -287,101 +267,95 @@ func (a *AppController) renderAddMountModal(c *ui.Context) {
 					ui.Text(c, "✕").FontSize(fs(12)).TextColor(ColorMuted)
 				})
 			})
-			ui.Text(c, "直接挂载本机任意文件夹，绝不在目标目录内写入 .assetry 或额外配置文件。").
+			ui.Text(c, "直接挂载或新建本地文件夹，按内容自动识别画廊/文档视图，绝不在目录内写入额外配置。").
 				FontSize(fs(11.5)).Wrap().TextColor(ColorTextMuted)
 
-			// 文件夹路径选择
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				ui.Text(c, "文件夹路径").FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary)
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.TextInput(c.Key("add-mount-path-in"), &a.addMountPathDraft).
-						Placeholder("选择或粘贴本地文件夹路径…").FontSize(fs(12)).Grow(1).MinWidth(0)
-					pickBtn := ui.Box(c.Key("add-mount-pick-dir")).Shrink(0).Padding(7, 12).Radius(8).
-						Background(ColorSoft).Border(1, ColorLine).Cursor(ui.CursorPointer)
-					if pickBtn.Clicked() {
-						a.pickAddMountFolderAsync()
+			// 模式切换：挂载已有文件夹 / 新建文件夹
+			ui.Row(c.Key("add-mount-mode-tabs")).FillWidth().Padding(3).Gap(4).Radius(9).Background(ColorSoft).Children(func() {
+				modes := []struct {
+					key    string
+					label  string
+					create bool
+				}{
+					{"add-mount-mode-existing", "挂载已有文件夹", false},
+					{"add-mount-mode-create", "新建文件夹", true},
+				}
+				for _, md := range modes {
+					md := md
+					active := a.addMountCreateMode == md.create
+					bg, fg := ui.Transparent, ColorTextMuted
+					if active {
+						bg, fg = ColorWhite, ColorInk
 					}
-					pickBtn.Children(func() {
-						ui.Text(c, "选择目录…").FontSize(fs(11.5)).Bold().TextColor(ColorInk).NoWrap()
+					tab := ui.Box(c.Key(md.key)).Grow(1).Padding(6, 10).Radius(7).Background(bg).Center().Cursor(ui.CursorPointer)
+					if tab.Clicked() && !active {
+						a.addMountCreateMode = md.create
+						a.addMountErrText = ""
+						if md.create && strings.TrimSpace(a.addMountParentDirDraft) == "" {
+							a.addMountParentDirDraft = a.defaultWorkspaceParentDir()
+						}
+					}
+					tab.Children(func() {
+						t := ui.Text(c, md.label).FontSize(fs(12)).TextColor(fg).NoWrap()
+						if active {
+							t.Bold()
+						}
+					})
+				}
+			})
+
+			if a.addMountCreateMode {
+				// 新建文件夹模式：名称 + 父目录（默认 <hubDataDir>/workspaces，支持自选并记忆）
+				ui.Column(c).FillWidth().Gap(4).Children(func() {
+					ui.Text(c, "新建文件夹名称").FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary)
+					ui.TextInput(c.Key("add-mount-new-name-in"), &a.addMountNewNameDraft).
+						Placeholder("如：生图素材 / 日记 / 项目资料").FontSize(fs(12)).FillWidth()
+				})
+				ui.Column(c).FillWidth().Gap(4).Children(func() {
+					ui.Text(c, "父目录位置（默认落在 workspaces/，支持自选任意目录）").FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary)
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.TextInput(c.Key("add-mount-parent-in"), &a.addMountParentDirDraft).
+							Placeholder(a.hubWorkspacesDir()).FontSize(fs(11.5)).Grow(1).MinWidth(0)
+						pickParent := ui.Box(c.Key("add-mount-pick-parent")).Shrink(0).Padding(7, 12).Radius(8).
+							Background(ColorSoft).Border(1, ColorLine).Cursor(ui.CursorPointer)
+						if pickParent.Clicked() {
+							a.pickWorkspaceParentDirAsync()
+						}
+						pickParent.Children(func() {
+							ui.Text(c, "选择位置…").FontSize(fs(11.5)).Bold().TextColor(ColorInk).NoWrap()
+						})
 					})
 				})
-			})
-
-			// 展示名
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				ui.Text(c, "侧栏显示名称（可选，留空取目录名）").FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary)
-				ui.TextInput(c.Key("add-mount-name-in"), &a.addMountNameDraft).
-					Placeholder("如：日记库 / 科研资料 / 设计参考").FontSize(fs(12)).FillWidth()
-			})
-
-			// 默认归属
-			ui.Column(c).FillWidth().Gap(5).Children(func() {
-				ui.Text(c, "默认归属（单条文件随时可原地切换）").FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary)
-				ui.Row(c).FillWidth().Gap(6).Children(func() {
-					tiers := []struct {
-						val  model.MountDefaultTier
-						desc string
-					}{
-						{model.MountDefaultTierAsset, "资产"},
-						{model.MountDefaultTierSource, "原始资料"},
-						{model.MountDefaultTierMixed, "混合工作区"},
-					}
-					for _, t := range tiers {
-						t := t
-						active := a.addMountTierDraft == t.val
-						bg := ColorSurface
-						bdr := ColorLine
-						fg := ColorTextSecondary
-						if active {
-							bg = ColorAccentSoft
-							bdr = ColorAccent
-							fg = ColorAccent
+			} else {
+				// 挂载已有文件夹模式
+				ui.Column(c).FillWidth().Gap(4).Children(func() {
+					ui.Text(c, "文件夹路径").FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary)
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.TextInput(c.Key("add-mount-path-in"), &a.addMountPathDraft).
+							Placeholder("选择或粘贴本地文件夹路径…").FontSize(fs(12)).Grow(1).MinWidth(0)
+						pickBtn := ui.Box(c.Key("add-mount-pick-dir")).Shrink(0).Padding(7, 12).Radius(8).
+							Background(ColorSoft).Border(1, ColorLine).Cursor(ui.CursorPointer)
+						if pickBtn.Clicked() {
+							a.pickAddMountFolderAsync()
 						}
-						btn := ui.Box(c.Key("add-mount-tier-"+string(t.val))).Grow(1).Padding(6, 8).Radius(8).
-							Background(bg).Border(1, bdr).Center().Cursor(ui.CursorPointer)
-						if btn.Clicked() {
-							a.addMountTierDraft = t.val
-						}
-						btn.Children(func() {
-							ui.Text(c, t.desc).FontSize(fs(11.5)).Bold().TextColor(fg).NoWrap()
+						pickBtn.Children(func() {
+							ui.Text(c, "选择目录…").FontSize(fs(11.5)).Bold().TextColor(ColorInk).NoWrap()
 						})
-					}
+					})
 				})
-			})
 
-			// 工作台模板
-			ui.Column(c).FillWidth().Gap(5).Children(func() {
-				ui.Text(c, "工作台模板").FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary)
-				ui.Row(c).FillWidth().Gap(6).Children(func() {
-					tmpls := []model.MountTemplate{model.MountTemplateGallery, model.MountTemplateJournal, model.MountTemplateDocs}
-					for _, tmpl := range tmpls {
-						tmpl := tmpl
-						active := a.addMountTemplateDraft == tmpl
-						bg := ColorSurface
-						bdr := ColorLine
-						fg := ColorTextSecondary
-						if active {
-							bg = ColorAccentSoft
-							bdr = ColorAccent
-							fg = ColorAccent
-						}
-						btn := ui.Box(c.Key("add-mount-tmpl-"+string(tmpl))).Grow(1).Padding(6, 8).Radius(8).
-							Background(bg).Border(1, bdr).Center().Cursor(ui.CursorPointer)
-						if btn.Clicked() {
-							a.addMountTemplateDraft = tmpl
-						}
-						btn.Children(func() {
-							ui.Text(c, tmpl.DisplayName()).FontSize(fs(11.5)).Bold().TextColor(fg).NoWrap()
-						})
-					}
+				ui.Column(c).FillWidth().Gap(4).Children(func() {
+					ui.Text(c, "侧栏显示名称（可选，留空取目录名）").FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary)
+					ui.TextInput(c.Key("add-mount-name-in"), &a.addMountNameDraft).
+						Placeholder("如：日记库 / 科研资料 / 设计参考").FontSize(fs(12)).FillWidth()
 				})
-			})
+			}
 
-			// 操作权限
+			// 015 减法：权限只保留「可写 / 只读」两档
 			ui.Column(c).FillWidth().Gap(5).Children(func() {
-				ui.Text(c, "权限保护").FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary)
+				ui.Text(c, "读写权限").FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary)
 				ui.Row(c).FillWidth().Gap(6).Children(func() {
-					caps := []model.MountCapability{model.MountCapabilityReadWrite, model.MountCapabilityManagedTrash, model.MountCapabilityReadOnly}
+					caps := []model.MountCapability{model.MountCapabilityReadWrite, model.MountCapabilityReadOnly}
 					for _, capOpt := range caps {
 						capOpt := capOpt
 						active := a.addMountCapDraft == capOpt
@@ -421,13 +395,17 @@ func (a *AppController) renderAddMountModal(c *ui.Context) {
 					ui.Text(c, "取消").FontSize(fs(12)).TextColor(ColorTextPrimary).NoWrap()
 				})
 
+				okLabel := "添加并扫描"
+				if a.addMountCreateMode {
+					okLabel = "创建并添加"
+				}
 				okBtn := ui.Box(c.Key("add-mount-confirm")).Padding(7, 16).Radius(8).
 					Background(ColorAccent).Cursor(ui.CursorPointer)
 				if okBtn.Clicked() {
 					a.confirmAddMount()
 				}
 				okBtn.Children(func() {
-					ui.Text(c, "添加并扫描").FontSize(fs(12)).Bold().TextColor(ColorAccentText).NoWrap()
+					ui.Text(c, okLabel).FontSize(fs(12)).Bold().TextColor(ColorAccentText).NoWrap()
 				})
 			})
 		})
@@ -438,13 +416,48 @@ func (a *AppController) confirmAddMount() {
 	if a.store == nil {
 		return
 	}
-	rawPath := strings.TrimSpace(a.addMountPathDraft)
-	if rawPath == "" {
-		a.addMountErrText = "请先选择一个本地文件夹"
-		return
+	var (
+		rawPath     string
+		displayName string
+	)
+	if a.addMountCreateMode {
+		name := strings.TrimSpace(a.addMountNewNameDraft)
+		if name == "" {
+			a.addMountErrText = "请输入新建文件夹名称"
+			return
+		}
+		hubDir := ""
+		if a.store.CurrentLocation != nil {
+			hubDir = a.store.CurrentLocation.RootPath
+		}
+		parentInput := strings.TrimSpace(a.addMountParentDirDraft)
+		defaultWS := a.hubWorkspacesDir()
+		parentArg := parentInput
+		if parentArg != "" && defaultWS != "" && filepath.Clean(parentArg) == filepath.Clean(defaultWS) {
+			// 默认 workspaces 目录传空串，交由 CreateWorkspaceDirectory 自动安全建目录
+			parentArg = ""
+		}
+		createdPath, err := libfs.CreateWorkspaceDirectory(hubDir, parentArg, name)
+		if err != nil {
+			a.addMountErrText = err.Error()
+			return
+		}
+		a.ensurePrefs()
+		a.prefs.LastWorkspaceParentDir = filepath.Dir(createdPath)
+		a.schedulePreferencesSave()
+		rawPath = createdPath
+		displayName = name
+	} else {
+		rawPath = strings.TrimSpace(a.addMountPathDraft)
+		if rawPath == "" {
+			a.addMountErrText = "请先选择一个本地文件夹"
+			return
+		}
+		displayName = strings.TrimSpace(a.addMountNameDraft)
 	}
+
 	m, err := a.store.AddMount(rawPath, core.AddMountOptions{
-		DisplayName: strings.TrimSpace(a.addMountNameDraft),
+		DisplayName: displayName,
 		DefaultTier: a.addMountTierDraft,
 		Template:    a.addMountTemplateDraft,
 		Capability:  a.addMountCapDraft,
@@ -455,9 +468,10 @@ func (a *AppController) confirmAddMount() {
 	}
 	a.isAddMountModalOpen = false
 	a.addMountErrText = ""
-	a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterByMount, MountUID: m.UID}
+	a.view.SetSidebarFilter(model.SidebarFilter{Kind: model.FilterByMount, MountUID: m.UID})
 	a.view.MainBannerToast = fmt.Sprintf("已添加文件夹「%s」，正在后台扫描…", m.DisplayName)
 	a.view.SyncSelectionAfterReload(a.store)
+	a.syncActiveMountWatch()
 	a.invalidateAll()
 	a.scanSingleMountAsync(m.UID)
 }
@@ -512,75 +526,18 @@ func (a *AppController) renderManageMountModal(c *ui.Context) {
 				})
 			}
 
-			// 默认归属切换
+			// 015 减法：权限只保留「可写 / 只读」两档（兼容历史 managed_trash 展示与一键切换）
 			ui.Column(c).FillWidth().Gap(5).Children(func() {
-				ui.Text(c, "默认归属（只影响未手动锁定的条目）").FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary)
-				ui.Row(c).FillWidth().Gap(6).Children(func() {
-					for _, tier := range []model.MountDefaultTier{model.MountDefaultTierAsset, model.MountDefaultTierSource, model.MountDefaultTierMixed} {
-						tier := tier
-						active := m.DefaultTier == tier
-						bg := ColorSurface
-						bdr := ColorLine
-						fg := ColorTextSecondary
-						if active {
-							bg = ColorAccentSoft
-							bdr = ColorAccent
-							fg = ColorAccent
-						}
-						btn := ui.Box(c.Key("manage-tier-"+string(tier))).Grow(1).Padding(6, 8).Radius(8).
-							Background(bg).Border(1, bdr).Center().Cursor(ui.CursorPointer)
-						if btn.Clicked() && !active {
-							if err := a.store.UpdateMountDefaultTier(m.UID, tier); err != nil {
-								a.manageMountErrText = err.Error()
-							} else {
-								a.manageMountErrText = ""
-								a.view.MainBannerToast = fmt.Sprintf("「%s」默认归属已切为「%s」", m.DisplayName, tier.DisplayName())
-							}
-						}
-						btn.Children(func() {
-							ui.Text(c, tier.DisplayName()).FontSize(fs(11.5)).Bold().TextColor(fg).NoWrap()
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Text(c, "读写权限").FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary).Grow(1)
+					if m.Capability == model.MountCapabilityManagedTrash {
+						ui.Box(c).Padding(1, 6).Radius(5).Background(ColorWarnBg).Shrink(0).Children(func() {
+							ui.Text(c, "当前："+mountCapabilityLabel(m.Capability)).FontSize(fs(10)).Bold().TextColor(ColorWarnAccent).NoWrap()
 						})
 					}
 				})
-			})
-
-			// 工作台模板切换
-			ui.Column(c).FillWidth().Gap(5).Children(func() {
-				ui.Text(c, "工作台模板").FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary)
 				ui.Row(c).FillWidth().Gap(6).Children(func() {
-					for _, tmpl := range []model.MountTemplate{model.MountTemplateGallery, model.MountTemplateJournal, model.MountTemplateDocs} {
-						tmpl := tmpl
-						active := m.Template == tmpl
-						bg := ColorSurface
-						bdr := ColorLine
-						fg := ColorTextSecondary
-						if active {
-							bg = ColorAccentSoft
-							bdr = ColorAccent
-							fg = ColorAccent
-						}
-						btn := ui.Box(c.Key("manage-tmpl-"+string(tmpl))).Grow(1).Padding(6, 8).Radius(8).
-							Background(bg).Border(1, bdr).Center().Cursor(ui.CursorPointer)
-						if btn.Clicked() && !active {
-							if err := a.store.UpdateMountTemplate(m.UID, tmpl); err != nil {
-								a.manageMountErrText = err.Error()
-							} else {
-								a.manageMountErrText = ""
-								a.view.MainBannerToast = fmt.Sprintf("「%s」模板已切为「%s」", m.DisplayName, tmpl.DisplayName())
-							}
-						}
-						btn.Children(func() {
-							ui.Text(c, tmpl.DisplayName()).FontSize(fs(11.5)).Bold().TextColor(fg).NoWrap()
-						})
-					}
-				})
-			})
-
-			// 权限切换
-			ui.Column(c).FillWidth().Gap(5).Children(func() {
-				ui.Text(c, "读写权限").FontSize(fs(11.5)).Bold().TextColor(ColorTextSecondary)
-				ui.Row(c).FillWidth().Gap(6).Children(func() {
-					for _, capOpt := range []model.MountCapability{model.MountCapabilityReadWrite, model.MountCapabilityManagedTrash, model.MountCapabilityReadOnly} {
+					for _, capOpt := range []model.MountCapability{model.MountCapabilityReadWrite, model.MountCapabilityReadOnly} {
 						capOpt := capOpt
 						active := m.Capability == capOpt
 						bg := ColorSurface
@@ -656,9 +613,10 @@ func (a *AppController) renderManageMountModal(c *ui.Context) {
 						} else {
 							a.manageMountUID = ""
 							if a.view.SidebarFilter.Kind == model.FilterByMount && strings.EqualFold(a.view.SidebarFilter.MountUID, m.UID) {
-								a.view.SidebarFilter = a.view.DefaultHomeFilter(a.store)
+								a.view.SetSidebarFilter(a.view.DefaultHomeFilter(a.store))
 							}
 							a.view.SyncSelectionAfterReload(a.store)
+							a.syncActiveMountWatch()
 							a.view.MainBannerToast = fmt.Sprintf("已移除文件夹「%s」（原磁盘文件未被改动）", m.DisplayName)
 							a.invalidateAll()
 						}
@@ -672,95 +630,62 @@ func (a *AppController) renderManageMountModal(c *ui.Context) {
 	})
 }
 
-// MARK: - 检查器：单条原地标为资产/原始资料 + 双向血缘卡片
+// MARK: - 检查器：极简「标为资产（精选）」开关 + 简洁来源链接
 
 func (a *AppController) renderInspectorTierAndRelationsCard(c *ui.Context, group model.ItemGroup) {
 	if a.store == nil || !a.store.IsHubMode() {
 		return
 	}
 	cover := group.Cover
-	// 1. 内容阶段一键切换（仅挂载空间条目；收藏夹条目由 M5 提供「转存为资产」）
+	// 1. 极简一行开关：✦ 标为资产（精选）（开启即 AssetTierAsset，关闭即 AssetTierSource，零复制原地切换）
 	if cover.Space != model.ItemSpaceCollection && !model.IsCollectionGroup(group) {
 		mountName := ""
 		mountReadOnly := false
 		if m, ok := a.store.MountForItem(cover); ok {
 			mountName = m.DisplayName
-			mountReadOnly = !m.Capability.CanWrite() || m.State != model.MountStateOnline
+			mountReadOnly = !m.Capability.CanWrite() || m.State != model.MountStateOnline || a.store.IsLibraryReadOnly
 		}
 
-		ui.Column(c.Key("insp-tier-section")).FillWidth().Gap(5).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.Text(c, "内容阶段").FontSize(fs(11)).Bold().TextColor(ColorTextMuted).Grow(1)
+		isAsset := cover.AssetTier == model.AssetTierAsset
+		rowBg, rowBdr, titleFg := ColorWhite, ColorInputBorder, ColorTextPrimary
+		pillBg, pillFg, pillLbl := ColorSoft, ColorTextMuted, "关闭"
+		if isAsset {
+			rowBg, rowBdr, titleFg = ColorAccentSoft.Alpha(0.65), ColorAccent, ColorAccent
+			pillBg, pillFg, pillLbl = ColorAccent, ColorAccentText, "已开启"
+		}
+		toggleRow := ui.Row(c.Key("insp-tier-toggle")).FillWidth().Padding(8, 10).Gap(8).AlignItems(ui.Center).
+			Radius(8).Background(rowBg).Border(1, rowBdr).Cursor(ui.CursorPointer)
+		if toggleRow.Clicked() && !mountReadOnly {
+			nextTier := model.AssetTierAsset
+			if isAsset {
+				nextTier = model.AssetTierSource
+			}
+			a.setGroupAssetTier(group, nextTier)
+		}
+		toggleRow.Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+				ui.Text(c, "✦ 标为资产（精选）").FontSize(fs(11.5)).Bold().TextColor(titleFg).NoWrap()
 				if mountName != "" {
-					ui.Text(c, mountName).FontSize(fs(10.5)).TextColor(ColorTextLight).SingleLine().Ellipsis("…")
-				}
-				if cover.TierLocked {
-					ui.Box(c).Padding(1, 5).Radius(4).Background(ColorSoft).Shrink(0).Children(func() {
-						ui.Text(c, "已锁定").FontSize(fs(9.5)).TextColor(ColorMuted).NoWrap()
-					})
+					ui.Text(c, "位于 "+mountName).FontSize(fs(10)).TextColor(ColorTextLight).SingleLine().Ellipsis("…")
 				}
 			})
-
-			ui.Row(c).FillWidth().Gap(6).Children(func() {
-				isAsset := cover.AssetTier == model.AssetTierAsset
-				assetBg, assetBdr, assetFg := ColorSurface, ColorLine, ColorTextSecondary
-				if isAsset {
-					assetBg, assetBdr, assetFg = ColorAccentSoft, ColorAccent, ColorAccent
-				}
-				assetBtn := ui.Box(c.Key("insp-set-tier-asset")).Grow(1).Padding(6, 8).Radius(8).
-					Background(assetBg).Border(1, assetBdr).Center().Cursor(ui.CursorPointer)
-				if assetBtn.Clicked() && !isAsset && !mountReadOnly {
-					a.setGroupAssetTier(group, model.AssetTierAsset)
-				}
-				assetBtn.Children(func() {
-					ui.Text(c, "✦ 正式资产").FontSize(fs(11.5)).Bold().TextColor(assetFg).NoWrap()
-				})
-
-				isSource := cover.AssetTier == model.AssetTierSource
-				srcBg, srcBdr, srcFg := ColorSurface, ColorLine, ColorTextSecondary
-				if isSource {
-					srcBg, srcBdr, srcFg = ColorActiveRow, ColorInk, ColorInk
-				}
-				srcBtn := ui.Box(c.Key("insp-set-tier-source")).Grow(1).Padding(6, 8).Radius(8).
-					Background(srcBg).Border(1, srcBdr).Center().Cursor(ui.CursorPointer)
-				if srcBtn.Clicked() && !isSource && !mountReadOnly {
-					a.setGroupAssetTier(group, model.AssetTierSource)
-				}
-				srcBtn.Children(func() {
-					ui.Text(c, "◌ 原始资料").FontSize(fs(11.5)).Bold().TextColor(srcFg).NoWrap()
-				})
+			ui.Box(c).Padding(2, 8).Radius(10).Background(pillBg).Shrink(0).Children(func() {
+				ui.Text(c, pillLbl).FontSize(fs(10)).Bold().TextColor(pillFg).NoWrap()
 			})
 		})
 	}
 
-	// 2. 双向血缘卡片（汇总整组全部成员的来源资料 / 衍生资产，避免非封面成员的血缘被遗漏）
-	sources, derived := a.groupRelations(group)
-	if len(sources) == 0 && len(derived) == 0 {
+	// 2. 简洁「来源」链接（仅在存在来源记录时展示，不做重型双向衍生面板）
+	sources, _ := a.groupRelations(group)
+	if len(sources) == 0 {
 		return
 	}
-	ui.Column(c.Key("insp-relations-section")).FillWidth().Gap(6).Children(func() {
-		ui.Text(c, "血缘关联").FontSize(fs(11)).Bold().TextColor(ColorTextMuted)
-		ui.Column(c).FillWidth().Padding(10).Gap(8).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
-			if len(sources) > 0 {
-				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					ui.Text(c, fmt.Sprintf("来源资料 (%d)", len(sources))).FontSize(fs(10.5)).Bold().TextColor(ColorTextMuted)
-					for _, rel := range sources {
-						rel := rel
-						a.renderRelationJumpRow(c, "rel-src-"+rel.ToUID+"-"+string(rel.Kind), rel.ToUID, relationKindLabel(rel.Kind, true))
-					}
-				})
-			}
-			if len(sources) > 0 && len(derived) > 0 {
-				ui.Box(c).FillWidth().Height(1).Background(ColorSidebarDivider)
-			}
-			if len(derived) > 0 {
-				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					ui.Text(c, fmt.Sprintf("已衍生资产 (%d)", len(derived))).FontSize(fs(10.5)).Bold().TextColor(ColorTextMuted)
-					for _, rel := range derived {
-						rel := rel
-						a.renderRelationJumpRow(c, "rel-drv-"+rel.FromUID+"-"+string(rel.Kind), rel.FromUID, relationKindLabel(rel.Kind, false))
-					}
-				})
+	ui.Column(c.Key("insp-relations-section")).FillWidth().Gap(5).Children(func() {
+		ui.Text(c, "来源").FontSize(fs(11)).Bold().TextColor(ColorTextMuted)
+		ui.Column(c).FillWidth().Padding(8).Gap(4).Radius(8).Background(ColorWhite).Border(1, ColorInputBorder).Children(func() {
+			for _, rel := range sources {
+				rel := rel
+				a.renderRelationJumpRow(c, "rel-src-"+rel.ToUID+"-"+string(rel.Kind), rel.ToUID, relationKindLabel(rel.Kind, true))
 			}
 		})
 	})
@@ -881,19 +806,17 @@ func (a *AppController) jumpToItemByUID(uid string) bool {
 		return false
 	}
 	a.view.SearchQuery = ""
+	a.view.SearchScopePinned = false
 	if target.Space == model.ItemSpaceCollection || model.IsCollectionItem(target) {
-		a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
-	} else if target.AssetTier == model.AssetTierAsset {
-		a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterAssets}
-	} else if target.AssetTier == model.AssetTierSource {
-		a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterSources}
-	} else if target.MountUID != "" {
-		a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterByMount, MountUID: target.MountUID}
+		a.view.SetSidebarFilter(model.SidebarFilter{Kind: model.FilterCollections})
+	} else if a.store.IsHubMode() {
+		a.view.SetSidebarFilter(model.SidebarFilter{Kind: model.FilterAll})
 	} else {
-		a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
+		a.view.SetSidebarFilter(model.SidebarFilter{Kind: model.FilterMaterials})
 	}
-	a.view.SelectedItemID = target.ID
+	a.view.SelectSingleItem(target.ID)
 	a.view.IsInspectorVisible = true
+	a.syncActiveMountWatch()
 	a.invalidateAll()
 	return true
 }
@@ -952,6 +875,7 @@ func (a *AppController) scanSingleMountAsync(mountUID string) {
 			a.view.MainBannerToast = fmt.Sprintf("更新「%s」索引失败：%v", m.DisplayName, applyErr)
 		}
 		a.view.SyncSelectionAfterReload(a.store)
+		a.syncActiveMountWatch()
 		return
 	}
 
@@ -979,6 +903,7 @@ func (a *AppController) scanSingleMountAsync(mountUID string) {
 					a.invalidateAll()
 				} else if res.Added > 0 || res.Updated > 0 || res.Renamed > 0 || res.Missing > 0 || res.Restored > 0 {
 					a.view.SyncSelectionAfterReload(a.store)
+					a.syncActiveMountWatch()
 					a.pumpOCR()
 					a.pumpThumb()
 					a.invalidateAll()
@@ -1016,6 +941,28 @@ func (a *AppController) pickAddMountFolderAsync() {
 				if strings.TrimSpace(a.addMountNameDraft) == "" {
 					a.addMountNameDraft = filepath.Base(paths[0])
 				}
+				a.addMountErrText = ""
+				a.invalidateAll()
+			})
+		}
+	}()
+}
+
+func (a *AppController) pickWorkspaceParentDirAsync() {
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:            a.mainWin,
+			Title:             "选择新建文件夹的父目录",
+			ButtonLabel:       "选为父目录",
+			Directory:         true,
+			CreateDirectories: true,
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		if a.mainWin != nil {
+			a.mainWin.Update(func() {
+				a.addMountParentDirDraft = paths[0]
 				a.addMountErrText = ""
 				a.invalidateAll()
 			})

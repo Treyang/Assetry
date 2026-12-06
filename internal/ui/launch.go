@@ -7,15 +7,15 @@ import (
 	"assetry/internal/core/model"
 )
 
-// launchHubOnStart 是 014 默认启动入口：取消前置选库引导窗，静默初始化 ~/assetry/（或已迁移的数据目录），
-// 直进三栏主窗口并默认展示「资产」可筛选总览页；若 hub.sqlite 损坏也在主窗内嵌损坏恢复卡。
+// launchHubOnStart 是 014/015 默认启动入口：取消前置选库引导窗，静默初始化 ~/assetry/（或已迁移的数据目录），
+// 直进三栏主窗口并默认展示「全部（按最近排序）」总览页；若 hub.sqlite 损坏也在主窗内嵌损坏恢复卡。
 func (a *AppController) launchHubOnStart(customDataDir string) bool {
 	if a.store == nil || a.opts.ForceOnboarding {
 		return false
 	}
 	err := a.store.OpenHub(customDataDir)
-	// Hub 模式默认视图一律为「资产」总览页
-	a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterAssets}
+	// 015 M1：Hub 模式默认视图一律为「全部（按最近排序）」，不再隐藏原始资料与收藏夹
+	a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterAll}
 	if err != nil {
 		log.Printf("assetry/hub: 打开统一数据目录失败: %v", err)
 		if !a.store.CorruptState.IsActive {

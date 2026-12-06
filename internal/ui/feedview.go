@@ -27,11 +27,16 @@ func (a *AppController) renderFeedView(c *ui.Context) {
 		return
 	}
 
+	orderedIDs := make([]string, 0, len(groups))
+	for _, g := range groups {
+		orderedIDs = append(orderedIDs, g.Cover.ID)
+	}
+
 	ui.Scroll(c.Key("feed-scroll")).Fill().TrackScroll(&a.feedScroll).Children(func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(16, 20).Children(func() {
 			ui.Column(c).FillWidth().MaxWidth(feedMaxWidth).Gap(10).Children(func() {
 				for _, group := range groups {
-					a.renderFeedCard(c, group)
+					a.renderFeedCard(c, group, orderedIDs)
 				}
 			})
 		})
@@ -39,9 +44,9 @@ func (a *AppController) renderFeedView(c *ui.Context) {
 }
 
 // renderFeedCard 渲染单条横向帖子流卡片：左侧元信息/标题/正文摘录/引用/底行，右侧按需放固定圆角方图。
-func (a *AppController) renderFeedCard(c *ui.Context, group model.ItemGroup) {
+func (a *AppController) renderFeedCard(c *ui.Context, group model.ItemGroup, orderedIDs []string) {
 	cover := group.Cover
-	isSel := groupContainsItem(group, a.view.SelectedItemID)
+	isSel := a.view.IsGroupSelected(group)
 	tags := groupTags(group)
 	post := model.ParseGroupPost(group)
 	title := model.DisplayTitleForGroup(group)
@@ -76,18 +81,19 @@ func (a *AppController) renderFeedCard(c *ui.Context, group model.ItemGroup) {
 	card := ui.Box(c.Key("feed-card-"+cover.ID)).FillWidth().Padding(14, 16).Radius(12).
 		Background(bg).Border(bdrW, bdrC).Cursor(ui.CursorPointer).
 		DragDataFrom(func() transfer.Data {
-			return makeTransferDataForGroup(group)
+			return a.makeTransferDataForDrag(group)
 		}, transfer.DragOptions{Operations: transfer.Copy})
+	a.attachItemContextMenu(card, group)
 
 	hovered := card.Hovered()
 	if hovered && !isSel {
 		card.Background(ColorPaper.Alpha(0.55))
 	}
 	if card.Clicks() >= 2 {
-		a.view.SelectedItemID = cover.ID
-		a.openQuickLookForGroup(group, 0)
+		a.view.SelectSingleItem(cover.ID)
+		a.openItemWithDefaultApp(cover)
 	} else if card.Clicked() {
-		a.view.SelectedItemID = cover.ID
+		a.handleCardClick(orderedIDs, group, card.ClickModifiers())
 	}
 
 	card.Children(func() {
@@ -96,6 +102,11 @@ func (a *AppController) renderFeedCard(c *ui.Context, group model.ItemGroup) {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
 				// 顶行：平台徽标 + 作者名 / @handle + 发布时间 + 多图/视频轻量徽标
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					if a.view.SelectedCount() > 1 && isSel {
+						ui.Box(c).Size(16, 16).Radius(8).Background(ColorAccent).Center().Shrink(0).Children(func() {
+							ui.Text(c, "✓").FontSize(fs(9.5)).Bold().TextColor(ColorAccentText)
+						})
+					}
 					ui.Box(c).Padding(2, 7).Radius(9).Background(ColorAccentSoft).Shrink(0).Children(func() {
 						ui.Text(c, platformLabel).FontSize(fs(10)).Bold().TextColor(ColorAccent).NoWrap()
 					})

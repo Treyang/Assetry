@@ -8,14 +8,37 @@ import (
 	"strings"
 	"time"
 
+	"assetry/internal/core"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// MARK: - 工作台头部栏（docs / journal / gallery 模板，按权限门控写入口）
+// isDocumentOrMarkdownMount 判断目录是否为文档/Markdown 目录（内容推断为 docs 或含 .md 文件）。
+func (a *AppController) isDocumentOrMarkdownMount(m model.Mount) bool {
+	if a.store == nil {
+		return false
+	}
+	items := a.store.Items()
+	if core.InferMountViewMode(m, items) == "docs" {
+		return true
+	}
+	for _, it := range items {
+		if !strings.EqualFold(it.MountUID, m.UID) {
+			continue
+		}
+		ext := model.NormalizeExt(it.Ext)
+		if ext == ".md" || ext == ".markdown" {
+			return true
+		}
+	}
+	return false
+}
+
+// MARK: - 工作台头部栏（按权限门控写入口，去除模板/默认归属冗余胶囊）
 
 func (a *AppController) renderMountWorkbenchBar(c *ui.Context) {
 	if a.store == nil || !a.store.IsHubMode() || a.view.SidebarFilter.Kind != model.FilterByMount {
@@ -29,13 +52,6 @@ func (a *AppController) renderMountWorkbenchBar(c *ui.Context) {
 
 	ui.Column(c.Key("mount-workbench-bar")).FillWidth().Background(ColorPaper).Children(func() {
 		ui.Row(c).FillWidth().Padding(8, 16).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-			// 模板 / 归属 / 权限状态胶囊
-			ui.Box(c).Padding(3, 8).Radius(10).Background(ColorSurface).Border(1, ColorLine).Children(func() {
-				ui.Text(c, m.Template.DisplayName()+"模板").FontSize(fs(10.5)).Bold().TextColor(ColorTextSecondary).NoWrap()
-			})
-			ui.Box(c).Padding(3, 8).Radius(10).Background(ColorSurface).Border(1, ColorLine).Children(func() {
-				ui.Text(c, "默认："+m.DefaultTier.DisplayName()).FontSize(fs(10.5)).TextColor(ColorTextMuted).NoWrap()
-			})
 			capBg, capFg := ColorSurface, ColorTextMuted
 			if !m.Capability.CanWrite() {
 				capBg, capFg = ColorWarnBg, ColorWarnAccent
@@ -48,7 +64,8 @@ func (a *AppController) renderMountWorkbenchBar(c *ui.Context) {
 
 			// 仅可写且在线挂载展示写操作入口；read_only / managed_trash / 离线绝对零写入口
 			if canWrite {
-				if m.Template == model.MountTemplateJournal {
+				// 015 减法：「今天日记」按钮对所有在线可写的文档/Markdown 目录可用
+				if a.isDocumentOrMarkdownMount(m) {
 					todayBtn := ui.Box(c.Key("wb-journal-today")).Padding(5, 12).Radius(8).
 						Background(ColorAccent).Cursor(ui.CursorPointer)
 					if todayBtn.Clicked() {
@@ -91,19 +108,19 @@ func (a *AppController) renderMountWorkbenchBar(c *ui.Context) {
 	})
 }
 
-// shouldRenderDocumentWorkbench 判断当前挂载视图是否应渲染 docs/journal 文档工作台列表视图。
+// shouldRenderDocumentWorkbench 按内容自动推断当前挂载是否渲染文档列表工作台（调用 core.InferMountViewMode）。
 func (a *AppController) shouldRenderDocumentWorkbench() bool {
 	if a.store == nil || !a.store.IsHubMode() || a.view.SidebarFilter.Kind != model.FilterByMount {
 		return false
 	}
-	if a.view.SearchAllSpaces {
+	if a.view.IsFullLibrarySearchActive(a.store) {
 		return false
 	}
 	m, ok := a.store.MountByUID(a.view.SidebarFilter.MountUID)
 	if !ok {
 		return false
 	}
-	return m.Template == model.MountTemplateDocs || m.Template == model.MountTemplateJournal
+	return core.InferMountViewMode(m, a.store.Items()) == "docs"
 }
 
 // renderDocumentWorkbenchView 渲染 docs / journal 模板专用的清爽列表 + 内嵌原生编辑器双栏工作台。
@@ -124,11 +141,16 @@ func (a *AppController) renderDocumentWorkbenchView(c *ui.Context) {
 		}
 		listCol.Children(func() {
 			ui.Scroll(c.Key("doc-wb-list")).Fill().Children(func() {
+				orderedIDs := make([]string, 0, len(groups))
+				for _, g := range groups {
+					orderedIDs = append(orderedIDs, g.Cover.ID)
+				}
 				ui.Column(c).FillWidth().Padding(12, 14).Gap(6).Children(func() {
 					for _, g := range groups {
 						g := g
 						it := g.Cover
-						sel := groupContainsItem(g, a.view.SelectedItemID)
+						sel := a.view.IsGroupSelected(g)
+						isMultiSel := a.view.SelectedCount() > 1 && sel
 						editing := a.editorItemID == it.ID
 						bg := ColorWhite
 						bdr := ColorLine
@@ -137,14 +159,31 @@ func (a *AppController) renderDocumentWorkbenchView(c *ui.Context) {
 							bdr = ColorAccent
 						}
 						row := ui.Row(c.Key("wb-row-"+it.ID)).FillWidth().Padding(9, 12).Gap(8).AlignItems(ui.Center).
-							Radius(9).Background(bg).Border(1, bdr).Cursor(ui.CursorPointer)
-						if row.Clicked() {
-							a.view.SelectedItemID = it.ID
-							if a.isTextItemReadable(it) {
-								a.openWorkbenchEditor(it.ID)
+							Radius(9).Background(bg).Border(1, bdr).Cursor(ui.CursorPointer).
+							DragDataFrom(func() transfer.Data {
+								return a.makeTransferDataForDrag(g)
+							}, transfer.DragOptions{Operations: transfer.Copy})
+						a.attachItemContextMenu(row, g)
+						if row.Clicks() >= 2 {
+							a.view.SelectSingleItem(it.ID)
+							a.openItemWithDefaultApp(it)
+						} else if row.Clicked() {
+							mods := row.ClickModifiers()
+							if mods&(ui.Cmd|ui.Shift) != 0 {
+								a.handleCardClick(orderedIDs, g, mods)
+							} else {
+								a.view.SelectSingleItem(it.ID)
+								if a.isTextItemReadable(it) {
+									a.openWorkbenchEditor(it.ID)
+								}
 							}
 						}
 						row.Children(func() {
+							if isMultiSel {
+								ui.Box(c).Size(16, 16).Radius(8).Background(ColorAccent).Center().Shrink(0).Children(func() {
+									ui.Text(c, "✓").FontSize(fs(9.5)).Bold().TextColor(ColorAccentText)
+								})
+							}
 							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 								ui.Text(c, it.Title).FontSize(fs(12.5)).Bold().TextColor(ColorInk).SingleLine().Ellipsis("…")
 								sub := it.RelativePath
@@ -153,17 +192,11 @@ func (a *AppController) renderDocumentWorkbenchView(c *ui.Context) {
 								}
 								ui.Text(c, sub).FontSize(fs(10.5)).TextColor(ColorTextMuted).SingleLine().Ellipsis("…")
 							})
-							tierLbl := "资料"
-							tierBg := ColorSoft
-							tierFg := ColorTextMuted
 							if it.AssetTier == model.AssetTierAsset {
-								tierLbl = "资产"
-								tierBg = ColorAccentSoft
-								tierFg = ColorAccent
+								ui.Box(c).Padding(2, 6).Radius(6).Background(ColorAccentSoft).Shrink(0).Children(func() {
+									ui.Text(c, "✦ 精选").FontSize(fs(9.5)).Bold().TextColor(ColorAccent).NoWrap()
+								})
 							}
-							ui.Box(c).Padding(2, 6).Radius(6).Background(tierBg).Shrink(0).Children(func() {
-								ui.Text(c, tierLbl).FontSize(fs(9.5)).Bold().TextColor(tierFg).NoWrap()
-							})
 						})
 					}
 				})

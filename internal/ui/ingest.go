@@ -677,6 +677,7 @@ func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 		}
 		a.markQuitting()
 		a.stopWorkbenchFileWatch()
+		a.stopActiveMountWatch()
 		a.cancelAllActiveAndStoreIngest()
 		a.flushPreferences()
 		a.stopBridgeServer()
@@ -715,6 +716,7 @@ func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 	}
 	a.markQuitting()
 	a.stopWorkbenchFileWatch()
+	a.stopActiveMountWatch()
 	a.cancelAllActiveAndStoreIngest()
 	a.flushPreferences()
 	a.stopBridgeServer()

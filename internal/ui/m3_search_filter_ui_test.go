@@ -160,19 +160,10 @@ func TestM3AntiBloatSearchKindGroupsDynamicChipsAndCrossSpace(t *testing.T) {
 		t.Fatalf("切换到文档目录 B 后不应被旧条件过滤成空: got=%d", got)
 	}
 
-	// 4. 作用域跟随 vs ⌘⇧F 跨空间检索 + A2 回归（从收藏夹开启跨空间命中混合结果时走瀑布流而非帖子流）
+	// 4. 015 M1：搜索默认全库（含收藏夹），支持 SearchScopePinned 仅限当前，以及 A2 回归（从收藏夹搜出混合结果走瀑布流而非帖子流）
 	ctrl.view.ClearSearchFilters()
 	ctrl.view.SetSidebarFilter(model.SidebarFilter{Kind: model.FilterAssets})
 	ctrl.view.SearchQuery = "架构设计"
-	scopedHits := ctrl.view.FilteredItems(ctrl.store)
-	for _, it := range scopedHits {
-		if it.Space == model.ItemSpaceCollection {
-			t.Fatal("默认在「资产」作用域搜索时不应混入收藏夹条目")
-		}
-	}
-	ctrl.view.SetSidebarFilter(model.SidebarFilter{Kind: model.FilterCollections})
-	ctrl.view.SearchQuery = "架构设计"
-	ctrl.view.ToggleCrossSpaceSearch()
 	allSpaceHits := ctrl.view.FilteredItems(ctrl.store)
 	foundColl := false
 	for _, it := range allSpaceHits {
@@ -181,10 +172,24 @@ func TestM3AntiBloatSearchKindGroupsDynamicChipsAndCrossSpace(t *testing.T) {
 			break
 		}
 	}
-	if !foundColl || len(allSpaceHits) <= len(scopedHits) {
-		t.Fatalf("开启跨空间检索后应同时搜出收藏夹条目: scoped=%d all=%d", len(scopedHits), len(allSpaceHits))
+	if !foundColl {
+		t.Fatalf("015 默认全库检索应同时搜出收藏夹条目: got=%d", len(allSpaceHits))
 	}
+	// 锁定「仅限当前」后，严格限定在 FilterAssets 内不混入收藏夹
+	ctrl.view.SearchScopePinned = true
+	scopedHits := ctrl.view.FilteredItems(ctrl.store)
+	for _, it := range scopedHits {
+		if it.Space == model.ItemSpaceCollection {
+			t.Fatal("锁定「仅限当前」后不应混入收藏夹条目")
+		}
+	}
+	if len(allSpaceHits) <= len(scopedHits) {
+		t.Fatalf("全库检索结果应多于锁定局部范围结果: scoped=%d all=%d", len(scopedHits), len(allSpaceHits))
+	}
+	// A2 回归：在收藏夹内输入关键词走默认全库检索命中混合结果时，应切瀑布流而非强行帖子流
+	ctrl.view.SetSidebarFilter(model.SidebarFilter{Kind: model.FilterCollections})
+	ctrl.view.SearchQuery = "架构设计"
 	if ctrl.view.ShouldRenderFeed(ctrl.store) {
-		t.Fatal("从收藏夹开启跨空间后命中混合结果（含普通资产）时不应强制使用收藏夹帖子流")
+		t.Fatal("从收藏夹走默认全库检索命中混合结果（含普通资产）时不应强制使用收藏夹帖子流")
 	}
 }
