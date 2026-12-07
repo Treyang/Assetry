@@ -1,20 +1,17 @@
 # assetry · 技术架构
 
-**更新**：2026-12-07　**关联**：v0.1/v0.2 主体代码、006–014 与 **015（日常体验与界面减法、Go 能力门面 `internal/facade`、S2 双窗 Vue 3 实验主窗 `frontend/`、单档轻 Web 插件 `internal/plugin` 及纯 Go 本地 MCP `internal/mcp`）** 均已落地；数据模型、库布局与接口契约以本文为准
+**更新**：2026-12-08　**关联**：v0.1/v0.2 主体代码、006–015 与 **016 v2 单轨架构、SQLite V5、百倍性能重塑与代码减半（`feat/v2-perf-slim-overhaul`）** 已落地；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
-> 依赖只能沿箭头方向流动，UI 层、插件层与 MCP 层均经 `StorageCore` 或 `Facade` 访问本地库，不得绕过主线程写库约束；库数据不得写入系统应用数据目录。
+> 依赖只能沿箭头方向流动，UI 层均经 `StorageCore` 或 `Facade` 访问本地库，不得绕过主线程写库约束；库数据不得写入系统应用数据目录。
 
 ```mermaid
 flowchart TD
     Notch["NotchUI · mygo Panel 顶部药丸与刘海操作盘（Metal 原生）"] --> Core["StorageCore (internal/core) · 库路径 / 索引 / 收容 / 搜索 / OCR 队列 / 对账 / 备份"]
-    MainUI["MainWindowUI · mygo/ui 原生三栏主窗口（默认入口）"] --> Core
-    VueUI["VueShell (frontend/) · S2 双窗实验主窗（Vue 3 + TS · assetry-app://）"] -->|"mygo.BindAs IPC + assetry-media://"| Facade["Facade (internal/facade) · 22 个主线程串行能力接口"]
-    PluginHost["PluginHost (internal/plugin) · Untrusted 沙箱 WebView（assetry-plugin://）"] -->|"/_sdk/* 挂载隔离读写"| Facade
-    MCP["LocalMCP (internal/mcp + cmd/assetry --mcp) · L0/L1/L2 工具与审批箱"] -->|"Unix IPC mcp-ipc.sock / 独占无头"| Facade
-    MCP -.->|"仅聚合 L0 只读工具"| PluginHost
+    VueUI["VueShell (frontend/) · 唯一默认主窗与设置抽屉（Vue 3 + TS · assetry-app://）"] -->|"mygo.BindAs IPC + assetry-media://"| Facade["Facade (internal/facade) · 主线程串行能力门面 + 无锁只读媒体服务"]
     Facade -->|"mygo.RunOnMain 串行写库"| Core
+    Facade -.->|"atomic.Pointer[MediaSnapshot] 零主线程直读"| Core
     Core --> CoreSub["internal/core/{appconfig,ocrhelper,model,libfs,ai,identity,schema,ingest}"]
     Core --> Disk["可见数据目录 ~/assetry/（.assetry/hub.sqlite、收件箱/、收藏夹/media/、workspaces/）+ 多用户挂载目录（零 .assetry 污染）"]
     Core -.->|"JSON 子进程协议"| Helper["ocr-helper (Swift) · Apple Vision OCR + QLThumbnailGenerator"]
@@ -28,21 +25,16 @@ flowchart TD
 
 | 模块 | 职责（一句话） | 入口文件/目录 | 备注（坑/边界） |
 |---|---|---|---|
-| `NotchUI` | 管顶部刘海定位、无刘海药丸、悬停展开/收起与拖放接入 | `internal/ui/notch.go` | `mygo` `Panel` + `Frameless` + `Transparent`；非刘海屏收起宿主窗缩至 `84×18 pt`（`PillWidth+24`）防压状态栏图标；暖炭黑 `#292923` 外壳 + `ui.Path` Metal 绘制顶部耳翼 |
-| `MainWindowUI` | 三栏主窗、资产/原始资料/全部切换、防臃肿 6 大类与二级筛选、瀑布流/帖子流/文档与日记工作台、侧栏文件夹与账户菜单、`Space` Quick Look 与检查器 | `internal/ui/mainwindow.go`、`mounts_ui.go`、`search_filter_ui.go`、`workbench_ui.go`、`collection_ui.go`、`feedview.go`、`legacy_import_ui.go` | 默认直进主页，支持 4 套预设主题、原生调色盘自定义、系统字体与像素字号调节 `fs()`；`TitleBarHiddenInset` 保留原生交通灯；顶部刘海保持独立深炭外观 |
-| `SettingsWindowUI` | 独立原生左右分栏设置窗口（通用 / 外观 / 快捷栏 / 模型设置）与界面偏好持久化 | `internal/ui/settingswindow.go`、`settings_*.go`、`preferences.go` | `mygo.NewWindow`（`880×620`，关窗仅隐藏，应用菜单 `⌘,` 全局呼出不双触发）；通用页含数据目录迁移/旧库导入/导出入口；偏好写 `preferences.json`（`0600`）绝不回流 core |
-| `StorageCore` | Hub 多挂载打开/迁移、旧库零写入导入、工作台文件原语、OCR/缩略图/AI 摘要队列调度、对账、异步收容提交与只读兼容读取 | `internal/core/` + 9 个领域子包 | 唯一写库入口；子包单向依赖受 `verify.sh` R1–R5 守卫强制约束，`CGO_ENABLED=0` |
-| `StorageCore/identity` & `schema` | Crockford Base32 ULID、`assetry://` URI、SQLite V1–V4 迁移、不可轮转 pre-migration 副本、FTS5 分词与只读列探测 | `internal/core/identity/`、`internal/core/schema/` | V1/V2/V3 历史 DDL 与字面量版本号冻结；V3 回填稳定 `uid`，V4 增量建 `mounts`/`item_relations` 与 `items` 归属 4 列并保留独立 `pre-v4` 备份 |
+| `NotchUI` | 管顶部刘海定位、无刘海药丸、悬停展开/收起与拖放接入 | `internal/ui/notch.go`、`notch_state.go`、`notch_darwin.go` | `mygo` `Panel` + `Frameless` + `Transparent`；非刘海屏收起宿主窗缩至 `84×18 pt`（`PillWidth+24`）防压状态栏图标；收起态仅覆盖药丸热区消除透明死区；暖炭黑 `#292923` 外壳 + `ui.Path` Metal 绘制顶部耳翼 |
+| `VueShell` | 唯一默认三栏主窗与四分区设置抽屉：绝对定位虚拟瀑布流/帖子流、文档与日记工作台、检查器、交互资产树概念占位、主题/偏好、AI 提供方与规则试跑、损坏恢复与扩展配对 | `frontend/src/`、`internal/ui/vue_window.go` | 全窗 `WKWebView` 承载 Vue 3 + Vite + TS（5 个最小依赖），静态产物 `go:embed` 随单二进制打包；拖入走 `vueWin.OnFileDrop`；经 `assetry:changed` / `assetry:notice` / `assetry:open-settings` / `assetry:select-item` 与原生菜单和刘海联动 |
+| `StorageCore` | Hub 多挂载打开/迁移、工作台文件原语、O(1) 内存索引与无锁 `MediaSnapshot`、OCR/缩略图/AI 摘要队列调度、对账、异步收容提交 | `internal/core/` + 9 个领域子包 | 唯一写库入口；子包单向依赖受 `verify.sh` R1–R5 守卫强制约束，`CGO_ENABLED=0`；016 起已退役旧单库兼容与生图 Prompt/插件模块 |
+| `StorageCore/identity` & `schema` | Crockford Base32 ULID、`assetry://` URI、SQLite V1–V5 迁移、不可轮转 pre-migration 副本、FTS5 分词与只读列探测 | `internal/core/identity/`、`internal/core/schema/` | V1–V4 历史 DDL 与字面量版本号冻结；V5 增量加 `items.pixel_w`/`pixel_h` 与 `idx_items_active_created` 复合索引并保留独立 `pre-v5` 备份，消除开库逐图读盘 |
 | `StorageCore/ingest` | 本地/粘贴/外部图片三段式异步准备、库级取消与进程级卡死写盘上限（`stuckLimit=4`） | `internal/core/ingest/`、`internal/core/ingest_commit.go` | 只碰文件系统与 `model`/`libfs`，禁止依赖 `sqlite` 或 `schema`；取消或被拒时零分配 `uid` |
-| `ViewState` | 刘海状态机、提示文案、双区筛选/设置态路由、选中态、原型演练投影与卡片展示计算 | `internal/ui/viewstate.go`、`internal/ui/cardpresent.go` | 只读 core 结果并叠加界面投影；提示条 3 秒自动关闭与撤回按钮绑定在 UI 判定 |
 | `VisionOCRHelper` | 独立小型 Swift CLI：Apple Vision 识别图片文字、Quick Look 生成缩略图 | `ocr-helper/` | 无网络依赖、零模型下载；JSON 输入/输出；`pdftext` 后补 |
-| `mygo 适配层` | 用小型接口包住 SQLite、系统废纸篓与应用偏好 | `internal/core/` | 单测不碰真库；`mygo` 0.x 升级只改这一层；库数据禁止放应用数据目录 |
+| `mygo 适配层` | 用小型接口包住 SQLite、系统废纸篓与应用偏好 | `internal/core/`、`internal/ui/preferences.go` | 单测不碰真库；`mygo` 0.x 升级只改这一层；库数据禁止放应用数据目录 |
 | `LocalBridge` | 只监听 `127.0.0.1` 的本地 HTTP 服务：扩展配对、令牌鉴权、限流、请求校验、桌面端代下载图片 | `internal/core/bridge/` | 不碰 SQLite 与 `LibraryStore`，写库经 UI 层实现的 `Backend` 接口投递主线程；详见第七节 |
 | `BrowserExtension` | Chrome / Edge 共用的 MV3 扩展：右键与快捷键收集、X 书签被动拦截与同步 | `browser-extension/` | 纯原生 JS、零构建，只申请最小权限；详见第六节 |
-| `Facade` | 能力门面层：面向 Vue 3 主窗、轻 Web 插件与本地 MCP 提供 22 个主线程串行 JSON 接口及 `assetry-media://` 只读流式媒体服务 | `internal/facade/` | 独立于 `internal/core` 与 `internal/ui`；所有库读写经 `RunOnMain` 收敛主线程；`mtimeNs` 用十进制字符串防 JS 53 位精度截断；详见第九节 |
-| `VueShell` | S2 双窗并行实验主窗：基于 Vue 3 + Vite + TS 的清爽三区界面，与原生 Metal 刘海同进程共存 | `frontend/`、`internal/ui/vue_window.go` | 默认关闭（`--vue-shell` 或设置开关开启）；原生主窗保持默认入口；静态产物经 `go:embed` 随单二进制打包；拖入走 `vueWin.OnFileDrop` |
-| `PluginHost` | 单档轻 Web 插件宿主：加载内置及用户 `manifest.json + index.html`，通过 `Untrusted: true` 沙箱与 `assetry-plugin://<id>/_sdk/*` 严格按绑定文件夹授权 | `internal/plugin/`、`internal/ui/plugin_mcp_wiring.go` | 内置 `image-gen-gallery`；1 对多绑定落本机 `plugins-bindings.json`，零污染挂载目录；写入强制限定绑定文件夹，严禁跨挂载或组卡外扩 |
-| `LocalMCP` | 纯 Go 零新依赖本地 MCP 服务端（JSON-RPC 2.0）：提供 12 个 L0/L1/L2 工具、L0 插件工具代理、跨进程双锁 L2 审批箱与 Unix 域套接字 IPC 共享单写者 | `internal/mcp/`、`cmd/assetry/mcp_cli.go` | `assetry --mcp` 优先代理连入运行中 GUI 的 `mcp-ipc.sock`；离线无头模式先获取规范化路径 Hub 独占写锁；审批箱 `mcp-approvals.json` 落本机配置目录 |
+| `Facade` | 能力门面层：面向 Vue 3 主窗提供主线程串行 JSON IPC 接口（含 O(1) revision 缓存与单遍检索）及无锁 `assetry-media://` 只读流式媒体服务 | `internal/facade/` | 独立于 `internal/core` 与 `internal/ui`；写库经 `RunOnMain` 收敛主线程；`assetry-media://` 直读 `atomic.Pointer[MediaSnapshot]` 零阻塞主线程；详见第九节 |
 
 ## 三、库布局与数据契约
 
@@ -99,7 +91,7 @@ flowchart TD
 
 ### 3.4 SQLite 表结构与索引
 
-`mygo/plugins/sqlite` 提供单连接（FULLMUTEX、操作串行）；打开参数 `BusyTimeout=5s`。迁移用 `PRAGMA user_version`，已落盘的历史迁移脚本严禁修改。打开时执行 `PRAGMA quick_check`。下面是 V1 建表语句（原样保留）；后续增量迁移依次为 V2（外部来源三列与去重索引，见 7.2）、V3（稳定 ULID `uid`，见 8.4）、V4（`mounts`、`item_relations`、`items` 四列与多挂载路径唯一索引，见 8.2 与 `docs/specs/014-multi-mount-direct-home.md`）。
+`mygo/plugins/sqlite` 提供单连接（FULLMUTEX、操作串行）；打开参数 `BusyTimeout=5s`。迁移用 `PRAGMA user_version`，已落盘的历史迁移脚本严禁修改。打开时执行 `PRAGMA quick_check`。下面是 V1 建表语句（原样保留）；后续增量迁移依次为 V2（外部来源三列与去重索引，见 7.2）、V3（稳定 ULID `uid`，见 8.4）、V4（`mounts`、`item_relations`、`items` 四列与多挂载路径唯一索引，见 8.2 与 `docs/specs/014-multi-mount-direct-home.md`）、V5（`items.pixel_w`/`pixel_h` 持久化像素尺寸与 `idx_items_active_created` 活跃列表排序复合索引及独立 `pre-v5` 备份，见 `docs/specs/016-v2-perf-slim-overhaul.md`）。
 
 ```sql
 PRAGMA journal_mode = WAL;
@@ -478,24 +470,19 @@ flowchart LR
 - 关闭窗口 / 隐藏到 Dock 但进程未退出时，重新激活保持原界面（空间、文件夹、筛选、搜索词、选中项），不询问。
 - 历史阶段（007，`last-library.json` 指针恢复）保留用于识别老 V3 资产库以便引导导入。
 
-## 九、015 能力门面、S2 Vue 3 双窗与单档轻 Web 插件（已落地，2026-12-07）
+## 九、016 v2 单轨 Vue 3 主窗、百倍性能底座与 Go 能力门面（已落地，2026-12-08）
 
-> 对应规格：`docs/specs/015-tree-plugin-gateway-vue-shell.md`。`internal/facade` 与 `internal/plugin` 均作为 `internal/core` 同级包放置，保持 R1–R5 单向依赖与 `CGO_ENABLED=0` 零违例。本地 MCP（8.3 节）留待软件成型后最后阶段再行接入。
+> 对应规格：`docs/specs/016-v2-perf-slim-overhaul.md`。`internal/facade` 作为 `internal/core` 同级包放置，保持 R1–R5 单向依赖与 `CGO_ENABLED=0` 零违例。已彻底退役原生主窗/设置窗、生图画廊与轻 Web 插件沙箱（`internal/plugin/`）及旧单库分支；本地 MCP（8.3 节）留待软件成型后最后阶段再行接入。
 
-### 9.1 Go 能力门面（`internal/facade/`）
+### 9.1 Go 能力门面与零主线程媒体协议（`internal/facade/`）
 
-- **主线程串行不变量**：`Service` 通过注入的 `RunOnMain` 调度所有对 `*core.LibraryStore` 的读写访问，调用方（WebView IPC、插件 SDK）均不直接触碰 SQLite 或 UI 控件。
-- **跨语言安全契约**：条目主键统一为字符串 ID；文件基线修改时间 `mtimeNs` 采用十进制字符串传输以规避 JS 53 位浮点截断；删除需二次确认时做精确集合比对（`pendingExactMatches`），防止单次提交 `Confirmed: true` 绕过确认门控；`OpenHandler` 对 HTTP/HTTPS 链接定向至 `mygo.Shell.OpenExternal`。
-- **只读媒体协议**：包级函数 `NewMediaHandler(svc)` 提供 `assetry-media://item/<uid>` 与 `assetry-media://thumb/<uid>`，采用 `http.ServeContent` 流式响应并对 HTML/SVG/JS 强制非可执行 MIME + `X-Content-Type-Options: nosniff`。
+- **主线程串行与 O(1) 缓存**：`Service` 通过注入的 `RunOnMain` 调度对 `*core.LibraryStore` 的读写访问；`GetBootstrap` 与 `Search` 按库 `ReadRevision()` 缓存并单遍输出分组、动态格式统计与高频标签；FTS5 只查命中 `rowid` 直接映射内存索引，消除二次回表与逐图 `os.Stat`。
+- **跨语言安全契约**：条目主键统一为字符串 ID；文件基线修改时间 `mtimeNs` 采用十进制字符串传输防 JS 53 位精度截断；删除需二次确认时做精确集合比对（`pendingExactMatches`）；`OpenHandler` 对 HTTP/HTTPS 链接定向至 `mygo.Shell.OpenExternal`；`BootstrapResponse.BannerToast` 与 `assetry:notice` 事件双向透出核心错误与异步收容汇总。
+- **无锁只读媒体协议**：包级函数 `NewMediaHandler(svc)` 提供 `assetry-media://item/<uid>` 与 `assetry-media://thumb/<uid>`，直接读取 `LibraryStore` 发布在 `atomic.Pointer[MediaSnapshot]` 上的只读路径快照（零 `RunOnMain` 主线程排队），采用 `http.ServeContent` 流式响应，对带 `?v=<rev>` 的请求附加 `Cache-Control: private, max-age=31536000, immutable`，对 HTML/SVG/JS 强制 `text/plain` + `X-Content-Type-Options: nosniff`。
 
-### 9.2 S2 双窗并行 Vue 3 实验主窗（`frontend/` + `internal/ui/vue_window.go`）
+### 9.2 单轨默认 Vue 3 主窗与原生 Metal 刘海（`frontend/` + `internal/ui/`）
 
-- 默认启动保持原生 `mygo/ui` 主窗口且默认直进「资产」页；通过命令行 `--vue-shell` 或设置页开关启用实验性 Vue 3 主窗（同步默认直进「资产」页），与原生 Metal 顶部刘海同进程共存，打开 Vue 3 主窗时自动隐藏原生主窗。
+- 启动直进默认「资产」主页，Vue 3 主窗为唯一默认主窗口，与原生 Metal 顶部刘海（`internal/ui/notch.go` + `notch_darwin.go`）同进程共存；四分区设置以原生 `<dialog>` 抽屉内嵌于主窗，覆盖账户档案、外观实时主题、快捷栏配置、AI 提供方/模型池/三段式规则试跑、数据目录迁移与扩展配对。
 - 前端依赖最小化收敛在 `frontend/`（`vue` + `vite` / `@vitejs/plugin-vue` / `typescript` / `vue-tsc`，`pnpm` 锁文件管理），经 `frontend/embed.go` 嵌入主二进制并通过 `assetry-app://app/` 提供静态资源；文件拖入唯一入口为 Go 侧 `vueWin.OnFileDrop` 接入异步三段式收容管线。
-- 业务变更通知通过 `assetry:changed` 事件主动推送至 Vue 窗，覆盖删除、对账、异步收容与通知。
-
-### 9.3 单档轻 Web 插件宿主（`internal/plugin/`）
-
-- 支持单档结构 `manifest.json + index.html`（内置 `builtin/image-gen-gallery/` 与用户目录 `~/assetry/plugins/`），文件夹与插件 1 对多绑定落盘于 `os.UserConfigDir()/assetry/plugins-bindings.json`（`0600`），挂载文件夹零污染。
-- 插件页面强制运行于 `mygo.PageOptions{Untrusted: true}` 沙箱 WebView（零 `window.mygo` 暴露），配合严格 CSP（禁 `frame-src`/`object-src`/`base-uri`/`form-action`/`frame-ancestors`）仅允许访问同源 `assetry-plugin://<id>/_sdk/*`。
-- `/_sdk/tag` 与 `/_sdk/tier` 走 `Facade.AddTagScopedToMount` / `SetTierScopedToMount` 单条挂载隔离写接口，严禁跨绑定挂载或借组卡外扩修改其他文件夹条目；插件声明工具经 `ListDeclaredTools` / `CallDeclaredTool` 仅放行 `L0` 只读工具。
+- 虚拟瀑布流（`GalleryView.vue`）与收藏帖子流（`CollectionsFeed.vue`）采用绝对定位虚拟滚动（缓冲区 ±600px、DOM 上限 40 节点、卡片零 `backdrop-filter`），资产主页提供真实挂载数据驱动的「交互树（概念）」切换视图；文档工作台支持只读目录内嵌阅读与三元组冲突「重新载入 / 另存副本」。
+- 原生菜单、顶部刘海与后台队列通过 `assetry:changed`、`assetry:notice`、`assetry:open-settings` 与 `assetry:select-item` 四个事件与 Vue 3 主窗实时联动。
