@@ -1,32 +1,26 @@
 (() => {
   'use strict';
 
-  // 仅允许在 X / Twitter 顶层安全来源工作，避免在无关域或非法上下文执行
+  // 仅允许 X / Twitter 顶层安全来源。
   const ALLOWED_ORIGINS = new Set(['https://x.com', 'https://twitter.com']);
   const TARGET_ORIGIN = window.location.origin;
-  if (!ALLOWED_ORIGINS.has(TARGET_ORIGIN)) {
-    return;
-  }
-
-  // 在 document_start 阶段先保存原生 API 引用，避免后续被页面脚本覆盖或窃听
+  if (!ALLOWED_ORIGINS.has(TARGET_ORIGIN)) return;
+  // 在 document_start 保存原生 API 引用，避免页面脚本覆盖或窃听。
   const nativeFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
   const nativePostMessage = window.postMessage.bind(window);
   const NativeURL = window.URL;
-  const XHRProto = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
-  const nativeXHROpen = XHRProto ? XHRProto.open : null;
-  const nativeXHRSend = XHRProto ? XHRProto.send : null;
-  const nativeXHRGetHeader = XHRProto ? XHRProto.getResponseHeader : null;
-  const nativeXHRAddEventListener = XHRProto ? XHRProto.addEventListener : null;
+  const XHRProto = window.XMLHttpRequest?.prototype;
+  const nativeXHROpen = XHRProto?.open;
+  const nativeXHRSend = XHRProto?.send;
+  const nativeXHRGetHeader = XHRProto?.getResponseHeader;
+  const nativeXHRAddEventListener = XHRProto?.addEventListener;
   const nativeSetTimeout = window.setTimeout.bind(window);
   const nativeClearTimeout = window.clearTimeout.bind(window);
-
-  // 匹配 X 书签及书签文件夹 GraphQL 接口路径
   const BOOKMARK_URL_RE = /\/(?:i\/api\/)?graphql\/[^/]+\/(Bookmarks|BookmarkFolderTimeline)(?:[/?#]|$)/;
   const INIT_ATTR = 'data-assetry-bridge-init';
   const MAX_BODY_CHARS = 16 * 1024 * 1024;
   const MAX_PENDING_QUEUE = 10;
-
-  // 私有闭包状态：绝不挂载到 window 或 DOM，防止页面脚本窃取信道秘密
+  // 信道秘密只存在闭包中，不挂载 window 或 DOM。
   let channelId = '';
   let channelSeed = '';
   let handshakeReady = false;
@@ -34,10 +28,6 @@
   const pendingQueue = [];
   const xhrMetaMap = new WeakMap();
 
-  /**
-   * 标准纯 JS SHA-256（FIPS 180-4），用于在无异步竞态前提下为每条 postMessage 生成防伪签名。
-   * 页面脚本即使旁听过往消息也无法在缺少 channelSeed 的情况下伪造后续消息。
-   */
   const SHA256_K = new Uint32Array([
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -49,35 +39,9 @@
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
   ]);
 
-  function utf8ToBytes(str) {
-    if (typeof TextEncoder === 'function') {
-      return new TextEncoder().encode(str);
-    }
-    const bytes = [];
-    for (let i = 0; i < str.length; i += 1) {
-      let code = str.charCodeAt(i);
-      if (code < 0x80) {
-        bytes.push(code);
-      } else if (code < 0x800) {
-        bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
-      } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
-        const next = str.charCodeAt(++i);
-        const cp = 0x10000 + (((code & 0x3ff) << 10) | (next & 0x3ff));
-        bytes.push(
-          0xf0 | (cp >> 18),
-          0x80 | ((cp >> 12) & 0x3f),
-          0x80 | ((cp >> 6) & 0x3f),
-          0x80 | (cp & 0x3f)
-        );
-      } else {
-        bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
-      }
-    }
-    return new Uint8Array(bytes);
-  }
-
+  // 与 ISOLATED 端保持同一同步算法；页面脚本拿不到闭包中的信道种子。
   function sha256Hex(input) {
-    const data = utf8ToBytes(String(input));
+    const data = new TextEncoder().encode(String(input));
     const bitLen = data.length * 8;
     const paddedLen = (((data.length + 9 + 63) >> 6) << 6);
     const buf = new Uint8Array(paddedLen);
@@ -86,163 +50,78 @@
     const view = new DataView(buf.buffer);
     view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
     view.setUint32(paddedLen - 4, bitLen >>> 0, false);
-
-    let h0 = 0x6a09e667;
-    let h1 = 0xbb67ae85;
-    let h2 = 0x3c6ef372;
-    let h3 = 0xa54ff53a;
-    let h4 = 0x510e527f;
-    let h5 = 0x9b05688c;
-    let h6 = 0x1f83d9ab;
-    let h7 = 0x5be0cd19;
-
+    const hash = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
     const w = new Uint32Array(64);
+    const rotr = (x, n) => (x >>> n) | (x << (32 - n));
     for (let offset = 0; offset < paddedLen; offset += 64) {
-      for (let i = 0; i < 16; i += 1) {
-        w[i] = view.getUint32(offset + i * 4, false);
-      }
-      for (let i = 16; i < 64; i += 1) {
-        const w15 = w[i - 15];
-        const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
-        const w2 = w[i - 2];
-        const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
+      for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
+      for (let i = 16; i < 64; i++) {
+        const a = w[i - 15];
+        const b = w[i - 2];
+        const s0 = rotr(a, 7) ^ rotr(a, 18) ^ (a >>> 3);
+        const s1 = rotr(b, 17) ^ rotr(b, 19) ^ (b >>> 10);
         w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
       }
-
-      let a = h0;
-      let b = h1;
-      let c = h2;
-      let d = h3;
-      let e = h4;
-      let f = h5;
-      let g = h6;
-      let h = h7;
-
-      for (let i = 0; i < 64; i += 1) {
-        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-        const ch = (e & f) ^ (~e & g);
-        const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
-        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-        const maj = (a & b) ^ (a & c) ^ (b & c);
-        const temp2 = (S0 + maj) >>> 0;
-
-        h = g;
-        g = f;
-        f = e;
-        e = (d + temp1) >>> 0;
-        d = c;
-        c = b;
-        b = a;
-        a = (temp1 + temp2) >>> 0;
+      let [a, b, c, d, e, f, g, h] = hash;
+      for (let i = 0; i < 64; i++) {
+        const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        const temp1 = (h + s1 + ((e & f) ^ (~e & g)) + SHA256_K[i] + w[i]) >>> 0;
+        const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        const temp2 = (s0 + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+        [a, b, c, d, e, f, g, h] = [(temp1 + temp2) >>> 0, a, b, c, (d + temp1) >>> 0, e, f, g];
       }
-
-      h0 = (h0 + a) >>> 0;
-      h1 = (h1 + b) >>> 0;
-      h2 = (h2 + c) >>> 0;
-      h3 = (h3 + d) >>> 0;
-      h4 = (h4 + e) >>> 0;
-      h5 = (h5 + f) >>> 0;
-      h6 = (h6 + g) >>> 0;
-      h7 = (h7 + h) >>> 0;
+      [a, b, c, d, e, f, g, h].forEach((v, i) => { hash[i] = (hash[i] + v) >>> 0; });
     }
-
-    const parts = [h0, h1, h2, h3, h4, h5, h6, h7];
-    let hex = '';
-    for (let i = 0; i < parts.length; i += 1) {
-      hex += parts[i].toString(16).padStart(8, '0');
-    }
-    return hex;
+    return Array.from(hash, (v) => v.toString(16).padStart(8, '0')).join('');
   }
 
   function buildProof(seq, type, url, status, bodyText) {
     const text = typeof bodyText === 'string' ? bodyText : '';
-    const head = text.slice(0, 256);
-    const tail = text.slice(-128);
-    return sha256Hex(`${channelSeed}|${channelId}|${seq}|${type}|${url}|${status}|${text.length}|${head}|${tail}`);
+    return sha256Hex(`${channelSeed}|${channelId}|${seq}|${type}|${url}|${status}|${text.length}|${text.slice(0, 256)}|${text.slice(-128)}`);
   }
 
   function sendSignedMessage(type, payload) {
     if (!handshakeReady) {
-      if (type === 'X_BOOKMARK_RESPONSE' && pendingQueue.length < MAX_PENDING_QUEUE) {
-        pendingQueue.push(payload);
-      }
+      if (type === 'X_BOOKMARK_RESPONSE' && pendingQueue.length < MAX_PENDING_QUEUE) pendingQueue.push(payload);
       return;
     }
-    messageSeq += 1;
-    const seq = messageSeq;
-    const url = payload && typeof payload.url === 'string' ? payload.url : '';
-    const status = payload && typeof payload.status === 'number' ? payload.status : 0;
-    const bodyText = payload && typeof payload.bodyText === 'string' ? payload.bodyText : '';
-    const envelope = {
-      channel: channelId,
-      type,
-      seq,
-      proof: buildProof(seq, type, url, status, bodyText),
-      payload
-    };
+    const seq = ++messageSeq;
+    const url = typeof payload?.url === 'string' ? payload.url : '';
+    const status = typeof payload?.status === 'number' ? payload.status : 0;
+    const bodyText = typeof payload?.bodyText === 'string' ? payload.bodyText : '';
     try {
-      // 严禁使用通配 "*"，强制限定同源目标
-      nativePostMessage(envelope, TARGET_ORIGIN);
+      nativePostMessage({
+        channel: channelId, type, seq, proof: buildProof(seq, type, url, status, bodyText), payload
+      }, TARGET_ORIGIN);
     } catch (_) {
-      // 被动采集绝不向页面抛错
+      // 被动采集不向页面抛错
     }
   }
 
+  // 读取握手后立即擦除 DOM 凭据。
   function consumeHandshakeAttribute() {
-    if (handshakeReady) {
-      return true;
-    }
+    if (handshakeReady) return true;
     const root = document.documentElement;
-    if (!root) {
-      return false;
-    }
-    const raw = root.getAttribute(INIT_ATTR);
-    if (!raw) {
-      return false;
-    }
-    // 读取后立刻擦除 DOM 载体，不留给后续加载的页面脚本
+    const raw = root?.getAttribute(INIT_ATTR);
+    if (!raw) return false;
     root.removeAttribute(INIT_ATTR);
     try {
       const parsed = JSON.parse(raw);
-      if (
-        parsed &&
-        typeof parsed.c === 'string' &&
-        parsed.c.length >= 32 &&
-        typeof parsed.s === 'string' &&
-        parsed.s.length >= 32
-      ) {
-        channelId = parsed.c;
-        channelSeed = parsed.s;
-        handshakeReady = true;
-        sendSignedMessage('HANDSHAKE_ACK', {
-          url: window.location.href,
-          status: 200,
-          bodyText: '',
-          capturedAt: Date.now()
-        });
-        while (pendingQueue.length > 0) {
-          const queued = pendingQueue.shift();
-          sendSignedMessage('X_BOOKMARK_RESPONSE', queued);
-        }
-        return true;
-      }
+      if (typeof parsed?.c !== 'string' || parsed.c.length < 32 || typeof parsed?.s !== 'string' || parsed.s.length < 32) return false;
+      [channelId, channelSeed, handshakeReady] = [parsed.c, parsed.s, true];
+      sendSignedMessage('HANDSHAKE_ACK', { url: window.location.href, status: 200, bodyText: '', capturedAt: Date.now() });
+      while (pendingQueue.length) sendSignedMessage('X_BOOKMARK_RESPONSE', pendingQueue.shift());
+      return true;
     } catch (_) {
       return false;
     }
-    return false;
   }
 
-  // 尝试同步完成握手；若极端时序下 ISOLATED 尚未写入，短暂监听属性变化并及时断开
   if (!consumeHandshakeAttribute() && typeof MutationObserver === 'function' && document.documentElement) {
     const observer = new MutationObserver(() => {
-      if (consumeHandshakeAttribute()) {
-        observer.disconnect();
-      }
+      if (consumeHandshakeAttribute()) observer.disconnect();
     });
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: [INIT_ATTR]
-    });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: [INIT_ATTR] });
     const timer = nativeSetTimeout(() => {
       observer.disconnect();
       pendingQueue.length = 0;
@@ -254,126 +133,88 @@
   }
 
   function resolveAbsoluteUrl(rawUrl) {
-    if (!rawUrl) {
-      return '';
-    }
+    if (!rawUrl) return '';
     try {
-      if (typeof rawUrl === 'string') {
-        return new NativeURL(rawUrl, window.location.href).href;
-      }
-      if (rawUrl instanceof NativeURL) {
-        return rawUrl.href;
-      }
-      if (typeof rawUrl === 'object' && typeof rawUrl.url === 'string') {
-        return new NativeURL(rawUrl.url, window.location.href).href;
-      }
+      if (typeof rawUrl === 'string') return new NativeURL(rawUrl, window.location.href).href;
+      if (rawUrl instanceof NativeURL) return rawUrl.href;
+      if (typeof rawUrl === 'object' && typeof rawUrl.url === 'string') return new NativeURL(rawUrl.url, window.location.href).href;
     } catch (_) {
-      return '';
+      // 非法地址不进入采集
     }
     return '';
   }
 
   function isBookmarkEndpoint(urlStr) {
-    if (!urlStr) {
-      return false;
-    }
+    if (!urlStr) return false;
     try {
       const parsed = new NativeURL(urlStr);
-      if (!ALLOWED_ORIGINS.has(parsed.origin)) {
-        return false;
-      }
-      return BOOKMARK_URL_RE.test(parsed.pathname);
+      return ALLOWED_ORIGINS.has(parsed.origin) && BOOKMARK_URL_RE.test(parsed.pathname);
     } catch (_) {
       return false;
     }
   }
 
   function parseOptionalInt(val) {
-    if (val === null || val === undefined || val === '') {
-      return null;
-    }
+    if (val === null || val === undefined || val === '') return null;
     const n = Number.parseInt(String(val).trim(), 10);
     return Number.isFinite(n) ? n : null;
   }
 
-  function emitCapturedResponse(url, status, rateLimit, bodyText) {
-    const safeBody = typeof bodyText === 'string' && bodyText.length <= MAX_BODY_CHARS ? bodyText : '';
+  function emitCapturedResponse(url, status, rateLimit = {}, bodyText) {
     sendSignedMessage('X_BOOKMARK_RESPONSE', {
-      url,
-      status: Number.isFinite(status) ? status : 0,
-      rateLimit: {
-        remaining: parseOptionalInt(rateLimit && rateLimit.remaining),
-        reset: parseOptionalInt(rateLimit && rateLimit.reset),
-        limit: parseOptionalInt(rateLimit && rateLimit.limit),
-        retryAfter: parseOptionalInt(rateLimit && rateLimit.retryAfter)
-      },
-      bodyText: safeBody,
+      url, status: Number.isFinite(status) ? status : 0, rateLimit,
+      bodyText: typeof bodyText === 'string' && bodyText.length <= MAX_BODY_CHARS ? bodyText : '',
       capturedAt: Date.now()
     });
   }
 
-  // 1. Hook window.fetch（非阻塞旁路克隆响应，绝不干扰页面原有 Promise）
+  const hasRateLimit = (rateLimit) => ['remaining', 'reset', 'limit', 'retryAfter'].some((key) => rateLimit[key] !== null);
+  const readRateLimit = (getHeader) => ({
+    remaining: parseOptionalInt(getHeader('x-rate-limit-remaining')),
+    reset: parseOptionalInt(getHeader('x-rate-limit-reset')),
+    limit: parseOptionalInt(getHeader('x-rate-limit-limit')),
+    retryAfter: parseOptionalInt(getHeader('retry-after'))
+  });
+
+  const captureResponseText = (url, status, rateLimit, promise) => {
+    promise.then(
+      (text) => emitCapturedResponse(url, status, rateLimit, text),
+      () => {
+        if (status === 429 || hasRateLimit(rateLimit)) emitCapturedResponse(url, status, rateLimit, '');
+      }
+    ).catch(() => {});
+  };
+
   if (nativeFetch) {
     window.fetch = function assetryTappedFetch(input, init) {
       const requestUrl = resolveAbsoluteUrl(input);
       const matched = isBookmarkEndpoint(requestUrl);
       const fetchPromise = nativeFetch(input, init);
-
-      if (matched && fetchPromise && typeof fetchPromise.then === 'function') {
-        fetchPromise.then(
-          (response) => {
-            try {
-              if (!response || typeof response.clone !== 'function') {
-                return;
-              }
-              const finalUrl = resolveAbsoluteUrl(response.url) || requestUrl;
-              if (!isBookmarkEndpoint(finalUrl)) {
-                return;
-              }
-              const headers = response.headers;
-              const rateLimit = {
-                remaining: headers ? headers.get('x-rate-limit-remaining') : null,
-                reset: headers ? headers.get('x-rate-limit-reset') : null,
-                limit: headers ? headers.get('x-rate-limit-limit') : null,
-                retryAfter: headers ? headers.get('retry-after') : null
-              };
-              const status = response.status;
-              const cloned = response.clone();
-              cloned.text().then(
-                (bodyText) => {
-                  emitCapturedResponse(finalUrl, status, rateLimit, bodyText);
-                },
-                () => {
-                  // 即使响应体读取失败，429 / 限流头依然需要上报
-                  if (status === 429 || rateLimit.remaining !== null) {
-                    emitCapturedResponse(finalUrl, status, rateLimit, '');
-                  }
-                }
-              );
-            } catch (_) {
-              // 旁路异常静默吸收，不影响页面正常逻辑
-            }
-          },
-          () => {}
-        );
+      if (matched && typeof fetchPromise?.then === 'function') {
+        fetchPromise.then((response) => {
+          try {
+            const url = resolveAbsoluteUrl(response.url) || requestUrl;
+            if (typeof response?.clone !== 'function' || !isBookmarkEndpoint(url)) return;
+            const status = response.status;
+            const rateLimit = readRateLimit((name) => response.headers?.get(name));
+            captureResponseText(url, status, rateLimit, response.clone().text());
+          } catch (_) {
+            // 采集异常不影响页面
+          }
+        }, () => {});
       }
-
       return fetchPromise;
     };
   }
 
-  // 2. Hook XMLHttpRequest.prototype.open / send（使用 WeakMap 保存元数据，不污染实例属性）
   if (XHRProto && nativeXHROpen && nativeXHRSend && nativeXHRAddEventListener) {
     XHRProto.open = function assetryTappedXHROpen(method, url) {
       try {
         const absUrl = resolveAbsoluteUrl(url);
-        if (isBookmarkEndpoint(absUrl)) {
-          xhrMetaMap.set(this, { url: absUrl, hooked: false });
-        } else {
-          xhrMetaMap.delete(this);
-        }
+        if (isBookmarkEndpoint(absUrl)) xhrMetaMap.set(this, { url: absUrl, hooked: false });
+        else xhrMetaMap.delete(this);
       } catch (_) {
-        // 忽略 URL 解析异常
+        // 保留原始 open 行为
       }
       return nativeXHROpen.apply(this, arguments);
     };
@@ -384,62 +225,44 @@
         meta.hooked = true;
         const xhr = this;
         const onReadyStateChange = () => {
-          if (xhr.readyState !== 4) {
-            return;
-          }
+          if (xhr.readyState !== 4) return;
           try {
-            const finalUrl = resolveAbsoluteUrl(xhr.responseURL) || meta.url;
-            if (!isBookmarkEndpoint(finalUrl)) {
-              return;
-            }
-            const getHeader = (name) => {
+            const url = resolveAbsoluteUrl(xhr.responseURL) || meta.url;
+            if (!isBookmarkEndpoint(url)) return;
+            const status = xhr.status;
+            const rateLimit = readRateLimit((name) => {
               try {
-                return nativeXHRGetHeader ? nativeXHRGetHeader.call(xhr, name) : null;
+                return nativeXHRGetHeader?.call(xhr, name) ?? null;
               } catch (_) {
                 return null;
               }
-            };
-            const rateLimit = {
-              remaining: getHeader('x-rate-limit-remaining'),
-              reset: getHeader('x-rate-limit-reset'),
-              limit: getHeader('x-rate-limit-limit'),
-              retryAfter: getHeader('retry-after')
-            };
-            const status = xhr.status;
-            const respType = xhr.responseType;
-
-            if (respType === '' || respType === 'text') {
-              emitCapturedResponse(finalUrl, status, rateLimit, xhr.responseText || '');
-            } else if (respType === 'json') {
-              const serialized = xhr.response ? JSON.stringify(xhr.response) : '';
-              emitCapturedResponse(finalUrl, status, rateLimit, serialized);
-            } else if (respType === 'arraybuffer' && xhr.response instanceof ArrayBuffer) {
-              const decoded = new TextDecoder('utf-8').decode(new Uint8Array(xhr.response));
-              emitCapturedResponse(finalUrl, status, rateLimit, decoded);
-            } else if (respType === 'blob' && xhr.response && typeof xhr.response.text === 'function') {
-              xhr.response.text().then(
-                (text) => emitCapturedResponse(finalUrl, status, rateLimit, text),
-                () => {
-                  if (status === 429 || rateLimit.remaining !== null) {
-                    emitCapturedResponse(finalUrl, status, rateLimit, '');
-                  }
-                }
-              );
-            } else if (status === 429 || rateLimit.remaining !== null) {
-              emitCapturedResponse(finalUrl, status, rateLimit, '');
+            });
+            if (xhr.responseType === '' || xhr.responseType === 'text') {
+              emitCapturedResponse(url, status, rateLimit, xhr.responseText || '');
+            } else if (xhr.responseType === 'json') {
+              emitCapturedResponse(url, status, rateLimit, xhr.response ? JSON.stringify(xhr.response) : '');
+            } else if (xhr.responseType === 'arraybuffer' && xhr.response instanceof ArrayBuffer) {
+              emitCapturedResponse(url, status, rateLimit, new TextDecoder().decode(xhr.response));
+            } else if (xhr.responseType === 'blob' && typeof xhr.response?.text === 'function') {
+              captureResponseText(url, status, rateLimit, xhr.response.text());
+            } else if (status === 429 || hasRateLimit(rateLimit)) {
+              emitCapturedResponse(url, status, rateLimit, '');
             }
           } catch (_) {
-            // 忽略异常，不干扰页面原 XHR 回调
+            // 不干扰页面原 XHR 回调
           }
         };
-
         try {
           nativeXHRAddEventListener.call(xhr, 'readystatechange', onReadyStateChange, false);
         } catch (_) {
-          // 忽略绑定失败
+          // 绑定失败只影响采集，不影响原始请求
         }
       }
       return nativeXHRSend.apply(this, arguments);
     };
+  }
+
+  if (globalThis.__ASSETRY_EXT_TEST__ === true) {
+    globalThis.__assetryXTap = { sha256Hex, buildProof, resolveAbsoluteUrl, isBookmarkEndpoint, parseOptionalInt };
   }
 })();
