@@ -36,19 +36,40 @@ type Options struct {
 	RescanMount func(mountUID string) error
 	// OnStateChanged 是状态变更通知钩子（如广播 mygo Event），只带简短原因标识。
 	OnStateChanged func(reason string)
+	// 以下钩子将系统对话框、后台队列、本地桥接配对与界面偏好解耦注入门面（生产默认使用 mygo.Dialog）。
+	PickDirectoryHandler func(title string) (string, error)
+	PickFileHandler      func(title string) (string, error)
+	SaveDialogHandler    func(title, defaultName string) (string, error)
+	TriggerOCR           func()
+	TriggerAISummary     func()
+	GetBridgeStatus      func() BridgeStatusDTO
+	ResolvePairing       func(approve bool) error
+	RevokePairings       func() error
+	GetPreferences       func() PreferencesDTO
+	SavePreferences      func(PreferencesDTO) (PreferencesDTO, error)
 }
 
 // Service 是暴露给 Vue 3 前端的极简能力门面。
 // 铁律：全部读写 *core.LibraryStore 的方法都必须经 dispatchMain 投递主线程同步执行，
 // 绝不让后台 goroutine 直接并发访问 SQLite 或 LibraryStore 的内存切片。
 type Service struct {
-	store          *core.LibraryStore
-	runOnMain      func(func())
-	openHandler    func(action, target string) error
-	clipboardWrite func(text string) error
-	dropIngest     func(paths []string, targetMountUID string) (int, error)
-	rescanMount    func(mountUID string) error
-	onStateChanged func(reason string)
+	store            *core.LibraryStore
+	runOnMain        func(func())
+	openHandler      func(action, target string) error
+	clipboardWrite   func(text string) error
+	dropIngest       func(paths []string, targetMountUID string) (int, error)
+	rescanMount      func(mountUID string) error
+	onStateChanged   func(reason string)
+	pickDirectory    func(title string) (string, error)
+	pickFile         func(title string) (string, error)
+	saveDialog       func(title, defaultName string) (string, error)
+	triggerOCR       func()
+	triggerAISummary func()
+	getBridgeStatus  func() BridgeStatusDTO
+	resolvePairing   func(approve bool) error
+	revokePairings   func() error
+	getPreferences   func() PreferencesDTO
+	savePreferences  func(PreferencesDTO) (PreferencesDTO, error)
 
 	// GetBootstrap / Search 主线程只读缓存：库修订号未变时 O(1) 复用，零重复分组与投影。
 	bootstrapCacheValid  bool
@@ -82,13 +103,23 @@ var (
 // NewService 构造能力门面并补齐生产默认实现。
 func NewService(opts Options) *Service {
 	s := &Service{
-		store:          opts.Store,
-		runOnMain:      opts.RunOnMain,
-		openHandler:    opts.OpenHandler,
-		clipboardWrite: opts.ClipboardWriter,
-		dropIngest:     opts.DropIngest,
-		rescanMount:    opts.RescanMount,
-		onStateChanged: opts.OnStateChanged,
+		store:            opts.Store,
+		runOnMain:        opts.RunOnMain,
+		openHandler:      opts.OpenHandler,
+		clipboardWrite:   opts.ClipboardWriter,
+		dropIngest:       opts.DropIngest,
+		rescanMount:      opts.RescanMount,
+		onStateChanged:   opts.OnStateChanged,
+		pickDirectory:    opts.PickDirectoryHandler,
+		pickFile:         opts.PickFileHandler,
+		saveDialog:       opts.SaveDialogHandler,
+		triggerOCR:       opts.TriggerOCR,
+		triggerAISummary: opts.TriggerAISummary,
+		getBridgeStatus:  opts.GetBridgeStatus,
+		resolvePairing:   opts.ResolvePairing,
+		revokePairings:   opts.RevokePairings,
+		getPreferences:   opts.GetPreferences,
+		savePreferences:  opts.SavePreferences,
 	}
 	if s.runOnMain == nil {
 		s.runOnMain = mygo.RunOnMain
@@ -100,6 +131,41 @@ func NewService(opts Options) *Service {
 		s.clipboardWrite = func(text string) error {
 			mygo.Clipboard.WriteText(text)
 			return nil
+		}
+	}
+	if s.pickDirectory == nil {
+		s.pickDirectory = func(title string) (string, error) {
+			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Title:             title,
+				ButtonLabel:       "选择文件夹",
+				Directory:         true,
+				CreateDirectories: true,
+			})
+			if err != nil || len(paths) == 0 {
+				return "", err
+			}
+			return paths[0], nil
+		}
+	}
+	if s.pickFile == nil {
+		s.pickFile = func(title string) (string, error) {
+			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Title:       title,
+				ButtonLabel: "选择文件",
+			})
+			if err != nil || len(paths) == 0 {
+				return "", err
+			}
+			return paths[0], nil
+		}
+	}
+	if s.saveDialog == nil {
+		s.saveDialog = func(title, defaultName string) (string, error) {
+			return mygo.Dialog.Save(mygo.SaveDialogOptions{
+				Title:       title,
+				ButtonLabel: "导出",
+				DefaultPath: defaultName,
+			})
 		}
 	}
 	return s
@@ -621,16 +687,6 @@ func (s *Service) buildDetail(st *core.LibraryStore, item model.AssetItem) (Item
 	if detail.PostAuthor == "" {
 		detail.PostAuthor = strings.TrimSpace(item.ExternalAuthorHandle)
 	}
-	if detail.LocalFilePath != "" && item.Kind == model.AssetKindImage {
-		if meta := libfs.ReadImagePromptMetadata(detail.LocalFilePath); meta.Source != "" || strings.TrimSpace(meta.Prompt) != "" {
-			detail.PromptMeta = &PromptMetaDTO{
-				Prompt:         meta.Prompt,
-				NegativePrompt: meta.NegativePrompt,
-				Parameters:     meta.Parameters,
-				Source:         meta.Source,
-			}
-		}
-	}
 	// 来源链接：只有 sources 方向（本条目衍生/提升/转存自哪些原始资料或收藏）
 	if strings.TrimSpace(item.UID) != "" {
 		sources, _, err := st.RelationsForUID(item.UID)
@@ -746,12 +802,34 @@ func (s *Service) CreateNote(ctx context.Context, req CreateNoteRequest) (ItemDe
 		mountUID := strings.TrimSpace(req.MountUID)
 		tags := normalizeTags(req.Tags)
 		var item model.AssetItem
+		if req.JournalToday && mountUID == "" {
+			if inbox, ok := st.InboxMount(); ok {
+				mountUID = inbox.UID
+			}
+		}
 		if mountUID != "" && req.JournalToday {
 			journalItem, _, err := st.OpenOrCreateJournalToday(mountUID, time.Time{})
 			if err != nil {
 				return err
 			}
 			item = journalItem
+			// 修复 P1 #15：勾选「今天日记」时若用户已填写正文草稿，追加写入日记绝不静默丢弃
+			if drafted := strings.TrimSpace(req.Body); drafted != "" {
+				if snap, rErr := st.ReadEditableTextItem(item.ID); rErr == nil {
+					nextContent := snap.Content
+					if strings.TrimSpace(nextContent) != "" && !strings.HasSuffix(nextContent, "\n") {
+						nextContent += "\n"
+					}
+					if strings.TrimSpace(nextContent) != "" {
+						nextContent += "\n"
+					}
+					if title := strings.TrimSpace(req.Title); title != "" {
+						nextContent += "## " + title + "\n\n"
+					}
+					nextContent += drafted + "\n"
+					_, _, _ = st.SaveEditableTextItem(item.ID, nextContent, snap)
+				}
+			}
 			for _, tag := range tags {
 				if _, err := st.AddTagToItems([]string{item.ID}, tag); err != nil {
 					return err

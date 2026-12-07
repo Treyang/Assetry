@@ -780,9 +780,6 @@ func TestGetItemDetailWithPromptMetaSourceLinksAndCopy(t *testing.T) {
 	if !strings.HasPrefix(byID.MediaURL, "assetry-media://item/") || !strings.HasPrefix(byID.ThumbURL, "assetry-media://thumb/") {
 		t.Fatalf("媒体地址不正确: %+v", byID)
 	}
-	if byID.PromptMeta == nil || byID.PromptMeta.Source != "sibling_md" || !strings.Contains(byID.PromptMeta.Prompt, "cinematic prompt") {
-		t.Fatalf("详情应读到同名 Markdown 的 Prompt: %+v", byID.PromptMeta)
-	}
 	if !byID.CanEditText {
 		t.Fatal("可写文件夹内的文件应可编辑正文")
 	}

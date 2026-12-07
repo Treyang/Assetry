@@ -4,6 +4,11 @@ package facade
 // 约定：所有 JSON 字段统一 camelCase（Vue 3 前端直接消费），Go 侧字段名保持习惯缩写。
 // 门面只暴露主窗与插件当下真实需要的字段，不提前塞入 M4 审批/审计/三方权限位。
 
+import (
+	"assetry/internal/core"
+	"assetry/internal/core/ai"
+)
+
 // CountsDTO 是首屏统计：All 为全部条目数（与侧栏「全部」口径一致），
 // Assets / Collections / Untagged 均按组卡去重后统计。
 type CountsDTO struct {
@@ -60,9 +65,7 @@ type ItemSummaryDTO struct {
 	MediaURL    string  `json:"mediaUrl"`
 	ThumbURL    string  `json:"thumbUrl"`
 	OCRStatus   string  `json:"ocrStatus"`
-	// HasPromptMeta 是列表级零成本提示（图片且存在同名 Markdown）；完整 Prompt 由详情读取。
-	HasPromptMeta bool `json:"hasPromptMeta"`
-	Missing       bool `json:"missing"`
+	Missing     bool    `json:"missing"`
 }
 
 // ItemGroupDTO 是画廊上的一张组卡（同一 X 推文的多张图等聚合成一组）。
@@ -109,14 +112,6 @@ type SearchResponse struct {
 	TopTags       []TagCountDTO  `json:"topTags"`
 }
 
-// PromptMetaDTO 是生图文件里读出的 Prompt 事实（只读，不写盘）。
-type PromptMetaDTO struct {
-	Prompt         string `json:"prompt"`
-	NegativePrompt string `json:"negativePrompt"`
-	Parameters     string `json:"parameters"`
-	Source         string `json:"source"`
-}
-
 // RelationLinkDTO 是一条来源链接（血缘里的原始资料/收藏）。
 type RelationLinkDTO struct {
 	UID   string `json:"uid"`
@@ -136,7 +131,6 @@ type ItemDetailDTO struct {
 	AISummary     string            `json:"aiSummary"`
 	PostText      string            `json:"postText"`
 	PostAuthor    string            `json:"postAuthor"`
-	PromptMeta    *PromptMetaDTO    `json:"promptMeta"`
 	SourceLinks   []RelationLinkDTO `json:"sourceLinks"`
 	Members       []ItemSummaryDTO  `json:"members"`
 	CanEditText   bool              `json:"canEditText"`
@@ -294,4 +288,110 @@ type TreeNodeDTO struct {
 	FileCount  int           `json:"fileCount"`
 	TotalCount int           `json:"totalCount"`
 	Children   []TreeNodeDTO `json:"children"`
+}
+
+// RenameItemRequest 是文件独占重命名请求。
+type RenameItemRequest struct {
+	ItemID  string `json:"itemId"`
+	NewName string `json:"newName"`
+}
+
+// SaveCollectionRequest 是收藏夹整组转存到可写挂载文件夹的请求。
+type SaveCollectionRequest struct {
+	ItemID         string `json:"itemId"`
+	TargetMountUID string `json:"targetMountUid"`
+}
+
+// ExportResultDTO 是 Markdown / 元数据 JSON 导出结果。
+type ExportResultDTO struct {
+	Canceled     bool   `json:"canceled"`
+	OutputPath   string `json:"outputPath"`
+	ItemCount    int    `json:"itemCount"`
+	GroupCount   int    `json:"groupCount"`
+	BytesWritten int64  `json:"bytesWritten"`
+}
+
+// RelocateMountRequest 是离线文件夹重定位请求。
+type RelocateMountRequest struct {
+	MountUID string `json:"mountUid"`
+	NewPath  string `json:"newPath"`
+}
+
+// UpdateMountCapabilityRequest 是挂载可写/只读两档切换请求。
+type UpdateMountCapabilityRequest struct {
+	MountUID   string `json:"mountUid"`
+	Capability string `json:"capability"`
+}
+
+// CorruptStateDTO 是数据库损坏待恢复状态投影。
+type CorruptStateDTO struct {
+	IsActive         bool   `json:"isActive"`
+	ErrorText        string `json:"errorText"`
+	LatestBackupPath string `json:"latestBackupPath"`
+	ReadOnlyMode     bool   `json:"readOnlyMode"`
+}
+
+// PendingPairDTO 描述一条等待用户审批的浏览器扩展配对请求。
+type PendingPairDTO struct {
+	ExtensionID   string `json:"extensionId"`
+	ExtensionName string `json:"extensionName"`
+	Origin        string `json:"origin"`
+}
+
+// BridgeStatusDTO 描述本地浏览器扩展桥接服务状态。
+type BridgeStatusDTO struct {
+	Running     bool            `json:"running"`
+	Port        int             `json:"port"`
+	PairedCount int             `json:"pairedCount"`
+	ErrorText   string          `json:"errorText,omitempty"`
+	PendingPair *PendingPairDTO `json:"pendingPair,omitempty"`
+}
+
+// ResolvePairingRequest 是用户审批扩展配对的指令。
+type ResolvePairingRequest struct {
+	Approve bool `json:"approve"`
+}
+
+// PreferencesDTO 是纯本地界面偏好（账户/外观主题与字号/顶部刘海快捷栏）。
+type PreferencesDTO struct {
+	DisplayName         string  `json:"displayName"`
+	Initials            string  `json:"initials"`
+	AvatarTone          string  `json:"avatarTone"`
+	Email               string  `json:"email"`
+	Role                string  `json:"role"`
+	Bio                 string  `json:"bio"`
+	ThemePreset         string  `json:"themePreset"`
+	PrimaryHex          string  `json:"primaryHex"`
+	SurfaceHex          string  `json:"surfaceHex"`
+	FontFamily          string  `json:"fontFamily"`
+	FontSizePx          int     `json:"fontSizePx"`
+	NotchEnabled        bool    `json:"notchEnabled"`
+	NotchHoverExpand    bool    `json:"notchHoverExpand"`
+	NotchHoverDelayMs   int     `json:"notchHoverDelayMs"`
+	NotchShowRecent     bool    `json:"notchShowRecent"`
+	NotchShowQuickText  bool    `json:"notchShowQuickText"`
+	NotchShowOrganize   bool    `json:"notchShowOrganize"`
+	DefaultDropMountUID string  `json:"defaultDropMountUid"`
+	LastWorkspaceDir    string  `json:"lastWorkspaceDir"`
+	AppVersion          string  `json:"appVersion"`
+	FontScale           float32 `json:"fontScale,omitempty"`
+}
+
+// AISettingsResponse 汇总 v2 AI 配置、加载告警与摘要补生成队列进度。
+type AISettingsResponse struct {
+	Settings    ai.AISettings          `json:"settings"`
+	LoadWarning string                 `json:"loadWarning,omitempty"`
+	Progress    core.AISummaryProgress `json:"progress"`
+}
+
+// TestAIProviderRequest 是测试单个 AI 提供方连通性的请求。
+type TestAIProviderRequest struct {
+	Provider ai.AIProvider `json:"provider"`
+	Model    string        `json:"model"`
+}
+
+// AIRuleTrialRequest 是三段式试跑单条 AI 规则的请求。
+type AIRuleTrialRequest struct {
+	Rule   ai.AIFeatureRule `json:"rule"`
+	ItemID string           `json:"itemId"`
 }
