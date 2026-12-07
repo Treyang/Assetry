@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 )
 
@@ -549,32 +548,6 @@ func TestIsSmallTextMountRejectsHiddenAndOffline(t *testing.T) {
 	}
 	if IsSmallTextMount(online, nil) {
 		t.Fatal("空挂载不得开启递归监听")
-	}
-}
-
-// TestReadImagePromptMetadataIntegrationWithMount 验证挂在文件夹里的 PNG 能读出真实 Prompt 事实。
-func TestReadImagePromptMetadataIntegrationWithMount(t *testing.T) {
-	f := newBatchOpsFixture(t)
-	pngPath := filepath.Join(f.firstDir, "生成结果.png")
-	if err := os.WriteFile(pngPath, []byte("fake"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(f.firstDir, "生成结果.md"), []byte("同名 Markdown 里的提示词"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	f.reconcile(t, f.first)
-	var pngItem model.AssetItem
-	for _, item := range f.store.Items() {
-		if item.Ext == ".png" {
-			pngItem = item
-		}
-	}
-	if pngItem.RelativePath == "" {
-		t.Fatal("图片未入库")
-	}
-	meta := libfs.ReadImagePromptMetadata(filepath.Join(f.first.RootPath, filepath.FromSlash(pngItem.RelativePath)))
-	if meta.Source != "sibling_md" || meta.Prompt != "同名 Markdown 里的提示词" {
-		t.Fatalf("扫描入库的图片应能读到同名 .md Prompt: %+v", meta)
 	}
 }
 

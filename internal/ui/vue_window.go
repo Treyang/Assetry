@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"errors"
 	"fmt"
 	iofs "io/fs"
 	"log"
@@ -10,6 +11,7 @@ import (
 	"sync"
 
 	"assetry/frontend"
+	"assetry/internal/core"
 	"assetry/internal/core/ingest"
 	"assetry/internal/facade"
 	"github.com/egoist/mygo"
@@ -17,20 +19,13 @@ import (
 
 var (
 	vueStateChangedEvent = mygo.NewEvent[map[string]string]("assetry:changed")
+	vueOpenSettingsEvent = mygo.NewEvent[map[string]string]("assetry:open-settings")
+	vueSelectItemEvent   = mygo.NewEvent[map[string]string]("assetry:select-item")
 	vueShellRegisterOnce sync.Once
 )
 
-// shouldLaunchVueShell 判断当前 Hub 启动/激活时是否优先拉起 S2 实验性 Vue 3 主窗。
-// 仅在多文件夹 Hub 模式下生效；默认保持原生主窗，不搬迁旧单库与引导窗逻辑。
-func (a *AppController) shouldLaunchVueShell() bool {
-	if a.store == nil || !a.store.IsHubMode() {
-		return false
-	}
-	return a.opts.ExperimentalVueShell || a.prefs.ExperimentalVueShell
-}
-
-// buildFacadeService 构造供 Vue 3 实验主窗与轻插件复用的极简 Go 能力门面。
-// 所有写库调用均强制经 mygo.RunOnMain 投递到主线程执行，拖入文件复用异步三段式收容管线。
+// buildFacadeService 构造供唯一 Vue 3 主窗消费的完整 Go 能力门面。
+// 写库全部经 mygo.RunOnMain 串行投递主线程，媒体协议走无锁 atomic.Pointer 快照。
 func (a *AppController) buildFacadeService() *facade.Service {
 	if a.facadeSvc != nil {
 		return a.facadeSvc
@@ -69,14 +64,55 @@ func (a *AppController) buildFacadeService() *facade.Service {
 		},
 		OnStateChanged: func(reason string) {
 			a.notifyVueStateChanged(reason)
-			a.invalidateAll()
+			a.invalidateNotch()
+		},
+		TriggerOCR:       func() { a.pumpOCR() },
+		TriggerAISummary: func() { a.pumpAISummary() },
+		GetBridgeStatus:  func() facade.BridgeStatusDTO { return a.bridgeStatusDTO() },
+		ResolvePairing: func(approve bool) error {
+			if a.bridge.pairing == nil {
+				return errors.New("当前没有等待审批的扩展配对请求")
+			}
+			a.resolveBridgePairing(approve)
+			return nil
+		},
+		RevokePairings: func() error {
+			if a.bridge.server == nil {
+				return errors.New("本地桥接服务未运行")
+			}
+			if _, err := a.bridge.server.RevokeAll(); err != nil {
+				return err
+			}
+			a.notifyVueStateChanged("bridge:revoke")
+			return nil
+		},
+		GetPreferences: func() facade.PreferencesDTO {
+			return a.preferencesToFacadeDTO()
+		},
+		SavePreferences: func(dto facade.PreferencesDTO) (facade.PreferencesDTO, error) {
+			return a.applyFacadePreferencesDTO(dto), nil
 		},
 	})
 	return a.facadeSvc
 }
 
+func (a *AppController) bridgeStatusDTO() facade.BridgeStatusDTO {
+	dto := facade.BridgeStatusDTO{}
+	if srv := a.bridge.server; srv != nil {
+		dto.Running = true
+		dto.Port = srv.Port()
+		dto.PairedCount = srv.PairingCount()
+	}
+	if p := a.bridge.pairing; p != nil {
+		dto.PendingPair = &facade.PendingPairDTO{
+			ExtensionID:   p.extensionID,
+			ExtensionName: p.clientName,
+		}
+	}
+	return dto
+}
+
 // ingestDroppedPathsForMount 通过 005/013 异步三段式收容流水线接管来自 Vue 主窗原生 OnFileDrop 的真实路径。
-// 绝不调用同步 IngestFiles，严格遵守 verify.sh 异步收容守卫与主线程不卡顿底线。
 func (a *AppController) ingestDroppedPathsForMount(paths []string, targetMountUID string) (int, error) {
 	if a.store == nil || len(paths) == 0 {
 		return 0, nil
@@ -115,7 +151,7 @@ func (a *AppController) ingestDroppedPathsForMount(paths []string, targetMountUI
 	return len(jobs), nil
 }
 
-// ensureVueShellProtocols 在应用启动就绪时一次性注册 Go 能力门面绑定与本地安全协议（assetry-app / assetry-media）。
+// ensureVueShellProtocols 一次性注册 Go 能力门面绑定与本地安全协议（assetry-app / assetry-media）。
 func (a *AppController) ensureVueShellProtocols() {
 	svc := a.buildFacadeService()
 	vueShellRegisterOnce.Do(func() {
@@ -130,39 +166,25 @@ func (a *AppController) ensureVueShellProtocols() {
 				log.Printf("assetry/vue: 注册 assetry-media 协议失败: %v", err)
 			}
 		}
-		if !mygo.Protocol.IsHandled("assetry-plugin") {
-			if host := a.ensurePluginHost(); host != nil {
-				if err := mygo.Protocol.Handle("assetry-plugin", host.Handler()); err != nil {
-					log.Printf("assetry/plugin: 注册 assetry-plugin 协议失败: %v", err)
-				}
-			}
-		}
 	})
 }
 
-// showVueMainWindow 打开或聚焦 S2 双窗并行的实验性 Vue 3 主窗（与原生 Metal 刘海同进程共存）。
+// showVueMainWindow 打开或聚焦唯一的 Vue 3 主窗（与原生 Metal 顶部刘海共存）。
 func (a *AppController) showVueMainWindow() {
-	if a.store == nil || !a.store.IsHubMode() {
-		a.showMainWindow()
+	if !a.appReady {
 		return
 	}
 	a.ensureVueShellProtocols()
-	if a.onboardingWin != nil {
-		a.onboardingWin.Hide()
-	}
-	if a.mainWin != nil {
-		a.mainWin.Hide()
-	}
 	if a.vueWin == nil {
 		a.vueWin = mygo.NewWindow(mygo.WindowOptions{
-			Title:           "assetry · Vue 3",
+			Title:           core.AppName,
 			Width:           MainWindowWidth,
 			Height:          MainWindowHeight,
-			MinWidth:        860,
-			MinHeight:       560,
+			MinWidth:        MainWindowMinW,
+			MinHeight:       MainWindowMinH,
 			TitleBarStyle:   mygo.TitleBarHiddenInset,
 			BackgroundColor: "#F7F5F0",
-			StateKey:        "vue-main-window",
+			StateKey:        "main-window",
 			URL:             "assetry-app://app/",
 		})
 		a.vueWin.OnClose(func(e *mygo.CloseEvent) {
@@ -171,6 +193,9 @@ func (a *AppController) showVueMainWindow() {
 			}
 			e.PreventDefault()
 			a.vueWin.Hide()
+		})
+		a.vueWin.OnFocus(func() {
+			a.onVueWindowFocus()
 		})
 		a.vueWin.OnFileDrop(func(e *mygo.FileDropEvent) {
 			if e == nil || len(e.Paths) == 0 {
@@ -188,7 +213,21 @@ func (a *AppController) showVueMainWindow() {
 	a.notifyVueStateChanged("show")
 }
 
-// notifyVueStateChanged 通知已打开的 Vue 3 实验主窗刷新视图状态，保持与原生主窗、刘海和桥接同步。
+func (a *AppController) openVueSettings() {
+	a.showVueMainWindow()
+	if a.vueWin != nil && !a.quitting {
+		_ = vueOpenSettingsEvent.Emit(a.vueWin, map[string]string{"section": "general"})
+	}
+}
+
+func (a *AppController) openVueItem(itemID string) {
+	a.showVueMainWindow()
+	if a.vueWin != nil && !a.quitting && strings.TrimSpace(itemID) != "" {
+		_ = vueSelectItemEvent.Emit(a.vueWin, map[string]string{"itemId": itemID})
+	}
+}
+
+// notifyVueStateChanged 通知 Vue 3 主窗刷新状态，保证刘海、桥接、OCR/缩略图/AI 队列实时闭环。
 func (a *AppController) notifyVueStateChanged(reason string) {
 	if a.vueWin == nil || a.quitting {
 		return
@@ -228,7 +267,6 @@ func newVueAppAssetHandler() http.Handler {
 				return
 			}
 		}
-		// 仅对无扩展名的前端路由回退 index.html，缺失静态文件如实返回 404
 		if strings.Contains(path.Base(clean), ".") {
 			http.NotFound(w, r)
 			return

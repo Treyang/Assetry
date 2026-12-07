@@ -139,26 +139,16 @@ func TestM2ReviewB1ExternalImageLandsInCollectionsMediaAndDeletesCleanly(t *test
 	}
 }
 
-func TestM2ReviewB2LegacyImportedFileRequiresDeleteConfirmation(t *testing.T) {
+func TestM2ReviewB2MountInPlaceFileRequiresDeleteConfirmation(t *testing.T) {
 	tmp := t.TempDir()
-	legacyDir := filepath.Join(tmp, "legacy-v3")
-	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+	mountDir := filepath.Join(tmp, "external-folder")
+	if err := os.MkdirAll(mountDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	legacyStore := NewLibraryStore()
-	if !legacyStore.SelectDirectory(legacyDir, false) {
-		t.Fatalf("建旧库失败: %s", legacyStore.OnboardingErrorMessage)
-	}
-	srcFile := filepath.Join(tmp, "orig-managed.png")
+	srcFile := filepath.Join(mountDir, "orig-managed.png")
 	if err := os.WriteFile(srcFile, m2TestPNGBytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ingested := legacyStore.IngestFiles([]string{srcFile}, false)
-	if len(ingested) != 1 {
-		t.Fatalf("旧库导入失败: len=%d", len(ingested))
-	}
-	origUID := ingested[0].UID
-	legacyStore.Close()
 
 	hubDir := filepath.Join(tmp, "hub")
 	store := NewLibraryStore()
@@ -168,27 +158,35 @@ func TestM2ReviewB2LegacyImportedFileRequiresDeleteConfirmation(t *testing.T) {
 	}
 	store.SetTrashService(newTempTrashService(t))
 
-	if _, err := store.ImportLegacyLibrary(legacyDir, "老资产库"); err != nil {
-		t.Fatalf("ImportLegacyLibrary 失败: %v", err)
+	m, err := store.AddMount(mountDir, AddMountOptions{
+		DisplayName: "外部资产目录",
+		Capability:  model.MountCapabilityReadWrite,
+	})
+	if err != nil {
+		t.Fatalf("AddMount 失败: %v", err)
 	}
-	imported, ok := store.ItemByUID(origUID)
-	if !ok {
-		t.Fatal("未找到导入条目")
+	if _, err := store.ReconcileMount(m.UID); err != nil {
+		t.Fatalf("ReconcileMount 失败: %v", err)
 	}
+	items := store.Items()
+	if len(items) != 1 {
+		t.Fatalf("预期扫描入库 1 条，实际 %d", len(items))
+	}
+	imported := items[0]
 	if imported.Storage != "in_place" {
-		t.Fatalf("旧库原文件导入后应标记为 in_place: got=%q", imported.Storage)
+		t.Fatalf("外部挂载扫描文件应标记为 in_place: got=%q", imported.Storage)
 	}
 
 	// 删除必须弹二次确认，绝不静默移入废纸篓
 	outcome := store.DeleteItem(imported.ID)
 	if outcome != DeleteNeedsInPlaceConfirm {
-		t.Fatalf("删除旧库原文件必须要求二次确认，实际=%v", outcome)
+		t.Fatalf("删除外部原文件必须要求二次确认，实际=%v", outcome)
 	}
 	if store.PendingInPlaceDelete == nil || store.PendingInPlaceDelete.ItemID != imported.ID {
 		t.Fatalf("PendingInPlaceDelete 未挂起: %+v", store.PendingInPlaceDelete)
 	}
 	if _, err := os.Stat(store.ItemAbsPath(imported)); err != nil {
-		t.Fatalf("二次确认前旧库原文件绝不能被移动: %v", err)
+		t.Fatalf("二次确认前原文件绝不能被移动: %v", err)
 	}
 }
 

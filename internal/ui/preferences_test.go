@@ -13,8 +13,6 @@ import (
 //  2. 缺失字段的局部 JSON 加载时自动补全默认值（特别是 bool 默认 true 的快捷栏开关）；
 //  3. Bio 超长截断（≤200 字）、HoverDelayMs 钳制（0..800）、FontScale 钳制（0.9..1.1）。
 func TestPreferencesReadWritePermissionsAndDefaults(t *testing.T) {
-	t.Cleanup(func() { _ = applyAppearance(DefaultAppearancePrefs()) })
-
 	dir := filepath.Join(t.TempDir(), "assetry")
 	path := filepath.Join(dir, "preferences.json")
 
@@ -128,8 +126,6 @@ func TestPreferencesReadWritePermissionsAndDefaults(t *testing.T) {
 //  2. 首次重新保存前自动把原损坏文件另存为 preferences.corrupt-<ts>.json（0600），随后原子写入新偏好并清除错误；
 //  3. 去抖保存与 flushPreferences 退出同步刷盘不丢数据，且未注入 prefsPath 时绝不隐式写磁盘。
 func TestPreferencesCorruptProtectionAndDebounceFlush(t *testing.T) {
-	t.Cleanup(func() { _ = applyAppearance(DefaultAppearancePrefs()) })
-
 	dir := filepath.Join(t.TempDir(), "assetry")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)

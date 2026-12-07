@@ -17,8 +17,6 @@ import (
 
 	"assetry/internal/core/bridge"
 	"assetry/internal/core/model"
-
-	"github.com/egoist/mygo/ui"
 )
 
 const (
@@ -33,14 +31,12 @@ func (a *uiTestApprover) ApprovePairing(bridge.PairingRequest, time.Duration) bo
 	return a.approve
 }
 
-// TestBridgePairingCardButtons 验证配对确认卡的允许 / 拒绝按钮触发正确回调并清除待确认状态。
+// TestBridgePairingCardButtons 验证单轨 Vue 3 下的配对审批状态投影与允许 / 拒绝回调并清除待确认状态。
 func TestBridgePairingCardButtons(t *testing.T) {
 	for _, approved := range []bool{true, false} {
 		name := "允许"
-		clickLabel := "允许连接"
 		if !approved {
 			name = "拒绝"
-			clickLabel = "拒绝"
 		}
 		t.Run(name, func(t *testing.T) {
 			ctrl, _ := newUITestController(t)
@@ -51,16 +47,11 @@ func TestBridgePairingCardButtons(t *testing.T) {
 				respond:     reply,
 			}
 
-			tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
-			tester.Frame()
-			for _, text := range []string{"浏览器扩展请求连接 assetry", "允许连接", "拒绝"} {
-				if _, ok := tester.Find(text); !ok {
-					t.Fatalf("配对确认卡缺少文案 %q", text)
-				}
+			status := ctrl.bridgeStatusDTO()
+			if status.PendingPair == nil || status.PendingPair.ExtensionID != uiTestExtensionID {
+				t.Fatalf("配对状态投影缺失待审批请求: %+v", status)
 			}
-			if err := tester.Click(clickLabel); err != nil {
-				t.Fatalf("无法点击「%s」: %v", clickLabel, err)
-			}
+			ctrl.resolveBridgePairing(approved)
 
 			select {
 			case got := <-reply:
@@ -248,11 +239,9 @@ func TestBridgeEndToEndRealLibrary(t *testing.T) {
 	}, &clipResp); status != http.StatusOK {
 		t.Fatalf("笔记收容失败: %d", status)
 	}
-	ctrl.view.SearchQuery = "去重"
-	if hits := ctrl.view.FilteredItems(ctrl.store); len(hits) != 1 || hits[0].Kind != model.AssetKindNote {
+	if hits := ctrl.store.FilterItems(model.ItemQuery{Text: "去重"}); len(hits) != 1 || hits[0].Kind != model.AssetKindNote {
 		t.Fatalf("笔记正文未进 FTS: %+v", hits)
 	}
-	ctrl.view.SearchQuery = ""
 
 	// 4. multipart 图片真实落盘
 	png := testPNGBytes()
@@ -261,14 +250,14 @@ func TestBridgeEndToEndRealLibrary(t *testing.T) {
 		t.Fatalf("图片收容失败: %d %s", imageStatus, imageBody)
 	}
 	var imageItem *model.AssetItem
-	for _, item := range ctrl.view.Items(ctrl.store) {
+	for _, item := range ctrl.store.Items() {
 		if item.Title == "网页图片" {
 			copy := item
 			imageItem = &copy
 		}
 	}
 	if imageItem == nil || imageItem.LocalFilePath == "" {
-		t.Fatalf("图片条目未入库: %+v", ctrl.view.Items(ctrl.store))
+		t.Fatalf("图片条目未入库: %+v", ctrl.store.Items())
 	}
 	onDisk, err := os.ReadFile(imageItem.LocalFilePath)
 	if err != nil || !bytes.Equal(onDisk, png) {
@@ -345,7 +334,7 @@ func TestBridgeEndToEndRealLibrary(t *testing.T) {
 	}
 
 	var noteID string
-	for _, item := range ctrl.view.Items(ctrl.store) {
+	for _, item := range ctrl.store.Items() {
 		if item.Title == "X-demo-111" {
 			noteID = item.ID
 		}
@@ -379,7 +368,7 @@ func TestBridgeEndToEndRealLibrary(t *testing.T) {
 	if syncResp.Updated != 1 {
 		t.Fatalf("补标签应 updated 1: %+v", syncResp)
 	}
-	for _, item := range ctrl.view.Items(ctrl.store) {
+	for _, item := range ctrl.store.Items() {
 		if item.ID != noteID {
 			continue
 		}
@@ -564,12 +553,12 @@ func TestBridgeMainThreadTimeoutLeavesNoWrite(t *testing.T) {
 	gate.open()
 	time.Sleep(300 * time.Millisecond)
 
-	for _, item := range ctrl.view.Items(ctrl.store) {
+	for _, item := range ctrl.store.Items() {
 		if item.Title == "闸门挡住的新笔记" {
 			t.Fatalf("超时后闭包仍写入了库: %+v", item)
 		}
 	}
-	if got := len(ctrl.view.Items(ctrl.store)); got != 0 {
+	if got := len(ctrl.store.Items()); got != 0 {
 		t.Fatalf("库里不应有新行，实际 %d 条", got)
 	}
 }
@@ -600,7 +589,7 @@ func TestBridgeMainThreadStartedReturnsRealResult(t *testing.T) {
 	}
 
 	found := false
-	for _, item := range ctrl.view.Items(ctrl.store) {
+	for _, item := range ctrl.store.Items() {
 		if item.Title == "已开始执行的笔记" {
 			found = true
 			if item.ID != okBody.ItemID {
@@ -609,7 +598,7 @@ func TestBridgeMainThreadStartedReturnsRealResult(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("闭包已开始执行，库里应有该条目: %+v", ctrl.view.Items(ctrl.store))
+		t.Fatalf("闭包已开始执行，库里应有该条目: %+v", ctrl.store.Items())
 	}
 }
 
@@ -658,12 +647,12 @@ func TestBridgeSyncStartedAfterDeadlineWritesNothing(t *testing.T) {
 	if elapsed > 3*time.Second {
 		t.Fatalf("handler 应在闭包跑完后立即返回，实际等了 %s", elapsed)
 	}
-	for _, item := range ctrl.view.Items(ctrl.store) {
+	for _, item := range ctrl.store.Items() {
 		if strings.HasPrefix(item.Title, "X-demo-8101") {
 			t.Fatalf("截止后不应写入新卡片: %+v", item)
 		}
 	}
-	if got := len(ctrl.view.Items(ctrl.store)); got != 0 {
+	if got := len(ctrl.store.Items()); got != 0 {
 		t.Fatalf("库里不应有新行，实际 %d 条", got)
 	}
 }

@@ -256,8 +256,8 @@ func (a *AppController) renderNotchExpandedPanel(c *ui.Context) {
 			a.renderNotchTopButton(c, "main", "主窗", false, "打开 assetry 主窗口", func() {
 				a.openPrimarySurface()
 			})
-			a.renderNotchTopButton(c, "lib", "切库", false, "切换或管理资产库目录", func() {
-				a.openOnboardingWindow()
+			a.renderNotchTopButton(c, "lib", "设置", false, "打开 assetry 偏好设置", func() {
+				a.openVueSettings()
 			})
 		})
 
@@ -421,6 +421,7 @@ func (a *AppController) submitNotchQuickText() {
 		a.organizeEditor = organizeEditorNone
 		a.syncNotchWindowBounds()
 		a.invalidateAll()
+		a.notifyVueStateChanged("notch:quicktext")
 	}
 }
 
@@ -438,6 +439,7 @@ func (a *AppController) undoJustCaptured(itemID string) {
 	}
 	a.syncNotchWindowBounds()
 	a.invalidateAll()
+	a.notifyVueStateChanged("notch:undo")
 }
 
 func (a *AppController) renderNotchFilterPill(c *ui.Context, key, title string, selected bool, onClick func()) {
@@ -466,7 +468,7 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 			})
 			reBtn := ui.Box(c.Key("notch-reloc")).Padding(6, 12).Radius(8).Background(ColorNotchWarn).Cursor(ui.CursorPointer)
 			if reBtn.Clicked() {
-				a.openOnboardingWindow()
+				a.openVueSettings()
 			}
 			reBtn.Children(func() {
 				ui.Text(c, "重新定位").FontSize(11).Bold().TextColor(ColorNotchWhite)
@@ -516,20 +518,11 @@ func (a *AppController) renderNotchRecentShelf(c *ui.Context) {
 					}, transfer.DragOptions{Operations: transfer.Copy})
 				if card.Clicked() {
 					a.view.SelectedItemID = item.ID
-					if model.IsCollectionGroup(group) {
-						a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterCollections}
-					} else {
-						a.view.SidebarFilter = model.SidebarFilter{Kind: model.FilterMaterials}
-					}
-					a.openPrimarySurface()
+					a.openVueItem(item.ID)
 				}
 				card.Children(func() {
 					ui.Box(c).Size(112, 62).Radius(7).Clip().Children(func() {
-						if model.IsXPostGroup(group) {
-							drawXPostCoverArtwork(c, a.bitmaps, group, 112, 62, true)
-						} else {
-							drawAssetArtworkFitted(c, a.bitmaps, item, 112, 62, true, true)
-						}
+						drawNotchThumb(c, a.bitmaps, item, 112, 62)
 						if len(group.Members) > 1 {
 							ui.Box(c).Absolute().Top(4).Right(4).Padding(1, 5).Radius(7).
 								Background(ColorNotchBlack.Alpha(0.76)).Children(func() {
@@ -594,7 +587,7 @@ func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
 	panel.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 			if item != nil {
-				drawAssetArtwork(c, a.bitmaps, *item, 42, 42, true).Radius(8)
+				drawNotchThumb(c, a.bitmaps, *item, 42, 42).Radius(8)
 			}
 			ui.Column(c).Grow(1).Gap(2).Children(func() {
 				title := "新素材"
@@ -641,6 +634,7 @@ func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
 						a.notchWin.Focus()
 					}
 				}
+				a.syncNotchWindowBounds()
 			})
 			a.renderOrganizeChip(c, "note", "备注", a.organizeEditor == organizeEditorNote, func() {
 				if a.organizeEditor == organizeEditorNote {
@@ -654,10 +648,11 @@ func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
 						a.notchWin.Focus()
 					}
 				}
+				a.syncNotchWindowBounds()
 			})
 			a.renderOrganizeChip(c, "open", "打开", false, func() {
 				a.view.SelectedItemID = itemID
-				a.openPrimarySurface()
+				a.openVueItem(itemID)
 			})
 			a.renderOrganizeChip(c, "undo", "撤回", false, func() {
 				a.undoJustCaptured(itemID)
@@ -682,12 +677,14 @@ func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
 					a.store.AddTag(itemID, a.organizeTagDraft)
 					a.organizeTagDraft = ""
 					a.invalidateAll()
+					a.notifyVueStateChanged("notch:tag")
 				}
 				addBtn := ui.Box(c.Key("org-tag-ok")).Padding(5, 10).Radius(7).Background(ColorNotchTeal).Cursor(ui.CursorPointer)
 				if addBtn.Clicked() {
 					a.store.AddTag(itemID, a.organizeTagDraft)
 					a.organizeTagDraft = ""
 					a.invalidateAll()
+					a.notifyVueStateChanged("notch:tag")
 				}
 				addBtn.Children(func() {
 					ui.Text(c, "添加").FontSize(11).Bold().TextColor(ColorNotchBlack)
@@ -700,13 +697,17 @@ func (a *AppController) renderNotchOrganizeToast(c *ui.Context) {
 				if inp.Submitted() {
 					a.store.UpdateNote(itemID, a.organizeNoteDraft)
 					a.organizeEditor = organizeEditorNone
+					a.syncNotchWindowBounds()
 					a.invalidateAll()
+					a.notifyVueStateChanged("notch:note")
 				}
 				saveBtn := ui.Box(c.Key("org-note-ok")).Padding(5, 10).Radius(7).Background(ColorNotchTeal).Cursor(ui.CursorPointer)
 				if saveBtn.Clicked() {
 					a.store.UpdateNote(itemID, a.organizeNoteDraft)
 					a.organizeEditor = organizeEditorNone
+					a.syncNotchWindowBounds()
 					a.invalidateAll()
+					a.notifyVueStateChanged("notch:note")
 				}
 				saveBtn.Children(func() {
 					ui.Text(c, "保存").FontSize(11).Bold().TextColor(ColorNotchBlack)
@@ -743,18 +744,31 @@ func (a *AppController) notchShowShelf() bool {
 	return a.prefs.Notch.ShowRecentShelf || (a.store != nil && a.store.IsLibraryDisconnected)
 }
 
-// notchWindowBoundsForDisplayAndPrefs 在考虑「最近收容架」显隐的前提下计算刘海宿主窗口矩形，
-// 隐藏收容架时同步收窄展开态窗口高度，避免底部留下透明点击拦截区。
+// notchWindowBoundsForDisplayAndPrefs 按当前刘海形态精确贴合内容高度（修复 P1 #11 整理小条 266pt 透明死区）。
 func notchWindowBoundsForDisplayAndPrefs(kind NotchStateKind, display mygo.Display, hasPhysicalNotch bool, showRecentShelf bool) mygo.Rectangle {
+	return notchWindowBoundsForState(kind, display, hasPhysicalNotch, showRecentShelf, false)
+}
+
+func notchWindowBoundsForState(kind NotchStateKind, display mygo.Display, hasPhysicalNotch bool, showRecentShelf bool, organizeEditorOpen bool) mygo.Rectangle {
 	screenW := display.Bounds.Width
 	if screenW <= 0 {
 		screenW = 1440
 	}
 	w, h := collapsedNotchWidth(hasPhysicalNotch), NotchCollapsedH
-	if kind != NotchCollapsed {
+	switch kind {
+	case NotchExpanded:
 		w, h = NotchCanvasWidth, NotchCanvasHeight
-		if kind == NotchExpanded && !showRecentShelf {
+		if !showRecentShelf {
 			h = NotchCanvasHeight - int(NotchRecentShelfHeight)
+		}
+	case NotchDropTarget:
+		w = int(NotchDropWidth+NotchEarRadius*2) + 32
+		h = int(NotchDropHeight) + 28
+	case NotchOrganizeToast:
+		w = int(NotchOrganizeWidth+NotchEarRadius*2) + 32
+		h = int(NotchOrganizeHeight) + 24
+		if organizeEditorOpen {
+			h = 114 + 26
 		}
 	}
 	x := display.Bounds.X + (screenW-w)/2
@@ -768,8 +782,8 @@ func notchWindowBounds(kind NotchStateKind) mygo.Rectangle {
 	return notchWindowBoundsForDisplay(kind, display, primaryDisplayHasPhysicalNotch())
 }
 
-// notchWindowBoundsWithPrefs 结合当前快捷栏偏好与失联态计算刘海窗口矩形。
+// notchWindowBoundsWithPrefs 结合当前快捷栏偏好、整理编辑态与失联态计算刘海窗口矩形。
 func (a *AppController) notchWindowBoundsWithPrefs(kind NotchStateKind) mygo.Rectangle {
 	display := mygo.Screen.PrimaryDisplay()
-	return notchWindowBoundsForDisplayAndPrefs(kind, display, primaryDisplayHasPhysicalNotch(), a.notchShowShelf())
+	return notchWindowBoundsForState(kind, display, primaryDisplayHasPhysicalNotch(), a.notchShowShelf(), a.organizeEditor != organizeEditorNone)
 }

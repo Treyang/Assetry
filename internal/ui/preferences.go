@@ -11,10 +11,57 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"assetry/internal/core"
 	"assetry/internal/core/appconfig"
 	"assetry/internal/core/model"
+	"assetry/internal/facade"
 	"github.com/egoist/mygo/ui"
 )
+
+const (
+	AppearancePresetWarmPaper = "warm_paper"
+	AppearancePresetSage      = "sage"
+	AppearancePresetMistBlue  = "mist_blue"
+	AppearancePresetGraphite  = "graphite"
+)
+
+func clampFontScale(scale float32) float32 {
+	if scale <= 0 {
+		return fontScaleStandard
+	}
+	if scale < fontScaleMin {
+		return fontScaleMin
+	}
+	if scale > fontScaleMax {
+		return fontScaleMax
+	}
+	return scale
+}
+
+func isValidAppearancePreset(preset string) bool {
+	switch preset {
+	case AppearancePresetWarmPaper, AppearancePresetSage, AppearancePresetMistBlue, AppearancePresetGraphite:
+		return true
+	}
+	return false
+}
+
+func parseHexColor(raw string) (ui.Color, string, error) {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "#") {
+		s = "#" + s
+	}
+	if len(s) != 7 {
+		return ui.Transparent, "", fmt.Errorf("颜色必须为 #RRGGBB 格式")
+	}
+	for _, r := range s[1:] {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return ui.Transparent, "", fmt.Errorf("颜色包含非法十六进制字符")
+		}
+	}
+	norm := strings.ToUpper(s)
+	return ui.Hex(norm), norm, nil
+}
 
 const (
 	// preferencesVersion 是 preferences.json 的当前结构版本号。
@@ -435,8 +482,79 @@ func (a *AppController) loadPreferencesFromPath() error {
 		a.prefsNeedsCorruptBackup = false
 	}
 	a.prefsMu.Unlock()
-	_ = a.applyCurrentAppearance()
 	return err
+}
+
+func (a *AppController) preferencesToFacadeDTO() facade.PreferencesDTO {
+	a.ensurePrefs()
+	p := normalizePreferences(a.prefs)
+	fontSizePx := int(p.Appearance.FontScale*fontSizeBasePx + 0.5)
+	if fontSizePx < fontSizeMinPx {
+		fontSizePx = fontSizeMinPx
+	}
+	if fontSizePx > fontSizeMaxPx {
+		fontSizePx = fontSizeMaxPx
+	}
+	return facade.PreferencesDTO{
+		DisplayName:         p.Account.DisplayName,
+		Initials:            p.Account.Initials,
+		AvatarTone:          p.Account.AvatarTone,
+		Email:               p.Account.Email,
+		Role:                p.Account.Role,
+		Bio:                 p.Account.Bio,
+		ThemePreset:         p.Appearance.Preset,
+		PrimaryHex:          p.Appearance.PrimaryHex,
+		SurfaceHex:          p.Appearance.SurfaceHex,
+		FontFamily:          p.Appearance.FontFamily,
+		FontSizePx:          fontSizePx,
+		FontScale:           p.Appearance.FontScale,
+		NotchEnabled:        p.Notch.Enabled,
+		NotchHoverExpand:    p.Notch.HoverExpand,
+		NotchHoverDelayMs:   p.Notch.HoverDelayMs,
+		NotchShowRecent:     p.Notch.ShowRecentShelf,
+		NotchShowQuickText:  p.Notch.ShowQuickText,
+		NotchShowOrganize:   p.Notch.ShowOrganizeHint,
+		DefaultDropMountUID: p.Notch.DefaultDropMountUID,
+		LastWorkspaceDir:    p.LastWorkspaceParentDir,
+		AppVersion:          core.AppVersion,
+	}
+}
+
+func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) facade.PreferencesDTO {
+	a.ensurePrefs()
+	p := a.prefs
+	p.Account.DisplayName = dto.DisplayName
+	p.Account.Initials = dto.Initials
+	p.Account.AvatarTone = dto.AvatarTone
+	p.Account.Email = dto.Email
+	p.Account.Role = dto.Role
+	p.Account.Bio = dto.Bio
+	if dto.ThemePreset != "" {
+		p.Appearance.Preset = dto.ThemePreset
+	}
+	p.Appearance.PrimaryHex = dto.PrimaryHex
+	p.Appearance.SurfaceHex = dto.SurfaceHex
+	p.Appearance.FontFamily = dto.FontFamily
+	if dto.FontSizePx >= fontSizeMinPx && dto.FontSizePx <= fontSizeMaxPx {
+		p.Appearance.FontScale = float32(dto.FontSizePx) / fontSizeBasePx
+	} else if dto.FontScale > 0 {
+		p.Appearance.FontScale = dto.FontScale
+	}
+	p.Notch.Enabled = dto.NotchEnabled
+	p.Notch.HoverExpand = dto.NotchHoverExpand
+	p.Notch.HoverDelayMs = dto.NotchHoverDelayMs
+	p.Notch.ShowRecentShelf = dto.NotchShowRecent
+	p.Notch.ShowQuickText = dto.NotchShowQuickText
+	p.Notch.ShowOrganizeHint = dto.NotchShowOrganize
+	p.Notch.DefaultDropMountUID = dto.DefaultDropMountUID
+	if strings.TrimSpace(dto.LastWorkspaceDir) != "" {
+		p.LastWorkspaceParentDir = dto.LastWorkspaceDir
+	}
+	a.prefs = normalizePreferences(p)
+	a.schedulePreferencesSave()
+	a.syncNotchVisibilityFromPrefs()
+	a.invalidateNotch()
+	return a.preferencesToFacadeDTO()
 }
 
 // preferencesLoadError 线程安全读取偏好加载错误文案，供设置窗展示损坏提示。

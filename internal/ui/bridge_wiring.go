@@ -331,7 +331,8 @@ func (a *AppController) requestBridgePairing(req bridge.PairingRequest, timeout 
 			a.view.MainBannerToast = "浏览器扩展请求连接 assetry，请确认是否允许"
 		}
 		// 主窗可能被隐藏：配对必须让用户真正看到确认卡
-		a.showMainWindow()
+		a.showVueMainWindow()
+		a.notifyVueStateChanged("bridge:pairing")
 		a.invalidateAll()
 	}) {
 		return false
@@ -349,6 +350,7 @@ func (a *AppController) requestBridgePairing(req bridge.PairingRequest, timeout 
 				if a.store != nil {
 					a.view.MainBannerToast = "浏览器扩展配对请求已超时（60 秒内未确认）"
 				}
+				a.notifyVueStateChanged("bridge:pairing_timeout")
 				a.invalidateAll()
 			}
 		})
@@ -374,6 +376,7 @@ func (a *AppController) resolveBridgePairing(approved bool) {
 			a.view.MainBannerToast = "已拒绝浏览器扩展的配对请求"
 		}
 	}
+	a.notifyVueStateChanged("bridge:pairing_resolved")
 	a.invalidateAll()
 }
 
@@ -382,20 +385,15 @@ func (a *AppController) refreshAfterBridgeWrite() {
 	if a.bridge.ingestHooks != nil && a.bridge.ingestHooks.onAfterBridgeWrite != nil {
 		a.bridge.ingestHooks.onAfterBridgeWrite()
 	}
+	a.notifyVueStateChanged("bridge:write")
 	a.invalidateAll()
 	a.pumpOCR()
 	a.pumpThumb()
 	a.pumpAISummary()
 }
 
-// refreshAfterBridgeWriteAsync 在批处理结束后异步切回主线程合并刷新界面一次。
+// refreshAfterBridgeWriteAsync 在批处理结束后异步切回主线程合并刷新界面一次（修复 P1 #12）。
 func (a *AppController) refreshAfterBridgeWriteAsync() {
-	if a.mainWin != nil {
-		a.mainWin.Update(func() {
-			a.refreshAfterBridgeWrite()
-		})
-		return
-	}
 	if a.ingestDispatch != nil {
 		a.ingestDispatch(func() {
 			a.refreshAfterBridgeWrite()
@@ -408,9 +406,12 @@ func (a *AppController) refreshAfterBridgeWriteAsync() {
 		})
 		return
 	}
-	if !a.quittingAtomic.Load() {
-		a.refreshAfterBridgeWrite()
+	if a.quittingAtomic.Load() {
+		return
 	}
+	mygo.RunOnMain(func() {
+		a.refreshAfterBridgeWrite()
+	})
 }
 
 // bridgeBackend 把桥接调用包装成「主线程闭包」，HTTP handler 不直接碰 SQLite。

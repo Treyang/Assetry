@@ -19,7 +19,7 @@ fi
 echo "==> [2/11] go build (mygo 主程序, CGO_ENABLED=0)"
 CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry
 
-echo "==> [3/11] go test -v (cmd + core + facade + plugin + UI 单测)"
+echo "==> [3/11] go test -v (cmd + core + facade + UI 单测)"
 go test -v ./cmd/... ./internal/...
 
 echo "==> [4/11] ./bin/assetry --check"
@@ -59,8 +59,8 @@ swift run assetry-ocr-helper --check
 popd >/dev/null
 
 echo "==> [7/11] 测试专用构建守卫（自测入口不得进正式产物）"
-# 真实废纸篓自测与引导窗尺寸自检只允许存在于 -tags assetry_selftest 的测试专用构建里：
-# 带 tag 必须能编译且确有 --trash-selftest 与 --onboarding-size-check；默认构建的产物里不能出现这些参数。
+# 真实废纸篓自测只允许存在于 -tags assetry_selftest 的测试专用构建里：
+# 带 tag 必须能编译且确有 --trash-selftest；默认构建的产物里不能出现该参数。
 SELFTEST_GUARD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/assetry-selftest-guard.XXXXXX")"
 trap 'rm -rf "$SELFTEST_GUARD_DIR"' EXIT
 CGO_ENABLED=0 go build -tags assetry_selftest -o "$SELFTEST_GUARD_DIR/assetry-selftest" ./cmd/assetry
@@ -69,20 +69,12 @@ if ! grep -q -- "-trash-selftest" <<<"$SELFTEST_HELP"; then
     echo "测试专用构建缺少 --trash-selftest 自测入口，请检查 cmd/assetry 下的 build tag 文件"
     exit 1
 fi
-if ! grep -q -- "-onboarding-size-check" <<<"$SELFTEST_HELP"; then
-    echo "测试专用构建缺少 --onboarding-size-check 自测入口，请检查 cmd/assetry 下的 build tag 文件"
-    exit 1
-fi
 CGO_ENABLED=0 go build -o "$SELFTEST_GUARD_DIR/assetry" ./cmd/assetry
 if grep -a -q "trash-selftest" "$SELFTEST_GUARD_DIR/assetry"; then
     echo "默认构建仍包含自测入口 --trash-selftest，正式产物不允许带自测入口"
     exit 1
 fi
-if grep -a -q "onboarding-size-check" "$SELFTEST_GUARD_DIR/assetry"; then
-    echo "默认构建仍包含自测入口 --onboarding-size-check，正式产物不允许带自测入口"
-    exit 1
-fi
-echo "守卫通过：测试专用构建含 --trash-selftest 与 --onboarding-size-check，默认构建不含"
+echo "守卫通过：测试专用构建含 --trash-selftest，默认构建不含"
 
 echo "==> [8/11] internal/core 界面状态守卫（视图状态不得回流 core）"
 # 006 拍板：刘海、主窗、提示条与卡片外观状态只属于 internal/ui。
@@ -231,6 +223,6 @@ while IFS='|' read -r pkg imports test_imports xtest_imports cgo_count; do
 done < "$DEPS_FILE"
 echo "守卫通过：R1-R5 子包依赖边界与零 CGO 校验全部通过"
 
-echo "==> [竞态] CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/..."
-CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/...
+echo "==> [竞态] CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/..."
+CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/...
 

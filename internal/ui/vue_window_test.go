@@ -60,16 +60,14 @@ func TestVueShellDualWindowPreferencesAndFacadeDropIngest(t *testing.T) {
 		t.Fatal("launchHubOnStart 失败")
 	}
 
-	// 默认启动保持原生主窗（S2 双窗渐进迁移，绝不擅自切换默认入口）
-	if ctrl.shouldLaunchVueShell() {
-		t.Fatal("默认未开启实验开关时应保持原生主窗")
+	// 偏好持久化往返与门面 PreferencesDTO 双向对齐
+	dto := ctrl.preferencesToFacadeDTO()
+	dto.ThemePreset = AppearancePresetGraphite
+	dto.FontSizePx = 15
+	savedDTO := ctrl.applyFacadePreferencesDTO(dto)
+	if savedDTO.ThemePreset != AppearancePresetGraphite || savedDTO.FontSizePx != 15 {
+		t.Fatalf("门面偏好更新未生效: %+v", savedDTO)
 	}
-	ctrl.prefs.ExperimentalVueShell = true
-	if !ctrl.shouldLaunchVueShell() {
-		t.Fatal("开启 ExperimentalVueShell 偏好后应允许启动 Vue 3 主窗")
-	}
-
-	// 偏好持久化往返
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
 	if err := SavePreferences(prefsPath, ctrl.prefs); err != nil {
 		t.Fatalf("保存偏好失败: %v", err)
@@ -78,8 +76,8 @@ func TestVueShellDualWindowPreferencesAndFacadeDropIngest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取偏好失败: %v", err)
 	}
-	if !loaded.ExperimentalVueShell {
-		t.Fatal("ExperimentalVueShell 偏好未正确持久化")
+	if loaded.Appearance.Preset != AppearancePresetGraphite {
+		t.Fatalf("主题偏好未正确持久化: %+v", loaded.Appearance)
 	}
 
 	// 拖入文件经异步收容管线（验证确实启动了后台收容批次而非同步阻塞）

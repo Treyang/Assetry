@@ -55,7 +55,7 @@ func (a *AppController) markQuitting() {
 	a.quitMu.Unlock()
 }
 
-// dispatchIngestToMain 把异步收容相关回调投递回主线程执行；应用已进入退出态且无测试注入时返回 false。
+// dispatchIngestToMain 把异步收容相关回调强制投递回主线程执行（修复 P1 #12：无窗口时走 mygo.RunOnMain 绝不越线程写库）。
 func (a *AppController) dispatchIngestToMain(fn func()) bool {
 	if fn == nil {
 		return false
@@ -67,15 +67,11 @@ func (a *AppController) dispatchIngestToMain(fn func()) bool {
 	if a.quittingAtomic.Load() {
 		return false
 	}
-	win := a.mainWin
-	if win == nil {
-		win = a.notchWin
-	}
-	if win != nil {
-		win.Update(fn)
+	if a.notchWin != nil {
+		a.notchWin.Update(fn)
 		return true
 	}
-	fn()
+	mygo.RunOnMain(fn)
 	return true
 }
 
@@ -146,16 +142,10 @@ func (a *AppController) beginFileIngest(paths []string, fromNotch bool) (*ingest
 	if a.store == nil {
 		return nil, nil, errors.New("资产库尚未初始化")
 	}
-	if a.store.IsHubMode() {
-		if fromNotch {
-			a.ensurePrefs()
-			if m, ok := a.store.ResolveWritableDropMount(a.prefs.Notch.DefaultDropMountUID); ok {
-				return a.store.BeginMountFileIngest(m.UID, paths, fromNotch)
-			}
-		} else if a.view != nil && a.view.SidebarFilter.Kind == model.FilterByMount && a.view.SidebarFilter.MountUID != "" {
-			if m, ok := a.store.MountByUID(a.view.SidebarFilter.MountUID); ok && m.State == model.MountStateOnline && m.Capability.CanWrite() {
-				return a.store.BeginMountFileIngest(m.UID, paths, fromNotch)
-			}
+	if a.store.IsHubMode() && fromNotch {
+		a.ensurePrefs()
+		if m, ok := a.store.ResolveWritableDropMount(a.prefs.Notch.DefaultDropMountUID); ok {
+			return a.store.BeginMountFileIngest(m.UID, paths, fromNotch)
 		}
 	}
 	return a.store.BeginFileIngest(paths, fromNotch)
@@ -168,16 +158,10 @@ func (a *AppController) beginImageBytesIngest(data []byte, ext string, fromNotch
 	if a.store == nil {
 		return nil, nil, errors.New("资产库尚未初始化")
 	}
-	if a.store.IsHubMode() {
-		if fromNotch {
-			a.ensurePrefs()
-			if m, ok := a.store.ResolveWritableDropMount(a.prefs.Notch.DefaultDropMountUID); ok {
-				return a.store.BeginMountImageBytesIngest(m.UID, data, ext, fromNotch)
-			}
-		} else if a.view != nil && a.view.SidebarFilter.Kind == model.FilterByMount && a.view.SidebarFilter.MountUID != "" {
-			if m, ok := a.store.MountByUID(a.view.SidebarFilter.MountUID); ok && m.State == model.MountStateOnline && m.Capability.CanWrite() {
-				return a.store.BeginMountImageBytesIngest(m.UID, data, ext, fromNotch)
-			}
+	if a.store.IsHubMode() && fromNotch {
+		a.ensurePrefs()
+		if m, ok := a.store.ResolveWritableDropMount(a.prefs.Notch.DefaultDropMountUID); ok {
+			return a.store.BeginMountImageBytesIngest(m.UID, data, ext, fromNotch)
 		}
 	}
 	return a.store.BeginImageBytesIngest(data, ext, fromNotch)
@@ -677,8 +661,6 @@ func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 			return
 		}
 		a.markQuitting()
-		a.stopWorkbenchFileWatch()
-		a.stopActiveMountWatch()
 		a.cancelAllActiveAndStoreIngest()
 		a.flushPreferences()
 		a.stopBridgeServer()
@@ -716,8 +698,6 @@ func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 		return
 	}
 	a.markQuitting()
-	a.stopWorkbenchFileWatch()
-	a.stopActiveMountWatch()
 	a.cancelAllActiveAndStoreIngest()
 	a.flushPreferences()
 	a.stopBridgeServer()
@@ -730,7 +710,7 @@ func (a *AppController) promptQuitWithInFlight(inFlight int) bool {
 		return a.confirmQuitFn(inFlight)
 	}
 	res, err := mygo.Dialog.Message(mygo.MessageOptions{
-		Parent:             a.mainWin,
+		Parent:             a.vueWin,
 		Type:               mygo.MessageWarning,
 		Title:              "仍有素材正在收容",
 		Message:            fmt.Sprintf("还有 %d 项在收容，仍要退出吗？", inFlight),

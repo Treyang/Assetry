@@ -293,25 +293,12 @@ func TestAsyncIngestSlowShowsBusyBannerNotchLayoutAndCancel(t *testing.T) {
 			t.Fatal("超过 300ms 后应进入 IngestBusy")
 		}
 
-		// 1. 主窗呈现：收纳中... + 取消 + 撤回并存，绝无 1/2 计数。
-		mainTester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
-		mainTester.Frame()
-		if _, ok := mainTester.Find("收纳中..."); !ok {
-			t.Fatal("主窗提示条缺少「收纳中...」")
-		}
-		if _, ok := mainTester.Find("取消"); !ok {
-			t.Fatal("主窗提示条缺少「取消」按钮")
-		}
-		if _, ok := mainTester.Find("撤回"); !ok {
-			t.Fatal("主窗删除撤回按钮不应被收纳中提示吞掉")
-		}
-		for _, info := range mainTester.AccessAll() {
-			if strings.Contains(info.Name, "1/2") || strings.Contains(info.Name, "2/2") || strings.Contains(info.Name, "0/2") {
-				t.Fatalf("主窗收纳中提示禁止出现 N/M 计数: %q", info.Name)
-			}
+		// 1. 删除撤回状态不被收纳中态吞掉。
+		if !ctrl.view.CanUndoFromBanner(ctrl.store) {
+			t.Fatal("删除撤回状态不应被收纳中提示吞掉")
 		}
 
-		// 2. 刘海展开态呈现：收纳中... + 取消，且右侧「钉 / 主窗 / 切库」不被挤压。
+		// 2. 刘海展开态呈现：收纳中... + 取消，且右侧「钉 / 主窗 / 设置」不被挤压。
 		notchTester := ui.NewTester(ctrl.renderNotchView, NotchCanvasWidth, NotchCanvasHeight)
 		notchTester.Frame()
 		busyRect, ok := notchTester.Find("收纳中...")
@@ -330,9 +317,9 @@ func TestAsyncIngestSlowShowsBusyBannerNotchLayoutAndCancel(t *testing.T) {
 		if !ok {
 			t.Fatal("刘海顶栏缺少「主窗」按钮")
 		}
-		libRect, ok := notchTester.Find("切库")
+		libRect, ok := notchTester.Find("设置")
 		if !ok {
-			t.Fatal("刘海顶栏缺少「切库」按钮")
+			t.Fatal("刘海顶栏缺少「设置」按钮")
 		}
 		totalW := NotchExpandedWidth + NotchEarRadius*2
 		innerLeft := (float32(NotchCanvasWidth)-totalW)/2 + NotchEarRadius
@@ -345,7 +332,7 @@ func TestAsyncIngestSlowShowsBusyBannerNotchLayoutAndCancel(t *testing.T) {
 			{"取消", cancelRect},
 			{"钉", pinRect},
 			{"主窗", mainBtnRect},
-			{"切库", libRect},
+			{"设置", libRect},
 		} {
 			if b.r.W <= 0 || b.r.H <= 0 || b.r.H > 24 {
 				t.Errorf("刘海顶栏元素 %q 尺寸异常: %+v", b.name, b.r)
@@ -1382,7 +1369,8 @@ func TestBridgeSyncRealTimeoutDoesNotElevateToFatal(t *testing.T) {
 	if ctrl.store.InFlightIngestCount() != 0 {
 		t.Fatalf("同步完成后在途计数应归 0，实际 %d", ctrl.store.InFlightIngestCount())
 	}
-	if entries, err := os.ReadDir(filepath.Join(libDir, libfs.FilesDirName)); err != nil || len(entries) != 0 {
-		t.Fatalf("超时失败的图片不得残留在 files/: err=%v entries=%v", err, entries)
+	mediaDir := filepath.Join(libDir, "collections", "media")
+	if entries, err := os.ReadDir(mediaDir); err == nil && len(entries) != 0 {
+		t.Fatalf("超时失败的图片不得残留在 collections/media/: entries=%v", entries)
 	}
 }
