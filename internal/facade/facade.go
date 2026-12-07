@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -277,14 +279,9 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 		for _, m := range mounts {
 			mountDTOs = append(mountDTOs, makeMountDTO(m, mountCounts[m.UID], items))
 		}
-		tags := core.TagCounts(items)
-		tagDTOs := make([]TagCountDTO, len(tags))
-		for i, t := range tags {
-			tagDTOs[i] = TagCountDTO{Tag: t.Tag, Count: t.Count}
-		}
 		out := BootstrapResponse{
 			HubDataDir: hubDir, IsReadOnly: ro, Counts: counts,
-			Mounts: mountDTOs, Tags: tagDTOs, CanUndoDelete: canUndo,
+			Mounts: mountDTOs, Tags: toTagCountDTOs(core.TagCounts(items)), CanUndoDelete: canUndo,
 		}
 		s.bootstrapCacheValid, s.bootstrapCacheRev, s.bootstrapCacheUndo = true, rev, canUndo
 		s.bootstrapCacheRO, s.bootstrapCacheHubDir, s.bootstrapCacheResp = ro, hubDir, out
@@ -336,10 +333,7 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 		if len(topTags) > topTagLimit {
 			topTags = topTags[:topTagLimit]
 		}
-		tagDTOs := make([]TagCountDTO, len(topTags))
-		for i, t := range topTags {
-			tagDTOs[i] = TagCountDTO{Tag: t.Tag, Count: t.Count}
-		}
+		tagDTOs := toTagCountDTOs(topTags)
 
 		matches := extItems
 		if len(query.Tags) > 0 {
@@ -376,46 +370,24 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 	})
 }
 
+func toTagCountDTOs(tags []model.TagCount) []TagCountDTO {
+	out := make([]TagCountDTO, len(tags))
+	for i, t := range tags {
+		out[i] = TagCountDTO{Tag: t.Tag, Count: t.Count}
+	}
+	return out
+}
+
 func searchReqCacheKey(req SearchRequest) string {
-	b := strings.Builder{}
-	b.Grow(64)
-	boolCh := func(v bool) byte {
-		if v {
-			return '1'
-		}
-		return '0'
-	}
-	for _, s := range []string{req.Scope, req.MountUID, req.RelPath, req.Platform, req.Query} {
-		b.WriteString(s)
-		b.WriteByte(0)
-	}
-	b.WriteByte(boolCh(req.ScopePinned))
-	b.WriteByte(0)
-	b.WriteByte(boolCh(req.AssetsOnly))
-	b.WriteByte(0)
-	b.WriteString(req.KindGroup)
-	b.WriteByte(0)
-	b.WriteString(strings.Join(req.Exts, ","))
-	b.WriteByte(0)
-	b.WriteString(strings.Join(req.Tags, ","))
-	b.WriteByte(0)
-	b.WriteString(strconv.Itoa(req.Limit))
-	return b.String()
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t\x00%s\x00%s\x00%s\x00%d",
+		req.Scope, req.MountUID, req.RelPath, req.Platform, req.Query,
+		req.ScopePinned, req.AssetsOnly, req.KindGroup,
+		strings.Join(req.Exts, ","), strings.Join(req.Tags, ","), req.Limit)
 }
 
 func itemHasAllTags(itemTags, reqTags []string) bool {
 	for _, rt := range reqTags {
-		if rt == "" {
-			continue
-		}
-		found := false
-		for _, t := range itemTags {
-			if t == rt {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if rt != "" && !slices.Contains(itemTags, rt) {
 			return false
 		}
 	}
@@ -485,13 +457,8 @@ func buildItemQuery(req SearchRequest) (model.ItemQuery, error) {
 }
 
 func validateKindGroup(group model.KindGroup) error {
-	if group == model.KindGroupAll {
+	if group == model.KindGroupAll || slices.Contains(model.AllKindGroups(), group) {
 		return nil
-	}
-	for _, c := range model.AllKindGroups() {
-		if c == group {
-			return nil
-		}
 	}
 	return fmt.Errorf("无效的大类型分组: %q", group)
 }
@@ -848,15 +815,7 @@ func pendingExactMatches(st *core.LibraryStore, reqIDs []string, pending *core.P
 			}
 		}
 	}
-	if len(reqSet) != len(pendingSet) {
-		return false
-	}
-	for id := range reqSet {
-		if !pendingSet[id] {
-			return false
-		}
-	}
-	return true
+	return maps.Equal(reqSet, pendingSet)
 }
 
 func pendingMemberCount(pending *core.PendingInPlaceDelete) int {
