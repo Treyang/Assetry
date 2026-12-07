@@ -97,6 +97,7 @@ type SearchRequest struct {
 	Exts        []string `json:"exts"`
 	Tags        []string `json:"tags"`
 	ScopePinned bool     `json:"scopePinned"`
+	AssetsOnly  bool     `json:"assetsOnly,omitempty"`
 	Limit       int      `json:"limit"`
 }
 

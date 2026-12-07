@@ -46,7 +46,14 @@ public enum ThumbnailGenerator {
         case .success(let cgImage):
             image = cgImage
         case .failure(let thumbnailFailure):
-            // 拿不到内容缩略图时按契约回退系统类型图标。
+            // 图片文件拿不到内容缩略图只可能是解码失败：立刻失败返回，绝不白等 10s 拉图标再丢弃。
+            if isImageFile(sourceURL) {
+                return .failure(
+                    code: OCRProtocol.codeDecodeFailed,
+                    message: "无法解码图片内容生成缩略图（\(sourceURL.path)）：\(thumbnailFailure.reason)"
+                )
+            }
+            // 非图片文件拿不到内容缩略图时按契约回退系统类型图标。
             let iconResult = requestRepresentation(
                 for: sourceURL,
                 pixelSize: pixelSize,
@@ -56,13 +63,6 @@ public enum ThumbnailGenerator {
             )
             switch iconResult {
             case .success(let iconImage):
-                // 图片文件拿不到内容缩略图只可能是解码失败；绝不把系统类型图标写成图片缩略图冒充成功。
-                guard !isImageFile(sourceURL) else {
-                    return .failure(
-                        code: OCRProtocol.codeDecodeFailed,
-                        message: "无法解码图片内容生成缩略图（\(sourceURL.path)）：\(thumbnailFailure.reason)"
-                    )
-                }
                 image = iconImage
             case .failure(let iconFailure):
                 return failureResponse(attempts: [thumbnailFailure, iconFailure], timeout: timeout)
@@ -249,8 +249,35 @@ public enum ThumbnailGenerator {
     // MARK: - 编码与类型判定
 
     private static func jpegData(from image: CGImage) -> Data? {
-        let bitmap = NSBitmapImageRep(cgImage: image)
+        let flattened = flattenAlphaToWhite(image) ?? image
+        let bitmap = NSBitmapImageRep(cgImage: flattened)
         return bitmap.representation(using: .jpeg, properties: [.compressionFactor: jpegCompressionFactor])
+    }
+
+    /// 含透明通道的 PNG/WebP 转 JPEG 前先铺白底，防止透明区域被编码成黑块。
+    private static func flattenAlphaToWhite(_ image: CGImage) -> CGImage? {
+        let alpha = image.alphaInfo
+        if alpha == .none || alpha == .noneSkipFirst || alpha == .noneSkipLast {
+            return nil
+        }
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else { return nil }
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage()
     }
 
     /// 扩展名按系统 UTType 判定是否属于图片；图片内容必须来自真实解码，不能用图标兜底。

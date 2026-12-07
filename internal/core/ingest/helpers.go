@@ -86,8 +86,9 @@ func ReadBodyForKind(kind model.AssetKind, path string) (string, error) {
 	}
 	defer f.Close()
 	const maxBodyBytes = 256 * 1024
+	const maxHTMLReadBytes = 4 * 1024 * 1024
 	if kind == model.AssetKindWeb {
-		b, err := io.ReadAll(f)
+		b, err := io.ReadAll(io.LimitReader(f, maxHTMLReadBytes))
 		if err != nil {
 			return "", fmt.Errorf("读取文件失败: %w", err)
 		}
@@ -132,7 +133,7 @@ func BuildFileItemForKind(path, ext string, kind model.AssetKind, title string, 
 	return item
 }
 
-// NormalizeImageExt 按文件头嗅探图片扩展名；无法识别时返回 false，绝不凭空造卡片。
+// NormalizeImageExt 按文件头嗅探图片扩展名；无法识别时拒绝 HTML/文本伪装，绝不凭空造卡片。
 func NormalizeImageExt(providedExt string, data []byte) (string, bool) {
 	switch {
 	case len(data) >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G':
@@ -143,6 +144,21 @@ func NormalizeImageExt(providedExt string, data []byte) (string, bool) {
 		return ".gif", true
 	case len(data) >= 4 && (string(data[0:4]) == "II\x2a\x00" || string(data[0:4]) == "MM\x00\x2a"):
 		return ".tiff", true
+	case len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		return ".webp", true
+	case len(data) >= 2 && data[0] == 'B' && data[1] == 'M':
+		return ".bmp", true
+	case len(data) >= 12 && string(data[4:8]) == "ftyp":
+		switch string(data[8:12]) {
+		case "heic", "heix", "hevc", "hevx":
+			return ".heic", true
+		case "mif1", "msf1", "heif":
+			return ".heif", true
+		}
+	}
+	prefix := strings.TrimSpace(string(data[:min(len(data), 64)]))
+	if prefix == "" || strings.HasPrefix(prefix, "<") || strings.HasPrefix(prefix, "{") {
+		return "", false
 	}
 	clean := strings.ToLower(strings.TrimSpace(providedExt))
 	if !strings.HasPrefix(clean, ".") {

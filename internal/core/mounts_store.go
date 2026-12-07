@@ -997,6 +997,7 @@ func (s *LibraryStore) ApplyMountScanSnapshot(snap MountScanSnapshot) (Reconcile
 				if err := ds.reconcileRenameItem(ctx, oldRow, disk, nowMs); err != nil {
 					return result, err
 				}
+				s.bumpItemRevision(dbItemID(oldRow.id))
 				result.Renamed++
 				changed = true
 				continue

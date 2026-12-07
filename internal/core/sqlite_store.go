@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,9 +19,9 @@ import (
 )
 
 // itemSelectColumns 是 items 行读取的统一列顺序：assetItemFromRow 与 fillItemFilePath 依赖该顺序。
-// 末尾追加的 thumb_status（19）、external_source（20）、uid（21）与 014 V4 四列
-// mount_id（22）、space（23）、asset_tier（24）、tier_locked（25）统一口径。
-const itemSelectColumns = `id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, external_source, uid, mount_id, space, asset_tier, tier_locked`
+// 末尾追加 thumb_status（19）、external_source（20）、uid（21）、014 V4 四列
+// mount_id（22）、space（23）、asset_tier（24）、tier_locked（25）及 V5 pixel_w（26）、pixel_h（27）。
+const itemSelectColumns = `id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, external_source, uid, mount_id, space, asset_tier, tier_locked, pixel_w, pixel_h`
 
 // dbStore 封装单条 SQLite 连接上的条目/标签/备注/OCR 落库与读取。
 type dbStore struct {
@@ -55,14 +54,14 @@ func (d *dbStore) insertItem(ctx context.Context, rec ingest.ItemRecord) (model.
 		tierLocked = 1
 	}
 	stmts := []sqlite.Statement{
-		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, uid, mount_id, space, asset_tier, tier_locked)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
+		{SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, uid, mount_id, space, asset_tier, tier_locked, pixel_w, pixel_h)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
 				string(rec.Item.Kind), schema.NullableString(rec.Storage), schema.NullableString(rec.RelPath), rec.Name, schema.NullableString(rec.Ext),
 				rec.Size, rec.Mtime, schema.NullableString(rec.Sha256), schema.NullableString(rec.SourcePath), schema.NullableString(rec.URL), schema.NullableString(rec.Body), schema.NullableString(rec.Item.Note),
 				rec.Item.CreatedAt.UnixMilli(), rec.Item.UpdatedAt.UnixMilli(),
 				string(rec.Item.OCR.Kind), schema.NullableString(rec.Item.OCR.Error), rec.Item.OCR.Attempts, uid,
-				mountIDArg, string(space), tierArg, tierLocked,
+				mountIDArg, string(space), tierArg, tierLocked, rec.Item.PixelWidth, rec.Item.PixelHeight,
 			}},
 	}
 
@@ -383,14 +382,14 @@ func (d *dbStore) hardDeleteItem(ctx context.Context, id string) error {
 	return d.hardDeleteItemsByIDs(ctx, []int64{dbID})
 }
 
-// itemSelectColumnsFor 根据实际 items 表列结构返回与 assetItemFromRow 0..25 列严格对齐的 SELECT 列清单，
-// 兼容未迁移到 V4/V3/V2 的只读保护库。
+// itemSelectColumnsFor 根据实际 items 表列结构返回与 assetItemFromRow 0..27 列严格对齐的 SELECT 列清单，
+// 兼容未迁移到 V5/V4/V3/V2 的只读保护库。
 func (d *dbStore) itemSelectColumnsFor(ctx context.Context) (string, error) {
 	cols, err := schema.TableColumns(ctx, d.db, "items")
 	if err != nil {
 		return "", fmt.Errorf("检查 items 列结构失败: %w", err)
 	}
-	if cols["external_source"] && cols["uid"] && cols["mount_id"] && cols["space"] && cols["asset_tier"] && cols["tier_locked"] {
+	if cols["external_source"] && cols["uid"] && cols["mount_id"] && cols["space"] && cols["asset_tier"] && cols["tier_locked"] && cols["pixel_w"] && cols["pixel_h"] {
 		return itemSelectColumns, nil
 	}
 	extCol := "'' AS external_source"
@@ -417,8 +416,16 @@ func (d *dbStore) itemSelectColumnsFor(ctx context.Context) (string, error) {
 	if cols["tier_locked"] {
 		lockedCol = "tier_locked"
 	}
+	pixelWCol := "0 AS pixel_w"
+	if cols["pixel_w"] {
+		pixelWCol = "pixel_w"
+	}
+	pixelHCol := "0 AS pixel_h"
+	if cols["pixel_h"] {
+		pixelHCol = "pixel_h"
+	}
 	return "id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, " +
-		extCol + ", " + uidCol + ", " + mountCol + ", " + spaceCol + ", " + tierCol + ", " + lockedCol, nil
+		extCol + ", " + uidCol + ", " + mountCol + ", " + spaceCol + ", " + tierCol + ", " + lockedCol + ", " + pixelWCol + ", " + pixelHCol, nil
 }
 
 // loadAllItems 读取全部未软删除条目（含标签与 OCR），按 created_at 降序（新入库在前）。
@@ -519,6 +526,22 @@ func assetItemFromRow(row []any) model.AssetItem {
 		item.AspectRatio = 1.38
 	case model.AssetKindNote:
 		item.AspectRatio = 1.18
+	case model.AssetKindImage:
+		pw := int(getInt(26))
+		ph := int(getInt(27))
+		if pw > 0 && ph > 0 {
+			item.PixelWidth = pw
+			item.PixelHeight = ph
+			aspect := float64(pw) / float64(ph)
+			if aspect < 0.52 {
+				aspect = 0.52
+			} else if aspect > 2.2 {
+				aspect = 2.2
+			}
+			item.AspectRatio = aspect
+		} else {
+			item.AspectRatio = 1.28
+		}
 	}
 	return item
 }
@@ -599,21 +622,8 @@ func fillItemFilePath(item *model.AssetItem, row []any, loc libfs.LibraryLocatio
 		item.FileHealth = model.FileHealth{Missing: true, ExpectedRelativePath: relPath}
 		return
 	}
-	if info, err := os.Stat(item.LocalFilePath); err == nil {
-		if item.SizeBytes <= 0 {
-			item.SizeBytes = info.Size()
-		}
-		if item.Kind == model.AssetKindImage {
-			if aspect, width, height := ingest.ReadImageDimensions(item.LocalFilePath); width > 0 && height > 0 {
-				item.AspectRatio = aspect
-				item.PixelWidth = width
-				item.PixelHeight = height
-			} else if item.AspectRatio <= 0 {
-				item.AspectRatio = 1.28
-			}
-		}
-	} else {
-		item.FileHealth = model.FileHealth{Missing: true, ExpectedRelativePath: relPath}
+	if item.Kind == model.AssetKindImage && item.AspectRatio <= 0 {
+		item.AspectRatio = 1.28
 	}
 }
 
@@ -689,6 +699,53 @@ func parseDBID(id string) int64 {
 		return -1
 	}
 	return n
+}
+
+// ftsSearchItemIDs 仅查询 FTS5 命中的条目 ID（按 created_at DESC, id DESC），
+// 供上层直接 O(1) 映射到内存 baseItems，彻底省去重复全列读取、标签/OCR 联查与磁盘 I/O。
+func (d *dbStore) ftsSearchItemIDs(ctx context.Context, keywords []string) ([]string, error) {
+	if len(keywords) == 0 {
+		return nil, nil
+	}
+	expr, ok := schema.BuildFTSMatchQuery(keywords)
+	if !ok {
+		return nil, nil
+	}
+	rows, err := d.db.Query(ctx, `SELECT id
+FROM items WHERE deleted_at IS NULL AND id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)
+ORDER BY created_at DESC, id DESC`, expr)
+	if err != nil {
+		if single, isSingle := schema.SingleRuneKeyword(keywords); isSingle {
+			pattern := "%" + schema.EscapeLikePattern(single) + "%"
+			likeRows, likeErr := d.db.Query(ctx, `SELECT id
+FROM items
+WHERE deleted_at IS NULL AND (
+	name LIKE ? ESCAPE '\'
+	OR IFNULL(note, '') LIKE ? ESCAPE '\'
+	OR IFNULL(url, '') LIKE ? ESCAPE '\'
+	OR IFNULL(body, '') LIKE ? ESCAPE '\'
+	OR id IN (SELECT item_id FROM ocr_text WHERE text LIKE ? ESCAPE '\')
+	OR id IN (SELECT it.item_id FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE t.name LIKE ? ESCAPE '\')
+)
+ORDER BY created_at DESC, id DESC`, pattern, pattern, pattern, pattern, pattern, pattern)
+			if likeErr != nil {
+				return nil, fmt.Errorf("搜索执行失败: %v（单字 LIKE 兜底同样失败: %w）", err, likeErr)
+			}
+			rows = likeRows
+		} else {
+			return nil, fmt.Errorf("搜索执行失败: %w", err)
+		}
+	}
+	ids := make([]string, 0, len(rows.Values))
+	for _, row := range rows.Values {
+		if len(row) == 0 {
+			continue
+		}
+		if id, ok := row[0].(int64); ok && id > 0 {
+			ids = append(ids, dbItemID(id))
+		}
+	}
+	return ids, nil
 }
 
 // ftsSearchItems 执行 FTS5 全文检索（多关键词 AND），按 created_at DESC, id DESC 返回，

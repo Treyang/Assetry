@@ -69,6 +69,7 @@ type Server struct {
 	port        int
 	dynamicPort bool
 	starting    bool
+	stopped     bool
 
 	stopCh      chan struct{}
 	stopCtx     context.Context
@@ -167,6 +168,10 @@ func applyOptionDefaults(opts *Options) {
 // 测试模式（Options.Port < 0）：由系统分配端口。
 func (s *Server) Start() error {
 	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return errors.New("本地桥接服务已停止")
+	}
 	if s.httpServer != nil || s.starting {
 		s.mu.Unlock()
 		return errors.New("本地桥接服务已在运行")
@@ -225,6 +230,11 @@ func (s *Server) Start() error {
 
 	s.mu.Lock()
 	s.starting = false
+	if s.stopped {
+		s.mu.Unlock()
+		_ = listener.Close()
+		return errors.New("本地桥接服务在启动期间已停止")
+	}
 	s.listener = listener
 	s.httpServer = httpServer
 	s.port = actualPort
@@ -273,6 +283,7 @@ func (s *Server) Stop() {
 		}
 	})
 	s.mu.Lock()
+	s.stopped = true
 	server := s.httpServer
 	s.httpServer = nil
 	s.listener = nil

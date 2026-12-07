@@ -41,7 +41,7 @@ func PreflightExistingSQLiteHeader(dbPath string) error {
 }
 
 // DatabaseUserVersion 当前库结构版本；历史迁移脚本一旦落盘严禁修改。
-const DatabaseUserVersion = 4
+const DatabaseUserVersion = 5
 
 // MigrateOptions 配置库结构迁移所需的外部上下文。
 type MigrateOptions struct {
@@ -156,7 +156,7 @@ func ApplyConnectionPragmas(ctx context.Context, db *sqlite.DB) error {
 }
 
 // MigrateDatabase 按 user_version 执行尚未应用的迁移；版本号用字面量语句写入（PRAGMA 不支持占位符）。
-// 路径：0 → V1 → V2 → V3 → V4、1 → V2 → V3 → V4、2 → V3 → V4、3 → V4、4 → 不动；高于当前程序支持的版本明确报错，绝不静默放行。
+// 路径：0 → V1 → V2 → V3 → V4 → V5；高于当前程序支持的版本明确报错，绝不静默放行。
 func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) error {
 	version, err := readDatabaseUserVersion(ctx, db)
 	if err != nil {
@@ -180,9 +180,9 @@ func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) er
 			return fmt.Errorf("写入 V1 库结构版本失败: %w", err)
 		}
 		version = 1
-	case 1, 2, 3:
+	case 1, 2, 3, 4:
 	default:
-		return fmt.Errorf("不支持的库结构版本: %d（当前程序支持 0、1、2、3 与 %d）", version, DatabaseUserVersion)
+		return fmt.Errorf("不支持的库结构版本: %d（当前程序支持 0、1、2、3、4 与 %d）", version, DatabaseUserVersion)
 	}
 
 	if version == 1 {
@@ -224,6 +224,18 @@ func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) er
 			}
 		}
 		if err := migrateToV4(ctx, db); err != nil {
+			return err
+		}
+		version = 4
+	}
+
+	if version == 4 {
+		if startVersion > 0 {
+			if err := ensureDedicatedPreMigrationBackup(ctx, db, time.Now(), "pre-v5"); err != nil {
+				return err
+			}
+		}
+		if err := migrateToV5(ctx, db); err != nil {
 			return err
 		}
 	}
@@ -543,6 +555,34 @@ func migrateToV4(ctx context.Context, db *sqlite.DB) error {
 	stmts = append(stmts, sqlite.Statement{SQL: "PRAGMA user_version = 4"})
 	if _, err := db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("V4 增量迁移失败: %w", err)
+	}
+	return nil
+}
+
+// migrateToV5 执行 V4→V5 幂等增量迁移：为 items 增加 pixel_w/pixel_h 持久化像素尺寸列与活跃列表排序复合索引，
+// 消除每次开库/搜索在主线程逐张打开磁盘图片读宽高的 O(N) 磁盘 I/O。
+func migrateToV5(ctx context.Context, db *sqlite.DB) error {
+	columns, err := TableColumns(ctx, db, "items")
+	if err != nil {
+		return fmt.Errorf("V5 迁移检查 items 列失败: %w", err)
+	}
+	stmts := make([]sqlite.Statement, 0, 4)
+	if !columns["pixel_w"] {
+		stmts = append(stmts, sqlite.Statement{SQL: `ALTER TABLE items ADD COLUMN pixel_w INTEGER NOT NULL DEFAULT 0`})
+	}
+	if !columns["pixel_h"] {
+		stmts = append(stmts, sqlite.Statement{SQL: `ALTER TABLE items ADD COLUMN pixel_h INTEGER NOT NULL DEFAULT 0`})
+	}
+	hasActiveIdx, err := sqliteObjectExists(ctx, db, "index", "idx_items_active_created")
+	if err != nil {
+		return fmt.Errorf("检查索引 idx_items_active_created 失败: %w", err)
+	}
+	if !hasActiveIdx {
+		stmts = append(stmts, sqlite.Statement{SQL: `CREATE INDEX idx_items_active_created ON items(deleted_at, created_at DESC, id DESC)`})
+	}
+	stmts = append(stmts, sqlite.Statement{SQL: "PRAGMA user_version = 5"})
+	if _, err := db.Transaction(ctx, stmts); err != nil {
+		return fmt.Errorf("V5 增量迁移失败: %w", err)
 	}
 	return nil
 }

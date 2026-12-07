@@ -49,6 +49,17 @@ type Service struct {
 	dropIngest     func(paths []string, targetMountUID string) (int, error)
 	rescanMount    func(mountUID string) error
 	onStateChanged func(reason string)
+
+	// GetBootstrap / Search 主线程只读缓存：库修订号未变时 O(1) 复用，零重复分组与投影。
+	bootstrapCacheValid  bool
+	bootstrapCacheRev    int64
+	bootstrapCacheUndo   bool
+	bootstrapCacheRO     bool
+	bootstrapCacheHubDir string
+	bootstrapCacheResp   BootstrapResponse
+
+	searchRespCacheRev int64
+	searchRespCache    map[string]SearchResponse
 }
 
 var (
@@ -192,13 +203,27 @@ func (s *Service) notifyChanged(reason string) {
 
 // MARK: - 首屏与检索
 
-// GetBootstrap 返回 Vue 主窗首屏需要的一次性数据。
+// GetBootstrap 返回 Vue 主窗首屏需要的一次性数据（按库修订号 O(1) 缓存，零重复全库深拷贝）。
 func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 	var out BootstrapResponse
 	err := s.withStore(ctx, func(st *core.LibraryStore) error {
-		items := st.Items()
+		rev := st.ReadRevision()
+		canUndo := st.HasUndoableDelete()
+		ro := st.IsLibraryReadOnly
+		hubDir := st.HubDataDir()
+		if s.bootstrapCacheValid &&
+			s.bootstrapCacheRev == rev &&
+			s.bootstrapCacheUndo == canUndo &&
+			s.bootstrapCacheRO == ro &&
+			s.bootstrapCacheHubDir == hubDir {
+			out = s.bootstrapCacheResp
+			return nil
+		}
+
+		items := st.ReadItemsView()
 		groups := model.GroupItems(items)
 		counts := CountsDTO{All: len(items)}
+		mountGroupCounts := make(map[string]int, len(st.Mounts()))
 		for _, g := range groups {
 			// 未打标口径与侧栏一致：组内任一无标签即计一张未打标卡（收藏夹卡片同样计入）
 			if len(groupTagList(g)) == 0 {
@@ -208,13 +233,10 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 				counts.Collections++
 				continue
 			}
+			mountGroupCounts[g.Cover.MountUID]++
 			if g.Cover.AssetTier == model.AssetTierAsset {
 				counts.Assets++
 			}
-		}
-		mountGroupCounts := make(map[string]int, len(groups))
-		for _, g := range groups {
-			mountGroupCounts[g.Cover.MountUID]++
 		}
 		mounts := st.Mounts()
 		mountDTOs := make([]MountDTO, 0, len(mounts))
@@ -237,27 +259,91 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 			tagDTOs = append(tagDTOs, TagCountDTO{Tag: t.Tag, Count: t.Count})
 		}
 		out = BootstrapResponse{
-			HubDataDir:    st.HubDataDir(),
-			IsReadOnly:    st.IsLibraryReadOnly,
+			HubDataDir:    hubDir,
+			IsReadOnly:    ro,
 			Counts:        counts,
 			Mounts:        mountDTOs,
 			Tags:          tagDTOs,
-			CanUndoDelete: st.HasUndoableDelete(),
+			CanUndoDelete: canUndo,
 		}
+		s.bootstrapCacheValid = true
+		s.bootstrapCacheRev = rev
+		s.bootstrapCacheUndo = canUndo
+		s.bootstrapCacheRO = ro
+		s.bootstrapCacheHubDir = hubDir
+		s.bootstrapCacheResp = out
 		return nil
 	})
 	return out, err
 }
 
 // Search 按 015 M1 直觉检索语义查询：有 Query 且未锁定范围时默认全库检索（含收藏夹）。
+// 仅调用一次 FilterItemsView（零 cloneItem 分配），单遍同时计算动态格式候选、高频标签与最终匹配分组，
+// 并按库修订号缓存最近 16 条查询响应。
 func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse, error) {
 	var out SearchResponse
 	err := s.withStore(ctx, func(st *core.LibraryStore) error {
+		rev := st.ReadRevision()
+		cacheKey := searchReqCacheKey(req)
+		if s.searchRespCacheRev == rev && s.searchRespCache != nil {
+			if cached, ok := s.searchRespCache[cacheKey]; ok {
+				out = cached
+				return nil
+			}
+		}
 		query, err := buildItemQuery(req)
 		if err != nil {
 			return err
 		}
-		matches := filterByRelPathPrefix(st.FilterItems(query), req)
+		baseQuery := query
+		baseQuery.Exts = nil
+		baseQuery.Tags = nil
+		baseItems := filterByRelPathPrefix(st.FilterItemsView(baseQuery), req)
+
+		// 1) 动态格式候选：基于去掉扩展名/标签约束的基础集一次统计
+		extDTOs := make([]ExtCountDTO, 0)
+		for _, ec := range core.ExtCounts(baseItems) {
+			extDTOs = append(extDTOs, ExtCountDTO{Ext: ec.Ext, Label: ec.Label, Count: ec.Count})
+		}
+
+		// 2) 应用扩展名过滤得到 extItems
+		extItems := baseItems
+		if len(query.Exts) > 0 {
+			extSet := make(map[string]bool, len(query.Exts))
+			for _, e := range query.Exts {
+				if norm := model.NormalizeExt(e); norm != "" {
+					extSet[norm] = true
+				}
+			}
+			extItems = make([]model.AssetItem, 0, len(baseItems))
+			for _, it := range baseItems {
+				if extSet[model.NormalizeExt(it.Ext)] {
+					extItems = append(extItems, it)
+				}
+			}
+		}
+
+		// 3) 高频标签候选：保留格式约束、去掉标签约束，最多 12 个
+		topTags := core.TagCounts(extItems)
+		if len(topTags) > topTagLimit {
+			topTags = topTags[:topTagLimit]
+		}
+		tagDTOs := make([]TagCountDTO, 0, len(topTags))
+		for _, t := range topTags {
+			tagDTOs = append(tagDTOs, TagCountDTO{Tag: t.Tag, Count: t.Count})
+		}
+
+		// 4) 应用标签过滤得到最终匹配
+		matches := extItems
+		if len(query.Tags) > 0 {
+			matches = make([]model.AssetItem, 0, len(extItems))
+			for _, it := range extItems {
+				if itemHasAllTags(it.Tags, query.Tags) {
+					matches = append(matches, it)
+				}
+			}
+		}
+
 		groups := model.GroupItems(matches)
 		total := len(groups)
 		limit := req.Limit
@@ -275,36 +361,74 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 			groupDTOs = append(groupDTOs, s.buildGroupDTO(st, g))
 		}
 
-		// 动态格式候选：去掉自身的格式/标签约束后统计真实存在的扩展名
-		extQuery := query
-		extQuery.Exts = nil
-		extQuery.Tags = nil
-		extDTOs := make([]ExtCountDTO, 0)
-		for _, ec := range core.ExtCounts(filterByRelPathPrefix(st.FilterItems(extQuery), req)) {
-			extDTOs = append(extDTOs, ExtCountDTO{Ext: ec.Ext, Label: ec.Label, Count: ec.Count})
-		}
-
-		// 高频标签候选：只去掉标签约束，保留格式约束，最多 12 个
-		tagQuery := query
-		tagQuery.Tags = nil
-		topTags := core.TagCounts(filterByRelPathPrefix(st.FilterItems(tagQuery), req))
-		if len(topTags) > topTagLimit {
-			topTags = topTags[:topTagLimit]
-		}
-		tagDTOs := make([]TagCountDTO, 0, len(topTags))
-		for _, t := range topTags {
-			tagDTOs = append(tagDTOs, TagCountDTO{Tag: t.Tag, Count: t.Count})
-		}
-
 		out = SearchResponse{Groups: groupDTOs, Total: total, AvailableExts: extDTOs, TopTags: tagDTOs}
+		if s.searchRespCacheRev != rev || s.searchRespCache == nil || len(s.searchRespCache) >= 16 {
+			s.searchRespCacheRev = rev
+			s.searchRespCache = make(map[string]SearchResponse, 8)
+		}
+		s.searchRespCache[cacheKey] = out
 		return nil
 	})
 	return out, err
 }
 
+func searchReqCacheKey(req SearchRequest) string {
+	var b strings.Builder
+	b.Grow(64)
+	b.WriteString(req.Scope)
+	b.WriteByte('\x00')
+	b.WriteString(req.MountUID)
+	b.WriteByte('\x00')
+	b.WriteString(req.RelPath)
+	b.WriteByte('\x00')
+	b.WriteString(req.Platform)
+	b.WriteByte('\x00')
+	b.WriteString(req.Query)
+	b.WriteByte('\x00')
+	if req.ScopePinned {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	b.WriteByte('\x00')
+	if req.AssetsOnly {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	b.WriteByte('\x00')
+	b.WriteString(req.KindGroup)
+	b.WriteByte('\x00')
+	b.WriteString(strings.Join(req.Exts, ","))
+	b.WriteByte('\x00')
+	b.WriteString(strings.Join(req.Tags, ","))
+	b.WriteByte('\x00')
+	b.WriteString(strconv.Itoa(req.Limit))
+	return b.String()
+}
+
+func itemHasAllTags(itemTags, reqTags []string) bool {
+	for _, reqTag := range reqTags {
+		if reqTag == "" {
+			continue
+		}
+		found := false
+		for _, t := range itemTags {
+			if t == reqTag {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
 const (
 	defaultSearchLimit = 200
-	maxSearchLimit     = 500
+	maxSearchLimit     = 5000
 	topTagLimit        = 12
 	mediaScheme        = "assetry-media"
 	maxTreeDepth       = 3
@@ -379,10 +503,15 @@ func buildItemQuery(req SearchRequest) (model.ItemQuery, error) {
 			tags = append(tags, trimmed)
 		}
 	}
+	var assetTier model.AssetTier
+	if req.AssetsOnly && filter.Kind != model.FilterCollections {
+		assetTier = model.AssetTierAsset
+	}
 	return model.ItemQuery{
 		Text:         query,
 		Filter:       filter,
 		UntaggedOnly: untaggedOnly,
+		AssetTier:    assetTier,
 		KindGroup:    kindGroup,
 		Exts:         exts,
 		Tags:         tags,
@@ -445,14 +574,14 @@ func (s *Service) buildSummary(st *core.LibraryStore, item model.AssetItem) Item
 		OCRStatus:   string(item.OCR.Kind),
 		Missing:     item.FileHealth.Missing,
 	}
+	verSuffix := "?v=" + strconv.FormatInt(st.ItemMediaVersion(item), 10)
 	if absPath != "" {
-		dto.MediaURL = mediaScheme + "://item/" + item.UID
+		dto.MediaURL = mediaScheme + "://item/" + item.UID + verSuffix
 	}
 	// 缩略图优先用已生成的缩略图；图片没有缩略图时由 /thumb 回落原图
 	if item.ThumbPath != "" || (item.Kind == model.AssetKindImage && absPath != "") {
-		dto.ThumbURL = mediaScheme + "://thumb/" + item.UID
+		dto.ThumbURL = mediaScheme + "://thumb/" + item.UID + verSuffix
 	}
-	dto.HasPromptMeta = item.Kind == model.AssetKindImage && hasSiblingPromptMarkdown(absPath)
 	return dto
 }
 
@@ -1444,21 +1573,6 @@ func groupTagList(group model.ItemGroup) []string {
 		}
 	}
 	return tags
-}
-
-// hasSiblingPromptMarkdown 是列表级的零成本 Prompt 提示：只判断同名 Markdown 是否存在。
-// 完整的 Prompt 事实由检查器详情（ReadImagePromptMetadata）读取，列表不做任何文件解码。
-func hasSiblingPromptMarkdown(absPath string) bool {
-	if absPath == "" {
-		return false
-	}
-	stem := strings.TrimSuffix(absPath, filepath.Ext(absPath))
-	for _, candidate := range []string{stem + ".md", absPath + ".md"} {
-		if info, err := os.Lstat(candidate); err == nil && info.Mode().IsRegular() {
-			return true
-		}
-	}
-	return false
 }
 
 // normalizeTags 清洗前端传入的标签数组（去空白、去空串、去重）。

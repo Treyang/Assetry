@@ -56,8 +56,8 @@ func TestMigrateV3ToV4PreservesDataAndCreatesPreV4Backup(t *testing.T) {
 	if err := MigrateDatabase(ctx, db, MigrateOptions{LibraryUID: libUID}); err != nil {
 		t.Fatalf("V3→V4 迁移失败: %v", err)
 	}
-	if got := readUserVersion(t, db); got != 4 {
-		t.Fatalf("V4 迁移后版本号应为 4，实际 %d", got)
+	if got := readUserVersion(t, db); got != DatabaseUserVersion {
+		t.Fatalf("迁移后版本号应为 %d，实际 %d", DatabaseUserVersion, got)
 	}
 
 	// 验证 pre-v4 不可轮转备份确实生成且仍为 V3 状态
@@ -175,8 +175,8 @@ func TestMigrateV4IdempotentRecoveryFromPartialState(t *testing.T) {
 	if err := MigrateDatabase(ctx, db, MigrateOptions{LibraryUID: libUID}); err != nil {
 		t.Fatalf("V4 崩溃中间态幂等续跑失败: %v", err)
 	}
-	if got := readUserVersion(t, db); got != 4 {
-		t.Fatalf("续跑后版本号应为 4，实际 %d", got)
+	if got := readUserVersion(t, db); got != DatabaseUserVersion {
+		t.Fatalf("续跑后版本号应为 %d，实际 %d", DatabaseUserVersion, got)
 	}
 }
 

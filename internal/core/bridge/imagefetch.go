@@ -236,6 +236,9 @@ func (f *ImageFetcher) readImageResponse(ctx context.Context, resp *http.Respons
 	}
 	ext := sniffImageExt(data)
 	if ext == "" {
+		if looksLikeTextOrHTML(data) {
+			return nil, imageFetchError(http.StatusUnprocessableEntity, "image_not_supported", "下载到的内容是网页或文本，不是有效图片")
+		}
 		ext = imageExtFromContentType(resp.Header.Get("Content-Type"))
 	}
 	if ext == "" {
@@ -490,7 +493,7 @@ func looksLikeNonStandardIP(host string) bool {
 	return true
 }
 
-// sniffImageExt 按文件头嗅探图片扩展名（与 core 的图片判定规则一致：PNG / JPEG / GIF / TIFF）。
+// sniffImageExt 按文件头魔数嗅探图片扩展名（PNG / JPEG / GIF / TIFF / WebP / BMP / HEIC）。
 func sniffImageExt(data []byte) string {
 	switch {
 	case len(data) >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G':
@@ -501,8 +504,30 @@ func sniffImageExt(data []byte) string {
 		return ".gif"
 	case len(data) >= 4 && (string(data[0:4]) == "II\x2a\x00" || string(data[0:4]) == "MM\x00\x2a"):
 		return ".tiff"
+	case len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		return ".webp"
+	case len(data) >= 2 && data[0] == 'B' && data[1] == 'M':
+		return ".bmp"
+	case len(data) >= 12 && string(data[4:8]) == "ftyp":
+		brand := string(data[8:12])
+		if brand == "heic" || brand == "heix" || brand == "hevc" || brand == "hevx" {
+			return ".heic"
+		}
+		if brand == "mif1" || brand == "msf1" || brand == "heif" {
+			return ".heif"
+		}
 	}
 	return ""
+}
+
+// looksLikeTextOrHTML 拦截返回错误页/JSON/SVG 文本却伪造 image/* Content-Type 的无效响应。
+func looksLikeTextOrHTML(data []byte) bool {
+	trimmed := strings.TrimSpace(string(data[:min(len(data), 128)]))
+	if trimmed == "" {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	return strings.HasPrefix(lower, "<") || strings.HasPrefix(lower, "{") || strings.HasPrefix(lower, "[")
 }
 
 // imageExtFromContentType 把 Content-Type 映射成 core 认得的图片扩展名；AVIF 等一律返回空。

@@ -352,13 +352,14 @@ func (s *LibraryStore) CollectionsMount() (model.Mount, bool) {
 	return model.Mount{}, false
 }
 
-// reloadItemsFromDB 重载全部活跃条目并刷新搜索缓存。
+// reloadItemsFromDB 重载全部活跃条目并刷新搜索缓存与媒体快照。
 func (s *LibraryStore) reloadItemsFromDB() error {
 	items, err := s.loadItems()
 	if err != nil {
 		return err
 	}
 	s.baseItems = items
+	s.invalidateSearchCache()
 	return nil
 }
 

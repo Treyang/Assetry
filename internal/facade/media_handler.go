@@ -1,20 +1,22 @@
 package facade
 
 import (
-	"context"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"assetry/internal/core"
+	"assetry/internal/core/identity"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 )
 
 // 媒体协议处理器：只服务 assetry-media://item/<uid> 与 assetry-media://thumb/<uid>，
-// 绝不接受任意绝对路径参数，杜绝路径穿越与「任何本地文件都能被页面读取」的越权。
+// 100% 通过无锁 atomic.Pointer 读取不可变 MediaSnapshot，彻底脱离主线程 RunOnMain 排队；
+// 仍严格拒绝任意绝对路径参数、符号链接与路径穿越。
 
 // NewMediaHandler 返回挂到 mygo.Protocol.Handle("assetry-media", ...) 的处理器。
 // 刻意作为包级函数而非 Service 方法，避免 mygo.BindAs 把非 JSON 的 http.Handler 暴露到前端 IPC。
@@ -22,7 +24,7 @@ func NewMediaHandler(s *Service) http.Handler {
 	return http.HandlerFunc(s.serveMedia)
 }
 
-// serveMedia 是媒体协议的唯一入口。
+// serveMedia 是媒体协议的唯一入口（零主线程阻塞）。
 func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -34,19 +36,7 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 		writeMediaNotFound(w)
 		return
 	}
-	var (
-		target string
-		err    error
-	)
-	switch route {
-	case "item":
-		target, err = s.resolveItemFile(r.Context(), uid)
-	case "thumb":
-		target, err = s.resolveThumbFile(r.Context(), uid)
-	default:
-		writeMediaNotFound(w)
-		return
-	}
+	target, err := s.resolveMediaLockFree(route, uid)
 	if err != nil {
 		if errors.Is(err, errMediaNotFound) {
 			writeMediaNotFound(w)
@@ -66,15 +56,40 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 		writeMediaNotFound(w)
 		return
 	}
-	w.Header().Set("Cache-Control", "private, max-age=60")
+	if strings.TrimSpace(r.URL.Query().Get("v")) != "" {
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "private, max-age=60")
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	// 禁止把已索引的 HTML/SVG/JS 文件以可执行脚本 MIME 返回给自定义协议源，杜绝存储型 XSS
-	ext := strings.ToLower(filepath.Ext(target))
-	switch ext {
-	case ".html", ".htm", ".xhtml", ".svg", ".js", ".mjs", ".xml":
+	// 禁止把已索引的 HTML/SVG/JS（含无扩展名嗅探结果）以可执行脚本 MIME 返回给自定义协议源，杜绝存储型 XSS
+	if isDangerousWebAsset(target, f) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	}
 	http.ServeContent(w, r, filepath.Base(target), info.ModTime(), f)
+}
+
+func isDangerousWebAsset(target string, f *os.File) bool {
+	ext := strings.ToLower(filepath.Ext(target))
+	switch ext {
+	case ".html", ".htm", ".xhtml", ".svg", ".js", ".mjs", ".xml":
+		return true
+	case "":
+		var head [512]byte
+		n, _ := f.Read(head[:])
+		_, _ = f.Seek(0, io.SeekStart)
+		if n > 0 {
+			ct := strings.ToLower(http.DetectContentType(head[:n]))
+			if strings.Contains(ct, "html") || strings.Contains(ct, "xml") || strings.Contains(ct, "javascript") || strings.Contains(ct, "svg") {
+				return true
+			}
+			trim := strings.ToLower(strings.TrimSpace(string(head[:n])))
+			if strings.HasPrefix(trim, "<svg") || strings.HasPrefix(trim, "<!doctype") || strings.HasPrefix(trim, "<html") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // parseMediaPath 从请求里解析路由与条目 UID：
@@ -103,90 +118,78 @@ func parseMediaPath(r *http.Request) (route, uid string, ok bool) {
 	return route, uid, true
 }
 
-// resolveItemFile 在主线程查条目并校验原文件位于其挂载根（或数据目录）内；
-// 符号链接、越界路径与任意绝对路径一律按 404 处理。
-func (s *Service) resolveItemFile(ctx context.Context, uid string) (string, error) {
-	var target string
-	err := s.dispatchMain(ctx, func() error {
-		if s.store == nil || !s.store.IsHubMode() {
-			return errMediaNotFound
-		}
-		item, ok := s.store.ItemByUID(uid)
-		if !ok {
-			return errMediaNotFound
-		}
-		absPath, err := itemFilePathWithinStore(s.store, item)
-		if err != nil {
-			return err
-		}
-		target = absPath
-		return nil
-	})
-	if err != nil {
-		return "", err
+// resolveMediaLockFree 直接读取 LibraryStore 原子发布的不可变 MediaSnapshot（0 次 RunOnMain 阻塞）。
+func (s *Service) resolveMediaLockFree(route, rawUID string) (string, error) {
+	if s.store == nil {
+		return "", errMediaNotFound
 	}
-	return target, nil
+	snap := s.store.MediaSnapshot()
+	if snap == nil || !snap.HubMode {
+		return "", errMediaNotFound
+	}
+	canonical, ok := identity.ParseULID(rawUID)
+	if !ok {
+		return "", errMediaNotFound
+	}
+	entry, exists := snap.ByUID[canonical]
+	if !exists {
+		return "", errMediaNotFound
+	}
+	switch route {
+	case "item":
+		return verifyMediaEntryFile(snap, entry)
+	case "thumb":
+		if entry.ThumbPath != "" && snap.ThumbsReal != "" && regularFileWithinResolved(snap.ThumbsReal, entry.ThumbPath) {
+			return entry.ThumbPath, nil
+		}
+		if entry.Kind != model.AssetKindImage {
+			return "", errMediaNotFound
+		}
+		return verifyMediaEntryFile(snap, entry)
+	default:
+		return "", errMediaNotFound
+	}
 }
 
-// resolveThumbFile 在主线程解析缩略图：
-//   - 优先使用已生成的缩略图（必须位于数据目录 thumbs/ 内）；
-//   - 图片没有缩略图时回落原图（/item 同一条校验链）；
-//   - 其它类型没有缩略图一律 404。
-func (s *Service) resolveThumbFile(ctx context.Context, uid string) (string, error) {
-	var target string
-	err := s.dispatchMain(ctx, func() error {
-		if s.store == nil || !s.store.IsHubMode() {
-			return errMediaNotFound
-		}
-		item, ok := s.store.ItemByUID(uid)
-		if !ok {
-			return errMediaNotFound
-		}
-		if thumbPath := strings.TrimSpace(item.ThumbPath); thumbPath != "" {
-			thumbsDir := filepath.Join(s.store.HubDataDir(), libfs.MetaDirName, "thumbs")
-			if regularFileWithin(thumbsDir, thumbPath) {
-				target = thumbPath
-				return nil
-			}
-		}
-		if item.Kind != model.AssetKindImage {
-			return errMediaNotFound
-		}
-		absPath, err := itemFilePathWithinStore(s.store, item)
-		if err != nil {
-			return err
-		}
-		target = absPath
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	return target, nil
-}
-
-// itemFilePathWithinStore 校验条目原文件是普通文件且位于其挂载根（或数据目录）内。
-func itemFilePathWithinStore(st *core.LibraryStore, item model.AssetItem) (string, error) {
-	absPath := itemAbsPath(st, item)
+func verifyMediaEntryFile(snap *core.MediaSnapshot, entry core.MediaEntry) (string, error) {
+	absPath := entry.LocalFilePath
 	if absPath == "" {
 		return "", errMediaNotFound
 	}
 	info, err := os.Lstat(absPath)
 	if err != nil || !info.Mode().IsRegular() {
-		// Lstat 命中的符号链接、目录与不存在的文件都不允许通过媒体协议读取
 		return "", errMediaNotFound
 	}
-	if root, ok := st.MountRootForItem(item); ok && pathWithinRoot(root, absPath) {
+	if entry.MountRealRoot != "" && targetWithinResolvedRoot(entry.MountRealRoot, absPath) {
 		return absPath, nil
 	}
-	// 仅历史「托管副本」（storage=managed，落在数据目录内）才允许用数据目录兜底，
-	// 避免任何相对路径把库内其它文件（如 hub.sqlite）当媒体读出去。
-	if item.Storage == "managed" {
-		if hubDir := strings.TrimSpace(st.HubDataDir()); hubDir != "" && pathWithinRoot(hubDir, absPath) {
-			return absPath, nil
-		}
+	if entry.Storage == "managed" && snap.HubRealDir != "" && targetWithinResolvedRoot(snap.HubRealDir, absPath) {
+		return absPath, nil
 	}
 	return "", errMediaNotFound
+}
+
+func regularFileWithinResolved(resolvedRoot, target string) bool {
+	info, err := os.Lstat(target)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	return targetWithinResolvedRoot(resolvedRoot, target)
+}
+
+func targetWithinResolvedRoot(resolvedRoot, target string) bool {
+	if resolvedRoot == "" || strings.TrimSpace(target) == "" {
+		return false
+	}
+	realTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(resolvedRoot, filepath.Clean(realTarget))
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // regularFileWithin 判断 target 是普通文件且真实路径位于 root 内（拒绝符号链接逃逸）。

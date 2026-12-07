@@ -703,8 +703,11 @@ func TestS5ThumbRevisionAdvancesOnRenameAndRelink(t *testing.T) {
 		t.Fatalf("改名后版本号必须前进: before=%d after=%d", before, afterRename)
 	}
 
-	s5IngestInPlaceFile(t, store, "重连目标.png", s4PNGBytes())
-	if !store.RelinkMissingFile(id, filepath.Join(loc.RootPath, "重连目标.png")) {
+	relinkTarget := filepath.Join(loc.RootPath, "重连目标.png")
+	if err := os.WriteFile(relinkTarget, s4PNGBytes(), 0o644); err != nil {
+		t.Fatalf("写入重连目标文件失败: %v", err)
+	}
+	if !store.RelinkMissingFile(id, relinkTarget) {
 		t.Fatalf("重连失败: %s", banner(t, store))
 	}
 	if afterRelink := store.itemRevision(id); afterRelink <= afterRename {

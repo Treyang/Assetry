@@ -722,8 +722,8 @@ func (s *LibraryStore) persistRenamedItem(item model.AssetItem, newRelPath, newA
 	}
 	nowMs := s.nowFn().UnixMilli()
 	stmts := append([]sqlite.Statement{
-		{SQL: `UPDATE items SET rel_path = ?, name = ?, ext = ?, kind = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`,
-			Args: []any{newRelPath, title, ext, string(kind), info.Size(), info.ModTime().UnixMilli(), inode, nowMs, id}},
+		{SQL: `UPDATE items SET rel_path = ?, name = ?, ext = ?, kind = ?, body = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`,
+			Args: []any{newRelPath, title, ext, string(kind), schema.NullableString(body), info.Size(), info.ModTime().UnixMilli(), inode, nowMs, id}},
 	}, fts...)
 	if _, err := ds.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("更新重命名条目失败: %w", err)

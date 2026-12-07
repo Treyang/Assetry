@@ -402,12 +402,23 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 		moved.Space = model.ItemSpaceMount
 		moved.UpdatedAt = now
 		moved.FileHealth = model.FileHealth{}
+		dstSize := moved.SizeBytes
+		dstMtime := nowMs
+		var dstInode int64
+		if dstInfo, stErr := os.Stat(plan.dstAbs); stErr == nil {
+			dstSize = dstInfo.Size()
+			moved.SizeBytes = dstSize
+			dstMtime = dstInfo.ModTime().UnixMilli()
+		}
+		if _, ino, inoErr := libfs.StatDirIdentity(plan.dstAbs); inoErr == nil && ino != 0 {
+			dstInode = int64(ino)
+		}
 		movedItems = append(movedItems, moved)
 		stmts = append(stmts,
 			sqlite.Statement{
-				SQL: `UPDATE items SET mount_id = ?, rel_path = ?, storage = ?, space = ?, updated_at = ? WHERE id = ?`,
+				SQL: `UPDATE items SET mount_id = ?, rel_path = ?, storage = ?, space = ?, size = ?, mtime = ?, inode = ?, updated_at = ? WHERE id = ?`,
 				Args: []any{target.ID, schema.NullableString(plan.dstRel), schema.NullableString(storage),
-					string(model.ItemSpaceMount), nowMs, dbID},
+					string(model.ItemSpaceMount), dstSize, dstMtime, dstInode, nowMs, dbID},
 			},
 			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}},
 			sqlite.Statement{
@@ -466,6 +477,7 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 			}
 			if _, rbErr := s.db.Transaction(ctx, rollbackStmts); rbErr != nil {
 				deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」%s，但回滚索引失败（%v）", plan.item.Title, reason, rbErr))
+				_ = s.reloadItemsFromDB()
 				return
 			}
 			// 回滚清理目标副本前先核对内容哈希，防止误删被外部程序刚替换的目标文件；清理失败如实披露残留路径
@@ -503,10 +515,22 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 			if linkErr := os.Link(quarantinePath, plan.srcAbs); linkErr == nil {
 				_ = os.Remove(quarantinePath)
 			} else {
-				// 若原路径此时又被外部写入了更新版本，绝不覆写，把隔离文件恢复到同目录不冲突路径保留双份
-				conflictName := libfs.CollisionName(filepath.Base(plan.srcAbs), 1)
-				conflictPath := filepath.Join(filepath.Dir(plan.srcAbs), conflictName)
-				_ = os.Rename(quarantinePath, conflictPath)
+				// 若原路径此时又被外部写入了更新版本，绝不覆写，从序号 2 起以独占方式放回同目录保留双份
+				srcDir := filepath.Dir(plan.srcAbs)
+				srcBase := filepath.Base(plan.srcAbs)
+				restored := false
+				for seq := 2; seq <= 1000; seq++ {
+					conflictName := libfs.CollisionName(srcBase, seq)
+					conflictPath := filepath.Join(srcDir, conflictName)
+					if err := libfs.PlaceFileNoReplace(quarantinePath, conflictPath); err == nil {
+						_ = os.Remove(quarantinePath)
+						restored = true
+						break
+					}
+				}
+				if !restored {
+					deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」冲突回退未能放回，文件保留在 %s", plan.item.Title, quarantinePath))
+				}
 			}
 			rollbackMovedItem("在移动期间被外部程序修改，已保留新版本源文件并中止该项移动")
 			continue

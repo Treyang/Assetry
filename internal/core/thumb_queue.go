@@ -106,36 +106,46 @@ func (s *LibraryStore) NextThumbJob() (job ThumbJob, ok bool, err error) {
 	}
 	loc := *s.CurrentLocation
 
-	for scanned := 0; scanned < thumbClaimScanLimit; scanned++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		claimSQL := `SELECT id FROM items
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	claimSQL := `SELECT id FROM items
 WHERE deleted_at IS NULL AND thumb_status = ?
   AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '') OR kind = ?)
-ORDER BY created_at ASC, id ASC LIMIT 1`
-		if s.hubMode {
-			claimSQL = `SELECT id FROM items
+ORDER BY created_at ASC, id ASC LIMIT ?`
+	if s.hubMode {
+		claimSQL = `SELECT id FROM items
 WHERE deleted_at IS NULL AND thumb_status = ?
   AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '' AND mount_id IN (SELECT id FROM mounts WHERE state = 'online')) OR kind = ?)
-ORDER BY created_at ASC, id ASC LIMIT 1`
+ORDER BY created_at ASC, id ASC LIMIT ?`
+	}
+	rows, err := s.db.Query(ctx, claimSQL,
+		string(model.OCRStatusPending), string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink), thumbClaimScanLimit)
+	cancel()
+	if err != nil {
+		return ThumbJob{}, false, fmt.Errorf("查询待生成缩略图的条目失败: %w", err)
+	}
+	if len(rows.Values) == 0 {
+		return ThumbJob{}, false, nil
+	}
+
+	s.ensureItemIndexes()
+	var firstSkipErr error
+	for _, row := range rows.Values {
+		if len(row) == 0 {
+			continue
 		}
-		rows, err := s.db.Query(ctx, claimSQL,
-			string(model.OCRStatusPending), string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink))
-		cancel()
-		if err != nil {
-			return ThumbJob{}, false, fmt.Errorf("查询待生成缩略图的条目失败: %w", err)
-		}
-		if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
-			return ThumbJob{}, false, nil
-		}
-		dbID, castOK := rows.Values[0][0].(int64)
+		dbID, castOK := row[0].(int64)
 		if !castOK || dbID <= 0 {
-			return ThumbJob{}, false, fmt.Errorf("待生成缩略图条目的主键无效: %v", rows.Values[0])
+			continue
 		}
 		id := dbItemID(dbID)
 
-		idx := slices.IndexFunc(s.baseItems, func(a model.AssetItem) bool { return a.ID == id })
-		if idx < 0 {
-			return ThumbJob{}, false, fmt.Errorf("待生成缩略图条目 %s 不在当前内存列表中（数据库与内存不一致）", id)
+		idx, ok := s.itemIndexByID[id]
+		if !ok || idx < 0 || idx >= len(s.baseItems) || s.baseItems[idx].ID != id {
+			// 单条内存缺失不饿死整条缩略图队列：记录错误继续扫描后续候选
+			if firstSkipErr == nil {
+				firstSkipErr = fmt.Errorf("待生成缩略图条目 %s 不在当前内存列表中（数据库与内存不一致）", id)
+			}
+			continue
 		}
 		claimed := s.baseItems[idx]
 
@@ -151,14 +161,19 @@ ORDER BY created_at ASC, id ASC LIMIT 1`
 			return s.claimThumbJob(claimed, loc, ThumbJob{PosterURL: posterURL, PosterReferer: strings.TrimSpace(claimed.SourceURL)})
 		}
 
-		// 文件条目：先算路径再改状态，缺路径时报错不能留下 processing 残局
+		// 文件条目：缺路径时跳过避免单条脏行卡死整条队列
 		absolutePath := s.thumbItemAbsolutePath(claimed)
 		if absolutePath == "" {
-			return ThumbJob{}, false, fmt.Errorf("条目 %s 缺少可生成缩略图的文件路径", id)
+			if firstSkipErr == nil {
+				firstSkipErr = fmt.Errorf("条目 %s 缺少可生成缩略图的文件路径", id)
+			}
+			continue
 		}
 		return s.claimThumbJob(claimed, loc, ThumbJob{AbsolutePath: absolutePath})
 	}
-	// 本次扫描上限内全是待校正的无效链接候选：先到此为止，下次领取继续清理
+	if firstSkipErr != nil {
+		return ThumbJob{}, false, firstSkipErr
+	}
 	return ThumbJob{}, false, nil
 }
 
@@ -561,11 +576,12 @@ func (s *LibraryStore) setItemThumbStatus(id string, status model.OCRStatusKind)
 		return fmt.Errorf("写入缩略图状态失败: %w", err)
 	}
 
-	idx := slices.IndexFunc(s.baseItems, func(a model.AssetItem) bool { return a.ID == id })
-	if idx >= 0 {
+	s.ensureItemIndexes()
+	if idx, ok := s.itemIndexByID[id]; ok && idx >= 0 && idx < len(s.baseItems) {
 		s.baseItems[idx].ThumbStatus = status
 		s.baseItems[idx].ThumbPath = thumbDisplayPath(s.CurrentLocation, s.baseItems[idx], status)
 	}
+	s.invalidateSearchCache()
 	return nil
 }
 

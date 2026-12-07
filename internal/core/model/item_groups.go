@@ -21,7 +21,12 @@ type ItemGroup struct {
 
 // GroupKeyForItem 返回条目的分组键；非 X 帖子（不分组）返回空串。
 // 优先看 SourceURL（覆盖右键收集与旧库 URL），兜底看 x_bookmark 的 external_id 推文 ID。
+// 跨空间隔离红线：Hub 挂载盘内的正式资产（Space == ItemSpaceMount 且归属具体挂载）绝不与收藏夹原帖按 URL 合并同组，
+// 防止删收藏帖或跑 AI 队列误伤已转存的用户挂载资产。
 func GroupKeyForItem(item AssetItem) string {
+	if item.Space == ItemSpaceMount && (item.MountID > 0 || item.MountUID != "") {
+		return ""
+	}
 	if match := xStatusURLPattern.FindStringSubmatch(strings.TrimSpace(item.SourceURL)); len(match) == 2 {
 		return "x:" + match[1]
 	}

@@ -495,6 +495,7 @@ func (s *LibraryStore) reloadAfterReconcile() {
 		return
 	}
 	s.baseItems = items
+	s.invalidateSearchCache()
 }
 
 // reconcileInsertItem 把对账新发现的文件登记为 in_place 条目（不算哈希，文本类仍取正文进搜索）。
@@ -618,7 +619,7 @@ func (d *dbStore) reconcileSetInodeBaseline(ctx context.Context, id int64, disk 
 	return nil
 }
 
-// reconcileRenameItem 识别出改名后更新 rel_path/name 与 FTS 文件名，标签、备注、OCR 全部保留。
+// reconcileRenameItem 识别出改名后更新 rel_path/name 与 FTS（完整保留已有正文、AI 概要、标签、备注与 OCR）。
 func (d *dbStore) reconcileRenameItem(ctx context.Context, row reconcileRow, disk diskFileStat, nowMs int64) error {
 	base := filepath.Base(filepath.FromSlash(disk.relPath))
 	title := strings.TrimSuffix(base, filepath.Ext(base))
@@ -629,23 +630,41 @@ func (d *dbStore) reconcileRenameItem(ctx context.Context, row reconcileRow, dis
 	if err != nil {
 		return err
 	}
-	fts, err := d.reconcileFTSStatements(ctx, row, title, "", ocr)
+	body, err := d.queryItemBody(ctx, row.id)
 	if err != nil {
 		return err
 	}
-	stmts := append([]sqlite.Statement{
-		{SQL: `UPDATE items SET rel_path = ?, name = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`,
-			Args: []any{disk.relPath, title, disk.size, disk.mtime, int64(disk.inode), nowMs, row.id}},
-	}, fts...)
+	bodyChanged := false
+	if rowContentChanged(row, disk) && model.IsSearchableTextKind(row.kind) {
+		if freshBody, rErr := ingest.ReadBodyForKind(row.kind, disk.absPath); rErr == nil {
+			body = freshBody
+			bodyChanged = true
+		}
+	}
+	fts, err := d.reconcileFTSStatements(ctx, row, title, body, ocr)
+	if err != nil {
+		return err
+	}
+	updateStmt := sqlite.Statement{
+		SQL:  `UPDATE items SET rel_path = ?, name = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`,
+		Args: []any{disk.relPath, title, disk.size, disk.mtime, int64(disk.inode), nowMs, row.id},
+	}
+	if bodyChanged {
+		updateStmt = sqlite.Statement{
+			SQL:  `UPDATE items SET rel_path = ?, name = ?, body = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`,
+			Args: []any{disk.relPath, title, schema.NullableString(body), disk.size, disk.mtime, int64(disk.inode), nowMs, row.id},
+		}
+	}
+	stmts := append([]sqlite.Statement{updateStmt}, fts...)
 	if _, err := d.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("更新改名条目的相对路径失败: %w", err)
 	}
 	return nil
 }
 
-// reconcileFTSStatements 重建条目的 FTS 行（文件名/备注/标签/URL + OCR 正文 + 可选新正文）。
+// reconcileFTSStatements 重建条目的 FTS 行（文件名/备注/标签/URL/AI 概要与产出 + OCR 正文 + 可选新正文）。
 func (d *dbStore) reconcileFTSStatements(ctx context.Context, row reconcileRow, title, body string, ocr model.OCRStatus) ([]sqlite.Statement, error) {
-	note, url, err := d.reconcileItemNoteAndURL(ctx, row.id)
+	note, url, extMeta, err := d.reconcileItemNoteURLAndMeta(ctx, row.id)
 	if err != nil {
 		return nil, err
 	}
@@ -662,20 +681,27 @@ func (d *dbStore) reconcileFTSStatements(ctx context.Context, row reconcileRow, 
 		Tags:      tags,
 		OCR:       ocr,
 	}
+	if extMeta != "" {
+		model.AttachExternalMetaFacts(&item, extMeta)
+	}
 	return []sqlite.Statement{
 		{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{row.id}},
 		{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{row.id, schema.BuildItemFTSBody(item, body)}},
 	}, nil
 }
 
-// reconcileItemNoteAndURL 读取条目备注与来源 URL（重建 FTS 时需要原样带上）。
-func (d *dbStore) reconcileItemNoteAndURL(ctx context.Context, id int64) (note, url string, err error) {
-	rows, err := d.db.Query(ctx, `SELECT IFNULL(note, ''), IFNULL(url, '') FROM items WHERE id = ?`, id)
+// reconcileItemNoteURLAndMeta 读取条目备注、来源 URL 与 external_meta（重建 FTS 时原样带上 AI 概要与规则产出）。
+func (d *dbStore) reconcileItemNoteURLAndMeta(ctx context.Context, id int64) (note, url, extMeta string, err error) {
+	rows, err := d.db.Query(ctx, `SELECT IFNULL(note, ''), IFNULL(url, ''), IFNULL(external_meta, '') FROM items WHERE id = ?`, id)
 	if err != nil {
-		return "", "", fmt.Errorf("读取条目备注失败: %w", err)
+		// 兼容无 external_meta 列的旧 V1 只读库
+		rows, err = d.db.Query(ctx, `SELECT IFNULL(note, ''), IFNULL(url, '') FROM items WHERE id = ?`, id)
+		if err != nil {
+			return "", "", "", fmt.Errorf("读取条目备注失败: %w", err)
+		}
 	}
 	if len(rows.Values) == 0 || len(rows.Values) < 1 {
-		return "", "", nil
+		return "", "", "", nil
 	}
 	row := rows.Values[0]
 	if len(row) > 0 {
@@ -684,7 +710,10 @@ func (d *dbStore) reconcileItemNoteAndURL(ctx context.Context, id int64) (note, 
 	if len(row) > 1 {
 		url, _ = row[1].(string)
 	}
-	return note, url, nil
+	if len(row) > 2 {
+		extMeta, _ = row[2].(string)
+	}
+	return note, url, extMeta, nil
 }
 
 // reconcileItemTags 读取条目标签（重建 FTS 时需要把标签一起带上）。

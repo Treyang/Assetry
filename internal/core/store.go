@@ -140,6 +140,13 @@ type LibraryStore struct {
 	searchCache    map[string][]model.AssetItem
 	searchRevision int64
 
+	// O(1) 内存读索引与无锁媒体定位快照（主线程维护，媒体协议协程无锁读取）
+	itemIndexByID  map[string]int
+	itemIndexByUID map[string]int
+	indexBuiltRev  int64
+	indexBuiltLen  int
+	mediaSnapshot  atomic.Pointer[MediaSnapshot]
+
 	// S4 OCR 调度：client 可注入替身，timeout 默认 30s
 	ocrClient  ocrhelper.OCRClient
 	ocrTimeout time.Duration
@@ -217,9 +224,12 @@ func (s *LibraryStore) itemRevision(id string) int64 {
 }
 
 // invalidateSearchCache 使搜索缓存失效：任何条目/标签/备注/OCR/删除/撤回写路径都必须调用。
+// 同步失效 O(1) 内存索引修订号并原子发布最新无锁媒体定位快照。
 func (s *LibraryStore) invalidateSearchCache() {
 	s.searchRevision++
 	s.searchCache = nil
+	s.indexBuiltRev = -1
+	s.publishMediaSnapshot()
 }
 
 // SetTrashService 替换废纸篓实现（单测注入临时目录实现，保证不碰真实系统废纸篓）；nil 恢复系统实现。
@@ -487,15 +497,14 @@ func (s *LibraryStore) ItemCount() int {
 	return len(s.baseItems)
 }
 
-// ItemByID 按 ID 查找条目；未找到时返回 false。
+// ItemByID 按 ID O(1) 查找条目；未找到时返回 false。
 func (s *LibraryStore) ItemByID(id string) (model.AssetItem, bool) {
-	if id == "" {
+	if id == "" || len(s.baseItems) == 0 {
 		return model.AssetItem{}, false
 	}
-	for _, item := range s.baseItems {
-		if item.ID == id {
-			return cloneItem(item), true
-		}
+	s.ensureItemIndexes()
+	if idx, ok := s.itemIndexByID[id]; ok && idx >= 0 && idx < len(s.baseItems) && s.baseItems[idx].ID == id {
+		return cloneItem(s.baseItems[idx]), true
 	}
 	return model.AssetItem{}, false
 }
@@ -505,24 +514,32 @@ func (s *LibraryStore) LibraryUID() string {
 	return s.libraryUID
 }
 
-// ItemByUID 按稳定 ULID 查找条目（大小写不敏感）；未找到或标识非法时返回 false。
+// ItemByUID 按稳定 ULID O(1) 查找条目（大小写不敏感）；未找到或标识非法时返回 false。
 func (s *LibraryStore) ItemByUID(uid string) (model.AssetItem, bool) {
 	canonical, ok := identity.ParseULID(uid)
-	if !ok {
+	if !ok || len(s.baseItems) == 0 {
 		return model.AssetItem{}, false
 	}
-	for _, item := range s.baseItems {
-		if item.UID == canonical {
-			return cloneItem(item), true
-		}
+	s.ensureItemIndexes()
+	if idx, ok := s.itemIndexByUID[canonical]; ok && idx >= 0 && idx < len(s.baseItems) && s.baseItems[idx].UID == canonical {
+		return cloneItem(s.baseItems[idx]), true
 	}
 	return model.AssetItem{}, false
 }
 
-// FilterItems 按显式查询参数返回过滤结果（有关键词时走 SQLite FTS5）。
+// FilterItems 按显式查询参数返回过滤结果（有关键词时走 SQLite FTS5，零全量前置深拷贝）。
 func (s *LibraryStore) FilterItems(q model.ItemQuery) []model.AssetItem {
+	return s.filterItemsInternal(q, true)
+}
+
+// FilterItemsView 按显式查询参数返回只读浅视图（零 cloneItem 分配，仅限主线程只读投影如 facade.Search 使用）。
+func (s *LibraryStore) FilterItemsView(q model.ItemQuery) []model.AssetItem {
+	return s.filterItemsInternal(q, false)
+}
+
+func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) []model.AssetItem {
 	keywords := strings.Fields(strings.TrimSpace(q.Text))
-	source := s.Items()
+	source := s.baseItems
 	if len(keywords) > 0 {
 		source = s.searchHits(keywords)
 	}
@@ -588,7 +605,11 @@ func (s *LibraryStore) FilterItems(q model.ItemQuery) []model.AssetItem {
 			}
 		}
 		if s.matchesSidebarFilter(item, q.Filter) {
-			out = append(out, cloneItem(item))
+			if cloneResult {
+				out = append(out, cloneItem(item))
+			} else {
+				out = append(out, item)
+			}
 		}
 	}
 	return out
@@ -613,7 +634,8 @@ func (s *LibraryStore) searchCacheKey(query string) string {
 	return fmt.Sprintf("%d\x00%s", s.searchRevision, query)
 }
 
-// runSearch 执行一次真实检索：有数据库时走 FTS5，否则或 FTS 异常时退回内存 MatchesQuery。
+// runSearch 执行一次真实检索：优先通过 FTS5 仅查命中主键再 O(1) 映射内存条目（零磁盘 I/O 与重复查询），
+// 仅在内存缺失命中行（如测试直写库）时回退全行加载；FTS 异常时退回内存 MatchesQuery。
 func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []model.AssetItem {
 	if s.db == nil || s.CurrentLocation == nil {
 		return s.memorySearch(keywords)
@@ -621,12 +643,33 @@ func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []model.Ass
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	ds := s.newDBStore()
+	hitIDs, err := ds.ftsSearchItemIDs(ctx, keywords)
+	if err != nil {
+		s.reportSearchError(err, cacheKey)
+		return s.memorySearch(keywords)
+	}
+	if len(hitIDs) == 0 {
+		return nil
+	}
+	s.ensureItemIndexes()
+	out := make([]model.AssetItem, 0, len(hitIDs))
+	allFoundInMem := true
+	for _, id := range hitIDs {
+		if idx, ok := s.itemIndexByID[id]; ok && idx >= 0 && idx < len(s.baseItems) && s.baseItems[idx].ID == id {
+			out = append(out, s.baseItems[idx])
+		} else {
+			allFoundInMem = false
+			break
+		}
+	}
+	if allFoundInMem {
+		return out
+	}
 	items, err := ds.ftsSearchItems(ctx, keywords, *s.CurrentLocation)
 	if err != nil {
 		s.reportSearchError(err, cacheKey)
 		return s.memorySearch(keywords)
 	}
-	// 命中行同样需要外部标识：界面按组卡展示搜索结果，缺了就会把同一帖拆回多张卡
 	if factsErr := ds.attachExternalFacts(ctx, items); factsErr != nil {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("读取外部条目标识失败：%v（本次搜索结果可能按单条展示）", factsErr))
 	}
@@ -640,9 +683,9 @@ func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []model.Ass
 func (s *LibraryStore) memorySearch(keywords []string) []model.AssetItem {
 	query := strings.Join(keywords, " ")
 	out := make([]model.AssetItem, 0, len(s.baseItems))
-	for _, item := range s.Items() {
+	for _, item := range s.baseItems {
 		if MatchesQuery(item, query) {
-			out = append(out, item)
+			out = append(out, cloneItem(item))
 		}
 	}
 	return out
@@ -1733,10 +1776,24 @@ func (s *LibraryStore) SetItemOCR(id string, ocr model.OCRStatus) error {
 	return fmt.Errorf("找不到条目: %s", id)
 }
 
-// RelinkMissingFile 为原文件缺失条目重新关联本地文件。
+// RelinkMissingFile 为原文件缺失条目重新关联本地文件，并同步持久化新路径、stat 基线与 missing=0。
 func (s *LibraryStore) RelinkMissingFile(id, newPath string) bool {
+	if s.IsLibraryReadOnly {
+		s.notifyMain(model.NoticeError, "当前库处于只读保护模式，无法重连文件")
+		return false
+	}
 	if s.IsLibraryDisconnected || s.db == nil {
 		s.notifyMain(model.NoticeError, "当前库路径已失联，无法重连文件；插回磁盘并点击「重新检测」后再试")
+		return false
+	}
+	existing, found := s.ItemByID(id)
+	if !found {
+		s.notifyMain(model.NoticeError, "找不到要重连的条目")
+		return false
+	}
+	dbID := itemDBID(existing)
+	if dbID <= 0 {
+		s.notifyMain(model.NoticeError, "条目尚未落库，无法重连文件")
 		return false
 	}
 	info, err := os.Stat(newPath)
@@ -1745,11 +1802,39 @@ func (s *LibraryStore) RelinkMissingFile(id, newPath string) bool {
 		return false
 	}
 	aspect, width, height := ingest.ReadImageDimensions(newPath)
+	relPath := existing.RelativePath
+	if root, ok := s.MountRootForItem(existing); ok {
+		if rel := libfs.RelPathFromRoot(libfs.NewLibraryLocation(root), newPath); rel != "" {
+			relPath = rel
+		}
+	} else if s.CurrentLocation != nil {
+		if rel := libfs.RelPathFromRoot(*s.CurrentLocation, newPath); rel != "" {
+			relPath = rel
+		}
+	}
+	var inode int64
+	if _, ino, inoErr := libfs.StatDirIdentity(newPath); inoErr == nil && ino != 0 {
+		inode = int64(ino)
+	}
+	now := s.nowFn()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, dbErr := s.db.Execute(ctx,
+		`UPDATE items SET rel_path = ?, size = ?, mtime = ?, inode = ?, missing = 0, pixel_w = ?, pixel_h = ?, updated_at = ? WHERE id = ?`,
+		schema.NullableString(relPath), info.Size(), info.ModTime().UnixMilli(), inode, width, height, now.UnixMilli(), dbID,
+	); dbErr != nil {
+		s.notifyMain(model.NoticeError, fmt.Sprintf("持久化重连文件失败：%v", dbErr))
+		return false
+	}
 
-	s.mutateItem(id, func(item *model.AssetItem) {
+	s.ensureItemIndexes()
+	if idx, ok := s.itemIndexByID[id]; ok && idx >= 0 && idx < len(s.baseItems) {
+		item := &s.baseItems[idx]
+		item.RelativePath = relPath
 		item.LocalFilePath = newPath
 		item.FileHealth = model.FileHealth{}
 		item.SizeBytes = info.Size()
+		item.UpdatedAt = now
 		if aspect > 0 {
 			item.AspectRatio = aspect
 		}
@@ -1757,9 +1842,9 @@ func (s *LibraryStore) RelinkMissingFile(id, newPath string) bool {
 			item.PixelWidth = width
 			item.PixelHeight = height
 		}
-	})
-	// 重连换了条目指向的文件：在飞的缩略图结果必须作废
+	}
 	s.bumpItemRevision(id)
+	s.invalidateSearchCache()
 	s.notifyMain(model.NoticeInfo, "已重新关联原文件："+filepath.Base(newPath))
 	return true
 }
