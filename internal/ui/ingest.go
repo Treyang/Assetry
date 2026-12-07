@@ -505,10 +505,12 @@ func (a *AppController) finishIngestBatchOnMain(
 			a.view.ApplyNotice(model.Notice{Channel: model.NoticeChannelNotch, Kind: kind, Text: msg})
 			if abandoned > 0 || cleanupErr != "" {
 				a.view.ApplyNotice(model.Notice{Channel: model.NoticeChannelMain, Kind: kind, Text: msg})
+				a.notifyVueNotice(msg)
 			}
 		}
 	} else if msg != "" {
 		a.view.ApplyNotice(model.Notice{Channel: model.NoticeChannelMain, Kind: kind, Text: msg})
+		a.notifyVueNotice(msg)
 	}
 	a.syncNotchWindowBounds()
 	a.notifyVueStateChanged("ingest")
@@ -553,6 +555,9 @@ func (a *AppController) reportIngestNotice(kind model.NoticeKind, msg string, fr
 	}
 	if a.view != nil {
 		a.view.ApplyNotice(model.Notice{Channel: ch, Kind: kind, Text: msg})
+	}
+	if ch == model.NoticeChannelMain {
+		a.notifyVueNotice(msg)
 	}
 	a.syncNotchWindowBounds()
 	a.invalidateAll()

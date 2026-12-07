@@ -40,6 +40,7 @@ type Options struct {
 	RevokePairings       func() error
 	GetPreferences       func() PreferencesDTO
 	SavePreferences      func(PreferencesDTO) (PreferencesDTO, error)
+	GetBannerToast       func() string
 }
 
 // Service 是暴露给 Vue 3 主窗的 Go 能力门面；全部 LibraryStore 读写经 dispatchMain 主线程串行。
@@ -61,6 +62,7 @@ type Service struct {
 	revokePairings   func() error
 	getPreferences   func() PreferencesDTO
 	savePreferences  func(PreferencesDTO) (PreferencesDTO, error)
+	getBannerToast   func() string
 
 	bootstrapCacheValid  bool
 	bootstrapCacheRev    int64
@@ -101,6 +103,7 @@ func NewService(opts Options) *Service {
 		triggerOCR: opts.TriggerOCR, triggerAISummary: opts.TriggerAISummary,
 		getBridgeStatus: opts.GetBridgeStatus, resolvePairing: opts.ResolvePairing,
 		revokePairings: opts.RevokePairings, getPreferences: opts.GetPreferences, savePreferences: opts.SavePreferences,
+		getBannerToast: opts.GetBannerToast,
 	}
 	if s.runOnMain == nil {
 		s.runOnMain = mygo.RunOnMain
@@ -253,9 +256,15 @@ func (s *Service) notifyChanged(reason string) {
 func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (BootstrapResponse, error) {
 		rev, canUndo, ro, hubDir := st.ReadRevision(), st.HasUndoableDelete(), st.IsLibraryReadOnly, st.HubDataDir()
+		banner := ""
+		if s.getBannerToast != nil {
+			banner = strings.TrimSpace(s.getBannerToast())
+		}
 		if s.bootstrapCacheValid && s.bootstrapCacheRev == rev && s.bootstrapCacheUndo == canUndo &&
 			s.bootstrapCacheRO == ro && s.bootstrapCacheHubDir == hubDir {
-			return s.bootstrapCacheResp, nil
+			resp := s.bootstrapCacheResp
+			resp.BannerToast = banner
+			return resp, nil
 		}
 		items := st.ReadItemsView()
 		groups := model.GroupItems(items)
@@ -285,6 +294,7 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 		}
 		s.bootstrapCacheValid, s.bootstrapCacheRev, s.bootstrapCacheUndo = true, rev, canUndo
 		s.bootstrapCacheRO, s.bootstrapCacheHubDir, s.bootstrapCacheResp = ro, hubDir, out
+		out.BannerToast = banner
 		return out, nil
 	})
 }
@@ -620,18 +630,22 @@ func (s *Service) CreateNote(ctx context.Context, req CreateNoteRequest) (ItemDe
 				return ItemDetailDTO{}, err
 			}
 			if drafted := strings.TrimSpace(req.Body); drafted != "" {
-				if snap, rErr := st.ReadEditableTextItem(item.ID); rErr == nil {
-					next := snap.Content
-					if strings.TrimSpace(next) != "" {
-						if !strings.HasSuffix(next, "\n") {
-							next += "\n"
-						}
+				snap, rErr := st.ReadEditableTextItem(item.ID)
+				if rErr != nil {
+					return ItemDetailDTO{}, fmt.Errorf("读取今日日记失败: %w", rErr)
+				}
+				next := snap.Content
+				if strings.TrimSpace(next) != "" {
+					if !strings.HasSuffix(next, "\n") {
 						next += "\n"
 					}
-					if t := strings.TrimSpace(req.Title); t != "" {
-						next += "## " + t + "\n\n"
-					}
-					_, _, _ = st.SaveEditableTextItem(item.ID, next+drafted+"\n", snap)
+					next += "\n"
+				}
+				if t := strings.TrimSpace(req.Title); t != "" {
+					next += "## " + t + "\n\n"
+				}
+				if _, _, sErr := st.SaveEditableTextItem(item.ID, next+drafted+"\n", snap); sErr != nil {
+					return ItemDetailDTO{}, fmt.Errorf("写入今日日记失败: %w", sErr)
 				}
 			}
 		case mountUID != "":

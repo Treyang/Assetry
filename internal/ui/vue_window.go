@@ -21,6 +21,7 @@ var (
 	vueStateChangedEvent = mygo.NewEvent[map[string]string]("assetry:changed")
 	vueOpenSettingsEvent = mygo.NewEvent[map[string]string]("assetry:open-settings")
 	vueSelectItemEvent   = mygo.NewEvent[map[string]string]("assetry:select-item")
+	vueNoticeEvent       = mygo.NewEvent[map[string]string]("assetry:notice")
 	vueShellRegisterOnce sync.Once
 )
 
@@ -76,12 +77,18 @@ func (a *AppController) buildFacadeService() *facade.Service {
 		SavePreferences: func(dto facade.PreferencesDTO) (facade.PreferencesDTO, error) {
 			return a.applyFacadePreferencesDTO(dto), nil
 		},
+		GetBannerToast: func() string {
+			if a.view == nil {
+				return ""
+			}
+			return a.view.MainBannerToast
+		},
 	})
 	return a.facadeSvc
 }
 
 func (a *AppController) bridgeStatusDTO() facade.BridgeStatusDTO {
-	var dto facade.BridgeStatusDTO
+	dto := facade.BridgeStatusDTO{ErrorText: a.bridge.startErr}
 	if srv := a.bridge.server; srv != nil {
 		dto.Running, dto.Port, dto.PairedCount = true, srv.Port(), srv.PairingCount()
 	}
@@ -190,6 +197,12 @@ func (a *AppController) openVueItem(itemID string) {
 func (a *AppController) notifyVueStateChanged(reason string) {
 	if a.vueWin != nil && !a.quitting {
 		_ = vueStateChangedEvent.Emit(a.vueWin, map[string]string{"reason": reason})
+	}
+}
+
+func (a *AppController) notifyVueNotice(msg string) {
+	if a.vueWin != nil && !a.quitting && strings.TrimSpace(msg) != "" {
+		_ = vueNoticeEvent.Emit(a.vueWin, map[string]string{"message": msg})
 	}
 }
 

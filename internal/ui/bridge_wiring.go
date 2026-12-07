@@ -44,6 +44,7 @@ type bridgeState struct {
 	pairingPath     string
 	port            int
 	runtimePortPath string
+	startErr        string
 }
 
 type bridgePairingPrompt struct {
@@ -52,7 +53,11 @@ type bridgePairingPrompt struct {
 }
 
 func (a *AppController) setBridgeBanner(msg string) {
+	if a.bridge.server == nil {
+		a.bridge.startErr = msg
+	}
 	a.view.MainBannerToast = msg
+	a.notifyVueNotice(msg)
 	a.invalidateAll()
 }
 
@@ -104,6 +109,7 @@ func (a *AppController) startBridgeServer() {
 		return
 	}
 	log.Printf("assetry/bridge: 本地桥接已监听 127.0.0.1:%d", server.Port())
+	a.bridge.startErr = ""
 	a.bridge.server = server
 }
 
@@ -122,6 +128,7 @@ func (a *AppController) disconnectBrowserExtensions() {
 	if server == nil {
 		if a.store != nil {
 			a.view.MainBannerToast = "浏览器扩展桥接未运行，没有可断开的连接"
+			a.notifyVueNotice(a.view.MainBannerToast)
 		}
 		a.invalidateAll()
 		return
@@ -285,6 +292,7 @@ func (a *AppController) requestBridgePairing(req bridge.PairingRequest, timeout 
 				a.bridge.pairing = nil
 				if a.store != nil {
 					a.view.MainBannerToast = "浏览器扩展配对请求已超时（60 秒内未确认）"
+					a.notifyVueNotice(a.view.MainBannerToast)
 				}
 				a.notifyVueStateChanged("bridge:pairing_timeout")
 				a.invalidateAll()
@@ -310,6 +318,7 @@ func (a *AppController) resolveBridgePairing(approved bool) {
 		} else {
 			a.view.MainBannerToast = "已拒绝浏览器扩展的配对请求"
 		}
+		a.notifyVueNotice(a.view.MainBannerToast)
 	}
 	a.notifyVueStateChanged("bridge:pairing_resolved")
 	a.invalidateAll()
@@ -699,6 +708,7 @@ func (a *AppController) reportBridgeCleanupError(discardErr error) {
 		if a.view != nil {
 			a.view.ApplyNotice(model.Notice{Channel: model.NoticeChannelMain, Kind: model.NoticeError, Text: msg})
 		}
+		a.notifyVueNotice(msg)
 		a.invalidateAll()
 	})
 }

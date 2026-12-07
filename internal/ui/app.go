@@ -204,6 +204,7 @@ func (a *AppController) launchHubOnStart(customDataDir string) bool {
 			a.view.MainBannerToast = "打开数据目录失败：" + err.Error()
 		}
 		a.showVueMainWindow()
+		a.notifyVueNotice(a.view.MainBannerToast)
 		a.syncNotchWindowBounds()
 		a.invalidateAll()
 		return true
@@ -218,6 +219,9 @@ func (a *AppController) Notice(n model.Notice) {
 		return
 	}
 	a.view.ApplyNotice(n)
+	if n.Channel == model.NoticeChannelMain && n.Text != "" {
+		a.notifyVueNotice(n.Text)
+	}
 	a.notifyVueStateChanged("notice")
 	a.invalidateNotch()
 }

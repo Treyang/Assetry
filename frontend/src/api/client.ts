@@ -118,4 +118,22 @@ export const assetryClient = {
       handler(reason)
     })
   },
+  onOpenSettings(handler: (section: string) => void) {
+    return onEvent('assetry:open-settings', (raw) => {
+      const sec = typeof raw === 'string' ? raw : String((raw as { section?: unknown } | null)?.section ?? 'general')
+      handler(sec || 'general')
+    })
+  },
+  onSelectItem(handler: (itemId: string) => void) {
+    return onEvent('assetry:select-item', (raw) => {
+      const id = typeof raw === 'string' ? raw : String((raw as { itemId?: unknown } | null)?.itemId ?? '')
+      if (id.trim()) handler(id.trim())
+    })
+  },
+  onNotice(handler: (message: string) => void) {
+    return onEvent('assetry:notice', (raw) => {
+      const msg = typeof raw === 'string' ? raw : String((raw as { message?: unknown } | null)?.message ?? '')
+      if (msg.trim()) handler(msg.trim())
+    })
+  },
 }

@@ -119,8 +119,8 @@ export function itemIsReadOnly(
   mounts: MountDTO[],
   libraryReadOnly: boolean,
 ): boolean {
-  if (!item) return true
-  if (libraryReadOnly || item.space === 'collection') return true
+  if (!item || libraryReadOnly) return true
+  if (item.space === 'collection') return false
   return !isMountWritable(mounts.find((m) => m.uid === item.mountUid))
 }
 

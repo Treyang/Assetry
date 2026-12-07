@@ -17,7 +17,7 @@ export interface TagCountDTO { tag: string; count: number }
 export interface ExtCountDTO { ext: string; label: string; count: number }
 export interface BootstrapDTO {
   hubDataDir: string; isReadOnly: boolean; counts: CountsDTO
-  mounts: MountDTO[]; tags: TagCountDTO[]; canUndoDelete: boolean
+  mounts: MountDTO[]; tags: TagCountDTO[]; canUndoDelete: boolean; bannerToast?: string
 }
 export interface SearchReq {
   query: string; scope: ScopeType; mountUid?: string; relPath?: string

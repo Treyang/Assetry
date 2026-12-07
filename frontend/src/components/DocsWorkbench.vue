@@ -29,7 +29,8 @@ const { dialogRef: dirtyDialogRef, outsideDown: dirtyOutsideDown, outsideUp: dir
 const canWrite = computed(() => !props.libraryReadOnly && (!props.activeMount || isMountWritable(props.activeMount)))
 const canEdit = computed(() => canWrite.value && props.activeDetail?.canEditText === true)
 const isDirty = computed(() => textMeta.value !== null && draft.value !== textMeta.value.content)
-const isTextCandidate = computed(() => Boolean(props.activeDetail?.relativePath && ['text', 'code', 'web'].includes(props.activeDetail.kind)))
+const TEXT_EXT_RE = /\.(md|markdown|txt|log|json|ya?ml|toml|xml|csv|css|scss|less|ini|cfg|conf|env|vue|svelte|graphql|proto)$/i
+const isTextCandidate = computed(() => Boolean(props.activeDetail?.relativePath && (['text', 'code', 'web', 'note'].includes(props.activeDetail.kind) || TEXT_EXT_RE.test(props.activeDetail.ext || props.activeDetail.relativePath))))
 
 function clearDocument() { ++loadSeq; dirtyDiscard = false; textMeta.value = null; draft.value = ''; readError.value = ''; conflict.value = '' }
 async function loadDocument(id: string) {
@@ -44,8 +45,9 @@ async function saveDocument(): Promise<boolean> {
   if (!textMeta.value || !canEdit.value || saving.value || !isDirty.value) return true
   saving.value = true; conflict.value = ''
   try {
-    textMeta.value = await assetryClient.saveTextFile({ itemId: textMeta.value.itemId, content: draft.value, expected: { size: textMeta.value.size, mtimeNs: textMeta.value.mtimeNs, sha256: textMeta.value.sha256 } })
-    draft.value = textMeta.value.content
+    const savedContent = draft.value
+    textMeta.value = await assetryClient.saveTextFile({ itemId: textMeta.value.itemId, content: savedContent, expected: { size: textMeta.value.size, mtimeNs: textMeta.value.mtimeNs, sha256: textMeta.value.sha256 } })
+    if (draft.value === savedContent) draft.value = textMeta.value.content
     emit('toast', '文档已保存'); emit('saved'); return true
   } catch (error) {
     const message = error instanceof Error ? error.message : '保存失败'

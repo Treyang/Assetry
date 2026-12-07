@@ -74,6 +74,7 @@ type BootstrapResponse struct {
 	Mounts        []MountDTO    `json:"mounts"`
 	Tags          []TagCountDTO `json:"tags"`
 	CanUndoDelete bool          `json:"canUndoDelete"`
+	BannerToast   string        `json:"bannerToast,omitempty"`
 }
 
 type SearchRequest struct {

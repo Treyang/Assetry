@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { assetryClient, EMPTY_PREFERENCES } from '../api/client'
 import type {
   AIEnabledModel, AISettings, AIRuleTrialResult,
@@ -8,7 +8,7 @@ import type {
 import { AVATAR_TONES, THEME_PRESETS, normalizePreset } from '../utils/theme'
 import { useNativeDialog } from '../utils/dialog'
 import IconSvg from './IconSvg.vue'
-const props = defineProps<{ open: boolean; mounts: MountDTO[]; hubDataDir: string; libraryReadOnly: boolean; groups: ItemGroupDTO[] }>()
+const props = defineProps<{ open: boolean; initialSection?: string; mounts: MountDTO[]; hubDataDir: string; libraryReadOnly: boolean; groups: ItemGroupDTO[] }>()
 const emit = defineEmits<{ close: []; toast: [message: string]; changed: []; 'preferences-saved': [preferences: PreferencesDTO] }>()
 const { dialogRef, outsideDown, outsideUp } = useNativeDialog(() => props.open)
 type Section = 'general' | 'appearance' | 'notch' | 'models'
@@ -32,6 +32,7 @@ const confirmRemoveProvider = ref(false)
 const confirmRemoveRule = ref(false)
 const status = reactive<Record<string, string>>({})
 let prefTimer = 0
+let prefsDirty = false
 let loadSeq = 0
 const provider = computed(() => ai.value.providers.find((item) => item.id === providerId.value))
 const rule = computed(() => ai.value.rules.find((item) => item.id === ruleId.value))
@@ -50,16 +51,24 @@ function modelOptions(providerID: string, current = '') {
   return ids
 }
 function schedulePrefs() {
+  prefsDirty = true
   window.clearTimeout(prefTimer)
   prefTimer = window.setTimeout(() => void savePrefs(), 320)
 }
 async function savePrefs() {
-  if (savingPrefs.value) return
+  if (savingPrefs.value || !prefsDirty) return
   savingPrefs.value = true
-  try { const saved = await assetryClient.savePreferences(preferences.value); emit('preferences-saved', saved); emit('toast', '偏好已保存') }
-  catch (error) { status.preferences = error instanceof Error ? error.message : '偏好保存失败'; emit('toast', status.preferences) }
+  try {
+    while (prefsDirty) {
+      prefsDirty = false
+      const saved = await assetryClient.savePreferences({ ...preferences.value })
+      emit('preferences-saved', saved)
+    }
+    emit('toast', '偏好已保存')
+  } catch (error) { status.preferences = error instanceof Error ? error.message : '偏好保存失败'; emit('toast', status.preferences) }
   finally { savingPrefs.value = false }
 }
+function flushPrefs() { window.clearTimeout(prefTimer); if (prefsDirty) void savePrefs() }
 async function migrateHub() {
   if (busy.value || props.libraryReadOnly) return
   busy.value = true
@@ -173,9 +182,14 @@ async function load() {
   } catch (error) { emit('toast', error instanceof Error ? error.message : '读取设置失败') }
 }
 watch(() => props.open, async (open) => {
-  window.clearTimeout(prefTimer)
-  if (open) { section.value = 'general'; confirmRemoveProvider.value = false; confirmRemoveRule.value = false; await nextTick(); await load() }
+  if (open) {
+    window.clearTimeout(prefTimer); prefsDirty = false
+    const sec = props.initialSection
+    section.value = sec === 'appearance' || sec === 'notch' || sec === 'models' ? sec : 'general'
+    confirmRemoveProvider.value = false; confirmRemoveRule.value = false; await nextTick(); await load()
+  } else { flushPrefs() }
 })
+onBeforeUnmount(() => flushPrefs())
 </script>
 
 <template>

@@ -1428,3 +1428,124 @@ func TestServiceBindableByMygoIPC(t *testing.T) {
 	}()
 	mygo.BindAs("Assetry", f.svc)
 }
+
+func TestReviewFixes_ConsecutiveSaveReadOnlyJournalCollectionAndBanner(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	// 1. 连续两次 SaveTextFile 必须无缝复用返回的新基线；外部改动后仍能检出冲突并另存副本
+	note := f.itemByRel(f.shelfUID, "note.md")
+	snap0, err := f.svc.ReadTextFile(ctx, note.ID)
+	if err != nil {
+		t.Fatalf("首次读取文本基线失败: %v", err)
+	}
+	snap1, err := f.svc.SaveTextFile(ctx, SaveTextRequest{
+		ItemID:   note.ID,
+		Content:  "# 第一次保存\n内容 A",
+		Expected: TextBaselineDTO{Size: snap0.Size, MtimeNs: snap0.MtimeNs, Sha256: snap0.Sha256},
+	})
+	if err != nil {
+		t.Fatalf("第一次保存失败: %v", err)
+	}
+	snap2, err := f.svc.SaveTextFile(ctx, SaveTextRequest{
+		ItemID:   note.ID,
+		Content:  "# 第二次保存\n内容 B",
+		Expected: TextBaselineDTO{Size: snap1.Size, MtimeNs: snap1.MtimeNs, Sha256: snap1.Sha256},
+	})
+	if err != nil {
+		t.Fatalf("连续第二次保存不应报冲突: %v", err)
+	}
+	if snap2.Content != "# 第二次保存\n内容 B" {
+		t.Fatalf("第二次保存正文不符: %q", snap2.Content)
+	}
+	if err := os.WriteFile(f.absPath(f.shelfDir, "note.md"), []byte("外部编辑器改写"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.SaveTextFile(ctx, SaveTextRequest{
+		ItemID:   note.ID,
+		Content:  "# 第三次冲突保存",
+		Expected: TextBaselineDTO{Size: snap2.Size, MtimeNs: snap2.MtimeNs, Sha256: snap2.Sha256},
+	}); err == nil || !strings.Contains(err.Error(), "conflict:") {
+		t.Fatalf("外部修改后必须检出 conflict 错误，实际: %v", err)
+	}
+	copyDTO, err := f.svc.SaveTextFileCopy(ctx, SaveTextRequest{ItemID: note.ID, Content: "# 冲突副本正文"})
+	if err != nil || copyDTO.ItemID == "" || copyDTO.ItemID == note.ID {
+		t.Fatalf("另存冲突副本失败: dto=%+v err=%v", copyDTO, err)
+	}
+
+	// 2. 只读挂载内的文本文件必须可读且不可保存
+	roDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(roDir, "readme.md"), []byte("# 只读文档\n可阅读"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	roMount, err := f.svc.AddMount(ctx, AddMountRequest{Path: roDir, DisplayName: "只读库", Capability: string(model.MountCapabilityReadOnly)})
+	if err != nil {
+		t.Fatalf("挂载只读目录失败: %v", err)
+	}
+	if _, err := f.store.ReconcileMount(roMount.UID); err != nil {
+		t.Fatalf("扫描只读目录失败: %v", err)
+	}
+	roItem := f.itemByRel(roMount.UID, "readme.md")
+	roDetail, err := f.svc.GetItem(ctx, roItem.ID)
+	if err != nil || roDetail.CanEditText {
+		t.Fatalf("只读目录条目 CanEditText 应为 false: detail=%+v err=%v", roDetail, err)
+	}
+	roSnap, err := f.svc.ReadTextFile(ctx, roItem.ID)
+	if err != nil || !strings.Contains(roSnap.Content, "可阅读") {
+		t.Fatalf("只读目录文本应允许阅读: snap=%+v err=%v", roSnap, err)
+	}
+	if _, err := f.svc.SaveTextFile(ctx, SaveTextRequest{
+		ItemID:   roItem.ID,
+		Content:  "尝试写入只读目录",
+		Expected: TextBaselineDTO{Size: roSnap.Size, MtimeNs: roSnap.MtimeNs, Sha256: roSnap.Sha256},
+	}); err == nil {
+		t.Fatal("只读目录保存文本必须被拒绝")
+	}
+
+	// 3. JournalToday 追加正文成功，且当挂载切为只读后必须透传写入失败而非静默成功
+	journal, err := f.svc.CreateNote(ctx, CreateNoteRequest{MountUID: f.shelfUID, Title: "晨间记录", Body: "第一段日记", JournalToday: true})
+	if err != nil {
+		t.Fatalf("创建带正文今日日记失败: %v", err)
+	}
+	jDisk, err := os.ReadFile(f.absPath(f.shelfDir, journal.RelativePath))
+	if err != nil || !strings.Contains(string(jDisk), "第一段日记") {
+		t.Fatalf("今日日记正文未落盘: content=%q err=%v", string(jDisk), err)
+	}
+	// 损坏/删除底层文件使 ReadEditableTextItem 报错，验证 CreateNote 不再静默吞错
+	if err := os.Remove(f.absPath(f.shelfDir, journal.RelativePath)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(f.absPath(f.shelfDir, journal.RelativePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.CreateNote(ctx, CreateNoteRequest{MountUID: f.shelfUID, Body: "追加失败验证", JournalToday: true}); err == nil {
+		t.Fatal("今日日记无法读取/写入时必须返回明确错误，禁止静默吞错")
+	}
+
+	// 4. 收藏夹条目可正常删除并撤回
+	colNote, err := f.svc.CreateNote(ctx, CreateNoteRequest{Title: "待删收藏", Body: "收藏正文"})
+	if err != nil {
+		t.Fatalf("新建收藏笔记失败: %v", err)
+	}
+	delRes, err := f.svc.DeleteItems(ctx, DeleteItemsRequest{ItemIDs: []string{colNote.ID}})
+	if err != nil || delRes.Outcome != "performed" || !delRes.CanUndo {
+		t.Fatalf("收藏夹条目应允许直接删除并可撤回: res=%+v err=%v", delRes, err)
+	}
+	undoRes, err := f.svc.UndoDelete(ctx)
+	if err != nil || !undoRes.Restored {
+		t.Fatalf("收藏夹删除撤回失败: res=%+v err=%v", undoRes, err)
+	}
+
+	// 5. GetBootstrap 在热缓存命中时也应透出最新 BannerToast
+	banner := "本地桥接端口被占用"
+	f.svc.getBannerToast = func() string { return banner }
+	b1, err := f.svc.GetBootstrap(ctx)
+	if err != nil || b1.BannerToast != banner {
+		t.Fatalf("首次 GetBootstrap 未返回 BannerToast: got=%q err=%v", b1.BannerToast, err)
+	}
+	banner = "异步收容完成"
+	b2, err := f.svc.GetBootstrap(ctx)
+	if err != nil || b2.BannerToast != banner {
+		t.Fatalf("缓存命中时 GetBootstrap 应返回最新 BannerToast: got=%q err=%v", b2.BannerToast, err)
+	}
+}
