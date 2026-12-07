@@ -23,10 +23,8 @@ import (
 )
 
 const (
-	ocrWorkerMaxConcurrency       = 2
-	thumbWorkerMaxConcurrency     = 2
-	aiSummaryWorkerMaxConcurrency = 2
-	focusScanMinInterval          = 5 * time.Second
+	workerMaxConcurrency = 2
+	focusScanMinInterval = 5 * time.Second
 )
 
 type ocrQueueBackend interface {
@@ -68,17 +66,15 @@ func (defaultOCRClient) Run(ctx context.Context, req ocrhelper.OCRRequest) (ocrh
 	if err != nil {
 		return ocrhelper.OCRHelperResult{}, err
 	}
-	client := ocrhelper.SwiftOCRHelperClient{BinaryPath: binPath}
-	return client.Run(ctx, req)
+	return ocrhelper.SwiftOCRHelperClient{BinaryPath: binPath}.Run(ctx, req)
 }
 
-// LaunchOptions 控制应用启动时的附加行为。
 type LaunchOptions struct {
 	ExpandNotchOnLaunch bool
 	CustomHubDataDir    string
 }
 
-// AppController 统一协调纯 Go 核心、唯一 Vue 3 主窗、原生 Metal 顶部刘海、异步收容与后台队列。
+// AppController 协调纯 Go 核心、Vue 3 主窗、原生 Metal 顶部刘海、异步收容与后台队列。
 type AppController struct {
 	store     *core.LibraryStore
 	view      *ViewState
@@ -91,7 +87,6 @@ type AppController struct {
 	appReady bool
 	quitting bool
 
-	// 顶部刘海悬停/离开计时与整理小条草稿
 	notchHoverAt      time.Time
 	notchLeaveAt      time.Time
 	notchQuickDraft   string
@@ -99,7 +94,6 @@ type AppController struct {
 	organizeTagDraft  string
 	organizeNoteDraft string
 
-	// OCR / 缩略图 / AI 摘要后台并发槽位计数（并发均锁死 2）
 	ocrRunning          int
 	ocrDispatch         func(func())
 	ocrQueueOverride    ocrQueueBackend
@@ -113,10 +107,8 @@ type AppController struct {
 	mountScanMu         sync.Mutex
 	mountScanInProgress map[string]bool
 
-	// 浏览器扩展本地桥接（127.0.0.1）
 	bridge bridgeState
 
-	// 异步可取消收容状态与退出协调
 	activeIngests       map[uint64]*activeIngestBatch
 	ingestSeq           uint64
 	ingestBusyTimerStop func()
@@ -142,7 +134,6 @@ type AppController struct {
 	quitCh              chan struct{}
 	quitChClosed        bool
 
-	// 界面偏好（账户/外观/刘海设置，落盘 ~/Library/Application Support/assetry/preferences.json）
 	prefsPath               string
 	prefs                   UIPreferences
 	prefsInitialized        bool
@@ -156,16 +147,11 @@ type AppController struct {
 	prefsQuitting           bool
 }
 
-// Run 启动 assetry 单轨桌面应用（唯一 Vue 3 主窗 + 原生 Metal 顶部刘海）。
 func Run(opts LaunchOptions) error {
 	ctrl := &AppController{
-		store:               core.NewLibraryStore(),
-		view:                NewViewState(),
-		opts:                opts,
-		bitmaps:             newNotchThumbCache(),
-		prefs:               DefaultPreferences(),
-		prefsInitialized:    true,
-		mountScanInProgress: make(map[string]bool),
+		store: core.NewLibraryStore(), view: NewViewState(), opts: opts,
+		bitmaps: newNotchThumbCache(), prefs: DefaultPreferences(),
+		prefsInitialized: true, mountScanInProgress: make(map[string]bool),
 	}
 	ctrl.store.SetNotifier(ctrl)
 	if prefsPath, err := DefaultPreferencesPath(); err == nil {
@@ -180,7 +166,6 @@ func Run(opts LaunchOptions) error {
 	if aiPath, err := ai.DefaultAIConfigPath(); err == nil {
 		ctrl.store.SetAIConfigPath(aiPath)
 	}
-
 	posterFetcher := bridge.NewImageFetcher(bridge.ImageFetcherOptions{})
 	ctrl.store.SetPosterFetcher(func(ctx context.Context, rawURL, referer string) ([]byte, error) {
 		img, err := posterFetcher.Fetch(ctx, rawURL, referer, "")
@@ -191,15 +176,12 @@ func Run(opts LaunchOptions) error {
 	})
 
 	mygo.App.OnWindowAllClosed(func() {})
-	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
-		ctrl.handleBeforeQuit(e)
-	})
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) { ctrl.handleBeforeQuit(e) })
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
 		if !hasVisibleWindows {
 			ctrl.openPrimarySurface()
 		}
 	})
-
 	mygo.App.WhenReady(func() {
 		ctrl.appReady = true
 		ctrl.setupAppMenu()
@@ -209,11 +191,9 @@ func Run(opts LaunchOptions) error {
 		ctrl.launchHubOnStart(opts.CustomHubDataDir)
 		ctrl.syncNotchVisibilityFromPrefs()
 	})
-
 	return mygo.App.Run()
 }
 
-// launchHubOnStart 静默初始化并打开 ~/assetry/（或自定义数据目录），直进唯一 Vue 3 主窗。
 func (a *AppController) launchHubOnStart(customDataDir string) bool {
 	if a.store == nil {
 		return false
@@ -233,7 +213,6 @@ func (a *AppController) launchHubOnStart(customDataDir string) bool {
 	return true
 }
 
-// Notice 实现 core.Notifier 接口，把领域提示投递给刘海并广播给 Vue 3 主窗。
 func (a *AppController) Notice(n model.Notice) {
 	if a.view == nil {
 		return
@@ -244,7 +223,7 @@ func (a *AppController) Notice(n model.Notice) {
 }
 
 func (a *AppController) setupAppMenu() {
-	menu := mygo.NewMenu([]*mygo.MenuItem{
+	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu},
 		{
 			Label: "文件",
@@ -260,8 +239,7 @@ func (a *AppController) setupAppMenu() {
 		},
 		{Role: mygo.RoleEditMenu},
 		{Role: mygo.RoleWindowMenu},
-	})
-	mygo.App.SetMenu(menu)
+	}))
 }
 
 func (a *AppController) setupWindows() {
@@ -271,34 +249,21 @@ func (a *AppController) setupWindows() {
 	}
 	nb := a.notchWindowBoundsWithPrefs(a.view.NotchState.Kind)
 	a.notchWin = mygo.NewWindow(mygo.WindowOptions{
-		Title:         "assetry-notch",
-		X:             nb.X,
-		Y:             nb.Y,
-		Width:         nb.Width,
-		Height:        nb.Height,
-		Frameless:     true,
-		Transparent:   true,
-		AlwaysOnTop:   true,
-		DisableResize: true,
-		DisableMove:   true,
-		DisableShadow: true,
-		Panel:         true,
-		Hidden:        true,
-		Content:       ui.View(a.renderNotchView),
+		Title: "assetry-notch", X: nb.X, Y: nb.Y, Width: nb.Width, Height: nb.Height,
+		Frameless: true, Transparent: true, AlwaysOnTop: true, DisableResize: true,
+		DisableMove: true, DisableShadow: true, Panel: true, Hidden: true,
+		Content: ui.View(a.renderNotchView),
 	})
 	a.notchWin.SetVisibleOnAllWorkspaces(true)
 	a.notchWin.OnClose(func(e *mygo.CloseEvent) {
-		if a.quitting {
-			return
+		if !a.quitting {
+			e.PreventDefault()
+			a.notchWin.Hide()
 		}
-		e.PreventDefault()
-		a.notchWin.Hide()
 	})
 }
 
-func (a *AppController) openPrimarySurface() {
-	a.showVueMainWindow()
-}
+func (a *AppController) openPrimarySurface() { a.showVueMainWindow() }
 
 func (a *AppController) onLibraryBound() {
 	a.bitmaps.clear()
@@ -342,17 +307,21 @@ func (a *AppController) afterIngest(item *model.AssetItem, fromNotch bool) {
 	a.pumpAISummary()
 }
 
-// MARK: - 后台队列调度（OCR / 缩略图 / AI 摘要，均锁死并发 2 且强制回主线程 + 通知 Vue 3）
+func (a *AppController) canPumpQueue(customDispatch func(func())) bool {
+	if a.quitting || a.store == nil || !a.store.HasActiveLibrary() || a.store.IsLibraryReadOnly || a.store.IsLibraryDisconnected {
+		return false
+	}
+	return customDispatch != nil || a.appReady
+}
 
 func (a *AppController) runOnMainSafe(custom func(func()), fn func()) {
 	if custom != nil {
 		custom(fn)
 		return
 	}
-	if a.quittingAtomic.Load() {
-		return
+	if !a.quittingAtomic.Load() {
+		mygo.RunOnMain(fn)
 	}
-	mygo.RunOnMain(fn)
 }
 
 func (a *AppController) ocrQueue() ocrQueueBackend {
@@ -375,32 +344,23 @@ func (a *AppController) resolveOCRClient() ocrhelper.OCRClient {
 }
 
 func (a *AppController) pumpOCR() {
-	if a.quitting || a.store == nil || !a.store.HasActiveLibrary() || a.store.IsLibraryReadOnly || a.store.IsLibraryDisconnected {
-		return
-	}
-	if a.ocrDispatch == nil && !a.appReady {
-		return
-	}
 	q := a.ocrQueue()
-	if q == nil {
+	if !a.canPumpQueue(a.ocrDispatch) || q == nil {
 		return
 	}
 	client := a.resolveOCRClient()
-	for a.ocrRunning < ocrWorkerMaxConcurrency {
+	for a.ocrRunning < workerMaxConcurrency {
 		job, ok, err := q.NextOCRJob()
 		if err != nil || !ok {
 			return
 		}
 		ctx, cancel := q.OCRContext()
 		a.ocrRunning++
-		go func(job core.OCRJob, client ocrhelper.OCRClient, ctx context.Context, cancel context.CancelFunc) {
+		go func(job core.OCRJob) {
 			defer cancel()
 			res, runErr := client.Run(ctx, ocrhelper.OCRRequest{Op: ocrhelper.OCROpOCR, Path: job.AbsolutePath})
 			a.runOnMainSafe(a.ocrDispatch, func() {
-				a.ocrRunning--
-				if a.ocrRunning < 0 {
-					a.ocrRunning = 0
-				}
+				a.ocrRunning = max(0, a.ocrRunning-1)
 				if a.quitting {
 					return
 				}
@@ -411,7 +371,7 @@ func (a *AppController) pumpOCR() {
 				a.invalidateNotch()
 				a.pumpOCR()
 			})
-		}(job, client, ctx, cancel)
+		}(job)
 	}
 }
 
@@ -426,31 +386,22 @@ func (a *AppController) thumbQueue() thumbQueueBackend {
 }
 
 func (a *AppController) pumpThumb() {
-	if a.quitting || a.store == nil || !a.store.HasActiveLibrary() || a.store.IsLibraryReadOnly || a.store.IsLibraryDisconnected {
-		return
-	}
-	if a.thumbDispatch == nil && !a.appReady {
-		return
-	}
 	q := a.thumbQueue()
-	if q == nil {
+	if !a.canPumpQueue(a.thumbDispatch) || q == nil {
 		return
 	}
-	for a.thumbRunning < thumbWorkerMaxConcurrency {
+	for a.thumbRunning < workerMaxConcurrency {
 		job, ok, err := q.NextThumbJob()
 		if err != nil || !ok {
 			return
 		}
 		ctx, cancel := q.ThumbContext()
 		a.thumbRunning++
-		go func(job core.ThumbJob, ctx context.Context, cancel context.CancelFunc) {
+		go func(job core.ThumbJob) {
 			defer cancel()
 			res, runErr := q.RunThumbJob(ctx, job)
 			a.runOnMainSafe(a.thumbDispatch, func() {
-				a.thumbRunning--
-				if a.thumbRunning < 0 {
-					a.thumbRunning = 0
-				}
+				a.thumbRunning = max(0, a.thumbRunning-1)
 				if a.quitting {
 					return
 				}
@@ -464,7 +415,7 @@ func (a *AppController) pumpThumb() {
 				a.invalidateNotch()
 				a.pumpThumb()
 			})
-		}(job, ctx, cancel)
+		}(job)
 	}
 }
 
@@ -479,64 +430,41 @@ func (a *AppController) aiSummaryQueue() aiSummaryQueueBackend {
 }
 
 func (a *AppController) pumpAISummary() {
-	if a.quitting || a.store == nil || !a.store.HasActiveLibrary() || a.store.IsLibraryReadOnly || a.store.IsLibraryDisconnected {
-		return
-	}
-	if a.aiSummaryDispatch == nil && !a.appReady {
-		return
-	}
 	q := a.aiSummaryQueue()
-	if q == nil {
+	if !a.canPumpQueue(a.aiSummaryDispatch) || q == nil {
 		return
 	}
-	for a.aiSummaryRunning < aiSummaryWorkerMaxConcurrency {
+	for a.aiSummaryRunning < workerMaxConcurrency {
 		job, ok, err := q.NextAISummaryJob()
 		if err != nil || !ok {
 			return
 		}
 		ctx, cancel := q.AISummaryContext()
 		a.aiSummaryRunning++
-		go func(job core.AISummaryJob, ctx context.Context, cancel context.CancelFunc) {
+		go func(job core.AISummaryJob) {
 			defer cancel()
+			var complete func() error
 			if fullQ, ok := q.(aiSummaryFullQueueBackend); ok {
 				out, runErr := fullQ.RunAISummaryJobFull(ctx, job)
-				a.runOnMainSafe(a.aiSummaryDispatch, func() {
-					a.aiSummaryRunning--
-					if a.aiSummaryRunning < 0 {
-						a.aiSummaryRunning = 0
-					}
-					if a.quitting {
-						return
-					}
-					if err := fullQ.CompleteAISummaryOutput(job, out, runErr); err != nil {
-						log.Printf("assetry/ai: 回写摘要失败(%s): %v", job.GroupKey, err)
-					}
-					// 修复 P1 #10：单条报错后继续泵送后续任务，绝不让整条队列停摆
-					a.notifyVueStateChanged("ai:summary")
-					a.pumpAISummary()
-				})
-				return
+				complete = func() error { return fullQ.CompleteAISummaryOutput(job, out, runErr) }
+			} else {
+				title, runErr := q.RunAISummaryJob(ctx, job)
+				complete = func() error { return q.CompleteAISummary(job, title, runErr) }
 			}
-			title, runErr := q.RunAISummaryJob(ctx, job)
 			a.runOnMainSafe(a.aiSummaryDispatch, func() {
-				a.aiSummaryRunning--
-				if a.aiSummaryRunning < 0 {
-					a.aiSummaryRunning = 0
-				}
+				a.aiSummaryRunning = max(0, a.aiSummaryRunning-1)
 				if a.quitting {
 					return
 				}
-				if err := q.CompleteAISummary(job, title, runErr); err != nil {
-					log.Printf("assetry/ai: 回写标题失败(%s): %v", job.GroupKey, err)
+				if err := complete(); err != nil {
+					log.Printf("assetry/ai: 回写摘要失败(%s): %v", job.GroupKey, err)
 				}
 				a.notifyVueStateChanged("ai:summary")
 				a.pumpAISummary()
 			})
-		}(job, ctx, cancel)
+		}(job)
 	}
 }
-
-// MARK: - 挂载后台异步扫描（零主线程磁盘遍历）
 
 func (a *AppController) scanAllMountsAsync() {
 	if a.store == nil || !a.store.IsHubMode() || a.quitting {
@@ -611,8 +539,6 @@ func (a *AppController) onVueWindowFocus() {
 	a.scanAllMountsAsync()
 }
 
-// MARK: - 顶部刘海显隐、尺寸与重绘
-
 func (a *AppController) toggleNotchPreview() {
 	if a.notchWin == nil {
 		return
@@ -630,11 +556,9 @@ func (a *AppController) toggleNotchPreview() {
 }
 
 func (a *AppController) syncNotchWindowBounds() {
-	if a.notchWin == nil {
-		return
+	if a.notchWin != nil {
+		applyNotchWindowTopmost(a.notchWin, a.notchWindowBoundsWithPrefs(a.view.NotchState.Kind))
 	}
-	b := a.notchWindowBoundsWithPrefs(a.view.NotchState.Kind)
-	applyNotchWindowTopmost(a.notchWin, b)
 }
 
 func (a *AppController) syncNotchVisibilityFromPrefs() {
@@ -659,25 +583,14 @@ func (a *AppController) invalidateNotch() {
 	}
 }
 
-func (a *AppController) invalidateAll() {
-	a.invalidateNotch()
-}
-
-// MARK: - 剪贴板、拖放与导入（供顶部刘海调用，严守异步三段式收容）
+func (a *AppController) invalidateAll() { a.invalidateNotch() }
 
 func (a *AppController) importFilesAsync(fromNotch bool) {
 	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Title:       "选择要导入到 assetry 的文件",
-			ButtonLabel: "导入",
-			Multiple:    true,
-		})
-		if err != nil || len(paths) == 0 {
-			return
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "选择要导入到 assetry 的文件", ButtonLabel: "导入", Multiple: true})
+		if err == nil && len(paths) > 0 {
+			a.dispatchIngestToMain(func() { a.startFileIngest(paths, fromNotch) })
 		}
-		a.dispatchIngestToMain(func() {
-			a.startFileIngest(paths, fromNotch)
-		})
 	}()
 }
 
@@ -703,7 +616,7 @@ func (a *AppController) pasteClipboardIntoLibrary(fromNotch bool) {
 			return
 		}
 	}
-	a.reportIngestNotice("剪贴板里现在没有可收容的图片、文字或链接", fromNotch)
+	a.reportIngestNotice(model.NoticeInfo, "剪贴板里现在没有可收容的图片、文字或链接", fromNotch)
 }
 
 func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
@@ -773,13 +686,12 @@ func makeTransferDataForItem(item model.AssetItem) transfer.Data {
 }
 
 func makeTransferDataForGroup(group model.ItemGroup) transfer.Data {
-	paths := make([]string, 0, len(group.Members))
+	var paths []string
 	for _, m := range group.Members {
-		if m.LocalFilePath == "" {
-			continue
-		}
-		if _, err := os.Stat(m.LocalFilePath); err == nil {
-			paths = append(paths, m.LocalFilePath)
+		if m.LocalFilePath != "" {
+			if _, err := os.Stat(m.LocalFilePath); err == nil {
+				paths = append(paths, m.LocalFilePath)
+			}
 		}
 	}
 	if len(paths) > 0 {
@@ -792,14 +704,7 @@ func makeTransferDataForGroup(group model.ItemGroup) transfer.Data {
 
 func darkTheme() *ui.Theme {
 	t := ui.DarkTheme()
-	t.Background = ColorNotchBlack
-	t.Surface = ColorNotchCard
-	t.SurfaceHover = ColorNotchCardHov
-	t.Border = ColorNotchWhite.Alpha(0.14)
-	t.Accent = ColorNotchAccent
-	t.AccentText = ColorNotchBlack
-	t.Focus = ColorNotchFocus
-	t.Text = ColorNotchWhite
-	t.TextMuted = ColorNotchMuted
+	t.Background, t.Surface, t.SurfaceHover = ColorNotchBlack, ColorNotchCard, ColorNotchCardHov
+	t.Border, t.Accent, t.AccentText = ColorNotchWhite.Alpha(0.14), ColorNotchAccent, ColorNotchBlack
 	return t
 }

@@ -100,6 +100,17 @@ func (s *LibraryStore) ensureItemIndexes() {
 	s.indexBuiltLen = n
 }
 
+func (s *LibraryStore) findItemIndex(id string) int {
+	if s == nil || id == "" {
+		return -1
+	}
+	s.ensureItemIndexes()
+	if idx, ok := s.itemIndexByID[id]; ok && idx >= 0 && idx < len(s.baseItems) && s.baseItems[idx].ID == id {
+		return idx
+	}
+	return -1
+}
+
 // publishMediaSnapshot 在主线程构造并原子发布最新只读媒体快照；
 // 每个挂载根与 thumbs/ 目录仅在此处做一次 EvalSymlinks，避免媒体请求逐次解析根路径。
 func (s *LibraryStore) publishMediaSnapshot() {
