@@ -28,7 +28,6 @@ type aiConfigFileState struct {
 	detail  string
 }
 
-// inspectAIConfigFile 只识别文件版本与完整性，不做任何磁盘改写。
 func inspectAIConfigFile(path string) (aiConfigFileState, error) {
 	data, exists, err := appconfig.ReadConfigFile(path)
 	if err != nil {
@@ -40,8 +39,7 @@ func inspectAIConfigFile(path string) (aiConfigFileState, error) {
 	}
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(data, &envelope); err != nil || envelope == nil {
-		state.kind = aiConfigFileCorrupt
-		state.detail = "不是合法的 JSON 对象"
+		state.kind, state.detail = aiConfigFileCorrupt, "不是合法的 JSON 对象"
 		if err != nil {
 			state.detail = err.Error()
 		}
@@ -51,16 +49,14 @@ func inspectAIConfigFile(path string) (aiConfigFileState, error) {
 	if !hasVersion {
 		var cfg AIConfig
 		if err := json.Unmarshal(data, &cfg); err != nil {
-			state.kind = aiConfigFileCorrupt
-			state.detail = err.Error()
+			state.kind, state.detail = aiConfigFileCorrupt, err.Error()
 			return state, nil
 		}
 		state.kind = aiConfigFileV1
 		return state, nil
 	}
 	if err := json.Unmarshal(rawVersion, &state.version); err != nil {
-		state.kind = aiConfigFileCorrupt
-		state.detail = "version 字段必须是整数"
+		state.kind, state.detail = aiConfigFileCorrupt, "version 字段必须是整数"
 		return state, nil
 	}
 	switch {
@@ -69,19 +65,17 @@ func inspectAIConfigFile(path string) (aiConfigFileState, error) {
 	case state.version == AISettingsVersion:
 		state.kind = aiConfigFileV2
 		if _, err := decodeAISettings(data); err != nil {
-			state.kind = aiConfigFileCorrupt
-			state.detail = err.Error()
+			state.kind, state.detail = aiConfigFileCorrupt, err.Error()
 		}
 	case state.version == 0 || state.version == 1:
 		state.kind = aiConfigFileV1
 	default:
-		state.kind = aiConfigFileCorrupt
-		state.detail = fmt.Sprintf("不支持的配置版本 %d", state.version)
+		state.kind, state.detail = aiConfigFileCorrupt, fmt.Sprintf("不支持的配置版本 %d", state.version)
 	}
 	return state, nil
 }
 
-// LoadAISettings 读取 v2 配置；v1 仅在内存迁移，读操作绝不落盘。
+// LoadAISettings 只读加载 v2 配置（v1 仅在内存迁移，绝不写盘）。
 func LoadAISettings(path string) (AISettings, error) {
 	state, err := inspectAIConfigFile(path)
 	if err != nil {
@@ -98,17 +92,13 @@ func LoadAISettings(path string) (AISettings, error) {
 		}
 		settings := DefaultAISettings()
 		if cfg.BaseURL != "" || cfg.Model != "" || cfg.APIKey != "" || cfg.Enabled {
-			provider := AIProvider{ID: "p_default_v1", Name: "默认接口", Kind: AIProviderKindOpenAICompat, BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, TimeoutSec: cfg.TimeoutSec}
-			settings.Providers = []AIProvider{provider}
-			settings.Features[AIFeatureTitleSummary] = AIFeatureBinding{Enabled: cfg.Enabled, ProviderID: provider.ID, Model: cfg.Model}
+			p := AIProvider{ID: "p_default_v1", Name: "默认接口", Kind: AIProviderKindOpenAICompat, BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, TimeoutSec: cfg.TimeoutSec}
+			settings.Providers = []AIProvider{p}
+			settings.Features[AIFeatureTitleSummary] = AIFeatureBinding{Enabled: cfg.Enabled, ProviderID: p.ID, Model: cfg.Model}
 		}
 		return normalizeAISettings(settings)
 	case aiConfigFileV2:
-		settings, err := decodeAISettings(state.data)
-		if err != nil {
-			return DefaultAISettings(), err
-		}
-		return settings, nil
+		return decodeAISettings(state.data)
 	case aiConfigFileFuture:
 		return DefaultAISettings(), fmt.Errorf("配置来自更新版本的 assetry（version=%d），当前版本只支持到 %d；为避免丢失配置，已拒绝读取", state.version, AISettingsVersion)
 	default:
@@ -124,7 +114,6 @@ func decodeAISettings(data []byte) (AISettings, error) {
 	return normalizeAISettings(settings)
 }
 
-// normalizeAISettings 补齐缺省字段并生成缺失 ID；重复 ID 明确报错，避免静默覆盖。
 func normalizeAISettings(settings AISettings) (AISettings, error) {
 	settings.Version = AISettingsVersion
 	if settings.Providers == nil {
@@ -133,55 +122,44 @@ func normalizeAISettings(settings AISettings) (AISettings, error) {
 	if settings.Features == nil {
 		settings.Features = make(map[string]AIFeatureBinding)
 	}
-	if _, ok := settings.Features[AIFeatureTitleSummary]; !ok {
-		settings.Features[AIFeatureTitleSummary] = AIFeatureBinding{}
-	}
-	if _, ok := settings.Features[AIFeatureDistill]; !ok {
-		settings.Features[AIFeatureDistill] = AIFeatureBinding{}
+	for _, fid := range []string{AIFeatureTitleSummary, AIFeatureDistill} {
+		if _, ok := settings.Features[fid]; !ok {
+			settings.Features[fid] = AIFeatureBinding{}
+		}
 	}
 	providerIDs := make(map[string]bool)
 	for i := range settings.Providers {
-		provider := &settings.Providers[i]
-		provider.ID = strings.TrimSpace(provider.ID)
-		if provider.ID == "" {
-			provider.ID = NewAIProviderID()
+		p := &settings.Providers[i]
+		p.ID = firstNonEmpty(p.ID, NewAIProviderID())
+		if providerIDs[p.ID] {
+			return DefaultAISettings(), fmt.Errorf("模型提供方 ID 重复：%s", p.ID)
 		}
-		if providerIDs[provider.ID] {
-			return DefaultAISettings(), fmt.Errorf("模型提供方 ID 重复：%s", provider.ID)
-		}
-		providerIDs[provider.ID] = true
-		provider.Name = strings.TrimSpace(provider.Name)
-		provider.Kind = strings.TrimSpace(provider.Kind)
-		if provider.Kind == "" {
-			provider.Kind = AIProviderKindOpenAICompat
-		}
-		provider.BaseURL = strings.TrimSpace(provider.BaseURL)
-		if provider.BaseURL != "" {
-			if normalized, err := ValidateAIBaseURL(provider.BaseURL); err == nil {
-				provider.BaseURL = normalized
+		providerIDs[p.ID] = true
+		p.Name = strings.TrimSpace(p.Name)
+		p.Kind = firstNonEmpty(p.Kind, AIProviderKindOpenAICompat)
+		p.BaseURL = strings.TrimSpace(p.BaseURL)
+		if p.BaseURL != "" {
+			if normalized, err := ValidateAIBaseURL(p.BaseURL); err == nil {
+				p.BaseURL = normalized
 			}
 		}
-		provider.APIKey = strings.TrimSpace(provider.APIKey)
-		provider.TimeoutSec = NormalizeAIConfig(AIConfig{TimeoutSec: provider.TimeoutSec}).TimeoutSec
-		if provider.Models.IDs == nil {
-			provider.Models.IDs = []string{}
+		p.APIKey = strings.TrimSpace(p.APIKey)
+		p.TimeoutSec = NormalizeAIConfig(AIConfig{TimeoutSec: p.TimeoutSec}).TimeoutSec
+		if p.Models.IDs == nil {
+			p.Models.IDs = []string{}
 		}
-		// 规范化已启用模型池（去重保序，清洗上下文/输出上限/思考强度/温度）
-		if len(provider.EnabledModels) > 0 {
-			seenModels := make(map[string]bool, len(provider.EnabledModels))
-			cleaned := make([]AIEnabledModel, 0, len(provider.EnabledModels))
-			for _, m := range provider.EnabledModels {
-				nm := NormalizeAIEnabledModel(m)
-				if nm.ID == "" || seenModels[nm.ID] {
-					continue
+		if len(p.EnabledModels) > 0 {
+			seen := make(map[string]bool, len(p.EnabledModels))
+			cleaned := make([]AIEnabledModel, 0, len(p.EnabledModels))
+			for _, m := range p.EnabledModels {
+				if nm := NormalizeAIEnabledModel(m); nm.ID != "" && !seen[nm.ID] {
+					seen[nm.ID] = true
+					cleaned = append(cleaned, nm)
 				}
-				seenModels[nm.ID] = true
-				cleaned = append(cleaned, nm)
 			}
-			provider.EnabledModels = cleaned
+			p.EnabledModels = cleaned
 		}
 	}
-	// 向下兼容：若某提供方尚未维护 EnabledModels，则自动把当前 Features / Rules 已绑定的模型收入模型池
 	for i := range settings.Providers {
 		p := &settings.Providers[i]
 		if len(p.EnabledModels) > 0 {
@@ -189,37 +167,29 @@ func normalizeAISettings(settings AISettings) (AISettings, error) {
 		}
 		seen := make(map[string]bool)
 		addCompat := func(pid, mid string) {
-			if strings.TrimSpace(pid) != p.ID {
-				return
+			if mid = strings.TrimSpace(mid); strings.TrimSpace(pid) == p.ID && mid != "" && !seen[mid] {
+				seen[mid] = true
+				p.EnabledModels = append(p.EnabledModels, NormalizeAIEnabledModel(AIEnabledModel{ID: mid}))
 			}
-			mid = strings.TrimSpace(mid)
-			if mid == "" || seen[mid] {
-				return
-			}
-			seen[mid] = true
-			p.EnabledModels = append(p.EnabledModels, NormalizeAIEnabledModel(AIEnabledModel{ID: mid}))
 		}
-		for _, binding := range settings.Features {
-			addCompat(binding.ProviderID, binding.Model)
+		for _, b := range settings.Features {
+			addCompat(b.ProviderID, b.Model)
 		}
-		for _, rule := range settings.Rules {
-			addCompat(rule.ProviderID, rule.Model)
+		for _, r := range settings.Rules {
+			addCompat(r.ProviderID, r.Model)
 		}
 	}
 	ruleIDs := make(map[string]bool)
 	hasBuiltinDistill := false
 	for i := range settings.Rules {
-		rule := &settings.Rules[i]
-		rule.ID = strings.TrimSpace(rule.ID)
-		if rule.ID == "" {
-			rule.ID = NewAIRuleID()
+		r := &settings.Rules[i]
+		r.ID = firstNonEmpty(r.ID, NewAIRuleID())
+		if ruleIDs[r.ID] {
+			return DefaultAISettings(), fmt.Errorf("AI 规则 ID 重复：%s", r.ID)
 		}
-		if ruleIDs[rule.ID] {
-			return DefaultAISettings(), fmt.Errorf("AI 规则 ID 重复：%s", rule.ID)
-		}
-		ruleIDs[rule.ID] = true
-		NormalizeAIRule(rule)
-		if rule.ID == "r_builtin_distill" && rule.Kind == AIRuleKindDistill {
+		ruleIDs[r.ID] = true
+		NormalizeAIRule(r)
+		if r.ID == "r_builtin_distill" && r.Kind == AIRuleKindDistill {
 			hasBuiltinDistill = true
 		}
 	}
@@ -229,7 +199,7 @@ func normalizeAISettings(settings AISettings) (AISettings, error) {
 	return settings, nil
 }
 
-// SaveAISettings 校验并原子保存；旧版与损坏文件先保留原始字节，高版本拒绝覆盖。
+// SaveAISettings 校验并原子保存 AI 配置（覆盖 v1/损坏前先 0600 备份，高版本拒写）。
 func SaveAISettings(path string, settings AISettings) error {
 	state, err := inspectAIConfigFile(path)
 	if err != nil {
@@ -265,43 +235,41 @@ func SaveAISettings(path string, settings AISettings) error {
 }
 
 func validateAISettings(settings AISettings) error {
-	for _, provider := range settings.Providers {
-		if provider.BaseURL != "" {
-			_, err := ValidateAIBaseURL(provider.BaseURL)
-			if err == nil {
-				continue
-			}
-			for featureID, binding := range settings.Features {
-				if binding.Enabled && binding.ProviderID == provider.ID {
-					return fmt.Errorf("功能 %s 绑定的提供方 %s 地址无效: %w", featureID, provider.Name, err)
+	for _, p := range settings.Providers {
+		if p.BaseURL == "" {
+			continue
+		}
+		if _, err := ValidateAIBaseURL(p.BaseURL); err != nil {
+			for fid, b := range settings.Features {
+				if b.Enabled && b.ProviderID == p.ID {
+					return fmt.Errorf("功能 %s 绑定的提供方 %s 地址无效: %w", fid, p.Name, err)
 				}
 			}
-			for _, rule := range settings.Rules {
-				if rule.Enabled && rule.ProviderID == provider.ID {
-					return fmt.Errorf("规则 %s 绑定的提供方地址无效: %w", rule.Name, err)
+			for _, r := range settings.Rules {
+				if r.Enabled && r.ProviderID == p.ID {
+					return fmt.Errorf("规则 %s 绑定的提供方地址无效: %w", r.Name, err)
 				}
 			}
 		}
 	}
-	for featureID, binding := range settings.Features {
-		if !binding.Enabled {
+	for fid, b := range settings.Features {
+		if !b.Enabled {
 			continue
 		}
-		provider, ok := settings.ResolveProvider(binding.ProviderID)
+		p, ok := settings.ResolveProvider(b.ProviderID)
 		if !ok {
-			return fmt.Errorf("功能 %s 已开启，但绑定的模型提供方不存在", featureID)
+			return fmt.Errorf("功能 %s 已开启，但绑定的模型提供方不存在", fid)
 		}
-		if _, err := ValidateAIBaseURL(provider.BaseURL); err != nil {
+		if _, err := ValidateAIBaseURL(p.BaseURL); err != nil {
 			return err
 		}
 	}
-	for _, rule := range settings.Rules {
-		if err := ValidateAIRule(rule); err != nil {
-			return fmt.Errorf("规则 %s 校验失败: %w", rule.Name, err)
+	for _, r := range settings.Rules {
+		if err := ValidateAIRule(r); err != nil {
+			return fmt.Errorf("规则 %s 校验失败: %w", r.Name, err)
 		}
 	}
 	return nil
 }
 
-// ErrAIRuleOutputTooLarge 表示规则产出写入后会超出 external_meta 16KB 上限。
 var ErrAIRuleOutputTooLarge = errors.New("AI 产出写入后会超过 16KB 元信息上限，请调小字数上限")

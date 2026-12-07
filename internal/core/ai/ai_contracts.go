@@ -11,7 +11,6 @@ import (
 	"strings"
 )
 
-// 011 多提供方 AI 配置、模型拉取与自定义规则契约常量。
 const (
 	AISettingsVersion = 2
 
@@ -55,8 +54,6 @@ const (
 	AIReasoningXHigh   = "xhigh"
 )
 
-// AISettings 是 v2 版 ai-config.json 的落盘结构（权限 0600，仅落用户配置目录）。
-// 兼容 010 v1 扁平结构：加载时在内存自动升级，首次保存前自动备份 ai-config.v1.bak.json。
 type AISettings struct {
 	Version   int                         `json:"version"`
 	Providers []AIProvider                `json:"providers"`
@@ -64,7 +61,6 @@ type AISettings struct {
 	Rules     []AIFeatureRule             `json:"rules"`
 }
 
-// AIProvider 描述一个云端模型或本机中转模型提供方（如 DeepSeek、Magpie、Ollama）。
 type AIProvider struct {
 	ID            string           `json:"id"`
 	Name          string           `json:"name"`
@@ -76,7 +72,6 @@ type AIProvider struct {
 	EnabledModels []AIEnabledModel `json:"enabled_models,omitempty"`
 }
 
-// AIEnabledModel 描述在某个提供方下被用户勾选启用、并单独配置好上下文与思考强度等参数的模型。
 type AIEnabledModel struct {
 	ID              string   `json:"id"`
 	Alias           string   `json:"alias,omitempty"`
@@ -87,51 +82,48 @@ type AIEnabledModel struct {
 	SupportsVision  bool     `json:"supports_vision,omitempty"`
 }
 
-// AIModelPoolOption 表示下游功能可直接挑选的一个已启用模型选项。
 type AIModelPoolOption struct {
 	ProviderID   string
 	ProviderName string
 	Model        AIEnabledModel
 }
 
-// NormalizeAIEnabledModel 清洗单个已启用模型的上下文窗口、输出上限、思考强度与温度边界。
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
 func NormalizeAIEnabledModel(m AIEnabledModel) AIEnabledModel {
 	m.ID = strings.TrimSpace(m.ID)
 	m.Alias = strings.TrimSpace(m.Alias)
 	if m.ContextWindow <= 0 {
 		m.ContextWindow = AIModelDefaultContext
-	} else if m.ContextWindow < AIModelMinContext {
-		m.ContextWindow = AIModelMinContext
-	} else if m.ContextWindow > AIModelMaxContext {
-		m.ContextWindow = AIModelMaxContext
+	} else {
+		m.ContextWindow = clampInt(m.ContextWindow, AIModelMinContext, AIModelMaxContext)
 	}
 	if m.MaxOutputTokens <= 0 {
 		m.MaxOutputTokens = AIModelDefaultMaxOutput
-	} else if m.MaxOutputTokens < AIModelMinMaxOutput {
-		m.MaxOutputTokens = AIModelMinMaxOutput
-	} else if m.MaxOutputTokens > AIModelMaxMaxOutput {
-		m.MaxOutputTokens = AIModelMaxMaxOutput
+	} else {
+		m.MaxOutputTokens = clampInt(m.MaxOutputTokens, AIModelMinMaxOutput, AIModelMaxMaxOutput)
 	}
-	switch strings.ToLower(strings.TrimSpace(m.ReasoningEffort)) {
+	switch effort := strings.ToLower(strings.TrimSpace(m.ReasoningEffort)); effort {
 	case AIReasoningOff, AIReasoningLow, AIReasoningMedium, AIReasoningHigh, AIReasoningXHigh:
-		m.ReasoningEffort = strings.ToLower(strings.TrimSpace(m.ReasoningEffort))
+		m.ReasoningEffort = effort
 	default:
 		m.ReasoningEffort = AIReasoningDefault
 	}
 	if m.Temperature != nil {
-		v := *m.Temperature
-		if v < 0 {
-			v = 0
-		}
-		if v > 2 {
-			v = 2
-		}
+		v := max(0.0, min(2.0, *m.Temperature))
 		m.Temperature = &v
 	}
 	return m
 }
 
-// DisplayName 返回模型优先展示名称（有别名时显示别名，否则显示模型 ID）。
 func (m AIEnabledModel) DisplayName() string {
 	if a := strings.TrimSpace(m.Alias); a != "" {
 		return a
@@ -139,7 +131,6 @@ func (m AIEnabledModel) DisplayName() string {
 	return strings.TrimSpace(m.ID)
 }
 
-// FindEnabledModel 按模型 ID 查找该提供方下已启用的模型参数。
 func (p AIProvider) FindEnabledModel(modelID string) (AIEnabledModel, bool) {
 	id := strings.TrimSpace(modelID)
 	if id == "" {
@@ -153,44 +144,31 @@ func (p AIProvider) FindEnabledModel(modelID string) (AIEnabledModel, bool) {
 	return AIEnabledModel{}, false
 }
 
-// AllEnabledModels 汇总所有提供方下已勾选启用的模型池，供下游功能直接挑选。
 func (s AISettings) AllEnabledModels() []AIModelPoolOption {
 	out := make([]AIModelPoolOption, 0)
 	for _, p := range s.Providers {
-		pName := strings.TrimSpace(p.Name)
-		if pName == "" {
-			pName = p.ID
-		}
+		pName := firstNonEmpty(p.Name, p.ID)
 		for _, m := range p.EnabledModels {
-			nm := NormalizeAIEnabledModel(m)
-			if nm.ID == "" {
-				continue
+			if nm := NormalizeAIEnabledModel(m); nm.ID != "" {
+				out = append(out, AIModelPoolOption{ProviderID: p.ID, ProviderName: pName, Model: nm})
 			}
-			out = append(out, AIModelPoolOption{
-				ProviderID:   p.ID,
-				ProviderName: pName,
-				Model:        nm,
-			})
 		}
 	}
 	return out
 }
 
-// AIModelCache 保存某提供方最近一次从 /models 拉取到的模型列表缓存。
 type AIModelCache struct {
 	FetchedAt int64    `json:"fetched_at"`
 	IDs       []string `json:"ids"`
 	BaseURL   string   `json:"base_url"`
 }
 
-// AIFeatureBinding 描述内置 AI 功能（title_summary / distill）的开关与绑定模型。
 type AIFeatureBinding struct {
 	Enabled    bool   `json:"enabled"`
 	ProviderID string `json:"provider_id"`
 	Model      string `json:"model"`
 }
 
-// AIFeatureRule 描述内置「内容蒸馏」或用户自定义 AI 功能规则。
 type AIFeatureRule struct {
 	ID         string       `json:"id"`
 	Name       string       `json:"name"`
@@ -204,7 +182,6 @@ type AIFeatureRule struct {
 	UpdatedAt  int64        `json:"updated_at"`
 }
 
-// AIRuleScope 定义规则作用的工作区范围（资产库根路径可选 + 分区 + 平台/类型/标签）。
 type AIRuleScope struct {
 	LibraryRoot string   `json:"library_root"`
 	Area        string   `json:"area"`
@@ -213,20 +190,17 @@ type AIRuleScope struct {
 	Tags        []string `json:"tags"`
 }
 
-// AIRuleOutput 定义规则的产出位置与格式样式。
 type AIRuleOutput struct {
 	Target   string `json:"target"`
 	Format   string `json:"format"`
 	MaxChars int    `json:"max_chars"`
 }
 
-// AIRuleTrialInput 是发起一次规则单条试跑的输入（Rule 允许是未保存草稿）。
 type AIRuleTrialInput struct {
 	Rule   AIFeatureRule
 	ItemID string
 }
 
-// AIRuleTrialJob 是主线程抓取的只读试跑快照，交给后台 worker 联网执行。
 type AIRuleTrialJob struct {
 	Rule       AIFeatureRule
 	ItemID     string
@@ -243,7 +217,6 @@ type AIRuleTrialJob struct {
 	NoteRaws   []string
 }
 
-// AIRuleTrialResult 是后台试跑产出的预览结果，仅在用户确认「写入」后交给 ApplyAIRuleTrial 落库。
 type AIRuleTrialResult struct {
 	RuleID     string
 	RuleName   string
@@ -261,72 +234,48 @@ type AIRuleTrialResult struct {
 	NoteRaws   []string
 }
 
-// AISummaryInput 是一条收藏夹组卡的只读输入快照：只含展示所需事实，绝不含任何凭证。
 type AISummaryInput struct {
-	// Platform 是平台标识（见 model.PlatformX 等常量）；空串表示未知平台。
 	Platform     string
 	AuthorName   string
 	AuthorHandle string
-	// Text 是原帖正文（非 X 平台退回备注或结构化 text 字段）。
-	Text string
-	// QuotedAuthor / QuotedText 是被引用内容的作者与正文。
+	Text         string
 	QuotedAuthor string
 	QuotedText   string
-	// Note 是用户自己补写的备注（与正文区分开，供模型参考）。
-	Note string
-	// CurrentTitle 是当前展示标题（规则标题或用户手改标题），供模型参考。
+	Note         string
 	CurrentTitle string
-	// OCRText 是组内图片经 Apple Vision 识别出的文字内容（012 补齐，防纯图帖信息缺失）。
-	OCRText string
-	Tags    []string
+	OCRText      string
+	Tags         []string
 }
 
-// AIModelLister 独立定义拉取模型列表的能力，避免扩展 AIClient 破坏既有单测替身。
 type AIModelLister interface {
 	ListModels(ctx context.Context, cfg AIConfig) ([]string, error)
 }
 
-// DefaultDistillRule 返回内置「内容蒸馏」种子规则（可修改提示词与模型，不可删除）。
 func DefaultDistillRule() AIFeatureRule {
 	return AIFeatureRule{
-		ID:      "r_builtin_distill",
-		Name:    "内容蒸馏",
-		Kind:    AIRuleKindDistill,
-		Enabled: false,
-		Scope: AIRuleScope{
-			Area: AIRuleAreaCollections,
-		},
+		ID:     "r_builtin_distill",
+		Name:   "内容蒸馏",
+		Kind:   AIRuleKindDistill,
+		Scope:  AIRuleScope{Area: AIRuleAreaCollections},
 		Prompt: "请提炼这条内容的核心观点、关键事实与可执行启发，避免空泛套话，直接输出精炼要点。",
-		Output: AIRuleOutput{
-			Target:   AIRuleOutputTargetMeta,
-			Format:   AIRuleOutputFormatBullets,
-			MaxChars: AIRuleOutputDefaultMax,
-		},
+		Output: AIRuleOutput{Target: AIRuleOutputTargetMeta, Format: AIRuleOutputFormatBullets, MaxChars: AIRuleOutputDefaultMax},
 	}
 }
 
-// DefaultAISettings 返回 v2 默认配置：空提供方、标题总结与内容蒸馏默认关闭、带 1 条内置内容蒸馏种子规则。
 func DefaultAISettings() AISettings {
 	return AISettings{
 		Version:   AISettingsVersion,
 		Providers: []AIProvider{},
 		Features: map[string]AIFeatureBinding{
-			AIFeatureTitleSummary: {Enabled: false},
-			AIFeatureDistill:      {Enabled: false},
+			AIFeatureTitleSummary: {},
+			AIFeatureDistill:      {},
 		},
 		Rules: []AIFeatureRule{DefaultDistillRule()},
 	}
 }
 
-// NewAIProviderID 生成 "p_" 前缀的 8 位随机十六进制提供方 ID。
-func NewAIProviderID() string {
-	return newRandomHexID("p_")
-}
-
-// NewAIRuleID 生成 "r_" 前缀的 8 位随机十六进制规则 ID。
-func NewAIRuleID() string {
-	return newRandomHexID("r_")
-}
+func NewAIProviderID() string { return newRandomHexID("p_") }
+func NewAIRuleID() string     { return newRandomHexID("r_") }
 
 func newRandomHexID(prefix string) string {
 	var buf [4]byte
@@ -336,7 +285,6 @@ func newRandomHexID(prefix string) string {
 	return prefix + hex.EncodeToString(buf[:])
 }
 
-// AISettingsRevision 计算规范化配置的非敏感内容指纹（SHA-256 前 16 位），供 UI 判定外部文件变更。
 func AISettingsRevision(s AISettings) string {
 	data, err := json.Marshal(s)
 	if err != nil {
@@ -346,21 +294,28 @@ func AISettingsRevision(s AISettings) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// ResolveProvider 按 ID 查找提供方。
 func (s AISettings) ResolveProvider(providerID string) (AIProvider, bool) {
 	id := strings.TrimSpace(providerID)
-	if id == "" {
-		return AIProvider{}, false
-	}
 	for _, p := range s.Providers {
-		if p.ID == id {
+		if id != "" && p.ID == id {
 			return p, true
 		}
 	}
 	return AIProvider{}, false
 }
 
-// ResolveFeature 把某个内置功能的绑定解析为单次调用的 AIConfig。
+func buildAIConfigFromProvider(provider AIProvider, modelID string, enabled bool) AIConfig {
+	cfg := AIConfig{
+		Enabled: enabled, BaseURL: provider.BaseURL, Model: modelID,
+		APIKey: provider.APIKey, TimeoutSec: provider.TimeoutSec,
+	}
+	if em, ok := provider.FindEnabledModel(modelID); ok {
+		cfg.ContextWindow, cfg.MaxOutputTokens = em.ContextWindow, em.MaxOutputTokens
+		cfg.ReasoningEffort, cfg.Temperature = em.ReasoningEffort, em.Temperature
+	}
+	return NormalizeAIConfig(cfg)
+}
+
 func (s AISettings) ResolveFeature(featureID string) (AIConfig, error) {
 	binding, ok := s.Features[featureID]
 	if !ok {
@@ -371,33 +326,18 @@ func (s AISettings) ResolveFeature(featureID string) (AIConfig, error) {
 	}
 	provider, found := s.ResolveProvider(binding.ProviderID)
 	if !found {
-		return AIConfig{Enabled: false, Model: strings.TrimSpace(binding.Model), TimeoutSec: defaultAITimeoutSec}, fmt.Errorf("功能 %s 绑定的模型提供方不存在，请重新选择", featureID)
+		return AIConfig{Model: strings.TrimSpace(binding.Model), TimeoutSec: defaultAITimeoutSec}, fmt.Errorf("功能 %s 绑定的模型提供方不存在，请重新选择", featureID)
 	}
-	cfg := AIConfig{
-		Enabled:    binding.Enabled,
-		BaseURL:    provider.BaseURL,
-		Model:      binding.Model,
-		APIKey:     provider.APIKey,
-		TimeoutSec: provider.TimeoutSec,
-	}
-	if em, ok := provider.FindEnabledModel(binding.Model); ok {
-		cfg.ContextWindow = em.ContextWindow
-		cfg.MaxOutputTokens = em.MaxOutputTokens
-		cfg.ReasoningEffort = em.ReasoningEffort
-		cfg.Temperature = em.Temperature
-	}
-	return NormalizeAIConfig(cfg), nil
+	return buildAIConfigFromProvider(provider, binding.Model, binding.Enabled), nil
 }
 
-// ResolveRuleConfig 解析规则执行用的单次 AIConfig（规则未单独指定提供方/模型时回落到 distill 功能绑定）。
 func (s AISettings) ResolveRuleConfig(rule AIFeatureRule) (AIConfig, string, error) {
-	providerID := strings.TrimSpace(rule.ProviderID)
-	model := strings.TrimSpace(rule.Model)
+	providerID, modelID := strings.TrimSpace(rule.ProviderID), strings.TrimSpace(rule.Model)
 	if providerID == "" {
 		if distill, ok := s.Features[AIFeatureDistill]; ok {
 			providerID = strings.TrimSpace(distill.ProviderID)
-			if model == "" {
-				model = strings.TrimSpace(distill.Model)
+			if modelID == "" {
+				modelID = strings.TrimSpace(distill.Model)
 			}
 		}
 	}
@@ -408,21 +348,8 @@ func (s AISettings) ResolveRuleConfig(rule AIFeatureRule) (AIConfig, string, err
 	if !ok {
 		return DefaultAIConfig(), "", errors.New("规则绑定的模型提供方不存在，请重新选择")
 	}
-	if model == "" {
+	if modelID == "" {
 		return DefaultAIConfig(), provider.ID, errors.New("请先为该规则选择或填写模型名称")
 	}
-	cfg := AIConfig{
-		Enabled:    true,
-		BaseURL:    provider.BaseURL,
-		Model:      model,
-		APIKey:     provider.APIKey,
-		TimeoutSec: provider.TimeoutSec,
-	}
-	if em, ok := provider.FindEnabledModel(model); ok {
-		cfg.ContextWindow = em.ContextWindow
-		cfg.MaxOutputTokens = em.MaxOutputTokens
-		cfg.ReasoningEffort = em.ReasoningEffort
-		cfg.Temperature = em.Temperature
-	}
-	return NormalizeAIConfig(cfg), provider.ID, nil
+	return buildAIConfigFromProvider(provider, modelID, true), provider.ID, nil
 }
