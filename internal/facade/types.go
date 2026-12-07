@@ -232,12 +232,11 @@ type DeleteResultDTO struct {
 
 // UndoResultDTO 是撤回删除的结果。
 type UndoResultDTO struct {
-	Restored     bool     `json:"restored"`
-	ItemID       string   `json:"itemId"`
-	Title        string   `json:"title"`
-	Message      string   `json:"message"`
-	CanUndo      bool     `json:"canUndo"`
-	RemainingIDs []string `json:"remainingIds,omitempty"`
+	Restored bool   `json:"restored"`
+	ItemID   string `json:"itemId"`
+	Title    string `json:"title"`
+	Message  string `json:"message"`
+	CanUndo  bool   `json:"canUndo"`
 }
 
 // OpenItemRequest 是打开条目请求（Action 取 "default"|"reveal"|"external"|"quicklook"）。

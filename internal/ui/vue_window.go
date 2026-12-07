@@ -29,7 +29,7 @@ func (a *AppController) shouldLaunchVueShell() bool {
 	return a.opts.ExperimentalVueShell || a.prefs.ExperimentalVueShell
 }
 
-// buildFacadeService 构造供 Vue 3 实验主窗、轻插件与 MCP 复用的极简 Go 能力门面。
+// buildFacadeService 构造供 Vue 3 实验主窗与轻插件复用的极简 Go 能力门面。
 // 所有写库调用均强制经 mygo.RunOnMain 投递到主线程执行，拖入文件复用异步三段式收容管线。
 func (a *AppController) buildFacadeService() *facade.Service {
 	if a.facadeSvc != nil {

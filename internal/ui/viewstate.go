@@ -250,8 +250,7 @@ func (v *ViewState) HasActiveSecondaryFilters() bool {
 func (v *ViewState) CanSaveAsSmartView() bool {
 	return strings.TrimSpace(v.SearchQuery) != "" ||
 		v.HasActiveSecondaryFilters() ||
-		v.SidebarFilter.Kind == model.FilterByTag ||
-		v.SidebarFilter.Kind == model.FilterAssets
+		v.SidebarFilter.Kind == model.FilterByTag
 }
 
 // SetSidebarFilter 切换侧栏/顶栏作用域；作用域变化时自动清空旧二级格式/标签条件与范围锁定，防止残留隐形过滤。
@@ -741,10 +740,10 @@ func (v *ViewState) ClearMultiSelection() {
 	v.SelectionAnchorID = ""
 }
 
-// DefaultHomeFilter 返回当前模式下的主页默认筛选：Hub 模式默认「全部（按最近排序）」，旧单库模式保持「素材库」。
+// DefaultHomeFilter 返回当前模式下的主页默认筛选：Hub 模式默认「资产」页，旧单库模式保持「素材库」。
 func (v *ViewState) DefaultHomeFilter(store *core.LibraryStore) model.SidebarFilter {
 	if store != nil && store.IsHubMode() {
-		return model.SidebarFilter{Kind: model.FilterAll}
+		return model.SidebarFilter{Kind: model.FilterAssets}
 	}
 	return model.SidebarFilter{Kind: model.FilterMaterials}
 }

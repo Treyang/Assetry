@@ -10,7 +10,7 @@ import (
 	"assetry/internal/facade"
 )
 
-// ToolSpec 是插件声明工具在 M4 MCP 聚合层的注册投影。
+// ToolSpec 是插件声明 L0 只读工具的注册投影。
 type ToolSpec struct {
 	Name        string `json:"name"`
 	PluginID    string `json:"pluginId"`
@@ -58,7 +58,7 @@ func (h *Host) ListDeclaredTools() []ToolSpec {
 	return specs
 }
 
-// declaredToolFullName 把插件 ID 与工具名拼成 MCP 兼容的全名（连字符替换为下划线）。
+// declaredToolFullName 把插件 ID 与工具名拼成规范全名（连字符替换为下划线）。
 func declaredToolFullName(pluginID, toolName string) string {
 	normalize := func(value string) string {
 		return strings.ReplaceAll(strings.TrimSpace(value), "-", "_")

@@ -49,20 +49,20 @@ func buildTestPNGWithTextChunk(t *testing.T, key, value string) []byte {
 	return buf.Bytes()
 }
 
-// TestM1DefaultHomeAllAndAssetsOnlyToggle 验证首页默认「全部（按最近排序）」与顶栏「仅看精选」一键轻筛。
+// TestM1DefaultHomeAssetsAndAllToggle 验证 Hub 启动默认直进「资产」页，且可通过顶栏「仅看精选」或侧栏「全部」一键互切。
 func TestM1DefaultHomeAllAndAssetsOnlyToggle(t *testing.T) {
 	ctrl, hubDir := newTestHubController(t)
 	if !ctrl.launchHubOnStart(hubDir) {
 		t.Fatal("launchHubOnStart 失败")
 	}
-	if ctrl.view.SidebarFilter.Kind != model.FilterAll {
-		t.Fatalf("Hub 默认主页应为 FilterAll，got=%+v", ctrl.view.SidebarFilter)
+	if ctrl.view.SidebarFilter.Kind != model.FilterAssets {
+		t.Fatalf("Hub 默认主页应为 FilterAssets（资产页），got=%+v", ctrl.view.SidebarFilter)
 	}
-	if got := ctrl.view.DefaultHomeFilter(ctrl.store); got.Kind != model.FilterAll {
-		t.Fatalf("DefaultHomeFilter(hub) 应返回 FilterAll，got=%+v", got)
+	if got := ctrl.view.DefaultHomeFilter(ctrl.store); got.Kind != model.FilterAssets {
+		t.Fatalf("DefaultHomeFilter(hub) 应返回 FilterAssets，got=%+v", got)
 	}
 
-	// 放入 1 条精选资产 + 1 条原始资料 + 1 条收藏夹笔记，首页默认「全部」应全部可见
+	// 放入 1 条精选资产 + 1 条原始资料 + 1 条收藏夹笔记，默认主页「资产」应仅展示 1 条精选资产
 	srcDir := filepath.Join(t.TempDir(), "raw-dir")
 	astDir := filepath.Join(t.TempDir(), "ast-dir")
 	_ = os.MkdirAll(srcDir, 0o755)
@@ -84,9 +84,9 @@ func TestM1DefaultHomeAllAndAssetsOnlyToggle(t *testing.T) {
 		t.Fatal("写入收藏夹笔记失败")
 	}
 
-	// 默认「全部」视图包含 3 条（资产 + 原始资料 + 收藏夹）
-	if got := len(ctrl.view.FilteredGroups(ctrl.store)); got != 3 {
-		t.Fatalf("默认「全部」视图应展示全部 3 项，got=%d", got)
+	// 默认「资产」主页仅展示 1 条正式资产
+	if got := len(ctrl.view.FilteredGroups(ctrl.store)); got != 1 {
+		t.Fatalf("默认「资产」主页应仅展示 1 条精选资产，got=%d", got)
 	}
 
 	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
@@ -94,32 +94,35 @@ func TestM1DefaultHomeAllAndAssetsOnlyToggle(t *testing.T) {
 	if _, ok := tester.Find("原始资料"); ok {
 		t.Fatal("015 侧栏空间入口不应再显示旧「原始资料」行")
 	}
+	if _, ok := tester.Find("资产"); !ok {
+		t.Fatal("侧栏应显示默认主页「资产」入口")
+	}
 	if _, ok := tester.Find("仅看精选"); !ok {
-		t.Fatal("顶栏在「全部」视图应显示「仅看精选」轻筛开关")
+		t.Fatal("顶栏在「资产/全部」视图应显示「仅看精选」轻筛开关")
 	}
 
-	// 点击顶栏「仅看精选」切到 FilterAssets（仅展示 1 条精选资产）
+	// 在资产主页点击顶栏「仅看精选」切到 FilterAll（展示全部 3 项：资产 + 原始资料 + 收藏夹）
 	if err := tester.Click("仅看精选"); err != nil {
-		t.Fatalf("点击「仅看精选」失败: %v", err)
+		t.Fatalf("点击「仅看精选」切全部失败: %v", err)
 	}
 	tester.Frame()
-	if ctrl.view.SidebarFilter.Kind != model.FilterAssets {
-		t.Fatalf("点击「仅看精选」后应切到 FilterAssets，got=%+v", ctrl.view.SidebarFilter)
+	if ctrl.view.SidebarFilter.Kind != model.FilterAll {
+		t.Fatalf("取消「仅看精选」后应切到 FilterAll，got=%+v", ctrl.view.SidebarFilter)
 	}
-	if got := len(ctrl.view.FilteredGroups(ctrl.store)); got != 1 {
-		t.Fatalf("开启「仅看精选」后应仅展示 1 条精选资产，got=%d", got)
+	if got := len(ctrl.view.FilteredGroups(ctrl.store)); got != 3 {
+		t.Fatalf("切到「全部」视图后应展示全部 3 项，got=%d", got)
 	}
 
-	// 再次点击「仅看精选」切回 FilterAll
+	// 再次点击「仅看精选」切回 FilterAssets
 	if err := tester.Click("仅看精选"); err != nil {
 		t.Fatalf("再次点击「仅看精选」失败: %v", err)
 	}
 	tester.Frame()
-	if ctrl.view.SidebarFilter.Kind != model.FilterAll {
-		t.Fatalf("再次点击「仅看精选」应切回 FilterAll，got=%+v", ctrl.view.SidebarFilter)
+	if ctrl.view.SidebarFilter.Kind != model.FilterAssets {
+		t.Fatalf("再次点击「仅看精选」应切回 FilterAssets，got=%+v", ctrl.view.SidebarFilter)
 	}
-	if got := len(ctrl.view.FilteredGroups(ctrl.store)); got != 3 {
-		t.Fatalf("切回「全部」后应重新展示全部 3 项，got=%d", got)
+	if got := len(ctrl.view.FilteredGroups(ctrl.store)); got != 1 {
+		t.Fatalf("切回「资产」主页后应仅展示 1 条精选资产，got=%d", got)
 	}
 }
 
@@ -413,6 +416,8 @@ func TestM1MultiSelectStateMachineBatchOpsDragAndUndo(t *testing.T) {
 	}
 	_, _ = ctrl.store.ReconcileMount(m1.UID)
 	_, _ = ctrl.store.ReconcileMount(m2.UID)
+	// 默认主页为「资产」页；本用例测试在「全部」视图中多选原始资料批量打标/标精选/移动/删撤
+	ctrl.view.SetSidebarFilter(model.SidebarFilter{Kind: model.FilterAll})
 
 	ordered := ctrl.visibleGroupCoverIDs()
 	if len(ordered) != 3 {

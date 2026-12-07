@@ -44,13 +44,13 @@ func TestM2DirectHomeLaunchAndFolderLifecycle(t *testing.T) {
 	if !ctrl.store.IsHubMode() || !ctrl.store.HasActiveLibrary() {
 		t.Fatalf("应处于 Hub 模式且库已就绪: hub=%v active=%v", ctrl.store.IsHubMode(), ctrl.store.HasActiveLibrary())
 	}
-	if ctrl.view.SidebarFilter.Kind != model.FilterAll {
-		t.Fatalf("主页默认视图应为 FilterAll: got=%+v", ctrl.view.SidebarFilter)
+	if ctrl.view.SidebarFilter.Kind != model.FilterAssets {
+		t.Fatalf("主页默认视图应为 FilterAssets（资产页）: got=%+v", ctrl.view.SidebarFilter)
 	}
 
 	tester := ui.NewTester(ctrl.renderMainWindowView, MainWindowWidth, MainWindowHeight)
 	tester.Frame()
-	for _, want := range []string{"全部", "仅看精选", "收藏夹", "收件箱", "添加文件夹"} {
+	for _, want := range []string{"资产", "全部", "仅看精选", "收藏夹", "收件箱", "添加文件夹"} {
 		if _, ok := tester.Find(want); !ok {
 			t.Fatalf("首启空主页侧栏/主窗应展示 %q", want)
 		}

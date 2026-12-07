@@ -16,16 +16,16 @@ if [[ -n "$UNFORMATTED" ]]; then
     exit 1
 fi
 
-echo "==> [2/10] go build (mygo 主程序, CGO_ENABLED=0)"
+echo "==> [2/11] go build (mygo 主程序, CGO_ENABLED=0)"
 CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry
 
-echo "==> [3/11] go test -v (cmd + core + facade + plugin + mcp + UI 单测)"
+echo "==> [3/11] go test -v (cmd + core + facade + plugin + UI 单测)"
 go test -v ./cmd/... ./internal/...
 
-echo "==> [4/10] ./bin/assetry --check"
+echo "==> [4/11] ./bin/assetry --check"
 ./bin/assetry --check
 
-echo "==> [5/10] swift build & test (ocr-helper Apple Vision)"
+echo "==> [5/11] swift build & test (ocr-helper Apple Vision)"
 # Swift 模块缓存会记录构建时的绝对路径；项目目录搬迁后缓存失效会直接编译失败。
 # 在 .build 内记录本次构建根路径，路径变化时只清理 ocr-helper/.build 后重建，产物位置保持不变。
 OCR_BUILD_DIR="$ROOT_DIR/ocr-helper/.build"
@@ -54,11 +54,11 @@ else
     swift test
 fi
 
-echo "==> [6/10] assetry-ocr-helper --check"
+echo "==> [6/11] assetry-ocr-helper --check"
 swift run assetry-ocr-helper --check
 popd >/dev/null
 
-echo "==> [7/10] 测试专用构建守卫（自测入口不得进正式产物）"
+echo "==> [7/11] 测试专用构建守卫（自测入口不得进正式产物）"
 # 真实废纸篓自测与引导窗尺寸自检只允许存在于 -tags assetry_selftest 的测试专用构建里：
 # 带 tag 必须能编译且确有 --trash-selftest 与 --onboarding-size-check；默认构建的产物里不能出现这些参数。
 SELFTEST_GUARD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/assetry-selftest-guard.XXXXXX")"
@@ -84,7 +84,7 @@ if grep -a -q "onboarding-size-check" "$SELFTEST_GUARD_DIR/assetry"; then
 fi
 echo "守卫通过：测试专用构建含 --trash-selftest 与 --onboarding-size-check，默认构建不含"
 
-echo "==> [8/10] internal/core 界面状态守卫（视图状态不得回流 core）"
+echo "==> [8/11] internal/core 界面状态守卫（视图状态不得回流 core）"
 # 006 拍板：刘海、主窗、提示条与卡片外观状态只属于 internal/ui。
 # internal/core 非测试代码一旦出现下列标识即失败，防止后续改动把界面状态又搬回 core。
 FORBIDDEN_IDENTIFIERS='NotchState|NotchPresentationState|IsNotchPinned|IsNotchSearchExpanded|IsNotchQuickTextOpen|NotchStatusHint|MainBannerToast|bannerUndoToast|SelectedItemID|QuickLookItemID|IsInspectorVisible|IsSidebarCollapsed|MockVisualStyle|AccentHex|DimensionsText|FileSizeText|AnomalyMode|SearchKindGroup|SearchExts|SearchTags|SearchAllSpaces|SearchShowMoreExts|SidebarTagsExpanded'
@@ -96,7 +96,7 @@ if [[ -n "$CORE_VIEW_STATE_HITS" ]]; then
 fi
 echo "守卫通过：internal/core 非测试代码不含界面状态标识"
 
-echo "==> [9/10] 浏览器扩展静态检查（JS 语法 + MV3 清单权限守卫）"
+echo "==> [9/11] 浏览器扩展静态检查（JS 语法 + MV3 清单权限守卫）"
 # 扩展是纯原生 JS、零构建：这里只用系统 node 做语法检查，并守住 004 拍板的最小权限，
 # 防止以后顺手加上 cookies / webRequest / <all_urls> 这类高危权限
 if ! command -v node >/dev/null 2>&1; then
@@ -128,7 +128,7 @@ console.log("manifest.json 守卫通过：MV3，权限 " + (m.permissions || [])
 ' browser-extension/manifest.json
 echo "扩展静态检查通过：${EXT_JS_COUNT} 个 JS 文件语法正确"
 
-echo "==> [10/10] 浏览器扩展纯逻辑单测（node --test）"
+echo "==> [10/11] 浏览器扩展纯逻辑单测（node --test）"
 # P0-3：扩展本体保持 MV3 零构建；纯逻辑单测放仓库根 test/extension/，用 node:vm 加载原脚本，
 # 不建 package.json、不新增 npm 依赖，也不进扩展打包目录。
 if ! command -v node >/dev/null 2>&1; then
@@ -231,6 +231,6 @@ while IFS='|' read -r pkg imports test_imports xtest_imports cgo_count; do
 done < "$DEPS_FILE"
 echo "守卫通过：R1-R5 子包依赖边界与零 CGO 校验全部通过"
 
-echo "==> [竞态] CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/... ./internal/mcp/..."
-CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/... ./internal/mcp/...
+echo "==> [竞态] CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/..."
+CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/...
 

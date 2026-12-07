@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// ToolManifest 描述插件对外声明的一个工具（M4 MCP 聚合只消费 L0 只读工具）。
+// ToolManifest 描述插件对外声明的一个只读工具（M3 仅允许声明 L0 只读工具）。
 type ToolManifest struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -52,7 +52,7 @@ var allowedPluginPermissions = map[string]struct{}{
 // pluginIDPattern 只接受小写字母、数字与连字符，长度 2..48。
 var pluginIDPattern = regexp.MustCompile(`^[a-z0-9-]{2,48}$`)
 
-// toolNamePattern 约束工具名与 MCP tool name 规范兼容。
+// toolNamePattern 约束工具名只含小写字母、数字、下划线与连字符。
 var toolNamePattern = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
 
 // normalizeManifest 校验并规范化清单：

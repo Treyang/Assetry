@@ -346,8 +346,9 @@ func (a *AppController) renderSidebar(c *ui.Context) {
 		ui.Scroll(c.Key("sidebar-scroll")).Grow(1).FillWidth().Scrollbars(false).Children(func() {
 			ui.Column(c).FillWidth().Gap(14).Children(func() {
 				if a.store.IsHubMode() {
-					// 015 M1 空间入口（全部 / 收藏夹 + 动态平台 / 未打标）
+					// 空间入口（默认主页：资产 / 全部 / 收藏夹 + 动态平台 / 未打标）
 					ui.Column(c).FillWidth().Gap(2).Children(func() {
+						a.renderSidebarRow(c, "assets", "✦", "资产", a.view.AssetsCount(a.store), model.SidebarFilter{Kind: model.FilterAssets})
 						a.renderSidebarRow(c, "all", "⊞", "全部", a.view.TotalCount(a.store), model.SidebarFilter{Kind: model.FilterAll})
 						a.renderSidebarRow(c, "collections", "◈", "收藏夹", a.view.CollectionsCount(a.store), model.SidebarFilter{Kind: model.FilterCollections})
 						for _, pc := range a.view.CollectionPlatformCounts(a.store) {
@@ -1006,7 +1007,7 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 	isHub := a.store != nil && a.store.IsHubMode()
 	defaultKind := model.FilterMaterials
 	if isHub {
-		defaultKind = model.FilterAll
+		defaultKind = model.FilterAssets
 	}
 	isFilteredEmpty := a.view.TotalCount(a.store) > 0 && (hasSearch || a.view.HasActiveSecondaryFilters() || a.view.SidebarFilter.Kind != defaultKind)
 
@@ -1069,7 +1070,7 @@ func (a *AppController) renderEmptyCanvas(c *ui.Context) {
 				backMat.Children(func() {
 					backLbl := "回到素材库"
 					if a.store.IsHubMode() {
-						backLbl = "回到全部"
+						backLbl = "回到资产"
 					}
 					ui.Text(c, backLbl).FontSize(fs(12)).TextColor(ColorTextPrimary).NoWrap()
 				})

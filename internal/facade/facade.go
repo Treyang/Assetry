@@ -913,62 +913,6 @@ func (s *Service) UndoDelete(ctx context.Context) (UndoResultDTO, error) {
 	return out, err
 }
 
-// UndoDeleteForItems 仅当当前删除撤回栈顶与 itemIDs 精确匹配时才执行撤回，防止跨重启假撤回或误撤其他批次。
-// 若仅部分成员恢复成功，Restored 为 false 并透传 RemainingIDs，绝不伪装整批完成。
-func (s *Service) UndoDeleteForItems(ctx context.Context, itemIDs []string) (UndoResultDTO, error) {
-	var out UndoResultDTO
-	err := s.withStore(ctx, func(st *core.LibraryStore) error {
-		restored, matched, remainingIDs := st.UndoDeleteMatching(itemIDs)
-		canUndo := st.HasUndoableDelete()
-		if !matched {
-			out = UndoResultDTO{
-				Restored: false,
-				CanUndo:  canUndo,
-				Message:  "该审批单对应的删除批次已不在撤回栈顶或应用已重启，无法自动撤回，请从系统废纸篓手动恢复",
-			}
-			return nil
-		}
-		if len(remainingIDs) > 0 {
-			out = UndoResultDTO{
-				Restored:     false,
-				CanUndo:      canUndo,
-				RemainingIDs: remainingIDs,
-				Message:      fmt.Sprintf("撤回未完全完成：仍有 %d 项未能恢复（请检查废纸篓文件或挂载在线状态后重试）", len(remainingIDs)),
-			}
-			if restored != nil {
-				out.ItemID = restored.ID
-				out.Title = restored.Title
-				s.notifyChanged("undo")
-			}
-			return nil
-		}
-		if restored == nil {
-			out = UndoResultDTO{Restored: false, CanUndo: canUndo, Message: "撤回删除失败，请检查废纸篓文件是否仍在"}
-			return nil
-		}
-		out = UndoResultDTO{
-			Restored: true,
-			ItemID:   restored.ID,
-			Title:    restored.Title,
-			Message:  "已恢复「" + restored.Title + "」",
-			CanUndo:  canUndo,
-		}
-		s.notifyChanged("undo")
-		return nil
-	})
-	return out, err
-}
-
-// CanUndoDeleteForItems 判断给定条目 ID 集合当前是否位于撤回栈顶且可精确撤回。
-func (s *Service) CanUndoDeleteForItems(ctx context.Context, itemIDs []string) (bool, error) {
-	var ok bool
-	err := s.withStore(ctx, func(st *core.LibraryStore) error {
-		ok = st.CanUndoDeleteMatching(itemIDs)
-		return nil
-	})
-	return ok, err
-}
-
 // pendingExactMatches 双向精确比对展开后的请求条目集合与当前挂起待确认集合，防子集匹配或串批误删。
 func pendingExactMatches(st *core.LibraryStore, reqIDs []string, pending *core.PendingInPlaceDelete) bool {
 	if st == nil || pending == nil || len(reqIDs) == 0 {

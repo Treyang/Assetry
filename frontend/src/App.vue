@@ -45,8 +45,8 @@ const bootstrap = ref<BootstrapDTO>({
   tags: [],
 })
 
-// 导航与查询状态（首页默认「全部」）
-const activeScope = ref<ScopeType>('all')
+// 导航与查询状态（首页默认直进「资产」页）
+const activeScope = ref<ScopeType>('assets')
 const activeMountUid = ref('')
 const activeSubPath = ref('')
 const activePlatform = ref('')
@@ -132,6 +132,8 @@ const activeViewMode = computed<'gallery' | 'docs' | 'collections'>(() => {
   return 'gallery'
 })
 
+const effectiveAssetsOnly = computed(() => activeScope.value === 'assets' || assetsOnly.value)
+
 const scopeTitle = computed(() => {
   if (activeScope.value === 'mount' && activeMount.value) {
     return activeMount.value.name
@@ -142,7 +144,7 @@ const scopeTitle = computed(() => {
     case 'untagged':
       return '未打标'
     case 'assets':
-      return '精选资产'
+      return '资产'
     default:
       return assetsOnly.value ? '全部 · 精选' : '全部'
   }
@@ -151,6 +153,7 @@ const scopeTitle = computed(() => {
 const scopePillLabel = computed(() => {
   if (!scopePinned.value) return ''
   if (activeScope.value === 'mount' && activeMount.value) return activeMount.value.name
+  if (activeScope.value === 'assets') return '资产'
   if (activeScope.value === 'collections') return '收藏夹'
   if (activeScope.value === 'untagged') return '未打标'
   return ''
@@ -382,7 +385,8 @@ function handleSelectScope(scope: ScopeType) {
   if (scope !== 'collections') {
     activePlatform.value = ''
   }
-  if (scope === 'all') {
+  if (scope === 'all' || scope === 'assets') {
+    assetsOnly.value = false
     scopePinned.value = false
   } else {
     scopePinned.value = true
@@ -412,7 +416,15 @@ async function handleExpandMount(mountUid: string) {
 }
 
 function handleToggleAssetsOnly() {
-  assetsOnly.value = !assetsOnly.value
+  if (activeScope.value === 'assets') {
+    activeScope.value = 'all'
+    assetsOnly.value = false
+  } else if (activeScope.value === 'all') {
+    activeScope.value = 'assets'
+    assetsOnly.value = false
+  } else {
+    assetsOnly.value = !assetsOnly.value
+  }
   void runSearch()
 }
 
@@ -797,8 +809,8 @@ function handleSaveSmartView(name: string) {
 
 function handleApplySmartView(preset: SmartViewPreset) {
   if (preset.scope === 'assets') {
-    activeScope.value = 'all'
-    assetsOnly.value = true
+    activeScope.value = 'assets'
+    assetsOnly.value = false
   } else {
     activeScope.value = preset.scope
     assetsOnly.value = false
@@ -1025,7 +1037,7 @@ onBeforeUnmount(() => {
         :scope-title="scopeTitle"
         :total="total"
         :scope="activeScope"
-        :assets-only="assetsOnly"
+        :assets-only="effectiveAssetsOnly"
         :query="query"
         :kind-group="kindGroup"
         :scope-pinned="scopePinned"
@@ -1107,10 +1119,13 @@ onBeforeUnmount(() => {
         :loading="loadingSearch"
         :connected="connected"
         :has-active-filters="hasActiveFilters"
+        :is-assets-home="activeScope === 'assets'"
+        :total-library-count="bootstrap.counts.all"
         @select-item="handleSelectItem"
         @open-item="handleOpenItem({ itemId: $event, action: 'default' })"
         @context-menu="handleOpenContextMenu"
         @clear-filters="handleClearFilters"
+        @view-all="handleSelectScope('all')"
         @open-create-note="createNoteOpen = true"
       />
     </main>

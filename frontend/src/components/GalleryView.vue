@@ -11,6 +11,8 @@ const props = defineProps<{
   loading: boolean
   connected: boolean
   hasActiveFilters: boolean
+  isAssetsHome?: boolean
+  totalLibraryCount?: number
 }>()
 
 const emit = defineEmits<{
@@ -18,6 +20,7 @@ const emit = defineEmits<{
   (e: 'open-item', itemId: string): void
   (e: 'context-menu', payload: { itemId: string; x: number; y: number }): void
   (e: 'clear-filters'): void
+  (e: 'view-all'): void
   (e: 'open-create-note'): void
 }>()
 
@@ -105,17 +108,25 @@ function isRovingFocus(group: ItemGroupDTO, index: number): number {
 
     <div v-else-if="groups.length === 0" class="state-box">
       <div class="state-orbit">
-        <IconSvg :name="connected ? 'all' : 'alert'" :size="24" />
+        <IconSvg :name="connected ? (isAssetsHome ? 'spark' : 'all') : 'alert'" :size="24" />
       </div>
       <p class="state-title">
-        {{ connected ? '当前视图暂无条目' : '未连接到 assetry 桌面端' }}
+        {{
+          !connected
+            ? '未连接到 assetry 桌面端'
+            : !hasActiveFilters && isAssetsHome && (totalLibraryCount ?? 0) > 0
+              ? '还没有精选资产'
+              : '当前视图暂无条目'
+        }}
       </p>
       <p class="state-desc">
         {{
           connected
             ? hasActiveFilters
               ? '没有匹配当前筛选条件的内容，可以清空筛选后再看。'
-              : '直接把图片、文档或链接拖进窗口，或点右上角「记一条」开始沉淀。'
+              : isAssetsHome && (totalLibraryCount ?? 0) > 0
+                ? `库里已有 ${totalLibraryCount} 项内容，选中任意条目打开「标为资产」即可在此快速汇总。`
+                : '直接把图片、文档或链接拖进窗口，或点右上角「记一条」开始沉淀。'
             : '当前处于纯浏览器预览态，请在 assetry 桌面窗口中打开以读写本地多文件夹库。'
         }}
       </p>
@@ -123,10 +134,20 @@ function isRovingFocus(group: ItemGroupDTO, index: number): number {
         <button v-if="hasActiveFilters" type="button" class="btn btn-subtle" @click="emit('clear-filters')">
           清空筛选
         </button>
-        <button v-else-if="connected" type="button" class="btn btn-primary" @click="emit('open-create-note')">
-          <IconSvg name="plus" :size="13" />
-          <span>记一条灵感</span>
-        </button>
+        <template v-else-if="connected">
+          <button
+            v-if="isAssetsHome && (totalLibraryCount ?? 0) > 0"
+            type="button"
+            class="btn btn-primary"
+            @click="emit('view-all')"
+          >
+            <span>查看全部内容</span>
+          </button>
+          <button type="button" class="btn" :class="isAssetsHome && (totalLibraryCount ?? 0) > 0 ? 'btn-subtle' : 'btn-primary'" @click="emit('open-create-note')">
+            <IconSvg name="plus" :size="13" />
+            <span>记一条灵感</span>
+          </button>
+        </template>
       </div>
     </div>
 

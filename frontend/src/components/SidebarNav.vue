@@ -100,12 +100,23 @@ function isTagActive(tag: string): boolean {
     </div>
 
     <div class="sidebar-body scroller">
-      <!-- 空间入口 -->
+      <!-- 空间入口（默认主页：资产） -->
       <section class="nav-section" aria-label="空间">
         <button
           type="button"
           class="nav-row"
-          :class="{ 'is-active': activeScope === 'all' || activeScope === 'assets' }"
+          :class="{ 'is-active': activeScope === 'assets' }"
+          @click="emit('select-scope', 'assets')"
+        >
+          <IconSvg name="spark" :size="15" />
+          <span class="row-label">资产</span>
+          <span class="row-count">{{ counts.assets }}</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-row"
+          :class="{ 'is-active': activeScope === 'all' }"
           @click="emit('select-scope', 'all')"
         >
           <IconSvg name="all" :size="15" />
