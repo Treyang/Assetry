@@ -115,6 +115,16 @@ func (a *AppController) closeStore() {
 	}
 }
 
+func (a *AppController) resolveNotchDropMountUID(fromNotch bool) string {
+	if a.store != nil && a.store.IsHubMode() && fromNotch {
+		a.ensurePrefs()
+		if m, ok := a.store.ResolveWritableDropMount(a.prefs.Notch.DefaultDropMountUID); ok {
+			return m.UID
+		}
+	}
+	return ""
+}
+
 func (a *AppController) beginFileIngest(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
 	if a.ingestBeginFilesFn != nil {
 		return a.ingestBeginFilesFn(paths, fromNotch)
@@ -122,11 +132,8 @@ func (a *AppController) beginFileIngest(paths []string, fromNotch bool) (*ingest
 	if a.store == nil {
 		return nil, nil, errors.New("资产库尚未初始化")
 	}
-	if a.store.IsHubMode() && fromNotch {
-		a.ensurePrefs()
-		if m, ok := a.store.ResolveWritableDropMount(a.prefs.Notch.DefaultDropMountUID); ok {
-			return a.store.BeginMountFileIngest(m.UID, paths, fromNotch)
-		}
+	if uid := a.resolveNotchDropMountUID(fromNotch); uid != "" {
+		return a.store.BeginMountFileIngest(uid, paths, fromNotch)
 	}
 	return a.store.BeginFileIngest(paths, fromNotch)
 }
@@ -138,11 +145,8 @@ func (a *AppController) beginImageBytesIngest(data []byte, ext string, fromNotch
 	if a.store == nil {
 		return nil, nil, errors.New("资产库尚未初始化")
 	}
-	if a.store.IsHubMode() && fromNotch {
-		a.ensurePrefs()
-		if m, ok := a.store.ResolveWritableDropMount(a.prefs.Notch.DefaultDropMountUID); ok {
-			return a.store.BeginMountImageBytesIngest(m.UID, data, ext, fromNotch)
-		}
+	if uid := a.resolveNotchDropMountUID(fromNotch); uid != "" {
+		return a.store.BeginMountImageBytesIngest(uid, data, ext, fromNotch)
 	}
 	return a.store.BeginImageBytesIngest(data, ext, fromNotch)
 }
@@ -321,15 +325,14 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*i
 		}
 	}
 	recordCleanupErr := func(err error) {
-		if err == nil {
-			return
+		if err != nil {
+			mu.Lock()
+			cleanupErr = err.Error()
+			if lastErr == "" {
+				lastErr = cleanupErr
+			}
+			mu.Unlock()
 		}
-		mu.Lock()
-		cleanupErr = err.Error()
-		if lastErr == "" {
-			lastErr = cleanupErr
-		}
-		mu.Unlock()
 	}
 
 	jobsCh := make(chan *ingest.IngestJob, len(jobs))
@@ -350,9 +353,8 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*i
 		}
 	}
 
-	workers := max(1, min(2, len(jobs)))
 	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
+	for range max(1, min(2, len(jobs))) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -487,7 +489,7 @@ func (a *AppController) finishIngestBatchOnMain(
 	msg := formatIngestBatchSummary(firstItem, submitted, skipped, abandoned, alreadyIndexed, canceled, lastErr)
 	if cleanupErr != "" {
 		if msg != "" {
-			msg = msg + "；" + cleanupErr
+			msg += "；" + cleanupErr
 		} else {
 			msg = cleanupErr
 		}
@@ -556,16 +558,23 @@ func (a *AppController) reportIngestNotice(kind model.NoticeKind, msg string, fr
 	a.invalidateAll()
 }
 
+func (a *AppController) finalizeQuit(waitCleanup bool) {
+	if a.quitting {
+		return
+	}
+	a.markQuitting()
+	a.cancelAllActiveAndStoreIngest()
+	a.flushPreferences()
+	a.stopBridgeServer()
+	if waitCleanup {
+		a.waitStoreIngestCleanup(quitIngestCleanupTimeout)
+	}
+	a.closeStore()
+}
+
 func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 	if e != nil && e.SessionEnding {
-		if a.quitting {
-			return
-		}
-		a.markQuitting()
-		a.cancelAllActiveAndStoreIngest()
-		a.flushPreferences()
-		a.stopBridgeServer()
-		a.closeStore()
+		a.finalizeQuit(false)
 		return
 	}
 	if inFlight := a.inFlightIngestCount(); inFlight > 0 && !a.quitConfirmed {
@@ -589,15 +598,7 @@ func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 		return
 	}
 	a.quitConfirmed = false
-	if a.quitting {
-		return
-	}
-	a.markQuitting()
-	a.cancelAllActiveAndStoreIngest()
-	a.flushPreferences()
-	a.stopBridgeServer()
-	a.waitStoreIngestCleanup(quitIngestCleanupTimeout)
-	a.closeStore()
+	a.finalizeQuit(true)
 }
 
 func (a *AppController) promptQuitWithInFlight(inFlight int) bool {

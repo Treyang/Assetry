@@ -35,20 +35,17 @@ const (
 	fontScaleStandard        = float32(1.0)
 )
 
-var prefsDebounceDelay = 300 * time.Millisecond
-
-var avatarTonePresets = []struct{ Key, Label, Hex string }{
-	{"terracotta", "暖陶土", "#C66142"},
-	{"sage", "鼠尾草", "#4D7C5D"},
-	{"mist", "雾海蓝", "#3B6FA0"},
-	{"amber", "焦糖琥珀", "#B87A2A"},
-	{"plum", "暖梅紫", "#7D527B"},
-	{"slate", "石墨灰", "#4A525A"},
-}
-
-var validAvatarTones = map[string]bool{
-	"terracotta": true, "sage": true, "mist": true, "amber": true, "plum": true, "slate": true,
-}
+var (
+	prefsDebounceDelay = 300 * time.Millisecond
+	avatarTonePresets  = []struct{ Key, Label, Hex string }{
+		{"terracotta", "暖陶土", "#C66142"}, {"sage", "鼠尾草", "#4D7C5D"},
+		{"mist", "雾海蓝", "#3B6FA0"}, {"amber", "焦糖琥珀", "#B87A2A"},
+		{"plum", "暖梅紫", "#7D527B"}, {"slate", "石墨灰", "#4A525A"},
+	}
+	validAvatarTones = map[string]bool{
+		"terracotta": true, "sage": true, "mist": true, "amber": true, "plum": true, "slate": true,
+	}
+)
 
 type SmartViewPreset struct {
 	ID         string          `json:"id"`
@@ -61,7 +58,6 @@ type SmartViewPreset struct {
 	MountUID   string          `json:"mount_uid,omitempty"`
 }
 
-// UIPreferences 是落盘到 UserConfigDir/assetry/preferences.json 的纯本地界面偏好。
 type UIPreferences struct {
 	Version                int               `json:"version"`
 	Account                AccountProfile    `json:"account"`
@@ -114,18 +110,15 @@ func defaultAccountDisplayName() string {
 func DefaultAccountProfile() AccountProfile {
 	return AccountProfile{DisplayName: defaultAccountDisplayName(), AvatarTone: "terracotta"}
 }
-
 func DefaultAppearancePrefs() AppearancePrefs {
 	return AppearancePrefs{Preset: AppearancePresetWarmPaper, FontScale: fontScaleStandard}
 }
-
 func DefaultNotchPrefs() NotchPrefs {
 	return NotchPrefs{
 		Enabled: true, HoverExpand: true, HoverDelayMs: notchHoverDelayDefaultMs,
 		ShowRecentShelf: true, ShowQuickText: true, ShowOrganizeHint: true, Style: "classic",
 	}
 }
-
 func DefaultPreferences() UIPreferences {
 	return UIPreferences{
 		Version: preferencesVersion, Account: DefaultAccountProfile(),
@@ -149,13 +142,8 @@ func normalizeHex(raw string) string {
 	if !strings.HasPrefix(s, "#") {
 		s = "#" + s
 	}
-	if len(s) != 7 {
+	if len(s) != 7 || strings.Trim(s[1:], "0123456789abcdefABCDEF") != "" {
 		return ""
-	}
-	for _, r := range s[1:] {
-		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
-			return ""
-		}
 	}
 	return strings.ToUpper(s)
 }
@@ -171,13 +159,11 @@ func normalizePreferences(p UIPreferences) UIPreferences {
 	if p.Version <= 0 {
 		p.Version = preferencesVersion
 	}
-	p.Account.DisplayName = strings.TrimSpace(p.Account.DisplayName)
-	if p.Account.DisplayName == "" {
+	if p.Account.DisplayName = strings.TrimSpace(p.Account.DisplayName); p.Account.DisplayName == "" {
 		p.Account.DisplayName = defaultAccountDisplayName()
 	}
 	p.Account.Initials = truncateRunes(strings.TrimSpace(p.Account.Initials), 2)
-	p.Account.Email = strings.TrimSpace(p.Account.Email)
-	p.Account.Role = strings.TrimSpace(p.Account.Role)
+	p.Account.Email, p.Account.Role = strings.TrimSpace(p.Account.Email), strings.TrimSpace(p.Account.Role)
 	p.Account.Bio = truncateRunes(strings.TrimSpace(p.Account.Bio), accountBioMaxRunes)
 	if !validAvatarTones[p.Account.AvatarTone] {
 		p.Account.AvatarTone = "terracotta"
@@ -187,8 +173,7 @@ func normalizePreferences(p UIPreferences) UIPreferences {
 	default:
 		p.Appearance.Preset = AppearancePresetWarmPaper
 	}
-	p.Appearance.PrimaryHex = normalizeHex(p.Appearance.PrimaryHex)
-	p.Appearance.SurfaceHex = normalizeHex(p.Appearance.SurfaceHex)
+	p.Appearance.PrimaryHex, p.Appearance.SurfaceHex = normalizeHex(p.Appearance.PrimaryHex), normalizeHex(p.Appearance.SurfaceHex)
 	p.Appearance.FontFamily = strings.TrimSpace(p.Appearance.FontFamily)
 	p.Appearance.FontScale = clampFontScale(p.Appearance.FontScale)
 	p.Notch.HoverDelayMs = max(notchHoverDelayMinMs, min(notchHoverDelayMaxMs, p.Notch.HoverDelayMs))
@@ -199,10 +184,7 @@ func normalizePreferences(p UIPreferences) UIPreferences {
 }
 
 func normalizeSmartViews(in []SmartViewPreset) []SmartViewPreset {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]SmartViewPreset, 0, len(in))
+	var out []SmartViewPreset
 	seen := make(map[string]bool, len(in))
 	for _, sv := range in {
 		id, name := strings.TrimSpace(sv.ID), strings.TrimSpace(sv.Name)
@@ -210,26 +192,18 @@ func normalizeSmartViews(in []SmartViewPreset) []SmartViewPreset {
 			continue
 		}
 		seen[id] = true
-		clean := SmartViewPreset{
+		out = append(out, SmartViewPreset{
 			ID: id, Name: truncateRunes(name, 48), Query: strings.TrimSpace(sv.Query),
 			KindGroup: sv.KindGroup, AssetsOnly: sv.AssetsOnly, MountUID: strings.TrimSpace(sv.MountUID),
-			Exts: dedupeStrings(sv.Exts, model.NormalizeExt),
-			Tags: dedupeStrings(sv.Tags, strings.TrimSpace),
-		}
-		out = append(out, clean)
-	}
-	if len(out) == 0 {
-		return nil
+			Exts: dedupeStrings(sv.Exts, model.NormalizeExt), Tags: dedupeStrings(sv.Tags, strings.TrimSpace),
+		})
 	}
 	return out
 }
 
 func dedupeStrings(in []string, norm func(string) string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	seen := make(map[string]bool, len(in))
 	var out []string
+	seen := make(map[string]bool, len(in))
 	for _, s := range in {
 		if v := norm(s); v != "" && !seen[v] {
 			seen[v] = true
@@ -268,17 +242,15 @@ func truncateRunes(s string, maxRunes int) string {
 	if maxRunes <= 0 {
 		return ""
 	}
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
-		return s
+	if runes := []rune(s); len(runes) > maxRunes {
+		return string(runes[:maxRunes])
 	}
-	return string(runes[:maxRunes])
+	return s
 }
 
 func (a *AppController) ensurePrefs() {
 	if !a.prefsInitialized {
-		a.prefs = DefaultPreferences()
-		a.prefsInitialized = true
+		a.prefs, a.prefsInitialized = DefaultPreferences(), true
 	}
 }
 
@@ -360,9 +332,8 @@ func (a *AppController) schedulePreferencesSave() {
 	a.prefsMu.Lock()
 	a.prefsDirty = true
 	a.prefsSaveGen++
-	gen := a.prefsSaveGen
+	gen, path := a.prefsSaveGen, strings.TrimSpace(a.prefsPath)
 	a.prefsPendingSnapshot = snapshot
-	path := strings.TrimSpace(a.prefsPath)
 	if path == "" {
 		a.prefsMu.Unlock()
 		return
@@ -396,13 +367,10 @@ func (a *AppController) schedulePreferencesSave() {
 func (a *AppController) writePreferencesSnapshot(snapshot UIPreferences, gen uint64) error {
 	a.prefsMu.Lock()
 	defer a.prefsMu.Unlock()
-	if gen != 0 && gen != a.prefsSaveGen {
+	if (gen != 0 && gen != a.prefsSaveGen) || strings.TrimSpace(a.prefsPath) == "" {
 		return nil
 	}
 	path := strings.TrimSpace(a.prefsPath)
-	if path == "" {
-		return nil
-	}
 	if a.prefsNeedsCorruptBackup {
 		ts := time.Now().Format("20060102-150405")
 		backupPath := filepath.Join(filepath.Dir(path), fmt.Sprintf("preferences.corrupt-%s.json", ts))
