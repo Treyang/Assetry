@@ -1258,13 +1258,20 @@ function splitItemsByJsonBudget(items, maxBytes) {
   let currentBytes = 512; // 预留外层 JSON 包裹开销
 
   for (const item of items) {
-    const itemBytes = new TextEncoder().encode(JSON.stringify(item)).length + 16;
+    let candidate = item;
+    let itemBytes = new TextEncoder().encode(JSON.stringify(candidate)).length + 16;
+    if (itemBytes + 512 > maxBytes && candidate?.image?.data_base64) {
+      const strippedImage = { ...candidate.image, inline_omitted: true };
+      delete strippedImage.data_base64;
+      candidate = { ...candidate, image: strippedImage };
+      itemBytes = new TextEncoder().encode(JSON.stringify(candidate)).length + 16;
+    }
     if (current.length > 0 && currentBytes + itemBytes > maxBytes) {
       chunks.push(current);
       current = [];
       currentBytes = 512;
     }
-    current.push(item);
+    current.push(candidate);
     currentBytes += itemBytes;
   }
 

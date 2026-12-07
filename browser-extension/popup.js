@@ -441,6 +441,7 @@
       return;
     }
     const partial = message.payload || {};
+    if (partial.port) currentState.port = partial.port;
     if (partial.lastStatus) currentState.lastStatus = partial.lastStatus;
     if (partial.syncState) {
       currentState.syncState = partial.syncState;

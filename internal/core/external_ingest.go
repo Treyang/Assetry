@@ -760,7 +760,7 @@ func (s *LibraryStore) findExternalItem(source, externalID string) (existingExte
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	rows, err := s.db.Query(ctx,
-		`SELECT id, deleted_at FROM items WHERE external_source = ? AND external_id = ? ORDER BY id LIMIT 1`, source, externalID)
+		`SELECT id, deleted_at FROM items WHERE external_source = ? AND external_id = ? ORDER BY (deleted_at IS NOT NULL) ASC, id ASC LIMIT 1`, source, externalID)
 	if err != nil {
 		return existingExternalItem{}, false, fmt.Errorf("查询已同步条目失败: %w", err)
 	}

@@ -198,12 +198,17 @@ func EncodeExternalMeta(meta map[string]any) (string, error) {
 	if len(data) <= ExternalMetaMaxBytes {
 		return string(data), nil
 	}
+	// 克隆副本再瘦身，绝不原地修改调用方传入的 map
+	work := make(map[string]any, len(meta))
+	for k, v := range meta {
+		work[k] = v
+	}
 	for _, key := range []string{"media_items", "quoted_tweet", "alt_text"} {
-		if _, ok := meta[key]; !ok {
+		if _, ok := work[key]; !ok {
 			continue
 		}
-		delete(meta, key)
-		if data, err = json.Marshal(meta); err != nil {
+		delete(work, key)
+		if data, err = json.Marshal(work); err != nil {
 			return "", fmt.Errorf("生成外部元信息失败: %w", err)
 		}
 		if len(data) <= ExternalMetaMaxBytes {
@@ -212,15 +217,19 @@ func EncodeExternalMeta(meta map[string]any) (string, error) {
 	}
 	for round := 0; round < 3; round++ {
 		shrunk := false
-		for key, value := range meta {
+		for key, value := range work {
 			text, ok := value.(string)
 			if !ok || len(text) <= 64 {
 				continue
 			}
-			meta[key] = TruncateUTF8Bytes([]byte(text), 64)
+			// 保护 URL 字段不被截断破坏（仅截断非 URL 长文本）
+			if strings.HasSuffix(key, "_url") || key == "url" || strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") {
+				continue
+			}
+			work[key] = TruncateUTF8Bytes([]byte(text), 64)
 			shrunk = true
 		}
-		if data, err = json.Marshal(meta); err != nil {
+		if data, err = json.Marshal(work); err != nil {
 			return "", fmt.Errorf("生成外部元信息失败: %w", err)
 		}
 		if len(data) <= ExternalMetaMaxBytes {

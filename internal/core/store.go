@@ -2301,6 +2301,19 @@ func (s *LibraryStore) restoreDeletedSnapshot(snap *deletedSnapshot) (*model.Ass
 	restored := cloneItem(snap.item)
 	restoredAtMs := s.nowFn().UnixMilli()
 
+	// 0. 即使没有磁盘文件（如无 trashPath 的笔记/链接），也须确认归属挂载未被移除
+	if snap.mountUID != "" {
+		m, ok := s.MountByUID(snap.mountUID)
+		if !ok || m.State == model.MountStateRemoved {
+			return nil, "目标文件夹已被移除，无法撤回该条目"
+		}
+	} else if s.hubMode && (snap.item.MountID > 0 || snap.item.MountUID != "") {
+		m, ok := s.MountForItem(snap.item)
+		if !ok || m.State == model.MountStateRemoved {
+			return nil, "目标文件夹已被移除，无法撤回该条目"
+		}
+	}
+
 	// 1. 文件先回原位（Hub 模式失败关闭：必须命中在线且可删写的有效挂载，绝不回退到 Hub 根）
 	if snap.trashPath != "" && snap.relPath != "" {
 		var targetRoot string

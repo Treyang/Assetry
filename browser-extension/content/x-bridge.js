@@ -32,9 +32,10 @@
   function publishHandshakeAttribute() {
     const root = document.documentElement;
     if (!root) {
-      return;
+      return false;
     }
     root.setAttribute(INIT_ATTR, JSON.stringify({ c: CHANNEL_ID, s: CHANNEL_SEED }));
+    return true;
   }
 
   function clearHandshakeAttribute() {
@@ -44,7 +45,14 @@
     }
   }
 
-  publishHandshakeAttribute();
+  if (!publishHandshakeAttribute()) {
+    const onReady = () => {
+      if (publishHandshakeAttribute()) {
+        document.removeEventListener('readystatechange', onReady);
+      }
+    };
+    document.addEventListener('readystatechange', onReady);
+  }
   // 无论握手是否完成，超时或 DOM 解析完成前强制擦除，杜绝泄露给页面脚本
   window.setTimeout(clearHandshakeAttribute, 1500);
   document.addEventListener('DOMContentLoaded', clearHandshakeAttribute, { once: true });

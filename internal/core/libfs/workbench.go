@@ -543,8 +543,13 @@ func RenameFileInMount(mountRoot, oldRelPath, newFileName string) (newRelPath st
 		newRel = path.Join(oldRelDir, newFileName)
 	}
 
-	// 目标已存在且与源是同一个文件：仅大小写变化，同目录随机中转名两步 rename 避免自我冲突
-	if targetInfo, statErr := os.Stat(newAbs); statErr == nil && os.SameFile(oldInfo, targetInfo) {
+	// 目标已存在且与源是同一个文件：仅当文件名仅大小写不同且非符号链接时，走同目录随机中转名两步 rename
+	// 使用 os.Lstat 避免穿透符号链接，并校验 EqualFold 防止不同名的硬链接被误当成大小写改名而覆盖。
+	if targetInfo, statErr := os.Lstat(newAbs); statErr == nil &&
+		targetInfo.Mode()&os.ModeSymlink == 0 &&
+		oldInfo.Mode()&os.ModeSymlink == 0 &&
+		os.SameFile(oldInfo, targetInfo) &&
+		strings.EqualFold(filepath.Base(oldAbsPath), filepath.Base(newAbs)) {
 		tmp, createErr := os.CreateTemp(dir, ".assetry-rename-*")
 		if createErr != nil {
 			return "", "", fmt.Errorf("创建改大小写中转文件失败: %w", createErr)

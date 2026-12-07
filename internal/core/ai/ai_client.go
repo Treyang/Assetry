@@ -273,6 +273,7 @@ func (c OpenAICompatClient) doGuardedRequest(ctx context.Context, cfg AIConfig, 
 		if guardErr != nil {
 			return nil, guardErr
 		}
+		defer guarded.CloseIdleConnections()
 		client = guarded
 		if proxyErr := c.checkAIProxyTarget(ctx, endpoint); proxyErr != nil {
 			return nil, proxyErr
@@ -361,11 +362,11 @@ func (c OpenAICompatClient) newGuardedHTTPClient(endpoint string, timeout time.D
 	dialer.Control = func(network, address string, _ syscall.RawConn) error {
 		host, port, splitErr := net.SplitHostPort(address)
 		if splitErr != nil {
-			return nil
+			return fmt.Errorf("AI 接口实际连接地址无法解析（%s）：已拒绝本次请求", address)
 		}
 		ip := net.ParseIP(strings.Trim(host, "[]"))
 		if ip == nil {
-			return nil
+			return fmt.Errorf("AI 接口实际连接地址不是合法 IP（%s）：已拒绝本次请求", address)
 		}
 		if allowedProxyIPs[net.JoinHostPort(ip.String(), port)] {
 			return nil
