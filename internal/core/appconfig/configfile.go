@@ -8,9 +8,15 @@ import (
 	"strings"
 )
 
-// ReadConfigFile 读取用户配置目录下的敏感配置文件：
-//   - 文件不存在：返回 (nil, false, nil)；
-//   - 其他读取错误：原样返回，绝不吞错。
+func defaultAppConfigPath(filename string) (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("读取用户配置目录失败: %w", err)
+	}
+	return filepath.Join(dir, "assetry", filename), nil
+}
+
+// ReadConfigFile 读取用户配置目录下的敏感配置文件（不存在返回 nil, false, nil）。
 func ReadConfigFile(path string) ([]byte, bool, error) {
 	trimmed := strings.TrimSpace(path)
 	if trimmed == "" {
@@ -26,9 +32,7 @@ func ReadConfigFile(path string) ([]byte, bool, error) {
 	return data, true, nil
 }
 
-// WriteConfigFileAtomic 原子写入用户配置文件：
-// 父目录 0700、同目录临时文件 0600 + write + fsync + close + rename + 目录 fsync，
-// 保证写入中断时不留下半截文件，且凭证与偏好文件绝不以宽松权限落地。
+// WriteConfigFileAtomic 0700 目录 + 0600 同目录 temp + fsync + rename 原子写入配置文件。
 func WriteConfigFileAtomic(path string, data []byte) error {
 	trimmed := strings.TrimSpace(path)
 	if trimmed == "" {
@@ -41,17 +45,12 @@ func WriteConfigFileAtomic(path string, data []byte) error {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return fmt.Errorf("设置配置目录权限失败: %w", err)
 	}
-	base := filepath.Base(trimmed)
-	tmp, err := os.CreateTemp(dir, "."+base+"-*.tmp")
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(trimmed)+"-*.tmp")
 	if err != nil {
 		return fmt.Errorf("创建配置临时文件失败: %w", err)
 	}
 	tmpName := tmp.Name()
-	cleanup := func(cause error) error {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return cause
-	}
+	cleanup := func(cause error) error { _ = tmp.Close(); _ = os.Remove(tmpName); return cause }
 	if err := tmp.Chmod(0o600); err != nil {
 		return cleanup(fmt.Errorf("设置配置文件权限失败: %w", err))
 	}
@@ -76,8 +75,7 @@ func WriteConfigFileAtomic(path string, data []byte) error {
 	return nil
 }
 
-// BackupConfigFile 把 srcPath 的原始字节备份到 backupPath（权限 0600）。
-// overwrite=false 且 backupPath 已存在时保持原备份不动，直接返回 nil。
+// BackupConfigFile 将 srcPath 原始字节以 0600 备份到 backupPath。
 func BackupConfigFile(srcPath, backupPath string, overwrite bool) error {
 	if !overwrite {
 		if _, err := os.Stat(backupPath); err == nil {
@@ -85,11 +83,8 @@ func BackupConfigFile(srcPath, backupPath string, overwrite bool) error {
 		}
 	}
 	data, exists, err := ReadConfigFile(srcPath)
-	if err != nil {
+	if err != nil || !exists {
 		return err
-	}
-	if !exists {
-		return nil
 	}
 	return WriteConfigFileAtomic(backupPath, data)
 }

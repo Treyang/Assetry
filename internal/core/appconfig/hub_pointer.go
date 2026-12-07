@@ -3,7 +3,6 @@ package appconfig
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -17,18 +16,9 @@ type hubPointerFile struct {
 	SavedAt int64  `json:"saved_at"`
 }
 
-// DefaultHubPointerPath 返回用户配置目录下的自定义数据目录指针路径（hub-dir.json）。
-// 与 last-library.json 分离，确保老 V3 资产库指针仍可被检测用于引导只读导入。
-func DefaultHubPointerPath() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", fmt.Errorf("读取用户配置目录失败: %w", err)
-	}
-	return filepath.Join(dir, "assetry", "hub-dir.json"), nil
-}
+func DefaultHubPointerPath() (string, error) { return defaultAppConfigPath("hub-dir.json") }
 
-// LoadHubPointer 读取用户自定义的数据目录路径；未配置返回 ("", false, nil)。
-func LoadHubPointer(path string) (dataDir string, ok bool, err error) {
+func LoadHubPointer(path string) (string, bool, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", false, nil
 	}
@@ -46,14 +36,12 @@ func LoadHubPointer(path string) (dataDir string, ok bool, err error) {
 	if file.Version != hubPointerVersion {
 		return "", false, fmt.Errorf("数据目录指针版本不受支持（%d）", file.Version)
 	}
-	dir := strings.TrimSpace(file.DataDir)
-	if dir == "" {
-		return "", false, fmt.Errorf("数据目录指针缺少路径")
+	if dir := strings.TrimSpace(file.DataDir); dir != "" {
+		return dir, true, nil
 	}
-	return dir, true, nil
+	return "", false, fmt.Errorf("数据目录指针缺少路径")
 }
 
-// SaveHubPointer 原子写入用户自定义的数据目录路径（0700 目录 / 0600 文件）。
 func SaveHubPointer(path, dataDir string, now time.Time) error {
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("数据目录指针路径为空")
@@ -66,11 +54,7 @@ func SaveHubPointer(path, dataDir string, now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("解析数据目录绝对路径失败: %w", err)
 	}
-	payload, err := json.Marshal(hubPointerFile{
-		Version: hubPointerVersion,
-		DataDir: abs,
-		SavedAt: now.UnixMilli(),
-	})
+	payload, err := json.Marshal(hubPointerFile{Version: hubPointerVersion, DataDir: abs, SavedAt: now.UnixMilli()})
 	if err != nil {
 		return fmt.Errorf("序列化数据目录指针失败: %w", err)
 	}

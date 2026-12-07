@@ -24,18 +24,14 @@ var (
 	vueShellRegisterOnce sync.Once
 )
 
-// buildFacadeService 构造供唯一 Vue 3 主窗消费的完整 Go 能力门面。
-// 写库全部经 mygo.RunOnMain 串行投递主线程，媒体协议走无锁 atomic.Pointer 快照。
 func (a *AppController) buildFacadeService() *facade.Service {
 	if a.facadeSvc != nil {
 		return a.facadeSvc
 	}
 	a.facadeSvc = facade.NewService(facade.Options{
-		Store:     a.store,
-		RunOnMain: mygo.RunOnMain,
+		Store: a.store, RunOnMain: mygo.RunOnMain,
 		OpenHandler: func(action, target string) error {
 			lower := strings.ToLower(strings.TrimSpace(target))
-			isHTTP := strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 			switch action {
 			case "reveal":
 				mygo.Shell.ShowItemInFolder(target)
@@ -45,30 +41,20 @@ func (a *AppController) buildFacadeService() *facade.Service {
 			case "quicklook":
 				return mygo.Shell.PreviewItem(target)
 			default:
-				if isHTTP {
+				if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
 					return mygo.Shell.OpenExternal(target)
 				}
 				return mygo.Shell.OpenPath(target)
 			}
 		},
-		ClipboardWriter: func(text string) error {
-			mygo.Clipboard.WriteText(text)
-			return nil
-		},
+		ClipboardWriter: func(text string) error { mygo.Clipboard.WriteText(text); return nil },
 		DropIngest: func(paths []string, targetMountUID string) (int, error) {
 			return a.ingestDroppedPathsForMount(paths, targetMountUID)
 		},
-		RescanMount: func(mountUID string) error {
-			a.scanSingleMountAsync(mountUID)
-			return nil
-		},
-		OnStateChanged: func(reason string) {
-			a.notifyVueStateChanged(reason)
-			a.invalidateNotch()
-		},
-		TriggerOCR:       func() { a.pumpOCR() },
-		TriggerAISummary: func() { a.pumpAISummary() },
-		GetBridgeStatus:  func() facade.BridgeStatusDTO { return a.bridgeStatusDTO() },
+		RescanMount:    func(mountUID string) error { a.scanSingleMountAsync(mountUID); return nil },
+		OnStateChanged: func(reason string) { a.notifyVueStateChanged(reason); a.invalidateNotch() },
+		TriggerOCR:     func() { a.pumpOCR() }, TriggerAISummary: func() { a.pumpAISummary() },
+		GetBridgeStatus: func() facade.BridgeStatusDTO { return a.bridgeStatusDTO() },
 		ResolvePairing: func(approve bool) error {
 			if a.bridge.pairing == nil {
 				return errors.New("当前没有等待审批的扩展配对请求")
@@ -86,9 +72,7 @@ func (a *AppController) buildFacadeService() *facade.Service {
 			a.notifyVueStateChanged("bridge:revoke")
 			return nil
 		},
-		GetPreferences: func() facade.PreferencesDTO {
-			return a.preferencesToFacadeDTO()
-		},
+		GetPreferences: func() facade.PreferencesDTO { return a.preferencesToFacadeDTO() },
 		SavePreferences: func(dto facade.PreferencesDTO) (facade.PreferencesDTO, error) {
 			return a.applyFacadePreferencesDTO(dto), nil
 		},
@@ -97,22 +81,16 @@ func (a *AppController) buildFacadeService() *facade.Service {
 }
 
 func (a *AppController) bridgeStatusDTO() facade.BridgeStatusDTO {
-	dto := facade.BridgeStatusDTO{}
+	var dto facade.BridgeStatusDTO
 	if srv := a.bridge.server; srv != nil {
-		dto.Running = true
-		dto.Port = srv.Port()
-		dto.PairedCount = srv.PairingCount()
+		dto.Running, dto.Port, dto.PairedCount = true, srv.Port(), srv.PairingCount()
 	}
 	if p := a.bridge.pairing; p != nil {
-		dto.PendingPair = &facade.PendingPairDTO{
-			ExtensionID:   p.extensionID,
-			ExtensionName: p.clientName,
-		}
+		dto.PendingPair = &facade.PendingPairDTO{ExtensionID: p.extensionID, ExtensionName: p.clientName}
 	}
 	return dto
 }
 
-// ingestDroppedPathsForMount 通过 005/013 异步三段式收容流水线接管来自 Vue 主窗原生 OnFileDrop 的真实路径。
 func (a *AppController) ingestDroppedPathsForMount(paths []string, targetMountUID string) (int, error) {
 	if a.store == nil || len(paths) == 0 {
 		return 0, nil
@@ -131,8 +109,7 @@ func (a *AppController) ingestDroppedPathsForMount(paths []string, targetMountUI
 		jobs  []*ingest.IngestJob
 		err   error
 	)
-	uid := strings.TrimSpace(targetMountUID)
-	if a.store.IsHubMode() && uid != "" {
+	if uid := strings.TrimSpace(targetMountUID); a.store.IsHubMode() && uid != "" {
 		if m, ok := a.store.MountByUID(uid); ok && m.State == "online" && m.Capability.CanWrite() {
 			batch, jobs, err = a.store.BeginMountFileIngest(m.UID, clean, false)
 		} else {
@@ -141,35 +118,27 @@ func (a *AppController) ingestDroppedPathsForMount(paths []string, targetMountUI
 	} else {
 		batch, jobs, err = a.store.BeginFileIngest(clean, false)
 	}
-	if err != nil {
+	if err != nil || batch == nil || len(jobs) == 0 {
 		return 0, err
-	}
-	if batch == nil || len(jobs) == 0 {
-		return 0, nil
 	}
 	a.launchIngestBatch(batch, jobs, false)
 	return len(jobs), nil
 }
 
-// ensureVueShellProtocols 一次性注册 Go 能力门面绑定与本地安全协议（assetry-app / assetry-media）。
 func (a *AppController) ensureVueShellProtocols() {
 	svc := a.buildFacadeService()
 	vueShellRegisterOnce.Do(func() {
 		mygo.BindAs("Assetry", svc)
-		if !mygo.Protocol.IsHandled("assetry-app") {
-			if err := mygo.Protocol.Handle("assetry-app", newVueAppAssetHandler()); err != nil {
-				log.Printf("assetry/vue: 注册 assetry-app 协议失败: %v", err)
-			}
-		}
-		if !mygo.Protocol.IsHandled("assetry-media") {
-			if err := mygo.Protocol.Handle("assetry-media", facade.NewMediaHandler(svc)); err != nil {
-				log.Printf("assetry/vue: 注册 assetry-media 协议失败: %v", err)
+		for scheme, h := range map[string]http.Handler{"assetry-app": newVueAppAssetHandler(), "assetry-media": facade.NewMediaHandler(svc)} {
+			if !mygo.Protocol.IsHandled(scheme) {
+				if err := mygo.Protocol.Handle(scheme, h); err != nil {
+					log.Printf("assetry/vue: 注册 %s 协议失败: %v", scheme, err)
+				}
 			}
 		}
 	})
 }
 
-// showVueMainWindow 打开或聚焦唯一的 Vue 3 主窗（与原生 Metal 顶部刘海共存）。
 func (a *AppController) showVueMainWindow() {
 	if !a.appReady {
 		return
@@ -177,35 +146,26 @@ func (a *AppController) showVueMainWindow() {
 	a.ensureVueShellProtocols()
 	if a.vueWin == nil {
 		a.vueWin = mygo.NewWindow(mygo.WindowOptions{
-			Title:           core.AppName,
-			Width:           MainWindowWidth,
-			Height:          MainWindowHeight,
-			MinWidth:        MainWindowMinW,
-			MinHeight:       MainWindowMinH,
-			TitleBarStyle:   mygo.TitleBarHiddenInset,
-			BackgroundColor: "#F7F5F0",
-			StateKey:        "main-window",
-			URL:             "assetry-app://app/",
+			Title: core.AppName, Width: MainWindowWidth, Height: MainWindowHeight,
+			MinWidth: MainWindowMinW, MinHeight: MainWindowMinH,
+			TitleBarStyle: mygo.TitleBarHiddenInset, BackgroundColor: "#F7F5F0",
+			StateKey: "main-window", URL: "assetry-app://app/",
 		})
 		a.vueWin.OnClose(func(e *mygo.CloseEvent) {
-			if a.quitting {
-				return
+			if !a.quitting {
+				e.PreventDefault()
+				a.vueWin.Hide()
 			}
-			e.PreventDefault()
-			a.vueWin.Hide()
 		})
-		a.vueWin.OnFocus(func() {
-			a.onVueWindowFocus()
-		})
+		a.vueWin.OnFocus(func() { a.onVueWindowFocus() })
 		a.vueWin.OnFileDrop(func(e *mygo.FileDropEvent) {
-			if e == nil || len(e.Paths) == 0 {
-				return
+			if e != nil && len(e.Paths) > 0 {
+				mygo.RunOnMain(func() {
+					if _, err := a.ingestDroppedPathsForMount(e.Paths, ""); err != nil {
+						log.Printf("assetry/vue: 原生拖入文件失败: %v", err)
+					}
+				})
 			}
-			mygo.RunOnMain(func() {
-				if _, err := a.ingestDroppedPathsForMount(e.Paths, ""); err != nil {
-					log.Printf("assetry/vue: 原生拖入文件失败: %v", err)
-				}
-			})
 		})
 	}
 	a.vueWin.Show()
@@ -227,15 +187,12 @@ func (a *AppController) openVueItem(itemID string) {
 	}
 }
 
-// notifyVueStateChanged 通知 Vue 3 主窗刷新状态，保证刘海、桥接、OCR/缩略图/AI 队列实时闭环。
 func (a *AppController) notifyVueStateChanged(reason string) {
-	if a.vueWin == nil || a.quitting {
-		return
+	if a.vueWin != nil && !a.quitting {
+		_ = vueStateChangedEvent.Emit(a.vueWin, map[string]string{"reason": reason})
 	}
-	_ = vueStateChangedEvent.Emit(a.vueWin, map[string]string{"reason": reason})
 }
 
-// newVueAppAssetHandler 返回服务于 assetry-app://app/ 的嵌入式静态前端 HTTP 处理器（含 SPA 回退与方法校验）。
 func newVueAppAssetHandler() http.Handler {
 	distFS, err := frontend.DistFS()
 	if err != nil {
@@ -250,16 +207,15 @@ func newVueAppAssetHandler() http.Handler {
 			http.Error(w, "仅支持 GET / HEAD", http.StatusMethodNotAllowed)
 			return
 		}
-		rawPath := r.URL.Path
-		if strings.Contains(rawPath, "..") {
+		if strings.Contains(r.URL.Path, "..") {
 			http.NotFound(w, r)
 			return
 		}
-		clean := strings.TrimPrefix(path.Clean("/"+rawPath), "/")
+		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 		if clean == "" || clean == "." {
 			clean = "index.html"
 		}
-		if f, openErr := distFS.Open(clean); openErr == nil {
+		if f, err := distFS.Open(clean); err == nil {
 			info, statErr := f.Stat()
 			_ = f.Close()
 			if statErr == nil && !info.IsDir() {
@@ -271,8 +227,8 @@ func newVueAppAssetHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		indexBytes, readErr := iofs.ReadFile(distFS, "index.html")
-		if readErr != nil {
+		indexBytes, err := iofs.ReadFile(distFS, "index.html")
+		if err != nil {
 			http.NotFound(w, r)
 			return
 		}

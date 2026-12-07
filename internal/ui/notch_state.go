@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// NotchStateKind 描述屏幕顶部刘海悬浮面板的四态状态机。
 type NotchStateKind int
 
 const (
@@ -19,13 +18,12 @@ const (
 	NotchOrganizeToast
 )
 
-// NotchPresentationState 是顶部刘海当前的展示态。
 type NotchPresentationState struct {
 	Kind           NotchStateKind
 	OrganizeItemID string
 }
 
-// ViewState 仅持有顶部刘海交互态、在途收容提示与桥接横幅文案（主窗状态已全量收口至 Vue 3）。
+// ViewState 持有顶部刘海交互态、在途收容提示与桥接横幅文案（主窗状态收口至 Vue 3）。
 type ViewState struct {
 	NotchState            NotchPresentationState
 	IsNotchPinned         bool
@@ -36,21 +34,17 @@ type ViewState struct {
 	NotchStatusHint       string
 	MainBannerToast       string
 	SelectedItemID        string
-
 	IngestBusy            bool
 	IngestCancelRequested bool
 	IngestStatusText      string
 
-	// 刘海只读分组缓存：仅在库修订号、搜索词或未打标开关变化时重建，避免悬停/滚动每帧重复分组。
 	cachedRev      int64
 	cachedQuery    string
 	cachedUntagged bool
 	cachedGroups   []model.ItemGroup
 }
 
-func NewViewState() *ViewState {
-	return &ViewState{}
-}
+func NewViewState() *ViewState { return &ViewState{} }
 
 func (v *ViewState) SetIngestBusy(busy bool) {
 	v.IngestBusy = busy
@@ -58,27 +52,24 @@ func (v *ViewState) SetIngestBusy(busy bool) {
 		v.IngestCancelRequested = false
 	}
 }
-
 func (v *ViewState) MarkIngestCancelRequested() {
 	if v.IngestBusy {
 		v.IngestCancelRequested = true
 	}
 }
-
 func (v *ViewState) CanUndoFromBanner(st *core.LibraryStore) bool {
 	return st != nil && st.HasUndoableDelete()
 }
 
 func (v *ViewState) ApplyNotice(n model.Notice) {
-	switch n.Channel {
-	case model.NoticeChannelNotch:
+	if n.Channel == model.NoticeChannelNotch {
 		v.NotchStatusHint = n.Text
-	default:
-		if n.Kind == model.NoticeClear {
-			v.MainBannerToast = ""
-		} else {
-			v.MainBannerToast = n.Text
-		}
+		return
+	}
+	if n.Kind == model.NoticeClear {
+		v.MainBannerToast = ""
+	} else {
+		v.MainBannerToast = n.Text
 	}
 }
 
@@ -93,13 +84,16 @@ func (v *ViewState) EnterNotchDropTarget(_ *core.LibraryStore) {
 	v.NotchState = NotchPresentationState{Kind: NotchDropTarget}
 }
 
+func (v *ViewState) idleNotchState() NotchPresentationState {
+	if v.IsNotchPinned {
+		return NotchPresentationState{Kind: NotchExpanded}
+	}
+	return NotchPresentationState{Kind: NotchCollapsed}
+}
+
 func (v *ViewState) ExitNotchDropTarget() {
 	if v.NotchState.Kind == NotchDropTarget {
-		if v.IsNotchPinned {
-			v.NotchState = NotchPresentationState{Kind: NotchExpanded}
-		} else {
-			v.NotchState = NotchPresentationState{Kind: NotchCollapsed}
-		}
+		v.NotchState = v.idleNotchState()
 	}
 }
 
@@ -107,21 +101,13 @@ func (v *ViewState) EnterOrganizeToast(itemID string) {
 	v.NotchState = NotchPresentationState{Kind: NotchOrganizeToast, OrganizeItemID: itemID}
 }
 
-func (v *ViewState) DismissOrganizeToast() {
-	if v.IsNotchPinned {
-		v.NotchState = NotchPresentationState{Kind: NotchExpanded}
-		return
-	}
-	v.NotchState = NotchPresentationState{Kind: NotchCollapsed}
-}
+func (v *ViewState) DismissOrganizeToast() { v.NotchState = v.idleNotchState() }
 
 func (v *ViewState) CollapseNotchIfUnpinned() {
 	if v.IsNotchPinned {
 		return
 	}
-	v.IsNotchQuickTextOpen = false
-	v.IsNotchSearchExpanded = false
-	v.NotchSearchQuery = ""
+	v.IsNotchQuickTextOpen, v.IsNotchSearchExpanded, v.NotchSearchQuery = false, false, ""
 	v.NotchState = NotchPresentationState{Kind: NotchCollapsed}
 }
 
@@ -136,11 +122,10 @@ func (v *ViewState) ActiveOrganizeItem(st *core.LibraryStore) *model.AssetItem {
 	if st == nil || v.NotchState.OrganizeItemID == "" {
 		return nil
 	}
-	item, ok := st.ItemByID(v.NotchState.OrganizeItemID)
-	if !ok {
-		return nil
+	if item, ok := st.ItemByID(v.NotchState.OrganizeItemID); ok {
+		return &item
 	}
-	return &item
+	return nil
 }
 
 func (v *ViewState) AfterItemRemoved(_ *core.LibraryStore, itemID string, _ int) {
@@ -176,30 +161,20 @@ func (v *ViewState) NotchFilteredGroups(st *core.LibraryStore) []model.ItemGroup
 	if st == nil {
 		return nil
 	}
-	rev := st.ReadRevision()
-	q := strings.TrimSpace(v.NotchSearchQuery)
+	rev, q := st.ReadRevision(), strings.TrimSpace(v.NotchSearchQuery)
 	if v.cachedRev == rev && v.cachedQuery == q && v.cachedUntagged == v.NotchFilterUntagged && v.cachedGroups != nil {
 		return v.cachedGroups
 	}
 	items := st.FilterItemsView(model.ItemQuery{
-		Text:         q,
-		UntaggedOnly: v.NotchFilterUntagged,
-		Filter:       model.SidebarFilter{Kind: model.FilterAll},
+		Text: q, UntaggedOnly: v.NotchFilterUntagged, Filter: model.SidebarFilter{Kind: model.FilterAll},
 	})
-	groups := model.GroupItems(items)
-	v.cachedRev = rev
-	v.cachedQuery = q
-	v.cachedUntagged = v.NotchFilterUntagged
-	v.cachedGroups = groups
-	return groups
+	v.cachedRev, v.cachedQuery, v.cachedUntagged, v.cachedGroups = rev, q, v.NotchFilterUntagged, model.GroupItems(items)
+	return v.cachedGroups
 }
 
 func groupContainsItem(g model.ItemGroup, id string) bool {
-	if id == "" {
-		return false
-	}
 	for _, m := range g.Members {
-		if m.ID == id {
+		if id != "" && m.ID == id {
 			return true
 		}
 	}
@@ -218,7 +193,6 @@ func indexOfItem(st *core.LibraryStore, id string) int {
 	return -1
 }
 
-// notchThumbCache 是专供顶部刘海最近 12 张小卡使用的微型位图缓存（上限 24 张，只读轻缩略图，绝不在 UI 线程解大图）。
 type notchThumbCache struct {
 	entries map[string]*ui.Bitmap
 	order   []string
@@ -244,9 +218,8 @@ func (c *notchThumbCache) get(thumbPath string) *ui.Bitmap {
 		return nil
 	}
 	if len(c.order) >= 24 {
-		evict := c.order[0]
+		delete(c.entries, c.order[0])
 		c.order = c.order[1:]
-		delete(c.entries, evict)
 	}
 	c.entries[thumbPath] = bmp
 	c.order = append(c.order, thumbPath)
@@ -254,21 +227,17 @@ func (c *notchThumbCache) get(thumbPath string) *ui.Bitmap {
 }
 
 func (c *notchThumbCache) evict(path string) {
-	if c == nil || path == "" {
-		return
+	if c != nil && path != "" {
+		delete(c.entries, path)
 	}
-	delete(c.entries, path)
 }
-
 func (c *notchThumbCache) clear() {
-	if c == nil {
-		return
+	if c != nil {
+		clear(c.entries)
+		c.order = c.order[:0]
 	}
-	clear(c.entries)
-	c.order = c.order[:0]
 }
 
-// drawNotchThumb 为刘海小卡或整理小条绘制缩略图；无缩略图时绘制克制的暖色类型徽标。
 func drawNotchThumb(c *ui.Context, cache *notchThumbCache, item model.AssetItem, w, h float32) ui.Element {
 	if bmp := cache.get(strings.TrimSpace(item.ThumbPath)); bmp != nil {
 		return ui.Image(c, bmp).Size(w, h).Clip()
@@ -286,16 +255,11 @@ func drawNotchThumb(c *ui.Context, cache *notchThumbCache, item model.AssetItem,
 			label = "FILE"
 		}
 	}
-	bg := ui.Hex("#3B3A32")
-	fg := ColorNotchAccent
+	bg, fg := ui.Hex("#3B3A32"), ColorNotchAccent
 	if model.IsXPostItem(item) {
-		bg = ui.Hex("#1E2C3A")
-		fg = ui.Hex("#58B4F5")
-		label = "X"
+		bg, fg, label = ui.Hex("#1E2C3A"), ui.Hex("#58B4F5"), "X"
 	}
 	box := ui.Box(c).Size(w, h).Background(bg).Center().Clip()
-	box.Children(func() {
-		ui.Text(c, label).FontSize(10).Bold().TextColor(fg).NoWrap()
-	})
+	box.Children(func() { ui.Text(c, label).FontSize(10).Bold().TextColor(fg).NoWrap() })
 	return box
 }
