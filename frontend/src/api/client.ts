@@ -1,275 +1,121 @@
 import type {
-  AddMountReq,
-  AddTagReq,
-  BatchMutationResp,
-  BootstrapDTO,
-  CopyRefReq,
-  CopyRefResp,
-  CreateNoteReq,
-  CreateWorkspaceMountReq,
-  DeleteItemsReq,
-  DeleteItemsResp,
-  ExtCountDTO,
-  FileDropPayload,
-  IngestDroppedFilesReq,
-  ItemDetailDTO,
-  MountCapability,
-  MountDTO,
-  MoveToMountReq,
-  OpenItemReq,
-  RemoveTagReq,
-  SaveTextFileReq,
-  SearchReq,
-  SearchResp,
-  SetTierReq,
-  TagCountDTO,
-  TextFileDTO,
-  TreeNodeDTO,
-  UndoDeleteResp,
-  UpdateItemMetaReq,
+  AddMountReq, AddTagReq, AIFeatureRule, AIProvider, AISettings, AISettingsResp,
+  AIRuleTrialResult, BatchMutationResp, BootstrapDTO, BridgeStatusDTO, CopyRefReq,
+  CopyRefResp, CorruptStateDTO, CreateNoteReq, CreateWorkspaceMountReq, DeleteItemsReq,
+  DeleteItemsResp, ExportResultDTO, FileDropPayload, IngestDroppedFilesReq, ItemDetailDTO,
+  MountCapability, MountDTO, MoveToMountReq, OpenItemReq, PreferencesDTO, RelocateMountReq,
+  RemoveTagReq, RenameItemReq, SaveCollectionReq, SaveTextFileReq, SearchReq, SearchResp,
+  SetTierReq, TextFileDTO, TreeNodeDTO, UndoDeleteResp, UpdateItemMetaReq,
 } from '../types/ipc'
 
 export class DesktopDisconnectedError extends Error {
   readonly code = 'DESKTOP_DISCONNECTED'
-
   constructor(action = '执行该操作') {
     super(`未连接桌面端，暂时无法${action}`)
     this.name = 'DesktopDisconnectedError'
   }
 }
-
-export function isDesktopConnected(): boolean {
-  return typeof window !== 'undefined' && typeof window.mygo?.call === 'function'
-}
+export const isDesktopConnected = () => typeof window !== 'undefined' && typeof window.mygo?.call === 'function'
 
 async function callDesktop<T>(method: string, actionLabel: string, ...args: unknown[]): Promise<T> {
-  if (!isDesktopConnected() || !window.mygo) {
-    throw new DesktopDisconnectedError(actionLabel)
-  }
+  if (!isDesktopConnected() || !window.mygo) throw new DesktopDisconnectedError(actionLabel)
   return window.mygo.call<T>(`Assetry.${method}`, ...args)
 }
-
-function normalizeTagCount(raw: unknown): TagCountDTO {
-  const obj = (raw ?? {}) as Record<string, unknown>
-  return {
-    tag: String(obj.tag ?? obj.name ?? ''),
-    count: Number(obj.count ?? 0),
-  }
-}
-
-function normalizeExtCount(raw: unknown): ExtCountDTO {
-  const obj = (raw ?? {}) as Record<string, unknown>
-  return {
-    ext: String(obj.ext ?? obj.name ?? ''),
-    count: Number(obj.count ?? 0),
-  }
-}
-
 export const EMPTY_BOOTSTRAP: BootstrapDTO = {
-  hubDataDir: '',
-  isReadOnly: true,
-  counts: { all: 0, assets: 0, collections: 0, untagged: 0 },
-  mounts: [],
-  tags: [],
-  canUndoDelete: false,
+  hubDataDir: '', isReadOnly: true, counts: { all: 0, assets: 0, collections: 0, untagged: 0 },
+  mounts: [], tags: [], canUndoDelete: false,
+}
+export const EMPTY_PREFERENCES: PreferencesDTO = {
+  displayName: '本地用户', initials: '', avatarTone: 'terracotta', email: '', role: '', bio: '',
+  themePreset: 'warm_paper', primaryHex: '', surfaceHex: '', fontFamily: '', fontSizePx: 13,
+  notchEnabled: true, notchHoverExpand: true, notchHoverDelayMs: 200,
+  notchShowRecent: true, notchShowQuickText: true, notchShowOrganize: true,
+  defaultDropMountUid: '', lastWorkspaceDir: '', appVersion: '',
 }
 
-export const EMPTY_SEARCH_RESP: SearchResp = {
-  groups: [],
-  total: 0,
-  availableExts: [],
-  topTags: [],
+function onEvent(event: string, handler: (raw: unknown) => void): () => void {
+  if (typeof window === 'undefined' || typeof window.mygo?.on !== 'function') return () => {}
+  const unsub = window.mygo.on(event, handler)
+  return () => typeof unsub === 'function' ? unsub() : window.mygo?.off?.(event, handler)
 }
 
 export const assetryClient = {
   isConnected: isDesktopConnected,
-
   async getBootstrap(): Promise<BootstrapDTO> {
-    if (!isDesktopConnected()) {
-      return { ...EMPTY_BOOTSTRAP, counts: { ...EMPTY_BOOTSTRAP.counts }, mounts: [], tags: [] }
-    }
+    if (!isDesktopConnected()) return structuredClone(EMPTY_BOOTSTRAP)
     const raw = await callDesktop<BootstrapDTO>('GetBootstrap', '加载工作区信息')
-    return {
-      hubDataDir: raw?.hubDataDir ?? '',
-      isReadOnly: Boolean(raw?.isReadOnly),
-      counts: {
-        all: raw?.counts?.all ?? 0,
-        assets: raw?.counts?.assets ?? 0,
-        collections: raw?.counts?.collections ?? 0,
-        untagged: raw?.counts?.untagged ?? 0,
-      },
-      mounts: Array.isArray(raw?.mounts) ? raw.mounts : [],
-      tags: Array.isArray(raw?.tags) ? raw.tags.map(normalizeTagCount).filter((t) => t.tag) : [],
-      canUndoDelete: Boolean(raw?.canUndoDelete),
-    }
+    return { ...EMPTY_BOOTSTRAP, ...raw, mounts: raw.mounts ?? [], tags: raw.tags ?? [] }
   },
-
   async search(req: SearchReq): Promise<SearchResp> {
-    if (!isDesktopConnected()) {
-      return { ...EMPTY_SEARCH_RESP, groups: [], availableExts: [], topTags: [] }
-    }
-    const raw = await callDesktop<SearchResp>('Search', '检索条目', req)
-    return {
-      groups: Array.isArray(raw?.groups) ? raw.groups : [],
-      total: Number(raw?.total ?? 0),
-      availableExts: Array.isArray(raw?.availableExts)
-        ? raw.availableExts.map(normalizeExtCount).filter((e) => e.ext)
-        : [],
-      topTags: Array.isArray(raw?.topTags)
-        ? raw.topTags.map(normalizeTagCount).filter((t) => t.tag)
-        : [],
-    }
+    if (!isDesktopConnected()) return { groups: [], total: 0, availableExts: [], topTags: [] }
+    const raw = await callDesktop<SearchResp>('Search', '检索条目', { limit: 2000, ...req })
+    return { ...raw, groups: raw.groups ?? [], availableExts: raw.availableExts ?? [], topTags: raw.topTags ?? [] }
   },
-
   async getItem(idOrUid: string): Promise<ItemDetailDTO> {
     const raw = await callDesktop<ItemDetailDTO>('GetItem', '读取条目详情', idOrUid)
-    return {
-      ...raw,
-      sourceLinks: Array.isArray(raw?.sourceLinks) ? raw.sourceLinks : [],
-      members: Array.isArray(raw?.members) ? raw.members : [],
-    }
+    return { ...raw, tags: raw.tags ?? [], sourceLinks: raw.sourceLinks ?? [], members: raw.members ?? [] }
   },
-
-  async readTextFile(itemId: string): Promise<TextFileDTO> {
-    return callDesktop<TextFileDTO>('ReadTextFile', '读取文档正文', itemId)
-  },
-
-  async saveTextFile(req: SaveTextFileReq): Promise<TextFileDTO> {
-    return callDesktop<TextFileDTO>('SaveTextFile', '保存文档正文', {
-      itemId: req.itemId,
-      content: req.content,
-      expected: {
-        size: req.baseSize,
-        mtimeNs: req.baseMtimeNs,
-        sha256: req.baseSha256,
-      },
-    })
-  },
-
-  async createNote(req: CreateNoteReq): Promise<ItemDetailDTO> {
-    return callDesktop<ItemDetailDTO>('CreateNote', '新建笔记', req)
-  },
-
-  async updateItemMeta(req: UpdateItemMetaReq): Promise<ItemDetailDTO> {
-    return callDesktop<ItemDetailDTO>('UpdateItemMeta', '更新条目信息', req)
-  },
-
-  async addTag(req: AddTagReq): Promise<BatchMutationResp> {
-    return callDesktop<BatchMutationResp>('AddTag', '添加标签', req)
-  },
-
-  async removeTag(req: RemoveTagReq): Promise<BatchMutationResp> {
-    return callDesktop<BatchMutationResp>('RemoveTag', '移除标签', req)
-  },
-
-  async setTier(req: SetTierReq): Promise<BatchMutationResp> {
-    return callDesktop<BatchMutationResp>('SetTier', '切换精选状态', req)
-  },
-
-  async moveToMount(req: MoveToMountReq): Promise<BatchMutationResp> {
-    return callDesktop<BatchMutationResp>('MoveToMount', '移动到文件夹', req)
-  },
-
-  async deleteItems(req: DeleteItemsReq): Promise<DeleteItemsResp> {
-    return callDesktop<DeleteItemsResp>('DeleteItems', '移入废纸篓', req)
-  },
-
-  async undoDelete(): Promise<UndoDeleteResp> {
-    return callDesktop<UndoDeleteResp>('UndoDelete', '撤回删除')
-  },
-
-  async openItem(req: OpenItemReq): Promise<void> {
-    await callDesktop<unknown>('OpenItem', '打开条目', req)
-  },
-
-  async copyRef(req: CopyRefReq): Promise<CopyRefResp> {
-    return callDesktop<CopyRefResp>('CopyRef', '复制引用', req)
-  },
-
-  async addMount(req: AddMountReq): Promise<MountDTO> {
-    return callDesktop<MountDTO>('AddMount', '挂载文件夹', {
-      path: req.path,
-      displayName: req.name ?? '',
-      capability: req.capability,
-    })
-  },
-
-  async createWorkspaceMount(req: CreateWorkspaceMountReq): Promise<MountDTO> {
-    return callDesktop<MountDTO>('CreateWorkspaceMount', '新建文件夹', req)
-  },
-
-  async updateMountCapability(mountUid: string, capability: MountCapability): Promise<MountDTO> {
-    return callDesktop<MountDTO>('UpdateMountCapability', '切换文件夹权限', mountUid, capability)
-  },
-
-  async removeMount(mountUid: string): Promise<void> {
-    await callDesktop<unknown>('RemoveMount', '移除文件夹挂载', mountUid)
-  },
-
-  async rescanMount(mountUid: string): Promise<void> {
-    await callDesktop<unknown>('RescanMount', '重扫文件夹', mountUid)
-  },
-
-  async ingestDroppedFiles(req: IngestDroppedFilesReq): Promise<BatchMutationResp> {
-    return callDesktop<BatchMutationResp>('IngestDroppedFiles', '收容拖入文件', req)
-  },
-
+  readTextFile: (itemId: string) => callDesktop<TextFileDTO>('ReadTextFile', '读取文档正文', itemId),
+  saveTextFile: (req: SaveTextFileReq) => callDesktop<TextFileDTO>('SaveTextFile', '保存文档正文', req),
+  saveTextFileCopy: (req: SaveTextFileReq) => callDesktop<TextFileDTO>('SaveTextFileCopy', '另存文档副本', req),
+  createNote: (req: CreateNoteReq) => callDesktop<ItemDetailDTO>('CreateNote', '新建笔记', req),
+  updateItemMeta: (req: UpdateItemMetaReq) => callDesktop<ItemDetailDTO>('UpdateItemMeta', '更新条目信息', req),
+  renameItem: (req: RenameItemReq) => callDesktop<ItemDetailDTO>('RenameItem', '重命名文件', req),
+  addTag: (req: AddTagReq) => callDesktop<BatchMutationResp>('AddTag', '添加标签', req),
+  removeTag: (req: RemoveTagReq) => callDesktop<BatchMutationResp>('RemoveTag', '移除标签', req),
+  setTier: (req: SetTierReq) => callDesktop<BatchMutationResp>('SetTier', '切换精选状态', req),
+  moveToMount: (req: MoveToMountReq) => callDesktop<BatchMutationResp>('MoveToMount', '移动到文件夹', req),
+  deleteItems: (req: DeleteItemsReq) => callDesktop<DeleteItemsResp>('DeleteItems', '移入废纸篓', req),
+  undoDelete: () => callDesktop<UndoDeleteResp>('UndoDelete', '撤回删除'),
+  openItem: async (req: OpenItemReq) => { await callDesktop<unknown>('OpenItem', '打开条目', req) },
+  copyRef: (req: CopyRefReq) => callDesktop<CopyRefResp>('CopyRef', '复制引用', req),
+  retryOCR: async (itemId: string) => { await callDesktop<unknown>('RetryOCR', '重新识别文字', itemId) },
+  relinkMissingFile: (itemId: string) => callDesktop<ItemDetailDTO>('RelinkMissingFile', '重新关联原文件', itemId),
+  saveCollectionToAsset: (req: SaveCollectionReq) => callDesktop<BatchMutationResp>('SaveCollectionToAsset', '转存为资产', req),
+  exportCollectionsMarkdown: () => callDesktop<ExportResultDTO>('ExportCollectionsMarkdown', '导出收藏夹'),
+  exportMetadataJSON: () => callDesktop<ExportResultDTO>('ExportMetadataJSON', '导出元数据'),
+  pickDirectory: (title = '选择文件夹') => callDesktop<string>('PickDirectory', title, title),
+  addMount: (req: AddMountReq) => callDesktop<MountDTO>('AddMount', '挂载文件夹', req),
+  createWorkspaceMount: (req: CreateWorkspaceMountReq) => callDesktop<MountDTO>('CreateWorkspaceMount', '新建文件夹', req),
+  updateMountCapability: (mountUid: string, capability: MountCapability) =>
+    callDesktop<MountDTO>('UpdateMountCapability', '切换文件夹权限', mountUid, capability),
+  removeMount: async (mountUid: string) => { await callDesktop<unknown>('RemoveMount', '移除文件夹挂载', mountUid) },
+  rescanMount: async (mountUid: string) => { await callDesktop<unknown>('RescanMount', '重扫文件夹', mountUid) },
+  relocateMount: (req: RelocateMountReq) => callDesktop<MountDTO>('RelocateMount', '重新指定文件夹位置', req),
+  ingestDroppedFiles: (req: IngestDroppedFilesReq) => callDesktop<BatchMutationResp>('IngestDroppedFiles', '收容拖入文件', req),
   async listTreeNodes(mountUid: string): Promise<TreeNodeDTO[]> {
-    if (!isDesktopConnected()) {
-      return []
-    }
-    const raw = await callDesktop<unknown[]>('ListTreeNodes', '读取子目录', mountUid)
-    if (!Array.isArray(raw)) {
-      return []
-    }
-    const normalizeNode = (item: unknown): TreeNodeDTO => {
-      const obj = (item ?? {}) as Record<string, unknown>
-      const children = Array.isArray(obj.children) ? obj.children.map(normalizeNode) : undefined
-      return {
-        name: String(obj.name ?? ''),
-        relPath: String(obj.relPath ?? obj.path ?? ''),
-        count: Number(obj.count ?? obj.totalCount ?? obj.fileCount ?? 0),
-        children,
-      }
-    }
-    return raw.map(normalizeNode).filter((n) => n.relPath !== '')
+    if (!isDesktopConnected()) return []
+    return callDesktop<TreeNodeDTO[]>('ListTreeNodes', '读取子目录', mountUid)
   },
-
-  onFileDrop(handler: (payload: FileDropPayload) => void): () => void {
-    if (typeof window === 'undefined' || typeof window.mygo?.on !== 'function') {
-      return () => {}
-    }
-    const listener = (raw: unknown) => {
-      const obj = (raw ?? {}) as Partial<FileDropPayload>
-      const paths = Array.isArray(obj.paths)
-        ? obj.paths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
-        : []
-      if (paths.length > 0) {
-        handler({ paths })
-      }
-    }
-    const unsub = window.mygo.on('mygo:file-drop', listener)
-    return () => {
-      if (typeof unsub === 'function') {
-        unsub()
-      } else if (typeof window.mygo?.off === 'function') {
-        window.mygo.off('mygo:file-drop', listener)
-      }
-    }
+  getCorruptState: () => callDesktop<CorruptStateDTO>('GetCorruptState', '读取恢复状态'),
+  recoverFromBackup: async () => { await callDesktop<unknown>('RecoverFromBackup', '从备份恢复') },
+  openCorruptReadOnly: async () => { await callDesktop<unknown>('OpenCorruptReadOnly', '只读打开') },
+  migrateHubDataDir: (newDir = '') => callDesktop<string>('MigrateHubDataDir', '迁移数据目录', newDir),
+  getBridgeStatus: () => callDesktop<BridgeStatusDTO>('GetBridgeStatus', '读取扩展桥接状态'),
+  resolvePairing: async (approve: boolean) => { await callDesktop<unknown>('ResolvePairing', '处理扩展配对', { approve }) },
+  revokeAllPairings: async () => { await callDesktop<unknown>('RevokeAllPairings', '撤销全部配对') },
+  getPreferences: () => callDesktop<PreferencesDTO>('GetPreferences', '读取界面偏好'),
+  savePreferences: (req: PreferencesDTO) => callDesktop<PreferencesDTO>('SavePreferences', '保存界面偏好', req),
+  getAISettings: () => callDesktop<AISettingsResp>('GetAISettings', '读取模型与规则'),
+  saveAISettings: async (req: AISettings) => { await callDesktop<unknown>('SaveAISettings', '保存模型与规则', req) },
+  testAIProvider: (provider: AIProvider, model: string) =>
+    callDesktop<string>('TestAIProvider', '测试模型连通性', { provider, model }),
+  fetchAIModels: (provider: AIProvider) => callDesktop<string[]>('FetchAIModels', '拉取模型列表', provider),
+  runAIRuleTrial: (rule: AIFeatureRule, itemId: string) =>
+    callDesktop<AIRuleTrialResult>('RunAIRuleTrial', '试跑 AI 规则', { rule, itemId }),
+  applyAIRuleTrial: async (result: AIRuleTrialResult) => { await callDesktop<unknown>('ApplyAIRuleTrial', '写入 AI 规则结果', result) },
+  startAISummaryBackfill: () => callDesktop<BatchMutationResp>('StartAISummaryBackfill', '补生成收藏夹摘要'),
+  onFileDrop(handler: (payload: FileDropPayload) => void) {
+    return onEvent('mygo:file-drop', (raw) => {
+      const paths = (raw as Partial<FileDropPayload>)?.paths
+      if (Array.isArray(paths)) handler({ paths: paths.filter((p): p is string => typeof p === 'string' && p.trim() !== '') })
+    })
   },
-
-  onAssetryChanged(handler: () => void): () => void {
-    if (typeof window === 'undefined' || typeof window.mygo?.on !== 'function') {
-      return () => {}
-    }
-    const listener = () => handler()
-    const unsub = window.mygo.on('assetry:changed', listener)
-    return () => {
-      if (typeof unsub === 'function') {
-        unsub()
-      } else if (typeof window.mygo?.off === 'function') {
-        window.mygo.off('assetry:changed', listener)
-      }
-    }
+  onAssetryChanged(handler: (reason: string) => void) {
+    return onEvent('assetry:changed', (raw) => {
+      const value = raw as { reason?: unknown; detail?: unknown } | null
+      const reason = typeof raw === 'string' ? raw : String(value?.reason ?? value?.detail ?? '')
+      handler(reason)
+    })
   },
 }

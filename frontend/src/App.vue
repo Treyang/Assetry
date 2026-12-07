@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { assetryClient, EMPTY_BOOTSTRAP, isDesktopConnected } from './api/client'
+import { assetryClient, EMPTY_BOOTSTRAP, EMPTY_PREFERENCES, isDesktopConnected } from './api/client'
+import AssetTreeStage from './components/AssetTreeStage.vue'
 import BatchBar from './components/BatchBar.vue'
 import CollectionsFeed from './components/CollectionsFeed.vue'
 import ContextMenu from './components/ContextMenu.vue'
@@ -9,43 +10,22 @@ import GalleryView from './components/GalleryView.vue'
 import IconSvg from './components/IconSvg.vue'
 import InspectorPanel from './components/InspectorPanel.vue'
 import ModalDialogs, { type PendingDeleteConfirm } from './components/ModalDialogs.vue'
+import SettingsModal from './components/SettingsModal.vue'
 import SidebarNav from './components/SidebarNav.vue'
 import TopToolbar from './components/TopToolbar.vue'
 import type {
-  BootstrapDTO,
-  CopyRefKind,
-  ExtCountDTO,
-  ItemDetailDTO,
-  ItemGroupDTO,
-  KindGroup,
-  MountCapability,
-  MountDTO,
-  OpenAction,
-  ScopeType,
-  SearchReq,
-  SmartViewPreset,
-  TagCountDTO,
-  TreeNodeDTO,
+  BootstrapDTO, BridgeStatusDTO, CopyRefKind, CorruptStateDTO, ExtCountDTO,
+  ItemDetailDTO, ItemGroupDTO, KindGroup, MountCapability, OpenAction,
+  PreferencesDTO, ScopeType, SearchReq, SmartViewPreset, TagCountDTO, TreeNodeDTO,
 } from './types/ipc'
-import {
-  copyToClipboard,
-  isEditableElement,
-  isMountWritable,
-  kindGroupLabel,
-  loadSmartViews,
-  saveSmartViews,
-} from './utils/format'
-import { findNextSpatialItem, type SpatialDirection } from './utils/spatialNav'
+import { copyToClipboard, isEditableElement, isMountWritable, itemIsReadOnly, kindGroupLabel, loadSmartViews, saveSmartViews } from './utils/format'
+import { applyPreferencesTheme } from './utils/theme'
 
 const connected = ref(isDesktopConnected())
-const bootstrap = ref<BootstrapDTO>({
-  ...EMPTY_BOOTSTRAP,
-  counts: { ...EMPTY_BOOTSTRAP.counts },
-  mounts: [],
-  tags: [],
-})
-
-// 导航与查询状态（首页默认直进「资产」页）
+const bootstrap = ref<BootstrapDTO>(structuredClone(EMPTY_BOOTSTRAP))
+const preferences = ref<PreferencesDTO>({ ...EMPTY_PREFERENCES })
+const bridge = ref<BridgeStatusDTO>({ running: false, port: 0, pairedCount: 0 })
+const corrupt = ref<CorruptStateDTO>({ isActive: false, errorText: '', latestBackupPath: '', readOnlyMode: false })
 const activeScope = ref<ScopeType>('assets')
 const activeMountUid = ref('')
 const activeSubPath = ref('')
@@ -56,1221 +36,278 @@ const kindGroup = ref<KindGroup>('')
 const selectedExts = ref<string[]>([])
 const selectedTags = ref<string[]>([])
 const scopePinned = ref(false)
-
-// 搜索结果状态
-const loadingSearch = ref(false)
+const loading = ref(false)
 const groups = ref<ItemGroupDTO[]>([])
 const total = ref(0)
 const availableExts = ref<ExtCountDTO[]>([])
 const topTags = ref<TagCountDTO[]>([])
-
-// 目录树缓存（懒加载）
 const treeByMount = reactive<Record<string, TreeNodeDTO[]>>({})
-const loadingTreeMounts = reactive<Record<string, boolean>>({})
-
-// 多选与检查器状态
+const treeLoading = reactive<Record<string, boolean>>({})
 const selectedIds = ref<Set<string>>(new Set())
 const primarySelectedId = ref<string | null>(null)
 const lastAnchorId = ref<string | null>(null)
 const inspectorEnabled = ref(true)
 const activeDetail = ref<ItemDetailDTO | null>(null)
 const loadingDetail = ref(false)
-
-// 本地持久化智能视图
 const smartViews = ref<SmartViewPreset[]>(loadSmartViews())
-
-// 弹窗与右键菜单状态
 const addMountOpen = ref(false)
 const createNoteOpen = ref(false)
+const noteJournalInitial = ref(false)
 const saveSmartViewOpen = ref(false)
+const settingsOpen = ref(false)
 const deleteConfirm = ref<PendingDeleteConfirm | null>(null)
-const ctxMenu = reactive<{ open: boolean; itemId: string | null; x: number; y: number }>({
-  open: false,
-  itemId: null,
-  x: 0,
-  y: 0,
-})
-
-// Toast 提示
-interface ToastState {
-  message: string
-  showUndo?: boolean
-}
-const toast = ref<ToastState | null>(null)
-let toastTimer: number | null = null
-
-// 组件 Refs
+const homeView = ref<'gallery' | 'tree'>('gallery')
+const ctxMenu = reactive({ open: false, itemId: '', x: 0, y: 0 })
+const toast = ref<{ message: string; showUndo?: boolean } | null>(null)
+let toastTimer = 0
+let searchTimer = 0
+let changedTimer = 0
+let bridgeTimer = 0
+let searchSeq = 0
+let detailSeq = 0
+let writeDepth = 0
+let searchVersion = 0
+let searchRunning = false
+let searchQueued = false
 const toolbarRef = ref<InstanceType<typeof TopToolbar> | null>(null)
 const galleryRef = ref<InstanceType<typeof GalleryView> | null>(null)
 const docsRef = ref<InstanceType<typeof DocsWorkbench> | null>(null)
 const feedRef = ref<InstanceType<typeof CollectionsFeed> | null>(null)
-
-let searchSeq = 0
-let detailSeq = 0
-let searchDebounceTimer: number | null = null
-let changedDebounceTimer: number | null = null
-
-const activeMount = computed<MountDTO | null>(() => {
-  if (activeScope.value !== 'mount' || !activeMountUid.value) return null
-  return bootstrap.value.mounts.find((m) => m.uid === activeMountUid.value) ?? null
+const activeMount = computed(() => activeScope.value === 'mount' ? bootstrap.value.mounts.find((mount) => mount.uid === activeMountUid.value) ?? null : null)
+const isCrossLibrarySearch = computed(() => !scopePinned.value && Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length))
+const viewMode = computed(() => !isCrossLibrarySearch.value && activeScope.value === 'collections' ? 'collections' : !isCrossLibrarySearch.value && activeMount.value?.viewMode === 'docs' ? 'docs' : 'gallery')
+const scopeTitle = computed(() => activeMount.value?.name ?? ({ assets: '资产', all: assetsOnly.value ? '全部 · 精选' : '全部', collections: '收藏夹', untagged: '未打标', mount: '文件夹' }[activeScope.value]))
+const scopePillLabel = computed(() => scopePinned.value ? scopeTitle.value : '')
+const hasActiveFilters = computed(() => Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length || assetsOnly.value))
+const showInspector = computed(() => inspectorEnabled.value && selectedIds.value.size === 1 && activeDetail.value !== null && viewMode.value !== 'docs')
+const activeDetailReadOnly = computed(() => itemIsReadOnly(activeDetail.value, bootstrap.value.mounts, bootstrap.value.isReadOnly))
+const selectedReadOnly = computed(() => {
+  if (bootstrap.value.isReadOnly || !connected.value) return true
+  return groups.value.some((group) => selectedIds.value.has(group.cover.id) && itemIsReadOnly(group.cover, bootstrap.value.mounts, bootstrap.value.isReadOnly))
 })
-
-const isCrossLibrarySearch = computed(
-  () =>
-    !scopePinned.value &&
-    (query.value.trim().length > 0 ||
-      kindGroup.value !== '' ||
-      selectedExts.value.length > 0 ||
-      selectedTags.value.length > 0),
-)
-
-const activeViewMode = computed<'gallery' | 'docs' | 'collections'>(() => {
-  if (!isCrossLibrarySearch.value) {
-    if (activeScope.value === 'collections') return 'collections'
-    if (activeScope.value === 'mount' && activeMount.value?.viewMode === 'docs') return 'docs'
-  }
-  return 'gallery'
-})
-
-const effectiveAssetsOnly = computed(() => activeScope.value === 'assets' || assetsOnly.value)
-
-const scopeTitle = computed(() => {
-  if (activeScope.value === 'mount' && activeMount.value) {
-    return activeMount.value.name
-  }
-  switch (activeScope.value) {
-    case 'collections':
-      return '收藏夹'
-    case 'untagged':
-      return '未打标'
-    case 'assets':
-      return '资产'
-    default:
-      return assetsOnly.value ? '全部 · 精选' : '全部'
-  }
-})
-
-const scopePillLabel = computed(() => {
-  if (!scopePinned.value) return ''
-  if (activeScope.value === 'mount' && activeMount.value) return activeMount.value.name
-  if (activeScope.value === 'assets') return '资产'
-  if (activeScope.value === 'collections') return '收藏夹'
-  if (activeScope.value === 'untagged') return '未打标'
-  return ''
-})
-
-const hasActiveFilters = computed(
-  () =>
-    query.value.trim().length > 0 ||
-    kindGroup.value !== '' ||
-    selectedExts.value.length > 0 ||
-    selectedTags.value.length > 0 ||
-    assetsOnly.value,
-)
-
-const smartViewSummary = computed(() => {
-  const parts: string[] = []
-  if (scopePinned.value && scopePillLabel.value) {
-    parts.push(`范围：${scopePillLabel.value}`)
-  } else {
-    parts.push(assetsOnly.value ? '范围：全库精选' : '范围：全库')
-  }
-  if (query.value.trim()) parts.push(`关键词：「${query.value.trim()}」`)
-  if (kindGroup.value) parts.push(`类型：${kindGroupLabel(kindGroup.value)}`)
-  if (selectedExts.value.length > 0) parts.push(`格式：${selectedExts.value.join(' ')}`)
-  if (selectedTags.value.length > 0) {
-    parts.push(`标签：${selectedTags.value.map((t) => `#${t}`).join(' ')}`)
-  }
-  return parts.join(' · ')
-})
-
-const showInspector = computed(
-  () =>
-    inspectorEnabled.value &&
-    selectedIds.value.size === 1 &&
-    activeDetail.value !== null,
-)
-
-const activeDetailTags = computed(() => {
-  if (!activeDetail.value) return []
-  const match = groups.value.find((g) => g.cover.id === activeDetail.value?.id)
-  return match?.tags ?? []
-})
-
-const activeDetailReadOnly = computed(() => {
-  if (bootstrap.value.isReadOnly) return true
-  if (!activeDetail.value) return true
-  const mount = bootstrap.value.mounts.find((m) => m.uid === activeDetail.value?.mountUid)
-  if (mount && mount.capability === 'read_only') return true
-  return false
-})
-
-const ctxMenuItem = computed(() => {
-  if (ctxMenu.itemId === null) return null
-  return groups.value.find((g) => g.cover.id === ctxMenu.itemId)?.cover ?? null
-})
-
+const ctxMenuItem = computed(() => groups.value.find((group) => group.cover.id === ctxMenu.itemId)?.cover ?? null)
+const ctxMenuReadOnly = computed(() => itemIsReadOnly(ctxMenuItem.value, bootstrap.value.mounts, bootstrap.value.isReadOnly))
 const defaultWritableMountUid = computed(() => {
-  if (activeMount.value && isMountWritable(activeMount.value)) {
-    return activeMount.value.uid
-  }
-  return ''
+  if (activeMount.value && isMountWritable(activeMount.value)) return activeMount.value.uid
+  return bootstrap.value.mounts.find((mount) => mount.kind === 'system_inbox' && isMountWritable(mount))?.uid ?? bootstrap.value.mounts.find((mount) => isMountWritable(mount) && mount.kind !== 'system_collections')?.uid ?? ''
 })
+const smartViewSummary = computed(() => [scopePinned.value ? `范围：${scopePillLabel.value}` : '范围：全库', query.value.trim() && `关键词：「${query.value.trim()}」`, kindGroup.value && `类型：${kindGroupLabel(kindGroup.value)}`, selectedExts.value.length && `格式：${selectedExts.value.join(' ')}`, selectedTags.value.length && `标签：${selectedTags.value.map((tag) => `#${tag}`).join(' ')}`].filter(Boolean).join(' · '))
+const canSetTier = computed(() => groups.value.some((group) => selectedIds.value.has(group.cover.id) && group.cover.space !== 'collection'))
 
 function showToast(message: string, options?: { showUndo?: boolean; durationMs?: number }) {
-  if (toastTimer !== null) {
-    window.clearTimeout(toastTimer)
-    toastTimer = null
-  }
+  window.clearTimeout(toastTimer)
   toast.value = { message, showUndo: options?.showUndo }
-  toastTimer = window.setTimeout(() => {
-    toast.value = null
-    toastTimer = null
-  }, options?.durationMs ?? 3200)
+  toastTimer = window.setTimeout(() => { toast.value = null }, options?.durationMs ?? 3600)
 }
-
-function handleError(err: unknown, fallback = '操作失败') {
-  const msg = err instanceof Error ? err.message : fallback
-  showToast(msg)
+function errorMessage(error: unknown, fallback = '操作失败') { return error instanceof Error && error.message ? error.message : fallback }
+function handleError(error: unknown, fallback?: string) { showToast(errorMessage(error, fallback)) }
+async function localWrite<T>(operation: () => Promise<T>): Promise<T> {
+  writeDepth++
+  try { return await operation() }
+  finally {
+    writeDepth--
+    // 各业务处理器在完成时刷新；通知只负责外部与异步变更。
+    window.clearTimeout(changedTimer)
+  }
 }
-
 function buildSearchReq(): SearchReq {
-  const q = query.value.trim()
-  const hasFilters =
-    q.length > 0 ||
-    kindGroup.value !== '' ||
-    selectedExts.value.length > 0 ||
-    selectedTags.value.length > 0
-
-  let effectiveScope: ScopeType = activeScope.value
-  let mountUid: string | undefined = activeScope.value === 'mount' ? activeMountUid.value : undefined
-
-  // 默认全库搜索（含收藏夹）；仅在 scopePinned 为 true 时锁定当前局部范围
-  if (hasFilters && !scopePinned.value) {
-    effectiveScope = assetsOnly.value ? 'assets' : 'all'
-    mountUid = undefined
-  } else if (assetsOnly.value && effectiveScope !== 'collections') {
-    effectiveScope = 'assets'
-  }
-
-  const req: SearchReq = {
-    query: q,
-    scope: effectiveScope,
-    scopePinned: scopePinned.value,
-  }
-  if (mountUid) req.mountUid = mountUid
-  if (mountUid && activeSubPath.value) req.relPath = activeSubPath.value
-  if (effectiveScope === 'collections' && activePlatform.value) {
-    req.platform = activePlatform.value
-  }
+  const hasFilters = Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length)
+  const req: SearchReq = { query: query.value.trim(), scope: activeScope.value, scopePinned: scopePinned.value, limit: 2000, assetsOnly: activeScope.value === 'assets' || assetsOnly.value }
+  if (activeScope.value === 'mount') { req.mountUid = activeMountUid.value; if (activeSubPath.value) req.relPath = activeSubPath.value }
+  if (activeScope.value === 'collections' && activePlatform.value) req.platform = activePlatform.value
   if (kindGroup.value) req.kindGroup = kindGroup.value
-  if (selectedExts.value.length > 0) req.exts = [...selectedExts.value]
-  if (selectedTags.value.length > 0) req.tags = [...selectedTags.value]
+  if (selectedExts.value.length) req.exts = [...selectedExts.value]
+  if (selectedTags.value.length) req.tags = [...selectedTags.value]
+  if (hasFilters && !scopePinned.value) { req.scope = assetsOnly.value ? 'assets' : 'all'; delete req.mountUid; delete req.relPath; delete req.platform }
   return req
 }
-
+function syncSelection() {
+  const visibleIds = new Set(groups.value.map((group) => group.cover.id))
+  const next = new Set([...selectedIds.value].filter((id) => visibleIds.has(id)))
+  selectedIds.value = next
+  if (primarySelectedId.value && !next.has(primarySelectedId.value)) primarySelectedId.value = null
+  if (!primarySelectedId.value && next.size) primarySelectedId.value = [...next][0]
+  if (!next.size && viewMode.value === 'docs' && groups.value.length) {
+    primarySelectedId.value = groups.value[0].cover.id; selectedIds.value = new Set([primarySelectedId.value]); lastAnchorId.value = primarySelectedId.value
+    void loadDetail(primarySelectedId.value)
+  } else if (!next.size) { activeDetail.value = null }
+  else if (next.size === 1 && primarySelectedId.value && activeDetail.value?.id !== primarySelectedId.value) void loadDetail(primarySelectedId.value)
+  else if (next.size > 1) activeDetail.value = null
+}
 async function refreshBootstrap() {
   connected.value = isDesktopConnected()
-  try {
-    bootstrap.value = await assetryClient.getBootstrap()
-  } catch (err) {
-    handleError(err, '加载工作区状态失败')
-  }
+  try { bootstrap.value = await assetryClient.getBootstrap() } catch (error) { handleError(error, '加载工作区状态失败') }
 }
-
-async function runSearch(options?: { silent?: boolean }) {
+async function runSearch(silent = false) {
   const seq = ++searchSeq
-  if (!options?.silent) {
-    loadingSearch.value = true
-  }
-  // 切换查询条件时自动取消待确认删除态，避免误删
-  if (!options?.silent && deleteConfirm.value) {
-    deleteConfirm.value = null
-  }
+  const version = searchVersion
+  if (!silent) loading.value = true
   try {
-    const resp = await assetryClient.search(buildSearchReq())
-    if (seq !== searchSeq) return
-    groups.value = resp.groups
-    total.value = resp.total
-    availableExts.value = resp.availableExts
-    topTags.value = resp.topTags
-    syncSelectionWithGroups()
-  } catch (err) {
-    if (seq !== searchSeq) return
-    handleError(err, '检索条目失败')
-  } finally {
-    if (seq === searchSeq) {
-      loadingSearch.value = false
-    }
-  }
+    const response = await assetryClient.search(buildSearchReq())
+    if (seq !== searchSeq || version !== searchVersion) return
+    groups.value = response.groups; total.value = response.total; availableExts.value = response.availableExts; topTags.value = response.topTags
+    syncSelection()
+  } catch (error) { if (seq === searchSeq && version === searchVersion) handleError(error, '检索条目失败') }
+  finally { if (seq === searchSeq) loading.value = false }
 }
-
-function scheduleSearch(delayMs = 150) {
-  if (searchDebounceTimer !== null) {
-    window.clearTimeout(searchDebounceTimer)
-  }
-  searchDebounceTimer = window.setTimeout(() => {
-    searchDebounceTimer = null
-    void runSearch()
-  }, delayMs)
+async function requestSearch(silent = false) {
+  if (searchRunning) { searchQueued = true; searchSeq++; loading.value = true; return }
+  searchRunning = true
+  try {
+    do { searchQueued = false; const version = searchVersion; await runSearch(silent); if (version !== searchVersion) searchQueued = true } while (searchQueued)
+  } finally { searchRunning = false }
 }
-
-function syncSelectionWithGroups() {
-  const visibleIdSet = new Set(groups.value.map((g) => g.cover.id))
-  const next = new Set<string>()
-  for (const id of selectedIds.value) {
-    if (visibleIdSet.has(id)) next.add(id)
-  }
-
-  // 文档工作台模式下若无选中项，默认选中第一篇以便即时阅读编辑
-  if (activeViewMode.value === 'docs' && next.size === 0 && groups.value.length > 0) {
-    const firstId = groups.value[0].cover.id
-    next.add(firstId)
-    primarySelectedId.value = firstId
-    lastAnchorId.value = firstId
-    selectedIds.value = next
-    void loadItemDetail(firstId)
-    return
-  }
-
-  selectedIds.value = next
-  if (next.size === 0) {
-    primarySelectedId.value = null
-    activeDetail.value = null
-  } else if (primarySelectedId.value === null || !next.has(primarySelectedId.value)) {
-    const firstRemaining = Array.from(next)[0]
-    primarySelectedId.value = firstRemaining
-    if (next.size === 1) {
-      void loadItemDetail(firstRemaining)
-    } else {
-      activeDetail.value = null
-    }
-  } else if (next.size === 1) {
-    void loadItemDetail(primarySelectedId.value)
-  } else {
-    activeDetail.value = null
-  }
-}
-
-async function loadItemDetail(idOrUid: string) {
-  if (!isDesktopConnected()) return
+function invalidateSearch() { searchVersion++ }
+function scheduleSearch(delay = 160) { window.clearTimeout(searchTimer); invalidateSearch(); searchTimer = window.setTimeout(() => void requestSearch(), delay) }
+async function loadDetail(id: string) {
+  if (!id || !isDesktopConnected()) return
   const seq = ++detailSeq
   loadingDetail.value = true
-  try {
-    const detail = await assetryClient.getItem(idOrUid)
-    if (seq !== detailSeq) return
-    activeDetail.value = detail
-  } catch (err) {
-    if (seq !== detailSeq) return
-    handleError(err, '读取条目详情失败')
-  } finally {
-    if (seq === detailSeq) {
-      loadingDetail.value = false
-    }
-  }
+  try { const detail = await assetryClient.getItem(id); if (seq === detailSeq) activeDetail.value = detail }
+  catch (error) { if (seq === detailSeq) handleError(error, '读取条目详情失败') }
+  finally { if (seq === detailSeq) loadingDetail.value = false }
 }
+async function refreshAll(silent = true) { invalidateSearch(); await Promise.all([refreshBootstrap(), requestSearch(silent)]); if (selectedIds.value.size === 1 && primarySelectedId.value) void loadDetail(primarySelectedId.value) }
+async function refreshBridge() { if (!connected.value) return; try { bridge.value = await assetryClient.getBridgeStatus() } catch { /* 设置窗内展示具体错误 */ } }
+async function refreshCorrupt() { if (!connected.value) return; try { corrupt.value = await assetryClient.getCorruptState() } catch (error) { handleError(error, '读取恢复状态失败') } }
 
-async function refreshAll(silent = false) {
-  await Promise.all([refreshBootstrap(), runSearch({ silent })])
-  if (selectedIds.value.size === 1 && primarySelectedId.value !== null) {
-    void loadItemDetail(primarySelectedId.value)
-  }
+function selectScope(scope: ScopeType) { activeScope.value = scope; activeMountUid.value = ''; activeSubPath.value = ''; activePlatform.value = ''; scopePinned.value = !['all', 'assets'].includes(scope); assetsOnly.value = false; homeView.value = 'gallery'; void requestSearch() }
+function selectMount(uid: string, path = '') { activeScope.value = 'mount'; activeMountUid.value = uid; activeSubPath.value = path; activePlatform.value = ''; scopePinned.value = true; homeView.value = 'gallery'; void requestSearch() }
+function toggleAssetsOnly() {
+  if (activeScope.value === 'assets') { activeScope.value = 'all'; assetsOnly.value = false }
+  else if (activeScope.value === 'all') { activeScope.value = 'assets'; assetsOnly.value = false }
+  else assetsOnly.value = !assetsOnly.value
+  void requestSearch()
 }
+function toggleExt(ext: string) { selectedExts.value = selectedExts.value.includes(ext) ? selectedExts.value.filter((item) => item !== ext) : [...selectedExts.value, ext]; void requestSearch() }
+function toggleTag(tag: string) { selectedTags.value = selectedTags.value.includes(tag) ? selectedTags.value.filter((item) => item !== tag) : [...selectedTags.value, tag]; void requestSearch() }
+function clearFilters() { query.value = ''; kindGroup.value = ''; selectedExts.value = []; selectedTags.value = []; assetsOnly.value = false; activeSubPath.value = ''; void requestSearch() }
+watch(query, () => scheduleSearch())
+watch(kindGroup, () => { invalidateSearch(); void requestSearch() })
+watch(activePlatform, () => { invalidateSearch(); void requestSearch() })
+async function expandMount(uid: string) { if (treeLoading[uid]) return; treeLoading[uid] = true; try { treeByMount[uid] = await assetryClient.listTreeNodes(uid) } catch (error) { handleError(error, '读取子目录失败') } finally { treeLoading[uid] = false } }
 
-// 导航与筛选处理
-function handleSelectScope(scope: ScopeType) {
-  activeScope.value = scope
-  activeMountUid.value = ''
-  activeSubPath.value = ''
-  if (scope !== 'collections') {
-    activePlatform.value = ''
-  }
-  if (scope === 'all' || scope === 'assets') {
-    assetsOnly.value = false
-    scopePinned.value = false
-  } else {
-    scopePinned.value = true
-  }
-  void runSearch()
-}
-
-function handleSelectMount(mountUid: string, subPath = '') {
-  activeScope.value = 'mount'
-  activeMountUid.value = mountUid
-  activeSubPath.value = subPath
-  activePlatform.value = ''
-  scopePinned.value = true
-  void runSearch()
-}
-
-async function handleExpandMount(mountUid: string) {
-  if (loadingTreeMounts[mountUid]) return
-  loadingTreeMounts[mountUid] = true
-  try {
-    treeByMount[mountUid] = await assetryClient.listTreeNodes(mountUid)
-  } catch (err) {
-    handleError(err, '读取子目录失败')
-  } finally {
-    loadingTreeMounts[mountUid] = false
-  }
-}
-
-function handleToggleAssetsOnly() {
-  if (activeScope.value === 'assets') {
-    activeScope.value = 'all'
-    assetsOnly.value = false
-  } else if (activeScope.value === 'all') {
-    activeScope.value = 'assets'
-    assetsOnly.value = false
-  } else {
-    assetsOnly.value = !assetsOnly.value
-  }
-  void runSearch()
-}
-
-function handleClearScopePin() {
-  scopePinned.value = false
-  activeSubPath.value = ''
-  void runSearch()
-}
-
-function handleClearSubPath() {
-  activeSubPath.value = ''
-  void runSearch()
-}
-
-function handleToggleExt(ext: string) {
-  if (selectedExts.value.includes(ext)) {
-    selectedExts.value = selectedExts.value.filter((e) => e !== ext)
-  } else {
-    selectedExts.value = [...selectedExts.value, ext]
-  }
-  void runSearch()
-}
-
-function handleToggleTag(tag: string) {
-  if (selectedTags.value.includes(tag)) {
-    selectedTags.value = selectedTags.value.filter((t) => t !== tag)
-  } else {
-    selectedTags.value = [...selectedTags.value, tag]
-  }
-  void runSearch()
-}
-
-function handleToggleGlobalTag(tag: string) {
-  // 从侧栏点击扁平标签默认走跨目录全库筛选
-  scopePinned.value = false
-  handleToggleTag(tag)
-}
-
-function handleClearFilters() {
-  query.value = ''
-  kindGroup.value = ''
-  selectedExts.value = []
-  selectedTags.value = []
-  assetsOnly.value = false
-  activeSubPath.value = ''
-  void runSearch()
-}
-
-watch(query, () => scheduleSearch(160))
-watch(kindGroup, () => void runSearch())
-watch(activePlatform, () => void runSearch())
-
-// 多选交互（单选 / ⌘ 切换 / ⇧ 连选）
-function handleSelectItem(itemId: string, ev: MouseEvent | KeyboardEvent) {
+function selectItem(id: string, event: MouseEvent | KeyboardEvent) {
   ctxMenu.open = false
-  const isToggle = ev.metaKey || ev.ctrlKey
-  const isRange = ev.shiftKey
-
-  if (isRange && lastAnchorId.value !== null) {
-    const orderedIds = groups.value.map((g) => g.cover.id)
-    const start = orderedIds.indexOf(lastAnchorId.value)
-    const end = orderedIds.indexOf(itemId)
-    if (start !== -1 && end !== -1) {
-      const [lo, hi] = start < end ? [start, end] : [end, start]
-      const next = isToggle ? new Set(selectedIds.value) : new Set<string>()
-      for (let i = lo; i <= hi; i += 1) {
-        next.add(orderedIds[i])
-      }
-      selectedIds.value = next
-      primarySelectedId.value = itemId
-      activeDetail.value = next.size === 1 ? activeDetail.value : null
-      if (next.size === 1) void loadItemDetail(itemId)
-      return
-    }
+  const range = event.shiftKey
+  const toggle = event.metaKey || event.ctrlKey
+  if (range && lastAnchorId.value) {
+    const ids = groups.value.map((group) => group.cover.id)
+    const start = ids.indexOf(lastAnchorId.value); const end = ids.indexOf(id)
+    if (start >= 0 && end >= 0) { const next = toggle ? new Set(selectedIds.value) : new Set<string>(); for (const item of ids.slice(Math.min(start, end), Math.max(start, end) + 1)) next.add(item); selectedIds.value = next; primarySelectedId.value = id; activeDetail.value = null; if (next.size === 1) void loadDetail(id); return }
   }
-
-  if (isToggle) {
-    const next = new Set(selectedIds.value)
-    if (next.has(itemId)) {
-      next.delete(itemId)
-    } else {
-      next.add(itemId)
-    }
-    selectedIds.value = next
-    lastAnchorId.value = itemId
-    if (next.size === 1) {
-      const only = Array.from(next)[0]
-      primarySelectedId.value = only
-      void loadItemDetail(only)
-    } else if (next.size === 0) {
-      primarySelectedId.value = null
-      activeDetail.value = null
-    } else {
-      primarySelectedId.value = itemId
-      activeDetail.value = null
-    }
-    return
+  if (toggle) {
+    const next = new Set(selectedIds.value); if (next.has(id)) next.delete(id); else next.add(id); selectedIds.value = next; lastAnchorId.value = id; primarySelectedId.value = id
+    if (next.size === 1) void loadDetail([...next][0]); else activeDetail.value = null; return
   }
-
-  selectedIds.value = new Set([itemId])
-  primarySelectedId.value = itemId
-  lastAnchorId.value = itemId
-  void loadItemDetail(itemId)
+  selectedIds.value = new Set([id]); primarySelectedId.value = id; lastAnchorId.value = id; void loadDetail(id)
 }
-
-function clearSelection() {
-  selectedIds.value = new Set()
-  primarySelectedId.value = null
-  lastAnchorId.value = null
-  activeDetail.value = null
-}
-
-function selectAllVisible() {
-  if (groups.value.length === 0) return
-  const next = new Set(groups.value.map((g) => g.cover.id))
-  selectedIds.value = next
-  primarySelectedId.value = groups.value[0].cover.id
-  lastAnchorId.value = groups.value[0].cover.id
-  if (next.size === 1) {
-    void loadItemDetail(groups.value[0].cover.id)
-  } else {
-    activeDetail.value = null
-  }
-}
-
-// 业务操作（调用后端锁定 IPC）
-async function handleOpenItem(payload: { itemId: string; action: OpenAction }) {
+function navigateItem(id: string) { selectedIds.value = new Set([id]); primarySelectedId.value = id; lastAnchorId.value = id; void loadDetail(id) }
+function clearSelection() { selectedIds.value = new Set(); primarySelectedId.value = null; lastAnchorId.value = null; activeDetail.value = null }
+async function openItem(payload: { itemId: string; action: OpenAction }) { try { await assetryClient.openItem(payload) } catch (error) { handleError(error, '打开条目失败') } }
+async function copyRef(payload: { itemId: string; kind: CopyRefKind }) { try { const result = await assetryClient.copyRef(payload); if (!isDesktopConnected() && result.text && !await copyToClipboard(result.text)) throw new Error('剪贴板写入失败'); showToast(payload.kind === 'markdown' ? '已复制 Markdown 链接' : '已复制路径') } catch (error) { handleError(error, '复制引用失败') } }
+async function updateMeta(payload: { itemId: string; title?: string; note?: string }) { try { activeDetail.value = await localWrite(() => assetryClient.updateItemMeta(payload)); invalidateSearch(); await requestSearch(true); showToast('已保存修改') } catch (error) { handleError(error, '保存元信息失败') } }
+async function addTag(ids: string[], tag: string) { try { await localWrite(() => assetryClient.addTag({ itemIds: ids, tag })); showToast(`已添加标签 #${tag}`); await refreshAll() } catch (error) { handleError(error, '添加标签失败') } }
+async function removeTag(payload: { itemId: string; tag: string }) { try { await localWrite(() => assetryClient.removeTag(payload)); showToast(`已移除标签 #${payload.tag}`); await refreshAll() } catch (error) { handleError(error, '移除标签失败') } }
+async function setTier(ids: string[], tier: 'asset' | 'source') { try { const result = await localWrite(() => assetryClient.setTier({ itemIds: ids, tier })); showToast(result.message || (tier === 'asset' ? '已标为精选资产' : '已标为原始资料')); await refreshAll() } catch (error) { handleError(error, '切换精选状态失败') } }
+async function moveToMount(ids: string[], targetMountUid: string) { try { const result = await localWrite(() => assetryClient.moveToMount({ itemIds: ids, targetMountUid })); showToast(result.message || `已移动 ${result.updated} 项`); await refreshAll() } catch (error) { handleError(error, '移动失败') } }
+async function saveToAsset(payload: { itemId: string; targetMountUid: string }) { if (bootstrap.value.isReadOnly) return; try { const result = await localWrite(() => assetryClient.saveCollectionToAsset(payload)); showToast(result.message || `已转存 ${result.affected} 项`); await refreshAll() } catch (error) { handleError(error, '转存失败') } }
+async function deleteItems(ids: string[], confirmed = false) {
+  if (!ids.length || selectedReadOnly.value) return
   try {
-    await assetryClient.openItem(payload)
-  } catch (err) {
-    handleError(err, '打开文件失败')
-  }
-}
-
-async function handleCopyRef(payload: { itemId: string; kind: CopyRefKind }) {
-  try {
-    const resp = await assetryClient.copyRef(payload)
-    // 桌面端 Go 侧已通过 mygo.Clipboard 原子写入，无需在 WebView 二次覆盖；仅非桌面预览时回退浏览器剪贴板
-    if (!isDesktopConnected() && resp?.text) {
-      const ok = await copyToClipboard(resp.text)
-      if (!ok) {
-        showToast('浏览器剪贴板写入失败')
-        return
-      }
-    }
-    showToast(payload.kind === 'markdown' ? '已复制 Markdown 链接' : '已复制文件路径')
-  } catch (err) {
-    handleError(err, '复制引用失败')
-  }
-}
-
-async function handleUpdateItemMeta(payload: { itemId: string; title?: string; note?: string }) {
-  try {
-    const updated = await assetryClient.updateItemMeta(payload)
-    activeDetail.value = updated
-    await runSearch({ silent: true })
-    showToast('已保存修改')
-  } catch (err) {
-    handleError(err, '保存元信息失败')
-  }
-}
-
-async function handleAddTag(itemIds: string[], tag: string) {
-  try {
-    const resp = await assetryClient.addTag({ itemIds, tag })
-    showToast(resp.message || `已添加标签 #${tag}`)
-    await refreshAll(true)
-  } catch (err) {
-    handleError(err, '添加标签失败')
-  }
-}
-
-async function handleRemoveTag(payload: { itemId: string; tag: string }) {
-  try {
-    const resp = await assetryClient.removeTag(payload)
-    showToast(resp.message || `已移除标签 #${payload.tag}`)
-    await refreshAll(true)
-  } catch (err) {
-    handleError(err, '移除标签失败')
-  }
-}
-
-async function handleSetTier(itemIds: string[], tier: 'asset' | 'source') {
-  try {
-    const resp = await assetryClient.setTier({ itemIds, tier })
-    showToast(resp.message || (tier === 'asset' ? '已标为精选资产' : '已取消精选标记'))
-    await refreshAll(true)
-  } catch (err) {
-    handleError(err, '切换精选状态失败')
-  }
-}
-
-async function handleMoveToMount(itemIds: string[], targetMountUid: string) {
-  try {
-    const resp = await assetryClient.moveToMount({ itemIds, targetMountUid })
-    showToast(resp.message || `已移动 ${resp.updated} 项`)
-    await refreshAll(true)
-  } catch (err) {
-    handleError(err, '移动文件失败')
-  }
-}
-
-async function requestDeleteItems(itemIds: string[], confirmed = false) {
-  if (itemIds.length === 0) return
-  try {
-    const resp = await assetryClient.deleteItems({ itemIds, confirmed })
-    bootstrap.value.canUndoDelete = resp.canUndo
-    if (resp.outcome === 'needs_confirm') {
-      deleteConfirm.value = {
-        itemIds,
-        pendingTitle: resp.pendingTitle,
-        pendingCount: resp.pendingCount ?? itemIds.length,
-        message: resp.message,
-      }
-      return
-    }
+    const result = await localWrite(() => assetryClient.deleteItems({ itemIds: ids, confirmed }))
+    bootstrap.value.canUndoDelete = result.canUndo
+    if (result.outcome === 'needs_confirm') { deleteConfirm.value = { itemIds: ids, pendingTitle: result.pendingTitle, pendingCount: result.pendingCount, message: result.message }; return }
     deleteConfirm.value = null
-    if (resp.outcome === 'failed') {
-      showToast(resp.message || '移入废纸篓失败')
-      return
-    }
-    showToast(resp.message || '已移入废纸篓', { showUndo: resp.canUndo, durationMs: 4500 })
-    await refreshAll(true)
-  } catch (err) {
-    deleteConfirm.value = null
-    handleError(err, '移入废纸篓失败')
-  }
+    if (result.outcome === 'failed') { showToast(result.message || '删除未执行'); return }
+    showToast(result.message || '已移入废纸篓', { showUndo: result.canUndo, durationMs: 4800 }); await refreshAll()
+  } catch (error) { deleteConfirm.value = null; handleError(error, '移入废纸篓失败') }
 }
-
-async function handleUndoDelete() {
+async function undoDelete() { try { const result = await localWrite(() => assetryClient.undoDelete()); bootstrap.value.canUndoDelete = result.canUndo; showToast(result.message || '已恢复'); if (result.restored) await refreshAll() } catch (error) { handleError(error, '撤回失败') } }
+function openNote(journal = false) { noteJournalInitial.value = journal; createNoteOpen.value = true }
+async function createNote(payload: { mountUid?: string; title: string; body: string; tags: string[]; journalToday: boolean }) {
+  try { const created = await localWrite(() => assetryClient.createNote(payload)); createNoteOpen.value = false; showToast(payload.journalToday ? '已写入今日日记' : `已创建「${created.title || '新笔记'}」`); await refreshAll(); selectedIds.value = new Set([created.id]); primarySelectedId.value = created.id; activeDetail.value = created; await nextTick(); if (created.mountUid) selectMount(created.mountUid) }
+  catch (error) { handleError(error, '创建笔记失败') }
+}
+async function jumpToSource(uid: string) {
   try {
-    const resp = await assetryClient.undoDelete()
-    bootstrap.value.canUndoDelete = resp.canUndo
-    if (resp.restored) {
-      showToast(resp.title ? `已撤回恢复「${resp.title}」` : '已撤回最近删除')
-      await refreshAll(true)
-    } else {
-      showToast('当前没有可撤回的删除记录')
-    }
-  } catch (err) {
-    handleError(err, '撤回删除失败')
-  }
+    const detail = await assetryClient.getItem(uid)
+    if (detail.space === 'collection') selectScope('collections')
+    else if (detail.mountUid) selectMount(detail.mountUid)
+    else selectScope('all')
+    query.value = ''; selectedExts.value = []; selectedTags.value = []; kindGroup.value = ''; scopePinned.value = true
+    await requestSearch(true); selectedIds.value = new Set([detail.id]); primarySelectedId.value = detail.id; activeDetail.value = detail; inspectorEnabled.value = true
+    await nextTick(); if (viewMode.value === 'gallery') await galleryRef.value?.focusItem(detail.id); else if (viewMode.value === 'collections') await feedRef.value?.focusItem(detail.id)
+  } catch (error) { handleError(error, '跳转来源失败') }
 }
-
-async function handleCreateNote(payload: {
-  mountUid?: string
-  title: string
-  body: string
-  tags: string[]
-  journalToday: boolean
-}) {
-  try {
-    const created = await assetryClient.createNote({
-      mountUid: payload.mountUid,
-      title: payload.title,
-      body: payload.body,
-      tags: payload.tags.length > 0 ? payload.tags : undefined,
-      journalToday: payload.journalToday || undefined,
-    })
-    createNoteOpen.value = false
-    showToast(payload.journalToday ? '已打开今日日记' : `已创建「${created.title || '新笔记'}」`)
-    await refreshAll(true)
-    selectedIds.value = new Set([created.id])
-    primarySelectedId.value = created.id
-    activeDetail.value = created
-  } catch (err) {
-    handleError(err, '创建笔记失败')
-  }
+async function itemUpdated(detail: ItemDetailDTO) { activeDetail.value = detail; await refreshAll() }
+async function addMount(payload: { path: string; name?: string; capability: MountCapability }) { try { const mount = await localWrite(() => assetryClient.addMount({ ...payload, displayName: payload.name })); addMountOpen.value = false; showToast(`已挂载「${mount.name}」`); await refreshBootstrap(); selectMount(mount.uid) } catch (error) { handleError(error, '挂载文件夹失败') } }
+async function createWorkspace(payload: { name: string; parentDir?: string; capability: MountCapability }) { try { const mount = await localWrite(() => assetryClient.createWorkspaceMount(payload)); addMountOpen.value = false; showToast(`已创建「${mount.name}」`); await refreshBootstrap(); selectMount(mount.uid) } catch (error) { handleError(error, '创建工作区失败') } }
+async function updateCapability(uid: string, capability: MountCapability) { try { const mount = await localWrite(() => assetryClient.updateMountCapability(uid, capability)); showToast(`「${mount.name}」已设为${capability === 'read_only' ? '只读' : '可写'}`); await refreshAll() } catch (error) { handleError(error, '修改权限失败') } }
+async function rescanMount(uid: string) { try { await assetryClient.rescanMount(uid); showToast('已触发目录重扫'); delete treeByMount[uid] } catch (error) { handleError(error, '重扫失败') } }
+async function removeMount(uid: string) { try { await localWrite(() => assetryClient.removeMount(uid)); if (activeMountUid.value === uid) selectScope('all'); showToast('已移除挂载，磁盘文件未改动'); await refreshAll() } catch (error) { handleError(error, '移除挂载失败') } }
+async function relocateMount(uid: string) { try { const path = await assetryClient.pickDirectory('重新指定文件夹位置'); if (!path) return; const mount = await localWrite(() => assetryClient.relocateMount({ mountUid: uid, newPath: path })); showToast(`已重新连接「${mount.name}」`); await refreshAll() } catch (error) { handleError(error, '重定位失败') } }
+function saveSmartView(name: string) { const preset: SmartViewPreset = { id: `sv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name, query: query.value.trim(), scope: activeScope.value, mountUid: activeScope.value === 'mount' ? activeMountUid.value : undefined, platform: activePlatform.value, kindGroup: kindGroup.value, exts: [...selectedExts.value], tags: [...selectedTags.value], scopePinned: scopePinned.value, assetsOnly: assetsOnly.value, createdAt: new Date().toISOString() }; smartViews.value = [preset, ...smartViews.value]; saveSmartViews(smartViews.value); saveSmartViewOpen.value = false; showToast(`已保存「${name}」`) }
+function applySmartView(preset: SmartViewPreset) { activeScope.value = preset.scope; activeMountUid.value = preset.mountUid ?? ''; activeSubPath.value = ''; activePlatform.value = preset.platform ?? ''; query.value = preset.query ?? ''; kindGroup.value = preset.kindGroup ?? ''; selectedExts.value = [...preset.exts]; selectedTags.value = [...preset.tags]; scopePinned.value = preset.scopePinned; assetsOnly.value = Boolean(preset.assetsOnly); void requestSearch(); showToast(`已切换至「${preset.name}」`) }
+function openContextMenu(payload: { itemId: string; x: number; y: number }) { if (!selectedIds.value.has(payload.itemId)) selectItem(payload.itemId, new MouseEvent('click')); Object.assign(ctxMenu, { ...payload, open: true }) }
+function openSettings() { settingsOpen.value = true }
+function preferencesSaved(next: PreferencesDTO) { preferences.value = { ...EMPTY_PREFERENCES, ...next }; applyPreferencesTheme(preferences.value) }
+async function resolvePairing(approve: boolean) { try { await assetryClient.resolvePairing(approve); showToast(approve ? '已允许扩展配对' : '已拒绝本次配对'); await refreshBridge() } catch (error) { handleError(error, '处理配对失败') } }
+async function recover(mode: 'backup' | 'readonly') { try { if (mode === 'backup') await assetryClient.recoverFromBackup(); else await assetryClient.openCorruptReadOnly(); showToast(mode === 'backup' ? '已从最近备份恢复' : '已以只读保护模式打开'); await Promise.all([refreshAll(), refreshCorrupt()]) } catch (error) { handleError(error, '恢复失败'); await refreshCorrupt() } }
+async function exportCollections() { try { const result = await assetryClient.exportCollectionsMarkdown(); if (!result.canceled) showToast(`已导出 ${result.groupCount} 组收藏到 ${result.outputPath}`) } catch (error) { handleError(error, '导出失败') } }
+function hasOpenModal() { return addMountOpen.value || createNoteOpen.value || saveSmartViewOpen.value || settingsOpen.value || Boolean(deleteConfirm.value) || Boolean(document.querySelector('dialog[open]')) }
+function globalKeydown(event: KeyboardEvent) {
+  const mod = event.metaKey || event.ctrlKey
+  if (mod && event.key === ',') { event.preventDefault(); openSettings(); return }
+  if (mod && event.key.toLowerCase() === 'f') { event.preventDefault(); if (!settingsOpen.value) toolbarRef.value?.focusSearch(); return }
+  if (event.key === 'Escape') { if (ctxMenu.open) ctxMenu.open = false; else if (!hasOpenModal() && isEditableElement(document.activeElement)) (document.activeElement as HTMLElement).blur(); else if (!hasOpenModal()) clearSelection(); return }
+  if (hasOpenModal() || isEditableElement(document.activeElement)) return
+  if (mod && !event.shiftKey && event.key.toLowerCase() === 'z' && bootstrap.value.canUndoDelete) { event.preventDefault(); void undoDelete(); return }
+  if (mod && event.key.toLowerCase() === 'a') { event.preventDefault(); const ids = new Set(groups.value.map((group) => group.cover.id)); selectedIds.value = ids; primarySelectedId.value = groups.value[0]?.cover.id ?? null; activeDetail.value = null; return }
+  if (mod && event.key === 'Backspace' && selectedIds.value.size) { event.preventDefault(); void deleteItems([...selectedIds.value]); return }
+  if (!mod && !event.altKey && event.key.toLowerCase() === 'i') { event.preventDefault(); inspectorEnabled.value = !inspectorEnabled.value; return }
+  if (!mod && !event.altKey && event.key === 'Enter' && primarySelectedId.value) { event.preventDefault(); void openItem({ itemId: primarySelectedId.value, action: 'default' }); return }
+  if (!mod && !event.altKey && event.key === ' ' && primarySelectedId.value) { event.preventDefault(); void openItem({ itemId: primarySelectedId.value, action: 'quicklook' }); return }
 }
-
-async function handleCreateJournalToday() {
-  await handleCreateNote({
-    mountUid: defaultWritableMountUid.value || undefined,
-    title: '',
-    body: '',
-    tags: [],
-    journalToday: true,
-  })
-}
-
-async function handleJumpToSource(uid: string) {
-  try {
-    const sourceDetail = await assetryClient.getItem(uid)
-    activeDetail.value = sourceDetail
-    inspectorEnabled.value = true
-    selectedIds.value = new Set([sourceDetail.id])
-    primarySelectedId.value = sourceDetail.id
-    showToast(`已定位到来源「${sourceDetail.title || sourceDetail.uid}」`)
-  } catch (err) {
-    handleError(err, '跳转到来源条目失败')
-  }
-}
-
-// 挂载文件夹管理
-async function handleCreateWorkspaceMount(payload: {
-  name: string
-  parentDir?: string
-  capability: MountCapability
-}) {
-  try {
-    const created = await assetryClient.createWorkspaceMount(payload)
-    addMountOpen.value = false
-    showToast(`已创建并挂载「${created.name}」`)
-    await refreshBootstrap()
-    handleSelectMount(created.uid)
-  } catch (err) {
-    handleError(err, '新建工作区文件夹失败')
-  }
-}
-
-async function handleAddMount(payload: {
-  path: string
-  name?: string
-  capability: MountCapability
-}) {
-  try {
-    const added = await assetryClient.addMount(payload)
-    addMountOpen.value = false
-    showToast(`已挂载「${added.name}」`)
-    await refreshBootstrap()
-    handleSelectMount(added.uid)
-  } catch (err) {
-    handleError(err, '挂载文件夹失败')
-  }
-}
-
-async function handleToggleMountCapability(mountUid: string, next: MountCapability) {
-  try {
-    const updated = await assetryClient.updateMountCapability(mountUid, next)
-    showToast(`「${updated.name}」已设为${next === 'read_only' ? '只读' : '可写'}`)
-    await refreshAll(true)
-  } catch (err) {
-    handleError(err, '切换目录权限失败')
-  }
-}
-
-async function handleRescanMount(mountUid: string) {
-  try {
-    await assetryClient.rescanMount(mountUid)
-    showToast('已触发目录重扫')
-    delete treeByMount[mountUid]
-    await refreshAll(true)
-  } catch (err) {
-    handleError(err, '重扫目录失败')
-  }
-}
-
-async function handleRemoveMount(mountUid: string) {
-  try {
-    await assetryClient.removeMount(mountUid)
-    if (activeMountUid.value === mountUid) {
-      handleSelectScope('all')
-    }
-    delete treeByMount[mountUid]
-    showToast('已移除文件夹挂载（原磁盘文件未改动）')
-    await refreshAll(true)
-  } catch (err) {
-    handleError(err, '移除挂载失败')
-  }
-}
-
-// 智能视图管理（localStorage 持久化）
-function handleSaveSmartView(name: string) {
-  const preset: SmartViewPreset = {
-    id: `sv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    name,
-    query: query.value.trim(),
-    scope: assetsOnly.value && activeScope.value === 'all' ? 'assets' : activeScope.value,
-    mountUid: activeScope.value === 'mount' ? activeMountUid.value : undefined,
-    platform: activeScope.value === 'collections' ? activePlatform.value : undefined,
-    kindGroup: kindGroup.value,
-    exts: [...selectedExts.value],
-    tags: [...selectedTags.value],
-    scopePinned: scopePinned.value,
-    createdAt: new Date().toISOString(),
-  }
-  smartViews.value = [preset, ...smartViews.value]
-  saveSmartViews(smartViews.value)
-  saveSmartViewOpen.value = false
-  showToast(`已保存智能视图「${name}」`)
-}
-
-function handleApplySmartView(preset: SmartViewPreset) {
-  if (preset.scope === 'assets') {
-    activeScope.value = 'assets'
-    assetsOnly.value = false
-  } else {
-    activeScope.value = preset.scope
-    assetsOnly.value = false
-  }
-  activeMountUid.value = preset.mountUid ?? ''
-  activeSubPath.value = ''
-  activePlatform.value = preset.platform ?? ''
-  query.value = preset.query ?? ''
-  kindGroup.value = preset.kindGroup ?? ''
-  selectedExts.value = [...(preset.exts ?? [])]
-  selectedTags.value = [...(preset.tags ?? [])]
-  scopePinned.value = Boolean(preset.scopePinned)
-  void runSearch()
-  showToast(`已切换至「${preset.name}」`)
-}
-
-function handleDeleteSmartView(id: string) {
-  smartViews.value = smartViews.value.filter((s) => s.id !== id)
-  saveSmartViews(smartViews.value)
-}
-
-// 右键菜单触发
-function handleOpenContextMenu(payload: { itemId: string; x: number; y: number }) {
-  if (!selectedIds.value.has(payload.itemId)) {
-    selectedIds.value = new Set([payload.itemId])
-    primarySelectedId.value = payload.itemId
-    lastAnchorId.value = payload.itemId
-    void loadItemDetail(payload.itemId)
-  }
-  ctxMenu.itemId = payload.itemId
-  ctxMenu.x = payload.x
-  ctxMenu.y = payload.y
-  ctxMenu.open = true
-}
-
-// 完整键盘流（严格判断焦点是否在 INPUT/TEXTAREA）
-function getActiveSpatialContainer(): HTMLElement | null {
-  if (activeViewMode.value === 'docs') return docsRef.value?.getContainerEl() ?? null
-  if (activeViewMode.value === 'collections') return feedRef.value?.getContainerEl() ?? null
-  return galleryRef.value?.getContainerEl() ?? null
-}
-
-function focusItemInActiveView(itemId: string) {
-  if (activeViewMode.value === 'docs') docsRef.value?.focusItem(itemId)
-  else if (activeViewMode.value === 'collections') feedRef.value?.focusItem(itemId)
-  else galleryRef.value?.focusItem(itemId)
-}
-
-function hasOpenModal(): boolean {
-  return Boolean(
-    addMountOpen.value || createNoteOpen.value || saveSmartViewOpen.value || deleteConfirm.value,
-  )
-}
-
-function handleGlobalKeydown(ev: KeyboardEvent) {
-  const mod = ev.metaKey || ev.ctrlKey
-  const key = ev.key
-
-  // ⌘F：随时聚焦搜索框
-  if (mod && key.toLowerCase() === 'f') {
-    ev.preventDefault()
-    toolbarRef.value?.focusSearch()
-    return
-  }
-
-  // Esc：关闭菜单 / 失焦输入框 / 清空多选
-  if (key === 'Escape') {
-    if (ctxMenu.open) {
-      ctxMenu.open = false
-      return
-    }
-    if (hasOpenModal()) {
-      return
-    }
-    if (isEditableElement(document.activeElement)) {
-      ;(document.activeElement as HTMLElement).blur()
-      return
-    }
-    if (selectedIds.value.size > 0) {
-      clearSelection()
-    }
-    return
-  }
-
-  // 弹窗开启或焦点在输入控件内时，绝不拦截非 ⌘F/Esc 快捷键
-  if (hasOpenModal() || isEditableElement(document.activeElement)) {
-    return
-  }
-
-  // ⌘Z：撤回最近一次删除
-  if (mod && !ev.shiftKey && key.toLowerCase() === 'z') {
-    if (bootstrap.value.canUndoDelete) {
-      ev.preventDefault()
-      void handleUndoDelete()
-    }
-    return
-  }
-
-  // ⌘A：全选当前视图可见条目
-  if (mod && key.toLowerCase() === 'a') {
-    ev.preventDefault()
-    selectAllVisible()
-    return
-  }
-
-  // ⌘Backspace：删除当前选中项
-  if (mod && key === 'Backspace') {
-    if (selectedIds.value.size > 0) {
-      ev.preventDefault()
-      void requestDeleteItems(Array.from(selectedIds.value), false)
-    }
-    return
-  }
-
-  // I：切换右侧检查器
-  if (!mod && !ev.altKey && key.toLowerCase() === 'i') {
-    ev.preventDefault()
-    inspectorEnabled.value = !inspectorEnabled.value
-    return
-  }
-
-  // Enter：默认 App 打开当前主选中项
-  if (!mod && !ev.altKey && key === 'Enter') {
-    if (primarySelectedId.value !== null) {
-      ev.preventDefault()
-      void handleOpenItem({ itemId: primarySelectedId.value, action: 'default' })
-    }
-    return
-  }
-
-  // Space：触发 Quick Look 预览
-  if (!mod && !ev.altKey && key === ' ') {
-    if (primarySelectedId.value !== null) {
-      ev.preventDefault()
-      void handleOpenItem({ itemId: primarySelectedId.value, action: 'quicklook' })
-    }
-    return
-  }
-
-  // ↑↓←→：基于真实视觉几何的 2D 空间导航（边界无候选时保留原生滚动）
-  if (
-    !mod &&
-    !ev.altKey &&
-    (key === 'ArrowUp' || key === 'ArrowDown' || key === 'ArrowLeft' || key === 'ArrowRight')
-  ) {
-    const container = getActiveSpatialContainer()
-    if (!container) return
-    const nextId = findNextSpatialItem(container, primarySelectedId.value, key as SpatialDirection)
-    if (nextId !== null) {
-      ev.preventDefault()
-      selectedIds.value = new Set([nextId])
-      primarySelectedId.value = nextId
-      lastAnchorId.value = nextId
-      void loadItemDetail(nextId)
-      void nextTick(() => focusItemInActiveView(nextId))
-    }
-  }
-}
-
-// 桌面事件订阅（原生 OnFileDrop 由 Go 侧 vueWin.OnFileDrop 统一收容并推 assetry:changed，前端绝不重复收容）
 let unsubChanged: (() => void) | null = null
-
 onMounted(async () => {
-  window.addEventListener('keydown', handleGlobalKeydown)
-
+  window.addEventListener('keydown', globalKeydown)
   unsubChanged = assetryClient.onAssetryChanged(() => {
-    if (changedDebounceTimer !== null) {
-      window.clearTimeout(changedDebounceTimer)
-    }
-    changedDebounceTimer = window.setTimeout(() => {
-      changedDebounceTimer = null
-      void refreshAll(true)
-    }, 180)
+    if (writeDepth > 0) { window.clearTimeout(changedTimer); return }
+    window.clearTimeout(changedTimer)
+    changedTimer = window.setTimeout(() => { invalidateSearch(); void Promise.all([refreshBootstrap(), requestSearch(true), refreshBridge()]) }, 120)
   })
-
-  await refreshAll(false)
+  await Promise.all([refreshAll(false), refreshBridge(), refreshCorrupt()])
+  if (connected.value) {
+    try { preferencesSaved(await assetryClient.getPreferences()) } catch (error) { handleError(error, '读取外观偏好失败') }
+    bridgeTimer = window.setInterval(() => void refreshBridge(), 3000)
+  }
 })
-
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleGlobalKeydown)
-  unsubChanged?.()
-  if (searchDebounceTimer !== null) window.clearTimeout(searchDebounceTimer)
-  if (changedDebounceTimer !== null) window.clearTimeout(changedDebounceTimer)
-  if (toastTimer !== null) window.clearTimeout(toastTimer)
-})
+onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); unsubChanged?.(); for (const timer of [toastTimer, searchTimer, changedTimer, bridgeTimer]) window.clearTimeout(timer) })
 </script>
 
 <template>
-  <div class="app-shell">
-    <!-- 左栏 220px：单棵文件夹树 + 空间入口 + 智能视图 + 默认折叠标签 -->
-    <SidebarNav
-      :counts="bootstrap.counts"
-      :mounts="bootstrap.mounts"
-      :tags="bootstrap.tags"
-      :smart-views="smartViews"
-      :active-scope="activeScope"
-      :active-mount-uid="activeMountUid"
-      :active-sub-path="activeSubPath"
-      :active-tags="selectedTags"
-      :tree-by-mount="treeByMount"
-      :loading-tree-mounts="loadingTreeMounts"
-      :connected="connected"
-      @select-scope="handleSelectScope"
-      @select-mount="handleSelectMount"
-      @expand-mount="handleExpandMount"
-      @open-add-mount="addMountOpen = true"
-      @toggle-mount-capability="handleToggleMountCapability"
-      @rescan-mount="handleRescanMount"
-      @remove-mount="handleRemoveMount"
-      @apply-smart-view="handleApplySmartView"
-      @delete-smart-view="handleDeleteSmartView"
-      @toggle-global-tag="handleToggleGlobalTag"
-    />
-
-    <!-- 中央主工作区 -->
-    <main class="main-stage">
-      <div v-if="!connected" class="disconnected-banner" role="status">
-        <IconSvg name="alert" :size="14" />
-        <span>当前处于独立浏览器预览态（未检测到桌面端 IPC），仅供布局核查，写操作已安全禁用。</span>
-      </div>
-
-      <TopToolbar
-        ref="toolbarRef"
-        :scope-title="scopeTitle"
-        :total="total"
-        :scope="activeScope"
-        :assets-only="effectiveAssetsOnly"
-        :query="query"
-        :kind-group="kindGroup"
-        :scope-pinned="scopePinned"
-        :scope-pill-label="scopePillLabel"
-        :active-sub-path="activeSubPath"
-        :active-mount="activeMount"
-        :selected-exts="selectedExts"
-        :selected-tags="selectedTags"
-        :available-exts="availableExts"
-        :top-tags="topTags"
-        :inspector-open="inspectorEnabled"
-        :loading="loadingSearch"
-        @update:query="query = $event"
-        @update:kind-group="kindGroup = $event"
-        @toggle-assets-only="handleToggleAssetsOnly"
-        @clear-scope-pin="handleClearScopePin"
-        @clear-sub-path="handleClearSubPath"
-        @toggle-ext="handleToggleExt"
-        @toggle-tag="handleToggleTag"
-        @clear-filters="handleClearFilters"
-        @open-save-smart-view="saveSmartViewOpen = true"
-        @open-create-note="createNoteOpen = true"
-        @refresh="refreshAll(false)"
-        @toggle-inspector="inspectorEnabled = !inspectorEnabled"
-      />
-
-      <BatchBar
-        v-if="selectedIds.size > 1"
-        :selected-count="selectedIds.size"
-        :mounts="bootstrap.mounts"
-        :can-undo-delete="bootstrap.canUndoDelete"
-        @batch-add-tag="handleAddTag(Array.from(selectedIds), $event)"
-        @batch-set-tier="handleSetTier(Array.from(selectedIds), $event)"
-        @batch-move="handleMoveToMount(Array.from(selectedIds), $event)"
-        @batch-delete="requestDeleteItems(Array.from(selectedIds), false)"
-        @undo-delete="handleUndoDelete"
-        @clear-selection="clearSelection"
-      />
-
-      <!-- 自适应主内容视图：文档工作台 / 收藏夹帖子流 / 瀑布流画廊 -->
-      <DocsWorkbench
-        v-if="activeViewMode === 'docs'"
-        ref="docsRef"
-        :groups="groups"
-        :selected-ids="selectedIds"
-        :primary-selected-id="primarySelectedId"
-        :active-detail="activeDetail"
-        :active-mount="activeMount"
-        :loading="loadingSearch"
-        @select-item="handleSelectItem"
-        @open-item="handleOpenItem({ itemId: $event, action: 'default' })"
-        @context-menu="handleOpenContextMenu"
-        @create-journal-today="handleCreateJournalToday"
-        @open-create-note="createNoteOpen = true"
-        @toast="showToast($event)"
-        @saved="refreshAll(true)"
-      />
-
-      <CollectionsFeed
-        v-else-if="activeViewMode === 'collections'"
-        ref="feedRef"
-        :groups="groups"
-        :selected-ids="selectedIds"
-        :primary-selected-id="primarySelectedId"
-        :active-platform="activePlatform"
-        :loading="loadingSearch"
-        @update:platform="activePlatform = $event"
-        @select-item="handleSelectItem"
-        @open-item="handleOpenItem({ itemId: $event, action: 'default' })"
-        @context-menu="handleOpenContextMenu"
-      />
-
-      <GalleryView
-        v-else
-        ref="galleryRef"
-        :groups="groups"
-        :selected-ids="selectedIds"
-        :primary-selected-id="primarySelectedId"
-        :loading="loadingSearch"
-        :connected="connected"
-        :has-active-filters="hasActiveFilters"
-        :is-assets-home="activeScope === 'assets'"
-        :total-library-count="bootstrap.counts.all"
-        @select-item="handleSelectItem"
-        @open-item="handleOpenItem({ itemId: $event, action: 'default' })"
-        @context-menu="handleOpenContextMenu"
-        @clear-filters="handleClearFilters"
-        @view-all="handleSelectScope('all')"
-        @open-create-note="createNoteOpen = true"
-      />
+  <div class="app-shell"><SidebarNav :counts="bootstrap.counts" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :smart-views="smartViews" :active-scope="activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :preferences="preferences" :library-read-only="bootstrap.isReadOnly" @select-scope="selectScope" @select-mount="selectMount" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @apply-smart-view="applySmartView" @delete-smart-view="(id) => { smartViews = smartViews.filter((view) => view.id !== id); saveSmartViews(smartViews) }" @toggle-global-tag="(tag) => { scopePinned = false; toggleTag(tag) }" @open-settings="openSettings" />
+    <main class="main-stage"><div v-if="!connected" class="status-banner is-warning"><IconSvg name="alert" /><span>当前为浏览器预览，未连接桌面 IPC。仅展示空态，未使用模拟资产。</span></div>
+      <section v-if="corrupt.isActive" class="recovery-card" aria-labelledby="recovery-title"><div><IconSvg name="alert" /><span><h1 id="recovery-title">索引数据库需要恢复</h1><p>{{ corrupt.errorText || '选择一个恢复方式，原文件不会受影响。' }}</p><code v-if="corrupt.latestBackupPath">{{ corrupt.latestBackupPath }}</code></span></div><div><button type="button" class="btn btn-primary" :disabled="!corrupt.latestBackupPath" @click="recover('backup')">从最近备份恢复</button><button type="button" class="btn btn-subtle" @click="recover('readonly')">只读保护打开</button><button type="button" class="btn btn-subtle" @click="openSettings">改选迁移目录</button></div></section>
+      <div v-if="bridge.pendingPair" class="status-banner pairing-banner" role="alert"><IconSvg name="link" /><span><strong>{{ bridge.pendingPair.extensionName || '浏览器扩展' }}</strong> 请求连接 assetry<small>{{ bridge.pendingPair.origin || bridge.pendingPair.extensionId }}</small></span><button type="button" class="btn btn-primary" @click="resolvePairing(true)">允许配对</button><button type="button" class="btn btn-subtle" @click="resolvePairing(false)">拒绝</button></div>
+      <TopToolbar ref="toolbarRef" :scope-title="scopeTitle" :total="total" :scope="activeScope" :assets-only="activeScope === 'assets' || assetsOnly" :query="query" :kind-group="kindGroup" :scope-pinned="scopePinned" :scope-pill-label="scopePillLabel" :active-sub-path="activeSubPath" :active-mount="activeMount" :selected-exts="selectedExts" :selected-tags="selectedTags" :available-exts="availableExts" :top-tags="topTags" :inspector-open="inspectorEnabled" :loading="loading" :home-view="homeView" :read-only="bootstrap.isReadOnly || !connected" @update:query="query = $event" @update:kind-group="kindGroup = $event" @toggle-assets-only="toggleAssetsOnly" @clear-scope-pin="scopePinned = false; activeSubPath = ''; requestSearch()" @clear-sub-path="activeSubPath = ''; requestSearch()" @toggle-ext="toggleExt" @toggle-tag="toggleTag" @clear-filters="clearFilters" @open-save-smart-view="saveSmartViewOpen = true" @open-create-note="openNote()" @refresh="refreshAll(false)" @toggle-inspector="inspectorEnabled = !inspectorEnabled" @update:home-view="homeView = $event" />
+      <BatchBar v-if="selectedIds.size > 1" :selected-count="selectedIds.size" :mounts="bootstrap.mounts" :can-undo-delete="bootstrap.canUndoDelete" :read-only="selectedReadOnly" :can-set-tier="canSetTier" @batch-add-tag="addTag([...selectedIds], $event)" @batch-set-tier="setTier([...selectedIds], $event)" @batch-move="moveToMount([...selectedIds], $event)" @batch-delete="deleteItems([...selectedIds])" @undo-delete="undoDelete" @clear-selection="clearSelection" />
+      <AssetTreeStage v-if="activeScope === 'assets' && homeView === 'tree' && viewMode === 'gallery' && !isCrossLibrarySearch" :mounts="bootstrap.mounts" :asset-count="bootstrap.counts.assets" @select-mount="selectMount" @show-gallery="homeView = 'gallery'" />
+      <DocsWorkbench v-else-if="viewMode === 'docs'" ref="docsRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :active-detail="activeDetail" :active-mount="activeMount" :loading="loading" :library-read-only="bootstrap.isReadOnly" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @create-journal-today="openNote(true)" @open-create-note="openNote()" @toast="showToast($event)" @saved="invalidateSearch(); requestSearch(true)" @navigate-item="navigateItem" />
+      <CollectionsFeed v-else-if="viewMode === 'collections'" ref="feedRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :active-platform="activePlatform" :loading="loading" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" @update:platform="activePlatform = $event" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @create-note="openNote()" @export-markdown="exportCollections" @save-to-asset="saveToAsset" @navigate-item="navigateItem" />
+      <GalleryView v-else ref="galleryRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :loading="loading" :connected="connected" :has-active-filters="hasActiveFilters" :is-assets-home="activeScope === 'assets'" :total-library-count="bootstrap.counts.all" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @clear-filters="clearFilters" @view-all="selectScope('all')" @open-create-note="openNote()" @navigate-item="navigateItem" />
     </main>
-
-    <!-- 右侧检查器 300px：仅在选中单条且用户未关闭时滑出 -->
-    <InspectorPanel
-      v-if="showInspector && activeDetail"
-      :item="activeDetail"
-      :tags="activeDetailTags"
-      :is-read-only="activeDetailReadOnly"
-      :loading="loadingDetail"
-      @close="inspectorEnabled = false"
-      @update-meta="handleUpdateItemMeta"
-      @toggle-tier="handleSetTier([$event.itemId], $event.tier)"
-      @add-tag="handleAddTag([$event.itemId], $event.tag)"
-      @remove-tag="handleRemoveTag"
-      @open-item="handleOpenItem"
-      @copy-ref="handleCopyRef"
-      @delete-item="requestDeleteItems([$event], false)"
-      @jump-to-source="handleJumpToSource"
-      @toast="showToast($event)"
-    />
-
-    <!-- 右键上下文菜单 -->
-    <ContextMenu
-      :open="ctxMenu.open"
-      :x="ctxMenu.x"
-      :y="ctxMenu.y"
-      :item="ctxMenuItem"
-      :mounts="bootstrap.mounts"
-      @close="ctxMenu.open = false"
-      @open-item="handleOpenItem"
-      @copy-ref="handleCopyRef"
-      @toggle-tier="handleSetTier([$event.itemId], $event.tier)"
-      @move-to-mount="handleMoveToMount([$event.itemId], $event.targetMountUid)"
-      @delete-item="requestDeleteItems([$event], false)"
-    />
-
-    <!-- 原生 <dialog> 弹窗组 -->
-    <ModalDialogs
-      :add-mount-open="addMountOpen"
-      :create-note-open="createNoteOpen"
-      :save-smart-view-open="saveSmartViewOpen"
-      :delete-confirm="deleteConfirm"
-      :mounts="bootstrap.mounts"
-      :default-mount-uid="defaultWritableMountUid"
-      :smart-view-summary="smartViewSummary"
-      @close-add-mount="addMountOpen = false"
-      @submit-create-workspace="handleCreateWorkspaceMount"
-      @submit-add-mount="handleAddMount"
-      @close-create-note="createNoteOpen = false"
-      @submit-create-note="handleCreateNote"
-      @close-save-smart-view="saveSmartViewOpen = false"
-      @submit-save-smart-view="handleSaveSmartView"
-      @close-delete-confirm="deleteConfirm = null"
-      @confirm-delete="requestDeleteItems($event, true)"
-    />
-
-    <!-- 底部非打扰 Toast（删除后提供快捷撤回） -->
-    <Transition name="toast-fade">
-      <div v-if="toast" class="toast-bar" role="status" aria-live="polite">
-        <span>{{ toast.message }}</span>
-        <button
-          v-if="toast.showUndo && bootstrap.canUndoDelete"
-          type="button"
-          class="toast-undo-btn"
-          @click="handleUndoDelete"
-        >
-          撤回 ⌘Z
-        </button>
-      </div>
-    </Transition>
+    <InspectorPanel v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-source="jumpToSource" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" />
+    <ContextMenu :open="ctxMenu.open" :x="ctxMenu.x" :y="ctxMenu.y" :item="ctxMenuItem" :mounts="bootstrap.mounts" :read-only="ctxMenuReadOnly" :library-read-only="bootstrap.isReadOnly" @close="ctxMenu.open = false" @open-item="openItem" @copy-ref="copyRef" @toggle-tier="setTier([$event.itemId], $event.tier)" @move-to-mount="moveToMount([$event.itemId], $event.targetMountUid)" @delete-item="deleteItems([$event])" @save-to-asset="saveToAsset" />
+    <ModalDialogs :add-mount-open="addMountOpen" :create-note-open="createNoteOpen" :save-smart-view-open="saveSmartViewOpen" :delete-confirm="deleteConfirm" :mounts="bootstrap.mounts" :default-mount-uid="defaultWritableMountUid" :smart-view-summary="smartViewSummary" :library-read-only="bootstrap.isReadOnly" :initial-journal="noteJournalInitial" @close-add-mount="addMountOpen = false" @submit-create-workspace="createWorkspace" @submit-add-mount="addMount" @close-create-note="createNoteOpen = false" @submit-create-note="createNote" @close-save-smart-view="saveSmartViewOpen = false" @submit-save-smart-view="saveSmartView" @close-delete-confirm="deleteConfirm = null" @confirm-delete="deleteItems($event, true)" @toast="showToast($event)" />
+    <SettingsModal :open="settingsOpen" :mounts="bootstrap.mounts" :hub-data-dir="bootstrap.hubDataDir" :library-read-only="bootstrap.isReadOnly" :groups="groups" @close="settingsOpen = false" @toast="showToast($event)" @changed="refreshAll()" @preferences-saved="preferencesSaved" />
+    <Transition name="toast"><div v-if="toast" class="toast-bar" role="status"><span>{{ toast.message }}</span><button v-if="toast.showUndo && bootstrap.canUndoDelete" type="button" @click="undoDelete">撤回 ⌘Z</button><button type="button" aria-label="关闭提示" @click="toast = null"><IconSvg name="close" :size="12" /></button></div></Transition>
   </div>
 </template>
 
 <style scoped>
-.app-shell {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  background: var(--paper);
-}
-
-.main-stage {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--paper);
-}
-
-.disconnected-banner {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 16px;
-  background: var(--warn-bg);
-  border-bottom: 1px solid var(--warn-border);
-  color: var(--warn);
-  font-size: 12px;
-}
-
-.toast-bar {
-  position: fixed;
-  left: 50%;
-  bottom: 20px;
-  transform: translateX(-50%);
-  z-index: 200;
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 14px;
-  border-radius: 999px;
-  background: var(--toast-bg);
-  color: var(--toast-fg);
-  font-size: 12.5px;
-  box-shadow: var(--shadow-lg);
-}
-
-.toast-undo-btn {
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.16);
-  color: #f3c4ae;
-  font-size: 11.5px;
-  font-weight: 560;
-}
-
-.toast-undo-btn:hover {
-  background: rgba(255, 255, 255, 0.25);
-}
-
-.toast-fade-enter-active,
-.toast-fade-leave-active {
-  transition: opacity 160ms var(--ease), transform 160ms var(--ease);
-}
-
-.toast-fade-enter-from,
-.toast-fade-leave-to {
-  opacity: 0;
-  transform: translate(-50%, 8px);
-}
+.app-shell { width: 100%; height: 100%; display: flex; min-width: 0; min-height: 0; overflow: hidden; background: var(--paper); }.main-stage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--paper); }.status-banner { display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: var(--warn-bg); border-bottom: 1px solid var(--warn-border); color: var(--warn); font-size: 11px; flex-shrink: 0; }.status-banner > span { flex: 1; min-width: 0; }.status-banner small { display: block; font-size: 9px; opacity: .8; margin-top: 4px; }.pairing-banner { background: var(--accent-soft); border-color: var(--accent-ring); color: var(--ink); }.pairing-banner > :deep(.icon-svg) { color: var(--accent); }.pairing-banner .btn { font-size: 10px; }.recovery-card { margin: 12px 16px 0; padding: 16px; background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 16px; display: flex; flex-direction: column; gap: 16px; }.recovery-card > div { display: flex; align-items: center; gap: 12px; }.recovery-card > div > :deep(.icon-svg) { color: var(--warn); }.recovery-card h1 { margin: 0; font-size: 13px; color: var(--ink); }.recovery-card p { margin: 4px 0; font-size: 11px; color: var(--muted); }.recovery-card code { display: block; font-size: 9px; color: var(--muted); overflow-wrap: break-word; }.recovery-card > div:last-child { flex-wrap: wrap; gap: 8px; }.recovery-card .btn { font-size: 10px; }.toast-bar { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 200; display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 16px; border-radius: 9999px; background: var(--toast-bg); color: var(--toast-fg); font-size: 11px; box-shadow: var(--shadow-lg); max-width: calc(100vw - 32px); }.toast-bar > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.toast-bar button { color: #f3c4ae; padding: 4px; white-space: nowrap; }.toast-enter-active { transition: transform 180ms var(--ease-out), opacity 180ms var(--ease-out); }.toast-leave-active { transition: transform 135ms var(--ease-in), opacity 135ms var(--ease-in); }.toast-enter-from, .toast-leave-to { opacity: 0; transform: translate(-50%, 8px); }
+@media (prefers-reduced-motion: reduce) { .toast-enter-active, .toast-leave-active { transition: opacity 135ms var(--ease-out); }.toast-enter-from, .toast-leave-to { transform: translateX(-50%); } }
+@media (max-width: 900px) { .app-shell { --sidebar-w: 184px; }.recovery-card { margin: 8px; } }
 </style>

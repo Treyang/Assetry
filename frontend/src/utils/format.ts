@@ -106,8 +106,22 @@ export function extractDomain(rawUrl: string): string {
 }
 
 export function isMountWritable(mount: MountDTO | undefined | null): boolean {
-  if (!mount) return false
-  return mount.state === 'online' && mount.capability === 'read_write'
+  return Boolean(mount && mount.state === 'online' && mount.capability === 'read_write')
+}
+
+/** 图片标签只接受缩略图；仅图片条目允许回退原图，文档与视频绝不喂入 <img>。 */
+export function previewImageUrl(item: { kind: string; thumbUrl: string; mediaUrl: string }): string {
+  return item.thumbUrl || (item.kind === 'image' ? item.mediaUrl : '')
+}
+
+export function itemIsReadOnly(
+  item: { mountUid: string; space: string } | undefined | null,
+  mounts: MountDTO[],
+  libraryReadOnly: boolean,
+): boolean {
+  if (!item) return true
+  if (libraryReadOnly || item.space === 'collection') return true
+  return !isMountWritable(mounts.find((m) => m.uid === item.mountUid))
 }
 
 export function isEditableElement(el: EventTarget | null): boolean {

@@ -5,261 +5,139 @@ export type AssetTier = 'asset' | 'source' | ''
 export type KindGroup = '' | 'image' | 'video' | 'audio' | 'document' | 'code' | 'other'
 export type OpenAction = 'default' | 'reveal' | 'external' | 'quicklook'
 export type CopyRefKind = 'path' | 'markdown'
+export type ThemePreset = 'warm_paper' | 'sage' | 'mist_blue' | 'graphite'
 
-export interface CountsDTO {
-  all: number
-  assets: number
-  collections: number
-  untagged: number
-}
-
+export interface CountsDTO { all: number; assets: number; collections: number; untagged: number }
 export interface MountDTO {
-  uid: string
-  name: string
-  rootPath: string
-  kind: string
-  capability: MountCapability | string
-  state: string
-  itemCount: number
-  viewMode: MountViewMode
-  isSystem: boolean
+  uid: string; name: string; rootPath: string; kind: string
+  capability: MountCapability; state: string; itemCount: number
+  viewMode: MountViewMode; isSystem: boolean
 }
-
-export interface TagCountDTO {
-  tag: string
-  count: number
-}
-
-export interface ExtCountDTO {
-  ext: string
-  count: number
-}
-
+export interface TagCountDTO { tag: string; count: number }
+export interface ExtCountDTO { ext: string; label: string; count: number }
 export interface BootstrapDTO {
-  hubDataDir: string
-  isReadOnly: boolean
-  counts: CountsDTO
-  mounts: MountDTO[]
-  tags: TagCountDTO[]
-  canUndoDelete: boolean
+  hubDataDir: string; isReadOnly: boolean; counts: CountsDTO
+  mounts: MountDTO[]; tags: TagCountDTO[]; canUndoDelete: boolean
 }
-
 export interface SearchReq {
-  query: string
-  scope: ScopeType
-  mountUid?: string
-  relPath?: string
-  platform?: string
-  kindGroup?: KindGroup
-  exts?: string[]
-  tags?: string[]
-  scopePinned?: boolean
-  limit?: number
+  query: string; scope: ScopeType; mountUid?: string; relPath?: string
+  platform?: string; kindGroup?: KindGroup; exts?: string[]; tags?: string[]
+  scopePinned?: boolean; assetsOnly?: boolean; limit?: number
 }
-
 export interface ItemSummaryDTO {
-  id: string
-  uid: string
-  title: string
-  kind: string
-  ext: string
-  sizeBytes: number
-  pixelWidth: number
-  pixelHeight: number
-  aspectRatio: number
-  mountUid: string
-  space: string
-  assetTier: AssetTier
-  tierLocked: boolean
-  sourceUrl: string
-  createdAt: string
-  updatedAt: string
-  mediaUrl: string
-  thumbUrl: string
-  ocrStatus: string
-  hasPromptMeta: boolean
-  missing: boolean
+  id: string; uid: string; title: string; kind: string; ext: string
+  sizeBytes: number; pixelWidth: number; pixelHeight: number; aspectRatio: number
+  mountUid: string; space: string; assetTier: AssetTier; tierLocked: boolean
+  sourceUrl: string; createdAt: string; updatedAt: string; mediaUrl: string
+  thumbUrl: string; ocrStatus: string; missing: boolean
 }
-
 export interface ItemGroupDTO {
-  key: string
-  cover: ItemSummaryDTO
-  memberCount: number
-  hasVideo: boolean
-  tags: string[]
-  displayTitle: string
+  key: string; cover: ItemSummaryDTO; memberCount: number
+  hasVideo: boolean; tags: string[]; displayTitle: string
 }
-
 export interface SearchResp {
-  groups: ItemGroupDTO[]
-  total: number
-  availableExts: ExtCountDTO[]
-  topTags: TagCountDTO[]
+  groups: ItemGroupDTO[]; total: number
+  availableExts: ExtCountDTO[]; topTags: TagCountDTO[]
 }
-
-export interface PromptMetaDTO {
-  prompt: string
-  negativePrompt?: string
-  parameters?: string
-  source?: string
-}
-
-export interface SourceLinkDTO {
-  uid: string
-  title: string
-  kind: string
-}
-
+export interface RelationLinkDTO { uid: string; title: string; kind: string }
 export interface ItemDetailDTO extends ItemSummaryDTO {
-  note: string
-  localFilePath: string
-  relativePath: string
-  mountName: string
-  ocrText: string
-  aiSummary: string
-  postText: string
-  postAuthor: string
-  promptMeta?: PromptMetaDTO
-  sourceLinks: SourceLinkDTO[]
-  members: ItemSummaryDTO[]
+  tags: string[]; note: string; localFilePath: string; relativePath: string
+  mountName: string; ocrText: string; aiSummary: string; postText: string
+  postAuthor: string; sourceLinks: RelationLinkDTO[]; members: ItemSummaryDTO[]
   canEditText: boolean
 }
-
-export interface TextFileDTO {
-  itemId: string
-  content: string
-  size: number
-  mtimeNs: string
-  sha256: string
-}
-
-export interface SaveTextFileReq {
-  itemId: string
-  content: string
-  baseSize: number
-  baseMtimeNs: string
-  baseSha256: string
-}
-
+export interface TextFileDTO { itemId: string; content: string; size: number; mtimeNs: string; sha256: string }
+export interface TextBaselineDTO { size: number; mtimeNs: string; sha256: string }
+export interface SaveTextFileReq { itemId: string; content: string; expected: TextBaselineDTO }
 export interface CreateNoteReq {
-  mountUid?: string
-  title: string
-  body: string
-  tags?: string[]
-  journalToday?: boolean
+  mountUid?: string; title: string; body: string; tags?: string[]; journalToday?: boolean
 }
-
-export interface UpdateItemMetaReq {
-  itemId: string
-  title?: string
-  note?: string
-}
-
-export interface AddTagReq {
-  itemIds: string[]
-  tag: string
-}
-
-export interface RemoveTagReq {
-  itemId: string
-  tag: string
-}
-
-export interface SetTierReq {
-  itemIds: string[]
-  tier: 'asset' | 'source'
-}
-
-export interface MoveToMountReq {
-  itemIds: string[]
-  targetMountUid: string
-}
-
-export interface BatchMutationResp {
-  updated: number
-  affected?: number
-  message?: string
-}
-
-export interface DeleteItemsReq {
-  itemIds: string[]
-  confirmed?: boolean
-}
-
+export interface UpdateItemMetaReq { itemId: string; title?: string; note?: string }
+export interface AddTagReq { itemIds: string[]; tag: string }
+export interface RemoveTagReq { itemId: string; tag: string }
+export interface SetTierReq { itemIds: string[]; tier: 'asset' | 'source' }
+export interface MoveToMountReq { itemIds: string[]; targetMountUid: string }
+export interface BatchMutationResp { affected: number; updated: number; message?: string }
+export interface DeleteItemsReq { itemIds: string[]; confirmed?: boolean }
 export interface DeleteItemsResp {
-  outcome: 'performed' | 'needs_confirm' | 'failed'
-  message: string
-  pendingTitle?: string
-  pendingCount?: number
-  canUndo: boolean
+  outcome: 'performed' | 'needs_confirm' | 'failed'; message: string
+  pendingTitle?: string; pendingCount?: number; canUndo: boolean
 }
-
 export interface UndoDeleteResp {
-  restored: boolean
-  itemId?: string
-  title?: string
-  canUndo: boolean
+  restored: boolean; itemId?: string; title?: string; message: string; canUndo: boolean
 }
-
-export interface OpenItemReq {
-  itemId: string
-  action: OpenAction
-}
-
-export interface CopyRefReq {
-  itemId: string
-  kind: CopyRefKind
-}
-
-export interface CopyRefResp {
-  text: string
-}
-
+export interface OpenItemReq { itemId: string; action: OpenAction }
+export interface CopyRefReq { itemId: string; kind: CopyRefKind }
+export interface CopyRefResp { text: string }
 export interface AddMountReq {
-  path: string
-  name?: string
+  path: string; displayName?: string; defaultTier?: string; template?: string
   capability?: MountCapability
 }
-
 export interface CreateWorkspaceMountReq {
-  name: string
-  parentDir?: string
-  capability?: MountCapability
+  name: string; parentDir?: string; displayName?: string; defaultTier?: string
+  template?: string; capability?: MountCapability
 }
-
-export interface IngestDroppedFilesReq {
-  paths: string[]
-  targetMountUid?: string
-}
-
+export interface IngestDroppedFilesReq { paths: string[]; targetMountUid?: string }
 export interface TreeNodeDTO {
-  name: string
-  relPath: string
-  count: number
-  children?: TreeNodeDTO[]
+  path: string; name: string; depth: number; fileCount: number
+  totalCount: number; children: TreeNodeDTO[]
 }
-
-export interface FileDropPayload {
-  paths: string[]
+export interface FileDropPayload { paths: string[] }
+export interface RenameItemReq { itemId: string; newName: string }
+export interface SaveCollectionReq { itemId: string; targetMountUid: string }
+export interface ExportResultDTO {
+  canceled: boolean; outputPath: string; itemCount: number
+  groupCount: number; bytesWritten: number
 }
-
+export interface RelocateMountReq { mountUid: string; newPath: string }
+export interface CorruptStateDTO {
+  isActive: boolean; errorText: string; latestBackupPath: string; readOnlyMode: boolean
+}
+export interface PendingPairDTO { extensionId: string; extensionName: string; origin: string }
+export interface BridgeStatusDTO {
+  running: boolean; port: number; pairedCount: number; errorText?: string
+  pendingPair?: PendingPairDTO
+}
+export interface PreferencesDTO {
+  displayName: string; initials: string; avatarTone: string; email: string; role: string; bio: string
+  themePreset: string; primaryHex: string; surfaceHex: string; fontFamily: string; fontSizePx: number
+  notchEnabled: boolean; notchHoverExpand: boolean; notchHoverDelayMs: number
+  notchShowRecent: boolean; notchShowQuickText: boolean; notchShowOrganize: boolean
+  defaultDropMountUid: string; lastWorkspaceDir: string; appVersion: string; fontScale?: number
+}
+export interface AIEnabledModel {
+  id: string; alias?: string; context_window?: number; max_output_tokens?: number
+  reasoning_effort?: string; temperature?: number; supports_vision?: boolean
+}
+export interface AIModelCache { fetched_at: number; ids: string[]; base_url: string }
+export interface AIProvider {
+  id: string; name: string; kind: string; base_url: string; api_key: string
+  timeout_sec: number; models: AIModelCache; enabled_models?: AIEnabledModel[]
+}
+export interface AIFeatureBinding { enabled: boolean; provider_id: string; model: string }
+export interface AIRuleScope {
+  library_root: string; area: 'all' | 'materials' | 'collections' | ''
+  platforms: string[]; kinds: string[]; tags: string[]
+}
+export interface AIRuleOutput { target: 'meta' | 'note_append'; format: 'plain' | 'bullets' | 'markdown'; max_chars: number }
+export interface AIFeatureRule {
+  id: string; name: string; kind: 'distill' | 'custom'; enabled: boolean
+  provider_id: string; model: string; scope: AIRuleScope; prompt: string
+  output: AIRuleOutput; updated_at: number
+}
+export interface AISettings {
+  version: number; providers: AIProvider[]
+  features: Record<string, AIFeatureBinding>; rules: AIFeatureRule[]
+}
+export interface AISummaryProgress { running: boolean; done: number; total: number; failed: number; lastError: string }
+export interface AISettingsResp { settings: AISettings; loadWarning?: string; progress: AISummaryProgress }
+export interface AIRuleTrialResult {
+  rule_id: string; rule_name: string; item_id: string; group_key: string; model: string
+  output: string; target: string; format: string; in_scope: boolean
+  member_ids: string[]; meta_raw: string[]; generation: number; note_raw: string; note_raws: string[]
+}
 export interface SmartViewPreset {
-  id: string
-  name: string
-  query: string
-  scope: ScopeType
-  mountUid?: string
-  platform?: string
-  kindGroup: KindGroup
-  exts: string[]
-  tags: string[]
-  scopePinned: boolean
-  createdAt: string
-}
-
-/** M3 插件切换槽位预留契约（仅保留结构定义，不渲染空假按钮） */
-export interface MountPluginSlotItem {
-  id: string
-  title: string
-  mountUid: string
+  id: string; name: string; query: string; scope: ScopeType; mountUid?: string
+  platform?: string; kindGroup: KindGroup; exts: string[]; tags: string[]
+  scopePinned: boolean; assetsOnly?: boolean; createdAt: string
 }

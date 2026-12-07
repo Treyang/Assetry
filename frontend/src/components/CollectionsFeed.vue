@@ -1,316 +1,91 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ItemGroupDTO } from '../types/ipc'
-import { extractDomain, formatTimeShort, PLATFORM_OPTIONS } from '../utils/format'
+import { extractDomain, formatTimeShort, PLATFORM_OPTIONS, previewImageUrl } from '../utils/format'
+import { findNextInLayout, type SpatialDirection } from '../utils/spatialNav'
 import IconSvg from './IconSvg.vue'
-
-defineProps<{
-  groups: ItemGroupDTO[]
-  selectedIds: Set<string>
-  primarySelectedId: string | null
-  activePlatform: string
-  loading: boolean
+const props = defineProps<{
+  groups: ItemGroupDTO[]; selectedIds: Set<string>; primarySelectedId: string | null
+  activePlatform: string; loading: boolean; mounts: import('../types/ipc').MountDTO[]
+  libraryReadOnly: boolean
 }>()
-
 const emit = defineEmits<{
-  (e: 'update:platform', val: string): void
-  (e: 'select-item', itemId: string, ev: MouseEvent | KeyboardEvent): void
-  (e: 'open-item', itemId: string): void
-  (e: 'context-menu', payload: { itemId: string; x: number; y: number }): void
+  'update:platform': [value: string]; 'select-item': [itemId: string, event: MouseEvent | KeyboardEvent]
+  'open-item': [itemId: string]; 'context-menu': [payload: { itemId: string; x: number; y: number }]
+  'create-note': []; 'export-markdown': []
+  'save-to-asset': [payload: { itemId: string; targetMountUid: string }]
+  'navigate-item': [itemId: string]
 }>()
-
-const containerRef = ref<HTMLElement | null>(null)
-
-defineExpose({
-  getContainerEl(): HTMLElement | null {
-    return containerRef.value
-  },
-  focusItem(itemId: string) {
-    const el = containerRef.value?.querySelector<HTMLElement>(`[data-item-id="${itemId}"]`)
-    if (el) {
-      el.focus()
-      el.scrollIntoView({ block: 'nearest' })
-    }
-  },
+const scroller = ref<HTMLElement | null>(null)
+const saveTargetId = ref('')
+const savingId = ref('')
+const scrollTop = ref(0)
+const height = ref(600)
+const width = ref(760)
+let observer: ResizeObserver | null = null
+let frame = 0
+const writableMounts = computed(() => props.mounts.filter((mount) => mount.state === 'online' && mount.capability === 'read_write' && mount.kind !== 'system_collections'))
+const layouts = computed(() => {
+  const rowWidth = Math.min(760, Math.max(280, width.value - 40))
+  const rowHeight = 180
+  const x = Math.max(20, (width.value - rowWidth) / 2)
+  return props.groups.map((group, index) => ({ group, id: group.cover.id, x, y: index * (rowHeight + 12), width: rowWidth, height: rowHeight }))
 })
-
-function coverImageUrl(group: ItemGroupDTO): string {
-  return group.cover.thumbUrl || group.cover.mediaUrl || ''
+const visible = computed(() => layouts.value.filter((row) => row.y + row.height >= scrollTop.value - 600 && row.y <= scrollTop.value + height.value + 600).slice(0, 40))
+function onScroll() {
+  if (frame) return
+  frame = requestAnimationFrame(() => { frame = 0; scrollTop.value = scroller.value?.scrollTop ?? 0 })
 }
-
-function handleContextMenu(group: ItemGroupDTO, ev: MouseEvent) {
-  ev.preventDefault()
-  emit('context-menu', { itemId: group.cover.id, x: ev.clientX, y: ev.clientY })
+watch(() => props.groups, () => { scroller.value?.scrollTo({ top: 0 }); scrollTop.value = 0 }, { flush: 'sync' })
+onMounted(() => {
+  observer = new ResizeObserver(([entry]) => { height.value = entry.contentRect.height; width.value = entry.contentRect.width; onScroll() })
+  if (scroller.value) observer.observe(scroller.value)
+})
+onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame) })
+async function focusItem(id: string) {
+  const target = layouts.value.find((row) => row.id === id)
+  if (!target || !scroller.value) return
+  scroller.value.scrollTop = Math.max(0, Math.min(target.y - 16, target.y + target.height + 16 - scroller.value.clientHeight))
+  scrollTop.value = scroller.value.scrollTop
+  await nextTick()
+  scroller.value.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true })
 }
-
-function handleMenuButton(group: ItemGroupDTO, ev: MouseEvent) {
-  const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect()
+function keydown(event: KeyboardEvent, id: string) {
+  if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
+  const next = findNextInLayout(layouts.value, id, event.key as SpatialDirection)
+  if (next) { event.preventDefault(); event.stopPropagation(); emit('navigate-item', next); void focusItem(next) }
+}
+function menu(group: ItemGroupDTO, event: MouseEvent) {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   emit('context-menu', { itemId: group.cover.id, x: rect.left, y: rect.bottom + 4 })
 }
+function save(group: ItemGroupDTO) {
+  if (savingId.value || props.libraryReadOnly || !writableMounts.value.length) return
+  if (!saveTargetId.value) saveTargetId.value = writableMounts.value[0].uid
+  savingId.value = group.cover.id
+  emit('save-to-asset', { itemId: group.cover.id, targetMountUid: saveTargetId.value })
+}
+watch(() => props.groups, () => { savingId.value = '' })
+defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount: () => visible.value.length })
 </script>
 
 <template>
-  <div ref="containerRef" class="feed-scroller scroller" role="list" aria-label="收藏夹帖子流">
-    <div class="feed-inner">
-      <!-- 平台轻筛胶囊 -->
-      <div class="platform-bar" role="tablist" aria-label="按平台筛选">
-        <button
-          v-for="opt in PLATFORM_OPTIONS"
-          :key="opt.value || 'all'"
-          type="button"
-          class="platform-pill"
-          :class="{ 'is-active': activePlatform === opt.value }"
-          role="tab"
-          :aria-selected="activePlatform === opt.value"
-          @click="emit('update:platform', opt.value)"
-        >
-          {{ opt.label }}
-        </button>
+  <section class="feed-wrap">
+    <div class="feed-tools"><div class="platform-bar" role="group" aria-label="按平台筛选"><button v-for="option in PLATFORM_OPTIONS" :key="option.value || 'all'" type="button" class="platform-pill" :class="{ 'is-active': activePlatform === option.value }" :aria-pressed="activePlatform === option.value" @click="emit('update:platform', option.value)">{{ option.label }}</button></div><div class="feed-actions"><button type="button" class="btn btn-subtle" @click="emit('export-markdown')"><IconSvg name="download" />导出 Markdown</button><button type="button" class="btn btn-primary" :disabled="libraryReadOnly" @click="emit('create-note')"><IconSvg name="plus" />记一条</button></div></div>
+    <div ref="scroller" class="feed-scroller scroller" role="listbox" aria-label="收藏夹帖子流" :aria-rowcount="groups.length" @scroll.passive="onScroll">
+      <div v-if="loading && !groups.length" class="feed-empty">正在读取收藏夹…</div>
+      <div v-else-if="!groups.length" class="feed-empty"><IconSvg name="bookmark" :size="28" /><h2>收藏夹还是空的</h2><p>浏览器扩展收集的网页与 X 书签会显示在这里。</p><button type="button" class="btn btn-primary" :disabled="libraryReadOnly" @click="emit('create-note')">记下第一条</button></div>
+      <div v-else class="feed-canvas" :style="{ height: `${layouts.length ? layouts[layouts.length - 1].y + 180 + 24 : 0}px` }">
+        <article v-for="(row, visibleIndex) in visible" :key="row.group.key || row.id" class="post-card" :class="{ 'is-selected': selectedIds.has(row.id) }" :style="{ transform: `translate(${row.x}px, ${row.y}px)`, width: `${row.width}px`, height: `${row.height}px` }" :data-item-id="row.id" :tabindex="visible.some((entry) => entry.id === primarySelectedId) ? primarySelectedId === row.id ? 0 : -1 : visibleIndex === 0 ? 0 : -1" role="option" :aria-selected="selectedIds.has(row.id)" :aria-label="row.group.displayTitle || row.group.cover.title" @click="emit('select-item', row.id, $event)" @dblclick="emit('open-item', row.id)" @keydown="keydown($event, row.id)" @contextmenu.prevent="emit('context-menu', { itemId: row.id, x: $event.clientX, y: $event.clientY })">
+          <div class="post-main"><div class="post-meta"><span v-if="row.group.cover.sourceUrl" class="post-domain"><IconSvg name="link" :size="12" />{{ extractDomain(row.group.cover.sourceUrl) }}</span><time>{{ formatTimeShort(row.group.cover.createdAt) }}</time><span v-if="row.group.memberCount > 1">{{ row.group.memberCount }} 媒体</span></div><h2 class="post-title">{{ row.group.displayTitle || row.group.cover.title || '未命名收藏' }}</h2><div class="post-foot"><div class="post-tags"><span v-for="tag in row.group.tags.slice(0, 3)" :key="tag">#{{ tag }}</span></div><div class="save-target"><select v-model="saveTargetId" aria-label="转存目标文件夹" :disabled="libraryReadOnly" @click.stop><option value="" disabled>选择可写文件夹</option><option v-for="mount in writableMounts" :key="mount.uid" :value="mount.uid">{{ mount.name }}</option></select><button type="button" class="btn btn-subtle" :disabled="libraryReadOnly || !writableMounts.length || savingId === row.id" @click.stop="save(row.group)">转存为资产</button><button type="button" class="icon-btn" :aria-label="`更多操作：${row.group.displayTitle}`" @click.stop="menu(row.group, $event)"><IconSvg name="more" /></button></div></div></div>
+          <div v-if="previewImageUrl(row.group.cover)" class="post-thumb"><img :src="previewImageUrl(row.group.cover)" :alt="row.group.displayTitle || row.group.cover.title" :width="row.group.cover.pixelWidth || undefined" :height="row.group.cover.pixelHeight || undefined" loading="lazy" decoding="async" /></div><div v-else class="post-thumb is-file"><IconSvg :name="row.group.hasVideo ? 'video' : 'bookmark'" :size="24" /></div>
+        </article>
       </div>
-
-      <div v-if="loading && groups.length === 0" class="feed-empty">
-        正在读取收藏夹…
-      </div>
-
-      <div v-else-if="groups.length === 0" class="feed-empty">
-        <IconSvg name="bookmark" :size="24" />
-        <p class="empty-title">当前收藏夹暂无帖子</p>
-        <p class="empty-sub">通过浏览器扩展收藏网页或同步 X 书签后，会以清爽帖子流呈现于此。</p>
-      </div>
-
-      <article
-        v-for="(group, idx) in groups"
-        :key="group.key || group.cover.id"
-        class="post-card"
-        :class="{ 'is-selected': selectedIds.has(group.cover.id) }"
-        :data-item-id="group.cover.id"
-        :tabindex="primarySelectedId === group.cover.id || (primarySelectedId === null && idx === 0) ? 0 : -1"
-        role="listitem"
-        @click="emit('select-item', group.cover.id, $event)"
-        @dblclick="emit('open-item', group.cover.id)"
-        @contextmenu="handleContextMenu(group, $event)"
-      >
-        <div class="post-main">
-          <div class="post-meta-top">
-            <span v-if="group.cover.sourceUrl" class="post-domain">
-              <IconSvg name="link" :size="12" />
-              <span>{{ extractDomain(group.cover.sourceUrl) }}</span>
-            </span>
-            <span class="post-time">{{ formatTimeShort(group.cover.createdAt || group.cover.updatedAt) }}</span>
-            <span v-if="group.memberCount > 1" class="post-badge">{{ group.memberCount }} 媒体</span>
-            <span v-if="group.hasVideo" class="post-badge">含视频</span>
-          </div>
-
-          <h3 class="post-title">{{ group.displayTitle || group.cover.title || '未命名收藏' }}</h3>
-
-          <div class="post-foot">
-            <div v-if="group.tags.length > 0" class="post-tags">
-              <span v-for="t in group.tags.slice(0, 4)" :key="t" class="post-tag">#{{ t }}</span>
-            </div>
-            <button
-              type="button"
-              class="icon-btn post-menu-btn"
-              :aria-label="`更多操作：${group.displayTitle || group.cover.title}`"
-              @click.stop="handleMenuButton(group, $event)"
-            >
-              <IconSvg name="more" :size="14" />
-            </button>
-          </div>
-        </div>
-
-        <div v-if="coverImageUrl(group)" class="post-thumb">
-          <img
-            :src="coverImageUrl(group)"
-            :alt="group.displayTitle || group.cover.title"
-            loading="lazy"
-            decoding="async"
-          />
-        </div>
-      </article>
     </div>
-  </div>
+  </section>
 </template>
 
 <style scoped>
-.feed-scroller {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 18px 20px 56px;
-  background: var(--paper);
-}
-
-.feed-inner {
-  max-width: 720px;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.platform-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-bottom: 4px;
-}
-
-.platform-pill {
-  height: 27px;
-  padding: 0 11px;
-  border-radius: 999px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  font-size: 12px;
-  color: var(--muted);
-  transition: background-color 120ms, border-color 120ms, color 120ms;
-}
-
-.platform-pill:hover {
-  color: var(--ink);
-  border-color: #c8c3b8;
-}
-
-.platform-pill.is-active {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--surface);
-}
-
-.post-card {
-  display: flex;
-  gap: 16px;
-  padding: 15px 16px;
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  cursor: pointer;
-  user-select: none;
-  transition: border-color 140ms, box-shadow 160ms var(--ease), transform 140ms var(--ease);
-}
-
-.post-card:hover {
-  border-color: #cac4b7;
-  box-shadow: 0 6px 18px rgba(41, 41, 35, 0.06);
-}
-
-.post-card.is-selected {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-ring);
-}
-
-.post-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.post-meta-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 11.5px;
-  color: var(--light-muted);
-  flex-wrap: wrap;
-}
-
-.post-domain {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--muted);
-  font-weight: 500;
-}
-
-.post-badge {
-  font-size: 10.5px;
-  background: var(--soft);
-  color: var(--ink-secondary);
-  padding: 1px 6px;
-  border-radius: 4px;
-}
-
-.post-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 560;
-  line-height: 1.5;
-  color: var(--ink);
-  word-break: break-word;
-}
-
-.post-foot {
-  margin-top: auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.post-tags {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-
-.post-tag {
-  font-size: 11px;
-  color: var(--muted);
-  background: var(--paper);
-  border: 1px solid var(--line-subtle);
-  padding: 1px 7px;
-  border-radius: 999px;
-}
-
-.post-menu-btn {
-  margin-left: auto;
-  width: 26px;
-  height: 26px;
-}
-
-.post-thumb {
-  width: 126px;
-  height: 94px;
-  flex: 0 0 126px;
-  border-radius: 9px;
-  overflow: hidden;
-  background: var(--soft);
-  border: 1px solid var(--line-subtle);
-}
-
-.post-thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.feed-empty {
-  min-height: 300px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  color: var(--muted);
-  text-align: center;
-}
-
-.empty-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 560;
-  color: var(--ink);
-}
-
-.empty-sub {
-  margin: 0;
-  max-width: 360px;
-  font-size: 12.5px;
-  line-height: 1.6;
-}
+.feed-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }.feed-tools { display: flex; align-items: center; gap: 12px; justify-content: space-between; padding: 12px 20px; border-bottom: 1px solid var(--line-subtle); flex-wrap: wrap; }.platform-bar, .feed-actions { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }.platform-pill { min-height: 28px; padding: 4px 10px; border-radius: 9999px; color: var(--muted); font-size: 11px; }.platform-pill.is-active { background: var(--active-row); color: var(--ink); }.feed-scroller { flex: 1; min-height: 0; overflow-y: auto; position: relative; }.feed-canvas { position: relative; }.post-card { position: absolute; inset: 0 auto auto 0; display: flex; gap: 20px; padding: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; cursor: default; outline-offset: 4px; transition: border-color 120ms var(--ease-out), box-shadow 160ms var(--ease-out); }.post-card.is-selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }.post-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }.post-meta { display: flex; gap: 10px; color: var(--light-muted); font-size: 11px; }.post-domain { display: flex; gap: 4px; align-items: center; min-width: 0; }.post-title { margin: 0; font-size: 14px; line-height: 1.6; text-wrap: pretty; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }.post-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }.post-tags { display: flex; gap: 4px; min-width: 0; overflow: hidden; font-size: 10px; color: var(--muted); }.save-target { display: flex; align-items: center; gap: 4px; min-width: 0; }.save-target select { max-width: 104px; height: 28px; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; font-size: 10px; color: var(--muted); }.save-target .btn { height: 28px; font-size: 10px; padding: 0 8px; }.post-thumb { flex: 0 0 132px; width: 132px; height: 100%; border-radius: 8px; overflow: hidden; background: var(--soft); border: 1px solid var(--line-subtle); }.post-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }.post-thumb.is-file { display: grid; place-items: center; color: var(--accent); }.feed-empty { min-height: 320px; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; color: var(--muted); }.feed-empty h2, .feed-empty p { margin: 0; text-wrap: balance; }.feed-empty h2 { color: var(--ink); font-size: 16px; }.feed-empty p { font-size: 12px; }
+@media (max-width: 980px) { .save-target select { display: none; }.post-card { gap: 12px; }.post-thumb { flex-basis: 96px; width: 96px; } }
 </style>
