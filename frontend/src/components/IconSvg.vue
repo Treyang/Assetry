@@ -61,13 +61,4 @@ defineProps<{
 .accent-fill { fill: var(--accent); stroke: none; opacity: .78; }
 .accent-stroke { stroke: var(--accent); }
 .solid-fill { fill: currentColor; stroke: none; }
-@media (prefers-reduced-motion: no-preference) {
-  .icon-svg { transition: transform 160ms var(--ease-out-strong); }
-  :global(button:hover:not(:disabled)) .icon-search { transform: rotate(-8deg); }
-  :global(button:hover:not(:disabled)) .icon-spark { transform: scale(1.08) rotate(6deg); transition-timing-function: var(--ease-overshoot); }
-  :global(button:hover:not(:disabled)) .icon-folder .accent-stroke { transform: translateY(-1px); }
-  .tree-branches { transform-origin: 12px 21px; }
-  :global(button:hover:not(:disabled)) .tree-branches { transform: rotate(3deg); }
-  .tree-branches, .search-lens { transition: transform 180ms var(--ease-out-strong); }
-}
 </style>

@@ -148,8 +148,10 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .media-badges { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; pointer-events: none; }
 .badge { min-height: 20px; padding: 2px 6px; border-radius: 4px; background: #292923dd; color: #f8f5ed; font-size: 10px; }
 .badge.is-asset { background: var(--accent); }.badge.is-warn { background: var(--danger); }
-.card-menu-btn { position: absolute; right: 8px; bottom: 8px; width: 28px; height: 28px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); display: grid; place-items: center; color: var(--ink); opacity: 0; }
+.card-menu-btn { position: absolute; right: 8px; bottom: 8px; width: 28px; height: 28px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); display: grid; place-items: center; color: var(--ink); opacity: 0; transition: opacity 120ms var(--ease-out), background-color 120ms var(--ease-out); }
+.card-menu-btn:hover { background: var(--soft); }
 .asset-card:hover .card-menu-btn, .asset-card:focus-within .card-menu-btn { opacity: 1; }
+@media (hover: none) { .card-menu-btn { opacity: 1; } }
 .card-body { padding: 8px 4px 0; }.card-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 550; color: var(--ink); }
 .card-foot { display: flex; justify-content: space-between; gap: 8px; color: var(--light-muted); font-size: 10px; margin-top: 4px; min-width: 0; }.card-foot > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }.card-foot time { font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .state-box { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 32px; color: var(--muted); }
@@ -157,9 +159,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .state-title { margin: 0; font-size: 16px; color: var(--ink); text-wrap: balance; }.state-desc { margin: 0; max-width: 360px; text-wrap: pretty; line-height: 1.7; }.state-actions { display: flex; gap: 8px; }
 @media (prefers-reduced-motion: no-preference) {
   .asset-card:hover .card-media { box-shadow: var(--shadow-md); }
-  .card-menu-btn { transition: opacity 120ms var(--ease-out), transform 160ms var(--ease-out-strong); transform: translateY(4px); }
-  .asset-card:hover .card-menu-btn, .asset-card:focus-within .card-menu-btn { transform: translateY(0); }
-  .select-check { animation: check-in 180ms var(--ease-overshoot); }
-  @keyframes check-in { from { transform: scale(.75); opacity: 0; } }
+  .select-check { animation: check-in 120ms var(--ease-out); }
+  @keyframes check-in { from { opacity: 0; transform: scale(.92); } }
 }
 </style>

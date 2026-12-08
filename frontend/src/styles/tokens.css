@@ -34,7 +34,6 @@
   --ease-out-strong: cubic-bezier(.22, 1, .36, 1);
   --ease-in: cubic-bezier(.42, 0, 1, 1);
   --ease-in-out: cubic-bezier(.42, 0, .58, 1);
-  --ease-overshoot: cubic-bezier(.34, 1.56, .64, 1);
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
   --shadow-sm: 0 1px 2px #2929230f;
   --shadow-md: 0 8px 24px #29292314;
@@ -115,11 +114,11 @@ dialog.assetry-dialog::backdrop { background: #29292355; overflow: hidden; overs
 .icon-btn:hover:not(:disabled) { background: var(--soft); color: var(--ink); }
 .icon-btn.is-active { background: var(--accent-soft); color: var(--accent); }
 @media (prefers-reduced-motion: no-preference) {
-  .btn:active:not(:disabled), .icon-btn:active:not(:disabled) { transform: scale(.97); }
+  .btn:active:not(:disabled), .icon-btn:active:not(:disabled) { transform: scale(.98); }
   .btn, .icon-btn { transition-property: transform, background-color, border-color, color; }
-  dialog.assetry-dialog[open] { animation: dialog-enter 200ms var(--ease-out); }
-  dialog.assetry-dialog[open]::backdrop { animation: backdrop-enter 200ms var(--ease-out); }
-  @keyframes dialog-enter { from { opacity: 0; transform: translateY(8px) scale(.985); } }
+  dialog.assetry-dialog[open] { animation: dialog-enter 180ms var(--ease-out); }
+  dialog.assetry-dialog[open]::backdrop { animation: backdrop-enter 180ms var(--ease-out); }
+  @keyframes dialog-enter { from { opacity: 0; transform: translateY(4px) scale(.99); } }
   @keyframes backdrop-enter { from { opacity: 0; } }
 }
 @media (forced-colors: active) {

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-04T18:31:07Z",
-  "updated_at": "2026-12-07T17:20:57Z",
+  "updated_at": "2026-12-08T17:02:25Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -29,9 +29,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "5f223aac7c7d904d8f40f6e34f42ba6b2e775d61b46de0a02dee49ab51607e5d",
-      "size": 77088,
-      "normalized_sha256": "5f223aac7c7d904d8f40f6e34f42ba6b2e775d61b46de0a02dee49ab51607e5d"
+      "sha256": "0326b1e4d6751b60655f32c9337f4bb1b2e3b771d6cb68c619c2cedc10c95f61",
+      "size": 77084,
+      "normalized_sha256": "0326b1e4d6751b60655f32c9337f4bb1b2e3b771d6cb68c619c2cedc10c95f61"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -262,23 +262,23 @@
       "size": 29,
       "normalized_sha256": "038213f0141562436ae4d90f1f33851df21bdecfc6e8cb6b9799c75ad170c4ee"
     },
-    "frontend/dist/assets/index-CtLQWH6z.css": {
+    "frontend/dist/assets/index-C2m2R0GD.js": {
       "role": "index",
-      "sha256": "c89ccedcf2dabe610aa45233fbde685678a897149c44d38ac77350d02f999f33",
-      "size": 56040,
-      "normalized_sha256": "c89ccedcf2dabe610aa45233fbde685678a897149c44d38ac77350d02f999f33"
+      "sha256": "f056cf3b5d63d1d0b64fcded6f91be3b45474ad29f2ad2e6eb3702164117ec92",
+      "size": 221447,
+      "normalized_sha256": "f056cf3b5d63d1d0b64fcded6f91be3b45474ad29f2ad2e6eb3702164117ec92"
     },
-    "frontend/dist/assets/index-PRrcWPkP.js": {
+    "frontend/dist/assets/index-CW5i-wSs.css": {
       "role": "index",
-      "sha256": "577e4db8b30ad4cb21c233df17e74ee4ac359564b400540e8b6b77fa849fb19e",
-      "size": 221808,
-      "normalized_sha256": "577e4db8b30ad4cb21c233df17e74ee4ac359564b400540e8b6b77fa849fb19e"
+      "sha256": "f267901539079d9b11262e4521706a39fcdaa7168495fe2e636a6b2d34259f29",
+      "size": 55695,
+      "normalized_sha256": "f267901539079d9b11262e4521706a39fcdaa7168495fe2e636a6b2d34259f29"
     },
     "frontend/dist/index.html": {
       "role": "index",
-      "sha256": "ea8ad4a226d5f5b0a64bb34c8028b58cb98b0d4ca209cb9220ba71efc73d4f33",
+      "sha256": "348c3c79b19bb7cd54282e0ca9782303ac9372da9539617cf4e378c03fbe1441",
       "size": 450,
-      "normalized_sha256": "ea8ad4a226d5f5b0a64bb34c8028b58cb98b0d4ca209cb9220ba71efc73d4f33"
+      "normalized_sha256": "348c3c79b19bb7cd54282e0ca9782303ac9372da9539617cf4e378c03fbe1441"
     },
     "frontend/embed.go": {
       "role": "index",
@@ -334,9 +334,9 @@
     },
     "frontend/src/components/AssetTreeStage.vue": {
       "role": "index",
-      "sha256": "aa43668d84afd72208663281ba66b1c8413ce371e4e3403a63d5062ee3ba0655",
-      "size": 10054,
-      "normalized_sha256": "aa43668d84afd72208663281ba66b1c8413ce371e4e3403a63d5062ee3ba0655"
+      "sha256": "0ff002515331586eceb1c607071a8180d256e6f8837606ee6d3cb398c7582f98",
+      "size": 9301,
+      "normalized_sha256": "0ff002515331586eceb1c607071a8180d256e6f8837606ee6d3cb398c7582f98"
     },
     "frontend/src/components/BatchBar.vue": {
       "role": "index",
@@ -364,21 +364,21 @@
     },
     "frontend/src/components/GalleryView.vue": {
       "role": "index",
-      "sha256": "ad395349cc25c84fed5abf5382d633bbe1854f97a0cd3b06d3e3bf54c3bc373b",
-      "size": 12735,
-      "normalized_sha256": "ad395349cc25c84fed5abf5382d633bbe1854f97a0cd3b06d3e3bf54c3bc373b"
+      "sha256": "91cd5a519f5758112458709c1a559716f424bfe9b62bb88f37d4bdfe16c65f76",
+      "size": 12680,
+      "normalized_sha256": "91cd5a519f5758112458709c1a559716f424bfe9b62bb88f37d4bdfe16c65f76"
     },
     "frontend/src/components/IconSvg.vue": {
       "role": "index",
-      "sha256": "4768c7a697f674dabf3d17074241f0b3c94914e5b8451d1c76445d7bdd336dbe",
-      "size": 9364,
-      "normalized_sha256": "4768c7a697f674dabf3d17074241f0b3c94914e5b8451d1c76445d7bdd336dbe"
+      "sha256": "61459b31a4cf67fc5425af97876f7e23202da73eb2f4818e0d365271d7d6990b",
+      "size": 8700,
+      "normalized_sha256": "61459b31a4cf67fc5425af97876f7e23202da73eb2f4818e0d365271d7d6990b"
     },
     "frontend/src/components/InspectorPanel.vue": {
       "role": "index",
-      "sha256": "1513302de8d3ba3f3de7dd88378d79d5bcb125dc17da48bac27fc27a772145dd",
-      "size": 17495,
-      "normalized_sha256": "1513302de8d3ba3f3de7dd88378d79d5bcb125dc17da48bac27fc27a772145dd"
+      "sha256": "94bd1d35b69be8f2b90f8d0110d42af55571eeb8409a3b056d31029cc3aa12ed",
+      "size": 17473,
+      "normalized_sha256": "94bd1d35b69be8f2b90f8d0110d42af55571eeb8409a3b056d31029cc3aa12ed"
     },
     "frontend/src/components/ModalDialogs.vue": {
       "role": "index",
@@ -394,15 +394,15 @@
     },
     "frontend/src/components/SidebarNav.vue": {
       "role": "index",
-      "sha256": "111133c7bd90d35d98b509fb69331c26fee2717700f7ae649bb7ead37fff8761",
-      "size": 13734,
-      "normalized_sha256": "111133c7bd90d35d98b509fb69331c26fee2717700f7ae649bb7ead37fff8761"
+      "sha256": "3e0e8e5e06f9740a76f81f52f751391cc34837a6098ae5861b53ac659899129e",
+      "size": 13904,
+      "normalized_sha256": "3e0e8e5e06f9740a76f81f52f751391cc34837a6098ae5861b53ac659899129e"
     },
     "frontend/src/components/TopToolbar.vue": {
       "role": "index",
-      "sha256": "7d873e33e2097e996237d0cb224493a356bbc0b67f84c64c740ea3e956cdddf9",
-      "size": 10251,
-      "normalized_sha256": "7d873e33e2097e996237d0cb224493a356bbc0b67f84c64c740ea3e956cdddf9"
+      "sha256": "aa6d32ac198242326995011265613313eb525ea3ee3f5cd3ee0458508aaadc67",
+      "size": 10634,
+      "normalized_sha256": "aa6d32ac198242326995011265613313eb525ea3ee3f5cd3ee0458508aaadc67"
     },
     "frontend/src/main.ts": {
       "role": "index",
@@ -412,9 +412,9 @@
     },
     "frontend/src/styles/tokens.css": {
       "role": "index",
-      "sha256": "4b66bda336f864b4b75d8bc3c143e26f22db893fcbf5775e23983732fd960c6b",
-      "size": 6826,
-      "normalized_sha256": "4b66bda336f864b4b75d8bc3c143e26f22db893fcbf5775e23983732fd960c6b"
+      "sha256": "524b7e96ed048a785e4349887c746620389db716fa9d9e5219711cae8138f5fa",
+      "size": 6772,
+      "normalized_sha256": "524b7e96ed048a785e4349887c746620389db716fa9d9e5219711cae8138f5fa"
     },
     "frontend/src/types/ipc.ts": {
       "role": "index",

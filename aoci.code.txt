@@ -197,13 +197,13 @@ vite-env.d.ts[CN3T]: F:声明 Vite 客户端类型引用及 window.mygo 全局�
 client.ts[IN7S]: F:封装 Vue 3 前端调用 Go 能力门面（window.mygo.call Assetry.*）的强类型 IPC 客户端、离线兜底与四类原生事件订阅层 | R:code:frontend/src/types/ipc.ts, code:internal/facade/facade.go, code:internal/facade/extended.go, code:internal/ui/vue_window.go | A:assetryClient, isDesktopConnected, DesktopDisconnectedError, EMPTY_BOOTSTRAP, EMPTY_PREFERENCES | S:非桌面预览态对只读查询返回空集合、写操作抛 DesktopDisconnectedError；统一订阅 mygo:file-drop 与 assetry:changed/open-settings/select-item/notice 四类桌面事件
 
 ===/<repository>/frontend/src/components/===
-AssetTreeStage.vue[AU5T]: F:资产主页可选切换的真实数据驱动交互资产树概念页，以轻量 CSS 3D 视差与 SVG 枝干展示挂载目录节点并支持点击直达 | R:code:frontend/src/App.vue, code:frontend/src/types/ipc.ts, code:frontend/src/components/IconSvg.vue | A:- | S:诚实标注概念占位且全部节点绑定真实挂载目录与计数；支持手动暂停动态并自动遵循 prefers-reduced-motion 停止 3D 倾斜与光点动画
+AssetTreeStage.vue[AU5T]: F:资产主页可选切换的真实数据驱动交互资产树概念页，以平面 SVG 枝干与挂载节点展示真实目录并支持点击直达 | R:code:frontend/src/App.vue, code:frontend/src/types/ipc.ts, code:frontend/src/components/IconSvg.vue | A:- | S:诚实标注概念占位且全部节点绑定真实挂载目录与计数；已移除随鼠标 3D 倾斜，仅保留可暂停光点流动并遵循 prefers-reduced-motion
 BatchBar.vue[AU5T]: F:渲染多选批量操作工具条，支持批量打标、切换精选、移动到可写文件夹、移入废纸篓与撤回 | R:code:frontend/src/App.vue, code:frontend/src/types/ipc.ts, code:frontend/src/utils/format.ts | A:- | S:移动下拉仅在选中含非收藏夹条目（canSetTier）时展示在线可写挂载，不暴露只读或系统隐藏目录
 CollectionsFeed.vue[AU6T]: F:渲染绝对定位虚拟滚动收藏夹帖子流，支持平台筛选、快记、导出 Markdown、单条转存为资产与虚拟布局键盘导航 | R:code:frontend/src/App.vue, code:frontend/src/utils/format.ts, code:frontend/src/utils/spatialNav.ts | A:getContainerEl, focusItem, getVisibleCount | S:缓冲区 ±600px 且最多挂载 40 条卡片；封面经 previewImageUrl 仅对图片回退 mediaUrl；方向键经 findNextInLayout 定位并滚动聚焦目标卡片
 ContextMenu.vue[AU5T]: F:渲染条目右键上下文菜单，覆盖默认 App 打开、Quick Look、访达显示、复制引用、收藏转存、精选切换、移动与移入废纸篓 | R:code:frontend/src/App.vue, code:frontend/src/types/ipc.ts, code:frontend/src/utils/format.ts | A:- | S:菜单定位按视口边界自动钳制防溢出；收藏夹条目展示转存目标并隐藏精选/移动项，同时允许移入废纸篓
 DocsWorkbench.vue[AU6S]: F:渲染文本类目录的双栏文档工作台，支持今日日记、新建笔记、未保存草稿切换确认、只读阅读与三元组冲突另存副本 | R:code:frontend/src/App.vue, code:frontend/src/api/client.ts, code:frontend/src/utils/dialog.ts | A:getContainerEl, focusItem, saveIfDirty | S:只读目录仍经 ReadTextFile 内嵌只读展示（覆盖 text/code/web/note 及常见配置文本后缀）；保存携带 size/mtimeNs/sha256 基线防覆盖并保护保存期间新增输入，冲突仅提供重新载入或另存副本
-GalleryView.vue[AU7S]: F:渲染绝对定位虚拟瀑布流资产画廊，支持真实宽高比卡片、多选角标、资产主页空态引导与基于完整布局的 2D 键盘导航 | R:code:frontend/src/App.vue, code:frontend/src/utils/format.ts, code:frontend/src/utils/spatialNav.ts | A:getContainerEl, focusItem, getVisibleCount | S:缓冲区 ±600px 且最多挂载 40 张卡片，卡片零 backdrop-filter；图片经 previewImageUrl 优先 thumbUrl；方向键按完整 layouts 定位后再滚动聚焦，不依赖少量已挂载 DOM
-IconSvg.vue[CU3T]: F:集中提供单轨 Vue 3 主窗使用的 49 种 Kubai 风格内联线性 SVG 图标与克制悬停微动效 | R:code:frontend/src/App.vue | A:- | S:固定 24x24 viewBox 与 1.65 描边，微动效遵循减少动态偏好
+GalleryView.vue[AU7S]: F:渲染绝对定位虚拟瀑布流资产画廊，支持真实宽高比卡片、多选角标、资产主页空态引导与基于完整布局的 2D 键盘导航 | R:code:frontend/src/App.vue, code:frontend/src/utils/format.ts, code:frontend/src/utils/spatialNav.ts | A:getContainerEl, focusItem, getVisibleCount | S:缓冲区 ±600px 且最多挂载 40 张卡片，卡片零 backdrop-filter；操作按钮仅淡入且适配无悬停设备；图片经 previewImageUrl 优先 thumbUrl；方向键按完整 layouts 定位后再滚动聚焦
+IconSvg.vue[CU3T]: F:集中提供单轨 Vue 3 主窗使用的 49 种静态内联线性 SVG 图标 | R:code:frontend/src/App.vue | A:- | S:固定 24x24 viewBox 与 1.65 描边，无悬停旋转或弹跳变形
 InspectorPanel.vue[AU6T]: F:渲染右侧 300px 条目检查器，支持封面 Quick Look、多图成员切换、精选开关/收藏转存、标题/备注/标签编辑、文件重命名、OCR 重试与缺失重连 | R:code:frontend/src/App.vue, code:frontend/src/api/client.ts, code:frontend/src/utils/format.ts | A:- | S:收藏夹条目支持编辑元信息、打标、转存与移入废纸篓，仅隐藏文件重命名与精选开关；只读库或只读目录锁定写操作
 ModalDialogs.vue[AU6T]: F:基于原生 HTML dialog 渲染新建/挂载文件夹（含目录选择器）、新建笔记/今日日记、保存智能视图与原文件删除二次确认弹窗 | R:code:frontend/src/App.vue, code:frontend/src/api/client.ts, code:frontend/src/utils/dialog.ts | A:PendingDeleteConfirm | S:挂载表单收口可写/只读两档并接 PickDirectory；借 useNativeDialog 处理 showModal 与 WebKit 外部点击轻关闭；删除确认框设 closedby=closerequest 防误点外部关闭
 SettingsModal.vue[AU7M]: F:渲染四分区设置弹窗（通用/外观/快捷栏/模型与规则），覆盖本机档案、Hub 迁移导出、扩展桥接、实时主题偏好、刘海开关与 AI 提供方/模型池/三段式规则试跑 | R:code:frontend/src/App.vue, code:frontend/src/api/client.ts, code:frontend/src/utils/theme.ts, code:frontend/src/utils/dialog.ts | A:- | S:偏好去抖保存通过 prefsDirty 串行循环合并并发改动并在关窗/卸载时强制刷盘防丢编辑；支持按 initialSection 直达分区；AI 试跑严格三段确认绝不未经确认写库
@@ -211,7 +211,7 @@ SidebarNav.vue[AU6T]: F:渲染左侧 220px 主导航栏，包含空间入口（�
 TopToolbar.vue[AU6T]: F:渲染顶部搜索与操作栏，提供范围计数、仅看精选开关、资产主页画廊/交互树切换、6 大类下拉、范围胶囊、全库搜索与二级格式/标签条 | R:code:frontend/src/App.vue, code:frontend/src/types/ipc.ts, code:frontend/src/utils/format.ts | A:focusSearch | S:已彻底移除全部插件槽位；仅在资产主页且无搜索词时展示画廊/交互树概念切换；格式条超 6 项折叠展开；收藏夹视图隐藏仅看精选开关
 
 ===/<repository>/frontend/src/styles/===
-tokens.css[CU4S]: F:定义单轨 Vue 3 主窗的浅/暗色语义色彩令牌、5 档缓动曲线、超椭圆曲率增强、中文排版间距与原生 dialog/按钮基础样式 | R:code:frontend/src/main.ts, code:frontend/src/utils/theme.ts | A:- | S:遵循 Modern Web Guidance：禁默认 ease、:lang(zh) 启 text-autospace、dialog 防背景滚动穿透、forced-colors 高对比适配且全部动效受 prefers-reduced-motion 守卫
+tokens.css[CU4S]: F:定义单轨 Vue 3 主窗的浅/暗色语义色彩令牌、4 档克制缓动曲线、超椭圆曲率增强、中文排版间距与原生 dialog/按钮基础样式 | R:code:frontend/src/main.ts, code:frontend/src/utils/theme.ts | A:- | S:遵循 Modern Web Guidance：禁默认 ease 与弹跳过冲曲线、:lang(zh) 启 text-autospace、dialog 防背景滚动穿透、forced-colors 高对比适配且动效受 prefers-reduced-motion 守卫
 
 ===/<repository>/frontend/src/types/===
 ipc.ts[CN7S]: F:声明 Vue 3 前端与 Go 能力门面交互的全部 TypeScript 请求/响应 DTO、偏好/AI/桥接/损坏恢复结构与智能视图契约 | R:code:frontend/src/api/client.ts, code:internal/facade/types.go | A:BootstrapDTO, SearchReq, SearchResp, ItemDetailDTO, TextFileDTO, PreferencesDTO | S:条目主键统一 string ID，TextFileDTO.mtimeNs 与 TextBaselineDTO.mtimeNs 统一用十进制字符串防 JS 53 位精度截断；字段须与 internal/facade/types.go 严格对齐
@@ -229,6 +229,6 @@ media_handler.go[IS8S]: F:实现 assetry-media://item|thumb/<uid> 无锁只读�
 types.go[CN7M]: F:定义 Go 能力门面全部 JSON-RPC/IPC 请求与响应 DTO（首屏含 BannerToast、检索、详情、文本基线、批量变更、损坏恢复、桥接、偏好与 AI） | R:code:internal/facade/facade.go, code:internal/facade/extended.go, code:frontend/src/types/ipc.ts | A:BootstrapResponse, SearchRequest, SearchResponse, ItemDetailDTO, EditableTextDTO, PreferencesDTO | S:条目主键统一 string ID，EditableTextDTO.MtimeNs 与 TextBaselineDTO.MtimeNs 用十进制字符串防 JS 53 位精度截断；字段名与 frontend/src/types/ipc.ts 逐一对齐
 
 ===/<repository>/frontend/dist/assets/===
-index-CtLQWH6z.css[OV2T]: F:Vite 构建产出的单轨 Vue 3 主窗压缩样式表，供 frontend/embed.go 嵌入 Go 二进制 | R:code:frontend/dist/index.html, code:frontend/embed.go | A:- | S:由 pnpm run build 自动生成，禁止手改
-index-PRrcWPkP.js[OV2T]: F:Vite 构建产出的单轨 Vue 3 主窗压缩 JS 入口包，供 frontend/embed.go 嵌入 Go 二进制 | R:code:frontend/dist/index.html, code:frontend/embed.go | A:- | S:由 pnpm run build 自动生成，禁止手改
+index-C2m2R0GD.js[OV2T]: F:Vite 构建产出的单轨 Vue 3 主窗压缩 JS 入口包，供 frontend/embed.go 嵌入 Go 二进制 | R:code:frontend/dist/index.html, code:frontend/embed.go | A:- | S:由 pnpm run build 自动生成，禁止手改
+index-CW5i-wSs.css[OV2T]: F:Vite 构建产出的单轨 Vue 3 主窗压缩样式表，供 frontend/embed.go 嵌入 Go 二进制 | R:code:frontend/dist/index.html, code:frontend/embed.go | A:- | S:由 pnpm run build 自动生成，禁止手改
 
