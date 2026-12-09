@@ -14,16 +14,21 @@ import (
 	"assetry/internal/core"
 	"assetry/internal/core/ingest"
 	"assetry/internal/facade"
+	"assetry/internal/plugin"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 var (
-	vueStateChangedEvent = mygo.NewEvent[map[string]string]("assetry:changed")
-	vueFileChangedEvent  = mygo.NewEvent[map[string]string]("assetry:file-changed")
-	vueOpenSettingsEvent = mygo.NewEvent[map[string]string]("assetry:open-settings")
-	vueSelectItemEvent   = mygo.NewEvent[map[string]string]("assetry:select-item")
-	vueNoticeEvent       = mygo.NewEvent[map[string]string]("assetry:notice")
-	vueShellRegisterOnce sync.Once
+	vueStateChangedEvent     = mygo.NewEvent[map[string]string]("assetry:changed")
+	vueFileChangedEvent      = mygo.NewEvent[map[string]string]("assetry:file-changed")
+	vueOpenSettingsEvent     = mygo.NewEvent[map[string]string]("assetry:open-settings")
+	vueSelectItemEvent       = mygo.NewEvent[map[string]string]("assetry:select-item")
+	vueNoticeEvent           = mygo.NewEvent[map[string]string]("assetry:notice")
+	vueOpenPluginPageEvent   = mygo.NewEvent[map[string]string]("assetry:open-plugin-page")
+	vuePluginPageCloseEvent  = mygo.NewEvent[map[string]string]("assetry:plugin-page-close")
+	vuePluginPageResizeEvent = mygo.NewEvent[map[string]string]("assetry:plugin-page-resize")
+	vueShellRegisterOnce     sync.Once
 )
 
 func (a *AppController) buildFacadeService() *facade.Service {
@@ -31,7 +36,7 @@ func (a *AppController) buildFacadeService() *facade.Service {
 		return a.facadeSvc
 	}
 	a.facadeSvc = facade.NewService(facade.Options{
-		Store: a.store, RunOnMain: mygo.RunOnMain,
+		Store: a.store, RunOnMain: a.facadeRunOnMain,
 		OpenHandler: func(action, target string) error {
 			lower := strings.ToLower(strings.TrimSpace(target))
 			switch action {
@@ -55,6 +60,11 @@ func (a *AppController) buildFacadeService() *facade.Service {
 		},
 		RescanMount: func(mountUID string) error { a.scanSingleMountAsync(mountUID); return nil },
 		OnStateChanged: func(reason string) {
+			if reason == "hub:migrate" {
+				// Hub 数据目录迁移后按新目录重绑插件管理器并清空旧插件槽。
+				a.initPluginManager()
+				a.clearPluginSlotOnRebind()
+			}
 			a.syncMountWatchers()
 			a.notifyVueStateChanged(reason)
 			a.invalidateNotch()
@@ -97,6 +107,15 @@ func (a *AppController) buildFacadeService() *facade.Service {
 			}
 			return a.view.MainBannerToast
 		},
+		// 017 M2-B 插件管理与插件槽 IPC（facade 经回调注入，不直接依赖 plugin/mygo/ui）。
+		ListPlugins:        func() ([]facade.PluginInfoDTO, error) { return a.facadeListPlugins() },
+		RescanPlugins:      func() ([]facade.PluginInfoDTO, error) { return a.facadeRescanPlugins() },
+		EnablePlugin:       func(id string, perms []string) (facade.PluginInfoDTO, error) { return a.facadeEnablePlugin(id, perms) },
+		DisablePlugin:      func(id string) (facade.PluginInfoDTO, error) { return a.facadeDisablePlugin(id) },
+		UninstallPlugin:    func(id string, removeData bool) error { return a.facadeUninstallPlugin(id, removeData) },
+		SetMountPluginView: func(mountUID, viewKey string) error { return a.facadeSetMountPluginView(mountUID, viewKey) },
+		GetMountPluginView: func(mountUID string) (string, error) { return a.facadeGetMountPluginView(mountUID) },
+		SetPluginSlot:      func(req facade.PluginSlotRequest) error { a.setPluginSlot(req); return nil },
 	})
 	return a.facadeSvc
 }
@@ -150,7 +169,12 @@ func (a *AppController) ensureVueShellProtocols() {
 	svc := a.buildFacadeService()
 	vueShellRegisterOnce.Do(func() {
 		mygo.BindAs("Assetry", svc)
-		for scheme, h := range map[string]http.Handler{"assetry-app": newVueAppAssetHandler(), "assetry-media": facade.NewMediaHandler(svc)} {
+		handlers := map[string]http.Handler{
+			"assetry-app":       newVueAppAssetHandler(),
+			"assetry-media":     facade.NewMediaHandler(svc),
+			plugin.PluginScheme: &pluginProtocolDispatcher{ctrl: a},
+		}
+		for scheme, h := range handlers {
 			if !mygo.Protocol.IsHandled(scheme) {
 				if err := mygo.Protocol.Handle(scheme, h); err != nil {
 					log.Printf("assetry/vue: 注册 %s 协议失败: %v", scheme, err)
@@ -166,12 +190,21 @@ func (a *AppController) showVueMainWindow() {
 	}
 	a.ensureVueShellProtocols()
 	if a.vueWin == nil {
+		// 017 M2-B 方案 A：主窗由 URL 型升级为 Content 型，原生布局并排承载
+		// 「受信 Vue ui.WebView（全屏）+ 单一复用 Untrusted 插件槽 ui.WebView（Vue 上报矩形贴位）」，
+		// 插件页永不进受信页面（禁 iframe）。窗口尺寸/标题栏/背景/状态键/关闭/聚焦/拖放能力保持不变。
 		a.vueWin = mygo.NewWindow(mygo.WindowOptions{
 			Title: core.AppName, Width: MainWindowWidth, Height: MainWindowHeight,
 			MinWidth: MainWindowMinW, MinHeight: MainWindowMinH,
 			TitleBarStyle: mygo.TitleBarHiddenInset, BackgroundColor: "#F7F5F0",
-			StateKey: "main-window", URL: "assetry-app://app/",
+			StateKey: "main-window", Content: ui.View(a.renderMainWindow),
 		})
+		vueWV, err := a.vueWin.NewWebView(mygo.WebViewOptions{URL: "assetry-app://app/", BackgroundColor: "#F7F5F0"})
+		if err != nil {
+			log.Printf("assetry/vue: 创建受信 Vue WebView 失败: %v", err)
+		} else {
+			a.vueWebView = vueWV
+		}
 		a.vueWin.OnClose(func(e *mygo.CloseEvent) {
 			if !a.quitting {
 				e.PreventDefault()
@@ -194,29 +227,66 @@ func (a *AppController) showVueMainWindow() {
 	a.notifyVueStateChanged("show")
 }
 
+// renderMainWindow Content 型主窗渲染：受信 Vue WebView 全屏铺满，
+// 插件槽按 Vue 上报的逻辑矩形绝对定位叠加（不可见/零尺寸时不构建节点）。
+func (a *AppController) renderMainWindow(c *ui.Context) {
+	root := ui.Box(c).Fill().Background(ui.Hex("#F7F5F0"))
+	slot, slotWV := a.pluginSlotSnapshot()
+	root.Children(func() {
+		if a.vueWebView != nil && !a.vueWebView.IsDestroyed() {
+			ui.WebView(c, a.vueWebView).Fill()
+		}
+		if slot.Visible && slotWV != nil && !slotWV.IsDestroyed() && slot.Width > 0 && slot.Height > 0 {
+			ui.WebView(c, slotWV).Absolute().
+				Left(float32(slot.X)).Top(float32(slot.Y)).
+				Width(float32(slot.Width)).Height(float32(slot.Height)).
+				ZIndex(50)
+		}
+	})
+}
+
+// emitVueEvent 向受信 Vue WebView 精确送达桌面事件（Content 型窗口下 EmitPage 直达该页；
+// 无 WebView 时回退窗口级 Emit 兼容旧路径）。
+func (a *AppController) emitVueEvent(ev *mygo.Event[map[string]string], payload map[string]string) {
+	if a.quitting {
+		return
+	}
+	if a.vueWebView != nil && !a.vueWebView.IsDestroyed() {
+		if pg := a.vueWebView.Page(); pg != nil {
+			_ = ev.EmitPage(pg, payload)
+			return
+		}
+	}
+	if a.vueWin != nil && !a.vueWin.IsDestroyed() {
+		_ = ev.Emit(a.vueWin, payload)
+	}
+}
+
 func (a *AppController) openVueSettings() {
 	a.showVueMainWindow()
 	if a.vueWin != nil && !a.quitting {
-		_ = vueOpenSettingsEvent.Emit(a.vueWin, map[string]string{"section": "general"})
+		a.emitVueEvent(vueOpenSettingsEvent, map[string]string{"section": "general"})
 	}
 }
 
 func (a *AppController) openVueItem(itemID string) {
 	a.showVueMainWindow()
 	if a.vueWin != nil && !a.quitting && strings.TrimSpace(itemID) != "" {
-		_ = vueSelectItemEvent.Emit(a.vueWin, map[string]string{"itemId": itemID})
+		a.emitVueEvent(vueSelectItemEvent, map[string]string{"itemId": itemID})
 	}
 }
 
 func (a *AppController) notifyVueStateChanged(reason string) {
 	if a.vueWin != nil && !a.quitting {
-		_ = vueStateChangedEvent.Emit(a.vueWin, map[string]string{"reason": reason})
+		a.emitVueEvent(vueStateChangedEvent, map[string]string{"reason": reason})
+		// 库变更同步给已授权 assets:read 的活跃插件页（assets.changed）。
+		a.notifyPluginAssetsChanged(reason)
 	}
 }
 
 func (a *AppController) notifyVueNotice(msg string) {
 	if a.vueWin != nil && !a.quitting && strings.TrimSpace(msg) != "" {
-		_ = vueNoticeEvent.Emit(a.vueWin, map[string]string{"message": msg})
+		a.emitVueEvent(vueNoticeEvent, map[string]string{"message": msg})
 	}
 }
 

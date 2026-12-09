@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import type { CountsDTO, MountCapability, MountDTO, PreferencesDTO, ScopeType, SmartViewPreset, TagCountDTO, TreeNodeDTO } from '../types/ipc'
+import type { PluginSidebarEntry } from '../utils/pluginSlot'
 import IconSvg from './IconSvg.vue'
 const props = defineProps<{
   counts: CountsDTO; mounts: MountDTO[]; tags: TagCountDTO[]; smartViews: SmartViewPreset[]
   activeScope: ScopeType; activeMountUid: string; activeSubPath: string; activeTags: string[]
   treeByMount: Record<string, TreeNodeDTO[]>; loadingTreeMounts: Record<string, boolean>
   connected: boolean; preferences: PreferencesDTO; libraryReadOnly: boolean
+  pluginPages?: PluginSidebarEntry[]; activePluginKey?: string
 }>()
 const emit = defineEmits<{
   'select-scope': [scope: ScopeType]; 'select-mount': [mountUid: string, subPath?: string]
@@ -15,6 +17,7 @@ const emit = defineEmits<{
   'rescan-mount': [mountUid: string]; 'remove-mount': [mountUid: string]
   'relocate-mount': [mountUid: string]; 'apply-smart-view': [preset: SmartViewPreset]
   'delete-smart-view': [id: string]; 'toggle-global-tag': [tag: string]; 'open-settings': []
+  'open-plugin-page': [entry: PluginSidebarEntry]
 }>()
 const expanded = reactive<Record<string, boolean>>({})
 const expandedPaths = reactive<Record<string, boolean>>({})
@@ -34,6 +37,7 @@ function toggleMount(uid: string) { expanded[uid] = !expanded[uid]; if (expanded
         <div v-if="expanded[mount.uid]" class="subtree"><span v-if="loadingTreeMounts[mount.uid]" class="subtree-hint">读取子目录…</span><span v-else-if="!treeByMount[mount.uid]?.length" class="subtree-hint">无已索引子目录</span><template v-else><div v-for="node in treeByMount[mount.uid]" :key="node.path"><div class="nav-row sub-row" :class="{ 'is-active': activeScope === 'mount' && activeMountUid === mount.uid && activeSubPath === node.path }"><button v-if="node.children.length" type="button" class="tree-toggle" :aria-label="`${expandedPaths[`${mount.uid}:${node.path}`] ? '收起' : '展开'}${node.name}`" @click="expandedPaths[`${mount.uid}:${node.path}`] = !expandedPaths[`${mount.uid}:${node.path}`]"><IconSvg :name="expandedPaths[`${mount.uid}:${node.path}`] ? 'chevron-down' : 'chevron-right'" :size="12" /></button><button type="button" class="mount-main" :title="node.path" @click="emit('select-mount', mount.uid, node.path)"><IconSvg name="folder" /><span class="row-label">{{ node.name }}</span><span class="row-count">{{ node.totalCount }}</span></button></div><button v-for="child in expandedPaths[`${mount.uid}:${node.path}`] ? node.children : []" :key="child.path" type="button" class="nav-row sub-row is-third" :class="{ 'is-active': activeScope === 'mount' && activeMountUid === mount.uid && activeSubPath === child.path }" :title="child.path" @click="emit('select-mount', mount.uid, child.path)"><IconSvg name="folder" :size="12" /><span class="row-label">{{ child.name }}</span><span class="row-count">{{ child.totalCount }}</span></button></div></template></div>
       </div><button type="button" class="add-mount-btn" :disabled="libraryReadOnly" @click="emit('open-add-mount')"><IconSvg name="plus" />添加 / 新建文件夹</button></section>
       <section v-if="smartViews.length" class="nav-section"><div class="section-head"><span>智能视图</span><span>{{ smartViews.length }}</span></div><div v-for="preset in smartViews" :key="preset.id" class="nav-row"><button type="button" class="mount-main" @click="emit('apply-smart-view', preset)"><IconSvg name="filter" /><span class="row-label">{{ preset.name }}</span></button><button type="button" class="row-action" :aria-label="`删除智能视图 ${preset.name}`" @click="emit('delete-smart-view', preset.id)"><IconSvg name="close" :size="12" /></button></div></section>
+      <section v-if="pluginPages?.length" class="nav-section"><div class="section-head"><span>扩展工具</span><span>{{ pluginPages.length }}</span></div><button v-for="entry in pluginPages" :key="entry.key" type="button" class="nav-row" :class="{ 'is-active': activePluginKey === entry.key }" :title="`${entry.pluginName} · ${entry.title}`" @click="emit('open-plugin-page', entry)"><IconSvg name="note" /><span class="row-label">{{ entry.title }}</span><span class="row-count">{{ entry.pluginName }}</span></button></section>
       <section class="nav-section"><button type="button" class="section-head section-toggle" :aria-expanded="tagsOpen" @click="tagsOpen = !tagsOpen"><IconSvg :name="tagsOpen ? 'chevron-down' : 'chevron-right'" :size="12" /><span>标签</span><span>{{ tags.length }}</span></button><div v-if="tagsOpen" class="tag-cloud"><span v-if="!tags.length" class="section-empty">暂无标签</span><button v-for="item in tags" :key="item.tag" type="button" :class="{ 'is-active': activeTags.includes(item.tag) }" @click="emit('toggle-global-tag', item.tag)">#{{ item.tag }}<span>{{ item.count }}</span></button></div></section>
     </div>
     <button type="button" class="account-card" aria-label="打开设置，快捷键 Command 逗号" @click="emit('open-settings')"><span class="account-avatar" :style="{ backgroundColor: avatarColor }">{{ initials }}</span><span class="account-copy"><strong>{{ preferences.displayName || '本地用户' }}</strong><span>{{ preferences.role || '本地档案' }}</span></span><IconSvg name="settings" /></button>

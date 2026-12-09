@@ -105,6 +105,7 @@ const HostSDKJS = `'use strict';
     ui: {
       toast: function (text) { return rpc('ui.toast', { text: text }); },
       openItem: function (uid) { return rpc('ui.openItem', { uid: uid }); },
+      openSidebarPage: function (pageId) { return rpc('ui.openSidebarPage', { pageId: pageId }); },
       close: function () { return rpc('ui.close', {}); },
       resize: function (height) { return rpc('ui.resize', { height: height }); }
     },

@@ -3,6 +3,7 @@ package appui
 import (
 	"context"
 	"log"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"assetry/internal/core/model"
 	"assetry/internal/core/ocrhelper"
 	"assetry/internal/facade"
+	"assetry/internal/plugin"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -125,6 +127,32 @@ type AppController struct {
 	docFileChangedFn    func(itemID string, mtimeNs int64)
 
 	bridge bridgeState
+
+	// 017 M2-B 插件宿主：管理器、页面登记表、受信 Vue WebView 与单一复用 Untrusted 插件槽。
+	pluginMgrMu         sync.RWMutex
+	pluginMgr           *plugin.Manager
+	pluginPages         *plugin.PageRegistry
+	pluginPagesMu       sync.Mutex
+	vueWebView          *mygo.WebView
+	pluginSlotMu        sync.Mutex
+	pluginSlot          pluginSlotState
+	pluginSlotWV        *mygo.WebView
+	pluginSlotFor       string // 当前插件槽 WebView 服务的插件 ID（空=未创建）
+	pluginLoadedURL     string // 当前插件槽已加载 URL（about:blank 回收后据此重载）
+	pluginSessionsMu    sync.Mutex
+	pluginSessions      map[string]*mygo.Session
+	pluginRulesMu       sync.Mutex
+	pluginRules         *mygo.ContentRules
+	pluginRulesDone     bool
+	pluginHandlerMu     sync.Mutex
+	pluginHandlerMgr    *plugin.Manager
+	pluginHandler       http.Handler
+	pluginSlotGen       uint64
+	pluginSlotTimers    []func()
+	pluginDispatch      func(func())
+	pluginAfterFunc     func(d time.Duration, fn func()) (stop func())
+	pluginNowFn         func() time.Time
+	pluginTrashOverride func(path string) error
 
 	activeIngests       map[uint64]*activeIngestBatch
 	ingestSeq           uint64
@@ -293,6 +321,9 @@ func (a *AppController) onLibraryBound() {
 	// 切库后旧文档监听失效，挂载监听按新库挂载重新对齐（幂等差分同步）。
 	a.stopDocumentWatch()
 	a.syncMountWatchers()
+	// 017 M2-B：库绑定（含 Hub 迁移后经 hub:migrate 重绑）后初始化/重绑插件管理器并扫描。
+	a.initPluginManager()
+	a.clearPluginSlotOnRebind()
 	a.showVueMainWindow()
 	a.syncNotchWindowBounds()
 	a.invalidateAll()

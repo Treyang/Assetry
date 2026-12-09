@@ -146,7 +146,9 @@
     });
     document.getElementById('mini-board-link').addEventListener('click', function () {
       flushDraft().catch(function () {}).finally(function () {
-        document.getElementById('mini-status').textContent = '请在主窗侧栏打开「便签板」继续整理';
+        a.ui.openSidebarPage('board').catch(function () {
+          document.getElementById('mini-status').textContent = '请在主窗侧栏打开「便签板」继续整理';
+        });
       });
     });
     /* 浮窗收起（visibility:false）立即落盘草稿，不等 500ms 去抖。 */

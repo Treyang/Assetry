@@ -45,6 +45,25 @@ func TestRPCKVHappyPath(t *testing.T) {
 	}
 }
 
+func TestRPCOpenSidebarPageValidatesManifest(t *testing.T) {
+	backend := newFakeBackend()
+	_, h, _ := setupHandler(t, backend)
+	id := BuiltinQuickNoteID
+	// 合法侧栏页 id=board（便签板）：应回调宿主 OpenSidebarPage。
+	code, env := postRPC(t, h, id, id, "ui.openSidebarPage", map[string]any{"pageId": "board"})
+	if code != 200 || !env.OK {
+		t.Fatalf("ui.openSidebarPage(board) 应成功，code=%d env=%+v", code, env)
+	}
+	if len(backend.sidebarOpened) != 1 || backend.sidebarOpened[0] != id+"/board" {
+		t.Fatalf("宿主未收到打开侧栏页回调: %v", backend.sidebarOpened)
+	}
+	// 未声明的 pageId 应被拒绝且不回调。
+	code, env = postRPC(t, h, id, id, "ui.openSidebarPage", map[string]any{"pageId": "not-declared"})
+	if code != http.StatusBadRequest || env.OK || len(backend.sidebarOpened) != 1 {
+		t.Fatalf("未声明 pageId 应 400 且不回调，code=%d env=%+v opened=%v", code, env, backend.sidebarOpened)
+	}
+}
+
 func TestRPCRejectsForgedIdentity(t *testing.T) {
 	_, h, _ := setupHandler(t, newFakeBackend())
 	// 调用页登记为 dev.evil.test，却请求 quicknote 的 host —— 跨插件伪造写请求。

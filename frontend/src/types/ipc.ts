@@ -162,3 +162,40 @@ export interface SmartViewPreset {
   platform?: string; kindGroup: KindGroup; exts: string[]; tags: string[]
   scopePinned: boolean; assetsOnly?: boolean; relPath?: string; createdAt: string
 }
+
+// ---- 017 M2-B 插件管理与插件槽（与 facade DTO 一一对应；插件页经原生 Untrusted WebView 槽呈现，禁 iframe） ----
+export interface PluginAssetsWriteDTO { targets: string[]; kinds: string[] }
+export interface PluginSidebarPageDTO { id: string; title: string; page: string; icon?: string }
+export interface PluginMountMatchDTO { templates?: string[]; kinds?: string[] }
+export interface PluginMountViewDTO { id: string; title: string; page: string; match?: PluginMountMatchDTO }
+export interface PluginInspectorMatchDTO { kinds?: string[]; exts?: string[] }
+export interface PluginInspectorHeightDTO { min?: number; max?: number }
+export interface PluginInspectorSectionDTO {
+  id: string; title: string; page: string
+  match?: PluginInspectorMatchDTO; height?: PluginInspectorHeightDTO
+}
+export interface PluginEntryActionDTO {
+  type: string; page?: string; route?: string; width?: number; height?: number
+}
+export interface PluginNotchEntryDTO {
+  id: string; title: string; icon?: string; action: PluginEntryActionDTO; badge?: boolean
+}
+export interface PluginInfoDTO {
+  id: string; name: string; version: string; description?: string
+  source: string; enabled: boolean; needsReapproval: boolean
+  permissions: string[]; grantedPermissions: string[]
+  loadError?: string; warnings?: string[]; assetsWrite?: PluginAssetsWriteDTO
+  sidebarPages: PluginSidebarPageDTO[]; mountViews: PluginMountViewDTO[]
+  inspectorSections: PluginInspectorSectionDTO[]; notchEntries: PluginNotchEntryDTO[]
+}
+export interface EnablePluginReq { pluginId: string; permissions?: string[] }
+export interface UninstallPluginReq { pluginId: string; removeData?: boolean }
+export interface SetMountPluginViewReq { mountUid: string; viewKey: string }
+/** Vue 占位宿主上报的原生插件槽矩形（窗口内容坐标）；visible=false 或宽高≤0 表示暂时收起原生 WebView。 */
+export interface PluginSlotReq {
+  pluginId: string; pageId: string; page: string; itemId?: string; mountUid?: string
+  x: number; y: number; width: number; height: number; visible: boolean
+}
+export interface OpenPluginPageEvent { pluginId: string; pageId: string; page: string }
+export interface PluginPageCloseEvent { pluginId: string }
+export interface PluginPageResizeEvent { pluginId: string; height: number }

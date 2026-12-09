@@ -2,10 +2,11 @@ import type {
   AddMountReq, AddTagReq, AIFeatureRule, AIProvider, AISettings, AISettingsResp,
   AIRuleTrialResult, BatchMutationResp, BootstrapDTO, BridgeStatusDTO, CopyRefReq,
   CopyRefResp, CorruptStateDTO, CreateNoteReq, CreateWorkspaceMountReq, DeleteItemsReq,
-  DeleteItemsResp, ExportResultDTO, FileChangedEvent, FileDropPayload, IngestDroppedFilesReq, ItemDetailDTO,
-  MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, OpenItemReq, PreferencesDTO, RelocateMountReq,
+  DeleteItemsResp, EnablePluginReq, ExportResultDTO, FileChangedEvent, FileDropPayload, IngestDroppedFilesReq, ItemDetailDTO,
+  MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, OpenItemReq, OpenPluginPageEvent, PluginInfoDTO,
+  PluginPageCloseEvent, PluginPageResizeEvent, PluginSlotReq, PreferencesDTO, RelocateMountReq,
   RemoveTagReq, RenameItemReq, RenderMarkdownReq, SaveCollectionReq, SaveTextFileReq, SearchReq, SearchResp,
-  SetTierReq, SmartViewPreset, TextFileDTO, TreeNodeDTO, UndoDeleteResp, UpdateItemMetaReq,
+  SetMountPluginViewReq, SetTierReq, SmartViewPreset, TextFileDTO, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
 } from '../types/ipc'
 
 export class DesktopDisconnectedError extends Error {
@@ -38,6 +39,21 @@ export function normalizeSmartViews(views: readonly SmartViewPreset[] | null | u
   if (!Array.isArray(views)) return []
   return views.map((view) => ({
     ...view, exts: view.exts ?? [], tags: view.tags ?? [],
+  }))
+}
+
+/** 插件列表归一：后端切片为 nil 时统一补空数组，扩展点贡献同理。 */
+export function normalizePlugins(plugins: readonly PluginInfoDTO[] | null | undefined): PluginInfoDTO[] {
+  if (!Array.isArray(plugins)) return []
+  return plugins.map((plugin) => ({
+    ...plugin,
+    permissions: plugin.permissions ?? [],
+    grantedPermissions: plugin.grantedPermissions ?? [],
+    warnings: plugin.warnings ?? [],
+    sidebarPages: plugin.sidebarPages ?? [],
+    mountViews: plugin.mountViews ?? [],
+    inspectorSections: plugin.inspectorSections ?? [],
+    notchEntries: plugin.notchEntries ?? [],
   }))
 }
 
@@ -135,6 +151,35 @@ export const assetryClient = {
     callDesktop<AIRuleTrialResult>('RunAIRuleTrial', '试跑 AI 规则', { rule, itemId }),
   applyAIRuleTrial: async (result: AIRuleTrialResult) => { await callDesktop<unknown>('ApplyAIRuleTrial', '写入 AI 规则结果', result) },
   startAISummaryBackfill: () => callDesktop<BatchMutationResp>('StartAISummaryBackfill', '补生成收藏夹摘要'),
+  // ---- 017 M2-B 插件管理与插件槽 IPC ----
+  async listPlugins(): Promise<PluginInfoDTO[]> {
+    if (!isDesktopConnected()) return []
+    return normalizePlugins(await callDesktop<PluginInfoDTO[]>('ListPlugins', '读取插件列表'))
+  },
+  async rescanPlugins(): Promise<PluginInfoDTO[]> {
+    if (!isDesktopConnected()) return []
+    return normalizePlugins(await callDesktop<PluginInfoDTO[]>('RescanPlugins', '重新扫描插件'))
+  },
+  async enablePlugin(req: EnablePluginReq): Promise<PluginInfoDTO> {
+    const raw = await callDesktop<PluginInfoDTO>('EnablePlugin', '启用插件', req)
+    return normalizePlugins([raw])[0] ?? raw
+  },
+  async disablePlugin(pluginId: string): Promise<PluginInfoDTO> {
+    const raw = await callDesktop<PluginInfoDTO>('DisablePlugin', '停用插件', pluginId)
+    return normalizePlugins([raw])[0] ?? raw
+  },
+  uninstallPlugin: (req: UninstallPluginReq) => callDesktop<unknown>('UninstallPlugin', '卸载插件', req),
+  setMountPluginView: async (req: SetMountPluginViewReq) => { await callDesktop<unknown>('SetMountPluginView', '切换文件夹插件视图', req) },
+  async getMountPluginView(mountUid: string): Promise<string> {
+    if (!isDesktopConnected()) return ''
+    const raw = await callDesktop<string>('GetMountPluginView', '读取文件夹插件视图绑定', mountUid)
+    return typeof raw === 'string' ? raw : ''
+  },
+  /** 槽位上报高频 fired-and-forget：未连接或失败时静默丢弃（下一次布局变化会重新上报）。 */
+  async setPluginSlot(req: PluginSlotReq): Promise<void> {
+    if (!isDesktopConnected()) return
+    try { await callDesktop<unknown>('SetPluginSlot', '上报插件槽矩形', req) } catch { /* 下个布局周期重试 */ }
+  },
   onFileDrop(handler: (payload: FileDropPayload) => void) {
     return onEvent('mygo:file-drop', (raw) => {
       const paths = (raw as Partial<FileDropPayload>)?.paths
@@ -171,6 +216,33 @@ export const assetryClient = {
     return onEvent('assetry:notice', (raw) => {
       const msg = typeof raw === 'string' ? raw : String((raw as { message?: unknown } | null)?.message ?? '')
       if (msg.trim()) handler(msg.trim())
+    })
+  },
+  /** 宿主请求主窗打开某插件侧栏页（插件 ui.openSidebarPage / 挂线入口接线）。 */
+  onOpenPluginPage(handler: (event: OpenPluginPageEvent) => void) {
+    return onEvent('assetry:open-plugin-page', (raw) => {
+      const value = raw as Partial<OpenPluginPageEvent> | null
+      const pluginId = typeof value?.pluginId === 'string' ? value.pluginId : ''
+      const pageId = typeof value?.pageId === 'string' ? value.pageId : ''
+      const page = typeof value?.page === 'string' ? value.page : ''
+      if (pluginId.trim()) handler({ pluginId: pluginId.trim(), pageId: pageId.trim(), page: page.trim() })
+    })
+  },
+  /** 插件页自请求关闭（ui.close）：主窗应收起对应插件槽宿主。 */
+  onPluginPageClose(handler: (event: PluginPageCloseEvent) => void) {
+    return onEvent('assetry:plugin-page-close', (raw) => {
+      const value = raw as Partial<PluginPageCloseEvent> | null
+      const pluginId = typeof value?.pluginId === 'string' ? value.pluginId : ''
+      if (pluginId.trim()) handler({ pluginId: pluginId.trim() })
+    })
+  },
+  /** 插件页自适应高度请求（ui.resize）：检查器插件区据此调整占位宿主高度。 */
+  onPluginPageResize(handler: (event: PluginPageResizeEvent) => void) {
+    return onEvent('assetry:plugin-page-resize', (raw) => {
+      const value = raw as Partial<PluginPageResizeEvent> | null
+      const pluginId = typeof value?.pluginId === 'string' ? value.pluginId : ''
+      const height = typeof value?.height === 'number' ? value.height : Number(value?.height)
+      if (pluginId.trim() && Number.isFinite(height) && height > 0) handler({ pluginId: pluginId.trim(), height: Math.round(height) })
     })
   },
 }

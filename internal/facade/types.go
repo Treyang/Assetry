@@ -365,3 +365,112 @@ type AIRuleTrialRequest struct {
 	Rule   ai.AIFeatureRule `json:"rule"`
 	ItemID string           `json:"itemId"`
 }
+
+// ---- 017 M2-B 插件管理与插件槽 IPC（DTO 与 plugin.PluginInfo 一一对应；facade 不直接依赖 plugin 包） ----
+
+type PluginAssetsWriteDTO struct {
+	Targets []string `json:"targets"`
+	Kinds   []string `json:"kinds"`
+}
+
+type PluginSidebarPageDTO struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Page  string `json:"page"`
+	Icon  string `json:"icon,omitempty"`
+}
+
+type PluginMountMatchDTO struct {
+	Templates []string `json:"templates,omitempty"`
+	Kinds     []string `json:"kinds,omitempty"`
+}
+
+type PluginMountViewDTO struct {
+	ID    string              `json:"id"`
+	Title string              `json:"title"`
+	Page  string              `json:"page"`
+	Match PluginMountMatchDTO `json:"match,omitempty"`
+}
+
+type PluginInspectorMatchDTO struct {
+	Kinds []string `json:"kinds,omitempty"`
+	Exts  []string `json:"exts,omitempty"`
+}
+
+type PluginInspectorHeightDTO struct {
+	Min int `json:"min,omitempty"`
+	Max int `json:"max,omitempty"`
+}
+
+type PluginInspectorSectionDTO struct {
+	ID     string                   `json:"id"`
+	Title  string                   `json:"title"`
+	Page   string                   `json:"page"`
+	Match  PluginInspectorMatchDTO  `json:"match,omitempty"`
+	Height PluginInspectorHeightDTO `json:"height,omitempty"`
+}
+
+type PluginEntryActionDTO struct {
+	Type   string `json:"type"`
+	Page   string `json:"page,omitempty"`
+	Route  string `json:"route,omitempty"`
+	Width  int    `json:"width,omitempty"`
+	Height int    `json:"height,omitempty"`
+}
+
+type PluginNotchEntryDTO struct {
+	ID     string               `json:"id"`
+	Title  string               `json:"title"`
+	Icon   string               `json:"icon,omitempty"`
+	Action PluginEntryActionDTO `json:"action"`
+	Badge  bool                 `json:"badge,omitempty"`
+}
+
+type PluginInfoDTO struct {
+	ID                 string                      `json:"id"`
+	Name               string                      `json:"name"`
+	Version            string                      `json:"version"`
+	Description        string                      `json:"description,omitempty"`
+	Source             string                      `json:"source"`
+	Enabled            bool                        `json:"enabled"`
+	NeedsReapproval    bool                        `json:"needsReapproval"`
+	Permissions        []string                    `json:"permissions"`
+	GrantedPermissions []string                    `json:"grantedPermissions"`
+	LoadError          string                      `json:"loadError,omitempty"`
+	Warnings           []string                    `json:"warnings,omitempty"`
+	AssetsWrite        *PluginAssetsWriteDTO       `json:"assetsWrite,omitempty"`
+	SidebarPages       []PluginSidebarPageDTO      `json:"sidebarPages"`
+	MountViews         []PluginMountViewDTO        `json:"mountViews"`
+	InspectorSections  []PluginInspectorSectionDTO `json:"inspectorSections"`
+	NotchEntries       []PluginNotchEntryDTO       `json:"notchEntries"`
+}
+
+type EnablePluginRequest struct {
+	PluginID    string   `json:"pluginId"`
+	Permissions []string `json:"permissions,omitempty"`
+}
+
+type UninstallPluginRequest struct {
+	PluginID   string `json:"pluginId"`
+	RemoveData bool   `json:"removeData"`
+}
+
+type SetMountPluginViewRequest struct {
+	MountUID string `json:"mountUid"`
+	ViewKey  string `json:"viewKey"`
+}
+
+// PluginSlotRequest Vue 占位宿主上报的原生插件槽矩形（窗口内容坐标，逻辑像素）。
+// Visible=false 或宽高≤0 表示暂时收起原生 WebView（如弹窗遮挡期间）。
+type PluginSlotRequest struct {
+	PluginID string  `json:"pluginId"`
+	PageID   string  `json:"pageId"`
+	Page     string  `json:"page"`
+	ItemID   string  `json:"itemId,omitempty"`
+	MountUID string  `json:"mountUid,omitempty"`
+	X        float64 `json:"x"`
+	Y        float64 `json:"y"`
+	Width    float64 `json:"width"`
+	Height   float64 `json:"height"`
+	Visible  bool    `json:"visible"`
+}

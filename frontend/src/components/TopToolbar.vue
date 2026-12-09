@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { ExtCountDTO, KindGroup, MountDTO, ScopeType, TagCountDTO } from '../types/ipc'
+import type { MountViewOption } from '../utils/pluginSlot'
 import { KIND_GROUP_OPTIONS, kindGroupLabel } from '../utils/format'
 import IconSvg from './IconSvg.vue'
 const props = defineProps<{
@@ -9,6 +10,7 @@ const props = defineProps<{
   activeMount?: MountDTO | null; selectedExts: string[]; selectedTags: string[]
   availableExts: ExtCountDTO[]; topTags: TagCountDTO[]; inspectorOpen: boolean; loading: boolean
   homeView: 'gallery' | 'tree'; readOnly: boolean
+  mountViews?: MountViewOption[]; activeMountViewKey?: string
 }>()
 const emit = defineEmits<{
   'update:query': [value: string]; 'update:kindGroup': [value: KindGroup]
@@ -16,6 +18,7 @@ const emit = defineEmits<{
   'toggle-ext': [ext: string]; 'toggle-tag': [tag: string]; 'clear-filters': []
   'open-save-smart-view': []; 'open-create-note': []; refresh: []; 'toggle-inspector': []
   'update:homeView': [value: 'gallery' | 'tree']
+  'set-mount-view': [viewKey: string]
 }>()
 const searchInput = ref<HTMLInputElement | null>(null)
 const showAllExts = ref(false)
@@ -26,7 +29,7 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 </script>
 
 <template>
-  <header class="top-wrap"><div class="topbar"><div class="bar-left"><h1>{{ scopeTitle }}</h1><span class="scope-total">{{ total }}</span><button v-if="scope !== 'collections'" type="button" class="assets-pill" :class="{ 'is-active': assetsOnly }" :aria-pressed="assetsOnly" @click="emit('toggle-assets-only')"><IconSvg name="spark" :size="12" />仅看精选</button><div v-if="scope === 'assets' && !query" class="home-segments" role="group" aria-label="资产主页视图"><button type="button" :class="{ 'is-active': homeView === 'gallery' }" :aria-pressed="homeView === 'gallery'" @click="emit('update:homeView', 'gallery')"><IconSvg name="gallery" :size="12" />虚拟画廊</button><button type="button" :class="{ 'is-active': homeView === 'tree' }" :aria-pressed="homeView === 'tree'" @click="emit('update:homeView', 'tree')"><IconSvg name="tree" :size="12" />交互树<span>概念</span></button></div></div>
+  <header class="top-wrap"><div class="topbar"><div class="bar-left"><h1>{{ scopeTitle }}</h1><span class="scope-total">{{ total }}</span><button v-if="scope !== 'collections'" type="button" class="assets-pill" :class="{ 'is-active': assetsOnly }" :aria-pressed="assetsOnly" @click="emit('toggle-assets-only')"><IconSvg name="spark" :size="12" />仅看精选</button><div v-if="scope === 'assets' && !query" class="home-segments" role="group" aria-label="资产主页视图"><button type="button" :class="{ 'is-active': homeView === 'gallery' }" :aria-pressed="homeView === 'gallery'" @click="emit('update:homeView', 'gallery')"><IconSvg name="gallery" :size="12" />虚拟画廊</button><button type="button" :class="{ 'is-active': homeView === 'tree' }" :aria-pressed="homeView === 'tree'" @click="emit('update:homeView', 'tree')"><IconSvg name="tree" :size="12" />交互树<span>概念</span></button></div><div v-if="mountViews?.length" class="home-segments mount-view-segments" role="group" aria-label="文件夹插件视图"><button type="button" :class="{ 'is-active': !activeMountViewKey }" :aria-pressed="!activeMountViewKey" @click="emit('set-mount-view', '')">默认视图</button><button v-for="view in mountViews" :key="view.key" type="button" :class="{ 'is-active': activeMountViewKey === view.key }" :aria-pressed="activeMountViewKey === view.key" :title="`${view.pluginName} · ${view.title}`" @click="emit('set-mount-view', view.key)">{{ view.title }}</button></div></div>
     <search class="search-shell"><label class="kind-select-wrap"><span class="sr-only">按类型筛选</span><select :value="kindGroup" @change="emit('update:kindGroup', ($event.target as HTMLSelectElement).value as KindGroup)"><option v-for="option in KIND_GROUP_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select><span aria-hidden="true">{{ kindGroupLabel(kindGroup) }}<IconSvg name="chevron-down" :size="10" /></span></label><span class="search-divider" /><button v-if="scopePinned && scopePillLabel" type="button" class="scope-chip" @click="emit('clear-scope-pin')">{{ scopePillLabel }}<IconSvg name="close" :size="10" /></button><button v-if="activeSubPath" type="button" class="scope-chip is-subpath" @click="emit('clear-sub-path')">/{{ activeSubPath }}<IconSvg name="close" :size="10" /></button><IconSvg name="search" class="search-icon" /><input ref="searchInput" type="search" :value="query" :placeholder="scopePinned ? `在「${scopePillLabel}」中搜索` : '搜索标题、OCR、备注与标签'" aria-label="搜索资产" @input="emit('update:query', ($event.target as HTMLInputElement).value)" /><button v-if="query" type="button" class="clear-query" aria-label="清空搜索" @click="emit('update:query', '')"><IconSvg name="close" :size="12" /></button><button v-if="hasFilters" type="button" class="save-view" @click="emit('open-save-smart-view')">存视图</button><kbd v-else>⌘F</kbd></search>
     <div class="bar-right"><button type="button" class="btn btn-primary" :disabled="readOnly" @click="emit('open-create-note')"><IconSvg name="plus" />记一条</button><button type="button" class="icon-btn" :class="{ 'is-spinning': loading }" aria-label="刷新当前视图" @click="emit('refresh')"><IconSvg name="refresh" /></button><button type="button" class="icon-btn" :class="{ 'is-active': inspectorOpen }" :aria-pressed="inspectorOpen" aria-label="切换右侧检查器" @click="emit('toggle-inspector')"><IconSvg name="panel-right" /></button></div></div>
     <div v-if="showSecondary" class="secondary-bar"><div class="chip-group"><template v-if="availableExts.length"><span class="chip-label">格式</span><button v-for="item in visibleExts" :key="item.ext" type="button" :class="{ 'is-active': selectedExts.includes(item.ext) }" @click="emit('toggle-ext', item.ext)">{{ item.label || item.ext }}<span>{{ item.count }}</span></button><button v-if="availableExts.length > 6" type="button" @click="showAllExts = !showAllExts">{{ showAllExts ? '收起' : `更多 +${availableExts.length - 6}` }}</button></template><template v-if="topTags.length"><span class="chip-label">标签</span><button v-for="item in topTags.slice(0, 8)" :key="item.tag" type="button" :class="{ 'is-active': selectedTags.includes(item.tag) }" @click="emit('toggle-tag', item.tag)">#{{ item.tag }}<span>{{ item.count }}</span></button></template></div><button v-if="hasFilters" type="button" class="clear-all" @click="emit('clear-filters')">清空筛选</button></div></header>

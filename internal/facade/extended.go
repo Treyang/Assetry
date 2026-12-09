@@ -429,3 +429,145 @@ func (s *Service) WatchDocument(ctx context.Context, itemID string) error {
 		return nil
 	})
 }
+
+// ---- 017 M2-B 插件管理与插件槽 IPC（全部经主线程回调注入，facade 不依赖 mygo/ui） ----
+
+func normalizePluginDTOs(in []PluginInfoDTO) []PluginInfoDTO {
+	if in == nil {
+		return []PluginInfoDTO{}
+	}
+	for i := range in {
+		if in[i].Permissions == nil {
+			in[i].Permissions = []string{}
+		}
+		if in[i].GrantedPermissions == nil {
+			in[i].GrantedPermissions = []string{}
+		}
+		if in[i].Warnings == nil {
+			in[i].Warnings = []string{}
+		}
+		if in[i].SidebarPages == nil {
+			in[i].SidebarPages = []PluginSidebarPageDTO{}
+		}
+		if in[i].MountViews == nil {
+			in[i].MountViews = []PluginMountViewDTO{}
+		}
+		if in[i].InspectorSections == nil {
+			in[i].InspectorSections = []PluginInspectorSectionDTO{}
+		}
+		if in[i].NotchEntries == nil {
+			in[i].NotchEntries = []PluginNotchEntryDTO{}
+		}
+	}
+	return in
+}
+
+func (s *Service) ListPlugins(ctx context.Context) ([]PluginInfoDTO, error) {
+	return callMain(s, ctx, func() ([]PluginInfoDTO, error) {
+		if s.listPlugins == nil {
+			return []PluginInfoDTO{}, nil
+		}
+		list, err := s.listPlugins()
+		return normalizePluginDTOs(list), err
+	})
+}
+
+func (s *Service) RescanPlugins(ctx context.Context) ([]PluginInfoDTO, error) {
+	return callMain(s, ctx, func() ([]PluginInfoDTO, error) {
+		if s.rescanPlugins == nil {
+			return nil, errors.New("插件重新扫描尚未接线")
+		}
+		list, err := s.rescanPlugins()
+		if err != nil {
+			return nil, err
+		}
+		s.notifyChanged("plugin:rescan")
+		return normalizePluginDTOs(list), nil
+	})
+}
+
+func (s *Service) EnablePlugin(ctx context.Context, req EnablePluginRequest) (PluginInfoDTO, error) {
+	return callMain(s, ctx, func() (PluginInfoDTO, error) {
+		if s.enablePlugin == nil {
+			return PluginInfoDTO{}, errors.New("插件启用尚未接线")
+		}
+		id := strings.TrimSpace(req.PluginID)
+		if id == "" {
+			return PluginInfoDTO{}, errors.New("启用请求缺少 pluginId")
+		}
+		info, err := s.enablePlugin(id, req.Permissions)
+		if err != nil {
+			return PluginInfoDTO{}, err
+		}
+		s.notifyChanged("plugin:enable")
+		return info, nil
+	})
+}
+
+func (s *Service) DisablePlugin(ctx context.Context, pluginID string) (PluginInfoDTO, error) {
+	return callMain(s, ctx, func() (PluginInfoDTO, error) {
+		if s.disablePlugin == nil {
+			return PluginInfoDTO{}, errors.New("插件停用尚未接线")
+		}
+		id := strings.TrimSpace(pluginID)
+		if id == "" {
+			return PluginInfoDTO{}, errors.New("停用请求缺少 pluginId")
+		}
+		info, err := s.disablePlugin(id)
+		if err != nil {
+			return PluginInfoDTO{}, err
+		}
+		s.notifyChanged("plugin:disable")
+		return info, nil
+	})
+}
+
+func (s *Service) UninstallPlugin(ctx context.Context, req UninstallPluginRequest) error {
+	return s.dispatchMain(ctx, func() error {
+		if s.uninstallPlugin == nil {
+			return errors.New("插件卸载尚未接线")
+		}
+		id := strings.TrimSpace(req.PluginID)
+		if id == "" {
+			return errors.New("卸载请求缺少 pluginId")
+		}
+		if err := s.uninstallPlugin(id, req.RemoveData); err != nil {
+			return err
+		}
+		s.notifyChanged("plugin:uninstall")
+		return nil
+	})
+}
+
+func (s *Service) SetMountPluginView(ctx context.Context, req SetMountPluginViewRequest) error {
+	return s.dispatchMain(ctx, func() error {
+		if s.setMountPluginView == nil {
+			return errors.New("挂载视图绑定尚未接线")
+		}
+		mountUID := strings.TrimSpace(req.MountUID)
+		if mountUID == "" {
+			return errors.New("绑定请求缺少 mountUid")
+		}
+		return s.setMountPluginView(mountUID, strings.TrimSpace(req.ViewKey))
+	})
+}
+
+func (s *Service) GetMountPluginView(ctx context.Context, mountUID string) (string, error) {
+	return callMain(s, ctx, func() (string, error) {
+		if s.getMountPluginView == nil {
+			return "", nil
+		}
+		return s.getMountPluginView(strings.TrimSpace(mountUID))
+	})
+}
+
+// SetPluginSlot 接收 Vue 占位宿主上报的插件槽矩形并交原生层贴位摆放 Untrusted WebView。
+// 高频调用（滚动/缩放），不触发 OnStateChanged 全量刷新，避免与前端上报形成回环。
+func (s *Service) SetPluginSlot(ctx context.Context, req PluginSlotRequest) error {
+	return s.dispatchMain(ctx, func() error {
+		if s.setPluginSlot == nil {
+			return nil
+		}
+		return s.setPluginSlot(req)
+	})
+}

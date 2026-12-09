@@ -101,23 +101,24 @@ func (r *rateLimiter) Allow(pluginID string) bool {
 
 // 方法 → 所需权限（空字符串表示不需要权限）。
 var rpcMethodPermission = map[string]string{
-	"host.info":         "",
-	"kv.get":            PermKVOwn,
-	"kv.set":            PermKVOwn,
-	"kv.delete":         PermKVOwn,
-	"kv.list":           PermKVOwn,
-	"kv.transact":       PermKVOwn,
-	"assets.search":     PermAssetsRead,
-	"assets.get":        PermAssetsRead,
-	"assets.readText":   PermAssetsRead,
-	"assets.createText": PermAssetsWrite,
-	"assets.updateText": PermAssetsWrite,
-	"ui.toast":          "",
-	"ui.openItem":       "",
-	"ui.close":          "",
-	"ui.resize":         "",
-	"notch.setBadge":    PermNotchBadge,
-	"notch.setSummary":  PermNotchBadge,
+	"host.info":          "",
+	"kv.get":             PermKVOwn,
+	"kv.set":             PermKVOwn,
+	"kv.delete":          PermKVOwn,
+	"kv.list":            PermKVOwn,
+	"kv.transact":        PermKVOwn,
+	"assets.search":      PermAssetsRead,
+	"assets.get":         PermAssetsRead,
+	"assets.readText":    PermAssetsRead,
+	"assets.createText":  PermAssetsWrite,
+	"assets.updateText":  PermAssetsWrite,
+	"ui.toast":           "",
+	"ui.openItem":        "",
+	"ui.openSidebarPage": "",
+	"ui.close":           "",
+	"ui.resize":          "",
+	"notch.setBadge":     PermNotchBadge,
+	"notch.setSummary":   PermNotchBadge,
 }
 
 // dispatch 执行 RPC：步骤 3 权限 → 4 参数 → 5 限流 → 6 执行。
@@ -197,6 +198,10 @@ type toastParams struct {
 
 type resizeParams struct {
 	Height int `json:"height"`
+}
+
+type openSidebarPageParams struct {
+	PageID string `json:"pageId"`
 }
 
 type setBadgeParams struct {
@@ -365,6 +370,15 @@ func parseRPCParams(method string, raw json.RawMessage) (any, *RPCError) {
 			return nil, bad("ui.openItem.uid 必填")
 		}
 		return p, nil
+	case "ui.openSidebarPage":
+		var p openSidebarPageParams
+		if err := decode(&p); err != nil {
+			return nil, bad("ui.openSidebarPage 参数解析失败: %v", err)
+		}
+		if strings.TrimSpace(p.PageID) == "" {
+			return nil, bad("ui.openSidebarPage.pageId 必填")
+		}
+		return p, nil
 	case "ui.resize":
 		var p resizeParams
 		if err := decode(&p); err != nil {
@@ -516,6 +530,27 @@ func (h *Handler) exec(ctx context.Context, pluginID string, pageCtx PageContext
 			return nil, rpcErr(CodeHostUnavailable, "宿主尚未接线")
 		}
 		backend.OpenItem(params.(uidParams).UID)
+		return map[string]any{"ok": true}, nil
+	case "ui.openSidebarPage":
+		if backend == nil {
+			return nil, rpcErr(CodeHostUnavailable, "宿主尚未接线")
+		}
+		pageID := strings.TrimSpace(params.(openSidebarPageParams).PageID)
+		// pageID 必须命中本插件清单声明的侧栏页，防越权打开任意页面标识。
+		manifest := mgr.ManifestOf(pluginID)
+		found := false
+		if manifest != nil {
+			for _, page := range manifest.Contributes.SidebarPages {
+				if page.ID == pageID {
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			return nil, rpcErr(CodeInvalidParams, "pageId %q 不是本插件声明的侧栏页", pageID)
+		}
+		backend.OpenSidebarPage(pluginID, pageID)
 		return map[string]any{"ok": true}, nil
 	case "ui.close":
 		if backend == nil {

@@ -19,6 +19,7 @@ type fakeBackend struct {
 	updatedReq      *UpdateTextAssetRequest
 	toasts          []string
 	opened          []string
+	sidebarOpened   []string
 	closed          []string
 	resized         []int
 	badgeNotified   []string
@@ -77,6 +78,9 @@ func (f *fakeBackend) UpdateTextAsset(_ context.Context, req UpdateTextAssetRequ
 
 func (f *fakeBackend) ShowToast(text string) { f.toasts = append(f.toasts, text) }
 func (f *fakeBackend) OpenItem(uid string)   { f.opened = append(f.opened, uid) }
+func (f *fakeBackend) OpenSidebarPage(pluginID, pageID string) {
+	f.sidebarOpened = append(f.sidebarOpened, pluginID+"/"+pageID)
+}
 func (f *fakeBackend) NotifyNotchBadgeChanged(key string) {
 	f.badgeNotified = append(f.badgeNotified, key)
 }

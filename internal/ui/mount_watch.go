@@ -258,7 +258,7 @@ func (a *AppController) notifyDocumentFileChanged(itemID string, mtimeNs int64) 
 		a.docFileChangedFn(itemID, mtimeNs)
 	}
 	if a.vueWin != nil && !a.quittingAtomic.Load() {
-		_ = vueFileChangedEvent.Emit(a.vueWin, map[string]string{
+		a.emitVueEvent(vueFileChangedEvent, map[string]string{
 			"itemId":  itemID,
 			"mtimeNs": strconv.FormatInt(mtimeNs, 10),
 		})

@@ -44,31 +44,48 @@ type Options struct {
 	GetBannerToast       func() string
 	WatchDocument        func(itemID, absPath string)
 	TextFileSaved        func(itemID, absPath string, mtimeNs int64)
+	// 017 M2-B 插件管理与插件槽回调（由 internal/ui 接线实现，facade 不直接依赖 plugin/mygo/ui）。
+	ListPlugins        func() ([]PluginInfoDTO, error)
+	RescanPlugins      func() ([]PluginInfoDTO, error)
+	EnablePlugin       func(pluginID string, permissions []string) (PluginInfoDTO, error)
+	DisablePlugin      func(pluginID string) (PluginInfoDTO, error)
+	UninstallPlugin    func(pluginID string, removeData bool) error
+	SetMountPluginView func(mountUID, viewKey string) error
+	GetMountPluginView func(mountUID string) (string, error)
+	SetPluginSlot      func(req PluginSlotRequest) error
 }
 
 // Service 是暴露给 Vue 3 主窗的 Go 能力门面；全部 LibraryStore 读写经 dispatchMain 主线程串行。
 type Service struct {
-	store            *core.LibraryStore
-	runOnMain        func(func())
-	openHandler      func(action, target string) error
-	clipboardWrite   func(text string) error
-	dropIngest       func(paths []string, targetMountUID string) (int, error)
-	rescanMount      func(mountUID string) error
-	onStateChanged   func(reason string)
-	pickDirectory    func(title string) (string, error)
-	pickFile         func(title string) (string, error)
-	saveDialog       func(title, defaultName string) (string, error)
-	triggerOCR       func()
-	triggerAISummary func()
-	getBridgeStatus  func() BridgeStatusDTO
-	resolvePairing   func(approve bool) error
-	revokePairings   func() error
-	getPreferences   func() PreferencesDTO
-	savePreferences  func(PreferencesDTO) (PreferencesDTO, error)
-	saveSmartViews   func(views []SmartViewPresetDTO) ([]SmartViewPresetDTO, error)
-	watchDocument    func(itemID, absPath string)
-	textFileSaved    func(itemID, absPath string, mtimeNs int64)
-	getBannerToast   func() string
+	store              *core.LibraryStore
+	runOnMain          func(func())
+	openHandler        func(action, target string) error
+	clipboardWrite     func(text string) error
+	dropIngest         func(paths []string, targetMountUID string) (int, error)
+	rescanMount        func(mountUID string) error
+	onStateChanged     func(reason string)
+	pickDirectory      func(title string) (string, error)
+	pickFile           func(title string) (string, error)
+	saveDialog         func(title, defaultName string) (string, error)
+	triggerOCR         func()
+	triggerAISummary   func()
+	getBridgeStatus    func() BridgeStatusDTO
+	resolvePairing     func(approve bool) error
+	revokePairings     func() error
+	getPreferences     func() PreferencesDTO
+	savePreferences    func(PreferencesDTO) (PreferencesDTO, error)
+	saveSmartViews     func(views []SmartViewPresetDTO) ([]SmartViewPresetDTO, error)
+	watchDocument      func(itemID, absPath string)
+	textFileSaved      func(itemID, absPath string, mtimeNs int64)
+	getBannerToast     func() string
+	listPlugins        func() ([]PluginInfoDTO, error)
+	rescanPlugins      func() ([]PluginInfoDTO, error)
+	enablePlugin       func(pluginID string, permissions []string) (PluginInfoDTO, error)
+	disablePlugin      func(pluginID string) (PluginInfoDTO, error)
+	uninstallPlugin    func(pluginID string, removeData bool) error
+	setMountPluginView func(mountUID, viewKey string) error
+	getMountPluginView func(mountUID string) (string, error)
+	setPluginSlot      func(req PluginSlotRequest) error
 
 	bootstrapCacheValid  bool
 	bootstrapCacheRev    int64
@@ -120,6 +137,10 @@ func NewService(opts Options) *Service {
 		revokePairings: opts.RevokePairings, getPreferences: opts.GetPreferences, savePreferences: opts.SavePreferences,
 		saveSmartViews: opts.SaveSmartViews, watchDocument: opts.WatchDocument, textFileSaved: opts.TextFileSaved,
 		getBannerToast: opts.GetBannerToast,
+		listPlugins:    opts.ListPlugins, rescanPlugins: opts.RescanPlugins, enablePlugin: opts.EnablePlugin,
+		disablePlugin: opts.DisablePlugin, uninstallPlugin: opts.UninstallPlugin,
+		setMountPluginView: opts.SetMountPluginView, getMountPluginView: opts.GetMountPluginView,
+		setPluginSlot: opts.SetPluginSlot,
 	}
 	if s.runOnMain == nil {
 		s.runOnMain = mygo.RunOnMain

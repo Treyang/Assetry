@@ -167,6 +167,9 @@ type HostBackend interface {
 	UpdateTextAsset(ctx context.Context, req UpdateTextAssetRequest) (UpdatedAssetResult, error)
 	ShowToast(text string)
 	OpenItem(uid string)
+	// OpenSidebarPage 在主窗切换到该插件的侧栏页（宿主经 assetry:open-plugin-page 事件通知 Vue 主窗）。
+	// pageID 为清单 contributes.sidebarPages[].id。
+	OpenSidebarPage(pluginID, pageID string)
 	NotifyNotchBadgeChanged(key string)
 	NotifyPluginPageClose(pluginID string)
 	NotifyPluginPageResize(pluginID string, height int)

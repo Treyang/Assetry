@@ -343,6 +343,8 @@ func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) fac
 	a.schedulePreferencesSave()
 	a.syncNotchVisibilityFromPrefs()
 	a.invalidateNotch()
+	// 017 M2-B：主题偏好变更后向活跃插件页推送 theme/context 事件跟随换肤。
+	a.emitPluginThemeToSlot()
 	return a.preferencesToFacadeDTO()
 }
 

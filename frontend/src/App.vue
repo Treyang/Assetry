@@ -10,14 +10,16 @@ import GalleryView from './components/GalleryView.vue'
 import IconSvg from './components/IconSvg.vue'
 import InspectorPanel from './components/InspectorPanel.vue'
 import ModalDialogs, { type PendingDeleteConfirm } from './components/ModalDialogs.vue'
+import PluginSlotHost from './components/PluginSlotHost.vue'
 import SettingsModal from './components/SettingsModal.vue'
 import SidebarNav from './components/SidebarNav.vue'
 import TopToolbar from './components/TopToolbar.vue'
 import type {
   BootstrapDTO, BridgeStatusDTO, CopyRefKind, CorruptStateDTO, ExtCountDTO,
-  ItemDetailDTO, ItemGroupDTO, KindGroup, MountCapability, OpenAction,
-  PreferencesDTO, ScopeType, SearchReq, SearchResp, SmartViewPreset, TagCountDTO, TreeNodeDTO,
+  ItemDetailDTO, ItemGroupDTO, KindGroup, MountCapability, OpenAction, OpenPluginPageEvent,
+  PluginInfoDTO, PreferencesDTO, ScopeType, SearchReq, SearchResp, SmartViewPreset, TagCountDTO, TreeNodeDTO,
 } from './types/ipc'
+import { enabledSidebarPages, matchInspectorSections, matchMountViews, type PluginSidebarEntry } from './utils/pluginSlot'
 import { copyToClipboard, isEditableElement, isMountWritable, itemIsReadOnly, kindGroupLabel, clearStoredSmartViews, loadSmartViews, markSmartViewsMigrated, saveSmartViews, smartViewsMigrationDone } from './utils/format'
 import { appendDedup, groupKey, hasNextPage, PAGE_SIZE, refreshPageSizes } from './utils/pager'
 import type { ScrollAnchor } from './utils/virtualLayout'
@@ -67,6 +69,13 @@ const deleteConfirm = ref<PendingDeleteConfirm | null>(null)
 const homeView = ref<'gallery' | 'tree'>('gallery')
 const ctxMenu = reactive({ open: false, itemId: '', x: 0, y: 0 })
 const toast = ref<{ message: string; showUndo?: boolean } | null>(null)
+/** 017 M2-B 插件状态：插件列表、侧栏插件页、挂载视图绑定与插件自适应高度。 */
+const plugins = ref<PluginInfoDTO[]>([])
+const activePluginPage = ref<OpenPluginPageEvent | null>(null)
+const mountViewKey = ref('')
+const mountViewBindings = reactive<Record<string, string>>({})
+const pluginHeightsByPlugin = reactive<Record<string, number>>({})
+let mountViewSeq = 0
 let toastTimer = 0
 let searchTimer = 0
 let changedTimer = 0
@@ -104,6 +113,29 @@ const defaultWritableMountUid = computed(() => {
 })
 const smartViewSummary = computed(() => [scopePinned.value ? `范围：${scopePillLabel.value}` : '范围：全库', query.value.trim() && `关键词：「${query.value.trim()}」`, kindGroup.value && `类型：${kindGroupLabel(kindGroup.value)}`, selectedExts.value.length && `格式：${selectedExts.value.join(' ')}`, selectedTags.value.length && `标签：${selectedTags.value.map((tag) => `#${tag}`).join(' ')}`].filter(Boolean).join(' · '))
 const canSetTier = computed(() => groups.value.some((group) => selectedIds.value.has(group.cover.id) && group.cover.space !== 'collection'))
+/** 已启用插件侧栏页（侧栏「扩展工具」分区）。 */
+const sidebarPluginEntries = computed(() => enabledSidebarPages(plugins.value))
+const activePluginKey = computed(() => activePluginPage.value ? `${activePluginPage.value.pluginId}/${activePluginPage.value.pageId}` : '')
+const activePluginEntry = computed(() => sidebarPluginEntries.value.find((entry) => entry.key === activePluginKey.value) ?? null)
+/** 当前文件夹匹配到的插件挂载视图（kinds 按当前列表条目类型比对）。 */
+const currentMountViews = computed(() => matchMountViews(plugins.value, activeMount.value, [...new Set(groups.value.map((group) => group.cover.kind))]))
+const effectiveMountViewKey = computed(() => currentMountViews.value.some((view) => view.key === mountViewKey.value) ? mountViewKey.value : '')
+const activeMountView = computed(() => currentMountViews.value.find((view) => view.key === effectiveMountViewKey.value) ?? null)
+const pluginStageActive = computed(() => Boolean(activeMountView.value || activePluginPage.value))
+const inspectorPluginSections = computed(() => matchInspectorSections(plugins.value, activeDetail.value))
+const inspectorResizeHeights = computed(() => {
+  const out: Record<string, number> = {}
+  for (const section of inspectorPluginSections.value) {
+    const height = pluginHeightsByPlugin[section.pluginId]
+    if (height) out[section.key] = height
+  }
+  return out
+})
+/**
+ * 插件槽模态抑制：任意弹窗/菜单打开时强制收起原生插件 WebView，防止压盖 Vue 弹窗。
+ * 权限确认卡位于设置窗内，由 settingsOpen 覆盖。
+ */
+const pluginSlotSuppressed = computed(() => settingsOpen.value || addMountOpen.value || createNoteOpen.value || saveSmartViewOpen.value || Boolean(deleteConfirm.value) || ctxMenu.open)
 
 function showToast(message: string, options?: { showUndo?: boolean; durationMs?: number }) {
   window.clearTimeout(toastTimer)
@@ -262,10 +294,50 @@ async function loadDetail(id: string) {
 }
 async function refreshAll(silent = true) { invalidateSearch(); await Promise.all([refreshBootstrap(), requestSearch(silent, 'refresh')]); if (selectedIds.value.size === 1 && primarySelectedId.value) void loadDetail(primarySelectedId.value) }
 async function refreshBridge() { if (!connected.value) return; try { bridge.value = await assetryClient.getBridgeStatus() } catch { /* 设置窗内展示具体错误 */ } }
+async function refreshPlugins() {
+  if (!connected.value) return
+  try { plugins.value = await assetryClient.listPlugins() } catch { /* 保持旧列表，下次变更通知重试 */ }
+}
+/** 侧栏点击插件页或宿主事件打开插件页：切走普通视图，中央主区挂 PluginSlotHost。 */
+function openPluginPage(event: OpenPluginPageEvent) {
+  const entry = sidebarPluginEntries.value.find((item) => item.pluginId === event.pluginId && item.pageId === event.pageId)
+  activePluginPage.value = { pluginId: event.pluginId, pageId: event.pageId, page: entry?.page || event.page }
+}
+function openPluginPageFromSidebar(entry: PluginSidebarEntry) {
+  openPluginPage({ pluginId: entry.pluginId, pageId: entry.pageId, page: entry.page })
+}
+function closePluginStage() {
+  if (activeMountView.value) void setMountView('')
+  activePluginPage.value = null
+}
+/** 同步当前文件夹的插件视图绑定（本机缓存优先，未命中再向后端取）。 */
+async function syncMountViewBinding() {
+  const seq = ++mountViewSeq
+  const uid = activeScope.value === 'mount' ? activeMountUid.value : ''
+  if (!uid) { mountViewKey.value = ''; return }
+  const cached = mountViewBindings[uid]
+  if (cached !== undefined) { mountViewKey.value = cached; return }
+  mountViewKey.value = ''
+  try {
+    const binding = await assetryClient.getMountPluginView(uid)
+    if (seq !== mountViewSeq || activeMountUid.value !== uid) return
+    mountViewBindings[uid] = binding
+    mountViewKey.value = binding
+  } catch { /* 绑定读取失败时保持默认视图 */ }
+}
+async function setMountView(viewKey: string) {
+  mountViewKey.value = viewKey
+  activePluginPage.value = null
+  const uid = activeScope.value === 'mount' ? activeMountUid.value : ''
+  if (!uid) return
+  mountViewBindings[uid] = viewKey
+  try { await assetryClient.setMountPluginView({ mountUid: uid, viewKey }) }
+  catch (error) { handleError(error, '切换文件夹插件视图失败') }
+}
 async function refreshCorrupt() { if (!connected.value) return; try { corrupt.value = await assetryClient.getCorruptState() } catch (error) { handleError(error, '读取恢复状态失败') } }
 
-function selectScope(scope: ScopeType) { activeScope.value = scope; activeMountUid.value = ''; activeSubPath.value = ''; activePlatform.value = ''; scopePinned.value = !['all', 'assets'].includes(scope); assetsOnly.value = false; homeView.value = 'gallery'; void requestSearch() }
-function selectMount(uid: string, path = '') { activeScope.value = 'mount'; activeMountUid.value = uid; activeSubPath.value = path; activePlatform.value = ''; scopePinned.value = true; homeView.value = 'gallery'; void requestSearch() }
+function selectScope(scope: ScopeType) { activePluginPage.value = null; activeScope.value = scope; activeMountUid.value = ''; activeSubPath.value = ''; activePlatform.value = ''; scopePinned.value = !['all', 'assets'].includes(scope); assetsOnly.value = false; homeView.value = 'gallery'; void syncMountViewBinding(); void requestSearch() }
+function selectMount(uid: string, path = '') { activePluginPage.value = null; activeScope.value = 'mount'; activeMountUid.value = uid; activeSubPath.value = path; activePlatform.value = ''; scopePinned.value = true; homeView.value = 'gallery'; void syncMountViewBinding(); void requestSearch() }
 function toggleAssetsOnly() {
   if (activeScope.value === 'assets') { activeScope.value = 'all'; assetsOnly.value = false }
   else if (activeScope.value === 'all') { activeScope.value = 'assets'; assetsOnly.value = false }
@@ -426,13 +498,18 @@ onMounted(async () => {
     assetryClient.onAssetryChanged(() => {
       if (writeDepth > 0) { window.clearTimeout(changedTimer); return }
       window.clearTimeout(changedTimer)
-      changedTimer = window.setTimeout(() => { invalidateSearch(); void Promise.all([refreshBootstrap(), requestSearch(true, 'refresh'), refreshBridge()]) }, 120)
+      changedTimer = window.setTimeout(() => { invalidateSearch(); void Promise.all([refreshBootstrap(), requestSearch(true, 'refresh'), refreshBridge(), refreshPlugins()]) }, 120)
     }),
     assetryClient.onOpenSettings((sec) => openSettings(sec)),
     assetryClient.onSelectItem((id) => void jumpToItem(id)),
     assetryClient.onNotice((msg) => showToast(msg, { durationMs: 4800 })),
+    assetryClient.onOpenPluginPage((event) => openPluginPage(event)),
+    assetryClient.onPluginPageClose((event) => {
+      if (activePluginPage.value?.pluginId === event.pluginId) activePluginPage.value = null
+    }),
+    assetryClient.onPluginPageResize((event) => { pluginHeightsByPlugin[event.pluginId] = event.height }),
   ]
-  await Promise.all([refreshAll(false), refreshBridge(), refreshCorrupt()])
+  await Promise.all([refreshAll(false), refreshBridge(), refreshCorrupt(), refreshPlugins()])
   if (bootstrap.value.bannerToast) showToast(bootstrap.value.bannerToast, { durationMs: 5200 })
   if (connected.value) {
     try {
@@ -446,18 +523,19 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); fo
 </script>
 
 <template>
-  <div class="app-shell"><SidebarNav :counts="bootstrap.counts" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :smart-views="smartViews" :active-scope="activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :preferences="preferences" :library-read-only="bootstrap.isReadOnly" @select-scope="selectScope" @select-mount="selectMount" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @apply-smart-view="applySmartView" @delete-smart-view="deleteSmartView" @toggle-global-tag="(tag) => { scopePinned = false; toggleTag(tag) }" @open-settings="openSettings" />
+  <div class="app-shell"><SidebarNav :counts="bootstrap.counts" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :smart-views="smartViews" :active-scope="activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :preferences="preferences" :library-read-only="bootstrap.isReadOnly" :plugin-pages="sidebarPluginEntries" :active-plugin-key="activePluginKey" @select-scope="selectScope" @select-mount="selectMount" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @apply-smart-view="applySmartView" @delete-smart-view="deleteSmartView" @toggle-global-tag="(tag) => { scopePinned = false; toggleTag(tag) }" @open-settings="openSettings" @open-plugin-page="openPluginPageFromSidebar" />
     <main class="main-stage"><div v-if="!connected" class="status-banner is-warning"><IconSvg name="alert" /><span>当前为浏览器预览，未连接桌面 IPC。仅展示空态，未使用模拟资产。</span></div>
       <section v-if="corrupt.isActive" class="recovery-card" aria-labelledby="recovery-title"><div><IconSvg name="alert" /><span><h1 id="recovery-title">索引数据库需要恢复</h1><p>{{ corrupt.errorText || '选择一个恢复方式，原文件不会受影响。' }}</p><code v-if="corrupt.latestBackupPath">{{ corrupt.latestBackupPath }}</code></span></div><div><button type="button" class="btn btn-primary" :disabled="!corrupt.latestBackupPath" @click="recover('backup')">从最近备份恢复</button><button type="button" class="btn btn-subtle" @click="recover('readonly')">只读保护打开</button><button type="button" class="btn btn-subtle" @click="openSettings()">改选迁移目录</button></div></section>
       <div v-if="bridge.pendingPair" class="status-banner pairing-banner" role="alert"><IconSvg name="link" /><span><strong>{{ bridge.pendingPair.extensionName || '浏览器扩展' }}</strong> 请求连接 assetry<small>{{ bridge.pendingPair.origin || bridge.pendingPair.extensionId }}</small></span><button type="button" class="btn btn-primary" @click="resolvePairing(true)">允许配对</button><button type="button" class="btn btn-subtle" @click="resolvePairing(false)">拒绝</button></div>
-      <TopToolbar ref="toolbarRef" :scope-title="scopeTitle" :total="total" :scope="activeScope" :assets-only="activeScope === 'assets' || assetsOnly" :query="query" :kind-group="kindGroup" :scope-pinned="scopePinned" :scope-pill-label="scopePillLabel" :active-sub-path="activeSubPath" :active-mount="activeMount" :selected-exts="selectedExts" :selected-tags="selectedTags" :available-exts="availableExts" :top-tags="topTags" :inspector-open="inspectorEnabled" :loading="loading" :home-view="homeView" :read-only="bootstrap.isReadOnly || !connected" @update:query="query = $event" @update:kind-group="kindGroup = $event" @toggle-assets-only="toggleAssetsOnly" @clear-scope-pin="scopePinned = false; activeSubPath = ''; requestSearch()" @clear-sub-path="activeSubPath = ''; requestSearch()" @toggle-ext="toggleExt" @toggle-tag="toggleTag" @clear-filters="clearFilters" @open-save-smart-view="saveSmartViewOpen = true" @open-create-note="openNote()" @refresh="refreshAll(false)" @toggle-inspector="inspectorEnabled = !inspectorEnabled" @update:home-view="homeView = $event" />
+      <TopToolbar ref="toolbarRef" :scope-title="scopeTitle" :total="total" :scope="activeScope" :assets-only="activeScope === 'assets' || assetsOnly" :query="query" :kind-group="kindGroup" :scope-pinned="scopePinned" :scope-pill-label="scopePillLabel" :active-sub-path="activeSubPath" :active-mount="activeMount" :selected-exts="selectedExts" :selected-tags="selectedTags" :available-exts="availableExts" :top-tags="topTags" :inspector-open="inspectorEnabled" :loading="loading" :home-view="homeView" :read-only="bootstrap.isReadOnly || !connected" :mount-views="currentMountViews" :active-mount-view-key="effectiveMountViewKey" @update:query="query = $event" @update:kind-group="kindGroup = $event" @toggle-assets-only="toggleAssetsOnly" @clear-scope-pin="scopePinned = false; activeSubPath = ''; requestSearch()" @clear-sub-path="activeSubPath = ''; requestSearch()" @toggle-ext="toggleExt" @toggle-tag="toggleTag" @clear-filters="clearFilters" @open-save-smart-view="saveSmartViewOpen = true" @open-create-note="openNote()" @refresh="refreshAll(false)" @toggle-inspector="inspectorEnabled = !inspectorEnabled" @update:home-view="homeView = $event" @set-mount-view="setMountView" />
       <BatchBar v-if="selectedIds.size > 1" :selected-count="selectedIds.size" :mounts="bootstrap.mounts" :can-undo-delete="bootstrap.canUndoDelete" :read-only="selectedReadOnly" :can-set-tier="canSetTier" @batch-add-tag="addTag([...selectedIds], $event)" @batch-set-tier="setTier([...selectedIds], $event)" @batch-move="moveToMount([...selectedIds], $event)" @batch-delete="deleteItems([...selectedIds])" @undo-delete="undoDelete" @clear-selection="clearSelection" />
-      <AssetTreeStage v-if="activeScope === 'assets' && homeView === 'tree' && viewMode === 'gallery' && !isCrossLibrarySearch" :mounts="bootstrap.mounts" :asset-count="bootstrap.counts.assets" @select-mount="selectMount" @show-gallery="homeView = 'gallery'" />
+      <section v-if="pluginStageActive" class="plugin-page-stage"><div class="plugin-page-head"><strong>{{ activeMountView?.title ?? activePluginEntry?.title ?? activePluginPage?.pageId }}</strong><span>{{ activeMountView?.pluginName ?? activePluginEntry?.pluginName ?? activePluginPage?.pluginId }}</span><button type="button" class="btn btn-subtle" @click="closePluginStage">返回默认视图</button></div><PluginSlotHost v-if="activeMountView" :plugin-id="activeMountView.pluginId" :page-id="activeMountView.viewId" :page="activeMountView.page" :mount-uid="activeMountUid" :suppressed="pluginSlotSuppressed" class="plugin-page-host" /><PluginSlotHost v-else-if="activePluginPage" :plugin-id="activePluginPage.pluginId" :page-id="activePluginPage.pageId" :page="activePluginPage.page" :suppressed="pluginSlotSuppressed" class="plugin-page-host" /></section>
+      <AssetTreeStage v-else-if="activeScope === 'assets' && homeView === 'tree' && viewMode === 'gallery' && !isCrossLibrarySearch" :mounts="bootstrap.mounts" :asset-count="bootstrap.counts.assets" @select-mount="selectMount" @show-gallery="homeView = 'gallery'" />
       <DocsWorkbench v-else-if="viewMode === 'docs'" ref="docsRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :active-detail="activeDetail" :active-mount="activeMount" :loading="loading" :library-read-only="bootstrap.isReadOnly" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @create-journal-today="openNote(true)" @open-create-note="openNote()" @toast="showToast($event)" @saved="refreshSearch" @navigate-item="navigateItem" />
       <CollectionsFeed v-else-if="viewMode === 'collections'" ref="feedRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :active-platform="activePlatform" :loading="loading" :loading-more="loadingMore" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" @update:platform="activePlatform = $event" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @create-note="openNote()" @export-markdown="exportCollections" @save-to-asset="saveToAsset" @navigate-item="navigateItem" @near-bottom="loadMore" />
       <GalleryView v-else ref="galleryRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :loading="loading" :loading-more="loadingMore" :connected="connected" :has-active-filters="hasActiveFilters" :is-assets-home="activeScope === 'assets'" :total-library-count="bootstrap.counts.all" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @clear-filters="clearFilters" @view-all="selectScope('all')" @open-create-note="openNote()" @navigate-item="navigateItem" @near-bottom="loadMore" />
     </main>
-    <InspectorPanel v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-item="jumpToItem" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" />
+    <InspectorPanel v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" :plugin-sections="inspectorPluginSections" :suppressed="pluginSlotSuppressed" :plugin-resize-heights="inspectorResizeHeights" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-item="jumpToItem" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" />
     <ContextMenu :open="ctxMenu.open" :x="ctxMenu.x" :y="ctxMenu.y" :item="ctxMenuItem" :mounts="bootstrap.mounts" :read-only="ctxMenuReadOnly" :library-read-only="bootstrap.isReadOnly" @close="ctxMenu.open = false" @open-item="openItem" @copy-ref="copyRef" @toggle-tier="setTier([$event.itemId], $event.tier)" @move-to-mount="moveToMount([$event.itemId], $event.targetMountUid)" @delete-item="deleteItems([$event])" @save-to-asset="saveToAsset" />
     <ModalDialogs :add-mount-open="addMountOpen" :create-note-open="createNoteOpen" :save-smart-view-open="saveSmartViewOpen" :delete-confirm="deleteConfirm" :mounts="bootstrap.mounts" :default-mount-uid="defaultWritableMountUid" :smart-view-summary="smartViewSummary" :library-read-only="bootstrap.isReadOnly" :initial-journal="noteJournalInitial" @close-add-mount="addMountOpen = false" @submit-create-workspace="createWorkspace" @submit-add-mount="addMount" @close-create-note="createNoteOpen = false" @submit-create-note="createNote" @close-save-smart-view="saveSmartViewOpen = false" @submit-save-smart-view="saveSmartView" @close-delete-confirm="deleteConfirm = null" @confirm-delete="deleteItems($event, true)" @toast="showToast($event)" />
     <SettingsModal :open="settingsOpen" :initial-section="settingsSection" :mounts="bootstrap.mounts" :hub-data-dir="bootstrap.hubDataDir" :library-read-only="bootstrap.isReadOnly" :groups="groups" @close="settingsOpen = false" @toast="showToast($event)" @changed="refreshAll()" @preferences-saved="preferencesSaved" />
@@ -466,7 +544,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); fo
 </template>
 
 <style scoped>
-.app-shell { width: 100%; height: 100%; display: flex; min-width: 0; min-height: 0; overflow: hidden; background: var(--paper); }.main-stage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--paper); }.status-banner { display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: var(--warn-bg); border-bottom: 1px solid var(--warn-border); color: var(--warn); font-size: 11px; flex-shrink: 0; }.status-banner > span { flex: 1; min-width: 0; }.status-banner small { display: block; font-size: 9px; opacity: .8; margin-top: 4px; }.pairing-banner { background: var(--accent-soft); border-color: var(--accent-ring); color: var(--ink); }.pairing-banner > :deep(.icon-svg) { color: var(--accent); }.pairing-banner .btn { font-size: 10px; }.recovery-card { margin: 12px 16px 0; padding: 16px; background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 16px; display: flex; flex-direction: column; gap: 16px; }.recovery-card > div { display: flex; align-items: center; gap: 12px; }.recovery-card > div > :deep(.icon-svg) { color: var(--warn); }.recovery-card h1 { margin: 0; font-size: 13px; color: var(--ink); }.recovery-card p { margin: 4px 0; font-size: 11px; color: var(--muted); }.recovery-card code { display: block; font-size: 9px; color: var(--muted); overflow-wrap: break-word; }.recovery-card > div:last-child { flex-wrap: wrap; gap: 8px; }.recovery-card .btn { font-size: 10px; }.toast-bar { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 200; display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 16px; border-radius: 9999px; background: var(--toast-bg); color: var(--toast-fg); font-size: 11px; box-shadow: var(--shadow-lg); max-width: calc(100vw - 32px); }.toast-bar > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.toast-bar button { color: #f3c4ae; padding: 4px; white-space: nowrap; }.toast-enter-active { transition: transform 180ms var(--ease-out), opacity 180ms var(--ease-out); }.toast-leave-active { transition: transform 135ms var(--ease-in), opacity 135ms var(--ease-in); }.toast-enter-from, .toast-leave-to { opacity: 0; transform: translate(-50%, 8px); }
+.app-shell { width: 100%; height: 100%; display: flex; min-width: 0; min-height: 0; overflow: hidden; background: var(--paper); }.main-stage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--paper); }.status-banner { display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: var(--warn-bg); border-bottom: 1px solid var(--warn-border); color: var(--warn); font-size: 11px; flex-shrink: 0; }.status-banner > span { flex: 1; min-width: 0; }.status-banner small { display: block; font-size: 9px; opacity: .8; margin-top: 4px; }.pairing-banner { background: var(--accent-soft); border-color: var(--accent-ring); color: var(--ink); }.pairing-banner > :deep(.icon-svg) { color: var(--accent); }.pairing-banner .btn { font-size: 10px; }.recovery-card { margin: 12px 16px 0; padding: 16px; background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 16px; display: flex; flex-direction: column; gap: 16px; }.recovery-card > div { display: flex; align-items: center; gap: 12px; }.recovery-card > div > :deep(.icon-svg) { color: var(--warn); }.recovery-card h1 { margin: 0; font-size: 13px; color: var(--ink); }.recovery-card p { margin: 4px 0; font-size: 11px; color: var(--muted); }.recovery-card code { display: block; font-size: 9px; color: var(--muted); overflow-wrap: break-word; }.recovery-card > div:last-child { flex-wrap: wrap; gap: 8px; }.recovery-card .btn { font-size: 10px; }.toast-bar { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 200; display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 16px; border-radius: 9999px; background: var(--toast-bg); color: var(--toast-fg); font-size: 11px; box-shadow: var(--shadow-lg); max-width: calc(100vw - 32px); }.toast-bar > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.toast-bar button { color: #f3c4ae; padding: 4px; white-space: nowrap; }.toast-enter-active { transition: transform 180ms var(--ease-out), opacity 180ms var(--ease-out); }.toast-leave-active { transition: transform 135ms var(--ease-in), opacity 135ms var(--ease-in); }.toast-enter-from, .toast-leave-to { opacity: 0; transform: translate(-50%, 8px); }.plugin-page-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; margin: 12px 16px 16px; }.plugin-page-head { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }.plugin-page-head strong { font-size: 13px; color: var(--ink); }.plugin-page-head span { color: var(--muted); font-size: 11px; }.plugin-page-head .btn { margin-left: auto; font-size: 11px; }.plugin-page-host { flex: 1; min-height: 0; }
 @media (prefers-reduced-motion: reduce) { .toast-enter-active, .toast-leave-active { transition: opacity 135ms var(--ease-out); }.toast-enter-from, .toast-leave-to { transform: translateX(-50%); } }
 @media (max-width: 900px) { .app-shell { --sidebar-w: 184px; }.recovery-card { margin: 8px; } }
 </style>
