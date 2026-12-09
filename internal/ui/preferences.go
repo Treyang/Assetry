@@ -90,14 +90,15 @@ type AppearancePrefs struct {
 }
 
 type NotchPrefs struct {
-	Enabled             bool   `json:"enabled"`
-	HoverExpand         bool   `json:"hover_expand"`
-	HoverDelayMs        int    `json:"hover_delay_ms"`
-	ShowRecentShelf     bool   `json:"show_recent_shelf"`
-	ShowQuickText       bool   `json:"show_quick_text"`
-	ShowOrganizeHint    bool   `json:"show_organize_hint"`
-	Style               string `json:"style"`
-	DefaultDropMountUID string `json:"default_drop_mount_uid,omitempty"`
+	Enabled             bool           `json:"enabled"`
+	HoverExpand         bool           `json:"hover_expand"`
+	HoverDelayMs        int            `json:"hover_delay_ms"`
+	ShowRecentShelf     bool           `json:"show_recent_shelf"`
+	ShowQuickText       bool           `json:"show_quick_text"`
+	ShowOrganizeHint    bool           `json:"show_organize_hint"`
+	Style               string         `json:"style"`
+	DefaultDropMountUID string         `json:"default_drop_mount_uid,omitempty"`
+	Line                NotchLinePrefs `json:"line"`
 }
 
 func defaultAccountDisplayName() string {
@@ -122,6 +123,7 @@ func DefaultNotchPrefs() NotchPrefs {
 	return NotchPrefs{
 		Enabled: true, HoverExpand: true, HoverDelayMs: notchHoverDelayDefaultMs,
 		ShowRecentShelf: true, ShowQuickText: true, ShowOrganizeHint: true, Style: "classic",
+		Line: defaultNotchLinePrefs(),
 	}
 }
 func DefaultPreferences() UIPreferences {
@@ -183,6 +185,7 @@ func normalizePreferences(p UIPreferences) UIPreferences {
 	p.Appearance.FontScale = clampFontScale(p.Appearance.FontScale)
 	p.Notch.HoverDelayMs = max(notchHoverDelayMinMs, min(notchHoverDelayMaxMs, p.Notch.HoverDelayMs))
 	p.Notch.Style = "classic"
+	p.Notch.Line = normalizeNotchLinePrefs(p.Notch.Line)
 	p.SmartViews = normalizeSmartViews(p.SmartViews)
 	p.LastWorkspaceParentDir = strings.TrimSpace(p.LastWorkspaceParentDir)
 	return p
@@ -308,7 +311,9 @@ func (a *AppController) preferencesToFacadeDTO() facade.PreferencesDTO {
 		NotchEnabled: p.Notch.Enabled, NotchHoverExpand: p.Notch.HoverExpand, NotchHoverDelayMs: p.Notch.HoverDelayMs,
 		NotchShowRecent: p.Notch.ShowRecentShelf, NotchShowQuickText: p.Notch.ShowQuickText, NotchShowOrganize: p.Notch.ShowOrganizeHint,
 		DefaultDropMountUID: p.Notch.DefaultDropMountUID, LastWorkspaceDir: p.LastWorkspaceParentDir, AppVersion: core.AppVersion,
-		SmartViews: smartViewsToDTO(p.SmartViews),
+		SmartViews:            smartViewsToDTO(p.SmartViews),
+		NotchLine:             notchLineToDTO(p.Notch.Line),
+		AvailableNotchEntries: a.availableNotchEntryDTOs(),
 	}
 }
 
@@ -332,6 +337,11 @@ func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) fac
 		Enabled: dto.NotchEnabled, HoverExpand: dto.NotchHoverExpand, HoverDelayMs: dto.NotchHoverDelayMs,
 		ShowRecentShelf: dto.NotchShowRecent, ShowQuickText: dto.NotchShowQuickText, ShowOrganizeHint: dto.NotchShowOrganize,
 		Style: "classic", DefaultDropMountUID: dto.DefaultDropMountUID,
+		Line: p.Notch.Line,
+	}
+	// 017 M3：挂线配置随偏好整体回写；旧客户端未携带挂线字段时保留现行展示状态不清空。
+	if !notchLineDTOIsZero(dto.NotchLine) {
+		p.Notch.Line = notchLineFromDTO(dto.NotchLine)
 	}
 	if strings.TrimSpace(dto.LastWorkspaceDir) != "" {
 		p.LastWorkspaceParentDir = dto.LastWorkspaceDir

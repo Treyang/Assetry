@@ -570,6 +570,8 @@ func (a *AppController) finalizeQuit(waitCleanup bool) {
 	a.markQuitting()
 	a.cancelAllActiveAndStoreIngest()
 	a.cleanupPluginSlot()
+	a.cleanupMiniPopovers()
+	a.cleanupLineDragTemp()
 	a.flushPreferences()
 	a.stopBridgeServer()
 	if waitCleanup {

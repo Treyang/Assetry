@@ -309,28 +309,71 @@ type ResolvePairingRequest struct {
 }
 
 type PreferencesDTO struct {
-	DisplayName         string               `json:"displayName"`
-	Initials            string               `json:"initials"`
-	AvatarTone          string               `json:"avatarTone"`
-	Email               string               `json:"email"`
-	Role                string               `json:"role"`
-	Bio                 string               `json:"bio"`
-	ThemePreset         string               `json:"themePreset"`
-	PrimaryHex          string               `json:"primaryHex"`
-	SurfaceHex          string               `json:"surfaceHex"`
-	FontFamily          string               `json:"fontFamily"`
-	FontSizePx          int                  `json:"fontSizePx"`
-	NotchEnabled        bool                 `json:"notchEnabled"`
-	NotchHoverExpand    bool                 `json:"notchHoverExpand"`
-	NotchHoverDelayMs   int                  `json:"notchHoverDelayMs"`
-	NotchShowRecent     bool                 `json:"notchShowRecent"`
-	NotchShowQuickText  bool                 `json:"notchShowQuickText"`
-	NotchShowOrganize   bool                 `json:"notchShowOrganize"`
-	DefaultDropMountUID string               `json:"defaultDropMountUid"`
-	LastWorkspaceDir    string               `json:"lastWorkspaceDir"`
-	AppVersion          string               `json:"appVersion"`
-	FontScale           float32              `json:"fontScale,omitempty"`
-	SmartViews          []SmartViewPresetDTO `json:"smartViews"`
+	DisplayName           string                    `json:"displayName"`
+	Initials              string                    `json:"initials"`
+	AvatarTone            string                    `json:"avatarTone"`
+	Email                 string                    `json:"email"`
+	Role                  string                    `json:"role"`
+	Bio                   string                    `json:"bio"`
+	ThemePreset           string                    `json:"themePreset"`
+	PrimaryHex            string                    `json:"primaryHex"`
+	SurfaceHex            string                    `json:"surfaceHex"`
+	FontFamily            string                    `json:"fontFamily"`
+	FontSizePx            int                       `json:"fontSizePx"`
+	NotchEnabled          bool                      `json:"notchEnabled"`
+	NotchHoverExpand      bool                      `json:"notchHoverExpand"`
+	NotchHoverDelayMs     int                       `json:"notchHoverDelayMs"`
+	NotchShowRecent       bool                      `json:"notchShowRecent"`
+	NotchShowQuickText    bool                      `json:"notchShowQuickText"`
+	NotchShowOrganize     bool                      `json:"notchShowOrganize"`
+	DefaultDropMountUID   string                    `json:"defaultDropMountUid"`
+	LastWorkspaceDir      string                    `json:"lastWorkspaceDir"`
+	AppVersion            string                    `json:"appVersion"`
+	FontScale             float32                   `json:"fontScale,omitempty"`
+	SmartViews            []SmartViewPresetDTO      `json:"smartViews"`
+	NotchLine             NotchLinePrefsDTO         `json:"notchLine"`
+	AvailableNotchEntries []NotchEntryDescriptorDTO `json:"availableNotchEntries"`
+}
+
+// TileStyleDTO 挂线单卡外观（size: S/M/L；skin: minimal/capsule/clip-tag/charcoal；accent 合法 #RRGGBB 或空）。
+type TileStyleDTO struct {
+	Size   string `json:"size"`
+	Skin   string `json:"skin"`
+	Accent string `json:"accent,omitempty"`
+}
+
+// NotchLineEntryPrefDTO 居中常驻入口显隐与排序偏好。
+type NotchLineEntryPrefDTO struct {
+	Key     string `json:"key"`
+	Enabled bool   `json:"enabled"`
+	Order   int    `json:"order"`
+}
+
+// NotchLinePrefsDTO 挂线展示配置（pins ≤24、dismissed ≤500 由 UI 层规范化）。
+type NotchLinePrefsDTO struct {
+	Entries         []NotchLineEntryPrefDTO `json:"entries"`
+	StyleOverrides  map[string]TileStyleDTO `json:"styleOverrides"`
+	DefaultItemSize string                  `json:"defaultItemSize"`
+	DefaultItemSkin string                  `json:"defaultItemSkin"`
+	Pins            []string                `json:"pins"`
+	Dismissed       []string                `json:"dismissed"`
+	ClearedAt       int64                   `json:"clearedAt"`
+}
+
+// NotchEntryDescriptorDTO 全部可用居中入口描述符（内置 + 已启用插件），供设置页勾选/排序/逐项覆写。
+type NotchEntryDescriptorDTO struct {
+	Key          string               `json:"key"`
+	Source       string               `json:"source"`
+	PluginID     string               `json:"pluginId,omitempty"`
+	EntryID      string               `json:"entryId"`
+	Title        string               `json:"title"`
+	IconName     string               `json:"iconName,omitempty"`
+	Action       PluginEntryActionDTO `json:"action"`
+	DefaultStyle TileStyleDTO         `json:"defaultStyle"`
+	BadgeEnabled bool                 `json:"badgeEnabled"`
+	Badge        *int                 `json:"badge,omitempty"`
+	Summary      string               `json:"summary,omitempty"`
+	Progress     *float64             `json:"progress,omitempty"`
 }
 
 // SmartViewPresetDTO 与前端 SmartViewPreset 一一对应（另含 relPath 子路径范围）。

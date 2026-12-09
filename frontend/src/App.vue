@@ -9,6 +9,7 @@ import DocsWorkbench from './components/DocsWorkbench.vue'
 import GalleryView from './components/GalleryView.vue'
 import IconSvg from './components/IconSvg.vue'
 import InspectorPanel from './components/InspectorPanel.vue'
+import MiniPopoverView from './components/MiniPopoverView.vue'
 import ModalDialogs, { type PendingDeleteConfirm } from './components/ModalDialogs.vue'
 import PluginSlotHost from './components/PluginSlotHost.vue'
 import SettingsModal from './components/SettingsModal.vue'
@@ -26,6 +27,14 @@ import type { ScrollAnchor } from './utils/virtualLayout'
 import { applyPreferencesTheme } from './utils/theme'
 
 const connected = ref(isDesktopConnected())
+/** 017 M3 受信迷你浮窗路由：#\/mini/<entry> 时仅渲染极简迷你面板（MiniPopoverView 自理数据）。 */
+const miniHash = ref(window.location.hash)
+const miniEntry = computed(() => {
+  const match = miniHash.value.match(/^#\/mini\/([a-z0-9-]+)$/)
+  return match ? match[1] : ''
+})
+const isMini = computed(() => miniEntry.value !== '')
+function onHashChange() { miniHash.value = window.location.hash }
 const bootstrap = ref<BootstrapDTO>(structuredClone(EMPTY_BOOTSTRAP))
 const preferences = ref<PreferencesDTO>({ ...EMPTY_PREFERENCES })
 const bridge = ref<BridgeStatusDTO>({ running: false, port: 0, pairedCount: 0 })
@@ -493,6 +502,8 @@ function globalKeydown(event: KeyboardEvent) {
 }
 let unsubs: Array<() => void> = []
 onMounted(async () => {
+  window.addEventListener('hashchange', onHashChange)
+  if (isMini.value) return // 迷你浮窗页只跑 MiniPopoverView，不拉主窗 bootstrap/搜索
   window.addEventListener('keydown', globalKeydown)
   unsubs = [
     assetryClient.onAssetryChanged(() => {
@@ -508,6 +519,11 @@ onMounted(async () => {
       if (activePluginPage.value?.pluginId === event.pluginId) activePluginPage.value = null
     }),
     assetryClient.onPluginPageResize((event) => { pluginHeightsByPlugin[event.pluginId] = event.height }),
+    // 017 M3 挂线溢出卡：跳主窗并带筛选（pins/recent 均落全部作用域，最近条目为默认排序首屏）。
+    assetryClient.onLineFilter((event) => {
+      selectScope('all')
+      if (event.filter === 'pins') showToast('挂线固定项在顶部挂线左区，文件均在全部素材中')
+    }),
   ]
   await Promise.all([refreshAll(false), refreshBridge(), refreshCorrupt(), refreshPlugins()])
   if (bootstrap.value.bannerToast) showToast(bootstrap.value.bannerToast, { durationMs: 5200 })
@@ -519,11 +535,12 @@ onMounted(async () => {
     bridgeTimer = window.setInterval(() => void refreshBridge(), 3000)
   }
 })
-onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); for (const fn of unsubs) fn(); for (const timer of [toastTimer, searchTimer, changedTimer, bridgeTimer]) window.clearTimeout(timer) })
+onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); window.removeEventListener('hashchange', onHashChange); for (const fn of unsubs) fn(); for (const timer of [toastTimer, searchTimer, changedTimer, bridgeTimer]) window.clearTimeout(timer) })
 </script>
 
 <template>
-  <div class="app-shell"><SidebarNav :counts="bootstrap.counts" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :smart-views="smartViews" :active-scope="activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :preferences="preferences" :library-read-only="bootstrap.isReadOnly" :plugin-pages="sidebarPluginEntries" :active-plugin-key="activePluginKey" @select-scope="selectScope" @select-mount="selectMount" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @apply-smart-view="applySmartView" @delete-smart-view="deleteSmartView" @toggle-global-tag="(tag) => { scopePinned = false; toggleTag(tag) }" @open-settings="openSettings" @open-plugin-page="openPluginPageFromSidebar" />
+  <MiniPopoverView v-if="isMini" :entry="miniEntry" />
+  <div v-else class="app-shell"><SidebarNav :counts="bootstrap.counts" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :smart-views="smartViews" :active-scope="activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :preferences="preferences" :library-read-only="bootstrap.isReadOnly" :plugin-pages="sidebarPluginEntries" :active-plugin-key="activePluginKey" @select-scope="selectScope" @select-mount="selectMount" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @apply-smart-view="applySmartView" @delete-smart-view="deleteSmartView" @toggle-global-tag="(tag) => { scopePinned = false; toggleTag(tag) }" @open-settings="openSettings" @open-plugin-page="openPluginPageFromSidebar" />
     <main class="main-stage"><div v-if="!connected" class="status-banner is-warning"><IconSvg name="alert" /><span>当前为浏览器预览，未连接桌面 IPC。仅展示空态，未使用模拟资产。</span></div>
       <section v-if="corrupt.isActive" class="recovery-card" aria-labelledby="recovery-title"><div><IconSvg name="alert" /><span><h1 id="recovery-title">索引数据库需要恢复</h1><p>{{ corrupt.errorText || '选择一个恢复方式，原文件不会受影响。' }}</p><code v-if="corrupt.latestBackupPath">{{ corrupt.latestBackupPath }}</code></span></div><div><button type="button" class="btn btn-primary" :disabled="!corrupt.latestBackupPath" @click="recover('backup')">从最近备份恢复</button><button type="button" class="btn btn-subtle" @click="recover('readonly')">只读保护打开</button><button type="button" class="btn btn-subtle" @click="openSettings()">改选迁移目录</button></div></section>
       <div v-if="bridge.pendingPair" class="status-banner pairing-banner" role="alert"><IconSvg name="link" /><span><strong>{{ bridge.pendingPair.extensionName || '浏览器扩展' }}</strong> 请求连接 assetry<small>{{ bridge.pendingPair.origin || bridge.pendingPair.extensionId }}</small></span><button type="button" class="btn btn-primary" @click="resolvePairing(true)">允许配对</button><button type="button" class="btn btn-subtle" @click="resolvePairing(false)">拒绝</button></div>

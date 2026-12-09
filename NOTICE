@@ -1,0 +1,27 @@
+assetry 第三方致谢
+
+本项目挂线刘海的交互形态（细挂绳几何、展开热区、下落/悬停动效参数、衣夹卡片
+比例与全屏避让做法）曾只读审计开源项目 Tendedero 的公开源码并据此校准参数。
+审计过程不复制代码、不使用其名称与图标资源；全部实现为 assetry 原创命名、
+原创矢量绘制与 Go mygo/ui 代码。特此按 MIT 协议致谢：
+
+Tendedero
+Copyright (c) 2026 Alejandro Buján
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

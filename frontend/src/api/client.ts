@@ -3,7 +3,7 @@ import type {
   AIRuleTrialResult, BatchMutationResp, BootstrapDTO, BridgeStatusDTO, CopyRefReq,
   CopyRefResp, CorruptStateDTO, CreateNoteReq, CreateWorkspaceMountReq, DeleteItemsReq,
   DeleteItemsResp, EnablePluginReq, ExportResultDTO, FileChangedEvent, FileDropPayload, IngestDroppedFilesReq, ItemDetailDTO,
-  MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, OpenItemReq, OpenPluginPageEvent, PluginInfoDTO,
+  LineFilterEvent, MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, NotchLinePrefsDTO, OpenItemReq, OpenPluginPageEvent, PluginInfoDTO,
   PluginPageCloseEvent, PluginPageResizeEvent, PluginSlotReq, PreferencesDTO, RelocateMountReq,
   RemoveTagReq, RenameItemReq, RenderMarkdownReq, SaveCollectionReq, SaveTextFileReq, SearchReq, SearchResp,
   SetMountPluginViewReq, SetTierReq, SmartViewPreset, TextFileDTO, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
@@ -26,12 +26,32 @@ export const EMPTY_BOOTSTRAP: BootstrapDTO = {
   hubDataDir: '', isReadOnly: true, counts: { all: 0, assets: 0, collections: 0, untagged: 0 },
   mounts: [], tags: [], canUndoDelete: false,
 }
+export const EMPTY_NOTCH_LINE: NotchLinePrefsDTO = {
+  entries: [], styleOverrides: {}, defaultItemSize: 'M', defaultItemSkin: 'clip-tag',
+  pins: [], dismissed: [], clearedAt: 0,
+}
+
+/** 挂线配置归一：后端为 nil/旧版缺字段时补默认形状，数组字段恒非空。 */
+export function normalizeNotchLine(line: NotchLinePrefsDTO | null | undefined): NotchLinePrefsDTO {
+  if (!line) return structuredClone(EMPTY_NOTCH_LINE)
+  return {
+    entries: line.entries ?? [],
+    styleOverrides: line.styleOverrides ?? {},
+    defaultItemSize: line.defaultItemSize === 'S' || line.defaultItemSize === 'L' ? line.defaultItemSize : 'M',
+    defaultItemSkin: line.defaultItemSkin === 'minimal' || line.defaultItemSkin === 'capsule' || line.defaultItemSkin === 'charcoal' ? line.defaultItemSkin : 'clip-tag',
+    pins: line.pins ?? [],
+    dismissed: line.dismissed ?? [],
+    clearedAt: typeof line.clearedAt === 'number' ? line.clearedAt : 0,
+  }
+}
+
 export const EMPTY_PREFERENCES: PreferencesDTO = {
   displayName: '本地用户', initials: '', avatarTone: 'terracotta', email: '', role: '', bio: '',
   themePreset: 'warm_paper', primaryHex: '', surfaceHex: '', fontFamily: '', fontSizePx: 13,
   notchEnabled: true, notchHoverExpand: true, notchHoverDelayMs: 200,
   notchShowRecent: true, notchShowQuickText: true, notchShowOrganize: true,
   defaultDropMountUid: '', lastWorkspaceDir: '', appVersion: '', smartViews: [],
+  notchLine: structuredClone(EMPTY_NOTCH_LINE), availableNotchEntries: [],
 }
 
 /** 后端 Go 切片为 nil 时 JSON 为 null，智能视图的数组字段统一归一为空数组。 */
@@ -139,9 +159,14 @@ export const assetryClient = {
   revokeAllPairings: async () => { await callDesktop<unknown>('RevokeAllPairings', '撤销全部配对') },
   async getPreferences(): Promise<PreferencesDTO> {
     const raw = await callDesktop<PreferencesDTO>('GetPreferences', '读取界面偏好')
-    return { ...EMPTY_PREFERENCES, ...raw, smartViews: normalizeSmartViews(raw.smartViews) }
+    return {
+      ...EMPTY_PREFERENCES, ...raw, smartViews: normalizeSmartViews(raw.smartViews),
+      notchLine: normalizeNotchLine(raw.notchLine), availableNotchEntries: raw.availableNotchEntries ?? [],
+    }
   },
-  savePreferences: (req: PreferencesDTO) => callDesktop<PreferencesDTO>('SavePreferences', '保存界面偏好', req),
+  savePreferences: (req: PreferencesDTO) => callDesktop<PreferencesDTO>('SavePreferences', '保存界面偏好', {
+    ...req, notchLine: normalizeNotchLine(req.notchLine), availableNotchEntries: req.availableNotchEntries ?? [],
+  }),
   getAISettings: () => callDesktop<AISettingsResp>('GetAISettings', '读取模型与规则'),
   saveAISettings: async (req: AISettings) => { await callDesktop<unknown>('SaveAISettings', '保存模型与规则', req) },
   testAIProvider: (provider: AIProvider, model: string) =>
@@ -243,6 +268,13 @@ export const assetryClient = {
       const pluginId = typeof value?.pluginId === 'string' ? value.pluginId : ''
       const height = typeof value?.height === 'number' ? value.height : Number(value?.height)
       if (pluginId.trim() && Number.isFinite(height) && height > 0) handler({ pluginId: pluginId.trim(), height: Math.round(height) })
+    })
+  },
+  /** 挂线溢出卡点击（017 M3）：主窗按筛选意图定位（pins 看全部固定线索 / recent 看最近条目）。 */
+  onLineFilter(handler: (event: LineFilterEvent) => void) {
+    return onEvent('assetry:line-filter', (raw) => {
+      const value = raw as Partial<LineFilterEvent> | null
+      handler({ filter: value?.filter === 'pins' ? 'pins' : 'recent' })
     })
   },
 }

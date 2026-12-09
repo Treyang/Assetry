@@ -42,6 +42,10 @@ type ViewState struct {
 	cachedQuery    string
 	cachedUntagged bool
 	cachedGroups   []model.ItemGroup
+
+	// 挂线最新流缓存（017 M3）：按 ReadRevision 惰性刷新（见 line_state.go）。
+	lineRecentRev int64
+	lineRecent    []lineRecentEntry
 }
 
 func NewViewState() *ViewState { return &ViewState{} }

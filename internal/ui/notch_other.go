@@ -13,3 +13,11 @@ func applyNotchWindowTopmost(w *mygo.Window, bounds mygo.Rectangle) {
 func primaryDisplayHasPhysicalNotch() bool {
 	return false
 }
+
+func applyNoFullScreenBehavior(w *mygo.Window) {}
+
+func applyMiniWindowBehavior(w *mygo.Window) {}
+
+func primaryDisplayIsFullScreenSpace() bool { return false }
+
+func notchReduceMotion() bool { return false }

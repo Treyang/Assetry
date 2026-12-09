@@ -122,6 +122,8 @@ func (a *AppController) initPluginManager() {
 	if err := mgr.Scan(); err != nil {
 		log.Printf("assetry/plugin: 扫描插件失败: %v", err)
 	}
+	// 017 M3：内置居中入口经同一描述符登记，挂线与插件入口统一渲染/激活。
+	mgr.RegisterBuiltinDescriptors(builtinNotchEntries())
 	a.setPluginManager(mgr)
 }
 

@@ -125,6 +125,8 @@ export interface PreferencesDTO {
   notchShowRecent: boolean; notchShowQuickText: boolean; notchShowOrganize: boolean
   defaultDropMountUid: string; lastWorkspaceDir: string; appVersion: string; fontScale?: number
   smartViews: SmartViewPreset[]
+  notchLine: NotchLinePrefsDTO
+  availableNotchEntries: NotchEntryDescriptorDTO[]
 }
 export interface AIEnabledModel {
   id: string; alias?: string; context_window?: number; max_output_tokens?: number
@@ -199,3 +201,24 @@ export interface PluginSlotReq {
 export interface OpenPluginPageEvent { pluginId: string; pageId: string; page: string }
 export interface PluginPageCloseEvent { pluginId: string }
 export interface PluginPageResizeEvent { pluginId: string; height: number }
+
+// ---- 017 M3 挂线配置（S/M/L × minimal/capsule/clip-tag/charcoal，与 facade DTO 一一对应） ----
+export type TileSize = 'S' | 'M' | 'L'
+export type TileSkin = 'minimal' | 'capsule' | 'clip-tag' | 'charcoal'
+export interface TileStyleDTO { size: TileSize | ''; skin: TileSkin | ''; accent?: string }
+export interface NotchLineEntryPrefDTO { key: string; enabled: boolean; order: number }
+export interface NotchLinePrefsDTO {
+  entries: NotchLineEntryPrefDTO[]
+  styleOverrides: Record<string, TileStyleDTO>
+  defaultItemSize: TileSize
+  defaultItemSkin: TileSkin
+  pins: string[]
+  dismissed: string[]
+  clearedAt: number
+}
+export interface NotchEntryDescriptorDTO {
+  key: string; source: string; pluginId?: string; entryId: string; title: string
+  iconName?: string; action: PluginEntryActionDTO; defaultStyle: TileStyleDTO
+  badgeEnabled: boolean; badge?: number; summary?: string; progress?: number
+}
+export interface LineFilterEvent { filter: 'pins' | 'recent' }

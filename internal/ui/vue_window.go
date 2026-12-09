@@ -28,6 +28,7 @@ var (
 	vueOpenPluginPageEvent   = mygo.NewEvent[map[string]string]("assetry:open-plugin-page")
 	vuePluginPageCloseEvent  = mygo.NewEvent[map[string]string]("assetry:plugin-page-close")
 	vuePluginPageResizeEvent = mygo.NewEvent[map[string]string]("assetry:plugin-page-resize")
+	vueLineFilterEvent       = mygo.NewEvent[map[string]string]("assetry:line-filter")
 	vueShellRegisterOnce     sync.Once
 )
 
@@ -64,6 +65,7 @@ func (a *AppController) buildFacadeService() *facade.Service {
 				// Hub 数据目录迁移后按新目录重绑插件管理器并清空旧插件槽。
 				a.initPluginManager()
 				a.clearPluginSlotOnRebind()
+				a.destroyPluginMiniSlot()
 			}
 			a.syncMountWatchers()
 			a.notifyVueStateChanged(reason)

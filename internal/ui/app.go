@@ -96,6 +96,12 @@ type AppController struct {
 	organizeTagDraft  string
 	organizeNoteDraft string
 
+	// 017 M3 挂线行状态：待确认删除的条目 UID、拖出临时副本目录、每帧已消费的卡片动作键。
+	linePendingDeleteUID string
+	lineDragTempDir      string
+	lineFrameActionKey   string
+	lineScreenW          float32 // 最近一次窗口边界计算的主屏宽缓存（渲染帧内禁止调 Screen API 以免等主线程死锁）
+
 	ocrRunning          int
 	ocrPool             *ocrhelper.Pool
 	ocrPoolMu           sync.Mutex
@@ -153,6 +159,33 @@ type AppController struct {
 	pluginAfterFunc     func(d time.Duration, fn func()) (stop func())
 	pluginNowFn         func() time.Time
 	pluginTrashOverride func(path string) error
+
+	// 017 M3 双槽池化迷你浮窗：受信槽（内置入口）与 Untrusted 槽（插件 mini 入口）完全独立，绝不混用。
+	miniMu                 sync.Mutex
+	trustedMiniWin         *mygo.Window
+	trustedMiniWV          *mygo.WebView
+	trustedMiniEntry       string // 迷你路由段（journal / quicknote / search）
+	trustedMiniKey         string // 描述符 Key
+	trustedMiniTitle       string
+	trustedMiniLoadedURL   string
+	trustedMiniHiddenSince time.Time
+	trustedMiniHold        bool
+	trustedMiniVisible     bool
+	pluginMiniWin          *mygo.Window
+	pluginMiniWV           *mygo.WebView
+	pluginMiniPluginID     string
+	pluginMiniEntryKey     string
+	pluginMiniEntryID      string
+	pluginMiniPage         string
+	pluginMiniTitle        string
+	pluginMiniLoadedURL    string
+	pluginMiniHiddenSince  time.Time
+	pluginMiniHold         bool
+	pluginMiniVisible      bool
+	miniActiveSlot         string // "" | "trusted" | "plugin"
+	miniAnchorKey          string
+	miniGen                uint64
+	miniTimers             []func()
 
 	activeIngests       map[uint64]*activeIngestBatch
 	ingestSeq           uint64
@@ -324,6 +357,7 @@ func (a *AppController) onLibraryBound() {
 	// 017 M2-B：库绑定（含 Hub 迁移后经 hub:migrate 重绑）后初始化/重绑插件管理器并扫描。
 	a.initPluginManager()
 	a.clearPluginSlotOnRebind()
+	a.destroyPluginMiniSlot()
 	a.showVueMainWindow()
 	a.syncNotchWindowBounds()
 	a.invalidateAll()
