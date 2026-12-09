@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { assetryClient } from '../api/client'
-import type { ItemDetailDTO, ItemGroupDTO, MountDTO, TextFileDTO } from '../types/ipc'
+import type { ItemDetailDTO, ItemGroupDTO, MarkdownASTDTO, MountDTO, TextFileDTO } from '../types/ipc'
 import { formatTimeShort, isMountWritable, kindDisplayLabel, previewImageUrl } from '../utils/format'
 import { useNativeDialog } from '../utils/dialog'
 import IconSvg from './IconSvg.vue'
+import MarkdownPreview from './MarkdownPreview'
 const props = defineProps<{
   groups: ItemGroupDTO[]; selectedIds: Set<string>; primarySelectedId: string | null
   activeDetail: ItemDetailDTO | null; activeMount: MountDTO | null; loading: boolean
@@ -31,8 +32,73 @@ const canEdit = computed(() => canWrite.value && props.activeDetail?.canEditText
 const isDirty = computed(() => textMeta.value !== null && draft.value !== textMeta.value.content)
 const TEXT_EXT_RE = /\.(md|markdown|txt|log|json|ya?ml|toml|xml|csv|css|scss|less|ini|cfg|conf|env|vue|svelte|graphql|proto)$/i
 const isTextCandidate = computed(() => Boolean(props.activeDetail?.relativePath && (['text', 'code', 'web', 'note'].includes(props.activeDetail.kind) || TEXT_EXT_RE.test(props.activeDetail.ext || props.activeDetail.relativePath))))
+const isMarkdown = computed(() => {
+  const rel = props.activeDetail?.relativePath ?? ''
+  const ext = props.activeDetail?.ext ?? ''
+  return /\.(md|markdown)$/i.test(rel) || /^\.?(md|markdown)$/i.test(ext)
+})
 
-function clearDocument() { ++loadSeq; dirtyDiscard = false; textMeta.value = null; draft.value = ''; readError.value = ''; conflict.value = '' }
+// 编辑 / 分屏 / 预览三态（017 M1-B2）：只读目录默认预览；可写目录记住上次模式。
+type DocViewMode = 'edit' | 'split' | 'preview'
+const DOC_MODE_STORAGE_KEY = 'assetry.docs.viewMode'
+const docMode = ref<DocViewMode>('edit')
+const previewAst = ref<MarkdownASTDTO | null>(null)
+const previewError = ref('')
+const previewLoading = ref(false)
+let previewSeq = 0
+let previewTimer = 0
+let fileChangedUnsub: (() => void) | null = null
+const draftBytes = computed(() => {
+  try { return new TextEncoder().encode(draft.value).length } catch { return draft.value.length }
+})
+const isLargeText = computed(() => draftBytes.value > 256 * 1024)
+const showPreview = computed(() => Boolean(textMeta.value && isMarkdown.value && (docMode.value === 'split' || docMode.value === 'preview')))
+
+function storedDocMode(): DocViewMode | '' {
+  try {
+    const raw = window.localStorage.getItem(DOC_MODE_STORAGE_KEY)
+    return raw === 'edit' || raw === 'split' || raw === 'preview' ? raw : ''
+  } catch { return '' }
+}
+function persistDocMode(mode: DocViewMode) {
+  if (!canWrite.value) return
+  try { window.localStorage.setItem(DOC_MODE_STORAGE_KEY, mode) } catch { /* 忽略配额异常 */ }
+}
+function initDocMode() {
+  if (!isMarkdown.value) { docMode.value = 'edit'; return }
+  if (!canWrite.value) docMode.value = 'preview'
+  else docMode.value = storedDocMode() || 'edit'
+}
+function setDocMode(mode: DocViewMode) {
+  docMode.value = mode
+  persistDocMode(mode)
+  if ((mode === 'split' || mode === 'preview') && textMeta.value) void renderPreviewNow()
+}
+async function renderPreviewNow() {
+  if (!textMeta.value) return
+  const seq = ++previewSeq
+  previewLoading.value = true
+  previewError.value = ''
+  try {
+    const ast = await assetryClient.renderMarkdown({ itemId: textMeta.value.itemId, content: draft.value })
+    if (seq === previewSeq) previewAst.value = ast
+  } catch (error) {
+    if (seq === previewSeq) previewError.value = error instanceof Error ? error.message : '预览渲染失败'
+  } finally {
+    if (seq === previewSeq) previewLoading.value = false
+  }
+}
+function schedulePreview() {
+  window.clearTimeout(previewTimer)
+  previewTimer = window.setTimeout(() => void renderPreviewNow(), 150)
+}
+function onPreviewNavigate(itemId: string) { emit('navigate-item', itemId) }
+function onPreviewOpenExternal(url: string) {
+  // 桌面端 mygo 默认新窗口策略会把 http(s) 在系统浏览器打开，WebView 本页不跳转；浏览器预览开新标签页。
+  window.open(url, '_blank', 'noopener')
+}
+
+function clearDocument() { ++loadSeq; ++previewSeq; dirtyDiscard = false; textMeta.value = null; draft.value = ''; readError.value = ''; conflict.value = ''; previewAst.value = null; previewError.value = '' }
 async function loadDocument(id: string) {
   const seq = ++loadSeq
   loadingText.value = true; readError.value = ''; conflict.value = ''
@@ -73,6 +139,32 @@ async function saveCopy() {
   catch (error) { conflict.value = error instanceof Error ? error.message : '另存副本失败' }
   finally { saving.value = false }
 }
+watch(() => props.activeDetail?.id, () => { initDocMode() }, { immediate: true })
+watch(() => textMeta.value?.itemId, (itemId) => {
+  if (itemId && showPreview.value) void renderPreviewNow()
+})
+watch(draft, () => {
+  // 分屏/预览实时同步（防抖 150ms）；大文档 >256 KB 禁用同步，仅手动刷新渲染一次。
+  if (!isLargeText.value && showPreview.value) schedulePreview()
+})
+// 单文件实时监听（017 M1-B1）：跟随实际载入的文档，切换/清空即停（空串）；失败安静忽略防弹窗刷屏。
+const watchTargetId = computed(() => (isTextCandidate.value && textMeta.value ? textMeta.value.itemId : ''))
+watch(watchTargetId, (id) => { void assetryClient.watchDocument(id).catch(() => {}) }, { flush: 'post' })
+onMounted(() => {
+  fileChangedUnsub = assetryClient.onFileChanged((event) => {
+    if (!textMeta.value || event.itemId !== textMeta.value.itemId) return
+    if (isDirty.value) {
+      conflict.value = '文件已在外部更新：当前草稿尚未保存，重新载入将丢弃草稿，另存副本可保留两版。'
+    } else {
+      void loadDocument(event.itemId).then(() => emit('toast', '文件已在外部更新，已自动刷新'))
+    }
+  })
+})
+onBeforeUnmount(() => {
+  fileChangedUnsub?.()
+  window.clearTimeout(previewTimer)
+  void assetryClient.watchDocument('').catch(() => {})
+})
 function listKeydown(event: KeyboardEvent, index: number) {
   if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
   const step = event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1
@@ -88,9 +180,9 @@ defineExpose({ getContainerEl: () => listRef.value, focusItem, saveIfDirty: save
     <section class="doc-list-pane" aria-label="文档列表"><div class="doc-list-head"><button type="button" class="btn btn-subtle" :disabled="!canWrite" @click="emit('create-journal-today')"><IconSvg name="calendar" />今天日记</button><button type="button" class="btn btn-primary" :disabled="!canWrite" @click="emit('open-create-note')"><IconSvg name="plus" />新建笔记</button></div>
       <div ref="listRef" class="doc-list scroller" role="listbox" aria-label="文档条目"><div v-if="loading && !groups.length" class="doc-empty">读取文档列表…</div><div v-else-if="!groups.length" class="doc-empty">当前文件夹暂无文档。</div><button v-for="(group, index) in groups" :key="group.key || group.cover.id" type="button" class="doc-row" :class="{ 'is-selected': selectedIds.has(group.cover.id) }" :data-item-id="group.cover.id" :tabindex="primarySelectedId === group.cover.id || (!primarySelectedId && index === 0) ? 0 : -1" role="option" :aria-selected="selectedIds.has(group.cover.id)" @click="emit('select-item', group.cover.id, $event)" @keydown="listKeydown($event, index)" @dblclick="emit('open-item', group.cover.id)" @contextmenu.prevent="emit('context-menu', { itemId: group.cover.id, x: $event.clientX, y: $event.clientY })"><span class="doc-row-title">{{ group.displayTitle || group.cover.title || '未命名文档' }}</span><span class="doc-row-meta">{{ kindDisplayLabel(group.cover.kind, group.cover.ext) }} · {{ formatTimeShort(group.cover.updatedAt || group.cover.createdAt) }}<template v-if="group.tags.length"> · #{{ group.tags[0] }}</template></span></button></div>
     </section>
-    <section class="editor-pane" aria-label="Markdown 工作台"><div v-if="!activeDetail" class="editor-empty"><IconSvg name="note" :size="28" /><p>选择一篇文档开始阅读。</p></div><template v-else><header class="editor-head"><div><h2>{{ activeDetail.title }}</h2><span>{{ activeDetail.relativePath }}</span></div><div class="editor-actions"><span v-if="isDirty" class="dirty-pill">未保存</span><span v-if="!canWrite" class="readonly-pill">只读目录</span><button v-if="canEdit" type="button" class="btn btn-primary" :disabled="!isDirty || saving" @click="saveDocument"><IconSvg name="save" />{{ saving ? '保存中…' : '保存 ⌘S' }}</button><button type="button" class="btn btn-subtle" @click="emit('open-item', activeDetail.id)"><IconSvg name="external" />外部打开</button></div></header>
+    <section class="editor-pane" aria-label="Markdown 工作台"><div v-if="!activeDetail" class="editor-empty"><IconSvg name="note" :size="28" /><p>选择一篇文档开始阅读。</p></div><template v-else><header class="editor-head"><div><h2>{{ activeDetail.title }}</h2><span>{{ activeDetail.relativePath }}</span></div><div class="editor-actions"><div v-if="isMarkdown && textMeta" class="view-mode-switch" role="tablist" aria-label="文档视图模式"><button type="button" role="tab" :aria-selected="docMode === 'edit'" :class="{ 'is-active': docMode === 'edit' }" @click="setDocMode('edit')">编辑</button><button type="button" role="tab" :aria-selected="docMode === 'split'" :class="{ 'is-active': docMode === 'split' }" @click="setDocMode('split')">分屏</button><button type="button" role="tab" :aria-selected="docMode === 'preview'" :class="{ 'is-active': docMode === 'preview' }" @click="setDocMode('preview')">预览</button></div><span v-if="isDirty" class="dirty-pill">未保存</span><span v-if="!canWrite" class="readonly-pill">只读目录</span><button v-if="canEdit" type="button" class="btn btn-primary" :disabled="!isDirty || saving" @click="saveDocument"><IconSvg name="save" />{{ saving ? '保存中…' : '保存 ⌘S' }}</button><button type="button" class="btn btn-subtle" @click="emit('open-item', activeDetail.id)"><IconSvg name="external" />外部打开</button></div></header>
       <div v-if="conflict" class="conflict-banner" role="alert"><IconSvg name="alert" /><span>{{ conflict }}</span><button type="button" class="btn btn-subtle" @click="reload">重新载入</button><button type="button" class="btn btn-subtle" @click="saveCopy">另存副本</button></div>
-      <div v-if="loadingText" class="editor-empty">正在读取 Markdown 正文…</div><div v-else-if="readError" class="editor-empty is-error">{{ readError }}</div><textarea v-else-if="textMeta" v-model="draft" class="md-editor scroller" :readonly="!canEdit" spellcheck="false" aria-label="Markdown 正文" @keydown.meta.s.prevent="saveDocument" @keydown.ctrl.s.prevent="saveDocument" />
+      <div v-if="loadingText" class="editor-empty">正在读取 Markdown 正文…</div><div v-else-if="readError" class="editor-empty is-error">{{ readError }}</div><template v-else-if="textMeta"><div v-if="showPreview && docMode === 'split'" class="editor-split"><textarea v-model="draft" class="md-editor scroller" :readonly="!canEdit" spellcheck="false" aria-label="Markdown 正文" @keydown.meta.s.prevent="saveDocument" @keydown.ctrl.s.prevent="saveDocument" /><div class="preview-pane"><div v-if="isLargeText" class="preview-stale-bar"><span>文档较大，已暂停实时预览</span><button type="button" class="btn btn-subtle" @click="renderPreviewNow">刷新预览</button></div><MarkdownPreview class="preview-scroll scroller" :ast="previewAst" :loading="previewLoading" :error="previewError" @navigate-item="onPreviewNavigate" @open-external="onPreviewOpenExternal" /></div></div><div v-else-if="showPreview" class="preview-pane is-full"><div v-if="isLargeText" class="preview-stale-bar"><span>文档较大，已暂停实时预览</span><button type="button" class="btn btn-subtle" @click="renderPreviewNow">刷新预览</button></div><MarkdownPreview class="preview-scroll scroller" :ast="previewAst" :loading="previewLoading" :error="previewError" @navigate-item="onPreviewNavigate" @open-external="onPreviewOpenExternal" /></div><textarea v-else v-model="draft" class="md-editor scroller" :readonly="!canEdit" spellcheck="false" aria-label="Markdown 正文" @keydown.meta.s.prevent="saveDocument" @keydown.ctrl.s.prevent="saveDocument" /></template>
       <div v-else class="readonly-preview scroller"><img v-if="previewImageUrl(activeDetail)" :src="previewImageUrl(activeDetail)" :alt="activeDetail.title" decoding="async" /><pre v-else-if="activeDetail.postText || activeDetail.note || activeDetail.ocrText"><code>{{ activeDetail.postText || activeDetail.note || activeDetail.ocrText }}</code></pre><p v-else class="preview-hint">此文件格式暂不支持内嵌文本阅读，可在外部 App 中打开。</p></div>
     </template></section>
     <dialog :ref="(el) => { dirtyDialogRef = el as HTMLDialogElement | null }" class="assetry-dialog dirty-dialog" aria-labelledby="dirty-title" closedby="any" @close="resolveDirtyChoice(false)" @pointerdown="dirtyOutsideDown" @pointerup="dirtyOutsideUp"><h1 id="dirty-title">保存未保存的草稿？</h1><p>切换文档前，请先处理当前编辑内容。</p><div class="dlg-foot"><button type="button" class="btn btn-subtle" autofocus @click="resolveDirtyChoice(true)">保留本次不保存</button><button type="button" class="btn btn-subtle" @click="resolveDirtyChoice(false)">继续编辑</button><button type="button" class="btn btn-primary" @click="saveDocument().then((ok) => { if (ok) resolveDirtyChoice(true) })">保存并切换</button></div></dialog>
@@ -98,5 +190,37 @@ defineExpose({ getContainerEl: () => listRef.value, focusItem, saveIfDirty: save
 </template>
 
 <style scoped>
-.workbench { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr); background: var(--surface); }.doc-list-pane { border-right: 1px solid var(--line); background: var(--paper); display: flex; flex-direction: column; min-height: 0; }.doc-list-head { display: flex; gap: 4px; padding: 12px; border-bottom: 1px solid var(--line-subtle); }.doc-list-head .btn { flex: 1; font-size: 11px; padding: 0 8px; }.doc-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }.doc-row { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 12px; border-radius: 8px; border: 1px solid transparent; }.doc-row:hover { background: var(--soft); }.doc-row.is-selected { background: var(--surface); border-color: var(--accent); }.doc-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 550; }.doc-row-meta { color: var(--muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }.doc-empty { color: var(--muted); padding: 20px; text-align: center; font-size: 12px; }.editor-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }.editor-head { padding: 12px 20px; border-bottom: 1px solid var(--line-subtle); display: flex; align-items: center; justify-content: space-between; gap: 12px; }.editor-head > div:first-child { min-width: 0; }.editor-head h2 { margin: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-wrap: balance; }.editor-head span { display: block; color: var(--muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.editor-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }.editor-actions .btn { font-size: 11px; }.dirty-pill { color: var(--accent); }.readonly-pill { padding: 4px 8px; background: var(--soft); border-radius: 9999px; }.conflict-banner { display: flex; align-items: center; gap: 8px; padding: 8px 20px; background: var(--warn-bg); color: var(--warn); border-bottom: 1px solid var(--warn-border); font-size: 11px; }.conflict-banner > span { flex: 1; min-width: 0; }.conflict-banner .btn { font-size: 10px; }.md-editor { flex: 1; width: 100%; min-height: 0; resize: none; padding: 24px 32px 48px; border: 0; background: var(--surface); color: var(--ink); font-family: ui-monospace, "SF Mono", Menlo, "PingFang SC", monospace; font-size: 13px; line-height: 1.8; outline-offset: -4px; }.md-editor[readonly] { color: var(--ink-secondary); }.editor-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--muted); }.is-error { color: var(--danger); }.readonly-preview { flex: 1; overflow-y: auto; padding: 24px; }.readonly-preview img { max-width: 100%; border-radius: 12px; }.readonly-preview pre { white-space: pre-wrap; text-wrap: pretty; font-family: inherit; line-height: 1.7; }.dirty-dialog { width: min(420px, calc(100vw - 32px)); padding: 20px; }.dirty-dialog h1 { font-size: 16px; margin: 0; }.dirty-dialog p { color: var(--muted); font-size: 12px; }.dlg-foot { display: flex; justify-content: flex-end; gap: 8px; }.dlg-foot .btn { font-size: 11px; }
+.workbench { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr); background: var(--surface); }.doc-list-pane { border-right: 1px solid var(--line); background: var(--paper); display: flex; flex-direction: column; min-height: 0; }.doc-list-head { display: flex; gap: 4px; padding: 12px; border-bottom: 1px solid var(--line-subtle); }.doc-list-head .btn { flex: 1; font-size: 11px; padding: 0 8px; }.doc-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }.doc-row { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 12px; border-radius: 8px; border: 1px solid transparent; }.doc-row:hover { background: var(--soft); }.doc-row.is-selected { background: var(--surface); border-color: var(--accent); }.doc-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 550; }.doc-row-meta { color: var(--muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }.doc-empty { color: var(--muted); padding: 20px; text-align: center; font-size: 12px; }.editor-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }.editor-head { padding: 12px 20px; border-bottom: 1px solid var(--line-subtle); display: flex; align-items: center; justify-content: space-between; gap: 12px; }.editor-head > div:first-child { min-width: 0; }.editor-head h2 { margin: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-wrap: balance; }.editor-head span { display: block; color: var(--muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.editor-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }.editor-actions .btn { font-size: 11px; }.dirty-pill { color: var(--accent); }.readonly-pill { padding: 4px 8px; background: var(--soft); border-radius: 9999px; }.conflict-banner { display: flex; align-items: center; gap: 8px; padding: 8px 20px; background: var(--warn-bg); color: var(--warn); border-bottom: 1px solid var(--warn-border); font-size: 11px; }.conflict-banner > span { flex: 1; min-width: 0; }.conflict-banner .btn { font-size: 10px; }.md-editor { flex: 1; width: 100%; min-height: 0; resize: none; padding: 24px 32px 48px; border: 0; background: var(--surface); color: var(--ink); font-family: ui-monospace, "SF Mono", Menlo, "PingFang SC", monospace; font-size: 13px; line-height: 1.8; outline-offset: -4px; }.md-editor[readonly] { color: var(--ink-secondary); }.view-mode-switch { display: flex; padding: 2px; border: 1px solid var(--line); border-radius: 9999px; background: var(--soft); }.view-mode-switch button { padding: 4px 10px; border-radius: 9999px; font-size: 11px; color: var(--muted); transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out); }.view-mode-switch button.is-active { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); }.editor-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }.editor-split .md-editor { min-width: 0; border-right: 1px solid var(--line-subtle); }.preview-pane { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--surface); }.preview-pane.is-full { flex: 1; }.preview-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 32px 48px; }.preview-stale-bar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line-subtle); background: var(--soft); color: var(--muted); font-size: 10px; flex-shrink: 0; }.preview-stale-bar .btn { font-size: 10px; min-height: 24px; margin-left: auto; }
+:deep(.md-body) { max-width: 760px; margin: 0 auto; font-size: 14px; line-height: 1.8; color: var(--ink); text-wrap: pretty; }
+:deep(.md-body h1), :deep(.md-body h2), :deep(.md-body h3), :deep(.md-body h4), :deep(.md-body h5), :deep(.md-body h6) { margin: 28px 0 12px; line-height: 1.4; text-wrap: balance; }
+:deep(.md-h1) { font-size: 26px; } :deep(.md-h2) { font-size: 21px; } :deep(.md-h3) { font-size: 17px; } :deep(.md-h4) { font-size: 15px; } :deep(.md-h5), :deep(.md-h6) { font-size: 14px; }
+:deep(.md-body p) { margin: 0 0 14px; }
+:deep(.md-body ul), :deep(.md-body ol) { margin: 0 0 14px; padding-left: 24px; }
+:deep(.md-body li) { margin: 4px 0; }
+:deep(.md-task) { margin-right: 8px; vertical-align: -2px; }
+:deep(.md-body blockquote) { margin: 0 0 14px; padding: 4px 16px; border-left: 3px solid var(--line); color: var(--ink-secondary); }
+:deep(.md-alert) { margin: 0 0 14px; padding: 10px 14px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius-md); background: var(--soft); }
+:deep(.md-alert.is-tip) { border-left-color: var(--online); }
+:deep(.md-alert.is-warning) { border-left-color: var(--warn); }
+:deep(.md-alert.is-caution) { border-left-color: var(--danger); }
+:deep(.md-alert-title) { font-size: 12px; font-weight: 650; margin-bottom: 4px; }
+:deep(.md-alert.is-tip .md-alert-title) { color: var(--online); }
+:deep(.md-alert.is-warning .md-alert-title) { color: var(--warn); }
+:deep(.md-alert.is-caution .md-alert-title) { color: var(--danger); }
+:deep(.md-codeblock) { position: relative; margin: 0 0 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--soft); overflow: hidden; }
+:deep(.md-code-lang) { position: absolute; top: 6px; right: 10px; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+:deep(.md-codeblock pre) { margin: 0; padding: 14px 16px; overflow-x: auto; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; line-height: 1.7; }
+:deep(.md-inline-code) { padding: 1px 5px; border-radius: 4px; background: var(--soft); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.92em; }
+:deep(.md-table-wrap) { overflow-x: auto; margin: 0 0 14px; }
+:deep(.md-table) { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+:deep(.md-table th), :deep(.md-table td) { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
+:deep(.md-table th) { background: var(--soft); font-weight: 600; }
+:deep(.md-hr) { border: 0; border-top: 1px solid var(--line); margin: 20px 0; }
+:deep(.md-link) { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+:deep(.md-link:hover) { color: var(--accent-hover); }
+:deep(.md-img) { display: block; max-width: 100%; height: auto; border-radius: var(--radius-lg); margin: 0 0 14px; }
+:deep(.md-img-blocked), :deep(.md-img-unresolved) { margin: 0 0 14px; padding: 16px; border: 1px dashed var(--line); border-radius: var(--radius-md); color: var(--muted); font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
+:deep(.md-state) { color: var(--muted); font-size: 12px; padding: 8px 0; }
+:deep(.md-state.is-error) { color: var(--danger); }
+@media (prefers-reduced-motion: no-preference) { .view-mode-switch button { transition-property: background-color, color; } }.editor-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--muted); }.is-error { color: var(--danger); }.readonly-preview { flex: 1; overflow-y: auto; padding: 24px; }.readonly-preview img { max-width: 100%; border-radius: 12px; }.readonly-preview pre { white-space: pre-wrap; text-wrap: pretty; font-family: inherit; line-height: 1.7; }.dirty-dialog { width: min(420px, calc(100vw - 32px)); padding: 20px; }.dirty-dialog h1 { font-size: 16px; margin: 0; }.dirty-dialog p { color: var(--muted); font-size: 12px; }.dlg-foot { display: flex; justify-content: flex-end; gap: 8px; }.dlg-foot .btn { font-size: 11px; }
 </style>

@@ -138,6 +138,8 @@ fi
 pnpm --dir frontend install --frozen-lockfile
 pnpm --dir frontend typecheck
 pnpm --dir frontend build
+# 前端纯逻辑单测（017 M1-B）：分页去重/刷新窗口规划与瀑布流按列二分查找，零 npm 依赖直跑 node --test
+node --test test/frontend/
 CGO_ENABLED=0 go test -v ./frontend/...
 
 echo "==> [守卫] internal/ui 异步收容守卫（非测试代码禁调同步文件收容接口）"

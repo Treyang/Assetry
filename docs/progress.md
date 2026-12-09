@@ -1,6 +1,6 @@
 # assetry · 进度总览
 
-**更新**：2026-12-08　**整体进度**：v0.1/v0.2 主体代码、006–015 均已落地；**016 v2 百倍性能重塑、单轨 Vue 3 精简架构与 36 项缺陷清零** 已在分支 `feat/v2-perf-slim-overhaul` 完成并通过跨模型复审与实机 GUI 验收，待秋老师确认合入 `main`（本地 MCP 按拍板延后至软件成型后最后阶段）
+**更新**：2026-12-08　**整体进度**：v0.1/v0.2 主体代码、006–015 均已落地；**016 v2 百倍性能重塑、单轨 Vue 3 精简架构与 36 项缺陷清零** 已在分支 `feat/v2-perf-slim-overhaul` 完成并通过跨模型复审与实机 GUI 验收，已合入 `main`（本地 MCP 按拍板延后至软件成型后最后阶段）
 
 ## 一、怎么看（状态约定）
 
@@ -20,7 +20,7 @@
 | 4. Apple Vision OCR 与中文 FTS5 搜索（入库自动识图文字与字符级秒搜） | `[x]` 已完成 | `001-v01-ui-prototype.md` · `002-real-library.md`（S3/S4） | 2026-12-06 已补齐 `NextOCRJob` 异常行有界跳过、历史 failed FTS 打开自洁与 `RebuildFTS` 显式重建 |
 | 5. 真实本地库闭环（多文件夹挂载 + SQLite V4 + OCR/缩略图/AI 队列 + 软删除清理） | `[x]` 已完成 | `002` · `013` · `014-multi-mount-direct-home.md` | 2026-12-06 已升级至 014 Hub 多挂载与 V4 索引，并补齐普通软删除 30 天与废纸篓消失自动清理（保留外部书签墓碑）；带 OCR 的日常真机试玩持续进行 |
 | 6. v0.2 浏览器扩展本地桥接与 X 书签同步 | `[>]` 在开发 | `004-browser-bridge-x-bookmark-sync.md` · `009` · `013` | 2026-12-06 扩展与动态端口本地桥接已合入 `main`（005/013 已根治原 B7/B8 异步取消边界），扩展单测与桌面 GUI 验收通过；待秋老师在真实 Chrome 登录 X 联调被动拦截 |
-| 7. 016 v2 单轨 Vue 3 主窗、SQLite V5 性能重塑与代码减半 | `[x]` 已完成（待合入 `main`） | `016-v2-perf-slim-overhaul.md` | 2026-12-08 完成单轨架构（唯一默认 Vue 3 主窗 + 原生 Metal 刘海，退役原生主/设置窗与插件/生图模块）、SQLite V5 + 无锁媒体快照 + O(1) 缓存、36 项缺陷 + 7 项跨模型复审阻塞清零，生产代码 `66,929 → 33,208` 行（`-50.38%`） |
+| 7. 016 v2 单轨 Vue 3 主窗、SQLite V5 性能重塑与代码减半 | `[x]` 已完成（已合入 `main`） | `016-v2-perf-slim-overhaul.md` | 2026-12-08 完成单轨架构（唯一默认 Vue 3 主窗 + 原生 Metal 刘海，退役原生主/设置窗与插件/生图模块）、SQLite V5 + 无锁媒体快照 + O(1) 缓存、36 项缺陷 + 7 项跨模型复审阻塞清零，生产代码 `66,929 → 33,208` 行（`-50.38%`） |
 
 ## 三、下一步（待办板）
 
@@ -57,4 +57,4 @@
 - [x] 软删除自动清理与外部书签墓碑收口（2026-12-06 已清理）：落地架构 4.3 的普通 `note`/`link` 软删除 30 天物理清除，以及对账收尾检查普通文件废纸篓已空（双检废纸篓目录在线 + 文件 `os.ErrNotExist`，外接盘离线保守跳过）后的物理清除与撤回栈同步剔除；同时对带 `external_source` + `external_id` 的外部书签/剪藏软删除行永久保留作墓碑，零 DDL 改动兼顾架构 7.6 永不重同步契约。
 - [ ] v0.2 真机待验证项（不阻断）：MAIN 与 ISOLATED 世界经 DOM 属性握手的安全性依赖加载时序，需在真实 Chrome 登录 X 时随书签同步联调一并核实。
 - [x] 015 日常体验解锁、014 界面减法、极简能力门面、S2 双窗 Vue 3 与单档轻 Web 插件（`docs/specs/015-tree-plugin-gateway-vue-shell.md`，2026-12-07 完成基础能力并由 016 收口为单轨架构）。
-- [x] 016 v2 百倍性能重塑、单轨 Vue 3 精简架构与 36 项缺陷清零（`docs/specs/016-v2-perf-slim-overhaul.md`，2026-12-08 在 `feat/v2-perf-slim-overhaul` 完成，待秋老师确认合入 `main`）：① **百倍提速**：SQLite V5（`pixel_w`/`pixel_h` + `idx_items_active_created` + 独立 `pre-v5` 备份）、`LibraryStore` O(1) ID/UID 索引与无锁 `atomic.Pointer[MediaSnapshot]`、FTS 内存直取与 `facade` revision 缓存，Apple M4 `N=3,000` 实测 `GetBootstrap` `1.42 ms → 794 ns`（`1,788×`）、`SearchBrowse` `2.75 ms → 1.14 µs`（`2,404×`）、`SearchKeyword` `1.74 ms → 1.15 µs`（`1,514×`）、`ItemByUID×100` `0.90 ms → 6.23 µs`（0 allocs，`144×`）、`MediaConcurrent50` `1.69 ms → 591 µs`（主线程阻塞 `50 → 0`）；② **单轨精简**：Vue 3 主窗升格唯一默认主窗（虚拟瀑布流/帖子流、四分区设置抽屉、文档工作台、交互树概念页），保留原生 Metal 刘海，彻底退役原生主/设置窗、`internal/plugin/`、生图 Prompt 与旧单库代码，全仓生产代码由 `66,929` 行压至 `33,208` 行（净减 `33,721` 行 / **`-50.38%`**）；③ **质量闭环**：修复全部 36 项边界缺陷（3 P0 + 17 P1 + 16 P2）及 Kimi K3.1 Pro 跨模型只读复审 7 项阻塞，补齐 V4→V5 迁移与连续保存/只读文本/收藏删除/日记透错回归测试，`./scripts/verify.sh` 11 步 + `-race` 与隔离 `HOME` 实机截图验收全绿。
+- [x] 016 v2 百倍性能重塑、单轨 Vue 3 精简架构与 36 项缺陷清零（`docs/specs/016-v2-perf-slim-overhaul.md`，2026-12-08 在 `feat/v2-perf-slim-overhaul` 完成，已合入 `main`）：① **百倍提速**：SQLite V5（`pixel_w`/`pixel_h` + `idx_items_active_created` + 独立 `pre-v5` 备份）、`LibraryStore` O(1) ID/UID 索引与无锁 `atomic.Pointer[MediaSnapshot]`、FTS 内存直取与 `facade` revision 缓存，Apple M4 `N=3,000` 实测 `GetBootstrap` `1.42 ms → 794 ns`（`1,788×`）、`SearchBrowse` `2.75 ms → 1.14 µs`（`2,404×`）、`SearchKeyword` `1.74 ms → 1.15 µs`（`1,514×`）、`ItemByUID×100` `0.90 ms → 6.23 µs`（0 allocs，`144×`）、`MediaConcurrent50` `1.69 ms → 591 µs`（主线程阻塞 `50 → 0`）；② **单轨精简**：Vue 3 主窗升格唯一默认主窗（虚拟瀑布流/帖子流、四分区设置抽屉、文档工作台、交互树概念页），保留原生 Metal 刘海，彻底退役原生主/设置窗、`internal/plugin/`、生图 Prompt 与旧单库代码，全仓生产代码由 `66,929` 行压至 `33,208` 行（净减 `33,721` 行 / **`-50.38%`**）；③ **质量闭环**：修复全部 36 项边界缺陷（3 P0 + 17 P1 + 16 P2）及 Kimi K3.1 Pro 跨模型只读复审 7 项阻塞，补齐 V4→V5 迁移与连续保存/只读文本/收藏删除/日记透错回归测试，`./scripts/verify.sh` 11 步 + `-race` 与隔离 `HOME` 实机截图验收全绿。

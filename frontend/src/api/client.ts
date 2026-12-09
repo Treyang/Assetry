@@ -2,10 +2,10 @@ import type {
   AddMountReq, AddTagReq, AIFeatureRule, AIProvider, AISettings, AISettingsResp,
   AIRuleTrialResult, BatchMutationResp, BootstrapDTO, BridgeStatusDTO, CopyRefReq,
   CopyRefResp, CorruptStateDTO, CreateNoteReq, CreateWorkspaceMountReq, DeleteItemsReq,
-  DeleteItemsResp, ExportResultDTO, FileDropPayload, IngestDroppedFilesReq, ItemDetailDTO,
-  MountCapability, MountDTO, MoveToMountReq, OpenItemReq, PreferencesDTO, RelocateMountReq,
-  RemoveTagReq, RenameItemReq, SaveCollectionReq, SaveTextFileReq, SearchReq, SearchResp,
-  SetTierReq, TextFileDTO, TreeNodeDTO, UndoDeleteResp, UpdateItemMetaReq,
+  DeleteItemsResp, ExportResultDTO, FileChangedEvent, FileDropPayload, IngestDroppedFilesReq, ItemDetailDTO,
+  MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, OpenItemReq, PreferencesDTO, RelocateMountReq,
+  RemoveTagReq, RenameItemReq, RenderMarkdownReq, SaveCollectionReq, SaveTextFileReq, SearchReq, SearchResp,
+  SetTierReq, SmartViewPreset, TextFileDTO, TreeNodeDTO, UndoDeleteResp, UpdateItemMetaReq,
 } from '../types/ipc'
 
 export class DesktopDisconnectedError extends Error {
@@ -30,7 +30,15 @@ export const EMPTY_PREFERENCES: PreferencesDTO = {
   themePreset: 'warm_paper', primaryHex: '', surfaceHex: '', fontFamily: '', fontSizePx: 13,
   notchEnabled: true, notchHoverExpand: true, notchHoverDelayMs: 200,
   notchShowRecent: true, notchShowQuickText: true, notchShowOrganize: true,
-  defaultDropMountUid: '', lastWorkspaceDir: '', appVersion: '',
+  defaultDropMountUid: '', lastWorkspaceDir: '', appVersion: '', smartViews: [],
+}
+
+/** 后端 Go 切片为 nil 时 JSON 为 null，智能视图的数组字段统一归一为空数组。 */
+export function normalizeSmartViews(views: readonly SmartViewPreset[] | null | undefined): SmartViewPreset[] {
+  if (!Array.isArray(views)) return []
+  return views.map((view) => ({
+    ...view, exts: view.exts ?? [], tags: view.tags ?? [],
+  }))
 }
 
 function onEvent(event: string, handler: (raw: unknown) => void): () => void {
@@ -47,13 +55,32 @@ export const assetryClient = {
     return { ...EMPTY_BOOTSTRAP, ...raw, mounts: raw.mounts ?? [], tags: raw.tags ?? [] }
   },
   async search(req: SearchReq): Promise<SearchResp> {
-    if (!isDesktopConnected()) return { groups: [], total: 0, availableExts: [], topTags: [] }
-    const raw = await callDesktop<SearchResp>('Search', '检索条目', { limit: 2000, ...req })
-    return { ...raw, groups: raw.groups ?? [], availableExts: raw.availableExts ?? [], topTags: raw.topTags ?? [] }
+    if (!isDesktopConnected()) return { groups: [], total: 0, availableExts: [], topTags: [], revision: '', nextOffset: -1 }
+    const raw = await callDesktop<SearchResp>('Search', '检索条目', req)
+    return {
+      ...raw, groups: raw.groups ?? [], availableExts: raw.availableExts ?? [], topTags: raw.topTags ?? [],
+      revision: typeof raw.revision === 'string' ? raw.revision : '', nextOffset: typeof raw.nextOffset === 'number' ? raw.nextOffset : -1,
+    }
   },
   async getItem(idOrUid: string): Promise<ItemDetailDTO> {
     const raw = await callDesktop<ItemDetailDTO>('GetItem', '读取条目详情', idOrUid)
-    return { ...raw, tags: raw.tags ?? [], sourceLinks: raw.sourceLinks ?? [], members: raw.members ?? [] }
+    return { ...raw, tags: raw.tags ?? [], sourceLinks: raw.sourceLinks ?? [], derivedLinks: raw.derivedLinks ?? [], members: raw.members ?? [] }
+  },
+  /** Markdown 白名单 AST 渲染（017 M1-B2）；离线时返回空根节点安全降级，正文区不渲染残缺结构。 */
+  async renderMarkdown(req: RenderMarkdownReq): Promise<MarkdownASTDTO> {
+    if (!isDesktopConnected()) return { itemId: req.itemId, root: { type: 'root', children: [] } }
+    const raw = await callDesktop<MarkdownASTDTO>('RenderMarkdown', '渲染 Markdown 预览', req)
+    return { itemId: raw.itemId ?? req.itemId, root: raw.root ?? { type: 'root', children: [] } }
+  },
+  /** 文档单文件监听启停（017 M1-B1）：空串停止；非空且文件不存在后端会抛错，调用方需安静捕获。 */
+  async watchDocument(itemId: string): Promise<void> {
+    if (!isDesktopConnected()) return
+    await callDesktop<unknown>('WatchDocument', '监听文档变化', itemId)
+  },
+  /** 智能视图全量落盘 preferences.json（017 M1-B3），返回后端规范化后的列表。 */
+  async saveSmartViews(views: SmartViewPreset[]): Promise<SmartViewPreset[]> {
+    const raw = await callDesktop<SmartViewPreset[]>('SaveSmartViews', '保存智能视图', normalizeSmartViews(views))
+    return normalizeSmartViews(raw)
   },
   readTextFile: (itemId: string) => callDesktop<TextFileDTO>('ReadTextFile', '读取文档正文', itemId),
   saveTextFile: (req: SaveTextFileReq) => callDesktop<TextFileDTO>('SaveTextFile', '保存文档正文', req),
@@ -94,7 +121,10 @@ export const assetryClient = {
   getBridgeStatus: () => callDesktop<BridgeStatusDTO>('GetBridgeStatus', '读取扩展桥接状态'),
   resolvePairing: async (approve: boolean) => { await callDesktop<unknown>('ResolvePairing', '处理扩展配对', { approve }) },
   revokeAllPairings: async () => { await callDesktop<unknown>('RevokeAllPairings', '撤销全部配对') },
-  getPreferences: () => callDesktop<PreferencesDTO>('GetPreferences', '读取界面偏好'),
+  async getPreferences(): Promise<PreferencesDTO> {
+    const raw = await callDesktop<PreferencesDTO>('GetPreferences', '读取界面偏好')
+    return { ...EMPTY_PREFERENCES, ...raw, smartViews: normalizeSmartViews(raw.smartViews) }
+  },
   savePreferences: (req: PreferencesDTO) => callDesktop<PreferencesDTO>('SavePreferences', '保存界面偏好', req),
   getAISettings: () => callDesktop<AISettingsResp>('GetAISettings', '读取模型与规则'),
   saveAISettings: async (req: AISettings) => { await callDesktop<unknown>('SaveAISettings', '保存模型与规则', req) },
@@ -128,6 +158,13 @@ export const assetryClient = {
     return onEvent('assetry:select-item', (raw) => {
       const id = typeof raw === 'string' ? raw : String((raw as { itemId?: unknown } | null)?.itemId ?? '')
       if (id.trim()) handler(id.trim())
+    })
+  },
+  onFileChanged(handler: (event: FileChangedEvent) => void) {
+    return onEvent('assetry:file-changed', (raw) => {
+      const value = raw as Partial<FileChangedEvent> | null
+      const itemId = typeof value?.itemId === 'string' ? value.itemId : ''
+      if (itemId.trim()) handler({ itemId: itemId.trim(), mtimeNs: typeof value?.mtimeNs === 'string' ? value.mtimeNs : '' })
     })
   },
   onNotice(handler: (message: string) => void) {

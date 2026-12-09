@@ -22,7 +22,7 @@ export interface BootstrapDTO {
 export interface SearchReq {
   query: string; scope: ScopeType; mountUid?: string; relPath?: string
   platform?: string; kindGroup?: KindGroup; exts?: string[]; tags?: string[]
-  scopePinned?: boolean; assetsOnly?: boolean; limit?: number
+  scopePinned?: boolean; assetsOnly?: boolean; limit?: number; offset?: number
 }
 export interface ItemSummaryDTO {
   id: string; uid: string; title: string; kind: string; ext: string
@@ -38,14 +38,34 @@ export interface ItemGroupDTO {
 export interface SearchResp {
   groups: ItemGroupDTO[]; total: number
   availableExts: ExtCountDTO[]; topTags: TagCountDTO[]
+  /** 数据版本指纹（字符串防精度截断）；后台变更时变化，前端据此判断是否需要保位刷新。 */
+  revision: string
+  /** 下一页 offset；-1 表示无下一页。 */
+  nextOffset: number
 }
-export interface RelationLinkDTO { uid: string; title: string; kind: string }
+/** kind 为血缘关系类型（derived_from / saved_from / promoted_from）；missing 时标题为固定提示且不可点。 */
+export interface RelationLinkDTO { uid: string; title: string; kind: string; missing?: boolean }
 export interface ItemDetailDTO extends ItemSummaryDTO {
   tags: string[]; note: string; localFilePath: string; relativePath: string
   mountName: string; ocrText: string; aiSummary: string; postText: string
-  postAuthor: string; sourceLinks: RelationLinkDTO[]; members: ItemSummaryDTO[]
+  postAuthor: string; sourceLinks: RelationLinkDTO[]; derivedLinks: RelationLinkDTO[]; members: ItemSummaryDTO[]
   canEditText: boolean
 }
+export interface RenderMarkdownReq { itemId: string; content?: string }
+export type MarkdownAlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
+export type MarkdownTaskState = 'checked' | 'unchecked'
+export type MarkdownAlign = 'left' | 'center' | 'right' | 'none'
+/** 后端白名单 AST 节点：块级 root/heading/paragraph/list/list_item/blockquote/alert/code_block/table/table_row/table_cell/thematic_break；
+ *  行内 text/code/em/strong/del/link/image/soft_break/hard_break。未用字段省略，前端以 Vue h() 逐节点渲染（零 HTML 直插）。 */
+export interface MarkdownNodeDTO {
+  type: string; children?: MarkdownNodeDTO[]; text?: string; level?: number
+  language?: string; ordered?: boolean; start?: number; task?: MarkdownTaskState
+  header?: boolean; alert?: MarkdownAlertKind; align?: MarkdownAlign[]
+  label?: string; dest?: string; title?: string
+  blockedExternal?: boolean; unresolved?: boolean; targetItemId?: string
+}
+export interface MarkdownASTDTO { itemId: string; root: MarkdownNodeDTO }
+export interface FileChangedEvent { itemId: string; mtimeNs: string }
 export interface TextFileDTO { itemId: string; content: string; size: number; mtimeNs: string; sha256: string }
 export interface TextBaselineDTO { size: number; mtimeNs: string; sha256: string }
 export interface SaveTextFileReq { itemId: string; content: string; expected: TextBaselineDTO }
@@ -104,6 +124,7 @@ export interface PreferencesDTO {
   notchEnabled: boolean; notchHoverExpand: boolean; notchHoverDelayMs: number
   notchShowRecent: boolean; notchShowQuickText: boolean; notchShowOrganize: boolean
   defaultDropMountUid: string; lastWorkspaceDir: string; appVersion: string; fontScale?: number
+  smartViews: SmartViewPreset[]
 }
 export interface AIEnabledModel {
   id: string; alias?: string; context_window?: number; max_output_tokens?: number
@@ -139,5 +160,5 @@ export interface AIRuleTrialResult {
 export interface SmartViewPreset {
   id: string; name: string; query: string; scope: ScopeType; mountUid?: string
   platform?: string; kindGroup: KindGroup; exts: string[]; tags: string[]
-  scopePinned: boolean; assetsOnly?: boolean; createdAt: string
+  scopePinned: boolean; assetsOnly?: boolean; relPath?: string; createdAt: string
 }

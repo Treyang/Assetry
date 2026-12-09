@@ -3,18 +3,19 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ItemGroupDTO } from '../types/ipc'
 import { extractDomain, formatTimeShort, PLATFORM_OPTIONS, previewImageUrl } from '../utils/format'
 import { findNextInLayout, type SpatialDirection } from '../utils/spatialNav'
+import { anchorScrollTop, computeMaxNodes, findTopAnchor, visibleRangeInColumn, VIRTUAL_BUFFER_PX, type ScrollAnchor } from '../utils/virtualLayout'
 import IconSvg from './IconSvg.vue'
 const props = defineProps<{
   groups: ItemGroupDTO[]; selectedIds: Set<string>; primarySelectedId: string | null
   activePlatform: string; loading: boolean; mounts: import('../types/ipc').MountDTO[]
-  libraryReadOnly: boolean
+  libraryReadOnly: boolean; loadingMore?: boolean
 }>()
 const emit = defineEmits<{
   'update:platform': [value: string]; 'select-item': [itemId: string, event: MouseEvent | KeyboardEvent]
   'open-item': [itemId: string]; 'context-menu': [payload: { itemId: string; x: number; y: number }]
   'create-note': []; 'export-markdown': []
   'save-to-asset': [payload: { itemId: string; targetMountUid: string }]
-  'navigate-item': [itemId: string]
+  'navigate-item': [itemId: string]; 'near-bottom': []
 }>()
 const scroller = ref<HTMLElement | null>(null)
 const saveTargetId = ref('')
@@ -31,15 +32,42 @@ const layouts = computed(() => {
   const x = Math.max(20, (width.value - rowWidth) / 2)
   return props.groups.map((group, index) => ({ group, id: group.cover.id, x, y: index * (rowHeight + 12), width: rowWidth, height: rowHeight }))
 })
-const visible = computed(() => layouts.value.filter((row) => row.y + row.height >= scrollTop.value - 600 && row.y <= scrollTop.value + height.value + 600).slice(0, 40))
+const visible = computed(() => {
+  // 单列二分查找 + 自适应上限，替代旧 filter + .slice(0, 40) 硬顶。
+  const maxNodes = computeMaxNodes({ viewportH: height.value, minCardH: 180, columns: 1, buffer: VIRTUAL_BUFFER_PX })
+  const { start, end } = visibleRangeInColumn(layouts.value, scrollTop.value - VIRTUAL_BUFFER_PX, scrollTop.value + height.value + VIRTUAL_BUFFER_PX)
+  return layouts.value.slice(start, Math.min(end, start + maxNodes))
+})
+function emitNearBottomIfNeeded() {
+  const el = scroller.value
+  if (!el) return
+  const viewportH = el.clientHeight || height.value
+  if (viewportH <= 0) return
+  if (Math.max(0, el.scrollHeight - el.scrollTop - viewportH) <= 2 * viewportH) emit('near-bottom')
+}
 function onScroll() {
   if (frame) return
-  frame = requestAnimationFrame(() => { frame = 0; scrollTop.value = scroller.value?.scrollTop ?? 0 })
+  frame = requestAnimationFrame(() => { frame = 0; scrollTop.value = scroller.value?.scrollTop ?? 0; emitNearBottomIfNeeded() })
 }
-watch(() => props.groups, () => { scroller.value?.scrollTo({ top: 0 }); scrollTop.value = 0 }, { flush: 'sync' })
+// 滚动重置只由父组件在「切筛选/切空间」时显式调用；翻页与保位刷新绝不回顶。
+function resetScroll() {
+  if (scroller.value) scroller.value.scrollTop = 0
+  scrollTop.value = 0
+}
+function getTopAnchor(): ScrollAnchor | null {
+  return findTopAnchor(layouts.value, scrollTop.value)
+}
+function restoreAnchor(anchor: ScrollAnchor): boolean {
+  const top = anchorScrollTop(layouts.value, anchor)
+  if (top === null || !scroller.value) return false
+  scroller.value.scrollTop = top
+  scrollTop.value = scroller.value.scrollTop
+  return true
+}
 onMounted(() => {
   observer = new ResizeObserver(([entry]) => { height.value = entry.contentRect.height; width.value = entry.contentRect.width; onScroll() })
   if (scroller.value) observer.observe(scroller.value)
+  void nextTick(() => emitNearBottomIfNeeded())
 })
 onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame) })
 async function focusItem(id: string) {
@@ -66,7 +94,7 @@ function save(group: ItemGroupDTO) {
   emit('save-to-asset', { itemId: group.cover.id, targetMountUid: saveTargetId.value })
 }
 watch(() => props.groups, () => { savingId.value = '' })
-defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount: () => visible.value.length })
+defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount: () => visible.value.length, getTopAnchor, restoreAnchor, resetScroll })
 </script>
 
 <template>
@@ -81,11 +109,12 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
           <div v-if="previewImageUrl(row.group.cover)" class="post-thumb"><img :src="previewImageUrl(row.group.cover)" :alt="row.group.displayTitle || row.group.cover.title" :width="row.group.cover.pixelWidth || undefined" :height="row.group.cover.pixelHeight || undefined" loading="lazy" decoding="async" /></div><div v-else class="post-thumb is-file"><IconSvg :name="row.group.hasVideo ? 'video' : 'bookmark'" :size="24" /></div>
         </article>
       </div>
+      <div v-if="loadingMore && groups.length" class="load-more-hint" role="status">正在加载更多…</div>
     </div>
   </section>
 </template>
 
 <style scoped>
-.feed-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }.feed-tools { display: flex; align-items: center; gap: 12px; justify-content: space-between; padding: 12px 20px; border-bottom: 1px solid var(--line-subtle); flex-wrap: wrap; }.platform-bar, .feed-actions { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }.platform-pill { min-height: 28px; padding: 4px 10px; border-radius: 9999px; color: var(--muted); font-size: 11px; }.platform-pill.is-active { background: var(--active-row); color: var(--ink); }.feed-scroller { flex: 1; min-height: 0; overflow-y: auto; position: relative; }.feed-canvas { position: relative; }.post-card { position: absolute; inset: 0 auto auto 0; display: flex; gap: 20px; padding: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; cursor: default; outline-offset: 4px; transition: border-color 120ms var(--ease-out), box-shadow 160ms var(--ease-out); }.post-card.is-selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }.post-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }.post-meta { display: flex; gap: 10px; color: var(--light-muted); font-size: 11px; }.post-domain { display: flex; gap: 4px; align-items: center; min-width: 0; }.post-title { margin: 0; font-size: 14px; line-height: 1.6; text-wrap: pretty; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }.post-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }.post-tags { display: flex; gap: 4px; min-width: 0; overflow: hidden; font-size: 10px; color: var(--muted); }.save-target { display: flex; align-items: center; gap: 4px; min-width: 0; }.save-target select { max-width: 104px; height: 28px; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; font-size: 10px; color: var(--muted); }.save-target .btn { height: 28px; font-size: 10px; padding: 0 8px; }.post-thumb { flex: 0 0 132px; width: 132px; height: 100%; border-radius: 8px; overflow: hidden; background: var(--soft); border: 1px solid var(--line-subtle); }.post-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }.post-thumb.is-file { display: grid; place-items: center; color: var(--accent); }.feed-empty { min-height: 320px; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; color: var(--muted); }.feed-empty h2, .feed-empty p { margin: 0; text-wrap: balance; }.feed-empty h2 { color: var(--ink); font-size: 16px; }.feed-empty p { font-size: 12px; }
+.feed-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }.feed-tools { display: flex; align-items: center; gap: 12px; justify-content: space-between; padding: 12px 20px; border-bottom: 1px solid var(--line-subtle); flex-wrap: wrap; }.platform-bar, .feed-actions { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }.platform-pill { min-height: 28px; padding: 4px 10px; border-radius: 9999px; color: var(--muted); font-size: 11px; }.platform-pill.is-active { background: var(--active-row); color: var(--ink); }.feed-scroller { flex: 1; min-height: 0; overflow-y: auto; position: relative; }.feed-canvas { position: relative; }.post-card { position: absolute; inset: 0 auto auto 0; display: flex; gap: 20px; padding: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; cursor: default; outline-offset: 4px; transition: border-color 120ms var(--ease-out), box-shadow 160ms var(--ease-out); }.post-card.is-selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }.post-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }.post-meta { display: flex; gap: 10px; color: var(--light-muted); font-size: 11px; }.post-domain { display: flex; gap: 4px; align-items: center; min-width: 0; }.post-title { margin: 0; font-size: 14px; line-height: 1.6; text-wrap: pretty; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }.post-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }.post-tags { display: flex; gap: 4px; min-width: 0; overflow: hidden; font-size: 10px; color: var(--muted); }.save-target { display: flex; align-items: center; gap: 4px; min-width: 0; }.save-target select { max-width: 104px; height: 28px; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; font-size: 10px; color: var(--muted); }.save-target .btn { height: 28px; font-size: 10px; padding: 0 8px; }.post-thumb { flex: 0 0 132px; width: 132px; height: 100%; border-radius: 8px; overflow: hidden; background: var(--soft); border: 1px solid var(--line-subtle); }.post-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }.post-thumb.is-file { display: grid; place-items: center; color: var(--accent); }.feed-empty { min-height: 320px; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; color: var(--muted); }.feed-empty h2, .feed-empty p { margin: 0; text-wrap: balance; }.feed-empty h2 { color: var(--ink); font-size: 16px; }.feed-empty p { font-size: 12px; }.load-more-hint { padding: 12px; text-align: center; color: var(--muted); font-size: 11px; }
 @media (max-width: 980px) { .save-target select { display: none; }.post-card { gap: 12px; }.post-thumb { flex-basis: 96px; width: 96px; } }
 </style>

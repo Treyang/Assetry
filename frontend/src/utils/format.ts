@@ -182,3 +182,31 @@ export function saveSmartViews(presets: SmartViewPreset[]): void {
     // 忽略隐私模式下的 localStorage 配额异常
   }
 }
+
+const SMART_VIEWS_MIGRATED_KEY = `${SMART_VIEWS_STORAGE_KEY}.migrated-v2`
+
+/** 智能视图迁移完成标记（017 M1-B3）：后端落盘成功后才写入，避免重复合并。 */
+export function smartViewsMigrationDone(): boolean {
+  try {
+    return window.localStorage.getItem(SMART_VIEWS_MIGRATED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function markSmartViewsMigrated(): void {
+  try {
+    window.localStorage.setItem(SMART_VIEWS_MIGRATED_KEY, '1')
+  } catch {
+    // 忽略隐私模式下的 localStorage 配额异常
+  }
+}
+
+/** 后端确认保存成功后才清理旧本地智能视图键。 */
+export function clearStoredSmartViews(): void {
+  try {
+    window.localStorage.removeItem(SMART_VIEWS_STORAGE_KEY)
+  } catch {
+    // 忽略隐私模式下的 localStorage 配额异常
+  }
+}
