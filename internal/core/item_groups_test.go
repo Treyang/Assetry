@@ -1,13 +1,21 @@
 package core
 
 import (
-	"assetry/internal/core/model"
-	"fmt"
-	"os"
-	"path/filepath"
+	"context"
+	"math/rand"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"assetry/internal/core/identity"
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 // syncXTweetImages 用真实 X 书签同步链路把一条推文的 count 张图落到测试库，
@@ -568,4 +576,239 @@ func TestDeleteItemGroupPartialFailureKeepsBatchUndoable(t *testing.T) {
 	if store.HasUndoableDelete() {
 		t.Fatal("撤回后不应再有可撤回批次")
 	}
+}
+
+// --- 017 M1-A2：200 步随机操作属性测试（组索引缓存与暴力 GroupItems 逐帧对拍） ---
+
+func assertGroupIndexMatchesBruteForce(t *testing.T, store *LibraryStore, step int, probeIDs []string) {
+	t.Helper()
+	wantGroups := model.GroupItems(store.Items())
+	gotGroups := store.ReadGroupsView()
+	if len(gotGroups) != len(wantGroups) {
+		t.Fatalf("步骤 %d：组数不一致 got=%d want=%d", step, len(gotGroups), len(wantGroups))
+	}
+	for gi := range wantGroups {
+		got, want := gotGroups[gi], wantGroups[gi]
+		if got.Key != want.Key || got.Cover.ID != want.Cover.ID || got.HasVideo != want.HasVideo || got.HasOCR != want.HasOCR {
+			t.Fatalf("步骤 %d 第 %d 组元数据不一致 got=%+v want key=%s cover=%s", step, gi, got, want.Key, want.Cover.ID)
+		}
+		if !reflect.DeepEqual(got.Members, want.Members) {
+			t.Fatalf("步骤 %d 第 %d 组（key=%s）成员不一致：\ngot=%+v\nwant=%+v", step, gi, want.Key, got.Members, want.Members)
+		}
+	}
+	// 每个现存条目 + 探针 ID：GroupForItem / GroupMemberIDs 与暴力结果严格一致。
+	bruteByID := map[string]model.ItemGroup{}
+	for _, g := range wantGroups {
+		for _, m := range g.Members {
+			bruteByID[m.ID] = g
+		}
+	}
+	probe := append([]string{}, probeIDs...)
+	for _, item := range store.Items() {
+		probe = append(probe, item.ID)
+	}
+	for _, id := range probe {
+		want, wantOK := bruteByID[id]
+		got, gotOK := store.GroupForItem(id)
+		if gotOK != wantOK {
+			t.Fatalf("步骤 %d：GroupForItem(%q) 存在性 got=%v want=%v", step, id, gotOK, wantOK)
+		}
+		gotIDs := store.GroupMemberIDs(id)
+		if !wantOK {
+			if len(gotIDs) != 0 {
+				t.Fatalf("步骤 %d：不存在条目 %q 的 GroupMemberIDs 应为空，实际 %v", step, id, gotIDs)
+			}
+			continue
+		}
+		if got.Key != want.Key {
+			t.Fatalf("步骤 %d：条目 %q 组键 got=%q want=%q", step, id, got.Key, want.Key)
+		}
+		wantIDs := make([]string, 0, len(want.Members))
+		for _, m := range want.Members {
+			wantIDs = append(wantIDs, m.ID)
+		}
+		if !reflect.DeepEqual(gotIDs, wantIDs) {
+			t.Fatalf("步骤 %d：条目 %q 成员 got=%v want=%v", step, id, gotIDs, wantIDs)
+		}
+	}
+}
+
+func TestGroupIndexRandomOpsProperty200Steps(t *testing.T) {
+	store := newTestLibraryStore(t)
+	syncXTweetImages(t, store, "5001", 3)
+	syncXTweetImages(t, store, "5002", 2)
+	if link := store.IngestTextOrURL("https://example.com/articles/1", false); link == nil {
+		t.Fatal("种子链接入库失败")
+	}
+	if note := store.IngestTextOrURL("种子笔记正文", false); note == nil {
+		t.Fatal("种子笔记入库失败")
+	}
+
+	rng := rand.New(rand.NewSource(42))
+	urls := []string{"", "https://x.com/demo/status/5001", "https://x.com/demo/status/5002/photo/1", "https://example.com/x", "https://twitter.com/a/status/5003"}
+	tags := []string{"甲", "乙", "丙", "标签-x"}
+	var retiredIDs []string
+
+	assertGroupIndexMatchesBruteForce(t, store, -1, retiredIDs)
+	for step := 0; step < 200; step++ {
+		items := store.Items()
+		if len(items) == 0 {
+			store.IngestTextOrURL("https://example.com/refill", false)
+			assertGroupIndexMatchesBruteForce(t, store, step, retiredIDs)
+			continue
+		}
+		target := items[rng.Intn(len(items))]
+		switch rng.Intn(12) {
+		case 0:
+			store.UpdateTitle(target.ID, fmt.Sprintf("随机标题-%d", step))
+		case 1:
+			store.UpdateNote(target.ID, fmt.Sprintf("随机备注-%d", step))
+		case 2:
+			store.UpdateSourceURL(target.ID, urls[rng.Intn(len(urls))])
+		case 3:
+			store.AddTag(target.ID, tags[rng.Intn(len(tags))])
+		case 4:
+			store.RemoveTag(target.ID, tags[rng.Intn(len(tags))])
+		case 5:
+			store.AddTagToGroup(target.ID, tags[rng.Intn(len(tags))])
+		case 6:
+			store.RemoveTagFromGroup(target.ID, tags[rng.Intn(len(tags))])
+		case 7:
+			store.UpdateGroupNote(target.ID, fmt.Sprintf("整组备注-%d", step))
+		case 8:
+			if err := store.SetItemOCR(target.ID, model.OCRStatus{Kind: model.OCRStatusReady, Text: fmt.Sprintf("随机OCR-%d", step)}); err != nil {
+				t.Fatalf("步骤 %d 写 OCR 失败: %v", step, err)
+			}
+		case 9:
+			// 删除/整组删除；命中库内原文件需二次确认则顺势确认。
+			if rng.Intn(2) == 0 {
+				outcome := store.DeleteItem(target.ID)
+				if outcome == DeleteNeedsInPlaceConfirm {
+					outcome = store.ConfirmPendingInPlaceDelete()
+				}
+				if outcome == DeletePerformed {
+					retiredIDs = append(retiredIDs, target.ID)
+				}
+			} else {
+				members := store.GroupMemberIDs(target.ID)
+				outcome := store.DeleteItemGroup(target.ID)
+				if outcome == DeleteNeedsInPlaceConfirm {
+					outcome = store.ConfirmPendingInPlaceDelete()
+				}
+				if outcome == DeletePerformed {
+					retiredIDs = append(retiredIDs, members...)
+				}
+			}
+		case 10:
+			if store.HasUndoableDelete() {
+				store.UndoLastDelete()
+			}
+		default:
+			// 新增条目：普通链接 / 并入 X 组的新链接 / 纯文本。
+			switch rng.Intn(3) {
+			case 0:
+				store.IngestTextOrURL(fmt.Sprintf("https://example.com/rand-%d", step), false)
+			case 1:
+				store.IngestTextOrURL("https://x.com/demo/status/5001/photo/2", false)
+			default:
+				store.IngestTextOrURL(fmt.Sprintf("随机文本-%d", step), false)
+			}
+		}
+		assertGroupIndexMatchesBruteForce(t, store, step, retiredIDs)
+	}
+}
+
+// BenchmarkGroupMemberIDs 测 O(1) 组查询：N=3,000 / 10,000 规模下按成员查组耗时。
+func BenchmarkGroupMemberIDs(b *testing.B) {
+	for _, n := range []int{3000, 10000} {
+		store := NewLibraryStore()
+		items := make([]model.AssetItem, n)
+		now := time.Unix(1700000000, 0)
+		for i := 0; i < n; i++ {
+			items[i] = model.AssetItem{
+				ID:         fmt.Sprintf("bench-%06d", i),
+				Kind:       model.AssetKindImage,
+				MediaIndex: i % 4,
+				SourceURL:  fmt.Sprintf("https://x.com/demo/status/%d", 900000+i/4),
+				CreatedAt:  now.Add(time.Duration(i) * time.Second),
+				UpdatedAt:  now,
+			}
+		}
+		store.baseItems = items
+		target := items[5].ID // 位于 4 成员 X 组中
+		_ = store.GroupMemberIDs(target)
+		b.Run(fmt.Sprintf("N%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				ids := store.GroupMemberIDs(target)
+				if len(ids) != 4 {
+					b.Fatalf("成员数异常: %v", ids)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkAddTagToItems_100 测万级库上批量打标 100 项的组展开+索引查找开销。
+// 预置目标标签使每次迭代只走展开/查找/已存在跳过（落库单测另行覆盖），避免 DB 写延迟掩盖组查询收益。
+func BenchmarkAddTagToItems_100(b *testing.B) {
+	const total = 10000
+	const batch = 100
+	hubDir := filepath.Join(b.TempDir(), "hub-bench-addtag")
+	store := NewLibraryStore()
+	defer store.Close()
+	if err := store.OpenHub(hubDir); err != nil {
+		b.Fatalf("OpenHub: %v", err)
+	}
+	inbox, ok := store.InboxMount()
+	if !ok {
+		b.Fatal("缺少内置收件箱挂载")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	nowMs := time.Now().UnixMilli()
+	for start := 0; start < total; start += 500 {
+		end := min(start+500, total)
+		stmts := make([]sqlite.Statement, 0, (end-start)*2)
+		for i := start; i < end; i++ {
+			uid := identity.NewULID(time.UnixMilli(nowMs + int64(i)))
+			rel := fmt.Sprintf("bench_%05d.txt", i)
+			title := fmt.Sprintf("基准条目_%05d", i)
+			stmts = append(stmts,
+				sqlite.Statement{
+					SQL: `INSERT INTO items (kind, storage, rel_path, name, ext, size, created_at, updated_at, missing, ocr_status, thumb_status, uid, mount_id, space, asset_tier, tier_locked)
+VALUES (?, 'in_place', ?, ?, ?, 1024, ?, ?, 0, 'not_applicable', 'not_applicable', ?, ?, 'mount', 'asset', 0)`,
+					Args: []any{string(model.AssetKindText), rel, title, ".txt", nowMs + int64(i), nowMs + int64(i), uid, inbox.ID},
+				},
+				sqlite.Statement{
+					SQL:  `INSERT INTO items_fts(rowid, body) VALUES ((SELECT MAX(id) FROM items), ?)`,
+					Args: []any{schema.BuildItemFTSBody(model.AssetItem{Title: title}, "")},
+				},
+			)
+		}
+		if _, err := store.db.Transaction(ctx, stmts); err != nil {
+			b.Fatalf("灌入 %d..%d 失败: %v", start, end, err)
+		}
+	}
+	if err := store.reloadItemsFromDB(); err != nil {
+		b.Fatalf("重载条目失败: %v", err)
+	}
+	store.RefreshMountOnlineStates()
+	ids := make([]string, 0, batch)
+	for i := 0; i < batch; i++ {
+		store.baseItems[i].Tags = []string{"基准标签"}
+		ids = append(ids, store.baseItems[i].ID)
+	}
+	if _, err := store.AddTagToItems(ids, "基准标签"); err != nil {
+		b.Fatalf("基准预热打标失败: %v", err)
+	}
+	b.Run("N10000_Batch100", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			if _, err := store.AddTagToItems(ids, "基准标签"); err != nil {
+				b.Fatalf("批量打标失败: %v", err)
+			}
+		}
+	})
 }

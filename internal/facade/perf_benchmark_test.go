@@ -156,3 +156,38 @@ func BenchmarkPerfBaseline(b *testing.B) {
 		close(runner.jobs)
 	}
 }
+
+// BenchmarkSearchPage 测万级库真分页：首页（建完整缓存）与缓存命中翻页的耗时（017 M1-A3）。
+func BenchmarkSearchPage(b *testing.B) {
+	_, st, svc, runner, _ := setupSyntheticHub(b, 10000)
+	defer func() {
+		st.Close()
+		close(runner.jobs)
+	}()
+	ctx := context.Background()
+
+	// 先建好完整结果缓存，翻页基准测的才是缓存命中后的切片 DTO 构建。
+	if _, err := svc.Search(ctx, SearchRequest{Scope: "assets", Limit: 300, Offset: 0}); err != nil {
+		b.Fatalf("预热首页失败: %v", err)
+	}
+	b.Run("FirstPage_N10000_CachedEntry", func(b *testing.B) {
+		b.ReportAllocs()
+		req := SearchRequest{Scope: "assets", Limit: 300, Offset: 0}
+		for i := 0; i < b.N; i++ {
+			resp, err := svc.Search(ctx, req)
+			if err != nil || len(resp.Groups) != 300 {
+				b.Fatalf("首页失败: resp=%+v err=%v", resp, err)
+			}
+		}
+	})
+	b.Run("CachedNextPage_N10000", func(b *testing.B) {
+		b.ReportAllocs()
+		req := SearchRequest{Scope: "assets", Limit: 300, Offset: 300}
+		for i := 0; i < b.N; i++ {
+			resp, err := svc.Search(ctx, req)
+			if err != nil || len(resp.Groups) == 0 || resp.NextOffset != 600 {
+				b.Fatalf("缓存翻页失败: groups=%d next=%d err=%v", len(resp.Groups), resp.NextOffset, err)
+			}
+		}
+	})
+}

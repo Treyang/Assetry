@@ -95,6 +95,8 @@ type AppController struct {
 	organizeNoteDraft string
 
 	ocrRunning          int
+	ocrPool             *ocrhelper.Pool
+	ocrPoolMu           sync.Mutex
 	ocrDispatch         func(func())
 	ocrQueueOverride    ocrQueueBackend
 	thumbRunning        int
@@ -106,6 +108,21 @@ type AppController struct {
 	lastFocusScanAt     time.Time
 	mountScanMu         sync.Mutex
 	mountScanInProgress map[string]bool
+
+	// 实时文件监听（017 M1-B1）：小型文本挂载递归监听 + 文档单文件监听，退出时全部释放。
+	mountWatchMu        sync.Mutex
+	mountWatchers       map[string]*mountWatcherEntry
+	docWatchMu          sync.Mutex
+	docWatcher          *mygo.FileWatcher
+	docWatchCancel      context.CancelFunc
+	docWatchItemID      string
+	docWatchPath        string
+	lastSelfSavePath    string
+	lastSelfSaveMtimeNs int64
+	lastSelfSaveAt      time.Time
+	watchFilesFn        func(ctx context.Context, path string, opts mygo.FileWatchOptions) (*mygo.FileWatcher, error)
+	watchDispatch       func(func())
+	docFileChangedFn    func(itemID string, mtimeNs int64)
 
 	bridge bridgeState
 
@@ -154,6 +171,8 @@ func Run(opts LaunchOptions) error {
 		prefsInitialized: true, mountScanInProgress: make(map[string]bool),
 	}
 	ctrl.store.SetNotifier(ctrl)
+	// OCR 与缩略图共用同一常驻进程池（懒启动，首次请求时拉起）。
+	ctrl.ensureOCRPool()
 	if prefsPath, err := DefaultPreferencesPath(); err == nil {
 		ctrl.setPreferencesPath(prefsPath)
 		if loadErr := ctrl.loadPreferencesFromPath(); loadErr != nil {
@@ -271,6 +290,9 @@ func (a *AppController) openPrimarySurface() { a.showVueMainWindow() }
 
 func (a *AppController) onLibraryBound() {
 	a.bitmaps.clear()
+	// 切库后旧文档监听失效，挂载监听按新库挂载重新对齐（幂等差分同步）。
+	a.stopDocumentWatch()
+	a.syncMountWatchers()
 	a.showVueMainWindow()
 	a.syncNotchWindowBounds()
 	a.invalidateAll()
@@ -338,11 +360,53 @@ func (a *AppController) ocrQueue() ocrQueueBackend {
 	return a.store
 }
 
-func (a *AppController) resolveOCRClient() ocrhelper.OCRClient {
-	if p, ok := a.ocrQueue().(ocrClientProvider); ok {
-		if c := p.OCRClient(); c != nil {
-			return c
+// ensureOCRPool 懒创建并持有共享常驻进程池，同时注入 core 的 OCR 与缩略图客户端，
+// 让识别与缩略图两条队列共用同一长连接池；退出后返回 nil 不再重建。
+func (a *AppController) ensureOCRPool() *ocrhelper.Pool {
+	a.ocrPoolMu.Lock()
+	defer a.ocrPoolMu.Unlock()
+	if a.ocrPool != nil {
+		return a.ocrPool
+	}
+	if a.quittingAtomic.Load() {
+		return nil
+	}
+	pool := ocrhelper.NewPool(ocrhelper.PoolOptions{
+		OnFallback: func(reason string) {
+			log.Printf("assetry/ocr: 常驻 Helper 已降级为单次调用：%s", reason)
+		},
+	})
+	a.ocrPool = pool
+	if a.store != nil {
+		a.store.SetOCRClient(pool)
+		a.store.SetThumbClient(pool)
+	}
+	return pool
+}
+
+// closeOCRPool 关闭共享进程池（幂等），在退出收尾路径调用，绝不留孤儿 Helper 进程。
+func (a *AppController) closeOCRPool() {
+	a.ocrPoolMu.Lock()
+	pool := a.ocrPool
+	a.ocrPool = nil
+	a.ocrPoolMu.Unlock()
+	if pool != nil {
+		if err := pool.Close(); err != nil {
+			log.Printf("assetry/ocr: 关闭常驻进程池失败: %v", err)
 		}
+	}
+}
+
+func (a *AppController) resolveOCRClient() ocrhelper.OCRClient {
+	if a.ocrQueue() != nil {
+		if p, ok := a.ocrQueue().(ocrClientProvider); ok {
+			if c := p.OCRClient(); c != nil {
+				return c
+			}
+		}
+	}
+	if pool := a.ensureOCRPool(); pool != nil {
+		return pool
 	}
 	return defaultOCRClient{}
 }
@@ -394,6 +458,8 @@ func (a *AppController) pumpThumb() {
 	if !a.canPumpQueue(a.thumbDispatch) || q == nil {
 		return
 	}
+	// 与 OCR 共用常驻进程池：thumbClient 已在 ensureOCRPool 注入，RunThumbJob 零改动受益。
+	a.ensureOCRPool()
 	for a.thumbRunning < workerMaxConcurrency {
 		job, ok, err := q.NextThumbJob()
 		if err != nil || !ok {
@@ -527,6 +593,7 @@ func (a *AppController) scanSingleMountAsync(mountUID string) {
 				a.pumpOCR()
 				a.pumpThumb()
 			}
+			a.syncMountWatchers()
 		})
 	}(m)
 }
@@ -540,6 +607,7 @@ func (a *AppController) onVueWindowFocus() {
 		return
 	}
 	a.lastFocusScanAt = now
+	a.syncMountWatchers()
 	a.scanAllMountsAsync()
 }
 

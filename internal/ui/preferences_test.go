@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"assetry/internal/facade"
 )
 
 // TestPreferencesReadWritePermissionsAndDefaults 验证：
@@ -260,4 +262,65 @@ func TestPreferencesDebounceDoesNotOverwriteLiveInputAndIsRaceFree(t *testing.T)
 		t.Fatalf("最终磁盘偏好应保存最新输入: got=%q", disk2.Account.DisplayName)
 	}
 	ctrl.flushPreferences()
+}
+
+// TestSmartViewsLegacyJSONCompatAndAtomicSave 验证旧版 preferences.json 无损读取、
+// 新字段往返与 saveSmartViewsNow 原子落盘重载一致（017 M1-B3）。
+func TestSmartViewsLegacyJSONCompatAndAtomicSave(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "assetry")
+	path := filepath.Join(dir, "preferences.json")
+	oldJSON := `{"version":1,"smart_views":[{"id":"sv-old","name":"旧视图","query":"设计","kind_group":"image","exts":["png"],"tags":["甲"],"assets_only":true,"mount_uid":"MNT1"}]}`
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(oldJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadPreferences(path)
+	if err != nil {
+		t.Fatalf("旧版偏好加载失败: %v", err)
+	}
+	if len(loaded.SmartViews) != 1 {
+		t.Fatalf("旧视图应无损保留 1 条: %+v", loaded.SmartViews)
+	}
+	legacy := loaded.SmartViews[0]
+	if legacy.ID != "sv-old" || legacy.Name != "旧视图" || legacy.Query != "设计" || string(legacy.KindGroup) != "image" || !legacy.AssetsOnly || legacy.MountUID != "MNT1" {
+		t.Fatalf("旧字段被破坏：%+v", legacy)
+	}
+	if legacy.Scope != "" || legacy.Platform != "" || legacy.ScopePinned || legacy.RelPath != "" || legacy.CreatedAt != "" {
+		t.Fatalf("新字段缺省应为空零值：%+v", legacy)
+	}
+
+	ctrl := &AppController{prefs: loaded, prefsInitialized: true}
+	ctrl.setPreferencesPath(path)
+	views, err := ctrl.saveSmartViewsNow([]facade.SmartViewPresetDTO{
+		{
+			ID: "sv-1", Name: "设计参考", Query: "海报", Scope: "mount", MountUID: "MNT1",
+			Platform: "x", KindGroup: "image", Exts: []string{"png"}, Tags: []string{"甲"},
+			ScopePinned: true, RelPath: "2026/01", CreatedAt: "2026-12-10T00:00:00Z",
+		},
+		{
+			ID: "sv-2", Name: "空扩展视图", Scope: "all", KindGroup: "", CreatedAt: "2026-12-10T01:00:00Z",
+		},
+	})
+	if err != nil {
+		t.Fatalf("智能视图落盘失败: %v", err)
+	}
+	if len(views) != 2 || views[0].RelPath != "2026/01" || !views[0].ScopePinned || views[0].Platform != "x" {
+		t.Fatalf("落盘返回不符：%+v", views)
+	}
+	if views[1].Exts == nil || views[1].Tags == nil {
+		t.Fatalf("空 exts/tags 应归一为非 nil 数组：%+v", views[1])
+	}
+	reloaded, err := LoadPreferences(path)
+	if err != nil {
+		t.Fatalf("重载失败: %v", err)
+	}
+	if len(reloaded.SmartViews) != 2 || reloaded.SmartViews[0].Name != "设计参考" || reloaded.SmartViews[0].RelPath != "2026/01" || reloaded.SmartViews[0].CreatedAt != "2026-12-10T00:00:00Z" {
+		t.Fatalf("重载不一致：%+v", reloaded.SmartViews)
+	}
+	dto := (&AppController{prefs: reloaded, prefsInitialized: true}).preferencesToFacadeDTO()
+	if len(dto.SmartViews) != 2 || dto.SmartViews[0].MountUID != "MNT1" {
+		t.Fatalf("PreferencesDTO 透出智能视图不符：%+v", dto.SmartViews)
+	}
 }

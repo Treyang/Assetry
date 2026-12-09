@@ -89,6 +89,7 @@ type SearchRequest struct {
 	ScopePinned bool     `json:"scopePinned"`
 	AssetsOnly  bool     `json:"assetsOnly,omitempty"`
 	Limit       int      `json:"limit"`
+	Offset      int      `json:"offset,omitempty"`
 }
 
 type SearchResponse struct {
@@ -96,12 +97,15 @@ type SearchResponse struct {
 	Total         int            `json:"total"`
 	AvailableExts []ExtCountDTO  `json:"availableExts"`
 	TopTags       []TagCountDTO  `json:"topTags"`
+	Revision      string         `json:"revision"`
+	NextOffset    int            `json:"nextOffset"`
 }
 
 type RelationLinkDTO struct {
-	UID   string `json:"uid"`
-	Title string `json:"title"`
-	Kind  string `json:"kind"`
+	UID     string `json:"uid"`
+	Title   string `json:"title"`
+	Kind    string `json:"kind"`
+	Missing bool   `json:"missing,omitempty"`
 }
 
 type ItemDetailDTO struct {
@@ -116,6 +120,7 @@ type ItemDetailDTO struct {
 	PostText      string            `json:"postText"`
 	PostAuthor    string            `json:"postAuthor"`
 	SourceLinks   []RelationLinkDTO `json:"sourceLinks"`
+	DerivedLinks  []RelationLinkDTO `json:"derivedLinks"`
 	Members       []ItemSummaryDTO  `json:"members"`
 	CanEditText   bool              `json:"canEditText"`
 }
@@ -304,27 +309,45 @@ type ResolvePairingRequest struct {
 }
 
 type PreferencesDTO struct {
-	DisplayName         string  `json:"displayName"`
-	Initials            string  `json:"initials"`
-	AvatarTone          string  `json:"avatarTone"`
-	Email               string  `json:"email"`
-	Role                string  `json:"role"`
-	Bio                 string  `json:"bio"`
-	ThemePreset         string  `json:"themePreset"`
-	PrimaryHex          string  `json:"primaryHex"`
-	SurfaceHex          string  `json:"surfaceHex"`
-	FontFamily          string  `json:"fontFamily"`
-	FontSizePx          int     `json:"fontSizePx"`
-	NotchEnabled        bool    `json:"notchEnabled"`
-	NotchHoverExpand    bool    `json:"notchHoverExpand"`
-	NotchHoverDelayMs   int     `json:"notchHoverDelayMs"`
-	NotchShowRecent     bool    `json:"notchShowRecent"`
-	NotchShowQuickText  bool    `json:"notchShowQuickText"`
-	NotchShowOrganize   bool    `json:"notchShowOrganize"`
-	DefaultDropMountUID string  `json:"defaultDropMountUid"`
-	LastWorkspaceDir    string  `json:"lastWorkspaceDir"`
-	AppVersion          string  `json:"appVersion"`
-	FontScale           float32 `json:"fontScale,omitempty"`
+	DisplayName         string               `json:"displayName"`
+	Initials            string               `json:"initials"`
+	AvatarTone          string               `json:"avatarTone"`
+	Email               string               `json:"email"`
+	Role                string               `json:"role"`
+	Bio                 string               `json:"bio"`
+	ThemePreset         string               `json:"themePreset"`
+	PrimaryHex          string               `json:"primaryHex"`
+	SurfaceHex          string               `json:"surfaceHex"`
+	FontFamily          string               `json:"fontFamily"`
+	FontSizePx          int                  `json:"fontSizePx"`
+	NotchEnabled        bool                 `json:"notchEnabled"`
+	NotchHoverExpand    bool                 `json:"notchHoverExpand"`
+	NotchHoverDelayMs   int                  `json:"notchHoverDelayMs"`
+	NotchShowRecent     bool                 `json:"notchShowRecent"`
+	NotchShowQuickText  bool                 `json:"notchShowQuickText"`
+	NotchShowOrganize   bool                 `json:"notchShowOrganize"`
+	DefaultDropMountUID string               `json:"defaultDropMountUid"`
+	LastWorkspaceDir    string               `json:"lastWorkspaceDir"`
+	AppVersion          string               `json:"appVersion"`
+	FontScale           float32              `json:"fontScale,omitempty"`
+	SmartViews          []SmartViewPresetDTO `json:"smartViews"`
+}
+
+// SmartViewPresetDTO 与前端 SmartViewPreset 一一对应（另含 relPath 子路径范围）。
+type SmartViewPresetDTO struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Query       string   `json:"query"`
+	Scope       string   `json:"scope"`
+	MountUID    string   `json:"mountUid,omitempty"`
+	Platform    string   `json:"platform,omitempty"`
+	KindGroup   string   `json:"kindGroup"`
+	Exts        []string `json:"exts"`
+	Tags        []string `json:"tags"`
+	ScopePinned bool     `json:"scopePinned"`
+	AssetsOnly  bool     `json:"assetsOnly,omitempty"`
+	RelPath     string   `json:"relPath,omitempty"`
+	CreatedAt   string   `json:"createdAt"`
 }
 
 type AISettingsResponse struct {

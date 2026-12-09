@@ -17,6 +17,9 @@ type OCRHelperResult struct {
 	Text   string `json:"text,omitempty"`
 	Error  string `json:"error,omitempty"`
 	Code   string `json:"code,omitempty"`
+	ID     uint64 `json:"id,omitempty"`    // 常驻模式回带请求关联 ID；单次模式缺省
+	Proto  int    `json:"proto,omitempty"` // 仅握手行携带，常驻协议版本（2）
+	PID    int    `json:"pid,omitempty"`   // 仅握手行携带，Helper 进程号
 }
 
 const (

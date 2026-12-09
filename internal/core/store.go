@@ -112,7 +112,15 @@ type LibraryStore struct {
 	itemIndexByUID map[string]int
 	indexBuiltRev  int64
 	indexBuiltLen  int
-	mediaSnapshot  atomic.Pointer[MediaSnapshot]
+
+	// 组卡增量索引（按 searchRevision 惰性重建，见 ensureGroupIndex）。
+	groupIndexRev   int64
+	groupKeyByID    map[string]string
+	groupMembersIdx map[string][]int
+	groupIndexByKey map[string]int
+	groupedCache    []model.ItemGroup
+
+	mediaSnapshot atomic.Pointer[MediaSnapshot]
 
 	ocrClient         ocrhelper.OCRClient
 	ocrTimeout        time.Duration
@@ -145,6 +153,7 @@ func NewLibraryStore() *LibraryStore {
 		trash: libfs.SystemTrashService{}, ocrTimeout: 30 * time.Second,
 		itemRevisions: make(map[string]int64), thumbInflight: make(map[string]int64),
 		ingestGen: 1, ingestRuntime: ingest.NewIngestRuntime(), aiGeneration: 1,
+		groupIndexRev: -1,
 	}
 }
 
@@ -165,6 +174,7 @@ func (s *LibraryStore) invalidateSearchCache() {
 	s.searchRevision++
 	s.searchCache = nil
 	s.indexBuiltRev = -1
+	s.groupIndexRev = -1 // 组卡索引随库修订惰性失效，下次组查询时按当前修订重建一次。
 	s.publishMediaSnapshot()
 }
 

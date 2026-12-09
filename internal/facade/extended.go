@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"assetry/internal/core"
 	"assetry/internal/core/ai"
@@ -243,6 +244,77 @@ func (s *Service) SavePreferences(ctx context.Context, req PreferencesDTO) (Pref
 	})
 }
 
+const (
+	maxSmartViews         = 100
+	maxSmartViewNameRunes = 40
+)
+
+// SaveSmartViews 全量替换智能视图并即时原子落盘 preferences.json（017 M1-B3）。
+// 校验：名称非空且 ≤40 码点、总数 ≤100、id 非空且不重复；任一不合规整批拒绝不落盘。
+func (s *Service) SaveSmartViews(ctx context.Context, views []SmartViewPresetDTO) ([]SmartViewPresetDTO, error) {
+	return callMain(s, ctx, func() ([]SmartViewPresetDTO, error) {
+		if err := validateSmartViews(views); err != nil {
+			return nil, err
+		}
+		if s.saveSmartViews == nil {
+			return nil, errors.New("智能视图保存尚未接线")
+		}
+		saved, err := s.saveSmartViews(views)
+		if err != nil {
+			return nil, err
+		}
+		s.notifyChanged("smartviews:save")
+		return normalizeSmartViewDTOs(saved), nil
+	})
+}
+
+func validateSmartViews(views []SmartViewPresetDTO) error {
+	if len(views) > maxSmartViews {
+		return fmt.Errorf("智能视图最多保存 %d 条，当前 %d 条，请先删除部分视图再保存", maxSmartViews, len(views))
+	}
+	seen := make(map[string]bool, len(views))
+	for i, view := range views {
+		id := strings.TrimSpace(view.ID)
+		if id == "" {
+			return fmt.Errorf("第 %d 个智能视图缺少 id，无法保存", i+1)
+		}
+		if seen[id] {
+			return fmt.Errorf("智能视图 id 重复：%q，请去重后再保存", id)
+		}
+		seen[id] = true
+		name := strings.TrimSpace(view.Name)
+		if name == "" {
+			return fmt.Errorf("第 %d 个智能视图名称不能为空", i+1)
+		}
+		if utf8.RuneCountInString(name) > maxSmartViewNameRunes {
+			return fmt.Errorf("智能视图名称「%s」超过 %d 字，请缩短后再保存", name, maxSmartViewNameRunes)
+		}
+	}
+	return nil
+}
+
+func normalizeSmartViewDTOs(views []SmartViewPresetDTO) []SmartViewPresetDTO {
+	out := make([]SmartViewPresetDTO, 0, len(views))
+	for _, view := range views {
+		view.ID = strings.TrimSpace(view.ID)
+		view.Name = strings.TrimSpace(view.Name)
+		view.Query = strings.TrimSpace(view.Query)
+		view.Scope = strings.TrimSpace(view.Scope)
+		view.MountUID = strings.TrimSpace(view.MountUID)
+		view.Platform = strings.TrimSpace(view.Platform)
+		view.RelPath = strings.Trim(strings.TrimSpace(view.RelPath), "/")
+		view.CreatedAt = strings.TrimSpace(view.CreatedAt)
+		if view.Exts == nil {
+			view.Exts = []string{}
+		}
+		if view.Tags == nil {
+			view.Tags = []string{}
+		}
+		out = append(out, view)
+	}
+	return out
+}
+
 func (s *Service) GetAISettings(ctx context.Context) (AISettingsResponse, error) {
 	return callMain(s, ctx, func() (AISettingsResponse, error) {
 		if s.store == nil {
@@ -326,5 +398,34 @@ func (s *Service) StartAISummaryBackfill(ctx context.Context) (BatchResultDTO, e
 			Affected: prog.Total, Updated: prog.Total,
 			Message: fmt.Sprintf("已排队 %d 组收藏等待生成 AI 标题与概要", prog.Total),
 		}, nil
+	})
+}
+
+// WatchDocument 为文档工作台当前编辑的单文件启停监听（itemID 为空表示停止监听）。
+// 实际 mygo.WatchFiles 与 500ms 自写回声抑制在 AppController 经 WatchDocument 回调实现。
+func (s *Service) WatchDocument(ctx context.Context, itemID string) error {
+	id := strings.TrimSpace(itemID)
+	if id == "" {
+		return s.dispatchMain(ctx, func() error {
+			if s.watchDocument != nil {
+				s.watchDocument("", "")
+			}
+			return nil
+		})
+	}
+	return s.withStore(ctx, func(st *core.LibraryStore) error {
+		item, ok := findItem(st, id)
+		if !ok {
+			return fmt.Errorf("找不到条目: %s", itemID)
+		}
+		absPath := itemAbsPath(st, item)
+		if absPath == "" {
+			return errors.New("该条目没有本地文件，无法监听文档变化")
+		}
+		if s.watchDocument == nil {
+			return errors.New("文档监听尚未接线")
+		}
+		s.watchDocument(item.ID, absPath)
+		return nil
 	})
 }

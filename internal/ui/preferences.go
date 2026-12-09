@@ -48,14 +48,19 @@ var (
 )
 
 type SmartViewPreset struct {
-	ID         string          `json:"id"`
-	Name       string          `json:"name"`
-	Query      string          `json:"query,omitempty"`
-	KindGroup  model.KindGroup `json:"kind_group,omitempty"`
-	Exts       []string        `json:"exts,omitempty"`
-	Tags       []string        `json:"tags,omitempty"`
-	AssetsOnly bool            `json:"assets_only,omitempty"`
-	MountUID   string          `json:"mount_uid,omitempty"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Query       string          `json:"query,omitempty"`
+	Scope       string          `json:"scope,omitempty"`
+	KindGroup   model.KindGroup `json:"kind_group,omitempty"`
+	Exts        []string        `json:"exts,omitempty"`
+	Tags        []string        `json:"tags,omitempty"`
+	AssetsOnly  bool            `json:"assets_only,omitempty"`
+	MountUID    string          `json:"mount_uid,omitempty"`
+	Platform    string          `json:"platform,omitempty"`
+	ScopePinned bool            `json:"scope_pinned,omitempty"`
+	RelPath     string          `json:"rel_path,omitempty"`
+	CreatedAt   string          `json:"created_at,omitempty"`
 }
 
 type UIPreferences struct {
@@ -194,12 +199,23 @@ func normalizeSmartViews(in []SmartViewPreset) []SmartViewPreset {
 		seen[id] = true
 		out = append(out, SmartViewPreset{
 			ID: id, Name: truncateRunes(name, 48), Query: strings.TrimSpace(sv.Query),
+			Scope: strings.TrimSpace(sv.Scope), Platform: strings.TrimSpace(sv.Platform),
+			ScopePinned: sv.ScopePinned, RelPath: strings.Trim(strings.TrimSpace(sv.RelPath), "/"),
+			CreatedAt: strings.TrimSpace(sv.CreatedAt),
 			KindGroup: sv.KindGroup, AssetsOnly: sv.AssetsOnly, MountUID: strings.TrimSpace(sv.MountUID),
 			Exts: dedupeStrings(sv.Exts, model.NormalizeExt), Tags: dedupeStrings(sv.Tags, strings.TrimSpace),
 		})
+		if len(out) >= maxSmartViews {
+			break
+		}
 	}
 	return out
 }
+
+const (
+	maxSmartViews         = 100
+	maxSmartViewNameRunes = 40
+)
 
 func dedupeStrings(in []string, norm func(string) string) []string {
 	var out []string
@@ -292,6 +308,7 @@ func (a *AppController) preferencesToFacadeDTO() facade.PreferencesDTO {
 		NotchEnabled: p.Notch.Enabled, NotchHoverExpand: p.Notch.HoverExpand, NotchHoverDelayMs: p.Notch.HoverDelayMs,
 		NotchShowRecent: p.Notch.ShowRecentShelf, NotchShowQuickText: p.Notch.ShowQuickText, NotchShowOrganize: p.Notch.ShowOrganizeHint,
 		DefaultDropMountUID: p.Notch.DefaultDropMountUID, LastWorkspaceDir: p.LastWorkspaceParentDir, AppVersion: core.AppVersion,
+		SmartViews: smartViewsToDTO(p.SmartViews),
 	}
 }
 
@@ -319,11 +336,53 @@ func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) fac
 	if strings.TrimSpace(dto.LastWorkspaceDir) != "" {
 		p.LastWorkspaceParentDir = dto.LastWorkspaceDir
 	}
+	if dto.SmartViews != nil {
+		p.SmartViews = smartViewsFromDTO(dto.SmartViews)
+	}
 	a.prefs = normalizePreferences(p)
 	a.schedulePreferencesSave()
 	a.syncNotchVisibilityFromPrefs()
 	a.invalidateNotch()
 	return a.preferencesToFacadeDTO()
+}
+
+// smartViewsToDTO 把持久化结构转为前端 DTO（exts/tags 恒为非空数组，无视图时返回空切片）。
+func smartViewsToDTO(views []SmartViewPreset) []facade.SmartViewPresetDTO {
+	out := make([]facade.SmartViewPresetDTO, 0, len(views))
+	for _, sv := range views {
+		exts := append([]string{}, sv.Exts...)
+		tags := append([]string{}, sv.Tags...)
+		out = append(out, facade.SmartViewPresetDTO{
+			ID: sv.ID, Name: sv.Name, Query: sv.Query, Scope: sv.Scope,
+			MountUID: sv.MountUID, Platform: sv.Platform, KindGroup: string(sv.KindGroup),
+			Exts: exts, Tags: tags, ScopePinned: sv.ScopePinned, AssetsOnly: sv.AssetsOnly,
+			RelPath: sv.RelPath, CreatedAt: sv.CreatedAt,
+		})
+	}
+	return out
+}
+
+func smartViewsFromDTO(views []facade.SmartViewPresetDTO) []SmartViewPreset {
+	out := make([]SmartViewPreset, 0, len(views))
+	for _, sv := range views {
+		out = append(out, SmartViewPreset{
+			ID: sv.ID, Name: sv.Name, Query: sv.Query, Scope: sv.Scope,
+			MountUID: sv.MountUID, Platform: sv.Platform, KindGroup: model.KindGroup(sv.KindGroup),
+			Exts: sv.Exts, Tags: sv.Tags, ScopePinned: sv.ScopePinned, AssetsOnly: sv.AssetsOnly,
+			RelPath: sv.RelPath, CreatedAt: sv.CreatedAt,
+		})
+	}
+	return out
+}
+
+// saveSmartViewsNow 经统一偏好通道即时原子落盘智能视图并返回规范化后的 DTO 列表。
+func (a *AppController) saveSmartViewsNow(views []facade.SmartViewPresetDTO) ([]facade.SmartViewPresetDTO, error) {
+	a.ensurePrefs()
+	a.prefs.SmartViews = smartViewsFromDTO(views)
+	if err := a.savePreferencesNow(); err != nil {
+		return nil, fmt.Errorf("保存智能视图失败：%w", err)
+	}
+	return a.preferencesToFacadeDTO().SmartViews, nil
 }
 
 func (a *AppController) schedulePreferencesSave() {

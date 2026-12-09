@@ -1549,3 +1549,161 @@ func TestReviewFixes_ConsecutiveSaveReadOnlyJournalCollectionAndBanner(t *testin
 		t.Fatalf("缓存命中时 GetBootstrap 应返回最新 BannerToast: got=%q err=%v", b2.BannerToast, err)
 	}
 }
+
+// TestSearchPaginationPagesAndRevisionInvalidation 验证真分页：首页/翻页/尾页/越界 offset、
+// 默认每页 300 与 revision 变化失效（017 M1-A3）。
+func TestSearchPaginationPagesAndRevisionInvalidation(t *testing.T) {
+	ctx := context.Background()
+
+	// 小夹具：页间不重叠、尾页 NextOffset=-1、越界返回空切片、负 offset 归零。
+	f := newFixture(t)
+	page1, err := f.svc.Search(ctx, SearchRequest{Scope: "all", Limit: 2, Offset: 0})
+	if err != nil {
+		t.Fatalf("首页搜索失败: %v", err)
+	}
+	if len(page1.Groups) != 2 || page1.Total < 4 || page1.NextOffset != 2 {
+		t.Fatalf("首页分页不符: groups=%d total=%d next=%d", len(page1.Groups), page1.Total, page1.NextOffset)
+	}
+	rev1, err := strconv.ParseInt(page1.Revision, 10, 64)
+	if err != nil || rev1 != f.store.ReadRevision() {
+		t.Fatalf("Revision 应为库修订的十进制字符串：%q err=%v storeRev=%d", page1.Revision, err, f.store.ReadRevision())
+	}
+	page2, err := f.svc.Search(ctx, SearchRequest{Scope: "all", Limit: 2, Offset: page1.NextOffset})
+	if err != nil || len(page2.Groups) == 0 || page2.Revision != page1.Revision {
+		t.Fatalf("翻页失败或修订漂移: %+v err=%v", page2, err)
+	}
+	for _, g1 := range page1.Groups {
+		for _, g2 := range page2.Groups {
+			if g1.Key == g2.Key {
+				t.Fatalf("相邻页面出现重复组键：%q", g1.Key)
+			}
+		}
+	}
+	tail, err := f.svc.Search(ctx, SearchRequest{Scope: "all", Limit: 2, Offset: page1.Total - 1})
+	if err != nil || len(tail.Groups) != 1 || tail.NextOffset != -1 || tail.Total != page1.Total {
+		t.Fatalf("尾页不符: %+v err=%v", tail, err)
+	}
+	beyond, err := f.svc.Search(ctx, SearchRequest{Scope: "all", Limit: 2, Offset: page1.Total + 100})
+	if err != nil || beyond.Groups == nil || len(beyond.Groups) != 0 || beyond.NextOffset != -1 || beyond.Total != page1.Total {
+		t.Fatalf("越界 offset 应返回空非 nil 切片且 NextOffset=-1：%+v err=%v", beyond, err)
+	}
+	neg, err := f.svc.Search(ctx, SearchRequest{Scope: "all", Limit: 2, Offset: -5})
+	if err != nil || len(neg.Groups) != 2 || neg.Groups[0].Key != page1.Groups[0].Key {
+		t.Fatalf("负 offset 应归零同首页：%+v err=%v", neg, err)
+	}
+
+	// 默认每页 300：合成 350 条时首页回 300 组且 NextOffset=300。
+	_, st, svc, runner, _ := setupSyntheticHub(t, 350)
+	defer func() {
+		st.Close()
+		close(runner.jobs)
+	}()
+	first, err := svc.Search(ctx, SearchRequest{Scope: "all"})
+	if err != nil {
+		t.Fatalf("合成库首页失败: %v", err)
+	}
+	if len(first.Groups) != defaultSearchLimit || first.Total < 350 || first.NextOffset != defaultSearchLimit {
+		t.Fatalf("默认分页应为 %d 组：groups=%d total=%d next=%d", defaultSearchLimit, len(first.Groups), first.Total, first.NextOffset)
+	}
+
+	// 修订失效：写入后同键查询 revision 推进且翻页缓存不返回旧修订结果。
+	beforeRev := first.Revision
+	someItem := st.Items()[0]
+	st.UpdateTitle(someItem.ID, "修订失效探针标题")
+	after, err := svc.Search(ctx, SearchRequest{Scope: "all", Limit: 5, Offset: 0})
+	if err != nil || after.Revision == beforeRev {
+		t.Fatalf("写入后 Revision 应变化：before=%q after=%q err=%v", beforeRev, after.Revision, err)
+	}
+	revAfter, _ := strconv.ParseInt(after.Revision, 10, 64)
+	if revAfter <= rev1 && beforeRev == page1.Revision {
+		t.Fatalf("修订应单调推进：%q", after.Revision)
+	}
+	// 单页上限钳制：Limit 超上限按 1000 截断（合成库不足千条时以 total 为准且不报错）。
+	capped, err := svc.Search(ctx, SearchRequest{Scope: "all", Limit: 99999})
+	if err != nil || capped.NextOffset != -1 || len(capped.Groups) != capped.Total {
+		t.Fatalf("超限 Limit 应钳制到上限并返回全量尾页：groups=%d total=%d next=%d err=%v", len(capped.Groups), capped.Total, capped.NextOffset, err)
+	}
+}
+
+// TestSaveSmartViewsValidation 验证智能视图限额/去重校验与回调落盘（017 M1-B3）。
+func TestSaveSmartViewsValidation(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	var received []SmartViewPresetDTO
+	svc := NewService(Options{
+		Store:     f.store,
+		RunOnMain: f.runner.runOnMain,
+		SaveSmartViews: func(views []SmartViewPresetDTO) ([]SmartViewPresetDTO, error) {
+			received = views
+			return views, nil
+		},
+	})
+	valid := []SmartViewPresetDTO{{ID: "sv-1", Name: "视图一", Scope: "all"}}
+	saved, err := svc.SaveSmartViews(ctx, valid)
+	if err != nil || len(saved) != 1 || len(received) != 1 {
+		t.Fatalf("合法保存应成功并回调: saved=%+v received=%+v err=%v", saved, received, err)
+	}
+	if saved[0].Exts == nil || saved[0].Tags == nil {
+		t.Fatalf("返回 DTO 的 exts/tags 应非 nil: %+v", saved[0])
+	}
+
+	cases := []struct {
+		name  string
+		views []SmartViewPresetDTO
+	}{
+		{"名称为空", []SmartViewPresetDTO{{ID: "a", Name: "  "}}},
+		{"名称超 40 码点", []SmartViewPresetDTO{{ID: "a", Name: strings.Repeat("字", 41)}}},
+		{"缺少 id", []SmartViewPresetDTO{{ID: "", Name: "无名"}}},
+		{"id 重复", []SmartViewPresetDTO{{ID: "dup", Name: "甲"}, {ID: "dup", Name: "乙"}}},
+	}
+	for _, tc := range cases {
+		if _, err := svc.SaveSmartViews(ctx, tc.views); err == nil {
+			t.Fatalf("%s 应被拒绝", tc.name)
+		}
+	}
+	tooMany := make([]SmartViewPresetDTO, 101)
+	for i := range tooMany {
+		tooMany[i] = SmartViewPresetDTO{ID: fmt.Sprintf("sv-%d", i), Name: fmt.Sprintf("视图%d", i)}
+	}
+	if _, err := svc.SaveSmartViews(ctx, tooMany); err == nil {
+		t.Fatal("超过 100 条应被拒绝")
+	}
+	received = nil
+	edge := []SmartViewPresetDTO{{ID: "edge", Name: strings.Repeat("字", 40)}}
+	if _, err := svc.SaveSmartViews(ctx, edge); err != nil || len(received) != 1 {
+		t.Fatalf("恰好 40 字应允许保存: err=%v received=%v", err, received)
+	}
+}
+
+// TestWatchDocumentFacadeWiring 验证 WatchDocument 把条目解析为绝对路径后回调、空串停止（017 M1-B1）。
+func TestWatchDocumentFacadeWiring(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	type watchCall struct{ itemID, absPath string }
+	var calls []watchCall
+	svc := NewService(Options{
+		Store:     f.store,
+		RunOnMain: f.runner.runOnMain,
+		WatchDocument: func(itemID, absPath string) {
+			calls = append(calls, watchCall{itemID: itemID, absPath: absPath})
+		},
+	})
+	note := f.itemByRel(f.shelfUID, "note.md")
+	if err := svc.WatchDocument(ctx, note.ID); err != nil {
+		t.Fatalf("启停监听失败: %v", err)
+	}
+	// macOS 临时目录经真实路径解析（/private 前缀），期望值取库内解析结果。
+	wantAbs := f.store.ItemAbsPath(note)
+	if len(calls) != 1 || calls[0].itemID != note.ID || calls[0].absPath != wantAbs {
+		t.Fatalf("回调参数不符: %+v want %s/%s", calls, note.ID, wantAbs)
+	}
+	if err := svc.WatchDocument(ctx, ""); err != nil {
+		t.Fatalf("空串停止失败: %v", err)
+	}
+	if len(calls) != 2 || calls[1].itemID != "" || calls[1].absPath != "" {
+		t.Fatalf("空串应回调停止: %+v", calls)
+	}
+	if err := svc.WatchDocument(ctx, "不存在的条目"); err == nil {
+		t.Fatal("不存在条目应报错而不是静默成功")
+	}
+}

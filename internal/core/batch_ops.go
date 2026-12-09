@@ -21,13 +21,23 @@ func (s *LibraryStore) expandBatchItemIDs(itemIDs []string) []string {
 	if s == nil || len(itemIDs) == 0 {
 		return nil
 	}
+	// 一次建索引后全部查表展开，避免逐条 GroupMemberIDs 重扫全库。
+	s.ensureGroupIndex()
 	out := make([]string, 0, len(itemIDs))
 	seen := make(map[string]bool, len(itemIDs))
 	for _, id := range itemIDs {
 		if strings.TrimSpace(id) == "" {
 			continue
 		}
-		for _, member := range s.GroupMemberIDs(id) {
+		key, ok := s.groupKeyByID[id]
+		if !ok {
+			continue
+		}
+		for _, idx := range s.groupMembersIdx[key] {
+			if idx < 0 || idx >= len(s.baseItems) {
+				continue
+			}
+			member := s.baseItems[idx].ID
 			if member != "" && !seen[member] {
 				seen[member] = true
 				out = append(out, member)

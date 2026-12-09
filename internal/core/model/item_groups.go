@@ -58,36 +58,52 @@ func GroupItems(items []AssetItem) []ItemGroup {
 	}
 	for i := range groups {
 		g := &groups[i]
-		sortGroupMembers(g.Members)
-		g.Cover = g.Members[0]
-		for _, m := range g.Members {
-			if m.HasExternalVideo {
-				g.HasVideo = true
-			}
-			if m.OCR.ExtractedText() != "" {
-				g.HasOCR = true
-			}
-		}
+		sort.SliceStable(g.Members, func(i, j int) bool {
+			return LessGroupMember(g.Members[i], g.Members[j])
+		})
+		FinishGroup(g)
 	}
 	return groups
 }
 
+// LessGroupMember 是组内成员的唯一排序规则（图片优先、媒体序号、创建时间、ID），
+// GroupItems 与 LibraryStore 增量组索引共用同一实现，保证排序结论 100% 同源。
+func LessGroupMember(a, b AssetItem) bool {
+	if (a.Kind == AssetKindImage) != (b.Kind == AssetKindImage) {
+		return a.Kind == AssetKindImage
+	}
+	aHas, bHas := a.MediaIndex >= 0, b.MediaIndex >= 0
+	if aHas != bHas {
+		return aHas
+	}
+	if aHas && a.MediaIndex != b.MediaIndex {
+		return a.MediaIndex < b.MediaIndex
+	}
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return a.CreatedAt.Before(b.CreatedAt)
+	}
+	return a.ID < b.ID
+}
+
+// FinishGroup 按已排序成员选定封面并计算 HasVideo/HasOCR 标记（成员须非空且已排序）。
+func FinishGroup(g *ItemGroup) {
+	if g == nil || len(g.Members) == 0 {
+		return
+	}
+	g.Cover = g.Members[0]
+	g.HasVideo, g.HasOCR = false, false
+	for _, m := range g.Members {
+		if m.HasExternalVideo {
+			g.HasVideo = true
+		}
+		if m.OCR.ExtractedText() != "" {
+			g.HasOCR = true
+		}
+	}
+}
+
 func sortGroupMembers(members []AssetItem) {
 	sort.SliceStable(members, func(i, j int) bool {
-		a, b := members[i], members[j]
-		if (a.Kind == AssetKindImage) != (b.Kind == AssetKindImage) {
-			return a.Kind == AssetKindImage
-		}
-		aHas, bHas := a.MediaIndex >= 0, b.MediaIndex >= 0
-		if aHas != bHas {
-			return aHas
-		}
-		if aHas && a.MediaIndex != b.MediaIndex {
-			return a.MediaIndex < b.MediaIndex
-		}
-		if !a.CreatedAt.Equal(b.CreatedAt) {
-			return a.CreatedAt.Before(b.CreatedAt)
-		}
-		return a.ID < b.ID
+		return LessGroupMember(members[i], members[j])
 	})
 }

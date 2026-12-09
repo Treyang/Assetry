@@ -539,4 +539,119 @@ struct HelperCLITests {
         let json = try decodeSingleJSONLine(stdout)
         #expect(json["status"] as? String == "error")
     }
+
+    @Test("--serve 握手后同进程连续处理 ping/ocr/thumb 并在 EOF 时退出 0")
+    func serveModeHandlesConsecutiveRequestsThenExitsOnEOF() throws {
+        try withTempImage(text: "ASSETRY 2026", named: "serve.png") { pngURL in
+            let out = pngURL.deletingLastPathComponent().appendingPathComponent("serve-out.jpg.tmp")
+            let binary = try helperBinaryURL()
+            let process = Process()
+            process.executableURL = binary
+            process.arguments = ["--serve"]
+            let inputPipe = Pipe()
+            let outputPipe = Pipe()
+            process.standardInput = inputPipe
+            process.standardOutput = outputPipe
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+
+            let box = ServeOutputBox()
+            DispatchQueue.global().async {
+                while true {
+                    let chunk = outputPipe.fileHandleForReading.availableData
+                    if chunk.isEmpty { break }
+                    box.append(chunk)
+                }
+                box.markEOF()
+            }
+
+            func sendLine(_ line: String) {
+                inputPipe.fileHandleForWriting.write(Data((line + "\n").utf8))
+            }
+            func waitForLines(_ count: Int) throws -> [String] {
+                let deadline = Date().addingTimeInterval(10)
+                while Date() < deadline {
+                    let lines = box.lines()
+                    if lines.count >= count { return lines }
+                    if box.isEOF { break }
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+                throw TestFailure("三次请求未在超时内收齐响应，当前已收行：\(box.lines())")
+            }
+            func decodeLine(_ line: String) throws -> [String: Any] {
+                try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+            }
+
+            // 1) 握手行：proto=2、status=ready、pid 为进程号。
+            let afterHandshake = try waitForLines(1)
+            let handshake = try decodeLine(afterHandshake[0])
+            #expect(handshake["proto"] as? Int == 2)
+            #expect(handshake["status"] as? String == "ready")
+            #expect(handshake["pid"] as? Int == Int(process.processIdentifier))
+            #expect(process.isRunning, "握手后进程应保持常驻等待请求")
+
+            // 2) 连续三条请求（中间不关闭 stdin），逐条校验同 id 响应与同进程。
+            sendLine(#"{"id":1,"op":"ping","path":""}"#)
+            let afterPing = try waitForLines(2)
+            let ping = try decodeLine(afterPing[1])
+            #expect(ping["id"] as? Int == 1)
+            #expect(ping["status"] as? String == "ready")
+            #expect(ping["text"] as? String == "pong")
+            #expect(process.isRunning)
+
+            sendLine(#"{"id":2,"op":"ocr","path":"\#(pngURL.path)"}"#)
+            let afterOCR = try waitForLines(3)
+            let ocr = try decodeLine(afterOCR[2])
+            #expect(ocr["id"] as? Int == 2)
+            #expect(ocr["status"] as? String == "ready")
+            #expect(process.isRunning)
+
+            sendLine(#"{"id":3,"op":"thumb","path":"\#(pngURL.path)","out":"\#(out.path)"}"#)
+            let afterThumb = try waitForLines(4)
+            let thumb = try decodeLine(afterThumb[3])
+            #expect(thumb["id"] as? Int == 3)
+            #expect(thumb["status"] as? String == "ready")
+            try expectRealJPEG(at: out)
+            #expect(process.isRunning, "三条请求后进程仍应常驻，证明是同一长连接进程")
+
+            // 3) 关闭 stdin（EOF）后进程以 0 退出，不留孤儿。
+            try? inputPipe.fileHandleForWriting.close()
+            let deadline = Date().addingTimeInterval(5)
+            while process.isRunning && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            if process.isRunning {
+                process.terminate()
+                throw TestFailure("--serve 关闭 stdin 后 5 秒未退出，疑似孤儿进程")
+            }
+            process.waitUntilExit()
+            #expect(process.terminationStatus == 0)
+        }
+    }
+}
+
+/// --serve 交互测试的并发输出收集盒（后台读管道 chunk，主线程轮询已收行数）。
+private final class ServeOutputBox: @unchecked Sendable {
+    private var data = Data()
+    private let lock = NSLock()
+    private(set) var isEOF = false
+
+    func append(_ chunk: Data) {
+        lock.lock()
+        data.append(chunk)
+        lock.unlock()
+    }
+
+    func markEOF() {
+        lock.lock()
+        isEOF = true
+        lock.unlock()
+    }
+
+    func lines() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        let text = String(decoding: data, as: UTF8.self)
+        return text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+    }
 }

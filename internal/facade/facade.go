@@ -40,7 +40,10 @@ type Options struct {
 	RevokePairings       func() error
 	GetPreferences       func() PreferencesDTO
 	SavePreferences      func(PreferencesDTO) (PreferencesDTO, error)
+	SaveSmartViews       func(views []SmartViewPresetDTO) ([]SmartViewPresetDTO, error)
 	GetBannerToast       func() string
+	WatchDocument        func(itemID, absPath string)
+	TextFileSaved        func(itemID, absPath string, mtimeNs int64)
 }
 
 // Service 是暴露给 Vue 3 主窗的 Go 能力门面；全部 LibraryStore 读写经 dispatchMain 主线程串行。
@@ -62,6 +65,9 @@ type Service struct {
 	revokePairings   func() error
 	getPreferences   func() PreferencesDTO
 	savePreferences  func(PreferencesDTO) (PreferencesDTO, error)
+	saveSmartViews   func(views []SmartViewPresetDTO) ([]SmartViewPresetDTO, error)
+	watchDocument    func(itemID, absPath string)
+	textFileSaved    func(itemID, absPath string, mtimeNs int64)
 	getBannerToast   func() string
 
 	bootstrapCacheValid  bool
@@ -71,8 +77,16 @@ type Service struct {
 	bootstrapCacheHubDir string
 	bootstrapCacheResp   BootstrapResponse
 
-	searchRespCacheRev int64
-	searchRespCache    map[string]SearchResponse
+	searchCacheRev  int64
+	searchCache     map[string]*searchCacheEntry
+	searchCacheKeys []string
+}
+
+// searchCacheEntry 按 (revision, baseFilterKey) 缓存的完整查询结果（不含 Offset/Limit）。
+type searchCacheEntry struct {
+	Groups        []model.ItemGroup
+	AvailableExts []ExtCountDTO
+	TopTags       []TagCountDTO
 }
 
 var (
@@ -86,11 +100,12 @@ var (
 )
 
 const (
-	defaultSearchLimit = 200
-	maxSearchLimit     = 5000
-	topTagLimit        = 12
-	mediaScheme        = "assetry-media"
-	maxTreeDepth       = 3
+	defaultSearchLimit    = 300
+	maxSearchLimit        = 1000
+	topTagLimit           = 12
+	mediaScheme           = "assetry-media"
+	maxTreeDepth          = 3
+	maxSearchCacheEntries = 16
 )
 
 // NewService 构造能力门面并补齐 mygo 默认系统处理器。
@@ -103,6 +118,7 @@ func NewService(opts Options) *Service {
 		triggerOCR: opts.TriggerOCR, triggerAISummary: opts.TriggerAISummary,
 		getBridgeStatus: opts.GetBridgeStatus, resolvePairing: opts.ResolvePairing,
 		revokePairings: opts.RevokePairings, getPreferences: opts.GetPreferences, savePreferences: opts.SavePreferences,
+		saveSmartViews: opts.SaveSmartViews, watchDocument: opts.WatchDocument, textFileSaved: opts.TextFileSaved,
 		getBannerToast: opts.GetBannerToast,
 	}
 	if s.runOnMain == nil {
@@ -267,7 +283,7 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 			return resp, nil
 		}
 		items := st.ReadItemsView()
-		groups := model.GroupItems(items)
+		groups := st.ReadGroupsView()
 		counts := CountsDTO{All: len(items)}
 		mounts := st.Mounts()
 		mountCounts := make(map[string]int, len(mounts))
@@ -299,85 +315,144 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 	})
 }
 
-// Search 单遍零拷贝查询并按库修订号缓存最近 16 条响应。
+// Search 真分页查询：按 (库修订, 基础筛选键) 缓存完整分组与统计（最多 16 条），
+// 翻页命中缓存后仅对 [offset:end] 切片构建 DTO；Total 始终为完整组数。
 func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (SearchResponse, error) {
 		rev := st.ReadRevision()
 		cacheKey := searchReqCacheKey(req)
-		if s.searchRespCacheRev == rev && s.searchRespCache != nil {
-			if cached, ok := s.searchRespCache[cacheKey]; ok {
-				return cached, nil
+		entry, hit := s.searchCacheEntry(rev, cacheKey)
+		if !hit {
+			computed, err := s.computeSearchEntry(st, req)
+			if err != nil {
+				return SearchResponse{}, err
 			}
+			entry = computed
+			s.storeSearchCacheEntry(rev, cacheKey, entry)
 		}
-		query, err := buildItemQuery(req)
-		if err != nil {
-			return SearchResponse{}, err
-		}
-		baseQuery := query
-		baseQuery.Exts, baseQuery.Tags = nil, nil
-		baseItems := filterByRelPathPrefix(st.FilterItemsView(baseQuery), req)
-
-		ecs := core.ExtCounts(baseItems)
-		extDTOs := make([]ExtCountDTO, len(ecs))
-		for i, ec := range ecs {
-			extDTOs[i] = ExtCountDTO{Ext: ec.Ext, Label: ec.Label, Count: ec.Count}
-		}
-
-		extItems := baseItems
-		if len(query.Exts) > 0 {
-			extSet := make(map[string]bool, len(query.Exts))
-			for _, e := range query.Exts {
-				if norm := model.NormalizeExt(e); norm != "" {
-					extSet[norm] = true
-				}
-			}
-			extItems = make([]model.AssetItem, 0, len(baseItems))
-			for _, it := range baseItems {
-				if extSet[model.NormalizeExt(it.Ext)] {
-					extItems = append(extItems, it)
-				}
-			}
-		}
-
-		topTags := core.TagCounts(extItems)
-		if len(topTags) > topTagLimit {
-			topTags = topTags[:topTagLimit]
-		}
-		tagDTOs := toTagCountDTOs(topTags)
-
-		matches := extItems
-		if len(query.Tags) > 0 {
-			matches = make([]model.AssetItem, 0, len(extItems))
-			for _, it := range extItems {
-				if itemHasAllTags(it.Tags, query.Tags) {
-					matches = append(matches, it)
-				}
-			}
-		}
-
-		groups := model.GroupItems(matches)
-		total := len(groups)
-		limit := req.Limit
-		if limit <= 0 {
-			limit = defaultSearchLimit
-		} else if limit > maxSearchLimit {
-			limit = maxSearchLimit
-		}
-		if len(groups) > limit {
-			groups = groups[:limit]
-		}
-		groupDTOs := make([]ItemGroupDTO, len(groups))
-		for i, g := range groups {
-			groupDTOs[i] = s.buildGroupDTO(st, g)
-		}
-		out := SearchResponse{Groups: groupDTOs, Total: total, AvailableExts: extDTOs, TopTags: tagDTOs}
-		if s.searchRespCacheRev != rev || s.searchRespCache == nil || len(s.searchRespCache) >= 16 {
-			s.searchRespCacheRev = rev
-			s.searchRespCache = make(map[string]SearchResponse, 8)
-		}
-		s.searchRespCache[cacheKey] = out
-		return out, nil
+		return s.searchPage(st, rev, req, entry), nil
 	})
+}
+
+// searchCacheEntry 在修订一致时查两层缓存的完整结果层。
+func (s *Service) searchCacheEntry(rev int64, key string) (*searchCacheEntry, bool) {
+	if s.searchCache == nil || s.searchCacheRev != rev {
+		return nil, false
+	}
+	entry, ok := s.searchCache[key]
+	return entry, ok
+}
+
+func (s *Service) storeSearchCacheEntry(rev int64, key string, entry *searchCacheEntry) {
+	if s.searchCacheRev != rev || s.searchCache == nil {
+		s.searchCacheRev = rev
+		s.searchCache = make(map[string]*searchCacheEntry, 8)
+		s.searchCacheKeys = s.searchCacheKeys[:0]
+	}
+	if _, exists := s.searchCache[key]; !exists {
+		for len(s.searchCacheKeys) >= maxSearchCacheEntries {
+			oldest := s.searchCacheKeys[0]
+			delete(s.searchCache, oldest)
+			s.searchCacheKeys = s.searchCacheKeys[1:]
+		}
+		s.searchCacheKeys = append(s.searchCacheKeys, key)
+	}
+	s.searchCache[key] = entry
+}
+
+// searchPage 对完整分组按 offset/limit 切片构建当前页 DTO（不重算查询）。
+func (s *Service) searchPage(st *core.LibraryStore, rev int64, req SearchRequest, entry *searchCacheEntry) SearchResponse {
+	total := len(entry.Groups)
+	revision := strconv.FormatInt(rev, 10)
+	offset := req.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = defaultSearchLimit
+	} else if limit > maxSearchLimit {
+		limit = maxSearchLimit
+	}
+	if offset >= total {
+		return SearchResponse{
+			Groups: []ItemGroupDTO{}, Total: total,
+			AvailableExts: entry.AvailableExts, TopTags: entry.TopTags,
+			Revision: revision, NextOffset: -1,
+		}
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	groupDTOs := make([]ItemGroupDTO, 0, end-offset)
+	for _, g := range entry.Groups[offset:end] {
+		groupDTOs = append(groupDTOs, s.buildGroupDTO(st, g))
+	}
+	nextOffset := -1
+	if end < total {
+		nextOffset = end
+	}
+	return SearchResponse{
+		Groups: groupDTOs, Total: total,
+		AvailableExts: entry.AvailableExts, TopTags: entry.TopTags,
+		Revision: revision, NextOffset: nextOffset,
+	}
+}
+
+// computeSearchEntry 执行完整查询并产出不含分页的缓存层结果。
+func (s *Service) computeSearchEntry(st *core.LibraryStore, req SearchRequest) (*searchCacheEntry, error) {
+	query, err := buildItemQuery(req)
+	if err != nil {
+		return nil, err
+	}
+	baseQuery := query
+	baseQuery.Exts, baseQuery.Tags = nil, nil
+	baseItems := filterByRelPathPrefix(st.FilterItemsView(baseQuery), req)
+
+	ecs := core.ExtCounts(baseItems)
+	extDTOs := make([]ExtCountDTO, len(ecs))
+	for i, ec := range ecs {
+		extDTOs[i] = ExtCountDTO{Ext: ec.Ext, Label: ec.Label, Count: ec.Count}
+	}
+
+	extItems := baseItems
+	if len(query.Exts) > 0 {
+		extSet := make(map[string]bool, len(query.Exts))
+		for _, e := range query.Exts {
+			if norm := model.NormalizeExt(e); norm != "" {
+				extSet[norm] = true
+			}
+		}
+		extItems = make([]model.AssetItem, 0, len(baseItems))
+		for _, it := range baseItems {
+			if extSet[model.NormalizeExt(it.Ext)] {
+				extItems = append(extItems, it)
+			}
+		}
+	}
+
+	topTags := core.TagCounts(extItems)
+	if len(topTags) > topTagLimit {
+		topTags = topTags[:topTagLimit]
+	}
+	tagDTOs := toTagCountDTOs(topTags)
+
+	matches := extItems
+	if len(query.Tags) > 0 {
+		matches = make([]model.AssetItem, 0, len(extItems))
+		for _, it := range extItems {
+			if itemHasAllTags(it.Tags, query.Tags) {
+				matches = append(matches, it)
+			}
+		}
+	}
+
+	return &searchCacheEntry{
+		Groups:        model.GroupItems(matches),
+		AvailableExts: extDTOs,
+		TopTags:       tagDTOs,
+	}, nil
 }
 
 func toTagCountDTOs(tags []model.TagCount) []TagCountDTO {
@@ -388,11 +463,12 @@ func toTagCountDTOs(tags []model.TagCount) []TagCountDTO {
 	return out
 }
 
+// searchReqCacheKey 是不含 Offset/Limit 的基础筛选键（两层缓存的完整结果层键面）。
 func searchReqCacheKey(req SearchRequest) string {
-	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t\x00%s\x00%s\x00%s\x00%d",
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t\x00%s\x00%s\x00%s",
 		req.Scope, req.MountUID, req.RelPath, req.Platform, req.Query,
 		req.ScopePinned, req.AssetsOnly, req.KindGroup,
-		strings.Join(req.Exts, ","), strings.Join(req.Tags, ","), req.Limit)
+		strings.Join(req.Exts, ","), strings.Join(req.Tags, ","))
 }
 
 func itemHasAllTags(itemTags, reqTags []string) bool {
@@ -520,9 +596,10 @@ func (s *Service) buildDetail(st *core.LibraryStore, item model.AssetItem) (Item
 		ItemSummaryDTO: s.buildSummary(st, item),
 		Note:           item.Note, LocalFilePath: itemAbsPath(st, item), RelativePath: item.RelativePath,
 		OCRText: item.OCR.ExtractedText(), AISummary: item.AISummary, PostText: item.ExternalPostText,
-		PostAuthor:  strings.TrimSpace(item.ExternalAuthorName),
-		SourceLinks: []RelationLinkDTO{},
-		CanEditText: canEditText(st, item),
+		PostAuthor:   strings.TrimSpace(item.ExternalAuthorName),
+		SourceLinks:  []RelationLinkDTO{},
+		DerivedLinks: []RelationLinkDTO{},
+		CanEditText:  canEditText(st, item),
 	}
 	if detail.PostAuthor == "" {
 		detail.PostAuthor = strings.TrimSpace(item.ExternalAuthorHandle)
@@ -531,18 +608,12 @@ func (s *Service) buildDetail(st *core.LibraryStore, item model.AssetItem) (Item
 		detail.MountName = m.DisplayName
 	}
 	if strings.TrimSpace(item.UID) != "" {
-		sources, _, err := st.RelationsForUID(item.UID)
+		sources, derived, err := st.RelationsForUID(item.UID)
 		if err != nil {
 			return ItemDetailDTO{}, err
 		}
-		detail.SourceLinks = make([]RelationLinkDTO, 0, len(sources))
-		for _, rel := range sources {
-			link := RelationLinkDTO{UID: rel.ToUID, Kind: string(rel.Kind)}
-			if src, ok := st.ItemByUID(rel.ToUID); ok {
-				link.Title = model.DisplayTitleForGroup(model.ItemGroup{Cover: src, Members: []model.AssetItem{src}})
-			}
-			detail.SourceLinks = append(detail.SourceLinks, link)
-		}
+		detail.SourceLinks = relationLinks(st, sources, func(rel model.ItemRelation) string { return rel.ToUID })
+		detail.DerivedLinks = relationLinks(st, derived, func(rel model.ItemRelation) string { return rel.FromUID })
 	}
 	group, ok := st.GroupForItem(item.ID)
 	if !ok {
@@ -554,6 +625,23 @@ func (s *Service) buildDetail(st *core.LibraryStore, item model.AssetItem) (Item
 	}
 	detail.Tags = groupTagsOrEmpty(group)
 	return detail, nil
+}
+
+// relationLinks 把血缘行转为链接 DTO；目标条目已删除/不可用时标 Missing 并给出固定提示标题。
+func relationLinks(st *core.LibraryStore, rels []model.ItemRelation, targetUID func(model.ItemRelation) string) []RelationLinkDTO {
+	out := make([]RelationLinkDTO, 0, len(rels))
+	for _, rel := range rels {
+		uid := targetUID(rel)
+		link := RelationLinkDTO{UID: uid, Kind: string(rel.Kind)}
+		if target, ok := st.ItemByUID(uid); ok {
+			link.Title = model.DisplayTitleForGroup(model.ItemGroup{Cover: target, Members: []model.AssetItem{target}})
+		} else {
+			link.Missing = true
+			link.Title = "已移入废纸篓或不可用"
+		}
+		out = append(out, link)
+	}
+	return out
 }
 
 func canEditText(st *core.LibraryStore, item model.AssetItem) bool {
@@ -598,6 +686,14 @@ func (s *Service) SaveTextFile(ctx context.Context, req SaveTextRequest) (Editab
 				return EditableTextDTO{}, fmt.Errorf("conflict: %w", err)
 			}
 			return EditableTextDTO{}, err
+		}
+		// 保存成功后通知文档监听登记自写基线，500ms 内同 mtime 事件按回声忽略。
+		if s.textFileSaved != nil {
+			if stored, ok := st.ItemByID(itemID); ok {
+				if absPath := itemAbsPath(st, stored); absPath != "" {
+					s.textFileSaved(itemID, absPath, snap.MtimeNs)
+				}
+			}
 		}
 		s.notifyChanged("text:save")
 		return editableTextDTO(itemID, snap), nil
@@ -1080,7 +1176,7 @@ func makeMountDTO(m model.Mount, count int, items []model.AssetItem) MountDTO {
 func (s *Service) buildMountDTO(st *core.LibraryStore, m model.Mount) MountDTO {
 	items := st.ReadItemsView()
 	count := 0
-	for _, g := range model.GroupItems(items) {
+	for _, g := range st.ReadGroupsView() {
 		if g.Cover.MountUID == m.UID && !isCollectionGroup(g) {
 			count++
 		}

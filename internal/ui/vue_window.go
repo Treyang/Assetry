@@ -19,6 +19,7 @@ import (
 
 var (
 	vueStateChangedEvent = mygo.NewEvent[map[string]string]("assetry:changed")
+	vueFileChangedEvent  = mygo.NewEvent[map[string]string]("assetry:file-changed")
 	vueOpenSettingsEvent = mygo.NewEvent[map[string]string]("assetry:open-settings")
 	vueSelectItemEvent   = mygo.NewEvent[map[string]string]("assetry:select-item")
 	vueNoticeEvent       = mygo.NewEvent[map[string]string]("assetry:notice")
@@ -52,9 +53,13 @@ func (a *AppController) buildFacadeService() *facade.Service {
 		DropIngest: func(paths []string, targetMountUID string) (int, error) {
 			return a.ingestDroppedPathsForMount(paths, targetMountUID)
 		},
-		RescanMount:    func(mountUID string) error { a.scanSingleMountAsync(mountUID); return nil },
-		OnStateChanged: func(reason string) { a.notifyVueStateChanged(reason); a.invalidateNotch() },
-		TriggerOCR:     func() { a.pumpOCR() }, TriggerAISummary: func() { a.pumpAISummary() },
+		RescanMount: func(mountUID string) error { a.scanSingleMountAsync(mountUID); return nil },
+		OnStateChanged: func(reason string) {
+			a.syncMountWatchers()
+			a.notifyVueStateChanged(reason)
+			a.invalidateNotch()
+		},
+		TriggerOCR: func() { a.pumpOCR() }, TriggerAISummary: func() { a.pumpAISummary() },
 		GetBridgeStatus: func() facade.BridgeStatusDTO { return a.bridgeStatusDTO() },
 		ResolvePairing: func(approve bool) error {
 			if a.bridge.pairing == nil {
@@ -76,6 +81,15 @@ func (a *AppController) buildFacadeService() *facade.Service {
 		GetPreferences: func() facade.PreferencesDTO { return a.preferencesToFacadeDTO() },
 		SavePreferences: func(dto facade.PreferencesDTO) (facade.PreferencesDTO, error) {
 			return a.applyFacadePreferencesDTO(dto), nil
+		},
+		SaveSmartViews: func(views []facade.SmartViewPresetDTO) ([]facade.SmartViewPresetDTO, error) {
+			return a.saveSmartViewsNow(views)
+		},
+		WatchDocument: func(itemID, absPath string) {
+			a.startDocumentWatch(itemID, absPath)
+		},
+		TextFileSaved: func(itemID, absPath string, mtimeNs int64) {
+			a.noteTextSaved(itemID, absPath, mtimeNs)
 		},
 		GetBannerToast: func() string {
 			if a.view == nil {

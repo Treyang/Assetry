@@ -574,6 +574,8 @@ func (a *AppController) finalizeQuit(waitCleanup bool) {
 	if waitCleanup {
 		a.waitStoreIngestCleanup(quitIngestCleanupTimeout)
 	}
+	a.stopAllFileWatchers()
+	a.closeOCRPool()
 	a.closeStore()
 }
 
