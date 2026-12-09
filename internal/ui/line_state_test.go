@@ -264,3 +264,45 @@ func intStr(i int) string {
 	}
 	return string(digits)
 }
+
+// 双槽回收定时器独立：打开一槽绝不取消另一槽 pending 的 blank/destroy 计时，
+// 且关一槽只停并重排该槽自身计时。
+func TestMiniSlotTimersAreIndependent(t *testing.T) {
+	fakeNow := time.Date(2026, 12, 10, 10, 0, 0, 0, time.Local)
+	ctrl := &AppController{view: NewViewState(), prefs: DefaultPreferences(), prefsInitialized: true}
+	ctrl.pluginNowFn = func() time.Time { return fakeNow }
+	nextID := 0
+	stopped := map[int]bool{}
+	ctrl.pluginAfterFunc = func(_ time.Duration, _ func()) func() {
+		nextID++
+		id := nextID
+		return func() { stopped[id] = true }
+	}
+	pluginDesc := plugin.NotchEntryDescriptor{
+		Key: "dev.assetry.quicknote:compose", Source: "plugin",
+		PluginID: "dev.assetry.quicknote", EntryID: "compose", Title: "快捷便签",
+		Action: plugin.EntryAction{Type: "mini", Page: "mini.html", Width: 360, Height: 420},
+	}
+	anchor := miniAnchor{X: 600, Y: 90, W: 88, H: 64}
+
+	ctrl.openTrustedMini("journal", BuiltinEntryJournal, anchor)
+	// 打开受信槽内部先收插件槽，排插件槽 timers 1,2（该槽从未打开，属既有收起路径）。
+	ctrl.openPluginMini(pluginDesc, anchor) // 收受信槽排 3,4；推进插件槽代次停其自身 1,2
+	ctrl.closeMiniPopover(miniSlotPlugin)   // 排插件槽 timers 5,6
+	if len(stopped) != 2 || !stopped[1] || !stopped[2] {
+		t.Fatalf("此刻仅插件槽自身旧计时 1,2 应停（受信 3,4 与插件新排 5,6 待发）: stops=%v", stopped)
+	}
+	// 再次打开受信槽：内部先收插件槽（停 5,6 并排 7,8），再推进受信槽代次（停 3,4）。
+	// 插件槽新排的 7,8 绝不能被受信槽的推进误停（旧共享代次实现的回归点）。
+	ctrl.openTrustedMini("journal", BuiltinEntryJournal, anchor)
+	if !stopped[3] || !stopped[4] {
+		t.Fatalf("受信槽自身旧计时 3,4 应被停: stops=%v", stopped)
+	}
+	if stopped[7] || stopped[8] {
+		t.Fatalf("插件槽 pending 计时 7,8 绝不能被打开受信槽误停: stops=%v", stopped)
+	}
+	// 受信槽当前可见（无 pending 回收，停柄已清空）；插件槽 7,8 仍 pending 在册。
+	if ctrl.trustedMiniBlankStop != nil || ctrl.pluginMiniBlankStop == nil {
+		t.Fatalf("停柄状态应为 trusted=nil（可见中）plugin=pending: trusted=%v plugin=%v", ctrl.trustedMiniBlankStop != nil, ctrl.pluginMiniBlankStop != nil)
+	}
+}

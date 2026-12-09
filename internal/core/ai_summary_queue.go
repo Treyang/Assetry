@@ -453,6 +453,7 @@ func (s *LibraryStore) resetAIProcessingInMemory(job AISummaryJob, reason string
 			s.baseItems[i].AITitleStatus = ""
 		}
 	}
+	s.invalidateSearchCache()
 	s.aiMu.Lock()
 	s.aiProgress.Running = false
 	if t := strings.TrimSpace(reason); t != "" {
@@ -729,6 +730,7 @@ func (s *LibraryStore) syncTitleLockedInMemory(group model.ItemGroup) {
 			s.baseItems[i].TitleLocked = true
 		}
 	}
+	s.invalidateSearchCache()
 }
 
 func casMetaStatement(id int64, encoded, rawMeta string) sqlite.Statement {
@@ -845,6 +847,7 @@ func (s *LibraryStore) writeAIGroupMetaForce(group model.ItemGroup, status, mode
 			s.baseItems[i].AITitleStatus, s.baseItems[i].AITitleModel, s.baseItems[i].AITitleError = effStatus, effModel, effErr
 		}
 	}
+	s.invalidateSearchCache()
 	return nil
 }
 
@@ -1025,5 +1028,6 @@ WHERE deleted_at IS NULL AND IFNULL(external_meta, '') LIKE '%ai_title_status%'`
 			s.baseItems[i].AITitleStatus = st
 		}
 	}
+	s.invalidateSearchCache()
 	return nil
 }

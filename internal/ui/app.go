@@ -185,8 +185,13 @@ type AppController struct {
 	pluginMiniVisible      bool
 	miniActiveSlot         string // "" | "trusted" | "plugin"
 	miniAnchorKey          string
-	miniGen                uint64
-	miniTimers             []func()
+	// 双槽独立代次与回收定时器：打开/关闭一槽绝不取消另一槽的 blank/destroy 计时（须持 miniMu 操作）。
+	trustedMiniGen         uint64
+	trustedMiniBlankStop   func()
+	trustedMiniDestroyStop func()
+	pluginMiniGen          uint64
+	pluginMiniBlankStop    func()
+	pluginMiniDestroyStop  func()
 
 	// 017 M4 零 TCC 截屏接管：管理器与目录监听、冲突状态与待处理集合。
 	// 未接线（测试夹具默认）时 captureManager 返回 nil，任何接管路径均不触碰系统偏好。
@@ -747,6 +752,9 @@ func (a *AppController) syncNotchVisibilityFromPrefs() {
 }
 
 func (a *AppController) invalidateNotch() {
+	// 先按最新内容（条目修订/挂载/偏好）同步窗口尺寸，再重绘：
+	// 否则面板按新尺寸绘制却被旧小窗口裁切（卡片变多/固定状态变化时尤甚）。
+	a.syncNotchWindowBounds()
 	if a.notchWin != nil {
 		a.notchWin.Invalidate()
 	}

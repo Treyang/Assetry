@@ -3,6 +3,7 @@ package facade
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -218,5 +219,54 @@ func TestItemDetailBidirectionalRelations(t *testing.T) {
 	}
 	if len(afterDelete.SourceLinks) != 1 || !afterDelete.SourceLinks[0].Missing || afterDelete.SourceLinks[0].Title != "已移入废纸篓或不可用" {
 		t.Fatalf("缺失来源标记不符: %+v", afterDelete.SourceLinks)
+	}
+}
+
+func markdownTreeDepth(node MarkdownNodeDTO) int {
+	max := 0
+	for _, child := range node.Children {
+		if d := markdownTreeDepth(child) + 1; d > max {
+			max = d
+		}
+	}
+	return max
+}
+
+func TestRenderMarkdownRejectsOversizedFileBeforeRead(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	note := f.itemByRel(f.shelfUID, "note.md")
+	// 稀疏撑大磁盘文件（不真写 8 MiB 数据）：Stat 超限应先拒读。
+	if err := os.Truncate(note.LocalFilePath, maxRenderMarkdownBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RenderMarkdown(ctx, RenderMarkdownRequest{ItemID: note.ID}); err == nil {
+		t.Fatal("超限文件必须拒读")
+	} else if !strings.Contains(err.Error(), "上限") {
+		t.Fatalf("错误应说明上限: %v", err)
+	}
+	// 直接 content 超限同样拒（不解析）。
+	big := strings.Repeat("a", maxRenderMarkdownBytes+1)
+	if _, err := f.svc.RenderMarkdown(ctx, RenderMarkdownRequest{ItemID: note.ID, Content: &big}); err == nil {
+		t.Fatal("超限 content 必须拒读")
+	}
+}
+
+func TestRenderMarkdownDeepNestingIsTruncated(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	note := f.itemByRel(f.shelfUID, "note.md")
+	deep := strings.Repeat("> ", 120) + "深层引用文本\n\n" +
+		strings.Repeat("**", 80) + "深层强调" + strings.Repeat("**", 80) + "\n"
+	ast, err := f.svc.RenderMarkdown(ctx, RenderMarkdownRequest{ItemID: note.ID, Content: &deep})
+	if err != nil {
+		t.Fatalf("深嵌套渲染不应失败: %v", err)
+	}
+	if depth := markdownTreeDepth(ast.Root); depth > maxMarkdownDepth+8 {
+		t.Fatalf("AST 深度应被截断在上限附近，实际 %d", depth)
+	}
+	if !strings.Contains(markdownAllText(ast.Root), "深层引用文本") &&
+		!strings.Contains(markdownAllText(ast.Root), "深层强调") {
+		t.Fatalf("截断后应保留可见文本: %q", markdownAllText(ast.Root)[:min(200, len(markdownAllText(ast.Root)))])
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"path"
 	"strings"
 	"sync"
@@ -51,7 +52,9 @@ func mapBackendErr(err error) *RPCError {
 	if errors.Is(err, ErrKVQuotaExceeded) {
 		return rpcErr(CodeQuotaExceeded, "%v", err)
 	}
-	return rpcErr(CodeHostUnavailable, "%v", err)
+	// 未知后端错误脱敏：原始细节（含磁盘绝对路径等）只进服务端日志，绝不回传插件页。
+	log.Printf("assetry/plugin: 后端错误（已脱敏）: %v", err)
+	return rpcErr(CodeHostUnavailable, "宿主处理失败，请稍后再试")
 }
 
 // 限流红线：每插件 50 rps、突发 100（令牌桶）。
@@ -496,7 +499,7 @@ func (h *Handler) exec(ctx context.Context, pluginID string, pageCtx PageContext
 			return nil, rpcErr(CodePermissionDenied, "写入类型 %q 不在 assetsWrite.kinds 白名单内", kind)
 		}
 		res, err := backend.CreateTextAsset(ctx, CreateTextAssetRequest{
-			Target: p.Target, Name: p.Name, Content: p.Content, Kind: kind,
+			PluginID: pluginID, Target: p.Target, Name: p.Name, Content: p.Content, Kind: kind,
 		})
 		if err != nil {
 			return nil, mapBackendErr(err)
@@ -566,12 +569,18 @@ func (h *Handler) exec(ctx context.Context, pluginID string, pageCtx PageContext
 		return map[string]any{"ok": true}, nil
 	case "notch.setBadge":
 		p := params.(setBadgeParams)
-		key := resolveEntryKey(pluginID, p.Key)
+		key, rerr := h.resolveEntryKey(pluginID, p.Key)
+		if rerr != nil {
+			return nil, rerr
+		}
 		mgr.SetEntryBadge(key, p.Count)
 		return map[string]any{"key": key, "count": p.Count}, nil
 	case "notch.setSummary":
 		p := params.(setSummaryParams)
-		key := resolveEntryKey(pluginID, p.Key)
+		key, rerr := h.resolveEntryKey(pluginID, p.Key)
+		if rerr != nil {
+			return nil, rerr
+		}
 		mgr.SetEntrySummary(key, p.Summary, p.Progress)
 		return map[string]any{"key": key}, nil
 	}
@@ -640,7 +649,8 @@ func mapKVErr(err error) *RPCError {
 	if strings.HasPrefix(err.Error(), "invalid_params") {
 		return rpcErr(CodeInvalidParams, "%v", err)
 	}
-	return rpcErr(CodeHostUnavailable, "%v", err)
+	log.Printf("assetry/plugin: KV 错误（已脱敏）: %v", err)
+	return rpcErr(CodeHostUnavailable, "宿主处理失败，请稍后再试")
 }
 
 func rawValueOrNull(v json.RawMessage, found bool) json.RawMessage {
@@ -650,12 +660,28 @@ func rawValueOrNull(v json.RawMessage, found bool) json.RawMessage {
 	return v
 }
 
-// resolveEntryKey 把裸 entryID 补全为 "<pluginID>:<entryID>"；已含 ":" 的完整 key 原样通过。
-func resolveEntryKey(pluginID, key string) string {
-	if strings.Contains(key, ":") {
-		return key
+// resolveEntryKey 校验并规范化挂线条目键（防跨插件伪造角标/摘要）：
+// 入参只能是裸 entryID——任何含 ":" 的完整键（builtin:* 或他家 plugin:entry）一律拒绝；
+// entryID 必须命中本插件 manifest 声明且声明了 badge，再由宿主拼接唯一规范键。
+func (h *Handler) resolveEntryKey(pluginID, entryID string) (string, *RPCError) {
+	entryID = strings.TrimSpace(entryID)
+	if entryID == "" || strings.Contains(entryID, ":") {
+		return "", rpcErr(CodeInvalidParams, "key 必须是裸条目 ID（不得包含 ':'），完整键由宿主拼接")
 	}
-	return EntryKey("plugin", pluginID, key)
+	manifest := h.manager.ManifestOf(pluginID)
+	if manifest == nil {
+		return "", rpcErr(CodePermissionDenied, "插件未加载，拒绝设置挂线状态")
+	}
+	for _, e := range manifest.Contributes.NotchEntries {
+		if e.ID != entryID {
+			continue
+		}
+		if !e.Badge {
+			return "", rpcErr(CodeInvalidParams, "条目 %q 未声明 badge，不能设置角标/摘要", entryID)
+		}
+		return EntryKey(SourcePluginKind, pluginID, entryID), nil
+	}
+	return "", rpcErr(CodeInvalidParams, "条目 %q 不是本插件声明的挂线入口", entryID)
 }
 
 func inferWriteKind(name string) string {

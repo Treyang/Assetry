@@ -157,12 +157,33 @@ func (b *MacDefaultsBackend) RefreshSystemCapture() error {
 	return refreshSystemCapturePlatform()
 }
 
-// ParsePlistDict 解析 defaults export 输出的 plist 字典为键快照映射（仅顶层标量与容器记类型）。
+// ParsePlistDict 解析 defaults export 输出的 plist 字典为键快照映射。
+// 只解析顶层 dict（深度 1）的键值对：嵌套 dict/array 作为值时只记类型并整段跳过，
+// 嵌套内部的同名键（如嵌套 dict 里的 location）绝不冒充顶层设置覆盖真值。
 func ParsePlistDict(data []byte) (map[string]KeySnapshot, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	out := make(map[string]KeySnapshot)
+	var stack []string
 	var pendingKey string
 	var havePending bool
+	collecting := ""
+	var collectBuf strings.Builder
+	skipDepth := 0 // >0 表示正在整段跳过某嵌套容器值
+
+	isTopDictParent := func() bool {
+		if len(stack) == 1 && stack[0] == "dict" {
+			return true
+		}
+		return len(stack) == 2 && stack[0] == "plist" && stack[1] == "dict"
+	}
+	isScalar := func(name string) bool {
+		switch name {
+		case "string", "integer", "real", "true", "false", "data", "date":
+			return true
+		}
+		return false
+	}
+
 	for {
 		tok, err := dec.Token()
 		if err != nil {
@@ -174,44 +195,56 @@ func ParsePlistDict(data []byte) (map[string]KeySnapshot, error) {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			name := t.Name.Local
-			switch name {
-			case "key", "string", "integer", "real", "true", "false", "data", "date":
-				// 读取该元素纯文本。
-				var sb strings.Builder
-				depth := 1
-				for depth > 0 {
-					inner, ierr := dec.Token()
-					if ierr != nil {
-						return nil, ierr
-					}
-					switch it := inner.(type) {
-					case xml.CharData:
-						sb.WriteString(string(it))
-					case xml.StartElement:
-						depth++
-					case xml.EndElement:
-						depth--
-					}
-				}
-				text := sb.String()
-				if name == "key" {
+			if skipDepth > 0 {
+				skipDepth++
+				stack = append(stack, name)
+				continue
+			}
+			parentIsTop := isTopDictParent()
+			stack = append(stack, name)
+			switch {
+			case name == "key" && parentIsTop:
+				collecting = name
+				collectBuf.Reset()
+			case (name == "dict" || name == "array") && parentIsTop && havePending:
+				// 嵌套容器值：只记类型，整段跳过其内部键值。
+				out[pendingKey] = KeySnapshot{Present: true, Type: name}
+				havePending = false
+				pendingKey = ""
+				skipDepth = 1
+			case isScalar(name) && parentIsTop && havePending:
+				collecting = name
+				collectBuf.Reset()
+			}
+		case xml.CharData:
+			if collecting != "" && skipDepth == 0 {
+				collectBuf.WriteString(string(t))
+			}
+		case xml.EndElement:
+			name := t.Name.Local
+			if skipDepth > 0 {
+				skipDepth--
+			} else if collecting != "" && name == collecting {
+				text := collectBuf.String()
+				if collecting == "key" {
 					pendingKey = strings.TrimSpace(text)
 					havePending = true
 				} else if havePending {
-					typ := name
 					val := text
-					if name == "true" {
+					if collecting == "true" {
 						val = "true"
-					}
-					if name == "false" {
+					} else if collecting == "false" {
 						val = "false"
 					}
-					out[pendingKey] = KeySnapshot{Present: true, Type: typ, Value: val}
+					out[pendingKey] = KeySnapshot{Present: true, Type: collecting, Value: val}
 					havePending = false
 					pendingKey = ""
 				}
-			default:
-				// plist/dict/array 等容器元素：保持扫描，进入其内部继续找 key。
+				collecting = ""
+				collectBuf.Reset()
+			}
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
 			}
 		}
 	}

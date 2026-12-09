@@ -117,7 +117,7 @@ func (a *AppController) openTrustedMini(entry, descKey string, anchor miniAnchor
 		a.trustedMiniVisible = true
 		a.trustedMiniHiddenSince = time.Time{}
 		a.miniActiveSlot, a.miniAnchorKey = miniSlotTrusted, descKey
-		a.bumpMiniGenLocked()
+		a.bumpMiniGenLocked(miniSlotTrusted)
 		a.miniMu.Unlock()
 		return
 	}
@@ -133,7 +133,7 @@ func (a *AppController) openTrustedMini(entry, descKey string, anchor miniAnchor
 	a.trustedMiniVisible = true
 	a.trustedMiniHiddenSince = time.Time{}
 	a.miniActiveSlot, a.miniAnchorKey = miniSlotTrusted, descKey
-	a.bumpMiniGenLocked()
+	a.bumpMiniGenLocked(miniSlotTrusted)
 	a.miniMu.Unlock()
 	a.placeMiniWindow(win, anchor, miniDefaultW, miniDefaultH)
 	win.Show()
@@ -175,7 +175,7 @@ func (a *AppController) openPluginMini(desc plugin.NotchEntryDescriptor, anchor 
 		a.pluginMiniVisible = true
 		a.pluginMiniHiddenSince = time.Time{}
 		a.miniActiveSlot, a.miniAnchorKey = miniSlotPlugin, desc.Key
-		a.bumpMiniGenLocked()
+		a.bumpMiniGenLocked(miniSlotPlugin)
 		a.miniMu.Unlock()
 		return
 	}
@@ -191,7 +191,7 @@ func (a *AppController) openPluginMini(desc plugin.NotchEntryDescriptor, anchor 
 	a.pluginMiniVisible = true
 	a.pluginMiniHiddenSince = time.Time{}
 	a.miniActiveSlot, a.miniAnchorKey = miniSlotPlugin, desc.Key
-	a.bumpMiniGenLocked()
+	a.bumpMiniGenLocked(miniSlotPlugin)
 	a.miniMu.Unlock()
 	w, h := clampMiniSize(desc.Action.Width, desc.Action.Height)
 	a.placeMiniWindow(win, anchor, float32(w), float32(h))
@@ -255,7 +255,7 @@ func (a *AppController) closeMiniPopover(slot string) {
 		a.miniActiveSlot = ""
 		a.miniAnchorKey = ""
 	}
-	gen := a.bumpMiniGenLocked()
+	gen := a.bumpMiniGenLocked(slot)
 	a.scheduleMiniTimersLocked(gen, slot)
 	a.miniMu.Unlock()
 	if win != nil && !win.IsDestroyed() {
@@ -264,15 +264,35 @@ func (a *AppController) closeMiniPopover(slot string) {
 	a.invalidateNotch()
 }
 
-func (a *AppController) bumpMiniGenLocked() uint64 {
-	a.miniGen++
-	for _, stop := range a.miniTimers {
-		if stop != nil {
-			stop()
+// bumpMiniGenLocked 推进指定槽代次并停掉该槽自己的回收定时器（另一槽定时器不受影响）。
+func (a *AppController) bumpMiniGenLocked(slot string) uint64 {
+	stopSlotTimers := func(blankStop, destroyStop func()) {
+		if blankStop != nil {
+			blankStop()
+		}
+		if destroyStop != nil {
+			destroyStop()
 		}
 	}
-	a.miniTimers = nil
-	return a.miniGen
+	switch slot {
+	case miniSlotPlugin:
+		a.pluginMiniGen++
+		stopSlotTimers(a.pluginMiniBlankStop, a.pluginMiniDestroyStop)
+		a.pluginMiniBlankStop, a.pluginMiniDestroyStop = nil, nil
+		return a.pluginMiniGen
+	default:
+		a.trustedMiniGen++
+		stopSlotTimers(a.trustedMiniBlankStop, a.trustedMiniDestroyStop)
+		a.trustedMiniBlankStop, a.trustedMiniDestroyStop = nil, nil
+		return a.trustedMiniGen
+	}
+}
+
+func (a *AppController) miniSlotGenLocked(slot string) uint64 {
+	if slot == miniSlotPlugin {
+		return a.pluginMiniGen
+	}
+	return a.trustedMiniGen
 }
 
 // scheduleMiniTimersLocked 为刚隐藏的槽排 30s blank / 5min destroy 回收（须持 miniMu）。
@@ -296,7 +316,11 @@ func (a *AppController) scheduleMiniTimersLocked(gen uint64, slot string) {
 	stopDestroy := a.afterPluginFunc(destroyDelay, func() {
 		a.dispatchPlugin(func() { a.miniTimerFired(gen, slot, true) })
 	})
-	a.miniTimers = []func(){stopBlank, stopDestroy}
+	if slot == miniSlotPlugin {
+		a.pluginMiniBlankStop, a.pluginMiniDestroyStop = stopBlank, stopDestroy
+	} else {
+		a.trustedMiniBlankStop, a.trustedMiniDestroyStop = stopBlank, stopDestroy
+	}
 }
 
 func maxDuration(a, b time.Duration) time.Duration {
@@ -308,8 +332,8 @@ func maxDuration(a, b time.Duration) time.Duration {
 
 func (a *AppController) miniTimerFired(gen uint64, slot string, destroy bool) {
 	a.miniMu.Lock()
-	defer a.miniMu.Unlock()
-	if gen != a.miniGen {
+	if gen != a.miniSlotGenLocked(slot) {
+		a.miniMu.Unlock()
 		return
 	}
 	var visible bool
@@ -322,13 +346,18 @@ func (a *AppController) miniTimerFired(gen uint64, slot string, destroy bool) {
 	blank, shouldDestroy := miniRecycleDue(visible, hiddenSince, a.pluginClock())
 	if destroy {
 		if shouldDestroy {
-			a.destroyMiniSlotLocked(slot)
+			wv, win := a.takeMiniSlotLocked(slot)
+			a.miniMu.Unlock()
+			a.destroyTakenMiniSlot(slot, wv, win)
+			return
 		}
+		a.miniMu.Unlock()
 		return
 	}
 	if blank {
 		a.blankMiniSlotLocked(slot)
 	}
+	a.miniMu.Unlock()
 }
 
 func (a *AppController) blankMiniSlotLocked(slot string) {
@@ -351,38 +380,46 @@ func (a *AppController) blankMiniSlotLocked(slot string) {
 	}
 }
 
-func (a *AppController) destroyMiniSlotLocked(slot string) {
+// takeMiniSlotLocked 在 miniMu 持有期间取出指定槽窗口并清空字段（不销毁）：
+// 调用方必须释放 miniMu 后再 destroyTakenMiniSlot——窗口 Destroy 可能同步触发 OnBlur，
+// 持锁销毁会与 OnBlur 回调争抢 miniMu 形成死锁。
+func (a *AppController) takeMiniSlotLocked(slot string) (wv *mygo.WebView, win *mygo.Window) {
 	if slot == miniSlotPlugin {
-		if a.pluginMiniWV != nil {
-			if pg := a.pluginMiniWV.Page(); pg != nil {
-				a.ensurePluginPages().Unregister(pg)
-			}
-			a.pluginMiniWV.Destroy()
-			a.pluginMiniWV = nil
-		}
-		if a.pluginMiniWin != nil {
-			a.pluginMiniWin.Destroy()
-			a.pluginMiniWin = nil
-		}
+		wv, win = a.pluginMiniWV, a.pluginMiniWin
+		a.pluginMiniWV, a.pluginMiniWin = nil, nil
 		a.pluginMiniLoadedURL, a.pluginMiniPluginID, a.pluginMiniEntryKey = "", "", ""
+		a.pluginMiniEntryID, a.pluginMiniPage, a.pluginMiniTitle = "", "", ""
 		a.pluginMiniVisible, a.pluginMiniHold = false, false
 		a.pluginMiniHiddenSince = time.Time{}
+		a.pluginMiniBlankStop, a.pluginMiniDestroyStop = nil, nil
 	} else {
-		if a.trustedMiniWV != nil {
-			a.trustedMiniWV.Destroy()
-			a.trustedMiniWV = nil
-		}
-		if a.trustedMiniWin != nil {
-			a.trustedMiniWin.Destroy()
-			a.trustedMiniWin = nil
-		}
+		wv, win = a.trustedMiniWV, a.trustedMiniWin
+		a.trustedMiniWV, a.trustedMiniWin = nil, nil
 		a.trustedMiniLoadedURL, a.trustedMiniEntry, a.trustedMiniKey = "", "", ""
+		a.trustedMiniTitle = ""
 		a.trustedMiniVisible, a.trustedMiniHold = false, false
 		a.trustedMiniHiddenSince = time.Time{}
+		a.trustedMiniBlankStop, a.trustedMiniDestroyStop = nil, nil
 	}
 	if a.miniActiveSlot == slot {
 		a.miniActiveSlot = ""
 		a.miniAnchorKey = ""
+	}
+	return wv, win
+}
+
+// destroyTakenMiniSlot 销毁已取出（字段已清空）的迷你窗口；必须在 miniMu 之外调用。
+func (a *AppController) destroyTakenMiniSlot(slot string, wv *mygo.WebView, win *mygo.Window) {
+	if slot == miniSlotPlugin && wv != nil {
+		if pg := wv.Page(); pg != nil {
+			a.ensurePluginPages().Unregister(pg)
+		}
+	}
+	if wv != nil {
+		wv.Destroy()
+	}
+	if win != nil {
+		win.Destroy()
 	}
 }
 
@@ -390,17 +427,21 @@ func (a *AppController) destroyMiniSlotLocked(slot string) {
 func (a *AppController) destroyPluginMiniSlot() {
 	a.closeMiniPopover(miniSlotPlugin)
 	a.miniMu.Lock()
-	defer a.miniMu.Unlock()
-	a.destroyMiniSlotLocked(miniSlotPlugin)
+	wv, win := a.takeMiniSlotLocked(miniSlotPlugin)
+	a.miniMu.Unlock()
+	a.destroyTakenMiniSlot(miniSlotPlugin, wv, win)
 }
 
 // cleanupMiniPopovers 退出时统一回收双槽（停计时、销毁窗口），幂等。
 func (a *AppController) cleanupMiniPopovers() {
 	a.miniMu.Lock()
-	defer a.miniMu.Unlock()
-	a.bumpMiniGenLocked()
-	a.destroyMiniSlotLocked(miniSlotTrusted)
-	a.destroyMiniSlotLocked(miniSlotPlugin)
+	a.bumpMiniGenLocked(miniSlotTrusted)
+	a.bumpMiniGenLocked(miniSlotPlugin)
+	trustedWV, trustedWin := a.takeMiniSlotLocked(miniSlotTrusted)
+	pluginWV, pluginWin := a.takeMiniSlotLocked(miniSlotPlugin)
+	a.miniMu.Unlock()
+	a.destroyTakenMiniSlot(miniSlotTrusted, trustedWV, trustedWin)
+	a.destroyTakenMiniSlot(miniSlotPlugin, pluginWV, pluginWin)
 }
 
 // toggleMiniHold 切换指定槽钉住（Hold）：钉住后失焦不自动收起。
@@ -462,8 +503,9 @@ func (a *AppController) ensureTrustedMiniWindow(entry string) (*mygo.Window, *my
 		a.miniMu.Unlock()
 		return win, wv
 	}
-	a.destroyMiniSlotLocked(miniSlotTrusted)
+	oldWV, oldWin := a.takeMiniSlotLocked(miniSlotTrusted)
 	a.miniMu.Unlock()
+	a.destroyTakenMiniSlot(miniSlotTrusted, oldWV, oldWin)
 
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title: "assetry 迷你浮窗", Width: miniDefaultW, Height: miniDefaultH,
@@ -514,13 +556,9 @@ func (a *AppController) ensurePluginMiniWindow(desc plugin.NotchEntryDescriptor)
 		a.miniMu.Unlock()
 		return win, wv
 	}
-	if a.pluginMiniWV != nil {
-		if pg := a.pluginMiniWV.Page(); pg != nil {
-			a.ensurePluginPages().Unregister(pg)
-		}
-	}
-	a.destroyMiniSlotLocked(miniSlotPlugin)
+	oldWV, oldWin := a.takeMiniSlotLocked(miniSlotPlugin)
 	a.miniMu.Unlock()
+	a.destroyTakenMiniSlot(miniSlotPlugin, oldWV, oldWin)
 
 	w, h := clampMiniSize(desc.Action.Width, desc.Action.Height)
 	win := mygo.NewWindow(mygo.WindowOptions{

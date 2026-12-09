@@ -298,6 +298,11 @@ func (s *Service) notifyChanged(reason string) {
 	}
 }
 
+// invalidateBootstrapCache 使已缓存的首屏 mounts 列表立即失效（挂载增删改路径在主线程调用）。
+func (s *Service) invalidateBootstrapCache() {
+	s.bootstrapCacheValid = false
+}
+
 // GetBootstrap 返回主窗首屏数据（按库修订号 O(1) 缓存）。
 func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (BootstrapResponse, error) {
@@ -1098,6 +1103,7 @@ func (s *Service) AddMount(ctx context.Context, req AddMountRequest) (MountDTO, 
 		if err != nil {
 			return MountDTO{}, err
 		}
+		s.invalidateBootstrapCache()
 		s.notifyChanged("mount:add")
 		return s.buildMountDTO(st, m), nil
 	})
@@ -1126,6 +1132,7 @@ func (s *Service) CreateWorkspaceMount(ctx context.Context, req CreateWorkspaceR
 		if err != nil {
 			return MountDTO{}, err
 		}
+		s.invalidateBootstrapCache()
 		s.notifyChanged("mount:add")
 		return s.buildMountDTO(st, m), nil
 	})
@@ -1145,6 +1152,7 @@ func (s *Service) UpdateMountCapability(ctx context.Context, mountUID, capabilit
 		if !ok {
 			return MountDTO{}, fmt.Errorf("找不到挂载文件夹: %s", mountUID)
 		}
+		s.invalidateBootstrapCache()
 		s.notifyChanged("mount:update")
 		return s.buildMountDTO(st, m), nil
 	})
@@ -1155,6 +1163,7 @@ func (s *Service) RemoveMount(ctx context.Context, mountUID string) error {
 		if err := st.RemoveMount(strings.TrimSpace(mountUID)); err != nil {
 			return err
 		}
+		s.invalidateBootstrapCache()
 		s.notifyChanged("mount:remove")
 		return nil
 	})

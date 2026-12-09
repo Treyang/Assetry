@@ -223,6 +223,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`,
 	if err := s.reloadMountsFromDB(ctx); err != nil {
 		return model.Mount{}, err
 	}
+	// 挂载表变化必须推进读修订：否则门面 bootstrap 缓存（按 ReadRevision 键）会继续返回旧挂载列表。
+	s.invalidateSearchCache()
 	if val.InICloudDrive {
 		s.notifyMain(model.NoticeInfo, fmt.Sprintf("「%s」位于 iCloud Drive 下，云端同步中的文件编辑可能产生冲突副本", displayName))
 	}
@@ -243,7 +245,12 @@ func (s *LibraryStore) updateMountField(mountUID, col, val, errAction string) er
 	if _, err := s.db.Execute(ctx, `UPDATE mounts SET `+col+` = ?, updated_at = ? WHERE id = ?`, val, s.nowFn().UnixMilli(), m.ID); err != nil {
 		return fmt.Errorf("%s失败: %w", errAction, err)
 	}
-	return s.reloadMountsFromDB(ctx)
+	if err := s.reloadMountsFromDB(ctx); err != nil {
+		return err
+	}
+	// 权限/模板/重命名都会改变 bootstrap 展示字段，推进读修订使门面缓存即时失效。
+	s.invalidateSearchCache()
+	return nil
 }
 
 // UpdateMountDefaultTier 修改文件夹默认归属，切为 asset/source 时同步更新未锁定条目。
@@ -304,6 +311,11 @@ func (s *LibraryStore) RenameMount(mountUID, displayName string) error {
 	name := strings.TrimSpace(displayName)
 	if name == "" {
 		return fmt.Errorf("文件夹显示名称不能为空")
+	}
+	if m, ok := s.MountByUID(mountUID); ok {
+		if m.Kind == model.MountKindSystemInbox || m.Kind == model.MountKindSystemCollections || m.Kind == model.MountKindSystemScreenshots || s.isScreenshotsMount(m) {
+			return fmt.Errorf("内置目录「%s」不可重命名", m.DisplayName)
+		}
 	}
 	return s.updateMountField(mountUID, "display_name", name, "重命名文件夹")
 }
@@ -368,6 +380,7 @@ func (s *LibraryStore) RefreshMountOnlineStates() bool {
 	}
 	if changed {
 		s.rebuildMountIndex()
+		s.invalidateSearchCache()
 	}
 	return changed
 }

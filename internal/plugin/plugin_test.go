@@ -25,6 +25,7 @@ type fakeBackend struct {
 	badgeNotified   []string
 	mediaFiles      map[string]string // route+"/"+uid -> 绝对路径
 	createdUID      string
+	getErr          error // 非空时 GetAsset 原样返回（脱敏断言注入）
 }
 
 func newFakeBackend() *fakeBackend {
@@ -44,6 +45,9 @@ func (f *fakeBackend) SearchAssets(_ context.Context, req AssetSearchRequest) (A
 }
 
 func (f *fakeBackend) GetAsset(_ context.Context, uid string) (AssetDetail, error) {
+	if f.getErr != nil {
+		return AssetDetail{}, f.getErr
+	}
 	if uid == "missing" {
 		return AssetDetail{}, fmt.Errorf("%w: 条目不存在", ErrNotFound)
 	}

@@ -122,6 +122,7 @@ func (s *Service) RelocateMount(ctx context.Context, req RelocateMountRequest) (
 		if err != nil {
 			return MountDTO{}, err
 		}
+		s.invalidateBootstrapCache()
 		s.notifyChanged("mount:relocate")
 		return s.buildMountDTO(st, m), nil
 	})

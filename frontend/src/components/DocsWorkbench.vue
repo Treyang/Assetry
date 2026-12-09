@@ -197,7 +197,8 @@ defineExpose({ getContainerEl: () => listRef.value, focusItem, saveIfDirty: save
 :deep(.md-body p) { margin: 0 0 14px; }
 :deep(.md-body ul), :deep(.md-body ol) { margin: 0 0 14px; padding-left: 24px; }
 :deep(.md-body li) { margin: 4px 0; }
-:deep(.md-task) { margin-right: 8px; vertical-align: -2px; }
+:deep(.md-task-item) { list-style: none; display: flex; align-items: baseline; gap: 6px; }
+:deep(.md-task) { margin: 0; flex-shrink: 0; vertical-align: -2px; }
 :deep(.md-body blockquote) { margin: 0 0 14px; padding: 4px 16px; border-left: 3px solid var(--line); color: var(--ink-secondary); }
 :deep(.md-alert) { margin: 0 0 14px; padding: 10px 14px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius-md); background: var(--soft); }
 :deep(.md-alert.is-tip) { border-left-color: var(--online); }
@@ -213,7 +214,7 @@ defineExpose({ getContainerEl: () => listRef.value, focusItem, saveIfDirty: save
 :deep(.md-inline-code) { padding: 1px 5px; border-radius: 4px; background: var(--soft); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.92em; }
 :deep(.md-table-wrap) { overflow-x: auto; margin: 0 0 14px; }
 :deep(.md-table) { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
-:deep(.md-table th), :deep(.md-table td) { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
+:deep(.md-table th), :deep(.md-table td) { border: 1px solid var(--line); padding: 6px 10px; text-align: left; white-space: nowrap; min-width: 2em; }
 :deep(.md-table th) { background: var(--soft); font-weight: 600; }
 :deep(.md-hr) { border: 0; border-top: 1px solid var(--line); margin: 20px 0; }
 :deep(.md-link) { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }

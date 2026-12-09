@@ -3,6 +3,7 @@ package facade
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"regexp"
@@ -53,6 +54,9 @@ type RenderMarkdownRequest struct {
 
 const maxRenderMarkdownBytes = 8 * 1024 * 1024
 
+// maxMarkdownDepth 是 AST 转换递归深度上限：超深嵌套（恶意引用链/强调链）截断为纯文本，防爆栈。
+const maxMarkdownDepth = 64
+
 var mdSchemePattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.\-]*:`)
 
 // RenderMarkdown 把 Markdown 解析为白名单结构化 AST（原始 HTML 降级、危险协议拒绝、远程图片拦截）。
@@ -78,7 +82,20 @@ func (s *Service) RenderMarkdown(ctx context.Context, req RenderMarkdownRequest)
 			if absPath == "" {
 				return MarkdownASTDTO{}, fmt.Errorf("该条目没有本地文件，无法渲染 Markdown 预览")
 			}
-			data, err := os.ReadFile(absPath)
+			// 先 Stat 拒读超限文件，再 LimitReader 兜底：大文件绝不整读进内存卡住主线程。
+			info, err := os.Stat(absPath)
+			if err != nil {
+				return MarkdownASTDTO{}, fmt.Errorf("读取文档正文失败：%w", err)
+			}
+			if info.Size() > maxRenderMarkdownBytes {
+				return MarkdownASTDTO{}, fmt.Errorf("文档超过 %d 字节上限，无法渲染预览", maxRenderMarkdownBytes)
+			}
+			file, err := os.Open(absPath)
+			if err != nil {
+				return MarkdownASTDTO{}, fmt.Errorf("读取文档正文失败：%w", err)
+			}
+			defer file.Close()
+			data, err := io.ReadAll(io.LimitReader(file, maxRenderMarkdownBytes+1))
 			if err != nil {
 				return MarkdownASTDTO{}, fmt.Errorf("读取文档正文失败：%w", err)
 			}
@@ -93,7 +110,7 @@ func (s *Service) RenderMarkdown(ctx context.Context, req RenderMarkdownRequest)
 		resolver := &markdownRefResolver{st: st, current: current}
 		root := MarkdownNodeDTO{Type: "root", Children: []MarkdownNodeDTO{}}
 		for childIdx := range doc.Children(0) {
-			root.Children = append(root.Children, resolver.convertBlock(doc, childIdx, false))
+			root.Children = append(root.Children, resolver.convertBlock(doc, childIdx, false, 0))
 		}
 		return MarkdownASTDTO{ItemID: itemID, Root: root}, nil
 	})
@@ -106,22 +123,27 @@ type markdownRefResolver struct {
 	indexBuilt bool
 }
 
-func (r *markdownRefResolver) convertBlock(doc *parser.Document, idx int, parentHeader bool) MarkdownNodeDTO {
+func (r *markdownRefResolver) convertBlock(doc *parser.Document, idx int, parentHeader bool, depth int) MarkdownNodeDTO {
 	block := doc.Block(idx)
 	if block == nil {
 		return MarkdownNodeDTO{Type: "paragraph"}
 	}
+	if depth > maxMarkdownDepth {
+		// 超深嵌套截断为纯文本段落，绝不继续递归。
+		text := strings.TrimSuffix(doc.Lines(idx), "\n")
+		return MarkdownNodeDTO{Type: "paragraph", Children: []MarkdownNodeDTO{{Type: "text", Text: text}}}
+	}
 	childBlocks := func() []MarkdownNodeDTO {
 		out := []MarkdownNodeDTO{}
 		for childIdx := range doc.Children(idx) {
-			out = append(out, r.convertBlock(doc, childIdx, block.Header && block.Kind == parser.TableRow))
+			out = append(out, r.convertBlock(doc, childIdx, block.Header && block.Kind == parser.TableRow, depth+1))
 		}
 		return out
 	}
 
 	switch block.Kind {
 	case parser.Heading:
-		return MarkdownNodeDTO{Type: "heading", Level: block.Level, Children: r.convertInlines(doc.Inlines(idx))}
+		return MarkdownNodeDTO{Type: "heading", Level: block.Level, Children: r.convertInlines(doc.Inlines(idx), depth)}
 	case parser.ThematicBreak:
 		return MarkdownNodeDTO{Type: "thematic_break"}
 	case parser.CodeBlock:
@@ -163,21 +185,29 @@ func (r *markdownRefResolver) convertBlock(doc *parser.Document, idx int, parent
 	case parser.TableRow:
 		return MarkdownNodeDTO{Type: "table_row", Header: block.Header, Children: childBlocks()}
 	case parser.TableCell:
-		return MarkdownNodeDTO{Type: "table_cell", Header: parentHeader, Children: r.convertInlines(doc.Inlines(idx))}
+		return MarkdownNodeDTO{Type: "table_cell", Header: parentHeader, Children: r.convertInlines(doc.Inlines(idx), depth)}
 	case parser.FootnoteDefinition:
 		return MarkdownNodeDTO{Type: "blockquote", Label: block.Label(), Children: childBlocks()}
 	case parser.MathBlock:
 		return MarkdownNodeDTO{Type: "code_block", Language: "math", Text: strings.TrimSuffix(doc.Lines(idx), "\n")}
 	default: // Paragraph 及兜底Kind
-		return MarkdownNodeDTO{Type: "paragraph", Children: r.convertInlines(doc.Inlines(idx))}
+		return MarkdownNodeDTO{Type: "paragraph", Children: r.convertInlines(doc.Inlines(idx), depth)}
 	}
 }
 
-func (r *markdownRefResolver) convertInlines(inlines []parser.Inline) []MarkdownNodeDTO {
-	return r.convertInlineRange(inlines, 0, len(inlines))
+func (r *markdownRefResolver) convertInlines(inlines []parser.Inline, depth int) []MarkdownNodeDTO {
+	return r.convertInlineRange(inlines, 0, len(inlines), depth)
 }
 
-func (r *markdownRefResolver) convertInlineRange(inlines []parser.Inline, start, end int) []MarkdownNodeDTO {
+func (r *markdownRefResolver) convertInlineRange(inlines []parser.Inline, start, end int, depth int) []MarkdownNodeDTO {
+	if depth > maxMarkdownDepth {
+		// 超深行内嵌套压平为纯文本，绝不继续递归。
+		var flat strings.Builder
+		for i := start; i < end; i++ {
+			flat.WriteString(inlines[i].Text)
+		}
+		return []MarkdownNodeDTO{{Type: "text", Text: flat.String()}}
+	}
 	out := []MarkdownNodeDTO{}
 	for i := start; i < end; {
 		in := inlines[i]
@@ -189,7 +219,7 @@ func (r *markdownRefResolver) convertInlineRange(inlines []parser.Inline, start,
 			if i+1 >= childEnd {
 				return []MarkdownNodeDTO{}
 			}
-			return r.convertInlineRange(inlines, i+1, childEnd)
+			return r.convertInlineRange(inlines, i+1, childEnd, depth+1)
 		}
 		switch in.Kind {
 		case parser.Text:

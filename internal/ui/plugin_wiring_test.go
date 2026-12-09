@@ -513,3 +513,19 @@ func TestFacadePluginManagementIPCAndUninstallKeepsAssets(t *testing.T) {
 		t.Fatalf("槽状态未生效: %+v", st)
 	}
 }
+
+func TestPluginBackendCreateTextRecordsOwnedSynchronously(t *testing.T) {
+	ctrl, _, backend := newPluginWiringController(t)
+	mgr := ctrl.currentPluginManager()
+	id := plugin.BuiltinQuickNoteID
+	created, err := backend.CreateTextAsset(context.Background(), plugin.CreateTextAssetRequest{
+		PluginID: id, Target: "inbox", Name: "同步登记便签.md", Content: "sync owned body\n", Kind: "text",
+	})
+	if err != nil {
+		t.Fatalf("CreateTextAsset 失败: %v", err)
+	}
+	// 后端回调返回后归属必须已在同一主线程回调内登记（无 RPC 层后补窗口）。
+	if !mgr.Owns(id, created.UID) {
+		t.Fatalf("主线程提交落库的同一回调内应已登记归属 uid=%s", created.UID)
+	}
+}

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { assetryClient, EMPTY_PREFERENCES, normalizeNotchLine } from '../api/client'
+import { assetryClient, EMPTY_PREFERENCES, normalizeNotchLine, notchLineEntryEnabled, notchLineEntryStyle } from '../api/client'
 import type {
   AIEnabledModel, AISettings, AIRuleTrialResult,
   BridgeStatusDTO, CaptureStatusDTO, ItemGroupDTO, MountDTO, NotchEntryDescriptorDTO, PluginInfoDTO, PreferencesDTO, TileSkin, TileSize,
@@ -285,21 +285,32 @@ async function confirmUninstall() {
     emit('toast', error instanceof Error ? error.message : '卸载插件失败')
   } finally { pluginsBusy.value = false }
 }
-/** 017 M3 挂线入口行 helpers：偏好缺省启用，按 order 排序后物化回写即时保存。 */
+/** 017 M3 挂线入口行 helpers：偏好缺省启用，按 order 排序后物化回写即时保存。
+ *  只读视图恒走 notchLine（纯读 computed）；ensureNotchLine 仅允许 setter/事件处理器调用，
+ *  严禁在 template/computed/getter 中调用——渲染期回写响应式状态会触发无限重渲染死循环。 */
+const notchLine = computed(() => normalizeNotchLine(preferences.value.notchLine))
 function ensureNotchLine() {
   preferences.value.notchLine = normalizeNotchLine(preferences.value.notchLine)
   return preferences.value.notchLine
 }
+const defaultItemSize = computed({
+  get: () => notchLine.value.defaultItemSize,
+  set: (value: TileSize) => { ensureNotchLine().defaultItemSize = value },
+})
+const defaultItemSkin = computed({
+  get: () => notchLine.value.defaultItemSkin,
+  set: (value: TileSkin) => { ensureNotchLine().defaultItemSkin = value },
+})
 const orderedLineEntries = computed<NotchEntryDescriptorDTO[]>(() => {
-  const line = preferences.value.notchLine
-  const orderOf = (key: string) => line?.entries.find((entry) => entry.key === key)?.order ?? Number.MAX_SAFE_INTEGER
+  const line = notchLine.value
+  const orderOf = (key: string) => line.entries.find((entry) => entry.key === key)?.order ?? Number.MAX_SAFE_INTEGER
   return [...(preferences.value.availableNotchEntries ?? [])]
     .map((desc, index) => ({ desc, index }))
     .sort((a, b) => (orderOf(a.desc.key) - orderOf(b.desc.key)) || (a.index - b.index))
     .map((item) => item.desc)
 })
 function lineEntryEnabled(key: string) {
-  return ensureNotchLine().entries.find((entry) => entry.key === key)?.enabled ?? true
+  return notchLineEntryEnabled(notchLine.value, key)
 }
 function materializeLineEntries(ordered: NotchEntryDescriptorDTO[], overrides: Record<string, boolean> = {}) {
   const line = ensureNotchLine()
@@ -323,12 +334,7 @@ function moveLineEntry(index: number, direction: -1 | 1) {
   schedulePrefs()
 }
 function lineEntryStyle(desc: NotchEntryDescriptorDTO) {
-  const override = ensureNotchLine().styleOverrides[`entry:${desc.key}`]
-  return {
-    size: (override?.size || desc.defaultStyle?.size || 'M') as TileSize,
-    skin: (override?.skin || desc.defaultStyle?.skin || 'clip-tag') as TileSkin,
-    accent: override?.accent || desc.defaultStyle?.accent || '',
-  }
+  return notchLineEntryStyle(notchLine.value, desc)
 }
 function setLineEntryStyle(key: string, patch: Partial<{ size: TileSize; skin: TileSkin; accent: string }>) {
   const line = ensureNotchLine()
@@ -400,7 +406,7 @@ onBeforeUnmount(() => flushPrefs())
               <label>强调色<span class="color-input"><input type="color" :value="lineEntryStyle(desc).accent || '#C66142'" @input="setLineEntryStyle(desc.key, { accent: ($event.target as HTMLInputElement).value.toUpperCase() })" /><input type="text" placeholder="#C66142" pattern="#[0-9A-Fa-f]{6}" :value="lineEntryStyle(desc).accent" @change="setLineEntryStyle(desc.key, { accent: ($event.target as HTMLInputElement).value.toUpperCase() })" /></span></label>
               <div class="accent-swatches"><button v-for="hex in ACCENT_PRESETS" :key="hex" type="button" :style="{ backgroundColor: hex }" :aria-label="`强调色 ${hex}`" @click="setLineEntryStyle(desc.key, { accent: hex })" /></div>
             </div></section>
-            <section class="settings-card"><h3>右区动态项</h3><div class="form-grid"><label>默认尺寸<select v-model="ensureNotchLine().defaultItemSize" @change="schedulePrefs"><option v-for="opt in TILE_SIZE_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option></select></label><label>默认皮肤<select v-model="ensureNotchLine().defaultItemSkin" @change="schedulePrefs"><option v-for="opt in TILE_SKIN_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option></select></label></div><p class="card-note">最新收容与截屏自动挂到右区；已固定 {{ ensureNotchLine().pins.length }} 项 · 已移出挂线 {{ ensureNotchLine().dismissed.length }} 项。点卡片右上角「×」只移出挂线、不删文件。</p><div class="button-row"><button type="button" class="btn btn-subtle" @click="resetDismissedFromLine">重置已隐藏的挂线项</button></div></section>
+            <section class="settings-card"><h3>右区动态项</h3><div class="form-grid"><label>默认尺寸<select v-model="defaultItemSize" @change="schedulePrefs"><option v-for="opt in TILE_SIZE_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option></select></label><label>默认皮肤<select v-model="defaultItemSkin" @change="schedulePrefs"><option v-for="opt in TILE_SKIN_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option></select></label></div><p class="card-note">最新收容与截屏自动挂到右区；已固定 {{ notchLine.pins.length }} 项 · 已移出挂线 {{ notchLine.dismissed.length }} 项。点卡片右上角「×」只移出挂线、不删文件。</p><div class="button-row"><button type="button" class="btn btn-subtle" @click="resetDismissedFromLine">重置已隐藏的挂线项</button></div></section>
             <section class="settings-card"><h3>面板模块</h3><label class="switch-setting"><span><strong>快记</strong><small>直接记录文本或链接。</small></span><input v-model="preferences.notchShowQuickText" type="checkbox" role="switch" @change="schedulePrefs" /></label><label class="switch-setting"><span><strong>整理条</strong><small>拖入后可快捷整理。</small></span><input v-model="preferences.notchShowOrganize" type="checkbox" role="switch" @change="schedulePrefs" /></label></section>
             <section class="settings-card"><h3>默认拖入落点</h3><label>文件夹<select v-model="preferences.defaultDropMountUid" @change="schedulePrefs"><option value="">内置收件箱</option><option v-for="mount in writableMounts" :key="mount.uid" :value="mount.uid">{{ mount.name }}</option></select></label><p class="card-note">只列出在线且可写的文件夹。</p></section>
           </template>

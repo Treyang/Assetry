@@ -444,6 +444,15 @@ func (b *pluginHostBackend) CreateTextAsset(ctx context.Context, req plugin.Crea
 		if !ok {
 			stored = item
 		}
+		// 归属登记与落库在同一主线程回调内同步完成：RPC 协程随后即便被取消，
+		// 已提交资产也绝不会出现「已落库未登记归属」的孤儿窗口（Add 幂等，RPC 层再登记一次无害）。
+		if pluginID := strings.TrimSpace(req.PluginID); pluginID != "" {
+			if mgr := a.currentPluginManager(); mgr != nil {
+				if err := mgr.RecordOwned(pluginID, stored.UID); err != nil {
+					return plugin.CreatedAssetResult{}, fmt.Errorf("host_unavailable: 登记新建条目归属失败: %w", err)
+				}
+			}
+		}
 		a.notifyVueStateChanged("plugin:asset-created")
 		a.pumpOCR()
 		a.pumpThumb()

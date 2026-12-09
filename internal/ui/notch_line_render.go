@@ -16,9 +16,12 @@ import (
 // Spring Duration 420ms + Bounce 0.28）+ 悬停微抬（1.035 放大、-2pt 上移）。
 // 仅动 transform/opacity，系统开启减弱动态效果时不做位移动画。
 
-// lineRopeY 返回绳子在 x 处的 y（ropeTop=8，抛物线中点下垂 sag=min(30, w*0.018)）。
+// lineRopeTop 是绳索端点相对 line-canvas 顶部的 y（端点贴近画布顶、弧垂于画布内）。
+const lineRopeTop float32 = 8
+
+// lineRopeY 返回绳子在 x 处的画布相对 y（ropeTop=8，抛物线中点下垂 sag=min(30, w*0.018)）。
 func lineRopeY(x, w float32) float32 {
-	const ropeTop float32 = 8
+	const ropeTop float32 = lineRopeTop
 	if w <= 0 {
 		return ropeTop
 	}
@@ -27,13 +30,15 @@ func lineRopeY(x, w float32) float32 {
 	return ropeTop + 4*sag*f*(1-f)
 }
 
-func drawLineRope(p *ui.Painter, w float32) {
+// drawLineRope 按画布矩形 r 的原点绘制绳索：端点 y=r.Y+8、弧垂向下，全程落在 line-canvas 内，
+// 不侵入其上方的头行标题栏（早先按窗口原点误画会穿透标题文字）。
+func drawLineRope(p *ui.Painter, r ui.Rect) {
 	const extend float32 = 20
-	sag := min(float32(30), w*0.018)
+	sag := min(float32(30), r.W*0.018)
 	build := func(dy float32) *ui.Path {
 		path := &ui.Path{}
-		path.MoveTo(-extend, 8+dy)
-		path.QuadTo(w/2, 8+dy+2*sag, w+extend, 8+dy)
+		path.MoveTo(r.X-extend, r.Y+lineRopeTop+dy)
+		path.QuadTo(r.X+r.W/2, r.Y+lineRopeTop+dy+2*sag, r.X+r.W+extend, r.Y+lineRopeTop+dy)
 		return path
 	}
 	p.StrokePath(build(1.2), 1.4, ui.RGBA(0, 0, 0, 0.22))
@@ -107,6 +112,12 @@ func (a *AppController) renderNotchLinePanel(c *ui.Context) {
 		screenW = 1440
 	}
 	winW, winH, layout := a.lineExpandedWindowSize(screenW)
+	// 面板宽绝不超过刘海窗口当前实际宽（窗口尺寸同步滞后一帧时防左右裁切）。
+	if a.notchWin != nil && !a.notchWin.IsDestroyed() {
+		if bw := a.notchWin.Bounds().Width; bw > 0 && winW > bw {
+			winW = bw
+		}
+	}
 	descByKey := make(map[string]plugin.NotchEntryDescriptor)
 	for _, d := range a.availableNotchEntries() {
 		descByKey[d.Key] = d
@@ -167,7 +178,7 @@ func (a *AppController) renderNotchLinePanel(c *ui.Context) {
 func (a *AppController) renderLineCanvas(c *ui.Context, layout LineLayoutResult, descByKey map[string]plugin.NotchEntryDescriptor) {
 	canvasW, canvasH := layout.WindowWidth, layout.WindowHeight
 	canvas := ui.Box(c.Key("line-canvas")).Size(canvasW, canvasH).Draw(func(p *ui.Painter, r ui.Rect) {
-		drawLineRope(p, r.W)
+		drawLineRope(p, r)
 	})
 	canvas.Children(func() {
 		for _, pl := range layout.Placements {
@@ -439,27 +450,42 @@ func (a *AppController) renderLineItemActions(c *ui.Context, pl TilePlacement, i
 		}
 		return ColorNotchWhite
 	}
-	small := func(key, label string, active bool, hit *bool) {
-		btn := ui.Box(c.Key(key)).Padding(2, 7).Radius(8).Shrink(0).Background(btnBG(active)).Cursor(ui.CursorPointer)
+	small := func(key, label, tip string, active bool, hit *bool) {
+		btn := ui.Box(c.Key(key)).Padding(2, 5).Radius(8).Shrink(0).Background(btnBG(active)).Cursor(ui.CursorPointer).Tooltip(tip)
 		if btn.Clicked() {
 			*hit = true
 		}
 		btn.Children(func() { ui.Text(c, label).FontSize(9.5).Bold().TextColor(btnFG(active)).NoWrap() })
 	}
-	featuredLabel := "精选"
-	if featured {
-		featuredLabel = "已精选"
-	}
-	pinLabel := "固定"
-	if pinned {
-		pinLabel = "已固定"
-	}
-	ui.Row(c.Key("line-acts-" + pl.Key)).Absolute().Top(4).Right(4).Gap(4).AlignItems(ui.Center).Children(func() {
-		small("line-pin-"+pl.Key, pinLabel, pinned, pinHit)
-		small("line-feat-"+pl.Key, featuredLabel, featured, featHit)
-		small("line-close-"+pl.Key, "✕", false, closeHit)
+	pinLabel, featLabel, closeLabel := lineHoverActionLabels(pinned, featured)
+	// 紧凑单字标签保证整条宽度留在 88pt 标准卡内侧（Top/Right 各 4pt），不再被卡片 Clip 裁掉左半。
+	ui.Row(c.Key("line-acts-" + pl.Key)).Absolute().Top(4).Right(4).Gap(3).AlignItems(ui.Center).Children(func() {
+		small("line-pin-"+pl.Key, pinLabel, "固定到挂线左区", pinned, pinHit)
+		small("line-feat-"+pl.Key, featLabel, "标为精选资产", featured, featHit)
+		small("line-close-"+pl.Key, closeLabel, "移出挂线（不删文件）", false, closeHit)
 	})
 	_ = fg
+}
+
+// lineHoverActionLabels 悬停操作条紧凑标签（纯函数）：钉 / 精或★ / ×，保证落进标准卡宽。
+func lineHoverActionLabels(pinned, featured bool) (pinLabel, featLabel, closeLabel string) {
+	pinLabel = "钉"
+	if pinned {
+		pinLabel = "已钉"
+	}
+	featLabel = "精"
+	if featured {
+		featLabel = "★"
+	}
+	return pinLabel, featLabel, "×"
+}
+
+// entryInitial 取标题首字符（按 rune 整体取，严禁按字节切片切碎多字节字符出 U+FFFD）。
+func entryInitial(title string) string {
+	for _, r := range title {
+		return string(r)
+	}
+	return "?"
 }
 
 func (a *AppController) renderLineEntryContent(c *ui.Context, pl TilePlacement, desc plugin.NotchEntryDescriptor, fg, accent ui.Color) {
@@ -478,7 +504,7 @@ func (a *AppController) renderLineEntryContent(c *ui.Context, pl TilePlacement, 
 			summary, progress = st.Summary, st.Progress
 		}
 	}
-	initial := strings.ToUpper(title[:min(1, len(title))])
+	initial := strings.ToUpper(entryInitial(title))
 	content := func() {
 		switch pl.Style.Size {
 		case TileSizeS:

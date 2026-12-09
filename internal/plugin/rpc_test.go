@@ -421,3 +421,102 @@ func TestContentRulesJSONBlocksExternal(t *testing.T) {
 		}
 	}
 }
+
+func TestRPCNotchBadgeRejectsForgedKeys(t *testing.T) {
+	backend := newFakeBackend()
+	mgr, h, _ := setupHandler(t, backend)
+	id := BuiltinQuickNoteID
+	for _, forged := range []string{
+		"builtin:journal",               // 内置完整键伪造
+		"dev.other.plugin:compose",      // 他家插件完整键伪造
+		"dev.assetry.quicknote:compose", // 自家完整键也不放行（只收裸 ID）
+		"not-declared",                  // 未声明条目
+	} {
+		code, env := postRPC(t, h, id, id, "notch.setBadge", map[string]any{"key": forged, "count": 9})
+		if code != http.StatusBadRequest || env.Error == nil || env.Error.Code != CodeInvalidParams {
+			t.Fatalf("伪造键 %q 应 invalid_params，code=%d env=%+v", forged, code, env)
+		}
+	}
+	for _, forged := range []string{"builtin:journal", "dev.other.plugin:compose"} {
+		code, env := postRPC(t, h, id, id, "notch.setSummary", map[string]any{"key": forged, "summary": "伪造摘要"})
+		if code != http.StatusBadRequest || env.Error == nil || env.Error.Code != CodeInvalidParams {
+			t.Fatalf("伪造摘要键 %q 应 invalid_params，code=%d env=%+v", forged, code, env)
+		}
+		if _, ok := mgr.EntryRuntimeState(forged); ok {
+			t.Fatalf("伪造键 %q 绝不能写入 runtime", forged)
+		}
+	}
+	// 合法裸 ID 仍可写且只落自家规范键。
+	code, env := postRPC(t, h, id, id, "notch.setBadge", map[string]any{"key": "compose", "count": 4})
+	if code != 200 || !env.OK {
+		t.Fatalf("合法裸 ID 应成功，code=%d env=%+v", code, env)
+	}
+	if st, ok := mgr.EntryRuntimeState("dev.assetry.quicknote:compose"); !ok || st.Badge == nil || *st.Badge != 4 {
+		t.Fatalf("合法角标应落自家规范键: %+v ok=%v", st, ok)
+	}
+}
+
+func TestRPCNotchBadgeRequiresDeclaredBadgeFlag(t *testing.T) {
+	backend := newFakeBackend()
+	hub := t.TempDir()
+	m := baseManifestMap("dev.test.nobadge")
+	m["permissions"] = []string{"kv:own", "notch:badge"}
+	contrib, _ := m["contributes"].(map[string]any)
+	entry := map[string]any{
+		"id": "quiet", "title": "安静入口", "icon": "icon.svg",
+		"action":       map[string]any{"type": "mini", "page": "mini.html", "width": 320, "height": 400},
+		"defaultStyle": map[string]any{"size": "M", "skin": "minimal"},
+		"badge":        false,
+	}
+	contrib["notchEntries"] = []any{entry}
+	writeExternalPlugin(t, hub, "dev.test.nobadge", m, nil)
+	mgr := newTestManager(t, hub, backend)
+	if err := mgr.Enable("dev.test.nobadge", nil); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(mgr, handlerIdentity)
+	code, env := postRPC(t, h, "dev.test.nobadge", "dev.test.nobadge", "notch.setBadge", map[string]any{"key": "quiet", "count": 1})
+	if code != http.StatusBadRequest || env.Error == nil || env.Error.Code != CodeInvalidParams {
+		t.Fatalf("未声明 badge 的条目设置角标应 invalid_params，code=%d env=%+v", code, env)
+	}
+	// 管理器层未声明键直写同样不得建运行时项（防无界增长）。
+	count := 7
+	mgr.SetEntryBadge("dev.evil.test:ghost", &count)
+	if _, ok := mgr.EntryRuntimeState("dev.evil.test:ghost"); ok {
+		t.Fatal("未声明条目键绝不能写入 runtime")
+	}
+	mgr.SetEntrySummary("builtin:journal", "伪造", nil)
+	if _, ok := mgr.EntryRuntimeState("builtin:journal"); ok {
+		t.Fatal("未登记内置键绝不能由插件侧直写 runtime")
+	}
+}
+
+func TestMapBackendErrSanitizesUnknownErrors(t *testing.T) {
+	leaky := &os.PathError{Op: "open", Path: "/Users/secret/assetry/index.db", Err: os.ErrPermission}
+	mapped := mapBackendErr(leaky)
+	if mapped.Code != CodeHostUnavailable {
+		t.Fatalf("未知错误应映射 host_unavailable，实际 %s", mapped.Code)
+	}
+	if strings.Contains(mapped.Message, "/Users/secret") || strings.Contains(mapped.Message, "index.db") {
+		t.Fatalf("错误消息绝不能泄露磁盘绝对路径: %q", mapped.Message)
+	}
+	// RPC 层同样脱敏（经真实后端错误返回）。
+	backend := newFakeBackend()
+	backend.getErr = leaky
+	hub := t.TempDir()
+	m := baseManifestMap("dev.test.reader2")
+	m["permissions"] = []string{"assets:read", "kv:own"}
+	writeExternalPlugin(t, hub, "dev.test.reader2", m, nil)
+	mgr := newTestManager(t, hub, backend)
+	if err := mgr.Enable("dev.test.reader2", nil); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(mgr, handlerIdentity)
+	_, env := postRPC(t, h, "dev.test.reader2", "dev.test.reader2", "assets.get", map[string]any{"uid": "01ARZ3NDEKTSV4RRFFQ69G5FAV"})
+	if env.Error == nil {
+		t.Fatalf("应返回结构化错误: %+v", env)
+	}
+	if strings.Contains(env.Error.Message, "/Users/secret") || strings.Contains(env.Error.Message, "index.db") {
+		t.Fatalf("RPC 错误绝不能泄露磁盘绝对路径: %q", env.Error.Message)
+	}
+}

@@ -3,10 +3,10 @@ import type {
   AIRuleTrialResult, BatchMutationResp, BootstrapDTO, BridgeStatusDTO, CapturePrefsDTO, CaptureStatusDTO,
   CopyRefReq, CopyRefResp, CorruptStateDTO, CreateNoteReq, CreateWorkspaceMountReq, DeleteItemsReq,
   DeleteItemsResp, EnablePluginReq, ExportResultDTO, FileChangedEvent, FileDropPayload, IngestDroppedFilesReq, ItemDetailDTO,
-  LineFilterEvent, MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, NotchLinePrefsDTO, OpenItemReq, OpenPluginPageEvent, PluginInfoDTO,
+  LineFilterEvent, MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, NotchEntryDescriptorDTO, NotchLinePrefsDTO, OpenItemReq, OpenPluginPageEvent, PluginInfoDTO,
   PluginPageCloseEvent, PluginPageResizeEvent, PluginSlotReq, PreferencesDTO, RelocateMountReq,
   RemoveTagReq, RenameItemReq, RenderMarkdownReq, SaveCollectionReq, SaveTextFileReq, SearchReq, SearchResp,
-  SetCaptureTakeoverReq, SetMountPluginViewReq, SetTierReq, SmartViewPreset, TextFileDTO, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
+  SetCaptureTakeoverReq, SetMountPluginViewReq, SetTierReq, SmartViewPreset, TextFileDTO, TileSize, TileSkin, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
 } from '../types/ipc'
 
 export class DesktopDisconnectedError extends Error {
@@ -42,6 +42,24 @@ export function normalizeNotchLine(line: NotchLinePrefsDTO | null | undefined): 
     pins: line.pins ?? [],
     dismissed: line.dismissed ?? [],
     clearedAt: typeof line.clearedAt === 'number' ? line.clearedAt : 0,
+  }
+}
+
+/** 挂线入口是否启用（纯只读，缺省启用）：render/computed 只能读归一后视图，严禁借此回写偏好。 */
+export function notchLineEntryEnabled(line: NotchLinePrefsDTO, key: string): boolean {
+  return line.entries.find((entry) => entry.key === key)?.enabled ?? true
+}
+
+/** 挂线入口最终样式（纯只读）：逐项覆写优先，其次描述符默认，最后内置兜底。 */
+export function notchLineEntryStyle(
+  line: NotchLinePrefsDTO,
+  desc: Pick<NotchEntryDescriptorDTO, 'key' | 'defaultStyle'>,
+): { size: TileSize; skin: TileSkin; accent: string } {
+  const override = line.styleOverrides[`entry:${desc.key}`]
+  return {
+    size: (override?.size || desc.defaultStyle?.size || 'M') as TileSize,
+    skin: (override?.skin || desc.defaultStyle?.skin || 'clip-tag') as TileSkin,
+    accent: override?.accent || desc.defaultStyle?.accent || '',
   }
 }
 

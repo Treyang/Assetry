@@ -3,6 +3,7 @@ package capture
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -13,11 +14,12 @@ import (
 
 // fakePrefsBackend 是隔离测试后端：仅内存字典，零触碰宿主机真实系统偏好。
 type fakePrefsBackend struct {
-	domain    map[string]KeySnapshot
-	writes    []string
-	deletes   []string
-	refreshes int
-	writeErr  error
+	domain     map[string]KeySnapshot
+	writes     []string
+	deletes    []string
+	refreshes  int
+	writeErr   error
+	refreshErr error
 }
 
 func newFakeBackend(initial map[string]string) *fakePrefsBackend {
@@ -53,7 +55,7 @@ func (f *fakePrefsBackend) DeleteKey(key string) error {
 
 func (f *fakePrefsBackend) RefreshSystemCapture() error {
 	f.refreshes++
-	return nil
+	return f.refreshErr
 }
 
 func (f *fakePrefsBackend) value(key string) (string, bool) {
@@ -588,5 +590,175 @@ func TestShouldSkipPasteboard(t *testing.T) {
 	sort.Strings(reasons)
 	if strings.Join(reasons, ",") != "auto_generated_type,concealed_type,secure_input,transient_type" {
 		t.Fatalf("跳过原因集合变化: %v", reasons)
+	}
+}
+
+// ---- P1-1 先落锁后写偏好 & P2-6 持锁还原守卫回归 ----
+
+func TestTakeoverSavesLockBeforeWritingPrefs(t *testing.T) {
+	ours := filepath.Join(t.TempDir(), "screenshots")
+	desktop := DefaultDesktopPath()
+	backend := newFakeBackend(map[string]string{KeyLocation: desktop})
+	backend.writeErr = errors.New("写偏好注入失败")
+	mgr, lockPath := newTestManager(t, backend, fakeChecker{false}, 1001, deadPIDs, ours)
+
+	if _, err := mgr.Takeover(false); err == nil {
+		t.Fatal("写偏好失败时 Takeover 应返回错误")
+	}
+	lock, exists, err := LoadLockFile(lockPath)
+	if err != nil || !exists {
+		t.Fatalf("写偏好失败时锁必须已落盘保留原始设置: exists=%v err=%v", exists, err)
+	}
+	if lock.Original[KeyLocation].Value != desktop {
+		t.Fatalf("锁内原始位置应为桌面路径: %+v", lock.Original[KeyLocation])
+	}
+	if lock.OursPath != ours {
+		t.Fatalf("锁内目标应为 ours: %q", lock.OursPath)
+	}
+	if got, _ := backend.value(KeyLocation); got != desktop {
+		t.Fatalf("注入写失败时系统值不应被改动，实际 %q", got)
+	}
+}
+
+func TestTakeoverRefreshFailureKeepsLock(t *testing.T) {
+	ours := filepath.Join(t.TempDir(), "screenshots")
+	desktop := DefaultDesktopPath()
+	backend := newFakeBackend(map[string]string{KeyLocation: desktop})
+	backend.refreshErr = errors.New("刷新注入失败")
+	mgr, lockPath := newTestManager(t, backend, fakeChecker{false}, 1001, deadPIDs, ours)
+
+	if _, err := mgr.Takeover(false); err == nil {
+		t.Fatal("刷新失败时 Takeover 应返回错误")
+	}
+	lock, exists, _ := LoadLockFile(lockPath)
+	if !exists {
+		t.Fatal("刷新失败时锁必须保留（原始设置不丢）")
+	}
+	if lock.Original[KeyLocation].Value != desktop {
+		t.Fatalf("锁内原始位置应为桌面路径: %+v", lock.Original[KeyLocation])
+	}
+}
+
+func TestRetargetSavesLockBeforeWritingPrefs(t *testing.T) {
+	ours := filepath.Join(t.TempDir(), "screenshots")
+	newOurs := filepath.Join(t.TempDir(), "screenshots-new")
+	desktop := DefaultDesktopPath()
+	backend := newFakeBackend(map[string]string{KeyLocation: desktop})
+	mgr, lockPath := newTestManager(t, backend, fakeChecker{false}, 1001, deadPIDs, ours)
+	if _, err := mgr.Takeover(false); err != nil {
+		t.Fatal(err)
+	}
+	backend.writeErr = errors.New("Retarget 写偏好注入失败")
+	if err := mgr.Retarget(newOurs); err == nil {
+		t.Fatal("Retarget 写偏好失败应返回错误")
+	}
+	lock, exists, _ := LoadLockFile(lockPath)
+	if !exists {
+		t.Fatal("Retarget 失败时锁必须保留")
+	}
+	if lock.OursPath != newOurs {
+		t.Fatalf("Retarget 应先把新目标落锁，实际锁内 %q", lock.OursPath)
+	}
+	if lock.Original[KeyLocation].Value != desktop {
+		t.Fatalf("Retarget 失败绝不能改动 original: %+v", lock.Original[KeyLocation])
+	}
+	backend.writeErr = nil
+	if err := mgr.Retarget(newOurs); err != nil {
+		t.Fatalf("清除注入后 Retarget 应成功: %v", err)
+	}
+	if got, _ := backend.value(KeyLocation); got != newOurs {
+		t.Fatalf("Retarget 成功后系统值应为新目标，实际 %q", got)
+	}
+	if _, err := mgr.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := backend.value(KeyLocation); got != desktop {
+		t.Fatalf("还原应回到桌面，实际 %q", got)
+	}
+}
+
+func TestFreshSnapshotNeverRecordsOursAsOriginal(t *testing.T) {
+	ours := filepath.Join(t.TempDir(), "screenshots")
+	backend := newFakeBackend(map[string]string{KeyLocation: ours})
+	mgr, lockPath := newTestManager(t, backend, fakeChecker{false}, 1001, deadPIDs, ours)
+	if _, err := mgr.Takeover(false); err != nil {
+		t.Fatalf("无锁且值已等于 ours 时应可接管（残留值不作冲突）: %v", err)
+	}
+	lock, exists, _ := LoadLockFile(lockPath)
+	if !exists {
+		t.Fatal("接管后锁应存在")
+	}
+	if lock.Original[KeyLocation].Present {
+		t.Fatalf("绝不把本方目录记成 original: %+v", lock.Original[KeyLocation])
+	}
+}
+
+func TestRestoreRefusedWhileOtherProcessHoldsLock(t *testing.T) {
+	ours := filepath.Join(t.TempDir(), "screenshots")
+	desktop := DefaultDesktopPath()
+	backend := newFakeBackend(map[string]string{KeyLocation: desktop})
+	lockPath := filepath.Join(t.TempDir(), "screencapture-takeover.json")
+	holder, err := NewManager(ManagerOptions{
+		Backend: backend, Checker: fakeChecker{false}, LockPath: lockPath, PID: 3003,
+		PIDAlive: alivePIDs, OursPath: ours, AppVersion: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Takeover(false); err != nil {
+		t.Fatal(err)
+	}
+	other, err := NewManager(ManagerOptions{
+		Backend: backend, Checker: fakeChecker{false}, LockPath: lockPath, PID: 2002,
+		PIDAlive: alivePIDs, OursPath: ours, AppVersion: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Restore(); err == nil {
+		t.Fatal("另一存活进程持锁时本进程退出绝不能还原其设置")
+	}
+	if _, exists, _ := LoadLockFile(lockPath); !exists {
+		t.Fatal("被拒还原后锁必须保留")
+	}
+	if got, _ := backend.value(KeyLocation); got != ours {
+		t.Fatalf("被拒还原不应改动系统值，实际 %q", got)
+	}
+	// CLI 急救显式强制路径可还原。
+	if _, err := other.RestoreForced(); err != nil {
+		t.Fatalf("强制还原应成功: %v", err)
+	}
+	if got, _ := backend.value(KeyLocation); got != desktop {
+		t.Fatalf("强制还原后应回到桌面，实际 %q", got)
+	}
+}
+
+func TestParsePlistDictOnlyTopLevel(t *testing.T) {
+	sample := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>location</key><string>/Users/test/Desktop</string>
+<key>nested</key><dict><key>location</key><string>/evil/nested</string><key>inner</key><string>deep</string></dict>
+<key>arr</key><array><dict><key>location</key><string>/evil/array</string></dict></array>
+<key>show-thumbnail</key><integer>0</integer>
+<key>flag</key><true/>
+</dict></plist>`)
+	domain, err := ParsePlistDict(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if domain[KeyLocation].Value != "/Users/test/Desktop" {
+		t.Fatalf("顶层 location 绝不能被嵌套同名键覆盖: %+v", domain[KeyLocation])
+	}
+	if domain["nested"].Type != "dict" || !domain["nested"].Present {
+		t.Fatalf("嵌套 dict 值只应记类型: %+v", domain["nested"])
+	}
+	if domain["arr"].Type != "array" || !domain["arr"].Present {
+		t.Fatalf("嵌套 array 值只应记类型: %+v", domain["arr"])
+	}
+	if _, ok := domain["inner"]; ok {
+		t.Fatalf("嵌套内部键绝不能冒充顶层键: %+v", domain["inner"])
+	}
+	if domain["show-thumbnail"].Value != "0" || domain["flag"].Value != "true" {
+		t.Fatalf("顶层标量应在嵌套跳过后继续解析: %+v / %+v", domain["show-thumbnail"], domain["flag"])
 	}
 }

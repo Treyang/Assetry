@@ -407,25 +407,24 @@ func (a *AppController) processScreenshotFile(absPath string) {
 	if isShot {
 		tags = []string{"#截图"}
 	}
-	if a.store == nil {
-		return
-	}
-	mount, ok := a.store.ScreenshotsMount()
-	if !ok {
-		log.Printf("assetry/capture: 截屏挂载不可用，文件 %s 未登记", absPath)
-		return
-	}
-	rel, relErr := filepath.Rel(mount.RootPath, absPath)
-	if relErr != nil {
-		log.Printf("assetry/capture: 计算截屏相对路径失败(%s): %v", absPath, relErr)
-		return
-	}
-	relSlash := filepath.ToSlash(rel)
+	// store 读取（ScreenshotsMount）与相对路径计算全部留在主线程闭包内：
+	// 后台协程只做等待稳定与 xattr 检查，绝不触碰主线程专属的 LibraryStore 状态。
 	register := a.captureRegisterFn
 	a.runOnMainSafe(a.captureDispatch, func() {
 		if a.quittingAtomic.Load() || a.store == nil {
 			return
 		}
+		mount, ok := a.store.ScreenshotsMount()
+		if !ok {
+			log.Printf("assetry/capture: 截屏挂载不可用，文件 %s 未登记", absPath)
+			return
+		}
+		rel, relErr := filepath.Rel(mount.RootPath, absPath)
+		if relErr != nil {
+			log.Printf("assetry/capture: 计算截屏相对路径失败(%s): %v", absPath, relErr)
+			return
+		}
+		relSlash := filepath.ToSlash(rel)
 		var items []model.AssetItem
 		var regErr error
 		if register != nil {

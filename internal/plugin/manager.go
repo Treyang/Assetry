@@ -128,10 +128,11 @@ type TextBaseline struct {
 
 // CreateTextAssetRequest assets.createText 请求。
 type CreateTextAssetRequest struct {
-	Target  string `json:"target"` // "inbox" 或挂载 UID
-	Name    string `json:"name"`   // 目标文件名
-	Content string `json:"content"`
-	Kind    string `json:"kind,omitempty"` // text | markdown，缺省按扩展推断
+	PluginID string `json:"-"`      // 调用方插件 ID（RPC 层注入）：宿主在主线程提交落库的同一回调内据此登记归属
+	Target   string `json:"target"` // "inbox" 或挂载 UID
+	Name     string `json:"name"`   // 目标文件名
+	Content  string `json:"content"`
+	Kind     string `json:"kind,omitempty"` // text | markdown，缺省按扩展推断
 }
 
 // CreatedAssetResult assets.createText 结果。
@@ -269,6 +270,7 @@ func (m *Manager) Scan() error {
 	if err := m.scanExternalLocked(); err != nil {
 		return err
 	}
+	m.pruneRuntimeToDeclaredLocked()
 	return nil
 }
 
@@ -745,6 +747,7 @@ func (m *Manager) Uninstall(id string, removeData bool, trashFn func(path string
 			break
 		}
 	}
+	m.pruneRuntimeToDeclaredLocked()
 	m.mu.Unlock()
 	if err := trashFn(dir); err != nil {
 		return fmt.Errorf("移入废纸篓失败: %w", err)
@@ -841,9 +844,47 @@ func (m *Manager) NotchEntryDescriptors() []NotchEntryDescriptor {
 // SourcePluginKind 描述符 Source 字段值（外部/内置插件均为 "plugin"）。
 const SourcePluginKind = "plugin"
 
+// declaredEntryKeysLocked 汇总当前已声明可写运行时状态的挂线条目键（内置登记 + 全部已加载插件声明）。
+func (m *Manager) declaredEntryKeysLocked() map[string]bool {
+	keys := make(map[string]bool)
+	for _, d := range m.builtinEntries {
+		if d.Key != "" {
+			keys[d.Key] = true
+		}
+	}
+	for _, id := range m.order {
+		rec := m.plugins[id]
+		if rec == nil || rec.manifest == nil || rec.info.LoadError != "" {
+			continue
+		}
+		for _, e := range rec.manifest.Contributes.NotchEntries {
+			keys[EntryKey(SourcePluginKind, rec.manifest.ID, e.ID)] = true
+		}
+	}
+	return keys
+}
+
+// pruneRuntimeToDeclaredLocked 清掉不再被任何已加载插件/内置登记声明的运行时状态（防 runtime 无界增长）。
+func (m *Manager) pruneRuntimeToDeclaredLocked() {
+	if len(m.runtime) == 0 {
+		return
+	}
+	declared := m.declaredEntryKeysLocked()
+	for key := range m.runtime {
+		if !declared[key] {
+			delete(m.runtime, key)
+		}
+	}
+}
+
 // SetEntryBadge 更新入口实时角标（nil 清除角标），并通知宿主刷新挂线。
+// 未声明条目键一律拒绝写入（不建运行时项，防伪造键撑爆 runtime）。
 func (m *Manager) SetEntryBadge(key string, badge *int) {
 	m.mu.Lock()
+	if !m.declaredEntryKeysLocked()[key] {
+		m.mu.Unlock()
+		return
+	}
 	st := m.runtimeStateLocked(key)
 	if badge == nil {
 		st.Badge = nil
@@ -858,9 +899,13 @@ func (m *Manager) SetEntryBadge(key string, badge *int) {
 	}
 }
 
-// SetEntrySummary 更新 L 档摘要/进度，并通知宿主刷新挂线。
+// SetEntrySummary 更新 L 档摘要/进度，并通知宿主刷新挂线。未声明条目键同样拒绝写入。
 func (m *Manager) SetEntrySummary(key, summary string, progress *float64) {
 	m.mu.Lock()
+	if !m.declaredEntryKeysLocked()[key] {
+		m.mu.Unlock()
+		return
+	}
 	st := m.runtimeStateLocked(key)
 	st.Summary = summary
 	if progress == nil {

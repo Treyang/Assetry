@@ -145,7 +145,7 @@ function renderNode(node: MarkdownNodeDTO, emit: Emit): VNodeChild {
     case 'list_item': {
       const children = renderChildren(node, emit)
       if (node.task) {
-        return h('li', {}, [
+        return h('li', { class: 'md-task-item' }, [
           h('input', {
             type: 'checkbox',
             class: 'md-task',

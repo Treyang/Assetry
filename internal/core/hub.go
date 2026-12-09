@@ -174,11 +174,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`,
 			return fmt.Errorf("初始化内置挂载 %s 失败: %w", sp.displayName, err)
 		}
 	}
-	// 017 M4：内置受管截屏挂载。V4 历史 CHECK 冻结，故 kind 以 "user" 落盘，
-	// reloadMountsFromDB 按根路径归一为 MountKindSystemScreenshots（Go 层标识），绝不改表结构。
-	// 数据目录迁移后旧行根路径仍指旧目录，须识别同为 Hub 内 screenshots/ 的陈旧行并改指新路径（防重复建行）。
+	// 内置截屏挂载按规范化根路径识别（不得依赖可被用户改掉的展示名）：
+	// 先取全部用户挂载候选，再按根路径等于新目录或「旧 Hub 下 screenshots/」陈旧特征认领。
 	shotDev, shotInode, _ := libfs.StatDirIdentity(shotsReal)
-	shotRows, err := s.db.Query(ctx, `SELECT id, root_path FROM mounts WHERE kind = 'user' AND display_name = '截屏' AND state != 'removed'`)
+	shotRows, err := s.db.Query(ctx, `SELECT id, root_path FROM mounts WHERE kind = 'user' AND state != 'removed'`)
 	if err != nil {
 		return fmt.Errorf("查询内置截屏挂载失败: %w", err)
 	}
