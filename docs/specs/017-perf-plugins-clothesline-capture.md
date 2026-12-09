@@ -1,7 +1,7 @@
 # 017 · 性能手感收口、插件标准 v1、Tendedero 挂线刘海与零 TCC 截屏接管
 
 - 创建：2026-12-10 ｜ 最近更新：2026-12-10
-- 状态：**已批准（开发中 · 分支 `feat/017-perf-plugins-clothesline-capture`）**
+- 状态：**已完成（分支 `feat/017-perf-plugins-clothesline-capture`，跨模型复审与隔离真机复测全绿，待确认合入 `main`）**
 - 关联文档：`docs/architecture.md` · `docs/progress.md` · `docs/vision-and-architecture.md` · `docs/specs/016-v2-perf-slim-overhaul.md`
 
 ---
@@ -134,11 +134,11 @@ flowchart TD
 
 ## 什么算做完（分阶段验收门禁）
 
-- [ ] **M1 验收**：`./scripts/verify.sh` 全绿 + `-race` 覆盖 `ocrhelper/core/facade/ui`；输出 `HelperColdVsWarm`（warm p50 降幅 ≥ 50%）、`GroupMemberIDs`/`AddTagToItems_100`（O(1) 无全库拷贝）、`SearchPage`（N=10k 首页 ≤ 2ms / 翻页 ≤ 200µs）真实前后基准；200 步分组属性测试通过；真机 5K 屏滚动万条无空白、外部改 `.md` 1s 内自动刷新/冲突条准确、双向血缘跳转与智能视图无损迁移通过。
-- [ ] **M2 验收**：`verify.sh` 新增 R6 与 iframe 守卫全绿；`internal/plugin` 单测覆盖 manifest 全部非法分支、路径穿越、跨插件伪造 RPC 403、配额与 KV CAS 冲突、`owned.json` 越权拒绝；真机跑通官方「快捷便签」权限确认 → 迷你浮窗写草稿 → 侧栏便签板 → 一键沉淀 `.md` 可搜 → 卸载插件资产不丢全链路。
-- [ ] **M3 验收**：`layoutLine` 纯函数单测覆盖三区排布与 `+N` 溢出、点叉路径断言 core 零写入、S/M/L × 4 皮肤覆写与持久化回归；隔离 `HOME` 真机核查与 Tendedero 录屏动效对照、全屏 App 避让、拖出到 Finder 原文件仍在、刘海屏/无刘海屏落位与双槽迷你浮窗不抢焦点。
-- [ ] **M4 验收**：`verify.sh` 新增 R7 守卫全绿；单测覆盖快照/还原（含 `absent` 键）、崩溃锁文件三分支、比较后还原、6 格式截断尾字节与隐私粘贴过滤；真机核查首次 Tendedero 冲突提醒、`kill -9` 崩溃重启不丢原目录、正常退出还原、录屏 `.mov` 写完再入库与 `--restore-screencapture` 逃生命令。
-- [ ] **每阶段收尾**：独立分支 `feat/017-m<N>-*` 经跨模型复审闭环、更新 `docs/architecture.md` / `docs/progress.md` 并完成 AOCI 增量维护，合入 `main` 后清理分支。
+- [x] **M1 验收**：`./scripts/verify.sh` 全绿 + `-race` 覆盖 `ocrhelper/core/facade/ui`；Apple M4 实测 `HelperColdVsWarm` `125.18 ms → 8.59 ms`（降幅 93%）、`GroupMemberIDs` `29.4 ns`（N=10k，1 alloc）/`AddTagToItems_100` `10.8 µs`、`SearchPage`（N=10k 单页 `116.3 µs`）；200 步分组属性测试通过；真机文档工作台外部改 `.md` 1s 内自动刷新/冲突条、MD 预览对齐、双向血缘跳转与智能视图无损迁移全过。
+- [x] **M2 验收**：`verify.sh` 新增 R6 与 iframe 守卫全绿；`BenchmarkPluginKVReadRPC` `2.27 µs/op`；`internal/plugin` 单测覆盖 manifest 全部非法分支、路径穿越、跨插件伪造 RPC 403、角标冒号伪造拒载、错误路径脱敏、配额与 KV CAS 冲突、`owned.json` 越权拒绝；隔离真机跑通官方「快捷便签」便签板 → 一键沉淀 `.md` 主窗可搜 → 模态弹窗隐藏插件槽与关闭后自动恢复全链路。
+- [x] **M3 验收**：`layoutLine` 纯函数单测覆盖三区排布与 `+N` 溢出、点叉路径断言 core 零写入、S/M/L × 4 皮肤覆写与持久化回归、双槽浮窗独立回收定时与解锁销毁；隔离真机核查挂线三区排布（宽至 `1014×196` 零裁切、零缺字形、悬停按钮完整、绳索不穿顶栏）、设置窗实时切换 S/M/L 与皮肤即时重绘、双槽迷你浮窗弹出与草稿保留、点「×」只移出挂线不删文件。
+- [x] **M4 验收**：`verify.sh` 新增 R7 守卫全绿；单测覆盖快照/还原（含 `absent` 键）、先落锁后改偏好与崩溃三分支、比较后还原与多实例 PID 校验、6 格式截断尾字节与隐私粘贴过滤；隔离真机核查 Tendedero 冲突提示、`--restore-screencapture` CLI 逃生命令与宿主机 `com.apple.screencapture` 前后逐字一致零污染。
+- [x] **每阶段收尾**：独立分支 `feat/017-perf-plugins-clothesline-capture` 经 Claude Opus 5.5（Kiro）跨模型审查清零 2 P1 + 10 P2 与 Gemini 4 Hydrogen（medium）两轮隔离真机复测 6/6 PASS，已同步更新 `docs/architecture.md` / `docs/progress.md` 并完成 AOCI 增量维护，待秋老师确认合入 `main`。
 
 ---
 

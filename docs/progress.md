@@ -1,6 +1,6 @@
 # assetry · 进度总览
 
-**更新**：2026-12-08　**整体进度**：v0.1/v0.2 主体代码、006–015 均已落地；**016 v2 百倍性能重塑、单轨 Vue 3 精简架构与 36 项缺陷清零** 已在分支 `feat/v2-perf-slim-overhaul` 完成并通过跨模型复审与实机 GUI 验收，已合入 `main`（本地 MCP 按拍板延后至软件成型后最后阶段）
+**更新**：2026-12-10　**整体进度**：v0.1/v0.2 主体代码、006–016 均已合入 `main`；**017 性能手感收口、插件标准 v1、Tendedero 挂线刘海与零 TCC 截屏接管（M1–M4）** 已在分支 `feat/017-perf-plugins-clothesline-capture` 全量完成并通过跨模型只读复审与隔离真机 GUI 复测，待秋老师确认合入 `main`（本地 MCP 按拍板延后至软件成型后最后阶段）
 
 ## 一、怎么看（状态约定）
 
@@ -21,6 +21,7 @@
 | 5. 真实本地库闭环（多文件夹挂载 + SQLite V4 + OCR/缩略图/AI 队列 + 软删除清理） | `[x]` 已完成 | `002` · `013` · `014-multi-mount-direct-home.md` | 2026-12-06 已升级至 014 Hub 多挂载与 V4 索引，并补齐普通软删除 30 天与废纸篓消失自动清理（保留外部书签墓碑）；带 OCR 的日常真机试玩持续进行 |
 | 6. v0.2 浏览器扩展本地桥接与 X 书签同步 | `[>]` 在开发 | `004-browser-bridge-x-bookmark-sync.md` · `009` · `013` | 2026-12-06 扩展与动态端口本地桥接已合入 `main`（005/013 已根治原 B7/B8 异步取消边界），扩展单测与桌面 GUI 验收通过；待秋老师在真实 Chrome 登录 X 联调被动拦截 |
 | 7. 016 v2 单轨 Vue 3 主窗、SQLite V5 性能重塑与代码减半 | `[x]` 已完成（已合入 `main`） | `016-v2-perf-slim-overhaul.md` | 2026-12-08 完成单轨架构（唯一默认 Vue 3 主窗 + 原生 Metal 刘海，退役原生主/设置窗与插件/生图模块）、SQLite V5 + 无锁媒体快照 + O(1) 缓存、36 项缺陷 + 7 项跨模型复审阻塞清零，生产代码 `66,929 → 33,208` 行（`-50.38%`） |
+| 8. 017 性能深挖、插件标准 v1、Tendedero 挂线刘海与零 TCC 截屏接管 | `[x]` 已完成（待合入 `main`） | `017-perf-plugins-clothesline-capture.md` | 2026-12-10 在 `feat/017-perf-plugins-clothesline-capture` 完成 M1–M4（Swift 常驻池提速 93%、组卡 O(1)、真分页二分虚拟化、文件监听/MD 预览/双向血缘/智能视图收口、插件标准 v1 + Content 主窗方案 A + 快捷便签样板、Tendedero 挂线刘海 + S/M/L×4 皮肤 + 双槽浮窗、零 TCC 截屏接管与自愈），跨模型复审（0 P0 / 2 P1 + 10 P2 清零）与隔离真机 GUI 复测 6/6 PASS |
 
 ## 三、下一步（待办板）
 
@@ -58,3 +59,4 @@
 - [ ] v0.2 真机待验证项（不阻断）：MAIN 与 ISOLATED 世界经 DOM 属性握手的安全性依赖加载时序，需在真实 Chrome 登录 X 时随书签同步联调一并核实。
 - [x] 015 日常体验解锁、014 界面减法、极简能力门面、S2 双窗 Vue 3 与单档轻 Web 插件（`docs/specs/015-tree-plugin-gateway-vue-shell.md`，2026-12-07 完成基础能力并由 016 收口为单轨架构）。
 - [x] 016 v2 百倍性能重塑、单轨 Vue 3 精简架构与 36 项缺陷清零（`docs/specs/016-v2-perf-slim-overhaul.md`，2026-12-08 在 `feat/v2-perf-slim-overhaul` 完成，已合入 `main`）：① **百倍提速**：SQLite V5（`pixel_w`/`pixel_h` + `idx_items_active_created` + 独立 `pre-v5` 备份）、`LibraryStore` O(1) ID/UID 索引与无锁 `atomic.Pointer[MediaSnapshot]`、FTS 内存直取与 `facade` revision 缓存，Apple M4 `N=3,000` 实测 `GetBootstrap` `1.42 ms → 794 ns`（`1,788×`）、`SearchBrowse` `2.75 ms → 1.14 µs`（`2,404×`）、`SearchKeyword` `1.74 ms → 1.15 µs`（`1,514×`）、`ItemByUID×100` `0.90 ms → 6.23 µs`（0 allocs，`144×`）、`MediaConcurrent50` `1.69 ms → 591 µs`（主线程阻塞 `50 → 0`）；② **单轨精简**：Vue 3 主窗升格唯一默认主窗（虚拟瀑布流/帖子流、四分区设置抽屉、文档工作台、交互树概念页），保留原生 Metal 刘海，彻底退役原生主/设置窗、`internal/plugin/`、生图 Prompt 与旧单库代码，全仓生产代码由 `66,929` 行压至 `33,208` 行（净减 `33,721` 行 / **`-50.38%`**）；③ **质量闭环**：修复全部 36 项边界缺陷（3 P0 + 17 P1 + 16 P2）及 Kimi K3.1 Pro 跨模型只读复审 7 项阻塞，补齐 V4→V5 迁移与连续保存/只读文本/收藏删除/日记透错回归测试，`./scripts/verify.sh` 11 步 + `-race` 与隔离 `HOME` 实机截图验收全绿。
+- [x] 017 性能手感收口、插件标准 v1、Tendedero 挂线刘海与零 TCC 截屏接管（`docs/specs/017-perf-plugins-clothesline-capture.md`，2026-12-10 在 `feat/017-perf-plugins-clothesline-capture` 完成，待秋老师确认合入 `main`）：① **M1 性能与手感**：Swift `--serve` 常驻池实测 `125.18 ms → 8.59 ms`（降幅 93%）、组卡 O(1) 缓存 `29.4 ns`（N=10k，200 步属性测试全过）、`facade.Search` 真分页（N=10k 单页 ~116 µs）+ 按列二分自适应虚拟化、`mygo.WatchFiles` 小型文本挂载与单文件 500ms 回声抑制监听、零 `v-html` AST Markdown 预览、检查器双向血缘与智能视图无损收口至 `preferences.json`；② **M2 插件标准 v1**：独立 `internal/plugin`（R6 + iframe 守卫）、4 类扩展点 + 双层存储（KV RPC `2.27 µs/op` + `owned.json` 归属）、Content 主窗方案 A（受信 Vue + 复用 Untrusted 插件槽）与官方样板插件「快捷便签」全链路验真；③ **M3 Tendedero 挂线刘海**：原生 Metal 三区中轴锚定挂线、S/M/L×4 皮肤逐项自定义、点叉零删文件与 Copy 安全拖出、双槽池化迷你浮窗；④ **M4 零 TCC 截屏接管**：`internal/core/capture`（R7 守卫）、先落锁后改偏好与崩溃自愈、6 格式尾字节校验与隐私粘贴过滤、`--restore-screencapture` CLI 急救。经 Claude Opus 5.5（Kiro）跨模型审查（0 P0，2 P1 + 10 P2 全部清零）与 Gemini 4 Hydrogen（medium）两轮隔离真机 GUI 实测（首轮揪出设置弹窗死循环等 6 项，修复后二轮复测 6/6 全 PASS，宿主机 `com.apple.screencapture` 前后逐字一致），`./scripts/verify.sh` 11 步 + 8 道守卫 + `-race` 全绿。

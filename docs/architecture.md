@@ -486,3 +486,29 @@ flowchart LR
 - 前端依赖最小化收敛在 `frontend/`（`vue` + `vite` / `@vitejs/plugin-vue` / `typescript` / `vue-tsc`，`pnpm` 锁文件管理），经 `frontend/embed.go` 嵌入主二进制并通过 `assetry-app://app/` 提供静态资源；文件拖入唯一入口为 Go 侧 `vueWin.OnFileDrop` 接入异步三段式收容管线。
 - 虚拟瀑布流（`GalleryView.vue`）与收藏帖子流（`CollectionsFeed.vue`）采用绝对定位虚拟滚动（缓冲区 ±600px、DOM 上限 40 节点、卡片零 `backdrop-filter`），资产主页提供真实挂载数据驱动的「交互树（概念）」切换视图；文档工作台支持只读目录内嵌阅读与三元组冲突「重新载入 / 另存副本」。
 - 原生菜单、顶部刘海与后台队列通过 `assetry:changed`、`assetry:notice`、`assetry:open-settings` 与 `assetry:select-item` 四个事件与 Vue 3 主窗实时联动。
+
+## 十、017 性能深挖、插件标准 v1、Tendedero 挂线刘海与零 TCC 截屏接管（2026-12-10）
+
+> 对应规格：`docs/specs/017-perf-plugins-clothesline-capture.md`（已在分支 `feat/017-perf-plugins-clothesline-capture` 完成并通过跨模型审查与隔离真机 GUI 复测）。全程保持 `CGO_ENABLED=0`、SQLite V5 零表结构变更、零新增 Go/SwiftPM/npm 依赖。
+
+### 10.1 性能深挖与手感闭环（M1）
+
+- **常驻 Swift Helper 进程池（`ocr-helper/` + `internal/core/ocrhelper/pool.go`）**：`assetry-ocr-helper --serve` 按 NDJSON 协议串行处理 `ping/ocr/thumb` 请求（启动先输出 `proto=2` 握手行，stdin EOF 退出码 0 防孤儿进程）；Go 侧 `Pool` 实现既有 `OCRClient` 接口，默认 2 并发槽位、60s 空闲回收、500 次请求自动轮换、超时强杀与按 `id` 丢弃残留行，旧二进制退码 2 时自动降级冷启模式；OCR 与缩略图队列共用进程池。
+- **组卡 O(1) 缓存与真分页二分虚拟化（`internal/core/item_groups.go`、`internal/facade/`、`frontend/`）**：`LibraryStore` 按 `searchRevision` 惰性维护 `groupIndex`（`GroupMemberIDs`/`GroupForItem`/`ReadGroupsView` 零全库拷贝），批量操作与 AI 队列原地写回均同步推进修订号；`facade.Search` 支持 `offset` / `revision` / `nextOffset` 真分页（默认 300 组、单页上限 1000），缓存按 `(rev, 查询条件)` 缓存完整分组与统计；前端画廊与帖子流采用按列二分查找 + 视口自适应 DOM 上限（`[40, 400]`）+ `revision` 变化锚点保位。
+- **实时文件监听、安全 Markdown 预览、双向血缘与智能视图收口**：`internal/ui/mount_watch.go` 接回 `mygo.WatchFiles`（小型文本挂载上限 8 个防抖重扫 + 文档工作台单文件监听带 500ms 自写回声抑制）；`internal/facade/markdown.go` 复用 `mygo/ui/markdown/parser` 输出白名单 AST（8 MiB 上限 + 64 层深度封顶，前端用 Vue `h()` 零 `v-html` 渲染）；`ItemDetailDTO` 补齐 `DerivedLinks` 双向血缘（直接复用 V4 索引 `idx_item_relations_to`）；智能视图收口持久化到 `preferences.json` 并兼容一次性无损迁移旧 `localStorage`。
+
+### 10.2 标准化插件规范 v1 与 Content 主窗方案 A（M2）
+
+- **独立插件底座（`internal/plugin/`，受 `verify.sh` R6 守卫约束）**：仅依赖 stdlib、`appconfig`/`identity`/`mygo` 根包，严禁反向依赖 `internal/core` 根包、`internal/facade`、`mygo/ui` 或 SQLite；全部业务操作经 `HostBackend` 窄接口投递主线程。
+- **清单、双层数据与权限边界**：`manifestVersion: 1` 声明 4 类扩展点（`notchEntries` / `sidebarPages` / `mountViews` / `inspectorSections`，每类 ≤ 4）与最小权限白名单（`kv:own` / `assets:read` / `assets:write` / `notch:badge`）。用户可见资产经 SDK 写入可写挂载真实文件（并由主线程回调原子登记 `owned.json`，仅允许更新己方条目）；插件私有 KV 托管于 `~/assetry/.assetry/plugin-data/<id>/kv.json`（≤ 1 MiB / ≤ 1000 键，互斥锁 + `revision` CAS 事务 + 损坏 `.corrupt-` 留证），严禁污染用户挂载目录。外部插件首次启用或扩权须经权限确认弹窗。
+- **严格沙箱与 Content 主窗方案 A（`internal/ui/vue_window.go`、`plugin_wiring.go`）**：主窗升级为 Content 型窗口承载受信 `vueWebView` + 单一复用 `Untrusted: true` 插件槽 `ui.WebView`（每插件独立 `Session` + `ContentRules` 阻断外网与 `assetry-app`/`assetry-media` + 导航/开窗/下载/权限四拒 + 30s `about:blank` / 5 分钟销毁回收）；`frontend/src/` 严禁 `iframe` 与 `assetry-plugin:`（`verify.sh` 强守卫）；RPC 经 `assetry-plugin://<id>/__host/v1/rpc` 强制核对 `CallerPage(ctx)` 身份与 URL host、未知错误脱敏、`notch:badge` 强制限定本插件已声明 `badge:true` 入口；官方内置样板插件「快捷便签（`dev.assetry.quicknote`）」经 `go:embed` 走同一 Untrusted 通道全链路验真。
+
+### 10.3 Tendedero 形态挂线刘海与双槽迷你浮窗（M3）
+
+- **原生 Metal 挂线刘海（`internal/ui/line_*.go`、`notch_line_render.go`、`notch_darwin.go`）**：按 MIT 协议致谢 Tendedero（见 `NOTICE`）并原创 Go 实现三区中轴锚定纯函数布局（左区 Pin ｜ 中轴常驻入口 ≤ 6 ｜ 右区最新流，溢出 `+N`），内置入口与插件共用 `NotchEntryDescriptor`；支持 `S / M / L` 三档尺寸 × 4 皮肤（`minimal` / `capsule` / `clip-tag` / `charcoal`）与强调色逐项覆写，落盘 `preferences.json`（不进 `internal/core`，受第 8 步 UI 守卫约束）；点「×」仅写 UI `dismissed` 绝不删文件，原生拖出限定 `transfer.Copy` + 副本兜底防误移原文件，全屏 Space 自动避让。
+- **双槽池化迷你浮窗（`internal/ui/mini_popover.go`）**：受信槽（`assetry-app://app/#/mini/<entry>`）与 Untrusted 插件槽彻底分离、各自维护独立代次与 30s/5m 回收计时器且解锁后销毁防死锁。
+
+### 10.4 零 TCC 截屏接管与自愈（M4）
+
+- **纯 Go 接管子包（`internal/core/capture/`，受 `verify.sh` R7 守卫约束）**：自动在 Hub 内建立受管 `screenshots/` 挂载（V4 CHECK 兼容，按规范根路径归一为 `system_screenshots` 保护防重命名/移除）；按「先落锁后改偏好」原则原子写入 `~/Library/Application Support/assetry/screencapture-takeover.json`（`0700/0600`，含 `pid/exe/ours_path/original`，精确记录 `absent` 键）；启动前经 `pgrep -x Tendedero` 精确探测冲突并拒绝抢占，崩溃重启沿用锁内 `original` 绝不重快照，退出与 `SIGINT/SIGTERM` 执行比较后无损还原（绝不覆写中途手改路径），另提供 `assetry --restore-screencapture` CLI 逃生命令。
+- **尾字节校验与隐私粘贴**：纯 Go 校验 PNG/JPEG/GIF/WebP/HEIC·MOV·MP4 完整尾字节 + 300ms 双 `stat` 稳定窗口，经 purego `getxattr` 读 `kMDItemIsScreenCapture` 自动加「截图」标签并走主线程 `RegisterMountFiles` 原地入库自动挂入挂线右区；剪贴板粘贴入口接入 `IsSecureEventInputEnabled` 与隐私 pasteboard marker 过滤。
