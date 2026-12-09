@@ -12,6 +12,10 @@ const (
 	MountKindSystemInbox       MountKind = "system_inbox"
 	MountKindSystemCollections MountKind = "system_collections"
 	MountKindLegacyLibrary     MountKind = "legacy_library"
+	// MountKindSystemScreenshots 是 Go 层内置截屏挂载标识。注意：SQLite V4 mounts.kind
+	// CHECK 仅允许 user/system_inbox/system_collections/legacy_library（历史迁移已冻结），
+	// 故数据库内以 "user" 落盘，读取时按数据目录内 screenshots 根路径归一为此标识（见 hub.go）。
+	MountKindSystemScreenshots MountKind = "system_screenshots"
 )
 
 type AssetTier string

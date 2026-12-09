@@ -127,7 +127,15 @@ export interface PreferencesDTO {
   smartViews: SmartViewPreset[]
   notchLine: NotchLinePrefsDTO
   availableNotchEntries: NotchEntryDescriptorDTO[]
+  capture?: CapturePrefsDTO | null
 }
+export interface CapturePrefsDTO { autoTakeover: boolean; allowOverrideCustom: boolean }
+export interface CaptureStatusDTO {
+  enabled: boolean; active: boolean; targetDir: string
+  conflictKind: string; conflictMessage?: string; originalLocation?: string
+  hasBackupLock: boolean
+}
+export interface SetCaptureTakeoverReq { enabled: boolean; confirmCustomOverride?: boolean }
 export interface AIEnabledModel {
   id: string; alias?: string; context_window?: number; max_output_tokens?: number
   reasoning_effort?: string; temperature?: number; supports_vision?: boolean

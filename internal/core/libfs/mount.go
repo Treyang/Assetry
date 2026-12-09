@@ -12,6 +12,7 @@ const (
 	HubDatabaseFileName        = "hub.sqlite"
 	InboxDirName               = "收件箱"
 	CollectionsDirName         = "收藏夹"
+	ScreenshotsDirName         = "screenshots"
 	CollectionsMediaSubdirName = "media"
 	WorkspacesDirName          = "workspaces"
 )
@@ -31,6 +32,9 @@ func (l LibraryLocation) HubDatabasePath() string {
 func (l LibraryLocation) InboxDirPath() string { return filepath.Join(l.RootPath, InboxDirName) }
 func (l LibraryLocation) CollectionsMediaDirPath() string {
 	return filepath.Join(l.RootPath, CollectionsDirName, CollectionsMediaSubdirName)
+}
+func (l LibraryLocation) ScreenshotsDirPath() string {
+	return filepath.Join(l.RootPath, ScreenshotsDirName)
 }
 func (l LibraryLocation) WorkspacesDirPath() string {
 	return filepath.Join(l.RootPath, WorkspacesDirName)
@@ -67,6 +71,7 @@ func PrepareHubStructure(loc LibraryLocation) error {
 		{loc.BackupsDirPath(), "backups"},
 		{loc.TmpDirPath(), "tmp"},
 		{loc.InboxDirPath(), InboxDirName},
+		{loc.ScreenshotsDirPath(), ScreenshotsDirName},
 		{loc.WorkspacesDirPath(), WorkspacesDirName},
 		{filepath.Join(loc.RootPath, CollectionsDirName), CollectionsDirName},
 		{loc.CollectionsMediaDirPath(), filepath.Join(CollectionsDirName, CollectionsMediaSubdirName)},

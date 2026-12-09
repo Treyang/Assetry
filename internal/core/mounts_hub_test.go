@@ -223,11 +223,11 @@ func TestM1HubOpenMultiMountScanFilterDualTierAndRelations(t *testing.T) {
 		t.Fatalf("重新 OpenHub 失败: %v", err)
 	}
 	defer reopened.Close()
-	if len(reopened.Mounts()) != 4 {
-		t.Fatalf("重开后挂载总数应保持 4（2 系统 + 2 用户），实际 %d", len(reopened.Mounts()))
+	if len(reopened.Mounts()) != 5 {
+		t.Fatalf("重开后挂载总数应保持 5（收件箱 + 收藏夹 + 截屏 + 2 用户），实际 %d", len(reopened.Mounts()))
 	}
-	if len(reopened.VisibleMounts()) != 3 {
-		t.Fatalf("侧栏可见挂载应为 3（收件箱 + 2 用户），实际 %d", len(reopened.VisibleMounts()))
+	if len(reopened.VisibleMounts()) != 4 {
+		t.Fatalf("侧栏可见挂载应为 4（截屏 + 收件箱 + 2 用户），实际 %d", len(reopened.VisibleMounts()))
 	}
 }
 
@@ -732,8 +732,8 @@ func TestHubCorruptDatabaseRestoreAndReadOnlyProtection(t *testing.T) {
 	if got := len(store2.Items()); got != wantItems {
 		t.Fatalf("恢复后条目数不符: got=%d want=%d", got, wantItems)
 	}
-	if len(store2.Mounts()) != 3 {
-		t.Fatalf("恢复后挂载数应保持 3（收件箱 + 收藏夹 + 工作目录），实际 %d", len(store2.Mounts()))
+	if len(store2.Mounts()) != 4 {
+		t.Fatalf("恢复后挂载数应保持 4（收件箱 + 收藏夹 + 截屏 + 工作目录），实际 %d", len(store2.Mounts()))
 	}
 	if restoredMount, ok := store2.MountByUID(workMount.UID); !ok || restoredMount.RootPath != workMount.RootPath {
 		t.Fatalf("恢复后用户挂载丢失或路径变化: %+v", restoredMount)
@@ -794,8 +794,8 @@ func TestHubCorruptDatabaseRestoreAndReadOnlyProtection(t *testing.T) {
 	if got := len(store3.Items()); got != wantItems {
 		t.Fatalf("只读保护必须重载全部条目: got=%d want=%d", got, wantItems)
 	}
-	if len(store3.Mounts()) != 3 {
-		t.Fatalf("只读保护必须重载挂载列表（收件箱 + 收藏夹 + 工作目录），实际 %d", len(store3.Mounts()))
+	if len(store3.Mounts()) != 4 {
+		t.Fatalf("只读保护必须重载挂载列表（收件箱 + 收藏夹 + 截屏 + 工作目录），实际 %d", len(store3.Mounts()))
 	}
 	if _, ok := store3.InboxMount(); !ok {
 		t.Fatal("只读保护下内置收件箱必须可见")

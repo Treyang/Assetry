@@ -308,6 +308,12 @@ type ResolvePairingRequest struct {
 	Approve bool `json:"approve"`
 }
 
+// CapturePrefsDTO 零 TCC 截屏接管偏好（AutoTakeover 默认开启，见 UI 层 DefaultPreferences）。
+type CapturePrefsDTO struct {
+	AutoTakeover        bool `json:"autoTakeover"`
+	AllowOverrideCustom bool `json:"allowOverrideCustom"`
+}
+
 type PreferencesDTO struct {
 	DisplayName           string                    `json:"displayName"`
 	Initials              string                    `json:"initials"`
@@ -333,6 +339,25 @@ type PreferencesDTO struct {
 	SmartViews            []SmartViewPresetDTO      `json:"smartViews"`
 	NotchLine             NotchLinePrefsDTO         `json:"notchLine"`
 	AvailableNotchEntries []NotchEntryDescriptorDTO `json:"availableNotchEntries"`
+	// Capture 截屏接管偏好；指针为 nil 表示旧客户端未携带该字段，UI 层保留现行设置不清空。
+	Capture *CapturePrefsDTO `json:"capture,omitempty"`
+}
+
+// CaptureStatusDTO 截屏接管当前状态（供设置页状态卡片与主窗冲突条消费）。
+type CaptureStatusDTO struct {
+	Enabled          bool   `json:"enabled"`
+	Active           bool   `json:"active"`
+	TargetDir        string `json:"targetDir"`
+	ConflictKind     string `json:"conflictKind"`
+	ConflictMessage  string `json:"conflictMessage,omitempty"`
+	OriginalLocation string `json:"originalLocation,omitempty"`
+	HasBackupLock    bool   `json:"hasBackupLock"`
+}
+
+// SetCaptureTakeoverRequest 启停接管请求；ConfirmCustomOverride 为用户对自定义位置的明确确认。
+type SetCaptureTakeoverRequest struct {
+	Enabled               bool `json:"enabled"`
+	ConfirmCustomOverride bool `json:"confirmCustomOverride,omitempty"`
 }
 
 // TileStyleDTO 挂线单卡外观（size: S/M/L；skin: minimal/capsule/clip-tag/charcoal；accent 合法 #RRGGBB 或空）。

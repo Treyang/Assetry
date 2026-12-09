@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { assetryClient, EMPTY_PREFERENCES, normalizeNotchLine } from '../api/client'
 import type {
   AIEnabledModel, AISettings, AIRuleTrialResult,
-  BridgeStatusDTO, ItemGroupDTO, MountDTO, NotchEntryDescriptorDTO, PluginInfoDTO, PreferencesDTO, TileSkin, TileSize,
+  BridgeStatusDTO, CaptureStatusDTO, ItemGroupDTO, MountDTO, NotchEntryDescriptorDTO, PluginInfoDTO, PreferencesDTO, TileSkin, TileSize,
 } from '../types/ipc'
 import { AVATAR_TONES, THEME_PRESETS, normalizePreset } from '../utils/theme'
 import { useNativeDialog } from '../utils/dialog'
@@ -41,6 +41,51 @@ const pluginsBusy = ref(false)
 const approvalPlugin = ref<PluginInfoDTO | null>(null)
 const uninstallTargetId = ref('')
 const uninstallRemoveData = ref(false)
+/** 017 M4 截屏接管状态卡（独立于偏好草稿，经窄 IPC 读写真实接管状态）。 */
+const captureStatus = ref<CaptureStatusDTO>({ enabled: true, active: false, targetDir: '', conflictKind: '', hasBackupLock: false })
+const captureBusy = ref(false)
+const captureStateText = computed(() => {
+  if (captureStatus.value.active) return '已接管'
+  if (captureStatus.value.conflictKind === 'tendedero_running') return '检测到 Tendedero 运行中'
+  if (captureStatus.value.conflictKind === 'custom_location') return '自定义位置待确认'
+  return captureStatus.value.enabled ? '未接管' : '已停用'
+})
+const captureAutoTakeover = computed({
+  get: () => preferences.value.capture?.autoTakeover ?? true,
+  set: (value: boolean) => { ensureCapturePrefs().autoTakeover = value },
+})
+function ensureCapturePrefs() {
+  if (!preferences.value.capture) preferences.value.capture = { autoTakeover: true, allowOverrideCustom: false }
+  return preferences.value.capture
+}
+async function loadCaptureStatus() {
+  try { captureStatus.value = await assetryClient.getCaptureStatus() } catch { /* 状态读取失败只影响卡片显示，不打扰当前编辑 */ }
+}
+function onCaptureToggle() {
+  flushPrefs()
+  window.setTimeout(() => void loadCaptureStatus(), 700)
+}
+async function takeoverNow(confirmCustom: boolean) {
+  if (captureBusy.value) return
+  captureBusy.value = true
+  try {
+    captureStatus.value = await assetryClient.setCaptureTakeover({ enabled: true, confirmCustomOverride: confirmCustom })
+    ensureCapturePrefs().autoTakeover = true
+    emit('toast', captureStatus.value.active ? '截屏已接管到 assetry，退出时将原样还原' : (captureStatus.value.conflictMessage || '未接管，请查看下方状态'))
+    emit('changed')
+  } catch (error) { emit('toast', error instanceof Error ? error.message : '截屏接管失败') }
+  finally { captureBusy.value = false }
+}
+async function restoreCaptureNow() {
+  if (captureBusy.value) return
+  captureBusy.value = true
+  try {
+    captureStatus.value = await assetryClient.restoreScreencaptureNow()
+    emit('toast', '已按比较规则还原系统截图位置（中途手动改过的位置已保留）')
+    emit('changed')
+  } catch (error) { emit('toast', error instanceof Error ? error.message : '还原系统截图位置失败') }
+  finally { captureBusy.value = false }
+}
 const { dialogRef: approvalDialogRef, outsideDown: approvalOutsideDown, outsideUp: approvalOutsideUp } = useNativeDialog(() => approvalPlugin.value !== null)
 const status = reactive<Record<string, string>>({})
 let prefTimer = 0
@@ -314,6 +359,7 @@ async function load() {
     ruleId.value = ruleId.value || ai.value.rules[0]?.id || ''
     trialItemId.value = trialItemId.value || props.groups[0]?.cover.id || ''
     plugins.value = await assetryClient.listPlugins().catch(() => [])
+    void loadCaptureStatus()
   } catch (error) { emit('toast', error instanceof Error ? error.message : '读取设置失败') }
 }
 watch(() => props.open, async (open) => {
@@ -345,6 +391,7 @@ onBeforeUnmount(() => flushPrefs())
           </template>
           <template v-else-if="section === 'notch'">
             <section class="settings-card"><h3>挂线显示</h3><label class="switch-setting"><span><strong>显示顶部挂线</strong><small>在屏幕顶部保留悬挂收容条。</small></span><input v-model="preferences.notchEnabled" type="checkbox" role="switch" @change="schedulePrefs" /></label><label class="switch-setting"><span><strong>悬停自动展开</strong><small>关闭后可点击顶部药丸展开。</small></span><input v-model="preferences.notchHoverExpand" type="checkbox" role="switch" @change="schedulePrefs" /></label><label>悬停展开延迟 <output>{{ preferences.notchHoverDelayMs }} ms</output><input v-model.number="preferences.notchHoverDelayMs" type="range" min="0" max="800" step="20" @input="schedulePrefs" /></label></section>
+            <section class="settings-card"><div class="card-title"><div><h3>截屏接管（零 TCC）</h3><p>系统截图直接落入数据目录的 screenshots/，自动挂到挂线右区并排队识图；退出时原样还原系统位置，中途手动改过的新位置不会被覆写。</p></div><span class="state-chip">{{ captureStateText }}</span></div><dl class="status-grid"><div><dt>接管状态</dt><dd>{{ captureStateText }}</dd></div><div><dt>截屏落盘路径</dt><dd><code>{{ captureStatus.targetDir || '—' }}</code></dd></div><div><dt>接管前原位置</dt><dd>{{ captureStatus.originalLocation || '系统默认（桌面）' }}</dd></div></dl><p v-if="captureStatus.conflictMessage" class="error-text">{{ captureStatus.conflictMessage }}</p><label class="switch-setting"><span><strong>启动自动接管截屏</strong><small>打开 assetry 时自动接棒系统截图；Tendedero 运行中或自定义位置未确认时只提示、不强行覆盖。</small></span><input v-model="captureAutoTakeover" type="checkbox" role="switch" @change="onCaptureToggle" /></label><div class="button-row"><button v-if="captureStatus.conflictKind === 'tendedero_running'" type="button" class="btn btn-primary" :disabled="captureBusy" @click="takeoverNow(false)">已退出 Tendedero，立即接棒</button><button v-else-if="captureStatus.conflictKind === 'custom_location'" type="button" class="btn btn-primary" :disabled="captureBusy" @click="takeoverNow(true)">确认接管</button><button v-else type="button" class="btn btn-subtle" :disabled="captureBusy" @click="takeoverNow(false)">重试接棒</button><button type="button" class="btn btn-danger-quiet" :disabled="captureBusy || (!captureStatus.active && !captureStatus.hasBackupLock)" @click="restoreCaptureNow">立即还原系统截图位置</button></div><p class="card-note">若系统开启了『显示浮动缩略图』，截图需等缩略图消失后约 5 秒才落盘（assetry 不会擅自修改该系统选项）。</p></section>
             <section class="settings-card"><div class="card-title"><div><h3>居中常驻入口</h3><p>内置入口与已启用插件共用同一套排序与样式；浮窗中的入口点开为迷你窗口。</p></div><span class="state-chip">{{ orderedLineEntries.length }} 个入口</span></div><p v-if="!orderedLineEntries.length" class="empty-copy">暂无可用入口。</p><div v-for="(desc, index) in orderedLineEntries" :key="desc.key" class="line-entry-row">
               <label class="switch-setting line-entry-switch"><input type="checkbox" role="switch" :checked="lineEntryEnabled(desc.key)" @change="setLineEntryEnabled(desc.key, ($event.target as HTMLInputElement).checked)" /><span><strong>{{ desc.title || desc.key }}</strong><small>{{ desc.key }}<template v-if="desc.source === 'plugin'"> · 插件</template><template v-if="typeof desc.badge === 'number'"> · 角标 {{ desc.badge }}</template></small></span></label>
               <div class="line-entry-order"><button type="button" class="btn btn-subtle" :disabled="index === 0" @click="moveLineEntry(index, -1)">上移</button><button type="button" class="btn btn-subtle" :disabled="index === orderedLineEntries.length - 1" @click="moveLineEntry(index, 1)">下移</button></div>

@@ -53,39 +53,46 @@ type Options struct {
 	SetMountPluginView func(mountUID, viewKey string) error
 	GetMountPluginView func(mountUID string) (string, error)
 	SetPluginSlot      func(req PluginSlotRequest) error
+	// 017 M4 截屏接管回调（由 internal/ui 接线实现，facade 不直接依赖 capture 系统偏好后端）。
+	GetCaptureStatus        func() (CaptureStatusDTO, error)
+	SetCaptureTakeover      func(req SetCaptureTakeoverRequest) (CaptureStatusDTO, error)
+	RestoreScreencaptureNow func() (CaptureStatusDTO, error)
 }
 
 // Service 是暴露给 Vue 3 主窗的 Go 能力门面；全部 LibraryStore 读写经 dispatchMain 主线程串行。
 type Service struct {
-	store              *core.LibraryStore
-	runOnMain          func(func())
-	openHandler        func(action, target string) error
-	clipboardWrite     func(text string) error
-	dropIngest         func(paths []string, targetMountUID string) (int, error)
-	rescanMount        func(mountUID string) error
-	onStateChanged     func(reason string)
-	pickDirectory      func(title string) (string, error)
-	pickFile           func(title string) (string, error)
-	saveDialog         func(title, defaultName string) (string, error)
-	triggerOCR         func()
-	triggerAISummary   func()
-	getBridgeStatus    func() BridgeStatusDTO
-	resolvePairing     func(approve bool) error
-	revokePairings     func() error
-	getPreferences     func() PreferencesDTO
-	savePreferences    func(PreferencesDTO) (PreferencesDTO, error)
-	saveSmartViews     func(views []SmartViewPresetDTO) ([]SmartViewPresetDTO, error)
-	watchDocument      func(itemID, absPath string)
-	textFileSaved      func(itemID, absPath string, mtimeNs int64)
-	getBannerToast     func() string
-	listPlugins        func() ([]PluginInfoDTO, error)
-	rescanPlugins      func() ([]PluginInfoDTO, error)
-	enablePlugin       func(pluginID string, permissions []string) (PluginInfoDTO, error)
-	disablePlugin      func(pluginID string) (PluginInfoDTO, error)
-	uninstallPlugin    func(pluginID string, removeData bool) error
-	setMountPluginView func(mountUID, viewKey string) error
-	getMountPluginView func(mountUID string) (string, error)
-	setPluginSlot      func(req PluginSlotRequest) error
+	store                   *core.LibraryStore
+	runOnMain               func(func())
+	openHandler             func(action, target string) error
+	clipboardWrite          func(text string) error
+	dropIngest              func(paths []string, targetMountUID string) (int, error)
+	rescanMount             func(mountUID string) error
+	onStateChanged          func(reason string)
+	pickDirectory           func(title string) (string, error)
+	pickFile                func(title string) (string, error)
+	saveDialog              func(title, defaultName string) (string, error)
+	triggerOCR              func()
+	triggerAISummary        func()
+	getBridgeStatus         func() BridgeStatusDTO
+	resolvePairing          func(approve bool) error
+	revokePairings          func() error
+	getPreferences          func() PreferencesDTO
+	savePreferences         func(PreferencesDTO) (PreferencesDTO, error)
+	saveSmartViews          func(views []SmartViewPresetDTO) ([]SmartViewPresetDTO, error)
+	watchDocument           func(itemID, absPath string)
+	textFileSaved           func(itemID, absPath string, mtimeNs int64)
+	getBannerToast          func() string
+	listPlugins             func() ([]PluginInfoDTO, error)
+	rescanPlugins           func() ([]PluginInfoDTO, error)
+	enablePlugin            func(pluginID string, permissions []string) (PluginInfoDTO, error)
+	disablePlugin           func(pluginID string) (PluginInfoDTO, error)
+	uninstallPlugin         func(pluginID string, removeData bool) error
+	setMountPluginView      func(mountUID, viewKey string) error
+	getMountPluginView      func(mountUID string) (string, error)
+	setPluginSlot           func(req PluginSlotRequest) error
+	getCaptureStatus        func() (CaptureStatusDTO, error)
+	setCaptureTakeover      func(req SetCaptureTakeoverRequest) (CaptureStatusDTO, error)
+	restoreScreencaptureNow func() (CaptureStatusDTO, error)
 
 	bootstrapCacheValid  bool
 	bootstrapCacheRev    int64
@@ -140,7 +147,9 @@ func NewService(opts Options) *Service {
 		listPlugins:    opts.ListPlugins, rescanPlugins: opts.RescanPlugins, enablePlugin: opts.EnablePlugin,
 		disablePlugin: opts.DisablePlugin, uninstallPlugin: opts.UninstallPlugin,
 		setMountPluginView: opts.SetMountPluginView, getMountPluginView: opts.GetMountPluginView,
-		setPluginSlot: opts.SetPluginSlot,
+		setPluginSlot:    opts.SetPluginSlot,
+		getCaptureStatus: opts.GetCaptureStatus, setCaptureTakeover: opts.SetCaptureTakeover,
+		restoreScreencaptureNow: opts.RestoreScreencaptureNow,
 	}
 	if s.runOnMain == nil {
 		s.runOnMain = mygo.RunOnMain

@@ -136,6 +136,10 @@ func (s *LibraryStore) ensureSystemMounts(ctx context.Context, loc libfs.Library
 	if err != nil {
 		return fmt.Errorf("解析内置收藏夹媒体路径失败: %w", err)
 	}
+	shotsReal, err := libfs.EvalRealPath(loc.ScreenshotsDirPath())
+	if err != nil {
+		return fmt.Errorf("解析内置截屏目录路径失败: %w", err)
+	}
 	now := s.nowFn()
 	nowMs := now.UnixMilli()
 	specs := []struct {
@@ -169,6 +173,49 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`,
 			sp.displayName, sp.rootPath, dev, inode, sp.sortOrder, nowMs, nowMs); err != nil {
 			return fmt.Errorf("初始化内置挂载 %s 失败: %w", sp.displayName, err)
 		}
+	}
+	// 017 M4：内置受管截屏挂载。V4 历史 CHECK 冻结，故 kind 以 "user" 落盘，
+	// reloadMountsFromDB 按根路径归一为 MountKindSystemScreenshots（Go 层标识），绝不改表结构。
+	// 数据目录迁移后旧行根路径仍指旧目录，须识别同为 Hub 内 screenshots/ 的陈旧行并改指新路径（防重复建行）。
+	shotDev, shotInode, _ := libfs.StatDirIdentity(shotsReal)
+	shotRows, err := s.db.Query(ctx, `SELECT id, root_path FROM mounts WHERE kind = 'user' AND display_name = '截屏' AND state != 'removed'`)
+	if err != nil {
+		return fmt.Errorf("查询内置截屏挂载失败: %w", err)
+	}
+	var shotID int64
+	for _, row := range shotRows.Values {
+		if len(row) < 2 {
+			continue
+		}
+		candidateID, _ := row[0].(int64)
+		candidatePath, _ := row[1].(string)
+		if candidatePath == shotsReal {
+			shotID = candidateID
+			break
+		}
+		// 陈旧行特征：目录名 screenshots 且其父目录即旧 Hub 数据目录（含 .assetry 元目录）。
+		parent := filepath.Dir(candidatePath)
+		if filepath.Base(candidatePath) == libfs.ScreenshotsDirName {
+			if info, serr := os.Stat(filepath.Join(parent, libfs.MetaDirName)); serr == nil && info.IsDir() {
+				if _, uerr := s.db.Execute(ctx, `UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`,
+					shotsReal, shotDev, shotInode, nowMs, candidateID); uerr != nil {
+					return fmt.Errorf("迁移内置截屏挂载路径失败: %w", uerr)
+				}
+				shotID = candidateID
+				break
+			}
+		}
+	}
+	if shotID > 0 {
+		if _, err := s.db.Execute(ctx, `UPDATE mounts SET root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`,
+			shotDev, shotInode, nowMs, shotID); err != nil {
+			return fmt.Errorf("更新内置截屏挂载失败: %w", err)
+		}
+	} else if _, err := s.db.Execute(ctx, `INSERT INTO mounts (uid, kind, default_tier, template, capability, display_name, root_path, root_dev, root_inode, state, sort_order, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`,
+		identity.NewULID(now), string(model.MountKindUser), string(model.MountDefaultTierSource), string(model.MountTemplateGallery), string(model.MountCapabilityReadWrite),
+		"截屏", shotsReal, shotDev, shotInode, -30, nowMs, nowMs); err != nil {
+		return fmt.Errorf("初始化内置截屏挂载失败: %w", err)
 	}
 	return nil
 }
@@ -280,6 +327,36 @@ func (s *LibraryStore) CollectionsMount() (model.Mount, bool) {
 	return s.systemMountByKind(model.MountKindSystemCollections)
 }
 
+// ScreenshotsMount 返回内置受管截屏挂载（数据目录下 screenshots/，default_tier=source）。
+func (s *LibraryStore) ScreenshotsMount() (model.Mount, bool) {
+	if m, ok := s.systemMountByKind(model.MountKindSystemScreenshots); ok {
+		return m, true
+	}
+	if s.CurrentLocation != nil {
+		if real, err := libfs.EvalRealPath(s.CurrentLocation.ScreenshotsDirPath()); err == nil {
+			for _, m := range s.mounts {
+				if m.State != model.MountStateRemoved && m.RootPath == real {
+					return m, true
+				}
+			}
+		}
+	}
+	return model.Mount{}, false
+}
+
+// isScreenshotsMount 判断挂载是否为内置截屏目录（归一 kind 或根路径命中数据目录 screenshots/）。
+func (s *LibraryStore) isScreenshotsMount(m model.Mount) bool {
+	if m.Kind == model.MountKindSystemScreenshots {
+		return true
+	}
+	if s.CurrentLocation != nil && strings.TrimSpace(m.RootPath) != "" {
+		if real, err := libfs.EvalRealPath(s.CurrentLocation.ScreenshotsDirPath()); err == nil && m.RootPath == real {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *LibraryStore) reloadItemsFromDB() error {
 	items, err := s.loadItems()
 	if err != nil {
@@ -307,7 +384,7 @@ func (s *LibraryStore) mountsByIDSnapshot() map[int64]model.Mount {
 	return out
 }
 
-var hubDataDirEntryNames = []string{libfs.MetaDirName, libfs.InboxDirName, libfs.CollectionsDirName}
+var hubDataDirEntryNames = []string{libfs.MetaDirName, libfs.InboxDirName, libfs.CollectionsDirName, libfs.ScreenshotsDirName}
 
 func (s *LibraryStore) MigrateHubDataDir(newRawDir string) error {
 	if s == nil || !s.hubMode || s.CurrentLocation == nil {

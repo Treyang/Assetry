@@ -172,6 +172,7 @@ EXPECTED_CORE_PKGS=(
     "assetry/internal/core/ai"
     "assetry/internal/core/appconfig"
     "assetry/internal/core/bridge"
+    "assetry/internal/core/capture"
     "assetry/internal/core/identity"
     "assetry/internal/core/ingest"
     "assetry/internal/core/libfs"
@@ -261,6 +262,35 @@ if [[ -n "$IFRAME_HITS" ]]; then
     exit 1
 fi
 echo "守卫通过：frontend/src 不含 assetry-plugin:"
+
+echo "==> [守卫] R7 截屏接管子包依赖边界守卫（017 M4）"
+# R7：internal/core/capture 只允许依赖标准库、purego 与叶子子包 appconfig/libfs/model；
+# 禁止 sqlite/schema/mygo/ui 与 core 根包（截屏状态机不得直连数据库或界面层）。
+R7_CAPTURE_SEEN=0
+while IFS='|' read -r pkg imports test_imports xtest_imports cgo_count; do
+    if [[ "$pkg" == "assetry/internal/core/capture" ]]; then
+        R7_CAPTURE_SEEN=1
+        for imp in $imports; do
+            firstseg="${imp%%/*}"
+            if [[ "$firstseg" != *.* ]]; then
+                continue
+            fi
+            case "$imp" in
+                assetry/internal/core/appconfig|assetry/internal/core/libfs|assetry/internal/core/model|github.com/ebitengine/purego|github.com/ebitengine/purego/objc)
+                    ;;
+                *)
+                    echo "R7 守卫失败：internal/core/capture 禁止依赖 $imp（仅允许标准库、purego、core/appconfig、core/libfs、core/model）"
+                    exit 1
+                    ;;
+            esac
+        done
+    fi
+done < "$DEPS_FILE"
+if [[ "$R7_CAPTURE_SEEN" -ne 1 ]]; then
+    echo "R7 守卫失败：缺少预期包 assetry/internal/core/capture"
+    exit 1
+fi
+echo "守卫通过：R7 internal/core/capture 依赖边界校验通过"
 
 echo "==> [竞态] CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/..."
 CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/...

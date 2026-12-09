@@ -572,6 +572,8 @@ func (a *AppController) finalizeQuit(waitCleanup bool) {
 	a.cleanupPluginSlot()
 	a.cleanupMiniPopovers()
 	a.cleanupLineDragTemp()
+	// 017 M4：正常退出前比较后还原系统截屏位置（用户中途改过的值保留不覆写）。
+	a.restoreCaptureOnQuit()
 	a.flushPreferences()
 	a.stopBridgeServer()
 	if waitCleanup {

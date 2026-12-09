@@ -14,6 +14,7 @@ import (
 	"assetry/internal/core/ai"
 	"assetry/internal/core/appconfig"
 	"assetry/internal/core/bridge"
+	"assetry/internal/core/capture"
 	"assetry/internal/core/ingest"
 	"assetry/internal/core/model"
 	"assetry/internal/core/ocrhelper"
@@ -187,6 +188,30 @@ type AppController struct {
 	miniGen                uint64
 	miniTimers             []func()
 
+	// 017 M4 零 TCC 截屏接管：管理器与目录监听、冲突状态与待处理集合。
+	// 未接线（测试夹具默认）时 captureManager 返回 nil，任何接管路径均不触碰系统偏好。
+	captureWiringEnabled bool
+	captureMgrOverride   *capture.Manager
+	capturePrefsBackend  capture.PrefsBackend
+	captureChecker       capture.ProcessChecker
+	captureLockPath      string
+	captureVersion       string
+	captureMu            sync.Mutex
+	captureMgr           *capture.Manager
+	captureWatcher       *mygo.FileWatcher
+	captureWatchCancel   context.CancelFunc
+	capturePending       map[string]bool
+	captureConflictKind  string
+	captureConflictMsg   string
+	captureConflictPath  string
+	captureSignalsOn     bool
+	captureDispatch      func(func())
+	captureWaitFn        func(ctx context.Context, path string) (bool, string, error)
+	captureXattrFn       func(path string) bool
+	capturePasteTypesFn  func() []string
+	captureSecureInputFn func() bool
+	captureRegisterFn    func(mountUID string, relPaths []string, tags []string) ([]model.AssetItem, error)
+
 	activeIngests       map[uint64]*activeIngestBatch
 	ingestSeq           uint64
 	ingestBusyTimerStop func()
@@ -232,6 +257,9 @@ func Run(opts LaunchOptions) error {
 		prefsInitialized: true, mountScanInProgress: make(map[string]bool),
 	}
 	ctrl.store.SetNotifier(ctrl)
+	// 017 M4：生产路径开启截屏接管接线并注册退出信号兜底（测试夹具不置位，不触碰系统偏好）。
+	ctrl.captureWiringEnabled = true
+	ctrl.installCaptureSignalHandler(nil)
 	// OCR 与缩略图共用同一常驻进程池（懒启动，首次请求时拉起）。
 	ctrl.ensureOCRPool()
 	if prefsPath, err := DefaultPreferencesPath(); err == nil {
@@ -358,6 +386,8 @@ func (a *AppController) onLibraryBound() {
 	a.initPluginManager()
 	a.clearPluginSlotOnRebind()
 	a.destroyPluginMiniSlot()
+	// 017 M4：库绑定后按「启动自动接管」偏好启动截屏接管与目录监听（冲突只提示不强行覆盖）。
+	a.initCaptureOnLibraryBound()
 	a.showVueMainWindow()
 	a.syncNotchWindowBounds()
 	a.invalidateAll()
@@ -667,6 +697,8 @@ func (a *AppController) onVueWindowFocus() {
 	if a.quitting || a.store == nil || !a.store.IsHubMode() {
 		return
 	}
+	// 017 M4：每次聚焦先感知运行期外部篡改（不受下方扫描节流影响）。
+	a.checkCaptureExternalOverride()
 	now := time.Now()
 	if !a.lastFocusScanAt.IsZero() && now.Sub(a.lastFocusScanAt) < focusScanMinInterval {
 		return
@@ -733,6 +765,11 @@ func (a *AppController) importFilesAsync(fromNotch bool) {
 
 func (a *AppController) pasteClipboardIntoLibrary(fromNotch bool) {
 	if a.store == nil {
+		return
+	}
+	// 017 M4：隐私剪贴板守卫——密码类/瞬态/自动生成内容或系统安全输入开启时跳过读取。
+	if skip, reason := a.shouldSkipPasteboardRead(); skip {
+		a.reportIngestNotice(model.NoticeInfo, capture.PrivacySkipMessage(reason), fromNotch)
 		return
 	}
 	if paths, err := mygo.Clipboard.ReadFiles(); err == nil && len(paths) > 0 {

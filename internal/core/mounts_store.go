@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -136,6 +137,8 @@ FROM mounts WHERE state != 'removed' ORDER BY sort_order ASC, id ASC`)
 				return fmt.Errorf("挂载「%s」的排除规则 JSON 已损坏（已拒绝降级放宽扫描范围）: %w", m.DisplayName, jsonErr)
 			}
 		}
+		// 内置截屏挂载以 user 落盘（V4 CHECK 冻结），按根路径归一为系统截屏标识供上层识别与保护。
+		m = s.normalizeScreenshotsMountKind(m)
 		out = append(out, m)
 	}
 	s.mounts = out
@@ -317,6 +320,9 @@ func (s *LibraryStore) RemoveMount(mountUID string) error {
 	if m.Kind == model.MountKindSystemInbox || m.Kind == model.MountKindSystemCollections {
 		return fmt.Errorf("内置目录「%s」不可移除", m.DisplayName)
 	}
+	if s.isScreenshotsMount(m) {
+		return fmt.Errorf("内置截屏目录「%s」不可移除（系统截图接管的目标目录）", m.DisplayName)
+	}
 	s.rotateIngestRuntime()
 	nowMs := s.nowFn().UnixMilli()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -377,6 +383,9 @@ func (s *LibraryStore) RelocateMount(mountUID, newRawPath string) (model.Mount, 
 	}
 	if m.Kind == model.MountKindSystemInbox || m.Kind == model.MountKindSystemCollections {
 		return model.Mount{}, fmt.Errorf("内置目录不支持单独重定位，请在设置中迁移数据目录")
+	}
+	if s.isScreenshotsMount(m) {
+		return model.Mount{}, fmt.Errorf("内置截屏目录不支持单独重定位，请在设置中迁移数据目录")
 	}
 	val, err := libfs.ValidateMountCandidate(newRawPath, s.HubDataDir(), s.activeMountRoots(m.ID))
 	if err != nil {
@@ -985,3 +994,185 @@ func ExtCounts(items []model.AssetItem) []ExtCount {
 
 func asString(v any) string { s, _ := v.(string); return s }
 func asInt64(v any) int64   { n, _ := v.(int64); return n }
+
+// normalizeScreenshotsMountKind 把以 user 落盘的内置截屏挂载在内存中归一为系统截屏标识。
+func (s *LibraryStore) normalizeScreenshotsMountKind(m model.Mount) model.Mount {
+	if s == nil || s.CurrentLocation == nil || m.Kind != model.MountKindUser || strings.TrimSpace(m.RootPath) == "" {
+		return m
+	}
+	if real, err := libfs.EvalRealPath(s.CurrentLocation.ScreenshotsDirPath()); err == nil && m.RootPath == real {
+		m.Kind = model.MountKindSystemScreenshots
+	}
+	return m
+}
+
+// RegisterMountFiles 窄入库：把已位于挂载目录内的文件原地索引入库（零拷贝、不移动原文件）。
+// relPaths 为挂载相对路径（斜杠分隔），extraTags 去重去 # 前缀后写入新建条目（已有条目补缺失标签）。
+// 每个文件独立处理：已索引的直接返回存量条目补标签，其余错误汇总为多错误返回（已成功条目仍在结果中）。
+// 必须在主线程调用（与全部 SQLite 写路径同纪律）；入库即经 insertItemRecord 推进修订并使搜索缓存失效，
+// 图片条目由 BuildFileItemForKind 记录 pixel_w/pixel_h 且 OCR/缩略图状态为 pending，由上层泵队列消化。
+func (s *LibraryStore) RegisterMountFiles(mountUID string, relPaths []string, extraTags []string) ([]model.AssetItem, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("数据库尚未初始化，无法登记挂载文件")
+	}
+	if err := s.requireDBWritable("登记挂载文件"); err != nil {
+		return nil, err
+	}
+	mount, ok := s.MountByUID(strings.TrimSpace(mountUID))
+	if !ok {
+		return nil, fmt.Errorf("找不到挂载文件夹: %s", mountUID)
+	}
+	if mount.State != model.MountStateOnline {
+		return nil, fmt.Errorf("文件夹「%s」当前离线，无法登记其中的文件", mount.DisplayName)
+	}
+	if !mount.Capability.CanWrite() {
+		return nil, fmt.Errorf("文件夹「%s」已设为只读保护，无法登记其中的文件", mount.DisplayName)
+	}
+	tags := normalizeRegisterTags(extraTags)
+	tier := mount.DefaultTier.DefaultTierForScannedFile()
+	now := s.nowFn()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ds := s.newDBStore()
+
+	var results []model.AssetItem
+	var errs []error
+	seen := make(map[string]bool, len(relPaths))
+	for _, rawRel := range relPaths {
+		rel := cleanMountRelPath(rawRel)
+		if rel == "" {
+			errs = append(errs, fmt.Errorf("挂载内相对路径无效: %q", rawRel))
+			continue
+		}
+		if seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		absPath, statErr := s.registerMountAbsPath(mount, rel)
+		if statErr != nil {
+			errs = append(errs, statErr)
+			continue
+		}
+		// 已索引：复用 workbench.go 的内存索引助手核对（baseItems 由入库路径同步维护）。
+		if existing, found := s.itemByMountRelPath(mount.ID, rel); found {
+			for _, tag := range tags {
+				if _, tagErr := s.AddTagToItems([]string{existing.ID}, tag); tagErr != nil {
+					errs = append(errs, fmt.Errorf("为已登记文件补标签失败(%s): %w", rel, tagErr))
+				}
+			}
+			if stored, ok2 := s.ItemByID(existing.ID); ok2 {
+				results = append(results, stored)
+			} else {
+				results = append(results, existing)
+			}
+			continue
+		}
+		info, err := os.Stat(absPath)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("读取挂载内文件失败(%s): %w", rel, err))
+			continue
+		}
+		fileName := filepath.Base(absPath)
+		ext := filepath.Ext(fileName)
+		kind := model.AssetKindFromFileExt(ext)
+		title := firstNonEmpty(strings.TrimSuffix(fileName, ext), fileName)
+		item := ingest.BuildFileItemForKind(absPath, ext, kind, title, info.Size(), now)
+		item.Storage, item.RelativePath, item.MountID = "in_place", rel, mount.ID
+		item.MountUID = mount.UID
+		item.Space, item.AssetTier, item.TierLocked = model.ItemSpaceMount, tier, false
+		if len(tags) > 0 {
+			item.Tags = append([]string(nil), tags...)
+		}
+		body, err := ingest.ReadBodyForKind(kind, absPath)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("读取挂载内文件正文失败(%s): %w", rel, err))
+			continue
+		}
+		rec := ingest.ItemRecord{
+			Item: item, Storage: "in_place", RelPath: rel, Name: title, Ext: ext,
+			Size: info.Size(), Mtime: info.ModTime().UnixMilli(), SourcePath: absPath, Body: body,
+		}
+		saved, err := s.insertItemRecordContext(ctx, rec)
+		if err != nil {
+			if schema.IsSQLiteRelPathUniqueConstraint(err) {
+				if existing, found := s.itemByMountRelPath(mount.ID, rel); found {
+					results = append(results, existing)
+					continue
+				}
+			}
+			errs = append(errs, fmt.Errorf("登记挂载文件失败(%s): %w", rel, err))
+			continue
+		}
+		// inode 基线与扫描对账同一口径（软失败汇总不回滚已入库条目）。
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && st != nil && st.Ino != 0 {
+			disk := diskFileStat{relPath: rel, absPath: absPath, size: info.Size(), mtime: info.ModTime().UnixMilli(), inode: uint64(st.Ino)}
+			if err := ds.reconcileSetInodeBaseline(ctx, itemDBID(saved), disk); err != nil {
+				errs = append(errs, fmt.Errorf("写入文件身份基线失败(%s): %w", rel, err))
+			}
+		}
+		results = append(results, saved)
+	}
+	if len(errs) > 0 {
+		return results, errors.Join(errs...)
+	}
+	return results, nil
+}
+
+func normalizeRegisterTags(raw []string) []string {
+	var out []string
+	seen := make(map[string]bool, len(raw))
+	for _, r := range raw {
+		tag := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(r), "#"))
+		if tag == "" {
+			continue
+		}
+		key := strings.ToLower(tag)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, tag)
+	}
+	return out
+}
+
+func cleanMountRelPath(raw string) string {
+	rel := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if rel == "" || strings.HasPrefix(rel, "/") {
+		return ""
+	}
+	clean := path.Clean("/" + rel)
+	clean = strings.TrimPrefix(clean, "/")
+	if clean == "." || clean == "" {
+		return ""
+	}
+	for _, part := range strings.Split(clean, "/") {
+		if part == ".." {
+			return ""
+		}
+	}
+	base := clean[strings.LastIndex(clean, "/")+1:]
+	if strings.HasPrefix(base, ".") {
+		return "" // 点开头临时文件不登记（截屏分块写缓存等）
+	}
+	return clean
+}
+
+func (s *LibraryStore) registerMountAbsPath(mount model.Mount, rel string) (string, error) {
+	absPath := filepath.Join(mount.RootPath, filepath.FromSlash(rel))
+	within, err := libfs.RealPathWithin(mount.RootPath, absPath)
+	if err != nil || !within {
+		return "", fmt.Errorf("挂载内路径越界已拒绝(%s)", rel)
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return "", fmt.Errorf("读取挂载内文件失败(%s): %w", rel, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("挂载内路径不是普通文件(%s)", rel)
+	}
+	if info.Size() <= 0 {
+		return "", fmt.Errorf("挂载内空文件不登记(%s)", rel)
+	}
+	return absPath, nil
+}

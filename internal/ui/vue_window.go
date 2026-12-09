@@ -66,6 +66,8 @@ func (a *AppController) buildFacadeService() *facade.Service {
 				a.initPluginManager()
 				a.clearPluginSlotOnRebind()
 				a.destroyPluginMiniSlot()
+				// 017 M4：截屏接管目标同步迁移到新数据目录的 screenshots/（original 不变）。
+				a.retargetCaptureAfterHubMigrate()
 			}
 			a.syncMountWatchers()
 			a.notifyVueStateChanged(reason)
@@ -118,6 +120,12 @@ func (a *AppController) buildFacadeService() *facade.Service {
 		SetMountPluginView: func(mountUID, viewKey string) error { return a.facadeSetMountPluginView(mountUID, viewKey) },
 		GetMountPluginView: func(mountUID string) (string, error) { return a.facadeGetMountPluginView(mountUID) },
 		SetPluginSlot:      func(req facade.PluginSlotRequest) error { a.setPluginSlot(req); return nil },
+		// 017 M4 截屏接管 IPC（facade 经回调注入，不直接触碰系统偏好后端）。
+		GetCaptureStatus: func() (facade.CaptureStatusDTO, error) { return a.facadeGetCaptureStatus() },
+		SetCaptureTakeover: func(req facade.SetCaptureTakeoverRequest) (facade.CaptureStatusDTO, error) {
+			return a.facadeSetCaptureTakeover(req)
+		},
+		RestoreScreencaptureNow: func() (facade.CaptureStatusDTO, error) { return a.facadeRestoreScreencaptureNow() },
 	})
 	return a.facadeSvc
 }

@@ -1,12 +1,12 @@
 import type {
   AddMountReq, AddTagReq, AIFeatureRule, AIProvider, AISettings, AISettingsResp,
-  AIRuleTrialResult, BatchMutationResp, BootstrapDTO, BridgeStatusDTO, CopyRefReq,
-  CopyRefResp, CorruptStateDTO, CreateNoteReq, CreateWorkspaceMountReq, DeleteItemsReq,
+  AIRuleTrialResult, BatchMutationResp, BootstrapDTO, BridgeStatusDTO, CapturePrefsDTO, CaptureStatusDTO,
+  CopyRefReq, CopyRefResp, CorruptStateDTO, CreateNoteReq, CreateWorkspaceMountReq, DeleteItemsReq,
   DeleteItemsResp, EnablePluginReq, ExportResultDTO, FileChangedEvent, FileDropPayload, IngestDroppedFilesReq, ItemDetailDTO,
   LineFilterEvent, MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, NotchLinePrefsDTO, OpenItemReq, OpenPluginPageEvent, PluginInfoDTO,
   PluginPageCloseEvent, PluginPageResizeEvent, PluginSlotReq, PreferencesDTO, RelocateMountReq,
   RemoveTagReq, RenameItemReq, RenderMarkdownReq, SaveCollectionReq, SaveTextFileReq, SearchReq, SearchResp,
-  SetMountPluginViewReq, SetTierReq, SmartViewPreset, TextFileDTO, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
+  SetCaptureTakeoverReq, SetMountPluginViewReq, SetTierReq, SmartViewPreset, TextFileDTO, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
 } from '../types/ipc'
 
 export class DesktopDisconnectedError extends Error {
@@ -52,6 +52,17 @@ export const EMPTY_PREFERENCES: PreferencesDTO = {
   notchShowRecent: true, notchShowQuickText: true, notchShowOrganize: true,
   defaultDropMountUid: '', lastWorkspaceDir: '', appVersion: '', smartViews: [],
   notchLine: structuredClone(EMPTY_NOTCH_LINE), availableNotchEntries: [],
+  capture: { autoTakeover: true, allowOverrideCustom: false },
+}
+export const EMPTY_CAPTURE_STATUS: CaptureStatusDTO = {
+  enabled: true, active: false, targetDir: '', conflictKind: '', hasBackupLock: false,
+}
+/** 截屏偏好归一：后端缺字段（旧版）时补默认自动接管开启，与 Go 层 DefaultPreferences 对齐。 */
+export function normalizeCapturePrefs(capture: CapturePrefsDTO | null | undefined): CapturePrefsDTO {
+  return {
+    autoTakeover: capture?.autoTakeover ?? true,
+    allowOverrideCustom: capture?.allowOverrideCustom ?? false,
+  }
 }
 
 /** 后端 Go 切片为 nil 时 JSON 为 null，智能视图的数组字段统一归一为空数组。 */
@@ -162,6 +173,7 @@ export const assetryClient = {
     return {
       ...EMPTY_PREFERENCES, ...raw, smartViews: normalizeSmartViews(raw.smartViews),
       notchLine: normalizeNotchLine(raw.notchLine), availableNotchEntries: raw.availableNotchEntries ?? [],
+      capture: normalizeCapturePrefs(raw.capture),
     }
   },
   savePreferences: (req: PreferencesDTO) => callDesktop<PreferencesDTO>('SavePreferences', '保存界面偏好', {
@@ -204,6 +216,20 @@ export const assetryClient = {
   async setPluginSlot(req: PluginSlotReq): Promise<void> {
     if (!isDesktopConnected()) return
     try { await callDesktop<unknown>('SetPluginSlot', '上报插件槽矩形', req) } catch { /* 下个布局周期重试 */ }
+  },
+  // ---- 017 M4 零 TCC 截屏接管 ----
+  async getCaptureStatus(): Promise<CaptureStatusDTO> {
+    if (!isDesktopConnected()) return structuredClone(EMPTY_CAPTURE_STATUS)
+    const raw = await callDesktop<CaptureStatusDTO>('GetCaptureStatus', '读取截屏接管状态')
+    return { ...EMPTY_CAPTURE_STATUS, ...raw }
+  },
+  async setCaptureTakeover(req: SetCaptureTakeoverReq): Promise<CaptureStatusDTO> {
+    const raw = await callDesktop<CaptureStatusDTO>('SetCaptureTakeover', '切换截屏接管', req)
+    return { ...EMPTY_CAPTURE_STATUS, ...raw }
+  },
+  async restoreScreencaptureNow(): Promise<CaptureStatusDTO> {
+    const raw = await callDesktop<CaptureStatusDTO>('RestoreScreencaptureNow', '还原系统截图位置')
+    return { ...EMPTY_CAPTURE_STATUS, ...raw }
   },
   onFileDrop(handler: (payload: FileDropPayload) => void) {
     return onEvent('mygo:file-drop', (raw) => {

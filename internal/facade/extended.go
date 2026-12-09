@@ -571,3 +571,45 @@ func (s *Service) SetPluginSlot(ctx context.Context, req PluginSlotRequest) erro
 		return s.setPluginSlot(req)
 	})
 }
+
+// ---- 017 M4 零 TCC 截屏接管 IPC（经主线程回调注入，facade 不直接触碰系统偏好） ----
+
+// GetCaptureStatus 返回当前接管状态（未接线时返回空状态安全降级）。
+func (s *Service) GetCaptureStatus(ctx context.Context) (CaptureStatusDTO, error) {
+	return callMain(s, ctx, func() (CaptureStatusDTO, error) {
+		if s.getCaptureStatus == nil {
+			return CaptureStatusDTO{}, nil
+		}
+		return s.getCaptureStatus()
+	})
+}
+
+// SetCaptureTakeover 启停接管（confirmCustomOverride 表示用户已确认覆盖自定义截图位置）。
+func (s *Service) SetCaptureTakeover(ctx context.Context, req SetCaptureTakeoverRequest) (CaptureStatusDTO, error) {
+	return callMain(s, ctx, func() (CaptureStatusDTO, error) {
+		if s.setCaptureTakeover == nil {
+			return CaptureStatusDTO{}, errors.New("截屏接管尚未接线")
+		}
+		status, err := s.setCaptureTakeover(req)
+		if err != nil {
+			return CaptureStatusDTO{}, err
+		}
+		s.notifyChanged("capture:set")
+		return status, nil
+	})
+}
+
+// RestoreScreencaptureNow 立即按比较后规则还原系统截图位置并清理接管记录。
+func (s *Service) RestoreScreencaptureNow(ctx context.Context) (CaptureStatusDTO, error) {
+	return callMain(s, ctx, func() (CaptureStatusDTO, error) {
+		if s.restoreScreencaptureNow == nil {
+			return CaptureStatusDTO{}, errors.New("截屏还原尚未接线")
+		}
+		status, err := s.restoreScreencaptureNow()
+		if err != nil {
+			return CaptureStatusDTO{}, err
+		}
+		s.notifyChanged("capture:restore")
+		return status, nil
+	})
+}

@@ -68,8 +68,15 @@ type UIPreferences struct {
 	Account                AccountProfile    `json:"account"`
 	Appearance             AppearancePrefs   `json:"appearance"`
 	Notch                  NotchPrefs        `json:"notch"`
+	Capture                CapturePrefs      `json:"capture"`
 	SmartViews             []SmartViewPreset `json:"smart_views,omitempty"`
 	LastWorkspaceParentDir string            `json:"last_workspace_parent_dir,omitempty"`
+}
+
+// CapturePrefs 是零 TCC 截屏接管的本机偏好（持久化入 preferences.json）。
+type CapturePrefs struct {
+	AutoTakeover        bool `json:"auto_takeover"`
+	AllowOverrideCustom bool `json:"allow_override_custom"`
 }
 
 type AccountProfile struct {
@@ -130,6 +137,8 @@ func DefaultPreferences() UIPreferences {
 	return UIPreferences{
 		Version: preferencesVersion, Account: DefaultAccountProfile(),
 		Appearance: DefaultAppearancePrefs(), Notch: DefaultNotchPrefs(),
+		// 017 M4：启动自动接棒截屏默认开启（决策 10）；冲突时状态机拒绝强行接管并提示，不静默覆盖。
+		Capture: CapturePrefs{AutoTakeover: true},
 	}
 }
 
@@ -314,6 +323,7 @@ func (a *AppController) preferencesToFacadeDTO() facade.PreferencesDTO {
 		SmartViews:            smartViewsToDTO(p.SmartViews),
 		NotchLine:             notchLineToDTO(p.Notch.Line),
 		AvailableNotchEntries: a.availableNotchEntryDTOs(),
+		Capture:               &facade.CapturePrefsDTO{AutoTakeover: p.Capture.AutoTakeover, AllowOverrideCustom: p.Capture.AllowOverrideCustom},
 	}
 }
 
@@ -349,10 +359,16 @@ func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) fac
 	if dto.SmartViews != nil {
 		p.SmartViews = smartViewsFromDTO(dto.SmartViews)
 	}
+	// 017 M4：截屏偏好随 DTO 回写；旧客户端未携带 Capture（nil）时保留现行设置不清空。
+	if dto.Capture != nil {
+		p.Capture = CapturePrefs{AutoTakeover: dto.Capture.AutoTakeover, AllowOverrideCustom: dto.Capture.AllowOverrideCustom}
+	}
 	a.prefs = normalizePreferences(p)
 	a.schedulePreferencesSave()
 	a.syncNotchVisibilityFromPrefs()
 	a.invalidateNotch()
+	// 017 M4：接管开关变化后对齐截屏接管状态机（启动接管或比较后还原停监听）。
+	a.syncCaptureTakeoverFromPrefs()
 	// 017 M2-B：主题偏好变更后向活跃插件页推送 theme/context 事件跟随换肤。
 	a.emitPluginThemeToSlot()
 	return a.preferencesToFacadeDTO()
