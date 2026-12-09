@@ -225,6 +225,43 @@ while IFS='|' read -r pkg imports test_imports xtest_imports cgo_count; do
 done < "$DEPS_FILE"
 echo "守卫通过：R1-R5 子包依赖边界与零 CGO 校验全部通过"
 
-echo "==> [竞态] CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/..."
-CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/...
+echo "==> [守卫] R6 插件依赖边界与 iframe 安全守卫（017 M2）"
+# R6：internal/plugin 只允许依赖标准库、core/model、core/appconfig、core/identity、
+# core/libfs 与 mygo 根包；禁止 core 根包、facade、mygo/ui、sqlite 插件。
+R6_PLUGIN_SEEN=0
+while IFS='|' read -r pkg imports test_imports xtest_imports cgo_count; do
+    if [[ "$pkg" == "assetry/internal/plugin" ]]; then
+        R6_PLUGIN_SEEN=1
+        for imp in $imports; do
+            firstseg="${imp%%/*}"
+            if [[ "$firstseg" != *.* ]]; then
+                continue
+            fi
+            case "$imp" in
+                assetry/internal/core/model|assetry/internal/core/appconfig|assetry/internal/core/identity|assetry/internal/core/libfs|github.com/egoist/mygo)
+                    ;;
+                *)
+                    echo "R6 守卫失败：internal/plugin 禁止依赖 $imp（仅允许标准库、core/model、core/appconfig、core/identity、core/libfs、mygo 根包）"
+                    exit 1
+                    ;;
+            esac
+        done
+    fi
+done < "$DEPS_FILE"
+if [[ "$R6_PLUGIN_SEEN" -ne 1 ]]; then
+    echo "R6 守卫失败：缺少预期包 assetry/internal/plugin"
+    exit 1
+fi
+echo "守卫通过：R6 internal/plugin 依赖边界校验通过"
+# iframe 安全守卫：受信 Vue 主窗前端源码严禁出现 assetry-plugin:（插件页禁 iframe 嵌入主窗）。
+IFRAME_HITS="$(grep -rn "assetry-plugin:" frontend/src 2>/dev/null || true)"
+if [[ -n "$IFRAME_HITS" ]]; then
+    echo "iframe 安全守卫失败：frontend/src 出现 assetry-plugin:（插件页严禁通过 iframe 嵌入受信主窗）："
+    echo "$IFRAME_HITS"
+    exit 1
+fi
+echo "守卫通过：frontend/src 不含 assetry-plugin:"
+
+echo "==> [竞态] CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/..."
+CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/...
 
