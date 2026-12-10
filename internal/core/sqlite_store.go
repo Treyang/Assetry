@@ -530,6 +530,60 @@ func (d *dbStore) attachTagsAndOCR(ctx context.Context, items []model.AssetItem,
 	return nil
 }
 
+// TextExcerpts 按条目 id 批量读取正文前段（019 乙：文本/代码卡正文节选封面）。
+// 只读查询，库未打开/失联时返回空映射；每条至多取前 4096 字节防大正文拖慢分页。
+// 调用方负责按 rune 截断；无正文或已删除条目不出现在结果中。
+func (s *LibraryStore) TextExcerpts(ids []string) map[string]string {
+	out := make(map[string]string)
+	if s.db == nil || s.IsLibraryDisconnected || len(ids) == 0 {
+		return out
+	}
+	seen := make(map[int64]struct{})
+	var dbIDs []int64
+	for _, id := range ids {
+		dbID := parseDBID(strings.TrimSpace(id))
+		if dbID <= 0 {
+			continue
+		}
+		if _, dup := seen[dbID]; dup {
+			continue
+		}
+		seen[dbID] = struct{}{}
+		dbIDs = append(dbIDs, dbID)
+	}
+	if len(dbIDs) == 0 {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	const excerptChunk = 500
+	for start := 0; start < len(dbIDs); start += excerptChunk {
+		end := min(start+excerptChunk, len(dbIDs))
+		chunk := dbIDs[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, 0, len(chunk))
+		for i, dbID := range chunk {
+			placeholders[i] = "?"
+			args = append(args, dbID)
+		}
+		sqlText := `SELECT id, substr(body, 1, 4096) FROM items WHERE deleted_at IS NULL AND id IN (` +
+			strings.Join(placeholders, ",") + `)`
+		rows, err := s.db.Query(ctx, sqlText, args...)
+		if err != nil {
+			s.notifyMain(model.NoticeError, fmt.Sprintf("读取文本卡正文节选失败：%v", err))
+			return out
+		}
+		for _, row := range rows.Values {
+			dbID := rowInt(row, 0)
+			body := rowStr(row, 1)
+			if dbID > 0 && strings.TrimSpace(body) != "" {
+				out[dbItemID(dbID)] = body
+			}
+		}
+	}
+	return out
+}
+
 func itemThumbStatusForInsert(item model.AssetItem) model.OCRStatusKind {
 	if item.ThumbStatus == "" {
 		return model.OCRStatusNotApplicable

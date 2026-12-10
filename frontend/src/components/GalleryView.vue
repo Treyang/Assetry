@@ -229,6 +229,11 @@ function playHoverVideo(event: Event) {
 function onHoverVideoError(group: ItemGroupDTO) {
   hoverFailedSrc.value = hoverVideoUrlFor(group)
 }
+/** 019 乙：text/code 有正文节选时走节选封面，不再用 QL 方图当卡面（检查器仍用 QL 原图）。 */
+function coverThumbUrl(cover: ItemSummaryDTO): string {
+  if ((cover.kind === 'text' || cover.kind === 'code') && cover.previewText) return ''
+  return previewImageUrl(cover)
+}
 function blurHashUrl(cover: ItemSummaryDTO): string {
   const hash = cover.blurhash?.trim()
   if (!hash || !isValidBlurHash(hash)) return ''
@@ -273,7 +278,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
         @keydown="handleKeydown($event, item)" @contextmenu="contextMenu(item.group, $event)">
         <div class="card-media" :style="mediaStyle(item)" @pointerenter="onCardMediaEnter(item)" @pointerleave="onCardMediaLeave(item)">
           <img v-if="blurHashUrl(item.group.cover)" :src="blurHashUrl(item.group.cover)" alt="" aria-hidden="true" class="media-blurhash" />
-          <HeldCardImage v-if="previewImageUrl(item.group.cover) && !brokenSrcs[previewImageUrl(item.group.cover)]" :cover="item.group.cover" :alt="item.group.displayTitle || item.group.cover.title" @hd-ready="upgradeToHd(item.group.cover, $event)" @broken="markBrokenSrc" />
+          <HeldCardImage v-if="coverThumbUrl(item.group.cover) && !brokenSrcs[coverThumbUrl(item.group.cover)]" :cover="item.group.cover" :alt="item.group.displayTitle || item.group.cover.title" @hd-ready="upgradeToHd(item.group.cover, $event)" @broken="markBrokenSrc" />
           <video v-if="hoverVideoId === item.id && hoverVideoUrlFor(item.group) && hoverFailedSrc !== hoverVideoUrlFor(item.group)" class="media-video" :src="hoverVideoUrlFor(item.group)" muted loop playsinline preload="auto" :aria-label="item.group.displayTitle || item.group.cover.title" @loadedmetadata="playHoverVideo" @error="onHoverVideoError(item.group)" />
           <div v-else-if="item.group.cover.previewText" class="text-placeholder"><p>{{ item.group.cover.previewText }}</p></div>
           <div v-else class="doc-placeholder"><span class="doc-chip">{{ (item.group.cover.ext || kindDisplayLabel(item.group.cover.kind)).toUpperCase() }}</span></div>

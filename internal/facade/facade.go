@@ -565,6 +565,7 @@ func (s *Service) paginateGroups(st *core.LibraryStore, rev int64, req SearchReq
 	for _, g := range groups[offset:end] {
 		groupDTOs = append(groupDTOs, s.buildGroupDTO(st, g))
 	}
+	fillTextPreviewText(st, groupDTOs)
 	nextOffset := -1
 	if end < total {
 		nextOffset = end
@@ -804,6 +805,29 @@ func (s *Service) buildSummary(st *core.LibraryStore, item model.AssetItem) Item
 		dto.ThumbURL = mediaScheme + "://thumb/" + item.UID + verSuffix
 	}
 	return dto
+}
+
+// fillTextPreviewText 为一组 DTO 中的 text/code 封面批量填正文节选（019 乙）；
+// 无正文的封面保持原样，前端回落 QL 缩略图。只在内存 DTO 上赋值，不产生额外缓存副本。
+func fillTextPreviewText(st *core.LibraryStore, groups []ItemGroupDTO) {
+	var ids []string
+	for _, g := range groups {
+		if g.Cover.Kind == string(model.AssetKindText) || g.Cover.Kind == string(model.AssetKindCode) {
+			ids = append(ids, g.Cover.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	excerpts := st.TextExcerpts(ids)
+	if len(excerpts) == 0 {
+		return
+	}
+	for i := range groups {
+		if ex, ok := excerpts[groups[i].Cover.ID]; ok {
+			groups[i].Cover.PreviewText = truncatePreviewText(ex, 600)
+		}
+	}
 }
 
 // truncatePreviewText 按 rune 截断富占位节选，超限加省略号。

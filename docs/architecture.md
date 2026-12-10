@@ -299,7 +299,7 @@ CREATE UNIQUE INDEX idx_items_rel_path
 
 - **幽灵 ready 自愈（`RepairMissingThumbs`，`internal/core/thumb_queue.go`）**：Hub/单库加载时在 `ResetInterruptedThumb` 之后扫描 `thumb_status='ready'` 且在缩略图范围内的条目，最终缩略图文件缺失/为空 → 批量回退 `pending`（同步内存状态并失效一次检索缓存），随后既有泵队列自动重生成；只读/失联/未挂载跳过。背景：旧 V3 库导入只搬条目行未搬 thumbs 文件，产生 98 项「状态 ready、文件不存在」的幽灵条目（2026-12-10 真实库只读核查），媒体代理对其返回 404、前端破图。以文件存在为准的校正是根治口径。
 - **可见优先领取（`SetThumbPriority`）**：门面登记前端画廊可见区封面 id 的优先顺序（仅排序、主线程写、非法 id 剔除），`NextThumbJob` 先领优先列表内的 pending、其余按 `created_at`；不改变状态机与 pace 节流。前端在 GalleryView 可见集变化时 250ms 防抖上报，失败静默退回创建时间序。
-- **悬停视频与富占位 DTO**：`ItemGroupDTO.hoverVideoUrl` 为组内首个视频成员媒体地址（画廊悬停播原视频，失败只禁本次悬停）；`ItemSummaryDTO.previewText` 仅 note 类由内存 Note 截断填充（无数据省略，文本文件正文不在内存条目内不查库）。前端 `useHeldImage` 增 `failed` 状态与 fallback（图片类原图）链，六界面共用；画廊图失败按 URL 记账切富占位——笔记显示正文节选（TextPreview 模式），其余显示大字标签面（FilePreview 模式）。
+- **悬停视频与富占位 DTO**：`ItemGroupDTO.hoverVideoUrl` 为组内首个视频成员媒体地址（画廊悬停播原视频，失败只禁本次悬停）；`ItemSummaryDTO.previewText`：note 类由内存 Note 截断填充，text/code 类在分页/分组构建时经 `LibraryStore.TextExcerpts`（substr 限长）批量填充（无正文则缺省）。前端 `useHeldImage` 增 `failed` 状态与 fallback（图片类原图）链，六界面共用；画廊图失败按 URL 记账切富占位——笔记显示正文节选（TextPreview 模式），其余显示大字标签面（FilePreview 模式）。**追加拍板（乙）**：text/code 卡有节选时直接以节选为封面、不再用 QL 方图当卡面（QL 图保留给检查器详情），分诊卡同口径。
 
 ## 五、数据流（核心路径）
 

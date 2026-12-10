@@ -647,6 +647,7 @@ func (s *Service) buildGroupsForItems(st *core.LibraryStore, items []model.Asset
 		seen[group.Key] = true
 		out = append(out, s.buildGroupDTO(st, group))
 	}
+	fillTextPreviewText(st, out)
 	return out
 }
 

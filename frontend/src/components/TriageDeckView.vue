@@ -43,6 +43,10 @@ const mediaAspect = computed(() => {
 const dragTone = computed(() => dragX.value > 48 ? 'keep' : dragX.value < -48 ? 'snooze' : '')
 const cardTransform = computed(() => `translate3d(${dragX.value}px, ${Math.abs(dragX.value) * .06}px, 0) rotate(${dragX.value * .035}deg)`)
 
+/** 019 乙：text/code 有正文节选时分诊卡面用节选，不用 QL 方图。 */
+function excerptFor(cover: ItemSummaryDTO): string {
+  return (cover.kind === 'text' || cover.kind === 'code') && cover.previewText ? cover.previewText : ''
+}
 const HeldDeckImage = defineComponent({
   name: 'HeldDeckImage',
   props: { cover: { type: Object as () => ItemSummaryDTO, required: true } },
@@ -221,7 +225,8 @@ defineExpose({ refreshQueue: () => loadQueue(currentItemId.value) })
           <article class="deck-card" :class="{ 'is-top': entry.depth === 0, 'is-dragging': entry.depth === 0 && dragging }" :style="entry.depth === 0 ? { transform: cardTransform, '--media-aspect': mediaAspect } : { '--media-aspect': mediaAspect }" :data-top="entry.depth === 0 || undefined" @pointerdown="entry.depth === 0 && pointerDown($event)" @pointermove="entry.depth === 0 && pointerMove($event)" @pointerup="entry.depth === 0 && pointerUp($event)" @pointercancel="entry.depth === 0 && pointerCancel()">
             <div class="deck-face">
               <div class="deck-media">
-                <HeldDeckImage v-if="previewImageUrl(entry.group.cover)" :cover="entry.group.cover" />
+                <div v-if="excerptFor(entry.group.cover)" class="deck-text-preview"><p>{{ excerptFor(entry.group.cover) }}</p></div>
+                <HeldDeckImage v-else-if="previewImageUrl(entry.group.cover)" :cover="entry.group.cover" />
                 <div v-else class="deck-fallback"><IconSvg :name="entry.group.cover.kind === 'note' || entry.group.cover.kind === 'text' ? 'file-text' : 'folder'" :size="32" /><span>{{ kindDisplayLabel(entry.group.cover.kind, entry.group.cover.ext) }}</span><p>{{ entry.group.displayTitle || entry.group.cover.title }}</p></div>
                 <span v-if="entry.group.memberCount > 1" class="deck-group-badge">{{ entry.group.memberCount }} 项</span>
                 <span v-if="entry.depth === 0 && dragTone === 'keep'" class="deck-stamp is-keep">收为资产 · KEEP</span>
@@ -263,6 +268,8 @@ defineExpose({ refreshQueue: () => loadQueue(currentItemId.value) })
 .deck-image-stack { position: relative; pointer-events: none; }
 .deck-image { position: relative; z-index: 1; display: block; object-fit: cover; }
 .deck-blurhash { position: absolute; inset: 0; object-fit: cover; filter: blur(12px); transform: scale(1.12); }
+.deck-text-preview { height: 100%; padding: var(--ds-space-2xl); background: var(--ds-background-primary); overflow: hidden; }
+.deck-text-preview p { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-small); line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 10; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; word-break: break-word; text-align: left; }
 .deck-fallback { height: 100%; padding: var(--ds-space-2xl); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--ds-space-lg); color: var(--ds-accent); text-align: center; }
 .deck-fallback > span { font-size: var(--ds-text-small); color: var(--ds-foreground-tertiary); }
 .deck-fallback > p { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-heading); line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }

@@ -34,7 +34,7 @@
 
 ### 1 富占位
 
-- 文本/笔记卡无图时先渲染正文节选（TextPreview 模式，门面下发截断至约 240 字的 previewText，仅 text/note 类）。
+- 文本/笔记卡无图时先渲染正文节选（TextPreview 模式，门面下发截断的 previewText）。
 - 文档占位面改大字标签面（径向渐变底 + 扩展名纸片标签，字号随卡自适应），替代现有小图标+标题堆叠。
 
 ## 不做
@@ -42,6 +42,11 @@
 - 不引入 sharp/Electron 管线（保持 `CGO_ENABLED=0` 与零新增依赖）；生成仍走 Swift QL + 图标回退。
 - 不搬 Pond 的 Save 多文件 kind 模型、3D/EPUB 富预览、宽度分桶（本地单机收益低）。
 - 不迁移旧库 thumbs 文件（自愈重生成替代，旧库目录可独立存废）。
+
+## 实施补充（乙，2026-12-10 追加拍板）
+
+- 真机反馈：QL 方图当文本/代码卡面时文字小、被固定比例框裁切、内容不居中。故 text/code 类有正文节选时直接以节选为卡面（画廊与分诊卡同口径），不再用 QL 方图；QL 图保留给检查器详情。
+- 节选来源：note 类用内存 Note；text/code 类经 `LibraryStore.TextExcerpts` 在分页（`paginateGroups`）与分组构建（`buildGroupsForItems`）时批量填充（SQL `substr(body,1,4096)` 限长、门面截断 600 rune），无正文则回落 QL 图。
 
 ## 验收
 
