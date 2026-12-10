@@ -13,6 +13,7 @@ import (
 	"assetry/frontend"
 	"assetry/internal/core"
 	"assetry/internal/core/ingest"
+	"assetry/internal/core/pace"
 	"assetry/internal/facade"
 	"assetry/internal/plugin"
 	"github.com/egoist/mygo"
@@ -29,8 +30,18 @@ var (
 	vuePluginPageCloseEvent  = mygo.NewEvent[map[string]string]("assetry:plugin-page-close")
 	vuePluginPageResizeEvent = mygo.NewEvent[map[string]string]("assetry:plugin-page-resize")
 	vueLineFilterEvent       = mygo.NewEvent[map[string]string]("assetry:line-filter")
+	vuePaceChangedEvent      = mygo.NewEvent[paceChangedPayload]("assetry:pace-changed")
 	vueShellRegisterOnce     sync.Once
 )
+
+// paceChangedPayload 是 018 冻结的 pace 事件载荷（与前端 html[data-motion-paused] 联动）。
+type paceChangedPayload struct {
+	Level          string `json:"level"`
+	Thermal        string `json:"thermal"`
+	MemoryPressure string `json:"memoryPressure"`
+	OnBattery      bool   `json:"onBattery"`
+	MotionPaused   bool   `json:"motionPaused"`
+}
 
 func (a *AppController) buildFacadeService() *facade.Service {
 	if a.facadeSvc != nil {
@@ -222,6 +233,11 @@ func (a *AppController) showVueMainWindow() {
 			}
 		})
 		a.vueWin.OnFocus(func() { a.onVueWindowFocus() })
+		a.vueWin.OnBlur(func() {
+			if m := a.paceMonitor(); m != nil {
+				m.SetFocused(false)
+			}
+		})
 		a.vueWin.OnFileDrop(func(e *mygo.FileDropEvent) {
 			if e != nil && len(e.Paths) > 0 {
 				mygo.RunOnMain(func() {
@@ -234,6 +250,8 @@ func (a *AppController) showVueMainWindow() {
 	}
 	a.vueWin.Show()
 	a.vueWin.Focus()
+	// 018 M2：主窗每次显示时补发当前 pace 决策（前端据此恢复动效暂停态）。
+	a.emitPaceChanged(a.paceDecision())
 	a.notifyVueStateChanged("show")
 }
 
@@ -298,6 +316,25 @@ func (a *AppController) notifyVueNotice(msg string) {
 	if a.vueWin != nil && !a.quitting && strings.TrimSpace(msg) != "" {
 		a.emitVueEvent(vueNoticeEvent, map[string]string{"message": msg})
 	}
+}
+
+// emitPaceChanged 向受信 Vue WebView 推送系统负载决策（assetry:pace-changed）。
+func (a *AppController) emitPaceChanged(d pace.Decision) {
+	if a.quitting || a.vueWin == nil || a.vueWin.IsDestroyed() {
+		return
+	}
+	payload := paceChangedPayload{
+		Level: string(d.Level), Thermal: string(d.Thermal),
+		MemoryPressure: string(d.MemoryPressure), OnBattery: d.OnBattery,
+		MotionPaused: d.MotionPaused,
+	}
+	if a.vueWebView != nil && !a.vueWebView.IsDestroyed() {
+		if pg := a.vueWebView.Page(); pg != nil {
+			_ = vuePaceChangedEvent.EmitPage(pg, payload)
+			return
+		}
+	}
+	_ = vuePaceChangedEvent.Emit(a.vueWin, payload)
 }
 
 func newVueAppAssetHandler() http.Handler {

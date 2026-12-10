@@ -382,6 +382,9 @@ func (d *dbStore) loadAllItems(ctx context.Context, loc libfs.LibraryLocation) (
 	if err := d.attachTagsAndOCR(ctx, items, nil); err != nil {
 		return nil, err
 	}
+	if err := d.attachVisualFacts(ctx, items); err != nil {
+		return nil, err
+	}
 	return items, nil
 }
 
@@ -614,6 +617,9 @@ func (d *dbStore) likeSearchItems(ctx context.Context, keyword string, loc libfs
 func (d *dbStore) attachAndReturn(ctx context.Context, rows sqlite.Rows, loc libfs.LibraryLocation) ([]model.AssetItem, error) {
 	items := scanItemRows(rows, loc, d.mounts)
 	if err := d.attachTagsAndOCR(ctx, items, itemDBIDs(items)); err != nil {
+		return nil, err
+	}
+	if err := d.attachVisualFacts(ctx, items); err != nil {
 		return nil, err
 	}
 	return items, nil

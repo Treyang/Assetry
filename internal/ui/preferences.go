@@ -94,6 +94,13 @@ type AppearancePrefs struct {
 	SurfaceHex string  `json:"surface_hex"`
 	FontFamily string  `json:"font_family"`
 	FontScale  float32 `json:"font_scale"`
+	// 018 Pond 主题与画廊偏好（旧 preset 继续向后兼容读取，新字段缺省安全回落）。
+	ThemeMode      string  `json:"theme_mode,omitempty"`
+	AccentTone     string  `json:"accent_tone,omitempty"`
+	AccentHex      string  `json:"accent_hex,omitempty"`
+	GridView       string  `json:"grid_view,omitempty"`
+	GridDensity    float64 `json:"grid_density,omitempty"`
+	ShowCardTitles *bool   `json:"show_card_titles,omitempty"`
 }
 
 type NotchPrefs struct {
@@ -123,8 +130,14 @@ func defaultAccountDisplayName() string {
 func DefaultAccountProfile() AccountProfile {
 	return AccountProfile{DisplayName: defaultAccountDisplayName(), AvatarTone: "terracotta"}
 }
+func boolPtr(v bool) *bool { return &v }
+
 func DefaultAppearancePrefs() AppearancePrefs {
-	return AppearancePrefs{Preset: AppearancePresetWarmPaper, FontScale: fontScaleStandard}
+	return AppearancePrefs{
+		Preset: AppearancePresetWarmPaper, FontScale: fontScaleStandard,
+		ThemeMode: "system", GridView: "masonry", GridDensity: 1,
+		ShowCardTitles: boolPtr(true),
+	}
 }
 func DefaultNotchPrefs() NotchPrefs {
 	return NotchPrefs{
@@ -192,6 +205,32 @@ func normalizePreferences(p UIPreferences) UIPreferences {
 	p.Appearance.PrimaryHex, p.Appearance.SurfaceHex = normalizeHex(p.Appearance.PrimaryHex), normalizeHex(p.Appearance.SurfaceHex)
 	p.Appearance.FontFamily = strings.TrimSpace(p.Appearance.FontFamily)
 	p.Appearance.FontScale = clampFontScale(p.Appearance.FontScale)
+	// 018：主题模式 /网格视图白名单回落，强调色只做格式与长度兜底（15 色名由前端词表维护），
+	// 密度钳制到合理区间，卡片标题显隐缺省为显示（旧 preferences.json 无此字段时保持现状）。
+	switch strings.ToLower(strings.TrimSpace(p.Appearance.ThemeMode)) {
+	case "light", "dark", "system":
+		p.Appearance.ThemeMode = strings.ToLower(strings.TrimSpace(p.Appearance.ThemeMode))
+	default:
+		p.Appearance.ThemeMode = "system"
+	}
+	p.Appearance.AccentTone = strings.ToLower(strings.TrimSpace(p.Appearance.AccentTone))
+	if len(p.Appearance.AccentTone) > 32 {
+		p.Appearance.AccentTone = ""
+	}
+	p.Appearance.AccentHex = normalizeHex(p.Appearance.AccentHex)
+	switch strings.TrimSpace(p.Appearance.GridView) {
+	case "masonry", "grid", "justified", "list":
+		p.Appearance.GridView = strings.TrimSpace(p.Appearance.GridView)
+	default:
+		p.Appearance.GridView = "masonry"
+	}
+	if p.Appearance.GridDensity <= 0 {
+		p.Appearance.GridDensity = 1
+	}
+	p.Appearance.GridDensity = max(0.25, min(4, p.Appearance.GridDensity))
+	if p.Appearance.ShowCardTitles == nil {
+		p.Appearance.ShowCardTitles = boolPtr(true)
+	}
 	p.Notch.HoverDelayMs = max(notchHoverDelayMinMs, min(notchHoverDelayMaxMs, p.Notch.HoverDelayMs))
 	p.Notch.Style = "classic"
 	p.Notch.Line = normalizeNotchLinePrefs(p.Notch.Line)
@@ -317,7 +356,10 @@ func (a *AppController) preferencesToFacadeDTO() facade.PreferencesDTO {
 		Email: p.Account.Email, Role: p.Account.Role, Bio: p.Account.Bio,
 		ThemePreset: p.Appearance.Preset, PrimaryHex: p.Appearance.PrimaryHex, SurfaceHex: p.Appearance.SurfaceHex,
 		FontFamily: p.Appearance.FontFamily, FontSizePx: px, FontScale: p.Appearance.FontScale,
-		NotchEnabled: p.Notch.Enabled, NotchHoverExpand: p.Notch.HoverExpand, NotchHoverDelayMs: p.Notch.HoverDelayMs,
+		ThemeMode: p.Appearance.ThemeMode, AccentTone: p.Appearance.AccentTone, AccentHex: p.Appearance.AccentHex,
+		GridView: p.Appearance.GridView, GridDensity: p.Appearance.GridDensity,
+		ShowCardTitles: boolPtr(p.Appearance.ShowCardTitles != nil && *p.Appearance.ShowCardTitles),
+		NotchEnabled:   p.Notch.Enabled, NotchHoverExpand: p.Notch.HoverExpand, NotchHoverDelayMs: p.Notch.HoverDelayMs,
 		NotchShowRecent: p.Notch.ShowRecentShelf, NotchShowQuickText: p.Notch.ShowQuickText, NotchShowOrganize: p.Notch.ShowOrganizeHint,
 		DefaultDropMountUID: p.Notch.DefaultDropMountUID, LastWorkspaceDir: p.LastWorkspaceParentDir, AppVersion: core.AppVersion,
 		SmartViews:            smartViewsToDTO(p.SmartViews),
@@ -338,6 +380,25 @@ func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) fac
 		p.Appearance.Preset = dto.ThemePreset
 	}
 	p.Appearance.PrimaryHex, p.Appearance.SurfaceHex, p.Appearance.FontFamily = dto.PrimaryHex, dto.SurfaceHex, dto.FontFamily
+	// 018：Pond 主题与画廊偏好随 DTO 回写；旧客户端零值不覆盖现行设置（与 Capture 同一兼容口径）。
+	if dto.ThemeMode != "" {
+		p.Appearance.ThemeMode = dto.ThemeMode
+	}
+	if dto.AccentTone != "" {
+		p.Appearance.AccentTone = dto.AccentTone
+	}
+	if dto.AccentHex != "" {
+		p.Appearance.AccentHex = dto.AccentHex
+	}
+	if dto.GridView != "" {
+		p.Appearance.GridView = dto.GridView
+	}
+	if dto.GridDensity > 0 {
+		p.Appearance.GridDensity = dto.GridDensity
+	}
+	if dto.ShowCardTitles != nil {
+		p.Appearance.ShowCardTitles = boolPtr(*dto.ShowCardTitles)
+	}
 	if dto.FontSizePx >= fontSizeMinPx && dto.FontSizePx <= fontSizeMaxPx {
 		p.Appearance.FontScale = float32(dto.FontSizePx) / fontSizeBasePx
 	} else if dto.FontScale > 0 {
@@ -494,6 +555,8 @@ func (a *AppController) savePreferencesNow() error {
 }
 
 func (a *AppController) flushPreferences() {
+	// 018 M2：退出收尾统一经 flushPreferences 调用（finalizeQuit 顺序保证）——停 pace 定时轮询防泄漏。
+	a.stopPaceMonitor()
 	a.prefsMu.Lock()
 	a.prefsQuitting = true
 	if a.prefsSaveTimer != nil {

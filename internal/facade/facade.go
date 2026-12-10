@@ -443,6 +443,7 @@ func (s *Service) computeSearchEntry(st *core.LibraryStore, req SearchRequest) (
 	}
 	baseQuery := query
 	baseQuery.Exts, baseQuery.Tags = nil, nil
+	// 主色筛选与排序属于基础集合（facet 统计同口径），扩展/标签 facet 在此之后叠加并保持排序。
 	baseItems := filterByRelPathPrefix(st.FilterItemsView(baseQuery), req)
 
 	ecs := core.ExtCounts(baseItems)
@@ -500,10 +501,11 @@ func toTagCountDTOs(tags []model.TagCount) []TagCountDTO {
 
 // searchReqCacheKey 是不含 Offset/Limit 的基础筛选键（两层缓存的完整结果层键面）。
 func searchReqCacheKey(req SearchRequest) string {
-	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t\x00%s\x00%s\x00%s",
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t\x00%s\x00%s\x00%s\x00%s\x00%s",
 		req.Scope, req.MountUID, req.RelPath, req.Platform, req.Query,
 		req.ScopePinned, req.AssetsOnly, req.KindGroup,
-		strings.Join(req.Exts, ","), strings.Join(req.Tags, ","))
+		strings.Join(req.Exts, ","), strings.Join(req.Tags, ","),
+		strings.Join(req.Colors, ","), req.SortBy)
 }
 
 func itemHasAllTags(itemTags, reqTags []string) bool {
@@ -571,9 +573,23 @@ func buildItemQuery(req SearchRequest) (model.ItemQuery, error) {
 	if req.AssetsOnly && filter.Kind != model.FilterCollections {
 		assetTier = model.AssetTierAsset
 	}
+	// 018 M2：排序键校验（空 = newest 默认）；非法键明确报错，不静默乱序。
+	sortBy := strings.TrimSpace(req.SortBy)
+	switch sortBy {
+	case "", "newest", "oldest", "name_asc", "name_desc", "size_desc":
+	default:
+		return model.ItemQuery{}, fmt.Errorf("无效的排序方式: %q（只允许 newest / oldest / name_asc / name_desc / size_desc）", req.SortBy)
+	}
+	// 018 M2：searchMode 本阶段只落地 keyword 路径；hybrid 安全回落关键词检索，M5 再接入语义融合。
+	switch mode := strings.TrimSpace(req.SearchMode); mode {
+	case "", "keyword", "hybrid":
+	default:
+		return model.ItemQuery{}, fmt.Errorf("无效的检索模式: %q（只允许 keyword / hybrid）", req.SearchMode)
+	}
 	return model.ItemQuery{
 		Text: query, Filter: filter, UntaggedOnly: untaggedOnly,
 		AssetTier: assetTier, KindGroup: kindGroup, Exts: exts, Tags: normalizeTags(req.Tags),
+		Colors: normalizeTags(req.Colors), SortBy: sortBy,
 	}, nil
 }
 
@@ -604,6 +620,10 @@ func (s *Service) buildSummary(st *core.LibraryStore, item model.AssetItem) Item
 		AssetTier: string(item.AssetTier), TierLocked: item.TierLocked, SourceURL: item.SourceURL,
 		CreatedAt: formatTime(item.CreatedAt), UpdatedAt: formatTime(item.UpdatedAt),
 		OCRStatus: string(item.OCR.Kind), Missing: item.FileHealth.Missing,
+		BlurHash: item.BlurHash,
+	}
+	if len(item.DominantColors) > 0 {
+		dto.DominantColors = append([]string(nil), item.DominantColors...)
 	}
 	verSuffix := "?v=" + strconv.FormatInt(st.ItemMediaVersion(item), 10)
 	if absPath != "" {

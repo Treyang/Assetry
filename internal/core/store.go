@@ -131,6 +131,7 @@ type LibraryStore struct {
 	revisionCounter atomic.Int64
 	itemRevisions   map[string]int64
 	thumbInflight   map[string]int64
+	visualInflight  map[string]bool
 	posterFetcher   PosterFetchFunc
 
 	aiConfigPath string
@@ -152,7 +153,8 @@ func NewLibraryStore() *LibraryStore {
 		notifier: model.NoopNotifier{}, nowFn: time.Now, ShowOnboardingWindow: true,
 		trash: libfs.SystemTrashService{}, ocrTimeout: 30 * time.Second,
 		itemRevisions: make(map[string]int64), thumbInflight: make(map[string]int64),
-		ingestGen: 1, ingestRuntime: ingest.NewIngestRuntime(), aiGeneration: 1,
+		visualInflight: make(map[string]bool),
+		ingestGen:      1, ingestRuntime: ingest.NewIngestRuntime(), aiGeneration: 1,
 		groupIndexRev: -1,
 	}
 }
@@ -472,6 +474,9 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 				continue
 			}
 		}
+		if len(q.Colors) > 0 && !ColorMatches(item.DominantColors, q.Colors) {
+			continue
+		}
 		if s.matchesSidebarFilter(item, q.Filter) {
 			if cloneResult {
 				out = append(out, cloneItem(item))
@@ -480,7 +485,54 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 			}
 		}
 	}
+	sortItemsBy(out, q.SortBy)
 	return out
+}
+
+// sortItemsBy 按 SortBy 对过滤结果排序（018 M2）：
+// newest（默认，创建时间倒序）、oldest、name_asc、name_desc、size_desc；
+// 未知键回落 newest。默认顺序保持稳定（同创建时间靠后插入的条目优先），不破坏既有列表观感。
+func sortItemsBy(items []model.AssetItem, sortBy string) {
+	byNewest := func(i, j int) bool {
+		if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
+			return items[i].CreatedAt.After(items[j].CreatedAt)
+		}
+		return parseDBID(items[i].ID) > parseDBID(items[j].ID)
+	}
+	switch strings.TrimSpace(sortBy) {
+	case "oldest":
+		sort.SliceStable(items, func(i, j int) bool {
+			if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
+				return items[i].CreatedAt.Before(items[j].CreatedAt)
+			}
+			return parseDBID(items[i].ID) < parseDBID(items[j].ID)
+		})
+	case "name_asc":
+		sort.SliceStable(items, func(i, j int) bool {
+			a, b := strings.ToLower(items[i].Title), strings.ToLower(items[j].Title)
+			if a != b {
+				return a < b
+			}
+			return byNewest(i, j)
+		})
+	case "name_desc":
+		sort.SliceStable(items, func(i, j int) bool {
+			a, b := strings.ToLower(items[i].Title), strings.ToLower(items[j].Title)
+			if a != b {
+				return a > b
+			}
+			return byNewest(i, j)
+		})
+	case "size_desc":
+		sort.SliceStable(items, func(i, j int) bool {
+			if items[i].SizeBytes != items[j].SizeBytes {
+				return items[i].SizeBytes > items[j].SizeBytes
+			}
+			return byNewest(i, j)
+		})
+	default: // newest 与未知键
+		sort.SliceStable(items, byNewest)
+	}
 }
 
 func (s *LibraryStore) searchHits(keywords []string) []model.AssetItem {
@@ -1003,6 +1055,7 @@ func (s *LibraryStore) closeDatabaseQuietly() {
 	s.db, s.libraryUID, s.IsLibraryReadOnly = nil, "", false
 	clear(s.itemRevisions)
 	clear(s.thumbInflight)
+	clear(s.visualInflight)
 	s.invalidateSearchCache()
 }
 
@@ -1931,6 +1984,9 @@ func cloneItem(a model.AssetItem) model.AssetItem {
 	}
 	if len(a.AIOutputs) > 0 {
 		cp.AIOutputs = slices.Clone(a.AIOutputs)
+	}
+	if len(a.DominantColors) > 0 {
+		cp.DominantColors = slices.Clone(a.DominantColors)
 	}
 	return cp
 }
