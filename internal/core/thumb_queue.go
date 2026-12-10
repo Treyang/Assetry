@@ -89,7 +89,106 @@ func (s *LibraryStore) checkThumbQueueWritable(action string) error {
 	return nil
 }
 
-// NextThumbJob 按 created_at 升序领取下一条待生成缩略图的条目并标记 processing。
+// SetThumbPriority 设置前端可见区卡片的缩略图领取优先顺序（019）。仅主线程调用，
+// 只影响 NextThumbJob 的候选排序，不改任何条目状态；非法/重复 id 自动剔除。
+func (s *LibraryStore) SetThumbPriority(ids []string) {
+	const maxThumbPriority = 1024
+	seen := make(map[string]struct{}, len(ids))
+	priority := make([]string, 0, min(len(ids), maxThumbPriority))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || parseDBID(id) <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		priority = append(priority, id)
+		if len(priority) >= maxThumbPriority {
+			break
+		}
+	}
+	s.thumbPriority = priority
+}
+
+// thumbPendingFilterSQL 返回 pending 适用条目的过滤片段（hub 与单库口径与领取 SQL 一致）。
+func (s *LibraryStore) thumbPendingFilterSQL() string {
+	if s.hubMode {
+		return `AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '' AND mount_id IN (SELECT id FROM mounts WHERE state = 'online')) OR kind = ?)`
+	}
+	return `AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '') OR kind = ?)`
+}
+
+// thumbCandidateIDs 给出本次领取的候选条目顺序：前端可见区优先（019），其余按 created_at。
+func (s *LibraryStore) thumbCandidateIDs(ctx context.Context) ([]int64, error) {
+	var ordered []int64
+	seen := make(map[int64]struct{})
+	appendID := func(dbID int64) {
+		if dbID <= 0 {
+			return
+		}
+		if _, dup := seen[dbID]; dup {
+			return
+		}
+		seen[dbID] = struct{}{}
+		ordered = append(ordered, dbID)
+	}
+	if len(s.thumbPriority) > 0 {
+		var prioDBIDs []int64
+		for _, id := range s.thumbPriority {
+			if dbID := parseDBID(id); dbID > 0 {
+				prioDBIDs = append(prioDBIDs, dbID)
+			}
+		}
+		pending := make(map[int64]struct{})
+		const prioChunk = 500
+		for start := 0; start < len(prioDBIDs); start += prioChunk {
+			end := min(start+prioChunk, len(prioDBIDs))
+			chunk := prioDBIDs[start:end]
+			placeholders := make([]string, len(chunk))
+			args := make([]any, 0, len(chunk)+4)
+			args = append(args, string(model.OCRStatusPending))
+			for i, dbID := range chunk {
+				placeholders[i] = "?"
+				args = append(args, dbID)
+			}
+			args = append(args, string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink))
+			sqlText := `SELECT id FROM items WHERE deleted_at IS NULL AND thumb_status = ? AND id IN (` +
+				strings.Join(placeholders, ",") + `) ` + s.thumbPendingFilterSQL()
+			rows, err := s.db.Query(ctx, sqlText, args...)
+			if err != nil {
+				return nil, fmt.Errorf("查询可见优先缩略图条目失败: %w", err)
+			}
+			for _, row := range rows.Values {
+				if dbID := rowInt(row, 0); dbID > 0 {
+					pending[dbID] = struct{}{}
+				}
+			}
+		}
+		for _, id := range s.thumbPriority {
+			if dbID := parseDBID(id); dbID > 0 {
+				if _, ok := pending[dbID]; ok {
+					appendID(dbID)
+				}
+			}
+		}
+	}
+	claimSQL := `SELECT id FROM items WHERE deleted_at IS NULL AND thumb_status = ? ` +
+		s.thumbPendingFilterSQL() + ` ORDER BY created_at ASC, id ASC LIMIT ?`
+	rows, err := s.db.Query(ctx, claimSQL,
+		string(model.OCRStatusPending), string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink), thumbClaimScanLimit)
+	if err != nil {
+		return nil, fmt.Errorf("查询待生成缩略图的条目失败: %w", err)
+	}
+	for _, row := range rows.Values {
+		appendID(rowInt(row, 0))
+	}
+	return ordered, nil
+}
+
+// NextThumbJob 领取下一条待生成缩略图的条目并标记 processing；
+// 前端可见区条目优先（SetThumbPriority），其余按 created_at 升序。
 func (s *LibraryStore) NextThumbJob() (job ThumbJob, ok bool, err error) {
 	if err := s.checkThumbQueueWritable("无法领取缩略图任务"); err != nil {
 		return ThumbJob{}, false, err
@@ -100,30 +199,17 @@ func (s *LibraryStore) NextThumbJob() (job ThumbJob, ok bool, err error) {
 	loc := *s.CurrentLocation
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	claimSQL := `SELECT id FROM items WHERE deleted_at IS NULL AND thumb_status = ?
-  AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '') OR kind = ?)
-ORDER BY created_at ASC, id ASC LIMIT ?`
-	if s.hubMode {
-		claimSQL = `SELECT id FROM items WHERE deleted_at IS NULL AND thumb_status = ?
-  AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '' AND mount_id IN (SELECT id FROM mounts WHERE state = 'online')) OR kind = ?)
-ORDER BY created_at ASC, id ASC LIMIT ?`
-	}
-	rows, err := s.db.Query(ctx, claimSQL,
-		string(model.OCRStatusPending), string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink), thumbClaimScanLimit)
+	candidateIDs, err := s.thumbCandidateIDs(ctx)
 	cancel()
 	if err != nil {
-		return ThumbJob{}, false, fmt.Errorf("查询待生成缩略图的条目失败: %w", err)
+		return ThumbJob{}, false, err
 	}
-	if len(rows.Values) == 0 {
+	if len(candidateIDs) == 0 {
 		return ThumbJob{}, false, nil
 	}
 
 	var firstSkipErr error
-	for _, row := range rows.Values {
-		dbID := rowInt(row, 0)
-		if dbID <= 0 {
-			continue
-		}
+	for _, dbID := range candidateIDs {
 		id := dbItemID(dbID)
 		idx := s.findItemIndex(id)
 		if idx < 0 {
@@ -286,6 +372,71 @@ func (s *LibraryStore) ResetInterruptedThumb() error {
 		s.invalidateSearchCache()
 	}
 	return nil
+}
+
+// RepairMissingThumbs 修复幽灵 ready 状态（019）：thumb_status=ready 但最终缩略图文件
+// 缺失/为空的条目回退 pending，由既有队列重新生成。典型来源是旧 V3 库导入只搬条目行
+// 未搬 thumbs 文件。只读/失联/未挂载时直接跳过（返回 0），加载阶段条目尚未进内存时
+// 本函数纯走 DB 扫描同样生效；内存同步与缓存失效只处理当前已载入的条目。
+func (s *LibraryStore) RepairMissingThumbs() (int, error) {
+	if s.db == nil || s.IsLibraryReadOnly || s.IsLibraryDisconnected || s.CurrentLocation == nil {
+		return 0, nil
+	}
+	loc := *s.CurrentLocation
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	rows, err := s.db.Query(ctx, `SELECT id FROM items
+WHERE deleted_at IS NULL AND thumb_status = ?
+  AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '')
+       OR (kind = ? AND IFNULL(external_meta, '') LIKE '%poster_url%'))
+ORDER BY created_at ASC, id ASC`,
+		string(model.OCRStatusReady), string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink))
+	if err != nil {
+		return 0, fmt.Errorf("扫描缩略图文件完整性失败: %w", err)
+	}
+	var missing []int64
+	for _, row := range rows.Values {
+		dbID := rowInt(row, 0)
+		if dbID <= 0 {
+			continue
+		}
+		info, statErr := os.Stat(thumbFinalPath(loc, dbItemID(dbID)))
+		if statErr == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			continue
+		}
+		if statErr != nil && !os.IsNotExist(statErr) {
+			continue // 瞬时 IO 错误不误判缺失，下次启动再扫
+		}
+		missing = append(missing, dbID)
+	}
+	if len(missing) == 0 {
+		return 0, nil
+	}
+	const repairChunk = 500
+	for start := 0; start < len(missing); start += repairChunk {
+		end := min(start+repairChunk, len(missing))
+		chunk := missing[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, string(model.OCRStatusPending))
+		for i, dbID := range chunk {
+			placeholders[i] = "?"
+			args = append(args, dbID)
+		}
+		sqlText := `UPDATE items SET thumb_status = ? WHERE thumb_status = ? AND id IN (` +
+			strings.Join(placeholders, ",") + `)`
+		args = append([]any{args[0], string(model.OCRStatusReady)}, args[1:]...)
+		if _, err := s.db.Execute(ctx, sqlText, args...); err != nil {
+			return 0, fmt.Errorf("回退缺失缩略图条目状态失败: %w", err)
+		}
+	}
+	for _, dbID := range missing {
+		id := dbItemID(dbID)
+		s.forceThumbStatusInMemory(id, model.OCRStatusPending)
+		s.clearThumbAttempts(id)
+	}
+	s.invalidateSearchCache()
+	return len(missing), nil
 }
 
 // PendingThumbCount 返回当前等待生成缩略图的条目数（pending + processing）。

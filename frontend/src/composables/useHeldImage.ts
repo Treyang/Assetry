@@ -79,23 +79,31 @@ export function hdDecodeQueue() {
 /**
  * 双层暂留：displayedSrc 始终指向「上一张已完成或超时的图」，currentSrc 指向新目标。
  * 新图加载走 decode()；完成即切；250ms 超时强制切（避免长图阻塞交互）。
+ * 加载失败（019 C，Pond onBroken 模式）：先尝试 options.fallback（图片类原图），
+ * 再失败则 failed=true 且 displayedSrc 清空，消费端据此切占位，绝不露破图。
  */
-export function useHeldImage(source: Ref<string>, options?: { timeoutMs?: number }) {
+export function useHeldImage(source: Ref<string>, options?: { timeoutMs?: number; fallback?: Ref<string> }) {
   const timeoutMs = options?.timeoutMs ?? HELD_IMAGE_TIMEOUT_MS
   /** 底层暂留图（旧图），顶层为新图；顶层 decode 完成后底层同步替换。 */
   const heldSrc = ref(source.value)
+  const activeSrc = ref(source.value)
   const incomingSrc = ref('')
   const incomingReady = ref(false)
-  const displayedSrc = computed(() => incomingReady.value || !incomingSrc.value ? source.value : heldSrc.value)
+  const failed = ref(false)
+  const displayedSrc = computed(() => {
+    if (failed.value) return ''
+    return incomingSrc.value && !incomingReady.value ? heldSrc.value : activeSrc.value
+  })
   let seq = 0
   let timer = 0
 
-  async function prepare(url: string) {
+  async function prepare(url: string, isFallback = false) {
     const mySeq = ++seq
     incomingSrc.value = url
     incomingReady.value = false
+    if (!isFallback) failed.value = false
     window.clearTimeout(timer)
-    if (!url) { heldSrc.value = ''; incomingSrc.value = ''; return }
+    if (!url) { heldSrc.value = ''; activeSrc.value = ''; incomingSrc.value = ''; failed.value = false; return }
     const img = new Image()
     img.decoding = 'async'
     img.src = url
@@ -103,14 +111,30 @@ export function useHeldImage(source: Ref<string>, options?: { timeoutMs?: number
       if (mySeq !== seq) return
       window.clearTimeout(timer)
       heldSrc.value = url
+      activeSrc.value = url
       incomingReady.value = true
       incomingSrc.value = ''
+      if (!isFallback) failed.value = false
     }
     timer = window.setTimeout(done, timeoutMs)
-    try { await img.decode(); done() } catch { /* 加载失败：超时前保留旧图 */ }
+    try { await img.decode(); done() } catch {
+      if (mySeq !== seq) return
+      const fb = options?.fallback?.value ?? ''
+      if (!isFallback && fb && fb !== url) {
+        heldSrc.value = ''
+        void prepare(fb, true)
+        return
+      }
+      window.clearTimeout(timer)
+      heldSrc.value = ''
+      activeSrc.value = ''
+      incomingSrc.value = ''
+      incomingReady.value = false
+      failed.value = true
+    }
   }
 
   watch(source, (next, prev) => { if (next !== prev) void prepare(next) }, { immediate: true })
   onBeforeUnmount(() => { seq++; window.clearTimeout(timer) })
-  return { displayedSrc, incomingSrc, incomingReady }
+  return { displayedSrc, incomingSrc, incomingReady, failed }
 }

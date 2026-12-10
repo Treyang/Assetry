@@ -13,11 +13,13 @@ import IconSvg from './IconSvg.vue'
 const HeldCardImage = defineComponent({
   name: 'HeldCardImage',
   props: { cover: { type: Object as () => ItemSummaryDTO, required: true }, alt: { type: String, default: '' } },
-  emits: { 'hd-ready': (_el: HTMLImageElement | null) => true },
+  emits: { 'hd-ready': (_el: HTMLImageElement | null) => true, broken: (_src: string) => true },
   setup(props, { emit }) {
     const mediaUrl = computed(() => previewImageUrl(props.cover))
-    const { displayedSrc } = useHeldImage(mediaUrl)
-    return () => h('img', {
+    const fallback = computed(() => props.cover.kind === 'image' ? props.cover.mediaUrl : '')
+    const { displayedSrc, failed } = useHeldImage(mediaUrl, { fallback })
+    watch(failed, (f) => { if (f) emit('broken', mediaUrl.value) })
+    return () => failed.value ? null : h('img', {
       ref: (node: unknown) => { emit('hd-ready', node as HTMLImageElement | null) },
       src: displayedSrc.value || undefined,
       alt: props.alt,
@@ -42,7 +44,7 @@ const emit = defineEmits<{
   'open-item': [itemId: string]
   'context-menu': [payload: { itemId: string; x: number; y: number }]
   'clear-filters': []; 'view-all': []; 'open-create-note': []
-  'navigate-item': [itemId: string]; 'near-bottom': []
+  'navigate-item': [itemId: string]; 'near-bottom': []; 'thumb-priority': [ids: string[]]
 }>()
 
 type CardLayout = PositionedItem<{ id: string; aspectRatio: number; hasMedia: boolean }> & { group: ItemGroupDTO }
@@ -93,6 +95,17 @@ function mediaHeight(item: CardLayout): number {
 function mediaStyle(item: CardLayout) {
   return { height: `${mediaHeight(item)}px`, backgroundColor: cardBaseColor(item.group.cover) || undefined }
 }
+/** 019：可见区卡片 id 防抖上报，供后端缩略图队列优先补当前屏（滚动白卡先出图）。 */
+let thumbPrioTimer = 0
+let thumbPrioSig = ''
+watch(() => visible.value.map((it) => it.group.cover.id).join(','), (sig) => {
+  if (!sig || sig === thumbPrioSig) return
+  window.clearTimeout(thumbPrioTimer)
+  thumbPrioTimer = window.setTimeout(() => {
+    thumbPrioSig = sig
+    emit('thumb-priority', sig.split(',').filter(Boolean))
+  }, 250)
+})
 function emitNearBottomIfNeeded() {
   const el = scroller.value
   if (!el) return
@@ -179,12 +192,42 @@ function menuButton(group: ItemGroupDTO, event: MouseEvent) {
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   emit('context-menu', { itemId: group.cover.id, x: rect.left, y: rect.bottom + 4 })
 }
-function iconFor(kind: string) {
-  return ({ video: 'video', audio: 'music', code: 'code', link: 'link', web: 'link', note: 'note' } as const)[kind as 'video'] ?? 'file-text'
-}
 /** 主色底：优先 M2 回填的 dominantColors[0]，缺省回落 surface。 */
 function cardBaseColor(cover: ItemSummaryDTO): string {
   return cover.dominantColors?.[0] || ''
+}
+/** 019 C：已确认加载失败（含原图回退也失败）的 media URL 集合，命中即切文档占位（Pond onBroken 模式） */
+const brokenSrcs = ref<Record<string, true>>({})
+function markBrokenSrc(src: string) {
+  if (!src || brokenSrcs.value[src]) return
+  brokenSrcs.value = { ...brokenSrcs.value, [src]: true }
+}
+/** 019 悬停播：hoverVideoId 记录当前悬停卡，失败地址只禁本次悬停不换卡面（hoverOnly 语义）。 */
+const hoverVideoId = ref('')
+const hoverFailedSrc = ref('')
+function hoverVideoUrlFor(group: ItemGroupDTO): string {
+  return group.hoverVideoUrl || (group.cover.kind === 'video' ? group.cover.mediaUrl : '')
+}
+function canHoverPlay(): boolean {
+  if (window.matchMedia('(hover: none)').matches) return false
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false
+  if (document.documentElement.dataset.motionPaused === 'true') return false
+  return true
+}
+function onCardMediaEnter(item: CardLayout) {
+  const url = hoverVideoUrlFor(item.group)
+  if (!url || url === hoverFailedSrc.value || !canHoverPlay()) return
+  hoverVideoId.value = item.id
+}
+function onCardMediaLeave(item: CardLayout) {
+  if (hoverVideoId.value === item.id) hoverVideoId.value = ''
+}
+function playHoverVideo(event: Event) {
+  const v = event.currentTarget as HTMLVideoElement
+  void v.play().catch(() => {})
+}
+function onHoverVideoError(group: ItemGroupDTO) {
+  hoverFailedSrc.value = hoverVideoUrlFor(group)
 }
 function blurHashUrl(cover: ItemSummaryDTO): string {
   const hash = cover.blurhash?.trim()
@@ -228,10 +271,12 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
         :aria-selected="selectedIds.has(item.id)" :aria-label="item.group.displayTitle || item.group.cover.title"
         @click="emit('select-item', item.id, $event)" @dblclick="emit('open-item', item.id)"
         @keydown="handleKeydown($event, item)" @contextmenu="contextMenu(item.group, $event)">
-        <div class="card-media" :style="mediaStyle(item)">
+        <div class="card-media" :style="mediaStyle(item)" @pointerenter="onCardMediaEnter(item)" @pointerleave="onCardMediaLeave(item)">
           <img v-if="blurHashUrl(item.group.cover)" :src="blurHashUrl(item.group.cover)" alt="" aria-hidden="true" class="media-blurhash" />
-          <HeldCardImage v-if="previewImageUrl(item.group.cover)" :cover="item.group.cover" :alt="item.group.displayTitle || item.group.cover.title" @hd-ready="upgradeToHd(item.group.cover, $event)" />
-          <div v-else class="doc-placeholder"><IconSvg :name="iconFor(item.group.cover.kind)" :size="22" /><span>{{ (item.group.cover.ext || kindDisplayLabel(item.group.cover.kind)).toUpperCase() }}</span><p>{{ item.group.displayTitle || item.group.cover.title }}</p></div>
+          <HeldCardImage v-if="previewImageUrl(item.group.cover) && !brokenSrcs[previewImageUrl(item.group.cover)]" :cover="item.group.cover" :alt="item.group.displayTitle || item.group.cover.title" @hd-ready="upgradeToHd(item.group.cover, $event)" @broken="markBrokenSrc" />
+          <video v-if="hoverVideoId === item.id && hoverVideoUrlFor(item.group) && hoverFailedSrc !== hoverVideoUrlFor(item.group)" class="media-video" :src="hoverVideoUrlFor(item.group)" muted loop playsinline preload="auto" :aria-label="item.group.displayTitle || item.group.cover.title" @loadedmetadata="playHoverVideo" @error="onHoverVideoError(item.group)" />
+          <div v-else-if="item.group.cover.previewText" class="text-placeholder"><p>{{ item.group.cover.previewText }}</p></div>
+          <div v-else class="doc-placeholder"><span class="doc-chip">{{ (item.group.cover.ext || kindDisplayLabel(item.group.cover.kind)).toUpperCase() }}</span></div>
           <span v-if="selectedIds.has(item.id)" class="select-check"><IconSvg name="check" :size="12" /></span>
           <div class="media-badges"><span v-if="item.group.cover.assetTier === 'asset'" class="badge is-asset">精选</span><span v-if="item.group.memberCount > 1" class="badge">{{ item.group.memberCount }} 项</span><span v-if="item.group.hasVideo || item.group.cover.kind === 'video'" class="badge">视频</span><span v-if="item.group.cover.missing" class="badge is-warn">缺失</span></div>
           <button type="button" class="card-menu-btn" :aria-label="`更多操作：${item.group.displayTitle || item.group.cover.title}`" @click.stop="menuButton(item.group, $event)"><IconSvg name="more" /></button>
@@ -250,11 +295,13 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .asset-card { position: absolute; inset: 0 auto auto 0; cursor: default; user-select: none; outline-offset: 4px; }
 .card-media { position: relative; overflow: hidden; border-radius: var(--ds-radius-xl); background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); box-shadow: var(--ds-shadow-border); transition: box-shadow var(--ds-duration-snap) var(--ds-easing-snap), border-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .media-img { display: block; width: 100%; height: 100%; object-fit: cover; position: relative; z-index: 1; }
+.media-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; background: #000; }
 .media-blurhash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: blur(12px) saturate(1.1); transform: scale(1.15); z-index: 0; }
 .asset-card.is-selected .card-media { border-color: var(--ds-accent); box-shadow: 0 0 0 1px var(--ds-accent), var(--ds-shadow-raised); }
-.doc-placeholder { height: 100%; padding: 16px; display: flex; flex-direction: column; gap: 12px; color: var(--ds-accent); background: var(--ds-background-elevated); position: relative; z-index: 1; }
-.doc-placeholder > span { font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); font-weight: var(--ds-weight-bold); }
-.doc-placeholder p { margin: auto 0 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-body); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.doc-placeholder { height: 100%; display: grid; place-items: center; position: relative; z-index: 1; background: radial-gradient(circle at 50% 34%, var(--ds-background-tertiary), transparent 44%), var(--ds-background-secondary); }
+.doc-chip { background: var(--ds-background-primary); color: var(--ds-foreground-secondary); border-radius: var(--ds-radius-sm); box-shadow: var(--ds-shadow-border); padding: 10px 16px; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-bold); letter-spacing: .06em; }
+.text-placeholder { height: 100%; padding: var(--ds-space-lg); background: var(--ds-background-primary); position: relative; z-index: 1; overflow: hidden; }
+.text-placeholder p { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-body); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; word-break: break-word; text-align: left; }
 .select-check { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border-radius: var(--ds-radius-full); background: var(--ds-accent); color: #fff; display: grid; place-items: center; z-index: 2; box-shadow: var(--ds-shadow-raised); }
 .media-badges { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; pointer-events: none; z-index: 2; }
 .badge { min-height: 20px; padding: 2px 6px; border-radius: var(--ds-radius-xs); background: var(--ds-media-background); color: var(--ds-media-foreground-primary); font-size: var(--ds-text-micro); backdrop-filter: blur(8px); }

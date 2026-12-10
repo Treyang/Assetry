@@ -14,8 +14,9 @@ const HeldThumb = defineComponent({
   props: { cover: { type: Object as () => ItemSummaryDTO, required: true } },
   setup(props) {
     const mediaUrl = computed(() => previewImageUrl(props.cover))
-    const { displayedSrc } = useHeldImage(mediaUrl)
-    return () => h('img', {
+    const fallback = computed(() => props.cover.kind === 'image' ? props.cover.mediaUrl : '')
+    const { displayedSrc, failed } = useHeldImage(mediaUrl, { fallback })
+    return () => failed.value ? null : h('img', {
       src: displayedSrc.value || undefined,
       alt: props.cover.title,
       class: 'thumb-img',

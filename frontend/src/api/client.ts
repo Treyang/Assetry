@@ -8,7 +8,7 @@ import type {
   LineFilterEvent, MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, NotchEntryDescriptorDTO, NotchLinePrefsDTO, OpenItemReq, OpenPluginPageEvent, PaceChangedEvent, PluginInfoDTO,
   PluginPageCloseEvent, PluginPageResizeEvent, PluginSlotReq, PreferencesDTO, RelocateMountReq,
   RemoveTagReq, RenameItemReq, RenderMarkdownReq, SaveCollectionReq, SaveTextFileReq, SearchReq, SearchResp,
-  SetCaptureTakeoverReq, SetMountPluginViewReq, SetTierReq, SmartViewPreset, TextFileDTO, TileSize, TileSkin, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
+  SetCaptureTakeoverReq, SetMountPluginViewReq, SetThumbPriorityReq, SetTierReq, SmartViewPreset, TextFileDTO, TileSize, TileSkin, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
 } from '../types/ipc'
 
 export class DesktopDisconnectedError extends Error {
@@ -231,6 +231,7 @@ export const assetryClient = {
     return raw ?? []
   },
   dismissRediscover: async (itemId: string) => { await callDesktop<unknown>('DismissRediscover', '关闭重温卡片', itemId) },
+  setThumbPriority: async (req: SetThumbPriorityReq) => { await callDesktop<unknown>('SetThumbPriority', '同步缩略图优先级', req) },
   // ---- 018 M4 基础 AI 动作 ----
   async getAIProviderPresets(): Promise<AIProviderPresetDTO[]> {
     if (!isDesktopConnected()) return []

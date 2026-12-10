@@ -45,10 +45,12 @@ export interface ItemSummaryDTO {
   blurhash?: string
   /** M2：4096 桶 Top5 主色板（hex 数组，用于卡片底色与按色筛选）。 */
   dominantColors?: string[]
+  /** 019：笔记类正文节选，富占位用（无数据时缺省）。 */
+  previewText?: string
 }
 export interface ItemGroupDTO {
   key: string; cover: ItemSummaryDTO; memberCount: number
-  hasVideo: boolean; tags: string[]; displayTitle: string
+  hasVideo: boolean; tags: string[]; displayTitle: string; hoverVideoUrl?: string
   /** 分诊组卡可携带组成员；旧版缺省时按封面单项处理。 */
   members?: ItemSummaryDTO[]
 }
@@ -98,6 +100,7 @@ export interface BatchMutationResp { affected: number; updated: number; message?
 
 // ---- 018 M3/M4/M5 共享 IPC（严格对应 facade/types.go 与 Spec 5.3） ----
 export interface SnoozeItemsReq { itemIds: string[]; days?: number }
+export interface SetThumbPriorityReq { itemIds: string[] }
 export interface UnsnoozeItemsReq { itemIds: string[] }
 export interface AIProviderPresetDTO {
   id: string; name: string; kind: string; baseUrl: string; description: string; requiresApiKey: boolean

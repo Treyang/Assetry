@@ -48,14 +48,15 @@ const HeldDeckImage = defineComponent({
   props: { cover: { type: Object as () => ItemSummaryDTO, required: true } },
   setup(imageProps) {
     const source = computed(() => previewImageUrl(imageProps.cover))
-    const { displayedSrc } = useHeldImage(source)
+    const fallback = computed(() => imageProps.cover.kind === 'image' ? imageProps.cover.mediaUrl : '')
+    const { displayedSrc, failed } = useHeldImage(source, { fallback })
     return () => {
       const hash = imageProps.cover.blurhash?.trim()
       let placeholder = ''
       if (hash && isValidBlurHash(hash)) { try { placeholder = blurHashToDataUrl(hash) } catch { placeholder = '' } }
       return h('div', { class: 'deck-image-stack' }, [
         ...(placeholder ? [h('img', { class: 'deck-blurhash', src: placeholder, alt: '', 'aria-hidden': 'true' })] : []),
-        h('img', { class: 'deck-image', src: displayedSrc.value || undefined, alt: imageProps.cover.title, draggable: false, decoding: 'async' }),
+        ...(failed.value ? [] : [h('img', { class: 'deck-image', src: displayedSrc.value || undefined, alt: imageProps.cover.title, draggable: false, decoding: 'async' })]),
       ])
     }
   },

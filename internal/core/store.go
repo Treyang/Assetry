@@ -131,6 +131,7 @@ type LibraryStore struct {
 	revisionCounter atomic.Int64
 	itemRevisions   map[string]int64
 	thumbInflight   map[string]int64
+	thumbPriority   []string // 019：前端可见区条目 id 优先顺序（仅领取排序，主线程写）
 	visualInflight  map[string]bool
 	posterFetcher   PosterFetchFunc
 
@@ -839,6 +840,7 @@ func (s *LibraryStore) openDatabase() error {
 	}
 	s.ResetInterruptedOCR()
 	s.ResetInterruptedThumb()
+	_, _ = s.RepairMissingThumbs() // 019：幽灵 ready（旧库导入未搬 thumbs 文件）自愈回退 pending
 	if err := s.ResetInterruptedAISummary(); err != nil {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("%v（AI 标题摘要队列可能停滞）", err))
 	}

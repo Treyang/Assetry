@@ -702,6 +702,14 @@ func (s *Service) GetRediscover(ctx context.Context, limit int) ([]ItemGroupDTO,
 	})
 }
 
+// SetThumbPriority 登记前端可见区条目优先顺序（019），仅影响后台领取排序。
+func (s *Service) SetThumbPriority(ctx context.Context, req SetThumbPriorityRequest) error {
+	return s.withStore(ctx, func(st *core.LibraryStore) error {
+		st.SetThumbPriority(req.ItemIDs)
+		return nil
+	})
+}
+
 // DismissRediscover 记录一次重温关闭，避免该条目短期内重复出现。
 func (s *Service) DismissRediscover(ctx context.Context, itemID string) error {
 	return s.withStore(ctx, func(st *core.LibraryStore) error {

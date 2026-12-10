@@ -59,15 +59,18 @@ type ItemSummaryDTO struct {
 	// BlurHash 与 DominantColors 为 018 M2 视觉派生只读字段（无数据时省略，前端安全回落）。
 	BlurHash       string   `json:"blurhash,omitempty"`
 	DominantColors []string `json:"dominantColors,omitempty"`
+	// PreviewText 为笔记类正文节选（019 富占位），仅 note 类填充、无数据时省略。
+	PreviewText string `json:"previewText,omitempty"`
 }
 
 type ItemGroupDTO struct {
-	Key          string         `json:"key"`
-	Cover        ItemSummaryDTO `json:"cover"`
-	MemberCount  int            `json:"memberCount"`
-	HasVideo     bool           `json:"hasVideo"`
-	Tags         []string       `json:"tags"`
-	DisplayTitle string         `json:"displayTitle"`
+	Key           string         `json:"key"`
+	Cover         ItemSummaryDTO `json:"cover"`
+	MemberCount   int            `json:"memberCount"`
+	HasVideo      bool           `json:"hasVideo"`
+	HoverVideoURL string         `json:"hoverVideoUrl,omitempty"` // 首个视频成员的媒体地址（019 悬停播），无视频省略
+	Tags          []string       `json:"tags"`
+	DisplayTitle  string         `json:"displayTitle"`
 }
 
 type BootstrapResponse struct {
@@ -561,6 +564,11 @@ type PluginSlotRequest struct {
 // ---- 018 M3 待整理分诊 / Rediscover 与 M4 基础 AI 动作 IPC ----
 
 // SnoozeItemsRequest 延后请求：itemIds 为条目 ID 列表（组卡封面 ID 会展开到全组），days 缺省 3。
+// SetThumbPriorityRequest 前端可见区条目优先顺序（019）。
+type SetThumbPriorityRequest struct {
+	ItemIDs []string `json:"itemIds"`
+}
+
 type SnoozeItemsRequest struct {
 	ItemIDs []string `json:"itemIds"`
 	Days    int      `json:"days,omitempty"`

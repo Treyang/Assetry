@@ -295,6 +295,12 @@ CREATE UNIQUE INDEX idx_items_rel_path
   - 强调主色与窗口背景色设置栏均接入原生 `ui.ColorWell` 调色盘（点击展开饱和度/明度色板、色相滑条与 Hex 输入，实时重算全量语义令牌并 0600 去抖落盘），与 `#RRGGBB` 精准输入并列。
   - 字号调节栏收敛为紧凑单行 `[ 13 ] px ⌄` 调节器（`ui.Popover` 下拉切档，覆盖 `10~18px`，按 `px / 13.0` 映射至 `FontScale`，基准 `13px = 1.0x`）；顶部刘海继续保持独立深炭外观与固定字号。
 
+### 4.13 缩略图自愈、可见优先与卡片媒体降级（019）
+
+- **幽灵 ready 自愈（`RepairMissingThumbs`，`internal/core/thumb_queue.go`）**：Hub/单库加载时在 `ResetInterruptedThumb` 之后扫描 `thumb_status='ready'` 且在缩略图范围内的条目，最终缩略图文件缺失/为空 → 批量回退 `pending`（同步内存状态并失效一次检索缓存），随后既有泵队列自动重生成；只读/失联/未挂载跳过。背景：旧 V3 库导入只搬条目行未搬 thumbs 文件，产生 98 项「状态 ready、文件不存在」的幽灵条目（2026-12-10 真实库只读核查），媒体代理对其返回 404、前端破图。以文件存在为准的校正是根治口径。
+- **可见优先领取（`SetThumbPriority`）**：门面登记前端画廊可见区封面 id 的优先顺序（仅排序、主线程写、非法 id 剔除），`NextThumbJob` 先领优先列表内的 pending、其余按 `created_at`；不改变状态机与 pace 节流。前端在 GalleryView 可见集变化时 250ms 防抖上报，失败静默退回创建时间序。
+- **悬停视频与富占位 DTO**：`ItemGroupDTO.hoverVideoUrl` 为组内首个视频成员媒体地址（画廊悬停播原视频，失败只禁本次悬停）；`ItemSummaryDTO.previewText` 仅 note 类由内存 Note 截断填充（无数据省略，文本文件正文不在内存条目内不查库）。前端 `useHeldImage` 增 `failed` 状态与 fallback（图片类原图）链，六界面共用；画廊图失败按 URL 记账切富占位——笔记显示正文节选（TextPreview 模式），其余显示大字标签面（FilePreview 模式）。
+
 ## 五、数据流（核心路径）
 
 1. **拖入收容**：文件/图片/音视频拖向刘海或主窗 → `StorageCore` 判定类型 → managed 复制（同卷 clonefile）或 in_place 索引 → 事务写 `items` + FTS → 缩略图/OCR 入队 → `win.Update` 刷新货架与刘海整理条。

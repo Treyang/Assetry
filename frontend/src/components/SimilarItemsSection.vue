@@ -24,14 +24,15 @@ const HeldSimilarImage = defineComponent({
   setup(imageProps) {
     const source = computed(() => previewImageUrl(imageProps.cover))
     // 不用依赖注入或 DOM 副作用；与检查器图片保持同一暂留策略。
-    const { displayedSrc } = useHeldImage(source)
+    const fallback = computed(() => imageProps.cover.kind === 'image' ? imageProps.cover.mediaUrl : '')
+    const { displayedSrc, failed } = useHeldImage(source, { fallback })
     return () => {
       const hash = imageProps.cover.blurhash?.trim()
       let placeholder = ''
       if (hash && isValidBlurHash(hash)) { try { placeholder = blurHashToDataUrl(hash) } catch { placeholder = '' } }
       return h('span', { class: 'similar-image-stack' }, [
         ...(placeholder ? [h('img', { class: 'similar-blurhash', src: placeholder, alt: '', 'aria-hidden': 'true' })] : []),
-        h('img', { class: 'similar-image', src: displayedSrc.value || undefined, alt: imageProps.cover.title, loading: 'lazy', decoding: 'async' }),
+        ...(failed.value ? [] : [h('img', { class: 'similar-image', src: displayedSrc.value || undefined, alt: imageProps.cover.title, loading: 'lazy', decoding: 'async' })]),
       ])
     }
   },

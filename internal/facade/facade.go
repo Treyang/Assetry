@@ -754,10 +754,24 @@ func validateKindGroup(group model.KindGroup) error {
 }
 
 func (s *Service) buildGroupDTO(st *core.LibraryStore, group model.ItemGroup) ItemGroupDTO {
-	return ItemGroupDTO{
+	dto := ItemGroupDTO{
 		Key: group.Key, Cover: s.buildSummary(st, group.Cover), MemberCount: len(group.Members),
 		HasVideo: group.HasVideo, Tags: groupTagsOrEmpty(group), DisplayTitle: model.DisplayTitleForGroup(group),
 	}
+	// 019 悬停播：首个本地视频成员的媒体地址（封面本身为视频时即封面地址）。
+	for _, m := range group.Members {
+		if m.Kind != model.AssetKindVideo {
+			continue
+		}
+		if itemAbsPath(st, m) != "" {
+			dto.HoverVideoURL = mediaScheme + "://item/" + m.UID + "?v=" + strconv.FormatInt(st.ItemMediaVersion(m), 10)
+		}
+		break
+	}
+	if dto.HoverVideoURL == "" && group.Cover.Kind == model.AssetKindVideo {
+		dto.HoverVideoURL = dto.Cover.MediaURL
+	}
+	return dto
 }
 
 func (s *Service) buildSummary(st *core.LibraryStore, item model.AssetItem) ItemSummaryDTO {
@@ -778,6 +792,10 @@ func (s *Service) buildSummary(st *core.LibraryStore, item model.AssetItem) Item
 	if len(item.DominantColors) > 0 {
 		dto.DominantColors = append([]string(nil), item.DominantColors...)
 	}
+	// 019 富占位：笔记类用内存 Note 作正文节选（零额外查库）；文本文件正文不在内存条目里，不填充。
+	if item.Kind == model.AssetKindNote {
+		dto.PreviewText = truncatePreviewText(item.Note, 300)
+	}
 	verSuffix := "?v=" + strconv.FormatInt(st.ItemMediaVersion(item), 10)
 	if absPath != "" {
 		dto.MediaURL = mediaScheme + "://item/" + item.UID + verSuffix
@@ -786,6 +804,19 @@ func (s *Service) buildSummary(st *core.LibraryStore, item model.AssetItem) Item
 		dto.ThumbURL = mediaScheme + "://thumb/" + item.UID + verSuffix
 	}
 	return dto
+}
+
+// truncatePreviewText 按 rune 截断富占位节选，超限加省略号。
+func truncatePreviewText(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes]) + "…"
 }
 
 // GetItem 按条目 ID 或 UID 返回检查器详情。

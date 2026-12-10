@@ -53,14 +53,15 @@ const HeldInspectorImage = defineComponent({
   props: { member: { type: Object as () => ItemSummaryDTO, required: true } },
   setup(imageProps) {
     const source = computed(() => previewImageUrl(imageProps.member))
-    const { displayedSrc } = useHeldImage(source)
+    const fallback = computed(() => imageProps.member.kind === 'image' ? imageProps.member.mediaUrl : '')
+    const { displayedSrc, failed } = useHeldImage(source, { fallback })
     return () => {
       const hash = imageProps.member.blurhash?.trim()
       let placeholder = ''
       if (hash && isValidBlurHash(hash)) { try { placeholder = blurHashToDataUrl(hash) } catch { placeholder = '' } }
       return h('div', { class: 'preview-image-stack' }, [
         ...(placeholder ? [h('img', { class: 'preview-blurhash', src: placeholder, alt: '', 'aria-hidden': 'true' })] : []),
-        h('img', { class: 'preview-image', src: displayedSrc.value || undefined, alt: imageProps.member.title, decoding: 'async', width: imageProps.member.pixelWidth || undefined, height: imageProps.member.pixelHeight || undefined }),
+        ...(failed.value ? [] : [h('img', { class: 'preview-image', src: displayedSrc.value || undefined, alt: imageProps.member.title, decoding: 'async', width: imageProps.member.pixelWidth || undefined, height: imageProps.member.pixelHeight || undefined })]),
       ])
     }
   },

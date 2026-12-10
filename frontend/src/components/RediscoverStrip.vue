@@ -22,14 +22,15 @@ const HeldStripImage = defineComponent({
   props: { cover: { type: Object as () => ItemSummaryDTO, required: true } },
   setup(imageProps) {
     const source = computed(() => previewImageUrl(imageProps.cover))
-    const { displayedSrc } = useHeldImage(source)
+    const fallback = computed(() => imageProps.cover.kind === 'image' ? imageProps.cover.mediaUrl : '')
+    const { displayedSrc, failed } = useHeldImage(source, { fallback })
     return () => {
       const hash = imageProps.cover.blurhash?.trim()
       let placeholder = ''
       if (hash && isValidBlurHash(hash)) { try { placeholder = blurHashToDataUrl(hash) } catch { placeholder = '' } }
       return h('span', { class: 'rediscover-image-stack' }, [
         ...(placeholder ? [h('img', { class: 'rediscover-blurhash', src: placeholder, alt: '', 'aria-hidden': 'true' })] : []),
-        h('img', { class: 'rediscover-image', src: displayedSrc.value || undefined, alt: imageProps.cover.title, loading: 'lazy', decoding: 'async' }),
+        ...(failed.value ? [] : [h('img', { class: 'rediscover-image', src: displayedSrc.value || undefined, alt: imageProps.cover.title, loading: 'lazy', decoding: 'async' })]),
       ])
     }
   },

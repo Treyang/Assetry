@@ -46,6 +46,7 @@ type thumbQueueBackend interface {
 	ThumbContext() (context.Context, context.CancelFunc)
 	RunThumbJob(ctx context.Context, job core.ThumbJob) (ocrhelper.OCRHelperResult, error)
 	ResetInterruptedThumb() error
+	RepairMissingThumbs() (int, error)
 }
 
 type aiSummaryQueueBackend interface {
@@ -429,6 +430,7 @@ func (a *AppController) onLibraryBound() {
 	}
 	if q := a.thumbQueue(); q != nil {
 		_ = q.ResetInterruptedThumb()
+		_, _ = q.RepairMissingThumbs() // 019：重绑后同样自愈幽灵 ready 缺文件条目
 	}
 	if q := a.aiSummaryQueue(); q != nil {
 		_ = q.ResetInterruptedAISummary()

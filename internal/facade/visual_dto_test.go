@@ -2,6 +2,7 @@ package facade
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -57,6 +58,28 @@ func TestItemSummaryDTOVisualFieldsJSON(t *testing.T) {
 	empty, _ := json.Marshal(ItemSummaryDTO{ID: "a-2"})
 	if string(empty) != "{\"id\":\"a-2\",\"uid\":\"\",\"title\":\"\",\"kind\":\"\",\"ext\":\"\",\"sizeBytes\":0,\"pixelWidth\":0,\"pixelHeight\":0,\"aspectRatio\":0,\"mountUid\":\"\",\"space\":\"\",\"assetTier\":\"\",\"tierLocked\":false,\"sourceUrl\":\"\",\"createdAt\":\"\",\"updatedAt\":\"\",\"mediaUrl\":\"\",\"thumbUrl\":\"\",\"ocrStatus\":\"\",\"missing\":false}" {
 		t.Fatalf("无视觉数据时新字段应省略（向后兼容）: %s", empty)
+	}
+}
+
+// TestTruncatePreviewText 覆盖 019 富占位节选：空白收口、按 rune 截断加省略号。
+func TestTruncatePreviewText(t *testing.T) {
+	if got := truncatePreviewText("  短文本  ", 300); got != "短文本" {
+		t.Fatalf("短文本应原样收口，got %q", got)
+	}
+	long := ""
+	for i := 0; i < 400; i++ {
+		long += "字"
+	}
+	got := truncatePreviewText(long, 300)
+	if r := []rune(got); len(r) != 301 || r[300] != '…' {
+		t.Fatalf("长文本应截为 300 字加省略号，got %d runes", len(r))
+	}
+	data, err := json.Marshal(ItemSummaryDTO{ID: "a-9", PreviewText: "节选"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"previewText":"节选"`) {
+		t.Fatalf("PreviewText 应进 JSON: %s", data)
 	}
 }
 
