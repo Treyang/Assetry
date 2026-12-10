@@ -1,17 +1,23 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import type { ExtCountDTO, KindGroup, MountDTO, ScopeType, TagCountDTO } from '../types/ipc'
+import { computed, onBeforeUnmount, ref } from 'vue'
+import type { ExtCountDTO, GridViewMode, KindGroup, MountDTO, ScopeType, SearchSortBy, TagCountDTO } from '../types/ipc'
 import type { MountViewOption } from '../utils/pluginSlot'
 import { KIND_GROUP_OPTIONS, kindGroupLabel } from '../utils/format'
 import IconSvg from './IconSvg.vue'
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   scopeTitle: string; total: number; scope: ScopeType; assetsOnly: boolean; query: string
   kindGroup: KindGroup; scopePinned: boolean; scopePillLabel: string; activeSubPath: string
   activeMount?: MountDTO | null; selectedExts: string[]; selectedTags: string[]
   availableExts: ExtCountDTO[]; topTags: TagCountDTO[]; inspectorOpen: boolean; loading: boolean
   homeView: 'gallery' | 'tree'; readOnly: boolean
   mountViews?: MountViewOption[]; activeMountViewKey?: string
-}>()
+  sidebarOpen?: boolean
+  gridView?: GridViewMode; gridDensity?: number; showCardTitles?: boolean
+  sortBy?: SearchSortBy; selectedColors?: string[]
+}>(), {
+  sidebarOpen: true, gridView: 'masonry', gridDensity: 0.5, showCardTitles: true,
+  sortBy: 'newest', selectedColors: () => [],
+})
 const emit = defineEmits<{
   'update:query': [value: string]; 'update:kindGroup': [value: KindGroup]
   'toggle-assets-only': []; 'clear-scope-pin': []; 'clear-sub-path': []
@@ -19,24 +25,149 @@ const emit = defineEmits<{
   'open-save-smart-view': []; 'open-create-note': []; refresh: []; 'toggle-inspector': []
   'update:homeView': [value: 'gallery' | 'tree']
   'set-mount-view': [viewKey: string]
+  'toggle-sidebar': []
+  'update:gridView': [value: GridViewMode]; 'update:gridDensity': [value: number]
+  'update:showCardTitles': [value: boolean]; 'update:sortBy': [value: SearchSortBy]
+  'toggle-color': [color: string]
 }>()
 const searchInput = ref<HTMLInputElement | null>(null)
 const showAllExts = ref(false)
-const hasFilters = computed(() => Boolean(props.query.trim() || props.kindGroup || props.selectedExts.length || props.selectedTags.length))
+const viewOptionsOpen = ref(false)
+const viewOptionsRef = ref<HTMLElement | null>(null)
+const viewOptionsTrigger = ref<HTMLButtonElement | null>(null)
+const hasFilters = computed(() => Boolean(props.query.trim() || props.kindGroup || props.selectedExts.length || props.selectedTags.length || props.selectedColors.length))
 const visibleExts = computed(() => showAllExts.value ? props.availableExts : props.availableExts.slice(0, 6))
-const showSecondary = computed(() => Boolean(props.kindGroup || props.selectedExts.length || props.selectedTags.length || (props.query.trim() && (props.availableExts.length || props.topTags.length))))
-defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.value?.select() } })
+const showSecondary = computed(() => Boolean(props.kindGroup || props.selectedExts.length || props.selectedTags.length || props.selectedColors.length || (props.query.trim() && (props.availableExts.length || props.topTags.length))))
+const viewOptions: { value: GridViewMode; label: string; icon: 'view-masonry' | 'view-grid' | 'view-justified' | 'view-list' }[] = [
+  { value: 'masonry', label: '瀑布流', icon: 'view-masonry' },
+  { value: 'grid', label: '等格', icon: 'view-grid' },
+  { value: 'justified', label: '等高', icon: 'view-justified' },
+  { value: 'list', label: '列表', icon: 'view-list' },
+]
+const sortOptions: { value: SearchSortBy; label: string }[] = [
+  { value: 'newest', label: '最新优先' }, { value: 'oldest', label: '最早优先' },
+  { value: 'name_asc', label: '名称 A→Z' }, { value: 'name_desc', label: '名称 Z→A' }, { value: 'size_desc', label: '体积从大到小' },
+]
+const colorSwatches = ['#e62431', '#fb812e', '#fcb952', '#fadf2d', '#aaed2b', '#24c460', '#24c094', '#24bdae', '#26c3d9', '#1b92f4', '#5d68ec', '#8559ee', '#ad3eeb', '#d100d3', '#fb23a8']
+const viewOptionsPosition = ref<Record<string, string>>({})
+/** 原生 popover：top-layer 不被三栏 overflow 裁剪；CSS Anchor Positioning 优先，回退 JS 计算触发器坐标。 */
+function positionViewOptions() {
+  const trigger = viewOptionsTrigger.value
+  if (!trigger) return
+  const rect = trigger.getBoundingClientRect()
+  const width = 264
+  const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width))
+  const top = Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - 540))
+  viewOptionsPosition.value = { left: `${left}px`, top: `${top}px` }
+}
+function onViewOptionsNativeToggle(event: Event) {
+  viewOptionsOpen.value = (event as ToggleEvent).newState === 'open'
+}
+function toggleViewOptions() {
+  positionViewOptions()
+}
+function closeOnEscape(event: KeyboardEvent) {
+  // 原生 popover 自带 Esc 关闭与 light dismiss；此处只同步状态标志位。
+  if (event.key === 'Escape') viewOptionsOpen.value = false
+}
+onBeforeUnmount(() => { viewOptionsOpen.value = false })
+defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.value?.select() }, closeViewOptions: () => { document.getElementById('pond-view-options')?.hidePopover() } })
 </script>
 
 <template>
-  <header class="top-wrap"><div class="topbar"><div class="bar-left"><h1>{{ scopeTitle }}</h1><span class="scope-total">{{ total }}</span><button v-if="scope !== 'collections'" type="button" class="assets-pill" :class="{ 'is-active': assetsOnly }" :aria-pressed="assetsOnly" @click="emit('toggle-assets-only')"><IconSvg name="spark" :size="12" />仅看精选</button><div v-if="scope === 'assets' && !query" class="home-segments" role="group" aria-label="资产主页视图"><button type="button" :class="{ 'is-active': homeView === 'gallery' }" :aria-pressed="homeView === 'gallery'" @click="emit('update:homeView', 'gallery')"><IconSvg name="gallery" :size="12" />虚拟画廊</button><button type="button" :class="{ 'is-active': homeView === 'tree' }" :aria-pressed="homeView === 'tree'" @click="emit('update:homeView', 'tree')"><IconSvg name="tree" :size="12" />交互树<span>概念</span></button></div><div v-if="mountViews?.length" class="home-segments mount-view-segments" role="group" aria-label="文件夹插件视图"><button type="button" :class="{ 'is-active': !activeMountViewKey }" :aria-pressed="!activeMountViewKey" @click="emit('set-mount-view', '')">默认视图</button><button v-for="view in mountViews" :key="view.key" type="button" :class="{ 'is-active': activeMountViewKey === view.key }" :aria-pressed="activeMountViewKey === view.key" :title="`${view.pluginName} · ${view.title}`" @click="emit('set-mount-view', view.key)">{{ view.title }}</button></div></div>
+  <header class="top-wrap"><div class="topbar">
+    <div class="bar-left">
+      <button type="button" class="icon-btn sidebar-toggle" :class="{ 'is-active': sidebarOpen }" :aria-pressed="sidebarOpen" aria-label="切换左侧导航栏" @click="emit('toggle-sidebar')"><IconSvg name="panel-left" /></button>
+      <h1>{{ scopeTitle }}</h1><span class="scope-total">{{ total }}</span>
+      <button v-if="scope !== 'collections'" type="button" class="assets-pill" :class="{ 'is-active': assetsOnly }" :aria-pressed="assetsOnly" @click="emit('toggle-assets-only')"><IconSvg name="spark" :size="12" />仅看精选</button>
+      <div v-if="scope === 'assets' && !query" class="home-segments" role="group" aria-label="资产主页视图"><button type="button" :class="{ 'is-active': homeView === 'gallery' }" :aria-pressed="homeView === 'gallery'" @click="emit('update:homeView', 'gallery')"><IconSvg name="gallery" :size="12" />画廊</button><button type="button" :class="{ 'is-active': homeView === 'tree' }" :aria-pressed="homeView === 'tree'" @click="emit('update:homeView', 'tree')"><IconSvg name="tree" :size="12" />交互树</button></div>
+      <div v-if="mountViews?.length" class="home-segments mount-view-segments" role="group" aria-label="文件夹插件视图"><button type="button" :class="{ 'is-active': !activeMountViewKey }" :aria-pressed="!activeMountViewKey" @click="emit('set-mount-view', '')">默认视图</button><button v-for="view in mountViews" :key="view.key" type="button" :class="{ 'is-active': activeMountViewKey === view.key }" :aria-pressed="activeMountViewKey === view.key" :title="`${view.pluginName} · ${view.title}`" @click="emit('set-mount-view', view.key)">{{ view.title }}</button></div>
+    </div>
     <search class="search-shell"><label class="kind-select-wrap"><span class="sr-only">按类型筛选</span><select :value="kindGroup" @change="emit('update:kindGroup', ($event.target as HTMLSelectElement).value as KindGroup)"><option v-for="option in KIND_GROUP_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select><span aria-hidden="true">{{ kindGroupLabel(kindGroup) }}<IconSvg name="chevron-down" :size="10" /></span></label><span class="search-divider" /><button v-if="scopePinned && scopePillLabel" type="button" class="scope-chip" @click="emit('clear-scope-pin')">{{ scopePillLabel }}<IconSvg name="close" :size="10" /></button><button v-if="activeSubPath" type="button" class="scope-chip is-subpath" @click="emit('clear-sub-path')">/{{ activeSubPath }}<IconSvg name="close" :size="10" /></button><IconSvg name="search" class="search-icon" /><input ref="searchInput" type="search" :value="query" :placeholder="scopePinned ? `在「${scopePillLabel}」中搜索` : '搜索标题、OCR、备注与标签'" aria-label="搜索资产" @input="emit('update:query', ($event.target as HTMLInputElement).value)" /><button v-if="query" type="button" class="clear-query" aria-label="清空搜索" @click="emit('update:query', '')"><IconSvg name="close" :size="12" /></button><button v-if="hasFilters" type="button" class="save-view" @click="emit('open-save-smart-view')">存视图</button><kbd v-else>⌘F</kbd></search>
-    <div class="bar-right"><button type="button" class="btn btn-primary" :disabled="readOnly" @click="emit('open-create-note')"><IconSvg name="plus" />记一条</button><button type="button" class="icon-btn" :class="{ 'is-spinning': loading }" aria-label="刷新当前视图" @click="emit('refresh')"><IconSvg name="refresh" /></button><button type="button" class="icon-btn" :class="{ 'is-active': inspectorOpen }" :aria-pressed="inspectorOpen" aria-label="切换右侧检查器" @click="emit('toggle-inspector')"><IconSvg name="panel-right" /></button></div></div>
-    <div v-if="showSecondary" class="secondary-bar"><div class="chip-group"><template v-if="availableExts.length"><span class="chip-label">格式</span><button v-for="item in visibleExts" :key="item.ext" type="button" :class="{ 'is-active': selectedExts.includes(item.ext) }" @click="emit('toggle-ext', item.ext)">{{ item.label || item.ext }}<span>{{ item.count }}</span></button><button v-if="availableExts.length > 6" type="button" @click="showAllExts = !showAllExts">{{ showAllExts ? '收起' : `更多 +${availableExts.length - 6}` }}</button></template><template v-if="topTags.length"><span class="chip-label">标签</span><button v-for="item in topTags.slice(0, 8)" :key="item.tag" type="button" :class="{ 'is-active': selectedTags.includes(item.tag) }" @click="emit('toggle-tag', item.tag)">#{{ item.tag }}<span>{{ item.count }}</span></button></template></div><button v-if="hasFilters" type="button" class="clear-all" @click="emit('clear-filters')">清空筛选</button></div></header>
+    <div class="bar-right">
+      <button type="button" class="icon-btn color-btn" :class="{ 'is-active': selectedColors.length }" aria-label="按主色筛选" title="按主色筛选" @click="emit('toggle-color', selectedColors.length ? '' : colorSwatches[9])"><IconSvg name="swatch" /></button>
+      <div ref="viewOptionsRef" class="view-options-wrap" @keydown="closeOnEscape">
+        <button ref="viewOptionsTrigger" type="button" class="icon-btn" :class="{ 'is-active': viewOptionsOpen }" :aria-expanded="viewOptionsOpen" aria-haspopup="dialog" aria-label="视图调节" title="视图调节：瀑布流 / 等格 / 等高 / 列表" popovertarget="pond-view-options" @click="toggleViewOptions"><IconSvg name="sliders" /></button>
+        <div id="pond-view-options" popover class="view-options ds-pop" role="dialog" aria-label="视图调节面板" :style="viewOptionsPosition" @toggle="onViewOptionsNativeToggle">
+          <div class="vo-section"><span class="vo-label">视图</span><div class="vo-grid"><button v-for="option in viewOptions" :key="option.value" type="button" :class="{ 'is-active': gridView === option.value }" :aria-pressed="gridView === option.value" @click="emit('update:gridView', option.value)"><IconSvg :name="option.icon" :size="16" /><span>{{ option.label }}</span></button></div></div>
+          <div class="vo-section"><label class="vo-label" for="vo-density">卡片密度</label><div class="vo-density"><span>紧凑</span><input id="vo-density" type="range" min="0" max="100" :value="Math.round(gridDensity * 100)" @input="emit('update:gridDensity', Number(($event.target as HTMLInputElement).value) / 100)" /><span>宽松</span></div></div>
+          <div class="vo-section"><label class="vo-label" for="vo-sort">排序</label><select id="vo-sort" :value="sortBy" @change="emit('update:sortBy', ($event.target as HTMLSelectElement).value as SearchSortBy)"><option v-for="option in sortOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select></div>
+          <div class="vo-section vo-row"><span class="vo-label">显示卡片标题</span><button type="button" role="switch" :aria-checked="showCardTitles" class="vo-switch" :class="{ 'is-on': showCardTitles }" @click="emit('update:showCardTitles', !showCardTitles)"><span /></button></div>
+          <div class="vo-section"><span class="vo-label">主色筛选</span><div class="vo-colors"><button v-for="color in colorSwatches" :key="color" type="button" :style="{ backgroundColor: color }" :class="{ 'is-active': selectedColors.includes(color) }" :aria-label="`按主色 ${color} 筛选`" :aria-pressed="selectedColors.includes(color)" @click="emit('toggle-color', color)" /></div></div>
+        </div>
+      </div>
+      <button type="button" class="btn btn-primary" :disabled="readOnly" @click="emit('open-create-note')"><IconSvg name="plus" />记一条</button>
+      <button type="button" class="icon-btn" :class="{ 'is-spinning': loading }" aria-label="刷新当前视图" @click="emit('refresh')"><IconSvg name="refresh" class="ds-refresh" /></button>
+      <button type="button" class="icon-btn" :class="{ 'is-active': inspectorOpen }" :aria-pressed="inspectorOpen" aria-label="切换右侧检查器" @click="emit('toggle-inspector')"><IconSvg name="panel-right" /></button>
+    </div>
+  </div>
+  <div v-if="showSecondary" class="secondary-bar"><div class="chip-group"><template v-if="availableExts.length"><span class="chip-label">格式</span><button v-for="item in visibleExts" :key="item.ext" type="button" :class="{ 'is-active': selectedExts.includes(item.ext) }" @click="emit('toggle-ext', item.ext)">{{ item.label || item.ext }}<span>{{ item.count }}</span></button><button v-if="availableExts.length > 6" type="button" @click="showAllExts = !showAllExts">{{ showAllExts ? '收起' : `更多 +${availableExts.length - 6}` }}</button></template><template v-if="topTags.length"><span class="chip-label">标签</span><button v-for="item in topTags.slice(0, 8)" :key="item.tag" type="button" :class="{ 'is-active': selectedTags.includes(item.tag) }" @click="emit('toggle-tag', item.tag)">#{{ item.tag }}<span>{{ item.count }}</span></button></template><template v-if="selectedColors.length"><span class="chip-label">主色</span><button v-for="color in selectedColors" :key="color" type="button" class="color-chip is-active" @click="emit('toggle-color', color)"><i :style="{ backgroundColor: color }" />{{ color }}<IconSvg name="close" :size="10" /></button></template></div><button v-if="hasFilters" type="button" class="clear-all" @click="emit('clear-filters')">清空筛选</button></div>
+  </header>
 </template>
 
 <style scoped>
-.top-wrap { flex-shrink: 0; background: var(--surface); border-bottom: 1px solid var(--line); -webkit-app-region: drag; }.topbar { min-height: var(--topbar-h); padding: 0 16px; display: flex; align-items: center; gap: 12px; }.topbar :is(button, input, select, .search-shell) { -webkit-app-region: no-drag; }.bar-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }.bar-left h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.02em; white-space: nowrap; text-wrap: balance; }.scope-total { color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }.assets-pill { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 9999px; color: var(--muted); font-size: 10px; white-space: nowrap; transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out); }.assets-pill:hover:not(:disabled) { background: var(--soft); color: var(--ink); }.assets-pill.is-active { color: var(--accent); background: var(--accent-soft); }.home-segments { display: flex; padding: 3px; border-radius: 8px; background: var(--soft); gap: 2px; }.home-segments button { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 4px; font-size: 9px; color: var(--muted); white-space: nowrap; transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out); }.home-segments button:hover:not(.is-active):not(:disabled) { color: var(--ink); }.home-segments button.is-active { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); }.home-segments button span { color: var(--light-muted); font-size: 8px; }.search-shell { flex: 1.3; max-width: 440px; min-width: 160px; height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 4px; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out); }.search-shell:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }.kind-select-wrap { position: relative; flex-shrink: 0; }.kind-select-wrap select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }.kind-select-wrap > span:last-child { display: flex; gap: 4px; align-items: center; font-size: 10px; padding: 4px 8px; white-space: nowrap; }.search-divider { width: 1px; height: 16px; background: var(--line); flex-shrink: 0; }.scope-chip { display: flex; align-items: center; gap: 4px; max-width: 100px; padding: 4px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font-size: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }.scope-chip.is-subpath { background: var(--soft); color: var(--muted); }.search-icon { color: var(--muted); flex-shrink: 0; }.search-shell input { flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: var(--ink); font-size: 11px; }.search-shell input::placeholder { color: var(--light-muted); }.search-shell input::-webkit-search-cancel-button { -webkit-appearance: none; }.clear-query { width: 24px; height: 24px; display: grid; place-items: center; color: var(--muted); }.search-shell kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 9px; color: var(--light-muted); font-family: inherit; }.save-view { color: var(--accent); font-size: 9px; white-space: nowrap; }.bar-right { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }.bar-right .btn { height: 32px; font-size: 11px; }.secondary-bar { display: flex; gap: 12px; padding: 8px 16px; background: var(--paper); border-top: 1px solid var(--line-subtle); }.chip-group { display: flex; gap: 4px; flex-wrap: wrap; flex: 1; min-width: 0; align-items: center; }.chip-group button { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 9999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: 10px; transition: background-color 120ms var(--ease-out), border-color 120ms var(--ease-out), color 120ms var(--ease-out); }.chip-group button:hover:not(.is-active):not(:disabled) { background: var(--soft); color: var(--ink); }.chip-group button.is-active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }.chip-group button span { font-size: 8px; font-variant-numeric: tabular-nums; }.chip-label { font-size: 9px; color: var(--light-muted); margin-right: 4px; }.clear-all { color: var(--accent); font-size: 10px; white-space: nowrap; }
-@media (prefers-reduced-motion: no-preference) { .is-spinning :deep(svg) { animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } }
-@media (max-width: 1060px) { .topbar { flex-wrap: wrap; padding: 8px 12px; gap: 8px; }.bar-left { flex: 1; }.search-shell { order: 3; flex-basis: 100%; max-width: none; }.bar-right .btn span { display: none; } }
+/* Pond 44px 极简搜索顶栏 + View Options 弹层（原生弹层 + ds-pop 弹簧开合，零依赖）。 */
+.top-wrap { flex-shrink: 0; background: var(--surface); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); -webkit-app-region: drag; }
+.topbar { height: var(--window-header-height, 44px); padding: 0 var(--ds-space-lg); display: flex; align-items: center; gap: var(--ds-space-lg); }
+.topbar :is(button, input, select, .search-shell, .view-options-wrap) { -webkit-app-region: no-drag; }
+.bar-left { display: flex; align-items: center; gap: var(--ds-space-md); min-width: 0; flex: 1; }
+.bar-left h1 { margin: 0; font-size: var(--ds-text-heading); font-weight: var(--ds-weight-bold); letter-spacing: -.02em; white-space: nowrap; }
+.scope-total { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); font-variant-numeric: tabular-nums; }
+.assets-pill { display: flex; align-items: center; gap: 4px; height: var(--ds-size-xs); padding: 0 8px; border-radius: var(--ds-radius-full); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
+.assets-pill:hover:not(:disabled) { background: var(--soft); color: var(--ink); }
+.assets-pill.is-active { color: var(--accent); background: var(--accent-soft); }
+.home-segments { display: flex; padding: 2px; border-radius: var(--ds-radius-md); background: var(--soft); gap: 2px; }
+.home-segments button { display: flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: var(--ds-radius-sm); font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
+.home-segments button.is-active { background: var(--surface); color: var(--ink); box-shadow: var(--ds-shadow-raised); }
+.search-shell { flex: 1.2; max-width: 440px; min-width: 160px; height: var(--ds-size-md); display: flex; align-items: center; gap: var(--ds-space-md); padding: 0 8px 0 4px; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-lg); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard), box-shadow var(--ds-duration-fast) var(--ds-easing-standard); }
+.search-shell:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
+.kind-select-wrap { position: relative; flex-shrink: 0; }
+.kind-select-wrap select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.kind-select-wrap > span:last-child { display: flex; gap: 4px; align-items: center; font-size: var(--ds-text-mini); padding: 4px 8px; white-space: nowrap; color: var(--ds-foreground-secondary); }
+.search-divider { width: var(--ds-border-width); height: 16px; background: var(--line); flex-shrink: 0; }
+.scope-chip { display: flex; align-items: center; gap: 4px; max-width: 100px; padding: 3px 6px; border-radius: var(--ds-radius-sm); background: var(--accent-soft); color: var(--accent); font-size: var(--ds-text-micro); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
+.scope-chip.is-subpath { background: var(--soft); color: var(--muted); }
+.search-icon { color: var(--ds-foreground-tertiary); flex-shrink: 0; translate: 0 -.25px; }
+.search-shell input { flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: var(--ink); font-size: var(--ds-text-small); }
+.search-shell input::placeholder { color: var(--ds-foreground-tertiary); }
+.search-shell input::-webkit-search-cancel-button { -webkit-appearance: none; }
+.clear-query { width: 24px; height: 24px; display: grid; place-items: center; color: var(--ds-foreground-tertiary); }
+.search-shell kbd { border: var(--ds-border-width) solid var(--line-subtle); border-radius: var(--ds-radius-xs); padding: 0 4px; font-size: var(--ds-text-micro); color: var(--ds-foreground-tertiary); font-family: inherit; }
+.save-view { color: var(--accent); font-size: var(--ds-text-micro); white-space: nowrap; }
+.bar-right { display: flex; align-items: center; gap: var(--ds-space-xs); flex-shrink: 0; }
+.bar-right .btn { height: var(--ds-size-sm); min-height: var(--ds-size-sm); font-size: var(--ds-text-small); }
+.view-options-wrap { position: relative; }
+/* 原生 popover 弹层：top-layer 呈现（脱离三栏 overflow 裁剪），固定定位坐标由触发器矩形计算。 */
+.view-options { position: fixed; inset: auto; margin: 0; width: 264px; max-height: min(520px, calc(100dvh - 24px)); overflow-y: auto; padding: var(--ds-space-lg) var(--ds-space-xl); background: var(--ds-background-elevated); color: var(--ink); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-xl); box-shadow: var(--ds-shadow-menu); flex-direction: column; gap: var(--ds-space-lg); }
+.view-options:popover-open { display: flex; }
+.vo-section { display: flex; flex-direction: column; gap: var(--ds-space-sm); }
+.vo-label { font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-tertiary); }
+.vo-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--ds-space-xs); }
+.vo-grid button { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; border-radius: var(--ds-radius-md); border: var(--ds-border-width) solid transparent; color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
+.vo-grid button:hover { background: var(--soft); }
+.vo-grid button.is-active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.vo-density { display: flex; align-items: center; gap: var(--ds-space-md); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); }
+.vo-density input { flex: 1; accent-color: var(--accent); height: 12px; }
+.vo-section select { height: var(--ds-size-sm); border: var(--ds-border-width) solid var(--line-subtle); border-radius: var(--ds-radius-md); background: var(--surface); color: var(--ink); font-size: var(--ds-text-small); padding: 0 8px; }
+.vo-row { flex-direction: row; align-items: center; justify-content: space-between; }
+.vo-switch { width: 32px; height: 20px; border-radius: var(--ds-radius-full); background: var(--ds-surface-tertiary); padding: 2px; display: flex; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard); }
+.vo-switch > span { width: 16px; height: 16px; border-radius: var(--ds-radius-full); background: #fff; box-shadow: var(--ds-shadow-raised); transition: transform var(--ds-duration-snap) var(--ds-easing-snap); }
+.vo-switch.is-on { background: var(--accent); }
+.vo-switch.is-on > span { transform: translateX(12px); }
+.vo-colors { display: grid; grid-template-columns: repeat(8, 1fr); gap: var(--ds-space-xs); }
+.vo-colors button { width: 20px; height: 20px; border-radius: var(--ds-radius-xs); border: var(--ds-border-width) solid var(--ds-border-strong); opacity: .85; }
+.vo-colors button.is-active { opacity: 1; box-shadow: inset 0 0 0 1.5px #fff, 0 0 0 1px var(--accent); }
+.secondary-bar { display: flex; gap: 12px; padding: var(--ds-space-md) var(--ds-space-xl); background: var(--paper); border-top: var(--ds-border-width) solid var(--ds-border-subtle); }
+.chip-group { display: flex; gap: 4px; flex-wrap: wrap; flex: 1; min-width: 0; align-items: center; }
+.chip-group button { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: var(--ds-radius-full); border: var(--ds-border-width) solid var(--line-subtle); background: var(--surface); color: var(--muted); font-size: var(--ds-text-mini); transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
+.chip-group button:hover:not(.is-active):not(:disabled) { background: var(--soft); color: var(--ink); }
+.chip-group button.is-active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.chip-group button span { font-size: var(--ds-text-micro); font-variant-numeric: tabular-nums; }
+.chip-label { font-size: var(--ds-text-micro); color: var(--ds-foreground-tertiary); margin-right: 4px; }
+.color-chip i { width: 10px; height: 10px; border-radius: var(--ds-radius-xs); }
+.clear-all { color: var(--accent); font-size: var(--ds-text-mini); white-space: nowrap; }
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion-paused='true']) .is-spinning :deep(.ds-refresh) { animation: ds-rotate .8s linear infinite; }
+}
+@media (max-width: 1060px) { .topbar { flex-wrap: wrap; height: auto; padding: 8px 12px; gap: 8px; }.bar-left { flex: 1; }.search-shell { order: 3; flex-basis: 100%; max-width: none; } }
 </style>

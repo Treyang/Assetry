@@ -1,14 +1,36 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { ItemGroupDTO } from '../types/ipc'
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { ItemGroupDTO, ItemSummaryDTO } from '../types/ipc'
 import { extractDomain, formatTimeShort, PLATFORM_OPTIONS, previewImageUrl } from '../utils/format'
 import { findNextInLayout, type SpatialDirection } from '../utils/spatialNav'
 import { anchorScrollTop, computeMaxNodes, findTopAnchor, visibleRangeInColumn, VIRTUAL_BUFFER_PX, type ScrollAnchor } from '../utils/virtualLayout'
+import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
+import { useHeldImage } from '../composables/useHeldImage'
 import IconSvg from './IconSvg.vue'
+
+/** 收藏流缩略图：双层暂留防闪（旧图垫底直到新图 decode 完成或 250ms 超时）。 */
+const HeldThumb = defineComponent({
+  name: 'HeldThumb',
+  props: { cover: { type: Object as () => ItemSummaryDTO, required: true } },
+  setup(props) {
+    const mediaUrl = computed(() => previewImageUrl(props.cover))
+    const { displayedSrc } = useHeldImage(mediaUrl)
+    return () => h('img', {
+      src: displayedSrc.value || undefined,
+      alt: props.cover.title,
+      class: 'thumb-img',
+      loading: 'lazy', decoding: 'async',
+      width: props.cover.pixelWidth || undefined,
+      height: props.cover.pixelHeight || undefined,
+    })
+  },
+})
 const props = defineProps<{
   groups: ItemGroupDTO[]; selectedIds: Set<string>; primarySelectedId: string | null
   activePlatform: string; loading: boolean; mounts: import('../types/ipc').MountDTO[]
   libraryReadOnly: boolean; loadingMore?: boolean
+  /** 018 M1a：侧栏/检查器收展动画期冻结重排。 */
+  layoutFrozen?: boolean
 }>()
 const emit = defineEmits<{
   'update:platform': [value: string]; 'select-item': [itemId: string, event: MouseEvent | KeyboardEvent]
@@ -65,9 +87,25 @@ function restoreAnchor(anchor: ScrollAnchor): boolean {
   return true
 }
 onMounted(() => {
-  observer = new ResizeObserver(([entry]) => { height.value = entry.contentRect.height; width.value = entry.contentRect.width; onScroll() })
+  observer = new ResizeObserver(([entry]) => {
+    if (props.layoutFrozen) return // 动画期冻结：尺寸等 transitionend 后一次性应用
+    height.value = entry.contentRect.height; width.value = entry.contentRect.width; onScroll()
+  })
   if (scroller.value) observer.observe(scroller.value)
   void nextTick(() => emitNearBottomIfNeeded())
+})
+watch(() => props.layoutFrozen, (frozen) => {
+  if (frozen) return
+  const el = scroller.value
+  if (!el) return
+  const anchor = findTopAnchor(layouts.value, scrollTop.value)
+  height.value = el.clientHeight; width.value = el.clientWidth
+  void nextTick(() => {
+    if (anchor) {
+      const top = anchorScrollTop(layouts.value, anchor)
+      if (top !== null && scroller.value) { scroller.value.scrollTop = top; scrollTop.value = scroller.value.scrollTop }
+    }
+  })
 })
 onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame) })
 async function focusItem(id: string) {
@@ -106,7 +144,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
       <div v-else class="feed-canvas" :style="{ height: `${layouts.length ? layouts[layouts.length - 1].y + 180 + 24 : 0}px` }">
         <article v-for="(row, visibleIndex) in visible" :key="row.group.key || row.id" class="post-card" :class="{ 'is-selected': selectedIds.has(row.id) }" :style="{ transform: `translate(${row.x}px, ${row.y}px)`, width: `${row.width}px`, height: `${row.height}px` }" :data-item-id="row.id" :tabindex="visible.some((entry) => entry.id === primarySelectedId) ? primarySelectedId === row.id ? 0 : -1 : visibleIndex === 0 ? 0 : -1" role="option" :aria-selected="selectedIds.has(row.id)" :aria-label="row.group.displayTitle || row.group.cover.title" @click="emit('select-item', row.id, $event)" @dblclick="emit('open-item', row.id)" @keydown="keydown($event, row.id)" @contextmenu.prevent="emit('context-menu', { itemId: row.id, x: $event.clientX, y: $event.clientY })">
           <div class="post-main"><div class="post-meta"><span v-if="row.group.cover.sourceUrl" class="post-domain"><IconSvg name="link" :size="12" />{{ extractDomain(row.group.cover.sourceUrl) }}</span><time>{{ formatTimeShort(row.group.cover.createdAt) }}</time><span v-if="row.group.memberCount > 1">{{ row.group.memberCount }} 媒体</span></div><h2 class="post-title">{{ row.group.displayTitle || row.group.cover.title || '未命名收藏' }}</h2><div class="post-foot"><div class="post-tags"><span v-for="tag in row.group.tags.slice(0, 3)" :key="tag">#{{ tag }}</span></div><div class="save-target"><select v-model="saveTargetId" aria-label="转存目标文件夹" :disabled="libraryReadOnly" @click.stop><option value="" disabled>选择可写文件夹</option><option v-for="mount in writableMounts" :key="mount.uid" :value="mount.uid">{{ mount.name }}</option></select><button type="button" class="btn btn-subtle" :disabled="libraryReadOnly || !writableMounts.length || savingId === row.id" @click.stop="save(row.group)">转存为资产</button><button type="button" class="icon-btn" :aria-label="`更多操作：${row.group.displayTitle}`" @click.stop="menu(row.group, $event)"><IconSvg name="more" /></button></div></div></div>
-          <div v-if="previewImageUrl(row.group.cover)" class="post-thumb"><img :src="previewImageUrl(row.group.cover)" :alt="row.group.displayTitle || row.group.cover.title" :width="row.group.cover.pixelWidth || undefined" :height="row.group.cover.pixelHeight || undefined" loading="lazy" decoding="async" /></div><div v-else class="post-thumb is-file"><IconSvg :name="row.group.hasVideo ? 'video' : 'bookmark'" :size="24" /></div>
+          <div v-if="previewImageUrl(row.group.cover)" class="post-thumb" :style="{ backgroundColor: row.group.cover.dominantColors?.[0] || undefined }"><img v-if="row.group.cover.blurhash && isValidBlurHash(row.group.cover.blurhash)" :src="blurHashToDataUrl(row.group.cover.blurhash)" alt="" aria-hidden="true" class="thumb-blurhash" /><HeldThumb :cover="row.group.cover" /></div><div v-else class="post-thumb is-file"><IconSvg :name="row.group.hasVideo ? 'video' : 'bookmark'" :size="24" /></div>
         </article>
       </div>
       <div v-if="loadingMore && groups.length" class="load-more-hint" role="status">正在加载更多…</div>
@@ -115,6 +153,8 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 </template>
 
 <style scoped>
-.feed-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }.feed-tools { display: flex; align-items: center; gap: 12px; justify-content: space-between; padding: 12px 20px; border-bottom: 1px solid var(--line-subtle); flex-wrap: wrap; }.platform-bar, .feed-actions { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }.platform-pill { min-height: 28px; padding: 4px 10px; border-radius: 9999px; color: var(--muted); font-size: 11px; }.platform-pill.is-active { background: var(--active-row); color: var(--ink); }.feed-scroller { flex: 1; min-height: 0; overflow-y: auto; position: relative; }.feed-canvas { position: relative; }.post-card { position: absolute; inset: 0 auto auto 0; display: flex; gap: 20px; padding: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; cursor: default; outline-offset: 4px; transition: border-color 120ms var(--ease-out), box-shadow 160ms var(--ease-out); }.post-card.is-selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }.post-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }.post-meta { display: flex; gap: 10px; color: var(--light-muted); font-size: 11px; }.post-domain { display: flex; gap: 4px; align-items: center; min-width: 0; }.post-title { margin: 0; font-size: 14px; line-height: 1.6; text-wrap: pretty; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }.post-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }.post-tags { display: flex; gap: 4px; min-width: 0; overflow: hidden; font-size: 10px; color: var(--muted); }.save-target { display: flex; align-items: center; gap: 4px; min-width: 0; }.save-target select { max-width: 104px; height: 28px; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; font-size: 10px; color: var(--muted); }.save-target .btn { height: 28px; font-size: 10px; padding: 0 8px; }.post-thumb { flex: 0 0 132px; width: 132px; height: 100%; border-radius: 8px; overflow: hidden; background: var(--soft); border: 1px solid var(--line-subtle); }.post-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }.post-thumb.is-file { display: grid; place-items: center; color: var(--accent); }.feed-empty { min-height: 320px; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; color: var(--muted); }.feed-empty h2, .feed-empty p { margin: 0; text-wrap: balance; }.feed-empty h2 { color: var(--ink); font-size: 16px; }.feed-empty p { font-size: 12px; }.load-more-hint { padding: 12px; text-align: center; color: var(--muted); font-size: 11px; }
+.feed-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }.feed-tools { display: flex; align-items: center; gap: 12px; justify-content: space-between; padding: var(--ds-space-lg) var(--ds-space-2xl); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); flex-wrap: wrap; }.platform-bar, .feed-actions { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }.platform-pill { min-height: var(--ds-size-sm); padding: 4px 10px; border-radius: var(--ds-radius-full); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-small); transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }.platform-pill.is-active { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }.feed-scroller { flex: 1; min-height: 0; overflow-y: auto; position: relative; }.feed-canvas { position: relative; }.post-card { position: absolute; inset: 0 auto auto 0; display: flex; gap: 20px; padding: 20px; background: var(--surface); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-2xl); box-shadow: var(--ds-shadow-border); cursor: default; outline-offset: 4px; transition: border-color var(--ds-duration-fast) var(--ds-easing-standard), box-shadow var(--ds-duration-snap) var(--ds-easing-snap); }.post-card.is-selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }.post-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }.post-meta { display: flex; gap: 10px; color: var(--light-muted); font-size: 11px; }.post-domain { display: flex; gap: 4px; align-items: center; min-width: 0; }.post-title { margin: 0; font-size: 14px; line-height: 1.6; text-wrap: pretty; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }.post-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }.post-tags { display: flex; gap: 4px; min-width: 0; overflow: hidden; font-size: 10px; color: var(--muted); }.save-target { display: flex; align-items: center; gap: 4px; min-width: 0; }.save-target select { max-width: 104px; height: 28px; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; font-size: 10px; color: var(--muted); }.save-target .btn { height: 28px; font-size: 10px; padding: 0 8px; }.post-thumb { flex: 0 0 132px; width: 132px; height: 100%; border-radius: var(--ds-radius-lg); overflow: hidden; background: var(--soft); border: var(--ds-border-width) solid var(--line-subtle); position: relative; }
+.thumb-blurhash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: blur(10px); transform: scale(1.15); }
+.post-thumb .thumb-img { position: relative; z-index: 1; }.post-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }.post-thumb.is-file { display: grid; place-items: center; color: var(--accent); }.feed-empty { min-height: 320px; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; color: var(--muted); }.feed-empty h2, .feed-empty p { margin: 0; text-wrap: balance; }.feed-empty h2 { color: var(--ink); font-size: 16px; }.feed-empty p { font-size: 12px; }.load-more-hint { padding: 12px; text-align: center; color: var(--muted); font-size: 11px; }
 @media (max-width: 980px) { .save-target select { display: none; }.post-card { gap: 12px; }.post-thumb { flex-basis: 96px; width: 96px; } }
 </style>

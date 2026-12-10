@@ -6,6 +6,11 @@ export type KindGroup = '' | 'image' | 'video' | 'audio' | 'document' | 'code' |
 export type OpenAction = 'default' | 'reveal' | 'external' | 'quicklook'
 export type CopyRefKind = 'path' | 'markdown'
 export type ThemePreset = 'warm_paper' | 'sage' | 'mist_blue' | 'graphite'
+/** 018 Pond 主题与画廊视图契约（M1a 前端先行，后端 M1b/M2 逐步回填）。 */
+export type ThemeMode = 'system' | 'light' | 'dark'
+export type GridViewMode = 'masonry' | 'grid' | 'justified' | 'list'
+export type SearchSortBy = 'newest' | 'oldest' | 'name_asc' | 'name_desc' | 'size_desc'
+export type SearchMode = 'keyword' | 'hybrid'
 
 export interface CountsDTO { all: number; assets: number; collections: number; untagged: number }
 export interface MountDTO {
@@ -23,6 +28,12 @@ export interface SearchReq {
   query: string; scope: ScopeType; mountUid?: string; relPath?: string
   platform?: string; kindGroup?: KindGroup; exts?: string[]; tags?: string[]
   scopePinned?: boolean; assetsOnly?: boolean; limit?: number; offset?: number
+  /** M2：十六进制主色筛选（如 ["#2b4c7e"]）。 */
+  colors?: string[]
+  /** M1a/M2：排序（缺省 newest，与后端默认一致）。 */
+  sortBy?: SearchSortBy
+  /** M5：语义混合检索开关（缺省 keyword，后端未就绪时静默回退）。 */
+  searchMode?: SearchMode
 }
 export interface ItemSummaryDTO {
   id: string; uid: string; title: string; kind: string; ext: string
@@ -30,6 +41,10 @@ export interface ItemSummaryDTO {
   mountUid: string; space: string; assetTier: AssetTier; tierLocked: boolean
   sourceUrl: string; createdAt: string; updatedAt: string; mediaUrl: string
   thumbUrl: string; ocrStatus: string; missing: boolean
+  /** M2：4×3 BlurHash 占位（M1a 前端先行兼容缺省）。 */
+  blurhash?: string
+  /** M2：4096 桶 Top5 主色板（hex 数组，用于卡片底色与按色筛选）。 */
+  dominantColors?: string[]
 }
 export interface ItemGroupDTO {
   key: string; cover: ItemSummaryDTO; memberCount: number
@@ -128,6 +143,22 @@ export interface PreferencesDTO {
   notchLine: NotchLinePrefsDTO
   availableNotchEntries: NotchEntryDescriptorDTO[]
   capture?: CapturePrefsDTO | null
+  /** 018 Pond 外观偏好（缺省安全回落：system / orange / masonry）。 */
+  themeMode?: ThemeMode
+  accentTone?: string
+  accentHex?: string
+  gridView?: GridViewMode
+  gridDensity?: number
+  showCardTitles?: boolean
+}
+
+/** 018 M2 `assetry:pace-changed` 桌面事件载荷：驱动 html[data-motion-paused]。 */
+export interface PaceChangedEvent {
+  level: 'normal' | 'reduced' | 'paused'
+  thermal: string
+  memoryPressure: string
+  onBattery: boolean
+  motionPaused: boolean
 }
 export interface CapturePrefsDTO { autoTakeover: boolean; allowOverrideCustom: boolean }
 export interface CaptureStatusDTO {

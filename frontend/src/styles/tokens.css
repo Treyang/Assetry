@@ -1,78 +1,57 @@
+/* M1a 兼容过渡层：旧变量（--paper/--ink/--accent/--line...）映射为 Pond --ds-* 别名，
+   确保尚未在 M1b 迁移的子组件立即呈现统一 Pond 质感、零视觉断层（M1b 完成后本层移除）。 */
+@import './ds/index.css';
+
 :root {
   color-scheme: light dark;
-  --paper: #f7f5f0;
-  --sidebar-bg: color-mix(in srgb, var(--paper) 97%, #8b8478);
-  --surface: #fcfbf8;
-  --soft: color-mix(in srgb, var(--paper) 92%, #8b8478);
-  --active-row: color-mix(in srgb, var(--paper) 86%, #8b8478);
-  --ink: #292923;
-  --ink-secondary: #4c463c;
-  --muted: #716e65;
-  --light-muted: #8a857a;
-  --line: #dedbd3;
-  --line-subtle: #eae7df;
-  --accent: #c66142;
-  --accent-hover: #af4c28;
-  --accent-soft: #f3e2d9;
-  --accent-ring: #c6614238;
-  --danger: #a64538;
-  --danger-bg: #f9ece8;
-  --danger-border: #e6beb5;
-  --warn: #8b591e;
-  --warn-bg: #fbf3e4;
-  --warn-border: #e7cfa2;
-  --online: #4c7250;
-  --toast-bg: #292923;
-  --toast-fg: #f8f5ed;
-  --radius-sm: 4px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --sidebar-w: 220px;
-  --inspector-w: 300px;
-  --topbar-h: 56px;
-  --ease-out: cubic-bezier(0, 0, .58, 1);
-  --ease-out-strong: cubic-bezier(.22, 1, .36, 1);
-  --ease-in: cubic-bezier(.42, 0, 1, 1);
-  --ease-in-out: cubic-bezier(.42, 0, .58, 1);
-  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
-  --shadow-sm: 0 1px 2px #2929230f;
-  --shadow-md: 0 8px 24px #29292314;
-  --shadow-lg: 0 16px 40px #29292320;
-  --scrollbar-thumb: #aaa498;
+  --paper: var(--ds-background-primary);
+  --sidebar-bg: var(--ds-background-secondary);
+  --surface: var(--ds-background-elevated);
+  --soft: var(--ds-surface-primary);
+  --active-row: var(--ds-surface-secondary);
+  --ink: var(--ds-foreground-primary);
+  --ink-secondary: var(--ds-foreground-secondary);
+  --muted: var(--ds-foreground-secondary);
+  --light-muted: var(--ds-foreground-tertiary);
+  --line: var(--ds-border-strong);
+  --line-subtle: var(--ds-border-subtle);
+  --accent: var(--ds-accent);
+  --accent-hover: var(--ds-accent-hover);
+  --accent-soft: var(--ds-accent-tint);
+  --accent-ring: var(--ds-accent-border);
+  --danger: var(--ds-danger-foreground);
+  --danger-bg: var(--ds-danger-tint);
+  --danger-border: var(--ds-danger-border);
+  --warn: var(--ds-gold-contrast);
+  --warn-bg: var(--ds-gold-tint);
+  --warn-border: var(--ds-gold-border);
+  --online: var(--ds-green);
+  --toast-bg: var(--ds-background-inverse);
+  --toast-fg: var(--ds-foreground-inverse);
+  --radius-sm: var(--ds-radius-sm);
+  --radius-md: var(--ds-radius-md);
+  --radius-lg: var(--ds-radius-xl);
+  --sidebar-w: var(--window-left-track, 220px);
+  --inspector-w: var(--window-right-track, 300px);
+  --topbar-h: var(--window-header-height, 44px);
+  --ease-out: var(--ds-easing-standard);
+  --ease-out-strong: var(--ds-easing-snap);
+  --ease-in: var(--ds-easing-in-out);
+  --ease-in-out: var(--ds-easing-in-out);
+  --font-ui: var(--ds-ui-font-family);
+  --shadow-sm: var(--ds-shadow-raised);
+  --shadow-md: var(--ds-shadow-menu);
+  --shadow-lg: var(--ds-shadow-dialog);
+  --scrollbar-thumb: var(--ds-surface-tertiary);
   --scrollbar-track: transparent;
   font-family: var(--font-ui);
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: var(--ds-text-body);
+  line-height: var(--ds-leading-body);
   color: var(--ink);
   background: var(--paper);
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
   accent-color: var(--accent);
-}
-:root[data-theme='graphite'] {
-  color-scheme: dark;
-  --sidebar-bg: color-mix(in srgb, var(--paper) 94%, #000000);
-  --soft: color-mix(in srgb, var(--paper) 90%, #ffffff);
-  --active-row: color-mix(in srgb, var(--paper) 85%, #ffffff);
-  --ink: #eeeae2;
-  --ink-secondary: #ccc6bc;
-  --muted: #aaa59c;
-  --light-muted: #8e8981;
-  --line: #424449;
-  --line-subtle: #35373b;
-  --danger: #e49a8e;
-  --danger-bg: #442f2d;
-  --danger-border: #774840;
-  --warn: #d8ae73;
-  --warn-bg: #3b3326;
-  --warn-border: #685033;
-  --online: #95ba97;
-  --toast-bg: #eeeae2;
-  --toast-fg: #292923;
-  --scrollbar-thumb: #797c80;
-  --shadow-sm: 0 1px 2px #00000033;
-  --shadow-md: 0 8px 24px #00000033;
-  --shadow-lg: 0 16px 40px #00000055;
 }
 @supports (corner-shape: superellipse(1.25)) {
   :where(*) { corner-shape: superellipse(1.25); }
@@ -83,10 +62,8 @@ html, body, #app { margin: 0; padding: 0; width: 100%; height: 100%; overflow: h
 :lang(zh) { text-autospace: normal; text-spacing-trim: trim-start; }
 button, input, textarea, select { font: inherit; color: inherit; }
 button { border: 0; background: transparent; cursor: pointer; padding: 0; white-space: nowrap; }
-button:disabled { opacity: .45; cursor: not-allowed; }
+button:disabled { opacity: var(--ds-opacity-disabled); cursor: not-allowed; }
 button, a, input, textarea, select, [tabindex] { -webkit-app-region: no-drag; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 ::selection { background: var(--accent-soft); color: var(--ink); }
 svg { display: block; }
 .scroller { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track); overscroll-behavior: contain; }
@@ -96,28 +73,29 @@ svg { display: block; }
   .scroller::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 9999px; border: 2px solid transparent; background-clip: content-box; }
   .scroller::-webkit-scrollbar-track { background: var(--scrollbar-track); }
 }
-dialog.assetry-dialog { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-lg); width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: hidden; }
+dialog.assetry-dialog { margin: auto; padding: 0; border: var(--ds-border-width) solid var(--line); border-radius: var(--ds-radius-2xl); background: var(--surface); color: var(--ink); box-shadow: var(--shadow-lg); width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: hidden; }
 dialog.assetry-dialog[open] { display: flex; flex-direction: column; }
 dialog.assetry-dialog:modal { overscroll-behavior: contain; }
-dialog.assetry-dialog::backdrop { background: #29292355; overflow: hidden; overscroll-behavior: contain; }
+dialog.assetry-dialog::backdrop { background: var(--ds-scrim); overflow: hidden; overscroll-behavior: contain; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 4px 12px; border-radius: 8px; font-size: 12px; font-weight: 500; white-space: nowrap; transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out); }
-.btn-primary { background: var(--ink); color: var(--paper); border: 1px solid var(--ink); }
-.btn-primary:hover:not(:disabled) { background: var(--ink-secondary); }
-.btn-accent { background: var(--accent); color: #fff; border: 1px solid var(--accent); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: var(--ds-size-md); padding: 4px 12px; border-radius: var(--ds-radius-md); font-size: var(--ds-text-small); font-weight: var(--ds-weight-strong); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ease-out), border-color var(--ds-duration-fast) var(--ease-out), color var(--ds-duration-fast) var(--ease-out); }
+.btn-primary { background: var(--ds-background-inverse); color: var(--ds-foreground-inverse); border: var(--ds-border-width) solid var(--ds-background-inverse); }
+.btn-primary:hover:not(:disabled) { opacity: .88; }
+.btn-accent { background: var(--accent); color: #fff; border: var(--ds-border-width) solid var(--accent); }
 .btn-accent:hover:not(:disabled) { background: var(--accent-hover); }
-.btn-subtle { background: var(--surface); color: var(--ink); border: 1px solid var(--line); }
+.btn-subtle { background: var(--surface); color: var(--ink); border: var(--ds-border-width) solid var(--line); box-shadow: var(--ds-shadow-raised); }
 .btn-subtle:hover:not(:disabled) { background: var(--soft); border-color: var(--light-muted); }
-.btn-danger { background: var(--danger); color: var(--surface); border: 1px solid var(--danger); }
-.btn-danger-quiet { background: var(--danger-bg); color: var(--danger); border: 1px solid var(--danger-border); }
-.icon-btn { min-width: 28px; min-height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out); }
+.btn-danger { background: var(--ds-danger); color: #fff; border: var(--ds-border-width) solid var(--ds-danger); }
+.btn-danger-quiet { background: var(--danger-bg); color: var(--danger); border: var(--ds-border-width) solid var(--danger-border); }
+.icon-btn { min-width: var(--ds-size-sm); min-height: var(--ds-size-sm); border-radius: var(--ds-radius-md); display: inline-flex; align-items: center; justify-content: center; color: var(--muted); transition: background-color var(--ds-duration-fast) var(--ease-out), color var(--ds-duration-fast) var(--ease-out); }
 .icon-btn:hover:not(:disabled) { background: var(--soft); color: var(--ink); }
 .icon-btn.is-active { background: var(--accent-soft); color: var(--accent); }
 @media (prefers-reduced-motion: no-preference) {
-  .btn:active:not(:disabled), .icon-btn:active:not(:disabled) { transform: scale(.98); }
+  html:not([data-motion-paused='true']) .btn:active:not(:disabled),
+  html:not([data-motion-paused='true']) .icon-btn:active:not(:disabled) { transform: scale(.98); }
   .btn, .icon-btn { transition-property: transform, background-color, border-color, color; }
-  dialog.assetry-dialog[open] { animation: dialog-enter 180ms var(--ease-out); }
-  dialog.assetry-dialog[open]::backdrop { animation: backdrop-enter 180ms var(--ease-out); }
+  dialog.assetry-dialog[open] { animation: dialog-enter var(--ds-duration-medium) var(--ds-easing-menu-open); }
+  dialog.assetry-dialog[open]::backdrop { animation: backdrop-enter var(--ds-duration-medium) var(--ease-out); }
   @keyframes dialog-enter { from { opacity: 0; transform: translateY(4px) scale(.99); } }
   @keyframes backdrop-enter { from { opacity: 0; } }
 }

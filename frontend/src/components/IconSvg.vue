@@ -7,6 +7,7 @@ defineProps<{
     | 'file-text' | 'video' | 'music' | 'code' | 'link' | 'alert' | 'save' | 'filter'
     | 'settings' | 'tree' | 'gallery' | 'download' | 'play' | 'pause' | 'model' | 'palette'
     | 'sidebar' | 'folder-plus' | 'relink' | 'grid' | 'arrow-up-right'
+    | 'view-masonry' | 'view-grid' | 'view-justified' | 'view-list' | 'sliders' | 'sort' | 'swatch' | 'triage' | 'panel-left'
   size?: number
 }>()
 </script>
@@ -53,6 +54,15 @@ defineProps<{
     <template v-else-if="name === 'pause'"><path d="M8 5v14m8-14v14" /></template>
     <template v-else-if="name === 'model'"><circle cx="12" cy="5" r="2.5" /><circle class="accent-stroke" cx="5" cy="18" r="2.5" /><circle class="accent-stroke" cx="19" cy="18" r="2.5" /><path d="m10.8 7.2-4.6 8.6m7-8.6 4.6 8.6M7.5 18h9" /></template>
     <template v-else-if="name === 'palette'"><path d="M12 3.5a8.5 8.5 0 1 0 0 17h1.5a2 2 0 0 0 1-3.7 1.5 1.5 0 0 1 .8-2.8H18a2.5 2.5 0 0 0 2.5-2.5A8.5 8.5 0 0 0 12 3.5Z" /><circle class="accent-fill" cx="7.5" cy="10" r="1" /><circle class="solid-fill" cx="11" cy="7.5" r="1" /><circle class="solid-fill" cx="15.5" cy="8.5" r="1" /></template>
+    <template v-else-if="name === 'view-masonry'"><rect x="3.5" y="4" width="7" height="10" rx="1.5" /><rect x="13.5" y="4" width="7" height="6.5" rx="1.5" /><rect x="3.5" y="16.5" width="7" height="4" rx="1.5" /><rect x="13.5" y="13" width="7" height="7.5" rx="1.5" /></template>
+    <template v-else-if="name === 'view-grid'"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5" /><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5" /><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5" /><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5" /></template>
+    <template v-else-if="name === 'view-justified'"><rect x="3.5" y="4.5" width="9.5" height="6.5" rx="1.5" /><rect x="15.5" y="4.5" width="5" height="6.5" rx="1.5" /><rect x="3.5" y="13.5" width="5" height="6" rx="1.5" /><rect x="11" y="13.5" width="9.5" height="6" rx="1.5" /></template>
+    <template v-else-if="name === 'view-list'"><path d="M8.5 6.5h12m-12 5.5h12m-12 5.5h12" /><circle cx="4.8" cy="6.5" r="1.1" class="solid-fill" /><circle cx="4.8" cy="12" r="1.1" class="solid-fill" /><circle cx="4.8" cy="17.5" r="1.1" class="solid-fill" /></template>
+    <template v-else-if="name === 'sliders'"><path d="M4 7.5h7m4 0h5M4 16.5h3m4 0h9" /><circle cx="13" cy="7.5" r="2" /><circle cx="9" cy="16.5" r="2" /></template>
+    <template v-else-if="name === 'sort'"><path d="M7 4.5v15m0 0-3.5-3.5M7 19.5l3.5-3.5M13 6.5h7m-7 5.5h5m-5 5.5h3" /></template>
+    <template v-else-if="name === 'swatch'"><rect x="3.5" y="3.5" width="17" height="17" rx="3.5" /><path d="M3.5 12h17M12 3.5v17" /><circle class="accent-fill" cx="7.7" cy="7.7" r="1.4" /><circle cx="16.2" cy="16.2" r="1.4" class="solid-fill" /></template>
+    <template v-else-if="name === 'triage'"><rect x="6.5" y="6.5" width="13" height="14" rx="2.5" /><rect x="4" y="4" width="13" height="14" rx="2.5" /><path d="m10.5 12 2 2 4-4" /></template>
+    <template v-else-if="name === 'panel-left'"><rect x="3.5" y="4.5" width="17" height="15" rx="3" /><path d="M9.5 4.5v15" /></template>
   </svg>
 </template>
 

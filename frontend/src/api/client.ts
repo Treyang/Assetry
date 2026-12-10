@@ -3,7 +3,7 @@ import type {
   AIRuleTrialResult, BatchMutationResp, BootstrapDTO, BridgeStatusDTO, CapturePrefsDTO, CaptureStatusDTO,
   CopyRefReq, CopyRefResp, CorruptStateDTO, CreateNoteReq, CreateWorkspaceMountReq, DeleteItemsReq,
   DeleteItemsResp, EnablePluginReq, ExportResultDTO, FileChangedEvent, FileDropPayload, IngestDroppedFilesReq, ItemDetailDTO,
-  LineFilterEvent, MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, NotchEntryDescriptorDTO, NotchLinePrefsDTO, OpenItemReq, OpenPluginPageEvent, PluginInfoDTO,
+  LineFilterEvent, MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, NotchEntryDescriptorDTO, NotchLinePrefsDTO, OpenItemReq, OpenPluginPageEvent, PaceChangedEvent, PluginInfoDTO,
   PluginPageCloseEvent, PluginPageResizeEvent, PluginSlotReq, PreferencesDTO, RelocateMountReq,
   RemoveTagReq, RenameItemReq, RenderMarkdownReq, SaveCollectionReq, SaveTextFileReq, SearchReq, SearchResp,
   SetCaptureTakeoverReq, SetMountPluginViewReq, SetTierReq, SmartViewPreset, TextFileDTO, TileSize, TileSkin, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
@@ -319,6 +319,20 @@ export const assetryClient = {
     return onEvent('assetry:line-filter', (raw) => {
       const value = raw as Partial<LineFilterEvent> | null
       handler({ filter: value?.filter === 'pins' ? 'pins' : 'recent' })
+    })
+  },
+  /** 018 M2 系统负载节流：桌面 pace 变化驱动 html[data-motion-paused]，缺省静默不订阅失败。 */
+  onPaceChanged(handler: (event: PaceChangedEvent) => void) {
+    return onEvent('assetry:pace-changed', (raw) => {
+      const value = raw as Partial<PaceChangedEvent> | null
+      const level = value?.level === 'reduced' || value?.level === 'paused' ? value.level : 'normal'
+      handler({
+        level,
+        thermal: typeof value?.thermal === 'string' ? value.thermal : '',
+        memoryPressure: typeof value?.memoryPressure === 'string' ? value.memoryPressure : '',
+        onBattery: Boolean(value?.onBattery),
+        motionPaused: Boolean(value?.motionPaused) || level === 'paused',
+      })
     })
   },
 }
