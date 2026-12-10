@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"math/rand"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -438,6 +439,49 @@ func TestEmbeddingAPIFallbackUsesActualModelKeyAndDimGuard(t *testing.T) {
 	// 维度一致性守卫：同一 (text, swift:nl-contextual-zh-v1) 已有 3 维向量，尝试写入 2 维向量必须被拒。
 	if err := store.SetItemEmbedding(items[1].ID, EmbeddingSpaceText, SwiftTextEmbeddingModelKey, []float32{1, 0}, "hash-mismatch"); err == nil || !strings.Contains(err.Error(), "维度") {
 		t.Fatalf("同一模型矩阵写入不同维度向量应被拒绝，实际 err=%v", err)
+	}
+}
+
+// TestEmbeddingAPIFallbackQueueDrainsWithoutLivelock 验证 N1：
+// 配置了 API 嵌入且 API 离线时，经过真实 NextEmbeddingJob 领取循环：
+// 1) 每条条目最多领取一次（总领取数 <= 条目数），队列可正常排空绝不死循环；
+// 2) 回退向量全部落在 swift:* 矩阵且不污染 api:* 矩阵，同时记录降级原因。
+func TestEmbeddingAPIFallbackQueueDrainsWithoutLivelock(t *testing.T) {
+	store, items := newEmbedQueueStore(t, &fakeEmbedOCRClient{})
+	cfgPath := filepath.Join(t.TempDir(), "ai-config.json")
+	settings := ai.DefaultAISettings()
+	settings.Providers = []ai.AIProvider{{
+		ID:            "p_ollama",
+		Name:          "Ollama",
+		BaseURL:       "http://127.0.0.1:11434/v1",
+		EnabledModels: []ai.AIEnabledModel{{ID: "qwen3-embedding"}},
+	}}
+	settings.Features[ai.AIFeatureEmbedding] = ai.AIFeatureBinding{
+		Enabled:    true,
+		ProviderID: "p_ollama",
+		Model:      "qwen3-embedding",
+	}
+	if err := ai.SaveAISettings(cfgPath, settings); err != nil {
+		t.Fatalf("保存 AI 测试配置失败: %v", err)
+	}
+	store.SetAIConfigPath(cfgPath)
+	store.SetEmbeddingClient(failingAPIEmbeddingClient{})
+
+	claimed := drainEmbeddingQueue(t, store)
+	if claimed != len(items) {
+		t.Fatalf("首轮应每条领取一次并排空（期望 %d 次），实际 %d 次", len(items), claimed)
+	}
+	if again := drainEmbeddingQueue(t, store); again != 0 {
+		t.Fatalf("回退落库后第二轮不得再重复领取（防 N1 死循环），实际又领 %d 次", again)
+	}
+	if got := store.SearchSimilar(EmbeddingSpaceText, "api:qwen3-embedding", []float32{1, 0, 0}, 10, 0); len(got) != 0 {
+		t.Fatalf("离线回退绝不能污染 api:qwen3-embedding 矩阵: %+v", got)
+	}
+	if got := store.SearchSimilar(EmbeddingSpaceText, SwiftTextEmbeddingModelKey, []float32{1, 0, 0}, 10, 0); len(got) != len(items) {
+		t.Fatalf("回退向量应全部落在 %s 矩阵（期望 %d 条），实际 %d 条", SwiftTextEmbeddingModelKey, len(items), len(got))
+	}
+	if status := store.EmbeddingStatus(); !strings.Contains(status.LastError, "回退模型") {
+		t.Fatalf("EmbeddingStatus 应记录回退原因，实际 %+v", status)
 	}
 }
 

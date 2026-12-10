@@ -1082,6 +1082,13 @@ func (s *LibraryStore) CompleteEmbedding(job EmbeddingJob, vec []float32, actual
 		s.recordEmbeddingFailure(job, err)
 		return err
 	}
+	if modelKey != job.ModelKey {
+		// 主目标模型（例如离线 Ollama API 或缺失的简体中文端侧模型）已降级写入回退模型键：
+		// 回退向量照常落库供降级查询使用，但对本次源哈希记失败标记，防止 NextEmbeddingJob 因目标键缺行而反复领取死循环；
+		// 内容变更、RebuildEmbeddings 或重启库时会自动重新尝试主目标模型。
+		s.recordEmbeddingFailure(job, fmt.Errorf("主嵌入模型 %s 暂不可用，已写入回退模型 %s", job.ModelKey, modelKey))
+		return nil
+	}
 	s.embedMu.Lock()
 	delete(s.embedFailed, embeddingFailedKey(job.DBID, job.Space, job.SrcHash))
 	s.embedMu.Unlock()
