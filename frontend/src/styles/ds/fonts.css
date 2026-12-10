@@ -1,0 +1,37 @@
+/* Pond 字体接入：仅使用仓库内 SIL OFL 1.1 开源字体（Inter Variable / JetBrains Mono），
+   中文自然回落 PingFang SC；不提取 Pond 授权不明的 allo-variable 商业字体。 */
+@font-face {
+  font-family: inter-variable;
+  font-style: normal;
+  font-weight: 100 900;
+  src: url('../../assets/fonts/inter-variable.woff2') format('woff2');
+  font-display: swap;
+}
+@font-face {
+  font-family: inter-variable;
+  font-style: italic;
+  font-weight: 100 900;
+  src: url('../../assets/fonts/inter-variable-italic.woff2') format('woff2');
+  font-display: swap;
+}
+@font-face {
+  font-family: jetbrains-mono;
+  font-style: normal;
+  font-weight: 400;
+  src: url('../../assets/fonts/jetbrains-mono-400.woff2') format('woff2');
+  font-display: swap;
+}
+@font-face {
+  font-family: jetbrains-mono;
+  font-style: normal;
+  font-weight: 500;
+  src: url('../../assets/fonts/jetbrains-mono-500.woff2') format('woff2');
+  font-display: swap;
+}
+@font-face {
+  font-family: jetbrains-mono;
+  font-style: normal;
+  font-weight: 600;
+  src: url('../../assets/fonts/jetbrains-mono-600.woff2') format('woff2');
+  font-display: swap;
+}

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import type { CountsDTO, MountCapability, MountDTO, PreferencesDTO, ScopeType, SmartViewPreset, TagCountDTO, TreeNodeDTO } from '../types/ipc'
 import type { PluginSidebarEntry } from '../utils/pluginSlot'
 import IconSvg from './IconSvg.vue'
@@ -27,11 +27,35 @@ const visibleMounts = computed(() => props.mounts.filter((mount) => mount.kind !
 const avatarColor = computed(() => ({ terracotta: '#b9654d', sage: '#5d8069', blue: '#537797', plum: '#87657f', amber: '#9d7846' }[props.preferences.avatarTone] ?? '#b9654d'))
 const initials = computed(() => props.preferences.initials || Array.from(props.preferences.displayName)[0] || 'A')
 function toggleMount(uid: string) { expanded[uid] = !expanded[uid]; if (expanded[uid]) emit('expand-mount', uid) }
+
+/** 滚动边缘渐隐：按滚动位置切 data-fade-active 与上下渐隐长度。 */
+const bodyRef = ref<HTMLElement | null>(null)
+const fadeActive = ref(false)
+const fadeStart = ref('0px')
+const fadeEnd = ref('0px')
+function updateScrollFade() {
+  const el = bodyRef.value
+  if (!el) return
+  const canScroll = el.scrollHeight > el.clientHeight + 1
+  fadeActive.value = canScroll
+  fadeStart.value = el.scrollTop > 8 ? '24px' : '0px'
+  fadeEnd.value = el.scrollHeight - el.scrollTop - el.clientHeight > 8 ? '24px' : '0px'
+}
+let fadeObserver: ResizeObserver | null = null
+onMounted(() => {
+  fadeObserver = new ResizeObserver(() => updateScrollFade())
+  if (bodyRef.value) fadeObserver.observe(bodyRef.value)
+  void nextTick(updateScrollFade)
+})
+onBeforeUnmount(() => fadeObserver?.disconnect())
 </script>
 
 <template>
-  <aside class="sidebar" aria-label="主导航"><div class="brand-head"><span class="brand-title"><IconSvg name="logo" :size="20" /><span>assetry</span></span><span class="brand-sub">本地资产库</span></div>
-    <div class="sidebar-body scroller"><nav class="nav-section" aria-label="空间"><button type="button" class="nav-row" :class="{ 'is-active': activeScope === 'assets' }" @click="emit('select-scope', 'assets')"><IconSvg name="spark" /><span class="row-label">资产</span><span class="row-count">{{ counts.assets }}</span></button><button type="button" class="nav-row" :class="{ 'is-active': activeScope === 'all' }" @click="emit('select-scope', 'all')"><IconSvg name="all" /><span class="row-label">全部</span><span class="row-count">{{ counts.all }}</span></button><button type="button" class="nav-row" :class="{ 'is-active': activeScope === 'collections' }" @click="emit('select-scope', 'collections')"><IconSvg name="bookmark" /><span class="row-label">收藏夹</span><span class="row-count">{{ counts.collections }}</span></button><button type="button" class="nav-row" :class="{ 'is-active': activeScope === 'untagged' }" @click="emit('select-scope', 'untagged')"><IconSvg name="untagged" /><span class="row-label">未打标</span><span class="row-count">{{ counts.untagged }}</span></button></nav>
+  <aside class="sidebar" aria-label="主导航">
+    <div class="traffic-light-spacer" aria-hidden="true" />
+    <div class="brand-head"><span class="brand-title"><IconSvg name="logo" :size="18" /><span>assetry</span></span></div>
+    <div ref="bodyRef" class="sidebar-body scroller" data-scroll-fade :data-fade-active="fadeActive ? 'on' : 'off'" :style="{ '--sf-start': fadeStart, '--sf-end': fadeEnd }" @scroll.passive="updateScrollFade">
+      <nav class="nav-section" aria-label="空间"><button type="button" class="nav-row" :class="{ 'is-active': activeScope === 'assets' }" @click="emit('select-scope', 'assets')"><IconSvg name="spark" /><span class="row-label">资产</span><span class="row-count">{{ counts.assets }}</span></button><button type="button" class="nav-row" :class="{ 'is-active': activeScope === 'all' }" @click="emit('select-scope', 'all')"><IconSvg name="all" /><span class="row-label">全部</span><span class="row-count">{{ counts.all }}</span></button><button type="button" class="nav-row" :class="{ 'is-active': activeScope === 'collections' }" @click="emit('select-scope', 'collections')"><IconSvg name="bookmark" /><span class="row-label">收藏夹</span><span class="row-count">{{ counts.collections }}</span></button><button type="button" class="nav-row" :class="{ 'is-active': activeScope === 'untagged' }" @click="emit('select-scope', 'untagged')"><IconSvg name="untagged" /><span class="row-label">未打标</span><span class="row-count">{{ counts.untagged }}</span></button></nav>
       <section class="nav-section"><div class="section-head"><span>文件夹</span><span>{{ visibleMounts.length }}</span></div><div v-if="!visibleMounts.length" class="section-empty">{{ connected ? '暂无挂载文件夹' : '未连接桌面端' }}</div><div v-for="mount in visibleMounts" :key="mount.uid" class="mount-wrap"><div class="nav-row mount-row" :class="{ 'is-active': activeScope === 'mount' && activeMountUid === mount.uid && !activeSubPath, 'is-offline': mount.state !== 'online' }"><button type="button" class="tree-toggle" :aria-label="`${expanded[mount.uid] ? '收起' : '展开'}${mount.name}子目录`" :aria-expanded="Boolean(expanded[mount.uid])" @click="toggleMount(mount.uid)"><IconSvg :name="expanded[mount.uid] ? 'chevron-down' : 'chevron-right'" :size="12" /></button><button type="button" class="mount-main" :title="mount.rootPath" @click="emit('select-mount', mount.uid)"><IconSvg :name="mount.kind === 'system_inbox' ? 'inbox' : expanded[mount.uid] ? 'folder-open' : 'folder'" /><span class="row-label">{{ mount.name }}</span></button><span v-if="mount.capability === 'read_only'" class="cap-badge">只读</span><span v-if="mount.state !== 'online'" class="cap-badge is-offline">离线</span><span class="row-count">{{ mount.itemCount }}</span><button type="button" class="row-action" :aria-label="`管理 ${mount.name}`" :aria-expanded="menuUid === mount.uid" @click="menuUid = menuUid === mount.uid ? '' : mount.uid"><IconSvg name="more" :size="12" /></button></div>
         <div v-if="menuUid === mount.uid" class="mount-actions"><button v-if="mount.state !== 'online'" type="button" @click="emit('relocate-mount', mount.uid); menuUid = ''"><IconSvg name="relink" />重新指定位置</button><button type="button" :disabled="libraryReadOnly" @click="emit('toggle-mount-capability', mount.uid, mount.capability === 'read_only' ? 'read_write' : 'read_only'); menuUid = ''"><IconSvg :name="mount.capability === 'read_only' ? 'unlock' : 'lock'" />{{ mount.capability === 'read_only' ? '设为可写' : '设为只读' }}</button><button type="button" @click="emit('rescan-mount', mount.uid); menuUid = ''"><IconSvg name="refresh" />重扫</button><button v-if="!mount.isSystem" type="button" class="is-danger" @click="emit('remove-mount', mount.uid); menuUid = ''"><IconSvg name="close" />移除挂载</button></div>
         <div v-if="expanded[mount.uid]" class="subtree"><span v-if="loadingTreeMounts[mount.uid]" class="subtree-hint">读取子目录…</span><span v-else-if="!treeByMount[mount.uid]?.length" class="subtree-hint">无已索引子目录</span><template v-else><div v-for="node in treeByMount[mount.uid]" :key="node.path"><div class="nav-row sub-row" :class="{ 'is-active': activeScope === 'mount' && activeMountUid === mount.uid && activeSubPath === node.path }"><button v-if="node.children.length" type="button" class="tree-toggle" :aria-label="`${expandedPaths[`${mount.uid}:${node.path}`] ? '收起' : '展开'}${node.name}`" @click="expandedPaths[`${mount.uid}:${node.path}`] = !expandedPaths[`${mount.uid}:${node.path}`]"><IconSvg :name="expandedPaths[`${mount.uid}:${node.path}`] ? 'chevron-down' : 'chevron-right'" :size="12" /></button><button type="button" class="mount-main" :title="node.path" @click="emit('select-mount', mount.uid, node.path)"><IconSvg name="folder" /><span class="row-label">{{ node.name }}</span><span class="row-count">{{ node.totalCount }}</span></button></div><button v-for="child in expandedPaths[`${mount.uid}:${node.path}`] ? node.children : []" :key="child.path" type="button" class="nav-row sub-row is-third" :class="{ 'is-active': activeScope === 'mount' && activeMountUid === mount.uid && activeSubPath === child.path }" :title="child.path" @click="emit('select-mount', mount.uid, child.path)"><IconSvg name="folder" :size="12" /><span class="row-label">{{ child.name }}</span><span class="row-count">{{ child.totalCount }}</span></button></div></template></div>
@@ -45,5 +69,53 @@ function toggleMount(uid: string) { expanded[uid] = !expanded[uid]; if (expanded
 </template>
 
 <style scoped>
-.sidebar { width: var(--sidebar-w); flex: 0 0 var(--sidebar-w); height: 100%; background: var(--sidebar-bg); border-right: 1px solid var(--line); display: flex; flex-direction: column; user-select: none; }.brand-head { padding: 38px 16px 16px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line-subtle); flex-shrink: 0; -webkit-app-region: drag; }.brand-title { display: flex; align-items: center; gap: 8px; color: var(--accent); }.brand-title span { font-size: 16px; font-weight: 650; letter-spacing: -.04em; color: var(--ink); }.brand-sub { font-size: 8px; color: var(--muted); }.sidebar-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 8px; display: flex; flex-direction: column; gap: 24px; }.nav-section { display: flex; flex-direction: column; gap: 4px; }.nav-row { min-height: 32px; padding: 0 8px; border-radius: 8px; display: flex; align-items: center; gap: 8px; color: var(--ink-secondary); width: 100%; text-align: left; transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out); }.nav-row:hover { background: var(--soft); color: var(--ink); }.nav-row.is-active { background: var(--active-row); color: var(--ink); font-weight: 550; }.nav-row > :deep(.icon-svg) { color: var(--muted); }.nav-row.is-active > :deep(.icon-svg) { color: var(--accent); }.row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }.row-count { font-size: 10px; color: var(--light-muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }.section-head { display: flex; align-items: center; gap: 8px; padding: 4px 8px; color: var(--muted); font-size: 10px; font-weight: 550; }.section-head span:last-child { margin-left: auto; color: var(--light-muted); font-variant-numeric: tabular-nums; }.section-toggle { width: 100%; text-align: left; }.section-empty, .subtree-hint { color: var(--muted); font-size: 10px; padding: 4px 8px; }.mount-row { padding: 0 4px; gap: 4px; }.mount-row.is-offline { opacity: .65; }.tree-toggle { width: 20px; height: 24px; display: grid; place-items: center; color: var(--muted); flex-shrink: 0; }.mount-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 32px; text-align: left; color: inherit; }.row-action { width: 24px; height: 24px; border-radius: 4px; display: grid; place-items: center; color: var(--muted); opacity: 0; }.nav-row:hover .row-action, .nav-row:focus-within .row-action { opacity: 1; }.row-action:hover { background: var(--active-row); }.cap-badge { color: var(--muted); font-size: 8px; white-space: nowrap; }.cap-badge.is-offline { color: var(--warn); }.mount-actions { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 4px 4px 24px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }.mount-actions button { display: inline-flex; align-items: center; gap: 4px; padding: 4px; font-size: 9px; border-radius: 4px; color: var(--muted); }.mount-actions button:hover:not(:disabled) { background: var(--soft); color: var(--ink); }.mount-actions .is-danger { color: var(--danger); }.subtree { display: flex; flex-direction: column; gap: 4px; padding-left: 16px; }.sub-row { min-height: 28px; }.sub-row .mount-main { height: 28px; }.sub-row.is-third { padding-left: 28px; }.add-mount-btn { display: flex; gap: 8px; align-items: center; padding: 8px; color: var(--muted); font-size: 11px; border: 1px dashed var(--line); border-radius: 8px; margin-top: 4px; }.add-mount-btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }.tag-cloud { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; }.tag-cloud button { border: 1px solid var(--line); border-radius: 9999px; background: var(--soft); padding: 4px 8px; color: var(--muted); font-size: 10px; }.tag-cloud button.is-active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }.tag-cloud button span { margin-left: 4px; font-size: 8px; font-variant-numeric: tabular-nums; }.account-card { margin: 8px; padding: 12px; display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); text-align: left; flex-shrink: 0; transition: background-color 120ms var(--ease-out), border-color 120ms var(--ease-out); }.account-card:hover { background: var(--soft); border-color: var(--light-muted); }.account-avatar { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; color: white; flex-shrink: 0; }.account-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }.account-copy strong { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.account-copy span { font-size: 9px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.account-card > :deep(.icon-svg) { color: var(--muted); }
+/* Pond 侧栏：220px 默认可拖 180–320px（由 App --window-left-track 驱动），28px 行高、13px 字号、柔和圆角选中态。 */
+.sidebar { width: 100%; height: 100%; background: var(--sidebar-bg); display: flex; flex-direction: column; user-select: none; min-width: 0; }
+.traffic-light-spacer { flex-shrink: 0; height: 28px; -webkit-app-region: drag; }
+.brand-head { padding: 0 var(--ds-space-lg) var(--ds-space-md); display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; -webkit-app-region: drag; }
+.brand-title { display: flex; align-items: center; gap: 8px; color: var(--accent); }
+.brand-title span { font-size: var(--ds-text-title); font-weight: 600; letter-spacing: -.04em; color: var(--ink); }
+.sidebar-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--ds-space-sm) var(--ds-space-md) var(--ds-space-lg); display: flex; flex-direction: column; gap: var(--ds-space-2xl); }
+.nav-section { display: flex; flex-direction: column; gap: var(--ds-space-2xs); }
+.nav-row { --sidebar-fill: transparent; position: relative; isolation: isolate; min-height: var(--ds-size-sm); padding: 0 var(--ds-space-md); border-radius: var(--ds-radius-md); display: flex; align-items: center; gap: var(--ds-space-md); color: var(--ds-foreground-secondary); width: 100%; text-align: left; }
+.nav-row::before { content: ''; position: absolute; inset: 1px 0; z-index: -1; background: var(--sidebar-fill); border-radius: inherit; transition: background var(--ds-duration-fast) var(--ds-easing-standard); }
+.nav-row:hover { --sidebar-fill: var(--ds-surface-primary); color: var(--ds-foreground-primary); }
+.nav-row.is-active { --sidebar-fill: var(--ds-surface-secondary); color: var(--ds-foreground-primary); font-weight: var(--ds-weight-semibold); }
+.nav-row > :deep(.icon-svg) { color: var(--ds-foreground-tertiary); }
+.nav-row.is-active > :deep(.icon-svg) { color: var(--accent); }
+.row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 20px; }
+.row-count { margin-left: auto; font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.section-head { display: flex; align-items: center; gap: 8px; height: var(--ds-size-md); padding: 0 var(--ds-space-md); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); }
+.section-head span:last-child { margin-left: auto; font-variant-numeric: tabular-nums; }
+.section-toggle { width: 100%; text-align: left; }
+.section-empty, .subtree-hint { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-small); padding: 4px var(--ds-space-md); }
+.mount-row { padding: 0 var(--ds-space-xs) 0 var(--ds-space-2xs); gap: var(--ds-space-xs); }
+.mount-row.is-offline { opacity: .65; }
+.tree-toggle { width: 20px; height: 24px; display: grid; place-items: center; color: var(--ds-foreground-tertiary); flex-shrink: 0; }
+.mount-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--ds-space-md); height: var(--ds-size-sm); text-align: left; color: inherit; }
+.row-action { width: 24px; height: 24px; border-radius: var(--ds-radius-sm); display: grid; place-items: center; color: var(--ds-foreground-tertiary); opacity: 0; }
+.nav-row:hover .row-action, .nav-row:focus-within .row-action { opacity: 1; }
+.row-action:hover { background: var(--ds-surface-tertiary); }
+.cap-badge { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); white-space: nowrap; }
+.cap-badge.is-offline { color: var(--warn); }
+.mount-actions { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 4px 4px 24px; padding: 4px; border: var(--ds-border-width) solid var(--line-subtle); border-radius: var(--ds-radius-md); background: var(--surface); box-shadow: var(--ds-shadow-raised); }
+.mount-actions button { display: inline-flex; align-items: center; gap: 4px; padding: 4px; font-size: var(--ds-text-mini); border-radius: var(--ds-radius-sm); color: var(--muted); }
+.mount-actions button:hover:not(:disabled) { background: var(--soft); color: var(--ink); }
+.mount-actions .is-danger { color: var(--danger); }
+.subtree { display: flex; flex-direction: column; gap: var(--ds-space-2xs); padding-left: var(--ds-space-lg); }
+.sub-row .mount-main { height: var(--ds-size-sm); }
+.sub-row.is-third { padding-left: 28px; }
+.add-mount-btn { display: flex; gap: 8px; align-items: center; min-height: var(--ds-size-sm); padding: 4px var(--ds-space-md); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-small); border: var(--ds-border-width) dashed var(--line); border-radius: var(--ds-radius-md); margin-top: var(--ds-space-xs); }
+.add-mount-btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
+.tag-cloud { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; }
+.tag-cloud button { border: var(--ds-border-width) solid var(--line-subtle); border-radius: var(--ds-radius-full); background: var(--soft); padding: 4px 8px; color: var(--muted); font-size: var(--ds-text-mini); }
+.tag-cloud button.is-active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.tag-cloud button span { margin-left: 4px; font-size: var(--ds-text-micro); font-variant-numeric: tabular-nums; }
+.account-card { margin: var(--ds-space-md); padding: var(--ds-space-md); display: flex; align-items: center; gap: var(--ds-space-md); border: var(--ds-border-width) solid var(--line-subtle); border-radius: var(--ds-radius-xl); background: var(--surface); color: var(--ink); text-align: left; flex-shrink: 0; box-shadow: var(--ds-shadow-raised); transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard); }
+.account-card:hover { background: var(--soft); }
+.account-avatar { width: var(--ds-size-md); height: var(--ds-size-md); display: grid; place-items: center; border-radius: var(--ds-radius-full); color: #fff; flex-shrink: 0; font-size: var(--ds-text-small); }
+.account-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.account-copy strong { font-size: var(--ds-text-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-copy span { font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-card > :deep(.icon-svg) { color: var(--ds-foreground-tertiary); }
 </style>

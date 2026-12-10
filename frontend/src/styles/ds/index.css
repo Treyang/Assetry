@@ -1,0 +1,6 @@
+/* Pond v2.10.0 设计系统统一入口 */
+@import './fonts.css';
+@import './colors.css';
+@import './tokens.css';
+@import './motion-tokens.css';
+@import './motion.css';
