@@ -25,3 +25,25 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+本项目 Vue 3 主窗设计令牌、浅/暗色阶与微动效曲线曾参考 MIT 开源项目 Pond
+（https://github.com/raphaelsalaja/pond，v2.10.0）的设计系统与交互模式，
+全部前端界面以 Vue 3 + 纯 Go 原创重构实现，未复制其商业字体资产与品牌图标。
+特此按 MIT 协议致谢：
+
+Pond (raphaelsalaja/pond)
+MIT License — Copyright (c) Raphael Salaja
+
+---
+
+本项目前端静态嵌入以下两套 SIL Open Font License 1.1 开源字体：
+
+1. Inter (Variable)
+   Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+   Licensed under the SIL Open Font License, Version 1.1.
+
+2. JetBrains Mono
+   Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+   Licensed under the SIL Open Font License, Version 1.1.
