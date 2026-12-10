@@ -218,3 +218,46 @@ func TestTriageQueueWithoutTableReturnsEmptySafe(t *testing.T) {
 	}
 	_ = model.AssetTierAsset
 }
+
+// TestTriageKeepAndUndoReturnsToQueue 验证分诊按 P 升为资产后撤回（unlock=true / locked=false），
+// 条目恢复 tier_locked=false 并重新出现在待整理队列中（B5），同时只读挂载被后端拒绝延后（A7）。
+func TestTriageKeepAndUndoReturnsToQueue(t *testing.T) {
+	f := newM4WorkbenchFixture(t)
+	store := f.store
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local)
+	store.SetClock(func() time.Time { return now })
+
+	src, err := store.CreateMountMarkdown(f.source.UID, "", "分诊撤回测试", "# x\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsID(triageItemIDs(store.TriageQueue(now, 0)), src.ID) {
+		t.Fatal("初始未锁定 source 条目应在待整理队列")
+	}
+	// 按 P：升为资产并锁定归属。
+	if err := store.SetItemsAssetTier([]string{src.ID}, model.AssetTierAsset); err != nil {
+		t.Fatal(err)
+	}
+	if containsID(triageItemIDs(store.TriageQueue(now, 0)), src.ID) {
+		t.Fatal("按 P 升为资产后应离开待整理队列")
+	}
+	// Cmd+Z 撤回：恢复 source 且解锁 tier_locked=false。
+	if err := store.SetItemsAssetTierWithLock([]string{src.ID}, model.AssetTierSource, false); err != nil {
+		t.Fatal(err)
+	}
+	after, ok := store.ItemByID(src.ID)
+	if !ok || after.AssetTier != model.AssetTierSource || after.TierLocked {
+		t.Fatalf("撤回后应恢复 source 且未锁定: ok=%v tier=%q locked=%v", ok, after.AssetTier, after.TierLocked)
+	}
+	if !containsID(triageItemIDs(store.TriageQueue(now, 0)), src.ID) {
+		t.Fatal("撤回后条目必须重新回到待整理队列")
+	}
+
+	// A7：只读挂载上的条目后端必须拒绝 SnoozeItems。
+	if err := store.UpdateMountCapability(f.source.UID, model.MountCapabilityReadOnly); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SnoozeItems([]string{src.ID}, 3); err == nil {
+		t.Fatal("只读挂载条目应拒绝 SnoozeItems")
+	}
+}

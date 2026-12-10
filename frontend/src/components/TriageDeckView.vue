@@ -117,7 +117,7 @@ async function undo() {
   busy.value = true
   error.value = ''
   try {
-    if (entry.kind === 'asset') await assetryClient.setTier({ itemIds: entry.itemIds, tier: 'source' })
+    if (entry.kind === 'asset') await assetryClient.setTier({ itemIds: entry.itemIds, tier: 'source', unlock: true })
     else await assetryClient.unsnoozeItems({ itemIds: entry.itemIds })
     if (disposed) return
     // 撤回成功后恢复原队列位置；由后端真实队列重建，避免组成员和排序猜测。

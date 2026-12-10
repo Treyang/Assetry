@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"assetry/internal/core/ai"
 	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
+	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 // ErrAIActionNoteConflict 表示备注 CAS 比对失败：当前备注已不是前端看到的基线，写回被拒绝（绝不覆盖）。
@@ -129,8 +132,11 @@ func appendAIActionNote(existing, content string) string {
 	return strings.TrimRight(existing, " \t\r\n") + "\n\n" + add
 }
 
-// ApplyAIActionNote（主线程）把 AI 产出追加进备注，并强制 CAS：当前备注必须与前端提供的基线一致，
-// 不一致立刻拒绝（返回 ErrAIActionNoteConflict）绝不覆盖别人刚写的内容；成功后经 updateItemMutable 重建 FTS。
+// ApplyAIActionNote（主线程）把 AI 产出追加进备注，并强制执行全套既定守卫：
+// 1) checkItemMetadataWritable 拦截只读/离线挂载；
+// 2) X 帖子复用 ApplyAIRuleTrial 守卫——无结构化原帖正文且无安全可恢复旧正文时拒绝追加，可恢复时先迁入 external_meta；
+// 3) 内存 + SQL 级 CAS（WHERE COALESCE(note,”) = ? AND COALESCE(external_meta,”) = ?），不一致返回 ErrAIActionNoteConflict；
+// 4) 同一事务同步刷新 items_fts。
 func (s *LibraryStore) ApplyAIActionNote(itemID, content, expectedNote string) error {
 	if strings.TrimSpace(content) == "" {
 		return fmt.Errorf("AI 产出为空，未写入备注")
@@ -142,6 +148,9 @@ func (s *LibraryStore) ApplyAIActionNote(itemID, content, expectedNote string) e
 	if err != nil {
 		return err
 	}
+	if err := s.checkItemMetadataWritable(item); err != nil {
+		return err
+	}
 	if item.Note != expectedNote {
 		return fmt.Errorf("%w：条目当前备注已变更，请重新生成并预览后再确认追加", ErrAIActionNoteConflict)
 	}
@@ -149,13 +158,99 @@ func (s *LibraryStore) ApplyAIActionNote(itemID, content, expectedNote string) e
 	if idx < 0 {
 		return fmt.Errorf("条目索引未就绪，请刷新后重试: %s", item.ID)
 	}
-	candidate := cloneItem(s.baseItems[idx])
-	candidate.Note = appendAIActionNote(candidate.Note, content)
-	candidate.UpdatedAt = s.triageNow()
-	// 本函数是主线程串行写入口，CAS 基线在同一临界区内校验后立即落库，无并发窗口。
+	dbID := itemDBID(s.baseItems[idx])
+	if dbID <= 0 {
+		return fmt.Errorf("条目尚未落库，无法写入备注: %s", item.ID)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := (&dbStore{db: s.db}).updateItemMutable(ctx, candidate); err != nil {
+	rows, err := s.db.Query(ctx, `SELECT COALESCE(note, ''), COALESCE(body, ''), COALESCE(external_meta, '') FROM items WHERE id = ? AND deleted_at IS NULL`, dbID)
+	if err != nil {
+		return fmt.Errorf("读取条目当前备注失败: %w", err)
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) < 3 {
+		return fmt.Errorf("条目 %s 已不存在，AI 产出未写入备注", item.ID)
+	}
+	rowNote, _ := rows.Values[0][0].(string)
+	rowBody, _ := rows.Values[0][1].(string)
+	rowMeta, _ := rows.Values[0][2].(string)
+	if rowNote != expectedNote {
+		return fmt.Errorf("%w：条目当前备注已在数据库中变更，请重新生成并预览后再确认追加", ErrAIActionNoteConflict)
+	}
+
+	candidate := cloneItem(s.baseItems[idx])
+	baseNote := rowNote
+	encodedMeta, metaChanged := rowMeta, false
+	if model.IsXPostItem(candidate) {
+		hasStructured := strings.TrimSpace(candidate.ExternalPostText) != ""
+		hasRecoverableLegacy := false
+		if !hasStructured {
+			legacySrc := firstNonEmpty(strings.TrimSpace(candidate.Note), strings.TrimSpace(rowNote), strings.TrimSpace(rowBody))
+			if legacySrc != "" && !strings.HasPrefix(legacySrc, "--- AI · ") {
+				probe := candidate
+				probe.Note = legacySrc
+				if txt := strings.TrimSpace(model.ParseExternalPost(probe).Text); txt != "" && !strings.HasPrefix(txt, "--- AI · ") {
+					hasRecoverableLegacy = true
+				}
+			}
+		}
+		if !hasStructured && !hasRecoverableLegacy {
+			return fmt.Errorf("该 X 帖子没有可保全的原帖正文，不支持「追加到备注」（避免误作原帖正文），请改用「另存为 Markdown」")
+		}
+		var legacyGroupPost model.ExternalPostContent
+		if group, grouped := s.GroupForItem(candidate.ID); grouped {
+			legacyGroupPost = model.ParseGroupPost(group)
+		}
+		var metaErr error
+		encodedMeta, metaChanged, metaErr = preserveLegacyXPostMeta(&candidate, rowNote, rowBody, rowMeta, legacyGroupPost)
+		if metaErr != nil {
+			return metaErr
+		}
+		baseNote = strings.TrimSpace(model.ExtractUserPostNote(candidate, model.ParseExternalPost(candidate)))
+	}
+
+	newNote := appendAIActionNote(baseNote, content)
+	now := s.triageNow()
+	nowMs := now.UnixMilli()
+	candidate.Note = newNote
+	candidate.UpdatedAt = now
+	ftsBodyInput := rowBody
+	if candidate.Kind == model.AssetKindNote && !model.IsXPostItem(candidate) {
+		candidate.BodyRuneCount = utf8.RuneCountInString(newNote)
+		candidate.BodyBytes = len(newNote)
+		ftsBodyInput = newNote
+	}
+	stmts := []sqlite.Statement{
+		{
+			SQL:  `INSERT INTO meta(key, value) SELECT ?, NULL WHERE NOT EXISTS (SELECT 1 FROM items WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?)`,
+			Args: []any{"assetry-ai-action-note-cas-guard", dbID, rowNote, rowMeta},
+		},
+	}
+	switch {
+	case metaChanged:
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `UPDATE items SET note = ?, external_meta = ?, updated_at = ? WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?`,
+			Args: []any{newNote, encodedMeta, nowMs, dbID, rowNote, rowMeta},
+		})
+	case candidate.Kind == model.AssetKindNote && !model.IsXPostItem(candidate):
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `UPDATE items SET note = ?, body = ?, updated_at = ? WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?`,
+			Args: []any{newNote, newNote, nowMs, dbID, rowNote, rowMeta},
+		})
+	default:
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `UPDATE items SET note = ?, updated_at = ? WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?`,
+			Args: []any{newNote, nowMs, dbID, rowNote, rowMeta},
+		})
+	}
+	stmts = append(stmts,
+		sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}},
+		sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{dbID, schema.BuildItemFTSBody(candidate, ftsBodyInput)}},
+	)
+	if _, err := s.db.Transaction(ctx, stmts); err != nil {
+		if strings.Contains(err.Error(), "NOT NULL") {
+			return fmt.Errorf("%w：写入期间备注已变更，请重试", ErrAIActionNoteConflict)
+		}
 		return fmt.Errorf("写入 AI 产出到备注失败: %w", err)
 	}
 	s.baseItems[idx] = candidate

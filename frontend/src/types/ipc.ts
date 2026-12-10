@@ -92,7 +92,7 @@ export interface CreateNoteReq {
 export interface UpdateItemMetaReq { itemId: string; title?: string; note?: string }
 export interface AddTagReq { itemIds: string[]; tag: string }
 export interface RemoveTagReq { itemId: string; tag: string }
-export interface SetTierReq { itemIds: string[]; tier: 'asset' | 'source' }
+export interface SetTierReq { itemIds: string[]; tier: 'asset' | 'source'; unlock?: boolean }
 export interface MoveToMountReq { itemIds: string[]; targetMountUid: string }
 export interface BatchMutationResp { affected: number; updated: number; message?: string }
 

@@ -265,12 +265,14 @@ private func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Double {
     return denom == 0 ? 0 : dot / denom
 }
 
-@Test("embed(mode=text) 英文文本走英文模型同样得到 512 维归一化向量")
+@Test("embed(mode=text) 英文与中文共享统一简体中文向量空间与 model_key")
 func embedTextEnglishVector() throws {
-    let response = Embedder.embedText("a cute cat playing in the garden")
-    #expect(response.status == "ready")
-    #expect(response.dim == 512)
-    let vec = try #require(response.vector)
+    let enResp = Embedder.embedText("a cute cat playing in the garden")
+    let zhResp = Embedder.embedText("花园里的猫")
+    #expect(enResp.status == "ready")
+    #expect(enResp.dim == 512)
+    #expect(enResp.modelKey == zhResp.modelKey)
+    let vec = try #require(enResp.vector)
     #expect(abs(l2Norm(vec) - 1.0) < 0.001)
 }
 

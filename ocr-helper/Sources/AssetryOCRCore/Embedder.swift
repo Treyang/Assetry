@@ -2,27 +2,32 @@ import Foundation
 import NaturalLanguage
 import Vision
 
-/// 端侧语义嵌入（018 M5）：文本走 NLContextualEmbedding（中/英自适应），
+/// 端侧语义嵌入（018 M5）：文本统一走 NLContextualEmbedding(.simplifiedChinese)（中英统一 512 维向量空间），
+/// 仅当本机缺失简体中文模型资产时回退 .english 并以独立 model_key 标示，严禁不同向量空间共用 model_key；
 /// 图片走 VNGenerateImageFeaturePrintRequest；均输出 L2 归一化向量。
 /// 零第三方依赖，仅使用系统框架。常驻（--serve）进程内按语言缓存已加载模型实例，
 /// load() 每种语言只执行一次，避免每次约 300ms 的冷载；单次模式每次进程都会冷载一次（可接受）。
 public enum Embedder {
     public static let textModelKey = "swift:nl-contextual-zh-v1"
+    public static let fallbackEnglishTextModelKey = "swift:nl-contextual-en-v1"
     public static let imageModelKey = "swift:vn-featureprint-v1"
 
     // 已加载模型缓存（按语言）；锁内读写保证并发取用与只加载一次。
     private static let cache = ModelCache()
 
-    /// 文本嵌入：按文本主导语种挑选模型（中文走简体中文模型，其余走英文模型），
-    /// 对子词向量做均值池化后 L2 归一化。空文本返回结构化 error。
+    /// 文本嵌入：统一使用简体中文多语种模型（中英文处于同一向量空间，跨语种检索与相似素材可比）；
+    /// 若本机未装中文模型资产，则回退英文模型并返回独立 modelKey（swift:nl-contextual-en-v1）。
     public static func embedText(_ text: String) -> OCRResponse {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return .failure(code: OCRProtocol.codeIO, message: "embed 文本请求缺少文本（text 为空）")
         }
-        let language = pickLanguage(for: trimmed)
-        guard let model = loadedModel(for: language) else {
-            return .failure(code: OCRProtocol.codeIO, message: "本地文本嵌入模型不可用：语言 \(language.rawValue) 的模型资产不在本机或加载失败（已跳过下载，检索将回落关键词）")
+        // NLContextualEmbedding 底层 CoreML/Espresso 实例不支持多线程并发推理；
+        // 持锁串行化模型加载、推理与子词枚举（单次 ~10ms），彻底杜绝多线程并发调用触发 SIGSEGV。
+        cache.lock.lock()
+        defer { cache.lock.unlock() }
+        guard let (model, language, modelKey) = resolveTextModelLocked() else {
+            return .failure(code: OCRProtocol.codeIO, message: "本地文本嵌入模型不可用：简体中文与英文模型资产均不在本机或加载失败（已跳过下载，检索将回落关键词）")
         }
         let result: NLContextualEmbeddingResult
         do {
@@ -49,7 +54,7 @@ public enum Embedder {
         guard let normalized = l2Normalized(mean) else {
             return .failure(code: OCRProtocol.codeIO, message: "文本嵌入得到零向量，无法归一化")
         }
-        return .embedReady(vector: normalized, modelKey: textModelKey)
+        return .embedReady(vector: normalized, modelKey: modelKey)
     }
 
     /// 图片特征嵌入：Vision Feature Print 提取后 L2 归一化。解码失败返回 decode_failed。
@@ -84,28 +89,19 @@ public enum Embedder {
         return .embedReady(vector: normalized, modelKey: imageModelKey)
     }
 
-    /// 按文本主导语种选模型：含汉字/假名/谚文的文本走简体中文模型（该模型同时覆盖中日韩），其余走英文模型。
-    static func pickLanguage(for text: String) -> NLLanguage {
-        for scalar in text.unicodeScalars {
-            let v = scalar.value
-            let isCJKFamily = (0x4E00...0x9FFF).contains(v)      // 汉字基本区
-                || (0x3400...0x4DBF).contains(v)                 // 汉字扩展 A
-                || (0x3040...0x309F).contains(v)                 // 平假名
-                || (0x30A0...0x30FF).contains(v)                 // 片假名
-                || (0xAC00...0xD7A3).contains(v)                 // 谚文音节
-                || (0x1100...0x11FF).contains(v)                 // 谚文字母
-                || (0x3130...0x318F).contains(v)                 // 谚文兼容字
-            if isCJKFamily {
-                return .simplifiedChinese
-            }
+    /// 解析统一文本嵌入模型（调用方须已持有 cache.lock）：优先简体中文统一空间，不可用时回退英文并切独立 modelKey。
+    private static func resolveTextModelLocked() -> (NLContextualEmbedding, NLLanguage, String)? {
+        if let zh = loadedModelLocked(for: .simplifiedChinese) {
+            return (zh, .simplifiedChinese, textModelKey)
         }
-        return .english
+        if let en = loadedModelLocked(for: .english) {
+            return (en, .english, fallbackEnglishTextModelKey)
+        }
+        return nil
     }
 
-    /// 取已加载（或首次加载并缓存）的语言模型；资产不可用或加载失败返回 nil（不缓存失败结果，下次可重试）。
-    private static func loadedModel(for language: NLLanguage) -> NLContextualEmbedding? {
-        cache.lock.lock()
-        defer { cache.lock.unlock() }
+    /// 取已加载（或首次加载并缓存）的语言模型（调用方须已持有 cache.lock）；资产不可用或加载失败返回 nil（不缓存失败结果，下次可重试）。
+    private static func loadedModelLocked(for language: NLLanguage) -> NLContextualEmbedding? {
         if let cached = cache.models[language] {
             return cached
         }

@@ -124,14 +124,14 @@ func NextReliefAt(prevRelief *time.Time, prevThermal, curThermal ThermalState, n
 //
 //   - 高温（serious/critical 或 20 秒冷却缓冲内）：暂停后台任务并暂停动效；
 //   - 内存压力 warning/critical：暂停后台任务；
-//   - 窗口隐藏或失焦：暂停后台任务并暂停动效；
+//   - 窗口隐藏：暂停后台任务并暂停动效；失焦：暂停动效并计入 2.5x 倍率（不暂停后台，保刘海收容链路）；
 //   - fair 热态：暂停动效并计入 2x 倍率（不单独暂停后台）；
 //   - 倍率：电池供电 ×2.5、失焦 ×2.5、fair ×2，封顶 4x；
 //   - 等级：PauseBackground 时为 paused；倍率 >1 时为 reduced；其余为 normal。
 func Decide(s Sample, now time.Time) Decision {
 	hot := s.HotPaused(now)
 	motionPaused := s.Hidden || !s.Focused || s.Thermal == ThermalFair || hot
-	pauseBackground := s.Hidden || !s.Focused || hot || s.MemoryPressure.PressureHigh()
+	pauseBackground := s.Hidden || hot || s.MemoryPressure.PressureHigh()
 
 	multiplier := 1.0
 	if s.OnBattery {

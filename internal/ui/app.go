@@ -63,8 +63,8 @@ type aiSummaryFullQueueBackend interface {
 
 type embeddingQueueBackend interface {
 	NextEmbeddingJob() (core.EmbeddingJob, bool, error)
-	RunEmbeddingJob(ctx context.Context, job core.EmbeddingJob) ([]float32, error)
-	CompleteEmbedding(job core.EmbeddingJob, vec []float32, runErr error) error
+	RunEmbeddingJob(ctx context.Context, job core.EmbeddingJob) ([]float32, string, error)
+	CompleteEmbedding(job core.EmbeddingJob, vec []float32, actualModelKey string, runErr error) error
 	EmbeddingContext() (context.Context, context.CancelFunc)
 }
 
@@ -127,11 +127,13 @@ type AppController struct {
 	// 018 M4 本地环回推理互斥：交互式 AI 动作打向环回地址时计数 >0，期间 pumpAISummary 不再领取新任务。
 	aiInteractiveLocal atomic.Int32
 	// 018 M2 系统负载节流：paceMon 生产运行启用（单测经 paceOverride 注入、paceDispatch 同步派发）。
-	paceMon       *pace.Monitor
-	paceOverride  *pace.Monitor
-	paceDispatch  func(func())
-	pacePumpTimer *time.Timer
-	visualRunning int
+	paceMon          *pace.Monitor
+	paceOverride     *pace.Monitor
+	paceDispatch     func(func())
+	pacePumpTimer    *time.Timer
+	paceDelayedGrant bool          // reduced 档延后定时器触发时置 true，放行本轮各队列领取，避免再次判 reduced 死循环
+	paceDelayUnit    time.Duration // 延后基数（零值默认 1 秒，单测可注入更短基数）
+	visualRunning    int
 	// 018 M5 语义嵌入后台队列：并发 2 由 pumpEmbeddings 泵送，pace 节流与 OCR/AI 同口径；
 	// 队列排空时只通知前端一次状态变化（逐条完成不刷前端，避免回填期事件风暴）。
 	embeddingRunning         int
@@ -715,18 +717,25 @@ func (a *AppController) paceGate() (paused bool, delay time.Duration) {
 		return true, 0
 	}
 	if d.Level == pace.LevelReduced {
-		return false, time.Duration(float64(time.Second) * d.IntervalMultiplier)
+		unit := a.paceDelayUnit
+		if unit <= 0 {
+			unit = time.Second
+		}
+		return false, time.Duration(float64(unit) * d.IntervalMultiplier)
 	}
 	return false, 0
 }
 
-// paceAllowsPump 是三条后台队列与视觉补齐共用的领取门控（paused 不领、reduced 安排延后重泵）。
+// paceAllowsPump 是五条后台队列共用的领取门控（paused 不领、reduced 安排延后重泵并在定时器回调内放行本轮）。
 func (a *AppController) paceAllowsPump() bool {
 	paused, delay := a.paceGate()
 	if paused {
 		return false
 	}
 	if delay > 0 {
+		if a.paceDelayedGrant {
+			return true
+		}
 		a.schedulePaceDelayedPumps(delay)
 		return false
 	}
@@ -741,11 +750,13 @@ func (a *AppController) schedulePaceDelayedPumps(delay time.Duration) {
 		return
 	}
 	a.pacePumpTimer = time.AfterFunc(delay, func() {
-		a.runOnMainSafe(nil, func() {
+		a.runOnMainSafe(a.paceDispatch, func() {
 			a.pacePumpTimer = nil
 			if a.quitting {
 				return
 			}
+			a.paceDelayedGrant = true
+			defer func() { a.paceDelayedGrant = false }()
 			a.pumpOCR()
 			a.pumpThumb()
 			a.pumpAISummary()
@@ -874,13 +885,13 @@ func (a *AppController) pumpEmbeddings() {
 		a.embeddingRunning++
 		go func(job core.EmbeddingJob) {
 			defer cancel()
-			vec, runErr := q.RunEmbeddingJob(ctx, job)
+			vec, actualModelKey, runErr := q.RunEmbeddingJob(ctx, job)
 			a.runOnMainSafe(a.embeddingDispatch, func() {
 				a.embeddingRunning = max(0, a.embeddingRunning-1)
 				if a.quitting {
 					return
 				}
-				if err := q.CompleteEmbedding(job, vec, runErr); err != nil {
+				if err := q.CompleteEmbedding(job, vec, actualModelKey, runErr); err != nil {
 					log.Printf("assetry/embeddings: 回写嵌入向量失败(%s): %v", job.ItemID, err)
 				}
 				a.pumpEmbeddings()

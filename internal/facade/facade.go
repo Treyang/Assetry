@@ -1031,7 +1031,7 @@ func (s *Service) SetTier(ctx context.Context, req SetTierRequest) (BatchResultD
 		if tier != model.AssetTierAsset && tier != model.AssetTierSource {
 			return BatchResultDTO{}, fmt.Errorf("无效的条目归属: %q（只允许 asset / source）", req.Tier)
 		}
-		if err := st.SetItemsAssetTier(req.ItemIDs, tier); err != nil {
+		if err := st.SetItemsAssetTierWithLock(req.ItemIDs, tier, !req.Unlock); err != nil {
 			return BatchResultDTO{}, err
 		}
 		n := len(req.ItemIDs)

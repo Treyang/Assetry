@@ -781,21 +781,21 @@ func (s *LibraryStore) EmbedTextForQuery(ctx context.Context, text string) ([]fl
 		}
 		// API 已配置但失败（离线等）：继续尝试端侧回退，两者皆败才由上层回落关键词。
 	}
-	vec, err := s.runSwiftEmbedText(ctx, trimmed)
+	vec, swiftKey, err := s.runSwiftEmbedText(ctx, trimmed)
 	if err != nil {
 		return nil, "", err
 	}
-	return vec, SwiftTextEmbeddingModelKey, nil
+	return vec, swiftKey, nil
 }
 
-func (s *LibraryStore) runSwiftEmbedText(ctx context.Context, text string) ([]float32, error) {
+func (s *LibraryStore) runSwiftEmbedText(ctx context.Context, text string) ([]float32, string, error) {
 	return s.runSwiftEmbed(ctx, ocrhelper.OCRRequest{Op: ocrhelper.OCROpEmbed, Mode: ocrhelper.EmbedModeText, Text: text})
 }
 
-func (s *LibraryStore) runSwiftEmbed(ctx context.Context, req ocrhelper.OCRRequest) ([]float32, error) {
+func (s *LibraryStore) runSwiftEmbed(ctx context.Context, req ocrhelper.OCRRequest) ([]float32, string, error) {
 	res, err := s.swiftEmbedClient().Run(ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("调用 Swift 嵌入失败: %w", err)
+		return nil, "", fmt.Errorf("调用 Swift 嵌入失败: %w", err)
 	}
 	if strings.TrimSpace(res.Status) != "ready" || len(res.Vector) == 0 {
 		msg := strings.TrimSpace(res.Error)
@@ -805,16 +805,24 @@ func (s *LibraryStore) runSwiftEmbed(ctx context.Context, req ocrhelper.OCRReque
 		if code := strings.TrimSpace(res.Code); code != "" {
 			msg = fmt.Sprintf("%s（错误码 %s）", msg, code)
 		}
-		return nil, fmt.Errorf("%s", msg)
+		return nil, "", fmt.Errorf("%s", msg)
 	}
 	if res.Dim > 0 && res.Dim != len(res.Vector) {
-		return nil, fmt.Errorf("Swift 嵌入返回维度不一致（声明 %d，实际 %d）", res.Dim, len(res.Vector))
+		return nil, "", fmt.Errorf("Swift 嵌入返回维度不一致（声明 %d，实际 %d）", res.Dim, len(res.Vector))
 	}
 	normalized := NormalizeL2(res.Vector)
 	if normalized == nil {
-		return nil, fmt.Errorf("Swift 嵌入返回零向量，已放弃本次结果")
+		return nil, "", fmt.Errorf("Swift 嵌入返回零向量，已放弃本次结果")
 	}
-	return normalized, nil
+	modelKey := strings.TrimSpace(res.ModelKey)
+	if modelKey == "" {
+		if req.Mode == ocrhelper.EmbedModeImage {
+			modelKey = SwiftImageEmbeddingModelKey
+		} else {
+			modelKey = SwiftTextEmbeddingModelKey
+		}
+	}
+	return normalized, modelKey, nil
 }
 
 // ---- 嵌入文本组装与源哈希 ----
@@ -997,33 +1005,34 @@ func (s *LibraryStore) EmbeddingContext() (context.Context, context.CancelFunc) 
 	return context.WithTimeout(context.Background(), embeddingDefaultContext)
 }
 
-// RunEmbeddingJob 在 worker goroutine 中计算一条嵌入任务的向量（不碰数据库）。
+// RunEmbeddingJob 在 worker goroutine 中计算一条嵌入任务的向量及实际产出的模型键（不碰数据库）。
 // 文本任务：API 优先，失败回退 Swift（ctx 已取消时不回退）；图片任务始终走 Swift。
-func (s *LibraryStore) RunEmbeddingJob(ctx context.Context, job EmbeddingJob) ([]float32, error) {
+// 返回 actualModelKey 以确保 API 回退 Swift 时按真实端侧模型键落库，绝不污染 API 模型矩阵。
+func (s *LibraryStore) RunEmbeddingJob(ctx context.Context, job EmbeddingJob) ([]float32, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	switch job.Space {
 	case EmbeddingSpaceText:
 		if strings.TrimSpace(job.Text) == "" {
-			return nil, fmt.Errorf("嵌入任务缺少文本（条目 %s）", job.ItemID)
+			return nil, "", fmt.Errorf("嵌入任务缺少文本（条目 %s）", job.ItemID)
 		}
 		if job.UseAPI {
 			if vec, err := s.embeddingAPIClient().CreateEmbedding(ctx, job.APICfg, job.Text); err == nil && len(vec) > 0 {
-				return vec, nil
+				return vec, job.ModelKey, nil
 			}
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return nil, "", ctx.Err()
 			}
 		}
 		return s.runSwiftEmbedText(ctx, job.Text)
 	case EmbeddingSpaceImage:
 		if strings.TrimSpace(job.AbsolutePath) == "" {
-			return nil, fmt.Errorf("图片嵌入任务缺少路径（条目 %s）", job.ItemID)
+			return nil, "", fmt.Errorf("图片嵌入任务缺少路径（条目 %s）", job.ItemID)
 		}
 		return s.runSwiftEmbed(ctx, ocrhelper.OCRRequest{Op: ocrhelper.OCROpEmbed, Mode: ocrhelper.EmbedModeImage, Path: job.AbsolutePath})
 	default:
-		return nil, fmt.Errorf("未知嵌入空间: %q（只允许 text / image）", job.Space)
+		return nil, "", fmt.Errorf("未知嵌入空间: %q（只允许 text / image）", job.Space)
 	}
 }
 
@@ -1045,7 +1054,8 @@ func (s *LibraryStore) recordEmbeddingFailure(job EmbeddingJob, err error) {
 
 // CompleteEmbedding 把 worker 结果写库（主线程）；代际作废/条目已删静默丢弃，
 // 执行失败按 (条目,空间,源哈希) 记失败标记防忙循环（源变更或重建后自动重试）。
-func (s *LibraryStore) CompleteEmbedding(job EmbeddingJob, vec []float32, runErr error) error {
+// actualModelKey 非空时以其作为落库模型键（例如 API 失败回退 Swift 时写 swift:* 而非 api:*）。
+func (s *LibraryStore) CompleteEmbedding(job EmbeddingJob, vec []float32, actualModelKey string, runErr error) error {
 	s.releaseEmbeddingInflight(job)
 	if job.Generation != s.embeddingGeneration() {
 		return nil
@@ -1061,7 +1071,11 @@ func (s *LibraryStore) CompleteEmbedding(job EmbeddingJob, vec []float32, runErr
 	if s.findItemIndex(job.ItemID) < 0 {
 		return nil
 	}
-	if err := s.writeItemEmbedding(job.DBID, job.Space, job.ModelKey, job.SrcHash, vec); err != nil {
+	modelKey := strings.TrimSpace(actualModelKey)
+	if modelKey == "" {
+		modelKey = job.ModelKey
+	}
+	if err := s.writeItemEmbedding(job.DBID, job.Space, modelKey, job.SrcHash, vec); err != nil {
 		if s.IsLibraryReadOnly || s.IsLibraryDisconnected || s.db == nil {
 			return nil
 		}
@@ -1106,6 +1120,12 @@ func (s *LibraryStore) writeItemEmbedding(dbID int64, space, modelKey, srcHash s
 	normalized := NormalizeL2(vec)
 	if normalized == nil {
 		return fmt.Errorf("嵌入向量为空或零向量，已拒绝写入")
+	}
+	// 维度一致性守卫：同一 (space, model_key) 矩阵中已存在其他条目时，绝不允许写入不同维度向量。
+	for k, existing := range s.embedRows {
+		if k.space == space && k.modelKey == modelKey && k.dbID != dbID && existing.dim > 0 && existing.dim != len(normalized) {
+			return fmt.Errorf("嵌入向量维度与现有矩阵不一致（模型 %s 现有 %d 维，本次 %d 维），已拒绝写入防污染矩阵", modelKey, existing.dim, len(normalized))
+		}
 	}
 	scale, raw := QuantizeInt8(normalized)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

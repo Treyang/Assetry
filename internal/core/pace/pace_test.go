@@ -22,7 +22,7 @@ func TestDecideTable(t *testing.T) {
 	}{
 		{name: "正常：聚焦非电池", sample: Sample{Thermal: ThermalNominal, MemoryPressure: MemoryNormal, Focused: true}, now: base, wantLevel: LevelNormal, wantMult: 1, wantPause: false, wantMotion: false},
 		{name: "电池降速2.5", sample: Sample{Thermal: ThermalNominal, MemoryPressure: MemoryNormal, OnBattery: true, Focused: true}, now: base, wantLevel: LevelReduced, wantMult: 2.5, wantPause: false, wantMotion: false},
-		{name: "失焦暂停但倍率计入2.5（封顶场景外）", sample: Sample{Thermal: ThermalNominal, Focused: false}, now: base, wantLevel: LevelPaused, wantMult: 2.5, wantPause: true, wantMotion: true},
+		{name: "失焦降速2.5并停动效（不暂停后台，保刘海收容链路）", sample: Sample{Thermal: ThermalNominal, Focused: false}, now: base, wantLevel: LevelReduced, wantMult: 2.5, wantPause: false, wantMotion: true},
 		{name: "fair暂停动效且2倍（不暂停后台）", sample: Sample{Thermal: ThermalFair, Focused: true}, now: base, wantLevel: LevelReduced, wantMult: 2, wantPause: false, wantMotion: true},
 		{name: "电池加fair倍率封顶4（仅降速不停后台）", sample: Sample{Thermal: ThermalFair, OnBattery: true, Focused: true}, now: base, wantLevel: LevelReduced, wantMult: 4, wantPause: false, wantMotion: true},
 		{name: "严重热态暂停后台与动效", sample: Sample{Thermal: ThermalSerious, Focused: true}, now: base, wantLevel: LevelPaused, wantMult: 1, wantPause: true, wantMotion: true},
@@ -32,7 +32,7 @@ func TestDecideTable(t *testing.T) {
 		{name: "内存warning暂停后台不动效", sample: Sample{Thermal: ThermalNominal, MemoryPressure: MemoryWarning, Focused: true}, now: base, wantLevel: LevelPaused, wantMult: 1, wantPause: true, wantMotion: false},
 		{name: "内存critical暂停后台不动效", sample: Sample{Thermal: ThermalNominal, MemoryPressure: MemoryCritical, Focused: true}, now: base, wantLevel: LevelPaused, wantMult: 1, wantPause: true, wantMotion: false},
 		{name: "隐藏暂停后台与动效", sample: Sample{Thermal: ThermalNominal, Focused: false, Hidden: true}, now: base, wantLevel: LevelPaused, wantMult: 2.5, wantPause: true, wantMotion: true},
-		{name: "电池失焦fair全叠加封顶4且暂停", sample: Sample{Thermal: ThermalFair, OnBattery: true, Focused: false}, now: base, wantLevel: LevelPaused, wantMult: 4, wantPause: true, wantMotion: true},
+		{name: "电池失焦fair全叠加封顶4（仅降速不停后台）", sample: Sample{Thermal: ThermalFair, OnBattery: true, Focused: false}, now: base, wantLevel: LevelReduced, wantMult: 4, wantPause: false, wantMotion: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -158,8 +158,8 @@ func TestMonitorSubscriptionAndSetFocused(t *testing.T) {
 		t.Fatalf("失焦应触发通知, got %d", calls.Load())
 	}
 	lastMu.Lock()
-	if !last.PauseBackground || !last.MotionPaused || last.IntervalMultiplier != 2.5 {
-		t.Fatalf("失焦决策异常: %+v", last)
+	if last.PauseBackground || last.Level != LevelReduced || !last.MotionPaused || last.IntervalMultiplier != 2.5 {
+		t.Fatalf("失焦决策应为 reduced（仅降速+停动效、不暂停后台）: %+v", last)
 	}
 	lastMu.Unlock()
 

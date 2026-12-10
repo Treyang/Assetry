@@ -469,6 +469,11 @@ func (s *LibraryStore) SetItemAssetTier(itemID string, tier model.AssetTier) err
 
 // SetItemsAssetTier 在单事务中原子切换整组条目的资产/原始资料状态并加锁。
 func (s *LibraryStore) SetItemsAssetTier(itemIDs []string, tier model.AssetTier) error {
+	return s.SetItemsAssetTierWithLock(itemIDs, tier, true)
+}
+
+// SetItemsAssetTierWithLock 在单事务中原子切换整组条目的资产/原始资料状态，并显式写入 tier_locked（locked=false 供分诊撤回恢复未锁定态）。
+func (s *LibraryStore) SetItemsAssetTierWithLock(itemIDs []string, tier model.AssetTier, locked bool) error {
 	if s.db == nil || s.IsLibraryReadOnly {
 		return fmt.Errorf("当前不可写，无法修改资产状态")
 	}
@@ -504,12 +509,16 @@ func (s *LibraryStore) SetItemsAssetTier(itemIDs []string, tier model.AssetTier)
 		indices = append(indices, idx)
 		dbIDs = append(dbIDs, dbID)
 	}
+	lockInt := 0
+	if locked {
+		lockInt = 1
+	}
 	nowMs := s.nowFn().UnixMilli()
 	stmts := make([]sqlite.Statement, 0, len(dbIDs))
 	for _, dbID := range dbIDs {
 		stmts = append(stmts, sqlite.Statement{
-			SQL:  `UPDATE items SET asset_tier = ?, tier_locked = 1, updated_at = ? WHERE id = ?`,
-			Args: []any{string(tier), nowMs, dbID},
+			SQL:  `UPDATE items SET asset_tier = ?, tier_locked = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{string(tier), lockInt, nowMs, dbID},
 		})
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -519,7 +528,7 @@ func (s *LibraryStore) SetItemsAssetTier(itemIDs []string, tier model.AssetTier)
 	}
 	now := time.UnixMilli(nowMs)
 	for _, idx := range indices {
-		s.baseItems[idx].AssetTier, s.baseItems[idx].TierLocked, s.baseItems[idx].UpdatedAt = tier, true, now
+		s.baseItems[idx].AssetTier, s.baseItems[idx].TierLocked, s.baseItems[idx].UpdatedAt = tier, locked, now
 	}
 	s.invalidateSearchCache()
 	return nil

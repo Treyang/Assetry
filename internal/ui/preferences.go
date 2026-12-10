@@ -95,12 +95,12 @@ type AppearancePrefs struct {
 	FontFamily string  `json:"font_family"`
 	FontScale  float32 `json:"font_scale"`
 	// 018 Pond 主题与画廊偏好（旧 preset 继续向后兼容读取，新字段缺省安全回落）。
-	ThemeMode      string  `json:"theme_mode,omitempty"`
-	AccentTone     string  `json:"accent_tone,omitempty"`
-	AccentHex      string  `json:"accent_hex,omitempty"`
-	GridView       string  `json:"grid_view,omitempty"`
-	GridDensity    float64 `json:"grid_density,omitempty"`
-	ShowCardTitles *bool   `json:"show_card_titles,omitempty"`
+	ThemeMode      string   `json:"theme_mode,omitempty"`
+	AccentTone     string   `json:"accent_tone,omitempty"`
+	AccentHex      string   `json:"accent_hex,omitempty"`
+	GridView       string   `json:"grid_view,omitempty"`
+	GridDensity    *float64 `json:"grid_density,omitempty"`
+	ShowCardTitles *bool    `json:"show_card_titles,omitempty"`
 }
 
 type NotchPrefs struct {
@@ -130,12 +130,13 @@ func defaultAccountDisplayName() string {
 func DefaultAccountProfile() AccountProfile {
 	return AccountProfile{DisplayName: defaultAccountDisplayName(), AvatarTone: "terracotta"}
 }
-func boolPtr(v bool) *bool { return &v }
+func boolPtr(v bool) *bool          { return &v }
+func float64Ptr(v float64) *float64 { return &v }
 
 func DefaultAppearancePrefs() AppearancePrefs {
 	return AppearancePrefs{
 		Preset: AppearancePresetWarmPaper, FontScale: fontScaleStandard,
-		ThemeMode: "system", GridView: "masonry", GridDensity: 1,
+		ThemeMode: "system", GridView: "masonry", GridDensity: float64Ptr(0.5),
 		ShowCardTitles: boolPtr(true),
 	}
 }
@@ -224,10 +225,11 @@ func normalizePreferences(p UIPreferences) UIPreferences {
 	default:
 		p.Appearance.GridView = "masonry"
 	}
-	if p.Appearance.GridDensity <= 0 {
-		p.Appearance.GridDensity = 1
+	if p.Appearance.GridDensity == nil {
+		p.Appearance.GridDensity = float64Ptr(0.5)
+	} else {
+		p.Appearance.GridDensity = float64Ptr(max(0, min(1, *p.Appearance.GridDensity)))
 	}
-	p.Appearance.GridDensity = max(0.25, min(4, p.Appearance.GridDensity))
 	if p.Appearance.ShowCardTitles == nil {
 		p.Appearance.ShowCardTitles = boolPtr(true)
 	}
@@ -357,7 +359,7 @@ func (a *AppController) preferencesToFacadeDTO() facade.PreferencesDTO {
 		ThemePreset: p.Appearance.Preset, PrimaryHex: p.Appearance.PrimaryHex, SurfaceHex: p.Appearance.SurfaceHex,
 		FontFamily: p.Appearance.FontFamily, FontSizePx: px, FontScale: p.Appearance.FontScale,
 		ThemeMode: p.Appearance.ThemeMode, AccentTone: p.Appearance.AccentTone, AccentHex: p.Appearance.AccentHex,
-		GridView: p.Appearance.GridView, GridDensity: p.Appearance.GridDensity,
+		GridView: p.Appearance.GridView, GridDensity: float64Ptr(*p.Appearance.GridDensity),
 		ShowCardTitles: boolPtr(p.Appearance.ShowCardTitles != nil && *p.Appearance.ShowCardTitles),
 		NotchEnabled:   p.Notch.Enabled, NotchHoverExpand: p.Notch.HoverExpand, NotchHoverDelayMs: p.Notch.HoverDelayMs,
 		NotchShowRecent: p.Notch.ShowRecentShelf, NotchShowQuickText: p.Notch.ShowQuickText, NotchShowOrganize: p.Notch.ShowOrganizeHint,
@@ -393,8 +395,8 @@ func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) fac
 	if dto.GridView != "" {
 		p.Appearance.GridView = dto.GridView
 	}
-	if dto.GridDensity > 0 {
-		p.Appearance.GridDensity = dto.GridDensity
+	if dto.GridDensity != nil {
+		p.Appearance.GridDensity = float64Ptr(max(0, min(1, *dto.GridDensity)))
 	}
 	if dto.ShowCardTitles != nil {
 		p.Appearance.ShowCardTitles = boolPtr(*dto.ShowCardTitles)

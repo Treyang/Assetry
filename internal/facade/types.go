@@ -182,6 +182,7 @@ type RemoveTagRequest struct {
 type SetTierRequest struct {
 	ItemIDs []string `json:"itemIds"`
 	Tier    string   `json:"tier"`
+	Unlock  bool     `json:"unlock,omitempty"`
 }
 
 type MoveToMountRequest struct {
@@ -349,12 +350,12 @@ type PreferencesDTO struct {
 	// Capture 截屏接管偏好；指针为 nil 表示旧客户端未携带该字段，UI 层保留现行设置不清空。
 	Capture *CapturePrefsDTO `json:"capture,omitempty"`
 	// 018 Pond 主题与画廊偏好；旧 themePreset 继续向后兼容读取。
-	ThemeMode      string  `json:"themeMode,omitempty"`
-	AccentTone     string  `json:"accentTone,omitempty"`
-	AccentHex      string  `json:"accentHex,omitempty"`
-	GridView       string  `json:"gridView,omitempty"`
-	GridDensity    float64 `json:"gridDensity,omitempty"`
-	ShowCardTitles *bool   `json:"showCardTitles,omitempty"`
+	ThemeMode      string   `json:"themeMode,omitempty"`
+	AccentTone     string   `json:"accentTone,omitempty"`
+	AccentHex      string   `json:"accentHex,omitempty"`
+	GridView       string   `json:"gridView,omitempty"`
+	GridDensity    *float64 `json:"gridDensity,omitempty"`
+	ShowCardTitles *bool    `json:"showCardTitles,omitempty"`
 }
 
 // CaptureStatusDTO 截屏接管当前状态（供设置页状态卡片与主窗冲突条消费）。

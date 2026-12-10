@@ -62,13 +62,14 @@ func TestItemSummaryDTOVisualFieldsJSON(t *testing.T) {
 
 func TestPreferencesDTOVisualFieldsJSON(t *testing.T) {
 	off := false
-	dto := PreferencesDTO{ThemeMode: "dark", GridView: "list", GridDensity: 1.5, ShowCardTitles: &off, ThemePreset: "sage"}
+	density := 0.75
+	dto := PreferencesDTO{ThemeMode: "dark", GridView: "list", GridDensity: &density, ShowCardTitles: &off, ThemePreset: "sage"}
 	data, err := json.Marshal(dto)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(data)
-	for _, key := range []string{"\"themeMode\":\"dark\"", "\"gridView\":\"list\"", "\"gridDensity\":1.5", "\"showCardTitles\":false", "\"themePreset\":\"sage\""} {
+	for _, key := range []string{"\"themeMode\":\"dark\"", "\"gridView\":\"list\"", "\"gridDensity\":0.75", "\"showCardTitles\":false", "\"themePreset\":\"sage\""} {
 		found := false
 		for i := 0; i+len(key) <= len(s); i++ {
 			if s[i:i+len(key)] == key {

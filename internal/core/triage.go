@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 	"time"
@@ -58,14 +59,15 @@ func (s *LibraryStore) triageTableReady(ctx context.Context) bool {
 	return cols["snooze_until"] && cols["rediscovered_at"] && cols["item_id"]
 }
 
-func (s *LibraryStore) readTriageStates(ctx context.Context, dbIDs []int64) map[int64]triageRowState {
-	out := make(map[int64]triageRowState, len(dbIDs))
-	if s == nil || s.db == nil || len(dbIDs) == 0 {
+func (s *LibraryStore) readTriageStates(ctx context.Context) map[int64]triageRowState {
+	out := make(map[int64]triageRowState)
+	if s == nil || s.db == nil {
 		return out
 	}
-	ph, args := inPlaceholdersArgs(dbIDs)
-	rows, err := s.db.Query(ctx, `SELECT item_id, COALESCE(snooze_until, 0), COALESCE(rediscovered_at, 0) FROM item_triage WHERE item_id IN (`+ph+`)`, args...)
+	// 直接整表读取 item_triage（行极小且通常远少于 items），规避 SQLite IN(...) 绑定参数数量上限。
+	rows, err := s.db.Query(ctx, `SELECT item_id, COALESCE(snooze_until, 0), COALESCE(rediscovered_at, 0) FROM item_triage`)
 	if err != nil {
+		log.Printf("assetry/triage: 读取分诊状态失败: %v", err)
 		return out
 	}
 	for _, row := range rows.Values {
@@ -112,19 +114,10 @@ func (s *LibraryStore) TriageQueue(now time.Time, limit int) []model.AssetItem {
 	defer cancel()
 	hasDB := s.db != nil
 	tableReady := hasDB && s.triageTableReady(ctx)
-	var dbIDs []int64
-	if hasDB {
-		dbIDs = make([]int64, 0, len(s.baseItems))
-		for _, item := range s.baseItems {
-			if id := itemDBID(item); id > 0 {
-				dbIDs = append(dbIDs, id)
-			}
-		}
-	}
 	var states map[int64]triageRowState
 	var deleted map[int64]bool
 	if tableReady {
-		states = s.readTriageStates(ctx, dbIDs)
+		states = s.readTriageStates(ctx)
 	}
 	if hasDB {
 		deleted = s.readDeletedDBIDs(ctx)
@@ -191,7 +184,7 @@ func (s *LibraryStore) resolveTriageItemIDs(itemIDs []string) []string {
 	return out
 }
 
-func (s *LibraryStore) triageDBIDsFor(itemIDs []string) []int64 {
+func (s *LibraryStore) triageWritableDBIDsFor(itemIDs []string) ([]int64, error) {
 	resolved := s.resolveTriageItemIDs(itemIDs)
 	dbIDs := make([]int64, 0, len(resolved))
 	seen := make(map[int64]bool)
@@ -200,12 +193,15 @@ func (s *LibraryStore) triageDBIDsFor(itemIDs []string) []int64 {
 		if !ok {
 			continue
 		}
+		if err := s.checkItemMetadataWritable(item); err != nil {
+			return nil, err
+		}
 		if dbID := itemDBID(item); dbID > 0 && !seen[dbID] {
 			seen[dbID] = true
 			dbIDs = append(dbIDs, dbID)
 		}
 	}
-	return dbIDs
+	return dbIDs, nil
 }
 
 func (s *LibraryStore) writeTriageStates(dbIDs []int64, snoozeUntil int64, rediscoveredAt int64, preserveSnooze bool) error {
@@ -263,7 +259,10 @@ func (s *LibraryStore) SnoozeItems(itemIDs []string, days int) (int, error) {
 	if err := s.requireTriageWritable("延后条目"); err != nil {
 		return 0, err
 	}
-	dbIDs := s.triageDBIDsFor(itemIDs)
+	dbIDs, err := s.triageWritableDBIDsFor(itemIDs)
+	if err != nil {
+		return 0, err
+	}
 	if len(dbIDs) == 0 {
 		return 0, nil
 	}
@@ -279,7 +278,10 @@ func (s *LibraryStore) UnsnoozeItems(itemIDs []string) (int, error) {
 	if err := s.requireTriageWritable("撤销延后"); err != nil {
 		return 0, err
 	}
-	dbIDs := s.triageDBIDsFor(itemIDs)
+	dbIDs, err := s.triageWritableDBIDsFor(itemIDs)
+	if err != nil {
+		return 0, err
+	}
 	if len(dbIDs) == 0 {
 		return 0, nil
 	}
@@ -304,19 +306,10 @@ func (s *LibraryStore) RediscoverItems(now time.Time, limit int) []model.AssetIt
 	defer cancel()
 	hasDB := s.db != nil
 	tableReady := hasDB && s.triageTableReady(ctx)
-	var dbIDs []int64
-	if hasDB {
-		dbIDs = make([]int64, 0, len(s.baseItems))
-		for _, item := range s.baseItems {
-			if id := itemDBID(item); id > 0 {
-				dbIDs = append(dbIDs, id)
-			}
-		}
-	}
 	var states map[int64]triageRowState
 	var deleted map[int64]bool
 	if tableReady {
-		states = s.readTriageStates(ctx, dbIDs)
+		states = s.readTriageStates(ctx)
 	}
 	if hasDB {
 		deleted = s.readDeletedDBIDs(ctx)
@@ -381,6 +374,9 @@ func (s *LibraryStore) DismissRediscover(itemID string, now time.Time) error {
 		return fmt.Errorf("找不到条目: %s", itemID)
 	}
 	if err := s.requireTriageWritable("关闭重温"); err != nil {
+		return err
+	}
+	if err := s.checkItemMetadataWritable(item); err != nil {
 		return err
 	}
 	dbID := itemDBID(item)

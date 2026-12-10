@@ -2,11 +2,13 @@ package core
 
 import (
 	"context"
+	"errors"
 	"math"
 	"math/rand"
 	"strings"
 	"testing"
 
+	"assetry/internal/core/ai"
 	"assetry/internal/core/model"
 	"assetry/internal/core/ocrhelper"
 )
@@ -225,9 +227,9 @@ func drainEmbeddingQueue(t *testing.T, store *LibraryStore) int {
 			return count
 		}
 		ctx, cancel := store.EmbeddingContext()
-		vec, runErr := store.RunEmbeddingJob(ctx, job)
+		vec, actualKey, runErr := store.RunEmbeddingJob(ctx, job)
 		cancel()
-		if err := store.CompleteEmbedding(job, vec, runErr); err != nil {
+		if err := store.CompleteEmbedding(job, vec, actualKey, runErr); err != nil {
 			t.Fatalf("回写嵌入失败: %v", err)
 		}
 		count++
@@ -288,7 +290,7 @@ func TestEmbeddingQueueGenerationInvalidatesStale(t *testing.T) {
 		t.Fatalf("领取任务失败: ok=%v err=%v", ok, err)
 	}
 	ctx, cancel := store.EmbeddingContext()
-	vec, runErr := store.RunEmbeddingJob(ctx, job)
+	vec, actualKey, runErr := store.RunEmbeddingJob(ctx, job)
 	cancel()
 	if runErr != nil {
 		t.Fatalf("运行嵌入失败: %v", runErr)
@@ -297,7 +299,7 @@ func TestEmbeddingQueueGenerationInvalidatesStale(t *testing.T) {
 	if err := store.RebuildEmbeddings(); err != nil {
 		t.Fatalf("Rebuild 失败: %v", err)
 	}
-	if err := store.CompleteEmbedding(job, vec, nil); err != nil {
+	if err := store.CompleteEmbedding(job, vec, actualKey, nil); err != nil {
 		t.Fatalf("过期回写不应报错: %v", err)
 	}
 	if got := store.EmbeddingStatus().Indexed; got != 0 {
@@ -389,6 +391,53 @@ func TestSetItemEmbeddingSeedsSnapshot(t *testing.T) {
 	}
 	if err := store.SetItemEmbedding("a-999999", EmbeddingSpaceText, "", []float32{1}, ""); err == nil {
 		t.Fatal("不存在的条目应报错")
+	}
+}
+
+type failingAPIEmbeddingClient struct{}
+
+func (failingAPIEmbeddingClient) CreateEmbedding(_ context.Context, _ ai.AIConfig, _ string) ([]float32, error) {
+	return nil, errors.New("模拟 Ollama 离线")
+}
+
+// TestEmbeddingAPIFallbackUsesActualModelKeyAndDimGuard 验证：
+// 1) API 嵌入失败回退 Swift 时按实际 swift:* 模型键落库而非污染 api:* 模型键（B4）；
+// 2) 同一 (space, model_key) 写入不同维度向量时被明确拒绝。
+func TestEmbeddingAPIFallbackUsesActualModelKeyAndDimGuard(t *testing.T) {
+	store, items := newEmbedQueueStore(t, &fakeEmbedOCRClient{})
+	store.SetEmbeddingClient(failingAPIEmbeddingClient{})
+
+	job := EmbeddingJob{
+		ItemID:     items[0].ID,
+		DBID:       itemDBID(items[0]),
+		Space:      EmbeddingSpaceText,
+		ModelKey:   "api:qwen3-embedding",
+		UseAPI:     true,
+		APICfg:     ai.AIConfig{BaseURL: "http://127.0.0.1:11434/v1", Model: "qwen3-embedding"},
+		Text:       "猫在花园晒太阳",
+		SrcHash:    "src-hash-1",
+		Generation: store.embeddingGeneration(),
+	}
+	vec, actualKey, err := store.RunEmbeddingJob(context.Background(), job)
+	if err != nil {
+		t.Fatalf("API 离线时应回退 Swift 成功，got err=%v", err)
+	}
+	if actualKey != SwiftTextEmbeddingModelKey {
+		t.Fatalf("回退 Swift 应返回 %q，实际 %q", SwiftTextEmbeddingModelKey, actualKey)
+	}
+	if err := store.CompleteEmbedding(job, vec, actualKey, nil); err != nil {
+		t.Fatalf("CompleteEmbedding 失败: %v", err)
+	}
+	// 确认绝未写入 api:qwen3-embedding 矩阵，而是写入了 swift:* 矩阵。
+	if got := store.SearchSimilar(EmbeddingSpaceText, "api:qwen3-embedding", []float32{1, 0, 0}, 5, 0); len(got) != 0 {
+		t.Fatalf("回退结果绝不能污染 api:qwen3-embedding 矩阵: %+v", got)
+	}
+	if got := store.SearchSimilar(EmbeddingSpaceText, SwiftTextEmbeddingModelKey, []float32{1, 0, 0}, 5, 0); len(got) != 1 || got[0].ID != items[0].ID {
+		t.Fatalf("回退结果应落在 %s 矩阵: %+v", SwiftTextEmbeddingModelKey, got)
+	}
+	// 维度一致性守卫：同一 (text, swift:nl-contextual-zh-v1) 已有 3 维向量，尝试写入 2 维向量必须被拒。
+	if err := store.SetItemEmbedding(items[1].ID, EmbeddingSpaceText, SwiftTextEmbeddingModelKey, []float32{1, 0}, "hash-mismatch"); err == nil || !strings.Contains(err.Error(), "维度") {
+		t.Fatalf("同一模型矩阵写入不同维度向量应被拒绝，实际 err=%v", err)
 	}
 }
 

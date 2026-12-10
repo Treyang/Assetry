@@ -1,11 +1,13 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"assetry/internal/core/model"
 )
@@ -145,5 +147,102 @@ func TestSaveAIActionMarkdownLineageAndReadOnlyReject(t *testing.T) {
 	}
 	if _, err := store.SaveAIActionMarkdown(source.ID, "不应成功", "# 内容\n", roMount.UID); err == nil {
 		t.Fatal("只读挂载应拒绝另存 Markdown")
+	}
+}
+
+// TestApplyAIActionNoteGuardsReadOnlyAndXPost 验证 B8 备注写回守卫：
+// 1) 只读挂载条目拒绝追加备注；
+// 2) 无配文纯图 X 帖拒绝追加备注（防污染原帖正文）；
+// 3) 旧版仅把正文存在 note 的 X 帖先保全原帖到 external_meta 再追加备注。
+func TestApplyAIActionNoteGuardsReadOnlyAndXPost(t *testing.T) {
+	f := newM4WorkbenchFixture(t)
+	store := f.store
+
+	// 1. 只读挂载拒绝追加备注。
+	doc, err := store.CreateMountMarkdown(f.research.UID, "", "只读备注测试", "# 正文\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateMountCapability(f.research.UID, model.MountCapabilityReadOnly); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyAIActionNote(doc.ID, "不应写入", doc.Note); err == nil {
+		t.Fatal("只读挂载条目应拒绝 ApplyAIActionNote")
+	}
+
+	// 2. 无配文纯图 X 帖拒绝追加备注。
+	report, err := store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{{
+			ExternalID:   "9901#0",
+			TweetID:      "9901",
+			Kind:         "image",
+			Name:         "X-photo-9901.png",
+			Text:         "",
+			Note:         "PhotoOnly (@photoonly)",
+			URL:          "https://x.com/photoonly/status/9901",
+			AuthorName:   "PhotoOnly",
+			AuthorHandle: "photoonly",
+			MediaIndex:   intPtr(0),
+			MediaTotal:   1,
+			Image:        &model.ExternalImageInput{URL: "https://pbs.twimg.com/media/9901.png", FileName: "9901.png", Bytes: s4PNGBytes()},
+		}},
+	})
+	if err != nil || report.Inserted != 1 {
+		t.Fatalf("同步无配文纯图 X 帖失败: report=%+v err=%v", report, err)
+	}
+	textless := findItemByExternalID(t, store, "9901#0")
+	if err := store.ApplyAIActionNote(textless.ID, "AI 摘要", textless.Note); err == nil || !strings.Contains(err.Error(), "原帖正文") {
+		t.Fatalf("无配文纯图 X 帖应拒绝追加备注，实际 err=%v", err)
+	}
+
+	// 3. 旧版 X 帖（external_meta 无 text，原帖正文在 note）：保全到 external_meta 后再写 AI 备注。
+	report2, err := store.SyncExternalXBookmarks(model.ExternalSyncBatch{
+		Source: model.ExternalSourceXBookmark,
+		Items: []model.ExternalSyncItem{{
+			ExternalID:   "9902#0",
+			TweetID:      "9902",
+			Kind:         "image",
+			Name:         "X-legacy-9902.png",
+			Text:         "这是一条原帖正文用于保全测试",
+			Note:         "LegacyAuthor (@legacy)\n\n这是一条原帖正文用于保全测试",
+			URL:          "https://x.com/legacy/status/9902",
+			AuthorName:   "LegacyAuthor",
+			AuthorHandle: "legacy",
+			MediaIndex:   intPtr(0),
+			MediaTotal:   1,
+			Image:        &model.ExternalImageInput{URL: "https://pbs.twimg.com/media/9902.png", FileName: "9902.png", Bytes: s4PNGBytes()},
+		}},
+	})
+	if err != nil || report2.Inserted != 1 {
+		t.Fatalf("同步旧版 X 帖夹具失败: report=%+v err=%v", report2, err)
+	}
+	legacy := findItemByExternalID(t, store, "9902#0")
+	// 模拟历史旧库：清空 external_meta 中的 text，仅在 note 留存旧格式原帖。
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := store.db.Execute(ctx, `UPDATE items SET external_meta = '{}', note = ? WHERE id = ?`,
+		"LegacyAuthor (@legacy)\n\n这是一条原帖正文用于保全测试", itemDBID(legacy)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.reloadItemsFromDB(); err != nil {
+		t.Fatal(err)
+	}
+	legacy = findItemByExternalID(t, store, "9902#0")
+	if legacy.ExternalPostText != "" {
+		t.Fatalf("夹具应清空结构化正文以模拟旧库，实际 %q", legacy.ExternalPostText)
+	}
+	if err := store.ApplyAIActionNote(legacy.ID, "AI 提炼要点", legacy.Note); err != nil {
+		t.Fatalf("可恢复旧版 X 帖应允许保全后追加备注: %v", err)
+	}
+	after, ok := store.ItemByID(legacy.ID)
+	if !ok {
+		t.Fatal("写入后应查到条目")
+	}
+	if !strings.Contains(after.ExternalPostText, "这是一条原帖正文用于保全测试") {
+		t.Fatalf("旧版 X 帖原帖正文应被保全到 ExternalPostText，实际 %q", after.ExternalPostText)
+	}
+	if !strings.Contains(after.Note, "AI 提炼要点") {
+		t.Fatalf("AI 产出应写入 Note，实际 %q", after.Note)
 	}
 }

@@ -32,6 +32,7 @@ const emit = defineEmits<{
   'toggle-color': [color: string]
   'update:semanticEnabled': [value: boolean]
   'search-submit': []
+  'view-options-open': [open: boolean]
 }>()
 const searchInput = ref<HTMLInputElement | null>(null)
 const showAllExts = ref(false)
@@ -64,14 +65,19 @@ function positionViewOptions() {
   viewOptionsPosition.value = { left: `${left}px`, top: `${top}px` }
 }
 function onViewOptionsNativeToggle(event: Event) {
-  viewOptionsOpen.value = (event as ToggleEvent).newState === 'open'
+  const open = (event as ToggleEvent).newState === 'open'
+  viewOptionsOpen.value = open
+  emit('view-options-open', open)
 }
 function toggleViewOptions() {
   positionViewOptions()
 }
 function closeOnEscape(event: KeyboardEvent) {
-  // 原生 popover 自带 Esc 关闭与 light dismiss；此处只同步状态标志位。
-  if (event.key === 'Escape') viewOptionsOpen.value = false
+  // 原生 popover 自带 Esc 关闭与 light dismiss；此处只同步状态标志位并通知宿主解除插件槽抑制。
+  if (event.key === 'Escape') {
+    viewOptionsOpen.value = false
+    emit('view-options-open', false)
+  }
 }
 function submitSearch(event: KeyboardEvent) {
   // 中文输入法确认候选的 Enter 不触发语义检索（含 WebKit 229 兜底）。
@@ -79,7 +85,10 @@ function submitSearch(event: KeyboardEvent) {
   event.preventDefault()
   emit('search-submit')
 }
-onBeforeUnmount(() => { viewOptionsOpen.value = false })
+onBeforeUnmount(() => {
+  viewOptionsOpen.value = false
+  emit('view-options-open', false)
+})
 defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.value?.select() }, closeViewOptions: () => { document.getElementById('pond-view-options')?.hidePopover() } })
 </script>
 

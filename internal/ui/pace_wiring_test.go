@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"assetry/internal/core"
 	"assetry/internal/core/pace"
 	"assetry/internal/facade"
 )
@@ -47,6 +48,39 @@ func TestPaceGatePausedReducedNormal(t *testing.T) {
 	}
 }
 
+// TestPaceReducedTimerActuallyClaimsJob 验证 reduced 档延后定时器触发后能真正放行并完成任务（防 B1 死循环）。
+func TestPaceReducedTimerActuallyClaimsJob(t *testing.T) {
+	q := &fakeEmbeddingQueue{
+		jobs: []core.EmbeddingJob{{ItemID: "a-1", DBID: 1, Space: core.EmbeddingSpaceText, ModelKey: core.SwiftTextEmbeddingModelKey}},
+		done: make(chan core.EmbeddingJob, 4),
+	}
+	ctrl, runMain := newEmbeddingWiringCtrl(t, q)
+	monitor := pace.NewMonitor(func() pace.Sample {
+		return pace.Sample{Thermal: pace.ThermalNominal, MemoryPressure: pace.MemoryNormal, OnBattery: true, Focused: true}
+	}, time.Hour)
+	monitor.PollNow()
+	runMain(func() {
+		ctrl.paceOverride = monitor
+		ctrl.paceDelayUnit = 10 * time.Millisecond
+	})
+	t.Cleanup(func() { monitor.Close() })
+
+	// 首次泵送应先安排定时器而不立即领取。
+	runMain(ctrl.pumpEmbeddings)
+	if got := q.claims(); got != 0 {
+		t.Fatalf("reduced 首次泵送应延后领取而非立即领取，实际 claims=%d", got)
+	}
+	// 定时器触发后（~25ms）必须放行并实际完成任务。
+	select {
+	case job := <-q.done:
+		if job.ItemID != "a-1" {
+			t.Fatalf("延后触发完成的任务不符: %+v", job)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("reduced 延后定时器触发后仍未领取任务（claims=%d），疑似 B1 死循环", q.claims())
+	}
+}
+
 func TestStartStopPaceMonitorIdempotent(t *testing.T) {
 	ctrl := &AppController{paceDispatch: syncDispatch}
 	ctrl.startPaceMonitor()
@@ -72,19 +106,20 @@ func TestPreferencesPondFieldsRoundTrip(t *testing.T) {
 	ctrl.setPreferencesPath(path)
 
 	dto := ctrl.preferencesToFacadeDTO()
-	if dto.ThemeMode != "system" || dto.GridView != "masonry" || dto.GridDensity != 1 ||
+	if dto.ThemeMode != "system" || dto.GridView != "masonry" || dto.GridDensity == nil || *dto.GridDensity != 0.5 ||
 		dto.ShowCardTitles == nil || !*dto.ShowCardTitles {
 		t.Fatalf("默认 DTO 应带 Pond 安全回落值, got theme=%q grid=%q density=%v titles=%v",
 			dto.ThemeMode, dto.GridView, dto.GridDensity, dto.ShowCardTitles)
 	}
 
 	off := false
+	zeroDensity := 0.0
 	saved := ctrl.applyFacadePreferencesDTO(facade.PreferencesDTO{
 		DisplayName: "秋老师", ThemePreset: "warm_paper",
 		ThemeMode: "dark", AccentTone: "pond-blue", AccentHex: "#2b6cb0",
-		GridView: "justified", GridDensity: 1.5, ShowCardTitles: &off,
+		GridView: "justified", GridDensity: &zeroDensity, ShowCardTitles: &off,
 	})
-	if saved.ThemeMode != "dark" || saved.GridView != "justified" || saved.GridDensity != 1.5 ||
+	if saved.ThemeMode != "dark" || saved.GridView != "justified" || saved.GridDensity == nil || *saved.GridDensity != 0 ||
 		saved.AccentTone != "pond-blue" || saved.AccentHex != "#2B6CB0" ||
 		saved.ShowCardTitles == nil || *saved.ShowCardTitles {
 		t.Fatalf("回写后 DTO 异常: %+v", saved)
@@ -97,14 +132,15 @@ func TestPreferencesPondFieldsRoundTrip(t *testing.T) {
 		t.Fatalf("重读偏好失败: %v", err)
 	}
 	if reloaded.Appearance.ThemeMode != "dark" || reloaded.Appearance.GridView != "justified" ||
-		reloaded.Appearance.GridDensity != 1.5 || reloaded.Appearance.ShowCardTitles == nil ||
+		reloaded.Appearance.GridDensity == nil || *reloaded.Appearance.GridDensity != 0 || reloaded.Appearance.ShowCardTitles == nil ||
 		*reloaded.Appearance.ShowCardTitles {
-		t.Fatalf("重读后的 Pond 偏好异常: %+v", reloaded.Appearance)
+		t.Fatalf("重读后的 Pond 偏好异常（含 0 密度应持久化）: %+v", reloaded.Appearance)
 	}
 
-	// 旧客户端零值 DTO 不得清空现行 Pond 设置。
+	// 旧客户端零值 DTO（GridDensity=nil）不得清空现行 Pond 设置。
 	ctrl.applyFacadePreferencesDTO(facade.PreferencesDTO{DisplayName: "秋老师", ThemePreset: "sage"})
-	if ctrl.prefs.Appearance.ThemeMode != "dark" || ctrl.prefs.Appearance.GridView != "justified" {
+	if ctrl.prefs.Appearance.ThemeMode != "dark" || ctrl.prefs.Appearance.GridView != "justified" ||
+		ctrl.prefs.Appearance.GridDensity == nil || *ctrl.prefs.Appearance.GridDensity != 0 {
 		t.Fatalf("旧 DTO 零值不应覆盖 Pond 设置: %+v", ctrl.prefs.Appearance)
 	}
 }
