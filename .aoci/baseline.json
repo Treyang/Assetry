@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-04T18:31:07Z",
-  "updated_at": "2026-12-10T17:15:25Z",
+  "updated_at": "2026-12-10T17:39:56Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -35,9 +35,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "99fdc9f7f8fc1c238b654237db4c1695264630f5e45d60c0e1acdbcbf1d73e75",
-      "size": 114439,
-      "normalized_sha256": "99fdc9f7f8fc1c238b654237db4c1695264630f5e45d60c0e1acdbcbf1d73e75"
+      "sha256": "a75f16e6223c5afd1b686f4ca50d3270dd49ce051239cf7c615b253d6f7c8bfd",
+      "size": 115995,
+      "normalized_sha256": "a75f16e6223c5afd1b686f4ca50d3270dd49ce051239cf7c615b253d6f7c8bfd"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -146,9 +146,15 @@
     },
     "docs/progress.md": {
       "role": "index",
-      "sha256": "f831335e8d1d02b51f823a1e7e7e894026743e73a82a07a5b6a8c0b207ed2bd0",
-      "size": 31224,
-      "normalized_sha256": "f831335e8d1d02b51f823a1e7e7e894026743e73a82a07a5b6a8c0b207ed2bd0"
+      "sha256": "8fb2d73b1415d3b61488448d2c46d29663fe8a0c031f549a7b6b61bad1851f9b",
+      "size": 31188,
+      "normalized_sha256": "8fb2d73b1415d3b61488448d2c46d29663fe8a0c031f549a7b6b61bad1851f9b"
+    },
+    "docs/references/competitors-repos.json": {
+      "role": "index",
+      "sha256": "af74379b7da00cf65fdb75fae02aee9729aba7069078f525a6413ebf1db531ef",
+      "size": 6550,
+      "normalized_sha256": "af74379b7da00cf65fdb75fae02aee9729aba7069078f525a6413ebf1db531ef"
     },
     "docs/references/market-2026-11.md": {
       "role": "index",
@@ -161,6 +167,30 @@
       "sha256": "57f85f560f01919aea17f3561313952f4da8a33afba6c1fdfc8e8beaffabf050",
       "size": 20484,
       "normalized_sha256": "57f85f560f01919aea17f3561313952f4da8a33afba6c1fdfc8e8beaffabf050"
+    },
+    "docs/references/survey-2026-12/assetry_competitors_typst_2026.pdf": {
+      "role": "index",
+      "sha256": "8e48b2ebc4ae3bed7e98e543844a4af4adcfcb5524152ac9e47417f3aabd99a2",
+      "size": 186223,
+      "normalized_sha256": "848ec008bd2073daf9466a57028d0f7ebd47e1db2c00d0ef06948a65d93165e5"
+    },
+    "docs/references/survey-2026-12/data.json": {
+      "role": "index",
+      "sha256": "146c0aee71b0dbdeeb186280bc8cafc0ef9640d372883ab3097fe0bd318f1bb3",
+      "size": 23039,
+      "normalized_sha256": "146c0aee71b0dbdeeb186280bc8cafc0ef9640d372883ab3097fe0bd318f1bb3"
+    },
+    "docs/references/survey-2026-12/report.typ": {
+      "role": "index",
+      "sha256": "b91052b2205e86ba3378fc8230010d714a3189f5dab32546c5603d7519778b56",
+      "size": 4674,
+      "normalized_sha256": "b91052b2205e86ba3378fc8230010d714a3189f5dab32546c5603d7519778b56"
+    },
+    "docs/references/survey-2026-12/repos-full.json": {
+      "role": "index",
+      "sha256": "966cd04780cfde760f7afc5315aef925af15bf0a901e8f9fa0199b646553f1a0",
+      "size": 7954,
+      "normalized_sha256": "966cd04780cfde760f7afc5315aef925af15bf0a901e8f9fa0199b646553f1a0"
     },
     "docs/specs/001-v01-ui-prototype.md": {
       "role": "index",

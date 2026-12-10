@@ -26,10 +26,11 @@ selftest_trash.go[TQ5T]: F:仅在 assetry_selftest 构建标签下编译的测�
 ===/<repository>/docs/===
 architecture.md[SG9L]: F:全仓唯一技术架构权威文档，定义 Hub 多挂载、SQLite V1–V6、线程模型、本地桥接、单轨 Vue 主窗、017 插件挂线截屏、018 Pond/节流/分诊/AI/混合检索及 019 缩略图自愈与卡片媒体降级契约 | R:code:AGENTS.md, code:docs/progress.md, code:docs/specs/017-perf-plugins-clothesline-capture.md, code:docs/specs/018-pond-ui-overhaul-pace-triage-ai-hybrid.md | A:- | S:006–018 均已合入 main；SQLite 写入仅限主线程且 V1–V5 冻结，V6 仅增三张派生表并强制 pre-v6 备份；严禁 iframe 嵌插件；verify.sh 强守卫 R1–R7、pace 与 vue 单依赖；本地 MCP 延后至最后阶段；019：ready 缺文件启动自愈回退 pending（只读跳过），SetThumbPriority 只改领取排序不改状态机；text/code 有节选时以节选为卡面不用 QL 方图（乙）
 prd.md[SB6T]: F:定义 assetry 产品目标用户、核心痛点、P0–P2 功能清单、核心流程、范围边界与验收标准 | R:code:docs/architecture.md, code:docs/progress.md | A:- | S:v0.1 明确不做情绪板画布、媒体压缩转码、视频剪辑、实时文件监听与云端账号；不写逐文件 item.json sidecar
-progress.md[SG6T]: F:记录 assetry 各模块客观阶段状态与 001–019 里程碑进度的唯一进度权威 | R:code:docs/architecture.md, code:docs/prd.md, code:docs/specs/017-perf-plugins-clothesline-capture.md, code:docs/specs/018-pond-ui-overhaul-pace-triage-ai-hybrid.md | A:- | S:001–018 均已合入 main；018（Pond 全量复刻、负载节流防闪、分诊重温、基础 AI 动作、双引擎 RRF 混合检索）已完成两轮跨模型复审清零并清理特性分支；019（缩略图自愈/可见优先/悬停播/富占位）在 wip 分支完成待合入 main
+progress.md[SG6T]: F:记录 assetry 各模块客观阶段状态与 001–019 里程碑进度的唯一进度权威 | R:code:docs/architecture.md, code:docs/prd.md, code:docs/specs/017-perf-plugins-clothesline-capture.md, code:docs/specs/018-pond-ui-overhaul-pace-triage-ai-hybrid.md | A:- | S:001–019 均已合入 main；018（Pond 全量复刻、负载节流防闪、分诊重温、基础 AI 动作、双引擎 RRF 混合检索）已完成两轮跨模型复审清零并清理特性分支；019（缩略图自愈/可见优先/悬停播/富占位）已合入 main 并清理特性分支
 vision-and-architecture.md[SB6M]: F:产品愿景、2026-12-06 工程基线、市场研判与长期架构蓝图及 2026-12-07 修订版止损线规范 | R:code:docs/architecture.md, code:docs/specs/015-tree-plugin-gateway-vue-shell.md, code:docs/specs/backlog-archetype-classifier.md | A:- | S:不替代 architecture.md 契约；定义文件/SQLite/派生三层真相源与 MCP L0–L2 分级权限；2026-12-07 按 015 修订：下一顺位改为 015 M1 日常体验解锁与减法→M2 门面与 S2 双窗迁 Vue 3→M3 按需单档轻插件（生图目录试用 14 天后决定）→M4 软件成型后接 MCP，取消 500 条前禁插件旧线但不提前写空抽象
 
 ===/<repository>/docs/references/===
+competitors-repos.json[FG3M]: F:开源竞品横向调研的项目清单数据源，声明 34 个仓库的分组、类型、平台与核心能力，Stars 门槛为 500 | R:- | A:- | S:调研时点快照，仓库状态会变化，引用前须核对官网
 market-2026-11.md[SB3T]: F:2026-11 商业竞品与开源生态一手核验快照，记录存储模型、本地 AI 与 MCP 差异 | R:- | A:- | S:时效快照，版本与定价会过期，引用前需核对官网
 refto-spec.md[SU5M]: F:Refto.app 静态架构解析与运行态 UI 像素测量参考规格，为 assetry 刘海尺寸与交互定调提供基线 | R:code:docs/specs/001-v01-ui-prototype.md, code:docs/specs/004-browser-bridge-x-bookmark-sync.md | A:- | S:洁净室设计参考文档，未触碰授权逻辑；明确砍掉画布与媒体转码工具箱
 
@@ -310,4 +311,10 @@ monitor.go[RP7S]: F:以固定周期轮询系统负载采样器并结合聚焦/�
 pace_darwin.go[IH7M]: F:macOS 下经 purego 零 CGO 采样内存压力（sysctl kern.memorystatus_vm_pressure_level）、热状态/低电量模式（NSProcessInfo）与电池供电态（IOKit） | R:code:internal/core/pace/policy.go, code:internal/core/pace/monitor.go | A:SampleSystem | S:仅 darwin 编译零 CGO；IOKit Copy 对象成对 CFRelease、Get 对象不释放；objc 调用前校验 respondsToSelector 且任一探针失败安全降级未知/正常
 pace_other.go[IH3T]: F:非 macOS 平台下系统负载采样的安全降级桩，恒返回未知热态、正常内存、非电池与聚焦可见 | R:code:internal/core/pace/policy.go | A:SampleSystem | S:仅 !darwin 编译，绝不误暂停后台队列
 policy.go[DP8S]: F:定义三维负载节流样本/决策模型与纯函数 Decide（含 20 秒高温冷却缓冲），区分 paused 与 reduced 档位 | R:code:internal/core/pace/monitor.go | A:ThermalState, MemoryPressure, Level, Sample, Decision, Decide | S:高温/冷却期内/内存高压/Hidden 触发 paused；失焦（2.5x）/电池（2.5x）/fair（2x，封顶 4x）仅触发 reduced 并暂停动效，绝不因失焦暂停后台保刘海收容链路
+
+===/<repository>/docs/references/survey-2026-12/===
+assetry_competitors_typst_2026.pdf[SG3L]: F:由 report.typ 与 data.json 渲染生成的两页 A4 竞品横向对比报告，数据截至 2026-12-10 | R:code:docs/references/survey-2026-12/report.typ, code:docs/references/survey-2026-12/data.json | A:- | S:生成产物勿手改，改数据后须重跑 Typst 重新生成
+data.json[FG3L]: F:供 Typst 报告渲染的结构化竞品数据，按参考基线、活跃、放缓、停滞四区收录 37 个项目的 Stars、协议、首发、提交数与状态 | R:code:docs/references/survey-2026-12/report.typ | A:- | S:数据截至 2026-12-10 的快照，Stars 与状态会过期，引用前须复核
+report.typ[SG3S]: F:读取 data.json 渲染 A4 竞品对比报告的 Typst 模板，定义十列表格、分页表头与状态配色，状态按最近提交 30 天、120 天分界 | R:code:docs/references/survey-2026-12/data.json | A:- | S:改 data.json 后须重跑 Typst 同步生成 PDF，勿手改 PDF
+repos-full.json[FG3M]: F:全量开源竞品调研的项目清单，声明 38 个仓库的分组、类型、平台与核心能力，不设 Stars 门槛 | R:code:docs/references/survey-2026-12/data.json | A:- | S:含 Droppy 共 38 项，比 data.json 的 37 项多一项，改动须同步核对
 
