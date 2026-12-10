@@ -1,6 +1,6 @@
 # assetry · 技术架构
 
-**更新**：2026-12-08　**关联**：v0.1/v0.2 主体代码、006–015 与 **016 v2 单轨架构、SQLite V5、百倍性能重塑与代码减半（`feat/v2-perf-slim-overhaul`）** 已落地；数据模型、库布局与接口契约以本文为准
+**更新**：2026-12-10　**关联**：v0.1/v0.2 主体代码、006–017 已合入 `main`，**018 Pond 全量前端视觉复刻、负载节流防闪、SQLite V6、分诊重温、基础 AI 动作与语义混合检索（`feat/018-pond-ui-pace-triage-ai-hybrid`）** 已完成开发与两轮复审；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
@@ -12,9 +12,9 @@ flowchart TD
     VueUI["VueShell (frontend/) · 唯一默认主窗与设置抽屉（Vue 3 + TS · assetry-app://）"] -->|"mygo.BindAs IPC + assetry-media://"| Facade["Facade (internal/facade) · 主线程串行能力门面 + 无锁只读媒体服务"]
     Facade -->|"mygo.RunOnMain 串行写库"| Core
     Facade -.->|"atomic.Pointer[MediaSnapshot] 零主线程直读"| Core
-    Core --> CoreSub["internal/core/{appconfig,ocrhelper,model,libfs,ai,identity,schema,ingest}"]
-    Core --> Disk["可见数据目录 ~/assetry/（.assetry/hub.sqlite、收件箱/、收藏夹/media/、workspaces/）+ 多用户挂载目录（零 .assetry 污染）"]
-    Core -.->|"JSON 子进程协议"| Helper["ocr-helper (Swift) · Apple Vision OCR + QLThumbnailGenerator"]
+    Core --> CoreSub["internal/core/{appconfig,ocrhelper,model,libfs,ai,identity,schema,ingest,capture,pace}"]
+    Core --> Disk["可见数据目录 ~/assetry/（.assetry/hub.sqlite、收件箱/、收藏夹/media/、screenshots/、workspaces/）+ 多用户挂载目录（零 .assetry 污染）"]
+    Core -.->|"JSON / NDJSON 常驻池协议"| Helper["ocr-helper (Swift) · Apple Vision OCR + QLThumbnailGenerator + NLContextualEmbedding/FeaturePrint"]
     Core --> Adapters["mygo 适配层 · sqlite / 废纸篓 / prefs / win.Update"]
     Adapters --> Mygo["github.com/egoist/mygo"]
     Ext["browser-extension · MV3 扩展（Chrome / Edge）"] -->|"127.0.0.1:41627..41646 /v1/*"| Bridge["LocalBridge (internal/core/bridge) · 动态端口 / 配对 / 鉴权 / 限流 / 代下载"]
@@ -26,11 +26,11 @@ flowchart TD
 | 模块 | 职责（一句话） | 入口文件/目录 | 备注（坑/边界） |
 |---|---|---|---|
 | `NotchUI` | 管顶部刘海定位、无刘海药丸、悬停展开/收起与拖放接入 | `internal/ui/notch.go`、`notch_state.go`、`notch_darwin.go` | `mygo` `Panel` + `Frameless` + `Transparent`；非刘海屏收起宿主窗缩至 `84×18 pt`（`PillWidth+24`）防压状态栏图标；收起态仅覆盖药丸热区消除透明死区；暖炭黑 `#292923` 外壳 + `ui.Path` Metal 绘制顶部耳翼 |
-| `VueShell` | 唯一默认三栏主窗与四分区设置抽屉：绝对定位虚拟瀑布流/帖子流、文档与日记工作台、检查器、交互资产树概念占位、主题/偏好、AI 提供方与规则试跑、损坏恢复与扩展配对 | `frontend/src/`、`internal/ui/vue_window.go` | 全窗 `WKWebView` 承载 Vue 3 + Vite + TS（5 个最小依赖），静态产物 `go:embed` 随单二进制打包；拖入走 `vueWin.OnFileDrop`；经 `assetry:changed` / `assetry:notice` / `assetry:open-settings` / `assetry:select-item` 与原生菜单和刘海联动 |
-| `StorageCore` | Hub 多挂载打开/迁移、工作台文件原语、O(1) 内存索引与无锁 `MediaSnapshot`、OCR/缩略图/AI 摘要队列调度、对账、异步收容提交 | `internal/core/` + 9 个领域子包 | 唯一写库入口；子包单向依赖受 `verify.sh` R1–R5 守卫强制约束，`CGO_ENABLED=0`；016 起已退役旧单库兼容与生图 Prompt/插件模块 |
-| `StorageCore/identity` & `schema` | Crockford Base32 ULID、`assetry://` URI、SQLite V1–V5 迁移、不可轮转 pre-migration 副本、FTS5 分词与只读列探测 | `internal/core/identity/`、`internal/core/schema/` | V1–V4 历史 DDL 与字面量版本号冻结；V5 增量加 `items.pixel_w`/`pixel_h` 与 `idx_items_active_created` 复合索引并保留独立 `pre-v5` 备份，消除开库逐图读盘 |
+| `VueShell` | 唯一默认三栏 Island 主窗与五分区设置抽屉：Pond 设计体系、四视图虚拟画廊（含 BlurHash/防闪/主色筛选）、分诊叠堆、收藏夹帖子流、文档与日记工作台、检查器（AI 动作与相似素材）、插件槽托管与受信迷你浮窗 | `frontend/src/`、`internal/ui/vue_window.go` | Content 型主窗并排承载受信 Vue WebView 与复用 `Untrusted: true` 插件槽（禁 `iframe`）；`frontend/package.json` 生产依赖锁定仅 `vue`，静态产物 `go:embed` 随单二进制打包；经 `assetry:changed` / `assetry:notice` / `assetry:pace-changed` 等事件与原生刘海联动 |
+| `StorageCore` | Hub 多挂载打开/迁移、工作台文件原语、O(1) 内存索引与无锁 `MediaSnapshot`/`EmbeddingIndexSnapshot`、OCR/缩略图/视觉/嵌入/AI 摘要队列调度、分诊重温与异步收容提交 | `internal/core/` + 11 个领域子包 | 唯一写库入口；子包单向依赖受 `verify.sh` R1–R7 及 `pace` 守卫强制约束，`CGO_ENABLED=0` |
+| `StorageCore/identity` & `schema` | Crockford Base32 ULID、`assetry://` URI、SQLite V1–V6 迁移、不可轮转 pre-migration 副本、FTS5 分词与只读列探测 | `internal/core/identity/`、`internal/core/schema/` | V1–V5 历史 DDL 与字面量版本号冻结；V6 增量建 `item_visual`/`item_triage`/`item_embeddings` 三张派生表并保留独立 `pre-v6` 备份，不宽化 `items` 主表 |
 | `StorageCore/ingest` | 本地/粘贴/外部图片三段式异步准备、库级取消与进程级卡死写盘上限（`stuckLimit=4`） | `internal/core/ingest/`、`internal/core/ingest_commit.go` | 只碰文件系统与 `model`/`libfs`，禁止依赖 `sqlite` 或 `schema`；取消或被拒时零分配 `uid` |
-| `VisionOCRHelper` | 独立小型 Swift CLI：Apple Vision 识别图片文字、Quick Look 生成缩略图 | `ocr-helper/` | 无网络依赖、零模型下载；JSON 输入/输出；`pdftext` 后补 |
+| `VisionOCRHelper` | 独立小型 Swift CLI / `--serve` 常驻池：Apple Vision 识字、Quick Look 缩略图、`NLContextualEmbedding` + `VNGenerateImageFeaturePrintRequest` 端侧嵌入 | `ocr-helper/` | 无网络依赖、零模型下载；JSON/NDJSON 协议；文本嵌入持锁串行统一走 `.simplifiedChinese` 向量空间 |
 | `mygo 适配层` | 用小型接口包住 SQLite、系统废纸篓与应用偏好 | `internal/core/`、`internal/ui/preferences.go` | 单测不碰真库；`mygo` 0.x 升级只改这一层；库数据禁止放应用数据目录 |
 | `LocalBridge` | 只监听 `127.0.0.1` 的本地 HTTP 服务：扩展配对、令牌鉴权、限流、请求校验、桌面端代下载图片 | `internal/core/bridge/` | 不碰 SQLite 与 `LibraryStore`，写库经 UI 层实现的 `Backend` 接口投递主线程；详见第七节 |
 | `BrowserExtension` | Chrome / Edge 共用的 MV3 扩展：右键与快捷键收集、X 书签被动拦截与同步 | `browser-extension/` | 纯原生 JS、零构建，只申请最小权限；详见第六节 |
@@ -271,7 +271,7 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - **AI 配置文件与 SSRF / 凭据安全（`internal/core/ai_config.go`、`internal/core/ai_client.go`）**：
   - 配置文件落盘于 `os.UserConfigDir()/assetry/ai-config.json`（目录 `0700`、文件 `0600`、复用 `internal/core/configfile.go` 的 `WriteConfigFileAtomic` 原子写入），绝不写入资产库目录或日志；011 升级为 v2 多提供方结构（`{ "version": 2, "providers", "features", "rules" }`），兼容读取 010 v1 扁平配置（仅在内存升级、首次保存前自动备份 `ai-config.v1.bak.json`），更高未知版本只读拒写，损坏文件保留原文件并另存 `.corrupt-` 备份。
   - `ValidateAIBaseURL` 仅放行本机环回 `http://`（`127.0.0.1` / `localhost` / `[::1]`，供 Ollama/LM Studio/Magpie 使用）与公网 `https://`；`OpenAICompatClient` 将 `chat` 与新增 `AIModelLister.ListModels`（`GET <BaseURL>/models`，兼容 `data[].id` 与 `models[].name`，去重排序上限 500）统一收敛到 `doGuardedRequest`，共用 `DialContext`/`Control` 防 DNS 重绑定、代理目标本地 DNS 预检、逐跳重定向守卫（最多 3 跳、禁 HTTPS→HTTP 降级、禁跳环回/内网、跨 Host 剥离 `Authorization`）、1MB 上限与 `redactAPIKey` 密钥脱敏。
-  - 独立设置窗口（`internal/ui/settingswindow.go`、`settings_models.go`）以 `core.MaskAPIKey` 掩码展示密钥，编辑入口默认启用 `TextInput.Password()`（无障碍树与日志零明文泄露），离开分区/隐藏窗口时收起明文展示，支持脏草稿防覆盖与缓存修订号外部变更提示。
+  - 前端设置抽屉（`frontend/src/components/SettingsModal.vue`，016 已退役旧原生 `settingswindow.go`）以 `core.MaskAPIKey` 掩码展示密钥，密码输入框默认掩码防无障碍树与日志明文泄露，并提供 OpenAI 兼容 / Ollama / LM Studio 一键预设与模型探测。
 - **异步 AI 标题摘要队列（`internal/core/ai_summary_queue.go`）**：
   - 按 `features["title_summary"]` 绑定的提供方与模型执行（任务记录 `ProviderID`），未开启或未配置时零网络请求；主线程由 `AppController.pumpAISummary` 按固定并发 2 调度，失败遇库只读/失联/写库错误立即止损停拉；批量补生成按 `aiBatchKeys` 优先领取且不作废在途自动任务。
   - 用户在详情页手动改名（`UpdateTitle` / `UpdateGroupTitle`）自动写入 `external_meta.title_locked = true`；队列写回时先在数据库侧复验 `title_locked` 并用原值 CAS 事务守卫提交，多成员组按 `processing > pending > failed > 全员 ready > ""` 聚合状态；成功同步更新同组全部成员 `items.name` 与 `items_fts`，失败仅记 `ai_title_status="failed"` 与脱敏 `ai_title_error`，绝不覆写原规则标题。
@@ -512,3 +512,32 @@ flowchart LR
 
 - **纯 Go 接管子包（`internal/core/capture/`，受 `verify.sh` R7 守卫约束）**：自动在 Hub 内建立受管 `screenshots/` 挂载（V4 CHECK 兼容，按规范根路径归一为 `system_screenshots` 保护防重命名/移除）；按「先落锁后改偏好」原则原子写入 `~/Library/Application Support/assetry/screencapture-takeover.json`（`0700/0600`，含 `pid/exe/ours_path/original`，精确记录 `absent` 键）；启动前经 `pgrep -x Tendedero` 精确探测冲突并拒绝抢占，崩溃重启沿用锁内 `original` 绝不重快照，退出与 `SIGINT/SIGTERM` 执行比较后无损还原（绝不覆写中途手改路径），另提供 `assetry --restore-screencapture` CLI 逃生命令。
 - **尾字节校验与隐私粘贴**：纯 Go 校验 PNG/JPEG/GIF/WebP/HEIC·MOV·MP4 完整尾字节 + 300ms 双 `stat` 稳定窗口，经 purego `getxattr` 读 `kMDItemIsScreenCapture` 自动加「截图」标签并走主线程 `RegisterMountFiles` 原地入库自动挂入挂线右区；剪贴板粘贴入口接入 `IsSecureEventInputEnabled` 与隐私 pasteboard marker 过滤。
+
+## 十一、018 Pond 前端全量复刻、负载节流防闪、分诊重温、基础 AI 动作与语义混合检索（2026-12-10）
+
+> 对应规格：`docs/specs/018-pond-ui-overhaul-pace-triage-ai-hybrid.md`（分支 `feat/018-pond-ui-pace-triage-ai-hybrid`，已完成开发、全量验证与两轮独立只读复审，待确认合入 `main`）。全程保持 `CGO_ENABLED=0`、前端生产依赖锁定仅 `vue`、用户挂载目录零 `.assetry` 污染。
+
+### 11.1 Pond 设计体系与 Island 三栏前端（`frontend/src/styles/ds/`、`App.vue`、`GalleryView.vue`、`TopToolbar.vue`）
+
+- **设计令牌与字体**：移植 Pond v2.10.0 219 项语义令牌（OKLCH + Display P3、15 色 Accent、`0.5px` Retina 细边框、7 档字号阶梯与 `linear()` 弹簧/滑动曲线），配套 5 份 OFL 1.1 离线字体（Inter Variable + JetBrains Mono，致谢见 `NOTICE`），彻底移除旧 `styles/tokens.css` 与全部遗留变量。
+- **Island 三栏与四视图**：主窗采用 Island 悬浮三栏（可折叠/拖拽调宽的侧栏与检查器，动画期冻结画廊重排防抖动、结束后按锚点恢复），支持瀑布流/等格/等高/列表四视图、卡片密度 `[0, 1]`（默认 `0.5`，Go/JSON 用 `*float64` 精确保存 `0` 值并兼容旧客户端 `nil`）、排序与主色筛选；原生 `popover` 视图调节面板全生命周期同步 `view-options-open` 并入 `pluginSlotSuppressed`，防止原生插件槽遮挡。
+
+### 11.2 纯 Go 系统负载节流与 SQLite V6 派生层（`internal/core/pace/`、`schema/sqlite_repo.go`、`visual.go`）
+
+- **三维负载节流（`internal/core/pace/`，受 `verify.sh` 叶子包守卫约束）**：每 5s 通过 purego/sysctl/IOKit/Foundation 采样内存压力（`kern.memorystatus_vm_pressure_level`）、电池态、热状态（含 20s 冷却缓冲）与窗口聚焦/隐藏态。高温、内存高压或窗口隐藏触发 `paused` 暂停后台队列；失焦（`2.5x`）、电池（`2.5x`）或 `fair` 热态（`2x`，封顶 `4x`）触发 `reduced` 延后重泵（经 `paceDelayedGrant` 一次性放行窗口，避免失焦卡死刘海收容或定时器死循环），同步向前端派发 `assetry:pace-changed` 控制 `html[data-motion-paused]`。
+- **SQLite V6 派生表与视觉防闪**：`V1–V5` DDL 冻结不变；`V5 → V6` 强制生成独立不轮转 `pre-v6` 备份，单事务幂等建 3 张派生表（`item_visual`、`item_triage`、`item_embeddings`，`ON DELETE CASCADE`），不 `ALTER` 宽化 `items` 主表。Go 侧纯标准库生成 4×3 BlurHash 与 4096 桶 Top5 主色板；前端提供 32×32 BlurHash 惰性解码（单卡 ~0.14 ms）、`useHeldImage` 双层暂留防闪切图（250ms 封顶）与并发 3 / 队列 24 解码队列。
+
+### 11.3 收件箱分诊、每日重温与确定性规则铁律（`internal/core/triage.go`、`TriageDeckView.vue`、`RediscoverStrip.vue`）
+
+- **分诊与撤回闭环**：`TriageQueue` 展示未锁定且未延后到期的原始资料，支持 `P`（升为正式资产并加锁）/ `H`（延后 3 天）/ `J`/`K` / `Space` / `Cmd+Z` 撤回（撤回 `P` 经 `SetTierRequest.Unlock` 调用 `SetItemsAssetTierWithLock(..., source, false)` 恢复未锁定态回队，且分诊页 `Cmd+Z` 独立于删除撤回栈）；全部写操作后端均校验 `checkItemMetadataWritable` 拦截只读/离线挂载。
+- **每日重温与规则白名单**：`RediscoverItems` 按 `日期 + library_uid` 确定性抽取 30 天前旧资产并支持 30 天内关闭去重；`ai_rules.go` 与智能视图硬性拒绝引用异步派生字段（`ai_summary`/`ocr_status`/`embedding`/`dominant_colors` 等）。
+
+### 11.4 基础 AI 动作与安全写回（`internal/core/ai/ai_actions.go`、`ai_actions_store.go`、`AIActionPanel.vue`）
+
+- **预设与按需三动作**：内置 OpenAI 兼容 / Ollama（`127.0.0.1:11434/v1`）/ LM Studio（`127.0.0.1:1234/v1`）预设；提供总结、翻译、提炼要点三动作，长文自动分块 map-reduce，剥离 `<think>` 思考段，全链路经 `doGuardedRequest` SSRF 与密钥脱敏守卫；面向环回地址的交互式请求经 `aiInteractiveLocal` 互斥暂停后台摘要队列防争抢本地算力。
+- **Diff+CAS 与原帖守卫**：`ApplyAIActionNote` 强制校验 `checkItemMetadataWritable`、X 帖原帖正文守卫与 `preserveLegacyXPostMeta` 保全、SQL 级 CAS（`meta` 表 `NOT NULL` 约束守卫 + `ErrAIActionNoteConflict`）与同事务 FTS 重建；`SaveAIActionMarkdown` 复用工作台原语落盘在线可写挂载并写 `derived_from` 双向血缘。
+
+### 11.5 双引擎语义嵌入与 RRF（k=60）混合检索（`ocr-helper/.../Embedder.swift`、`internal/core/embeddings.go`、`facade`）
+
+- **双引擎策略与向量空间隔离**：文本嵌入优先使用配置的 Ollama/API `/v1/embeddings`，离线或未配置时无缝回退 Swift `NLContextualEmbedding(.simplifiedChinese)`（持锁串行推理规避 CoreML 多线程崩溃，中英共享 512 维统一空间；仅当本机缺失中文模型资产时回退 `.english` 并独立标示 `swift:nl-contextual-en-v1`）；图片特征走 `VNGenerateImageFeaturePrintRequest`（`swift:vn-featureprint-v1`）。API 回退 Swift 时按真实 `actualModelKey` 落库并对主目标模型记失败标记防止队列重复领取死循环；`writeItemEmbedding` 强制同 `(space, model_key)` 维度一致性守卫。
+- **无锁量化矩阵与 RRF 融合**：向量以 `int8 + float32 scale` BLOB 落盘 `item_embeddings`，内存按 `atomic.Pointer[EmbeddingIndexSnapshot]` 无锁发布，纯 Go 分片并发暴力点积在 Apple M4 上 10k×1024 实测 **1.78 ms/op**；`facade.Search` 在 `searchMode='hybrid'` 下与中文 FTS5 按标准 RRF（`Σ 1/(60 + rank)`）融合排序，前端采用 120ms 关键词首出 + 300ms/回车语义重排两段式策略，检查器提供 `GetSimilarItems` 相似素材推荐。

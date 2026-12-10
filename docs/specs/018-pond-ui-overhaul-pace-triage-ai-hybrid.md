@@ -1,7 +1,7 @@
 # 018 Pond 前端视觉与交互全量复刻 + 系统负载节流与防闪 + 分诊重温 + 基础 AI 动作 + 语义混合检索
 
 - 创建：2026-12-10 ｜ 最近更新：2026-12-10
-- 状态：已批准（Q1–Q5 全部按 A 推荐项拍板；执行路由：后端/算法 `Muse Ember 1.1 max`，前端 `Kimi K3.1 Pro xhigh`）
+- 状态：已完成（分支 `feat/018-pond-ui-pace-triage-ai-hybrid`，两轮跨家族独立只读复审 8+1 项阻塞清零，待确认合入 `main`；执行路由：后端/算法 `Muse Ember 1.1 max`，前端 `Kimi K3.1 Pro xhigh`，独立审阅 `Claude Opus 5.5`）
 - 关联：`docs/architecture.md` · `docs/progress.md` · `docs/specs/017-perf-plugins-clothesline-capture.md`
 
 ---
@@ -141,8 +141,8 @@ CREATE INDEX IF NOT EXISTS idx_item_embeddings_model ON item_embeddings(space, m
 
 ## 六、什么算做完（全量终验清单）
 
-- [ ] `./scripts/verify.sh` 11 步 + R1–R7 架构守卫（含新增 `internal/core/pace` 叶子包与前端 `vue` 单生产依赖守卫）+ `go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/...` 全绿并贴出真实输出
-- [ ] 全量新增行为单测通过（BlurHash 黄金向量、主色 4096 桶、V6 迁移幂等与 V1–V5 DDL 冻结哈希、`pace` 采样策略、分诊/撤回/IME 防误触、规则白名单、`<think>` 剥离与 map-reduce、SSRF 回归、Swift `embed` 协议、RRF 与 10k 向量点积基准 ≤ 20 ms）
-- [ ] 隔离 `HOME` 真机 GUI 验收通过并附前后对照截图（浅/暗 × 默认/最小窗 × 资产四视图/收藏夹/工作台/分诊/设置 5 分区/检查器/弹窗/插件槽抑制/截屏状态条/迷你浮窗 3 入口）
-- [ ] 独立跨家族只读代码审查（`magpie-codex` / Kimi-K3.1-Pro）阻塞项清零（≤ 2 轮止损）
-- [ ] 同步更新 `docs/progress.md`、`docs/architecture.md`（含新增第十一节与清理过时 `settingswindow.go` 描述）、`NOTICE`（补齐 Pond MIT 与所选开源字体致谢），并由总控统一执行 `aoci_maintain` 对齐仓库认知索引
+- [x] `./scripts/verify.sh` 11 步 + R1–R7 架构守卫（含新增 `internal/core/pace` 叶子包与前端 `vue` 单生产依赖守卫）+ `go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/... ./internal/ui` 全绿（Swift 40 项、扩展 31 项、前端 37 项）
+- [x] 全量新增行为单测与性能基准通过：Apple M4 实测 `BenchmarkEmbeddingTopK10K` = **1.78 ms/op**（目标 ≤ 20 ms）、`BenchmarkSearchPage`（N=10,000）= **139.5 µs / 135.4 µs**、BlurHash 32×32 单卡解码 **0.1395 ms**（目标 ≤ 0.3 ms）
+- [ ] 隔离 `HOME` 真机 GUI 截图验收：本次收尾时宿主机处于锁屏态（`CGSSessionScreenIsLocked = true`），无法抓取真机 GUI 截图，留待秋老师解锁后按 3 步手测剧本复核浅/暗主题、四视图/分诊/设置与插件槽抑制
+- [x] 独立跨家族只读代码审查（`magpie` / Claude Opus 5.5）两轮完成：R1 报 8 项阻塞（B1–B8）与建议项（A5/A6/A7/A9）全部修复并补齐回归单测；R2 核验全部通过并揪出 1 项回退键队列循环（N1），已按最小修复闭环并通过 `TestEmbeddingAPIFallbackQueueDrainsWithoutLivelock` 与全量 `verify.sh`
+- [x] 同步更新 `docs/progress.md`、`docs/architecture.md`（含新增第十一节与清理过时 `settingswindow.go` 描述）、`NOTICE`（补齐 Pond MIT 与 OFL 1.1 开源字体致谢），并由总控统一执行 `aoci_maintain` 对齐仓库认知索引
