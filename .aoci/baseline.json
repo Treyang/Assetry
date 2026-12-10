@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-04T18:31:07Z",
-  "updated_at": "2026-12-10T08:55:10Z",
+  "updated_at": "2026-12-10T10:52:43Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -35,9 +35,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "c3f38401388882a93b8b5750db993785074d4f00812ec82b2ed99730290cb722",
-      "size": 111207,
-      "normalized_sha256": "c3f38401388882a93b8b5750db993785074d4f00812ec82b2ed99730290cb722"
+      "sha256": "3bc26cc5ebcae22b90bab0bf7b167c7e4c357699430987b29d978549146e79f8",
+      "size": 111172,
+      "normalized_sha256": "3bc26cc5ebcae22b90bab0bf7b167c7e4c357699430987b29d978549146e79f8"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -134,9 +134,9 @@
     },
     "docs/architecture.md": {
       "role": "index",
-      "sha256": "7b2ba7f4e6bbad9fd53e6d66d676e46e7adf6259e6fe008e81dd35b2ac661a54",
-      "size": 83265,
-      "normalized_sha256": "7b2ba7f4e6bbad9fd53e6d66d676e46e7adf6259e6fe008e81dd35b2ac661a54"
+      "sha256": "76392abf73367d5b465720c53668675f40118099807c94956dfd45763aa9abd7",
+      "size": 83139,
+      "normalized_sha256": "76392abf73367d5b465720c53668675f40118099807c94956dfd45763aa9abd7"
     },
     "docs/prd.md": {
       "role": "index",
@@ -146,9 +146,9 @@
     },
     "docs/progress.md": {
       "role": "index",
-      "sha256": "c6147f32f351b42c88c958649771fc292304ce7d5d3f5f37a964bdebbc773cd7",
-      "size": 30774,
-      "normalized_sha256": "c6147f32f351b42c88c958649771fc292304ce7d5d3f5f37a964bdebbc773cd7"
+      "sha256": "b5c9fdbbe3844af55d9327610416abf1137bbb3b64ec9fdaf5400243ad2d7b72",
+      "size": 30528,
+      "normalized_sha256": "b5c9fdbbe3844af55d9327610416abf1137bbb3b64ec9fdaf5400243ad2d7b72"
     },
     "docs/references/market-2026-11.md": {
       "role": "index",
@@ -266,9 +266,9 @@
     },
     "docs/specs/018-pond-ui-overhaul-pace-triage-ai-hybrid.md": {
       "role": "index",
-      "sha256": "ed45bb6a378d2e53e343e66ba0dff94091d83f20f0cc87b9a06ba99fd6991b17",
-      "size": 19829,
-      "normalized_sha256": "ed45bb6a378d2e53e343e66ba0dff94091d83f20f0cc87b9a06ba99fd6991b17"
+      "sha256": "a70c5b9e5ec44dce8899535ad51b9ff2a910ec448eedf705006de2ef87fd6b3e",
+      "size": 19773,
+      "normalized_sha256": "a70c5b9e5ec44dce8899535ad51b9ff2a910ec448eedf705006de2ef87fd6b3e"
     },
     "docs/specs/backlog-archetype-classifier.md": {
       "role": "index",
