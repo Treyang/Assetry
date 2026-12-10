@@ -1334,6 +1334,7 @@ func (s *Service) AddMount(ctx context.Context, req AddMountRequest) (MountDTO, 
 		}
 		s.invalidateBootstrapCache()
 		s.notifyChanged("mount:add")
+		s.triggerInitialMountScan(st, m.UID)
 		return s.buildMountDTO(st, m), nil
 	})
 }
@@ -1363,8 +1364,21 @@ func (s *Service) CreateWorkspaceMount(ctx context.Context, req CreateWorkspaceR
 		}
 		s.invalidateBootstrapCache()
 		s.notifyChanged("mount:add")
+		s.triggerInitialMountScan(st, m.UID)
 		return s.buildMountDTO(st, m), nil
 	})
+}
+
+// triggerInitialMountScan 登记挂载后立即触发首次扫描：只起文件监听不扫存量时，
+// 已有文件要等下次窗口聚焦或文件变更才进库（GUI 实测新挂载长时间 0 条）。
+// 异步钩子在位时走它（后台全量扫描），否则同步对账兜底；扫描失败不回滚登记，
+// 后续聚焦扫描与监听事件会重试。
+func (s *Service) triggerInitialMountScan(st *core.LibraryStore, uid string) {
+	if s.rescanMount != nil {
+		_ = s.rescanMount(uid)
+		return
+	}
+	_, _ = st.ReconcileMount(uid)
 }
 
 func (s *Service) UpdateMountCapability(ctx context.Context, mountUID, capability string) (MountDTO, error) {

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-04T18:31:07Z",
-  "updated_at": "2026-12-10T18:12:31Z",
+  "updated_at": "2026-12-10T20:36:40Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -35,9 +35,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "8a1ef89c856568a0a277a6a1bef418c29a85d2404f61f64632be0995bd5e31f5",
-      "size": 116947,
-      "normalized_sha256": "8a1ef89c856568a0a277a6a1bef418c29a85d2404f61f64632be0995bd5e31f5"
+      "sha256": "ff7eb47744ad7741eca485ff7d5eb5daad91b2b454136be0b3ee3014a80cba89",
+      "size": 117164,
+      "normalized_sha256": "ff7eb47744ad7741eca485ff7d5eb5daad91b2b454136be0b3ee3014a80cba89"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -2049,18 +2049,18 @@
     },
     "internal/facade/facade.go": {
       "role": "index",
-      "sha256": "0ff4ce4f145229f3006c06dd9e87ce9166a06a3c7a8b822e0f23e07291ee353b",
-      "size": 55702,
-      "normalized_sha256": "0ff4ce4f145229f3006c06dd9e87ce9166a06a3c7a8b822e0f23e07291ee353b",
-      "format_sha256": "0ff4ce4f145229f3006c06dd9e87ce9166a06a3c7a8b822e0f23e07291ee353b",
+      "sha256": "79e657092becaeb039098101131cc306aaecd6e4ad020469721351e1630fea83",
+      "size": 56334,
+      "normalized_sha256": "79e657092becaeb039098101131cc306aaecd6e4ad020469721351e1630fea83",
+      "format_sha256": "79e657092becaeb039098101131cc306aaecd6e4ad020469721351e1630fea83",
       "format_kind": "gofmt"
     },
     "internal/facade/facade_test.go": {
       "role": "observe",
-      "sha256": "c5f2d2c75b65a70e86b54a5d07cf5b860921e9f8e342efe3a9ef5b04d54b9780",
-      "size": 64828,
-      "normalized_sha256": "c5f2d2c75b65a70e86b54a5d07cf5b860921e9f8e342efe3a9ef5b04d54b9780",
-      "format_sha256": "c5f2d2c75b65a70e86b54a5d07cf5b860921e9f8e342efe3a9ef5b04d54b9780",
+      "sha256": "7e0ee76875e5c903f398d9f2a9b61494ab43368b7fdc71b734f23a6e06a840ca",
+      "size": 65152,
+      "normalized_sha256": "7e0ee76875e5c903f398d9f2a9b61494ab43368b7fdc71b734f23a6e06a840ca",
+      "format_sha256": "7e0ee76875e5c903f398d9f2a9b61494ab43368b7fdc71b734f23a6e06a840ca",
       "format_kind": "gofmt"
     },
     "internal/facade/hybrid_search_test.go": {

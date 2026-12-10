@@ -1253,11 +1253,15 @@ func TestAddMountCapabilityRemoveAndRescan(t *testing.T) {
 	if mount.Capability != "read_only" || mount.Name != "外部资料夹" || mount.ItemCount != 0 {
 		t.Fatalf("挂载投影不正确: %+v", mount)
 	}
+	// 登记挂载即触发首次扫描（否则存量文件要等窗口聚焦/文件变更才进库）；DTO 计数为登记瞬间快照，异步扫描后刷新。
+	if len(f.rescans) != 1 || f.rescans[0] != mount.UID {
+		t.Fatalf("登记挂载应触发首次扫描并接线到注入的异步实现: %+v", f.rescans)
+	}
 	if err := f.svc.RescanMount(context.Background(), mount.UID); err != nil {
 		t.Fatalf("触发扫描失败: %v", err)
 	}
-	if len(f.rescans) != 1 || f.rescans[0] != mount.UID {
-		t.Fatalf("扫描请求应接线到注入的异步实现: %+v", f.rescans)
+	if len(f.rescans) != 2 || f.rescans[1] != mount.UID {
+		t.Fatalf("显式重扫应再次接线到注入的异步实现: %+v", f.rescans)
 	}
 
 	updated, err := f.svc.UpdateMountCapability(context.Background(), mount.UID, "read_write")
