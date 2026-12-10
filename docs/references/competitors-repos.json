@@ -1,0 +1,251 @@
+{
+  "meta": {
+    "title_line1": "个人本地资产库与 Agent 上下文底座",
+    "title_line2": "assetry 开源竞品横向调研（2026）",
+    "footer_left": "assetry 开源竞品横向对比",
+    "col_capability": "核心能力 / 生态",
+    "auto_derive_star_threshold": 500
+  },
+  "projects": [
+    {
+      "repo": "spacedriveapp/spacedrive",
+      "name": "Spacedrive",
+      "group": "reference",
+      "type": "本地资产 / DAM",
+      "platform": "桌面 / 跨设备",
+      "agents": "原地索引 + MCP / CLI"
+    },
+    {
+      "repo": "alejandrobujan/tendedero",
+      "name": "Tendedero",
+      "group": "reference",
+      "type": "刘海 / 顶边采集",
+      "platform": "macOS 顶边挂线",
+      "agents": "截屏挂线 + 本地 OCR"
+    },
+    {
+      "repo": "paperless-ngx/paperless-ngx",
+      "name": "Paperless-ngx",
+      "type": "本地资产 / DAM",
+      "platform": "自托管 Web",
+      "agents": "文档归档 + OCR / 全文搜"
+    },
+    {
+      "repo": "TagStudioDev/TagStudio",
+      "name": "TagStudio",
+      "type": "本地资产 / DAM",
+      "platform": "跨平台桌面端",
+      "agents": "原地挂载 + 多维标签"
+    },
+    {
+      "repo": "tagspaces/tagspaces",
+      "name": "TagSpaces",
+      "type": "本地资产 / DAM",
+      "platform": "桌面 / Web / 移动",
+      "agents": "原地文件打标 + 无锁库"
+    },
+    {
+      "repo": "allusion-app/Allusion",
+      "name": "Allusion",
+      "type": "本地资产 / DAM",
+      "platform": "跨平台桌面端",
+      "agents": "视觉参考库 + 瀑布流"
+    },
+    {
+      "repo": "AhmedKhan-GH/falcon",
+      "name": "Falcon",
+      "type": "本地资产 / DAM",
+      "platform": "",
+      "agents": ""
+    },
+    {
+      "repo": "glebis/cull",
+      "name": "Cull",
+      "type": "本地资产 / DAM",
+      "platform": "",
+      "agents": ""
+    },
+    {
+      "repo": "maosensen/yAssets",
+      "name": "yAssets",
+      "type": "本地资产 / DAM",
+      "platform": "",
+      "agents": ""
+    },
+    {
+      "repo": "PermutationResearch/Loci",
+      "name": "Loci",
+      "type": "本地资产 / DAM",
+      "platform": "",
+      "agents": ""
+    },
+    {
+      "repo": "DyskLab/dyskfiles",
+      "name": "dyskfiles",
+      "type": "本地资产 / DAM",
+      "platform": "",
+      "agents": ""
+    },
+    {
+      "repo": "vulture-s/arkiv",
+      "name": "arkiv",
+      "type": "本地资产 / DAM",
+      "platform": "",
+      "agents": ""
+    },
+    {
+      "repo": "TheBoredTeam/boring.notch",
+      "name": "TheBoringNotch",
+      "type": "刘海 / 顶边采集",
+      "platform": "macOS 刘海",
+      "agents": "文件架 + AirDrop"
+    },
+    {
+      "repo": "Lakr233/NotchDrop",
+      "name": "NotchDrop",
+      "type": "刘海 / 顶边采集",
+      "platform": "macOS 刘海",
+      "agents": "临时文件架 + AirDrop"
+    },
+    {
+      "repo": "iordv/Droppy",
+      "name": "Droppy",
+      "type": "刘海 / 顶边采集",
+      "platform": "",
+      "agents": ""
+    },
+    {
+      "repo": "JoshuaT1105/FunNotch",
+      "name": "FunNotch",
+      "type": "刘海 / 顶边采集",
+      "platform": "",
+      "agents": ""
+    },
+    {
+      "repo": "Codseus/NotchMore",
+      "name": "NotchMore",
+      "type": "刘海 / 顶边采集",
+      "platform": "",
+      "agents": ""
+    },
+    {
+      "repo": "YusufEmreYazici/Centik",
+      "name": "Çentik",
+      "type": "刘海 / 顶边采集",
+      "platform": "",
+      "agents": ""
+    },
+    {
+      "repo": "OrtexIsArtem/vortex",
+      "name": "Vortex",
+      "type": "刘海 / 顶边采集",
+      "platform": "",
+      "agents": ""
+    },
+    {
+      "repo": "karakeep-app/karakeep",
+      "name": "Karakeep",
+      "type": "书签 / 收藏收容",
+      "platform": "自托管 Web / 移动",
+      "agents": "全类型收藏 + OCR/MCP"
+    },
+    {
+      "repo": "usememos/memos",
+      "name": "Memos",
+      "type": "书签 / 收藏收容",
+      "platform": "自托管 Web",
+      "agents": "轻笔记时间线 + MCP"
+    },
+    {
+      "repo": "ArchiveBox/ArchiveBox",
+      "name": "ArchiveBox",
+      "type": "书签 / 收藏收容",
+      "platform": "自托管 CLI / Web",
+      "agents": "网页全量归档 + 离线快照"
+    },
+    {
+      "repo": "linkwarden/linkwarden",
+      "name": "Linkwarden",
+      "type": "书签 / 收藏收容",
+      "platform": "自托管 Web / 移动",
+      "agents": "网页快照 + 本地 AI 打标"
+    },
+    {
+      "repo": "joedanz/xbook",
+      "name": "xbook",
+      "type": "书签 / 收藏收容",
+      "platform": "",
+      "agents": ""
+    },
+    {
+      "repo": "siyuan-note/siyuan",
+      "name": "SiYuan",
+      "type": "知识库 / 工作台",
+      "platform": "桌面 / Web / 移动",
+      "agents": "本地块编辑 + 剪藏 / AI"
+    },
+    {
+      "repo": "logseq/logseq",
+      "name": "Logseq",
+      "type": "知识库 / 工作台",
+      "platform": "桌面 / 移动端",
+      "agents": "本地大纲日记 + 双链图谱"
+    },
+    {
+      "repo": "deta/surf",
+      "name": "Deta Surf",
+      "type": "知识库 / 工作台",
+      "platform": "跨平台桌面端",
+      "agents": "本地文件与网页 AI 笔记"
+    },
+    {
+      "repo": "reorproject/reor",
+      "name": "Reor",
+      "type": "知识库 / 工作台",
+      "platform": "跨平台桌面端",
+      "agents": "本地向量笔记 + Ollama"
+    },
+    {
+      "repo": "screenpipe/screenpipe",
+      "name": "Screenpipe",
+      "type": "端侧检索 / MCP",
+      "platform": "桌面后台服务",
+      "agents": "连续录屏 OCR + MCP"
+    },
+    {
+      "repo": "khoj-ai/khoj",
+      "name": "Khoj",
+      "type": "端侧检索 / MCP",
+      "platform": "桌面 / Web / 扩展",
+      "agents": "个人第二大脑 + 语义检索"
+    },
+    {
+      "repo": "MODSetter/SurfSense",
+      "name": "SurfSense",
+      "type": "端侧检索 / MCP",
+      "platform": "跨平台桌面端",
+      "agents": "离线文档 AI + 中文 OCR"
+    },
+    {
+      "repo": "basicmachines-co/basic-memory",
+      "name": "Basic Memory",
+      "type": "端侧检索 / MCP",
+      "platform": "本地 CLI / MCP",
+      "agents": "Markdown 图谱 + MCP"
+    },
+    {
+      "repo": "JshengZ/personal-ai-knowledge-base",
+      "name": "Personal AI KB",
+      "type": "端侧检索 / MCP",
+      "platform": "",
+      "agents": ""
+    },
+    {
+      "repo": "teknologika/mcp-local-knowledge",
+      "name": "mcp-local-knowledge",
+      "type": "端侧检索 / MCP",
+      "platform": "",
+      "agents": ""
+    }
+  ]
+}
