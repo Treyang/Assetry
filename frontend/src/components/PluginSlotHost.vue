@@ -127,13 +127,17 @@ onBeforeUnmount(() => {
   min-height: 120px;
   display: grid;
   place-items: center;
-  border-radius: 12px;
-  background: var(--surface);
+  border: var(--ds-border-width) solid var(--ds-border-subtle);
+  border-radius: var(--ds-radius-xl);
+  background: var(--ds-background-secondary);
+  box-shadow: var(--ds-shadow-raised);
   overflow: hidden;
 }
 .plugin-slot-hint {
-  color: var(--muted);
-  font-size: 11px;
+  color: var(--ds-foreground-tertiary);
+  font-size: var(--ds-text-small);
   pointer-events: none;
 }
+@media (prefers-reduced-motion: reduce) { .plugin-slot-host { transition: border-color var(--ds-duration-fast); } }
+html[data-motion-paused='true'] .plugin-slot-host { transition: border-color var(--ds-duration-fast); }
 </style>

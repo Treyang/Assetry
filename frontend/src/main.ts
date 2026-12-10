@@ -1,5 +1,5 @@
 import { createApp } from 'vue'
-import './styles/tokens.css'
+import './styles/ds/index.css'
 import App from './App.vue'
 
 // Pond 指针 / 键盘焦点分离：轻量监听切换 html[data-focus-source]（输入控件不受 pointer 抑制）。

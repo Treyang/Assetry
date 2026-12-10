@@ -1,7 +1,7 @@
 <script setup lang="ts">
 defineProps<{
   name: 'logo' | 'all' | 'bookmark' | 'untagged' | 'folder' | 'folder-open' | 'inbox'
-    | 'chevron-right' | 'chevron-down' | 'plus' | 'search' | 'refresh' | 'panel-right'
+    | 'chevron-right' | 'chevron-down' | 'chevron-left' | 'plus' | 'search' | 'refresh' | 'panel-right'
     | 'spark' | 'tag' | 'trash' | 'undo' | 'close' | 'copy' | 'external' | 'finder'
     | 'eye' | 'note' | 'calendar' | 'move' | 'more' | 'check' | 'lock' | 'unlock'
     | 'file-text' | 'video' | 'music' | 'code' | 'link' | 'alert' | 'save' | 'filter'
@@ -23,6 +23,7 @@ defineProps<{
     <template v-else-if="name === 'inbox'"><path d="M4 13.5 6.3 5.5h11.4l2.3 8v5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-5Z" /><path d="M4 13.5h4.5l1.5 2.2h4l1.5-2.2H20" /></template>
     <template v-else-if="name === 'chevron-right'"><path d="m9.5 6.5 5.5 5.5-5.5 5.5" /></template>
     <template v-else-if="name === 'chevron-down'"><path d="m6.5 9.5 5.5 5.5 5.5-5.5" /></template>
+    <template v-else-if="name === 'chevron-left'"><path d="m14.5 6.5-5.5 5.5 5.5 5.5" /></template>
     <template v-else-if="name === 'plus'"><path d="M12 5v14M5 12h14" /></template>
     <template v-else-if="name === 'search'"><g class="search-lens"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></g></template>
     <template v-else-if="name === 'refresh'"><path d="M20 11a8 8 0 1 0 2 5.3" /><path d="M20 4.5v6.5h-6.5" /></template>
@@ -68,7 +69,7 @@ defineProps<{
 
 <style scoped>
 .icon-svg { flex: 0 0 auto; }
-.accent-fill { fill: var(--accent); stroke: none; opacity: .78; }
-.accent-stroke { stroke: var(--accent); }
+.accent-fill { fill: var(--ds-accent); stroke: none; opacity: .78; }
+.accent-stroke { stroke: var(--ds-accent); }
 .solid-fill { fill: currentColor; stroke: none; }
 </style>
