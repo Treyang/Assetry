@@ -85,7 +85,10 @@ func (a *AppController) buildFacadeService() *facade.Service {
 			a.invalidateNotch()
 		},
 		TriggerOCR: func() { a.pumpOCR() }, TriggerAISummary: func() { a.pumpAISummary() },
-		GetBridgeStatus: func() facade.BridgeStatusDTO { return a.bridgeStatusDTO() },
+		// 018 M4 本地环回推理互斥门控（计数在 AppController，结束归零自动补泵）。
+		BeginAIActionLocal: func() { a.beginInteractiveAILocal() },
+		EndAIActionLocal:   func() { a.endInteractiveAILocal() },
+		GetBridgeStatus:    func() facade.BridgeStatusDTO { return a.bridgeStatusDTO() },
 		ResolvePairing: func(approve bool) error {
 			if a.bridge.pairing == nil {
 				return errors.New("当前没有等待审批的扩展配对请求")
