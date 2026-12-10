@@ -1,7 +1,7 @@
 # 瀑布流连续自适应平滑过渡 + X 帖子单卡呈现与重复修复
 
 - 创建：2026-12-03 ｜ 最近更新：2026-12-03
-- 状态：已完成待合入 `main`（2026-12-03 已完成 BE/FE 实现、Stage 4 独立审查 `PASS` 与 5 条建议项收口、10 步全量自检全绿与隔离环境真机 GUI 截图核查）
+- 状态：已完成并合入 `main`（2026-12-03 完成 BE/FE 实现、Stage 4 独立审查 `PASS` 与 5 条建议项收口、10 步全量自检全绿与隔离环境真机 GUI 截图核查）
 - 基线分支：`feat/ui-masonry-and-copy-polish`（commit `8ef8d35`，包含文案精简与初版瀑布流改动；实施前可先或随本轮一并合入 `main`）
 - 关联：`docs/architecture.md`（第六、七节）、`docs/specs/004-browser-bridge-x-bookmark-sync.md`
 

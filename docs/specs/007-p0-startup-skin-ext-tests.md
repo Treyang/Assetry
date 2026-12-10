@@ -1,7 +1,7 @@
 # P0 提效与体验闭环（启动自动恢复 + 暖纸换肤 + M4/M6 修复 + 扩展单测 + 文档校准）
 
 - 创建：2026-12-03 ｜ 最近更新：2026-12-03
-- 状态：已完成（2026-12-03：BE/FE 隔离实现合流、10 步 `verify.sh` 全绿、真机隔离 HOME 截图验收通过、Pi GLM-5.4 独立审查 PASS 且已顺手修复 S1/S2/S3/S5，待秋老师确认合入 `main`）
+- 状态：已完成并合入 `main`（2026-12-03：BE/FE 隔离实现合流、10 步 `verify.sh` 全绿、真机隔离 HOME 截图验收通过、Pi GLM-5.4 独立审查 PASS 且已顺手修复 S1/S2/S3/S5）
 - 关联：`docs/architecture.md`（3.1、4.6、4.8、6、8.6）、`docs/specs/005-ingest-off-main-thread.md`、`docs/prototypes/claude-redesign.html`
 
 ## 要做什么

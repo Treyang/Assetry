@@ -1,7 +1,7 @@
 # 010 · 收藏夹帖子流分区、可扩展设置详情页与 AI 标题摘要队列
 
 - 创建：2026-12-03 ｜ 最近更新：2026-12-03
-- 状态：待合入 `main`（2026-12-04 已完成开发、第 1 轮审查返修与运行态抽查）
+- 状态：已完成并合入 `main`（2026-12-04 完成开发、第 1 轮审查返修与运行态抽查）
 - 关联：`docs/architecture.md`、`docs/specs/009-dynamic-bridge-port-and-post-cards.md`
 - 约束：保持 `CGO_ENABLED=0`、零新增第三方 Go / Swift / npm 依赖、零 SQLite 表结构迁移（保持 V2）、零新增扩展权限
 

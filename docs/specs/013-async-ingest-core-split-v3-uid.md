@@ -1,7 +1,7 @@
 # 工程前置整合：后台可取消收容 + `internal/core` 拆包 + SQLite V3 `uid`
 
 - 创建：2026-12-04 ｜ 最近更新：2026-12-04
-- 状态：已批准（Stage 2 执行中 · D1=A / D2=A / D3=A / D4=B / D5=A / D6=A / D7=A / D8=A / D9=A / D10=A）
+- 状态：已完成并合入 `main`（后台可取消收容、`internal/core` 拆包与 SQLite V3 `uid` 全量落地 · D1=A / D2=A / D3=A / D4=B / D5=A / D6=A / D7=A / D8=A / D9=A / D10=A）
 - 关联文档：
   - 继承与合并：[005-ingest-off-main-thread.md](file:///Volumes/Tree/AI-related/projects/assetry/docs/specs/005-ingest-off-main-thread.md)（2026-12-03 已拍板第 1–3 题结论原样并入本文第 1 阶段）
   - 技术架构：[architecture.md](file:///Volumes/Tree/AI-related/projects/assetry/docs/architecture.md)（第 3.4、4.1、4.6、4.8、7.1、7.5、7.7、8.4 节）
