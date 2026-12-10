@@ -97,9 +97,9 @@ onBeforeUnmount(() => { disposed = true; seq++; window.clearTimeout(timer) })
 .similar-card { min-width: 0; display: flex; flex-direction: column; gap: var(--ds-space-xs); text-align: left; }
 .similar-thumb { position: relative; width: 100%; aspect-ratio: 1; display: grid; place-items: center; overflow: hidden; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); color: var(--ds-accent); transition: border-color var(--ds-duration-fast), box-shadow var(--ds-duration-fast); }
 .similar-card:hover .similar-thumb, .similar-card:focus-visible .similar-thumb { border-color: var(--ds-accent); box-shadow: var(--ds-shadow-raised); }
-.similar-image-stack, .similar-image, .similar-blurhash { position: absolute; inset: 0; width: 100%; height: 100%; }
-.similar-image { object-fit: cover; }
-.similar-blurhash { object-fit: cover; filter: blur(8px); transform: scale(1.15); }
+.similar-image-stack, :deep(.similar-image), :deep(.similar-blurhash) { position: absolute; inset: 0; width: 100%; height: 100%; }
+:deep(.similar-image) { object-fit: cover; }
+:deep(.similar-blurhash) { object-fit: cover; filter: blur(8px); transform: scale(1.15); }
 .similar-card > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ds-foreground-secondary); font-size: var(--ds-text-micro); }
 .similar-hint, .similar-error { margin: 0; font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); }
 .similar-error { color: var(--ds-danger-foreground); overflow-wrap: anywhere; }

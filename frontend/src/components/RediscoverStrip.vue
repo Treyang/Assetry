@@ -95,9 +95,9 @@ onBeforeUnmount(() => { disposed = true; seq++ })
 .rediscover-card:hover, .rediscover-card:focus-within { border-color: var(--ds-border-strong); }
 .rediscover-main { flex: 1; min-width: 0; min-height: 64px; display: flex; align-items: center; gap: var(--ds-space-lg); padding: var(--ds-space-md); padding-right: 32px; text-align: left; }
 .rediscover-thumb { position: relative; width: 48px; height: 48px; flex-shrink: 0; display: grid; place-items: center; overflow: hidden; border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); color: var(--ds-accent); }
-.rediscover-image-stack, .rediscover-image, .rediscover-blurhash { position: absolute; inset: 0; width: 100%; height: 100%; }
-.rediscover-image { object-fit: cover; }
-.rediscover-blurhash { object-fit: cover; filter: blur(8px); transform: scale(1.15); }
+.rediscover-image-stack, :deep(.rediscover-image), :deep(.rediscover-blurhash) { position: absolute; inset: 0; width: 100%; height: 100%; }
+:deep(.rediscover-image) { object-fit: cover; }
+:deep(.rediscover-blurhash) { object-fit: cover; filter: blur(8px); transform: scale(1.15); }
 .rediscover-copy { min-width: 0; display: flex; flex-direction: column; gap: var(--ds-space-xs); }
 .rediscover-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ds-foreground-secondary); font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); }
 .rediscover-copy time { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); font-variant-numeric: tabular-nums; }

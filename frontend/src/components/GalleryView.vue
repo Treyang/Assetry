@@ -21,6 +21,7 @@ const HeldCardImage = defineComponent({
     watch(failed, (f) => { if (f) emit('broken', mediaUrl.value) })
     return () => failed.value ? null : h('img', {
       ref: (node: unknown) => { emit('hd-ready', node as HTMLImageElement | null) },
+      style: props.cover.kind === 'image' ? { objectFit: 'cover', objectPosition: 'center' } : { objectFit: 'contain', objectPosition: 'center' },
       src: displayedSrc.value || undefined,
       alt: props.alt,
       class: 'media-img',
@@ -59,7 +60,8 @@ let frame = 0
 const layoutData = computed(() => {
   const data = layoutGallery(props.groups.map((group) => ({
     id: group.cover.id,
-    aspectRatio: group.cover.aspectRatio > 0 ? group.cover.aspectRatio
+    aspectRatio: (group.cover.kind === 'text' || group.cover.kind === 'code') && group.cover.previewText ? 1
+      : group.cover.aspectRatio > 0 ? group.cover.aspectRatio
       : group.cover.pixelWidth > 0 && group.cover.pixelHeight > 0 ? group.cover.pixelWidth / group.cover.pixelHeight : 4 / 3,
     hasMedia: Boolean(previewImageUrl(group.cover)),
     group,
@@ -305,7 +307,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .asset-card.is-selected .card-media { border-color: var(--ds-accent); box-shadow: 0 0 0 1px var(--ds-accent), var(--ds-shadow-raised); }
 .doc-placeholder { height: 100%; display: grid; place-items: center; position: relative; z-index: 1; background: radial-gradient(circle at 50% 34%, var(--ds-background-tertiary), transparent 44%), var(--ds-background-secondary); }
 .doc-chip { background: var(--ds-background-primary); color: var(--ds-foreground-secondary); border-radius: var(--ds-radius-sm); box-shadow: var(--ds-shadow-border); padding: 10px 16px; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-bold); letter-spacing: .06em; }
-.text-placeholder { height: 100%; padding: var(--ds-space-lg); background: var(--ds-background-primary); position: relative; z-index: 1; overflow: hidden; }
+.text-placeholder { height: 100%; padding: 36px 52px 40px var(--ds-space-lg); background: var(--ds-background-primary); position: relative; z-index: 1; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); }
 .text-placeholder p { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-body); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; word-break: break-word; text-align: left; }
 .select-check { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border-radius: var(--ds-radius-full); background: var(--ds-accent); color: #fff; display: grid; place-items: center; z-index: 2; box-shadow: var(--ds-shadow-raised); }
 .media-badges { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; pointer-events: none; z-index: 2; }

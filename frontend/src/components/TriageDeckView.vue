@@ -60,7 +60,7 @@ const HeldDeckImage = defineComponent({
       if (hash && isValidBlurHash(hash)) { try { placeholder = blurHashToDataUrl(hash) } catch { placeholder = '' } }
       return h('div', { class: 'deck-image-stack' }, [
         ...(placeholder ? [h('img', { class: 'deck-blurhash', src: placeholder, alt: '', 'aria-hidden': 'true' })] : []),
-        ...(failed.value ? [] : [h('img', { class: 'deck-image', src: displayedSrc.value || undefined, alt: imageProps.cover.title, draggable: false, decoding: 'async' })]),
+        ...(failed.value ? [] : [h('img', { class: 'deck-image', style: imageProps.cover.kind === 'image' ? { objectFit: 'cover', objectPosition: 'center' } : { objectFit: 'contain', objectPosition: 'center top' }, src: displayedSrc.value || undefined, alt: imageProps.cover.title, draggable: false, decoding: 'async' })]),
       ])
     }
   },
@@ -264,10 +264,10 @@ defineExpose({ refreshQueue: () => loadQueue(currentItemId.value) })
 .deck-card.is-dragging { transition: none; }
 .deck-face { width: 100%; height: 100%; display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: var(--ds-space-lg); justify-items: center; padding: var(--ds-space-lg) var(--ds-space-lg) var(--ds-space-xl); }
 .deck-media { position: relative; width: min(100%, calc((100cqh - 104px) * var(--media-aspect))); height: 100%; min-height: 0; border-radius: var(--ds-radius-xl); background: var(--ds-surface-primary); overflow: hidden; }
-.deck-image-stack, .deck-image, .deck-blurhash { width: 100%; height: 100%; }
+.deck-image-stack, :deep(.deck-image), :deep(.deck-blurhash) { width: 100%; height: 100%; }
 .deck-image-stack { position: relative; pointer-events: none; }
-.deck-image { position: relative; z-index: 1; display: block; object-fit: cover; }
-.deck-blurhash { position: absolute; inset: 0; object-fit: cover; filter: blur(12px); transform: scale(1.12); }
+:deep(.deck-image) { position: relative; z-index: 1; display: block; object-fit: cover; }
+:deep(.deck-blurhash) { position: absolute; inset: 0; object-fit: cover; filter: blur(12px); transform: scale(1.12); }
 .deck-text-preview { height: 100%; padding: var(--ds-space-2xl); background: var(--ds-background-primary); overflow: hidden; }
 .deck-text-preview p { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-small); line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 10; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; word-break: break-word; text-align: left; }
 .deck-fallback { height: 100%; padding: var(--ds-space-2xl); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--ds-space-lg); color: var(--ds-accent); text-align: center; }

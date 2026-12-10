@@ -138,10 +138,10 @@ function relationKindLabel(kind: string): string {
 .inspector-body { flex: 1; overflow-y: auto; min-height: 0; padding: var(--ds-space-xl) var(--ds-space-lg) var(--ds-space-2xl); display: flex; flex-direction: column; gap: var(--ds-space-xl); }
 .preview-section { flex: none; display: flex; flex-direction: column; gap: var(--ds-space-sm); container-type: inline-size; }
 .preview-box { position: relative; width: 100%; height: 190px; border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-primary); border-radius: var(--ds-radius-xl); box-shadow: var(--ds-shadow-raised); overflow: hidden; display: grid; place-items: center; }
-.preview-image-stack { position: relative; display: grid; place-items: center; width: 100%; height: 100%; }
-.preview-image, .preview-blurhash { grid-area: 1 / 1; width: 100%; height: 100%; object-fit: contain; }
-.preview-image { position: relative; z-index: 1; }
-.preview-blurhash { object-fit: cover; filter: blur(12px); transform: scale(1.12); }
+.preview-image-stack { position: relative; width: 100%; height: 100%; }
+:deep(.preview-image), :deep(.preview-blurhash) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+:deep(.preview-image) { z-index: 1; }
+:deep(.preview-blurhash) { object-fit: cover; filter: blur(12px); transform: scale(1.12); }
 .preview-fallback { display: flex; flex-direction: column; gap: var(--ds-space-md); align-items: center; padding: var(--ds-space-2xl); color: var(--ds-accent); min-width: 0; }
 .preview-fallback span { font-size: var(--ds-text-small); color: var(--ds-foreground-primary); }
 .preview-fallback small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--ds-foreground-tertiary); }
