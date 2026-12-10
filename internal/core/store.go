@@ -145,6 +145,18 @@ type LibraryStore struct {
 
 	moveBeforeRemoveHook    func(srcAbs string)
 	moveAfterQuarantineHook func(srcAbs string)
+
+	// 018 M5 语义嵌入：行表仅主线程读写，快照经 atomic.Pointer 无锁发布（见 embeddings.go）。
+	embeddingSnapshot  atomic.Pointer[EmbeddingIndexSnapshot]
+	embedMu            sync.Mutex
+	embedGeneration    int64
+	embedInflight      map[string]bool
+	embedFailed        map[string]bool
+	embedRows          map[embeddingRowKey]embeddingRow
+	embedTextCache     map[string]embeddingTextCacheEntry
+	embedActiveTextKey string
+	embedLastError     string
+	embeddingClient    ai.EmbeddingClient
 }
 
 // NewLibraryStore 初始化状态仓库。
@@ -155,7 +167,9 @@ func NewLibraryStore() *LibraryStore {
 		itemRevisions: make(map[string]int64), thumbInflight: make(map[string]int64),
 		visualInflight: make(map[string]bool),
 		ingestGen:      1, ingestRuntime: ingest.NewIngestRuntime(), aiGeneration: 1,
-		groupIndexRev: -1,
+		groupIndexRev:   -1,
+		embedGeneration: 1, embedInflight: make(map[string]bool), embedFailed: make(map[string]bool),
+		embedRows: make(map[embeddingRowKey]embeddingRow),
 	}
 }
 
@@ -907,6 +921,7 @@ func (s *LibraryStore) handleDatabaseOpenFailure(loc libfs.LibraryLocation, err 
 		IsActive: true, ErrorText: err.Error(), LatestBackupPath: libfs.LatestBackup(loc),
 	}
 	s.baseItems = nil
+	s.resetEmbeddingState()
 	s.invalidateSearchCache()
 	s.notifyMain(model.NoticeClear, "")
 	s.ShowOnboardingWindow = true
@@ -1039,6 +1054,7 @@ func (s *LibraryStore) Close() {
 func (s *LibraryStore) closeDatabaseQuietly() {
 	s.rotateIngestRuntime()
 	s.invalidateAISummaryGeneration()
+	s.resetEmbeddingState()
 	if s.db == nil {
 		return
 	}
@@ -1094,6 +1110,8 @@ func (s *LibraryStore) loadItems() ([]model.AssetItem, error) {
 	for i := range items {
 		s.decorateLoadedItem(&items[i])
 	}
+	// 018 M5：开库载入向量行表并发布只读快照（无表安全跳过）。
+	s.loadEmbeddingRows()
 	return items, nil
 }
 

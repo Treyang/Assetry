@@ -7,7 +7,9 @@ public enum ThumbnailGenerator {
     public static let defaultPixelSize: CGFloat = 512
     public static let defaultScale: CGFloat = 2.0
     public static let jpegCompressionFactor: CGFloat = 0.85
-    public static let defaultTimeout: TimeInterval = 10
+    /// Quick Look 渲染超时：与 Go 侧缩略图请求超时（30 秒）对齐；10 秒在机器高负载（并行测试/批量回填）
+    /// 下会误杀尚在排队生成的合法请求，30 秒仍由上层请求超时封顶，不会无限等待。
+    public static let defaultTimeout: TimeInterval = 30
 
     public static func generateJPEG(
         sourceURL: URL, outURL: URL,

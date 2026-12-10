@@ -817,3 +817,93 @@ func (s *Service) SaveAIActionMarkdown(ctx context.Context, req SaveAIActionMark
 		return s.buildDetail(st, stored)
 	})
 }
+
+// ---- 018 M5 语义检索与相似素材 IPC ----
+
+// triggerEmbeddingsNow 触发后台嵌入队列补泵（未接线时静默跳过，与 TriggerOCR 同口径）。
+func (s *Service) triggerEmbeddingsNow() {
+	if s.triggerEmbeddings != nil {
+		s.triggerEmbeddings()
+	}
+}
+
+const (
+	defaultSimilarLimit = 12
+	maxSimilarLimit     = 100
+)
+
+// GetSimilarItems 返回与指定条目最相似的素材组卡：排除自身（含同组其它成员），
+// space=auto 时图片优先用 image 特征、无向量退回 text。
+func (s *Service) GetSimilarItems(ctx context.Context, req SimilarItemsRequest) ([]ItemGroupDTO, error) {
+	itemID := strings.TrimSpace(req.ItemID)
+	if itemID == "" {
+		return nil, fmt.Errorf("相似素材请求缺少 itemId")
+	}
+	switch space := strings.ToLower(strings.TrimSpace(req.Space)); space {
+	case "", "auto", core.EmbeddingSpaceText, core.EmbeddingSpaceImage:
+	default:
+		return nil, fmt.Errorf("无效的相似空间: %q（只允许 auto / text / image）", req.Space)
+	}
+	return callStore(s, ctx, func(st *core.LibraryStore) ([]ItemGroupDTO, error) {
+		item, ok := findItem(st, itemID)
+		if !ok {
+			return nil, fmt.Errorf("找不到条目: %s", req.ItemID)
+		}
+		limit := req.Limit
+		if limit <= 0 {
+			limit = defaultSimilarLimit
+		} else if limit > maxSimilarLimit {
+			limit = maxSimilarLimit
+		}
+		targetGroupKey := ""
+		if g, ok := st.GroupForItem(item.ID); ok {
+			targetGroupKey = g.Key
+		}
+		scored := st.SimilarItems(item.ID, req.Space, limit*3)
+		items := make([]model.AssetItem, 0, len(scored))
+		for _, hit := range scored {
+			cand, ok := st.ItemByID(hit.ID)
+			if !ok {
+				continue
+			}
+			if targetGroupKey != "" {
+				if g, ok := st.GroupForItem(cand.ID); ok && g.Key == targetGroupKey {
+					continue
+				}
+			}
+			items = append(items, cand)
+		}
+		groups := s.buildGroupsForItems(st, items)
+		if len(groups) > limit {
+			groups = groups[:limit]
+		}
+		if groups == nil {
+			groups = []ItemGroupDTO{}
+		}
+		return groups, nil
+	})
+}
+
+// GetEmbeddingStatus 返回语义嵌入状态（激活模型、已索引/总条目数、运行态与最近错误）。
+func (s *Service) GetEmbeddingStatus(ctx context.Context) (EmbeddingStatusDTO, error) {
+	return callStore(s, ctx, func(st *core.LibraryStore) (EmbeddingStatusDTO, error) {
+		status := st.EmbeddingStatus()
+		return EmbeddingStatusDTO{
+			TextModel: status.TextModel, ImageModel: status.ImageModel,
+			Indexed: status.Indexed, Total: status.Total,
+			Running: status.Running, LastError: status.LastError,
+		}, nil
+	})
+}
+
+// RebuildEmbeddings 清空旧向量并重新排队生成（主线程写库后触发后台队列补泵）。
+func (s *Service) RebuildEmbeddings(ctx context.Context) error {
+	return s.withStore(ctx, func(st *core.LibraryStore) error {
+		if err := st.RebuildEmbeddings(); err != nil {
+			return err
+		}
+		s.triggerEmbeddingsNow()
+		s.notifyChanged("embeddings:rebuild")
+		return nil
+	})
+}

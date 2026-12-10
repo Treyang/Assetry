@@ -22,6 +22,8 @@ const (
 	AIFeatureSummarize = "summarize"
 	AIFeatureTranslate = "translate"
 	AIFeatureKeyPoints = "key_points"
+	// 018 M5 语义嵌入绑定键：未启用时零网络请求，文本嵌入自动回退 Swift 端侧模型。
+	AIFeatureEmbedding = "embedding"
 
 	AIRuleKindDistill = "distill"
 	AIRuleKindCustom  = "custom"
@@ -276,6 +278,7 @@ func DefaultAISettings() AISettings {
 			AIFeatureSummarize:    {},
 			AIFeatureTranslate:    {},
 			AIFeatureKeyPoints:    {},
+			AIFeatureEmbedding:    {},
 		},
 		Rules: []AIFeatureRule{DefaultDistillRule()},
 	}

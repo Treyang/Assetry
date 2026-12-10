@@ -110,6 +110,23 @@ public enum OCRHelperCLI {
             guard !out.isEmpty else { return (.failure(code: OCRProtocol.codeIO, message: "thumb 请求缺少输出路径（out）"), 1) }
             let resp = ThumbnailGenerator.generateJPEG(sourceURL: URL(fileURLWithPath: path), outURL: URL(fileURLWithPath: out))
             return (resp, resp.status == "error" ? 1 : 0)
+        case OCRProtocol.opEmbed:
+            let mode = (request.mode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            switch mode {
+            case OCRProtocol.embedModeText:
+                let text = request.text ?? ""
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return (.failure(code: OCRProtocol.codeIO, message: "embed(mode=text) 请求缺少文本（text）"), 1)
+                }
+                let resp = Embedder.embedText(text)
+                return (resp, resp.status == "error" ? 1 : 0)
+            case OCRProtocol.embedModeImage:
+                guard !path.isEmpty else { return (.failure(code: OCRProtocol.codeIO, message: "embed(mode=image) 请求缺少图片路径"), 1) }
+                let resp = Embedder.embedImage(imageURL: URL(fileURLWithPath: path))
+                return (resp, resp.status == "error" ? 1 : 0)
+            default:
+                return (.failure(code: OCRProtocol.codeUnsupported, message: "embed 请求缺少有效 mode（只支持 text / image），实际：\(mode.isEmpty ? "（空）" : mode)"), 1)
+            }
         default:
             return (.failure(code: OCRProtocol.codeUnsupported, message: "不支持的操作：\(request.op)"), 1)
         }

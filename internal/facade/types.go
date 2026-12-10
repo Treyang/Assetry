@@ -618,3 +618,22 @@ type SaveAIActionMarkdownRequest struct {
 	Content        string `json:"content"`
 	TargetMountUID string `json:"targetMountUid,omitempty"`
 }
+
+// ---- 018 M5 语义检索与相似素材 IPC ----
+
+// SimilarItemsRequest 相似素材请求：space=auto 时图片优先用 image 特征、无则退回 text；其余用 text。limit 缺省 12。
+type SimilarItemsRequest struct {
+	ItemID string `json:"itemId"`
+	Space  string `json:"space,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+}
+
+// EmbeddingStatusDTO 语义嵌入状态：当前激活文本/图片模型、已索引条数、总条目数、运行态与最近错误。
+type EmbeddingStatusDTO struct {
+	TextModel  string `json:"textModel"`
+	ImageModel string `json:"imageModel"`
+	Indexed    int    `json:"indexed"`
+	Total      int    `json:"total"`
+	Running    bool   `json:"running"`
+	LastError  string `json:"lastError,omitempty"`
+}

@@ -20,6 +20,10 @@ type OCRHelperResult struct {
 	ID     uint64 `json:"id,omitempty"`    // 常驻模式回带请求关联 ID；单次模式缺省
 	Proto  int    `json:"proto,omitempty"` // 仅握手行携带，常驻协议版本（2）
 	PID    int    `json:"pid,omitempty"`   // 仅握手行携带，Helper 进程号
+	// 以下三字段仅 embed 成功响应携带（非 embed 响应省略）：L2 归一化向量、维度与模型键。
+	Vector   []float32 `json:"vector,omitempty"`
+	Dim      int       `json:"dim,omitempty"`
+	ModelKey string    `json:"model_key,omitempty"`
 }
 
 const (

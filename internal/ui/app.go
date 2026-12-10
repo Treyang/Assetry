@@ -28,7 +28,9 @@ import (
 
 const (
 	workerMaxConcurrency = 2
-	focusScanMinInterval = 5 * time.Second
+	// embeddingMaxConcurrency 是语义嵌入后台并发上限（Swift 常驻池 2 槽 / API 并发同口径）。
+	embeddingMaxConcurrency = 2
+	focusScanMinInterval    = 5 * time.Second
 )
 
 type ocrQueueBackend interface {
@@ -57,6 +59,13 @@ type aiSummaryQueueBackend interface {
 type aiSummaryFullQueueBackend interface {
 	RunAISummaryJobFull(ctx context.Context, job core.AISummaryJob) (ai.AISummaryOutput, error)
 	CompleteAISummaryOutput(job core.AISummaryJob, out ai.AISummaryOutput, runErr error) error
+}
+
+type embeddingQueueBackend interface {
+	NextEmbeddingJob() (core.EmbeddingJob, bool, error)
+	RunEmbeddingJob(ctx context.Context, job core.EmbeddingJob) ([]float32, error)
+	CompleteEmbedding(job core.EmbeddingJob, vec []float32, runErr error) error
+	EmbeddingContext() (context.Context, context.CancelFunc)
 }
 
 type ocrClientProvider interface {
@@ -118,14 +127,20 @@ type AppController struct {
 	// 018 M4 本地环回推理互斥：交互式 AI 动作打向环回地址时计数 >0，期间 pumpAISummary 不再领取新任务。
 	aiInteractiveLocal atomic.Int32
 	// 018 M2 系统负载节流：paceMon 生产运行启用（单测经 paceOverride 注入、paceDispatch 同步派发）。
-	paceMon             *pace.Monitor
-	paceOverride        *pace.Monitor
-	paceDispatch        func(func())
-	pacePumpTimer       *time.Timer
-	visualRunning       int
-	lastFocusScanAt     time.Time
-	mountScanMu         sync.Mutex
-	mountScanInProgress map[string]bool
+	paceMon       *pace.Monitor
+	paceOverride  *pace.Monitor
+	paceDispatch  func(func())
+	pacePumpTimer *time.Timer
+	visualRunning int
+	// 018 M5 语义嵌入后台队列：并发 2 由 pumpEmbeddings 泵送，pace 节流与 OCR/AI 同口径；
+	// 队列排空时只通知前端一次状态变化（逐条完成不刷前端，避免回填期事件风暴）。
+	embeddingRunning         int
+	embeddingDispatch        func(func())
+	embeddingQueueOverride   embeddingQueueBackend
+	embeddingDrainedNotified bool
+	lastFocusScanAt          time.Time
+	mountScanMu              sync.Mutex
+	mountScanInProgress      map[string]bool
 
 	// 实时文件监听（017 M1-B1）：小型文本挂载递归监听 + 文档单文件监听，退出时全部释放。
 	mountWatchMu        sync.Mutex
@@ -420,6 +435,7 @@ func (a *AppController) onLibraryBound() {
 	a.pumpThumb()
 	a.pumpAISummary()
 	a.pumpVisual()
+	a.pumpEmbeddings()
 }
 
 func (a *AppController) afterIngest(item *model.AssetItem, fromNotch bool) {
@@ -443,6 +459,7 @@ func (a *AppController) afterIngest(item *model.AssetItem, fromNotch bool) {
 	a.pumpOCR()
 	a.pumpThumb()
 	a.pumpAISummary()
+	a.pumpEmbeddings()
 }
 
 func (a *AppController) canPumpQueue(customDispatch func(func())) bool {
@@ -550,6 +567,8 @@ func (a *AppController) pumpOCR() {
 				a.notifyVueStateChanged("ocr")
 				a.invalidateNotch()
 				a.pumpOCR()
+				// 018 M5：OCR 新文本就绪后顺带补文本嵌入（源哈希变化自动重嵌）。
+				a.pumpEmbeddings()
 			})
 		}(job)
 	}
@@ -731,6 +750,7 @@ func (a *AppController) schedulePaceDelayedPumps(delay time.Duration) {
 			a.pumpThumb()
 			a.pumpAISummary()
 			a.pumpVisual()
+			a.pumpEmbeddings()
 		})
 	})
 }
@@ -770,6 +790,7 @@ func (a *AppController) onPaceDecision(d pace.Decision) {
 			a.pumpThumb()
 			a.pumpAISummary()
 			a.pumpVisual()
+			a.pumpEmbeddings()
 		}
 	})
 }
@@ -812,6 +833,59 @@ func (a *AppController) pumpVisual() {
 			})
 		}(job)
 		return
+	}
+}
+
+func (a *AppController) embeddingQueue() embeddingQueueBackend {
+	if a.embeddingQueueOverride != nil {
+		return a.embeddingQueueOverride
+	}
+	if a.store == nil {
+		return nil
+	}
+	return a.store
+}
+
+// pumpEmbeddings 泵送语义嵌入后台队列（018 M5）：主线程领取任务，goroutine 计算向量后回主线程写库并续泵。
+// 受 pace 节流（paused 不领、reduced 延后重泵，与 OCR/AI 同口径），并发上限 2；
+// 退出/切库时 store 推进 embedGeneration 作废在途结果，pump 见 quitting 直接停泵。
+func (a *AppController) pumpEmbeddings() {
+	q := a.embeddingQueue()
+	if !a.canPumpQueue(a.embeddingDispatch) || q == nil || !a.paceAllowsPump() {
+		return
+	}
+	// 图片特征与文本回退嵌入都经同一常驻 Swift 池（已在 ensureOCRPool 注入 store）。
+	a.ensureOCRPool()
+	for a.embeddingRunning < embeddingMaxConcurrency {
+		job, ok, err := q.NextEmbeddingJob()
+		if err != nil {
+			log.Printf("assetry/embeddings: 领取嵌入任务失败: %v", err)
+			return
+		}
+		if !ok {
+			if a.embeddingRunning == 0 && !a.embeddingDrainedNotified {
+				a.embeddingDrainedNotified = true
+				a.notifyVueStateChanged("embeddings")
+			}
+			return
+		}
+		a.embeddingDrainedNotified = false
+		ctx, cancel := q.EmbeddingContext()
+		a.embeddingRunning++
+		go func(job core.EmbeddingJob) {
+			defer cancel()
+			vec, runErr := q.RunEmbeddingJob(ctx, job)
+			a.runOnMainSafe(a.embeddingDispatch, func() {
+				a.embeddingRunning = max(0, a.embeddingRunning-1)
+				if a.quitting {
+					return
+				}
+				if err := q.CompleteEmbedding(job, vec, runErr); err != nil {
+					log.Printf("assetry/embeddings: 回写嵌入向量失败(%s): %v", job.ItemID, err)
+				}
+				a.pumpEmbeddings()
+			})
+		}(job)
 	}
 }
 
@@ -871,6 +945,7 @@ func (a *AppController) scanSingleMountAsync(mountUID string) {
 				a.invalidateNotch()
 				a.pumpOCR()
 				a.pumpThumb()
+				a.pumpEmbeddings()
 			}
 			a.syncMountWatchers()
 		})
