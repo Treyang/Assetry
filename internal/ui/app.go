@@ -18,6 +18,7 @@ import (
 	"assetry/internal/core/ingest"
 	"assetry/internal/core/model"
 	"assetry/internal/core/ocrhelper"
+	"assetry/internal/core/pace"
 	"assetry/internal/facade"
 	"assetry/internal/plugin"
 	"github.com/egoist/mygo"
@@ -103,17 +104,23 @@ type AppController struct {
 	lineFrameActionKey   string
 	lineScreenW          float32 // 最近一次窗口边界计算的主屏宽缓存（渲染帧内禁止调 Screen API 以免等主线程死锁）
 
-	ocrRunning          int
-	ocrPool             *ocrhelper.Pool
-	ocrPoolMu           sync.Mutex
-	ocrDispatch         func(func())
-	ocrQueueOverride    ocrQueueBackend
-	thumbRunning        int
-	thumbDispatch       func(func())
-	thumbQueueOverride  thumbQueueBackend
-	aiSummaryRunning    int
-	aiSummaryDispatch   func(func())
-	aiSummaryOverride   aiSummaryQueueBackend
+	ocrRunning         int
+	ocrPool            *ocrhelper.Pool
+	ocrPoolMu          sync.Mutex
+	ocrDispatch        func(func())
+	ocrQueueOverride   ocrQueueBackend
+	thumbRunning       int
+	thumbDispatch      func(func())
+	thumbQueueOverride thumbQueueBackend
+	aiSummaryRunning   int
+	aiSummaryDispatch  func(func())
+	aiSummaryOverride  aiSummaryQueueBackend
+	// 018 M2 系统负载节流：paceMon 生产运行启用（单测经 paceOverride 注入、paceDispatch 同步派发）。
+	paceMon             *pace.Monitor
+	paceOverride        *pace.Monitor
+	paceDispatch        func(func())
+	pacePumpTimer       *time.Timer
+	visualRunning       int
 	lastFocusScanAt     time.Time
 	mountScanMu         sync.Mutex
 	mountScanInProgress map[string]bool
@@ -267,6 +274,8 @@ func Run(opts LaunchOptions) error {
 	ctrl.installCaptureSignalHandler(nil)
 	// OCR 与缩略图共用同一常驻进程池（懒启动，首次请求时拉起）。
 	ctrl.ensureOCRPool()
+	// 018 M2：生产运行启动系统负载节流 Monitor（5 秒轮询），退出时经 flushPreferences 统一停机。
+	ctrl.startPaceMonitor()
 	if prefsPath, err := DefaultPreferencesPath(); err == nil {
 		ctrl.setPreferencesPath(prefsPath)
 		if loadErr := ctrl.loadPreferencesFromPath(); loadErr != nil {
@@ -408,6 +417,7 @@ func (a *AppController) onLibraryBound() {
 	a.pumpOCR()
 	a.pumpThumb()
 	a.pumpAISummary()
+	a.pumpVisual()
 }
 
 func (a *AppController) afterIngest(item *model.AssetItem, fromNotch bool) {
@@ -513,7 +523,7 @@ func (a *AppController) resolveOCRClient() ocrhelper.OCRClient {
 
 func (a *AppController) pumpOCR() {
 	q := a.ocrQueue()
-	if !a.canPumpQueue(a.ocrDispatch) || q == nil {
+	if !a.canPumpQueue(a.ocrDispatch) || q == nil || !a.paceAllowsPump() {
 		return
 	}
 	client := a.resolveOCRClient()
@@ -555,7 +565,7 @@ func (a *AppController) thumbQueue() thumbQueueBackend {
 
 func (a *AppController) pumpThumb() {
 	q := a.thumbQueue()
-	if !a.canPumpQueue(a.thumbDispatch) || q == nil {
+	if !a.canPumpQueue(a.thumbDispatch) || q == nil || !a.paceAllowsPump() {
 		return
 	}
 	// 与 OCR 共用常驻进程池：thumbClient 已在 ensureOCRPool 注入，RunThumbJob 零改动受益。
@@ -584,6 +594,10 @@ func (a *AppController) pumpThumb() {
 				a.notifyVueStateChanged("thumb")
 				a.invalidateNotch()
 				a.pumpThumb()
+				// 018 M2：缩略图就绪后顺带补视觉派生（轻量补齐领取统一走 pumpVisual，节流同口径）。
+				if runErr == nil {
+					a.pumpVisual()
+				}
 			})
 		}(job)
 	}
@@ -601,7 +615,7 @@ func (a *AppController) aiSummaryQueue() aiSummaryQueueBackend {
 
 func (a *AppController) pumpAISummary() {
 	q := a.aiSummaryQueue()
-	if !a.canPumpQueue(a.aiSummaryDispatch) || q == nil {
+	if !a.canPumpQueue(a.aiSummaryDispatch) || q == nil || !a.paceAllowsPump() {
 		return
 	}
 	for a.aiSummaryRunning < workerMaxConcurrency {
@@ -633,6 +647,148 @@ func (a *AppController) pumpAISummary() {
 				a.pumpAISummary()
 			})
 		}(job)
+	}
+}
+
+// ---- 018 M2 系统负载节流（pace）接线 ----
+
+func (a *AppController) paceMonitor() *pace.Monitor {
+	if a.paceOverride != nil {
+		return a.paceOverride
+	}
+	return a.paceMon
+}
+
+func (a *AppController) paceDecision() pace.Decision {
+	if m := a.paceMonitor(); m != nil {
+		return m.Decision()
+	}
+	return pace.NormalDecision()
+}
+
+// paceGate 按当前决策给出门控：paused 时停止领取；reduced 时返回延后时长（倍率 × 1 秒基数）。
+func (a *AppController) paceGate() (paused bool, delay time.Duration) {
+	d := a.paceDecision()
+	if d.PauseBackground {
+		return true, 0
+	}
+	if d.Level == pace.LevelReduced {
+		return false, time.Duration(float64(time.Second) * d.IntervalMultiplier)
+	}
+	return false, 0
+}
+
+// paceAllowsPump 是三条后台队列与视觉补齐共用的领取门控（paused 不领、reduced 安排延后重泵）。
+func (a *AppController) paceAllowsPump() bool {
+	paused, delay := a.paceGate()
+	if paused {
+		return false
+	}
+	if delay > 0 {
+		a.schedulePaceDelayedPumps(delay)
+		return false
+	}
+	return true
+}
+
+func (a *AppController) schedulePaceDelayedPumps(delay time.Duration) {
+	if delay <= 0 {
+		delay = time.Second
+	}
+	if a.pacePumpTimer != nil {
+		return
+	}
+	a.pacePumpTimer = time.AfterFunc(delay, func() {
+		a.runOnMainSafe(nil, func() {
+			a.pacePumpTimer = nil
+			if a.quitting {
+				return
+			}
+			a.pumpOCR()
+			a.pumpThumb()
+			a.pumpAISummary()
+			a.pumpVisual()
+		})
+	})
+}
+
+// startPaceMonitor 生产启动 5 秒轮询 Monitor 并订阅决策变化（重复调用无副作用；单测注入 override 时跳过）。
+func (a *AppController) startPaceMonitor() {
+	if a.paceMon != nil || a.paceOverride != nil {
+		return
+	}
+	m := pace.NewMonitor(nil, pace.DefaultPollInterval)
+	m.Subscribe(func(d pace.Decision) { a.onPaceDecision(d) })
+	a.paceMon = m
+	m.Start()
+}
+
+// stopPaceMonitor 停机并回收延后定时器（幂等；退出收尾经 flushPreferences 调用）。
+func (a *AppController) stopPaceMonitor() {
+	if a.pacePumpTimer != nil {
+		a.pacePumpTimer.Stop()
+		a.pacePumpTimer = nil
+	}
+	if a.paceMon != nil {
+		a.paceMon.Close()
+		a.paceMon = nil
+	}
+}
+
+// onPaceDecision 把决策变化投递主线程：推送 pace-changed 事件，恢复非暂停时补泵各后台队列。
+func (a *AppController) onPaceDecision(d pace.Decision) {
+	a.runOnMainSafe(a.paceDispatch, func() {
+		if a.quitting {
+			return
+		}
+		a.emitPaceChanged(d)
+		if !d.PauseBackground {
+			a.pumpOCR()
+			a.pumpThumb()
+			a.pumpAISummary()
+			a.pumpVisual()
+		}
+	})
+}
+
+// pumpVisual 轻量补齐历史条目的视觉派生（已有缩略图但缺 item_visual）：
+// 单并发在 worker 计算 BlurHash 与主色板，主线程回写并推进修订（CompleteVisual），节流与其它队列同口径。
+// 计算失败不连环重泵（避免对坏缩略图忙循环），等待下次库绑定/缩略图就绪/pace 恢复再触发。
+func (a *AppController) pumpVisual() {
+	if a.store == nil || a.quitting || !a.store.HasActiveLibrary() ||
+		a.store.IsLibraryReadOnly || a.store.IsLibraryDisconnected || !a.paceAllowsPump() {
+		return
+	}
+	for a.visualRunning < 1 {
+		job, ok, err := a.store.NextVisualBackfillJob()
+		if err != nil {
+			log.Printf("assetry/visual: 领取补齐任务失败: %v", err)
+			return
+		}
+		if !ok {
+			return
+		}
+		ctx := context.Background()
+		a.visualRunning++
+		go func(job core.VisualJob) {
+			info, runErr := a.store.RunVisualJob(ctx, job)
+			a.runOnMainSafe(nil, func() {
+				a.visualRunning = max(0, a.visualRunning-1)
+				if a.quitting {
+					return
+				}
+				if err := a.store.CompleteVisual(job, info, runErr); err != nil {
+					log.Printf("assetry/visual: 回写视觉派生失败(%s): %v", job.ItemID, err)
+					return
+				}
+				if runErr != nil {
+					return
+				}
+				a.notifyVueStateChanged("visual")
+				a.pumpVisual()
+			})
+		}(job)
+		return
 	}
 }
 
@@ -699,6 +855,9 @@ func (a *AppController) scanSingleMountAsync(mountUID string) {
 }
 
 func (a *AppController) onVueWindowFocus() {
+	if m := a.paceMonitor(); m != nil {
+		m.SetFocused(true)
+	}
 	if a.quitting || a.store == nil || !a.store.IsHubMode() {
 		return
 	}

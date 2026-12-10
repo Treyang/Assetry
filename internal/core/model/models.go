@@ -151,6 +151,10 @@ type AssetItem struct {
 	TierLocked           bool
 	AISummary            string
 	AIOutputs            []AIRuleOutputRecord
+	// BlurHash 与 DominantColors 为派生只读事实（018 M2）：由缩略图计算后写入 item_visual 派生表，
+	// 开库时随条目一并载入内存（ReadItemsView 零回表）；无视觉数据的条目为空。
+	BlurHash       string
+	DominantColors []string
 }
 
 type AIRuleOutputRecord struct {
@@ -196,6 +200,10 @@ type ItemQuery struct {
 	KindGroup    KindGroup
 	Exts         []string
 	Tags         []string
+	// Colors 为主色近邻筛选（十六进制色值列表，018 M2）；空表示不过滤。
+	Colors []string
+	// SortBy 排序键：newest（默认）/ oldest / name_asc / name_desc / size_desc。
+	SortBy string
 }
 
 type TagCount struct {

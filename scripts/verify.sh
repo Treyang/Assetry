@@ -138,6 +138,17 @@ fi
 pnpm --dir frontend install --frozen-lockfile
 pnpm --dir frontend typecheck
 pnpm --dir frontend build
+# 前端零新增运行时依赖守卫（018 M2）：frontend/package.json dependencies 只允许 vue。
+node -e '
+const fs = require("fs");
+const m = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const deps = Object.keys(m.dependencies || {}).sort();
+if (deps.length !== 1 || deps[0] !== "vue") {
+  console.error("前端运行时依赖守卫失败：dependencies 只允许 vue，实际 " + deps.join(", "));
+  process.exit(1);
+}
+console.log("前端运行时依赖守卫通过：dependencies 仅 vue");
+' frontend/package.json
 # 前端纯逻辑单测（017 M1-B）：分页去重/刷新窗口规划与瀑布流按列二分查找，零 npm 依赖直跑 node --test
 node --test test/frontend/
 CGO_ENABLED=0 go test -v ./frontend/...
@@ -178,6 +189,7 @@ EXPECTED_CORE_PKGS=(
     "assetry/internal/core/libfs"
     "assetry/internal/core/model"
     "assetry/internal/core/ocrhelper"
+    "assetry/internal/core/pace"
     "assetry/internal/core/schema"
 )
 for expected_pkg in "${EXPECTED_CORE_PKGS[@]}"; do
@@ -291,6 +303,35 @@ if [[ "$R7_CAPTURE_SEEN" -ne 1 ]]; then
     exit 1
 fi
 echo "守卫通过：R7 internal/core/capture 依赖边界校验通过"
+
+echo "==> [守卫] 018 pace 叶子子包依赖边界守卫（M2）"
+# pace：internal/core/pace 只允许依赖标准库与 purego（含 objc 子包）；
+# 禁止 core 根包、mygo/ui 与任何业务子包（系统采样与策略必须保持纯叶子）。
+PACE_SEEN=0
+while IFS='|' read -r pkg imports test_imports xtest_imports cgo_count; do
+    if [[ "$pkg" == "assetry/internal/core/pace" ]]; then
+        PACE_SEEN=1
+        for imp in $imports; do
+            firstseg="${imp%%/*}"
+            if [[ "$firstseg" != *.* ]]; then
+                continue
+            fi
+            case "$imp" in
+                github.com/ebitengine/purego|github.com/ebitengine/purego/objc)
+                    ;;
+                *)
+                    echo "pace 守卫失败：internal/core/pace 禁止依赖 $imp（仅允许标准库、purego）"
+                    exit 1
+                    ;;
+            esac
+        done
+    fi
+done < "$DEPS_FILE"
+if [[ "$PACE_SEEN" -ne 1 ]]; then
+    echo "pace 守卫失败：缺少预期包 assetry/internal/core/pace"
+    exit 1
+fi
+echo "守卫通过：018 pace 子包依赖边界校验通过"
 
 echo "==> [竞态] CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/..."
 CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/...

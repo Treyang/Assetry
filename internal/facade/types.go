@@ -56,6 +56,9 @@ type ItemSummaryDTO struct {
 	ThumbURL    string  `json:"thumbUrl"`
 	OCRStatus   string  `json:"ocrStatus"`
 	Missing     bool    `json:"missing"`
+	// BlurHash 与 DominantColors 为 018 M2 视觉派生只读字段（无数据时省略，前端安全回落）。
+	BlurHash       string   `json:"blurhash,omitempty"`
+	DominantColors []string `json:"dominantColors,omitempty"`
 }
 
 type ItemGroupDTO struct {
@@ -90,6 +93,10 @@ type SearchRequest struct {
 	AssetsOnly  bool     `json:"assetsOnly,omitempty"`
 	Limit       int      `json:"limit"`
 	Offset      int      `json:"offset,omitempty"`
+	// Colors 主色近邻筛选（018 M2，十六进制色值）；SortBy 排序键；SearchMode 检索模式。
+	Colors     []string `json:"colors,omitempty"`
+	SortBy     string   `json:"sortBy,omitempty"`
+	SearchMode string   `json:"searchMode,omitempty"`
 }
 
 type SearchResponse struct {
@@ -341,6 +348,13 @@ type PreferencesDTO struct {
 	AvailableNotchEntries []NotchEntryDescriptorDTO `json:"availableNotchEntries"`
 	// Capture 截屏接管偏好；指针为 nil 表示旧客户端未携带该字段，UI 层保留现行设置不清空。
 	Capture *CapturePrefsDTO `json:"capture,omitempty"`
+	// 018 Pond 主题与画廊偏好；旧 themePreset 继续向后兼容读取。
+	ThemeMode      string  `json:"themeMode,omitempty"`
+	AccentTone     string  `json:"accentTone,omitempty"`
+	AccentHex      string  `json:"accentHex,omitempty"`
+	GridView       string  `json:"gridView,omitempty"`
+	GridDensity    float64 `json:"gridDensity,omitempty"`
+	ShowCardTitles *bool   `json:"showCardTitles,omitempty"`
 }
 
 // CaptureStatusDTO 截屏接管当前状态（供设置页状态卡片与主窗冲突条消费）。

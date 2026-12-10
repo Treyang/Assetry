@@ -41,7 +41,7 @@ func PreflightExistingSQLiteHeader(dbPath string) error {
 }
 
 // DatabaseUserVersion 当前库结构版本；历史迁移脚本一旦落盘严禁修改。
-const DatabaseUserVersion = 5
+const DatabaseUserVersion = 6
 
 // MigrateOptions 配置库结构迁移所需的外部上下文。
 type MigrateOptions struct {
@@ -114,7 +114,40 @@ var v2MigrationStatements = []sqlite.Statement{
 	{SQL: `CREATE UNIQUE INDEX idx_items_external_ref ON items(external_source, external_id) WHERE external_source IS NOT NULL AND external_id IS NOT NULL AND deleted_at IS NULL`},
 }
 
-// SelfCheck 无头健康自检：真实加载 mygo/plugins/sqlite，在 :memory: 跑通 V1→V2→V3→V4 迁移并执行 quick_check。
+// v6MigrationStatements V6 增量迁移（018 冻结 DDL，落盘即冻结）：
+// 3 张独立派生表 item_visual / item_triage / item_embeddings 与 2 个索引，
+// 不 ALTER 宽化 items 主表；全部 IF NOT EXISTS，崩溃重入可幂等续跑。
+var v6MigrationStatements = []sqlite.Statement{
+	{SQL: `CREATE TABLE IF NOT EXISTS item_visual (
+    item_id         INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    blurhash        TEXT NOT NULL DEFAULT '',
+    dominant_colors TEXT NOT NULL DEFAULT '[]',
+    color_buckets   TEXT NOT NULL DEFAULT '[]',
+    src_mtime       INTEGER NOT NULL DEFAULT 0,
+    updated_at      INTEGER NOT NULL DEFAULT 0
+)`},
+	{SQL: `CREATE TABLE IF NOT EXISTS item_triage (
+    item_id         INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    snooze_until    INTEGER NOT NULL DEFAULT 0,
+    rediscovered_at INTEGER NOT NULL DEFAULT 0,
+    updated_at      INTEGER NOT NULL DEFAULT 0
+)`},
+	{SQL: `CREATE INDEX IF NOT EXISTS idx_item_triage_snooze ON item_triage(snooze_until) WHERE snooze_until > 0`},
+	{SQL: `CREATE TABLE IF NOT EXISTS item_embeddings (
+    item_id    INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    space      TEXT NOT NULL CHECK (space IN ('text', 'image')),
+    model_key  TEXT NOT NULL,
+    dim        INTEGER NOT NULL,
+    scale      REAL NOT NULL,
+    vec        BLOB NOT NULL,
+    src_hash   TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (item_id, space, model_key)
+) WITHOUT ROWID`},
+	{SQL: `CREATE INDEX IF NOT EXISTS idx_item_embeddings_model ON item_embeddings(space, model_key)`},
+}
+
+// SelfCheck 无头健康自检：真实加载 mygo/plugins/sqlite，在 :memory: 跑通 V1→V6 迁移并执行 quick_check。
 func SelfCheck() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -156,7 +189,7 @@ func ApplyConnectionPragmas(ctx context.Context, db *sqlite.DB) error {
 }
 
 // MigrateDatabase 按 user_version 执行尚未应用的迁移；版本号用字面量语句写入（PRAGMA 不支持占位符）。
-// 路径：0 → V1 → V2 → V3 → V4 → V5；高于当前程序支持的版本明确报错，绝不静默放行。
+// 路径：0 → V1 → V2 → V3 → V4 → V5 → V6；高于当前程序支持的版本明确报错，绝不静默放行。
 func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) error {
 	version, err := readDatabaseUserVersion(ctx, db)
 	if err != nil {
@@ -180,9 +213,9 @@ func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) er
 			return fmt.Errorf("写入 V1 库结构版本失败: %w", err)
 		}
 		version = 1
-	case 1, 2, 3, 4:
+	case 1, 2, 3, 4, 5:
 	default:
-		return fmt.Errorf("不支持的库结构版本: %d（当前程序支持 0、1、2、3、4 与 %d）", version, DatabaseUserVersion)
+		return fmt.Errorf("不支持的库结构版本: %d（当前程序支持 0、1、2、3、4、5 与 %d）", version, DatabaseUserVersion)
 	}
 
 	if version == 1 {
@@ -236,6 +269,19 @@ func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) er
 			}
 		}
 		if err := migrateToV5(ctx, db); err != nil {
+			return err
+		}
+		version = 5
+	}
+
+	if version == 5 {
+		// 018 V6：已有 V5 数据必须先拿到独立不轮转的迁移前副本，拿不到就拒绝建派生表。
+		if startVersion > 0 {
+			if err := ensureDedicatedPreMigrationBackup(ctx, db, time.Now(), "pre-v6"); err != nil {
+				return err
+			}
+		}
+		if err := migrateToV6(ctx, db); err != nil {
 			return err
 		}
 	}
@@ -583,6 +629,19 @@ func migrateToV5(ctx context.Context, db *sqlite.DB) error {
 	stmts = append(stmts, sqlite.Statement{SQL: "PRAGMA user_version = 5"})
 	if _, err := db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("V5 增量迁移失败: %w", err)
+	}
+	return nil
+}
+
+// migrateToV6 执行 V5→V6 幂等增量迁移（018 冻结契约）：单事务建 item_visual / item_triage /
+// item_embeddings 三张独立派生表与两个索引，最后置 PRAGMA user_version = 6。
+// 全部语句自带 IF NOT EXISTS：上次尝试若已部分落盘（或崩溃在提交前），重入只补缺失对象不报错。
+func migrateToV6(ctx context.Context, db *sqlite.DB) error {
+	stmts := make([]sqlite.Statement, 0, len(v6MigrationStatements)+1)
+	stmts = append(stmts, v6MigrationStatements...)
+	stmts = append(stmts, sqlite.Statement{SQL: "PRAGMA user_version = 6"})
+	if _, err := db.Transaction(ctx, stmts); err != nil {
+		return fmt.Errorf("V6 增量迁移失败: %w", err)
 	}
 	return nil
 }
