@@ -18,6 +18,10 @@ const (
 
 	AIFeatureTitleSummary = "title_summary"
 	AIFeatureDistill      = "distill"
+	// 018 M4 基础 AI 动作的功能绑定键（总结 / 翻译 / 要点提炼）。
+	AIFeatureSummarize = "summarize"
+	AIFeatureTranslate = "translate"
+	AIFeatureKeyPoints = "key_points"
 
 	AIRuleKindDistill = "distill"
 	AIRuleKindCustom  = "custom"
@@ -269,6 +273,9 @@ func DefaultAISettings() AISettings {
 		Features: map[string]AIFeatureBinding{
 			AIFeatureTitleSummary: {},
 			AIFeatureDistill:      {},
+			AIFeatureSummarize:    {},
+			AIFeatureTranslate:    {},
+			AIFeatureKeyPoints:    {},
 		},
 		Rules: []AIFeatureRule{DefaultDistillRule()},
 	}
@@ -352,4 +359,65 @@ func (s AISettings) ResolveRuleConfig(rule AIFeatureRule) (AIConfig, string, err
 		return DefaultAIConfig(), provider.ID, errors.New("请先为该规则选择或填写模型名称")
 	}
 	return buildAIConfigFromProvider(provider, modelID, true), provider.ID, nil
+}
+
+// IsAIActionFeature 判断是否为 018 M4 基础 AI 动作（总结 / 翻译 / 要点）。
+func IsAIActionFeature(action string) bool {
+	switch strings.TrimSpace(action) {
+	case AIFeatureSummarize, AIFeatureTranslate, AIFeatureKeyPoints:
+		return true
+	default:
+		return false
+	}
+}
+
+// ResolveActionConfig 解析基础 AI 动作应使用的模型配置：
+// 优先读该动作自己的功能绑定；未绑定（或绑定残缺）时自动回落到 title_summary 绑定；
+// 再不行回落到首个带已启用模型的提供方。动作是用户显式点击的按需请求，故返回配置恒为已启用。
+func (s AISettings) ResolveActionConfig(action string) (AIConfig, error) {
+	act := strings.TrimSpace(action)
+	if !IsAIActionFeature(act) && act != AIFeatureTitleSummary && act != AIFeatureDistill {
+		return DefaultAIConfig(), fmt.Errorf("未知的基础 AI 动作：%s（只支持总结、翻译、提炼要点）", act)
+	}
+	tryBinding := func(featureID string) (AIConfig, bool) {
+		binding, ok := s.Features[featureID]
+		if !ok || strings.TrimSpace(binding.ProviderID) == "" || strings.TrimSpace(binding.Model) == "" {
+			return AIConfig{}, false
+		}
+		provider, found := s.ResolveProvider(binding.ProviderID)
+		if !found {
+			return AIConfig{}, false
+		}
+		cfg := buildAIConfigFromProvider(provider, binding.Model, true)
+		if cfg.ContextWindow <= 0 {
+			cfg.ContextWindow = AIModelDefaultContext
+		}
+		if cfg.MaxOutputTokens <= 0 {
+			cfg.MaxOutputTokens = AIModelDefaultMaxOutput
+		}
+		return cfg, true
+	}
+	for _, fid := range []string{act, AIFeatureTitleSummary, AIFeatureDistill} {
+		if cfg, ok := tryBinding(fid); ok {
+			return cfg, nil
+		}
+	}
+	for _, p := range s.Providers {
+		if len(p.EnabledModels) == 0 {
+			continue
+		}
+		for _, m := range p.EnabledModels {
+			if modelID := strings.TrimSpace(m.ID); modelID != "" {
+				cfg := buildAIConfigFromProvider(p, modelID, true)
+				if cfg.ContextWindow <= 0 {
+					cfg.ContextWindow = AIModelDefaultContext
+				}
+				if cfg.MaxOutputTokens <= 0 {
+					cfg.MaxOutputTokens = AIModelDefaultMaxOutput
+				}
+				return cfg, nil
+			}
+		}
+	}
+	return DefaultAIConfig(), errors.New("尚未配置可用的 AI 模型：请先在设置里添加提供方（如 Ollama 或 LM Studio）并选择或填写模型名，基础 AI 动作会自动复用已配置的模型")
 }

@@ -122,7 +122,7 @@ func normalizeAISettings(settings AISettings) (AISettings, error) {
 	if settings.Features == nil {
 		settings.Features = make(map[string]AIFeatureBinding)
 	}
-	for _, fid := range []string{AIFeatureTitleSummary, AIFeatureDistill} {
+	for _, fid := range []string{AIFeatureTitleSummary, AIFeatureDistill, AIFeatureSummarize, AIFeatureTranslate, AIFeatureKeyPoints} {
 		if _, ok := settings.Features[fid]; !ok {
 			settings.Features[fid] = AIFeatureBinding{}
 		}

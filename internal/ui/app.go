@@ -115,6 +115,8 @@ type AppController struct {
 	aiSummaryRunning   int
 	aiSummaryDispatch  func(func())
 	aiSummaryOverride  aiSummaryQueueBackend
+	// 018 M4 本地环回推理互斥：交互式 AI 动作打向环回地址时计数 >0，期间 pumpAISummary 不再领取新任务。
+	aiInteractiveLocal atomic.Int32
 	// 018 M2 系统负载节流：paceMon 生产运行启用（单测经 paceOverride 注入、paceDispatch 同步派发）。
 	paceMon             *pace.Monitor
 	paceOverride        *pace.Monitor
@@ -613,7 +615,28 @@ func (a *AppController) aiSummaryQueue() aiSummaryQueueBackend {
 	return a.store
 }
 
+// beginInteractiveAILocal 登记一次打向本机环回地址的交互式 AI 动作（任意协程可调，原子计数）。
+func (a *AppController) beginInteractiveAILocal() {
+	a.aiInteractiveLocal.Add(1)
+}
+
+// endInteractiveAILocal 结束一次交互式本地推理；计数归零时自动恢复补泵后台摘要队列。
+func (a *AppController) endInteractiveAILocal() {
+	if a.aiInteractiveLocal.Add(-1) <= 0 {
+		a.aiInteractiveLocal.Store(0)
+		a.runOnMainSafe(a.aiSummaryDispatch, func() { a.pumpAISummary() })
+	}
+}
+
+func (a *AppController) interactiveAILocalActive() bool {
+	return a.aiInteractiveLocal.Load() > 0
+}
+
 func (a *AppController) pumpAISummary() {
+	// 交互式本地推理进行中：暂停领取新的后台摘要任务（已在飞的任务自然收尾，不强杀）。
+	if a.aiInteractiveLocal.Load() > 0 {
+		return
+	}
 	q := a.aiSummaryQueue()
 	if !a.canPumpQueue(a.aiSummaryDispatch) || q == nil || !a.paceAllowsPump() {
 		return

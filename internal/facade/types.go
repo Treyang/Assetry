@@ -556,3 +556,65 @@ type PluginSlotRequest struct {
 	Height   float64 `json:"height"`
 	Visible  bool    `json:"visible"`
 }
+
+// ---- 018 M3 待整理分诊 / Rediscover 与 M4 基础 AI 动作 IPC ----
+
+// SnoozeItemsRequest 延后请求：itemIds 为条目 ID 列表（组卡封面 ID 会展开到全组），days 缺省 3。
+type SnoozeItemsRequest struct {
+	ItemIDs []string `json:"itemIds"`
+	Days    int      `json:"days,omitempty"`
+}
+
+// UnsnoozeItemsRequest 撤销延后请求（整批单步撤回）。
+type UnsnoozeItemsRequest struct {
+	ItemIDs []string `json:"itemIds"`
+}
+
+// BatchMutationResponse 批量写操作回执：Affected 为实际写入条目数。
+type BatchMutationResponse struct {
+	Affected int    `json:"affected"`
+	Updated  int    `json:"updated"`
+	Message  string `json:"message,omitempty"`
+}
+
+// AIProviderPresetDTO 提供方一键预设（与 ai.AIProviderPreset 一一对应）。
+type AIProviderPresetDTO struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Kind           string `json:"kind"`
+	BaseURL        string `json:"baseUrl"`
+	Description    string `json:"description"`
+	RequiresAPIKey bool   `json:"requiresApiKey"`
+}
+
+// RunAIActionRequest 基础 AI 动作请求：action 为 summarize/translate/key_points，
+// targetLang 为可选目标语言代码（zh/en/ja/ko/fr/de/es 等），selection 为可选划选文本（优先于条目正文）。
+type RunAIActionRequest struct {
+	ItemID     string `json:"itemId"`
+	Action     string `json:"action"`
+	TargetLang string `json:"targetLang,omitempty"`
+	Selection  string `json:"selection,omitempty"`
+}
+
+// RunAIActionResponse 基础 AI 动作结果：Output 为产出正文，CurrentNote 为当前备注基线（供前端 Diff 对比 / CAS 写回）。
+type RunAIActionResponse struct {
+	Output      string `json:"output"`
+	Model       string `json:"model"`
+	Action      string `json:"action"`
+	CurrentNote string `json:"currentNote"`
+}
+
+// ApplyAIActionNoteRequest 把 AI 产出追加到备注：expectedNote 为前端看到的备注基线（CAS 校验）。
+type ApplyAIActionNoteRequest struct {
+	ItemID       string `json:"itemId"`
+	Content      string `json:"content"`
+	ExpectedNote string `json:"expectedNote"`
+}
+
+// SaveAIActionMarkdownRequest 另存派生 Markdown：targetMountUid 为空时存到来源条目所在挂载。
+type SaveAIActionMarkdownRequest struct {
+	ItemID         string `json:"itemId"`
+	Title          string `json:"title,omitempty"`
+	Content        string `json:"content"`
+	TargetMountUID string `json:"targetMountUid,omitempty"`
+}

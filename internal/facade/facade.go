@@ -57,6 +57,9 @@ type Options struct {
 	GetCaptureStatus        func() (CaptureStatusDTO, error)
 	SetCaptureTakeover      func(req SetCaptureTakeoverRequest) (CaptureStatusDTO, error)
 	RestoreScreencaptureNow func() (CaptureStatusDTO, error)
+	// 018 M4 本地环回推理互斥回调（由 internal/ui 实现计数门控：交互动作打向环回地址时暂停后台摘要领取）。
+	BeginAIActionLocal func()
+	EndAIActionLocal   func()
 }
 
 // Service 是暴露给 Vue 3 主窗的 Go 能力门面；全部 LibraryStore 读写经 dispatchMain 主线程串行。
@@ -93,6 +96,8 @@ type Service struct {
 	getCaptureStatus        func() (CaptureStatusDTO, error)
 	setCaptureTakeover      func(req SetCaptureTakeoverRequest) (CaptureStatusDTO, error)
 	restoreScreencaptureNow func() (CaptureStatusDTO, error)
+	beginAIActionLocal      func()
+	endAIActionLocal        func()
 
 	bootstrapCacheValid  bool
 	bootstrapCacheRev    int64
@@ -150,6 +155,7 @@ func NewService(opts Options) *Service {
 		setPluginSlot:    opts.SetPluginSlot,
 		getCaptureStatus: opts.GetCaptureStatus, setCaptureTakeover: opts.SetCaptureTakeover,
 		restoreScreencaptureNow: opts.RestoreScreencaptureNow,
+		beginAIActionLocal:      opts.BeginAIActionLocal, endAIActionLocal: opts.EndAIActionLocal,
 	}
 	if s.runOnMain == nil {
 		s.runOnMain = mygo.RunOnMain
