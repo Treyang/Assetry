@@ -245,7 +245,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 </template>
 
 <style scoped>
-.gallery-scroller { flex: 1; min-height: 0; overflow-y: auto; background: var(--paper); position: relative; }
+.gallery-scroller { flex: 1; min-height: 0; overflow-y: auto; background: var(--ds-background-primary); position: relative; }
 .gallery-canvas { position: relative; min-width: 0; contain: layout; }
 .asset-card { position: absolute; inset: 0 auto auto 0; cursor: default; user-select: none; outline-offset: 4px; }
 .card-media { position: relative; overflow: hidden; border-radius: var(--ds-radius-xl); background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); box-shadow: var(--ds-shadow-border); transition: box-shadow var(--ds-duration-snap) var(--ds-easing-snap), border-color var(--ds-duration-fast) var(--ds-easing-standard); }
@@ -254,18 +254,18 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .asset-card.is-selected .card-media { border-color: var(--ds-accent); box-shadow: 0 0 0 1px var(--ds-accent), var(--ds-shadow-raised); }
 .doc-placeholder { height: 100%; padding: 16px; display: flex; flex-direction: column; gap: 12px; color: var(--ds-accent); background: var(--ds-background-elevated); position: relative; z-index: 1; }
 .doc-placeholder > span { font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); font-weight: var(--ds-weight-bold); }
-.doc-placeholder p { margin: auto 0 0; color: var(--ink); font-size: var(--ds-text-body); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.doc-placeholder p { margin: auto 0 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-body); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .select-check { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border-radius: var(--ds-radius-full); background: var(--ds-accent); color: #fff; display: grid; place-items: center; z-index: 2; box-shadow: var(--ds-shadow-raised); }
 .media-badges { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; pointer-events: none; z-index: 2; }
 .badge { min-height: 20px; padding: 2px 6px; border-radius: var(--ds-radius-xs); background: var(--ds-media-background); color: var(--ds-media-foreground-primary); font-size: var(--ds-text-micro); backdrop-filter: blur(8px); }
 .badge.is-asset { background: var(--ds-accent); color: #fff; }
 .badge.is-warn { background: var(--ds-danger); color: #fff; }
-.card-menu-btn { position: absolute; right: 8px; bottom: 8px; width: var(--ds-size-sm); height: var(--ds-size-sm); border-radius: var(--ds-radius-md); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); box-shadow: var(--ds-shadow-raised); display: grid; place-items: center; color: var(--ink); opacity: 0; transition: opacity var(--ds-duration-fast) var(--ds-easing-standard), background-color var(--ds-duration-fast) var(--ds-easing-standard); z-index: 2; }
-.card-menu-btn:hover { background: var(--soft); }
+.card-menu-btn { position: absolute; right: 8px; bottom: 8px; width: var(--ds-size-sm); height: var(--ds-size-sm); border-radius: var(--ds-radius-md); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); box-shadow: var(--ds-shadow-raised); display: grid; place-items: center; color: var(--ds-foreground-primary); opacity: 0; transition: opacity var(--ds-duration-fast) var(--ds-easing-standard), background-color var(--ds-duration-fast) var(--ds-easing-standard); z-index: 2; }
+.card-menu-btn:hover { background: var(--ds-surface-primary); }
 .asset-card:hover .card-menu-btn, .asset-card:focus-within .card-menu-btn { opacity: 1; }
 @media (hover: none) { .card-menu-btn { opacity: 1; } }
 .card-body { padding: 8px 4px 0; }
-.card-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); color: var(--ink); }
+.card-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
 .card-foot { display: flex; justify-content: space-between; gap: 8px; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); margin-top: 4px; min-width: 0; }
 .card-foot > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .card-foot time { font-variant-numeric: tabular-nums; flex-shrink: 0; }
@@ -276,12 +276,12 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .list-body .card-title { flex: 1; min-width: 0; }
 .list-meta { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
 .list-body time { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); font-variant-numeric: tabular-nums; }
-.state-box { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 32px; color: var(--muted); }
-.state-orbit { width: 56px; height: 56px; border-radius: var(--ds-radius-full); border: var(--ds-border-width) solid var(--line); background: var(--surface); color: var(--accent); display: grid; place-items: center; }
-.state-title { margin: 0; font-size: var(--ds-text-title); color: var(--ink); text-wrap: balance; }
+.state-box { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 32px; color: var(--ds-foreground-secondary); }
+.state-orbit { width: 56px; height: 56px; border-radius: var(--ds-radius-full); border: var(--ds-border-width) solid var(--ds-border-strong); background: var(--ds-background-elevated); color: var(--ds-accent); display: grid; place-items: center; }
+.state-title { margin: 0; font-size: var(--ds-text-title); color: var(--ds-foreground-primary); text-wrap: balance; }
 .state-desc { margin: 0; max-width: 360px; text-wrap: pretty; line-height: 1.7; }
 .state-actions { display: flex; gap: 8px; }
-.load-more-hint { padding: 12px; text-align: center; color: var(--muted); font-size: var(--ds-text-mini); }
+.load-more-hint { padding: 12px; text-align: center; color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); }
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-motion-paused='true']) .asset-card:hover .card-media { box-shadow: var(--ds-shadow-overlay); }
   html:not([data-motion-paused='true']) .select-check { animation: check-in 120ms var(--ds-easing-snap); }

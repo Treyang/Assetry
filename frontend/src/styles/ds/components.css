@@ -1,0 +1,80 @@
+/* Pond 基础组件：重置、按钮、原生模态与系统色适配。 */
+:root {
+  color-scheme: light dark;
+  font-family: var(--ds-ui-font-family);
+  font-size: var(--ds-text-body);
+  line-height: var(--ds-leading-body);
+  color: var(--ds-foreground-primary);
+  background: var(--ds-background-primary);
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  accent-color: var(--ds-accent);
+}
+@supports (corner-shape: superellipse(1.25)) {
+  :where(*) { corner-shape: superellipse(1.25); }
+  :where([style*='9999px'], .switch-track, .switch-track > *, .account-avatar, .profile-avatar, .avatar-tones i, .state-orbit, .status-dot, .bridge-dot, .select-check, .accent-dot) { corner-shape: round; }
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #app { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: var(--ds-background-primary); color: var(--ds-foreground-primary); }
+:lang(zh) { text-autospace: normal; text-spacing-trim: trim-start; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { border: 0; background: transparent; cursor: pointer; padding: 0; white-space: nowrap; }
+button:disabled { opacity: var(--ds-opacity-disabled); cursor: not-allowed; }
+button, a, input, textarea, select, [tabindex] { -webkit-app-region: no-drag; }
+::selection { background: var(--ds-accent-tint); color: var(--ds-foreground-primary); }
+svg { display: block; }
+.scroller { scrollbar-width: thin; scrollbar-color: var(--ds-surface-tertiary) transparent; overscroll-behavior: contain; }
+@supports not (scrollbar-color: auto) {
+  .scroller { scrollbar-width: auto; }
+  .scroller::-webkit-scrollbar { width: 8px; height: 8px; }
+  .scroller::-webkit-scrollbar-thumb { background: var(--ds-surface-tertiary); border-radius: var(--ds-radius-full); border: 2px solid transparent; background-clip: content-box; }
+  .scroller::-webkit-scrollbar-track { background: transparent; }
+}
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--ds-space-sm); min-height: var(--ds-size-md); padding: var(--ds-space-xs) var(--ds-space-lg); border-radius: var(--ds-radius-md); font-size: var(--ds-text-small); font-weight: var(--ds-weight-strong); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
+.btn-primary { background: var(--ds-background-inverse); color: var(--ds-foreground-inverse); border: var(--ds-border-width) solid var(--ds-background-inverse); }
+.btn-primary:hover:not(:disabled) { opacity: .88; }
+.btn-accent { background: var(--ds-accent); color: var(--ds-accent-contrast); border: var(--ds-border-width) solid var(--ds-accent); }
+.btn-accent:hover:not(:disabled) { background: var(--ds-accent-hover); }
+.btn-subtle { background: var(--ds-background-elevated); color: var(--ds-foreground-primary); border: var(--ds-border-width) solid var(--ds-border-strong); box-shadow: var(--ds-shadow-raised); }
+.btn-subtle:hover:not(:disabled) { background: var(--ds-surface-primary); border-color: var(--ds-foreground-tertiary); }
+.btn-danger { background: var(--ds-danger); color: var(--ds-danger-contrast); border: var(--ds-border-width) solid var(--ds-danger); }
+.btn-danger-quiet { background: var(--ds-danger-tint); color: var(--ds-danger-foreground); border: var(--ds-border-width) solid var(--ds-danger-border); }
+.icon-btn { min-width: var(--ds-size-sm); min-height: var(--ds-size-sm); border-radius: var(--ds-radius-md); display: inline-flex; align-items: center; justify-content: center; color: var(--ds-foreground-secondary); transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
+.icon-btn:hover:not(:disabled) { background: var(--ds-surface-primary); color: var(--ds-foreground-primary); }
+.icon-btn.is-active { background: var(--ds-accent-tint); color: var(--ds-accent); }
+
+/* 原生顶层弹窗：只给 open 状态设置布局，display/overlay 支持离散过渡；旧 WebKit 保留 opacity/transform 动画回退。 */
+dialog.assetry-dialog { margin: auto; padding: 0; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-2xl); background: var(--ds-background-elevated); color: var(--ds-foreground-primary); box-shadow: var(--ds-shadow-dialog); width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: hidden; opacity: 0; transform: translateY(4px) scale(.99); transition: opacity var(--ds-duration-menu-close) var(--ds-easing-menu-close), transform var(--ds-duration-menu-close) var(--ds-easing-menu-close), display var(--ds-duration-menu-close), overlay var(--ds-duration-menu-close); transition-behavior: allow-discrete; }
+dialog.assetry-dialog[open] { display: flex; flex-direction: column; opacity: 1; transform: none; transition: opacity var(--ds-duration-menu-open-opacity) var(--ds-easing-menu-open-opacity), transform var(--ds-duration-menu-open) var(--ds-easing-menu-open), display var(--ds-duration-menu-open), overlay var(--ds-duration-menu-open); transition-behavior: allow-discrete; }
+@starting-style { dialog.assetry-dialog[open] { opacity: 0; transform: translateY(4px) scale(.99); } }
+dialog.assetry-dialog:modal { overscroll-behavior: contain; }
+dialog.assetry-dialog::backdrop { background: transparent; overflow: hidden; overscroll-behavior: contain; transition: background-color var(--ds-duration-menu-close), display var(--ds-duration-menu-close), overlay var(--ds-duration-menu-close); transition-behavior: allow-discrete; }
+dialog.assetry-dialog[open]::backdrop { background: var(--ds-scrim); transition: background-color var(--ds-duration-medium) var(--ds-easing-standard), display var(--ds-duration-medium), overlay var(--ds-duration-medium); transition-behavior: allow-discrete; }
+@starting-style { dialog.assetry-dialog[open]::backdrop { background: transparent; } }
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion-paused='true']) .btn:active:not(:disabled),
+  html:not([data-motion-paused='true']) .icon-btn:active:not(:disabled) { transform: scale(.98); }
+  .btn, .icon-btn { transition-property: transform, background-color, border-color, color; }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.assetry-dialog, dialog.assetry-dialog[open], dialog.assetry-dialog::backdrop, dialog.assetry-dialog[open]::backdrop { transform: none; transition-property: opacity, background-color, display, overlay; transition-duration: var(--ds-duration-fast); }
+  @starting-style { dialog.assetry-dialog[open] { transform: none; } }
+}
+html[data-motion-paused='true'] dialog.assetry-dialog,
+html[data-motion-paused='true'] dialog.assetry-dialog[open],
+html[data-motion-paused='true'] dialog.assetry-dialog::backdrop,
+html[data-motion-paused='true'] dialog.assetry-dialog[open]::backdrop { transform: none; transition-property: opacity, background-color, display, overlay; transition-duration: var(--ds-duration-fast); }
+@supports not (transition-behavior: allow-discrete) {
+  @media (prefers-reduced-motion: no-preference) {
+    html:not([data-motion-paused='true']) dialog.assetry-dialog[open] { animation: dialog-enter var(--ds-duration-medium) var(--ds-easing-menu-open); }
+    dialog.assetry-dialog[open]::backdrop { animation: backdrop-enter var(--ds-duration-medium) var(--ds-easing-standard); }
+  }
+}
+@keyframes dialog-enter { from { opacity: 0; transform: translateY(4px) scale(.99); } }
+@keyframes backdrop-enter { from { opacity: 0; } }
+@media (forced-colors: active) {
+  .btn, .icon-btn, .asset-card, .post-card, .settings-card { border-color: ButtonText; }
+  .is-active, .is-selected { outline: 2px solid Highlight; }
+  dialog.assetry-dialog { border-color: CanvasText; }
+}

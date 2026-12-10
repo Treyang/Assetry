@@ -68,6 +68,9 @@ test('主题：新字段优先，缺省安全回落', () => {
   const scaled = resolveTheme({ themePreset: 'warm_paper', primaryHex: '', fontSizePx: 14, fontScale: 1.25 })
   assert.equal(scaled.fontScale, 1.25)
   assert.equal(scaled.fontSizePx, 14)
+  assert.equal(resolveTheme({ themePreset: 'warm_paper', primaryHex: '', fontSizePx: 99 }).fontSizePx, 18)
+  assert.equal(resolveTheme({ themePreset: 'warm_paper', primaryHex: '', fontSizePx: 2 }).fontSizePx, 10)
+  assert.equal(resolveTheme({ themePreset: 'warm_paper', primaryHex: '', fontSizePx: 13, accentTone: 'custom', accentHex: 'bad' }).accentHex, '')
 })
 
 // ---- 高清解码队列 ----

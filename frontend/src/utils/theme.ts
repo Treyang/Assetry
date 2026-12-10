@@ -1,16 +1,6 @@
 import type { PreferencesDTO } from '../types/ipc'
 
 export type ThemeMode = 'system' | 'light' | 'dark'
-/** 旧主题预设卡片定义（M1b 设置窗迁移前保留，避免破坏既有 UI；M1a 运行时按 mapLegacyPreset 一次性映射）。 */
-export interface ThemePresetDef {
-  key: string; title: string; subtitle: string; paper: string; surface: string; accent: string; dark: boolean
-}
-export const THEME_PRESETS: readonly ThemePresetDef[] = [
-  { key: 'warm_paper', title: '暖纸', subtitle: '羊皮纸与陶土红', paper: '#f7f5f0', surface: '#fcfbf8', accent: '#c66142', dark: false },
-  { key: 'sage', title: '鼠尾草', subtitle: '林雾灰绿与松叶青', paper: '#eff3ee', surface: '#f9fbf8', accent: '#4d7c5d', dark: false },
-  { key: 'mist_blue', title: '雾海蓝', subtitle: '冷雾纸感与海盐蓝', paper: '#eef2f7', surface: '#f9fbfd', accent: '#3b6fa0', dark: false },
-  { key: 'graphite', title: '石墨暗色', subtitle: '低眩光与暖陶高亮', paper: '#1e2022', surface: '#272a2e', accent: '#e08a68', dark: true },
-]
 export const AVATAR_TONES = [
   { key: 'terracotta', color: '#b9654d', label: '陶土' },
   { key: 'sage', color: '#5d8069', label: '松绿' },
@@ -18,10 +8,6 @@ export const AVATAR_TONES = [
   { key: 'plum', color: '#87657f', label: '梅紫' },
   { key: 'amber', color: '#9d7846', label: '琥珀' },
 ]
-export function normalizePreset(raw: string): string {
-  const key = raw.replaceAll('-', '_')
-  return key === 'ink' ? 'graphite' : THEME_PRESETS.some((preset) => preset.key === key) ? key : 'warm_paper'
-}
 export interface AccentPalette {
   hue: string; tint: string; border: string; contrast: string
 }
@@ -114,9 +100,10 @@ export function applyPreferencesTheme(preferences: PreferencesDTO): void {
     root.style.setProperty('--accent-hue-border', `var(--ds-${tone}-border)`)
     root.style.setProperty('--accent-hue-contrast', `var(--ds-${tone}-contrast)`)
   }
-  root.style.setProperty('--font-ui', preferences.fontFamily.trim()
-    ? `"${preferences.fontFamily.replaceAll('"', '')}", var(--ds-ui-font-family)`
-    : 'var(--ds-ui-font-family)')
+  root.style.setProperty('--ds-ui-font-size', `${theme.fontSizePx * theme.fontScale}px`)
+  root.style.setProperty('--ds-ui-font-family', preferences.fontFamily.trim()
+    ? `"${preferences.fontFamily.replaceAll('"', '')}", inter-variable, ui-sans-serif, system-ui, -apple-system, "PingFang SC", sans-serif`
+    : 'inter-variable, ui-sans-serif, system-ui, -apple-system, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif')
   root.style.fontSize = `${theme.fontSizePx * theme.fontScale}px`
   // 深色时若用浅色派生的 tint/border，15 色令牌已按 [data-theme=dark] 切换，无需额外处理。
 }

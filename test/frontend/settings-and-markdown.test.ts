@@ -69,6 +69,11 @@ test('SettingsModal 模板区严禁渲染期回写辅助', () => {
   assert.ok(source.includes('const notchLine = computed'), '应有纯只读 notchLine computed')
   assert.ok(source.includes('v-model="defaultItemSize"'), '默认尺寸应走 getter+setter computed')
   assert.ok(source.includes('v-model="defaultItemSkin"'), '默认皮肤应走 getter+setter computed')
+  assert.ok(source.includes('const appearance = computed(() => resolveTheme(preferences.value))'), '外观应通过纯函数归一读取')
+  assert.ok(source.includes('preferences.value.themeMode = value'), '明暗模式应写入 themeMode')
+  assert.ok(source.includes('preferences.value.accentTone = value'), '色点选择应写入 accentTone')
+  assert.ok(source.includes("preferences.value.accentTone = 'custom'"), '自定义颜色应写入 custom 语义')
+  assert.ok(!source.includes('THEME_PRESETS'), '旧主题卡片应彻底移除')
 })
 
 test('Markdown 任务项类名与表格防折行样式已接线', () => {

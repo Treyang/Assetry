@@ -24,7 +24,7 @@ import { enabledSidebarPages, matchInspectorSections, matchMountViews, type Plug
 import { copyToClipboard, isEditableElement, isMountWritable, itemIsReadOnly, kindGroupLabel, clearStoredSmartViews, loadSmartViews, markSmartViewsMigrated, saveSmartViews, smartViewsMigrationDone } from './utils/format'
 import { appendDedup, groupKey, hasNextPage, PAGE_SIZE, refreshPageSizes } from './utils/pager'
 import type { ScrollAnchor } from './utils/virtualLayout'
-import { applyPreferencesTheme } from './utils/theme'
+import { applyPreferencesTheme, resolveTheme } from './utils/theme'
 
 const connected = ref(isDesktopConnected())
 /** 017 M3 受信迷你浮窗路由：#\/mini/<entry> 时仅渲染极简迷你面板（MiniPopoverView 自理数据）。 */
@@ -35,6 +35,8 @@ const miniEntry = computed(() => {
 })
 const isMini = computed(() => miniEntry.value !== '')
 function onHashChange() { miniHash.value = window.location.hash }
+let systemTheme: MediaQueryList | null = null
+function onSystemThemeChange() { if (resolveTheme(preferences.value).mode === 'system') applyPreferencesTheme(preferences.value) }
 const bootstrap = ref<BootstrapDTO>(structuredClone(EMPTY_BOOTSTRAP))
 const preferences = ref<PreferencesDTO>({ ...EMPTY_PREFERENCES })
 const bridge = ref<BridgeStatusDTO>({ running: false, port: 0, pairedCount: 0 })
@@ -619,6 +621,10 @@ let unsubs: Array<() => void> = []
 onMounted(async () => {
   window.addEventListener('hashchange', onHashChange)
   if (isMini.value) return // 迷你浮窗页只跑 MiniPopoverView，不拉主窗 bootstrap/搜索
+  applyPreferencesTheme(preferences.value)
+  const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
+  systemTheme = systemThemeQuery
+  systemThemeQuery.addEventListener('change', onSystemThemeChange)
   window.addEventListener('keydown', globalKeydown)
   unsubs = [
     assetryClient.onAssetryChanged(() => {
@@ -655,7 +661,7 @@ onMounted(async () => {
     bridgeTimer = window.setInterval(() => void refreshBridge(), 3000)
   }
 })
-onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); window.removeEventListener('hashchange', onHashChange); for (const fn of unsubs) fn(); for (const timer of [searchTimer, changedTimer, bridgeTimer, freezeTimer, viewPrefTimer]) window.clearTimeout(timer); for (const timer of toastTimers.values()) window.clearTimeout(timer) })
+onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); window.removeEventListener('hashchange', onHashChange); systemTheme?.removeEventListener('change', onSystemThemeChange); for (const fn of unsubs) fn(); for (const timer of [searchTimer, changedTimer, bridgeTimer, freezeTimer, viewPrefTimer]) window.clearTimeout(timer); for (const timer of toastTimers.values()) window.clearTimeout(timer) })
 </script>
 
 <template>
@@ -719,7 +725,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); wi
 .app-shell[data-right-open] .island-panes { --window-right-width: var(--window-right-track); }
 .pane-left { grid-column: 1; min-width: 0; min-height: 0; overflow: hidden; border-right: var(--ds-border-width) solid var(--ds-border-subtle); }
 .pane-right { grid-column: 3; min-width: 0; min-height: 0; overflow: hidden auto; border-left: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-primary); }
-.main-stage { grid-column: 2; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--paper); position: relative; }
+.main-stage { grid-column: 2; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--ds-background-primary); position: relative; }
 .main-stage-body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .main-stage-body[data-direction='forward'] > * { animation: ds-enter-forward var(--ds-duration-medium) var(--ds-easing-snap); }
 .main-stage-body[data-direction='back'] > * { animation: ds-enter-back var(--ds-duration-medium) var(--ds-easing-snap); }
@@ -736,25 +742,25 @@ html[data-motion-paused='true'] .main-stage-body[data-direction] > * { animation
 .edge-handle::after { content: ''; position: absolute; left: 50%; top: clamp(calc(var(--pill-height) / 2 + 8px), var(--window-handle-y, 50%), calc(100% - var(--pill-height) / 2 - 8px)); translate: -50% -50%; width: 4px; height: var(--pill-height); background: var(--ds-surface-tertiary); border-radius: var(--ds-radius-full); opacity: 0; scale: 1 .6; transition: opacity var(--ds-duration-fast) var(--ds-easing-standard), scale var(--ds-duration-fast) var(--ds-easing-standard), background var(--ds-duration-fast) var(--ds-easing-standard); pointer-events: none; }
 .edge-handle:hover::after, .edge-handle:focus-visible::after, .edge-handle:active::after { opacity: 1; scale: 1 1; background: var(--ds-accent); }
 @media (prefers-reduced-motion: reduce) { .edge-handle::after { transition: opacity var(--ds-duration-fast); scale: 1 1; } }
-.status-banner { display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: var(--warn-bg); border-bottom: var(--ds-border-width) solid var(--warn-border); color: var(--warn); font-size: var(--ds-text-mini); flex-shrink: 0; }
+.status-banner { display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: var(--ds-gold-tint); border-bottom: var(--ds-border-width) solid var(--ds-gold-border); color: var(--ds-gold-contrast); font-size: var(--ds-text-mini); flex-shrink: 0; }
 .status-banner > span { flex: 1; min-width: 0; }
 .status-banner small { display: block; font-size: var(--ds-text-micro); opacity: .8; margin-top: 4px; }
-.pairing-banner { background: var(--accent-soft); border-color: var(--accent-ring); color: var(--ink); }
-.pairing-banner > :deep(.icon-svg) { color: var(--accent); }
+.pairing-banner { background: var(--ds-accent-tint); border-color: var(--ds-accent-border); color: var(--ds-foreground-primary); }
+.pairing-banner > :deep(.icon-svg) { color: var(--ds-accent); }
 .pairing-banner .btn { font-size: var(--ds-text-mini); }
-.recovery-card { margin: 12px 16px 0; padding: 16px; background: var(--warn-bg); border: var(--ds-border-width) solid var(--warn-border); border-radius: var(--ds-radius-2xl); display: flex; flex-direction: column; gap: 16px; }
+.recovery-card { margin: 12px 16px 0; padding: 16px; background: var(--ds-gold-tint); border: var(--ds-border-width) solid var(--ds-gold-border); border-radius: var(--ds-radius-2xl); display: flex; flex-direction: column; gap: 16px; }
 .recovery-card > div { display: flex; align-items: center; gap: 12px; }
-.recovery-card > div > :deep(.icon-svg) { color: var(--warn); }
-.recovery-card h1 { margin: 0; font-size: var(--ds-text-body); color: var(--ink); }
-.recovery-card p { margin: 4px 0; font-size: var(--ds-text-mini); color: var(--muted); }
-.recovery-card code { display: block; font-size: var(--ds-text-micro); color: var(--muted); overflow-wrap: break-word; }
+.recovery-card > div > :deep(.icon-svg) { color: var(--ds-gold-contrast); }
+.recovery-card h1 { margin: 0; font-size: var(--ds-text-body); color: var(--ds-foreground-primary); }
+.recovery-card p { margin: 4px 0; font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); }
+.recovery-card code { display: block; font-size: var(--ds-text-micro); color: var(--ds-foreground-secondary); overflow-wrap: break-word; }
 .recovery-card > div:last-child { flex-wrap: wrap; gap: 8px; }
 .recovery-card .btn { font-size: var(--ds-text-mini); }
 /* Pond 堆叠式 Toast：右下角纵向堆叠（新消息在最下），支持撤回动作与展开。 */
 .toast-stack { position: fixed; right: 20px; bottom: 20px; z-index: 200; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: calc(100vw - 40px); }
-.toast-bar { display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 16px; border-radius: var(--ds-radius-full); background: var(--toast-bg); color: var(--toast-fg); font-size: var(--ds-text-small); box-shadow: var(--ds-shadow-dialog); max-width: 100%; }
+.toast-bar { display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 16px; border-radius: var(--ds-radius-full); background: var(--ds-background-inverse); color: var(--ds-foreground-inverse); font-size: var(--ds-text-small); box-shadow: var(--ds-shadow-dialog); max-width: 100%; }
 .toast-bar > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.toast-bar button { color: var(--ds-accent-foreground); padding: 4px; white-space: nowrap; }
+.toast-bar button { color: var(--ds-background-elevated); background: var(--ds-surface-tertiary); border-radius: var(--ds-radius-full); padding: var(--ds-space-xs) var(--ds-space-sm); white-space: nowrap; }
 .toast-enter-active { transition: transform var(--ds-duration-medium) var(--ds-easing-snap), opacity var(--ds-duration-medium) var(--ds-easing-snap); }
 .toast-leave-active { transition: opacity var(--ds-duration-snap) var(--ds-easing-standard); }
 .toast-enter-from { opacity: 0; transform: translateY(8px); }
@@ -764,8 +770,8 @@ html[data-motion-paused='true'] .toast-enter-active { transition: opacity var(--
 html[data-motion-paused='true'] .toast-enter-from { transform: none; }
 .plugin-page-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; margin: 12px 16px 16px; }
 .plugin-page-head { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
-.plugin-page-head strong { font-size: var(--ds-text-body); color: var(--ink); }
-.plugin-page-head span { color: var(--muted); font-size: var(--ds-text-mini); }
+.plugin-page-head strong { font-size: var(--ds-text-body); color: var(--ds-foreground-primary); }
+.plugin-page-head span { color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); }
 .plugin-page-head .btn { margin-left: auto; font-size: var(--ds-text-mini); }
 .plugin-page-host { flex: 1; min-height: 0; }
 @media (max-width: 900px) { .app-shell { padding: var(--ds-space-sm); } .recovery-card { margin: 8px; } }

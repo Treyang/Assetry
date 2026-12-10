@@ -5,7 +5,7 @@ import type {
   AIEnabledModel, AISettings, AIRuleTrialResult,
   BridgeStatusDTO, CaptureStatusDTO, ItemGroupDTO, MountDTO, NotchEntryDescriptorDTO, PluginInfoDTO, PreferencesDTO, TileSkin, TileSize,
 } from '../types/ipc'
-import { AVATAR_TONES, THEME_PRESETS, normalizePreset } from '../utils/theme'
+import { ACCENT_TONES, ACCENT_TONE_LABELS, AVATAR_TONES, resolveTheme } from '../utils/theme'
 import { useNativeDialog } from '../utils/dialog'
 import { permissionLabel, pluginNeedsApproval } from '../utils/pluginSlot'
 import IconSvg from './IconSvg.vue'
@@ -14,6 +14,12 @@ const emit = defineEmits<{ close: []; toast: [message: string]; changed: []; 'pr
 const { dialogRef, outsideDown, outsideUp } = useNativeDialog(() => props.open)
 type Section = 'general' | 'appearance' | 'notch' | 'models' | 'plugins'
 const section = ref<Section>('general')
+const sectionDirection = ref<'forward' | 'back'>('forward')
+function selectSection(next: Section) {
+  if (section.value !== next) flushPrefs()
+  sectionDirection.value = sections.findIndex((item) => item.id === next) >= sections.findIndex((item) => item.id === section.value) ? 'forward' : 'back'
+  section.value = next
+}
 const sections = [{ id: 'general', label: '通用', icon: 'settings' }, { id: 'appearance', label: '外观', icon: 'palette' }, { id: 'notch', label: '挂线', icon: 'sidebar' }, { id: 'plugins', label: '插件', icon: 'grid' }, { id: 'models', label: '模型与规则', icon: 'model' }] as const
 /** 017 M3 挂线配置：尺寸档 / 皮肤 / 强调色预设（与后端 TileSize/TileSkin 白名单一致）。 */
 const TILE_SIZE_OPTIONS: { value: TileSize; label: string }[] = [{ value: 'S', label: 'S · 32×32 图标' }, { value: 'M', label: 'M · 88×64 标准卡' }, { value: 'L', label: 'L · 168×72 宽卡' }]
@@ -94,6 +100,44 @@ let loadSeq = 0
 const provider = computed(() => ai.value.providers.find((item) => item.id === providerId.value))
 const rule = computed(() => ai.value.rules.find((item) => item.id === ruleId.value))
 const initials = computed(() => preferences.value.initials || Array.from(preferences.value.displayName.trim())[0] || 'A')
+/** 外观只读归一视图：兼容旧四预设，绝不在 getter 内修改 preferences。 */
+const appearance = computed(() => resolveTheme(preferences.value))
+const themeMode = computed<PreferencesDTO['themeMode']>({
+  get: () => appearance.value.mode,
+  set: (value) => { if (value) { preferences.value.themeMode = value; schedulePrefs() } },
+})
+const accentTone = computed({
+  get: () => (ACCENT_TONES as readonly string[]).includes(appearance.value.accentTone) ? appearance.value.accentTone : 'custom',
+  set: (value: string) => {
+    preferences.value.accentTone = value
+    if (value !== 'custom') preferences.value.accentHex = ''
+    else if (!/^#[0-9a-f]{6}$/i.test(preferences.value.accentHex ?? '')) preferences.value.accentHex = '#0078D6'
+    schedulePrefs()
+  },
+})
+const customAccentHex = computed({
+  get: () => /^#[0-9a-f]{6}$/i.test(preferences.value.accentHex ?? '') ? preferences.value.accentHex! : '#0078D6',
+  set: (value: string) => {
+    if (!/^#[0-9a-f]{6}$/i.test(value)) return
+    preferences.value.accentTone = 'custom'
+    preferences.value.accentHex = value.toUpperCase()
+    schedulePrefs()
+  },
+})
+function setCustomAccent(value: string) {
+  if (!/^#[0-9a-f]{6}$/i.test(value)) return
+  preferences.value.accentTone = 'custom'
+  preferences.value.accentHex = value.toUpperCase()
+  schedulePrefs()
+}
+function updateViewPreference(patch: Pick<PreferencesDTO, 'gridView'> | Pick<PreferencesDTO, 'gridDensity'> | Pick<PreferencesDTO, 'showCardTitles'>) {
+  Object.assign(preferences.value, patch)
+  schedulePrefs()
+}
+function resetAppearance() {
+  Object.assign(preferences.value, { themeMode: 'system', accentTone: 'blue', accentHex: '', fontFamily: '', fontSizePx: 13, fontScale: 1, gridView: 'masonry', gridDensity: .5, showCardTitles: true })
+  schedulePrefs()
+}
 const writableMounts = computed(() => props.mounts.filter((mount) => mount.state === 'online' && mount.capability === 'read_write' && mount.kind !== 'system_collections'))
 const modelChoices = computed(() => provider.value?.models.ids.filter((id) => id.toLowerCase().includes(modelSearch.value.trim().toLowerCase())) ?? [])
 function feature(id: string) {
@@ -382,18 +426,18 @@ onBeforeUnmount(() => flushPrefs())
 
 <template>
   <dialog ref="dialogRef" class="assetry-dialog settings-dialog" aria-labelledby="settings-title" closedby="any" @close="emit('close')" @pointerdown="outsideDown" @pointerup="outsideUp">
-    <div class="settings-shell"><nav class="settings-nav" aria-label="设置分区"><header><span class="settings-mark"><IconSvg name="logo" :size="20" /></span><div><h1 id="settings-title">设置</h1><span>assetry · 本机偏好</span></div></header><button v-for="item in sections" :key="item.id" type="button" :class="{ 'is-active': section === item.id }" :aria-current="section === item.id ? 'page' : undefined" @click="section = item.id"><IconSvg :name="item.icon" />{{ item.label }}</button><span class="settings-version">{{ preferences.appVersion ? `assetry ${preferences.appVersion}` : '本地优先 · 零账号' }}</span></nav>
+    <div class="settings-shell"><nav class="settings-nav" aria-label="设置分区"><header><span class="settings-mark"><IconSvg name="logo" :size="20" /></span><div><h1 id="settings-title">设置</h1><span>assetry · 本机偏好</span></div></header><button v-for="item in sections" :key="item.id" type="button" :class="{ 'is-active': section === item.id }" :aria-current="section === item.id ? 'page' : undefined" @click="selectSection(item.id)"><IconSvg :name="item.icon" />{{ item.label }}</button><span class="settings-version">{{ preferences.appVersion ? `assetry ${preferences.appVersion}` : '本地优先 · 零账号' }}</span></nav>
       <div class="settings-content"><header class="settings-top"><div><h2>{{ sections.find((item) => item.id === section)?.label }}</h2><p>{{ { general: '本地档案、数据目录与扩展连接', appearance: '一套顺手的工作环境，实时生效', notch: '屏幕顶部挂线：常驻入口、最新流与逐项样式', plugins: '本地插件、权限确认与启停', models: '提供方、模型池与可确认的内容规则' }[section] }}</p></div><button type="button" class="icon-btn" aria-label="关闭设置" @click="emit('close')"><IconSvg name="close" /></button></header>
-        <div class="settings-body scroller">
+        <div :key="section" class="settings-body scroller" :class="`section-enter-${sectionDirection}`">
           <template v-if="section === 'general'">
             <section class="settings-card profile-card"><div class="profile-preview"><span class="profile-avatar" :style="{ backgroundColor: AVATAR_TONES.find((tone) => tone.key === preferences.avatarTone)?.color ?? '#b9654d' }">{{ initials }}</span><div><h3>本地账户档案</h3><p>仅用于本机展示，不上传云端。</p></div></div><div class="avatar-tones"><label v-for="tone in AVATAR_TONES" :key="tone.key" :class="{ 'is-active': preferences.avatarTone === tone.key }"><input v-model="preferences.avatarTone" type="radio" :value="tone.key" class="sr-only" @change="schedulePrefs" /><i :style="{ backgroundColor: tone.color }" />{{ tone.label }}</label></div><div class="form-grid"><label>显示名称<input v-model="preferences.displayName" autocomplete="name" @input="schedulePrefs" /></label><label>首字缩写<input v-model="preferences.initials" maxlength="2" @input="schedulePrefs" /></label><label>身份 / 副标题<input v-model="preferences.role" @input="schedulePrefs" /></label><label>邮箱<input v-model="preferences.email" type="email" autocomplete="email" @input="schedulePrefs" /></label><label class="span-2">个人简介<textarea v-model="preferences.bio" maxlength="200" rows="3" @input="schedulePrefs" /></label></div></section>
             <section class="settings-card"><div class="card-title"><div><h3>数据目录</h3><p>统一索引、每日备份与内置收件箱。</p></div><span class="state-chip">{{ libraryReadOnly ? '只读保护' : '已连接' }}</span></div><code class="path-box">{{ hubDataDir || '尚未连接' }}</code><div class="button-row"><button type="button" class="btn btn-subtle" :disabled="libraryReadOnly || busy" @click="migrateHub"><IconSvg name="move" />迁移数据目录…</button><button type="button" class="btn btn-subtle" :disabled="busy" @click="exportData('markdown')"><IconSvg name="download" />导出收藏夹 Markdown</button><button type="button" class="btn btn-subtle" :disabled="busy" @click="exportData('json')"><IconSvg name="download" />导出元数据 JSON</button></div><p class="card-note">迁移保留旧目录副本并逐文件校验。新位置须为空目录。</p></section>
             <section class="settings-card"><div class="card-title"><div><h3>浏览器扩展桥接</h3><p>只监听本机回环地址 127.0.0.1。</p></div><span class="bridge-dot" :class="{ 'is-online': bridge.running }" /></div><dl class="status-grid"><div><dt>监听状态</dt><dd>{{ bridge.running ? '运行中' : '未启动' }}</dd></div><div><dt>端口</dt><dd>{{ bridge.port || '—' }}</dd></div><div><dt>已配对扩展</dt><dd>{{ bridge.pairedCount }} 个</dd></div></dl><p v-if="bridge.errorText" class="error-text">{{ bridge.errorText }}</p><button type="button" class="btn btn-danger-quiet" :disabled="busy || !bridge.pairedCount" @click="revoke">撤销全部配对</button></section>
           </template>
           <template v-else-if="section === 'appearance'">
-            <section class="settings-card"><div class="card-title"><div><h3>主题预设</h3><p>四套克制的桌面配色。</p></div><button type="button" class="text-button" @click="preferences.themePreset = 'warm_paper'; preferences.primaryHex = ''; preferences.surfaceHex = ''; schedulePrefs()">恢复默认</button></div><div class="theme-grid"><label v-for="theme in THEME_PRESETS" :key="theme.key" class="theme-card" :class="{ 'is-active': normalizePreset(preferences.themePreset) === theme.key }"><input v-model="preferences.themePreset" type="radio" :value="theme.key" class="sr-only" @change="preferences.primaryHex = ''; preferences.surfaceHex = ''; schedulePrefs()" /><span class="theme-preview" :style="{ backgroundColor: theme.paper }"><i :style="{ backgroundColor: theme.surface }" /><b :style="{ backgroundColor: theme.accent }" /></span><strong>{{ theme.title }}</strong><small>{{ theme.subtitle }}</small></label></div></section>
-            <section class="settings-card"><h3>自定义颜色</h3><div class="color-grid"><label>强调主色<span class="color-input"><input v-model="preferences.primaryHex" type="color" :value="preferences.primaryHex || THEME_PRESETS.find((theme) => theme.key === normalizePreset(preferences.themePreset))?.accent" @input="schedulePrefs" /><input v-model="preferences.primaryHex" type="text" placeholder="#C66142" pattern="#[0-9A-Fa-f]{6}" @change="schedulePrefs" /></span></label><label>窗口背景色<span class="color-input"><input v-model="preferences.surfaceHex" type="color" :value="preferences.surfaceHex || THEME_PRESETS.find((theme) => theme.key === normalizePreset(preferences.themePreset))?.paper" @input="schedulePrefs" /><input v-model="preferences.surfaceHex" type="text" placeholder="#F5F3EE" pattern="#[0-9A-Fa-f]{6}" @change="schedulePrefs" /></span></label></div><button type="button" class="text-button" @click="preferences.primaryHex = ''; preferences.surfaceHex = ''; schedulePrefs()">清除自定义颜色，跟随预设</button></section>
-            <section class="settings-card"><h3>字体与字号</h3><label>界面字体<select v-model="preferences.fontFamily" @change="schedulePrefs"><option value="">跟随系统（PingFang SC）</option><option value="SF Pro Text">SF Pro Text</option><option value="PingFang SC">PingFang SC</option><option value="Hiragino Sans GB">Hiragino Sans GB</option><option value="Noto Sans CJK SC">Noto Sans CJK SC</option><option value="Menlo">Menlo</option></select></label><label>基准字号 <output>{{ preferences.fontSizePx }} px</output><input v-model.number="preferences.fontSizePx" type="range" min="10" max="18" step="1" @input="schedulePrefs" /></label><p class="type-preview">好记性，不如 assetry。<span>The quick brown fox jumps over the lazy dog.</span></p></section>
+            <section class="settings-card"><div class="card-title"><div><h3>外观</h3><p>Pond 浅色、深色与 15 色强调色，实时生效。</p></div><button type="button" class="text-button" @click="resetAppearance">恢复默认</button></div><div class="setting-row"><span><strong>明暗模式</strong><small>跟随系统自动匹配 macOS 外观。</small></span><div class="theme-mode-control" role="group" aria-label="明暗模式"><button v-for="mode in [{ value: 'system', label: '跟随系统' }, { value: 'light', label: '浅色' }, { value: 'dark', label: '深色' }]" :key="mode.value" type="button" :class="{ 'is-active': themeMode === mode.value }" :aria-pressed="themeMode === mode.value" @click="themeMode = mode.value as 'system' | 'light' | 'dark'">{{ mode.label }}</button></div></div><div class="setting-row accent-setting"><span><strong>强调色</strong><small>应用于选中、焦点与主要操作。</small></span><div class="accent-picker"><div class="accent-grid" role="group" aria-label="Pond 15 色强调色"><button v-for="tone in ACCENT_TONES" :key="tone" type="button" class="accent-dot" :style="{ backgroundColor: `var(--ds-${tone})` }" :class="{ 'is-active': accentTone === tone }" :aria-label="ACCENT_TONE_LABELS[tone]" :aria-pressed="accentTone === tone" @click="accentTone = tone"><IconSvg v-if="accentTone === tone" name="check" :size="10" /></button><button type="button" class="accent-dot custom-tone" :class="{ 'is-active': accentTone === 'custom' }" :style="{ backgroundColor: customAccentHex }" aria-label="自定义强调色" :aria-pressed="accentTone === 'custom'" @click="accentTone = 'custom'"><IconSvg v-if="accentTone === 'custom'" name="check" :size="10" /></button></div><div class="custom-color"><input v-model="customAccentHex" type="color" aria-label="选择自定义强调色" /><input :value="preferences.accentHex" type="text" aria-label="自定义强调色 Hex" maxlength="7" pattern="#[0-9A-Fa-f]{6}" @change="setCustomAccent(($event.target as HTMLInputElement).value)" /></div></div></div></section>
+            <section class="settings-card"><h3>字体与字号</h3><div class="setting-row"><label for="appearance-font">界面字体</label><select id="appearance-font" v-model="preferences.fontFamily" @change="schedulePrefs"><option value="">Pond Inter + 系统中文</option><option value="SF Pro Text">SF Pro Text</option><option value="PingFang SC">PingFang SC</option><option value="Hiragino Sans GB">Hiragino Sans GB</option><option value="Noto Sans CJK SC">Noto Sans CJK SC</option><option value="Menlo">Menlo</option></select></div><div class="setting-row"><label for="appearance-size">基准字号</label><div class="range-control"><input id="appearance-size" v-model.number="preferences.fontSizePx" type="range" min="10" max="18" step="1" @input="schedulePrefs" /><output for="appearance-size">{{ preferences.fontSizePx }} px</output></div></div><p class="type-preview">好记性，不如 assetry。<span>The quick brown fox jumps over the lazy dog.</span></p></section>
+            <section class="settings-card"><h3>画廊默认视图</h3><div class="setting-row"><label for="appearance-grid">默认视图</label><select id="appearance-grid" :value="preferences.gridView ?? 'masonry'" @change="updateViewPreference({ gridView: ($event.target as HTMLSelectElement).value as 'masonry' | 'grid' | 'justified' | 'list' })"><option value="masonry">瀑布流</option><option value="grid">等格</option><option value="justified">等高</option><option value="list">列表</option></select></div><div class="setting-row"><label for="appearance-density">默认密度</label><div class="range-control"><input id="appearance-density" type="range" min="0" max="100" step="1" :value="Math.round((preferences.gridDensity ?? .5) * 100)" @input="updateViewPreference({ gridDensity: Number(($event.target as HTMLInputElement).value) / 100 })" /><output for="appearance-density">{{ Math.round((preferences.gridDensity ?? .5) * 100) }}%</output></div></div><div class="setting-row"><span><strong>显示卡片标题</strong><small>画廊下方展示标题与摘要信息。</small></span><input type="checkbox" role="switch" aria-label="默认显示卡片标题" :checked="preferences.showCardTitles ?? true" @change="updateViewPreference({ showCardTitles: ($event.target as HTMLInputElement).checked })" /></div></section>
           </template>
           <template v-else-if="section === 'notch'">
             <section class="settings-card"><h3>挂线显示</h3><label class="switch-setting"><span><strong>显示顶部挂线</strong><small>在屏幕顶部保留悬挂收容条。</small></span><input v-model="preferences.notchEnabled" type="checkbox" role="switch" @change="schedulePrefs" /></label><label class="switch-setting"><span><strong>悬停自动展开</strong><small>关闭后可点击顶部药丸展开。</small></span><input v-model="preferences.notchHoverExpand" type="checkbox" role="switch" @change="schedulePrefs" /></label><label>悬停展开延迟 <output>{{ preferences.notchHoverDelayMs }} ms</output><input v-model.number="preferences.notchHoverDelayMs" type="range" min="0" max="800" step="20" @input="schedulePrefs" /></label></section>
@@ -438,6 +482,153 @@ onBeforeUnmount(() => flushPrefs())
 </template>
 
 <style scoped>
-.settings-dialog { width: min(900px, calc(100vw - 48px)); height: min(700px, calc(100dvh - 48px)); border-radius: 20px; }.settings-shell { display: grid; grid-template-columns: 184px minmax(0, 1fr); min-height: 0; height: 100%; }.settings-nav { padding: 20px 12px 16px; border-right: 1px solid var(--line); background: var(--paper); display: flex; flex-direction: column; gap: 4px; }.settings-nav header { display: flex; align-items: center; gap: 8px; padding: 4px 8px 28px; }.settings-mark { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 12px; background: var(--accent-soft); color: var(--accent); }.settings-nav h1 { margin: 0; font-size: 16px; }.settings-nav header div > span { color: var(--muted); font-size: 9px; }.settings-nav > button { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 8px; color: var(--muted); text-align: left; font-size: 12px; }.settings-nav > button.is-active { background: var(--active-row); color: var(--ink); font-weight: 550; }.settings-version { margin-top: auto; color: var(--light-muted); font-size: 9px; padding: 8px; }.settings-content { display: flex; flex-direction: column; min-height: 0; min-width: 0; }.settings-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 24px 28px 20px; border-bottom: 1px solid var(--line-subtle); }.settings-top h2 { margin: 0; font-size: 20px; font-weight: 600; }.settings-top p { margin: 6px 0 0; color: var(--muted); font-size: 11px; }.settings-body { padding: 20px 28px 40px; display: flex; flex-direction: column; gap: 16px; overflow-y: auto; }.settings-card { padding: 20px; border-radius: 16px; background: var(--paper); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 16px; }.settings-card > label, .provider-editor label, .rule-editor label { display: flex; flex-direction: column; gap: 8px; color: var(--muted); font-size: 11px; }.settings-card h3 { margin: 0; font-size: 13px; }.card-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }.card-title p, .card-note, .empty-copy { margin: 4px 0 0; color: var(--muted); font-size: 11px; line-height: 1.6; text-wrap: pretty; }.profile-preview { display: flex; gap: 12px; align-items: center; }.profile-preview p { margin: 4px 0 0; color: var(--muted); font-size: 10px; }.profile-avatar { width: 44px; height: 44px; border-radius: 50%; color: white; display: grid; place-items: center; font-size: 16px; }.avatar-tones { display: flex; flex-wrap: wrap; gap: 8px; }.avatar-tones label { display: flex; gap: 4px; align-items: center; padding: 4px 8px; border: 1px solid var(--line); border-radius: 9999px; font-size: 10px; cursor: pointer; }.avatar-tones label.is-active { border-color: var(--accent); background: var(--accent-soft); }.avatar-tones i { width: 12px; height: 12px; border-radius: 50%; }.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }.form-grid label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 10px; min-width: 0; }.span-2 { grid-column: span 2; }.form-grid input, .form-grid textarea, .form-grid select, .settings-card > label input:not([type='range']), .settings-card > label select, .model-params input, .model-params select, .model-search input, .binding-select select, .rule-editor select, .rule-editor input:not([type='checkbox']) { width: 100%; min-width: 0; min-height: 32px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); padding: 6px 8px; }.form-grid textarea { resize: vertical; }.button-row { display: flex; flex-wrap: wrap; gap: 8px; }.button-row .btn { font-size: 11px; }.path-box { display: block; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px; font-size: 11px; color: var(--ink-secondary); overflow-wrap: break-word; }.state-chip { padding: 4px 8px; border-radius: 9999px; background: var(--soft); color: var(--muted); font-size: 9px; white-space: nowrap; }.bridge-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--light-muted); }.bridge-dot.is-online { background: var(--online); }.status-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0; }.status-grid > div { padding: 12px; border-radius: 8px; background: var(--surface); }.status-grid dt { font-size: 10px; color: var(--muted); }.status-grid dd { margin: 4px 0 0; font-size: 12px; font-variant-numeric: tabular-nums; }.theme-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }.theme-card { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; cursor: pointer; background: var(--surface); }.theme-card.is-active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-ring); }.theme-card strong { font-size: 11px; }.theme-card small { font-size: 9px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }.theme-preview { display: flex; height: 44px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }.theme-preview i { flex: 1; margin: 8px; border-radius: 4px; }.theme-preview b { width: 16px; }.color-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }.color-grid > label { display: flex; flex-direction: column; gap: 8px; color: var(--muted); font-size: 11px; }.color-input { display: flex; gap: 8px; }.color-input input[type='color'] { width: 36px; height: 32px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }.color-input input[type='text'] { min-width: 0; width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }.text-button { align-self: flex-start; color: var(--accent); font-size: 11px; padding: 4px 0; }.settings-card label output { color: var(--ink); font-variant-numeric: tabular-nums; float: right; }.settings-card input[type='range'] { accent-color: var(--accent); width: 100%; }.type-preview { border-top: 1px solid var(--line); padding-top: 16px; margin: 0; font-size: 16px; }.type-preview span { display: block; color: var(--muted); margin-top: 8px; font-size: 12px; }.switch-setting { display: flex !important; flex-direction: row !important; align-items: center; justify-content: space-between; gap: 16px; }.switch-setting > span { display: flex; flex-direction: column; gap: 4px; }.switch-setting strong { color: var(--ink); font-size: 12px; }.switch-setting small { color: var(--muted); font-size: 10px; }.switch-setting input { flex-shrink: 0; width: 32px; height: 20px; accent-color: var(--accent); }.provider-tabs, .rule-tabs { display: flex; gap: 4px; flex-wrap: wrap; }.provider-tabs button, .rule-tabs button { padding: 4px 8px; border-radius: 8px; color: var(--muted); font-size: 11px; }.provider-tabs button.is-active, .rule-tabs button.is-active { background: var(--accent-soft); color: var(--accent); }.provider-editor, .rule-editor { display: flex; flex-direction: column; gap: 16px; }.model-search { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; }.model-list { display: flex; flex-direction: column; gap: 4px; }.model-row { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }.model-row summary { padding: 8px 12px; }.model-row summary label { display: flex; align-items: center; gap: 8px; font-size: 11px; }.model-row.is-enabled summary { color: var(--accent); }.model-params { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; border-top: 1px solid var(--line); padding: 12px; }.model-params label { display: flex; flex-direction: column; gap: 4px; font-size: 9px; color: var(--muted); }.model-params .vision-check { flex-direction: row; align-items: center; }.feature-binding { border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 12px; }.binding-select { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }.backfill-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 10px; color: var(--muted); }.backfill-row .btn { font-size: 10px; }.trial-result { padding: 12px; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; }.trial-result > div { display: flex; gap: 8px; justify-content: space-between; font-size: 11px; }.trial-result span { color: var(--muted); }.trial-result pre { white-space: pre-wrap; text-wrap: pretty; font-family: inherit; font-size: 12px; line-height: 1.7; }.save-ai-bar { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }.save-ai-bar span { font-size: 10px; color: var(--muted); }.form-status { margin: 0; font-size: 11px; color: var(--muted); }.error-text, .warning-card { color: var(--danger); font-size: 11px; }.warning-card { padding: 12px; border: 1px solid var(--danger-border); border-radius: 8px; background: var(--danger-bg); margin: 0; }.plugin-card { border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 10px; background: var(--surface); }.plugin-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }.plugin-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }.plugin-title strong { font-size: 13px; }.plugin-title small { width: 100%; color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }.plugin-switch { flex-shrink: 0; }.plugin-switch input { width: 32px; height: 20px; accent-color: var(--accent); }.state-chip.is-warn { background: var(--warn-bg); color: var(--warn); }.plugin-perms { display: flex; flex-wrap: wrap; gap: 4px; }.perm-tag { padding: 2px 8px; border-radius: 9999px; background: var(--accent-soft); color: var(--accent); font-size: 10px; font-family: ui-monospace, monospace; }.plugin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line-subtle); padding-top: 10px; }.plugin-uninstall-data { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ink); }.plugin-approval-dialog { width: min(480px, calc(100vw - 48px)); border-radius: 16px; }.plugin-approval-body { padding: 24px; display: flex; flex-direction: column; gap: 14px; }.plugin-approval-body h3 { margin: 0; font-size: 15px; }.plugin-approval-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }.plugin-approval-list li { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 11px; }.plugin-approval-list li strong { font-family: ui-monospace, monospace; color: var(--accent); }.plugin-approval-list li span { color: var(--muted); line-height: 1.6; }.line-entry-row { display: grid; grid-template-columns: minmax(150px, 1.2fr) auto minmax(130px, .8fr) minmax(130px, .8fr) minmax(170px, 1fr) auto; align-items: end; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }.line-entry-row label { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 11px; }.line-entry-switch { flex-direction: row !important; align-items: center; gap: 10px !important; }.line-entry-switch strong { color: var(--ink); font-size: 12px; }.line-entry-switch small { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }.line-entry-order { display: flex; gap: 6px; }.accent-swatches { display: flex; gap: 4px; padding-bottom: 4px; }.accent-swatches button { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line); cursor: pointer; padding: 0; }
-@media (max-width: 680px) { .settings-shell { grid-template-columns: 52px minmax(0, 1fr); }.settings-nav { padding: 12px 4px; }.settings-nav header { padding: 4px; }.settings-nav header div, .settings-version, .settings-nav > button { font-size: 0; }.settings-nav > button { justify-content: center; padding: 12px 4px; }.settings-body { padding: 16px; }.settings-top { padding: 16px; }.theme-grid { grid-template-columns: 1fr 1fr; }.settings-card { padding: 16px; }.form-grid, .color-grid, .model-params { grid-template-columns: 1fr; }.span-2 { grid-column: auto; } }
+.settings-dialog { width: min(960px, calc(100vw - 48px)); height: min(700px, calc(100dvh - 48px)); }
+.settings-shell { display: grid; grid-template-columns: 184px minmax(0, 1fr); min-height: 0; height: 100%; }
+.settings-nav { padding: var(--ds-space-xl) var(--ds-space-lg) var(--ds-space-xl); border-right: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-secondary); display: flex; flex-direction: column; gap: var(--ds-space-xs); }
+.settings-nav header { display: flex; align-items: center; gap: var(--ds-space-md); padding: var(--ds-space-xs) var(--ds-space-md) var(--ds-space-2xl); }
+.settings-mark { width: 36px; height: 36px; display: grid; place-items: center; border-radius: var(--ds-radius-xl); background: var(--ds-accent-tint); color: var(--ds-accent); }
+.settings-nav h1 { margin: 0; font-size: var(--ds-text-title); font-weight: var(--ds-weight-bold); }
+.settings-nav header div > span { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); }
+.settings-nav > button { display: flex; align-items: center; gap: var(--ds-space-md); min-height: 32px; padding: var(--ds-space-xs) var(--ds-space-md); border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); text-align: left; font-size: var(--ds-text-small); transition: background-color var(--ds-duration-fast), color var(--ds-duration-fast); }
+.settings-nav > button:hover { background: var(--ds-surface-primary); }
+.settings-nav > button.is-active { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); font-weight: var(--ds-weight-semibold); }
+.settings-version { margin-top: auto; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); padding: var(--ds-space-md); }
+.settings-content { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.settings-top { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-lg); padding: var(--ds-space-2xl) 28px var(--ds-space-xl); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); }
+.settings-top h2 { margin: 0; font-size: var(--ds-text-display); line-height: var(--ds-leading-display); font-weight: var(--ds-weight-bold); letter-spacing: -.02em; }
+.settings-top p { margin: var(--ds-space-sm) 0 0; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
+.settings-body { flex: 1; min-height: 0; padding: var(--ds-space-xl) 28px 40px; display: flex; flex-direction: column; gap: var(--ds-space-xl); overflow-y: auto; }
+.section-enter-forward { animation: ds-enter-forward var(--ds-duration-medium) var(--ds-easing-snap); }
+.section-enter-back { animation: ds-enter-back var(--ds-duration-medium) var(--ds-easing-snap); }
+.settings-card { padding: var(--ds-space-xs) var(--ds-space-xl); border-radius: var(--ds-radius-xl); background: var(--ds-background-primary); box-shadow: var(--ds-shadow-raised); display: flex; flex-direction: column; gap: var(--ds-space-lg); }
+.settings-card > :first-child { padding-top: var(--ds-space-lg); }
+.settings-card > :last-child { padding-bottom: var(--ds-space-lg); }
+.settings-card > label, .provider-editor label, .rule-editor label { display: flex; flex-direction: column; gap: var(--ds-space-sm); color: var(--ds-foreground-secondary); font-size: var(--ds-text-small); }
+.settings-card h3 { margin: 0; font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); }
+.card-title { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ds-space-lg); }
+.card-title p, .card-note, .empty-copy { margin: var(--ds-space-xs) 0 0; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); line-height: 1.6; text-wrap: pretty; }
+.profile-preview { display: flex; gap: var(--ds-space-lg); align-items: center; }
+.profile-preview p { margin: var(--ds-space-xs) 0 0; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
+.profile-avatar { width: 44px; height: 44px; border-radius: var(--ds-radius-full); color: #fff; display: grid; place-items: center; font-size: var(--ds-text-title); }
+.avatar-tones { display: flex; flex-wrap: wrap; gap: var(--ds-space-md); }
+.avatar-tones label { display: flex; gap: var(--ds-space-xs); align-items: center; padding: var(--ds-space-xs) var(--ds-space-md); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-full); font-size: var(--ds-text-mini); cursor: pointer; }
+.avatar-tones label.is-active { border-color: var(--ds-accent); background: var(--ds-accent-tint); }
+.avatar-tones i { width: 12px; height: 12px; border-radius: var(--ds-radius-full); }
+.setting-row { display: grid; grid-template-columns: minmax(0, 1fr) 128px; gap: var(--ds-space-xl); align-items: center; min-height: 36px; font-size: var(--ds-text-small); color: var(--ds-foreground-secondary); }
+.setting-row + .setting-row { border-top: var(--ds-border-width) solid var(--ds-border-subtle); padding-top: var(--ds-space-lg); }
+.setting-row > span { display: flex; flex-direction: column; gap: var(--ds-space-2xs); }
+.setting-row strong { color: var(--ds-foreground-primary); font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); }
+.setting-row small { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
+.setting-row > select { width: 128px; }
+.theme-mode-control { display: flex; width: 128px; padding: var(--ds-space-2xs); border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle); }
+.theme-mode-control button { flex: 1; min-height: 26px; border-radius: var(--ds-radius-sm); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); transition: background-color var(--ds-duration-fast), color var(--ds-duration-fast); }
+.theme-mode-control button.is-active { background: var(--ds-background-elevated); color: var(--ds-foreground-primary); box-shadow: var(--ds-shadow-raised); }
+.accent-setting { grid-template-columns: 128px minmax(0, 1fr); align-items: start; }
+.accent-picker { min-width: 0; display: flex; flex-direction: column; align-items: flex-end; gap: var(--ds-space-lg); }
+.accent-grid { display: grid; grid-template-columns: repeat(8, 22px); gap: var(--ds-space-sm); }
+.accent-dot { width: 22px; height: 22px; padding: 0; display: grid; place-items: center; border-radius: var(--ds-radius-full); color: #fff; box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle); }
+.accent-dot.is-active { outline: var(--ds-focus-width) solid var(--ds-accent); outline-offset: var(--ds-focus-offset); }
+.custom-tone { border: var(--ds-border-width) solid var(--ds-border-strong); }
+.custom-color { display: flex; align-items: center; gap: var(--ds-space-sm); width: 128px; }
+.custom-color input[type='color'] { width: 32px; height: 28px; padding: 0; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-sm); background: var(--ds-background-primary); }
+.custom-color input[type='text'] { min-width: 0; width: 88px; min-height: 28px; padding: var(--ds-space-xs) var(--ds-space-sm); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-sm); background: var(--ds-surface-primary); font-family: var(--ds-code-font-family); font-size: var(--ds-text-mini); }
+.range-control { width: 128px; display: grid; grid-template-columns: minmax(0, 1fr) 36px; align-items: center; gap: var(--ds-space-sm); }
+.range-control input { width: 100%; min-width: 0; max-width: 100%; }
+.range-control output { min-width: 0; text-align: right; font-size: var(--ds-text-micro); color: var(--ds-foreground-secondary); }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--ds-space-lg); }
+.form-grid label { display: flex; flex-direction: column; gap: var(--ds-space-xs); color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); min-width: 0; }
+.span-2 { grid-column: span 2; }
+.form-grid input, .form-grid textarea, .form-grid select, .settings-card > label input:not([type='range']), .settings-card > label select, .setting-row select, .model-params input, .model-params select, .model-search input, .binding-select select, .rule-editor select, .rule-editor input:not([type='checkbox']) { width: 100%; min-width: 0; min-height: var(--ds-size-sm); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-sm); background: var(--ds-surface-primary); color: var(--ds-foreground-primary); padding: var(--ds-space-sm) var(--ds-space-md); }
+.form-grid textarea { resize: vertical; }
+.button-row { display: flex; flex-wrap: wrap; gap: var(--ds-space-md); }
+.button-row .btn { font-size: var(--ds-text-mini); }
+.path-box { display: block; background: var(--ds-background-secondary); border-radius: var(--ds-radius-sm); padding: var(--ds-space-lg); font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); overflow-wrap: break-word; }
+.state-chip { padding: var(--ds-space-2xs) var(--ds-space-md); border-radius: var(--ds-radius-full); background: var(--ds-surface-secondary); color: var(--ds-foreground-secondary); font-size: var(--ds-text-micro); white-space: nowrap; }
+.bridge-dot { width: 8px; height: 8px; border-radius: var(--ds-radius-full); background: var(--ds-foreground-tertiary); }
+.bridge-dot.is-online { background: var(--ds-green); }
+.status-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--ds-space-md); margin: 0; }
+.status-grid > div { padding: var(--ds-space-lg); border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); }
+.status-grid dt { font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); }
+.status-grid dd { margin: var(--ds-space-xs) 0 0; font-size: var(--ds-text-small); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.color-input { display: flex; gap: var(--ds-space-md); }
+.color-input input[type='color'] { width: 36px; height: 32px; padding: 0; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-sm); background: var(--ds-background-primary); }
+.color-input input[type='text'] { min-width: 0; width: 100%; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-sm); padding: var(--ds-space-xs) var(--ds-space-md); }
+.text-button { align-self: flex-start; color: var(--ds-accent-foreground); font-size: var(--ds-text-mini); padding: var(--ds-space-xs) 0; }
+.settings-card label output { color: var(--ds-foreground-primary); font-variant-numeric: tabular-nums; float: right; }
+.settings-card input[type='range'] { accent-color: var(--ds-accent); width: 100%; }
+.type-preview { border-top: var(--ds-border-width) solid var(--ds-border-subtle); padding-top: var(--ds-space-xl); margin: 0; font-size: var(--ds-text-title); }
+.type-preview span { display: block; color: var(--ds-foreground-tertiary); margin-top: var(--ds-space-md); font-size: var(--ds-text-small); }
+.switch-setting { display: flex !important; flex-direction: row !important; align-items: center; justify-content: space-between; gap: var(--ds-space-xl); min-height: 36px; }
+.switch-setting > span { display: flex; flex-direction: column; gap: var(--ds-space-xs); }
+.switch-setting strong { color: var(--ds-foreground-primary); font-size: var(--ds-text-small); }
+.switch-setting small { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
+.switch-setting input, .setting-row > input[type='checkbox'] { flex-shrink: 0; width: 32px; height: 20px; accent-color: var(--ds-accent); }
+.provider-tabs, .rule-tabs { display: flex; gap: var(--ds-space-xs); flex-wrap: wrap; }
+.provider-tabs button, .rule-tabs button { padding: var(--ds-space-xs) var(--ds-space-md); border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); transition: background-color var(--ds-duration-fast), color var(--ds-duration-fast); }
+.provider-tabs button.is-active, .rule-tabs button.is-active { background: var(--ds-accent-tint); color: var(--ds-accent-foreground); }
+.provider-editor, .rule-editor { display: flex; flex-direction: column; gap: var(--ds-space-xl); }
+.model-search { display: grid; grid-template-columns: 1fr 1fr auto; gap: var(--ds-space-md); }
+.model-list { display: flex; flex-direction: column; gap: var(--ds-space-xs); }
+.model-row { background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); }
+.model-row summary { padding: var(--ds-space-md) var(--ds-space-lg); }
+.model-row summary label { display: flex; align-items: center; gap: var(--ds-space-md); font-size: var(--ds-text-mini); }
+.model-row.is-enabled summary { color: var(--ds-accent-foreground); }
+.model-params { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--ds-space-md); border-top: var(--ds-border-width) solid var(--ds-border-subtle); padding: var(--ds-space-lg); }
+.model-params label { display: flex; flex-direction: column; gap: var(--ds-space-xs); font-size: var(--ds-text-micro); color: var(--ds-foreground-tertiary); }
+.model-params .vision-check { flex-direction: row; align-items: center; }
+.feature-binding { border-top: var(--ds-border-width) solid var(--ds-border-subtle); padding-top: var(--ds-space-lg); display: flex; flex-direction: column; gap: var(--ds-space-lg); }
+.binding-select { display: grid; grid-template-columns: 1fr 1fr; gap: var(--ds-space-md); }
+.backfill-row { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-lg); font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); }
+.backfill-row .btn { font-size: var(--ds-text-mini); }
+.trial-result { padding: var(--ds-space-lg); border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-surface-primary); border-radius: var(--ds-radius-md); }
+.trial-result > div { display: flex; gap: var(--ds-space-md); justify-content: space-between; font-size: var(--ds-text-mini); }
+.trial-result span { color: var(--ds-foreground-tertiary); }
+.trial-result pre { white-space: pre-wrap; text-wrap: pretty; font-family: inherit; font-size: var(--ds-text-small); line-height: 1.7; }
+.save-ai-bar { display: flex; align-items: center; justify-content: flex-end; gap: var(--ds-space-lg); }
+.save-ai-bar span { font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); }
+.form-status { margin: 0; font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); }
+.error-text, .warning-card { color: var(--ds-danger-foreground); font-size: var(--ds-text-mini); }
+.warning-card { padding: var(--ds-space-lg); border: var(--ds-border-width) solid var(--ds-danger-border); border-radius: var(--ds-radius-md); background: var(--ds-danger-tint); margin: 0; }
+.plugin-card { border-radius: var(--ds-radius-lg); padding: var(--ds-space-xl); display: flex; flex-direction: column; gap: var(--ds-space-lg); background: var(--ds-background-secondary); box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle); }
+.plugin-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ds-space-lg); }
+.plugin-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-sm); min-width: 0; }
+.plugin-title strong { font-size: var(--ds-text-body); }
+.plugin-title small { width: 100%; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); overflow-wrap: anywhere; }
+.plugin-switch { flex-shrink: 0; }
+.state-chip.is-warn { background: var(--ds-gold-tint); color: var(--ds-gold-contrast); }
+.plugin-perms { display: flex; flex-wrap: wrap; gap: var(--ds-space-xs); }
+.perm-tag { padding: var(--ds-space-2xs) var(--ds-space-md); border-radius: var(--ds-radius-full); background: var(--ds-accent-tint); color: var(--ds-accent-foreground); font-size: var(--ds-text-mini); font-family: var(--ds-code-font-family); }
+.plugin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-md); border-top: var(--ds-border-width) solid var(--ds-border-subtle); padding-top: var(--ds-space-lg); }
+.plugin-uninstall-data { display: flex; align-items: center; gap: var(--ds-space-sm); font-size: var(--ds-text-mini); color: var(--ds-foreground-primary); }
+.plugin-approval-dialog { width: min(480px, calc(100vw - 48px)); }
+.plugin-approval-body { padding: var(--ds-space-2xl); display: flex; flex-direction: column; gap: var(--ds-space-xl); }
+.plugin-approval-body h3 { margin: 0; font-size: var(--ds-text-title); text-wrap: balance; }
+.plugin-approval-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--ds-space-md); }
+.plugin-approval-list li { display: flex; flex-direction: column; gap: var(--ds-space-2xs); padding: var(--ds-space-md) var(--ds-space-lg); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); font-size: var(--ds-text-mini); }
+.plugin-approval-list li strong { font-family: var(--ds-code-font-family); color: var(--ds-accent-foreground); }
+.plugin-approval-list li span { color: var(--ds-foreground-secondary); line-height: 1.6; }
+.line-entry-row { display: grid; grid-template-columns: minmax(150px, 1.2fr) auto minmax(130px, .8fr) minmax(130px, .8fr) minmax(170px, 1fr) auto; align-items: end; gap: var(--ds-space-md); padding: var(--ds-space-lg); border-radius: var(--ds-radius-lg); background: var(--ds-surface-primary); box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle); }
+.line-entry-row label { display: flex; flex-direction: column; gap: var(--ds-space-sm); color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); }
+.line-entry-switch { flex-direction: row !important; align-items: center; gap: var(--ds-space-md) !important; }
+.line-entry-switch strong { color: var(--ds-foreground-primary); font-size: var(--ds-text-small); }
+.line-entry-switch small { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); overflow-wrap: anywhere; }
+.line-entry-order { display: flex; gap: var(--ds-space-sm); }
+.accent-swatches { display: flex; gap: var(--ds-space-xs); padding-bottom: var(--ds-space-xs); }
+.accent-swatches button { width: 18px; height: 18px; border-radius: var(--ds-radius-full); border: var(--ds-border-width) solid var(--ds-border-subtle); cursor: pointer; padding: 0; }
+@media (prefers-reduced-motion: reduce) { .section-enter-forward, .section-enter-back { animation: none; } }
+html[data-motion-paused='true'] .section-enter-forward, html[data-motion-paused='true'] .section-enter-back { animation: none; }
+@media (max-width: 780px) {
+  .settings-shell { grid-template-columns: 52px minmax(0, 1fr); }
+  .settings-nav { padding: var(--ds-space-lg) var(--ds-space-xs); }
+  .settings-nav header { padding: var(--ds-space-xs); }
+  .settings-nav header div, .settings-version, .settings-nav > button { font-size: 0; }
+  .settings-nav > button { justify-content: center; padding: var(--ds-space-lg) var(--ds-space-xs); }
+  .settings-body { padding: var(--ds-space-xl); }
+  .settings-top { padding: var(--ds-space-xl); }
+  .form-grid, .model-params { grid-template-columns: 1fr; }
+  .span-2 { grid-column: auto; }
+  .setting-row, .accent-setting { grid-template-columns: minmax(0, 1fr); }
+  .accent-picker { align-items: flex-start; }
+  .line-entry-row { grid-template-columns: 1fr 1fr; align-items: center; }
+}
 </style>
