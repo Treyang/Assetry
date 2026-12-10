@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { GridViewMode, ItemGroupDTO, ItemSummaryDTO } from '../types/ipc'
-import { formatTimeShort, kindDisplayLabel, previewImageUrl } from '../utils/format'
+import { formatTimeShort, kindDisplayLabel, kindPlaceholderIcon, previewImageUrl } from '../utils/format'
 import { findNextInLayout, type SpatialDirection } from '../utils/spatialNav'
 import { anchorScrollTop, collectVisible, computeMaxNodes, findTopAnchor, VIRTUAL_BUFFER_PX, type ScrollAnchor } from '../utils/virtualLayout'
 import { layoutGallery, titleBlockHeight, type PositionedItem } from '../utils/gridLayout'
@@ -283,7 +283,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
           <HeldCardImage v-if="coverThumbUrl(item.group.cover) && !brokenSrcs[coverThumbUrl(item.group.cover)]" :cover="item.group.cover" :alt="item.group.displayTitle || item.group.cover.title" @hd-ready="upgradeToHd(item.group.cover, $event)" @broken="markBrokenSrc" />
           <video v-if="hoverVideoId === item.id && hoverVideoUrlFor(item.group) && hoverFailedSrc !== hoverVideoUrlFor(item.group)" class="media-video" :src="hoverVideoUrlFor(item.group)" muted loop playsinline preload="auto" :aria-label="item.group.displayTitle || item.group.cover.title" @loadedmetadata="playHoverVideo" @error="onHoverVideoError(item.group)" />
           <div v-else-if="item.group.cover.previewText" class="text-placeholder"><p>{{ item.group.cover.previewText }}</p></div>
-          <div v-else class="doc-placeholder"><span class="doc-chip">{{ (item.group.cover.ext || kindDisplayLabel(item.group.cover.kind)).toUpperCase() }}</span></div>
+          <div v-else class="doc-placeholder"><IconSvg :name="kindPlaceholderIcon(item.group.cover.kind)" :size="34" class="doc-icon" /><span class="doc-chip">{{ (item.group.cover.ext || kindDisplayLabel(item.group.cover.kind)).toUpperCase() }}</span><span class="doc-kind">{{ kindDisplayLabel(item.group.cover.kind, item.group.cover.ext) }}</span></div>
           <span v-if="selectedIds.has(item.id)" class="select-check"><IconSvg name="check" :size="12" /></span>
           <div class="media-badges"><span v-if="item.group.cover.assetTier === 'asset'" class="badge is-asset">精选</span><span v-if="item.group.memberCount > 1" class="badge">{{ item.group.memberCount }} 项</span><span v-if="item.group.hasVideo || item.group.cover.kind === 'video'" class="badge">视频</span><span v-if="item.group.cover.missing" class="badge is-warn">缺失</span></div>
           <button type="button" class="card-menu-btn" :aria-label="`更多操作：${item.group.displayTitle || item.group.cover.title}`" @click.stop="menuButton(item.group, $event)"><IconSvg name="more" /></button>
@@ -305,7 +305,9 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .media-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; background: #000; }
 .media-blurhash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: blur(12px) saturate(1.1); transform: scale(1.15); z-index: 0; }
 .asset-card.is-selected .card-media { border-color: var(--ds-accent); box-shadow: 0 0 0 1px var(--ds-accent), var(--ds-shadow-raised); }
-.doc-placeholder { height: 100%; display: grid; place-items: center; position: relative; z-index: 1; background: radial-gradient(circle at 50% 34%, var(--ds-background-tertiary), transparent 44%), var(--ds-background-secondary); }
+.doc-placeholder { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; position: relative; z-index: 1; background: radial-gradient(circle at 50% 34%, var(--ds-background-tertiary), transparent 44%), var(--ds-background-secondary); }
+.doc-icon { color: var(--ds-foreground-tertiary); }
+.doc-kind { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
 .doc-chip { background: var(--ds-background-primary); color: var(--ds-foreground-secondary); border-radius: var(--ds-radius-sm); box-shadow: var(--ds-shadow-border); padding: 10px 16px; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-bold); letter-spacing: .06em; }
 .text-placeholder { height: 100%; padding: 36px 52px 40px var(--ds-space-lg); background: var(--ds-background-primary); position: relative; z-index: 1; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); }
 .text-placeholder p { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-body); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; word-break: break-word; text-align: left; }

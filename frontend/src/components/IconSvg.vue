@@ -4,7 +4,7 @@ defineProps<{
     | 'chevron-right' | 'chevron-down' | 'chevron-left' | 'plus' | 'search' | 'refresh' | 'panel-right'
     | 'spark' | 'tag' | 'trash' | 'undo' | 'close' | 'copy' | 'external' | 'finder'
     | 'eye' | 'note' | 'calendar' | 'move' | 'more' | 'check' | 'lock' | 'unlock'
-    | 'file-text' | 'video' | 'music' | 'code' | 'link' | 'alert' | 'save' | 'filter'
+    | 'file-text' | 'video' | 'music' | 'code' | 'link' | 'alert' | 'save' | 'filter' | 'archive' | 'globe'
     | 'settings' | 'tree' | 'gallery' | 'download' | 'play' | 'pause' | 'model' | 'palette'
     | 'sidebar' | 'folder-plus' | 'relink' | 'grid' | 'arrow-up-right'
     | 'view-masonry' | 'view-grid' | 'view-justified' | 'view-list' | 'sliders' | 'sort' | 'swatch' | 'triage' | 'panel-left'
@@ -44,6 +44,8 @@ defineProps<{
     <template v-else-if="name === 'lock' || name === 'unlock'"><rect x="5" y="11" width="14" height="9" rx="2.5" /><path :d="name === 'lock' ? 'M8 11V8a4 4 0 0 1 8 0v3' : 'M8 11V8a4 4 0 0 1 7.6-1.7'" /></template>
     <template v-else-if="name === 'video' || name === 'play'"><rect x="3.5" y="6" width="13" height="12" rx="3" /><path class="accent-stroke" d="m16.5 10.5 4-2.5v8l-4-2.5M9 9l4 3-4 3V9Z" /></template>
     <template v-else-if="name === 'music'"><path d="M9 17.5V6.8l10-2.3v10.7" /><circle cx="6.8" cy="17.5" r="2.3" /><circle cx="16.8" cy="15.2" r="2.3" /></template>
+    <template v-else-if="name === 'archive'"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" /><path d="M3.5 9h17M12 9v2.5M12 14v2.5" /><path d="M10.2 16.5h3.6" /></template>
+    <template v-else-if="name === 'globe'"><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.4 2.4 3.6 5.2 3.6 8.5s-1.2 6.1-3.6 8.5c-2.4-2.4-3.6-5.2-3.6-8.5S9.6 5.9 12 3.5Z" /></template>
     <template v-else-if="name === 'code'"><path d="m8.5 8-4 4 4 4m7-8 4 4-4 4m-2-10.5-3 13" /></template>
     <template v-else-if="name === 'link' || name === 'relink'"><path d="M10 14a4.2 4.2 0 0 0 6 0l2.5-2.5a4.2 4.2 0 0 0-6-6L11 7M14 10a4.2 4.2 0 0 0-6 0l-2.5 2.5a4.2 4.2 0 0 0 6 6L13 17" /></template>
     <template v-else-if="name === 'alert'"><path d="M12 4 21 19.5H3L12 4Z" /><path d="M12 10v4.2" /><circle class="solid-fill" cx="12" cy="16.8" r="1" /></template>

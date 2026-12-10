@@ -97,11 +97,11 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
     <div class="bar-left">
       <button type="button" class="icon-btn sidebar-toggle" :class="{ 'is-active': sidebarOpen }" :aria-pressed="sidebarOpen" aria-label="切换左侧导航栏" @click="emit('toggle-sidebar')"><IconSvg name="panel-left" /></button>
       <h1>{{ scopeTitle }}</h1><span class="scope-total">{{ total }}</span>
-      <button v-if="scope !== 'collections'" type="button" class="assets-pill" :class="{ 'is-active': assetsOnly }" :aria-pressed="assetsOnly" @click="emit('toggle-assets-only')"><IconSvg name="spark" :size="12" />仅看精选</button>
-      <div v-if="scope === 'assets' && !query" class="home-segments" role="group" aria-label="资产主页视图"><button type="button" :class="{ 'is-active': homeView === 'gallery' }" :aria-pressed="homeView === 'gallery'" @click="emit('update:homeView', 'gallery')"><IconSvg name="gallery" :size="12" />画廊</button><button type="button" :class="{ 'is-active': homeView === 'tree' }" :aria-pressed="homeView === 'tree'" @click="emit('update:homeView', 'tree')"><IconSvg name="tree" :size="12" />交互树</button></div>
+      <button v-if="scope !== 'collections'" type="button" class="assets-pill" title="仅看精选" :class="{ 'is-active': assetsOnly }" :aria-pressed="assetsOnly" @click="emit('toggle-assets-only')"><IconSvg name="spark" :size="12" /><span class="pill-label">仅看精选</span></button>
+      <div v-if="scope === 'assets' && !query" class="home-segments" role="group" aria-label="资产主页视图"><button type="button" :class="{ 'is-active': homeView === 'gallery' }" :aria-pressed="homeView === 'gallery'" @click="emit('update:homeView', 'gallery')" title="画廊"><IconSvg name="gallery" :size="12" /><span class="seg-label">画廊</span></button><button type="button" :class="{ 'is-active': homeView === 'tree' }" :aria-pressed="homeView === 'tree'" @click="emit('update:homeView', 'tree')" title="交互树"><IconSvg name="tree" :size="12" /><span class="seg-label">交互树</span></button></div>
       <div v-if="mountViews?.length" class="home-segments mount-view-segments" role="group" aria-label="文件夹插件视图"><button type="button" :class="{ 'is-active': !activeMountViewKey }" :aria-pressed="!activeMountViewKey" @click="emit('set-mount-view', '')">默认视图</button><button v-for="view in mountViews" :key="view.key" type="button" :class="{ 'is-active': activeMountViewKey === view.key }" :aria-pressed="activeMountViewKey === view.key" :title="`${view.pluginName} · ${view.title}`" @click="emit('set-mount-view', view.key)">{{ view.title }}</button></div>
     </div>
-    <search class="search-shell"><label class="kind-select-wrap"><span class="sr-only">按类型筛选</span><select :value="kindGroup" @change="emit('update:kindGroup', ($event.target as HTMLSelectElement).value as KindGroup)"><option v-for="option in KIND_GROUP_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select><span aria-hidden="true">{{ kindGroupLabel(kindGroup) }}<IconSvg name="chevron-down" :size="10" /></span></label><span class="search-divider" /><button v-if="scopePinned && scopePillLabel" type="button" class="scope-chip" @click="emit('clear-scope-pin')">{{ scopePillLabel }}<IconSvg name="close" :size="10" /></button><button v-if="activeSubPath" type="button" class="scope-chip is-subpath" @click="emit('clear-sub-path')">/{{ activeSubPath }}<IconSvg name="close" :size="10" /></button><IconSvg name="search" class="search-icon" /><input ref="searchInput" type="search" :value="query" :placeholder="scopePinned ? `在「${scopePillLabel}」中搜索` : '搜索标题、OCR、备注与标签'" aria-label="搜索资产" @input="emit('update:query', ($event.target as HTMLInputElement).value)" @keydown.enter="submitSearch" /><button v-if="scope !== 'triage'" type="button" class="semantic-toggle" :class="{ 'is-active': semanticEnabled }" :aria-pressed="semanticEnabled" aria-label="语义混合检索" title="关键词即时返回，停顿后按语义重排" @click="emit('update:semanticEnabled', !semanticEnabled)">语义</button><button v-if="query" type="button" class="clear-query" aria-label="清空搜索" @click="emit('update:query', '')"><IconSvg name="close" :size="12" /></button><button v-if="hasFilters" type="button" class="save-view" @click="emit('open-save-smart-view')">存视图</button><kbd v-else>⌘F</kbd></search>
+    <search class="search-shell"><label class="kind-select-wrap"><span class="sr-only">按类型筛选</span><select :value="kindGroup" @change="emit('update:kindGroup', ($event.target as HTMLSelectElement).value as KindGroup)"><option v-for="option in KIND_GROUP_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select><span aria-hidden="true"><span class="kind-label">{{ kindGroupLabel(kindGroup) }}</span><IconSvg name="chevron-down" :size="10" /></span></label><span class="search-divider" /><button v-if="scopePinned && scopePillLabel" type="button" class="scope-chip" @click="emit('clear-scope-pin')">{{ scopePillLabel }}<IconSvg name="close" :size="10" /></button><button v-if="activeSubPath" type="button" class="scope-chip is-subpath" @click="emit('clear-sub-path')">/{{ activeSubPath }}<IconSvg name="close" :size="10" /></button><IconSvg name="search" class="search-icon" /><input ref="searchInput" type="search" :value="query" :placeholder="scopePinned ? `在「${scopePillLabel}」中搜索` : '搜索标题、OCR、备注与标签'" aria-label="搜索资产" @input="emit('update:query', ($event.target as HTMLInputElement).value)" @keydown.enter="submitSearch" /><button v-if="scope !== 'triage'" type="button" class="semantic-toggle" :class="{ 'is-active': semanticEnabled }" :aria-pressed="semanticEnabled" aria-label="语义混合检索" title="关键词即时返回，停顿后按语义重排" @click="emit('update:semanticEnabled', !semanticEnabled)">语义</button><button v-if="query" type="button" class="clear-query" aria-label="清空搜索" @click="emit('update:query', '')"><IconSvg name="close" :size="12" /></button><button v-if="hasFilters" type="button" class="save-view" @click="emit('open-save-smart-view')">存视图</button><kbd v-else>⌘F</kbd></search>
     <div class="bar-right">
       <button type="button" class="icon-btn color-btn" :class="{ 'is-active': selectedColors.length }" aria-label="按主色筛选" title="按主色筛选" @click="emit('toggle-color', selectedColors.length ? '' : colorSwatches[9])"><IconSvg name="swatch" /></button>
       <div ref="viewOptionsRef" class="view-options-wrap" @keydown="closeOnEscape">
@@ -114,7 +114,7 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
           <div class="vo-section"><span class="vo-label">主色筛选</span><div class="vo-colors"><button v-for="color in colorSwatches" :key="color" type="button" :style="{ backgroundColor: color }" :class="{ 'is-active': selectedColors.includes(color) }" :aria-label="`按主色 ${color} 筛选`" :aria-pressed="selectedColors.includes(color)" @click="emit('toggle-color', color)" /></div></div>
         </div>
       </div>
-      <button type="button" class="btn btn-primary" :disabled="readOnly" @click="emit('open-create-note')"><IconSvg name="plus" />记一条</button>
+      <button type="button" class="btn btn-primary" title="记一条" aria-label="记一条" :disabled="readOnly" @click="emit('open-create-note')"><IconSvg name="plus" /><span class="create-label">记一条</span></button>
       <button type="button" class="icon-btn" :class="{ 'is-spinning': loading }" aria-label="刷新当前视图" @click="emit('refresh')"><IconSvg name="refresh" class="ds-refresh" /></button>
       <button type="button" class="icon-btn" :class="{ 'is-active': inspectorOpen }" :aria-pressed="inspectorOpen" aria-label="切换右侧检查器" @click="emit('toggle-inspector')"><IconSvg name="panel-right" /></button>
     </div>
@@ -125,16 +125,17 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 
 <style scoped>
 /* Pond 44px 极简搜索顶栏 + View Options 弹层（原生弹层 + ds-pop 弹簧开合，零依赖）。 */
-.top-wrap { flex-shrink: 0; background: var(--ds-background-elevated); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); -webkit-app-region: drag; }
+/* 容器 = 中间栏实际宽度：检查器开合/边栏拖拽只改这里的宽度，窗口宽不变，按窗口宽的媒体查询永远不触发，故防撞必须看容器。 */
+.top-wrap { container-type: inline-size; flex-shrink: 0; background: var(--ds-background-elevated); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); -webkit-app-region: drag; }
 .topbar { height: var(--window-header-height, 44px); padding: 0 var(--ds-space-lg); display: flex; align-items: center; gap: var(--ds-space-lg); }
 .topbar :is(button, input, select, .search-shell, .view-options-wrap) { -webkit-app-region: no-drag; }
-.bar-left { display: flex; align-items: center; gap: var(--ds-space-md); min-width: 0; flex: 1; }
-.bar-left h1 { margin: 0; font-size: var(--ds-text-heading); font-weight: var(--ds-weight-bold); letter-spacing: -.02em; white-space: nowrap; }
+.bar-left { display: flex; align-items: center; gap: var(--ds-space-md); min-width: 0; flex: 1; overflow: hidden; }
+.bar-left h1 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--ds-text-heading); font-weight: var(--ds-weight-bold); letter-spacing: -.02em; white-space: nowrap; }
 .scope-total { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); font-variant-numeric: tabular-nums; }
 .assets-pill { display: flex; align-items: center; gap: 4px; height: var(--ds-size-xs); padding: 0 8px; border-radius: var(--ds-radius-full); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
 .assets-pill:hover:not(:disabled) { background: var(--ds-surface-primary); color: var(--ds-foreground-primary); }
 .assets-pill.is-active { color: var(--ds-accent); background: var(--ds-accent-tint); }
-.home-segments { display: flex; padding: 2px; border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); gap: 2px; }
+.home-segments { display: flex; padding: 2px; border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); gap: 2px; flex-shrink: 1; min-width: 0; overflow: hidden; }
 .home-segments button { display: flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: var(--ds-radius-sm); font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
 .home-segments button.is-active { background: var(--ds-background-elevated); color: var(--ds-foreground-primary); box-shadow: var(--ds-shadow-raised); }
 .search-shell { flex: 1.2; max-width: 440px; min-width: 160px; height: var(--ds-size-md); display: flex; align-items: center; gap: var(--ds-space-md); padding: 0 8px 0 4px; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-lg); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard), box-shadow var(--ds-duration-fast) var(--ds-easing-standard); }
@@ -192,6 +193,23 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 .clear-all { color: var(--ds-accent); font-size: var(--ds-text-mini); white-space: nowrap; }
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-motion-paused='true']) .is-spinning :deep(.ds-refresh) { animation: ds-rotate .8s linear infinite; }
+}
+/* 分阶段防撞（按中间栏宽）：先隐文字留 icon，再隐次要钮；搜索框保底逐级降低，标题最后才截断。.bar-left overflow:hidden 兜底保证任何宽度都不压盖搜索行。 */
+@container (max-width: 1024px) {
+  .pill-label, .seg-label { display: none; }
+  .assets-pill { padding: 0 6px; }
+}
+@container (max-width: 900px) {
+  .topbar { gap: var(--ds-space-md); }
+  .create-label, .kind-label, .search-shell kbd { display: none; }
+  .search-shell { min-width: 120px; }
+  .kind-select-wrap > span:last-child { padding: 4px 6px; }
+}
+@container (max-width: 780px) {
+  .semantic-toggle, .color-btn, .scope-total { display: none; }
+  .search-shell { min-width: 96px; }
+  .bar-left h1 { max-width: 120px; }
+  .mount-view-segments button { max-width: 76px; overflow: hidden; text-overflow: ellipsis; }
 }
 @media (max-width: 1060px) { .topbar { flex-wrap: wrap; height: auto; padding: 8px 12px; gap: 8px; }.bar-left { flex: 1; }.search-shell { order: 3; flex-basis: 100%; max-width: none; } }
 </style>

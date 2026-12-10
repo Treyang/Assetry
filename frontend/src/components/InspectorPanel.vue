@@ -2,7 +2,7 @@
 import { computed, defineComponent, h, ref, watch } from 'vue'
 import type { CopyRefKind, ItemDetailDTO, ItemSummaryDTO, MountDTO, OpenAction } from '../types/ipc'
 import { assetryClient } from '../api/client'
-import { extractDomain, formatBytes, formatDateTime, kindDisplayLabel, previewImageUrl } from '../utils/format'
+import { extractDomain, formatBytes, formatDateTime, kindDisplayLabel, kindPlaceholderIcon, previewImageUrl } from '../utils/format'
 import { inspectorSectionHeight, type InspectorSectionOption } from '../utils/pluginSlot'
 import { useHeldImage } from '../composables/useHeldImage'
 import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
@@ -104,7 +104,7 @@ function relationKindLabel(kind: string): string {
     <header class="inspector-head"><h2>检查器</h2><div><button type="button" class="icon-btn" aria-label="Quick Look 预览" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><IconSvg name="eye" /></button><button type="button" class="icon-btn" aria-label="关闭检查器" @click="emit('close')"><IconSvg name="close" /></button></div></header>
     <div class="inspector-body scroller" data-scroll-fade>
       <section class="preview-section" :class="{ 'has-multiple': item.members.length > 1 }" aria-label="条目预览">
-        <button type="button" class="preview-box" aria-label="用 Quick Look 预览当前条目" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><HeldInspectorImage v-if="previewUrl" :member="activeMember" /><div v-else class="preview-fallback"><IconSvg :name="item.kind === 'video' ? 'video' : item.kind === 'audio' ? 'music' : 'file-text'" :size="28" /><span>{{ kindDisplayLabel(item.kind, item.ext) }}</span><small>{{ item.relativePath }}</small></div><span class="preview-hint">Quick Look</span></button>
+        <button type="button" class="preview-box" aria-label="用 Quick Look 预览当前条目" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><HeldInspectorImage v-if="previewUrl" :member="activeMember" /><div v-else class="preview-fallback"><IconSvg :name="kindPlaceholderIcon(item.kind)" :size="28" /><span>{{ kindDisplayLabel(item.kind, item.ext) }}</span><small>{{ item.relativePath }}</small></div><span class="preview-hint">Quick Look</span></button>
         <div v-if="item.members.length > 1" class="member-switcher"><button type="button" class="icon-btn" aria-label="上一项" @click="selectMember(-1)"><IconSvg name="chevron-left" :size="12" /></button><span class="member-position">{{ activeMemberIndex + 1 }} / {{ item.members.length }}</span><button type="button" class="icon-btn" aria-label="下一项" @click="selectMember(1)"><IconSvg name="chevron-right" :size="12" /></button></div>
         <div v-if="item.members.length > 1" class="member-strip" role="group" aria-label="切换组内图片"><button v-for="(member, index) in item.members" :key="member.id" type="button" :class="{ 'is-active': activeMember.id === member.id }" :aria-label="`查看第 ${index + 1} 项：${member.title}`" :aria-pressed="activeMember.id === member.id" @click="activeMemberId = member.id"><img v-if="previewImageUrl(member)" :src="previewImageUrl(member)" :alt="member.title" decoding="async" /><IconSvg v-else name="file-text" /></button></div>
       </section>

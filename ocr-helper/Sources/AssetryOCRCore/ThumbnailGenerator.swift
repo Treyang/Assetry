@@ -22,7 +22,7 @@ public enum ThumbnailGenerator {
         case .success(let cgImage):
             image = cgImage
         case .failure(let thumbFailure):
-            if isImageFile(sourceURL) {
+            if isCommonRasterImage(sourceURL) {
                 return .failure(code: OCRProtocol.codeDecodeFailed, message: "无法解码图片内容生成缩略图（\(sourceURL.path)）：\(thumbFailure.reason)")
             }
             switch requestRepresentation(for: sourceURL, pixelSize: pixelSize, scale: scale, representationTypes: .icon, timeout: timeout) {
@@ -161,8 +161,14 @@ public enum ThumbnailGenerator {
         return ctx.makeImage()
     }
 
-    private static func isImageFile(_ url: URL) -> Bool {
-        UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
+    /// 只有浏览器常见位图（png/jpg/gif/webp/heic/avif/svg 等）的缩略图失败才判定为内容损坏并拒绝图标兜底，
+    /// 避免坏图被系统图标冒充成功（既有单测守卫）；psd/tif/相机 raw/exr/jxl/tga 等图像格式
+    /// 在 Quick Look 无缩略图生成器时与 Pond 空降原生兜底一致，回退系统图标而非整卡无图。
+    private static func isCommonRasterImage(_ url: URL) -> Bool {
+        switch url.pathExtension.lowercased() {
+        case "png", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "heic", "heif", "avif", "svg": return true
+        default: return false
+        }
     }
 }
 

@@ -590,6 +590,13 @@ func TestAssetKindCoverage(t *testing.T) {
 		".png": model.AssetKindImage, ".mp4": model.AssetKindVideo, ".mp3": model.AssetKindAudio,
 		".pdf": model.AssetKindPDF, ".docx": model.AssetKindDoc, ".go": model.AssetKindCode,
 		".txt": model.AssetKindText, ".html": model.AssetKindWeb, ".zip": model.AssetKindArchive,
+		// Pond 特殊格式矩阵扩充面（QL 缩略图/图标可视化）：图像新格式、相机raw、办公开放格式、网页归档、压缩包变体、代码文本。
+		".avif": model.AssetKindImage, ".svg": model.AssetKindImage, ".arw": model.AssetKindImage, ".dng": model.AssetKindImage,
+		".odt": model.AssetKindDoc, ".epub": model.AssetKindDoc, ".rtf": model.AssetKindDoc,
+		".csv": model.AssetKindText, ".ics": model.AssetKindText, ".mhtml": model.AssetKindWeb,
+		".tgz": model.AssetKindArchive, ".7z": model.AssetKindArchive, ".css": model.AssetKindCode,
+		".json": model.AssetKindCode, ".xml": model.AssetKindCode, ".mpg": model.AssetKindVideo,
+		".flac": model.AssetKindAudio, ".psd": model.AssetKindOther, ".ttf": model.AssetKindOther,
 		".unknown": model.AssetKindOther,
 	}
 	for ext, want := range cases {

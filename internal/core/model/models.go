@@ -48,23 +48,27 @@ func (k AssetKind) ShortLabel() string {
 
 func AssetKindFromFileExt(ext string) AssetKind {
 	switch strings.ToLower(ext) {
-	case ".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif", ".tiff", ".tif", ".gif", ".bmp":
+	// 覆盖面对齐 Pond 特殊格式矩阵（Eagle 详情格式族）：浏览器/Quick Look 可预览者归入对应类型，
+	// 设计源文件（psd/ai/sketch 等）与字体/3D 模型保持 Other，缩略图仍由 Quick Look 生成或退系统图标。
+	case ".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".heic", ".heif", ".tiff", ".tif", ".gif", ".bmp", ".avif", ".svg", ".tga", ".ico", ".icns", ".jxl", ".exr", ".hdr", ".hif":
 		return AssetKindImage
-	case ".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi":
+	case ".arw", ".cr2", ".cr3", ".crw", ".dng", ".erf", ".mrw", ".nef", ".nrw", ".orf", ".pef", ".raf", ".raw", ".rw2", ".sr2", ".srw", ".x3f", ".3fr":
+		return AssetKindImage
+	case ".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mpg", ".mpeg", ".mts", ".m2ts", ".wmv", ".flv", ".3gp", ".f4v":
 		return AssetKindVideo
-	case ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg":
+	case ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".aif", ".aiff":
 		return AssetKindAudio
 	case ".pdf":
 		return AssetKindPDF
-	case ".doc", ".docx", ".pages", ".rtf", ".ppt", ".pptx", ".key", ".xls", ".xlsx", ".numbers":
+	case ".doc", ".docx", ".pages", ".rtf", ".ppt", ".pptx", ".key", ".xls", ".xlsx", ".numbers", ".odt", ".ods", ".odp", ".potx", ".epub":
 		return AssetKindDoc
-	case ".go", ".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".java", ".kt", ".c", ".cpp", ".h", ".hpp", ".swift", ".sh", ".rb", ".php", ".sql":
+	case ".go", ".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".java", ".kt", ".c", ".cpp", ".h", ".hpp", ".swift", ".sh", ".rb", ".php", ".sql", ".css", ".json", ".xml", ".yaml", ".yml":
 		return AssetKindCode
-	case ".txt", ".md", ".markdown", ".log":
+	case ".txt", ".md", ".markdown", ".log", ".csv", ".ics":
 		return AssetKindText
-	case ".html", ".htm", ".mhtml":
+	case ".html", ".htm", ".mhtml", ".mht":
 		return AssetKindWeb
-	case ".zip", ".7z", ".rar", ".tar", ".gz", ".bz2", ".xz":
+	case ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz":
 		return AssetKindArchive
 	default:
 		return AssetKindOther

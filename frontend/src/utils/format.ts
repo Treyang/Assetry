@@ -53,6 +53,20 @@ export function kindDisplayLabel(kind: string, ext?: string): string {
   }
 }
 
+/** 卡面/检查器兜底图标：无 QL 缩略图时按类型给大图标（对标 Pond 文件图标的分类呈现），图标名须与 IconSvg 类型联合一致。 */
+export function kindPlaceholderIcon(kind: string): 'video' | 'music' | 'archive' | 'globe' | 'gallery' | 'code' | 'file-text' {
+  switch (kind) {
+    case 'video': return 'video'
+    case 'audio': return 'music'
+    case 'archive': return 'archive'
+    case 'web':
+    case 'link': return 'globe'
+    case 'image': return 'gallery'
+    case 'code': return 'code'
+    default: return 'file-text'
+  }
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
