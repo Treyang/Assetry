@@ -1,8 +1,10 @@
 import type {
   AddMountReq, AddTagReq, AIFeatureRule, AIProvider, AISettings, AISettingsResp,
   AIRuleTrialResult, BatchMutationResp, BootstrapDTO, BridgeStatusDTO, CapturePrefsDTO, CaptureStatusDTO,
+  AIProviderPresetDTO, ApplyAIActionNoteReq, EmbeddingStatusDTO, GetSimilarItemsReq,
+  RunAIActionReq, RunAIActionResp, SaveAIActionMarkdownReq, SnoozeItemsReq, UnsnoozeItemsReq,
   CopyRefReq, CopyRefResp, CorruptStateDTO, CreateNoteReq, CreateWorkspaceMountReq, DeleteItemsReq,
-  DeleteItemsResp, EnablePluginReq, ExportResultDTO, FileChangedEvent, FileDropPayload, IngestDroppedFilesReq, ItemDetailDTO,
+  DeleteItemsResp, EnablePluginReq, ExportResultDTO, FileChangedEvent, FileDropPayload, IngestDroppedFilesReq, ItemDetailDTO, ItemGroupDTO,
   LineFilterEvent, MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, NotchEntryDescriptorDTO, NotchLinePrefsDTO, OpenItemReq, OpenPluginPageEvent, PaceChangedEvent, PluginInfoDTO,
   PluginPageCloseEvent, PluginPageResizeEvent, PluginSlotReq, PreferencesDTO, RelocateMountReq,
   RemoveTagReq, RenameItemReq, RenderMarkdownReq, SaveCollectionReq, SaveTextFileReq, SearchReq, SearchResp,
@@ -17,6 +19,15 @@ export class DesktopDisconnectedError extends Error {
   }
 }
 export const isDesktopConnected = () => typeof window !== 'undefined' && typeof window.mygo?.call === 'function'
+
+/** 仅限桌面旧版缺少可选 IPC 的明确信号；业务失败（如嵌入模型报错）必须原样透传。 */
+export function isOptionalIPCUnavailable(error: unknown): boolean {
+  if (error instanceof DesktopDisconnectedError) return true
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return /^(?:unknown|undefined|missing|unsupported|unregistered|not found)(?:\s+(?:ipc|desktop|bridge|mygo|go|binding))?\s+(?:method|function|handler|binding)\b/i.test(message)
+    || /^(?:method|function|handler|binding)\b.*(?:not found|unknown|undefined|missing|unsupported|unregistered)/i.test(message)
+    || /^Assetry\.[A-Za-z]+\s+(?:not found|unavailable)/i.test(message)
+}
 
 async function callDesktop<T>(method: string, actionLabel: string, ...args: unknown[]): Promise<T> {
   if (!isDesktopConnected() || !window.mygo) throw new DesktopDisconnectedError(actionLabel)
@@ -206,6 +217,55 @@ export const assetryClient = {
     callDesktop<AIRuleTrialResult>('RunAIRuleTrial', '试跑 AI 规则', { rule, itemId }),
   applyAIRuleTrial: async (result: AIRuleTrialResult) => { await callDesktop<unknown>('ApplyAIRuleTrial', '写入 AI 规则结果', result) },
   startAISummaryBackfill: () => callDesktop<BatchMutationResp>('StartAISummaryBackfill', '补生成收藏夹摘要'),
+  // ---- 018 M3 分诊与每日重温 ----
+  async getTriageQueue(limit = 100): Promise<ItemGroupDTO[]> {
+    if (!isDesktopConnected()) return []
+    const raw = await callDesktop<ItemGroupDTO[]>('GetTriageQueue', '读取待整理队列', limit)
+    return raw ?? []
+  },
+  snoozeItems: (req: SnoozeItemsReq) => callDesktop<BatchMutationResp>('SnoozeItems', '延后整理', req),
+  unsnoozeItems: (req: UnsnoozeItemsReq) => callDesktop<BatchMutationResp>('UnsnoozeItems', '撤销延后', req),
+  async getRediscover(limit = 3): Promise<ItemGroupDTO[]> {
+    if (!isDesktopConnected()) return []
+    const raw = await callDesktop<ItemGroupDTO[]>('GetRediscover', '读取每日重温', limit)
+    return raw ?? []
+  },
+  dismissRediscover: async (itemId: string) => { await callDesktop<unknown>('DismissRediscover', '关闭重温卡片', itemId) },
+  // ---- 018 M4 基础 AI 动作 ----
+  async getAIProviderPresets(): Promise<AIProviderPresetDTO[]> {
+    if (!isDesktopConnected()) return []
+    const raw = await callDesktop<AIProviderPresetDTO[]>('GetAIProviderPresets', '读取模型提供方预设')
+    return raw ?? []
+  },
+  runAIAction: (req: RunAIActionReq) => callDesktop<RunAIActionResp>('RunAIAction', '执行 AI 动作', req),
+  applyAIActionNote: (req: ApplyAIActionNoteReq) => callDesktop<ItemDetailDTO>('ApplyAIActionNote', '追加 AI 产出到备注', req),
+  saveAIActionMarkdown: (req: SaveAIActionMarkdownReq) => callDesktop<ItemDetailDTO>('SaveAIActionMarkdown', '另存派生 Markdown', req),
+  // ---- 018 M5 语义检索 / 相似素材：并发后端未就绪时优雅空回退，不伪造状态。 ----
+  async getSimilarItems(req: GetSimilarItemsReq): Promise<ItemGroupDTO[]> {
+    if (!isDesktopConnected()) return []
+    try {
+      const raw = await callDesktop<ItemGroupDTO[]>('GetSimilarItems', '查找相似素材', req)
+      return raw ?? []
+    } catch (error) {
+      if (isOptionalIPCUnavailable(error)) return []
+      throw error
+    }
+  },
+  async getEmbeddingStatus(): Promise<EmbeddingStatusDTO | null> {
+    if (!isDesktopConnected()) return null
+    try {
+      const raw = await callDesktop<EmbeddingStatusDTO>('GetEmbeddingStatus', '读取语义索引状态')
+      return {
+        textModel: raw.textModel ?? '', imageModel: raw.imageModel ?? '',
+        indexed: raw.indexed ?? 0, total: raw.total ?? 0,
+        running: Boolean(raw.running), lastError: raw.lastError,
+      }
+    } catch (error) {
+      if (isOptionalIPCUnavailable(error)) return null
+      throw error
+    }
+  },
+  rebuildEmbeddings: async () => { await callDesktop<unknown>('RebuildEmbeddings', '重建语义索引') },
   // ---- 017 M2-B 插件管理与插件槽 IPC ----
   async listPlugins(): Promise<PluginInfoDTO[]> {
     if (!isDesktopConnected()) return []

@@ -14,9 +14,10 @@ const props = withDefaults(defineProps<{
   sidebarOpen?: boolean
   gridView?: GridViewMode; gridDensity?: number; showCardTitles?: boolean
   sortBy?: SearchSortBy; selectedColors?: string[]
+  semanticEnabled?: boolean
 }>(), {
   sidebarOpen: true, gridView: 'masonry', gridDensity: 0.5, showCardTitles: true,
-  sortBy: 'newest', selectedColors: () => [],
+  sortBy: 'newest', selectedColors: () => [], semanticEnabled: true,
 })
 const emit = defineEmits<{
   'update:query': [value: string]; 'update:kindGroup': [value: KindGroup]
@@ -29,6 +30,8 @@ const emit = defineEmits<{
   'update:gridView': [value: GridViewMode]; 'update:gridDensity': [value: number]
   'update:showCardTitles': [value: boolean]; 'update:sortBy': [value: SearchSortBy]
   'toggle-color': [color: string]
+  'update:semanticEnabled': [value: boolean]
+  'search-submit': []
 }>()
 const searchInput = ref<HTMLInputElement | null>(null)
 const showAllExts = ref(false)
@@ -70,6 +73,12 @@ function closeOnEscape(event: KeyboardEvent) {
   // 原生 popover 自带 Esc 关闭与 light dismiss；此处只同步状态标志位。
   if (event.key === 'Escape') viewOptionsOpen.value = false
 }
+function submitSearch(event: KeyboardEvent) {
+  // 中文输入法确认候选的 Enter 不触发语义检索（含 WebKit 229 兜底）。
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  emit('search-submit')
+}
 onBeforeUnmount(() => { viewOptionsOpen.value = false })
 defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.value?.select() }, closeViewOptions: () => { document.getElementById('pond-view-options')?.hidePopover() } })
 </script>
@@ -83,7 +92,7 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
       <div v-if="scope === 'assets' && !query" class="home-segments" role="group" aria-label="资产主页视图"><button type="button" :class="{ 'is-active': homeView === 'gallery' }" :aria-pressed="homeView === 'gallery'" @click="emit('update:homeView', 'gallery')"><IconSvg name="gallery" :size="12" />画廊</button><button type="button" :class="{ 'is-active': homeView === 'tree' }" :aria-pressed="homeView === 'tree'" @click="emit('update:homeView', 'tree')"><IconSvg name="tree" :size="12" />交互树</button></div>
       <div v-if="mountViews?.length" class="home-segments mount-view-segments" role="group" aria-label="文件夹插件视图"><button type="button" :class="{ 'is-active': !activeMountViewKey }" :aria-pressed="!activeMountViewKey" @click="emit('set-mount-view', '')">默认视图</button><button v-for="view in mountViews" :key="view.key" type="button" :class="{ 'is-active': activeMountViewKey === view.key }" :aria-pressed="activeMountViewKey === view.key" :title="`${view.pluginName} · ${view.title}`" @click="emit('set-mount-view', view.key)">{{ view.title }}</button></div>
     </div>
-    <search class="search-shell"><label class="kind-select-wrap"><span class="sr-only">按类型筛选</span><select :value="kindGroup" @change="emit('update:kindGroup', ($event.target as HTMLSelectElement).value as KindGroup)"><option v-for="option in KIND_GROUP_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select><span aria-hidden="true">{{ kindGroupLabel(kindGroup) }}<IconSvg name="chevron-down" :size="10" /></span></label><span class="search-divider" /><button v-if="scopePinned && scopePillLabel" type="button" class="scope-chip" @click="emit('clear-scope-pin')">{{ scopePillLabel }}<IconSvg name="close" :size="10" /></button><button v-if="activeSubPath" type="button" class="scope-chip is-subpath" @click="emit('clear-sub-path')">/{{ activeSubPath }}<IconSvg name="close" :size="10" /></button><IconSvg name="search" class="search-icon" /><input ref="searchInput" type="search" :value="query" :placeholder="scopePinned ? `在「${scopePillLabel}」中搜索` : '搜索标题、OCR、备注与标签'" aria-label="搜索资产" @input="emit('update:query', ($event.target as HTMLInputElement).value)" /><button v-if="query" type="button" class="clear-query" aria-label="清空搜索" @click="emit('update:query', '')"><IconSvg name="close" :size="12" /></button><button v-if="hasFilters" type="button" class="save-view" @click="emit('open-save-smart-view')">存视图</button><kbd v-else>⌘F</kbd></search>
+    <search class="search-shell"><label class="kind-select-wrap"><span class="sr-only">按类型筛选</span><select :value="kindGroup" @change="emit('update:kindGroup', ($event.target as HTMLSelectElement).value as KindGroup)"><option v-for="option in KIND_GROUP_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select><span aria-hidden="true">{{ kindGroupLabel(kindGroup) }}<IconSvg name="chevron-down" :size="10" /></span></label><span class="search-divider" /><button v-if="scopePinned && scopePillLabel" type="button" class="scope-chip" @click="emit('clear-scope-pin')">{{ scopePillLabel }}<IconSvg name="close" :size="10" /></button><button v-if="activeSubPath" type="button" class="scope-chip is-subpath" @click="emit('clear-sub-path')">/{{ activeSubPath }}<IconSvg name="close" :size="10" /></button><IconSvg name="search" class="search-icon" /><input ref="searchInput" type="search" :value="query" :placeholder="scopePinned ? `在「${scopePillLabel}」中搜索` : '搜索标题、OCR、备注与标签'" aria-label="搜索资产" @input="emit('update:query', ($event.target as HTMLInputElement).value)" @keydown.enter="submitSearch" /><button v-if="scope !== 'triage'" type="button" class="semantic-toggle" :class="{ 'is-active': semanticEnabled }" :aria-pressed="semanticEnabled" aria-label="语义混合检索" title="关键词即时返回，停顿后按语义重排" @click="emit('update:semanticEnabled', !semanticEnabled)">语义</button><button v-if="query" type="button" class="clear-query" aria-label="清空搜索" @click="emit('update:query', '')"><IconSvg name="close" :size="12" /></button><button v-if="hasFilters" type="button" class="save-view" @click="emit('open-save-smart-view')">存视图</button><kbd v-else>⌘F</kbd></search>
     <div class="bar-right">
       <button type="button" class="icon-btn color-btn" :class="{ 'is-active': selectedColors.length }" aria-label="按主色筛选" title="按主色筛选" @click="emit('toggle-color', selectedColors.length ? '' : colorSwatches[9])"><IconSvg name="swatch" /></button>
       <div ref="viewOptionsRef" class="view-options-wrap" @keydown="closeOnEscape">
@@ -134,6 +143,8 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 .clear-query { width: 24px; height: 24px; display: grid; place-items: center; color: var(--ds-foreground-tertiary); }
 .search-shell kbd { border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-xs); padding: 0 4px; font-size: var(--ds-text-micro); color: var(--ds-foreground-tertiary); font-family: inherit; }
 .save-view { color: var(--ds-accent); font-size: var(--ds-text-micro); white-space: nowrap; }
+.semantic-toggle { flex-shrink: 0; min-width: 36px; min-height: 24px; padding: 0 var(--ds-space-sm); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-full); background: var(--ds-background-elevated); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); transition: background-color var(--ds-duration-fast), color var(--ds-duration-fast), border-color var(--ds-duration-fast); }
+.semantic-toggle.is-active { border-color: var(--ds-accent-border); background: var(--ds-accent-tint); color: var(--ds-accent-foreground); }
 .bar-right { display: flex; align-items: center; gap: var(--ds-space-xs); flex-shrink: 0; }
 .bar-right .btn { height: var(--ds-size-sm); min-height: var(--ds-size-sm); font-size: var(--ds-text-small); }
 .view-options-wrap { position: relative; }

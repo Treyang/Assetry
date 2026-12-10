@@ -8,6 +8,8 @@ import { useHeldImage } from '../composables/useHeldImage'
 import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
 import IconSvg from './IconSvg.vue'
 import PluginSlotHost from './PluginSlotHost.vue'
+import AIActionPanel from './AIActionPanel.vue'
+import SimilarItemsSection from './SimilarItemsSection.vue'
 const props = defineProps<{
   item: ItemDetailDTO; tags: string[]; isReadOnly: boolean; loading: boolean; mounts: MountDTO[]; libraryReadOnly: boolean
   pluginSections?: InspectorSectionOption[]; suppressed?: boolean; pluginResizeHeights?: Record<string, number>
@@ -20,6 +22,7 @@ const emit = defineEmits<{
   'delete-item': [itemId: string]; 'jump-to-item': [uid: string]
   'item-updated': [item: ItemDetailDTO]; toast: [message: string]
   'save-to-asset': [payload: { itemId: string; targetMountUid: string }]
+  'derived-created': [item: ItemDetailDTO]
 }>()
 const titleDraft = ref('')
 const noteDraft = ref('')
@@ -112,8 +115,10 @@ function relationKindLabel(kind: string): string {
       <section v-if="palette.length" class="inspector-card palette-card"><h3 class="section-title">主色板</h3><div class="palette-list"><span v-for="color in palette" :key="color" class="palette-item"><i class="accent-dot" :style="{ backgroundColor: color }" /><code>{{ color.toUpperCase() }}</code></span></div></section>
       <section v-if="item.postText" class="inspector-card"><h3 class="section-title">帖子正文<template v-if="item.postAuthor"> · {{ item.postAuthor }}</template></h3><p class="excerpt scroller">{{ item.postText }}</p></section>
       <section v-if="item.aiSummary" class="inspector-card collapsible-card"><button type="button" class="collapse-btn" :aria-expanded="showSummary" @click="showSummary = !showSummary"><IconSvg :name="showSummary ? 'chevron-down' : 'chevron-right'" :size="12" /><span>AI 概要</span><small>{{ showSummary ? '收起' : '展开' }}</small></button><p v-if="showSummary" class="excerpt scroller">{{ item.aiSummary }}</p></section>
+      <section class="inspector-card ai-action-card"><AIActionPanel :item="item" :mounts="mounts" :library-read-only="libraryReadOnly" :read-only="isReadOnly" @toast="emit('toast', $event)" @item-updated="emit('item-updated', $event)" @derived-created="emit('derived-created', $event)" /></section>
       <section v-if="item.kind === 'image'" class="inspector-card collapsible-card"><div class="field-label-row"><button type="button" class="collapse-btn" :aria-expanded="showOcr" :disabled="!item.ocrText" @click="showOcr = !showOcr"><IconSvg :name="showOcr ? 'chevron-down' : 'chevron-right'" :size="12" /><span>识别文字</span><small v-if="item.ocrText">{{ item.ocrText.length }} 字</small></button><button type="button" class="text-button" :disabled="isReadOnly || busy" @click="retryOcr">重新识别</button></div><p v-if="showOcr && item.ocrText" class="excerpt scroller">{{ item.ocrText }}</p><p v-else-if="!item.ocrText" class="muted-hint">{{ item.ocrStatus === 'failed' ? '识别失败，可重试' : item.ocrStatus === 'pending' || item.ocrStatus === 'processing' ? '正在等待识别' : '暂无识别文字' }}</p></section>
       <section class="inspector-card metadata-card"><h3 class="section-title">文件信息</h3><dl class="meta-grid"><template v-if="item.mountName"><dt>文件夹</dt><dd>{{ item.mountName }}</dd></template><dt>大小</dt><dd>{{ formatBytes(item.sizeBytes) }}</dd><template v-if="item.pixelWidth"><dt>尺寸</dt><dd>{{ item.pixelWidth }} × {{ item.pixelHeight }}</dd></template><template v-if="item.sourceUrl"><dt>出处</dt><dd :title="item.sourceUrl">{{ extractDomain(item.sourceUrl) }}</dd></template><dt>更新</dt><dd>{{ formatDateTime(item.updatedAt || item.createdAt) }}</dd></dl></section>
+      <section class="inspector-card similar-card-section"><SimilarItemsSection :item-id="item.id" @select="emit('jump-to-item', $event)" /></section>
       <section v-for="section in pluginSections ?? []" :key="section.key" class="inspector-card plugin-section"><button type="button" class="plugin-section-head" :aria-expanded="openSectionKey === section.key" @click="openSectionKey = openSectionKey === section.key ? '' : section.key"><IconSvg :name="openSectionKey === section.key ? 'chevron-down' : 'chevron-right'" :size="12" /><span>{{ section.title }}</span><span class="plugin-section-owner">{{ section.pluginName }}</span></button><PluginSlotHost v-if="openSectionKey === section.key" :plugin-id="section.pluginId" :page-id="section.sectionId" :page="section.page" :item-id="item.id" :suppressed="suppressed" :height="inspectorSectionHeight(section, pluginResizeHeights?.[section.key])" /></section>
       <button v-if="item.missing" type="button" class="btn btn-subtle relink-btn" :disabled="isReadOnly" @click="relink"><IconSvg name="relink" />重新关联缺失文件</button>
       <div class="action-grid"><button type="button" class="btn btn-subtle" @click="emit('open-item', { itemId: item.id, action: 'default' })"><IconSvg name="external" />打开</button><button type="button" class="btn btn-subtle" :disabled="!item.localFilePath" @click="emit('open-item', { itemId: item.id, action: 'reveal' })"><IconSvg name="finder" />访达</button><button type="button" class="btn btn-subtle" @click="emit('copy-ref', { itemId: item.id, kind: 'path' })"><IconSvg name="copy" />复制路径</button><button type="button" class="btn btn-subtle" @click="emit('copy-ref', { itemId: item.id, kind: 'markdown' })"><IconSvg name="link" />复制链接</button></div>

@@ -1,4 +1,4 @@
-export type ScopeType = 'all' | 'assets' | 'collections' | 'untagged' | 'mount'
+export type ScopeType = 'all' | 'assets' | 'collections' | 'untagged' | 'mount' | 'triage'
 export type MountViewMode = 'gallery' | 'docs'
 export type MountCapability = 'read_write' | 'read_only'
 export type AssetTier = 'asset' | 'source' | ''
@@ -49,6 +49,8 @@ export interface ItemSummaryDTO {
 export interface ItemGroupDTO {
   key: string; cover: ItemSummaryDTO; memberCount: number
   hasVideo: boolean; tags: string[]; displayTitle: string
+  /** 分诊组卡可携带组成员；旧版缺省时按封面单项处理。 */
+  members?: ItemSummaryDTO[]
 }
 export interface SearchResp {
   groups: ItemGroupDTO[]; total: number
@@ -93,6 +95,24 @@ export interface RemoveTagReq { itemId: string; tag: string }
 export interface SetTierReq { itemIds: string[]; tier: 'asset' | 'source' }
 export interface MoveToMountReq { itemIds: string[]; targetMountUid: string }
 export interface BatchMutationResp { affected: number; updated: number; message?: string }
+
+// ---- 018 M3/M4/M5 共享 IPC（严格对应 facade/types.go 与 Spec 5.3） ----
+export interface SnoozeItemsReq { itemIds: string[]; days?: number }
+export interface UnsnoozeItemsReq { itemIds: string[] }
+export interface AIProviderPresetDTO {
+  id: string; name: string; kind: string; baseUrl: string; description: string; requiresApiKey: boolean
+}
+export type AIAction = 'summarize' | 'translate' | 'key_points'
+export interface RunAIActionReq { itemId: string; action: AIAction; targetLang?: string; selection?: string }
+export interface RunAIActionResp { output: string; model: string; action: AIAction; currentNote: string }
+export interface ApplyAIActionNoteReq { itemId: string; content: string; expectedNote: string }
+export interface SaveAIActionMarkdownReq { itemId: string; title?: string; content: string; targetMountUid?: string }
+export type EmbeddingSpace = 'auto' | 'text' | 'image'
+export interface GetSimilarItemsReq { itemId: string; space?: EmbeddingSpace; limit?: number }
+export interface EmbeddingStatusDTO {
+  textModel: string; imageModel: string; indexed: number; total: number
+  running: boolean; lastError?: string
+}
 export interface DeleteItemsReq { itemIds: string[]; confirmed?: boolean }
 export interface DeleteItemsResp {
   outcome: 'performed' | 'needs_confirm' | 'failed'; message: string
