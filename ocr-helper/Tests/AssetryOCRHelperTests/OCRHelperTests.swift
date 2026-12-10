@@ -253,6 +253,79 @@ func ocrReadyExitsZero() throws {
     }
 }
 
+// MARK: - embed：文本与图片向量（018 M5）
+
+private func l2Norm(_ vector: [Float]) -> Double {
+    vector.reduce(0) { $0 + Double($1) * Double($1) }.squareRoot()
+}
+
+private func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Double {
+    let dot = zip(a, b).map { Double($0) * Double($1) }.reduce(0, +)
+    let denom = l2Norm(a) * l2Norm(b)
+    return denom == 0 ? 0 : dot / denom
+}
+
+@Test("embed(mode=text) 英文文本走英文模型同样得到 512 维归一化向量")
+func embedTextEnglishVector() throws {
+    let response = Embedder.embedText("a cute cat playing in the garden")
+    #expect(response.status == "ready")
+    #expect(response.dim == 512)
+    let vec = try #require(response.vector)
+    #expect(abs(l2Norm(vec) - 1.0) < 0.001)
+}
+
+@Test("embed(mode=text) 空文本返回结构化 error 且退出码 1")
+func embedTextEmptyReturnsError() {
+    let (response, exitCode) = OCRHelperCLI.dispatch(
+        OCRRequest(op: "embed", mode: "text", text: "   ")
+    )
+    #expect(response.status == "error")
+    #expect(response.error != nil)
+    #expect(exitCode == 1)
+}
+
+@Test("embed 缺少或非法 mode 返回 error 且退出码 1")
+func embedMissingModeReturnsError() {
+    let (response, exitCode) = OCRHelperCLI.dispatch(
+        OCRRequest(op: "embed", path: "", text: "你好")
+    )
+    #expect(response.status == "error")
+    #expect(exitCode == 1)
+}
+
+@Test("embed 成功响应的 JSON key 含 vector/dim/model_key，非 embed 响应不含这三键")
+func embedResponseJSONKeys() throws {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.withoutEscapingSlashes]
+
+    let embedData = try encoder.encode(Embedder.embedText("花园里的猫"))
+    let embedJSON = try #require(try JSONSerialization.jsonObject(with: embedData) as? [String: Any])
+    #expect(embedJSON["status"] as? String == "ready")
+    #expect((embedJSON["vector"] as? [Any])?.count == 512)
+    #expect(embedJSON["dim"] as? Int == 512)
+    #expect(embedJSON["model_key"] as? String == "swift:nl-contextual-zh-v1")
+
+    let plainData = try encoder.encode(OCRResponse.ready(text: "hello"))
+    let plain = try #require(try JSONSerialization.jsonObject(with: plainData) as? [String: Any])
+    #expect(plain["vector"] == nil && plain["dim"] == nil && plain["model_key"] == nil)
+}
+
+@Test("OCRRequest 能解码 Go 侧 embed JSON（mode/text 可选字段）")
+func embedRequestDecodesGoJSONKeys() throws {
+    let textJSON = Data(#"{"op":"embed","mode":"text","path":"","text":"你好"}"#.utf8)
+    let textReq = try JSONDecoder().decode(OCRRequest.self, from: textJSON)
+    #expect(textReq.op == "embed")
+    #expect(textReq.mode == "text")
+    #expect(textReq.text == "你好")
+    #expect(textReq.path == "")
+
+    let imageJSON = Data(#"{"op":"embed","mode":"image","path":"/tmp/a.png","id":7}"#.utf8)
+    let imageReq = try JSONDecoder().decode(OCRRequest.self, from: imageJSON)
+    #expect(imageReq.mode == "image")
+    #expect(imageReq.path == "/tmp/a.png")
+    #expect(imageReq.id == 7)
+}
+
 // MARK: - 缩略图：真实 Quick Look 生成
 
 /// 建一个带随机后缀的临时目录；调用方负责清理。
@@ -270,23 +343,6 @@ private func expectRealJPEG(at url: URL) throws {
     #expect(data.prefix(2) == Data([0xFF, 0xD8]), "缩略图必须是 JPEG（FF D8 开头）")
     let bitmap = try #require(NSBitmapImageRep(data: data), "缩略图必须能被解码")
     #expect(bitmap.pixelsWide > 0 && bitmap.pixelsHigh > 0)
-}
-
-@Test("thumb 为真实 PNG 生成非空 JPEG，退出码 0")
-func thumbGeneratesJPEGForRealImage() throws {
-    try withTempImage(text: "ASSETRY 2026", named: "thumb-src.png") { pngURL in
-        let out = pngURL.deletingLastPathComponent().appendingPathComponent("real.jpg.tmp")
-        let (response, exitCode) = OCRHelperCLI.dispatch(
-            OCRRequest(op: "thumb", path: pngURL.path, out: out.path)
-        )
-        #expect(response.status == "ready")
-        #expect(response.text == "")
-        #expect(response.code == nil)
-        #expect(response.error == nil)
-        #expect(exitCode == 0)
-        #expect(FileManager.default.fileExists(atPath: out.path))
-        try expectRealJPEG(at: out)
-    }
 }
 
 @Test("thumb 对不存在的源文件返回 io，退出码 1，且不写输出")
@@ -372,6 +428,83 @@ func thumbFallsBackToSystemIcon() throws {
     #expect(response.status == "ready")
     #expect(exitCode == 0)
     try expectRealJPEG(at: out)
+}
+
+// MARK: - 重型系统服务测试（串行套件）
+
+/// Quick Look 缩略图、Vision 特征打印与 NL 上下文嵌入是三条共享系统守护进程的重活；
+/// 自由并行测时它们彼此挤占守护进程队列，出现过缩略图请求排队超时的假失败。
+/// 故把这四条真正调用重型渲染/推理的用例收进与 HelperCLITests 同口径的串行套件（断言逐字不变）。
+@Suite(.serialized)
+struct SerializedMediaTests {
+
+    @Test("thumb 为真实 PNG 生成非空 JPEG，退出码 0")
+    func thumbGeneratesJPEGForRealImage() throws {
+        try withTempImage(text: "ASSETRY 2026", named: "thumb-src.png") { pngURL in
+            let out = pngURL.deletingLastPathComponent().appendingPathComponent("real.jpg.tmp")
+            let (response, exitCode) = OCRHelperCLI.dispatch(
+                OCRRequest(op: "thumb", path: pngURL.path, out: out.path)
+            )
+            #expect(response.status == "ready")
+            #expect(response.text == "")
+            #expect(response.code == nil)
+            #expect(response.error == nil)
+            #expect(exitCode == 0)
+            #expect(FileManager.default.fileExists(atPath: out.path))
+            try expectRealJPEG(at: out)
+        }
+    }
+
+    @Test("embed(mode=text) 中文文本得到 512 维归一化向量且语义近邻更相似")
+    func embedTextChineseVectorSemantics() throws {
+        let cat = Embedder.embedText("这是一只可爱的猫在花园里玩耍")
+        #expect(cat.status == "ready")
+        #expect(cat.modelKey == "swift:nl-contextual-zh-v1")
+        #expect(cat.dim == 512)
+        let catVec = try #require(cat.vector)
+        #expect(catVec.count == 512)
+        #expect(abs(l2Norm(catVec) - 1.0) < 0.001, "文本向量应 L2 归一化，实际模长 \(l2Norm(catVec))")
+
+        let similar = try #require(Embedder.embedText("花园里的猫咪在快乐地玩").vector)
+        let dissimilar = try #require(Embedder.embedText("股票市场今天大幅下跌").vector)
+        let simScore = cosineSimilarity(catVec, similar)
+        let disScore = cosineSimilarity(catVec, dissimilar)
+        #expect(simScore > disScore, "语义相近文本余弦（\(simScore)）应高于无关文本（\(disScore)）")
+    }
+
+    @Test("embed(mode=image) 动态 PNG 得到 768 维归一化特征向量，同图两次结果一致")
+    func embedImageDynamicPNG() throws {
+        try withTempImage(text: "CAT 2026", named: "embed-src.png") { pngURL in
+            let (response, exitCode) = OCRHelperCLI.dispatch(
+                OCRRequest(op: "embed", path: pngURL.path, mode: "image")
+            )
+            #expect(response.status == "ready")
+            #expect(exitCode == 0)
+            #expect(response.modelKey == "swift:vn-featureprint-v1")
+            #expect(response.dim == 768)
+            let vec = try #require(response.vector)
+            #expect(vec.count == 768)
+            #expect(abs(l2Norm(vec) - 1.0) < 0.001, "图片特征应 L2 归一化，实际模长 \(l2Norm(vec))")
+
+            let again = try #require(Embedder.embedImage(imageURL: pngURL).vector)
+            #expect(abs(cosineSimilarity(vec, again) - 1.0) < 0.001, "同一图片两次特征余弦应为 1")
+        }
+    }
+
+    @Test("embed(mode=image) 伪装成图片的纯文本返回 decode_failed")
+    func embedImageBadFileDecodeFailed() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fake = dir.appendingPathComponent("fake.png")
+        try Data("这不是图片，只是纯文本伪装成图片。".utf8).write(to: fake)
+        let (response, exitCode) = OCRHelperCLI.dispatch(
+            OCRRequest(op: "embed", path: fake.path, mode: "image")
+        )
+        #expect(response.status == "error")
+        #expect(response.code == "decode_failed")
+        #expect(exitCode == 1)
+    }
 }
 
 // MARK: - JSON 契约：与 Go 侧字段一一对应
@@ -516,6 +649,20 @@ struct HelperCLITests {
         #expect(!FileManager.default.fileExists(atPath: out.path))
     }
 
+    @Test("stdin embed(mode=text) 返回 512 维向量且退出码 0")
+    func cliEmbedTextReturnsVector() throws {
+        let (exitCode, stdout) = try runCLI(
+            arguments: [],
+            stdinJSON: #"{"op":"embed","mode":"text","path":"","text":"花园里的猫"}"#
+        )
+        #expect(exitCode == 0)
+        let json = try decodeSingleJSONLine(stdout)
+        #expect(json["status"] as? String == "ready")
+        #expect(json["dim"] as? Int == 512)
+        #expect(json["model_key"] as? String == "swift:nl-contextual-zh-v1")
+        #expect((json["vector"] as? [Any])?.count == 512)
+    }
+
     @Test("stdin 不是合法 JSON 按用法错误处理，退出码 2")
     func cliRejectsMalformedJSON() throws {
         let (exitCode, stdout) = try runCLI(arguments: [], stdinJSON: "not-a-json")
@@ -606,13 +753,24 @@ struct HelperCLITests {
             #expect(ocr["status"] as? String == "ready")
             #expect(process.isRunning)
 
-            sendLine(#"{"id":3,"op":"thumb","path":"\#(pngURL.path)","out":"\#(out.path)"}"#)
-            let afterThumb = try waitForLines(4)
-            let thumb = try decodeLine(afterThumb[3])
-            #expect(thumb["id"] as? Int == 3)
+            // 018 M5：常驻模式下 embed(mode=text) 复用进程内已加载模型，两条同进程请求均返回向量。
+            sendLine(#"{"id":3,"op":"embed","mode":"text","path":"","text":"花园里的猫在玩耍"}"#)
+            let afterEmbed = try waitForLines(4)
+            let embedResp = try decodeLine(afterEmbed[3])
+            #expect(embedResp["id"] as? Int == 3)
+            #expect(embedResp["status"] as? String == "ready")
+            #expect(embedResp["dim"] as? Int == 512)
+            #expect(embedResp["model_key"] as? String == "swift:nl-contextual-zh-v1")
+            #expect((embedResp["vector"] as? [Any])?.count == 512)
+            #expect(process.isRunning)
+
+            sendLine(#"{"id":4,"op":"thumb","path":"\#(pngURL.path)","out":"\#(out.path)"}"#)
+            let afterThumb = try waitForLines(5)
+            let thumb = try decodeLine(afterThumb[4])
+            #expect(thumb["id"] as? Int == 4)
             #expect(thumb["status"] as? String == "ready")
             try expectRealJPEG(at: out)
-            #expect(process.isRunning, "三条请求后进程仍应常驻，证明是同一长连接进程")
+            #expect(process.isRunning, "多条请求后进程仍应常驻，证明是同一长连接进程")
 
             // 3) 关闭 stdin（EOF）后进程以 0 退出，不留孤儿。
             try? inputPipe.fileHandleForWriting.close()

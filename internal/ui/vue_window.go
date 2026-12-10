@@ -85,6 +85,8 @@ func (a *AppController) buildFacadeService() *facade.Service {
 			a.invalidateNotch()
 		},
 		TriggerOCR: func() { a.pumpOCR() }, TriggerAISummary: func() { a.pumpAISummary() },
+		// 018 M5 嵌入后台队列触发（入库/重建后补泵，pace 节流在 pumpEmbeddings 内统一处理）。
+		TriggerEmbeddings: func() { a.pumpEmbeddings() },
 		// 018 M4 本地环回推理互斥门控（计数在 AppController，结束归零自动补泵）。
 		BeginAIActionLocal: func() { a.beginInteractiveAILocal() },
 		EndAIActionLocal:   func() { a.endInteractiveAILocal() },

@@ -450,8 +450,8 @@ func (p *Pool) doRequest(ctx context.Context, w *poolWorker, req OCRRequest) (OC
 		if strings.TrimSpace(res.Status) == "" {
 			return errResult(OCRCodeIO, p.workerFailureDetail(w, "OCR Helper 响应缺少 status 字段，连接已丢弃")), attemptIO
 		}
-		// 剥离协议字段，只向上透传既有结果契约。
-		return OCRHelperResult{Status: res.Status, Text: res.Text, Error: res.Error, Code: res.Code}, attemptOK
+		// 剥离协议字段（id/proto/pid），向上透传结果契约与 embed 向量三字段。
+		return OCRHelperResult{Status: res.Status, Text: res.Text, Error: res.Error, Code: res.Code, Vector: res.Vector, Dim: res.Dim, ModelKey: res.ModelKey}, attemptOK
 	}
 }
 

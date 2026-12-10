@@ -209,6 +209,11 @@ func (c OpenAICompatClient) chat(ctx context.Context, cfg AIConfig, messages []a
 }
 
 func (c OpenAICompatClient) doGuardedRequest(ctx context.Context, cfg AIConfig, method, endpoint string, body []byte) ([]byte, error) {
+	return c.doGuardedRequestWithLimit(ctx, cfg, method, endpoint, body, aiMaxResponseBytes)
+}
+
+// doGuardedRequestWithLimit 是统一守卫请求：SSRF 防护、密钥脱敏与可配置的响应体积上限（嵌入向量批量响应可放宽）。
+func (c OpenAICompatClient) doGuardedRequestWithLimit(ctx context.Context, cfg AIConfig, method, endpoint string, body []byte, maxBytes int) ([]byte, error) {
 	timeout := time.Duration(NormalizeAIConfig(cfg).TimeoutSec) * time.Second
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
@@ -249,12 +254,15 @@ func (c OpenAICompatClient) doGuardedRequest(ctx context.Context, cfg AIConfig, 
 		return nil, fmt.Errorf("AI 接口请求失败：%s", RedactAPIKey(err.Error(), cfg.APIKey))
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, aiMaxResponseBytes+1))
+	if maxBytes <= 0 {
+		maxBytes = aiMaxResponseBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取 AI 响应失败：%s", RedactAPIKey(err.Error(), cfg.APIKey))
 	}
-	if len(data) > aiMaxResponseBytes {
-		return nil, fmt.Errorf("AI 响应超过 %d 字节上限，已放弃本次结果", aiMaxResponseBytes)
+	if len(data) > maxBytes {
+		return nil, fmt.Errorf("AI 响应超过 %d 字节上限，已放弃本次结果", maxBytes)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		excerpt := model.TruncateRunes(strings.TrimSpace(RedactAPIKey(string(data), cfg.APIKey)), 200)

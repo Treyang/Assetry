@@ -60,6 +60,8 @@ type Options struct {
 	// 018 M4 本地环回推理互斥回调（由 internal/ui 实现计数门控：交互动作打向环回地址时暂停后台摘要领取）。
 	BeginAIActionLocal func()
 	EndAIActionLocal   func()
+	// 018 M5 嵌入后台队列触发回调（由 internal/ui 接线 pumpEmbeddings，受理入/OCR 完成后自动补泵）。
+	TriggerEmbeddings func()
 }
 
 // Service 是暴露给 Vue 3 主窗的 Go 能力门面；全部 LibraryStore 读写经 dispatchMain 主线程串行。
@@ -98,6 +100,7 @@ type Service struct {
 	restoreScreencaptureNow func() (CaptureStatusDTO, error)
 	beginAIActionLocal      func()
 	endAIActionLocal        func()
+	triggerEmbeddings       func()
 
 	bootstrapCacheValid  bool
 	bootstrapCacheRev    int64
@@ -116,6 +119,8 @@ type searchCacheEntry struct {
 	Groups        []model.ItemGroup
 	AvailableExts []ExtCountDTO
 	TopTags       []TagCountDTO
+	// MatchIDs 为关键词命中条目的库内数字 id（按结果顺序），供 M5 hybrid 的 RRF 融合取关键词排名。
+	MatchIDs []int64
 }
 
 var (
@@ -156,6 +161,7 @@ func NewService(opts Options) *Service {
 		getCaptureStatus: opts.GetCaptureStatus, setCaptureTakeover: opts.SetCaptureTakeover,
 		restoreScreencaptureNow: opts.RestoreScreencaptureNow,
 		beginAIActionLocal:      opts.BeginAIActionLocal, endAIActionLocal: opts.EndAIActionLocal,
+		triggerEmbeddings: opts.TriggerEmbeddings,
 	}
 	if s.runOnMain == nil {
 		s.runOnMain = mygo.RunOnMain
@@ -358,7 +364,17 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 
 // Search 真分页查询：按 (库修订, 基础筛选键) 缓存完整分组与统计（最多 16 条），
 // 翻页命中缓存后仅对 [offset:end] 切片构建 DTO；Total 始终为完整组数。
+// searchMode=hybrid 且 query 非空时，先在主线程外计算查询向量（2.5 秒短超时），
+// 再与关键词命中按 RRF(k=60) 融合排序并按结果顺序分组分页；向量失败/缺失/无矩阵时无缝回落纯关键词，绝不报错阻塞。
+// searchMode 为 "" 或 "keyword" 走原路径，保持 µs 级零退化。
 func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse, error) {
+	if strings.EqualFold(strings.TrimSpace(req.SearchMode), "hybrid") {
+		if query := strings.TrimSpace(req.Query); query != "" && s.store != nil {
+			if vec, modelKey, err := s.embedHybridQuery(ctx, query); err == nil && len(vec) > 0 {
+				return s.searchHybrid(ctx, req, vec, modelKey)
+			}
+		}
+	}
 	return callStore(s, ctx, func(st *core.LibraryStore) (SearchResponse, error) {
 		rev := st.ReadRevision()
 		cacheKey := searchReqCacheKey(req)
@@ -373,6 +389,120 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 		}
 		return s.searchPage(st, rev, req, entry), nil
 	})
+}
+
+// embedHybridQuery 在主线程外计算 hybrid 查询向量（短超时 2.5 秒）；失败由上层静默回落关键词。
+func (s *Service) embedHybridQuery(ctx context.Context, query string) ([]float32, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	qctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	return s.store.EmbedTextForQuery(qctx, query)
+}
+
+const (
+	// hybridVectorTopK 是向量路取回的语义候选上限（融合后按 RRF 排序，分页在分组层完成）。
+	hybridVectorTopK = 200
+)
+
+// searchHybrid 执行关键词 + 向量 RRF 融合检索：关键词排名取缓存完整结果层，
+// 向量候选先经与关键词路相同的非文本筛选（范围/类/扩展名/标签/主色）过滤，再按 FuseRRF(k=60) 融合。
+func (s *Service) searchHybrid(ctx context.Context, req SearchRequest, queryVec []float32, queryModelKey string) (SearchResponse, error) {
+	return callStore(s, ctx, func(st *core.LibraryStore) (SearchResponse, error) {
+		rev := st.ReadRevision()
+		cacheKey := searchReqCacheKey(req)
+		entry, hit := s.searchCacheEntry(rev, cacheKey)
+		if !hit {
+			computed, err := s.computeSearchEntry(st, req)
+			if err != nil {
+				return SearchResponse{}, err
+			}
+			entry = computed
+			s.storeSearchCacheEntry(rev, cacheKey, entry)
+		}
+		allowed, err := s.hybridAllowedItems(st, req)
+		if err != nil {
+			return SearchResponse{}, err
+		}
+		allowedByDBID := make(map[int64]model.AssetItem, len(allowed))
+		for _, item := range allowed {
+			if dbID := hybridDBID(item); dbID > 0 {
+				allowedByDBID[dbID] = item
+			}
+		}
+		topK := hybridVectorTopK
+		if len(allowedByDBID) < topK {
+			topK = len(allowedByDBID)
+		}
+		var vectorIDs []int64
+		if snap := st.EmbeddingSnapshot(); snap != nil && topK > 0 {
+			for _, hitItem := range snap.SearchSimilar(core.EmbeddingSpaceText, queryModelKey, queryVec, topK, 0) {
+				if _, ok := allowedByDBID[hitItem.ItemID]; ok {
+					vectorIDs = append(vectorIDs, hitItem.ItemID)
+				}
+			}
+		}
+		fused := core.FuseRRF(entry.MatchIDs, vectorIDs, core.DefaultRRFK)
+		fusedItems := make([]model.AssetItem, 0, len(fused))
+		for _, dbID := range fused {
+			if item, ok := allowedByDBID[dbID]; ok {
+				fusedItems = append(fusedItems, item)
+			}
+		}
+		groups := model.GroupItems(fusedItems)
+		return s.paginateGroups(st, rev, req, groups, entry.AvailableExts, entry.TopTags), nil
+	})
+}
+
+// hybridAllowedItems 复算与关键词路同口径的非文本筛选集合（清空查询串、保留范围/类/扩展名/标签/主色/排序），
+// 供向量候选过滤使用，避免语义命中越出当前范围或筛选。
+func (s *Service) hybridAllowedItems(st *core.LibraryStore, req SearchRequest) ([]model.AssetItem, error) {
+	query, err := buildItemQuery(req)
+	if err != nil {
+		return nil, err
+	}
+	query.Text = ""
+	baseItems := filterByRelPathPrefix(st.FilterItemsView(query), req)
+	return applyExtAndTagFilters(baseItems, query), nil
+}
+
+// applyExtAndTagFilters 按扩展名与标签筛选叠加过滤（facet 统计口径与关键词路共用）。
+func applyExtAndTagFilters(items []model.AssetItem, query model.ItemQuery) []model.AssetItem {
+	out := items
+	if len(query.Exts) > 0 {
+		extSet := make(map[string]bool, len(query.Exts))
+		for _, e := range query.Exts {
+			if norm := model.NormalizeExt(e); norm != "" {
+				extSet[norm] = true
+			}
+		}
+		filtered := make([]model.AssetItem, 0, len(out))
+		for _, it := range out {
+			if extSet[model.NormalizeExt(it.Ext)] {
+				filtered = append(filtered, it)
+			}
+		}
+		out = filtered
+	}
+	if len(query.Tags) > 0 {
+		filtered := make([]model.AssetItem, 0, len(out))
+		for _, it := range out {
+			if itemHasAllTags(it.Tags, query.Tags) {
+				filtered = append(filtered, it)
+			}
+		}
+		out = filtered
+	}
+	return out
+}
+
+func hybridDBID(item model.AssetItem) int64 {
+	var n int64
+	if _, err := fmt.Sscanf(strings.TrimSpace(item.ID), "a-%d", &n); err == nil {
+		return n
+	}
+	return 0
 }
 
 // searchCacheEntry 在修订一致时查两层缓存的完整结果层。
@@ -403,7 +533,12 @@ func (s *Service) storeSearchCacheEntry(rev int64, key string, entry *searchCach
 
 // searchPage 对完整分组按 offset/limit 切片构建当前页 DTO（不重算查询）。
 func (s *Service) searchPage(st *core.LibraryStore, rev int64, req SearchRequest, entry *searchCacheEntry) SearchResponse {
-	total := len(entry.Groups)
+	return s.paginateGroups(st, rev, req, entry.Groups, entry.AvailableExts, entry.TopTags)
+}
+
+// paginateGroups 对给定完整分组列表按 offset/limit 切片构建当前页 DTO（关键词与 hybrid 共用分页口径）。
+func (s *Service) paginateGroups(st *core.LibraryStore, rev int64, req SearchRequest, groups []model.ItemGroup, availableExts []ExtCountDTO, topTags []TagCountDTO) SearchResponse {
+	total := len(groups)
 	revision := strconv.FormatInt(rev, 10)
 	offset := req.Offset
 	if offset < 0 {
@@ -418,7 +553,7 @@ func (s *Service) searchPage(st *core.LibraryStore, rev int64, req SearchRequest
 	if offset >= total {
 		return SearchResponse{
 			Groups: []ItemGroupDTO{}, Total: total,
-			AvailableExts: entry.AvailableExts, TopTags: entry.TopTags,
+			AvailableExts: availableExts, TopTags: topTags,
 			Revision: revision, NextOffset: -1,
 		}
 	}
@@ -427,7 +562,7 @@ func (s *Service) searchPage(st *core.LibraryStore, rev int64, req SearchRequest
 		end = total
 	}
 	groupDTOs := make([]ItemGroupDTO, 0, end-offset)
-	for _, g := range entry.Groups[offset:end] {
+	for _, g := range groups[offset:end] {
 		groupDTOs = append(groupDTOs, s.buildGroupDTO(st, g))
 	}
 	nextOffset := -1
@@ -436,7 +571,7 @@ func (s *Service) searchPage(st *core.LibraryStore, rev int64, req SearchRequest
 	}
 	return SearchResponse{
 		Groups: groupDTOs, Total: total,
-		AvailableExts: entry.AvailableExts, TopTags: entry.TopTags,
+		AvailableExts: availableExts, TopTags: topTags,
 		Revision: revision, NextOffset: nextOffset,
 	}
 }
@@ -494,7 +629,19 @@ func (s *Service) computeSearchEntry(st *core.LibraryStore, req SearchRequest) (
 		Groups:        model.GroupItems(matches),
 		AvailableExts: extDTOs,
 		TopTags:       tagDTOs,
+		MatchIDs:      matchDBIDs(matches),
 	}, nil
+}
+
+// matchDBIDs 把命中条目列表转为库内数字 id（保持顺序），供 hybrid 的 RRF 关键词排名使用。
+func matchDBIDs(items []model.AssetItem) []int64 {
+	out := make([]int64, 0, len(items))
+	for _, item := range items {
+		if dbID := hybridDBID(item); dbID > 0 {
+			out = append(out, dbID)
+		}
+	}
+	return out
 }
 
 func toTagCountDTOs(tags []model.TagCount) []TagCountDTO {
@@ -586,7 +733,7 @@ func buildItemQuery(req SearchRequest) (model.ItemQuery, error) {
 	default:
 		return model.ItemQuery{}, fmt.Errorf("无效的排序方式: %q（只允许 newest / oldest / name_asc / name_desc / size_desc）", req.SortBy)
 	}
-	// 018 M2：searchMode 本阶段只落地 keyword 路径；hybrid 安全回落关键词检索，M5 再接入语义融合。
+	// 018 M5：searchMode=hybrid 由 Search 入口先算查询向量再 RRF 融合；此处仅做模式合法性校验。
 	switch mode := strings.TrimSpace(req.SearchMode); mode {
 	case "", "keyword", "hybrid":
 	default:
@@ -827,6 +974,7 @@ func (s *Service) CreateNote(ctx context.Context, req CreateNoteRequest) (ItemDe
 			return ItemDetailDTO{}, fmt.Errorf("笔记已创建，但条目索引未能刷新: %s", item.ID)
 		}
 		s.notifyChanged("create")
+		s.triggerEmbeddingsNow()
 		return s.buildDetail(st, stored)
 	})
 }
@@ -1226,6 +1374,7 @@ func (s *Service) IngestDroppedFiles(ctx context.Context, req DropFilesRequest) 
 			return BatchResultDTO{}, err
 		}
 		s.notifyChanged("ingest")
+		s.triggerEmbeddingsNow()
 		return BatchResultDTO{Affected: accepted, Updated: accepted}, nil
 	})
 }
