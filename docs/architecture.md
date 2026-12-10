@@ -1,6 +1,6 @@
 # assetry · 技术架构
 
-**更新**：2026-12-10　**关联**：v0.1/v0.2 主体代码、006–017 已合入 `main`，**018 Pond 全量前端视觉复刻、负载节流防闪、SQLite V6、分诊重温、基础 AI 动作与语义混合检索（`feat/018-pond-ui-pace-triage-ai-hybrid`）** 已完成开发与两轮复审；数据模型、库布局与接口契约以本文为准
+**更新**：2026-12-10　**关联**：v0.1/v0.2 主体代码与 006–018（含 **018 Pond 全量前端视觉复刻、负载节流防闪、SQLite V6、分诊重温、基础 AI 动作与语义混合检索**）均已合入 `main`；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
@@ -515,7 +515,7 @@ flowchart LR
 
 ## 十一、018 Pond 前端全量复刻、负载节流防闪、分诊重温、基础 AI 动作与语义混合检索（2026-12-10）
 
-> 对应规格：`docs/specs/018-pond-ui-overhaul-pace-triage-ai-hybrid.md`（分支 `feat/018-pond-ui-pace-triage-ai-hybrid`，已完成开发、全量验证与两轮独立只读复审，待确认合入 `main`）。全程保持 `CGO_ENABLED=0`、前端生产依赖锁定仅 `vue`、用户挂载目录零 `.assetry` 污染。
+> 对应规格：`docs/specs/018-pond-ui-overhaul-pace-triage-ai-hybrid.md`（已完成开发、全量验证与两轮独立只读复审并合入 `main`）。全程保持 `CGO_ENABLED=0`、前端生产依赖锁定仅 `vue`、用户挂载目录零 `.assetry` 污染。
 
 ### 11.1 Pond 设计体系与 Island 三栏前端（`frontend/src/styles/ds/`、`App.vue`、`GalleryView.vue`、`TopToolbar.vue`）
 

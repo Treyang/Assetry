@@ -1,7 +1,7 @@
 # 018 Pond 前端视觉与交互全量复刻 + 系统负载节流与防闪 + 分诊重温 + 基础 AI 动作 + 语义混合检索
 
 - 创建：2026-12-10 ｜ 最近更新：2026-12-10
-- 状态：已完成（分支 `feat/018-pond-ui-pace-triage-ai-hybrid`，两轮跨家族独立只读复审 8+1 项阻塞清零，待确认合入 `main`；执行路由：后端/算法 `Muse Ember 1.1 max`，前端 `Kimi K3.1 Pro xhigh`，独立审阅 `Claude Opus 5.5`）
+- 状态：已完成（已合入 `main`，两轮跨家族独立只读复审 8+1 项阻塞清零；执行路由：后端/算法 `Muse Ember 1.1 max`，前端 `Kimi K3.1 Pro xhigh`，独立审阅 `Claude Opus 5.5`）
 - 关联：`docs/architecture.md` · `docs/progress.md` · `docs/specs/017-perf-plugins-clothesline-capture.md`
 
 ---
