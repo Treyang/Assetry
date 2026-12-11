@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-04T18:31:07Z",
-  "updated_at": "2026-12-11T09:20:12Z",
+  "updated_at": "2026-12-11T15:42:10Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -35,9 +35,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "01d1ebde391c5aca3943f44650eb11e9fbf14acc72a6e801c6c17c98a2ec53a5",
-      "size": 119028,
-      "normalized_sha256": "01d1ebde391c5aca3943f44650eb11e9fbf14acc72a6e801c6c17c98a2ec53a5"
+      "sha256": "698c500da622481ceb654dbcb0980591bc7bdf564dbd101a53e7e3866b6efdd1",
+      "size": 119231,
+      "normalized_sha256": "698c500da622481ceb654dbcb0980591bc7bdf564dbd101a53e7e3866b6efdd1"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -330,23 +330,23 @@
       "size": 29,
       "normalized_sha256": "038213f0141562436ae4d90f1f33851df21bdecfc6e8cb6b9799c75ad170c4ee"
     },
-    "frontend/dist/assets/index-BZL9FsvK.css": {
+    "frontend/dist/assets/index-DrOEbQ6z.css": {
       "role": "index",
-      "sha256": "384802e3edb8c4d2afd773be6d68c80516cfb6f5127e62a4ca90edd82b723e75",
-      "size": 146560,
-      "normalized_sha256": "384802e3edb8c4d2afd773be6d68c80516cfb6f5127e62a4ca90edd82b723e75"
+      "sha256": "2e37647b9655288ddb20c9d120eb3e7afc6a9d8bd71ec9a9f2496357298c9789",
+      "size": 147221,
+      "normalized_sha256": "2e37647b9655288ddb20c9d120eb3e7afc6a9d8bd71ec9a9f2496357298c9789"
     },
-    "frontend/dist/assets/index-DNvzlPxY.js": {
+    "frontend/dist/assets/index-ol1K1WTQ.js": {
       "role": "index",
-      "sha256": "4985f930adc26e4bd9cd3c627c366aea3e0a1583c93c36a175f6bb1d35383f70",
-      "size": 346306,
-      "normalized_sha256": "4985f930adc26e4bd9cd3c627c366aea3e0a1583c93c36a175f6bb1d35383f70"
+      "sha256": "56f88c89822abe98a82a16cc71cb81635818ed16e03e22e54c71b0197a3c5c43",
+      "size": 346187,
+      "normalized_sha256": "56f88c89822abe98a82a16cc71cb81635818ed16e03e22e54c71b0197a3c5c43"
     },
     "frontend/dist/index.html": {
       "role": "index",
-      "sha256": "71d3a08bb6b6b1753561a53e285d352c851e410263e9d4cde3a6c7c45a8654ed",
+      "sha256": "cae0e808216032e29f41a1f36ca6196a2a847589ae527f7e4d9673d3461a6ff7",
       "size": 450,
-      "normalized_sha256": "71d3a08bb6b6b1753561a53e285d352c851e410263e9d4cde3a6c7c45a8654ed"
+      "normalized_sha256": "cae0e808216032e29f41a1f36ca6196a2a847589ae527f7e4d9673d3461a6ff7"
     },
     "frontend/embed.go": {
       "role": "index",
@@ -511,15 +511,15 @@
     },
     "frontend/src/components/SettingsModal.vue": {
       "role": "index",
-      "sha256": "2cbf587b956831543fd509c8d314a6e313f8332956dce2bf8e3dd78e5f97d88a",
-      "size": 77101,
-      "normalized_sha256": "2cbf587b956831543fd509c8d314a6e313f8332956dce2bf8e3dd78e5f97d88a"
+      "sha256": "69b1c4fb11c68813417452ac4c5501b9cefd6da7d9c041789c0e9bb7745b65a2",
+      "size": 77229,
+      "normalized_sha256": "69b1c4fb11c68813417452ac4c5501b9cefd6da7d9c041789c0e9bb7745b65a2"
     },
     "frontend/src/components/SidebarNav.vue": {
       "role": "index",
-      "sha256": "3c15c5bd7e6d303288046a8c0dcc42b64857b75a4fc86abd7382ac92b006d0e1",
-      "size": 18840,
-      "normalized_sha256": "3c15c5bd7e6d303288046a8c0dcc42b64857b75a4fc86abd7382ac92b006d0e1"
+      "sha256": "24988e84bf0ac1ea3ef3c5cc22eb49ea0ed98f815b16847d022896d88a87dd2d",
+      "size": 19647,
+      "normalized_sha256": "24988e84bf0ac1ea3ef3c5cc22eb49ea0ed98f815b16847d022896d88a87dd2d"
     },
     "frontend/src/components/SimilarItemsSection.vue": {
       "role": "index",
@@ -529,9 +529,9 @@
     },
     "frontend/src/components/TopToolbar.vue": {
       "role": "index",
-      "sha256": "78a7f240d25ff027605bf0377f9ef9044773b73dcf6d38033bf1434e209c96cc",
-      "size": 25186,
-      "normalized_sha256": "78a7f240d25ff027605bf0377f9ef9044773b73dcf6d38033bf1434e209c96cc"
+      "sha256": "54c7f1a21a6b6d0c7c57b27299de7aa7629f627c9fa226badc51dd0ae33652e0",
+      "size": 25144,
+      "normalized_sha256": "54c7f1a21a6b6d0c7c57b27299de7aa7629f627c9fa226badc51dd0ae33652e0"
     },
     "frontend/src/components/TriageDeckView.vue": {
       "role": "index",
@@ -2649,9 +2649,9 @@
     },
     "test/frontend/ui-alignment.test.ts": {
       "role": "observe",
-      "sha256": "9de55bf0e012b210d412d436f51df6f7a158a23dad15930e3b496c78c30886da",
-      "size": 6800,
-      "normalized_sha256": "9de55bf0e012b210d412d436f51df6f7a158a23dad15930e3b496c78c30886da"
+      "sha256": "d76fb4a1df6967df714a18d2ffaf8a506837f31ff368f99249aca188581793d3",
+      "size": 7542,
+      "normalized_sha256": "d76fb4a1df6967df714a18d2ffaf8a506837f31ff368f99249aca188581793d3"
     },
     "test/frontend/virtual-and-pager.test.ts": {
       "role": "observe",

@@ -83,14 +83,16 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
 .nav-row.is-active { --sidebar-fill: var(--ds-surface-secondary); color: var(--ds-foreground-primary); font-weight: var(--ds-weight-semibold); }
 .nav-row > :deep(.icon-svg) { color: var(--ds-foreground-tertiary); }
 .nav-row.is-active > :deep(.icon-svg) { color: var(--ds-accent); }
-.row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 20px; }
+/* 021：中文标签用系统 CJK 字体栈——用户自定义的装饰西文字体无中文字形时，行盒度量仍由它主导，会把中文字形顶偏数像素；字面本来就是回退的 CJK 字形，显式声明后度量归位、外观不变。 */
+.row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: 13px; line-height: 20px; }
 /* 数字列：固定 28px 槽宽 + 右对齐，全侧栏（空间行/文件夹行/分区头/子行）右边缘竖切成一条线。 */
 /* 数字列（020）：全侧栏统一 20px 高数字槽、行内竖向居中、右对齐；分区头与导航行同为 28px 高，
    数字中心与文字中心落在同一水平线，侧栏数字竖切成一条直线，不再逐行漂移。 */
-.row-count { margin-left: auto; min-width: 28px; height: 20px; display: inline-flex; align-items: center; justify-content: flex-end; line-height: 1; text-box: trim-both cap alphabetic; font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.row-count { margin-left: auto; min-width: 28px; height: 20px; display: inline-flex; align-items: center; justify-content: flex-end; line-height: 1; text-box: trim-both cap alphabetic; font-family: var(--ds-font-mono); font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .triage-badge { min-width: 28px; height: 20px; padding: 0 var(--ds-space-sm); border-radius: var(--ds-radius-full); background: var(--ds-accent-tint); color: var(--ds-accent-foreground); justify-content: center; }
 .section-head { display: flex; align-items: center; gap: 8px; height: var(--ds-size-sm); padding: 0 var(--ds-space-md); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); }
-.section-head span:last-child { margin-left: auto; min-width: 28px; height: 20px; display: inline-flex; align-items: center; justify-content: flex-end; line-height: 1; text-box: trim-both cap alphabetic; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.section-head > span:not(:last-child) { font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+.section-head span:last-child { margin-left: auto; min-width: 28px; height: 20px; display: inline-flex; align-items: center; justify-content: flex-end; line-height: 1; text-box: trim-both cap alphabetic; font-family: var(--ds-font-mono); font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .section-toggle { width: 100%; text-align: left; }
 .section-empty, .subtree-hint { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-small); padding: 4px var(--ds-space-md); }
 .mount-row { padding: 0 var(--ds-space-md) 0 var(--ds-space-2xs); gap: var(--ds-space-xs); }
@@ -121,7 +123,7 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
 .account-card:hover { background: var(--ds-surface-primary); }
 .account-avatar { width: var(--ds-size-md); height: var(--ds-size-md); display: grid; place-items: center; border-radius: var(--ds-radius-full); color: #fff; flex-shrink: 0; font-size: var(--ds-text-small); }
 .account-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
-.account-copy strong { font-size: var(--ds-text-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.account-copy span { font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-copy strong { font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-copy span { font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-mini); line-height: 1.35; color: var(--ds-foreground-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-card > :deep(.icon-svg) { color: var(--ds-foreground-tertiary); }
 </style>

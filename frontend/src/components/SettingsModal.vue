@@ -528,7 +528,7 @@ onBeforeUnmount(() => flushPrefs())
 .settings-mark { width: 36px; height: 36px; display: grid; place-items: center; border-radius: var(--ds-radius-xl); background: var(--ds-accent-tint); color: var(--ds-accent); }
 .settings-nav h1 { margin: 0; font-size: var(--ds-text-title); font-weight: var(--ds-weight-bold); }
 .settings-nav header div > span { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); }
-.settings-nav > button { display: flex; align-items: center; gap: var(--ds-space-md); min-height: 32px; padding: var(--ds-space-xs) var(--ds-space-md); border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); text-align: left; font-size: var(--ds-text-small); transition: background-color var(--ds-duration-fast), color var(--ds-duration-fast); }
+.settings-nav > button { display: flex; align-items: center; justify-content: flex-start; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; gap: var(--ds-space-md); min-height: 32px; padding: var(--ds-space-xs) var(--ds-space-md); border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); text-align: left; font-size: var(--ds-text-small); transition: background-color var(--ds-duration-fast), color var(--ds-duration-fast); }
 .settings-nav > button:hover { background: var(--ds-surface-primary); }
 .settings-nav > button.is-active { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); font-weight: var(--ds-weight-semibold); }
 .settings-version { margin-top: auto; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); padding: var(--ds-space-md); }
