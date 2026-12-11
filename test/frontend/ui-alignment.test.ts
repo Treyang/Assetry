@@ -91,9 +91,10 @@ test('侧栏数字槽：固定 20px 高居中，分区头与导航行同高 28px
   const vue = read('components/SidebarNav.vue')
   assert.match(vue, /\.row-count \{[^}]*height: 20px; display: inline-flex; align-items: center;/)
   assert.match(vue, /\.section-head \{[^}]*height: var\(--ds-size-sm\);/)
-  assert.match(vue, /\.triage-badge \{[^}]*height: 20px;/)
-  // 021：数字改等宽字体（JetBrains Mono），避免装饰字体下数字光学中心随字体漂移
+  // 021：侧栏边缘数字全部去掉（待整理徽标/分区计数/挂载计数），数字改等宽字体（JetBrains Mono），避免装饰字体下数字光学中心随字体漂移
   assert.match(vue, /\.row-count \{[^}]*font-family: var\(--ds-font-mono\);/)
+  assert.ok(!vue.includes('{{ counts.assets }}') && !vue.includes('triage-badge') && !vue.includes('{{ mount.itemCount }}'), '侧栏不再显示边缘数字')
+  assert.match(vue, /\.row-label \{[^}]*font-family: "PingFang SC"/, '中文标签用 CJK 字体栈防装饰字体度量漂移')
 })
 
 test('021：设置导航左对齐成列、搜索框无占位文字且壳体防溢出', () => {
@@ -102,6 +103,9 @@ test('021：设置导航左对齐成列、搜索框无占位文字且壳体防�
   const toolbar = read('components/TopToolbar.vue')
   assert.ok(!toolbar.includes(':placeholder='), '搜索框不再显示占位文字')
   assert.match(toolbar, /\.search-shell \{[^}]*overflow: hidden;/, '搜索壳体防按钮溢出')
+  assert.ok(!toolbar.includes('scope-chip'), '搜索栏不再显示范围蓝色小标签（点侧栏分类不新增标签）')
+  const ds = read('styles/ds/components.css')
+  assert.match(ds, /\.btn \{[^}]*font-family: "PingFang SC"/, '图标+文字按钮统一 CJK 度量栈防文字上偏')
 })
 
 test('图标去重影：旧自相交齿轮与双框分诊图标已移除，新分类图标齐全', () => {
