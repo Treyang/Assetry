@@ -1,6 +1,6 @@
 # 020 界面对齐审查、悬停实时预览与富卡面
 
-**状态**：已实现（2026-12-11），`feat/ui-alignment-audit` 分支，待合入拍板
+**状态**：已实现并合入 `main`（2026-12-11），特性分支已清理
 **关联**：`docs/architecture.md` 4.x/9.1/9.2、`docs/specs/019-thumbnail-selfheal-visible-priority.md`
 
 ## 背景（秋老师 8 项要求，逐项对标达标）
