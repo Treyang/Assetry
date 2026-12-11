@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { assetryClient } from '../api/client'
 import type { ItemGroupDTO } from '../types/ipc'
 import { applyPreferencesTheme } from '../utils/theme'
+import CopyMorphButton from './CopyMorphButton.vue'
 
 /**
  * 受信迷你浮窗页面（017 M3）：路由 #/mini/<entry>，极简无侧栏面板。
@@ -92,11 +93,14 @@ watch(query, () => {
 async function openResult(group: ItemGroupDTO) {
   try { await assetryClient.openItem({ itemId: group.cover.id, action: 'default' }) } catch { /* 桌面端会经状态变更刷新主窗 */ }
 }
-async function copyResult(group: ItemGroupDTO) {
+async function copyResult(group: ItemGroupDTO): Promise<boolean> {
   try {
     await assetryClient.copyRef({ itemId: group.cover.id, kind: 'markdown' })
-    status.value = `已复制引用：${group.displayTitle || group.cover.title}`
-  } catch { status.value = '复制失败，请稍后再试' }
+    return true
+  } catch {
+    status.value = '复制失败，请稍后再试'
+    return false
+  }
 }
 
 function onMiniVisibility(event: Event) {
@@ -134,7 +138,7 @@ onBeforeUnmount(() => {
             <strong>{{ group.displayTitle || group.cover.title }}</strong>
             <small>{{ group.cover.kind }}<template v-if="group.memberCount > 1"> · {{ group.memberCount }} 项</template></small>
           </button>
-          <button type="button" class="mini-copy" @click="copyResult(group)">复制引用</button>
+          <CopyMorphButton label="复制引用" icon="copy" button-class="mini-copy" :action="() => copyResult(group)" />
         </li>
       </ol>
       <p v-else-if="status" class="mini-status">{{ status }}</p>
@@ -159,19 +163,19 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.mini-shell { display: flex; flex-direction: column; gap: var(--ds-space-lg); height: 100%; padding: var(--ds-space-xl); background: var(--ds-background-primary); color: var(--ds-foreground-primary); box-sizing: border-box; }
+.mini-shell { display: flex; flex-direction: column; gap: 16px; height: 100%; padding: 24px; background: var(--ds-background-primary); color: var(--ds-foreground-primary); box-sizing: border-box; }
 .mini-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--ds-space-lg); }
 .mini-head h1 { margin: 0; font-size: var(--ds-text-title); font-weight: var(--ds-weight-bold); letter-spacing: -.02em; }
 .mini-hint { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); white-space: nowrap; }
-.mini-draft { flex: 1; min-height: 120px; resize: none; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-xl); background: var(--ds-background-elevated); color: var(--ds-foreground-primary); padding: var(--ds-space-lg); font: inherit; font-size: var(--ds-text-body); line-height: 1.6; box-shadow: var(--ds-shadow-raised); }
+.mini-draft { flex: 1; min-height: 120px; resize: none; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-xl); background: var(--ds-background-elevated); color: var(--ds-foreground-primary); padding: var(--ds-space-lg); font: inherit; font-size: var(--ds-text-body); line-height: 1.6; }
 .mini-draft:focus, .mini-search:focus { outline: var(--ds-focus-width) solid var(--ds-accent); outline-offset: var(--ds-focus-offset); }
 .mini-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--ds-space-lg); }
 .mini-status-inline, .mini-status { color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); margin: var(--ds-space-xs) 0 0; }
 .mini-save { border: var(--ds-border-width) solid var(--ds-accent); border-radius: var(--ds-radius-md); background: var(--ds-accent); color: var(--ds-accent-contrast); padding: var(--ds-space-md) var(--ds-space-xl); font-size: var(--ds-text-small); font-weight: var(--ds-weight-strong); cursor: pointer; }
 .mini-save:disabled { opacity: var(--ds-opacity-disabled); cursor: default; }
-.mini-search { width: 100%; min-height: 36px; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-lg); background: var(--ds-background-elevated); color: var(--ds-foreground-primary); padding: var(--ds-space-md) var(--ds-space-lg); font: inherit; font-size: var(--ds-text-body); box-sizing: border-box; box-shadow: var(--ds-shadow-raised); }
+.mini-search { width: 100%; min-height: 36px; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-lg); background: var(--ds-background-elevated); color: var(--ds-foreground-primary); padding: var(--ds-space-md) var(--ds-space-lg); font: inherit; font-size: var(--ds-text-body); box-sizing: border-box; }
 .mini-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--ds-space-sm); overflow-y: auto; }
-.mini-results li { display: flex; align-items: center; gap: var(--ds-space-md); padding: var(--ds-space-md); border-radius: var(--ds-radius-lg); background: var(--ds-background-elevated); box-shadow: var(--ds-shadow-raised); }
+.mini-results li { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: var(--ds-radius-2xl); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); }
 .mini-results img, .mini-thumb-fallback { width: 44px; height: 44px; flex-shrink: 0; border-radius: var(--ds-radius-md); object-fit: cover; background: var(--ds-surface-primary); }
 .mini-thumb-fallback { display: grid; place-items: center; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); font-weight: var(--ds-weight-bold); }
 .mini-result-main { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--ds-space-2xs); border: 0; background: transparent; color: var(--ds-foreground-primary); cursor: pointer; text-align: left; padding: 0; font: inherit; }

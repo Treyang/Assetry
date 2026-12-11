@@ -45,14 +45,50 @@ html[data-focus-source='pointer'] :focus-visible:not(:is(input, textarea, select
 }
 @keyframes ds-rotate { to { transform: rotate(360deg); } }
 
-/* 弹层开合使用 Pond 弹簧曲线；降级时保留透明度过渡、去掉缩放 */
+/* 弹层开合（规格 016/017）：240ms 弹簧 UI 入场、150ms ease-in 出场；降级时保留透明度过渡、去掉缩放 */
 .ds-pop {
   transform-origin: var(--pop-origin, top right);
-  transition: opacity var(--ds-duration-menu-open-opacity) var(--ds-easing-menu-open-opacity),
-    transform var(--ds-duration-menu-open) var(--ds-easing-menu-open),
-    display var(--ds-duration-menu-open), overlay var(--ds-duration-menu-open);
+  transition: opacity var(--ds-duration-modal-out) var(--ds-easing-modal-out),
+    transform var(--ds-duration-modal-out) var(--ds-easing-modal-out),
+    display var(--ds-duration-modal-out), overlay var(--ds-duration-modal-out);
   transition-behavior: allow-discrete;
 }
+.ds-pop:popover-open, .ds-pop.pop-open {
+  transition: opacity var(--ds-duration-spring-ui) var(--ds-easing-spring-ui),
+    transform var(--ds-duration-spring-ui) var(--ds-easing-spring-ui),
+    display var(--ds-duration-spring-ui), overlay var(--ds-duration-spring-ui);
+}
+@starting-style { .ds-pop:popover-open, .ds-pop.pop-open { opacity: 0; transform: scale(.96); } }
+
+/* 分段控件共享滑动指示药丸（规格 016）：240ms 弹簧滑动，快速连点由过渡自然打断重定向 */
+.ds-segments { position: relative; }
+.ds-segments .ds-segment-pill {
+  position: absolute; top: var(--ds-segment-pill-top, 2px); left: 0; z-index: 0;
+  height: var(--ds-segment-pill-height, 22px); border-radius: var(--ds-segment-pill-radius, 6px);
+  background: var(--ds-background-elevated);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  transition: transform var(--ds-duration-spring-ui) var(--ds-easing-spring-ui), width var(--ds-duration-spring-ui) var(--ds-easing-spring-ui), opacity var(--ds-duration-fast) ease-out;
+  pointer-events: none;
+}
+.ds-segments > button { position: relative; z-index: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .ds-segments .ds-segment-pill { transition: opacity var(--ds-duration-fast) ease-out; }
+}
+html[data-motion-paused='true'] .ds-segments .ds-segment-pill { transition: opacity var(--ds-duration-fast) ease-out; }
+
+/* 列表错位入场（规格 018）：仅初次显露触发，40ms 步进、最多延至第 5 项（200ms），10px Y 行程 */
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion-paused='true']) .ds-stagger > * {
+    animation: ds-stagger-in var(--ds-stagger-duration) var(--ds-stagger-easing) both;
+    animation-delay: calc(var(--ds-stagger-index, 0) * var(--ds-stagger-step));
+  }
+}
+@keyframes ds-stagger-in { from { opacity: 0; translate: 0 10px; } }
+.ds-stagger > :nth-child(2) { --ds-stagger-index: 1; }
+.ds-stagger > :nth-child(3) { --ds-stagger-index: 2; }
+.ds-stagger > :nth-child(4) { --ds-stagger-index: 3; }
+.ds-stagger > :nth-child(5) { --ds-stagger-index: 4; }
+.ds-stagger > :nth-child(n+6) { --ds-stagger-index: 5; }
 @media (prefers-reduced-motion: reduce) {
   .ds-pop { transition-property: opacity, display, overlay; transition-duration: var(--ds-duration-fast); }
 }

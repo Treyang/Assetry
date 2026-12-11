@@ -1,10 +1,11 @@
 :root {
-  --bg: #f7f7f7;
-  --surface: #ffffff;
-  --surface-muted: #f2f4f4;
-  --border: #e7e9e8;
-  --text: #181a1b;
-  --text-muted: #667070;
+  --bg: #F5F5F7;
+  --surface: #FFFFFF;
+  --surface-muted: #EBEBEE;
+  --border: rgba(17, 17, 17, 0.08);
+  --border-strong: rgba(17, 17, 17, 0.14);
+  --text: #111111;
+  --text-muted: #6E6E73;
   --accent: #0d9384;
   --accent-hover: #0a7d70;
   --accent-soft: #e6f6f4;
@@ -20,12 +21,13 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #121416;
-    --surface: #1b1e21;
-    --surface-muted: #24282c;
-    --border: #2c3136;
-    --text: #f1f5f4;
-    --text-muted: #98a2a2;
+    --bg: #090A0D;
+    --surface: #13151B;
+    --surface-muted: #1B1E26;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text: #F2F3F5;
+    --text-muted: #8E929B;
     --accent: #2bb3a3;
     --accent-hover: #22998b;
     --accent-soft: rgba(43, 179, 163, 0.16);
@@ -84,7 +86,7 @@ body {
 .brand-title {
   margin: 0;
   font-size: 15px;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.01em;
   line-height: 1.2;
 }
@@ -157,7 +159,7 @@ body {
   border-radius: 8px;
   padding: 7px 11px;
   font-size: 12.5px;
-  font-weight: 550;
+  font-weight: 600;
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
   white-space: nowrap;
@@ -213,7 +215,7 @@ body {
   align-items: center;
   gap: 1px;
 }
-.stat-value { font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.stat-value { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .stat-label { font-size: 11px; color: var(--text-muted); }
 
 .sync-message { margin: 0; font-size: 11.5px; color: var(--text-muted); min-width: 0; }
@@ -239,5 +241,5 @@ kbd {
 .alert-warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
 .alert-error { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
 .alert-head { margin-bottom: 3px; font-size: 12px; }
-.countdown { font-weight: 700; }
+.countdown { font-weight: 600; }
 .alert-desc { margin: 0; font-size: 12px; line-height: 1.4; word-break: break-word; }

@@ -14,7 +14,7 @@ defineProps<{
 
 <template>
   <svg class="icon-svg" :class="`icon-${name}`" :width="size ?? 16" :height="size ?? 16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <template v-if="name === 'logo'"><rect x="3.5" y="4.5" width="17" height="15" rx="4" /><path d="M3.5 9.5h17" /><circle class="accent-fill" cx="8" cy="14.5" r="1.6" /><path d="M12.5 14.5h4.5" /></template>
+    <template v-if="name === 'logo'"><rect x="3.75" y="3.75" width="16.5" height="16.5" rx="4.5" stroke-width="1.85" /><path d="M8.5 15.5V11a3.5 3.5 0 0 1 7 0v4.5" stroke-width="1.85" /><circle class="solid-fill" cx="12" cy="16.2" r="1.4" /></template>
     <template v-else-if="name === 'all' || name === 'grid'"><rect x="3.5" y="3.5" width="7" height="7" rx="2" /><rect x="13.5" y="3.5" width="7" height="7" rx="2" /><rect x="3.5" y="13.5" width="7" height="7" rx="2" /><rect class="accent-fill" x="13.5" y="13.5" width="7" height="7" rx="2" /></template>
     <template v-else-if="name === 'bookmark'"><path d="M6 4.5h12a1 1 0 0 1 1 1v14.8l-7-4.2-7 4.2V5.5a1 1 0 0 1 1-1Z" /><path class="accent-stroke" d="m9 9 2 2 4-3" /></template>
     <template v-else-if="name === 'untagged' || name === 'tag'"><path d="M4 11.8V5.5A1.5 1.5 0 0 1 5.5 4h6.3l7.7 7.7a1.5 1.5 0 0 1 0 2.1l-5.7 5.7a1.5 1.5 0 0 1-2.1 0L4 11.8Z" /><circle class="accent-fill" cx="8.3" cy="8.3" r="1.2" /></template>
@@ -43,7 +43,7 @@ defineProps<{
     <template v-else-if="name === 'check'"><path d="m5 12.5 4.5 4.5L19 7.5" /></template>
     <template v-else-if="name === 'lock' || name === 'unlock'"><rect x="5" y="11" width="14" height="9" rx="2.5" /><path :d="name === 'lock' ? 'M8 11V8a4 4 0 0 1 8 0v3' : 'M8 11V8a4 4 0 0 1 7.6-1.7'" /></template>
     <template v-else-if="name === 'video'"><rect x="3" y="7" width="11" height="10" rx="2.5" /><path d="M14 10.5l6-3v9l-6-3" /></template>
-    <template v-else-if="name === 'play'"><path d="m8 5.5 11 6.5-11 6.5Z" /></template>
+    <template v-else-if="name === 'play'"><path d="m8 5.5 11 6.5-11 6.5Z" transform="translate(1.1 0)" /></template>
     <template v-else-if="name === 'music'"><path d="M9.1 17.5V6.8l10-2.3v10.7" /><circle cx="6.8" cy="17.5" r="2.3" /><circle cx="16.8" cy="15.2" r="2.3" /></template>
     <template v-else-if="name === 'archive'"><path d="M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 7 19V3.5Z" /><path d="M14 3.5v4h4" /><path d="M10.5 10h3M11.5 12.5h2M10.5 15h3" /></template>
     <template v-else-if="name === 'globe'"><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.4 2.4 3.6 5.2 3.6 8.5s-1.2 6.1-3.6 8.5c-2.4-2.4-3.6-5.2-3.6-8.5S9.6 5.9 12 3.5Z" /></template>
@@ -78,7 +78,7 @@ defineProps<{
 
 <style scoped>
 .icon-svg { flex: 0 0 auto; display: block; }
-.accent-fill { fill: var(--ds-accent); stroke: none; opacity: .78; }
+.accent-fill { fill: var(--ds-accent); stroke: none; }
 .accent-stroke { stroke: var(--ds-accent); }
 .solid-fill { fill: currentColor; stroke: none; }
 </style>

@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, ref, watch } from 'vue'
 import type { CopyRefKind, ItemDetailDTO, ItemSummaryDTO, MountDTO, OpenAction } from '../types/ipc'
-import { assetryClient } from '../api/client'
-import { extractDomain, formatBytes, formatDateTime, isEpubExt, isFontExt, kindDisplayLabel, kindPlaceholderIcon, previewImageUrl } from '../utils/format'
+import { assetryClient, isDesktopConnected } from '../api/client'
+import { copyToClipboard, extractDomain, formatBytes, formatDateTime, isEpubExt, isFontExt, kindDisplayLabel, kindPlaceholderIcon, previewImageUrl } from '../utils/format'
 import { decodeAudioPeaks } from '../utils/waveform'
 import { inspectorSectionHeight, type InspectorSectionOption } from '../utils/pluginSlot'
 import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
 import IconSvg from './IconSvg.vue'
 import PluginSlotHost from './PluginSlotHost.vue'
 import AIActionPanel from './AIActionPanel.vue'
+import CopyMorphButton from './CopyMorphButton.vue'
 import SimilarItemsSection from './SimilarItemsSection.vue'
 const props = defineProps<{
   item: ItemDetailDTO; tags: string[]; isReadOnly: boolean; loading: boolean; mounts: MountDTO[]; libraryReadOnly: boolean
@@ -106,6 +107,17 @@ function submitSaveToAsset() {
   const target = saveTarget.value || writableMounts.value[0]?.uid
   if (target && !props.libraryReadOnly) emit('save-to-asset', { itemId: props.item.id, targetMountUid: target })
 }
+/** 复制成功只在按钮内就地变形，不弹成功 Toast；失败才回报错误。 */
+async function copyRefValue(kind: CopyRefKind): Promise<boolean> {
+  try {
+    const result = await assetryClient.copyRef({ itemId: props.item.id, kind })
+    if (!isDesktopConnected() && result.text && !await copyToClipboard(result.text)) throw new Error('剪贴板写入失败')
+    return true
+  } catch (error) {
+    emit('toast', error instanceof Error ? error.message : '复制引用失败')
+    return false
+  }
+}
 function relationKindLabel(kind: string): string {
   return ({ derived_from: '衍生笔记', saved_from: '转存资产', promoted_from: '提炼资产' } as Record<string, string>)[kind] ?? '关联'
 }
@@ -113,10 +125,10 @@ function relationKindLabel(kind: string): string {
 
 <template>
   <aside class="inspector" aria-label="条目检查器">
-    <header class="inspector-head"><h2>检查器</h2><div><button type="button" class="icon-btn" aria-label="Quick Look 预览" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><IconSvg name="eye" /></button><button type="button" class="icon-btn" aria-label="关闭检查器" @click="emit('close')"><IconSvg name="close" /></button></div></header>
+    <header class="inspector-head"><h2>检查器</h2><div><button type="button" class="icon-btn" aria-label="快速预览" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><IconSvg name="eye" /></button><button type="button" class="icon-btn" aria-label="关闭检查器" @click="emit('close')"><IconSvg name="close" /></button></div></header>
     <div class="inspector-body scroller" data-scroll-fade>
       <section class="preview-section" :class="{ 'has-multiple': item.members.length > 1 }" aria-label="条目预览">
-        <button type="button" class="preview-box" aria-label="用 Quick Look 预览当前条目" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><HeldInspectorImage v-if="previewUrl && !activeMember.hoverHtmlUrl" :member="activeMember" /><iframe v-else-if="activeMember.hoverHtmlUrl" class="preview-html" :src="activeMember.hoverHtmlUrl" sandbox="allow-scripts" loading="lazy" referrerpolicy="no-referrer" tabindex="-1" aria-hidden="true" /><div v-else class="preview-fallback"><IconSvg :name="kindPlaceholderIcon(item.kind, item.ext)" :size="28" /><span>{{ kindDisplayLabel(item.kind, item.ext) }}</span><small>{{ item.relativePath }}</small></div><span class="preview-hint">Quick Look</span></button>
+        <button type="button" class="preview-box" aria-label="快速预览当前条目" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><HeldInspectorImage v-if="previewUrl && !activeMember.hoverHtmlUrl" :member="activeMember" /><iframe v-else-if="activeMember.hoverHtmlUrl" class="preview-html" :src="activeMember.hoverHtmlUrl" sandbox="allow-scripts" loading="lazy" referrerpolicy="no-referrer" tabindex="-1" aria-hidden="true" /><div v-else class="preview-fallback"><IconSvg :name="kindPlaceholderIcon(item.kind, item.ext)" :size="28" /><span>{{ kindDisplayLabel(item.kind, item.ext) }}</span><small>{{ item.relativePath }}</small></div><span class="preview-hint">快速预览</span></button>
         <div v-if="activeMember.kind === 'audio'" class="audio-preview"><div v-if="audioPeaks.length" class="waveform-bars" aria-hidden="true"><span v-for="(peak, audioPeakIndex) in audioPeaks" :key="audioPeakIndex" :style="{ height: `${Math.max(8, Math.round(peak * 100))}%` }" /></div><audio v-if="activeMember.mediaUrl" controls preload="none" :src="activeMember.mediaUrl" aria-label="音频播放器" /></div>
         <div v-if="item.members.length > 1" class="member-switcher"><button type="button" class="icon-btn" aria-label="上一项" @click="selectMember(-1)"><IconSvg name="chevron-left" :size="12" /></button><span class="member-position">{{ activeMemberIndex + 1 }} / {{ item.members.length }}</span><button type="button" class="icon-btn" aria-label="下一项" @click="selectMember(1)"><IconSvg name="chevron-right" :size="12" /></button></div>
         <div v-if="item.members.length > 1" class="member-strip" role="group" aria-label="切换组内图片"><button v-for="(member, index) in item.members" :key="member.id" type="button" :class="{ 'is-active': activeMember.id === member.id }" :aria-label="`查看第 ${index + 1} 项：${member.title}`" :aria-pressed="activeMember.id === member.id" @click="activeMemberId = member.id"><img v-if="previewImageUrl(member)" :src="previewImageUrl(member)" :alt="member.title" decoding="async" /><IconSvg v-else name="file-text" /></button></div>
@@ -135,7 +147,7 @@ function relationKindLabel(kind: string): string {
       <section class="inspector-card similar-card-section"><SimilarItemsSection :item-id="item.id" @select="emit('jump-to-item', $event)" /></section>
       <section v-for="section in pluginSections ?? []" :key="section.key" class="inspector-card plugin-section"><button type="button" class="plugin-section-head" :aria-expanded="openSectionKey === section.key" @click="openSectionKey = openSectionKey === section.key ? '' : section.key"><IconSvg :name="openSectionKey === section.key ? 'chevron-down' : 'chevron-right'" :size="12" /><span>{{ section.title }}</span><span class="plugin-section-owner">{{ section.pluginName }}</span></button><PluginSlotHost v-if="openSectionKey === section.key" :plugin-id="section.pluginId" :page-id="section.sectionId" :page="section.page" :item-id="item.id" :suppressed="suppressed" :height="inspectorSectionHeight(section, pluginResizeHeights?.[section.key])" /></section>
       <button v-if="item.missing" type="button" class="btn btn-subtle relink-btn" :disabled="isReadOnly" @click="relink"><IconSvg name="relink" />重新关联缺失文件</button>
-      <div class="action-grid"><button type="button" class="btn btn-subtle" @click="emit('open-item', { itemId: item.id, action: 'default' })"><IconSvg name="external" />打开</button><button type="button" class="btn btn-subtle" :disabled="!item.localFilePath" @click="emit('open-item', { itemId: item.id, action: 'reveal' })"><IconSvg name="finder" />访达</button><button type="button" class="btn btn-subtle" @click="emit('copy-ref', { itemId: item.id, kind: 'path' })"><IconSvg name="copy" />复制路径</button><button type="button" class="btn btn-subtle" @click="emit('copy-ref', { itemId: item.id, kind: 'markdown' })"><IconSvg name="link" />复制链接</button></div>
+      <div class="action-grid"><button type="button" class="btn btn-subtle" @click="emit('open-item', { itemId: item.id, action: 'default' })"><IconSvg name="external" />打开</button><button type="button" class="btn btn-subtle" :disabled="!item.localFilePath" @click="emit('open-item', { itemId: item.id, action: 'reveal' })"><IconSvg name="finder" />访达</button><CopyMorphButton label="复制路径" icon="copy" :action="() => copyRefValue('path')" /><CopyMorphButton label="复制链接" icon="link" :action="() => copyRefValue('markdown')" /></div>
       <button type="button" class="btn btn-danger-quiet trash-full-btn" :disabled="isReadOnly" @click="emit('delete-item', item.id)"><IconSvg name="trash" />移入废纸篓</button>
       <span v-if="isReadOnly" class="readonly-note"><IconSvg name="lock" :size="12" />只读，无法编辑</span>
       <span v-if="loading" class="loading-tip" role="status">加载中…</span>
@@ -148,23 +160,23 @@ function relationKindLabel(kind: string): string {
 .inspector-head { height: var(--window-header-height, 44px); padding: 0 var(--ds-space-lg) 0 var(--ds-space-xl); display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); -webkit-app-region: drag; }
 .inspector-head > div { display: flex; }
 .inspector-head h2 { margin: 0; font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-secondary); }
-.inspector-body { flex: 1; overflow-y: auto; min-height: 0; padding: var(--ds-space-xl) var(--ds-space-lg) var(--ds-space-2xl); display: flex; flex-direction: column; gap: var(--ds-space-xl); }
+.inspector-body { flex: 1; overflow-y: auto; min-height: 0; padding: 16px 16px 24px; display: flex; flex-direction: column; gap: 16px; }
 .preview-section { flex: none; display: flex; flex-direction: column; gap: var(--ds-space-sm); container-type: inline-size; }
-.preview-box { position: relative; width: 100%; height: 190px; border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-primary); border-radius: var(--ds-radius-xl); box-shadow: var(--ds-shadow-raised); overflow: hidden; display: grid; place-items: center; }
+.preview-box { position: relative; width: 100%; height: 190px; border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-primary); border-radius: var(--ds-radius-2xl); overflow: hidden; display: grid; place-items: center; }
 /* 020：预览栈改绝对定位填满按钮——此前靠网格内 height:100% 撑高，WKWebView 下高度塌陷为 0、图片不可见（iframe 同为绝对定位故正常）。 */
 .preview-image-stack { position: absolute; inset: 0; }
 .preview-html { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; background: transparent; }
-.audio-preview { display: flex; flex-direction: column; gap: var(--ds-space-md); padding: var(--ds-space-lg); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-xl); background: var(--ds-background-primary); box-shadow: var(--ds-shadow-raised); }
+.audio-preview { display: flex; flex-direction: column; gap: var(--ds-space-md); padding: var(--ds-space-lg); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-2xl); background: var(--ds-background-primary); }
 .audio-preview audio { width: 100%; height: 32px; }
 .waveform-bars { height: 48px; display: flex; align-items: center; gap: 3px; }
 .waveform-bars span { flex: 1; min-height: 8%; border-radius: var(--ds-radius-full); background: var(--ds-accent); }
 :deep(.preview-image), :deep(.preview-blurhash) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 :deep(.preview-image) { z-index: 1; }
 :deep(.preview-blurhash) { object-fit: cover; filter: blur(12px); transform: scale(1.12); }
-.preview-fallback { display: flex; flex-direction: column; gap: var(--ds-space-md); align-items: center; padding: var(--ds-space-2xl); color: var(--ds-accent); min-width: 0; }
+.preview-fallback { display: flex; flex-direction: column; gap: 12px; align-items: center; padding: 24px; color: var(--ds-accent); min-width: 0; }
 .preview-fallback span { font-size: var(--ds-text-small); color: var(--ds-foreground-primary); }
 .preview-fallback small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--ds-foreground-tertiary); }
-.preview-hint { position: absolute; bottom: var(--ds-space-md); right: var(--ds-space-md); z-index: 2; background: var(--ds-media-background); color: var(--ds-media-foreground-primary); font-size: var(--ds-text-micro); padding: var(--ds-space-2xs) var(--ds-space-sm); border-radius: var(--ds-radius-sm); opacity: 0; transition: opacity var(--ds-duration-fast); }
+.preview-hint { position: absolute; bottom: 8px; right: 8px; z-index: 2; background: var(--ds-media-background); color: var(--ds-media-foreground-primary); font-size: var(--ds-text-micro); padding: var(--ds-space-2xs) var(--ds-space-sm); border-radius: var(--ds-radius-md); opacity: 0; transition: opacity var(--ds-duration-fast); }
 .preview-box:hover .preview-hint, .preview-box:focus-visible .preview-hint { opacity: 1; }
 .member-switcher { display: flex; flex-shrink: 0; justify-content: center; align-items: center; gap: var(--ds-space-xs); }
 .member-position { min-width: 40px; font-size: var(--ds-text-small); font-variant-numeric: tabular-nums; color: var(--ds-foreground-secondary); text-align: center; }
@@ -172,9 +184,9 @@ function relationKindLabel(kind: string): string {
 .member-strip button { width: 40px; height: 40px; flex: none; border-radius: var(--ds-radius-md); overflow: hidden; border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-surface-primary); display: grid; place-items: center; color: var(--ds-accent); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .member-strip button.is-active { border-color: var(--ds-accent); box-shadow: 0 0 0 var(--ds-focus-width) var(--ds-accent); }
 .member-strip img { width: 100%; height: 100%; object-fit: cover; }
-.inspector-card { display: flex; flex-direction: column; gap: var(--ds-space-lg); padding: var(--ds-space-lg); border-radius: var(--ds-radius-xl); background: var(--ds-background-primary); box-shadow: var(--ds-shadow-raised); }
+.inspector-card { display: flex; flex-direction: column; gap: 8px; padding: 16px; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-4xl); background: var(--ds-background-primary); }
 .section-title, .field-group label { margin: 0; font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-secondary); line-height: var(--ds-leading-small); }
-.tier-card { padding: var(--ds-space-xs) var(--ds-space-lg); }
+.tier-card { padding: 4px 16px; }
 .tier-switch { width: 100%; min-height: 36px; display: flex; align-items: center; justify-content: space-between; font-size: var(--ds-text-small); }
 .tier-switch > span:first-child { display: flex; align-items: center; gap: var(--ds-space-md); }
 .tier-switch.is-active { color: var(--ds-accent); }
@@ -183,11 +195,11 @@ function relationKindLabel(kind: string): string {
 .is-active .switch-track { background: var(--ds-accent); }
 .is-active .switch-track span { transform: translateX(12px); }
 .collection-save-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--ds-space-md); }
-.collection-save select { min-width: 0; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-sm); padding: 0 var(--ds-space-md); color: var(--ds-foreground-primary); }
+.collection-save select { min-width: 0; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); padding: 0 var(--ds-space-md); color: var(--ds-foreground-primary); }
 .field-group { display: flex; flex-direction: column; gap: var(--ds-space-md); }
 .field-group + .field-group { padding-top: var(--ds-space-lg); border-top: var(--ds-border-width) solid var(--ds-border-subtle); }
 .field-label-row { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-md); }
-.field-input { width: 100%; min-width: 0; height: 32px; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-sm); background: var(--ds-surface-primary); padding: 0 var(--ds-space-md); font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); line-height: 30px; color: var(--ds-foreground-primary); }
+.field-input { width: 100%; min-width: 0; height: 32px; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); padding: 0 var(--ds-space-md); font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); line-height: 30px; color: var(--ds-foreground-primary); }
 .field-textarea { height: auto; padding: var(--ds-space-sm) var(--ds-space-md); line-height: 1.6; }
 .field-input:focus { border-color: var(--ds-accent); outline: var(--ds-focus-width) solid var(--ds-accent); outline-offset: var(--ds-focus-offset); }
 .field-textarea { resize: vertical; min-height: 80px; line-height: 1.6; text-wrap: pretty; }
@@ -207,8 +219,8 @@ function relationKindLabel(kind: string): string {
 .palette-item { display: flex; align-items: center; gap: var(--ds-space-md); }
 .palette-item i { width: 20px; height: 20px; flex: none; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-full); }
 .palette-item code { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
-.excerpt { margin: 0; max-height: 200px; overflow-y: auto; padding: var(--ds-space-md) var(--ds-space-lg); border-radius: var(--ds-radius-md); background: var(--ds-background-secondary); font-size: var(--ds-text-small); color: var(--ds-foreground-primary); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
-.collapsible-card { padding-block: var(--ds-space-xs) var(--ds-space-lg); }
+.excerpt { margin: 0; max-height: 200px; overflow-y: auto; padding: var(--ds-space-md) var(--ds-space-lg); border-radius: var(--ds-radius-md); background: var(--ds-background-secondary); font-size: var(--ds-text-small); color: var(--ds-foreground-primary); line-height: 1.68; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
+.collapsible-card { padding-block: 16px; }
 .collapse-btn { display: flex; gap: var(--ds-space-sm); align-items: center; min-height: 28px; font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-secondary); text-align: left; }
 .collapse-btn > span { flex: 1; }
 .collapse-btn small { font-size: var(--ds-text-mini); font-weight: var(--ds-weight-regular); color: var(--ds-foreground-tertiary); }
@@ -220,7 +232,7 @@ function relationKindLabel(kind: string): string {
 .trash-full-btn { width: 100%; }
 .readonly-note { display: flex; align-items: center; justify-content: center; gap: var(--ds-space-xs); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); text-align: center; }
 .muted-hint, .loading-tip { margin: 0; font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); }
-.plugin-section { padding: var(--ds-space-xs); gap: var(--ds-space-xs); }
+.plugin-section { padding: 16px; gap: 8px; }
 .plugin-section-head { display: flex; align-items: center; gap: var(--ds-space-sm); width: 100%; min-height: 36px; padding: var(--ds-space-xs) var(--ds-space-sm); border-radius: var(--ds-radius-md); color: var(--ds-foreground-primary); font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); text-align: left; }
 .plugin-section-head:hover { background: var(--ds-surface-primary); }
 .plugin-section-owner { margin-left: auto; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); font-weight: var(--ds-weight-regular); }

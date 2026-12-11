@@ -4,6 +4,7 @@ import { assetryClient } from '../api/client'
 import type { AIAction, ItemDetailDTO, MountDTO, RunAIActionResp } from '../types/ipc'
 import { AI_ACTION_LABELS, appendAIActionNote, buildAIActionNoteDiff, errorText } from '../utils/aiActions'
 import { copyToClipboard, isMountWritable } from '../utils/format'
+import CopyMorphButton from './CopyMorphButton.vue'
 import IconSvg from './IconSvg.vue'
 
 const props = withDefaults(defineProps<{
@@ -115,10 +116,11 @@ function cancel() {
   emit('toast', '已取消等待，返回的本次结果将被丢弃')
 }
 
-async function copyResult() {
-  if (!result.value?.output) return
+async function copyResult(): Promise<boolean> {
+  if (!result.value?.output) return false
   const copied = await copyToClipboard(result.value.output)
-  emit('toast', copied ? '已复制 AI 产出' : '复制失败，请手动选择文本复制')
+  if (!copied) emit('toast', '复制失败，请手动选择文本复制')
+  return copied
 }
 
 async function applyNote() {
@@ -181,7 +183,7 @@ onBeforeUnmount(() => { disposed = true; requestSeq++; emit('ai-running', false)
       <div class="ai-result-meta"><strong>{{ AI_ACTION_LABELS[result.action] }}结果</strong><span>{{ result.model || '默认模型' }}</span></div>
       <pre class="ai-result-output">{{ result.output }}</pre>
       <div class="ai-result-actions">
-        <button type="button" class="btn btn-subtle" :disabled="writeBusy" @click="copyResult"><IconSvg name="copy" :size="12" />复制</button>
+        <CopyMorphButton label="复制" icon="copy" :disabled="writeBusy" :action="copyResult" />
         <button v-if="allowInsert" type="button" class="btn btn-subtle" :disabled="writeBusy" @click="insert('selection')">插入光标 / 替换划选</button>
         <button v-if="allowInsert" type="button" class="btn btn-subtle" :disabled="writeBusy" @click="insert('end')">插入文末</button>
         <button v-if="allowNoteAppend" type="button" class="btn btn-subtle" :disabled="!canAppend || writeBusy" :title="!canAppend ? '只读，可运行并复制' : '预览变更'" @click="diffOpen = !diffOpen; saveOpen = false">追加到备注</button>
@@ -224,7 +226,7 @@ onBeforeUnmount(() => { disposed = true; requestSeq++; emit('ai-running', false)
 .ai-result-actions { display: flex; flex-wrap: wrap; gap: var(--ds-space-xs); }
 .ai-result-actions .btn { padding-inline: var(--ds-space-sm); font-size: var(--ds-text-micro); }
 .ai-readonly-hint, .ai-diff-card > p, .ai-save-card > p { margin: 0; font-size: var(--ds-text-micro); line-height: 1.6; color: var(--ds-foreground-tertiary); }
-.ai-diff-card, .ai-save-card { display: flex; flex-direction: column; gap: var(--ds-space-lg); padding: var(--ds-space-lg); border: var(--ds-border-width) solid var(--ds-accent-border); border-radius: var(--ds-radius-lg); background: var(--ds-background-secondary); }
+.ai-diff-card, .ai-save-card { display: flex; flex-direction: column; gap: 12px; padding: 24px; border: var(--ds-border-width) solid var(--ds-accent-border); border-radius: var(--ds-radius-2xl); background: var(--ds-background-secondary); }
 .ai-diff-card h4, .ai-save-card h4 { margin: 0; font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); }
 .ai-diff-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--ds-space-sm); }
 .ai-diff-columns h5 { margin: 0 0 var(--ds-space-xs); font-size: var(--ds-text-micro); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-tertiary); }

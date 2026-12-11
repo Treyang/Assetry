@@ -13,8 +13,11 @@ const items = ref<ItemGroupDTO[]>([])
 const collapsed = ref(false)
 const loading = ref(false)
 const dismissing = ref('')
+const initialReveal = ref(false)
 let seq = 0
 let disposed = false
+let revealTimer = 0
+let hasRevealed = false
 
 const visibleItems = computed(() => props.visible && !collapsed.value ? items.value.slice(0, 3) : [])
 const HeldStripImage = defineComponent({
@@ -65,13 +68,22 @@ async function dismiss(group: ItemGroupDTO) {
 }
 
 watch(() => [props.visible, props.refreshKey] as const, () => { void load() }, { immediate: true })
-onBeforeUnmount(() => { disposed = true; seq++ })
+watch(() => [props.visible, items.value.length] as const, ([visible, count]) => {
+  if (!visible) { initialReveal.value = false; return }
+  if (count > 0 && !hasRevealed) {
+    hasRevealed = true
+    initialReveal.value = true
+    window.clearTimeout(revealTimer)
+    revealTimer = window.setTimeout(() => { initialReveal.value = false }, 700)
+  }
+}, { immediate: true })
+onBeforeUnmount(() => { disposed = true; seq++; window.clearTimeout(revealTimer) })
 </script>
 
 <template>
   <section v-if="visible && items.length" class="rediscover-strip" aria-labelledby="rediscover-title">
     <header class="rediscover-heading"><button type="button" class="rediscover-toggle" :aria-expanded="!collapsed" aria-controls="rediscover-cards" @click="collapsed = !collapsed"><IconSvg name="refresh" :size="13" /><span id="rediscover-title">今日重温</span><small>{{ collapsed ? `${items.length} 条旧素材` : '从旧素材里再看看' }}</small><IconSvg :name="collapsed ? 'chevron-right' : 'chevron-down'" :size="11" /></button></header>
-    <TransitionGroup v-if="!collapsed" id="rediscover-cards" name="rediscover" tag="div" class="rediscover-cards">
+    <TransitionGroup v-if="!collapsed" id="rediscover-cards" name="rediscover" tag="div" class="rediscover-cards" :class="{ 'ds-stagger': initialReveal }">
       <article v-for="group in visibleItems" :key="group.key || group.cover.id" class="rediscover-card">
         <button type="button" class="rediscover-main" @click="emit('select', group.cover.id)">
           <span class="rediscover-thumb"><HeldStripImage v-if="previewImageUrl(group.cover)" :cover="group.cover" /><IconSvg v-else name="file-text" :size="20" /></span>
@@ -91,9 +103,9 @@ onBeforeUnmount(() => { disposed = true; seq++ })
 .rediscover-toggle > span { color: var(--ds-foreground-secondary); font-weight: var(--ds-weight-medium); }
 .rediscover-toggle > small { font-size: var(--ds-text-micro); }
 .rediscover-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ds-space-md); }
-.rediscover-card { position: relative; min-width: 0; display: flex; align-items: center; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-lg); background: var(--ds-background-elevated); box-shadow: var(--ds-shadow-raised); overflow: hidden; transition: opacity var(--ds-duration-snap) var(--ds-easing-standard), transform var(--ds-duration-snap) var(--ds-easing-standard), border-color var(--ds-duration-fast); }
+.rediscover-card { position: relative; min-width: 0; display: flex; align-items: center; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-2xl); background: var(--ds-background-elevated); overflow: hidden; transition: opacity var(--ds-duration-snap) var(--ds-easing-standard), transform var(--ds-duration-snap) var(--ds-easing-standard), border-color var(--ds-duration-fast); }
 .rediscover-card:hover, .rediscover-card:focus-within { border-color: var(--ds-border-strong); }
-.rediscover-main { flex: 1; min-width: 0; min-height: 64px; display: flex; align-items: center; gap: var(--ds-space-lg); padding: var(--ds-space-md); padding-right: 32px; text-align: left; }
+.rediscover-main { flex: 1; min-width: 0; min-height: 64px; display: flex; align-items: center; gap: var(--ds-space-lg); padding: 8px 32px 8px 8px; text-align: left; }
 .rediscover-thumb { position: relative; width: 48px; height: 48px; flex-shrink: 0; display: grid; place-items: center; overflow: hidden; border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); color: var(--ds-accent); }
 .rediscover-image-stack, :deep(.rediscover-image), :deep(.rediscover-blurhash) { position: absolute; inset: 0; width: 100%; height: 100%; }
 :deep(.rediscover-image) { object-fit: cover; }

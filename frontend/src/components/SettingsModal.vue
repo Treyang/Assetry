@@ -9,6 +9,7 @@ import { ACCENT_TONES, ACCENT_TONE_LABELS, AVATAR_TONES, resolveTheme } from '..
 import { useNativeDialog } from '../utils/dialog'
 import { permissionLabel, pluginNeedsApproval } from '../utils/pluginSlot'
 import IconSvg from './IconSvg.vue'
+import MagneticSlider from './MagneticSlider.vue'
 const props = defineProps<{ open: boolean; initialSection?: string; mounts: MountDTO[]; hubDataDir: string; libraryReadOnly: boolean; groups: ItemGroupDTO[] }>()
 const emit = defineEmits<{ close: []; toast: [message: string]; changed: []; 'preferences-saved': [preferences: PreferencesDTO] }>()
 const { dialogRef, outsideDown, outsideUp } = useNativeDialog(() => props.open)
@@ -109,6 +110,25 @@ const themeMode = computed<PreferencesDTO['themeMode']>({
   get: () => appearance.value.mode,
   set: (value) => { if (value) { preferences.value.themeMode = value; schedulePrefs() } },
 })
+const themeModeRef = ref<HTMLElement | null>(null)
+const themeModePillStyle = ref<Record<string, string> | null>(null)
+async function measureThemeModePill() {
+  const container = themeModeRef.value
+  if (!container) { themeModePillStyle.value = null; return }
+  await nextTick()
+  const active = container.querySelector<HTMLElement>('button[aria-pressed="true"]')
+  if (!active) { themeModePillStyle.value = null; return }
+  const box = container.getBoundingClientRect()
+  const rect = active.getBoundingClientRect()
+  themeModePillStyle.value = {
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
+    transform: `translateX(${rect.left - box.left + container.scrollLeft}px)`,
+    top: `${rect.top - box.top + container.scrollTop}px`,
+  }
+}
+watch(themeMode, () => void measureThemeModePill(), { immediate: true })
+watch(() => [props.open, section.value] as const, () => void measureThemeModePill())
 const accentTone = computed({
   get: () => (ACCENT_TONES as readonly string[]).includes(appearance.value.accentTone) ? appearance.value.accentTone : 'custom',
   set: (value: string) => {
@@ -466,19 +486,19 @@ onBeforeUnmount(() => flushPrefs())
   <dialog ref="dialogRef" class="assetry-dialog settings-dialog" aria-labelledby="settings-title" closedby="any" @close="emit('close')" @pointerdown="outsideDown" @pointerup="outsideUp">
     <div class="settings-shell"><nav class="settings-nav" aria-label="设置分区"><header><span class="settings-mark"><IconSvg name="logo" :size="20" /></span><div><h1 id="settings-title">设置</h1><span>assetry · 本机偏好</span></div></header><button v-for="item in sections" :key="item.id" type="button" :class="{ 'is-active': section === item.id }" :aria-current="section === item.id ? 'page' : undefined" @click="selectSection(item.id)"><IconSvg :name="item.icon" />{{ item.label }}</button><span class="settings-version">{{ preferences.appVersion ? `assetry ${preferences.appVersion}` : '本地优先 · 零账号' }}</span></nav>
       <div class="settings-content"><header class="settings-top"><div><h2>{{ sections.find((item) => item.id === section)?.label }}</h2><p>{{ { general: '本地档案、数据目录与扩展连接', appearance: '一套顺手的工作环境，实时生效', notch: '屏幕顶部小窗：常驻入口与最新条目', plugins: '本地插件、权限确认与启停', models: '提供方、模型池与可确认的内容规则' }[section] }}</p></div><button type="button" class="icon-btn" aria-label="关闭设置" @click="emit('close')"><IconSvg name="close" /></button></header>
-        <div :key="section" class="settings-body scroller" :class="`section-enter-${sectionDirection}`">
+        <div :key="section" class="settings-body scroller ds-stagger" :class="`section-enter-${sectionDirection}`">
           <template v-if="section === 'general'">
             <section class="settings-card profile-card"><div class="profile-preview"><span class="profile-avatar" :style="{ backgroundColor: AVATAR_TONES.find((tone) => tone.key === preferences.avatarTone)?.color ?? '#b9654d' }">{{ initials }}</span><div><h3>本地账户档案</h3><p>仅用于本机展示，不上传云端。</p></div></div><div class="avatar-tones"><label v-for="tone in AVATAR_TONES" :key="tone.key" :class="{ 'is-active': preferences.avatarTone === tone.key }"><input v-model="preferences.avatarTone" type="radio" :value="tone.key" class="sr-only" @change="schedulePrefs" /><i :style="{ backgroundColor: tone.color }" />{{ tone.label }}</label></div><div class="form-grid"><label>显示名称<input v-model="preferences.displayName" autocomplete="name" @input="schedulePrefs" /></label><label>首字缩写<input v-model="preferences.initials" maxlength="2" @input="schedulePrefs" /></label><label>身份 / 副标题<input v-model="preferences.role" @input="schedulePrefs" /></label><label>邮箱<input v-model="preferences.email" type="email" autocomplete="email" @input="schedulePrefs" /></label><label class="span-2">个人简介<textarea v-model="preferences.bio" maxlength="200" rows="3" @input="schedulePrefs" /></label></div></section>
             <section class="settings-card"><div class="card-title"><div><h3>数据目录</h3><p>统一索引、每日备份与内置收件箱。</p></div><span class="state-chip">{{ libraryReadOnly ? '只读保护' : '已连接' }}</span></div><code class="path-box">{{ hubDataDir || '尚未连接' }}</code><div class="button-row"><button type="button" class="btn btn-subtle" :disabled="libraryReadOnly || busy" @click="migrateHub"><IconSvg name="move" />迁移数据目录…</button><button type="button" class="btn btn-subtle" :disabled="busy" @click="exportData('markdown')"><IconSvg name="download" />导出收藏夹 Markdown</button><button type="button" class="btn btn-subtle" :disabled="busy" @click="exportData('json')"><IconSvg name="download" />导出元数据 JSON</button></div><p class="card-note">迁移会逐个校验文件；目标文件夹须为空。</p></section>
             <section class="settings-card"><div class="card-title"><div><h3>浏览器扩展桥接</h3><p>只监听本机回环地址 127.0.0.1。</p></div><span class="bridge-dot" :class="{ 'is-online': bridge.running }" /></div><dl class="status-grid"><div><dt>监听状态</dt><dd>{{ bridge.running ? '运行中' : '未启动' }}</dd></div><div><dt>端口</dt><dd>{{ bridge.port || '—' }}</dd></div><div><dt>已配对扩展</dt><dd>{{ bridge.pairedCount }} 个</dd></div></dl><p v-if="bridge.errorText" class="error-text">{{ bridge.errorText }}</p><button type="button" class="btn btn-danger-quiet" :disabled="busy || !bridge.pairedCount" @click="revoke">撤销全部配对</button></section>
           </template>
           <template v-else-if="section === 'appearance'">
-            <section class="settings-card"><div class="card-title"><div><h3>外观</h3><p>浅色、深色，15 种强调色。</p></div><button type="button" class="text-button" @click="resetAppearance">恢复默认</button></div><div class="setting-row"><span><strong>明暗模式</strong><small>跟随系统自动匹配 macOS 外观。</small></span><div class="theme-mode-control" role="group" aria-label="明暗模式"><button v-for="mode in [{ value: 'system', label: '跟随系统' }, { value: 'light', label: '浅色' }, { value: 'dark', label: '深色' }]" :key="mode.value" type="button" :class="{ 'is-active': themeMode === mode.value }" :aria-pressed="themeMode === mode.value" @click="themeMode = mode.value as 'system' | 'light' | 'dark'">{{ mode.label }}</button></div></div><div class="setting-row accent-setting"><span><strong>强调色</strong><small>应用于选中、焦点与主要操作。</small></span><div class="accent-picker"><div class="accent-grid" role="group" aria-label="Pond 15 色强调色"><button v-for="tone in ACCENT_TONES" :key="tone" type="button" class="accent-dot" :style="{ backgroundColor: `var(--ds-${tone})` }" :class="{ 'is-active': accentTone === tone }" :aria-label="ACCENT_TONE_LABELS[tone]" :aria-pressed="accentTone === tone" @click="accentTone = tone"><IconSvg v-if="accentTone === tone" name="check" :size="10" /></button><button type="button" class="accent-dot custom-tone" :class="{ 'is-active': accentTone === 'custom' }" :style="{ backgroundColor: customAccentHex }" aria-label="自定义强调色" :aria-pressed="accentTone === 'custom'" @click="accentTone = 'custom'"><IconSvg v-if="accentTone === 'custom'" name="check" :size="10" /></button></div><div class="custom-color"><input v-model="customAccentHex" type="color" aria-label="选择自定义强调色" /><input :value="preferences.accentHex" type="text" aria-label="自定义强调色 Hex" maxlength="7" pattern="#[0-9A-Fa-f]{6}" @change="setCustomAccent(($event.target as HTMLInputElement).value)" /></div></div></div></section>
-            <section class="settings-card"><h3>字体与字号</h3><div class="setting-row"><label for="appearance-font">界面字体</label><select id="appearance-font" v-model="preferences.fontFamily" @change="schedulePrefs"><option value="">默认字体</option><option value="SF Pro Text">SF Pro Text</option><option value="PingFang SC">PingFang SC</option><option value="Hiragino Sans GB">Hiragino Sans GB</option><option value="Noto Sans CJK SC">Noto Sans CJK SC</option><option value="Menlo">Menlo</option></select></div><div class="setting-row"><label for="appearance-size">基准字号</label><div class="range-control"><input id="appearance-size" v-model.number="preferences.fontSizePx" type="range" min="10" max="18" step="1" @input="schedulePrefs" /><output for="appearance-size">{{ preferences.fontSizePx }} px</output></div></div><p class="type-preview">好记性，不如 assetry。<span>The quick brown fox jumps over the lazy dog.</span></p></section>
-            <section class="settings-card"><h3>画廊默认视图</h3><div class="setting-row"><label for="appearance-grid">默认视图</label><select id="appearance-grid" :value="preferences.gridView ?? 'masonry'" @change="updateViewPreference({ gridView: ($event.target as HTMLSelectElement).value as 'masonry' | 'grid' | 'justified' | 'list' })"><option value="masonry">瀑布流</option><option value="grid">等格</option><option value="justified">等高</option><option value="list">列表</option></select></div><div class="setting-row"><label for="appearance-density">默认密度</label><div class="range-control"><input id="appearance-density" type="range" min="0" max="100" step="1" :value="Math.round((preferences.gridDensity ?? .5) * 100)" @input="updateViewPreference({ gridDensity: Number(($event.target as HTMLInputElement).value) / 100 })" /><output for="appearance-density">{{ Math.round((preferences.gridDensity ?? .5) * 100) }}%</output></div></div><div class="setting-row"><span><strong>显示卡片标题</strong><small>画廊下方展示标题与摘要信息。</small></span><input type="checkbox" role="switch" aria-label="默认显示卡片标题" :checked="preferences.showCardTitles ?? true" @change="updateViewPreference({ showCardTitles: ($event.target as HTMLInputElement).checked })" /></div></section>
+            <section class="settings-card"><div class="card-title"><div><h3>外观</h3><p>浅色、深色，15 种强调色。</p></div><button type="button" class="text-button" @click="resetAppearance">恢复默认</button></div><div class="setting-row"><span><strong>明暗模式</strong><small>跟随系统自动匹配 macOS 外观。</small></span><div ref="themeModeRef" class="theme-mode-control ds-segments" role="group" aria-label="明暗模式"><span v-if="themeModePillStyle" class="ds-segment-pill" aria-hidden="true" :style="themeModePillStyle" /><button v-for="mode in [{ value: 'system', label: '跟随系统' }, { value: 'light', label: '浅色' }, { value: 'dark', label: '深色' }]" :key="mode.value" type="button" :class="{ 'is-active': themeMode === mode.value }" :aria-pressed="themeMode === mode.value" @click="themeMode = mode.value as 'system' | 'light' | 'dark'">{{ mode.label }}</button></div></div><div class="setting-row accent-setting"><span><strong>强调色</strong><small>应用于选中、焦点与主要操作。</small></span><div class="accent-picker"><div class="accent-grid" role="group" aria-label="Pond 15 色强调色"><button v-for="tone in ACCENT_TONES" :key="tone" type="button" class="accent-dot" :style="{ backgroundColor: `var(--ds-${tone})` }" :class="{ 'is-active': accentTone === tone }" :aria-label="ACCENT_TONE_LABELS[tone]" :aria-pressed="accentTone === tone" @click="accentTone = tone"><IconSvg v-if="accentTone === tone" name="check" :size="10" /></button><button type="button" class="accent-dot custom-tone" :class="{ 'is-active': accentTone === 'custom' }" :style="{ backgroundColor: customAccentHex }" aria-label="自定义强调色" :aria-pressed="accentTone === 'custom'" @click="accentTone = 'custom'"><IconSvg v-if="accentTone === 'custom'" name="check" :size="10" /></button></div><div class="custom-color"><input v-model="customAccentHex" type="color" aria-label="选择自定义强调色" /><input :value="preferences.accentHex" type="text" aria-label="自定义强调色 Hex" maxlength="7" pattern="#[0-9A-Fa-f]{6}" @change="setCustomAccent(($event.target as HTMLInputElement).value)" /></div></div></div></section>
+            <section class="settings-card"><h3>字体与字号</h3><div class="setting-row"><label for="appearance-font">界面字体</label><select id="appearance-font" v-model="preferences.fontFamily" @change="schedulePrefs"><option value="">默认字体</option><option value="SF Pro Text">SF Pro Text</option><option value="PingFang SC">PingFang SC</option><option value="Hiragino Sans GB">Hiragino Sans GB</option><option value="Noto Sans CJK SC">Noto Sans CJK SC</option><option value="Menlo">Menlo</option></select></div><div class="setting-row"><label for="appearance-size">基准字号</label><div class="range-control"><MagneticSlider id="appearance-size" :model-value="preferences.fontSizePx" :min="10" :max="18" :step="1" :default-value="13" label="基准字号" :value-label="`${preferences.fontSizePx} px`" show-readout @update:model-value="preferences.fontSizePx = $event; schedulePrefs()" /></div></div><p class="type-preview">好记性，不如 assetry。<span>The quick brown fox jumps over the lazy dog.</span></p></section>
+            <section class="settings-card"><h3>画廊默认视图</h3><div class="setting-row"><label for="appearance-grid">默认视图</label><select id="appearance-grid" :value="preferences.gridView ?? 'masonry'" @change="updateViewPreference({ gridView: ($event.target as HTMLSelectElement).value as 'masonry' | 'grid' | 'justified' | 'list' })"><option value="masonry">瀑布流</option><option value="grid">等格</option><option value="justified">等高</option><option value="list">列表</option></select></div><div class="setting-row"><label for="appearance-density">默认密度</label><div class="range-control"><MagneticSlider id="appearance-density" :model-value="preferences.gridDensity ?? .5" :min="0" :max="1" :step="0.01" :default-value="0.5" label="默认密度" :value-label="`${Math.round((preferences.gridDensity ?? .5) * 100)}%`" show-readout @update:model-value="updateViewPreference({ gridDensity: $event })" /></div></div><div class="setting-row"><span><strong>显示卡片标题</strong><small>画廊下方展示标题与摘要信息。</small></span><input type="checkbox" role="switch" aria-label="默认显示卡片标题" :checked="preferences.showCardTitles ?? true" @change="updateViewPreference({ showCardTitles: ($event.target as HTMLInputElement).checked })" /></div></section>
           </template>
           <template v-else-if="section === 'notch'">
-            <section class="settings-card"><h3>顶部小窗</h3><label class="switch-setting"><span><strong>显示顶部小窗</strong><small>在屏幕顶部显示小窗。</small></span><input v-model="preferences.notchEnabled" type="checkbox" role="switch" @change="schedulePrefs" /></label><label class="switch-setting"><span><strong>悬停自动展开</strong><small>关闭后可点击顶部药丸展开。</small></span><input v-model="preferences.notchHoverExpand" type="checkbox" role="switch" @change="schedulePrefs" /></label><label>悬停展开延迟 <output>{{ preferences.notchHoverDelayMs }} ms</output><input v-model.number="preferences.notchHoverDelayMs" type="range" min="0" max="800" step="20" @input="schedulePrefs" /></label></section>
+            <section class="settings-card"><h3>顶部小窗</h3><label class="switch-setting"><span><strong>显示顶部小窗</strong><small>在屏幕顶部显示小窗。</small></span><input v-model="preferences.notchEnabled" type="checkbox" role="switch" @change="schedulePrefs" /></label><label class="switch-setting"><span><strong>悬停自动展开</strong><small>关闭后可点击顶部药丸展开。</small></span><input v-model="preferences.notchHoverExpand" type="checkbox" role="switch" @change="schedulePrefs" /></label><label>悬停展开延迟 <output>{{ preferences.notchHoverDelayMs }} ms</output><MagneticSlider :model-value="preferences.notchHoverDelayMs" :min="0" :max="800" :step="20" :default-value="200" label="悬停展开延迟" @update:model-value="preferences.notchHoverDelayMs = $event; schedulePrefs()" /></label></section>
             <section class="settings-card"><div class="card-title"><div><h3>自动保存截图</h3><p>截图保存到 screenshots/ 并自动识别文字；退出时还原系统设置。</p></div><span class="state-chip">{{ captureStateText }}</span></div><dl class="status-grid"><div><dt>接管状态</dt><dd>{{ captureStateText }}</dd></div><div><dt>截屏落盘路径</dt><dd><code>{{ captureStatus.targetDir || '—' }}</code></dd></div><div><dt>接管前原位置</dt><dd>{{ captureStatus.originalLocation || '系统默认（桌面）' }}</dd></div></dl><p v-if="captureStatus.conflictMessage" class="error-text">{{ captureStatus.conflictMessage }}</p><label class="switch-setting"><span><strong>启动自动接管截屏</strong><small>打开软件时自动接管截图；与 Tendedero 同时运行时只提示。</small></span><input v-model="captureAutoTakeover" type="checkbox" role="switch" @change="onCaptureToggle" /></label><div class="button-row"><button v-if="captureStatus.conflictKind === 'tendedero_running'" type="button" class="btn btn-primary" :disabled="captureBusy" @click="takeoverNow(false)">已退出 Tendedero，立即接棒</button><button v-else-if="captureStatus.conflictKind === 'custom_location'" type="button" class="btn btn-primary" :disabled="captureBusy" @click="takeoverNow(true)">确认接管</button><button v-else type="button" class="btn btn-subtle" :disabled="captureBusy" @click="takeoverNow(false)">重试接棒</button><button type="button" class="btn btn-danger-quiet" :disabled="captureBusy || (!captureStatus.active && !captureStatus.hasBackupLock)" @click="restoreCaptureNow">立即还原系统截图位置</button></div><p class="card-note">开启系统浮动缩略图时，截图可能延迟约 5 秒落盘。</p></section>
             <section class="settings-card"><div class="card-title"><div><h3>居中常驻入口</h3><p>入口排序与样式对全部入口生效。</p></div><span class="state-chip">{{ orderedLineEntries.length }} 个入口</span></div><p v-if="!orderedLineEntries.length" class="empty-copy">暂无可用入口。</p><div v-for="(desc, index) in orderedLineEntries" :key="desc.key" class="line-entry-row">
               <label class="switch-setting line-entry-switch"><input type="checkbox" role="switch" :checked="lineEntryEnabled(desc.key)" @change="setLineEntryEnabled(desc.key, ($event.target as HTMLInputElement).checked)" /><span><strong>{{ desc.title || desc.key }}</strong><small>{{ desc.key }}<template v-if="desc.source === 'plugin'"> · 插件</template><template v-if="typeof desc.badge === 'number'"> · 角标 {{ desc.badge }}</template></small></span></label>
@@ -521,11 +541,12 @@ onBeforeUnmount(() => flushPrefs())
 </template>
 
 <style scoped>
-.settings-dialog { width: min(960px, calc(100vw - 48px)); height: min(700px, calc(100dvh - 48px)); }
+.settings-dialog { width: min(960px, calc(100vw - 48px)); height: min(700px, calc(100dvh - 48px)); border-radius: var(--ds-radius-4xl); }
 .settings-shell { display: grid; grid-template-columns: 184px minmax(0, 1fr); min-height: 0; height: 100%; }
 .settings-nav { padding: var(--ds-space-xl) var(--ds-space-lg) var(--ds-space-xl); border-right: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-secondary); display: flex; flex-direction: column; gap: var(--ds-space-xs); }
 .settings-nav header { display: flex; align-items: center; gap: var(--ds-space-md); padding: var(--ds-space-xs) var(--ds-space-md) var(--ds-space-2xl); }
-.settings-mark { width: 36px; height: 36px; display: grid; place-items: center; border-radius: var(--ds-radius-xl); background: var(--ds-accent-tint); color: var(--ds-accent); }
+.settings-mark { width: 36px; height: 36px; display: grid; place-items: center; border-radius: var(--ds-radius-md); background: var(--ds-background-elevated); color: var(--ds-foreground-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); }
+.settings-mark :deep(.icon-svg) { width: 65%; height: 65%; }
 .settings-nav h1 { margin: 0; font-size: var(--ds-text-title); font-weight: var(--ds-weight-bold); }
 .settings-nav header div > span { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); }
 .settings-nav > button { display: flex; align-items: center; justify-content: flex-start; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; gap: var(--ds-space-md); min-height: 32px; padding: var(--ds-space-xs) var(--ds-space-md); border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); text-align: left; font-size: var(--ds-text-small); transition: background-color var(--ds-duration-fast), color var(--ds-duration-fast); }
@@ -533,15 +554,16 @@ onBeforeUnmount(() => flushPrefs())
 .settings-nav > button.is-active { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); font-weight: var(--ds-weight-semibold); }
 .settings-version { margin-top: auto; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); padding: var(--ds-space-md); }
 .settings-content { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.settings-top { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-lg); padding: var(--ds-space-2xl) 28px var(--ds-space-xl); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); }
-.settings-top h2 { margin: 0; font-size: var(--ds-text-display); line-height: var(--ds-leading-display); font-weight: var(--ds-weight-bold); letter-spacing: -.02em; }
+.settings-top { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-lg); padding: 24px 32px 16px; border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); }
+.settings-top h2 { margin: 0; font-size: var(--ds-text-display); line-height: 1.12; font-weight: var(--ds-weight-bold); letter-spacing: -0.03em; }
 .settings-top p { margin: var(--ds-space-sm) 0 0; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
-.settings-body { flex: 1; min-height: 0; padding: var(--ds-space-xl) 28px 40px; display: flex; flex-direction: column; gap: var(--ds-space-xl); overflow-y: auto; }
+.settings-body { flex: 1; min-height: 0; padding: 24px 32px 48px; display: flex; flex-direction: column; gap: 24px; overflow-y: auto; }
 .section-enter-forward { animation: ds-enter-forward var(--ds-duration-medium) var(--ds-easing-snap); }
 .section-enter-back { animation: ds-enter-back var(--ds-duration-medium) var(--ds-easing-snap); }
-.settings-card { padding: var(--ds-space-xs) var(--ds-space-xl); border-radius: var(--ds-radius-xl); background: var(--ds-background-primary); box-shadow: var(--ds-shadow-raised); display: flex; flex-direction: column; gap: var(--ds-space-lg); }
-.settings-card > :first-child { padding-top: var(--ds-space-lg); }
-.settings-card > :last-child { padding-bottom: var(--ds-space-lg); }
+.settings-card { padding: 24px; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-3xl); background: var(--ds-background-primary); display: flex; flex-direction: column; gap: 16px; }
+.settings-card .btn { border-radius: var(--ds-radius-sm); }
+.settings-card > :first-child { padding-top: 0; }
+.settings-card > :last-child { padding-bottom: 0; }
 .settings-card > label, .provider-editor label, .rule-editor label { display: flex; flex-direction: column; gap: var(--ds-space-sm); color: var(--ds-foreground-secondary); font-size: var(--ds-text-small); }
 .settings-card h3 { margin: 0; font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); }
 .card-title { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ds-space-lg); }
@@ -559,9 +581,10 @@ onBeforeUnmount(() => flushPrefs())
 .setting-row strong { color: var(--ds-foreground-primary); font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); }
 .setting-row small { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
 .setting-row > select { width: 128px; }
-.theme-mode-control { display: flex; width: 128px; padding: var(--ds-space-2xs); border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle); }
+.theme-mode-control { position: relative; display: flex; width: 128px; padding: var(--ds-space-2xs); border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle); }
+.theme-mode-control .ds-segment-pill { top: 2px; height: 26px; border-radius: var(--ds-radius-sm); }
 .theme-mode-control button { flex: 1; min-height: 26px; border-radius: var(--ds-radius-sm); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); transition: background-color var(--ds-duration-fast), color var(--ds-duration-fast); }
-.theme-mode-control button.is-active { background: var(--ds-background-elevated); color: var(--ds-foreground-primary); box-shadow: var(--ds-shadow-raised); }
+.theme-mode-control button.is-active { background: transparent; color: var(--ds-foreground-primary); }
 .accent-setting { grid-template-columns: 128px minmax(0, 1fr); align-items: start; }
 .accent-picker { min-width: 0; display: flex; flex-direction: column; align-items: flex-end; gap: var(--ds-space-lg); }
 .accent-grid { display: grid; grid-template-columns: repeat(8, 22px); gap: var(--ds-space-sm); }
@@ -571,8 +594,8 @@ onBeforeUnmount(() => flushPrefs())
 .custom-color { display: flex; align-items: center; gap: var(--ds-space-sm); width: 128px; }
 .custom-color input[type='color'] { width: 32px; height: 28px; padding: 0; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-sm); background: var(--ds-background-primary); }
 .custom-color input[type='text'] { min-width: 0; width: 88px; min-height: 28px; padding: var(--ds-space-xs) var(--ds-space-sm); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-sm); background: var(--ds-surface-primary); font-family: var(--ds-code-font-family); font-size: var(--ds-text-mini); }
-.range-control { width: 128px; display: grid; grid-template-columns: minmax(0, 1fr) 36px; align-items: center; gap: var(--ds-space-sm); }
-.range-control input { width: 100%; min-width: 0; max-width: 100%; }
+.range-control { width: 128px; display: flex; align-items: center; }
+.range-control .magnetic-slider-wrap { flex: 1; }
 .range-control output { min-width: 0; text-align: right; font-size: var(--ds-text-micro); color: var(--ds-foreground-secondary); }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--ds-space-lg); }
 .form-grid label { display: flex; flex-direction: column; gap: var(--ds-space-xs); color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); min-width: 0; }
@@ -587,7 +610,7 @@ onBeforeUnmount(() => flushPrefs())
 .bridge-dot { width: 8px; height: 8px; border-radius: var(--ds-radius-full); background: var(--ds-foreground-tertiary); }
 .bridge-dot.is-online { background: var(--ds-green); }
 .status-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--ds-space-md); margin: 0; }
-.status-grid > div { padding: var(--ds-space-lg); border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); }
+.status-grid > div { padding: var(--ds-space-lg); border-radius: var(--ds-radius-sm); background: var(--ds-surface-primary); }
 .status-grid dt { font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); }
 .status-grid dd { margin: var(--ds-space-xs) 0 0; font-size: var(--ds-text-small); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .color-input { display: flex; gap: var(--ds-space-md); }
@@ -609,7 +632,7 @@ onBeforeUnmount(() => flushPrefs())
 .provider-editor, .rule-editor { display: flex; flex-direction: column; gap: var(--ds-space-xl); }
 .model-search { display: grid; grid-template-columns: 1fr 1fr auto; gap: var(--ds-space-md); }
 .model-list { display: flex; flex-direction: column; gap: var(--ds-space-xs); }
-.model-row { background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); }
+.model-row { background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-xs); }
 .model-row summary { padding: var(--ds-space-md) var(--ds-space-lg); }
 .model-row summary label { display: flex; align-items: center; gap: var(--ds-space-md); font-size: var(--ds-text-mini); }
 .model-row.is-enabled summary { color: var(--ds-accent-foreground); }
@@ -632,7 +655,7 @@ onBeforeUnmount(() => flushPrefs())
 .form-status { margin: 0; font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); }
 .error-text, .warning-card { color: var(--ds-danger-foreground); font-size: var(--ds-text-mini); }
 .warning-card { padding: var(--ds-space-lg); border: var(--ds-border-width) solid var(--ds-danger-border); border-radius: var(--ds-radius-md); background: var(--ds-danger-tint); margin: 0; }
-.plugin-card { border-radius: var(--ds-radius-lg); padding: var(--ds-space-xl); display: flex; flex-direction: column; gap: var(--ds-space-lg); background: var(--ds-background-secondary); box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle); }
+.plugin-card { border-radius: var(--ds-radius-2xl); padding: 24px; display: flex; flex-direction: column; gap: 12px; background: var(--ds-background-secondary); border: var(--ds-border-width) solid var(--ds-border-subtle); }
 .plugin-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ds-space-lg); }
 .plugin-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-sm); min-width: 0; }
 .plugin-title strong { font-size: var(--ds-text-body); }

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ExtCountDTO, GridViewMode, KindGroup, MountDTO, ScopeType, SearchSortBy, TagCountDTO } from '../types/ipc'
 import type { MountViewOption } from '../utils/pluginSlot'
 import { KIND_GROUP_OPTIONS, kindGroupLabel } from '../utils/format'
 import IconSvg from './IconSvg.vue'
+import MagneticSlider from './MagneticSlider.vue'
 const props = withDefaults(defineProps<{
   scopeTitle: string; total: number; scope: ScopeType; assetsOnly: boolean; query: string
   kindGroup: KindGroup; scopePinned: boolean; scopePillLabel: string; activeSubPath: string
@@ -85,7 +86,49 @@ function submitSearch(event: KeyboardEvent) {
   event.preventDefault()
   emit('search-submit')
 }
+// 分段共享滑动药丸（规格 016）：量激活钮位置后以 transform 滑动；无激活钮时整条隐藏。
+const homeSegmentsRef = ref<HTMLElement | null>(null)
+const mountSegmentsRef = ref<HTMLElement | null>(null)
+const homePillStyle = ref<Record<string, string> | null>(null)
+const mountPillStyle = ref<Record<string, string> | null>(null)
+async function measureSegmentPill(
+  container: HTMLElement | null,
+  activeSelector: string,
+  target: typeof homePillStyle,
+) {
+  if (!container) { target.value = null; return }
+  await nextTick()
+  const active = container.querySelector<HTMLElement>(activeSelector)
+  if (!active) { target.value = null; return }
+  const box = container.getBoundingClientRect()
+  const rect = active.getBoundingClientRect()
+  target.value = {
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
+    transform: `translateX(${rect.left - box.left + container.scrollLeft}px)`,
+    top: `${rect.top - box.top + container.scrollTop}px`,
+  }
+}
+function measureHomePill() {
+  void measureSegmentPill(homeSegmentsRef.value, 'button[aria-pressed="true"]', homePillStyle)
+}
+function measureMountPill() {
+  void measureSegmentPill(mountSegmentsRef.value, 'button[aria-pressed="true"]', mountPillStyle)
+}
+let segmentResizeObserver: ResizeObserver | null = null
+watch(() => [props.homeView, props.scope, props.query, props.activeMountViewKey, props.mountViews?.length], () => {
+  measureHomePill(); measureMountPill()
+})
+onMounted(() => {
+  measureHomePill(); measureMountPill()
+  if (typeof ResizeObserver !== 'undefined') {
+    segmentResizeObserver = new ResizeObserver(() => { measureHomePill(); measureMountPill() })
+    if (homeSegmentsRef.value) segmentResizeObserver.observe(homeSegmentsRef.value)
+    if (mountSegmentsRef.value) segmentResizeObserver.observe(mountSegmentsRef.value)
+  }
+})
 onBeforeUnmount(() => {
+  segmentResizeObserver?.disconnect()
   viewOptionsOpen.value = false
   emit('view-options-open', false)
 })
@@ -98,8 +141,8 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
       <button type="button" class="icon-btn sidebar-toggle" :class="{ 'is-active': sidebarOpen }" :aria-pressed="sidebarOpen" aria-label="切换左侧导航栏" @click="emit('toggle-sidebar')"><IconSvg name="panel-left" /></button>
       <h1>{{ scopeTitle }}</h1><span class="scope-total">{{ total }}</span>
       <button v-if="scope !== 'collections'" type="button" class="assets-pill" title="仅看精选" :class="{ 'is-active': assetsOnly }" :aria-pressed="assetsOnly" @click="emit('toggle-assets-only')"><IconSvg name="spark" :size="12" /><span class="pill-label">仅看精选</span></button>
-      <div v-if="scope === 'assets' && !query" class="home-segments" role="group" aria-label="资产主页视图"><button type="button" :class="{ 'is-active': homeView === 'gallery' }" :aria-pressed="homeView === 'gallery'" @click="emit('update:homeView', 'gallery')" title="画廊"><IconSvg name="gallery" :size="12" /><span class="seg-label">画廊</span></button><button type="button" :class="{ 'is-active': homeView === 'tree' }" :aria-pressed="homeView === 'tree'" @click="emit('update:homeView', 'tree')" title="交互树"><IconSvg name="tree" :size="12" /><span class="seg-label">交互树</span></button></div>
-      <div v-if="mountViews?.length" class="home-segments mount-view-segments" role="group" aria-label="文件夹插件视图"><button type="button" :class="{ 'is-active': !activeMountViewKey }" :aria-pressed="!activeMountViewKey" @click="emit('set-mount-view', '')">默认视图</button><button v-for="view in mountViews" :key="view.key" type="button" :class="{ 'is-active': activeMountViewKey === view.key }" :aria-pressed="activeMountViewKey === view.key" :title="`${view.pluginName} · ${view.title}`" @click="emit('set-mount-view', view.key)">{{ view.title }}</button></div>
+      <div v-if="scope === 'assets' && !query" ref="homeSegmentsRef" class="home-segments ds-segments" role="group" aria-label="资产主页视图"><span v-if="homePillStyle" class="ds-segment-pill" aria-hidden="true" :style="homePillStyle" /><button type="button" :class="{ 'is-active': homeView === 'gallery' }" :aria-pressed="homeView === 'gallery'" @click="emit('update:homeView', 'gallery')" title="画廊"><IconSvg name="gallery" :size="12" /><span class="seg-label">画廊</span></button><button type="button" :class="{ 'is-active': homeView === 'tree' }" :aria-pressed="homeView === 'tree'" @click="emit('update:homeView', 'tree')" title="交互树"><IconSvg name="tree" :size="12" /><span class="seg-label">交互树</span></button></div>
+      <div v-if="mountViews?.length" ref="mountSegmentsRef" class="home-segments ds-segments mount-view-segments" role="group" aria-label="文件夹插件视图"><span v-if="mountPillStyle" class="ds-segment-pill" aria-hidden="true" :style="mountPillStyle" /><button type="button" :class="{ 'is-active': !activeMountViewKey }" :aria-pressed="!activeMountViewKey" @click="emit('set-mount-view', '')">默认视图</button><button v-for="view in mountViews" :key="view.key" type="button" :class="{ 'is-active': activeMountViewKey === view.key }" :aria-pressed="activeMountViewKey === view.key" :title="`${view.pluginName} · ${view.title}`" @click="emit('set-mount-view', view.key)">{{ view.title }}</button></div>
     </div>
     <search class="search-shell"><label class="kind-select-wrap"><span class="sr-only">按类型筛选</span><select :value="kindGroup" @change="emit('update:kindGroup', ($event.target as HTMLSelectElement).value as KindGroup)"><option v-for="option in KIND_GROUP_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select><span aria-hidden="true"><span class="kind-label">{{ kindGroupLabel(kindGroup) }}</span><IconSvg name="chevron-down" :size="10" /></span></label><span class="search-divider" /><IconSvg name="search" class="search-icon" /><input ref="searchInput" type="search" :value="query" aria-label="搜索资产" @input="emit('update:query', ($event.target as HTMLInputElement).value)" @keydown.enter="submitSearch" /><button v-if="scope !== 'triage'" type="button" class="semantic-toggle" :class="{ 'is-active': semanticEnabled }" :aria-pressed="semanticEnabled" aria-label="语义混合检索" title="关键词即时返回，停顿后按语义重排" @click="emit('update:semanticEnabled', !semanticEnabled)">语义</button><button v-if="query" type="button" class="clear-query" aria-label="清空搜索" @click="emit('update:query', '')"><IconSvg name="close" :size="12" /></button><button v-if="hasFilters" type="button" class="save-view" @click="emit('open-save-smart-view')">存视图</button><kbd v-else>⌘F</kbd></search>
     <div class="bar-right">
@@ -108,7 +151,7 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
         <button ref="viewOptionsTrigger" type="button" class="icon-btn" :class="{ 'is-active': viewOptionsOpen }" :aria-expanded="viewOptionsOpen" aria-haspopup="dialog" aria-label="视图调节" title="视图调节：瀑布流 / 等格 / 等高 / 列表" popovertarget="pond-view-options" @click="toggleViewOptions"><IconSvg name="sliders" /></button>
         <div id="pond-view-options" popover class="view-options ds-pop" role="dialog" aria-label="视图调节面板" :style="viewOptionsPosition" @toggle="onViewOptionsNativeToggle">
           <div class="vo-section"><span class="vo-label">视图</span><div class="vo-grid"><button v-for="option in viewOptions" :key="option.value" type="button" :class="{ 'is-active': gridView === option.value }" :aria-pressed="gridView === option.value" @click="emit('update:gridView', option.value)"><IconSvg :name="option.icon" :size="16" /><span>{{ option.label }}</span></button></div></div>
-          <div class="vo-section"><label class="vo-label" for="vo-density">卡片密度</label><div class="vo-density"><span>紧凑</span><input id="vo-density" type="range" min="0" max="100" :value="Math.round(gridDensity * 100)" @input="emit('update:gridDensity', Number(($event.target as HTMLInputElement).value) / 100)" /><span>宽松</span></div></div>
+          <div class="vo-section"><span class="vo-label" id="vo-density-label">卡片密度</span><div class="vo-density"><span>紧凑</span><MagneticSlider :model-value="gridDensity" :min="0" :max="1" :step="0.01" :default-value="0.5" label="卡片密度" @update:model-value="emit('update:gridDensity', $event)" /><span>宽松</span></div></div>
           <div class="vo-section"><label class="vo-label" for="vo-sort">排序</label><select id="vo-sort" :value="sortBy" @change="emit('update:sortBy', ($event.target as HTMLSelectElement).value as SearchSortBy)"><option v-for="option in sortOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select></div>
           <div class="vo-section vo-row"><span class="vo-label">显示卡片标题</span><button type="button" role="switch" :aria-checked="showCardTitles" class="vo-switch" :class="{ 'is-on': showCardTitles }" @click="emit('update:showCardTitles', !showCardTitles)"><span /></button></div>
           <div class="vo-section"><span class="vo-label">主色筛选</span><div class="vo-colors"><button v-for="color in colorSwatches" :key="color" type="button" :style="{ backgroundColor: color }" :class="{ 'is-active': selectedColors.includes(color) }" :aria-label="`按主色 ${color} 筛选`" :aria-pressed="selectedColors.includes(color)" @click="emit('toggle-color', color)" /></div></div>
@@ -137,9 +180,9 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 .assets-pill.is-active { color: var(--ds-accent); background: var(--ds-accent-tint); }
 .home-segments { display: flex; padding: 2px; border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); gap: 2px; flex-shrink: 1; min-width: 0; overflow: hidden; }
 .home-segments button { display: flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: var(--ds-radius-sm); font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
-.home-segments button.is-active { background: var(--ds-background-elevated); color: var(--ds-foreground-primary); box-shadow: var(--ds-shadow-raised); }
-.search-shell { flex: 1.2; max-width: 440px; min-width: 160px; height: var(--ds-size-md); display: flex; align-items: center; gap: var(--ds-space-md); padding: 0 8px 0 4px; overflow: hidden; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-lg); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard), box-shadow var(--ds-duration-fast) var(--ds-easing-standard); }
-.search-shell:focus-within { border-color: var(--ds-accent); box-shadow: 0 0 0 2px var(--ds-accent-border); }
+.home-segments button.is-active { background: transparent; color: var(--ds-foreground-primary); }
+.search-shell { flex: 1.2; max-width: 440px; min-width: 160px; height: var(--ds-size-md); display: flex; align-items: center; gap: var(--ds-space-md); padding: 0 8px 0 4px; overflow: hidden; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-lg); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
+.search-shell:focus-within { border-color: var(--ds-accent); box-shadow: inset 0 0 0 1px var(--ds-accent); }
 .kind-select-wrap { position: relative; flex-shrink: 0; }
 .kind-select-wrap select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .kind-select-wrap > span:last-child { display: flex; gap: 4px; align-items: center; font-size: var(--ds-text-mini); padding: 4px 8px; white-space: nowrap; color: var(--ds-foreground-secondary); }
@@ -157,21 +200,23 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 .bar-right .btn { height: var(--ds-size-sm); min-height: var(--ds-size-sm); font-size: var(--ds-text-small); }
 .view-options-wrap { position: relative; }
 /* 原生 popover 弹层：top-layer 呈现（脱离三栏 overflow 裁剪），固定定位坐标由触发器矩形计算。 */
-.view-options { position: fixed; width: 264px; max-height: min(520px, calc(100dvh - 24px)); overflow-y: auto; padding: var(--ds-space-lg) var(--ds-space-xl); background: var(--ds-background-elevated); color: var(--ds-foreground-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-xl); box-shadow: var(--ds-shadow-menu); flex-direction: column; gap: var(--ds-space-lg); }
+.view-options { position: fixed; width: 264px; max-height: min(520px, calc(100dvh - 24px)); overflow-y: auto; padding: 16px; background: var(--ds-background-elevated); color: var(--ds-foreground-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-4xl); box-shadow: var(--ds-shadow-menu); flex-direction: column; gap: var(--ds-space-lg); overscroll-behavior: contain; }
 .view-options:popover-open { display: flex; opacity: 1; }
-@starting-style { .view-options:popover-open { opacity: 0; transform: scale(.97); } }
+@starting-style { .view-options:popover-open { opacity: 0; transform: scale(.96); } }
+.view-options { transition: opacity var(--ds-duration-modal-out) var(--ds-easing-modal-out), transform var(--ds-duration-modal-out) var(--ds-easing-modal-out); }
+.view-options:popover-open { transition: opacity var(--ds-duration-modal-in) var(--ds-easing-modal-in), transform var(--ds-duration-modal-in) var(--ds-easing-modal-in); }
 @supports (position-area: block-end) {
   .view-options { inset: auto; margin: 0; position-area: block-end span-inline-end; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
 }
 .vo-section { display: flex; flex-direction: column; gap: var(--ds-space-sm); }
 .vo-label { font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-tertiary); }
 .vo-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--ds-space-xs); }
-.vo-grid button { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; border-radius: var(--ds-radius-md); border: var(--ds-border-width) solid transparent; color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
+.vo-grid button { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; border-radius: var(--ds-radius-md); /* 外层内边距 16px + 内层 8px 同心 */ border: var(--ds-border-width) solid transparent; color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
 .vo-grid button:hover { background: var(--ds-surface-primary); }
 .vo-grid button.is-active { background: var(--ds-accent-tint); color: var(--ds-accent); border-color: var(--ds-accent); }
 .vo-density { display: flex; align-items: center; gap: var(--ds-space-md); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); }
-.vo-density input { flex: 1; accent-color: var(--ds-accent); height: 12px; }
-.vo-section select { height: var(--ds-size-sm); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-background-elevated); color: var(--ds-foreground-primary); font-size: var(--ds-text-small); padding: 0 8px; }
+.vo-density .magnetic-slider-wrap { flex: 1; }
+.vo-section select { height: var(--ds-size-sm); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); /* 外层 24px + 内层 8px 同心 */ background: var(--ds-background-elevated); color: var(--ds-foreground-primary); font-size: var(--ds-text-small); padding: 0 8px; }
 .vo-row { flex-direction: row; align-items: center; justify-content: space-between; }
 .vo-switch { width: 32px; height: 20px; border-radius: var(--ds-radius-full); background: var(--ds-surface-tertiary); padding: 2px; display: flex; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .vo-switch > span { width: 16px; height: 16px; border-radius: var(--ds-radius-full); background: #fff; box-shadow: var(--ds-shadow-raised); transition: transform var(--ds-duration-snap) var(--ds-easing-snap); }

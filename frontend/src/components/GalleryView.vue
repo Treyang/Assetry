@@ -81,8 +81,11 @@ const viewportHeight = ref(600)
 const scrollTop = ref(0)
 /** 上一帧列数（020 迟滞）：布局稳定后再回写，避免拖拽临界宽度反复跳列。 */
 const prevColumnCount = ref(0)
+const initialReveal = ref(false)
 let observer: ResizeObserver | null = null
 let frame = 0
+let revealTimer = 0
+let hasRevealed = false
 
 const layoutData = computed(() => {
   const data = layoutGallery(props.groups.map((group) => ({
@@ -195,7 +198,15 @@ onMounted(() => {
   if (scroller.value) observer.observe(scroller.value)
   void nextTick(() => emitNearBottomIfNeeded())
 })
-onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame) })
+watch(() => props.groups.length, (count) => {
+  if (count > 0 && !hasRevealed) {
+    hasRevealed = true
+    initialReveal.value = true
+    window.clearTimeout(revealTimer)
+    revealTimer = window.setTimeout(() => { initialReveal.value = false }, 700)
+  }
+}, { immediate: true })
+onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame); window.clearTimeout(revealTimer) })
 
 function handleKeydown(event: KeyboardEvent, item: CardLayout) {
   if (event.key === 'Enter') { event.preventDefault(); emit('open-item', item.id); return }
@@ -283,7 +294,7 @@ function onHoverVideoError(group: ItemGroupDTO) {
 /** 019 乙：text/code 有正文节选时走节选封面，不再用 QL 方图当卡面（检查器仍用 QL 原图）。 */
 function coverThumbUrl(cover: ItemSummaryDTO): string {
   if ((cover.kind === 'text' || cover.kind === 'code') && cover.previewText) return ''
-  // 020：字体/EPUB/压缩包的 Quick Look 缩略图只是系统文件图标，盖掉它改走专用可视化卡面。
+  // 020：字体/EPUB/压缩包的快速预览缩略图只是系统文件图标，盖掉它改走专用可视化卡面。
   if (isFontExt(cover.ext) || isEpubExt(cover.ext) || cover.kind === 'archive') return ''
   return previewImageUrl(cover)
 }
@@ -321,7 +332,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
         <button type="button" class="btn btn-subtle" @click="emit('open-create-note')"><IconSvg name="plus" />记一条灵感</button>
       </div>
     </div>
-    <div v-else class="gallery-canvas" :style="{ height: `${canvasHeight}px` }">
+    <div v-else class="gallery-canvas" :class="{ 'ds-stagger': initialReveal }" :style="{ height: `${canvasHeight}px` }">
       <article v-for="(item, visibleIndex) in visible" :key="item.group.key || item.id" class="asset-card"
         :class="{ 'is-selected': selectedIds.has(item.id), 'is-missing': item.group.cover.missing, 'is-list': gridView === 'list' }"
         :style="{ transform: `translate(${item.x}px, ${item.y}px)`, width: `${item.width}px`, height: `${item.height}px` }"
@@ -340,7 +351,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
           <div v-else-if="isEpubExt(item.group.cover.ext)" class="epub-cover"><IconSvg name="book" :size="30" class="doc-icon" /><span class="epub-title">{{ item.group.displayTitle || item.group.cover.title }}</span><span class="doc-chip">EPUB</span></div>
           <div v-else class="doc-placeholder"><IconSvg :name="kindPlaceholderIcon(item.group.cover.kind, item.group.cover.ext)" :size="34" class="doc-icon" /><span class="doc-chip">{{ (item.group.cover.ext || kindDisplayLabel(item.group.cover.kind)).toUpperCase() }}</span><span class="doc-kind">{{ kindDisplayLabel(item.group.cover.kind, item.group.cover.ext) }}</span></div>
           <span v-if="selectedIds.has(item.id)" class="select-check"><IconSvg name="check" :size="12" /></span>
-          <div class="media-badges"><span v-if="item.group.cover.assetTier === 'asset'" class="badge is-asset">精选</span><span v-if="item.group.memberCount > 1" class="badge">{{ item.group.memberCount }} 项</span><span v-if="item.group.hasVideo || item.group.cover.kind === 'video'" class="badge">视频</span><span v-if="item.group.cover.missing" class="badge is-warn">缺失</span></div>
+          <div class="media-badges"><span v-if="item.group.cover.missing" class="badge is-warn">缺失</span><span v-else-if="item.group.cover.assetTier === 'asset'" class="badge is-asset">精选</span></div>
           <button type="button" class="card-menu-btn" :aria-label="`更多操作：${item.group.displayTitle || item.group.cover.title}`" @click.stop="menuButton(item.group, $event)"><IconSvg name="more" /></button>
         </div>
         <div v-if="gridView !== 'list' && showCardTitles" class="card-body"><span class="card-title" :title="item.group.displayTitle || item.group.cover.title">{{ item.group.displayTitle || item.group.cover.title || '未命名条目' }}</span><div class="card-foot"><span>{{ item.group.tags.slice(0, 2).map((tag) => `#${tag}`).join(' ') || kindDisplayLabel(item.group.cover.kind, item.group.cover.ext) }}</span><time>{{ formatTimeShort(item.group.cover.updatedAt || item.group.cover.createdAt) }}</time></div></div>
@@ -355,38 +366,38 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .gallery-scroller { flex: 1; min-height: 0; overflow-y: auto; background: var(--ds-background-primary); position: relative; }
 .gallery-canvas { position: relative; min-width: 0; contain: layout; }
 .asset-card { position: absolute; inset: 0 auto auto 0; cursor: default; user-select: none; outline-offset: 4px; }
-.card-media { position: relative; overflow: hidden; border-radius: var(--ds-radius-xl); background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); box-shadow: var(--ds-shadow-border); transition: box-shadow var(--ds-duration-snap) var(--ds-easing-snap), border-color var(--ds-duration-fast) var(--ds-easing-standard); }
+.card-media { position: relative; overflow: hidden; border-radius: var(--ds-radius-2xl); background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .media-img { display: block; width: 100%; height: 100%; object-fit: cover; position: relative; z-index: 1; }
 .media-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; background: #000; }
 .media-html { position: absolute; inset: 0; border: 0; pointer-events: none; z-index: 1; background: transparent; }
 .media-waveform { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; gap: 3px; padding: 14px 18px; background: var(--ds-media-background); opacity: .92; }
 .media-waveform span { flex: 1; min-height: 8%; border-radius: var(--ds-radius-full); background: var(--ds-accent); }
 .font-placeholder { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; position: relative; z-index: 1; background: var(--ds-background-secondary); color: var(--ds-foreground-primary); font-size: 22px; line-height: 1.3; letter-spacing: .02em; }
-.epub-cover { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px; position: relative; z-index: 1; background: radial-gradient(circle at 50% 30%, var(--ds-background-tertiary), transparent 55%), var(--ds-background-secondary); text-align: center; }
+.epub-cover { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px; position: relative; z-index: 1; background: var(--ds-background-secondary); text-align: center; }
 .epub-title { font-family: Georgia, 'Songti SC', 'STSong', serif; font-size: 16px; line-height: 1.45; color: var(--ds-foreground-primary); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .media-blurhash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: blur(12px) saturate(1.1); transform: scale(1.15); z-index: 0; }
-.asset-card.is-selected .card-media { border-color: var(--ds-accent); box-shadow: 0 0 0 1px var(--ds-accent), var(--ds-shadow-raised); }
-.doc-placeholder { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; position: relative; z-index: 1; background: radial-gradient(circle at 50% 34%, var(--ds-background-tertiary), transparent 44%), var(--ds-background-secondary); }
+.asset-card.is-selected .card-media { border-color: var(--ds-accent); box-shadow: 0 0 0 1px var(--ds-accent); }
+.doc-placeholder { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; position: relative; z-index: 1; background: var(--ds-background-secondary); }
 .doc-icon { color: var(--ds-foreground-tertiary); }
 .doc-kind { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
-.doc-chip { background: var(--ds-background-primary); color: var(--ds-foreground-secondary); border-radius: var(--ds-radius-sm); box-shadow: var(--ds-shadow-border); padding: 10px 16px; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-bold); letter-spacing: .06em; }
+.doc-chip { background: var(--ds-background-primary); color: var(--ds-foreground-secondary); border-radius: var(--ds-radius-sm); border: var(--ds-border-width) solid var(--ds-border-subtle); padding: 10px 16px; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-bold); letter-spacing: .06em; }
 .text-placeholder { height: 100%; padding: 36px 52px 40px var(--ds-space-lg); background: var(--ds-background-primary); position: relative; z-index: 1; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); }
 .text-placeholder p { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-body); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; word-break: break-word; text-align: left; }
-.select-check { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border-radius: var(--ds-radius-full); background: var(--ds-accent); color: #fff; display: grid; place-items: center; z-index: 2; box-shadow: var(--ds-shadow-raised); }
+.select-check { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border-radius: var(--ds-radius-full); background: var(--ds-accent); color: #fff; display: grid; place-items: center; z-index: 2; }
 .media-badges { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; pointer-events: none; z-index: 2; }
-.badge { min-height: 20px; padding: 2px 6px; border-radius: var(--ds-radius-xs); background: var(--ds-media-background); color: var(--ds-media-foreground-primary); font-size: var(--ds-text-micro); backdrop-filter: blur(8px); }
+.badge { min-height: 20px; padding: 2px 6px; border-radius: var(--ds-radius-md); background: var(--ds-media-background); color: var(--ds-media-foreground-primary); font-size: var(--ds-text-micro); backdrop-filter: blur(8px); }
 .badge.is-asset { background: var(--ds-accent); color: #fff; }
 .badge.is-warn { background: var(--ds-danger); color: #fff; }
-.card-menu-btn { position: absolute; right: 8px; bottom: 8px; width: var(--ds-size-sm); height: var(--ds-size-sm); border-radius: var(--ds-radius-md); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); box-shadow: var(--ds-shadow-raised); display: grid; place-items: center; color: var(--ds-foreground-primary); opacity: 0; transition: opacity var(--ds-duration-fast) var(--ds-easing-standard), background-color var(--ds-duration-fast) var(--ds-easing-standard); z-index: 2; }
+.card-menu-btn { position: absolute; right: 8px; bottom: 8px; width: var(--ds-size-sm); height: var(--ds-size-sm); border-radius: var(--ds-radius-md); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); display: grid; place-items: center; color: var(--ds-foreground-primary); opacity: 0; transition: opacity var(--ds-duration-fast) var(--ds-easing-standard), background-color var(--ds-duration-fast) var(--ds-easing-standard), transform var(--ds-duration-release) var(--ds-easing-spring-ui); z-index: 2; }
 .card-menu-btn:hover { background: var(--ds-surface-primary); }
 .asset-card:hover .card-menu-btn, .asset-card:focus-within .card-menu-btn { opacity: 1; }
 @media (hover: none) { .card-menu-btn { opacity: 1; } }
-.card-body { padding: 10px 8px 0; }
+.card-body { padding: 8px 8px 0; }
 .card-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
 .card-foot { display: flex; justify-content: space-between; gap: 8px; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); margin-top: 4px; min-width: 0; }
 .card-foot > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .card-foot time { font-variant-numeric: tabular-nums; flex-shrink: 0; }
-.asset-card.is-list { display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: var(--ds-radius-lg); border: var(--ds-border-width) solid transparent; }
+.asset-card.is-list { display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: var(--ds-radius-2xl); border: var(--ds-border-width) solid transparent; }
 .asset-card.is-list .card-media { flex: 0 0 56px; width: 56px; border-radius: var(--ds-radius-md); }
 .asset-card.is-list.is-selected { background: var(--ds-surface-primary); border-color: var(--ds-border-subtle); }
 .list-body { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; }
@@ -395,12 +406,12 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .list-body time { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); font-variant-numeric: tabular-nums; }
 .state-box { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 32px; color: var(--ds-foreground-secondary); }
 .state-orbit { width: 56px; height: 56px; border-radius: var(--ds-radius-full); border: var(--ds-border-width) solid var(--ds-border-strong); background: var(--ds-background-elevated); color: var(--ds-accent); display: grid; place-items: center; }
-.state-title { margin: 0; font-size: var(--ds-text-title); color: var(--ds-foreground-primary); text-wrap: balance; }
+.state-title { margin: 0; font-size: var(--ds-text-display); line-height: 1.12; letter-spacing: -0.03em; font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); text-wrap: balance; }
 .state-desc { margin: 0; max-width: 360px; text-wrap: pretty; line-height: 1.7; }
 .state-actions { display: flex; gap: 8px; }
 .load-more-hint { padding: 12px; text-align: center; color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); }
 @media (prefers-reduced-motion: no-preference) {
-  html:not([data-motion-paused='true']) .asset-card:hover .card-media { box-shadow: var(--ds-shadow-overlay); }
+  html:not([data-motion-paused='true']) .asset-card:hover .card-media { border-color: var(--ds-border-strong); }
   html:not([data-motion-paused='true']) .select-check { animation: check-in 120ms var(--ds-easing-snap); }
   @keyframes check-in { from { opacity: 0; transform: scale(.92); } }
 }

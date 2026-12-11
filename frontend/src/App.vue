@@ -565,7 +565,7 @@ function navigateItem(id: string) {
 }
 function clearSelection() { selectedIds.value = new Set(); primarySelectedId.value = null; lastAnchorId.value = null; activeDetail.value = null }
 async function openItem(payload: { itemId: string; action: OpenAction }) { try { await assetryClient.openItem(payload) } catch (error) { handleError(error, '打开条目失败') } }
-async function copyRef(payload: { itemId: string; kind: CopyRefKind }) { try { const result = await assetryClient.copyRef(payload); if (!isDesktopConnected() && result.text && !await copyToClipboard(result.text)) throw new Error('剪贴板写入失败'); showToast(payload.kind === 'markdown' ? '已复制 Markdown 链接' : '已复制路径') } catch (error) { handleError(error, '复制引用失败') } }
+async function copyRef(payload: { itemId: string; kind: CopyRefKind }): Promise<boolean> { try { const result = await assetryClient.copyRef(payload); if (!isDesktopConnected() && result.text && !await copyToClipboard(result.text)) throw new Error('剪贴板写入失败'); return true } catch (error) { handleError(error, '复制引用失败'); return false } }
 async function updateMeta(payload: { itemId: string; title?: string; note?: string }) { try { activeDetail.value = await localWrite(() => assetryClient.updateItemMeta(payload)); invalidateSearch(); await requestSearch(true, 'refresh'); showToast('已保存修改') } catch (error) { handleError(error, '保存元信息失败') } }
 async function addTag(ids: string[], tag: string) { try { await localWrite(() => assetryClient.addTag({ itemIds: ids, tag })); showToast(`已添加标签 #${tag}`); await refreshAll() } catch (error) { handleError(error, '添加标签失败') } }
 async function removeTag(payload: { itemId: string; tag: string }) { try { await localWrite(() => assetryClient.removeTag(payload)); showToast(`已移除标签 #${payload.tag}`); await refreshAll() } catch (error) { handleError(error, '移除标签失败') } }
@@ -789,7 +789,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); wi
   width: 100%; height: 100%; min-width: 0; min-height: 0;
   background: var(--ds-background-primary);
   border: var(--ds-border-width) solid var(--ds-border-subtle);
-  border-radius: var(--ds-radius-2xl);
+  border-radius: var(--ds-radius-3xl);
   box-shadow: var(--ds-shadow-overlay);
   overflow: hidden;
   position: relative;
@@ -824,7 +824,7 @@ html[data-motion-paused='true'] .main-stage-body[data-direction] > * { animation
 .pairing-banner { background: var(--ds-accent-tint); border-color: var(--ds-accent-border); color: var(--ds-foreground-primary); }
 .pairing-banner > :deep(.icon-svg) { color: var(--ds-accent); }
 .pairing-banner .btn { font-size: var(--ds-text-mini); }
-.recovery-card { margin: 12px 16px 0; padding: 16px; background: var(--ds-gold-tint); border: var(--ds-border-width) solid var(--ds-gold-border); border-radius: var(--ds-radius-2xl); display: flex; flex-direction: column; gap: 16px; }
+.recovery-card { margin: 12px 16px 0; padding: 24px; background: var(--ds-gold-tint); border: var(--ds-border-width) solid var(--ds-gold-border); border-radius: var(--ds-radius-4xl); display: flex; flex-direction: column; gap: 16px; }
 .recovery-card > div { display: flex; align-items: center; gap: 12px; }
 .recovery-card > div > :deep(.icon-svg) { color: var(--ds-gold-contrast); }
 .recovery-card h1 { margin: 0; font-size: var(--ds-text-body); color: var(--ds-foreground-primary); }
