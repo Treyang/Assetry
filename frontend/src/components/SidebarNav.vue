@@ -91,7 +91,7 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
 .row-count { margin-left: auto; min-width: 28px; height: 20px; display: inline-flex; align-items: center; justify-content: flex-end; line-height: 1; text-box: trim-both cap alphabetic; font-family: var(--ds-font-mono); font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .section-head { display: flex; align-items: center; gap: 8px; height: var(--ds-size-sm); padding: 0 var(--ds-space-md); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); }
 .section-head > span { font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
-.section-toggle { width: 100%; text-align: left; }
+.section-toggle { width: 100%; justify-content: flex-start; text-align: left; }
 .section-empty, .subtree-hint { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-small); padding: 4px var(--ds-space-md); }
 .mount-row { padding: 0 var(--ds-space-md) 0 var(--ds-space-2xs); gap: var(--ds-space-xs); }
 /* 操作钮 DOM 已前移到数字列左侧：数字恒居行尾 28px 槽，悬停显隐操作钮不再顶偏数字右缘。 */

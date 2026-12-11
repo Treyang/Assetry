@@ -106,6 +106,13 @@ test('021：设置导航左对齐成列、搜索框无占位文字且壳体防�
   assert.ok(!toolbar.includes('scope-chip'), '搜索栏不再显示范围蓝色小标签（点侧栏分类不新增标签）')
   const ds = read('styles/ds/components.css')
   assert.match(ds, /\.btn \{[^}]*font-family: "PingFang SC"/, '图标+文字按钮统一 CJK 度量栈防文字上偏')
+  const sidebar = read('components/SidebarNav.vue')
+  assert.match(sidebar, /\.section-toggle \{[^}]*justify-content: flex-start;/, '标签折叠行靠左不被全局居中')
+  const settingsCss = read('components/SettingsModal.vue')
+  assert.match(settingsCss, /\.profile-avatar \{[^}]*line-height: 1;/, '头像字行高 1 防偏心')
+  assert.match(settingsCss, /\.state-chip \{[^}]*height: 20px;[^}]*line-height: 1;/, '状态徽标定高 20px 防框底溢出')
+  assert.match(settingsCss, /\.line-entry-row \{[^}]*minmax\(110px, 1fr\)[^}]*auto;/, '入口行列宽收窄防溢出')
+  assert.match(settingsCss, /height: 32px;[^}]*line-height: 30px;/, '设置输入框定高且行高贴合防文字与光标错位')
 })
 
 test('图标去重影：旧自相交齿轮与双框分诊图标已移除，新分类图标齐全', () => {

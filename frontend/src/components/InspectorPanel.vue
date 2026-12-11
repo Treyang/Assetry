@@ -187,7 +187,8 @@ function relationKindLabel(kind: string): string {
 .field-group { display: flex; flex-direction: column; gap: var(--ds-space-md); }
 .field-group + .field-group { padding-top: var(--ds-space-lg); border-top: var(--ds-border-width) solid var(--ds-border-subtle); }
 .field-label-row { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-md); }
-.field-input { width: 100%; min-width: 0; min-height: var(--ds-size-sm); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-sm); background: var(--ds-surface-primary); padding: var(--ds-space-sm) var(--ds-space-md); font-size: var(--ds-text-small); color: var(--ds-foreground-primary); }
+.field-input { width: 100%; min-width: 0; height: 32px; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-sm); background: var(--ds-surface-primary); padding: 0 var(--ds-space-md); font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); line-height: 30px; color: var(--ds-foreground-primary); }
+.field-textarea { height: auto; padding: var(--ds-space-sm) var(--ds-space-md); line-height: 1.6; }
 .field-input:focus { border-color: var(--ds-accent); outline: var(--ds-focus-width) solid var(--ds-accent); outline-offset: var(--ds-focus-offset); }
 .field-textarea { resize: vertical; min-height: 80px; line-height: 1.6; text-wrap: pretty; }
 .tag-list { display: flex; flex-wrap: wrap; gap: var(--ds-space-xs); }
