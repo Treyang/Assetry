@@ -47,6 +47,8 @@ export interface ItemSummaryDTO {
   dominantColors?: string[]
   /** 019：笔记类正文节选，富占位用（无数据时缺省）。 */
   previewText?: string
+  /** 020：本地 HTML 沙箱预览地址（assetry-media://web/…），悬停实时渲染动画用。 */
+  hoverHtmlUrl?: string
 }
 export interface ItemGroupDTO {
   key: string; cover: ItemSummaryDTO; memberCount: number

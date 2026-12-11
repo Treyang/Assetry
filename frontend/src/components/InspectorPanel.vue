@@ -2,9 +2,9 @@
 import { computed, defineComponent, h, ref, watch } from 'vue'
 import type { CopyRefKind, ItemDetailDTO, ItemSummaryDTO, MountDTO, OpenAction } from '../types/ipc'
 import { assetryClient } from '../api/client'
-import { extractDomain, formatBytes, formatDateTime, kindDisplayLabel, kindPlaceholderIcon, previewImageUrl } from '../utils/format'
+import { extractDomain, formatBytes, formatDateTime, isEpubExt, isFontExt, kindDisplayLabel, kindPlaceholderIcon, previewImageUrl } from '../utils/format'
+import { decodeAudioPeaks } from '../utils/waveform'
 import { inspectorSectionHeight, type InspectorSectionOption } from '../utils/pluginSlot'
-import { useHeldImage } from '../composables/useHeldImage'
 import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
 import IconSvg from './IconSvg.vue'
 import PluginSlotHost from './PluginSlotHost.vue'
@@ -40,28 +40,40 @@ watch(() => props.item, (item) => { titleDraft.value = item.title; noteDraft.val
 const writableMounts = computed(() => props.mounts.filter((mount) => mount.state === 'online' && mount.capability === 'read_write' && mount.kind !== 'system_collections'))
 const activeMember = computed<ItemSummaryDTO>(() => props.item.members.find((member) => member.id === activeMemberId.value) ?? props.item)
 const activeMemberIndex = computed(() => Math.max(0, props.item.members.findIndex((member) => member.id === activeMember.value.id)))
-const previewUrl = computed(() => previewImageUrl(activeMember.value))
+const previewUrl = computed(() => {
+  // 020：字体/电子书的外观缩略图只是系统图标，改走文字兜底；网页条目走下方实时预览。
+  if (isFontExt(activeMember.value.ext) || isEpubExt(activeMember.value.ext)) return ''
+  return previewImageUrl(activeMember.value)
+})
+/** 020 音频：打开条目即解码真实波形（与画廊悬停同源、按地址缓存）。 */
+const audioPeaks = ref<number[]>([])
+watch(() => activeMember.value, (member) => {
+  audioPeaks.value = []
+  if (member.kind !== 'audio' || !member.mediaUrl) return
+  void decodeAudioPeaks(member.mediaUrl, 40).then((peaks) => { if (activeMember.value.id === member.id) audioPeaks.value = peaks })
+}, { immediate: true })
 const palette = computed(() => [...new Set((activeMember.value.dominantColors?.length ? activeMember.value.dominantColors : props.item.dominantColors ?? []).filter((color) => /^#[0-9a-f]{6}$/i.test(color)))].slice(0, 5))
 function selectMember(offset: number) {
   if (props.item.members.length < 2) return
   const index = (activeMemberIndex.value + offset + props.item.members.length) % props.item.members.length
   activeMemberId.value = props.item.members[index].id
 }
-/** 与画廊共用暂留策略：切成员或切条目都先保旧图，等新图 decode 或 250ms 超时。 */
+/** 检查器预览图：原生加载直出 + BlurHash 垫底 + 加载失败隐藏（回落空白底，不露破图）。
+ * 此前复用画廊 useHeldImage 且预览栈靠网格 height:100% 撑高，在 WKWebView 下高度塌陷、图片不可见（020 已改预览栈绝对定位填满，见样式）；直出免去 decode 等待。 */
 const HeldInspectorImage = defineComponent({
   name: 'HeldInspectorImage',
   props: { member: { type: Object as () => ItemSummaryDTO, required: true } },
   setup(imageProps) {
-    const source = computed(() => previewImageUrl(imageProps.member))
-    const fallback = computed(() => imageProps.member.kind === 'image' ? imageProps.member.mediaUrl : '')
-    const { displayedSrc, failed } = useHeldImage(source, { fallback })
+    const broken = ref(false)
+    watch(() => imageProps.member.id, () => { broken.value = false })
     return () => {
       const hash = imageProps.member.blurhash?.trim()
       let placeholder = ''
       if (hash && isValidBlurHash(hash)) { try { placeholder = blurHashToDataUrl(hash) } catch { placeholder = '' } }
+      const src = previewImageUrl(imageProps.member)
       return h('div', { class: 'preview-image-stack' }, [
         ...(placeholder ? [h('img', { class: 'preview-blurhash', src: placeholder, alt: '', 'aria-hidden': 'true' })] : []),
-        ...(failed.value ? [] : [h('img', { class: 'preview-image', src: displayedSrc.value || undefined, alt: imageProps.member.title, decoding: 'async', width: imageProps.member.pixelWidth || undefined, height: imageProps.member.pixelHeight || undefined })]),
+        ...(broken.value || !src ? [] : [h('img', { class: 'preview-image', src, alt: imageProps.member.title, decoding: 'async', width: imageProps.member.pixelWidth || undefined, height: imageProps.member.pixelHeight || undefined, onError: () => { broken.value = true } })]),
       ])
     }
   },
@@ -79,15 +91,15 @@ async function rename() {
 async function retryOcr() {
   if (busy.value || props.isReadOnly) return
   busy.value = true
-  try { await assetryClient.retryOCR(props.item.id); emit('toast', '已重新加入识别队列') }
+  try { await assetryClient.retryOCR(props.item.id); emit('toast', '已重新开始识别') }
   catch (error) { emit('toast', error instanceof Error ? error.message : '重试失败') }
   finally { busy.value = false }
 }
 async function relink() {
   if (busy.value || props.isReadOnly) return
   busy.value = true
-  try { const updated = await assetryClient.relinkMissingFile(props.item.id); if (updated.id) { emit('item-updated', updated); emit('toast', '原文件已重新关联') } }
-  catch (error) { emit('toast', error instanceof Error ? error.message : '重连失败') }
+  try { const updated = await assetryClient.relinkMissingFile(props.item.id); if (updated.id) { emit('item-updated', updated); emit('toast', '已重新关联文件') } }
+  catch (error) { emit('toast', error instanceof Error ? error.message : '关联失败') }
   finally { busy.value = false }
 }
 function submitSaveToAsset() {
@@ -95,7 +107,7 @@ function submitSaveToAsset() {
   if (target && !props.libraryReadOnly) emit('save-to-asset', { itemId: props.item.id, targetMountUid: target })
 }
 function relationKindLabel(kind: string): string {
-  return ({ derived_from: '衍生笔记', saved_from: '转存资产', promoted_from: '提炼资产' } as Record<string, string>)[kind] ?? '血缘'
+  return ({ derived_from: '衍生笔记', saved_from: '转存资产', promoted_from: '提炼资产' } as Record<string, string>)[kind] ?? '关联'
 }
 </script>
 
@@ -104,15 +116,16 @@ function relationKindLabel(kind: string): string {
     <header class="inspector-head"><h2>检查器</h2><div><button type="button" class="icon-btn" aria-label="Quick Look 预览" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><IconSvg name="eye" /></button><button type="button" class="icon-btn" aria-label="关闭检查器" @click="emit('close')"><IconSvg name="close" /></button></div></header>
     <div class="inspector-body scroller" data-scroll-fade>
       <section class="preview-section" :class="{ 'has-multiple': item.members.length > 1 }" aria-label="条目预览">
-        <button type="button" class="preview-box" aria-label="用 Quick Look 预览当前条目" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><HeldInspectorImage v-if="previewUrl" :member="activeMember" /><div v-else class="preview-fallback"><IconSvg :name="kindPlaceholderIcon(item.kind)" :size="28" /><span>{{ kindDisplayLabel(item.kind, item.ext) }}</span><small>{{ item.relativePath }}</small></div><span class="preview-hint">Quick Look</span></button>
+        <button type="button" class="preview-box" aria-label="用 Quick Look 预览当前条目" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><HeldInspectorImage v-if="previewUrl && !activeMember.hoverHtmlUrl" :member="activeMember" /><iframe v-else-if="activeMember.hoverHtmlUrl" class="preview-html" :src="activeMember.hoverHtmlUrl" sandbox="allow-scripts" loading="lazy" referrerpolicy="no-referrer" tabindex="-1" aria-hidden="true" /><div v-else class="preview-fallback"><IconSvg :name="kindPlaceholderIcon(item.kind, item.ext)" :size="28" /><span>{{ kindDisplayLabel(item.kind, item.ext) }}</span><small>{{ item.relativePath }}</small></div><span class="preview-hint">Quick Look</span></button>
+        <div v-if="activeMember.kind === 'audio'" class="audio-preview"><div v-if="audioPeaks.length" class="waveform-bars" aria-hidden="true"><span v-for="(peak, audioPeakIndex) in audioPeaks" :key="audioPeakIndex" :style="{ height: `${Math.max(8, Math.round(peak * 100))}%` }" /></div><audio v-if="activeMember.mediaUrl" controls preload="none" :src="activeMember.mediaUrl" aria-label="音频播放器" /></div>
         <div v-if="item.members.length > 1" class="member-switcher"><button type="button" class="icon-btn" aria-label="上一项" @click="selectMember(-1)"><IconSvg name="chevron-left" :size="12" /></button><span class="member-position">{{ activeMemberIndex + 1 }} / {{ item.members.length }}</span><button type="button" class="icon-btn" aria-label="下一项" @click="selectMember(1)"><IconSvg name="chevron-right" :size="12" /></button></div>
         <div v-if="item.members.length > 1" class="member-strip" role="group" aria-label="切换组内图片"><button v-for="(member, index) in item.members" :key="member.id" type="button" :class="{ 'is-active': activeMember.id === member.id }" :aria-label="`查看第 ${index + 1} 项：${member.title}`" :aria-pressed="activeMember.id === member.id" @click="activeMemberId = member.id"><img v-if="previewImageUrl(member)" :src="previewImageUrl(member)" :alt="member.title" decoding="async" /><IconSvg v-else name="file-text" /></button></div>
       </section>
       <section v-if="item.space !== 'collection'" class="inspector-card tier-card"><button type="button" class="tier-switch" :class="{ 'is-active': item.assetTier === 'asset' }" :disabled="isReadOnly" role="switch" :aria-checked="item.assetTier === 'asset'" @click="emit('toggle-tier', { itemId: item.id, tier: item.assetTier === 'asset' ? 'source' : 'asset' })"><span><IconSvg name="spark" />标为资产（精选）</span><span class="switch-track"><span /></span></button></section>
       <section v-else class="inspector-card collection-save"><h3 class="section-title">转存为资产</h3><div class="collection-save-controls"><select v-model="saveTarget" aria-label="转存目标" :disabled="libraryReadOnly"><option value="" disabled>选择可写文件夹</option><option v-for="mount in writableMounts" :key="mount.uid" :value="mount.uid">{{ mount.name }}</option></select><button type="button" class="btn btn-subtle" :disabled="libraryReadOnly || !writableMounts.length" @click="submitSaveToAsset">转存</button></div></section>
       <section class="inspector-card inspector-fields"><div class="field-group"><div class="field-label-row"><label :for="`title-${item.id}`">标题</label><button v-if="item.relativePath && item.space !== 'collection'" type="button" class="text-button" :disabled="isReadOnly" @click="renameOpen = !renameOpen">重命名文件</button></div><input :id="`title-${item.id}`" v-model="titleDraft" class="field-input" :readonly="isReadOnly" @blur="commitTitle" @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" /><form v-if="renameOpen" class="rename-form" @submit.prevent="rename"><input v-model="renameDraft" class="field-input" aria-label="新文件名" required /><button type="submit" class="btn btn-subtle" :disabled="busy">确认</button></form></div><div class="field-group"><label :for="`note-${item.id}`">备注</label><textarea :id="`note-${item.id}`" v-model="noteDraft" rows="3" class="field-input field-textarea scroller" :readonly="isReadOnly" placeholder="记下想法、用途或出处…" @blur="commitNote" @keydown.meta.enter.prevent="commitNote" @keydown.ctrl.enter.prevent="commitNote" /></div></section>
-      <section class="inspector-card"><h3 class="section-title">标签</h3><div class="tag-list"><span v-for="tag in item.tags" :key="tag" class="tag-chip">#{{ tag }}<button type="button" :disabled="isReadOnly" :aria-label="`移除标签 ${tag}`" @click="emit('remove-tag', { itemId: item.id, tag })"><IconSvg name="close" :size="10" /></button></span><span v-if="!item.tags.length" class="muted-hint">未打标</span></div><form class="add-tag-form" @submit.prevent="submitTag"><input v-model="newTag" class="field-input" aria-label="添加标签" placeholder="标签，回车添加" :readonly="isReadOnly" /><button type="submit" class="btn btn-subtle" :disabled="isReadOnly || !newTag.trim()">添加</button></form></section>
-      <section v-if="item.sourceLinks.length || item.derivedLinks?.length" class="inspector-card lineage-card"><h3 class="section-title">双向血缘</h3><button v-for="source in item.sourceLinks" :key="`source-${source.uid}`" type="button" class="source-link" :class="{ 'is-missing': source.missing }" :disabled="source.missing" :title="source.missing ? '目标已移入废纸篓或不可用' : undefined" @click="emit('jump-to-item', source.uid)"><IconSvg name="link" /><span class="rel-badge">{{ relationKindLabel(source.kind) }}</span><span>{{ source.title || source.uid }}</span></button><button v-for="link in item.derivedLinks ?? []" :key="`derived-${link.uid}`" type="button" class="source-link" :class="{ 'is-missing': link.missing }" :disabled="link.missing" :title="link.missing ? '目标已移入废纸篓或不可用' : undefined" @click="emit('jump-to-item', link.uid)"><IconSvg name="link" /><span class="rel-badge">{{ relationKindLabel(link.kind) }}</span><span>{{ link.title || link.uid }}</span></button></section>
+      <section class="inspector-card"><h3 class="section-title">标签</h3><div class="tag-list"><span v-for="tag in item.tags" :key="tag" class="tag-chip">#{{ tag }}<button type="button" :disabled="isReadOnly" :aria-label="`移除标签 ${tag}`" @click="emit('remove-tag', { itemId: item.id, tag })"><IconSvg name="close" :size="10" /></button></span><span v-if="!item.tags.length" class="muted-hint">暂无标签</span></div><form class="add-tag-form" @submit.prevent="submitTag"><input v-model="newTag" class="field-input" aria-label="添加标签" placeholder="标签，回车添加" :readonly="isReadOnly" /><button type="submit" class="btn btn-subtle" :disabled="isReadOnly || !newTag.trim()">添加</button></form></section>
+      <section v-if="item.sourceLinks.length || item.derivedLinks?.length" class="inspector-card lineage-card"><h3 class="section-title">关联条目</h3><button v-for="source in item.sourceLinks" :key="`source-${source.uid}`" type="button" class="source-link" :class="{ 'is-missing': source.missing }" :disabled="source.missing" :title="source.missing ? '目标已删除或不可用' : undefined" @click="emit('jump-to-item', source.uid)"><IconSvg name="link" /><span class="rel-badge">{{ relationKindLabel(source.kind) }}</span><span>{{ source.title || source.uid }}</span></button><button v-for="link in item.derivedLinks ?? []" :key="`derived-${link.uid}`" type="button" class="source-link" :class="{ 'is-missing': link.missing }" :disabled="link.missing" :title="link.missing ? '目标已删除或不可用' : undefined" @click="emit('jump-to-item', link.uid)"><IconSvg name="link" /><span class="rel-badge">{{ relationKindLabel(link.kind) }}</span><span>{{ link.title || link.uid }}</span></button></section>
       <section v-if="palette.length" class="inspector-card palette-card"><h3 class="section-title">主色板</h3><div class="palette-list"><span v-for="color in palette" :key="color" class="palette-item"><i class="accent-dot" :style="{ backgroundColor: color }" /><code>{{ color.toUpperCase() }}</code></span></div></section>
       <section v-if="item.postText" class="inspector-card"><h3 class="section-title">帖子正文<template v-if="item.postAuthor"> · {{ item.postAuthor }}</template></h3><p class="excerpt scroller">{{ item.postText }}</p></section>
       <section v-if="item.aiSummary" class="inspector-card collapsible-card"><button type="button" class="collapse-btn" :aria-expanded="showSummary" @click="showSummary = !showSummary"><IconSvg :name="showSummary ? 'chevron-down' : 'chevron-right'" :size="12" /><span>AI 概要</span><small>{{ showSummary ? '收起' : '展开' }}</small></button><p v-if="showSummary" class="excerpt scroller">{{ item.aiSummary }}</p></section>
@@ -124,8 +137,8 @@ function relationKindLabel(kind: string): string {
       <button v-if="item.missing" type="button" class="btn btn-subtle relink-btn" :disabled="isReadOnly" @click="relink"><IconSvg name="relink" />重新关联缺失文件</button>
       <div class="action-grid"><button type="button" class="btn btn-subtle" @click="emit('open-item', { itemId: item.id, action: 'default' })"><IconSvg name="external" />打开</button><button type="button" class="btn btn-subtle" :disabled="!item.localFilePath" @click="emit('open-item', { itemId: item.id, action: 'reveal' })"><IconSvg name="finder" />访达</button><button type="button" class="btn btn-subtle" @click="emit('copy-ref', { itemId: item.id, kind: 'path' })"><IconSvg name="copy" />复制路径</button><button type="button" class="btn btn-subtle" @click="emit('copy-ref', { itemId: item.id, kind: 'markdown' })"><IconSvg name="link" />复制链接</button></div>
       <button type="button" class="btn btn-danger-quiet trash-full-btn" :disabled="isReadOnly" @click="emit('delete-item', item.id)"><IconSvg name="trash" />移入废纸篓</button>
-      <span v-if="isReadOnly" class="readonly-note"><IconSvg name="lock" :size="12" />当前库或目录为只读，编辑操作已停用</span>
-      <span v-if="loading" class="loading-tip" role="status">正在同步详情…</span>
+      <span v-if="isReadOnly" class="readonly-note"><IconSvg name="lock" :size="12" />只读，无法编辑</span>
+      <span v-if="loading" class="loading-tip" role="status">加载中…</span>
     </div>
   </aside>
 </template>
@@ -138,7 +151,13 @@ function relationKindLabel(kind: string): string {
 .inspector-body { flex: 1; overflow-y: auto; min-height: 0; padding: var(--ds-space-xl) var(--ds-space-lg) var(--ds-space-2xl); display: flex; flex-direction: column; gap: var(--ds-space-xl); }
 .preview-section { flex: none; display: flex; flex-direction: column; gap: var(--ds-space-sm); container-type: inline-size; }
 .preview-box { position: relative; width: 100%; height: 190px; border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-primary); border-radius: var(--ds-radius-xl); box-shadow: var(--ds-shadow-raised); overflow: hidden; display: grid; place-items: center; }
-.preview-image-stack { position: relative; width: 100%; height: 100%; }
+/* 020：预览栈改绝对定位填满按钮——此前靠网格内 height:100% 撑高，WKWebView 下高度塌陷为 0、图片不可见（iframe 同为绝对定位故正常）。 */
+.preview-image-stack { position: absolute; inset: 0; }
+.preview-html { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; background: transparent; }
+.audio-preview { display: flex; flex-direction: column; gap: var(--ds-space-md); padding: var(--ds-space-lg); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-xl); background: var(--ds-background-primary); box-shadow: var(--ds-shadow-raised); }
+.audio-preview audio { width: 100%; height: 32px; }
+.waveform-bars { height: 48px; display: flex; align-items: center; gap: 3px; }
+.waveform-bars span { flex: 1; min-height: 8%; border-radius: var(--ds-radius-full); background: var(--ds-accent); }
 :deep(.preview-image), :deep(.preview-blurhash) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 :deep(.preview-image) { z-index: 1; }
 :deep(.preview-blurhash) { object-fit: cover; filter: blur(12px); transform: scale(1.12); }

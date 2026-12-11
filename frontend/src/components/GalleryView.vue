@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { GridViewMode, ItemGroupDTO, ItemSummaryDTO } from '../types/ipc'
-import { formatTimeShort, kindDisplayLabel, kindPlaceholderIcon, previewImageUrl } from '../utils/format'
+import { formatTimeShort, isEpubExt, isFontExt, kindDisplayLabel, kindPlaceholderIcon, previewImageUrl } from '../utils/format'
 import { findNextInLayout, type SpatialDirection } from '../utils/spatialNav'
 import { anchorScrollTop, collectVisible, computeMaxNodes, findTopAnchor, VIRTUAL_BUFFER_PX, type ScrollAnchor } from '../utils/virtualLayout'
 import { layoutGallery, titleBlockHeight, type PositionedItem } from '../utils/gridLayout'
 import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
 import { hdDecodeQueue, useHeldImage } from '../composables/useHeldImage'
+import { decodeAudioPeaks } from '../utils/waveform'
 import IconSvg from './IconSvg.vue'
 
 /** 卡片媒体：双层暂留防闪 + BlurHash 底 + 高清队列升级的轻量包装（渲染函数写法保持单文件内聚）。 */
@@ -32,6 +33,30 @@ const HeldCardImage = defineComponent({
   },
 })
 
+/** 字体字样卡（020，借 Pond FontCardPreview）：用 FontFace 实载字体文件渲染字样；失败回落系统字体，卸载删字体。 */
+const FontSpecimen = defineComponent({
+  name: 'FontSpecimen',
+  props: { cover: { type: Object as () => ItemSummaryDTO, required: true } },
+  setup(props) {
+    const family = computed(() => `assetry-card-${(props.cover.uid || props.cover.id).replace(/[^a-zA-Z0-9_-]/g, '')}`)
+    const loaded = ref(false)
+    let face: FontFace | null = null
+    onMounted(async () => {
+      if (!props.cover.mediaUrl || typeof FontFace === 'undefined') return
+      try {
+        face = new FontFace(family.value, `url("${props.cover.mediaUrl}")`)
+        await face.load()
+        document.fonts.add(face)
+        loaded.value = true
+      } catch { loaded.value = false }
+    })
+    onBeforeUnmount(() => { if (face) document.fonts.delete(face) })
+    return () => h('div', { class: 'font-placeholder', 'aria-hidden': 'true', style: loaded.value ? { fontFamily: family.value } : undefined }, [
+      h('span', 'ABCDEFG'), h('span', 'abcdefg'), h('span', '0123456'),
+    ])
+  },
+})
+
 const props = withDefaults(defineProps<{
   groups: ItemGroupDTO[]; selectedIds: Set<string>; primarySelectedId: string | null
   loading: boolean; connected: boolean; hasActiveFilters: boolean
@@ -54,6 +79,8 @@ const scroller = ref<HTMLElement | null>(null)
 const viewportWidth = ref(800)
 const viewportHeight = ref(600)
 const scrollTop = ref(0)
+/** 上一帧列数（020 迟滞）：布局稳定后再回写，避免拖拽临界宽度反复跳列。 */
+const prevColumnCount = ref(0)
 let observer: ResizeObserver | null = null
 let frame = 0
 
@@ -70,6 +97,7 @@ const layoutData = computed(() => {
     viewportWidth: viewportWidth.value,
     density: props.gridDensity,
     showCardTitles: props.showCardTitles,
+    prevColumnCount: prevColumnCount.value,
   })
   return {
     ...data,
@@ -78,6 +106,7 @@ const layoutData = computed(() => {
   }
 })
 const layouts = computed<CardLayout[]>(() => layoutData.value.items)
+watch(() => layoutData.value.columnCount, (count) => { prevColumnCount.value = count })
 const canvasHeight = computed(() => layoutData.value.canvasHeight)
 const maxNodes = computed(() => computeMaxNodes({
   viewportH: viewportHeight.value,
@@ -207,6 +236,10 @@ function markBrokenSrc(src: string) {
 /** 019 悬停播：hoverVideoId 记录当前悬停卡，失败地址只禁本次悬停不换卡面（hoverOnly 语义）。 */
 const hoverVideoId = ref('')
 const hoverFailedSrc = ref('')
+/** 020：网页悬停实时预览与音频波形状态（与视频悬停同一手势，互斥由条目类型天然保证）。 */
+const hoverWebId = ref('')
+const hoverAudioId = ref('')
+const audioPeaks = ref<Record<string, number[]>>({})
 function hoverVideoUrlFor(group: ItemGroupDTO): string {
   return group.hoverVideoUrl || (group.cover.kind === 'video' ? group.cover.mediaUrl : '')
 }
@@ -217,12 +250,28 @@ function canHoverPlay(): boolean {
   return true
 }
 function onCardMediaEnter(item: CardLayout) {
+  if (!canHoverPlay()) return
   const url = hoverVideoUrlFor(item.group)
-  if (!url || url === hoverFailedSrc.value || !canHoverPlay()) return
-  hoverVideoId.value = item.id
+  if (url && url !== hoverFailedSrc.value) hoverVideoId.value = item.id
+  // 020 网页悬停：沙箱 iframe 实时渲染 HTML 动画（列表视图不启用，尺寸太小无意义）。
+  if (props.gridView !== 'list' && item.group.cover.hoverHtmlUrl) hoverWebId.value = item.id
+  // 020 音频悬停：解码真实音频波形（失败保持占位图标，不伪造波形）。
+  if (item.group.cover.kind === 'audio' && item.group.cover.mediaUrl) {
+    hoverAudioId.value = item.id
+    void decodeAudioPeaks(item.group.cover.mediaUrl, 40).then((peaks) => {
+      if (peaks.length) audioPeaks.value = { ...audioPeaks.value, [item.id]: peaks }
+    })
+  }
 }
 function onCardMediaLeave(item: CardLayout) {
   if (hoverVideoId.value === item.id) hoverVideoId.value = ''
+  if (hoverWebId.value === item.id) hoverWebId.value = ''
+  if (hoverAudioId.value === item.id) hoverAudioId.value = ''
+}
+/** 网页悬停框：与卡面媒体区同尺寸全幅呈现（020）。曾试 960px 虚拟宽缩放，
+ * 但超大离屏 iframe 会被 WebKit 暂停 CSS 动画；同尺寸 iframe 动画可见，桌面排版的页面会裁切。 */
+function webFrameStyle(item: CardLayout) {
+  return { width: `${Math.max(1, Math.round(item.width))}px`, height: `${Math.max(1, Math.round(mediaHeight(item)))}px` }
 }
 function playHoverVideo(event: Event) {
   const v = event.currentTarget as HTMLVideoElement
@@ -234,6 +283,8 @@ function onHoverVideoError(group: ItemGroupDTO) {
 /** 019 乙：text/code 有正文节选时走节选封面，不再用 QL 方图当卡面（检查器仍用 QL 原图）。 */
 function coverThumbUrl(cover: ItemSummaryDTO): string {
   if ((cover.kind === 'text' || cover.kind === 'code') && cover.previewText) return ''
+  // 020：字体/EPUB/压缩包的 Quick Look 缩略图只是系统文件图标，盖掉它改走专用可视化卡面。
+  if (isFontExt(cover.ext) || isEpubExt(cover.ext) || cover.kind === 'archive') return ''
   return previewImageUrl(cover)
 }
 function blurHashUrl(cover: ItemSummaryDTO): string {
@@ -282,8 +333,12 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
           <img v-if="blurHashUrl(item.group.cover)" :src="blurHashUrl(item.group.cover)" alt="" aria-hidden="true" class="media-blurhash" />
           <HeldCardImage v-if="coverThumbUrl(item.group.cover) && !brokenSrcs[coverThumbUrl(item.group.cover)]" :cover="item.group.cover" :alt="item.group.displayTitle || item.group.cover.title" @hd-ready="upgradeToHd(item.group.cover, $event)" @broken="markBrokenSrc" />
           <video v-if="hoverVideoId === item.id && hoverVideoUrlFor(item.group) && hoverFailedSrc !== hoverVideoUrlFor(item.group)" class="media-video" :src="hoverVideoUrlFor(item.group)" muted loop playsinline preload="auto" :aria-label="item.group.displayTitle || item.group.cover.title" @loadedmetadata="playHoverVideo" @error="onHoverVideoError(item.group)" />
+          <iframe v-if="gridView !== 'list' && hoverWebId === item.id && item.group.cover.hoverHtmlUrl" class="media-html" :style="webFrameStyle(item)" :src="item.group.cover.hoverHtmlUrl" sandbox="allow-scripts" loading="lazy" referrerpolicy="no-referrer" tabindex="-1" aria-hidden="true" />
+          <div v-if="hoverAudioId === item.id && audioPeaks[item.id]" class="media-waveform" aria-hidden="true"><span v-for="(peak, peakIndex) in audioPeaks[item.id]" :key="peakIndex" :style="{ height: `${Math.max(8, Math.round(peak * 100))}%` }" /></div>
           <div v-else-if="item.group.cover.previewText" class="text-placeholder"><p>{{ item.group.cover.previewText }}</p></div>
-          <div v-else class="doc-placeholder"><IconSvg :name="kindPlaceholderIcon(item.group.cover.kind)" :size="34" class="doc-icon" /><span class="doc-chip">{{ (item.group.cover.ext || kindDisplayLabel(item.group.cover.kind)).toUpperCase() }}</span><span class="doc-kind">{{ kindDisplayLabel(item.group.cover.kind, item.group.cover.ext) }}</span></div>
+          <FontSpecimen v-else-if="isFontExt(item.group.cover.ext)" :cover="item.group.cover" />
+          <div v-else-if="isEpubExt(item.group.cover.ext)" class="epub-cover"><IconSvg name="book" :size="30" class="doc-icon" /><span class="epub-title">{{ item.group.displayTitle || item.group.cover.title }}</span><span class="doc-chip">EPUB</span></div>
+          <div v-else class="doc-placeholder"><IconSvg :name="kindPlaceholderIcon(item.group.cover.kind, item.group.cover.ext)" :size="34" class="doc-icon" /><span class="doc-chip">{{ (item.group.cover.ext || kindDisplayLabel(item.group.cover.kind)).toUpperCase() }}</span><span class="doc-kind">{{ kindDisplayLabel(item.group.cover.kind, item.group.cover.ext) }}</span></div>
           <span v-if="selectedIds.has(item.id)" class="select-check"><IconSvg name="check" :size="12" /></span>
           <div class="media-badges"><span v-if="item.group.cover.assetTier === 'asset'" class="badge is-asset">精选</span><span v-if="item.group.memberCount > 1" class="badge">{{ item.group.memberCount }} 项</span><span v-if="item.group.hasVideo || item.group.cover.kind === 'video'" class="badge">视频</span><span v-if="item.group.cover.missing" class="badge is-warn">缺失</span></div>
           <button type="button" class="card-menu-btn" :aria-label="`更多操作：${item.group.displayTitle || item.group.cover.title}`" @click.stop="menuButton(item.group, $event)"><IconSvg name="more" /></button>
@@ -303,6 +358,12 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .card-media { position: relative; overflow: hidden; border-radius: var(--ds-radius-xl); background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); box-shadow: var(--ds-shadow-border); transition: box-shadow var(--ds-duration-snap) var(--ds-easing-snap), border-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .media-img { display: block; width: 100%; height: 100%; object-fit: cover; position: relative; z-index: 1; }
 .media-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; background: #000; }
+.media-html { position: absolute; inset: 0; border: 0; pointer-events: none; z-index: 1; background: transparent; }
+.media-waveform { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; gap: 3px; padding: 14px 18px; background: var(--ds-media-background); opacity: .92; }
+.media-waveform span { flex: 1; min-height: 8%; border-radius: var(--ds-radius-full); background: var(--ds-accent); }
+.font-placeholder { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; position: relative; z-index: 1; background: var(--ds-background-secondary); color: var(--ds-foreground-primary); font-size: 22px; line-height: 1.3; letter-spacing: .02em; }
+.epub-cover { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px; position: relative; z-index: 1; background: radial-gradient(circle at 50% 30%, var(--ds-background-tertiary), transparent 55%), var(--ds-background-secondary); text-align: center; }
+.epub-title { font-family: Georgia, 'Songti SC', 'STSong', serif; font-size: 16px; line-height: 1.45; color: var(--ds-foreground-primary); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .media-blurhash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: blur(12px) saturate(1.1); transform: scale(1.15); z-index: 0; }
 .asset-card.is-selected .card-media { border-color: var(--ds-accent); box-shadow: 0 0 0 1px var(--ds-accent), var(--ds-shadow-raised); }
 .doc-placeholder { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; position: relative; z-index: 1; background: radial-gradient(circle at 50% 34%, var(--ds-background-tertiary), transparent 44%), var(--ds-background-secondary); }
@@ -320,7 +381,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .card-menu-btn:hover { background: var(--ds-surface-primary); }
 .asset-card:hover .card-menu-btn, .asset-card:focus-within .card-menu-btn { opacity: 1; }
 @media (hover: none) { .card-menu-btn { opacity: 1; } }
-.card-body { padding: 8px 4px 0; }
+.card-body { padding: 10px 8px 0; }
 .card-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
 .card-foot { display: flex; justify-content: space-between; gap: 8px; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); margin-top: 4px; min-width: 0; }
 .card-foot > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

@@ -215,10 +215,10 @@ defineExpose({ refreshQueue: () => loadQueue(currentItemId.value) })
 
 <template>
   <section class="triage-stage" aria-labelledby="triage-stage-title">
-    <header class="triage-head"><div><h2 id="triage-stage-title">待整理</h2><p>每次只处理一张卡，保留原始资料的可逆整理。</p></div><span class="triage-count">{{ items.length }} 张待整理</span></header>
+    <header class="triage-head"><div><h2 id="triage-stage-title">待整理</h2><p>每次处理一张卡，可随时撤回。</p></div><span class="triage-count">{{ items.length }} 张待整理</span></header>
     <p v-if="error" class="triage-error" role="alert">{{ error }}</p>
     <div v-if="loading && !items.length" class="triage-empty" role="status"><IconSvg name="triage" :size="28" /><p>正在准备待整理卡片…</p></div>
-    <div v-else-if="!items.length" class="triage-empty"><span class="empty-orbit"><IconSvg name="check" :size="26" /></span><h3>待整理已清空</h3><p>新收到的原始资料会在这里等待确认。键盘 P 收为资产，H 延后 3 天。</p><button type="button" class="btn btn-subtle" :disabled="loading" @click="loadQueue()"><IconSvg name="refresh" :size="12" />重新检查</button></div>
+    <div v-else-if="!items.length" class="triage-empty"><span class="empty-orbit"><IconSvg name="check" :size="26" /></span><h3>待整理已清空</h3><p>新收到的文件会在这里等待确认。按 P 收为资产，按 H 延后 3 天。</p><button type="button" class="btn btn-subtle" :disabled="loading" @click="loadQueue()"><IconSvg name="refresh" :size="12" />重新检查</button></div>
     <template v-else>
       <div class="triage-deck" role="group" aria-label="待整理叠堆卡片">
         <div v-for="entry in visibleCards.slice().reverse()" :key="entry.group.key || entry.group.cover.id" class="deck-slot" :style="{ '--deck-depth': entry.depth, zIndex: 10 - entry.depth }" :aria-hidden="entry.depth > 0">
@@ -229,8 +229,8 @@ defineExpose({ refreshQueue: () => loadQueue(currentItemId.value) })
                 <HeldDeckImage v-else-if="previewImageUrl(entry.group.cover)" :cover="entry.group.cover" />
                 <div v-else class="deck-fallback"><IconSvg :name="entry.group.cover.kind === 'note' || entry.group.cover.kind === 'text' ? 'file-text' : 'folder'" :size="32" /><span>{{ kindDisplayLabel(entry.group.cover.kind, entry.group.cover.ext) }}</span><p>{{ entry.group.displayTitle || entry.group.cover.title }}</p></div>
                 <span v-if="entry.group.memberCount > 1" class="deck-group-badge">{{ entry.group.memberCount }} 项</span>
-                <span v-if="entry.depth === 0 && dragTone === 'keep'" class="deck-stamp is-keep">收为资产 · KEEP</span>
-                <span v-if="entry.depth === 0 && dragTone === 'snooze'" class="deck-stamp is-snooze">延后 3 天 · SNOOZE</span>
+                <span v-if="entry.depth === 0 && dragTone === 'keep'" class="deck-stamp is-keep">收为资产</span>
+                <span v-if="entry.depth === 0 && dragTone === 'snooze'" class="deck-stamp is-snooze">延后 3 天</span>
               </div>
               <footer v-if="entry.depth === 0" class="deck-caption"><h3>{{ entry.group.displayTitle || entry.group.cover.title || '未命名条目' }}</h3><p><span>{{ currentMount?.name || '未挂载目录' }}</span><span> · </span><time :datetime="entry.group.cover.createdAt">{{ formatDateTime(entry.group.cover.createdAt) }}</time><span v-if="currentReadOnly"> · 只读</span></p></footer>
             </div>

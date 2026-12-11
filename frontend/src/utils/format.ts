@@ -54,17 +54,38 @@ export function kindDisplayLabel(kind: string, ext?: string): string {
 }
 
 /** 卡面/检查器兜底图标：无 QL 缩略图时按类型给大图标（对标 Pond 文件图标的分类呈现），图标名须与 IconSvg 类型联合一致。 */
-export function kindPlaceholderIcon(kind: string): 'video' | 'music' | 'archive' | 'globe' | 'gallery' | 'code' | 'file-text' {
+export function kindPlaceholderIcon(kind: string, ext?: string): 'video' | 'music' | 'archive' | 'globe' | 'gallery' | 'code' | 'file-text' | 'pdf' | 'doc' | 'sheet' | 'slides' | 'book' | 'model' {
+  const e = (ext || '').replace(/^\./, '').toLowerCase()
   switch (kind) {
     case 'video': return 'video'
     case 'audio': return 'music'
     case 'archive': return 'archive'
+    case 'pdf': return 'pdf'
+    case 'doc':
+      if (['xlsx', 'xls', 'csv', 'ods', 'numbers'].includes(e)) return 'sheet'
+      if (['pptx', 'ppt', 'odp', 'key'].includes(e)) return 'slides'
+      if (e === 'epub') return 'book'
+      return 'doc'
     case 'web':
     case 'link': return 'globe'
     case 'image': return 'gallery'
     case 'code': return 'code'
+    case 'other':
+      if (['glb', 'gltf', 'obj', 'stl', 'fbx', 'ply', '3mf', 'dae'].includes(e)) return 'model'
+      return 'file-text'
     default: return 'file-text'
   }
+}
+
+/** 字体文件扩展（020 卡面字样预览走 FontFace 实载，见 GalleryView）。 */
+export function isFontExt(ext?: string): boolean {
+  const e = (ext || '').replace(/^\./, '').toLowerCase()
+  return ['ttf', 'otf', 'woff', 'woff2'].includes(e)
+}
+
+/** EPUB 电子书扩展（020 卡面走书名封面，无真封面图时不伪造）。 */
+export function isEpubExt(ext?: string): boolean {
+  return (ext || '').replace(/^\./, '').toLowerCase() === 'epub'
 }
 
 export function formatBytes(bytes: number): string {

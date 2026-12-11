@@ -293,7 +293,7 @@ func (m *Manager) detectConflictLocked() (Conflict, error) {
 		if running {
 			return Conflict{
 				Kind:    ConflictTendederoRunning,
-				Message: "检测到 Tendedero 正在运行。为避免两方退出时互相覆盖还原值，请先退出 Tendedero，再点「立即接棒」由 assetry 接管截图。",
+				Message: "Tendedero 正在运行，截图接管暂停。退出后点「立即接棒」即可接管。",
 			}, nil
 		}
 	}

@@ -54,7 +54,17 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", cc)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if isDangerousWebAsset(target, f) {
+	// 网页预览路由（020）：只供沙箱 iframe 渲染本地 HTML 动画。内容安全策略禁一切外网与
+	// 同源访问（default-src 'none'），仅允许内联脚本/样式与自带图片媒体；配合前端 iframe
+	// sandbox 属性（allow-scripts，无 allow-same-origin），页面无法触达主窗口或其他条目。
+	if route == "web" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob: assetry-media:; media-src data: blob: assetry-media:; font-src data: assetry-media:; connect-src 'none'; sandbox allow-scripts")
+	} else if strings.EqualFold(filepath.Ext(target), ".svg") {
+		// SVG 本身按图片类型服务（<img> 场景安全），CSP 沙箱头保证被直接打开时脚本不执行。
+		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	} else if isDangerousWebAsset(target, f) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	}
 	http.ServeContent(w, r, filepath.Base(target), info.ModTime(), f)
@@ -91,7 +101,7 @@ func parseMediaPath(r *http.Request) (route, uid string, ok bool) {
 		return "", "", false
 	}
 	route, uid = strings.ToLower(parts[0]), parts[1]
-	if (route != "item" && route != "thumb") || uid == "" || uid == "." || uid == ".." || strings.ContainsAny(uid, `/\`) {
+	if (route != "item" && route != "thumb" && route != "web") || uid == "" || uid == "." || uid == ".." || strings.ContainsAny(uid, `/\`) {
 		return "", "", false
 	}
 	return route, uid, true
@@ -115,6 +125,14 @@ func (s *Service) resolveMediaLockFree(route, rawUID string) (string, error) {
 	}
 	switch route {
 	case "item":
+		return verifyMediaEntryFile(snap, entry)
+	case "web":
+		// 网页预览只放行真正的 HTML 文件；其余扩展一律拒绝，防止把任意文件当页面执行。
+		switch strings.ToLower(filepath.Ext(entry.LocalFilePath)) {
+		case ".html", ".htm", ".xhtml":
+		default:
+			return "", errMediaNotFound
+		}
 		return verifyMediaEntryFile(snap, entry)
 	case "thumb":
 		if entry.ThumbPath != "" && snap.ThumbsReal != "" && regularFileWithinResolved(snap.ThumbsReal, entry.ThumbPath) {

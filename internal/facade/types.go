@@ -61,6 +61,9 @@ type ItemSummaryDTO struct {
 	DominantColors []string `json:"dominantColors,omitempty"`
 	// PreviewText 为笔记类正文节选（019 富占位），仅 note 类填充、无数据时省略。
 	PreviewText string `json:"previewText,omitempty"`
+	// HoverHTMLURL 为本地 HTML 条目的沙箱网页预览地址（web 路由），仅 .html/.htm 填充；
+	// 经内容安全策略禁网，只能在沙箱 iframe 中渲染动画，不能访问主窗口。
+	HoverHTMLURL string `json:"hoverHtmlUrl,omitempty"`
 }
 
 type ItemGroupDTO struct {

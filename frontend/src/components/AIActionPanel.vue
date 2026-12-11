@@ -154,7 +154,7 @@ async function saveMarkdown() {
     })
     saveOpen.value = false
     emit('derived-created', created)
-    emit('toast', `已另存派生 Markdown「${created.title}」，双向血缘已建立`)
+    emit('toast', `已另存派生 Markdown「${created.title}」，双向关联已建立`)
   } catch (cause) { error.value = errorText(cause, '另存派生 Markdown 失败') }
   finally { writeBusy.value = false }
 }
@@ -184,21 +184,21 @@ onBeforeUnmount(() => { disposed = true; requestSeq++; emit('ai-running', false)
         <button type="button" class="btn btn-subtle" :disabled="writeBusy" @click="copyResult"><IconSvg name="copy" :size="12" />复制</button>
         <button v-if="allowInsert" type="button" class="btn btn-subtle" :disabled="writeBusy" @click="insert('selection')">插入光标 / 替换划选</button>
         <button v-if="allowInsert" type="button" class="btn btn-subtle" :disabled="writeBusy" @click="insert('end')">插入文末</button>
-        <button v-if="allowNoteAppend" type="button" class="btn btn-subtle" :disabled="!canAppend || writeBusy" :title="!canAppend ? '当前条目为只读，仍可运行与复制' : '对比当前备注与追加后的内容'" @click="diffOpen = !diffOpen; saveOpen = false">追加到备注</button>
+        <button v-if="allowNoteAppend" type="button" class="btn btn-subtle" :disabled="!canAppend || writeBusy" :title="!canAppend ? '只读，可运行并复制' : '预览变更'" @click="diffOpen = !diffOpen; saveOpen = false">追加到备注</button>
         <button type="button" class="btn btn-subtle" :disabled="!canWrite || !writableMounts.length || writeBusy" @click="saveOpen = !saveOpen; diffOpen = false">另存为派生 Markdown</button>
       </div>
-      <p v-if="!canAppend && allowNoteAppend" class="ai-readonly-hint">只读条目不可追加备注，仍可运行、复制或另存到可写文件夹。</p>
+      <p v-if="!canAppend && allowNoteAppend" class="ai-readonly-hint">只读条目无法追加，可复制或另存。</p>
       <section v-if="diffOpen" class="ai-diff-card" aria-labelledby="ai-diff-title">
         <div class="ai-diff-heading"><h4 id="ai-diff-title">确认追加到备注</h4><span>绿色为新增内容</span></div>
         <div class="ai-diff-columns"><div><h5>当前备注</h5><pre>{{ result.currentNote || '（空）' }}</pre></div><div><h5>追加后的新内容</h5><pre>{{ previewNote }}</pre></div></div>
         <div class="ai-diff-lines" aria-label="逐行变更"><div v-for="(line, index) in diffLines" :key="`${index}-${line.text}`" :class="`is-${line.kind}`"><span aria-hidden="true">{{ line.kind === 'added' ? '+' : ' ' }}</span>{{ line.text || ' ' }}</div></div>
-        <p>确认时校验生成时的备注基线；如期间被修改，将保留两版并提示冲突。</p>
+        <p>备注已变更时将提示冲突，不会覆盖。</p>
         <div class="ai-confirm-row"><button type="button" class="btn btn-subtle" :disabled="writeBusy" @click="diffOpen = false">返回</button><button type="button" class="btn btn-primary" :disabled="writeBusy" @click="applyNote">{{ writeBusy ? '正在校验并写入…' : '确认写入' }}</button></div>
       </section>
       <section v-if="saveOpen" class="ai-save-card" aria-labelledby="ai-save-title">
         <h4 id="ai-save-title">另存到在线可写文件夹</h4>
         <label>目标文件夹<select v-model="targetMountUid" aria-label="派生 Markdown 目标文件夹" :disabled="writeBusy"><option value="" disabled>选择可写文件夹</option><option v-for="mount in writableMounts" :key="mount.uid" :value="mount.uid">{{ mount.name }}</option></select></label>
-        <p>将创建独立 Markdown，并建立来源与派生条目的双向血缘。</p>
+        <p>将创建新笔记并关联原文。</p>
         <div class="ai-confirm-row"><button type="button" class="btn btn-subtle" :disabled="writeBusy" @click="saveOpen = false">取消</button><button type="button" class="btn btn-primary" :disabled="!targetMountUid || writeBusy" @click="saveMarkdown">{{ writeBusy ? '正在创建…' : '确认另存' }}</button></div>
       </section>
     </template>

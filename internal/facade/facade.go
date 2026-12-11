@@ -804,6 +804,14 @@ func (s *Service) buildSummary(st *core.LibraryStore, item model.AssetItem) Item
 	if item.ThumbPath != "" || (item.Kind == model.AssetKindImage && absPath != "") {
 		dto.ThumbURL = mediaScheme + "://thumb/" + item.UID + verSuffix
 	}
+	// 本地 HTML 悬停实时预览（020）：仅 .html/.htm 且文件在盘时给沙箱 web 路由地址，
+	// 前端在卡片悬停时以沙箱 iframe 渲染；其余格式省略，前端回落静态缩略图。
+	if absPath != "" && item.Kind == model.AssetKindWeb {
+		switch strings.TrimPrefix(strings.ToLower(item.Ext), ".") {
+		case "html", "htm":
+			dto.HoverHTMLURL = mediaScheme + "://web/" + item.UID + verSuffix
+		}
+	}
 	return dto
 }
 

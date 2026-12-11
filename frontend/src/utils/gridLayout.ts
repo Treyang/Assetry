@@ -16,6 +16,8 @@ export interface LayoutOptions {
   /** 密度 0–1：0 更紧凑（更多列/更矮行），1 更宽松。 */
   density: number
   showCardTitles: boolean
+  /** 上一帧列数（拖拽迟滞用，020）：传入后列数变化需越过迟滞带，避免临界宽度反复跳列。 */
+  prevColumnCount?: number
 }
 
 export interface PositionedItem<T extends LayoutInputItem = LayoutInputItem> {
@@ -59,6 +61,24 @@ export function columnCountForWidth(width: number, density: number): number {
   return Math.max(1, Math.min(8, Math.floor((usable + GALLERY_GAP) / target)))
 }
 
+/** 列数迟滞带（px）：增列或减列都要比临界宽度多走 24px 才生效，拖拽窗口时不反复跳列。 */
+export const COLUMN_HYSTERESIS_PX = 24
+
+/** 带迟滞的列数：无上一帧时同 columnCountForWidth；有上一帧时在 ±24px 带内保持旧列数。 */
+export function columnCountForWidthStable(width: number, density: number, prev: number): number {
+  const raw = columnCountForWidth(width, density)
+  const previous = Math.floor(prev)
+  if (!Number.isFinite(previous) || previous < 1 || raw === previous) return raw
+  const usable = Math.max(0, width - GALLERY_PAD * 2)
+  const target = targetColumnWidth(density)
+  if (raw > previous) {
+    // 增列临界：usable ≥ n·target − gap；迟滞要求再多走 hysteresis。
+    return usable >= (raw) * target - GALLERY_GAP + COLUMN_HYSTERESIS_PX ? raw : previous
+  }
+  // 减列临界：usable < prev·target − gap；迟滞要求低于临界 hysteresis 才生效。
+  return usable < previous * target - GALLERY_GAP - COLUMN_HYSTERESIS_PX ? raw : previous
+}
+
 /** 卡片正文（标题/元信息）高度；隐藏标题时收为 0。 */
 export function titleBlockHeight(options: Pick<LayoutOptions, 'showCardTitles' | 'mode'>): number {
   if (options.mode === 'list') return 0
@@ -85,11 +105,15 @@ export function layoutGallery<T extends LayoutInputItem>(items: readonly T[], op
 }
 
 function layoutColumns<T extends LayoutInputItem>(items: readonly T[], options: LayoutOptions): GalleryLayout<T> {
-  const width = Math.max(120, options.viewportWidth)
-  const columnCount = columnCountForWidth(width, options.density)
+  const width = Math.max(120, Math.floor(options.viewportWidth))
+  const columnCount = options.prevColumnCount && options.prevColumnCount >= 1
+    ? columnCountForWidthStable(width, options.density, options.prevColumnCount)
+    : columnCountForWidth(width, options.density)
   const gap = GALLERY_GAP
   const pad = GALLERY_PAD
-  const cardWidth = (width - pad * 2 - gap * (columnCount - 1)) / columnCount
+  // 卡宽向下取整锁定整数像素（020）：分数卡宽在不同 x 偏移上会被浏览器取整成 ±1px，
+  // 表现为同行卡片宽窄不一、边框发虚；取整后余量 < 列数 px，靠右自然留白不可察觉。
+  const cardWidth = Math.max(1, Math.floor((width - pad * 2 - gap * (columnCount - 1)) / columnCount))
   const titleHeight = titleBlockHeight(options)
   const bottoms = Array.from({ length: columnCount }, () => 0)
   const columns: PositionedItem<T>[][] = Array.from({ length: columnCount }, () => [])
@@ -98,7 +122,7 @@ function layoutColumns<T extends LayoutInputItem>(items: readonly T[], options: 
   items.forEach((item, index) => {
     const mediaHeight = options.mode === 'grid'
       ? cardWidth
-      : item.hasMedia ? cardWidth / safeRatio(item) : 132
+      : Math.round(item.hasMedia ? cardWidth / safeRatio(item) : 132)
     const height = mediaHeight + titleHeight
     const column = options.mode === 'grid'
       ? index % columnCount
@@ -122,7 +146,7 @@ function layoutColumns<T extends LayoutInputItem>(items: readonly T[], options: 
 }
 
 function layoutJustified<T extends LayoutInputItem>(items: readonly T[], options: LayoutOptions): GalleryLayout<T> {
-  const width = Math.max(120, options.viewportWidth)
+  const width = Math.max(120, Math.floor(options.viewportWidth))
   const pad = GALLERY_PAD
   const gap = GALLERY_GAP
   const titleHeight = titleBlockHeight(options)
@@ -138,20 +162,28 @@ function layoutJustified<T extends LayoutInputItem>(items: readonly T[], options
   const flushRow = (isLast: boolean) => {
     if (!row.length) return
     const gapTotal = gap * (row.length - 1)
-    // 理想行高：按宽高比总和铺满整行；末行左对齐不拉伸。
-    let rowHeight = (usable - gapTotal) / rowRatioSum
-    if (isLast) rowHeight = Math.min(rowHeight, targetRowHeight * 1.2)
-    rowHeight = Math.max(80, rowHeight)
-    let x = pad
+    // 理想行高：按宽高比总和铺满整行；末行左对齐不拉伸。整数锁定（020）：行高与卡宽
+    // 全部取整，非末行用累计取整精确铺满（每卡宽差至多 1px 属填充算法本身，不是错位）。
+    let idealRowHeight = (usable - gapTotal) / rowRatioSum
+    if (isLast) idealRowHeight = Math.min(idealRowHeight, targetRowHeight * 1.2)
+    const rowHeight = Math.max(80, Math.floor(idealRowHeight))
+    const fillWidth = isLast ? null : usable - gapTotal
+    let cursor = 0 // 已分配累计理想宽度（不含间距）
+    let roundedCursor = 0 // 累计取整后的实际右界，下一卡从此处接续
     row.forEach((item, index) => {
-      let cardWidth = rowHeight * safeRatio(item)
-      if (isLast && index === row.length - 1) cardWidth = Math.min(cardWidth, usable - (x - pad))
+      const ideal = fillWidth !== null
+        ? fillWidth * (safeRatio(item) / rowRatioSum)
+        : rowHeight * safeRatio(item)
+      cursor += ideal
+      const nextRounded = Math.round(cursor)
+      const cardWidth = Math.max(1, nextRounded - roundedCursor)
+      const x = pad + roundedCursor + gap * index
       const height = rowHeight + titleHeight
       const positioned: PositionedItem<T> = { item, id: item.id, x, y, width: cardWidth, height, column: 0 }
       out.push(positioned)
       columns[0].push(positioned)
       if (height < minCardHeight) minCardHeight = height
-      x += cardWidth + gap
+      roundedCursor = nextRounded
     })
     y += rowHeight + titleHeight + gap
     row = []
@@ -175,7 +207,7 @@ function layoutJustified<T extends LayoutInputItem>(items: readonly T[], options
 export const LIST_ROW_HEIGHT = 72
 
 function layoutList<T extends LayoutInputItem>(items: readonly T[], options: LayoutOptions): GalleryLayout<T> {
-  const width = Math.max(120, options.viewportWidth)
+  const width = Math.max(120, Math.floor(options.viewportWidth))
   const pad = GALLERY_PAD
   const rowWidth = width - pad * 2
   const columns: PositionedItem<T>[][] = [[]]

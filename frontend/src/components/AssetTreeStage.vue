@@ -26,7 +26,7 @@ onBeforeUnmount(() => { media?.removeEventListener('change', mediaChanged); pace
 
 <template>
   <section class="tree-stage" aria-labelledby="asset-tree-title">
-    <div class="tree-heading"><div><span class="concept-badge">概念占位 · 交互资产树（空间总览原型）</span><h2 id="asset-tree-title">让每一份灵感，各就其位。</h2><p>主干是资产库，分枝是真实挂载目录。点击文件夹即可进入。</p></div><button type="button" class="btn btn-subtle" @click="paused = !paused"><IconSvg :name="paused ? 'play' : 'pause'" />{{ paused ? '继续动态' : '暂停动态' }}</button></div>
+    <div class="tree-heading"><div><span class="concept-badge">空间总览</span><h2 id="asset-tree-title">让每一份灵感，各就其位。</h2><p>点击文件夹进入。</p></div><button type="button" class="btn btn-subtle" @click="paused = !paused"><IconSvg :name="paused ? 'play' : 'pause'" />{{ paused ? '继续动态' : '暂停动态' }}</button></div>
     <div class="tree-viewport">
       <div class="tree-world" :class="{ 'is-paused': paused || reducedMotion || machinePaused }">
         <svg class="tree-lines" viewBox="0 0 960 520" aria-hidden="true">
@@ -45,7 +45,7 @@ onBeforeUnmount(() => { media?.removeEventListener('change', mediaChanged); pace
       </div>
       <div v-if="hovered" class="node-detail" role="status"><strong>{{ hovered.name }}</strong><span>{{ hovered.rootPath }}</span><span>{{ hovered.itemCount }} 项 · {{ hovered.state === 'online' ? '目录在线' : '目录离线，可重新指定位置' }} · {{ hovered.capability === 'read_only' ? '只读保护' : '可写' }}</span></div>
     </div>
-    <div class="tree-foot"><span><i class="status-dot" />真实目录与条目计数</span><span>悬停查看路径 · 点击进入目录</span></div>
+    <div class="tree-foot"><span><i class="status-dot" />计数为真实条目数</span><span>悬停查看路径 · 点击进入目录</span></div>
   </section>
 </template>
 

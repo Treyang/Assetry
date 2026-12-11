@@ -300,6 +300,7 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - **幽灵 ready 自愈（`RepairMissingThumbs`，`internal/core/thumb_queue.go`）**：Hub/单库加载时在 `ResetInterruptedThumb` 之后扫描 `thumb_status='ready'` 且在缩略图范围内的条目，最终缩略图文件缺失/为空 → 批量回退 `pending`（同步内存状态并失效一次检索缓存），随后既有泵队列自动重生成；只读/失联/未挂载跳过。背景：旧 V3 库导入只搬条目行未搬 thumbs 文件，产生 98 项「状态 ready、文件不存在」的幽灵条目（2026-12-10 真实库只读核查），媒体代理对其返回 404、前端破图。以文件存在为准的校正是根治口径。
 - **可见优先领取（`SetThumbPriority`）**：门面登记前端画廊可见区封面 id 的优先顺序（仅排序、主线程写、非法 id 剔除），`NextThumbJob` 先领优先列表内的 pending、其余按 `created_at`；不改变状态机与 pace 节流。前端在 GalleryView 可见集变化时 250ms 防抖上报，失败静默退回创建时间序。
 - **悬停视频与富占位 DTO**：`ItemGroupDTO.hoverVideoUrl` 为组内首个视频成员媒体地址（画廊悬停播原视频，失败只禁本次悬停）；`ItemSummaryDTO.previewText`：note 类由内存 Note 截断填充，text/code 类在分页/分组构建时经 `LibraryStore.TextExcerpts`（substr 限长）批量填充（无正文则缺省）。前端 `useHeldImage` 增 `failed` 状态与 fallback（图片类原图）链，六界面共用；画廊图失败按 URL 记账切富占位——笔记显示正文节选（TextPreview 模式），其余显示大字标签面（FilePreview 模式）。**追加拍板（乙）**：text/code 卡有节选时直接以节选为封面、不再用 QL 方图当卡面（QL 图保留给检查器详情），分诊卡同口径。
+- **悬停网页实时预览（020）**：`ItemSummaryDTO.hoverHtmlUrl` 仅本地 `.html/.htm` 条目填充，指向 `assetry-media://web/<uid>` 沙箱路由（见 9.1 无锁媒体协议）；画廊在指针悬停时以同尺寸沙箱 iframe 实时渲染动画（离屏放大反而被 WebKit 暂停 CSS 动画，故不缩放），检查器打开即渲染。音频卡面同手势解码真实波形（`utils/waveform.ts`，按媒体地址缓存、失败回落占位）；字体卡以 FontFace 实载字样、EPUB 以书名封面呈现，均为真实数据不伪造。检查器预览图另修复网格高度塌陷（预览栈改绝对定位填满）——此前恒空白而非本次引入。
 
 ## 五、数据流（核心路径）
 
@@ -484,7 +485,7 @@ flowchart LR
 
 - **主线程串行与 O(1) 缓存**：`Service` 通过注入的 `RunOnMain` 调度对 `*core.LibraryStore` 的读写访问；`GetBootstrap` 与 `Search` 按库 `ReadRevision()` 缓存并单遍输出分组、动态格式统计与高频标签；FTS5 只查命中 `rowid` 直接映射内存索引，消除二次回表与逐图 `os.Stat`。
 - **跨语言安全契约**：条目主键统一为字符串 ID；文件基线修改时间 `mtimeNs` 采用十进制字符串传输防 JS 53 位精度截断；删除需二次确认时做精确集合比对（`pendingExactMatches`）；`OpenHandler` 对 HTTP/HTTPS 链接定向至 `mygo.Shell.OpenExternal`；`BootstrapResponse.BannerToast` 与 `assetry:notice` 事件双向透出核心错误与异步收容汇总。
-- **无锁只读媒体协议**：包级函数 `NewMediaHandler(svc)` 提供 `assetry-media://item/<uid>` 与 `assetry-media://thumb/<uid>`，直接读取 `LibraryStore` 发布在 `atomic.Pointer[MediaSnapshot]` 上的只读路径快照（零 `RunOnMain` 主线程排队），采用 `http.ServeContent` 流式响应，对带 `?v=<rev>` 的请求附加 `Cache-Control: private, max-age=31536000, immutable`，对 HTML/SVG/JS 强制 `text/plain` + `X-Content-Type-Options: nosniff`。
+- **无锁只读媒体协议**：包级函数 `NewMediaHandler(svc)` 提供 `assetry-media://item/<uid>` 与 `assetry-media://thumb/<uid>`，直接读取 `LibraryStore` 发布在 `atomic.Pointer[MediaSnapshot]` 上的只读路径快照（零 `RunOnMain` 主线程排队），采用 `http.ServeContent` 流式响应，对带 `?v=<rev>` 的请求附加 `Cache-Control: private, max-age=31536000, immutable`，对 HTML/SVG/JS 强制 `text/plain` + `X-Content-Type-Options: nosniff`。**020 例外**：新增 `assetry-media://web/<uid>` 网页预览路由，仅放行 `.html/.htm/.xhtml` 文件，以 `text/html` + CSP（`default-src 'none'` 禁网、仅内联脚本样式与自带媒体）服务，供受信主窗沙箱 iframe 悬停播放本地动画；item 路由对 HTML 仍强制纯文本。SVG 改按 `image/svg+xml` 服务并加 CSP `sandbox` 头（脚本在图片与直开场景均不执行）。
 
 ### 9.2 单轨默认 Vue 3 主窗与原生 Metal 刘海（`frontend/` + `internal/ui/`）
 
@@ -507,7 +508,7 @@ flowchart LR
 
 - **独立插件底座（`internal/plugin/`，受 `verify.sh` R6 守卫约束）**：仅依赖 stdlib、`appconfig`/`identity`/`mygo` 根包，严禁反向依赖 `internal/core` 根包、`internal/facade`、`mygo/ui` 或 SQLite；全部业务操作经 `HostBackend` 窄接口投递主线程。
 - **清单、双层数据与权限边界**：`manifestVersion: 1` 声明 4 类扩展点（`notchEntries` / `sidebarPages` / `mountViews` / `inspectorSections`，每类 ≤ 4）与最小权限白名单（`kv:own` / `assets:read` / `assets:write` / `notch:badge`）。用户可见资产经 SDK 写入可写挂载真实文件（并由主线程回调原子登记 `owned.json`，仅允许更新己方条目）；插件私有 KV 托管于 `~/assetry/.assetry/plugin-data/<id>/kv.json`（≤ 1 MiB / ≤ 1000 键，互斥锁 + `revision` CAS 事务 + 损坏 `.corrupt-` 留证），严禁污染用户挂载目录。外部插件首次启用或扩权须经权限确认弹窗。
-- **严格沙箱与 Content 主窗方案 A（`internal/ui/vue_window.go`、`plugin_wiring.go`）**：主窗升级为 Content 型窗口承载受信 `vueWebView` + 单一复用 `Untrusted: true` 插件槽 `ui.WebView`（每插件独立 `Session` + `ContentRules` 阻断外网与 `assetry-app`/`assetry-media` + 导航/开窗/下载/权限四拒 + 30s `about:blank` / 5 分钟销毁回收）；`frontend/src/` 严禁 `iframe` 与 `assetry-plugin:`（`verify.sh` 强守卫）；RPC 经 `assetry-plugin://<id>/__host/v1/rpc` 强制核对 `CallerPage(ctx)` 身份与 URL host、未知错误脱敏、`notch:badge` 强制限定本插件已声明 `badge:true` 入口；官方内置样板插件「快捷便签（`dev.assetry.quicknote`）」经 `go:embed` 走同一 Untrusted 通道全链路验真。
+- **严格沙箱与 Content 主窗方案 A（`internal/ui/vue_window.go`、`plugin_wiring.go`）**：主窗升级为 Content 型窗口承载受信 `vueWebView` + 单一复用 `Untrusted: true` 插件槽 `ui.WebView`（每插件独立 `Session` + `ContentRules` 阻断外网与 `assetry-app`/`assetry-media` + 导航/开窗/下载/权限四拒 + 30s `about:blank` / 5 分钟销毁回收）；`frontend/src/` 严禁 `assetry-plugin:`（`verify.sh` 强守卫；`iframe` 例外仅限受信主窗内本地 HTML 条目的沙箱预览——无 `allow-same-origin`、CSP 禁网，见 9.1，插件槽仍绝对禁止 iframe）；RPC 经 `assetry-plugin://<id>/__host/v1/rpc` 强制核对 `CallerPage(ctx)` 身份与 URL host、未知错误脱敏、`notch:badge` 强制限定本插件已声明 `badge:true` 入口；官方内置样板插件「快捷便签（`dev.assetry.quicknote`）」经 `go:embed` 走同一 Untrusted 通道全链路验真。
 
 ### 10.3 Tendedero 形态挂线刘海与双槽迷你浮窗（M3）
 
