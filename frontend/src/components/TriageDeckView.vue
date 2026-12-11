@@ -251,14 +251,14 @@ defineExpose({ refreshQueue: () => loadQueue(currentItemId.value) })
 <style scoped>
 /* Pond _stage/_deck/_card/_stamp：居中叠堆、56px 说明区与斜印章；层间只做 transform/opacity。 */
 .triage-stage { flex: 1; min-width: 0; min-height: 0; padding: var(--ds-space-xl) 32px var(--ds-space-lg); display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto auto; justify-items: center; gap: var(--ds-space-xl); overflow: hidden; background: var(--ds-background-primary); }
-.triage-head { width: min(720px, 100%); display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-lg); }
+.triage-head { grid-row: 1; width: min(720px, 100%); display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-lg); }
 .triage-head h2 { margin: 0; font-size: var(--ds-text-display); line-height: 1.12; letter-spacing: -0.03em; font-weight: var(--ds-weight-semibold); }
 .triage-head p { margin: var(--ds-space-xs) 0 0; font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); }
 .triage-count { flex-shrink: 0; padding: var(--ds-space-xs) var(--ds-space-md); border-radius: var(--ds-radius-full); background: var(--ds-surface-primary); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); font-variant-numeric: tabular-nums; }
-.triage-error { width: min(720px, 100%); margin: 0; padding: var(--ds-space-md) var(--ds-space-lg); border: var(--ds-border-width) solid var(--ds-danger-border); border-radius: var(--ds-radius-md); color: var(--ds-danger-foreground); background: var(--ds-danger-tint); font-size: var(--ds-text-small); }
-.triage-deck { width: 100%; height: 100%; min-height: 0; display: grid; place-items: center; container-type: size; }
+.triage-error { grid-row: 2; width: min(720px, 100%); margin: 0; padding: var(--ds-space-md) var(--ds-space-lg); border: var(--ds-border-width) solid var(--ds-danger-border); border-radius: var(--ds-radius-md); color: var(--ds-danger-foreground); background: var(--ds-danger-tint); font-size: var(--ds-text-small); }
+.triage-deck { grid-row: 3; width: 100%; height: 100%; min-height: 0; padding-bottom: 16px; display: grid; place-items: center; container-type: size; }
 .deck-slot { grid-area: 1 / 1; width: 100%; height: 100%; min-height: 0; display: grid; place-items: center; pointer-events: none; }
-.deck-card { --card-caption-height: 56px; position: relative; width: min(560px, 88cqw); height: min(100%, 620px); min-height: 220px; touch-action: pan-y; user-select: none; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-4xl); background: var(--ds-background-elevated); transform: translateY(calc(var(--deck-depth) * 12px)) scale(calc(1 - var(--deck-depth) * .055)); transform-origin: 50% 100%; opacity: calc(1 - var(--deck-depth) * .2); overflow: hidden; transition: transform var(--ds-duration-medium) var(--ds-easing-snap), opacity var(--ds-duration-fast); }
+.deck-card { --card-caption-height: 56px; position: relative; width: min(560px, 88cqw); height: min(calc(100% - 16px), 620px); min-height: 220px; touch-action: pan-y; user-select: none; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-4xl); background: var(--ds-background-elevated); transform: translateY(calc(var(--deck-depth) * 12px)) scale(calc(1 - var(--deck-depth) * .055)); transform-origin: 50% 100%; opacity: calc(1 - var(--deck-depth) * .2); overflow: hidden; transition: transform var(--ds-duration-medium) var(--ds-easing-snap), opacity var(--ds-duration-fast); }
 .deck-card.is-top { pointer-events: auto; cursor: grab; opacity: 1; }
 .deck-card.is-top:active { cursor: grabbing; }
 .deck-card.is-dragging { transition: none; }
@@ -280,11 +280,11 @@ defineExpose({ refreshQueue: () => loadQueue(currentItemId.value) })
 .deck-stamp.is-keep { left: 16px; color: var(--ds-accent); rotate: -8deg; }
 .deck-stamp.is-snooze { right: 16px; color: var(--ds-orange); rotate: 8deg; }
 .deck-group-badge { position: absolute; z-index: 2; right: var(--ds-space-md); bottom: var(--ds-space-md); padding: var(--ds-space-xs) var(--ds-space-md); border-radius: var(--ds-radius-full); background: var(--ds-media-background); color: var(--ds-media-foreground-primary); font-size: var(--ds-text-mini); }
-.triage-actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--ds-space-md); }
+.triage-actions { grid-row: 4; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--ds-space-md); }
 .triage-actions .btn { display: flex; align-items: center; gap: var(--ds-space-sm); font-size: var(--ds-text-small); }
 .triage-actions .triage-snooze { color: var(--ds-orange); }
 kbd { min-width: 22px; padding: 2px var(--ds-space-xs); border: var(--ds-border-width) solid var(--ds-border-strong); border-radius: var(--ds-radius-xs); background: var(--ds-background-elevated); color: var(--ds-foreground-secondary); font-family: inherit; font-size: var(--ds-text-micro); text-align: center; }
-.triage-shortcuts { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--ds-space-xl); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
+.triage-shortcuts { grid-row: 5; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--ds-space-xl); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
 .triage-shortcuts > span, .triage-shortcuts > button { display: flex; align-items: center; gap: var(--ds-space-sm); }
 .triage-shortcuts > button { color: var(--ds-foreground-secondary); }
 .triage-empty { grid-row: 3 / -1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--ds-space-lg); padding: var(--ds-space-2xl); text-align: center; color: var(--ds-foreground-tertiary); }

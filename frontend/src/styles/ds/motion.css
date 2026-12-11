@@ -66,7 +66,7 @@ html[data-focus-source='pointer'] :focus-visible:not(:is(input, textarea, select
   position: absolute; top: var(--ds-segment-pill-top, 2px); left: 0; z-index: 0;
   height: var(--ds-segment-pill-height, 22px); border-radius: var(--ds-segment-pill-radius, 6px);
   background: var(--ds-background-elevated);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  box-shadow: var(--ds-shadow-raised);
   transition: transform var(--ds-duration-spring-ui) var(--ds-easing-spring-ui), width var(--ds-duration-spring-ui) var(--ds-easing-spring-ui), opacity var(--ds-duration-fast) ease-out;
   pointer-events: none;
 }

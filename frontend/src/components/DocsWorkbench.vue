@@ -87,14 +87,12 @@ async function measureViewModePill() {
   if (!container) { viewModePillStyle.value = null; return }
   await nextTick()
   const active = container.querySelector<HTMLElement>('button[aria-selected="true"]')
-  if (!active) { viewModePillStyle.value = null; return }
-  const box = container.getBoundingClientRect()
-  const rect = active.getBoundingClientRect()
+  if (!active || active.offsetWidth <= 0) { viewModePillStyle.value = null; return }
   viewModePillStyle.value = {
-    width: `${rect.width}px`,
-    height: `${rect.height}px`,
-    transform: `translateX(${rect.left - box.left + container.scrollLeft}px)`,
-    top: `${rect.top - box.top + container.scrollTop}px`,
+    width: `${active.offsetWidth}px`,
+    height: `${active.offsetHeight}px`,
+    transform: `translateX(${active.offsetLeft}px)`,
+    top: `${active.offsetTop}px`,
   }
 }
 watch(docMode, () => void measureViewModePill())

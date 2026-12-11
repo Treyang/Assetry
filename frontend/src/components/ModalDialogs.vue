@@ -42,14 +42,12 @@ async function measureDlgTabsPill() {
   if (!container || !props.addMountOpen) { dlgTabsPillStyle.value = null; return }
   await nextTick()
   const active = container.querySelector<HTMLElement>('button[aria-pressed="true"]')
-  if (!active) { dlgTabsPillStyle.value = null; return }
-  const box = container.getBoundingClientRect()
-  const rect = active.getBoundingClientRect()
+  if (!active || active.offsetWidth <= 0) { dlgTabsPillStyle.value = null; return }
   dlgTabsPillStyle.value = {
-    width: `${rect.width}px`,
-    height: `${rect.height}px`,
-    transform: `translateX(${rect.left - box.left + container.scrollLeft}px)`,
-    top: `${rect.top - box.top + container.scrollTop}px`,
+    width: `${active.offsetWidth}px`,
+    height: `${active.offsetHeight}px`,
+    transform: `translateX(${active.offsetLeft}px)`,
+    top: `${active.offsetTop}px`,
   }
 }
 watch(mountTab, () => void measureDlgTabsPill())

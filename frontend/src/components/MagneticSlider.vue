@@ -134,7 +134,7 @@ function onKeydown(event: KeyboardEvent) {
   position: absolute; top: 50%; width: 14px; height: 14px; translate: -50% -50%;
   border-radius: var(--ds-radius-full); background: var(--ds-background-elevated);
   border: 1px solid var(--ds-border-strong);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  box-shadow: var(--ds-shadow-control);
 }
 .magnetic-readout { flex-shrink: 0; font-variant-numeric: tabular-nums; font-size: var(--ds-text-micro); color: var(--ds-foreground-secondary); text-align: right; }
 </style>

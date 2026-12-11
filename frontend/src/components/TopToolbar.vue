@@ -99,14 +99,12 @@ async function measureSegmentPill(
   if (!container) { target.value = null; return }
   await nextTick()
   const active = container.querySelector<HTMLElement>(activeSelector)
-  if (!active) { target.value = null; return }
-  const box = container.getBoundingClientRect()
-  const rect = active.getBoundingClientRect()
+  if (!active || active.offsetWidth <= 0) { target.value = null; return }
   target.value = {
-    width: `${rect.width}px`,
-    height: `${rect.height}px`,
-    transform: `translateX(${rect.left - box.left + container.scrollLeft}px)`,
-    top: `${rect.top - box.top + container.scrollTop}px`,
+    width: `${active.offsetWidth}px`,
+    height: `${active.offsetHeight}px`,
+    transform: `translateX(${active.offsetLeft}px)`,
+    top: `${active.offsetTop}px`,
   }
 }
 function measureHomePill() {

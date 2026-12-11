@@ -117,14 +117,12 @@ async function measureThemeModePill() {
   if (!container) { themeModePillStyle.value = null; return }
   await nextTick()
   const active = container.querySelector<HTMLElement>('button[aria-pressed="true"]')
-  if (!active) { themeModePillStyle.value = null; return }
-  const box = container.getBoundingClientRect()
-  const rect = active.getBoundingClientRect()
+  if (!active || active.offsetWidth <= 0) { themeModePillStyle.value = null; return }
   themeModePillStyle.value = {
-    width: `${rect.width}px`,
-    height: `${rect.height}px`,
-    transform: `translateX(${rect.left - box.left + container.scrollLeft}px)`,
-    top: `${rect.top - box.top + container.scrollTop}px`,
+    width: `${active.offsetWidth}px`,
+    height: `${active.offsetHeight}px`,
+    transform: `translateX(${active.offsetLeft}px)`,
+    top: `${active.offsetTop}px`,
   }
 }
 watch(themeMode, () => void measureThemeModePill(), { immediate: true })
