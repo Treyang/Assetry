@@ -47,10 +47,10 @@ defineExpose({ showCopied })
     @click="onClick"
   >
     <span class="copy-morph-layer is-idle" aria-hidden="true">
-      <IconSvg :name="icon" :size="12" />{{ label }}
+      <IconSvg :name="icon" />{{ label }}
     </span>
     <span class="copy-morph-layer is-done" aria-hidden="true">
-      <IconSvg name="check" :size="12" />已复制
+      <IconSvg name="check" />已复制
     </span>
     <span class="sr-only" role="status">{{ copied ? '已复制' : '' }}</span>
   </button>
@@ -59,11 +59,11 @@ defineExpose({ showCopied })
 <style scoped>
 .copy-morph { display: inline-grid; }
 .copy-morph-layer {
-  grid-area: 1 / 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  grid-area: 1 / 1; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   transition: opacity 150ms ease-out, transform 150ms ease-out;
 }
-.copy-morph-layer.is-done { opacity: 0; transform: translateY(3px); }
-.copy-morph.is-copied .copy-morph-layer.is-idle { opacity: 0; transform: translateY(-3px); }
+.copy-morph-layer.is-done { opacity: 0; transform: translateY(4px); }
+.copy-morph.is-copied .copy-morph-layer.is-idle { opacity: 0; transform: translateY(-4px); }
 .copy-morph.is-copied .copy-morph-layer.is-done { opacity: 1; transform: none; }
 @media (prefers-reduced-motion: reduce) {
   .copy-morph-layer { transition: opacity 150ms ease-out; transform: none; }

@@ -215,10 +215,10 @@ defineExpose({ refreshQueue: () => loadQueue(currentItemId.value) })
 
 <template>
   <section class="triage-stage" aria-labelledby="triage-stage-title">
-    <header class="triage-head"><div><h2 id="triage-stage-title">待整理</h2><p>每次处理一张卡，可随时撤回。</p></div><span class="triage-count">{{ items.length }} 张待整理</span></header>
+    <header class="triage-head"><h2 id="triage-stage-title">待整理</h2><span class="triage-count">{{ items.length }}</span></header>
     <p v-if="error" class="triage-error" role="alert">{{ error }}</p>
     <div v-if="loading && !items.length" class="triage-empty" role="status"><IconSvg name="triage" :size="28" /><p>正在准备待整理卡片…</p></div>
-    <div v-else-if="!items.length" class="triage-empty"><span class="empty-orbit"><IconSvg name="check" :size="26" /></span><h3>待整理已清空</h3><p>新收到的文件会在这里等待确认。按 P 收为资产，按 H 延后 3 天。</p><button type="button" class="btn btn-subtle" :disabled="loading" @click="loadQueue()"><IconSvg name="refresh" :size="12" />重新检查</button></div>
+    <div v-else-if="!items.length" class="triage-empty"><span class="empty-orbit"><IconSvg name="check" :size="28" /></span><h3>待整理已清空</h3><button type="button" class="btn btn-subtle" :disabled="loading" @click="loadQueue()"><IconSvg name="refresh" />重新检查</button></div>
     <template v-else>
       <div class="triage-deck" role="group" aria-label="待整理叠堆卡片">
         <div v-for="entry in visibleCards.slice().reverse()" :key="entry.group.key || entry.group.cover.id" class="deck-slot" :style="{ '--deck-depth': entry.depth, zIndex: 10 - entry.depth }" :aria-hidden="entry.depth > 0">
@@ -243,7 +243,7 @@ defineExpose({ refreshQueue: () => loadQueue(currentItemId.value) })
         <button type="button" class="btn btn-primary" :aria-disabled="currentReadOnly || busy" @click="mutate('asset')"><kbd>P</kbd>收为资产</button>
         <button type="button" class="btn btn-subtle" :disabled="busy || cursor >= items.length - 1" @click="move(1)"><kbd>J</kbd>下一张</button>
       </div>
-      <footer class="triage-shortcuts"><span><kbd>Space</kbd>快速预览</span><button type="button" :disabled="!undoStack.length || busy" @click="undo"><kbd>⌘Z</kbd>撤回上一操作</button><span>左右拖拽也可整理</span></footer>
+      <footer class="triage-shortcuts"><span><kbd>Space</kbd>快速预览</span><button type="button" :disabled="!undoStack.length || busy" @click="undo"><kbd>⌘Z</kbd>撤回</button></footer>
     </template>
   </section>
 </template>
@@ -252,48 +252,46 @@ defineExpose({ refreshQueue: () => loadQueue(currentItemId.value) })
 /* Pond _stage/_deck/_card/_stamp：居中叠堆、56px 说明区与斜印章；层间只做 transform/opacity。 */
 .triage-stage { flex: 1; min-width: 0; min-height: 0; padding: var(--ds-space-xl) 32px var(--ds-space-lg); display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto auto; justify-items: center; gap: var(--ds-space-xl); overflow: hidden; background: var(--ds-background-primary); }
 .triage-head { grid-row: 1; width: min(720px, 100%); display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-lg); }
-.triage-head h2 { margin: 0; font-size: var(--ds-text-display); line-height: 1.12; letter-spacing: -0.03em; font-weight: var(--ds-weight-semibold); }
-.triage-head p { margin: var(--ds-space-xs) 0 0; font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); }
+.triage-head h2 { margin: 0; font-size: var(--ds-text-title); line-height: var(--ds-leading-title); letter-spacing: -0.02em; font-weight: var(--ds-weight-semibold); }
 .triage-count { flex-shrink: 0; padding: var(--ds-space-xs) var(--ds-space-md); border-radius: var(--ds-radius-full); background: var(--ds-surface-primary); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); font-variant-numeric: tabular-nums; }
 .triage-error { grid-row: 2; width: min(720px, 100%); margin: 0; padding: var(--ds-space-md) var(--ds-space-lg); border: var(--ds-border-width) solid var(--ds-danger-border); border-radius: var(--ds-radius-md); color: var(--ds-danger-foreground); background: var(--ds-danger-tint); font-size: var(--ds-text-small); }
 .triage-deck { grid-row: 3; width: 100%; height: 100%; min-height: 0; padding-bottom: 16px; display: grid; place-items: center; container-type: size; }
 .deck-slot { grid-area: 1 / 1; width: 100%; height: 100%; min-height: 0; display: grid; place-items: center; pointer-events: none; }
-.deck-card { --card-caption-height: 56px; position: relative; width: min(560px, 88cqw); height: min(calc(100% - 16px), 620px); min-height: 220px; touch-action: pan-y; user-select: none; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-4xl); background: var(--ds-background-elevated); transform: translateY(calc(var(--deck-depth) * 12px)) scale(calc(1 - var(--deck-depth) * .055)); transform-origin: 50% 100%; opacity: calc(1 - var(--deck-depth) * .2); overflow: hidden; transition: transform var(--ds-duration-medium) var(--ds-easing-snap), opacity var(--ds-duration-fast); }
+.deck-card { --card-caption-height: 56px; position: relative; width: min(560px, 88cqw); height: min(calc(100% - 16px), 620px); min-height: 220px; touch-action: pan-y; user-select: none; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-3xl); background: var(--ds-background-elevated); transform: translateY(calc(var(--deck-depth) * 12px)) scale(calc(1 - var(--deck-depth) * .055)); transform-origin: 50% 100%; opacity: calc(1 - var(--deck-depth) * .2); overflow: hidden; transition: transform var(--ds-duration-medium) var(--ds-easing-snap), opacity var(--ds-duration-fast); }
 .deck-card.is-top { pointer-events: auto; cursor: grab; opacity: 1; }
 .deck-card.is-top:active { cursor: grabbing; }
 .deck-card.is-dragging { transition: none; }
-.deck-face { width: 100%; height: 100%; display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 8px; justify-items: center; padding: 16px; }
-.deck-media { position: relative; width: min(100%, calc((100cqh - 104px) * var(--media-aspect))); height: 100%; min-height: 0; border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); overflow: hidden; }
+.deck-face { width: 100%; height: 100%; display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 12px; justify-items: center; padding: 24px; }
+.deck-media { position: relative; width: min(100%, calc((100cqh - 112px) * var(--media-aspect))); height: 100%; min-height: 0; border-radius: var(--ds-radius-lg); background: var(--ds-surface-primary); overflow: hidden; }
 .deck-image-stack, :deep(.deck-image), :deep(.deck-blurhash) { width: 100%; height: 100%; }
 .deck-image-stack { position: relative; pointer-events: none; }
 :deep(.deck-image) { position: relative; z-index: 1; display: block; object-fit: cover; }
 :deep(.deck-blurhash) { position: absolute; inset: 0; object-fit: cover; filter: blur(12px); transform: scale(1.12); }
-.deck-text-preview { height: 100%; padding: var(--ds-space-2xl); background: var(--ds-background-primary); overflow: hidden; }
-.deck-text-preview p { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-small); line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 10; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; word-break: break-word; text-align: left; }
-.deck-fallback { height: 100%; padding: var(--ds-space-2xl); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--ds-space-lg); color: var(--ds-accent); text-align: center; }
+.deck-text-preview { height: 100%; padding: var(--ds-space-xl); background: var(--ds-background-primary); overflow: hidden; }
+.deck-text-preview p { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-body); line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 10; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; word-break: break-word; text-align: left; }
+.deck-fallback { height: 100%; padding: var(--ds-space-xl); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--ds-space-lg); color: var(--ds-accent); text-align: center; }
 .deck-fallback > span { font-size: var(--ds-text-small); color: var(--ds-foreground-tertiary); }
 .deck-fallback > p { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-heading); line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
 .deck-caption { width: 100%; min-height: var(--card-caption-height); display: flex; flex-direction: column; align-items: center; gap: var(--ds-space-xs); text-align: center; }
-.deck-caption h3 { width: 100%; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-secondary); }
+.deck-caption h3 { width: 100%; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
 .deck-caption p { max-width: 100%; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); font-variant-numeric: tabular-nums; }
-.deck-stamp { position: absolute; z-index: 3; top: 16px; padding: var(--ds-space-xs) 10px; border: 2px solid currentColor; border-radius: var(--ds-radius-md); background: var(--ds-background-primary); font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); pointer-events: none; }
+.deck-stamp { position: absolute; z-index: 3; top: 16px; padding: var(--ds-space-xs) var(--ds-space-md); border: 2px solid currentColor; border-radius: var(--ds-radius-md); background: var(--ds-background-primary); font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); pointer-events: none; }
 .deck-stamp.is-keep { left: 16px; color: var(--ds-accent); rotate: -8deg; }
 .deck-stamp.is-snooze { right: 16px; color: var(--ds-orange); rotate: 8deg; }
-.deck-group-badge { position: absolute; z-index: 2; right: var(--ds-space-md); bottom: var(--ds-space-md); padding: var(--ds-space-xs) var(--ds-space-md); border-radius: var(--ds-radius-full); background: var(--ds-media-background); color: var(--ds-media-foreground-primary); font-size: var(--ds-text-mini); }
-.triage-actions { grid-row: 4; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--ds-space-md); }
+.deck-group-badge { position: absolute; z-index: 2; right: var(--ds-space-sm); bottom: var(--ds-space-sm); padding: var(--ds-space-xs) var(--ds-space-md); border-radius: var(--ds-radius-full); background: var(--ds-media-background); color: var(--ds-media-foreground-primary); font-size: var(--ds-text-mini); }
+.triage-actions { grid-row: 4; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--ds-space-sm); }
 .triage-actions .btn { display: flex; align-items: center; gap: var(--ds-space-sm); font-size: var(--ds-text-small); }
 .triage-actions .triage-snooze { color: var(--ds-orange); }
-kbd { min-width: 22px; padding: 2px var(--ds-space-xs); border: var(--ds-border-width) solid var(--ds-border-strong); border-radius: var(--ds-radius-xs); background: var(--ds-background-elevated); color: var(--ds-foreground-secondary); font-family: inherit; font-size: var(--ds-text-micro); text-align: center; }
+kbd { min-width: 24px; padding: 0 var(--ds-space-xs); border: var(--ds-border-width) solid var(--ds-border-strong); border-radius: var(--ds-radius-md); background: var(--ds-background-elevated); color: var(--ds-foreground-secondary); font-family: inherit; font-size: var(--ds-text-micro); text-align: center; }
 .triage-shortcuts { grid-row: 5; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--ds-space-xl); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
 .triage-shortcuts > span, .triage-shortcuts > button { display: flex; align-items: center; gap: var(--ds-space-sm); }
 .triage-shortcuts > button { color: var(--ds-foreground-secondary); }
-.triage-empty { grid-row: 3 / -1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--ds-space-lg); padding: var(--ds-space-2xl); text-align: center; color: var(--ds-foreground-tertiary); }
-.triage-empty h3 { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-display); line-height: 1.12; letter-spacing: -0.03em; font-weight: var(--ds-weight-semibold); }
-.triage-empty p { max-width: 360px; margin: 0; font-size: var(--ds-text-small); line-height: 1.7; }
+.triage-empty { grid-row: 3 / -1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--ds-space-lg); padding: var(--ds-space-xl); text-align: center; color: var(--ds-foreground-tertiary); }
+.triage-empty h3 { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-title); line-height: var(--ds-leading-title); letter-spacing: -0.02em; font-weight: var(--ds-weight-semibold); }
 .empty-orbit { width: 56px; height: 56px; display: grid; place-items: center; border: var(--ds-border-width) solid var(--ds-accent-border); border-radius: var(--ds-radius-full); background: var(--ds-accent-tint); color: var(--ds-accent); }
 @media (prefers-reduced-motion: no-preference) { html:not([data-motion-paused='true']) .deck-stamp { animation: stamp-in var(--ds-duration-snap) var(--ds-easing-snap); } @keyframes stamp-in { from { opacity: 0; scale: .88; } } }
 @media (prefers-reduced-motion: reduce) { .deck-card { transition: opacity var(--ds-duration-fast); } }
 html[data-motion-paused='true'] .deck-card { transition: opacity var(--ds-duration-fast); }
-@media (max-height: 660px) { .triage-stage { padding-top: var(--ds-space-lg); gap: var(--ds-space-lg); }.triage-head p, .triage-shortcuts > span:last-child { display: none; }.deck-card { min-height: 160px; }.deck-face { padding: var(--ds-space-md); gap: var(--ds-space-md); }.deck-caption { min-height: 40px; } }
-@media (max-width: 680px) { .triage-stage { padding-inline: var(--ds-space-lg); }.triage-head p { display: none; }.triage-shortcuts { gap: var(--ds-space-md); }.triage-actions { gap: var(--ds-space-xs); }.triage-actions .btn { padding-inline: var(--ds-space-sm); font-size: var(--ds-text-mini); } }
+@media (max-height: 660px) { .triage-stage { padding-top: var(--ds-space-lg); gap: var(--ds-space-lg); }.deck-card { min-height: 160px; }.deck-face { padding: var(--ds-space-lg); gap: var(--ds-space-sm); }.deck-caption { min-height: 40px; } }
+@media (max-width: 680px) { .triage-stage { padding-inline: var(--ds-space-lg); }.triage-shortcuts { gap: var(--ds-space-md); }.triage-actions { gap: var(--ds-space-xs); }.triage-actions .btn { padding-inline: var(--ds-space-sm); font-size: var(--ds-text-mini); } }
 </style>

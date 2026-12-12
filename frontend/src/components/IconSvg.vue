@@ -1,5 +1,7 @@
 <script setup lang="ts">
-defineProps<{
+import { computed } from 'vue'
+
+const props = defineProps<{
   name: 'logo' | 'all' | 'bookmark' | 'untagged' | 'folder' | 'folder-open' | 'inbox'
     | 'chevron-right' | 'chevron-down' | 'chevron-left' | 'plus' | 'search' | 'refresh' | 'panel-right'
     | 'spark' | 'tag' | 'trash' | 'undo' | 'close' | 'copy' | 'external' | 'finder'
@@ -8,13 +10,18 @@ defineProps<{
     | 'settings' | 'tree' | 'gallery' | 'download' | 'play' | 'pause' | 'model' | 'palette'
     | 'sidebar' | 'folder-plus' | 'relink' | 'grid' | 'arrow-up-right'
     | 'view-masonry' | 'view-grid' | 'view-justified' | 'view-list' | 'sliders' | 'sort' | 'swatch' | 'triage' | 'panel-left' | 'doc' | 'sheet' | 'slides' | 'pdf' | 'book'
+  /** 图标本体尺寸（默认 18px）；常规图标固定置于 24×24px 透明外框内以对齐中心点。 */
   size?: number
 }>()
+
+const glyphSize = computed(() => props.size ?? 18)
+const frameSize = computed(() => Math.max(24, glyphSize.value))
 </script>
 
 <template>
-  <svg class="icon-svg" :class="`icon-${name}`" :width="size ?? 16" :height="size ?? 16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <template v-if="name === 'logo'"><rect x="3.75" y="3.75" width="16.5" height="16.5" rx="4.5" stroke-width="1.85" /><path d="M8.5 15.5V11a3.5 3.5 0 0 1 7 0v4.5" stroke-width="1.85" /><circle class="solid-fill" cx="12" cy="16.2" r="1.4" /></template>
+  <span class="icon-svg icon-frame" :class="`icon-${name}`" :style="{ width: `${frameSize}px`, height: `${frameSize}px` }" aria-hidden="true">
+    <svg class="icon-glyph" :width="glyphSize" :height="glyphSize" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <template v-if="name === 'logo'"><rect x="3.75" y="3.75" width="16.5" height="16.5" rx="4.5" /><path d="M8.5 15.5V11a3.5 3.5 0 0 1 7 0v4.5" /><circle class="solid-fill" cx="12" cy="16.2" r="1.4" /></template>
     <template v-else-if="name === 'all' || name === 'grid'"><rect x="3.5" y="3.5" width="7" height="7" rx="2" /><rect x="13.5" y="3.5" width="7" height="7" rx="2" /><rect x="3.5" y="13.5" width="7" height="7" rx="2" /><rect class="accent-fill" x="13.5" y="13.5" width="7" height="7" rx="2" /></template>
     <template v-else-if="name === 'bookmark'"><path d="M6 4.5h12a1 1 0 0 1 1 1v14.8l-7-4.2-7 4.2V5.5a1 1 0 0 1 1-1Z" /><path class="accent-stroke" d="m9 9 2 2 4-3" /></template>
     <template v-else-if="name === 'untagged' || name === 'tag'"><path d="M4 11.8V5.5A1.5 1.5 0 0 1 5.5 4h6.3l7.7 7.7a1.5 1.5 0 0 1 0 2.1l-5.7 5.7a1.5 1.5 0 0 1-2.1 0L4 11.8Z" /><circle class="accent-fill" cx="8.3" cy="8.3" r="1.2" /></template>
@@ -73,12 +80,14 @@ defineProps<{
     <template v-else-if="name === 'slides'"><rect x="3.5" y="5" width="17" height="11" rx="2" /><path d="M9 12.5 12 9l3 3.5" /><path d="M12 16v4M9 20.5h6" /></template>
     <template v-else-if="name === 'pdf'"><path d="M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 7 19V3.5Z" /><path d="M14 3.5v4h4" /><rect x="9" y="10" width="3" height="3" rx="0.5" /><path d="M13.5 11h2.5M13.5 13h2.5" /></template>
     <template v-else-if="name === 'book'"><path d="M6 3.5h13v17H6z" /><path d="M9.5 3.5v17M12.5 9h4M12.5 12.5h4" /></template>
-  </svg>
+    </svg>
+  </span>
 </template>
 
 <style scoped>
-.icon-svg { flex: 0 0 auto; display: block; }
-.accent-fill { fill: var(--ds-accent); stroke: none; }
-.accent-stroke { stroke: var(--ds-accent); }
+.icon-frame { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; }
+.icon-glyph { flex: 0 0 auto; display: block; }
+.accent-fill { fill: currentColor; stroke: none; }
+.accent-stroke { stroke: currentColor; }
 .solid-fill { fill: currentColor; stroke: none; }
 </style>

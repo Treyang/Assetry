@@ -130,7 +130,6 @@ onBeforeUnmount(() => {
   border: var(--ds-border-width) solid var(--ds-border-subtle);
   border-radius: var(--ds-radius-xl);
   background: var(--ds-background-secondary);
-  box-shadow: var(--ds-shadow-raised);
   overflow: hidden;
 }
 .plugin-slot-hint {

@@ -63,10 +63,10 @@ html[data-focus-source='pointer'] :focus-visible:not(:is(input, textarea, select
 /* 分段控件共享滑动指示药丸（规格 016）：240ms 弹簧滑动，快速连点由过渡自然打断重定向 */
 .ds-segments { position: relative; }
 .ds-segments .ds-segment-pill {
-  position: absolute; top: var(--ds-segment-pill-top, 2px); left: 0; z-index: 0;
-  height: var(--ds-segment-pill-height, 22px); border-radius: var(--ds-segment-pill-radius, 6px);
+  position: absolute; top: var(--ds-segment-pill-top, 4px); left: 0; z-index: 0;
+  height: var(--ds-segment-pill-height, 24px); border-radius: var(--ds-segment-pill-radius, 8px);
   background: var(--ds-background-elevated);
-  box-shadow: var(--ds-shadow-raised);
+  border: var(--ds-border-width) solid var(--ds-border-subtle);
   transition: transform var(--ds-duration-spring-ui) var(--ds-easing-spring-ui), width var(--ds-duration-spring-ui) var(--ds-easing-spring-ui), opacity var(--ds-duration-fast) ease-out;
   pointer-events: none;
 }
@@ -83,7 +83,7 @@ html[data-motion-paused='true'] .ds-segments .ds-segment-pill { transition: opac
     animation-delay: calc(var(--ds-stagger-index, 0) * var(--ds-stagger-step));
   }
 }
-@keyframes ds-stagger-in { from { opacity: 0; translate: 0 10px; } }
+@keyframes ds-stagger-in { from { opacity: 0; translate: 0 8px; } }
 .ds-stagger > :nth-child(2) { --ds-stagger-index: 1; }
 .ds-stagger > :nth-child(3) { --ds-stagger-index: 2; }
 .ds-stagger > :nth-child(4) { --ds-stagger-index: 3; }

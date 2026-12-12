@@ -170,68 +170,64 @@ onBeforeUnmount(() => { disposed = true; requestSeq++; emit('ai-running', false)
 
 <template>
   <section class="ai-action-panel" aria-label="AI 动作">
-    <div class="ai-action-heading"><h3><IconSvg name="spark" :size="14" />AI 动作</h3><span v-if="currentSelection">处理划选片段</span><span v-else>处理当前条目</span></div>
+    <div class="ai-action-heading"><h3><IconSvg name="spark" />AI 动作</h3><span v-if="currentSelection">划选</span></div>
     <div class="ai-action-toolbar" :class="{ 'is-compact': compact }">
       <div class="ai-action-buttons" role="group" aria-label="运行 AI 动作">
         <button v-for="action in (['summarize', 'translate', 'key_points'] as AIAction[])" :key="action" type="button" class="btn btn-subtle" :disabled="running || writeBusy" :aria-busy="running && result?.action !== action" @click="run(action)">{{ AI_ACTION_LABELS[action] }}</button>
       </div>
       <label class="ai-language">目标语<select v-model="targetLang" aria-label="翻译目标语言" :disabled="running"><option v-for="option in languageOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
     </div>
-    <div v-if="running" class="ai-progress" role="status"><span>正在生成，最长等待 120 秒…</span><button type="button" class="btn btn-subtle" @click="cancel">取消</button></div>
+    <div v-if="running" class="ai-progress" role="status"><span>生成中…</span><button type="button" class="btn btn-subtle" @click="cancel">取消</button></div>
     <p v-if="error" class="ai-error" role="alert">{{ error }}</p>
     <template v-if="result">
-      <div class="ai-result-meta"><strong>{{ AI_ACTION_LABELS[result.action] }}结果</strong><span>{{ result.model || '默认模型' }}</span></div>
+      <div class="ai-result-meta"><strong>{{ AI_ACTION_LABELS[result.action] }}</strong><span>{{ result.model || '默认模型' }}</span></div>
       <pre class="ai-result-output">{{ result.output }}</pre>
       <div class="ai-result-actions">
         <CopyMorphButton label="复制" icon="copy" :disabled="writeBusy" :action="copyResult" />
         <button v-if="allowInsert" type="button" class="btn btn-subtle" :disabled="writeBusy" @click="insert('selection')">插入光标 / 替换划选</button>
         <button v-if="allowInsert" type="button" class="btn btn-subtle" :disabled="writeBusy" @click="insert('end')">插入文末</button>
-        <button v-if="allowNoteAppend" type="button" class="btn btn-subtle" :disabled="!canAppend || writeBusy" :title="!canAppend ? '只读，可运行并复制' : '预览变更'" @click="diffOpen = !diffOpen; saveOpen = false">追加到备注</button>
-        <button type="button" class="btn btn-subtle" :disabled="!canWrite || !writableMounts.length || writeBusy" @click="saveOpen = !saveOpen; diffOpen = false">另存为派生 Markdown</button>
+        <button v-if="allowNoteAppend" type="button" class="btn btn-subtle" :disabled="!canAppend || writeBusy" :title="!canAppend ? '只读' : '预览变更'" @click="diffOpen = !diffOpen; saveOpen = false">追加到备注</button>
+        <button type="button" class="btn btn-subtle" :disabled="!canWrite || !writableMounts.length || writeBusy" @click="saveOpen = !saveOpen; diffOpen = false">另存为 Markdown</button>
       </div>
-      <p v-if="!canAppend && allowNoteAppend" class="ai-readonly-hint">只读条目无法追加，可复制或另存。</p>
       <section v-if="diffOpen" class="ai-diff-card" aria-labelledby="ai-diff-title">
-        <div class="ai-diff-heading"><h4 id="ai-diff-title">确认追加到备注</h4><span>绿色为新增内容</span></div>
-        <div class="ai-diff-columns"><div><h5>当前备注</h5><pre>{{ result.currentNote || '（空）' }}</pre></div><div><h5>追加后的新内容</h5><pre>{{ previewNote }}</pre></div></div>
+        <div class="ai-diff-heading"><h4 id="ai-diff-title">确认追加到备注</h4></div>
+        <div class="ai-diff-columns"><div><h5>当前备注</h5><pre>{{ result.currentNote || '（空）' }}</pre></div><div><h5>追加后</h5><pre>{{ previewNote }}</pre></div></div>
         <div class="ai-diff-lines" aria-label="逐行变更"><div v-for="(line, index) in diffLines" :key="`${index}-${line.text}`" :class="`is-${line.kind}`"><span aria-hidden="true">{{ line.kind === 'added' ? '+' : ' ' }}</span>{{ line.text || ' ' }}</div></div>
-        <p>备注已变更时将提示冲突，不会覆盖。</p>
-        <div class="ai-confirm-row"><button type="button" class="btn btn-subtle" :disabled="writeBusy" @click="diffOpen = false">返回</button><button type="button" class="btn btn-primary" :disabled="writeBusy" @click="applyNote">{{ writeBusy ? '正在校验并写入…' : '确认写入' }}</button></div>
+        <div class="ai-confirm-row"><button type="button" class="btn btn-subtle" :disabled="writeBusy" @click="diffOpen = false">返回</button><button type="button" class="btn btn-primary" :disabled="writeBusy" @click="applyNote">{{ writeBusy ? '写入中…' : '确认写入' }}</button></div>
       </section>
       <section v-if="saveOpen" class="ai-save-card" aria-labelledby="ai-save-title">
-        <h4 id="ai-save-title">另存到在线可写文件夹</h4>
+        <h4 id="ai-save-title">另存为笔记</h4>
         <label>目标文件夹<select v-model="targetMountUid" aria-label="派生 Markdown 目标文件夹" :disabled="writeBusy"><option value="" disabled>选择可写文件夹</option><option v-for="mount in writableMounts" :key="mount.uid" :value="mount.uid">{{ mount.name }}</option></select></label>
-        <p>将创建新笔记并关联原文。</p>
-        <div class="ai-confirm-row"><button type="button" class="btn btn-subtle" :disabled="writeBusy" @click="saveOpen = false">取消</button><button type="button" class="btn btn-primary" :disabled="!targetMountUid || writeBusy" @click="saveMarkdown">{{ writeBusy ? '正在创建…' : '确认另存' }}</button></div>
+        <div class="ai-confirm-row"><button type="button" class="btn btn-subtle" :disabled="writeBusy" @click="saveOpen = false">取消</button><button type="button" class="btn btn-primary" :disabled="!targetMountUid || writeBusy" @click="saveMarkdown">{{ writeBusy ? '创建中…' : '确认另存' }}</button></div>
       </section>
     </template>
   </section>
 </template>
 
 <style scoped>
-.ai-action-panel { display: flex; flex-direction: column; gap: var(--ds-space-lg); color: var(--ds-foreground-primary); }
-.ai-action-heading, .ai-result-meta, .ai-diff-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-md); }
-.ai-action-heading h3 { display: flex; align-items: center; gap: var(--ds-space-sm); margin: 0; font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-secondary); }
+.ai-action-panel { display: flex; flex-direction: column; gap: var(--ds-space-md); color: var(--ds-foreground-primary); }
+.ai-action-heading, .ai-result-meta, .ai-diff-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-sm); }
+.ai-action-heading h3 { display: flex; align-items: center; gap: var(--ds-space-xs); margin: 0; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
 .ai-action-heading h3 :deep(.icon-svg), .ai-result-meta strong { color: var(--ds-accent-foreground); }
-.ai-action-heading > span, .ai-result-meta > span, .ai-diff-heading > span { font-size: var(--ds-text-micro); color: var(--ds-foreground-tertiary); }
+.ai-action-heading > span, .ai-result-meta > span { font-size: var(--ds-text-micro); color: var(--ds-foreground-tertiary); }
 .ai-action-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ds-space-sm); }
-.ai-action-buttons { display: flex; flex-wrap: wrap; gap: var(--ds-space-xs); }
+.ai-action-buttons { display: flex; flex-wrap: wrap; gap: var(--ds-space-sm); }
 .ai-action-buttons .btn { padding-inline: var(--ds-space-md); font-size: var(--ds-text-mini); min-height: var(--ds-size-sm); }
-.ai-language { display: flex; align-items: center; gap: var(--ds-space-xs); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); }
-.ai-language select, .ai-save-card select { max-width: 112px; min-height: var(--ds-size-sm); padding: var(--ds-space-xs) var(--ds-space-sm); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-sm); color: var(--ds-foreground-primary); background: var(--ds-surface-primary); font-size: var(--ds-text-mini); }
-.ai-progress { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-md); padding: var(--ds-space-md); border-radius: var(--ds-radius-md); color: var(--ds-accent-foreground); background: var(--ds-accent-tint); font-size: var(--ds-text-mini); }
+.ai-language { display: flex; align-items: center; gap: var(--ds-space-xs); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
+.ai-language select, .ai-save-card select { max-width: 112px; min-height: var(--ds-size-sm); padding: var(--ds-space-xs) var(--ds-space-sm); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); color: var(--ds-foreground-primary); background: var(--ds-background-primary); font-size: var(--ds-text-mini); }
+.ai-progress { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-sm); padding: var(--ds-space-md); border-radius: var(--ds-radius-md); color: var(--ds-accent-foreground); background: var(--ds-accent-tint); font-size: var(--ds-text-mini); }
 .ai-progress .btn { flex-shrink: 0; font-size: var(--ds-text-mini); }
-.ai-error { margin: 0; padding: var(--ds-space-md); border: var(--ds-border-width) solid var(--ds-danger-border); border-radius: var(--ds-radius-md); color: var(--ds-danger-foreground); background: var(--ds-danger-tint); font-size: var(--ds-text-small); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.ai-result-meta strong { font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); }
-.ai-result-output { max-height: 280px; margin: 0; overflow: auto; padding: var(--ds-space-lg); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-background-secondary); font: inherit; font-size: var(--ds-text-small); line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.ai-result-actions { display: flex; flex-wrap: wrap; gap: var(--ds-space-xs); }
-.ai-result-actions .btn { padding-inline: var(--ds-space-sm); font-size: var(--ds-text-micro); }
-.ai-readonly-hint, .ai-diff-card > p, .ai-save-card > p { margin: 0; font-size: var(--ds-text-micro); line-height: 1.6; color: var(--ds-foreground-tertiary); }
-.ai-diff-card, .ai-save-card { display: flex; flex-direction: column; gap: 12px; padding: 24px; border: var(--ds-border-width) solid var(--ds-accent-border); border-radius: var(--ds-radius-2xl); background: var(--ds-background-secondary); }
-.ai-diff-card h4, .ai-save-card h4 { margin: 0; font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); }
+.ai-error { margin: 0; padding: var(--ds-space-md); border-radius: var(--ds-radius-md); color: var(--ds-danger-foreground); background: var(--ds-danger-tint); font-size: var(--ds-text-small); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-result-meta strong { font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); }
+.ai-result-output { max-height: 280px; margin: 0; overflow: auto; padding: var(--ds-space-lg); border-radius: var(--ds-radius-lg); background: var(--ds-background-primary); font: inherit; font-size: var(--ds-text-body); line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.ai-result-actions { display: flex; flex-wrap: wrap; gap: var(--ds-space-sm); }
+.ai-result-actions .btn { padding-inline: var(--ds-space-sm); font-size: var(--ds-text-mini); }
+.ai-diff-card, .ai-save-card { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: var(--ds-radius-xl); background: var(--ds-background-primary); }
+.ai-diff-card h4, .ai-save-card h4 { margin: 0; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
 .ai-diff-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--ds-space-sm); }
 .ai-diff-columns h5 { margin: 0 0 var(--ds-space-xs); font-size: var(--ds-text-micro); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-tertiary); }
-.ai-diff-columns pre { max-height: 180px; margin: 0; overflow: auto; padding: var(--ds-space-md); border-radius: var(--ds-radius-sm); background: var(--ds-background-primary); font: inherit; font-size: var(--ds-text-mini); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.ai-diff-lines { max-height: 220px; overflow: auto; border-radius: var(--ds-radius-sm); font-family: var(--ds-code-font-family); font-size: var(--ds-text-mini); line-height: 1.6; }
+.ai-diff-columns pre { max-height: 180px; margin: 0; overflow: auto; padding: var(--ds-space-md); border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); font: inherit; font-size: var(--ds-text-mini); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-diff-lines { max-height: 220px; overflow: auto; border-radius: var(--ds-radius-md); font-family: var(--ds-code-font-family); font-size: var(--ds-text-mini); line-height: 1.6; }
 .ai-diff-lines > div { padding: 0 var(--ds-space-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ai-diff-lines > div > span { display: inline-block; width: 16px; color: var(--ds-foreground-tertiary); }
 .ai-diff-lines .is-added { color: var(--ds-green-contrast); background: var(--ds-green-tint); }

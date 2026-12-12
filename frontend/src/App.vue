@@ -746,9 +746,9 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); wi
       <div v-if="sidebarOpen" class="edge-handle" data-edge="left" role="separator" aria-label="拖动调整侧栏宽度" aria-orientation="vertical" tabindex="0" @pointerdown="startEdgeDrag('left', $event)" @keydown.arrow-left="sidebarWidth = Math.max(180, sidebarWidth - 8)" @keydown.arrow-right="sidebarWidth = Math.min(360, sidebarWidth + 8)" />
     <main class="main-stage"><div v-if="!connected" class="status-banner is-warning"><IconSvg name="alert" /><span>未连接桌面端。</span></div>
       <div v-if="captureConflict && !captureConflictDismissed" class="status-banner" role="alert"><IconSvg name="alert" /><span>{{ captureConflict.conflictMessage || '截屏接管遇到冲突，请到设置中处理' }}</span><button type="button" class="btn btn-primary" @click="openSettings('notch')">去处理</button><button type="button" class="btn btn-subtle" @click="captureConflictDismissed = true">关闭</button></div>
-      <section v-if="corrupt.isActive" class="recovery-card" aria-labelledby="recovery-title"><div><IconSvg name="alert" /><span><h1 id="recovery-title">索引数据库需要恢复</h1><p>{{ corrupt.errorText || '选择一个恢复方式，原文件不会受影响。' }}</p><code v-if="corrupt.latestBackupPath">{{ corrupt.latestBackupPath }}</code></span></div><div><button type="button" class="btn btn-primary" :disabled="!corrupt.latestBackupPath" @click="recover('backup')">从最近备份恢复</button><button type="button" class="btn btn-subtle" @click="recover('readonly')">只读保护打开</button><button type="button" class="btn btn-subtle" @click="openSettings()">改选迁移目录</button></div></section>
+      <section v-if="corrupt.isActive" class="recovery-card" aria-labelledby="recovery-title"><div><IconSvg name="alert" /><span><h1 id="recovery-title">索引数据库需要恢复</h1><p v-if="corrupt.errorText">{{ corrupt.errorText }}</p><code v-if="corrupt.latestBackupPath">{{ corrupt.latestBackupPath }}</code></span></div><div><button type="button" class="btn btn-primary" :disabled="!corrupt.latestBackupPath" @click="recover('backup')">从最近备份恢复</button><button type="button" class="btn btn-subtle" @click="recover('readonly')">只读保护打开</button><button type="button" class="btn btn-subtle" @click="openSettings()">改选迁移目录</button></div></section>
       <div v-if="bridge.pendingPair" class="status-banner pairing-banner" role="alert"><IconSvg name="link" /><span><strong>{{ bridge.pendingPair.extensionName || '浏览器扩展' }}</strong> 请求连接 assetry<small>{{ bridge.pendingPair.origin || bridge.pendingPair.extensionId }}</small></span><button type="button" class="btn btn-primary" @click="resolvePairing(true)">允许配对</button><button type="button" class="btn btn-subtle" @click="resolvePairing(false)">拒绝</button></div>
-      <TopToolbar ref="toolbarRef" :scope-title="scopeTitle" :total="isTriageView ? triageCount : total" :scope="activeScope" :assets-only="activeScope === 'assets' || assetsOnly" :query="query" :kind-group="kindGroup" :scope-pinned="scopePinned" :scope-pill-label="scopePillLabel" :active-sub-path="activeSubPath" :active-mount="activeMount" :selected-exts="selectedExts" :selected-tags="selectedTags" :available-exts="availableExts" :top-tags="topTags" :inspector-open="inspectorEnabled" :loading="loading" :home-view="homeView" :read-only="bootstrap.isReadOnly || !connected" :mount-views="currentMountViews" :active-mount-view-key="effectiveMountViewKey" :sidebar-open="sidebarOpen" :grid-view="gridView" :grid-density="gridDensity" :show-card-titles="showCardTitles" :sort-by="sortBy" :selected-colors="selectedColors" :semantic-enabled="semanticEnabled" @update:query="query = $event" @update:kind-group="kindGroup = $event" @update:semantic-enabled="semanticEnabled = $event" @search-submit="submitHybridSearch" @toggle-assets-only="toggleAssetsOnly" @clear-scope-pin="scopePinned = false; activeSubPath = ''; searchNow()" @clear-sub-path="activeSubPath = ''; searchNow()" @toggle-ext="toggleExt" @toggle-tag="toggleTag" @clear-filters="clearFilters" @open-save-smart-view="saveSmartViewOpen = true" @open-create-note="openNote()" @refresh="refreshAll(false)" @toggle-inspector="toggleInspector" @update:home-view="homeView = $event" @set-mount-view="setMountView" @toggle-sidebar="toggleSidebar" @update:grid-view="gridView = $event" @update:grid-density="gridDensity = $event" @update:show-card-titles="showCardTitles = $event" @update:sort-by="sortBy = $event" @toggle-color="toggleColor" @view-options-open="viewOptionsOpen = $event" />
+      <TopToolbar ref="toolbarRef" :scope-title="scopeTitle" :total="isTriageView ? triageCount : total" :scope="activeScope" :assets-only="activeScope === 'assets' || assetsOnly" :query="query" :kind-group="kindGroup" :scope-pinned="scopePinned" :scope-pill-label="scopePillLabel" :active-sub-path="activeSubPath" :active-mount="activeMount" :selected-exts="selectedExts" :selected-tags="selectedTags" :available-exts="availableExts" :top-tags="topTags" :inspector-open="showInspector" :loading="loading" :home-view="homeView" :read-only="bootstrap.isReadOnly || !connected" :mount-views="currentMountViews" :active-mount-view-key="effectiveMountViewKey" :sidebar-open="sidebarOpen" :grid-view="gridView" :grid-density="gridDensity" :show-card-titles="showCardTitles" :sort-by="sortBy" :selected-colors="selectedColors" :semantic-enabled="semanticEnabled" @update:query="query = $event" @update:kind-group="kindGroup = $event" @update:semantic-enabled="semanticEnabled = $event" @search-submit="submitHybridSearch" @toggle-assets-only="toggleAssetsOnly" @clear-scope-pin="scopePinned = false; activeSubPath = ''; searchNow()" @clear-sub-path="activeSubPath = ''; searchNow()" @toggle-ext="toggleExt" @toggle-tag="toggleTag" @clear-filters="clearFilters" @open-save-smart-view="saveSmartViewOpen = true" @open-create-note="openNote()" @refresh="refreshAll(false)" @toggle-inspector="toggleInspector" @update:home-view="homeView = $event" @set-mount-view="setMountView" @toggle-sidebar="toggleSidebar" @update:grid-view="gridView = $event" @update:grid-density="gridDensity = $event" @update:show-card-titles="showCardTitles = $event" @update:sort-by="sortBy = $event" @toggle-color="toggleColor" @view-options-open="viewOptionsOpen = $event" />
       <BatchBar v-if="selectedIds.size > 1" :selected-count="selectedIds.size" :mounts="bootstrap.mounts" :can-undo-delete="bootstrap.canUndoDelete" :read-only="selectedReadOnly" :can-set-tier="canSetTier" @batch-add-tag="addTag([...selectedIds], $event)" @batch-set-tier="setTier([...selectedIds], $event)" @batch-move="moveToMount([...selectedIds], $event)" @batch-delete="deleteItems([...selectedIds])" @undo-delete="undoDelete" @clear-selection="clearSelection" />
       <div class="main-stage-body" :data-direction="stageDirection">
       <section v-if="pluginStageActive" class="plugin-page-stage"><div class="plugin-page-head"><strong>{{ activeMountView?.title ?? activePluginEntry?.title ?? activePluginPage?.pageId }}</strong><span>{{ activeMountView?.pluginName ?? activePluginEntry?.pluginName ?? activePluginPage?.pluginId }}</span><button type="button" class="btn btn-subtle" @click="closePluginStage">返回默认视图</button></div><PluginSlotHost v-if="activeMountView" :plugin-id="activeMountView.pluginId" :page-id="activeMountView.viewId" :page="activeMountView.page" :mount-uid="activeMountUid" :suppressed="pluginSlotSuppressed" class="plugin-page-host" /><PluginSlotHost v-else-if="activePluginPage" :plugin-id="activePluginPage.pluginId" :page-id="activePluginPage.pageId" :page="activePluginPage.page" :suppressed="pluginSlotSuppressed" class="plugin-page-host" /></section>
@@ -765,7 +765,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); wi
     <ContextMenu :open="ctxMenu.open" :x="ctxMenu.x" :y="ctxMenu.y" :item="ctxMenuItem" :mounts="bootstrap.mounts" :read-only="ctxMenuReadOnly" :library-read-only="bootstrap.isReadOnly" @close="ctxMenu.open = false" @open-item="openItem" @copy-ref="copyRef" @toggle-tier="setTier([$event.itemId], $event.tier)" @move-to-mount="moveToMount([$event.itemId], $event.targetMountUid)" @delete-item="deleteItems([$event])" @save-to-asset="saveToAsset" />
     <ModalDialogs :add-mount-open="addMountOpen" :create-note-open="createNoteOpen" :save-smart-view-open="saveSmartViewOpen" :delete-confirm="deleteConfirm" :mounts="bootstrap.mounts" :default-mount-uid="defaultWritableMountUid" :smart-view-summary="smartViewSummary" :library-read-only="bootstrap.isReadOnly" :initial-journal="noteJournalInitial" @close-add-mount="addMountOpen = false" @submit-create-workspace="createWorkspace" @submit-add-mount="addMount" @close-create-note="createNoteOpen = false" @submit-create-note="createNote" @close-save-smart-view="saveSmartViewOpen = false" @submit-save-smart-view="saveSmartView" @close-delete-confirm="deleteConfirm = null" @confirm-delete="deleteItems($event, true)" @toast="showToast($event)" />
     <SettingsModal :open="settingsOpen" :initial-section="settingsSection" :mounts="bootstrap.mounts" :hub-data-dir="bootstrap.hubDataDir" :library-read-only="bootstrap.isReadOnly" :groups="groups" @close="settingsOpen = false" @toast="showToast($event)" @changed="refreshAll()" @preferences-saved="preferencesSaved" />
-    <div class="toast-stack" aria-live="polite"><TransitionGroup name="toast"><div v-for="entry in toastStack" :key="entry.id" class="toast-bar" role="status"><span>{{ entry.message }}</span><button v-if="entry.showUndo && bootstrap.canUndoDelete" type="button" @click="undoDelete(); dismissToast(entry.id)">撤回 ⌘Z</button><button type="button" aria-label="关闭提示" @click="dismissToast(entry.id)"><IconSvg name="close" :size="12" /></button></div></TransitionGroup></div>
+    <div class="toast-stack" aria-live="polite"><TransitionGroup name="toast"><div v-for="entry in toastStack" :key="entry.id" class="toast-bar" role="status"><span>{{ entry.message }}</span><button v-if="entry.showUndo && bootstrap.canUndoDelete" type="button" @click="undoDelete(); dismissToast(entry.id)">撤回 ⌘Z</button><button type="button" aria-label="关闭提示" @click="dismissToast(entry.id)"><IconSvg name="close" /></button></div></TransitionGroup></div>
   </div>
 </template>
 
@@ -773,11 +773,11 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); wi
 /* 018 M1a Pond Island 三栏悬浮壳体：--window-left/right-width 经 @property 注册平滑过渡；
    侧栏/检查器收展期间 GalleryView 冻结重排，transitionend 一次性恢复锚点。 */
 .app-shell {
-  --window-header-height: 44px;
+  --window-header-height: 48px;
   --window-edge-duration: var(--ds-duration-medium);
   --window-edge-easing: var(--ds-easing-decelerate);
   width: 100%; height: 100%; min-width: 0; min-height: 0;
-  padding: var(--ds-space-md);
+  padding: var(--ds-space-sm);
   background: var(--ds-background-secondary);
   overflow: hidden;
 }
@@ -790,7 +790,6 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); wi
   background: var(--ds-background-primary);
   border: var(--ds-border-width) solid var(--ds-border-subtle);
   border-radius: var(--ds-radius-3xl);
-  box-shadow: var(--ds-shadow-overlay);
   overflow: hidden;
   position: relative;
   transition: --window-left-width var(--window-edge-duration) var(--window-edge-easing),
@@ -812,7 +811,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); wi
 html[data-motion-paused='true'] .island-panes { transition: none; }
 html[data-motion-paused='true'] .main-stage-body[data-direction] > * { animation: none; }
 /* 可拖拽分割线柄：8px 命中区，悬停居中亮出 28px 药丸（Pond _handle 逐值对齐）。 */
-.edge-handle { --handle-hit: 8px; --pill-height: 28px; position: absolute; top: var(--window-header-height); bottom: 0; width: var(--handle-hit); z-index: 30; touch-action: none; cursor: col-resize; -webkit-app-region: no-drag; }
+.edge-handle { --handle-hit: 8px; --pill-height: 32px; position: absolute; top: var(--window-header-height); bottom: 0; width: var(--handle-hit); z-index: 30; touch-action: none; cursor: col-resize; -webkit-app-region: no-drag; }
 .edge-handle[data-edge='left'] { left: calc(var(--window-left-width) - var(--handle-hit) / 2); }
 .edge-handle[data-edge='right'] { right: -4px; }
 .edge-handle::after { content: ''; position: absolute; left: 50%; top: clamp(calc(var(--pill-height) / 2 + 8px), var(--window-handle-y, 50%), calc(100% - var(--pill-height) / 2 - 8px)); translate: -50% -50%; width: 4px; height: var(--pill-height); background: var(--ds-surface-tertiary); border-radius: var(--ds-radius-full); opacity: 0; scale: 1 .6; transition: opacity var(--ds-duration-fast) var(--ds-easing-standard), scale var(--ds-duration-fast) var(--ds-easing-standard), background var(--ds-duration-fast) var(--ds-easing-standard); pointer-events: none; }
@@ -825,17 +824,17 @@ html[data-motion-paused='true'] .main-stage-body[data-direction] > * { animation
 .pairing-banner { background: var(--ds-accent-tint); border-color: var(--ds-accent-border); color: var(--ds-foreground-primary); }
 .pairing-banner > :deep(.icon-svg) { color: var(--ds-accent); }
 .pairing-banner .btn { font-size: var(--ds-text-mini); }
-.recovery-card { margin: 12px 16px 0; padding: 24px; background: var(--ds-gold-tint); border: var(--ds-border-width) solid var(--ds-gold-border); border-radius: var(--ds-radius-4xl); display: flex; flex-direction: column; gap: 16px; }
+.recovery-card { margin: 16px 16px 0; padding: 24px; background: var(--ds-gold-tint); border: var(--ds-border-width) solid var(--ds-gold-border); border-radius: var(--ds-radius-3xl); display: flex; flex-direction: column; gap: 16px; }
 .recovery-card > div { display: flex; align-items: center; gap: 12px; }
 .recovery-card > div > :deep(.icon-svg) { color: var(--ds-gold); }
-.recovery-card h1 { margin: 0; font-size: var(--ds-text-body); color: var(--ds-foreground-primary); }
-.recovery-card p { margin: 4px 0; font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); }
-.recovery-card code { display: block; font-size: var(--ds-text-micro); color: var(--ds-foreground-secondary); overflow-wrap: break-word; }
+.recovery-card h1 { margin: 0; font-size: var(--ds-text-heading); font-weight: var(--ds-weight-bold); color: var(--ds-foreground-primary); }
+.recovery-card p { margin: 4px 0; font-size: var(--ds-text-body); color: var(--ds-foreground-secondary); }
+.recovery-card code { display: block; font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); overflow-wrap: break-word; }
 .recovery-card > div:last-child { flex-wrap: wrap; gap: 8px; }
-.recovery-card .btn { font-size: var(--ds-text-mini); }
-/* Pond 堆叠式 Toast：右下角纵向堆叠（新消息在最下），支持撤回动作与展开。 */
-.toast-stack { position: fixed; right: 20px; bottom: 20px; z-index: 200; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: calc(100vw - 40px); }
-.toast-bar { display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 16px; border-radius: var(--ds-radius-full); background: var(--ds-background-inverse); color: var(--ds-foreground-inverse); font-size: var(--ds-text-small); box-shadow: var(--ds-shadow-dialog); max-width: 100%; }
+.recovery-card .btn { font-size: var(--ds-text-small); }
+/* 堆叠式 Toast：右下角纵向堆叠（新消息在最下），支持撤回动作与展开。 */
+.toast-stack { position: fixed; right: 24px; bottom: 24px; z-index: 200; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: calc(100vw - 48px); }
+.toast-bar { display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 16px; border-radius: var(--ds-radius-full); background: var(--ds-background-inverse); color: var(--ds-foreground-inverse); font-size: var(--ds-text-small); box-shadow: var(--ds-shadow-menu); max-width: 100%; }
 .toast-bar > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .toast-bar button { color: var(--ds-background-elevated); background: var(--ds-surface-tertiary); border-radius: var(--ds-radius-full); padding: var(--ds-space-xs) var(--ds-space-sm); white-space: nowrap; }
 .toast-enter-active { transition: transform var(--ds-duration-medium) var(--ds-easing-snap), opacity var(--ds-duration-medium) var(--ds-easing-snap); }
@@ -845,9 +844,9 @@ html[data-motion-paused='true'] .main-stage-body[data-direction] > * { animation
 @media (prefers-reduced-motion: reduce) { .toast-enter-active { transition: opacity var(--ds-duration-snap); } .toast-enter-from { transform: none; } }
 html[data-motion-paused='true'] .toast-enter-active { transition: opacity var(--ds-duration-snap); }
 html[data-motion-paused='true'] .toast-enter-from { transform: none; }
-.plugin-page-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; margin: 12px 16px 16px; }
-.plugin-page-head { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
-.plugin-page-head strong { font-size: var(--ds-text-body); color: var(--ds-foreground-primary); }
+.plugin-page-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; margin: 16px; }
+.plugin-page-head { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+.plugin-page-head strong { font-size: var(--ds-text-heading); font-weight: var(--ds-weight-bold); color: var(--ds-foreground-primary); }
 .plugin-page-head span { color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); }
 .plugin-page-head .btn { margin-left: auto; font-size: var(--ds-text-mini); }
 .plugin-page-host { flex: 1; min-height: 0; }

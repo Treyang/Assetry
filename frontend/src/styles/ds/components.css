@@ -31,14 +31,14 @@ svg { display: block; }
   .scroller::-webkit-scrollbar-track { background: transparent; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--ds-space-sm); min-height: var(--ds-size-md); padding: var(--ds-space-xs) var(--ds-space-lg); border-radius: var(--ds-radius-md); font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); font-weight: var(--ds-weight-strong); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--ds-space-sm); min-height: var(--ds-size-md); padding: var(--ds-space-sm) var(--ds-space-lg); border-radius: var(--ds-radius-md); font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
 /* 021：图标+文字类控件的文字统一走 CJK 字体栈——自定义装饰西文字体无中文字形时行盒度量由其主导，文字相对图标上偏数像素；这些控件文案以中文为主，显式 CJK 栈使度量归位（西文单词随系统字体渲染，为对齐取舍）。 */
 .platform-pill, .semantic-toggle, .save-view, .kind-label, .kind-select-wrap select, .search-shell input, .theme-mode-control button, .provider-tabs button, .rule-tabs button, .preset-btn, .avatar-tones label, .tag-cloud button { font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
 .btn-primary { background: var(--ds-background-inverse); color: var(--ds-foreground-inverse); border: var(--ds-border-width) solid var(--ds-background-inverse); }
 .btn-primary:hover:not(:disabled) { opacity: .88; }
 .btn-accent { background: var(--ds-accent); color: var(--ds-accent-contrast); border: var(--ds-border-width) solid var(--ds-accent); }
 .btn-accent:hover:not(:disabled) { background: var(--ds-accent-hover); }
-.btn-subtle { background: var(--ds-background-elevated); color: var(--ds-foreground-primary); border: var(--ds-border-width) solid var(--ds-border-strong); box-shadow: var(--ds-shadow-raised); }
+.btn-subtle { background: var(--ds-background-elevated); color: var(--ds-foreground-primary); border: var(--ds-border-width) solid var(--ds-border-strong); }
 .btn-subtle:hover:not(:disabled) { background: var(--ds-surface-primary); border-color: var(--ds-foreground-tertiary); }
 .btn-danger { background: var(--ds-danger); color: var(--ds-danger-contrast); border: var(--ds-border-width) solid var(--ds-danger); }
 .btn-danger-quiet { background: var(--ds-danger-tint); color: var(--ds-danger-foreground); border: var(--ds-border-width) solid var(--ds-danger-border); }
@@ -49,7 +49,7 @@ svg { display: block; }
 /* 原生顶层弹窗：只给 open 状态设置布局，display/overlay 支持离散过渡；旧 WebKit 保留 opacity/transform 动画回退。 */
 dialog.assetry-dialog { margin: auto; padding: 0; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-4xl); background: var(--ds-background-elevated); color: var(--ds-foreground-primary); box-shadow: var(--ds-shadow-dialog); width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: hidden; opacity: 0; transform: scale(.97); transition: opacity var(--ds-duration-modal-out) var(--ds-easing-modal-out), transform var(--ds-duration-modal-out) var(--ds-easing-modal-out), display var(--ds-duration-modal-out), overlay var(--ds-duration-modal-out); transition-behavior: allow-discrete; }
 dialog.assetry-dialog[open] { display: flex; flex-direction: column; opacity: 1; transform: none; transition: opacity var(--ds-duration-modal-in) var(--ds-easing-modal-in), transform var(--ds-duration-modal-in) var(--ds-easing-modal-in), display var(--ds-duration-modal-in), overlay var(--ds-duration-modal-in); transition-behavior: allow-discrete; }
-@starting-style { dialog.assetry-dialog[open] { opacity: 0; transform: translateY(6px) scale(.96); } }
+@starting-style { dialog.assetry-dialog[open] { opacity: 0; transform: translateY(8px) scale(.96); } }
 dialog.assetry-dialog:modal { overscroll-behavior: contain; }
 dialog.assetry-dialog::backdrop { background: transparent; opacity: 0; overflow: hidden; overscroll-behavior: contain; transition: opacity var(--ds-duration-modal-out) ease-in, background-color var(--ds-duration-modal-out) ease-in, display var(--ds-duration-modal-out), overlay var(--ds-duration-modal-out); transition-behavior: allow-discrete; }
 dialog.assetry-dialog[open]::backdrop { background: var(--ds-scrim); opacity: 1; transition: opacity var(--ds-duration-backdrop) ease-out, background-color var(--ds-duration-backdrop) ease-out, display var(--ds-duration-backdrop), overlay var(--ds-duration-backdrop); transition-behavior: allow-discrete; }
@@ -79,7 +79,7 @@ html[data-motion-paused='true'] dialog.assetry-dialog[open]::backdrop { transfor
     dialog.assetry-dialog[open]::backdrop { animation: backdrop-enter var(--ds-duration-backdrop) ease-out; }
   }
 }
-@keyframes dialog-enter { from { opacity: 0; transform: translateY(6px) scale(.96); } }
+@keyframes dialog-enter { from { opacity: 0; transform: translateY(8px) scale(.96); } }
 @keyframes backdrop-enter { from { opacity: 0; } }
 @media (forced-colors: active) {
   .btn, .icon-btn, .asset-card, .post-card, .settings-card { border-color: ButtonText; }

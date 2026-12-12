@@ -72,7 +72,7 @@ onBeforeUnmount(() => { disposed = true; seq++; window.clearTimeout(timer) })
 
 <template>
   <section class="similar-section" aria-label="相似素材">
-    <button type="button" class="similar-heading" :aria-expanded="expanded" aria-controls="similar-items-grid" @click="expanded = !expanded"><IconSvg :name="expanded ? 'chevron-down' : 'chevron-right'" :size="12" /><span>相似素材</span><small>{{ expanded ? '文本与图片语义' : '展开发现关联' }}</small></button>
+    <button type="button" class="similar-heading" :aria-expanded="expanded" aria-controls="similar-items-grid" @click="expanded = !expanded"><IconSvg :name="expanded ? 'chevron-down' : 'chevron-right'" /><span>相似素材</span></button>
     <div v-if="expanded" id="similar-items-grid" class="similar-body">
       <p v-if="loading" class="similar-hint" role="status">正在查找相似素材…</p>
       <p v-else-if="error" class="similar-error" role="alert">{{ error }}</p>
@@ -89,14 +89,13 @@ onBeforeUnmount(() => { disposed = true; seq++; window.clearTimeout(timer) })
 
 <style scoped>
 .similar-section { display: flex; flex-direction: column; gap: var(--ds-space-lg); }
-.similar-heading { display: flex; align-items: center; gap: var(--ds-space-sm); min-height: 28px; color: var(--ds-foreground-secondary); text-align: left; }
-.similar-heading > span { flex: 1; font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); }
-.similar-heading > small { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); }
+.similar-heading { display: flex; align-items: center; gap: var(--ds-space-sm); min-height: 32px; color: var(--ds-foreground-primary); text-align: left; }
+.similar-heading > span { flex: 1; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); }
 .similar-body { min-height: 32px; }
-.similar-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ds-space-md); }
+.similar-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ds-space-sm); }
 .similar-card { min-width: 0; display: flex; flex-direction: column; gap: var(--ds-space-xs); text-align: left; }
-.similar-thumb { position: relative; width: 100%; aspect-ratio: 1; display: grid; place-items: center; overflow: hidden; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); color: var(--ds-accent); transition: border-color var(--ds-duration-fast), box-shadow var(--ds-duration-fast); }
-.similar-card:hover .similar-thumb, .similar-card:focus-visible .similar-thumb { border-color: var(--ds-accent); box-shadow: var(--ds-shadow-raised); }
+.similar-thumb { position: relative; width: 100%; aspect-ratio: 1; display: grid; place-items: center; overflow: hidden; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-background-primary); color: var(--ds-accent); transition: border-color var(--ds-duration-fast); }
+.similar-card:hover .similar-thumb, .similar-card:focus-visible .similar-thumb { border-color: var(--ds-accent); }
 .similar-image-stack, :deep(.similar-image), :deep(.similar-blurhash) { position: absolute; inset: 0; width: 100%; height: 100%; }
 :deep(.similar-image) { object-fit: cover; }
 :deep(.similar-blurhash) { object-fit: cover; filter: blur(8px); transform: scale(1.15); }

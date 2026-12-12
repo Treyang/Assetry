@@ -62,7 +62,7 @@ export function resolveTheme(preferences: Pick<PreferencesDTO, 'themePreset' | '
     accentTone,
     accentHex: validHex(preferences.accentHex ?? '') || validHex(preferences.primaryHex ?? ''),
     fontScale,
-    fontSizePx: Math.min(18, Math.max(10, preferences.fontSizePx || 13)),
+    fontSizePx: Math.min(18, Math.max(10, preferences.fontSizePx || 14)),
   }
 }
 

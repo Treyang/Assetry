@@ -175,12 +175,14 @@ onBeforeUnmount(() => {
 .mini-save:disabled { opacity: var(--ds-opacity-disabled); cursor: default; }
 .mini-search { width: 100%; min-height: 36px; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-lg); background: var(--ds-background-elevated); color: var(--ds-foreground-primary); padding: var(--ds-space-md) var(--ds-space-lg); font: inherit; font-size: var(--ds-text-body); box-sizing: border-box; }
 .mini-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--ds-space-sm); overflow-y: auto; }
-.mini-results li { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: var(--ds-radius-2xl); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); }
-.mini-results img, .mini-thumb-fallback { width: 44px; height: 44px; flex-shrink: 0; border-radius: var(--ds-radius-md); object-fit: cover; background: var(--ds-surface-primary); }
+.mini-results li { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: var(--ds-radius-lg); background: var(--ds-surface-primary); }
+.mini-results img, .mini-thumb-fallback { width: 44px; height: 44px; flex-shrink: 0; border-radius: var(--ds-radius-md); object-fit: cover; background: var(--ds-surface-secondary); }
 .mini-thumb-fallback { display: grid; place-items: center; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); font-weight: var(--ds-weight-bold); }
-.mini-result-main { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--ds-space-2xs); border: 0; background: transparent; color: var(--ds-foreground-primary); cursor: pointer; text-align: left; padding: 0; font: inherit; }
-.mini-result-main strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-small); }
+.mini-result-main { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--ds-space-xs); border: 0; background: transparent; color: var(--ds-foreground-primary); cursor: pointer; text-align: left; padding: 0; font: inherit; }
+.mini-result-main strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-body); }
 .mini-result-main small { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
-.mini-copy { flex-shrink: 0; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-sm); background: var(--ds-surface-primary); color: var(--ds-foreground-secondary); padding: var(--ds-space-sm) var(--ds-space-md); font-size: var(--ds-text-mini); cursor: pointer; }
+.mini-copy { flex-shrink: 0; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-background-elevated); color: var(--ds-foreground-secondary); padding: var(--ds-space-xs) var(--ds-space-md); font-size: var(--ds-text-mini); cursor: pointer; opacity: 0; transition: opacity var(--ds-duration-fast), color var(--ds-duration-fast), background-color var(--ds-duration-fast); }
+.mini-results li:hover .mini-copy, .mini-results li:focus-within .mini-copy { opacity: 1; }
+@media (hover: none) { .mini-copy { opacity: 1; } }
 .mini-copy:hover { color: var(--ds-accent-foreground); background: var(--ds-accent-tint); }
 </style>

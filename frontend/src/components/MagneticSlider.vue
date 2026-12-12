@@ -127,11 +127,11 @@ function onKeydown(event: KeyboardEvent) {
   width: var(--ds-magnetic-fill, 0%); border-radius: var(--ds-radius-full); background: var(--ds-accent);
 }
 .magnetic-default-tick {
-  position: absolute; top: 50%; width: 2px; height: 10px; translate: -50% -50%;
+  position: absolute; top: 50%; width: 2px; height: 12px; translate: -50% -50%;
   border-radius: var(--ds-radius-full); background: var(--ds-foreground-secondary);
 }
 .magnetic-thumb {
-  position: absolute; top: 50%; width: 14px; height: 14px; translate: -50% -50%;
+  position: absolute; top: 50%; width: 16px; height: 16px; translate: -50% -50%;
   border-radius: var(--ds-radius-full); background: var(--ds-background-elevated);
   border: 1px solid var(--ds-border-strong);
   box-shadow: var(--ds-shadow-control);
