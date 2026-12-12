@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import {
-  percentForValue, stepSliderValue, valueFromPointerX,
+  isAtDefaultValue, percentForValue, stepSliderValue, valueFromPointerX,
 } from '../utils/magneticSlider'
 
 // 磁吸滑杆（规格 020）：指针捕获拖拽 + 默认档 ±3% 磁吸 + 键盘方向键；等宽数字读数可选外显。
@@ -29,7 +29,13 @@ const fillPercent = computed(() => percentForValue(props.modelValue, props.min, 
 const tickPercent = computed(() => props.defaultValue === undefined
   ? null
   : percentForValue(props.defaultValue, props.min, props.max))
+const atDefault = computed(() => isAtDefaultValue(props.modelValue, options.value))
 const readoutText = computed(() => props.valueLabel || String(props.modelValue))
+
+function resetToDefault() {
+  if (props.disabled || props.defaultValue === undefined) return
+  commit(props.defaultValue)
+}
 
 function commit(value: number) {
   if (props.disabled) return
@@ -82,7 +88,7 @@ function onKeydown(event: KeyboardEvent) {
 </script>
 
 <template>
-  <span class="magnetic-slider-wrap" :class="{ 'is-disabled': disabled }">
+  <span class="magnetic-slider-wrap" :class="{ 'is-disabled': disabled, 'is-dragging': dragging, 'is-at-default': atDefault }">
     <span
       ref="trackRef"
       class="magnetic-slider"
@@ -94,11 +100,13 @@ function onKeydown(event: KeyboardEvent) {
       :aria-valuenow="modelValue"
       :aria-valuetext="readoutText"
       :aria-disabled="disabled || undefined"
+      :title="defaultValue !== undefined ? '双击恢复默认值' : undefined"
       :style="{ '--ds-magnetic-fill': `${fillPercent}%` }"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="endDrag"
       @pointercancel="endDrag"
+      @dblclick="resetToDefault"
       @keydown="onKeydown"
     >
       <span class="magnetic-track" aria-hidden="true" />
@@ -129,12 +137,27 @@ function onKeydown(event: KeyboardEvent) {
 .magnetic-default-tick {
   position: absolute; top: 50%; width: 2px; height: 12px; translate: -50% -50%;
   border-radius: var(--ds-radius-full); background: var(--ds-foreground-secondary);
+  transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), height var(--ds-duration-fast) var(--ds-easing-standard);
+}
+.magnetic-slider-wrap.is-at-default .magnetic-default-tick {
+  background: var(--ds-accent); height: 14px;
 }
 .magnetic-thumb {
   position: absolute; top: 50%; width: 16px; height: 16px; translate: -50% -50%;
-  border-radius: var(--ds-radius-full); background: var(--ds-background-elevated);
-  border: 1px solid var(--ds-border-strong);
-  box-shadow: var(--ds-shadow-control);
+  border-radius: var(--ds-radius-full); background: #ffffff;
+  border: 1px solid rgba(24, 24, 24, .18);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .2);
+  transition: transform var(--ds-duration-release) var(--ds-easing-spring-ui), border-color var(--ds-duration-fast) var(--ds-easing-standard);
 }
+[data-theme='dark'] .magnetic-track { background: rgba(255, 255, 255, .2); }
+[data-theme='dark'] .magnetic-thumb { border-color: rgba(255, 255, 255, .28); box-shadow: 0 1px 3px rgba(0, 0, 0, .45); }
+.magnetic-slider-wrap.is-dragging .magnetic-thumb {
+  transform: scale(1.14); border-color: var(--ds-accent);
+  transition-duration: var(--ds-duration-press);
+}
+@media (prefers-reduced-motion: reduce) {
+  .magnetic-thumb, .magnetic-slider-wrap.is-dragging .magnetic-thumb { transform: none; transition: border-color var(--ds-duration-fast); }
+}
+html[data-motion-paused='true'] .magnetic-thumb, html[data-motion-paused='true'] .magnetic-slider-wrap.is-dragging .magnetic-thumb { transform: none; transition: border-color var(--ds-duration-fast); }
 .magnetic-readout { flex-shrink: 0; font-variant-numeric: tabular-nums; font-size: var(--ds-text-micro); color: var(--ds-foreground-secondary); text-align: right; }
 </style>

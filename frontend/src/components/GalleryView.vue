@@ -206,7 +206,7 @@ watch(() => props.groups.length, (count) => {
     revealTimer = window.setTimeout(() => { initialReveal.value = false }, 700)
   }
 }, { immediate: true })
-onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame); window.clearTimeout(revealTimer) })
+onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame); window.clearTimeout(revealTimer); window.clearTimeout(hoverIntentTimer); window.clearTimeout(thumbPrioTimer) })
 
 function handleKeydown(event: KeyboardEvent, item: CardLayout) {
   if (event.key === 'Enter') { event.preventDefault(); emit('open-item', item.id); return }
@@ -260,21 +260,29 @@ function canHoverPlay(): boolean {
   if (document.documentElement.dataset.motionPaused === 'true') return false
   return true
 }
+/** 悬停意图延时（140ms）：快速划过卡片不误触发视频/HTML 预览或音频解码，停留才启动。 */
+const HOVER_INTENT_DELAY_MS = 140
+let hoverIntentTimer = 0
 function onCardMediaEnter(item: CardLayout) {
   if (!canHoverPlay()) return
-  const url = hoverVideoUrlFor(item.group)
-  if (url && url !== hoverFailedSrc.value) hoverVideoId.value = item.id
-  // 020 网页悬停：沙箱 iframe 实时渲染 HTML 动画（列表视图不启用，尺寸太小无意义）。
-  if (props.gridView !== 'list' && item.group.cover.hoverHtmlUrl) hoverWebId.value = item.id
-  // 020 音频悬停：解码真实音频波形（失败保持占位图标，不伪造波形）。
-  if (item.group.cover.kind === 'audio' && item.group.cover.mediaUrl) {
-    hoverAudioId.value = item.id
-    void decodeAudioPeaks(item.group.cover.mediaUrl, 40).then((peaks) => {
-      if (peaks.length) audioPeaks.value = { ...audioPeaks.value, [item.id]: peaks }
-    })
-  }
+  window.clearTimeout(hoverIntentTimer)
+  hoverIntentTimer = window.setTimeout(() => {
+    const url = hoverVideoUrlFor(item.group)
+    if (url && url !== hoverFailedSrc.value) hoverVideoId.value = item.id
+    // 020 网页悬停：沙箱 iframe 实时渲染 HTML 动画（列表视图不启用，尺寸太小无意义）。
+    if (props.gridView !== 'list' && item.group.cover.hoverHtmlUrl) hoverWebId.value = item.id
+    // 020 音频悬停：解码真实音频波形（失败保持占位图标，不伪造波形）。
+    if (item.group.cover.kind === 'audio' && item.group.cover.mediaUrl) {
+      hoverAudioId.value = item.id
+      void decodeAudioPeaks(item.group.cover.mediaUrl, 40).then((peaks) => {
+        if (peaks.length) audioPeaks.value = { ...audioPeaks.value, [item.id]: peaks }
+      })
+    }
+  }, HOVER_INTENT_DELAY_MS)
 }
 function onCardMediaLeave(item: CardLayout) {
+  window.clearTimeout(hoverIntentTimer)
+  hoverIntentTimer = 0
   if (hoverVideoId.value === item.id) hoverVideoId.value = ''
   if (hoverWebId.value === item.id) hoverWebId.value = ''
   if (hoverAudioId.value === item.id) hoverAudioId.value = ''
@@ -324,7 +332,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
     <div v-if="loading && groups.length === 0" class="state-box" role="status">正在读取资产…</div>
     <div v-else-if="groups.length === 0" class="state-box">
       <div class="state-orbit"><IconSvg :name="connected ? isAssetsHome ? 'spark' : 'all' : 'alert'" :size="24" /></div>
-      <h2 class="state-title">{{ !connected ? '请在桌面窗口中打开' : !hasActiveFilters && isAssetsHome && (totalLibraryCount ?? 0) > 0 ? '还没有精选资产' : '当前视图暂无条目' }}</h2>
+      <h2 class="state-title">{{ !connected ? '请在桌面窗口中打开' : hasActiveFilters ? '未找到匹配条目' : isAssetsHome && (totalLibraryCount ?? 0) > 0 ? '还没有精选资产' : '当前视图暂无条目' }}</h2>
       <button v-if="hasActiveFilters" type="button" class="btn btn-subtle" @click="emit('clear-filters')">清空筛选</button>
       <div v-else-if="connected" class="state-actions">
         <button v-if="isAssetsHome && (totalLibraryCount ?? 0) > 0" type="button" class="btn btn-primary" @click="emit('view-all')">查看全部内容</button>
@@ -362,11 +370,11 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 </template>
 
 <style scoped>
-.gallery-scroller { flex: 1; min-height: 0; overflow-y: auto; background: var(--ds-background-primary); position: relative; }
+.gallery-scroller { flex: 1; min-height: 0; overflow-y: auto; padding-top: 16px; background: var(--ds-background-primary); position: relative; }
 .gallery-canvas { position: relative; min-width: 0; contain: layout; }
 .asset-card { position: absolute; inset: 0 auto auto 0; cursor: default; user-select: none; outline-offset: 4px; }
-.card-media { position: relative; overflow: hidden; border-radius: var(--ds-radius-2xl); background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
-.media-img { display: block; width: 100%; height: 100%; object-fit: cover; position: relative; z-index: 1; }
+.card-media { position: relative; overflow: hidden; border-radius: var(--ds-radius-xl); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
+.media-img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; position: relative; z-index: 1; }
 .media-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; background: #000; }
 .media-html { position: absolute; inset: 0; border: 0; pointer-events: none; z-index: 1; background: transparent; }
 .media-waveform { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; gap: 4px; padding: 16px; background: var(--ds-media-background); opacity: .92; }
@@ -380,7 +388,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .doc-icon { color: var(--ds-foreground-tertiary); }
 .doc-kind { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
 .doc-chip { background: var(--ds-background-primary); color: var(--ds-foreground-secondary); border-radius: var(--ds-radius-md); border: var(--ds-border-width) solid var(--ds-border-subtle); padding: 8px 16px; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-bold); letter-spacing: .06em; }
-.text-placeholder { height: 100%; padding: 36px 52px 40px var(--ds-space-lg); background: var(--ds-background-primary); position: relative; z-index: 1; overflow: hidden; }
+.text-placeholder { height: 100%; padding: 36px 52px 40px var(--ds-space-lg); background: var(--ds-background-elevated); position: relative; z-index: 1; overflow: hidden; }
 .text-placeholder p { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-body); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; word-break: break-word; text-align: left; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); }
 .select-check { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border-radius: var(--ds-radius-full); background: var(--ds-accent); color: #fff; display: grid; place-items: center; z-index: 2; }
 .media-badges { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; pointer-events: none; z-index: 2; }
@@ -396,7 +404,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .card-foot { display: flex; justify-content: space-between; gap: 8px; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); margin-top: 4px; min-width: 0; }
 .card-foot > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .card-foot time { font-variant-numeric: tabular-nums; flex-shrink: 0; }
-.asset-card.is-list { display: flex; align-items: center; gap: 16px; padding: 12px; border-radius: var(--ds-radius-2xl); border: var(--ds-border-width) solid transparent; }
+.asset-card.is-list { display: flex; align-items: center; gap: 16px; padding: 8px; border-radius: var(--ds-radius-xl); border: var(--ds-border-width) solid transparent; }
 .asset-card.is-list .card-media { flex: 0 0 56px; width: 56px; border-radius: var(--ds-radius-md); }
 .asset-card.is-list.is-selected { background: var(--ds-surface-primary); border-color: var(--ds-border-subtle); }
 .list-body { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; }

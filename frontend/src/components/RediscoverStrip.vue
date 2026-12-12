@@ -100,10 +100,10 @@ onBeforeUnmount(() => { disposed = true; seq++; window.clearTimeout(revealTimer)
 .rediscover-strip { flex-shrink: 0; padding: var(--ds-space-lg) var(--ds-space-xl) var(--ds-space-sm); background: var(--ds-background-primary); }
 .rediscover-heading { margin-bottom: var(--ds-space-sm); }
 .rediscover-toggle { display: flex; align-items: center; gap: var(--ds-space-sm); min-height: 24px; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
-.rediscover-toggle > span { color: var(--ds-foreground-secondary); font-weight: var(--ds-weight-medium); }
+.rediscover-toggle > span:not(.icon-svg) { color: var(--ds-foreground-secondary); font-weight: var(--ds-weight-medium); }
 .rediscover-toggle > small { font-size: var(--ds-text-micro); font-variant-numeric: tabular-nums; }
 .rediscover-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ds-space-md); }
-.rediscover-card { position: relative; min-width: 0; display: flex; align-items: center; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-xl); background: var(--ds-background-elevated); overflow: hidden; transition: opacity var(--ds-duration-snap) var(--ds-easing-standard), transform var(--ds-duration-snap) var(--ds-easing-standard), border-color var(--ds-duration-fast); }
+.rediscover-card { position: relative; min-width: 0; display: flex; align-items: center; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-2xl); background: var(--ds-background-elevated); overflow: hidden; transition: opacity var(--ds-duration-snap) var(--ds-easing-standard), transform var(--ds-duration-snap) var(--ds-easing-standard), border-color var(--ds-duration-fast); }
 .rediscover-card:hover, .rediscover-card:focus-within { border-color: var(--ds-border-strong); }
 .rediscover-main { flex: 1; min-width: 0; min-height: 64px; display: flex; align-items: center; gap: var(--ds-space-md); padding: 12px 36px 12px 12px; text-align: left; }
 .rediscover-thumb { position: relative; width: 48px; height: 48px; flex-shrink: 0; display: grid; place-items: center; overflow: hidden; border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); color: var(--ds-accent); }

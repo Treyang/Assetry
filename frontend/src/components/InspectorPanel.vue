@@ -41,8 +41,17 @@ watch(() => props.item, (item) => { titleDraft.value = item.title; noteDraft.val
 const writableMounts = computed(() => props.mounts.filter((mount) => mount.state === 'online' && mount.capability === 'read_write' && mount.kind !== 'system_collections'))
 const activeMember = computed<ItemSummaryDTO>(() => props.item.members.find((member) => member.id === activeMemberId.value) ?? props.item)
 const activeMemberIndex = computed(() => Math.max(0, props.item.members.findIndex((member) => member.id === activeMember.value.id)))
+const previewTextExcerpt = computed(() => {
+  const m = activeMember.value
+  const text = m.previewText || (m.id === props.item.id ? (props.item.postText || props.item.note) : '')
+  if ((m.kind === 'text' || m.kind === 'code' || m.kind === 'note') && text) {
+    return text.trim()
+  }
+  return ''
+})
 const previewUrl = computed(() => {
-  // 020：字体/电子书的外观缩略图只是系统图标，改走文字兜底；网页条目走下方实时预览。
+  // 020：字体/电子书外观缩略图只是系统图标，文本/笔记优先用原生深浅自适应文字节选卡，避免深色下刺眼白纸缩略图。
+  if (previewTextExcerpt.value) return ''
   if (isFontExt(activeMember.value.ext) || isEpubExt(activeMember.value.ext)) return ''
   return previewImageUrl(activeMember.value)
 })
@@ -81,7 +90,13 @@ const HeldInspectorImage = defineComponent({
 })
 function commitTitle() { if (!props.isReadOnly && titleDraft.value.trim() !== props.item.title.trim()) emit('update-meta', { itemId: props.item.id, title: titleDraft.value.trim() }) }
 function commitNote() { if (!props.isReadOnly && noteDraft.value !== props.item.note) emit('update-meta', { itemId: props.item.id, note: noteDraft.value }) }
-function submitTag() { const tag = newTag.value.trim().replace(/^#/, ''); if (tag && !props.isReadOnly) { emit('add-tag', { itemId: props.item.id, tag }); newTag.value = '' } }
+function submitTag() {
+  if (props.isReadOnly) return
+  const tags = newTag.value.split(/[,，\s]+/).map((part) => part.trim().replace(/^#/, '')).filter(Boolean)
+  if (!tags.length) return
+  for (const tag of [...new Set(tags)]) emit('add-tag', { itemId: props.item.id, tag })
+  newTag.value = ''
+}
 async function rename() {
   if (!renameDraft.value.trim() || busy.value || props.isReadOnly) return
   busy.value = true
@@ -128,7 +143,7 @@ function relationKindLabel(kind: string): string {
     <header class="inspector-head"><h2>检查器</h2><div><button type="button" class="icon-btn" aria-label="快速预览" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><IconSvg name="eye" /></button><button type="button" class="icon-btn" aria-label="关闭检查器" @click="emit('close')"><IconSvg name="close" /></button></div></header>
     <div class="inspector-body scroller" data-scroll-fade>
       <section class="preview-section" :class="{ 'has-multiple': item.members.length > 1 }" aria-label="条目预览">
-        <button type="button" class="preview-box" aria-label="快速预览当前条目" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><HeldInspectorImage v-if="previewUrl && !activeMember.hoverHtmlUrl" :member="activeMember" /><iframe v-else-if="activeMember.hoverHtmlUrl" class="preview-html" :src="activeMember.hoverHtmlUrl" sandbox="allow-scripts" loading="lazy" referrerpolicy="no-referrer" tabindex="-1" aria-hidden="true" /><div v-else class="preview-fallback"><IconSvg :name="kindPlaceholderIcon(item.kind, item.ext)" :size="28" /><span>{{ kindDisplayLabel(item.kind, item.ext) }}</span><small>{{ item.relativePath }}</small></div><span class="preview-hint">快速预览</span></button>
+        <button type="button" class="preview-box" aria-label="快速预览当前条目" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><HeldInspectorImage v-if="previewUrl && !activeMember.hoverHtmlUrl" :member="activeMember" /><iframe v-else-if="activeMember.hoverHtmlUrl" class="preview-html" :src="activeMember.hoverHtmlUrl" sandbox="allow-scripts" loading="lazy" referrerpolicy="no-referrer" tabindex="-1" aria-hidden="true" /><div v-else-if="previewTextExcerpt" class="preview-text-excerpt"><p>{{ previewTextExcerpt }}</p></div><div v-else class="preview-fallback"><IconSvg :name="kindPlaceholderIcon(item.kind, item.ext)" :size="28" /><span>{{ kindDisplayLabel(item.kind, item.ext) }}</span><small>{{ item.relativePath }}</small></div><span class="preview-hint">快速预览</span></button>
         <div v-if="activeMember.kind === 'audio'" class="audio-preview"><div v-if="audioPeaks.length" class="waveform-bars" aria-hidden="true"><span v-for="(peak, audioPeakIndex) in audioPeaks" :key="audioPeakIndex" :style="{ height: `${Math.max(8, Math.round(peak * 100))}%` }" /></div><audio v-if="activeMember.mediaUrl" controls preload="none" :src="activeMember.mediaUrl" aria-label="音频播放器" /></div>
         <div v-if="item.members.length > 1" class="member-switcher"><button type="button" class="icon-btn" aria-label="上一项" @click="selectMember(-1)"><IconSvg name="chevron-left" /></button><span class="member-position">{{ activeMemberIndex + 1 }} / {{ item.members.length }}</span><button type="button" class="icon-btn" aria-label="下一项" @click="selectMember(1)"><IconSvg name="chevron-right" /></button></div>
         <div v-if="item.members.length > 1" class="member-strip" role="group" aria-label="切换组内图片"><button v-for="(member, index) in item.members" :key="member.id" type="button" :class="{ 'is-active': activeMember.id === member.id }" :aria-label="`查看第 ${index + 1} 项：${member.title}`" :aria-pressed="activeMember.id === member.id" @click="activeMemberId = member.id"><img v-if="previewImageUrl(member)" :src="previewImageUrl(member)" :alt="member.title" decoding="async" /><IconSvg v-else name="file-text" /></button></div>
@@ -162,7 +177,9 @@ function relationKindLabel(kind: string): string {
 .inspector-head h2 { margin: 0; font-size: var(--ds-text-heading); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
 .inspector-body { flex: 1; overflow-y: auto; min-height: 0; padding: 24px 24px 32px; display: flex; flex-direction: column; gap: 24px; }
 .preview-section { flex: none; display: flex; flex-direction: column; gap: var(--ds-space-sm); container-type: inline-size; }
-.preview-box { position: relative; width: 100%; height: 192px; border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-primary); border-radius: var(--ds-radius-xl); overflow: hidden; display: grid; place-items: center; }
+.preview-box { position: relative; width: 100%; height: 192px; border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-elevated); border-radius: var(--ds-radius-xl); overflow: hidden; display: grid; place-items: center; }
+.preview-text-excerpt { width: 100%; height: 100%; padding: 16px; text-align: left; overflow: hidden; display: flex; align-items: flex-start; }
+.preview-text-excerpt p { margin: 0; width: 100%; color: var(--ds-foreground-primary); font-size: var(--ds-text-mini); line-height: 1.68; white-space: pre-wrap; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
 .preview-image-stack { position: absolute; inset: 0; }
 .preview-html { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; background: transparent; }
 .audio-preview { display: flex; flex-direction: column; gap: var(--ds-space-md); padding: var(--ds-space-lg); border-radius: var(--ds-radius-xl); background: var(--ds-background-primary); }
@@ -183,15 +200,16 @@ function relationKindLabel(kind: string): string {
 .member-strip button { width: 40px; height: 40px; flex: none; border-radius: var(--ds-radius-md); overflow: hidden; border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-surface-primary); display: grid; place-items: center; color: var(--ds-accent); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .member-strip button.is-active { border-color: var(--ds-accent); outline: 1px solid var(--ds-accent); }
 .member-strip img { width: 100%; height: 100%; object-fit: cover; }
-/* 极简无套框分组：仅凭 24px 留白与标题字重分层，彻底消除侧栏内大框套小框 */
-.inspector-section { display: flex; flex-direction: column; gap: 12px; }
+/* 极简无套框分组：格式塔接近性（组内 8px 紧凑、组间 24px 呼吸），杜绝大框套小框 */
+.inspector-section { display: flex; flex-direction: column; gap: 8px; }
 .section-title, .field-group label { margin: 0; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); line-height: var(--ds-leading-small); }
 .tier-switch { width: 100%; min-height: 36px; display: flex; align-items: center; justify-content: space-between; font-size: var(--ds-text-body); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-primary); }
 .tier-switch > span:first-child { display: flex; align-items: center; gap: var(--ds-space-sm); }
 .tier-switch.is-active { color: var(--ds-accent); }
-.switch-track { width: 36px; height: 24px; padding: 4px; border-radius: var(--ds-radius-full); background: var(--ds-surface-tertiary); transition: background-color var(--ds-duration-fast); }
-.switch-track span { display: block; width: 16px; height: 16px; background: var(--ds-background-elevated); border-radius: var(--ds-radius-full); }
-.is-active .switch-track { background: var(--ds-accent); }
+.switch-track { width: 36px; height: 24px; padding: 4px; border-radius: var(--ds-radius-full); background: var(--ds-surface-tertiary); border: var(--ds-border-width) solid var(--ds-border-subtle); transition: background-color var(--ds-duration-fast), border-color var(--ds-duration-fast); }
+.switch-track span { display: block; width: 16px; height: 16px; background: #ffffff; box-shadow: 0 1px 2px rgba(0, 0, 0, .2); border-radius: var(--ds-radius-full); }
+[data-theme='dark'] .switch-track { background: rgba(255, 255, 255, .2); border-color: rgba(255, 255, 255, .12); }
+.is-active .switch-track { background: var(--ds-accent); border-color: transparent; }
 .is-active .switch-track span { transform: translateX(12px); }
 .collection-save-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--ds-space-sm); }
 .collection-save select { min-width: 0; height: 36px; background: var(--ds-background-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); padding: 0 var(--ds-space-md); color: var(--ds-foreground-primary); }
@@ -202,7 +220,7 @@ function relationKindLabel(kind: string): string {
 .field-group:hover .intent-action, .field-group:focus-within .intent-action, .collapsible-section:hover .intent-action, .collapsible-section:focus-within .intent-action { opacity: 1; }
 @media (hover: none) { .intent-action { opacity: 1; } }
 .field-input { width: 100%; min-width: 0; height: 36px; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-background-primary); padding: 0 var(--ds-space-md); font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-body); line-height: 32px; color: var(--ds-foreground-primary); }
-.field-textarea { height: auto; padding: var(--ds-space-sm) var(--ds-space-md); resize: vertical; min-height: 80px; line-height: 1.6; text-wrap: pretty; }
+.field-textarea { height: auto; padding: var(--ds-space-sm) var(--ds-space-md); resize: none; min-height: 80px; line-height: 1.6; text-wrap: pretty; }
 .field-input:focus { border-color: var(--ds-accent); outline: var(--ds-focus-width) solid var(--ds-accent); outline-offset: var(--ds-focus-offset); }
 .tag-list { display: flex; flex-wrap: wrap; gap: var(--ds-space-sm); }
 .tag-chip { display: inline-flex; align-items: center; gap: var(--ds-space-xs); min-height: 28px; background: var(--ds-background-primary); color: var(--ds-foreground-primary); border-radius: var(--ds-radius-full); padding: var(--ds-space-xs) var(--ds-space-sm) var(--ds-space-xs) var(--ds-space-md); font-size: var(--ds-text-small); }
@@ -223,8 +241,8 @@ function relationKindLabel(kind: string): string {
 .palette-item code { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
 .excerpt { margin: 0; max-height: 200px; overflow-y: auto; padding: var(--ds-space-md) var(--ds-space-lg); border-radius: var(--ds-radius-lg); background: var(--ds-background-primary); font-size: var(--ds-text-body); color: var(--ds-foreground-primary); line-height: 1.68; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
 .collapse-btn { display: flex; gap: var(--ds-space-sm); align-items: center; min-height: 32px; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); text-align: left; }
-.collapse-btn > span { flex: 1; }
-.collapse-btn small { font-size: var(--ds-text-mini); font-weight: var(--ds-weight-regular); color: var(--ds-foreground-tertiary); }
+.collapse-btn > span:not(.icon-svg) { flex: 1; }
+.collapse-btn small { font-size: var(--ds-text-mini); font-weight: var(--ds-weight-regular); color: var(--ds-foreground-tertiary); font-variant-numeric: tabular-nums; }
 .meta-grid { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: var(--ds-space-sm) var(--ds-space-md); margin: 0; font-size: var(--ds-text-body); font-variant-numeric: tabular-nums; }
 .meta-grid dt { color: var(--ds-foreground-tertiary); }
 .meta-grid dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--ds-foreground-primary); }
@@ -239,6 +257,6 @@ function relationKindLabel(kind: string): string {
 .plugin-section-owner { margin-left: auto; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); font-weight: var(--ds-weight-regular); }
 .relink-btn { border-color: var(--ds-gold-border); color: var(--ds-gold-contrast); }
 @media (prefers-reduced-motion: no-preference) {
-  html:not([data-motion-paused='true']) .switch-track span { transition: transform var(--ds-duration-snap) var(--ds-easing-snap); }
+  html:not([data-motion-paused='true']) .switch-track span { transition: transform var(--ds-duration-spring-ui) var(--ds-easing-spring-ui); }
 }
 </style>

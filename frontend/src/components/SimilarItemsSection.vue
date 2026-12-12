@@ -90,7 +90,7 @@ onBeforeUnmount(() => { disposed = true; seq++; window.clearTimeout(timer) })
 <style scoped>
 .similar-section { display: flex; flex-direction: column; gap: var(--ds-space-lg); }
 .similar-heading { display: flex; align-items: center; gap: var(--ds-space-sm); min-height: 32px; color: var(--ds-foreground-primary); text-align: left; }
-.similar-heading > span { flex: 1; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); }
+.similar-heading > span:not(.icon-svg) { flex: 1; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); }
 .similar-body { min-height: 32px; }
 .similar-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ds-space-sm); }
 .similar-card { min-width: 0; display: flex; flex-direction: column; gap: var(--ds-space-xs); text-align: left; }

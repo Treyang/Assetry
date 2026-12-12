@@ -67,7 +67,7 @@ onBeforeUnmount(() => { media?.removeEventListener('change', mediaChanged); pace
 .branch-group.is-hovered .leaf-dot { opacity: .9; }
 .mount-node { position: absolute; transform: translate(-50%, -50%); display: grid; grid-template-columns: 24px minmax(0, 1fr); align-items: center; column-gap: 8px; row-gap: 4px; padding: 12px 16px; background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-strong); border-radius: var(--ds-radius-lg); color: var(--ds-foreground-primary); min-width: 144px; max-width: 200px; text-align: left; transition: border-color 160ms var(--ds-easing-standard); }
 .mount-node > :first-child { grid-row: 1 / 3; color: var(--ds-accent); }
-.mount-node > span { font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.mount-node > span:not(.icon-svg) { font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .mount-node small { color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .mount-node.is-hovered { border-color: var(--ds-accent); }
 .mount-node.is-offline { opacity: .65; }

@@ -891,8 +891,31 @@ func (s *Service) buildDetail(st *core.LibraryStore, item model.AssetItem) (Item
 		group = model.ItemGroup{Key: item.ID, Cover: item, Members: []model.AssetItem{item}}
 	}
 	detail.Members = make([]ItemSummaryDTO, len(group.Members))
+	var excerptIDs []string
+	if detail.PreviewText == "" && (item.Kind == model.AssetKindText || item.Kind == model.AssetKindCode) {
+		excerptIDs = append(excerptIDs, item.ID)
+	}
 	for i, m := range group.Members {
 		detail.Members[i] = s.buildSummary(st, m)
+		if detail.Members[i].PreviewText == "" && (m.Kind == model.AssetKindText || m.Kind == model.AssetKindCode) {
+			excerptIDs = append(excerptIDs, m.ID)
+		}
+	}
+	if len(excerptIDs) > 0 {
+		if excerpts := st.TextExcerpts(excerptIDs); len(excerpts) > 0 {
+			if detail.PreviewText == "" {
+				if ex := excerpts[item.ID]; ex != "" {
+					detail.PreviewText = truncatePreviewText(ex, 600)
+				}
+			}
+			for i := range detail.Members {
+				if detail.Members[i].PreviewText == "" {
+					if ex := excerpts[detail.Members[i].ID]; ex != "" {
+						detail.Members[i].PreviewText = truncatePreviewText(ex, 600)
+					}
+				}
+			}
+		}
 	}
 	detail.Tags = groupTagsOrEmpty(group)
 	return detail, nil

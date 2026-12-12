@@ -16,10 +16,23 @@ const { dialogRef, outsideDown, outsideUp } = useNativeDialog(() => props.open)
 type Section = 'general' | 'appearance' | 'notch' | 'models' | 'plugins'
 const section = ref<Section>('general')
 const sectionDirection = ref<'forward' | 'back'>('forward')
+const initialOpenReveal = ref(true)
 function selectSection(next: Section) {
   if (section.value !== next) flushPrefs()
+  initialOpenReveal.value = false
   sectionDirection.value = sections.findIndex((item) => item.id === next) >= sections.findIndex((item) => item.id === section.value) ? 'forward' : 'back'
   section.value = next
+}
+function onThemeSegmentKeydown(event: KeyboardEvent) {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  const group = event.currentTarget as HTMLElement | null
+  const buttons = [...(group?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
+  const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+  if (index < 0 || buttons.length < 2) return
+  event.preventDefault()
+  const next = buttons[(index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length]
+  next.focus()
+  next.click()
 }
 const sections = [{ id: 'general', label: '通用', icon: 'settings' }, { id: 'appearance', label: '外观', icon: 'palette' }, { id: 'notch', label: '顶部小窗', icon: 'sidebar' }, { id: 'plugins', label: '插件', icon: 'grid' }, { id: 'models', label: '模型与规则', icon: 'model' }] as const
 /** 017 M3 挂线配置：尺寸档 / 皮肤 / 强调色预设（与后端 TileSize/TileSkin 白名单一致）。 */
@@ -132,12 +145,12 @@ const accentTone = computed({
   set: (value: string) => {
     preferences.value.accentTone = value
     if (value !== 'custom') preferences.value.accentHex = ''
-    else if (!/^#[0-9a-f]{6}$/i.test(preferences.value.accentHex ?? '')) preferences.value.accentHex = '#0078D6'
+    else if (!/^#[0-9a-f]{6}$/i.test(preferences.value.accentHex ?? '')) preferences.value.accentHex = '#1B92F4'
     schedulePrefs()
   },
 })
 const customAccentHex = computed({
-  get: () => /^#[0-9a-f]{6}$/i.test(preferences.value.accentHex ?? '') ? preferences.value.accentHex! : '#0078D6',
+  get: () => /^#[0-9a-f]{6}$/i.test(preferences.value.accentHex ?? '') ? preferences.value.accentHex! : '#1B92F4',
   set: (value: string) => {
     if (!/^#[0-9a-f]{6}$/i.test(value)) return
     preferences.value.accentTone = 'custom'
@@ -145,10 +158,29 @@ const customAccentHex = computed({
     schedulePrefs()
   },
 })
+const accentHexError = ref('')
+function normalizeHexInput(raw: string): string {
+  const cleaned = raw.trim().replace(/^#*/, '')
+  return /^[0-9a-f]{6}$/i.test(cleaned) ? `#${cleaned.toUpperCase()}` : ''
+}
+function onCustomAccentInput(value: string) {
+  const normalized = normalizeHexInput(value)
+  if (normalized) {
+    accentHexError.value = ''
+    preferences.value.accentTone = 'custom'
+    preferences.value.accentHex = normalized
+    schedulePrefs()
+  }
+}
 function setCustomAccent(value: string) {
-  if (!/^#[0-9a-f]{6}$/i.test(value)) return
+  const normalized = normalizeHexInput(value)
+  if (!normalized) {
+    if (value.trim()) accentHexError.value = '请输入 6 位十六进制色值，如 #0078D6'
+    return
+  }
+  accentHexError.value = ''
   preferences.value.accentTone = 'custom'
-  preferences.value.accentHex = value.toUpperCase()
+  preferences.value.accentHex = normalized
   schedulePrefs()
 }
 function updateViewPreference(patch: Pick<PreferencesDTO, 'gridView'> | Pick<PreferencesDTO, 'gridDensity'> | Pick<PreferencesDTO, 'showCardTitles'>) {
@@ -470,7 +502,7 @@ async function load() {
 }
 watch(() => props.open, async (open) => {
   if (open) {
-    window.clearTimeout(prefTimer); prefsDirty = false
+    window.clearTimeout(prefTimer); prefsDirty = false; initialOpenReveal.value = true; accentHexError.value = ''
     const sec = props.initialSection
     section.value = sec === 'appearance' || sec === 'notch' || sec === 'models' || sec === 'plugins' ? sec : 'general'
     approvalPlugin.value = null; uninstallTargetId.value = ''; uninstallRemoveData.value = false
@@ -481,23 +513,23 @@ onBeforeUnmount(() => flushPrefs())
 </script>
 
 <template>
-  <dialog ref="dialogRef" class="assetry-dialog settings-dialog" aria-labelledby="settings-title" closedby="any" @close="emit('close')" @pointerdown="outsideDown" @pointerup="outsideUp">
+  <dialog ref="dialogRef" tabindex="-1" class="assetry-dialog settings-dialog" aria-labelledby="settings-title" closedby="any" @close="emit('close')" @pointerdown="outsideDown" @pointerup="outsideUp">
     <div class="settings-shell"><nav class="settings-nav" aria-label="设置分区"><header><span class="settings-mark"><IconSvg name="logo" /></span><div><h1 id="settings-title">设置</h1></div></header><button v-for="item in sections" :key="item.id" type="button" :class="{ 'is-active': section === item.id }" :aria-current="section === item.id ? 'page' : undefined" @click="selectSection(item.id)"><IconSvg :name="item.icon" />{{ item.label }}</button><span class="settings-version">{{ preferences.appVersion ? `assetry ${preferences.appVersion}` : 'assetry' }}</span></nav>
       <div class="settings-content"><header class="settings-top"><h2>{{ sections.find((item) => item.id === section)?.label }}</h2><button type="button" class="icon-btn" aria-label="关闭设置" @click="emit('close')"><IconSvg name="close" /></button></header>
-        <div :key="section" class="settings-body scroller ds-stagger" :class="`section-enter-${sectionDirection}`">
+        <div :key="section" class="settings-body scroller" :class="initialOpenReveal ? 'ds-stagger' : `section-enter-${sectionDirection}`">
           <template v-if="section === 'general'">
             <section class="settings-section profile-section"><div class="profile-preview"><span class="profile-avatar" :style="{ backgroundColor: AVATAR_TONES.find((tone) => tone.key === preferences.avatarTone)?.color ?? '#b9654d' }">{{ initials }}</span><h3>本地档案</h3></div><div class="avatar-tones"><label v-for="tone in AVATAR_TONES" :key="tone.key" :class="{ 'is-active': preferences.avatarTone === tone.key }"><input v-model="preferences.avatarTone" type="radio" :value="tone.key" class="sr-only" @change="schedulePrefs" /><i :style="{ backgroundColor: tone.color }" />{{ tone.label }}</label></div><div class="form-grid"><label>显示名称<input v-model="preferences.displayName" autocomplete="name" @input="schedulePrefs" /></label><label>首字缩写<input v-model="preferences.initials" maxlength="2" @input="schedulePrefs" /></label><label>身份<input v-model="preferences.role" @input="schedulePrefs" /></label><label>邮箱<input v-model="preferences.email" type="email" autocomplete="email" @input="schedulePrefs" /></label><label class="span-2">个人简介<textarea v-model="preferences.bio" maxlength="200" rows="2" @input="schedulePrefs" /></label></div></section>
             <section class="settings-section"><div class="card-title"><h3>数据目录</h3><span class="state-chip" :class="{ 'is-ok': !libraryReadOnly }">{{ libraryReadOnly ? '只读' : '已连接' }}</span></div><code class="path-box">{{ hubDataDir || '尚未连接' }}</code><div class="button-row"><button type="button" class="btn btn-subtle" :disabled="libraryReadOnly || busy" @click="migrateHub"><IconSvg name="move" />迁移数据目录</button><button type="button" class="btn btn-subtle" :disabled="busy" @click="exportData('markdown')"><IconSvg name="download" />导出收藏夹 Markdown</button><button type="button" class="btn btn-subtle" :disabled="busy" @click="exportData('json')"><IconSvg name="download" />导出元数据 JSON</button></div></section>
             <section class="settings-section"><div class="card-title"><h3>浏览器扩展桥接</h3><span class="bridge-dot" :class="{ 'is-online': bridge.running }" /></div><dl class="status-grid"><div><dt>监听状态</dt><dd>{{ bridge.running ? '运行中' : '未启动' }}</dd></div><div><dt>端口</dt><dd>{{ bridge.port || '—' }}</dd></div><div><dt>已配对扩展</dt><dd>{{ bridge.pairedCount }} 个</dd></div></dl><p v-if="bridge.errorText" class="error-text">{{ bridge.errorText }}</p><div class="button-row"><button type="button" class="btn btn-danger-quiet" :disabled="busy || !bridge.pairedCount" @click="revoke">撤销全部配对</button></div></section>
           </template>
           <template v-else-if="section === 'appearance'">
-            <section class="settings-section"><div class="card-title"><h3>外观</h3><button type="button" class="text-button" @click="resetAppearance">恢复默认</button></div><div class="setting-row"><strong>明暗模式</strong><div ref="themeModeRef" class="theme-mode-control ds-segments" role="group" aria-label="明暗模式"><span v-if="themeModePillStyle" class="ds-segment-pill" aria-hidden="true" :style="themeModePillStyle" /><button v-for="mode in [{ value: 'system', label: '系统' }, { value: 'light', label: '浅色' }, { value: 'dark', label: '深色' }]" :key="mode.value" type="button" :class="{ 'is-active': themeMode === mode.value }" :aria-pressed="themeMode === mode.value" @click="themeMode = mode.value as 'system' | 'light' | 'dark'">{{ mode.label }}</button></div></div><div class="setting-row accent-setting"><strong>强调色</strong><div class="accent-picker"><div class="accent-grid" role="group" aria-label="15 色强调色"><button v-for="tone in ACCENT_TONES" :key="tone" type="button" class="accent-dot" :style="{ backgroundColor: `var(--ds-${tone})` }" :class="{ 'is-active': accentTone === tone }" :aria-label="ACCENT_TONE_LABELS[tone]" :aria-pressed="accentTone === tone" @click="accentTone = tone"><IconSvg v-if="accentTone === tone" name="check" /></button><button type="button" class="accent-dot custom-tone" :class="{ 'is-active': accentTone === 'custom' }" :style="{ backgroundColor: customAccentHex }" aria-label="自定义强调色" :aria-pressed="accentTone === 'custom'" @click="accentTone = 'custom'"><IconSvg v-if="accentTone === 'custom'" name="check" /></button></div><div class="custom-color"><input v-model="customAccentHex" type="color" aria-label="选择自定义强调色" /><input :value="preferences.accentHex" type="text" aria-label="自定义强调色 Hex" maxlength="7" pattern="#[0-9A-Fa-f]{6}" @change="setCustomAccent(($event.target as HTMLInputElement).value)" /></div></div></div></section>
-            <section class="settings-section"><h3>字体与字号</h3><div class="setting-row"><label for="appearance-font">界面字体</label><select id="appearance-font" v-model="preferences.fontFamily" @change="schedulePrefs"><option value="">默认字体</option><option value="SF Pro Text">SF Pro Text</option><option value="PingFang SC">PingFang SC</option><option value="Hiragino Sans GB">Hiragino Sans GB</option><option value="Noto Sans CJK SC">Noto Sans CJK SC</option><option value="Menlo">Menlo</option></select></div><div class="setting-row"><label for="appearance-size">基准字号</label><div class="range-control"><MagneticSlider id="appearance-size" :model-value="preferences.fontSizePx" :min="10" :max="18" :step="1" :default-value="14" label="基准字号" :value-label="`${preferences.fontSizePx} px`" show-readout @update:model-value="preferences.fontSizePx = $event; schedulePrefs()" /></div></div><p class="type-preview">assetry<span>The quick brown fox jumps over the lazy dog.</span></p></section>
+            <section class="settings-section"><div class="card-title"><h3>主题与配色</h3><button type="button" class="text-button" @click="resetAppearance">恢复默认</button></div><div class="setting-row"><strong>明暗模式</strong><div ref="themeModeRef" class="theme-mode-control ds-segments" role="group" aria-label="明暗模式" @keydown="onThemeSegmentKeydown"><span v-if="themeModePillStyle" class="ds-segment-pill" aria-hidden="true" :style="themeModePillStyle" /><button v-for="mode in [{ value: 'system', label: '系统' }, { value: 'light', label: '浅色' }, { value: 'dark', label: '深色' }]" :key="mode.value" type="button" :class="{ 'is-active': themeMode === mode.value }" :aria-pressed="themeMode === mode.value" @click="themeMode = mode.value as 'system' | 'light' | 'dark'">{{ mode.label }}</button></div></div><div class="setting-row accent-setting"><strong>强调色</strong><div class="accent-picker"><div class="accent-grid" role="group" aria-label="15 色强调色"><button v-for="tone in ACCENT_TONES" :key="tone" type="button" class="accent-dot" :style="{ backgroundColor: `var(--ds-${tone})` }" :class="{ 'is-active': accentTone === tone }" :aria-label="ACCENT_TONE_LABELS[tone]" :aria-pressed="accentTone === tone" @click="accentTone = tone"><IconSvg v-if="accentTone === tone" name="check" /></button><button type="button" class="accent-dot custom-tone" :class="{ 'is-active': accentTone === 'custom' }" :style="{ backgroundColor: customAccentHex }" aria-label="自定义强调色" :aria-pressed="accentTone === 'custom'" @click="accentTone = 'custom'"><IconSvg v-if="accentTone === 'custom'" name="check" /></button></div><div class="custom-color"><input v-model="customAccentHex" type="color" aria-label="选择自定义强调色" /><input :value="preferences.accentHex" type="text" aria-label="自定义强调色 Hex" maxlength="7" placeholder="#1B92F4" @input="onCustomAccentInput(($event.target as HTMLInputElement).value)" @change="setCustomAccent(($event.target as HTMLInputElement).value)" /></div><p v-if="accentHexError" class="error-text">{{ accentHexError }}</p></div></div></section>
+            <section class="settings-section"><h3>字体与字号</h3><div class="setting-row"><label for="appearance-font">界面字体</label><select id="appearance-font" v-model="preferences.fontFamily" @change="schedulePrefs"><option value="">默认字体</option><option value="SF Pro Text">SF Pro Text</option><option value="PingFang SC">PingFang SC</option><option value="Hiragino Sans GB">Hiragino Sans GB</option><option value="Noto Sans CJK SC">Noto Sans CJK SC</option><option value="Menlo">Menlo</option></select></div><div class="setting-row"><label for="appearance-size">基准字号</label><div class="range-control"><MagneticSlider id="appearance-size" :model-value="preferences.fontSizePx" :min="10" :max="18" :step="1" :default-value="14" label="基准字号" :value-label="`${preferences.fontSizePx} px`" show-readout @update:model-value="preferences.fontSizePx = $event; schedulePrefs()" /></div></div><p class="type-preview">assetry<span>中文排版与西文混排示例 · The quick brown fox jumps over the lazy dog.</span></p></section>
             <section class="settings-section"><h3>画廊默认视图</h3><div class="setting-row"><label for="appearance-grid">默认视图</label><select id="appearance-grid" :value="preferences.gridView ?? 'masonry'" @change="updateViewPreference({ gridView: ($event.target as HTMLSelectElement).value as 'masonry' | 'grid' | 'justified' | 'list' })"><option value="masonry">瀑布流</option><option value="grid">等格</option><option value="justified">等高</option><option value="list">列表</option></select></div><div class="setting-row"><label for="appearance-density">默认密度</label><div class="range-control"><MagneticSlider id="appearance-density" :model-value="preferences.gridDensity ?? .5" :min="0" :max="1" :step="0.01" :default-value="0.5" label="默认密度" :value-label="`${Math.round((preferences.gridDensity ?? .5) * 100)}%`" show-readout @update:model-value="updateViewPreference({ gridDensity: $event })" /></div></div><div class="setting-row"><strong>显示卡片标题</strong><input type="checkbox" role="switch" aria-label="默认显示卡片标题" :checked="preferences.showCardTitles ?? true" @change="updateViewPreference({ showCardTitles: ($event.target as HTMLInputElement).checked })" /></div></section>
           </template>
           <template v-else-if="section === 'notch'">
-            <section class="settings-section"><h3>顶部小窗</h3><label class="switch-setting"><strong>显示顶部小窗</strong><input v-model="preferences.notchEnabled" type="checkbox" role="switch" @change="schedulePrefs" /></label><label class="switch-setting"><strong>悬停自动展开</strong><input v-model="preferences.notchHoverExpand" type="checkbox" role="switch" @change="schedulePrefs" /></label><label>悬停展开延迟 <output>{{ preferences.notchHoverDelayMs }} ms</output><MagneticSlider :model-value="preferences.notchHoverDelayMs" :min="0" :max="800" :step="20" :default-value="200" label="悬停展开延迟" @update:model-value="preferences.notchHoverDelayMs = $event; schedulePrefs()" /></label></section>
-            <section class="settings-section"><div class="card-title"><h3>自动保存截图</h3><span class="state-chip">{{ captureStateText }}</span></div><dl class="status-grid"><div><dt>接管状态</dt><dd>{{ captureStateText }}</dd></div><div><dt>截屏落盘路径</dt><dd><code>{{ captureStatus.targetDir || '—' }}</code></dd></div><div><dt>接管前原位置</dt><dd>{{ captureStatus.originalLocation || '系统默认（桌面）' }}</dd></div></dl><p v-if="captureStatus.conflictMessage" class="error-text">{{ captureStatus.conflictMessage }}</p><label class="switch-setting"><strong>启动自动接管截屏</strong><input v-model="captureAutoTakeover" type="checkbox" role="switch" @change="onCaptureToggle" /></label><div class="button-row"><button v-if="captureStatus.conflictKind === 'tendedero_running'" type="button" class="btn btn-primary" :disabled="captureBusy" @click="takeoverNow(false)">已退出 Tendedero，立即接棒</button><button v-else-if="captureStatus.conflictKind === 'custom_location'" type="button" class="btn btn-primary" :disabled="captureBusy" @click="takeoverNow(true)">确认接管</button><button v-else type="button" class="btn btn-subtle" :disabled="captureBusy" @click="takeoverNow(false)">重试接棒</button><button type="button" class="btn btn-danger-quiet" :disabled="captureBusy || (!captureStatus.active && !captureStatus.hasBackupLock)" @click="restoreCaptureNow">立即还原系统截图位置</button></div></section>
+            <section class="settings-section"><h3>悬浮行为</h3><label class="switch-setting"><strong>显示顶部小窗</strong><input v-model="preferences.notchEnabled" type="checkbox" role="switch" @change="schedulePrefs" /></label><label class="switch-setting"><strong>悬停自动展开</strong><input v-model="preferences.notchHoverExpand" type="checkbox" role="switch" @change="schedulePrefs" /></label><div class="setting-row"><strong>悬停展开延迟</strong><div class="range-control"><MagneticSlider :model-value="preferences.notchHoverDelayMs" :min="0" :max="800" :step="20" :default-value="200" label="悬停展开延迟" :value-label="`${preferences.notchHoverDelayMs} ms`" show-readout @update:model-value="preferences.notchHoverDelayMs = $event; schedulePrefs()" /></div></div></section>
+            <section class="settings-section"><div class="card-title"><h3>自动保存截图</h3><span class="state-chip" :class="{ 'is-ok': captureStatus.active, 'is-warn': Boolean(captureStatus.conflictKind) }">{{ captureStateText }}</span></div><dl class="status-grid status-grid-2"><div><dt>接管状态</dt><dd>{{ captureStateText }}</dd></div><div><dt>接管前原位置</dt><dd>{{ captureStatus.originalLocation || '系统默认（桌面）' }}</dd></div></dl><div class="path-field"><span class="path-label">截屏落盘路径</span><code class="path-box">{{ captureStatus.targetDir || '—' }}</code></div><p v-if="captureStatus.conflictMessage" class="error-text">{{ captureStatus.conflictMessage }}</p><label class="switch-setting"><strong>启动自动接管截屏</strong><input v-model="captureAutoTakeover" type="checkbox" role="switch" @change="onCaptureToggle" /></label><div class="button-row"><button v-if="captureStatus.conflictKind === 'tendedero_running'" type="button" class="btn btn-primary" :disabled="captureBusy" @click="takeoverNow(false)">已退出 Tendedero，立即接棒</button><button v-else-if="captureStatus.conflictKind === 'custom_location'" type="button" class="btn btn-primary" :disabled="captureBusy" @click="takeoverNow(true)">确认接管</button><button v-else type="button" class="btn btn-subtle" :disabled="captureBusy" @click="takeoverNow(false)">重试接棒</button><button type="button" class="btn btn-danger-quiet" :disabled="captureBusy || (!captureStatus.active && !captureStatus.hasBackupLock)" @click="restoreCaptureNow">立即还原系统截图位置</button></div></section>
             <section class="settings-section"><div class="card-title"><h3>居中常驻入口</h3><span class="state-chip">{{ orderedLineEntries.length }}</span></div><p v-if="!orderedLineEntries.length" class="empty-copy">暂无入口</p><div v-for="(desc, index) in orderedLineEntries" :key="desc.key" class="line-entry-row">
               <label class="switch-setting line-entry-switch"><input type="checkbox" role="switch" :checked="lineEntryEnabled(desc.key)" @change="setLineEntryEnabled(desc.key, ($event.target as HTMLInputElement).checked)" /><strong>{{ desc.title || desc.key }}</strong></label>
               <div class="line-entry-order"><button type="button" class="btn btn-subtle" :disabled="index === 0" @click="moveLineEntry(index, -1)">上移</button><button type="button" class="btn btn-subtle" :disabled="index === orderedLineEntries.length - 1" @click="moveLineEntry(index, 1)">下移</button></div>
@@ -551,11 +583,11 @@ onBeforeUnmount(() => flushPrefs())
 .settings-content { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .settings-top { height: 64px; display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-lg); padding: 0 32px; border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); flex-shrink: 0; }
 .settings-top h2 { margin: 0; font-size: var(--ds-text-title); line-height: var(--ds-leading-title); font-weight: var(--ds-weight-bold); letter-spacing: -0.02em; }
-.settings-body { flex: 1; min-height: 0; padding: 24px 32px 32px; display: flex; flex-direction: column; gap: 24px; overflow-y: auto; }
+.settings-body { flex: 1; min-height: 0; padding: 24px 32px 36px; display: flex; flex-direction: column; gap: 28px; overflow-y: auto; overflow-x: hidden; }
 .section-enter-forward { animation: ds-enter-forward var(--ds-duration-medium) var(--ds-easing-snap); }
 .section-enter-back { animation: ds-enter-back var(--ds-duration-medium) var(--ds-easing-snap); }
-/* 极简无套框分节：依靠 36px 留白与加粗标题分层，杜绝大框套小框 */
-.settings-section { display: flex; flex-direction: column; gap: 16px; }
+/* 极简无套框分节：依靠 28px 组间留白与 12px 组内紧凑排版分层，杜绝大框套小框 */
+.settings-section { display: flex; flex-direction: column; gap: 12px; }
 .settings-section > label, .provider-editor label, .rule-editor label { display: flex; flex-direction: column; gap: var(--ds-space-sm); color: var(--ds-foreground-secondary); font-size: var(--ds-text-small); }
 .settings-section h3 { margin: 0; font-size: var(--ds-text-heading); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); line-height: var(--ds-leading-heading); }
 .card-title { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-lg); }
@@ -597,10 +629,13 @@ onBeforeUnmount(() => flushPrefs())
 .state-chip.is-ok { background: var(--ds-green-tint); color: var(--ds-green-contrast); }
 .bridge-dot { width: 8px; height: 8px; border-radius: var(--ds-radius-full); background: var(--ds-foreground-tertiary); }
 .bridge-dot.is-online { background: var(--ds-green); }
-.status-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--ds-space-md); margin: 0; }
-.status-grid > div { padding: var(--ds-space-lg); border-radius: var(--ds-radius-lg); background: var(--ds-surface-primary); }
+.status-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ds-space-md); margin: 0; }
+.status-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.status-grid > div { min-width: 0; padding: var(--ds-space-lg); border-radius: var(--ds-radius-lg); background: var(--ds-surface-primary); }
 .status-grid dt { font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); }
 .status-grid dd { margin: var(--ds-space-xs) 0 0; font-size: var(--ds-text-body); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.path-field { display: flex; flex-direction: column; gap: var(--ds-space-xs); min-width: 0; }
+.path-label { font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); }
 .color-input { display: flex; gap: var(--ds-space-sm); }
 .color-input input[type='color'] { width: 36px; height: 32px; padding: 0; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-background-primary); }
 .color-input input[type='text'] { min-width: 0; width: 100%; height: 32px; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); padding: 0 var(--ds-space-sm); line-height: 30px; }
@@ -610,7 +645,7 @@ onBeforeUnmount(() => flushPrefs())
 .type-preview span { display: block; color: var(--ds-foreground-tertiary); margin-top: var(--ds-space-sm); font-size: var(--ds-text-body); font-weight: var(--ds-weight-regular); }
 .switch-setting { display: flex !important; flex-direction: row !important; align-items: center; justify-content: space-between; gap: var(--ds-space-xl); min-height: 36px; }
 .switch-setting strong { color: var(--ds-foreground-primary); font-size: var(--ds-text-body); font-weight: var(--ds-weight-medium); }
-.switch-setting input, .setting-row > input[type='checkbox'] { flex-shrink: 0; width: 32px; height: 20px; accent-color: var(--ds-accent); }
+.switch-setting input:not([role='switch']), .setting-row > input[type='checkbox']:not([role='switch']) { flex-shrink: 0; width: 16px; height: 16px; accent-color: var(--ds-accent); }
 .provider-tabs, .rule-tabs { display: flex; gap: var(--ds-space-xs); flex-wrap: wrap; }
 .provider-tabs button, .rule-tabs button { padding: var(--ds-space-xs) var(--ds-space-md); border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); transition: background-color var(--ds-duration-fast), color var(--ds-duration-fast); }
 .provider-tabs button.is-active, .rule-tabs button.is-active { background: var(--ds-accent-tint); color: var(--ds-accent-foreground); }
@@ -639,7 +674,7 @@ onBeforeUnmount(() => flushPrefs())
 .form-status { margin: 0; font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); }
 .error-text, .warning-card { color: var(--ds-danger-foreground); font-size: var(--ds-text-mini); margin: 0; }
 .warning-card { padding: var(--ds-space-lg); border-radius: var(--ds-radius-lg); background: var(--ds-danger-tint); }
-.plugin-card { border-radius: var(--ds-radius-xl); padding: 20px; display: flex; flex-direction: column; gap: 12px; background: var(--ds-surface-primary); }
+.plugin-card { border-radius: var(--ds-radius-3xl); padding: 16px; display: flex; flex-direction: column; gap: 12px; background: var(--ds-surface-primary); }
 .plugin-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-lg); }
 .plugin-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-sm); min-width: 0; }
 .plugin-title strong { font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); }
@@ -656,7 +691,7 @@ onBeforeUnmount(() => flushPrefs())
 .plugin-approval-list li { display: flex; flex-direction: column; gap: var(--ds-space-xs); padding: var(--ds-space-md) var(--ds-space-lg); border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); font-size: var(--ds-text-mini); }
 .plugin-approval-list li strong { font-family: var(--ds-code-font-family); color: var(--ds-accent-foreground); }
 .plugin-approval-list li span { color: var(--ds-foreground-secondary); line-height: 1.6; }
-.line-entry-row { display: grid; grid-template-columns: minmax(120px, 1.2fr) auto minmax(100px, .8fr) minmax(100px, .8fr) minmax(110px, 1fr) auto; align-items: end; gap: var(--ds-space-md); padding: var(--ds-space-lg); border-radius: var(--ds-radius-lg); background: var(--ds-surface-primary); }
+.line-entry-row { display: grid; grid-template-columns: minmax(120px, 1.2fr) auto minmax(100px, .8fr) minmax(100px, .8fr) minmax(110px, 1fr) auto; align-items: end; gap: var(--ds-space-md); padding: var(--ds-space-lg); border-radius: var(--ds-radius-3xl); background: var(--ds-surface-primary); }
 .line-entry-row label { display: flex; flex-direction: column; gap: var(--ds-space-sm); min-width: 0; color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); }
 .line-entry-row :is(input, select):not([type='checkbox']):not([type='radio']):not([type='range']) { width: 100%; min-width: 0; }
 .line-entry-switch { flex-direction: row !important; align-items: center; gap: var(--ds-space-sm) !important; }

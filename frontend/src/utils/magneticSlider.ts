@@ -59,5 +59,14 @@ export function stepSliderValue(value: number, direction: -1 | 1, options: Magne
   return snapToDefaultValue(next, options)
 }
 
+/** 判定当前值是否已精准卡稳在默认磁吸档位（供滑块刻度视觉高亮使用）。 */
+export function isAtDefaultValue(value: number, options: MagneticRangeOptions): boolean {
+  const { min, max, defaultValue } = options
+  if (defaultValue === undefined || !Number.isFinite(defaultValue) || max <= min) return false
+  const target = clampRangeValue(defaultValue, min, max)
+  const eps = Math.max(1e-6, (options.step && options.step > 0 ? options.step : (max - min) / 1000) * 0.25)
+  return Math.abs(clampRangeValue(value, min, max) - target) <= eps
+}
+
 /** 复制变形按钮保持时长（毫秒）：成功后短暂回显「已复制」再回位。 */
 export const COPY_MORPH_HOLD_MS = 1800

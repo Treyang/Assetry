@@ -75,7 +75,7 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
 .brand-head { padding: 8px var(--ds-space-lg) var(--ds-space-sm) var(--ds-space-xl); display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; -webkit-app-region: drag; }
 .brand-title { display: flex; align-items: center; gap: 8px; color: var(--ds-accent); }
 .brand-title :deep(.icon-svg) { flex: 0 0 auto; color: var(--ds-foreground-primary); }
-.brand-title span { font-size: var(--ds-text-title); font-weight: 600; letter-spacing: -0.02em; color: var(--ds-foreground-primary); }
+.brand-title span { font-size: var(--ds-text-title); font-weight: 600; letter-spacing: -0.03em; color: var(--ds-foreground-primary); }
 .sidebar-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px 24px; display: flex; flex-direction: column; gap: 24px; }
 .nav-section { display: flex; flex-direction: column; gap: var(--ds-space-xs); }
 .nav-row { --sidebar-fill: transparent; position: relative; isolation: isolate; min-height: var(--ds-size-md); padding: 0 var(--ds-space-sm); border-radius: var(--ds-radius-md); display: flex; align-items: center; gap: var(--ds-space-sm); color: var(--ds-foreground-secondary); width: 100%; text-align: left; transition: transform var(--ds-duration-release) var(--ds-easing-spring-ui); }

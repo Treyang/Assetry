@@ -172,10 +172,10 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .platform-pill.is-active { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }
 .feed-scroller { flex: 1; min-height: 0; overflow-y: auto; position: relative; }
 .feed-canvas { position: relative; }
-.post-card { position: absolute; inset: 0 auto auto 0; display: flex; gap: 16px; padding: 24px; background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-3xl); cursor: default; outline-offset: 4px; transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
+.post-card { position: absolute; inset: 0 auto auto 0; display: flex; gap: 16px; padding: 16px; background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-3xl); cursor: default; outline-offset: 4px; transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .post-card.is-selected { border-color: var(--ds-accent); outline: 1px solid var(--ds-accent); }
 .post-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-.post-meta { display: flex; align-items: center; gap: 12px; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
+.post-meta { display: flex; align-items: center; gap: 12px; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); font-variant-numeric: tabular-nums; }
 .post-domain { display: flex; gap: 4px; align-items: center; min-width: 0; }
 .post-title { margin: 0; font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); line-height: 1.5; text-wrap: pretty; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .post-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
@@ -185,7 +185,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 @media (hover: none) { .save-target { opacity: 1; pointer-events: auto; } }
 .save-target select { max-width: 112px; height: 32px; background: var(--ds-background-primary); border: var(--ds-border-width) solid var(--ds-border-strong); border-radius: var(--ds-radius-md); padding: 0 8px; font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); }
 .save-target .btn { height: 32px; min-height: 32px; font-size: var(--ds-text-mini); padding: 0 12px; }
-.post-thumb { flex: 0 0 132px; width: 132px; height: 100%; border-radius: var(--ds-radius-lg); overflow: hidden; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); position: relative; }
+.post-thumb { flex: 0 0 132px; width: 132px; height: 100%; border-radius: var(--ds-radius-md); overflow: hidden; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); position: relative; }
 .thumb-blurhash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: blur(10px); transform: scale(1.15); }
 .post-thumb .thumb-img { position: relative; z-index: 1; }
 .post-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -193,5 +193,5 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .feed-empty { min-height: 320px; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 16px; color: var(--ds-foreground-secondary); }
 .feed-empty h2 { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-title); line-height: var(--ds-leading-title); letter-spacing: -0.02em; font-weight: var(--ds-weight-semibold); text-wrap: balance; }
 .load-more-hint { padding: 16px; text-align: center; color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); }
-@media (max-width: 980px) { .save-target select { display: none; }.post-card { gap: 12px; padding: 16px; }.post-thumb { flex-basis: 96px; width: 96px; } }
+@media (max-width: 980px) { .save-target select { display: none; }.post-card { gap: 12px; padding: 12px; border-radius: var(--ds-radius-2xl); }.post-thumb { flex-basis: 96px; width: 96px; } }
 </style>

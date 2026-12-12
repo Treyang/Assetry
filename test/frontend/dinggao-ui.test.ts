@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
   COPY_MORPH_HOLD_MS,
+  isAtDefaultValue,
   percentForValue,
   snapToDefaultValue,
   stepSliderValue,
@@ -157,6 +158,9 @@ test('磁吸滑杆：±3% 吸附、指针换算、键盘步进与百分比', () 
   assert.equal(stepSliderValue(0.4, 1, { min: 0, max: 1, step: 0.1, defaultValue: 0.5 }), 0.5)
   assert.equal(stepSliderValue(0.53, 1, options), 0.54)
   assert.equal(percentForValue(0.5, 0, 1), 50)
+  assert.equal(isAtDefaultValue(0.5, options), true)
+  assert.equal(isAtDefaultValue(0.55, options), false)
+  assert.equal(isAtDefaultValue(14, { min: 10, max: 18, step: 1, defaultValue: 14 }), true)
 })
 
 test('四处 range 全量替换为 MagneticSlider，滑杆具备指针捕获与默认刻度', () => {
@@ -220,4 +224,55 @@ test('浏览器扩展弹窗同步对齐 #181818/#6A6A6A、8px+ 圆角与 4px 栅
   assert.match(popupCss, /--text:\s*#181818;/)
   assert.match(popupCss, /--text-muted:\s*#6A6A6A;/)
   assert.ok(!/border-radius:\s*[1-7]px\b/.test(popupCss), 'popup.css 不得存在小于 8px 的圆角')
+  assert.match(popupCss, /scale\(0\.97\)/, 'popup.css 按钮应具备按压深度反馈')
+})
+
+test('Dinggao 精细工艺：统一弹簧滑动开关、焦点归还、悬停意图、漫游键盘与同心圆角', () => {
+  const components = read('styles/ds/components.css')
+  assert.match(components, /input\[type='checkbox'\]\[role='switch'\]/, '应全局样式化原生 role="switch" 阻尼开关')
+  assert.match(components, /hanging-punctuation: first last;/, '中文排版应启用标点悬挂')
+  assert.match(components, /\[data-theme='dark'\] \.post-card/, '深色浮起卡片应配极细顶光高光')
+
+  const dialog = read('utils/dialog.ts')
+  assert.ok(dialog.includes('previouslyFocused') && dialog.includes('restoreFocus'), '弹窗关闭后应归还焦点')
+
+  const slider = read('components/MagneticSlider.vue')
+  assert.ok(slider.includes('isAtDefaultValue') && slider.includes('@dblclick="resetToDefault"'), '滑块应支持默认档高亮与双击复位')
+
+  const gallery = read('components/GalleryView.vue')
+  assert.ok(gallery.includes('HOVER_INTENT_DELAY_MS'), '画廊悬停媒体预览应具备悬停意图延时')
+  assert.match(gallery, /\.card-media \{[^}]*border-radius: var\(--ds-radius-xl\);/, '画廊媒体框 16px 应与 8px 边距+8px 内角严格同心')
+
+  const feed = read('components/CollectionsFeed.vue')
+  assert.match(feed, /\.post-card \{[^}]*padding: 16px;[^}]*border-radius: var\(--ds-radius-3xl\);/, '收藏卡片 24px=16px+8px 同心圆角')
+  assert.match(feed, /\.post-thumb \{[^}]*border-radius: var\(--ds-radius-md\);/, '收藏内图 8px 同心圆角')
+
+  const triage = read('components/TriageDeckView.vue')
+  assert.match(triage, /\.deck-face \{[^}]*padding: 16px;/, '分诊卡面 24px=16px+8px 同心圆角')
+  assert.match(triage, /\.deck-media \{[^}]*border-radius: var\(--ds-radius-md\);/, '分诊内图 8px 同心圆角')
+
+  const toolbar = read('components/TopToolbar.vue')
+  assert.ok(toolbar.includes('onSegmentKeydown') && toolbar.includes('onSearchEscape'), '顶栏分段应支持方向键漫游，搜索应支持 Esc 清空')
+
+  const docs = read('components/DocsWorkbench.vue')
+  assert.ok(docs.includes('onViewModeKeydown'), '文档工作台模式切换应支持方向键漫游')
+
+  const settings = read('components/SettingsModal.vue')
+  assert.ok(settings.includes('onThemeSegmentKeydown') && settings.includes('normalizeHexInput'), '设置页应支持明暗分段方向键漫游与宽容 Hex 输入')
+  assert.ok(settings.includes('status-grid-2') && settings.includes('overflow-x: hidden'), '自动保存截图应 2 列+整行路径并禁用横向溢出')
+
+  const colors = read('styles/ds/colors.css')
+  assert.match(colors, /:root\[data-accent\],html\[data-accent\]\[data-theme\]/, '动态强调色选择器特异性须高于浅色默认规则')
+
+  const app = read('App.vue')
+  assert.match(app, /\.status-banner > span:not\(\.icon-svg\)/, '横幅文案 flex:1 不得误伤 IconSvg 外层 span')
+
+  const inspector = read('components/InspectorPanel.vue')
+  assert.ok(inspector.includes('preview-text-excerpt'), '检查器应对文本/Markdown 条目渲染自适应深浅文字节选卡')
+  assert.match(inspector, /\.field-textarea \{[^}]*resize: none;/, '检查器备注框应禁用拖拽斜杠')
+  assert.match(inspector, /\[data-theme='dark'\] \.switch-track/, '深色检查器开关轨道应保持可见对比度')
+
+  assert.match(gallery, /\.gallery-scroller \{[^}]*padding-top: 16px;/, '画廊首行卡片顶部应留 16px 呼吸空间')
+  assert.match(gallery, /\.text-placeholder \{[^}]*background: var\(--ds-background-elevated\);/, '深色画廊文本卡面应抬层高于画布')
+  assert.ok(toolbar.includes('class="kind-icon"'), '窄宽搜索栏折叠类型文案时应展示筛选图标而非裸箭头')
 })
