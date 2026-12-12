@@ -149,6 +149,10 @@ const accentTone = computed({
     schedulePrefs()
   },
 })
+const LIGHT_ACCENT_TONES = new Set(['yellow', 'lime', 'gold'])
+function accentDotCheckColor(tone: string): string {
+  return LIGHT_ACCENT_TONES.has(tone) ? '#181818' : '#ffffff'
+}
 const customAccentHex = computed({
   get: () => /^#[0-9a-f]{6}$/i.test(preferences.value.accentHex ?? '') ? preferences.value.accentHex! : '#1B92F4',
   set: (value: string) => {
@@ -523,7 +527,7 @@ onBeforeUnmount(() => flushPrefs())
             <section class="settings-section"><div class="card-title"><h3>浏览器扩展桥接</h3><span class="bridge-dot" :class="{ 'is-online': bridge.running }" /></div><dl class="status-grid"><div><dt>监听状态</dt><dd>{{ bridge.running ? '运行中' : '未启动' }}</dd></div><div><dt>端口</dt><dd>{{ bridge.port || '—' }}</dd></div><div><dt>已配对扩展</dt><dd>{{ bridge.pairedCount }} 个</dd></div></dl><p v-if="bridge.errorText" class="error-text">{{ bridge.errorText }}</p><div class="button-row"><button type="button" class="btn btn-danger-quiet" :disabled="busy || !bridge.pairedCount" @click="revoke">撤销全部配对</button></div></section>
           </template>
           <template v-else-if="section === 'appearance'">
-            <section class="settings-section"><div class="card-title"><h3>主题与配色</h3><button type="button" class="text-button" @click="resetAppearance">恢复默认</button></div><div class="setting-row"><strong>明暗模式</strong><div ref="themeModeRef" class="theme-mode-control ds-segments" role="group" aria-label="明暗模式" @keydown="onThemeSegmentKeydown"><span v-if="themeModePillStyle" class="ds-segment-pill" aria-hidden="true" :style="themeModePillStyle" /><button v-for="mode in [{ value: 'system', label: '系统' }, { value: 'light', label: '浅色' }, { value: 'dark', label: '深色' }]" :key="mode.value" type="button" :class="{ 'is-active': themeMode === mode.value }" :aria-pressed="themeMode === mode.value" @click="themeMode = mode.value as 'system' | 'light' | 'dark'">{{ mode.label }}</button></div></div><div class="setting-row accent-setting"><strong>强调色</strong><div class="accent-picker"><div class="accent-grid" role="group" aria-label="15 色强调色"><button v-for="tone in ACCENT_TONES" :key="tone" type="button" class="accent-dot" :style="{ backgroundColor: `var(--ds-${tone})` }" :class="{ 'is-active': accentTone === tone }" :aria-label="ACCENT_TONE_LABELS[tone]" :aria-pressed="accentTone === tone" @click="accentTone = tone"><IconSvg v-if="accentTone === tone" name="check" /></button><button type="button" class="accent-dot custom-tone" :class="{ 'is-active': accentTone === 'custom' }" :style="{ backgroundColor: customAccentHex }" aria-label="自定义强调色" :aria-pressed="accentTone === 'custom'" @click="accentTone = 'custom'"><IconSvg v-if="accentTone === 'custom'" name="check" /></button></div><div class="custom-color"><input v-model="customAccentHex" type="color" aria-label="选择自定义强调色" /><input :value="preferences.accentHex" type="text" aria-label="自定义强调色 Hex" maxlength="7" placeholder="#1B92F4" @input="onCustomAccentInput(($event.target as HTMLInputElement).value)" @change="setCustomAccent(($event.target as HTMLInputElement).value)" /></div><p v-if="accentHexError" class="error-text">{{ accentHexError }}</p></div></div></section>
+            <section class="settings-section"><div class="card-title"><h3>主题与配色</h3><button type="button" class="text-button" @click="resetAppearance">恢复默认</button></div><div class="setting-row"><strong>明暗模式</strong><div ref="themeModeRef" class="theme-mode-control ds-segments" role="group" aria-label="明暗模式" @keydown="onThemeSegmentKeydown"><span v-if="themeModePillStyle" class="ds-segment-pill" aria-hidden="true" :style="themeModePillStyle" /><button v-for="mode in [{ value: 'system', label: '系统' }, { value: 'light', label: '浅色' }, { value: 'dark', label: '深色' }]" :key="mode.value" type="button" :class="{ 'is-active': themeMode === mode.value }" :aria-pressed="themeMode === mode.value" @click="themeMode = mode.value as 'system' | 'light' | 'dark'">{{ mode.label }}</button></div></div><div class="setting-row accent-setting"><strong>强调色</strong><div class="accent-picker"><div class="accent-grid" role="group" aria-label="15 色强调色"><button v-for="tone in ACCENT_TONES" :key="tone" type="button" class="accent-dot" :style="{ backgroundColor: `var(--ds-${tone})`, color: accentDotCheckColor(tone) }" :class="{ 'is-active': accentTone === tone }" :aria-label="ACCENT_TONE_LABELS[tone]" :aria-pressed="accentTone === tone" @click="accentTone = tone"><IconSvg v-if="accentTone === tone" name="check" /></button><button type="button" class="accent-dot custom-tone" :class="{ 'is-active': accentTone === 'custom' }" :style="{ backgroundColor: customAccentHex, color: '#ffffff' }" aria-label="自定义强调色" :aria-pressed="accentTone === 'custom'" @click="accentTone = 'custom'"><IconSvg v-if="accentTone === 'custom'" name="check" /></button></div><div class="custom-color"><input v-model="customAccentHex" type="color" aria-label="选择自定义强调色" /><input :value="preferences.accentHex" type="text" aria-label="自定义强调色 Hex" maxlength="7" placeholder="#1B92F4" @input="onCustomAccentInput(($event.target as HTMLInputElement).value)" @change="setCustomAccent(($event.target as HTMLInputElement).value)" /></div><p v-if="accentHexError" class="error-text">{{ accentHexError }}</p></div></div></section>
             <section class="settings-section"><h3>字体与字号</h3><div class="setting-row"><label for="appearance-font">界面字体</label><select id="appearance-font" v-model="preferences.fontFamily" @change="schedulePrefs"><option value="">默认字体</option><option value="SF Pro Text">SF Pro Text</option><option value="PingFang SC">PingFang SC</option><option value="Hiragino Sans GB">Hiragino Sans GB</option><option value="Noto Sans CJK SC">Noto Sans CJK SC</option><option value="Menlo">Menlo</option></select></div><div class="setting-row"><label for="appearance-size">基准字号</label><div class="range-control"><MagneticSlider id="appearance-size" :model-value="preferences.fontSizePx" :min="10" :max="18" :step="1" :default-value="14" label="基准字号" :value-label="`${preferences.fontSizePx} px`" show-readout @update:model-value="preferences.fontSizePx = $event; schedulePrefs()" /></div></div><p class="type-preview">assetry<span>中文排版与西文混排示例 · The quick brown fox jumps over the lazy dog.</span></p></section>
             <section class="settings-section"><h3>画廊默认视图</h3><div class="setting-row"><label for="appearance-grid">默认视图</label><select id="appearance-grid" :value="preferences.gridView ?? 'masonry'" @change="updateViewPreference({ gridView: ($event.target as HTMLSelectElement).value as 'masonry' | 'grid' | 'justified' | 'list' })"><option value="masonry">瀑布流</option><option value="grid">等格</option><option value="justified">等高</option><option value="list">列表</option></select></div><div class="setting-row"><label for="appearance-density">默认密度</label><div class="range-control"><MagneticSlider id="appearance-density" :model-value="preferences.gridDensity ?? .5" :min="0" :max="1" :step="0.01" :default-value="0.5" label="默认密度" :value-label="`${Math.round((preferences.gridDensity ?? .5) * 100)}%`" show-readout @update:model-value="updateViewPreference({ gridDensity: $event })" /></div></div><div class="setting-row"><strong>显示卡片标题</strong><input type="checkbox" role="switch" aria-label="默认显示卡片标题" :checked="preferences.showCardTitles ?? true" @change="updateViewPreference({ showCardTitles: ($event.target as HTMLInputElement).checked })" /></div></section>
           </template>
@@ -608,12 +612,14 @@ onBeforeUnmount(() => flushPrefs())
 .accent-setting { grid-template-columns: 128px minmax(0, 1fr); align-items: start; }
 .accent-picker { min-width: 0; display: flex; flex-direction: column; align-items: flex-end; gap: var(--ds-space-md); }
 .accent-grid { display: grid; grid-template-columns: repeat(8, 24px); gap: var(--ds-space-sm); }
-.accent-dot { width: 24px; height: 24px; padding: 0; display: grid; place-items: center; border-radius: var(--ds-radius-full); color: #fff; }
+.accent-dot { width: 24px; height: 24px; padding: 0; display: grid; place-items: center; border-radius: var(--ds-radius-full); color: #fff; transition: transform var(--ds-duration-release) var(--ds-easing-spring-ui); }
+.accent-dot:hover { transform: scale(1.12); }
+.accent-dot:active { transform: scale(.94); transition-duration: var(--ds-duration-press); }
 .accent-dot.is-active { outline: var(--ds-focus-width) solid var(--ds-accent); outline-offset: var(--ds-focus-offset); }
 .custom-tone { border: var(--ds-border-width) solid var(--ds-border-strong); }
 .custom-color { display: flex; align-items: center; gap: var(--ds-space-sm); width: 156px; }
-.custom-color input[type='color'] { width: 36px; height: 32px; padding: 0; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-background-primary); }
-.custom-color input[type='text'] { min-width: 0; flex: 1; height: 32px; padding: 0 var(--ds-space-sm); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); font-family: var(--ds-code-font-family); font-size: var(--ds-text-mini); line-height: 30px; }
+.custom-color input[type='color'] { width: 36px; height: 32px; padding: 0; border: var(--ds-border-width) solid var(--ds-border-strong); border-radius: var(--ds-radius-md); background: var(--ds-background-primary); cursor: pointer; }
+.custom-color input[type='text'] { min-width: 0; flex: 1; height: 32px; padding: 0 var(--ds-space-sm); border: var(--ds-border-width) solid var(--ds-border-strong); border-radius: var(--ds-radius-md); background: var(--ds-background-primary); font-family: var(--ds-code-font-family); font-size: var(--ds-text-mini); line-height: 30px; }
 .range-control { width: 156px; display: flex; align-items: center; }
 .range-control .magnetic-slider-wrap { flex: 1; }
 .range-control output { min-width: 0; text-align: right; font-size: var(--ds-text-micro); color: var(--ds-foreground-secondary); }
@@ -626,7 +632,7 @@ onBeforeUnmount(() => flushPrefs())
 .button-row .btn { font-size: var(--ds-text-mini); }
 .path-box { display: block; background: var(--ds-background-secondary); border-radius: var(--ds-radius-md); padding: var(--ds-space-md) var(--ds-space-lg); font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); overflow-wrap: break-word; }
 .state-chip { display: inline-flex; align-items: center; height: 20px; padding: 0 var(--ds-space-sm); border-radius: var(--ds-radius-full); background: var(--ds-surface-secondary); color: var(--ds-foreground-secondary); font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-micro); line-height: 1; white-space: nowrap; }
-.state-chip.is-ok { background: var(--ds-green-tint); color: var(--ds-green-contrast); }
+.state-chip.is-ok { background: var(--ds-green-tint); color: var(--ds-green-foreground); }
 .bridge-dot { width: 8px; height: 8px; border-radius: var(--ds-radius-full); background: var(--ds-foreground-tertiary); }
 .bridge-dot.is-online { background: var(--ds-green); }
 .status-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ds-space-md); margin: 0; }
@@ -637,7 +643,7 @@ onBeforeUnmount(() => flushPrefs())
 .path-field { display: flex; flex-direction: column; gap: var(--ds-space-xs); min-width: 0; }
 .path-label { font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); }
 .color-input { display: flex; gap: var(--ds-space-sm); }
-.color-input input[type='color'] { width: 36px; height: 32px; padding: 0; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-background-primary); }
+.color-input input[type='color'] { width: 36px; height: 32px; padding: 0; border: var(--ds-border-width) solid var(--ds-border-strong); border-radius: var(--ds-radius-md); background: var(--ds-background-primary); cursor: pointer; }
 .color-input input[type='text'] { min-width: 0; width: 100%; height: 32px; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); padding: 0 var(--ds-space-sm); line-height: 30px; }
 .text-button { align-self: flex-start; color: var(--ds-accent-foreground); font-size: var(--ds-text-mini); padding: var(--ds-space-xs) 0; }
 .settings-section label output { color: var(--ds-foreground-primary); font-variant-numeric: tabular-nums; float: right; }
@@ -679,7 +685,7 @@ onBeforeUnmount(() => flushPrefs())
 .plugin-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-sm); min-width: 0; }
 .plugin-title strong { font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); }
 .plugin-switch { flex-shrink: 0; }
-.state-chip.is-warn { background: var(--ds-gold-tint); color: var(--ds-gold-contrast); }
+.state-chip.is-warn { background: var(--ds-gold-tint); color: var(--ds-gold-foreground); }
 .plugin-perms { display: flex; flex-wrap: wrap; gap: var(--ds-space-xs); }
 .perm-tag { padding: var(--ds-space-xs) var(--ds-space-sm); border-radius: var(--ds-radius-full); background: var(--ds-accent-tint); color: var(--ds-accent-foreground); font-size: var(--ds-text-mini); font-family: var(--ds-code-font-family); }
 .plugin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-sm); }
@@ -699,8 +705,9 @@ onBeforeUnmount(() => flushPrefs())
 .line-entry-order { display: flex; gap: var(--ds-space-sm); }
 .accent-swatches { display: flex; gap: var(--ds-space-xs); padding-bottom: var(--ds-space-xs); }
 .accent-swatches button { width: 20px; height: 20px; border-radius: var(--ds-radius-full); border: var(--ds-border-width) solid var(--ds-border-subtle); cursor: pointer; padding: 0; }
-@media (prefers-reduced-motion: reduce) { .section-enter-forward, .section-enter-back { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .section-enter-forward, .section-enter-back { animation: none; } .accent-dot, .accent-dot:hover, .accent-dot:active { transform: none; transition: none; } }
 html[data-motion-paused='true'] .section-enter-forward, html[data-motion-paused='true'] .section-enter-back { animation: none; }
+html[data-motion-paused='true'] .accent-dot, html[data-motion-paused='true'] .accent-dot:hover, html[data-motion-paused='true'] .accent-dot:active { transform: none; transition: none; }
 @media (max-width: 780px) {
   .settings-shell { grid-template-columns: 52px minmax(0, 1fr); }
   .settings-nav { padding: var(--ds-space-lg) var(--ds-space-xs); }

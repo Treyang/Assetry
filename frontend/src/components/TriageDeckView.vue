@@ -250,7 +250,7 @@ defineExpose({ refreshQueue: () => loadQueue(currentItemId.value) })
 
 <style scoped>
 /* Pond _stage/_deck/_card/_stamp：居中叠堆、56px 说明区与斜印章；层间只做 transform/opacity。 */
-.triage-stage { flex: 1; min-width: 0; min-height: 0; padding: var(--ds-space-xl) 32px var(--ds-space-lg); display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto auto; justify-items: center; gap: var(--ds-space-xl); overflow: hidden; background: var(--ds-background-primary); }
+.triage-stage { flex: 1; min-width: 0; min-height: 0; padding: var(--ds-space-xl) 32px var(--ds-space-lg); display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto auto; justify-items: center; gap: var(--ds-space-xl); overflow: hidden; background: var(--ds-background-primary); user-select: none; }
 .triage-head { grid-row: 1; width: min(720px, 100%); display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-lg); }
 .triage-head h2 { margin: 0; font-size: var(--ds-text-title); line-height: var(--ds-leading-title); letter-spacing: -0.02em; font-weight: var(--ds-weight-semibold); }
 .triage-count { flex-shrink: 0; padding: var(--ds-space-xs) var(--ds-space-md); border-radius: var(--ds-radius-full); background: var(--ds-surface-primary); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); font-variant-numeric: tabular-nums; }
@@ -267,7 +267,7 @@ defineExpose({ refreshQueue: () => loadQueue(currentItemId.value) })
 .deck-image-stack { position: relative; pointer-events: none; }
 :deep(.deck-image) { position: relative; z-index: 1; display: block; object-fit: cover; }
 :deep(.deck-blurhash) { position: absolute; inset: 0; object-fit: cover; filter: blur(12px); transform: scale(1.12); }
-.deck-text-preview { height: 100%; padding: var(--ds-space-xl); background: var(--ds-background-primary); overflow: hidden; }
+.deck-text-preview { height: 100%; padding: var(--ds-space-xl); background: var(--ds-background-primary); overflow: hidden; user-select: text; }
 .deck-text-preview p { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-body); line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 10; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; word-break: break-word; text-align: left; }
 .deck-fallback { height: 100%; padding: var(--ds-space-xl); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--ds-space-lg); color: var(--ds-accent); text-align: center; }
 .deck-fallback > span:not(.icon-svg) { font-size: var(--ds-text-small); color: var(--ds-foreground-tertiary); }

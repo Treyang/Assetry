@@ -89,11 +89,11 @@ onBeforeUnmount(() => { disposed = true; seq++; window.clearTimeout(timer) })
 
 <style scoped>
 .similar-section { display: flex; flex-direction: column; gap: var(--ds-space-lg); }
-.similar-heading { display: flex; align-items: center; gap: var(--ds-space-sm); min-height: 32px; color: var(--ds-foreground-primary); text-align: left; }
+.similar-heading { display: flex; align-items: center; justify-content: flex-start; gap: var(--ds-space-sm); min-height: 32px; color: var(--ds-foreground-primary); text-align: left; }
 .similar-heading > span:not(.icon-svg) { flex: 1; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); }
 .similar-body { min-height: 32px; }
 .similar-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ds-space-sm); }
-.similar-card { min-width: 0; display: flex; flex-direction: column; gap: var(--ds-space-xs); text-align: left; }
+.similar-card { min-width: 0; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: var(--ds-space-xs); text-align: left; }
 .similar-thumb { position: relative; width: 100%; aspect-ratio: 1; display: grid; place-items: center; overflow: hidden; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-background-primary); color: var(--ds-accent); transition: border-color var(--ds-duration-fast); }
 .similar-card:hover .similar-thumb, .similar-card:focus-visible .similar-thumb { border-color: var(--ds-accent); }
 .similar-image-stack, :deep(.similar-image), :deep(.similar-blurhash) { position: absolute; inset: 0; width: 100%; height: 100%; }

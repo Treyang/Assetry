@@ -99,7 +99,7 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
 .nav-row:hover .row-action, .nav-row:focus-within .row-action { opacity: 1; }
 .row-action:hover { background: var(--ds-surface-tertiary); }
 .cap-badge { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); white-space: nowrap; }
-.cap-badge.is-offline { color: var(--ds-gold-contrast); }
+.cap-badge.is-offline { color: var(--ds-gold-foreground); }
 .mount-actions { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 4px 24px; padding: 8px; border-radius: var(--ds-radius-lg); background: var(--ds-surface-primary); }
 .mount-actions button { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; font-size: var(--ds-text-mini); border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); }
 .mount-actions button:hover:not(:disabled) { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }

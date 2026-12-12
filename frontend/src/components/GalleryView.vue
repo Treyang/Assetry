@@ -390,10 +390,10 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .doc-chip { background: var(--ds-background-primary); color: var(--ds-foreground-secondary); border-radius: var(--ds-radius-md); border: var(--ds-border-width) solid var(--ds-border-subtle); padding: 8px 16px; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-bold); letter-spacing: .06em; }
 .text-placeholder { height: 100%; padding: 36px 52px 40px var(--ds-space-lg); background: var(--ds-background-elevated); position: relative; z-index: 1; overflow: hidden; }
 .text-placeholder p { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-body); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; word-break: break-word; text-align: left; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); }
-.select-check { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border-radius: var(--ds-radius-full); background: var(--ds-accent); color: #fff; display: grid; place-items: center; z-index: 2; }
+.select-check { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border-radius: var(--ds-radius-full); background: var(--ds-accent); color: var(--ds-accent-contrast); display: grid; place-items: center; z-index: 2; }
 .media-badges { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; pointer-events: none; z-index: 2; }
 .badge { min-height: 24px; padding: 4px 8px; border-radius: var(--ds-radius-md); background: var(--ds-media-background); color: var(--ds-media-foreground-primary); font-size: var(--ds-text-micro); backdrop-filter: blur(8px); }
-.badge.is-asset { background: var(--ds-accent); color: #fff; }
+.badge.is-asset { background: var(--ds-accent); color: var(--ds-accent-contrast); }
 .badge.is-warn { background: var(--ds-danger); color: #fff; }
 .card-menu-btn { position: absolute; right: 8px; bottom: 8px; width: var(--ds-size-sm); height: var(--ds-size-sm); border-radius: var(--ds-radius-md); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); display: grid; place-items: center; color: var(--ds-foreground-primary); opacity: 0; transition: opacity var(--ds-duration-fast) var(--ds-easing-standard), background-color var(--ds-duration-fast) var(--ds-easing-standard), transform var(--ds-duration-release) var(--ds-easing-spring-ui); z-index: 2; }
 .card-menu-btn:hover { background: var(--ds-surface-primary); }
@@ -404,7 +404,8 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .card-foot { display: flex; justify-content: space-between; gap: 8px; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); margin-top: 4px; min-width: 0; }
 .card-foot > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .card-foot time { font-variant-numeric: tabular-nums; flex-shrink: 0; }
-.asset-card.is-list { display: flex; align-items: center; gap: 16px; padding: 8px; border-radius: var(--ds-radius-xl); border: var(--ds-border-width) solid transparent; }
+.asset-card.is-list { display: flex; align-items: center; gap: 16px; padding: 8px; border-radius: var(--ds-radius-xl); border: var(--ds-border-width) solid transparent; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard); }
+.asset-card.is-list:hover { background: var(--ds-surface-primary); }
 .asset-card.is-list .card-media { flex: 0 0 56px; width: 56px; border-radius: var(--ds-radius-md); }
 .asset-card.is-list.is-selected { background: var(--ds-surface-primary); border-color: var(--ds-border-subtle); }
 .list-body { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; }

@@ -276,3 +276,62 @@ test('Dinggao 精细工艺：统一弹簧滑动开关、焦点归还、悬停意
   assert.match(gallery, /\.text-placeholder \{[^}]*background: var\(--ds-background-elevated\);/, '深色画廊文本卡面应抬层高于画布')
   assert.ok(toolbar.includes('class="kind-icon"'), '窄宽搜索栏折叠类型文案时应展示筛选图标而非裸箭头')
 })
+
+test('深色语义前景对比度、反色工具条、菜单图标保护、滑块防裁切与纯编辑引用修复', () => {
+  const colors = read('styles/ds/colors.css')
+  assert.match(colors, /--ds-green-foreground:#146c35;/, '浅色模式应定义高对比绿色前景令牌')
+  assert.match(colors, /--ds-gold-foreground:#8a5600;/, '浅色模式应定义高对比琥珀前景令牌')
+  assert.match(colors, /--ds-green-foreground:#4ade80;/, '深色模式应定义高对比亮绿前景令牌')
+  assert.match(colors, /--ds-gold-foreground:#fcd34d;/, '深色模式应定义高对比亮金前景令牌')
+
+  for (const rel of [
+    'components/SettingsModal.vue', 'components/SidebarNav.vue',
+    'components/DocsWorkbench.vue', 'components/AIActionPanel.vue', 'components/InspectorPanel.vue',
+  ]) {
+    const src = read(rel)
+    assert.ok(!src.includes('--ds-green-contrast') && !src.includes('--ds-gold-contrast'),
+      `${rel} 不得在深色底或 tint 上误用暗色 -contrast 前景令牌`)
+  }
+
+  const batchBar = read('components/BatchBar.vue')
+  assert.ok(!batchBar.includes('#ffffff0d') && !batchBar.includes('#ffd5ce'), 'BatchBar 不得硬编码浅色专用白透/淡红字')
+  assert.match(batchBar, /\[data-theme='dark'\] \.batch-bar \{ background: var\(--ds-background-elevated\);/, '深色模式批量工具条应使用深色抬升面而非刺眼白底')
+  assert.match(batchBar, /\.batch-bar button, \.batch-bar select \{[^}]*height: var\(--ds-size-sm\);/, '批量条下拉框应与按钮保持 32px 等高')
+  assert.ok(batchBar.includes('@keydown.escape.stop'), 'BatchBar 批量打标输入应支持 Esc 退出')
+
+  const app = read('App.vue')
+  assert.ok(app.includes('<Transition name="batch-bar">'), 'BatchBar 出现与隐藏应具备轻量平滑过渡')
+  assert.ok(app.includes('color-mix(in srgb, var(--ds-foreground-inverse) 12%, transparent)'), 'Toast 按钮应随反色背景自适应浅暗双模')
+
+  const ctx = read('components/ContextMenu.vue')
+  assert.match(ctx, /\.ctx-menu button, \.ctx-submenu button \{[^}]*justify-content: flex-start;/, '右键菜单所有行必须左对齐防止无快捷键项居中错位')
+  assert.match(ctx, /\.ctx-submenu button > span:not\(\.icon-svg\)/, '子菜单不得误拉伸 IconSvg 外框')
+  assert.match(ctx, /\.ctx-group \+ \.ctx-group/, '右键菜单分组应具备极细边界分隔')
+  assert.match(ctx, /\.ctx-menu \.is-danger:hover:not\(:disabled\)/, '危险菜单项悬停应呈现红色提示底')
+
+  const slider = read('components/MagneticSlider.vue')
+  assert.match(slider, /\.magnetic-slider \{[^}]*margin-inline: 8px;/, '磁吸滑块两端应预留 8px 防端点滑球裁切碰撞')
+  assert.match(slider, /\.magnetic-slider-wrap\.is-dragging \.magnetic-fill \{ transition: none; \}/, '拖拽中滑条应 0ms 跟手，非拖拽时弹簧平滑归位')
+
+  const toolbar = read('components/TopToolbar.vue')
+  assert.match(toolbar, /\[data-theme='dark'\] \.vo-switch/, '视图调节浮层开关深色关闭态应具备高对比轨道')
+
+  const settings = read('components/SettingsModal.vue')
+  assert.ok(settings.includes('accentDotCheckColor'), '仅高明度黄/青柠/金色强调点用深色勾，蓝/红/绿/紫保持通透纯白勾')
+
+  const gallery = read('components/GalleryView.vue')
+  assert.match(gallery, /\.select-check \{[^}]*color: var\(--ds-accent-contrast\);/, '选中勾号应使用 --ds-accent-contrast 防亮色强调色发白')
+  assert.match(gallery, /\.badge\.is-asset \{[^}]*color: var\(--ds-accent-contrast\);/, '精选角标应使用 --ds-accent-contrast')
+
+  const docs = read('components/DocsWorkbench.vue')
+  assert.equal((docs.match(/ref="editorRef"/g) ?? []).length, 2, '分屏与纯编辑态均须绑定 editorRef 以支持 AI 划选插入')
+  assert.match(docs, /\.dirty-pill::before/, '未保存状态应配清晰圆点指示')
+
+  const aiPanel = read('components/AIActionPanel.vue')
+  assert.ok(aiPanel.includes('class="ds-spin"'), 'AI 执行态应具备柔和旋转进度指示')
+  assert.match(aiPanel, /\.ai-diff-card, \.ai-save-card \{[^}]*border-radius: var\(--ds-radius-3xl\);/, 'AI Diff/保存卡 24px=16px+8px 同心圆角')
+
+  const quicknoteCss = readFileSync(new URL('../../internal/plugin/builtin/quicknote/style.css', import.meta.url), 'utf8')
+  assert.match(quicknoteCss, /inset 0 1px 0 rgba\(255, 255, 255, 0\.06\)/, '快捷便签插件深色卡片应配极细顶光')
+  assert.match(quicknoteCss, /scale\(\.97\)/, '快捷便签插件按钮应具备按压深度反馈')
+})

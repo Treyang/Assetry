@@ -177,7 +177,7 @@ onBeforeUnmount(() => { disposed = true; requestSeq++; emit('ai-running', false)
       </div>
       <label class="ai-language">目标语<select v-model="targetLang" aria-label="翻译目标语言" :disabled="running"><option v-for="option in languageOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
     </div>
-    <div v-if="running" class="ai-progress" role="status"><span>生成中…</span><button type="button" class="btn btn-subtle" @click="cancel">取消</button></div>
+    <div v-if="running" class="ai-progress" role="status"><span class="ai-progress-copy"><IconSvg name="refresh" class="ds-spin" />生成中…</span><button type="button" class="btn btn-subtle" @click="cancel">取消</button></div>
     <p v-if="error" class="ai-error" role="alert">{{ error }}</p>
     <template v-if="result">
       <div class="ai-result-meta"><strong>{{ AI_ACTION_LABELS[result.action] }}</strong><span>{{ result.model || '默认模型' }}</span></div>
@@ -209,20 +209,22 @@ onBeforeUnmount(() => { disposed = true; requestSeq++; emit('ai-running', false)
 .ai-action-heading, .ai-result-meta, .ai-diff-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-sm); }
 .ai-action-heading h3 { display: flex; align-items: center; gap: var(--ds-space-xs); margin: 0; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
 .ai-action-heading h3 :deep(.icon-svg), .ai-result-meta strong { color: var(--ds-accent-foreground); }
-.ai-action-heading > span, .ai-result-meta > span { font-size: var(--ds-text-micro); color: var(--ds-foreground-tertiary); }
+.ai-action-heading > span { padding: 2px 8px; border-radius: var(--ds-radius-full); background: var(--ds-accent-tint); color: var(--ds-accent-foreground); font-size: var(--ds-text-micro); font-weight: var(--ds-weight-medium); }
+.ai-result-meta > span { font-size: var(--ds-text-micro); color: var(--ds-foreground-tertiary); }
 .ai-action-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ds-space-sm); }
 .ai-action-buttons { display: flex; flex-wrap: wrap; gap: var(--ds-space-sm); }
 .ai-action-buttons .btn { padding-inline: var(--ds-space-md); font-size: var(--ds-text-mini); min-height: var(--ds-size-sm); }
 .ai-language { display: flex; align-items: center; gap: var(--ds-space-xs); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
 .ai-language select, .ai-save-card select { max-width: 112px; min-height: var(--ds-size-sm); padding: var(--ds-space-xs) var(--ds-space-sm); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); color: var(--ds-foreground-primary); background: var(--ds-background-primary); font-size: var(--ds-text-mini); }
-.ai-progress { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-sm); padding: var(--ds-space-md); border-radius: var(--ds-radius-md); color: var(--ds-accent-foreground); background: var(--ds-accent-tint); font-size: var(--ds-text-mini); }
+.ai-progress { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-sm); padding: var(--ds-space-sm) var(--ds-space-md); border-radius: var(--ds-radius-md); color: var(--ds-accent-foreground); background: var(--ds-accent-tint); font-size: var(--ds-text-mini); }
+.ai-progress-copy { display: inline-flex; align-items: center; gap: 6px; }
 .ai-progress .btn { flex-shrink: 0; font-size: var(--ds-text-mini); }
 .ai-error { margin: 0; padding: var(--ds-space-md); border-radius: var(--ds-radius-md); color: var(--ds-danger-foreground); background: var(--ds-danger-tint); font-size: var(--ds-text-small); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ai-result-meta strong { font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); }
 .ai-result-output { max-height: 280px; margin: 0; overflow: auto; padding: var(--ds-space-lg); border-radius: var(--ds-radius-lg); background: var(--ds-background-primary); font: inherit; font-size: var(--ds-text-body); line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .ai-result-actions { display: flex; flex-wrap: wrap; gap: var(--ds-space-sm); }
 .ai-result-actions .btn { padding-inline: var(--ds-space-sm); font-size: var(--ds-text-mini); }
-.ai-diff-card, .ai-save-card { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: var(--ds-radius-xl); background: var(--ds-background-primary); }
+.ai-diff-card, .ai-save-card { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: var(--ds-radius-3xl); background: var(--ds-background-primary); }
 .ai-diff-card h4, .ai-save-card h4 { margin: 0; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
 .ai-diff-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--ds-space-sm); }
 .ai-diff-columns h5 { margin: 0 0 var(--ds-space-xs); font-size: var(--ds-text-micro); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-tertiary); }
@@ -230,7 +232,7 @@ onBeforeUnmount(() => { disposed = true; requestSeq++; emit('ai-running', false)
 .ai-diff-lines { max-height: 220px; overflow: auto; border-radius: var(--ds-radius-md); font-family: var(--ds-code-font-family); font-size: var(--ds-text-mini); line-height: 1.6; }
 .ai-diff-lines > div { padding: 0 var(--ds-space-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ai-diff-lines > div > span { display: inline-block; width: 16px; color: var(--ds-foreground-tertiary); }
-.ai-diff-lines .is-added { color: var(--ds-green-contrast); background: var(--ds-green-tint); }
+.ai-diff-lines .is-added { color: var(--ds-green-foreground); background: var(--ds-green-tint); }
 .ai-confirm-row { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--ds-space-sm); }
 .ai-confirm-row .btn { font-size: var(--ds-text-mini); }
 .ai-save-card label { display: flex; flex-direction: column; gap: var(--ds-space-sm); color: var(--ds-foreground-secondary); font-size: var(--ds-text-small); }

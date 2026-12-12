@@ -273,12 +273,14 @@ function act(callback: () => void) {
 .ctx-menu, .ctx-submenu { position: fixed; z-index: 120; width: 248px; max-height: calc(100dvh - 16px); overflow-y: auto; padding: var(--ds-space-sm); border-radius: var(--ds-radius-xl); overscroll-behavior: contain; background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); box-shadow: var(--ds-shadow-menu); display: flex; flex-direction: column; gap: var(--ds-space-sm); }
 .ctx-submenu { z-index: 124; width: 224px; gap: var(--ds-space-xs); }
 .ctx-group { display: flex; flex-direction: column; gap: var(--ds-space-xs); }
-.ctx-menu button, .ctx-submenu button { min-height: 36px; padding: var(--ds-space-xs) var(--ds-space-sm); border-radius: var(--ds-radius-md); display: flex; align-items: center; gap: var(--ds-space-sm); font-size: var(--ds-text-small); color: var(--ds-foreground-primary); text-align: left; transition: background-color var(--ds-duration-fast), color var(--ds-duration-fast); }
+.ctx-group + .ctx-group { padding-top: var(--ds-space-xs); border-top: var(--ds-border-width) solid var(--ds-border-subtle); }
+.ctx-menu button, .ctx-submenu button { width: 100%; min-height: 36px; padding: var(--ds-space-xs) var(--ds-space-sm); border-radius: var(--ds-radius-md); display: flex; align-items: center; justify-content: flex-start; gap: var(--ds-space-sm); font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); color: var(--ds-foreground-primary); text-align: left; transition: background-color var(--ds-duration-fast), color var(--ds-duration-fast); }
 .ctx-menu button:hover:not(:disabled), .ctx-menu button:focus-visible, .ctx-submenu button:hover:not(:disabled), .ctx-submenu button:focus-visible { background: var(--ds-surface-secondary); }
-.ctx-submenu button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-submenu button > span:not(.icon-svg) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ctx-chevron { margin-left: auto; color: var(--ds-foreground-tertiary); }
 .ctx-menu kbd { margin-left: auto; font-size: var(--ds-text-micro); font-family: inherit; color: var(--ds-foreground-tertiary); }
 .ctx-menu .is-danger { color: var(--ds-danger-foreground); }
+.ctx-menu .is-danger:hover:not(:disabled), .ctx-menu .is-danger:focus-visible { background: var(--ds-danger-tint); color: var(--ds-danger-foreground); }
 .ctx-enter-active { transition: opacity var(--ds-duration-modal-in) var(--ds-easing-modal-in), transform var(--ds-duration-modal-in) var(--ds-easing-modal-in); }
 .ctx-leave-active { transition: opacity var(--ds-duration-modal-out) var(--ds-easing-modal-out), transform var(--ds-duration-modal-out) var(--ds-easing-modal-out); }
 .ctx-enter-from { opacity: 0; transform: translateY(-4px) scale(.96); }

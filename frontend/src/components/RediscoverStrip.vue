@@ -105,7 +105,7 @@ onBeforeUnmount(() => { disposed = true; seq++; window.clearTimeout(revealTimer)
 .rediscover-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ds-space-md); }
 .rediscover-card { position: relative; min-width: 0; display: flex; align-items: center; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-2xl); background: var(--ds-background-elevated); overflow: hidden; transition: opacity var(--ds-duration-snap) var(--ds-easing-standard), transform var(--ds-duration-snap) var(--ds-easing-standard), border-color var(--ds-duration-fast); }
 .rediscover-card:hover, .rediscover-card:focus-within { border-color: var(--ds-border-strong); }
-.rediscover-main { flex: 1; min-width: 0; min-height: 64px; display: flex; align-items: center; gap: var(--ds-space-md); padding: 12px 36px 12px 12px; text-align: left; }
+.rediscover-main { flex: 1; min-width: 0; min-height: 64px; display: flex; align-items: center; justify-content: flex-start; gap: var(--ds-space-md); padding: 12px 36px 12px 12px; text-align: left; }
 .rediscover-thumb { position: relative; width: 48px; height: 48px; flex-shrink: 0; display: grid; place-items: center; overflow: hidden; border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); color: var(--ds-accent); }
 .rediscover-image-stack, :deep(.rediscover-image), :deep(.rediscover-blurhash) { position: absolute; inset: 0; width: 100%; height: 100%; }
 :deep(.rediscover-image) { object-fit: cover; }

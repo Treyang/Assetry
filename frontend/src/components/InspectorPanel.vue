@@ -230,7 +230,7 @@ function relationKindLabel(kind: string): string {
 .add-tag-form, .rename-form { display: flex; gap: var(--ds-space-sm); }
 .text-button { color: var(--ds-accent-foreground); font-size: var(--ds-text-mini); padding: var(--ds-space-xs); }
 .lineage-section { gap: var(--ds-space-sm); }
-.source-link { display: flex; align-items: center; gap: var(--ds-space-sm); min-height: 36px; padding: var(--ds-space-xs) var(--ds-space-sm); border-radius: var(--ds-radius-md); background: var(--ds-background-primary); color: var(--ds-foreground-primary); text-align: left; }
+.source-link { display: flex; align-items: center; justify-content: flex-start; gap: var(--ds-space-sm); min-height: 36px; padding: var(--ds-space-xs) var(--ds-space-sm); border-radius: var(--ds-radius-md); background: var(--ds-background-primary); color: var(--ds-foreground-primary); text-align: left; }
 .source-link > span:last-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-body); }
 .rel-badge { flex: none; padding: var(--ds-space-xs) var(--ds-space-sm); border-radius: var(--ds-radius-full); background: var(--ds-accent-tint); color: var(--ds-accent-foreground); font-size: var(--ds-text-micro); font-weight: var(--ds-weight-medium); }
 .source-link.is-missing { opacity: var(--ds-opacity-disabled); cursor: not-allowed; }
@@ -240,7 +240,7 @@ function relationKindLabel(kind: string): string {
 .palette-item i { width: 20px; height: 20px; flex: none; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-full); }
 .palette-item code { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); }
 .excerpt { margin: 0; max-height: 200px; overflow-y: auto; padding: var(--ds-space-md) var(--ds-space-lg); border-radius: var(--ds-radius-lg); background: var(--ds-background-primary); font-size: var(--ds-text-body); color: var(--ds-foreground-primary); line-height: 1.68; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
-.collapse-btn { display: flex; gap: var(--ds-space-sm); align-items: center; min-height: 32px; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); text-align: left; }
+.collapse-btn { display: flex; gap: var(--ds-space-sm); align-items: center; justify-content: flex-start; min-height: 32px; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); text-align: left; }
 .collapse-btn > span:not(.icon-svg) { flex: 1; }
 .collapse-btn small { font-size: var(--ds-text-mini); font-weight: var(--ds-weight-regular); color: var(--ds-foreground-tertiary); font-variant-numeric: tabular-nums; }
 .meta-grid { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: var(--ds-space-sm) var(--ds-space-md); margin: 0; font-size: var(--ds-text-body); font-variant-numeric: tabular-nums; }
@@ -252,10 +252,10 @@ function relationKindLabel(kind: string): string {
 .readonly-note { display: flex; align-items: center; justify-content: center; gap: var(--ds-space-xs); color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); text-align: center; }
 .muted-hint, .loading-tip { margin: 0; font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); }
 .plugin-section { gap: 8px; }
-.plugin-section-head { display: flex; align-items: center; gap: var(--ds-space-sm); width: 100%; min-height: 36px; padding: var(--ds-space-xs) var(--ds-space-sm); border-radius: var(--ds-radius-md); color: var(--ds-foreground-primary); font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); text-align: left; }
+.plugin-section-head { display: flex; align-items: center; justify-content: flex-start; gap: var(--ds-space-sm); width: 100%; min-height: 36px; padding: var(--ds-space-xs) var(--ds-space-sm); border-radius: var(--ds-radius-md); color: var(--ds-foreground-primary); font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); text-align: left; }
 .plugin-section-head:hover { background: var(--ds-surface-primary); }
 .plugin-section-owner { margin-left: auto; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); font-weight: var(--ds-weight-regular); }
-.relink-btn { border-color: var(--ds-gold-border); color: var(--ds-gold-contrast); }
+.relink-btn { border-color: var(--ds-gold-border); color: var(--ds-gold-foreground); }
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-motion-paused='true']) .switch-track span { transition: transform var(--ds-duration-spring-ui) var(--ds-easing-spring-ui); }
 }

@@ -185,7 +185,7 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 <style scoped>
 /* Pond 44px 极简搜索顶栏 + View Options 弹层（原生弹层 + ds-pop 弹簧开合，零依赖）。 */
 /* 容器 = 中间栏实际宽度：检查器开合/边栏拖拽只改这里的宽度，窗口宽不变，按窗口宽的媒体查询永远不触发，故防撞必须看容器。 */
-.top-wrap { container-type: inline-size; flex-shrink: 0; background: var(--ds-background-elevated); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); -webkit-app-region: drag; }
+.top-wrap { container-type: inline-size; flex-shrink: 0; background: var(--ds-background-elevated); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); user-select: none; -webkit-app-region: drag; }
 .topbar { height: var(--window-header-height, 48px); padding: 0 var(--ds-space-lg); display: flex; align-items: center; gap: var(--ds-space-md); }
 .topbar :is(button, input, select, .search-shell, .view-options-wrap) { -webkit-app-region: no-drag; }
 .bar-left { display: flex; align-items: center; gap: var(--ds-space-sm); min-width: 0; flex: 1; overflow: hidden; }
@@ -235,12 +235,15 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 .vo-density .magnetic-slider-wrap { flex: 1; }
 .vo-section select { height: var(--ds-size-sm); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-background-elevated); color: var(--ds-foreground-primary); font-size: var(--ds-text-small); padding: 0 8px; }
 .vo-row { flex-direction: row; align-items: center; justify-content: space-between; }
-.vo-switch { width: 36px; height: 24px; border-radius: var(--ds-radius-full); background: var(--ds-surface-tertiary); padding: 4px; display: flex; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard); }
-.vo-switch > span { width: 16px; height: 16px; border-radius: var(--ds-radius-full); background: #fff; transition: transform var(--ds-duration-spring-ui) var(--ds-easing-spring-ui); }
-.vo-switch.is-on { background: var(--ds-accent); }
+.vo-switch { width: 36px; height: 24px; border-radius: var(--ds-radius-full); border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-surface-tertiary); padding: 3px; display: flex; align-items: center; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard); }
+.vo-switch > span { width: 16px; height: 16px; border-radius: var(--ds-radius-full); background: #ffffff; box-shadow: 0 1px 2px rgba(0, 0, 0, .2); transition: transform var(--ds-duration-spring-ui) var(--ds-easing-spring-ui); }
+[data-theme='dark'] .vo-switch { background: rgba(255, 255, 255, .2); border-color: rgba(255, 255, 255, .12); }
+.vo-switch.is-on, [data-theme='dark'] .vo-switch.is-on { background: var(--ds-accent); border-color: transparent; }
 .vo-switch.is-on > span { transform: translateX(12px); }
 .vo-colors { display: grid; grid-template-columns: repeat(8, 1fr); gap: var(--ds-space-xs); }
-.vo-colors button { width: 24px; height: 24px; border-radius: var(--ds-radius-md); border: var(--ds-border-width) solid var(--ds-border-strong); opacity: .85; }
+.vo-colors button { width: 24px; height: 24px; border-radius: var(--ds-radius-md); border: var(--ds-border-width) solid var(--ds-border-strong); opacity: .88; transition: transform var(--ds-duration-release) var(--ds-easing-spring-ui), opacity var(--ds-duration-fast) var(--ds-easing-standard); }
+.vo-colors button:hover { opacity: 1; transform: scale(1.1); }
+.vo-colors button:active { transform: scale(.94); transition-duration: var(--ds-duration-press); }
 .vo-colors button.is-active { opacity: 1; box-shadow: inset 0 0 0 2px #fff, 0 0 0 1px var(--ds-accent); }
 .secondary-bar { display: flex; gap: 12px; padding: var(--ds-space-sm) var(--ds-space-lg); background: var(--ds-background-primary); border-top: var(--ds-border-width) solid var(--ds-border-subtle); }
 .chip-group { display: flex; gap: 4px; flex-wrap: wrap; flex: 1; min-width: 0; align-items: center; }
@@ -254,6 +257,12 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-motion-paused='true']) .is-spinning :deep(.ds-refresh) { animation: ds-rotate .8s linear infinite; }
 }
+@media (prefers-reduced-motion: reduce) {
+  .vo-colors button, .vo-colors button:hover, .vo-colors button:active { transform: none; transition: opacity var(--ds-duration-fast); }
+}
+html[data-motion-paused='true'] .vo-colors button,
+html[data-motion-paused='true'] .vo-colors button:hover,
+html[data-motion-paused='true'] .vo-colors button:active { transform: none; transition: opacity var(--ds-duration-fast); }
 @container (max-width: 960px) {
   .pill-label, .seg-label { display: none; }
   .assets-pill { width: var(--ds-size-sm); height: var(--ds-size-sm); padding: 0; border-radius: var(--ds-radius-md); }

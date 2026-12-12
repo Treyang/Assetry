@@ -122,9 +122,10 @@ function onKeydown(event: KeyboardEvent) {
 .magnetic-slider-wrap { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
 .magnetic-slider-wrap.is-disabled { opacity: var(--ds-opacity-disabled); pointer-events: none; }
 .magnetic-slider {
-  position: relative; flex: 1; min-width: 0; height: 20px; display: block;
-  touch-action: none; cursor: pointer; border-radius: var(--ds-radius-full); outline-offset: 2px;
+  position: relative; flex: 1; min-width: 0; height: 20px; margin-inline: 8px; display: block;
+  touch-action: none; cursor: grab; border-radius: var(--ds-radius-full); outline-offset: 2px;
 }
+.magnetic-slider-wrap.is-dragging .magnetic-slider { cursor: grabbing; }
 .magnetic-slider:focus-visible { outline: 1px solid var(--ds-accent); outline-offset: 2px; }
 .magnetic-track {
   position: absolute; left: 0; right: 0; top: 50%; height: 4px; translate: 0 -50%;
@@ -133,6 +134,7 @@ function onKeydown(event: KeyboardEvent) {
 .magnetic-fill {
   position: absolute; left: 0; top: 50%; height: 4px; translate: 0 -50%;
   width: var(--ds-magnetic-fill, 0%); border-radius: var(--ds-radius-full); background: var(--ds-accent);
+  transition: width var(--ds-duration-release) var(--ds-easing-spring-ui);
 }
 .magnetic-default-tick {
   position: absolute; top: 50%; width: 2px; height: 12px; translate: -50% -50%;
@@ -147,17 +149,19 @@ function onKeydown(event: KeyboardEvent) {
   border-radius: var(--ds-radius-full); background: #ffffff;
   border: 1px solid rgba(24, 24, 24, .18);
   box-shadow: 0 1px 3px rgba(0, 0, 0, .2);
-  transition: transform var(--ds-duration-release) var(--ds-easing-spring-ui), border-color var(--ds-duration-fast) var(--ds-easing-standard);
+  transition: left var(--ds-duration-release) var(--ds-easing-spring-ui), transform var(--ds-duration-release) var(--ds-easing-spring-ui), border-color var(--ds-duration-fast) var(--ds-easing-standard);
 }
+.magnetic-slider:hover .magnetic-thumb { transform: scale(1.08); }
 [data-theme='dark'] .magnetic-track { background: rgba(255, 255, 255, .2); }
 [data-theme='dark'] .magnetic-thumb { border-color: rgba(255, 255, 255, .28); box-shadow: 0 1px 3px rgba(0, 0, 0, .45); }
+.magnetic-slider-wrap.is-dragging .magnetic-fill { transition: none; }
 .magnetic-slider-wrap.is-dragging .magnetic-thumb {
   transform: scale(1.14); border-color: var(--ds-accent);
-  transition-duration: var(--ds-duration-press);
+  transition: transform var(--ds-duration-press) ease-out, border-color var(--ds-duration-fast) var(--ds-easing-standard);
 }
 @media (prefers-reduced-motion: reduce) {
-  .magnetic-thumb, .magnetic-slider-wrap.is-dragging .magnetic-thumb { transform: none; transition: border-color var(--ds-duration-fast); }
+  .magnetic-fill, .magnetic-thumb, .magnetic-slider:hover .magnetic-thumb, .magnetic-slider-wrap.is-dragging .magnetic-thumb { transform: none; transition: border-color var(--ds-duration-fast); }
 }
-html[data-motion-paused='true'] .magnetic-thumb, html[data-motion-paused='true'] .magnetic-slider-wrap.is-dragging .magnetic-thumb { transform: none; transition: border-color var(--ds-duration-fast); }
+html[data-motion-paused='true'] .magnetic-fill, html[data-motion-paused='true'] .magnetic-thumb, html[data-motion-paused='true'] .magnetic-slider:hover .magnetic-thumb, html[data-motion-paused='true'] .magnetic-slider-wrap.is-dragging .magnetic-thumb { transform: none; transition: border-color var(--ds-duration-fast); }
 .magnetic-readout { flex-shrink: 0; font-variant-numeric: tabular-nums; font-size: var(--ds-text-micro); color: var(--ds-foreground-secondary); text-align: right; }
 </style>
