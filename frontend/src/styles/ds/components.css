@@ -11,7 +11,7 @@
   accent-color: var(--ds-accent);
 }
 @supports (corner-shape: superellipse(1.25)) {
-  :where(*) { corner-shape: superellipse(1.25); }
+  :where(.island-panes, .card-media, .asset-card.is-list, .post-card, .post-thumb, .deck-card, .deck-face, .deck-media, .rediscover-card, .plugin-card, .recovery-card, .ai-diff-card, .ai-save-card, .ctx-menu, .ctx-submenu, .btn, .icon-btn, .card-menu-btn, .badge, .doc-chip, dialog.assetry-dialog) { corner-shape: superellipse(1.25); }
   :where([style*='9999px'], .switch-track, .switch-track > *, .account-avatar, .profile-avatar, .avatar-tones i, .state-orbit, .status-dot, .bridge-dot, .select-check, .accent-dot) { corner-shape: round; }
 }
 *, *::before, *::after { box-sizing: border-box; }

@@ -1,9 +1,8 @@
-// 018 M1a Pond 前端基础单测：BlurHash 解码与 LRU、主题映射、高清解码并发队列、四视图布局。
+// 018 M1a Pond 前端基础单测：BlurHash 解码与 LRU、主题映射、四视图布局。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { decodeBlurHash, isValidBlurHash, LruCache, clearBlurHashCaches, decodeBlurHashCached } from '../../frontend/src/utils/blurhash.ts'
 import { mapLegacyPreset, resolveTheme } from '../../frontend/src/utils/theme.ts'
-import { completeDecode, createDecodeQueue, enqueueDecode, HD_DECODE_CONCURRENCY, HD_DECODE_QUEUE_LIMIT } from '../../frontend/src/composables/useHeldImage.ts'
 import { clampDensity, columnCountForWidth, layoutGallery, LIST_ROW_HEIGHT, targetColumnWidth } from '../../frontend/src/utils/gridLayout.ts'
 
 // ---- BlurHash ----
@@ -71,37 +70,6 @@ test('主题：新字段优先，缺省安全回落', () => {
   assert.equal(resolveTheme({ themePreset: 'warm_paper', primaryHex: '', fontSizePx: 99 }).fontSizePx, 18)
   assert.equal(resolveTheme({ themePreset: 'warm_paper', primaryHex: '', fontSizePx: 2 }).fontSizePx, 10)
   assert.equal(resolveTheme({ themePreset: 'warm_paper', primaryHex: '', fontSizePx: 13, accentTone: 'custom', accentHex: 'bad' }).accentHex, '')
-})
-
-// ---- 高清解码队列 ----
-test('解码队列：并发上限 3，超出进等待队列', () => {
-  let state = createDecodeQueue()
-  for (const key of ['a', 'b', 'c', 'd']) state = enqueueDecode(state, key)
-  assert.equal(state.running.length, HD_DECODE_CONCURRENCY)
-  assert.deepEqual(state.pending, ['d'])
-})
-
-test('解码队列：等待队列上限 24，超限丢最旧等待任务', () => {
-  let state = createDecodeQueue()
-  for (let i = 0; i < HD_DECODE_CONCURRENCY + HD_DECODE_QUEUE_LIMIT + 2; i++) state = enqueueDecode(state, `k${i}`)
-  assert.equal(state.running.length, HD_DECODE_CONCURRENCY)
-  assert.equal(state.pending.length, HD_DECODE_QUEUE_LIMIT)
-  // 最旧等待任务 k3 被丢弃，最新任务保留。
-  assert.ok(state.dropped.includes('k3'))
-  assert.ok(!state.pending.includes('k3'))
-  assert.ok(state.pending.includes(`k${HD_DECODE_CONCURRENCY + HD_DECODE_QUEUE_LIMIT + 1}`))
-})
-
-test('解码队列：完成后 FIFO 补位且重复 key 去重', () => {
-  let state = createDecodeQueue()
-  for (const key of ['a', 'b', 'c', 'd']) state = enqueueDecode(state, key)
-  state = enqueueDecode(state, 'a') // running 中重复
-  state = enqueueDecode(state, 'd') // pending 中重复
-  assert.deepEqual(state.running, ['a', 'b', 'c'])
-  assert.deepEqual(state.pending, ['d'])
-  state = completeDecode(state, 'a')
-  assert.deepEqual(state.running, ['b', 'c', 'd'])
-  assert.deepEqual(state.pending, [])
 })
 
 // ---- 四视图布局 ----

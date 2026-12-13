@@ -115,18 +115,30 @@ function layoutColumns<T extends LayoutInputItem>(items: readonly T[], options: 
   // 表现为同行卡片宽窄不一、边框发虚；取整后余量 < 列数 px，靠右自然留白不可察觉。
   const cardWidth = Math.max(1, Math.floor((width - pad * 2 - gap * (columnCount - 1)) / columnCount))
   const titleHeight = titleBlockHeight(options)
-  const bottoms = Array.from({ length: columnCount }, () => 0)
+  const bottoms = new Array<number>(columnCount).fill(0)
   const columns: PositionedItem<T>[][] = Array.from({ length: columnCount }, () => [])
-  const out: PositionedItem<T>[] = []
+  const len = items.length
+  const out = new Array<PositionedItem<T>>(len)
+  const isGrid = options.mode === 'grid'
   let minCardHeight = Number.POSITIVE_INFINITY
-  items.forEach((item, index) => {
-    const mediaHeight = options.mode === 'grid'
+  for (let index = 0; index < len; index++) {
+    const item = items[index]
+    const mediaHeight = isGrid
       ? cardWidth
       : Math.round(item.hasMedia ? cardWidth / safeRatio(item) : 132)
     const height = mediaHeight + titleHeight
-    const column = options.mode === 'grid'
-      ? index % columnCount
-      : bottoms.indexOf(Math.min(...bottoms))
+    let column = 0
+    if (isGrid) {
+      column = index % columnCount
+    } else {
+      let minBottom = bottoms[0]
+      for (let c = 1; c < columnCount; c++) {
+        if (bottoms[c] < minBottom) {
+          minBottom = bottoms[c]
+          column = c
+        }
+      }
+    }
     const positioned: PositionedItem<T> = {
       item, id: item.id,
       x: pad + column * (cardWidth + gap),
@@ -135,13 +147,17 @@ function layoutColumns<T extends LayoutInputItem>(items: readonly T[], options: 
     }
     bottoms[column] += height + gap
     columns[column].push(positioned)
-    out.push(positioned)
+    out[index] = positioned
     if (height < minCardHeight) minCardHeight = height
-  })
+  }
+  let maxBottom = 0
+  for (let c = 0; c < columnCount; c++) {
+    if (bottoms[c] > maxBottom) maxBottom = bottoms[c]
+  }
   return {
     items: out, columns, columnCount,
     minCardHeight: Number.isFinite(minCardHeight) ? minCardHeight : 160,
-    canvasHeight: Math.max(0, ...bottoms) + GALLERY_PAD,
+    canvasHeight: maxBottom + GALLERY_PAD,
   }
 }
 
@@ -210,15 +226,19 @@ function layoutList<T extends LayoutInputItem>(items: readonly T[], options: Lay
   const width = Math.max(120, Math.floor(options.viewportWidth))
   const pad = GALLERY_PAD
   const rowWidth = width - pad * 2
-  const columns: PositionedItem<T>[][] = [[]]
-  const out = items.map((item, index) => {
+  const len = items.length
+  const col = new Array<PositionedItem<T>>(len)
+  const out = new Array<PositionedItem<T>>(len)
+  for (let index = 0; index < len; index++) {
+    const item = items[index]
     const positioned: PositionedItem<T> = {
       item, id: item.id, x: pad, y: index * (LIST_ROW_HEIGHT + 8),
       width: rowWidth, height: LIST_ROW_HEIGHT, column: 0,
     }
-    columns[0].push(positioned)
-    return positioned
-  })
+    col[index] = positioned
+    out[index] = positioned
+  }
+  const columns: PositionedItem<T>[][] = [col]
   return {
     items: out, columns, columnCount: 1,
     minCardHeight: LIST_ROW_HEIGHT,
