@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { assetryClient, EMPTY_BOOTSTRAP, EMPTY_PREFERENCES, isDesktopConnected, normalizeSmartViews } from './api/client'
 import AssetTreeStage from './components/AssetTreeStage.vue'
 import BatchBar from './components/BatchBar.vue'
@@ -25,6 +25,7 @@ import type {
 import { enabledSidebarPages, matchInspectorSections, matchMountViews, type PluginSidebarEntry } from './utils/pluginSlot'
 import { copyToClipboard, isEditableElement, isMountWritable, itemIsReadOnly, kindGroupLabel, clearStoredSmartViews, loadSmartViews, markSmartViewsMigrated, saveSmartViews, smartViewsMigrationDone } from './utils/format'
 import { appendDedup, groupKey, hasNextPage, PAGE_SIZE, refreshPageSizes } from './utils/pager'
+import { createRefreshScheduler, reuseUnchanged } from './utils/refreshPolicy'
 import type { ScrollAnchor } from './utils/virtualLayout'
 import { applyPreferencesTheme, resolveTheme } from './utils/theme'
 import { cancelHybridSearch, createHybridSearchState, flushHybridSearch, isCurrentHybridResponse, tickHybridSearch, updateHybridSearch, type HybridSearchState, type SearchDispatch } from './utils/hybridSearch'
@@ -68,7 +69,8 @@ const selectedExts = ref<string[]>([])
 const selectedTags = ref<string[]>([])
 const scopePinned = ref(false)
 const loading = ref(false)
-const groups = ref<ItemGroupDTO[]>([])
+/** 021 阶段 C：浅响应式不可变快照数组（严禁原地改写元素字段），配合 reuseUnchanged 复用旧对象引用。 */
+const groups = shallowRef<ItemGroupDTO[]>([])
 const total = ref(0)
 /** 真分页状态（017 M1-A3）：revision 数据版本、nextOffset 下一页起点（-1 无下一页）。 */
 const revision = ref('')
@@ -198,7 +200,18 @@ const mountViewBindings = reactive<Record<string, string>>({})
 const pluginHeightsByPlugin = reactive<Record<string, number>>({})
 let mountViewSeq = 0
 let searchTimer = 0
-let changedTimer = 0
+const refreshScheduler = createRefreshScheduler({
+  now: () => performance.now(),
+  onRefresh: (action) => {
+    if (writeDepth > 0) return
+    invalidateSearch()
+    if (action.searchOnly) {
+      void searchNow(true, 'refresh')
+      return
+    }
+    void Promise.all([refreshBootstrap(), searchNow(true, 'refresh'), refreshBridge(), refreshPlugins()])
+  },
+})
 let hybridSearchState: HybridSearchState = createHybridSearchState()
 const isTriageView = computed(() => activeScope.value === 'triage')
 const isEditingKeyFocus = ref(false)
@@ -281,7 +294,7 @@ async function localWrite<T>(operation: () => Promise<T>): Promise<T> {
   finally {
     writeDepth--
     // 各业务处理器在完成时刷新；通知只负责外部与异步变更。
-    window.clearTimeout(changedTimer)
+    refreshScheduler.cancel()
   }
 }
 function buildSearchReq(offset = 0, limit = PAGE_SIZE, searchMode: SearchReq['searchMode'] = query.value.trim() && semanticEnabled.value ? 'hybrid' : 'keyword'): SearchReq {
@@ -378,10 +391,14 @@ async function runSearch(silent = false, mode: SearchMode = 'reset', searchMode:
       if (!last) return
       acceptPageMeta(last); activeQueryKey = queryKey
       if (last.revision === previousRevision && merged.length === groups.value.length) return
+      const reused = reuseUnchanged(groups.value, merged)
       revision.value = last.revision
-      groups.value = merged
-      syncSelection()
-      await nextTick(); restoreAnchor(anchor)
+      if (reused !== groups.value) {
+        groups.value = reused
+        syncSelection()
+        await nextTick()
+        if (!refreshScheduler.isScrolling()) restoreAnchor(anchor)
+      }
     }
   } catch (error) { if (!superseded && seq === searchSeq && version === searchVersion && acceptDispatch()) handleError(error, '检索条目失败') }
   finally { if (seq === searchSeq) loading.value = false }
@@ -532,8 +549,10 @@ function clearFilters() { query.value = ''; kindGroup.value = ''; selectedExts.v
 watch(query, () => scheduleSearch())
 watch(kindGroup, () => { invalidateSearch(); void searchNow() })
 watch(activePlatform, () => { invalidateSearch(); void searchNow() })
-// 018 M1a：侧栏/检查器收展冻结画廊重排；视图偏好防抖落盘；排序与主色变更即时重查。
-watch([sidebarOpen, inspectorEnabled], () => freezeLayoutForTransition())
+// 018 M1a / 021：侧栏或检查器实际收展变化时冻结画廊重排（覆盖首卡选中展开检查器）；视图偏好防抖落盘；排序与主色变更即时重查。
+watch([sidebarOpen, inspectorEnabled, showInspector], ([nextLeft, , nextRight], [prevLeft, , prevRight]) => {
+  if (nextLeft !== prevLeft || nextRight !== prevRight) freezeLayoutForTransition()
+})
 watch(gridView, (next) => { if (connected.value) void persistViewPreferences({ gridView: next }) })
 watch(gridDensity, (next) => { if (connected.value) void persistViewPreferences({ gridDensity: next }) })
 watch(showCardTitles, (next) => { if (connected.value) void persistViewPreferences({ showCardTitles: next }) })
@@ -700,10 +719,9 @@ onMounted(async () => {
   window.addEventListener('focusout', syncEditingFocus)
   syncEditingFocus()
   unsubs = [
-    assetryClient.onAssetryChanged(() => {
-      if (writeDepth > 0) { window.clearTimeout(changedTimer); return }
-      window.clearTimeout(changedTimer)
-      changedTimer = window.setTimeout(() => { invalidateSearch(); void Promise.all([refreshBootstrap(), searchNow(true, 'refresh'), refreshBridge(), refreshPlugins()]) }, 120)
+    assetryClient.onAssetryChanged((reason) => {
+      if (writeDepth > 0) { refreshScheduler.cancel(); return }
+      refreshScheduler.notify(reason)
     }),
     assetryClient.onOpenSettings((sec) => openSettings(sec)),
     assetryClient.onSelectItem((id) => void jumpToItem(id)),
@@ -734,7 +752,7 @@ onMounted(async () => {
     bridgeTimer = window.setInterval(() => void refreshBridge(), 3000)
   }
 })
-onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); window.removeEventListener('focusin', syncEditingFocus); window.removeEventListener('focusout', syncEditingFocus); window.removeEventListener('hashchange', onHashChange); systemTheme?.removeEventListener('change', onSystemThemeChange); for (const fn of unsubs) fn(); for (const timer of [searchTimer, changedTimer, bridgeTimer, freezeTimer, viewPrefTimer]) window.clearTimeout(timer); for (const timer of toastTimers.values()) window.clearTimeout(timer) })
+onBeforeUnmount(() => { refreshScheduler.cancel(); window.removeEventListener('keydown', globalKeydown); window.removeEventListener('focusin', syncEditingFocus); window.removeEventListener('focusout', syncEditingFocus); window.removeEventListener('hashchange', onHashChange); systemTheme?.removeEventListener('change', onSystemThemeChange); for (const fn of unsubs) fn(); for (const timer of [searchTimer, bridgeTimer, freezeTimer, viewPrefTimer]) window.clearTimeout(timer); for (const timer of toastTimers.values()) window.clearTimeout(timer) })
 </script>
 
 <template>
@@ -755,7 +773,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', globalKeydown); wi
       <AssetTreeStage v-else-if="activeScope === 'assets' && viewMode === 'gallery' && !isCrossLibrarySearch" :mounts="bootstrap.mounts" :asset-count="bootstrap.counts.assets" @select-mount="selectMount" @show-all="selectScopeDirectional('all')" />
       <DocsWorkbench v-else-if="viewMode === 'docs'" ref="docsRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :active-detail="activeDetail" :active-mount="activeMount" :loading="loading" :library-read-only="bootstrap.isReadOnly" :mounts="bootstrap.mounts" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @create-journal-today="openNote(true)" @open-create-note="openNote()" @toast="showToast($event)" @saved="refreshSearch" @navigate-item="navigateItem" @item-updated="itemUpdated" @derived-created="jumpToItem($event.uid)" />
       <CollectionsFeed v-else-if="viewMode === 'collections'" ref="feedRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :active-platform="activePlatform" :loading="loading" :loading-more="loadingMore" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" :layout-frozen="layoutFrozen" @update:platform="activePlatform = $event" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @create-note="openNote()" @export-markdown="exportCollections" @save-to-asset="saveToAsset" @navigate-item="navigateItem" @near-bottom="loadMore" />
-      <div v-else class="gallery-stage"><RediscoverStrip :visible="showRediscover" :refresh-key="revision" @select="jumpToItem($event)" @toast="showToast($event)" /><GalleryView ref="galleryRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :loading="loading" :loading-more="loadingMore" :connected="connected" :has-active-filters="hasActiveFilters" :is-assets-home="activeScope === 'assets'" :total-library-count="bootstrap.counts.all" :grid-view="gridView" :grid-density="gridDensity" :show-card-titles="showCardTitles" :layout-frozen="layoutFrozen" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @clear-filters="clearFilters" @view-all="selectScope('all')" @open-create-note="openNote()" @navigate-item="navigateItem" @near-bottom="loadMore" @thumb-priority="reportThumbPriority" /></div>
+      <div v-else class="gallery-stage"><RediscoverStrip :visible="showRediscover" :refresh-key="revision" @select="jumpToItem($event)" @toast="showToast($event)" /><GalleryView ref="galleryRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :loading="loading" :loading-more="loadingMore" :connected="connected" :has-active-filters="hasActiveFilters" :is-assets-home="activeScope === 'assets'" :total-library-count="bootstrap.counts.all" :grid-view="gridView" :grid-density="gridDensity" :show-card-titles="showCardTitles" :layout-frozen="layoutFrozen" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @clear-filters="clearFilters" @view-all="selectScope('all')" @open-create-note="openNote()" @navigate-item="navigateItem" @near-bottom="loadMore" @thumb-priority="reportThumbPriority" @scroll-activity="refreshScheduler.markScroll()" /></div>
       </div>
       <div v-if="showInspector" class="edge-handle" data-edge="right" role="separator" aria-label="拖动调整检查器宽度" aria-orientation="vertical" tabindex="0" @pointerdown="startEdgeDrag('right', $event)" @keydown.arrow-left="inspectorWidth = Math.min(560, inspectorWidth + 8)" @keydown.arrow-right="inspectorWidth = Math.max(180, inspectorWidth - 8)" />
     </main>

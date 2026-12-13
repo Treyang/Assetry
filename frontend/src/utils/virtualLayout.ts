@@ -17,6 +17,17 @@ export interface ScrollAnchor {
 }
 
 export const VIRTUAL_BUFFER_PX = 600
+export const SCROLL_BAND_STEP_PX = 150
+
+/**
+ * 将连续滚动偏移按固定步长量化分档（默认 150px < VIRTUAL_BUFFER_PX=600）：
+ * 同档内不触发可见区重算，且任意 scrollTop 相对上下缓冲区仍留出 >= (buffer - step) = 450px 防露白。
+ */
+export function scrollBand(scrollTop: number, step = SCROLL_BAND_STEP_PX): number {
+  if (!Number.isFinite(scrollTop) || scrollTop <= 0) return 0
+  const safeStep = Number.isFinite(step) && step > 0 ? step : SCROLL_BAND_STEP_PX
+  return Math.floor(scrollTop / safeStep) * safeStep
+}
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))

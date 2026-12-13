@@ -1,90 +1,205 @@
-// 双层暂留防闪切图 + 高清异步解码队列（018 M1a 前端基础）：
-// 旧图垫底，直到新图 decode() 完成或 250ms 超时再切换，杜绝闪烁与白屏。
+// 双层暂留防闪切图（018 M1a 基础 / 021 清理死锁高清队列与首帧双解）：
+// 首帧由 DOM <img> 直接加载，不再启动重复 new Image()；仅在 source 变化时走双层暂留，
+// 新图 decode() 完成或 250ms 超时再切换，并在任务覆盖或组件卸载时中止在途 Image。
 
 import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 
 export const HELD_IMAGE_TIMEOUT_MS = 250
-export const HD_DECODE_CONCURRENCY = 3
-export const HD_DECODE_QUEUE_LIMIT = 24
 
-// ---- 并发受限、队列有界（超限丢最旧）的纯队列逻辑，可 node --test 直测 ----
-export interface DecodeQueueState {
-  running: string[]
-  pending: string[]
-  /** 因并发上限或队列溢出被丢弃的任务 key（幂等去重用）。 */
-  dropped: string[]
+export interface DecodableImage {
+  decoding: string
+  src: string
+  onload: ((...args: unknown[]) => void) | null
+  onerror: ((...args: unknown[]) => void) | null
+  decode(): Promise<void>
 }
 
-export function createDecodeQueue(): DecodeQueueState {
-  return { running: [], pending: [], dropped: [] }
+export interface HeldImageState {
+  heldSrc: string
+  activeSrc: string
+  incomingSrc: string
+  incomingReady: boolean
+  failed: boolean
 }
 
-/** 入队：重复 key 忽略；running 有空位直接执行，否则进 pending；pending 超限丢最旧等待任务。 */
-export function enqueueDecode(state: DecodeQueueState, key: string, concurrency = HD_DECODE_CONCURRENCY, queueLimit = HD_DECODE_QUEUE_LIMIT): DecodeQueueState {
-  if (!key || state.running.includes(key) || state.pending.includes(key)) return state
-  if (state.running.length < concurrency) return { ...state, running: [...state.running, key] }
-  if (state.pending.length >= queueLimit) {
-    // 队列满：丢最旧的等待任务，保证最新可见卡片优先升级。
-    return { ...state, pending: [...state.pending.slice(1), key], dropped: [...state.dropped, state.pending[0]] }
-  }
-  return { ...state, pending: [...state.pending, key] }
-}
-
-/** 完成：从 running 移除，并按 FIFO 补位。 */
-export function completeDecode(state: DecodeQueueState, key: string, concurrency = HD_DECODE_CONCURRENCY): DecodeQueueState {
-  const running = state.running.filter((item) => item !== key)
-  const next: DecodeQueueState = { ...state, running }
-  while (next.running.length < concurrency && next.pending.length) {
-    const [head, ...rest] = next.pending
-    next.running = [...next.running, head]
-    next.pending = rest
-  }
-  return next
-}
-
-/** 高清解码队列实例（模块级共享，画廊/收藏流复用同一全局闸门）。 */
-export function createHdDecodeQueue() {
-  let state = createDecodeQueue()
-  const task = new Map<string, () => Promise<void>>()
-  function pump() {
-    while (state.running.length < HD_DECODE_CONCURRENCY && state.pending.length) {
-      const key = state.pending[0]
-      state = { ...state, pending: state.pending.slice(1), running: [...state.running, key] }
-      const run = task.get(key)
-      task.delete(key)
-      if (!run) { state = completeDecode(state, key); continue }
-      void run().catch(() => { /* 高清升级失败保留低清底图 */ }).finally(() => {
-        state = completeDecode(state, key)
-        pump()
-      })
-    }
-  }
-  return {
-    schedule(key: string, run: () => Promise<void>): void {
-      if (!key) return
-      if (state.running.includes(key) || state.pending.includes(key) || task.has(key)) return
-      task.set(key, run)
-      state = enqueueDecode(state, key)
-      pump()
-    },
-    snapshot: () => state,
-  }
-}
-let sharedQueue: ReturnType<typeof createHdDecodeQueue> | null = null
-export function hdDecodeQueue() {
-  if (!sharedQueue) sharedQueue = createHdDecodeQueue()
-  return sharedQueue
+export interface HeldImageControllerOptions {
+  initialSrc: string
+  timeoutMs?: number
+  getFallback?: () => string
+  createImage?: () => DecodableImage
+  setTimer?: (fn: () => void, ms: number) => number
+  clearTimer?: (id: number) => void
+  onStateChange?: (state: HeldImageState) => void
 }
 
 /**
- * 双层暂留：displayedSrc 始终指向「上一张已完成或超时的图」，currentSrc 指向新目标。
- * 新图加载走 decode()；完成即切；250ms 超时强制切（避免长图阻塞交互）。
- * 加载失败（019 C，Pond onBroken 模式）：先尝试 options.fallback（图片类原图），
+ * 可独立单测的双层暂留状态机：
+ * 1) 初始 URL 直接作为 activeSrc/heldSrc，不额外发起 new Image() 双解；
+ * 2) 仅当存在旧图且 source 变更时发起异步 decode() 过渡，防切图闪烁；
+ * 3) 新任务覆盖旧任务或 dispose() 卸载时立即中止在途 Image（清事件并置空 src）。
+ */
+export function createHeldImageController(options: HeldImageControllerOptions) {
+  const timeoutMs = options.timeoutMs ?? HELD_IMAGE_TIMEOUT_MS
+  const createImage = options.createImage ?? (() => new Image() as unknown as DecodableImage)
+  const setTimer = options.setTimer ?? ((fn, ms) => globalThis.setTimeout(fn, ms) as unknown as number)
+  const clearTimer = options.clearTimer ?? ((id) => globalThis.clearTimeout(id))
+
+  const state: HeldImageState = {
+    heldSrc: options.initialSrc,
+    activeSrc: options.initialSrc,
+    incomingSrc: '',
+    incomingReady: false,
+    failed: false,
+  }
+
+  let seq = 0
+  let timer = 0
+  let activeImg: DecodableImage | null = null
+  let triedFallback = false
+
+  function emit() {
+    options.onStateChange?.({ ...state })
+  }
+
+  function clearPendingTimer() {
+    if (timer) {
+      clearTimer(timer)
+      timer = 0
+    }
+  }
+
+  function abortActiveImage() {
+    if (!activeImg) return
+    const img = activeImg
+    activeImg = null
+    img.onload = null
+    img.onerror = null
+    img.src = ''
+  }
+
+  async function prepare(url: string, isFallback = false): Promise<void> {
+    const mySeq = ++seq
+    clearPendingTimer()
+    abortActiveImage()
+    state.incomingSrc = url
+    state.incomingReady = false
+    if (!isFallback) {
+      state.failed = false
+      triedFallback = false
+    }
+    if (!url) {
+      state.heldSrc = ''
+      state.activeSrc = ''
+      state.incomingSrc = ''
+      state.incomingReady = false
+      state.failed = false
+      emit()
+      return
+    }
+    // 无旧图可暂留且非 fallback 时直接交给 DOM <img>，避免首帧或空切有图双解。
+    if (!isFallback && !state.heldSrc) {
+      state.heldSrc = url
+      state.activeSrc = url
+      state.incomingSrc = ''
+      state.incomingReady = true
+      state.failed = false
+      emit()
+      return
+    }
+    emit()
+    const img = createImage()
+    activeImg = img
+    img.decoding = 'async'
+    img.src = url
+    const done = () => {
+      if (mySeq !== seq) return
+      clearPendingTimer()
+      if (activeImg === img) {
+        img.onload = null
+        img.onerror = null
+        activeImg = null
+      }
+      state.heldSrc = url
+      state.activeSrc = url
+      state.incomingReady = true
+      state.incomingSrc = ''
+      if (!isFallback) state.failed = false
+      emit()
+    }
+    timer = setTimer(done, timeoutMs)
+    try {
+      await img.decode()
+      done()
+    } catch {
+      if (mySeq !== seq) return
+      clearPendingTimer()
+      if (activeImg === img) {
+        img.onload = null
+        img.onerror = null
+        activeImg = null
+      }
+      const fb = options.getFallback?.() ?? ''
+      if (!isFallback && fb && fb !== url) {
+        triedFallback = true
+        state.heldSrc = ''
+        void prepare(fb, true)
+        return
+      }
+      state.heldSrc = ''
+      state.activeSrc = ''
+      state.incomingSrc = ''
+      state.incomingReady = false
+      state.failed = true
+      emit()
+    }
+  }
+
+  function updateSource(next: string): void {
+    if (next === state.activeSrc && !state.incomingSrc && !state.failed) return
+    if (next === state.incomingSrc && next !== '') return
+    void prepare(next)
+  }
+
+  function handleError(): void {
+    const current = state.activeSrc || state.incomingSrc
+    const fb = options.getFallback?.() ?? ''
+    if (current && fb && fb !== current && !triedFallback) {
+      triedFallback = true
+      state.heldSrc = ''
+      void prepare(fb, true)
+      return
+    }
+    seq++
+    clearPendingTimer()
+    abortActiveImage()
+    state.heldSrc = ''
+    state.activeSrc = ''
+    state.incomingSrc = ''
+    state.incomingReady = false
+    state.failed = true
+    emit()
+  }
+
+  function dispose(): void {
+    seq++
+    clearPendingTimer()
+    abortActiveImage()
+  }
+
+  return {
+    state,
+    updateSource,
+    handleError,
+    dispose,
+  }
+}
+
+/**
+ * 双层暂留：displayedSrc 始终指向「上一张已完成或超时的图」；
+ * 仅在 source 变化时经 decode() 平滑切换，加载失败回退 options.fallback（图片类原图），
  * 再失败则 failed=true 且 displayedSrc 清空，消费端据此切占位，绝不露破图。
  */
 export function useHeldImage(source: Ref<string>, options?: { timeoutMs?: number; fallback?: Ref<string> }) {
-  const timeoutMs = options?.timeoutMs ?? HELD_IMAGE_TIMEOUT_MS
-  /** 底层暂留图（旧图），顶层为新图；顶层 decode 完成后底层同步替换。 */
   const heldSrc = ref(source.value)
   const activeSrc = ref(source.value)
   const incomingSrc = ref('')
@@ -94,47 +209,23 @@ export function useHeldImage(source: Ref<string>, options?: { timeoutMs?: number
     if (failed.value) return ''
     return incomingSrc.value && !incomingReady.value ? heldSrc.value : activeSrc.value
   })
-  let seq = 0
-  let timer = 0
 
-  async function prepare(url: string, isFallback = false) {
-    const mySeq = ++seq
-    incomingSrc.value = url
-    incomingReady.value = false
-    if (!isFallback) failed.value = false
-    window.clearTimeout(timer)
-    if (!url) { heldSrc.value = ''; activeSrc.value = ''; incomingSrc.value = ''; failed.value = false; return }
-    const img = new Image()
-    img.decoding = 'async'
-    img.src = url
-    const done = () => {
-      if (mySeq !== seq) return
-      window.clearTimeout(timer)
-      heldSrc.value = url
-      activeSrc.value = url
-      incomingReady.value = true
-      incomingSrc.value = ''
-      if (!isFallback) failed.value = false
-    }
-    timer = window.setTimeout(done, timeoutMs)
-    try { await img.decode(); done() } catch {
-      if (mySeq !== seq) return
-      const fb = options?.fallback?.value ?? ''
-      if (!isFallback && fb && fb !== url) {
-        heldSrc.value = ''
-        void prepare(fb, true)
-        return
-      }
-      window.clearTimeout(timer)
-      heldSrc.value = ''
-      activeSrc.value = ''
-      incomingSrc.value = ''
-      incomingReady.value = false
-      failed.value = true
-    }
-  }
+  const controller = createHeldImageController({
+    initialSrc: source.value,
+    timeoutMs: options?.timeoutMs,
+    getFallback: () => options?.fallback?.value ?? '',
+    onStateChange: (next) => {
+      heldSrc.value = next.heldSrc
+      activeSrc.value = next.activeSrc
+      incomingSrc.value = next.incomingSrc
+      incomingReady.value = next.incomingReady
+      failed.value = next.failed
+    },
+  })
 
-  watch(source, (next, prev) => { if (next !== prev) void prepare(next) }, { immediate: true })
-  onBeforeUnmount(() => { seq++; window.clearTimeout(timer) })
-  return { displayedSrc, incomingSrc, incomingReady, failed }
+  watch(source, (next, prev) => {
+    if (next !== prev) controller.updateSource(next)
+  })
+  onBeforeUnmount(() => { controller.dispose() })
+  return { displayedSrc, incomingSrc, incomingReady, failed, handleError: controller.handleError }
 }
