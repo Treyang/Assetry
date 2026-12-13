@@ -15,7 +15,7 @@ const HeldThumb = defineComponent({
   setup(props) {
     const mediaUrl = computed(() => previewImageUrl(props.cover))
     const fallback = computed(() => props.cover.kind === 'image' ? props.cover.mediaUrl : '')
-    const { displayedSrc, failed } = useHeldImage(mediaUrl, { fallback })
+    const { displayedSrc, failed, handleError } = useHeldImage(mediaUrl, { fallback })
     return () => failed.value ? null : h('img', {
       src: displayedSrc.value || undefined,
       alt: props.cover.title,
@@ -23,6 +23,7 @@ const HeldThumb = defineComponent({
       loading: 'lazy', decoding: 'async',
       width: props.cover.pixelWidth || undefined,
       height: props.cover.pixelHeight || undefined,
+      onError: handleError,
     })
   },
 })

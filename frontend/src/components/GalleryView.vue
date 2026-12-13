@@ -23,21 +23,25 @@ const HeldCardImage = defineComponent({
     const mediaUrl = computed(() => previewImageUrl(props.cover))
     const fallback = computed(() => props.cover.kind === 'image' ? props.cover.mediaUrl : '')
     const { displayedSrc, failed, handleError } = useHeldImage(mediaUrl, { fallback })
-    const loaded = ref(false)
-    watch(displayedSrc, (next, prev) => {
-      if (!prev && next) loaded.value = false
+    const loadedSrc = ref('')
+    watch(displayedSrc, (next) => {
+      if (!next) loadedSrc.value = ''
     })
     watch(failed, (f) => { if (f) emit('broken', mediaUrl.value) })
-    const onLoad = () => {
-      if (!loaded.value) {
-        loaded.value = true
+    const onLoad = (event: Event) => {
+      const target = event.currentTarget as HTMLImageElement | null
+      const srcAttr = target?.getAttribute('src') || ''
+      if (!srcAttr || srcAttr !== displayedSrc.value) return
+      if (loadedSrc.value !== srcAttr) {
+        loadedSrc.value = srcAttr
         emit('loaded')
       }
     }
     return () => {
       if (failed.value) return null
       const nodes = []
-      if (props.blurUrl && !loaded.value) {
+      const currentSrc = displayedSrc.value
+      if (props.blurUrl && (!currentSrc || loadedSrc.value !== currentSrc)) {
         nodes.push(h('img', {
           src: props.blurUrl,
           alt: '',
@@ -49,7 +53,7 @@ const HeldCardImage = defineComponent({
         style: props.cover.kind === 'image'
           ? { objectFit: 'cover', objectPosition: 'center' }
           : { objectFit: 'contain', objectPosition: 'center' },
-        src: displayedSrc.value || undefined,
+        src: currentSrc || undefined,
         alt: props.alt,
         class: 'media-img',
         decoding: 'async',
@@ -531,8 +535,8 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 <style scoped>
 .gallery-scroller { flex: 1; min-height: 0; overflow-y: auto; padding-top: 16px; background: var(--ds-background-primary); position: relative; }
 .gallery-canvas { position: relative; min-width: 0; contain: layout; }
-.asset-card { position: absolute; inset: 0 auto auto 0; cursor: default; user-select: none; outline-offset: 4px; contain: layout style paint; }
-.card-media { position: relative; overflow: hidden; border-radius: var(--ds-radius-xl); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
+.asset-card { position: absolute; inset: 0 auto auto 0; cursor: default; user-select: none; outline-offset: 4px; contain: layout style; }
+.card-media { position: relative; overflow: hidden; contain: layout style paint; border-radius: var(--ds-radius-xl); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .card-media :deep(.media-img) { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; position: relative; z-index: 1; }
 .card-media :deep(.media-blurhash) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 0; }
 .media-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; background: #000; }

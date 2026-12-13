@@ -386,7 +386,7 @@ test('createHeldImageController：首帧不启动重复解码，覆盖/卸载立
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
   })
-  ctrl2.handleError()
+  ctrl2.handleError({ currentTarget: { getAttribute: () => 'assetry-media://thumb/bad' } } as unknown as Event)
   assert.equal(created.length, 3)
   assert.equal(created[2].src, fallbackUrl)
   created[2].rejectDecode(new Error('decode failed'))
@@ -394,6 +394,51 @@ test('createHeldImageController：首帧不启动重复解码，覆盖/卸载立
   await Promise.resolve()
   assert.equal(ctrl2.state.failed, true)
   assert.equal(ctrl2.state.activeSrc, '')
+
+  // 首帧失败后若 fallback 成功，activeSrc 切至 fallback 且 failed=false。
+  const ctrl2ok = createHeldImageController({
+    initialSrc: 'assetry-media://thumb/bad2',
+    getFallback: () => fallbackUrl,
+    createImage: makeStubImage,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  })
+  ctrl2ok.handleError({ currentTarget: { getAttribute: () => 'assetry-media://thumb/bad2' } } as unknown as Event)
+  assert.equal(created.length, 4)
+  created[3].resolveDecode()
+  await Promise.resolve()
+  assert.equal(ctrl2ok.state.failed, false)
+  assert.equal(ctrl2ok.state.activeSrc, fallbackUrl)
+
+  // 旧 URL 失败不得回滚新 URL（含过渡中与已就绪两态）。
+  const ctrl3 = createHeldImageController({
+    initialSrc: 'assetry-media://thumb/v1',
+    getFallback: () => 'assetry-media://item/orig',
+    createImage: makeStubImage,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  })
+  ctrl3.updateSource('assetry-media://thumb/v2')
+  assert.equal(created.length, 5)
+  // v2 仍在过渡中时收到 v1 报错：绝不取消 v2，也不触发 v1 原图回退。
+  ctrl3.handleError({ currentTarget: { getAttribute: () => 'assetry-media://thumb/v1' } } as unknown as Event)
+  assert.equal(created.length, 5)
+  created[4].resolveDecode()
+  await Promise.resolve()
+  assert.equal(ctrl3.state.activeSrc, 'assetry-media://thumb/v2')
+  assert.equal(ctrl3.state.failed, false)
+  // v2 已激活后收到迟到的 v1 报错：完全忽略。
+  ctrl3.handleError({ currentTarget: { getAttribute: () => 'assetry-media://thumb/v1' } } as unknown as Event)
+  assert.equal(created.length, 5)
+  assert.equal(ctrl3.state.activeSrc, 'assetry-media://thumb/v2')
+  assert.equal(ctrl3.state.failed, false)
+
+  // dispose() 后门控生效：updateSource 与 handleError 均不再创建 Image 或定时器。
+  ctrl3.dispose()
+  ctrl3.updateSource('assetry-media://thumb/v3')
+  ctrl3.handleError('assetry-media://thumb/v2')
+  assert.equal(created.length, 5)
+  assert.equal(clock.pendingCount(), 0)
 })
 
 // ---- 5. layoutGallery 性能基线（N=3,000 <= 3 ms，N=10,000 <= 8 ms） ----
@@ -438,10 +483,17 @@ test('021 前端性能改造静态守卫：去死锁队列、分档 v-memo、sha
   assert.ok(gallery.includes('scrollBand('), 'GalleryView 必须使用 scrollBand 分档')
   assert.ok(gallery.includes('new WeakMap'), 'GalleryView 必须使用 WeakMap 缓存单卡视图模型')
   assert.ok(gallery.includes('focusableId'), 'GalleryView 必须使用 focusableId computed')
-  assert.ok(gallery.includes('contain: layout style paint'), 'asset-card 必须声明 contain: layout style paint')
+  assert.ok(gallery.includes('.asset-card { position: absolute; inset: 0 auto auto 0; cursor: default; user-select: none; outline-offset: 4px; contain: layout style; }'), 'asset-card 仅设 contain: layout style，避免裁切 outline-offset 焦点环')
+  assert.ok(gallery.includes('.card-media { position: relative; overflow: hidden; contain: layout style paint;'), 'card-media 应设 contain: layout style paint')
+  assert.ok(gallery.includes("target?.getAttribute('src')") && gallery.includes('loadedSrc.value !== currentSrc'), 'HeldCardImage 必须按源 URL 校验 onLoad 并随源切换重置底图状态')
   assert.ok(!gallery.includes('backdrop-filter: blur(8px)'), '.badge 不得保留 backdrop-filter 模糊')
   assert.ok(!gallery.includes('filter: blur(12px)'), '.media-blurhash 不得保留高开销模糊滤镜')
   assert.ok(!gallery.includes("loading: 'lazy'"), '虚拟化卡片主图不得挂 loading="lazy"')
+
+  for (const rel of ['components/CollectionsFeed.vue', 'components/TriageDeckView.vue', 'components/RediscoverStrip.vue', 'components/SimilarItemsSection.vue']) {
+    const src = read(rel)
+    assert.ok(src.includes('handleError') && src.includes('onError: handleError'), `${rel} 必须将 DOM onError 接入 useHeldImage().handleError`)
+  }
 
   const app = read('App.vue')
   assert.ok(app.includes('shallowRef<ItemGroupDTO[]>'), 'App.vue groups 必须使用 shallowRef')

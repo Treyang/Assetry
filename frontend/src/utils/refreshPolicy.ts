@@ -216,7 +216,7 @@ function groupIdentity(group: ItemGroupDTO): string {
 }
 
 /**
- * 结构共享：按 groupKey 对齐新旧数组，核心展示字段全等时复用旧 ItemGroupDTO 引用；
+ * 结构共享：按封面 ID（缺省回退 group.key）对齐新旧数组，核心展示字段全等时复用旧 ItemGroupDTO 引用；
  * 若数组长度、顺序与每一项均未变化，直接返回原 prev 数组引用，配合 shallowRef 实现零重渲染。
  */
 export function reuseUnchanged(

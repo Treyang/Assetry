@@ -26,14 +26,14 @@ const HeldStripImage = defineComponent({
   setup(imageProps) {
     const source = computed(() => previewImageUrl(imageProps.cover))
     const fallback = computed(() => imageProps.cover.kind === 'image' ? imageProps.cover.mediaUrl : '')
-    const { displayedSrc, failed } = useHeldImage(source, { fallback })
+    const { displayedSrc, failed, handleError } = useHeldImage(source, { fallback })
     return () => {
       const hash = imageProps.cover.blurhash?.trim()
       let placeholder = ''
       if (hash && isValidBlurHash(hash)) { try { placeholder = blurHashToDataUrl(hash) } catch { placeholder = '' } }
       return h('span', { class: 'rediscover-image-stack' }, [
         ...(placeholder ? [h('img', { class: 'rediscover-blurhash', src: placeholder, alt: '', 'aria-hidden': 'true' })] : []),
-        ...(failed.value ? [] : [h('img', { class: 'rediscover-image', src: displayedSrc.value || undefined, alt: imageProps.cover.title, loading: 'lazy', decoding: 'async' })]),
+        ...(failed.value ? [] : [h('img', { class: 'rediscover-image', src: displayedSrc.value || undefined, alt: imageProps.cover.title, loading: 'lazy', decoding: 'async', onError: handleError })]),
       ])
     }
   },

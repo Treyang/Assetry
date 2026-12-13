@@ -56,9 +56,10 @@ export function createHeldImageController(options: HeldImageControllerOptions) {
   let timer = 0
   let activeImg: DecodableImage | null = null
   let triedFallback = false
+  let disposed = false
 
   function emit() {
-    options.onStateChange?.({ ...state })
+    if (!disposed) options.onStateChange?.({ ...state })
   }
 
   function clearPendingTimer() {
@@ -78,6 +79,7 @@ export function createHeldImageController(options: HeldImageControllerOptions) {
   }
 
   async function prepare(url: string, isFallback = false): Promise<void> {
+    if (disposed) return
     const mySeq = ++seq
     clearPendingTimer()
     abortActiveImage()
@@ -112,7 +114,7 @@ export function createHeldImageController(options: HeldImageControllerOptions) {
     img.decoding = 'async'
     img.src = url
     const done = () => {
-      if (mySeq !== seq) return
+      if (disposed || mySeq !== seq) return
       clearPendingTimer()
       if (activeImg === img) {
         img.onload = null
@@ -131,7 +133,7 @@ export function createHeldImageController(options: HeldImageControllerOptions) {
       await img.decode()
       done()
     } catch {
-      if (mySeq !== seq) return
+      if (disposed || mySeq !== seq) return
       clearPendingTimer()
       if (activeImg === img) {
         img.onload = null
@@ -155,12 +157,36 @@ export function createHeldImageController(options: HeldImageControllerOptions) {
   }
 
   function updateSource(next: string): void {
+    if (disposed) return
     if (next === state.activeSrc && !state.incomingSrc && !state.failed) return
     if (next === state.incomingSrc && next !== '') return
     void prepare(next)
   }
 
-  function handleError(): void {
+  function extractFailedUrl(sourceOrEvent?: string | Event): string {
+    if (typeof sourceOrEvent === 'string') return sourceOrEvent
+    if (!sourceOrEvent || typeof sourceOrEvent !== 'object') return ''
+    const el = (sourceOrEvent.currentTarget ?? sourceOrEvent.target) as {
+      getAttribute?: (name: string) => string | null
+      src?: string
+    } | null
+    if (!el) return ''
+    return el.getAttribute?.('src') ?? el.src ?? ''
+  }
+
+  function handleError(sourceOrEvent?: string | Event): void {
+    if (disposed) return
+    const currentDisplayed = state.incomingSrc && !state.incomingReady ? state.heldSrc : state.activeSrc
+    const failedUrl = extractFailedUrl(sourceOrEvent)
+    if (failedUrl && failedUrl !== currentDisplayed) return
+    // 新图仍在 decode 过渡中时忽略旧暂留图报错，避免回退覆盖在途新版本。
+    if (state.incomingSrc && !state.incomingReady) {
+      if (failedUrl === state.heldSrc) {
+        state.heldSrc = ''
+        emit()
+      }
+      return
+    }
     const current = state.activeSrc || state.incomingSrc
     const fb = options.getFallback?.() ?? ''
     if (current && fb && fb !== current && !triedFallback) {
@@ -181,6 +207,7 @@ export function createHeldImageController(options: HeldImageControllerOptions) {
   }
 
   function dispose(): void {
+    disposed = true
     seq++
     clearPendingTimer()
     abortActiveImage()

@@ -53,14 +53,14 @@ const HeldDeckImage = defineComponent({
   setup(imageProps) {
     const source = computed(() => previewImageUrl(imageProps.cover))
     const fallback = computed(() => imageProps.cover.kind === 'image' ? imageProps.cover.mediaUrl : '')
-    const { displayedSrc, failed } = useHeldImage(source, { fallback })
+    const { displayedSrc, failed, handleError } = useHeldImage(source, { fallback })
     return () => {
       const hash = imageProps.cover.blurhash?.trim()
       let placeholder = ''
       if (hash && isValidBlurHash(hash)) { try { placeholder = blurHashToDataUrl(hash) } catch { placeholder = '' } }
       return h('div', { class: 'deck-image-stack' }, [
         ...(placeholder ? [h('img', { class: 'deck-blurhash', src: placeholder, alt: '', 'aria-hidden': 'true' })] : []),
-        ...(failed.value ? [] : [h('img', { class: 'deck-image', style: imageProps.cover.kind === 'image' ? { objectFit: 'cover', objectPosition: 'center' } : { objectFit: 'contain', objectPosition: 'center top' }, src: displayedSrc.value || undefined, alt: imageProps.cover.title, draggable: false, decoding: 'async' })]),
+        ...(failed.value ? [] : [h('img', { class: 'deck-image', style: imageProps.cover.kind === 'image' ? { objectFit: 'cover', objectPosition: 'center' } : { objectFit: 'contain', objectPosition: 'center top' }, src: displayedSrc.value || undefined, alt: imageProps.cover.title, draggable: false, decoding: 'async', onError: handleError })]),
       ])
     }
   },
