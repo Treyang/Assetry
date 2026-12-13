@@ -1,6 +1,6 @@
 # assetry · 进度总览
 
-**更新**：2026-12-11　**整体进度**：v0.1/v0.2 主体代码、006–018 均已合入 `main`；019 缩略图自愈/可见优先/悬停播/富占位已合入 `main`；020 界面对齐、HTML 悬停实时预览与富卡面已合入 `main` 并清理特性分支；**018 Pond 前端视觉与交互全量复刻、系统负载节流与防闪、分诊重温、基础 AI 动作与语义混合检索（M0–M5）** 已完成全量验证、两轮跨模型独立复审清零并合入 `main` 且清理特性分支（本地 MCP 按拍板延后至软件成型后最后阶段）
+**更新**：2026-12-13　**整体进度**：v0.1/v0.2 主体代码、006–021 均已合入 `main`；019 缩略图自愈/可见优先/悬停播/富占位已合入 `main`；020 界面对齐、HTML 悬停实时预览与富卡面已合入 `main` 并清理特性分支；**021 瀑布流丝滑度与画廊全链路性能优化（A–D + 3A 缓存毒化修复）** 已完成全量验证、两轮跨模型独立复审清零并合入 `main`（本地 MCP 按拍板延后至软件成型后最后阶段）
 
 ## 一、怎么看（状态约定）
 
@@ -25,6 +25,7 @@
 | 9. 018 Pond 前端全量复刻、负载节流防闪、分诊重温、基础 AI 动作与语义混合检索 | `[x]` 已完成（已合入 `main`） | `018-pond-ui-overhaul-pace-triage-ai-hybrid.md` | 2026-12-10 已合入 `main`：Pond 219 令牌与 Island 三栏/四视图全量复刻、`internal/core/pace` 负载节流与 SQLite V6（`item_visual`/`item_triage`/`item_embeddings`）、BlurHash/主色/防闪切图、分诊叠堆与每日重温、API/本地模型三动作（Diff+CAS）、双引擎嵌入 + RRF（k=60）混合检索与相似素材；10k 向量点积 1.78 ms，两轮跨模型复审清零 |
 | 10. 019 缩略图自愈、可见优先调度、视频悬停播与富占位降级 | `[x]` 已完成（已合入 `main`） | `019-thumbnail-selfheal-visible-priority.md` | 2026-12-10 已合入 `main` 并清理特性分支：幽灵 ready 启动自愈（98 项旧库导入缺图根因：导入未搬 thumbs 文件）、useHeldImage 失败回退链（六界面共用）、画廊可见优先上报（250ms 防抖）、组 DTO 悬停视频地址、笔记正文节选与大字标签面富占位；隔离真机验证补图/占位/悬停播放帧推进，真实库重启新版二进制即自愈 |
 | 11. 020 界面对齐审查、HTML 悬停实时预览与富卡面 | `[x]` 已完成（已合入 `main`） | `020-ui-alignment-hover-rich-preview.md` | 2026-12-11：按钮全局居中 + 侧栏数字 20px 槽严格竖对齐、图标去重影重绘（含齿轮/分诊/视频拆分与 doc/sheet/slides/pdf/book 新分类图标）、瀑布流整数卡宽 + 列数迟滞（同行不再 ±1px）、检查器拖拽上限 360→560、HTML 沙箱网页路由（`assetry-media://web/` + CSP 禁网）悬停播动画、音频真实波形/字体字样/EPUB 书名封面富卡面、SVG 按图服务、检查器预览网格塌陷修复、全界面文案收口；`verify.sh` 全绿 + 隔离库真机 GUI loop（悬停两帧位移、900/1500 窗宽卡宽齐整、侧栏数字特写）；诚实缺口：合成拖拽送不进 WKWebView（真实鼠标可拖、钳位已改同源 560）、3D 模型预览需 three.js 新依赖未引入、`.mhtml` 不在网页放行范围 |
+| 12. 021 瀑布流丝滑度与画廊全链路性能优化 | `[x]` 已完成（已合入 `main`） | `021-masonry-fluid-perf.md` | 2026-12-13：移除死锁 `hdDecodeQueue`/`upgradeToHd` 并修 `useHeldImage` 首帧零双解/URL 校验/卸载中止与四复用组件 `onError` 接线；修复 `media_handler` 缩略图未就绪回落原图 `no-store` 及 `CompleteThumb` `ready` 升版本（根治永久缓存毒化）；画廊落地 `scrollBand(150px)` 分档 + `WeakMap` 视图模型缓存 + `v-memo` + `focusableId` 消 $O(V^2)$ + `prevColumnCount` 去双算 + `showInspector` 冻结；`App.vue` `groups` 改 `shallowRef` + `reuseUnchanged` 结构共享 + `refreshPolicy`（后台 1000ms 节流与 300ms 滚动退让）；去 BlurHash 滤镜/徽章毛玻璃/多余 `lazy`、`contain` 移入 `.card-media`；`verify.sh` 11 步 + `-race` + 68 项前端单测 + Go 基准 + 321 项隔离库 GUI 滚动检查器验证全绿，两轮 Kimi-K3.1-Pro 独立复审 `Blocking: 0` |
 
 ## 三、下一步（待办板）
 

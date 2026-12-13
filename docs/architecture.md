@@ -485,7 +485,7 @@ flowchart LR
 
 - **主线程串行与 O(1) 缓存**：`Service` 通过注入的 `RunOnMain` 调度对 `*core.LibraryStore` 的读写访问；`GetBootstrap` 与 `Search` 按库 `ReadRevision()` 缓存并单遍输出分组、动态格式统计与高频标签；FTS5 只查命中 `rowid` 直接映射内存索引，消除二次回表与逐图 `os.Stat`。
 - **跨语言安全契约**：条目主键统一为字符串 ID；文件基线修改时间 `mtimeNs` 采用十进制字符串传输防 JS 53 位精度截断；删除需二次确认时做精确集合比对（`pendingExactMatches`）；`OpenHandler` 对 HTTP/HTTPS 链接定向至 `mygo.Shell.OpenExternal`；`BootstrapResponse.BannerToast` 与 `assetry:notice` 事件双向透出核心错误与异步收容汇总。
-- **无锁只读媒体协议**：包级函数 `NewMediaHandler(svc)` 提供 `assetry-media://item/<uid>` 与 `assetry-media://thumb/<uid>`，直接读取 `LibraryStore` 发布在 `atomic.Pointer[MediaSnapshot]` 上的只读路径快照（零 `RunOnMain` 主线程排队），采用 `http.ServeContent` 流式响应，对带 `?v=<rev>` 的请求附加 `Cache-Control: private, max-age=31536000, immutable`，对 HTML/SVG/JS 强制 `text/plain` + `X-Content-Type-Options: nosniff`。**020 例外**：新增 `assetry-media://web/<uid>` 网页预览路由，仅放行 `.html/.htm/.xhtml` 文件，以 `text/html` + CSP（`default-src 'none'` 禁网、仅内联脚本样式与自带媒体）服务，供受信主窗沙箱 iframe 悬停播放本地动画；item 路由对 HTML 仍强制纯文本。SVG 改按 `image/svg+xml` 服务并加 CSP `sandbox` 头（脚本在图片与直开场景均不执行）。
+- **无锁只读媒体协议**：包级函数 `NewMediaHandler(svc)` 提供 `assetry-media://item/<uid>` 与 `assetry-media://thumb/<uid>`，直接读取 `LibraryStore` 发布在 `atomic.Pointer[MediaSnapshot]` 上的只读路径快照（零 `RunOnMain` 主线程排队），采用 `http.ServeContent` 流式响应，对带 `?v=<rev>` 的正式媒体与真缩略图请求附加 `Cache-Control: private, max-age=31536000, immutable`；**021 修正**：`thumb` 路由当缩略图未就绪而回落原图时强制返回 `Cache-Control: no-store`，且 `CompleteThumb` 写入 `ready` 前推进 `itemRevision`，杜绝原图永久缓存毒化。对 HTML/SVG/JS 强制 `text/plain` + `X-Content-Type-Options: nosniff`。**020 例外**：新增 `assetry-media://web/<uid>` 网页预览路由，仅放行 `.html/.htm/.xhtml` 文件，以 `text/html` + CSP（`default-src 'none'` 禁网、仅内联脚本样式与自带媒体）服务，供受信主窗沙箱 iframe 悬停播放本地动画；item 路由对 HTML 仍强制纯文本。SVG 改按 `image/svg+xml` 服务并加 CSP `sandbox` 头（脚本在图片与直开场景均不执行）。
 
 ### 9.2 单轨默认 Vue 3 主窗与原生 Metal 刘海（`frontend/` + `internal/ui/`）
 
@@ -532,7 +532,7 @@ flowchart LR
 ### 11.2 纯 Go 系统负载节流与 SQLite V6 派生层（`internal/core/pace/`、`schema/sqlite_repo.go`、`visual.go`）
 
 - **三维负载节流（`internal/core/pace/`，受 `verify.sh` 叶子包守卫约束）**：每 5s 通过 purego/sysctl/IOKit/Foundation 采样内存压力（`kern.memorystatus_vm_pressure_level`）、电池态、热状态（含 20s 冷却缓冲）与窗口聚焦/隐藏态。高温、内存高压或窗口隐藏触发 `paused` 暂停后台队列；失焦（`2.5x`）、电池（`2.5x`）或 `fair` 热态（`2x`，封顶 `4x`）触发 `reduced` 延后重泵（经 `paceDelayedGrant` 一次性放行窗口，避免失焦卡死刘海收容或定时器死循环），同步向前端派发 `assetry:pace-changed` 控制 `html[data-motion-paused]`。
-- **SQLite V6 派生表与视觉防闪**：`V1–V5` DDL 冻结不变；`V5 → V6` 强制生成独立不轮转 `pre-v6` 备份，单事务幂等建 3 张派生表（`item_visual`、`item_triage`、`item_embeddings`，`ON DELETE CASCADE`），不 `ALTER` 宽化 `items` 主表。Go 侧纯标准库生成 4×3 BlurHash 与 4096 桶 Top5 主色板；前端提供 32×32 BlurHash 惰性解码（单卡 ~0.14 ms）、`useHeldImage` 双层暂留防闪切图（250ms 封顶）与并发 3 / 队列 24 解码队列。
+- **SQLite V6 派生表与视觉防闪**：`V1–V5` DDL 冻结不变；`V5 → V6` 强制生成独立不轮转 `pre-v6` 备份，单事务幂等建 3 张派生表（`item_visual`、`item_triage`、`item_embeddings`，`ON DELETE CASCADE`），不 `ALTER` 宽化 `items` 主表。Go 侧纯标准库生成 4×3 BlurHash 与 4096 桶 Top5 主色板；前端提供 32×32 BlurHash 惰性解码（单卡 ~0.14 ms）与 `useHeldImage` 双层暂留防闪切图（250ms 封顶；021 移除死锁的原图高清解码队列并改为首帧交由 DOM 直载、卸载与换源 URL 严格校验）。
 
 ### 11.3 收件箱分诊、每日重温与确定性规则铁律（`internal/core/triage.go`、`TriageDeckView.vue`、`RediscoverStrip.vue`）
 
@@ -548,3 +548,11 @@ flowchart LR
 
 - **双引擎策略与向量空间隔离**：文本嵌入优先使用配置的 Ollama/API `/v1/embeddings`，离线或未配置时无缝回退 Swift `NLContextualEmbedding(.simplifiedChinese)`（持锁串行推理规避 CoreML 多线程崩溃，中英共享 512 维统一空间；仅当本机缺失中文模型资产时回退 `.english` 并独立标示 `swift:nl-contextual-en-v1`）；图片特征走 `VNGenerateImageFeaturePrintRequest`（`swift:vn-featureprint-v1`）。API 回退 Swift 时按真实 `actualModelKey` 落库并对主目标模型记失败标记防止队列重复领取死循环；`writeItemEmbedding` 强制同 `(space, model_key)` 维度一致性守卫。
 - **无锁量化矩阵与 RRF 融合**：向量以 `int8 + float32 scale` BLOB 落盘 `item_embeddings`，内存按 `atomic.Pointer[EmbeddingIndexSnapshot]` 无锁发布，纯 Go 分片并发暴力点积在 Apple M4 上 10k×1024 实测 **1.78 ms/op**；`facade.Search` 在 `searchMode='hybrid'` 下与中文 FTS5 按标准 RRF（`Σ 1/(60 + rank)`）融合排序，前端采用 120ms 关键词首出 + 300ms/回车语义重排两段式策略，检查器提供 `GetSimilarItems` 相似素材推荐。
+
+## 十二、021 瀑布流丝滑度与画廊全链路性能优化（2026-12-13）
+
+> 对应规格：`docs/specs/021-masonry-fluid-perf.md`（已完成开发、全量验证与两轮跨模型独立只读复审并合入 `main`）。
+
+- **前端渲染与滚动热路径（`GalleryView.vue`、`useHeldImage.ts`、`virtualLayout.ts`、`gridLayout.ts`、`components.css`）**：移除死锁 `hdDecodeQueue` 与 `upgradeToHd`，`useHeldImage` 首帧直交 DOM `<img>` 加载并在卸载/换源时中止在途解码与校验事件源 URL（覆盖画廊及四个复用组件 `onError`）；滚动位置经 `scrollBand(150px)` 分档，配合 `WeakMap` 卡片视图模型缓存、`<article>` `v-memo` 与独立 `focusableId` 消除模板 $O(V^2)$，并消除 `prevColumnCount` 二次布局与多余映射；移除 `.media-blurhash` 模糊滤镜（主图加载后按源卸载）、`.badge` `backdrop-filter` 与冗余 `loading="lazy"`，将 `contain: layout style paint` 置于 `.card-media` 防裁切焦点环。
+- **后台刷新节流与结构共享（`App.vue`、`refreshPolicy.ts`）**：`groups` 改为 `shallowRef` 不可变快照；`assetry:changed` 按 `reason` 分流——后台派生队列（`thumb`/`ocr`/`visual`/`embeddings`/`ai:summary`）走 1000ms 首尾节流、仅重查搜索并在滚动 300ms 窗口内退让不强写 `scrollTop`，用户主动操作维持 120ms 即时刷新；`reuseUnchanged` 按封面与展示字段复用未变对象引用；`watch([sidebarOpen, inspectorEnabled, showInspector])` 补齐首卡展开检查器冻结。
+- **媒体缓存防毒化（`media_handler.go`、`thumb_queue.go`）**：`thumb` 未就绪回落原图强制 `Cache-Control: no-store`，`CompleteThumb` 写 `ready` 前推进 `itemRevision` 驱动前端切换轻量缩略图。

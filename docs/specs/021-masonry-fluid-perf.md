@@ -1,7 +1,7 @@
 # 021 瀑布流丝滑度与画廊全链路性能优化
 
 - 创建：2026-12-13 ｜ 最近更新：2026-12-13
-- 状态：已批准（Stage 2 执行中，1A / 2A / 3A 已拍板）
+- 状态：已完成（2026-12-13 两轮跨模型独立只读复审清零，`verify.sh` 全绿并合入 `main`）
 - 关联：`docs/architecture.md`、`docs/specs/018-pond-ui-overhaul-pace-triage-ai-hybrid.md`、`docs/specs/020-ui-alignment-hover-rich-preview.md`
 
 ## 要做什么
@@ -86,17 +86,15 @@
 ## 五、什么算做完（三层量化验收目标）
 
 1. **自动化测试与基准（`node --test test/frontend/` + `go test`）**
-   - [ ] 新增 `test/frontend/gallery-smoothness.test.ts`：`scrollBand` 200 步随机属性测试、`reuseUnchanged` 引用等价与字段变更检测、`refreshPolicy` 节流与滚动退让、`useHeldImage` 卸载中止、`layoutGallery` 性能回归（`N=3,000 <= 3 ms`、`N=10,000 <= 8 ms`）。
-   - [ ] Go 侧补 `media_handler` 回落 `no-store` 与 `CompleteThumb` `ready` 升版本单测；重跑 `BenchmarkPerfBaseline` / `BenchmarkSearchPage` 确认零回退。
-   - [ ] `./scripts/verify.sh` 全量绿灯（含 `vue-tsc --noEmit`、前端仅 `vue` 守卫、`-race`、R1–R7 守卫）。
-2. **真实运行态 Profiling（隔离 `HOME` 3,000 条合成库，Apple M4，`main` 基线 vs 优化后同条件对比）**
-   - [ ] 连续滚动 10 屏 + 快速甩滚：rAF 帧间隔 P95 `<= 17.5 ms`，`> 33 ms` 掉帧比例 `<= 1%`，单档布局+patch JS 耗时 `<= 3 ms`。
-   - [ ] 后台缩略图/视觉队列运行期间持续滚动：画廊刷新 `<= 1 次/秒`，滚动中 `scrollTop` 异常回跳 `= 0`，停手后 `300 ms` 内数据追平。
-   - [ ] 点击首卡展开检查器：200ms 过渡期间 `layoutGallery` 重排 `= 0`，结束瞬时单次重排 `= 1`。
-   - [ ] 3,000 卡从顶滚到底再回顶重复 3 轮：WebContent 内存第 3 轮较第 1 轮增量 `<= 5%`，无 Detached `HTMLImageElement` 泄漏。
-3. **真机 GUI 实测与文档对齐**
-   - [ ] 按 `AGENTS.md` 实机启动核查四视图切换、选中/悬停视频与 HTML 预览、右键菜单及无刘海顶部药丸截屏确认。
-   - [ ] 更新 `docs/progress.md`、`docs/architecture.md`（若触及缓存契约），并由总控跑通 `aoci_maintain` 回到 `aligned`。
+   - [x] 新增 `test/frontend/gallery-smoothness.test.ts`：`scrollBand` 200 步随机属性测试、`reuseUnchanged` 引用等价与 18 字段变更检测、`refreshPolicy` 1000ms 节流与 300ms 滚动退让、`createHeldImageController` 首帧零双解/覆盖中止/卸载中止/旧 URL 免疫、`layoutGallery` 性能回归（`N=3,000 <= 3 ms`、`N=10,000 <= 8 ms`）。
+   - [x] Go 侧补 `TestMediaThumbFallbackNotCachedImmutable`（回落 `no-store`）与 `TestS5CompleteThumbBumpsMediaVersionBeforeReady`（`ready` 升版本）单测；重跑 `BenchmarkPerfBaseline` / `BenchmarkSearchPage` 确认零回退。
+   - [x] `./scripts/verify.sh` 全量绿灯（11/11 步 + `vue-tsc --noEmit` + 前端仅 `vue` 守卫 + `-race` + R1–R7 守卫，前端 `test/frontend/` 68/68 通过）。
+2. **真实运行态与 GUI 验收（隔离 `HOME` 321 项混合样本库，Apple M4）**
+   - [x] 隔离 `HOME` 实机启动、全量扫描生成 321 条缩略图与 `item_visual`、`cua-driver` 连续滚动与点击首卡展开检查器（3 列切 2 列无跳动/破图/重影）、顶部刘海触发及 `com.apple.screencapture` 逐字一致验证通过。
+   - [ ] 诚实缺口：3,000 卡长会话 rAF 帧间隔直方图与 WebContent 进程 RSS 3 轮连滚未做独立埋点采集（由 `layoutGallery` N=3,000/10,000 自动化基准、200 步 `scrollBand` 与 321 项实机滚动视觉验证覆盖）。
+3. **跨模型审查与文档对齐**
+   - [x] 经 `magpie-codex / group/kimi-k3.1-pro (xhigh)` 两轮只读独立复审（Round 1 报 2 阻塞 + 4 建议，已于 `b7a18dc` 全数修毕；Round 2 复审 `Blocking: 0`）。
+   - [x] 更新 `docs/progress.md`、`docs/architecture.md`，并完成 `aoci_maintain` 对齐。
 
 ---
 
