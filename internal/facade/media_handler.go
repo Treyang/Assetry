@@ -28,7 +28,7 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 		writeMediaNotFound(w)
 		return
 	}
-	target, err := s.resolveMediaLockFree(route, uid)
+	target, thumbFallback, err := s.resolveMediaLockFree(route, uid)
 	if err != nil {
 		if errors.Is(err, errMediaNotFound) {
 			writeMediaNotFound(w)
@@ -48,8 +48,12 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 		writeMediaNotFound(w)
 		return
 	}
+	// 021 方案 3A：thumb 路由回落原图时绝不能 immutable——原图会被永久锁进浏览器缓存，
+	// 等真缩略图生成后同一 ?v= 再也切不过去。强制 no-store；命中真缩略图/item/web 才可长缓存。
 	cc := "private, max-age=60"
-	if strings.TrimSpace(r.URL.Query().Get("v")) != "" {
+	if thumbFallback {
+		cc = "no-store"
+	} else if strings.TrimSpace(r.URL.Query().Get("v")) != "" {
 		cc = "private, max-age=31536000, immutable"
 	}
 	w.Header().Set("Cache-Control", cc)
@@ -107,43 +111,48 @@ func parseMediaPath(r *http.Request) (route, uid string, ok bool) {
 	return route, uid, true
 }
 
-func (s *Service) resolveMediaLockFree(route, rawUID string) (string, error) {
+// resolveMediaLockFree 解析媒体目标文件；thumbFallback=true 表示 thumb 路由未就绪、
+// 已回落到原始图片（调用方必须 no-store，见 serveMedia 的 021 方案 3A 说明）。
+func (s *Service) resolveMediaLockFree(route, rawUID string) (string, bool, error) {
 	if s.store == nil {
-		return "", errMediaNotFound
+		return "", false, errMediaNotFound
 	}
 	snap := s.store.MediaSnapshot()
 	if snap == nil || !snap.HubMode {
-		return "", errMediaNotFound
+		return "", false, errMediaNotFound
 	}
 	canonical, ok := identity.ParseULID(rawUID)
 	if !ok {
-		return "", errMediaNotFound
+		return "", false, errMediaNotFound
 	}
 	entry, exists := snap.ByUID[canonical]
 	if !exists {
-		return "", errMediaNotFound
+		return "", false, errMediaNotFound
 	}
 	switch route {
 	case "item":
-		return verifyMediaEntryFile(snap, entry)
+		target, err := verifyMediaEntryFile(snap, entry)
+		return target, false, err
 	case "web":
 		// 网页预览只放行真正的 HTML 文件；其余扩展一律拒绝，防止把任意文件当页面执行。
 		switch strings.ToLower(filepath.Ext(entry.LocalFilePath)) {
 		case ".html", ".htm", ".xhtml":
 		default:
-			return "", errMediaNotFound
+			return "", false, errMediaNotFound
 		}
-		return verifyMediaEntryFile(snap, entry)
+		target, err := verifyMediaEntryFile(snap, entry)
+		return target, false, err
 	case "thumb":
 		if entry.ThumbPath != "" && snap.ThumbsReal != "" && regularFileWithinResolved(snap.ThumbsReal, entry.ThumbPath) {
-			return entry.ThumbPath, nil
+			return entry.ThumbPath, false, nil
 		}
 		if entry.Kind != model.AssetKindImage {
-			return "", errMediaNotFound
+			return "", false, errMediaNotFound
 		}
-		return verifyMediaEntryFile(snap, entry)
+		target, err := verifyMediaEntryFile(snap, entry)
+		return target, err == nil, err
 	default:
-		return "", errMediaNotFound
+		return "", false, errMediaNotFound
 	}
 }
 

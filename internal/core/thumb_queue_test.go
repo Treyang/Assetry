@@ -772,3 +772,109 @@ func TestS5ThumbResultFromPreviousClaimDiscarded(t *testing.T) {
 		t.Fatalf("最终缩略图必须来自当前领取，实际 %q", data)
 	}
 }
+
+// s5MediaEntryForUID 在当前媒体快照中按 UID 找条目（大小写不敏感），找不到直接失败。
+func s5MediaEntryForUID(t *testing.T, store *LibraryStore, uid string) MediaEntry {
+	t.Helper()
+	snap := store.MediaSnapshot()
+	if snap == nil || !snap.HubMode {
+		t.Fatalf("测试前提不成立：需要 Hub 模式媒体快照，实际 %+v", snap)
+	}
+	for _, entry := range snap.ByUID {
+		if strings.EqualFold(entry.UID, uid) {
+			return entry
+		}
+	}
+	t.Fatalf("媒体快照中找不到条目 %s", uid)
+	return MediaEntry{}
+}
+
+// TestS5CompleteThumbBumpsMediaVersionBeforeReady 覆盖 021 方案 3A 的版本号修复：
+// claimThumbJob 只升过一次版本（processing），CompleteThumb 写 ready 时必须再升一级，
+// 且 setItemThumbStatus 触发的快照发布要带上新版本号——否则前端 ?v= 不变，
+// 会继续拿着 processing 阶段那版的回落原图（还会被永久缓存）。
+// 本测试用 Hub 模式库真实走 NextThumbJob → RunThumbJob → CompleteThumb 全程。
+func TestS5CompleteThumbBumpsMediaVersionBeforeReady(t *testing.T) {
+	store := m5OpenHubStore(t)
+	mount := m5AddWritableMount(t, store, "021缩略图版本挂载")
+	imgName := "版本图.png"
+	if err := os.WriteFile(filepath.Join(mount.RootPath, imgName), s4PNGBytes(), 0o644); err != nil {
+		t.Fatalf("写入测试图片失败: %v", err)
+	}
+	if _, err := store.ReconcileMount(mount.UID); err != nil {
+		t.Fatalf("扫描挂载失败: %v", err)
+	}
+	var item model.AssetItem
+	for _, it := range store.Items() {
+		if it.RelativePath == imgName {
+			item = it
+			break
+		}
+	}
+	if item.ID == "" {
+		t.Fatalf("扫描后应有测试图片条目（%s）", imgName)
+	}
+	store.SetThumbClient(&s5ThumbClient{})
+
+	// 领取：processing 阶段的版本号就是领取令牌那一级。
+	job, ok, err := store.NextThumbJob()
+	if err != nil || !ok {
+		t.Fatalf("领取缩略图任务失败: ok=%v err=%v", ok, err)
+	}
+	if job.ItemID != item.ID {
+		t.Fatalf("应领到测试图片任务: got %s want %s", job.ItemID, item.ID)
+	}
+	processing := s4FindItem(t, store, item.ID)
+	if processing.ThumbStatus != model.OCRStatusProcessing {
+		t.Fatalf("领取后应为 processing: got %q", processing.ThumbStatus)
+	}
+	processingVersion := store.ItemMediaVersion(processing)
+	if processingVersion != job.Revision {
+		t.Fatalf("测试前提不成立：processing 版本 %d 应等于领取令牌 %d", processingVersion, job.Revision)
+	}
+	// 注：processing 阶段快照是在 claim 的 bump 之前发布的，Version 可能是
+	// UpdatedAt 毫秒兜底值，不拿它当基线；基线用实时的 ItemMediaVersion（领取令牌那一级）。
+	if entry := s5MediaEntryForUID(t, store, item.UID); entry.ThumbPath != "" {
+		t.Fatalf("processing 阶段快照不应有缩略图路径: %q", entry.ThumbPath)
+	}
+
+	// 完整完成：生成 → 落位 → 写 ready。
+	ctx, cancel := store.ThumbContext()
+	res, runErr := store.RunThumbJob(ctx, job)
+	cancel()
+	if runErr != nil {
+		t.Fatalf("替身生成缩略图失败: %v", runErr)
+	}
+	if err := store.CompleteThumb(job, res, runErr); err != nil {
+		t.Fatalf("回写缩略图结果失败: %v", err)
+	}
+
+	// 图已落位、状态与路径正确。
+	finalPath := strings.TrimSuffix(job.OutPath, ".tmp")
+	if _, err := os.Stat(finalPath); err != nil {
+		t.Fatalf("正式缩略图未落位: %v", err)
+	}
+	ready := s4FindItem(t, store, item.ID)
+	if ready.ThumbStatus != model.OCRStatusReady {
+		t.Fatalf("完成后应 ready: got %q", ready.ThumbStatus)
+	}
+	if ready.ThumbPath != finalPath {
+		t.Fatalf("完成后 ThumbPath 应指向正式缩略图: got %q want %q", ready.ThumbPath, finalPath)
+	}
+
+	// 版本必须严格高于 processing 阶段（修复前这里会与 processingVersion 相等）。
+	readyVersion := store.ItemMediaVersion(ready)
+	if readyVersion <= processingVersion {
+		t.Fatalf("写 ready 后版本号必须再升一级: processing=%d ready=%d", processingVersion, readyVersion)
+	}
+	entry := s5MediaEntryForUID(t, store, item.UID)
+	if entry.Version != readyVersion {
+		t.Fatalf("快照版本必须跟上新版本号: snapshot=%d ready=%d", entry.Version, readyVersion)
+	}
+	if entry.Version <= processingVersion {
+		t.Fatalf("快照版本必须高于 processing 阶段: processing=%d snapshot=%d", processingVersion, entry.Version)
+	}
+	if entry.ThumbPath != finalPath {
+		t.Fatalf("快照必须带正式缩略图路径: got %q want %q", entry.ThumbPath, finalPath)
+	}
+}

@@ -290,6 +290,14 @@ func (s *LibraryStore) CompleteThumb(job ThumbJob, res ocrhelper.OCRHelperResult
 	}
 	s.clearThumbAttempts(job.ItemID)
 	s.releaseThumbInflight(job)
+	// 021 方案 3A：写 ready 之前先把条目版本再升一级。setItemThumbStatus 会触发
+	// invalidateSearchCache → publishMediaSnapshot，必须让快照里的 Version
+	// 已经是新值，前端 ?v= 才能从「processing 版」切到就绪版并命中真缩略图。
+	// 顺序上先 releaseThumbInflight（它按 job.Revision 这个旧领取令牌核对在飞表，
+	// bump 不动在飞表，所以先释放、再 bump、最后写库——三步互不干扰）；
+	// 若写 ready 失败，rollbackThumbStatusToPending 发布的快照也是这级新版本号
+	// （ThumbPath 为空、回落原图走 no-store），版本号只前进不回退，无毒化。
+	s.bumpItemRevision(job.ItemID)
 	if err := s.setItemThumbStatus(job.ItemID, model.OCRStatusReady); err != nil {
 		return s.rollbackThumbStatusToPending(job.ItemID, err)
 	}
