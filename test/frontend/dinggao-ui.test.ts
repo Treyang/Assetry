@@ -270,7 +270,12 @@ test('Dinggao 精细工艺：统一弹簧滑动开关、焦点归还、悬停意
   const inspector = read('components/InspectorPanel.vue')
   assert.ok(inspector.includes('preview-text-excerpt'), '检查器应对文本/Markdown 条目渲染自适应深浅文字节选卡')
   assert.match(inspector, /\.field-textarea \{[^}]*resize: none;/, '检查器备注框应禁用拖拽斜杠')
-  assert.match(inspector, /\[data-theme='dark'\] \.switch-track/, '深色检查器开关轨道应保持可见对比度')
+  assert.ok(inspector.includes('inspector-head-actions') && inspector.includes('icon-only'), '检查器常用操作应收口至顶部并行纯图标条')
+  assert.ok(!inspector.includes('class="action-grid"') && !inspector.includes('trash-full-btn') && !inspector.includes('tier-switch'), '检查器不应再堆叠底部大按钮网与冗余精选开关行')
+  assert.ok(inspector.includes('palette-row') && inspector.includes('copyHexColor'), '检查器主色板应为单行横向色点并支持点击复制 Hex')
+
+  assert.ok(!app.includes('homeView'), '资产页应直接渲染交互树，不再维护画廊子视图切换')
+  assert.ok(!toolbar.includes('homeSegmentsRef'), '顶栏应移除资产页的画廊/交互树切换条')
 
   assert.match(gallery, /\.gallery-scroller \{[^}]*padding-top: 16px;/, '画廊首行卡片顶部应留 16px 呼吸空间')
   assert.match(gallery, /\.text-placeholder \{[^}]*background: var\(--ds-background-elevated\);/, '深色画廊文本卡面应抬层高于画布')

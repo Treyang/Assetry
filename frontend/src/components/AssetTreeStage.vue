@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { MountDTO } from '../types/ipc'
 import IconSvg from './IconSvg.vue'
 const props = defineProps<{ mounts: MountDTO[]; assetCount: number }>()
-const emit = defineEmits<{ 'select-mount': [mountUid: string]; 'show-gallery': [] }>()
+const emit = defineEmits<{ 'select-mount': [mountUid: string]; 'show-all': [] }>()
 const paused = ref(false)
 const reducedMotion = ref(false)
 const machinePaused = ref(document.documentElement.dataset.motionPaused === 'true')
@@ -40,7 +40,7 @@ onBeforeUnmount(() => { media?.removeEventListener('change', mediaChanged); pace
           </g>
         </svg>
         <button v-for="branch in branches" :key="branch.mount.uid" type="button" class="mount-node" :class="{ 'is-hovered': hoveredUid === branch.mount.uid, 'is-offline': branch.mount.state !== 'online' }" :style="{ left: `${branch.x / 9.6}%`, top: `${branch.y / 5.2}%` }" :title="`${branch.mount.rootPath} · ${branch.mount.itemCount} 项`" @mouseenter="hoveredUid = branch.mount.uid" @mouseleave="hoveredUid = ''" @focus="hoveredUid = branch.mount.uid" @blur="hoveredUid = ''" @click="emit('select-mount', branch.mount.uid)"><IconSvg :name="branch.mount.kind === 'system_inbox' ? 'inbox' : 'folder'" /><span>{{ branch.mount.name }}</span><small>{{ branch.mount.itemCount }} 项</small></button>
-        <button type="button" class="hub-node" title="返回虚拟画廊" @click="emit('show-gallery')"><span class="hub-symbol"><IconSvg name="logo" /></span><span class="hub-copy"><strong>Hub 资产库</strong><span>{{ assetCount }} 项</span></span><IconSvg name="gallery" /></button>
+        <button type="button" class="hub-node" title="查看全部素材" @click="emit('show-all')"><span class="hub-symbol"><IconSvg name="logo" /></span><span class="hub-copy"><strong>Hub 资产库</strong><span>{{ assetCount }} 项</span></span><IconSvg name="all" /></button>
       </div>
       <div v-if="hovered" class="node-detail" role="status"><strong>{{ hovered.name }}</strong><span>{{ hovered.rootPath }}</span></div>
     </div>

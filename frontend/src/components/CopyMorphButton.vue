@@ -8,10 +8,12 @@ import { COPY_MORPH_HOLD_MS } from '../utils/magneticSlider'
 const props = withDefaults(defineProps<{
   label: string
   icon?: 'copy' | 'link'
+  iconSize?: number
+  iconOnly?: boolean
   disabled?: boolean
   buttonClass?: string
   action?: () => Promise<boolean> | boolean
-}>(), { icon: 'copy', disabled: false, buttonClass: 'btn btn-subtle', action: undefined })
+}>(), { icon: 'copy', iconSize: 18, iconOnly: false, disabled: false, buttonClass: 'btn btn-subtle', action: undefined })
 const emit = defineEmits<{ copy: []; 'copy-failed': [] }>()
 
 const copied = ref(false)
@@ -41,16 +43,17 @@ defineExpose({ showCopied })
 <template>
   <button
     type="button"
-    :class="[buttonClass, 'copy-morph', { 'is-copied': copied }]"
+    :class="[buttonClass, 'copy-morph', { 'is-copied': copied, 'is-icon-only': iconOnly }]"
     :disabled="disabled"
+    :title="copied ? '已复制' : label"
     :aria-label="copied ? '已复制' : label"
     @click="onClick"
   >
     <span class="copy-morph-layer is-idle" aria-hidden="true">
-      <IconSvg :name="icon" />{{ label }}
+      <IconSvg :name="icon" :size="iconSize" /><template v-if="!iconOnly">{{ label }}</template>
     </span>
     <span class="copy-morph-layer is-done" aria-hidden="true">
-      <IconSvg name="check" />已复制
+      <IconSvg name="check" :size="iconSize" /><template v-if="!iconOnly">已复制</template>
     </span>
     <span class="sr-only" role="status">{{ copied ? '已复制' : '' }}</span>
   </button>
@@ -64,7 +67,8 @@ defineExpose({ showCopied })
 }
 .copy-morph-layer.is-done { opacity: 0; transform: translateY(4px); }
 .copy-morph.is-copied .copy-morph-layer.is-idle { opacity: 0; transform: translateY(-4px); }
-.copy-morph.is-copied .copy-morph-layer.is-done { opacity: 1; transform: none; }
+.copy-morph.is-copied .copy-morph-layer.is-done { opacity: 1; transform: none; color: var(--ds-green-foreground); }
+.copy-morph.is-icon-only .copy-morph-layer { gap: 0; }
 @media (prefers-reduced-motion: reduce) {
   .copy-morph-layer { transition: opacity 150ms ease-out; transform: none; }
   .copy-morph.is-copied .copy-morph-layer.is-idle { transform: none; }

@@ -10,7 +10,7 @@ const props = withDefaults(defineProps<{
   kindGroup: KindGroup; scopePinned: boolean; scopePillLabel: string; activeSubPath: string
   activeMount?: MountDTO | null; selectedExts: string[]; selectedTags: string[]
   availableExts: ExtCountDTO[]; topTags: TagCountDTO[]; inspectorOpen: boolean; loading: boolean
-  homeView: 'gallery' | 'tree'; readOnly: boolean
+  readOnly: boolean
   mountViews?: MountViewOption[]; activeMountViewKey?: string
   sidebarOpen?: boolean
   gridView?: GridViewMode; gridDensity?: number; showCardTitles?: boolean
@@ -25,7 +25,6 @@ const emit = defineEmits<{
   'toggle-assets-only': []; 'clear-scope-pin': []; 'clear-sub-path': []
   'toggle-ext': [ext: string]; 'toggle-tag': [tag: string]; 'clear-filters': []
   'open-save-smart-view': []; 'open-create-note': []; refresh: []; 'toggle-inspector': []
-  'update:homeView': [value: 'gallery' | 'tree']
   'set-mount-view': [viewKey: string]
   'toggle-sidebar': []
   'update:gridView': [value: GridViewMode]; 'update:gridDensity': [value: number]
@@ -105,14 +104,12 @@ function onSegmentKeydown(event: KeyboardEvent) {
   next.click()
 }
 // 分段共享滑动药丸（规格 016）：量激活钮位置后以 transform 滑动；无激活钮时整条隐藏。
-const homeSegmentsRef = ref<HTMLElement | null>(null)
 const mountSegmentsRef = ref<HTMLElement | null>(null)
-const homePillStyle = ref<Record<string, string> | null>(null)
 const mountPillStyle = ref<Record<string, string> | null>(null)
 async function measureSegmentPill(
   container: HTMLElement | null,
   activeSelector: string,
-  target: typeof homePillStyle,
+  target: typeof mountPillStyle,
 ) {
   if (!container) { target.value = null; return }
   await nextTick()
@@ -125,21 +122,17 @@ async function measureSegmentPill(
     top: `${active.offsetTop}px`,
   }
 }
-function measureHomePill() {
-  void measureSegmentPill(homeSegmentsRef.value, 'button[aria-pressed="true"]', homePillStyle)
-}
 function measureMountPill() {
   void measureSegmentPill(mountSegmentsRef.value, 'button[aria-pressed="true"]', mountPillStyle)
 }
 let segmentResizeObserver: ResizeObserver | null = null
-watch(() => [props.homeView, props.scope, props.query, props.activeMountViewKey, props.mountViews?.length], () => {
-  measureHomePill(); measureMountPill()
+watch(() => [props.scope, props.query, props.activeMountViewKey, props.mountViews?.length], () => {
+  measureMountPill()
 })
 onMounted(() => {
-  measureHomePill(); measureMountPill()
+  measureMountPill()
   if (typeof ResizeObserver !== 'undefined') {
-    segmentResizeObserver = new ResizeObserver(() => { measureHomePill(); measureMountPill() })
-    if (homeSegmentsRef.value) segmentResizeObserver.observe(homeSegmentsRef.value)
+    segmentResizeObserver = new ResizeObserver(() => { measureMountPill() })
     if (mountSegmentsRef.value) segmentResizeObserver.observe(mountSegmentsRef.value)
   }
 })
@@ -156,8 +149,7 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
     <div class="bar-left">
       <button type="button" class="icon-btn sidebar-toggle" :aria-pressed="sidebarOpen" aria-label="切换左侧导航栏" @click="emit('toggle-sidebar')"><IconSvg name="panel-left" /></button>
       <h1>{{ scopeTitle }}</h1><span class="scope-total">{{ total }}</span>
-      <button v-if="scope !== 'collections'" type="button" class="assets-pill" title="仅看精选" :class="{ 'is-active': assetsOnly }" :aria-pressed="assetsOnly" @click="emit('toggle-assets-only')"><IconSvg name="spark" /><span class="pill-label">仅看精选</span></button>
-      <div v-if="scope === 'assets' && !query" ref="homeSegmentsRef" class="home-segments ds-segments" role="group" aria-label="资产主页视图" @keydown="onSegmentKeydown"><span v-if="homePillStyle" class="ds-segment-pill" aria-hidden="true" :style="homePillStyle" /><button type="button" :class="{ 'is-active': homeView === 'gallery' }" :aria-pressed="homeView === 'gallery'" @click="emit('update:homeView', 'gallery')" title="画廊"><IconSvg name="gallery" /><span class="seg-label">画廊</span></button><button type="button" :class="{ 'is-active': homeView === 'tree' }" :aria-pressed="homeView === 'tree'" @click="emit('update:homeView', 'tree')" title="交互树"><IconSvg name="tree" /><span class="seg-label">交互树</span></button></div>
+      <button v-if="scope !== 'collections' && scope !== 'assets'" type="button" class="assets-pill" title="仅看精选" :class="{ 'is-active': assetsOnly }" :aria-pressed="assetsOnly" @click="emit('toggle-assets-only')"><IconSvg name="spark" /><span class="pill-label">仅看精选</span></button>
       <div v-if="mountViews?.length" ref="mountSegmentsRef" class="home-segments ds-segments mount-view-segments" role="group" aria-label="文件夹插件视图" @keydown="onSegmentKeydown"><span v-if="mountPillStyle" class="ds-segment-pill" aria-hidden="true" :style="mountPillStyle" /><button type="button" :class="{ 'is-active': !activeMountViewKey }" :aria-pressed="!activeMountViewKey" @click="emit('set-mount-view', '')">默认视图</button><button v-for="view in mountViews" :key="view.key" type="button" :class="{ 'is-active': activeMountViewKey === view.key }" :aria-pressed="activeMountViewKey === view.key" :title="`${view.pluginName} · ${view.title}`" @click="emit('set-mount-view', view.key)">{{ view.title }}</button></div>
     </div>
     <search class="search-shell"><label class="kind-select-wrap"><span class="sr-only">按类型筛选</span><select :value="kindGroup" @change="emit('update:kindGroup', ($event.target as HTMLSelectElement).value as KindGroup)"><option v-for="option in KIND_GROUP_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select><span aria-hidden="true"><IconSvg name="filter" class="kind-icon" /><span class="kind-label">{{ kindGroupLabel(kindGroup) }}</span><IconSvg name="chevron-down" /></span></label><IconSvg name="search" class="search-icon" /><input ref="searchInput" type="search" :value="query" aria-label="搜索资产" @input="emit('update:query', ($event.target as HTMLInputElement).value)" @keydown.enter="submitSearch" @keydown.escape="onSearchEscape" /><button v-if="scope !== 'triage'" type="button" class="semantic-toggle" :class="{ 'is-active': semanticEnabled }" :aria-pressed="semanticEnabled" aria-label="语义混合检索" title="关键词即时返回，停顿后按语义重排" @click="emit('update:semanticEnabled', !semanticEnabled)">语义</button><button v-if="query" type="button" class="clear-query" aria-label="清空搜索" @click="emit('update:query', '')"><IconSvg name="close" /></button><button v-if="hasFilters" type="button" class="save-view" @click="emit('open-save-smart-view')">存视图</button><kbd v-else>⌘F</kbd></search>
