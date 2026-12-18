@@ -108,8 +108,8 @@ func TestFacadeRunAIActionLoopbackGateAndApplyNote(t *testing.T) {
 	var hits int
 	var beginCount, endCount int
 	srv := newLoopbackAIConfigServer(t, "<think>推理中</think>这是 AI 总结正文", &hits)
-	f.svc.beginAIActionLocal = func() { beginCount++ }
-	f.svc.endAIActionLocal = func() { endCount++ }
+	f.svc.bg.BeginAIActionLocal = func() { beginCount++ }
+	f.svc.bg.EndAIActionLocal = func() { endCount++ }
 
 	// 经真实 settings 文件把 title_summary 指向假环回服务端（动作回落该绑定）。
 	settings := ai.DefaultAISettings()

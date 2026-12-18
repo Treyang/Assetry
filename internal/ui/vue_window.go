@@ -48,100 +48,110 @@ func (a *AppController) buildFacadeService() *facade.Service {
 		return a.facadeSvc
 	}
 	a.facadeSvc = facade.NewService(facade.Options{
-		Store: a.store, RunOnMain: a.facadeRunOnMain,
-		OpenHandler: func(action, target string) error {
-			lower := strings.ToLower(strings.TrimSpace(target))
-			switch action {
-			case "reveal":
-				mygo.Shell.ShowItemInFolder(target)
-				return nil
-			case "external":
-				return mygo.Shell.OpenExternal(target)
-			case "quicklook":
-				return mygo.Shell.PreviewItem(target)
-			default:
-				if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		Store:     a.store,
+		RunOnMain: a.facadeRunOnMain,
+		System: facade.SystemHooks{
+			OpenHandler: func(action, target string) error {
+				lower := strings.ToLower(strings.TrimSpace(target))
+				switch action {
+				case "reveal":
+					mygo.Shell.ShowItemInFolder(target)
+					return nil
+				case "external":
 					return mygo.Shell.OpenExternal(target)
+				case "quicklook":
+					return mygo.Shell.PreviewItem(target)
+				default:
+					if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+						return mygo.Shell.OpenExternal(target)
+					}
+					return mygo.Shell.OpenPath(target)
 				}
-				return mygo.Shell.OpenPath(target)
-			}
+			},
+			ClipboardWriter: func(text string) error { mygo.Clipboard.WriteText(text); return nil },
+			DropIngest: func(paths []string, targetMountUID string) (int, error) {
+				return a.ingestDroppedPathsForMount(paths, targetMountUID)
+			},
+			RescanMount: func(mountUID string) error { a.scanSingleMountAsync(mountUID); return nil },
+			OnStateChanged: func(reason string) {
+				if reason == "hub:migrate" {
+					// Hub 数据目录迁移后按新目录重绑插件管理器并清空旧插件槽。
+					a.initPluginManager()
+					a.clearPluginSlotOnRebind()
+					a.destroyPluginMiniSlot()
+					// 017 M4：截屏接管目标同步迁移到新数据目录的 screenshots/（original 不变）。
+					a.retargetCaptureAfterHubMigrate()
+				}
+				a.syncMountWatchers()
+				a.notifyVueStateChanged(reason)
+				a.invalidateNotch()
+			},
+			WatchDocument: func(itemID, absPath string) {
+				a.startDocumentWatch(itemID, absPath)
+			},
+			TextFileSaved: func(itemID, absPath string, mtimeNs int64) {
+				a.noteTextSaved(itemID, absPath, mtimeNs)
+			},
+			GetBannerToast: func() string {
+				if a.view == nil {
+					return ""
+				}
+				return a.view.MainBannerToast
+			},
 		},
-		ClipboardWriter: func(text string) error { mygo.Clipboard.WriteText(text); return nil },
-		DropIngest: func(paths []string, targetMountUID string) (int, error) {
-			return a.ingestDroppedPathsForMount(paths, targetMountUID)
+		Background: facade.BackgroundHooks{
+			TriggerOCR:         func() { a.pumpOCR() },
+			TriggerAISummary:   func() { a.pumpAISummary() },
+			TriggerEmbeddings:  func() { a.pumpEmbeddings() },
+			BeginAIActionLocal: func() { a.beginInteractiveAILocal() },
+			EndAIActionLocal:   func() { a.endInteractiveAILocal() },
 		},
-		RescanMount: func(mountUID string) error { a.scanSingleMountAsync(mountUID); return nil },
-		OnStateChanged: func(reason string) {
-			if reason == "hub:migrate" {
-				// Hub 数据目录迁移后按新目录重绑插件管理器并清空旧插件槽。
-				a.initPluginManager()
-				a.clearPluginSlotOnRebind()
-				a.destroyPluginMiniSlot()
-				// 017 M4：截屏接管目标同步迁移到新数据目录的 screenshots/（original 不变）。
-				a.retargetCaptureAfterHubMigrate()
-			}
-			a.syncMountWatchers()
-			a.notifyVueStateChanged(reason)
-			a.invalidateNotch()
+		Bridge: facade.BridgeHooks{
+			GetBridgeStatus: func() facade.BridgeStatusDTO { return a.bridgeStatusDTO() },
+			ResolvePairing: func(approve bool) error {
+				if a.bridge.pairing == nil {
+					return errors.New("当前没有等待审批的扩展配对请求")
+				}
+				a.resolveBridgePairing(approve)
+				return nil
+			},
+			RevokePairings: func() error {
+				if a.bridge.server == nil {
+					return errors.New("本地桥接服务未运行")
+				}
+				if _, err := a.bridge.server.RevokeAll(); err != nil {
+					return err
+				}
+				a.notifyVueStateChanged("bridge:revoke")
+				return nil
+			},
 		},
-		TriggerOCR: func() { a.pumpOCR() }, TriggerAISummary: func() { a.pumpAISummary() },
-		// 018 M5 嵌入后台队列触发（入库/重建后补泵，pace 节流在 pumpEmbeddings 内统一处理）。
-		TriggerEmbeddings: func() { a.pumpEmbeddings() },
-		// 018 M4 本地环回推理互斥门控（计数在 AppController，结束归零自动补泵）。
-		BeginAIActionLocal: func() { a.beginInteractiveAILocal() },
-		EndAIActionLocal:   func() { a.endInteractiveAILocal() },
-		GetBridgeStatus:    func() facade.BridgeStatusDTO { return a.bridgeStatusDTO() },
-		ResolvePairing: func(approve bool) error {
-			if a.bridge.pairing == nil {
-				return errors.New("当前没有等待审批的扩展配对请求")
-			}
-			a.resolveBridgePairing(approve)
-			return nil
+		Preference: facade.PreferenceHooks{
+			GetPreferences: func() facade.PreferencesDTO { return a.preferencesToFacadeDTO() },
+			SavePreferences: func(dto facade.PreferencesDTO) (facade.PreferencesDTO, error) {
+				return a.applyFacadePreferencesDTO(dto), nil
+			},
+			SaveSmartViews: func(views []facade.SmartViewPresetDTO) ([]facade.SmartViewPresetDTO, error) {
+				return a.saveSmartViewsNow(views)
+			},
 		},
-		RevokePairings: func() error {
-			if a.bridge.server == nil {
-				return errors.New("本地桥接服务未运行")
-			}
-			if _, err := a.bridge.server.RevokeAll(); err != nil {
-				return err
-			}
-			a.notifyVueStateChanged("bridge:revoke")
-			return nil
+		Plugin: facade.PluginHooks{
+			ListPlugins:        func() ([]facade.PluginInfoDTO, error) { return a.facadeListPlugins() },
+			RescanPlugins:      func() ([]facade.PluginInfoDTO, error) { return a.facadeRescanPlugins() },
+			EnablePlugin:       func(id string, perms []string) (facade.PluginInfoDTO, error) { return a.facadeEnablePlugin(id, perms) },
+			DisablePlugin:      func(id string) (facade.PluginInfoDTO, error) { return a.facadeDisablePlugin(id) },
+			UninstallPlugin:    func(id string, removeData bool) error { return a.facadeUninstallPlugin(id, removeData) },
+			SetMountPluginView: func(mountUID, viewKey string) error { return a.facadeSetMountPluginView(mountUID, viewKey) },
+			GetMountPluginView: func(mountUID string) (string, error) { return a.facadeGetMountPluginView(mountUID) },
+			SetPluginSlot:      func(req facade.PluginSlotRequest) error { a.setPluginSlot(req); return nil },
 		},
-		GetPreferences: func() facade.PreferencesDTO { return a.preferencesToFacadeDTO() },
-		SavePreferences: func(dto facade.PreferencesDTO) (facade.PreferencesDTO, error) {
-			return a.applyFacadePreferencesDTO(dto), nil
+		Capture: facade.CaptureHooks{
+			GetCaptureStatus: func() (facade.CaptureStatusDTO, error) { return a.facadeGetCaptureStatus() },
+			SetCaptureTakeover: func(req facade.SetCaptureTakeoverRequest) (facade.CaptureStatusDTO, error) {
+				return a.facadeSetCaptureTakeover(req)
+			},
+			RestoreScreencaptureNow: func() (facade.CaptureStatusDTO, error) { return a.facadeRestoreScreencaptureNow() },
 		},
-		SaveSmartViews: func(views []facade.SmartViewPresetDTO) ([]facade.SmartViewPresetDTO, error) {
-			return a.saveSmartViewsNow(views)
-		},
-		WatchDocument: func(itemID, absPath string) {
-			a.startDocumentWatch(itemID, absPath)
-		},
-		TextFileSaved: func(itemID, absPath string, mtimeNs int64) {
-			a.noteTextSaved(itemID, absPath, mtimeNs)
-		},
-		GetBannerToast: func() string {
-			if a.view == nil {
-				return ""
-			}
-			return a.view.MainBannerToast
-		},
-		// 017 M2-B 插件管理与插件槽 IPC（facade 经回调注入，不直接依赖 plugin/mygo/ui）。
-		ListPlugins:        func() ([]facade.PluginInfoDTO, error) { return a.facadeListPlugins() },
-		RescanPlugins:      func() ([]facade.PluginInfoDTO, error) { return a.facadeRescanPlugins() },
-		EnablePlugin:       func(id string, perms []string) (facade.PluginInfoDTO, error) { return a.facadeEnablePlugin(id, perms) },
-		DisablePlugin:      func(id string) (facade.PluginInfoDTO, error) { return a.facadeDisablePlugin(id) },
-		UninstallPlugin:    func(id string, removeData bool) error { return a.facadeUninstallPlugin(id, removeData) },
-		SetMountPluginView: func(mountUID, viewKey string) error { return a.facadeSetMountPluginView(mountUID, viewKey) },
-		GetMountPluginView: func(mountUID string) (string, error) { return a.facadeGetMountPluginView(mountUID) },
-		SetPluginSlot:      func(req facade.PluginSlotRequest) error { a.setPluginSlot(req); return nil },
-		// 017 M4 截屏接管 IPC（facade 经回调注入，不直接触碰系统偏好后端）。
-		GetCaptureStatus: func() (facade.CaptureStatusDTO, error) { return a.facadeGetCaptureStatus() },
-		SetCaptureTakeover: func(req facade.SetCaptureTakeoverRequest) (facade.CaptureStatusDTO, error) {
-			return a.facadeSetCaptureTakeover(req)
-		},
-		RestoreScreencaptureNow: func() (facade.CaptureStatusDTO, error) { return a.facadeRestoreScreencaptureNow() },
 	})
 	return a.facadeSvc
 }

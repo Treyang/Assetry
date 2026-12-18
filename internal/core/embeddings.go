@@ -781,7 +781,7 @@ func (s *LibraryStore) EmbedTextForQuery(ctx context.Context, text string) ([]fl
 		}
 		// API 已配置但失败（离线等）：继续尝试端侧回退，两者皆败才由上层回落关键词。
 	}
-	vec, swiftKey, err := s.runSwiftEmbedText(ctx, trimmed)
+	vec, swiftKey, err := s.runSwiftEmbedText(ocrhelper.WithHighPriority(ctx), trimmed)
 	if err != nil {
 		return nil, "", err
 	}

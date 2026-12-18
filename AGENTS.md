@@ -2,38 +2,45 @@
 
 ## 1. 项目定位
 
-macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日常使用）：以屏幕顶部刘海悬浮收容为入口，结合单文件夹解耦存储、瀑布流浏览、Apple Vision OCR 与本地中文全文检索，零强迫症负担管理截图、图片、链接与笔记片段。
+macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日常使用）：以屏幕顶部挂线刘海悬浮收容与零 TCC 截屏接管为入口，结合统一可见数据目录（`~/assetry/`）+ 多文件夹原地挂载、Pond 四视图瀑布流、Apple Vision OCR、端侧语义混合检索与安全插件槽，零强迫症负担管理截图、图片、链接、文档与笔记片段。
 
 ## 2. 技术栈与常用命令
 
-- **主程序技术栈**：Go 1.27+（`CGO_ENABLED=0` 纯 Go）+ **`github.com/egoist/mygo`**（`mygo/ui` Metal GPU 原生界面 + `purego` 系统桥接）+ SQLite。
-- **端侧 OCR Helper**：`ocr-helper/` 独立小型 Swift 6 包，调用 macOS 原生 Apple `Vision`（`VNRecognizeTextRequest`，零额外模型下载），通过标准 JSON 协议供 Go 主进程按需调度。
-- **浏览器扩展（v0.2）**：`browser-extension/` 是 Chrome 与 Edge 共用的 Manifest V3 扩展，纯原生 JS、零构建、无 npm 依赖；经主程序内置的本地桥接服务（`127.0.0.1:41627`，`internal/core/bridge/`）收集网页内容与同步 X 书签。
+- **主程序技术栈**：Go 1.27+（`CGO_ENABLED=0` 纯 Go）+ **`github.com/egoist/mygo`**（原生 Metal 挂线刘海 + Content 型唯一 Vue 3 主窗 WebView + `purego` 系统桥接）+ SQLite（V1–V6）。
+- **单轨前端（`frontend/`）**：Vue 3 + TypeScript + Vite（`pnpm` 管理，运行时 `dependencies` 锁定仅 `vue`，产物经 `go:embed` 随单二进制打包），零新增依赖的 `node --test` 覆盖纯工具、Composable 与全量 `.vue` SFC 编译/SSR 渲染回归。
+- **端侧 OCR / 缩略图 / 嵌入 Helper**：`ocr-helper/` 独立小型 Swift 6 包，以 `--serve` 常驻 NDJSON 池调用 macOS 原生 Apple `Vision`、`QuickLookThumbnailing` 与 `NLContextualEmbedding`（零额外模型下载）。
+- **浏览器扩展（v0.2）**：`browser-extension/` 是 Chrome 与 Edge 共用的 Manifest V3 扩展，纯原生 JS、零构建、无 npm 依赖；经主程序内置的本地桥接服务（`127.0.0.1:41627..41646`，`internal/core/bridge/`）收集网页内容与同步 X 书签。
 - **工具链边界**：本机使用 Homebrew Go 与 Apple Swift CommandLineTools（无完整 `Xcode.app`，**禁止**使用依赖 Xcode GUI 的 `xcodebuild` 命令或生成 `.xcodeproj`）。
 - **统一自检入口**：
-  - 全量验证（Go 格式检查/主程序构建/单测/健康检查 + Swift OCR Helper 构建/单测/健康检查 + 测试专用构建守卫 + core 界面状态守卫 + 浏览器扩展 JS 语法、清单权限守卫与零依赖 `node --test` 纯逻辑单测）：`./scripts/verify.sh`
+  - 全量验证（11 步 + 全量架构安全守卫 R1–R7 / `pace` / `iframe` / `vue` 单依赖 + `-race`）：`./scripts/verify.sh`
   - 单独构建运行主程序：`CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry && ./bin/assetry`
-  - 单独测试核心逻辑：`go test ./internal/core/...`
+  - 单独测试核心逻辑：`go test ./internal/core/... ./internal/facade/... ./internal/plugin/...`
 
 ## 3. 目录结构
 
-- `cmd/assetry/`：Go 主程序命令行与启动入口
-- `internal/core/`：领域聚合协调（`LibraryStore`）、队列调度、对账与 SQL 读写接线
-- `internal/core/appconfig/`：原子配置文件工具（`configfile.go`）
-- `internal/core/ocrhelper/`：Apple Vision / Quick Look Helper 进程协议与客户端
-- `internal/core/model/`：纯粹领域模型（`AssetItem` / `Notice` / 平台识别 / 帖子聚合 / 文本辅助 / 外部输入）
-- `internal/core/libfs/`：库路径布局校验、安全文件克隆/移动、每日备份/恢复与废纸篓适配器
-- `internal/core/ai/`：OpenAI 兼容网络客户端（SSRF 防护）、AI 配置/模型池与内置/自定义规则
+- `cmd/assetry/`：Go 主程序命令行与启动入口（含 `--check`、`--expand-notch`、`--restore-screencapture`）
+- `internal/core/`：领域聚合协调（`LibraryStore`，按职责拆分为 `store.go`/`store_search.go`/`store_open.go`/`store_mutate.go`/`store_delete.go`）、队列调度、对账、工作台与 SQL 读写接线
+- `internal/core/appconfig/`：原子配置文件工具（`configfile.go`、`hub_pointer.go`、`library_pointer.go`）
+- `internal/core/ocrhelper/`：Apple Vision / Quick Look / 端侧嵌入 Helper 进程协议与带高优车道的常驻进程池（`pool.go`）
+- `internal/core/model/`：纯粹领域模型（`AssetItem` / `Mount` / `Notice` / 平台识别 / 帖子聚合 / 文本辅助 / 外部输入）
+- `internal/core/libfs/`：Hub 与挂载路径布局校验、安全文件克隆/移动、工作台文件原语、每日备份/恢复与废纸篓适配器
+- `internal/core/ai/`：OpenAI 兼容网络客户端（SSRF 防护）、AI 配置/模型池、基础 AI 动作、嵌入客户端与确定性规则白名单
 - `internal/core/identity/`：ULID 生成与校验、确定性 HMAC 回填与 `assetry://<library_uid>/<uid>` URI 解析
-- `internal/core/schema/`：SQLite 建表、V1/V2/V3 增量迁移、pre-migration 备份、FTS5 预分词与结构自检
+- `internal/core/schema/`：SQLite 建表、V1–V6 增量迁移（V1–V5 冻结）、不可轮转 pre-migration 备份、FTS5 预分词与结构自检
 - `internal/core/ingest/`：005 异步可取消收容三段式准备（阶段 0/1 并发写盘闸门、IO 钩子与取消清理）
 - `internal/core/bridge/`：浏览器扩展本地桥接（配对、令牌鉴权、限流、请求校验、桌面端代下载图片），不碰 SQLite 与 `LibraryStore`
-- `internal/ui/`：`mygo` + `mygo/ui` 原生窗口（路径引导、顶部刘海悬浮操作盘、三栏极简主窗口），以及桥接与主线程的接线（`bridge_wiring.go`）
+- `internal/core/capture/`：零 TCC 截屏接管状态机、6 格式尾字节完整性校验、xattr 识别与隐私剪贴板过滤（R7 守卫）
+- `internal/core/pace/`：纯 Go 系统负载采样与三维节流策略叶子包（内存压力 / 热态 / 电池 / 失焦）
+- `internal/facade/`：面向单轨 Vue 3 主窗的主线程串行能力门面（按领域拆为 `facade.go`/`search.go`/`items.go`/`mounts.go`/`ai_triage.go`/`integrations.go`/`markdown.go`/`media_handler.go`）与无锁 `assetry-media://` 只读流式媒体服务
+- `internal/plugin/`：插件标准 v1 宿主引擎（清单校验、权限授权、私有 KV、受控 `assetry-plugin://` 协议与官方样板「快捷便签」，R6 守卫）
+- `internal/ui/`：应用总控（`app.go`）、统一后台队列与负载节流调度（`queues.go`）、挂载扫描与文件监听（`mount_scan.go`/`mount_watch.go`）、原生 Metal 挂线刘海与双槽迷你浮窗（`notch*.go`/`line_*.go`/`mini_popover.go`）、单轨 Vue 主窗与插件槽接线（`vue_window.go`/`plugin_wiring.go`）、桥接与截屏接线（`bridge_wiring.go`/`screenshot_wiring.go`）
+- `frontend/`：单轨 Vue 3 + TS 主窗源码（`src/App.vue`、`src/composables/`、`src/components/`、`src/utils/`、`src/styles/ds/`）与 `go:embed` 静态构建产物（`dist/`）
 - `browser-extension/`：Chrome / Edge 共用的 MV3 扩展源码
 - `test/extension/`：浏览器扩展零依赖 `node --test` 纯逻辑单测与脱敏夹具（不随扩展打包）
-- `ocr-helper/`：小型独立 Swift Apple Vision OCR Helper（仅负责端侧图片识字）
-- `scripts/`：构建与自检脚本（`verify.sh`）
-- `docs/`：`prd.md`（产品需求）、`architecture.md`（全仓唯一架构图）、`progress.md`（模块进度唯一权威）、`specs/`（单功能设计）、`references/`（参考资料如 `refto-spec.md`）
+- `test/frontend/`：前端零依赖 `node --test` 回归测试（纯工具、Composable 响应式状态机及全量 `.vue` SFC 编译/SSR 渲染）
+- `ocr-helper/`：小型独立 Swift 6 Helper（端侧图片识字、Quick Look 缩略图与多模态嵌入）
+- `scripts/`：构建与全量自检脚本（`verify.sh`）
+- `docs/`：`prd.md`（产品需求）、`architecture.md`（全仓唯一架构图）、`progress.md`（模块进度唯一权威）、`vision-and-architecture.md`（长期愿景蓝图）、`specs/`（单功能设计）、`references/`（参考资料如 `refto-spec.md`）
 - `references/`：外部参考代码仓（已被 `.gitignore` 忽略，**严禁提交进本仓**）
 - **演化信号**：单包文件 `> 30` 或功能域 `> 5` 时，按领域拆分为清晰子目录。
 
@@ -41,9 +48,9 @@ macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日�
 
 本项目为桌面 GUI 应用，严格执行 `/Volumes/Tree/AI-related/rules/02-workflows/02-design-first.md`：
 1. 先用人话梳理交互流程与异常边界；
-2. 在 `internal/ui/` 用真实 `mygo/ui` 组件 + 本地 Mock 数据搭出可运行界面（设计参数参考 `docs/references/refto-spec.md`）；
+2. 新主窗界面在 `frontend/src/` 基于 Pond 设计令牌（`src/styles/ds/`）优先搭出可交互视图（顶部刘海/挂线交互仍在 `internal/ui/` 原生 Metal 实现）；
 3. 给出 1~2 条真实业务例卡与取舍选择题由用户拍板，再将数据结构与接口契约写入 `docs/architecture.md`；
-4. 之后再接真实 SQLite、文件系统托管与 `ocr-helper` 后台识图队列。
+4. 之后再接 `internal/facade/`、`internal/core/` 真实 SQLite、文件系统托管与后台队列。
 
 ## 5. 项目工程守则
 

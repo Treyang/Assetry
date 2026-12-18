@@ -1,0 +1,296 @@
+// 022 零新增依赖 Vue SFC 编译守卫与核心组件 SSR 渲染回归测试：
+// 复用前端已安装的 vue（含 vue/compiler-sfc、vue/server-renderer）与 Vite 内置 esbuild，
+// 零新增 npm 依赖，验证全仓全部 .vue 模板零编译错误及核心组件真实渲染输出。
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+const frontendDir = path.join(rootDir, 'frontend')
+const frontendSrcDir = path.join(frontendDir, 'src')
+
+const frontendRequire = createRequire(path.join(frontendDir, 'package.json'))
+const sfc = frontendRequire('vue/compiler-sfc') as {
+  parse(source: string, opts?: { filename?: string }): {
+    descriptor: {
+      filename: string
+      script: unknown
+      scriptSetup: unknown
+      template: { content: string } | null
+    }
+    errors: unknown[]
+  }
+  compileScript(descriptor: unknown, opts: Record<string, unknown>): {
+    content: string
+    bindings?: Record<string, unknown>
+  }
+  compileTemplate(opts: Record<string, unknown>): {
+    code: string
+    errors: unknown[]
+  }
+}
+const vue = frontendRequire('vue') as {
+  createSSRApp(rootComponent: unknown, rootProps?: Record<string, unknown>): unknown
+  h: (...args: unknown[]) => unknown
+}
+const { renderToString } = frontendRequire('vue/server-renderer') as {
+  renderToString(app: unknown): Promise<string>
+}
+const viteRequire = createRequire(frontendRequire.resolve('vite'))
+const esbuild = viteRequire('esbuild') as {
+  build(opts: Record<string, unknown>): Promise<{ outputFiles: Array<{ text: string }> }>
+}
+
+function listVueFiles(dir: string): string[] {
+  const out: string[] = []
+  for (const name of readdirSync(dir)) {
+    const abs = path.join(dir, name)
+    const st = statSync(abs)
+    if (st.isDirectory()) out.push(...listVueFiles(abs))
+    else if (name.endsWith('.vue')) out.push(abs)
+  }
+  return out.sort()
+}
+
+/** 使用现有 vue/compiler-sfc + esbuild 把真实 .vue / .ts 组件编译为 Node 可执行 SSR 组件对象。 */
+async function loadSSRComponent(relFromSrc: string): Promise<unknown> {
+  const entry = path.join(frontendSrcDir, relFromSrc)
+  let sfcCounter = 0
+  const vueSfcPlugin = {
+    name: 'assetry-vue-sfc-ssr',
+    setup(build: {
+      onLoad(opts: { filter: RegExp }, cb: (args: { path: string }) => { contents: string; loader: string; resolveDir: string }): void
+    }) {
+      build.onLoad({ filter: /\.vue$/ }, (args) => {
+        const source = readFileSync(args.path, 'utf8')
+        const { descriptor, errors } = sfc.parse(source, { filename: args.path })
+        if (errors.length) {
+          throw new Error(`解析 SFC 失败 (${args.path}): ${errors.map(String).join('; ')}`)
+        }
+        const id = `sfc-${++sfcCounter}`
+        const compiled = sfc.compileScript(descriptor, {
+          id,
+          inlineTemplate: true,
+          templateOptions: {
+            ssr: true,
+            ssrCssVars: [],
+            compilerOptions: { mode: 'module' },
+          },
+        })
+        return {
+          contents: compiled.content,
+          loader: 'ts',
+          resolveDir: path.dirname(args.path),
+        }
+      })
+    },
+  }
+
+  const result = await esbuild.build({
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'node',
+    target: 'es2022',
+    external: ['vue', 'vue/server-renderer'],
+    plugins: [vueSfcPlugin],
+  })
+
+  const code = result.outputFiles[0].text
+  const moduleObj: { exports: Record<string, unknown> } = { exports: {} }
+  const customRequire = (spec: string) => {
+    if (spec === 'vue' || spec === 'vue/server-renderer') return frontendRequire(spec)
+    return frontendRequire(spec)
+  }
+  const fn = vm.runInThisContext(`(function(require, module, exports) {\n${code}\n})`, {
+    filename: entry,
+  }) as (r: (s: string) => unknown, m: { exports: unknown }, e: unknown) => void
+  fn(customRequire, moduleObj, moduleObj.exports)
+  return (moduleObj.exports as { default?: unknown }).default ?? moduleObj.exports
+}
+
+async function renderWithMinimalDom<T>(fn: () => Promise<T>): Promise<T> {
+  const prevDoc = (globalThis as Record<string, unknown>).document
+  const prevWin = (globalThis as Record<string, unknown>).window
+  if (!prevDoc) {
+    ;(globalThis as Record<string, unknown>).document = {
+      documentElement: { dataset: {} },
+      querySelector: () => null,
+    }
+  }
+  if (!prevWin) {
+    ;(globalThis as Record<string, unknown>).window = {
+      location: { hash: '' },
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      addEventListener() {},
+      removeEventListener() {},
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      requestAnimationFrame: (cb: () => void) => globalThis.setTimeout(cb, 0),
+      cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => globalThis.clearTimeout(id),
+    }
+  }
+  try {
+    return await fn()
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document
+    if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window
+  }
+}
+
+test('全仓全部 .vue 单文件组件均可通过 vue/compiler-sfc 解析与客户端/SSR 双模编译', () => {
+  const vueFiles = listVueFiles(frontendSrcDir)
+  assert.ok(vueFiles.length >= 20, `应覆盖全部核心组件，实际找到 ${vueFiles.length} 个`)
+  for (const absPath of vueFiles) {
+    const rel = path.relative(frontendSrcDir, absPath)
+    const source = readFileSync(absPath, 'utf8')
+    const { descriptor, errors } = sfc.parse(source, { filename: absPath })
+    assert.equal(errors.length, 0, `${rel} SFC 解析出现语法错误: ${errors.map(String).join('; ')}`)
+
+    const id = rel.replace(/[^a-zA-Z0-9]/g, '_')
+    const script = sfc.compileScript(descriptor, { id })
+    if (descriptor.template) {
+      const clientTpl = sfc.compileTemplate({
+        id,
+        filename: absPath,
+        source: descriptor.template.content,
+        ssr: false,
+        compilerOptions: { bindingMetadata: script.bindings },
+      })
+      assert.equal(clientTpl.errors.length, 0, `${rel} 客户端模板编译失败: ${clientTpl.errors.map(String).join('; ')}`)
+
+      const ssrTpl = sfc.compileTemplate({
+        id,
+        filename: absPath,
+        source: descriptor.template.content,
+        ssr: true,
+        compilerOptions: { bindingMetadata: script.bindings },
+      })
+      assert.equal(ssrTpl.errors.length, 0, `${rel} SSR 模板编译失败: ${ssrTpl.errors.map(String).join('; ')}`)
+    }
+  }
+})
+
+test('MarkdownPreview：白名单 AST 渲染正常且外链图片被阻断、无 raw HTML 注入', async () => {
+  const MarkdownPreview = await loadSSRComponent('components/MarkdownPreview.ts')
+  const html = await renderToString(vue.createSSRApp(MarkdownPreview, {
+    ast: {
+      truncated: false,
+      root: {
+        type: 'document',
+        children: [
+          { type: 'heading', level: 2, children: [{ type: 'text', text: '设计评审纪要' }] },
+          { type: 'paragraph', children: [{ type: 'text', text: '<script>alert(1)</script>' }] },
+          { type: 'image', url: 'https://evil.example/a.png', alt: '外链图', blockedExternal: true },
+          { type: 'code_block', lang: 'go', text: 'fmt.Println("ok")' },
+        ],
+      },
+    },
+  }))
+  assert.match(html, /<h2[^>]*>设计评审纪要<\/h2>/)
+  assert.ok(!html.includes('<script>alert(1)</script>'), 'raw HTML 必须被转义为文本')
+  assert.ok(!html.includes('<img'), 'blockedExternal 外链图绝不可输出 <img> 请求')
+  assert.match(html, /md-img-blocked/)
+  assert.match(html, /fmt\.Println/)
+})
+
+test('IconSvg：24x24 线性图标集与 020 新分类图标均可正常输出 SVG', async () => {
+  const IconSvg = await loadSSRComponent('components/IconSvg.vue')
+  for (const name of ['search', 'settings', 'triage', 'video', 'play', 'pdf', 'doc', 'sheet', 'slides', 'book']) {
+    const html = await renderToString(vue.createSSRApp(IconSvg, { name }))
+    assert.match(html, /<svg[^>]*viewBox="0 0 24 24"/, `图标 ${name} 应输出 24x24 SVG`)
+  }
+})
+
+test('CopyMorphButton 与 MagneticSlider：语义属性与双层定宽结构正确渲染', async () => {
+  const CopyMorphButton = await loadSSRComponent('components/CopyMorphButton.vue')
+  const textBtn = await renderToString(vue.createSSRApp(CopyMorphButton, { label: '复制路径' }))
+  assert.match(textBtn, /复制路径/)
+  assert.match(textBtn, /已复制/)
+
+  const iconBtn = await renderToString(vue.createSSRApp(CopyMorphButton, { label: '复制引用', iconOnly: true }))
+  assert.match(iconBtn, /title="复制引用"/)
+  assert.match(iconBtn, /is-icon-only/)
+
+  const MagneticSlider = await loadSSRComponent('components/MagneticSlider.vue')
+  const sliderHtml = await renderToString(vue.createSSRApp(MagneticSlider, {
+    modelValue: 0.5, min: 0, max: 1, step: 0.05, defaultValue: 0.5, label: '画廊密度',
+  }))
+  assert.match(sliderHtml, /role="slider"/)
+  assert.match(sliderHtml, /aria-valuemin="0"/)
+  assert.match(sliderHtml, /aria-valuemax="1"/)
+  assert.match(sliderHtml, /aria-valuenow="0\.5"/)
+})
+
+test('BatchBar：多选计数、可写挂载移动选项、只读保护与撤回按钮显隐正确', async () => {
+  const BatchBar = await loadSSRComponent('components/BatchBar.vue')
+  const mounts = [
+    { uid: 'm-ro', name: '只读参考', rootPath: '/tmp/ro', kind: 'user', capability: 'read_only', state: 'online', itemCount: 5, viewMode: 'gallery', isSystem: false },
+    { uid: 'm-rw', name: '灵感仓库', rootPath: '/tmp/rw', kind: 'user', capability: 'read_write', state: 'online', itemCount: 8, viewMode: 'gallery', isSystem: false },
+  ]
+  const writableHtml = await renderToString(vue.createSSRApp(BatchBar, {
+    selectedCount: 3, mounts, canUndoDelete: true, readOnly: false, canSetTier: true,
+  }))
+  assert.match(writableHtml, /3/)
+  assert.match(writableHtml, /灵感仓库/)
+  assert.ok(!writableHtml.includes('只读参考'), '移动下拉列表不应包含只读挂载')
+  assert.match(writableHtml, /撤回/)
+
+  const readOnlyHtml = await renderToString(vue.createSSRApp(BatchBar, {
+    selectedCount: 2, mounts, canUndoDelete: false, readOnly: true, canSetTier: true,
+  }))
+  assert.ok(!readOnlyHtml.includes('撤回'), 'canUndoDelete=false 时不显示撤回按钮')
+})
+
+test('AssetTreeStage 与 GalleryView：真实挂载节点、画廊空态与图片卡片均正确渲染', async () => {
+  await renderWithMinimalDom(async () => {
+    const AssetTreeStage = await loadSSRComponent('components/AssetTreeStage.vue')
+    const treeHtml = await renderToString(vue.createSSRApp(AssetTreeStage, {
+      assetCount: 42,
+      mounts: [
+        { uid: 'm-1', name: '品牌视觉', rootPath: '/tmp/brand', kind: 'user', capability: 'read_write', state: 'online', itemCount: 18, viewMode: 'gallery', isSystem: false },
+      ],
+    }))
+    assert.match(treeHtml, /品牌视觉/)
+    assert.match(treeHtml, /42/)
+
+    const GalleryView = await loadSSRComponent('components/GalleryView.vue')
+    const emptyHtml = await renderToString(vue.createSSRApp(GalleryView, {
+      groups: [], selectedIds: new Set(), primarySelectedId: null,
+      loading: false, connected: true, hasActiveFilters: true,
+    }))
+    assert.match(emptyHtml, /清空筛选|没有匹配/)
+
+    const cardHtml = await renderToString(vue.createSSRApp(GalleryView, {
+      groups: [{
+        key: 'g-1',
+        memberCount: 1,
+        hasVideo: false,
+        tags: ['ui'],
+        displayTitle: '瀑布流样图',
+        cover: {
+          id: '101', uid: 'uid-101', title: '瀑布流样图', kind: 'image', ext: '.png',
+          sizeBytes: 2048, pixelWidth: 800, pixelHeight: 600, aspectRatio: 4 / 3,
+          mountUid: 'm-1', space: 'mount', assetTier: 'asset', tierLocked: false,
+          sourceUrl: '', createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+          mediaUrl: 'assetry-media://item/uid-101?v=1', thumbUrl: 'assetry-media://thumb/uid-101?v=1',
+          ocrStatus: 'done', missing: false, blurhash: '', dominantColors: [], previewText: '', hoverHtmlUrl: '',
+        },
+      }],
+      selectedIds: new Set(['101']),
+      primarySelectedId: '101',
+      loading: false,
+      connected: true,
+      hasActiveFilters: false,
+    }))
+    assert.match(cardHtml, /data-item-id="101"/)
+    assert.match(cardHtml, /aria-selected="true"/)
+    assert.match(cardHtml, /瀑布流样图/)
+  })
+})

@@ -496,9 +496,12 @@ test('021 前端性能改造静态守卫：去死锁队列、分档 v-memo、sha
   }
 
   const app = read('App.vue')
-  assert.ok(app.includes('shallowRef<ItemGroupDTO[]>'), 'App.vue groups 必须使用 shallowRef')
-  assert.ok(app.includes('reuseUnchanged('), 'App.vue 必须接入 reuseUnchanged 结构共享')
-  assert.ok(app.includes('createRefreshScheduler('), 'App.vue 必须接入 refreshPolicy 调度器')
+  const searchState = read('composables/useSearchState.ts')
+  const desktopEvents = read('composables/useDesktopEvents.ts')
+  assert.ok(searchState.includes('shallowRef<ItemGroupDTO[]>'), 'useSearchState groups 必须使用 shallowRef')
+  assert.ok(searchState.includes('reuseUnchanged('), 'useSearchState 必须接入 reuseUnchanged 结构共享')
+  assert.ok(desktopEvents.includes('createRefreshScheduler('), 'useDesktopEvents 必须接入 refreshPolicy 调度器')
+  assert.ok(app.includes('useSearchState(') && app.includes('useDesktopEvents('), 'App.vue 必须接线 useSearchState 与 useDesktopEvents')
   assert.ok(app.includes('watch([sidebarOpen, inspectorEnabled, showInspector]'), 'App.vue 必须监听 showInspector 冻结检查器展开动画')
 
   const dsCss = read('styles/ds/components.css')

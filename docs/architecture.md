@@ -1,6 +1,6 @@
 # assetry · 技术架构
 
-**更新**：2026-12-10　**关联**：v0.1/v0.2 主体代码与 006–018（含 **018 Pond 全量前端视觉复刻、负载节流防闪、SQLite V6、分诊重温、基础 AI 动作与语义混合检索**）均已合入 `main`；数据模型、库布局与接口契约以本文为准
+**更新**：2026-12-18　**关联**：v0.1/v0.2 主体代码与 006–021 均已合入 `main`，022 工程还债与调度治理在 `refactor/022-engineering-debt` 完成实现与全量验证；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
@@ -556,3 +556,17 @@ flowchart LR
 - **前端渲染与滚动热路径（`GalleryView.vue`、`useHeldImage.ts`、`virtualLayout.ts`、`gridLayout.ts`、`components.css`）**：移除死锁 `hdDecodeQueue` 与 `upgradeToHd`，`useHeldImage` 首帧直交 DOM `<img>` 加载并在卸载/换源时中止在途解码与校验事件源 URL（覆盖画廊及四个复用组件 `onError`）；滚动位置经 `scrollBand(150px)` 分档，配合 `WeakMap` 卡片视图模型缓存、`<article>` `v-memo` 与独立 `focusableId` 消除模板 $O(V^2)$，并消除 `prevColumnCount` 二次布局与多余映射；移除 `.media-blurhash` 模糊滤镜（主图加载后按源卸载）、`.badge` `backdrop-filter` 与冗余 `loading="lazy"`，将 `contain: layout style paint` 置于 `.card-media` 防裁切焦点环。
 - **后台刷新节流与结构共享（`App.vue`、`refreshPolicy.ts`）**：`groups` 改为 `shallowRef` 不可变快照；`assetry:changed` 按 `reason` 分流——后台派生队列（`thumb`/`ocr`/`visual`/`embeddings`/`ai:summary`）走 1000ms 首尾节流、仅重查搜索并在滚动 300ms 窗口内退让不强写 `scrollTop`，用户主动操作维持 120ms 即时刷新；`reuseUnchanged` 按封面与展示字段复用未变对象引用；`watch([sidebarOpen, inspectorEnabled, showInspector])` 补齐首卡展开检查器冻结。
 - **媒体缓存防毒化（`media_handler.go`、`thumb_queue.go`）**：`thumb` 未就绪回落原图强制 `Cache-Control: no-store`，`CompleteThumb` 写 `ready` 前推进 `itemRevision` 驱动前端切换轻量缩略图。
+
+## 十三、022 工程还债、调度痛点治理与零依赖前端组件回归（2026-12-18）
+
+> 对应规格：`docs/specs/022-engineering-debt-refactor.md`。保持 `CGO_ENABLED=0`、SQLite V1–V6 零迁移与前端 `dependencies` 仅 `vue` 不变。
+
+- **四大核心协调层拆解**：
+  - `internal/core/store.go`（2,012 行）按职责拆分为 `store.go`、`store_search.go`、`store_open.go`、`store_mutate.go`、`store_delete.go`，对外导出 API 零变化；
+  - `internal/facade/` 将 `facade.go` + `extended.go`（2,578 行）拆分为 `facade.go`、`search.go`、`items.go`、`mounts.go`、`ai_triage.go`、`integrations.go` 并移除 `extended.go`，同时把 `Options` 内 38 个平铺回调收口为 6 组强类型 Hook 结构（`SystemHooks`/`BackgroundHooks`/`BridgeHooks`/`PreferenceHooks`/`PluginHooks`/`CaptureHooks`）；
+  - `internal/ui/app.go`（1,162 行）拆出 `queues.go`（泛型 `pumpAsyncQueue` 统一 5 条后台队列与 `pace` 节流）与 `mount_scan.go`；
+  - `frontend/src/App.vue`（878 行）抽出 `useLayoutState.ts`、`useSearchState.ts`、`useDesktopEvents.ts` 三个可独立单测 Composable。
+- **两处调度痛点治理**：
+  - **Swift 常驻池高优车道（`internal/core/ocrhelper/pool.go`、`ocr_protocol.go`）**：新增 `WithHighPriority(ctx)` 与双等待队列（`highWaiters` / `normalWaiters`），槽位争抢时实时混合搜索（`EmbedTextForQuery`）与前端可见视口缩略图（`ThumbJob.HighPriority`）优先于后台 OCR / 嵌入回填获取空闲槽位，取消上下文自动接力唤醒不泄漏槽位；
+  - **聚焦扫描降噪（`internal/ui/mount_scan.go`）**：窗口获焦触发 `scanUnwatchedMountsAsync()` 自动跳过已有健康 `FSEvents` 递归监听覆盖的小型文本挂载，监听失效或超限降级时自动恢复兜底，启动与手动重扫（`scanAllMountsAsync()`）仍全量扫描。
+- **零依赖前端组件回归防线（`test/frontend/composables.test.ts`、`components-sfc.test.ts`）**：零新增 npm 依赖，直接复用 `vue/compiler-sfc`、`vue/server-renderer` 与 Vite 内置 `esbuild`，纳入 `./scripts/verify.sh` 覆盖 3 个 Composable 响应式闭环、全仓全部 `.vue` 客户端/SSR 双模编译与核心组件真实渲染输出。

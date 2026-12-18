@@ -62,11 +62,12 @@ type Pool struct {
 	binaryResolved   bool
 	fallbackNotified bool
 
-	fallback  atomic.Bool
-	nextID    atomic.Uint64
-	avail     chan struct{}
-	done      chan struct{}
-	closeOnce sync.Once
+	fallback      atomic.Bool
+	nextID        atomic.Uint64
+	highWaiters   []chan struct{}
+	normalWaiters []chan struct{}
+	done          chan struct{}
+	closeOnce     sync.Once
 }
 
 var _ OCRClient = (*Pool)(nil)
@@ -92,9 +93,8 @@ func NewPool(opts PoolOptions) *Pool {
 		opts.MaxLineBytes = defaultPoolMaxLineBytes
 	}
 	p := &Pool{
-		opts:  opts,
-		avail: make(chan struct{}, 1),
-		done:  make(chan struct{}),
+		opts: opts,
+		done: make(chan struct{}),
 	}
 	if opts.IdleExit > 0 {
 		go p.reapIdleLoop()
@@ -118,9 +118,60 @@ func (p *Pool) resolveBinary() (string, error) {
 }
 
 func (p *Pool) signalAvail() {
-	select {
-	case p.avail <- struct{}{}:
-	default:
+	p.mu.Lock()
+	if !p.closed {
+		p.wakeNextLocked()
+	}
+	p.mu.Unlock()
+}
+
+// wakeNextLocked 在持锁状态下按「高优优先、同级 FIFO」唤醒一个等待槽位的调用方。
+func (p *Pool) wakeNextLocked() {
+	for len(p.highWaiters) > 0 {
+		ch := p.highWaiters[0]
+		p.highWaiters[0] = nil
+		p.highWaiters = p.highWaiters[1:]
+		select {
+		case ch <- struct{}{}:
+			return
+		default:
+		}
+	}
+	for len(p.normalWaiters) > 0 {
+		ch := p.normalWaiters[0]
+		p.normalWaiters[0] = nil
+		p.normalWaiters = p.normalWaiters[1:]
+		select {
+		case ch <- struct{}{}:
+			return
+		default:
+		}
+	}
+}
+
+func removeWaiterChan(queue []chan struct{}, target chan struct{}) ([]chan struct{}, bool) {
+	for i, ch := range queue {
+		if ch == target {
+			copy(queue[i:], queue[i+1:])
+			queue[len(queue)-1] = nil
+			return queue[:len(queue)-1], true
+		}
+	}
+	return queue, false
+}
+
+func (p *Pool) cancelWaiter(waitCh chan struct{}, high bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var removed bool
+	if high {
+		p.highWaiters, removed = removeWaiterChan(p.highWaiters, waitCh)
+	} else {
+		p.normalWaiters, removed = removeWaiterChan(p.normalWaiters, waitCh)
+	}
+	// 若已不在队列中，说明刚被 wakeNextLocked 唤醒却命中 ctx.Done；把唤醒接力给下一个等待者防丢令牌。
+	if !removed && !p.closed {
+		p.wakeNextLocked()
 	}
 }
 
@@ -239,32 +290,46 @@ func (p *Pool) attempt(ctx context.Context, req OCRRequest, retried bool) (OCRHe
 }
 
 func (p *Pool) acquire(ctx context.Context) (*poolWorker, error) {
+	high := IsHighPriority(ctx)
 	for {
 		p.mu.Lock()
 		if p.closed {
 			p.mu.Unlock()
 			return nil, errors.New("进程池已关闭")
 		}
-		for _, w := range p.workers {
-			if !w.inUse && !w.retiredFlag.Load() {
+		if high || len(p.highWaiters) == 0 {
+			for _, w := range p.workers {
+				if !w.inUse && !w.retiredFlag.Load() {
+					w.inUse = true
+					p.mu.Unlock()
+					return w, nil
+				}
+			}
+			if len(p.workers) < p.opts.Size {
+				w := &poolWorker{}
 				w.inUse = true
+				p.workers = append(p.workers, w)
 				p.mu.Unlock()
 				return w, nil
 			}
+		} else {
+			// 普通请求礼让高优等待者：若此刻已有空槽，立刻唤醒高优队首防空转。
+			p.wakeNextLocked()
 		}
-		if len(p.workers) < p.opts.Size {
-			w := &poolWorker{}
-			w.inUse = true
-			p.workers = append(p.workers, w)
-			p.mu.Unlock()
-			return w, nil
+		waitCh := make(chan struct{}, 1)
+		if high {
+			p.highWaiters = append(p.highWaiters, waitCh)
+		} else {
+			p.normalWaiters = append(p.normalWaiters, waitCh)
 		}
 		p.mu.Unlock()
 		select {
-		case <-p.avail:
+		case <-waitCh:
 		case <-ctx.Done():
+			p.cancelWaiter(waitCh, high)
 			return nil, ctx.Err()
 		case <-p.done:
+			p.cancelWaiter(waitCh, high)
 			return nil, errors.New("进程池已关闭")
 		}
 	}
@@ -297,6 +362,9 @@ func (p *Pool) release(w *poolWorker, healthy bool) {
 			}
 		}
 	}
+	if !retire && !p.closed {
+		p.wakeNextLocked()
+	}
 	p.mu.Unlock()
 
 	if retire {
@@ -306,8 +374,8 @@ func (p *Pool) release(w *poolWorker, healthy bool) {
 		} else {
 			w.stop(0)
 		}
+		p.signalAvail()
 	}
-	p.signalAvail()
 }
 
 func (p *Pool) reapIdleLoop() {

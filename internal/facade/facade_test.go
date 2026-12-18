@@ -225,24 +225,26 @@ func newFixture(t *testing.T) *fixture {
 	f.svc = NewService(Options{
 		Store:     store,
 		RunOnMain: f.runner.runOnMain,
-		OpenHandler: func(action, target string) error {
-			f.opened = append(f.opened, openCall{action: action, target: target})
-			return nil
-		},
-		ClipboardWriter: func(text string) error {
-			f.copied = append(f.copied, text)
-			return nil
-		},
-		DropIngest: func(paths []string, targetMountUID string) (int, error) {
-			f.dropped = append(f.dropped, dropCall{paths: paths, target: targetMountUID})
-			return len(paths), nil
-		},
-		RescanMount: func(mountUID string) error {
-			f.rescans = append(f.rescans, mountUID)
-			return nil
-		},
-		OnStateChanged: func(reason string) {
-			f.reasons = append(f.reasons, reason)
+		System: SystemHooks{
+			OpenHandler: func(action, target string) error {
+				f.opened = append(f.opened, openCall{action: action, target: target})
+				return nil
+			},
+			ClipboardWriter: func(text string) error {
+				f.copied = append(f.copied, text)
+				return nil
+			},
+			DropIngest: func(paths []string, targetMountUID string) (int, error) {
+				f.dropped = append(f.dropped, dropCall{paths: paths, target: targetMountUID})
+				return len(paths), nil
+			},
+			RescanMount: func(mountUID string) error {
+				f.rescans = append(f.rescans, mountUID)
+				return nil
+			},
+			OnStateChanged: func(reason string) {
+				f.reasons = append(f.reasons, reason)
+			},
 		},
 	})
 	return f
@@ -339,9 +341,11 @@ func TestDispatchMainCancellationAndPanicSafety(t *testing.T) {
 	t.Run("闭包 panic 转成错误", func(t *testing.T) {
 		f := newFixture(t)
 		svc := NewService(Options{
-			Store:           f.store,
-			RunOnMain:       f.runner.runOnMain,
-			ClipboardWriter: func(string) error { panic("模拟剪贴板写入 panic") },
+			Store:     f.store,
+			RunOnMain: f.runner.runOnMain,
+			System: SystemHooks{
+				ClipboardWriter: func(string) error { panic("模拟剪贴板写入 panic") },
+			},
 		})
 		cover := f.itemByRel(f.shelfUID, "cover.png")
 		_, err := svc.CopyRef(context.Background(), CopyRefRequest{ItemID: cover.ID, Kind: "path"})
@@ -377,24 +381,26 @@ func TestEveryStoreMethodDispatchesToMainThread(t *testing.T) {
 	svc := NewService(Options{
 		Store:     f.store,
 		RunOnMain: gate.runOnMain,
-		OpenHandler: func(action, target string) error {
-			f.opened = append(f.opened, openCall{action: action, target: target})
-			return nil
-		},
-		ClipboardWriter: func(text string) error {
-			f.copied = append(f.copied, text)
-			return nil
-		},
-		DropIngest: func(paths []string, target string) (int, error) {
-			f.dropped = append(f.dropped, dropCall{paths: paths, target: target})
-			return len(paths), nil
-		},
-		RescanMount: func(mountUID string) error {
-			f.rescans = append(f.rescans, mountUID)
-			return nil
-		},
-		OnStateChanged: func(reason string) {
-			f.reasons = append(f.reasons, reason)
+		System: SystemHooks{
+			OpenHandler: func(action, target string) error {
+				f.opened = append(f.opened, openCall{action: action, target: target})
+				return nil
+			},
+			ClipboardWriter: func(text string) error {
+				f.copied = append(f.copied, text)
+				return nil
+			},
+			DropIngest: func(paths []string, target string) (int, error) {
+				f.dropped = append(f.dropped, dropCall{paths: paths, target: target})
+				return len(paths), nil
+			},
+			RescanMount: func(mountUID string) error {
+				f.rescans = append(f.rescans, mountUID)
+				return nil
+			},
+			OnStateChanged: func(reason string) {
+				f.reasons = append(f.reasons, reason)
+			},
 		},
 	})
 
@@ -1542,7 +1548,7 @@ func TestReviewFixes_ConsecutiveSaveReadOnlyJournalCollectionAndBanner(t *testin
 
 	// 5. GetBootstrap 在热缓存命中时也应透出最新 BannerToast
 	banner := "本地桥接端口被占用"
-	f.svc.getBannerToast = func() string { return banner }
+	f.svc.sys.GetBannerToast = func() string { return banner }
 	b1, err := f.svc.GetBootstrap(ctx)
 	if err != nil || b1.BannerToast != banner {
 		t.Fatalf("首次 GetBootstrap 未返回 BannerToast: got=%q err=%v", b1.BannerToast, err)
@@ -1637,9 +1643,11 @@ func TestSaveSmartViewsValidation(t *testing.T) {
 	svc := NewService(Options{
 		Store:     f.store,
 		RunOnMain: f.runner.runOnMain,
-		SaveSmartViews: func(views []SmartViewPresetDTO) ([]SmartViewPresetDTO, error) {
-			received = views
-			return views, nil
+		Preference: PreferenceHooks{
+			SaveSmartViews: func(views []SmartViewPresetDTO) ([]SmartViewPresetDTO, error) {
+				received = views
+				return views, nil
+			},
 		},
 	})
 	valid := []SmartViewPresetDTO{{ID: "sv-1", Name: "视图一", Scope: "all"}}
@@ -1688,8 +1696,10 @@ func TestWatchDocumentFacadeWiring(t *testing.T) {
 	svc := NewService(Options{
 		Store:     f.store,
 		RunOnMain: f.runner.runOnMain,
-		WatchDocument: func(itemID, absPath string) {
-			calls = append(calls, watchCall{itemID: itemID, absPath: absPath})
+		System: SystemHooks{
+			WatchDocument: func(itemID, absPath string) {
+				calls = append(calls, watchCall{itemID: itemID, absPath: absPath})
+			},
 		},
 	})
 	note := f.itemByRel(f.shelfUID, "note.md")

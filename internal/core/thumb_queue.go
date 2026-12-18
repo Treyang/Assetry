@@ -27,6 +27,7 @@ type ThumbJob struct {
 	OutPath       string
 	PosterURL     string
 	PosterReferer string
+	HighPriority  bool
 }
 
 const (
@@ -208,9 +209,14 @@ func (s *LibraryStore) NextThumbJob() (job ThumbJob, ok bool, err error) {
 		return ThumbJob{}, false, nil
 	}
 
+	prioritySet := make(map[string]struct{}, len(s.thumbPriority))
+	for _, pid := range s.thumbPriority {
+		prioritySet[pid] = struct{}{}
+	}
 	var firstSkipErr error
 	for _, dbID := range candidateIDs {
 		id := dbItemID(dbID)
+		_, isHigh := prioritySet[id]
 		idx := s.findItemIndex(id)
 		if idx < 0 {
 			if firstSkipErr == nil {
@@ -227,7 +233,7 @@ func (s *LibraryStore) NextThumbJob() (job ThumbJob, ok bool, err error) {
 				}
 				continue
 			}
-			return s.claimThumbJob(claimed, loc, ThumbJob{PosterURL: posterURL, PosterReferer: strings.TrimSpace(claimed.SourceURL)})
+			return s.claimThumbJob(claimed, loc, ThumbJob{PosterURL: posterURL, PosterReferer: strings.TrimSpace(claimed.SourceURL), HighPriority: isHigh})
 		}
 		absolutePath := s.thumbItemAbsolutePath(claimed)
 		if absolutePath == "" {
@@ -236,7 +242,7 @@ func (s *LibraryStore) NextThumbJob() (job ThumbJob, ok bool, err error) {
 			}
 			continue
 		}
-		return s.claimThumbJob(claimed, loc, ThumbJob{AbsolutePath: absolutePath})
+		return s.claimThumbJob(claimed, loc, ThumbJob{AbsolutePath: absolutePath, HighPriority: isHigh})
 	}
 	return ThumbJob{}, false, firstSkipErr
 }
@@ -508,6 +514,9 @@ func (s *LibraryStore) RunThumbJob(ctx context.Context, job ThumbJob) (ocrhelper
 	client := s.thumbClient
 	if client == nil {
 		client = ocrhelper.SwiftOCRHelperClient{}
+	}
+	if job.HighPriority {
+		ctx = ocrhelper.WithHighPriority(ctx)
 	}
 	return client.Run(ctx, ocrhelper.OCRRequest{Op: ocrhelper.OCROpThumb, Path: job.AbsolutePath, Out: job.OutPath})
 }

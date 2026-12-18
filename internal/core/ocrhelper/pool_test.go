@@ -50,6 +50,9 @@ func runFakeHelperMain() int {
 		if mode == "hang" && strings.Contains(req.Path, "hang") {
 			time.Sleep(10 * time.Second)
 		}
+		if mode == "slow" && strings.Contains(req.Path, "slow") {
+			time.Sleep(250 * time.Millisecond)
+		}
 		if mode == "mismatch" && strings.Contains(req.Path, "mismatch") {
 			// 先回一条 id 不匹配的残留行，再回本请求正确响应。
 			wrong, _ := json.Marshal(OCRHelperResult{Status: "ready", Text: "wrong-id-residual", ID: req.ID + 999999})
@@ -451,4 +454,102 @@ func BenchmarkHelperColdVsWarm(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestPoolHighPriorityPreemptsNormalWaiters(t *testing.T) {
+	pool := NewPool(PoolOptions{
+		BinaryPath: os.Args[0],
+		Size:       1,
+		IdleExit:   -1,
+		serveArgs:  []string{"--serve"},
+		extraEnv:   []string{"GO_WANT_HELPER_PROCESS=1", "ASSETTRY_FAKE_HELPER_MODE=slow"},
+	})
+	defer func() { _ = pool.Close() }()
+
+	// 先预热建立 1 号槽位。
+	if res, err := pool.Run(context.Background(), OCRRequest{Op: OCROpPing}); err != nil || res.Status != "ready" {
+		t.Fatalf("预热失败: res=%+v err=%v", res, err)
+	}
+
+	var mu sync.Mutex
+	var order []string
+	record := func(name string) {
+		mu.Lock()
+		order = append(order, name)
+		mu.Unlock()
+	}
+
+	// 1. 占用唯一槽位（250ms）。
+	blockerDone := make(chan struct{})
+	go func() {
+		defer close(blockerDone)
+		_, _ = pool.Run(context.Background(), OCRRequest{Op: OCROpOCR, Path: "slow-blocker"})
+		record("blocker")
+	}()
+	time.Sleep(40 * time.Millisecond)
+
+	// 2. 先排入 2 个普通后台请求。
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		name := fmt.Sprintf("normal-%d", i)
+		go func(n string) {
+			defer wg.Done()
+			_, _ = pool.Run(context.Background(), OCRRequest{Op: OCROpOCR, Path: "slow-" + n})
+			record(n)
+		}(name)
+	}
+	time.Sleep(40 * time.Millisecond)
+
+	// 3. 后到达的交互高优请求应插队在普通等待者之前拿到槽位。
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _ = pool.Run(WithHighPriority(context.Background()), OCRRequest{Op: OCROpEmbed, Mode: EmbedModeText, Text: "query"})
+		record("high")
+	}()
+
+	<-blockerDone
+	wg.Wait()
+
+	if len(order) != 4 || order[0] != "blocker" || order[1] != "high" {
+		t.Fatalf("高优请求未抢占普通等待者，实际完成顺序=%v", order)
+	}
+}
+
+func TestPoolHighPriorityCancelDoesNotLeakSlot(t *testing.T) {
+	pool := NewPool(PoolOptions{
+		BinaryPath: os.Args[0],
+		Size:       1,
+		IdleExit:   -1,
+		serveArgs:  []string{"--serve"},
+		extraEnv:   []string{"GO_WANT_HELPER_PROCESS=1", "ASSETTRY_FAKE_HELPER_MODE=slow"},
+	})
+	defer func() { _ = pool.Close() }()
+
+	if res, err := pool.Run(context.Background(), OCRRequest{Op: OCROpPing}); err != nil || res.Status != "ready" {
+		t.Fatalf("预热失败: res=%+v err=%v", res, err)
+	}
+
+	blockerDone := make(chan struct{})
+	go func() {
+		defer close(blockerDone)
+		_, _ = pool.Run(context.Background(), OCRRequest{Op: OCROpOCR, Path: "slow-blocker"})
+	}()
+	time.Sleep(40 * time.Millisecond)
+
+	cancelCtx, cancel := context.WithTimeout(WithHighPriority(context.Background()), 30*time.Millisecond)
+	defer cancel()
+	res, err := pool.Run(cancelCtx, OCRRequest{Op: OCROpOCR, Path: "fast-canceled"})
+	if err != nil || res.Code != OCRCodeTimeout {
+		t.Fatalf("取消高优请求应返回超时错误码，实际 res=%+v err=%v", res, err)
+	}
+
+	<-blockerDone
+	nextCtx, nextCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer nextCancel()
+	res2, err2 := pool.Run(nextCtx, OCRRequest{Op: OCROpOCR, Path: "after-cancel"})
+	if err2 != nil || res2.Status != "ready" {
+		t.Fatalf("高优取消后后续请求未能正常拿到槽位: res=%+v err=%v", res2, err2)
+	}
 }

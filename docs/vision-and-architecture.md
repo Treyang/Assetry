@@ -5,16 +5,15 @@
 - **范围纪律**：本文档为 `assetry` 后续版本的长期演进蓝图与止损规范，**不替代 `docs/architecture.md` 的实施契约**。本文的架构方向进入实施前，须先写单页 spec，拍板后的数据结构与接口契约写入 `docs/architecture.md`；两者冲突时以 `docs/architecture.md` 为准。
 - **版本号约定**：v0.1 = 单库引擎（S0–S5）；v0.2 = 浏览器扩展与 X 书签同步（已按此命名进入代码与 `progress.md`）；本文路线图从 v0.3 起编号，见第六节。
 
-## 一、当前工作区工程基线（2026-12-06 已刷新）
+## 一、当前工作区工程基线（2026-12-18 已刷新）
 
-- **技术栈**：Go `1.27.4`（`CGO_ENABLED=0` 纯 Go）+ `github.com/egoist/mygo v0.10.0`（Metal GPU 原生界面 + `mygo/plugins/sqlite` + 原生 `mygo/ui/editor` + 内置 `ui.WebView`）+ `github.com/ebitengine/purego v0.11.1`；端侧 OCR Helper 为独立 Swift 6 包（`ocr-helper/`），调用 macOS 原生 Apple `Vision` 与 `QuickLookThumbnailing`（零模型下载）。本机使用 Homebrew Go 与 Apple Swift CommandLineTools（无完整 `Xcode.app`）。
-- **验证体系**：`./scripts/verify.sh` 全量自检（`gofmt`、`CGO_ENABLED=0 go build`、`internal/core` 全量单测与 `-race` 竞态检查、`assetry --check` V1→V4 迁移健康检查、Swift 构建/单测/健康检查、默认构建零 selftest 守卫、core 界面状态与 R1–R5 子包依赖守卫、UI 异步收容守卫、浏览器扩展 JS 语法/清单权限守卫与零依赖 `node --test` 纯逻辑单测）。
-- **已落地能力（全部合入 `main`）**：
-  - **v0.1/v0.2 底座（001–004、007–012）**：原生三栏主窗与刘海操作盘、Apple Vision OCR + Quick Look 缩略图、中文 FTS5 秒搜、系统废纸篓与连续 `Cmd+Z` 撤回、MV3 浏览器扩展与 `127.0.0.1` 动态端口本地桥接（含密码学 `auth_proof` 校验）、多主题调色盘与独立设置窗、多提供方 AI 模型池 + 标题概要队列 + 规则三段式试跑（剩 Chrome 真实登录 X 联调被动拦截）。
-  - **工程前置三步已全部完成（006 / 013）**：UI 状态彻底迁出 core；005 后台可取消三段式异步收容根治 B7/B8；`internal/core` 拆分为 9 个单向依赖子包（`appconfig`/`ocrhelper`/`model`/`libfs`/`ai`/`identity`/`schema`/`ingest`/`bridge`）；SQLite V3 稳定 ULID `uid` 与 `assetry://` URI 全量落地。
-  - **多目录挂载已提前落地（014）**：取消单主库选库引导窗，直进 `~/assetry/` 可见数据目录主页；SQLite V4（`mounts`、`item_relations`、`items` 四列）确立「资产 / 原始资料 / 独立收藏夹」双层三空间解耦、防臃肿 6 大类检索与动态二级筛选、`docs`/`journal` 文件夹工作台与原生编辑器（单文件监听 + 三元组防冲突）、旧 V3 库只读零写入导入及收藏夹整组转存为资产（带 `saved_from` 血缘）。
-- **既有工程底线**：SQLite 写入与 UI 状态变更仅限主线程（文件 I/O 在后台可取消协程完成，SQLite 提交回主线程）；库数据严禁写入 `~/Library/Application Support`；外部挂载目录零 `.assetry` 污染；严禁修改已落盘的历史迁移脚本（V1–V3 冻结）。
-- **下一顺位阶段（2026-12-07 按 015 审计修订）**：工程前置（006/013）与多目录挂载（014）均已合入 `main`。经真实库数据与双模型生产实践审计，下一顺位不再提前强上 MCP 或重型插件引擎，而是按 `docs/specs/015-tree-plugin-gateway-vue-shell.md` 推进：**015 M1（日常体验解锁 + 014 界面减法）→ M2（极简 Go 门面 + S2 双窗渐进迁 Vue 3）→ M3（按需单档轻 Web 插件）→ M4（软件成型后接入原 v0.3/v0.3.1 本地 MCP 与审批箱）**。
+- **技术栈**：Go `1.27.4`（`CGO_ENABLED=0` 纯 Go）+ `github.com/egoist/mygo v0.10.0`（原生 Metal 挂线刘海 + Content 型唯一 Vue 3 主窗 WebView + `mygo/plugins/sqlite`）+ `github.com/ebitengine/purego v0.11.1`；单轨前端为 Vue 3 + TypeScript（`frontend/`，运行时 `dependencies` 锁定仅 `vue`，经 `go:embed` 随单二进制打包）；端侧 Helper 为独立 Swift 6 包（`ocr-helper/`，`--serve` 常驻 NDJSON 池覆盖 Apple Vision OCR、Quick Look 缩略图与 `NLContextualEmbedding`/`VNGenerateImageFeaturePrintRequest` 多模态嵌入）。
+- **验证体系**：`./scripts/verify.sh` 11 步全量自检 + 全量架构安全守卫（R1–R7、`pace` 叶子包、`iframe` 禁令、`vue` 单依赖、扩展最小权限、默认构建零 selftest、UI 异步收容）+ `-race`（`core`/`facade`/`plugin`），以及零依赖 `node --test`（扩展逻辑 + 前端工具、Composable 响应式闭环与全仓 `.vue` SFC 双模编译/SSR 渲染）。
+- **已落地能力（001–022）**：
+  - **存储与多挂载底座（001–014、016）**：`~/assetry/` 可见数据目录 + 多文件夹原地挂载、SQLite V1–V6（V1–V5 冻结，V6 增 `item_visual`/`item_triage`/`item_embeddings` 三张派生表）、ULID `uid`、O(1) 内存索引与无锁 `MediaSnapshot`/`EmbeddingIndexSnapshot`、`internal/core` 11 子包单向依赖 DAG；
+  - **单轨 Vue 3 主窗、挂线刘海、插件与截屏（016–021）**：Pond 219 令牌与 Island 三栏四视图画廊、`internal/core/pace` 三维负载节流、收件箱分诊/每日重温、按需三 AI 动作与双引擎 RRF（`k=60`）混合检索、插件标准 v1（Content 主窗 Untrusted 槽 + 快捷便签样板）、Tendedero 形态原生 Metal 挂线刘海与双槽迷你浮窗、零 TCC 截屏接管与自愈、缩略图幽灵自愈/可见优先/悬停多媒体预览与 021 瀑布流全链路丝滑优化；
+  - **工程还债与调度治理（022）**：拆解 `core/store.go`、`facade`（并分组收口 `Options` 钩子）、`ui/app.go`（统一 5 条后台队列泛型调度 `queues.go` 与聚焦扫描跳过已健康监听挂载 `mount_scan.go`）、`App.vue`（抽出 3 个可单测 Composable），并为 Swift 常驻池增加交互高优抢占车道（实时混合搜索与可见区缩略图优先于后台回填）。
+- **既有工程底线**：SQLite 写入与内存状态变更仅限主线程；库数据严禁写入 `~/Library/Application Support`；外部挂载目录零 `.assetry` 污染；V1–V5 历史迁移冻结不可改；本地 MCP 仍按既定拍板留待主体日常闭环跑通后实施。
 
 ## 二、竞品与开源生态检索（已迁出）
 

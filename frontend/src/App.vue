@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { assetryClient, EMPTY_BOOTSTRAP, EMPTY_PREFERENCES, isDesktopConnected, normalizeSmartViews } from './api/client'
 import AssetTreeStage from './components/AssetTreeStage.vue'
 import BatchBar from './components/BatchBar.vue'
@@ -17,21 +17,21 @@ import PluginSlotHost from './components/PluginSlotHost.vue'
 import SettingsModal from './components/SettingsModal.vue'
 import SidebarNav from './components/SidebarNav.vue'
 import TopToolbar from './components/TopToolbar.vue'
+import { useDesktopEvents } from './composables/useDesktopEvents'
+import { useLayoutState } from './composables/useLayoutState'
+import { useSearchState } from './composables/useSearchState'
 import type {
-  BootstrapDTO, BridgeStatusDTO, CaptureStatusDTO, CopyRefKind, CorruptStateDTO, ExtCountDTO,
-  GridViewMode, ItemDetailDTO, ItemGroupDTO, KindGroup, MountCapability, OpenAction, OpenPluginPageEvent,
-  PluginInfoDTO, PreferencesDTO, ScopeType, SearchReq, SearchResp, SearchSortBy, SmartViewPreset, TagCountDTO, TreeNodeDTO,
+  BootstrapDTO, BridgeStatusDTO, CaptureStatusDTO, CopyRefKind, CorruptStateDTO,
+  ItemDetailDTO, MountCapability, OpenAction, OpenPluginPageEvent,
+  PluginInfoDTO, PreferencesDTO, ScopeType, SmartViewPreset, TreeNodeDTO,
 } from './types/ipc'
 import { enabledSidebarPages, matchInspectorSections, matchMountViews, type PluginSidebarEntry } from './utils/pluginSlot'
 import { copyToClipboard, isEditableElement, isMountWritable, itemIsReadOnly, kindGroupLabel, clearStoredSmartViews, loadSmartViews, markSmartViewsMigrated, saveSmartViews, smartViewsMigrationDone } from './utils/format'
-import { appendDedup, groupKey, hasNextPage, PAGE_SIZE, refreshPageSizes } from './utils/pager'
-import { createRefreshScheduler, reuseUnchanged } from './utils/refreshPolicy'
 import type { ScrollAnchor } from './utils/virtualLayout'
 import { applyPreferencesTheme, resolveTheme } from './utils/theme'
-import { cancelHybridSearch, createHybridSearchState, flushHybridSearch, isCurrentHybridResponse, tickHybridSearch, updateHybridSearch, type HybridSearchState, type SearchDispatch } from './utils/hybridSearch'
 
 const connected = ref(isDesktopConnected())
-/** 017 M3 受信迷你浮窗路由：#\/mini/<entry> 时仅渲染极简迷你面板（MiniPopoverView 自理数据）。 */
+/** 017 M3 受信迷你浮窗路由：#/mini/<entry> 时仅渲染极简迷你面板（MiniPopoverView 自理数据）。 */
 const miniHash = ref(window.location.hash)
 const miniEntry = computed(() => {
   const match = miniHash.value.match(/^#\/mini\/([a-z0-9-]+)$/)
@@ -41,11 +41,11 @@ const isMini = computed(() => miniEntry.value !== '')
 function onHashChange() { miniHash.value = window.location.hash }
 let systemTheme: MediaQueryList | null = null
 function onSystemThemeChange() { if (resolveTheme(preferences.value).mode === 'system') applyPreferencesTheme(preferences.value) }
+
 const bootstrap = ref<BootstrapDTO>(structuredClone(EMPTY_BOOTSTRAP))
 const preferences = ref<PreferencesDTO>({ ...EMPTY_PREFERENCES })
 const bridge = ref<BridgeStatusDTO>({ running: false, port: 0, pairedCount: 0 })
 const corrupt = ref<CorruptStateDTO>({ isActive: false, errorText: '', latestBackupPath: '', readOnlyMode: false })
-/** 017 M4 截屏接管冲突条：启动检测到冲突时顶部展示一次，可一键去设置处理或关闭。 */
 const captureConflict = ref<CaptureStatusDTO | null>(null)
 const captureConflictDismissed = ref(false)
 async function refreshCaptureConflict() {
@@ -55,122 +55,20 @@ async function refreshCaptureConflict() {
     captureConflict.value = status.conflictKind ? status : null
   } catch { captureConflict.value = null }
 }
-const activeScope = ref<ScopeType>('assets')
-const activeMountUid = ref('')
-const activeSubPath = ref('')
-const activePlatform = ref('')
-const assetsOnly = ref(false)
-const query = ref('')
-const semanticEnabled = ref(true)
+
 const triageCount = ref(0)
 const triageRef = ref<InstanceType<typeof TriageDeckView> | null>(null)
-const kindGroup = ref<KindGroup>('')
-const selectedExts = ref<string[]>([])
-const selectedTags = ref<string[]>([])
-const scopePinned = ref(false)
-const loading = ref(false)
-/** 021 阶段 C：浅响应式不可变快照数组（严禁原地改写元素字段），配合 reuseUnchanged 复用旧对象引用。 */
-const groups = shallowRef<ItemGroupDTO[]>([])
-const total = ref(0)
-/** 真分页状态（017 M1-A3）：revision 数据版本、nextOffset 下一页起点（-1 无下一页）。 */
-const revision = ref('')
-const nextOffset = ref(-1)
-const loadingMore = ref(false)
-let activeQueryKey = ''
-const availableExts = ref<ExtCountDTO[]>([])
-const topTags = ref<TagCountDTO[]>([])
+const toolbarRef = ref<InstanceType<typeof TopToolbar> | null>(null)
+const galleryRef = ref<InstanceType<typeof GalleryView> | null>(null)
+const docsRef = ref<InstanceType<typeof DocsWorkbench> | null>(null)
+const feedRef = ref<InstanceType<typeof CollectionsFeed> | null>(null)
+
 const treeByMount = reactive<Record<string, TreeNodeDTO[]>>({})
 const treeLoading = reactive<Record<string, boolean>>({})
 const selectedIds = ref<Set<string>>(new Set())
 const primarySelectedId = ref<string | null>(null)
 const lastAnchorId = ref<string | null>(null)
 const inspectorEnabled = ref(true)
-// ---- 018 M1a Pond Island 壳体与四视图状态（界面状态不回流 core，仅前端 + preferences.json） ----
-const sidebarOpen = ref(true)
-const sidebarWidth = ref(220)
-const inspectorWidth = ref(300)
-const layoutFrozen = ref(false)
-const gridView = ref<GridViewMode>(preferences.value.gridView ?? 'masonry')
-const gridDensity = ref(preferences.value.gridDensity ?? 0.5)
-const showCardTitles = ref(preferences.value.showCardTitles ?? true)
-const sortBy = ref<SearchSortBy>('newest')
-const selectedColors = ref<string[]>([])
-const stageDirection = ref<'forward' | 'back'>('forward')
-let freezeTimer = 0
-function freezeLayoutForTransition() {
-  layoutFrozen.value = true
-  window.clearTimeout(freezeTimer)
-  // transitionend 正常结束于 onPaneTransitionEnd；此处兜底防 reduced-motion 下事件缺失。
-  freezeTimer = window.setTimeout(() => { layoutFrozen.value = false }, 320)
-}
-function onPaneTransitionEnd(event: TransitionEvent) {
-  if (event.propertyName === '--window-left-width' || event.propertyName === '--window-right-width') {
-    window.clearTimeout(freezeTimer)
-    layoutFrozen.value = false
-  }
-}
-/** 收展检查器：保证右栏宽度变量同步变化（showInspector 也受选中态影响，选中切换不应触发动画）。 */
-function toggleInspector() {
-  if (!inspectorEnabled.value && selectedIds.value.size === 1 && primarySelectedId.value) void loadDetail(primarySelectedId.value)
-  inspectorEnabled.value = !inspectorEnabled.value
-}
-let viewPrefTimer = 0
-function persistViewPreferences(patch: Partial<PreferencesDTO>) {
-  window.clearTimeout(viewPrefTimer)
-  viewPrefTimer = window.setTimeout(() => {
-    void (async () => {
-      try { preferences.value = await assetryClient.savePreferences({ ...preferences.value, ...patch }) }
-      catch (error) { handleError(error, '保存视图偏好失败') }
-    })()
-  }, 240)
-}
-function toggleSidebar() { sidebarOpen.value = !sidebarOpen.value }
-function toggleColor(color: string) {
-  if (!color) { selectedColors.value = []; return }
-  selectedColors.value = selectedColors.value.includes(color)
-    ? selectedColors.value.filter((item) => item !== color)
-    : [...selectedColors.value, color]
-}
-/** 三栏拖拽分割线：pointer capture 拖动；侧栏 180–360px，检查器 180–560px（020 提高详情上限）；拖动期间冻结瀑布流重排。 */
-function startEdgeDrag(edge: 'left' | 'right', event: PointerEvent) {
-  event.preventDefault()
-  const handle = event.currentTarget as HTMLElement
-  handle.setPointerCapture(event.pointerId)
-  const startX = event.clientX
-  const startWidth = edge === 'left' ? sidebarWidth.value : inspectorWidth.value
-  const maxWidth = edge === 'left' ? 360 : 560
-  layoutFrozen.value = true
-  const onMove = (move: PointerEvent) => {
-    const delta = move.clientX - startX
-    const next = edge === 'left' ? startWidth + delta : startWidth - delta
-    const clamped = Math.min(maxWidth, Math.max(180, next))
-    if (edge === 'left') sidebarWidth.value = clamped
-    else inspectorWidth.value = clamped
-  }
-  const onUp = () => {
-    handle.removeEventListener('pointermove', onMove)
-    handle.removeEventListener('pointerup', onUp)
-    handle.removeEventListener('pointercancel', onUp)
-    window.clearTimeout(freezeTimer)
-    freezeTimer = window.setTimeout(() => { layoutFrozen.value = false }, 60)
-  }
-  handle.addEventListener('pointermove', onMove)
-  handle.addEventListener('pointerup', onUp)
-  handle.addEventListener('pointercancel', onUp)
-}
-function selectScopeDirectional(scope: ScopeType) {
-  stageDirection.value = 'forward'
-  selectScope(scope)
-}
-function selectMountDirectional(uid: string, path = '') {
-  stageDirection.value = 'forward'
-  selectMount(uid, path)
-}
-function closePluginStage() {
-  stageDirection.value = 'back'
-  if (activeMountView.value) void setMountView('')
-  activePluginPage.value = null
-}
 const activeDetail = ref<ItemDetailDTO | null>(null)
 const loadingDetail = ref(false)
 const smartViews = ref<SmartViewPreset[]>(loadSmartViews())
@@ -182,72 +80,88 @@ const settingsOpen = ref(false)
 const settingsSection = ref('general')
 const deleteConfirm = ref<PendingDeleteConfirm | null>(null)
 const ctxMenu = reactive({ open: false, itemId: '', x: 0, y: 0 })
-/** 018 M1a 堆叠式 Toast：右下角纵向堆叠，最多 4 条，自动过期，支持撤回动作。 */
-interface ToastEntry { id: number; message: string; showUndo?: boolean }
-const toastStack = ref<ToastEntry[]>([])
-let toastSeq = 0
-const toastTimers = new Map<number, number>()
-function dismissToast(id: number) {
-  window.clearTimeout(toastTimers.get(id))
-  toastTimers.delete(id)
-  toastStack.value = toastStack.value.filter((entry) => entry.id !== id)
-}
-/** 017 M2-B 插件状态：插件列表、侧栏插件页、挂载视图绑定与插件自适应高度。 */
 const plugins = ref<PluginInfoDTO[]>([])
 const activePluginPage = ref<OpenPluginPageEvent | null>(null)
 const mountViewKey = ref('')
 const mountViewBindings = reactive<Record<string, string>>({})
 const pluginHeightsByPlugin = reactive<Record<string, number>>({})
+const viewOptionsOpen = ref(false)
+const isEditingKeyFocus = ref(false)
+
 let mountViewSeq = 0
-let searchTimer = 0
-const refreshScheduler = createRefreshScheduler({
-  now: () => performance.now(),
+let bridgeTimer = 0
+let detailSeq = 0
+let viewPrefTimer = 0
+
+const {
+  sidebarOpen, sidebarWidth, inspectorWidth, layoutFrozen, stageDirection,
+  gridView, gridDensity, showCardTitles, toastStack,
+  freezeLayoutForTransition, onPaneTransitionEnd, toggleSidebar, startEdgeDrag,
+  dismissToast, showToast, syncLayoutFromPreferences, disposeLayoutTimers,
+} = useLayoutState({ initialPrefs: preferences.value })
+
+function errorMessage(error: unknown, fallback = '操作失败') { return error instanceof Error && error.message ? error.message : fallback }
+function handleError(error: unknown, fallback?: string) { showToast(errorMessage(error, fallback)) }
+
+function activeScrollView() {
+  return viewMode.value === 'gallery' ? galleryRef.value : viewMode.value === 'collections' ? feedRef.value : null
+}
+function captureAnchor() {
+  const anchor = activeScrollView()?.getTopAnchor() ?? null
+  return anchor ? { anchorUid: anchor.id, offsetInViewport: -anchor.deltaY } : null
+}
+function restoreAnchor(anchor: { anchorUid: string; offsetInViewport: number } | null) {
+  if (!anchor) return
+  const scrollAnchor: ScrollAnchor = { id: anchor.anchorUid, deltaY: -anchor.offsetInViewport }
+  activeScrollView()?.restoreAnchor(scrollAnchor)
+}
+function resetActiveScroll() { activeScrollView()?.resetScroll() }
+
+const {
+  activeScope, activeMountUid, activeSubPath, activePlatform, assetsOnly,
+  query, semanticEnabled, kindGroup, selectedExts, selectedTags, selectedColors, sortBy, scopePinned,
+  loading, groups, total, revision, nextOffset, loadingMore, availableExts, topTags,
+  isTriageView, isCrossLibrarySearch, hasActiveFilters,
+  invalidateSearch, requestSearch, scheduleSearch, submitHybridSearch, searchNow, refreshSearch, loadMore,
+  toggleColor, toggleAssetsOnly, toggleExt, toggleTag, clearFilters, disposeSearchTimers,
+} = useSearchState({
+  search: (req) => assetryClient.search(req),
+  isScrolling: () => refreshScheduler.isScrolling(),
+  captureAnchor,
+  restoreAnchor,
+  resetActiveScroll,
+  onSelectionSync: () => syncSelection(),
+  onError: (error, fallback) => handleError(error, fallback),
+})
+
+const { refreshScheduler, localWrite, subscribe: subscribeDesktopEvents, dispose: disposeDesktopEvents } = useDesktopEvents({
+  source: assetryClient,
   onRefresh: (action) => {
-    if (writeDepth > 0) return
     invalidateSearch()
-    if (action.searchOnly) {
-      void searchNow(true, 'refresh')
-      return
-    }
+    if (action.searchOnly) { void searchNow(true, 'refresh'); return }
     void Promise.all([refreshBootstrap(), searchNow(true, 'refresh'), refreshBridge(), refreshPlugins()])
   },
+  onOpenSettings: (sec) => openSettings(sec),
+  onSelectItem: (id) => void jumpToItem(id),
+  onNotice: (msg) => showToast(msg, { durationMs: 4800 }),
+  onOpenPluginPage: (event) => openPluginPage(event),
+  onPluginPageClose: (event) => { if (activePluginPage.value?.pluginId === event.pluginId) activePluginPage.value = null },
+  onPluginPageResize: (event) => { pluginHeightsByPlugin[event.pluginId] = event.height },
+  onLineFilter: (event) => {
+    selectScope('all')
+    if (event.filter === 'pins') showToast('已置顶条目显示在顶部小窗，文件在「全部」中')
+  },
+  onPaceChanged: (event) => { document.documentElement.dataset.motionPaused = event.motionPaused ? 'true' : 'false' },
 })
-let hybridSearchState: HybridSearchState = createHybridSearchState()
-const isTriageView = computed(() => activeScope.value === 'triage')
-const isEditingKeyFocus = ref(false)
-function syncEditingFocus(event?: FocusEvent) {
-  const target = event?.target ?? document.activeElement
-  isEditingKeyFocus.value = isEditableElement(target)
-    || (target instanceof HTMLElement && Boolean(target.closest('[contenteditable]:not([contenteditable="false"])')))
-}
-let bridgeTimer = 0
-let searchSeq = 0
-let detailSeq = 0
-let writeDepth = 0
-let searchVersion = 0
-let searchRunning = false
-let searchQueued = false
-type SearchMode = 'reset' | 'refresh'
-let queuedSilent = false
-let queuedMode: SearchMode = 'reset'
-let queuedDispatch: SearchDispatch | undefined
-const toolbarRef = ref<InstanceType<typeof TopToolbar> | null>(null)
-const galleryRef = ref<InstanceType<typeof GalleryView> | null>(null)
-const docsRef = ref<InstanceType<typeof DocsWorkbench> | null>(null)
-const feedRef = ref<InstanceType<typeof CollectionsFeed> | null>(null)
+
 const activeMount = computed(() => activeScope.value === 'mount' ? bootstrap.value.mounts.find((mount) => mount.uid === activeMountUid.value) ?? null : null)
-const isCrossLibrarySearch = computed(() => !scopePinned.value && Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length))
 const viewMode = computed(() => !isCrossLibrarySearch.value && activeScope.value === 'collections' ? 'collections' : !isCrossLibrarySearch.value && activeMount.value?.viewMode === 'docs' ? 'docs' : 'gallery')
 const scopeTitle = computed(() => activeMount.value?.name ?? ({ assets: '资产', all: assetsOnly.value ? '全部 · 精选' : '全部', collections: '收藏夹', untagged: '无标签', mount: '文件夹', triage: '待整理' }[activeScope.value]))
 const scopePillLabel = computed(() => scopePinned.value ? scopeTitle.value : '')
-const hasActiveFilters = computed(() => Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length || selectedColors.value.length || assetsOnly.value))
 const showRediscover = computed(() => activeScope.value === 'all' && viewMode.value === 'gallery' && !hasActiveFilters.value && !pluginStageActive.value)
 const showInspector = computed(() => inspectorEnabled.value && selectedIds.value.size === 1 && activeDetail.value !== null && viewMode.value !== 'docs' && !isTriageView.value)
 const activeDetailReadOnly = computed(() => itemIsReadOnly(activeDetail.value, bootstrap.value.mounts, bootstrap.value.isReadOnly))
-const selectedReadOnly = computed(() => {
-  if (bootstrap.value.isReadOnly || !connected.value) return true
-  return groups.value.some((group) => selectedIds.value.has(group.cover.id) && itemIsReadOnly(group.cover, bootstrap.value.mounts, bootstrap.value.isReadOnly))
-})
+const selectedReadOnly = computed(() => bootstrap.value.isReadOnly || !connected.value || groups.value.some((group) => selectedIds.value.has(group.cover.id) && itemIsReadOnly(group.cover, bootstrap.value.mounts, bootstrap.value.isReadOnly)))
 const ctxMenuItem = computed(() => groups.value.find((group) => group.cover.id === ctxMenu.itemId)?.cover ?? null)
 const ctxMenuReadOnly = computed(() => itemIsReadOnly(ctxMenuItem.value, bootstrap.value.mounts, bootstrap.value.isReadOnly))
 const defaultWritableMountUid = computed(() => {
@@ -256,11 +170,9 @@ const defaultWritableMountUid = computed(() => {
 })
 const smartViewSummary = computed(() => [scopePinned.value ? `范围：${scopePillLabel.value}` : '范围：全库', query.value.trim() && `关键词：「${query.value.trim()}」`, kindGroup.value && `类型：${kindGroupLabel(kindGroup.value)}`, selectedExts.value.length && `格式：${selectedExts.value.join(' ')}`, selectedTags.value.length && `标签：${selectedTags.value.map((tag) => `#${tag}`).join(' ')}`].filter(Boolean).join(' · '))
 const canSetTier = computed(() => groups.value.some((group) => selectedIds.value.has(group.cover.id) && group.cover.space !== 'collection'))
-/** 已启用插件侧栏页（侧栏「扩展工具」分区）。 */
 const sidebarPluginEntries = computed(() => enabledSidebarPages(plugins.value))
 const activePluginKey = computed(() => activePluginPage.value ? `${activePluginPage.value.pluginId}/${activePluginPage.value.pageId}` : '')
 const activePluginEntry = computed(() => sidebarPluginEntries.value.find((entry) => entry.key === activePluginKey.value) ?? null)
-/** 当前文件夹匹配到的插件挂载视图（kinds 按当前列表条目类型比对）。 */
 const currentMountViews = computed(() => matchMountViews(plugins.value, activeMount.value, [...new Set(groups.value.map((group) => group.cover.kind))]))
 const effectiveMountViewKey = computed(() => currentMountViews.value.some((view) => view.key === mountViewKey.value) ? mountViewKey.value : '')
 const activeMountView = computed(() => currentMountViews.value.find((view) => view.key === effectiveMountViewKey.value) ?? null)
@@ -274,69 +186,31 @@ const inspectorResizeHeights = computed(() => {
   }
   return out
 })
-const viewOptionsOpen = ref(false)
-/**
- * 插件槽模态抑制：任意弹窗/菜单/视图调节弹层打开时强制收起原生插件 WebView，防止压盖 Vue 弹窗。
- * 权限确认卡位于设置窗内，由 settingsOpen 覆盖。
- */
+/** 插件槽模态抑制：任意弹窗/菜单/视图调节弹层打开时强制收起原生插件 WebView，防止压盖 Vue 弹窗。 */
 const pluginSlotSuppressed = computed(() => settingsOpen.value || addMountOpen.value || createNoteOpen.value || saveSmartViewOpen.value || Boolean(deleteConfirm.value) || ctxMenu.open || viewOptionsOpen.value)
 
-function showToast(message: string, options?: { showUndo?: boolean; durationMs?: number }) {
-  const id = ++toastSeq
-  toastStack.value = [...toastStack.value.slice(-3), { id, message, showUndo: options?.showUndo }]
-  toastTimers.set(id, window.setTimeout(() => dismissToast(id), options?.durationMs ?? 3600))
+function toggleInspector() {
+  if (!inspectorEnabled.value && selectedIds.value.size === 1 && primarySelectedId.value) void loadDetail(primarySelectedId.value)
+  inspectorEnabled.value = !inspectorEnabled.value
 }
-function errorMessage(error: unknown, fallback = '操作失败') { return error instanceof Error && error.message ? error.message : fallback }
-function handleError(error: unknown, fallback?: string) { showToast(errorMessage(error, fallback)) }
-async function localWrite<T>(operation: () => Promise<T>): Promise<T> {
-  writeDepth++
-  try { return await operation() }
-  finally {
-    writeDepth--
-    // 各业务处理器在完成时刷新；通知只负责外部与异步变更。
-    refreshScheduler.cancel()
-  }
+function persistViewPreferences(patch: Partial<PreferencesDTO>) {
+  window.clearTimeout(viewPrefTimer)
+  viewPrefTimer = window.setTimeout(() => {
+    void (async () => {
+      try { preferences.value = await assetryClient.savePreferences({ ...preferences.value, ...patch }) }
+      catch (error) { handleError(error, '保存视图偏好失败') }
+    })()
+  }, 240)
 }
-function buildSearchReq(offset = 0, limit = PAGE_SIZE, searchMode: SearchReq['searchMode'] = query.value.trim() && semanticEnabled.value ? 'hybrid' : 'keyword'): SearchReq {
-  const hasFilters = Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length)
-  const scope = isTriageView.value ? 'all' : activeScope.value
-  const req: SearchReq = { query: query.value.trim(), scope, scopePinned: scopePinned.value, limit, offset, assetsOnly: activeScope.value === 'assets' || assetsOnly.value }
-  req.sortBy = sortBy.value
-  req.searchMode = searchMode
-  if (selectedColors.value.length) req.colors = [...selectedColors.value]
-  if (activeScope.value === 'mount') { req.mountUid = activeMountUid.value; if (activeSubPath.value) req.relPath = activeSubPath.value }
-  if (activeScope.value === 'collections' && activePlatform.value) req.platform = activePlatform.value
-  if (kindGroup.value) req.kindGroup = kindGroup.value
-  if (selectedExts.value.length) req.exts = [...selectedExts.value]
-  if (selectedTags.value.length) req.tags = [...selectedTags.value]
-  if (hasFilters && !scopePinned.value) { req.scope = assetsOnly.value ? 'assets' : 'all'; delete req.mountUid; delete req.relPath; delete req.platform }
-  return req
+function syncEditingFocus(event?: FocusEvent) {
+  const target = event?.target ?? document.activeElement
+  isEditingKeyFocus.value = isEditableElement(target)
+    || (target instanceof HTMLElement && Boolean(target.closest('[contenteditable]:not([contenteditable="false"])')))
 }
-/** 查询键剥离 limit/offset：revision 刷新与查询变更判断共用。 */
-function currentQueryKey(): string {
-  const { limit: _limit, offset: _offset, ...rest } = buildSearchReq()
-  return JSON.stringify(rest)
-}
-function acceptPageMeta(response: SearchResp) {
-  total.value = response.total; availableExts.value = response.availableExts; topTags.value = response.topTags; nextOffset.value = response.nextOffset
-}
-function activeScrollView() {
-  return viewMode.value === 'gallery' ? galleryRef.value : viewMode.value === 'collections' ? feedRef.value : null
-}
-/** revision 变化刷新前记录当前视口顶部锚点（anchorUid + 相对视口偏移），刷新后立即还原防跳动。 */
-function captureAnchor(): { anchorUid: string; offsetInViewport: number } | null {
-  const anchor = activeScrollView()?.getTopAnchor() ?? null
-  return anchor ? { anchorUid: anchor.id, offsetInViewport: -anchor.deltaY } : null
-}
-function restoreAnchor(anchor: { anchorUid: string; offsetInViewport: number } | null) {
-  if (!anchor) return
-  const scrollAnchor: ScrollAnchor = { id: anchor.anchorUid, deltaY: -anchor.offsetInViewport }
-  activeScrollView()?.restoreAnchor(scrollAnchor)
-}
-/** 只有切筛选/切空间（reset 模式）才回顶；翻页追加与保位刷新不走此路径。 */
-function resetActiveScroll() {
-  activeScrollView()?.resetScroll()
-}
+function selectScopeDirectional(scope: ScopeType) { stageDirection.value = 'forward'; selectScope(scope) }
+function selectMountDirectional(uid: string, path = '') { stageDirection.value = 'forward'; selectMount(uid, path) }
+function closePluginStage() { stageDirection.value = 'back'; if (activeMountView.value) void setMountView(''); activePluginPage.value = null }
+
 function syncSelection() {
   const visibleIds = new Set(groups.value.map((group) => group.cover.id))
   const next = new Set([...selectedIds.value].filter((id) => visibleIds.has(id)))
@@ -354,138 +228,7 @@ async function refreshBootstrap() {
   connected.value = isDesktopConnected()
   try { bootstrap.value = await assetryClient.getBootstrap() } catch (error) { handleError(error, '加载工作区状态失败') }
 }
-async function runSearch(silent = false, mode: SearchMode = 'reset', searchMode: SearchReq['searchMode'] = 'keyword', dispatch?: SearchDispatch) {
-  const seq = ++searchSeq
-  const version = searchVersion
-  const request = buildSearchReq(0, PAGE_SIZE, searchMode)
-  const { limit: _limit, offset: _offset, ...queryWithoutPaging } = request
-  const queryKey = JSON.stringify(queryWithoutPaging)
-  // 查询键变化或首屏无 revision 时强制走 reset（回顶）；同查询后台变更走 refresh（锚点保位）。
-  const reset = mode === 'reset' || queryKey !== activeQueryKey || !revision.value
-  if (!silent) loading.value = true
-  const anchor = reset ? null : captureAnchor()
-  const previousRevision = revision.value
-  let superseded = false
-  const acceptDispatch = () => !dispatch || isCurrentHybridResponse(hybridSearchState, { ...dispatch, mode: searchMode === 'hybrid' ? 'hybrid' : 'keyword' })
-  try {
-    if (reset) {
-      const response = await assetryClient.search(buildSearchReq(0, PAGE_SIZE, searchMode))
-      if (seq !== searchSeq || version !== searchVersion || !acceptDispatch()) { superseded = true; return }
-      groups.value = response.groups; revision.value = response.revision; acceptPageMeta(response); activeQueryKey = queryKey
-      syncSelection()
-      await nextTick(); resetActiveScroll()
-    } else {
-      // 同查询刷新：按当前已载条数补拉窗口（超 1000 自动分页补拉至已载页数），revision 未变则不替换 groups 免抖动。
-      const pageSizes = refreshPageSizes(groups.value.length)
-      let merged: ItemGroupDTO[] = []
-      let last: SearchResp | null = null
-      let offset = 0
-      for (const size of pageSizes) {
-        const response = await assetryClient.search(buildSearchReq(offset, size, searchMode))
-        if (seq !== searchSeq || version !== searchVersion || !acceptDispatch()) { superseded = true; return }
-        last = response
-        merged = appendDedup(merged, response.groups, groupKey)
-        offset += size
-        if (response.nextOffset < 0) break
-      }
-      if (!last) return
-      acceptPageMeta(last); activeQueryKey = queryKey
-      if (last.revision === previousRevision && merged.length === groups.value.length) return
-      const reused = reuseUnchanged(groups.value, merged)
-      revision.value = last.revision
-      if (reused !== groups.value) {
-        groups.value = reused
-        syncSelection()
-        await nextTick()
-        if (!refreshScheduler.isScrolling()) restoreAnchor(anchor)
-      }
-    }
-  } catch (error) { if (!superseded && seq === searchSeq && version === searchVersion && acceptDispatch()) handleError(error, '检索条目失败') }
-  finally { if (seq === searchSeq) loading.value = false }
-}
-async function requestSearch(silent = false, mode: SearchMode = 'reset', dispatch?: SearchDispatch) {
-  if (searchRunning) { queuedSilent = silent; queuedMode = mode; queuedDispatch = dispatch; searchQueued = true; searchSeq++; loading.value = true; return }
-  searchRunning = true
-  try {
-    let jobSilent = silent
-    let jobMode = mode
-    let jobDispatch = dispatch
-    do {
-      searchQueued = false
-      const version = searchVersion
-      const jobSearchMode = jobDispatch?.mode ?? (query.value.trim() && semanticEnabled.value ? 'hybrid' : 'keyword')
-      await runSearch(jobSilent, jobMode, jobSearchMode, jobDispatch)
-      if (searchQueued) { jobSilent = queuedSilent; jobMode = queuedMode; jobDispatch = queuedDispatch }
-      else if (version !== searchVersion) { searchQueued = true; jobSilent = silent; jobMode = 'reset'; jobDispatch = dispatch }
-    } while (searchQueued)
-  } finally { searchRunning = false }
-}
-function invalidateSearch() { searchVersion++ }
-function hybridFilterKey(): string {
-  const request = buildSearchReq()
-  const { query: _query, searchMode: _searchMode, limit: _limit, offset: _offset, ...filters } = request
-  return JSON.stringify(filters)
-}
-function dispatchHybridTick(flush = false) {
-  window.clearTimeout(searchTimer)
-  const tick = flush ? flushHybridSearch(hybridSearchState) : tickHybridSearch(hybridSearchState, performance.now())
-  hybridSearchState = tick.state
-  if (!tick.dispatches.length) {
-    if (hybridSearchState.pending) {
-      const delay = Math.max(0, Math.min(hybridSearchState.keywordReadyAt, hybridSearchState.hybridReadyAt) - performance.now())
-      searchTimer = window.setTimeout(() => dispatchHybridTick(), delay)
-    }
-    return
-  }
-  invalidateSearch()
-  for (const dispatch of tick.dispatches) void requestSearch(false, 'reset', dispatch)
-}
-function scheduleSearch(immediate = false) {
-  hybridSearchState = updateHybridSearch(hybridSearchState, {
-    query: query.value, semanticEnabled: semanticEnabled.value,
-    filterKey: hybridFilterKey(), immediate,
-  }, performance.now())
-  dispatchHybridTick()
-}
-function submitHybridSearch() { dispatchHybridTick(true) }
-function cancelPendingHybridSearch() {
-  hybridSearchState = cancelHybridSearch(hybridSearchState)
-  window.clearTimeout(searchTimer)
-}
-function primeImmediateHybridSearch() {
-  hybridSearchState = updateHybridSearch(hybridSearchState, {
-    query: query.value, semanticEnabled: semanticEnabled.value,
-    filterKey: hybridFilterKey(), immediate: true,
-  }, performance.now())
-}
-function searchNow(silent = false, mode: SearchMode = 'reset') {
-  cancelPendingHybridSearch()
-  primeImmediateHybridSearch()
-  return requestSearch(silent, mode)
-}
-function refreshSearch() { invalidateSearch(); void searchNow(true, 'refresh') }
-/** 滚动距底部续载：Gallery/CollectionsFeed 在距底 <= 2 视口高时触发，沿用最终检索模式。 */
-/** 019：可见区优先同步是尽力而为，失败静默（队列退回创建时间顺序）。 */
-function reportThumbPriority(ids: string[]) {
-  void assetryClient.setThumbPriority({ itemIds: ids }).catch(() => {})
-}
-async function loadMore() {
-  if (loadingMore.value || searchRunning) return
-  if (!hasNextPage({ nextOffset: nextOffset.value, loadingMore: loadingMore.value, loadedCount: groups.value.length })) return
-  const seq = searchSeq
-  const version = searchVersion
-  const queryKey = activeQueryKey
-  const offset = nextOffset.value
-  loadingMore.value = true
-  try {
-    const response = await assetryClient.search(buildSearchReq(offset, PAGE_SIZE))
-    if (seq !== searchSeq || version !== searchVersion || queryKey !== currentQueryKey()) return
-    if (response.revision !== revision.value) { refreshSearch(); return }
-    groups.value = appendDedup(groups.value, response.groups, groupKey)
-    acceptPageMeta(response)
-  } catch (error) { handleError(error, '加载更多条目失败') }
-  finally { loadingMore.value = false }
-}
+function reportThumbPriority(ids: string[]) { void assetryClient.setThumbPriority({ itemIds: ids }).catch(() => {}) }
 async function loadDetail(id: string) {
   if (!id || !isDesktopConnected()) return
   const seq = ++detailSeq
@@ -496,20 +239,12 @@ async function loadDetail(id: string) {
 }
 async function refreshAll(silent = true) { invalidateSearch(); await Promise.all([refreshBootstrap(), searchNow(silent, 'refresh')]); if (selectedIds.value.size === 1 && primarySelectedId.value) void loadDetail(primarySelectedId.value) }
 async function refreshBridge() { if (!connected.value) return; try { bridge.value = await assetryClient.getBridgeStatus() } catch { /* 设置窗内展示具体错误 */ } }
-async function refreshPlugins() {
-  if (!connected.value) return
-  try { plugins.value = await assetryClient.listPlugins() } catch { /* 保持旧列表，下次变更通知重试 */ }
-}
-/** 侧栏点击插件页或宿主事件打开插件页：切走普通视图，中央主区挂 PluginSlotHost。 */
+async function refreshPlugins() { if (!connected.value) return; try { plugins.value = await assetryClient.listPlugins() } catch { /* 保持旧列表，下次变更通知重试 */ } }
 function openPluginPage(event: OpenPluginPageEvent) {
   const entry = sidebarPluginEntries.value.find((item) => item.pluginId === event.pluginId && item.pageId === event.pageId)
   activePluginPage.value = { pluginId: event.pluginId, pageId: event.pageId, page: entry?.page || event.page }
 }
-function openPluginPageFromSidebar(entry: PluginSidebarEntry) {
-  stageDirection.value = 'forward'
-  openPluginPage({ pluginId: entry.pluginId, pageId: entry.pageId, page: entry.page })
-}
-/** 同步当前文件夹的插件视图绑定（本机缓存优先，未命中再向后端取）。 */
+function openPluginPageFromSidebar(entry: PluginSidebarEntry) { stageDirection.value = 'forward'; openPluginPage({ pluginId: entry.pluginId, pageId: entry.pageId, page: entry.page }) }
 async function syncMountViewBinding() {
   const seq = ++mountViewSeq
   const uid = activeScope.value === 'mount' ? activeMountUid.value : ''
@@ -537,19 +272,10 @@ async function refreshCorrupt() { if (!connected.value) return; try { corrupt.va
 
 function selectScope(scope: ScopeType) { activePluginPage.value = null; activeScope.value = scope; activeMountUid.value = ''; activeSubPath.value = ''; activePlatform.value = ''; scopePinned.value = !['all', 'assets'].includes(scope); assetsOnly.value = false; if (scope === 'triage') clearSelection(); void syncMountViewBinding(); void searchNow() }
 function selectMount(uid: string, path = '') { activePluginPage.value = null; activeScope.value = 'mount'; activeMountUid.value = uid; activeSubPath.value = path; activePlatform.value = ''; scopePinned.value = true; void syncMountViewBinding(); void searchNow() }
-function toggleAssetsOnly() {
-  if (activeScope.value === 'assets') { activeScope.value = 'all'; assetsOnly.value = false }
-  else if (activeScope.value === 'all') { activeScope.value = 'assets'; assetsOnly.value = false }
-  else assetsOnly.value = !assetsOnly.value
-  void searchNow()
-}
-function toggleExt(ext: string) { selectedExts.value = selectedExts.value.includes(ext) ? selectedExts.value.filter((item) => item !== ext) : [...selectedExts.value, ext]; void searchNow() }
-function toggleTag(tag: string) { selectedTags.value = selectedTags.value.includes(tag) ? selectedTags.value.filter((item) => item !== tag) : [...selectedTags.value, tag]; void searchNow() }
-function clearFilters() { query.value = ''; kindGroup.value = ''; selectedExts.value = []; selectedTags.value = []; selectedColors.value = []; assetsOnly.value = false; activeSubPath.value = ''; void searchNow() }
+
 watch(query, () => scheduleSearch())
 watch(kindGroup, () => { invalidateSearch(); void searchNow() })
 watch(activePlatform, () => { invalidateSearch(); void searchNow() })
-// 018 M1a / 021：侧栏或检查器实际收展变化时冻结画廊重排（覆盖首卡选中展开检查器）；视图偏好防抖落盘；排序与主色变更即时重查。
 watch([sidebarOpen, inspectorEnabled, showInspector], ([nextLeft, , nextRight], [prevLeft, , prevRight]) => {
   if (nextLeft !== prevLeft || nextRight !== prevRight) freezeLayoutForTransition()
 })
@@ -558,8 +284,8 @@ watch(gridDensity, (next) => { if (connected.value) void persistViewPreferences(
 watch(showCardTitles, (next) => { if (connected.value) void persistViewPreferences({ showCardTitles: next }) })
 watch(sortBy, () => { invalidateSearch(); void searchNow() })
 watch(selectedColors, () => { invalidateSearch(); void searchNow() })
-async function expandMount(uid: string) { if (treeLoading[uid]) return; treeLoading[uid] = true; try { treeByMount[uid] = await assetryClient.listTreeNodes(uid) } catch (error) { handleError(error, '读取子目录失败') } finally { treeLoading[uid] = false } }
 
+async function expandMount(uid: string) { if (treeLoading[uid]) return; treeLoading[uid] = true; try { treeByMount[uid] = await assetryClient.listTreeNodes(uid) } catch (error) { handleError(error, '读取子目录失败') } finally { treeLoading[uid] = false } }
 function selectItem(id: string, event: MouseEvent | KeyboardEvent) {
   ctxMenu.open = false
   const range = event.shiftKey
@@ -577,7 +303,6 @@ function selectItem(id: string, event: MouseEvent | KeyboardEvent) {
 }
 function navigateItem(id: string) {
   if (!id) return
-  // Markdown 相对链接目标不在当前已载列表时跨空间精准定位（不静默丢失选择）。
   if (!groups.value.some((group) => group.cover.id === id)) { void jumpToItem(id); return }
   selectedIds.value = new Set([id]); primarySelectedId.value = id; lastAnchorId.value = id; void loadDetail(id)
 }
@@ -607,7 +332,6 @@ async function createNote(payload: { mountUid?: string; title: string; body: str
   try { const created = await localWrite(() => assetryClient.createNote(payload)); createNoteOpen.value = false; showToast(payload.journalToday ? '已写入今日日记' : `已创建「${created.title || '新笔记'}」`); await refreshAll(); selectedIds.value = new Set([created.id]); primarySelectedId.value = created.id; activeDetail.value = created; await nextTick(); if (created.mountUid) selectMount(created.mountUid) }
   catch (error) { handleError(error, '创建笔记失败') }
 }
-/** 来源与衍生血缘共用的精准跳转：按目标真实空间切换范围后定位条目。 */
 async function jumpToItem(uid: string) {
   try {
     const detail = await assetryClient.getItem(uid)
@@ -616,7 +340,6 @@ async function jumpToItem(uid: string) {
     else selectScope('all')
     query.value = ''; selectedExts.value = []; selectedTags.value = []; kindGroup.value = ''; scopePinned.value = true
     await searchNow(true); selectedIds.value = new Set([detail.id]); primarySelectedId.value = detail.id; activeDetail.value = detail; inspectorEnabled.value = true
-    // 目标组不在已载首页内时逐页补拉，直到其出现或无下一页（上限 10 页防异常死循环），保证卡片精准定位可见。
     let pageGuard = 0
     while (!groups.value.some((group) => group.cover.id === detail.id) && nextOffset.value >= 0 && pageGuard++ < 10) await loadMore()
     await nextTick(); if (viewMode.value === 'gallery') await galleryRef.value?.focusItem(detail.id); else if (viewMode.value === 'collections') await feedRef.value?.focusItem(detail.id)
@@ -629,10 +352,6 @@ async function updateCapability(uid: string, capability: MountCapability) { try 
 async function rescanMount(uid: string) { try { await assetryClient.rescanMount(uid); showToast('已触发目录重扫'); delete treeByMount[uid] } catch (error) { handleError(error, '重扫失败') } }
 async function removeMount(uid: string) { try { await localWrite(() => assetryClient.removeMount(uid)); if (activeMountUid.value === uid) selectScope('all'); showToast('已移除挂载，磁盘文件未改动'); await refreshAll() } catch (error) { handleError(error, '移除挂载失败') } }
 async function relocateMount(uid: string) { try { const path = await assetryClient.pickDirectory('重新指定文件夹位置'); if (!path) return; const mount = await localWrite(() => assetryClient.relocateMount({ mountUid: uid, newPath: path })); showToast(`已重新连接「${mount.name}」`); await refreshAll() } catch (error) { handleError(error, '重定位失败') } }
-/**
- * 智能视图一次性无损合并迁移（017 M1-B3）：后端优先按 id 合并 localStorage 旧条目，
- * 仅在后端保存成功后删除旧键并落迁移标记；失败保留本地并提示，下次启动重试。
- */
 async function migrateSmartViews(prefs: PreferencesDTO) {
   const backendViews = normalizeSmartViews(prefs.smartViews)
   const localViews = loadSmartViews()
@@ -645,7 +364,6 @@ async function migrateSmartViews(prefs: PreferencesDTO) {
   smartViews.value = merged
   if (smartViewsMigrationDone()) return
   if (!hasUnmigrated) {
-    // 本地旧条目均已在后端（或本地为空）：直接清理旧键并落标记，不重复写后端。
     if (localViews.length) clearStoredSmartViews()
     markSmartViewsMigrated()
     return
@@ -655,21 +373,14 @@ async function migrateSmartViews(prefs: PreferencesDTO) {
     smartViews.value = saved
     clearStoredSmartViews()
     markSmartViewsMigrated()
-  } catch {
-    showToast('智能视图迁移未完成，已保留本地备份，稍后将自动重试')
-  }
+  } catch { showToast('智能视图迁移未完成，已保留本地备份，稍后将自动重试') }
 }
-/** 智能视图增删统一落盘 preferences.json；离线浏览器预览回退本地存储；失败回滚并提示。 */
 async function persistSmartViews(next: SmartViewPreset[]) {
   const previous = smartViews.value
   smartViews.value = next
   if (!connected.value) { saveSmartViews(next); return }
-  try {
-    smartViews.value = await assetryClient.saveSmartViews(next)
-  } catch (error) {
-    smartViews.value = previous
-    handleError(error, '保存智能视图失败')
-  }
+  try { smartViews.value = await assetryClient.saveSmartViews(next) }
+  catch (error) { smartViews.value = previous; handleError(error, '保存智能视图失败') }
 }
 async function saveSmartView(name: string) {
   const preset: SmartViewPreset = { id: `sv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name, query: query.value.trim(), scope: activeScope.value, mountUid: activeScope.value === 'mount' ? activeMountUid.value : undefined, platform: activePlatform.value, kindGroup: kindGroup.value, exts: [...selectedExts.value], tags: [...selectedTags.value], scopePinned: scopePinned.value, assetsOnly: assetsOnly.value, relPath: activeScope.value === 'mount' && activeSubPath.value ? activeSubPath.value : undefined, createdAt: new Date().toISOString() }
@@ -684,9 +395,7 @@ function openSettings(section = 'general') { settingsSection.value = section || 
 function preferencesSaved(next: PreferencesDTO) {
   preferences.value = { ...EMPTY_PREFERENCES, ...next }
   applyPreferencesTheme(preferences.value)
-  if (next.gridView) gridView.value = next.gridView
-  if (typeof next.gridDensity === 'number') gridDensity.value = next.gridDensity
-  if (typeof next.showCardTitles === 'boolean') showCardTitles.value = next.showCardTitles
+  syncLayoutFromPreferences(next)
 }
 async function resolvePairing(approve: boolean) { try { await assetryClient.resolvePairing(approve); showToast(approve ? '已允许扩展配对' : '已拒绝本次配对'); await refreshBridge() } catch (error) { handleError(error, '处理配对失败') } }
 async function recover(mode: 'backup' | 'readonly') { try { if (mode === 'backup') await assetryClient.recoverFromBackup(); else await assetryClient.openCorruptReadOnly(); showToast(mode === 'backup' ? '已从最近备份恢复' : '已以只读保护模式打开'); await Promise.all([refreshAll(), refreshCorrupt()]) } catch (error) { handleError(error, '恢复失败'); await refreshCorrupt() } }
@@ -706,10 +415,10 @@ function globalKeydown(event: KeyboardEvent) {
   if (!mod && !event.altKey && event.key === 'Enter' && primarySelectedId.value) { event.preventDefault(); void openItem({ itemId: primarySelectedId.value, action: 'default' }); return }
   if (!mod && !event.altKey && event.key === ' ' && primarySelectedId.value) { event.preventDefault(); void openItem({ itemId: primarySelectedId.value, action: 'quicklook' }); return }
 }
-let unsubs: Array<() => void> = []
+
 onMounted(async () => {
   window.addEventListener('hashchange', onHashChange)
-  if (isMini.value) return // 迷你浮窗页只跑 MiniPopoverView，不拉主窗 bootstrap/搜索
+  if (isMini.value) return
   applyPreferencesTheme(preferences.value)
   const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
   systemTheme = systemThemeQuery
@@ -718,29 +427,7 @@ onMounted(async () => {
   window.addEventListener('focusin', syncEditingFocus)
   window.addEventListener('focusout', syncEditingFocus)
   syncEditingFocus()
-  unsubs = [
-    assetryClient.onAssetryChanged((reason) => {
-      if (writeDepth > 0) { refreshScheduler.cancel(); return }
-      refreshScheduler.notify(reason)
-    }),
-    assetryClient.onOpenSettings((sec) => openSettings(sec)),
-    assetryClient.onSelectItem((id) => void jumpToItem(id)),
-    assetryClient.onNotice((msg) => showToast(msg, { durationMs: 4800 })),
-    assetryClient.onOpenPluginPage((event) => openPluginPage(event)),
-    assetryClient.onPluginPageClose((event) => {
-      if (activePluginPage.value?.pluginId === event.pluginId) activePluginPage.value = null
-    }),
-    assetryClient.onPluginPageResize((event) => { pluginHeightsByPlugin[event.pluginId] = event.height }),
-    // 017 M3 挂线溢出卡：跳主窗并带筛选（pins/recent 均落全部作用域，最近条目为默认排序首屏）。
-    assetryClient.onLineFilter((event) => {
-      selectScope('all')
-      if (event.filter === 'pins') showToast('已置顶条目显示在顶部小窗，文件在「全部」中')
-    }),
-    // 018 M2 系统负载节流：pace 事件切 html[data-motion-paused]（分组件语义降级，不全局秒杀动效）。
-    assetryClient.onPaceChanged((event) => {
-      document.documentElement.dataset.motionPaused = event.motionPaused ? 'true' : 'false'
-    }),
-  ]
+  subscribeDesktopEvents()
   await Promise.all([refreshAll(false), refreshBridge(), refreshCorrupt(), refreshPlugins()])
   if (bootstrap.value.bannerToast) showToast(bootstrap.value.bannerToast, { durationMs: 5200 })
   if (connected.value) {
@@ -752,7 +439,18 @@ onMounted(async () => {
     bridgeTimer = window.setInterval(() => void refreshBridge(), 3000)
   }
 })
-onBeforeUnmount(() => { refreshScheduler.cancel(); window.removeEventListener('keydown', globalKeydown); window.removeEventListener('focusin', syncEditingFocus); window.removeEventListener('focusout', syncEditingFocus); window.removeEventListener('hashchange', onHashChange); systemTheme?.removeEventListener('change', onSystemThemeChange); for (const fn of unsubs) fn(); for (const timer of [searchTimer, bridgeTimer, freezeTimer, viewPrefTimer]) window.clearTimeout(timer); for (const timer of toastTimers.values()) window.clearTimeout(timer) })
+onBeforeUnmount(() => {
+  disposeDesktopEvents()
+  disposeSearchTimers()
+  disposeLayoutTimers()
+  window.removeEventListener('keydown', globalKeydown)
+  window.removeEventListener('focusin', syncEditingFocus)
+  window.removeEventListener('focusout', syncEditingFocus)
+  window.removeEventListener('hashchange', onHashChange)
+  systemTheme?.removeEventListener('change', onSystemThemeChange)
+  window.clearInterval(bridgeTimer)
+  window.clearTimeout(viewPrefTimer)
+})
 </script>
 
 <template>

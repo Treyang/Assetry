@@ -105,8 +105,10 @@ func TestVueShellDualWindowPreferencesAndFacadeDropIngest(t *testing.T) {
 			defer mainMu.Unlock()
 			fn()
 		},
-		DropIngest: func(paths []string, targetMountUID string) (int, error) {
-			return ctrl.ingestDroppedPathsForMount(paths, targetMountUID)
+		System: facade.SystemHooks{
+			DropIngest: func(paths []string, targetMountUID string) (int, error) {
+				return ctrl.ingestDroppedPathsForMount(paths, targetMountUID)
+			},
 		},
 	})
 	res, err := svc.IngestDroppedFiles(context.Background(), facade.DropFilesRequest{Paths: []string{sample}})

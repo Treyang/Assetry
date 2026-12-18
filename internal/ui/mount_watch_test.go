@@ -233,3 +233,62 @@ func TestDocumentWatchSelfEchoSuppressedAndExternalFires(t *testing.T) {
 		t.Fatalf("路径夹具异常：%s", absPath)
 	}
 }
+
+// TestFocusScanSkipsWatchedMountsAndFallsBack 验证 022 聚焦扫描降噪：
+// 已有健康 FSEvents 监听覆盖的小型文本挂载在获焦时跳过全盘扫描，未监听挂载仍照常扫描，
+// 且手动全量重扫（scanAllMountsAsync）不受跳过规则影响。
+func TestFocusScanSkipsWatchedMountsAndFallsBack(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	t.Cleanup(ctrl.stopAllFileWatchers)
+
+	watchedMount := addWatchMount(t, ctrl, "已监听笔记", map[string]string{
+		"note.md": "# 笔记\n",
+	})
+	// 超 200 条的挂载不会被 FSEvents 监听覆盖，应作为聚焦扫描兜底目标。
+	bigFiles := make(map[string]string, 201)
+	for i := 0; i < 201; i++ {
+		bigFiles[fmt.Sprintf("f_%03d.md", i)] = "# 文档\n"
+	}
+	unwatchedMount := addWatchMount(t, ctrl, "未监听大挂载", bigFiles)
+
+	var scanned []string
+	ctrl.mountScanTriggerFn = func(uid string) {
+		scanned = append(scanned, uid)
+	}
+
+	ctrl.onVueWindowFocus()
+
+	hasUID := func(list []string, target string) bool {
+		for _, u := range list {
+			if u == target {
+				return true
+			}
+		}
+		return false
+	}
+	if hasUID(scanned, watchedMount.UID) {
+		t.Fatalf("已有健康监听覆盖的挂载不应被聚焦扫描重复全盘遍历，scanned=%v", scanned)
+	}
+	if !hasUID(scanned, unwatchedMount.UID) {
+		t.Fatalf("未被监听覆盖的挂载必须在聚焦扫描中兜底扫到，scanned=%v", scanned)
+	}
+
+	// 手动全量重扫必须包含所有在线挂载（含已监听挂载）。
+	scanned = nil
+	ctrl.scanAllMountsAsync()
+	if !hasUID(scanned, watchedMount.UID) || !hasUID(scanned, unwatchedMount.UID) {
+		t.Fatalf("手动全量重扫应覆盖全部在线挂载，scanned=%v", scanned)
+	}
+
+	// 停止监听后，再次获焦（过节流窗口）应对原已监听挂载自动回退聚焦扫描。
+	ctrl.stopAllFileWatchers()
+	ctrl.watchFilesFn = func(ctx context.Context, path string, opts mygo.FileWatchOptions) (*mygo.FileWatcher, error) {
+		return nil, mygo.ErrWatchLimit
+	}
+	ctrl.lastFocusScanAt = time.Time{}
+	scanned = nil
+	ctrl.onVueWindowFocus()
+	if !hasUID(scanned, watchedMount.UID) {
+		t.Fatalf("监听降级后聚焦扫描应自动兜底该挂载，scanned=%v", scanned)
+	}
+}

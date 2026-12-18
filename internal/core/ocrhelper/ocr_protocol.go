@@ -35,6 +35,26 @@ type OCRRequest struct {
 	Text string `json:"text,omitempty"` // embed(mode=text) 待嵌入文本；其余操作省略
 }
 
+type highPriorityCtxKey struct{}
+
+// WithHighPriority 标记该次 Swift Helper 调用为交互高优（如实时混合搜索、可见视口缩略图），
+// 在常驻进程池槽位争抢时优先于后台批处理任务获取空闲槽位。
+func WithHighPriority(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, highPriorityCtxKey{}, true)
+}
+
+// IsHighPriority 返回上下文是否带有交互高优标记。
+func IsHighPriority(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(highPriorityCtxKey{}).(bool)
+	return v
+}
+
 // OCRClient 抽象「对一张图执行一次 Helper 调用」，便于单测注入替身。
 type OCRClient interface {
 	Run(ctx context.Context, req OCRRequest) (OCRHelperResult, error)

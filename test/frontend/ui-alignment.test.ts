@@ -127,8 +127,9 @@ test('图标去重影：旧自相交齿轮与双框分诊图标已移除，新�
 
 test('检查器拖拽上限已提高：指针与键盘均为 560', () => {
   const vue = read('App.vue')
-  assert.match(vue, /Math\.min\(maxWidth, Math\.max\(180, next\)\)/, '指针拖拽钳位存在')
-  assert.match(vue, /edge === 'left' \? 360 : 560/, '右栏上限 560、左栏 360')
+  const layout = read('composables/useLayoutState.ts')
+  assert.match(layout, /Math\.min\(maxWidth, Math\.max\(180, next\)\)/, '指针拖拽钳位存在')
+  assert.match(layout, /edge === 'left' \? 360 : 560/, '右栏上限 560、左栏 360')
   assert.match(vue, /Math\.min\(560, inspectorWidth \+ 8\)/, '键盘右栏上限 560')
 })
 

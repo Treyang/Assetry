@@ -195,10 +195,15 @@ func TestRebuildEmbeddingsFacadeTriggersPump(t *testing.T) {
 	seedHybridNotes(t, f)
 	triggers := 0
 	svc := NewService(Options{
-		Store: f.store, RunOnMain: f.runner.runOnMain,
-		TriggerEmbeddings: func() { triggers++ },
-		OpenHandler:       func(string, string) error { return nil },
-		ClipboardWriter:   func(string) error { return nil },
+		Store:     f.store,
+		RunOnMain: f.runner.runOnMain,
+		Background: BackgroundHooks{
+			TriggerEmbeddings: func() { triggers++ },
+		},
+		System: SystemHooks{
+			OpenHandler:     func(string, string) error { return nil },
+			ClipboardWriter: func(string) error { return nil },
+		},
 	})
 	if err := svc.RebuildEmbeddings(context.Background()); err != nil {
 		t.Fatalf("RebuildEmbeddings 失败: %v", err)
