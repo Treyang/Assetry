@@ -98,6 +98,12 @@ func (a *AppController) buildFacadeService() *facade.Service {
 				}
 				return a.view.MainBannerToast
 			},
+			GetDesktopIntegrationStatus: func() facade.DesktopIntegrationStatusDTO {
+				return a.facadeGetDesktopIntegrationStatus()
+			},
+			SetOpenAtLogin: func(enabled bool) (facade.DesktopIntegrationStatusDTO, error) {
+				return a.facadeSetOpenAtLogin(enabled)
+			},
 		},
 		Background: facade.BackgroundHooks{
 			TriggerOCR:         func() { a.pumpOCR() },
@@ -129,7 +135,7 @@ func (a *AppController) buildFacadeService() *facade.Service {
 		Preference: facade.PreferenceHooks{
 			GetPreferences: func() facade.PreferencesDTO { return a.preferencesToFacadeDTO() },
 			SavePreferences: func(dto facade.PreferencesDTO) (facade.PreferencesDTO, error) {
-				return a.applyFacadePreferencesDTO(dto), nil
+				return a.applyFacadePreferencesDTOValidated(dto)
 			},
 			SaveSmartViews: func(views []facade.SmartViewPresetDTO) ([]facade.SmartViewPresetDTO, error) {
 				return a.saveSmartViewsNow(views)

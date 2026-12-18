@@ -29,6 +29,8 @@ import (
 type LaunchOptions struct {
 	ExpandNotchOnLaunch bool
 	CustomHubDataDir    string
+	StartHidden         bool // 开机自启或 --start-hidden 时仅静默驻留顶部刘海，不弹主窗口
+	AllowMultiInstance  bool // 隔离冒烟测试传 ASSETRY_ALLOW_MULTI_INSTANCE=1 跳过单实例锁
 }
 
 // AppController 协调纯 Go 核心、Vue 3 主窗、原生 Metal 顶部刘海、异步收容与后台队列。
@@ -224,6 +226,16 @@ type AppController struct {
 	prefsNeedsCorruptBackup bool
 	prefsLoadErr            string
 	prefsQuitting           bool
+
+	// 023：全局快捷键、开机登录项与静默自启控制（生产由 Run 启接线，单测经 override 注入防触碰宿主机）。
+	hotkeysWiringEnabled    bool
+	startSilentOnLaunch     bool
+	hotkeyMu                sync.Mutex
+	registeredHotkeys       []string
+	hotkeyStatuses          []facade.HotkeyActionStatusDTO
+	hotkeyRegistrarOverride hotkeyRegistrar
+	loginItemOverride       loginItemBackend
+	hotkeyTriggerOverride   func(action string)
 }
 
 func Run(opts LaunchOptions) error {
@@ -233,6 +245,18 @@ func Run(opts LaunchOptions) error {
 		prefsInitialized: true, mountScanInProgress: make(map[string]bool),
 	}
 	ctrl.store.SetNotifier(ctrl)
+	// 023：单实例护栏（二次启动唤醒已有窗口）；隔离测试传 AllowMultiInstance 跳过防撞生产实例。
+	mygo.App.SetName(core.AppName)
+	mygo.App.SetVersion(core.AppVersion)
+	mygo.App.OnSecondInstance(func(args []string, _ string) {
+		ctrl.handleSecondInstance(args)
+	})
+	if !opts.AllowMultiInstance && !mygo.App.RequestSingleInstanceLock() {
+		return nil
+	}
+	// 023：生产路径启用全局快捷键与登录项接线；开机自动启动或显式 --start-hidden 时静默驻留刘海。
+	ctrl.hotkeysWiringEnabled = true
+	ctrl.startSilentOnLaunch = opts.StartHidden || mygo.App.WasOpenedAtLogin()
 	// 017 M4：生产路径开启截屏接管接线并注册退出信号兜底（测试夹具不置位，不触碰系统偏好）。
 	ctrl.captureWiringEnabled = true
 	ctrl.installCaptureSignalHandler(nil)
@@ -276,6 +300,7 @@ func Run(opts LaunchOptions) error {
 		ctrl.startBridgeServer()
 		ctrl.launchHubOnStart(opts.CustomHubDataDir)
 		ctrl.syncNotchVisibilityFromPrefs()
+		ctrl.syncGlobalHotkeysFromPrefs()
 	})
 	return mygo.App.Run()
 }
@@ -366,7 +391,13 @@ func (a *AppController) onLibraryBound() {
 	a.destroyPluginMiniSlot()
 	// 017 M4：库绑定后按「启动自动接管」偏好启动截屏接管与目录监听（冲突只提示不强行覆盖）。
 	a.initCaptureOnLibraryBound()
-	a.showVueMainWindow()
+	// 023：开机自动启动静默驻留顶部刘海不弹主窗（仅首启生效一次，库异常损坏或后续重绑仍照常打开主窗）。
+	if a.startSilentOnLaunch && (a.store == nil || !a.store.CorruptState.IsActive) {
+		a.startSilentOnLaunch = false
+	} else {
+		a.startSilentOnLaunch = false
+		a.showVueMainWindow()
+	}
 	a.syncNotchWindowBounds()
 	a.invalidateAll()
 	if q := a.ocrQueue(); q != nil {

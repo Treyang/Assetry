@@ -1,6 +1,6 @@
 # assetry · 技术架构
 
-**更新**：2026-12-18　**关联**：v0.1/v0.2 主体代码与 006–021 均已合入 `main`，022 工程还债与调度治理在 `refactor/022-engineering-debt` 完成实现与全量验证；数据模型、库布局与接口契约以本文为准
+**更新**：2026-12-19　**关联**：v0.1/v0.2 主体代码与 006–022 均已合入 `main`，023 本地 macOS `.app` 打包、开机静默常驻与全局快捷键已在 `feat/023-macos-app-launch-hotkeys` 完成实现与 `/Applications/Assetry.app` 实机验收；数据模型、库布局与接口契约以本文为准
 
 ## 一、模块图（Mermaid）
 
@@ -570,3 +570,18 @@ flowchart LR
   - **Swift 常驻池高优车道（`internal/core/ocrhelper/pool.go`、`ocr_protocol.go`）**：新增 `WithHighPriority(ctx)` 与双等待队列（`highWaiters` / `normalWaiters`），槽位争抢时实时混合搜索（`EmbedTextForQuery`）与前端可见视口缩略图（`ThumbJob.HighPriority`）优先于后台 OCR / 嵌入回填获取空闲槽位，取消上下文自动接力唤醒不泄漏槽位；
   - **聚焦扫描降噪（`internal/ui/mount_scan.go`）**：窗口获焦触发 `scanUnwatchedMountsAsync()` 自动跳过已有健康 `FSEvents` 递归监听覆盖的小型文本挂载，监听失效或超限降级时自动恢复兜底，启动与手动重扫（`scanAllMountsAsync()`）仍全量扫描。
 - **零依赖前端组件回归防线（`test/frontend/composables.test.ts`、`components-sfc.test.ts`）**：零新增 npm 依赖，直接复用 `vue/compiler-sfc`、`vue/server-renderer` 与 Vite 内置 `esbuild`，纳入 `./scripts/verify.sh` 覆盖 3 个 Composable 响应式闭环、全仓全部 `.vue` 客户端/SSR 双模编译与核心组件真实渲染输出。
+
+## 十四、023 本地 macOS `.app` 打包、开机静默常驻与全局快捷键（2026-12-19）
+
+> 对应规格：`docs/specs/023-macos-app-bundle-launch-hotkeys.md`。全程复用已有 `mygo` 原生能力与 macOS 工具链，零新增依赖、零 SQLite 迁移、零辅助功能 TCC 权限。
+
+- **本地 `.app` 自包含打包（`scripts/package-app.sh`）**：
+  - 依次构建 `frontend/dist`、默认标签 `CGO_ENABLED=0` 主二进制（严禁 `-trimpath` 与 `selftest` 符号）与 Swift release 版 `assetry-ocr-helper`；
+  - 用系统原生 Swift CoreGraphics + `sips` + `iconutil` 生成 `AppIcon.icns`，并按 `mygo-plugin.json` 校验 SHA-256 后将原生 `libSqlitecore.dylib` 打入 `Contents/Frameworks/`（确保 `.app` 打包态零缓存/零网络依赖）；
+  - 经 `plutil -lint`、`codesign --force --deep --sign -`、内嵌 `--check` 与 `--serve` ping 握手校验，支持 `--install` 安全安装至 `/Applications/Assetry.app`（运行态防覆盖拦截）。
+- **单实例护栏与开机静默常驻（`cmd/assetry/main.go`、`internal/ui/app.go`、`internal/ui/hotkeys.go`）**：
+  - 通过 `mygo.App.RequestSingleInstanceLock()` + `OnSecondInstance` 拦截重复启动并唤醒已有主窗；隔离冒烟脚本传 `ASSETRY_ALLOW_MULTI_INSTANCE=1` 跳过单实例锁，避免与生产 `/Applications/Assetry.app` 冲突；
+  - 开机登录项经 `mygo.App.OpenAtLogin()` / `SetOpenAtLogin()` 对接 macOS `SMAppService`（非 `.app` 打包态如实拒绝并提示）；`WasOpenedAtLogin()` 或 `--start-hidden` 首启仅静默驻留顶部刘海，不弹主窗。
+- **可配置全局快捷键（`internal/ui/hotkeys.go`、`frontend/src/utils/hotkeys.ts`、`SettingsModal.vue`）**：
+  - 经 `mygo.GlobalShortcut` 默认注册三项高频操作（`⌘⇧K` 迷你快搜 / `⌘⇧N` 快速记录 / `⌘⇧L` 展开收起顶部挂线），偏好落盘 `preferences.json`（不污染 `internal/core` 与 SQLite），退出前经 `finalizeQuit` 统一 `UnregisterAll()`；
+  - 门面在 `SystemHooks` 下新增 `GetDesktopIntegrationStatus` 与 `SetOpenAtLogin` 两项窄 IPC，设置页「通用 → 常驻与全局快捷键」支持逐项开关、物理键码防死键录入改键、重复键位拦截与实时生效/冲突状态展示。

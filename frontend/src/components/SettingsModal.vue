@@ -3,9 +3,13 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { assetryClient, EMPTY_PREFERENCES, normalizeNotchLine, notchLineEntryEnabled, notchLineEntryStyle } from '../api/client'
 import type {
   AIEnabledModel, AIProviderPresetDTO, AISettings, AIRuleTrialResult,
-  BridgeStatusDTO, CaptureStatusDTO, EmbeddingStatusDTO, ItemGroupDTO, MountDTO, NotchEntryDescriptorDTO, PluginInfoDTO, PreferencesDTO, TileSkin, TileSize,
+  BridgeStatusDTO, CaptureStatusDTO, DesktopIntegrationStatusDTO, EmbeddingStatusDTO, ItemGroupDTO, MountDTO, NotchEntryDescriptorDTO, PluginInfoDTO, PreferencesDTO, TileSkin, TileSize,
 } from '../types/ipc'
 import { ACCENT_TONES, ACCENT_TONE_LABELS, AVATAR_TONES, resolveTheme } from '../utils/theme'
+import {
+  DEFAULT_HOTKEYS_PREFS, HOTKEY_ACTION_META, type HotkeyActionKey,
+  acceleratorFromKeyEvent, findDuplicateHotkey, formatAcceleratorMac, normalizeHotkeysPrefs,
+} from '../utils/hotkeys'
 import { useNativeDialog } from '../utils/dialog'
 import { permissionLabel, pluginNeedsApproval } from '../utils/pluginSlot'
 import IconSvg from './IconSvg.vue'
@@ -67,6 +71,89 @@ const uninstallRemoveData = ref(false)
 /** 017 M4 截屏接管状态卡（独立于偏好草稿，经窄 IPC 读写真实接管状态）。 */
 const captureStatus = ref<CaptureStatusDTO>({ enabled: true, active: false, targetDir: '', conflictKind: '', hasBackupLock: false })
 const captureBusy = ref(false)
+/** 023 本地 .app 打包态、开机自动启动与全局快捷键状态（只读视图走 hotkeysView，绝不在渲染期回写偏好）。 */
+const desktopStatus = ref<DesktopIntegrationStatusDTO>({ packaged: false, openAtLogin: false, loginError: '', hotkeys: [] })
+const loginBusy = ref(false)
+const recordingHotkey = ref<HotkeyActionKey | null>(null)
+const hotkeyError = ref('')
+const hotkeysView = computed(() => normalizeHotkeysPrefs(preferences.value.hotkeys))
+function ensureHotkeys() {
+  preferences.value.hotkeys = normalizeHotkeysPrefs(preferences.value.hotkeys)
+  return preferences.value.hotkeys
+}
+function hotkeyStatusOf(actionId: string) {
+  return desktopStatus.value.hotkeys.find((item) => item.action === actionId)
+}
+async function loadDesktopStatus() {
+  try { desktopStatus.value = await assetryClient.getDesktopIntegrationStatus() } catch { /* 离线或旧端安静保留现状 */ }
+}
+async function toggleOpenAtLogin(enabled: boolean) {
+  if (loginBusy.value) return
+  loginBusy.value = true
+  try {
+    desktopStatus.value = await assetryClient.setOpenAtLogin({ enabled })
+    emit('toast', enabled ? '已开启开机自动启动（登录后静默驻留顶部刘海）' : '已关闭开机自动启动')
+  } catch (error) {
+    emit('toast', error instanceof Error ? error.message : '更新开机自动启动失败')
+    await loadDesktopStatus()
+  } finally { loginBusy.value = false }
+}
+function toggleHotkeyEnabled(key: HotkeyActionKey, enabled: boolean) {
+  hotkeyError.value = ''
+  const next = normalizeHotkeysPrefs(preferences.value.hotkeys)
+  next[key] = { ...next[key], enabled }
+  const dup = findDuplicateHotkey(next)
+  if (dup) {
+    hotkeyError.value = dup
+    emit('toast', dup)
+    return
+  }
+  ensureHotkeys()[key].enabled = enabled
+  prefsDirty = true
+  void savePrefs()
+}
+function startRecordingHotkey(key: HotkeyActionKey) {
+  hotkeyError.value = ''
+  recordingHotkey.value = key
+}
+function stopRecordingHotkey(key: HotkeyActionKey) {
+  if (recordingHotkey.value === key) recordingHotkey.value = null
+}
+function onHotkeyKeydown(key: HotkeyActionKey, event: KeyboardEvent) {
+  if (recordingHotkey.value !== key) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.key === 'Escape') {
+    recordingHotkey.value = null
+    hotkeyError.value = ''
+    return
+  }
+  const parsed = acceleratorFromKeyEvent(event)
+  if (parsed.error) {
+    hotkeyError.value = parsed.error
+    return
+  }
+  if (!parsed.accelerator) return
+  const next = normalizeHotkeysPrefs(preferences.value.hotkeys)
+  next[key] = { enabled: true, accelerator: parsed.accelerator }
+  const dup = findDuplicateHotkey(next)
+  if (dup) {
+    hotkeyError.value = dup
+    return
+  }
+  hotkeyError.value = ''
+  recordingHotkey.value = null
+  ensureHotkeys()[key] = next[key]
+  prefsDirty = true
+  void savePrefs()
+}
+function resetHotkeys() {
+  hotkeyError.value = ''
+  recordingHotkey.value = null
+  preferences.value.hotkeys = structuredClone(DEFAULT_HOTKEYS_PREFS)
+  prefsDirty = true
+  void savePrefs()
+}
 const captureStateText = computed(() => {
   if (captureStatus.value.active) return '已接管'
   if (captureStatus.value.conflictKind === 'tendedero_running') return '检测到 Tendedero 正在运行'
@@ -222,6 +309,7 @@ async function savePrefs() {
       const saved = await assetryClient.savePreferences({ ...preferences.value })
       emit('preferences-saved', saved)
     }
+    void loadDesktopStatus()
     emit('toast', '偏好已保存')
   } catch (error) { status.preferences = error instanceof Error ? error.message : '偏好保存失败'; emit('toast', status.preferences) }
   finally { savingPrefs.value = false }
@@ -502,6 +590,7 @@ async function load() {
     aiPresets.value = await assetryClient.getAIProviderPresets().catch(() => [])
     void refreshEmbeddingStatus()
     void loadCaptureStatus()
+    void loadDesktopStatus()
   } catch (error) { emit('toast', error instanceof Error ? error.message : '读取设置失败') }
 }
 watch(() => props.open, async (open) => {
@@ -509,6 +598,7 @@ watch(() => props.open, async (open) => {
     window.clearTimeout(prefTimer); prefsDirty = false; initialOpenReveal.value = true; accentHexError.value = ''
     const sec = props.initialSection
     section.value = sec === 'appearance' || sec === 'notch' || sec === 'models' || sec === 'plugins' ? sec : 'general'
+    recordingHotkey.value = null; hotkeyError.value = ''
     approvalPlugin.value = null; uninstallTargetId.value = ''; uninstallRemoveData.value = false
     confirmRemoveProvider.value = false; confirmRemoveRule.value = false; await nextTick(); await load()
   } else { flushPrefs() }
@@ -524,6 +614,7 @@ onBeforeUnmount(() => flushPrefs())
           <template v-if="section === 'general'">
             <section class="settings-section profile-section"><div class="profile-preview"><span class="profile-avatar" :style="{ backgroundColor: AVATAR_TONES.find((tone) => tone.key === preferences.avatarTone)?.color ?? '#b9654d' }">{{ initials }}</span><h3>本地档案</h3></div><div class="avatar-tones"><label v-for="tone in AVATAR_TONES" :key="tone.key" :class="{ 'is-active': preferences.avatarTone === tone.key }"><input v-model="preferences.avatarTone" type="radio" :value="tone.key" class="sr-only" @change="schedulePrefs" /><i :style="{ backgroundColor: tone.color }" />{{ tone.label }}</label></div><div class="form-grid"><label>显示名称<input v-model="preferences.displayName" autocomplete="name" @input="schedulePrefs" /></label><label>首字缩写<input v-model="preferences.initials" maxlength="2" @input="schedulePrefs" /></label><label>身份<input v-model="preferences.role" @input="schedulePrefs" /></label><label>邮箱<input v-model="preferences.email" type="email" autocomplete="email" @input="schedulePrefs" /></label><label class="span-2">个人简介<textarea v-model="preferences.bio" maxlength="200" rows="2" @input="schedulePrefs" /></label></div></section>
             <section class="settings-section"><div class="card-title"><h3>数据目录</h3><span class="state-chip" :class="{ 'is-ok': !libraryReadOnly }">{{ libraryReadOnly ? '只读' : '已连接' }}</span></div><code class="path-box">{{ hubDataDir || '尚未连接' }}</code><div class="button-row"><button type="button" class="btn btn-subtle" :disabled="libraryReadOnly || busy" @click="migrateHub"><IconSvg name="move" />迁移数据目录</button><button type="button" class="btn btn-subtle" :disabled="busy" @click="exportData('markdown')"><IconSvg name="download" />导出收藏夹 Markdown</button><button type="button" class="btn btn-subtle" :disabled="busy" @click="exportData('json')"><IconSvg name="download" />导出元数据 JSON</button></div></section>
+            <section class="settings-section"><div class="card-title"><h3>常驻与全局快捷键</h3><span class="state-chip" :class="{ 'is-ok': desktopStatus.packaged }">{{ desktopStatus.packaged ? 'Assetry.app' : '开发运行态' }}</span></div><label class="switch-setting"><span class="switch-copy"><strong>开机自动启动</strong><small>登录 macOS 后仅静默驻留顶部刘海，不弹主窗口</small></span><input type="checkbox" role="switch" :checked="desktopStatus.openAtLogin" :disabled="loginBusy || !desktopStatus.packaged" @change="toggleOpenAtLogin(($event.target as HTMLInputElement).checked)" /></label><p v-if="desktopStatus.loginError" class="form-status">{{ desktopStatus.loginError }}</p><div class="hotkey-list"><div v-for="item in HOTKEY_ACTION_META" :key="item.key" class="hotkey-row"><div class="hotkey-info"><div class="hotkey-title"><strong>{{ item.label }}</strong><span class="state-chip" :class="{ 'is-ok': hotkeysView[item.key].enabled && hotkeyStatusOf(item.actionId)?.registered, 'is-warn': Boolean(hotkeyStatusOf(item.actionId)?.errorText) }">{{ hotkeyStatusOf(item.actionId)?.errorText ? '键位冲突' : !hotkeysView[item.key].enabled ? '未启用' : hotkeyStatusOf(item.actionId)?.registered ? '已生效' : '待生效' }}</span></div><small>{{ hotkeyStatusOf(item.actionId)?.errorText || item.hint }}</small></div><div class="hotkey-controls"><button type="button" class="hotkey-recorder" :class="{ 'is-recording': recordingHotkey === item.key }" :aria-label="`录制${item.label}快捷键`" @click="startRecordingHotkey(item.key)" @blur="stopRecordingHotkey(item.key)" @keydown="onHotkeyKeydown(item.key, $event)">{{ recordingHotkey === item.key ? '按下组合键…' : formatAcceleratorMac(hotkeysView[item.key].accelerator) }}</button><input type="checkbox" role="switch" :aria-label="`启用${item.label}快捷键`" :checked="hotkeysView[item.key].enabled" @change="toggleHotkeyEnabled(item.key, ($event.target as HTMLInputElement).checked)" /></div></div></div><p v-if="hotkeyError" class="error-text">{{ hotkeyError }}</p><div class="button-row"><button type="button" class="btn btn-subtle" :disabled="savingPrefs" @click="resetHotkeys">恢复默认快捷键</button></div></section>
             <section class="settings-section"><div class="card-title"><h3>浏览器扩展桥接</h3><span class="bridge-dot" :class="{ 'is-online': bridge.running }" /></div><dl class="status-grid"><div><dt>监听状态</dt><dd>{{ bridge.running ? '运行中' : '未启动' }}</dd></div><div><dt>端口</dt><dd>{{ bridge.port || '—' }}</dd></div><div><dt>已配对扩展</dt><dd>{{ bridge.pairedCount }} 个</dd></div></dl><p v-if="bridge.errorText" class="error-text">{{ bridge.errorText }}</p><div class="button-row"><button type="button" class="btn btn-danger-quiet" :disabled="busy || !bridge.pairedCount" @click="revoke">撤销全部配对</button></div></section>
           </template>
           <template v-else-if="section === 'appearance'">
@@ -651,6 +742,18 @@ onBeforeUnmount(() => flushPrefs())
 .type-preview span { display: block; color: var(--ds-foreground-tertiary); margin-top: var(--ds-space-sm); font-size: var(--ds-text-body); font-weight: var(--ds-weight-regular); }
 .switch-setting { display: flex !important; flex-direction: row !important; align-items: center; justify-content: space-between; gap: var(--ds-space-xl); min-height: 36px; }
 .switch-setting strong { color: var(--ds-foreground-primary); font-size: var(--ds-text-body); font-weight: var(--ds-weight-medium); }
+.switch-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.switch-copy small { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); line-height: 1.5; }
+.hotkey-list { display: flex; flex-direction: column; gap: var(--ds-space-sm); }
+.hotkey-row { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-md); padding: var(--ds-space-md) var(--ds-space-lg); border-radius: var(--ds-radius-lg); background: var(--ds-surface-primary); }
+.hotkey-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.hotkey-title { display: flex; align-items: center; gap: var(--ds-space-sm); flex-wrap: wrap; }
+.hotkey-title strong { color: var(--ds-foreground-primary); font-size: var(--ds-text-body); font-weight: var(--ds-weight-medium); }
+.hotkey-info small { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); line-height: 1.45; }
+.hotkey-controls { display: flex; align-items: center; gap: var(--ds-space-md); flex-shrink: 0; }
+.hotkey-recorder { min-width: 96px; height: 32px; padding: 0 var(--ds-space-md); border: var(--ds-border-width) solid var(--ds-border-strong); border-radius: var(--ds-radius-md); background: var(--ds-background-primary); color: var(--ds-foreground-primary); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-medium); letter-spacing: 0.06em; font-variant-numeric: tabular-nums; white-space: nowrap; transition: border-color var(--ds-duration-fast), background-color var(--ds-duration-fast), color var(--ds-duration-fast); }
+.hotkey-recorder:hover { border-color: var(--ds-accent); }
+.hotkey-recorder.is-recording { border-color: var(--ds-accent); background: var(--ds-accent-tint); color: var(--ds-accent-foreground); font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
 .switch-setting input:not([role='switch']), .setting-row > input[type='checkbox']:not([role='switch']) { flex-shrink: 0; width: 16px; height: 16px; accent-color: var(--ds-accent); }
 .provider-tabs, .rule-tabs { display: flex; gap: var(--ds-space-xs); flex-wrap: wrap; }
 .provider-tabs button, .rule-tabs button { padding: var(--ds-space-xs) var(--ds-space-md); border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); transition: background-color var(--ds-duration-fast), color var(--ds-duration-fast); }

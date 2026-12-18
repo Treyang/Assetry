@@ -333,3 +333,37 @@ func (s *Service) RestoreScreencaptureNow(ctx context.Context) (CaptureStatusDTO
 		return status, nil
 	})
 }
+
+// ---- 023 本地 .app 打包形态、开机自启与全局快捷键状态 IPC ----
+
+// GetDesktopIntegrationStatus 返回当前 .app 打包状态、开机登录项与 3 项全局快捷键实时注册状态。
+func (s *Service) GetDesktopIntegrationStatus(ctx context.Context) (DesktopIntegrationStatusDTO, error) {
+	return callMain(s, ctx, func() (DesktopIntegrationStatusDTO, error) {
+		if s.sys.GetDesktopIntegrationStatus == nil {
+			return DesktopIntegrationStatusDTO{Hotkeys: []HotkeyActionStatusDTO{}}, nil
+		}
+		st := s.sys.GetDesktopIntegrationStatus()
+		if st.Hotkeys == nil {
+			st.Hotkeys = []HotkeyActionStatusDTO{}
+		}
+		return st, nil
+	})
+}
+
+// SetOpenAtLogin 切换 macOS 开机自动启动（仅 .app 打包态生效，非打包态如实返回提示错误）。
+func (s *Service) SetOpenAtLogin(ctx context.Context, req SetOpenAtLoginRequest) (DesktopIntegrationStatusDTO, error) {
+	return callMain(s, ctx, func() (DesktopIntegrationStatusDTO, error) {
+		if s.sys.SetOpenAtLogin == nil {
+			return DesktopIntegrationStatusDTO{Hotkeys: []HotkeyActionStatusDTO{}}, errors.New("开机自动启动尚未接线")
+		}
+		st, err := s.sys.SetOpenAtLogin(req.Enabled)
+		if st.Hotkeys == nil {
+			st.Hotkeys = []HotkeyActionStatusDTO{}
+		}
+		if err != nil {
+			return st, err
+		}
+		s.notifyChanged("desktop:login-item")
+		return st, nil
+	})
+}

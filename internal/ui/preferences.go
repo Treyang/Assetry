@@ -69,6 +69,7 @@ type UIPreferences struct {
 	Appearance             AppearancePrefs   `json:"appearance"`
 	Notch                  NotchPrefs        `json:"notch"`
 	Capture                CapturePrefs      `json:"capture"`
+	Hotkeys                HotkeysPrefs      `json:"hotkeys"`
 	SmartViews             []SmartViewPreset `json:"smart_views,omitempty"`
 	LastWorkspaceParentDir string            `json:"last_workspace_parent_dir,omitempty"`
 }
@@ -153,6 +154,8 @@ func DefaultPreferences() UIPreferences {
 		Appearance: DefaultAppearancePrefs(), Notch: DefaultNotchPrefs(),
 		// 017 M4：启动自动接棒截屏默认开启（决策 10）；冲突时状态机拒绝强行接管并提示，不静默覆盖。
 		Capture: CapturePrefs{AutoTakeover: true},
+		// 023：默认三项高频全局快捷键（⌘⇧K 快搜 / ⌘⇧N 快记 / ⌘⇧L 挂线），设置页可改键或关闭。
+		Hotkeys: DefaultHotkeysPrefs(),
 	}
 }
 
@@ -236,6 +239,7 @@ func normalizePreferences(p UIPreferences) UIPreferences {
 	p.Notch.HoverDelayMs = max(notchHoverDelayMinMs, min(notchHoverDelayMaxMs, p.Notch.HoverDelayMs))
 	p.Notch.Style = "classic"
 	p.Notch.Line = normalizeNotchLinePrefs(p.Notch.Line)
+	p.Hotkeys = normalizeHotkeysPrefs(p.Hotkeys)
 	p.SmartViews = normalizeSmartViews(p.SmartViews)
 	p.LastWorkspaceParentDir = strings.TrimSpace(p.LastWorkspaceParentDir)
 	return p
@@ -368,6 +372,7 @@ func (a *AppController) preferencesToFacadeDTO() facade.PreferencesDTO {
 		NotchLine:             notchLineToDTO(p.Notch.Line),
 		AvailableNotchEntries: a.availableNotchEntryDTOs(),
 		Capture:               &facade.CapturePrefsDTO{AutoTakeover: p.Capture.AutoTakeover, AllowOverrideCustom: p.Capture.AllowOverrideCustom},
+		Hotkeys:               hotkeysToFacadeDTO(p.Hotkeys),
 	}
 }
 
@@ -426,15 +431,33 @@ func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) fac
 	if dto.Capture != nil {
 		p.Capture = CapturePrefs{AutoTakeover: dto.Capture.AutoTakeover, AllowOverrideCustom: dto.Capture.AllowOverrideCustom}
 	}
+	// 023：全局快捷键随 DTO 回写；旧客户端未携带 Hotkeys（nil）时保留现行设置不清空。
+	if dto.Hotkeys != nil {
+		p.Hotkeys = hotkeysFromFacadeDTO(dto.Hotkeys)
+	}
 	a.prefs = normalizePreferences(p)
 	a.schedulePreferencesSave()
 	a.syncNotchVisibilityFromPrefs()
 	a.invalidateNotch()
 	// 017 M4：接管开关变化后对齐截屏接管状态机（启动接管或比较后还原停监听）。
 	a.syncCaptureTakeoverFromPrefs()
+	// 023：快捷键偏好变更后立即重注册全局快捷键并刷新状态。
+	a.syncGlobalHotkeysFromPrefs()
 	// 017 M2-B：主题偏好变更后向活跃插件页推送 theme/context 事件跟随换肤。
 	a.emitPluginThemeToSlot()
 	return a.preferencesToFacadeDTO()
+}
+
+// applyFacadePreferencesDTOValidated 保存前严格校验全局快捷键冲突与合法性，再统一应用偏好。
+func (a *AppController) applyFacadePreferencesDTOValidated(dto facade.PreferencesDTO) (facade.PreferencesDTO, error) {
+	if dto.Hotkeys != nil {
+		validated, err := validateHotkeysPrefsStrict(hotkeysFromFacadeDTO(dto.Hotkeys))
+		if err != nil {
+			return facade.PreferencesDTO{}, err
+		}
+		dto.Hotkeys = hotkeysToFacadeDTO(validated)
+	}
+	return a.applyFacadePreferencesDTO(dto), nil
 }
 
 // smartViewsToDTO 把持久化结构转为前端 DTO（exts/tags 恒为非空数组，无视图时返回空切片）。

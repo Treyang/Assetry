@@ -20,6 +20,7 @@ var selfTestHook func() (handled bool)
 func main() {
 	check := flag.Bool("check", false, "执行无头健康自检（真实加载 SQLite 并跑通建表迁移）后立即退出")
 	expandNotch := flag.Bool("expand-notch", false, "启动后立即展开并钉住顶部刘海面板")
+	startHidden := flag.Bool("start-hidden", false, "启动后仅静默驻留顶部刘海，不自动弹出主窗口")
 	restoreScreencapture := flag.Bool("restore-screencapture", false, "还原系统截屏位置到接管前状态（比较后无损还原，不拉起界面，崩溃急救用）")
 	flag.Parse()
 
@@ -43,6 +44,8 @@ func main() {
 
 	opts := appui.LaunchOptions{
 		ExpandNotchOnLaunch: *expandNotch,
+		StartHidden:         *startHidden,
+		AllowMultiInstance:  strings.TrimSpace(os.Getenv("ASSETRY_ALLOW_MULTI_INSTANCE")) == "1",
 	}
 	if err := appui.Run(opts); err != nil {
 		log.Fatal(err)

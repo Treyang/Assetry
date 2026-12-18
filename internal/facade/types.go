@@ -328,6 +328,42 @@ type CapturePrefsDTO struct {
 	AllowOverrideCustom bool `json:"allowOverrideCustom"`
 }
 
+// HotkeyBindingDTO 单条全局快捷键偏好 DTO（023）。
+type HotkeyBindingDTO struct {
+	Enabled     bool   `json:"enabled"`
+	Accelerator string `json:"accelerator"`
+}
+
+// HotkeysPrefsDTO 三项高频全局快捷键偏好 DTO（023）。
+type HotkeysPrefsDTO struct {
+	QuickSearch HotkeyBindingDTO `json:"quickSearch"`
+	QuickNote   HotkeyBindingDTO `json:"quickNote"`
+	ToggleNotch HotkeyBindingDTO `json:"toggleNotch"`
+}
+
+// HotkeyActionStatusDTO 单项全局快捷键实时注册状态（供设置页展示生效/冲突态）。
+type HotkeyActionStatusDTO struct {
+	Action      string `json:"action"`
+	Label       string `json:"label"`
+	Accelerator string `json:"accelerator"`
+	Enabled     bool   `json:"enabled"`
+	Registered  bool   `json:"registered"`
+	ErrorText   string `json:"errorText,omitempty"`
+}
+
+// DesktopIntegrationStatusDTO 桌面打包形态、开机登录项与全局快捷键实时状态（023）。
+type DesktopIntegrationStatusDTO struct {
+	Packaged    bool                    `json:"packaged"`
+	OpenAtLogin bool                    `json:"openAtLogin"`
+	LoginError  string                  `json:"loginError,omitempty"`
+	Hotkeys     []HotkeyActionStatusDTO `json:"hotkeys"`
+}
+
+// SetOpenAtLoginRequest 启停 macOS 开机自动启动请求（023）。
+type SetOpenAtLoginRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
 type PreferencesDTO struct {
 	DisplayName           string                    `json:"displayName"`
 	Initials              string                    `json:"initials"`
@@ -355,6 +391,8 @@ type PreferencesDTO struct {
 	AvailableNotchEntries []NotchEntryDescriptorDTO `json:"availableNotchEntries"`
 	// Capture 截屏接管偏好；指针为 nil 表示旧客户端未携带该字段，UI 层保留现行设置不清空。
 	Capture *CapturePrefsDTO `json:"capture,omitempty"`
+	// Hotkeys 全局快捷键偏好（023）；指针为 nil 表示旧客户端未携带该字段，保留现行设置不清空。
+	Hotkeys *HotkeysPrefsDTO `json:"hotkeys,omitempty"`
 	// 018 Pond 主题与画廊偏好；旧 themePreset 继续向后兼容读取。
 	ThemeMode      string   `json:"themeMode,omitempty"`
 	AccentTone     string   `json:"accentTone,omitempty"`

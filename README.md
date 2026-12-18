@@ -4,20 +4,37 @@ macOS 优先的原生轻量灵感与本地资产管家——融合「屏幕顶�
 
 ## 技术栈
 
-- **主程序**：Go 1.27+（`CGO_ENABLED=0` 纯 Go）+ **`github.com/egoist/mygo`**（`mygo/ui` Metal GPU 原生界面、`mygo/ui/editor` 编辑器与 `purego` 系统桥接）+ SQLite（V1–V4）
-- **端侧 OCR Helper**：`ocr-helper/` 小型独立 Swift 6 包，调用 macOS 原生 Apple `Vision` 与 `QuickLookThumbnailing`（零额外模型下载）
+- **主程序**：Go 1.27+（`CGO_ENABLED=0` 纯 Go）+ **`github.com/egoist/mygo`**（原生 Metal 挂线刘海 + 单轨 Vue 3 主窗 WebView + `purego` 系统桥接）+ SQLite（V1–V6）
+- **单轨前端（`frontend/`）**：Vue 3 + TypeScript + Vite（生产依赖锁定仅 `vue`，经 `go:embed` 随单二进制打包）
+- **端侧 OCR / 缩略图 / 嵌入 Helper**：`ocr-helper/` 小型独立 Swift 6 包，以 `--serve` 常驻池调用 Apple `Vision`、`QuickLookThumbnailing` 与 `NLContextualEmbedding`（零额外模型下载）
 - **浏览器扩展（v0.2）**：`browser-extension/` Chrome / Edge 共用的 Manifest V3 扩展（纯原生 JS、零构建、零 npm 依赖），经本机 `127.0.0.1` 动态端口（默认区间 `41627..41646`）与主程序通信
 
 ## 常用命令
 
 ```bash
-# 一键全量构建与自检（Go 格式/构建/单测/-race/迁移自检 + Swift Helper 构建/单测/健康检查 + 架构与安全守卫 + 扩展静态检查与 node --test）
+# 一键全量构建与自检（Go 格式/构建/单测/-race/迁移自检 + Swift Helper + 架构安全守卫 + 前端 80 项与扩展单测）
 ./scripts/verify.sh
 
-# 单独构建并启动主程序（首启自动创建 ~/assetry/ 并直进主页）
+# 打包本地 macOS .app（产物落位 dist/Assetry.app，内嵌 Swift Helper 与 libSqlitecore.dylib）
+./scripts/package-app.sh
+
+# 打包并安装到 /Applications/Assetry.app（可配合设置页开启「开机自动启动」）
+./scripts/package-app.sh --install
+
+# 单独开发运行（首启自动创建 ~/assetry/ 并直进主页）
 CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry
 ./bin/assetry
 ```
+
+## 日常使用与排障
+
+- **默认全局快捷键**（零辅助功能权限，均可在「设置 → 通用 → 常驻与全局快捷键」改键或开关）：
+  - `⌘⇧K`：随时呼出 / 收起「迷你快搜」浮窗
+  - `⌘⇧N`：随时呼出 / 收起「快速记录」浮窗
+  - `⌘⇧L`：随时展开 / 收起顶部挂线刘海
+- **开机静默常驻**：从 `/Applications/Assetry.app` 启动后，在「设置 → 通用」打开「开机自动启动」，系统登录时将仅静默驻留顶部刘海、不弹主窗口。
+- **截屏位置急救还原**：若异常退出导致系统截图位置未自动还原，可随时在终端执行 `/Applications/Assetry.app/Contents/MacOS/assetry --restore-screencapture` 按比较后规则无损恢复。
+- **排障与日志**：命令行排障可直接前台运行 `/Applications/Assetry.app/Contents/MacOS/assetry` 查看标准错误日志；数据库健康自检可执行 `/Applications/Assetry.app/Contents/MacOS/assetry --check`。
 
 ## 目录导览
 

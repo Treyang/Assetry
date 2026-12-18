@@ -1,5 +1,6 @@
 # Go / SwiftPM / macOS 构建产物
 bin/
+/dist/
 .build/
 ocr-helper/.build/
 .swiftpm/

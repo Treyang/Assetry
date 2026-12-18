@@ -14,17 +14,19 @@ import (
 
 // SystemHooks 收口系统打开、剪贴板、对话框、文档监听与全局状态通知回调。
 type SystemHooks struct {
-	OpenHandler          func(action, target string) error
-	ClipboardWriter      func(text string) error
-	DropIngest           func(paths []string, targetMountUID string) (int, error)
-	RescanMount          func(mountUID string) error
-	OnStateChanged       func(reason string)
-	PickDirectoryHandler func(title string) (string, error)
-	PickFileHandler      func(title string) (string, error)
-	SaveDialogHandler    func(title, defaultName string) (string, error)
-	WatchDocument        func(itemID, absPath string)
-	TextFileSaved        func(itemID, absPath string, mtimeNs int64)
-	GetBannerToast       func() string
+	OpenHandler                 func(action, target string) error
+	ClipboardWriter             func(text string) error
+	DropIngest                  func(paths []string, targetMountUID string) (int, error)
+	RescanMount                 func(mountUID string) error
+	OnStateChanged              func(reason string)
+	PickDirectoryHandler        func(title string) (string, error)
+	PickFileHandler             func(title string) (string, error)
+	SaveDialogHandler           func(title, defaultName string) (string, error)
+	WatchDocument               func(itemID, absPath string)
+	TextFileSaved               func(itemID, absPath string, mtimeNs int64)
+	GetBannerToast              func() string
+	GetDesktopIntegrationStatus func() DesktopIntegrationStatusDTO
+	SetOpenAtLogin              func(enabled bool) (DesktopIntegrationStatusDTO, error)
 }
 
 // BackgroundHooks 收口后台队列触发与本地环回推理互斥回调。

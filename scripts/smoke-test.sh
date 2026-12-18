@@ -113,6 +113,7 @@ PY
     HOME="$SANDBOX_HOME" \
     ASSETRY_OCR_HELPER="$HELPER_BIN" \
     ASSETRY_BRIDGE_PORT="$SMOKE_PORT" \
+        ASSETRY_ALLOW_MULTI_INSTANCE=1 \
         ./bin/assetry >"$APP_LOG" 2>&1 &
     APP_PID=$!
 

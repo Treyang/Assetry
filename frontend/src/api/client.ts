@@ -4,11 +4,11 @@ import type {
   AIProviderPresetDTO, ApplyAIActionNoteReq, EmbeddingStatusDTO, GetSimilarItemsReq,
   RunAIActionReq, RunAIActionResp, SaveAIActionMarkdownReq, SnoozeItemsReq, UnsnoozeItemsReq,
   CopyRefReq, CopyRefResp, CorruptStateDTO, CreateNoteReq, CreateWorkspaceMountReq, DeleteItemsReq,
-  DeleteItemsResp, EnablePluginReq, ExportResultDTO, FileChangedEvent, FileDropPayload, IngestDroppedFilesReq, ItemDetailDTO, ItemGroupDTO,
+  DeleteItemsResp, DesktopIntegrationStatusDTO, EnablePluginReq, ExportResultDTO, FileChangedEvent, FileDropPayload, HotkeysPrefsDTO, IngestDroppedFilesReq, ItemDetailDTO, ItemGroupDTO,
   LineFilterEvent, MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, NotchEntryDescriptorDTO, NotchLinePrefsDTO, OpenItemReq, OpenPluginPageEvent, PaceChangedEvent, PluginInfoDTO,
   PluginPageCloseEvent, PluginPageResizeEvent, PluginSlotReq, PreferencesDTO, RelocateMountReq,
   RemoveTagReq, RenameItemReq, RenderMarkdownReq, SaveCollectionReq, SaveTextFileReq, SearchReq, SearchResp,
-  SetCaptureTakeoverReq, SetMountPluginViewReq, SetThumbPriorityReq, SetTierReq, SmartViewPreset, TextFileDTO, TileSize, TileSkin, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
+  SetCaptureTakeoverReq, SetMountPluginViewReq, SetOpenAtLoginReq, SetThumbPriorityReq, SetTierReq, SmartViewPreset, TextFileDTO, TileSize, TileSkin, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
 } from '../types/ipc'
 
 export class DesktopDisconnectedError extends Error {
@@ -82,6 +82,26 @@ export const EMPTY_PREFERENCES: PreferencesDTO = {
   defaultDropMountUid: '', lastWorkspaceDir: '', appVersion: '', smartViews: [],
   notchLine: structuredClone(EMPTY_NOTCH_LINE), availableNotchEntries: [],
   capture: { autoTakeover: true, allowOverrideCustom: false },
+  hotkeys: {
+    quickSearch: { enabled: true, accelerator: 'CmdOrCtrl+Shift+K' },
+    quickNote: { enabled: true, accelerator: 'CmdOrCtrl+Shift+N' },
+    toggleNotch: { enabled: true, accelerator: 'CmdOrCtrl+Shift+L' },
+  },
+}
+export const EMPTY_DESKTOP_STATUS: DesktopIntegrationStatusDTO = {
+  packaged: false, openAtLogin: false, loginError: '', hotkeys: [],
+}
+function normalizeClientHotkeys(raw: HotkeysPrefsDTO | null | undefined): HotkeysPrefsDTO {
+  const def = EMPTY_PREFERENCES.hotkeys!
+  const norm = (b: { enabled?: boolean; accelerator?: string } | undefined, fallback: { enabled: boolean; accelerator: string }) => ({
+    enabled: typeof b?.enabled === 'boolean' ? b.enabled : fallback.enabled,
+    accelerator: typeof b?.accelerator === 'string' && b.accelerator.trim() ? b.accelerator.trim() : fallback.accelerator,
+  })
+  return {
+    quickSearch: norm(raw?.quickSearch, def.quickSearch),
+    quickNote: norm(raw?.quickNote, def.quickNote),
+    toggleNotch: norm(raw?.toggleNotch, def.toggleNotch),
+  }
 }
 export const EMPTY_CAPTURE_STATUS: CaptureStatusDTO = {
   enabled: true, active: false, targetDir: '', conflictKind: '', hasBackupLock: false,
@@ -203,10 +223,12 @@ export const assetryClient = {
       ...EMPTY_PREFERENCES, ...raw, smartViews: normalizeSmartViews(raw.smartViews),
       notchLine: normalizeNotchLine(raw.notchLine), availableNotchEntries: raw.availableNotchEntries ?? [],
       capture: normalizeCapturePrefs(raw.capture),
+      hotkeys: normalizeClientHotkeys(raw.hotkeys as HotkeysPrefsDTO | null | undefined),
     }
   },
   savePreferences: (req: PreferencesDTO) => callDesktop<PreferencesDTO>('SavePreferences', '保存界面偏好', {
     ...req, notchLine: normalizeNotchLine(req.notchLine), availableNotchEntries: req.availableNotchEntries ?? [],
+    hotkeys: normalizeClientHotkeys(req.hotkeys),
   }),
   getAISettings: () => callDesktop<AISettingsResp>('GetAISettings', '读取模型与规则'),
   saveAISettings: async (req: AISettings) => { await callDesktop<unknown>('SaveAISettings', '保存模型与规则', req) },
@@ -309,6 +331,16 @@ export const assetryClient = {
   async restoreScreencaptureNow(): Promise<CaptureStatusDTO> {
     const raw = await callDesktop<CaptureStatusDTO>('RestoreScreencaptureNow', '还原系统截图位置')
     return { ...EMPTY_CAPTURE_STATUS, ...raw }
+  },
+  // ---- 023 本地 .app 打包形态、开机登录项与全局快捷键状态 ----
+  async getDesktopIntegrationStatus(): Promise<DesktopIntegrationStatusDTO> {
+    if (!isDesktopConnected()) return structuredClone(EMPTY_DESKTOP_STATUS)
+    const raw = await callDesktop<DesktopIntegrationStatusDTO>('GetDesktopIntegrationStatus', '读取常驻与快捷键状态')
+    return { ...EMPTY_DESKTOP_STATUS, ...raw, hotkeys: raw.hotkeys ?? [] }
+  },
+  async setOpenAtLogin(req: SetOpenAtLoginReq): Promise<DesktopIntegrationStatusDTO> {
+    const raw = await callDesktop<DesktopIntegrationStatusDTO>('SetOpenAtLogin', '切换开机自动启动', req)
+    return { ...EMPTY_DESKTOP_STATUS, ...raw, hotkeys: raw.hotkeys ?? [] }
   },
   onFileDrop(handler: (payload: FileDropPayload) => void) {
     return onEvent('mygo:file-drop', (raw) => {

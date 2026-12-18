@@ -168,6 +168,7 @@ export interface PreferencesDTO {
   notchLine: NotchLinePrefsDTO
   availableNotchEntries: NotchEntryDescriptorDTO[]
   capture?: CapturePrefsDTO | null
+  hotkeys?: HotkeysPrefsDTO | null
   /** 018 Pond 外观偏好（缺省安全回落：system / orange / masonry）。 */
   themeMode?: ThemeMode
   accentTone?: string
@@ -192,6 +193,28 @@ export interface CaptureStatusDTO {
   hasBackupLock: boolean
 }
 export interface SetCaptureTakeoverReq { enabled: boolean; confirmCustomOverride?: boolean }
+// ---- 023 本地 .app 打包、开机自启与全局快捷键 ----
+export interface HotkeyBindingDTO { enabled: boolean; accelerator: string }
+export interface HotkeysPrefsDTO {
+  quickSearch: HotkeyBindingDTO
+  quickNote: HotkeyBindingDTO
+  toggleNotch: HotkeyBindingDTO
+}
+export interface HotkeyActionStatusDTO {
+  action: 'quick_search' | 'quick_note' | 'toggle_notch' | string
+  label: string
+  accelerator: string
+  enabled: boolean
+  registered: boolean
+  errorText?: string
+}
+export interface DesktopIntegrationStatusDTO {
+  packaged: boolean
+  openAtLogin: boolean
+  loginError?: string
+  hotkeys: HotkeyActionStatusDTO[]
+}
+export interface SetOpenAtLoginReq { enabled: boolean }
 export interface AIEnabledModel {
   id: string; alias?: string; context_window?: number; max_output_tokens?: number
   reasoning_effort?: string; temperature?: number; supports_vision?: boolean
