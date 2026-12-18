@@ -1,6 +1,6 @@
 # assetry · 进度总览
 
-**更新**：2026-12-19　**整体进度**：v0.1/v0.2 主体代码与 006–022 均已合入 `main`；**023 本地 macOS `.app` 打包、开机静默常驻与全局快捷键** 已在 `feat/023-macos-app-launch-hotkeys` 完成实现并安装验收 `/Applications/Assetry.app`，待合入 `main`（本地 MCP 仍按拍板延后）
+**更新**：2026-12-19　**整体进度**：v0.1/v0.2 主体代码与 006–023 均已合入 `main`（本地 MCP 仍按拍板延后）
 
 ## 一、怎么看（状态约定）
 
@@ -27,7 +27,7 @@
 | 11. 020 界面对齐审查、HTML 悬停实时预览与富卡面 | `[x]` 已完成（已合入 `main`） | `020-ui-alignment-hover-rich-preview.md` | 2026-12-11：按钮全局居中 + 侧栏数字 20px 槽严格竖对齐、图标去重影重绘（含齿轮/分诊/视频拆分与 doc/sheet/slides/pdf/book 新分类图标）、瀑布流整数卡宽 + 列数迟滞（同行不再 ±1px）、检查器拖拽上限 360→560、HTML 沙箱网页路由（`assetry-media://web/` + CSP 禁网）悬停播动画、音频真实波形/字体字样/EPUB 书名封面富卡面、SVG 按图服务、检查器预览网格塌陷修复、全界面文案收口；`verify.sh` 全绿 + 隔离库真机 GUI loop（悬停两帧位移、900/1500 窗宽卡宽齐整、侧栏数字特写）；诚实缺口：合成拖拽送不进 WKWebView（真实鼠标可拖、钳位已改同源 560）、3D 模型预览需 three.js 新依赖未引入、`.mhtml` 不在网页放行范围 |
 | 12. 021 瀑布流丝滑度与画廊全链路性能优化 | `[x]` 已完成（已合入 `main`） | `021-masonry-fluid-perf.md` | 2026-12-13：移除死锁 `hdDecodeQueue`/`upgradeToHd` 并修 `useHeldImage` 首帧零双解/URL 校验/卸载中止与四复用组件 `onError` 接线；修复 `media_handler` 缩略图未就绪回落原图 `no-store` 及 `CompleteThumb` `ready` 升版本（根治永久缓存毒化）；画廊落地 `scrollBand(150px)` 分档 + `WeakMap` 视图模型缓存 + `v-memo` + `focusableId` 消 $O(V^2)$ + `prevColumnCount` 去双算 + `showInspector` 冻结；`App.vue` `groups` 改 `shallowRef` + `reuseUnchanged` 结构共享 + `refreshPolicy`（后台 1000ms 节流与 300ms 滚动退让）；去 BlurHash 滤镜/徽章毛玻璃/多余 `lazy`、`contain` 移入 `.card-media`；`verify.sh` 11 步 + `-race` + 68 项前端单测 + Go 基准 + 321 项隔离库 GUI 滚动检查器验证全绿，两轮 Kimi-K3.1-Pro 独立复审 `Blocking: 0` |
 | 13. 022 工程还债：四大巨石拆解、调度治理与零依赖前端组件回归 | `[x]` 已完成（已合入 `main`） | `022-engineering-debt-refactor.md` | 2026-12-19 已合入 `main` 并清理特性分支：拆解 `core/store.go`（→5 文件）、`facade`（→6 文件并移除 `extended.go`，38 回调收口为 6 组 Hook）、`ui/app.go`（→`queues.go` 泛型统一 5 队列 + `mount_scan.go`）、`App.vue`（→3 个 Composable）；落地 Swift 池高优抢占车道（实时搜索/可见缩略图插队）与聚焦扫描跳过已健康监听挂载；补齐零新增依赖的 Composable 响应式与全仓 21 个 `.vue` 编译/SSR 渲染回归测试（前端单测增至 77 项）、`smoke-test.sh` 五阶段隔离实机 GUI 冒烟及顶栏搜索框弹性宽度优化；校准 `AGENTS.md` 与 `vision-and-architecture.md` 工程基线 |
-| 14. 023 本地 macOS `.app` 打包、开机静默常驻与全局快捷键 | `[x]` 已完成（待合入 `main`） | `023-macos-app-bundle-launch-hotkeys.md` | 2026-12-19：落地 `scripts/package-app.sh`（内嵌 `assetry-ocr-helper`、SHA-256 校验 `libSqlitecore.dylib`、原生矢量 `AppIcon.icns` 与 ad-hoc 签名）并实机安装验收 `/Applications/Assetry.app`；接入 `mygo` 单实例锁、开机静默驻留顶部刘海（`SMAppService` 登录项）与 3 项可配置全局快捷键（默认 `⌘⇧K` 快搜 / `⌘⇧N` 快记 / `⌘⇧L` 挂线）；设置页「通用」新增常驻与快捷键配置区，前端回归增至 80 项，`verify.sh` 11 步 + `-race` + 实机截图验收全绿 |
+| 14. 023 本地 macOS `.app` 打包、开机静默常驻与全局快捷键 | `[x]` 已完成（已合入 `main`） | `023-macos-app-bundle-launch-hotkeys.md` | 2026-12-19 已合入 `main` 并清理特性分支：落地 `scripts/package-app.sh`（内嵌 `assetry-ocr-helper`、SHA-256 校验 `libSqlitecore.dylib`、原生矢量 `AppIcon.icns` 与 ad-hoc 签名）并实机安装验收 `/Applications/Assetry.app`；接入 `mygo` 单实例锁、开机静默驻留顶部刘海（`SMAppService` 登录项）与 3 项可配置全局快捷键（默认 `⌘⇧K` 快搜 / `⌘⇧N` 快记 / `⌘⇧L` 挂线）；设置页「通用」新增常驻与快捷键配置区，前端回归增至 80 项，`verify.sh` 11 步 + `-race` + 实机截图验收全绿 |
 
 ## 三、下一步（待办板）
 
