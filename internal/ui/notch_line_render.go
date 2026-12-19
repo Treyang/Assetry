@@ -446,18 +446,35 @@ applyTransform:
 				p.Stroke(r, ui.RGBA(0, 0, 0, 0.10), LineFrameRadius, 0.5)
 			})
 
+		// 拖出中的卡片降为 0.45 透明度（对齐 Tendedero PeggedView.swift），松手恢复。
+		if isItem && a.lineDraggingUID != "" && a.lineDraggingUID == pl.UID {
+			cardBox.Opacity(0.45)
+		}
+
 		if isItem {
-			cardBox.Tooltip("单击复制 · 双击放大预览 · 拖出自动副本（原文件不动）").
+			cardBox.Tooltip("单击复制 · 双击放大预览 · 拖出到任意窗口或输入框").
 				DragDataFrom(func() transfer.Data {
-					a.lineDragActive = true
 					if it, ok := a.lineItemByUID(pl.UID); ok {
+						// macOS 优先启动 1:1 Tendedero 原生 NSDraggingSession(NSURL)，成功则返回空 Data 让 mygo 静默早退。
+						if a.startLineNativeDrag(pl, it) {
+							return transfer.Data{}
+						}
+						a.lineDragActive = true
+						a.lineDraggingUID = pl.UID
 						return a.makeLineTransferData(it)
 					}
 					return transfer.TextData(pl.UID)
-				}, transfer.DragOptions{Operations: transfer.Copy})
-			if _, _, ended := cardBox.DragEnded(); ended {
-				a.lineDragActive = false
-			}
+				}, transfer.DragOptions{
+					Operations: transfer.Copy,
+					Done: func(_ transfer.Result) {
+						// 仅在非原生拖拽回落分支里由 mygo 复位（原生分支由 endedAtPoint 复位）。
+						if !beginTendederoDragActive() {
+							a.lineDragActive = false
+							a.lineDraggingUID = ""
+							a.invalidateNotch()
+						}
+					},
+				})
 			cardBox.ContextMenu(func(m *ui.Menu) {
 				if !itemOK {
 					return

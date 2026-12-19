@@ -597,20 +597,83 @@ func (a *AppController) isManagedLineFile(item model.AssetItem) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// prepareLineDragFile 为挂线拖出准备磁盘文件路径（托管文件优先 APFS clonefile 生成保名临时副本，绝不移走原件）与预览图路径。
+func (a *AppController) prepareLineDragFile(item model.AssetItem) (filePath, previewPath string) {
+	if item.LocalFilePath != "" {
+		if _, err := os.Stat(item.LocalFilePath); err == nil {
+			filePath = item.LocalFilePath
+			if a.isManagedLineFile(item) {
+				if tmpPath, err := a.stageLineDragCopy(item.LocalFilePath); err == nil && tmpPath != "" {
+					filePath = tmpPath
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(item.ThumbPath) != "" {
+		if _, err := os.Stat(item.ThumbPath); err == nil {
+			previewPath = item.ThumbPath
+		}
+	}
+	if previewPath == "" && item.Kind == model.AssetKindImage {
+		previewPath = filePath
+	}
+	return filePath, previewPath
+}
+
+// startLineNativeDrag 启动 Tendedero 同款原生 macOS NSURL 文件拖拽，返回 true 表示原生会话已接管。
+func (a *AppController) startLineNativeDrag(pl TilePlacement, item model.AssetItem) bool {
+	filePath, previewPath := a.prepareLineDragFile(item)
+	if filePath == "" {
+		return false
+	}
+	a.lineDragActive = true
+	a.lineDraggingUID = pl.UID
+	started := beginTendederoFileDrag(a.notchWin, filePath, previewPath, pl.PhotoW, pl.PhotoH, func(_ uint) {
+		a.lineDragActive = false
+		a.lineDraggingUID = ""
+		a.invalidateNotch()
+	})
+	if !started {
+		a.lineDragActive = false
+		a.lineDraggingUID = ""
+		return false
+	}
+	if a.notchWin != nil && !a.notchWin.IsDestroyed() {
+		// 原生会话成功拉起后立刻设为穿透鼠标，确保挂线正下方的输入框也能流畅接收拖入。
+		a.notchWin.SetIgnoreMouseEvents(true)
+	}
+	a.invalidateNotch()
+	return true
+}
+
+const maxRetainedLineDragCopies = 20
+
+// stageLineDragCopy 使用进程级临时根 + 递增子目录保留原文件名克隆拖出副本，
+// 连拖多张到外部输入框时保留最近 20 份不被互相删除，退出时统一清理。
 func (a *AppController) stageLineDragCopy(src string) (string, error) {
-	dir, err := os.MkdirTemp("", "assetry-line-drag-*")
-	if err != nil {
+	if a.lineDragTempDir == "" {
+		dir, err := os.MkdirTemp("", "assetry-line-drag-*")
+		if err != nil {
+			return "", err
+		}
+		a.lineDragTempDir = dir
+	}
+	a.lineDragSeq++
+	sub := filepath.Join(a.lineDragTempDir, fmt.Sprintf("%d", a.lineDragSeq))
+	if err := os.MkdirAll(sub, 0o700); err != nil {
 		return "", err
 	}
-	if a.lineDragTempDir != "" {
-		_ = os.RemoveAll(a.lineDragTempDir)
-	}
-	dst := filepath.Join(dir, filepath.Base(src))
+	dst := filepath.Join(sub, filepath.Base(src))
 	if _, err := libfs.CloneOrCopyFile(src, dst); err != nil {
-		_ = os.RemoveAll(dir)
+		_ = os.RemoveAll(sub)
 		return "", err
 	}
-	a.lineDragTempDir = dir
+	a.lineDragDirs = append(a.lineDragDirs, sub)
+	for len(a.lineDragDirs) > maxRetainedLineDragCopies {
+		old := a.lineDragDirs[0]
+		a.lineDragDirs = a.lineDragDirs[1:]
+		_ = os.RemoveAll(old)
+	}
 	return dst, nil
 }
 
@@ -619,6 +682,7 @@ func (a *AppController) cleanupLineDragTemp() {
 		_ = os.RemoveAll(a.lineDragTempDir)
 		a.lineDragTempDir = ""
 	}
+	a.lineDragDirs = nil
 }
 
 // ---- 入口激活 ----

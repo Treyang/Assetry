@@ -78,6 +78,9 @@ type AppController struct {
 	linePanelH           float32
 	lineLastMetrics      ScreenMetrics
 	lineDragActive       bool
+	lineDraggingUID      string
+	lineDragSeq          uint64
+	lineDragDirs         []string
 	linePendingDeleteUID string
 	lineDragTempDir      string
 	lineFrameActionKey   string

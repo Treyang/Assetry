@@ -254,3 +254,70 @@ func TestLandFlyingCardTriggersGentleNudge(t *testing.T) {
 		t.Fatal("飞挂落地卡片不得触发普通 16° 到达钟摆")
 	}
 }
+
+// 验证从挂线向外拖出截图时：绝不自吞变 DropTarget，且挂线面板完全穿透鼠标，方便拖入屏幕上方输入框。
+func TestLineRevealDraggingOutPassesMouseThroughAndSkipsDrop(t *testing.T) {
+	var m LineRevealMachine
+	now := time.Now()
+	metrics := ScreenMetrics{
+		Bounds:       LineRect{X: 0, Y: 0, W: 1440, H: 900},
+		VisibleFrame: LineRect{X: 0, Y: 25, W: 1440, H: 875},
+		MenuBar:      LineRect{X: 0, Y: 0, W: 1440, H: 25},
+	}
+	panel := LineRect{X: 0, Y: 25, W: 1440, H: 210}
+	hit := LineRect{X: 600, Y: 20, W: 140, H: 100}
+
+	// 模拟左键按下并在外部拖出期间 pasteboard changeCount 递增，指针划过顶部菜单栏带与卡片热区。
+	_ = m.Tick(RevealTickInput{
+		Now: now, MouseX: 650, MouseY: 70, Buttons: 1, DragPasteboardCount: 10,
+		Metrics: metrics, PanelRect: panel, HitRects: []LineRect{hit},
+		CurrentlyRevealed: true, BusyExternal: true, LineDraggingOut: true,
+	})
+	act := m.Tick(RevealTickInput{
+		Now: now.Add(33 * time.Millisecond), MouseX: 650, MouseY: 12, Buttons: 1, DragPasteboardCount: 11,
+		Metrics: metrics, PanelRect: panel, HitRects: []LineRect{hit},
+		CurrentlyRevealed: true, BusyExternal: true, LineDraggingOut: true,
+	})
+	if act.EnterDrop {
+		t.Fatal("从挂线向外拖出截图时绝不能自吞触发 EnterDrop")
+	}
+	if !act.IgnoreMouse {
+		t.Fatal("从挂线向外拖出截图时挂线面板必须穿透鼠标，避免阻挡下方输入窗口接收拖放")
+	}
+	if act.Retract {
+		t.Fatal("拖出过程中挂线应保持展开")
+	}
+}
+
+// 验证连续拖出多张截图时副本各自保名存活、不互相删除，并在退出清理时彻底回收。
+func TestStageLineDragCopyKeepsMultipleCopiesUntilCleanup(t *testing.T) {
+	ctrl := &AppController{}
+	srcDir := t.TempDir()
+	f1 := filepath.Join(srcDir, "截屏-1.png")
+	f2 := filepath.Join(srcDir, "截屏-2.png")
+	writeTestPNG(t, f1, 100, 80)
+	writeTestPNG(t, f2, 120, 90)
+
+	c1, err := ctrl.stageLineDragCopy(f1)
+	if err != nil {
+		t.Fatalf("stage 1: %v", err)
+	}
+	c2, err := ctrl.stageLineDragCopy(f2)
+	if err != nil {
+		t.Fatalf("stage 2: %v", err)
+	}
+	if filepath.Base(c1) != "截屏-1.png" || filepath.Base(c2) != "截屏-2.png" {
+		t.Fatalf("拖出副本应保留原文件名：c1=%q c2=%q", c1, c2)
+	}
+	if _, err := os.Stat(c1); err != nil {
+		t.Fatalf("拖出第 2 张时第 1 张副本必须继续存活：%v", err)
+	}
+	if _, err := os.Stat(c2); err != nil {
+		t.Fatalf("第 2 张副本应存在：%v", err)
+	}
+	tempRoot := ctrl.lineDragTempDir
+	ctrl.cleanupLineDragTemp()
+	if _, err := os.Stat(tempRoot); !os.IsNotExist(err) {
+		t.Fatalf("cleanupLineDragTemp 后临时目录应彻底删除：%v", err)
+	}
+}

@@ -147,6 +147,7 @@ type RevealTickInput struct {
 	BusyExternal        bool // 迷你浮窗打开 / 整理编辑态 / 正在拖出 / 右键菜单开启
 	CurrentlyRevealed   bool
 	CurrentlyDropTarget bool
+	LineDraggingOut     bool // 正从挂线向外拖出截图：禁止自吞变 DropTarget 且让挂线穿透鼠标以落入下方目标窗口
 }
 
 // RevealTickAction 状态机输出给控制器的动作指令。
@@ -238,12 +239,12 @@ func (m *LineRevealMachine) Tick(in RevealTickInput) RevealTickAction {
 		}
 	}
 
-	// 拖着文件/内容靠近顶部菜单栏带：立刻拉起轻量磨砂玻璃接收浮条。
+	// 拖着文件/内容靠近顶部菜单栏带：立刻拉起轻量磨砂玻璃接收浮条（自身向外拖出时严禁自吞）。
 	topDropBand := LineRect{
 		X: in.Metrics.Bounds.X, Y: in.Metrics.Bounds.Y,
 		W: in.Metrics.Bounds.W, H: max(float32(44), in.Metrics.MenuBar.H+16),
 	}
-	if m.DragActive && topDropBand.Contains(in.MouseX, in.MouseY) && !in.BlockedBySystem {
+	if !in.LineDraggingOut && !in.BusyExternal && m.DragActive && topDropBand.Contains(in.MouseX, in.MouseY) && !in.BlockedBySystem {
 		if !in.CurrentlyDropTarget {
 			act.EnterDrop = true
 		}
@@ -302,10 +303,14 @@ func (m *LineRevealMachine) Tick(in RevealTickInput) RevealTickAction {
 		return act
 	}
 
-	// 计算点击穿透（面板局部坐标）。
+	// 计算点击穿透（面板局部坐标）：自身向外拖出时完全穿透，保证目标输入窗口即便在挂线正下方也能接收拖放。
 	localX := in.MouseX - in.PanelRect.X
 	localY := in.MouseY - in.PanelRect.Y
-	act.IgnoreMouse = ShouldIgnoreMouseEvents(localX, localY, in.HitRects, m.DragActive || in.CurrentlyDropTarget)
+	if in.LineDraggingOut {
+		act.IgnoreMouse = true
+	} else {
+		act.IgnoreMouse = ShouldIgnoreMouseEvents(localX, localY, in.HitRects, m.DragActive || in.CurrentlyDropTarget)
+	}
 
 	// 挂线保活区：从面板底沿向上直到屏幕最顶边（含菜单栏），向上滑不会误收起。
 	zoneTop := in.Metrics.Bounds.Y

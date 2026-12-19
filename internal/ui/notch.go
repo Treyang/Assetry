@@ -136,6 +136,7 @@ func (a *AppController) tickClothesline() {
 		BusyExternal:        busy,
 		CurrentlyRevealed:   a.lineRevealed,
 		CurrentlyDropTarget: currentlyDrop,
+		LineDraggingOut:     a.lineDragActive,
 	})
 
 	if act.EnterDrop {
@@ -433,13 +434,15 @@ func (a *AppController) renderNotchView(c *ui.Context) {
 		root.Translate(0, slideY)
 	}
 
-	// 拖放接收挂在根层，确保顶边拖入文件/文字/链接时立即承接。
-	if _, over := ui.DataDragOver(root, notchDropOpts); over && a.view != nil && a.view.NotchState.Kind != NotchDropTarget {
-		a.view.EnterNotchDropTarget(a.store)
-		a.syncNotchWindowBounds()
-	}
-	if drop, ok := ui.DropData(root, notchDropOpts); ok {
-		a.handleDropTransfer(drop, true)
+	// 拖放接收挂在根层，确保顶边拖入外部文件/文字/链接时立即承接；自身从挂线拖出截图时绝不自吞。
+	if !a.lineDragActive {
+		if _, over := ui.DataDragOver(root, notchDropOpts); over && a.view != nil && a.view.NotchState.Kind != NotchDropTarget {
+			a.view.EnterNotchDropTarget(a.store)
+			a.syncNotchWindowBounds()
+		}
+		if drop, ok := ui.DropData(root, notchDropOpts); ok {
+			a.handleDropTransfer(drop, true)
+		}
 	}
 
 	var frameHits []LineRect

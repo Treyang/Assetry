@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-04T18:31:07Z",
-  "updated_at": "2026-12-19T16:29:17Z",
+  "updated_at": "2026-12-19T16:39:57Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -35,9 +35,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "3f991250c99af9b9c852bf5ca71287a8baec7a443e5f78e0dd9fd8496d558f47",
-      "size": 136748,
-      "normalized_sha256": "3f991250c99af9b9c852bf5ca71287a8baec7a443e5f78e0dd9fd8496d558f47"
+      "sha256": "2bc7850b43ace2a7ea5e035769bf97c2a3711436ac14df3f9662ea2d6c2a5ef7",
+      "size": 137419,
+      "normalized_sha256": "2bc7850b43ace2a7ea5e035769bf97c2a3711436ac14df3f9662ea2d6c2a5ef7"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -2479,10 +2479,10 @@
     },
     "internal/ui/app.go": {
       "role": "index",
-      "sha256": "1307b716c3b862a53095784ec2ee6cae49a71ff8855075e260fca302fc4f0f64",
-      "size": 23321,
-      "normalized_sha256": "1307b716c3b862a53095784ec2ee6cae49a71ff8855075e260fca302fc4f0f64",
-      "format_sha256": "1307b716c3b862a53095784ec2ee6cae49a71ff8855075e260fca302fc4f0f64",
+      "sha256": "c008b3c3a0ed3b372f9d7e2faf6c4c184800844c0f7b339e75ba75b15ad6513b",
+      "size": 23410,
+      "normalized_sha256": "c008b3c3a0ed3b372f9d7e2faf6c4c184800844c0f7b339e75ba75b15ad6513b",
+      "format_sha256": "c008b3c3a0ed3b372f9d7e2faf6c4c184800844c0f7b339e75ba75b15ad6513b",
       "format_kind": "gofmt"
     },
     "internal/ui/bridge_wiring.go": {
@@ -2541,6 +2541,22 @@
       "format_sha256": "66c7fd5919a8e70dbbb7b59370c76fb3ef9f10d7506f1aa34e76e5d91ca667ad",
       "format_kind": "gofmt"
     },
+    "internal/ui/line_drag_darwin.go": {
+      "role": "index",
+      "sha256": "8425568d8b29a25696b16b6ddd58198cd44c9651875bb7f4e209c854ebe4e9e2",
+      "size": 8626,
+      "normalized_sha256": "8425568d8b29a25696b16b6ddd58198cd44c9651875bb7f4e209c854ebe4e9e2",
+      "format_sha256": "8425568d8b29a25696b16b6ddd58198cd44c9651875bb7f4e209c854ebe4e9e2",
+      "format_kind": "gofmt"
+    },
+    "internal/ui/line_drag_other.go": {
+      "role": "index",
+      "sha256": "3c9254108e0b962f7b9348c391de597356786b6fe03f7041cce09b18d1c08cb4",
+      "size": 362,
+      "normalized_sha256": "3c9254108e0b962f7b9348c391de597356786b6fe03f7041cce09b18d1c08cb4",
+      "format_sha256": "3c9254108e0b962f7b9348c391de597356786b6fe03f7041cce09b18d1c08cb4",
+      "format_kind": "gofmt"
+    },
     "internal/ui/line_flight.go": {
       "role": "index",
       "sha256": "78e9f948fc6c40e5f20ef9bbe41f5598ad8e7004054aaec50f7cac77f06e96c1",
@@ -2551,10 +2567,10 @@
     },
     "internal/ui/line_flight_test.go": {
       "role": "observe",
-      "sha256": "9de7354503d5cd0d9787703d3305913a34527392b5aee8fd6477f3f691b339f6",
-      "size": 9713,
-      "normalized_sha256": "9de7354503d5cd0d9787703d3305913a34527392b5aee8fd6477f3f691b339f6",
-      "format_sha256": "9de7354503d5cd0d9787703d3305913a34527392b5aee8fd6477f3f691b339f6",
+      "sha256": "faa9c46b0a0e3ca4f7811be0b5d71c15c48dd2b2a665835e2895a2fb345ac0a8",
+      "size": 12365,
+      "normalized_sha256": "faa9c46b0a0e3ca4f7811be0b5d71c15c48dd2b2a665835e2895a2fb345ac0a8",
+      "format_sha256": "faa9c46b0a0e3ca4f7811be0b5d71c15c48dd2b2a665835e2895a2fb345ac0a8",
       "format_kind": "gofmt"
     },
     "internal/ui/line_layout.go": {
@@ -2583,18 +2599,18 @@
     },
     "internal/ui/line_reveal.go": {
       "role": "index",
-      "sha256": "69a81d96f0db20611cf8f4b29dcaeae847c50bb2e18c0fc87181e72ed2feeff1",
-      "size": 11606,
-      "normalized_sha256": "69a81d96f0db20611cf8f4b29dcaeae847c50bb2e18c0fc87181e72ed2feeff1",
-      "format_sha256": "69a81d96f0db20611cf8f4b29dcaeae847c50bb2e18c0fc87181e72ed2feeff1",
+      "sha256": "6d628d46a485c7812048f0e4634f96e7de33e2d66a636aa7e3c994e58b35a072",
+      "size": 11998,
+      "normalized_sha256": "6d628d46a485c7812048f0e4634f96e7de33e2d66a636aa7e3c994e58b35a072",
+      "format_sha256": "6d628d46a485c7812048f0e4634f96e7de33e2d66a636aa7e3c994e58b35a072",
       "format_kind": "gofmt"
     },
     "internal/ui/line_state.go": {
       "role": "index",
-      "sha256": "6b52e02d60eeee947613942ef4eb698212cd0bf2920b89a70f3f41356c4d8613",
-      "size": 22925,
-      "normalized_sha256": "6b52e02d60eeee947613942ef4eb698212cd0bf2920b89a70f3f41356c4d8613",
-      "format_sha256": "6b52e02d60eeee947613942ef4eb698212cd0bf2920b89a70f3f41356c4d8613",
+      "sha256": "b962df7c1f0c91039aa849d9185118d097fa5ec5263296e85e4e629dd8f0f2a3",
+      "size": 25212,
+      "normalized_sha256": "b962df7c1f0c91039aa849d9185118d097fa5ec5263296e85e4e629dd8f0f2a3",
+      "format_sha256": "b962df7c1f0c91039aa849d9185118d097fa5ec5263296e85e4e629dd8f0f2a3",
       "format_kind": "gofmt"
     },
     "internal/ui/line_state_test.go": {
@@ -2647,10 +2663,10 @@
     },
     "internal/ui/notch.go": {
       "role": "index",
-      "sha256": "62c6bb4e6a2bf168f7efb6c3088e050ed327d2ec7b9a3269c6b6705c3c0ebaa2",
-      "size": 23081,
-      "normalized_sha256": "62c6bb4e6a2bf168f7efb6c3088e050ed327d2ec7b9a3269c6b6705c3c0ebaa2",
-      "format_sha256": "62c6bb4e6a2bf168f7efb6c3088e050ed327d2ec7b9a3269c6b6705c3c0ebaa2",
+      "sha256": "ea0ec848cfd094e236db58c38ea5e018ea4a06e701759e602c71d96abe73da51",
+      "size": 23207,
+      "normalized_sha256": "ea0ec848cfd094e236db58c38ea5e018ea4a06e701759e602c71d96abe73da51",
+      "format_sha256": "ea0ec848cfd094e236db58c38ea5e018ea4a06e701759e602c71d96abe73da51",
       "format_kind": "gofmt"
     },
     "internal/ui/notch_darwin.go": {
@@ -2663,10 +2679,10 @@
     },
     "internal/ui/notch_line_render.go": {
       "role": "index",
-      "sha256": "4031165ae146cd60879300755f604b699f1f6cd2e0790e57068b9fda578364b4",
-      "size": 34684,
-      "normalized_sha256": "4031165ae146cd60879300755f604b699f1f6cd2e0790e57068b9fda578364b4",
-      "format_sha256": "4031165ae146cd60879300755f604b699f1f6cd2e0790e57068b9fda578364b4",
+      "sha256": "3e279d69ec2df73d6a7695835f4a4fdda5958ab9e2820ff92ed00685ba328b3a",
+      "size": 35334,
+      "normalized_sha256": "3e279d69ec2df73d6a7695835f4a4fdda5958ab9e2820ff92ed00685ba328b3a",
+      "format_sha256": "3e279d69ec2df73d6a7695835f4a4fdda5958ab9e2820ff92ed00685ba328b3a",
       "format_kind": "gofmt"
     },
     "internal/ui/notch_line_render_test.go": {
