@@ -452,7 +452,7 @@ applyTransform:
 		}
 
 		if isItem {
-			cardBox.Tooltip("单击复制 · 双击放大预览 · 拖出到任意窗口或输入框").
+			cardBox.
 				DragDataFrom(func() transfer.Data {
 					if it, ok := a.lineItemByUID(pl.UID); ok {
 						// macOS 优先启动 1:1 Tendedero 原生 NSDraggingSession(NSURL)，成功则返回空 Data 让 mygo 静默早退。
@@ -529,13 +529,9 @@ applyTransform:
 				a.renderCardInnerContent(c, pl, item, itemOK, dark)
 			}
 
-			// Tendedero 左上角单枚 20×20pt 圆形磨砂角标（悬停淡入放大：普通项 × 移出挂线，Pin 项解钉）。
+			// Tendedero 左上角单枚 20×20pt 圆形磨砂角标（悬停淡入放大，无多余文字提示框：普通项 × 移出挂线，Pin 项解钉）。
 			if isItem && itemOK && hoverT > 0.02 {
 				pinned := pl.Kind == LineTilePin
-				tip := "移出挂线（不删文件）"
-				if pinned {
-					tip = "取消固定"
-				}
 				cornerScale := float32(0.6) + hoverT*0.4
 				cornerBtn := ui.Box(c.Key("line-corner-"+pl.Key)).Absolute().
 					Left(5).Top(5).Size(20, 20).Radius(10).Center().
@@ -543,7 +539,7 @@ applyTransform:
 					BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).
 					Shadow(0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.22)).
 					Opacity(hoverT).Scale(cornerScale, cornerScale).
-					Cursor(ui.CursorPointer).Tooltip(tip).
+					Cursor(ui.CursorPointer).
 					Draw(func(p *ui.Painter, r ui.Rect) {
 						drawCornerGlyph(p, r, pinned, dark)
 					})
@@ -894,7 +890,10 @@ func drawBuiltinEntryGlyph(p *ui.Painter, r ui.Rect, name string, col ui.Color) 
 	case "search": // 放大镜图标
 		cr := s * 0.8
 		p.Stroke(ui.Rect{X: cx - s*0.95, Y: cy - s*0.95, W: cr * 2, H: cr * 2}, col, cr, 1.5)
-		p.Line(cx+s*0.35, cy+s*0.35, cx+s*0.95, cy+s*0.95, 1.6, col)
+		handle := &ui.Path{}
+		handle.MoveTo(cx+s*0.35, cy+s*0.35)
+		handle.LineTo(cx+s*0.95, cy+s*0.95)
+		p.StrokePath(handle, 1.6, col)
 	}
 }
 
@@ -905,15 +904,22 @@ func drawCornerGlyph(p *ui.Painter, r ui.Rect, unpin, dark bool) {
 	}
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
 	if unpin {
-		// 极简斜杠解钉图标
+		// 极简斜杠解钉图标（mygo Painter.Line 仅支持水平/竖直线，斜线必须走 StrokePath）
 		p.Stroke(ui.Rect{X: cx - 3.5, Y: cy - 3.5, W: 7, H: 7}, col, 3.5, 1.3)
-		p.Line(cx-3.2, cy-3.2, cx+3.2, cy+3.2, 1.3, col)
+		slash := &ui.Path{}
+		slash.MoveTo(cx-3.2, cy-3.2)
+		slash.LineTo(cx+3.2, cy+3.2)
+		p.StrokePath(slash, 1.35, col)
 		return
 	}
-	// 极简 × 图标
+	// 对齐 Tendedero PeggedView 8pt 粗体 xmark：居中两条 45° 交叉矢量路径
 	const arm float32 = 3.2
-	p.Line(cx-arm, cy-arm, cx+arm, cy+arm, 1.4, col)
-	p.Line(cx+arm, cy-arm, cx-arm, cy+arm, 1.4, col)
+	cross := &ui.Path{}
+	cross.MoveTo(cx-arm, cy-arm)
+	cross.LineTo(cx+arm, cy+arm)
+	cross.MoveTo(cx+arm, cy-arm)
+	cross.LineTo(cx-arm, cy+arm)
+	p.StrokePath(cross, 1.5, col)
 }
 
 func drawPlayTriangle(p *ui.Painter, r ui.Rect, dark bool) {
