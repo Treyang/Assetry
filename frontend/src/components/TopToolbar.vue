@@ -145,9 +145,9 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 </script>
 
 <template>
-  <header class="top-wrap"><div class="topbar">
+  <header class="top-wrap"><div class="topbar" :class="{ 'is-sidebar-collapsed': !sidebarOpen }">
     <div class="bar-left">
-      <button type="button" class="icon-btn sidebar-toggle" :aria-pressed="sidebarOpen" aria-label="切换左侧导航栏" @click="emit('toggle-sidebar')"><IconSvg name="panel-left" /></button>
+      <button v-if="!sidebarOpen" type="button" class="icon-btn sidebar-toggle" :aria-pressed="sidebarOpen" aria-label="切换左侧导航栏" @click="emit('toggle-sidebar')"><IconSvg name="panel-left" /></button>
       <h1>{{ scopeTitle }}</h1><span class="scope-total">{{ total }}</span>
       <button v-if="scope !== 'collections' && scope !== 'assets'" type="button" class="assets-pill" title="仅看精选" :class="{ 'is-active': assetsOnly }" :aria-pressed="assetsOnly" @click="emit('toggle-assets-only')"><IconSvg name="spark" /><span class="pill-label">仅看精选</span></button>
       <div v-if="mountViews?.length" ref="mountSegmentsRef" class="home-segments ds-segments mount-view-segments" role="group" aria-label="文件夹插件视图" @keydown="onSegmentKeydown"><span v-if="mountPillStyle" class="ds-segment-pill" aria-hidden="true" :style="mountPillStyle" /><button type="button" :class="{ 'is-active': !activeMountViewKey }" :aria-pressed="!activeMountViewKey" @click="emit('set-mount-view', '')">默认视图</button><button v-for="view in mountViews" :key="view.key" type="button" :class="{ 'is-active': activeMountViewKey === view.key }" :aria-pressed="activeMountViewKey === view.key" :title="`${view.pluginName} · ${view.title}`" @click="emit('set-mount-view', view.key)">{{ view.title }}</button></div>
@@ -178,7 +178,8 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 /* Pond 44px 极简搜索顶栏 + View Options 弹层（原生弹层 + ds-pop 弹簧开合，零依赖）。 */
 /* 容器 = 中间栏实际宽度：检查器开合/边栏拖拽只改这里的宽度，窗口宽不变，按窗口宽的媒体查询永远不触发，故防撞必须看容器。 */
 .top-wrap { container-type: inline-size; flex-shrink: 0; background: var(--ds-background-elevated); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); user-select: none; -webkit-app-region: drag; }
-.topbar { height: var(--window-header-height, 48px); padding: 0 var(--ds-space-lg); display: flex; align-items: center; gap: var(--ds-space-md); }
+.topbar { height: var(--window-header-height, 40px); padding: 0 var(--ds-space-lg); display: flex; align-items: center; gap: var(--ds-space-md); }
+.topbar.is-sidebar-collapsed { padding-left: 76px; }
 .topbar :is(button, input, select, .search-shell, .view-options-wrap) { -webkit-app-region: no-drag; }
 .bar-left { display: flex; align-items: center; gap: var(--ds-space-sm); min-width: 0; flex: 0 1 auto; overflow: hidden; }
 .bar-left .sidebar-toggle { flex-shrink: 0; }
@@ -190,7 +191,7 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 .home-segments { display: flex; align-items: center; height: var(--ds-size-sm); padding: 4px; border-radius: var(--ds-radius-lg); background: var(--ds-surface-primary); gap: 4px; flex-shrink: 1; min-width: 0; overflow: hidden; }
 .home-segments button { display: flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: var(--ds-radius-md); font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
 .home-segments button.is-active { background: transparent; color: var(--ds-foreground-primary); }
-.search-shell { flex: 1 1 220px; max-width: 520px; min-width: 180px; margin-inline: auto; height: var(--ds-size-md); display: flex; align-items: center; gap: var(--ds-space-sm); padding: 0 8px 0 4px; overflow: hidden; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-lg); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
+.search-shell { flex: 1 1 220px; max-width: 520px; min-width: 180px; margin-inline: auto; height: var(--ds-size-sm); display: flex; align-items: center; gap: var(--ds-space-sm); padding: 0 8px 0 4px; overflow: hidden; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-lg); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .search-shell:focus-within { border-color: var(--ds-accent); box-shadow: inset 0 0 0 1px var(--ds-accent); }
 .kind-select-wrap { position: relative; flex-shrink: 0; display: flex; align-items: center; }
 .kind-select-wrap::after { content: ''; width: 1px; height: 14px; background: var(--ds-border-subtle); margin-left: 4px; flex-shrink: 0; }
@@ -274,5 +275,5 @@ html[data-motion-paused='true'] .vo-colors button:active { transform: none; tran
   .bar-left h1 { max-width: 120px; }
   .mount-view-segments button { max-width: 76px; overflow: hidden; text-overflow: ellipsis; }
 }
-@media (max-width: 1060px) { .topbar { flex-wrap: wrap; height: auto; padding: 8px 12px; gap: 8px; } .bar-left { flex: 1; } .search-shell { order: 3; flex-basis: 100%; max-width: none; margin-inline: 0; } }
+@media (max-width: 1060px) { .topbar { flex-wrap: wrap; height: auto; padding: 8px 12px; gap: 8px; } .topbar.is-sidebar-collapsed { padding-left: 76px; } .bar-left { flex: 1; } .search-shell { order: 3; flex-basis: 100%; max-width: none; margin-inline: 0; } }
 </style>

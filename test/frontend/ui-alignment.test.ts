@@ -87,13 +87,21 @@ test('按钮全局居中：裸 button 默认 inline-flex 居中且行高 1', () 
   assert.match(css, /button \{ display: inline-flex; align-items: center; justify-content: center; line-height: 1;/)
 })
 
-test('侧栏数字槽：固定 20px 高居中，分区头与导航行同高 28px', () => {
+test('侧栏主层级与尾部整洁：无边缘数字与插件名尾缀、主层级可折叠无箭头且字号大于子项、+ 号置于文件夹右侧', () => {
   const vue = read('components/SidebarNav.vue')
-  assert.match(vue, /\.row-count \{[^}]*height: 20px; display: inline-flex; align-items: center;/)
   assert.match(vue, /\.section-head \{[^}]*height: var\(--ds-size-sm\);/)
-  // 021：侧栏边缘数字全部去掉（待整理徽标/分区计数/挂载计数），数字改等宽字体（JetBrains Mono），避免装饰字体下数字光学中心随字体漂移
-  assert.match(vue, /\.row-count \{[^}]*font-family: var\(--ds-font-mono\);/)
+  assert.match(vue, /\.section-toggle \{[^}]*font-size: 16px;[^}]*font-weight: var\(--ds-weight-semibold\);/, '分类主层级字号应大于 14px 子项以明确主次')
   assert.ok(!vue.includes('{{ counts.assets }}') && !vue.includes('triage-badge') && !vue.includes('{{ mount.itemCount }}'), '侧栏不再显示边缘数字')
+  assert.ok(!vue.includes('{{ entry.pluginName }}'), '扩展子项右侧不再显示插件名尾缀')
+  assert.ok(!vue.includes('add-mount-btn'), '文件夹底部不再保留文字型添加文件夹行')
+  assert.ok(vue.includes('class="section-add-btn"') && vue.includes('<IconSvg name="plus"'), '文件夹标题右侧应放置 + 图标按钮')
+  assert.ok(!/<button[^>]*class="[^"]*section-toggle[^"]*"[^>]*>(?:(?!<\/button>)[\s\S])*?chevron-/.test(vue), '分类主层级折叠按钮不得附带 > 箭头图标')
+  assert.match(vue, /\.account-card \{[^}]*margin: 12px 12px 4px;/, '底部账户卡片应下移贴近底边')
+  assert.ok(!vue.includes('name="logo"') && !vue.includes('traffic-light-spacer'), '侧栏顶行仅保留交通灯右侧切换按钮与纯文字 assetry')
+  assert.match(vue, /\.brand-head \{[^}]*padding: 0 var\(--ds-space-md\) 0 76px;/, '侧栏顶行应与交通灯同行避让 76px')
+  const toolbar = read('components/TopToolbar.vue')
+  assert.match(toolbar, /v-if="!sidebarOpen"[^>]*class="icon-btn sidebar-toggle"/, '内容页顶栏仅在侧栏收起时展示切换按钮')
+  assert.match(toolbar, /\.topbar\.is-sidebar-collapsed \{ padding-left: 76px; \}/, '侧栏收起时内容顶栏左侧应按相同 76px 避让交通灯')
   assert.match(vue, /\.row-label \{[^}]*font-family: "PingFang SC"/, '中文标签用 CJK 字体栈防装饰字体度量漂移')
 })
 

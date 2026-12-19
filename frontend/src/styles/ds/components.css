@@ -111,7 +111,7 @@ dialog.assetry-dialog[open]::backdrop { background: var(--ds-scrim); opacity: 1;
   html:not([data-motion-paused='true']) .vo-grid button:active:not(:disabled),
   html:not([data-motion-paused='true']) .chip-group button:active:not(:disabled),
   html:not([data-motion-paused='true']) .tag-cloud button:active:not(:disabled),
-  html:not([data-motion-paused='true']) .add-mount-btn:active:not(:disabled),
+  html:not([data-motion-paused='true']) .section-toggle:active:not(:disabled),
   html:not([data-motion-paused='true']) .doc-row:active:not(:disabled),
   html:not([data-motion-paused='true']) .rediscover-main:active:not(:disabled),
   html:not([data-motion-paused='true']) .source-link:active:not(:disabled),
@@ -119,7 +119,8 @@ dialog.assetry-dialog[open]::backdrop { background: var(--ds-scrim); opacity: 1;
   html:not([data-motion-paused='true']) .batch-bar button:active:not(:disabled) { transform: scale(.97); transition-duration: var(--ds-duration-press); transition-timing-function: ease-out; }
   html:not([data-motion-paused='true']) .icon-btn:active:not(:disabled),
   html:not([data-motion-paused='true']) .card-menu-btn:active:not(:disabled),
-  html:not([data-motion-paused='true']) .row-action:active:not(:disabled) { transform: scale(.94); transition-duration: var(--ds-duration-press); transition-timing-function: ease-out; }
+  html:not([data-motion-paused='true']) .row-action:active:not(:disabled),
+  html:not([data-motion-paused='true']) .section-add-btn:active:not(:disabled) { transform: scale(.94); transition-duration: var(--ds-duration-press); transition-timing-function: ease-out; }
   .btn { transition: transform var(--ds-duration-release) var(--ds-easing-spring-ui), background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
   .icon-btn { transition: transform var(--ds-duration-release) var(--ds-easing-spring-ui), background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
 }
