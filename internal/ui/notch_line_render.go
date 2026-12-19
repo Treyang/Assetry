@@ -26,28 +26,28 @@ func glassTextColors(dark bool) (fg, sub ui.Color) {
 	return ui.Hex("#1D1D1F"), ui.RGBA(60, 60, 67, 0.65)
 }
 
-// glassRimGradient 返回 Tendedero 玻璃框顶部亮白到淡白的高光描边渐变。
+// glassRimGradient 返回 Tendedero 玻璃框顶部亮白到淡白的高光描边渐变（对齐 PeggedView.glassFrame）。
 func glassRimGradient(dark bool) ui.LinearGradient {
 	if dark {
 		return ui.LinearGradient{
 			Angle: 180,
-			From:  ui.RGBA(255, 255, 255, 0.36),
+			From:  ui.RGBA(255, 255, 255, 0.34),
 			To:    ui.RGBA(255, 255, 255, 0.08),
 		}
 	}
 	return ui.LinearGradient{
 		Angle: 180,
-		From:  ui.RGBA(255, 255, 255, 0.68),
-		To:    ui.RGBA(255, 255, 255, 0.16),
+		From:  ui.RGBA(255, 255, 255, 0.55),
+		To:    ui.RGBA(255, 255, 255, 0.12),
 	}
 }
 
-// cardGlassFill 返回旋转挂卡的半透明磨砂玻璃填充色（对齐 Tendedero CaptureFlight 0.72 透明玻璃）。
+// cardGlassFill 返回旋转挂卡的半透明磨砂玻璃填充色（更贴近 Tendedero .ultraThinMaterial 冰透感）。
 func cardGlassFill(dark bool) ui.Color {
 	if dark {
-		return ui.RGBA(46, 46, 50, 0.74)
+		return ui.RGBA(40, 40, 44, 0.66)
 	}
-	return ui.RGBA(252, 252, 254, 0.76)
+	return ui.RGBA(236, 238, 242, 0.58)
 }
 
 // drawTendederoRope 绘制横跨整屏的抛物线细绳（三层描边：黑影 + 灰芯 + 顶光，外层容器带 8% 边缘渐隐）。
@@ -81,35 +81,57 @@ func drawTendederoKnot(p *ui.Painter, r ui.Rect) {
 	p.StrokePath(tails, 1.0, ui.RGBA(140, 140, 140, 0.95))
 }
 
-// drawTendederoClothespin 绘制 9×26pt 铝制拉丝衣夹（普通银色、Pin 深空灰，顶部带 5×1.4pt 穿绳槽）。
-func drawTendederoClothespin(p *ui.Painter, r ui.Rect, pinned bool) {
-	grad := ui.LinearGradient{
+// renderTendederoClothespin 1:1 复刻 Tendedero PeggedView.Clothespin（GPU SDF 圆角 + 渐变金属高光边）：
+// 9×26pt、radius 3.5pt，横向四段拉丝铝渐变（银灰 / 深空灰），外缘严格采用顶白到黑影（0.18）的纵向渐变描边，
+// 消除四边实色白边光晕；顶部 8.5pt 处刻 5×1.4pt 穿绳凹槽与微弱底唇高光。
+func renderTendederoClothespin(c *ui.Context, key string, left, top float32, pinned bool) {
+	bodyGrad := ui.LinearGradient{
 		Angle: 90,
 		Stops: []ui.GradientStop{
-			{Color: ui.RGBA(178, 178, 178, 1), At: 0},
-			{Color: ui.RGBA(237, 237, 237, 1), At: 0.35},
-			{Color: ui.RGBA(209, 209, 209, 1), At: 0.65},
-			{Color: ui.RGBA(158, 158, 158, 1), At: 1},
+			{Color: ui.RGBA(178, 178, 180, 1), At: 0},
+			{Color: ui.RGBA(238, 238, 240, 1), At: 0.35},
+			{Color: ui.RGBA(210, 210, 212, 1), At: 0.65},
+			{Color: ui.RGBA(158, 158, 162, 1), At: 1},
 		},
 	}
-	rimTop := ui.RGBA(255, 255, 255, 0.90)
-	slotColor := ui.RGBA(0, 0, 0, 0.32)
+	rimGrad := ui.LinearGradient{
+		Angle: 180,
+		Stops: []ui.GradientStop{
+			{Color: ui.RGBA(255, 255, 255, 0.85), At: 0},
+			{Color: ui.RGBA(255, 255, 255, 0.12), At: 0.25},
+			{Color: ui.RGBA(0, 0, 0, 0.18), At: 1},
+		},
+	}
+	slotColor := ui.RGBA(0, 0, 0, 0.34)
+	slotHighlight := ui.RGBA(255, 255, 255, 0.30)
 	if pinned {
-		grad.Stops = []ui.GradientStop{
-			{Color: ui.RGBA(76, 76, 78, 1), At: 0},
-			{Color: ui.RGBA(120, 120, 124, 1), At: 0.35},
-			{Color: ui.RGBA(97, 97, 100, 1), At: 0.65},
+		bodyGrad.Stops = []ui.GradientStop{
+			{Color: ui.RGBA(76, 76, 79, 1), At: 0},
+			{Color: ui.RGBA(120, 120, 125, 1), At: 0.35},
+			{Color: ui.RGBA(97, 97, 101, 1), At: 0.65},
 			{Color: ui.RGBA(61, 61, 64, 1), At: 1},
 		}
-		rimTop = ui.RGBA(255, 255, 255, 0.45)
-		slotColor = ui.RGBA(0, 0, 0, 0.55)
+		rimGrad.Stops = []ui.GradientStop{
+			{Color: ui.RGBA(255, 255, 255, 0.45), At: 0},
+			{Color: ui.RGBA(255, 255, 255, 0.08), At: 0.25},
+			{Color: ui.RGBA(0, 0, 0, 0.24), At: 1},
+		}
+		slotColor = ui.RGBA(0, 0, 0, 0.56)
+		slotHighlight = ui.RGBA(255, 255, 255, 0.14)
 	}
-	p.Shadow(r, 3.5, 0, 1.5, 2.5, 0, ui.RGBA(0, 0, 0, 0.30))
-	p.FillGradient(r, grad, 3.5)
-	p.Stroke(r, rimTop, 3.5, 0.6)
-	// 顶部穿绳槽
-	slot := ui.Rect{X: r.X + 2, Y: r.Y + 8.5, W: r.W - 4, H: 1.4}
-	p.Fill(slot, slotColor, 0.7)
+
+	pin := ui.Box(c.Key(key)).Absolute().Left(left).Top(top).Size(LineClipW, LineClipH).
+		Radius(3.5).
+		LinearGradient(bodyGrad).
+		BorderWidth(0.6).BorderLinearGradient(rimGrad).
+		Shadow(0, 1.5, 2.5, 0, ui.RGBA(0, 0, 0, 0.30))
+	pin.Children(func() {
+		// 顶部穿绳凹槽（5×1.4pt，top 8.5pt）+ 凹槽下唇微弱高光
+		ui.Box(c.Key(key+"-slot")).Absolute().Left(2).Top(8.5).Size(5, 1.4).
+			Radius(0.7).Background(slotColor)
+		ui.Box(c.Key(key+"-slothi")).Absolute().Left(2.3).Top(9.9).Size(4.4, 0.45).
+			Radius(0.2).Background(slotHighlight)
+	})
 }
 
 // renderTendederoLineCanvas 渲染全屏透明挂线画布，返回内容区底沿 Y（供整理浮条定位）。
@@ -264,9 +286,7 @@ func (a *AppController) renderFallingCards(c *ui.Context, dark bool, scrollOffse
 			Translate(0, dropY).Rotate(rotDeg).Opacity(opacity)
 		wrap.Children(func() {
 			a.renderCardBodyOnly(c, pl, fc.item, true, dark, false)
-			ui.Box(c.Key("fall-clip-"+uid)).Absolute().
-				Left(pl.Rect.W/2-LineClipW/2).Top(0).Size(LineClipW, LineClipH).
-				Draw(func(p *ui.Painter, r ui.Rect) { drawTendederoClothespin(p, r, fc.pinned) })
+			renderTendederoClothespin(c, "fall-clip-"+uid, pl.Rect.W/2-LineClipW/2, 0, fc.pinned)
 		})
 	}
 	if needFrame {
@@ -496,9 +516,7 @@ func (a *AppController) renderTendederoTile(
 		cardClicked = cardBox.Clicked()
 
 		// 顶部 9×26pt 铝制衣夹（浮在卡片上沿，Pin 项为深空灰，其余为银色）。
-		ui.Box(c.Key("line-clip-"+pl.Key)).Absolute().
-			Left(pl.Rect.W/2-LineClipW/2).Top(0).Size(LineClipW, LineClipH).
-			Draw(func(p *ui.Painter, r ui.Rect) { drawTendederoClothespin(p, r, pl.Kind == LineTilePin) })
+		renderTendederoClothespin(c, "line-clip-"+pl.Key, pl.Rect.W/2-LineClipW/2, 0, pl.Kind == LineTilePin)
 
 		// 单击复制后在卡片下沿浮现 1.2s 的「✓ 已复制」磨砂玻璃胶囊（对齐 Tendedero PeggedView）。
 		if showCopied {
