@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-04T18:31:07Z",
-  "updated_at": "2026-12-19T14:48:54Z",
+  "updated_at": "2026-12-19T15:24:05Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -35,9 +35,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "adf9d54faf99350006db569b5021a083328ca18cf5c4a2bee9ddf845d5f54354",
-      "size": 133524,
-      "normalized_sha256": "adf9d54faf99350006db569b5021a083328ca18cf5c4a2bee9ddf845d5f54354"
+      "sha256": "d9a2404cba0b10a9840f63d34d8e851d22677394e62d29b9dd479d297c9f24a1",
+      "size": 133499,
+      "normalized_sha256": "d9a2404cba0b10a9840f63d34d8e851d22677394e62d29b9dd479d297c9f24a1"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -134,9 +134,9 @@
     },
     "docs/architecture.md": {
       "role": "index",
-      "sha256": "4e1daaf15c5dc1eea551601046c0fffed555b10246a4760f9ad891876744b573",
+      "sha256": "86f89a7d3f325927c0a69536de8e8209285f346046ba45f9d9e6384207fec047",
       "size": 95398,
-      "normalized_sha256": "4e1daaf15c5dc1eea551601046c0fffed555b10246a4760f9ad891876744b573"
+      "normalized_sha256": "86f89a7d3f325927c0a69536de8e8209285f346046ba45f9d9e6384207fec047"
     },
     "docs/prd.md": {
       "role": "index",
@@ -146,9 +146,9 @@
     },
     "docs/progress.md": {
       "role": "index",
-      "sha256": "a887bc9a15bd99194c7eab9acf9a22b6f941a25215365910831bfb6c85e8ac3f",
-      "size": 35593,
-      "normalized_sha256": "a887bc9a15bd99194c7eab9acf9a22b6f941a25215365910831bfb6c85e8ac3f"
+      "sha256": "3a2d706a727f8b6cae136dd144b6af71929bae98516b7e28527285a1d56e13c3",
+      "size": 35589,
+      "normalized_sha256": "3a2d706a727f8b6cae136dd144b6af71929bae98516b7e28527285a1d56e13c3"
     },
     "docs/references/competitors-repos.json": {
       "role": "index",
@@ -332,9 +332,9 @@
     },
     "docs/specs/024-tendedero-clothesline-redesign.md": {
       "role": "index",
-      "sha256": "aa581e33f46fb08fcec5fddda2c9018a32d422f0de10ee8012c5bf79a4491cbf",
-      "size": 12099,
-      "normalized_sha256": "aa581e33f46fb08fcec5fddda2c9018a32d422f0de10ee8012c5bf79a4491cbf"
+      "sha256": "4902c49dcf68891f7fa7ee6253f1c50718611f3b0d57c41ffb64d75e8f814f89",
+      "size": 12051,
+      "normalized_sha256": "4902c49dcf68891f7fa7ee6253f1c50718611f3b0d57c41ffb64d75e8f814f89"
     },
     "docs/specs/backlog-archetype-classifier.md": {
       "role": "index",

@@ -1,7 +1,7 @@
 # 024 · Tendedero 形态挂线重做（去刘海化与原生挂线动效）
 
 - 创建：2026-12-19 ｜ 最近更新：2026-12-19
-- 状态：**已完成（分支 `feat/024-tendedero-clothesline`，全量自检与隔离实机截图验收通过，待确认合入 `main`）**
+- 状态：**已完成（已合入 `main`，全量自检与隔离实机截图验收通过）**
 - 关联文档：`docs/architecture.md` · `docs/progress.md` · `docs/specs/017-perf-plugins-clothesline-capture.md` · `docs/specs/023-macos-app-bundle-launch-hotkeys.md`
 
 ---
