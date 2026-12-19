@@ -47,6 +47,19 @@ func (f *fakePrefsBackend) WriteString(key, val string) error {
 	return nil
 }
 
+func (f *fakePrefsBackend) WriteBool(key string, val bool) error {
+	if f.writeErr != nil {
+		return f.writeErr
+	}
+	v := "false"
+	if val {
+		v = "true"
+	}
+	f.writes = append(f.writes, key+"="+v)
+	f.domain[key] = KeySnapshot{Present: true, Type: "bool", Value: v}
+	return nil
+}
+
 func (f *fakePrefsBackend) DeleteKey(key string) error {
 	f.deletes = append(f.deletes, key)
 	delete(f.domain, key)
@@ -134,6 +147,57 @@ func TestTakeoverAndRestoreWithAbsentKeys(t *testing.T) {
 	}
 	if _, exists, _ := LoadLockFile(lockPath); exists {
 		t.Fatalf("还原后锁文件应删除")
+	}
+}
+
+func TestTakeoverDisablesAndRestoresShowThumbnail(t *testing.T) {
+	ours := filepath.Join(t.TempDir(), "screenshots")
+
+	// 场景 1：默认无 show-thumbnail 键 → 接管写 false（取消右下角 5 秒等待），退出时删键恢复默认。
+	b1 := newFakeBackend(map[string]string{KeyLocation: DefaultDesktopPath()})
+	m1, _ := newTestManager(t, b1, fakeChecker{false}, 1001, deadPIDs, ours)
+	if _, err := m1.Takeover(false); err != nil {
+		t.Fatalf("Takeover 失败: %v", err)
+	}
+	if v, ok := b1.value(KeyShowThumbnail); !ok || v != "false" {
+		t.Fatalf("接管后 show-thumbnail 应为 false，实际 (%q, %v)", v, ok)
+	}
+	if _, err := m1.Restore(); err != nil {
+		t.Fatalf("Restore 失败: %v", err)
+	}
+	if _, ok := b1.value(KeyShowThumbnail); ok {
+		t.Fatalf("原本不存在的 show-thumbnail 退出时应删除恢复系统默认")
+	}
+
+	// 场景 2：用户原本显式设了 show-thumbnail = true → 接管写 false，退出还原回 true。
+	b2 := newFakeBackend(map[string]string{KeyLocation: DefaultDesktopPath()})
+	b2.domain[KeyShowThumbnail] = KeySnapshot{Present: true, Type: "bool", Value: "true"}
+	m2, _ := newTestManager(t, b2, fakeChecker{false}, 1002, deadPIDs, ours)
+	if _, err := m2.Takeover(false); err != nil {
+		t.Fatalf("Takeover 失败: %v", err)
+	}
+	if v, _ := b2.value(KeyShowThumbnail); v != "false" {
+		t.Fatalf("接管后应关闭 show-thumbnail，实际 %q", v)
+	}
+	if _, err := m2.Restore(); err != nil {
+		t.Fatalf("Restore 失败: %v", err)
+	}
+	if v, ok := b2.value(KeyShowThumbnail); !ok || v != "true" {
+		t.Fatalf("退出后应还原用户原设的 show-thumbnail=true，实际 (%q, %v)", v, ok)
+	}
+
+	// 场景 3：接管期间用户手动改回 show-thumbnail = true → 退出尊重用户不覆写。
+	b3 := newFakeBackend(map[string]string{KeyLocation: DefaultDesktopPath()})
+	m3, _ := newTestManager(t, b3, fakeChecker{false}, 1003, deadPIDs, ours)
+	if _, err := m3.Takeover(false); err != nil {
+		t.Fatalf("Takeover 失败: %v", err)
+	}
+	b3.domain[KeyShowThumbnail] = KeySnapshot{Present: true, Type: "bool", Value: "true"}
+	if _, err := m3.Restore(); err != nil {
+		t.Fatalf("Restore 失败: %v", err)
+	}
+	if v, ok := b3.value(KeyShowThumbnail); !ok || v != "true" {
+		t.Fatalf("用户中途改回的 show-thumbnail=true 绝不能被覆写，实际 (%q, %v)", v, ok)
 	}
 }
 

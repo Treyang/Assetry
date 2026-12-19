@@ -24,8 +24,8 @@ import (
 // 本文件只负责生命周期（绑库启动/聚焦感知/退出与信号还原）、目录监听与新文件入库、粘贴守卫。
 // 未接线控制器（单测夹具默认未置 captureWiringEnabled 且无假后端）-manager 为 nil，全部路径安全空转。
 const (
-	captureWatchDebounce  = 200 * time.Millisecond
-	captureStableWindow   = 300 * time.Millisecond
+	captureWatchDebounce  = 50 * time.Millisecond
+	captureStableWindow   = 50 * time.Millisecond
 	captureSignalFallback = 3 * time.Second
 )
 

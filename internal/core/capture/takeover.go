@@ -548,6 +548,23 @@ func (m *Manager) restoreLocked(force bool) (RestoreResult, error) {
 			skipped = append(skipped, key) // 用户中途改动或键已不在本方值上：保留原样
 		}
 	}
+	// 比较后还原 show-thumbnail：仅当前值仍为本方写入的 false 时按接管前原值还原（用户中途手动改回 true 则尊重跳过）。
+	if curThumb, ok := domain[KeyShowThumbnail]; ok && curThumb.Present && isFalseBoolSnapshot(curThumb) {
+		origThumb := original[KeyShowThumbnail]
+		var werr error
+		if origThumb.Present {
+			werr = m.backend.WriteBool(KeyShowThumbnail, parseBoolSnapshot(origThumb))
+		} else {
+			werr = m.backend.DeleteKey(KeyShowThumbnail)
+		}
+		if werr != nil {
+			errs = append(errs, werr)
+		} else {
+			restored = append(restored, KeyShowThumbnail)
+		}
+	} else if curThumb, ok := domain[KeyShowThumbnail]; ok && curThumb.Present {
+		skipped = append(skipped, KeyShowThumbnail)
+	}
 	if len(restored) > 0 {
 		if rerr := m.refreshLocked(); rerr != nil {
 			errs = append(errs, rerr)
@@ -662,6 +679,10 @@ func (m *Manager) writeOursLocked() error {
 			errs = append(errs, err)
 		}
 	}
+	// 对齐 Tendedero：关闭 macOS 右下角 5 秒浮动缩略图等待，截完图立刻写盘并飞挂到挂线上。
+	if err := m.backend.WriteBool(KeyShowThumbnail, false); err != nil {
+		errs = append(errs, err)
+	}
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
@@ -675,9 +696,9 @@ func (m *Manager) refreshLocked() error {
 	return nil
 }
 
-// snapshotManaged 把域快照补齐为受管三键全量记录（缺失键如实记为不存在）。
+// snapshotManaged 把域快照补齐为受管键全量记录（路径三键 + show-thumbnail，缺失键如实记为不存在）。
 func snapshotManaged(domain map[string]KeySnapshot) map[string]KeySnapshot {
-	out := make(map[string]KeySnapshot, len(ManagedKeys))
+	out := make(map[string]KeySnapshot, len(ManagedKeys)+1)
 	for _, key := range ManagedKeys {
 		if snap, ok := domain[key]; ok {
 			out[key] = snap
@@ -685,7 +706,28 @@ func snapshotManaged(domain map[string]KeySnapshot) map[string]KeySnapshot {
 			out[key] = KeySnapshot{Present: false}
 		}
 	}
+	if snap, ok := domain[KeyShowThumbnail]; ok {
+		out[KeyShowThumbnail] = snap
+	} else {
+		out[KeyShowThumbnail] = KeySnapshot{Present: false}
+	}
 	return out
+}
+
+func isFalseBoolSnapshot(snap KeySnapshot) bool {
+	if !snap.Present {
+		return false
+	}
+	v := strings.ToLower(strings.TrimSpace(snap.Value))
+	return v == "false" || v == "0" || v == "no"
+}
+
+func parseBoolSnapshot(snap KeySnapshot) bool {
+	if !snap.Present {
+		return false
+	}
+	v := strings.ToLower(strings.TrimSpace(snap.Value))
+	return v == "true" || v == "1" || v == "yes"
 }
 
 // snapshotFresh 在 snapshotManaged 基础上再做防自记：值已等于本方接管目录的键

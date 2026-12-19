@@ -13,16 +13,17 @@ import (
 )
 
 // 系统截屏偏好域与受管键集（本机 macOS 26 实测存在 location 与 location-screenshot，
-// 同时兼容 location-screenrecording：逐键快照、逐键还原，原不存在的键还原时删除）。
+// 同时兼容 location-screenrecording 与 show-thumbnail：逐键快照、逐键还原，原不存在的键还原时删除）。
 const (
 	ScreencaptureDomain = "com.apple.screencapture"
 
 	KeyLocation                = "location"
 	KeyLocationScreenshot      = "location-screenshot"
 	KeyLocationScreenRecording = "location-screenrecording"
+	KeyShowThumbnail           = "show-thumbnail"
 )
 
-// ManagedKeys 是接管与还原逐键处理的键集（顺序稳定，便于结果断言）。
+// ManagedKeys 是接管与还原逐键处理的目录路径键集（顺序稳定，便于结果断言）。
 var ManagedKeys = []string{KeyLocation, KeyLocationScreenshot, KeyLocationScreenRecording}
 
 // KeySnapshot 记录某个偏好键的原始快照；原不存在时 Present 为 false，绝不臆测为 ~/Desktop。
@@ -36,6 +37,7 @@ type KeySnapshot struct {
 type PrefsBackend interface {
 	ReadDomain() (map[string]KeySnapshot, error)
 	WriteString(key, val string) error
+	WriteBool(key string, val bool) error
 	DeleteKey(key string) error
 	RefreshSystemCapture() error
 }
@@ -133,6 +135,20 @@ func (b *MacDefaultsBackend) WriteString(key, val string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if _, err := b.run(ctx, "write", ScreencaptureDomain, key, val); err != nil {
+		return fmt.Errorf("写入系统截屏偏好 %s 失败: %w", key, err)
+	}
+	return nil
+}
+
+// WriteBool 写入布尔键（如 show-thumbnail -bool false 关闭右下角 5 秒浮动缩略图，让截图直接落盘）。
+func (b *MacDefaultsBackend) WriteBool(key string, val bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	flag := "false"
+	if val {
+		flag = "true"
+	}
+	if _, err := b.run(ctx, "write", ScreencaptureDomain, key, "-bool", flag); err != nil {
 		return fmt.Errorf("写入系统截屏偏好 %s 失败: %w", key, err)
 	}
 	return nil

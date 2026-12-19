@@ -61,6 +61,15 @@ func (f *captureFakeBackend) WriteString(key, val string) error {
 	return nil
 }
 
+func (f *captureFakeBackend) WriteBool(key string, val bool) error {
+	v := "false"
+	if val {
+		v = "true"
+	}
+	f.domain[key] = capture.KeySnapshot{Present: true, Type: "bool", Value: v}
+	return nil
+}
+
 func (f *captureFakeBackend) DeleteKey(key string) error {
 	delete(f.domain, key)
 	return nil
