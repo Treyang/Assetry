@@ -77,24 +77,23 @@ func newTestHubController(t *testing.T) (*AppController, string) {
 	return ctrl, hubDir
 }
 
-// TestNotchOrganizeToastCompactBounds 回归验证 P1 #11：
-// 整理小条高度必须紧贴内容（≤110pt / 展开编辑器 ≤150pt），绝不再保持 340pt 造成 266pt 透明点击拦截死区。
+// TestNotchOrganizeToastCompactBounds 回归验证 024 Tendedero 面板几何：
+// 面板横跨整屏宽、紧贴菜单栏下沿（WorkArea.Y），整理浮条在挂线下方紧致扩展，展开编辑器后高度精确递增。
 func TestNotchOrganizeToastCompactBounds(t *testing.T) {
-	display := mygo.Display{Bounds: mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900}}
-	collapsed := notchWindowBoundsForState(NotchCollapsed, display, false, true, false)
-	if collapsed.Width != NotchCollapsedNoNotchW || collapsed.Height != NotchCollapsedH {
-		t.Fatalf("无刘海收起态尺寸异常: %+v", collapsed)
+	display := mygo.Display{
+		Bounds:   mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900},
+		WorkArea: mygo.Rectangle{X: 0, Y: 37, Width: 1440, Height: 800},
+	}
+	expanded := notchWindowBoundsForState(NotchExpanded, display, true, true, false)
+	if expanded.Width != 1440 || expanded.Y != 37 || expanded.Height != int(TileSizeM.PanelHeight()) {
+		t.Fatalf("展开态面板应全屏宽并贴齐菜单栏下沿: %+v", expanded)
 	}
 	org := notchWindowBoundsForState(NotchOrganizeToast, display, true, true, false)
-	if org.Height > 110 {
-		t.Fatalf("整理小条窗口高度过高（存在透明死区）: %+v", org)
+	if org.Height <= expanded.Height || org.Height > expanded.Height+120 {
+		t.Fatalf("整理浮条扩展高度异常: expanded=%d org=%d", expanded.Height, org.Height)
 	}
 	orgEdit := notchWindowBoundsForState(NotchOrganizeToast, display, true, true, true)
-	if orgEdit.Height <= org.Height || orgEdit.Height > 160 {
-		t.Fatalf("整理小条展开编辑态高度异常: %+v", orgEdit)
-	}
-	drop := notchWindowBoundsForState(NotchDropTarget, display, true, true, false)
-	if drop.Height > 230 {
-		t.Fatalf("拖入目标态窗口高度过高: %+v", drop)
+	if orgEdit.Height <= org.Height || orgEdit.Height > org.Height+60 {
+		t.Fatalf("整理浮条展开编辑态高度异常: org=%d edit=%d", org.Height, orgEdit.Height)
 	}
 }

@@ -46,14 +46,34 @@ type AppController struct {
 	appReady bool
 	quitting bool
 
-	notchHoverAt      time.Time
-	notchLeaveAt      time.Time
-	notchQuickDraft   string
 	organizeEditor    organizeEditorMode
 	organizeTagDraft  string
 	organizeNoteDraft string
 
-	// 017 M3 挂线行状态：待确认删除的条目 UID、拖出临时副本目录、每帧已消费的卡片动作键。
+	// 024 Tendedero 形态挂线状态：菜单栏图标、30Hz 指针与显隐状态机、物理摆动、下坠空位与热区。
+	tray                 *mygo.Tray
+	lineReveal           LineRevealMachine
+	lineRevealed         bool
+	lineRevealChangedAt  time.Time
+	lineRetractHideGen   uint64
+	lineTickStop         chan struct{}
+	lineTickMu           sync.Mutex
+	lineScroll           ui.ScrollState
+	lineCardMotion       map[string]*lineCardAnim
+	lineFalling          map[string]*lineFallingCard
+	lineGapUIDs          map[string]bool
+	lineCopiedKey        string
+	lineCopiedUntil      time.Time
+	lineLastGustAt       time.Time
+	lineNextGustAfter    time.Duration
+	lineHitRectsMu       sync.Mutex
+	lineHitRects         []LineRect
+	linePanelOriginX     float32
+	linePanelOriginY     float32
+	linePanelW           float32
+	linePanelH           float32
+	lineLastMetrics      ScreenMetrics
+	lineDragActive       bool
 	linePendingDeleteUID string
 	lineDragTempDir      string
 	lineFrameActionKey   string
@@ -295,6 +315,7 @@ func Run(opts LaunchOptions) error {
 	mygo.App.WhenReady(func() {
 		ctrl.appReady = true
 		ctrl.setupAppMenu()
+		ctrl.setupTray()
 		ctrl.setupWindows()
 		ctrl.ensureVueShellProtocols()
 		ctrl.startBridgeServer()
@@ -345,7 +366,7 @@ func (a *AppController) setupAppMenu() {
 			Submenu: []*mygo.MenuItem{
 				{Label: "打开 assetry 主窗口", Accelerator: "CmdOrCtrl+O", Click: func(*mygo.MenuItem, *mygo.Window) { a.openPrimarySurface() }},
 				{Label: "偏好设置…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) { a.openVueSettings() }},
-				{Label: "展开 / 收起顶部刘海", Accelerator: "CmdOrCtrl+K", Click: func(*mygo.MenuItem, *mygo.Window) { a.toggleNotchPreview() }},
+				{Label: "展开 / 收起顶部挂线", Accelerator: "CmdOrCtrl+K", Click: func(*mygo.MenuItem, *mygo.Window) { a.toggleNotchPreview() }},
 				{Label: "重新扫描挂载文件夹", Accelerator: "CmdOrCtrl+R", Click: func(*mygo.MenuItem, *mygo.Window) { a.scanAllMountsAsync() }},
 				{Label: "断开浏览器扩展连接", Click: func(*mygo.MenuItem, *mygo.Window) { a.disconnectBrowserExtensions() }},
 				mygo.Separator(),
@@ -359,21 +380,24 @@ func (a *AppController) setupAppMenu() {
 
 func (a *AppController) setupWindows() {
 	if a.opts.ExpandNotchOnLaunch {
+		a.lineRevealed = true
+		a.lineReveal.MarkOpenedOnPurpose()
 		a.view.IsNotchPinned = true
 		a.view.NotchState = NotchPresentationState{Kind: NotchExpanded}
 	}
 	nb := a.notchWindowBoundsWithPrefs(a.view.NotchState.Kind)
 	a.notchWin = mygo.NewWindow(mygo.WindowOptions{
-		Title: "assetry-notch", X: nb.X, Y: nb.Y, Width: nb.Width, Height: nb.Height,
+		Title: "assetry-clothesline", X: nb.X, Y: nb.Y, Width: nb.Width, Height: nb.Height,
 		Frameless: true, Transparent: true, AlwaysOnTop: true, DisableResize: true,
 		DisableMove: true, DisableShadow: true, Panel: true, Hidden: true,
 		Content: ui.View(a.renderNotchView),
 	})
 	a.notchWin.SetVisibleOnAllWorkspaces(true)
+	a.notchWin.SetIgnoreMouseEvents(true)
 	a.notchWin.OnClose(func(e *mygo.CloseEvent) {
 		if !a.quitting {
 			e.PreventDefault()
-			a.notchWin.Hide()
+			a.retractClothesline()
 		}
 	})
 }
@@ -426,8 +450,11 @@ func (a *AppController) afterIngest(item *model.AssetItem, fromNotch bool) {
 			} else {
 				a.view.NotchState = NotchPresentationState{Kind: NotchExpanded}
 			}
-			a.syncNotchWindowBounds()
+			a.revealClothesline(false, linePeekDuration)
 		}
+	} else if a.appReady && a.prefs.Notch.Enabled {
+		// 对齐 Tendedero：后台新截图入库时挂线自动滑下预览 2.5s 后收回。
+		a.peekClothesline(linePeekDuration)
 	}
 	a.invalidateAll()
 	a.notifyVueStateChanged("ingest")
@@ -441,16 +468,11 @@ func (a *AppController) toggleNotchPreview() {
 	if a.notchWin == nil {
 		return
 	}
-	if a.view.NotchState.Kind == NotchCollapsed {
-		a.view.IsNotchPinned = true
-		a.view.ExpandNotch(a.store)
+	if a.lineRevealed || (a.view != nil && a.view.NotchState.Kind != NotchCollapsed) {
+		a.retractClothesline()
 	} else {
-		a.view.IsNotchPinned = false
-		a.view.CollapseNotchIfUnpinned()
+		a.revealClothesline(true, 0)
 	}
-	a.syncNotchWindowBounds()
-	a.notchWin.Show()
-	a.invalidateNotch()
 }
 
 func (a *AppController) syncNotchWindowBounds() {
@@ -465,14 +487,20 @@ func (a *AppController) syncNotchVisibilityFromPrefs() {
 	}
 	a.ensurePrefs()
 	if !a.prefs.Notch.Enabled {
-		a.organizeEditor = organizeEditorNone
-		a.view.IsNotchPinned = false
-		a.view.CollapseNotchIfUnpinned()
+		a.stopClotheslineTracker()
+		a.retractClothesline()
 		a.notchWin.Hide()
 		return
 	}
 	a.syncNotchWindowBounds()
-	a.notchWin.ShowInactive()
+	a.startClotheslineTracker()
+	if a.lineRevealed {
+		a.notchWin.ShowInactive()
+		orderFrontClothesline(a.notchWin)
+	} else {
+		a.notchWin.Hide()
+	}
+	a.refreshTrayMenu()
 }
 
 func (a *AppController) invalidateNotch() {
@@ -612,5 +640,11 @@ func darkTheme() *ui.Theme {
 	t := ui.DarkTheme()
 	t.Background, t.Surface, t.SurfaceHover = ColorNotchBlack, ColorNotchCard, ColorNotchCardHov
 	t.Border, t.Accent, t.AccentText = ColorNotchWhite.Alpha(0.14), ColorNotchAccent, ColorNotchBlack
+	return t
+}
+
+func lightTheme() *ui.Theme {
+	t := ui.LightTheme()
+	t.Accent, t.AccentText = ColorNotchAccent, ui.Hex("#FFFFFF")
 	return t
 }

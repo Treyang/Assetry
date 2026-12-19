@@ -2,26 +2,13 @@ package appui
 
 import "github.com/egoist/mygo/ui"
 
-// 顶部刘海与主窗口几何尺寸常量及刘海专属暖炭黑 Token（主窗口配色全权由 Vue 3 CSS 令牌管理）。
+// 顶部挂线与主窗口几何尺寸常量及挂线/磨砂浮条辅助色 Token（主窗口配色全权由 Vue 3 CSS 令牌管理）。
 const (
-	PillWidth  float32 = 60
-	PillHeight float32 = 5
-
-	NotchExpandedWidth     float32 = 680
-	NotchExpandedHeight    float32 = 252
-	NotchRecentShelfHeight float32 = 102
-	NotchEarRadius         float32 = 6
-	NotchBottomRadius      float32 = 26
-	NotchCanvasWidth               = 760
-	NotchCanvasHeight              = 280
-	NotchCollapsedW                = 160
-	NotchCollapsedNoNotchW         = int(PillWidth) + 24
-	NotchCollapsedH                = 18
-
-	NotchDropWidth      float32 = 612
-	NotchDropHeight     float32 = 186
-	NotchOrganizeWidth  float32 = 560
-	NotchOrganizeHeight float32 = 74
+	// 轻量磨砂玻璃浮条尺寸（顶边拖入接收胶囊 & 收容后整理浮条）。
+	NotchDropWidth      float32 = 420
+	NotchDropHeight     float32 = 104
+	NotchOrganizeWidth  float32 = 520
+	NotchOrganizeHeight float32 = 62
 
 	MainWindowWidth  = 1120
 	MainWindowHeight = 740
@@ -30,17 +17,16 @@ const (
 )
 
 var (
-	ColorPill         = ui.RGBA(61, 59, 54, 0.88)
-	ColorNotchBlack   = ui.Hex("#292923")
-	ColorNotchCard    = ui.Hex("#34342D")
-	ColorNotchCardHov = ui.Hex("#414037")
-	ColorNotchInputBg = ui.Hex("#22221D")
+	ColorNotchBlack   = ui.Hex("#1C1C1E")
+	ColorNotchCard    = ui.Hex("#2C2C2E")
+	ColorNotchCardHov = ui.Hex("#3A3A3C")
+	ColorNotchInputBg = ui.Hex("#222224")
 	ColorNotchAccent  = ui.Hex("#DFA183")
 	ColorNotchFocus   = ui.Hex("#D89470")
 	ColorNotchTeal    = ColorNotchAccent
-	ColorNotchGreen   = ui.Hex("#779079")
+	ColorNotchGreen   = ui.Hex("#4CA86B")
 	ColorNotchAmber   = ui.Hex("#C98A3A")
 	ColorNotchWarn    = ui.Hex("#B86E1A")
-	ColorNotchWhite   = ui.Hex("#F8F5ED")
-	ColorNotchMuted   = ui.Hex("#AAA69C")
+	ColorNotchWhite   = ui.Hex("#F8F8FA")
+	ColorNotchMuted   = ui.Hex("#8E8E93")
 )

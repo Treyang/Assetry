@@ -366,7 +366,10 @@ func (a *AppController) openTrustedMiniFromHotkey(entry, descKey string) {
 	nb := a.notchWindowBoundsWithPrefs(kind)
 	y := nb.Y
 	h := nb.Height
-	if h < 28 {
+	if kind == NotchCollapsed || !a.lineRevealed {
+		// 挂线收起态直接热键呼出迷你浮窗：紧贴菜单栏下沿居中弹出，不悬空留白。
+		h = 12
+	} else if h < 28 {
 		y = 28
 		h = 24
 	}

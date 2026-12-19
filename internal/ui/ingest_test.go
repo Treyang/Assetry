@@ -298,59 +298,39 @@ func TestAsyncIngestSlowShowsBusyBannerNotchLayoutAndCancel(t *testing.T) {
 			t.Fatal("删除撤回状态不应被收纳中提示吞掉")
 		}
 
-		// 2. 刘海展开态呈现：收纳中... + 取消，且右侧「钉 / 主窗 / 设置」不被挤压。
-		notchTester := ui.NewTester(ctrl.renderNotchView, NotchCanvasWidth, NotchCanvasHeight)
+		// 2. 024 Tendedero 挂线展开态：在挂线下方显示轻量磨砂进度胶囊（「收纳中…」+「取消」），不遮挡卡片。
+		ctrl.lineRevealed = true
+		ctrl.lineScreenW = 1440
+		ctrl.linePanelW = 1440
+		ctrl.linePanelH = 260
+		notchTester := ui.NewTester(ctrl.renderNotchView, 1440, 260)
 		notchTester.Frame()
-		busyRect, ok := notchTester.Find("收纳中...")
+		busyRect, ok := notchTester.Find("收纳中…")
 		if !ok {
-			t.Fatal("刘海顶栏缺少「收纳中...」")
+			t.Fatal("挂线磨砂进度胶囊缺少「收纳中…」")
 		}
 		cancelRect, ok := notchTester.Find("取消")
 		if !ok {
-			t.Fatal("刘海顶栏缺少「取消」按钮")
+			t.Fatal("挂线磨砂进度胶囊缺少「取消」按钮")
 		}
-		pinRect, ok := notchTester.Find("钉")
-		if !ok {
-			t.Fatal("刘海顶栏缺少「钉」按钮")
-		}
-		mainBtnRect, ok := notchTester.Find("主窗")
-		if !ok {
-			t.Fatal("刘海顶栏缺少「主窗」按钮")
-		}
-		libRect, ok := notchTester.Find("设置")
-		if !ok {
-			t.Fatal("刘海顶栏缺少「设置」按钮")
-		}
-		totalW := NotchExpandedWidth + NotchEarRadius*2
-		innerLeft := (float32(NotchCanvasWidth)-totalW)/2 + NotchEarRadius
-		innerRight := (float32(NotchCanvasWidth)+totalW)/2 - NotchEarRadius
 		for _, b := range []struct {
 			name string
 			r    ui.Rect
 		}{
-			{"收纳中...", busyRect},
+			{"收纳中…", busyRect},
 			{"取消", cancelRect},
-			{"钉", pinRect},
-			{"主窗", mainBtnRect},
-			{"设置", libRect},
 		} {
-			if b.r.W <= 0 || b.r.H <= 0 || b.r.H > 24 {
-				t.Errorf("刘海顶栏元素 %q 尺寸异常: %+v", b.name, b.r)
-			}
-			if b.r.X < innerLeft || b.r.X+b.r.W > innerRight {
-				t.Errorf("刘海顶栏元素 %q 超出内边距 [%.1f, %.1f]: %+v", b.name, innerLeft, innerRight, b.r)
+			if b.r.W <= 0 || b.r.H <= 0 || b.r.H > 32 {
+				t.Errorf("挂线进度胶囊元素 %q 尺寸异常: %+v", b.name, b.r)
 			}
 		}
-		if cancelRect.X+cancelRect.W > pinRect.X {
-			t.Errorf("刘海「取消」按钮压住「钉」按钮: cancel=%+v pin=%+v", cancelRect, pinRect)
-		}
-		if pinRect.X+pinRect.W > mainBtnRect.X || mainBtnRect.X+mainBtnRect.W > libRect.X {
-			t.Errorf("刘海右侧三按钮重叠: pin=%+v main=%+v lib=%+v", pinRect, mainBtnRect, libRect)
+		if busyRect.X+busyRect.W > cancelRect.X {
+			t.Errorf("挂线进度胶囊「收纳中…」压住「取消」按钮: busy=%+v cancel=%+v", busyRect, cancelRect)
 		}
 
-		// 点击刘海「取消」按钮，触发取消。
+		// 点击挂线「取消」按钮，触发真实取消。
 		if err := notchTester.Click("取消"); err != nil {
-			t.Fatalf("点击刘海「取消」失败: %v", err)
+			t.Fatalf("点击挂线「取消」失败: %v", err)
 		}
 		if !ctrl.view.IngestCancelRequested {
 			t.Fatal("点击取消后应标记 IngestCancelRequested")

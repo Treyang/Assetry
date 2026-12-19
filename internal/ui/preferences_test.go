@@ -26,7 +26,7 @@ func TestPreferencesReadWritePermissionsAndDefaults(t *testing.T) {
 	if !def.Notch.Enabled || !def.Notch.HoverExpand || !def.Notch.ShowRecentShelf || !def.Notch.ShowQuickText || !def.Notch.ShowOrganizeHint {
 		t.Fatalf("默认快捷栏核心开关应全部为 true: %+v", def.Notch)
 	}
-	if def.Notch.HoverDelayMs != 200 || def.Notch.Style != "classic" {
+	if def.Notch.HoverDelayMs != 250 || def.Notch.Style != "classic" {
 		t.Fatalf("默认快捷栏延迟/样式不符: %+v", def.Notch)
 	}
 	if def.Appearance.Preset != AppearancePresetWarmPaper || def.Appearance.FontScale != 1.0 {

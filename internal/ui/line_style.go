@@ -1,29 +1,31 @@
 package appui
 
 import (
+	"math"
 	"sort"
 	"strings"
 
 	"assetry/internal/plugin"
 )
 
-// 挂线样式标准化（017 M3）：尺寸档 × 皮肤 × 强调色，与 plugin.TileStyle 同构但属 UI 展示态，
-// 只存在于 internal/ui（preferences.json），严禁进入 internal/core。
+// 挂线样式标准化（024 Tendedero 形态重做）：
+// 尺寸档对齐 Tendedero Layout.Size（S=0.8× / M=1.0× / L=1.35×）；
+// TileSkin 保留既有枚举与偏好字段以维持 preferences.json 向后兼容，视觉统一采用 Tendedero 磨砂玻璃衣夹卡。
 type TileSize string
 
 const (
-	TileSizeS TileSize = "S" // 32×32pt 纯图标 / 微标
-	TileSizeM TileSize = "M" // 88×64pt 图标+短标签 / 标准衣夹卡
-	TileSizeL TileSize = "L" // 168×72pt 宽卡 + 实时摘要或进度条
+	TileSizeS TileSize = "S" // 0.8× 小号挂卡（对齐 Tendedero small）
+	TileSizeM TileSize = "M" // 1.0× 标准挂卡（对齐 Tendedero medium）
+	TileSizeL TileSize = "L" // 1.35× 大号挂卡（对齐 Tendedero large）
 )
 
 type TileSkin string
 
 const (
-	TileSkinMinimal  TileSkin = "minimal"  // 极简图标
-	TileSkinCapsule  TileSkin = "capsule"  // 胶囊徽章
-	TileSkinClipTag  TileSkin = "clip-tag" // 衣夹纸签（顶部衣夹细节）
-	TileSkinCharcoal TileSkin = "charcoal" // 暖炭卡片
+	TileSkinMinimal  TileSkin = "minimal"  // 历史兼容键：现统一渲染为磨砂玻璃衣夹卡
+	TileSkinCapsule  TileSkin = "capsule"  // 历史兼容键
+	TileSkinClipTag  TileSkin = "clip-tag" // 默认键：Tendedero 磨砂玻璃衣夹卡
+	TileSkinCharcoal TileSkin = "charcoal" // 历史兼容键
 )
 
 // 内置居中常驻入口键（与外观描述符 Key 一一对应）。
@@ -41,27 +43,63 @@ type TileStyle struct {
 	Accent string   `json:"accent,omitempty"`
 }
 
-// Width / Height 返回该尺寸档的 pt 尺寸；非法档按 M 档兜底。
-func (s TileSize) Width() float32 {
+// Scale 返回 Tendedero 尺寸档比例系数：S=0.8 / M=1.0 / L=1.35。
+func (s TileSize) Scale() float32 {
 	switch s {
 	case TileSizeS:
-		return 32
+		return 0.8
 	case TileSizeL:
-		return 168
+		return 1.35
 	default:
-		return 88
+		return 1.0
 	}
 }
 
-func (s TileSize) Height() float32 {
+// PhotoMaxHeight 返回 Tendedero 图片区最大高度：round(104 * scale)。
+func (s TileSize) PhotoMaxHeight() float32 {
+	return float32(math.Round(104 * float64(s.Scale())))
+}
+
+// SlotWidth 返回 Tendedero 单卡槽位最大宽度：round(150 * scale)。
+func (s TileSize) SlotWidth() float32 {
+	return float32(math.Round(150 * float64(s.Scale())))
+}
+
+// PanelHeight 返回该尺寸档对应的 Tendedero 面板总高度：photoMaxHeight + 106。
+func (s TileSize) PanelHeight() float32 {
+	return s.PhotoMaxHeight() + 106
+}
+
+// EntryWidth / EntryHeight 返回中轴常驻入口玻璃卡的尺寸，与同档照片/便签卡视觉比例协调。
+func (s TileSize) EntryWidth() float32 {
 	switch s {
 	case TileSizeS:
-		return 32
-	case TileSizeL:
-		return 72
-	default:
 		return 64
+	case TileSizeL:
+		return 172
+	default:
+		return 104
 	}
+}
+
+func (s TileSize) EntryHeight() float32 {
+	switch s {
+	case TileSizeS:
+		return 64
+	case TileSizeL:
+		return 92
+	default:
+		return 80
+	}
+}
+
+// Width / Height 返回标准条目卡默认外框尺寸（用于未知原始比例或纯布局估算）。
+func (s TileSize) Width() float32 {
+	return s.SlotWidth() - 14 + LineFrameInset*2
+}
+
+func (s TileSize) Height() float32 {
+	return s.PhotoMaxHeight() + LineFrameInset*2
 }
 
 func ValidTileSize(s TileSize) bool {
@@ -147,7 +185,7 @@ func builtinNotchEntries() []plugin.NotchEntryDescriptor {
 		},
 		mini("journal", "今日日记", "journal", TileSizeM, TileSkinClipTag),
 		mini("quicknote", "快捷记录", "quicknote", TileSizeM, TileSkinClipTag),
-		mini("search", "搜索", "search", TileSizeS, TileSkinMinimal),
+		mini("search", "搜索", "search", TileSizeS, TileSkinClipTag),
 	}
 }
 
@@ -177,7 +215,7 @@ const (
 	maxLineEntries   = 32
 )
 
-// 默认挂线偏好：右区流动项 M 档衣夹纸签，居中入口缺省全部启用（由描述符合并逻辑给默认顺序）。
+// 默认挂线偏好：右区流动项 M 档，居中入口缺省全部启用（由描述符合并逻辑给默认顺序）。
 func defaultNotchLinePrefs() NotchLinePrefs {
 	return NotchLinePrefs{DefaultItemSize: defaultTileSize(), DefaultItemSkin: defaultTileSkin()}
 }

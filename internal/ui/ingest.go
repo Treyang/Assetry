@@ -569,6 +569,8 @@ func (a *AppController) finalizeQuit(waitCleanup bool) {
 	}
 	a.markQuitting()
 	a.cancelAllActiveAndStoreIngest()
+	a.stopClotheslineTracker()
+	a.cleanupTray()
 	a.cleanupPluginSlot()
 	a.cleanupMiniPopovers()
 	a.unregisterAllGlobalHotkeys()

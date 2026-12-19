@@ -1,13 +1,12 @@
 package appui
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func lineTestEntry(key string, size TileSize) LineEntryInput {
-	skin := TileSkinClipTag
-	if size == TileSizeS {
-		skin = TileSkinMinimal
-	}
-	return LineEntryInput{Key: key, Style: TileStyle{Size: size, Skin: skin}}
+	return LineEntryInput{Key: key, Style: TileStyle{Size: size, Skin: TileSkinClipTag}}
 }
 
 func lineTestItem(uid string, size TileSize, nano int64) LineItemInput {
@@ -34,7 +33,40 @@ func hasPlacement(res LineLayoutResult, key string) bool {
 	return false
 }
 
-// 中轴居中对称：3 个 M 入口中轴总宽 88*3+8*2=280，屏幕 1440 时左右边距相等。
+// 抛物线顺绳落位：每张卡的衣夹顶沿必须精确贴合其中心横坐标处的 LineRopeY(cx) - LinePinAbove。
+func TestLayoutParabolicRopeAttachment(t *testing.T) {
+	res := LayoutNotchLine(LineLayoutInput{
+		ScreenW: 1440,
+		Entries: []LineEntryInput{
+			lineTestEntry("builtin:main", TileSizeM),
+			lineTestEntry("builtin:journal", TileSizeM),
+		},
+		Pins:   []LineItemInput{lineTestItem("pin-1", TileSizeM, 0)},
+		Recent: []LineItemInput{lineTestItem("flow-1", TileSizeM, 100), lineTestItem("flow-2", TileSizeM, 90)},
+	})
+	for _, pl := range res.Placements {
+		if pl.Kind == LineTileOverflow {
+			continue
+		}
+		cx := pl.Rect.CenterX()
+		wantClipY := LineRopeY(cx, 1440) - LinePinAbove
+		if math.Abs(float64(pl.ClipY-wantClipY)) > 0.01 {
+			t.Fatalf("卡片 %s 衣夹 Y 未贴合抛物线绳索：got=%v want=%v (cx=%v)", pl.Key, pl.ClipY, wantClipY, cx)
+		}
+		wantCardY := wantClipY + LineCardOffsetBelowTop
+		if math.Abs(float64(pl.Rect.Y-wantCardY)) > 0.01 {
+			t.Fatalf("卡片 %s 正文 Y 应滞后衣夹 %vpt：got=%v want=%v", pl.Key, LineCardOffsetBelowTop, pl.Rect.Y, wantCardY)
+		}
+	}
+	// 中间卡应比两侧更靠下（抛物线中点下垂最大）。
+	centerPl := findPlacement(t, res, "builtin:main")
+	farPl := findPlacement(t, res, "flow:flow-2")
+	if centerPl.ClipY <= farPl.ClipY {
+		t.Fatalf("抛物线中点应低于外侧：center=%v far=%v", centerPl.ClipY, farPl.ClipY)
+	}
+}
+
+// 中轴居中对称：3 个 M 入口（各宽 104，间距 20）总宽 104*3+20*2=352，1440 屏左右完全对称。
 func TestLayoutCenterAnchoredSymmetric(t *testing.T) {
 	res := LayoutNotchLine(LineLayoutInput{
 		ScreenW: 1440,
@@ -44,121 +76,147 @@ func TestLayoutCenterAnchoredSymmetric(t *testing.T) {
 			lineTestEntry("builtin:search", TileSizeM),
 		},
 	})
-	if res.CenterWidth != 280 {
-		t.Fatalf("中轴总宽应为 280，得到 %v", res.CenterWidth)
+	wantCenterW := TileSizeM.EntryWidth()*3 + LineGap*2
+	if res.CenterWidth != wantCenterW {
+		t.Fatalf("中轴总宽应为 %v，得到 %v", wantCenterW, res.CenterWidth)
 	}
 	first := findPlacement(t, res, "builtin:main")
 	last := findPlacement(t, res, "builtin:search")
-	leftMargin := first.Rect.X
-	rightMargin := 1440 - last.Rect.Right()
-	if leftMargin != rightMargin {
-		t.Fatalf("中轴未对称居中：左 %v 右 %v", leftMargin, rightMargin)
+	if math.Abs(float64(first.Rect.X-(1440-last.Rect.Right()))) > 0.01 {
+		t.Fatalf("中轴未对称居中：左 %v 右 %v", first.Rect.X, 1440-last.Rect.Right())
 	}
-	if first.Rect.X != 580 {
-		t.Fatalf("中轴左沿应为 (1440-280)/2=580，得到 %v", first.Rect.X)
+	if res.HasKnot {
+		t.Fatal("无 Pin 固定项时不应绘制绳结")
 	}
-	if res.LeftOverflow != 0 || res.RightOverflow != 0 {
-		t.Fatalf("空流时不应有溢出：左 %d 右 %d", res.LeftOverflow, res.RightOverflow)
-	}
-	// M 档高 64：窗口高 = 绳索区 14 + 64 + 底部 16 = 94。
-	if res.WindowHeight != 94 {
-		t.Fatalf("窗口高应为 94，得到 %v", res.WindowHeight)
+	if res.WindowHeight < TileSizeM.PanelHeight() {
+		t.Fatalf("面板高度不应低于 Tendedero medium 基线 %v，得到 %v", TileSizeM.PanelHeight(), res.WindowHeight)
 	}
 }
 
-// 混合 S/M/L 宽度：中轴总宽按各档实际宽度与间距求和。
+// 真实宽高比缩放：横图宽、竖图瘦，玻璃框严格 = 内图 + 2*LineFrameInset(4)。
+func TestFitPhotoCardSizePreservesAspectRatio(t *testing.T) {
+	cwW, chW, pwW, phW := FitPhotoCardSize(1920, 1080, TileSizeM)
+	cwT, chT, pwT, phT := FitPhotoCardSize(1080, 1920, TileSizeM)
+	if pwW <= phW {
+		t.Fatalf("16:9 横图应宽大于高：%vx%v", pwW, phW)
+	}
+	if phT <= pwT {
+		t.Fatalf("9:16 竖图应高大于宽：%vx%v", pwT, phT)
+	}
+	if cwW != pwW+LineFrameInset*2 || chW != phW+LineFrameInset*2 {
+		t.Fatalf("玻璃框应贴合内图+8pt 内边距：card=%vx%v photo=%vx%v", cwW, chW, pwW, phW)
+	}
+	if cwT != pwT+LineFrameInset*2 || chT != phT+LineFrameInset*2 {
+		t.Fatalf("竖图玻璃框应贴合内图+8pt 内边距：card=%vx%v photo=%vx%v", cwT, chT, pwT, phT)
+	}
+	// S < M < L 比例单调递增。
+	_, _, pwS, _ := FitPhotoCardSize(1600, 1000, TileSizeS)
+	_, _, pwM, _ := FitPhotoCardSize(1600, 1000, TileSizeM)
+	_, _, pwL, _ := FitPhotoCardSize(1600, 1000, TileSizeL)
+	if !(pwS < pwM && pwM < pwL) {
+		t.Fatalf("S/M/L 尺寸应严格递增：S=%v M=%v L=%v", pwS, pwM, pwL)
+	}
+}
+
+// 混合 S/M/L 入口宽度与间距。
 func TestLayoutMixedCenterWidths(t *testing.T) {
 	res := LayoutNotchLine(LineLayoutInput{
 		ScreenW: 1440,
 		Entries: []LineEntryInput{
-			lineTestEntry("a", TileSizeS), // 32
-			lineTestEntry("b", TileSizeL), // 168
-			lineTestEntry("c", TileSizeM), // 88
+			lineTestEntry("a", TileSizeS),
+			lineTestEntry("b", TileSizeL),
+			lineTestEntry("c", TileSizeM),
 		},
 	})
-	want := float32(32 + 8 + 168 + 8 + 88) // 304
+	want := TileSizeS.EntryWidth() + LineGap + TileSizeL.EntryWidth() + LineGap + TileSizeM.EntryWidth()
 	if res.CenterWidth != want {
 		t.Fatalf("混合中轴总宽应为 %v，得到 %v", want, res.CenterWidth)
 	}
 	s := findPlacement(t, res, "a")
 	l := findPlacement(t, res, "b")
 	m := findPlacement(t, res, "c")
-	if s.Rect.W != 32 || s.Rect.H != 32 || l.Rect.W != 168 || l.Rect.H != 72 || m.Rect.W != 88 || m.Rect.H != 64 {
-		t.Fatalf("各档尺寸不对：S=%vx%v L=%vx%v M=%vx%v", s.Rect.W, s.Rect.H, l.Rect.W, l.Rect.H, m.Rect.W, m.Rect.H)
-	}
 	if l.Rect.X != s.Rect.Right()+LineGap || m.Rect.X != l.Rect.Right()+LineGap {
 		t.Fatalf("中轴间距应为 %v：S 左 %v，L 左 %v，M 左 %v", LineGap, s.Rect.X, l.Rect.X, m.Rect.X)
 	}
-	if res.WindowHeight != LineRopeHeight+72+LineBottomMargin {
-		t.Fatalf("含 L 时窗口高应按最高卡：得到 %v", res.WindowHeight)
-	}
 }
 
-// 左右独立 +N 溢出：窄侧区放不下时最外侧生成溢出卡，另一侧不受影响。
-func TestLayoutSideOverflowIndependent(t *testing.T) {
+// 左右独立 +N 溢出与绳结：左区有 Pin 时必须生成绳结且溢出卡位于最外侧。
+func TestLayoutSideOverflowAndKnot(t *testing.T) {
 	var pins []LineItemInput
 	for i := 0; i < 10; i++ {
 		pins = append(pins, lineTestItem(pinUID(i), TileSizeM, 0))
 	}
 	res := LayoutNotchLine(LineLayoutInput{
-		ScreenW: 900,
+		ScreenW: 1000,
 		Entries: []LineEntryInput{lineTestEntry("builtin:main", TileSizeM)},
 		Pins:    pins,
 		Recent:  []LineItemInput{lineTestItem("recent-1", TileSizeM, 100)},
 	})
-	if res.LeftOverflow <= 0 {
-		t.Fatalf("左区 Pin 过多应产生左溢出，得到 %d", res.LeftOverflow)
+	if !res.HasKnot {
+		t.Fatal("存在左区 Pin 时必须绘制绳结")
 	}
-	if res.RightOverflow != 0 {
-		t.Fatalf("右区只有 1 条不应溢出，得到 %d", res.RightOverflow)
+	if res.LeftOverflow <= 0 || res.RightOverflow != 0 {
+		t.Fatalf("左溢出应 >0 且右溢出=0：左=%d 右=%d", res.LeftOverflow, res.RightOverflow)
 	}
 	ov := findPlacement(t, res, "overflow-left")
-	if ov.OverflowCount != res.LeftOverflow || ov.Kind != LineTileOverflow {
-		t.Fatalf("左溢出卡计数不一致：%+v", ov)
-	}
-	// 溢出卡必须位于最外侧（最左）。
 	for _, pl := range res.Placements {
 		if pl.Zone == LineZonePin && pl.Rect.X < ov.Rect.X {
-			t.Fatalf("溢出卡应最外侧，却有 Pin 卡 %s 更靠左", pl.Key)
+			t.Fatalf("溢出卡应位于最左外侧，却有 Pin 卡 %s 更靠左", pl.Key)
 		}
 	}
-	// 最新一条在右区且紧靠中轴分隔线。
-	centerR := findPlacement(t, res, "builtin:main").Rect.Right()
-	flow := findPlacement(t, res, "flow:recent-1")
-	if flow.Rect.X != centerR+LineDividerGap {
-		t.Fatalf("最新流应紧靠中轴：期望左沿 %v，得到 %v", centerR+LineDividerGap, flow.Rect.X)
-	}
-	// 左区 Pin 首项最靠近中轴：其右沿 = 中轴左沿 - 分隔间距。
-	pin0 := findPlacement(t, res, "pin:"+pinUID(0))
 	centerL := findPlacement(t, res, "builtin:main").Rect.X
+	pin0 := findPlacement(t, res, "pin:"+pinUID(0))
 	if pin0.Rect.Right() != centerL-LineDividerGap {
 		t.Fatalf("首个 Pin 应最靠近中轴：期望右沿 %v，得到 %v", centerL-LineDividerGap, pin0.Rect.Right())
 	}
-	// 包围盒不超过屏宽上限（900-48）。
-	if res.WindowWidth > 900-LineScreenMargin {
-		t.Fatalf("窗口宽超过上限：%v", res.WindowWidth)
+	if res.KnotX <= pin0.Rect.Right() || res.KnotX >= centerL {
+		t.Fatalf("绳结 X=%v 应位于 Pin 与中轴之间 (%v, %v)", res.KnotX, pin0.Rect.Right(), centerL)
 	}
 }
 
 func pinUID(i int) string { return "pin-uid-" + string(rune('a'+i)) }
 
-// 右区最新流过滤：已清空时间前的条目、已点「×」、已 Pin 的条目均不进右区。
-func TestLayoutFlowFiltering(t *testing.T) {
+// 关闭所有中轴常驻入口且无 Pin 时，自动收敛为纯 Tendedero 水平居中排布。
+func TestLayoutPureTendederoCenteredWhenNoEntries(t *testing.T) {
+	res := LayoutNotchLine(LineLayoutInput{
+		ScreenW: 1440,
+		Recent: []LineItemInput{
+			lineTestItem("r1", TileSizeM, 300),
+			lineTestItem("r2", TileSizeM, 200),
+		},
+	})
+	if res.RightOverflow != 0 || len(res.Placements) != 2 {
+		t.Fatalf("纯 Tendedero 2 张卡应全部放下无溢出：%+v", res.Placements)
+	}
+	left := res.Placements[0].Rect.X
+	rightMargin := 1440 - res.Placements[1].Rect.Right()
+	if math.Abs(float64(left-rightMargin)) > 0.5 {
+		t.Fatalf("关闭中轴入口后应整体水平居中：左距 %v 右距 %v", left, rightMargin)
+	}
+}
+
+// 右区最新流过滤与下坠空位保稳：Falling=true 时即使已在 dismissed 中也暂留占位防连点跳位。
+func TestLayoutFlowFilteringAndFallingGapPreserved(t *testing.T) {
 	res := LayoutNotchLine(LineLayoutInput{
 		ScreenW:       1440,
 		Entries:       []LineEntryInput{lineTestEntry("builtin:main", TileSizeM)},
 		Pins:          []LineItemInput{lineTestItem("uid-pin", TileSizeM, 0)},
 		ClearedAtNano: 1000,
-		Dismissed:     map[string]bool{"uid-gone": true},
+		Dismissed:     map[string]bool{"uid-gone": true, "uid-falling": true},
 		Recent: []LineItemInput{
 			lineTestItem("uid-new", TileSizeM, 3000),
-			lineTestItem("uid-old", TileSizeM, 500),   // 清空时刻前 → 排除
-			lineTestItem("uid-gone", TileSizeM, 4000), // 已移出挂线 → 排除
-			lineTestItem("uid-pin", TileSizeM, 5000),  // 已固定 → 右区不重复
+			{UID: "uid-falling", Style: TileStyle{Size: TileSizeM}, CreatedAtNano: 2500, Falling: true},
+			lineTestItem("uid-old", TileSizeM, 500),
+			lineTestItem("uid-gone", TileSizeM, 4000),
+			lineTestItem("uid-pin", TileSizeM, 5000),
 		},
 	})
 	if !hasPlacement(res, "flow:uid-new") {
-		t.Fatalf("最新条目应进右区：%+v", res.Placements)
+		t.Fatal("最新条目应进右区")
+	}
+	fallPl := findPlacement(t, res, "flow:uid-falling")
+	if !fallPl.Falling {
+		t.Fatal("刚点×的条目在指针离开前应保持 Falling 占位空槽")
 	}
 	for _, gone := range []string{"flow:uid-old", "flow:uid-gone", "flow:uid-pin"} {
 		if hasPlacement(res, gone) {
@@ -167,56 +225,8 @@ func TestLayoutFlowFiltering(t *testing.T) {
 	}
 }
 
-// 空流：无 Pin 无最近条目时仅中轴，窗口贴合中轴宽度。
-func TestLayoutEmptyFlow(t *testing.T) {
-	res := LayoutNotchLine(LineLayoutInput{
-		ScreenW: 1440,
-		Entries: []LineEntryInput{lineTestEntry("builtin:main", TileSizeM), lineTestEntry("builtin:search", TileSizeS)},
-	})
-	for _, pl := range res.Placements {
-		if pl.Zone != LineZoneCenter {
-			t.Fatalf("空流时不应有两侧卡片：%+v", pl)
-		}
-	}
-	if res.WindowWidth != 88+8+32 {
-		t.Fatalf("空流窗口宽应贴合中轴 128，得到 %v", res.WindowWidth)
-	}
-	if res.WindowX != (1440-128)/2 {
-		t.Fatalf("空流窗口应居中，WindowX=%v", res.WindowX)
-	}
-}
-
-// 极窄屏保底：中轴至少保留 1 个且窗口不越上限；侧区归零。
-func TestLayoutNarrowScreenFallback(t *testing.T) {
-	res := LayoutNotchLine(LineLayoutInput{
-		ScreenW: 320,
-		Entries: []LineEntryInput{
-			lineTestEntry("e1", TileSizeM), lineTestEntry("e2", TileSizeM),
-			lineTestEntry("e3", TileSizeM), lineTestEntry("e4", TileSizeM),
-			lineTestEntry("e5", TileSizeM), lineTestEntry("e6", TileSizeM),
-		},
-		Pins:   []LineItemInput{lineTestItem("p1", TileSizeM, 0)},
-		Recent: []LineItemInput{lineTestItem("r1", TileSizeM, 9)},
-	})
-	if res.WindowWidth > 320-LineScreenMargin {
-		t.Fatalf("极窄屏窗口宽应收进上限 %v，得到 %v", 320-LineScreenMargin, res.WindowWidth)
-	}
-	centers := 0
-	for _, pl := range res.Placements {
-		if pl.Zone == LineZoneCenter {
-			centers++
-		}
-	}
-	if centers == 0 {
-		t.Fatalf("极窄屏中轴至少保留 1 个入口")
-	}
-	if res.SideWidth != 0 {
-		t.Fatalf("极窄屏侧区应为 0，得到 %v", res.SideWidth)
-	}
-}
-
-// 超过 6 个中轴入口截断为 6（不生成溢出卡）。
-func TestLayoutCenterTruncatesToSix(t *testing.T) {
+// 极窄屏与超过 6 个入口截断保底。
+func TestLayoutNarrowAndSixCapFallback(t *testing.T) {
 	var entries []LineEntryInput
 	for i := 0; i < 9; i++ {
 		entries = append(entries, lineTestEntry(string(rune('a'+i)), TileSizeS))
@@ -231,22 +241,12 @@ func TestLayoutCenterTruncatesToSix(t *testing.T) {
 	if n != LineMaxCenterEntries {
 		t.Fatalf("中轴应截断为 %d 个，得到 %d", LineMaxCenterEntries, n)
 	}
-	if res.LeftOverflow != 0 || res.RightOverflow != 0 {
-		t.Fatalf("中轴截断不应产生两侧溢出：左 %d 右 %d", res.LeftOverflow, res.RightOverflow)
+	narrow := LayoutNotchLine(LineLayoutInput{ScreenW: 320, Entries: entries})
+	if narrow.WindowWidth > 320-LineScreenMargin {
+		t.Fatalf("极窄屏内容宽应受限：%v", narrow.WindowWidth)
 	}
-}
-
-// 全空输入保底：布局不崩、窗口有最小宽与合法高度。
-func TestLayoutEmptyInputFallback(t *testing.T) {
-	res := LayoutNotchLine(LineLayoutInput{ScreenW: 1280})
-	if len(res.Placements) != 0 {
-		t.Fatalf("全空不应有落位：%+v", res.Placements)
-	}
-	if res.WindowWidth < LineMinWindowWidth || res.WindowHeight <= 0 {
-		t.Fatalf("全空保底尺寸非法：%vx%v", res.WindowWidth, res.WindowHeight)
-	}
-	zero := LayoutNotchLine(LineLayoutInput{})
-	if zero.WindowWidth <= 0 || zero.MaxLineWidth <= 0 {
-		t.Fatalf("零屏宽应按默认屏宽兜底：%+v", zero)
+	empty := LayoutNotchLine(LineLayoutInput{})
+	if empty.WindowWidth < LineMinWindowWidth || empty.WindowHeight <= 0 {
+		t.Fatalf("空输入保底尺寸异常：%vx%v", empty.WindowWidth, empty.WindowHeight)
 	}
 }

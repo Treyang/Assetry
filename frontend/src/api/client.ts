@@ -77,7 +77,7 @@ export function notchLineEntryStyle(
 export const EMPTY_PREFERENCES: PreferencesDTO = {
   displayName: '本地用户', initials: '', avatarTone: 'terracotta', email: '', role: '', bio: '',
   themePreset: 'warm_paper', primaryHex: '', surfaceHex: '', fontFamily: '', fontSizePx: 13,
-  notchEnabled: true, notchHoverExpand: true, notchHoverDelayMs: 200,
+  notchEnabled: true, notchHoverExpand: true, notchHoverDelayMs: 250,
   notchShowRecent: true, notchShowQuickText: true, notchShowOrganize: true,
   defaultDropMountUid: '', lastWorkspaceDir: '', appVersion: '', smartViews: [],
   notchLine: structuredClone(EMPTY_NOTCH_LINE), availableNotchEntries: [],

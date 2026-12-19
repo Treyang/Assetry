@@ -23,7 +23,7 @@ type NotchPresentationState struct {
 	OrganizeItemID string
 }
 
-// ViewState 持有顶部刘海交互态、在途收容提示与桥接横幅文案（主窗状态收口至 Vue 3）。
+// ViewState 持有顶部挂线交互态、在途收容提示与桥接横幅文案（主窗状态收口至 Vue 3）。
 type ViewState struct {
 	NotchState            NotchPresentationState
 	IsNotchPinned         bool
@@ -43,7 +43,7 @@ type ViewState struct {
 	cachedUntagged bool
 	cachedGroups   []model.ItemGroup
 
-	// 挂线最新流缓存（017 M3）：按 ReadRevision 惰性刷新（见 line_state.go）。
+	// 挂线最新流缓存（按 ReadRevision 惰性刷新，见 line_state.go）。
 	lineRecentRev int64
 	lineRecent    []lineRecentEntry
 }
@@ -198,14 +198,19 @@ func indexOfItem(st *core.LibraryStore, id string) int {
 }
 
 type notchThumbCache struct {
-	entries map[string]*ui.Bitmap
-	order   []string
+	entries  map[string]*ui.Bitmap
+	order    []string
+	excerpts map[string]string
 }
 
 func newNotchThumbCache() *notchThumbCache {
-	return &notchThumbCache{entries: make(map[string]*ui.Bitmap, 24)}
+	return &notchThumbCache{
+		entries:  make(map[string]*ui.Bitmap, 32),
+		excerpts: make(map[string]string, 32),
+	}
 }
 
+// get 解码并缓存缩略图（上限 32 张，单图源 ≤ 4MiB，解码长边 420px 适配 Retina M/L 档玻璃卡）。
 func (c *notchThumbCache) get(thumbPath string) *ui.Bitmap {
 	if c == nil || thumbPath == "" {
 		return nil
@@ -214,14 +219,14 @@ func (c *notchThumbCache) get(thumbPath string) *ui.Bitmap {
 		return bmp
 	}
 	raw, err := os.ReadFile(thumbPath)
-	if err != nil || len(raw) == 0 || len(raw) > 2*1024*1024 {
+	if err != nil || len(raw) == 0 || len(raw) > 4*1024*1024 {
 		return nil
 	}
-	bmp, err := ui.DecodeBitmapScaled(raw, 256)
+	bmp, err := ui.DecodeBitmapScaled(raw, 420)
 	if err != nil || bmp == nil {
 		return nil
 	}
-	if len(c.order) >= 24 {
+	if len(c.order) >= 32 {
 		delete(c.entries, c.order[0])
 		c.order = c.order[1:]
 	}
@@ -230,20 +235,72 @@ func (c *notchThumbCache) get(thumbPath string) *ui.Bitmap {
 	return bmp
 }
 
+// cachedSize 返回已缓存位图的像素尺寸（未缓存不读盘，用于无 IO 宽高比估算）。
+func (c *notchThumbCache) cachedSize(thumbPath string) (float32, float32) {
+	if c == nil || thumbPath == "" {
+		return 0, 0
+	}
+	if bmp, ok := c.entries[thumbPath]; ok && bmp != nil {
+		w, h := bmp.Size()
+		return float32(w), float32(h)
+	}
+	return 0, 0
+}
+
+// getForItem 优先取缩略图路径，图片类无缩略图时回退本地原图（限 ≤ 4MiB）。
+func (c *notchThumbCache) getForItem(item model.AssetItem) *ui.Bitmap {
+	if bmp := c.get(strings.TrimSpace(item.ThumbPath)); bmp != nil {
+		return bmp
+	}
+	if item.Kind == model.AssetKindImage {
+		return c.get(strings.TrimSpace(item.LocalFilePath))
+	}
+	return nil
+}
+
 func (c *notchThumbCache) evict(path string) {
 	if c != nil && path != "" {
 		delete(c.entries, path)
+		delete(c.excerpts, path)
 	}
 }
 func (c *notchThumbCache) clear() {
 	if c != nil {
 		clear(c.entries)
+		clear(c.excerpts)
 		c.order = c.order[:0]
 	}
 }
 
+// textExcerpt 惰性读取本地文本/代码文件前 1 KiB 摘要供 NoteSheet 展示（按路径缓存，上限 32 条，零每帧读盘）。
+func (c *notchThumbCache) textExcerpt(path string) string {
+	path = strings.TrimSpace(path)
+	if c == nil || path == "" {
+		return ""
+	}
+	if s, ok := c.excerpts[path]; ok {
+		return s
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	buf := make([]byte, 1024)
+	n, _ := f.Read(buf)
+	if n <= 0 {
+		return ""
+	}
+	text := strings.TrimSpace(string(buf[:n]))
+	if len(c.excerpts) >= 32 {
+		clear(c.excerpts)
+	}
+	c.excerpts[path] = text
+	return text
+}
+
 func drawNotchThumb(c *ui.Context, cache *notchThumbCache, item model.AssetItem, w, h float32) ui.Element {
-	if bmp := cache.get(strings.TrimSpace(item.ThumbPath)); bmp != nil {
+	if bmp := cache.getForItem(item); bmp != nil {
 		return ui.Image(c, bmp).Size(w, h).Clip()
 	}
 	label := strings.ToUpper(strings.TrimPrefix(item.Ext, "."))
@@ -259,7 +316,7 @@ func drawNotchThumb(c *ui.Context, cache *notchThumbCache, item model.AssetItem,
 			label = "FILE"
 		}
 	}
-	bg, fg := ui.Hex("#3B3A32"), ColorNotchAccent
+	bg, fg := ui.RGBA(64, 62, 56, 0.82), ColorNotchWhite
 	if model.IsXPostItem(item) {
 		bg, fg, label = ui.Hex("#1E2C3A"), ui.Hex("#58B4F5"), "X"
 	}

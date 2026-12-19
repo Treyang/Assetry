@@ -17,21 +17,30 @@ import (
 	"github.com/egoist/mygo/transfer"
 )
 
-// 挂线行状态与操作（017 M3）：所有展示态只写 preferences.json 的 notch.line；
-// 点「×」严格只写 UI dismissed，绝不触碰 core 删除/移动接口与磁盘（单测以 revision 不变断言）。
-
-const (
-	linePanelPadX     = 16
-	lineHeaderHeight  = 26
-	lineActionsHeight = 38
-	lineChromeHeight  = 10 + lineHeaderHeight + 8 + lineActionsHeight + 12 // 上下内边距 + 头行 + 间距 + 动作行
-)
+// 挂线行状态与操作（024 Tendedero 形态重做）：
+// 所有展示态只写 preferences.json 的 notch.line；
+// 点「×」严格只写 UI dismissed（同时触发 Tendedero 下坠动画与空位保稳），绝不触碰 core 删除/移动接口与磁盘。
 
 // lineRecentEntry 最新流缓存行（按修订号惰性刷新，避免每帧全库排序）。
 type lineRecentEntry struct {
 	UID           string
 	ID            string
 	CreatedAtNano int64
+}
+
+// lineCardAnim 单卡物理动效时间戳状态（纯 UI 展示态）。
+type lineCardAnim struct {
+	firstSeenAt time.Time
+	nudgeAt     time.Time
+	nudgeDeg    float64
+}
+
+// lineFallingCard 刚点 × 正在下坠的卡片快照（供 550ms 下坠动画绘制）。
+type lineFallingCard struct {
+	startedAt time.Time
+	placement TilePlacement
+	item      model.AssetItem
+	pinned    bool
 }
 
 func (a *AppController) linePrefs() NotchLinePrefs {
@@ -123,7 +132,34 @@ func (a *AppController) lineRecentEntries() []lineRecentEntry {
 	return out
 }
 
-// buildLineLayout 按当前偏好/条目装配布局输入并执行纯布局。
+// lineItemDimensions 读取条目真实像素比例（优先 SQLite 元信息，其次已缓存位图尺寸，零额外磁盘 IO）。
+func (a *AppController) lineItemDimensions(item model.AssetItem) (w, h float32, isNote bool) {
+	isNote = isLineNoteItem(item)
+	if item.PixelWidth > 0 && item.PixelHeight > 0 {
+		return float32(item.PixelWidth), float32(item.PixelHeight), isNote
+	}
+	if a.bitmaps != nil {
+		if bw, bh := a.bitmaps.cachedSize(strings.TrimSpace(item.ThumbPath)); bw > 0 && bh > 0 {
+			return bw, bh, isNote
+		}
+		if item.Kind == model.AssetKindImage {
+			if bw, bh := a.bitmaps.cachedSize(strings.TrimSpace(item.LocalFilePath)); bw > 0 && bh > 0 {
+				return bw, bh, isNote
+			}
+		}
+	}
+	return 0, 0, isNote
+}
+
+func isLineNoteItem(item model.AssetItem) bool {
+	switch item.Kind {
+	case model.AssetKindNote, model.AssetKindLink, model.AssetKindText, model.AssetKindCode:
+		return true
+	}
+	return false
+}
+
+// buildLineLayout 按当前偏好/条目装配 Tendedero 顺绳三区布局输入并执行纯布局。
 func (a *AppController) buildLineLayout(screenW float32) LineLayoutResult {
 	line := a.linePrefs()
 	dismissed := line.DismissedSet()
@@ -134,36 +170,123 @@ func (a *AppController) buildLineLayout(screenW float32) LineLayoutResult {
 	var pins []LineItemInput
 	if a.store != nil {
 		for _, uid := range line.Pins {
-			if dismissed[uid] {
+			falling := a.lineGapUIDs[uid]
+			if !falling && dismissed[uid] {
 				continue
 			}
 			if item, ok := a.store.ItemByUID(uid); ok {
-				pins = append(pins, LineItemInput{UID: uid, Style: line.ItemStyle(uid), CreatedAtNano: item.CreatedAt.UnixNano()})
+				iw, ih, isNote := a.lineItemDimensions(item)
+				pins = append(pins, LineItemInput{
+					UID: uid, Style: line.ItemStyle(uid), CreatedAtNano: item.CreatedAt.UnixNano(),
+					ImgW: iw, ImgH: ih, IsNote: isNote, Falling: falling,
+				})
 			}
 		}
 	}
 	var recent []LineItemInput
 	for _, r := range a.lineRecentEntries() {
-		recent = append(recent, LineItemInput{UID: r.UID, CreatedAtNano: r.CreatedAtNano, Style: line.ItemStyle(r.UID)})
+		falling := a.lineGapUIDs[r.UID]
+		var iw, ih float32
+		var isNote bool
+		if item, ok := a.lineItemByUID(r.UID); ok {
+			iw, ih, isNote = a.lineItemDimensions(item)
+		}
+		recent = append(recent, LineItemInput{
+			UID: r.UID, CreatedAtNano: r.CreatedAtNano, Style: line.ItemStyle(r.UID),
+			ImgW: iw, ImgH: ih, IsNote: isNote, Falling: falling,
+		})
 	}
 	return LayoutNotchLine(LineLayoutInput{
 		ScreenW: screenW, Entries: entries, Pins: pins, Recent: recent,
-		ClearedAtNano: line.ClearedAt, Dismissed: dismissed,
+		ClearedAtNano: line.ClearedAt, Dismissed: dismissed, ScrollX: a.lineScroll.X,
 	})
 }
 
-// lineExpandedWindowSize 展开态窗口尺寸（内容包围盒 + 头行/动作行/内边距）。
-func (a *AppController) lineExpandedWindowSize(screenW float32) (width, height int, layout LineLayoutResult) {
-	layout = a.buildLineLayout(screenW)
-	width = int(layout.WindowWidth) + linePanelPadX*2
-	height = int(layout.WindowHeight) + lineChromeHeight
-	if screenW > 0 && float32(width) > screenW-16 {
-		width = int(screenW - 16)
+// hasLineVisibleContent 判断挂线当前是否有可展示内容（常驻入口或未隐藏的素材）。
+func (a *AppController) hasLineVisibleContent() bool {
+	if len(a.orderedEnabledEntries()) > 0 {
+		return true
 	}
-	if width < 240 {
-		width = 240
+	layout := a.buildLineLayout(max(float32(1440), a.lineScreenW))
+	for _, pl := range layout.Placements {
+		if !pl.Falling {
+			return true
+		}
+	}
+	return false
+}
+
+// lineExpandedWindowSize 返回 Tendedero 全屏宽透明挂线面板尺寸（宽 = 屏幕可见宽，高含摆动、复制胶囊与整理浮条余量）。
+func (a *AppController) lineExpandedWindowSize(screenW float32) (width, height int, layout LineLayoutResult) {
+	if screenW <= 0 {
+		screenW = 1440
+	}
+	layout = a.buildLineLayout(screenW)
+	width = int(screenW)
+	height = int(layout.WindowHeight)
+	// 若整理浮条打开，下方多预留轻量磨砂浮条高度（输入展开态再加 44pt）。
+	if a.view != nil && a.view.NotchState.Kind == NotchOrganizeToast {
+		toastExtra := int(NotchOrganizeHeight) + 28
+		if a.organizeEditor != organizeEditorNone {
+			toastExtra += 44
+		}
+		height += toastExtra
+	}
+	if a.view != nil && a.view.NotchState.Kind == NotchDropTarget && height < int(NotchDropHeight)+56 {
+		height = int(NotchDropHeight) + 56
+	}
+	if height < 210 {
+		height = 210
 	}
 	return width, height, layout
+}
+
+// ---- 动效状态辅助 ----
+
+func (a *AppController) ensureLineAnimMaps() {
+	if a.lineCardMotion == nil {
+		a.lineCardMotion = make(map[string]*lineCardAnim)
+	}
+	if a.lineFalling == nil {
+		a.lineFalling = make(map[string]*lineFallingCard)
+	}
+	if a.lineGapUIDs == nil {
+		a.lineGapUIDs = make(map[string]bool)
+	}
+}
+
+func (a *AppController) nudgeLineCard(key string, deg float64, now time.Time) {
+	a.ensureLineAnimMaps()
+	st, ok := a.lineCardMotion[key]
+	if !ok {
+		st = &lineCardAnim{firstSeenAt: now.Add(-10 * time.Second)}
+		a.lineCardMotion[key] = st
+	}
+	st.nudgeAt = now
+	st.nudgeDeg = deg
+}
+
+func (a *AppController) closeLineGaps() {
+	if len(a.lineGapUIDs) == 0 && len(a.lineFalling) == 0 {
+		return
+	}
+	now := time.Now()
+	changed := false
+	for uid, fc := range a.lineFalling {
+		if now.Sub(fc.startedAt) >= lineFallDuration {
+			delete(a.lineFalling, uid)
+			delete(a.lineGapUIDs, uid)
+			changed = true
+		}
+	}
+	// 无动画中的下坠项时清掉空位，其余卡片平滑合拢。
+	if len(a.lineFalling) == 0 && len(a.lineGapUIDs) > 0 {
+		clear(a.lineGapUIDs)
+		changed = true
+	}
+	if changed {
+		a.invalidateNotch()
+	}
 }
 
 // ---- 条目操作（主线程） ----
@@ -179,6 +302,21 @@ func (a *AppController) setLineHint(text string) {
 	if a.view != nil {
 		a.view.NotchStatusHint = text
 	}
+}
+
+// dismissFromLineWithAnim 带下坠动画与空位保稳的移出挂线（核心逻辑与 dismissFromLine 同源：严禁触碰 core 删除）。
+func (a *AppController) dismissFromLineWithAnim(pl TilePlacement, item model.AssetItem) bool {
+	if !notchReduceMotion() && pl.UID != "" {
+		a.ensureLineAnimMaps()
+		a.lineFalling[pl.UID] = &lineFallingCard{
+			startedAt: time.Now(),
+			placement: pl,
+			item:      item,
+			pinned:    pl.Kind == LineTilePin,
+		}
+		a.lineGapUIDs[pl.UID] = true
+	}
+	return a.dismissFromLine(pl.UID)
 }
 
 // dismissFromLine 点「×」：严格只写 UI dismissed（Pin 同步移除），绝不调用任何 core 写接口。
@@ -291,7 +429,6 @@ func (a *AppController) deleteItemFromLine(item model.AssetItem) {
 	}
 	finishPerformed := func() {
 		a.linePendingDeleteUID = ""
-		// UI 侧清掉 Pin 引用（core 条目已删除，布局也会自动跳过）。
 		a.saveLinePrefs(func(l *NotchLinePrefs) { l.Pins = removeString(l.Pins, item.UID) })
 		a.setLineHint("已移入废纸篓，可按 Cmd+Z 撤回")
 		a.notifyVueStateChanged("line:delete")
@@ -338,8 +475,8 @@ func (a *AppController) undoLineDelete() {
 	a.invalidateAll()
 }
 
-// copyItemFromLine 单击卡片：复制图片/路径/文本到剪贴板并轻提示。
-func (a *AppController) copyItemFromLine(item model.AssetItem) {
+// copyItemFromLine 单击卡片：复制图片/路径/文本到剪贴板，轻晃 3° 并展示 1.2s「✓ 已复制」磨砂胶囊。
+func (a *AppController) copyItemFromLine(item model.AssetItem, tileKey string) {
 	copied := false
 	if item.Kind != model.AssetKindLink && item.LocalFilePath != "" {
 		if _, err := os.Stat(item.LocalFilePath); err == nil {
@@ -360,6 +497,12 @@ func (a *AppController) copyItemFromLine(item model.AssetItem) {
 		}()
 	}
 	if copied {
+		now := time.Now()
+		a.lineCopiedKey = tileKey
+		a.lineCopiedUntil = now.Add(lineCopiedFlashDur)
+		if !notchReduceMotion() && tileKey != "" {
+			a.nudgeLineCard(tileKey, 3.0, now)
+		}
 		a.setLineHint("已复制到剪贴板")
 	} else {
 		a.setLineHint("复制失败，请稍后再试")
@@ -410,7 +553,6 @@ func (a *AppController) isManagedLineFile(item model.AssetItem) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// stageLineDragCopy 用 clonefile（不可用时流式复制）把托管文件克隆到临时目录并登记待清理。
 func (a *AppController) stageLineDragCopy(src string) (string, error) {
 	dir, err := os.MkdirTemp("", "assetry-line-drag-*")
 	if err != nil {
@@ -437,7 +579,6 @@ func (a *AppController) cleanupLineDragTemp() {
 
 // ---- 入口激活 ----
 
-// miniAnchor 为迷你浮窗锚点（屏幕坐标，pt）。
 type miniAnchor struct {
 	X, Y, W, H float32
 }
@@ -465,7 +606,6 @@ func (a *AppController) activateNotchEntry(desc plugin.NotchEntryDescriptor, anc
 	}
 }
 
-// openVueLineFilter 溢出卡点击：唤起主窗并带筛选意图（pins=看全部固定项线索，recent=看最近条目）。
 func (a *AppController) openVueLineFilter(filter string) {
 	a.showVueMainWindow()
 	a.emitVueEvent(vueLineFilterEvent, map[string]string{"filter": filter})
@@ -520,13 +660,11 @@ func notchLineFromDTO(dto facade.NotchLinePrefsDTO) NotchLinePrefs {
 	return normalizeNotchLinePrefs(p)
 }
 
-// notchLineDTOIsZero 判断 DTO 是否未携带挂线配置（旧客户端/旧测试），此时保留现行偏好不清空。
 func notchLineDTOIsZero(dto facade.NotchLinePrefsDTO) bool {
 	return dto.ClearedAt == 0 && strings.TrimSpace(dto.DefaultItemSize) == "" && strings.TrimSpace(dto.DefaultItemSkin) == "" &&
 		len(dto.Entries) == 0 && len(dto.StyleOverrides) == 0 && len(dto.Pins) == 0 && len(dto.Dismissed) == 0
 }
 
-// availableNotchEntryDTOs 输出全部可用居中入口（含实时角标/摘要）供设置页使用。
 func (a *AppController) availableNotchEntryDTOs() []facade.NotchEntryDescriptorDTO {
 	descs := a.availableNotchEntries()
 	out := make([]facade.NotchEntryDescriptorDTO, 0, len(descs))

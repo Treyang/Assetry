@@ -26,7 +26,7 @@ const (
 	accountBioMaxRunes       = 200
 	notchHoverDelayMinMs     = 0
 	notchHoverDelayMaxMs     = 800
-	notchHoverDelayDefaultMs = 200
+	notchHoverDelayDefaultMs = 250
 	fontSizeBasePx           = float32(13)
 	fontSizeMinPx            = 10
 	fontSizeMaxPx            = 18
