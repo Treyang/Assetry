@@ -386,8 +386,14 @@ func (d *dbStore) attachVisualFacts(ctx context.Context, items []model.AssetItem
 	if len(items) == 0 {
 		return nil
 	}
-	cols, err := schema.TableColumns(ctx, d.db, "item_visual")
-	if err != nil || len(cols) == 0 {
+	rows, err := d.db.Query(ctx, `SELECT item_id, blurhash, dominant_colors FROM item_visual`)
+	if err != nil {
+		if cols, cerr := schema.TableColumns(ctx, d.db, "item_visual"); cerr != nil || len(cols) == 0 {
+			return nil
+		}
+		return fmt.Errorf("读取视觉派生数据失败: %w", err)
+	}
+	if len(rows.Values) == 0 {
 		return nil
 	}
 	index := make(map[int64]int, len(items))
@@ -395,13 +401,6 @@ func (d *dbStore) attachVisualFacts(ctx context.Context, items []model.AssetItem
 		if id := itemDBID(items[i]); id > 0 {
 			index[id] = i
 		}
-	}
-	if len(index) == 0 {
-		return nil
-	}
-	rows, err := d.db.Query(ctx, `SELECT item_id, blurhash, dominant_colors FROM item_visual`)
-	if err != nil {
-		return fmt.Errorf("读取视觉派生数据失败: %w", err)
 	}
 	for _, row := range rows.Values {
 		if len(row) < 3 {

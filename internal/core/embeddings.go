@@ -123,9 +123,21 @@ func DotInt8(aScale float32, a []int8, bScale float32, b []int8) float32 {
 // DotFloat32Int8 计算 float 查询向量与 int8 库向量的点积（scale 为库向量量化尺度）。
 func DotFloat32Int8(query []float32, scale float32, vec []int8) float32 {
 	n := min(len(query), len(vec))
-	var sum float32
-	for i := 0; i < n; i++ {
-		sum += query[i] * float32(vec[i])
+	if n == 0 {
+		return 0
+	}
+	q, v := query[:n:n], vec[:n:n]
+	var s0, s1, s2, s3 float32
+	i := 0
+	for ; i+7 < n; i += 8 {
+		s0 += q[i]*float32(v[i]) + q[i+4]*float32(v[i+4])
+		s1 += q[i+1]*float32(v[i+1]) + q[i+5]*float32(v[i+5])
+		s2 += q[i+2]*float32(v[i+2]) + q[i+6]*float32(v[i+6])
+		s3 += q[i+3]*float32(v[i+3]) + q[i+7]*float32(v[i+7])
+	}
+	sum := (s0 + s1) + (s2 + s3)
+	for ; i < n; i++ {
+		sum += q[i] * float32(v[i])
 	}
 	return sum * scale
 }
@@ -252,6 +264,7 @@ type embeddingMatrix struct {
 	dim       int
 	dbIDs     []int64
 	scales    []float32
+	flatData  []int8
 	rows      [][]int8
 	indexByID map[int64]int
 }
@@ -298,6 +311,14 @@ func (s *EmbeddingIndexSnapshot) Total() int {
 	return s.total
 }
 
+func (m *embeddingMatrix) rowSlice(i int) []int8 {
+	if len(m.flatData) > 0 && m.dim > 0 {
+		off := i * m.dim
+		return m.flatData[off : off+m.dim]
+	}
+	return m.rows[i]
+}
+
 // VectorFor 返回指定条目在该空间/模型下的反量化向量副本（不存在返回 ok=false）。
 func (s *EmbeddingIndexSnapshot) VectorFor(space, modelKey string, dbID int64) ([]float32, bool) {
 	if s == nil {
@@ -315,7 +336,7 @@ func (s *EmbeddingIndexSnapshot) VectorFor(space, modelKey string, dbID int64) (
 	if !ok {
 		return nil, false
 	}
-	row := m.rows[idx]
+	row := m.rowSlice(idx)
 	out := make([]float32, len(row))
 	scale := m.scales[idx]
 	for i, v := range row {
@@ -378,23 +399,81 @@ func (s *EmbeddingIndexSnapshot) SearchSimilar(space, modelKey string, queryVec 
 	return merged
 }
 
+type scoredCandidate struct {
+	id    int64
+	score float32
+}
+
+// worseScored 返回 a 是否排在 b 后面（用于维护最小堆：堆顶是最差元素）。
+func worseScored(a, b scoredCandidate) bool {
+	if a.score != b.score {
+		return a.score < b.score
+	}
+	return a.id > b.id
+}
+
 func (m *embeddingMatrix) searchRange(lo, hi int, query []float32, topK int, excludeID int64) []ScoredItem {
-	scored := make([]ScoredItem, 0, hi-lo)
+	capK := min(topK, hi-lo)
+	if capK <= 0 {
+		return nil
+	}
+	heap := make([]scoredCandidate, 0, capK)
+	dim := m.dim
+	flat := m.flatData
+	useFlat := len(flat) >= hi*dim && dim > 0
 	for i := lo; i < hi; i++ {
 		dbID := m.dbIDs[i]
 		if dbID == excludeID {
 			continue
 		}
-		scored = append(scored, ScoredItem{
-			ItemID: dbID, ID: dbItemID(dbID),
-			Score: DotFloat32Int8(query, m.scales[i], m.rows[i]),
-		})
+		var row []int8
+		if useFlat {
+			off := i * dim
+			row = flat[off : off+dim]
+		} else {
+			row = m.rows[i]
+		}
+		sc := DotFloat32Int8(query, m.scales[i], row)
+		cand := scoredCandidate{id: dbID, score: sc}
+		if len(heap) < capK {
+			heap = append(heap, cand)
+			// sift up
+			idx := len(heap) - 1
+			for idx > 0 {
+				p := (idx - 1) >> 1
+				if !worseScored(heap[idx], heap[p]) {
+					break
+				}
+				heap[idx], heap[p] = heap[p], heap[idx]
+				idx = p
+			}
+		} else if worseScored(heap[0], cand) {
+			heap[0] = cand
+			// sift down
+			idx, n := 0, len(heap)
+			for {
+				l := idx*2 + 1
+				if l >= n {
+					break
+				}
+				w := l
+				if r := l + 1; r < n && worseScored(heap[r], heap[l]) {
+					w = r
+				}
+				if !worseScored(heap[w], heap[idx]) {
+					break
+				}
+				heap[idx], heap[w] = heap[w], heap[idx]
+				idx = w
+			}
+		}
 	}
-	sortScoredItems(scored)
-	if len(scored) > topK {
-		scored = scored[:topK]
+	out := make([]ScoredItem, len(heap))
+	for i, c := range heap {
+		out[i] = ScoredItem{ItemID: c.id, ID: dbItemID(c.id), Score: c.score}
 	}
-	return scored
+	sortScoredItems(out)
+	return out
 }
 
 func sortScoredItems(items []ScoredItem) {
@@ -534,17 +613,27 @@ func (s *LibraryStore) publishEmbeddingSnapshot() {
 	total := 0
 	for k, rows := range grouped {
 		sort.Slice(rows, func(i, j int) bool { return rows[i].dbID < rows[j].dbID })
+		dim := 0
+		if len(rows) > 0 {
+			dim = rows[0].dim
+		}
+		var flat []int8
+		if dim > 0 {
+			flat = make([]int8, len(rows)*dim)
+		}
 		m := &embeddingMatrix{
-			space: k.space, modelKey: k.modelKey,
+			space: k.space, modelKey: k.modelKey, dim: dim,
 			dbIDs: make([]int64, len(rows)), scales: make([]float32, len(rows)),
-			rows: make([][]int8, len(rows)), indexByID: make(map[int64]int, len(rows)),
+			flatData: flat, rows: make([][]int8, len(rows)), indexByID: make(map[int64]int, len(rows)),
 		}
 		for i, row := range rows {
 			m.dbIDs[i] = row.dbID
 			m.scales[i] = row.scale
 			m.rows[i] = row.data
-			if m.dim == 0 {
-				m.dim = row.dim
+			if dim > 0 && len(row.data) == dim {
+				copy(flat[i*dim:(i+1)*dim], row.data)
+			} else if dim > 0 {
+				m.flatData = nil
 			}
 			m.indexByID[row.dbID] = i
 		}

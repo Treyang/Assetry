@@ -83,20 +83,39 @@ func ParseULID(raw string) (string, bool) {
 	if len(raw) != ULIDLength {
 		return "", false
 	}
-	var out [ULIDLength]byte
+	canonical := true
 	for i := 0; i < ULIDLength; i++ {
-		val := crockfordDecode[raw[i]]
+		c := raw[i]
+		val := crockfordDecode[c]
 		if val < 0 || (i == 0 && val > 7) {
 			return "", false
 		}
-		out[i] = crockfordAlphabet[val]
+		if c != crockfordAlphabet[val] {
+			canonical = false
+		}
+	}
+	if canonical {
+		return raw, true
+	}
+	var out [ULIDLength]byte
+	for i := 0; i < ULIDLength; i++ {
+		out[i] = crockfordAlphabet[crockfordDecode[raw[i]]]
 	}
 	return string(out[:]), true
 }
 
 func IsCanonicalULID(s string) bool {
-	norm, ok := ParseULID(s)
-	return ok && norm == s
+	if len(s) != ULIDLength {
+		return false
+	}
+	for i := 0; i < ULIDLength; i++ {
+		c := s[i]
+		val := crockfordDecode[c]
+		if val < 0 || (i == 0 && val > 7) || c != crockfordAlphabet[val] {
+			return false
+		}
+	}
+	return true
 }
 
 func AssetURI(libraryUID, itemUID string) (string, error) {

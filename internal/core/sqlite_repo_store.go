@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 
 	"assetry/internal/core/model"
-	"assetry/internal/core/schema"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
@@ -26,26 +26,16 @@ func itemTagIDs(stmts []sqlite.Statement, item model.AssetItem) []sqlite.Stateme
 	return stmts
 }
 
-func itemDBID(item model.AssetItem) int64 {
-	var id int64
-	if _, err := fmt.Sscanf(item.ID, "a-%d", &id); err != nil {
-		return -1
-	}
-	return id
-}
+func itemDBID(item model.AssetItem) int64 { return parseDBID(item.ID) }
 
 func (d *dbStore) attachExternalFacts(ctx context.Context, items []model.AssetItem) error {
-	index := make(map[int64]int, len(items))
-	for i := range items {
-		items[i].MediaIndex = -1
-		if id := itemDBID(items[i]); id > 0 {
-			index[id] = i
-		}
-	}
-	if len(index) == 0 {
+	if len(items) == 0 {
 		return nil
 	}
-	cols, err := schema.TableColumns(ctx, d.db, "items")
+	for i := range items {
+		items[i].MediaIndex = -1
+	}
+	cols, err := d.itemsTableColumns(ctx)
 	if err != nil {
 		return fmt.Errorf("检查外部列失败: %w", err)
 	}
@@ -55,6 +45,15 @@ func (d *dbStore) attachExternalFacts(ctx context.Context, items []model.AssetIt
 	rows, err := d.db.Query(ctx, `SELECT id, COALESCE(external_id, ''), COALESCE(external_meta, '') FROM items WHERE external_id IS NOT NULL OR external_meta IS NOT NULL`)
 	if err != nil {
 		return fmt.Errorf("读取外部条目标识失败: %w", err)
+	}
+	if len(rows.Values) == 0 {
+		return nil
+	}
+	index := make(map[int64]int, len(items))
+	for i := range items {
+		if id := itemDBID(items[i]); id > 0 {
+			index[id] = i
+		}
 	}
 	for _, row := range rows.Values {
 		if len(row) < 3 {
@@ -74,4 +73,19 @@ func (d *dbStore) attachExternalFacts(ctx context.Context, items []model.AssetIt
 	return nil
 }
 
-func dbItemID(id int64) string { return fmt.Sprintf("a-%d", id) }
+const smallDBIDCacheSize = 4096
+
+var smallDBIDs = func() [smallDBIDCacheSize]string {
+	var t [smallDBIDCacheSize]string
+	for i := range t {
+		t[i] = "a-" + strconv.Itoa(i)
+	}
+	return t
+}()
+
+func dbItemID(id int64) string {
+	if id >= 0 && id < smallDBIDCacheSize {
+		return smallDBIDs[id]
+	}
+	return "a-" + strconv.FormatInt(id, 10)
+}

@@ -28,8 +28,21 @@ const itemLikeSearchWhere = `deleted_at IS NULL AND (
 )`
 
 type dbStore struct {
-	db     *sqlite.DB
-	mounts map[int64]model.Mount
+	db        *sqlite.DB
+	mounts    map[int64]model.Mount
+	itemsCols map[string]bool
+}
+
+func (d *dbStore) itemsTableColumns(ctx context.Context) (map[string]bool, error) {
+	if d.itemsCols != nil {
+		return d.itemsCols, nil
+	}
+	cols, err := schema.TableColumns(ctx, d.db, "items")
+	if err != nil {
+		return nil, err
+	}
+	d.itemsCols = cols
+	return cols, nil
 }
 
 func rowStr(row []any, i int) string {
@@ -350,7 +363,7 @@ var optionalItemSelectCols = []struct{ name, fallback string }{
 }
 
 func (d *dbStore) itemSelectColumnsFor(ctx context.Context) (string, error) {
-	cols, err := schema.TableColumns(ctx, d.db, "items")
+	cols, err := d.itemsTableColumns(ctx)
 	if err != nil {
 		return "", fmt.Errorf("检查 items 列结构失败: %w", err)
 	}
@@ -502,29 +515,43 @@ func (d *dbStore) attachTagsAndOCR(ctx context.Context, items []model.AssetItem,
 	if err != nil {
 		return fmt.Errorf("读取标签关联失败: %w", err)
 	}
-	tagMap := make(map[string][]string)
-	for _, row := range tagRows.Values {
-		if len(row) == 2 {
-			id := dbItemID(rowInt(row, 0))
-			tagMap[id] = append(tagMap[id], rowStr(row, 1))
-		}
-	}
 	ocrRows, err := d.db.Query(ctx, `SELECT item_id, text FROM ocr_text`+filter, args...)
 	if err != nil {
 		return fmt.Errorf("读取 OCR 正文失败: %w", err)
 	}
-	ocrMap := make(map[string]string)
-	for _, row := range ocrRows.Values {
-		if len(row) == 2 {
-			ocrMap[dbItemID(rowInt(row, 0))] = rowStr(row, 1)
+	if len(tagRows.Values) == 0 && len(ocrRows.Values) == 0 {
+		return nil
+	}
+	var tagMap map[int64][]string
+	if len(tagRows.Values) > 0 {
+		tagMap = make(map[int64][]string, len(tagRows.Values))
+		for _, row := range tagRows.Values {
+			if len(row) == 2 {
+				id := rowInt(row, 0)
+				tagMap[id] = append(tagMap[id], rowStr(row, 1))
+			}
+		}
+	}
+	var ocrMap map[int64]string
+	if len(ocrRows.Values) > 0 {
+		ocrMap = make(map[int64]string, len(ocrRows.Values))
+		for _, row := range ocrRows.Values {
+			if len(row) == 2 {
+				ocrMap[rowInt(row, 0)] = rowStr(row, 1)
+			}
 		}
 	}
 	for i := range items {
-		if tags, ok := tagMap[items[i].ID]; ok {
-			items[i].Tags = tags
+		dbID := parseDBID(items[i].ID)
+		if tagMap != nil {
+			if tags, ok := tagMap[dbID]; ok {
+				items[i].Tags = tags
+			}
 		}
-		if text, ok := ocrMap[items[i].ID]; ok {
-			items[i].OCR.Text = text
+		if ocrMap != nil {
+			if text, ok := ocrMap[dbID]; ok {
+				items[i].OCR.Text = text
+			}
 		}
 	}
 	return nil
@@ -534,11 +561,15 @@ func (d *dbStore) attachTagsAndOCR(ctx context.Context, items []model.AssetItem,
 // 只读查询，库未打开/失联时返回空映射；每条至多取前 4096 字节防大正文拖慢分页。
 // 调用方负责按 rune 截断；无正文或已删除条目不出现在结果中。
 func (s *LibraryStore) TextExcerpts(ids []string) map[string]string {
-	out := make(map[string]string)
+	out := make(map[string]string, len(ids))
 	if s.db == nil || s.IsLibraryDisconnected || len(ids) == 0 {
 		return out
 	}
-	seen := make(map[int64]struct{})
+	if s.excerptCacheRev != s.searchRevision {
+		s.excerptCache = nil
+		s.excerptCacheRev = s.searchRevision
+	}
+	seen := make(map[int64]struct{}, len(ids))
 	var dbIDs []int64
 	for _, id := range ids {
 		dbID := parseDBID(strings.TrimSpace(id))
@@ -549,10 +580,21 @@ func (s *LibraryStore) TextExcerpts(ids []string) map[string]string {
 			continue
 		}
 		seen[dbID] = struct{}{}
+		if s.excerptCache != nil {
+			if cached, ok := s.excerptCache[dbID]; ok {
+				if cached != "" {
+					out[dbItemID(dbID)] = cached
+				}
+				continue
+			}
+		}
 		dbIDs = append(dbIDs, dbID)
 	}
 	if len(dbIDs) == 0 {
 		return out
+	}
+	if s.excerptCache == nil {
+		s.excerptCache = make(map[int64]string, len(dbIDs))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -560,23 +602,21 @@ func (s *LibraryStore) TextExcerpts(ids []string) map[string]string {
 	for start := 0; start < len(dbIDs); start += excerptChunk {
 		end := min(start+excerptChunk, len(dbIDs))
 		chunk := dbIDs[start:end]
-		placeholders := make([]string, len(chunk))
-		args := make([]any, 0, len(chunk))
-		for i, dbID := range chunk {
-			placeholders[i] = "?"
-			args = append(args, dbID)
-		}
-		sqlText := `SELECT id, substr(body, 1, 4096) FROM items WHERE deleted_at IS NULL AND id IN (` +
-			strings.Join(placeholders, ",") + `)`
+		ph, args := inPlaceholdersArgs(chunk)
+		sqlText := `SELECT id, substr(body, 1, 4096) FROM items WHERE deleted_at IS NULL AND id IN (` + ph + `)`
 		rows, err := s.db.Query(ctx, sqlText, args...)
 		if err != nil {
 			s.notifyMain(model.NoticeError, fmt.Sprintf("读取文本卡正文节选失败：%v", err))
 			return out
 		}
+		for _, id := range chunk {
+			s.excerptCache[id] = ""
+		}
 		for _, row := range rows.Values {
 			dbID := rowInt(row, 0)
 			body := rowStr(row, 1)
 			if dbID > 0 && strings.TrimSpace(body) != "" {
+				s.excerptCache[dbID] = body
 				out[dbItemID(dbID)] = body
 			}
 		}
@@ -592,9 +632,16 @@ func itemThumbStatusForInsert(item model.AssetItem) model.OCRStatusKind {
 }
 
 func parseDBID(id string) int64 {
-	var n int64
-	if _, err := fmt.Sscanf(id, "a-%d", &n); err != nil {
+	if len(id) < 3 || id[0] != 'a' || id[1] != '-' {
 		return -1
+	}
+	var n int64
+	for i := 2; i < len(id); i++ {
+		c := id[i]
+		if c < '0' || c > '9' {
+			return -1
+		}
+		n = n*10 + int64(c-'0')
 	}
 	return n
 }

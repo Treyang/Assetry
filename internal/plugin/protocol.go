@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/egoist/mygo"
 )
+
+var rpcBufPool = sync.Pool{New: func() any { return bytes.NewBuffer(make([]byte, 0, 512)) }}
 
 // PluginScheme 插件同源协议名（assetry-plugin://<id>/...）。
 const PluginScheme = "assetry-plugin"
@@ -172,17 +175,25 @@ func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, pluginID stri
 	if !h.requireEnabled(w, pluginID) {
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, MaxRPCBodyBytes+1))
+	buf := rpcBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	_, err := io.Copy(buf, io.LimitReader(r.Body, MaxRPCBodyBytes+1))
 	if err != nil {
+		rpcBufPool.Put(buf)
 		writePluginError(w, http.StatusBadRequest, CodeInvalidParams, "读取 RPC 请求体失败")
 		return
 	}
-	if len(body) > MaxRPCBodyBytes {
+	if buf.Len() > MaxRPCBodyBytes {
+		rpcBufPool.Put(buf)
 		writePluginError(w, http.StatusRequestEntityTooLarge, CodeInvalidParams, "RPC 请求体超过 2 MiB 上限")
 		return
 	}
 	var env rpcRequestEnvelope
-	if err := json.Unmarshal(body, &env); err != nil || strings.TrimSpace(env.Method) == "" {
+	unmarshalErr := json.Unmarshal(buf.Bytes(), &env)
+	if buf.Cap() <= 64<<10 {
+		rpcBufPool.Put(buf)
+	}
+	if unmarshalErr != nil || strings.TrimSpace(env.Method) == "" {
 		writePluginError(w, http.StatusBadRequest, CodeInvalidParams, "RPC 请求格式不合法（需要 {method, params}）")
 		return
 	}

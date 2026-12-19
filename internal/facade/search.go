@@ -144,11 +144,19 @@ func applyExtAndTagFilters(items []model.AssetItem, query model.ItemQuery) []mod
 }
 
 func hybridDBID(item model.AssetItem) int64 {
-	var n int64
-	if _, err := fmt.Sscanf(strings.TrimSpace(item.ID), "a-%d", &n); err == nil {
-		return n
+	id := strings.TrimSpace(item.ID)
+	if len(id) < 3 || id[0] != 'a' || id[1] != '-' {
+		return 0
 	}
-	return 0
+	var n int64
+	for i := 2; i < len(id); i++ {
+		c := id[i]
+		if c < '0' || c > '9' {
+			return 0
+		}
+		n = n*10 + int64(c-'0')
+	}
+	return n
 }
 
 // searchCacheEntry 在修订一致时查两层缓存的完整结果层。
@@ -177,25 +185,42 @@ func (s *Service) storeSearchCacheEntry(rev int64, key string, entry *searchCach
 	s.searchCache[key] = entry
 }
 
-// searchPage 对完整分组按 offset/limit 切片构建当前页 DTO（不重算查询）。
+// searchPage 对完整分组按 offset/limit 切片构建当前页 DTO，并在同一修订下缓存页面结果。
 func (s *Service) searchPage(st *core.LibraryStore, rev int64, req SearchRequest, entry *searchCacheEntry) SearchResponse {
-	return s.paginateGroups(st, rev, req, entry.Groups, entry.AvailableExts, entry.TopTags)
+	offset, limit := normalizePageBounds(req.Offset, req.Limit)
+	pk := searchPageKey{offset: offset, limit: limit}
+	if entry.Pages != nil {
+		if cached, ok := entry.Pages[pk]; ok {
+			return cached
+		}
+	}
+	resp := s.paginateGroups(st, rev, req, entry.Groups, entry.AvailableExts, entry.TopTags)
+	if entry.Pages == nil {
+		entry.Pages = make(map[searchPageKey]SearchResponse, 4)
+	}
+	if len(entry.Pages) < 16 {
+		entry.Pages[pk] = resp
+	}
+	return resp
+}
+
+func normalizePageBounds(offset, limit int) (int, int) {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = defaultSearchLimit
+	} else if limit > maxSearchLimit {
+		limit = maxSearchLimit
+	}
+	return offset, limit
 }
 
 // paginateGroups 对给定完整分组列表按 offset/limit 切片构建当前页 DTO（关键词与 hybrid 共用分页口径）。
 func (s *Service) paginateGroups(st *core.LibraryStore, rev int64, req SearchRequest, groups []model.ItemGroup, availableExts []ExtCountDTO, topTags []TagCountDTO) SearchResponse {
 	total := len(groups)
 	revision := strconv.FormatInt(rev, 10)
-	offset := req.Offset
-	if offset < 0 {
-		offset = 0
-	}
-	limit := req.Limit
-	if limit <= 0 {
-		limit = defaultSearchLimit
-	} else if limit > maxSearchLimit {
-		limit = maxSearchLimit
-	}
+	offset, limit := normalizePageBounds(req.Offset, req.Limit)
 	if offset >= total {
 		return SearchResponse{
 			Groups: []ItemGroupDTO{}, Total: total,
@@ -301,11 +326,51 @@ func toTagCountDTOs(tags []model.TagCount) []TagCountDTO {
 
 // searchReqCacheKey 是不含 Offset/Limit 的基础筛选键（两层缓存的完整结果层键面）。
 func searchReqCacheKey(req SearchRequest) string {
-	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t\x00%s\x00%s\x00%s\x00%s\x00%s",
-		req.Scope, req.MountUID, req.RelPath, req.Platform, req.Query,
-		req.ScopePinned, req.AssetsOnly, req.KindGroup,
-		strings.Join(req.Exts, ","), strings.Join(req.Tags, ","),
-		strings.Join(req.Colors, ","), req.SortBy)
+	var b strings.Builder
+	b.Grow(64)
+	b.WriteString(req.Scope)
+	b.WriteByte(0)
+	b.WriteString(req.MountUID)
+	b.WriteByte(0)
+	b.WriteString(req.RelPath)
+	b.WriteByte(0)
+	b.WriteString(req.Platform)
+	b.WriteByte(0)
+	b.WriteString(req.Query)
+	b.WriteByte(0)
+	if req.ScopePinned {
+		b.WriteByte('1')
+	}
+	b.WriteByte(0)
+	if req.AssetsOnly {
+		b.WriteByte('1')
+	}
+	b.WriteByte(0)
+	b.WriteString(req.KindGroup)
+	b.WriteByte(0)
+	for i, v := range req.Exts {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(v)
+	}
+	b.WriteByte(0)
+	for i, v := range req.Tags {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(v)
+	}
+	b.WriteByte(0)
+	for i, v := range req.Colors {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(v)
+	}
+	b.WriteByte(0)
+	b.WriteString(req.SortBy)
+	return b.String()
 }
 
 func itemHasAllTags(itemTags, reqTags []string) bool {

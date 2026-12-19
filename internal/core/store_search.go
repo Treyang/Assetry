@@ -96,6 +96,9 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 // newest（默认，创建时间倒序）、oldest、name_asc、name_desc、size_desc；
 // 未知键回落 newest。默认顺序保持稳定（同创建时间靠后插入的条目优先），不破坏既有列表观感。
 func sortItemsBy(items []model.AssetItem, sortBy string) {
+	if len(items) <= 1 {
+		return
+	}
 	byNewest := func(i, j int) bool {
 		if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
 			return items[i].CreatedAt.After(items[j].CreatedAt)
@@ -133,8 +136,17 @@ func sortItemsBy(items []model.AssetItem, sortBy string) {
 			}
 			return byNewest(i, j)
 		})
-	default: // newest 与未知键
-		sort.SliceStable(items, byNewest)
+	default: // newest 与未知键：baseItems 与 FTS 命中默认已按倒序排列，O(N) 快速检验有序则跳过 O(N log N) 排序
+		ordered := true
+		for i := 1; i < len(items); i++ {
+			if byNewest(i, i-1) {
+				ordered = false
+				break
+			}
+		}
+		if !ordered {
+			sort.SliceStable(items, byNewest)
+		}
 	}
 }
 

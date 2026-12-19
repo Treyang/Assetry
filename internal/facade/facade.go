@@ -104,15 +104,20 @@ type Service struct {
 	searchCacheRev  int64
 	searchCache     map[string]*searchCacheEntry
 	searchCacheKeys []string
+
+	mediaCache *mediaFileCache
 }
 
-// searchCacheEntry 按 (revision, baseFilterKey) 缓存的完整查询结果（不含 Offset/Limit）。
+type searchPageKey struct{ offset, limit int }
+
+// searchCacheEntry 按 (revision, baseFilterKey) 缓存的完整查询结果与分页 DTO 页缓存。
 type searchCacheEntry struct {
 	Groups        []model.ItemGroup
 	AvailableExts []ExtCountDTO
 	TopTags       []TagCountDTO
 	// MatchIDs 为关键词命中条目的库内数字 id（按结果顺序），供 M5 hybrid 的 RRF 融合取关键词排名。
 	MatchIDs []int64
+	Pages    map[searchPageKey]SearchResponse
 }
 
 var (
@@ -137,14 +142,15 @@ const (
 // NewService 构造能力门面并补齐 mygo 默认系统处理器。
 func NewService(opts Options) *Service {
 	s := &Service{
-		store:     opts.Store,
-		runOnMain: opts.RunOnMain,
-		sys:       opts.System,
-		bg:        opts.Background,
-		bridge:    opts.Bridge,
-		prefs:     opts.Preference,
-		plugins:   opts.Plugin,
-		capture:   opts.Capture,
+		store:      opts.Store,
+		runOnMain:  opts.RunOnMain,
+		sys:        opts.System,
+		bg:         opts.Background,
+		bridge:     opts.Bridge,
+		prefs:      opts.Preference,
+		plugins:    opts.Plugin,
+		capture:    opts.Capture,
+		mediaCache: newMediaFileCache(),
 	}
 	if s.runOnMain == nil {
 		s.runOnMain = mygo.RunOnMain

@@ -98,8 +98,10 @@ type LibraryStore struct {
 	mountsByID     map[int64]*model.Mount
 	mountsByUID    map[string]*model.Mount
 
-	searchCache    map[string][]model.AssetItem
-	searchRevision int64
+	searchCache     map[string][]model.AssetItem
+	searchRevision  int64
+	excerptCache    map[int64]string
+	excerptCacheRev int64
 
 	itemIndexByID  map[string]int
 	itemIndexByUID map[string]int
@@ -183,6 +185,7 @@ func (s *LibraryStore) itemRevision(id string) int64 { return s.itemRevisions[id
 func (s *LibraryStore) invalidateSearchCache() {
 	s.searchRevision++
 	s.searchCache = nil
+	s.excerptCache = nil
 	s.indexBuiltRev = -1
 	s.groupIndexRev = -1 // 组卡索引随库修订惰性失效，下次组查询时按当前修订重建一次。
 	s.publishMediaSnapshot()

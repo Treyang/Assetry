@@ -587,6 +587,12 @@ func (h *Handler) exec(ctx context.Context, pluginID string, pageCtx PageContext
 	return nil, rpcErr(CodeInvalidParams, "未知方法 %q", method)
 }
 
+type kvGetResult struct {
+	Found    bool            `json:"found"`
+	Value    json.RawMessage `json:"value"`
+	Revision int64           `json:"revision"`
+}
+
 func (h *Handler) execKV(pluginID, method string, params any) (any, *RPCError) {
 	store := h.manager.KVFor(pluginID)
 	if store == nil {
@@ -599,7 +605,7 @@ func (h *Handler) execKV(pluginID, method string, params any) (any, *RPCError) {
 		if err != nil {
 			return nil, mapKVErr(err)
 		}
-		return map[string]any{"found": found, "value": rawValueOrNull(v, found), "revision": rev}, nil
+		return kvGetResult{Found: found, Value: rawValueOrNull(v, found), Revision: rev}, nil
 	case "kv.set":
 		p := params.(kvSetParams)
 		rev, err := store.SetIfRevision(p.Key, p.Value, p.IfRevision)
