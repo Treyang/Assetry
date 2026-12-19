@@ -108,7 +108,36 @@ func (a *AppController) orderedEnabledEntries() []plugin.NotchEntryDescriptor {
 	return out
 }
 
-// lineRecentEntries 返回按创建时间倒序的最近条目缓存（上限 120 条原始序列，布局层过滤截断 30）。
+// screenshotsMountID 返回内置截屏挂载 ID（未找到返回 0）。
+func (a *AppController) screenshotsMountID() int64 {
+	if a == nil || a.store == nil {
+		return 0
+	}
+	if m, ok := a.store.ScreenshotsMount(); ok {
+		return m.ID
+	}
+	return 0
+}
+
+// isLineScreenshotItem 判断条目是否属于可挂在挂线左右区的截图/录屏。
+// 仅放行图片与录屏视频中来自内置 screenshots/ 挂载或带「截图」标签的条目，排除无关文档/笔记/书签/资产。
+func isLineScreenshotItem(item model.AssetItem, screenshotsMountID int64) bool {
+	if item.Kind != model.AssetKindImage && item.Kind != model.AssetKindVideo {
+		return false
+	}
+	if screenshotsMountID > 0 && item.MountID == screenshotsMountID {
+		return true
+	}
+	for _, tag := range item.Tags {
+		clean := strings.TrimPrefix(strings.TrimSpace(tag), "#")
+		if clean == "截图" || strings.EqualFold(clean, "screenshot") {
+			return true
+		}
+	}
+	return false
+}
+
+// lineRecentEntries 返回按创建时间倒序的最近截图缓存（仅保留截图/录屏，上限 120 条，布局层再过滤截断 30）。
 func (a *AppController) lineRecentEntries() []lineRecentEntry {
 	if a.store == nil || a.view == nil {
 		return nil
@@ -117,8 +146,14 @@ func (a *AppController) lineRecentEntries() []lineRecentEntry {
 	if a.view.lineRecentRev == rev && a.view.lineRecent != nil {
 		return a.view.lineRecent
 	}
+	shotMountID := a.screenshotsMountID()
 	items := a.store.ReadItemsView()
-	sorted := append([]model.AssetItem(nil), items...)
+	sorted := make([]model.AssetItem, 0, len(items))
+	for _, it := range items {
+		if isLineScreenshotItem(it, shotMountID) {
+			sorted = append(sorted, it)
+		}
+	}
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].CreatedAt.After(sorted[j].CreatedAt) })
 	out := make([]lineRecentEntry, 0, min(120, len(sorted)))
 	for _, it := range sorted {
@@ -168,6 +203,7 @@ func (a *AppController) buildLineLayout(screenW float32) LineLayoutResult {
 		entries = append(entries, LineEntryInput{Key: d.Key, Style: line.EntryStyle(d.Key, pluginTileStyle(d.DefaultStyle))})
 	}
 	var pins []LineItemInput
+	shotMountID := a.screenshotsMountID()
 	if a.store != nil {
 		for _, uid := range line.Pins {
 			falling := a.lineGapUIDs[uid]
@@ -175,6 +211,9 @@ func (a *AppController) buildLineLayout(screenW float32) LineLayoutResult {
 				continue
 			}
 			if item, ok := a.store.ItemByUID(uid); ok {
+				if !isLineScreenshotItem(item, shotMountID) {
+					continue
+				}
 				iw, ih, isNote := a.lineItemDimensions(item)
 				pins = append(pins, LineItemInput{
 					UID: uid, Style: line.ItemStyle(uid), CreatedAtNano: item.CreatedAt.UnixNano(),
@@ -305,16 +344,21 @@ func (a *AppController) setLineHint(text string) {
 }
 
 // dismissFromLineWithAnim 带下坠动画与空位保稳的移出挂线（核心逻辑与 dismissFromLine 同源：严禁触碰 core 删除）。
+// 生产态交由全屏透明飞行覆盖窗绘制 520pt 完整下坠（对齐 Tendedero CaptureFlight.fall，绝不被挂线面板裁切）。
 func (a *AppController) dismissFromLineWithAnim(pl TilePlacement, item model.AssetItem) bool {
 	if !notchReduceMotion() && pl.UID != "" {
 		a.ensureLineAnimMaps()
-		a.lineFalling[pl.UID] = &lineFallingCard{
-			startedAt: time.Now(),
-			placement: pl,
-			item:      item,
-			pinned:    pl.Kind == LineTilePin,
-		}
 		a.lineGapUIDs[pl.UID] = true
+		if a.appReady {
+			a.startCaptureFall(pl, item)
+		} else {
+			a.lineFalling[pl.UID] = &lineFallingCard{
+				startedAt: time.Now(),
+				placement: pl,
+				item:      item,
+				pinned:    pl.Kind == LineTilePin,
+			}
+		}
 	}
 	return a.dismissFromLine(pl.UID)
 }

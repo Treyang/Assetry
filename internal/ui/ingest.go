@@ -570,6 +570,8 @@ func (a *AppController) finalizeQuit(waitCleanup bool) {
 	a.markQuitting()
 	a.cancelAllActiveAndStoreIngest()
 	a.stopClotheslineTracker()
+	a.cleanupLinePreview()
+	a.cleanupCaptureFlight()
 	a.cleanupTray()
 	a.cleanupPluginSlot()
 	a.cleanupMiniPopovers()

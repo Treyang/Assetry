@@ -116,7 +116,7 @@ func (a *AppController) tickClothesline() {
 	}
 
 	blocked := primaryDisplayIsFullScreenSpace() || missionControlIsOpen()
-	busy := a.miniAnyVisible() || a.organizeEditor != organizeEditorNone ||
+	busy := a.miniAnyVisible() || a.linePreview.open || a.organizeEditor != organizeEditorNone ||
 		a.lineDragActive || (a.view != nil && a.view.NotchState.Kind == NotchOrganizeToast)
 
 	currentlyDrop := a.view != nil && a.view.NotchState.Kind == NotchDropTarget

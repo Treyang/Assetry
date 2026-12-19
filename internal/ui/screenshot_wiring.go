@@ -403,6 +403,11 @@ func (a *AppController) processScreenshotFile(absPath string) {
 		xattrFn = capture.IsScreenCaptureXattr
 	}
 	isShot := xattrFn(absPath)
+	rectFn := a.captureRectFn
+	if rectFn == nil {
+		rectFn = capture.ScreenCaptureGlobalRect
+	}
+	fromRect, hasFrom := rectFn(absPath)
 	var tags []string
 	if isShot {
 		tags = []string{"#截图"}
@@ -440,7 +445,7 @@ func (a *AppController) processScreenshotFile(absPath string) {
 		}
 		for i := range items {
 			item := items[i]
-			a.afterIngest(&item, false)
+			a.afterScreenshotIngest(&item, fromRect, hasFrom)
 		}
 		if !complete {
 			log.Printf("assetry/capture: 文件 %s（%s）尾字节未确认完整，已按普通文件登记，缩略图可能需重建", relSlash, format)

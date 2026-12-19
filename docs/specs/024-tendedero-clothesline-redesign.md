@@ -81,12 +81,20 @@ flowchart LR
 
 ---
 
+## 后续体验精修（已落地）
+
+- **GPU SDF 拉丝铝夹精修**：改用 `ui.Box` 圆角 + 纵向顶白至黑影渐变描边消除四边白光晕，与 Tendedero 原版金属质感一致；
+- **左右两区纯截图过滤**：中轴常驻入口左右两侧（左 Pin 与右流）严格只展示来自内置 `screenshots/` 挂载或带 `#截图` 标签的截图/录屏，排除无关文档、笔记、书签与普通资产；
+- **双击直接高清放大预览（不跳应用内）**：双击挂线截图在当前屏中央弹出 `NonactivatingPanel` 磨砂玻璃高清放大浮窗（`level=5`，绝不激活主应用或拉起后台 Vue 主窗），支持 `Esc`/`Space`/点击背景/双击关闭、`←`/`→` 翻页、`Cmd+C` 复制；
+- **1:1 复刻 Tendedero `CaptureFlight` 飞挂与全屏下坠动画**：纯 Go 解析 macOS `com.apple.metadata:kMDItemScreenCaptureGlobalRect`（`bplist00`/XML）读取截屏屏幕矩形，在全屏透明覆盖窗（`level=4`）沿 `30pt` 上拱抛物线（`0.65s` `easeInOutCubic`）缩放变形、按 `smoothstep(k, 0.35, 1.0)` 渐显玻璃边框与铝夹，落地瞬间与挂线隐藏槽 `0.16s` 交叉淡入淡出并触发 `2.2°` 轻晃；弃置卡片同步迁至全屏覆盖窗完成 `520pt` 完整下坠不裁切。
+
+---
+
 ## 不做什么
 
-- 本次不做跨全屏独立覆盖窗的截屏飞行动画（`CaptureFlight` 跨全屏 CALayer 飞行），新截图直接在挂线上以到达下落 + 阻尼钟摆入场；
-- 不做自定义菜单栏触发区域画布编辑器（`RevealOverlay`）与悬停全屏放大预览窗（`Zoom`），保持菜单栏中段 1/3 避刘海的清晰默认策略；
-- 不做多显示器同时悬挂多条挂线（始终在主屏/当前指针所在屏显示单条挂线）；
-- 不修改 `internal/core/`、`internal/plugin/`、SQLite Schema 与浏览器扩展代码。
+- 不做自定义菜单栏触发区域画布编辑器（`RevealOverlay`）与悬停即弹出的放大预览窗（`Zoom`，改为显式双击弹出高清放大预览）；
+- 不做多显示器同时悬挂多条挂线（始终在截屏所在屏/当前指针所在屏显示单条挂线）；
+- 不修改 SQLite Schema、`internal/plugin/` 与浏览器扩展代码（仅在 `internal/core/capture` 新增零依赖截屏屏幕坐标扩展属性解析）。
 
 ---
 

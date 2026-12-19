@@ -594,6 +594,120 @@ func applyNotchWindowTopmost(w *mygo.Window, bounds mygo.Rectangle) {
 	w.SetBounds(bounds)
 }
 
+// applyOverlayWindowLevel 配置全屏透明覆盖窗口（飞行动画层 level=4 / 双击放大预览层 level=5）。
+// 严守 NonactivatingPanel：悬浮于挂线之上但绝不激活主应用，绝不把后台 Vue 主窗带到前台。
+func applyOverlayWindowLevel(w *mygo.Window, level int, bounds mygo.Rectangle) {
+	if w == nil {
+		return
+	}
+	handle := w.NativeHandle()
+	if handle == 0 {
+		return
+	}
+	nsWin := objc.ID(handle)
+	nsWin.Send(objc.RegisterName("setStyleMask:"), uintptr(nsWindowStyleMaskNonactivatingPanel))
+	nsWin.Send(objc.RegisterName("setLevel:"), uintptr(level))
+	nsWin.Send(objc.RegisterName("setHasShadow:"), false)
+	nsWin.Send(objc.RegisterName("setOpaque:"), false)
+	nsWin.Send(objc.RegisterName("setHidesOnDeactivate:"), false)
+	if colorCls := objc.GetClass("NSColor"); colorCls != 0 {
+		if clear := objc.ID(colorCls).Send(objc.RegisterName("clearColor")); clear != 0 {
+			nsWin.Send(objc.RegisterName("setBackgroundColor:"), clear)
+		}
+	}
+	applyNoFullScreenBehavior(w)
+	w.SetBounds(bounds)
+}
+
+// orderFrontNonActivatingKey 使非激活悬浮面板自身成为 Key 窗口接收键盘（Esc/Space/方向键），
+// 同时绝不激活整个应用，避免把后台 Vue 主窗拉到前台。
+func orderFrontNonActivatingKey(w *mygo.Window) {
+	if w == nil {
+		return
+	}
+	handle := w.NativeHandle()
+	if handle == 0 {
+		return
+	}
+	nsWin := objc.ID(handle)
+	selBecomes := objc.RegisterName("setBecomesKeyOnlyIfNeeded:")
+	if objc.Send[bool](nsWin, objc.RegisterName("respondsToSelector:"), selBecomes) {
+		nsWin.Send(selBecomes, false)
+	}
+	nsWin.Send(objc.RegisterName("makeKeyAndOrderFront:"), uintptr(0))
+}
+
+// screenMetricsContainingPoint 查找包含给定顶左全局坐标 (x, y) 的显示器几何信息（多屏截屏精准归位）。
+func screenMetricsContainingPoint(x, y float32) (metrics ScreenMetrics, ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	scrCls := objc.GetClass("NSScreen")
+	if scrCls == 0 {
+		return ScreenMetrics{}, false
+	}
+	screens := objc.ID(scrCls).Send(objc.RegisterName("screens"))
+	if screens == 0 {
+		return ScreenMetrics{}, false
+	}
+	count := objc.Send[int](screens, objc.RegisterName("count"))
+	if count <= 0 {
+		return ScreenMetrics{}, false
+	}
+	selFrame := objc.RegisterName("frame")
+	selVisible := objc.RegisterName("visibleFrame")
+	primary := screens.Send(objc.RegisterName("objectAtIndex:"), uintptr(0))
+	primaryFrame := objc.Send[nsRect](primary, selFrame)
+	primaryH := primaryFrame.H
+	if primaryH <= 0 {
+		primaryH = 900
+	}
+	toTopLeft := func(r nsRect) LineRect {
+		return LineRect{
+			X: float32(r.X),
+			Y: float32(primaryH - (r.Y + r.H)),
+			W: float32(r.W),
+			H: float32(r.H),
+		}
+	}
+	targetScreen := primary
+	targetFrame := primaryFrame
+	for i := 0; i < count; i++ {
+		sc := screens.Send(objc.RegisterName("objectAtIndex:"), uintptr(i))
+		f := objc.Send[nsRect](sc, selFrame)
+		tl := toTopLeft(f)
+		if tl.Contains(x, y) {
+			targetScreen = sc
+			targetFrame = f
+			break
+		}
+	}
+	visible := objc.Send[nsRect](targetScreen, selVisible)
+	boundsTL := toTopLeft(targetFrame)
+	visibleTL := toTopLeft(visible)
+	barH := float32((targetFrame.Y + targetFrame.H) - (visible.Y + visible.H))
+	if barH < 1 {
+		barH = 25
+		selSafe := objc.RegisterName("safeAreaInsets")
+		if objc.Send[bool](targetScreen, objc.RegisterName("respondsToSelector:"), selSafe) {
+			insets := objc.Send[nsEdgeInsets](targetScreen, selSafe)
+			if float32(insets.Top) > barH {
+				barH = float32(insets.Top)
+			}
+		}
+	}
+	menuBarTL := LineRect{X: boundsTL.X, Y: boundsTL.Y, W: boundsTL.W, H: barH}
+	notchTL := screenNotchRect(targetScreen, targetFrame, menuBarTL)
+	return ScreenMetrics{
+		Bounds:       boundsTL,
+		VisibleFrame: visibleTL,
+		MenuBar:      menuBarTL,
+		Notch:        notchTL,
+	}, true
+}
+
 // orderFrontClothesline 对齐 Tendedero LinePanel.orderFrontRegardless()：
 // 在不激活应用、不抢焦点的前提下，把挂线面板可靠浮到其他前台应用窗口之上。
 func orderFrontClothesline(w *mygo.Window) {

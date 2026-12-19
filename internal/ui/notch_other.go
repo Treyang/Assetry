@@ -12,6 +12,18 @@ func applyNotchWindowTopmost(w *mygo.Window, bounds mygo.Rectangle) {
 
 func orderFrontClothesline(w *mygo.Window) {}
 
+func applyOverlayWindowLevel(w *mygo.Window, level int, bounds mygo.Rectangle) {
+	if w != nil {
+		w.SetBounds(bounds)
+	}
+}
+
+func orderFrontNonActivatingKey(w *mygo.Window) {}
+
+func screenMetricsContainingPoint(x, y float32) (ScreenMetrics, bool) {
+	return ScreenMetrics{}, false
+}
+
 func primaryDisplayHasPhysicalNotch() bool { return false }
 
 func applyNoFullScreenBehavior(w *mygo.Window) {}

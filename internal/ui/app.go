@@ -62,6 +62,10 @@ type AppController struct {
 	lineCardMotion       map[string]*lineCardAnim
 	lineFalling          map[string]*lineFallingCard
 	lineGapUIDs          map[string]bool
+	lineFlyingUIDs       map[string]bool
+	lineLandedAt         map[string]time.Time
+	linePreview          linePreviewState
+	lineFlight           lineFlightState
 	lineCopiedKey        string
 	lineCopiedUntil      time.Time
 	lineLastGustAt       time.Time
@@ -206,6 +210,7 @@ type AppController struct {
 	captureDispatch      func(func())
 	captureWaitFn        func(ctx context.Context, path string) (bool, string, error)
 	captureXattrFn       func(path string) bool
+	captureRectFn        func(path string) (capture.CaptureRect, bool)
 	capturePasteTypesFn  func() []string
 	captureSecureInputFn func() bool
 	captureRegisterFn    func(mountUID string, relPaths []string, tags []string) ([]model.AssetItem, error)
@@ -452,8 +457,8 @@ func (a *AppController) afterIngest(item *model.AssetItem, fromNotch bool) {
 			}
 			a.revealClothesline(false, linePeekDuration)
 		}
-	} else if a.appReady && a.prefs.Notch.Enabled {
-		// 对齐 Tendedero：后台新截图入库时挂线自动滑下预览 2.5s 后收回。
+	} else if a.appReady && a.prefs.Notch.Enabled && isLineScreenshotItem(*item, a.screenshotsMountID()) {
+		// 对齐 Tendedero：仅后台新截图入库时挂线自动滑下预览 2.5s 后收回，普通文档/书签不打扰挂线。
 		a.peekClothesline(linePeekDuration)
 	}
 	a.invalidateAll()

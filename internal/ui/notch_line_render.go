@@ -311,6 +311,12 @@ func (a *AppController) renderTendederoTile(
 		return
 	}
 
+	// 飞行中的截屏卡片在挂线上保留精准落位槽，但实体卡片保持隐身等待飞行动画着陆交接（对齐 PeggedView.flying）。
+	isItem := pl.Kind == LineTilePin || pl.Kind == LineTileFlow
+	if isItem && a.isLineCardFlying(pl.UID) {
+		return
+	}
+
 	// 上报屏幕面板局部坐标的热区，用于空白处点击穿透。
 	*hits = append(*hits, LineRect{X: pl.Rect.X, Y: pl.ClipY, W: pl.Rect.W, H: pl.Rect.Bottom() - pl.ClipY})
 
@@ -319,7 +325,6 @@ func (a *AppController) renderTendederoTile(
 		return
 	}
 
-	isItem := pl.Kind == LineTilePin || pl.Kind == LineTileFlow
 	var item model.AssetItem
 	itemOK := false
 	if isItem {
@@ -374,6 +379,21 @@ func (a *AppController) renderTendederoTile(
 	dropY := float32(0)
 	arriveAlpha := float32(1)
 	if !reduce {
+		if isItem && a.lineLandedAt != nil {
+			if landedAt, ok := a.lineLandedAt[pl.UID]; ok {
+				// 刚由全屏飞行着陆：不跳动不下落，仅 0.16s easeOut 平滑淡入与覆盖层交叉叠化（对齐 PeggedView.swift）。
+				el := now.Sub(landedAt)
+				if el < captureFlightFadeOutDur {
+					t := float32(el) / float32(captureFlightFadeOutDur)
+					arriveAlpha = 1 - (1-t)*(1-t)
+					c.AnimationFrame()
+				} else {
+					delete(a.lineLandedAt, pl.UID)
+				}
+				// 保持不走普通 -46pt 跌落弹簧
+				goto applyTransform
+			}
+		}
 		arrived := hanger.Spring("line-arrive-"+pl.Key, 1.0, ui.SpringOptions{
 			Duration: 420 * time.Millisecond,
 			Bounce:   0.28,
@@ -381,6 +401,7 @@ func (a *AppController) renderTendederoTile(
 		dropY = -(1 - arrived) * 46
 		arriveAlpha = min(1, max(0, arrived))
 	}
+applyTransform:
 	if dropY != 0 {
 		hanger.Translate(0, dropY)
 	}
@@ -426,7 +447,7 @@ func (a *AppController) renderTendederoTile(
 			})
 
 		if isItem {
-			cardBox.Tooltip("单击复制 · 双击在主窗查看 · 拖出自动副本（原文件不动）").
+			cardBox.Tooltip("单击复制 · 双击放大预览 · 拖出自动副本（原文件不动）").
 				DragDataFrom(func() transfer.Data {
 					a.lineDragActive = true
 					if it, ok := a.lineItemByUID(pl.UID); ok {
@@ -440,6 +461,9 @@ func (a *AppController) renderTendederoTile(
 			cardBox.ContextMenu(func(m *ui.Menu) {
 				if !itemOK {
 					return
+				}
+				if m.Item("放大预览").Chosen() {
+					a.openLinePreview(pl.UID)
 				}
 				if m.Item("复制").Chosen() {
 					a.copyItemFromLine(item, pl.Key)
@@ -559,8 +583,7 @@ func (a *AppController) renderTendederoTile(
 		return
 	}
 	if cardDoubleClicked {
-		a.view.SelectedItemID = item.ID
-		a.openVueItem(item.ID)
+		a.openLinePreview(pl.UID)
 		return
 	}
 	if cardClicked && a.lineFrameActionKey != pl.Key {
