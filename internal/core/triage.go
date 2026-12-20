@@ -1,22 +1,19 @@
 package core
 
 import (
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"github.com/egoist/mygo/plugins/sqlite"
 	"log"
 	"sort"
 	"strings"
 	"time"
-
-	"assetry/internal/core/model"
-	"assetry/internal/core/schema"
-	"github.com/egoist/mygo/plugins/sqlite"
 )
 
-// 018 M3 待整理分诊与 Rediscover 重温：全部状态只写 hub.sqlite 的 item_triage 派生表（V6），
-// 绝不往用户挂载目录写任何文件。读写均在主线程调用（Facade 经 dispatchMain 串行）。
 const (
 	TriageQueueDefaultLimit = 100
 	TriageQueueMaxLimit     = 500
@@ -25,10 +22,7 @@ const (
 	TriageDefaultSnoozeDays = 3
 )
 
-type triageRowState struct {
-	snoozeUntil    int64
-	rediscoveredAt int64
-}
+type triageRowState struct{ snoozeUntil, rediscoveredAt int64 }
 
 func (s *LibraryStore) triageNow() time.Time {
 	if s != nil && s.nowFn != nil {
@@ -36,72 +30,44 @@ func (s *LibraryStore) triageNow() time.Time {
 	}
 	return time.Now()
 }
-
 func normalizeTriageLimit(limit, def, maxLimit int) int {
 	if limit <= 0 {
 		return def
 	}
-	if limit > maxLimit {
-		return maxLimit
-	}
-	return limit
+	return min(limit, maxLimit)
 }
-
-// triageTableReady 判断 V6 派生表是否可用（旧 V5 只读库无表时返回 false，绝不报错）。
 func (s *LibraryStore) triageTableReady(ctx context.Context) bool {
 	if s == nil || s.db == nil {
 		return false
 	}
 	cols, err := schema.TableColumns(ctx, s.db, "item_triage")
-	if err != nil {
-		return false
-	}
-	return cols["snooze_until"] && cols["rediscovered_at"] && cols["item_id"]
+	return err == nil && cols["snooze_until"] && cols["rediscovered_at"] && cols["item_id"]
 }
-
-func (s *LibraryStore) readTriageStates(ctx context.Context) map[int64]triageRowState {
-	out := make(map[int64]triageRowState)
+func (s *LibraryStore) readTriageAndDeleted(ctx context.Context) (map[int64]triageRowState, map[int64]bool) {
+	states, deleted := make(map[int64]triageRowState), make(map[int64]bool)
 	if s == nil || s.db == nil {
-		return out
+		return states, deleted
 	}
-	// 直接整表读取 item_triage（行极小且通常远少于 items），规避 SQLite IN(...) 绑定参数数量上限。
-	rows, err := s.db.Query(ctx, `SELECT item_id, COALESCE(snooze_until, 0), COALESCE(rediscovered_at, 0) FROM item_triage`)
-	if err != nil {
-		log.Printf("assetry/triage: 读取分诊状态失败: %v", err)
-		return out
-	}
-	for _, row := range rows.Values {
-		if len(row) < 3 {
-			continue
+	if s.triageTableReady(ctx) {
+		if rows, err := s.db.Query(ctx, `SELECT item_id, COALESCE(snooze_until,0), COALESCE(rediscovered_at,0) FROM item_triage`); err != nil {
+			log.Printf("assetry/triage: 读取分诊状态失败: %v", err)
+		} else {
+			for _, r := range rows.Values {
+				if id := rowInt(r, 0); len(r) >= 3 && id > 0 {
+					states[id] = triageRowState{rowInt(r, 1), rowInt(r, 2)}
+				}
+			}
 		}
-		dbID, ok := row[0].(int64)
-		if !ok || dbID <= 0 {
-			continue
-		}
-		out[dbID] = triageRowState{snoozeUntil: rowInt(row, 1), rediscoveredAt: rowInt(row, 2)}
 	}
-	return out
+	if rows, err := s.db.Query(ctx, `SELECT id FROM items WHERE deleted_at IS NOT NULL AND deleted_at <> 0`); err == nil {
+		for _, r := range rows.Values {
+			if id := rowInt(r, 0); id > 0 {
+				deleted[id] = true
+			}
+		}
+	}
+	return states, deleted
 }
-
-func (s *LibraryStore) readDeletedDBIDs(ctx context.Context) map[int64]bool {
-	out := make(map[int64]bool)
-	if s == nil || s.db == nil {
-		return out
-	}
-	rows, err := s.db.Query(ctx, `SELECT id FROM items WHERE deleted_at IS NOT NULL AND deleted_at <> 0`)
-	if err != nil {
-		return out
-	}
-	for _, row := range rows.Values {
-		if id, ok := row[0].(int64); ok && id > 0 {
-			out[id] = true
-		}
-	}
-	return out
-}
-
-// TriageQueue 返回待整理队列：空间非 collection、层级为 source 且未锁定、未删除未缺失、
-// 且延后到期（snooze_until <= now）的条目，按创建时间倒序。旧库无 item_triage 表时按内存状态返回（不报错）。
 func (s *LibraryStore) TriageQueue(now time.Time, limit int) []model.AssetItem {
 	if s == nil || len(s.baseItems) == 0 {
 		return nil
@@ -111,83 +77,37 @@ func (s *LibraryStore) TriageQueue(now time.Time, limit int) []model.AssetItem {
 	}
 	nowMs := now.UnixMilli()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	hasDB := s.db != nil
-	tableReady := hasDB && s.triageTableReady(ctx)
-	var states map[int64]triageRowState
-	var deleted map[int64]bool
-	if tableReady {
-		states = s.readTriageStates(ctx)
-	}
-	if hasDB {
-		deleted = s.readDeletedDBIDs(ctx)
-	}
+	states, deleted := s.readTriageAndDeleted(ctx)
+	cancel()
 	out := make([]model.AssetItem, 0)
 	for _, item := range s.baseItems {
-		space := item.Space
-		if space == model.ItemSpaceCollection {
+		if item.Space == model.ItemSpaceCollection || item.AssetTier != model.AssetTierSource || item.TierLocked || item.FileHealth.Missing {
 			continue
 		}
-		if item.AssetTier != model.AssetTierSource || item.TierLocked {
-			continue
-		}
-		if item.FileHealth.Missing {
-			continue
-		}
-		dbID := itemDBID(item)
-		if deleted[dbID] {
-			continue
-		}
-		if st, ok := states[dbID]; ok && st.snoozeUntil > nowMs {
+		if dbID := itemDBID(item); deleted[dbID] || states[dbID].snoozeUntil > nowMs {
 			continue
 		}
 		out = append(out, cloneItem(item))
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
-			return out[i].CreatedAt.After(out[j].CreatedAt)
-		}
-		return parseDBID(out[i].ID) > parseDBID(out[j].ID)
-	})
-	lim := normalizeTriageLimit(limit, TriageQueueDefaultLimit, TriageQueueMaxLimit)
-	if len(out) > lim {
-		out = out[:lim]
-	}
-	return out
+	sortItemsBy(out, "newest")
+	return out[:min(len(out), normalizeTriageLimit(limit, TriageQueueDefaultLimit, TriageQueueMaxLimit))]
 }
-
-// resolveTriageItemIDs 把外部传入的条目 ID（可为组卡封面 ID / UID）展开为实际成员条目 ID 并去重。
-func (s *LibraryStore) resolveTriageItemIDs(itemIDs []string) []string {
-	if s == nil || len(itemIDs) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(itemIDs))
-	seen := make(map[string]bool)
+func (s *LibraryStore) triageWritableDBIDsFor(itemIDs []string) ([]int64, error) {
+	seenID, resolved := make(map[string]bool), make([]string, 0, len(itemIDs))
 	add := func(id string) {
-		if id != "" && !seen[id] {
-			seen[id] = true
-			out = append(out, id)
+		if id != "" && !seenID[id] {
+			seenID[id], resolved = true, append(resolved, id)
 		}
 	}
 	for _, id := range s.expandBatchItemIDs(itemIDs) {
 		add(id)
 	}
 	for _, raw := range itemIDs {
-		key := strings.TrimSpace(raw)
-		if key == "" {
-			continue
-		}
-		if item, ok := s.ItemByUID(key); ok {
+		if item, ok := s.ItemByUID(strings.TrimSpace(raw)); ok {
 			add(item.ID)
 		}
 	}
-	return out
-}
-
-func (s *LibraryStore) triageWritableDBIDsFor(itemIDs []string) ([]int64, error) {
-	resolved := s.resolveTriageItemIDs(itemIDs)
-	dbIDs := make([]int64, 0, len(resolved))
-	seen := make(map[int64]bool)
+	dbIDs, seenDB := make([]int64, 0, len(resolved)), make(map[int64]bool)
 	for _, id := range resolved {
 		item, ok := s.ItemByID(id)
 		if !ok {
@@ -196,30 +116,19 @@ func (s *LibraryStore) triageWritableDBIDsFor(itemIDs []string) ([]int64, error)
 		if err := s.checkItemMetadataWritable(item); err != nil {
 			return nil, err
 		}
-		if dbID := itemDBID(item); dbID > 0 && !seen[dbID] {
-			seen[dbID] = true
-			dbIDs = append(dbIDs, dbID)
+		if dbID := itemDBID(item); dbID > 0 && !seenDB[dbID] {
+			seenDB[dbID], dbIDs = true, append(dbIDs, dbID)
 		}
 	}
 	return dbIDs, nil
 }
-
-func (s *LibraryStore) writeTriageStates(dbIDs []int64, snoozeUntil int64, rediscoveredAt int64, preserveSnooze bool) error {
-	nowMs := s.triageNow().UnixMilli()
-	stmts := make([]sqlite.Statement, 0, len(dbIDs))
-	for _, dbID := range dbIDs {
+func (s *LibraryStore) writeTriageStates(dbIDs []int64, snoozeUntil, rediscoveredAt int64, preserveSnooze bool) error {
+	nowMs, stmts := s.triageNow().UnixMilli(), make([]sqlite.Statement, len(dbIDs))
+	for i, dbID := range dbIDs {
 		if preserveSnooze {
-			stmts = append(stmts, sqlite.Statement{
-				SQL: `INSERT INTO item_triage (item_id, snooze_until, rediscovered_at, updated_at) VALUES (?, 0, ?, ?)
-ON CONFLICT(item_id) DO UPDATE SET rediscovered_at = excluded.rediscovered_at, updated_at = excluded.updated_at`,
-				Args: []any{dbID, rediscoveredAt, nowMs},
-			})
+			stmts[i] = sqlite.Statement{SQL: `INSERT INTO item_triage (item_id, snooze_until, rediscovered_at, updated_at) VALUES (?, 0, ?, ?) ON CONFLICT(item_id) DO UPDATE SET rediscovered_at=excluded.rediscovered_at, updated_at=excluded.updated_at`, Args: []any{dbID, rediscoveredAt, nowMs}}
 		} else {
-			stmts = append(stmts, sqlite.Statement{
-				SQL: `INSERT INTO item_triage (item_id, snooze_until, rediscovered_at, updated_at) VALUES (?, ?, 0, ?)
-ON CONFLICT(item_id) DO UPDATE SET snooze_until = excluded.snooze_until, updated_at = excluded.updated_at`,
-				Args: []any{dbID, snoozeUntil, nowMs},
-			})
+			stmts[i] = sqlite.Statement{SQL: `INSERT INTO item_triage (item_id, snooze_until, rediscovered_at, updated_at) VALUES (?, ?, 0, ?) ON CONFLICT(item_id) DO UPDATE SET snooze_until=excluded.snooze_until, updated_at=excluded.updated_at`, Args: []any{dbID, snoozeUntil, nowMs}}
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -235,7 +144,6 @@ ON CONFLICT(item_id) DO UPDATE SET snooze_until = excluded.snooze_until, updated
 	}
 	return nil
 }
-
 func (s *LibraryStore) requireTriageWritable(action string) error {
 	if err := s.requireDBWritable(action); err != nil {
 		return err
@@ -247,8 +155,6 @@ func (s *LibraryStore) requireTriageWritable(action string) error {
 	}
 	return nil
 }
-
-// SnoozeItems 把条目延后 days 天（默认 3，允许 1..365）：单事务写入后推进修订号，返回实际写入数。
 func (s *LibraryStore) SnoozeItems(itemIDs []string, days int) (int, error) {
 	if days == 0 {
 		days = TriageDefaultSnoozeDays
@@ -260,39 +166,27 @@ func (s *LibraryStore) SnoozeItems(itemIDs []string, days int) (int, error) {
 		return 0, err
 	}
 	dbIDs, err := s.triageWritableDBIDsFor(itemIDs)
-	if err != nil {
+	if err != nil || len(dbIDs) == 0 {
 		return 0, err
 	}
-	if len(dbIDs) == 0 {
-		return 0, nil
-	}
-	snoozeUntil := s.triageNow().Add(time.Duration(days) * 24 * time.Hour).UnixMilli()
-	if err := s.writeTriageStates(dbIDs, snoozeUntil, 0, false); err != nil {
+	if err := s.writeTriageStates(dbIDs, s.triageNow().Add(time.Duration(days)*24*time.Hour).UnixMilli(), 0, false); err != nil {
 		return 0, err
 	}
 	return len(dbIDs), nil
 }
-
-// UnsnoozeItems 清零整批条目的延后时间（供前端 Cmd+Z 一次撤回整批延后）：单事务写入，返回实际写入数。
 func (s *LibraryStore) UnsnoozeItems(itemIDs []string) (int, error) {
 	if err := s.requireTriageWritable("撤销延后"); err != nil {
 		return 0, err
 	}
 	dbIDs, err := s.triageWritableDBIDsFor(itemIDs)
-	if err != nil {
+	if err != nil || len(dbIDs) == 0 {
 		return 0, err
-	}
-	if len(dbIDs) == 0 {
-		return 0, nil
 	}
 	if err := s.writeTriageStates(dbIDs, 0, 0, false); err != nil {
 		return 0, err
 	}
 	return len(dbIDs), nil
 }
-
-// RediscoverItems 基于「日期 + library_uid」确定性种子，从 30 天前的正式资产里确定性抽取重温条目：
-// 同一天内多次调用结果与顺序完全一致；近 30 天内已被关闭（rediscovered_at）的条目不会重复出现。
 func (s *LibraryStore) RediscoverItems(now time.Time, limit int) []model.AssetItem {
 	if s == nil || len(s.baseItems) == 0 {
 		return nil
@@ -301,44 +195,24 @@ func (s *LibraryStore) RediscoverItems(now time.Time, limit int) []model.AssetIt
 		now = s.triageNow()
 	}
 	cutoff := now.AddDate(0, 0, -30)
-	rediscoverCutoffMs := now.AddDate(0, 0, -30).UnixMilli()
+	cutoffMs := cutoff.UnixMilli()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	hasDB := s.db != nil
-	tableReady := hasDB && s.triageTableReady(ctx)
-	var states map[int64]triageRowState
-	var deleted map[int64]bool
-	if tableReady {
-		states = s.readTriageStates(ctx)
-	}
-	if hasDB {
-		deleted = s.readDeletedDBIDs(ctx)
-	}
+	states, deleted := s.readTriageAndDeleted(ctx)
+	cancel()
 	type scored struct {
 		item  model.AssetItem
 		score [32]byte
 	}
-	candidates := make([]scored, 0)
+	var candidates []scored
 	seed := now.Format("2006-01-02") + "|" + strings.TrimSpace(s.libraryUID)
 	for _, item := range s.baseItems {
-		if item.AssetTier != model.AssetTierAsset {
+		if item.AssetTier != model.AssetTierAsset || item.FileHealth.Missing || item.CreatedAt.IsZero() || !item.CreatedAt.Before(cutoff) {
 			continue
 		}
-		if item.FileHealth.Missing {
+		if dbID := itemDBID(item); deleted[dbID] || states[dbID].rediscoveredAt > cutoffMs {
 			continue
 		}
-		if item.CreatedAt.IsZero() || !item.CreatedAt.Before(cutoff) {
-			continue
-		}
-		dbID := itemDBID(item)
-		if deleted[dbID] {
-			continue
-		}
-		if st, ok := states[dbID]; ok && st.rediscoveredAt > rediscoverCutoffMs {
-			continue
-		}
-		key := firstNonEmpty(strings.TrimSpace(item.UID), item.ID)
-		candidates = append(candidates, scored{item: cloneItem(item), score: sha256.Sum256([]byte(seed + "|" + key))})
+		candidates = append(candidates, scored{cloneItem(item), sha256.Sum256([]byte(seed + "|" + firstNonEmpty(strings.TrimSpace(item.UID), item.ID)))})
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		if c := bytes.Compare(candidates[i].score[:], candidates[j].score[:]); c != 0 {
@@ -349,18 +223,13 @@ func (s *LibraryStore) RediscoverItems(now time.Time, limit int) []model.AssetIt
 		}
 		return candidates[i].item.ID < candidates[j].item.ID
 	})
-	lim := normalizeTriageLimit(limit, RediscoverDefaultLimit, RediscoverMaxLimit)
-	if len(candidates) > lim {
-		candidates = candidates[:lim]
-	}
-	out := make([]model.AssetItem, 0, len(candidates))
-	for _, c := range candidates {
-		out = append(out, c.item)
+	candidates = candidates[:min(len(candidates), normalizeTriageLimit(limit, RediscoverDefaultLimit, RediscoverMaxLimit))]
+	out := make([]model.AssetItem, len(candidates))
+	for i, c := range candidates {
+		out[i] = c.item
 	}
 	return out
 }
-
-// DismissRediscover 记录一次重温关闭：写入 rediscovered_at 避免该条目在 30 天内重复出现。
 func (s *LibraryStore) DismissRediscover(itemID string, now time.Time) error {
 	key := strings.TrimSpace(itemID)
 	if key == "" {

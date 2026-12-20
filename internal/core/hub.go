@@ -1,6 +1,11 @@
 package core
 
 import (
+	"assetry/internal/core/appconfig"
+	"assetry/internal/core/identity"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"context"
 	"errors"
 	"fmt"
@@ -8,13 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"assetry/internal/core/appconfig"
-	"assetry/internal/core/identity"
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
-	"assetry/internal/core/schema"
-	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 func (s *LibraryStore) SetHubPointerPath(path string) { s.hubPointerPath = strings.TrimSpace(path) }
@@ -25,7 +23,6 @@ func (s *LibraryStore) HubDataDir() string {
 	}
 	return s.CurrentLocation.RootPath
 }
-
 func (s *LibraryStore) OpenHub(customDataDir string) error {
 	targetDir := strings.TrimSpace(customDataDir)
 	if targetDir == "" && s.hubPointerPath != "" {
@@ -36,11 +33,10 @@ func (s *LibraryStore) OpenHub(customDataDir string) error {
 		}
 	}
 	if targetDir == "" {
-		defDir, err := libfs.DefaultHubDataDir()
-		if err != nil {
+		var err error
+		if targetDir, err = libfs.DefaultHubDataDir(); err != nil {
 			return err
 		}
-		targetDir = defDir
 	}
 	loc := libfs.NewLibraryLocation(targetDir)
 	if err := libfs.PrepareHubStructure(loc); err != nil {
@@ -52,7 +48,6 @@ func (s *LibraryStore) OpenHub(customDataDir string) error {
 	s.IsLibraryReadOnly, s.IsLibraryDisconnected, s.DisconnectedPathText = false, false, ""
 	s.CorruptState, s.PendingInPlaceDelete, s.deleteUndoStack = DatabaseCorruptState{}, nil, nil
 	s.baseItems, s.mounts, s.mountsByID, s.mountsByUID = nil, nil, nil, nil
-
 	if err := s.openHubDatabase(loc); err != nil {
 		var corruptErr *schema.CorruptError
 		if errors.As(err, &corruptErr) {
@@ -76,55 +71,9 @@ func (s *LibraryStore) OpenHub(customDataDir string) error {
 	s.ShowOnboardingWindow = false
 	return nil
 }
-
 func (s *LibraryStore) openHubDatabase(loc libfs.LibraryLocation) error {
-	dbPath := loc.HubDatabasePath()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	_, statErr := os.Stat(dbPath)
-	isNew := statErr != nil && os.IsNotExist(statErr)
-	if !isNew {
-		if err := schema.PreflightExistingSQLiteHeader(dbPath); err != nil {
-			s.db = nil
-			return err
-		}
-	}
-	db, err := sqlite.Open(ctx, dbPath, sqlite.OpenOptions{BusyTimeout: 5 * time.Second})
-	if err != nil {
-		s.db = nil
-		return fmt.Errorf("打开全局索引数据库失败: %w", err)
-	}
-	failDB := func(cause error) error { db.Close(); s.db = nil; return cause }
-	s.db = db
-	if !isNew {
-		if ok, msg := schema.QuickCheck(ctx, db); !ok {
-			return failDB(schema.NewCorruptError(msg))
-		}
-		if _, _, err := libfs.BackupDatabaseFileOnOpen(loc, dbPath, s.nowFn()); err != nil {
-			s.notifyMain(model.NoticeError, fmt.Sprintf("今日备份未完成：%v", err))
-		} else if err := libfs.PruneBackups(loc); err != nil {
-			s.notifyMain(model.NoticeError, fmt.Sprintf("清理旧备份未完成：%v", err))
-		}
-	}
-	if err := schema.ApplyConnectionPragmas(ctx, db); err != nil {
-		return failDB(err)
-	}
-	if err := schema.MigrateDatabase(ctx, db, s.prepareMigrateOptions(loc)); err != nil {
-		return failDB(err)
-	}
-	s.reconcileLibraryUIDOnOpen(ctx, db, loc, false)
-	if err := libfs.CleanTmpDir(loc); err != nil {
-		return failDB(err)
-	}
-	s.ResetInterruptedOCR()
-	s.ResetInterruptedThumb()
-	_, _ = s.RepairMissingThumbs() // 019：幽灵 ready（旧库导入未搬 thumbs 文件）自愈回退 pending
-	if err := s.ResetInterruptedAISummary(); err != nil {
-		s.notifyMain(model.NoticeError, fmt.Sprintf("%v（AI 标题摘要队列可能停滞）", err))
-	}
-	return nil
+	return s.openSQLiteFile(loc, loc.HubDatabasePath(), "打开全局索引数据库失败")
 }
-
 func (s *LibraryStore) ensureSystemMounts(ctx context.Context, loc libfs.LibraryLocation) error {
 	if s.db == nil {
 		return fmt.Errorf("数据库未打开")
@@ -143,83 +92,62 @@ func (s *LibraryStore) ensureSystemMounts(ctx context.Context, loc libfs.Library
 	}
 	now := s.nowFn()
 	nowMs := now.UnixMilli()
-	specs := []struct {
-		kind        model.MountKind
-		displayName string
-		rootPath    string
-		sortOrder   int
+	for _, sp := range []struct {
+		kind                  model.MountKind
+		displayName, rootPath string
+		sortOrder             int
 	}{
 		{model.MountKindSystemInbox, libfs.InboxDirName, inboxReal, -20},
 		{model.MountKindSystemCollections, libfs.CollectionsDirName, collReal, -10},
-	}
-	for _, sp := range specs {
+	} {
 		rows, err := s.db.Query(ctx, `SELECT id, root_path FROM mounts WHERE kind = ? AND state != 'removed' LIMIT 1`, string(sp.kind))
 		if err != nil {
 			return fmt.Errorf("查询内置挂载 %s 失败: %w", sp.kind, err)
 		}
 		dev, inode, _ := libfs.StatDirIdentity(sp.rootPath)
 		if len(rows.Values) > 0 {
-			id, _ := rows.Values[0][0].(int64)
-			if oldPath, _ := rows.Values[0][1].(string); oldPath != sp.rootPath {
-				if _, err := s.db.Execute(ctx, `UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`,
-					sp.rootPath, dev, inode, nowMs, id); err != nil {
+			if rowStr(rows.Values[0], 1) != sp.rootPath {
+				if _, err := s.db.Execute(ctx, `UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`, sp.rootPath, dev, inode, nowMs, rowInt(rows.Values[0], 0)); err != nil {
 					return fmt.Errorf("更新内置挂载路径失败: %w", err)
 				}
 			}
 			continue
 		}
 		if _, err := s.db.Execute(ctx, `INSERT INTO mounts (uid, kind, default_tier, template, capability, display_name, root_path, root_dev, root_inode, state, sort_order, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`,
-			identity.NewULID(now), string(sp.kind), string(model.MountDefaultTierSource), string(model.MountTemplateGallery), string(model.MountCapabilityReadWrite),
-			sp.displayName, sp.rootPath, dev, inode, sp.sortOrder, nowMs, nowMs); err != nil {
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`, identity.NewULID(now), string(sp.kind), string(model.MountDefaultTierSource), string(model.MountTemplateGallery), string(model.MountCapabilityReadWrite), sp.displayName, sp.rootPath, dev, inode, sp.sortOrder, nowMs, nowMs); err != nil {
 			return fmt.Errorf("初始化内置挂载 %s 失败: %w", sp.displayName, err)
 		}
 	}
-	// 内置截屏挂载按规范化根路径识别（不得依赖可被用户改掉的展示名）：
-	// 先取全部用户挂载候选，再按根路径等于新目录或「旧 Hub 下 screenshots/」陈旧特征认领。
 	shotDev, shotInode, _ := libfs.StatDirIdentity(shotsReal)
 	shotRows, err := s.db.Query(ctx, `SELECT id, root_path FROM mounts WHERE kind = 'user' AND state != 'removed'`)
 	if err != nil {
 		return fmt.Errorf("查询内置截屏挂载失败: %w", err)
 	}
 	var shotID int64
-	for _, row := range shotRows.Values {
-		if len(row) < 2 {
-			continue
-		}
-		candidateID, _ := row[0].(int64)
-		candidatePath, _ := row[1].(string)
-		if candidatePath == shotsReal {
-			shotID = candidateID
+	for _, r := range shotRows.Values {
+		candID, candPath := rowInt(r, 0), rowStr(r, 1)
+		if candPath == shotsReal {
+			shotID = candID
 			break
 		}
-		// 陈旧行特征：目录名 screenshots 且其父目录即旧 Hub 数据目录（含 .assetry 元目录）。
-		parent := filepath.Dir(candidatePath)
-		if filepath.Base(candidatePath) == libfs.ScreenshotsDirName {
-			if info, serr := os.Stat(filepath.Join(parent, libfs.MetaDirName)); serr == nil && info.IsDir() {
-				if _, uerr := s.db.Execute(ctx, `UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`,
-					shotsReal, shotDev, shotInode, nowMs, candidateID); uerr != nil {
+		if filepath.Base(candPath) == libfs.ScreenshotsDirName {
+			if info, serr := os.Stat(filepath.Join(filepath.Dir(candPath), libfs.MetaDirName)); serr == nil && info.IsDir() {
+				if _, uerr := s.db.Execute(ctx, `UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`, shotsReal, shotDev, shotInode, nowMs, candID); uerr != nil {
 					return fmt.Errorf("迁移内置截屏挂载路径失败: %w", uerr)
 				}
-				shotID = candidateID
+				shotID = candID
 				break
 			}
 		}
 	}
 	if shotID > 0 {
-		if _, err := s.db.Execute(ctx, `UPDATE mounts SET root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`,
-			shotDev, shotInode, nowMs, shotID); err != nil {
-			return fmt.Errorf("更新内置截屏挂载失败: %w", err)
-		}
-	} else if _, err := s.db.Execute(ctx, `INSERT INTO mounts (uid, kind, default_tier, template, capability, display_name, root_path, root_dev, root_inode, state, sort_order, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`,
-		identity.NewULID(now), string(model.MountKindUser), string(model.MountDefaultTierSource), string(model.MountTemplateGallery), string(model.MountCapabilityReadWrite),
-		"截屏", shotsReal, shotDev, shotInode, -30, nowMs, nowMs); err != nil {
-		return fmt.Errorf("初始化内置截屏挂载失败: %w", err)
+		_, err = s.db.Execute(ctx, `UPDATE mounts SET root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`, shotDev, shotInode, nowMs, shotID)
+	} else {
+		_, err = s.db.Execute(ctx, `INSERT INTO mounts (uid, kind, default_tier, template, capability, display_name, root_path, root_dev, root_inode, state, sort_order, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`, identity.NewULID(now), string(model.MountKindUser), string(model.MountDefaultTierSource), string(model.MountTemplateGallery), string(model.MountCapabilityReadWrite), "截屏", shotsReal, shotDev, shotInode, -30, nowMs, nowMs)
 	}
-	return nil
+	return err
 }
-
 func (s *LibraryStore) MountForItem(item model.AssetItem) (model.Mount, bool) {
 	if item.MountID > 0 && s.mountsByID != nil {
 		if m := s.mountsByID[item.MountID]; m != nil {
@@ -233,7 +161,6 @@ func (s *LibraryStore) MountForItem(item model.AssetItem) (model.Mount, bool) {
 	}
 	return model.Mount{}, false
 }
-
 func (s *LibraryStore) MountRootForItem(item model.AssetItem) (string, bool) {
 	if m, ok := s.MountForItem(item); ok && m.State != model.MountStateRemoved && m.RootPath != "" {
 		return m.RootPath, true
@@ -243,57 +170,45 @@ func (s *LibraryStore) MountRootForItem(item model.AssetItem) (string, bool) {
 	}
 	return "", false
 }
-
 func (s *LibraryStore) isItemMountOffline(item model.AssetItem) bool {
 	if m, ok := s.MountForItem(item); ok {
 		return m.State != model.MountStateOnline
 	}
 	return s.hubMode && (item.MountID > 0 || item.MountUID != "" || item.RelativePath != "")
 }
-
+func (s *LibraryStore) checkItemMountPerm(item model.AssetItem, trash bool) error {
+	action := "编辑"
+	if trash {
+		action = "删除"
+	}
+	if m, ok := s.MountForItem(item); ok {
+		if m.State != model.MountStateOnline {
+			return fmt.Errorf("文件夹「%s」当前离线或已移除，%s操作已拦截", m.DisplayName, action)
+		}
+		if (trash && !m.Capability.CanTrash()) || (!trash && !m.Capability.CanWrite()) {
+			return fmt.Errorf("文件夹「%s」已设为只读保护，%s操作已拦截", m.DisplayName, action)
+		}
+		return nil
+	}
+	if s.hubMode && (item.RelativePath != "" || item.MountID > 0 || item.MountUID != "") {
+		return fmt.Errorf("条目缺少有效的归属文件夹，%s操作已拦截", action)
+	}
+	return nil
+}
 func (s *LibraryStore) checkItemDeletable(item model.AssetItem) error {
-	if m, ok := s.MountForItem(item); ok {
-		if m.State != model.MountStateOnline {
-			return fmt.Errorf("文件夹「%s」当前离线或已移除，删除操作已拦截", m.DisplayName)
-		}
-		if !m.Capability.CanTrash() {
-			return fmt.Errorf("文件夹「%s」已设为只读保护，删除操作已拦截", m.DisplayName)
-		}
-		return nil
-	}
-	if s.hubMode && (item.RelativePath != "" || item.MountID > 0 || item.MountUID != "") {
-		return fmt.Errorf("条目缺少有效的归属文件夹，删除操作已拦截")
-	}
-	return nil
+	return s.checkItemMountPerm(item, true)
 }
-
 func (s *LibraryStore) checkItemMetadataWritable(item model.AssetItem) error {
-	if m, ok := s.MountForItem(item); ok {
-		if m.State != model.MountStateOnline {
-			return fmt.Errorf("文件夹「%s」当前离线或已移除，条目处于只读保留态", m.DisplayName)
-		}
-		if !m.Capability.CanWrite() {
-			return fmt.Errorf("文件夹「%s」已设为只读保护，编辑操作已拦截", m.DisplayName)
-		}
-		return nil
-	}
-	if s.hubMode && (item.RelativePath != "" || item.MountID > 0 || item.MountUID != "") {
-		return fmt.Errorf("条目缺少有效的归属文件夹，编辑操作已拦截")
-	}
-	return nil
+	return s.checkItemMountPerm(item, false)
 }
-
 func (s *LibraryStore) ItemAbsPath(item model.AssetItem) string {
-	if item.RelativePath == "" {
-		return ""
+	if item.RelativePath != "" {
+		if root, ok := s.MountRootForItem(item); ok {
+			return filepath.Join(root, filepath.FromSlash(item.RelativePath))
+		}
 	}
-	root, ok := s.MountRootForItem(item)
-	if !ok {
-		return ""
-	}
-	return filepath.Join(root, filepath.FromSlash(item.RelativePath))
+	return ""
 }
-
 func (s *LibraryStore) ItemByURI(rawURI string) (model.AssetItem, bool) {
 	libUID, itemUID, err := identity.ParseAssetURI(rawURI)
 	if err != nil {
@@ -310,7 +225,6 @@ func (s *LibraryStore) ItemByURI(rawURI string) (model.AssetItem, bool) {
 	}
 	return s.ItemByUID(itemUID)
 }
-
 func (s *LibraryStore) systemMountByKind(kind model.MountKind) (model.Mount, bool) {
 	for _, m := range s.mounts {
 		if m.Kind == kind && m.State != model.MountStateRemoved {
@@ -319,15 +233,12 @@ func (s *LibraryStore) systemMountByKind(kind model.MountKind) (model.Mount, boo
 	}
 	return model.Mount{}, false
 }
-
 func (s *LibraryStore) InboxMount() (model.Mount, bool) {
 	return s.systemMountByKind(model.MountKindSystemInbox)
 }
 func (s *LibraryStore) CollectionsMount() (model.Mount, bool) {
 	return s.systemMountByKind(model.MountKindSystemCollections)
 }
-
-// ScreenshotsMount 返回内置受管截屏挂载（数据目录下 screenshots/，default_tier=source）。
 func (s *LibraryStore) ScreenshotsMount() (model.Mount, bool) {
 	if m, ok := s.systemMountByKind(model.MountKindSystemScreenshots); ok {
 		return m, true
@@ -343,20 +254,16 @@ func (s *LibraryStore) ScreenshotsMount() (model.Mount, bool) {
 	}
 	return model.Mount{}, false
 }
-
-// isScreenshotsMount 判断挂载是否为内置截屏目录（归一 kind 或根路径命中数据目录 screenshots/）。
 func (s *LibraryStore) isScreenshotsMount(m model.Mount) bool {
 	if m.Kind == model.MountKindSystemScreenshots {
 		return true
 	}
 	if s.CurrentLocation != nil && strings.TrimSpace(m.RootPath) != "" {
-		if real, err := libfs.EvalRealPath(s.CurrentLocation.ScreenshotsDirPath()); err == nil && m.RootPath == real {
-			return true
-		}
+		real, err := libfs.EvalRealPath(s.CurrentLocation.ScreenshotsDirPath())
+		return err == nil && m.RootPath == real
 	}
 	return false
 }
-
 func (s *LibraryStore) reloadItemsFromDB() error {
 	items, err := s.loadItems()
 	if err != nil {
@@ -366,22 +273,17 @@ func (s *LibraryStore) reloadItemsFromDB() error {
 	s.invalidateSearchCache()
 	return nil
 }
-
 func (s *LibraryStore) newDBStore() *dbStore {
-	return &dbStore{db: s.db, mounts: s.mountsByIDSnapshot()}
-}
-
-func (s *LibraryStore) mountsByIDSnapshot() map[int64]model.Mount {
-	if len(s.mountsByID) == 0 {
-		return nil
-	}
-	out := make(map[int64]model.Mount, len(s.mountsByID))
-	for id, m := range s.mountsByID {
-		if m != nil {
-			out[id] = *m
+	var mounts map[int64]model.Mount
+	if len(s.mountsByID) > 0 {
+		mounts = make(map[int64]model.Mount, len(s.mountsByID))
+		for id, m := range s.mountsByID {
+			if m != nil {
+				mounts[id] = *m
+			}
 		}
 	}
-	return out
+	return &dbStore{db: s.db, mounts: mounts}
 }
 
 var hubDataDirEntryNames = []string{libfs.MetaDirName, libfs.InboxDirName, libfs.CollectionsDirName, libfs.ScreenshotsDirName}
@@ -409,7 +311,6 @@ func (s *LibraryStore) MigrateHubDataDir(newRawDir string) error {
 	}
 	s.rotateIngestRuntime()
 	s.closeDatabaseQuietly()
-
 	rollback := func(cause error) error {
 		var errs []error
 		if s.hubPointerPath != "" {
@@ -442,7 +343,6 @@ func (s *LibraryStore) MigrateHubDataDir(newRawDir string) error {
 	s.notifyMain(model.NoticeInfo, fmt.Sprintf("数据目录已迁移至：%s（旧目录未删除，确认无遗漏后可自行清理）", target))
 	return nil
 }
-
 func (s *LibraryStore) validateHubDataDirTarget(rawDir string) (string, error) {
 	trimmed := strings.TrimSpace(rawDir)
 	if trimmed == "" {
@@ -458,47 +358,48 @@ func (s *LibraryStore) validateHubDataDirTarget(rawDir string) (string, error) {
 	if err := checkForbiddenHubDataDir(realTarget); err != nil {
 		return "", err
 	}
-	if s.CurrentLocation != nil && s.CurrentLocation.RootPath != "" {
-		if overlap, err := libfs.PathsOverlapOrNested(realTarget, s.CurrentLocation.RootPath); err != nil {
-			return "", fmt.Errorf("校验与当前数据目录嵌套关系失败: %w", err)
+	checkOverlap := func(label, other string) error {
+		if other == "" {
+			return nil
+		}
+		if overlap, err := libfs.PathsOverlapOrNested(realTarget, other); err != nil {
+			return fmt.Errorf("校验与%s嵌套关系失败: %w", label, err)
 		} else if overlap {
-			return "", fmt.Errorf("新数据目录不能与当前数据目录相同或互为父/子目录: %s", realTarget)
+			return fmt.Errorf("新数据目录不能与%s相同或互为父/子目录: %s", label, realTarget)
+		}
+		return nil
+	}
+	if s.CurrentLocation != nil {
+		if err := checkOverlap("当前数据目录", s.CurrentLocation.RootPath); err != nil {
+			return "", err
 		}
 	}
 	for _, m := range s.mounts {
-		if m.State == model.MountStateRemoved || strings.TrimSpace(m.RootPath) == "" {
-			continue
-		}
-		if overlap, err := libfs.PathsOverlapOrNested(realTarget, m.RootPath); err != nil {
-			return "", fmt.Errorf("校验与挂载文件夹「%s」嵌套关系失败: %w", m.DisplayName, err)
-		} else if overlap {
-			return "", fmt.Errorf("新数据目录不能与已挂载文件夹「%s」相同或互为父/子目录: %s", m.DisplayName, realTarget)
+		if m.State != model.MountStateRemoved {
+			if err := checkOverlap(fmt.Sprintf("挂载文件夹「%s」", m.DisplayName), strings.TrimSpace(m.RootPath)); err != nil {
+				return "", err
+			}
 		}
 	}
-	info, statErr := os.Stat(realTarget)
-	if statErr == nil {
+	if info, statErr := os.Stat(realTarget); statErr == nil {
 		if !info.IsDir() {
 			return "", fmt.Errorf("目标路径已存在且不是文件夹: %s", realTarget)
 		}
-		if entries, err := os.ReadDir(realTarget); err != nil {
-			return "", fmt.Errorf("读取目标文件夹失败: %w", err)
-		} else if len(entries) > 0 {
-			return "", fmt.Errorf("目标文件夹「%s」不是空目录，已拒绝迁移（绝不覆盖已有文件）", filepath.Base(realTarget))
+		if entries, err := os.ReadDir(realTarget); err != nil || len(entries) > 0 {
+			return "", fmt.Errorf("目标文件夹「%s」不可读或非空，已拒绝迁移（绝不覆盖已有文件）", filepath.Base(realTarget))
 		}
 	} else if !os.IsNotExist(statErr) {
 		return "", fmt.Errorf("检查目标文件夹失败: %w", statErr)
 	}
 	return realTarget, nil
 }
-
 func checkForbiddenHubDataDir(realTarget string) error {
 	clean := filepath.Clean(realTarget)
 	forbiddenExact := []string{string(filepath.Separator)}
 	forbiddenTrees := []string{"/System", "/Applications", "/Library", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/dev"}
 	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
 		if realHome, err := libfs.EvalRealPath(home); err == nil {
-			forbiddenExact = append(forbiddenExact, realHome)
-			forbiddenTrees = append(forbiddenTrees, filepath.Join(realHome, "Library"))
+			forbiddenExact, forbiddenTrees = append(forbiddenExact, realHome), append(forbiddenTrees, filepath.Join(realHome, "Library"))
 		}
 	}
 	resolve := func(p string) string {
@@ -513,18 +414,12 @@ func checkForbiddenHubDataDir(realTarget string) error {
 		}
 	}
 	for _, tree := range forbiddenTrees {
-		if pathWithinRoot(resolve(tree), clean) {
+		if rel, err := filepath.Rel(filepath.Clean(resolve(tree)), clean); err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))) {
 			return fmt.Errorf("不支持把数据目录放在系统受保护目录内: %s", realTarget)
 		}
 	}
 	return nil
 }
-
-func pathWithinRoot(root, target string) bool {
-	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(target))
-	return err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))))
-}
-
 func copyHubDataDir(srcRoot, dstRoot string) error {
 	if err := os.MkdirAll(dstRoot, 0o755); err != nil {
 		return fmt.Errorf("创建新数据目录失败: %w", err)
@@ -533,10 +428,7 @@ func copyHubDataDir(srcRoot, dstRoot string) error {
 		src := filepath.Join(srcRoot, name)
 		info, err := os.Lstat(src)
 		if err != nil {
-			if os.IsNotExist(err) {
-				if name == libfs.MetaDirName {
-					return fmt.Errorf("当前数据目录缺少 %s 索引目录，已中止迁移", name)
-				}
+			if os.IsNotExist(err) && name != libfs.MetaDirName {
 				continue
 			}
 			return fmt.Errorf("检查 %s 失败: %w", name, err)
@@ -544,51 +436,44 @@ func copyHubDataDir(srcRoot, dstRoot string) error {
 		if !info.IsDir() {
 			return fmt.Errorf("数据目录内的 %s 不是普通目录，已中止迁移", name)
 		}
-		if err := copyDirTree(src, filepath.Join(dstRoot, name)); err != nil {
+		dst := filepath.Join(dstRoot, name)
+		if err := filepath.WalkDir(src, func(p string, d os.DirEntry, wErr error) error {
+			if wErr != nil {
+				return wErr
+			}
+			rel, err := filepath.Rel(src, p)
+			if err != nil {
+				return err
+			}
+			target, fi := filepath.Join(dst, rel), os.FileInfo(nil)
+			if fi, err = d.Info(); err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return os.MkdirAll(target, 0o755)
+			}
+			if !fi.Mode().IsRegular() {
+				return fmt.Errorf("数据目录内出现不支持的条目类型（%s），已中止迁移", rel)
+			}
+			if _, err := libfs.CloneOrCopyFile(p, target); err != nil {
+				return fmt.Errorf("复制文件 %s 失败: %w", rel, err)
+			}
+			if err := os.Chmod(target, fi.Mode().Perm()); err != nil {
+				return err
+			}
+			return os.Chtimes(target, fi.ModTime(), fi.ModTime())
+		}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
-
-func copyDirTree(src, dst string) error {
-	return filepath.WalkDir(src, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return fmt.Errorf("遍历 %s 失败: %w", path, walkErr)
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return fmt.Errorf("计算相对路径失败 (%s): %w", path, err)
-		}
-		target := filepath.Join(dst, rel)
-		info, err := d.Info()
-		if err != nil {
-			return fmt.Errorf("读取 %s 信息失败: %w", path, err)
-		}
-		switch {
-		case d.IsDir():
-			return os.MkdirAll(target, 0o755)
-		case info.Mode().IsRegular():
-			if _, err := libfs.CloneOrCopyFile(path, target); err != nil {
-				return fmt.Errorf("复制文件 %s 失败: %w", rel, err)
-			}
-			if err := os.Chmod(target, info.Mode().Perm()); err != nil {
-				return fmt.Errorf("设置文件权限 %s 失败: %w", rel, err)
-			}
-			return os.Chtimes(target, info.ModTime(), info.ModTime())
-		default:
-			return fmt.Errorf("数据目录内出现不支持的条目类型（%s），已中止迁移", rel)
-		}
-	})
-}
-
 func verifyHubDataDirCopy(srcRoot, dstRoot string) error {
 	for _, name := range hubDataDirEntryNames {
 		src := filepath.Join(srcRoot, name)
-		if _, err := os.Lstat(src); err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
+		if _, err := os.Lstat(src); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
 			return err
 		}
 		srcFiles, err := fingerprintDirTree(src)
@@ -600,10 +485,8 @@ func verifyHubDataDirCopy(srcRoot, dstRoot string) error {
 			return err
 		}
 		for rel, want := range srcFiles {
-			if got, ok := dstFiles[rel]; !ok {
-				return fmt.Errorf("%s 中的 %s 未复制到新数据目录", name, rel)
-			} else if got != want {
-				return fmt.Errorf("%s 中的 %s 复制结果不一致（大小或 sha256 不符）", name, rel)
+			if got, ok := dstFiles[rel]; !ok || got != want {
+				return fmt.Errorf("%s 中的 %s 复制结果缺失或校验不符", name, rel)
 			}
 		}
 		for rel := range dstFiles {
@@ -621,19 +504,15 @@ type fileFingerprint struct {
 }
 
 func fingerprintDirTree(root string) (map[string]fileFingerprint, error) {
-	info, err := os.Stat(root)
-	if err != nil {
-		return nil, fmt.Errorf("检查目录 %s 失败: %w", root, err)
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("路径不是目录: %s", root)
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("目录 %s 不可用", root)
 	}
 	out := make(map[string]fileFingerprint)
-	if err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+	return out, filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		rel, err := filepath.Rel(root, path)
+		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			return err
 		}
@@ -644,14 +523,11 @@ func fingerprintDirTree(root string) (map[string]fileFingerprint, error) {
 		if !fi.Mode().IsRegular() {
 			return fmt.Errorf("目录 %s 内出现不支持的条目类型: %s", root, rel)
 		}
-		sha, err := libfs.Sha256File(path)
+		sha, err := libfs.Sha256File(p)
 		if err != nil {
-			return fmt.Errorf("计算 %s 的 sha256 失败: %w", rel, err)
+			return err
 		}
-		out[rel] = fileFingerprint{size: fi.Size(), sha: sha}
+		out[rel] = fileFingerprint{fi.Size(), sha}
 		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("遍历目录 %s 失败: %w", root, err)
-	}
-	return out, nil
+	})
 }

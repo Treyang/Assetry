@@ -1,14 +1,13 @@
 package core
 
 import (
+	"assetry/internal/core/model"
+	"assetry/internal/core/ocrhelper"
 	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
-
-	"assetry/internal/core/model"
-	"assetry/internal/core/ocrhelper"
 )
 
 const (
@@ -17,31 +16,22 @@ const (
 	ocrClaimScanLimit = 64
 )
 
-// OCRJob 是主线程从队列领取的一次识字任务；携带条目 id 与版本用于回传时丢弃过期结果。
 type OCRJob struct {
-	ItemID       string
-	Revision     int64
-	AbsolutePath string
+	ItemID, AbsolutePath string
+	Revision             int64
 }
 
-// NextOCRJob 按 created_at 升序领取下一条 pending 图片并标记 processing，attempts+1。
-func (s *LibraryStore) NextOCRJob() (job OCRJob, ok bool, err error) {
-	if s.IsLibraryDisconnected {
-		return OCRJob{}, false, fmt.Errorf("库路径已失联，OCR 队列暂停")
-	}
-	if s.db == nil {
-		return OCRJob{}, false, fmt.Errorf("数据库连接未建立，无法领取 OCR 任务")
-	}
-	if s.IsLibraryReadOnly {
-		return OCRJob{}, false, fmt.Errorf("当前库处于只读保护模式，OCR 任务领取已被拦截")
+func (s *LibraryStore) NextOCRJob() (OCRJob, bool, error) {
+	if err := s.checkThumbQueueWritable("无法领取 OCR 任务"); err != nil {
+		return OCRJob{}, false, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	claimSQL := `SELECT id FROM items WHERE deleted_at IS NULL AND kind = ? AND ocr_status = ? AND rel_path IS NOT NULL AND rel_path <> '' ORDER BY created_at ASC, id ASC LIMIT ?`
+	mountClause := ""
 	if s.hubMode {
-		claimSQL = `SELECT id FROM items WHERE deleted_at IS NULL AND kind = ? AND ocr_status = ? AND rel_path IS NOT NULL AND rel_path <> '' AND mount_id IN (SELECT id FROM mounts WHERE state = 'online') ORDER BY created_at ASC, id ASC LIMIT ?`
+		mountClause = ` AND mount_id IN (SELECT id FROM mounts WHERE state = 'online')`
 	}
-	rows, err := s.db.Query(ctx, claimSQL, string(model.AssetKindImage), string(model.OCRStatusPending), ocrClaimScanLimit)
+	rows, err := s.db.Query(ctx, `SELECT id FROM items WHERE deleted_at IS NULL AND kind = ? AND ocr_status = ? AND rel_path IS NOT NULL AND rel_path <> ''`+mountClause+` ORDER BY created_at ASC, id ASC LIMIT ?`, string(model.AssetKindImage), string(model.OCRStatusPending), ocrClaimScanLimit)
 	if err != nil {
 		return OCRJob{}, false, fmt.Errorf("查询待识别图片失败: %w", err)
 	}
@@ -55,26 +45,21 @@ func (s *LibraryStore) NextOCRJob() (job OCRJob, ok bool, err error) {
 		if idx < 0 {
 			continue
 		}
-		absolutePath := s.ocrItemAbsolutePath(s.baseItems[idx])
-		if absolutePath == "" {
+		absPath := s.thumbItemAbsolutePath(s.baseItems[idx])
+		if absPath == "" {
 			continue
 		}
 		if err := s.SetItemOCR(id, model.OCRStatus{Kind: model.OCRStatusProcessing, Attempts: s.baseItems[idx].OCR.Attempts + 1}); err != nil {
 			return OCRJob{}, false, fmt.Errorf("标记条目 %s 为识别中失败: %w", id, err)
 		}
 		claimed := s.baseItems[idx]
-		return OCRJob{ItemID: claimed.ID, Revision: claimed.UpdatedAt.UnixMilli(), AbsolutePath: absolutePath}, true, nil
+		return OCRJob{ItemID: claimed.ID, Revision: claimed.UpdatedAt.UnixMilli(), AbsolutePath: absPath}, true, nil
 	}
 	return OCRJob{}, false, nil
 }
-
-// CompleteOCR 把 worker 回传的结果写库（ready/no_text/failed），并处理自动重试 1 次。
 func (s *LibraryStore) CompleteOCR(job OCRJob, res ocrhelper.OCRHelperResult, runErr error) error {
-	if s.IsLibraryDisconnected {
-		return fmt.Errorf("库路径已失联，OCR 结果未写入")
-	}
-	if s.db == nil {
-		return fmt.Errorf("数据库连接未建立，OCR 结果未写入")
+	if err := s.requireDBReadable("写入 OCR 结果"); err != nil {
+		return err
 	}
 	if strings.TrimSpace(job.ItemID) == "" {
 		return fmt.Errorf("OCR 结果缺少条目 id，无法回写")
@@ -87,8 +72,12 @@ func (s *LibraryStore) CompleteOCR(job OCRJob, res ocrhelper.OCRHelperResult, ru
 	if item.OCR.Kind != model.OCRStatusProcessing {
 		return nil
 	}
-	if s.isItemMountOffline(item) || job.Revision != item.UpdatedAt.UnixMilli() || job.AbsolutePath != s.ocrItemAbsolutePath(item) {
-		return s.requeueStaleOCRResult(item)
+	if s.isItemMountOffline(item) || job.Revision != item.UpdatedAt.UnixMilli() || job.AbsolutePath != s.thumbItemAbsolutePath(item) {
+		if err := s.SetItemOCR(item.ID, model.OCRStatus{Kind: model.OCRStatusPending, Attempts: item.OCR.Attempts, Error: "条目在识别期间已变更，本次结果已丢弃，稍后重新识别"}); err != nil {
+			return err
+		}
+		s.invalidateSearchCache()
+		return nil
 	}
 	kind, text, failure := classifyOCRResult(res, runErr, s.effectiveOCRTimeout())
 	next := model.OCRStatus{Kind: kind, Text: text, Error: failure, Attempts: item.OCR.Attempts}
@@ -101,18 +90,12 @@ func (s *LibraryStore) CompleteOCR(job OCRJob, res ocrhelper.OCRHelperResult, ru
 	s.invalidateSearchCache()
 	return nil
 }
-
-// RetryOCR 手动重试：ocr_attempts 清零并置 pending。
 func (s *LibraryStore) RetryOCR(id string) error {
-	if s.IsLibraryDisconnected {
-		return fmt.Errorf("库路径已失联，无法重试 OCR")
-	}
 	if s.IsLibraryReadOnly {
 		s.notifyMain(model.NoticeError, "当前库处于只读保护模式，OCR 重试已被拦截")
-		return fmt.Errorf("当前库处于只读保护模式，无法重试 OCR")
 	}
-	if s.db == nil {
-		return fmt.Errorf("数据库连接未建立，无法重试 OCR")
+	if err := s.requireDBWritable("重试 OCR"); err != nil {
+		return err
 	}
 	idx := s.findItemIndex(id)
 	if idx < 0 {
@@ -122,10 +105,10 @@ func (s *LibraryStore) RetryOCR(id string) error {
 	if item.Kind != model.AssetKindImage {
 		return fmt.Errorf("「%s」不是图片，没有可执行的 OCR 任务", item.Title)
 	}
-	switch item.OCR.Kind {
-	case model.OCRStatusNotApplicable:
+	if item.OCR.Kind == model.OCRStatusNotApplicable {
 		return fmt.Errorf("「%s」不在 OCR 识别范围内", item.Title)
-	case model.OCRStatusReady:
+	}
+	if item.OCR.Kind == model.OCRStatusReady {
 		return fmt.Errorf("「%s」已识别成功，无需重试", item.Title)
 	}
 	if err := s.SetItemOCR(id, model.OCRStatus{Kind: model.OCRStatusPending}); err != nil {
@@ -135,70 +118,61 @@ func (s *LibraryStore) RetryOCR(id string) error {
 	s.notifyMain(model.NoticeInfo, fmt.Sprintf("已重新排队识别「%s」", item.Title))
 	return nil
 }
-
-// ResetInterruptedOCR 打开可写库时把遗留 processing 改回 pending。
 func (s *LibraryStore) ResetInterruptedOCR() error {
-	if s.db == nil {
-		return fmt.Errorf("数据库连接未建立，无法重置 OCR 队列")
-	}
-	if s.IsLibraryReadOnly {
-		return fmt.Errorf("当前库处于只读保护模式，无法重置 OCR 队列")
+	if err := s.requireDBWritable("重置 OCR 队列"); err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	res, err := s.db.Execute(ctx, `UPDATE items SET ocr_status = ?, ocr_error = NULL, ocr_attempts = MAX(ocr_attempts - 1, 0), updated_at = ? WHERE ocr_status = ?`,
-		string(model.OCRStatusPending), s.nowFn().UnixMilli(), string(model.OCRStatusProcessing))
+	res, err := s.db.Execute(ctx, `UPDATE items SET ocr_status = ?, ocr_error = NULL, ocr_attempts = MAX(ocr_attempts - 1, 0), updated_at = ? WHERE ocr_status = ?`, string(model.OCRStatusPending), s.nowFn().UnixMilli(), string(model.OCRStatusProcessing))
 	if err != nil {
 		msg := fmt.Errorf("重置遗留 OCR 任务失败: %w", err)
 		s.notifyMain(model.NoticeError, fmt.Sprintf("%v（OCR 队列可能停滞）", msg))
 		return msg
 	}
-	memoryChanged := 0
+	memChanged := 0
 	for i := range s.baseItems {
-		if s.baseItems[i].OCR.Kind != model.OCRStatusProcessing {
-			continue
+		if s.baseItems[i].OCR.Kind == model.OCRStatusProcessing {
+			s.baseItems[i].OCR.Kind, s.baseItems[i].OCR.Error, s.baseItems[i].UpdatedAt = model.OCRStatusPending, "", s.nowFn()
+			if s.baseItems[i].OCR.Attempts > 0 {
+				s.baseItems[i].OCR.Attempts--
+			}
+			memChanged++
 		}
-		s.baseItems[i].OCR.Kind, s.baseItems[i].OCR.Error = model.OCRStatusPending, ""
-		if s.baseItems[i].OCR.Attempts > 0 {
-			s.baseItems[i].OCR.Attempts--
-		}
-		s.baseItems[i].UpdatedAt = s.nowFn()
-		memoryChanged++
 	}
-	if res.Changes > 0 || memoryChanged > 0 {
+	if res.Changes > 0 || memChanged > 0 {
 		s.invalidateSearchCache()
 	}
 	return nil
 }
-
-// PendingOCRCount 返回 pending + processing 的任务数。
 func (s *LibraryStore) PendingOCRCount() int {
 	if s.db == nil {
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	rows, err := s.db.Query(ctx, `SELECT COUNT(*) FROM items WHERE deleted_at IS NULL AND kind = ? AND ocr_status IN (?, ?)`,
-		string(model.AssetKindImage), string(model.OCRStatusPending), string(model.OCRStatusProcessing))
+	rows, err := s.db.Query(ctx, `SELECT COUNT(*) FROM items WHERE deleted_at IS NULL AND kind = ? AND ocr_status IN (?, ?)`, string(model.AssetKindImage), string(model.OCRStatusPending), string(model.OCRStatusProcessing))
 	if err != nil {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("读取 OCR 队列数量失败：%v", err))
 		return 0
 	}
 	return sqliteCountInt(rows)
 }
-
 func (s *LibraryStore) SetOCRClient(c ocrhelper.OCRClient) { s.ocrClient = c }
 func (s *LibraryStore) SetOCRTimeout(d time.Duration) {
 	if d > 0 {
 		s.ocrTimeout = d
 	}
 }
-
+func (s *LibraryStore) effectiveOCRTimeout() time.Duration {
+	if s.ocrTimeout > 0 {
+		return s.ocrTimeout
+	}
+	return 30 * time.Second
+}
 func (s *LibraryStore) OCRContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), s.effectiveOCRTimeout())
 }
-
-// RunOCRJob 在独立 goroutine 中调用当前 OCR 客户端执行识别。
 func (s *LibraryStore) RunOCRJob(ctx context.Context, job OCRJob) (ocrhelper.OCRHelperResult, error) {
 	if strings.TrimSpace(job.AbsolutePath) == "" {
 		return ocrhelper.OCRHelperResult{}, fmt.Errorf("OCR 任务缺少图片路径（条目 %s）", job.ItemID)
@@ -214,48 +188,16 @@ func (s *LibraryStore) RunOCRJob(ctx context.Context, job OCRJob) (ocrhelper.OCR
 	}
 	return client.Run(ctx, ocrhelper.OCRRequest{Op: ocrhelper.OCROpOCR, Path: job.AbsolutePath})
 }
-
-func (s *LibraryStore) effectiveOCRTimeout() time.Duration {
-	if s.ocrTimeout > 0 {
-		return s.ocrTimeout
-	}
-	return 30 * time.Second
-}
-
-func (s *LibraryStore) ocrItemAbsolutePath(item model.AssetItem) string {
-	return firstNonEmpty(strings.TrimSpace(item.LocalFilePath), s.ItemAbsPath(item))
-}
-
-func (s *LibraryStore) requeueStaleOCRResult(item model.AssetItem) error {
-	if item.OCR.Kind != model.OCRStatusProcessing {
-		return nil
-	}
-	if err := s.SetItemOCR(item.ID, model.OCRStatus{
-		Kind: model.OCRStatusPending, Attempts: item.OCR.Attempts, Error: "条目在识别期间已变更，本次结果已丢弃，稍后重新识别",
-	}); err != nil {
-		return err
-	}
-	s.invalidateSearchCache()
-	return nil
-}
-
 func (s *LibraryStore) dropOCRResultForDeletedItem(id string) error {
-	if s.IsLibraryReadOnly {
-		return nil
-	}
 	dbID := parseDBID(id)
-	if dbID <= 0 {
+	if s.IsLibraryReadOnly || dbID <= 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if _, err := s.db.Execute(ctx, `UPDATE items SET ocr_status = ?, ocr_error = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL AND ocr_status = ?`,
-		string(model.OCRStatusPending), s.nowFn().UnixMilli(), dbID, string(model.OCRStatusProcessing)); err != nil {
-		return fmt.Errorf("清理已删除条目的 OCR 状态失败: %w", err)
-	}
-	return nil
+	_, err := s.db.Execute(ctx, `UPDATE items SET ocr_status = ?, ocr_error = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL AND ocr_status = ?`, string(model.OCRStatusPending), s.nowFn().UnixMilli(), dbID, string(model.OCRStatusProcessing))
+	return err
 }
-
 func classifyOCRResult(res ocrhelper.OCRHelperResult, runErr error, timeout time.Duration) (model.OCRStatusKind, string, string) {
 	if runErr != nil {
 		if errors.Is(runErr, context.DeadlineExceeded) {
@@ -276,46 +218,28 @@ func classifyOCRResult(res ocrhelper.OCRHelperResult, runErr error, timeout time
 		return model.OCRStatusNoText, "", ""
 	case "error":
 		code := normalizeOCRCode(res.Code)
-		message := firstNonEmpty(strings.TrimSpace(res.Error), ocrCodeDefaultMessage(code))
+		defaults := map[string]string{ocrhelper.OCRCodeUnsupported: "图片格式不受 Apple Vision 支持", ocrhelper.OCRCodeDecodeFailed: "无法解码图片内容", ocrhelper.OCRCodeTimeout: "识别超时"}
+		msg := firstNonEmpty(strings.TrimSpace(res.Error), defaults[code], "OCR Helper 调用失败")
 		if code == ocrhelper.OCRCodeTimeout {
-			message = fmt.Sprintf("%s（单张超时 %s）", message, timeout)
+			msg = fmt.Sprintf("%s（单张超时 %s）", msg, timeout)
 		}
-		return model.OCRStatusFailed, "", ocrFailureText(code, message)
+		return model.OCRStatusFailed, "", ocrFailureText(code, msg)
 	default:
-		message := fmt.Sprintf("OCR Helper 返回未知状态 %q", res.Status)
-		if msg := strings.TrimSpace(res.Error); msg != "" {
-			message += "：" + msg
+		msg := fmt.Sprintf("OCR Helper 返回未知状态 %q", res.Status)
+		if e := strings.TrimSpace(res.Error); e != "" {
+			msg += "：" + e
 		}
-		return model.OCRStatusFailed, "", ocrFailureText(res.Code, message)
+		return model.OCRStatusFailed, "", ocrFailureText(res.Code, msg)
 	}
 }
-
-func ocrFailureText(code, message string) string {
-	return fmt.Sprintf("%s（错误码 %s）", message, normalizeOCRCode(code))
+func ocrFailureText(code, msg string) string {
+	return fmt.Sprintf("%s（错误码 %s）", msg, normalizeOCRCode(code))
 }
-
 func normalizeOCRCode(code string) string {
-	switch strings.ToLower(strings.TrimSpace(code)) {
-	case ocrhelper.OCRCodeUnsupported:
-		return ocrhelper.OCRCodeUnsupported
-	case ocrhelper.OCRCodeDecodeFailed:
-		return ocrhelper.OCRCodeDecodeFailed
-	case ocrhelper.OCRCodeTimeout:
-		return ocrhelper.OCRCodeTimeout
+	switch c := strings.ToLower(strings.TrimSpace(code)); c {
+	case ocrhelper.OCRCodeUnsupported, ocrhelper.OCRCodeDecodeFailed, ocrhelper.OCRCodeTimeout:
+		return c
 	default:
 		return ocrhelper.OCRCodeIO
-	}
-}
-
-func ocrCodeDefaultMessage(code string) string {
-	switch normalizeOCRCode(code) {
-	case ocrhelper.OCRCodeUnsupported:
-		return "图片格式不受 Apple Vision 支持"
-	case ocrhelper.OCRCodeDecodeFailed:
-		return "无法解码图片内容"
-	case ocrhelper.OCRCodeTimeout:
-		return "识别超时"
-	default:
-		return "OCR Helper 调用失败"
 	}
 }

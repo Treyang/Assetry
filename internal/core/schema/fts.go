@@ -1,13 +1,12 @@
 package schema
 
 import (
+	"assetry/internal/core/model"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo/plugins/sqlite"
 	"strings"
 	"unicode/utf8"
-
-	"assetry/internal/core/model"
-	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 type CorruptError struct{ Detail string }
@@ -27,21 +26,15 @@ func IsSQLiteUniqueConstraint(err error, contains string) bool {
 	}
 	return contains != "" && strings.Contains(err.Error(), "UNIQUE constraint failed: "+contains)
 }
-
 func IsSQLiteRelPathUniqueConstraint(err error) bool {
-	return IsSQLiteUniqueConstraint(err, "items.rel_path") ||
-		IsSQLiteUniqueConstraint(err, "idx_items_mount_rel_path") ||
-		IsSQLiteUniqueConstraint(err, "index 'idx_items_mount_rel_path'") ||
-		(err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed") && strings.Contains(err.Error(), "idx_items_mount_rel_path"))
+	return IsSQLiteUniqueConstraint(err, "items.rel_path") || IsSQLiteUniqueConstraint(err, "idx_items_mount_rel_path") || IsSQLiteUniqueConstraint(err, "index 'idx_items_mount_rel_path'") || (err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed") && strings.Contains(err.Error(), "idx_items_mount_rel_path"))
 }
-
 func NullableString(s string) any {
 	if s == "" {
 		return nil
 	}
 	return s
 }
-
 func BuildFTSMatchQuery(keywords []string) (string, bool) {
 	exprs := make([]string, 0, len(keywords))
 	for _, kw := range keywords {
@@ -51,16 +44,17 @@ func BuildFTSMatchQuery(keywords []string) (string, bool) {
 		}
 		exprs = append(exprs, expr)
 	}
-	if len(exprs) == 0 {
-		return "", false
-	}
-	return strings.Join(exprs, " AND "), true
+	return strings.Join(exprs, " AND "), len(exprs) > 0
 }
-
 func BuildFTSMatchExpr(kw string) string {
-	tokens := make([]string, 0, 8)
+	var tokens []string
 	for _, raw := range strings.Fields(TokenizeForFTS(kw)) {
-		tokens = append(tokens, strings.Fields(escapeFTSToken(raw))...)
+		tokens = append(tokens, strings.Fields(strings.Map(func(r rune) rune {
+			if strings.ContainsRune(`"*():^-+{}`, r) {
+				return ' '
+			}
+			return r
+		}, raw))...)
 	}
 	if len(tokens) == 0 {
 		return ""
@@ -70,19 +64,6 @@ func BuildFTSMatchExpr(kw string) string {
 		phrase += "*"
 	}
 	return phrase
-}
-
-func escapeFTSToken(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch r {
-		case '"', '*', '(', ')', ':', '^', '-', '+', '{', '}':
-			b.WriteByte(' ')
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }
 
 func EscapeLikePattern(s string) string {
@@ -97,11 +78,10 @@ func EscapeLikePattern(s string) string {
 }
 
 func SingleRuneKeyword(keywords []string) (string, bool) {
-	if len(keywords) != 1 {
-		return "", false
-	}
-	if kw := strings.TrimSpace(keywords[0]); utf8.RuneCountInString(kw) == 1 {
-		return kw, true
+	if len(keywords) == 1 {
+		if kw := strings.TrimSpace(keywords[0]); utf8.RuneCountInString(kw) == 1 {
+			return kw, true
+		}
 	}
 	return "", false
 }

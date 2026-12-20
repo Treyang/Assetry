@@ -1,99 +1,34 @@
-/* Pond v2.10.0 动效与微交互（Modern Web Guidance 纪律：分组件语义降级，保留色彩状态过渡，
-   绝不全局 animation-duration: 0.01ms；prefers-reduced-motion 与 html[data-motion-paused="true"] 等价处理） */
-
-/* 可动画的三栏宽度自定义属性（@property 注册后才能 transition） */
+/* Pond v2.10.0 动效与微交互（prefers-reduced-motion 与 data-motion-paused 等价降级） */
 @property --window-left-width { syntax: '<length>'; inherits: false; initial-value: 0px; }
 @property --window-right-width { syntax: '<length>'; inherits: false; initial-value: 0px; }
 @property --scroll-fade-start { syntax: '<length>'; inherits: false; initial-value: 0px; }
 @property --scroll-fade-end { syntax: '<length>'; inherits: false; initial-value: 0px; }
-
-/* 子界面前进 / 后退方向性切换：±8px + 200ms snap（位移仅在允许动效时启用） */
 @keyframes ds-enter-forward { 0% { opacity: 0; transform: translate(8px); } }
 @keyframes ds-enter-back { 0% { opacity: 0; transform: translate(-8px); } }
 .stage-enter-forward-active { animation: ds-enter-forward var(--ds-duration-medium) var(--ds-easing-snap); }
 .stage-enter-back-active { animation: ds-enter-back var(--ds-duration-medium) var(--ds-easing-snap); }
-@media (prefers-reduced-motion: reduce) {
-  .stage-enter-forward-active, .stage-enter-back-active { animation: none; }
-}
-html[data-motion-paused='true'] .stage-enter-forward-active,
-html[data-motion-paused='true'] .stage-enter-back-active { animation: none; }
-
-/* 滚动边缘渐隐（[data-scroll-fade]，data-fade-active=on 时启用 mask） */
-[data-scroll-fade] {
-  --scroll-fade-size: 24px;
-  --scroll-fade-start: var(--sf-start, 0px);
-  --scroll-fade-end: var(--sf-end, 0px);
-  overscroll-behavior: contain;
-}
-[data-scroll-fade][data-fade-active='on'] {
-  mask-image: linear-gradient(to bottom, transparent, black var(--scroll-fade-start), black calc(100% - var(--scroll-fade-end)), transparent);
-}
+@media (prefers-reduced-motion: reduce) { .stage-enter-forward-active, .stage-enter-back-active { animation: none; } }
+html[data-motion-paused='true'] .stage-enter-forward-active, html[data-motion-paused='true'] .stage-enter-back-active { animation: none; }
+[data-scroll-fade] { --scroll-fade-size: 24px; --scroll-fade-start: var(--sf-start, 0px); --scroll-fade-end: var(--sf-end, 0px); overscroll-behavior: contain; }
+[data-scroll-fade][data-fade-active='on'] { mask-image: linear-gradient(to bottom, transparent, black var(--scroll-fade-start), black calc(100% - var(--scroll-fade-end)), transparent); }
 [data-scroll-fade='horizontal'] { overscroll-behavior: contain auto; }
-[data-scroll-fade='horizontal'][data-fade-active='on'] {
-  mask-image: linear-gradient(to right, transparent, black var(--scroll-fade-start), black calc(100% - var(--scroll-fade-end)), transparent);
-}
-
-/* 指针 / 键盘焦点分离：pointer 交互后隐藏非输入控件的焦点环（输入框始终保留） */
-html[data-focus-source='pointer'] :focus-visible:not(:is(input, textarea, select, [contenteditable]:not([contenteditable='false']))) {
-  outline-width: 0;
-}
+[data-scroll-fade='horizontal'][data-fade-active='on'] { mask-image: linear-gradient(to right, transparent, black var(--scroll-fade-start), black calc(100% - var(--scroll-fade-end)), transparent); }
+html[data-focus-source='pointer'] :focus-visible:not(:is(input, textarea, select, [contenteditable]:not([contenteditable='false']))) { outline-width: 0; }
 :focus-visible { outline: var(--ds-focus-width) solid var(--ds-focus-outline); outline-offset: var(--ds-focus-offset); }
-
-/* 加载旋转等持续动画：默认静止，仅在允许动效时开启 */
-@media (prefers-reduced-motion: no-preference) {
-  html:not([data-motion-paused='true']) .ds-spin { animation: ds-rotate 0.8s linear infinite; }
-}
+@media (prefers-reduced-motion: no-preference) { html:not([data-motion-paused='true']) .ds-spin { animation: ds-rotate 0.8s linear infinite; } }
 @keyframes ds-rotate { to { transform: rotate(360deg); } }
-
-/* 弹层开合（规格 016/017）：240ms 弹簧 UI 入场、150ms ease-in 出场；降级时保留透明度过渡、去掉缩放 */
-.ds-pop {
-  transform-origin: var(--pop-origin, top right);
-  transition: opacity var(--ds-duration-modal-out) var(--ds-easing-modal-out),
-    transform var(--ds-duration-modal-out) var(--ds-easing-modal-out),
-    display var(--ds-duration-modal-out), overlay var(--ds-duration-modal-out);
-  transition-behavior: allow-discrete;
-}
-.ds-pop:popover-open, .ds-pop.pop-open {
-  transition: opacity var(--ds-duration-spring-ui) var(--ds-easing-spring-ui),
-    transform var(--ds-duration-spring-ui) var(--ds-easing-spring-ui),
-    display var(--ds-duration-spring-ui), overlay var(--ds-duration-spring-ui);
-}
+.ds-pop { transform-origin: var(--pop-origin, top right); transition: opacity var(--ds-duration-modal-out) var(--ds-easing-modal-out), transform var(--ds-duration-modal-out) var(--ds-easing-modal-out), display var(--ds-duration-modal-out), overlay var(--ds-duration-modal-out); transition-behavior: allow-discrete; }
+.ds-pop:popover-open, .ds-pop.pop-open { transition: opacity var(--ds-duration-spring-ui) var(--ds-easing-spring-ui), transform var(--ds-duration-spring-ui) var(--ds-easing-spring-ui), display var(--ds-duration-spring-ui), overlay var(--ds-duration-spring-ui); }
 @starting-style { .ds-pop:popover-open, .ds-pop.pop-open { opacity: 0; transform: scale(.96); } }
-
-/* 分段控件共享滑动指示药丸（规格 016）：240ms 弹簧滑动，快速连点由过渡自然打断重定向 */
 .ds-segments { position: relative; }
-.ds-segments .ds-segment-pill {
-  position: absolute; top: var(--ds-segment-pill-top, 4px); left: 0; z-index: 0;
-  height: var(--ds-segment-pill-height, 24px); border-radius: var(--ds-segment-pill-radius, 8px);
-  background: var(--ds-background-elevated);
-  border: var(--ds-border-width) solid var(--ds-border-subtle);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .08), 0 0 0 .5px rgba(0, 0, 0, .04);
-  transition: transform var(--ds-duration-spring-ui) var(--ds-easing-spring-ui), width var(--ds-duration-spring-ui) var(--ds-easing-spring-ui), opacity var(--ds-duration-fast) ease-out;
-  pointer-events: none;
-}
-[data-theme='dark'] .ds-segments .ds-segment-pill {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12);
-}
+.ds-segments .ds-segment-pill { position: absolute; top: var(--ds-segment-pill-top, 4px); left: 0; z-index: 0; height: var(--ds-segment-pill-height, 24px); border-radius: var(--ds-segment-pill-radius, 8px); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); box-shadow: 0 1px 2px rgba(0, 0, 0, .08), 0 0 0 .5px rgba(0, 0, 0, .04); transition: transform var(--ds-duration-spring-ui) var(--ds-easing-spring-ui), width var(--ds-duration-spring-ui) var(--ds-easing-spring-ui), opacity var(--ds-duration-fast) ease-out; pointer-events: none; }
+[data-theme='dark'] .ds-segments .ds-segment-pill { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12); }
 .ds-segments > button { position: relative; z-index: 1; }
-@media (prefers-reduced-motion: reduce) {
-  .ds-segments .ds-segment-pill { transition: opacity var(--ds-duration-fast) ease-out; }
-}
+@media (prefers-reduced-motion: reduce) { .ds-segments .ds-segment-pill { transition: opacity var(--ds-duration-fast) ease-out; } .ds-pop { transition-property: opacity, display, overlay; transition-duration: var(--ds-duration-fast); } }
 html[data-motion-paused='true'] .ds-segments .ds-segment-pill { transition: opacity var(--ds-duration-fast) ease-out; }
-
-/* 列表错位入场（规格 018）：仅初次显露触发，40ms 步进、最多延至第 5 项（200ms），10px Y 行程 */
-@media (prefers-reduced-motion: no-preference) {
-  html:not([data-motion-paused='true']) .ds-stagger > * {
-    animation: ds-stagger-in var(--ds-stagger-duration) var(--ds-stagger-easing) both;
-    animation-delay: calc(var(--ds-stagger-index, 0) * var(--ds-stagger-step));
-  }
-}
-@keyframes ds-stagger-in { from { opacity: 0; translate: 0 8px; } }
-.ds-stagger > :nth-child(2) { --ds-stagger-index: 1; }
-.ds-stagger > :nth-child(3) { --ds-stagger-index: 2; }
-.ds-stagger > :nth-child(4) { --ds-stagger-index: 3; }
-.ds-stagger > :nth-child(5) { --ds-stagger-index: 4; }
-.ds-stagger > :nth-child(n+6) { --ds-stagger-index: 5; }
-@media (prefers-reduced-motion: reduce) {
-  .ds-pop { transition-property: opacity, display, overlay; transition-duration: var(--ds-duration-fast); }
-}
 html[data-motion-paused='true'] .ds-pop { transition-property: opacity, display, overlay; transition-duration: var(--ds-duration-fast); }
+@media (prefers-reduced-motion: no-preference) { html:not([data-motion-paused='true']) .ds-stagger > * { animation: ds-stagger-in var(--ds-stagger-duration) var(--ds-stagger-easing) both; animation-delay: calc(var(--ds-stagger-index, 0) * var(--ds-stagger-step)); } }
+@keyframes ds-stagger-in { from { opacity: 0; translate: 0 8px; } }
+.ds-stagger > :nth-child(2) { --ds-stagger-index: 1; } .ds-stagger > :nth-child(3) { --ds-stagger-index: 2; }
+.ds-stagger > :nth-child(4) { --ds-stagger-index: 3; } .ds-stagger > :nth-child(5) { --ds-stagger-index: 4; }
+.ds-stagger > :nth-child(n+6) { --ds-stagger-index: 5; }

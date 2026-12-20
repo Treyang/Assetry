@@ -9,35 +9,21 @@ func applyNotchWindowTopmost(w *mygo.Window, bounds mygo.Rectangle) {
 		w.SetBounds(bounds)
 	}
 }
-
-func orderFrontClothesline(w *mygo.Window) {}
-
-func applyOverlayWindowLevel(w *mygo.Window, level int, bounds mygo.Rectangle) {
-	if w != nil {
-		w.SetBounds(bounds)
-	}
+func applyOverlayWindowLevel(w *mygo.Window, _ int, bounds mygo.Rectangle) {
+	applyNotchWindowTopmost(w, bounds)
 }
-
-func orderFrontNonActivatingKey(w *mygo.Window) {}
-
-func screenMetricsContainingPoint(x, y float32) (ScreenMetrics, bool) {
+func orderFrontClothesline(*mygo.Window)      {}
+func orderFrontNonActivatingKey(*mygo.Window) {}
+func applyNoFullScreenBehavior(*mygo.Window)  {}
+func applyMiniWindowBehavior(*mygo.Window)    {}
+func screenMetricsContainingPoint(float32, float32) (ScreenMetrics, bool) {
 	return ScreenMetrics{}, false
 }
-
-func primaryDisplayHasPhysicalNotch() bool { return false }
-
-func applyNoFullScreenBehavior(w *mygo.Window) {}
-
-func applyMiniWindowBehavior(w *mygo.Window) {}
-
+func primaryDisplayHasPhysicalNotch() bool  { return false }
 func primaryDisplayIsFullScreenSpace() bool { return false }
-
-func missionControlIsOpen() bool { return false }
-
-func systemIsDarkAppearance() bool { return false }
-
-func notchReduceMotion() bool { return false }
-
-func queryPointerAndDisplay() (mouseX, mouseY float32, buttons uint64, dragCount int64, metrics ScreenMetrics, ok bool) {
+func missionControlIsOpen() bool            { return false }
+func systemIsDarkAppearance() bool          { return false }
+func notchReduceMotion() bool               { return false }
+func queryPointerAndDisplay() (float32, float32, uint64, int64, ScreenMetrics, bool) {
 	return 0, 0, 0, 0, ScreenMetrics{}, false
 }

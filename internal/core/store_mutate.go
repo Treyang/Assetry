@@ -1,6 +1,8 @@
 package core
 
 import (
+	"assetry/internal/core/ingest"
+	"assetry/internal/core/model"
 	"context"
 	"errors"
 	"fmt"
@@ -10,9 +12,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"assetry/internal/core/ingest"
-	"assetry/internal/core/model"
 )
 
 func (s *LibraryStore) notifyChannel(fromNotch bool, kind model.NoticeKind, msg string) {
@@ -22,8 +21,6 @@ func (s *LibraryStore) notifyChannel(fromNotch bool, kind model.NoticeKind, msg 
 		s.notifyMain(kind, msg)
 	}
 }
-
-// IngestFiles 同步兼容入口：按顺序执行三段式收容。
 func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []model.AssetItem {
 	if !s.ensureLibraryReady(fromNotch) {
 		return nil
@@ -36,8 +33,7 @@ func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []model.Asset
 	var created []model.AssetItem
 	skipped := 0
 	for _, job := range jobs {
-		item, ok, jErr := s.runIngestJobSync(job)
-		if jErr != nil {
+		if item, ok, jErr := s.runIngestJobSync(job); jErr != nil {
 			s.reportStoreError(jErr, fromNotch)
 		} else if ok {
 			created = append(created, item)
@@ -49,6 +45,10 @@ func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []model.Asset
 		s.notifyChannel(fromNotch, model.NoticeInfoIfEmpty, "未发现有效文件（已跳过文件夹、失效路径或 0 字节空文件），未创建空卡片")
 		return nil
 	}
+	if fromNotch {
+		s.notifyNotch(model.NoticeClear, "")
+		return created
+	}
 	msg := fmt.Sprintf("已收容：%s", created[0].Title)
 	if len(created) > 1 {
 		msg = fmt.Sprintf("已批量收容 %d 项素材", len(created))
@@ -56,14 +56,9 @@ func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []model.Asset
 	if skipped > 0 {
 		msg = fmt.Sprintf("已收容 %d 项，自动跳过 %d 个无效项", len(created), skipped)
 	}
-	if fromNotch {
-		s.notifyNotch(model.NoticeClear, "")
-	} else {
-		s.notifyMain(model.NoticeInfo, msg)
-	}
+	s.notifyMain(model.NoticeInfo, msg)
 	return created
 }
-
 func (s *LibraryStore) runIngestJobSync(job *ingest.IngestJob) (model.AssetItem, bool, error) {
 	prepared, err := ingest.RunIngestJob(job)
 	if err != nil {
@@ -83,13 +78,11 @@ func (s *LibraryStore) runIngestJobSync(job *ingest.IngestJob) (model.AssetItem,
 	}
 	return item, true, nil
 }
-
 func (s *LibraryStore) insertItemRecord(rec ingest.ItemRecord) (model.AssetItem, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), ingestCommitTimeout)
 	defer cancel()
 	return s.insertItemRecordContext(ctx, rec)
 }
-
 func (s *LibraryStore) insertItemRecordContext(ctx context.Context, rec ingest.ItemRecord) (model.AssetItem, error) {
 	if s.db == nil {
 		return model.AssetItem{}, fmt.Errorf("数据库连接未建立，无法入库")
@@ -112,11 +105,9 @@ func (s *LibraryStore) insertItemRecordContext(ctx context.Context, rec ingest.I
 	}
 	return saved, nil
 }
-
 func (s *LibraryStore) buildFileItemForDB(path, base, ext string, kind model.AssetKind, title string, info os.FileInfo) (model.AssetItem, error) {
 	return ingest.BuildFileItemForKind(path, ext, kind, title, info.Size(), s.nowFn()), nil
 }
-
 func (s *LibraryStore) decorateLoadedItem(item *model.AssetItem) {
 	if item.AspectRatio <= 0 {
 		item.AspectRatio = 1.24
@@ -133,8 +124,6 @@ func (s *LibraryStore) decorateLoadedItem(item *model.AssetItem) {
 	}
 	item.ThumbPath = thumbDisplayPath(s.CurrentLocation, *item, item.ThumbStatus)
 }
-
-// IngestTextOrURL 收容纯文本、Prompt 或 http/https 网页链接。
 func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *model.AssetItem {
 	if !s.ensureLibraryReady(fromNotch) {
 		return nil
@@ -151,26 +140,14 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *model.As
 	now := s.nowFn()
 	var rec ingest.ItemRecord
 	if parsed, ok := model.ParseHTTPURL(trimmed); ok {
-		host := firstNonEmpty(parsed.Host, "网页链接")
-		title := host
+		title := firstNonEmpty(parsed.Host, "网页链接")
 		if tail := filepath.Base(parsed.Path); tail != "" && tail != "/" && tail != "." {
-			title = host + " · " + tail
+			title += " · " + tail
 		}
-		item := model.AssetItem{
-			Title: model.TruncateRunes(title, 48), Kind: model.AssetKindLink, Note: trimmed, SourceURL: parsed.String(),
-			OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.38, CreatedAt: now, UpdatedAt: now,
-		}
+		item := model.AssetItem{Title: model.TruncateRunes(title, 48), Kind: model.AssetKindLink, Note: trimmed, SourceURL: parsed.String(), OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.38, CreatedAt: now, UpdatedAt: now}
 		rec = ingest.ItemRecordFor(item, "", "", item.Title, "", nil, "", parsed.String(), "")
 	} else {
-		firstLine := trimmed
-		if idx := strings.IndexAny(trimmed, "\r\n"); idx >= 0 {
-			firstLine = strings.TrimSpace(trimmed[:idx])
-		}
-		item := model.AssetItem{
-			Title: model.TruncateRunes(firstLine, 28), Kind: model.AssetKindNote, Note: trimmed,
-			OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.18,
-			BodyRuneCount: utf8.RuneCountInString(trimmed), BodyBytes: len(trimmed), CreatedAt: now, UpdatedAt: now,
-		}
+		item := model.AssetItem{Title: collectionNoteTitleFromBody(trimmed), Kind: model.AssetKindNote, Note: trimmed, OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.18, BodyRuneCount: utf8.RuneCountInString(trimmed), BodyBytes: len(trimmed), CreatedAt: now, UpdatedAt: now}
 		rec = ingest.ItemRecordFor(item, "", "", item.Title, "", nil, "", "", trimmed)
 	}
 	if s.hubMode {
@@ -188,16 +165,13 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *model.As
 	}
 	return &saved
 }
-
 func (s *LibraryStore) IngestClipboardContent(text string, filePaths []string, fromNotch bool) *model.AssetItem {
 	return s.IngestClipboard(ClipboardPayload{Text: text, FilePaths: filePaths}, fromNotch)
 }
-
 func (s *LibraryStore) ensureLibraryReady(fromNotch bool) bool {
 	if !s.HasActiveLibrary() {
 		s.ShowOnboardingWindow = true
-		msg := "请先选定一个文件夹作为资产库，再开始收集内容"
-		if fromNotch {
+		if msg := "请先选定一个文件夹作为资产库，再开始收集内容"; fromNotch {
 			s.notifyNotch(model.NoticeOnboardingRequired, msg)
 		} else {
 			s.OnboardingErrorMessage = msg
@@ -210,11 +184,9 @@ func (s *LibraryStore) ensureLibraryReady(fromNotch bool) bool {
 	}
 	return true
 }
-
 func (s *LibraryStore) reportStoreError(err error, fromNotch bool) {
 	s.notifyChannel(fromNotch, model.NoticeError, fmt.Sprintf("写入数据库失败：%v（本地数据未保存成功）", err))
 }
-
 func (s *LibraryStore) UpdateTitle(id, title string) {
 	if trimmed := strings.TrimSpace(title); trimmed != "" {
 		s.mutateItem(id, func(item *model.AssetItem) {
@@ -225,17 +197,13 @@ func (s *LibraryStore) UpdateTitle(id, title string) {
 		})
 	}
 }
-
 func (s *LibraryStore) UpdateNote(id, note string) {
 	s.mutateItem(id, func(item *model.AssetItem) {
 		if model.IsXPostItem(*item) && strings.TrimSpace(item.ExternalPostText) == "" && strings.TrimSpace(item.Note) != "" {
 			legacy := model.ParseExternalPost(*item)
 			item.ExternalPostText = firstNonEmpty(item.ExternalPostText, legacy.Text)
-			item.ExternalAuthorName = firstNonEmpty(item.ExternalAuthorName, legacy.AuthorName)
-			item.ExternalAuthorHandle = firstNonEmpty(item.ExternalAuthorHandle, legacy.AuthorHandle)
-			item.ExternalQuotedAuthor = firstNonEmpty(item.ExternalQuotedAuthor, legacy.QuotedAuthor)
-			item.ExternalQuotedText = firstNonEmpty(item.ExternalQuotedText, legacy.QuotedText)
-			item.ExternalQuotedURL = firstNonEmpty(item.ExternalQuotedURL, legacy.QuotedURL)
+			item.ExternalAuthorName, item.ExternalAuthorHandle = firstNonEmpty(item.ExternalAuthorName, legacy.AuthorName), firstNonEmpty(item.ExternalAuthorHandle, legacy.AuthorHandle)
+			item.ExternalQuotedAuthor, item.ExternalQuotedText, item.ExternalQuotedURL = firstNonEmpty(item.ExternalQuotedAuthor, legacy.QuotedAuthor), firstNonEmpty(item.ExternalQuotedText, legacy.QuotedText), firstNonEmpty(item.ExternalQuotedURL, legacy.QuotedURL)
 		}
 		item.Note = note
 		if item.Kind == model.AssetKindNote && !model.IsXPostItem(*item) {
@@ -243,7 +211,6 @@ func (s *LibraryStore) UpdateNote(id, note string) {
 		}
 	})
 }
-
 func (s *LibraryStore) UpdateSourceURL(id, rawURL string) {
 	trimmed := strings.TrimSpace(rawURL)
 	s.mutateItem(id, func(item *model.AssetItem) { item.SourceURL = trimmed })
@@ -251,14 +218,12 @@ func (s *LibraryStore) UpdateSourceURL(id, rawURL string) {
 		s.bumpItemRevision(id)
 	}
 }
-
 func (s *LibraryStore) itemByID(id string) (model.AssetItem, bool) {
 	if idx := s.findItemIndex(id); idx >= 0 {
 		return s.baseItems[idx], true
 	}
 	return model.AssetItem{}, false
 }
-
 func (s *LibraryStore) AddTag(id, rawTag string) {
 	if clean := strings.TrimSpace(strings.TrimPrefix(rawTag, "#")); clean != "" {
 		s.mutateItem(id, func(item *model.AssetItem) {
@@ -268,37 +233,31 @@ func (s *LibraryStore) AddTag(id, rawTag string) {
 		})
 	}
 }
-
 func (s *LibraryStore) RemoveTag(id, tag string) {
 	s.mutateItem(id, func(item *model.AssetItem) {
 		item.Tags = slices.DeleteFunc(item.Tags, func(v string) bool { return v == tag })
 	})
 }
-
 func (s *LibraryStore) AddTagToGroup(itemID, tag string) {
 	for _, id := range s.GroupMemberIDs(itemID) {
 		s.AddTag(id, tag)
 	}
 }
-
 func (s *LibraryStore) RemoveTagFromGroup(itemID, tag string) {
 	for _, id := range s.GroupMemberIDs(itemID) {
 		s.RemoveTag(id, tag)
 	}
 }
-
 func (s *LibraryStore) UpdateGroupNote(itemID, note string) {
 	for _, id := range s.GroupMemberIDs(itemID) {
 		s.UpdateNote(id, note)
 	}
 }
-
 func (s *LibraryStore) UpdateGroupTitle(itemID, title string) {
 	for _, id := range s.GroupMemberIDs(itemID) {
 		s.UpdateTitle(id, title)
 	}
 }
-
 func (s *LibraryStore) SetItemOCR(id string, ocr model.OCRStatus) error {
 	if s.IsLibraryReadOnly {
 		s.notifyMain(model.NoticeError, "当前库处于只读保护模式，OCR 状态写入已被拦截")

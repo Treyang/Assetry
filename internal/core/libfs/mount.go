@@ -17,7 +17,6 @@ const (
 	WorkspacesDirName          = "workspaces"
 )
 
-// DefaultHubDataDir 返回默认可见数据目录路径（~/assetry）。
 func DefaultHubDataDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
@@ -25,7 +24,6 @@ func DefaultHubDataDir() (string, error) {
 	}
 	return filepath.Join(home, DefaultHubDirName), nil
 }
-
 func (l LibraryLocation) HubDatabasePath() string {
 	return filepath.Join(l.MetaDirPath(), HubDatabaseFileName)
 }
@@ -39,8 +37,6 @@ func (l LibraryLocation) ScreenshotsDirPath() string {
 func (l LibraryLocation) WorkspacesDirPath() string {
 	return filepath.Join(l.RootPath, WorkspacesDirName)
 }
-
-// IsPathUnderICloudDrive 判断路径是否落在 ~/Library/Mobile Documents 内。
 func IsPathUnderICloudDrive(path string) bool {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
@@ -53,8 +49,6 @@ func IsPathUnderICloudDrive(path string) bool {
 	abs, err := filepath.Abs(path)
 	return err == nil && isCleanedPathWithin(icloudRoot, abs)
 }
-
-// PrepareHubStructure 初始化统一可见数据目录并拒绝 iCloud Drive 与符号链接逃逸。
 func PrepareHubStructure(loc LibraryLocation) error {
 	if strings.TrimSpace(loc.RootPath) == "" {
 		return fmt.Errorf("数据目录路径为空")
@@ -65,23 +59,9 @@ func PrepareHubStructure(loc LibraryLocation) error {
 	if err := os.MkdirAll(loc.RootPath, 0o755); err != nil {
 		return fmt.Errorf("创建数据目录失败: %w", err)
 	}
-	return prepareAndVerifyDirs(loc, []namedDir{
-		{loc.MetaDirPath(), MetaDirName},
-		{loc.ThumbsDirPath(), "thumbs"},
-		{loc.BackupsDirPath(), "backups"},
-		{loc.TmpDirPath(), "tmp"},
-		{loc.InboxDirPath(), InboxDirName},
-		{loc.ScreenshotsDirPath(), ScreenshotsDirName},
-		{loc.WorkspacesDirPath(), WorkspacesDirName},
-		{filepath.Join(loc.RootPath, CollectionsDirName), CollectionsDirName},
-		{loc.CollectionsMediaDirPath(), filepath.Join(CollectionsDirName, CollectionsMediaSubdirName)},
-	}, "初始化数据目录")
+	return prepareAndVerifyDirs(loc, []namedDir{{loc.MetaDirPath(), MetaDirName}, {loc.ThumbsDirPath(), "thumbs"}, {loc.BackupsDirPath(), "backups"}, {loc.TmpDirPath(), "tmp"}, {loc.InboxDirPath(), InboxDirName}, {loc.ScreenshotsDirPath(), ScreenshotsDirName}, {loc.WorkspacesDirPath(), WorkspacesDirName}, {filepath.Join(loc.RootPath, CollectionsDirName), CollectionsDirName}, {loc.CollectionsMediaDirPath(), filepath.Join(CollectionsDirName, CollectionsMediaSubdirName)}}, "初始化数据目录")
 }
-
-// EvalRealPath 解析路径的真实绝对路径。
 func EvalRealPath(path string) (string, error) { return evalRealPath(path) }
-
-// RealPathWithin 判断目标真实路径是否位于指定根目录内（含根目录本身）。
 func RealPathWithin(root, path string) (bool, error) {
 	realRoot, err := evalRealPath(root)
 	if err != nil {
@@ -93,13 +73,10 @@ func RealPathWithin(root, path string) (bool, error) {
 	}
 	return isCleanedPathWithin(realRoot, realPath), nil
 }
-
 func isCleanedPathWithin(root, target string) bool {
 	rel, err := filepath.Rel(root, target)
 	return err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))))
 }
-
-// PathsOverlapOrNested 判断两目录是否相同或存在祖先/子孙嵌套（兼容符号链接与大小写不敏感卷）。
 func PathsOverlapOrNested(pathA, pathB string) (bool, error) {
 	realA, err := evalRealPath(pathA)
 	if err != nil {
@@ -114,7 +91,6 @@ func PathsOverlapOrNested(pathA, pathB string) (bool, error) {
 	}
 	return sameOrAncestorByStat(realA, realB) || sameOrAncestorByStat(realB, realA), nil
 }
-
 func sameOrAncestorByStat(ancestor, descendant string) bool {
 	ancInfo, err := os.Stat(ancestor)
 	if err != nil {
@@ -124,33 +100,26 @@ func sameOrAncestorByStat(ancestor, descendant string) bool {
 		if info, err := os.Stat(cur); err == nil && os.SameFile(ancInfo, info) {
 			return true
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
+		if parent := filepath.Dir(cur); parent == cur {
 			return false
+		} else {
+			cur = parent
 		}
-		cur = parent
 	}
 }
 
 type MountValidationResult struct {
-	RealRootPath  string
-	DisplayName   string
-	Dev           int64
-	Inode         int64
-	Writable      bool
-	InICloudDrive bool
+	RealRootPath, DisplayName string
+	Dev, Inode                int64
+	Writable, InICloudDrive   bool
 }
 
-// ValidateMountCandidate 校验候选挂载目录（含写探测）。
 func ValidateMountCandidate(rawPath, dataDir string, existingRoots []string) (MountValidationResult, error) {
 	return validateMountCandidate(rawPath, dataDir, existingRoots, true)
 }
-
-// ValidateMountCandidateReadOnly 零写入校验候选挂载目录。
 func ValidateMountCandidateReadOnly(rawPath, dataDir string, existingRoots []string) (MountValidationResult, error) {
 	return validateMountCandidate(rawPath, dataDir, existingRoots, false)
 }
-
 func validateMountCandidate(rawPath, dataDir string, existingRoots []string, probeWritable bool) (MountValidationResult, error) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
@@ -182,11 +151,9 @@ func validateMountCandidate(rawPath, dataDir string, existingRoots []string, pro
 			return MountValidationResult{}, fmt.Errorf("校验与数据目录嵌套关系失败: %w", err)
 		}
 		if overlap {
-			allowed, err := isWorkspacesMountCandidate(realRoot, dataDir)
-			if err != nil {
+			if allowed, err := isWorkspacesMountCandidate(realRoot, dataDir); err != nil {
 				return MountValidationResult{}, err
-			}
-			if !allowed {
+			} else if !allowed {
 				return MountValidationResult{}, fmt.Errorf("不能挂载 assetry 数据目录及其父/子目录: %s", realRoot)
 			}
 		}
@@ -216,58 +183,44 @@ func validateMountCandidate(rawPath, dataDir string, existingRoots []string, pro
 	if probeWritable {
 		writable = isDirectoryWritable(realRoot)
 	}
-	return MountValidationResult{
-		RealRootPath: realRoot, DisplayName: name, Dev: dev, Inode: inode,
-		Writable: writable, InICloudDrive: IsPathUnderICloudDrive(realRoot),
-	}, nil
+	return MountValidationResult{RealRootPath: realRoot, DisplayName: name, Dev: dev, Inode: inode, Writable: writable, InICloudDrive: IsPathUnderICloudDrive(realRoot)}, nil
 }
-
 func isWorkspacesMountCandidate(realRoot, dataDir string) (bool, error) {
 	realData, err := evalRealPath(dataDir)
 	if err != nil {
 		return false, fmt.Errorf("解析数据目录真实路径失败: %w", err)
 	}
-	workspacesPath := filepath.Join(realData, WorkspacesDirName)
-	if info, err := os.Lstat(workspacesPath); err == nil {
+	wsPath := filepath.Join(realData, WorkspacesDirName)
+	if info, err := os.Lstat(wsPath); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return false, nil
 		}
 	} else if !os.IsNotExist(err) {
 		return false, fmt.Errorf("检查 workspaces 目录失败: %w", err)
 	}
-	realWorkspaces, err := evalRealPath(workspacesPath)
+	realWS, err := evalRealPath(wsPath)
 	if err != nil {
 		return false, fmt.Errorf("解析 workspaces 真实路径失败: %w", err)
 	}
-	if !isStrictlyWithinCleaned(realWorkspaces, realRoot) {
+	if !isStrictlyWithinCleaned(realWS, realRoot) {
 		return false, nil
 	}
 	for _, name := range []string{MetaDirName, InboxDirName, CollectionsDirName} {
-		realReserved, err := evalRealPath(filepath.Join(realData, name))
-		if err != nil {
-			continue
-		}
-		if isCleanedPathWithin(realReserved, realRoot) ||
-			(sameOrAncestorByStat(realReserved, realRoot) && sameOrAncestorByStat(realRoot, realReserved)) {
+		if realRes, err := evalRealPath(filepath.Join(realData, name)); err == nil &&
+			(isCleanedPathWithin(realRes, realRoot) || (sameOrAncestorByStat(realRes, realRoot) && sameOrAncestorByStat(realRoot, realRes))) {
 			return false, nil
 		}
 	}
 	return true, nil
 }
-
 func isStrictlyWithinCleaned(root, target string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if rel, err := filepath.Rel(root, target); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return false
 	}
-	rootInfo, err1 := os.Stat(root)
-	if err1 != nil {
-		return true
-	}
-	targetInfo, err2 := os.Stat(target)
-	return err2 != nil || !os.SameFile(rootInfo, targetInfo)
+	rInfo, e1 := os.Stat(root)
+	tInfo, e2 := os.Stat(target)
+	return e1 != nil || e2 != nil || !os.SameFile(rInfo, tInfo)
 }
-
 func ensureWorkspacesDir(hubDataDir string) (string, error) {
 	trimmed := strings.TrimSpace(hubDataDir)
 	if trimmed == "" {
@@ -291,8 +244,8 @@ func ensureWorkspacesDir(hubDataDir string) (string, error) {
 			return "", fmt.Errorf("%s 路径已存在但不是文件夹: %s", WorkspacesDirName, wsPath)
 		}
 	} else if os.IsNotExist(err) {
-		if mkErr := os.Mkdir(wsPath, 0o755); mkErr != nil && !os.IsExist(mkErr) {
-			return "", fmt.Errorf("创建 %s 目录失败: %w", WorkspacesDirName, mkErr)
+		if err := os.Mkdir(wsPath, 0o755); err != nil && !os.IsExist(err) {
+			return "", fmt.Errorf("创建 %s 目录失败: %w", WorkspacesDirName, err)
 		}
 	} else {
 		return "", fmt.Errorf("检查 %s 目录失败: %w", WorkspacesDirName, err)
@@ -310,8 +263,6 @@ func ensureWorkspacesDir(hubDataDir string) (string, error) {
 	}
 	return realWS, nil
 }
-
-// CreateWorkspaceDirectory 在指定父目录（为空默认 <数据目录>/workspaces/）下安全新建单层工作区目录。
 func CreateWorkspaceDirectory(hubDataDir, parentDir, name string) (string, error) {
 	cleanName := strings.TrimSpace(name)
 	if err := ValidateMountEntryName(cleanName); err != nil {
@@ -359,11 +310,9 @@ func CreateWorkspaceDirectory(hubDataDir, parentDir, name string) (string, error
 	}
 	return realTarget, nil
 }
-
 func checkForbiddenMountRoot(realRoot string) error {
 	clean := filepath.Clean(realRoot)
 	forbiddenExact := []string{string(filepath.Separator), "/System", "/Applications", "/Library", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/dev"}
-	forbiddenTrees := []string{"/System", "/Applications", "/usr", "/bin", "/sbin"}
 	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
 		if realHome, err := evalRealPath(home); err == nil {
 			libDir := filepath.Join(realHome, "Library")
@@ -374,15 +323,11 @@ func checkForbiddenMountRoot(realRoot string) error {
 		}
 	}
 	for _, f := range forbiddenExact {
-		if rf, err := evalRealPath(f); err == nil {
-			if clean == rf || (sameOrAncestorByStat(rf, clean) && sameOrAncestorByStat(clean, rf)) {
-				return fmt.Errorf("不支持直接挂载系统目录或家目录根: %s", realRoot)
-			}
-		} else if clean == filepath.Clean(f) {
+		if rf, err := evalRealPath(f); (err == nil && (clean == rf || (sameOrAncestorByStat(rf, clean) && sameOrAncestorByStat(clean, rf)))) || (err != nil && clean == filepath.Clean(f)) {
 			return fmt.Errorf("不支持直接挂载系统目录或家目录根: %s", realRoot)
 		}
 	}
-	for _, tree := range forbiddenTrees {
+	for _, tree := range []string{"/System", "/Applications", "/usr", "/bin", "/sbin"} {
 		target := tree
 		if rf, err := evalRealPath(tree); err == nil {
 			target = rf
@@ -395,32 +340,23 @@ func checkForbiddenMountRoot(realRoot string) error {
 }
 
 var (
-	macOSBundleExts = map[string]bool{
-		".app": true, ".photoslibrary": true, ".fcpbundle": true, ".musiclibrary": true,
-		".tvlibrary": true, ".bundle": true, ".framework": true, ".xcodeproj": true,
-		".xcworkspace": true, ".kext": true, ".plugin": true, ".prefpane": true,
-		".appex": true, ".localized": true,
-	}
-	builtinExcludedDirNames = map[string]bool{
-		"node_modules": true, "dist": true, "build": true, "target": true, "__pycache__": true,
-	}
+	macOSBundleExts         = map[string]bool{".app": true, ".photoslibrary": true, ".fcpbundle": true, ".musiclibrary": true, ".tvlibrary": true, ".bundle": true, ".framework": true, ".xcodeproj": true, ".xcworkspace": true, ".kext": true, ".plugin": true, ".prefpane": true, ".appex": true, ".localized": true}
+	builtinExcludedDirNames = map[string]bool{"node_modules": true, "dist": true, "build": true, "target": true, "__pycache__": true}
 )
 
-// ShouldExcludeMountEntry 判断挂载扫描时是否跳过目录项（隐藏项/依赖产物/macOS包/*.log/用户glob）。
 func ShouldExcludeMountEntry(name string, isDir bool, extraGlobs []string) bool {
 	if name == "" || strings.HasPrefix(name, ".") {
 		return true
 	}
-	if isDir {
-		if builtinExcludedDirNames[name] || macOSBundleExts[strings.ToLower(filepath.Ext(name))] {
-			return true
-		}
-	} else if strings.HasSuffix(strings.ToLower(name), ".log") {
+	if isDir && (builtinExcludedDirNames[name] || macOSBundleExts[strings.ToLower(filepath.Ext(name))]) {
 		return true
 	}
-	for _, pattern := range extraGlobs {
-		if p := strings.TrimSpace(pattern); p != "" {
-			if matched, err := filepath.Match(p, name); err == nil && matched {
+	if !isDir && strings.HasSuffix(strings.ToLower(name), ".log") {
+		return true
+	}
+	for _, p := range extraGlobs {
+		if p = strings.TrimSpace(p); p != "" {
+			if ok, err := filepath.Match(p, name); err == nil && ok {
 				return true
 			}
 		}

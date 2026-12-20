@@ -1,53 +1,22 @@
 export type SpatialDirection = 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight'
-export interface SpatialItem {
-  id: string
-  x: number
-  y: number
-  width: number
-  height: number
-}
+export interface SpatialItem { id: string; x: number; y: number; width: number; height: number }
 
-/** 从完整虚拟布局选下一个卡片，不依赖当前挂载的少量 DOM。 */
-export function findNextInLayout(
-  items: readonly SpatialItem[],
-  currentId: string | null,
-  direction: SpatialDirection,
-): string | null {
-  if (items.length === 0) return null
-  const current = items.find((item) => item.id === currentId)
-  if (!current) return items[0].id
-  const cur = { right: current.x + current.width, bottom: current.y + current.height }
-  const curCx = current.x + current.width / 2
-  const curCy = current.y + current.height / 2
-  const candidates: { id: string; aligned: boolean; gap: number; offset: number }[] = []
-  for (const item of items) {
-    if (item.id === current.id) continue
-    const right = item.x + item.width
-    const bottom = item.y + item.height
-    let gap = -1
-    let aligned = false
-    let offset = 0
-    if (direction === 'ArrowRight' && item.x >= cur.right - 1) {
-      gap = item.x - cur.right
-      aligned = bottom > current.y && item.y < cur.bottom
-      offset = Math.abs(item.y + item.height / 2 - curCy)
-    } else if (direction === 'ArrowLeft' && right <= current.x + 1) {
-      gap = current.x - right
-      aligned = bottom > current.y && item.y < cur.bottom
-      offset = Math.abs(item.y + item.height / 2 - curCy)
-    } else if (direction === 'ArrowDown' && item.y >= cur.bottom - 1) {
-      gap = item.y - cur.bottom
-      aligned = right > current.x && item.x < cur.right
-      offset = Math.abs(item.x + item.width / 2 - curCx)
-    } else if (direction === 'ArrowUp' && bottom <= current.y + 1) {
-      gap = current.y - bottom
-      aligned = right > current.x && item.x < cur.right
-      offset = Math.abs(item.x + item.width / 2 - curCx)
-    }
-    if (gap >= 0) candidates.push({ id: item.id, aligned, gap, offset })
+export function findNextInLayout(items: readonly SpatialItem[], currentId: string | null, dir: SpatialDirection): string | null {
+  if (!items.length) return null
+  const cur = items.find((i) => i.id === currentId)
+  if (!cur) return items[0].id
+  const curR = cur.x + cur.width, curB = cur.y + cur.height, curCx = cur.x + cur.width / 2, curCy = cur.y + cur.height / 2
+  const cands: { id: string; aligned: boolean; gap: number; offset: number }[] = []
+  for (const it of items) {
+    if (it.id === cur.id) continue
+    const r = it.x + it.width, b = it.y + it.height
+    let gap = -1, aligned = false, offset = 0
+    if (dir === 'ArrowRight' && it.x >= curR - 1) { gap = it.x - curR; aligned = b > cur.y && it.y < curB; offset = Math.abs(it.y + it.height / 2 - curCy) }
+    else if (dir === 'ArrowLeft' && r <= cur.x + 1) { gap = cur.x - r; aligned = b > cur.y && it.y < curB; offset = Math.abs(it.y + it.height / 2 - curCy) }
+    else if (dir === 'ArrowDown' && it.y >= curB - 1) { gap = it.y - curB; aligned = r > cur.x && it.x < curR; offset = Math.abs(it.x + it.width / 2 - curCx) }
+    else if (dir === 'ArrowUp' && b <= cur.y + 1) { gap = cur.y - b; aligned = r > cur.x && it.x < curR; offset = Math.abs(it.x + it.width / 2 - curCx) }
+    if (gap >= 0) cands.push({ id: it.id, aligned, gap, offset })
   }
-  const aligned = candidates.filter((candidate) => candidate.aligned)
-    .sort((a, b) => a.gap - b.gap || a.offset - b.offset)
-  if (aligned.length) return aligned[0].id
-  return candidates.sort((a, b) => a.gap + 2.4 * a.offset - b.gap - 2.4 * b.offset)[0]?.id ?? null
+  const aligned = cands.filter((c) => c.aligned).sort((a, b) => a.gap - b.gap || a.offset - b.offset)
+  return aligned[0]?.id ?? cands.sort((a, b) => a.gap + 2.4 * a.offset - b.gap - 2.4 * b.offset)[0]?.id ?? null
 }

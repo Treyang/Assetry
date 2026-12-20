@@ -1,122 +1,18 @@
 package plugin
 
 // HostSDKJS 为插件页同源加载的标准 Host SDK（assetry-plugin://<id>/__host/sdk.js）。
-// 暴露 window.assetry：host.info / context / on / kv.* / assets.* / ui.* / notch.*。
-// RPC 统一 POST 到同源 /__host/v1/rpc（相对路径，Origin 恒为插件自身源，
-// 身份绑定校验由 Go 侧 CallerPage 完成）。
-const HostSDKJS = `'use strict';
-(function () {
-  var handlers = {};
-  var ctx = { theme: 'light', locale: 'zh-CN', visible: true };
-
-  function rpc(method, params) {
-    return fetch('/__host/v1/rpc', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ method: method, params: params || {} })
-    }).then(function (resp) {
-      return resp.json().catch(function () { return { ok: false, error: { code: 'host_unavailable', message: 'RPC 响应不可解析' } }; })
-        .then(function (body) {
-          if (!body || body.ok !== true) {
-            var err = (body && body.error) || { code: 'host_unavailable', message: '未知错误' };
-            var e = new Error(err.message || err.code);
-            e.code = err.code;
-            throw e;
-          }
-          return body.result;
-        });
-    });
-  }
-
-  function emit(name, payload) {
-    if (name === 'context' || name === 'theme') {
-      if (payload && typeof payload === 'object') {
-        for (var k in payload) { if (Object.prototype.hasOwnProperty.call(payload, k)) ctx[k] = payload[k]; }
-        if (name === 'theme' && typeof payload === 'string') ctx.theme = payload;
-      }
-    }
-    var list = handlers[name] || [];
-    for (var i = 0; i < list.length; i++) {
-      try { list[i](payload); } catch (e) { /* 单个订阅者异常不阻断其余订阅者 */ }
-    }
-  }
-
-  window.addEventListener('assetry:event', function (ev) {
-    var d = ev && ev.detail;
-    if (d && d.name) emit(d.name, d.payload);
-  });
-  window.addEventListener('message', function (ev) {
-    var d = ev && ev.data;
-    if (d && d.__assetryEvent && d.name) emit(d.name, d.payload);
-  });
-  document.addEventListener('visibilitychange', function () {
-    ctx.visible = !document.hidden;
-    emit('visibility', { visible: ctx.visible });
-  });
-
-  window.assetry = {
-    host: {
-      info: function () {
-        return rpc('host.info', {}).then(function (info) {
-          if (info && typeof info === 'object') {
-            if (info.theme) ctx.theme = info.theme;
-            if (info.locale) ctx.locale = info.locale;
-            if (info.hostVersion) ctx.hostVersion = info.hostVersion;
-          }
-          return info;
-        });
-      }
-    },
-    context: function () { return Object.assign({}, ctx); },
-    on: function (name, handler) {
-      if (!handlers[name]) handlers[name] = [];
-      handlers[name].push(handler);
-      return function () {
-        var list = handlers[name] || [];
-        var idx = list.indexOf(handler);
-        if (idx >= 0) list.splice(idx, 1);
-      };
-    },
-    kv: {
-      get: function (key) { return rpc('kv.get', { key: key }); },
-      set: function (key, value, ifRevision) {
-        var p = { key: key, value: value };
-        if (typeof ifRevision === 'number') p.ifRevision = ifRevision;
-        return rpc('kv.set', p);
-      },
-      delete: function (key) { return rpc('kv.delete', { key: key }); },
-      list: function (prefix) { return rpc('kv.list', { prefix: prefix || '' }); },
-      transact: function (ops, ifRevision) {
-        var p = { ops: ops };
-        if (typeof ifRevision === 'number') p.ifRevision = ifRevision;
-        return rpc('kv.transact', p);
-      }
-    },
-    assets: {
-      search: function (req) { return rpc('assets.search', req || {}); },
-      get: function (uid) { return rpc('assets.get', { uid: uid }); },
-      readText: function (uid) { return rpc('assets.readText', { uid: uid }); },
-      mediaUrl: function (uid, route) {
-        return '/__media/' + (route === 'thumb' ? 'thumb' : 'item') + '/' + encodeURIComponent(uid);
-      },
-      createText: function (req) { return rpc('assets.createText', req || {}); },
-      updateText: function (req) { return rpc('assets.updateText', req || {}); }
-    },
-    ui: {
-      toast: function (text) { return rpc('ui.toast', { text: text }); },
-      openItem: function (uid) { return rpc('ui.openItem', { uid: uid }); },
-      openSidebarPage: function (pageId) { return rpc('ui.openSidebarPage', { pageId: pageId }); },
-      close: function () { return rpc('ui.close', {}); },
-      resize: function (height) { return rpc('ui.resize', { height: height }); }
-    },
-    notch: {
-      setBadge: function (key, count) { return rpc('notch.setBadge', { key: key, count: count }); },
-      setSummary: function (key, summary, progress) {
-        var p = { key: key, summary: summary };
-        if (typeof progress === 'number') p.progress = progress;
-        return rpc('notch.setSummary', p);
-      }
-    }
-  };
-})();
-`
+const HostSDKJS = `'use strict';(function(){var handlers={},ctx={theme:'light',locale:'zh-CN',visible:true};
+function rpc(m,p){return fetch('/__host/v1/rpc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({method:m,params:p||{}})}).then(function(r){return r.json().catch(function(){return{ok:false,error:{code:'host_unavailable',message:'RPC 响应不可解析'}};}).then(function(b){if(!b||b.ok!==true){var err=(b&&b.error)||{code:'host_unavailable',message:'未知错误'},e=new Error(err.message||err.code);e.code=err.code;throw e;}return b.result;});});}
+function emit(n,p){if((n==='context'||n==='theme')&&p){if(typeof p==='object'){for(var k in p){if(Object.prototype.hasOwnProperty.call(p,k))ctx[k]=p[k];}}else if(n==='theme'&&typeof p==='string')ctx.theme=p;}var l=handlers[n]||[];for(var i=0;i<l.length;i++){try{l[i](p);}catch(e){}}}
+window.addEventListener('assetry:event',function(ev){var d=ev&&ev.detail;if(d&&d.name)emit(d.name,d.payload);});
+window.addEventListener('message',function(ev){var d=ev&&ev.data;if(d&&d.__assetryEvent&&d.name)emit(d.name,d.payload);});
+document.addEventListener('visibilitychange',function(){ctx.visible=!document.hidden;emit('visibility',{visible:ctx.visible});});
+window.assetry={
+  host:{info:function(){return rpc('host.info',{}).then(function(i){if(i&&typeof i==='object'){if(i.theme)ctx.theme=i.theme;if(i.locale)ctx.locale=i.locale;if(i.hostVersion)ctx.hostVersion=i.hostVersion;}return i;});}},
+  context:function(){return Object.assign({},ctx);},
+  on:function(n,h){(handlers[n]=handlers[n]||[]).push(h);return function(){var l=handlers[n]||[],i=l.indexOf(h);if(i>=0)l.splice(i,1);};},
+  kv:{get:function(k){return rpc('kv.get',{key:k});},set:function(k,v,r){var p={key:k,value:v};if(typeof r==='number')p.ifRevision=r;return rpc('kv.set',p);},delete:function(k){return rpc('kv.delete',{key:k});},list:function(pf){return rpc('kv.list',{prefix:pf||''});},transact:function(ops,r){var p={ops:ops};if(typeof r==='number')p.ifRevision=r;return rpc('kv.transact',p);}},
+  assets:{search:function(q){return rpc('assets.search',q||{});},get:function(u){return rpc('assets.get',{uid:u});},readText:function(u){return rpc('assets.readText',{uid:u});},mediaUrl:function(u,rt){return'/__media/'+(rt==='thumb'?'thumb':'item')+'/'+encodeURIComponent(u);},createText:function(q){return rpc('assets.createText',q||{});},updateText:function(q){return rpc('assets.updateText',q||{});}},
+  ui:{toast:function(t){return rpc('ui.toast',{text:t});},openItem:function(u){return rpc('ui.openItem',{uid:u});},openSidebarPage:function(id){return rpc('ui.openSidebarPage',{pageId:id});},close:function(){return rpc('ui.close',{});},resize:function(h){return rpc('ui.resize',{height:h});}},
+  notch:{setBadge:function(k,c){return rpc('notch.setBadge',{key:k,count:c});},setSummary:function(k,s,pr){var p={key:k,summary:s};if(typeof pr==='number')p.progress=pr;return rpc('notch.setSummary',p);}}
+};})();`

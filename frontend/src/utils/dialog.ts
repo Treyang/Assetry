@@ -1,65 +1,31 @@
 import { nextTick, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 
-/** 原生弹层生命周期、关闭后焦点归还与 WebKit 点击坐标轻关闭兜底。 */
 export function useNativeDialog(open: Ref<boolean> | (() => boolean)) {
   const dialogRef = ref<HTMLDialogElement | null>(null)
   const readOpen = () => typeof open === 'function' ? open() : open.value
-  let outside: HTMLDialogElement | null = null
-  let previouslyFocused: HTMLElement | null = null
-
+  let outside: HTMLDialogElement | null = null, previouslyFocused: HTMLElement | null = null
+  const isOutside = (e: PointerEvent, d: HTMLDialogElement) => {
+    const r = d.getBoundingClientRect()
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom
+  }
   function restoreFocus() {
-    const target = previouslyFocused
-    previouslyFocused = null
-    if (target && target.isConnected && !target.hasAttribute('disabled')) {
-      window.requestAnimationFrame(() => {
-        if (target.isConnected) target.focus({ preventScroll: true })
-      })
-    }
+    const target = previouslyFocused; previouslyFocused = null
+    if (target?.isConnected && !target.hasAttribute('disabled')) window.requestAnimationFrame(() => { if (target.isConnected) target.focus({ preventScroll: true }) })
   }
-
-  function onNativeClose() {
-    restoreFocus()
-  }
-
-  watch(dialogRef, (dialog, prev) => {
-    prev?.removeEventListener('close', onNativeClose)
-    dialog?.addEventListener('close', onNativeClose)
-  })
-
+  const onNativeClose = () => restoreFocus()
+  watch(dialogRef, (d, prev) => { prev?.removeEventListener('close', onNativeClose); d?.addEventListener('close', onNativeClose) })
   const sync = async () => {
     await nextTick()
-    const dialog = dialogRef.value
-    if (!dialog) return
-    if (readOpen() && !dialog.open) {
+    const d = dialogRef.value; if (!d) return
+    if (readOpen() && !d.open) {
       previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
-      dialog.showModal()
-      // 若弹窗内未声明 autofocus，优先让 dialog 自身接管初始焦点，避免打开瞬间给首项导航钮套上刺眼焦点环。
-      if (!dialog.querySelector('[autofocus]') && dialog.hasAttribute('tabindex')) {
-        dialog.focus({ preventScroll: true })
-      }
-    } else if (!readOpen() && dialog.open) {
-      dialog.close()
-    }
+      d.showModal()
+      if (!d.querySelector('[autofocus]') && d.hasAttribute('tabindex')) d.focus({ preventScroll: true })
+    } else if (!readOpen() && d.open) d.close()
   }
   const stop = watch(readOpen, () => void sync(), { immediate: true })
-  onBeforeUnmount(() => {
-    stop()
-    dialogRef.value?.removeEventListener('close', onNativeClose)
-    outside = null
-    previouslyFocused = null
-  })
-  function outsideDown(event: PointerEvent) {
-    if ('closedBy' in HTMLDialogElement.prototype) return
-    const dialog = event.currentTarget as HTMLDialogElement
-    const rect = dialog.getBoundingClientRect()
-    outside = event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom ? dialog : null
-  }
-  function outsideUp(event: PointerEvent) {
-    if ('closedBy' in HTMLDialogElement.prototype) return
-    const dialog = event.currentTarget as HTMLDialogElement
-    const rect = dialog.getBoundingClientRect()
-    if (outside === dialog && (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) dialog.close()
-    outside = null
-  }
+  onBeforeUnmount(() => { stop(); dialogRef.value?.removeEventListener('close', onNativeClose); outside = null; previouslyFocused = null })
+  const outsideDown = (e: PointerEvent) => { if ('closedBy' in HTMLDialogElement.prototype) return; const d = e.currentTarget as HTMLDialogElement; outside = isOutside(e, d) ? d : null }
+  const outsideUp = (e: PointerEvent) => { if ('closedBy' in HTMLDialogElement.prototype) return; const d = e.currentTarget as HTMLDialogElement; if (outside === d && isOutside(e, d)) d.close(); outside = null }
   return { dialogRef, sync, outsideDown, outsideUp }
 }

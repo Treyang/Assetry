@@ -28,12 +28,10 @@ type Pairing struct {
 	TokenSHA256 string `json:"token_sha256"`
 	PairedAt    string `json:"paired_at"`
 }
-
 type pairingFile struct {
 	Version  int       `json:"version"`
 	Pairings []Pairing `json:"pairings"`
 }
-
 type PairingStore struct {
 	path  string
 	now   func() time.Time
@@ -50,10 +48,10 @@ func LoadPairingStore(path string, now func() time.Time) (*PairingStore, error) 
 	}
 	store := &PairingStore{path: path, now: now}
 	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return store, nil
+	}
 	if err != nil {
-		if os.IsNotExist(err) {
-			return store, nil
-		}
 		return nil, fmt.Errorf("读取浏览器扩展配对凭证失败: %w", err)
 	}
 	if len(strings.TrimSpace(string(data))) == 0 {
@@ -63,23 +61,22 @@ func LoadPairingStore(path string, now func() time.Time) (*PairingStore, error) 
 	if err := json.Unmarshal(data, &file); err != nil {
 		return nil, fmt.Errorf("浏览器扩展配对凭证文件内容损坏: %w", err)
 	}
-	for i, pair := range file.Pairings {
-		if !validExtensionID(pair.ExtensionID) {
-			return nil, fmt.Errorf("配对凭证第 %d 条的扩展 ID 不合法: %q", i+1, pair.ExtensionID)
+	for i, p := range file.Pairings {
+		if !validExtensionID(p.ExtensionID) {
+			return nil, fmt.Errorf("配对凭证第 %d 条的扩展 ID 不合法: %q", i+1, p.ExtensionID)
 		}
-		if len(pair.TokenSHA256) != sha256.Size*2 {
+		if len(p.TokenSHA256) != sha256.Size*2 {
 			return nil, fmt.Errorf("配对凭证第 %d 条的令牌摘要不合法", i+1)
 		}
-		if _, err := hex.DecodeString(pair.TokenSHA256); err != nil {
+		if _, err := hex.DecodeString(p.TokenSHA256); err != nil {
 			return nil, fmt.Errorf("配对凭证第 %d 条的令牌摘要不是十六进制: %w", i+1, err)
 		}
 	}
 	store.pairs = file.Pairings
 	return store, nil
 }
-
 func (s *PairingStore) Path() string { return s.path }
-
+func (s *PairingStore) Count() int   { s.mu.Lock(); defer s.mu.Unlock(); return len(s.pairs) }
 func (s *PairingStore) Add(extensionID, clientName string) (string, error) {
 	if !validExtensionID(extensionID) {
 		return "", fmt.Errorf("扩展 ID 不合法: %q", extensionID)
@@ -88,108 +85,81 @@ func (s *PairingStore) Add(extensionID, clientName string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	entry := Pairing{
-		ExtensionID: extensionID, ClientName: clientName,
-		TokenSHA256: hashToken(token), PairedAt: s.now().UTC().Format(time.RFC3339),
-	}
+	entry := Pairing{ExtensionID: extensionID, ClientName: clientName, TokenSHA256: hashToken(token), PairedAt: s.now().UTC().Format(time.RFC3339)}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := make([]Pairing, 0, len(s.pairs)+1)
-	for _, pair := range s.pairs {
-		if pair.ExtensionID != extensionID {
-			next = append(next, pair)
+	for _, p := range s.pairs {
+		if p.ExtensionID != extensionID {
+			next = append(next, p)
 		}
 	}
 	if len(next) >= MaxPairings {
 		return "", ErrPairingLimit
 	}
-	previous := s.pairs
+	prev := s.pairs
 	s.pairs = append(next, entry)
 	if err := s.saveLocked(); err != nil {
-		s.pairs = previous
+		s.pairs = prev
 		return "", err
 	}
 	return token, nil
 }
-
 func (s *PairingStore) Lookup(token string) (Pairing, bool) {
-	trimmed := strings.TrimSpace(token)
-	if trimmed == "" {
+	t := strings.TrimSpace(token)
+	if t == "" {
 		return Pairing{}, false
 	}
-	digest := hashToken(trimmed)
+	digest := hashToken(t)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var found Pairing
 	hit := false
-	for _, pair := range s.pairs {
-		if subtle.ConstantTimeCompare([]byte(pair.TokenSHA256), []byte(digest)) == 1 && !hit {
-			found, hit = pair, true
+	for _, p := range s.pairs {
+		if subtle.ConstantTimeCompare([]byte(p.TokenSHA256), []byte(digest)) == 1 && !hit {
+			found, hit = p, true
 		}
 	}
 	return found, hit
 }
-
 func (s *PairingStore) HealthProof(extensionID, nonce string) (string, bool) {
-	if !validHealthNonce(nonce) {
+	if len(nonce) < 16 || len(nonce) > 64 || strings.Trim(nonce, "0123456789abcdefABCDEF-_") != "" {
 		return "", false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, pair := range s.pairs {
-		if pair.ExtensionID == extensionID {
-			sum := sha256.Sum256([]byte("assetry-health-v1:" + pair.TokenSHA256 + ":" + extensionID + ":" + nonce))
+	for _, p := range s.pairs {
+		if p.ExtensionID == extensionID {
+			sum := sha256.Sum256([]byte("assetry-health-v1:" + p.TokenSHA256 + ":" + extensionID + ":" + nonce))
 			return hex.EncodeToString(sum[:]), true
 		}
 	}
 	return "", false
 }
-
-func validHealthNonce(nonce string) bool {
-	if len(nonce) < 16 || len(nonce) > 64 {
-		return false
-	}
-	for i := 0; i < len(nonce); i++ {
-		c := nonce[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '-' || c == '_') {
-			return false
-		}
-	}
-	return true
-}
-
 func (s *PairingStore) HasExtension(extensionID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, pair := range s.pairs {
-		if pair.ExtensionID == extensionID {
+	for _, p := range s.pairs {
+		if p.ExtensionID == extensionID {
 			return true
 		}
 	}
 	return false
 }
-
-func (s *PairingStore) Count() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.pairs)
-}
-
 func (s *PairingStore) RevokeAll() (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.pairs) == 0 {
 		return 0, nil
 	}
-	removed, previous := len(s.pairs), s.pairs
+	n, prev := len(s.pairs), s.pairs
 	s.pairs = nil
 	if err := s.saveLocked(); err != nil {
-		s.pairs = previous
+		s.pairs = prev
 		return 0, err
 	}
-	return removed, nil
+	return n, nil
 }
-
 func (s *PairingStore) saveLocked() error {
 	pairs := s.pairs
 	if pairs == nil {
@@ -197,7 +167,6 @@ func (s *PairingStore) saveLocked() error {
 	}
 	return writeConfigJSONAtomic(s.path, ".bridge-pairing-*.tmp", "配对凭证", pairingFile{Version: 1, Pairings: pairs})
 }
-
 func writeConfigJSONAtomic(path, tmpPattern, label string, payload any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -239,9 +208,7 @@ func writeConfigJSONAtomic(path, tmpPattern, label string, payload any) error {
 	}
 	return nil
 }
-
 func validExtensionID(id string) bool { return extensionIDPattern.MatchString(id) }
-
 func generateToken() (string, error) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
@@ -249,12 +216,10 @@ func generateToken() (string, error) {
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
-
 func hashToken(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
+	s := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(s[:])
 }
-
 func defaultBridgeConfigPath(fileName string) (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -262,5 +227,4 @@ func defaultBridgeConfigPath(fileName string) (string, error) {
 	}
 	return filepath.Join(dir, "assetry", fileName), nil
 }
-
 func DefaultPairingPath() (string, error) { return defaultBridgeConfigPath("bridge-pairing.json") }

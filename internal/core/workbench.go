@@ -1,40 +1,27 @@
 package core
 
 import (
-	"context"
-	"errors"
-	"fmt"
-	"os"
-	"path"
-	"path/filepath"
-	"strings"
-	"time"
-
 	"assetry/internal/core/identity"
 	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"assetry/internal/core/schema"
+	"context"
+	"errors"
+	"fmt"
 	"github.com/egoist/mygo/plugins/sqlite"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
 )
 
-var editableTextExts = map[string]bool{
-	".md": true, ".markdown": true, ".txt": true, ".json": true, ".jsonc": true, ".yaml": true, ".yml": true,
-	".toml": true, ".go": true, ".js": true, ".mjs": true, ".cjs": true, ".ts": true, ".tsx": true, ".jsx": true,
-	".py": true, ".html": true, ".htm": true, ".css": true, ".scss": true, ".less": true, ".sql": true,
-	".sh": true, ".zsh": true, ".bash": true, ".xml": true, ".csv": true, ".tsv": true, ".log": true,
-	".ini": true, ".conf": true, ".cfg": true, ".rb": true, ".java": true, ".c": true, ".h": true,
-	".cpp": true, ".hpp": true, ".swift": true, ".rs": true, ".php": true, ".kt": true, ".lua": true,
-	".tex": true, ".r": true, ".pl": true, ".vue": true, ".svelte": true,
-}
-
-func isEditableTextAsset(ext string, kind model.AssetKind) bool {
-	return model.IsSearchableTextKind(kind) || editableTextExts[model.NormalizeExt(ext)]
-}
+var editableTextExts = map[string]bool{".md": true, ".markdown": true, ".txt": true, ".json": true, ".jsonc": true, ".yaml": true, ".yml": true, ".toml": true, ".go": true, ".js": true, ".mjs": true, ".cjs": true, ".ts": true, ".tsx": true, ".jsx": true, ".py": true, ".html": true, ".htm": true, ".css": true, ".scss": true, ".less": true, ".sql": true, ".sh": true, ".zsh": true, ".bash": true, ".xml": true, ".csv": true, ".tsv": true, ".log": true, ".ini": true, ".conf": true, ".cfg": true, ".rb": true, ".java": true, ".c": true, ".h": true, ".cpp": true, ".hpp": true, ".swift": true, ".rs": true, ".php": true, ".kt": true, ".lua": true, ".tex": true, ".r": true, ".pl": true, ".vue": true, ".svelte": true}
 
 func (s *LibraryStore) CanEditItemText(item model.AssetItem) bool {
 	if s == nil || s.db == nil || s.IsLibraryReadOnly || item.RelativePath == "" || item.Space == model.ItemSpaceCollection ||
-		item.FileHealth.Missing || item.SizeBytes > libfs.MaxEditableTextBytes || !isEditableTextAsset(item.Ext, item.Kind) {
+		item.FileHealth.Missing || item.SizeBytes > libfs.MaxEditableTextBytes || !(model.IsSearchableTextKind(item.Kind) || editableTextExts[model.NormalizeExt(item.Ext)]) {
 		return false
 	}
 	if m, ok := s.MountForItem(item); ok {
@@ -42,80 +29,59 @@ func (s *LibraryStore) CanEditItemText(item model.AssetItem) bool {
 	}
 	return !s.hubMode && s.CurrentLocation != nil
 }
-
 func (s *LibraryStore) workbenchMountWritable(mountUID string) (model.Mount, error) {
-	if s == nil || s.db == nil {
-		return model.Mount{}, fmt.Errorf("数据库尚未初始化，无法执行文件夹操作")
-	}
-	if s.IsLibraryReadOnly {
-		return model.Mount{}, fmt.Errorf("当前处于只读保护模式，无法执行文件夹操作")
+	if err := s.requireDBWritable("执行文件夹操作"); err != nil {
+		return model.Mount{}, err
 	}
 	m, ok := s.MountByUID(mountUID)
 	if !ok {
 		return model.Mount{}, fmt.Errorf("找不到挂载文件夹: %s", mountUID)
 	}
-	if m.State != model.MountStateOnline {
-		return model.Mount{}, fmt.Errorf("文件夹「%s」当前离线或已移除，无法执行文件夹操作", m.DisplayName)
-	}
-	if !m.Capability.CanWrite() {
-		return model.Mount{}, fmt.Errorf("文件夹「%s」已设为只读保护，无法执行文件夹操作", m.DisplayName)
+	if m.State != model.MountStateOnline || !m.Capability.CanWrite() {
+		return model.Mount{}, fmt.Errorf("文件夹「%s」离线或只读保护，无法执行文件夹操作", m.DisplayName)
 	}
 	return m, nil
 }
-
 func (s *LibraryStore) checkWorkbenchItemWritable(item model.AssetItem) error {
-	if s == nil || s.db == nil {
-		return fmt.Errorf("数据库尚未初始化，无法编辑文件")
-	}
-	if s.IsLibraryReadOnly {
-		return fmt.Errorf("当前处于只读保护模式，无法编辑文件")
+	if err := s.requireDBWritable("编辑文件"); err != nil {
+		return err
 	}
 	if item.RelativePath == "" || item.Space == model.ItemSpaceCollection {
 		return fmt.Errorf("该条目不是挂载空间内的文件，无法编辑")
 	}
-	m, ok := s.MountForItem(item)
-	if !ok {
-		return fmt.Errorf("条目缺少有效的归属文件夹，编辑操作已拦截")
-	}
-	if m.State != model.MountStateOnline {
-		return fmt.Errorf("文件夹「%s」当前离线或已移除，无法编辑文件", m.DisplayName)
-	}
-	if !m.Capability.CanWrite() {
-		return fmt.Errorf("文件夹「%s」已设为只读保护，编辑操作已拦截", m.DisplayName)
+	if m, ok := s.MountForItem(item); !ok || m.State != model.MountStateOnline || !m.Capability.CanWrite() {
+		return fmt.Errorf("条目所属文件夹缺失、离线或只读保护，编辑操作已拦截")
 	}
 	return nil
 }
-
 func (s *LibraryStore) itemByMountRelPath(mountID int64, relPath string) (model.AssetItem, bool) {
-	if mountID <= 0 || relPath == "" {
-		return model.AssetItem{}, false
-	}
-	for i := range s.baseItems {
-		if s.baseItems[i].MountID == mountID && s.baseItems[i].RelativePath == relPath {
-			return cloneItem(s.baseItems[i]), true
+	if mountID > 0 && relPath != "" {
+		for i := range s.baseItems {
+			if s.baseItems[i].MountID == mountID && s.baseItems[i].RelativePath == relPath {
+				return cloneItem(s.baseItems[i]), true
+			}
 		}
 	}
 	return model.AssetItem{}, false
 }
-
 func sanitizeWorkbenchFileStem(raw string) string {
 	var b strings.Builder
 	for _, r := range raw {
-		switch {
-		case r < 0x20 || r == 0x7f:
-		case strings.ContainsRune(`/\\:*?"<>|`, r):
-			b.WriteRune('-')
-		default:
-			b.WriteRune(r)
+		if r < 0x20 || r == 0x7f {
+			continue
 		}
+		if strings.ContainsRune(`/\\:*?"<>|`, r) {
+			r = '-'
+		}
+		b.WriteRune(r)
 	}
 	return model.TruncateRunes(strings.Trim(b.String(), " ._"), 120)
 }
 
-func markdownFileNameFor(title string) (fileName, stem string) {
+func markdownFileNameFor(title string) (string, string) {
 	cleaned := firstNonEmpty(sanitizeWorkbenchFileStem(title), "未命名笔记")
 	if strings.EqualFold(filepath.Ext(cleaned), ".md") {
-		stem = firstNonEmpty(sanitizeWorkbenchFileStem(strings.TrimSuffix(cleaned, filepath.Ext(cleaned))), "未命名笔记")
+		stem := firstNonEmpty(sanitizeWorkbenchFileStem(strings.TrimSuffix(cleaned, filepath.Ext(cleaned))), "未命名笔记")
 		return stem + ".md", stem
 	}
 	return cleaned + ".md", cleaned
@@ -129,17 +95,13 @@ func editableBodyForKind(kind model.AssetKind, absPath string) (string, error) {
 }
 
 type authoredFileSpec struct {
-	mount                   model.Mount
-	relDir, fileName, title string
-	content                 string
-	sourceUIDs              []string
-	exactName               bool
+	mount                            model.Mount
+	relDir, fileName, title, content string
+	sourceUIDs                       []string
+	exactName                        bool
 }
 
-func (s *LibraryStore) indexNewMountFile(
-	mountID int64, relPath, absPath, explicitTitle, precomputedSha string,
-	tier model.AssetTier, tierLocked bool, cleanupOnErr bool,
-) (model.AssetItem, error) {
+func (s *LibraryStore) indexNewMountFile(mountID int64, relPath, absPath, explicitTitle, precomputedSha string, tier model.AssetTier, tierLocked, cleanupOnErr bool) (model.AssetItem, error) {
 	if rt := s.ingestRuntime; rt != nil {
 		rt.RegisterMountInflight(mountID, relPath)
 		defer rt.RemoveMountInflight(mountID, relPath)
@@ -148,12 +110,11 @@ func (s *LibraryStore) indexNewMountFile(
 		if !cleanupOnErr {
 			return nil
 		}
-		err := os.Remove(absPath)
-		if err == nil || os.IsNotExist(err) {
-			libfs.SyncDirBestEffort(filepath.Dir(absPath))
-			return nil
+		if err := os.Remove(absPath); err != nil && !os.IsNotExist(err) {
+			return err
 		}
-		return err
+		libfs.SyncDirBestEffort(filepath.Dir(absPath))
+		return nil
 	}
 	now := s.nowFn()
 	info, err := os.Stat(absPath)
@@ -170,23 +131,17 @@ func (s *LibraryStore) indexNewMountFile(
 	}
 	fileBase := filepath.Base(absPath)
 	ext := filepath.Ext(fileBase)
-	kind := model.AssetKindFromFileExt(ext)
-	title := firstNonEmpty(strings.TrimSpace(explicitTitle), strings.TrimSuffix(fileBase, ext), fileBase)
+	kind, title := model.AssetKindFromFileExt(ext), firstNonEmpty(strings.TrimSpace(explicitTitle), strings.TrimSuffix(fileBase, ext), fileBase)
 	body, err := editableBodyForKind(kind, absPath)
 	if err != nil {
 		_ = removeFile()
 		return model.AssetItem{}, err
 	}
 	item := ingest.BuildFileItemForKind(absPath, ext, kind, title, info.Size(), now)
-	item.UID, item.Storage, item.RelativePath = identity.NewULID(now), "in_place", relPath
-	item.MountID, item.Space, item.AssetTier, item.TierLocked = mountID, model.ItemSpaceMount, tier, tierLocked
-	item.Sha256, item.SizeBytes = sha, info.Size()
+	item.UID, item.Storage, item.RelativePath, item.MountID, item.Space, item.AssetTier, item.TierLocked, item.Sha256, item.SizeBytes = identity.NewULID(now), "in_place", relPath, mountID, model.ItemSpaceMount, tier, tierLocked, sha, info.Size()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	saved, err := s.newDBStore().insertItem(ctx, ingest.ItemRecord{
-		Item: item, Storage: "in_place", RelPath: relPath, Name: title, Ext: ext,
-		Size: info.Size(), Mtime: info.ModTime().UnixMilli(), Sha256: sha, SourcePath: absPath, Body: body,
-	})
+	saved, err := s.newDBStore().insertItem(ctx, ingest.ItemRecord{Item: item, Storage: "in_place", RelPath: relPath, Name: title, Ext: ext, Size: info.Size(), Mtime: info.ModTime().UnixMilli(), Sha256: sha, SourcePath: absPath, Body: body})
 	if err != nil {
 		if rmErr := removeFile(); rmErr != nil {
 			return model.AssetItem{}, fmt.Errorf("%w（清理新建文件失败: %v，残留: %s）", err, rmErr, absPath)
@@ -214,9 +169,7 @@ func (s *LibraryStore) createAuthoredFile(spec authoredFileSpec) (model.AssetIte
 		expectedRel = path.Join(path.Clean(spec.relDir), spec.fileName)
 	}
 	if spec.exactName && finalRelPath != expectedRel {
-		if rmErr := os.Remove(absPath); rmErr != nil && !os.IsNotExist(rmErr) {
-			return model.AssetItem{}, fmt.Errorf("目标文件名已被占用，且清理刚创建的文件失败: %v（残留: %s）", rmErr, absPath)
-		}
+		_ = os.Remove(absPath)
 		return model.AssetItem{}, fmt.Errorf("目标文件已存在（同名文件占用了该路径），请刷新后重试: %s", expectedRel)
 	}
 	inserted, err := s.indexNewMountFile(spec.mount.ID, finalRelPath, absPath, spec.title, "", spec.mount.DefaultTier.DefaultTierForAuthoredFile(), false, true)
@@ -229,7 +182,7 @@ func (s *LibraryStore) createAuthoredFile(spec authoredFileSpec) (model.AssetIte
 			rbErr := s.rollbackAuthoredFile(ctx, s.newDBStore(), inserted, absPath)
 			cancel()
 			if rbErr != nil {
-				return model.AssetItem{}, fmt.Errorf("写入血缘关联失败: %w（回滚新建文件也失败: %v）", err, rbErr)
+				return model.AssetItem{}, fmt.Errorf("写入血缘关联失败: %w（回滚失败: %v）", err, rbErr)
 			}
 			return model.AssetItem{}, fmt.Errorf("写入血缘关联失败: %w", err)
 		}
@@ -249,12 +202,7 @@ func (s *LibraryStore) createAuthoredFile(spec authoredFileSpec) (model.AssetIte
 func (s *LibraryStore) rollbackAuthoredFile(ctx context.Context, ds *dbStore, inserted model.AssetItem, absPath string) error {
 	var errs []string
 	if id := itemDBID(inserted); id > 0 {
-		if _, err := ds.db.Transaction(ctx, []sqlite.Statement{
-			{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
-			{SQL: `DELETE FROM item_tags WHERE item_id = ?`, Args: []any{id}},
-			{SQL: `DELETE FROM ocr_text WHERE item_id = ?`, Args: []any{id}},
-			{SQL: `DELETE FROM items WHERE id = ?`, Args: []any{id}},
-		}); err != nil {
+		if _, err := ds.db.Transaction(ctx, []sqlite.Statement{{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}}, {SQL: `DELETE FROM item_tags WHERE item_id = ?`, Args: []any{id}}, {SQL: `DELETE FROM ocr_text WHERE item_id = ?`, Args: []any{id}}, {SQL: `DELETE FROM items WHERE id = ?`, Args: []any{id}}}); err != nil {
 			errs = append(errs, err.Error())
 		}
 	}
@@ -282,7 +230,7 @@ func (s *LibraryStore) CreateMountMarkdown(mountUID, relDir, title, initialConte
 	if initialContent == "" {
 		initialContent = fmt.Sprintf("# %s\n\n", stem)
 	}
-	return s.createAuthoredFile(authoredFileSpec{mount: m, relDir: relDir, fileName: fileName, title: stem, content: initialContent, sourceUIDs: sourceUIDs})
+	return s.createAuthoredFile(authoredFileSpec{m, relDir, fileName, stem, initialContent, sourceUIDs, false})
 }
 
 func (s *LibraryStore) OpenOrCreateJournalToday(mountUID string, now time.Time) (model.AssetItem, bool, error) {
@@ -291,17 +239,11 @@ func (s *LibraryStore) OpenOrCreateJournalToday(mountUID string, now time.Time) 
 		return model.AssetItem{}, false, fmt.Errorf("找不到挂载文件夹: %s", mountUID)
 	}
 	if now.IsZero() {
-		if s.nowFn != nil {
-			now = s.nowFn()
-		} else {
-			now = time.Now()
-		}
+		now = s.triageNow()
 	}
-	year, month, day := now.Date()
-	dirRel := fmt.Sprintf("%04d/%02d", year, int(month))
-	title := fmt.Sprintf("%04d-%02d-%02d", year, int(month), day)
-	fileName := title + ".md"
-	relPath := path.Join(dirRel, fileName)
+	y, mo, d := now.Date()
+	dirRel, title := fmt.Sprintf("%04d/%02d", y, int(mo)), fmt.Sprintf("%04d-%02d-%02d", y, int(mo), d)
+	fileName, relPath := title+".md", path.Join(dirRel, title+".md")
 	if existing, found := s.itemByMountRelPath(m.ID, relPath); found {
 		return existing, false, nil
 	}
@@ -323,10 +265,7 @@ func (s *LibraryStore) OpenOrCreateJournalToday(mountUID string, now time.Time) 
 	if err := libfs.EnsureSubdirsInMount(writable.RootPath, dirRel); err != nil {
 		return model.AssetItem{}, false, err
 	}
-	created, err := s.createAuthoredFile(authoredFileSpec{
-		mount: writable, relDir: dirRel, fileName: fileName, title: title,
-		content: fmt.Sprintf("# %s\n\n", title), exactName: true,
-	})
+	created, err := s.createAuthoredFile(authoredFileSpec{writable, dirRel, fileName, title, fmt.Sprintf("# %s\n\n", title), nil, true})
 	return created, err == nil, err
 }
 
@@ -462,10 +401,7 @@ func (s *LibraryStore) persistEditedTextItem(item model.AssetItem, relPath strin
 	if err != nil {
 		return err
 	}
-	stmts := append([]sqlite.Statement{{
-		SQL:  `UPDATE items SET size = ?, mtime = ?, sha256 = ?, body = ?, asset_tier = ?, tier_locked = ?, updated_at = ? WHERE id = ?`,
-		Args: []any{snap.Size, snap.MtimeNs / int64(time.Millisecond), snap.Sha256, schema.NullableString(body), nullableTier(tier), boolToInt(tierLocked), s.nowFn().UnixMilli(), id},
-	}}, fts...)
+	stmts := append([]sqlite.Statement{{SQL: `UPDATE items SET size = ?, mtime = ?, sha256 = ?, body = ?, asset_tier = ?, tier_locked = ?, updated_at = ? WHERE id = ?`, Args: []any{snap.Size, snap.MtimeNs / int64(time.Millisecond), snap.Sha256, schema.NullableString(body), nullableTier(tier), boolToInt(tierLocked), s.nowFn().UnixMilli(), id}}}, fts...)
 	if _, err := ds.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("更新条目与搜索索引失败: %w", err)
 	}
@@ -491,18 +427,14 @@ func (s *LibraryStore) RenameMountItem(itemID, newFileName string) (model.AssetI
 	if !ok {
 		return model.AssetItem{}, fmt.Errorf("条目缺少有效的归属文件夹，无法重命名")
 	}
-	oldRelPath := item.RelativePath
-	oldBase := filepath.Base(filepath.FromSlash(oldRelPath))
+	oldRelPath, oldBase := item.RelativePath, filepath.Base(filepath.FromSlash(item.RelativePath))
 	newRelPath, newAbsPath, err := libfs.RenameFileInMount(root, oldRelPath, newFileName)
-	if err != nil {
-		return model.AssetItem{}, err
-	}
-	if newRelPath == oldRelPath {
-		return item, nil
+	if err != nil || newRelPath == oldRelPath {
+		return item, err
 	}
 	if err := s.persistRenamedItem(item, newRelPath, newAbsPath); err != nil {
 		if _, _, undoErr := libfs.RenameFileInMount(root, newRelPath, oldBase); undoErr != nil {
-			return model.AssetItem{}, fmt.Errorf("%w（磁盘文件已改名为 %s，改回原名也失败: %v）", err, newRelPath, undoErr)
+			return model.AssetItem{}, fmt.Errorf("%w（改回原名也失败: %v）", err, undoErr)
 		}
 		return model.AssetItem{}, fmt.Errorf("%w（已把磁盘文件改回原名 %s）", err, oldRelPath)
 	}
@@ -528,8 +460,7 @@ func (s *LibraryStore) persistRenamedItem(item model.AssetItem, newRelPath, newA
 	}
 	fileBase := filepath.Base(newAbsPath)
 	ext := filepath.Ext(fileBase)
-	title := firstNonEmpty(strings.TrimSuffix(fileBase, ext), fileBase)
-	kind := model.AssetKindFromFileExt(ext)
+	title, kind := firstNonEmpty(strings.TrimSuffix(fileBase, ext), fileBase), model.AssetKindFromFileExt(ext)
 	body, err := editableBodyForKind(kind, newAbsPath)
 	if err != nil {
 		return err
@@ -545,10 +476,7 @@ func (s *LibraryStore) persistRenamedItem(item model.AssetItem, newRelPath, newA
 	if err != nil {
 		return err
 	}
-	stmts := append([]sqlite.Statement{{
-		SQL:  `UPDATE items SET rel_path = ?, name = ?, ext = ?, kind = ?, body = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`,
-		Args: []any{newRelPath, title, ext, string(kind), schema.NullableString(body), info.Size(), info.ModTime().UnixMilli(), inode, s.nowFn().UnixMilli(), id},
-	}}, fts...)
+	stmts := append([]sqlite.Statement{{SQL: `UPDATE items SET rel_path = ?, name = ?, ext = ?, kind = ?, body = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`, Args: []any{newRelPath, title, ext, string(kind), schema.NullableString(body), info.Size(), info.ModTime().UnixMilli(), inode, s.nowFn().UnixMilli(), id}}}, fts...)
 	if _, err := ds.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("更新重命名条目失败: %w", err)
 	}

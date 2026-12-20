@@ -1,23 +1,20 @@
 package core
 
 import (
+	"assetry/internal/core/ai"
 	"context"
 	"fmt"
 	"strings"
-
-	"assetry/internal/core/ai"
 )
 
 func (s *LibraryStore) AISettings() ai.AISettings {
-	if s == nil || strings.TrimSpace(s.aiConfigPath) == "" {
-		return ai.DefaultAISettings()
-	}
-	if settings, err := ai.LoadAISettings(s.aiConfigPath); err == nil {
-		return settings
+	if s != nil && strings.TrimSpace(s.aiConfigPath) != "" {
+		if settings, err := ai.LoadAISettings(s.aiConfigPath); err == nil {
+			return settings
+		}
 	}
 	return ai.DefaultAISettings()
 }
-
 func (s *LibraryStore) AISettingsLoadError() error {
 	if s == nil || strings.TrimSpace(s.aiConfigPath) == "" {
 		return nil
@@ -25,13 +22,9 @@ func (s *LibraryStore) AISettingsLoadError() error {
 	_, err := ai.LoadAISettings(s.aiConfigPath)
 	return err
 }
-
 func (s *LibraryStore) TestAIProvider(ctx context.Context, provider ai.AIProvider, modelName string) (string, error) {
-	return s.TestAIConnection(ctx, ai.AIConfig{
-		Enabled: true, BaseURL: provider.BaseURL, Model: modelName, APIKey: provider.APIKey, TimeoutSec: provider.TimeoutSec,
-	})
+	return s.TestAIConnection(ctx, ai.AIConfig{Enabled: true, BaseURL: provider.BaseURL, Model: modelName, APIKey: provider.APIKey, TimeoutSec: provider.TimeoutSec})
 }
-
 func (s *LibraryStore) FetchAIModels(ctx context.Context, provider ai.AIProvider) ([]string, error) {
 	if _, err := ai.BuildModelsURL(provider.BaseURL); err != nil {
 		return nil, err
@@ -40,9 +33,7 @@ func (s *LibraryStore) FetchAIModels(ctx context.Context, provider ai.AIProvider
 	if !ok {
 		return nil, fmt.Errorf("当前 AI 客户端不支持拉取模型列表")
 	}
-	models, err := lister.ListModels(ctx, ai.NormalizeAIConfig(ai.AIConfig{
-		Enabled: true, BaseURL: provider.BaseURL, APIKey: provider.APIKey, TimeoutSec: provider.TimeoutSec,
-	}))
+	models, err := lister.ListModels(ctx, ai.NormalizeAIConfig(ai.AIConfig{Enabled: true, BaseURL: provider.BaseURL, APIKey: provider.APIKey, TimeoutSec: provider.TimeoutSec}))
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +46,6 @@ func (s *LibraryStore) FetchAIModels(ctx context.Context, provider ai.AIProvider
 	}
 	return models, nil
 }
-
 func (s *LibraryStore) UpdateAISettings(settings ai.AISettings) error {
 	if s == nil || strings.TrimSpace(s.aiConfigPath) == "" {
 		return errAIConfigPathUnset
@@ -66,9 +56,5 @@ func (s *LibraryStore) UpdateAISettings(settings ai.AISettings) error {
 	if err != nil {
 		return err
 	}
-	s.invalidateAISummaryGeneration()
-	if s.db != nil && !s.IsLibraryReadOnly && !s.IsLibraryDisconnected {
-		return s.updateAIStatusRows(map[string]string{aiTitleStatusProcessing: aiTitleStatusPending})
-	}
-	return nil
+	return s.afterSaveAIConfig()
 }

@@ -1,119 +1,91 @@
 package facade
 
 import (
+	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo"
 	"strings"
 	"sync/atomic"
-
-	"assetry/internal/core"
-	"assetry/internal/core/model"
-	"github.com/egoist/mygo"
 )
 
-// SystemHooks 收口系统打开、剪贴板、对话框、文档监听与全局状态通知回调。
-type SystemHooks struct {
-	OpenHandler                 func(action, target string) error
-	ClipboardWriter             func(text string) error
-	DropIngest                  func(paths []string, targetMountUID string) (int, error)
-	RescanMount                 func(mountUID string) error
-	OnStateChanged              func(reason string)
-	PickDirectoryHandler        func(title string) (string, error)
-	PickFileHandler             func(title string) (string, error)
-	SaveDialogHandler           func(title, defaultName string) (string, error)
-	WatchDocument               func(itemID, absPath string)
-	TextFileSaved               func(itemID, absPath string, mtimeNs int64)
-	GetBannerToast              func() string
-	GetDesktopIntegrationStatus func() DesktopIntegrationStatusDTO
-	SetOpenAtLogin              func(enabled bool) (DesktopIntegrationStatusDTO, error)
-}
-
-// BackgroundHooks 收口后台队列触发与本地环回推理互斥回调。
-type BackgroundHooks struct {
-	TriggerOCR         func()
-	TriggerAISummary   func()
-	TriggerEmbeddings  func()
-	BeginAIActionLocal func()
-	EndAIActionLocal   func()
-}
-
-// BridgeHooks 收口浏览器扩展本地桥接状态与配对管理回调。
-type BridgeHooks struct {
-	GetBridgeStatus func() BridgeStatusDTO
-	ResolvePairing  func(approve bool) error
-	RevokePairings  func() error
-}
-
-// PreferenceHooks 收口本地界面偏好与智能视图持久化回调。
-type PreferenceHooks struct {
-	GetPreferences  func() PreferencesDTO
-	SavePreferences func(PreferencesDTO) (PreferencesDTO, error)
-	SaveSmartViews  func(views []SmartViewPresetDTO) ([]SmartViewPresetDTO, error)
-}
-
-// PluginHooks 收口插件管理与原生插件槽位回调（facade 保持零依赖 plugin/mygo/ui）。
-type PluginHooks struct {
-	ListPlugins        func() ([]PluginInfoDTO, error)
-	RescanPlugins      func() ([]PluginInfoDTO, error)
-	EnablePlugin       func(pluginID string, permissions []string) (PluginInfoDTO, error)
-	DisablePlugin      func(pluginID string) (PluginInfoDTO, error)
-	UninstallPlugin    func(pluginID string, removeData bool) error
-	SetMountPluginView func(mountUID, viewKey string) error
-	GetMountPluginView func(mountUID string) (string, error)
-	SetPluginSlot      func(req PluginSlotRequest) error
-}
-
-// CaptureHooks 收口零 TCC 截屏接管状态与还原回调。
-type CaptureHooks struct {
-	GetCaptureStatus        func() (CaptureStatusDTO, error)
-	SetCaptureTakeover      func(req SetCaptureTakeoverRequest) (CaptureStatusDTO, error)
-	RestoreScreencaptureNow func() (CaptureStatusDTO, error)
-}
-
-// Options 是能力门面的全部外部依赖；生产环境填 Store 与分组钩子，其余留空走 mygo 默认实现。
-type Options struct {
-	Store      *core.LibraryStore
-	RunOnMain  func(func())
-	System     SystemHooks
-	Background BackgroundHooks
-	Bridge     BridgeHooks
-	Preference PreferenceHooks
-	Plugin     PluginHooks
-	Capture    CaptureHooks
-}
-
-// Service 是暴露给 Vue 3 主窗的 Go 能力门面；全部 LibraryStore 读写经 dispatchMain 主线程串行。
-type Service struct {
-	store     *core.LibraryStore
-	runOnMain func(func())
-	sys       SystemHooks
-	bg        BackgroundHooks
-	bridge    BridgeHooks
-	prefs     PreferenceHooks
-	plugins   PluginHooks
-	capture   CaptureHooks
-
-	bootstrapCacheValid  bool
-	bootstrapCacheRev    int64
-	bootstrapCacheUndo   bool
-	bootstrapCacheRO     bool
-	bootstrapCacheHubDir string
-	bootstrapCacheResp   BootstrapResponse
-
-	searchCacheRev  int64
-	searchCache     map[string]*searchCacheEntry
-	searchCacheKeys []string
-}
-
-// searchCacheEntry 按 (revision, baseFilterKey) 缓存的完整查询结果（不含 Offset/Limit）。
-type searchCacheEntry struct {
-	Groups        []model.ItemGroup
-	AvailableExts []ExtCountDTO
-	TopTags       []TagCountDTO
-	// MatchIDs 为关键词命中条目的库内数字 id（按结果顺序），供 M5 hybrid 的 RRF 融合取关键词排名。
-	MatchIDs []int64
-}
+type (
+	SystemHooks struct {
+		OpenHandler                           func(string, string) error
+		SaveDialogHandler                     func(string, string) (string, error)
+		ClipboardWriter                       func(string) error
+		DropIngest                            func([]string, string) (int, error)
+		RescanMount                           func(string) error
+		OnStateChanged                        func(string)
+		PickDirectoryHandler, PickFileHandler func(string) (string, error)
+		WatchDocument                         func(string, string)
+		TextFileSaved                         func(string, string, int64)
+		GetBannerToast                        func() string
+		GetDesktopIntegrationStatus           func() DesktopIntegrationStatusDTO
+		SetOpenAtLogin                        func(bool) (DesktopIntegrationStatusDTO, error)
+	}
+	BackgroundHooks struct{ TriggerOCR, TriggerAISummary, TriggerEmbeddings, BeginAIActionLocal, EndAIActionLocal func() }
+	BridgeHooks     struct {
+		GetBridgeStatus func() BridgeStatusDTO
+		ResolvePairing  func(bool) error
+		RevokePairings  func() error
+	}
+	PreferenceHooks struct {
+		GetPreferences  func() PreferencesDTO
+		SavePreferences func(PreferencesDTO) (PreferencesDTO, error)
+		SaveSmartViews  func([]SmartViewPresetDTO) ([]SmartViewPresetDTO, error)
+	}
+	PluginHooks struct {
+		ListPlugins, RescanPlugins func() ([]PluginInfoDTO, error)
+		EnablePlugin               func(string, []string) (PluginInfoDTO, error)
+		DisablePlugin              func(string) (PluginInfoDTO, error)
+		UninstallPlugin            func(string, bool) error
+		SetMountPluginView         func(string, string) error
+		GetMountPluginView         func(string) (string, error)
+		SetPluginSlot              func(PluginSlotRequest) error
+	}
+	CaptureHooks struct {
+		GetCaptureStatus, RestoreScreencaptureNow func() (CaptureStatusDTO, error)
+		SetCaptureTakeover                        func(SetCaptureTakeoverRequest) (CaptureStatusDTO, error)
+	}
+	Options struct {
+		Store      *core.LibraryStore
+		RunOnMain  func(func())
+		System     SystemHooks
+		Background BackgroundHooks
+		Bridge     BridgeHooks
+		Preference PreferenceHooks
+		Plugin     PluginHooks
+		Capture    CaptureHooks
+	}
+	Service struct {
+		store                                                     *core.LibraryStore
+		runOnMain                                                 func(func())
+		sys                                                       SystemHooks
+		bg                                                        BackgroundHooks
+		bridge                                                    BridgeHooks
+		prefs                                                     PreferenceHooks
+		plugins                                                   PluginHooks
+		capture                                                   CaptureHooks
+		bootstrapCacheValid, bootstrapCacheUndo, bootstrapCacheRO bool
+		bootstrapCacheRev, searchCacheRev                         int64
+		bootstrapCacheHubDir                                      string
+		bootstrapCacheResp                                        BootstrapResponse
+		searchCache                                               map[string]*searchCacheEntry
+		searchCacheKeys                                           []string
+		mediaCache                                                *mediaFileCache
+	}
+	searchPageKey    struct{ offset, limit int }
+	searchCacheEntry struct {
+		Groups        []model.ItemGroup
+		AvailableExts []ExtCountDTO
+		TopTags       []TagCountDTO
+		MatchIDs      []int64
+		Pages         map[searchPageKey]SearchResponse
+	}
+)
 
 var (
 	errNoStore               = errors.New("尚未连接资产库：能力门面缺少 LibraryStore")
@@ -126,26 +98,12 @@ var (
 )
 
 const (
-	defaultSearchLimit    = 300
-	maxSearchLimit        = 1000
-	topTagLimit           = 12
-	mediaScheme           = "assetry-media"
-	maxTreeDepth          = 3
-	maxSearchCacheEntries = 16
+	defaultSearchLimit, maxSearchLimit, topTagLimit, maxTreeDepth, maxSearchCacheEntries = 300, 1000, 12, 3, 16
+	mediaScheme                                                                          = "assetry-media"
 )
 
-// NewService 构造能力门面并补齐 mygo 默认系统处理器。
 func NewService(opts Options) *Service {
-	s := &Service{
-		store:     opts.Store,
-		runOnMain: opts.RunOnMain,
-		sys:       opts.System,
-		bg:        opts.Background,
-		bridge:    opts.Bridge,
-		prefs:     opts.Preference,
-		plugins:   opts.Plugin,
-		capture:   opts.Capture,
-	}
+	s := &Service{store: opts.Store, runOnMain: opts.RunOnMain, sys: opts.System, bg: opts.Background, bridge: opts.Bridge, prefs: opts.Preference, plugins: opts.Plugin, capture: opts.Capture, mediaCache: newMediaFileCache()}
 	if s.runOnMain == nil {
 		s.runOnMain = mygo.RunOnMain
 	}
@@ -155,32 +113,28 @@ func NewService(opts Options) *Service {
 	if s.sys.ClipboardWriter == nil {
 		s.sys.ClipboardWriter = func(text string) error { mygo.Clipboard.WriteText(text); return nil }
 	}
-	if s.sys.PickDirectoryHandler == nil {
-		s.sys.PickDirectoryHandler = func(title string) (string, error) {
-			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: title, ButtonLabel: "选择文件夹", Directory: true, CreateDirectories: true})
-			if err != nil || len(paths) == 0 {
+	pick := func(dir bool, label string) func(string) (string, error) {
+		return func(title string) (string, error) {
+			if paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: title, ButtonLabel: label, Directory: dir, CreateDirectories: dir}); err != nil || len(paths) == 0 {
 				return "", err
+			} else {
+				return paths[0], nil
 			}
-			return paths[0], nil
 		}
+	}
+	if s.sys.PickDirectoryHandler == nil {
+		s.sys.PickDirectoryHandler = pick(true, "选择文件夹")
 	}
 	if s.sys.PickFileHandler == nil {
-		s.sys.PickFileHandler = func(title string) (string, error) {
-			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: title, ButtonLabel: "选择文件"})
-			if err != nil || len(paths) == 0 {
-				return "", err
-			}
-			return paths[0], nil
-		}
+		s.sys.PickFileHandler = pick(false, "选择文件")
 	}
 	if s.sys.SaveDialogHandler == nil {
-		s.sys.SaveDialogHandler = func(title, defaultName string) (string, error) {
-			return mygo.Dialog.Save(mygo.SaveDialogOptions{Title: title, ButtonLabel: "导出", DefaultPath: defaultName})
+		s.sys.SaveDialogHandler = func(title, def string) (string, error) {
+			return mygo.Dialog.Save(mygo.SaveDialogOptions{Title: title, ButtonLabel: "导出", DefaultPath: def})
 		}
 	}
 	return s
 }
-
 func defaultOpenHandler(action, target string) error {
 	isURL := strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")
 	switch action {
@@ -202,7 +156,6 @@ func defaultOpenHandler(action, target string) error {
 		return mygo.Shell.OpenPath(target)
 	}
 }
-
 func (s *Service) dispatchMain(ctx context.Context, fn func() error) error {
 	if fn == nil {
 		return nil
@@ -229,7 +182,14 @@ func (s *Service) dispatchMain(ctx context.Context, fn func() error) error {
 				done <- err
 				return
 			}
-			done <- runGuarded(fn)
+			done <- func() (err error) {
+				defer func() {
+					if r := recover(); r != nil {
+						err = fmt.Errorf("主线程执行异常：%v", r)
+					}
+				}()
+				return fn()
+			}()
 		})
 	}()
 	select {
@@ -239,17 +199,7 @@ func (s *Service) dispatchMain(ctx context.Context, fn func() error) error {
 		return ctx.Err()
 	}
 }
-
-func runGuarded(fn func() error) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("主线程执行异常：%v", r)
-		}
-	}()
-	return fn()
-}
-
-func (s *Service) withStore(ctx context.Context, fn func(st *core.LibraryStore) error) error {
+func (s *Service) withStore(ctx context.Context, fn func(*core.LibraryStore) error) error {
 	return s.dispatchMain(ctx, func() error {
 		if s.store == nil {
 			return errNoStore
@@ -260,63 +210,59 @@ func (s *Service) withStore(ctx context.Context, fn func(st *core.LibraryStore) 
 		return fn(s.store)
 	})
 }
-
-func callStore[T any](s *Service, ctx context.Context, fn func(st *core.LibraryStore) (T, error)) (T, error) {
+func callStore[T any](s *Service, ctx context.Context, fn func(*core.LibraryStore) (T, error)) (T, error) {
 	var out T
-	err := s.withStore(ctx, func(st *core.LibraryStore) error {
+	return out, s.withStore(ctx, func(st *core.LibraryStore) error {
 		v, e := fn(st)
-		if e != nil {
-			return e
+		if e == nil {
+			out = v
 		}
-		out = v
-		return nil
+		return e
 	})
-	return out, err
 }
-
 func callMain[T any](s *Service, ctx context.Context, fn func() (T, error)) (T, error) {
 	var out T
-	err := s.dispatchMain(ctx, func() error {
+	return out, s.dispatchMain(ctx, func() error {
 		v, e := fn()
-		if e != nil {
-			return e
+		if e == nil {
+			out = v
 		}
-		out = v
-		return nil
+		return e
 	})
-	return out, err
 }
-
 func (s *Service) notifyChanged(reason string) {
 	if s.sys.OnStateChanged != nil {
 		s.sys.OnStateChanged(reason)
 	}
 }
-
-// invalidateBootstrapCache 使已缓存的首屏 mounts 列表立即失效（挂载增删改路径在主线程调用）。
-func (s *Service) invalidateBootstrapCache() {
-	s.bootstrapCacheValid = false
+func (s *Service) invalidateBootstrapCache() { s.bootstrapCacheValid = false }
+func nonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
-
-// GetBootstrap 返回主窗首屏数据（按库修订号 O(1) 缓存）。
+func nonNilSlice[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
 func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (BootstrapResponse, error) {
-		rev, canUndo, ro, hubDir := st.ReadRevision(), st.HasUndoableDelete(), st.IsLibraryReadOnly, st.HubDataDir()
-		banner := ""
+		rev, canUndo, ro, hubDir, banner := st.ReadRevision(), st.HasUndoableDelete(), st.IsLibraryReadOnly, st.HubDataDir(), ""
 		if s.sys.GetBannerToast != nil {
 			banner = strings.TrimSpace(s.sys.GetBannerToast())
 		}
-		if s.bootstrapCacheValid && s.bootstrapCacheRev == rev && s.bootstrapCacheUndo == canUndo &&
-			s.bootstrapCacheRO == ro && s.bootstrapCacheHubDir == hubDir {
+		if s.bootstrapCacheValid && s.bootstrapCacheRev == rev && s.bootstrapCacheUndo == canUndo && s.bootstrapCacheRO == ro && s.bootstrapCacheHubDir == hubDir {
 			resp := s.bootstrapCacheResp
 			resp.BannerToast = banner
 			return resp, nil
 		}
-		items := st.ReadItemsView()
-		groups := st.ReadGroupsView()
-		counts := CountsDTO{All: len(items)}
-		mounts := st.Mounts()
-		mountCounts := make(map[string]int, len(mounts))
+		items, groups, mounts := st.ReadItemsView(), st.ReadGroupsView(), st.Mounts()
+		counts, mountCounts := CountsDTO{All: len(items)}, make(map[string]int, len(mounts))
 		for _, g := range groups {
 			if len(groupTagList(g)) == 0 {
 				counts.Untagged++
@@ -330,65 +276,43 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 				counts.Assets++
 			}
 		}
-		mountDTOs := make([]MountDTO, 0, len(mounts))
-		for _, m := range mounts {
-			mountDTOs = append(mountDTOs, makeMountDTO(m, mountCounts[m.UID], items))
+		mountDTOs := make([]MountDTO, len(mounts))
+		for i, m := range mounts {
+			mountDTOs[i] = makeMountDTO(m, mountCounts[m.UID], items)
 		}
-		out := BootstrapResponse{
-			HubDataDir: hubDir, IsReadOnly: ro, Counts: counts,
-			Mounts: mountDTOs, Tags: toTagCountDTOs(core.TagCounts(items)), CanUndoDelete: canUndo,
-		}
-		s.bootstrapCacheValid, s.bootstrapCacheRev, s.bootstrapCacheUndo = true, rev, canUndo
-		s.bootstrapCacheRO, s.bootstrapCacheHubDir, s.bootstrapCacheResp = ro, hubDir, out
+		out := BootstrapResponse{HubDataDir: hubDir, IsReadOnly: ro, Counts: counts, Mounts: mountDTOs, Tags: toTagCountDTOs(core.TagCounts(items)), CanUndoDelete: canUndo}
+		s.bootstrapCacheValid, s.bootstrapCacheRev, s.bootstrapCacheUndo, s.bootstrapCacheRO, s.bootstrapCacheHubDir, s.bootstrapCacheResp = true, rev, canUndo, ro, hubDir, out
 		out.BannerToast = banner
 		return out, nil
 	})
 }
-
-// Search 真分页查询：按 (库修订, 基础筛选键) 缓存完整分组与统计（最多 16 条），
-// 翻页命中缓存后仅对 [offset:end] 切片构建 DTO；Total 始终为完整组数。
-// searchMode=hybrid 且 query 非空时，先在主线程外计算查询向量（2.5 秒短超时），
-// 再与关键词命中按 RRF(k=60) 融合排序并按结果顺序分组分页；向量失败/缺失/无矩阵时无缝回落纯关键词，绝不报错阻塞。
-// searchMode 为 "" 或 "keyword" 走原路径，保持 µs 级零退化。
-
 func (s *Service) PickDirectory(ctx context.Context, title string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(title) == "" {
-		title = "选择文件夹"
-	}
-	return s.sys.PickDirectoryHandler(title)
+	return s.sys.PickDirectoryHandler(nonEmpty(strings.TrimSpace(title), "选择文件夹"))
 }
-
 func (s *Service) GetCorruptState(ctx context.Context) (CorruptStateDTO, error) {
 	return callMain(s, ctx, func() (CorruptStateDTO, error) {
 		if s.store == nil {
 			return CorruptStateDTO{}, errNoStore
 		}
-		return CorruptStateDTO{
-			IsActive: s.store.CorruptState.IsActive, ErrorText: s.store.CorruptState.ErrorText,
-			LatestBackupPath: s.store.CorruptState.LatestBackupPath, ReadOnlyMode: s.store.IsLibraryReadOnly,
-		}, nil
+		cs := s.store.CorruptState
+		return CorruptStateDTO{IsActive: cs.IsActive, ErrorText: cs.ErrorText, LatestBackupPath: cs.LatestBackupPath, ReadOnlyMode: s.store.IsLibraryReadOnly}, nil
 	})
 }
-
 func (s *Service) RecoverFromBackup(ctx context.Context) error {
 	return s.dispatchMain(ctx, func() error {
 		if s.store == nil {
 			return errNoStore
 		}
 		if !s.store.RestoreFromLatestBackup() {
-			if s.store.CorruptState.ErrorText != "" {
-				return errors.New(s.store.CorruptState.ErrorText)
-			}
-			return errors.New("从备份恢复失败")
+			return errors.New(nonEmpty(s.store.CorruptState.ErrorText, "从备份恢复失败"))
 		}
 		s.notifyChanged("corrupt:recover")
 		return nil
 	})
 }
-
 func (s *Service) OpenCorruptReadOnly(ctx context.Context) error {
 	return s.dispatchMain(ctx, func() error {
 		if s.store == nil {
