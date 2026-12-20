@@ -28,17 +28,15 @@ func (s *Service) GetItem(ctx context.Context, idOrUID string) (ItemDetailDTO, e
 }
 
 func (s *Service) buildDetail(st *core.LibraryStore, item model.AssetItem) (ItemDetailDTO, error) {
-	detail := ItemDetailDTO{
-		ItemSummaryDTO: s.buildSummary(st, item),
-		Note:           item.Note, LocalFilePath: itemAbsPath(st, item), RelativePath: item.RelativePath,
-		OCRText: item.OCR.ExtractedText(), AISummary: item.AISummary, PostText: item.ExternalPostText,
-		PostAuthor:   strings.TrimSpace(item.ExternalAuthorName),
-		SourceLinks:  []RelationLinkDTO{},
-		DerivedLinks: []RelationLinkDTO{},
-		CanEditText:  canEditText(st, item),
+	author := strings.TrimSpace(item.ExternalAuthorName)
+	if author == "" {
+		author = strings.TrimSpace(item.ExternalAuthorHandle)
 	}
-	if detail.PostAuthor == "" {
-		detail.PostAuthor = strings.TrimSpace(item.ExternalAuthorHandle)
+	detail := ItemDetailDTO{
+		ItemSummaryDTO: s.buildSummary(st, item), Note: item.Note, LocalFilePath: itemAbsPath(st, item),
+		RelativePath: item.RelativePath, OCRText: item.OCR.ExtractedText(), AISummary: item.AISummary,
+		PostText: item.ExternalPostText, PostAuthor: author, SourceLinks: []RelationLinkDTO{},
+		DerivedLinks: []RelationLinkDTO{}, CanEditText: canEditText(st, item),
 	}
 	if m, ok := st.MountForItem(item); ok {
 		detail.MountName = m.DisplayName
@@ -57,27 +55,24 @@ func (s *Service) buildDetail(st *core.LibraryStore, item model.AssetItem) (Item
 	}
 	detail.Members = make([]ItemSummaryDTO, len(group.Members))
 	var excerptIDs []string
-	if detail.PreviewText == "" && (item.Kind == model.AssetKindText || item.Kind == model.AssetKindCode) {
-		excerptIDs = append(excerptIDs, item.ID)
+	wantExcerpt := func(id string, k model.AssetKind, prev string) {
+		if prev == "" && (k == model.AssetKindText || k == model.AssetKindCode) {
+			excerptIDs = append(excerptIDs, id)
+		}
 	}
+	wantExcerpt(item.ID, item.Kind, detail.PreviewText)
 	for i, m := range group.Members {
 		detail.Members[i] = s.buildSummary(st, m)
-		if detail.Members[i].PreviewText == "" && (m.Kind == model.AssetKindText || m.Kind == model.AssetKindCode) {
-			excerptIDs = append(excerptIDs, m.ID)
-		}
+		wantExcerpt(m.ID, m.Kind, detail.Members[i].PreviewText)
 	}
 	if len(excerptIDs) > 0 {
 		if excerpts := st.TextExcerpts(excerptIDs); len(excerpts) > 0 {
-			if detail.PreviewText == "" {
-				if ex := excerpts[item.ID]; ex != "" {
-					detail.PreviewText = truncatePreviewText(ex, 600)
-				}
+			if detail.PreviewText == "" && excerpts[item.ID] != "" {
+				detail.PreviewText = truncatePreviewText(excerpts[item.ID], 600)
 			}
 			for i := range detail.Members {
-				if detail.Members[i].PreviewText == "" {
-					if ex := excerpts[detail.Members[i].ID]; ex != "" {
-						detail.Members[i].PreviewText = truncatePreviewText(ex, 600)
-					}
+				if detail.Members[i].PreviewText == "" && excerpts[detail.Members[i].ID] != "" {
+					detail.Members[i].PreviewText = truncatePreviewText(excerpts[detail.Members[i].ID], 600)
 				}
 			}
 		}
@@ -86,19 +81,15 @@ func (s *Service) buildDetail(st *core.LibraryStore, item model.AssetItem) (Item
 	return detail, nil
 }
 
-// relationLinks 把血缘行转为链接 DTO；目标条目已删除/不可用时标 Missing 并给出固定提示标题。
 func relationLinks(st *core.LibraryStore, rels []model.ItemRelation, targetUID func(model.ItemRelation) string) []RelationLinkDTO {
-	out := make([]RelationLinkDTO, 0, len(rels))
-	for _, rel := range rels {
+	out := make([]RelationLinkDTO, len(rels))
+	for i, rel := range rels {
 		uid := targetUID(rel)
-		link := RelationLinkDTO{UID: uid, Kind: string(rel.Kind)}
+		link := RelationLinkDTO{UID: uid, Kind: string(rel.Kind), Missing: true, Title: "已移入废纸篓或不可用"}
 		if target, ok := st.ItemByUID(uid); ok {
-			link.Title = model.DisplayTitleForGroup(model.ItemGroup{Cover: target, Members: []model.AssetItem{target}})
-		} else {
-			link.Missing = true
-			link.Title = "已移入废纸篓或不可用"
+			link.Missing, link.Title = false, model.DisplayTitleForGroup(model.ItemGroup{Cover: target, Members: []model.AssetItem{target}})
 		}
-		out = append(out, link)
+		out[i] = link
 	}
 	return out
 }
@@ -111,19 +102,14 @@ func canEditText(st *core.LibraryStore, item model.AssetItem) bool {
 	return ok && m.State == model.MountStateOnline && m.Capability.CanWrite()
 }
 
-// ReadTextFile 读取条目文本文件的编辑基线。
 func (s *Service) ReadTextFile(ctx context.Context, itemID string) (EditableTextDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (EditableTextDTO, error) {
 		id := strings.TrimSpace(itemID)
 		snap, err := st.ReadEditableTextItem(id)
-		if err != nil {
-			return EditableTextDTO{}, err
-		}
-		return editableTextDTO(id, snap), nil
+		return editableTextDTO(id, snap), err
 	})
 }
 
-// SaveTextFile 原子保存正文并复验三元组基线。
 func (s *Service) SaveTextFile(ctx context.Context, req SaveTextRequest) (EditableTextDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (EditableTextDTO, error) {
 		itemID := strings.TrimSpace(req.ItemID)
@@ -146,7 +132,6 @@ func (s *Service) SaveTextFile(ctx context.Context, req SaveTextRequest) (Editab
 			}
 			return EditableTextDTO{}, err
 		}
-		// 保存成功后通知文档监听登记自写基线，500ms 内同 mtime 事件按回声忽略。
 		if s.sys.TextFileSaved != nil {
 			if stored, ok := st.ItemByID(itemID); ok {
 				if absPath := itemAbsPath(st, stored); absPath != "" {
@@ -160,17 +145,12 @@ func (s *Service) SaveTextFile(ctx context.Context, req SaveTextRequest) (Editab
 }
 
 func editableTextDTO(itemID string, snap libfs.TextFileSnapshot) EditableTextDTO {
-	return EditableTextDTO{
-		ItemID: itemID, Content: snap.Content, Size: snap.Size,
-		MtimeNs: strconv.FormatInt(snap.MtimeNs, 10), Sha256: snap.Sha256,
-	}
+	return EditableTextDTO{ItemID: itemID, Content: snap.Content, Size: snap.Size, MtimeNs: strconv.FormatInt(snap.MtimeNs, 10), Sha256: snap.Sha256}
 }
 
-// CreateNote 新建笔记：挂载内 Markdown / 当天日记 / 独立收藏夹笔记。
 func (s *Service) CreateNote(ctx context.Context, req CreateNoteRequest) (ItemDetailDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (ItemDetailDTO, error) {
-		mountUID := strings.TrimSpace(req.MountUID)
-		tags := normalizeTags(req.Tags)
+		mountUID, tags := strings.TrimSpace(req.MountUID), normalizeTags(req.Tags)
 		if req.JournalToday && mountUID == "" {
 			if inbox, ok := st.InboxMount(); ok {
 				mountUID = inbox.UID
@@ -181,10 +161,7 @@ func (s *Service) CreateNote(ctx context.Context, req CreateNoteRequest) (ItemDe
 		switch {
 		case mountUID != "" && req.JournalToday:
 			item, _, err = st.OpenOrCreateJournalToday(mountUID, time.Time{})
-			if err != nil {
-				return ItemDetailDTO{}, err
-			}
-			if drafted := strings.TrimSpace(req.Body); drafted != "" {
+			if err == nil && strings.TrimSpace(req.Body) != "" {
 				snap, rErr := st.ReadEditableTextItem(item.ID)
 				if rErr != nil {
 					return ItemDetailDTO{}, fmt.Errorf("读取今日日记失败: %w", rErr)
@@ -199,21 +176,18 @@ func (s *Service) CreateNote(ctx context.Context, req CreateNoteRequest) (ItemDe
 				if t := strings.TrimSpace(req.Title); t != "" {
 					next += "## " + t + "\n\n"
 				}
-				if _, _, sErr := st.SaveEditableTextItem(item.ID, next+drafted+"\n", snap); sErr != nil {
+				if _, _, sErr := st.SaveEditableTextItem(item.ID, next+strings.TrimSpace(req.Body)+"\n", snap); sErr != nil {
 					return ItemDetailDTO{}, fmt.Errorf("写入今日日记失败: %w", sErr)
 				}
 			}
 		case mountUID != "":
 			item, err = st.CreateMountMarkdown(mountUID, "", req.Title, req.Body, nil)
-			if err != nil {
-				return ItemDetailDTO{}, err
-			}
 		default:
 			item, err = st.CreateCollectionNote(req.Title, req.Body, "", tags)
-			if err != nil {
-				return ItemDetailDTO{}, err
-			}
 			tags = nil
+		}
+		if err != nil {
+			return ItemDetailDTO{}, err
 		}
 		for _, tag := range tags {
 			if _, err := st.AddTagToItems([]string{item.ID}, tag); err != nil {
@@ -230,7 +204,6 @@ func (s *Service) CreateNote(ctx context.Context, req CreateNoteRequest) (ItemDe
 	})
 }
 
-// UpdateItemMeta 更新标题与备注（整组同步）。
 func (s *Service) UpdateItemMeta(ctx context.Context, req UpdateItemMetaRequest) (ItemDetailDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (ItemDetailDTO, error) {
 		id := strings.TrimSpace(req.ItemID)
@@ -255,11 +228,10 @@ func (s *Service) UpdateItemMeta(ctx context.Context, req UpdateItemMetaRequest)
 func (s *Service) AddTag(ctx context.Context, req BatchTagRequest) (BatchResultDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (BatchResultDTO, error) {
 		n, err := st.AddTagToItems(req.ItemIDs, req.Tag)
-		if err != nil {
-			return BatchResultDTO{}, err
+		if err == nil {
+			s.notifyChanged("tag")
 		}
-		s.notifyChanged("tag")
-		return BatchResultDTO{Affected: n, Updated: n}, nil
+		return BatchResultDTO{Affected: n, Updated: n}, err
 	})
 }
 
@@ -294,15 +266,13 @@ func (s *Service) SetTier(ctx context.Context, req SetTierRequest) (BatchResultD
 func (s *Service) MoveToMount(ctx context.Context, req MoveToMountRequest) (BatchResultDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (BatchResultDTO, error) {
 		n, err := st.MoveItemsToMount(req.ItemIDs, strings.TrimSpace(req.TargetMountUID))
-		if err != nil {
-			return BatchResultDTO{}, err
+		if err == nil {
+			s.notifyChanged("move")
 		}
-		s.notifyChanged("move")
-		return BatchResultDTO{Affected: n, Updated: n}, nil
+		return BatchResultDTO{Affected: n, Updated: n}, err
 	})
 }
 
-// DeleteItems 删除条目组；命中原文件须经两阶段精确核对确认。
 func (s *Service) DeleteItems(ctx context.Context, req DeleteItemsRequest) (DeleteResultDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (DeleteResultDTO, error) {
 		if len(req.ItemIDs) == 0 {
@@ -329,11 +299,7 @@ func (s *Service) DeleteItems(ctx context.Context, req DeleteItemsRequest) (Dele
 			if pending == nil {
 				return DeleteResultDTO{Outcome: "failed", Message: "删除未执行：待确认信息缺失，请重试"}, nil
 			}
-			return DeleteResultDTO{
-				Outcome: "needs_confirm", PendingTitle: pending.Title, PendingCount: pendingMemberCount(pending),
-				Message: fmt.Sprintf("所选条目含库内原文件「%s」，确认后会移入系统废纸篓（可撤回）", pending.Title),
-				CanUndo: st.HasUndoableDelete(),
-			}, nil
+			return DeleteResultDTO{Outcome: "needs_confirm", PendingTitle: pending.Title, PendingCount: pendingMemberCount(pending), Message: fmt.Sprintf("所选条目含库内原文件「%s」，确认后会移入系统废纸篓（可撤回）", pending.Title), CanUndo: st.HasUndoableDelete()}, nil
 		default:
 			return DeleteResultDTO{Outcome: "failed", Message: "删除未执行：只读保护、文件夹离线或索引写入失败，现场已保留"}, nil
 		}
@@ -342,8 +308,7 @@ func (s *Service) DeleteItems(ctx context.Context, req DeleteItemsRequest) (Dele
 
 func (s *Service) UndoDelete(ctx context.Context) (UndoResultDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (UndoResultDTO, error) {
-		restored := st.UndoLastDelete()
-		canUndo := st.HasUndoableDelete()
+		restored, canUndo := st.UndoLastDelete(), st.HasUndoableDelete()
 		if restored == nil {
 			return UndoResultDTO{Restored: false, CanUndo: canUndo, Message: "没有可撤回的删除"}, nil
 		}
@@ -392,10 +357,7 @@ func pendingMemberCount(pending *core.PendingInPlaceDelete) int {
 	if pending == nil {
 		return 0
 	}
-	if len(pending.MemberIDs) > 1 {
-		return len(pending.MemberIDs)
-	}
-	return 1
+	return max(1, len(pending.MemberIDs))
 }
 
 func (s *Service) OpenItem(ctx context.Context, req OpenItemRequest) error {
@@ -449,8 +411,7 @@ func (s *Service) CopyRef(ctx context.Context, req CopyRefRequest) (CopyRefRespo
 		if !ok {
 			return CopyRefResponse{}, fmt.Errorf("找不到条目: %s", req.ItemID)
 		}
-		absPath := itemAbsPath(st, item)
-		var text string
+		absPath, text := itemAbsPath(st, item), ""
 		switch kind {
 		case "path":
 			if text = absPath; text == "" {
@@ -481,21 +442,20 @@ func formatMarkdownRef(item model.AssetItem, absPath string) string {
 	}
 	escaped := escapeMarkdownLinkText(title)
 	if absPath != "" {
-		fileURL := fileURLForMarkdown(absPath)
+		prefix := "["
 		if item.Kind == model.AssetKindImage {
-			return "![" + escaped + "](" + fileURL + ")"
+			prefix = "!["
 		}
-		return "[" + escaped + "](" + fileURL + ")"
+		return prefix + escaped + "](" + fileURLForMarkdown(absPath) + ")"
 	}
 	if rawURL := strings.TrimSpace(item.SourceURL); rawURL != "" {
-		safeURL := strings.ReplaceAll(strings.ReplaceAll(rawURL, "(", "%28"), ")", "%29")
-		return "[" + escaped + "](" + safeURL + ")"
+		return "[" + escaped + "](" + strings.NewReplacer("(", "%28", ")", "%29").Replace(rawURL) + ")"
 	}
 	return escaped
 }
 
 func escapeMarkdownLinkText(title string) string {
-	s := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(title, "\r", " "), "\n", " "))
+	s := strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(title))
 	if s == "" {
 		return "未命名"
 	}
@@ -511,18 +471,16 @@ func fileURLForMarkdown(absPath string) string {
 	if !strings.HasPrefix(slash, "/") {
 		slash = "/" + slash
 	}
-	encoded := (&url.URL{Scheme: "file", Path: slash}).String()
-	return strings.NewReplacer("(", "%28", ")", "%29").Replace(encoded)
+	return strings.NewReplacer("(", "%28", ")", "%29").Replace((&url.URL{Scheme: "file", Path: slash}).String())
 }
 
 func (s *Service) SaveTextFileCopy(ctx context.Context, req SaveTextRequest) (EditableTextDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (EditableTextDTO, error) {
 		created, snap, err := st.SaveEditableTextItemAsCopy(strings.TrimSpace(req.ItemID), req.Content)
-		if err != nil {
-			return EditableTextDTO{}, err
+		if err == nil {
+			s.notifyChanged("text:copy")
 		}
-		s.notifyChanged("text:copy")
-		return editableTextDTO(created.ID, snap), nil
+		return editableTextDTO(created.ID, snap), err
 	})
 }
 
@@ -588,10 +546,7 @@ func (s *Service) ExportCollectionsMarkdown(ctx context.Context) (ExportResultDT
 	}
 	return callStore(s, ctx, func(st *core.LibraryStore) (ExportResultDTO, error) {
 		res, err := st.ExportCollectionsMarkdown(dest)
-		if err != nil {
-			return ExportResultDTO{}, err
-		}
-		return ExportResultDTO{OutputPath: res.OutputPath, ItemCount: res.ItemCount, GroupCount: res.GroupCount, BytesWritten: res.BytesWritten}, nil
+		return ExportResultDTO{OutputPath: res.OutputPath, ItemCount: res.ItemCount, GroupCount: res.GroupCount, BytesWritten: res.BytesWritten}, err
 	})
 }
 
@@ -602,10 +557,7 @@ func (s *Service) ExportMetadataJSON(ctx context.Context) (ExportResultDTO, erro
 	}
 	return callStore(s, ctx, func(st *core.LibraryStore) (ExportResultDTO, error) {
 		res, err := st.ExportLibraryMetadataJSON(dest)
-		if err != nil {
-			return ExportResultDTO{}, err
-		}
-		return ExportResultDTO{OutputPath: res.OutputPath, ItemCount: res.ItemCount, BytesWritten: res.BytesWritten}, nil
+		return ExportResultDTO{OutputPath: res.OutputPath, ItemCount: res.ItemCount, BytesWritten: res.BytesWritten}, err
 	})
 }
 
@@ -636,10 +588,6 @@ func (s *Service) WatchDocument(ctx context.Context, itemID string) error {
 	})
 }
 
-// SetThumbPriority 登记前端可见区条目优先顺序（019），仅影响后台领取排序。
 func (s *Service) SetThumbPriority(ctx context.Context, req SetThumbPriorityRequest) error {
-	return s.withStore(ctx, func(st *core.LibraryStore) error {
-		st.SetThumbPriority(req.ItemIDs)
-		return nil
-	})
+	return s.withStore(ctx, func(st *core.LibraryStore) error { st.SetThumbPriority(req.ItemIDs); return nil })
 }

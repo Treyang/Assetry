@@ -13,17 +13,13 @@ type runtimePortFile struct {
 	StartedAt string `json:"started_at"`
 }
 
-func DefaultRuntimePortPath() (string, error) {
-	return defaultBridgeConfigPath("bridge-runtime.json")
-}
+func DefaultRuntimePortPath() (string, error) { return defaultBridgeConfigPath("bridge-runtime.json") }
 
 func writeRuntimePort(path string, port int, now time.Time) error {
 	if path == "" {
 		return nil
 	}
-	return writeConfigJSONAtomic(path, ".bridge-runtime-*.tmp", "运行时端口文件", runtimePortFile{
-		Port: port, PID: os.Getpid(), StartedAt: now.Format(time.RFC3339),
-	})
+	return writeConfigJSONAtomic(path, ".bridge-runtime-*.tmp", "运行时端口文件", runtimePortFile{Port: port, PID: os.Getpid(), StartedAt: now.Format(time.RFC3339)})
 }
 
 func removeRuntimePortIfOwned(path string) error {
@@ -31,10 +27,10 @@ func removeRuntimePortIfOwned(path string) error {
 		return nil
 	}
 	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
 		return fmt.Errorf("读取运行时端口文件失败: %w", err)
 	}
 	var file runtimePortFile

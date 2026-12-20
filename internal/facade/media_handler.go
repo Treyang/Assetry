@@ -21,26 +21,26 @@ import (
 )
 
 const (
-	mediaCacheMaxFileBytes  = 256 << 10 // 单文件上限 256 KiB
-	mediaCacheMaxTotalBytes = 16 << 20  // 总缓存上限 16 MiB
+	mediaCacheMaxFileBytes  = 256 << 10
+	mediaCacheMaxTotalBytes = 16 << 20
 	mediaCacheMaxEntries    = 256
 )
 
-type mediaCacheEntry struct {
-	dev, ino    uint64
-	size        int64
-	mtimeNs     int64
-	modTime     time.Time
-	contentType string
-	dangerous   bool
-	data        []byte
-}
-
-type mediaFileCache struct {
-	mu         sync.RWMutex
-	entries    map[string]*mediaCacheEntry
-	totalBytes int64
-}
+type (
+	mediaCacheEntry struct {
+		dev, ino      uint64
+		size, mtimeNs int64
+		modTime       time.Time
+		contentType   string
+		dangerous     bool
+		data          []byte
+	}
+	mediaFileCache struct {
+		mu         sync.RWMutex
+		entries    map[string]*mediaCacheEntry
+		totalBytes int64
+	}
+)
 
 func newMediaFileCache() *mediaFileCache {
 	return &mediaFileCache{entries: make(map[string]*mediaCacheEntry, 64)}
@@ -54,20 +54,14 @@ func statDevIno(info os.FileInfo) (uint64, uint64, bool) {
 }
 
 func (c *mediaFileCache) getVerified(path string, info os.FileInfo) (*mediaCacheEntry, bool) {
-	if c == nil {
-		return nil, false
-	}
-	dev, ino, hasID := statDevIno(info)
-	if !hasID {
+	dev, ino, ok := statDevIno(info)
+	if c == nil || !ok {
 		return nil, false
 	}
 	c.mu.RLock()
 	e := c.entries[path]
 	c.mu.RUnlock()
-	if e != nil && e.dev == dev && e.ino == ino && e.size == info.Size() && e.mtimeNs == info.ModTime().UnixNano() {
-		return e, true
-	}
-	return nil, false
+	return e, e != nil && e.dev == dev && e.ino == ino && e.size == info.Size() && e.mtimeNs == info.ModTime().UnixNano()
 }
 
 func (c *mediaFileCache) put(path string, e *mediaCacheEntry) {
@@ -80,15 +74,27 @@ func (c *mediaFileCache) put(path string, e *mediaCacheEntry) {
 		c.totalBytes -= int64(len(old.data))
 	}
 	if len(c.entries) >= mediaCacheMaxEntries || c.totalBytes+int64(len(e.data)) > mediaCacheMaxTotalBytes {
-		c.entries = make(map[string]*mediaCacheEntry, 64)
-		c.totalBytes = 0
+		c.entries, c.totalBytes = make(map[string]*mediaCacheEntry, 64), 0
 	}
 	c.entries[path] = e
 	c.totalBytes += int64(len(e.data))
 }
 
-// NewMediaHandler 返回挂到 assetry-media:// 的无锁流式媒体协议处理器（零主线程阻塞）。
 func NewMediaHandler(s *Service) http.Handler { return http.HandlerFunc(s.serveMedia) }
+
+func serveMediaBytes(w http.ResponseWriter, r *http.Request, route, target string, e *mediaCacheEntry) {
+	setMediaSecurityHeaders(w, route, target, e.dangerous, e.contentType)
+	if r.Header.Get("Range") == "" && r.Header.Get("If-Modified-Since") == "" && r.Header.Get("If-None-Match") == "" {
+		w.Header().Set("Last-Modified", e.modTime.UTC().Format(http.TimeFormat))
+		w.Header().Set("Content-Length", strconv.Itoa(len(e.data)))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(e.data)
+		}
+		return
+	}
+	http.ServeContent(w, r, filepath.Base(target), e.modTime, bytes.NewReader(e.data))
+}
 
 func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -105,12 +111,11 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, errMediaNotFound) {
 			writeMediaNotFound(w)
-			return
+		} else {
+			http.Error(w, "媒体读取失败", http.StatusInternalServerError)
 		}
-		http.Error(w, "媒体读取失败", http.StatusInternalServerError)
 		return
 	}
-	// 021 方案 3A：thumb 路由回落原图时绝不能 immutable——强制 no-store；命中真缩略图/item/web 才可长缓存。
 	cc := "private, max-age=60"
 	if thumbFallback {
 		cc = "no-store"
@@ -120,17 +125,7 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", cc)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if cached != nil {
-		setMediaSecurityHeaders(w, route, target, cached.dangerous, cached.contentType)
-		if r.Header.Get("Range") == "" && r.Header.Get("If-Modified-Since") == "" && r.Header.Get("If-None-Match") == "" {
-			w.Header().Set("Last-Modified", cached.modTime.UTC().Format(http.TimeFormat))
-			w.Header().Set("Content-Length", strconv.Itoa(len(cached.data)))
-			w.WriteHeader(http.StatusOK)
-			if r.Method != http.MethodHead {
-				_, _ = w.Write(cached.data)
-			}
-			return
-		}
-		http.ServeContent(w, r, filepath.Base(target), cached.modTime, bytes.NewReader(cached.data))
+		serveMediaBytes(w, r, route, target, cached)
 		return
 	}
 	f, err := os.Open(target)
@@ -147,24 +142,9 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 	if info.Size() <= mediaCacheMaxFileBytes {
 		if dev, ino, hasID := statDevIno(info); hasID {
 			if data, rerr := io.ReadAll(f); rerr == nil {
-				dangerous := isDangerousWebBytes(target, data)
-				ct := detectMediaContentType(target, data)
-				entry := &mediaCacheEntry{
-					dev: dev, ino: ino, size: info.Size(), mtimeNs: info.ModTime().UnixNano(),
-					modTime: info.ModTime(), contentType: ct, dangerous: dangerous, data: data,
-				}
-				s.mediaCache.put(target, entry)
-				setMediaSecurityHeaders(w, route, target, dangerous, ct)
-				if r.Header.Get("Range") == "" && r.Header.Get("If-Modified-Since") == "" && r.Header.Get("If-None-Match") == "" {
-					w.Header().Set("Last-Modified", entry.modTime.UTC().Format(http.TimeFormat))
-					w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-					w.WriteHeader(http.StatusOK)
-					if r.Method != http.MethodHead {
-						_, _ = w.Write(data)
-					}
-					return
-				}
-				http.ServeContent(w, r, filepath.Base(target), entry.modTime, bytes.NewReader(data))
+				e := &mediaCacheEntry{dev: dev, ino: ino, size: info.Size(), mtimeNs: info.ModTime().UnixNano(), modTime: info.ModTime(), contentType: detectMediaContentType(target, data), dangerous: isDangerousWebBytes(target, data), data: data}
+				s.mediaCache.put(target, e)
+				serveMediaBytes(w, r, route, target, e)
 				return
 			}
 			_, _ = f.Seek(0, io.SeekStart)
@@ -194,10 +174,7 @@ func detectMediaContentType(target string, data []byte) string {
 			return ct
 		}
 	}
-	if len(data) > 512 {
-		return http.DetectContentType(data[:512])
-	}
-	return http.DetectContentType(data)
+	return http.DetectContentType(data[:min(len(data), 512)])
 }
 
 func isDangerousWebBytes(target string, data []byte) bool {
@@ -205,10 +182,8 @@ func isDangerousWebBytes(target string, data []byte) bool {
 	case ".html", ".htm", ".xhtml", ".svg", ".js", ".mjs", ".xml":
 		return true
 	case "":
-		n := min(len(data), 512)
-		if n > 0 {
-			ct := strings.ToLower(http.DetectContentType(data[:n]))
-			trim := strings.ToLower(strings.TrimSpace(string(data[:n])))
+		if n := min(len(data), 512); n > 0 {
+			ct, trim := strings.ToLower(http.DetectContentType(data[:n])), strings.ToLower(strings.TrimSpace(string(data[:n])))
 			return strings.Contains(ct, "html") || strings.Contains(ct, "xml") || strings.Contains(ct, "javascript") || strings.Contains(ct, "svg") ||
 				strings.HasPrefix(trim, "<svg") || strings.HasPrefix(trim, "<!doctype") || strings.HasPrefix(trim, "<html")
 		}
@@ -217,40 +192,31 @@ func isDangerousWebBytes(target string, data []byte) bool {
 }
 
 func isDangerousWebAsset(target string, f *os.File) bool {
-	switch strings.ToLower(filepath.Ext(target)) {
-	case ".html", ".htm", ".xhtml", ".svg", ".js", ".mjs", ".xml":
-		return true
-	case "":
-		var head [512]byte
-		n, _ := f.Read(head[:])
-		_, _ = f.Seek(0, io.SeekStart)
-		if n > 0 {
-			ct := strings.ToLower(http.DetectContentType(head[:n]))
-			trim := strings.ToLower(strings.TrimSpace(string(head[:n])))
-			return strings.Contains(ct, "html") || strings.Contains(ct, "xml") || strings.Contains(ct, "javascript") || strings.Contains(ct, "svg") ||
-				strings.HasPrefix(trim, "<svg") || strings.HasPrefix(trim, "<!doctype") || strings.HasPrefix(trim, "<html")
-		}
+	if filepath.Ext(target) != "" {
+		return isDangerousWebBytes(target, nil)
 	}
-	return false
+	var head [512]byte
+	n, _ := f.Read(head[:])
+	_, _ = f.Seek(0, io.SeekStart)
+	return isDangerousWebBytes("", head[:n])
 }
 
 func parseMediaPath(r *http.Request) (route, uid string, ok bool) {
 	if r.URL == nil {
 		return "", "", false
 	}
-	host := strings.TrimSpace(r.URL.Host)
-	path := strings.Trim(r.URL.Path, "/")
+	host, p := strings.TrimSpace(r.URL.Host), strings.Trim(r.URL.Path, "/")
 	if host != "" {
-		route, uid = host, path
-		if strings.IndexByte(uid, '/') >= 0 {
+		if strings.IndexByte(p, '/') >= 0 {
 			return "", "", false
 		}
+		route, uid = host, p
 	} else {
-		sep := strings.IndexByte(path, '/')
-		if sep <= 0 || sep >= len(path)-1 || strings.IndexByte(path[sep+1:], '/') >= 0 {
+		sep := strings.IndexByte(p, '/')
+		if sep <= 0 || sep >= len(p)-1 || strings.IndexByte(p[sep+1:], '/') >= 0 {
 			return "", "", false
 		}
-		route, uid = path[:sep], path[sep+1:]
+		route, uid = p[:sep], p[sep+1:]
 	}
 	route = strings.ToLower(route)
 	if (route != "item" && route != "thumb" && route != "web") || uid == "" || uid == "." || uid == ".." || strings.ContainsAny(uid, `/\`) {
@@ -259,7 +225,6 @@ func parseMediaPath(r *http.Request) (route, uid string, ok bool) {
 	return route, uid, true
 }
 
-// resolveMediaLockFree 解析媒体目标文件；thumbFallback=true 表示 thumb 路由未就绪、已回落到原始图片。
 func (s *Service) resolveMediaLockFree(route, rawUID string) (string, bool, *mediaCacheEntry, error) {
 	if s.store == nil {
 		return "", false, nil, errMediaNotFound
@@ -278,16 +243,14 @@ func (s *Service) resolveMediaLockFree(route, rawUID string) (string, bool, *med
 	}
 	switch route {
 	case "item":
-		target, cached, err := s.verifyMediaEntryFileCached(snap, entry)
-		return target, false, cached, err
+		t, c, err := s.verifyMediaEntryFileCached(snap, entry)
+		return t, false, c, err
 	case "web":
 		switch strings.ToLower(filepath.Ext(entry.LocalFilePath)) {
 		case ".html", ".htm", ".xhtml":
-		default:
-			return "", false, nil, errMediaNotFound
+			t, c, err := s.verifyMediaEntryFileCached(snap, entry)
+			return t, false, c, err
 		}
-		target, cached, err := s.verifyMediaEntryFileCached(snap, entry)
-		return target, false, cached, err
 	case "thumb":
 		if entry.ThumbPath != "" && snap.ThumbsReal != "" {
 			if info, err := os.Lstat(entry.ThumbPath); err == nil && info.Mode().IsRegular() {
@@ -299,14 +262,12 @@ func (s *Service) resolveMediaLockFree(route, rawUID string) (string, bool, *med
 				}
 			}
 		}
-		if entry.Kind != model.AssetKindImage {
-			return "", false, nil, errMediaNotFound
+		if entry.Kind == model.AssetKindImage {
+			t, c, err := s.verifyMediaEntryFileCached(snap, entry)
+			return t, err == nil, c, err
 		}
-		target, cached, err := s.verifyMediaEntryFileCached(snap, entry)
-		return target, err == nil, cached, err
-	default:
-		return "", false, nil, errMediaNotFound
 	}
+	return "", false, nil, errMediaNotFound
 }
 
 func (s *Service) verifyMediaEntryFileCached(snap *core.MediaSnapshot, entry core.MediaEntry) (string, *mediaCacheEntry, error) {
@@ -321,16 +282,10 @@ func (s *Service) verifyMediaEntryFileCached(snap *core.MediaSnapshot, entry cor
 	if cached, hit := s.mediaCache.getVerified(absPath, info); hit {
 		return absPath, cached, nil
 	}
-	if (entry.MountRealRoot != "" && targetWithinResolvedRoot(entry.MountRealRoot, absPath)) ||
-		(entry.Storage == "managed" && snap.HubRealDir != "" && targetWithinResolvedRoot(snap.HubRealDir, absPath)) {
+	if (entry.MountRealRoot != "" && targetWithinResolvedRoot(entry.MountRealRoot, absPath)) || (entry.Storage == "managed" && snap.HubRealDir != "" && targetWithinResolvedRoot(snap.HubRealDir, absPath)) {
 		return absPath, nil, nil
 	}
 	return "", nil, errMediaNotFound
-}
-
-func regularFileWithinResolved(resolvedRoot, target string) bool {
-	info, err := os.Lstat(target)
-	return err == nil && info.Mode().IsRegular() && targetWithinResolvedRoot(resolvedRoot, target)
 }
 
 func targetWithinResolvedRoot(resolvedRoot, target string) bool {
@@ -351,11 +306,8 @@ func regularFileWithin(root, target string) bool {
 }
 
 func pathWithinRoot(root, target string) bool {
-	if strings.TrimSpace(root) == "" || strings.TrimSpace(target) == "" {
-		return false
-	}
 	within, err := libfs.RealPathWithin(root, target)
-	return err == nil && within
+	return strings.TrimSpace(root) != "" && strings.TrimSpace(target) != "" && err == nil && within
 }
 
 func writeMediaNotFound(w http.ResponseWriter) {

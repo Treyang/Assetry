@@ -9,51 +9,44 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-// 系统截图标记扩展属性名：系统对真截屏文件写入该键，手动拖入的普通图片没有。
-// 它只用于自动附带「截图」标签，绝不作为入库硬门槛。
 const screenCaptureXattrName = "com.apple.metadata:kMDItemIsScreenCapture"
 
 var (
 	xattrOnce    sync.Once
-	xattrGetCall func(path string, name string, value unsafe.Pointer, size uint, opts uint32, flags int) int
-	xattrLoadOK  bool
+	xattrGetCall func(string, string, unsafe.Pointer, uint, uint32, int) int
 )
 
-// IsScreenCaptureXattr 经纯 Go 调用 libSystem 的 getxattr 判定系统截图标记（无 CGO）。
-func IsScreenCaptureXattr(path string) (result bool) {
+func readXattr(path, name string, maxLen int) (data []byte) {
 	defer func() {
 		if recover() != nil {
-			result = false
+			data = nil
 		}
 	}()
 	xattrOnce.Do(func() {
-		lib, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_NOW)
-		if err != nil {
-			return
+		if lib, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_NOW); err == nil {
+			if addr, err := purego.Dlsym(lib, "getxattr"); err == nil && addr != 0 {
+				purego.RegisterFunc(&xattrGetCall, addr)
+			}
 		}
-		addr, derr := purego.Dlsym(lib, "getxattr")
-		if derr != nil || addr == 0 {
-			return
-		}
-		purego.RegisterFunc(&xattrGetCall, addr)
-		xattrLoadOK = true
 	})
-	if !xattrLoadOK || xattrGetCall == nil || path == "" {
-		return false
+	if xattrGetCall == nil || path == "" {
+		return nil
 	}
-	n1 := xattrGetCall(path, screenCaptureXattrName, nil, 0, 0, 0)
-	if n1 <= 0 {
-		return false
+	n1 := xattrGetCall(path, name, nil, 0, 0, 0)
+	if n1 <= 0 || (maxLen > 0 && n1 > maxLen) {
+		return nil
 	}
 	buf := make([]byte, n1)
-	n2 := xattrGetCall(path, screenCaptureXattrName, unsafe.Pointer(&buf[0]), uint(n1), 0, 0)
-	if n2 <= 0 {
-		return false
+	if n2 := xattrGetCall(path, name, unsafe.Pointer(&buf[0]), uint(n1), 0, 0); n2 > 0 {
+		return buf[:n2]
 	}
-	data := buf[:n2]
-	for _, b := range data {
+	return nil
+}
+
+func IsScreenCaptureXattr(path string) bool {
+	for _, b := range readXattr(path, screenCaptureXattrName, 0) {
 		if b != 0 {
-			return true // 二进制 plist / 非空值即视为系统截图标记
+			return true
 		}
 	}
 	return false

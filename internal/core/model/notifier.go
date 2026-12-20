@@ -1,13 +1,12 @@
 package model
 
 type NoticeChannel int
+type NoticeKind int
 
 const (
 	NoticeChannelMain NoticeChannel = iota
 	NoticeChannelNotch
 )
-
-type NoticeKind int
 
 const (
 	NoticeInfo NoticeKind = iota
@@ -30,7 +29,6 @@ type Notice struct {
 }
 
 type Notifier interface{ Notice(Notice) }
-
 type NoopNotifier struct{}
 
 func (NoopNotifier) Notice(Notice) {}

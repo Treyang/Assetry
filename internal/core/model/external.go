@@ -6,9 +6,8 @@ import (
 )
 
 const (
-	ExternalSourceBrowserClip = "browser_clip"
-	ExternalSourceXBookmark   = "x_bookmark"
-
+	ExternalSourceBrowserClip   = "browser_clip"
+	ExternalSourceXBookmark     = "x_bookmark"
 	ExternalMetaMaxBytes        = 16 * 1024
 	ExternalTagMaxRunes         = 64
 	ExternalTagsMaxCount        = 10
@@ -41,97 +40,48 @@ type ExternalError struct {
 }
 
 func (e *ExternalError) Error() string { return e.Message }
-
 func ExternalErrorf(kind ExternalErrorKind, format string, args ...any) *ExternalError {
 	return &ExternalError{Kind: kind, Message: fmt.Sprintf(format, args...)}
 }
 
-type ExternalExistingState struct {
-	Exists      bool
-	SoftDeleted bool
-}
-
+type ExternalExistingState struct{ Exists, SoftDeleted bool }
 type ExternalClipInput struct {
-	Kind       string
-	URL        string
-	SourceURL  string
-	Title      string
-	Note       string
-	Body       string
-	FileName   string
-	ImageBytes []byte
+	Kind, URL, SourceURL, Title, Note, Body, FileName string
+	ImageBytes                                        []byte
 }
-
-type ExternalQuotedTweet struct {
-	URL          string
-	AuthorHandle string
-	AuthorName   string
-	Text         string
-}
-
+type ExternalQuotedTweet struct{ URL, AuthorHandle, AuthorName, Text string }
 type ExternalMediaItem struct {
-	Type       string
-	PosterURL  string
-	VideoURL   string
-	DurationMs int64
-	Width      int
-	Height     int
+	Type, PosterURL, VideoURL string
+	DurationMs                int64
+	Width, Height             int
 }
-
 type ExternalImageInput struct {
-	URL         string
-	FallbackURL string
-	MIMEType    string
-	FileName    string
-	AltText     string
-	Size        int64
-	Width       int
-	Height      int
-	Bytes       []byte
+	URL, FallbackURL, MIMEType, FileName, AltText string
+	Size                                          int64
+	Width, Height                                 int
+	Bytes                                         []byte
 }
-
 type ExternalSyncItem struct {
-	ExternalID   string
-	TweetID      string
-	Kind         string
-	Name         string
-	Text         string
-	Note         string
-	URL          string
-	AuthorHandle string
-	AuthorName   string
-	CreatedAt    string
-	CreatedAtMs  int64
-	QuotedTweet  *ExternalQuotedTweet
-	FolderName   string
-	Tags         []string
-	MediaIndex   *int
-	MediaTotal   int
-	MediaType    string
-	PosterURL    string
-	VideoURL     string
-	MediaItems   []ExternalMediaItem
-	Image        *ExternalImageInput
-	PrepareError string
+	ExternalID, TweetID, Kind, Name, Text, Note, URL, AuthorHandle, AuthorName, CreatedAt string
+	CreatedAtMs                                                                           int64
+	QuotedTweet                                                                           *ExternalQuotedTweet
+	FolderName                                                                            string
+	Tags                                                                                  []string
+	MediaIndex                                                                            *int
+	MediaTotal                                                                            int
+	MediaType, PosterURL, VideoURL                                                        string
+	MediaItems                                                                            []ExternalMediaItem
+	Image                                                                                 *ExternalImageInput
+	PrepareError                                                                          string
 }
-
 type ExternalSyncBatch struct {
-	Source     string
-	FolderName string
-	Tags       []string
-	Items      []ExternalSyncItem
-	Ctx        context.Context
+	Source, FolderName string
+	Tags               []string
+	Items              []ExternalSyncItem
+	Ctx                context.Context
 }
-
-type ExternalSyncItemError struct {
-	ExternalID string
-	Message    string
-}
-
+type ExternalSyncItemError struct{ ExternalID, Message string }
 type ExternalSyncReport struct {
-	Inserted int
-	Updated  int
-	Skipped  int
-	Failed   int
-	Errors   []ExternalSyncItemError
+	Inserted, Updated, Skipped, Failed int
+	Errors                             []ExternalSyncItemError
 }

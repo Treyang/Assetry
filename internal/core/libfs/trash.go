@@ -10,13 +10,13 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// TrashService 抽象系统废纸篓移入与放回。
+const restoreStagePrefix, restoreStageSuffix = ".assetry-restore-", ".tmp"
+
 type TrashService interface {
 	MoveToTrash(path string) (string, error)
 	PutBack(trashPath, dst string) error
 }
 
-// SystemTrashService 基于 mygo Shell 的原生废纸篓实现（须在主循环内调用）。
 type SystemTrashService struct{}
 
 func (SystemTrashService) MoveToTrash(path string) (string, error) {
@@ -32,12 +32,12 @@ func (SystemTrashService) PutBack(trashPath, dst string) error {
 	if !errors.Is(err, syscall.EXDEV) {
 		return err
 	}
-	tmpPath, stageErr := stageFileToSiblingTemp(trashPath, dst)
-	if stageErr != nil {
-		return fmt.Errorf("从废纸篓复制文件失败: %w", stageErr)
+	tmpPath, err := stageFileToSiblingTemp(trashPath, dst)
+	if err != nil {
+		return fmt.Errorf("从废纸篓复制文件失败: %w", err)
 	}
-	if placeErr := PlaceFileNoReplace(tmpPath, dst); placeErr != nil {
-		return RemoveResidual(tmpPath, fmt.Errorf("放回原位置失败: %w", placeErr))
+	if err := PlaceFileNoReplace(tmpPath, dst); err != nil {
+		return RemoveResidual(tmpPath, fmt.Errorf("放回原位置失败: %w", err))
 	}
 	SyncDirBestEffort(filepath.Dir(dst))
 	if err := os.Remove(trashPath); err != nil {
@@ -45,11 +45,6 @@ func (SystemTrashService) PutBack(trashPath, dst string) error {
 	}
 	return nil
 }
-
-const (
-	restoreStagePrefix = ".assetry-restore-"
-	restoreStageSuffix = ".tmp"
-)
 
 func stageFileToSiblingTemp(src, dst string) (string, error) {
 	in, err := os.Open(src)
@@ -73,25 +68,30 @@ func stageFileToSiblingTemp(src, dst string) (string, error) {
 	return tmpPath, nil
 }
 
-// MoveToSystemTrash 将文件移入系统废纸篓并返回实际路径。
-func MoveToSystemTrash(path string) (string, error) {
-	return SystemTrashService{}.MoveToTrash(path)
-}
+func MoveToSystemTrash(path string) (string, error) { return SystemTrashService{}.MoveToTrash(path) }
 
-// RestoreFileFromTrash 将废纸篓文件安全放回库内目标路径（防符号链接越界，冲突自动避让）。
 func RestoreFileFromTrash(trash TrashService, loc LibraryLocation, trashPath, desiredPath string) (string, error) {
 	dir := filepath.Dir(desiredPath)
-	if err := ensureParentWithinLibrary(loc, dir); err != nil {
+	check := func() error {
+		within, err := RealPathWithinLibrary(loc, dir)
+		if err != nil {
+			return fmt.Errorf("校验放回目录真实位置失败: %w", err)
+		}
+		if !within {
+			return fmt.Errorf("放回目录真实路径不在库内（可能是符号链接），已拒绝放回: %s", dir)
+		}
+		return nil
+	}
+	if err := check(); err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("创建放回目录失败: %w", err)
 	}
-	if err := ensureParentWithinLibrary(loc, dir); err != nil {
+	if err := check(); err != nil {
 		return "", err
 	}
-	base := filepath.Base(desiredPath)
-	for n := 1; ; n++ {
+	for n, base := 1, filepath.Base(desiredPath); ; n++ {
 		target := filepath.Join(dir, CollisionName(base, n))
 		if err := trash.PutBack(trashPath, target); err == nil {
 			return target, nil
@@ -99,15 +99,4 @@ func RestoreFileFromTrash(trash TrashService, loc LibraryLocation, trashPath, de
 			return "", err
 		}
 	}
-}
-
-func ensureParentWithinLibrary(loc LibraryLocation, dir string) error {
-	within, err := RealPathWithinLibrary(loc, dir)
-	if err != nil {
-		return fmt.Errorf("校验放回目录真实位置失败: %w", err)
-	}
-	if !within {
-		return fmt.Errorf("放回目录真实路径不在库内（可能是符号链接），已拒绝放回: %s", dir)
-	}
-	return nil
 }

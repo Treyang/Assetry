@@ -1,15 +1,5 @@
-/* Pond 基础组件：重置、按钮、原生模态与系统色适配。 */
-:root {
-  color-scheme: light dark;
-  font-family: var(--ds-ui-font-family);
-  font-size: var(--ds-text-body);
-  line-height: var(--ds-leading-body);
-  color: var(--ds-foreground-primary);
-  background: var(--ds-background-primary);
-  font-synthesis: none;
-  -webkit-font-smoothing: antialiased;
-  accent-color: var(--ds-accent);
-}
+/* Pond 基础组件：重置、按钮、滑动开关、原生模态与系统色适配。 */
+:root { color-scheme: light dark; font-family: var(--ds-ui-font-family); font-size: var(--ds-text-body); line-height: var(--ds-leading-body); color: var(--ds-foreground-primary); background: var(--ds-background-primary); font-synthesis: none; -webkit-font-smoothing: antialiased; accent-color: var(--ds-accent); }
 @supports (corner-shape: superellipse(1.25)) {
   :where(.island-panes, .card-media, .asset-card.is-list, .post-card, .post-thumb, .deck-card, .deck-face, .deck-media, .rediscover-card, .plugin-card, .recovery-card, .ai-diff-card, .ai-save-card, .ctx-menu, .ctx-submenu, .btn, .icon-btn, .card-menu-btn, .badge, .doc-chip, dialog.assetry-dialog) { corner-shape: superellipse(1.25); }
   :where([style*='9999px'], .switch-track, .switch-track > *, .account-avatar, .profile-avatar, .avatar-tones i, .state-orbit, .status-dot, .bridge-dot, .select-check, .accent-dot) { corner-shape: round; }
@@ -25,14 +15,12 @@ button, a, input, textarea, select, [tabindex] { -webkit-app-region: no-drag; }
 svg { display: block; }
 .scroller { scrollbar-width: thin; scrollbar-color: var(--ds-surface-tertiary) transparent; overscroll-behavior: contain; }
 @supports not (scrollbar-color: auto) {
-  .scroller { scrollbar-width: auto; }
-  .scroller::-webkit-scrollbar { width: 8px; height: 8px; }
+  .scroller { scrollbar-width: auto; } .scroller::-webkit-scrollbar { width: 8px; height: 8px; }
   .scroller::-webkit-scrollbar-thumb { background: var(--ds-surface-tertiary); border-radius: var(--ds-radius-full); border: 2px solid transparent; background-clip: content-box; }
   .scroller::-webkit-scrollbar-track { background: transparent; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--ds-space-sm); min-height: var(--ds-size-md); padding: var(--ds-space-sm) var(--ds-space-lg); border-radius: var(--ds-radius-md); font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
-/* 021：图标+文字类控件的文字统一走 CJK 字体栈——自定义装饰西文字体无中文字形时行盒度量由其主导，文字相对图标上偏数像素；这些控件文案以中文为主，显式 CJK 栈使度量归位（西文单词随系统字体渲染，为对齐取舍）。 */
 .platform-pill, .semantic-toggle, .save-view, .kind-label, .kind-select-wrap select, .search-shell input, .theme-mode-control button, .provider-tabs button, .rule-tabs button, .preset-btn, .avatar-tones label, .tag-cloud button { font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
 .btn-primary { background: var(--ds-background-inverse); color: var(--ds-foreground-inverse); border: var(--ds-border-width) solid var(--ds-background-inverse); }
 .btn-primary:hover:not(:disabled) { opacity: .88; }
@@ -45,53 +33,16 @@ svg { display: block; }
 .icon-btn { min-width: var(--ds-size-sm); min-height: var(--ds-size-sm); border-radius: var(--ds-radius-md); display: inline-flex; align-items: center; justify-content: center; color: var(--ds-foreground-secondary); transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
 .icon-btn:hover:not(:disabled) { background: var(--ds-surface-primary); color: var(--ds-foreground-primary); }
 .icon-btn.is-active { background: var(--ds-accent-tint); color: var(--ds-accent); }
-/* 统一苹果级滑动开关：纯 CSS 升级原生 role="switch"，240ms 阻尼弹簧 + 深色细描边，零依赖。 */
-input[type='checkbox'][role='switch'] {
-  appearance: none; -webkit-appearance: none;
-  position: relative; flex-shrink: 0;
-  width: 36px; height: 24px; margin: 0; padding: 0;
-  border-radius: var(--ds-radius-full);
-  border: var(--ds-border-width) solid var(--ds-border-subtle);
-  background: var(--ds-surface-tertiary);
-  cursor: pointer; vertical-align: middle;
-  transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard);
-}
-input[type='checkbox'][role='switch']::before {
-  content: ''; position: absolute; top: 3px; left: 3px;
-  width: 16px; height: 16px; border-radius: var(--ds-radius-full);
-  background: #ffffff; box-shadow: 0 1px 2px rgba(0, 0, 0, .18);
-  transition: transform var(--ds-duration-spring-ui) var(--ds-easing-spring-ui);
-}
-input[type='checkbox'][role='switch']:checked {
-  background: var(--ds-accent); border-color: transparent;
-}
-input[type='checkbox'][role='switch']:checked::before {
-  transform: translateX(12px);
-}
-input[type='checkbox'][role='switch']:disabled {
-  opacity: var(--ds-opacity-disabled); cursor: not-allowed;
-}
-[data-theme='dark'] input[type='checkbox'][role='switch'] {
-  background: rgba(255, 255, 255, .2);
-  border-color: rgba(255, 255, 255, .12);
-}
-[data-theme='dark'] input[type='checkbox'][role='switch']:checked {
-  background: var(--ds-accent); border-color: transparent;
-}
-@media (prefers-reduced-motion: reduce) {
-  input[type='checkbox'][role='switch']::before { transition: transform var(--ds-duration-fast) ease-out; }
-}
+input[type='checkbox'][role='switch'] { appearance: none; -webkit-appearance: none; position: relative; flex-shrink: 0; width: 36px; height: 24px; margin: 0; padding: 0; border-radius: var(--ds-radius-full); border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-surface-tertiary); cursor: pointer; vertical-align: middle; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard); }
+input[type='checkbox'][role='switch']::before { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: var(--ds-radius-full); background: #ffffff; box-shadow: 0 1px 2px rgba(0, 0, 0, .18); transition: transform var(--ds-duration-spring-ui) var(--ds-easing-spring-ui); }
+input[type='checkbox'][role='switch']:checked { background: var(--ds-accent); border-color: transparent; }
+input[type='checkbox'][role='switch']:checked::before { transform: translateX(12px); }
+input[type='checkbox'][role='switch']:disabled { opacity: var(--ds-opacity-disabled); cursor: not-allowed; }
+[data-theme='dark'] input[type='checkbox'][role='switch'] { background: rgba(255, 255, 255, .2); border-color: rgba(255, 255, 255, .12); }
+[data-theme='dark'] input[type='checkbox'][role='switch']:checked { background: var(--ds-accent); border-color: transparent; }
+@media (prefers-reduced-motion: reduce) { input[type='checkbox'][role='switch']::before { transition: transform var(--ds-duration-fast) ease-out; } }
 html[data-motion-paused='true'] input[type='checkbox'][role='switch']::before { transition: transform var(--ds-duration-fast) ease-out; }
-/* 深色模式海拔顶光（Dinggao 013）：浮起卡片配 8% 极细内顶高光，绝不堆黑影。 */
-[data-theme='dark'] .post-card,
-[data-theme='dark'] .deck-card,
-[data-theme='dark'] .rediscover-card,
-[data-theme='dark'] .plugin-card,
-[data-theme='dark'] .asset-card .card-media {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-
-/* 原生顶层弹窗：只给 open 状态设置布局，display/overlay 支持离散过渡；旧 WebKit 保留 opacity/transform 动画回退。 */
+[data-theme='dark'] .post-card, [data-theme='dark'] .deck-card, [data-theme='dark'] .rediscover-card, [data-theme='dark'] .plugin-card, [data-theme='dark'] .asset-card .card-media { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06); }
 dialog.assetry-dialog { margin: auto; padding: 0; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-4xl); background: var(--ds-background-elevated); color: var(--ds-foreground-primary); box-shadow: var(--ds-shadow-dialog); width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: hidden; opacity: 0; transform: scale(.97); transition: opacity var(--ds-duration-modal-out) var(--ds-easing-modal-out), transform var(--ds-duration-modal-out) var(--ds-easing-modal-out), display var(--ds-duration-modal-out), overlay var(--ds-duration-modal-out); transition-behavior: allow-discrete; }
 dialog.assetry-dialog[open] { display: flex; flex-direction: column; opacity: 1; transform: none; transition: opacity var(--ds-duration-modal-in) var(--ds-easing-modal-in), transform var(--ds-duration-modal-in) var(--ds-easing-modal-in), display var(--ds-duration-modal-in), overlay var(--ds-duration-modal-in); transition-behavior: allow-discrete; }
 @starting-style { dialog.assetry-dialog[open] { opacity: 0; transform: translateY(8px) scale(.96); } }
@@ -101,26 +52,8 @@ dialog.assetry-dialog::backdrop { background: transparent; opacity: 0; overflow:
 dialog.assetry-dialog[open]::backdrop { background: var(--ds-scrim); opacity: 1; transition: opacity var(--ds-duration-backdrop) ease-out, background-color var(--ds-duration-backdrop) ease-out, display var(--ds-duration-backdrop), overlay var(--ds-duration-backdrop); transition-behavior: allow-discrete; }
 @starting-style { dialog.assetry-dialog[open]::backdrop { background: transparent; opacity: 0; } }
 @media (prefers-reduced-motion: no-preference) {
-  html:not([data-motion-paused='true']) .btn:active:not(:disabled),
-  html:not([data-motion-paused='true']) .nav-row:active:not(:disabled),
-  html:not([data-motion-paused='true']) .platform-pill:active:not(:disabled),
-  html:not([data-motion-paused='true']) .account-card:active:not(:disabled),
-  html:not([data-motion-paused='true']) .settings-nav > button:active:not(:disabled),
-  html:not([data-motion-paused='true']) .ctx-menu button:active:not(:disabled),
-  html:not([data-motion-paused='true']) .ctx-submenu button:active:not(:disabled),
-  html:not([data-motion-paused='true']) .vo-grid button:active:not(:disabled),
-  html:not([data-motion-paused='true']) .chip-group button:active:not(:disabled),
-  html:not([data-motion-paused='true']) .tag-cloud button:active:not(:disabled),
-  html:not([data-motion-paused='true']) .section-toggle:active:not(:disabled),
-  html:not([data-motion-paused='true']) .doc-row:active:not(:disabled),
-  html:not([data-motion-paused='true']) .rediscover-main:active:not(:disabled),
-  html:not([data-motion-paused='true']) .source-link:active:not(:disabled),
-  html:not([data-motion-paused='true']) .collapse-btn:active:not(:disabled),
-  html:not([data-motion-paused='true']) .batch-bar button:active:not(:disabled) { transform: scale(.97); transition-duration: var(--ds-duration-press); transition-timing-function: ease-out; }
-  html:not([data-motion-paused='true']) .icon-btn:active:not(:disabled),
-  html:not([data-motion-paused='true']) .card-menu-btn:active:not(:disabled),
-  html:not([data-motion-paused='true']) .row-action:active:not(:disabled),
-  html:not([data-motion-paused='true']) .section-add-btn:active:not(:disabled) { transform: scale(.94); transition-duration: var(--ds-duration-press); transition-timing-function: ease-out; }
+  html:not([data-motion-paused='true']) :is(.btn, .nav-row, .platform-pill, .account-card, .settings-nav > button, .ctx-menu button, .ctx-submenu button, .vo-grid button, .chip-group button, .tag-cloud button, .section-toggle, .doc-row, .rediscover-main, .source-link, .collapse-btn, .batch-bar button):active:not(:disabled) { transform: scale(.97); transition-duration: var(--ds-duration-press); transition-timing-function: ease-out; }
+  html:not([data-motion-paused='true']) :is(.icon-btn, .card-menu-btn, .row-action, .section-add-btn):active:not(:disabled) { transform: scale(.94); transition-duration: var(--ds-duration-press); transition-timing-function: ease-out; }
   .btn { transition: transform var(--ds-duration-release) var(--ds-easing-spring-ui), background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
   .icon-btn { transition: transform var(--ds-duration-release) var(--ds-easing-spring-ui), background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
 }
@@ -128,10 +61,7 @@ dialog.assetry-dialog[open]::backdrop { background: var(--ds-scrim); opacity: 1;
   dialog.assetry-dialog, dialog.assetry-dialog[open], dialog.assetry-dialog::backdrop, dialog.assetry-dialog[open]::backdrop { transform: none; transition-property: opacity, background-color, display, overlay; transition-duration: var(--ds-duration-fast); }
   @starting-style { dialog.assetry-dialog[open] { transform: none; } }
 }
-html[data-motion-paused='true'] dialog.assetry-dialog,
-html[data-motion-paused='true'] dialog.assetry-dialog[open],
-html[data-motion-paused='true'] dialog.assetry-dialog::backdrop,
-html[data-motion-paused='true'] dialog.assetry-dialog[open]::backdrop { transform: none; transition-property: opacity, background-color, display, overlay; transition-duration: var(--ds-duration-fast); }
+html[data-motion-paused='true'] :is(dialog.assetry-dialog, dialog.assetry-dialog[open], dialog.assetry-dialog::backdrop, dialog.assetry-dialog[open]::backdrop) { transform: none; transition-property: opacity, background-color, display, overlay; transition-duration: var(--ds-duration-fast); }
 @supports not (transition-behavior: allow-discrete) {
   @media (prefers-reduced-motion: no-preference) {
     html:not([data-motion-paused='true']) dialog.assetry-dialog[open] { animation: dialog-enter var(--ds-duration-modal-in) var(--ds-easing-modal-in); }

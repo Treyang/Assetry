@@ -1,20 +1,19 @@
 package core
 
 import (
-	"assetry/internal/core/ingest"
-	"assetry/internal/core/model"
 	"fmt"
 	"strings"
+
+	"assetry/internal/core/ingest"
+	"assetry/internal/core/model"
 )
 
 type ClipboardPayload struct {
-	Text       string
-	FilePaths  []string
-	ImageBytes []byte
-	ImageExt   string
+	Text, ImageExt string
+	FilePaths      []string
+	ImageBytes     []byte
 }
 
-// IngestClipboard 按「文件路径 → 图片字节 → 文本/链接」优先级收容剪贴板内容。
 func (s *LibraryStore) IngestClipboard(payload ClipboardPayload, fromNotch bool) *model.AssetItem {
 	if !s.ensureLibraryReady(fromNotch) {
 		return nil
@@ -38,7 +37,6 @@ func (s *LibraryStore) IngestClipboard(payload ClipboardPayload, fromNotch bool)
 	return nil
 }
 
-// IngestImageBytes 同步兼容入口（生产 UI 请走 BeginImageBytesIngest + RunIngestJob 异步三段式）。
 func (s *LibraryStore) IngestImageBytes(data []byte, ext string, fromNotch bool) *model.AssetItem {
 	if !s.ensureLibraryReady(fromNotch) {
 		return nil

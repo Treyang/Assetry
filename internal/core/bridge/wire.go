@@ -1,4 +1,3 @@
-// Package bridge 实现浏览器扩展与本机 assetry 之间的本地回环 HTTP 桥接。
 package bridge
 
 import (
@@ -12,23 +11,20 @@ import (
 )
 
 const (
-	DefaultPortStart = 41627
-	DefaultPortEnd   = 41646
-	DefaultPort      = DefaultPortStart
-	PortEnvVar       = "ASSETRY_BRIDGE_PORT"
-	ProtocolVersion  = "v1"
-	AppName          = "assetry"
-
-	DefaultMaxJSONBytes   int64 = 4 << 20
-	DefaultMaxImageBytes  int64 = 50 << 20
-	DefaultMultipartSlack int64 = 1 << 20
-
-	MaxCheckTweetIDs   = 500
-	MaxSyncItems       = 200
-	MaxPairings        = 8
-	MaxClientNameRunes = 64
-	MaxExternalIDRunes = 100
-
+	DefaultPortStart          = 41627
+	DefaultPortEnd            = 41646
+	DefaultPort               = DefaultPortStart
+	PortEnvVar                = "ASSETRY_BRIDGE_PORT"
+	ProtocolVersion           = "v1"
+	AppName                   = "assetry"
+	DefaultMaxJSONBytes       = int64(4 << 20)
+	DefaultMaxImageBytes      = int64(50 << 20)
+	DefaultMultipartSlack     = int64(1 << 20)
+	MaxCheckTweetIDs          = 500
+	MaxSyncItems              = 200
+	MaxPairings               = 8
+	MaxClientNameRunes        = 64
+	MaxExternalIDRunes        = 100
 	DefaultPairTimeout        = 60 * time.Second
 	DefaultCallTimeout        = 30 * time.Second
 	DefaultStorageDeadline    = 30 * time.Second
@@ -40,46 +36,31 @@ const (
 )
 
 type Error struct {
-	Status  int
-	Code    string
-	Message string
+	Status        int
+	Code, Message string
 }
 
 func (e *Error) Error() string { return e.Message }
-
 func Errorf(status int, code, format string, args ...any) *Error {
 	return &Error{Status: status, Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
-type PairingRequest struct {
-	ClientName  string
-	ExtensionID string
-}
-
+type PairingRequest struct{ ClientName, ExtensionID string }
 type ClipRequest struct {
-	Kind       string
-	URL        string
-	SourceURL  string
-	Title      string
-	Note       string
-	Body       string
-	FileName   string
-	ImageBytes []byte
-	Ctx        context.Context
+	Kind, URL, SourceURL, Title, Note, Body, FileName string
+	ImageBytes                                        []byte
+	Ctx                                               context.Context
 }
-
 type StatusPayload struct {
 	LibraryStatus string `json:"library_status"`
 	LibraryName   string `json:"library_name"`
 }
-
 type QuotedTweet struct {
 	URL          string `json:"url"`
 	AuthorHandle string `json:"author_handle"`
 	AuthorName   string `json:"author_name"`
 	Text         string `json:"text"`
 }
-
 type MediaItem struct {
 	Type       string `json:"type"`
 	PosterURL  string `json:"poster_url"`
@@ -88,7 +69,6 @@ type MediaItem struct {
 	Width      int    `json:"width"`
 	Height     int    `json:"height"`
 }
-
 type SyncImage struct {
 	URL           string `json:"url"`
 	FallbackURL   string `json:"fallback_url"`
@@ -101,7 +81,6 @@ type SyncImage struct {
 	DataBase64    string `json:"data_base64"`
 	InlineOmitted bool   `json:"inline_omitted"`
 }
-
 type SyncItem struct {
 	ExternalSource string       `json:"external_source"`
 	ExternalID     string       `json:"external_id"`
@@ -125,24 +104,19 @@ type SyncItem struct {
 	VideoURL       string       `json:"video_url"`
 	MediaItems     []MediaItem  `json:"media_items"`
 	Image          *SyncImage   `json:"image"`
-
-	ImageBytes   []byte `json:"-"`
-	PrepareError string `json:"-"`
+	ImageBytes     []byte       `json:"-"`
+	PrepareError   string       `json:"-"`
 }
-
 type SyncBatch struct {
-	Source     string
-	FolderName string
-	Tags       []string
-	Items      []SyncItem
-	Ctx        context.Context
+	Source, FolderName string
+	Tags               []string
+	Items              []SyncItem
+	Ctx                context.Context
 }
-
 type ItemError struct {
 	ExternalID string `json:"external_id"`
 	Message    string `json:"message"`
 }
-
 type SyncResult struct {
 	Inserted int         `json:"inserted"`
 	Updated  int         `json:"updated"`
@@ -150,7 +124,6 @@ type SyncResult struct {
 	Failed   int         `json:"failed"`
 	Errors   []ItemError `json:"errors"`
 }
-
 type Backend interface {
 	LibraryStatus(call *Call) (StatusPayload, error)
 	Clip(call *Call, req ClipRequest) (string, error)
@@ -158,18 +131,14 @@ type Backend interface {
 	ExistingExternalIDs(call *Call, source string, externalIDs []string) ([]string, error)
 	SyncBookmarks(call *Call, batch SyncBatch) (SyncResult, error)
 }
-
 type PairApprover interface {
 	ApprovePairing(req PairingRequest, timeout time.Duration) bool
 }
 
 func PortFromEnv() (int, error) {
 	port, explicit, err := ResolvePortFromEnv()
-	if err != nil {
-		return 0, err
-	}
-	if !explicit {
-		return DefaultPort, nil
+	if err != nil || !explicit {
+		return DefaultPort, err
 	}
 	return port, nil
 }
@@ -187,14 +156,9 @@ func ResolvePortFromEnv() (int, bool, error) {
 }
 
 var httpStatusTexts = map[int]string{
-	http.StatusBadRequest:          "参数错误",
-	http.StatusUnauthorized:        "未授权",
-	http.StatusForbidden:           "请求被拒绝",
-	http.StatusConflict:            "资源状态冲突",
-	http.StatusUnprocessableEntity: "校验失败",
-	http.StatusLocked:              "资源只读",
-	http.StatusTooManyRequests:     "请求过于频繁",
-	http.StatusServiceUnavailable:  "服务不可用",
+	http.StatusBadRequest: "参数错误", http.StatusUnauthorized: "未授权", http.StatusForbidden: "请求被拒绝",
+	http.StatusConflict: "资源状态冲突", http.StatusUnprocessableEntity: "校验失败", http.StatusLocked: "资源只读",
+	http.StatusTooManyRequests: "请求过于频繁", http.StatusServiceUnavailable: "服务不可用",
 }
 
 func statusText(status int) string {

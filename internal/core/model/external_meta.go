@@ -26,7 +26,6 @@ type externalMetaFacts struct {
 	AISummary     string                          `json:"ai_summary"`
 	AIOutputs     map[string]externalAIOutputFact `json:"ai_outputs"`
 }
-
 type externalAIOutputFact struct {
 	RuleName  string `json:"rule_name"`
 	Text      string `json:"text"`
@@ -34,7 +33,6 @@ type externalAIOutputFact struct {
 	Format    string `json:"format"`
 	UpdatedAt string `json:"updated_at"`
 }
-
 type externalQuotedMetaFacts struct {
 	AuthorName   string `json:"author_name"`
 	AuthorHandle string `json:"author_handle"`
@@ -42,63 +40,40 @@ type externalQuotedMetaFacts struct {
 	URL          string `json:"url"`
 }
 
-func externalContentFacts(metaJSON string) externalMetaFacts {
-	var facts externalMetaFacts
-	if trimmed := strings.TrimSpace(metaJSON); trimmed != "" {
-		_ = json.Unmarshal([]byte(trimmed), &facts)
-	}
-	return facts
-}
-
-// AttachExternalMetaFacts 从 external_meta 解析只读事实并回填至 AssetItem。
 func AttachExternalMetaFacts(item *AssetItem, metaJSON string) {
-	facts := externalContentFacts(metaJSON)
+	var facts externalMetaFacts
+	if t := strings.TrimSpace(metaJSON); t != "" {
+		_ = json.Unmarshal([]byte(t), &facts)
+	}
 	item.ExternalAuthorName, item.ExternalAuthorHandle = facts.AuthorName, facts.AuthorHandle
 	item.ExternalPostText, item.ExternalPublishedAt, item.ExternalAltText = facts.Text, facts.CreatedAt, facts.AltText
-	item.ExternalPosterURL = externalPosterURL(facts)
-	item.TitleLocked = facts.TitleLocked
-	item.AITitleStatus = strings.TrimSpace(facts.AITitleStatus)
-	item.AITitleModel = strings.TrimSpace(facts.AITitleModel)
-	item.AITitleError = strings.TrimSpace(facts.AITitleError)
-	item.AISummary = strings.TrimSpace(facts.AISummary)
-	if len(facts.AIOutputs) > 0 {
-		records := make([]AIRuleOutputRecord, 0, len(facts.AIOutputs))
-		for ruleID, entry := range facts.AIOutputs {
-			text := strings.TrimSpace(entry.Text)
-			if text == "" {
-				continue
-			}
-			name := strings.TrimSpace(entry.RuleName)
-			if name == "" {
-				name = ruleID
-			}
-			records = append(records, AIRuleOutputRecord{
+	item.ExternalPosterURL, item.TitleLocked = externalPosterURL(facts), facts.TitleLocked
+	item.AITitleStatus, item.AITitleModel, item.AITitleError, item.AISummary = strings.TrimSpace(facts.AITitleStatus), strings.TrimSpace(facts.AITitleModel), strings.TrimSpace(facts.AITitleError), strings.TrimSpace(facts.AISummary)
+	item.AIOutputs = nil
+	for ruleID, e := range facts.AIOutputs {
+		if text := strings.TrimSpace(e.Text); text != "" {
+			name := firstNonEmpty(strings.TrimSpace(e.RuleName), ruleID)
+			item.AIOutputs = append(item.AIOutputs, AIRuleOutputRecord{
 				RuleID: strings.TrimSpace(ruleID), RuleName: name, Text: text,
-				Model: strings.TrimSpace(entry.Model), Format: strings.TrimSpace(entry.Format), UpdatedAt: strings.TrimSpace(entry.UpdatedAt),
+				Model: strings.TrimSpace(e.Model), Format: strings.TrimSpace(e.Format), UpdatedAt: strings.TrimSpace(e.UpdatedAt),
 			})
 		}
-		sort.Slice(records, func(i, j int) bool {
-			if records[i].UpdatedAt != records[j].UpdatedAt {
-				return records[i].UpdatedAt > records[j].UpdatedAt
-			}
-			return records[i].RuleID < records[j].RuleID
-		})
-		item.AIOutputs = records
-	} else {
-		item.AIOutputs = nil
 	}
-	if q := facts.QuotedTweet; q != nil {
-		item.ExternalQuotedAuthor = strings.TrimSpace(q.AuthorName)
-		if item.ExternalQuotedAuthor == "" {
-			item.ExternalQuotedAuthor = strings.TrimSpace(q.AuthorHandle)
+	sort.Slice(item.AIOutputs, func(i, j int) bool {
+		if item.AIOutputs[i].UpdatedAt != item.AIOutputs[j].UpdatedAt {
+			return item.AIOutputs[i].UpdatedAt > item.AIOutputs[j].UpdatedAt
 		}
+		return item.AIOutputs[i].RuleID < item.AIOutputs[j].RuleID
+	})
+	if q := facts.QuotedTweet; q != nil {
+		item.ExternalQuotedAuthor = firstNonEmpty(strings.TrimSpace(q.AuthorName), strings.TrimSpace(q.AuthorHandle))
 		item.ExternalQuotedText, item.ExternalQuotedURL = q.Text, q.URL
 	}
 }
 
 func externalPosterURL(facts externalMetaFacts) string {
-	if poster := strings.TrimSpace(facts.PosterURL); poster != "" {
-		return poster
+	if p := strings.TrimSpace(facts.PosterURL); p != "" {
+		return p
 	}
 	for _, raw := range facts.MediaItems {
 		var one struct {
@@ -113,85 +88,69 @@ func externalPosterURL(facts externalMetaFacts) string {
 
 func FirstMediaPosterURL(items []ExternalMediaItem) string {
 	for _, item := range items {
-		if poster := strings.TrimSpace(item.PosterURL); poster != "" {
-			return poster
+		if p := strings.TrimSpace(item.PosterURL); p != "" {
+			return p
 		}
 	}
 	return ""
 }
 
 func ExternalMediaFacts(externalID, metaJSON string) (int, bool) {
-	mediaIndex := parseExternalMediaIndex(externalID)
-	trimmed := strings.TrimSpace(metaJSON)
-	if trimmed == "" {
-		return mediaIndex, false
+	idx := -1
+	if cut := strings.LastIndex(externalID, "#"); cut >= 0 && cut < len(externalID)-1 {
+		if n, err := strconv.Atoi(externalID[cut+1:]); err == nil && n >= 0 {
+			idx = n
+		}
 	}
 	var facts externalMetaFacts
-	if json.Unmarshal([]byte(trimmed), &facts) != nil {
-		return mediaIndex, false
+	if t := strings.TrimSpace(metaJSON); t == "" || json.Unmarshal([]byte(t), &facts) != nil {
+		return idx, false
 	}
-	if mediaIndex < 0 && facts.MediaIndex != nil && *facts.MediaIndex >= 0 {
-		mediaIndex = *facts.MediaIndex
+	if idx < 0 && facts.MediaIndex != nil && *facts.MediaIndex >= 0 {
+		idx = *facts.MediaIndex
 	}
 	mt := strings.ToLower(strings.TrimSpace(facts.MediaType))
-	return mediaIndex, mt == "video" || mt == "animated_gif" || len(facts.MediaItems) > 0
+	return idx, mt == "video" || mt == "animated_gif" || len(facts.MediaItems) > 0
 }
 
-func parseExternalMediaIndex(externalID string) int {
-	cut := strings.LastIndex(externalID, "#")
-	if cut < 0 || cut == len(externalID)-1 {
-		return -1
-	}
-	index, err := strconv.Atoi(externalID[cut+1:])
-	if err != nil || index < 0 {
-		return -1
-	}
-	return index
-}
-
-// EncodeExternalMeta 序列化 external_meta 并按序瘦身至 ≤16 KB（克隆副本不改入参，保留 URL 字段）。
 func EncodeExternalMeta(meta map[string]any) (string, error) {
 	if len(meta) == 0 {
 		return "", nil
 	}
-	data, err := json.Marshal(meta)
-	if err != nil {
-		return "", fmt.Errorf("生成外部元信息失败: %w", err)
+	marshal := func(m map[string]any) (string, bool, error) {
+		b, err := json.Marshal(m)
+		if err != nil {
+			return "", false, fmt.Errorf("生成外部元信息失败: %w", err)
+		}
+		return string(b), len(b) <= ExternalMetaMaxBytes, nil
 	}
-	if len(data) <= ExternalMetaMaxBytes {
-		return string(data), nil
+	if s, ok, err := marshal(meta); err != nil || ok {
+		return s, err
 	}
 	work := make(map[string]any, len(meta))
 	for k, v := range meta {
 		work[k] = v
 	}
 	for _, key := range []string{"media_items", "quoted_tweet", "alt_text"} {
-		if _, ok := work[key]; !ok {
+		if _, has := work[key]; !has {
 			continue
 		}
 		delete(work, key)
-		if data, err = json.Marshal(work); err != nil {
-			return "", fmt.Errorf("生成外部元信息失败: %w", err)
-		}
-		if len(data) <= ExternalMetaMaxBytes {
-			return string(data), nil
+		if s, ok, err := marshal(work); err != nil || ok {
+			return s, err
 		}
 	}
 	for range 3 {
 		shrunk := false
-		for key, value := range work {
-			text, ok := value.(string)
-			if !ok || len(text) <= 64 || strings.HasSuffix(key, "_url") || key == "url" || strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") {
+		for k, v := range work {
+			text, ok := v.(string)
+			if !ok || len(text) <= 64 || strings.HasSuffix(k, "_url") || k == "url" || strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") {
 				continue
 			}
-			work[key] = TruncateUTF8Bytes([]byte(text), 64)
-			shrunk = true
+			work[k], shrunk = TruncateUTF8Bytes([]byte(text), 64), true
 		}
-		if data, err = json.Marshal(work); err != nil {
-			return "", fmt.Errorf("生成外部元信息失败: %w", err)
-		}
-		if len(data) <= ExternalMetaMaxBytes {
-			return string(data), nil
+		if s, ok, err := marshal(work); err != nil || ok {
+			return s, err
 		}
 		if !shrunk {
 			break

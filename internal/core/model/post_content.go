@@ -7,24 +7,14 @@ import (
 )
 
 type ExternalPostContent struct {
-	IsPost       bool
-	AuthorName   string
-	AuthorHandle string
-	Text         string
-	QuotedAuthor string
-	QuotedText   string
-	QuotedURL    string
-	PublishedAt  string
-	AltText      string
+	IsPost                                                                                    bool
+	AuthorName, AuthorHandle, Text, QuotedAuthor, QuotedText, QuotedURL, PublishedAt, AltText string
 }
 
 func IsXPostItem(item AssetItem) bool {
 	return strings.HasPrefix(GroupKeyForItem(item), "x:") || item.ExternalSource == ExternalSourceXBookmark
 }
-
-func IsXPostGroup(group ItemGroup) bool {
-	return strings.HasPrefix(group.Key, "x:") || IsXPostItem(group.Cover)
-}
+func IsXPostGroup(g ItemGroup) bool { return strings.HasPrefix(g.Key, "x:") || IsXPostItem(g.Cover) }
 
 var (
 	legacyQuotedBlockPattern   = regexp.MustCompile(`(?s)^--- 引用 (.+?) ---\n?(.*)$`)
@@ -43,70 +33,61 @@ func fillEmpty(dst *string, val string) {
 }
 
 func mergePostContent(dst *ExternalPostContent, src ExternalPostContent) {
-	fillEmpty(&dst.AuthorName, src.AuthorName)
-	fillEmpty(&dst.AuthorHandle, src.AuthorHandle)
-	fillEmpty(&dst.Text, src.Text)
-	fillEmpty(&dst.QuotedAuthor, src.QuotedAuthor)
-	fillEmpty(&dst.QuotedText, src.QuotedText)
-	fillEmpty(&dst.QuotedURL, src.QuotedURL)
-	fillEmpty(&dst.PublishedAt, src.PublishedAt)
-	fillEmpty(&dst.AltText, src.AltText)
+	for _, p := range [][2]any{
+		{&dst.AuthorName, src.AuthorName}, {&dst.AuthorHandle, src.AuthorHandle}, {&dst.Text, src.Text},
+		{&dst.QuotedAuthor, src.QuotedAuthor}, {&dst.QuotedText, src.QuotedText}, {&dst.QuotedURL, src.QuotedURL},
+		{&dst.PublishedAt, src.PublishedAt}, {&dst.AltText, src.AltText},
+	} {
+		fillEmpty(p[0].(*string), p[1].(string))
+	}
 }
 
-// ParseExternalPost 从 AssetItem 解析 X 帖子结构化内容（旧库无 ExternalPostText 时才回退 Note）。
 func ParseExternalPost(item AssetItem) ExternalPostContent {
 	if !IsXPostItem(item) {
 		return ExternalPostContent{}
 	}
-	content := ExternalPostContent{
+	c := ExternalPostContent{
 		IsPost: true, AuthorName: item.ExternalAuthorName, AuthorHandle: item.ExternalAuthorHandle,
 		Text: item.ExternalPostText, QuotedAuthor: item.ExternalQuotedAuthor, QuotedText: item.ExternalQuotedText,
 		QuotedURL: item.ExternalQuotedURL, PublishedAt: item.ExternalPublishedAt, AltText: item.ExternalAltText,
 	}
-	if content.Text == "" && strings.TrimSpace(item.Note) != "" {
-		mergePostContent(&content, parseLegacyTweetNote(item.Note))
+	if c.Text == "" && strings.TrimSpace(item.Note) != "" {
+		mergePostContent(&c, parseLegacyTweetNote(item.Note))
 	}
-	return content
+	return c
 }
 
-// ExtractUserPostNote 提取 X 帖子上用户手写备注（过滤自动入库脚手架）。
 func ExtractUserPostNote(item AssetItem, post ExternalPostContent) string {
 	raw := strings.TrimSpace(item.Note)
-	if raw == "" {
-		return ""
-	}
-	if !post.IsPost {
+	if raw == "" || !post.IsPost {
 		return raw
 	}
 	if strings.TrimSpace(item.ExternalPostText) == "" || postTextMatchesSnapshot(raw, post.Text) {
 		return ""
 	}
-	parsed := parseLegacyTweetNote(raw)
-	if postTextMatchesSnapshot(parsed.Text, post.Text) &&
-		(parsed.AuthorHandle == "" || strings.EqualFold(parsed.AuthorHandle, strings.TrimSpace(post.AuthorHandle))) &&
-		(strings.TrimSpace(parsed.QuotedText) == "" || postTextMatchesSnapshot(parsed.QuotedText, post.QuotedText)) {
+	p := parseLegacyTweetNote(raw)
+	if postTextMatchesSnapshot(p.Text, post.Text) &&
+		(p.AuthorHandle == "" || strings.EqualFold(p.AuthorHandle, strings.TrimSpace(post.AuthorHandle))) &&
+		(strings.TrimSpace(p.QuotedText) == "" || postTextMatchesSnapshot(p.QuotedText, post.QuotedText)) {
 		return ""
 	}
 	return raw
 }
 
-func postTextMatchesSnapshot(candidate, snapshot string) bool {
-	c, s := strings.TrimSpace(candidate), strings.TrimSpace(snapshot)
-	if c == s {
-		return true
-	}
-	return s != "" && len(c) > len(s) && len(s) >= 1900 && strings.HasPrefix(c, s)
+func postTextMatchesSnapshot(cand, snap string) bool {
+	c, s := strings.TrimSpace(cand), strings.TrimSpace(snap)
+	return c == s || (s != "" && len(c) > len(s) && len(s) >= 1900 && strings.HasPrefix(c, s))
 }
 
 func ExtractGroupUserNote(group ItemGroup) string {
 	post := ParseGroupPost(group)
-	if note := ExtractUserPostNote(group.Cover, post); note != "" {
-		return note
+	if n := ExtractUserPostNote(group.Cover, post); n != "" {
+		return n
 	}
 	for _, m := range group.Members {
 		if m.ID != group.Cover.ID {
-			if note := ExtractUserPostNote(m, post); note != "" {
-				return note
+			if n := ExtractUserPostNote(m, post); n != "" {
+				return n
 			}
 		}
 	}
@@ -123,9 +104,9 @@ func parseLegacyTweetNote(note string) ExternalPostContent {
 		mainPart, quotedPart = trimmed[:idx], trimmed[idx+2:]
 	}
 	var authorName, authorHandle, body string
-	if idx := strings.Index(mainPart, "\n\n"); idx >= 0 {
-		if m := legacyAuthorLinePattern.FindStringSubmatch(mainPart[:idx]); m != nil {
-			authorName, authorHandle, body = strings.TrimSpace(m[1]), strings.TrimSpace(m[2]), strings.TrimSpace(mainPart[idx+2:])
+	if head, rest, ok := strings.Cut(mainPart, "\n\n"); ok {
+		if m := legacyAuthorLinePattern.FindStringSubmatch(head); m != nil {
+			authorName, authorHandle, body = strings.TrimSpace(m[1]), strings.TrimSpace(m[2]), strings.TrimSpace(rest)
 		} else {
 			body = strings.TrimSpace(mainPart)
 		}
@@ -134,62 +115,45 @@ func parseLegacyTweetNote(note string) ExternalPostContent {
 	} else {
 		body = strings.TrimSpace(mainPart)
 	}
-	content := ExternalPostContent{AuthorName: authorName, AuthorHandle: authorHandle, Text: body}
+	c := ExternalPostContent{AuthorName: authorName, AuthorHandle: authorHandle, Text: body}
 	if m := legacyQuotedBlockPattern.FindStringSubmatch(quotedPart); m != nil {
-		content.QuotedAuthor = strings.TrimSpace(m[1])
+		c.QuotedAuthor = strings.TrimSpace(m[1])
 		lines := strings.Split(m[2], "\n")
 		if n := len(lines); n > 0 {
 			if last := strings.TrimSpace(lines[n-1]); strings.HasPrefix(last, "http://") || strings.HasPrefix(last, "https://") {
-				content.QuotedURL = last
-				lines = lines[:n-1]
+				c.QuotedURL, lines = last, lines[:n-1]
 			}
 		}
-		content.QuotedText = strings.TrimSpace(strings.Join(lines, "\n"))
+		c.QuotedText = strings.TrimSpace(strings.Join(lines, "\n"))
 	}
-	return content
+	return c
 }
 
 func ParseGroupPost(group ItemGroup) ExternalPostContent {
 	if !IsXPostGroup(group) {
 		return ExternalPostContent{}
 	}
-	content := ParseExternalPost(group.Cover)
-	content.IsPost = true
-	for _, member := range group.Members {
-		if content.AuthorName != "" && content.AuthorHandle != "" && content.Text != "" &&
-			content.QuotedAuthor != "" && content.QuotedText != "" && content.QuotedURL != "" &&
-			content.PublishedAt != "" && content.AltText != "" {
+	c := ParseExternalPost(group.Cover)
+	c.IsPost = true
+	for _, m := range group.Members {
+		if c.AuthorName != "" && c.AuthorHandle != "" && c.Text != "" && c.QuotedAuthor != "" && c.QuotedText != "" && c.QuotedURL != "" && c.PublishedAt != "" && c.AltText != "" {
 			break
 		}
-		mergePostContent(&content, ParseExternalPost(member))
+		mergePostContent(&c, ParseExternalPost(m))
 	}
-	return content
+	return c
 }
 
 func IsAutoGeneratedXTitle(title string) bool {
 	return autoGeneratedXTitlePattern.MatchString(strings.TrimSpace(title))
 }
 
-func normalizeSoftLineBreaks(s string) string {
-	s = multiLineBreakRe.ReplaceAllString(s, "\x00")
-	return strings.ReplaceAll(strings.ReplaceAll(s, "\n", ""), "\x00", "\n")
-}
-
 func isDecorativeRune(r rune) bool {
-	return (r >= 0x1F1E6 && r <= 0x1F1FF) || (r >= 0x1F300 && r <= 0x1FAFF) ||
-		(r >= 0x2600 && r <= 0x27BF) || r == 0xFE0F || r == 0x200D
+	return (r >= 0x1F1E6 && r <= 0x1F1FF) || (r >= 0x1F300 && r <= 0x1FAFF) || (r >= 0x2600 && r <= 0x27BF) || r == 0xFE0F || r == 0x200D
 }
 
 func stripDecoration(s string) string {
-	runes := []rune(s)
-	start, end := 0, len(runes)
-	for start < end && (isDecorativeRune(runes[start]) || runes[start] == ' ') {
-		start++
-	}
-	for end > start && (isDecorativeRune(runes[end-1]) || runes[end-1] == ' ') {
-		end--
-	}
-	return string(runes[start:end])
+	return strings.TrimFunc(s, func(r rune) bool { return r == ' ' || isDecorativeRune(r) })
 }
 
 func firstSentence(s string) string {
@@ -199,10 +163,7 @@ func firstSentence(s string) string {
 	}
 	first := strings.TrimSpace(s[:loc[0]])
 	if utf8.RuneCountInString(first) >= 6 || loc[1] >= len(s) {
-		if first == "" {
-			return strings.TrimSpace(s[loc[1]:])
-		}
-		return first
+		return firstNonEmpty(first, strings.TrimSpace(s[loc[1]:]))
 	}
 	rest := s[loc[1]:]
 	second := strings.TrimSpace(rest)
@@ -212,16 +173,15 @@ func firstSentence(s string) string {
 	if second == "" {
 		return first
 	}
-	connector := s[loc[0]:loc[1]]
-	if connector == "\n" {
-		connector = ""
+	conn := s[loc[0]:loc[1]]
+	if conn == "\n" {
+		conn = ""
 	}
-	return strings.TrimSpace(first + connector + second)
+	return strings.TrimSpace(first + conn + second)
 }
 
 func truncateDisplayText(s string) string {
-	runes := []rune(s)
-	hasCJK := ContainsCJK(s)
+	runes, hasCJK := []rune(s), ContainsCJK(s)
 	budget := 42
 	if hasCJK {
 		budget = 26
@@ -241,130 +201,77 @@ func truncateDisplayText(s string) string {
 	return strings.TrimRight(string(cut), " ") + "…"
 }
 
-func ContainsCJK(s string) bool {
-	for _, r := range s {
-		if IsCJKRune(r) {
-			return true
-		}
-	}
-	return false
-}
+func ContainsCJK(s string) bool { return strings.IndexFunc(s, IsCJKRune) >= 0 }
 
 func IsCJKRune(r rune) bool {
-	return (r >= 0x2E80 && r <= 0x2FDF) || (r >= 0x3000 && r <= 0x30FF) ||
-		(r >= 0x3400 && r <= 0x4DBF) || (r >= 0x4E00 && r <= 0x9FFF) ||
-		(r >= 0xF900 && r <= 0xFAFF) || (r >= 0xFF00 && r <= 0xFFEF)
+	return (r >= 0x2E80 && r <= 0x2FDF) || (r >= 0x3000 && r <= 0x30FF) || (r >= 0x3400 && r <= 0x4DBF) ||
+		(r >= 0x4E00 && r <= 0x9FFF) || (r >= 0xF900 && r <= 0xFAFF) || (r >= 0xFF00 && r <= 0xFFEF)
 }
 
 func titleFromText(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	s = bareURLPattern.ReplaceAllString(tcoURLPattern.ReplaceAllString(s, ""), "")
-	s = strings.TrimSpace(stripDecoration(normalizeSoftLineBreaks(s)))
-	if s == "" {
-		return ""
-	}
-	s = stripDecoration(strings.TrimSpace(firstSentence(s)))
-	if s == "" {
+	s := strings.TrimSpace(bareURLPattern.ReplaceAllString(tcoURLPattern.ReplaceAllString(strings.TrimSpace(raw), ""), ""))
+	s = stripDecoration(strings.ReplaceAll(strings.ReplaceAll(multiLineBreakRe.ReplaceAllString(s, "\x00"), "\n", ""), "\x00", "\n"))
+	if s = stripDecoration(strings.TrimSpace(firstSentence(strings.TrimSpace(s)))); s == "" {
 		return ""
 	}
 	return truncateDisplayText(s)
 }
 
-func fallbackPostTitle(handle string, kind AssetKind, hasVideo bool, imageCount int) string {
-	handle = strings.TrimSpace(handle)
+func SummarizeXPostTitle(post ExternalPostContent, ocrFallback string, kind AssetKind, hasVideo bool, imageCount int) string {
+	for _, cand := range []string{post.Text, post.QuotedText, post.AltText, ocrFallback} {
+		if t := titleFromText(cand); t != "" {
+			return t
+		}
+	}
 	label := "帖子"
 	if hasVideo {
 		label = "视频帖"
 	} else if imageCount > 0 || kind == AssetKindImage {
 		label = "图片帖"
 	}
-	if handle != "" {
-		return "@" + handle + " 的" + label
+	if h := strings.TrimSpace(post.AuthorHandle); h != "" {
+		return "@" + h + " 的" + label
 	}
 	return "X " + label
 }
 
-func SummarizeXPostTitle(post ExternalPostContent, ocrFallback string, kind AssetKind, hasVideo bool, imageCount int) string {
-	for _, candidate := range []string{post.Text, post.QuotedText, post.AltText, ocrFallback} {
-		if title := titleFromText(candidate); title != "" {
-			return title
-		}
+func DisplayTitleForGroup(group ItemGroup) string {
+	if group.Cover.TitleLocked || !IsXPostGroup(group) || (strings.TrimSpace(group.Cover.Title) != "" && !IsAutoGeneratedXTitle(group.Cover.Title)) {
+		return group.Cover.Title
 	}
-	return fallbackPostTitle(post.AuthorHandle, kind, hasVideo, imageCount)
-}
-
-func groupImageCount(group ItemGroup) int {
-	count := 0
+	imgCount, ocrLine := 0, ""
 	for _, m := range group.Members {
 		if m.Kind == AssetKindImage {
-			count++
+			imgCount++
+		}
+		if ocrLine == "" {
+			if t := strings.TrimSpace(m.OCR.ExtractedText()); t != "" {
+				if idx := strings.IndexAny(t, "\r\n"); idx >= 0 {
+					t = strings.TrimSpace(t[:idx])
+				}
+				ocrLine = t
+			}
 		}
 	}
-	return count
-}
-
-func firstGroupOCRLine(group ItemGroup) string {
-	for _, m := range group.Members {
-		text := strings.TrimSpace(m.OCR.ExtractedText())
-		if text == "" {
-			continue
-		}
-		if idx := strings.IndexAny(text, "\r\n"); idx >= 0 {
-			text = strings.TrimSpace(text[:idx])
-		}
-		if text != "" {
-			return text
-		}
-	}
-	return ""
-}
-
-func DisplayTitleForGroup(group ItemGroup) string {
-	if group.Cover.TitleLocked || !IsXPostGroup(group) {
-		return group.Cover.Title
-	}
-	if strings.TrimSpace(group.Cover.Title) != "" && !IsAutoGeneratedXTitle(group.Cover.Title) {
-		return group.Cover.Title
-	}
-	return SummarizeXPostTitle(ParseGroupPost(group), firstGroupOCRLine(group), group.Cover.Kind, group.HasVideo, groupImageCount(group))
-}
-
-func postContentFromSyncItem(item ExternalSyncItem, altText string) ExternalPostContent {
-	content := ExternalPostContent{
-		IsPost: true, AuthorName: item.AuthorName, AuthorHandle: item.AuthorHandle,
-		Text: item.Text, PublishedAt: item.CreatedAt, AltText: altText,
-	}
-	if content.Text == "" && strings.TrimSpace(item.Note) != "" {
-		mergePostContent(&content, parseLegacyTweetNote(item.Note))
-	}
-	if q := item.QuotedTweet; q != nil {
-		qa := strings.TrimSpace(q.AuthorName)
-		if qa == "" {
-			qa = strings.TrimSpace(q.AuthorHandle)
-		}
-		fillEmpty(&content.QuotedAuthor, qa)
-		fillEmpty(&content.QuotedText, q.Text)
-		fillEmpty(&content.QuotedURL, q.URL)
-	}
-	return content
+	return SummarizeXPostTitle(ParseGroupPost(group), ocrLine, group.Cover.Kind, group.HasVideo, imgCount)
 }
 
 func GeneratedXPostTitle(item ExternalSyncItem, altText string) string {
-	content := postContentFromSyncItem(item, altText)
-	if content.Text == "" && content.QuotedText == "" && content.AltText == "" {
+	c := ExternalPostContent{IsPost: true, AuthorName: item.AuthorName, AuthorHandle: item.AuthorHandle, Text: item.Text, PublishedAt: item.CreatedAt, AltText: altText}
+	if c.Text == "" && strings.TrimSpace(item.Note) != "" {
+		mergePostContent(&c, parseLegacyTweetNote(item.Note))
+	}
+	if q := item.QuotedTweet; q != nil {
+		fillEmpty(&c.QuotedAuthor, firstNonEmpty(strings.TrimSpace(q.AuthorName), strings.TrimSpace(q.AuthorHandle)))
+		fillEmpty(&c.QuotedText, q.Text)
+		fillEmpty(&c.QuotedURL, q.URL)
+	}
+	if c.Text == "" && c.QuotedText == "" && c.AltText == "" {
 		return ""
 	}
 	hasVideo := strings.EqualFold(item.MediaType, "video") || strings.EqualFold(item.MediaType, "animated_gif") || len(item.MediaItems) > 0
-	kind := AssetKindNote
-	if item.Kind == "image" {
-		kind = AssetKindImage
-	} else if item.Kind == "link" {
-		kind = AssetKindLink
-	}
-	return SummarizeXPostTitle(content, "", kind, hasVideo, 0)
+	kind := mapOr(map[string]AssetKind{"image": AssetKindImage, "link": AssetKindLink}, item.Kind, AssetKindNote)
+	return SummarizeXPostTitle(c, "", kind, hasVideo, 0)
 }
 
 func TruncateRunes(s string, maxRunes int) string {

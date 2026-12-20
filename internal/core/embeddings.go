@@ -19,76 +19,43 @@ import (
 	"assetry/internal/core/schema"
 )
 
-// 018 M5 双后端语义嵌入与混合检索:
-//   - 文本嵌入优先走已配置的 OpenAI/Ollama /v1/embeddings，未配置或失败回退常驻 Swift NLContextualEmbedding；
-//   - 图片特征始终走常驻 Swift VNGenerateImageFeaturePrintRequest；
-//   - 向量以 int8 + scale 紧凑量化存入 V6 item_embeddings，开库加载为只读原子矩阵快照（atomic.Pointer），
-//     查询协程无锁读取；纯关键词检索路径完全不触碰本文件，保持 µs 级零退化。
-// SQLite 写入与内存行表变更仅限主线程（Next/Complete/Set/Rebuild/Load 入口），
-// RunEmbeddingJob 与 EmbedTextForQuery 在主线程外执行网络/子进程调用。
-
+// 双后端语义嵌入（API 优先 / Swift 兜底）、int8+scale 量化、无锁原子矩阵快照与 RRF 融合。
 const (
-	EmbeddingSpaceText  = "text"
-	EmbeddingSpaceImage = "image"
-
-	// SwiftTextEmbeddingModelKey 文本端侧模型键（与 Swift Embedder.textModelKey 一致）。
-	SwiftTextEmbeddingModelKey = "swift:nl-contextual-zh-v1"
-	// SwiftImageEmbeddingModelKey 图片端侧模型键（与 Swift Embedder.imageModelKey 一致）。
+	EmbeddingSpaceText          = "text"
+	EmbeddingSpaceImage         = "image"
+	SwiftTextEmbeddingModelKey  = "swift:nl-contextual-zh-v1"
 	SwiftImageEmbeddingModelKey = "swift:vn-featureprint-v1"
-
-	// DefaultRRFK 是标准 RRF 融合常数（k=60）。
-	DefaultRRFK = 60
-
-	embeddingTextMaxRunes     = 4000
-	embeddingTextCacheMax     = 8192
-	embeddingParallelMinItems = 2048
-	embeddingParallelMaxWorks = 8
-	embeddingDefaultContext   = 30 * time.Second
+	DefaultRRFK                 = 60
+	embeddingTextMaxRunes       = 4000
+	embeddingTextCacheMax       = 8192
+	embeddingParallelMinItems   = 2048
+	embeddingParallelMaxWorks   = 8
+	embeddingDefaultContext     = 30 * time.Second
 )
 
-func apiEmbeddingModelKey(modelName string) string {
-	return "api:" + strings.TrimSpace(modelName)
-}
+func apiEmbeddingModelKey(modelName string) string { return "api:" + strings.TrimSpace(modelName) }
 
-// EmbeddingStatus 是语义嵌入队列的只读状态快照（供检查器与设置页展示）。
 type EmbeddingStatus struct {
-	TextModel  string
-	ImageModel string
-	Indexed    int
-	Total      int
-	Running    bool
-	LastError  string
+	TextModel, ImageModel, LastError string
+	Indexed, Total                   int
+	Running                          bool
 }
 
-// ScoredItem 是向量检索命中的一条候选（ItemID 为库内自增数字 id，ID 为 "a-<n>" 条目 id 形态）。
 type ScoredItem struct {
 	ItemID int64   `json:"itemId"`
 	ID     string  `json:"id"`
 	Score  float32 `json:"score"`
 }
 
-// EmbeddingJob 是主线程领取的一次嵌入任务；携带文本或图片路径、模型键与代际，
-// worker 算完经 CompleteEmbedding 回写时代际不符的结果一律作废（切库/只读/重建后）。
 type EmbeddingJob struct {
-	ItemID       string
-	DBID         int64
-	Space        string // text | image
-	ModelKey     string
-	SrcHash      string
-	Text         string
-	AbsolutePath string
-	Generation   int64
-	UseAPI       bool
-	APICfg       ai.AIConfig
+	ItemID, Space, ModelKey, SrcHash, Text, AbsolutePath string
+	DBID, Generation                                     int64
+	UseAPI                                               bool
+	APICfg                                               ai.AIConfig
 }
 
-// ---- 量化与点积（纯函数，worker/查询协程安全） ----
-
-// QuantizeInt8 以 maxAbs/127 为 scale 把 float 向量量化为 int8 字节（每 1024 维约 1 KB）。
-// 零向量返回 scale=1 与全零字节；结果可经 DotInt8/DotFloat32Int8 还原近似点积，相对误差极低。
 func QuantizeInt8(vec []float32) (float32, []byte) {
-	raw := make([]byte, len(vec))
-	var maxAbs float32
+	raw, maxAbs := make([]byte, len(vec)), float32(0)
 	for _, v := range vec {
 		if a := float32(math.Abs(float64(v))); a > maxAbs {
 			maxAbs = a
@@ -99,28 +66,20 @@ func QuantizeInt8(vec []float32) (float32, []byte) {
 	}
 	scale := maxAbs / 127
 	for i, v := range vec {
-		q := int(math.Round(float64(v / scale)))
-		if q > 127 {
-			q = 127
-		} else if q < -127 {
-			q = -127
-		}
+		q := max(-127, min(127, int(math.Round(float64(v/scale)))))
 		raw[i] = byte(int8(q))
 	}
 	return scale, raw
 }
 
-// DotInt8 计算两个量化向量的近似点积：aScale*bScale*Σ(a_i*b_i)，长度取较短者。
 func DotInt8(aScale float32, a []int8, bScale float32, b []int8) float32 {
-	n := min(len(a), len(b))
-	var sum float32
+	n, sum := min(len(a), len(b)), float32(0)
 	for i := 0; i < n; i++ {
 		sum += float32(a[i]) * float32(b[i])
 	}
 	return sum * aScale * bScale
 }
 
-// DotFloat32Int8 计算 float 查询向量与 int8 库向量的点积（scale 为库向量量化尺度）。
 func DotFloat32Int8(query []float32, scale float32, vec []int8) float32 {
 	n := min(len(query), len(vec))
 	if n == 0 {
@@ -142,12 +101,10 @@ func DotFloat32Int8(query []float32, scale float32, vec []int8) float32 {
 	return sum * scale
 }
 
-// DotQueryInt8 与 DotFloat32Int8 等价（查询侧命名的别名入口）。
 func DotQueryInt8(query []float32, scale float32, vec []int8) float32 {
 	return DotFloat32Int8(query, scale, vec)
 }
 
-// NormalizeL2 返回向量的 L2 归一化副本；空向量或零向量返回 nil。
 func NormalizeL2(vec []float32) []float32 {
 	var sumSq float64
 	for _, v := range vec {
@@ -159,8 +116,7 @@ func NormalizeL2(vec []float32) []float32 {
 	if sumSq <= 0 {
 		return nil
 	}
-	scale := float32(1.0 / math.Sqrt(sumSq))
-	out := make([]float32, len(vec))
+	scale, out := float32(1.0/math.Sqrt(sumSq)), make([]float32, len(vec))
 	for i, v := range vec {
 		out[i] = v * scale
 	}
@@ -175,39 +131,32 @@ func int8sFromBytes(raw []byte) []int8 {
 	return out
 }
 
-// ---- RRF 融合（标准公式，纯函数） ----
-
-// FuseRRF 按标准 Reciprocal Rank Fusion 融合关键词排名与向量排名：score = Σ 1/(k + rank)，rank 从 1 起。
-// k<=0 时取 DefaultRRFK(60)；同分时保持关键词优先级（关键词排名靠前者优先，其次向量排名，最后按 id 升序确定性破平）。
-// 输入列表内重复 id 只计首次出现名次；空输入返回空切片（非 nil 亦可，调用方按 len 判断）。
-func FuseRRF(keywordIDs []int64, vectorIDs []int64, k int) []int64 {
+func FuseRRF(keywordIDs, vectorIDs []int64, k int) []int64 {
 	if k <= 0 {
 		k = DefaultRRFK
 	}
-	type candidate struct {
-		id      int64
-		score   float64
-		kwRank  int // 0 表示不在关键词列表
-		vecRank int // 0 表示不在向量列表
+	type cand struct {
+		id              int64
+		score           float64
+		kwRank, vecRank int
 	}
-	byID := make(map[int64]*candidate)
-	order := make([]int64, 0, len(keywordIDs)+len(vectorIDs))
-	apply := func(ids []int64, isKeyword bool) {
+	byID, order := make(map[int64]*cand), make([]int64, 0, len(keywordIDs)+len(vectorIDs))
+	apply := func(ids []int64, isKw bool) {
 		seen := make(map[int64]bool, len(ids))
 		for i, id := range ids {
 			if id == 0 || seen[id] {
 				continue
 			}
 			seen[id] = true
-			rank := i + 1
 			c, ok := byID[id]
 			if !ok {
-				c = &candidate{id: id}
+				c = &cand{id: id}
 				byID[id] = c
 				order = append(order, id)
 			}
+			rank := i + 1
 			c.score += 1.0 / float64(k+rank)
-			if isKeyword {
+			if isKw {
 				c.kwRank = rank
 			} else {
 				c.vecRank = rank
@@ -216,7 +165,7 @@ func FuseRRF(keywordIDs []int64, vectorIDs []int64, k int) []int64 {
 	}
 	apply(keywordIDs, true)
 	apply(vectorIDs, false)
-	cands := make([]*candidate, 0, len(order))
+	cands := make([]*cand, 0, len(order))
 	for _, id := range order {
 		cands = append(cands, byID[id])
 	}
@@ -225,85 +174,64 @@ func FuseRRF(keywordIDs []int64, vectorIDs []int64, k int) []int64 {
 		if a.score != b.score {
 			return a.score > b.score
 		}
-		// 关键词优先：有关键词名次者胜；都有时名次靠前者胜。
-		aHasKw, bHasKw := a.kwRank > 0, b.kwRank > 0
-		if aHasKw != bHasKw {
-			return aHasKw
+		aKw, bKw := a.kwRank > 0, b.kwRank > 0
+		if aKw != bKw {
+			return aKw
 		}
-		if aHasKw && a.kwRank != b.kwRank {
+		if aKw && a.kwRank != b.kwRank {
 			return a.kwRank < b.kwRank
 		}
 		if a.vecRank != b.vecRank {
-			if a.vecRank == 0 {
-				return false
-			}
-			if b.vecRank == 0 {
-				return true
-			}
-			return a.vecRank < b.vecRank
+			return a.vecRank > 0 && (b.vecRank == 0 || a.vecRank < b.vecRank)
 		}
 		return a.id < b.id
 	})
-	out := make([]int64, 0, len(cands))
-	for _, c := range cands {
-		out = append(out, c.id)
+	out := make([]int64, len(cands))
+	for i, c := range cands {
+		out[i] = c.id
 	}
 	return out
 }
 
-// ---- 只读原子矩阵快照 ----
-
-type embeddingMatrixKey struct {
-	space    string
-	modelKey string
-}
+type embeddingMatrixKey struct{ space, modelKey string }
 
 type embeddingMatrix struct {
-	space     string
-	modelKey  string
-	dim       int
-	dbIDs     []int64
-	scales    []float32
-	flatData  []int8
-	rows      [][]int8
-	indexByID map[int64]int
+	space, modelKey string
+	dim             int
+	dbIDs           []int64
+	scales          []float32
+	flatData        []int8
+	rows            [][]int8
+	indexByID       map[int64]int
 }
 
-// EmbeddingIndexSnapshot 是按 (space, model_key) 隔离的只读向量矩阵集合，
-// 经 atomic.Pointer 原子发布（与 MediaSnapshot 同构），查询协程无锁读取、永不变更已发布内容。
 type EmbeddingIndexSnapshot struct {
-	matrices map[embeddingMatrixKey]*embeddingMatrix
-	textKey  string
-	imageKey string
-	total    int
+	matrices          map[embeddingMatrixKey]*embeddingMatrix
+	textKey, imageKey string
+	total             int
 }
 
-func (s *EmbeddingIndexSnapshot) activeKeyForSpace(space string) string {
+func (s *EmbeddingIndexSnapshot) matrixFor(space, modelKey string) *embeddingMatrix {
 	if s == nil {
-		return ""
+		return nil
 	}
-	if space == EmbeddingSpaceImage {
-		return s.imageKey
+	if modelKey == "" {
+		if space == EmbeddingSpaceImage {
+			modelKey = s.imageKey
+		} else {
+			modelKey = s.textKey
+		}
 	}
-	return s.textKey
+	return s.matrices[embeddingMatrixKey{space: space, modelKey: modelKey}]
 }
 
-// Count 返回指定 (space, model_key) 的矩阵条数（modelKey 为空取该 space 的激活模型）。
 func (s *EmbeddingIndexSnapshot) Count(space, modelKey string) int {
-	if s == nil {
-		return 0
-	}
-	key := modelKey
-	if key == "" {
-		key = s.activeKeyForSpace(space)
-	}
-	if m := s.matrices[embeddingMatrixKey{space: space, modelKey: key}]; m != nil {
+	if m := s.matrixFor(space, modelKey); m != nil {
 		return len(m.dbIDs)
 	}
 	return 0
 }
 
-// Total 返回快照内全部向量行数。
 func (s *EmbeddingIndexSnapshot) Total() int {
 	if s == nil {
 		return 0
@@ -319,16 +247,8 @@ func (m *embeddingMatrix) rowSlice(i int) []int8 {
 	return m.rows[i]
 }
 
-// VectorFor 返回指定条目在该空间/模型下的反量化向量副本（不存在返回 ok=false）。
 func (s *EmbeddingIndexSnapshot) VectorFor(space, modelKey string, dbID int64) ([]float32, bool) {
-	if s == nil {
-		return nil, false
-	}
-	key := modelKey
-	if key == "" {
-		key = s.activeKeyForSpace(space)
-	}
-	m := s.matrices[embeddingMatrixKey{space: space, modelKey: key}]
+	m := s.matrixFor(space, modelKey)
 	if m == nil {
 		return nil, false
 	}
@@ -336,27 +256,17 @@ func (s *EmbeddingIndexSnapshot) VectorFor(space, modelKey string, dbID int64) (
 	if !ok {
 		return nil, false
 	}
-	row := m.rowSlice(idx)
+	row, scale := m.rowSlice(idx), m.scales[idx]
 	out := make([]float32, len(row))
-	scale := m.scales[idx]
 	for i, v := range row {
 		out[i] = float32(v) * scale
 	}
 	return out, true
 }
 
-// SearchSimilar 对指定 (space, modelKey) 矩阵做纯 Go 点积 TopK（modelKey 为空取该空间激活模型）。
-// 数据量 >=2048 时自动多核分片并发归并；维度不符或无矩阵返回 nil（调用方回落关键词检索）。
 func (s *EmbeddingIndexSnapshot) SearchSimilar(space, modelKey string, queryVec []float32, topK int, excludeID int64) []ScoredItem {
-	if s == nil || len(queryVec) == 0 {
-		return nil
-	}
-	key := modelKey
-	if key == "" {
-		key = s.activeKeyForSpace(space)
-	}
-	m := s.matrices[embeddingMatrixKey{space: space, modelKey: key}]
-	if m == nil || m.dim != len(queryVec) || len(m.dbIDs) == 0 {
+	m := s.matrixFor(space, modelKey)
+	if m == nil || len(queryVec) == 0 || m.dim != len(queryVec) || len(m.dbIDs) == 0 {
 		return nil
 	}
 	if topK <= 0 {
@@ -364,20 +274,15 @@ func (s *EmbeddingIndexSnapshot) SearchSimilar(space, modelKey string, queryVec 
 	}
 	workers := 1
 	if len(m.dbIDs) >= embeddingParallelMinItems {
-		workers = min(runtime.NumCPU(), embeddingParallelMaxWorks)
-		if workers < 1 {
-			workers = 1
-		}
+		workers = max(1, min(runtime.NumCPU(), embeddingParallelMaxWorks))
 	}
 	if workers == 1 {
 		return m.searchRange(0, len(m.dbIDs), queryVec, topK, excludeID)
 	}
 	var wg sync.WaitGroup
-	partials := make([][]ScoredItem, workers)
-	chunk := (len(m.dbIDs) + workers - 1) / workers
+	partials, chunk := make([][]ScoredItem, workers), (len(m.dbIDs)+workers-1)/workers
 	for w := 0; w < workers; w++ {
-		lo := w * chunk
-		hi := min(lo+chunk, len(m.dbIDs))
+		lo, hi := w*chunk, min((w+1)*chunk, len(m.dbIDs))
 		if lo >= hi {
 			continue
 		}
@@ -393,10 +298,7 @@ func (s *EmbeddingIndexSnapshot) SearchSimilar(space, modelKey string, queryVec 
 		merged = append(merged, p...)
 	}
 	sortScoredItems(merged)
-	if len(merged) > topK {
-		merged = merged[:topK]
-	}
-	return merged
+	return merged[:min(len(merged), topK)]
 }
 
 type scoredCandidate struct {
@@ -404,7 +306,6 @@ type scoredCandidate struct {
 	score float32
 }
 
-// worseScored 返回 a 是否排在 b 后面（用于维护最小堆：堆顶是最差元素）。
 func worseScored(a, b scoredCandidate) bool {
 	if a.score != b.score {
 		return a.score < b.score
@@ -417,9 +318,7 @@ func (m *embeddingMatrix) searchRange(lo, hi int, query []float32, topK int, exc
 	if capK <= 0 {
 		return nil
 	}
-	heap := make([]scoredCandidate, 0, capK)
-	dim := m.dim
-	flat := m.flatData
+	heap, dim, flat := make([]scoredCandidate, 0, capK), m.dim, m.flatData
 	useFlat := len(flat) >= hi*dim && dim > 0
 	for i := lo; i < hi; i++ {
 		dbID := m.dbIDs[i]
@@ -428,30 +327,23 @@ func (m *embeddingMatrix) searchRange(lo, hi int, query []float32, topK int, exc
 		}
 		var row []int8
 		if useFlat {
-			off := i * dim
-			row = flat[off : off+dim]
+			row = flat[i*dim : (i+1)*dim]
 		} else {
 			row = m.rows[i]
 		}
-		sc := DotFloat32Int8(query, m.scales[i], row)
-		cand := scoredCandidate{id: dbID, score: sc}
+		cand := scoredCandidate{id: dbID, score: DotFloat32Int8(query, m.scales[i], row)}
 		if len(heap) < capK {
 			heap = append(heap, cand)
-			// sift up
-			idx := len(heap) - 1
-			for idx > 0 {
+			for idx := len(heap) - 1; idx > 0; {
 				p := (idx - 1) >> 1
 				if !worseScored(heap[idx], heap[p]) {
 					break
 				}
-				heap[idx], heap[p] = heap[p], heap[idx]
-				idx = p
+				heap[idx], heap[p], idx = heap[p], heap[idx], p
 			}
 		} else if worseScored(heap[0], cand) {
 			heap[0] = cand
-			// sift down
-			idx, n := 0, len(heap)
-			for {
+			for idx, n := 0, len(heap); ; {
 				l := idx*2 + 1
 				if l >= n {
 					break
@@ -463,8 +355,7 @@ func (m *embeddingMatrix) searchRange(lo, hi int, query []float32, topK int, exc
 				if !worseScored(heap[w], heap[idx]) {
 					break
 				}
-				heap[idx], heap[w] = heap[w], heap[idx]
-				idx = w
+				heap[idx], heap[w], idx = heap[w], heap[idx], w
 			}
 		}
 	}
@@ -485,22 +376,17 @@ func sortScoredItems(items []ScoredItem) {
 	})
 }
 
-// ---- LibraryStore 嵌入状态与索引行表（主线程写、原子快照读） ----
-
 type embeddingRowKey struct {
-	dbID     int64
-	space    string
-	modelKey string
+	dbID            int64
+	space, modelKey string
 }
 
 type embeddingRow struct {
-	dbID     int64
-	space    string
-	modelKey string
-	dim      int
-	scale    float32
-	data     []int8 // 不可变：写入后永不原地修改，快照可安全共享引用
-	srcHash  string
+	dbID                     int64
+	space, modelKey, srcHash string
+	dim                      int
+	scale                    float32
+	data                     []int8
 }
 
 func (s *LibraryStore) EmbeddingSnapshot() *EmbeddingIndexSnapshot {
@@ -510,21 +396,14 @@ func (s *LibraryStore) EmbeddingSnapshot() *EmbeddingIndexSnapshot {
 	return s.embeddingSnapshot.Load()
 }
 
-// SearchSimilar 在当前快照上检索（modelKey 为空取该空间激活模型），无矩阵/维度不符返回 nil。
 func (s *LibraryStore) SearchSimilar(space, modelKey string, queryVec []float32, topK int, excludeID int64) []ScoredItem {
-	if s == nil {
-		return nil
-	}
 	return s.EmbeddingSnapshot().SearchSimilar(space, modelKey, queryVec, topK, excludeID)
 }
 
-// SimilarItems 按条目自身已存向量在指定空间（auto 时图片优先 image、无向量退回 text）取 TopN 相似项，排除自身。
-func (s *LibraryStore) SimilarItems(itemID string, space string, limit int) []ScoredItem {
-	if s == nil {
-		return nil
-	}
+func (s *LibraryStore) SimilarItems(itemID, space string, limit int) []ScoredItem {
 	idx := s.findItemIndex(itemID)
-	if idx < 0 {
+	snap := s.EmbeddingSnapshot()
+	if idx < 0 || snap == nil {
 		return nil
 	}
 	if limit <= 0 {
@@ -532,10 +411,6 @@ func (s *LibraryStore) SimilarItems(itemID string, space string, limit int) []Sc
 	}
 	item := s.baseItems[idx]
 	dbID := itemDBID(item)
-	snap := s.EmbeddingSnapshot()
-	if snap == nil {
-		return nil
-	}
 	var order []string
 	switch strings.ToLower(strings.TrimSpace(space)) {
 	case EmbeddingSpaceText:
@@ -552,19 +427,16 @@ func (s *LibraryStore) SimilarItems(itemID string, space string, limit int) []Sc
 		return nil
 	}
 	for _, sp := range order {
-		vec, ok := snap.VectorFor(sp, "", dbID)
-		if !ok {
-			continue
-		}
-		hits := snap.SearchSimilar(sp, "", vec, limit, dbID)
-		// 快照可能含已删条目的行（行表不随删除清理）：只保留当前仍在内存索引中的条目。
-		kept := hits[:0]
-		for _, hit := range hits {
-			if s.findItemIndex(hit.ID) >= 0 {
-				kept = append(kept, hit)
+		if vec, ok := snap.VectorFor(sp, "", dbID); ok {
+			hits := snap.SearchSimilar(sp, "", vec, limit, dbID)
+			kept := hits[:0]
+			for _, h := range hits {
+				if s.findItemIndex(h.ID) >= 0 {
+					kept = append(kept, h)
+				}
 			}
+			return kept
 		}
-		return kept
 	}
 	return nil
 }
@@ -581,15 +453,11 @@ func (s *LibraryStore) recordEmbeddingError(msg string) {
 	s.embedMu.Unlock()
 }
 
-func embeddingInflightKey(dbID int64, space string) string {
-	return fmt.Sprintf("%d|%s", dbID, space)
-}
-
+func embeddingInflightKey(dbID int64, space string) string { return fmt.Sprintf("%d|%s", dbID, space) }
 func embeddingFailedKey(dbID int64, space, srcHash string) string {
 	return fmt.Sprintf("%d|%s|%s", dbID, space, srcHash)
 }
 
-// publishEmbeddingSnapshot 从主线程行表构建新快照并原子发布（行字节不可变，仅拷贝行头与索引）。
 func (s *LibraryStore) publishEmbeddingSnapshot() {
 	if s == nil {
 		return
@@ -600,17 +468,13 @@ func (s *LibraryStore) publishEmbeddingSnapshot() {
 	if textKey == "" {
 		textKey = s.dominantEmbeddingKey(EmbeddingSpaceText)
 	}
-	imageKey := s.dominantEmbeddingKey(EmbeddingSpaceImage)
-	if imageKey == "" {
-		imageKey = SwiftImageEmbeddingModelKey
-	}
+	imageKey := firstNonEmpty(s.dominantEmbeddingKey(EmbeddingSpaceImage), SwiftImageEmbeddingModelKey)
 	grouped := make(map[embeddingMatrixKey][]embeddingRow)
-	for _, row := range s.embedRows {
-		k := embeddingMatrixKey{space: row.space, modelKey: row.modelKey}
-		grouped[k] = append(grouped[k], row)
+	for _, r := range s.embedRows {
+		k := embeddingMatrixKey{space: r.space, modelKey: r.modelKey}
+		grouped[k] = append(grouped[k], r)
 	}
-	matrices := make(map[embeddingMatrixKey]*embeddingMatrix, len(grouped))
-	total := 0
+	matrices, total := make(map[embeddingMatrixKey]*embeddingMatrix, len(grouped)), 0
 	for k, rows := range grouped {
 		sort.Slice(rows, func(i, j int) bool { return rows[i].dbID < rows[j].dbID })
 		dim := 0
@@ -626,54 +490,44 @@ func (s *LibraryStore) publishEmbeddingSnapshot() {
 			dbIDs: make([]int64, len(rows)), scales: make([]float32, len(rows)),
 			flatData: flat, rows: make([][]int8, len(rows)), indexByID: make(map[int64]int, len(rows)),
 		}
-		for i, row := range rows {
-			m.dbIDs[i] = row.dbID
-			m.scales[i] = row.scale
-			m.rows[i] = row.data
-			if dim > 0 && len(row.data) == dim {
-				copy(flat[i*dim:(i+1)*dim], row.data)
+		for i, r := range rows {
+			m.dbIDs[i], m.scales[i], m.rows[i], m.indexByID[r.dbID] = r.dbID, r.scale, r.data, i
+			if dim > 0 && len(r.data) == dim {
+				copy(flat[i*dim:(i+1)*dim], r.data)
 			} else if dim > 0 {
 				m.flatData = nil
 			}
-			m.indexByID[row.dbID] = i
 		}
 		matrices[k] = m
 		total += len(rows)
 	}
-	s.embeddingSnapshot.Store(&EmbeddingIndexSnapshot{
-		matrices: matrices, textKey: textKey, imageKey: imageKey, total: total,
-	})
+	s.embeddingSnapshot.Store(&EmbeddingIndexSnapshot{matrices: matrices, textKey: textKey, imageKey: imageKey, total: total})
 }
 
 func (s *LibraryStore) dominantEmbeddingKey(space string) string {
-	counts := make(map[string]int)
-	for _, row := range s.embedRows {
-		if row.space == space {
-			counts[row.modelKey]++
+	counts, best, bestCount := make(map[string]int), "", 0
+	for _, r := range s.embedRows {
+		if r.space == space {
+			counts[r.modelKey]++
 		}
 	}
-	best, bestCount := "", 0
-	for key, n := range counts {
-		if n > bestCount || (n == bestCount && (best == "" || key < best)) {
-			best, bestCount = key, n
+	for k, n := range counts {
+		if n > bestCount || (n == bestCount && (best == "" || k < best)) {
+			best, bestCount = k, n
 		}
 	}
 	return best
 }
 
-// resetEmbeddingState 清空行表/在途/失败标记并推进代际作废在途结果，随后发布空快照（切库/关库/重建共用，主线程调用）。
 func (s *LibraryStore) resetEmbeddingState() {
 	if s == nil {
 		return
 	}
 	s.embedMu.Lock()
 	s.embedGeneration++
-	s.embedInflight = make(map[string]bool)
-	s.embedFailed = make(map[string]bool)
-	s.embedLastError = ""
+	s.embedInflight, s.embedFailed, s.embedLastError = make(map[string]bool), make(map[string]bool), ""
 	s.embedMu.Unlock()
-	s.embedRows = make(map[embeddingRowKey]embeddingRow)
-	s.embedTextCache = make(map[string]embeddingTextCacheEntry)
+	s.embedRows, s.embedTextCache = make(map[embeddingRowKey]embeddingRow), make(map[string]embeddingTextCacheEntry)
 	s.embeddingSnapshot.Store(&EmbeddingIndexSnapshot{matrices: map[embeddingMatrixKey]*embeddingMatrix{}})
 }
 
@@ -685,8 +539,6 @@ func (s *LibraryStore) embeddingTableExists(ctx context.Context) bool {
 	return err == nil && len(cols) > 0
 }
 
-// loadEmbeddingRows 开库后把 V6 item_embeddings 全量载入主线程行表并发布快照；
-// 旧 V5 只读库无表时安全跳过（空索引），读取失败明确通知且不阻塞开库（派生数据可重建）。
 func (s *LibraryStore) loadEmbeddingRows() {
 	if s == nil {
 		return
@@ -702,35 +554,26 @@ func (s *LibraryStore) loadEmbeddingRows() {
 	}
 	rows, err := s.db.Query(ctx, `SELECT item_id, space, model_key, dim, scale, vec, src_hash FROM item_embeddings`)
 	if err != nil {
-		s.recordEmbeddingError(fmt.Sprintf("读取语义嵌入索引失败：%v（语义检索暂不可用，关键词检索不受影响）", err))
-		s.notifyMain(model.NoticeError, fmt.Sprintf("读取语义嵌入索引失败：%v（语义检索暂不可用，关键词检索不受影响）", err))
+		msg := fmt.Sprintf("读取语义嵌入索引失败：%v（语义检索暂不可用，关键词检索不受影响）", err)
+		s.recordEmbeddingError(msg)
+		s.notifyMain(model.NoticeError, msg)
 		return
 	}
 	for _, raw := range rows.Values {
 		if len(raw) < 7 {
 			continue
 		}
-		dbID := rowInt(raw, 0)
-		space := strings.TrimSpace(rowStr(raw, 1))
-		modelKey := strings.TrimSpace(rowStr(raw, 2))
-		if dbID <= 0 || (space != EmbeddingSpaceText && space != EmbeddingSpaceImage) || modelKey == "" {
-			continue
-		}
+		dbID, space, modelKey := rowInt(raw, 0), strings.TrimSpace(rowStr(raw, 1)), strings.TrimSpace(rowStr(raw, 2))
 		data := int8sFromBytes(blobBytes(raw[5]))
-		if len(data) == 0 {
-			continue
-		}
 		dim := int(rowInt(raw, 3))
 		if dim <= 0 {
 			dim = len(data)
 		}
-		if dim != len(data) {
+		if dbID <= 0 || (space != EmbeddingSpaceText && space != EmbeddingSpaceImage) || modelKey == "" || len(data) == 0 || dim != len(data) {
 			continue
 		}
-		scale := float32(rowFloat(raw, 4))
-		srcHash := rowStr(raw, 6)
 		s.embedRows[embeddingRowKey{dbID: dbID, space: space, modelKey: modelKey}] = embeddingRow{
-			dbID: dbID, space: space, modelKey: modelKey, dim: dim, scale: scale, data: data, srcHash: srcHash,
+			dbID: dbID, space: space, modelKey: modelKey, dim: dim, scale: float32(rowFloat(raw, 4)), data: data, srcHash: rowStr(raw, 6),
 		}
 	}
 	s.publishEmbeddingSnapshot()
@@ -742,9 +585,8 @@ func blobBytes(v any) []byte {
 		return append([]byte(nil), b...)
 	case string:
 		return []byte(b)
-	default:
-		return nil
 	}
+	return nil
 }
 
 func rowFloat(row []any, i int) float64 {
@@ -759,10 +601,6 @@ func rowFloat(row []any, i int) float64 {
 	return 0
 }
 
-// ---- 激活模型解析（双后端策略） ----
-
-// resolveActiveTextModel 解析当前激活文本模型：已启用且绑定的 embedding API 配置优先；
-// 未配置/未启用/残缺时回退 Swift 端侧模型键。结果同步进激活缓存供快照发布复用。
 func (s *LibraryStore) resolveActiveTextModel() (string, ai.AIConfig, bool) {
 	if s == nil || strings.TrimSpace(s.aiConfigPath) == "" {
 		return SwiftTextEmbeddingModelKey, ai.AIConfig{}, false
@@ -771,21 +609,22 @@ func (s *LibraryStore) resolveActiveTextModel() (string, ai.AIConfig, bool) {
 	if err != nil {
 		return SwiftTextEmbeddingModelKey, ai.AIConfig{}, false
 	}
-	binding := settings.Features[ai.AIFeatureEmbedding]
-	if !binding.Enabled || strings.TrimSpace(binding.ProviderID) == "" || strings.TrimSpace(binding.Model) == "" {
+	fallback := func() (string, ai.AIConfig, bool) {
 		s.setActiveTextKey(SwiftTextEmbeddingModelKey)
 		return SwiftTextEmbeddingModelKey, ai.AIConfig{}, false
 	}
+	b := settings.Features[ai.AIFeatureEmbedding]
+	if !b.Enabled || strings.TrimSpace(b.ProviderID) == "" || strings.TrimSpace(b.Model) == "" {
+		return fallback()
+	}
 	cfg, err := settings.ResolveFeature(ai.AIFeatureEmbedding)
 	if err != nil {
-		s.setActiveTextKey(SwiftTextEmbeddingModelKey)
-		return SwiftTextEmbeddingModelKey, ai.AIConfig{}, false
+		return fallback()
 	}
 	cfg = ai.NormalizeAIConfig(cfg)
 	cfg.Enabled = true
 	if _, err := ai.BuildEmbeddingsURL(cfg.BaseURL); err != nil {
-		s.setActiveTextKey(SwiftTextEmbeddingModelKey)
-		return SwiftTextEmbeddingModelKey, ai.AIConfig{}, false
+		return fallback()
 	}
 	key := apiEmbeddingModelKey(cfg.Model)
 	s.setActiveTextKey(key)
@@ -798,28 +637,21 @@ func (s *LibraryStore) setActiveTextKey(key string) {
 	s.embedMu.Unlock()
 }
 
-// EmbeddingStatus 返回当前激活文本/图片模型、已索引条数、总条目数、运行态与最近错误。
 func (s *LibraryStore) EmbeddingStatus() EmbeddingStatus {
 	if s == nil {
 		return EmbeddingStatus{TextModel: SwiftTextEmbeddingModelKey, ImageModel: SwiftImageEmbeddingModelKey}
 	}
 	textKey, _, _ := s.resolveActiveTextModel()
-	snap := s.EmbeddingSnapshot()
 	indexed := 0
-	if snap != nil {
+	if snap := s.EmbeddingSnapshot(); snap != nil {
 		indexed = snap.Count(EmbeddingSpaceText, textKey) + snap.Count(EmbeddingSpaceImage, SwiftImageEmbeddingModelKey)
 	}
 	s.embedMu.Lock()
-	running := len(s.embedInflight) > 0
-	lastErr := s.embedLastError
+	running, lastErr := len(s.embedInflight) > 0, s.embedLastError
 	s.embedMu.Unlock()
-	return EmbeddingStatus{
-		TextModel: textKey, ImageModel: SwiftImageEmbeddingModelKey,
-		Indexed: indexed, Total: len(s.baseItems), Running: running, LastError: lastErr,
-	}
+	return EmbeddingStatus{TextModel: textKey, ImageModel: SwiftImageEmbeddingModelKey, Indexed: indexed, Total: len(s.baseItems), Running: running, LastError: lastErr}
 }
 
-// SetEmbeddingClient 注入 API 嵌入客户端（测试替身）；为空时按 aiClient 类型断言或默认 OpenAICompatClient。
 func (s *LibraryStore) SetEmbeddingClient(c ai.EmbeddingClient) {
 	if s != nil {
 		s.embeddingClient = c
@@ -831,10 +663,8 @@ func (s *LibraryStore) embeddingAPIClient() ai.EmbeddingClient {
 		if s.embeddingClient != nil {
 			return s.embeddingClient
 		}
-		if s.aiClient != nil {
-			if ec, ok := s.aiClient.(ai.EmbeddingClient); ok {
-				return ec
-			}
+		if ec, ok := s.aiClient.(ai.EmbeddingClient); ok {
+			return ec
 		}
 	}
 	return ai.OpenAICompatClient{}
@@ -847,8 +677,6 @@ func (s *LibraryStore) swiftEmbedClient() ocrhelper.OCRClient {
 	return ocrhelper.SwiftOCRHelperClient{}
 }
 
-// EmbedTextForQuery 在主线程外计算查询文本向量（API 优先、失败回退 Swift），返回向量与实际模型键。
-// 调用方负责给 ctx 设短超时；失败时返回 error 由上层静默回落纯关键词检索。
 func (s *LibraryStore) EmbedTextForQuery(ctx context.Context, text string) ([]float32, string, error) {
 	if s == nil {
 		return nil, "", fmt.Errorf("尚未连接资产库，无法计算查询向量")
@@ -860,21 +688,15 @@ func (s *LibraryStore) EmbedTextForQuery(ctx context.Context, text string) ([]fl
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	textKey, cfg, useAPI := s.resolveActiveTextModel()
-	if useAPI {
+	if textKey, cfg, useAPI := s.resolveActiveTextModel(); useAPI {
 		if vec, err := s.embeddingAPIClient().CreateEmbedding(ctx, cfg, trimmed); err == nil && len(vec) > 0 {
 			return vec, textKey, nil
 		}
 		if ctx.Err() != nil {
 			return nil, "", ctx.Err()
 		}
-		// API 已配置但失败（离线等）：继续尝试端侧回退，两者皆败才由上层回落关键词。
 	}
-	vec, swiftKey, err := s.runSwiftEmbedText(ocrhelper.WithHighPriority(ctx), trimmed)
-	if err != nil {
-		return nil, "", err
-	}
-	return vec, swiftKey, nil
+	return s.runSwiftEmbedText(ocrhelper.WithHighPriority(ctx), trimmed)
 }
 
 func (s *LibraryStore) runSwiftEmbedText(ctx context.Context, text string) ([]float32, string, error) {
@@ -887,10 +709,7 @@ func (s *LibraryStore) runSwiftEmbed(ctx context.Context, req ocrhelper.OCRReque
 		return nil, "", fmt.Errorf("调用 Swift 嵌入失败: %w", err)
 	}
 	if strings.TrimSpace(res.Status) != "ready" || len(res.Vector) == 0 {
-		msg := strings.TrimSpace(res.Error)
-		if msg == "" {
-			msg = "Swift 嵌入未返回向量"
-		}
+		msg := firstNonEmpty(strings.TrimSpace(res.Error), "Swift 嵌入未返回向量")
 		if code := strings.TrimSpace(res.Code); code != "" {
 			msg = fmt.Sprintf("%s（错误码 %s）", msg, code)
 		}
@@ -905,41 +724,23 @@ func (s *LibraryStore) runSwiftEmbed(ctx context.Context, req ocrhelper.OCRReque
 	}
 	modelKey := strings.TrimSpace(res.ModelKey)
 	if modelKey == "" {
+		modelKey = SwiftTextEmbeddingModelKey
 		if req.Mode == ocrhelper.EmbedModeImage {
 			modelKey = SwiftImageEmbeddingModelKey
-		} else {
-			modelKey = SwiftTextEmbeddingModelKey
 		}
 	}
 	return normalized, modelKey, nil
 }
 
-// ---- 嵌入文本组装与源哈希 ----
-
-// embeddingTextForItem 组装条目文本嵌入源（标题优先，其次正文/OCR/帖子正文/备注/标签/概要），并截断至上限码点。
 func embeddingTextForItem(item model.AssetItem) string {
-	parts := []string{
-		strings.TrimSpace(item.Title),
-		strings.TrimSpace(item.OCR.ExtractedText()),
-		strings.TrimSpace(item.ExternalPostText),
-		strings.TrimSpace(item.Note),
-		strings.TrimSpace(item.AISummary),
-	}
-	if len(item.Tags) > 0 {
-		parts = append(parts, strings.Join(item.Tags, " "))
-	}
-	joined := strings.Join(nonEmptyStrings(parts), "\n")
-	return model.TruncateRunes(joined, embeddingTextMaxRunes)
-}
-
-func nonEmptyStrings(in []string) []string {
-	out := make([]string, 0, len(in))
-	for _, s := range in {
+	raw := []string{strings.TrimSpace(item.Title), strings.TrimSpace(item.OCR.ExtractedText()), strings.TrimSpace(item.ExternalPostText), strings.TrimSpace(item.Note), strings.TrimSpace(item.AISummary), strings.Join(item.Tags, " ")}
+	parts := raw[:0]
+	for _, s := range raw {
 		if s != "" {
-			out = append(out, s)
+			parts = append(parts, s)
 		}
 	}
-	return out
+	return model.TruncateRunes(strings.Join(parts, "\n"), embeddingTextMaxRunes)
 }
 
 func embeddingTextSrcHash(text string) string {
@@ -947,35 +748,18 @@ func embeddingTextSrcHash(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// embeddingTextStamp 是条目文本源的内容指纹（更新时刻 + 各字段长度）：
-// 全部条目写路径（mutateItem/SetItemOCR 等）都推进 UpdatedAt，故指纹不变即可复用缓存的组装文本与哈希。
 type embeddingTextStamp struct {
-	updatedNs  int64
-	ocrKind    string
-	ocrLen     int
-	noteLen    int
-	titleLen   int
-	summaryLen int
-	tagsLen    int
+	updatedNs                                      int64
+	ocrKind                                        string
+	ocrLen, noteLen, titleLen, summaryLen, tagsLen int
 }
-
 type embeddingTextCacheEntry struct {
-	stamp embeddingTextStamp
-	text  string
-	hash  string
+	stamp      embeddingTextStamp
+	text, hash string
 }
 
-// embeddingTextAndHash 返回条目嵌入源文本与源哈希（主线程调用，带指纹缓存免每轮领取重复组装+SHA）。
 func (s *LibraryStore) embeddingTextAndHash(item model.AssetItem) (string, string) {
-	stamp := embeddingTextStamp{
-		updatedNs:  item.UpdatedAt.UnixNano(),
-		ocrKind:    string(item.OCR.Kind),
-		ocrLen:     len(item.OCR.Text),
-		noteLen:    len(item.Note),
-		titleLen:   len(item.Title),
-		summaryLen: len(item.AISummary),
-		tagsLen:    len(item.Tags),
-	}
+	stamp := embeddingTextStamp{item.UpdatedAt.UnixNano(), string(item.OCR.Kind), len(item.OCR.Text), len(item.Note), len(item.Title), len(item.AISummary), len(item.Tags)}
 	if s.embedTextCache == nil {
 		s.embedTextCache = make(map[string]embeddingTextCacheEntry)
 	}
@@ -996,23 +780,13 @@ func imageEmbeddingSrcHash(absPath string, info os.FileInfo) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// ---- 嵌入队列（领取/执行/回写，与 OCR/视觉队列同构） ----
-
-func (s *LibraryStore) hasEmbeddingRow(dbID int64, space, modelKey, srcHash string) bool {
-	row, ok := s.embedRows[embeddingRowKey{dbID: dbID, space: space, modelKey: modelKey}]
-	return ok && row.srcHash == srcHash
-}
-
 func (s *LibraryStore) embeddingTaskClaimable(dbID int64, space, modelKey, srcHash string) bool {
-	if s.hasEmbeddingRow(dbID, space, modelKey, srcHash) {
+	if row, ok := s.embedRows[embeddingRowKey{dbID: dbID, space: space, modelKey: modelKey}]; ok && row.srcHash == srcHash {
 		return false
 	}
 	s.embedMu.Lock()
 	defer s.embedMu.Unlock()
-	if s.embedInflight[embeddingInflightKey(dbID, space)] {
-		return false
-	}
-	return !s.embedFailed[embeddingFailedKey(dbID, space, srcHash)]
+	return !s.embedInflight[embeddingInflightKey(dbID, space)] && !s.embedFailed[embeddingFailedKey(dbID, space, srcHash)]
 }
 
 func (s *LibraryStore) claimEmbeddingJob(job EmbeddingJob) EmbeddingJob {
@@ -1026,8 +800,6 @@ func (s *LibraryStore) claimEmbeddingJob(job EmbeddingJob) EmbeddingJob {
 	return job
 }
 
-// NextEmbeddingJob 领取下一条待嵌入任务（文本全量优先，其次图片特征），并标记在途防重复领取。
-// 无表（旧 V5 只读库）时返回无任务且不报错；领取仅扫描内存行表，不写库（去重靠 src_hash 与行表比对）。
 func (s *LibraryStore) NextEmbeddingJob() (EmbeddingJob, bool, error) {
 	if err := s.checkThumbQueueWritable("领取嵌入任务"); err != nil {
 		return EmbeddingJob{}, false, err
@@ -1038,65 +810,38 @@ func (s *LibraryStore) NextEmbeddingJob() (EmbeddingJob, bool, error) {
 		return EmbeddingJob{}, false, nil
 	}
 	textKey, apiCfg, useAPI := s.resolveActiveTextModel()
-	// 第一遍：文本嵌入（组装文本非空且当前模型行缺失/源已变更；全量扫描不设上限，靠指纹缓存免重复组装）。
-	for i := 0; i < len(s.baseItems); i++ {
-		item := s.baseItems[i]
+	for _, item := range s.baseItems {
 		dbID := itemDBID(item)
 		if dbID <= 0 {
 			continue
 		}
-		text, hash := s.embeddingTextAndHash(item)
-		if text == "" {
-			continue
+		if text, hash := s.embeddingTextAndHash(item); text != "" && s.embeddingTaskClaimable(dbID, EmbeddingSpaceText, textKey, hash) {
+			return s.claimEmbeddingJob(EmbeddingJob{ItemID: item.ID, DBID: dbID, Space: EmbeddingSpaceText, ModelKey: textKey, SrcHash: hash, Text: text, UseAPI: useAPI, APICfg: apiCfg}), true, nil
 		}
-		if !s.embeddingTaskClaimable(dbID, EmbeddingSpaceText, textKey, hash) {
-			continue
-		}
-		job := EmbeddingJob{
-			ItemID: item.ID, DBID: dbID, Space: EmbeddingSpaceText, ModelKey: textKey,
-			SrcHash: hash, Text: text, UseAPI: useAPI, APICfg: apiCfg,
-		}
-		return s.claimEmbeddingJob(job), true, nil
 	}
-	// 第二遍：图片特征（仅图片本体、挂载在线、文件可定位）。
-	for i := 0; i < len(s.baseItems); i++ {
-		item := s.baseItems[i]
+	for _, item := range s.baseItems {
 		if item.Kind != model.AssetKindImage || s.isItemMountOffline(item) {
 			continue
 		}
-		dbID := itemDBID(item)
-		if dbID <= 0 {
-			continue
-		}
-		absPath := firstNonEmpty(strings.TrimSpace(item.LocalFilePath), s.ItemAbsPath(item))
-		if absPath == "" {
+		dbID, absPath := itemDBID(item), firstNonEmpty(strings.TrimSpace(item.LocalFilePath), s.ItemAbsPath(item))
+		if dbID <= 0 || absPath == "" {
 			continue
 		}
 		info, err := os.Stat(absPath)
 		if err != nil || info.IsDir() {
 			continue
 		}
-		hash := imageEmbeddingSrcHash(absPath, info)
-		if !s.embeddingTaskClaimable(dbID, EmbeddingSpaceImage, SwiftImageEmbeddingModelKey, hash) {
-			continue
+		if hash := imageEmbeddingSrcHash(absPath, info); s.embeddingTaskClaimable(dbID, EmbeddingSpaceImage, SwiftImageEmbeddingModelKey, hash) {
+			return s.claimEmbeddingJob(EmbeddingJob{ItemID: item.ID, DBID: dbID, Space: EmbeddingSpaceImage, ModelKey: SwiftImageEmbeddingModelKey, SrcHash: hash, AbsolutePath: absPath}), true, nil
 		}
-		job := EmbeddingJob{
-			ItemID: item.ID, DBID: dbID, Space: EmbeddingSpaceImage, ModelKey: SwiftImageEmbeddingModelKey,
-			SrcHash: hash, AbsolutePath: absPath,
-		}
-		return s.claimEmbeddingJob(job), true, nil
 	}
 	return EmbeddingJob{}, false, nil
 }
 
-// EmbeddingContext 返回嵌入 worker 的默认超时上下文（30 秒：含 Swift 冷载与 API 往返）。
 func (s *LibraryStore) EmbeddingContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), embeddingDefaultContext)
 }
 
-// RunEmbeddingJob 在 worker goroutine 中计算一条嵌入任务的向量及实际产出的模型键（不碰数据库）。
-// 文本任务：API 优先，失败回退 Swift（ctx 已取消时不回退）；图片任务始终走 Swift。
-// 返回 actualModelKey 以确保 API 回退 Swift 时按真实端侧模型键落库，绝不污染 API 模型矩阵。
 func (s *LibraryStore) RunEmbeddingJob(ctx context.Context, job EmbeddingJob) ([]float32, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1125,28 +870,22 @@ func (s *LibraryStore) RunEmbeddingJob(ctx context.Context, job EmbeddingJob) ([
 	}
 }
 
-func (s *LibraryStore) releaseEmbeddingInflight(job EmbeddingJob) {
-	s.embedMu.Lock()
-	delete(s.embedInflight, embeddingInflightKey(job.DBID, job.Space))
-	s.embedMu.Unlock()
-}
-
 func (s *LibraryStore) recordEmbeddingFailure(job EmbeddingJob, err error) {
 	s.embedMu.Lock()
 	if s.embedFailed == nil {
 		s.embedFailed = make(map[string]bool)
 	}
 	s.embedFailed[embeddingFailedKey(job.DBID, job.Space, job.SrcHash)] = true
+	s.embedLastError = strings.TrimSpace(err.Error())
 	s.embedMu.Unlock()
-	s.recordEmbeddingError(err.Error())
 }
 
-// CompleteEmbedding 把 worker 结果写库（主线程）；代际作废/条目已删静默丢弃，
-// 执行失败按 (条目,空间,源哈希) 记失败标记防忙循环（源变更或重建后自动重试）。
-// actualModelKey 非空时以其作为落库模型键（例如 API 失败回退 Swift 时写 swift:* 而非 api:*）。
 func (s *LibraryStore) CompleteEmbedding(job EmbeddingJob, vec []float32, actualModelKey string, runErr error) error {
-	s.releaseEmbeddingInflight(job)
-	if job.Generation != s.embeddingGeneration() {
+	s.embedMu.Lock()
+	delete(s.embedInflight, embeddingInflightKey(job.DBID, job.Space))
+	gen := s.embedGeneration
+	s.embedMu.Unlock()
+	if job.Generation != gen {
 		return nil
 	}
 	if runErr != nil {
@@ -1160,10 +899,7 @@ func (s *LibraryStore) CompleteEmbedding(job EmbeddingJob, vec []float32, actual
 	if s.findItemIndex(job.ItemID) < 0 {
 		return nil
 	}
-	modelKey := strings.TrimSpace(actualModelKey)
-	if modelKey == "" {
-		modelKey = job.ModelKey
-	}
+	modelKey := firstNonEmpty(strings.TrimSpace(actualModelKey), job.ModelKey)
 	if err := s.writeItemEmbedding(job.DBID, job.Space, modelKey, job.SrcHash, vec); err != nil {
 		if s.IsLibraryReadOnly || s.IsLibraryDisconnected || s.db == nil {
 			return nil
@@ -1172,21 +908,16 @@ func (s *LibraryStore) CompleteEmbedding(job EmbeddingJob, vec []float32, actual
 		return err
 	}
 	if modelKey != job.ModelKey {
-		// 主目标模型（例如离线 Ollama API 或缺失的简体中文端侧模型）已降级写入回退模型键：
-		// 回退向量照常落库供降级查询使用，但对本次源哈希记失败标记，防止 NextEmbeddingJob 因目标键缺行而反复领取死循环；
-		// 内容变更、RebuildEmbeddings 或重启库时会自动重新尝试主目标模型。
 		s.recordEmbeddingFailure(job, fmt.Errorf("主嵌入模型 %s 暂不可用，已写入回退模型 %s", job.ModelKey, modelKey))
 		return nil
 	}
 	s.embedMu.Lock()
 	delete(s.embedFailed, embeddingFailedKey(job.DBID, job.Space, job.SrcHash))
+	s.embedLastError = ""
 	s.embedMu.Unlock()
-	s.recordEmbeddingError("")
 	return nil
 }
 
-// SetItemEmbedding 在主线程直接写入一条量化向量并发布新快照（队列回写与测试种子共用）。
-// modelKey 为空时按空间取激活文本模型/图片端侧模型；srcHash 为空时留空（下次领取会因哈希不一致重嵌）。
 func (s *LibraryStore) SetItemEmbedding(itemID, space, modelKey string, vec []float32, srcHash string) error {
 	if s == nil {
 		return fmt.Errorf("尚未连接资产库，无法写入嵌入向量")
@@ -1217,7 +948,6 @@ func (s *LibraryStore) writeItemEmbedding(dbID int64, space, modelKey, srcHash s
 	if normalized == nil {
 		return fmt.Errorf("嵌入向量为空或零向量，已拒绝写入")
 	}
-	// 维度一致性守卫：同一 (space, model_key) 矩阵中已存在其他条目时，绝不允许写入不同维度向量。
 	for k, existing := range s.embedRows {
 		if k.space == space && k.modelKey == modelKey && k.dbID != dbID && existing.dim > 0 && existing.dim != len(normalized) {
 			return fmt.Errorf("嵌入向量维度与现有矩阵不一致（模型 %s 现有 %d 维，本次 %d 维），已拒绝写入防污染矩阵", modelKey, existing.dim, len(normalized))
@@ -1229,20 +959,17 @@ func (s *LibraryStore) writeItemEmbedding(dbID int64, space, modelKey, srcHash s
 	if !s.embeddingTableExists(ctx) {
 		return fmt.Errorf("当前库缺少 item_embeddings 派生表（需 V6 库结构），嵌入向量未写入")
 	}
-	nowMs := s.nowFn().UnixMilli()
 	if _, err := s.db.Execute(ctx, `INSERT INTO item_embeddings(item_id, space, model_key, dim, scale, vec, src_hash, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(item_id, space, model_key) DO UPDATE SET dim = excluded.dim, scale = excluded.scale,
-vec = excluded.vec, src_hash = excluded.src_hash, updated_at = excluded.updated_at`,
-		dbID, space, modelKey, len(normalized), float64(scale), raw, srcHash, nowMs); err != nil {
+VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(item_id, space, model_key) DO UPDATE SET
+dim=excluded.dim, scale=excluded.scale, vec=excluded.vec, src_hash=excluded.src_hash, updated_at=excluded.updated_at`,
+		dbID, space, modelKey, len(normalized), float64(scale), raw, srcHash, s.nowFn().UnixMilli()); err != nil {
 		return fmt.Errorf("写入嵌入向量失败: %w", err)
 	}
 	if s.embedRows == nil {
 		s.embedRows = make(map[embeddingRowKey]embeddingRow)
 	}
 	s.embedRows[embeddingRowKey{dbID: dbID, space: space, modelKey: modelKey}] = embeddingRow{
-		dbID: dbID, space: space, modelKey: modelKey, dim: len(normalized),
-		scale: scale, data: int8sFromBytes(raw), srcHash: srcHash,
+		dbID: dbID, space: space, modelKey: modelKey, dim: len(normalized), scale: scale, data: int8sFromBytes(raw), srcHash: srcHash,
 	}
 	if space == EmbeddingSpaceText {
 		s.embedMu.Lock()
@@ -1255,7 +982,6 @@ vec = excluded.vec, src_hash = excluded.src_hash, updated_at = excluded.updated_
 	return nil
 }
 
-// RebuildEmbeddings 清空当前 item_embeddings 并推进代际作废在途结果（随后排队重新计算，主线程调用）。
 func (s *LibraryStore) RebuildEmbeddings() error {
 	if err := s.requireDBWritable("重新生成语义嵌入"); err != nil {
 		return err

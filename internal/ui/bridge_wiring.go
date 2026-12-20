@@ -24,38 +24,45 @@ const (
 )
 
 type bridgeIngestHooks struct {
-	ingestClipContext  func(ctx context.Context, in model.ExternalClipInput) (model.AssetItem, error)
-	beginImageTicket   func(ctx context.Context) (*ingest.IngestTicket, error)
-	prepareImage       func(ctx context.Context, ticket *ingest.IngestTicket, in model.ExternalClipInput) (*ingest.PreparedIngest, error)
-	commitImage        func(ctx context.Context, prep *ingest.PreparedIngest) (model.AssetItem, error)
-	discardPrepared    func(prep *ingest.PreparedIngest) error
-	lookupExternal     func(ctx context.Context, source string, externalIDs []string) (map[string]model.ExternalExistingState, error)
-	prepareSyncImage   func(ctx context.Context, ticket *ingest.IngestTicket, item model.ExternalSyncItem) (*ingest.PreparedIngest, error)
-	syncOneBookmark    func(ctx context.Context, batch model.ExternalSyncBatch, item model.ExternalSyncItem, prep *ingest.PreparedIngest) (string, error)
+	ingestClipContext  func(context.Context, model.ExternalClipInput) (model.AssetItem, error)
+	beginImageTicket   func(context.Context) (*ingest.IngestTicket, error)
+	prepareImage       func(context.Context, *ingest.IngestTicket, model.ExternalClipInput) (*ingest.PreparedIngest, error)
+	commitImage        func(context.Context, *ingest.PreparedIngest) (model.AssetItem, error)
+	discardPrepared    func(*ingest.PreparedIngest) error
+	lookupExternal     func(context.Context, string, []string) (map[string]model.ExternalExistingState, error)
+	prepareSyncImage   func(context.Context, *ingest.IngestTicket, model.ExternalSyncItem) (*ingest.PreparedIngest, error)
+	syncOneBookmark    func(context.Context, model.ExternalSyncBatch, model.ExternalSyncItem, *ingest.PreparedIngest) (string, error)
 	onAfterBridgeWrite func()
 }
-
 type bridgeState struct {
-	server          *bridge.Server
-	pairing         *bridgePairingPrompt
-	dispatch        func(func())
-	dispatchDelay   time.Duration
-	ingestHooks     *bridgeIngestHooks
-	pairingPath     string
-	port            int
-	runtimePortPath string
-	startErr        string
+	server                                 *bridge.Server
+	pairing                                *bridgePairingPrompt
+	dispatch                               func(func())
+	dispatchDelay                          time.Duration
+	ingestHooks                            *bridgeIngestHooks
+	pairingPath, runtimePortPath, startErr string
+	port                                   int
 }
-
 type bridgePairingPrompt struct {
 	clientName, extensionID string
 	respond                 chan bool
 }
+type bridgeBackend struct{ ctrl *AppController }
+type bridgePairApprover struct{ ctrl *AppController }
+
+var bridgeCoreErrMap = map[model.ExternalErrorKind]struct {
+	status int
+	code   string
+}{
+	model.ExternalErrorUnmounted:          {409, "library_unmounted"},
+	model.ExternalErrorReadOnly:           {423, "library_read_only"},
+	model.ExternalErrorDisconnected:       {503, "library_disconnected"},
+	model.ExternalErrorImageBytesRequired: {422, "image_bytes_required"},
+	model.ExternalErrorInvalidInput:       {400, "invalid_parameter"},
+}
 
 func (a *AppController) setBridgeBanner(msg string) {
-	if a.bridge.server == nil {
-		a.bridge.startErr = msg
-	}
+	when(a.bridge.server == nil, func() { a.bridge.startErr = msg })
 	a.view.MainBannerToast = msg
 	a.notifyVueNotice(msg)
 	a.invalidateAll()
@@ -67,73 +74,59 @@ func (a *AppController) startBridgeServer() {
 	}
 	port, explicit := a.bridge.port, a.bridge.port != 0
 	if port == 0 {
-		resolved, isExplicit, err := bridge.ResolvePortFromEnv()
+		resolved, isExp, err := bridge.ResolvePortFromEnv()
 		if err != nil {
 			a.setBridgeBanner("本地桥接端口配置无效：" + err.Error())
 			return
 		}
-		port, explicit = resolved, isExplicit
+		port, explicit = resolved, isExp
 	}
-	path := a.bridge.pairingPath
-	if path == "" {
+	pPath := a.bridge.pairingPath
+	if pPath == "" {
 		resolved, err := bridge.DefaultPairingPath()
 		if err != nil {
 			a.setBridgeBanner("浏览器扩展桥接启动失败：" + err.Error())
 			return
 		}
-		path = resolved
+		pPath = resolved
 	}
-	runtimePortPath := a.bridge.runtimePortPath
-	if runtimePortPath == "" && a.bridge.pairingPath == "" {
+	rtPath := a.bridge.runtimePortPath
+	if rtPath == "" && a.bridge.pairingPath == "" {
 		if resolved, err := bridge.DefaultRuntimePortPath(); err == nil {
-			runtimePortPath = resolved
+			rtPath = resolved
 		} else {
 			log.Printf("assetry/bridge: 无法确定运行时端口文件路径，跳过写入: %v", err)
 		}
 	}
-	server, err := bridge.New(bridge.Options{
-		Port: port, RuntimePortPath: runtimePortPath, PairingPath: path,
-		Backend: &bridgeBackend{ctrl: a}, Approver: &bridgePairApprover{ctrl: a},
-	})
+	server, err := bridge.New(bridge.Options{Port: port, RuntimePortPath: rtPath, PairingPath: pPath, Backend: &bridgeBackend{ctrl: a}, Approver: &bridgePairApprover{ctrl: a}})
 	if err != nil {
 		a.setBridgeBanner("浏览器扩展桥接启动失败：" + err.Error())
 		return
 	}
 	if err := server.Start(); err != nil {
 		log.Printf("assetry/bridge: 启动本地桥接失败: %v", err)
-		if explicit {
-			a.setBridgeBanner(fmt.Sprintf("本地桥接端口 %d 被占用，浏览器扩展暂不可用", port))
-		} else {
-			a.setBridgeBanner("本地桥接启动失败，浏览器扩展暂不可用")
-		}
+		a.setBridgeBanner(pick(explicit, fmt.Sprintf("本地桥接端口 %d 被占用，浏览器扩展暂不可用", port), "本地桥接启动失败，浏览器扩展暂不可用"))
 		return
 	}
 	log.Printf("assetry/bridge: 本地桥接已监听 127.0.0.1:%d", server.Port())
-	a.bridge.startErr = ""
-	a.bridge.server = server
+	a.bridge.startErr, a.bridge.server = "", server
 }
 
 func (a *AppController) stopBridgeServer() {
-	if a.bridge.pairing != nil {
-		a.resolveBridgePairing(false)
-	}
-	if server := a.bridge.server; server != nil {
-		server.Stop()
-		a.bridge.server = nil
-	}
+	when(a.bridge.pairing != nil, func() { a.resolveBridgePairing(false) })
+	when(a.bridge.server != nil, func() { a.bridge.server.Stop(); a.bridge.server = nil })
 }
 
 func (a *AppController) disconnectBrowserExtensions() {
-	server := a.bridge.server
-	if server == nil {
-		if a.store != nil {
+	if a.bridge.server == nil {
+		when(a.store != nil, func() {
 			a.view.MainBannerToast = "浏览器扩展桥接未运行，没有可断开的连接"
 			a.notifyVueNotice(a.view.MainBannerToast)
-		}
+		})
 		a.invalidateAll()
 		return
 	}
-	switch removed, err := server.RevokeAll(); {
+	switch removed, err := a.bridge.server.RevokeAll(); {
 	case err != nil:
 		a.setBridgeBanner("断开浏览器扩展连接失败：" + err.Error())
 	case removed == 0:
@@ -165,12 +158,7 @@ func (a *AppController) runBridgeOnMainCall(call *bridge.Call, fn func()) bool {
 	}
 	delay := a.bridge.dispatchDelay
 	return a.runBridgeOnMain(func() {
-		call.Guard(func() {
-			if delay > 0 {
-				time.Sleep(delay)
-			}
-			fn()
-		})
+		call.Guard(func() { when(delay > 0, func() { time.Sleep(delay) }); fn() })
 	})
 }
 
@@ -193,8 +181,7 @@ func (a *AppController) runBridgeOnMainReadOnly(ctx context.Context, call *bridg
 	if a.bridge.dispatch == nil && a.quittingAtomic.Load() {
 		return bridge.Errorf(500, "main_thread_unavailable", "%s", bridgeMsgMainUnavailable)
 	}
-	delay := a.bridge.dispatchDelay
-	ch := make(chan error, 1)
+	delay, ch := a.bridge.dispatchDelay, make(chan error, 1)
 	go func() {
 		var runErr error
 		if !a.runBridgeOnMain(func() {
@@ -229,9 +216,7 @@ func (a *AppController) runOnMainWithin(call *bridge.Call, timeout time.Duration
 	if fn == nil {
 		return nil
 	}
-	if call == nil {
-		call = bridge.NewCall()
-	}
+	call = pick(call == nil, bridge.NewCall(), call)
 	if timeout <= 0 {
 		call.Cancel()
 		return bridge.Errorf(500, "main_thread_timeout", "%s", bridgeSyncDeadlineMessage)
@@ -272,9 +257,7 @@ func (a *AppController) requestBridgePairing(req bridge.PairingRequest, timeout 
 	reply := make(chan bool, 1)
 	if !a.runBridgeOnMain(func() {
 		a.bridge.pairing = &bridgePairingPrompt{clientName: req.ClientName, extensionID: req.ExtensionID, respond: reply}
-		if a.store != nil {
-			a.view.MainBannerToast = "浏览器扩展请求连接 assetry，请确认是否允许"
-		}
+		when(a.store != nil, func() { a.view.MainBannerToast = "浏览器扩展请求连接 assetry，请确认是否允许" })
 		a.showVueMainWindow()
 		a.notifyVueStateChanged("bridge:pairing")
 		a.invalidateAll()
@@ -288,15 +271,15 @@ func (a *AppController) requestBridgePairing(req bridge.PairingRequest, timeout 
 		return approved
 	case <-timer.C:
 		a.runBridgeOnMain(func() {
-			if a.bridge.pairing != nil && a.bridge.pairing.respond == reply {
+			when(a.bridge.pairing != nil && a.bridge.pairing.respond == reply, func() {
 				a.bridge.pairing = nil
-				if a.store != nil {
+				when(a.store != nil, func() {
 					a.view.MainBannerToast = "浏览器扩展配对请求已超时（60 秒内未确认）"
 					a.notifyVueNotice(a.view.MainBannerToast)
-				}
+				})
 				a.notifyVueStateChanged("bridge:pairing_timeout")
 				a.invalidateAll()
-			}
+			})
 		})
 		return false
 	}
@@ -312,22 +295,16 @@ func (a *AppController) resolveBridgePairing(approved bool) {
 	case prompt.respond <- approved:
 	default:
 	}
-	if a.store != nil {
-		if approved {
-			a.view.MainBannerToast = fmt.Sprintf("已允许浏览器扩展「%s」连接", prompt.clientName)
-		} else {
-			a.view.MainBannerToast = "已拒绝浏览器扩展的配对请求"
-		}
+	when(a.store != nil, func() {
+		a.view.MainBannerToast = pick(approved, fmt.Sprintf("已允许浏览器扩展「%s」连接", prompt.clientName), "已拒绝浏览器扩展的配对请求")
 		a.notifyVueNotice(a.view.MainBannerToast)
-	}
+	})
 	a.notifyVueStateChanged("bridge:pairing_resolved")
 	a.invalidateAll()
 }
 
 func (a *AppController) refreshAfterBridgeWrite() {
-	if h := a.bridge.ingestHooks; h != nil && h.onAfterBridgeWrite != nil {
-		h.onAfterBridgeWrite()
-	}
+	when(a.bridge.ingestHooks != nil, func() { callIf(a.bridge.ingestHooks.onAfterBridgeWrite) })
 	a.notifyVueStateChanged("bridge:write")
 	a.invalidateAll()
 	a.pumpOCR()
@@ -346,7 +323,10 @@ func (a *AppController) refreshAfterBridgeWriteAsync() {
 	}
 }
 
-type bridgeBackend struct{ ctrl *AppController }
+func (b *bridgeBackend) hooks() (h bridgeIngestHooks) {
+	when(b.ctrl.bridge.ingestHooks != nil, func() { h = *b.ctrl.bridge.ingestHooks })
+	return h
+}
 
 func (b *bridgeBackend) LibraryStatus(call *bridge.Call) (bridge.StatusPayload, error) {
 	var payload bridge.StatusPayload
@@ -366,41 +346,22 @@ func (b *bridgeBackend) cleanupPrep(prep *ingest.PreparedIngest) error {
 	if prep == nil {
 		return nil
 	}
-	var err error
-	if h := b.ctrl.bridge.ingestHooks; h != nil && h.discardPrepared != nil {
-		err = h.discardPrepared(prep)
-	} else {
-		err = ingest.DiscardPreparedIngest(prep)
-	}
+	h := b.hooks()
+	err := pick(h.discardPrepared != nil, h.discardPrepared, ingest.DiscardPreparedIngest)(prep)
 	b.ctrl.reportBridgeCleanupError(err)
 	return err
 }
 
 func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string, error) {
-	reqCtx := req.Ctx
-	if reqCtx == nil {
-		reqCtx = context.Background()
-	}
-	hooks := b.ctrl.bridge.ingestHooks
-	in := model.ExternalClipInput{
-		Kind: req.Kind, URL: req.URL, SourceURL: req.SourceURL, Title: req.Title,
-		Note: req.Note, Body: req.Body, FileName: req.FileName, ImageBytes: req.ImageBytes,
-	}
+	reqCtx, h := pick(req.Ctx == nil, context.Background(), req.Ctx), b.hooks()
+	in := model.ExternalClipInput{Kind: req.Kind, URL: req.URL, SourceURL: req.SourceURL, Title: req.Title, Note: req.Note, Body: req.Body, FileName: req.FileName, ImageBytes: req.ImageBytes}
 	if !strings.EqualFold(strings.TrimSpace(req.Kind), "image") {
 		var itemID string
 		err := b.ctrl.runBridgeOnMainErr(call, func() error {
 			if b.ctrl.store == nil {
 				return bridge.Errorf(409, "library_unmounted", "%s", bridgeMsgUnmounted)
 			}
-			var (
-				item model.AssetItem
-				err  error
-			)
-			if hooks != nil && hooks.ingestClipContext != nil {
-				item, err = hooks.ingestClipContext(reqCtx, in)
-			} else {
-				item, err = b.ctrl.store.IngestExternalClipContext(reqCtx, in)
-			}
+			item, err := pick(h.ingestClipContext != nil, h.ingestClipContext, b.ctrl.store.IngestExternalClipContext)(reqCtx, in)
 			if err != nil {
 				return bridgeErrorFromCore(err)
 			}
@@ -410,18 +371,13 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 		})
 		return itemID, err
 	}
-
 	var ticket *ingest.IngestTicket
 	if err := b.ctrl.runBridgeOnMainReadOnly(reqCtx, call, func() error {
 		if b.ctrl.store == nil {
 			return bridge.Errorf(409, "library_unmounted", "%s", bridgeMsgUnmounted)
 		}
 		var err error
-		if hooks != nil && hooks.beginImageTicket != nil {
-			ticket, err = hooks.beginImageTicket(reqCtx)
-		} else {
-			ticket, err = b.ctrl.store.BeginExternalImageTicket(reqCtx)
-		}
+		ticket, err = pick(h.beginImageTicket != nil, h.beginImageTicket, b.ctrl.store.BeginExternalImageTicket)(reqCtx)
 		return bridgeErrorFromCore(err)
 	}); err != nil {
 		return "", bridgeErrorFromContext(err, call, false)
@@ -429,56 +385,37 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 	if ticket == nil {
 		return "", bridge.Errorf(500, "internal_error", "获取图片收容票据失败，本次未写入，可重试")
 	}
-
 	call.SetPhase(bridge.PhaseStorage)
-	var (
-		prep *ingest.PreparedIngest
-		err  error
-	)
-	if hooks != nil && hooks.prepareImage != nil {
-		prep, err = hooks.prepareImage(reqCtx, ticket, in)
-	} else {
-		prep, err = ingest.PrepareExternalImage(reqCtx, ticket, in)
-	}
+	prep, err := pick(h.prepareImage != nil, h.prepareImage, ingest.PrepareExternalImage)(reqCtx, ticket, in)
 	if err != nil {
 		return "", appendCleanupErrToBridgeError(bridgeErrorFromContext(err, call, true), b.cleanupPrep(prep))
 	}
 	if call.Canceled() || reqCtx.Err() != nil {
 		return "", appendCleanupErrToBridgeError(bridgeErrorFromContext(reqCtx.Err(), call, true), b.cleanupPrep(prep))
 	}
-
 	call.SetPhase(bridge.PhaseMainThread)
-	var itemID string
-	var commitErr error
-	var committed bool
-	ok := b.ctrl.runBridgeOnMainCall(call, func() {
+	var (
+		itemID    string
+		commitErr error
+		committed bool
+	)
+	if !b.ctrl.runBridgeOnMainCall(call, func() {
 		if b.ctrl.store == nil {
 			commitErr = bridge.Errorf(409, "library_unmounted", "%s", bridgeMsgUnmounted)
 			return
 		}
-		var (
-			item model.AssetItem
-			err  error
-		)
-		if hooks != nil && hooks.commitImage != nil {
-			item, err = hooks.commitImage(reqCtx, prep)
-		} else {
-			item, err = b.ctrl.store.CommitExternalImage(reqCtx, prep)
-		}
+		item, err := pick(h.commitImage != nil, h.commitImage, b.ctrl.store.CommitExternalImage)(reqCtx, prep)
 		if err != nil {
 			commitErr = bridgeErrorFromCore(err)
 			return
 		}
 		itemID, committed = item.ID, true
 		b.ctrl.refreshAfterBridgeWrite()
-	})
-	if !ok {
+	}) {
 		return "", appendCleanupErrToBridgeError(bridge.Errorf(500, "main_thread_unavailable", "%s", bridgeMsgMainUnavailable), b.cleanupPrep(prep))
 	}
 	if !committed {
-		if commitErr == nil {
-			commitErr = bridge.Errorf(500, "main_thread_timeout", "%s", bridgeMsgMainTimeout)
-		}
+		when(commitErr == nil, func() { commitErr = bridge.Errorf(500, "main_thread_timeout", "%s", bridgeMsgMainTimeout) })
 		return "", appendCleanupErrToBridgeError(commitErr, b.cleanupPrep(prep))
 	}
 	return itemID, nil
@@ -499,18 +436,13 @@ func (b *bridgeBackend) queryExistingIDs(call *bridge.Call, fn func() ([]string,
 	}); err != nil {
 		return nil, err
 	}
-	if existing == nil {
-		return []string{}, nil
-	}
-	return existing, nil
+	return pick(existing == nil, []string{}, existing), nil
 }
-
-func (b *bridgeBackend) ExistingTweetIDs(call *bridge.Call, tweetIDs []string) ([]string, error) {
-	return b.queryExistingIDs(call, func() ([]string, error) { return b.ctrl.store.ExistingXBookmarkTweetIDs(tweetIDs) })
+func (b *bridgeBackend) ExistingTweetIDs(call *bridge.Call, ids []string) ([]string, error) {
+	return b.queryExistingIDs(call, func() ([]string, error) { return b.ctrl.store.ExistingXBookmarkTweetIDs(ids) })
 }
-
-func (b *bridgeBackend) ExistingExternalIDs(call *bridge.Call, source string, externalIDs []string) ([]string, error) {
-	return b.queryExistingIDs(call, func() ([]string, error) { return b.ctrl.store.ExistingExternalIDs(source, externalIDs) })
+func (b *bridgeBackend) ExistingExternalIDs(call *bridge.Call, src string, ids []string) ([]string, error) {
+	return b.queryExistingIDs(call, func() ([]string, error) { return b.ctrl.store.ExistingExternalIDs(src, ids) })
 }
 
 func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch) (bridge.SyncResult, error) {
@@ -518,20 +450,13 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 	if !call.MarkStarted() {
 		return result, bridge.Errorf(500, "main_thread_timeout", "%s", bridgeMsgMainTimeout)
 	}
-	hooks := b.ctrl.bridge.ingestHooks
-	coreBatch := toCoreSyncBatch(batch)
-	source := strings.TrimSpace(coreBatch.Source)
-	if source == "" {
-		source = model.ExternalSourceXBookmark
-	}
+	h, coreBatch := b.hooks(), toCoreSyncBatch(batch)
+	source := firstNonEmpty(coreBatch.Source, model.ExternalSourceXBookmark)
 	if source != model.ExternalSourceXBookmark {
 		return result, bridge.Errorf(400, "invalid_parameter", "不支持的同步来源: %q（只支持 x_bookmark）", batch.Source)
 	}
 	coreBatch.Source = source
-	batchCtx := batch.Ctx
-	if batchCtx == nil {
-		batchCtx = context.Background()
-	}
+	batchCtx := pick(batch.Ctx == nil, context.Background(), batch.Ctx)
 	if batchCtx.Err() != nil {
 		appendBridgeSyncDeadlineErrors(&result, coreBatch.Items)
 		return result, nil
@@ -542,27 +467,19 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 			extIDs = append(extIDs, id)
 		}
 	}
-
-	var ticket *ingest.IngestTicket
-	var existingMap map[string]model.ExternalExistingState
+	var (
+		ticket      *ingest.IngestTicket
+		existingMap map[string]model.ExternalExistingState
+	)
 	if err := b.ctrl.runBridgeOnMainReadOnly(batchCtx, nil, func() error {
 		if b.ctrl.store == nil {
 			return bridge.Errorf(409, "library_unmounted", "%s", bridgeMsgUnmounted)
 		}
 		var err error
-		if hooks != nil && hooks.beginImageTicket != nil {
-			ticket, err = hooks.beginImageTicket(batchCtx)
-		} else {
-			ticket, err = b.ctrl.store.BeginExternalImageTicket(batchCtx)
-		}
-		if err != nil {
+		if ticket, err = pick(h.beginImageTicket != nil, h.beginImageTicket, b.ctrl.store.BeginExternalImageTicket)(batchCtx); err != nil {
 			return bridgeErrorFromCore(err)
 		}
-		if hooks != nil && hooks.lookupExternal != nil {
-			existingMap, err = hooks.lookupExternal(batchCtx, source, extIDs)
-		} else {
-			existingMap, err = b.ctrl.store.LookupExternalRecords(batchCtx, source, extIDs)
-		}
+		existingMap, err = pick(h.lookupExternal != nil, h.lookupExternal, b.ctrl.store.LookupExternalRecords)(batchCtx, source, extIDs)
 		return bridgeErrorFromCore(err)
 	}); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || batchCtx.Err() != nil {
@@ -571,24 +488,18 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 		}
 		return result, err
 	}
-	if existingMap == nil {
-		existingMap = make(map[string]model.ExternalExistingState)
-	}
+	when(existingMap == nil, func() { existingMap = make(map[string]model.ExternalExistingState) })
 	if ticket == nil {
 		return result, bridge.Errorf(500, "internal_error", "获取书签同步票据失败，本次未写入，可重试")
 	}
-
 	recordFail := func(extID, msg string, discardErr error) {
-		if discardErr != nil {
-			msg = fmt.Sprintf("%s；%v", msg, discardErr)
-		}
+		when(discardErr != nil, func() { msg = fmt.Sprintf("%s；%v", msg, discardErr) })
 		result.Failed++
 		result.Errors = append(result.Errors, bridge.ItemError{ExternalID: extID, Message: msg})
 	}
-
-	for index, item := range coreBatch.Items {
+	for idx, item := range coreBatch.Items {
 		if batchCtx.Err() != nil {
-			appendBridgeSyncDeadlineErrors(&result, coreBatch.Items[index:])
+			appendBridgeSyncDeadlineErrors(&result, coreBatch.Items[idx:])
 			break
 		}
 		if item.PrepareError != "" {
@@ -603,45 +514,32 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 		var prep *ingest.PreparedIngest
 		if !existingMap[extID].Exists && strings.EqualFold(strings.TrimSpace(item.Kind), "image") {
 			var prepErr error
-			if hooks != nil && hooks.prepareSyncImage != nil {
-				prep, prepErr = hooks.prepareSyncImage(batchCtx, ticket, item)
-			} else {
-				prep, prepErr = ingest.PrepareExternalSyncImage(batchCtx, ticket, item)
-			}
-			if prepErr != nil {
-				msg := prepErr.Error()
-				if batchCtx.Err() != nil || errors.Is(prepErr, context.DeadlineExceeded) || errors.Is(prepErr, context.Canceled) {
-					msg = bridgeSyncDeadlineMessage
-				}
+			if prep, prepErr = pick(h.prepareSyncImage != nil, h.prepareSyncImage, ingest.PrepareExternalSyncImage)(batchCtx, ticket, item); prepErr != nil {
+				msg := pick(batchCtx.Err() != nil || errors.Is(prepErr, context.DeadlineExceeded) || errors.Is(prepErr, context.Canceled), bridgeSyncDeadlineMessage, prepErr.Error())
 				recordFail(item.ExternalID, msg, b.cleanupPrep(prep))
 				continue
 			}
 		}
 		if batchCtx.Err() != nil {
 			discardErr := b.cleanupPrep(prep)
-			appendBridgeSyncDeadlineErrors(&result, coreBatch.Items[index:])
-			if discardErr != nil {
-				if idx := len(result.Errors) - len(coreBatch.Items[index:]); idx >= 0 && idx < len(result.Errors) {
-					result.Errors[idx].Message = fmt.Sprintf("%s；%v", result.Errors[idx].Message, discardErr)
-				}
+			appendBridgeSyncDeadlineErrors(&result, coreBatch.Items[idx:])
+			if i := len(result.Errors) - len(coreBatch.Items[idx:]); discardErr != nil && i >= 0 && i < len(result.Errors) {
+				result.Errors[i].Message = fmt.Sprintf("%s；%v", result.Errors[i].Message, discardErr)
 			}
 			break
 		}
-
-		var outcome string
-		var commitErr error
-		var ran bool
+		var (
+			outcome   string
+			commitErr error
+			ran       bool
+		)
 		dispatchErr := b.ctrl.runOnMainWithin(bridge.NewCall(), remainingBridgeSyncTimeout(batchCtx, bridge.DefaultCallTimeout), func() {
 			ran = true
 			if b.ctrl.store == nil {
 				commitErr = bridge.Errorf(409, "library_unmounted", "%s", bridgeMsgUnmounted)
 				return
 			}
-			if hooks != nil && hooks.syncOneBookmark != nil {
-				outcome, commitErr = hooks.syncOneBookmark(batchCtx, coreBatch, item, prep)
-			} else {
-				outcome, commitErr = b.ctrl.store.SyncOneExternalXBookmark(batchCtx, coreBatch, item, prep)
-			}
+			outcome, commitErr = pick(h.syncOneBookmark != nil, h.syncOneBookmark, b.ctrl.store.SyncOneExternalXBookmark)(batchCtx, coreBatch, item, prep)
 		})
 		if dispatchErr != nil || !ran {
 			recordFail(item.ExternalID, bridgeSyncDeadlineMessage, b.cleanupPrep(prep))
@@ -649,13 +547,9 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 		}
 		if commitErr != nil {
 			discardErr := b.cleanupPrep(prep)
-			if errors.Is(commitErr, libfs.ErrIngestCleanup) {
-				b.ctrl.reportBridgeCleanupError(commitErr)
-			}
+			when(errors.Is(commitErr, libfs.ErrIngestCleanup), func() { b.ctrl.reportBridgeCleanupError(commitErr) })
 			if isFatalBridgeSyncError(commitErr) {
-				if result.Inserted > 0 || result.Updated > 0 {
-					b.ctrl.refreshAfterBridgeWriteAsync()
-				}
+				when(result.Inserted > 0 || result.Updated > 0, b.ctrl.refreshAfterBridgeWriteAsync)
 				return result, appendCleanupErrToBridgeError(bridgeErrorFromCore(commitErr), discardErr)
 			}
 			recordFail(item.ExternalID, commitErr.Error(), discardErr)
@@ -679,9 +573,7 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 			recordFail(item.ExternalID, "同步返回未知状态，本次未写入", b.cleanupPrep(prep))
 		}
 	}
-	if result.Inserted > 0 || result.Updated > 0 {
-		b.ctrl.refreshAfterBridgeWriteAsync()
-	}
+	when(result.Inserted > 0 || result.Updated > 0, b.ctrl.refreshAfterBridgeWriteAsync)
 	return result, nil
 }
 
@@ -692,64 +584,53 @@ func appendCleanupErrToBridgeError(base, discardErr error) error {
 	if base == nil {
 		return bridge.Errorf(500, "internal_error", "%v", discardErr)
 	}
-	var bridgeErr *bridge.Error
-	if errors.As(base, &bridgeErr) {
-		return bridge.Errorf(bridgeErr.Status, bridgeErr.Code, "%s；%v", bridgeErr.Message, discardErr)
+	var be *bridge.Error
+	if errors.As(base, &be) {
+		return bridge.Errorf(be.Status, be.Code, "%s；%v", be.Message, discardErr)
 	}
 	return fmt.Errorf("%w；%v", base, discardErr)
 }
 
 func (a *AppController) reportBridgeCleanupError(discardErr error) {
-	if a == nil || discardErr == nil {
-		return
-	}
-	msg := discardErr.Error()
-	a.dispatchIngestToMain(func() {
-		if a.view != nil {
-			a.view.ApplyNotice(model.Notice{Channel: model.NoticeChannelMain, Kind: model.NoticeError, Text: msg})
-		}
-		a.notifyVueNotice(msg)
-		a.invalidateAll()
+	when(a != nil && discardErr != nil, func() {
+		msg := discardErr.Error()
+		a.dispatchIngestToMain(func() {
+			when(a.view != nil, func() {
+				a.view.ApplyNotice(model.Notice{Channel: model.NoticeChannelMain, Kind: model.NoticeError, Text: msg})
+			})
+			a.notifyVueNotice(msg)
+			a.invalidateAll()
+		})
 	})
 }
 
 func appendBridgeSyncDeadlineErrors(result *bridge.SyncResult, items []model.ExternalSyncItem) {
-	for _, item := range items {
-		msg := item.PrepareError
-		if msg == "" {
-			msg = bridgeSyncDeadlineMessage
-		}
+	for _, it := range items {
 		result.Failed++
-		result.Errors = append(result.Errors, bridge.ItemError{ExternalID: item.ExternalID, Message: msg})
+		result.Errors = append(result.Errors, bridge.ItemError{ExternalID: it.ExternalID, Message: pick(it.PrepareError != "", it.PrepareError, bridgeSyncDeadlineMessage)})
 	}
 }
 
 func remainingBridgeSyncTimeout(ctx context.Context, fallback time.Duration) time.Duration {
 	if ctx != nil {
-		if deadline, ok := ctx.Deadline(); ok {
-			if rem := time.Until(deadline); rem < fallback {
-				return rem
-			}
+		if dl, ok := ctx.Deadline(); ok {
+			return min(fallback, time.Until(dl))
 		}
 	}
 	return fallback
 }
 
 func isFatalBridgeSyncError(err error) bool {
-	if err == nil || errors.Is(err, ingest.ErrIngestCanceled) || errors.Is(err, libfs.ErrIngestCleanup) ||
-		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, ingest.ErrIngestCanceled) || errors.Is(err, libfs.ErrIngestCleanup) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return false
 	}
-	var bridgeErr *bridge.Error
-	if errors.As(err, &bridgeErr) {
-		return bridgeErr.Code == "library_unmounted" || bridgeErr.Code == "library_read_only" || bridgeErr.Code == "library_disconnected"
+	var be *bridge.Error
+	if errors.As(err, &be) {
+		return be.Code == "library_unmounted" || be.Code == "library_read_only" || be.Code == "library_disconnected"
 	}
-	var externalErr *model.ExternalError
-	if errors.As(err, &externalErr) {
-		switch externalErr.Kind {
-		case model.ExternalErrorUnmounted, model.ExternalErrorReadOnly, model.ExternalErrorDisconnected, model.ExternalErrorDatabase:
-			return true
-		}
+	var ee *model.ExternalError
+	if errors.As(err, &ee) {
+		return ee.Kind == model.ExternalErrorUnmounted || ee.Kind == model.ExternalErrorReadOnly || ee.Kind == model.ExternalErrorDisconnected || ee.Kind == model.ExternalErrorDatabase
 	}
 	return false
 }
@@ -761,9 +642,9 @@ func bridgeErrorFromContext(err error, call *bridge.Call, storagePhase bool) err
 		}
 		return nil
 	}
-	var bridgeErr *bridge.Error
-	if errors.As(err, &bridgeErr) {
-		return bridgeErr
+	var be *bridge.Error
+	if errors.As(err, &be) {
+		return be
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || (call != nil && call.Canceled()) {
 		if storagePhase || (call != nil && call.Phase() == bridge.PhaseStorage) {
@@ -774,73 +655,47 @@ func bridgeErrorFromContext(err error, call *bridge.Call, storagePhase bool) err
 	return bridgeErrorFromCore(err)
 }
 
-type bridgePairApprover struct{ ctrl *AppController }
-
 func (p *bridgePairApprover) ApprovePairing(req bridge.PairingRequest, timeout time.Duration) bool {
 	return p.ctrl.requestBridgePairing(req, timeout)
 }
 
 func toCoreSyncBatch(batch bridge.SyncBatch) model.ExternalSyncBatch {
-	converted := model.ExternalSyncBatch{
-		Source: batch.Source, FolderName: batch.FolderName, Tags: batch.Tags,
-		Items: make([]model.ExternalSyncItem, 0, len(batch.Items)), Ctx: batch.Ctx,
-	}
-	for _, item := range batch.Items {
+	out := model.ExternalSyncBatch{Source: batch.Source, FolderName: batch.FolderName, Tags: batch.Tags, Items: make([]model.ExternalSyncItem, 0, len(batch.Items)), Ctx: batch.Ctx}
+	for _, it := range batch.Items {
 		one := model.ExternalSyncItem{
-			ExternalID: item.ExternalID, TweetID: item.TweetID, Kind: item.Kind, Name: item.Name,
-			Text: item.Text, Note: item.Note, URL: item.URL, AuthorHandle: item.AuthorHandle,
-			AuthorName: item.AuthorName, CreatedAt: item.CreatedAt, CreatedAtMs: item.CreatedAtMs,
-			FolderName: item.FolderName, Tags: item.Tags, MediaTotal: item.MediaTotal,
-			MediaType: item.MediaType, PosterURL: item.PosterURL, VideoURL: item.VideoURL, PrepareError: item.PrepareError,
+			ExternalID: it.ExternalID, TweetID: it.TweetID, Kind: it.Kind, Name: it.Name, Text: it.Text, Note: it.Note, URL: it.URL,
+			AuthorHandle: it.AuthorHandle, AuthorName: it.AuthorName, CreatedAt: it.CreatedAt, CreatedAtMs: it.CreatedAtMs,
+			FolderName: it.FolderName, Tags: it.Tags, MediaTotal: it.MediaTotal, MediaType: it.MediaType, PosterURL: it.PosterURL, VideoURL: it.VideoURL, PrepareError: it.PrepareError,
 		}
-		if item.MediaIndex != nil {
-			idx := *item.MediaIndex
+		if it.MediaIndex != nil {
+			idx := *it.MediaIndex
 			one.MediaIndex = &idx
 		}
-		if item.QuotedTweet != nil {
-			one.QuotedTweet = &model.ExternalQuotedTweet{
-				URL: item.QuotedTweet.URL, AuthorHandle: item.QuotedTweet.AuthorHandle,
-				AuthorName: item.QuotedTweet.AuthorName, Text: item.QuotedTweet.Text,
-			}
+		when(it.QuotedTweet != nil, func() {
+			one.QuotedTweet = &model.ExternalQuotedTweet{URL: it.QuotedTweet.URL, AuthorHandle: it.QuotedTweet.AuthorHandle, AuthorName: it.QuotedTweet.AuthorName, Text: it.QuotedTweet.Text}
+		})
+		for _, m := range it.MediaItems {
+			one.MediaItems = append(one.MediaItems, model.ExternalMediaItem{Type: m.Type, PosterURL: m.PosterURL, VideoURL: m.VideoURL, DurationMs: m.DurationMs, Width: m.Width, Height: m.Height})
 		}
-		for _, m := range item.MediaItems {
-			one.MediaItems = append(one.MediaItems, model.ExternalMediaItem{
-				Type: m.Type, PosterURL: m.PosterURL, VideoURL: m.VideoURL, DurationMs: m.DurationMs, Width: m.Width, Height: m.Height,
-			})
-		}
-		if item.Image != nil {
-			one.Image = &model.ExternalImageInput{
-				URL: item.Image.URL, FallbackURL: item.Image.FallbackURL, MIMEType: item.Image.MIMEType,
-				FileName: item.Image.Filename, AltText: item.Image.AltText, Size: item.Image.Size,
-				Width: item.Image.Width, Height: item.Image.Height, Bytes: item.ImageBytes,
-			}
-		}
-		converted.Items = append(converted.Items, one)
+		when(it.Image != nil, func() {
+			one.Image = &model.ExternalImageInput{URL: it.Image.URL, FallbackURL: it.Image.FallbackURL, MIMEType: it.Image.MIMEType, FileName: it.Image.Filename, AltText: it.Image.AltText, Size: it.Image.Size, Width: it.Image.Width, Height: it.Image.Height, Bytes: it.ImageBytes}
+		})
+		out.Items = append(out.Items, one)
 	}
-	return converted
+	return out
 }
 
 func bridgeErrorFromCore(err error) error {
 	if err == nil {
 		return nil
 	}
-	var externalErr *model.ExternalError
-	if errors.As(err, &externalErr) {
-		msg := strings.TrimSpace(externalErr.Message)
-		switch externalErr.Kind {
-		case model.ExternalErrorUnmounted:
-			return bridge.Errorf(409, "library_unmounted", "%s", msg)
-		case model.ExternalErrorReadOnly:
-			return bridge.Errorf(423, "library_read_only", "%s", msg)
-		case model.ExternalErrorDisconnected:
-			return bridge.Errorf(503, "library_disconnected", "%s", msg)
-		case model.ExternalErrorImageBytesRequired:
-			return bridge.Errorf(422, "image_bytes_required", "%s", msg)
-		case model.ExternalErrorInvalidInput:
-			return bridge.Errorf(400, "invalid_parameter", "%s", msg)
-		default:
-			return bridge.Errorf(500, "internal_error", "%s", msg)
+	var ee *model.ExternalError
+	if errors.As(err, &ee) {
+		msg := strings.TrimSpace(ee.Message)
+		if spec, ok := bridgeCoreErrMap[ee.Kind]; ok {
+			return bridge.Errorf(spec.status, spec.code, "%s", msg)
 		}
+		return bridge.Errorf(500, "internal_error", "%s", msg)
 	}
 	return bridge.Errorf(500, "internal_error", "本地库写入失败：%v", err)
 }

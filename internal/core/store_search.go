@@ -15,15 +15,13 @@ import (
 func (s *LibraryStore) FilterItems(q model.ItemQuery) []model.AssetItem {
 	return s.filterItemsInternal(q, true)
 }
-
 func (s *LibraryStore) FilterItemsView(q model.ItemQuery) []model.AssetItem {
 	return s.filterItemsInternal(q, false)
 }
 
 func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) []model.AssetItem {
-	keywords := strings.Fields(strings.TrimSpace(q.Text))
 	source := s.baseItems
-	if len(keywords) > 0 {
+	if keywords := strings.Fields(strings.TrimSpace(q.Text)); len(keywords) > 0 {
 		source = s.searchHits(keywords)
 	}
 	var extSet, mountSet map[string]bool
@@ -77,24 +75,19 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 				continue
 			}
 		}
-		if len(q.Colors) > 0 && !ColorMatches(item.DominantColors, q.Colors) {
+		if (len(q.Colors) > 0 && !ColorMatches(item.DominantColors, q.Colors)) || !s.matchesSidebarFilter(item, q.Filter) {
 			continue
 		}
-		if s.matchesSidebarFilter(item, q.Filter) {
-			if cloneResult {
-				out = append(out, cloneItem(item))
-			} else {
-				out = append(out, item)
-			}
+		if cloneResult {
+			out = append(out, cloneItem(item))
+		} else {
+			out = append(out, item)
 		}
 	}
 	sortItemsBy(out, q.SortBy)
 	return out
 }
 
-// sortItemsBy 按 SortBy 对过滤结果排序（018 M2）：
-// newest（默认，创建时间倒序）、oldest、name_asc、name_desc、size_desc；
-// 未知键回落 newest。默认顺序保持稳定（同创建时间靠后插入的条目优先），不破坏既有列表观感。
 func sortItemsBy(items []model.AssetItem, sortBy string) {
 	if len(items) <= 1 {
 		return
@@ -115,16 +108,14 @@ func sortItemsBy(items []model.AssetItem, sortBy string) {
 		})
 	case "name_asc":
 		sort.SliceStable(items, func(i, j int) bool {
-			a, b := strings.ToLower(items[i].Title), strings.ToLower(items[j].Title)
-			if a != b {
+			if a, b := strings.ToLower(items[i].Title), strings.ToLower(items[j].Title); a != b {
 				return a < b
 			}
 			return byNewest(i, j)
 		})
 	case "name_desc":
 		sort.SliceStable(items, func(i, j int) bool {
-			a, b := strings.ToLower(items[i].Title), strings.ToLower(items[j].Title)
-			if a != b {
+			if a, b := strings.ToLower(items[i].Title), strings.ToLower(items[j].Title); a != b {
 				return a > b
 			}
 			return byNewest(i, j)
@@ -136,16 +127,12 @@ func sortItemsBy(items []model.AssetItem, sortBy string) {
 			}
 			return byNewest(i, j)
 		})
-	default: // newest 与未知键：baseItems 与 FTS 命中默认已按倒序排列，O(N) 快速检验有序则跳过 O(N log N) 排序
-		ordered := true
+	default:
 		for i := 1; i < len(items); i++ {
 			if byNewest(i, i-1) {
-				ordered = false
-				break
+				sort.SliceStable(items, byNewest)
+				return
 			}
-		}
-		if !ordered {
-			sort.SliceStable(items, byNewest)
 		}
 	}
 }
@@ -157,7 +144,7 @@ func (s *LibraryStore) searchHits(keywords []string) []model.AssetItem {
 	}
 	items := s.runSearch(keywords, key)
 	if s.searchCache == nil {
-		s.searchCache = make(map[string][]model.AssetItem)
+		s.searchCache = map[string][]model.AssetItem{}
 	}
 	s.searchCache[key] = items
 	return items
@@ -179,17 +166,16 @@ func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []model.Ass
 		return nil
 	}
 	s.ensureItemIndexes()
-	out := make([]model.AssetItem, 0, len(hitIDs))
-	allFoundInMem := true
+	out, allFound := make([]model.AssetItem, 0, len(hitIDs)), true
 	for _, id := range hitIDs {
 		if idx := s.findItemIndex(id); idx >= 0 {
 			out = append(out, s.baseItems[idx])
 		} else {
-			allFoundInMem = false
+			allFound = false
 			break
 		}
 	}
-	if allFoundInMem {
+	if allFound {
 		return out
 	}
 	items, err := ds.ftsSearchItems(ctx, keywords, *s.CurrentLocation)
@@ -207,8 +193,7 @@ func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []model.Ass
 }
 
 func (s *LibraryStore) memorySearch(keywords []string) []model.AssetItem {
-	query := strings.Join(keywords, " ")
-	out := make([]model.AssetItem, 0, len(s.baseItems))
+	query, out := strings.Join(keywords, " "), make([]model.AssetItem, 0, len(s.baseItems))
 	for _, item := range s.baseItems {
 		if MatchesQuery(item, query) {
 			out = append(out, cloneItem(item))
@@ -220,7 +205,7 @@ func (s *LibraryStore) memorySearch(keywords []string) []model.AssetItem {
 func (s *LibraryStore) reportSearchError(err error, cacheKey string) {
 	marker := "error\x00" + cacheKey
 	if s.searchCache == nil {
-		s.searchCache = make(map[string][]model.AssetItem)
+		s.searchCache = map[string][]model.AssetItem{}
 	}
 	if _, reported := s.searchCache[marker]; reported {
 		return
@@ -232,12 +217,10 @@ func (s *LibraryStore) reportSearchError(err error, cacheKey string) {
 func (s *LibraryStore) AllTagsWithCounts() []model.TagCount { return TagCounts(s.baseItems) }
 func (s *LibraryStore) TotalCount() int                     { return len(s.baseItems) }
 func (s *LibraryStore) UntaggedCount() int                  { return CountUntagged(s.baseItems) }
-func (s *LibraryStore) CountForKind(kind model.AssetKind) int {
-	return CountKind(s.baseItems, kind)
-}
+func (s *LibraryStore) CountForKind(k model.AssetKind) int  { return CountKind(s.baseItems, k) }
 
 func TagCounts(items []model.AssetItem) []model.TagCount {
-	counts := make(map[string]int)
+	counts := map[string]int{}
 	for _, item := range items {
 		for _, tag := range item.Tags {
 			counts[tag]++
@@ -256,35 +239,30 @@ func TagCounts(items []model.AssetItem) []model.TagCount {
 	return out
 }
 
-func CountUntagged(items []model.AssetItem) int {
-	cnt := 0
+func CountUntagged(items []model.AssetItem) (cnt int) {
 	for _, item := range items {
 		if item.IsUntagged() {
 			cnt++
 		}
 	}
-	return cnt
+	return
 }
 
-func CountKind(items []model.AssetItem, kind model.AssetKind) int {
-	cnt := 0
+func CountKind(items []model.AssetItem, kind model.AssetKind) (cnt int) {
 	for _, item := range items {
 		if item.Kind == kind {
 			cnt++
 		}
 	}
-	return cnt
+	return
 }
 
-// MatchesQuery 执行多关键词 AND 检索。
 func MatchesQuery(item model.AssetItem, query string) bool {
 	tokens := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
 	if len(tokens) == 0 {
 		return true
 	}
-	searchable := strings.ToLower(strings.Join([]string{
-		item.Title, item.Note, strings.Join(item.Tags, " "), item.SourceURL, item.OCR.ExtractedText(),
-	}, "\n"))
+	searchable := strings.ToLower(strings.Join([]string{item.Title, item.Note, strings.Join(item.Tags, " "), item.SourceURL, item.OCR.ExtractedText()}, "\n"))
 	for _, tok := range tokens {
 		if !strings.Contains(searchable, tok) {
 			return false
@@ -295,8 +273,6 @@ func MatchesQuery(item model.AssetItem, query string) bool {
 
 func (s *LibraryStore) matchesSidebarFilter(item model.AssetItem, filter model.SidebarFilter) bool {
 	switch filter.Kind {
-	case model.FilterAll:
-		return true
 	case model.FilterUntagged:
 		return item.IsUntagged()
 	case model.FilterByKind:
@@ -306,12 +282,11 @@ func (s *LibraryStore) matchesSidebarFilter(item model.AssetItem, filter model.S
 	case model.FilterMaterials:
 		return item.Space != model.ItemSpaceCollection && (s.hubMode || !model.IsCollectionItem(item))
 	case model.FilterCollections:
-		inColl := item.Space == model.ItemSpaceCollection || (!s.hubMode && model.IsCollectionItem(item))
-		if !inColl {
+		if item.Space != model.ItemSpaceCollection && (s.hubMode || !model.IsCollectionItem(item)) {
 			return false
 		}
-		platform := strings.TrimSpace(filter.Platform)
-		return platform == "" || model.PlatformForItem(item) == platform
+		p := strings.TrimSpace(filter.Platform)
+		return p == "" || model.PlatformForItem(item) == p
 	case model.FilterAssets:
 		return item.Space != model.ItemSpaceCollection && item.AssetTier == model.AssetTierAsset
 	case model.FilterSources:

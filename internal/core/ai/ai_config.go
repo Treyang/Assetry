@@ -10,10 +10,7 @@ import (
 	"strings"
 )
 
-const (
-	defaultAITimeoutSec = 20
-	maxAITimeoutSec     = 120
-)
+const defaultAITimeoutSec, maxAITimeoutSec = 20, 120
 
 type AIConfig struct {
 	Enabled         bool     `json:"enabled"`
@@ -30,9 +27,7 @@ type AIConfig struct {
 func DefaultAIConfig() AIConfig { return AIConfig{TimeoutSec: defaultAITimeoutSec} }
 
 func NormalizeAIConfig(cfg AIConfig) AIConfig {
-	cfg.BaseURL = strings.TrimSpace(cfg.BaseURL)
-	cfg.Model = strings.TrimSpace(cfg.Model)
-	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
+	cfg.BaseURL, cfg.Model, cfg.APIKey = strings.TrimSpace(cfg.BaseURL), strings.TrimSpace(cfg.Model), strings.TrimSpace(cfg.APIKey)
 	if cfg.TimeoutSec <= 0 {
 		cfg.TimeoutSec = defaultAITimeoutSec
 	} else if cfg.TimeoutSec > maxAITimeoutSec {
@@ -41,7 +36,6 @@ func NormalizeAIConfig(cfg AIConfig) AIConfig {
 	return cfg
 }
 
-// DefaultAIConfigPath 返回 os.UserConfigDir()/assetry/ai-config.json。
 func DefaultAIConfigPath() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -50,14 +44,10 @@ func DefaultAIConfigPath() (string, error) {
 	return filepath.Join(dir, "assetry", "ai-config.json"), nil
 }
 
-// LoadAIConfig 兼容读取 v1/v2 AI 配置；损坏或高版本明确报错且绝不改写原文件。
 func LoadAIConfig(path string) (AIConfig, error) {
 	state, err := inspectAIConfigFile(path)
-	if err != nil {
+	if err != nil || !state.exists || strings.TrimSpace(string(state.data)) == "" {
 		return DefaultAIConfig(), err
-	}
-	if !state.exists || strings.TrimSpace(string(state.data)) == "" {
-		return DefaultAIConfig(), nil
 	}
 	switch state.kind {
 	case aiConfigFileV1:
@@ -79,7 +69,6 @@ func LoadAIConfig(path string) (AIConfig, error) {
 	}
 }
 
-// SaveAIConfig 将单次配置写回 v2 ai-config.json。
 func SaveAIConfig(path string, cfg AIConfig) error {
 	state, err := inspectAIConfigFile(path)
 	if err != nil {
@@ -91,19 +80,19 @@ func SaveAIConfig(path string, cfg AIConfig) error {
 		if err != nil {
 			return err
 		}
-		binding := settings.Features[AIFeatureTitleSummary]
-		binding.Enabled, binding.Model = cfg.Enabled, cfg.Model
-		providerID := strings.TrimSpace(binding.ProviderID)
-		if providerID == "" {
-			providerID = "p_default_v1"
-			for _, exists := settings.ResolveProvider(providerID); exists; _, exists = settings.ResolveProvider(providerID) {
-				providerID = NewAIProviderID()
+		b := settings.Features[AIFeatureTitleSummary]
+		b.Enabled, b.Model = cfg.Enabled, cfg.Model
+		pid := strings.TrimSpace(b.ProviderID)
+		if pid == "" {
+			pid = "p_default_v1"
+			for _, ok := settings.ResolveProvider(pid); ok; _, ok = settings.ResolveProvider(pid) {
+				pid = NewAIProviderID()
 			}
-			binding.ProviderID = providerID
-			settings.Providers = append(settings.Providers, AIProvider{ID: providerID, Name: "默认接口", Kind: AIProviderKindOpenAICompat})
+			b.ProviderID = pid
+			settings.Providers = append(settings.Providers, AIProvider{ID: pid, Name: "默认接口", Kind: AIProviderKindOpenAICompat})
 		}
 		for i := range settings.Providers {
-			if settings.Providers[i].ID == providerID {
+			if settings.Providers[i].ID == pid {
 				p := &settings.Providers[i]
 				p.BaseURL, p.APIKey, p.TimeoutSec = cfg.BaseURL, cfg.APIKey, cfg.TimeoutSec
 				if !strings.EqualFold(strings.TrimSpace(p.Models.BaseURL), cfg.BaseURL) {
@@ -112,7 +101,7 @@ func SaveAIConfig(path string, cfg AIConfig) error {
 				break
 			}
 		}
-		settings.Features[AIFeatureTitleSummary] = binding
+		settings.Features[AIFeatureTitleSummary] = b
 		return SaveAISettings(path, settings)
 	}
 	settings := DefaultAISettings()
@@ -124,7 +113,6 @@ func SaveAIConfig(path string, cfg AIConfig) error {
 	return SaveAISettings(path, settings)
 }
 
-// ValidateAIBaseURL 校验并规范化 AI BaseURL（本机环回允许 http，公网强制 https 且拦截内网/非标准 IP）。
 func ValidateAIBaseURL(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -135,13 +123,12 @@ func ValidateAIBaseURL(raw string) (string, error) {
 		return "", fmt.Errorf("接口地址不合法：请填写完整网址，例如 https://api.deepseek.com/v1 或 http://127.0.0.1:1234/v1")
 	}
 	scheme := strings.ToLower(parsed.Scheme)
-	if scheme != "http" && scheme != "https" {
+	switch {
+	case scheme != "http" && scheme != "https":
 		return "", fmt.Errorf("接口地址必须以 http:// 或 https:// 开头（AI 标题摘要只支持 OpenAI 兼容接口）")
-	}
-	if parsed.User != nil {
+	case parsed.User != nil:
 		return "", fmt.Errorf("接口地址不允许带账号密码：密钥请填在「API Key」里")
-	}
-	if parsed.RawQuery != "" || parsed.Fragment != "" {
+	case parsed.RawQuery != "" || parsed.Fragment != "":
 		return "", fmt.Errorf("接口地址不要带 ? 查询参数或 # 片段：只填到 /v1 这一级即可")
 	}
 	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
@@ -153,52 +140,45 @@ func ValidateAIBaseURL(raw string) (string, error) {
 	}
 	ip := net.ParseIP(host)
 	loopback := (ip != nil && ip.IsLoopback()) || (ip == nil && host == "localhost")
-	if scheme == "http" {
-		if !loopback {
-			return "", fmt.Errorf("只有本机地址可以用 http://（例如 http://127.0.0.1:11434）：公网接口请改用 https://")
+	if scheme == "http" && !loopback {
+		return "", fmt.Errorf("只有本机地址可以用 http://（例如 http://127.0.0.1:11434）：公网接口请改用 https://")
+	}
+	if !loopback {
+		if ip != nil && isDeniedAIIP(ip) {
+			return "", fmt.Errorf("接口地址指向内网保留网段：%s（公网接口请填真实域名）", host)
 		}
-	} else if !loopback {
-		if ip != nil {
-			if isDeniedAIIP(ip) {
-				return "", fmt.Errorf("接口地址指向内网保留网段：%s（公网接口请填真实域名）", host)
-			}
-		} else if looksLikeNonStandardAIIP(host) {
+		if ip == nil && looksLikeNonStandardAIIP(host) {
 			return "", fmt.Errorf("接口地址使用了非标准 IP 写法：%s（请填正常域名或标准 IP）", host)
-		} else if isLocalAIHostname(host) {
+		}
+		if ip == nil && isLocalAIHostname(host) {
 			return "", fmt.Errorf("接口地址指向本机或局域网域名：%s（本机模型请用 http://127.0.0.1:端口）", host)
 		}
 	}
 	return strings.TrimRight(trimmed, "/"), nil
 }
 
-// BuildChatCompletionsURL 规范化拼接 /chat/completions 地址。
 func BuildChatCompletionsURL(baseURL string) (string, error) {
-	normalized, err := ValidateAIBaseURL(baseURL)
-	if err != nil {
-		return "", err
+	n, err := ValidateAIBaseURL(baseURL)
+	if err != nil || strings.HasSuffix(n, "/chat/completions") {
+		return n, err
 	}
-	if strings.HasSuffix(normalized, "/chat/completions") {
-		return normalized, nil
-	}
-	return normalized + "/chat/completions", nil
+	return n + "/chat/completions", nil
 }
 
-// MaskAPIKey 返回只露前 4 位的密钥掩码。
 func MaskAPIKey(key string) string {
-	trimmed := strings.TrimSpace(key)
-	if trimmed == "" {
+	t := strings.TrimSpace(key)
+	if t == "" {
 		return ""
 	}
-	if runes := []rune(trimmed); len(runes) > 4 {
-		return string(runes[:4]) + "***"
+	if r := []rune(t); len(r) > 4 {
+		return string(r[:4]) + "***"
 	}
 	return "***"
 }
 
-// RedactAPIKey 将文本中出现的明文 api_key 替换为掩码。
 func RedactAPIKey(text, apiKey string) string {
-	if key := strings.TrimSpace(apiKey); key != "" {
-		return strings.ReplaceAll(text, key, MaskAPIKey(key))
+	if k := strings.TrimSpace(apiKey); k != "" {
+		return strings.ReplaceAll(text, k, MaskAPIKey(k))
 	}
 	return text
 }
@@ -209,28 +189,27 @@ var (
 )
 
 func parseAIDeniedCIDRs(raw ...string) []*net.IPNet {
-	nets := make([]*net.IPNet, 0, len(raw))
-	for _, one := range raw {
-		_, network, err := net.ParseCIDR(one)
+	out := make([]*net.IPNet, 0, len(raw))
+	for _, s := range raw {
+		_, n, err := net.ParseCIDR(s)
 		if err != nil {
-			panic("core: 非法的 AI 接口拒绝网段 " + one)
+			panic("core: 非法的 AI 接口拒绝网段 " + s)
 		}
-		nets = append(nets, network)
+		out = append(out, n)
 	}
-	return nets
+	return out
 }
 
 func isDeniedAIIP(ip net.IP) bool {
 	if ip == nil {
 		return true
 	}
-	nets := aiDeniedNetworkV6
-	check := ip
+	nets, check := aiDeniedNetworkV6, ip
 	if v4 := ip.To4(); v4 != nil {
 		nets, check = aiDeniedNetworkV4, v4
 	}
-	for _, network := range nets {
-		if network.Contains(check) {
+	for _, n := range nets {
+		if n.Contains(check) {
 			return true
 		}
 	}
@@ -238,25 +217,23 @@ func isDeniedAIIP(ip net.IP) bool {
 }
 
 func isLocalAIHostname(host string) bool {
-	lowered := strings.ToLower(strings.TrimSuffix(host, "."))
-	return lowered == "localhost" || strings.HasSuffix(lowered, ".localhost") || strings.HasSuffix(lowered, ".local")
+	l := strings.ToLower(strings.TrimSuffix(host, "."))
+	return l == "localhost" || strings.HasSuffix(l, ".localhost") || strings.HasSuffix(l, ".local")
 }
 
 func looksLikeNonStandardAIIP(host string) bool {
 	if host == "" {
 		return false
 	}
-	for _, part := range strings.Split(host, ".") {
-		if part == "" {
+	for _, p := range strings.Split(host, ".") {
+		if p == "" {
 			return true
 		}
-		if rest, ok := strings.CutPrefix(strings.ToLower(part), "0x"); ok {
+		if rest, ok := strings.CutPrefix(strings.ToLower(p), "0x"); ok {
 			if rest == "" || strings.Trim(rest, "0123456789abcdef") != "" {
 				return false
 			}
-			continue
-		}
-		if strings.Trim(part, "0123456789") != "" {
+		} else if strings.Trim(p, "0123456789") != "" {
 			return false
 		}
 	}

@@ -23,7 +23,6 @@ func (s *LibraryStore) notifyChannel(fromNotch bool, kind model.NoticeKind, msg 
 	}
 }
 
-// IngestFiles 同步兼容入口：按顺序执行三段式收容。
 func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []model.AssetItem {
 	if !s.ensureLibraryReady(fromNotch) {
 		return nil
@@ -36,8 +35,7 @@ func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []model.Asset
 	var created []model.AssetItem
 	skipped := 0
 	for _, job := range jobs {
-		item, ok, jErr := s.runIngestJobSync(job)
-		if jErr != nil {
+		if item, ok, jErr := s.runIngestJobSync(job); jErr != nil {
 			s.reportStoreError(jErr, fromNotch)
 		} else if ok {
 			created = append(created, item)
@@ -49,6 +47,10 @@ func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []model.Asset
 		s.notifyChannel(fromNotch, model.NoticeInfoIfEmpty, "未发现有效文件（已跳过文件夹、失效路径或 0 字节空文件），未创建空卡片")
 		return nil
 	}
+	if fromNotch {
+		s.notifyNotch(model.NoticeClear, "")
+		return created
+	}
 	msg := fmt.Sprintf("已收容：%s", created[0].Title)
 	if len(created) > 1 {
 		msg = fmt.Sprintf("已批量收容 %d 项素材", len(created))
@@ -56,11 +58,7 @@ func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []model.Asset
 	if skipped > 0 {
 		msg = fmt.Sprintf("已收容 %d 项，自动跳过 %d 个无效项", len(created), skipped)
 	}
-	if fromNotch {
-		s.notifyNotch(model.NoticeClear, "")
-	} else {
-		s.notifyMain(model.NoticeInfo, msg)
-	}
+	s.notifyMain(model.NoticeInfo, msg)
 	return created
 }
 
@@ -134,7 +132,6 @@ func (s *LibraryStore) decorateLoadedItem(item *model.AssetItem) {
 	item.ThumbPath = thumbDisplayPath(s.CurrentLocation, *item, item.ThumbStatus)
 }
 
-// IngestTextOrURL 收容纯文本、Prompt 或 http/https 网页链接。
 func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *model.AssetItem {
 	if !s.ensureLibraryReady(fromNotch) {
 		return nil
@@ -151,26 +148,14 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *model.As
 	now := s.nowFn()
 	var rec ingest.ItemRecord
 	if parsed, ok := model.ParseHTTPURL(trimmed); ok {
-		host := firstNonEmpty(parsed.Host, "网页链接")
-		title := host
+		title := firstNonEmpty(parsed.Host, "网页链接")
 		if tail := filepath.Base(parsed.Path); tail != "" && tail != "/" && tail != "." {
-			title = host + " · " + tail
+			title += " · " + tail
 		}
-		item := model.AssetItem{
-			Title: model.TruncateRunes(title, 48), Kind: model.AssetKindLink, Note: trimmed, SourceURL: parsed.String(),
-			OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.38, CreatedAt: now, UpdatedAt: now,
-		}
+		item := model.AssetItem{Title: model.TruncateRunes(title, 48), Kind: model.AssetKindLink, Note: trimmed, SourceURL: parsed.String(), OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.38, CreatedAt: now, UpdatedAt: now}
 		rec = ingest.ItemRecordFor(item, "", "", item.Title, "", nil, "", parsed.String(), "")
 	} else {
-		firstLine := trimmed
-		if idx := strings.IndexAny(trimmed, "\r\n"); idx >= 0 {
-			firstLine = strings.TrimSpace(trimmed[:idx])
-		}
-		item := model.AssetItem{
-			Title: model.TruncateRunes(firstLine, 28), Kind: model.AssetKindNote, Note: trimmed,
-			OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.18,
-			BodyRuneCount: utf8.RuneCountInString(trimmed), BodyBytes: len(trimmed), CreatedAt: now, UpdatedAt: now,
-		}
+		item := model.AssetItem{Title: collectionNoteTitleFromBody(trimmed), Kind: model.AssetKindNote, Note: trimmed, OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.18, BodyRuneCount: utf8.RuneCountInString(trimmed), BodyBytes: len(trimmed), CreatedAt: now, UpdatedAt: now}
 		rec = ingest.ItemRecordFor(item, "", "", item.Title, "", nil, "", "", trimmed)
 	}
 	if s.hubMode {
@@ -231,11 +216,8 @@ func (s *LibraryStore) UpdateNote(id, note string) {
 		if model.IsXPostItem(*item) && strings.TrimSpace(item.ExternalPostText) == "" && strings.TrimSpace(item.Note) != "" {
 			legacy := model.ParseExternalPost(*item)
 			item.ExternalPostText = firstNonEmpty(item.ExternalPostText, legacy.Text)
-			item.ExternalAuthorName = firstNonEmpty(item.ExternalAuthorName, legacy.AuthorName)
-			item.ExternalAuthorHandle = firstNonEmpty(item.ExternalAuthorHandle, legacy.AuthorHandle)
-			item.ExternalQuotedAuthor = firstNonEmpty(item.ExternalQuotedAuthor, legacy.QuotedAuthor)
-			item.ExternalQuotedText = firstNonEmpty(item.ExternalQuotedText, legacy.QuotedText)
-			item.ExternalQuotedURL = firstNonEmpty(item.ExternalQuotedURL, legacy.QuotedURL)
+			item.ExternalAuthorName, item.ExternalAuthorHandle = firstNonEmpty(item.ExternalAuthorName, legacy.AuthorName), firstNonEmpty(item.ExternalAuthorHandle, legacy.AuthorHandle)
+			item.ExternalQuotedAuthor, item.ExternalQuotedText, item.ExternalQuotedURL = firstNonEmpty(item.ExternalQuotedAuthor, legacy.QuotedAuthor), firstNonEmpty(item.ExternalQuotedText, legacy.QuotedText), firstNonEmpty(item.ExternalQuotedURL, legacy.QuotedURL)
 		}
 		item.Note = note
 		if item.Kind == model.AssetKindNote && !model.IsXPostItem(*item) {
@@ -268,31 +250,26 @@ func (s *LibraryStore) AddTag(id, rawTag string) {
 		})
 	}
 }
-
 func (s *LibraryStore) RemoveTag(id, tag string) {
 	s.mutateItem(id, func(item *model.AssetItem) {
 		item.Tags = slices.DeleteFunc(item.Tags, func(v string) bool { return v == tag })
 	})
 }
-
 func (s *LibraryStore) AddTagToGroup(itemID, tag string) {
 	for _, id := range s.GroupMemberIDs(itemID) {
 		s.AddTag(id, tag)
 	}
 }
-
 func (s *LibraryStore) RemoveTagFromGroup(itemID, tag string) {
 	for _, id := range s.GroupMemberIDs(itemID) {
 		s.RemoveTag(id, tag)
 	}
 }
-
 func (s *LibraryStore) UpdateGroupNote(itemID, note string) {
 	for _, id := range s.GroupMemberIDs(itemID) {
 		s.UpdateNote(id, note)
 	}
 }
-
 func (s *LibraryStore) UpdateGroupTitle(itemID, title string) {
 	for _, id := range s.GroupMemberIDs(itemID) {
 		s.UpdateTitle(id, title)

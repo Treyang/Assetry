@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,53 +16,53 @@ import (
 )
 
 type Options struct {
-	Port               int
-	RuntimePortPath    string
-	PortRangeStart     int
-	PortRangeEnd       int
-	PairingPath        string
-	Backend            Backend
-	Approver           PairApprover
-	PairTimeout        time.Duration
-	CallTimeout        time.Duration
-	MaxJSONBytes       int64
-	MaxImageBytes      int64
-	MaxMultipartBytes  int64
-	RateLimitFailures  int
-	RateLimitWindow    time.Duration
-	SyncDownloadBudget time.Duration
-	SyncDeadline       time.Duration
-	Fetcher            *ImageFetcher
-	Now                func() time.Time
+	Port, PortRangeStart, PortRangeEnd, RateLimitFailures int
+	RuntimePortPath, PairingPath                          string
+	Backend                                               Backend
+	Approver                                              PairApprover
+	PairTimeout, CallTimeout, RateLimitWindow             time.Duration
+	SyncDownloadBudget, SyncDeadline                      time.Duration
+	MaxJSONBytes, MaxImageBytes, MaxMultipartBytes        int64
+	Fetcher                                               *ImageFetcher
+	Now                                                   func() time.Time
 }
 
 type Server struct {
-	opts     Options
-	backend  Backend
-	approver PairApprover
-	pairs    *PairingStore
-	limiter  *rateLimiter
-	fetcher  *ImageFetcher
-	now      func() time.Time
-
-	mu          sync.Mutex
-	listener    net.Listener
-	httpServer  *http.Server
-	port        int
-	dynamicPort bool
-	starting    bool
-	stopped     bool
-
-	stopCh      chan struct{}
-	stopCtx     context.Context
-	stopCancel  context.CancelFunc
-	stopOnce    sync.Once
-	pendingPair atomic.Int32
+	opts                           Options
+	backend                        Backend
+	approver                       PairApprover
+	pairs                          *PairingStore
+	limiter                        *rateLimiter
+	fetcher                        *ImageFetcher
+	now                            func() time.Time
+	mu                             sync.Mutex
+	listener                       net.Listener
+	httpServer                     *http.Server
+	port                           int
+	dynamicPort, starting, stopped bool
+	stopCh                         chan struct{}
+	stopCtx                        context.Context
+	stopCancel                     context.CancelFunc
+	stopOnce                       sync.Once
+	pendingPair                    atomic.Int32
 }
 
 func New(opts Options) (*Server, error) {
 	dynamicPort := opts.Port == 0
-	applyOptionDefaults(&opts)
+	opts.PortRangeStart, opts.PortRangeEnd = cmp.Or(opts.PortRangeStart, DefaultPortStart), cmp.Or(opts.PortRangeEnd, DefaultPortEnd)
+	opts.PairTimeout, opts.CallTimeout = cmp.Or(opts.PairTimeout, DefaultPairTimeout), cmp.Or(opts.CallTimeout, DefaultCallTimeout)
+	opts.MaxJSONBytes, opts.MaxImageBytes = cmp.Or(opts.MaxJSONBytes, DefaultMaxJSONBytes), cmp.Or(opts.MaxImageBytes, DefaultMaxImageBytes)
+	if opts.MaxMultipartBytes <= 0 {
+		opts.MaxMultipartBytes = opts.MaxImageBytes + DefaultMultipartSlack
+	}
+	opts.RateLimitFailures, opts.RateLimitWindow = cmp.Or(opts.RateLimitFailures, DefaultRateLimitFailures), cmp.Or(opts.RateLimitWindow, DefaultRateLimitWindow)
+	opts.SyncDeadline = cmp.Or(opts.SyncDeadline, DefaultSyncDeadline)
+	if opts.SyncDownloadBudget <= 0 || opts.SyncDownloadBudget > opts.SyncDeadline {
+		opts.SyncDownloadBudget = min(DefaultSyncDownloadBudget, opts.SyncDeadline)
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
 	if opts.Backend == nil {
 		return nil, errors.New("bridge: 缺少 Backend 实现")
 	}
@@ -76,57 +77,18 @@ func New(opts Options) (*Server, error) {
 	if fetcher == nil {
 		fetcher = NewImageFetcher(ImageFetcherOptions{})
 	}
-	server := &Server{
+	s := &Server{
 		opts: opts, backend: opts.Backend, approver: opts.Approver, pairs: pairs,
 		limiter: newRateLimiter(opts.RateLimitFailures, opts.RateLimitWindow),
 		fetcher: fetcher, now: opts.Now, stopCh: make(chan struct{}), dynamicPort: dynamicPort,
 	}
-	server.stopCtx, server.stopCancel = context.WithCancel(context.Background())
+	s.stopCtx, s.stopCancel = context.WithCancel(context.Background())
 	if opts.Port > 0 {
-		server.port = opts.Port
+		s.port = opts.Port
 	} else if dynamicPort {
-		server.port = DefaultPort
+		s.port = DefaultPort
 	}
-	return server, nil
-}
-
-func applyOptionDefaults(opts *Options) {
-	if opts.PortRangeStart <= 0 {
-		opts.PortRangeStart = DefaultPortStart
-	}
-	if opts.PortRangeEnd <= 0 {
-		opts.PortRangeEnd = DefaultPortEnd
-	}
-	if opts.PairTimeout <= 0 {
-		opts.PairTimeout = DefaultPairTimeout
-	}
-	if opts.CallTimeout <= 0 {
-		opts.CallTimeout = DefaultCallTimeout
-	}
-	if opts.MaxJSONBytes <= 0 {
-		opts.MaxJSONBytes = DefaultMaxJSONBytes
-	}
-	if opts.MaxImageBytes <= 0 {
-		opts.MaxImageBytes = DefaultMaxImageBytes
-	}
-	if opts.MaxMultipartBytes <= 0 {
-		opts.MaxMultipartBytes = opts.MaxImageBytes + DefaultMultipartSlack
-	}
-	if opts.RateLimitFailures <= 0 {
-		opts.RateLimitFailures = DefaultRateLimitFailures
-	}
-	if opts.RateLimitWindow <= 0 {
-		opts.RateLimitWindow = DefaultRateLimitWindow
-	}
-	if opts.SyncDeadline <= 0 {
-		opts.SyncDeadline = DefaultSyncDeadline
-	}
-	if opts.SyncDownloadBudget <= 0 || opts.SyncDownloadBudget > opts.SyncDeadline {
-		opts.SyncDownloadBudget = min(DefaultSyncDownloadBudget, opts.SyncDeadline)
-	}
-	if opts.Now == nil {
-		opts.Now = time.Now
-	}
+	return s, nil
 }
 
 func (s *Server) Start() error {
@@ -140,71 +102,64 @@ func (s *Server) Start() error {
 		return errors.New("本地桥接服务已在运行")
 	}
 	s.starting = true
-	port, dynamicPort, rangeStart, rangeEnd := s.opts.Port, s.dynamicPort, s.opts.PortRangeStart, s.opts.PortRangeEnd
+	port, dyn, rStart, rEnd := s.opts.Port, s.dynamicPort, s.opts.PortRangeStart, s.opts.PortRangeEnd
 	s.mu.Unlock()
-
-	clearStarting := func() { s.mu.Lock(); s.starting = false; s.mu.Unlock() }
-
-	var listener net.Listener
+	var ln net.Listener
 	var actualPort int
 	var err error
 	switch {
-	case dynamicPort:
-		listener, actualPort, err = listenDynamicPort(rangeStart, rangeEnd)
+	case dyn:
+		ln, actualPort, err = listenDynamicPort(rStart, rEnd)
 	case port > 0:
-		listener, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		if err != nil {
+		if ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err != nil {
 			err = fmt.Errorf("本地桥接端口 %d 被占用或无法监听: %w", port, err)
 		}
 		actualPort = port
 	default:
-		listener, err = net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
+		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
 			err = fmt.Errorf("本地桥接端口分配失败: %w", err)
-		} else if tcpAddr, ok := listener.Addr().(*net.TCPAddr); ok {
-			actualPort = tcpAddr.Port
+		} else if ta, ok := ln.Addr().(*net.TCPAddr); ok {
+			actualPort = ta.Port
 		}
 	}
 	if err != nil {
-		clearStarting()
+		s.mu.Lock()
+		s.starting = false
+		s.mu.Unlock()
 		return err
 	}
-
-	httpServer := &http.Server{
-		Handler: s, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 75 * time.Second, WriteTimeout: 90 * time.Second,
-	}
+	httpSrv := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 75 * time.Second, WriteTimeout: 90 * time.Second}
 	s.mu.Lock()
 	s.starting = false
 	if s.stopped {
 		s.mu.Unlock()
-		_ = listener.Close()
+		_ = ln.Close()
 		return errors.New("本地桥接服务在启动期间已停止")
 	}
-	s.listener, s.httpServer, s.port = listener, httpServer, actualPort
+	s.listener, s.httpServer, s.port = ln, httpSrv, actualPort
 	s.mu.Unlock()
-
 	if s.opts.RuntimePortPath != "" {
 		_ = writeRuntimePort(s.opts.RuntimePortPath, actualPort, s.now())
 	}
-	go func() { _ = httpServer.Serve(listener) }()
+	go func() { _ = httpSrv.Serve(ln) }()
 	return nil
 }
 
-func listenDynamicPort(rangeStart, rangeEnd int) (net.Listener, int, error) {
-	for p := rangeStart; p <= rangeEnd; p++ {
-		if listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p)); err == nil {
-			return listener, p, nil
+func listenDynamicPort(rStart, rEnd int) (net.Listener, int, error) {
+	for p := rStart; p <= rEnd; p++ {
+		if ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p)); err == nil {
+			return ln, p, nil
 		}
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return nil, 0, fmt.Errorf("本地桥接动态端口区间 %d~%d 均被占用，且系统分配端口也失败: %w", rangeStart, rangeEnd, err)
+		return nil, 0, fmt.Errorf("本地桥接动态端口区间 %d~%d 均被占用，且系统分配端口也失败: %w", rStart, rEnd, err)
 	}
-	actualPort := 0
-	if tcpAddr, ok := listener.Addr().(*net.TCPAddr); ok {
-		actualPort = tcpAddr.Port
+	actual := 0
+	if ta, ok := ln.Addr().(*net.TCPAddr); ok {
+		actual = ta.Port
 	}
-	return listener, actualPort, nil
+	return ln, actual, nil
 }
 
 func (s *Server) Stop() {
@@ -215,20 +170,20 @@ func (s *Server) Stop() {
 		}
 	})
 	s.mu.Lock()
-	s.stopped = true
-	server := s.httpServer
-	s.httpServer, s.listener = nil, nil
+	s.stopped, s.listener = true, nil
+	srv := s.httpServer
+	s.httpServer = nil
 	s.mu.Unlock()
 	if s.opts.RuntimePortPath != "" {
 		_ = removeRuntimePortIfOwned(s.opts.RuntimePortPath)
 	}
-	if server == nil {
+	if srv == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := server.Shutdown(ctx); err != nil {
-		_ = server.Close()
+	if srv.Shutdown(ctx) != nil {
+		_ = srv.Close()
 	}
 }
 
@@ -237,13 +192,7 @@ func (s *Server) Addr() string {
 	defer s.mu.Unlock()
 	return fmt.Sprintf("127.0.0.1:%d", s.port)
 }
-
-func (s *Server) Port() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.port
-}
-
+func (s *Server) Port() int               { s.mu.Lock(); defer s.mu.Unlock(); return s.port }
 func (s *Server) RevokeAll() (int, error) { return s.pairs.RevokeAll() }
 func (s *Server) PairingCount() int       { return s.pairs.Count() }
 
@@ -256,18 +205,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden_host", "请求的 Host 头与本地桥接地址不符")
 		return
 	}
-	origin, extensionID, originPresent, originValid := parseExtensionOrigin(r.Header.Get("Origin"))
+	origin, extID, originPresent, originValid := parseExtensionOrigin(r.Header.Get("Origin"))
 	if !originValid {
 		writeError(w, http.StatusForbidden, "forbidden_origin", "只接受 chrome-extension:// 扩展来源的请求")
 		return
 	}
 	if r.Method == http.MethodOptions {
-		s.handlePreflight(w, r.URL.Path, origin, extensionID, originPresent)
+		s.handlePreflight(w, r.URL.Path, origin, extID, originPresent)
 		return
 	}
 	authed := func(method string, fn func(http.ResponseWriter, *http.Request)) {
 		if requireMethod(w, r, method) {
-			if _, ok := s.authorize(w, r, origin, extensionID, originPresent); ok {
+			if _, ok := s.authorize(w, r, origin, extID, originPresent); ok {
 				fn(w, r)
 			}
 		}
@@ -278,10 +227,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		resp := map[string]string{"app": AppName, "protocol": ProtocolVersion}
-		if originPresent && s.pairs.HasExtension(extensionID) {
+		if originPresent && s.pairs.HasExtension(extID) {
 			s.echoCORS(w, origin)
 			if nonce := strings.TrimSpace(r.URL.Query().Get("nonce")); nonce != "" {
-				if proof, ok := s.pairs.HealthProof(extensionID, nonce); ok {
+				if proof, ok := s.pairs.HealthProof(extID, nonce); ok {
 					resp["auth_proof"] = proof
 				}
 			}
@@ -289,7 +238,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, resp)
 	case "/v1/pair":
 		if requireMethod(w, r, http.MethodPost) {
-			s.handlePair(w, r, origin, extensionID, originPresent)
+			s.handlePair(w, r, origin, extID, originPresent)
 		}
 	case "/v1/status":
 		authed(http.MethodGet, s.handleStatus)
@@ -313,26 +262,27 @@ func requireMethod(w http.ResponseWriter, r *http.Request, method string) bool {
 	return false
 }
 
-func (s *Server) handlePreflight(w http.ResponseWriter, path, origin, extensionID string, originPresent bool) {
+func (s *Server) handlePreflight(w http.ResponseWriter, path, origin, extID string, originPresent bool) {
 	if !originPresent {
 		writeError(w, http.StatusForbidden, "forbidden_origin", "预检请求缺少 Origin")
 		return
 	}
-	if path != "/v1/pair" && !s.pairs.HasExtension(extensionID) {
+	if path != "/v1/pair" && !s.pairs.HasExtension(extID) {
 		writeError(w, http.StatusForbidden, "forbidden_origin", "该扩展尚未与 assetry 配对")
 		return
 	}
 	s.echoCORS(w, origin)
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST")
-	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-	w.Header().Set("Access-Control-Allow-Private-Network", "true")
-	w.Header().Set("Access-Control-Max-Age", "600")
+	h := w.Header()
+	h.Set("Access-Control-Allow-Methods", "GET, POST")
+	h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+	h.Set("Access-Control-Allow-Private-Network", "true")
+	h.Set("Access-Control-Max-Age", "600")
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) authorize(w http.ResponseWriter, r *http.Request, origin, extensionID string, originPresent bool) (Pairing, bool) {
+func (s *Server) authorize(w http.ResponseWriter, r *http.Request, origin, extID string, originPresent bool) (Pairing, bool) {
 	key, now := rateKey(origin, originPresent), s.now()
-	rejectAuth := func(msg string) (Pairing, bool) {
+	reject := func(msg string) (Pairing, bool) {
 		if s.allowAttempt(w, key, now) {
 			s.limiter.record(key, now)
 			writeError(w, http.StatusUnauthorized, "unauthorized", msg)
@@ -341,13 +291,13 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, origin, exten
 	}
 	token := bearerToken(r.Header.Get("Authorization"))
 	if token == "" {
-		return rejectAuth("缺少配对令牌：请先在浏览器扩展里连接 assetry 桌面端")
+		return reject("缺少配对令牌：请先在浏览器扩展里连接 assetry 桌面端")
 	}
 	pairing, ok := s.pairs.Lookup(token)
 	if !ok {
-		return rejectAuth("配对令牌已失效或被撤销：请在浏览器扩展里重新连接 assetry")
+		return reject("配对令牌已失效或被撤销：请在浏览器扩展里重新连接 assetry")
 	}
-	if originPresent && extensionID != pairing.ExtensionID {
+	if originPresent && extID != pairing.ExtensionID {
 		writeError(w, http.StatusForbidden, "forbidden_origin", "请求来源与已配对的浏览器扩展不一致")
 		return Pairing{}, false
 	}
@@ -366,9 +316,9 @@ func (s *Server) allowAttempt(w http.ResponseWriter, key string, now time.Time) 
 	if ok {
 		return true
 	}
-	seconds := max(1, int((retry+time.Second-1)/time.Second))
-	w.Header().Set("Retry-After", strconv.Itoa(seconds))
-	writeError(w, http.StatusTooManyRequests, "rate_limited", fmt.Sprintf("本地请求失败次数过多，请 %d 秒后再试", seconds))
+	sec := max(1, int((retry+time.Second-1)/time.Second))
+	w.Header().Set("Retry-After", strconv.Itoa(sec))
+	writeError(w, http.StatusTooManyRequests, "rate_limited", fmt.Sprintf("本地请求失败次数过多，请 %d 秒后再试", sec))
 	return false
 }
 
@@ -379,9 +329,9 @@ func (s *Server) echoCORS(w http.ResponseWriter, origin string) {
 
 func (s *Server) hostAllowed(host string) bool {
 	s.mu.Lock()
-	port := s.port
+	p := s.port
 	s.mu.Unlock()
-	return host == fmt.Sprintf("127.0.0.1:%d", port)
+	return host == fmt.Sprintf("127.0.0.1:%d", p)
 }
 
 func (s *Server) decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -415,8 +365,8 @@ func callBackendContext[T any](s *Server, ctx context.Context, timeout time.Dura
 	if ctx.Err() != nil {
 		return zero, Errorf(http.StatusInternalServerError, "request_canceled", "浏览器扩展连接已断开，本次未写入，可重试")
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		timeout = min(timeout, time.Until(deadline))
+	if d, ok := ctx.Deadline(); ok {
+		timeout = min(timeout, time.Until(d))
 	}
 	if s.stopCtx != nil && s.stopCtx.Err() != nil {
 		return zero, Errorf(http.StatusInternalServerError, "bridge_stopped", "本地桥接服务正在退出，本次未写入，可重试")
@@ -455,22 +405,23 @@ func callBackendContext[T any](s *Server, ctx context.Context, timeout time.Dura
 }
 
 func writeBackendError(w http.ResponseWriter, err error) {
-	var bridgeErr *Error
-	if errors.As(err, &bridgeErr) {
-		writeError(w, bridgeErr.Status, bridgeErr.Code, bridgeErr.Message)
+	var bErr *Error
+	if errors.As(err, &bErr) {
+		writeError(w, bErr.Status, bErr.Code, bErr.Message)
 		return
 	}
 	msg := strings.TrimSpace(err.Error())
-	if runes := []rune(msg); len(runes) > 240 {
-		msg = string(runes[:240]) + "…"
+	if r := []rune(msg); len(r) > 240 {
+		msg = string(r[:240]) + "…"
 	}
 	writeError(w, http.StatusInternalServerError, "internal_error", "本地处理失败："+msg)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	h := w.Header()
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	if payload != nil {
 		_ = json.NewEncoder(w).Encode(payload)
@@ -486,27 +437,24 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 
 func isLoopbackAddress(remoteAddr string) bool {
 	host := remoteAddr
-	if parsedHost, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		host = parsedHost
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
 	}
 	ip := net.ParseIP(strings.Trim(host, "[]"))
 	return ip != nil && ip.IsLoopback()
 }
 
 func parseExtensionOrigin(raw string) (origin, extensionID string, present, valid bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	t := strings.TrimSpace(raw)
+	if t == "" {
 		return "", "", false, true
 	}
-	const prefix = "chrome-extension://"
-	if !strings.HasPrefix(trimmed, prefix) {
+	const pfx = "chrome-extension://"
+	id, ok := strings.CutPrefix(t, pfx)
+	if id = strings.TrimSuffix(id, "/"); !ok || !validExtensionID(id) {
 		return "", "", true, false
 	}
-	id := strings.TrimSuffix(strings.TrimPrefix(trimmed, prefix), "/")
-	if !validExtensionID(id) {
-		return "", "", true, false
-	}
-	return prefix + id, id, true, true
+	return pfx + id, id, true, true
 }
 
 func rateKey(origin string, present bool) string {
@@ -517,12 +465,11 @@ func rateKey(origin string, present bool) string {
 }
 
 func bearerToken(header string) string {
-	trimmed := strings.TrimSpace(header)
-	const prefix = "bearer "
-	if len(trimmed) <= len(prefix) || !strings.EqualFold(trimmed[:len(prefix)], prefix) {
+	t := strings.TrimSpace(header)
+	if len(t) <= 7 || !strings.EqualFold(t[:7], "bearer ") {
 		return ""
 	}
-	return strings.TrimSpace(trimmed[len(prefix):])
+	return strings.TrimSpace(t[7:])
 }
 
 func stripControlChars(raw string) string {
@@ -537,11 +484,8 @@ func stripControlChars(raw string) string {
 
 func sanitizeClientName(raw string) string {
 	name := strings.TrimSpace(stripControlChars(raw))
-	if runes := []rune(name); len(runes) > MaxClientNameRunes {
-		name = string(runes[:MaxClientNameRunes])
+	if r := []rune(name); len(r) > MaxClientNameRunes {
+		name = string(r[:MaxClientNameRunes])
 	}
-	if name == "" {
-		return "浏览器扩展"
-	}
-	return name
+	return cmp.Or(name, "浏览器扩展")
 }

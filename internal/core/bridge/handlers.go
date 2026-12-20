@@ -49,14 +49,12 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, origin, exte
 		return
 	}
 	s.limiter.record(key, now)
-
 	clientName := sanitizeClientName(body.ClientName)
 	if !s.pendingPair.CompareAndSwap(0, 1) {
 		writeError(w, http.StatusTooManyRequests, "pair_pending", "已有配对请求正在等待确认，请先在 assetry 主窗口处理")
 		return
 	}
 	defer s.pendingPair.Store(0)
-
 	approved := make(chan bool, 1)
 	go func() {
 		approved <- s.approver.ApprovePairing(PairingRequest{ClientName: clientName, ExtensionID: body.ExtensionID}, s.opts.PairTimeout)
@@ -76,14 +74,13 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, origin, exte
 		writeError(w, http.StatusForbidden, "pair_rejected", "本地桥接服务正在退出，配对已取消")
 		return
 	}
-
 	token, err := s.pairs.Add(body.ExtensionID, clientName)
 	if err != nil {
 		if errors.Is(err, ErrPairingLimit) {
 			writeError(w, http.StatusForbidden, "pairing_limit", "已配对的浏览器扩展达到上限，请先在 assetry 菜单里断开扩展连接")
-			return
+		} else {
+			writeError(w, http.StatusInternalServerError, "internal_error", "保存配对凭证失败："+err.Error())
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "保存配对凭证失败："+err.Error())
 		return
 	}
 	s.echoCORS(w, origin)
@@ -96,30 +93,29 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		writeBackendError(w, err)
 		return
 	}
-	payload.LibraryStatus = normalizeLibraryStatus(payload.LibraryStatus)
-	payload.LibraryName = displayOnlyName(payload.LibraryName)
+	payload.LibraryStatus, payload.LibraryName = normalizeLibraryStatus(payload.LibraryStatus), displayOnlyName(payload.LibraryName)
 	writeJSON(w, http.StatusOK, payload)
 }
 
 func normalizeLibraryStatus(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	switch s := strings.ToLower(strings.TrimSpace(raw)); s {
 	case "unmounted", "read_only", "disconnected":
-		return strings.ToLower(strings.TrimSpace(raw))
+		return s
 	default:
 		return "ready"
 	}
 }
 
 func displayOnlyName(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if idx := strings.LastIndexAny(trimmed, `/\`); idx >= 0 {
-		trimmed = trimmed[idx+1:]
+	t := strings.TrimSpace(raw)
+	if idx := strings.LastIndexAny(t, `/\`); idx >= 0 {
+		t = t[idx+1:]
 	}
-	return strings.TrimSpace(stripControlChars(trimmed))
+	return strings.TrimSpace(stripControlChars(t))
 }
 
 func (s *Server) handleClip(w http.ResponseWriter, r *http.Request) {
-	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err == nil && strings.HasPrefix(mediaType, "multipart/") {
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err == nil && strings.HasPrefix(mt, "multipart/") {
 		s.handleClipMultipart(w, r)
 		return
 	}
@@ -170,10 +166,7 @@ func (s *Server) handleClipJSON(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_parameter", err.Error())
 		return
 	}
-	s.submitClip(w, r.Context(), ClipRequest{
-		Kind: kind, URL: strings.TrimSpace(body.URL), SourceURL: strings.TrimSpace(body.SourceURL),
-		Title: body.Title, Note: body.Note, Body: body.Body, Ctx: r.Context(),
-	})
+	s.submitClip(w, r.Context(), ClipRequest{Kind: kind, URL: strings.TrimSpace(body.URL), SourceURL: strings.TrimSpace(body.SourceURL), Title: body.Title, Note: body.Note, Body: body.Body, Ctx: r.Context()})
 }
 
 func (s *Server) handleClipJSONImage(w http.ResponseWriter, r *http.Request, rawURL, sourceURL, title, note string) {
@@ -188,19 +181,16 @@ func (s *Server) handleClipJSONImage(w http.ResponseWriter, r *http.Request, raw
 	if !s.ensureLibraryWritable(w) {
 		return
 	}
-	downloadCtx, cancelDownload := context.WithTimeout(r.Context(), DefaultStorageDeadline)
-	image, err := s.fetcher.Fetch(downloadCtx, rawURL, title, sourceURL)
-	cancelDownload()
+	dlCtx, cancelDL := context.WithTimeout(r.Context(), DefaultStorageDeadline)
+	image, err := s.fetcher.Fetch(dlCtx, rawURL, title, sourceURL)
+	cancelDL()
 	if err != nil {
 		writeBackendError(w, err)
 		return
 	}
 	reqCtx, cancelReq := context.WithTimeout(r.Context(), DefaultStorageDeadline)
 	defer cancelReq()
-	s.submitClip(w, reqCtx, ClipRequest{
-		Kind: "image", URL: strings.TrimSpace(rawURL), SourceURL: strings.TrimSpace(sourceURL),
-		Title: title, Note: note, FileName: image.FileName, ImageBytes: image.Bytes, Ctx: reqCtx,
-	})
+	s.submitClip(w, reqCtx, ClipRequest{Kind: "image", URL: strings.TrimSpace(rawURL), SourceURL: strings.TrimSpace(sourceURL), Title: title, Note: note, FileName: image.FileName, ImageBytes: image.Bytes, Ctx: reqCtx})
 }
 
 func (s *Server) ensureLibraryWritable(w http.ResponseWriter) bool {
@@ -212,28 +202,27 @@ func (s *Server) ensureLibraryWritable(w http.ResponseWriter) bool {
 	switch normalizeLibraryStatus(status.LibraryStatus) {
 	case "unmounted":
 		writeError(w, http.StatusConflict, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
-		return false
 	case "read_only":
 		writeError(w, http.StatusLocked, "library_read_only", "资产库处于只读保护状态，无法写入新条目")
-		return false
 	case "disconnected":
 		writeError(w, http.StatusServiceUnavailable, "library_disconnected", "资产库当前离线或不可用：请检查外接磁盘或库目录状态")
-		return false
+	default:
+		return true
 	}
-	return true
+	return false
 }
 
 func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
-	storageCtx, cancelStorage := context.WithTimeout(r.Context(), DefaultStorageDeadline)
-	defer cancelStorage()
+	storageCtx, cancel := context.WithTimeout(r.Context(), DefaultStorageDeadline)
+	defer cancel()
 	r.Body = http.MaxBytesReader(w, r.Body, s.opts.MaxMultipartBytes)
 	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", fmt.Sprintf("请求体超过 %d 字节上限", s.opts.MaxMultipartBytes))
-			return
+		} else {
+			writeError(w, http.StatusBadRequest, "invalid_body", "请求体不是合法的 multipart/form-data")
 		}
-		writeError(w, http.StatusBadRequest, "invalid_body", "请求体不是合法的 multipart/form-data")
 		return
 	}
 	if r.MultipartForm != nil {
@@ -266,12 +255,9 @@ func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "image_bytes_required", "上传的图片内容为空")
 		return
 	}
-	fileName := ""
-	if header != nil {
+	fileName := r.FormValue("name")
+	if header != nil && strings.TrimSpace(header.Filename) != "" {
 		fileName = header.Filename
-	}
-	if strings.TrimSpace(fileName) == "" {
-		fileName = r.FormValue("name")
 	}
 	for _, field := range []string{"url", "source_url"} {
 		if err := requireHTTPURL(field, r.FormValue(field), false); err != nil {
@@ -279,10 +265,7 @@ func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.submitClip(w, storageCtx, ClipRequest{
-		Kind: "image", URL: strings.TrimSpace(r.FormValue("url")), SourceURL: strings.TrimSpace(r.FormValue("source_url")),
-		Title: r.FormValue("title"), Note: r.FormValue("note"), FileName: fileName, ImageBytes: data, Ctx: storageCtx,
-	})
+	s.submitClip(w, storageCtx, ClipRequest{Kind: "image", URL: strings.TrimSpace(r.FormValue("url")), SourceURL: strings.TrimSpace(r.FormValue("source_url")), Title: r.FormValue("title"), Note: r.FormValue("note"), FileName: fileName, ImageBytes: data, Ctx: storageCtx})
 }
 
 func (s *Server) handleXBookmarksCheck(w http.ResponseWriter, r *http.Request) {
@@ -340,7 +323,6 @@ func (s *Server) handleXBookmarksSync(w http.ResponseWriter, r *http.Request) {
 	deadline := s.now().Add(s.opts.SyncDeadline)
 	deadlineCtx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
-
 	if err := s.fillSyncImages(deadlineCtx, deadline, body.Items); err != nil {
 		writeBackendError(w, err)
 		return
@@ -350,8 +332,9 @@ func (s *Server) handleXBookmarksSync(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, buildSyncResult(body.Items))
 		return
 	}
-	batch := SyncBatch{Source: "x_bookmark", FolderName: body.FolderName, Tags: body.Tags, Items: body.Items, Ctx: deadlineCtx}
-	result, err := callBackendContext(s, deadlineCtx, wait, func(call *Call) (SyncResult, error) { return s.backend.SyncBookmarks(call, batch) })
+	result, err := callBackendContext(s, deadlineCtx, wait, func(call *Call) (SyncResult, error) {
+		return s.backend.SyncBookmarks(call, SyncBatch{Source: "x_bookmark", FolderName: body.FolderName, Tags: body.Tags, Items: body.Items, Ctx: deadlineCtx})
+	})
 	if err != nil {
 		writeBackendError(w, err)
 		return
@@ -370,14 +353,12 @@ func (s *Server) fillSyncImages(ctx context.Context, deadline time.Time, items [
 	var todo []target
 	var ids []string
 	for i := range items {
-		item := &items[i]
-		if item.PrepareError != "" || !strings.EqualFold(strings.TrimSpace(item.Kind), "image") ||
-			(item.Image != nil && item.Image.DataBase64 != "") || len(item.ImageBytes) > 0 {
+		it := &items[i]
+		if it.PrepareError != "" || !strings.EqualFold(strings.TrimSpace(it.Kind), "image") || (it.Image != nil && it.Image.DataBase64 != "") || len(it.ImageBytes) > 0 {
 			continue
 		}
-		if candidates := twimgImageCandidates(item.Image); len(candidates) > 0 {
-			todo = append(todo, target{index: i, urls: candidates})
-			ids = append(ids, item.ExternalID)
+		if cands := twimgImageCandidates(it.Image); len(cands) > 0 {
+			todo, ids = append(todo, target{i, cands}), append(ids, it.ExternalID)
 		}
 	}
 	if len(todo) == 0 {
@@ -404,11 +385,10 @@ func (s *Server) fillSyncImages(ctx context.Context, deadline time.Time, items [
 		return err
 	}
 	if len(existing) > 0 {
-		skip := make(map[string]bool, len(existing))
+		skip, kept := make(map[string]bool, len(existing)), todo[:0]
 		for _, id := range existing {
 			skip[id] = true
 		}
-		kept := todo[:0]
 		for _, one := range todo {
 			if !skip[items[one.index].ExternalID] {
 				kept = append(kept, one)
@@ -419,12 +399,11 @@ func (s *Server) fillSyncImages(ctx context.Context, deadline time.Time, items [
 	if len(todo) == 0 {
 		return nil
 	}
-	reserve := min(SyncDownloadReserve, s.opts.SyncDeadline/5)
-	downloadDeadline := deadline.Add(-reserve)
-	if budget := s.now().Add(s.opts.SyncDownloadBudget); budget.Before(downloadDeadline) {
-		downloadDeadline = budget
+	dlDeadline := deadline.Add(-min(SyncDownloadReserve, s.opts.SyncDeadline/5))
+	if budget := s.now().Add(s.opts.SyncDownloadBudget); budget.Before(dlDeadline) {
+		dlDeadline = budget
 	}
-	budgetCtx, cancel := context.WithDeadline(ctx, downloadDeadline)
+	budgetCtx, cancel := context.WithDeadline(ctx, dlDeadline)
 	defer cancel()
 	slots := make(chan struct{}, imageFetchConcurrency)
 	var wg sync.WaitGroup
@@ -439,7 +418,7 @@ func (s *Server) fillSyncImages(ctx context.Context, deadline time.Time, items [
 				markSyncImageBudgetTimeout(&items[one.index])
 				return
 			}
-			image, err := s.fetcher.FetchFirst(budgetCtx, one.urls, items[one.index].Name, items[one.index].URL)
+			img, err := s.fetcher.FetchFirst(budgetCtx, one.urls, items[one.index].Name, items[one.index].URL)
 			if err != nil {
 				if budgetCtx.Err() != nil {
 					markSyncImageBudgetTimeout(&items[one.index])
@@ -448,53 +427,51 @@ func (s *Server) fillSyncImages(ctx context.Context, deadline time.Time, items [
 				}
 				return
 			}
-			items[one.index].ImageBytes = image.Bytes
+			items[one.index].ImageBytes = img.Bytes
 			if items[one.index].Image == nil {
 				items[one.index].Image = &SyncImage{URL: one.urls[0]}
 			}
-			items[one.index].Image.Filename = image.FileName
+			items[one.index].Image.Filename = img.FileName
 		}(one)
 	}
 	wg.Wait()
 	for _, one := range todo {
-		if item := &items[one.index]; len(item.ImageBytes) == 0 && item.PrepareError == "" {
-			markSyncImageBudgetTimeout(item)
+		if it := &items[one.index]; len(it.ImageBytes) == 0 && it.PrepareError == "" {
+			markSyncImageBudgetTimeout(it)
 		}
 	}
 	return nil
 }
 
 func buildSyncResult(items []SyncItem) SyncResult {
-	result := SyncResult{Errors: []ItemError{}}
-	for _, item := range items {
-		msg := item.PrepareError
+	res := SyncResult{Errors: []ItemError{}}
+	for _, it := range items {
+		msg := it.PrepareError
 		if msg == "" {
 			msg = syncDeadlineMessage
 		}
-		result.Failed++
-		result.Errors = append(result.Errors, ItemError{ExternalID: item.ExternalID, Message: msg})
+		res.Failed++
+		res.Errors = append(res.Errors, ItemError{ExternalID: it.ExternalID, Message: msg})
 	}
-	return result
+	return res
 }
 
-func markSyncImageBudgetTimeout(item *SyncItem) {
-	item.ImageBytes, item.PrepareError = nil, syncDownloadBudgetMessage
+func markSyncImageBudgetTimeout(it *SyncItem) {
+	it.ImageBytes, it.PrepareError = nil, syncDownloadBudgetMessage
 }
 
 func prepareSyncItem(item *SyncItem, maxImageBytes int64) string {
-	externalID := strings.TrimSpace(item.ExternalID)
-	if externalID == "" {
+	id := strings.TrimSpace(item.ExternalID)
+	if id == "" {
 		return "条目缺少 external_id，已跳过"
 	}
-	if len([]rune(externalID)) > MaxExternalIDRunes {
+	if len([]rune(id)) > MaxExternalIDRunes {
 		return fmt.Sprintf("external_id 超过 %d 字上限，已跳过", MaxExternalIDRunes)
 	}
-	for _, r := range externalID {
-		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
-			return "external_id 含空白或控制字符，已跳过"
-		}
+	if strings.IndexFunc(id, func(r rune) bool { return r < 0x20 || r == 0x7f || unicode.IsSpace(r) }) >= 0 {
+		return "external_id 含空白或控制字符，已跳过"
 	}
-	item.ExternalID = externalID
+	item.ExternalID = id
 	switch strings.ToLower(strings.TrimSpace(item.Kind)) {
 	case "image", "link", "note":
 	default:
@@ -515,9 +492,9 @@ func prepareSyncItem(item *SyncItem, maxImageBytes int64) string {
 }
 
 func decodeBase64Image(raw string) ([]byte, error) {
-	trimmed := strings.TrimSpace(raw)
+	t := strings.TrimSpace(raw)
 	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
-		if data, err := enc.DecodeString(trimmed); err == nil {
+		if data, err := enc.DecodeString(t); err == nil {
 			return data, nil
 		}
 	}
@@ -525,28 +502,18 @@ func decodeBase64Image(raw string) ([]byte, error) {
 }
 
 func requireHTTPURL(field, raw string, required bool) error {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	t := strings.TrimSpace(raw)
+	if t == "" {
 		if required {
 			return fmt.Errorf("缺少 %s", field)
 		}
 		return nil
 	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+	u, err := url.Parse(t)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("%s 必须是以 http:// 或 https:// 开头的网页地址（不接受本地路径或其他协议）", field)
 	}
 	return nil
 }
 
-func isDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
+func isDigits(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }

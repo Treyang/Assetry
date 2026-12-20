@@ -51,16 +51,18 @@ func BuildFTSMatchQuery(keywords []string) (string, bool) {
 		}
 		exprs = append(exprs, expr)
 	}
-	if len(exprs) == 0 {
-		return "", false
-	}
-	return strings.Join(exprs, " AND "), true
+	return strings.Join(exprs, " AND "), len(exprs) > 0
 }
 
 func BuildFTSMatchExpr(kw string) string {
-	tokens := make([]string, 0, 8)
+	var tokens []string
 	for _, raw := range strings.Fields(TokenizeForFTS(kw)) {
-		tokens = append(tokens, strings.Fields(escapeFTSToken(raw))...)
+		tokens = append(tokens, strings.Fields(strings.Map(func(r rune) rune {
+			if strings.ContainsRune(`"*():^-+{}`, r) {
+				return ' '
+			}
+			return r
+		}, raw))...)
 	}
 	if len(tokens) == 0 {
 		return ""
@@ -70,19 +72,6 @@ func BuildFTSMatchExpr(kw string) string {
 		phrase += "*"
 	}
 	return phrase
-}
-
-func escapeFTSToken(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch r {
-		case '"', '*', '(', ')', ':', '^', '-', '+', '{', '}':
-			b.WriteByte(' ')
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }
 
 func EscapeLikePattern(s string) string {
@@ -97,11 +86,10 @@ func EscapeLikePattern(s string) string {
 }
 
 func SingleRuneKeyword(keywords []string) (string, bool) {
-	if len(keywords) != 1 {
-		return "", false
-	}
-	if kw := strings.TrimSpace(keywords[0]); utf8.RuneCountInString(kw) == 1 {
-		return kw, true
+	if len(keywords) == 1 {
+		if kw := strings.TrimSpace(keywords[0]); utf8.RuneCountInString(kw) == 1 {
+			return kw, true
+		}
 	}
 	return "", false
 }

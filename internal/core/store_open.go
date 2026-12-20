@@ -26,15 +26,13 @@ func (s *LibraryStore) rememberCurrentLibrary() {
 	}
 }
 
-// RestoreLastLibrary 在启动时按指针恢复上次资产库，绝不静默建新库。
 func (s *LibraryStore) RestoreLastLibrary() LaunchRestoreOutcome {
 	if s == nil || s.libraryPointerPath == "" {
 		return RestoreNone
 	}
 	root, ok, err := appconfig.LoadLibraryPointer(s.libraryPointerPath)
 	if err != nil {
-		s.OnboardingErrorMessage = fmt.Sprintf("读取上次资产库记录失败：%v（可重新选择文件夹）", err)
-		s.ShowOnboardingWindow = true
+		s.OnboardingErrorMessage, s.ShowOnboardingWindow = fmt.Sprintf("读取上次资产库记录失败：%v（可重新选择文件夹）", err), true
 		return RestoreNone
 	}
 	if !ok {
@@ -51,8 +49,7 @@ func (s *LibraryStore) RestoreLastLibrary() LaunchRestoreOutcome {
 		s.enterDisconnectedState(res.Location)
 		return RestoreOffline
 	case libfs.DirectoryEmpty, libfs.DirectoryNonEmptyNonLibrary:
-		s.OnboardingErrorMessage = fmt.Sprintf("上次的资产库「%s」中未找到 assetry 索引，请重新选择", res.Location.DisplayName())
-		s.ShowOnboardingWindow = true
+		s.OnboardingErrorMessage, s.ShowOnboardingWindow = fmt.Sprintf("上次的资产库「%s」中未找到 assetry 索引，请重新选择", res.Location.DisplayName()), true
 		return RestoreNotLibrary
 	case libfs.DirectoryUnreadableOrUnwritable:
 		s.OnboardingErrorMessage = fmt.Sprintf("上次的资产库「%s」当前不可读写，请检查权限或重新选择文件夹", res.Location.DisplayName())
@@ -71,14 +68,12 @@ func (s *LibraryStore) enterDisconnectedState(loc libfs.LibraryLocation) {
 	s.invalidateAISummaryGeneration()
 	s.baseItems = nil
 	s.invalidateSearchCache()
-	s.CorruptState = DatabaseCorruptState{}
-	s.IsLibraryReadOnly, s.PendingNonEmptyConfirmPath, s.PendingNonEmptyItemCount, s.OnboardingErrorMessage = false, "", 0, ""
 	cp := loc
-	s.CurrentLocation = &cp
+	s.CorruptState, s.CurrentLocation = DatabaseCorruptState{}, &cp
+	s.IsLibraryReadOnly, s.PendingNonEmptyConfirmPath, s.PendingNonEmptyItemCount, s.OnboardingErrorMessage = false, "", 0, ""
 	s.IsLibraryDisconnected, s.DisconnectedPathText, s.ShowOnboardingWindow = true, loc.RootPath, false
 }
 
-// SelectDirectory 校验并绑定指定本地文件夹。
 func (s *LibraryStore) SelectDirectory(rawPath string, allowNonEmptyDirectly bool) bool {
 	res := libfs.ValidateDirectory(rawPath)
 	s.OnboardingErrorMessage = ""
@@ -112,22 +107,13 @@ func (s *LibraryStore) SelectDirectory(rawPath string, allowNonEmptyDirectly boo
 
 func (s *LibraryStore) mountLocation(loc libfs.LibraryLocation) bool {
 	s.clearDeleteUndoState()
-	s.IsLibraryDisconnected, s.DisconnectedPathText = false, ""
-	s.PendingNonEmptyConfirmPath, s.PendingNonEmptyItemCount, s.OnboardingErrorMessage = "", 0, ""
+	s.IsLibraryDisconnected, s.DisconnectedPathText, s.PendingNonEmptyConfirmPath, s.PendingNonEmptyItemCount, s.OnboardingErrorMessage = false, "", "", 0, ""
 	s.CorruptState = DatabaseCorruptState{}
 	s.closeDatabaseQuietly()
-
 	cp := loc
 	s.CurrentLocation, s.IsLibraryReadOnly, s.ShowOnboardingWindow = &cp, false, false
-
-	filtered := append([]libfs.LibraryLocation{loc}, slices.DeleteFunc(slices.Clone(s.RecentLocations), func(e libfs.LibraryLocation) bool {
-		return e.RootPath == loc.RootPath
-	})...)
-	if len(filtered) > 5 {
-		filtered = filtered[:5]
-	}
-	s.RecentLocations = filtered
-
+	filtered := append([]libfs.LibraryLocation{loc}, slices.DeleteFunc(slices.Clone(s.RecentLocations), func(e libfs.LibraryLocation) bool { return e.RootPath == loc.RootPath })...)
+	s.RecentLocations = filtered[:min(len(filtered), 5)]
 	if err := s.openDatabase(); err != nil {
 		s.handleDatabaseOpenFailure(loc, err)
 		return false
@@ -153,10 +139,13 @@ func (s *LibraryStore) openDatabase() error {
 	if err := libfs.PrepareLibraryStructure(loc); err != nil {
 		return err
 	}
-	dbPath := loc.DatabasePath()
+	return s.openSQLiteFile(loc, loc.DatabasePath(), "打开 SQLite 数据库失败")
+}
+
+// openSQLiteFile 统一单库与 Hub 模式的 SQLite 校验、备份、迁移、UID 对账与队列复位逻辑。
+func (s *LibraryStore) openSQLiteFile(loc libfs.LibraryLocation, dbPath, openErrPrefix string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-
 	_, statErr := os.Stat(dbPath)
 	isNew := statErr != nil && os.IsNotExist(statErr)
 	if !isNew {
@@ -168,34 +157,33 @@ func (s *LibraryStore) openDatabase() error {
 	db, err := sqlite.Open(ctx, dbPath, sqlite.OpenOptions{BusyTimeout: 5 * time.Second})
 	if err != nil {
 		s.db = nil
-		return fmt.Errorf("打开 SQLite 数据库失败: %w", err)
+		return fmt.Errorf("%s: %w", openErrPrefix, err)
 	}
-	closeErr := func(e error) error { db.Close(); s.db = nil; return e }
+	failDB := func(e error) error { db.Close(); s.db = nil; return e }
 	s.db = db
-
 	if !isNew {
 		if ok, msg := schema.QuickCheck(ctx, db); !ok {
-			return closeErr(schema.NewCorruptError(msg))
+			return failDB(schema.NewCorruptError(msg))
 		}
-		if _, _, err := libfs.BackupDatabaseOnOpen(loc, s.nowFn()); err != nil {
+		if _, _, err := libfs.BackupDatabaseFileOnOpen(loc, dbPath, s.nowFn()); err != nil {
 			s.notifyMain(model.NoticeError, fmt.Sprintf("今日备份未完成：%v", err))
 		} else if err := libfs.PruneBackups(loc); err != nil {
 			s.notifyMain(model.NoticeError, fmt.Sprintf("清理旧备份未完成：%v", err))
 		}
 	}
 	if err := schema.ApplyConnectionPragmas(ctx, db); err != nil {
-		return closeErr(err)
+		return failDB(err)
 	}
 	if err := schema.MigrateDatabase(ctx, db, s.prepareMigrateOptions(loc)); err != nil {
-		return closeErr(err)
+		return failDB(err)
 	}
 	s.reconcileLibraryUIDOnOpen(ctx, db, loc, false)
 	if err := libfs.CleanTmpDir(loc); err != nil {
-		return closeErr(err)
+		return failDB(err)
 	}
 	s.ResetInterruptedOCR()
 	s.ResetInterruptedThumb()
-	_, _ = s.RepairMissingThumbs() // 019：幽灵 ready（旧库导入未搬 thumbs 文件）自愈回退 pending
+	_, _ = s.RepairMissingThumbs()
 	if err := s.ResetInterruptedAISummary(); err != nil {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("%v（AI 标题摘要队列可能停滞）", err))
 	}
@@ -220,71 +208,32 @@ func (s *LibraryStore) reconcileLibraryUIDOnOpen(ctx context.Context, db *sqlite
 	if metaUID == "" {
 		return
 	}
-	data, readErr := os.ReadFile(loc.LibraryIDPath())
-	if readErr == nil {
+	if data, readErr := os.ReadFile(loc.LibraryIDPath()); readErr == nil {
 		if fileUID, ok := identity.ParseULID(strings.TrimSpace(string(data))); !ok || fileUID != metaUID {
 			s.notifyMain(model.NoticeError, fmt.Sprintf("检测到库身份标识副本与数据库不一致（以数据库 %s 为准，%s 未覆写）", metaUID, libfs.LibraryIDFileName))
 		}
-		return
-	}
-	if !os.IsNotExist(readErr) {
+	} else if !os.IsNotExist(readErr) {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("读取库身份标识副本失败（以数据库为准）：%v", readErr))
-		return
-	}
-	if !readOnly {
-		if err := writeLibraryIDAtomically(loc, metaUID); err != nil {
-			s.notifyMain(model.NoticeError, fmt.Sprintf("写入库身份标识副本失败：%v", err))
+	} else if !readOnly {
+		if _, _, wErr := writeExportFileAtomic(loc.LibraryIDPath(), []byte(metaUID+"\n")); wErr != nil {
+			s.notifyMain(model.NoticeError, fmt.Sprintf("写入库身份标识副本失败：%v", wErr))
 		}
 	}
 }
 
 func writeLibraryIDAtomically(loc libfs.LibraryLocation, libraryUID string) error {
-	metaDir := loc.MetaDirPath()
-	tmpFile, err := os.CreateTemp(metaDir, "library-id-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath, cleanup := tmpFile.Name(), true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmpFile.WriteString(libraryUID + "\n"); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if err := tmpFile.Chmod(0o644); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, loc.LibraryIDPath()); err != nil {
-		return err
-	}
-	cleanup = false
-	libfs.SyncDirBestEffort(metaDir)
-	return nil
+	_, _, err := writeExportFileAtomic(loc.LibraryIDPath(), []byte(libraryUID+"\n"))
+	return err
 }
 
 func (s *LibraryStore) handleDatabaseOpenFailure(loc libfs.LibraryLocation, err error) {
-	s.CorruptState = DatabaseCorruptState{
-		IsActive: true, ErrorText: err.Error(), LatestBackupPath: libfs.LatestBackup(loc),
-	}
-	s.baseItems = nil
+	s.CorruptState = DatabaseCorruptState{IsActive: true, ErrorText: err.Error(), LatestBackupPath: libfs.LatestBackup(loc)}
+	s.baseItems, s.ShowOnboardingWindow = nil, true
 	s.resetEmbeddingState()
 	s.invalidateSearchCache()
 	s.notifyMain(model.NoticeClear, "")
-	s.ShowOnboardingWindow = true
 }
 
-// RestoreFromLatestBackup 从最近备份恢复主库，随后重新挂载校验。
 func (s *LibraryStore) RestoreFromLatestBackup() bool {
 	if s.CurrentLocation == nil {
 		return false
@@ -346,7 +295,6 @@ func (s *LibraryStore) reopenHubAfterRecovery(loc libfs.LibraryLocation) bool {
 	return true
 }
 
-// OpenInReadOnlyProtection 以只读保护模式尽力打开损坏库。
 func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 	if s.CurrentLocation == nil {
 		return false
@@ -357,16 +305,13 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 	s.invalidateAISummaryGeneration()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-
 	dbPath := loc.DatabasePath()
 	if s.hubMode {
 		dbPath = loc.HubDatabasePath()
 	}
-	db, err := sqlite.Open(ctx, dbPath, sqlite.OpenOptions{ReadOnly: true, BusyTimeout: 5 * time.Second})
-	if err == nil {
+	if db, err := sqlite.Open(ctx, dbPath, sqlite.OpenOptions{ReadOnly: true, BusyTimeout: 5 * time.Second}); err == nil {
 		if ok, chkMsg := schema.QuickCheck(ctx, db); ok {
-			s.db, s.IsLibraryReadOnly, s.IsLibraryDisconnected, s.DisconnectedPathText = db, true, false, ""
-			s.CorruptState = DatabaseCorruptState{}
+			s.db, s.IsLibraryReadOnly, s.IsLibraryDisconnected, s.DisconnectedPathText, s.CorruptState = db, true, false, "", DatabaseCorruptState{}
 			s.reconcileLibraryUIDOnOpen(ctx, db, loc, true)
 			if s.hubMode {
 				if mErr := s.reloadMountsFromDB(ctx); mErr != nil {
@@ -435,7 +380,6 @@ func (s *LibraryStore) closeDatabaseQuietly() {
 func (s *LibraryStore) CancelPendingNonEmptyConfirmation() {
 	s.PendingNonEmptyConfirmPath, s.PendingNonEmptyItemCount = "", 0
 }
-
 func (s *LibraryStore) CreateRecommendedSubfolderAndBind(parentPath string) bool {
 	sub := libfs.RecommendedSubfolderPath(parentPath)
 	if err := libfs.PrepareLibraryStructure(libfs.NewLibraryLocation(sub)); err != nil {
@@ -444,7 +388,6 @@ func (s *LibraryStore) CreateRecommendedSubfolderAndBind(parentPath string) bool
 	}
 	return s.SelectDirectory(sub, true)
 }
-
 func (s *LibraryStore) ResetToOnboarding() {
 	s.OnboardingErrorMessage, s.PendingNonEmptyConfirmPath, s.PendingNonEmptyItemCount, s.ShowOnboardingWindow = "", "", 0, true
 }
@@ -467,7 +410,6 @@ func (s *LibraryStore) loadItems() ([]model.AssetItem, error) {
 	for i := range items {
 		s.decorateLoadedItem(&items[i])
 	}
-	// 018 M5：开库载入向量行表并发布只读快照（无表安全跳过）。
 	s.loadEmbeddingRows()
 	return items, nil
 }

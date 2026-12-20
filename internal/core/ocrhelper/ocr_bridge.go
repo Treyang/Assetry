@@ -2,6 +2,7 @@ package ocrhelper
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,26 +14,20 @@ import (
 )
 
 type OCRHelperResult struct {
-	Status string `json:"status"`
-	Text   string `json:"text,omitempty"`
-	Error  string `json:"error,omitempty"`
-	Code   string `json:"code,omitempty"`
-	ID     uint64 `json:"id,omitempty"`    // 常驻模式回带请求关联 ID；单次模式缺省
-	Proto  int    `json:"proto,omitempty"` // 仅握手行携带，常驻协议版本（2）
-	PID    int    `json:"pid,omitempty"`   // 仅握手行携带，Helper 进程号
-	// 以下三字段仅 embed 成功响应携带（非 embed 响应省略）：L2 归一化向量、维度与模型键。
+	Status   string    `json:"status"`
+	Text     string    `json:"text,omitempty"`
+	Error    string    `json:"error,omitempty"`
+	Code     string    `json:"code,omitempty"`
+	ID       uint64    `json:"id,omitempty"`
+	Proto    int       `json:"proto,omitempty"`
+	PID      int       `json:"pid,omitempty"`
 	Vector   []float32 `json:"vector,omitempty"`
 	Dim      int       `json:"dim,omitempty"`
 	ModelKey string    `json:"model_key,omitempty"`
 }
 
-const (
-	ocrHelperDefaultTimeout     = 30 * time.Second
-	ocrHelperOutputExcerptRunes = 200
-	ocrHelperWaitDelay          = 2 * time.Second
-)
+const ocrHelperDefaultTimeout, ocrHelperOutputExcerptRunes, ocrHelperWaitDelay = 30 * time.Second, 200, 2 * time.Second
 
-// SwiftOCRHelperClient 通过独立子进程调度 macOS Swift Apple Vision Helper，保持零 CGO。
 type SwiftOCRHelperClient struct{ BinaryPath string }
 
 var _ OCRClient = SwiftOCRHelperClient{}
@@ -40,44 +35,34 @@ var _ OCRClient = SwiftOCRHelperClient{}
 func errResult(code, msg string) OCRHelperResult {
 	return OCRHelperResult{Status: "error", Code: code, Error: msg}
 }
-
+func (c SwiftOCRHelperClient) RecognizeImage(ctx context.Context, p string) (OCRHelperResult, error) {
+	return c.Run(ctx, OCRRequest{Op: OCROpOCR, Path: p})
+}
 func (c SwiftOCRHelperClient) Run(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
-	binaryPath := strings.TrimSpace(c.BinaryPath)
-	if binaryPath == "" {
-		resolved, err := ResolveOCRHelperPath()
-		if err != nil {
+	bp := strings.TrimSpace(c.BinaryPath)
+	if bp == "" {
+		var err error
+		if bp, err = ResolveOCRHelperPath(); err != nil {
 			return errResult(OCRCodeIO, fmt.Sprintf("未找到 OCR Helper，无法识别：%v", err)), nil
 		}
-		binaryPath = resolved
 	}
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, ocrHelperDefaultTimeout)
 		defer cancel()
 	}
-	if req.Op == "" {
-		req.Op = OCROpOCR
-	}
+	req.Op = cmp.Or(req.Op, OCROpOCR)
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return OCRHelperResult{}, fmt.Errorf("序列化 OCR 请求失败: %w", err)
 	}
-
-	cmd := exec.CommandContext(ctx, binaryPath)
-	cmd.Stdin = bytes.NewReader(payload)
-	cmd.WaitDelay = ocrHelperWaitDelay
+	cmd := exec.CommandContext(ctx, bp)
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-
+	cmd.Stdin, cmd.WaitDelay, cmd.Stdout, cmd.Stderr = bytes.NewReader(payload), ocrHelperWaitDelay, &stdout, &stderr
 	runErr := cmd.Run()
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		msg := "OCR Helper 调用超时，子进程已终止"
-		if errors.Is(ctxErr, context.Canceled) {
-			msg = "OCR Helper 调用已被取消，子进程已终止"
-		}
-		return errResult(OCRCodeTimeout, msg), nil
+		return errResult(OCRCodeTimeout, pick(errors.Is(ctxErr, context.Canceled), "OCR Helper 调用已被取消，子进程已终止", "OCR Helper 调用超时，子进程已终止")), nil
 	}
-
 	parsed, parseErr := parseOCRHelperJSON(stdout.Bytes())
 	if runErr == nil {
 		if parseErr != nil {
@@ -86,44 +71,28 @@ func (c SwiftOCRHelperClient) Run(ctx context.Context, req OCRRequest) (OCRHelpe
 		return parsed, nil
 	}
 	if cmd.ProcessState == nil {
-		return errResult(OCRCodeIO, fmt.Sprintf("无法启动 OCR Helper（%s）：%v", binaryPath, runErr)), nil
+		return errResult(OCRCodeIO, fmt.Sprintf("无法启动 OCR Helper（%s）：%v", bp, runErr)), nil
 	}
-	exitCode := cmd.ProcessState.ExitCode()
-	if exitCode == 0 {
-		if parseErr == nil && parsed.Status != "" {
-			return parsed, nil
-		}
-		return errResult(OCRCodeIO, fmt.Sprintf("OCR Helper 已以 0 退出，但输出未按期结束（%v）", runErr)), nil
+	ec := cmd.ProcessState.ExitCode()
+	if ec == 0 {
+		return pick(parseErr == nil && parsed.Status != "", parsed, errResult(OCRCodeIO, fmt.Sprintf("OCR Helper 已以 0 退出，但输出未按期结束（%v）", runErr))), nil
 	}
 	if parseErr == nil && parsed.Status != "" {
-		if parsed.Status == "error" {
-			if parsed.Code == "" {
-				parsed.Code = OCRCodeIO
-			}
-			if strings.TrimSpace(parsed.Error) == "" {
-				parsed.Error = helperFailureDetail(exitCode, stderr.Bytes(), stdout.Bytes())
-			}
-			return parsed, nil
+		if parsed.Status != "error" {
+			return errResult(OCRCodeIO, fmt.Sprintf("OCR Helper 退出码 %d 却报告状态 %q，结果不采信", ec, parsed.Status)), nil
 		}
-		return errResult(OCRCodeIO, fmt.Sprintf("OCR Helper 退出码 %d 却报告状态 %q，结果不采信", exitCode, parsed.Status)), nil
+		parsed.Code, parsed.Error = cmp.Or(parsed.Code, OCRCodeIO), cmp.Or(strings.TrimSpace(parsed.Error), helperFailureDetail(ec, stderr.Bytes(), stdout.Bytes()))
+		return parsed, nil
 	}
-	return errResult(OCRCodeIO, helperFailureDetail(exitCode, stderr.Bytes(), stdout.Bytes())), nil
+	return errResult(OCRCodeIO, helperFailureDetail(ec, stderr.Bytes(), stdout.Bytes())), nil
 }
-
-func (c SwiftOCRHelperClient) RecognizeImage(ctx context.Context, imagePath string) (OCRHelperResult, error) {
-	return c.Run(ctx, OCRRequest{Op: OCROpOCR, Path: imagePath})
-}
-
 func parseOCRHelperJSON(raw []byte) (OCRHelperResult, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return OCRHelperResult{}, errors.New("stdout 为空")
-	}
-	if trimmed[0] != '{' {
-		return OCRHelperResult{}, errors.New("stdout 不是 JSON 对象")
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || t[0] != '{' {
+		return OCRHelperResult{}, errors.New(pick(len(t) == 0, "stdout 为空", "stdout 不是 JSON 对象"))
 	}
 	var res OCRHelperResult
-	if err := json.Unmarshal(trimmed, &res); err != nil {
+	if err := json.Unmarshal(t, &res); err != nil {
 		return OCRHelperResult{}, err
 	}
 	if strings.TrimSpace(res.Status) == "" {
@@ -131,32 +100,19 @@ func parseOCRHelperJSON(raw []byte) (OCRHelperResult, error) {
 	}
 	return res, nil
 }
-
-func helperFailureDetail(exitCode int, stderrBytes, stdoutBytes []byte) string {
-	prefix := fmt.Sprintf("OCR Helper 调用失败（退出码 %d）", exitCode)
-	switch exitCode {
-	case 2:
-		prefix = "OCR Helper 用法错误（退出码 2，说明 Go 侧请求不合约定的 stdin JSON）"
-	case -1:
-		prefix = "OCR Helper 被信号终止，未返回退出码"
+func helperFailureDetail(ec int, stderrB, stdoutB []byte) string {
+	pfx := pick(ec == 2, "OCR Helper 用法错误（退出码 2，说明 Go 侧请求不合约定的 stdin JSON）", pick(ec == -1, "OCR Helper 被信号终止，未返回退出码", fmt.Sprintf("OCR Helper 调用失败（退出码 %d）", ec)))
+	if detail := cmp.Or(strings.TrimSpace(string(stderrB)), strings.TrimSpace(helperOutputExcerpt(stdoutB))); detail != "" {
+		return pfx + "：" + truncateRunes(detail, ocrHelperOutputExcerptRunes)
 	}
-	detail := strings.TrimSpace(string(stderrBytes))
-	if detail == "" {
-		detail = strings.TrimSpace(helperOutputExcerpt(stdoutBytes))
-	}
-	if detail == "" {
-		return prefix
-	}
-	return prefix + "：" + truncateRunes(detail, ocrHelperOutputExcerptRunes)
+	return pfx
 }
-
 func helperOutputExcerpt(raw []byte) string {
 	return truncateRunes(strings.TrimSpace(string(raw)), ocrHelperOutputExcerptRunes)
 }
-
-func truncateRunes(s string, maxRunes int) string {
-	if utf8.RuneCountInString(s) <= maxRunes {
+func truncateRunes(s string, maxR int) string {
+	if utf8.RuneCountInString(s) <= maxR {
 		return s
 	}
-	return string([]rune(s)[:maxRunes]) + "…"
+	return string([]rune(s)[:maxR]) + "…"
 }

@@ -10,44 +10,9 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
-// Carbon 安全输入探测与 AppKit 剪贴板类型读取（纯 Go 经 purego 调用，零 CGO）。
-// 任一环节符号缺失或桥接异常时安静降级为「未开启 / 无类型」，绝不阻断正常粘贴收容。
 var (
-	secureInputOnce sync.Once
-	secureInputFn   func() bool
-	secureInputOK   bool
-)
-
-func loadSecureInputFn() {
-	secureInputOnce.Do(func() {
-		carbon, err := purego.Dlopen("/System/Library/Frameworks/Carbon.framework/Carbon", purego.RTLD_NOW)
-		if err != nil {
-			return
-		}
-		addr, derr := purego.Dlsym(carbon, "IsSecureEventInputEnabled")
-		if derr != nil || addr == 0 {
-			return
-		}
-		purego.RegisterFunc(&secureInputFn, addr)
-		secureInputOK = true
-	})
-}
-
-// IsSecureEventInputEnabled 调用 Carbon 的 IsSecureEventInputEnabled()。
-func IsSecureEventInputEnabled() (result bool) {
-	defer func() {
-		if recover() != nil {
-			result = false
-		}
-	}()
-	loadSecureInputFn()
-	if !secureInputOK || secureInputFn == nil {
-		return false
-	}
-	return secureInputFn()
-}
-
-var (
+	secureInputOnce      sync.Once
+	secureInputFn        func() bool
 	selGeneralPasteboard = objc.RegisterName("generalPasteboard")
 	selPasteboardTypes   = objc.RegisterName("types")
 	selCount             = objc.RegisterName("count")
@@ -55,9 +20,23 @@ var (
 	selUTF8String        = objc.RegisterName("UTF8String")
 )
 
-// PasteboardTypes 读取通用剪贴板的数据类型标识列表；读取失败返回空列表。
+func IsSecureEventInputEnabled() (result bool) {
+	defer func() {
+		if recover() != nil {
+			result = false
+		}
+	}()
+	secureInputOnce.Do(func() {
+		if lib, err := purego.Dlopen("/System/Library/Frameworks/Carbon.framework/Carbon", purego.RTLD_NOW); err == nil {
+			if addr, err := purego.Dlsym(lib, "IsSecureEventInputEnabled"); err == nil && addr != 0 {
+				purego.RegisterFunc(&secureInputFn, addr)
+			}
+		}
+	})
+	return secureInputFn != nil && secureInputFn()
+}
+
 func PasteboardTypes() (result []string) {
-	result = nil
 	defer func() {
 		if recover() != nil {
 			result = nil
@@ -67,38 +46,26 @@ func PasteboardTypes() (result []string) {
 	if cls == 0 {
 		return nil
 	}
-	pasteboard := objc.Send[objc.ID](objc.ID(cls), selGeneralPasteboard)
-	if pasteboard == 0 {
+	pb := objc.Send[objc.ID](objc.ID(cls), selGeneralPasteboard)
+	if pb == 0 {
 		return nil
 	}
-	typesArray := objc.Send[objc.ID](pasteboard, selPasteboardTypes)
-	if typesArray == 0 {
+	arr := objc.Send[objc.ID](pb, selPasteboardTypes)
+	if arr == 0 {
 		return nil
 	}
-	count := objc.Send[uint64](typesArray, selCount)
-	if count == 0 {
-		return []string{}
-	}
-	// 防御异常超大计数（剪贴板类型数量级远低于此）。
-	if count > 512 {
-		count = 512
-	}
+	count := min(objc.Send[uint64](arr, selCount), uint64(512))
 	out := make([]string, 0, count)
 	for i := uint64(0); i < count; i++ {
-		strObj := objc.Send[objc.ID](typesArray, selObjectAtIndex, i)
-		if strObj == 0 {
-			continue
+		if obj := objc.Send[objc.ID](arr, selObjectAtIndex, i); obj != 0 {
+			if ptr := objc.Send[unsafe.Pointer](obj, selUTF8String); ptr != nil {
+				raw, end := unsafe.Slice((*byte)(ptr), 256), 0
+				for end < len(raw) && raw[end] != 0 {
+					end++
+				}
+				out = append(out, string(raw[:end]))
+			}
 		}
-		ptr := objc.Send[unsafe.Pointer](strObj, selUTF8String)
-		if ptr == nil {
-			continue
-		}
-		raw := unsafe.Slice((*byte)(ptr), 256)
-		end := 0
-		for end < len(raw) && raw[end] != 0 {
-			end++
-		}
-		out = append(out, string(raw[:end]))
 	}
 	return out
 }

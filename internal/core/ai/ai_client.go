@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"assetry/internal/core/model"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -15,47 +14,48 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"assetry/internal/core/model"
 )
 
 type AIClient interface {
 	TestConnection(ctx context.Context, cfg AIConfig) (string, error)
 	SummarizeTitle(ctx context.Context, cfg AIConfig, in AISummaryInput) (string, error)
 }
-
-type AISummaryOutput struct {
-	Title   string
-	Summary string
-}
-
+type AISummaryOutput struct{ Title, Summary string }
 type AITitleSummaryClient interface {
 	SummarizeTitleAndSummary(ctx context.Context, cfg AIConfig, in AISummaryInput) (AISummaryOutput, error)
 }
-
 type AIChatCompleter interface {
 	CompleteChat(ctx context.Context, cfg AIConfig, systemPrompt, userPrompt string, maxTokens int) (string, error)
 }
-
-// OpenAICompatClient 实现纯 Go OpenAI 兼容客户端，内置 SSRF 守卫与密钥脱敏。
 type OpenAICompatClient struct {
 	HTTPClient *http.Client
 	lookupHost func(ctx context.Context, host string) ([]net.IP, error)
 }
 
 const (
-	aiMaxRedirects       = 3
-	aiMaxResponseBytes   = 1 << 20
-	aiPromptTextMaxRunes = 1200
-	aiTitleMaxCJKRunes   = 24
-	aiTitleMaxWords      = 14
+	aiMaxRedirects                = 3
+	aiMaxResponseBytes            = 1 << 20
+	aiPromptTextMaxRunes          = 1200
+	aiTitleMaxCJKRunes            = 24
+	aiTitleMaxWords               = 14
+	aiTitleDecorations            = "\"'“”‘’「」『』《》〈〉*`"
+	aiTitleSystemPrompt           = "你是资深内容编辑，专门为收藏下来的社交媒体帖子拟一个信息量高的标题。\n要求：\n1. 只输出标题本身：一行文字，不要解释、不要前缀后缀、不要 Markdown、不要用引号包裹；\n2. 中文标题 12~20 个字；原文是纯英文时用 6~10 个英文单词；\n3. 写清这条帖子具体在讲什么（对象 + 关键结论或方法），不要出现「分享」「关于」「一条帖子」这类空话；\n4. 不要使用序号、书名号、表情符号或句末标点。"
+	aiTitleAndSummarySystemPrompt = "你是资深内容编辑与知识研究员，专门为收藏下来的社交媒体帖子与本地素材提炼高信息密度标题和完整概要。\n请严格只输出一个合法的 JSON 对象，不要包含 Markdown 代码块、额外寒暄或前后说明，字段如下：\n{\n  \"title\": \"15~30字的精炼中文标题（原文为纯英文时用 8~14 个英文词），写清核心对象与关键结论，不要引号、序号、表情符号或句末标点\",\n  \"summary\": \"100~300字的完整中文概要（原文为纯英文时可用英文），讲清背景/主题、核心观点或方法、关键事实/数据与可执行启发；内容较多时用 2~4 条简洁要点分段输出，不要只重复标题\"\n}\n注意：如果提供了图片 OCR 识字内容或引用内容，务必综合吸收进概要，不要遗漏核心信息。"
+	aiTestConnectionPrompt        = "这是一次连通性测试，请只回复四个字：连接正常。"
 )
 
-var aiProxyFromEnvironment = http.ProxyFromEnvironment
+var (
+	aiProxyFromEnvironment = http.ProxyFromEnvironment
+	aiTitlePrefixPattern   = regexp.MustCompile(`(?i)^(?:标题|题目|title)\s*[：:]\s*`)
+	aiTitleNumberPattern   = regexp.MustCompile(`^(?:\d{1,2}[.、)）]\s*|[-*•·]\s+)`)
+)
 
 type aiChatMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
 }
-
 type aiChatRequest struct {
 	Model           string          `json:"model"`
 	Messages        []aiChatMessage `json:"messages"`
@@ -64,7 +64,6 @@ type aiChatRequest struct {
 	MaxTokens       int             `json:"max_tokens,omitempty"`
 	ReasoningEffort string          `json:"reasoning_effort,omitempty"`
 }
-
 type aiChatResponse struct {
 	Choices []struct {
 		Message struct {
@@ -77,25 +76,6 @@ type aiChatResponse struct {
 		Type    string `json:"type"`
 	} `json:"error"`
 }
-
-const (
-	aiTitleSystemPrompt = `你是资深内容编辑，专门为收藏下来的社交媒体帖子拟一个信息量高的标题。
-要求：
-1. 只输出标题本身：一行文字，不要解释、不要前缀后缀、不要 Markdown、不要用引号包裹；
-2. 中文标题 12~20 个字；原文是纯英文时用 6~10 个英文单词；
-3. 写清这条帖子具体在讲什么（对象 + 关键结论或方法），不要出现「分享」「关于」「一条帖子」这类空话；
-4. 不要使用序号、书名号、表情符号或句末标点。`
-
-	aiTitleAndSummarySystemPrompt = `你是资深内容编辑与知识研究员，专门为收藏下来的社交媒体帖子与本地素材提炼高信息密度标题和完整概要。
-请严格只输出一个合法的 JSON 对象，不要包含 Markdown 代码块、额外寒暄或前后说明，字段如下：
-{
-  "title": "15~30字的精炼中文标题（原文为纯英文时用 8~14 个英文词），写清核心对象与关键结论，不要引号、序号、表情符号或句末标点",
-  "summary": "100~300字的完整中文概要（原文为纯英文时可用英文），讲清背景/主题、核心观点或方法、关键事实/数据与可执行启发；内容较多时用 2~4 条简洁要点分段输出，不要只重复标题"
-}
-注意：如果提供了图片 OCR 识字内容或引用内容，务必综合吸收进概要，不要遗漏核心信息。`
-
-	aiTestConnectionPrompt = "这是一次连通性测试，请只回复四个字：连接正常。"
-)
 
 func (c OpenAICompatClient) TestConnection(ctx context.Context, cfg AIConfig) (string, error) {
 	cfg = NormalizeAIConfig(cfg)
@@ -117,18 +97,14 @@ func (c OpenAICompatClient) SummarizeTitle(ctx context.Context, cfg AIConfig, in
 	if cfg.Model == "" {
 		return "", fmt.Errorf("模型名称为空：请填写模型名后再生成标题")
 	}
-	content, err := c.chat(ctx, cfg, []aiChatMessage{
-		{Role: "system", Content: aiTitleSystemPrompt},
-		{Role: "user", Content: buildAITitleUserPrompt(in)},
-	}, 200, true, false)
+	content, err := c.chat(ctx, cfg, []aiChatMessage{{Role: "system", Content: aiTitleSystemPrompt}, {Role: "user", Content: buildAITitleUserPrompt(in)}}, 200, true, false)
 	if err != nil {
 		return "", err
 	}
-	title := sanitizeAITitle(content)
-	if title == "" {
-		return "", fmt.Errorf("AI 返回了空标题，已保留原规则标题")
+	if title := sanitizeAITitle(content); title != "" {
+		return title, nil
 	}
-	return title, nil
+	return "", fmt.Errorf("AI 返回了空标题，已保留原规则标题")
 }
 
 func (c OpenAICompatClient) SummarizeTitleAndSummary(ctx context.Context, cfg AIConfig, in AISummaryInput) (AISummaryOutput, error) {
@@ -136,10 +112,7 @@ func (c OpenAICompatClient) SummarizeTitleAndSummary(ctx context.Context, cfg AI
 	if cfg.Model == "" {
 		return AISummaryOutput{}, fmt.Errorf("模型名称为空：请先选择或填写模型名后再生成标题与概要")
 	}
-	content, err := c.chat(ctx, cfg, []aiChatMessage{
-		{Role: "system", Content: aiTitleAndSummarySystemPrompt},
-		{Role: "user", Content: BuildAISummaryUserPrompt(in, PromptRuneBudget(cfg.ContextWindow))},
-	}, AIModelDefaultMaxOutput, true, true)
+	content, err := c.chat(ctx, cfg, []aiChatMessage{{Role: "system", Content: aiTitleAndSummarySystemPrompt}, {Role: "user", Content: BuildAISummaryUserPrompt(in, PromptRuneBudget(cfg.ContextWindow))}}, AIModelDefaultMaxOutput, true, true)
 	if err != nil {
 		return AISummaryOutput{}, err
 	}
@@ -179,9 +152,9 @@ func (c OpenAICompatClient) chat(ctx context.Context, cfg AIConfig, messages []a
 		payload.Temperature = &t
 	}
 	if useModelParams {
-		switch effort := strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort)); effort {
+		switch e := strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort)); e {
 		case AIReasoningLow, AIReasoningMedium, AIReasoningHigh, AIReasoningXHigh:
-			payload.ReasoningEffort = effort
+			payload.ReasoningEffort = e
 		}
 	}
 	body, err := json.Marshal(payload)
@@ -202,20 +175,17 @@ func (c OpenAICompatClient) chat(ctx context.Context, cfg AIConfig, messages []a
 	if len(parsed.Choices) == 0 {
 		return "", fmt.Errorf("AI 接口未返回任何结果：请确认 BaseURL 是 OpenAI 兼容接口（需支持 /chat/completions）")
 	}
-	if content := strings.TrimSpace(parsed.Choices[0].Message.Content); content != "" {
-		return content, nil
-	}
-	return strings.TrimSpace(parsed.Choices[0].Text), nil
+	return firstNonEmpty(parsed.Choices[0].Message.Content, parsed.Choices[0].Text), nil
 }
 
 func (c OpenAICompatClient) doGuardedRequest(ctx context.Context, cfg AIConfig, method, endpoint string, body []byte) ([]byte, error) {
 	return c.doGuardedRequestWithLimit(ctx, cfg, method, endpoint, body, aiMaxResponseBytes)
 }
 
-// doGuardedRequestWithLimit 是统一守卫请求：SSRF 防护、密钥脱敏与可配置的响应体积上限（嵌入向量批量响应可放宽）。
+// doGuardedRequestWithLimit 统一执行 SSRF 守卫、密钥脱敏与响应体积上限校验。
 func (c OpenAICompatClient) doGuardedRequestWithLimit(ctx context.Context, cfg AIConfig, method, endpoint string, body []byte, maxBytes int) ([]byte, error) {
 	timeout := time.Duration(NormalizeAIConfig(cfg).TimeoutSec) * time.Second
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
@@ -265,24 +235,18 @@ func (c OpenAICompatClient) doGuardedRequestWithLimit(ctx context.Context, cfg A
 		return nil, fmt.Errorf("AI 响应超过 %d 字节上限，已放弃本次结果", maxBytes)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		excerpt := model.TruncateRunes(strings.TrimSpace(RedactAPIKey(string(data), cfg.APIKey)), 200)
-		if excerpt == "" {
-			excerpt = http.StatusText(resp.StatusCode)
-		}
+		excerpt := firstNonEmpty(model.TruncateRunes(strings.TrimSpace(RedactAPIKey(string(data), cfg.APIKey)), 200), http.StatusText(resp.StatusCode))
 		return nil, fmt.Errorf("AI 接口返回 HTTP %d：%s%s（密钥已隐藏）", resp.StatusCode, excerpt, aiStatusHint(resp.StatusCode))
 	}
 	return data, nil
 }
 
 func isAILoopbackHost(host string) bool {
-	trimmed := strings.Trim(strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), ".")), "[]")
-	if trimmed == "" {
-		return false
-	}
-	if trimmed == "localhost" {
+	t := strings.Trim(strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), ".")), "[]")
+	if t == "localhost" {
 		return true
 	}
-	ip := net.ParseIP(trimmed)
+	ip := net.ParseIP(t)
 	if ip == nil {
 		return false
 	}
@@ -307,10 +271,8 @@ func (c OpenAICompatClient) newGuardedHTTPClient(endpoint string, timeout time.D
 	if err != nil || parsed.Host == "" {
 		return nil, fmt.Errorf("AI 接口地址不合法：%s", endpoint)
 	}
-	initialLoopback := isAILoopbackHost(parsed.Hostname())
-	proxyAddr := aiProxyAddress(parsed)
+	initialLoopback, proxyAddr := isAILoopbackHost(parsed.Hostname()), aiProxyAddress(parsed)
 	allowedProxyIPs := c.proxyDialTargets(context.Background(), proxyAddr)
-
 	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
 	dialer.Control = func(_, address string, _ syscall.RawConn) error {
 		host, port, err := net.SplitHostPort(address)
@@ -329,32 +291,30 @@ func (c OpenAICompatClient) newGuardedHTTPClient(endpoint string, timeout time.D
 		}
 		return nil
 	}
-	transport := &http.Transport{
-		Proxy:                 aiProxyFromEnvironment,
-		DialContext:           c.guardedDialContext(dialer, initialLoopback, proxyAddr),
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          4,
-		IdleConnTimeout:       30 * time.Second,
-		TLSHandshakeTimeout:   min(timeout, 10*time.Second),
-		ExpectContinueTimeout: time.Second,
-	}
-	return &http.Client{Timeout: timeout, Transport: transport, CheckRedirect: c.aiRedirectGuard(initialLoopback)}, nil
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			Proxy: aiProxyFromEnvironment, DialContext: c.guardedDialContext(dialer, initialLoopback, proxyAddr),
+			ForceAttemptHTTP2: true, MaxIdleConns: 4, IdleConnTimeout: 30 * time.Second,
+			TLSHandshakeTimeout: min(timeout, 10*time.Second), ExpectContinueTimeout: time.Second,
+		},
+		CheckRedirect: c.aiRedirectGuard(initialLoopback),
+	}, nil
 }
 
 func aiProxyAddress(target *url.URL) string {
-	proxyURL, err := aiProxyFromEnvironment(&http.Request{URL: target})
-	if err != nil || proxyURL == nil || proxyURL.Hostname() == "" {
+	pu, err := aiProxyFromEnvironment(&http.Request{URL: target})
+	if err != nil || pu == nil || pu.Hostname() == "" {
 		return ""
 	}
-	port := proxyURL.Port()
+	port := pu.Port()
 	if port == "" {
-		if strings.EqualFold(proxyURL.Scheme, "https") {
+		port = "80"
+		if strings.EqualFold(pu.Scheme, "https") {
 			port = "443"
-		} else {
-			port = "80"
 		}
 	}
-	return net.JoinHostPort(proxyURL.Hostname(), port)
+	return net.JoinHostPort(pu.Hostname(), port)
 }
 
 func (c OpenAICompatClient) proxyDialTargets(ctx context.Context, proxyAddr string) map[string]bool {
@@ -367,9 +327,9 @@ func (c OpenAICompatClient) proxyDialTargets(ctx context.Context, proxyAddr stri
 		allowed[net.JoinHostPort(ip.String(), port)] = true
 		return allowed
 	}
-	resolveCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	rCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if ips, err := c.resolveHostIPs(resolveCtx, host); err == nil {
+	if ips, err := c.resolveHostIPs(rCtx, host); err == nil {
 		for _, ip := range ips {
 			allowed[net.JoinHostPort(ip.String(), port)] = true
 		}
@@ -399,11 +359,11 @@ func (c OpenAICompatClient) guardedDialContext(dialer *net.Dialer, allowExplicit
 			if isDeniedAIIP(ip) && !(literalLoopback && ip.IsLoopback()) {
 				return nil, fmt.Errorf("AI 接口域名 %s 解析到内网/本机保留网段（%s）：已拒绝本次请求", host, ip)
 			}
-			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-			if dialErr == nil {
+			if conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port)); err == nil {
 				return conn, nil
+			} else {
+				lastErr = err
 			}
-			lastErr = dialErr
 		}
 		return nil, lastErr
 	}
@@ -414,21 +374,20 @@ func (c OpenAICompatClient) checkAIProxyTarget(ctx context.Context, endpoint str
 	if err != nil || parsed.Host == "" || isAILoopbackHost(parsed.Hostname()) {
 		return nil
 	}
-	proxyURL, err := aiProxyFromEnvironment(&http.Request{URL: parsed})
+	pu, err := aiProxyFromEnvironment(&http.Request{URL: parsed})
 	if err != nil {
 		return fmt.Errorf("读取系统代理配置失败：%v", err)
 	}
-	if proxyURL == nil {
+	if pu == nil {
 		return nil
 	}
-	host := parsed.Hostname()
-	ips, err := c.resolveHostIPs(ctx, host)
+	ips, err := c.resolveHostIPs(ctx, parsed.Hostname())
 	if err != nil {
-		return fmt.Errorf("AI 接口域名解析失败（%s）：%w", host, err)
+		return fmt.Errorf("AI 接口域名解析失败（%s）：%w", parsed.Hostname(), err)
 	}
 	for _, ip := range ips {
 		if isDeniedAIIP(ip) {
-			return fmt.Errorf("AI 接口经代理访问时域名 %s 解析到内网/本机保留网段（%s）：已拒绝本次请求", host, ip)
+			return fmt.Errorf("AI 接口经代理访问时域名 %s 解析到内网/本机保留网段（%s）：已拒绝本次请求", parsed.Hostname(), ip)
 		}
 	}
 	return nil
@@ -442,8 +401,7 @@ func (c OpenAICompatClient) aiRedirectGuard(initialLoopback bool) func(*http.Req
 		if len(via) == 0 {
 			return nil
 		}
-		prev := via[len(via)-1]
-		if strings.EqualFold(prev.URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
+		if strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
 			return fmt.Errorf("AI 接口重定向试图从 https 降级到 http（%s）：已中止本次请求", req.URL.Host)
 		}
 		if _, err := ValidateAIBaseURL(req.URL.String()); err != nil {
@@ -472,12 +430,10 @@ func aiStatusHint(status int) string {
 		return "：请求过于频繁或额度已用尽"
 	case status >= 500:
 		return "：模型服务端出错，可稍后重试"
-	default:
-		return ""
 	}
+	return ""
 }
 
-// PromptRuneBudget 按模型上下文窗口动态决定单个正文输入字段的字符预算。
 func PromptRuneBudget(contextWindow int) int {
 	if contextWindow <= 0 {
 		contextWindow = AIModelDefaultContext
@@ -486,60 +442,56 @@ func PromptRuneBudget(contextWindow int) int {
 }
 
 func writePromptFacts(b *strings.Builder, in AISummaryInput, maxRunes int, includeOCR bool, textLabel, noteLabel, titleLabel string) {
-	limit := func(raw string) string {
-		if trimmed := strings.TrimSpace(raw); trimmed != "" {
-			return model.TruncateRunes(trimmed, maxRunes)
+	limit := func(s string) string {
+		if t := strings.TrimSpace(s); t != "" {
+			return model.TruncateRunes(t, maxRunes)
 		}
 		return ""
 	}
 	author, handle := strings.TrimSpace(in.AuthorName), strings.TrimSpace(in.AuthorHandle)
-	switch {
-	case author != "" && handle != "":
+	if author != "" && handle != "" {
 		fmt.Fprintf(b, "作者：%s（@%s）\n", author, handle)
-	case author != "":
+	} else if author != "" {
 		b.WriteString("作者：" + author + "\n")
-	case handle != "":
+	} else if handle != "" {
 		b.WriteString("作者：@" + handle + "\n")
 	}
-	if text := limit(in.Text); text != "" {
-		b.WriteString(textLabel + "\n" + text + "\n")
+	if t := limit(in.Text); t != "" {
+		b.WriteString(textLabel + "\n" + t + "\n")
 	}
-	if quoted := limit(in.QuotedText); quoted != "" {
+	if q := limit(in.QuotedText); q != "" {
 		if qa := strings.TrimSpace(in.QuotedAuthor); qa != "" {
-			b.WriteString("引用内容（来自 " + qa + "）：\n" + quoted + "\n")
+			b.WriteString("引用内容（来自 " + qa + "）：\n" + q + "\n")
 		} else {
-			b.WriteString("引用内容：\n" + quoted + "\n")
+			b.WriteString("引用内容：\n" + q + "\n")
 		}
 	}
 	if includeOCR {
-		if ocr := limit(in.OCRText); ocr != "" {
-			b.WriteString("图片 OCR 识别文字：\n" + ocr + "\n")
+		if o := limit(in.OCRText); o != "" {
+			b.WriteString("图片 OCR 识别文字：\n" + o + "\n")
 		}
 	}
-	if note := limit(in.Note); note != "" {
-		b.WriteString(noteLabel + "\n" + note + "\n")
+	if n := limit(in.Note); n != "" {
+		b.WriteString(noteLabel + "\n" + n + "\n")
 	}
-	if title := strings.TrimSpace(in.CurrentTitle); title != "" {
-		b.WriteString(titleLabel + model.TruncateRunes(title, 120) + "\n")
+	if t := strings.TrimSpace(in.CurrentTitle); t != "" {
+		b.WriteString(titleLabel + model.TruncateRunes(t, 120) + "\n")
 	}
 	if len(in.Tags) > 0 {
 		b.WriteString("标签：" + strings.Join(in.Tags, "、") + "\n")
 	}
 }
 
-// BuildAISummaryUserPrompt 按动态字符预算拼装「标题 + 概要」user 消息。
 func BuildAISummaryUserPrompt(in AISummaryInput, maxFieldRunes int) string {
 	if maxFieldRunes <= 0 {
 		maxFieldRunes = PromptRuneBudget(AIModelDefaultContext)
 	}
 	var b strings.Builder
-	platformName := "本地素材"
+	pName := firstNonEmpty(strings.TrimSpace(in.Platform), "本地素材")
 	if spec, ok := model.PlatformInfo(in.Platform); ok {
-		platformName = spec.DisplayName
-	} else if p := strings.TrimSpace(in.Platform); p != "" {
-		platformName = p
+		pName = spec.DisplayName
 	}
-	b.WriteString("来源：" + platformName + "\n")
+	b.WriteString("来源：" + pName + "\n")
 	writePromptFacts(&b, in, maxFieldRunes, true, "原帖/正文内容：", "用户备注：", "现有标题（仅供参考）：")
 	b.WriteString("请按 JSON 格式输出 title 与完整的 summary。")
 	return b.String()
@@ -547,22 +499,15 @@ func BuildAISummaryUserPrompt(in AISummaryInput, maxFieldRunes int) string {
 
 func buildAITitleUserPrompt(in AISummaryInput) string {
 	var b strings.Builder
-	platformName := "社交媒体"
+	pName := "社交媒体"
 	if spec, ok := model.PlatformInfo(in.Platform); ok {
-		platformName = spec.DisplayName
+		pName = spec.DisplayName
 	}
-	b.WriteString("平台：" + platformName + "\n")
+	b.WriteString("平台：" + pName + "\n")
 	writePromptFacts(&b, in, aiPromptTextMaxRunes, false, "原帖正文：", "我的备注：", "现有标题（仅供参考，信息量不足就忽略）：")
 	b.WriteString("请按要求只输出这一条帖子的标题。")
 	return b.String()
 }
-
-var (
-	aiTitlePrefixPattern = regexp.MustCompile(`(?i)^(?:标题|题目|title)\s*[：:]\s*`)
-	aiTitleNumberPattern = regexp.MustCompile(`^(?:\d{1,2}[.、)）]\s*|[-*•·]\s+)`)
-)
-
-const aiTitleDecorations = "\"'“”‘’「」『』《》〈〉*`"
 
 func sanitizeAITitleWithLimit(raw string, maxCJK, maxWords int) string {
 	trimmed := strings.TrimSpace(raw)
@@ -570,82 +515,79 @@ func sanitizeAITitleWithLimit(raw string, maxCJK, maxWords int) string {
 		return ""
 	}
 	for _, line := range strings.Split(trimmed, "\n") {
-		if candidate := strings.TrimSpace(line); candidate != "" {
-			trimmed = candidate
+		if c := strings.TrimSpace(line); c != "" {
+			trimmed = c
 			break
 		}
 	}
-	title := strings.TrimSpace(strings.Trim(trimmed, aiTitleDecorations))
-	title = aiTitlePrefixPattern.ReplaceAllString(title, "")
-	title = aiTitleNumberPattern.ReplaceAllString(title, "")
-	title = strings.TrimSpace(strings.Trim(title, aiTitleDecorations))
-	title = strings.TrimRight(title, "。.，,；;：:！!？?、…~～ ")
-	title = strings.Join(strings.Fields(title), " ")
-	if title == "" {
+	t := strings.TrimSpace(strings.Trim(trimmed, aiTitleDecorations))
+	t = aiTitleNumberPattern.ReplaceAllString(aiTitlePrefixPattern.ReplaceAllString(t, ""), "")
+	t = strings.Join(strings.Fields(strings.TrimRight(strings.TrimSpace(strings.Trim(t, aiTitleDecorations)), "。.，,；;：:！!？?、…~～ ")), " ")
+	if t == "" {
 		return ""
 	}
-	if model.ContainsCJK(title) {
-		if runes := []rune(title); len(runes) > maxCJK {
-			return strings.TrimRight(string(runes[:maxCJK]), " ,，。；;") + "…"
+	if model.ContainsCJK(t) {
+		if r := []rune(t); len(r) > maxCJK {
+			return strings.TrimRight(string(r[:maxCJK]), " ,，。；;") + "…"
 		}
-		return title
+		return t
 	}
-	if words := strings.Fields(title); len(words) > maxWords {
-		return strings.Join(words[:maxWords], " ") + "…"
+	if w := strings.Fields(t); len(w) > maxWords {
+		return strings.Join(w[:maxWords], " ") + "…"
 	}
-	return title
+	return t
 }
 
 func sanitizeAITitle(raw string) string {
 	return sanitizeAITitleWithLimit(raw, aiTitleMaxCJKRunes, aiTitleMaxWords)
 }
-
 func sanitizeAISummaryTitle(raw string) string { return sanitizeAITitleWithLimit(raw, 32, 18) }
 
-// ParseAISummaryOutput 解析模型返回的「标题 + 完整概要」（支持 JSON 与纯文本退化）。
 func ParseAISummaryOutput(raw string) AISummaryOutput {
 	cleaned := strings.TrimSpace(raw)
 	if cleaned == "" {
 		return AISummaryOutput{}
 	}
-	jsonCandidate := stripMarkdownCodeFence(cleaned)
-	if start, end := strings.Index(jsonCandidate, "{"), strings.LastIndex(jsonCandidate, "}"); start >= 0 && end > start {
-		var parsed struct {
+	cand := cleaned
+	if strings.HasPrefix(cand, "```") {
+		if nl := strings.Index(cand, "\n"); nl >= 0 {
+			cand = cand[nl+1:]
+		}
+		cand = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(cand), "```"))
+	}
+	if start, end := strings.Index(cand, "{"), strings.LastIndex(cand, "}"); start >= 0 && end > start {
+		var p struct {
 			Title     string `json:"title"`
 			Summary   string `json:"summary"`
 			TitleCN   string `json:"标题"`
 			SummaryCN string `json:"概要"`
 			Abstract  string `json:"摘要"`
 		}
-		if err := json.Unmarshal([]byte(jsonCandidate[start:end+1]), &parsed); err == nil {
-			t := firstNonEmpty(parsed.Title, parsed.TitleCN)
-			s := firstNonEmpty(parsed.Summary, parsed.SummaryCN, parsed.Abstract)
+		if json.Unmarshal([]byte(cand[start:end+1]), &p) == nil {
+			t, s := firstNonEmpty(p.Title, p.TitleCN), firstNonEmpty(p.Summary, p.SummaryCN, p.Abstract)
 			if t != "" || s != "" {
-				return AISummaryOutput{Title: sanitizeAISummaryTitle(t), Summary: sanitizeAISummaryBody(s)}
+				return AISummaryOutput{Title: sanitizeAISummaryTitle(t), Summary: model.TruncateRunes(s, 1200)}
 			}
 		}
 	}
-	var firstLine string
+	var first string
 	var rest []string
 	for _, line := range strings.Split(cleaned, "\n") {
-		t := strings.TrimSpace(line)
-		if t == "" {
+		if t := strings.TrimSpace(line); t == "" {
 			if len(rest) > 0 && rest[len(rest)-1] != "" {
 				rest = append(rest, "")
 			}
-			continue
+		} else if first == "" {
+			first = t
+		} else {
+			rest = append(rest, t)
 		}
-		if firstLine == "" {
-			firstLine = t
-			continue
-		}
-		rest = append(rest, t)
 	}
 	summary := strings.TrimSpace(strings.Join(rest, "\n"))
 	for _, pfx := range []string{"概要：", "概要:", "摘要：", "摘要:"} {
 		summary = strings.TrimPrefix(summary, pfx)
 	}
-	return AISummaryOutput{Title: sanitizeAISummaryTitle(firstLine), Summary: sanitizeAISummaryBody(summary)}
+	return AISummaryOutput{Title: sanitizeAISummaryTitle(first), Summary: model.TruncateRunes(strings.TrimSpace(summary), 1200)}
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -653,24 +595,6 @@ func firstNonEmpty(vals ...string) string {
 		if s := strings.TrimSpace(v); s != "" {
 			return s
 		}
-	}
-	return ""
-}
-
-func stripMarkdownCodeFence(s string) string {
-	trimmed := strings.TrimSpace(s)
-	if !strings.HasPrefix(trimmed, "```") {
-		return trimmed
-	}
-	if nl := strings.Index(trimmed, "\n"); nl >= 0 {
-		trimmed = trimmed[nl+1:]
-	}
-	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(trimmed), "```"))
-}
-
-func sanitizeAISummaryBody(raw string) string {
-	if trimmed := strings.TrimSpace(raw); trimmed != "" {
-		return model.TruncateRunes(trimmed, 1200)
 	}
 	return ""
 }

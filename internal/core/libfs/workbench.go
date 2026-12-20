@@ -21,23 +21,21 @@ var (
 )
 
 type TextFileSnapshot struct {
-	Content string
-	Size    int64
-	MtimeNs int64
-	Sha256  string
+	Content, Sha256 string
+	Size, MtimeNs   int64
 }
 
 func HashTextContent(content []byte) string {
-	sum := sha256.Sum256(content)
-	return hex.EncodeToString(sum[:])
+	s := sha256.Sum256(content)
+	return hex.EncodeToString(s[:])
 }
 
 func normalizeMountRoot(mountRoot string) (string, error) {
-	trimmed := strings.TrimSpace(mountRoot)
-	if trimmed == "" {
+	t := strings.TrimSpace(mountRoot)
+	if t == "" {
 		return "", fmt.Errorf("挂载目录路径为空")
 	}
-	abs, err := filepath.Abs(trimmed)
+	abs, err := filepath.Abs(t)
 	if err != nil {
 		return "", fmt.Errorf("解析挂载目录路径失败: %w", err)
 	}
@@ -45,15 +43,16 @@ func normalizeMountRoot(mountRoot string) (string, error) {
 }
 
 func hasControlRune(s string) bool {
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			return true
-		}
-	}
-	return false
+	return strings.IndexFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0
 }
 
-// ValidateMountRelPath 校验挂载内 POSIX 相对路径。
+func requireWithin(root, target, msg string) error {
+	if within, err := RealPathWithin(root, target); err != nil || !within {
+		return fmt.Errorf("%s: %s", msg, target)
+	}
+	return nil
+}
+
 func ValidateMountRelPath(relPath string) error {
 	switch {
 	case strings.TrimSpace(relPath) == "":
@@ -76,7 +75,6 @@ func ValidateMountRelPath(relPath string) error {
 	return nil
 }
 
-// ValidateMountEntryName 校验单层普通文件或目录名（禁止隐藏名、分隔符与控制字符）。
 func ValidateMountEntryName(name string) error {
 	switch {
 	case strings.TrimSpace(name) == "":
@@ -102,31 +100,26 @@ func resolveMountPath(mountRoot, relPath string) (string, string, error) {
 		return "", "", err
 	}
 	absPath := filepath.Join(root, filepath.FromSlash(path.Clean(relPath)))
-	within, err := RealPathWithin(root, absPath)
-	if err != nil {
-		return "", "", fmt.Errorf("复验目标真实路径失败: %w", err)
-	}
-	if !within {
-		return "", "", fmt.Errorf("目标路径越出挂载目录，已拒绝: %s", relPath)
+	if err := requireWithin(root, absPath, "目标路径越出挂载目录，已拒绝"); err != nil {
+		return "", "", err
 	}
 	return root, absPath, nil
 }
 
 func resolveMountDir(mountRoot, relDir, action string) (root, dirAbs, dirRel string, err error) {
-	root, err = normalizeMountRoot(mountRoot)
-	if err != nil {
+	if root, err = normalizeMountRoot(mountRoot); err != nil {
 		return "", "", "", err
 	}
 	dirAbs = root
 	if strings.TrimSpace(relDir) != "" {
-		if err := ValidateMountRelPath(relDir); err != nil {
+		if err = ValidateMountRelPath(relDir); err != nil {
 			return "", "", "", err
 		}
 		dirRel = path.Clean(relDir)
 		dirAbs = filepath.Join(root, filepath.FromSlash(dirRel))
 	}
-	if within, wErr := RealPathWithin(root, dirAbs); wErr != nil || !within {
-		return "", "", "", fmt.Errorf("目标目录真实路径越出挂载目录，已拒绝%s: %s", action, relDir)
+	if err = requireWithin(root, dirAbs, "目标目录真实路径越出挂载目录，已拒绝"+action); err != nil {
+		return "", "", "", err
 	}
 	info, statErr := os.Stat(dirAbs)
 	if statErr != nil {
@@ -146,18 +139,6 @@ func validateEditableContent(content string) error {
 		return ErrFileNotUTF8Text
 	}
 	return nil
-}
-
-func relPathFromRoot(root, absPath string) (string, error) {
-	rel, err := filepath.Rel(root, absPath)
-	if err != nil {
-		return "", fmt.Errorf("计算挂载内相对路径失败: %w", err)
-	}
-	rel = filepath.ToSlash(rel)
-	if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", fmt.Errorf("目标路径越出挂载目录，已拒绝: %s", absPath)
-	}
-	return rel, nil
 }
 
 func writeExclusiveFile(absPath string, data []byte, perm os.FileMode) error {
@@ -182,7 +163,23 @@ func writeExclusiveFile(absPath string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-// ReadEditableTextFile 读取 2MB 内合法 UTF-8 文本文件的编辑基线。
+func createExclusiveCollision(root, dir, base string, data []byte) (string, string, error) {
+	for n := 1; n <= 10000; n++ {
+		name := CollisionName(base, n)
+		dst := filepath.Join(dir, name)
+		if err := requireWithin(root, dst, "目标真实路径越出挂载目录，已拒绝"); err != nil {
+			return "", "", err
+		}
+		if err := writeExclusiveFile(dst, data, 0o644); err == nil {
+			SyncDirBestEffort(dir)
+			return name, dst, nil
+		} else if !errors.Is(err, ErrPathExists) {
+			return "", "", err
+		}
+	}
+	return "", "", fmt.Errorf("同名文件过多，无法为 %s 分配可用文件名", base)
+}
+
 func ReadEditableTextFile(mountRoot, relPath string) (TextFileSnapshot, error) {
 	_, absPath, err := resolveMountPath(mountRoot, relPath)
 	if err != nil {
@@ -211,12 +208,9 @@ func ReadEditableTextFile(mountRoot, relPath string) (TextFileSnapshot, error) {
 	if !utf8.Valid(raw) {
 		return TextFileSnapshot{}, ErrFileNotUTF8Text
 	}
-	return TextFileSnapshot{
-		Content: string(raw), Size: int64(len(raw)), MtimeNs: info.ModTime().UnixNano(), Sha256: HashTextContent(raw),
-	}, nil
+	return TextFileSnapshot{Content: string(raw), Size: int64(len(raw)), MtimeNs: info.ModTime().UnixNano(), Sha256: HashTextContent(raw)}, nil
 }
 
-// SaveEditableTextFileAtomic 复验三元组基线后原子保存文本文件，防外部修改被覆盖。
 func SaveEditableTextFileAtomic(mountRoot, relPath, content string, expected TextFileSnapshot) (TextFileSnapshot, error) {
 	if err := validateEditableContent(content); err != nil {
 		return TextFileSnapshot{}, err
@@ -243,8 +237,8 @@ func SaveEditableTextFileAtomic(mountRoot, relPath, content string, expected Tex
 		return TextFileSnapshot{}, fmt.Errorf("%w（磁盘文件的大小、修改时间或内容哈希与打开时基线不一致）", ErrExternalConflict)
 	}
 	dir := filepath.Dir(absPath)
-	if within, err := RealPathWithin(root, dir); err != nil || !within {
-		return TextFileSnapshot{}, fmt.Errorf("目标目录真实路径越出挂载目录，已拒绝保存: %s", dir)
+	if err := requireWithin(root, dir, "目标目录真实路径越出挂载目录，已拒绝保存"); err != nil {
+		return TextFileSnapshot{}, err
 	}
 	perm := info.Mode().Perm()
 	if perm == 0 {
@@ -261,8 +255,8 @@ func SaveEditableTextFileAtomic(mountRoot, relPath, content string, expected Tex
 	if err := os.Chmod(tmpPath, perm); err != nil {
 		return TextFileSnapshot{}, RemoveResidual(tmpPath, fmt.Errorf("设置编辑临时文件权限失败: %w", err))
 	}
-	if within, err := RealPathWithin(root, absPath); err != nil || !within {
-		return TextFileSnapshot{}, RemoveResidual(tmpPath, fmt.Errorf("保存前复验目标真实路径失败，已拒绝覆盖: %s", relPath))
+	if err := requireWithin(root, absPath, "保存前复验目标真实路径失败，已拒绝覆盖"); err != nil {
+		return TextFileSnapshot{}, RemoveResidual(tmpPath, err)
 	}
 	if err := os.Rename(tmpPath, absPath); err != nil {
 		return TextFileSnapshot{}, RemoveResidual(tmpPath, fmt.Errorf("原子替换文件失败: %w", err))
@@ -272,56 +266,43 @@ func SaveEditableTextFileAtomic(mountRoot, relPath, content string, expected Tex
 	if err != nil {
 		return TextFileSnapshot{}, fmt.Errorf("保存后读取文件状态失败: %w", err)
 	}
-	return TextFileSnapshot{
-		Content: content, Size: int64(len(content)), MtimeNs: saved.ModTime().UnixNano(), Sha256: HashTextContent([]byte(content)),
-	}, nil
+	return TextFileSnapshot{Content: content, Size: int64(len(content)), MtimeNs: saved.ModTime().UnixNano(), Sha256: HashTextContent([]byte(content))}, nil
 }
 
-// SaveTextFileCopyAtomic 冲突时在同目录独占另存「(冲突副本)」文本文件。
 func SaveTextFileCopyAtomic(mountRoot, origRelPath, content string) (string, string, TextFileSnapshot, error) {
 	if err := validateEditableContent(content); err != nil {
 		return "", "", TextFileSnapshot{}, err
 	}
-	root, origAbsPath, err := resolveMountPath(mountRoot, origRelPath)
+	root, origAbs, err := resolveMountPath(mountRoot, origRelPath)
 	if err != nil {
 		return "", "", TextFileSnapshot{}, err
 	}
-	dir := filepath.Dir(origAbsPath)
-	if within, err := RealPathWithin(root, dir); err != nil || !within {
-		return "", "", TextFileSnapshot{}, fmt.Errorf("目标目录真实路径越出挂载目录，已拒绝另存副本: %s", dir)
+	dir := filepath.Dir(origAbs)
+	if err := requireWithin(root, dir, "目标目录真实路径越出挂载目录，已拒绝另存副本"); err != nil {
+		return "", "", TextFileSnapshot{}, err
 	}
-	base := filepath.Base(origAbsPath)
+	base := filepath.Base(origAbs)
 	ext := filepath.Ext(base)
-	candidateBase := strings.TrimSuffix(base, ext) + " (冲突副本)" + ext
 	data := []byte(content)
-	for n := 1; n <= 10000; n++ {
-		dst := filepath.Join(dir, CollisionName(candidateBase, n))
-		if within, err := RealPathWithin(root, dst); err != nil || !within {
-			return "", "", TextFileSnapshot{}, fmt.Errorf("副本目标真实路径越出挂载目录，已拒绝: %s", dst)
-		}
-		if err := writeExclusiveFile(dst, data, 0o644); err != nil {
-			if errors.Is(err, ErrPathExists) {
-				continue
-			}
-			return "", "", TextFileSnapshot{}, err
-		}
-		SyncDirBestEffort(dir)
-		rel, err := relPathFromRoot(root, dst)
-		if err != nil {
-			return "", "", TextFileSnapshot{}, err
-		}
-		info, err := os.Stat(dst)
-		if err != nil {
-			return "", "", TextFileSnapshot{}, fmt.Errorf("读取副本文件状态失败: %w", err)
-		}
-		return rel, dst, TextFileSnapshot{
-			Content: content, Size: int64(len(content)), MtimeNs: info.ModTime().UnixNano(), Sha256: HashTextContent(data),
-		}, nil
+	_, dst, err := createExclusiveCollision(root, dir, strings.TrimSuffix(base, ext)+" (冲突副本)"+ext, data)
+	if err != nil {
+		return "", "", TextFileSnapshot{}, err
 	}
-	return "", "", TextFileSnapshot{}, fmt.Errorf("同名冲突副本过多，无法为 %s 分配可用文件名", origRelPath)
+	rel, err := filepath.Rel(root, dst)
+	if err != nil {
+		return "", "", TextFileSnapshot{}, fmt.Errorf("计算挂载内相对路径失败: %w", err)
+	}
+	rel = filepath.ToSlash(rel)
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", "", TextFileSnapshot{}, fmt.Errorf("目标路径越出挂载目录，已拒绝: %s", dst)
+	}
+	info, err := os.Stat(dst)
+	if err != nil {
+		return "", "", TextFileSnapshot{}, fmt.Errorf("读取副本文件状态失败: %w", err)
+	}
+	return rel, dst, TextFileSnapshot{Content: content, Size: int64(len(content)), MtimeNs: info.ModTime().UnixNano(), Sha256: HashTextContent(data)}, nil
 }
 
-// CreateSubdirInMount 在挂载内安全新建单层子目录。
 func CreateSubdirInMount(mountRoot, parentRelDir, dirName string) (string, error) {
 	if err := ValidateMountEntryName(dirName); err != nil {
 		return "", err
@@ -331,8 +312,8 @@ func CreateSubdirInMount(mountRoot, parentRelDir, dirName string) (string, error
 		return "", err
 	}
 	target := filepath.Join(parentAbs, dirName)
-	if within, err := RealPathWithin(root, target); err != nil || !within {
-		return "", fmt.Errorf("新建目录的目标真实路径越出挂载目录，已拒绝: %s", target)
+	if err := requireWithin(root, target, "新建目录的目标真实路径越出挂载目录，已拒绝"); err != nil {
+		return "", err
 	}
 	if _, err := os.Lstat(target); err == nil {
 		return "", fmt.Errorf("同名目录或文件已存在，已拒绝覆盖: %s", dirName)
@@ -342,9 +323,9 @@ func CreateSubdirInMount(mountRoot, parentRelDir, dirName string) (string, error
 	if err := os.Mkdir(target, 0o755); err != nil {
 		return "", fmt.Errorf("创建目录失败: %w", err)
 	}
-	if within, err := RealPathWithin(root, target); err != nil || !within {
+	if err := requireWithin(root, target, "新建目录后的真实路径越出挂载目录，已回滚"); err != nil {
 		_ = os.Remove(target)
-		return "", fmt.Errorf("新建目录后的真实路径越出挂载目录，已回滚: %s", target)
+		return "", err
 	}
 	SyncDirBestEffort(parentAbs)
 	if parentRel != "" {
@@ -353,7 +334,6 @@ func CreateSubdirInMount(mountRoot, parentRelDir, dirName string) (string, error
 	return dirName, nil
 }
 
-// EnsureSubdirsInMount 逐段校验并创建挂载内多级子目录。
 func EnsureSubdirsInMount(mountRoot, relDir string) error {
 	root, err := normalizeMountRoot(mountRoot)
 	if err != nil {
@@ -372,31 +352,28 @@ func EnsureSubdirsInMount(mountRoot, relDir string) error {
 			return err
 		}
 		cur = filepath.Join(cur, seg)
-		if within, err := RealPathWithin(root, cur); err != nil || !within {
-			return fmt.Errorf("子目录真实路径越出挂载目录，已拒绝创建: %s", cur)
+		if err := requireWithin(root, cur, "子目录真实路径越出挂载目录，已拒绝创建"); err != nil {
+			return err
 		}
-		info, statErr := os.Lstat(cur)
-		switch {
-		case statErr == nil:
+		if info, err := os.Lstat(cur); err == nil {
 			if info.Mode()&os.ModeSymlink != 0 {
 				return fmt.Errorf("子目录是符号链接，已拒绝继续写入: %s", cur)
 			}
 			if !info.IsDir() {
 				return fmt.Errorf("同名条目已存在但不是目录: %s", cur)
 			}
-		case os.IsNotExist(statErr):
+		} else if os.IsNotExist(err) {
 			if err := os.Mkdir(cur, 0o755); err != nil {
 				return fmt.Errorf("创建子目录失败: %w", err)
 			}
 			SyncDirBestEffort(filepath.Dir(cur))
-		default:
-			return fmt.Errorf("检查子目录失败: %w", statErr)
+		} else {
+			return fmt.Errorf("检查子目录失败: %w", err)
 		}
 	}
 	return nil
 }
 
-// CreateNewFileInMount 在挂载内独占新建文件，冲突自动避让。
 func CreateNewFileInMount(mountRoot, relDir, desiredFileName string, initialContent []byte) (string, string, error) {
 	if err := ValidateMountEntryName(desiredFileName); err != nil {
 		return "", "", err
@@ -405,37 +382,25 @@ func CreateNewFileInMount(mountRoot, relDir, desiredFileName string, initialCont
 	if err != nil {
 		return "", "", err
 	}
-	for n := 1; n <= 10000; n++ {
-		name := CollisionName(desiredFileName, n)
-		target := filepath.Join(dirAbs, name)
-		if within, err := RealPathWithin(root, target); err != nil || !within {
-			return "", "", fmt.Errorf("新建文件的目标真实路径越出挂载目录，已拒绝: %s", target)
-		}
-		if err := writeExclusiveFile(target, initialContent, 0o644); err != nil {
-			if errors.Is(err, ErrPathExists) {
-				continue
-			}
-			return "", "", err
-		}
-		SyncDirBestEffort(dirAbs)
-		if dirRel != "" {
-			return path.Join(dirRel, name), target, nil
-		}
-		return name, target, nil
+	name, dst, err := createExclusiveCollision(root, dirAbs, desiredFileName, initialContent)
+	if err != nil {
+		return "", "", err
 	}
-	return "", "", fmt.Errorf("同名文件过多，无法为 %s 分配可用文件名", desiredFileName)
+	if dirRel != "" {
+		return path.Join(dirRel, name), dst, nil
+	}
+	return name, dst, nil
 }
 
-// RenameFileInMount 在挂载内原地安全重命名文件（独占禁覆盖，支持仅大小写变更两步 rename）。
 func RenameFileInMount(mountRoot, oldRelPath, newFileName string) (string, string, error) {
-	root, oldAbsPath, err := resolveMountPath(mountRoot, oldRelPath)
+	root, oldAbs, err := resolveMountPath(mountRoot, oldRelPath)
 	if err != nil {
 		return "", "", err
 	}
 	if err := ValidateMountEntryName(newFileName); err != nil {
 		return "", "", err
 	}
-	oldInfo, err := os.Lstat(oldAbsPath)
+	oldInfo, err := os.Lstat(oldAbs)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", "", fmt.Errorf("原文件不存在，无法重命名: %s", oldRelPath)
@@ -445,26 +410,23 @@ func RenameFileInMount(mountRoot, oldRelPath, newFileName string) (string, strin
 	if !oldInfo.Mode().IsRegular() {
 		return "", "", fmt.Errorf("目标不是普通文件，暂不支持重命名: %s", oldRelPath)
 	}
-	dir := filepath.Dir(oldAbsPath)
-	if within, err := RealPathWithin(root, dir); err != nil || !within {
-		return "", "", fmt.Errorf("原文件所在目录真实路径越出挂载目录，已拒绝: %s", dir)
+	dir := filepath.Dir(oldAbs)
+	if err := requireWithin(root, dir, "原文件所在目录真实路径越出挂载目录，已拒绝"); err != nil {
+		return "", "", err
 	}
 	newAbs := filepath.Join(dir, newFileName)
-	if within, err := RealPathWithin(root, newAbs); err != nil || !within {
-		return "", "", fmt.Errorf("重命名目标真实路径越出挂载目录，已拒绝: %s", newFileName)
+	if err := requireWithin(root, newAbs, "重命名目标真实路径越出挂载目录，已拒绝"); err != nil {
+		return "", "", err
 	}
-	if newAbs == oldAbsPath {
-		return path.Clean(filepath.ToSlash(oldRelPath)), oldAbsPath, nil
+	if newAbs == oldAbs {
+		return path.Clean(filepath.ToSlash(oldRelPath)), oldAbs, nil
 	}
-	oldRelDir := path.Dir(path.Clean(filepath.ToSlash(oldRelPath)))
 	newRel := newFileName
-	if oldRelDir != "." {
+	if oldRelDir := path.Dir(path.Clean(filepath.ToSlash(oldRelPath))); oldRelDir != "." {
 		newRel = path.Join(oldRelDir, newFileName)
 	}
-
-	if targetInfo, statErr := os.Lstat(newAbs); statErr == nil &&
-		targetInfo.Mode()&os.ModeSymlink == 0 && oldInfo.Mode()&os.ModeSymlink == 0 &&
-		os.SameFile(oldInfo, targetInfo) && strings.EqualFold(filepath.Base(oldAbsPath), filepath.Base(newAbs)) {
+	if tInfo, err := os.Lstat(newAbs); err == nil && tInfo.Mode()&os.ModeSymlink == 0 && oldInfo.Mode()&os.ModeSymlink == 0 &&
+		os.SameFile(oldInfo, tInfo) && strings.EqualFold(filepath.Base(oldAbs), filepath.Base(newAbs)) {
 		tmp, err := os.CreateTemp(dir, ".assetry-rename-*")
 		if err != nil {
 			return "", "", fmt.Errorf("创建改大小写中转文件失败: %w", err)
@@ -476,11 +438,11 @@ func RenameFileInMount(mountRoot, oldRelPath, newFileName string) (string, strin
 		if err := os.Remove(tmpPath); err != nil {
 			return "", "", fmt.Errorf("清理改大小写中转文件失败: %w", err)
 		}
-		if err := os.Rename(oldAbsPath, tmpPath); err != nil {
+		if err := os.Rename(oldAbs, tmpPath); err != nil {
 			return "", "", fmt.Errorf("改大小写第一步改名失败: %w", err)
 		}
 		if err := os.Rename(tmpPath, newAbs); err != nil {
-			if undoErr := os.Rename(tmpPath, oldAbsPath); undoErr != nil {
+			if uErr := os.Rename(tmpPath, oldAbs); uErr != nil {
 				return "", "", fmt.Errorf("改大小写第二步改名失败: %v（回滚也失败，文件当前名为 %s）", err, tmpPath)
 			}
 			return "", "", fmt.Errorf("改大小写第二步改名失败: %w", err)
@@ -488,16 +450,15 @@ func RenameFileInMount(mountRoot, oldRelPath, newFileName string) (string, strin
 		SyncDirBestEffort(dir)
 		return newRel, newAbs, nil
 	}
-
-	if err := PlaceFileNoReplace(oldAbsPath, newAbs); err != nil {
+	if err := PlaceFileNoReplace(oldAbs, newAbs); err != nil {
 		if errors.Is(err, ErrPathExists) {
 			return "", "", fmt.Errorf("目标文件已存在，已拒绝覆盖: %s", newFileName)
 		}
 		return "", "", fmt.Errorf("重命名文件失败: %w", err)
 	}
 	SyncDirBestEffort(dir)
-	if within, err := RealPathWithin(root, newAbs); err != nil || !within {
-		return "", "", fmt.Errorf("重命名后的真实路径越出挂载目录（原文件已改名: %s）", newRel)
+	if err := requireWithin(root, newAbs, "重命名后的真实路径越出挂载目录"); err != nil {
+		return "", "", err
 	}
 	return newRel, newAbs, nil
 }

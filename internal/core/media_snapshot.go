@@ -9,26 +9,19 @@ import (
 	"assetry/internal/core/model"
 )
 
-type MediaEntry struct {
-	UID           string
-	Kind          model.AssetKind
-	Storage       string
-	LocalFilePath string
-	ThumbPath     string
-	MountRoot     string
-	MountRealRoot string
-	Version       int64
-}
-
-type MediaSnapshot struct {
-	HubMode      bool
-	HubDataDir   string
-	HubRealDir   string
-	ThumbsDir    string
-	ThumbsReal   string
-	ByUID        map[string]MediaEntry
-	ReadRevision int64
-}
+type (
+	MediaEntry struct {
+		UID, Storage, LocalFilePath, ThumbPath, MountRoot, MountRealRoot string
+		Kind                                                             model.AssetKind
+		Version                                                          int64
+	}
+	MediaSnapshot struct {
+		HubMode                                       bool
+		HubDataDir, HubRealDir, ThumbsDir, ThumbsReal string
+		ByUID                                         map[string]MediaEntry
+		ReadRevision                                  int64
+	}
+)
 
 func (s *LibraryStore) MediaSnapshot() *MediaSnapshot {
 	if s == nil {
@@ -36,12 +29,17 @@ func (s *LibraryStore) MediaSnapshot() *MediaSnapshot {
 	}
 	return s.mediaSnapshot.Load()
 }
-
 func (s *LibraryStore) ReadRevision() int64 {
 	if s == nil {
 		return 0
 	}
 	return s.searchRevision
+}
+func (s *LibraryStore) ReadItemsView() []model.AssetItem {
+	if s == nil {
+		return nil
+	}
+	return s.baseItems
 }
 
 func (s *LibraryStore) ItemMediaVersion(item model.AssetItem) int64 {
@@ -56,22 +54,14 @@ func (s *LibraryStore) ItemMediaVersion(item model.AssetItem) int64 {
 	return 1
 }
 
-func (s *LibraryStore) ReadItemsView() []model.AssetItem {
-	if s == nil {
-		return nil
-	}
-	return s.baseItems
-}
-
 func (s *LibraryStore) ensureItemIndexes() {
 	if s == nil {
 		return
 	}
 	n := len(s.baseItems)
-	if s.indexBuiltRev == s.searchRevision && s.indexBuiltLen == n && s.itemIndexByID != nil {
-		if n == 0 || (s.itemIndexByID[s.baseItems[0].ID] == 0 && s.itemIndexByID[s.baseItems[n-1].ID] == n-1) {
-			return
-		}
+	if s.indexBuiltRev == s.searchRevision && s.indexBuiltLen == n && s.itemIndexByID != nil &&
+		(n == 0 || (s.itemIndexByID[s.baseItems[0].ID] == 0 && s.itemIndexByID[s.baseItems[n-1].ID] == n-1)) {
+		return
 	}
 	byID, byUID := make(map[string]int, n), make(map[string]int, n)
 	for i := range s.baseItems {
@@ -104,8 +94,7 @@ func (s *LibraryStore) publishMediaSnapshot() {
 		s.mediaSnapshot.Store(&MediaSnapshot{ReadRevision: s.searchRevision})
 		return
 	}
-	hubDir := strings.TrimSpace(s.CurrentLocation.RootPath)
-	var thumbsDir, thumbsReal string
+	hubDir, thumbsDir, thumbsReal := strings.TrimSpace(s.CurrentLocation.RootPath), "", ""
 	if hubDir != "" {
 		thumbsDir = filepath.Join(hubDir, libfs.MetaDirName, "thumbs")
 		thumbsReal = resolveRealDir(thumbsDir)
@@ -123,26 +112,17 @@ func (s *LibraryStore) publishMediaSnapshot() {
 		if !ok {
 			continue
 		}
-		mountRoot := mountRootByID[item.MountID]
-		absPath := strings.TrimSpace(item.LocalFilePath)
+		mountRoot, absPath := mountRootByID[item.MountID], strings.TrimSpace(item.LocalFilePath)
 		if absPath == "" && mountRoot != "" && item.RelativePath != "" {
 			absPath = filepath.Join(mountRoot, filepath.FromSlash(item.RelativePath))
 		}
-		byUID[uid] = MediaEntry{
-			UID: uid, Kind: item.Kind, Storage: item.Storage, LocalFilePath: absPath,
-			ThumbPath: strings.TrimSpace(item.ThumbPath), MountRoot: mountRoot,
-			MountRealRoot: mountRealByID[item.MountID], Version: s.ItemMediaVersion(*item),
-		}
+		byUID[uid] = MediaEntry{UID: uid, Kind: item.Kind, Storage: item.Storage, LocalFilePath: absPath, ThumbPath: strings.TrimSpace(item.ThumbPath), MountRoot: mountRoot, MountRealRoot: mountRealByID[item.MountID], Version: s.ItemMediaVersion(*item)}
 	}
-	s.mediaSnapshot.Store(&MediaSnapshot{
-		HubMode: true, HubDataDir: hubDir, HubRealDir: resolveRealDir(hubDir),
-		ThumbsDir: thumbsDir, ThumbsReal: thumbsReal, ByUID: byUID, ReadRevision: s.searchRevision,
-	})
+	s.mediaSnapshot.Store(&MediaSnapshot{HubMode: true, HubDataDir: hubDir, HubRealDir: resolveRealDir(hubDir), ThumbsDir: thumbsDir, ThumbsReal: thumbsReal, ByUID: byUID, ReadRevision: s.searchRevision})
 }
 
 func resolveRealDir(dir string) string {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
+	if dir = strings.TrimSpace(dir); dir == "" {
 		return ""
 	}
 	if realPath, err := filepath.EvalSymlinks(dir); err == nil {

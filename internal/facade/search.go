@@ -13,6 +13,8 @@ import (
 	"assetry/internal/core/model"
 )
 
+const hybridVectorTopK = 200
+
 func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse, error) {
 	if strings.EqualFold(strings.TrimSpace(req.SearchMode), "hybrid") {
 		if query := strings.TrimSpace(req.Query); query != "" && s.store != nil {
@@ -23,21 +25,14 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 	}
 	return callStore(s, ctx, func(st *core.LibraryStore) (SearchResponse, error) {
 		rev := st.ReadRevision()
-		cacheKey := searchReqCacheKey(req)
-		entry, hit := s.searchCacheEntry(rev, cacheKey)
-		if !hit {
-			computed, err := s.computeSearchEntry(st, req)
-			if err != nil {
-				return SearchResponse{}, err
-			}
-			entry = computed
-			s.storeSearchCacheEntry(rev, cacheKey, entry)
+		entry, err := s.getOrComputeSearchEntry(st, rev, req)
+		if err != nil {
+			return SearchResponse{}, err
 		}
 		return s.searchPage(st, rev, req, entry), nil
 	})
 }
 
-// embedHybridQuery 在主线程外计算 hybrid 查询向量（短超时 2.5 秒）；失败由上层静默回落关键词。
 func (s *Service) embedHybridQuery(ctx context.Context, query string) ([]float32, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -47,45 +42,55 @@ func (s *Service) embedHybridQuery(ctx context.Context, query string) ([]float32
 	return s.store.EmbedTextForQuery(qctx, query)
 }
 
-const (
-	// hybridVectorTopK 是向量路取回的语义候选上限（融合后按 RRF 排序，分页在分组层完成）。
-	hybridVectorTopK = 200
-)
+func (s *Service) getOrComputeSearchEntry(st *core.LibraryStore, rev int64, req SearchRequest) (*searchCacheEntry, error) {
+	key := searchReqCacheKey(req)
+	if s.searchCache != nil && s.searchCacheRev == rev {
+		if entry, ok := s.searchCache[key]; ok {
+			return entry, nil
+		}
+	}
+	entry, err := s.computeSearchEntry(st, req)
+	if err != nil {
+		return nil, err
+	}
+	if s.searchCacheRev != rev || s.searchCache == nil {
+		s.searchCacheRev, s.searchCache, s.searchCacheKeys = rev, make(map[string]*searchCacheEntry, 8), s.searchCacheKeys[:0]
+	}
+	if _, exists := s.searchCache[key]; !exists {
+		for len(s.searchCacheKeys) >= maxSearchCacheEntries {
+			delete(s.searchCache, s.searchCacheKeys[0])
+			s.searchCacheKeys = s.searchCacheKeys[1:]
+		}
+		s.searchCacheKeys = append(s.searchCacheKeys, key)
+	}
+	s.searchCache[key] = entry
+	return entry, nil
+}
 
-// searchHybrid 执行关键词 + 向量 RRF 融合检索：关键词排名取缓存完整结果层，
-// 向量候选先经与关键词路相同的非文本筛选（范围/类/扩展名/标签/主色）过滤，再按 FuseRRF(k=60) 融合。
 func (s *Service) searchHybrid(ctx context.Context, req SearchRequest, queryVec []float32, queryModelKey string) (SearchResponse, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (SearchResponse, error) {
 		rev := st.ReadRevision()
-		cacheKey := searchReqCacheKey(req)
-		entry, hit := s.searchCacheEntry(rev, cacheKey)
-		if !hit {
-			computed, err := s.computeSearchEntry(st, req)
-			if err != nil {
-				return SearchResponse{}, err
-			}
-			entry = computed
-			s.storeSearchCacheEntry(rev, cacheKey, entry)
-		}
-		allowed, err := s.hybridAllowedItems(st, req)
+		entry, err := s.getOrComputeSearchEntry(st, rev, req)
 		if err != nil {
 			return SearchResponse{}, err
 		}
+		q, err := buildItemQuery(req)
+		if err != nil {
+			return SearchResponse{}, err
+		}
+		q.Text = ""
+		allowed := filterByTags(filterByExts(filterByRelPathPrefix(st.FilterItemsView(q), req), q.Exts), q.Tags)
 		allowedByDBID := make(map[int64]model.AssetItem, len(allowed))
 		for _, item := range allowed {
 			if dbID := hybridDBID(item); dbID > 0 {
 				allowedByDBID[dbID] = item
 			}
 		}
-		topK := hybridVectorTopK
-		if len(allowedByDBID) < topK {
-			topK = len(allowedByDBID)
-		}
 		var vectorIDs []int64
-		if snap := st.EmbeddingSnapshot(); snap != nil && topK > 0 {
-			for _, hitItem := range snap.SearchSimilar(core.EmbeddingSpaceText, queryModelKey, queryVec, topK, 0) {
-				if _, ok := allowedByDBID[hitItem.ItemID]; ok {
-					vectorIDs = append(vectorIDs, hitItem.ItemID)
+		if snap, topK := st.EmbeddingSnapshot(), min(hybridVectorTopK, len(allowedByDBID)); snap != nil && topK > 0 {
+			for _, h := range snap.SearchSimilar(core.EmbeddingSpaceText, queryModelKey, queryVec, topK, 0) {
+				if _, ok := allowedByDBID[h.ItemID]; ok {
+					vectorIDs = append(vectorIDs, h.ItemID)
 				}
 			}
 		}
@@ -96,49 +101,38 @@ func (s *Service) searchHybrid(ctx context.Context, req SearchRequest, queryVec 
 				fusedItems = append(fusedItems, item)
 			}
 		}
-		groups := model.GroupItems(fusedItems)
-		return s.paginateGroups(st, rev, req, groups, entry.AvailableExts, entry.TopTags), nil
+		return s.paginateGroups(st, rev, req, model.GroupItems(fusedItems), entry.AvailableExts, entry.TopTags), nil
 	})
 }
 
-// hybridAllowedItems 复算与关键词路同口径的非文本筛选集合（清空查询串、保留范围/类/扩展名/标签/主色/排序），
-// 供向量候选过滤使用，避免语义命中越出当前范围或筛选。
-func (s *Service) hybridAllowedItems(st *core.LibraryStore, req SearchRequest) ([]model.AssetItem, error) {
-	query, err := buildItemQuery(req)
-	if err != nil {
-		return nil, err
+func filterByExts(items []model.AssetItem, exts []string) []model.AssetItem {
+	if len(exts) == 0 {
+		return items
 	}
-	query.Text = ""
-	baseItems := filterByRelPathPrefix(st.FilterItemsView(query), req)
-	return applyExtAndTagFilters(baseItems, query), nil
+	extSet := make(map[string]bool, len(exts))
+	for _, e := range exts {
+		if norm := model.NormalizeExt(e); norm != "" {
+			extSet[norm] = true
+		}
+	}
+	out := make([]model.AssetItem, 0, len(items))
+	for _, it := range items {
+		if extSet[model.NormalizeExt(it.Ext)] {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
-// applyExtAndTagFilters 按扩展名与标签筛选叠加过滤（facet 统计口径与关键词路共用）。
-func applyExtAndTagFilters(items []model.AssetItem, query model.ItemQuery) []model.AssetItem {
-	out := items
-	if len(query.Exts) > 0 {
-		extSet := make(map[string]bool, len(query.Exts))
-		for _, e := range query.Exts {
-			if norm := model.NormalizeExt(e); norm != "" {
-				extSet[norm] = true
-			}
-		}
-		filtered := make([]model.AssetItem, 0, len(out))
-		for _, it := range out {
-			if extSet[model.NormalizeExt(it.Ext)] {
-				filtered = append(filtered, it)
-			}
-		}
-		out = filtered
+func filterByTags(items []model.AssetItem, tags []string) []model.AssetItem {
+	if len(tags) == 0 {
+		return items
 	}
-	if len(query.Tags) > 0 {
-		filtered := make([]model.AssetItem, 0, len(out))
-		for _, it := range out {
-			if itemHasAllTags(it.Tags, query.Tags) {
-				filtered = append(filtered, it)
-			}
+	out := make([]model.AssetItem, 0, len(items))
+	for _, it := range items {
+		if itemHasAllTags(it.Tags, tags) {
+			out = append(out, it)
 		}
-		out = filtered
 	}
 	return out
 }
@@ -150,49 +144,19 @@ func hybridDBID(item model.AssetItem) int64 {
 	}
 	var n int64
 	for i := 2; i < len(id); i++ {
-		c := id[i]
-		if c < '0' || c > '9' {
+		if id[i] < '0' || id[i] > '9' {
 			return 0
 		}
-		n = n*10 + int64(c-'0')
+		n = n*10 + int64(id[i]-'0')
 	}
 	return n
 }
 
-// searchCacheEntry 在修订一致时查两层缓存的完整结果层。
-func (s *Service) searchCacheEntry(rev int64, key string) (*searchCacheEntry, bool) {
-	if s.searchCache == nil || s.searchCacheRev != rev {
-		return nil, false
-	}
-	entry, ok := s.searchCache[key]
-	return entry, ok
-}
-
-func (s *Service) storeSearchCacheEntry(rev int64, key string, entry *searchCacheEntry) {
-	if s.searchCacheRev != rev || s.searchCache == nil {
-		s.searchCacheRev = rev
-		s.searchCache = make(map[string]*searchCacheEntry, 8)
-		s.searchCacheKeys = s.searchCacheKeys[:0]
-	}
-	if _, exists := s.searchCache[key]; !exists {
-		for len(s.searchCacheKeys) >= maxSearchCacheEntries {
-			oldest := s.searchCacheKeys[0]
-			delete(s.searchCache, oldest)
-			s.searchCacheKeys = s.searchCacheKeys[1:]
-		}
-		s.searchCacheKeys = append(s.searchCacheKeys, key)
-	}
-	s.searchCache[key] = entry
-}
-
-// searchPage 对完整分组按 offset/limit 切片构建当前页 DTO，并在同一修订下缓存页面结果。
 func (s *Service) searchPage(st *core.LibraryStore, rev int64, req SearchRequest, entry *searchCacheEntry) SearchResponse {
 	offset, limit := normalizePageBounds(req.Offset, req.Limit)
 	pk := searchPageKey{offset: offset, limit: limit}
-	if entry.Pages != nil {
-		if cached, ok := entry.Pages[pk]; ok {
-			return cached
-		}
+	if cached, ok := entry.Pages[pk]; ok {
+		return cached
 	}
 	resp := s.paginateGroups(st, rev, req, entry.Groups, entry.AvailableExts, entry.TopTags)
 	if entry.Pages == nil {
@@ -205,50 +169,32 @@ func (s *Service) searchPage(st *core.LibraryStore, rev int64, req SearchRequest
 }
 
 func normalizePageBounds(offset, limit int) (int, int) {
-	if offset < 0 {
-		offset = 0
-	}
+	offset = max(0, offset)
 	if limit <= 0 {
 		limit = defaultSearchLimit
-	} else if limit > maxSearchLimit {
-		limit = maxSearchLimit
 	}
-	return offset, limit
+	return offset, min(limit, maxSearchLimit)
 }
 
-// paginateGroups 对给定完整分组列表按 offset/limit 切片构建当前页 DTO（关键词与 hybrid 共用分页口径）。
 func (s *Service) paginateGroups(st *core.LibraryStore, rev int64, req SearchRequest, groups []model.ItemGroup, availableExts []ExtCountDTO, topTags []TagCountDTO) SearchResponse {
-	total := len(groups)
-	revision := strconv.FormatInt(rev, 10)
+	total, revision := len(groups), strconv.FormatInt(rev, 10)
 	offset, limit := normalizePageBounds(req.Offset, req.Limit)
 	if offset >= total {
-		return SearchResponse{
-			Groups: []ItemGroupDTO{}, Total: total,
-			AvailableExts: availableExts, TopTags: topTags,
-			Revision: revision, NextOffset: -1,
-		}
+		return SearchResponse{Groups: []ItemGroupDTO{}, Total: total, AvailableExts: availableExts, TopTags: topTags, Revision: revision, NextOffset: -1}
 	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
-	groupDTOs := make([]ItemGroupDTO, 0, end-offset)
-	for _, g := range groups[offset:end] {
-		groupDTOs = append(groupDTOs, s.buildGroupDTO(st, g))
+	end := min(offset+limit, total)
+	groupDTOs := make([]ItemGroupDTO, end-offset)
+	for i, g := range groups[offset:end] {
+		groupDTOs[i] = s.buildGroupDTO(st, g)
 	}
 	fillTextPreviewText(st, groupDTOs)
 	nextOffset := -1
 	if end < total {
 		nextOffset = end
 	}
-	return SearchResponse{
-		Groups: groupDTOs, Total: total,
-		AvailableExts: availableExts, TopTags: topTags,
-		Revision: revision, NextOffset: nextOffset,
-	}
+	return SearchResponse{Groups: groupDTOs, Total: total, AvailableExts: availableExts, TopTags: topTags, Revision: revision, NextOffset: nextOffset}
 }
 
-// computeSearchEntry 执行完整查询并产出不含分页的缓存层结果。
 func (s *Service) computeSearchEntry(st *core.LibraryStore, req SearchRequest) (*searchCacheEntry, error) {
 	query, err := buildItemQuery(req)
 	if err != nil {
@@ -256,64 +202,25 @@ func (s *Service) computeSearchEntry(st *core.LibraryStore, req SearchRequest) (
 	}
 	baseQuery := query
 	baseQuery.Exts, baseQuery.Tags = nil, nil
-	// 主色筛选与排序属于基础集合（facet 统计同口径），扩展/标签 facet 在此之后叠加并保持排序。
 	baseItems := filterByRelPathPrefix(st.FilterItemsView(baseQuery), req)
-
 	ecs := core.ExtCounts(baseItems)
 	extDTOs := make([]ExtCountDTO, len(ecs))
 	for i, ec := range ecs {
 		extDTOs[i] = ExtCountDTO{Ext: ec.Ext, Label: ec.Label, Count: ec.Count}
 	}
-
-	extItems := baseItems
-	if len(query.Exts) > 0 {
-		extSet := make(map[string]bool, len(query.Exts))
-		for _, e := range query.Exts {
-			if norm := model.NormalizeExt(e); norm != "" {
-				extSet[norm] = true
-			}
-		}
-		extItems = make([]model.AssetItem, 0, len(baseItems))
-		for _, it := range baseItems {
-			if extSet[model.NormalizeExt(it.Ext)] {
-				extItems = append(extItems, it)
-			}
-		}
-	}
-
+	extItems := filterByExts(baseItems, query.Exts)
 	topTags := core.TagCounts(extItems)
 	if len(topTags) > topTagLimit {
 		topTags = topTags[:topTagLimit]
 	}
-	tagDTOs := toTagCountDTOs(topTags)
-
-	matches := extItems
-	if len(query.Tags) > 0 {
-		matches = make([]model.AssetItem, 0, len(extItems))
-		for _, it := range extItems {
-			if itemHasAllTags(it.Tags, query.Tags) {
-				matches = append(matches, it)
-			}
+	matches := filterByTags(extItems, query.Tags)
+	matchIDs := make([]int64, 0, len(matches))
+	for _, it := range matches {
+		if dbID := hybridDBID(it); dbID > 0 {
+			matchIDs = append(matchIDs, dbID)
 		}
 	}
-
-	return &searchCacheEntry{
-		Groups:        model.GroupItems(matches),
-		AvailableExts: extDTOs,
-		TopTags:       tagDTOs,
-		MatchIDs:      matchDBIDs(matches),
-	}, nil
-}
-
-// matchDBIDs 把命中条目列表转为库内数字 id（保持顺序），供 hybrid 的 RRF 关键词排名使用。
-func matchDBIDs(items []model.AssetItem) []int64 {
-	out := make([]int64, 0, len(items))
-	for _, item := range items {
-		if dbID := hybridDBID(item); dbID > 0 {
-			out = append(out, dbID)
-		}
-	}
-	return out
+	return &searchCacheEntry{Groups: model.GroupItems(matches), AvailableExts: extDTOs, TopTags: toTagCountDTOs(topTags), MatchIDs: matchIDs}, nil
 }
 
 func toTagCountDTOs(tags []model.TagCount) []TagCountDTO {
@@ -324,20 +231,22 @@ func toTagCountDTOs(tags []model.TagCount) []TagCountDTO {
 	return out
 }
 
-// searchReqCacheKey 是不含 Offset/Limit 的基础筛选键（两层缓存的完整结果层键面）。
 func searchReqCacheKey(req SearchRequest) string {
 	var b strings.Builder
 	b.Grow(64)
-	b.WriteString(req.Scope)
-	b.WriteByte(0)
-	b.WriteString(req.MountUID)
-	b.WriteByte(0)
-	b.WriteString(req.RelPath)
-	b.WriteByte(0)
-	b.WriteString(req.Platform)
-	b.WriteByte(0)
-	b.WriteString(req.Query)
-	b.WriteByte(0)
+	writeSlice := func(vs []string) {
+		for i, v := range vs {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(v)
+		}
+		b.WriteByte(0)
+	}
+	for _, s := range []string{req.Scope, req.MountUID, req.RelPath, req.Platform, req.Query} {
+		b.WriteString(s)
+		b.WriteByte(0)
+	}
 	if req.ScopePinned {
 		b.WriteByte('1')
 	}
@@ -348,27 +257,9 @@ func searchReqCacheKey(req SearchRequest) string {
 	b.WriteByte(0)
 	b.WriteString(req.KindGroup)
 	b.WriteByte(0)
-	for i, v := range req.Exts {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(v)
-	}
-	b.WriteByte(0)
-	for i, v := range req.Tags {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(v)
-	}
-	b.WriteByte(0)
-	for i, v := range req.Colors {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(v)
-	}
-	b.WriteByte(0)
+	writeSlice(req.Exts)
+	writeSlice(req.Tags)
+	writeSlice(req.Colors)
 	b.WriteString(req.SortBy)
 	return b.String()
 }
@@ -387,8 +278,7 @@ func filterByRelPathPrefix(items []model.AssetItem, req SearchRequest) []model.A
 	if relPrefix == "" || (strings.TrimSpace(req.Query) != "" && !req.ScopePinned) {
 		return items
 	}
-	out := make([]model.AssetItem, 0, len(items))
-	slashPrefix := relPrefix + "/"
+	out, slashPrefix := make([]model.AssetItem, 0, len(items)), relPrefix+"/"
 	for _, it := range items {
 		norm := strings.Trim(filepath.ToSlash(strings.TrimSpace(it.RelativePath)), "/")
 		if norm == relPrefix || strings.HasPrefix(norm, slashPrefix) {
@@ -399,13 +289,11 @@ func filterByRelPathPrefix(items []model.AssetItem, req SearchRequest) []model.A
 }
 
 func buildItemQuery(req SearchRequest) (model.ItemQuery, error) {
-	query := strings.TrimSpace(req.Query)
-	scope := strings.ToLower(strings.TrimSpace(req.Scope))
+	query, scope := strings.TrimSpace(req.Query), strings.ToLower(strings.TrimSpace(req.Scope))
 	if scope == "" {
 		scope = "all"
 	}
-	filter := model.SidebarFilter{Kind: model.FilterAll}
-	untaggedOnly := false
+	filter, untaggedOnly := model.SidebarFilter{Kind: model.FilterAll}, false
 	switch scope {
 	case "all":
 	case "assets":
@@ -422,13 +310,12 @@ func buildItemQuery(req SearchRequest) (model.ItemQuery, error) {
 		return model.ItemQuery{}, fmt.Errorf("无效的检索范围: %q", req.Scope)
 	}
 	kindGroup := model.KindGroup(strings.TrimSpace(req.KindGroup))
-	if err := validateKindGroup(kindGroup); err != nil {
-		return model.ItemQuery{}, err
+	if kindGroup != model.KindGroupAll && !slices.Contains(model.AllKindGroups(), kindGroup) {
+		return model.ItemQuery{}, fmt.Errorf("无效的大类型分组: %q", kindGroup)
 	}
 	fullLibrary := query != "" && !req.ScopePinned && filter.Kind != model.FilterAll
 	if fullLibrary {
-		filter = model.SidebarFilter{Kind: model.FilterAll}
-		untaggedOnly = false
+		filter, untaggedOnly = model.SidebarFilter{Kind: model.FilterAll}, false
 	}
 	exts := append([]string(nil), req.Exts...)
 	if !fullLibrary && filter.Kind == model.FilterCollections {
@@ -438,47 +325,32 @@ func buildItemQuery(req SearchRequest) (model.ItemQuery, error) {
 	if req.AssetsOnly && filter.Kind != model.FilterCollections {
 		assetTier = model.AssetTierAsset
 	}
-	// 018 M2：排序键校验（空 = newest 默认）；非法键明确报错，不静默乱序。
 	sortBy := strings.TrimSpace(req.SortBy)
 	switch sortBy {
 	case "", "newest", "oldest", "name_asc", "name_desc", "size_desc":
 	default:
 		return model.ItemQuery{}, fmt.Errorf("无效的排序方式: %q（只允许 newest / oldest / name_asc / name_desc / size_desc）", req.SortBy)
 	}
-	// 018 M5：searchMode=hybrid 由 Search 入口先算查询向量再 RRF 融合；此处仅做模式合法性校验。
-	switch mode := strings.TrimSpace(req.SearchMode); mode {
+	switch strings.TrimSpace(req.SearchMode) {
 	case "", "keyword", "hybrid":
 	default:
 		return model.ItemQuery{}, fmt.Errorf("无效的检索模式: %q（只允许 keyword / hybrid）", req.SearchMode)
 	}
 	return model.ItemQuery{
-		Text: query, Filter: filter, UntaggedOnly: untaggedOnly,
-		AssetTier: assetTier, KindGroup: kindGroup, Exts: exts, Tags: normalizeTags(req.Tags),
-		Colors: normalizeTags(req.Colors), SortBy: sortBy,
+		Text: query, Filter: filter, UntaggedOnly: untaggedOnly, AssetTier: assetTier,
+		KindGroup: kindGroup, Exts: exts, Tags: normalizeTags(req.Tags), Colors: normalizeTags(req.Colors), SortBy: sortBy,
 	}, nil
 }
 
-func validateKindGroup(group model.KindGroup) error {
-	if group == model.KindGroupAll || slices.Contains(model.AllKindGroups(), group) {
-		return nil
-	}
-	return fmt.Errorf("无效的大类型分组: %q", group)
-}
-
 func (s *Service) buildGroupDTO(st *core.LibraryStore, group model.ItemGroup) ItemGroupDTO {
-	dto := ItemGroupDTO{
-		Key: group.Key, Cover: s.buildSummary(st, group.Cover), MemberCount: len(group.Members),
-		HasVideo: group.HasVideo, Tags: groupTagsOrEmpty(group), DisplayTitle: model.DisplayTitleForGroup(group),
-	}
-	// 019 悬停播：首个本地视频成员的媒体地址（封面本身为视频时即封面地址）。
+	dto := ItemGroupDTO{Key: group.Key, Cover: s.buildSummary(st, group.Cover), MemberCount: len(group.Members), HasVideo: group.HasVideo, Tags: groupTagsOrEmpty(group), DisplayTitle: model.DisplayTitleForGroup(group)}
 	for _, m := range group.Members {
-		if m.Kind != model.AssetKindVideo {
-			continue
+		if m.Kind == model.AssetKindVideo {
+			if itemAbsPath(st, m) != "" {
+				dto.HoverVideoURL = mediaScheme + "://item/" + m.UID + "?v=" + strconv.FormatInt(st.ItemMediaVersion(m), 10)
+			}
+			break
 		}
-		if itemAbsPath(st, m) != "" {
-			dto.HoverVideoURL = mediaScheme + "://item/" + m.UID + "?v=" + strconv.FormatInt(st.ItemMediaVersion(m), 10)
-		}
-		break
 	}
 	if dto.HoverVideoURL == "" && group.Cover.Kind == model.AssetKindVideo {
 		dto.HoverVideoURL = dto.Cover.MediaURL
@@ -487,24 +359,20 @@ func (s *Service) buildGroupDTO(st *core.LibraryStore, group model.ItemGroup) It
 }
 
 func (s *Service) buildSummary(st *core.LibraryStore, item model.AssetItem) ItemSummaryDTO {
-	absPath := itemAbsPath(st, item)
-	space := item.Space
+	absPath, space := itemAbsPath(st, item), item.Space
 	if space == "" {
 		space = model.ItemSpaceMount
 	}
 	dto := ItemSummaryDTO{
 		ID: item.ID, UID: item.UID, Title: item.Title, Kind: string(item.Kind), Ext: item.Ext,
-		SizeBytes: item.SizeBytes, PixelWidth: item.PixelWidth, PixelHeight: item.PixelHeight,
-		AspectRatio: item.AspectRatio, MountUID: item.MountUID, Space: string(space),
-		AssetTier: string(item.AssetTier), TierLocked: item.TierLocked, SourceURL: item.SourceURL,
-		CreatedAt: formatTime(item.CreatedAt), UpdatedAt: formatTime(item.UpdatedAt),
-		OCRStatus: string(item.OCR.Kind), Missing: item.FileHealth.Missing,
-		BlurHash: item.BlurHash,
+		SizeBytes: item.SizeBytes, PixelWidth: item.PixelWidth, PixelHeight: item.PixelHeight, AspectRatio: item.AspectRatio,
+		MountUID: item.MountUID, Space: string(space), AssetTier: string(item.AssetTier), TierLocked: item.TierLocked,
+		SourceURL: item.SourceURL, CreatedAt: formatTime(item.CreatedAt), UpdatedAt: formatTime(item.UpdatedAt),
+		OCRStatus: string(item.OCR.Kind), Missing: item.FileHealth.Missing, BlurHash: item.BlurHash,
 	}
 	if len(item.DominantColors) > 0 {
 		dto.DominantColors = append([]string(nil), item.DominantColors...)
 	}
-	// 019 富占位：笔记类用内存 Note 作正文节选（零额外查库）；文本文件正文不在内存条目里，不填充。
 	if item.Kind == model.AssetKindNote {
 		dto.PreviewText = truncatePreviewText(item.Note, 300)
 	}
@@ -515,8 +383,6 @@ func (s *Service) buildSummary(st *core.LibraryStore, item model.AssetItem) Item
 	if item.ThumbPath != "" || (item.Kind == model.AssetKindImage && absPath != "") {
 		dto.ThumbURL = mediaScheme + "://thumb/" + item.UID + verSuffix
 	}
-	// 本地 HTML 悬停实时预览（020）：仅 .html/.htm 且文件在盘时给沙箱 web 路由地址，
-	// 前端在卡片悬停时以沙箱 iframe 渲染；其余格式省略，前端回落静态缩略图。
 	if absPath != "" && item.Kind == model.AssetKindWeb {
 		switch strings.TrimPrefix(strings.ToLower(item.Ext), ".") {
 		case "html", "htm":
@@ -526,8 +392,6 @@ func (s *Service) buildSummary(st *core.LibraryStore, item model.AssetItem) Item
 	return dto
 }
 
-// fillTextPreviewText 为一组 DTO 中的 text/code 封面批量填正文节选（019 乙）；
-// 无正文的封面保持原样，前端回落 QL 缩略图。只在内存 DTO 上赋值，不产生额外缓存副本。
 func fillTextPreviewText(st *core.LibraryStore, groups []ItemGroupDTO) {
 	var ids []string
 	for _, g := range groups {
@@ -538,45 +402,37 @@ func fillTextPreviewText(st *core.LibraryStore, groups []ItemGroupDTO) {
 	if len(ids) == 0 {
 		return
 	}
-	excerpts := st.TextExcerpts(ids)
-	if len(excerpts) == 0 {
-		return
-	}
-	for i := range groups {
-		if ex, ok := excerpts[groups[i].Cover.ID]; ok {
-			groups[i].Cover.PreviewText = truncatePreviewText(ex, 600)
+	if excerpts := st.TextExcerpts(ids); len(excerpts) > 0 {
+		for i := range groups {
+			if ex, ok := excerpts[groups[i].Cover.ID]; ok {
+				groups[i].Cover.PreviewText = truncatePreviewText(ex, 600)
+			}
 		}
 	}
 }
 
-// truncatePreviewText 按 rune 截断富占位节选，超限加省略号。
 func truncatePreviewText(s string, maxRunes int) string {
 	s = strings.TrimSpace(s)
 	if maxRunes <= 0 {
 		return ""
 	}
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
-		return s
+	if runes := []rune(s); len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "…"
 	}
-	return string(runes[:maxRunes]) + "…"
+	return s
 }
 
-// GetItem 按条目 ID 或 UID 返回检查器详情。
-
 func (s *Service) buildGroupsForItems(st *core.LibraryStore, items []model.AssetItem) []ItemGroupDTO {
-	out := make([]ItemGroupDTO, 0, len(items))
-	seen := make(map[string]bool, len(items))
+	out, seen := make([]ItemGroupDTO, 0, len(items)), make(map[string]bool, len(items))
 	for _, item := range items {
 		group, ok := st.GroupForItem(item.ID)
 		if !ok || len(group.Members) == 0 {
 			group = model.ItemGroup{Key: item.ID, Cover: item, Members: []model.AssetItem{item}}
 		}
-		if seen[group.Key] {
-			continue
+		if !seen[group.Key] {
+			seen[group.Key] = true
+			out = append(out, s.buildGroupDTO(st, group))
 		}
-		seen[group.Key] = true
-		out = append(out, s.buildGroupDTO(st, group))
 	}
 	fillTextPreviewText(st, out)
 	return out

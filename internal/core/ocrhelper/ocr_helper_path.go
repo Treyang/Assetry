@@ -7,17 +7,10 @@ import (
 	"strings"
 )
 
-const (
-	OCRHelperEnvVar     = "ASSETRY_OCR_HELPER"
-	OCRHelperBinaryName = "assetry-ocr-helper"
-)
+const OCRHelperEnvVar, OCRHelperBinaryName = "ASSETRY_OCR_HELPER", "assetry-ocr-helper"
 
-var (
-	ocrHelperExecutableFn = os.Executable
-	ocrHelperDevPath      = filepath.Join("ocr-helper", ".build", "debug", OCRHelperBinaryName)
-)
+var ocrHelperExecutableFn, ocrHelperDevPath = os.Executable, filepath.Join("ocr-helper", ".build", "debug", OCRHelperBinaryName)
 
-// ResolveOCRHelperPath 按「环境变量 > 同目录 > 开发路径」解析 Swift Helper 可执行路径。
 func ResolveOCRHelperPath() (string, error) {
 	if custom := strings.TrimSpace(os.Getenv(OCRHelperEnvVar)); custom != "" {
 		if err := validateOCRHelperExecutable(custom); err != nil {
@@ -25,27 +18,22 @@ func ResolveOCRHelperPath() (string, error) {
 		}
 		return custom, nil
 	}
-	var candidates []string
+	var cands []string
 	if exe, err := ocrHelperExecutableFn(); err == nil && strings.TrimSpace(exe) != "" {
-		candidates = append(candidates,
-			filepath.Join(filepath.Dir(exe), OCRHelperBinaryName),
-			filepath.Join(filepath.Dir(filepath.Dir(exe)), "ocr-helper", ".build", "debug", OCRHelperBinaryName),
-		)
+		cands = append(cands, filepath.Join(filepath.Dir(exe), OCRHelperBinaryName), filepath.Join(filepath.Dir(filepath.Dir(exe)), "ocr-helper", ".build", "debug", OCRHelperBinaryName))
 	}
-	devPath := ocrHelperDevPath
-	if abs, err := filepath.Abs(devPath); err == nil {
-		devPath = abs
+	dev := ocrHelperDevPath
+	if abs, err := filepath.Abs(dev); err == nil {
+		dev = abs
 	}
-	candidates = append(candidates, devPath)
-	for _, c := range candidates {
+	cands = append(cands, dev)
+	for _, c := range cands {
 		if validateOCRHelperExecutable(c) == nil {
 			return c, nil
 		}
 	}
-	return "", fmt.Errorf("未找到 OCR Helper 可执行文件 %s：已尝试 %s；可用环境变量 %s 指向它，或先在 ocr-helper/ 下执行 swift build",
-		OCRHelperBinaryName, strings.Join(candidates, "、"), OCRHelperEnvVar)
+	return "", fmt.Errorf("未找到 OCR Helper 可执行文件 %s：已尝试 %s；可用环境变量 %s 指向它，或先在 ocr-helper/ 下执行 swift build", OCRHelperBinaryName, strings.Join(cands, "、"), OCRHelperEnvVar)
 }
-
 func validateOCRHelperExecutable(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {

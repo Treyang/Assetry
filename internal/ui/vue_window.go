@@ -21,20 +21,14 @@ import (
 )
 
 var (
-	vueStateChangedEvent     = mygo.NewEvent[map[string]string]("assetry:changed")
-	vueFileChangedEvent      = mygo.NewEvent[map[string]string]("assetry:file-changed")
-	vueOpenSettingsEvent     = mygo.NewEvent[map[string]string]("assetry:open-settings")
-	vueSelectItemEvent       = mygo.NewEvent[map[string]string]("assetry:select-item")
-	vueNoticeEvent           = mygo.NewEvent[map[string]string]("assetry:notice")
-	vueOpenPluginPageEvent   = mygo.NewEvent[map[string]string]("assetry:open-plugin-page")
-	vuePluginPageCloseEvent  = mygo.NewEvent[map[string]string]("assetry:plugin-page-close")
-	vuePluginPageResizeEvent = mygo.NewEvent[map[string]string]("assetry:plugin-page-resize")
-	vueLineFilterEvent       = mygo.NewEvent[map[string]string]("assetry:line-filter")
-	vuePaceChangedEvent      = mygo.NewEvent[paceChangedPayload]("assetry:pace-changed")
-	vueShellRegisterOnce     sync.Once
+	vueStateChangedEvent, vueFileChangedEvent         = mygo.NewEvent[map[string]string]("assetry:changed"), mygo.NewEvent[map[string]string]("assetry:file-changed")
+	vueOpenSettingsEvent, vueSelectItemEvent          = mygo.NewEvent[map[string]string]("assetry:open-settings"), mygo.NewEvent[map[string]string]("assetry:select-item")
+	vueNoticeEvent, vueOpenPluginPageEvent            = mygo.NewEvent[map[string]string]("assetry:notice"), mygo.NewEvent[map[string]string]("assetry:open-plugin-page")
+	vuePluginPageCloseEvent, vuePluginPageResizeEvent = mygo.NewEvent[map[string]string]("assetry:plugin-page-close"), mygo.NewEvent[map[string]string]("assetry:plugin-page-resize")
+	vueLineFilterEvent, vuePaceChangedEvent           = mygo.NewEvent[map[string]string]("assetry:line-filter"), mygo.NewEvent[paceChangedPayload]("assetry:pace-changed")
+	vueShellRegisterOnce                              sync.Once
 )
 
-// paceChangedPayload 是 018 冻结的 pace 事件载荷（与前端 html[data-motion-paused] 联动）。
 type paceChangedPayload struct {
 	Level          string `json:"level"`
 	Thermal        string `json:"thermal"`
@@ -48,8 +42,7 @@ func (a *AppController) buildFacadeService() *facade.Service {
 		return a.facadeSvc
 	}
 	a.facadeSvc = facade.NewService(facade.Options{
-		Store:     a.store,
-		RunOnMain: a.facadeRunOnMain,
+		Store: a.store, RunOnMain: a.facadeRunOnMain,
 		System: facade.SystemHooks{
 			OpenHandler: func(action, target string) error {
 				lower := strings.ToLower(strings.TrimSpace(target))
@@ -62,58 +55,32 @@ func (a *AppController) buildFacadeService() *facade.Service {
 				case "quicklook":
 					return mygo.Shell.PreviewItem(target)
 				default:
-					if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-						return mygo.Shell.OpenExternal(target)
-					}
-					return mygo.Shell.OpenPath(target)
+					return pick(strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://"), mygo.Shell.OpenExternal, mygo.Shell.OpenPath)(target)
 				}
 			},
 			ClipboardWriter: func(text string) error { mygo.Clipboard.WriteText(text); return nil },
-			DropIngest: func(paths []string, targetMountUID string) (int, error) {
-				return a.ingestDroppedPathsForMount(paths, targetMountUID)
-			},
-			RescanMount: func(mountUID string) error { a.scanSingleMountAsync(mountUID); return nil },
+			DropIngest:      a.ingestDroppedPathsForMount,
+			RescanMount:     func(uid string) error { a.scanSingleMountAsync(uid); return nil },
 			OnStateChanged: func(reason string) {
-				if reason == "hub:migrate" {
-					// Hub 数据目录迁移后按新目录重绑插件管理器并清空旧插件槽。
+				when(reason == "hub:migrate", func() {
 					a.initPluginManager()
 					a.clearPluginSlotOnRebind()
 					a.destroyPluginMiniSlot()
-					// 017 M4：截屏接管目标同步迁移到新数据目录的 screenshots/（original 不变）。
 					a.retargetCaptureAfterHubMigrate()
-				}
+				})
 				a.syncMountWatchers()
 				a.notifyVueStateChanged(reason)
 				a.invalidateNotch()
 			},
-			WatchDocument: func(itemID, absPath string) {
-				a.startDocumentWatch(itemID, absPath)
-			},
-			TextFileSaved: func(itemID, absPath string, mtimeNs int64) {
-				a.noteTextSaved(itemID, absPath, mtimeNs)
-			},
+			WatchDocument: a.startDocumentWatch, TextFileSaved: a.noteTextSaved,
 			GetBannerToast: func() string {
-				if a.view == nil {
-					return ""
-				}
-				return a.view.MainBannerToast
+				return pick(a.view != nil, func() string { return a.view.MainBannerToast }, func() string { return "" })()
 			},
-			GetDesktopIntegrationStatus: func() facade.DesktopIntegrationStatusDTO {
-				return a.facadeGetDesktopIntegrationStatus()
-			},
-			SetOpenAtLogin: func(enabled bool) (facade.DesktopIntegrationStatusDTO, error) {
-				return a.facadeSetOpenAtLogin(enabled)
-			},
+			GetDesktopIntegrationStatus: a.facadeGetDesktopIntegrationStatus, SetOpenAtLogin: a.facadeSetOpenAtLogin,
 		},
-		Background: facade.BackgroundHooks{
-			TriggerOCR:         func() { a.pumpOCR() },
-			TriggerAISummary:   func() { a.pumpAISummary() },
-			TriggerEmbeddings:  func() { a.pumpEmbeddings() },
-			BeginAIActionLocal: func() { a.beginInteractiveAILocal() },
-			EndAIActionLocal:   func() { a.endInteractiveAILocal() },
-		},
+		Background: facade.BackgroundHooks{TriggerOCR: a.pumpOCR, TriggerAISummary: a.pumpAISummary, TriggerEmbeddings: a.pumpEmbeddings, BeginAIActionLocal: a.beginInteractiveAILocal, EndAIActionLocal: a.endInteractiveAILocal},
 		Bridge: facade.BridgeHooks{
-			GetBridgeStatus: func() facade.BridgeStatusDTO { return a.bridgeStatusDTO() },
+			GetBridgeStatus: a.bridgeStatusDTO,
 			ResolvePairing: func(approve bool) error {
 				if a.bridge.pairing == nil {
 					return errors.New("当前没有等待审批的扩展配对请求")
@@ -132,44 +99,21 @@ func (a *AppController) buildFacadeService() *facade.Service {
 				return nil
 			},
 		},
-		Preference: facade.PreferenceHooks{
-			GetPreferences: func() facade.PreferencesDTO { return a.preferencesToFacadeDTO() },
-			SavePreferences: func(dto facade.PreferencesDTO) (facade.PreferencesDTO, error) {
-				return a.applyFacadePreferencesDTOValidated(dto)
-			},
-			SaveSmartViews: func(views []facade.SmartViewPresetDTO) ([]facade.SmartViewPresetDTO, error) {
-				return a.saveSmartViewsNow(views)
-			},
-		},
-		Plugin: facade.PluginHooks{
-			ListPlugins:        func() ([]facade.PluginInfoDTO, error) { return a.facadeListPlugins() },
-			RescanPlugins:      func() ([]facade.PluginInfoDTO, error) { return a.facadeRescanPlugins() },
-			EnablePlugin:       func(id string, perms []string) (facade.PluginInfoDTO, error) { return a.facadeEnablePlugin(id, perms) },
-			DisablePlugin:      func(id string) (facade.PluginInfoDTO, error) { return a.facadeDisablePlugin(id) },
-			UninstallPlugin:    func(id string, removeData bool) error { return a.facadeUninstallPlugin(id, removeData) },
-			SetMountPluginView: func(mountUID, viewKey string) error { return a.facadeSetMountPluginView(mountUID, viewKey) },
-			GetMountPluginView: func(mountUID string) (string, error) { return a.facadeGetMountPluginView(mountUID) },
-			SetPluginSlot:      func(req facade.PluginSlotRequest) error { a.setPluginSlot(req); return nil },
-		},
-		Capture: facade.CaptureHooks{
-			GetCaptureStatus: func() (facade.CaptureStatusDTO, error) { return a.facadeGetCaptureStatus() },
-			SetCaptureTakeover: func(req facade.SetCaptureTakeoverRequest) (facade.CaptureStatusDTO, error) {
-				return a.facadeSetCaptureTakeover(req)
-			},
-			RestoreScreencaptureNow: func() (facade.CaptureStatusDTO, error) { return a.facadeRestoreScreencaptureNow() },
-		},
+		Preference: facade.PreferenceHooks{GetPreferences: a.preferencesToFacadeDTO, SavePreferences: a.applyFacadePreferencesDTOValidated, SaveSmartViews: a.saveSmartViewsNow},
+		Plugin:     facade.PluginHooks{ListPlugins: a.facadeListPlugins, RescanPlugins: a.facadeRescanPlugins, EnablePlugin: a.facadeEnablePlugin, DisablePlugin: a.facadeDisablePlugin, UninstallPlugin: a.facadeUninstallPlugin, SetMountPluginView: a.facadeSetMountPluginView, GetMountPluginView: a.facadeGetMountPluginView, SetPluginSlot: func(req facade.PluginSlotRequest) error { a.setPluginSlot(req); return nil }},
+		Capture:    facade.CaptureHooks{GetCaptureStatus: a.facadeGetCaptureStatus, SetCaptureTakeover: a.facadeSetCaptureTakeover, RestoreScreencaptureNow: a.facadeRestoreScreencaptureNow},
 	})
 	return a.facadeSvc
 }
 
 func (a *AppController) bridgeStatusDTO() facade.BridgeStatusDTO {
 	dto := facade.BridgeStatusDTO{ErrorText: a.bridge.startErr}
-	if srv := a.bridge.server; srv != nil {
-		dto.Running, dto.Port, dto.PairedCount = true, srv.Port(), srv.PairingCount()
-	}
-	if p := a.bridge.pairing; p != nil {
-		dto.PendingPair = &facade.PendingPairDTO{ExtensionID: p.extensionID, ExtensionName: p.clientName}
-	}
+	when(a.bridge.server != nil, func() {
+		dto.Running, dto.Port, dto.PairedCount = true, a.bridge.server.Port(), a.bridge.server.PairingCount()
+	})
+	when(a.bridge.pairing != nil, func() {
+		dto.PendingPair = &facade.PendingPairDTO{ExtensionID: a.bridge.pairing.extensionID, ExtensionName: a.bridge.pairing.clientName}
+	})
 	return dto
 }
 
@@ -179,8 +123,8 @@ func (a *AppController) ingestDroppedPathsForMount(paths []string, targetMountUI
 	}
 	clean := make([]string, 0, len(paths))
 	for _, p := range paths {
-		if trimmed := strings.TrimSpace(p); trimmed != "" {
-			clean = append(clean, trimmed)
+		if t := strings.TrimSpace(p); t != "" {
+			clean = append(clean, t)
 		}
 	}
 	if len(clean) == 0 {
@@ -211,12 +155,7 @@ func (a *AppController) ensureVueShellProtocols() {
 	svc := a.buildFacadeService()
 	vueShellRegisterOnce.Do(func() {
 		mygo.BindAs("Assetry", svc)
-		handlers := map[string]http.Handler{
-			"assetry-app":       newVueAppAssetHandler(),
-			"assetry-media":     facade.NewMediaHandler(svc),
-			plugin.PluginScheme: &pluginProtocolDispatcher{ctrl: a},
-		}
-		for scheme, h := range handlers {
+		for scheme, h := range map[string]http.Handler{"assetry-app": newVueAppAssetHandler(), "assetry-media": facade.NewMediaHandler(svc), plugin.PluginScheme: &pluginProtocolDispatcher{ctrl: a}} {
 			if !mygo.Protocol.IsHandled(scheme) {
 				if err := mygo.Protocol.Handle(scheme, h); err != nil {
 					log.Printf("assetry/vue: 注册 %s 协议失败: %v", scheme, err)
@@ -232,130 +171,72 @@ func (a *AppController) showVueMainWindow() {
 	}
 	a.ensureVueShellProtocols()
 	if a.vueWin == nil {
-		// 017 M2-B 方案 A：主窗由 URL 型升级为 Content 型，原生布局并排承载
-		// 「受信 Vue ui.WebView（全屏）+ 单一复用 Untrusted 插件槽 ui.WebView（Vue 上报矩形贴位）」，
-		// 插件页永不进受信页面（禁 iframe）。窗口尺寸/标题栏/背景/状态键/关闭/聚焦/拖放能力保持不变。
-		a.vueWin = mygo.NewWindow(mygo.WindowOptions{
-			Title: core.AppName, Width: MainWindowWidth, Height: MainWindowHeight,
-			MinWidth: MainWindowMinW, MinHeight: MainWindowMinH,
-			TitleBarStyle: mygo.TitleBarHiddenInset, BackgroundColor: "#F7F5F0",
-			StateKey: "main-window", Content: ui.View(a.renderMainWindow),
-		})
-		vueWV, err := a.vueWin.NewWebView(mygo.WebViewOptions{URL: "assetry-app://app/", BackgroundColor: "#F7F5F0"})
-		if err != nil {
+		// Content 型主窗并排承载受信 Vue 与 Untrusted 插件槽（禁 iframe）。
+		a.vueWin = mygo.NewWindow(mygo.WindowOptions{Title: core.AppName, Width: MainWindowWidth, Height: MainWindowHeight, MinWidth: MainWindowMinW, MinHeight: MainWindowMinH, TitleBarStyle: mygo.TitleBarHiddenInset, BackgroundColor: "#F7F5F0", StateKey: "main-window", Content: ui.View(a.renderMainWindow)})
+		if vueWV, err := a.vueWin.NewWebView(mygo.WebViewOptions{URL: "assetry-app://app/", BackgroundColor: "#F7F5F0"}); err != nil {
 			log.Printf("assetry/vue: 创建受信 Vue WebView 失败: %v", err)
 		} else {
 			a.vueWebView = vueWV
 		}
-		a.vueWin.OnClose(func(e *mygo.CloseEvent) {
-			if !a.quitting {
-				e.PreventDefault()
-				a.vueWin.Hide()
-			}
-		})
-		a.vueWin.OnFocus(func() { a.onVueWindowFocus() })
-		a.vueWin.OnBlur(func() {
-			if m := a.paceMonitor(); m != nil {
-				m.SetFocused(false)
-			}
-		})
+		a.vueWin.OnClose(func(e *mygo.CloseEvent) { when(!a.quitting, func() { e.PreventDefault(); a.vueWin.Hide() }) })
+		a.vueWin.OnFocus(a.onVueWindowFocus)
+		a.vueWin.OnBlur(func() { when(a.paceMonitor() != nil, func() { a.paceMonitor().SetFocused(false) }) })
 		a.vueWin.OnFileDrop(func(e *mygo.FileDropEvent) {
-			if e != nil && len(e.Paths) > 0 {
-				mygo.RunOnMain(func() {
-					if _, err := a.ingestDroppedPathsForMount(e.Paths, ""); err != nil {
-						log.Printf("assetry/vue: 原生拖入文件失败: %v", err)
-					}
-				})
-			}
+			when(e != nil && len(e.Paths) > 0, func() { mygo.RunOnMain(func() { _, _ = a.ingestDroppedPathsForMount(e.Paths, "") }) })
 		})
 	}
 	a.vueWin.Show()
 	a.vueWin.Focus()
-	// 018 M2：主窗每次显示时补发当前 pace 决策（前端据此恢复动效暂停态）。
 	a.emitPaceChanged(a.paceDecision())
 	a.notifyVueStateChanged("show")
 }
 
-// renderMainWindow Content 型主窗渲染：受信 Vue WebView 全屏铺满，
-// 插件槽按 Vue 上报的逻辑矩形绝对定位叠加（不可见/零尺寸时不构建节点）。
 func (a *AppController) renderMainWindow(c *ui.Context) {
-	root := ui.Box(c).Fill().Background(ui.Hex("#F7F5F0"))
 	slot, slotWV := a.pluginSlotSnapshot()
-	root.Children(func() {
-		if a.vueWebView != nil && !a.vueWebView.IsDestroyed() {
-			ui.WebView(c, a.vueWebView).Fill()
-		}
-		if slot.Visible && slotWV != nil && !slotWV.IsDestroyed() && slot.Width > 0 && slot.Height > 0 {
-			ui.WebView(c, slotWV).Absolute().
-				Left(float32(slot.X)).Top(float32(slot.Y)).
-				Width(float32(slot.Width)).Height(float32(slot.Height)).
-				ZIndex(50)
-		}
+	ui.Box(c).Fill().Background(ui.Hex("#F7F5F0")).Children(func() {
+		when(wvAlive(a.vueWebView), func() { ui.WebView(c, a.vueWebView).Fill() })
+		when(slot.Visible && wvAlive(slotWV) && slot.Width > 0 && slot.Height > 0, func() {
+			ui.WebView(c, slotWV).Absolute().Left(float32(slot.X)).Top(float32(slot.Y)).Width(float32(slot.Width)).Height(float32(slot.Height)).ZIndex(50)
+		})
 	})
 }
 
-// emitVueEvent 向受信 Vue WebView 精确送达桌面事件（Content 型窗口下 EmitPage 直达该页；
-// 无 WebView 时回退窗口级 Emit 兼容旧路径）。
-func (a *AppController) emitVueEvent(ev *mygo.Event[map[string]string], payload map[string]string) {
+func emitVuePayload[T any](a *AppController, ev *mygo.Event[T], payload T) {
 	if a.quitting {
 		return
 	}
-	if a.vueWebView != nil && !a.vueWebView.IsDestroyed() {
+	if wvAlive(a.vueWebView) {
 		if pg := a.vueWebView.Page(); pg != nil {
 			_ = ev.EmitPage(pg, payload)
 			return
 		}
 	}
-	if a.vueWin != nil && !a.vueWin.IsDestroyed() {
-		_ = ev.Emit(a.vueWin, payload)
-	}
+	when(winAlive(a.vueWin), func() { _ = ev.Emit(a.vueWin, payload) })
 }
-
+func (a *AppController) emitVueEvent(ev *mygo.Event[map[string]string], payload map[string]string) {
+	emitVuePayload(a, ev, payload)
+}
 func (a *AppController) openVueSettings() {
 	a.showVueMainWindow()
-	if a.vueWin != nil && !a.quitting {
-		a.emitVueEvent(vueOpenSettingsEvent, map[string]string{"section": "general"})
-	}
+	when(a.vueWin != nil && !a.quitting, func() { a.emitVueEvent(vueOpenSettingsEvent, map[string]string{"section": "general"}) })
 }
-
 func (a *AppController) openVueItem(itemID string) {
 	a.showVueMainWindow()
-	if a.vueWin != nil && !a.quitting && strings.TrimSpace(itemID) != "" {
-		a.emitVueEvent(vueSelectItemEvent, map[string]string{"itemId": itemID})
-	}
+	when(a.vueWin != nil && !a.quitting && strings.TrimSpace(itemID) != "", func() { a.emitVueEvent(vueSelectItemEvent, map[string]string{"itemId": itemID}) })
 }
-
 func (a *AppController) notifyVueStateChanged(reason string) {
-	if a.vueWin != nil && !a.quitting {
+	when(a.vueWin != nil && !a.quitting, func() {
 		a.emitVueEvent(vueStateChangedEvent, map[string]string{"reason": reason})
-		// 库变更同步给已授权 assets:read 的活跃插件页（assets.changed）。
 		a.notifyPluginAssetsChanged(reason)
-	}
+	})
 }
-
 func (a *AppController) notifyVueNotice(msg string) {
-	if a.vueWin != nil && !a.quitting && strings.TrimSpace(msg) != "" {
-		a.emitVueEvent(vueNoticeEvent, map[string]string{"message": msg})
-	}
+	when(a.vueWin != nil && !a.quitting && strings.TrimSpace(msg) != "", func() { a.emitVueEvent(vueNoticeEvent, map[string]string{"message": msg}) })
 }
-
-// emitPaceChanged 向受信 Vue WebView 推送系统负载决策（assetry:pace-changed）。
 func (a *AppController) emitPaceChanged(d pace.Decision) {
-	if a.quitting || a.vueWin == nil || a.vueWin.IsDestroyed() {
-		return
-	}
-	payload := paceChangedPayload{
-		Level: string(d.Level), Thermal: string(d.Thermal),
-		MemoryPressure: string(d.MemoryPressure), OnBattery: d.OnBattery,
-		MotionPaused: d.MotionPaused,
-	}
-	if a.vueWebView != nil && !a.vueWebView.IsDestroyed() {
-		if pg := a.vueWebView.Page(); pg != nil {
-			_ = vuePaceChangedEvent.EmitPage(pg, payload)
-			return
-		}
-	}
-	_ = vuePaceChangedEvent.Emit(a.vueWin, payload)
+	when(!a.quitting && winAlive(a.vueWin), func() {
+		emitVuePayload(a, vuePaceChangedEvent, paceChangedPayload{Level: string(d.Level), Thermal: string(d.Thermal), MemoryPressure: string(d.MemoryPressure), OnBattery: d.OnBattery, MotionPaused: d.MotionPaused})
+	})
 }
 
 func newVueAppAssetHandler() http.Handler {
@@ -365,7 +246,7 @@ func newVueAppAssetHandler() http.Handler {
 			http.Error(w, "前端资源加载失败: "+err.Error(), http.StatusInternalServerError)
 		})
 	}
-	fileServer := http.FileServer(http.FS(distFS))
+	fs := http.FileServer(http.FS(distFS))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -377,14 +258,12 @@ func newVueAppAssetHandler() http.Handler {
 			return
 		}
 		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-		if clean == "" || clean == "." {
-			clean = "index.html"
-		}
+		clean = pick(clean == "" || clean == ".", "index.html", clean)
 		if f, err := distFS.Open(clean); err == nil {
 			info, statErr := f.Stat()
 			_ = f.Close()
 			if statErr == nil && !info.IsDir() {
-				fileServer.ServeHTTP(w, r)
+				fs.ServeHTTP(w, r)
 				return
 			}
 		}
@@ -392,12 +271,11 @@ func newVueAppAssetHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		indexBytes, err := iofs.ReadFile(distFS, "index.html")
-		if err != nil {
-			http.NotFound(w, r)
+		if b, err := iofs.ReadFile(distFS, "index.html"); err == nil {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(b)
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(indexBytes)
+		http.NotFound(w, r)
 	})
 }

@@ -24,7 +24,6 @@ type proxyRule struct {
 	host, suffix string
 	cidr         *net.IPNet
 }
-
 type systemProxy struct {
 	httpEnabled, httpsEnabled, socksEnabled, pacEnabled bool
 	httpHost, httpsHost, socksHost                      string
@@ -37,15 +36,14 @@ func (p systemProxy) manualProxyEnabled() bool {
 }
 
 func (p systemProxy) matchesException(host string) bool {
-	lowered := strings.ToLower(strings.Trim(host, "[]"))
-	ip := net.ParseIP(lowered)
-	for _, rule := range p.exceptions {
-		if rule.cidr != nil {
-			if ip != nil && rule.cidr.Contains(ip) {
+	l := strings.ToLower(strings.Trim(host, "[]"))
+	ip := net.ParseIP(l)
+	for _, r := range p.exceptions {
+		if r.cidr != nil {
+			if ip != nil && r.cidr.Contains(ip) {
 				return true
 			}
-		} else if (rule.host != "" && lowered == rule.host) ||
-			(rule.suffix != "" && (lowered == rule.suffix || strings.HasSuffix(lowered, "."+rule.suffix))) {
+		} else if (r.host != "" && l == r.host) || (r.suffix != "" && (l == r.suffix || strings.HasSuffix(l, "."+r.suffix))) {
 			return true
 		}
 	}
@@ -69,8 +67,7 @@ func (p systemProxy) proxyForURL(target *url.URL) *url.URL {
 }
 
 func buildProxyURL(scheme, host string, port int) *url.URL {
-	host = strings.TrimSpace(host)
-	if host == "" || port < 1 || port > 65535 {
+	if host = strings.TrimSpace(host); host == "" || port < 1 || port > 65535 {
 		return nil
 	}
 	return &url.URL{Scheme: scheme, Host: net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))}
@@ -78,80 +75,73 @@ func buildProxyURL(scheme, host string, port int) *url.URL {
 
 func parseScutilProxy(output string) systemProxy {
 	var cfg systemProxy
-	inExceptions := false
+	inEx := false
 	for _, line := range strings.Split(output, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || trimmed == "<dictionary> {" {
+		t := strings.TrimSpace(line)
+		if t == "" || t == "<dictionary> {" {
 			continue
 		}
-		if strings.Contains(trimmed, "<array>") {
-			inExceptions = strings.TrimSpace(strings.SplitN(trimmed, ":", 2)[0]) == "ExceptionsList"
+		if strings.Contains(t, "<array>") {
+			inEx = strings.TrimSpace(strings.SplitN(t, ":", 2)[0]) == "ExceptionsList"
 			continue
 		}
-		if trimmed == "}" || trimmed == "}," {
-			inExceptions = false
+		if t == "}" || t == "}," {
+			inEx = false
 			continue
 		}
-		key, val, ok := splitScutilPair(trimmed)
+		k, v, ok := strings.Cut(t, " : ")
 		if !ok {
-			continue
+			if k, v, ok = strings.Cut(t, ":"); !ok {
+				continue
+			}
 		}
-		if inExceptions {
-			if rule, ok := parseProxyException(val); ok {
-				cfg.exceptions = append(cfg.exceptions, rule)
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if inEx {
+			if r, ok := parseProxyException(v); ok {
+				cfg.exceptions = append(cfg.exceptions, r)
 			}
 			continue
 		}
-		switch key {
+		switch k {
 		case "HTTPEnable":
-			cfg.httpEnabled = val == "1"
+			cfg.httpEnabled = v == "1"
 		case "HTTPProxy":
-			cfg.httpHost = val
+			cfg.httpHost = v
 		case "HTTPPort":
-			cfg.httpPort, _ = strconv.Atoi(val)
+			cfg.httpPort, _ = strconv.Atoi(v)
 		case "HTTPSEnable":
-			cfg.httpsEnabled = val == "1"
+			cfg.httpsEnabled = v == "1"
 		case "HTTPSProxy":
-			cfg.httpsHost = val
+			cfg.httpsHost = v
 		case "HTTPSPort":
-			cfg.httpsPort, _ = strconv.Atoi(val)
+			cfg.httpsPort, _ = strconv.Atoi(v)
 		case "SOCKSEnable":
-			cfg.socksEnabled = val == "1"
+			cfg.socksEnabled = v == "1"
 		case "SOCKSProxy":
-			cfg.socksHost = val
+			cfg.socksHost = v
 		case "SOCKSPort":
-			cfg.socksPort, _ = strconv.Atoi(val)
+			cfg.socksPort, _ = strconv.Atoi(v)
 		case "ProxyAutoConfigEnable":
-			cfg.pacEnabled = val == "1"
+			cfg.pacEnabled = v == "1"
 		}
 	}
 	return cfg
 }
 
-func splitScutilPair(line string) (string, string, bool) {
-	if idx := strings.Index(line, " : "); idx >= 0 {
-		return strings.TrimSpace(line[:idx]), strings.TrimSpace(line[idx+3:]), true
-	}
-	if idx := strings.Index(line, ":"); idx >= 0 {
-		return strings.TrimSpace(line[:idx]), strings.TrimSpace(line[idx+1:]), true
-	}
-	return "", "", false
-}
-
 func parseProxyException(raw string) (proxyRule, bool) {
-	value := strings.TrimSpace(strings.TrimSuffix(raw, ","))
-	if value == "" || strings.ContainsAny(value, "<>") {
+	v := strings.TrimSpace(strings.TrimSuffix(raw, ","))
+	if v == "" || strings.ContainsAny(v, "<>") {
 		return proxyRule{}, false
 	}
-	if strings.Contains(value, "/") {
-		_, network, err := net.ParseCIDR(value)
-		return proxyRule{cidr: network}, err == nil
+	if strings.Contains(v, "/") {
+		_, netw, err := net.ParseCIDR(v)
+		return proxyRule{cidr: netw}, err == nil
 	}
-	if strings.HasPrefix(value, "*.") {
-		suffix := strings.ToLower(strings.TrimPrefix(value, "*."))
-		return proxyRule{suffix: suffix}, suffix != ""
+	if sfx, ok := strings.CutPrefix(v, "*."); ok {
+		sfx = strings.ToLower(sfx)
+		return proxyRule{suffix: sfx}, sfx != ""
 	}
-	return proxyRule{host: strings.ToLower(strings.Trim(value, "[]"))}, true
+	return proxyRule{host: strings.ToLower(strings.Trim(v, "[]"))}, true
 }
 
 func runScutilProxy(ctx context.Context, path string, timeout time.Duration) (string, error) {
@@ -161,13 +151,13 @@ func runScutilProxy(ctx context.Context, path string, timeout time.Duration) (st
 	if timeout <= 0 {
 		timeout = defaultScutilTimeout
 	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	rCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	output, err := exec.CommandContext(runCtx, path, scutilProxyArguments).Output()
+	out, err := exec.CommandContext(rCtx, path, scutilProxyArguments).Output()
 	if err != nil {
 		return "", fmt.Errorf("执行 %s --proxy 失败: %w", path, err)
 	}
-	return string(output), nil
+	return string(out), nil
 }
 
 func (f *ImageFetcher) systemProxyConfig(ctx context.Context) (systemProxy, bool) {
@@ -178,29 +168,21 @@ func (f *ImageFetcher) systemProxyConfig(ctx context.Context) (systemProxy, bool
 		return f.proxyCache, f.proxyCacheOK
 	}
 	f.proxyLoadedAt, f.proxyCacheOK, f.proxyCache = now, false, systemProxy{}
-	if output, err := f.opts.RunScutil(ctx); err == nil {
-		f.proxyCache, f.proxyCacheOK = parseScutilProxy(output), true
+	if out, err := f.opts.RunScutil(ctx); err == nil {
+		f.proxyCache, f.proxyCacheOK = parseScutilProxy(out), true
 	}
 	return f.proxyCache, f.proxyCacheOK
 }
 
-func (f *ImageFetcher) envProxyFor(target *url.URL) (*url.URL, bool) {
-	if f.envProxyOverride != nil {
-		return f.envProxyOverride(target), true
-	}
-	if !envProxyConfigured() {
-		return nil, false
-	}
-	proxy, err := http.ProxyFromEnvironment(&http.Request{URL: target})
-	if err != nil {
-		return nil, true
-	}
-	return proxy, true
-}
-
 func (f *ImageFetcher) proxyForRequest(ctx context.Context, target *url.URL) (*url.URL, bool) {
-	if proxy, configured := f.envProxyFor(target); configured {
-		return proxy, false
+	if f.envProxyOverride != nil {
+		return f.envProxyOverride(target), false
+	}
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			p, _ := http.ProxyFromEnvironment(&http.Request{URL: target})
+			return p, false
+		}
 	}
 	cfg, ok := f.systemProxyConfig(ctx)
 	if !ok || cfg.matchesException(target.Hostname()) {
@@ -210,13 +192,4 @@ func (f *ImageFetcher) proxyForRequest(ctx context.Context, target *url.URL) (*u
 		return cfg.proxyForURL(target), false
 	}
 	return nil, cfg.pacEnabled
-}
-
-func envProxyConfigured() bool {
-	for _, key := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
-		if strings.TrimSpace(os.Getenv(key)) != "" {
-			return true
-		}
-	}
-	return false
 }

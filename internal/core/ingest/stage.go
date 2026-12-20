@@ -1,8 +1,6 @@
 package ingest
 
 import (
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -16,6 +14,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 )
 
 const (
@@ -29,22 +30,18 @@ var (
 	ErrIngestStuck              = errors.New("磁盘写入卡住了，请检查外接盘")
 	ErrIngestCanceled           = errors.New("收容已取消")
 	ErrIngestLibraryUnavailable = errors.New("资产库尚未就绪，无法收容")
-
-	ingestTempSeq    atomic.Int64
-	commonIngestGate = NewIngestGate(ingestConcurrency, ingestStuckLimit)
+	ingestTempSeq               atomic.Int64
+	commonIngestGate            = NewIngestGate(ingestConcurrency, ingestStuckLimit)
 )
 
 func CommonIngestGate() *IngestGate { return commonIngestGate }
 
-// IngestRuntime 负责单库代号对应的在途落位表、落位互斥锁与取消计数协调。
 type IngestRuntime struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	placeMu  sync.Mutex
-	mu       sync.Mutex
-	inflight map[string]struct{}
-	active   atomic.Int32
-	cleaning atomic.Int32
+	ctx              context.Context
+	cancel           context.CancelFunc
+	placeMu, mu      sync.Mutex
+	inflight         map[string]struct{}
+	active, cleaning atomic.Int32
 }
 
 func NewIngestRuntime() *IngestRuntime {
@@ -75,22 +72,11 @@ func (r *IngestRuntime) CleaningCount() int32 {
 	}
 	return r.cleaning.Load()
 }
-func (r *IngestRuntime) addActive() {
-	if r != nil {
-		r.active.Add(1)
+func decFloorZero(a *atomic.Int32) {
+	if a.Add(-1) < 0 {
+		a.Store(0)
 	}
 }
-func (r *IngestRuntime) doneActive() {
-	if r != nil && r.active.Add(-1) < 0 {
-		r.active.Store(0)
-	}
-}
-func (r *IngestRuntime) decCleaning() {
-	if r != nil && r.cleaning.Add(-1) < 0 {
-		r.cleaning.Store(0)
-	}
-}
-
 func (r *IngestRuntime) setInflight(key string, add bool) {
 	if r == nil || key == "" {
 		return
@@ -103,18 +89,10 @@ func (r *IngestRuntime) setInflight(key string, add bool) {
 	}
 	r.mu.Unlock()
 }
-
-func (r *IngestRuntime) addInflight(name string) {
-	if name != "" {
-		r.setInflight(IngestRelPathForName(name), true)
-	}
-}
 func (r *IngestRuntime) RemoveInflight(relPath string) { r.setInflight(relPath, false) }
-
 func MountInflightKey(mountID int64, relPath string) string {
 	return fmt.Sprintf("m:%d:%s", mountID, filepath.ToSlash(strings.TrimSpace(relPath)))
 }
-
 func (r *IngestRuntime) RegisterMountInflight(mountID int64, relPath string) {
 	if mountID > 0 && strings.TrimSpace(relPath) != "" {
 		r.setInflight(MountInflightKey(mountID, relPath), true)
@@ -134,7 +112,6 @@ func (r *IngestRuntime) IsMountPathInflight(mountID int64, relPath string) bool 
 	r.mu.Unlock()
 	return ok
 }
-
 func (r *IngestRuntime) InflightSnapshot() map[string]struct{} {
 	if r == nil {
 		return nil
@@ -142,17 +119,15 @@ func (r *IngestRuntime) InflightSnapshot() map[string]struct{} {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make(map[string]struct{}, len(r.inflight))
-	for key := range r.inflight {
-		out[key] = struct{}{}
+	for k := range r.inflight {
+		out[k] = struct{}{}
 	}
 	return out
 }
-
 func IngestRelPathForName(name string) string {
 	return filepath.ToSlash(filepath.Join(libfs.FilesDirName, name))
 }
 
-// IngestGate 控制进程级并发写盘槽位与卡死上限。
 type IngestGate struct {
 	slots chan struct{}
 	stuck atomic.Int32
@@ -162,7 +137,6 @@ type IngestGate struct {
 func NewIngestGate(concurrency, stuckLimit int) *IngestGate {
 	return &IngestGate{slots: make(chan struct{}, max(concurrency, 1)), limit: int32(stuckLimit)}
 }
-
 func (g *IngestGate) acquire(ctx context.Context) error {
 	if g == nil {
 		return nil
@@ -181,33 +155,20 @@ func (g *IngestGate) acquire(ctx context.Context) error {
 		return ctx.Err()
 	}
 }
-
 func (g *IngestGate) release() {
-	if g == nil {
-		return
-	}
-	select {
-	case <-g.slots:
-	default:
+	if g != nil {
+		select {
+		case <-g.slots:
+		default:
+		}
 	}
 }
-
 func (g *IngestGate) StuckExceeded() bool { return g != nil && g.stuck.Load() > g.limit }
 func (g *IngestGate) StuckCount() int32 {
 	if g == nil {
 		return 0
 	}
 	return g.stuck.Load()
-}
-func (g *IngestGate) enterStuck() {
-	if g != nil {
-		g.stuck.Add(1)
-	}
-}
-func (g *IngestGate) leaveStuck() {
-	if g != nil && g.stuck.Add(-1) < 0 {
-		g.stuck.Store(0)
-	}
 }
 
 type IngestIOHooks struct {
@@ -240,10 +201,10 @@ func (h *IngestIOHooks) beforeChunk(ctx context.Context) error {
 		return ctx.Err()
 	}
 	if h.ChunkDelay > 0 {
-		timer := time.NewTimer(h.ChunkDelay)
-		defer timer.Stop()
+		t := time.NewTimer(h.ChunkDelay)
+		defer t.Stop()
 		select {
-		case <-timer.C:
+		case <-t.C:
 		case <-ctx.Done():
 		}
 	}
@@ -255,43 +216,49 @@ type ingestIO struct {
 	hooks *IngestIOHooks
 }
 
-func (reader ingestIO) context() context.Context {
-	if reader.ctx == nil {
+func (r ingestIO) context() context.Context {
+	if r.ctx == nil {
 		return context.Background()
 	}
-	return reader.ctx
+	return r.ctx
 }
 
-func (reader ingestIO) hashFile(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("打开文件计算 sha256 失败: %w", err)
-	}
-	defer f.Close()
-	return reader.hashReader(f)
-}
-
-func (reader ingestIO) hashReader(r io.Reader) (string, error) {
+func (r ingestIO) copyAndHash(in io.Reader, out io.Writer) (string, error) {
 	h := sha256.New()
+	dst := io.Writer(h)
+	if out != nil {
+		dst = io.MultiWriter(out, h)
+	}
 	buf := make([]byte, ingestCopyChunkSize)
 	for {
-		n, readErr := r.Read(buf)
+		n, readErr := in.Read(buf)
 		if n > 0 {
-			if err := reader.hooks.beforeChunk(reader.context()); err != nil {
+			if err := r.hooks.beforeChunk(r.context()); err != nil {
 				return "", err
 			}
-			h.Write(buf[:n])
+			if _, wErr := dst.Write(buf[:n]); wErr != nil {
+				return "", fmt.Errorf("写入临时文件失败: %w", wErr)
+			}
 		}
 		if errors.Is(readErr, io.EOF) {
 			return hex.EncodeToString(h.Sum(nil)), nil
 		}
 		if readErr != nil {
-			return "", fmt.Errorf("读取文件计算 sha256 失败: %w", readErr)
+			return "", fmt.Errorf("读取文件失败: %w", readErr)
 		}
 	}
 }
 
-func (reader ingestIO) writeReaderChunked(dst string, in io.Reader) (string, error) {
+func (r ingestIO) hashFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("打开文件计算 sha256 失败: %w", err)
+	}
+	defer f.Close()
+	return r.copyAndHash(f, nil)
+}
+
+func (r ingestIO) writeReaderChunked(dst string, in io.Reader) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return "", fmt.Errorf("创建临时目录失败: %w", err)
 	}
@@ -302,28 +269,10 @@ func (reader ingestIO) writeReaderChunked(dst string, in io.Reader) (string, err
 		}
 		return "", fmt.Errorf("创建临时文件失败: %w", err)
 	}
-	h := sha256.New()
-	writer := io.MultiWriter(out, h)
-	buf := make([]byte, ingestCopyChunkSize)
-	for {
-		n, readErr := in.Read(buf)
-		if n > 0 {
-			if err := reader.hooks.beforeChunk(reader.context()); err != nil {
-				_ = out.Close()
-				return "", libfs.RemoveResidual(dst, err)
-			}
-			if _, wErr := writer.Write(buf[:n]); wErr != nil {
-				_ = out.Close()
-				return "", libfs.RemoveResidual(dst, fmt.Errorf("写入临时文件失败: %w", wErr))
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil {
-			_ = out.Close()
-			return "", libfs.RemoveResidual(dst, fmt.Errorf("读取待复制文件失败: %w", readErr))
-		}
+	sum, err := r.copyAndHash(in, out)
+	if err != nil {
+		_ = out.Close()
+		return "", libfs.RemoveResidual(dst, err)
 	}
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
@@ -332,49 +281,59 @@ func (reader ingestIO) writeReaderChunked(dst string, in io.Reader) (string, err
 	if err := out.Close(); err != nil {
 		return "", libfs.RemoveResidual(dst, fmt.Errorf("关闭临时文件失败: %w", err))
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return sum, nil
 }
 
-func (reader ingestIO) copyFile(src, dst string) (string, error) {
-	in, err := os.Open(src)
-	if err != nil {
-		return "", fmt.Errorf("打开待复制文件失败: %w", err)
-	}
-	defer in.Close()
-	return reader.writeReaderChunked(dst, in)
-}
-
-func (reader ingestIO) writeBytes(tmpPath string, data []byte) (string, error) {
-	return reader.writeReaderChunked(tmpPath, bytes.NewReader(data))
-}
-
-func (reader ingestIO) stageManagedFile(src, staged string) (string, string, error) {
-	if reader.hooks == nil || !reader.hooks.CloneFails {
-		if err := libfs.TryCloneFile(src, staged); err == nil {
+func (r ingestIO) stageManagedFile(src, staged string) (string, string, error) {
+	if r.hooks == nil || !r.hooks.CloneFails {
+		if libfs.TryCloneFile(src, staged) == nil {
 			if err := libfs.FsyncFile(staged); err != nil {
 				return "", "", libfs.RemoveResidual(staged, err)
 			}
-			sum, err := reader.hashFile(staged)
+			sum, err := r.hashFile(staged)
 			if err != nil {
 				return "", "", libfs.RemoveResidual(staged, err)
 			}
 			return sum, libfs.CopyStrategyClone, nil
 		}
 	}
-	sum, err := reader.copyFile(src, staged)
+	in, err := os.Open(src)
+	if err != nil {
+		return "", "", fmt.Errorf("打开待复制文件失败: %w", err)
+	}
+	defer in.Close()
+	sum, err := r.writeReaderChunked(staged, in)
 	if err != nil {
 		return "", "", err
 	}
 	return sum, libfs.CopyStrategyCopy, nil
 }
 
+func stageAndPlaceImageBytes(ctx context.Context, ticket *IngestTicket, prefix string, seq int64, data []byte, rawName string) (name, relPath, targetPath, sum string, info os.FileInfo, err error) {
+	diskIO := ingestIO{ctx: ctx, hooks: ticket.Hooks}
+	tmpPath := filepath.Join(ticket.Loc.TmpDirPath(), fmt.Sprintf("%s-%d-%d.tmp", prefix, ticket.Now.UnixNano(), seq))
+	if sum, err = diskIO.writeReaderChunked(tmpPath, bytes.NewReader(data)); err != nil {
+		return "", "", "", "", nil, fmt.Errorf("写入暂存图片失败: %w", err)
+	}
+	if name, relPath, targetPath, err = placeIngestStaged(ticket, diskIO, tmpPath, rawName); err != nil {
+		return "", "", "", "", nil, libfs.RemoveResidual(tmpPath, fmt.Errorf("提交入库图片失败: %w", err))
+	}
+	if err = diskIO.context().Err(); err != nil {
+		return "", "", "", "", nil, errors.Join(err, discardPlacedTarget(ticket, targetPath, relPath))
+	}
+	if info, err = os.Stat(targetPath); err != nil {
+		return "", "", "", "", nil, errors.Join(fmt.Errorf("读取刚写入的图片失败: %w", err), discardPlacedTarget(ticket, targetPath, relPath))
+	}
+	return name, relPath, targetPath, sum, info, nil
+}
+
 func placeIngestStaged(ticket *IngestTicket, diskIO ingestIO, stagedPath, rawName string) (name, relPath, targetPath string, err error) {
 	if ticket == nil {
 		return "", "", "", errors.New("收容票据缺失，无法落位")
 	}
-	isMountTarget := ticket.MountID > 0 && strings.TrimSpace(ticket.MountRoot) != ""
+	isMount := ticket.MountID > 0 && strings.TrimSpace(ticket.MountRoot) != ""
 	place := func() (string, string, string, error) {
-		if isMountTarget {
+		if isMount {
 			n, pErr := libfs.PlaceStagedFileIntoDir(ticket.MountRoot, stagedPath, rawName)
 			if pErr != nil {
 				return "", "", "", pErr
@@ -396,23 +355,22 @@ func placeIngestStaged(ticket *IngestTicket, diskIO ingestIO, stagedPath, rawNam
 	if err := diskIO.context().Err(); err != nil {
 		return "", "", "", err
 	}
-	name, relPath, targetPath, err = place()
-	if err != nil {
+	if name, relPath, targetPath, err = place(); err != nil {
 		return "", "", "", err
 	}
-	if isMountTarget {
+	if isMount {
 		rt.RegisterMountInflight(ticket.MountID, relPath)
 	} else {
-		rt.addInflight(name)
+		rt.setInflight(IngestRelPathForName(name), true)
 	}
 	return name, relPath, targetPath, nil
 }
 
 func discardPlacedTarget(ticket *IngestTicket, targetPath, relPath string) error {
-	var errs []error
+	var err error
 	if targetPath != "" {
-		if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
-			errs = append(errs, fmt.Errorf("%w: %v（残留文件: %s）", libfs.ErrIngestCleanup, err, targetPath))
+		if rErr := os.Remove(targetPath); rErr != nil && !os.IsNotExist(rErr) {
+			err = fmt.Errorf("%w: %v（残留文件: %s）", libfs.ErrIngestCleanup, rErr, targetPath)
 		}
 	}
 	if ticket != nil && ticket.Runtime != nil {
@@ -422,7 +380,7 @@ func discardPlacedTarget(ticket *IngestTicket, targetPath, relPath string) error
 			ticket.Runtime.RemoveInflight(relPath)
 		}
 	}
-	return errors.Join(errs...)
+	return err
 }
 
 type ingestSlot struct {
@@ -442,20 +400,18 @@ type ingestResult struct {
 }
 
 type ingestRunner struct {
-	job        *IngestJob
-	ticket     *IngestTicket
-	ctx        context.Context
-	gate       *IngestGate
-	slot       *ingestSlot
-	ch         chan ingestResult
-	stuck      atomic.Bool
-	workerDone atomic.Bool
+	job               *IngestJob
+	ticket            *IngestTicket
+	ctx               context.Context
+	gate              *IngestGate
+	slot              *ingestSlot
+	ch                chan ingestResult
+	stuck, workerDone atomic.Bool
 }
 
 func (j *IngestJob) Transition(from, to int32) bool {
 	return j != nil && j.state.CompareAndSwap(from, to)
 }
-
 func (j *IngestJob) abandon() bool {
 	if j == nil {
 		return false
@@ -470,13 +426,11 @@ func (j *IngestJob) abandon() bool {
 		}
 	}
 }
-
 func (j *IngestJob) RejectCommit() {
 	if j != nil && !j.state.CompareAndSwap(StateCommitting, StateAbandoned) {
 		j.abandon()
 	}
 }
-
 func (j *IngestJob) Finish() {
 	if j == nil || !j.finished.CompareAndSwap(false, true) {
 		return
@@ -488,7 +442,7 @@ func (j *IngestJob) Finish() {
 		j.cancel()
 	}
 	if j.Ticket != nil && j.Ticket.Runtime != nil {
-		j.Ticket.Runtime.doneActive()
+		decFloorZero(&j.Ticket.Runtime.active)
 	}
 }
 
@@ -503,7 +457,7 @@ func initIngestJob(job *IngestJob, ticket *IngestTicket, watchCtx context.Contex
 		job.stopWatch = context.AfterFunc(watchCtx, job.cancel)
 	}
 	if ticket != nil && ticket.Runtime != nil {
-		ticket.Runtime.addActive()
+		ticket.Runtime.active.Add(1)
 	}
 	return job
 }
@@ -513,34 +467,31 @@ func NewIngestJob(ticket *IngestTicket, batch *IngestBatch, sourcePath string, d
 	if batch != nil {
 		watchCtx = batch.Ctx()
 	}
-	return initIngestJob(&IngestJob{
-		Ticket: ticket, Batch: batch, SourcePath: sourcePath,
-		ImageBytes: data, ImageExt: ext, IsImage: isImage,
-	}, ticket, watchCtx)
+	return initIngestJob(&IngestJob{Ticket: ticket, Batch: batch, SourcePath: sourcePath, ImageBytes: data, ImageExt: ext, IsImage: isImage}, ticket, watchCtx)
 }
 
 func NewExternalIngestJob(ctx context.Context, ticket *IngestTicket) *IngestJob {
 	return initIngestJob(&IngestJob{Ticket: ticket, IsImage: true}, ticket, ctx)
 }
 
-// RunIngestJob 阶段 1：在后台安全执行写盘、哈希、独占落位与正文抽取。
 func RunIngestJob(job *IngestJob) (*PreparedIngest, error) {
 	if job == nil || job.Ticket == nil {
 		return nil, errors.New("收容任务缺少票据")
 	}
-	runner := &ingestRunner{job: job, ticket: job.Ticket, ctx: job.ctx}
-	return executeIngestPrepare(job, runner.prepare)
+	r := &ingestRunner{job: job, ticket: job.Ticket, ctx: job.ctx}
+	return executeIngestPrepare(job, func(context.Context) (*PreparedIngest, error) {
+		if r.job.IsImage {
+			return r.prepareImageBytes()
+		}
+		return r.prepareFile()
+	})
 }
 
 func executeIngestPrepare(job *IngestJob, prepareFn func(context.Context) (*PreparedIngest, error)) (*PreparedIngest, error) {
 	if job == nil || job.Ticket == nil {
 		return nil, errors.New("收容任务缺少票据")
 	}
-	abort := func(err error) (*PreparedIngest, error) {
-		job.abandon()
-		job.Finish()
-		return nil, err
-	}
+	abort := func(err error) (*PreparedIngest, error) { job.abandon(); job.Finish(); return nil, err }
 	ticket := job.Ticket
 	if ticket.Runtime == nil || ticket.Gate == nil {
 		return abort(errors.New("收容任务缺少调度句柄"))
@@ -555,13 +506,9 @@ func executeIngestPrepare(job *IngestJob, prepareFn func(context.Context) (*Prep
 	if err := ticket.Gate.acquire(ctx); err != nil {
 		return abort(fmt.Errorf("%w: %v", ErrIngestCanceled, err))
 	}
-	runner := &ingestRunner{
-		job: job, ticket: ticket, ctx: ctx, gate: ticket.Gate,
-		slot: &ingestSlot{gate: ticket.Gate}, ch: make(chan ingestResult, 1),
-	}
+	runner := &ingestRunner{job: job, ticket: ticket, ctx: ctx, gate: ticket.Gate, slot: &ingestSlot{gate: ticket.Gate}, ch: make(chan ingestResult, 1)}
 	runner.slot.held.Store(true)
 	go runner.workWith(prepareFn)
-
 	finish := func(res ingestResult) (*PreparedIngest, error) {
 		runner.slot.release()
 		if res.err != nil {
@@ -578,60 +525,57 @@ func executeIngestPrepare(job *IngestJob, prepareFn func(context.Context) (*Prep
 				runner.declareStuck()
 				runner.slot.release()
 				job.Finish()
-				cancelErr := ctx.Err()
-				if cancelErr == nil {
-					cancelErr = context.Canceled
+				cErr := ctx.Err()
+				if cErr == nil {
+					cErr = context.Canceled
 				}
-				return nil, fmt.Errorf("%w: %v", ErrIngestCanceled, cancelErr)
+				return nil, fmt.Errorf("%w: %v", ErrIngestCanceled, cErr)
 			}
 			return finish(<-runner.ch)
 		}
 	}
-
+	var batchDone <-chan struct{}
+	if job.Batch != nil {
+		batchDone = job.Batch.Ctx().Done()
+	}
 	select {
 	case res := <-runner.ch:
 		return finish(res)
 	case <-ctx.Done():
 		return waitCanceled()
-	case <-job.batchDone():
+	case <-batchDone:
 		return waitCanceled()
 	}
 }
 
-func (j *IngestJob) batchDone() <-chan struct{} {
-	if j == nil || j.Batch == nil {
-		return nil
+func (r *ingestRunner) clearStuck() {
+	if r.stuck.CompareAndSwap(true, false) {
+		if r.gate != nil {
+			decFloorZero(&r.gate.stuck)
+		}
+		if r.ticket != nil && r.ticket.Runtime != nil {
+			decFloorZero(&r.ticket.Runtime.cleaning)
+		}
 	}
-	return j.Batch.Ctx().Done()
 }
 
 func (r *ingestRunner) declareStuck() {
 	if !r.stuck.CompareAndSwap(false, true) {
 		return
 	}
-	r.gate.enterStuck()
+	if r.gate != nil {
+		r.gate.stuck.Add(1)
+	}
 	if r.ticket != nil && r.ticket.Runtime != nil {
 		r.ticket.Runtime.cleaning.Add(1)
 	}
-	if r.workerDone.Load() && r.stuck.CompareAndSwap(true, false) {
-		r.gate.leaveStuck()
-		if r.ticket != nil {
-			r.ticket.Runtime.decCleaning()
-		}
-	}
-}
-
-func (r *ingestRunner) finishStuck() {
-	r.workerDone.Store(true)
-	if r.stuck.CompareAndSwap(true, false) {
-		r.gate.leaveStuck()
-		if r.ticket != nil {
-			r.ticket.Runtime.decCleaning()
-		}
+	if r.workerDone.Load() {
+		r.clearStuck()
 	}
 }
 
 func (r *ingestRunner) workWith(prepareFn func(context.Context) (*PreparedIngest, error)) {
+	defer func() { r.workerDone.Store(true); r.clearStuck() }()
 	prepared, err := prepareFn(r.ctx)
 	if err != nil {
 		if r.ctx != nil && r.ctx.Err() != nil {
@@ -639,39 +583,27 @@ func (r *ingestRunner) workWith(prepareFn func(context.Context) (*PreparedIngest
 		}
 		r.job.abandon()
 		r.ch <- ingestResult{err: err}
-		r.finishStuck()
 		return
 	}
 	if prepared != nil && prepared.Job == nil {
 		prepared.Job = r.job
 	}
 	if !r.job.Transition(StatePreparing, StateReady) {
-		discardErr := prepared.discardFiles()
+		dErr := prepared.discardFiles()
 		r.job.Finish()
 		retErr := fmt.Errorf("%w: 准备结果已过期", ErrIngestCanceled)
-		if discardErr != nil {
-			retErr = fmt.Errorf("%w；%w", retErr, discardErr)
+		if dErr != nil {
+			retErr = fmt.Errorf("%w；%w", retErr, dErr)
 		}
 		r.ch <- ingestResult{err: retErr}
-		r.finishStuck()
 		return
 	}
 	r.ch <- ingestResult{prepared: prepared}
-	r.finishStuck()
-}
-
-func (r *ingestRunner) prepare(context.Context) (*PreparedIngest, error) {
-	if r.job.IsImage {
-		return r.prepareImageBytes()
-	}
-	return r.prepareFile()
 }
 
 func (r *ingestRunner) prepareFile() (*PreparedIngest, error) {
 	job, ticket := r.job, r.job.Ticket
-	loc := ticket.Loc
-	diskIO := ingestIO{ctx: r.ctx, hooks: ticket.Hooks}
-
+	loc, diskIO := ticket.Loc, ingestIO{ctx: r.ctx, hooks: ticket.Hooks}
 	absPath, err := filepath.Abs(job.SourcePath)
 	if err != nil {
 		return &PreparedIngest{Ticket: ticket, Job: job, Skipped: true}, nil
@@ -680,15 +612,12 @@ func (r *ingestRunner) prepareFile() (*PreparedIngest, error) {
 	if err != nil || info.IsDir() || info.Size() <= 0 {
 		return &PreparedIngest{Ticket: ticket, Job: job, Skipped: true}, nil
 	}
-	ext := strings.ToLower(filepath.Ext(absPath))
-	base := filepath.Base(absPath)
+	ext, base := strings.ToLower(filepath.Ext(absPath)), filepath.Base(absPath)
 	title := strings.TrimSuffix(base, filepath.Ext(base))
 	if title == "" {
 		title = base
 	}
-	kind := model.AssetKindFromFileExt(ext)
-
-	targetLoc := loc
+	kind, targetLoc := model.AssetKindFromFileExt(ext), loc
 	if ticket.MountID > 0 && strings.TrimSpace(ticket.MountRoot) != "" {
 		targetLoc = libfs.NewLibraryLocation(ticket.MountRoot)
 	}
@@ -701,14 +630,12 @@ func (r *ingestRunner) prepareFile() (*PreparedIngest, error) {
 		if err != nil {
 			return nil, fmt.Errorf("计算原地索引文件 sha256 失败: %w", err)
 		}
-		body := ExtractBodyForKind(kind, absPath, info)
 		item := BuildFileItemForKind(absPath, ext, kind, title, info.Size(), ticket.Now)
 		ticket.applyMountMeta(&item, model.ItemSpaceMount)
-		rec := ItemRecordFor(item, "in_place", libfs.RelPathFromRoot(targetLoc, absPath), title, ext, info, absPath, "", body)
+		rec := ItemRecordFor(item, "in_place", libfs.RelPathFromRoot(targetLoc, absPath), title, ext, info, absPath, "", ExtractBodyForKind(kind, absPath, info))
 		rec.Sha256 = sum
 		return &PreparedIngest{Ticket: ticket, Job: job, Record: rec}, nil
 	}
-
 	stagedPath := filepath.Join(loc.TmpDirPath(), fmt.Sprintf("ingest-%d-%d.tmp", ticket.Now.UnixNano(), ingestTempSeq.Add(1)))
 	sum, strategy, err := diskIO.stageManagedFile(absPath, stagedPath)
 	if err != nil {
@@ -726,55 +653,35 @@ func (r *ingestRunner) prepareFile() (*PreparedIngest, error) {
 	ticket.applyMountMeta(&item, model.ItemSpaceMount)
 	rec := ItemRecordFor(item, "managed", relPath, title, ext, info, absPath, "", body)
 	rec.Sha256 = sum
-	return &PreparedIngest{
-		Ticket: ticket, Job: job, Storage: "managed", RelativePath: relPath,
-		TargetPath: targetPath, CopyStrategy: strategy, Record: rec, Placed: true,
-	}, nil
+	return &PreparedIngest{Ticket: ticket, Job: job, Storage: "managed", RelativePath: relPath, TargetPath: targetPath, CopyStrategy: strategy, Record: rec, Placed: true}, nil
 }
 
 func (r *ingestRunner) prepareImageBytes() (*PreparedIngest, error) {
 	job, ticket := r.job, r.job.Ticket
-	diskIO := ingestIO{ctx: r.ctx, hooks: ticket.Hooks}
 	if len(job.ImageBytes) == 0 {
 		return &PreparedIngest{Ticket: ticket, Job: job, Skipped: true}, nil
 	}
 	ext := strings.TrimSpace(job.ImageExt)
 	if ext == "" {
-		normalized, ok := NormalizeImageExt("", job.ImageBytes)
-		if !ok {
+		var ok bool
+		if ext, ok = NormalizeImageExt("", job.ImageBytes); !ok {
 			return nil, errors.New("图片格式无法识别（仅支持 PNG / JPEG / GIF / TIFF 数据）")
 		}
-		ext = normalized
 	}
 	rawName := strings.TrimSpace(job.ImageFileName)
 	if rawName == "" {
 		rawName = fmt.Sprintf("剪贴板-%s%s", ticket.Now.Format("20060102-150405.000"), ext)
 	}
-	tmpPath := filepath.Join(ticket.Loc.TmpDirPath(), fmt.Sprintf("paste-%d-%d.tmp", ticket.Now.UnixNano(), ingestTempSeq.Add(1)))
-	sum, err := diskIO.writeBytes(tmpPath, job.ImageBytes)
+	name, relPath, targetPath, sum, info, err := stageAndPlaceImageBytes(r.ctx, ticket, "paste", ingestTempSeq.Add(1), job.ImageBytes, rawName)
 	if err != nil {
 		return nil, err
-	}
-	name, relPath, targetPath, err := placeIngestStaged(ticket, diskIO, tmpPath, rawName)
-	if err != nil {
-		return nil, libfs.RemoveResidual(tmpPath, err)
-	}
-	if err := r.ctx.Err(); err != nil {
-		return nil, errors.Join(err, discardPlacedTarget(ticket, targetPath, relPath))
-	}
-	info, err := os.Stat(targetPath)
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("读取刚写入的图片失败: %w", err), discardPlacedTarget(ticket, targetPath, relPath))
 	}
 	title := strings.TrimSuffix(name, filepath.Ext(name))
 	item := BuildFileItemForKind(targetPath, ext, model.AssetKindImage, title, info.Size(), ticket.Now)
 	ticket.applyMountMeta(&item, model.ItemSpaceMount)
 	rec := ItemRecordFor(item, "managed", relPath, title, ext, info, "", "", "")
 	rec.Sha256 = sum
-	return &PreparedIngest{
-		Ticket: ticket, Job: job, Storage: "managed", RelativePath: relPath,
-		TargetPath: targetPath, Record: rec, Placed: true,
-	}, nil
+	return &PreparedIngest{Ticket: ticket, Job: job, Storage: "managed", RelativePath: relPath, TargetPath: targetPath, Record: rec, Placed: true}, nil
 }
 
 func (p *PreparedIngest) discardFiles() error {

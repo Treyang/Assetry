@@ -3,30 +3,43 @@ package core
 import (
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
+const smallDBIDCacheSize = 4096
+
+var smallDBIDs = func() [smallDBIDCacheSize]string {
+	var t [smallDBIDCacheSize]string
+	for i := range t {
+		t[i] = "a-" + strconv.Itoa(i)
+	}
+	return t
+}()
+
+func dbItemID(id int64) string {
+	if id >= 0 && id < smallDBIDCacheSize {
+		return smallDBIDs[id]
+	}
+	return "a-" + strconv.FormatInt(id, 10)
+}
+
+func itemDBID(item model.AssetItem) int64 { return parseDBID(item.ID) }
+
 func itemTagIDs(stmts []sqlite.Statement, item model.AssetItem) []sqlite.Statement {
-	tags := append([]string(nil), item.Tags...)
-	sort.Strings(tags)
-	dbID := itemDBID(item)
+	tags, dbID := slices.Clone(item.Tags), itemDBID(item)
+	slices.Sort(tags)
 	for _, tag := range tags {
 		stmts = append(stmts, sqlite.Statement{SQL: `INSERT OR IGNORE INTO tags(name) VALUES (?)`, Args: []any{tag}})
 	}
 	for _, tag := range tags {
-		stmts = append(stmts, sqlite.Statement{
-			SQL:  `INSERT OR IGNORE INTO item_tags(item_id, tag_id) SELECT ?, (SELECT id FROM tags WHERE name = ?)`,
-			Args: []any{dbID, tag},
-		})
+		stmts = append(stmts, sqlite.Statement{SQL: `INSERT OR IGNORE INTO item_tags(item_id, tag_id) SELECT ?, (SELECT id FROM tags WHERE name = ?)`, Args: []any{dbID, tag}})
 	}
 	return stmts
 }
-
-func itemDBID(item model.AssetItem) int64 { return parseDBID(item.ID) }
 
 func (d *dbStore) attachExternalFacts(ctx context.Context, items []model.AssetItem) error {
 	if len(items) == 0 {
@@ -56,36 +69,16 @@ func (d *dbStore) attachExternalFacts(ctx context.Context, items []model.AssetIt
 		}
 	}
 	for _, row := range rows.Values {
-		if len(row) < 3 {
-			continue
+		if len(row) >= 3 {
+			if dbID, ok := row[0].(int64); ok {
+				if target, exists := index[dbID]; exists {
+					extID, metaJSON := rowStr(row, 1), rowStr(row, 2)
+					items[target].ExternalID = extID
+					items[target].MediaIndex, items[target].HasExternalVideo = model.ExternalMediaFacts(extID, metaJSON)
+					model.AttachExternalMetaFacts(&items[target], metaJSON)
+				}
+			}
 		}
-		dbID, ok := row[0].(int64)
-		target, exists := index[dbID]
-		if !ok || !exists {
-			continue
-		}
-		externalID, _ := row[1].(string)
-		metaJSON, _ := row[2].(string)
-		items[target].ExternalID = externalID
-		items[target].MediaIndex, items[target].HasExternalVideo = model.ExternalMediaFacts(externalID, metaJSON)
-		model.AttachExternalMetaFacts(&items[target], metaJSON)
 	}
 	return nil
-}
-
-const smallDBIDCacheSize = 4096
-
-var smallDBIDs = func() [smallDBIDCacheSize]string {
-	var t [smallDBIDCacheSize]string
-	for i := range t {
-		t[i] = "a-" + strconv.Itoa(i)
-	}
-	return t
-}()
-
-func dbItemID(id int64) string {
-	if id >= 0 && id < smallDBIDCacheSize {
-		return smallDBIDs[id]
-	}
-	return "a-" + strconv.FormatInt(id, 10)
 }
