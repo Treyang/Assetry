@@ -1,12 +1,11 @@
 package appui
 
 import (
-	"os"
-	"strings"
-
 	"assetry/internal/core"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo/ui"
+	"os"
+	"strings"
 )
 
 type NotchStateKind int
@@ -22,7 +21,6 @@ type NotchPresentationState struct {
 	Kind           NotchStateKind
 	OrganizeItemID string
 }
-
 type ViewState struct {
 	NotchState                                                                                                                         NotchPresentationState
 	IsNotchPinned, IsNotchSearchExpanded, IsNotchQuickTextOpen, NotchFilterUntagged, IngestBusy, IngestCancelRequested, cachedUntagged bool
@@ -31,7 +29,6 @@ type ViewState struct {
 	cachedGroups                                                                                                                       []model.ItemGroup
 	lineRecent                                                                                                                         []lineRecentEntry
 }
-
 type notchThumbCache struct {
 	entries  map[string]*ui.Bitmap
 	order    []string
@@ -123,7 +120,6 @@ func (v *ViewState) NotchFilteredGroups(st *core.LibraryStore) []model.ItemGroup
 	v.cachedRev, v.cachedQuery, v.cachedUntagged, v.cachedGroups = rev, q, v.NotchFilterUntagged, model.GroupItems(items)
 	return v.cachedGroups
 }
-
 func indexOfItem(st *core.LibraryStore, id string) int {
 	if st == nil || id == "" {
 		return -1
@@ -135,7 +131,6 @@ func indexOfItem(st *core.LibraryStore, id string) int {
 	}
 	return -1
 }
-
 func newNotchThumbCache() *notchThumbCache {
 	return &notchThumbCache{entries: make(map[string]*ui.Bitmap, 32), excerpts: make(map[string]string, 32)}
 }

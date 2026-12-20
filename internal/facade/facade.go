@@ -1,59 +1,54 @@
 package facade
 
 import (
+	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo"
 	"strings"
 	"sync/atomic"
-
-	"assetry/internal/core"
-	"assetry/internal/core/model"
-	"github.com/egoist/mygo"
 )
 
 type (
 	SystemHooks struct {
-		OpenHandler                 func(action, target string) error
-		ClipboardWriter             func(text string) error
-		DropIngest                  func(paths []string, targetMountUID string) (int, error)
-		RescanMount                 func(mountUID string) error
-		OnStateChanged              func(reason string)
-		PickDirectoryHandler        func(title string) (string, error)
-		PickFileHandler             func(title string) (string, error)
-		SaveDialogHandler           func(title, defaultName string) (string, error)
-		WatchDocument               func(itemID, absPath string)
-		TextFileSaved               func(itemID, absPath string, mtimeNs int64)
-		GetBannerToast              func() string
-		GetDesktopIntegrationStatus func() DesktopIntegrationStatusDTO
-		SetOpenAtLogin              func(enabled bool) (DesktopIntegrationStatusDTO, error)
+		OpenHandler                           func(string, string) error
+		SaveDialogHandler                     func(string, string) (string, error)
+		ClipboardWriter                       func(string) error
+		DropIngest                            func([]string, string) (int, error)
+		RescanMount                           func(string) error
+		OnStateChanged                        func(string)
+		PickDirectoryHandler, PickFileHandler func(string) (string, error)
+		WatchDocument                         func(string, string)
+		TextFileSaved                         func(string, string, int64)
+		GetBannerToast                        func() string
+		GetDesktopIntegrationStatus           func() DesktopIntegrationStatusDTO
+		SetOpenAtLogin                        func(bool) (DesktopIntegrationStatusDTO, error)
 	}
-	BackgroundHooks struct {
-		TriggerOCR, TriggerAISummary, TriggerEmbeddings, BeginAIActionLocal, EndAIActionLocal func()
-	}
-	BridgeHooks struct {
+	BackgroundHooks struct{ TriggerOCR, TriggerAISummary, TriggerEmbeddings, BeginAIActionLocal, EndAIActionLocal func() }
+	BridgeHooks     struct {
 		GetBridgeStatus func() BridgeStatusDTO
-		ResolvePairing  func(approve bool) error
+		ResolvePairing  func(bool) error
 		RevokePairings  func() error
 	}
 	PreferenceHooks struct {
 		GetPreferences  func() PreferencesDTO
 		SavePreferences func(PreferencesDTO) (PreferencesDTO, error)
-		SaveSmartViews  func(views []SmartViewPresetDTO) ([]SmartViewPresetDTO, error)
+		SaveSmartViews  func([]SmartViewPresetDTO) ([]SmartViewPresetDTO, error)
 	}
 	PluginHooks struct {
 		ListPlugins, RescanPlugins func() ([]PluginInfoDTO, error)
-		EnablePlugin               func(pluginID string, permissions []string) (PluginInfoDTO, error)
-		DisablePlugin              func(pluginID string) (PluginInfoDTO, error)
-		UninstallPlugin            func(pluginID string, removeData bool) error
-		SetMountPluginView         func(mountUID, viewKey string) error
-		GetMountPluginView         func(mountUID string) (string, error)
-		SetPluginSlot              func(req PluginSlotRequest) error
+		EnablePlugin               func(string, []string) (PluginInfoDTO, error)
+		DisablePlugin              func(string) (PluginInfoDTO, error)
+		UninstallPlugin            func(string, bool) error
+		SetMountPluginView         func(string, string) error
+		GetMountPluginView         func(string) (string, error)
+		SetPluginSlot              func(PluginSlotRequest) error
 	}
 	CaptureHooks struct {
-		GetCaptureStatus        func() (CaptureStatusDTO, error)
-		SetCaptureTakeover      func(req SetCaptureTakeoverRequest) (CaptureStatusDTO, error)
-		RestoreScreencaptureNow func() (CaptureStatusDTO, error)
+		GetCaptureStatus, RestoreScreencaptureNow func() (CaptureStatusDTO, error)
+		SetCaptureTakeover                        func(SetCaptureTakeoverRequest) (CaptureStatusDTO, error)
 	}
 	Options struct {
 		Store      *core.LibraryStore
@@ -120,11 +115,11 @@ func NewService(opts Options) *Service {
 	}
 	pick := func(dir bool, label string) func(string) (string, error) {
 		return func(title string) (string, error) {
-			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: title, ButtonLabel: label, Directory: dir, CreateDirectories: dir})
-			if err != nil || len(paths) == 0 {
+			if paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: title, ButtonLabel: label, Directory: dir, CreateDirectories: dir}); err != nil || len(paths) == 0 {
 				return "", err
+			} else {
+				return paths[0], nil
 			}
-			return paths[0], nil
 		}
 	}
 	if s.sys.PickDirectoryHandler == nil {
@@ -140,7 +135,6 @@ func NewService(opts Options) *Service {
 	}
 	return s
 }
-
 func defaultOpenHandler(action, target string) error {
 	isURL := strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")
 	switch action {
@@ -162,7 +156,6 @@ func defaultOpenHandler(action, target string) error {
 		return mygo.Shell.OpenPath(target)
 	}
 }
-
 func (s *Service) dispatchMain(ctx context.Context, fn func() error) error {
 	if fn == nil {
 		return nil
@@ -189,7 +182,14 @@ func (s *Service) dispatchMain(ctx context.Context, fn func() error) error {
 				done <- err
 				return
 			}
-			done <- runGuarded(fn)
+			done <- func() (err error) {
+				defer func() {
+					if r := recover(); r != nil {
+						err = fmt.Errorf("主线程执行异常：%v", r)
+					}
+				}()
+				return fn()
+			}()
 		})
 	}()
 	select {
@@ -199,17 +199,7 @@ func (s *Service) dispatchMain(ctx context.Context, fn func() error) error {
 		return ctx.Err()
 	}
 }
-
-func runGuarded(fn func() error) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("主线程执行异常：%v", r)
-		}
-	}()
-	return fn()
-}
-
-func (s *Service) withStore(ctx context.Context, fn func(st *core.LibraryStore) error) error {
+func (s *Service) withStore(ctx context.Context, fn func(*core.LibraryStore) error) error {
 	return s.dispatchMain(ctx, func() error {
 		if s.store == nil {
 			return errNoStore
@@ -220,8 +210,7 @@ func (s *Service) withStore(ctx context.Context, fn func(st *core.LibraryStore) 
 		return fn(s.store)
 	})
 }
-
-func callStore[T any](s *Service, ctx context.Context, fn func(st *core.LibraryStore) (T, error)) (T, error) {
+func callStore[T any](s *Service, ctx context.Context, fn func(*core.LibraryStore) (T, error)) (T, error) {
 	var out T
 	return out, s.withStore(ctx, func(st *core.LibraryStore) error {
 		v, e := fn(st)
@@ -231,7 +220,6 @@ func callStore[T any](s *Service, ctx context.Context, fn func(st *core.LibraryS
 		return e
 	})
 }
-
 func callMain[T any](s *Service, ctx context.Context, fn func() (T, error)) (T, error) {
 	var out T
 	return out, s.dispatchMain(ctx, func() error {
@@ -242,14 +230,26 @@ func callMain[T any](s *Service, ctx context.Context, fn func() (T, error)) (T, 
 		return e
 	})
 }
-
 func (s *Service) notifyChanged(reason string) {
 	if s.sys.OnStateChanged != nil {
 		s.sys.OnStateChanged(reason)
 	}
 }
 func (s *Service) invalidateBootstrapCache() { s.bootstrapCacheValid = false }
-
+func nonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+func nonNilSlice[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
 func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (BootstrapResponse, error) {
 		rev, canUndo, ro, hubDir, banner := st.ReadRevision(), st.HasUndoableDelete(), st.IsLibraryReadOnly, st.HubDataDir(), ""
@@ -276,9 +276,9 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 				counts.Assets++
 			}
 		}
-		mountDTOs := make([]MountDTO, 0, len(mounts))
-		for _, m := range mounts {
-			mountDTOs = append(mountDTOs, makeMountDTO(m, mountCounts[m.UID], items))
+		mountDTOs := make([]MountDTO, len(mounts))
+		for i, m := range mounts {
+			mountDTOs[i] = makeMountDTO(m, mountCounts[m.UID], items)
 		}
 		out := BootstrapResponse{HubDataDir: hubDir, IsReadOnly: ro, Counts: counts, Mounts: mountDTOs, Tags: toTagCountDTOs(core.TagCounts(items)), CanUndoDelete: canUndo}
 		s.bootstrapCacheValid, s.bootstrapCacheRev, s.bootstrapCacheUndo, s.bootstrapCacheRO, s.bootstrapCacheHubDir, s.bootstrapCacheResp = true, rev, canUndo, ro, hubDir, out
@@ -286,17 +286,12 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 		return out, nil
 	})
 }
-
 func (s *Service) PickDirectory(ctx context.Context, title string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(title) == "" {
-		title = "选择文件夹"
-	}
-	return s.sys.PickDirectoryHandler(title)
+	return s.sys.PickDirectoryHandler(nonEmpty(strings.TrimSpace(title), "选择文件夹"))
 }
-
 func (s *Service) GetCorruptState(ctx context.Context) (CorruptStateDTO, error) {
 	return callMain(s, ctx, func() (CorruptStateDTO, error) {
 		if s.store == nil {
@@ -306,23 +301,18 @@ func (s *Service) GetCorruptState(ctx context.Context) (CorruptStateDTO, error) 
 		return CorruptStateDTO{IsActive: cs.IsActive, ErrorText: cs.ErrorText, LatestBackupPath: cs.LatestBackupPath, ReadOnlyMode: s.store.IsLibraryReadOnly}, nil
 	})
 }
-
 func (s *Service) RecoverFromBackup(ctx context.Context) error {
 	return s.dispatchMain(ctx, func() error {
 		if s.store == nil {
 			return errNoStore
 		}
 		if !s.store.RestoreFromLatestBackup() {
-			if s.store.CorruptState.ErrorText != "" {
-				return errors.New(s.store.CorruptState.ErrorText)
-			}
-			return errors.New("从备份恢复失败")
+			return errors.New(nonEmpty(s.store.CorruptState.ErrorText, "从备份恢复失败"))
 		}
 		s.notifyChanged("corrupt:recover")
 		return nil
 	})
 }
-
 func (s *Service) OpenCorruptReadOnly(ctx context.Context) error {
 	return s.dispatchMain(ctx, func() error {
 		if s.store == nil {

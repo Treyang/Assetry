@@ -1,13 +1,12 @@
 package facade
 
 import (
+	"assetry/internal/core/ai"
 	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
-
-	"assetry/internal/core/ai"
 )
 
 const (
@@ -15,6 +14,33 @@ const (
 	maxSmartViewNameRunes = 40
 )
 
+func (s *Service) callHookNotify(ctx context.Context, reason, missing string, hasHook bool, fn func() error) error {
+	return s.dispatchMain(ctx, func() error {
+		if !hasHook {
+			return errors.New(missing)
+		}
+		if err := fn(); err != nil {
+			return err
+		}
+		if reason != "" {
+			s.notifyChanged(reason)
+		}
+		return nil
+	})
+}
+func callHookVal[T any](s *Service, ctx context.Context, reason, missing string, hasHook bool, fn func() (T, error)) (T, error) {
+	return callMain(s, ctx, func() (T, error) {
+		var zero T
+		if !hasHook {
+			return zero, errors.New(missing)
+		}
+		v, err := fn()
+		if err == nil && reason != "" {
+			s.notifyChanged(reason)
+		}
+		return v, err
+	})
+}
 func (s *Service) GetBridgeStatus(ctx context.Context) (BridgeStatusDTO, error) {
 	return callMain(s, ctx, func() (BridgeStatusDTO, error) {
 		if s.bridge.GetBridgeStatus != nil {
@@ -23,33 +49,12 @@ func (s *Service) GetBridgeStatus(ctx context.Context) (BridgeStatusDTO, error) 
 		return BridgeStatusDTO{}, nil
 	})
 }
-
 func (s *Service) ResolvePairing(ctx context.Context, req ResolvePairingRequest) error {
-	return s.dispatchMain(ctx, func() error {
-		if s.bridge.ResolvePairing == nil {
-			return errors.New("本地桥接配对处理尚未接线")
-		}
-		if err := s.bridge.ResolvePairing(req.Approve); err != nil {
-			return err
-		}
-		s.notifyChanged("bridge:pairing")
-		return nil
-	})
+	return s.callHookNotify(ctx, "bridge:pairing", "本地桥接配对处理尚未接线", s.bridge.ResolvePairing != nil, func() error { return s.bridge.ResolvePairing(req.Approve) })
 }
-
 func (s *Service) RevokeAllPairings(ctx context.Context) error {
-	return s.dispatchMain(ctx, func() error {
-		if s.bridge.RevokePairings == nil {
-			return errors.New("本地桥接服务尚未接线")
-		}
-		if err := s.bridge.RevokePairings(); err != nil {
-			return err
-		}
-		s.notifyChanged("bridge:revoke")
-		return nil
-	})
+	return s.callHookNotify(ctx, "bridge:revoke", "本地桥接服务尚未接线", s.bridge.RevokePairings != nil, func() error { return s.bridge.RevokePairings() })
 }
-
 func (s *Service) GetPreferences(ctx context.Context) (PreferencesDTO, error) {
 	return callMain(s, ctx, func() (PreferencesDTO, error) {
 		if s.prefs.GetPreferences != nil {
@@ -58,20 +63,9 @@ func (s *Service) GetPreferences(ctx context.Context) (PreferencesDTO, error) {
 		return PreferencesDTO{}, nil
 	})
 }
-
 func (s *Service) SavePreferences(ctx context.Context, req PreferencesDTO) (PreferencesDTO, error) {
-	return callMain(s, ctx, func() (PreferencesDTO, error) {
-		if s.prefs.SavePreferences == nil {
-			return PreferencesDTO{}, errors.New("界面偏好保存尚未接线")
-		}
-		saved, err := s.prefs.SavePreferences(req)
-		if err == nil {
-			s.notifyChanged("prefs:save")
-		}
-		return saved, err
-	})
+	return callHookVal(s, ctx, "prefs:save", "界面偏好保存尚未接线", s.prefs.SavePreferences != nil, func() (PreferencesDTO, error) { return s.prefs.SavePreferences(req) })
 }
-
 func (s *Service) SaveSmartViews(ctx context.Context, views []SmartViewPresetDTO) ([]SmartViewPresetDTO, error) {
 	return callMain(s, ctx, func() ([]SmartViewPresetDTO, error) {
 		if err := validateSmartViews(views); err != nil {
@@ -88,7 +82,6 @@ func (s *Service) SaveSmartViews(ctx context.Context, views []SmartViewPresetDTO
 		return normalizeSmartViewDTOs(saved), nil
 	})
 }
-
 func validateSmartViews(views []SmartViewPresetDTO) error {
 	if len(views) > maxSmartViews {
 		return fmt.Errorf("智能视图最多保存 %d 条，当前 %d 条，请先删除部分视图再保存", maxSmartViews, len(views))
@@ -120,14 +113,6 @@ func validateSmartViews(views []SmartViewPresetDTO) error {
 	}
 	return nil
 }
-
-func nonNilSlice[T any](s []T) []T {
-	if s == nil {
-		return []T{}
-	}
-	return s
-}
-
 func normalizeSmartViewDTOs(views []SmartViewPresetDTO) []SmartViewPresetDTO {
 	out := make([]SmartViewPresetDTO, len(views))
 	for i, v := range views {
@@ -138,19 +123,16 @@ func normalizeSmartViewDTOs(views []SmartViewPresetDTO) []SmartViewPresetDTO {
 	}
 	return out
 }
-
 func normalizePluginDTOs(in []PluginInfoDTO) []PluginInfoDTO {
 	if in == nil {
 		return []PluginInfoDTO{}
 	}
 	for i := range in {
 		in[i].Permissions, in[i].GrantedPermissions, in[i].Warnings = nonNilSlice(in[i].Permissions), nonNilSlice(in[i].GrantedPermissions), nonNilSlice(in[i].Warnings)
-		in[i].SidebarPages, in[i].MountViews = nonNilSlice(in[i].SidebarPages), nonNilSlice(in[i].MountViews)
-		in[i].InspectorSections, in[i].NotchEntries = nonNilSlice(in[i].InspectorSections), nonNilSlice(in[i].NotchEntries)
+		in[i].SidebarPages, in[i].MountViews, in[i].InspectorSections, in[i].NotchEntries = nonNilSlice(in[i].SidebarPages), nonNilSlice(in[i].MountViews), nonNilSlice(in[i].InspectorSections), nonNilSlice(in[i].NotchEntries)
 	}
 	return in
 }
-
 func (s *Service) ListPlugins(ctx context.Context) ([]PluginInfoDTO, error) {
 	return callMain(s, ctx, func() ([]PluginInfoDTO, error) {
 		if s.plugins.ListPlugins == nil {
@@ -160,84 +142,48 @@ func (s *Service) ListPlugins(ctx context.Context) ([]PluginInfoDTO, error) {
 		return normalizePluginDTOs(list), err
 	})
 }
-
 func (s *Service) RescanPlugins(ctx context.Context) ([]PluginInfoDTO, error) {
-	return callMain(s, ctx, func() ([]PluginInfoDTO, error) {
-		if s.plugins.RescanPlugins == nil {
-			return nil, errors.New("插件重新扫描尚未接线")
-		}
+	return callHookVal(s, ctx, "plugin:rescan", "插件重新扫描尚未接线", s.plugins.RescanPlugins != nil, func() ([]PluginInfoDTO, error) {
 		list, err := s.plugins.RescanPlugins()
-		if err == nil {
-			s.notifyChanged("plugin:rescan")
-		}
 		return normalizePluginDTOs(list), err
 	})
 }
-
 func (s *Service) EnablePlugin(ctx context.Context, req EnablePluginRequest) (PluginInfoDTO, error) {
-	return callMain(s, ctx, func() (PluginInfoDTO, error) {
-		if s.plugins.EnablePlugin == nil {
-			return PluginInfoDTO{}, errors.New("插件启用尚未接线")
-		}
-		id := strings.TrimSpace(req.PluginID)
-		if id == "" {
+	return callHookVal(s, ctx, "plugin:enable", "插件启用尚未接线", s.plugins.EnablePlugin != nil, func() (PluginInfoDTO, error) {
+		if id := strings.TrimSpace(req.PluginID); id == "" {
 			return PluginInfoDTO{}, errors.New("启用请求缺少 pluginId")
+		} else {
+			return s.plugins.EnablePlugin(id, req.Permissions)
 		}
-		info, err := s.plugins.EnablePlugin(id, req.Permissions)
-		if err == nil {
-			s.notifyChanged("plugin:enable")
-		}
-		return info, err
 	})
 }
-
 func (s *Service) DisablePlugin(ctx context.Context, pluginID string) (PluginInfoDTO, error) {
-	return callMain(s, ctx, func() (PluginInfoDTO, error) {
-		if s.plugins.DisablePlugin == nil {
-			return PluginInfoDTO{}, errors.New("插件停用尚未接线")
-		}
-		id := strings.TrimSpace(pluginID)
-		if id == "" {
+	return callHookVal(s, ctx, "plugin:disable", "插件停用尚未接线", s.plugins.DisablePlugin != nil, func() (PluginInfoDTO, error) {
+		if id := strings.TrimSpace(pluginID); id == "" {
 			return PluginInfoDTO{}, errors.New("停用请求缺少 pluginId")
+		} else {
+			return s.plugins.DisablePlugin(id)
 		}
-		info, err := s.plugins.DisablePlugin(id)
-		if err == nil {
-			s.notifyChanged("plugin:disable")
-		}
-		return info, err
 	})
 }
-
 func (s *Service) UninstallPlugin(ctx context.Context, req UninstallPluginRequest) error {
-	return s.dispatchMain(ctx, func() error {
-		if s.plugins.UninstallPlugin == nil {
-			return errors.New("插件卸载尚未接线")
-		}
-		id := strings.TrimSpace(req.PluginID)
-		if id == "" {
+	return s.callHookNotify(ctx, "plugin:uninstall", "插件卸载尚未接线", s.plugins.UninstallPlugin != nil, func() error {
+		if id := strings.TrimSpace(req.PluginID); id == "" {
 			return errors.New("卸载请求缺少 pluginId")
+		} else {
+			return s.plugins.UninstallPlugin(id, req.RemoveData)
 		}
-		if err := s.plugins.UninstallPlugin(id, req.RemoveData); err != nil {
-			return err
-		}
-		s.notifyChanged("plugin:uninstall")
-		return nil
 	})
 }
-
 func (s *Service) SetMountPluginView(ctx context.Context, req SetMountPluginViewRequest) error {
-	return s.dispatchMain(ctx, func() error {
-		if s.plugins.SetMountPluginView == nil {
-			return errors.New("挂载视图绑定尚未接线")
-		}
-		uid := strings.TrimSpace(req.MountUID)
-		if uid == "" {
+	return s.callHookNotify(ctx, "", "挂载视图绑定尚未接线", s.plugins.SetMountPluginView != nil, func() error {
+		if uid := strings.TrimSpace(req.MountUID); uid == "" {
 			return errors.New("绑定请求缺少 mountUid")
+		} else {
+			return s.plugins.SetMountPluginView(uid, strings.TrimSpace(req.ViewKey))
 		}
-		return s.plugins.SetMountPluginView(uid, strings.TrimSpace(req.ViewKey))
 	})
 }
-
 func (s *Service) GetMountPluginView(ctx context.Context, mountUID string) (string, error) {
 	return callMain(s, ctx, func() (string, error) {
 		if s.plugins.GetMountPluginView == nil {
@@ -246,7 +192,6 @@ func (s *Service) GetMountPluginView(ctx context.Context, mountUID string) (stri
 		return s.plugins.GetMountPluginView(strings.TrimSpace(mountUID))
 	})
 }
-
 func (s *Service) SetPluginSlot(ctx context.Context, req PluginSlotRequest) error {
 	return s.dispatchMain(ctx, func() error {
 		if s.plugins.SetPluginSlot == nil {
@@ -255,7 +200,6 @@ func (s *Service) SetPluginSlot(ctx context.Context, req PluginSlotRequest) erro
 		return s.plugins.SetPluginSlot(req)
 	})
 }
-
 func (s *Service) GetCaptureStatus(ctx context.Context) (CaptureStatusDTO, error) {
 	return callMain(s, ctx, func() (CaptureStatusDTO, error) {
 		if s.capture.GetCaptureStatus == nil {
@@ -264,33 +208,12 @@ func (s *Service) GetCaptureStatus(ctx context.Context) (CaptureStatusDTO, error
 		return s.capture.GetCaptureStatus()
 	})
 }
-
 func (s *Service) SetCaptureTakeover(ctx context.Context, req SetCaptureTakeoverRequest) (CaptureStatusDTO, error) {
-	return callMain(s, ctx, func() (CaptureStatusDTO, error) {
-		if s.capture.SetCaptureTakeover == nil {
-			return CaptureStatusDTO{}, errors.New("截屏接管尚未接线")
-		}
-		st, err := s.capture.SetCaptureTakeover(req)
-		if err == nil {
-			s.notifyChanged("capture:set")
-		}
-		return st, err
-	})
+	return callHookVal(s, ctx, "capture:set", "截屏接管尚未接线", s.capture.SetCaptureTakeover != nil, func() (CaptureStatusDTO, error) { return s.capture.SetCaptureTakeover(req) })
 }
-
 func (s *Service) RestoreScreencaptureNow(ctx context.Context) (CaptureStatusDTO, error) {
-	return callMain(s, ctx, func() (CaptureStatusDTO, error) {
-		if s.capture.RestoreScreencaptureNow == nil {
-			return CaptureStatusDTO{}, errors.New("截屏还原尚未接线")
-		}
-		st, err := s.capture.RestoreScreencaptureNow()
-		if err == nil {
-			s.notifyChanged("capture:restore")
-		}
-		return st, err
-	})
+	return callHookVal(s, ctx, "capture:restore", "截屏还原尚未接线", s.capture.RestoreScreencaptureNow != nil, func() (CaptureStatusDTO, error) { return s.capture.RestoreScreencaptureNow() })
 }
-
 func (s *Service) GetDesktopIntegrationStatus(ctx context.Context) (DesktopIntegrationStatusDTO, error) {
 	return callMain(s, ctx, func() (DesktopIntegrationStatusDTO, error) {
 		if s.sys.GetDesktopIntegrationStatus == nil {
@@ -301,7 +224,6 @@ func (s *Service) GetDesktopIntegrationStatus(ctx context.Context) (DesktopInteg
 		return st, nil
 	})
 }
-
 func (s *Service) SetOpenAtLogin(ctx context.Context, req SetOpenAtLoginRequest) (DesktopIntegrationStatusDTO, error) {
 	return callMain(s, ctx, func() (DesktopIntegrationStatusDTO, error) {
 		if s.sys.SetOpenAtLogin == nil {

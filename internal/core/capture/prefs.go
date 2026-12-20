@@ -29,7 +29,6 @@ type KeySnapshot struct {
 	Type    string `json:"type"`
 	Value   string `json:"value"`
 }
-
 type PrefsBackend interface {
 	ReadDomain() (map[string]KeySnapshot, error)
 	WriteString(key, val string) error
@@ -50,12 +49,10 @@ func NormalizeLocationPath(raw string) string {
 	}
 	return filepath.Clean(v)
 }
-
 func EqualLocationPath(a, b string) bool {
 	na, nb := NormalizeLocationPath(a), NormalizeLocationPath(b)
 	return na != "" && na == nb
 }
-
 func DefaultDesktopPath() string {
 	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
 		return filepath.Join(home, "Desktop")
@@ -78,7 +75,6 @@ func (b *MacDefaultsBackend) defaultsPath() string {
 	}
 	return "/usr/bin/defaults"
 }
-
 func (b *MacDefaultsBackend) run(args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -97,7 +93,6 @@ func (b *MacDefaultsBackend) run(args ...string) ([]byte, error) {
 	}
 	return out, nil
 }
-
 func (b *MacDefaultsBackend) ReadDomain() (map[string]KeySnapshot, error) {
 	out, err := b.run("export", ScreencaptureDomain, "-")
 	if err != nil {
@@ -128,7 +123,6 @@ func (b *MacDefaultsBackend) DeleteKey(key string) error {
 	return nil
 }
 func (b *MacDefaultsBackend) RefreshSystemCapture() error { return refreshSystemCapturePlatform() }
-
 func ParsePlistDict(data []byte) (map[string]KeySnapshot, error) {
 	dec, out := xml.NewDecoder(bytes.NewReader(data)), make(map[string]KeySnapshot)
 	var stack []string

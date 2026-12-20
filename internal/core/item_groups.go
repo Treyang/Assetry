@@ -1,9 +1,8 @@
 package core
 
 import (
-	"sort"
-
 	"assetry/internal/core/model"
+	"sort"
 )
 
 func (s *LibraryStore) ensureGroupIndex() {
@@ -41,7 +40,6 @@ func (s *LibraryStore) ensureGroupIndex() {
 	}
 	s.groupKeyByID, s.groupMembersIdx, s.groupIndexByKey, s.groupedCache, s.groupIndexRev = keyByID, membersByKey, indexByKey, groups, s.searchRevision
 }
-
 func (s *LibraryStore) ReadGroupsView() []model.ItemGroup {
 	if s == nil {
 		return nil
@@ -49,7 +47,6 @@ func (s *LibraryStore) ReadGroupsView() []model.ItemGroup {
 	s.ensureGroupIndex()
 	return s.groupedCache
 }
-
 func (s *LibraryStore) GroupMemberIDs(itemID string) []string {
 	if s == nil || itemID == "" {
 		return nil
@@ -68,7 +65,6 @@ func (s *LibraryStore) GroupMemberIDs(itemID string) []string {
 	}
 	return ids
 }
-
 func (s *LibraryStore) GroupForItem(itemID string) (model.ItemGroup, bool) {
 	if s == nil || itemID == "" {
 		return model.ItemGroup{}, false

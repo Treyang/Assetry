@@ -1,10 +1,17 @@
 package appui
 
 import (
+	"assetry/internal/core"
+	"assetry/internal/core/identity"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
+	"assetry/internal/facade"
+	"assetry/internal/plugin"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo"
 	"log"
 	"net/http"
 	"net/url"
@@ -15,14 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"assetry/internal/core"
-	"assetry/internal/core/identity"
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
-	"assetry/internal/facade"
-	"assetry/internal/plugin"
-	"github.com/egoist/mygo"
 )
 
 const (
@@ -76,7 +75,6 @@ func hardenPluginPage(pg *mygo.Page, pluginID string) {
 		pg.SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
 	})
 }
-
 func (a *AppController) currentPluginManager() *plugin.Manager {
 	a.pluginMgrMu.RLock()
 	defer a.pluginMgrMu.RUnlock()
@@ -99,7 +97,6 @@ func (a *AppController) ensurePluginPages() *plugin.PageRegistry {
 		return a.pluginPages
 	})
 }
-
 func (a *AppController) initPluginManager() {
 	if a == nil || a.store == nil {
 		return
@@ -124,7 +121,6 @@ func (a *AppController) initPluginManager() {
 	mgr.RegisterBuiltinDescriptors(builtinNotchEntries())
 	a.setPluginManager(mgr)
 }
-
 func (a *AppController) pluginTrashFn() func(string) error {
 	if a.pluginTrashOverride != nil {
 		return a.pluginTrashOverride
@@ -137,7 +133,6 @@ func (a *AppController) pluginTrashFn() func(string) error {
 		return err
 	}
 }
-
 func (a *AppController) pluginHandlerFor(mgr *plugin.Manager) http.Handler {
 	return lockGet(&a.pluginHandlerMu, func() http.Handler {
 		if a.pluginHandler == nil || a.pluginHandlerMgr != mgr {
@@ -146,7 +141,6 @@ func (a *AppController) pluginHandlerFor(mgr *plugin.Manager) http.Handler {
 		return a.pluginHandler
 	})
 }
-
 func (d *pluginProtocolDispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if mgr := d.ctrl.currentPluginManager(); mgr != nil {
 		d.ctrl.pluginHandlerFor(mgr).ServeHTTP(w, r)
@@ -154,7 +148,6 @@ func (d *pluginProtocolDispatcher) ServeHTTP(w http.ResponseWriter, r *http.Requ
 	}
 	http.Error(w, "插件宿主尚未初始化", http.StatusServiceUnavailable)
 }
-
 func (a *AppController) dispatchPlugin(fn func()) {
 	when(fn != nil, func() {
 		if a.pluginDispatch != nil {
@@ -177,7 +170,6 @@ func (a *AppController) afterPluginFunc(d time.Duration, fn func()) func() {
 	t := time.AfterFunc(d, fn)
 	return func() { t.Stop() }
 }
-
 func callPluginOnMainValue[T any](a *AppController, ctx context.Context, fn func() (T, error)) (T, error) {
 	var zero T
 	ctx = pick(ctx == nil, context.Background(), ctx)
@@ -209,7 +201,6 @@ func callPluginOnMainValue[T any](a *AppController, ctx context.Context, fn func
 		return zero, ctx.Err()
 	}
 }
-
 func callPluginStore[T any](b *pluginHostBackend, ctx context.Context, fn func(*AppController) (T, error)) (T, error) {
 	var zero T
 	if b.ctrl == nil || b.ctrl.store == nil {
@@ -238,16 +229,13 @@ func pluginItemTitle(item model.AssetItem) string {
 	base := path.Base(filepath.ToSlash(item.RelativePath))
 	return strings.TrimSuffix(base, path.Ext(base))
 }
-func formatRFC3339(t time.Time) string {
-	return pick(t.IsZero(), "", t.UTC().Format(time.RFC3339))
-}
+func formatRFC3339(t time.Time) string { return pick(t.IsZero(), "", t.UTC().Format(time.RFC3339)) }
 func pluginSummaryFromItem(item model.AssetItem) plugin.AssetSummary {
 	return plugin.AssetSummary{UID: item.UID, Title: pluginItemTitle(item), Kind: string(item.Kind), Ext: item.Ext, RelativePath: filepath.ToSlash(item.RelativePath), MountUID: item.MountUID, SizeBytes: item.SizeBytes, UpdatedAt: formatRFC3339(item.UpdatedAt)}
 }
 func pluginDetailFromItem(item model.AssetItem) plugin.AssetDetail {
 	return plugin.AssetDetail{UID: item.UID, Title: pluginItemTitle(item), Kind: string(item.Kind), Ext: item.Ext, RelativePath: filepath.ToSlash(item.RelativePath), MountUID: item.MountUID, Note: item.Note, Tags: append([]string(nil), item.Tags...), SizeBytes: item.SizeBytes, CreatedAt: formatRFC3339(item.CreatedAt), UpdatedAt: formatRFC3339(item.UpdatedAt)}
 }
-
 func (b *pluginHostBackend) SearchAssets(ctx context.Context, req plugin.AssetSearchRequest) (plugin.AssetSearchResult, error) {
 	return callPluginStore(b, ctx, func(a *AppController) (plugin.AssetSearchResult, error) {
 		query := model.ItemQuery{Text: strings.TrimSpace(req.Query)}
@@ -268,7 +256,6 @@ func (b *pluginHostBackend) SearchAssets(ctx context.Context, req plugin.AssetSe
 		return plugin.AssetSearchResult{Items: items, Total: len(all)}, nil
 	})
 }
-
 func (a *AppController) findPluginItem(uid string) (model.AssetItem, error) {
 	key := strings.TrimSpace(uid)
 	if canonical, ok := identity.ParseULID(key); ok {
@@ -279,7 +266,6 @@ func (a *AppController) findPluginItem(uid string) (model.AssetItem, error) {
 	}
 	return model.AssetItem{}, fmt.Errorf("%w: 条目不存在", plugin.ErrNotFound)
 }
-
 func (b *pluginHostBackend) GetAsset(ctx context.Context, uid string) (plugin.AssetDetail, error) {
 	return callPluginStore(b, ctx, func(a *AppController) (plugin.AssetDetail, error) {
 		item, err := a.findPluginItem(uid)
@@ -289,7 +275,6 @@ func (b *pluginHostBackend) GetAsset(ctx context.Context, uid string) (plugin.As
 		return pluginDetailFromItem(item), nil
 	})
 }
-
 func (b *pluginHostBackend) ReadAssetText(ctx context.Context, uid string) (plugin.AssetTextResult, error) {
 	return callPluginStore(b, ctx, func(a *AppController) (plugin.AssetTextResult, error) {
 		item, err := a.findPluginItem(uid)
@@ -306,7 +291,6 @@ func (b *pluginHostBackend) ReadAssetText(ctx context.Context, uid string) (plug
 		return plugin.AssetTextResult{UID: item.UID, Content: snap.Content, SizeBytes: snap.Size, Sha256: snap.Sha256, MtimeNs: strconv.FormatInt(snap.MtimeNs, 10)}, nil
 	})
 }
-
 func (b *pluginHostBackend) CreateTextAsset(ctx context.Context, req plugin.CreateTextAssetRequest) (plugin.CreatedAssetResult, error) {
 	return callPluginStore(b, ctx, func(a *AppController) (plugin.CreatedAssetResult, error) {
 		mountUID := strings.TrimSpace(req.Target)
@@ -340,7 +324,6 @@ func (b *pluginHostBackend) CreateTextAsset(ctx context.Context, req plugin.Crea
 		return plugin.CreatedAssetResult{UID: stored.UID, Title: pluginItemTitle(stored), RelativePath: filepath.ToSlash(stored.RelativePath)}, nil
 	})
 }
-
 func (b *pluginHostBackend) UpdateTextAsset(ctx context.Context, req plugin.UpdateTextAssetRequest) (plugin.UpdatedAssetResult, error) {
 	return callPluginStore(b, ctx, func(a *AppController) (plugin.UpdatedAssetResult, error) {
 		item, err := a.findPluginItem(req.UID)
@@ -364,7 +347,6 @@ func (b *pluginHostBackend) UpdateTextAsset(ctx context.Context, req plugin.Upda
 		return plugin.UpdatedAssetResult{UID: updated.UID, SizeBytes: snap.Size, Sha256: snap.Sha256}, nil
 	})
 }
-
 func (b *pluginHostBackend) ResolveMediaFile(route, rawUID string) (string, error) {
 	if b.ctrl == nil || b.ctrl.store == nil {
 		return "", errPluginMediaNotFound
@@ -393,7 +375,6 @@ func (b *pluginHostBackend) ResolveMediaFile(route, rawUID string) (string, erro
 		return "", errPluginMediaNotFound
 	}
 }
-
 func pluginVerifyMediaEntry(snap *core.MediaSnapshot, entry core.MediaEntry) (string, error) {
 	absPath := entry.LocalFilePath
 	if info, err := os.Lstat(absPath); absPath == "" || err != nil || !info.Mode().IsRegular() {
@@ -419,7 +400,6 @@ func pluginTargetWithin(resolvedRoot, target string) bool {
 	rel, err := filepath.Rel(resolvedRoot, filepath.Clean(realTarget))
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
-
 func (b *pluginHostBackend) ShowToast(text string) {
 	b.dispatch(func(a *AppController) { a.notifyVueNotice(text) })
 }
@@ -457,7 +437,6 @@ func (b *pluginHostBackend) OpenSidebarPage(pluginID, pageID string) {
 		a.emitVueEvent(vueOpenPluginPageEvent, map[string]string{"pluginId": pluginID, "pageId": pageID, "page": page})
 	})
 }
-
 func pluginPermissionsToStrings(in []plugin.Permission) []string {
 	out := make([]string, len(in))
 	for i, p := range in {
@@ -465,15 +444,8 @@ func pluginPermissionsToStrings(in []plugin.Permission) []string {
 	}
 	return out
 }
-
 func pluginInfoToDTO(info plugin.PluginInfo, m *plugin.Manifest) facade.PluginInfoDTO {
-	dto := facade.PluginInfoDTO{
-		ID: info.ID, Name: info.Name, Version: info.Version, Description: info.Description, Source: info.Source,
-		Enabled: info.Enabled, NeedsReapproval: info.NeedsReapproval, Permissions: pluginPermissionsToStrings(info.Permissions),
-		GrantedPermissions: pluginPermissionsToStrings(info.GrantedPermissions), LoadError: info.LoadError,
-		Warnings: append([]string(nil), info.Warnings...), SidebarPages: []facade.PluginSidebarPageDTO{},
-		MountViews: []facade.PluginMountViewDTO{}, InspectorSections: []facade.PluginInspectorSectionDTO{}, NotchEntries: []facade.PluginNotchEntryDTO{},
-	}
+	dto := facade.PluginInfoDTO{ID: info.ID, Name: info.Name, Version: info.Version, Description: info.Description, Source: info.Source, Enabled: info.Enabled, NeedsReapproval: info.NeedsReapproval, Permissions: pluginPermissionsToStrings(info.Permissions), GrantedPermissions: pluginPermissionsToStrings(info.GrantedPermissions), LoadError: info.LoadError, Warnings: append([]string(nil), info.Warnings...), SidebarPages: []facade.PluginSidebarPageDTO{}, MountViews: []facade.PluginMountViewDTO{}, InspectorSections: []facade.PluginInspectorSectionDTO{}, NotchEntries: []facade.PluginNotchEntryDTO{}}
 	if m == nil {
 		return dto
 	}
@@ -494,7 +466,6 @@ func pluginInfoToDTO(info plugin.PluginInfo, m *plugin.Manifest) facade.PluginIn
 	}
 	return dto
 }
-
 func (a *AppController) pluginDTOList() []facade.PluginInfoDTO {
 	mgr := a.currentPluginManager()
 	if mgr == nil {
@@ -578,7 +549,6 @@ func (a *AppController) facadeGetMountPluginView(mountUID string) (string, error
 	}
 	return "", nil
 }
-
 func (a *AppController) pluginSessionFor(pluginID string) *mygo.Session {
 	return lockGet(&a.pluginSessionsMu, func() *mygo.Session {
 		when(a.pluginSessions == nil, func() { a.pluginSessions = make(map[string]*mygo.Session) })
@@ -590,7 +560,6 @@ func (a *AppController) pluginSessionFor(pluginID string) *mygo.Session {
 		return sess
 	})
 }
-
 func (a *AppController) compiledPluginRules() *mygo.ContentRules {
 	return lockGet(&a.pluginRulesMu, func() *mygo.ContentRules {
 		if !a.pluginRulesDone {
@@ -604,7 +573,6 @@ func (a *AppController) compiledPluginRules() *mygo.ContentRules {
 		return a.pluginRules
 	})
 }
-
 func (a *AppController) setPluginSlot(req facade.PluginSlotRequest) {
 	now := a.pluginClock()
 	var (
@@ -627,14 +595,12 @@ func (a *AppController) setPluginSlot(req facade.PluginSlotRequest) {
 		a.emitToPluginSlot("visibility", map[string]any{"visible": false})
 	}
 }
-
 func (a *AppController) hidePluginSlotFor(pluginID string) {
 	st, _ := a.pluginSlotSnapshot()
 	when(st.PluginID != "" && st.PluginID == pluginID, func() {
 		a.setPluginSlot(facade.PluginSlotRequest{PluginID: st.PluginID, PageID: st.PageID, Page: st.Page, ItemID: st.ItemID, MountUID: st.MountUID, X: st.X, Y: st.Y, Width: st.Width, Height: st.Height})
 	})
 }
-
 func (a *AppController) bumpPluginSlotGenLocked() uint64 {
 	a.pluginSlotGen++
 	for _, stop := range a.pluginSlotTimers {
@@ -643,7 +609,6 @@ func (a *AppController) bumpPluginSlotGenLocked() uint64 {
 	a.pluginSlotTimers = nil
 	return a.pluginSlotGen
 }
-
 func (a *AppController) schedulePluginSlotTimersLocked(gen uint64, now time.Time) {
 	st := a.pluginSlot
 	when(!st.Visible && st.PluginID != "" && !st.HiddenSince.IsZero(), func() {
@@ -654,7 +619,6 @@ func (a *AppController) schedulePluginSlotTimersLocked(gen uint64, now time.Time
 		}
 	})
 }
-
 func (a *AppController) pluginSlotTimerFired(gen uint64, destroy bool) {
 	withLock(&a.pluginSlotMu, func() {
 		if gen != a.pluginSlotGen {
@@ -665,7 +629,6 @@ func (a *AppController) pluginSlotTimerFired(gen uint64, destroy bool) {
 		when(!destroy && blank, a.blankPluginSlotLocked)
 	})
 }
-
 func (a *AppController) ensurePluginSlotWebViewLocked(pluginID, pageID, pageRel string) *mygo.WebView {
 	if !winAlive(a.vueWin) {
 		return nil
@@ -691,7 +654,6 @@ func (a *AppController) ensurePluginSlotWebViewLocked(pluginID, pageID, pageRel 
 	a.pluginSlotWV, a.pluginSlotFor, a.pluginLoadedURL = wv, pluginID, targetURL
 	return wv
 }
-
 func (a *AppController) blankPluginSlotLocked() {
 	when(wvAlive(a.pluginSlotWV) && a.pluginLoadedURL != "about:blank", func() {
 		when(a.pluginSlotWV.Page() != nil, func() { _ = a.pluginSlotWV.Page().LoadURL("about:blank") })
@@ -724,7 +686,6 @@ func marshalPluginNotify(payload any) json.RawMessage {
 	}
 	return json.RawMessage("null")
 }
-
 func (a *AppController) emitToPluginSlot(name string, payload any) {
 	_, wv := a.pluginSlotSnapshot()
 	if !wvAlive(wv) || wv.Page() == nil {
@@ -736,7 +697,6 @@ func (a *AppController) emitToPluginSlot(name string, payload any) {
 		_, _ = pg.Eval("window.dispatchEvent(new CustomEvent('assetry:event',{detail:" + string(detail) + "}))")
 	}
 }
-
 func (a *AppController) emitPluginContextToSlot() {
 	st, _ := a.pluginSlotSnapshot()
 	info := a.pluginHostInfo()

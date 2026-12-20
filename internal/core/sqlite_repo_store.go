@@ -1,13 +1,12 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"context"
 	"fmt"
+	"github.com/egoist/mygo/plugins/sqlite"
 	"slices"
 	"strconv"
-
-	"assetry/internal/core/model"
-	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 const smallDBIDCacheSize = 4096
@@ -26,9 +25,7 @@ func dbItemID(id int64) string {
 	}
 	return "a-" + strconv.FormatInt(id, 10)
 }
-
 func itemDBID(item model.AssetItem) int64 { return parseDBID(item.ID) }
-
 func itemTagIDs(stmts []sqlite.Statement, item model.AssetItem) []sqlite.Statement {
 	tags, dbID := slices.Clone(item.Tags), itemDBID(item)
 	slices.Sort(tags)
@@ -40,7 +37,6 @@ func itemTagIDs(stmts []sqlite.Statement, item model.AssetItem) []sqlite.Stateme
 	}
 	return stmts
 }
-
 func (d *dbStore) attachExternalFacts(ctx context.Context, items []model.AssetItem) error {
 	if len(items) == 0 {
 		return nil

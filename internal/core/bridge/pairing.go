@@ -75,10 +75,8 @@ func LoadPairingStore(path string, now func() time.Time) (*PairingStore, error) 
 	store.pairs = file.Pairings
 	return store, nil
 }
-
 func (s *PairingStore) Path() string { return s.path }
 func (s *PairingStore) Count() int   { s.mu.Lock(); defer s.mu.Unlock(); return len(s.pairs) }
-
 func (s *PairingStore) Add(extensionID, clientName string) (string, error) {
 	if !validExtensionID(extensionID) {
 		return "", fmt.Errorf("扩展 ID 不合法: %q", extensionID)
@@ -107,7 +105,6 @@ func (s *PairingStore) Add(extensionID, clientName string) (string, error) {
 	}
 	return token, nil
 }
-
 func (s *PairingStore) Lookup(token string) (Pairing, bool) {
 	t := strings.TrimSpace(token)
 	if t == "" {
@@ -125,7 +122,6 @@ func (s *PairingStore) Lookup(token string) (Pairing, bool) {
 	}
 	return found, hit
 }
-
 func (s *PairingStore) HealthProof(extensionID, nonce string) (string, bool) {
 	if len(nonce) < 16 || len(nonce) > 64 || strings.Trim(nonce, "0123456789abcdefABCDEF-_") != "" {
 		return "", false
@@ -140,7 +136,6 @@ func (s *PairingStore) HealthProof(extensionID, nonce string) (string, bool) {
 	}
 	return "", false
 }
-
 func (s *PairingStore) HasExtension(extensionID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -151,7 +146,6 @@ func (s *PairingStore) HasExtension(extensionID string) bool {
 	}
 	return false
 }
-
 func (s *PairingStore) RevokeAll() (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -166,7 +160,6 @@ func (s *PairingStore) RevokeAll() (int, error) {
 	}
 	return n, nil
 }
-
 func (s *PairingStore) saveLocked() error {
 	pairs := s.pairs
 	if pairs == nil {
@@ -174,7 +167,6 @@ func (s *PairingStore) saveLocked() error {
 	}
 	return writeConfigJSONAtomic(s.path, ".bridge-pairing-*.tmp", "配对凭证", pairingFile{Version: 1, Pairings: pairs})
 }
-
 func writeConfigJSONAtomic(path, tmpPattern, label string, payload any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -216,9 +208,7 @@ func writeConfigJSONAtomic(path, tmpPattern, label string, payload any) error {
 	}
 	return nil
 }
-
 func validExtensionID(id string) bool { return extensionIDPattern.MatchString(id) }
-
 func generateToken() (string, error) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
@@ -226,12 +216,10 @@ func generateToken() (string, error) {
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
-
 func hashToken(token string) string {
 	s := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(s[:])
 }
-
 func defaultBridgeConfigPath(fileName string) (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -239,5 +227,4 @@ func defaultBridgeConfigPath(fileName string) (string, error) {
 	}
 	return filepath.Join(dir, "assetry", fileName), nil
 }
-
 func DefaultPairingPath() (string, error) { return defaultBridgeConfigPath("bridge-pairing.json") }

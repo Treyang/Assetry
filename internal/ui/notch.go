@@ -1,17 +1,16 @@
 package appui
 
 import (
-	"fmt"
-	"strings"
-	"sync/atomic"
-	"time"
-
 	"assetry/internal/core"
 	"assetry/internal/core/model"
+	"fmt"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
+	"strings"
+	"sync/atomic"
+	"time"
 )
 
 type organizeEditorMode int
@@ -57,7 +56,6 @@ func (a *AppController) startClotheslineTracker() {
 		}
 	}()
 }
-
 func (a *AppController) stopClotheslineTracker() {
 	when(a != nil, func() {
 		if stop := lockGet(&a.lineTickMu, func() chan struct{} { s := a.lineTickStop; a.lineTickStop = nil; return s }); stop != nil {
@@ -65,7 +63,6 @@ func (a *AppController) stopClotheslineTracker() {
 		}
 	})
 }
-
 func (a *AppController) tickClothesline() {
 	a.ensurePrefs()
 	if !a.prefs.Notch.Enabled || !winAlive(a.notchWin) {
@@ -82,11 +79,7 @@ func (a *AppController) tickClothesline() {
 	blocked := primaryDisplayIsFullScreenSpace() || missionControlIsOpen()
 	busy := a.miniAnyVisible() || a.linePreview.open || a.organizeEditor != organizeEditorNone || a.lineDragActive || (a.view != nil && a.view.NotchState.Kind == NotchOrganizeToast)
 	currentlyDrop := a.view != nil && a.view.NotchState.Kind == NotchDropTarget
-	act := a.lineReveal.Tick(RevealTickInput{
-		Now: now, MouseX: mx, MouseY: my, Buttons: buttons, DragPasteboardCount: dragCount, Metrics: metrics, PanelRect: panelRect, HitRects: hits,
-		HoverExpandEnabled: a.prefs.Notch.HoverExpand, HoverDelay: time.Duration(max(0, a.prefs.Notch.HoverDelayMs)) * time.Millisecond,
-		HasVisibleContent: a.hasLineVisibleContent(), BlockedBySystem: blocked, BusyExternal: busy, CurrentlyRevealed: a.lineRevealed, CurrentlyDropTarget: currentlyDrop, LineDraggingOut: a.lineDragActive,
-	})
+	act := a.lineReveal.Tick(RevealTickInput{Now: now, MouseX: mx, MouseY: my, Buttons: buttons, DragPasteboardCount: dragCount, Metrics: metrics, PanelRect: panelRect, HitRects: hits, HoverExpandEnabled: a.prefs.Notch.HoverExpand, HoverDelay: time.Duration(max(0, a.prefs.Notch.HoverDelayMs)) * time.Millisecond, HasVisibleContent: a.hasLineVisibleContent(), BlockedBySystem: blocked, BusyExternal: busy, CurrentlyRevealed: a.lineRevealed, CurrentlyDropTarget: currentlyDrop, LineDraggingOut: a.lineDragActive})
 	if act.EnterDrop {
 		a.enterClotheslineDropTarget(metrics)
 		return
@@ -106,7 +99,6 @@ func (a *AppController) tickClothesline() {
 		a.maybeTriggerBreeze(now)
 	})
 }
-
 func (a *AppController) maybeTriggerBreeze(now time.Time) {
 	if !a.lineRevealed || notchReduceMotion() {
 		return
@@ -131,7 +123,6 @@ func (a *AppController) maybeTriggerBreeze(now time.Time) {
 	}
 	when(winAlive(a.notchWin), func() { a.notchWin.Invalidate() })
 }
-
 func (a *AppController) enterClotheslineDropTarget(metrics ScreenMetrics) {
 	when(a.view != nil, func() { a.view.EnterNotchDropTarget(a.store) })
 	a.lineRetractHideGen++
@@ -145,7 +136,6 @@ func (a *AppController) enterClotheslineDropTarget(metrics ScreenMetrics) {
 	})
 	a.refreshTrayMenu()
 }
-
 func (a *AppController) leaveClotheslineDropTarget() {
 	if a.view != nil && a.view.NotchState.Kind == NotchDropTarget {
 		a.view.ExitNotchDropTarget()
@@ -157,7 +147,6 @@ func (a *AppController) leaveClotheslineDropTarget() {
 		}
 	}
 }
-
 func (a *AppController) revealClotheslineOnMetrics(metrics ScreenMetrics, pinned bool, peekFor time.Duration) {
 	a.ensurePrefs()
 	if !a.prefs.Notch.Enabled {
@@ -177,7 +166,6 @@ func (a *AppController) revealClotheslineOnMetrics(metrics ScreenMetrics, pinned
 	when(winAlive(a.notchWin), func() { a.notchWin.ShowInactive(); orderFrontClothesline(a.notchWin); a.notchWin.Invalidate() })
 	a.refreshTrayMenu()
 }
-
 func (a *AppController) currentScreenMetrics() ScreenMetrics {
 	if a.lineLastMetrics.Bounds.W > 0 {
 		return a.lineLastMetrics
@@ -187,7 +175,6 @@ func (a *AppController) currentScreenMetrics() ScreenMetrics {
 	}
 	return a.fallbackScreenMetrics()
 }
-
 func (a *AppController) revealClothesline(pinned bool, peekFor time.Duration) {
 	_, _, _, _, m, ok := queryPointerAndDisplay()
 	a.revealClotheslineOnMetrics(pick(ok, m, a.fallbackScreenMetrics()), pinned, peekFor)
@@ -195,7 +182,6 @@ func (a *AppController) revealClothesline(pinned bool, peekFor time.Duration) {
 func (a *AppController) peekClothesline(d time.Duration) {
 	a.revealClothesline(false, posOr(d, linePeekDuration))
 }
-
 func (a *AppController) retractClothesline() {
 	if !a.lineRevealed && (a.view == nil || a.view.NotchState.Kind == NotchCollapsed) {
 		return
@@ -219,7 +205,6 @@ func (a *AppController) retractClothesline() {
 		})
 	})
 }
-
 func (a *AppController) fallbackScreenMetrics() ScreenMetrics {
 	d := mygo.Screen.PrimaryDisplay()
 	bw, bh := posOr(float32(d.Bounds.Width), float32(1440)), posOr(float32(d.Bounds.Height), float32(900))
@@ -229,7 +214,6 @@ func (a *AppController) fallbackScreenMetrics() ScreenMetrics {
 	bx, by := float32(d.Bounds.X), float32(d.Bounds.Y)
 	return ScreenMetrics{Bounds: LineRect{bx, by, bw, bh}, VisibleFrame: LineRect{bx, visY, visW, visH}, MenuBar: LineRect{bx, by, bw, barH}}
 }
-
 func (a *AppController) placeClotheslineOnMetrics(metrics ScreenMetrics) {
 	a.lineScreenW = posOr(metrics.VisibleFrame.W, float32(1440))
 	w, h, _ := a.lineExpandedWindowSize(a.lineScreenW)
@@ -238,7 +222,6 @@ func (a *AppController) placeClotheslineOnMetrics(metrics ScreenMetrics) {
 		applyNotchWindowTopmost(a.notchWin, rectFromLine(LineRect{metrics.VisibleFrame.X, metrics.VisibleFrame.Y, float32(w), float32(h)}))
 	})
 }
-
 func (a *AppController) renderNotchView(c *ui.Context) {
 	dark := systemIsDarkAppearance()
 	c.SetTheme(pick(dark, darkTheme, lightTheme)())
@@ -286,7 +269,6 @@ func (a *AppController) renderNotchView(c *ui.Context) {
 	})
 	withLock(&a.lineHitRectsMu, func() { a.lineHitRects = frameHits })
 }
-
 func (a *AppController) renderGlassDropTargetBar(c *ui.Context, dark bool, hits *[]LineRect) {
 	x, y := (posOr(a.lineScreenW, float32(1440))-NotchDropWidth)/2, float32(14)
 	*hits = append(*hits, LineRect{x, y, NotchDropWidth, NotchDropHeight})
@@ -298,7 +280,6 @@ func (a *AppController) renderGlassDropTargetBar(c *ui.Context, dark bool, hits 
 		})
 	})
 }
-
 func (a *AppController) renderGlassOrganizeToast(c *ui.Context, dark bool, topY float32, hits *[]LineRect) {
 	item, itemID := a.view.ActiveOrganizeItem(a.store), a.view.NotchState.OrganizeItemID
 	w, h := NotchOrganizeWidth, pick(a.organizeEditor != organizeEditorNone, float32(104), NotchOrganizeHeight)
@@ -369,7 +350,6 @@ func (a *AppController) renderGlassOrganizeToast(c *ui.Context, dark bool, topY 
 		}
 	})
 }
-
 func (a *AppController) renderGlassIngestBusyCapsule(c *ui.Context, dark bool, topY float32, hits *[]LineRect) {
 	x, y := (posOr(a.lineScreenW, float32(1440))-180)/2, topY+8
 	*hits = append(*hits, LineRect{x, y, 180, 32})
@@ -377,7 +357,6 @@ func (a *AppController) renderGlassIngestBusyCapsule(c *ui.Context, dark bool, t
 		a.renderIngestBusyInline(c, dark, "glass-line-ingest")
 	})
 }
-
 func (a *AppController) renderIngestBusyInline(c *ui.Context, dark bool, prefix string) {
 	fg, sub := glassTextColors(dark)
 	ui.Row(c.Key(prefix + "-busy")).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Gap(6).Children(func() {
@@ -391,7 +370,6 @@ func (a *AppController) renderIngestBusyInline(c *ui.Context, dark bool, prefix 
 		}
 	})
 }
-
 func (a *AppController) renderOrganizeInputRow(c *ui.Context, key string, val *string, placeholder, btnLabel string, commit func()) {
 	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 		when(ui.TextInput(c.Key(key+"-in"), val).Placeholder(placeholder).FontSize(11.5).Grow(1).AutoFocus().Submitted(), commit)
@@ -400,7 +378,6 @@ func (a *AppController) renderOrganizeInputRow(c *ui.Context, key string, val *s
 		btn.Children(func() { ui.Text(c, btnLabel).FontSize(11).Bold().TextColor(ui.Hex("#FFFFFF")) })
 	})
 }
-
 func (a *AppController) renderOrganizeChip(c *ui.Context, dark bool, key, title string, active bool, onClick func()) {
 	bg := pick(active, ColorNotchAccent, pick(dark, ui.RGBA(255, 255, 255, 0.14), ui.RGBA(0, 0, 0, 0.08)))
 	fg := pick(active, ui.Hex("#FFFFFF"), pick(dark, ui.Hex("#F5F5F7"), ui.Hex("#1D1D1F")))
@@ -408,7 +385,6 @@ func (a *AppController) renderOrganizeChip(c *ui.Context, dark bool, key, title 
 	when(chip.Clicked(), onClick)
 	chip.Children(func() { ui.Text(c, title).FontSize(10.5).Bold().TextColor(fg).NoWrap() })
 }
-
 func (a *AppController) undoJustCaptured(itemID string) {
 	a.organizeEditor = organizeEditorNone
 	idx := indexOfItem(a.store, itemID)
@@ -422,14 +398,12 @@ func (a *AppController) undoJustCaptured(itemID string) {
 	a.invalidateAll()
 	a.notifyVueStateChanged("notch:undo")
 }
-
 func notchWindowBoundsForState(kind NotchStateKind, display mygo.Display, _, _, organizeEditorOpen bool) mygo.Rectangle {
 	screenW := posOr(display.Bounds.Width, 1440)
 	visY := pick(display.WorkArea.Y > display.Bounds.Y, display.WorkArea.Y, display.Bounds.Y+25)
 	h := int(TileSizeM.PanelHeight()) + pick(kind == NotchOrganizeToast, int(NotchOrganizeHeight)+28+pick(organizeEditorOpen, 44, 0), 0)
 	return mygo.Rectangle{X: display.Bounds.X, Y: visY, Width: screenW, Height: h}
 }
-
 func (a *AppController) notchWindowBoundsWithPrefs(_ NotchStateKind) mygo.Rectangle {
 	metrics := a.currentScreenMetrics()
 	a.lineScreenW = posOr(metrics.VisibleFrame.W, float32(1440))

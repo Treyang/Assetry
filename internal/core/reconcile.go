@@ -1,9 +1,14 @@
 package core
 
 import (
+	"assetry/internal/core/ingest"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo/plugins/sqlite"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,12 +16,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"assetry/internal/core/ingest"
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
-	"assetry/internal/core/schema"
-	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 var (
@@ -24,16 +23,12 @@ var (
 	errReconcileAlreadyIndexed = errors.New("文件已由正常收容入库")
 )
 
-type ReconcileResult struct {
-	Added, Missing, Restored, Renamed, Updated, SkippedInFlight, Purged int
-}
-
+type ReconcileResult struct{ Added, Missing, Restored, Renamed, Updated, SkippedInFlight, Purged int }
 type diskFileStat struct {
 	relPath, absPath string
 	size, mtime      int64
 	inode            uint64
 }
-
 type reconcileRow struct {
 	id                     int64
 	kind                   model.AssetKind
@@ -225,7 +220,6 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 	}
 	return result, nil
 }
-
 func (s *LibraryStore) purgeGoneTrashedFiles(ctx context.Context, mountID *int64) (int, error) {
 	if s.db == nil || s.IsLibraryReadOnly || s.IsLibraryDisconnected {
 		return 0, nil
@@ -253,7 +247,6 @@ func (s *LibraryStore) purgeGoneTrashedFiles(ctx context.Context, mountID *int64
 	s.removeFromDeleteUndoStack(itemIDs)
 	return len(dbIDs), nil
 }
-
 func (s *LibraryStore) purgeExpiredSoftDeletes(ctx context.Context) (int, error) {
 	if s.db == nil || s.IsLibraryReadOnly || s.IsLibraryDisconnected {
 		return 0, nil
@@ -265,7 +258,6 @@ func (s *LibraryStore) purgeExpiredSoftDeletes(ctx context.Context) (int, error)
 	s.removeFromDeleteUndoStack(purgedIDs)
 	return len(purgedIDs), nil
 }
-
 func scanLibraryFiles(loc libfs.LibraryLocation) (map[string]diskFileStat, error) {
 	metaDir, found := loc.MetaDirPath(), make(map[string]diskFileStat)
 	err := filepath.WalkDir(loc.RootPath, func(p string, entry fs.DirEntry, err error) error {
@@ -311,11 +303,9 @@ func scanLibraryFiles(loc libfs.LibraryLocation) (map[string]diskFileStat, error
 	}
 	return found, nil
 }
-
 func rowContentChanged(row reconcileRow, disk diskFileStat) bool {
 	return row.size != disk.size || (row.inode != 0 && disk.inode != 0 && row.inode != disk.inode) || (row.storage == "in_place" && row.mtime != disk.mtime)
 }
-
 func (s *LibraryStore) reconcileSyncStat(ctx context.Context, ds *dbStore, row reconcileRow, disk diskFileStat, body string, nowMs int64) error {
 	ocrKind := model.OCRStatusNotApplicable
 	if row.kind == model.AssetKindImage {
@@ -325,15 +315,10 @@ func (s *LibraryStore) reconcileSyncStat(ctx context.Context, ds *dbStore, row r
 	if err != nil {
 		return err
 	}
-	stmts := append([]sqlite.Statement{
-		{SQL: `UPDATE items SET missing = 0, size = ?, mtime = ?, inode = ?, updated_at = ? WHERE id = ?`, Args: []any{disk.size, disk.mtime, int64(disk.inode), nowMs, row.id}},
-		{SQL: `UPDATE items SET ocr_status = ?, ocr_error = NULL, ocr_attempts = 0, thumb_status = ?, body = ? WHERE id = ?`, Args: []any{string(ocrKind), string(model.OCRStatusPending), schema.NullableString(body), row.id}},
-		{SQL: `DELETE FROM ocr_text WHERE item_id = ?`, Args: []any{row.id}},
-	}, fts...)
+	stmts := append([]sqlite.Statement{{SQL: `UPDATE items SET missing = 0, size = ?, mtime = ?, inode = ?, updated_at = ? WHERE id = ?`, Args: []any{disk.size, disk.mtime, int64(disk.inode), nowMs, row.id}}, {SQL: `UPDATE items SET ocr_status = ?, ocr_error = NULL, ocr_attempts = 0, thumb_status = ?, body = ? WHERE id = ?`, Args: []any{string(ocrKind), string(model.OCRStatusPending), schema.NullableString(body), row.id}}, {SQL: `DELETE FROM ocr_text WHERE item_id = ?`, Args: []any{row.id}}}, fts...)
 	_, err = ds.db.Transaction(ctx, stmts)
 	return err
 }
-
 func (s *LibraryStore) reconcileInsertItem(disk diskFileStat) error {
 	info, err := os.Stat(disk.absPath)
 	if err != nil {
@@ -367,7 +352,6 @@ func (s *LibraryStore) reconcileInsertItem(disk diskFileStat) error {
 	}
 	return ds.reconcileSetInodeBaseline(ctx, dbID, disk)
 }
-
 func (d *dbStore) reconcileRows(ctx context.Context) ([]reconcileRow, error) {
 	rows, err := d.db.Query(ctx, `SELECT id, kind, storage, rel_path, name, size, mtime, inode, missing FROM items WHERE deleted_at IS NULL AND storage IN ('in_place', 'managed') AND rel_path IS NOT NULL AND rel_path <> '' ORDER BY id ASC`)
 	if err != nil {
@@ -384,7 +368,6 @@ func (d *dbStore) reconcileRows(ctx context.Context) ([]reconcileRow, error) {
 	}
 	return out, nil
 }
-
 func (d *dbStore) reconcileMarkMissing(ctx context.Context, id, nowMs int64) error {
 	_, err := d.db.Execute(ctx, `UPDATE items SET missing = 1, updated_at = ? WHERE id = ? AND deleted_at IS NULL`, nowMs, id)
 	return err
@@ -397,7 +380,6 @@ func (d *dbStore) reconcileSetInodeBaseline(ctx context.Context, id int64, disk 
 	_, err := d.db.Execute(ctx, `UPDATE items SET inode = ?, mtime = ? WHERE id = ?`, int64(disk.inode), disk.mtime, id)
 	return err
 }
-
 func (d *dbStore) reconcileRenameItem(ctx context.Context, row reconcileRow, disk diskFileStat, nowMs int64) error {
 	base := filepath.Base(filepath.FromSlash(disk.relPath))
 	title := firstNonEmpty(strings.TrimSuffix(base, filepath.Ext(base)), base)
@@ -426,7 +408,6 @@ func (d *dbStore) reconcileRenameItem(ctx context.Context, row reconcileRow, dis
 	_, err = d.db.Transaction(ctx, append([]sqlite.Statement{upd}, fts...))
 	return err
 }
-
 func (d *dbStore) reconcileFTSStatements(ctx context.Context, row reconcileRow, title, body string, ocr model.OCRStatus) ([]sqlite.Statement, error) {
 	rows, err := d.db.Query(ctx, `SELECT IFNULL(note,''), IFNULL(url,''), IFNULL(external_meta,'') FROM items WHERE id = ?`, row.id)
 	if err != nil {
@@ -452,12 +433,8 @@ func (d *dbStore) reconcileFTSStatements(ctx context.Context, row reconcileRow, 
 	if extMeta != "" {
 		model.AttachExternalMetaFacts(&item, extMeta)
 	}
-	return []sqlite.Statement{
-		{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{row.id}},
-		{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{row.id, schema.BuildItemFTSBody(item, body)}},
-	}, nil
+	return []sqlite.Statement{{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{row.id}}, {SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{row.id, schema.BuildItemFTSBody(item, body)}}}, nil
 }
-
 func (d *dbStore) reconcileOCRState(ctx context.Context, id int64) (model.OCRStatus, error) {
 	rows, err := d.db.Query(ctx, `SELECT ocr_status, IFNULL((SELECT text FROM ocr_text WHERE item_id = items.id), '') FROM items WHERE id = ?`, id)
 	if err != nil {
@@ -468,7 +445,6 @@ func (d *dbStore) reconcileOCRState(ctx context.Context, id int64) (model.OCRSta
 	}
 	return model.OCRStatus{Kind: model.OCRStatusKind(rowStr(rows.Values[0], 0)), Text: rowStr(rows.Values[0], 1)}, nil
 }
-
 func asInode(v any) uint64 {
 	switch n := v.(type) {
 	case int64:
@@ -482,14 +458,12 @@ func asInode(v any) uint64 {
 	}
 	return 0
 }
-
 func statInode(info os.FileInfo) uint64 {
 	if st, ok := info.Sys().(*syscall.Stat_t); ok {
 		return uint64(st.Ino)
 	}
 	return 0
 }
-
 func asBool(v any) bool {
 	switch n := v.(type) {
 	case int64:

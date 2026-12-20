@@ -1,14 +1,6 @@
 package appui
 
 import (
-	"context"
-	"log"
-	"net/http"
-	"strings"
-	"sync"
-	"sync/atomic"
-	"time"
-
 	"assetry/internal/core"
 	"assetry/internal/core/ai"
 	"assetry/internal/core/appconfig"
@@ -20,9 +12,16 @@ import (
 	"assetry/internal/core/pace"
 	"assetry/internal/facade"
 	"assetry/internal/plugin"
+	"context"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
 type LaunchOptions struct {
@@ -165,7 +164,6 @@ func Run(opts LaunchOptions) error {
 	})
 	return mygo.App.Run()
 }
-
 func (a *AppController) launchHubOnStart(customDataDir string) bool {
 	if a.store == nil {
 		return false
@@ -183,7 +181,6 @@ func (a *AppController) launchHubOnStart(customDataDir string) bool {
 	a.scanAllMountsAsync()
 	return true
 }
-
 func (a *AppController) Notice(n model.Notice) {
 	if a.view == nil {
 		return
@@ -193,22 +190,12 @@ func (a *AppController) Notice(n model.Notice) {
 	a.notifyVueStateChanged("notice")
 	a.invalidateNotch()
 }
-
 func (a *AppController) setupAppMenu() {
 	mi := func(label, acc string, fn func()) *mygo.MenuItem {
 		return &mygo.MenuItem{Label: label, Accelerator: acc, Click: func(*mygo.MenuItem, *mygo.Window) { fn() }}
 	}
-	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-		{Role: mygo.RoleAppMenu},
-		{Label: "文件", Submenu: []*mygo.MenuItem{
-			mi("打开 assetry 主窗口", "CmdOrCtrl+O", a.openPrimarySurface), mi("偏好设置…", "CmdOrCtrl+,", a.openVueSettings),
-			mi("展开 / 收起顶部挂线", "CmdOrCtrl+K", a.toggleNotchPreview), mi("重新扫描挂载文件夹", "CmdOrCtrl+R", a.scanAllMountsAsync),
-			mi("断开浏览器扩展连接", "", a.disconnectBrowserExtensions), mygo.Separator(), {Role: mygo.RoleClose},
-		}},
-		{Role: mygo.RoleEditMenu}, {Role: mygo.RoleWindowMenu},
-	}))
+	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Role: mygo.RoleAppMenu}, {Label: "文件", Submenu: []*mygo.MenuItem{mi("打开 assetry 主窗口", "CmdOrCtrl+O", a.openPrimarySurface), mi("偏好设置…", "CmdOrCtrl+,", a.openVueSettings), mi("展开 / 收起顶部挂线", "CmdOrCtrl+K", a.toggleNotchPreview), mi("重新扫描挂载文件夹", "CmdOrCtrl+R", a.scanAllMountsAsync), mi("断开浏览器扩展连接", "", a.disconnectBrowserExtensions), mygo.Separator(), {Role: mygo.RoleClose}}}, {Role: mygo.RoleEditMenu}, {Role: mygo.RoleWindowMenu}}))
 }
-
 func (a *AppController) setupWindows() {
 	when(a.opts.ExpandNotchOnLaunch, func() {
 		a.lineRevealed, a.view.IsNotchPinned = true, true
@@ -221,9 +208,7 @@ func (a *AppController) setupWindows() {
 	a.notchWin.SetIgnoreMouseEvents(true)
 	a.notchWin.OnClose(func(e *mygo.CloseEvent) { when(!a.quitting, func() { e.PreventDefault(); a.retractClothesline() }) })
 }
-
 func (a *AppController) openPrimarySurface() { a.showVueMainWindow() }
-
 func (a *AppController) onLibraryBound() {
 	a.bitmaps.clear()
 	a.stopDocumentWatch()
@@ -249,7 +234,6 @@ func (a *AppController) onLibraryBound() {
 	}
 	a.pumpAllBackgroundQueues()
 }
-
 func (a *AppController) afterIngest(item *model.AssetItem, fromNotch bool) {
 	if item == nil {
 		return
@@ -272,7 +256,6 @@ func (a *AppController) afterIngest(item *model.AssetItem, fromNotch bool) {
 	a.pumpAISummary()
 	a.pumpEmbeddings()
 }
-
 func (a *AppController) toggleNotchPreview() {
 	when(a.notchWin != nil, func() {
 		if a.lineRevealed || (a.view != nil && a.view.NotchState.Kind != NotchCollapsed) {
@@ -290,7 +273,6 @@ func (a *AppController) invalidateNotch() {
 	when(a.notchWin != nil, func() { a.notchWin.Invalidate() })
 }
 func (a *AppController) invalidateAll() { a.invalidateNotch() }
-
 func (a *AppController) syncNotchVisibilityFromPrefs() {
 	if a.notchWin == nil {
 		return
@@ -312,7 +294,6 @@ func (a *AppController) syncNotchVisibilityFromPrefs() {
 	}
 	a.refreshTrayMenu()
 }
-
 func (a *AppController) pasteClipboardIntoLibrary(fromNotch bool) {
 	if a.store == nil {
 		return
@@ -341,7 +322,6 @@ func (a *AppController) pasteClipboardIntoLibrary(fromNotch bool) {
 	}
 	a.reportIngestNotice(model.NoticeInfo, "剪贴板里现在没有可收容的图片、文字或链接", fromNotch)
 }
-
 func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
 	if a.store == nil {
 		return
@@ -366,7 +346,6 @@ func (a *AppController) handleDropTransfer(drop transfer.Drop, fromNotch bool) {
 	}
 	when(fromNotch, func() { a.view.ExitNotchDropTarget(); a.syncNotchWindowBounds() })
 }
-
 func primaryCopyText(item model.AssetItem) string {
 	if item.Kind == model.AssetKindLink && item.SourceURL != "" {
 		return item.SourceURL
@@ -379,7 +358,6 @@ func primaryCopyText(item model.AssetItem) string {
 	}
 	return pick(strings.TrimSpace(item.Note) != "", item.Note, pick(item.OCR.ExtractedText() != "", item.OCR.ExtractedText(), item.Title))
 }
-
 func darkTheme() *ui.Theme {
 	t := ui.DarkTheme()
 	t.Background, t.Surface, t.SurfaceHover, t.Border, t.Accent, t.AccentText = ColorNotchBlack, ColorNotchCard, ColorNotchCardHov, ColorNotchWhite.Alpha(0.14), ColorNotchAccent, ColorNotchBlack

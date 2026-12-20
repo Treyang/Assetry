@@ -86,7 +86,6 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, origin, exte
 	s.echoCORS(w, origin)
 	writeJSON(w, http.StatusOK, map[string]string{"token": token})
 }
-
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	payload, err := callBackend(s, func(call *Call) (StatusPayload, error) { return s.backend.LibraryStatus(call) })
 	if err != nil {
@@ -96,7 +95,6 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	payload.LibraryStatus, payload.LibraryName = normalizeLibraryStatus(payload.LibraryStatus), displayOnlyName(payload.LibraryName)
 	writeJSON(w, http.StatusOK, payload)
 }
-
 func normalizeLibraryStatus(raw string) string {
 	switch s := strings.ToLower(strings.TrimSpace(raw)); s {
 	case "unmounted", "read_only", "disconnected":
@@ -105,7 +103,6 @@ func normalizeLibraryStatus(raw string) string {
 		return "ready"
 	}
 }
-
 func displayOnlyName(raw string) string {
 	t := strings.TrimSpace(raw)
 	if idx := strings.LastIndexAny(t, `/\`); idx >= 0 {
@@ -113,7 +110,6 @@ func displayOnlyName(raw string) string {
 	}
 	return strings.TrimSpace(stripControlChars(t))
 }
-
 func (s *Server) handleClip(w http.ResponseWriter, r *http.Request) {
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err == nil && strings.HasPrefix(mt, "multipart/") {
 		s.handleClipMultipart(w, r)
@@ -121,7 +117,6 @@ func (s *Server) handleClip(w http.ResponseWriter, r *http.Request) {
 	}
 	s.handleClipJSON(w, r)
 }
-
 func (s *Server) submitClip(w http.ResponseWriter, ctx context.Context, req ClipRequest) {
 	itemID, err := callBackendContext(s, ctx, s.opts.CallTimeout, func(call *Call) (string, error) { return s.backend.Clip(call, req) })
 	if err != nil {
@@ -130,7 +125,6 @@ func (s *Server) submitClip(w http.ResponseWriter, ctx context.Context, req Clip
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item_id": itemID})
 }
-
 func (s *Server) handleClipJSON(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Kind      string `json:"kind"`
@@ -168,7 +162,6 @@ func (s *Server) handleClipJSON(w http.ResponseWriter, r *http.Request) {
 	}
 	s.submitClip(w, r.Context(), ClipRequest{Kind: kind, URL: strings.TrimSpace(body.URL), SourceURL: strings.TrimSpace(body.SourceURL), Title: body.Title, Note: body.Note, Body: body.Body, Ctx: r.Context()})
 }
-
 func (s *Server) handleClipJSONImage(w http.ResponseWriter, r *http.Request, rawURL, sourceURL, title, note string) {
 	if strings.TrimSpace(rawURL) == "" {
 		writeBackendError(w, imageURLRejected("图片条目缺少图片地址"))
@@ -192,7 +185,6 @@ func (s *Server) handleClipJSONImage(w http.ResponseWriter, r *http.Request, raw
 	defer cancelReq()
 	s.submitClip(w, reqCtx, ClipRequest{Kind: "image", URL: strings.TrimSpace(rawURL), SourceURL: strings.TrimSpace(sourceURL), Title: title, Note: note, FileName: image.FileName, ImageBytes: image.Bytes, Ctx: reqCtx})
 }
-
 func (s *Server) ensureLibraryWritable(w http.ResponseWriter) bool {
 	status, err := callBackend(s, func(call *Call) (StatusPayload, error) { return s.backend.LibraryStatus(call) })
 	if err != nil {
@@ -211,7 +203,6 @@ func (s *Server) ensureLibraryWritable(w http.ResponseWriter) bool {
 	}
 	return false
 }
-
 func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
 	storageCtx, cancel := context.WithTimeout(r.Context(), DefaultStorageDeadline)
 	defer cancel()
@@ -267,7 +258,6 @@ func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
 	}
 	s.submitClip(w, storageCtx, ClipRequest{Kind: "image", URL: strings.TrimSpace(r.FormValue("url")), SourceURL: strings.TrimSpace(r.FormValue("source_url")), Title: r.FormValue("title"), Note: r.FormValue("note"), FileName: fileName, ImageBytes: data, Ctx: storageCtx})
 }
-
 func (s *Server) handleXBookmarksCheck(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		TweetIDs []string `json:"tweet_ids"`
@@ -298,7 +288,6 @@ func (s *Server) handleXBookmarksCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"existing_ids": existing})
 }
-
 func (s *Server) handleXBookmarksSync(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Source     string     `json:"source"`
@@ -344,7 +333,6 @@ func (s *Server) handleXBookmarksSync(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, result)
 }
-
 func (s *Server) fillSyncImages(ctx context.Context, deadline time.Time, items []SyncItem) error {
 	type target struct {
 		index int
@@ -442,7 +430,6 @@ func (s *Server) fillSyncImages(ctx context.Context, deadline time.Time, items [
 	}
 	return nil
 }
-
 func buildSyncResult(items []SyncItem) SyncResult {
 	res := SyncResult{Errors: []ItemError{}}
 	for _, it := range items {
@@ -455,11 +442,9 @@ func buildSyncResult(items []SyncItem) SyncResult {
 	}
 	return res
 }
-
 func markSyncImageBudgetTimeout(it *SyncItem) {
 	it.ImageBytes, it.PrepareError = nil, syncDownloadBudgetMessage
 }
-
 func prepareSyncItem(item *SyncItem, maxImageBytes int64) string {
 	id := strings.TrimSpace(item.ExternalID)
 	if id == "" {
@@ -490,7 +475,6 @@ func prepareSyncItem(item *SyncItem, maxImageBytes int64) string {
 	item.ImageBytes, item.Image.DataBase64 = data, ""
 	return ""
 }
-
 func decodeBase64Image(raw string) ([]byte, error) {
 	t := strings.TrimSpace(raw)
 	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
@@ -500,7 +484,6 @@ func decodeBase64Image(raw string) ([]byte, error) {
 	}
 	return nil, errors.New("不是合法的 base64")
 }
-
 func requireHTTPURL(field, raw string, required bool) error {
 	t := strings.TrimSpace(raw)
 	if t == "" {
@@ -509,11 +492,9 @@ func requireHTTPURL(field, raw string, required bool) error {
 		}
 		return nil
 	}
-	u, err := url.Parse(t)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if u, err := url.Parse(t); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("%s 必须是以 http:// 或 https:// 开头的网页地址（不接受本地路径或其他协议）", field)
 	}
 	return nil
 }
-
 func isDigits(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }

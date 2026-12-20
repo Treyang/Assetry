@@ -1,20 +1,19 @@
 package appui
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
-	"sort"
-	"strings"
-	"time"
-
 	"assetry/internal/core"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"assetry/internal/facade"
 	"assetry/internal/plugin"
+	"fmt"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
 )
 
 const maxRetainedLineDragCopies = 20
@@ -48,7 +47,6 @@ func (a *AppController) saveLinePrefs(mut func(*NotchLinePrefs)) {
 	a.syncNotchWindowBounds()
 	a.invalidateNotch()
 }
-
 func (a *AppController) availableNotchEntries() []plugin.NotchEntryDescriptor {
 	seen, out := map[string]bool{}, []plugin.NotchEntryDescriptor(nil)
 	add := func(list []plugin.NotchEntryDescriptor) {
@@ -62,7 +60,6 @@ func (a *AppController) availableNotchEntries() []plugin.NotchEntryDescriptor {
 	when(a.currentPluginManager() != nil, func() { add(a.currentPluginManager().NotchEntryDescriptors()) })
 	return out
 }
-
 func (a *AppController) orderedEnabledEntries() []plugin.NotchEntryDescriptor {
 	line := a.linePrefs()
 	type ranked struct {
@@ -83,7 +80,6 @@ func (a *AppController) orderedEnabledEntries() []plugin.NotchEntryDescriptor {
 	}
 	return out
 }
-
 func (a *AppController) screenshotsMountID() int64 {
 	if a != nil && a.store != nil {
 		if m, ok := a.store.ScreenshotsMount(); ok {
@@ -92,7 +88,6 @@ func (a *AppController) screenshotsMountID() int64 {
 	}
 	return 0
 }
-
 func isLineScreenshotItem(item model.AssetItem, screenshotsMountID int64) bool {
 	if item.Kind != model.AssetKindImage && item.Kind != model.AssetKindVideo {
 		return false
@@ -107,7 +102,6 @@ func isLineScreenshotItem(item model.AssetItem, screenshotsMountID int64) bool {
 	}
 	return false
 }
-
 func (a *AppController) lineRecentEntries() []lineRecentEntry {
 	if a.store == nil || a.view == nil {
 		return nil
@@ -130,7 +124,6 @@ func (a *AppController) lineRecentEntries() []lineRecentEntry {
 	a.view.lineRecentRev, a.view.lineRecent = rev, out
 	return out
 }
-
 func (a *AppController) lineItemDimensions(item model.AssetItem) (float32, float32, bool) {
 	isNote := isLineNoteItem(item)
 	if item.PixelWidth > 0 && item.PixelHeight > 0 {
@@ -148,11 +141,9 @@ func (a *AppController) lineItemDimensions(item model.AssetItem) (float32, float
 	}
 	return 0, 0, isNote
 }
-
 func isLineNoteItem(item model.AssetItem) bool {
 	return item.Kind == model.AssetKindNote || item.Kind == model.AssetKindLink || item.Kind == model.AssetKindText || item.Kind == model.AssetKindCode
 }
-
 func (a *AppController) buildLineLayout(screenW float32) LineLayoutResult {
 	line := a.linePrefs()
 	dismissed, shotID := line.DismissedSet(), a.screenshotsMountID()
@@ -185,7 +176,6 @@ func (a *AppController) buildLineLayout(screenW float32) LineLayoutResult {
 	}
 	return LayoutNotchLine(LineLayoutInput{ScreenW: screenW, Entries: entries, Pins: pins, Recent: recent, ClearedAtNano: line.ClearedAt, Dismissed: dismissed, ScrollX: a.lineScroll.X})
 }
-
 func (a *AppController) hasLineVisibleContent() bool {
 	if len(a.orderedEnabledEntries()) > 0 {
 		return true
@@ -197,7 +187,6 @@ func (a *AppController) hasLineVisibleContent() bool {
 	}
 	return false
 }
-
 func (a *AppController) lineExpandedWindowSize(screenW float32) (int, int, LineLayoutResult) {
 	screenW = posOr(screenW, float32(1440))
 	layout := a.buildLineLayout(screenW)
@@ -206,7 +195,6 @@ func (a *AppController) lineExpandedWindowSize(screenW float32) (int, int, LineL
 	when(a.view != nil && a.view.NotchState.Kind == NotchDropTarget, func() { h = max(h, int(NotchDropHeight)+56) })
 	return int(screenW), max(210, h), layout
 }
-
 func (a *AppController) ensureLineAnimMaps() {
 	when(a.lineCardMotion == nil, func() { a.lineCardMotion = make(map[string]*lineCardAnim) })
 	when(a.lineFalling == nil, func() { a.lineFalling = make(map[string]*lineFallingCard) })
@@ -232,7 +220,6 @@ func (a *AppController) closeLineGaps() {
 	when(len(a.lineFalling) == 0 && len(a.lineGapUIDs) > 0, func() { clear(a.lineGapUIDs); changed = true })
 	when(changed, a.invalidateNotch)
 }
-
 func (a *AppController) lineItemByUID(uid string) (model.AssetItem, bool) {
 	if a.store == nil {
 		return model.AssetItem{}, false
@@ -242,7 +229,6 @@ func (a *AppController) lineItemByUID(uid string) (model.AssetItem, bool) {
 func (a *AppController) setLineHint(text string) {
 	when(a.view != nil, func() { a.view.NotchStatusHint = text })
 }
-
 func (a *AppController) dismissFromLineWithAnim(pl TilePlacement, item model.AssetItem) bool {
 	if !notchReduceMotion() && pl.UID != "" {
 		a.ensureLineAnimMaps()
@@ -255,7 +241,6 @@ func (a *AppController) dismissFromLineWithAnim(pl TilePlacement, item model.Ass
 	}
 	return a.dismissFromLine(pl.UID)
 }
-
 func (a *AppController) dismissFromLine(uid string) bool {
 	if uid = strings.TrimSpace(uid); uid == "" {
 		return false
@@ -264,7 +249,6 @@ func (a *AppController) dismissFromLine(uid string) bool {
 	when(a.linePendingDeleteUID == uid, func() { a.linePendingDeleteUID = "" })
 	return true
 }
-
 func removeString(in []string, v string) []string {
 	out := in[:0:0]
 	for _, s := range in {
@@ -272,7 +256,6 @@ func removeString(in []string, v string) []string {
 	}
 	return out
 }
-
 func (a *AppController) togglePinFromLine(uid string) bool {
 	if uid = strings.TrimSpace(uid); uid == "" {
 		return false
@@ -300,7 +283,6 @@ func (a *AppController) clearFlowFromLine() {
 	a.saveLinePrefs(func(l *NotchLinePrefs) { l.ClearedAt = time.Now().UnixNano() })
 	a.setLineHint("右区已清空，新收容会重新挂上")
 }
-
 func (a *AppController) toggleFeaturedFromLine(item model.AssetItem) {
 	if a.store == nil {
 		return
@@ -333,7 +315,6 @@ func (a *AppController) toggleFeaturedFromLine(item model.AssetItem) {
 	a.notifyVueStateChanged("line:tier")
 	a.invalidateAll()
 }
-
 func (a *AppController) deleteItemFromLine(item model.AssetItem) {
 	if a.store == nil {
 		return
@@ -367,7 +348,6 @@ func (a *AppController) deleteItemFromLine(item model.AssetItem) {
 		a.invalidateNotch()
 	}
 }
-
 func (a *AppController) undoLineDelete() {
 	if a.store == nil || !a.store.HasUndoableDelete() {
 		return
@@ -376,7 +356,6 @@ func (a *AppController) undoLineDelete() {
 	a.notifyVueStateChanged("line:undo-delete")
 	a.invalidateAll()
 }
-
 func (a *AppController) copyItemFromLine(item model.AssetItem, tileKey string) {
 	copied := false
 	if item.Kind != model.AssetKindLink && item.LocalFilePath != "" {
@@ -403,7 +382,6 @@ func (a *AppController) copyItemFromLine(item model.AssetItem, tileKey string) {
 	}
 	a.invalidateNotch()
 }
-
 func (a *AppController) makeLineTransferData(item model.AssetItem) transfer.Data {
 	if item.Kind == model.AssetKindLink {
 		if item.SourceURL != "" {
@@ -420,7 +398,6 @@ func (a *AppController) makeLineTransferData(item model.AssetItem) transfer.Data
 	}
 	return transfer.TextData(primaryCopyText(item))
 }
-
 func (a *AppController) isManagedLineFile(item model.AssetItem) bool {
 	if strings.Contains(strings.ToLower(item.Storage), "managed") {
 		return true
@@ -431,7 +408,6 @@ func (a *AppController) isManagedLineFile(item model.AssetItem) bool {
 	rel, err := filepath.Rel(filepath.Clean(a.store.HubDataDir()), filepath.Clean(item.LocalFilePath))
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
-
 func (a *AppController) prepareLineDragFile(item model.AssetItem) (filePath, previewPath string) {
 	if item.LocalFilePath != "" {
 		if _, err := os.Stat(item.LocalFilePath); err == nil {
@@ -451,7 +427,6 @@ func (a *AppController) prepareLineDragFile(item model.AssetItem) (filePath, pre
 	when(previewPath == "" && item.Kind == model.AssetKindImage, func() { previewPath = filePath })
 	return filePath, previewPath
 }
-
 func (a *AppController) startLineNativeDrag(pl TilePlacement, item model.AssetItem) bool {
 	filePath, previewPath := a.prepareLineDragFile(item)
 	if filePath == "" {
@@ -466,7 +441,6 @@ func (a *AppController) startLineNativeDrag(pl TilePlacement, item model.AssetIt
 	a.invalidateNotch()
 	return true
 }
-
 func (a *AppController) stageLineDragCopy(src string) (string, error) {
 	if a.lineDragTempDir == "" {
 		dir, err := os.MkdirTemp("", "assetry-line-drag-*")
@@ -496,7 +470,6 @@ func (a *AppController) cleanupLineDragTemp() {
 	when(a.lineDragTempDir != "", func() { _ = os.RemoveAll(a.lineDragTempDir); a.lineDragTempDir = "" })
 	a.lineDragDirs = nil
 }
-
 func (a *AppController) activateNotchEntry(desc plugin.NotchEntryDescriptor, anchor miniAnchor) {
 	switch desc.Action.Type {
 	case "mini":
@@ -519,7 +492,6 @@ func (a *AppController) openVueLineFilter(filter string) {
 	a.showVueMainWindow()
 	a.emitVueEvent(vueLineFilterEvent, map[string]string{"filter": filter})
 }
-
 func tileStyleToDTO(st TileStyle) facade.TileStyleDTO {
 	return facade.TileStyleDTO{Size: string(st.Size), Skin: string(st.Skin), Accent: st.Accent}
 }

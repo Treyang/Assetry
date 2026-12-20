@@ -1,14 +1,13 @@
 package facade
 
 import (
+	"assetry/internal/core"
+	"assetry/internal/core/ai"
+	"assetry/internal/core/model"
 	"context"
 	"fmt"
 	"strings"
 	"time"
-
-	"assetry/internal/core"
-	"assetry/internal/core/ai"
-	"assetry/internal/core/model"
 )
 
 const (
@@ -22,13 +21,12 @@ func (s *Service) GetAISettings(ctx context.Context) (AISettingsResponse, error)
 			return AISettingsResponse{}, errNoStore
 		}
 		out := AISettingsResponse{Settings: s.store.AISettings(), Progress: s.store.AISummaryProgress()}
-		if loadErr := s.store.AISettingsLoadError(); loadErr != nil {
-			out.LoadWarning = loadErr.Error()
+		if err := s.store.AISettingsLoadError(); err != nil {
+			out.LoadWarning = err.Error()
 		}
 		return out, nil
 	})
 }
-
 func (s *Service) SaveAISettings(ctx context.Context, req ai.AISettings) error {
 	return s.dispatchMain(ctx, func() error {
 		if s.store == nil {
@@ -44,7 +42,6 @@ func (s *Service) SaveAISettings(ctx context.Context, req ai.AISettings) error {
 		return nil
 	})
 }
-
 func (s *Service) TestAIProvider(ctx context.Context, req TestAIProviderRequest) (string, error) {
 	if s.store == nil {
 		return "", errNoStore
@@ -53,7 +50,6 @@ func (s *Service) TestAIProvider(ctx context.Context, req TestAIProviderRequest)
 	defer cancel()
 	return s.store.TestAIProvider(netCtx, req.Provider, strings.TrimSpace(req.Model))
 }
-
 func (s *Service) FetchAIModels(ctx context.Context, provider ai.AIProvider) ([]string, error) {
 	if s.store == nil {
 		return nil, errNoStore
@@ -62,7 +58,6 @@ func (s *Service) FetchAIModels(ctx context.Context, provider ai.AIProvider) ([]
 	defer cancel()
 	return s.store.FetchAIModels(netCtx, provider)
 }
-
 func (s *Service) RunAIRuleTrial(ctx context.Context, req AIRuleTrialRequest) (ai.AIRuleTrialResult, error) {
 	job, err := callStore(s, ctx, func(st *core.LibraryStore) (ai.AIRuleTrialJob, error) {
 		return st.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: req.Rule, ItemID: strings.TrimSpace(req.ItemID)})
@@ -74,7 +69,6 @@ func (s *Service) RunAIRuleTrial(ctx context.Context, req AIRuleTrialRequest) (a
 	defer cancel()
 	return s.store.RunAIRuleTrial(netCtx, job)
 }
-
 func (s *Service) ApplyAIRuleTrial(ctx context.Context, result ai.AIRuleTrialResult) error {
 	return s.withStore(ctx, func(st *core.LibraryStore) error {
 		if err := st.ApplyAIRuleTrial(result); err != nil {
@@ -84,7 +78,6 @@ func (s *Service) ApplyAIRuleTrial(ctx context.Context, result ai.AIRuleTrialRes
 		return nil
 	})
 }
-
 func (s *Service) StartAISummaryBackfill(ctx context.Context) (BatchResultDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (BatchResultDTO, error) {
 		prog, err := st.StartAISummaryBackfill()
@@ -98,13 +91,11 @@ func (s *Service) StartAISummaryBackfill(ctx context.Context) (BatchResultDTO, e
 		return BatchResultDTO{Affected: prog.Total, Updated: prog.Total, Message: fmt.Sprintf("已排队 %d 组收藏等待生成 AI 标题与概要", prog.Total)}, nil
 	})
 }
-
 func (s *Service) GetTriageQueue(ctx context.Context, limit int) ([]ItemGroupDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) ([]ItemGroupDTO, error) {
-		return nonNilGroups(s.buildGroupsForItems(st, st.TriageQueue(time.Now(), limit))), nil
+		return nonNilSlice(s.buildGroupsForItems(st, st.TriageQueue(time.Now(), limit))), nil
 	})
 }
-
 func (s *Service) SnoozeItems(ctx context.Context, req SnoozeItemsRequest) (BatchMutationResponse, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (BatchMutationResponse, error) {
 		n, err := st.SnoozeItems(req.ItemIDs, req.Days)
@@ -114,7 +105,6 @@ func (s *Service) SnoozeItems(ctx context.Context, req SnoozeItemsRequest) (Batc
 		return BatchMutationResponse{Affected: n, Updated: n}, err
 	})
 }
-
 func (s *Service) UnsnoozeItems(ctx context.Context, req UnsnoozeItemsRequest) (BatchMutationResponse, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (BatchMutationResponse, error) {
 		n, err := st.UnsnoozeItems(req.ItemIDs)
@@ -124,13 +114,11 @@ func (s *Service) UnsnoozeItems(ctx context.Context, req UnsnoozeItemsRequest) (
 		return BatchMutationResponse{Affected: n, Updated: n}, err
 	})
 }
-
 func (s *Service) GetRediscover(ctx context.Context, limit int) ([]ItemGroupDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) ([]ItemGroupDTO, error) {
-		return nonNilGroups(s.buildGroupsForItems(st, st.RediscoverItems(time.Now(), limit))), nil
+		return nonNilSlice(s.buildGroupsForItems(st, st.RediscoverItems(time.Now(), limit))), nil
 	})
 }
-
 func (s *Service) DismissRediscover(ctx context.Context, itemID string) error {
 	return s.withStore(ctx, func(st *core.LibraryStore) error {
 		if err := st.DismissRediscover(strings.TrimSpace(itemID), time.Now()); err != nil {
@@ -140,7 +128,6 @@ func (s *Service) DismissRediscover(ctx context.Context, itemID string) error {
 		return nil
 	})
 }
-
 func (s *Service) GetAIProviderPresets(ctx context.Context) ([]AIProviderPresetDTO, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -152,7 +139,6 @@ func (s *Service) GetAIProviderPresets(ctx context.Context) ([]AIProviderPresetD
 	}
 	return out, nil
 }
-
 func (s *Service) RunAIAction(ctx context.Context, req RunAIActionRequest) (RunAIActionResponse, error) {
 	action, itemID := strings.TrimSpace(req.Action), strings.TrimSpace(req.ItemID)
 	if !ai.IsAIActionFeature(action) {
@@ -171,7 +157,7 @@ func (s *Service) RunAIAction(ctx context.Context, req RunAIActionRequest) (RunA
 			return prepared{}, err
 		}
 		cfg, err := st.AIActionConfig(action)
-		return prepared{input: input, cfg: cfg}, err
+		return prepared{input, cfg}, err
 	})
 	if err != nil {
 		return RunAIActionResponse{}, err
@@ -185,18 +171,17 @@ func (s *Service) RunAIAction(ctx context.Context, req RunAIActionRequest) (RunA
 			defer s.bg.EndAIActionLocal()
 		}
 	}
-	netCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	defer cancel()
 	if s.store == nil {
 		return RunAIActionResponse{}, errNoStore
 	}
+	netCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
 	res, err := s.store.RunAIActionWithConfig(netCtx, snap.cfg, action, snap.input.Text, strings.TrimSpace(req.TargetLang))
 	if err != nil {
 		return RunAIActionResponse{}, err
 	}
 	return RunAIActionResponse{Output: res.Output, Model: res.Model, Action: res.Action, CurrentNote: snap.input.CurrentNote}, nil
 }
-
 func (s *Service) ApplyAIActionNote(ctx context.Context, req ApplyAIActionNoteRequest) (ItemDetailDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (ItemDetailDTO, error) {
 		id := strings.TrimSpace(req.ItemID)
@@ -205,16 +190,12 @@ func (s *Service) ApplyAIActionNote(ctx context.Context, req ApplyAIActionNoteRe
 		}
 		stored, ok := findItem(st, id)
 		if !ok {
-			stored, ok = st.ItemByID(id)
-		}
-		if !ok {
 			return ItemDetailDTO{}, fmt.Errorf("备注已写入，但条目索引刷新失败: %s", id)
 		}
 		s.notifyChanged("ai:action_note")
 		return s.buildDetail(st, stored)
 	})
 }
-
 func (s *Service) SaveAIActionMarkdown(ctx context.Context, req SaveAIActionMarkdownRequest) (ItemDetailDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (ItemDetailDTO, error) {
 		created, err := st.SaveAIActionMarkdown(strings.TrimSpace(req.ItemID), strings.TrimSpace(req.Title), req.Content, strings.TrimSpace(req.TargetMountUID))
@@ -229,20 +210,11 @@ func (s *Service) SaveAIActionMarkdown(ctx context.Context, req SaveAIActionMark
 		return s.buildDetail(st, stored)
 	})
 }
-
 func (s *Service) triggerEmbeddingsNow() {
 	if s.bg.TriggerEmbeddings != nil {
 		s.bg.TriggerEmbeddings()
 	}
 }
-
-func nonNilGroups(groups []ItemGroupDTO) []ItemGroupDTO {
-	if groups == nil {
-		return []ItemGroupDTO{}
-	}
-	return groups
-}
-
 func (s *Service) GetSimilarItems(ctx context.Context, req SimilarItemsRequest) ([]ItemGroupDTO, error) {
 	itemID := strings.TrimSpace(req.ItemID)
 	if itemID == "" {
@@ -261,42 +233,32 @@ func (s *Service) GetSimilarItems(ctx context.Context, req SimilarItemsRequest) 
 		limit := req.Limit
 		if limit <= 0 {
 			limit = defaultSimilarLimit
-		} else if limit > maxSimilarLimit {
-			limit = maxSimilarLimit
+		} else {
+			limit = min(limit, maxSimilarLimit)
 		}
-		targetGroupKey := ""
+		targetKey := ""
 		if g, ok := st.GroupForItem(item.ID); ok {
-			targetGroupKey = g.Key
+			targetKey = g.Key
 		}
 		scored := st.SimilarItems(item.ID, req.Space, limit*3)
 		items := make([]model.AssetItem, 0, len(scored))
 		for _, hit := range scored {
-			cand, ok := st.ItemByID(hit.ID)
-			if !ok {
-				continue
-			}
-			if targetGroupKey != "" {
-				if g, ok := st.GroupForItem(cand.ID); ok && g.Key == targetGroupKey {
-					continue
+			if cand, ok := st.ItemByID(hit.ID); ok {
+				if g, ok := st.GroupForItem(cand.ID); targetKey == "" || !ok || g.Key != targetKey {
+					items = append(items, cand)
 				}
 			}
-			items = append(items, cand)
 		}
-		groups := nonNilGroups(s.buildGroupsForItems(st, items))
-		if len(groups) > limit {
-			groups = groups[:limit]
-		}
-		return groups, nil
+		groups := nonNilSlice(s.buildGroupsForItems(st, items))
+		return groups[:min(len(groups), limit)], nil
 	})
 }
-
 func (s *Service) GetEmbeddingStatus(ctx context.Context) (EmbeddingStatusDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (EmbeddingStatusDTO, error) {
-		st2 := st.EmbeddingStatus()
-		return EmbeddingStatusDTO{TextModel: st2.TextModel, ImageModel: st2.ImageModel, Indexed: st2.Indexed, Total: st2.Total, Running: st2.Running, LastError: st2.LastError}, nil
+		e := st.EmbeddingStatus()
+		return EmbeddingStatusDTO{TextModel: e.TextModel, ImageModel: e.ImageModel, Indexed: e.Indexed, Total: e.Total, Running: e.Running, LastError: e.LastError}, nil
 	})
 }
-
 func (s *Service) RebuildEmbeddings(ctx context.Context) error {
 	return s.withStore(ctx, func(st *core.LibraryStore) error {
 		if err := st.RebuildEmbeddings(); err != nil {

@@ -1,6 +1,8 @@
 package facade
 
 import (
+	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -8,17 +10,20 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"assetry/internal/core"
-	"assetry/internal/core/model"
 )
 
 const hybridVectorTopK = 200
 
 func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse, error) {
-	if strings.EqualFold(strings.TrimSpace(req.SearchMode), "hybrid") {
-		if query := strings.TrimSpace(req.Query); query != "" && s.store != nil {
-			if vec, modelKey, err := s.embedHybridQuery(ctx, query); err == nil && len(vec) > 0 {
+	if strings.EqualFold(strings.TrimSpace(req.SearchMode), "hybrid") && s.store != nil {
+		if query := strings.TrimSpace(req.Query); query != "" {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			qctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+			vec, modelKey, err := s.store.EmbedTextForQuery(qctx, query)
+			cancel()
+			if err == nil && len(vec) > 0 {
 				return s.searchHybrid(ctx, req, vec, modelKey)
 			}
 		}
@@ -32,16 +37,6 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 		return s.searchPage(st, rev, req, entry), nil
 	})
 }
-
-func (s *Service) embedHybridQuery(ctx context.Context, query string) ([]float32, string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	qctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-	defer cancel()
-	return s.store.EmbedTextForQuery(qctx, query)
-}
-
 func (s *Service) getOrComputeSearchEntry(st *core.LibraryStore, rev int64, req SearchRequest) (*searchCacheEntry, error) {
 	key := searchReqCacheKey(req)
 	if s.searchCache != nil && s.searchCacheRev == rev {
@@ -66,7 +61,6 @@ func (s *Service) getOrComputeSearchEntry(st *core.LibraryStore, rev int64, req 
 	s.searchCache[key] = entry
 	return entry, nil
 }
-
 func (s *Service) searchHybrid(ctx context.Context, req SearchRequest, queryVec []float32, queryModelKey string) (SearchResponse, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (SearchResponse, error) {
 		rev := st.ReadRevision()
@@ -80,16 +74,16 @@ func (s *Service) searchHybrid(ctx context.Context, req SearchRequest, queryVec 
 		}
 		q.Text = ""
 		allowed := filterByTags(filterByExts(filterByRelPathPrefix(st.FilterItemsView(q), req), q.Exts), q.Tags)
-		allowedByDBID := make(map[int64]model.AssetItem, len(allowed))
+		byID := make(map[int64]model.AssetItem, len(allowed))
 		for _, item := range allowed {
 			if dbID := hybridDBID(item); dbID > 0 {
-				allowedByDBID[dbID] = item
+				byID[dbID] = item
 			}
 		}
 		var vectorIDs []int64
-		if snap, topK := st.EmbeddingSnapshot(), min(hybridVectorTopK, len(allowedByDBID)); snap != nil && topK > 0 {
+		if snap, topK := st.EmbeddingSnapshot(), min(hybridVectorTopK, len(byID)); snap != nil && topK > 0 {
 			for _, h := range snap.SearchSimilar(core.EmbeddingSpaceText, queryModelKey, queryVec, topK, 0) {
-				if _, ok := allowedByDBID[h.ItemID]; ok {
+				if _, ok := byID[h.ItemID]; ok {
 					vectorIDs = append(vectorIDs, h.ItemID)
 				}
 			}
@@ -97,46 +91,50 @@ func (s *Service) searchHybrid(ctx context.Context, req SearchRequest, queryVec 
 		fused := core.FuseRRF(entry.MatchIDs, vectorIDs, core.DefaultRRFK)
 		fusedItems := make([]model.AssetItem, 0, len(fused))
 		for _, dbID := range fused {
-			if item, ok := allowedByDBID[dbID]; ok {
+			if item, ok := byID[dbID]; ok {
 				fusedItems = append(fusedItems, item)
 			}
 		}
 		return s.paginateGroups(st, rev, req, model.GroupItems(fusedItems), entry.AvailableExts, entry.TopTags), nil
 	})
 }
-
 func filterByExts(items []model.AssetItem, exts []string) []model.AssetItem {
 	if len(exts) == 0 {
 		return items
 	}
-	extSet := make(map[string]bool, len(exts))
+	set := make(map[string]bool, len(exts))
 	for _, e := range exts {
 		if norm := model.NormalizeExt(e); norm != "" {
-			extSet[norm] = true
+			set[norm] = true
 		}
 	}
 	out := make([]model.AssetItem, 0, len(items))
 	for _, it := range items {
-		if extSet[model.NormalizeExt(it.Ext)] {
+		if set[model.NormalizeExt(it.Ext)] {
 			out = append(out, it)
 		}
 	}
 	return out
 }
-
 func filterByTags(items []model.AssetItem, tags []string) []model.AssetItem {
 	if len(tags) == 0 {
 		return items
 	}
 	out := make([]model.AssetItem, 0, len(items))
 	for _, it := range items {
-		if itemHasAllTags(it.Tags, tags) {
+		ok := true
+		for _, rt := range tags {
+			if rt != "" && !slices.Contains(it.Tags, rt) {
+				ok = false
+				break
+			}
+		}
+		if ok {
 			out = append(out, it)
 		}
 	}
 	return out
 }
-
 func hybridDBID(item model.AssetItem) int64 {
 	id := strings.TrimSpace(item.ID)
 	if len(id) < 3 || id[0] != 'a' || id[1] != '-' {
@@ -151,10 +149,15 @@ func hybridDBID(item model.AssetItem) int64 {
 	}
 	return n
 }
-
+func normalizePageBounds(offset, limit int) (int, int) {
+	if limit <= 0 {
+		limit = defaultSearchLimit
+	}
+	return max(0, offset), min(limit, maxSearchLimit)
+}
 func (s *Service) searchPage(st *core.LibraryStore, rev int64, req SearchRequest, entry *searchCacheEntry) SearchResponse {
 	offset, limit := normalizePageBounds(req.Offset, req.Limit)
-	pk := searchPageKey{offset: offset, limit: limit}
+	pk := searchPageKey{offset, limit}
 	if cached, ok := entry.Pages[pk]; ok {
 		return cached
 	}
@@ -167,15 +170,6 @@ func (s *Service) searchPage(st *core.LibraryStore, rev int64, req SearchRequest
 	}
 	return resp
 }
-
-func normalizePageBounds(offset, limit int) (int, int) {
-	offset = max(0, offset)
-	if limit <= 0 {
-		limit = defaultSearchLimit
-	}
-	return offset, min(limit, maxSearchLimit)
-}
-
 func (s *Service) paginateGroups(st *core.LibraryStore, rev int64, req SearchRequest, groups []model.ItemGroup, availableExts []ExtCountDTO, topTags []TagCountDTO) SearchResponse {
 	total, revision := len(groups), strconv.FormatInt(rev, 10)
 	offset, limit := normalizePageBounds(req.Offset, req.Limit)
@@ -194,7 +188,6 @@ func (s *Service) paginateGroups(st *core.LibraryStore, rev int64, req SearchReq
 	}
 	return SearchResponse{Groups: groupDTOs, Total: total, AvailableExts: availableExts, TopTags: topTags, Revision: revision, NextOffset: nextOffset}
 }
-
 func (s *Service) computeSearchEntry(st *core.LibraryStore, req SearchRequest) (*searchCacheEntry, error) {
 	query, err := buildItemQuery(req)
 	if err != nil {
@@ -210,9 +203,7 @@ func (s *Service) computeSearchEntry(st *core.LibraryStore, req SearchRequest) (
 	}
 	extItems := filterByExts(baseItems, query.Exts)
 	topTags := core.TagCounts(extItems)
-	if len(topTags) > topTagLimit {
-		topTags = topTags[:topTagLimit]
-	}
+	topTags = topTags[:min(len(topTags), topTagLimit)]
 	matches := filterByTags(extItems, query.Tags)
 	matchIDs := make([]int64, 0, len(matches))
 	for _, it := range matches {
@@ -222,7 +213,6 @@ func (s *Service) computeSearchEntry(st *core.LibraryStore, req SearchRequest) (
 	}
 	return &searchCacheEntry{Groups: model.GroupItems(matches), AvailableExts: extDTOs, TopTags: toTagCountDTOs(topTags), MatchIDs: matchIDs}, nil
 }
-
 func toTagCountDTOs(tags []model.TagCount) []TagCountDTO {
 	out := make([]TagCountDTO, len(tags))
 	for i, t := range tags {
@@ -230,11 +220,10 @@ func toTagCountDTOs(tags []model.TagCount) []TagCountDTO {
 	}
 	return out
 }
-
 func searchReqCacheKey(req SearchRequest) string {
 	var b strings.Builder
 	b.Grow(64)
-	writeSlice := func(vs []string) {
+	ws := func(vs []string) {
 		for i, v := range vs {
 			if i > 0 {
 				b.WriteByte(',')
@@ -243,36 +232,21 @@ func searchReqCacheKey(req SearchRequest) string {
 		}
 		b.WriteByte(0)
 	}
-	for _, s := range []string{req.Scope, req.MountUID, req.RelPath, req.Platform, req.Query} {
+	for _, s := range []string{req.Scope, req.MountUID, req.RelPath, req.Platform, req.Query, req.KindGroup, req.SortBy} {
 		b.WriteString(s)
 		b.WriteByte(0)
 	}
-	if req.ScopePinned {
-		b.WriteByte('1')
+	for _, f := range []bool{req.ScopePinned, req.AssetsOnly} {
+		if f {
+			b.WriteByte('1')
+		}
+		b.WriteByte(0)
 	}
-	b.WriteByte(0)
-	if req.AssetsOnly {
-		b.WriteByte('1')
-	}
-	b.WriteByte(0)
-	b.WriteString(req.KindGroup)
-	b.WriteByte(0)
-	writeSlice(req.Exts)
-	writeSlice(req.Tags)
-	writeSlice(req.Colors)
-	b.WriteString(req.SortBy)
+	ws(req.Exts)
+	ws(req.Tags)
+	ws(req.Colors)
 	return b.String()
 }
-
-func itemHasAllTags(itemTags, reqTags []string) bool {
-	for _, rt := range reqTags {
-		if rt != "" && !slices.Contains(itemTags, rt) {
-			return false
-		}
-	}
-	return true
-}
-
 func filterByRelPathPrefix(items []model.AssetItem, req SearchRequest) []model.AssetItem {
 	relPrefix := strings.Trim(strings.TrimSpace(req.RelPath), "/")
 	if relPrefix == "" || (strings.TrimSpace(req.Query) != "" && !req.ScopePinned) {
@@ -280,19 +254,14 @@ func filterByRelPathPrefix(items []model.AssetItem, req SearchRequest) []model.A
 	}
 	out, slashPrefix := make([]model.AssetItem, 0, len(items)), relPrefix+"/"
 	for _, it := range items {
-		norm := strings.Trim(filepath.ToSlash(strings.TrimSpace(it.RelativePath)), "/")
-		if norm == relPrefix || strings.HasPrefix(norm, slashPrefix) {
+		if norm := strings.Trim(filepath.ToSlash(strings.TrimSpace(it.RelativePath)), "/"); norm == relPrefix || strings.HasPrefix(norm, slashPrefix) {
 			out = append(out, it)
 		}
 	}
 	return out
 }
-
 func buildItemQuery(req SearchRequest) (model.ItemQuery, error) {
-	query, scope := strings.TrimSpace(req.Query), strings.ToLower(strings.TrimSpace(req.Scope))
-	if scope == "" {
-		scope = "all"
-	}
+	query, scope := strings.TrimSpace(req.Query), nonEmpty(strings.ToLower(strings.TrimSpace(req.Scope)), "all")
 	filter, untaggedOnly := model.SidebarFilter{Kind: model.FilterAll}, false
 	switch scope {
 	case "all":
@@ -336,12 +305,8 @@ func buildItemQuery(req SearchRequest) (model.ItemQuery, error) {
 	default:
 		return model.ItemQuery{}, fmt.Errorf("无效的检索模式: %q（只允许 keyword / hybrid）", req.SearchMode)
 	}
-	return model.ItemQuery{
-		Text: query, Filter: filter, UntaggedOnly: untaggedOnly, AssetTier: assetTier,
-		KindGroup: kindGroup, Exts: exts, Tags: normalizeTags(req.Tags), Colors: normalizeTags(req.Colors), SortBy: sortBy,
-	}, nil
+	return model.ItemQuery{Text: query, Filter: filter, UntaggedOnly: untaggedOnly, AssetTier: assetTier, KindGroup: kindGroup, Exts: exts, Tags: normalizeTags(req.Tags), Colors: normalizeTags(req.Colors), SortBy: sortBy}, nil
 }
-
 func (s *Service) buildGroupDTO(st *core.LibraryStore, group model.ItemGroup) ItemGroupDTO {
 	dto := ItemGroupDTO{Key: group.Key, Cover: s.buildSummary(st, group.Cover), MemberCount: len(group.Members), HasVideo: group.HasVideo, Tags: groupTagsOrEmpty(group), DisplayTitle: model.DisplayTitleForGroup(group)}
 	for _, m := range group.Members {
@@ -357,41 +322,32 @@ func (s *Service) buildGroupDTO(st *core.LibraryStore, group model.ItemGroup) It
 	}
 	return dto
 }
-
 func (s *Service) buildSummary(st *core.LibraryStore, item model.AssetItem) ItemSummaryDTO {
 	absPath, space := itemAbsPath(st, item), item.Space
 	if space == "" {
 		space = model.ItemSpaceMount
 	}
-	dto := ItemSummaryDTO{
-		ID: item.ID, UID: item.UID, Title: item.Title, Kind: string(item.Kind), Ext: item.Ext,
-		SizeBytes: item.SizeBytes, PixelWidth: item.PixelWidth, PixelHeight: item.PixelHeight, AspectRatio: item.AspectRatio,
-		MountUID: item.MountUID, Space: string(space), AssetTier: string(item.AssetTier), TierLocked: item.TierLocked,
-		SourceURL: item.SourceURL, CreatedAt: formatTime(item.CreatedAt), UpdatedAt: formatTime(item.UpdatedAt),
-		OCRStatus: string(item.OCR.Kind), Missing: item.FileHealth.Missing, BlurHash: item.BlurHash,
-	}
+	dto := ItemSummaryDTO{ID: item.ID, UID: item.UID, Title: item.Title, Kind: string(item.Kind), Ext: item.Ext, SizeBytes: item.SizeBytes, PixelWidth: item.PixelWidth, PixelHeight: item.PixelHeight, AspectRatio: item.AspectRatio, MountUID: item.MountUID, Space: string(space), AssetTier: string(item.AssetTier), TierLocked: item.TierLocked, SourceURL: item.SourceURL, CreatedAt: formatTime(item.CreatedAt), UpdatedAt: formatTime(item.UpdatedAt), OCRStatus: string(item.OCR.Kind), Missing: item.FileHealth.Missing, BlurHash: item.BlurHash}
 	if len(item.DominantColors) > 0 {
 		dto.DominantColors = append([]string(nil), item.DominantColors...)
 	}
 	if item.Kind == model.AssetKindNote {
 		dto.PreviewText = truncatePreviewText(item.Note, 300)
 	}
-	verSuffix := "?v=" + strconv.FormatInt(st.ItemMediaVersion(item), 10)
+	ver := "?v=" + strconv.FormatInt(st.ItemMediaVersion(item), 10)
 	if absPath != "" {
-		dto.MediaURL = mediaScheme + "://item/" + item.UID + verSuffix
+		dto.MediaURL = mediaScheme + "://item/" + item.UID + ver
 	}
 	if item.ThumbPath != "" || (item.Kind == model.AssetKindImage && absPath != "") {
-		dto.ThumbURL = mediaScheme + "://thumb/" + item.UID + verSuffix
+		dto.ThumbURL = mediaScheme + "://thumb/" + item.UID + ver
 	}
 	if absPath != "" && item.Kind == model.AssetKindWeb {
-		switch strings.TrimPrefix(strings.ToLower(item.Ext), ".") {
-		case "html", "htm":
-			dto.HoverHTMLURL = mediaScheme + "://web/" + item.UID + verSuffix
+		if ext := strings.TrimPrefix(strings.ToLower(item.Ext), "."); ext == "html" || ext == "htm" {
+			dto.HoverHTMLURL = mediaScheme + "://web/" + item.UID + ver
 		}
 	}
 	return dto
 }
-
 func fillTextPreviewText(st *core.LibraryStore, groups []ItemGroupDTO) {
 	var ids []string
 	for _, g := range groups {
@@ -410,7 +366,6 @@ func fillTextPreviewText(st *core.LibraryStore, groups []ItemGroupDTO) {
 		}
 	}
 }
-
 func truncatePreviewText(s string, maxRunes int) string {
 	s = strings.TrimSpace(s)
 	if maxRunes <= 0 {
@@ -421,7 +376,6 @@ func truncatePreviewText(s string, maxRunes int) string {
 	}
 	return s
 }
-
 func (s *Service) buildGroupsForItems(st *core.LibraryStore, items []model.AssetItem) []ItemGroupDTO {
 	out, seen := make([]ItemGroupDTO, 0, len(items)), make(map[string]bool, len(items))
 	for _, item := range items {

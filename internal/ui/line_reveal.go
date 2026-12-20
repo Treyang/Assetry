@@ -27,9 +27,7 @@ type RevealTickInput struct {
 	HoverDelay                                                                                                                    time.Duration
 	HoverExpandEnabled, HasVisibleContent, BlockedBySystem, BusyExternal, CurrentlyRevealed, CurrentlyDropTarget, LineDraggingOut bool
 }
-type RevealTickAction struct {
-	Reveal, Retract, EnterDrop, LeaveDrop, CloseGaps, IgnoreMouse, PointerInside bool
-}
+type RevealTickAction struct{ Reveal, Retract, EnterDrop, LeaveDrop, CloseGaps, IgnoreMouse, PointerInside bool }
 type LineRevealMachine struct {
 	Pinned, OpenedOnPurpose, MenuBarSuppressed, DragActive bool
 	PeekUntil, HotZoneSince, AwaySince                     time.Time
@@ -52,7 +50,6 @@ func MenuBarRevealRects(menuBar LineRect, notch *LineRect, leaveOutNotch bool) [
 	when(notch.Right() < mid.Right(), func() { out = append(out, LineRect{notch.Right(), mid.Y, mid.Right() - notch.Right(), mid.H}) })
 	return out
 }
-
 func ShouldIgnoreMouseEvents(localX, localY float32, hitRects []LineRect, dragging bool) bool {
 	if dragging {
 		return false
@@ -64,7 +61,6 @@ func ShouldIgnoreMouseEvents(localX, localY float32, hitRects []LineRect, draggi
 	}
 	return true
 }
-
 func DampedPendulumAngle(initialDeg, stiffness, damping, elapsedSec float64) (float64, bool) {
 	if elapsedSec < 0 || math.Abs(initialDeg) < 0.01 || stiffness <= 0 {
 		return 0, false
@@ -84,7 +80,6 @@ func DampedPendulumAngle(initialDeg, stiffness, damping, elapsedSec float64) (fl
 	}
 	return initialDeg * decay * (math.Cos(wd*elapsedSec) + (zeta/math.Sqrt(1-zeta*zeta))*math.Sin(wd*elapsedSec)), true
 }
-
 func NudgeSwingAngle(peakDeg, elapsedSec float64) (float64, bool) {
 	if elapsedSec < 0 || math.Abs(peakDeg) < 0.01 {
 		return 0, false
@@ -95,7 +90,6 @@ func NudgeSwingAngle(peakDeg, elapsedSec float64) (float64, bool) {
 	}
 	return DampedPendulumAngle(peakDeg, lineNudgeStiffness, lineNudgeDamping, elapsedSec-lineNudgeRampSec)
 }
-
 func FallMotionParams(baseTilt float32, elapsed time.Duration) (float32, float32, float32, bool) {
 	if elapsed <= 0 {
 		return 0, baseTilt, 1, false
@@ -107,7 +101,6 @@ func FallMotionParams(baseTilt float32, elapsed time.Duration) (float32, float32
 		return lineFallDistancePt * e, baseTilt + (baseTilt*7+20)*e, 1 - e, false
 	}
 }
-
 func (m *LineRevealMachine) MarkPeek(now time.Time, d time.Duration) {
 	if until := now.Add(posOr(d, linePeekDuration)); until.After(m.PeekUntil) {
 		m.PeekUntil = until
@@ -120,7 +113,6 @@ func (m *LineRevealMachine) MarkOpenedOnPurpose() {
 func (m *LineRevealMachine) ResetRetracted() {
 	m.Pinned, m.OpenedOnPurpose, m.PeekUntil, m.AwaySince, m.HotZoneSince = false, false, time.Time{}, time.Time{}, time.Time{}
 }
-
 func (m *LineRevealMachine) Tick(in RevealTickInput) (act RevealTickAction) {
 	leftDown, rightDown := in.Buttons&1 != 0, in.Buttons&2 != 0
 	wasLeft, wasRight := m.LastButtons&1 != 0, m.LastButtons&2 != 0
@@ -133,7 +125,6 @@ func (m *LineRevealMachine) Tick(in RevealTickInput) (act RevealTickAction) {
 		m.DragActive = false
 	}
 	m.LastButtons = in.Buttons
-
 	inMenuBar := in.Metrics.MenuBar.Contains(in.MouseX, in.MouseY)
 	when(!inMenuBar, func() { m.MenuBarSuppressed = false })
 	if justClicked && inMenuBar {
@@ -143,13 +134,11 @@ func (m *LineRevealMachine) Tick(in RevealTickInput) (act RevealTickAction) {
 			return RevealTickAction{Retract: true, IgnoreMouse: true}
 		}
 	}
-
 	topDropBand := LineRect{in.Metrics.Bounds.X, in.Metrics.Bounds.Y, in.Metrics.Bounds.W, max(float32(44), in.Metrics.MenuBar.H+16)}
 	if !in.LineDraggingOut && !in.BusyExternal && m.DragActive && topDropBand.Contains(in.MouseX, in.MouseY) && !in.BlockedBySystem {
 		return RevealTickAction{EnterDrop: !in.CurrentlyDropTarget}
 	}
 	when(in.CurrentlyDropTarget && !leftDown, func() { act.LeaveDrop = true })
-
 	if !in.CurrentlyRevealed {
 		act.IgnoreMouse, act.CloseGaps = true, true
 		if !in.HoverExpandEnabled || !in.HasVisibleContent || m.MenuBarSuppressed || in.BlockedBySystem {
@@ -172,7 +161,6 @@ func (m *LineRevealMachine) Tick(in RevealTickInput) (act RevealTickAction) {
 		when(in.Now.Sub(m.HotZoneSince) >= max(time.Duration(0), in.HoverDelay), func() { m.HotZoneSince, m.AwaySince, act.Reveal = time.Time{}, time.Time{}, true })
 		return act
 	}
-
 	if in.BlockedBySystem && !m.OpenedOnPurpose {
 		m.ResetRetracted()
 		return RevealTickAction{Retract: true, IgnoreMouse: true}

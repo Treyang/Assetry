@@ -1,6 +1,10 @@
 package appui
 
 import (
+	"assetry/internal/core"
+	"assetry/internal/core/appconfig"
+	"assetry/internal/core/model"
+	"assetry/internal/facade"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -9,11 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"assetry/internal/core"
-	"assetry/internal/core/appconfig"
-	"assetry/internal/core/model"
-	"assetry/internal/facade"
 )
 
 const (
@@ -141,7 +140,6 @@ func truncateRunes(s string, maxRunes int) string {
 	}
 	return s
 }
-
 func normalizePreferences(p UIPreferences) UIPreferences {
 	p.Version = posOr(p.Version, preferencesVersion)
 	p.Account.DisplayName = firstNonEmpty(p.Account.DisplayName, defaultAccountDisplayName())
@@ -164,7 +162,6 @@ func normalizePreferences(p UIPreferences) UIPreferences {
 	p.LastWorkspaceParentDir = strings.TrimSpace(p.LastWorkspaceParentDir)
 	return p
 }
-
 func normalizeSmartViews(in []SmartViewPreset) []SmartViewPreset {
 	var out []SmartViewPreset
 	seen := make(map[string]bool, len(in))
@@ -181,7 +178,6 @@ func normalizeSmartViews(in []SmartViewPreset) []SmartViewPreset {
 	}
 	return out
 }
-
 func dedupeStrings(in []string, norm func(string) string) []string {
 	var out []string
 	seen := make(map[string]bool, len(in))
@@ -193,7 +189,6 @@ func dedupeStrings(in []string, norm func(string) string) []string {
 	}
 	return out
 }
-
 func LoadPreferences(path string) (UIPreferences, error) {
 	data, exists, err := appconfig.ReadConfigFile(path)
 	if err != nil {
@@ -208,7 +203,6 @@ func LoadPreferences(path string) (UIPreferences, error) {
 	}
 	return normalizePreferences(prefs), nil
 }
-
 func SavePreferences(path string, prefs UIPreferences) error {
 	prefs = normalizePreferences(prefs)
 	prefs.Version = preferencesVersion
@@ -218,14 +212,12 @@ func SavePreferences(path string, prefs UIPreferences) error {
 	}
 	return appconfig.WriteConfigFileAtomic(path, data)
 }
-
 func (a *AppController) ensurePrefs() {
 	when(!a.prefsInitialized, func() { a.prefs, a.prefsInitialized = DefaultPreferences(), true })
 }
 func (a *AppController) setPreferencesPath(p string) {
 	withLock(&a.prefsMu, func() { a.prefsPath = strings.TrimSpace(p) })
 }
-
 func (a *AppController) loadPreferencesFromPath() error {
 	a.ensurePrefs()
 	p := lockGet(&a.prefsMu, func() string { return a.prefsPath })
@@ -240,22 +232,12 @@ func (a *AppController) loadPreferencesFromPath() error {
 	})
 	return err
 }
-
 func (a *AppController) preferencesToFacadeDTO() facade.PreferencesDTO {
 	a.ensurePrefs()
 	p := normalizePreferences(a.prefs)
 	px := clampOrd(int(p.Appearance.FontScale*fontSizeBasePx+0.5), fontSizeMinPx, fontSizeMaxPx)
-	return facade.PreferencesDTO{
-		DisplayName: p.Account.DisplayName, Initials: p.Account.Initials, AvatarTone: p.Account.AvatarTone, Email: p.Account.Email, Role: p.Account.Role, Bio: p.Account.Bio,
-		ThemePreset: p.Appearance.Preset, PrimaryHex: p.Appearance.PrimaryHex, SurfaceHex: p.Appearance.SurfaceHex, FontFamily: p.Appearance.FontFamily, FontSizePx: px, FontScale: p.Appearance.FontScale,
-		ThemeMode: p.Appearance.ThemeMode, AccentTone: p.Appearance.AccentTone, AccentHex: p.Appearance.AccentHex, GridView: p.Appearance.GridView, GridDensity: float64Ptr(*p.Appearance.GridDensity), ShowCardTitles: boolPtr(p.Appearance.ShowCardTitles != nil && *p.Appearance.ShowCardTitles),
-		NotchEnabled: p.Notch.Enabled, NotchHoverExpand: p.Notch.HoverExpand, NotchHoverDelayMs: p.Notch.HoverDelayMs, NotchShowRecent: p.Notch.ShowRecentShelf, NotchShowQuickText: p.Notch.ShowQuickText, NotchShowOrganize: p.Notch.ShowOrganizeHint,
-		DefaultDropMountUID: p.Notch.DefaultDropMountUID, LastWorkspaceDir: p.LastWorkspaceParentDir, AppVersion: core.AppVersion,
-		SmartViews: smartViewsToDTO(p.SmartViews), NotchLine: notchLineToDTO(p.Notch.Line), AvailableNotchEntries: a.availableNotchEntryDTOs(),
-		Capture: &facade.CapturePrefsDTO{AutoTakeover: p.Capture.AutoTakeover, AllowOverrideCustom: p.Capture.AllowOverrideCustom}, Hotkeys: hotkeysToFacadeDTO(p.Hotkeys),
-	}
+	return facade.PreferencesDTO{DisplayName: p.Account.DisplayName, Initials: p.Account.Initials, AvatarTone: p.Account.AvatarTone, Email: p.Account.Email, Role: p.Account.Role, Bio: p.Account.Bio, ThemePreset: p.Appearance.Preset, PrimaryHex: p.Appearance.PrimaryHex, SurfaceHex: p.Appearance.SurfaceHex, FontFamily: p.Appearance.FontFamily, FontSizePx: px, FontScale: p.Appearance.FontScale, ThemeMode: p.Appearance.ThemeMode, AccentTone: p.Appearance.AccentTone, AccentHex: p.Appearance.AccentHex, GridView: p.Appearance.GridView, GridDensity: float64Ptr(*p.Appearance.GridDensity), ShowCardTitles: boolPtr(p.Appearance.ShowCardTitles != nil && *p.Appearance.ShowCardTitles), NotchEnabled: p.Notch.Enabled, NotchHoverExpand: p.Notch.HoverExpand, NotchHoverDelayMs: p.Notch.HoverDelayMs, NotchShowRecent: p.Notch.ShowRecentShelf, NotchShowQuickText: p.Notch.ShowQuickText, NotchShowOrganize: p.Notch.ShowOrganizeHint, DefaultDropMountUID: p.Notch.DefaultDropMountUID, LastWorkspaceDir: p.LastWorkspaceParentDir, AppVersion: core.AppVersion, SmartViews: smartViewsToDTO(p.SmartViews), NotchLine: notchLineToDTO(p.Notch.Line), AvailableNotchEntries: a.availableNotchEntryDTOs(), Capture: &facade.CapturePrefsDTO{AutoTakeover: p.Capture.AutoTakeover, AllowOverrideCustom: p.Capture.AllowOverrideCustom}, Hotkeys: hotkeysToFacadeDTO(p.Hotkeys)}
 }
-
 func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) facade.PreferencesDTO {
 	a.ensurePrefs()
 	p := a.prefs
@@ -290,7 +272,6 @@ func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) fac
 	a.emitPluginThemeToSlot()
 	return a.preferencesToFacadeDTO()
 }
-
 func (a *AppController) applyFacadePreferencesDTOValidated(dto facade.PreferencesDTO) (facade.PreferencesDTO, error) {
 	if dto.Hotkeys != nil {
 		validated, err := validateHotkeysPrefsStrict(hotkeysFromFacadeDTO(dto.Hotkeys))
@@ -301,7 +282,6 @@ func (a *AppController) applyFacadePreferencesDTOValidated(dto facade.Preference
 	}
 	return a.applyFacadePreferencesDTO(dto), nil
 }
-
 func smartViewsToDTO(views []SmartViewPreset) []facade.SmartViewPresetDTO {
 	out := make([]facade.SmartViewPresetDTO, 0, len(views))
 	for _, sv := range views {
@@ -324,7 +304,6 @@ func (a *AppController) saveSmartViewsNow(views []facade.SmartViewPresetDTO) ([]
 	}
 	return a.preferencesToFacadeDTO().SmartViews, nil
 }
-
 func (a *AppController) schedulePreferencesSave() {
 	a.ensurePrefs()
 	snapshot := normalizePreferences(a.prefs)
@@ -362,7 +341,6 @@ func (a *AppController) schedulePreferencesSave() {
 		}
 	})
 }
-
 func (a *AppController) writePreferencesSnapshot(snapshot UIPreferences, gen uint64) error {
 	a.prefsMu.Lock()
 	defer a.prefsMu.Unlock()
@@ -387,7 +365,6 @@ func (a *AppController) writePreferencesSnapshot(snapshot UIPreferences, gen uin
 	a.prefsNeedsCorruptBackup, a.prefsLoadErr = false, ""
 	return nil
 }
-
 func (a *AppController) savePreferencesNow() error {
 	a.ensurePrefs()
 	snapshot := normalizePreferences(a.prefs)
@@ -399,7 +376,6 @@ func (a *AppController) savePreferencesNow() error {
 	})
 	return a.writePreferencesSnapshot(snapshot, gen)
 }
-
 func (a *AppController) flushPreferences() {
 	a.stopPaceMonitor()
 	shouldSave := lockGet(&a.prefsMu, func() bool {

@@ -24,7 +24,6 @@ func DefaultHubDataDir() (string, error) {
 	}
 	return filepath.Join(home, DefaultHubDirName), nil
 }
-
 func (l LibraryLocation) HubDatabasePath() string {
 	return filepath.Join(l.MetaDirPath(), HubDatabaseFileName)
 }
@@ -38,7 +37,6 @@ func (l LibraryLocation) ScreenshotsDirPath() string {
 func (l LibraryLocation) WorkspacesDirPath() string {
 	return filepath.Join(l.RootPath, WorkspacesDirName)
 }
-
 func IsPathUnderICloudDrive(path string) bool {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
@@ -51,7 +49,6 @@ func IsPathUnderICloudDrive(path string) bool {
 	abs, err := filepath.Abs(path)
 	return err == nil && isCleanedPathWithin(icloudRoot, abs)
 }
-
 func PrepareHubStructure(loc LibraryLocation) error {
 	if strings.TrimSpace(loc.RootPath) == "" {
 		return fmt.Errorf("数据目录路径为空")
@@ -62,16 +59,9 @@ func PrepareHubStructure(loc LibraryLocation) error {
 	if err := os.MkdirAll(loc.RootPath, 0o755); err != nil {
 		return fmt.Errorf("创建数据目录失败: %w", err)
 	}
-	return prepareAndVerifyDirs(loc, []namedDir{
-		{loc.MetaDirPath(), MetaDirName}, {loc.ThumbsDirPath(), "thumbs"}, {loc.BackupsDirPath(), "backups"},
-		{loc.TmpDirPath(), "tmp"}, {loc.InboxDirPath(), InboxDirName}, {loc.ScreenshotsDirPath(), ScreenshotsDirName},
-		{loc.WorkspacesDirPath(), WorkspacesDirName}, {filepath.Join(loc.RootPath, CollectionsDirName), CollectionsDirName},
-		{loc.CollectionsMediaDirPath(), filepath.Join(CollectionsDirName, CollectionsMediaSubdirName)},
-	}, "初始化数据目录")
+	return prepareAndVerifyDirs(loc, []namedDir{{loc.MetaDirPath(), MetaDirName}, {loc.ThumbsDirPath(), "thumbs"}, {loc.BackupsDirPath(), "backups"}, {loc.TmpDirPath(), "tmp"}, {loc.InboxDirPath(), InboxDirName}, {loc.ScreenshotsDirPath(), ScreenshotsDirName}, {loc.WorkspacesDirPath(), WorkspacesDirName}, {filepath.Join(loc.RootPath, CollectionsDirName), CollectionsDirName}, {loc.CollectionsMediaDirPath(), filepath.Join(CollectionsDirName, CollectionsMediaSubdirName)}}, "初始化数据目录")
 }
-
 func EvalRealPath(path string) (string, error) { return evalRealPath(path) }
-
 func RealPathWithin(root, path string) (bool, error) {
 	realRoot, err := evalRealPath(root)
 	if err != nil {
@@ -83,12 +73,10 @@ func RealPathWithin(root, path string) (bool, error) {
 	}
 	return isCleanedPathWithin(realRoot, realPath), nil
 }
-
 func isCleanedPathWithin(root, target string) bool {
 	rel, err := filepath.Rel(root, target)
 	return err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))))
 }
-
 func PathsOverlapOrNested(pathA, pathB string) (bool, error) {
 	realA, err := evalRealPath(pathA)
 	if err != nil {
@@ -103,7 +91,6 @@ func PathsOverlapOrNested(pathA, pathB string) (bool, error) {
 	}
 	return sameOrAncestorByStat(realA, realB) || sameOrAncestorByStat(realB, realA), nil
 }
-
 func sameOrAncestorByStat(ancestor, descendant string) bool {
 	ancInfo, err := os.Stat(ancestor)
 	if err != nil {
@@ -133,7 +120,6 @@ func ValidateMountCandidate(rawPath, dataDir string, existingRoots []string) (Mo
 func ValidateMountCandidateReadOnly(rawPath, dataDir string, existingRoots []string) (MountValidationResult, error) {
 	return validateMountCandidate(rawPath, dataDir, existingRoots, false)
 }
-
 func validateMountCandidate(rawPath, dataDir string, existingRoots []string, probeWritable bool) (MountValidationResult, error) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
@@ -199,7 +185,6 @@ func validateMountCandidate(rawPath, dataDir string, existingRoots []string, pro
 	}
 	return MountValidationResult{RealRootPath: realRoot, DisplayName: name, Dev: dev, Inode: inode, Writable: writable, InICloudDrive: IsPathUnderICloudDrive(realRoot)}, nil
 }
-
 func isWorkspacesMountCandidate(realRoot, dataDir string) (bool, error) {
 	realData, err := evalRealPath(dataDir)
 	if err != nil {
@@ -228,17 +213,14 @@ func isWorkspacesMountCandidate(realRoot, dataDir string) (bool, error) {
 	}
 	return true, nil
 }
-
 func isStrictlyWithinCleaned(root, target string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if rel, err := filepath.Rel(root, target); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return false
 	}
 	rInfo, e1 := os.Stat(root)
 	tInfo, e2 := os.Stat(target)
 	return e1 != nil || e2 != nil || !os.SameFile(rInfo, tInfo)
 }
-
 func ensureWorkspacesDir(hubDataDir string) (string, error) {
 	trimmed := strings.TrimSpace(hubDataDir)
 	if trimmed == "" {
@@ -281,7 +263,6 @@ func ensureWorkspacesDir(hubDataDir string) (string, error) {
 	}
 	return realWS, nil
 }
-
 func CreateWorkspaceDirectory(hubDataDir, parentDir, name string) (string, error) {
 	cleanName := strings.TrimSpace(name)
 	if err := ValidateMountEntryName(cleanName); err != nil {
@@ -329,7 +310,6 @@ func CreateWorkspaceDirectory(hubDataDir, parentDir, name string) (string, error
 	}
 	return realTarget, nil
 }
-
 func checkForbiddenMountRoot(realRoot string) error {
 	clean := filepath.Clean(realRoot)
 	forbiddenExact := []string{string(filepath.Separator), "/System", "/Applications", "/Library", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/dev"}
@@ -343,8 +323,7 @@ func checkForbiddenMountRoot(realRoot string) error {
 		}
 	}
 	for _, f := range forbiddenExact {
-		rf, err := evalRealPath(f)
-		if (err == nil && (clean == rf || (sameOrAncestorByStat(rf, clean) && sameOrAncestorByStat(clean, rf)))) || (err != nil && clean == filepath.Clean(f)) {
+		if rf, err := evalRealPath(f); (err == nil && (clean == rf || (sameOrAncestorByStat(rf, clean) && sameOrAncestorByStat(clean, rf)))) || (err != nil && clean == filepath.Clean(f)) {
 			return fmt.Errorf("不支持直接挂载系统目录或家目录根: %s", realRoot)
 		}
 	}

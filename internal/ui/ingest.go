@@ -1,18 +1,17 @@
 package appui
 
 import (
+	"assetry/internal/core/ingest"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"assetry/internal/core/ingest"
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
-	"github.com/egoist/mygo"
 )
 
 const (
@@ -33,7 +32,6 @@ func (a *AppController) quitDone() <-chan struct{} {
 		return a.quitCh
 	})
 }
-
 func (a *AppController) markQuitting() {
 	a.quitting = true
 	a.quittingAtomic.Store(true)
@@ -42,7 +40,6 @@ func (a *AppController) markQuitting() {
 		when(!a.quitChClosed, func() { close(a.quitCh); a.quitChClosed = true })
 	})
 }
-
 func (a *AppController) dispatchIngestToMain(fn func()) bool {
 	if fn == nil {
 		return false
@@ -61,7 +58,6 @@ func (a *AppController) dispatchIngestToMain(fn func()) bool {
 	}
 	return true
 }
-
 func (a *AppController) inFlightIngestCount() int {
 	uiCount := 0
 	for _, entry := range a.activeIngests {
@@ -69,7 +65,6 @@ func (a *AppController) inFlightIngestCount() int {
 	}
 	return max(uiCount, a.storeInFlightIngestCount())
 }
-
 func (a *AppController) storeInFlightIngestCount() int {
 	if a.ingestInFlightFn != nil {
 		return a.ingestInFlightFn()
@@ -159,7 +154,6 @@ func (a *AppController) commitIngest(ctx context.Context, prep *ingest.PreparedI
 func (a *AppController) ingestFilesFromDialog(paths []string, fromNotch bool) {
 	a.startFileIngest(paths, fromNotch)
 }
-
 func (a *AppController) startFileIngest(paths []string, fromNotch bool) {
 	if len(paths) == 0 {
 		return
@@ -171,7 +165,6 @@ func (a *AppController) startFileIngest(paths []string, fromNotch bool) {
 	}
 	when(batch != nil && len(jobs) > 0, func() { a.launchIngestBatch(batch, jobs, fromNotch) })
 }
-
 func (a *AppController) startImageBytesIngest(data []byte, ext string, fromNotch bool) {
 	if len(data) == 0 {
 		a.reportIngestNotice(model.NoticeInfo, "剪贴板图片内容为空，未创建空白卡片", fromNotch)
@@ -184,7 +177,6 @@ func (a *AppController) startImageBytesIngest(data []byte, ext string, fromNotch
 	}
 	when(batch != nil && job != nil, func() { a.launchIngestBatch(batch, []*ingest.IngestJob{job}, fromNotch) })
 }
-
 func (a *AppController) ingestTextAndRefresh(raw string, fromNotch bool) {
 	a.afterIngest(a.store.IngestTextOrURL(raw, fromNotch), fromNotch)
 	a.syncNotchWindowBounds()
@@ -194,7 +186,6 @@ func (a *AppController) ingestTextAndRefresh(raw string, fromNotch bool) {
 func (a *AppController) exitNotchDropToExpandedIfNeeded(fromNotch bool) {
 	when(fromNotch && a.view != nil && a.view.NotchState.Kind == NotchDropTarget, func() { a.view.NotchState = NotchPresentationState{Kind: NotchExpanded}; a.syncNotchWindowBounds() })
 }
-
 func (a *AppController) launchIngestBatch(batch *ingest.IngestBatch, jobs []*ingest.IngestJob, fromNotch bool) {
 	when(a.activeIngests == nil, func() { a.activeIngests = make(map[uint64]*activeIngestBatch) })
 	wasEmpty := len(a.activeIngests) == 0
@@ -205,7 +196,6 @@ func (a *AppController) launchIngestBatch(batch *ingest.IngestBatch, jobs []*ing
 	when(wasEmpty, func() { a.ingestBusyGen++; a.scheduleIngestBusyTimer(a.ingestBusyGen) })
 	go a.runIngestBatchWorker(entry, jobs)
 }
-
 func (a *AppController) scheduleIngestBusyTimer(gen uint64) {
 	callIf(a.ingestBusyTimerStop)
 	a.ingestBusyTimerStop = nil
@@ -221,14 +211,12 @@ func (a *AppController) scheduleIngestBusyTimer(gen uint64) {
 	t := time.AfterFunc(ingestBusyIndicatorDelay, fire)
 	a.ingestBusyTimerStop = func() { t.Stop() }
 }
-
 func (a *AppController) resetIngestBusyUI() {
 	a.ingestBusyGen++
 	callIf(a.ingestBusyTimerStop)
 	a.ingestBusyTimerStop = nil
 	when(a.view != nil, func() { a.view.SetIngestBusy(false) })
 }
-
 func (a *AppController) cancelActiveIngests() {
 	if len(a.activeIngests) == 0 && a.storeInFlightIngestCount() == 0 {
 		a.resetIngestBusyUI()
@@ -239,7 +227,6 @@ func (a *AppController) cancelActiveIngests() {
 	a.cancelAllActiveAndStoreIngest()
 	a.invalidateAll()
 }
-
 func (a *AppController) cancelAllActiveAndStoreIngest() {
 	for _, entry := range a.activeIngests {
 		when(entry != nil && entry.batch != nil, func() { entry.batch.Cancel() })
@@ -251,7 +238,6 @@ func (a *AppController) decrementBatchRemaining(batchID uint64) {
 		entry.remaining--
 	}
 }
-
 func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*ingest.IngestJob) {
 	var (
 		mu                  sync.Mutex
@@ -394,14 +380,12 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*i
 		a.finishIngestBatchOnMain(entry, firstItem, sub, skip, aband, alreadyIndexed, canceled, lastErr, cleanupErr)
 	})
 }
-
 func (a *AppController) finishIngestBatchOnMain(entry *activeIngestBatch, firstItem *model.AssetItem, submitted, skipped, abandoned, alreadyIndexed int, canceled bool, lastErr, cleanupErr string) {
 	delete(a.activeIngests, entry.id)
 	when(len(a.activeIngests) == 0, a.resetIngestBusyUI)
 	msg := formatIngestBatchSummary(firstItem, submitted, skipped, abandoned, alreadyIndexed, canceled, lastErr)
 	when(cleanupErr != "", func() { msg = pick(msg != "", msg+"；"+cleanupErr, cleanupErr) })
-	kind := pick(cleanupErr != "", model.NoticeError, model.NoticeInfo)
-	if entry.fromNotch {
+	if kind := pick(cleanupErr != "", model.NoticeError, model.NoticeInfo); entry.fromNotch {
 		if submitted > 0 && skipped == 0 && abandoned == 0 && cleanupErr == "" {
 			a.view.ApplyNotice(model.Notice{Channel: model.NoticeChannelNotch, Kind: model.NoticeClear})
 		} else if msg != "" {
@@ -419,7 +403,6 @@ func (a *AppController) finishIngestBatchOnMain(entry *activeIngestBatch, firstI
 	a.notifyVueStateChanged("ingest")
 	a.invalidateAll()
 }
-
 func formatIngestBatchSummary(firstItem *model.AssetItem, submitted, skipped, abandoned, alreadyIndexed int, canceled bool, lastErr string) string {
 	switch {
 	case submitted > 0 && abandoned > 0:
@@ -438,7 +421,6 @@ func formatIngestBatchSummary(firstItem *model.AssetItem, submitted, skipped, ab
 		return ""
 	}
 }
-
 func (a *AppController) reportIngestNotice(kind model.NoticeKind, msg string, fromNotch bool) {
 	if msg = strings.TrimSpace(msg); msg == "" {
 		return
@@ -449,7 +431,6 @@ func (a *AppController) reportIngestNotice(kind model.NoticeKind, msg string, fr
 	a.syncNotchWindowBounds()
 	a.invalidateAll()
 }
-
 func (a *AppController) finalizeQuit(waitCleanup bool) {
 	if a.quitting {
 		return
@@ -472,7 +453,6 @@ func (a *AppController) finalizeQuit(waitCleanup bool) {
 	a.closeOCRPool()
 	a.closeStore()
 }
-
 func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 	if e != nil && e.SessionEnding {
 		a.finalizeQuit(false)
@@ -496,7 +476,6 @@ func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 	a.quitConfirmed = false
 	a.finalizeQuit(true)
 }
-
 func (a *AppController) promptQuitWithInFlight(inFlight int) bool {
 	if a.confirmQuitFn != nil {
 		return a.confirmQuitFn(inFlight)

@@ -3,11 +3,10 @@
 package capture
 
 import (
-	"sync"
-	"unsafe"
-
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
+	"sync"
+	"unsafe"
 )
 
 var (
@@ -35,7 +34,6 @@ func IsSecureEventInputEnabled() (result bool) {
 	})
 	return secureInputFn != nil && secureInputFn()
 }
-
 func PasteboardTypes() (result []string) {
 	defer func() {
 		if recover() != nil {

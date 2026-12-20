@@ -53,10 +53,7 @@ func AttachExternalMetaFacts(item *AssetItem, metaJSON string) {
 	for ruleID, e := range facts.AIOutputs {
 		if text := strings.TrimSpace(e.Text); text != "" {
 			name := firstNonEmpty(strings.TrimSpace(e.RuleName), ruleID)
-			item.AIOutputs = append(item.AIOutputs, AIRuleOutputRecord{
-				RuleID: strings.TrimSpace(ruleID), RuleName: name, Text: text,
-				Model: strings.TrimSpace(e.Model), Format: strings.TrimSpace(e.Format), UpdatedAt: strings.TrimSpace(e.UpdatedAt),
-			})
+			item.AIOutputs = append(item.AIOutputs, AIRuleOutputRecord{RuleID: strings.TrimSpace(ruleID), RuleName: name, Text: text, Model: strings.TrimSpace(e.Model), Format: strings.TrimSpace(e.Format), UpdatedAt: strings.TrimSpace(e.UpdatedAt)})
 		}
 	}
 	sort.Slice(item.AIOutputs, func(i, j int) bool {
@@ -70,7 +67,6 @@ func AttachExternalMetaFacts(item *AssetItem, metaJSON string) {
 		item.ExternalQuotedText, item.ExternalQuotedURL = q.Text, q.URL
 	}
 }
-
 func externalPosterURL(facts externalMetaFacts) string {
 	if p := strings.TrimSpace(facts.PosterURL); p != "" {
 		return p
@@ -85,7 +81,6 @@ func externalPosterURL(facts externalMetaFacts) string {
 	}
 	return ""
 }
-
 func FirstMediaPosterURL(items []ExternalMediaItem) string {
 	for _, item := range items {
 		if p := strings.TrimSpace(item.PosterURL); p != "" {
@@ -94,7 +89,6 @@ func FirstMediaPosterURL(items []ExternalMediaItem) string {
 	}
 	return ""
 }
-
 func ExternalMediaFacts(externalID, metaJSON string) (int, bool) {
 	idx := -1
 	if cut := strings.LastIndex(externalID, "#"); cut >= 0 && cut < len(externalID)-1 {
@@ -112,7 +106,6 @@ func ExternalMediaFacts(externalID, metaJSON string) (int, bool) {
 	mt := strings.ToLower(strings.TrimSpace(facts.MediaType))
 	return idx, mt == "video" || mt == "animated_gif" || len(facts.MediaItems) > 0
 }
-
 func EncodeExternalMeta(meta map[string]any) (string, error) {
 	if len(meta) == 0 {
 		return "", nil

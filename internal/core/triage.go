@@ -1,18 +1,17 @@
 package core
 
 import (
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"github.com/egoist/mygo/plugins/sqlite"
 	"log"
 	"sort"
 	"strings"
 	"time"
-
-	"assetry/internal/core/model"
-	"assetry/internal/core/schema"
-	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 const (
@@ -31,14 +30,12 @@ func (s *LibraryStore) triageNow() time.Time {
 	}
 	return time.Now()
 }
-
 func normalizeTriageLimit(limit, def, maxLimit int) int {
 	if limit <= 0 {
 		return def
 	}
 	return min(limit, maxLimit)
 }
-
 func (s *LibraryStore) triageTableReady(ctx context.Context) bool {
 	if s == nil || s.db == nil {
 		return false
@@ -46,15 +43,13 @@ func (s *LibraryStore) triageTableReady(ctx context.Context) bool {
 	cols, err := schema.TableColumns(ctx, s.db, "item_triage")
 	return err == nil && cols["snooze_until"] && cols["rediscovered_at"] && cols["item_id"]
 }
-
 func (s *LibraryStore) readTriageAndDeleted(ctx context.Context) (map[int64]triageRowState, map[int64]bool) {
 	states, deleted := make(map[int64]triageRowState), make(map[int64]bool)
 	if s == nil || s.db == nil {
 		return states, deleted
 	}
 	if s.triageTableReady(ctx) {
-		rows, err := s.db.Query(ctx, `SELECT item_id, COALESCE(snooze_until,0), COALESCE(rediscovered_at,0) FROM item_triage`)
-		if err != nil {
+		if rows, err := s.db.Query(ctx, `SELECT item_id, COALESCE(snooze_until,0), COALESCE(rediscovered_at,0) FROM item_triage`); err != nil {
 			log.Printf("assetry/triage: 读取分诊状态失败: %v", err)
 		} else {
 			for _, r := range rows.Values {
@@ -73,7 +68,6 @@ func (s *LibraryStore) readTriageAndDeleted(ctx context.Context) (map[int64]tria
 	}
 	return states, deleted
 }
-
 func (s *LibraryStore) TriageQueue(now time.Time, limit int) []model.AssetItem {
 	if s == nil || len(s.baseItems) == 0 {
 		return nil
@@ -90,8 +84,7 @@ func (s *LibraryStore) TriageQueue(now time.Time, limit int) []model.AssetItem {
 		if item.Space == model.ItemSpaceCollection || item.AssetTier != model.AssetTierSource || item.TierLocked || item.FileHealth.Missing {
 			continue
 		}
-		dbID := itemDBID(item)
-		if deleted[dbID] || states[dbID].snoozeUntil > nowMs {
+		if dbID := itemDBID(item); deleted[dbID] || states[dbID].snoozeUntil > nowMs {
 			continue
 		}
 		out = append(out, cloneItem(item))
@@ -99,7 +92,6 @@ func (s *LibraryStore) TriageQueue(now time.Time, limit int) []model.AssetItem {
 	sortItemsBy(out, "newest")
 	return out[:min(len(out), normalizeTriageLimit(limit, TriageQueueDefaultLimit, TriageQueueMaxLimit))]
 }
-
 func (s *LibraryStore) triageWritableDBIDsFor(itemIDs []string) ([]int64, error) {
 	seenID, resolved := make(map[string]bool), make([]string, 0, len(itemIDs))
 	add := func(id string) {
@@ -130,7 +122,6 @@ func (s *LibraryStore) triageWritableDBIDsFor(itemIDs []string) ([]int64, error)
 	}
 	return dbIDs, nil
 }
-
 func (s *LibraryStore) writeTriageStates(dbIDs []int64, snoozeUntil, rediscoveredAt int64, preserveSnooze bool) error {
 	nowMs, stmts := s.triageNow().UnixMilli(), make([]sqlite.Statement, len(dbIDs))
 	for i, dbID := range dbIDs {
@@ -153,7 +144,6 @@ func (s *LibraryStore) writeTriageStates(dbIDs []int64, snoozeUntil, rediscovere
 	}
 	return nil
 }
-
 func (s *LibraryStore) requireTriageWritable(action string) error {
 	if err := s.requireDBWritable(action); err != nil {
 		return err
@@ -165,7 +155,6 @@ func (s *LibraryStore) requireTriageWritable(action string) error {
 	}
 	return nil
 }
-
 func (s *LibraryStore) SnoozeItems(itemIDs []string, days int) (int, error) {
 	if days == 0 {
 		days = TriageDefaultSnoozeDays
@@ -185,7 +174,6 @@ func (s *LibraryStore) SnoozeItems(itemIDs []string, days int) (int, error) {
 	}
 	return len(dbIDs), nil
 }
-
 func (s *LibraryStore) UnsnoozeItems(itemIDs []string) (int, error) {
 	if err := s.requireTriageWritable("撤销延后"); err != nil {
 		return 0, err
@@ -199,7 +187,6 @@ func (s *LibraryStore) UnsnoozeItems(itemIDs []string) (int, error) {
 	}
 	return len(dbIDs), nil
 }
-
 func (s *LibraryStore) RediscoverItems(now time.Time, limit int) []model.AssetItem {
 	if s == nil || len(s.baseItems) == 0 {
 		return nil
@@ -222,8 +209,7 @@ func (s *LibraryStore) RediscoverItems(now time.Time, limit int) []model.AssetIt
 		if item.AssetTier != model.AssetTierAsset || item.FileHealth.Missing || item.CreatedAt.IsZero() || !item.CreatedAt.Before(cutoff) {
 			continue
 		}
-		dbID := itemDBID(item)
-		if deleted[dbID] || states[dbID].rediscoveredAt > cutoffMs {
+		if dbID := itemDBID(item); deleted[dbID] || states[dbID].rediscoveredAt > cutoffMs {
 			continue
 		}
 		candidates = append(candidates, scored{cloneItem(item), sha256.Sum256([]byte(seed + "|" + firstNonEmpty(strings.TrimSpace(item.UID), item.ID)))})
@@ -244,7 +230,6 @@ func (s *LibraryStore) RediscoverItems(now time.Time, limit int) []model.AssetIt
 	}
 	return out
 }
-
 func (s *LibraryStore) DismissRediscover(itemID string, now time.Time) error {
 	key := strings.TrimSpace(itemID)
 	if key == "" {

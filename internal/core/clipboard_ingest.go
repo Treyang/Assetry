@@ -1,11 +1,10 @@
 package core
 
 import (
-	"fmt"
-	"strings"
-
 	"assetry/internal/core/ingest"
 	"assetry/internal/core/model"
+	"fmt"
+	"strings"
 )
 
 type ClipboardPayload struct {
@@ -36,7 +35,6 @@ func (s *LibraryStore) IngestClipboard(payload ClipboardPayload, fromNotch bool)
 	s.notifyChannel(fromNotch, model.NoticeInfo, "剪贴板里现在没有可收容的图片、文字或链接")
 	return nil
 }
-
 func (s *LibraryStore) IngestImageBytes(data []byte, ext string, fromNotch bool) *model.AssetItem {
 	if !s.ensureLibraryReady(fromNotch) {
 		return nil

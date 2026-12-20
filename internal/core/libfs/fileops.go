@@ -26,7 +26,6 @@ func SetLinkFileHook(fn func(src, dst string) error) func() {
 	linkFile = fn
 	return func() { linkFile = prev }
 }
-
 func CloneOrCopyFile(src, dst string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return "", fmt.Errorf("创建复制目标目录失败: %w", err)
@@ -42,7 +41,6 @@ func CloneOrCopyFile(src, dst string) (string, error) {
 	}
 	return CopyStrategyCopy, nil
 }
-
 func FsyncFile(path string) error {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
@@ -57,7 +55,6 @@ func FsyncFile(path string) error {
 	}
 	return nil
 }
-
 func stageReaderToTemp(in io.Reader, tmpPath string) error {
 	if err := os.MkdirAll(filepath.Dir(tmpPath), 0o755); err != nil {
 		return fmt.Errorf("创建临时目录失败: %w", err)
@@ -71,18 +68,15 @@ func stageReaderToTemp(in io.Reader, tmpPath string) error {
 	}
 	return copyIntoStagedFile(in, out, tmpPath)
 }
-
 func WriteBytesToTemp(data []byte, tmpPath string) error {
 	return stageReaderToTemp(bytes.NewReader(data), tmpPath)
 }
-
 func RemoveResidual(path string, cause error) error {
 	if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
 		return fmt.Errorf("%w；%w: %v（残留文件: %s）", cause, ErrIngestCleanup, rmErr, path)
 	}
 	return cause
 }
-
 func Sha256File(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -95,7 +89,6 @@ func Sha256File(path string) (string, error) {
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
-
 func CollisionName(name string, n int) string {
 	if n <= 1 {
 		return name
@@ -107,7 +100,6 @@ func CollisionName(name string, n int) string {
 	}
 	return fmt.Sprintf("%s (%d)%s", stem, n, ext)
 }
-
 func PlaceFileNoReplace(src, dst string) error {
 	err := linkFile(src, dst)
 	if err == nil {
@@ -146,11 +138,9 @@ func PlaceFileNoReplace(src, dst string) error {
 	}
 	return nil
 }
-
 func linkUnsupported(err error) bool {
 	return errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EXDEV)
 }
-
 func volumeSupportsHardLinks(dir string) (bool, error) {
 	probe, err := os.CreateTemp(dir, ".assetry-link-probe-*")
 	if err != nil {
@@ -172,7 +162,6 @@ func volumeSupportsHardLinks(dir string) (bool, error) {
 	}
 	return false, lErr
 }
-
 func PlaceStagedFile(loc LibraryLocation, stagedPath, originalName string) (string, error) {
 	dir := loc.FilesDirPath()
 	if err := ensureRealDirWithinLibrary(loc, dir, FilesDirName, "落位入库文件"); err != nil {
@@ -195,7 +184,6 @@ func PlaceStagedFile(loc LibraryLocation, stagedPath, originalName string) (stri
 		}
 	}
 }
-
 func ResolveAvailablePath(dir, name string) (string, error) {
 	for n := 1; ; n++ {
 		tryName := CollisionName(name, n)
@@ -206,7 +194,6 @@ func ResolveAvailablePath(dir, name string) (string, error) {
 		}
 	}
 }
-
 func pathConflict(dir, name string) (bool, error) {
 	if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
 		return true, nil
@@ -227,7 +214,6 @@ func pathConflict(dir, name string) (bool, error) {
 	}
 	return false, nil
 }
-
 func PlaceStagedFileIntoDir(targetDir, stagedPath, originalName string) (string, error) {
 	info, err := os.Lstat(targetDir)
 	if err != nil {
@@ -255,7 +241,6 @@ func PlaceStagedFileIntoDir(targetDir, stagedPath, originalName string) (string,
 	}
 	return "", fmt.Errorf("同名文件过多，无法为 %s 分配不冲突的目标文件名", originalName)
 }
-
 func placeFileNoReplaceOrCrossDevice(src, dst string) error {
 	err := PlaceFileNoReplace(src, dst)
 	if err == nil || errors.Is(err, ErrPathExists) || !errors.Is(err, syscall.EXDEV) {

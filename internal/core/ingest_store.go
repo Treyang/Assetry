@@ -1,15 +1,14 @@
 package core
 
 import (
+	"assetry/internal/core/ingest"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
-
-	"assetry/internal/core/ingest"
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
 )
 
 func (s *LibraryStore) currentIngestRuntime() *ingest.IngestRuntime {
@@ -18,7 +17,6 @@ func (s *LibraryStore) currentIngestRuntime() *ingest.IngestRuntime {
 	}
 	return s.ingestRuntime
 }
-
 func (s *LibraryStore) rotateIngestRuntime() *ingest.IngestRuntime {
 	if s == nil {
 		return nil
@@ -30,14 +28,12 @@ func (s *LibraryStore) rotateIngestRuntime() *ingest.IngestRuntime {
 	s.ingestRuntime = ingest.NewIngestRuntime()
 	return s.ingestRuntime
 }
-
 func (s *LibraryStore) ingestGateOrDefault() *ingest.IngestGate {
 	if s != nil && s.ingestGate != nil {
 		return s.ingestGate
 	}
 	return ingest.CommonIngestGate()
 }
-
 func (s *LibraryStore) beginIngestTicket(fromNotch bool, readonlyMessage string) (*ingest.IngestTicket, error) {
 	if s == nil || !s.HasActiveLibrary() {
 		if s != nil {
@@ -64,7 +60,6 @@ func (s *LibraryStore) beginIngestTicket(fromNotch bool, readonlyMessage string)
 	}
 	return &ingest.IngestTicket{Loc: *s.CurrentLocation, Gen: s.ingestGen, Ctx: rt.Ctx(), Now: s.triageNow(), FromNotch: fromNotch, Runtime: rt, Gate: gate, Hooks: s.ingestHooks}, nil
 }
-
 func (s *LibraryStore) writableIngestMount(mountUID string) (model.Mount, error) {
 	m, ok := s.MountByUID(mountUID)
 	if !ok || m.State == model.MountStateRemoved {
@@ -75,13 +70,11 @@ func (s *LibraryStore) writableIngestMount(mountUID string) (model.Mount, error)
 	}
 	return m, nil
 }
-
 func applyMountIngestTarget(ticket *ingest.IngestTicket, m model.Mount) {
 	if ticket != nil {
 		ticket.MountID, ticket.MountUID, ticket.MountRoot, ticket.DefaultTier, ticket.Space = m.ID, m.UID, m.RootPath, m.DefaultTier.DefaultTierForScannedFile(), model.ItemSpaceMount
 	}
 }
-
 func (s *LibraryStore) hubInboxIngestMount() (model.Mount, error) {
 	m, ok := s.InboxMount()
 	if !ok || m.State != model.MountStateOnline || !m.Capability.CanWrite() {
@@ -89,7 +82,6 @@ func (s *LibraryStore) hubInboxIngestMount() (model.Mount, error) {
 	}
 	return m, nil
 }
-
 func (s *LibraryStore) mountContainingSource(sourcePath string) (model.Mount, bool) {
 	if !s.hubMode || strings.TrimSpace(sourcePath) == "" || s.CurrentLocation == nil {
 		return model.Mount{}, false
@@ -109,14 +101,12 @@ func (s *LibraryStore) mountContainingSource(sourcePath string) (model.Mount, bo
 	}
 	return best, bestLen >= 0
 }
-
 func (s *LibraryStore) hubIngestTargetForPath(sourcePath string) (model.Mount, error) {
 	if m, ok := s.mountContainingSource(sourcePath); ok {
 		return m, nil
 	}
 	return s.hubInboxIngestMount()
 }
-
 func (s *LibraryStore) BeginMountFileIngest(mountUID string, paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
 	m, err := s.writableIngestMount(mountUID)
 	if err != nil {
@@ -133,7 +123,6 @@ func (s *LibraryStore) BeginMountFileIngest(mountUID string, paths []string, fro
 	}
 	return batch, jobs, nil
 }
-
 func (s *LibraryStore) BeginFileIngest(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
 	baseTicket, err := s.beginIngestTicket(fromNotch, "当前库处于只读保护模式，无法收容新文件（可先从备份恢复或重新选择库）")
 	if err != nil {
@@ -161,7 +150,6 @@ func (s *LibraryStore) BeginFileIngest(paths []string, fromNotch bool) (*ingest.
 	}
 	return batch, jobs, nil
 }
-
 func (s *LibraryStore) beginImageBytesIngestFor(mountUID string, data []byte, ext string, fromNotch bool) (*ingest.IngestBatch, *ingest.IngestJob, error) {
 	if len(data) == 0 {
 		return nil, nil, errors.New("图片内容为空，未创建空白卡片")
@@ -197,7 +185,6 @@ func (s *LibraryStore) beginImageBytesIngestFor(mountUID string, data []byte, ex
 	batch := ingest.NewIngestBatch(context.Background(), fromNotch, 1)
 	return batch, ingest.NewIngestJob(ticket, batch, "", append([]byte(nil), data...), normalizedExt, true), nil
 }
-
 func (s *LibraryStore) BeginImageBytesIngest(data []byte, ext string, fromNotch bool) (*ingest.IngestBatch, *ingest.IngestJob, error) {
 	return s.beginImageBytesIngestFor("", data, ext, fromNotch)
 }

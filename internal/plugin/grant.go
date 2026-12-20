@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"assetry/internal/core/appconfig"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"assetry/internal/core/appconfig"
 )
 
 type (

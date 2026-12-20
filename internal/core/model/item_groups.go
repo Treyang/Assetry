@@ -33,8 +33,7 @@ func GroupKeyForItem(item AssetItem) string {
 func GroupItems(items []AssetItem) []ItemGroup {
 	groups, idxByKey := make([]ItemGroup, 0, len(items)), make(map[string]int, len(items))
 	for _, item := range items {
-		key := GroupKeyForItem(item)
-		if key == "" {
+		if key := GroupKeyForItem(item); key == "" {
 			groups = append(groups, ItemGroup{Key: item.ID, Members: []AssetItem{item}})
 		} else if idx, ok := idxByKey[key]; ok {
 			groups[idx].Members = append(groups[idx].Members, item)

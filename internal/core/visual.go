@@ -1,6 +1,8 @@
 package core
 
 import (
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -15,9 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"assetry/internal/core/model"
-	"assetry/internal/core/schema"
 )
 
 const (
@@ -56,13 +55,11 @@ var srgbToLinearLUT = func() [256]float64 {
 }()
 
 func srgbToLinear(v uint8) float64 { return srgbToLinearLUT[v] }
-
 func ComputeVisualFromImage(img image.Image) VisualInfo {
 	pixels, w, h := samplePixels(img)
 	colors, buckets := dominantColorsAndBuckets(pixels)
 	return VisualInfo{BlurHash: encodeBlurHash(pixels, w, h), DominantColors: colors, ColorBuckets: buckets}
 }
-
 func ComputeVisualFromBytes(data []byte) (VisualInfo, error) {
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -70,7 +67,6 @@ func ComputeVisualFromBytes(data []byte) (VisualInfo, error) {
 	}
 	return ComputeVisualFromImage(img), nil
 }
-
 func ComputeVisualFromFile(path string) (VisualInfo, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -84,7 +80,6 @@ func ComputeVisualFromFile(path string) (VisualInfo, error) {
 	}
 	return info, err
 }
-
 func samplePixels(img image.Image) ([]samplePixel, int, int) {
 	b := img.Bounds()
 	sw, sh := b.Dx(), b.Dy()
@@ -110,7 +105,6 @@ func samplePixels(img image.Image) ([]samplePixel, int, int) {
 	}
 	return pixels, outW, outH
 }
-
 func encodeBase83(value, length int) string {
 	chars := make([]byte, length)
 	for i := length - 1; i >= 0; i-- {
@@ -118,7 +112,6 @@ func encodeBase83(value, length int) string {
 	}
 	return string(chars)
 }
-
 func linearToSRGBByte(f float64) uint8 {
 	v := 12.92 * f
 	if f > 0.0031308 {
@@ -126,7 +119,6 @@ func linearToSRGBByte(f float64) uint8 {
 	}
 	return uint8(math.Max(0, math.Min(255, math.Round(v*255))))
 }
-
 func encodeBlurHash(pixels []samplePixel, w, h int) string {
 	if w <= 0 || h <= 0 || len(pixels) == 0 {
 		return ""
@@ -191,9 +183,7 @@ func encodeBlurHash(pixels []samplePixel, w, h int) string {
 	}
 	return sb.String()
 }
-
 func BucketIndexForRGB(r, g, b uint8) int { return int(r>>4)<<8 | int(g>>4)<<4 | int(b>>4) }
-
 func dominantColorsAndBuckets(pixels []samplePixel) ([]string, []int) {
 	stats := map[int]*bucketStat{}
 	for _, p := range pixels {
@@ -235,12 +225,10 @@ func dominantColorsAndBuckets(pixels []samplePixel) ([]string, []int) {
 	}
 	return colors, buckets
 }
-
 func colorDistanceSqRGB(r1, g1, b1, r2, g2, b2 int) int {
 	dr, dg, db := r1-r2, g1-g2, b1-b2
 	return dr*dr + dg*dg + db*db
 }
-
 func ParseHexColor(s string) (r, g, b int, ok bool) {
 	t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "#"))
 	if len(t) != 6 {
@@ -252,7 +240,6 @@ func ParseHexColor(s string) (r, g, b int, ok bool) {
 	}
 	return int(v >> 16 & 0xff), int(v >> 8 & 0xff), int(v & 0xff), true
 }
-
 func ColorMatches(dominantColors, targets []string) bool {
 	if len(targets) == 0 {
 		return true
@@ -278,7 +265,6 @@ func ColorMatches(dominantColors, targets []string) bool {
 	}
 	return false
 }
-
 func encodeVisualFields(info VisualInfo) (string, string) {
 	colors, buckets := info.DominantColors, info.ColorBuckets
 	if colors == nil {
@@ -291,7 +277,6 @@ func encodeVisualFields(info VisualInfo) (string, string) {
 	kb, _ := json.Marshal(buckets)
 	return string(cb), string(kb)
 }
-
 func decodeDominantColors(raw string) []string {
 	if raw = strings.TrimSpace(raw); raw == "" || raw == "[]" {
 		return nil
@@ -302,7 +287,6 @@ func decodeDominantColors(raw string) []string {
 	}
 	return colors
 }
-
 func (d *dbStore) attachVisualFacts(ctx context.Context, items []model.AssetItem) error {
 	if len(items) == 0 {
 		return nil
@@ -334,14 +318,12 @@ func (d *dbStore) attachVisualFacts(ctx context.Context, items []model.AssetItem
 	}
 	return nil
 }
-
 func (s *LibraryStore) SetItemVisual(id string, info VisualInfo) error {
 	if err := s.checkThumbQueueWritable("写入视觉派生数据"); err != nil {
 		return err
 	}
 	return s.writeItemVisual(id, info)
 }
-
 func (s *LibraryStore) writeItemVisual(id string, info VisualInfo) error {
 	idx, dbID := s.findItemIndex(id), parseDBID(id)
 	if idx < 0 || dbID <= 0 {
@@ -353,15 +335,13 @@ func (s *LibraryStore) writeItemVisual(id string, info VisualInfo) error {
 		return fmt.Errorf("当前库缺少 item_visual 派生表（需 V6 库结构），视觉数据未写入")
 	}
 	colorsJSON, bucketsJSON := encodeVisualFields(info)
-	if _, err := s.db.Execute(ctx, `INSERT INTO item_visual(item_id, blurhash, dominant_colors, color_buckets, src_mtime, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(item_id) DO UPDATE SET blurhash = excluded.blurhash, dominant_colors = excluded.dominant_colors, color_buckets = excluded.color_buckets, src_mtime = excluded.src_mtime, updated_at = excluded.updated_at`,
-		dbID, info.BlurHash, colorsJSON, bucketsJSON, info.SrcMtime, s.nowFn().UnixMilli()); err != nil {
+	if _, err := s.db.Execute(ctx, `INSERT INTO item_visual(item_id, blurhash, dominant_colors, color_buckets, src_mtime, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(item_id) DO UPDATE SET blurhash = excluded.blurhash, dominant_colors = excluded.dominant_colors, color_buckets = excluded.color_buckets, src_mtime = excluded.src_mtime, updated_at = excluded.updated_at`, dbID, info.BlurHash, colorsJSON, bucketsJSON, info.SrcMtime, s.nowFn().UnixMilli()); err != nil {
 		return fmt.Errorf("写入视觉派生数据失败: %w", err)
 	}
 	s.baseItems[idx].BlurHash, s.baseItems[idx].DominantColors = info.BlurHash, append([]string(nil), info.DominantColors...)
 	s.invalidateSearchCache()
 	return nil
 }
-
 func (s *LibraryStore) NextVisualBackfillJob() (VisualJob, bool, error) {
 	if err := s.checkThumbQueueWritable("领取视觉补齐任务"); err != nil {
 		return VisualJob{}, false, err
@@ -407,7 +387,6 @@ func (s *LibraryStore) NextVisualBackfillJob() (VisualJob, bool, error) {
 	}
 	return VisualJob{}, false, nil
 }
-
 func (s *LibraryStore) RunVisualJob(ctx context.Context, job VisualJob) (VisualInfo, error) {
 	if strings.TrimSpace(job.ThumbPath) == "" {
 		return VisualInfo{}, fmt.Errorf("视觉补齐任务缺少缩略图路径（条目 %s）", job.ItemID)
@@ -417,7 +396,6 @@ func (s *LibraryStore) RunVisualJob(ctx context.Context, job VisualJob) (VisualI
 	}
 	return ComputeVisualFromFile(job.ThumbPath)
 }
-
 func (s *LibraryStore) CompleteVisual(job VisualJob, info VisualInfo, runErr error) error {
 	delete(s.visualInflight, job.ItemID)
 	if runErr != nil || s.findItemIndex(job.ItemID) < 0 {

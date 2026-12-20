@@ -1,13 +1,12 @@
 package ingest
 
 import (
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 	"context"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
 )
 
 type ItemRecord struct {
@@ -15,7 +14,6 @@ type ItemRecord struct {
 	Storage, RelPath, Name, Ext, Sha256, SourcePath, URL, Body, OCRText string
 	Size, Mtime                                                         int64
 }
-
 type CommitOutcome int
 
 const (
@@ -73,7 +71,6 @@ func NewIngestBatch(ctx context.Context, fromNotch bool, total int) *IngestBatch
 	subCtx, cancel := context.WithCancel(ctx)
 	return &IngestBatch{ctx: subCtx, cancel: cancel, fromNotch: fromNotch, total: total}
 }
-
 func (b *IngestBatch) Ctx() context.Context {
 	if b == nil {
 		return context.Background()

@@ -1,12 +1,11 @@
 package ai
 
 import (
+	"assetry/internal/core/model"
 	"context"
 	"fmt"
 	"net/url"
 	"strings"
-
-	"assetry/internal/core/model"
 )
 
 type AIProviderPreset struct {
@@ -19,13 +18,8 @@ type AIProviderPreset struct {
 }
 
 func AIProviderPresets() []AIProviderPreset {
-	return []AIProviderPreset{
-		{ID: "openai_compat", Name: "OpenAI 兼容（自定义）", Kind: AIProviderKindOpenAICompat, BaseURL: "https://api.openai.com/v1", Description: "填写任意 OpenAI 兼容接口地址（公网须为 https，本机环回可用 http），并填入 API Key", RequiresAPIKey: true},
-		{ID: "ollama", Name: "Ollama（本机）", Kind: AIProviderKindOpenAICompat, BaseURL: "http://127.0.0.1:11434/v1", Description: "本机 Ollama 服务，默认端口 11434，无需 API Key"},
-		{ID: "lm_studio", Name: "LM Studio（本机）", Kind: AIProviderKindOpenAICompat, BaseURL: "http://127.0.0.1:1234/v1", Description: "本机 LM Studio 服务，默认端口 1234，无需 API Key"},
-	}
+	return []AIProviderPreset{{ID: "openai_compat", Name: "OpenAI 兼容（自定义）", Kind: AIProviderKindOpenAICompat, BaseURL: "https://api.openai.com/v1", Description: "填写任意 OpenAI 兼容接口地址（公网须为 https，本机环回可用 http），并填入 API Key", RequiresAPIKey: true}, {ID: "ollama", Name: "Ollama（本机）", Kind: AIProviderKindOpenAICompat, BaseURL: "http://127.0.0.1:11434/v1", Description: "本机 Ollama 服务，默认端口 11434，无需 API Key"}, {ID: "lm_studio", Name: "LM Studio（本机）", Kind: AIProviderKindOpenAICompat, BaseURL: "http://127.0.0.1:1234/v1", Description: "本机 LM Studio 服务，默认端口 1234，无需 API Key"}}
 }
-
 func IsLoopbackBaseURL(raw string) bool {
 	if p, err := url.Parse(strings.TrimSpace(raw)); err == nil && p.Hostname() != "" {
 		return isAILoopbackHost(p.Hostname())
@@ -36,7 +30,6 @@ func IsLoopbackBaseURL(raw string) bool {
 	}
 	return s != "" && isAILoopbackHost(s)
 }
-
 func StripThinkTags(text string) string {
 	if text == "" {
 		return ""
@@ -100,12 +93,7 @@ const (
 	aiActionKeyPointsReduce = "你是资深编辑。下面是同一篇长文的分段要点，请合并、去重并整理成最终的结构化要点列表，只输出最终要点。"
 )
 
-var aiActionTargetLangs = map[string]string{
-	"zh": "简体中文", "zh-cn": "简体中文", "zh_hans": "简体中文", "chinese": "简体中文", "中文": "简体中文",
-	"en": "英文", "english": "英文", "ja": "日文", "japanese": "日文", "ko": "韩文", "korean": "韩文",
-	"fr": "法语", "french": "法语", "de": "德语", "german": "德语", "es": "西班牙语", "spanish": "西班牙语",
-	"ru": "俄语", "russian": "俄语", "ar": "阿拉伯语", "arabic": "阿拉伯语",
-}
+var aiActionTargetLangs = map[string]string{"zh": "简体中文", "zh-cn": "简体中文", "zh_hans": "简体中文", "chinese": "简体中文", "中文": "简体中文", "en": "英文", "english": "英文", "ja": "日文", "japanese": "日文", "ko": "韩文", "korean": "韩文", "fr": "法语", "french": "法语", "de": "德语", "german": "德语", "es": "西班牙语", "spanish": "西班牙语", "ru": "俄语", "russian": "俄语", "ar": "阿拉伯语", "arabic": "阿拉伯语"}
 
 func AIActionTargetLangName(targetLang, input string) (string, error) {
 	if code := strings.ToLower(strings.TrimSpace(targetLang)); code != "" {
@@ -119,7 +107,6 @@ func AIActionTargetLangName(targetLang, input string) (string, error) {
 	}
 	return "简体中文", nil
 }
-
 func aiActionSystemPrompt(action, targetLang, input string, reduce bool) (string, error) {
 	switch action {
 	case AIFeatureSummarize:
@@ -142,7 +129,6 @@ func aiActionSystemPrompt(action, targetLang, input string, reduce bool) (string
 		return "", fmt.Errorf("未知的基础 AI 动作：%s（只支持 summarize、translate、key_points）", action)
 	}
 }
-
 func SplitAIActionChunks(text string, budget int) []string {
 	if budget <= 0 {
 		budget = PromptRuneBudget(AIModelDefaultContext)
@@ -205,7 +191,6 @@ func SplitAIActionChunks(text string, budget int) []string {
 	flush()
 	return chunks
 }
-
 func RunAIAction(ctx context.Context, client AIChatCompleter, cfg AIConfig, req AIActionRequest) (AIActionResult, error) {
 	cfg, action := NormalizeAIConfig(cfg), strings.TrimSpace(req.Action)
 	if !IsAIActionFeature(action) {

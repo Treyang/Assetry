@@ -2,13 +2,12 @@ package appui
 
 import (
 	"bytes"
+	"github.com/egoist/mygo"
 	"image"
 	"image/color"
 	"image/png"
 	"log"
 	"math"
-
-	"github.com/egoist/mygo"
 )
 
 func buildTrayIconPNG() []byte {
@@ -54,7 +53,6 @@ func buildTrayIconPNG() []byte {
 	_ = png.Encode(&buf, img)
 	return buf.Bytes()
 }
-
 func (a *AppController) setupTray() {
 	if a == nil || !a.appReady || a.quitting || a.tray != nil {
 		return
@@ -66,7 +64,6 @@ func (a *AppController) setupTray() {
 	}
 	a.tray = t
 }
-
 func (a *AppController) buildTrayMenu() *mygo.Menu {
 	mi := func(label string, fn func()) *mygo.MenuItem {
 		return &mygo.MenuItem{Label: label, Click: func(*mygo.MenuItem, *mygo.Window) { fn() }}

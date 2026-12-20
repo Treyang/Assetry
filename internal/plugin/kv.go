@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"assetry/internal/core/appconfig"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -12,8 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"assetry/internal/core/appconfig"
 )
 
 const (
@@ -66,7 +65,6 @@ func (s *KVStore) SetIfRevision(k string, raw json.RawMessage, r *int64) (int64,
 func (s *KVStore) Delete(k string) (int64, error) {
 	return s.Transact([]KVOp{{Op: "delete", Key: k}}, nil)
 }
-
 func OpenKV(pluginID, hubDataDir string, onCorrupt func(pluginID, backupPath string)) (*KVStore, error) {
 	if strings.TrimSpace(pluginID) == "" {
 		return nil, fmt.Errorf("pluginID 为空，无法打开 KV")

@@ -1,14 +1,13 @@
 package ai
 
 import (
+	"assetry/internal/core/model"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
 	"strings"
-
-	"assetry/internal/core/model"
 )
 
 func BuildModelsURL(baseURL string) (string, error) {
@@ -22,7 +21,6 @@ func BuildModelsURL(baseURL string) (string, error) {
 	}
 	return n + "/models", nil
 }
-
 func (c OpenAICompatClient) ListModels(ctx context.Context, cfg AIConfig) ([]string, error) {
 	endpoint, err := BuildModelsURL(cfg.BaseURL)
 	if err != nil {
@@ -65,7 +63,6 @@ func (c OpenAICompatClient) ListModels(ctx context.Context, cfg AIConfig) ([]str
 	}
 	return models, nil
 }
-
 func UpdateProviderModelCache(configPath, providerID, baseURL string, models []string, fetchedAt int64) error {
 	if strings.TrimSpace(configPath) == "" || strings.TrimSpace(providerID) == "" {
 		return nil

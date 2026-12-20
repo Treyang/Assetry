@@ -19,7 +19,6 @@ func (r CaptureRect) Valid() bool {
 	}
 	return r.W > 2 && r.H > 2
 }
-
 func ParseScreenCaptureGlobalRect(data []byte) (CaptureRect, bool) {
 	if len(data) >= 8 && string(data[:8]) == "bplist00" {
 		if r, ok := parseBplist00Rect(data); ok {
@@ -28,7 +27,6 @@ func ParseScreenCaptureGlobalRect(data []byte) (CaptureRect, bool) {
 	}
 	return parseXMLPlistRect(data)
 }
-
 func readBEUint(b []byte) uint64 {
 	var v uint64
 	for _, c := range b {
@@ -36,7 +34,6 @@ func readBEUint(b []byte) uint64 {
 	}
 	return v
 }
-
 func parseBplist00Rect(data []byte) (CaptureRect, bool) {
 	if len(data) < 40 {
 		return CaptureRect{}, false
@@ -45,8 +42,7 @@ func parseBplist00Rect(data []byte) (CaptureRect, bool) {
 	offSz, refSz := int(tr[6]), int(tr[7])
 	numObj, topObj, offTbl := binary.BigEndian.Uint64(tr[8:16]), binary.BigEndian.Uint64(tr[16:24]), binary.BigEndian.Uint64(tr[24:32])
 	validSz := func(s int) bool { return s == 1 || s == 2 || s == 4 || s == 8 }
-	tStart := uint64(len(data) - 32)
-	if !validSz(offSz) || !validSz(refSz) || numObj == 0 || numObj > 1024 || topObj >= numObj || offTbl < 8 || offTbl > tStart || numObj*uint64(offSz) > tStart-offTbl {
+	if tStart := uint64(len(data) - 32); !validSz(offSz) || !validSz(refSz) || numObj == 0 || numObj > 1024 || topObj >= numObj || offTbl < 8 || offTbl > tStart || numObj*uint64(offSz) > tStart-offTbl {
 		return CaptureRect{}, false
 	}
 	objOff := func(idx uint64) (int, bool) {
@@ -85,7 +81,6 @@ func parseBplist00Rect(data []byte) (CaptureRect, bool) {
 	r := CaptureRect{X: float32(vals[0]), Y: float32(vals[1]), W: float32(vals[2]), H: float32(vals[3])}
 	return r, r.Valid()
 }
-
 func readBplistInt(data []byte, pos int) (int64, int, bool) {
 	if pos >= len(data) || data[pos]&0xF0 != 0x10 {
 		return 0, 0, false
@@ -96,7 +91,6 @@ func readBplistInt(data []byte, pos int) (int64, int, bool) {
 	}
 	return int64(readBEUint(data[pos+1 : pos+1+sz])), pos + 1 + sz, true
 }
-
 func readBplistNumber(data []byte, pos, limit int) (float64, bool) {
 	if pos >= limit || pos >= len(data) {
 		return 0, false
@@ -119,7 +113,6 @@ func readBplistNumber(data []byte, pos, limit int) (float64, bool) {
 	}
 	return 0, false
 }
-
 func parseXMLPlistRect(data []byte) (CaptureRect, bool) {
 	if !bytes.Contains(data, []byte("<array>")) {
 		return CaptureRect{}, false

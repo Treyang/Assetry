@@ -1,10 +1,16 @@
 package core
 
 import (
+	"assetry/internal/core/identity"
+	"assetry/internal/core/ingest"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo/plugins/sqlite"
 	"io/fs"
 	"os"
 	"path"
@@ -13,13 +19,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"assetry/internal/core/identity"
-	"assetry/internal/core/ingest"
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
-	"assetry/internal/core/schema"
-	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 const (
@@ -46,10 +45,8 @@ func (s *LibraryStore) filterMounts(includeHidden bool) []model.Mount {
 	}
 	return out
 }
-
 func (s *LibraryStore) Mounts() []model.Mount        { return s.filterMounts(true) }
 func (s *LibraryStore) VisibleMounts() []model.Mount { return s.filterMounts(false) }
-
 func (s *LibraryStore) MountByUID(uid string) (model.Mount, bool) {
 	if norm, ok := identity.ParseULID(uid); ok && s.mountsByUID != nil {
 		if m := s.mountsByUID[norm]; m != nil {
@@ -58,7 +55,6 @@ func (s *LibraryStore) MountByUID(uid string) (model.Mount, bool) {
 	}
 	return model.Mount{}, false
 }
-
 func (s *LibraryStore) MountByID(id int64) (model.Mount, bool) {
 	if id > 0 && s.mountsByID != nil {
 		if m := s.mountsByID[id]; m != nil {
@@ -67,14 +63,12 @@ func (s *LibraryStore) MountByID(id int64) (model.Mount, bool) {
 	}
 	return model.Mount{}, false
 }
-
 func cloneMount(m model.Mount) model.Mount {
 	if len(m.ExcludeRules) > 0 {
 		m.ExcludeRules = append([]string(nil), m.ExcludeRules...)
 	}
 	return m
 }
-
 func (s *LibraryStore) rebuildMountIndex() {
 	s.mountsByID, s.mountsByUID = make(map[int64]*model.Mount, len(s.mounts)), make(map[string]*model.Mount, len(s.mounts))
 	for i := range s.mounts {
@@ -82,7 +76,6 @@ func (s *LibraryStore) rebuildMountIndex() {
 		s.mountsByID[m.ID], s.mountsByUID[m.UID] = m, m
 	}
 }
-
 func (s *LibraryStore) reloadMountsFromDB(ctx context.Context) error {
 	if s.db == nil {
 		s.mounts, s.mountsByID, s.mountsByUID = nil, nil, nil
@@ -106,14 +99,7 @@ FROM mounts WHERE state != 'removed' ORDER BY sort_order ASC, id ASC`)
 		if len(r) < 18 {
 			continue
 		}
-		m := model.Mount{
-			ID: asInt64(r[0]), UID: asString(r[1]), Kind: model.MountKind(asString(r[2])),
-			DefaultTier: model.MountDefaultTier(asString(r[3])), Template: model.MountTemplate(asString(r[4])),
-			Capability: model.MountCapability(asString(r[5])), DisplayName: asString(r[6]), RootPath: asString(r[7]),
-			VolumeUUID: asString(r[8]), RootDev: asInt64(r[9]), RootInode: asInt64(r[10]),
-			LegacyLibraryUID: asString(r[11]), State: model.MountState(asString(r[13])), SortOrder: int(asInt64(r[14])),
-			CreatedAt: time.UnixMilli(asInt64(r[15])), UpdatedAt: time.UnixMilli(asInt64(r[16])),
-		}
+		m := model.Mount{ID: asInt64(r[0]), UID: asString(r[1]), Kind: model.MountKind(asString(r[2])), DefaultTier: model.MountDefaultTier(asString(r[3])), Template: model.MountTemplate(asString(r[4])), Capability: model.MountCapability(asString(r[5])), DisplayName: asString(r[6]), RootPath: asString(r[7]), VolumeUUID: asString(r[8]), RootDev: asInt64(r[9]), RootInode: asInt64(r[10]), LegacyLibraryUID: asString(r[11]), State: model.MountState(asString(r[13])), SortOrder: int(asInt64(r[14])), CreatedAt: time.UnixMilli(asInt64(r[15])), UpdatedAt: time.UnixMilli(asInt64(r[16]))}
 		if lastScan := asInt64(r[17]); lastScan > 0 {
 			m.LastScanAt = time.UnixMilli(lastScan)
 		}
@@ -128,12 +114,10 @@ FROM mounts WHERE state != 'removed' ORDER BY sort_order ASC, id ASC`)
 	s.rebuildMountIndex()
 	return nil
 }
-
 func hasMountsTable(ctx context.Context, db *sqlite.DB) (bool, error) {
 	rows, err := db.Query(ctx, `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mounts' LIMIT 1`)
 	return err == nil && len(rows.Values) > 0, err
 }
-
 func (s *LibraryStore) activeMountRoots(excludeID int64) []string {
 	roots := make([]string, 0, len(s.mounts))
 	for _, m := range s.mounts {
@@ -143,7 +127,6 @@ func (s *LibraryStore) activeMountRoots(excludeID int64) []string {
 	}
 	return roots
 }
-
 func (s *LibraryStore) AddMount(rawPath string, opts AddMountOptions) (model.Mount, error) {
 	if s.db == nil || s.IsLibraryReadOnly {
 		return model.Mount{}, fmt.Errorf("当前不可写，无法添加文件夹")
@@ -199,7 +182,6 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`,
 	m, _ := s.MountByID(res[0].LastInsertID)
 	return m, nil
 }
-
 func (s *LibraryStore) updateMountField(mountUID, col, val, errAction string) error {
 	if s.db == nil || s.IsLibraryReadOnly {
 		return fmt.Errorf("当前不可写，无法%s", errAction)
@@ -219,7 +201,6 @@ func (s *LibraryStore) updateMountField(mountUID, col, val, errAction string) er
 	s.invalidateSearchCache()
 	return nil
 }
-
 func (s *LibraryStore) UpdateMountDefaultTier(mountUID string, tier model.MountDefaultTier) error {
 	if s.db == nil || s.IsLibraryReadOnly {
 		return fmt.Errorf("当前不可写，无法修改文件夹归属")
@@ -237,10 +218,7 @@ func (s *LibraryStore) UpdateMountDefaultTier(mountUID string, tier model.MountD
 	nowMs := s.nowFn().UnixMilli()
 	stmts := []sqlite.Statement{{SQL: `UPDATE mounts SET default_tier = ?, updated_at = ? WHERE id = ?`, Args: []any{string(tier), nowMs, m.ID}}}
 	if tier == model.MountDefaultTierAsset || tier == model.MountDefaultTierSource {
-		stmts = append(stmts, sqlite.Statement{
-			SQL:  `UPDATE items SET asset_tier = ?, updated_at = ? WHERE mount_id = ? AND deleted_at IS NULL AND COALESCE(space,'mount')='mount' AND COALESCE(tier_locked,0)=0`,
-			Args: []any{string(tier), nowMs, m.ID},
-		})
+		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE items SET asset_tier = ?, updated_at = ? WHERE mount_id = ? AND deleted_at IS NULL AND COALESCE(space,'mount')='mount' AND COALESCE(tier_locked,0)=0`, Args: []any{string(tier), nowMs, m.ID}})
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -252,25 +230,21 @@ func (s *LibraryStore) UpdateMountDefaultTier(mountUID string, tier model.MountD
 	}
 	return s.reloadItemsFromDB()
 }
-
 func (s *LibraryStore) UpdateMountCapability(mountUID string, cap model.MountCapability) error {
 	if !cap.Valid() {
 		return fmt.Errorf("无效的文件夹权限: %q", cap)
 	}
 	return s.updateMountField(mountUID, "capability", string(cap), "修改文件夹权限")
 }
-
 func (s *LibraryStore) UpdateMountTemplate(mountUID string, tmpl model.MountTemplate) error {
 	if !tmpl.Valid() {
 		return fmt.Errorf("无效的工作台模板: %q", tmpl)
 	}
 	return s.updateMountField(mountUID, "template", string(tmpl), "修改工作台模板")
 }
-
 func (s *LibraryStore) isBuiltinMount(m model.Mount) bool {
 	return m.Kind == model.MountKindSystemInbox || m.Kind == model.MountKindSystemCollections || m.Kind == model.MountKindSystemScreenshots || s.isScreenshotsMount(m)
 }
-
 func (s *LibraryStore) RenameMount(mountUID, displayName string) error {
 	name := strings.TrimSpace(displayName)
 	if name == "" {
@@ -281,7 +255,6 @@ func (s *LibraryStore) RenameMount(mountUID, displayName string) error {
 	}
 	return s.updateMountField(mountUID, "display_name", name, "重命名文件夹")
 }
-
 func (s *LibraryStore) RemoveMount(mountUID string) error {
 	if s.db == nil || s.IsLibraryReadOnly {
 		return fmt.Errorf("当前不可写，无法移除文件夹")
@@ -297,11 +270,7 @@ func (s *LibraryStore) RemoveMount(mountUID string) error {
 	nowMs := s.nowFn().UnixMilli()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if _, err := s.db.Transaction(ctx, []sqlite.Statement{
-		{SQL: `DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE mount_id = ? AND deleted_at IS NULL)`, Args: []any{m.ID}},
-		{SQL: `UPDATE items SET deleted_at = ?, updated_at = ? WHERE mount_id = ? AND deleted_at IS NULL`, Args: []any{nowMs, nowMs, m.ID}},
-		{SQL: `UPDATE mounts SET state = 'removed', updated_at = ? WHERE id = ?`, Args: []any{nowMs, m.ID}},
-	}); err != nil {
+	if _, err := s.db.Transaction(ctx, []sqlite.Statement{{SQL: `DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE mount_id = ? AND deleted_at IS NULL)`, Args: []any{m.ID}}, {SQL: `UPDATE items SET deleted_at = ?, updated_at = ? WHERE mount_id = ? AND deleted_at IS NULL`, Args: []any{nowMs, nowMs, m.ID}}, {SQL: `UPDATE mounts SET state = 'removed', updated_at = ? WHERE id = ?`, Args: []any{nowMs, m.ID}}}); err != nil {
 		return fmt.Errorf("移除挂载文件夹失败: %w", err)
 	}
 	if err := s.reloadMountsFromDB(ctx); err != nil {
@@ -309,7 +278,6 @@ func (s *LibraryStore) RemoveMount(mountUID string) error {
 	}
 	return s.reloadItemsFromDB()
 }
-
 func (s *LibraryStore) RefreshMountOnlineStates() bool {
 	if s.db == nil || len(s.mounts) == 0 {
 		return false
@@ -341,7 +309,6 @@ func (s *LibraryStore) RefreshMountOnlineStates() bool {
 	}
 	return changed
 }
-
 func (s *LibraryStore) RelocateMount(mountUID, newRawPath string) (model.Mount, error) {
 	if s.db == nil || s.IsLibraryReadOnly {
 		return model.Mount{}, fmt.Errorf("当前不可写，无法重新指定位置")
@@ -362,8 +329,7 @@ func (s *LibraryStore) RelocateMount(mountUID, newRawPath string) (model.Mount, 
 	if err := s.verifyRelocateMountTarget(ctx, m, val); err != nil {
 		return model.Mount{}, err
 	}
-	if _, err := s.db.Execute(ctx, `UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`,
-		val.RealRootPath, val.Dev, val.Inode, s.nowFn().UnixMilli(), m.ID); err != nil {
+	if _, err := s.db.Execute(ctx, `UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`, val.RealRootPath, val.Dev, val.Inode, s.nowFn().UnixMilli(), m.ID); err != nil {
 		return model.Mount{}, fmt.Errorf("更新挂载路径失败: %w", err)
 	}
 	if err := s.reloadMountsFromDB(ctx); err != nil {
@@ -375,7 +341,6 @@ func (s *LibraryStore) RelocateMount(mountUID, newRawPath string) (model.Mount, 
 	updated, _ := s.MountByID(m.ID)
 	return updated, nil
 }
-
 func (s *LibraryStore) verifyRelocateMountTarget(ctx context.Context, m model.Mount, val libfs.MountValidationResult) error {
 	if m.RootDev > 0 && m.RootInode > 0 && val.Dev == m.RootDev && val.Inode == m.RootInode {
 		return nil
@@ -393,28 +358,23 @@ func (s *LibraryStore) verifyRelocateMountTarget(ctx context.Context, m model.Mo
 		if within, err := libfs.RealPathWithin(val.RealRootPath, cand); err != nil || !within {
 			return fmt.Errorf("所选目录缺少原文件夹样本或路径越界（%s），已拒绝重新指定位置", rel)
 		}
-		fi, err := os.Stat(cand)
-		if err != nil || !fi.Mode().IsRegular() || (wantSize > 0 && fi.Size() != wantSize) {
+		if fi, err := os.Stat(cand); err != nil || !fi.Mode().IsRegular() || (wantSize > 0 && fi.Size() != wantSize) {
 			return fmt.Errorf("所选目录中「%s」缺失或大小不符，已拒绝重新指定位置", rel)
 		}
 		if wantSHA != "" {
-			gotSHA, hErr := libfs.Sha256File(cand)
-			if hErr != nil || !strings.EqualFold(gotSHA, wantSHA) {
+			if gotSHA, hErr := libfs.Sha256File(cand); hErr != nil || !strings.EqualFold(gotSHA, wantSHA) {
 				return fmt.Errorf("所选目录中「%s」内容哈希与原记录不符，已拒绝重新指定位置", rel)
 			}
 		}
 	}
 	return nil
 }
-
 func (s *LibraryStore) SetItemAssetTier(itemID string, tier model.AssetTier) error {
 	return s.SetItemsAssetTierWithLock([]string{itemID}, tier, true)
 }
-
 func (s *LibraryStore) SetItemsAssetTier(itemIDs []string, tier model.AssetTier) error {
 	return s.SetItemsAssetTierWithLock(itemIDs, tier, true)
 }
-
 func (s *LibraryStore) SetItemsAssetTierWithLock(itemIDs []string, tier model.AssetTier, locked bool) error {
 	if s.db == nil || s.IsLibraryReadOnly {
 		return fmt.Errorf("当前不可写，无法修改资产状态")
@@ -468,7 +428,6 @@ func (s *LibraryStore) SetItemsAssetTierWithLock(itemIDs []string, tier model.As
 	s.invalidateSearchCache()
 	return nil
 }
-
 func (s *LibraryStore) AddItemRelation(fromUID, toUID string, kind model.RelationKind) error {
 	if s.db == nil || s.IsLibraryReadOnly {
 		return fmt.Errorf("当前不可写，无法记录血缘关联")
@@ -498,7 +457,6 @@ func (s *LibraryStore) AddItemRelation(fromUID, toUID string, kind model.Relatio
 	}
 	return nil
 }
-
 func (s *LibraryStore) RemoveItemRelation(fromUID, toUID string, kind model.RelationKind) error {
 	if s.db == nil || s.IsLibraryReadOnly {
 		return fmt.Errorf("当前不可写，无法移除血缘关联")
@@ -513,7 +471,6 @@ func (s *LibraryStore) RemoveItemRelation(fromUID, toUID string, kind model.Rela
 	_, err := s.db.Execute(ctx, `DELETE FROM item_relations WHERE from_uid = ? AND to_uid = ? AND kind = ?`, normFrom, normTo, string(kind))
 	return err
 }
-
 func (s *LibraryStore) queryRelationsBy(ctx context.Context, col, uid, errPrefix string) ([]model.ItemRelation, error) {
 	rows, err := s.db.Query(ctx, `SELECT from_uid, to_uid, kind, created_at FROM item_relations WHERE `+col+` = ? ORDER BY created_at DESC`, uid)
 	if err != nil {
@@ -527,7 +484,6 @@ func (s *LibraryStore) queryRelationsBy(ctx context.Context, col, uid, errPrefix
 	}
 	return out, nil
 }
-
 func (s *LibraryStore) RelationsForUID(uid string) (sources, derived []model.ItemRelation, err error) {
 	if s.db == nil {
 		return nil, nil, nil
@@ -616,7 +572,6 @@ func ScanMountFilesAsync(ctx context.Context, mount model.Mount, maxFiles int) (
 		return nil
 	})
 }
-
 func (s *LibraryStore) ReconcileMount(mountUID string) (ReconcileResult, error) {
 	m, ok := s.MountByUID(mountUID)
 	if !ok {
@@ -628,7 +583,6 @@ func (s *LibraryStore) ReconcileMount(mountUID string) (ReconcileResult, error) 
 	}
 	return s.ApplyMountScanSnapshot(snap)
 }
-
 func (s *LibraryStore) ApplyMountScanSnapshot(snap MountScanSnapshot) (ReconcileResult, error) {
 	var result ReconcileResult
 	if s.db == nil || s.IsLibraryReadOnly {
@@ -639,8 +593,7 @@ func (s *LibraryStore) ApplyMountScanSnapshot(snap MountScanSnapshot) (Reconcile
 		return result, nil
 	}
 	if !snap.Offline {
-		curDev, curIno, err := libfs.StatDirIdentity(m.RootPath)
-		if err != nil || m.RootInode <= 0 || snap.RootInode <= 0 || curIno <= 0 || snap.RootDev != m.RootDev || snap.RootInode != m.RootInode || curDev != snap.RootDev || curIno != snap.RootInode {
+		if curDev, curIno, err := libfs.StatDirIdentity(m.RootPath); err != nil || m.RootInode <= 0 || snap.RootInode <= 0 || curIno <= 0 || snap.RootDev != m.RootDev || snap.RootInode != m.RootInode || curDev != snap.RootDev || curIno != snap.RootInode {
 			return result, nil
 		}
 	}
@@ -782,7 +735,6 @@ func (s *LibraryStore) ApplyMountScanSnapshot(snap MountScanSnapshot) (Reconcile
 	}
 	return result, nil
 }
-
 func buildMountScannedItemRecord(mountID int64, tier model.AssetTier, disk diskFileStat, now time.Time) (ingest.ItemRecord, error) {
 	fileName := filepath.Base(disk.absPath)
 	ext := filepath.Ext(fileName)
@@ -795,7 +747,6 @@ func buildMountScannedItemRecord(mountID int64, tier model.AssetTier, disk diskF
 	}
 	return ingest.ItemRecord{Item: item, Storage: "in_place", RelPath: disk.relPath, Name: title, Ext: ext, Size: disk.size, Mtime: disk.mtime, SourcePath: disk.absPath, Body: body}, nil
 }
-
 func (d *dbStore) reconcileRowsForMount(ctx context.Context, mountID int64) ([]reconcileRow, error) {
 	rows, err := d.db.Query(ctx, `SELECT id, kind, COALESCE(storage,''), COALESCE(rel_path,''), name, size, COALESCE(mtime,0), COALESCE(inode,0), missing FROM items WHERE mount_id = ? AND deleted_at IS NULL AND rel_path IS NOT NULL AND rel_path != ''`, mountID)
 	if err != nil {
@@ -804,10 +755,7 @@ func (d *dbStore) reconcileRowsForMount(ctx context.Context, mountID int64) ([]r
 	out := make([]reconcileRow, 0, len(rows.Values))
 	for _, r := range rows.Values {
 		if len(r) >= 9 {
-			out = append(out, reconcileRow{
-				id: asInt64(r[0]), kind: model.AssetKind(asString(r[1])), storage: asString(r[2]), relPath: asString(r[3]),
-				name: asString(r[4]), size: asInt64(r[5]), mtime: asInt64(r[6]), inode: uint64(asInt64(r[7])), missing: asInt64(r[8]) != 0,
-			})
+			out = append(out, reconcileRow{id: asInt64(r[0]), kind: model.AssetKind(asString(r[1])), storage: asString(r[2]), relPath: asString(r[3]), name: asString(r[4]), size: asInt64(r[5]), mtime: asInt64(r[6]), inode: uint64(asInt64(r[7])), missing: asInt64(r[8]) != 0})
 		}
 	}
 	return out, nil
@@ -818,7 +766,6 @@ var mountViewModeTextExts = map[string]bool{".md": true, ".markdown": true, ".tx
 func isTextViewModeItem(item model.AssetItem) bool {
 	return item.Kind == model.AssetKindText || mountViewModeTextExts[model.NormalizeExt(item.Ext)]
 }
-
 func InferMountViewMode(m model.Mount, items []model.AssetItem) string {
 	total, textCount := 0, 0
 	for _, item := range items {
@@ -840,7 +787,6 @@ func InferMountViewMode(m model.Mount, items []model.AssetItem) string {
 	}
 	return "gallery"
 }
-
 func IsSmallTextMount(m model.Mount, items []model.AssetItem) bool {
 	if m.State != model.MountStateOnline || m.IsSystemHidden() {
 		return false
@@ -881,10 +827,8 @@ func ExtCounts(items []model.AssetItem) []ExtCount {
 	})
 	return out
 }
-
 func asString(v any) string { s, _ := v.(string); return s }
 func asInt64(v any) int64   { n, _ := v.(int64); return n }
-
 func (s *LibraryStore) normalizeScreenshotsMountKind(m model.Mount) model.Mount {
 	if s == nil || s.CurrentLocation == nil || m.Kind != model.MountKindUser || strings.TrimSpace(m.RootPath) == "" {
 		return m
@@ -894,7 +838,6 @@ func (s *LibraryStore) normalizeScreenshotsMountKind(m model.Mount) model.Mount 
 	}
 	return m
 }
-
 func (s *LibraryStore) RegisterMountFiles(mountUID string, relPaths, extraTags []string) ([]model.AssetItem, error) {
 	if err := s.requireDBWritable("登记挂载文件"); err != nil {
 		return nil, err
@@ -906,7 +849,7 @@ func (s *LibraryStore) RegisterMountFiles(mountUID string, relPaths, extraTags [
 	if mount.State != model.MountStateOnline || !mount.Capability.CanWrite() {
 		return nil, fmt.Errorf("文件夹「%s」当前离线或只读保护，无法登记其中的文件", mount.DisplayName)
 	}
-	tags, tier, now := normalizeRegisterTags(extraTags), mount.DefaultTier.DefaultTierForScannedFile(), s.nowFn()
+	tags, tier, now := normalizeCollectionTags(extraTags), mount.DefaultTier.DefaultTierForScannedFile(), s.nowFn()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	ds, seen := s.newDBStore(), make(map[string]bool, len(relPaths))
@@ -976,20 +919,6 @@ func (s *LibraryStore) RegisterMountFiles(mountUID string, relPaths, extraTags [
 	}
 	return results, nil
 }
-
-func normalizeRegisterTags(raw []string) []string {
-	var out []string
-	seen := make(map[string]bool, len(raw))
-	for _, r := range raw {
-		tag := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(r), "#"))
-		if key := strings.ToLower(tag); tag != "" && !seen[key] {
-			seen[key] = true
-			out = append(out, tag)
-		}
-	}
-	return out
-}
-
 func cleanMountRelPath(raw string) string {
 	rel := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
 	if rel == "" || strings.HasPrefix(rel, "/") {
@@ -1006,7 +935,6 @@ func cleanMountRelPath(raw string) string {
 	}
 	return clean
 }
-
 func (s *LibraryStore) registerMountAbsPath(mount model.Mount, rel string) (string, os.FileInfo, error) {
 	absPath := filepath.Join(mount.RootPath, filepath.FromSlash(rel))
 	if within, err := libfs.RealPathWithin(mount.RootPath, absPath); err != nil || !within {

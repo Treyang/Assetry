@@ -7,7 +7,6 @@ const (
 	NoticeChannelMain NoticeChannel = iota
 	NoticeChannelNotch
 )
-
 const (
 	NoticeInfo NoticeKind = iota
 	NoticeInfoClearingUndo
@@ -27,7 +26,6 @@ type Notice struct {
 	Kind    NoticeKind
 	Text    string
 }
-
 type Notifier interface{ Notice(Notice) }
 type NoopNotifier struct{}
 

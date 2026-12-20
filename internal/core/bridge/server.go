@@ -26,7 +26,6 @@ type Options struct {
 	Fetcher                                               *ImageFetcher
 	Now                                                   func() time.Time
 }
-
 type Server struct {
 	opts                           Options
 	backend                        Backend
@@ -90,7 +89,6 @@ func New(opts Options) (*Server, error) {
 	}
 	return s, nil
 }
-
 func (s *Server) Start() error {
 	s.mu.Lock()
 	if s.stopped {
@@ -144,7 +142,6 @@ func (s *Server) Start() error {
 	go func() { _ = httpSrv.Serve(ln) }()
 	return nil
 }
-
 func listenDynamicPort(rStart, rEnd int) (net.Listener, int, error) {
 	for p := rStart; p <= rEnd; p++ {
 		if ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p)); err == nil {
@@ -161,7 +158,6 @@ func listenDynamicPort(rStart, rEnd int) (net.Listener, int, error) {
 	}
 	return ln, actual, nil
 }
-
 func (s *Server) Stop() {
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
@@ -186,7 +182,6 @@ func (s *Server) Stop() {
 		_ = srv.Close()
 	}
 }
-
 func (s *Server) Addr() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -195,7 +190,6 @@ func (s *Server) Addr() string {
 func (s *Server) Port() int               { s.mu.Lock(); defer s.mu.Unlock(); return s.port }
 func (s *Server) RevokeAll() (int, error) { return s.pairs.RevokeAll() }
 func (s *Server) PairingCount() int       { return s.pairs.Count() }
-
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !isLoopbackAddress(r.RemoteAddr) {
 		writeError(w, http.StatusForbidden, "forbidden_client", "只接受来自本机回环地址的请求")
@@ -252,7 +246,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "未知的桥接接口")
 	}
 }
-
 func requireMethod(w http.ResponseWriter, r *http.Request, method string) bool {
 	if r.Method == method {
 		return true
@@ -261,7 +254,6 @@ func requireMethod(w http.ResponseWriter, r *http.Request, method string) bool {
 	writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", fmt.Sprintf("该接口只接受 %s 请求", method))
 	return false
 }
-
 func (s *Server) handlePreflight(w http.ResponseWriter, path, origin, extID string, originPresent bool) {
 	if !originPresent {
 		writeError(w, http.StatusForbidden, "forbidden_origin", "预检请求缺少 Origin")
@@ -279,7 +271,6 @@ func (s *Server) handlePreflight(w http.ResponseWriter, path, origin, extID stri
 	h.Set("Access-Control-Max-Age", "600")
 	w.WriteHeader(http.StatusNoContent)
 }
-
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request, origin, extID string, originPresent bool) (Pairing, bool) {
 	key, now := rateKey(origin, originPresent), s.now()
 	reject := func(msg string) (Pairing, bool) {
@@ -310,7 +301,6 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, origin, extID
 	}
 	return pairing, true
 }
-
 func (s *Server) allowAttempt(w http.ResponseWriter, key string, now time.Time) bool {
 	ok, retry := s.limiter.allow(key, now)
 	if ok {
@@ -321,19 +311,16 @@ func (s *Server) allowAttempt(w http.ResponseWriter, key string, now time.Time) 
 	writeError(w, http.StatusTooManyRequests, "rate_limited", fmt.Sprintf("本地请求失败次数过多，请 %d 秒后再试", sec))
 	return false
 }
-
 func (s *Server) echoCORS(w http.ResponseWriter, origin string) {
 	w.Header().Set("Access-Control-Allow-Origin", origin)
 	w.Header().Set("Vary", "Origin")
 }
-
 func (s *Server) hostAllowed(host string) bool {
 	s.mu.Lock()
 	p := s.port
 	s.mu.Unlock()
 	return host == fmt.Sprintf("127.0.0.1:%d", p)
 }
-
 func (s *Server) decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, s.opts.MaxJSONBytes)
 	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
@@ -356,7 +343,6 @@ type outcome[T any] struct {
 func callBackend[T any](s *Server, fn func(call *Call) (T, error)) (T, error) {
 	return callBackendContext[T](s, nil, s.opts.CallTimeout, fn)
 }
-
 func callBackendContext[T any](s *Server, ctx context.Context, timeout time.Duration, fn func(call *Call) (T, error)) (T, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -403,7 +389,6 @@ func callBackendContext[T any](s *Server, ctx context.Context, timeout time.Dura
 		return zero, ctx.Err()
 	}
 }
-
 func writeBackendError(w http.ResponseWriter, err error) {
 	var bErr *Error
 	if errors.As(err, &bErr) {
@@ -416,7 +401,6 @@ func writeBackendError(w http.ResponseWriter, err error) {
 	}
 	writeError(w, http.StatusInternalServerError, "internal_error", "本地处理失败："+msg)
 }
-
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	h := w.Header()
 	h.Set("Content-Type", "application/json; charset=utf-8")
@@ -427,14 +411,12 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 		_ = json.NewEncoder(w).Encode(payload)
 	}
 }
-
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	if strings.TrimSpace(message) == "" {
 		message = statusText(status)
 	}
 	writeJSON(w, status, map[string]string{"code": code, "message": message})
 }
-
 func isLoopbackAddress(remoteAddr string) bool {
 	host := remoteAddr
 	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
@@ -443,7 +425,6 @@ func isLoopbackAddress(remoteAddr string) bool {
 	ip := net.ParseIP(strings.Trim(host, "[]"))
 	return ip != nil && ip.IsLoopback()
 }
-
 func parseExtensionOrigin(raw string) (origin, extensionID string, present, valid bool) {
 	t := strings.TrimSpace(raw)
 	if t == "" {
@@ -456,14 +437,12 @@ func parseExtensionOrigin(raw string) (origin, extensionID string, present, vali
 	}
 	return pfx + id, id, true, true
 }
-
 func rateKey(origin string, present bool) string {
 	if !present {
 		return ""
 	}
 	return origin
 }
-
 func bearerToken(header string) string {
 	t := strings.TrimSpace(header)
 	if len(t) <= 7 || !strings.EqualFold(t[:7], "bearer ") {
@@ -471,7 +450,6 @@ func bearerToken(header string) string {
 	}
 	return strings.TrimSpace(t[7:])
 }
-
 func stripControlChars(raw string) string {
 	var b strings.Builder
 	for _, r := range raw {
@@ -481,7 +459,6 @@ func stripControlChars(raw string) string {
 	}
 	return b.String()
 }
-
 func sanitizeClientName(raw string) string {
 	name := strings.TrimSpace(stripControlChars(raw))
 	if r := []rune(name); len(r) > MaxClientNameRunes {

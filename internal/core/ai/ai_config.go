@@ -25,7 +25,6 @@ type AIConfig struct {
 }
 
 func DefaultAIConfig() AIConfig { return AIConfig{TimeoutSec: defaultAITimeoutSec} }
-
 func NormalizeAIConfig(cfg AIConfig) AIConfig {
 	cfg.BaseURL, cfg.Model, cfg.APIKey = strings.TrimSpace(cfg.BaseURL), strings.TrimSpace(cfg.Model), strings.TrimSpace(cfg.APIKey)
 	if cfg.TimeoutSec <= 0 {
@@ -35,7 +34,6 @@ func NormalizeAIConfig(cfg AIConfig) AIConfig {
 	}
 	return cfg
 }
-
 func DefaultAIConfigPath() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -43,7 +41,6 @@ func DefaultAIConfigPath() (string, error) {
 	}
 	return filepath.Join(dir, "assetry", "ai-config.json"), nil
 }
-
 func LoadAIConfig(path string) (AIConfig, error) {
 	state, err := inspectAIConfigFile(path)
 	if err != nil || !state.exists || strings.TrimSpace(string(state.data)) == "" {
@@ -68,7 +65,6 @@ func LoadAIConfig(path string) (AIConfig, error) {
 		return DefaultAIConfig(), fmt.Errorf("AI 配置文件内容损坏（已保留原文件，未做任何改写）：%s", state.detail)
 	}
 }
-
 func SaveAIConfig(path string, cfg AIConfig) error {
 	state, err := inspectAIConfigFile(path)
 	if err != nil {
@@ -112,7 +108,6 @@ func SaveAIConfig(path string, cfg AIConfig) error {
 	}
 	return SaveAISettings(path, settings)
 }
-
 func ValidateAIBaseURL(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -156,7 +151,6 @@ func ValidateAIBaseURL(raw string) (string, error) {
 	}
 	return strings.TrimRight(trimmed, "/"), nil
 }
-
 func BuildChatCompletionsURL(baseURL string) (string, error) {
 	n, err := ValidateAIBaseURL(baseURL)
 	if err != nil || strings.HasSuffix(n, "/chat/completions") {
@@ -164,7 +158,6 @@ func BuildChatCompletionsURL(baseURL string) (string, error) {
 	}
 	return n + "/chat/completions", nil
 }
-
 func MaskAPIKey(key string) string {
 	t := strings.TrimSpace(key)
 	if t == "" {
@@ -175,7 +168,6 @@ func MaskAPIKey(key string) string {
 	}
 	return "***"
 }
-
 func RedactAPIKey(text, apiKey string) string {
 	if k := strings.TrimSpace(apiKey); k != "" {
 		return strings.ReplaceAll(text, k, MaskAPIKey(k))
@@ -199,7 +191,6 @@ func parseAIDeniedCIDRs(raw ...string) []*net.IPNet {
 	}
 	return out
 }
-
 func isDeniedAIIP(ip net.IP) bool {
 	if ip == nil {
 		return true
@@ -215,12 +206,10 @@ func isDeniedAIIP(ip net.IP) bool {
 	}
 	return ip.IsMulticast()
 }
-
 func isLocalAIHostname(host string) bool {
 	l := strings.ToLower(strings.TrimSuffix(host, "."))
 	return l == "localhost" || strings.HasSuffix(l, ".localhost") || strings.HasSuffix(l, ".local")
 }
-
 func looksLikeNonStandardAIIP(host string) bool {
 	if host == "" {
 		return false

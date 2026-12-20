@@ -1,15 +1,14 @@
 package appui
 
 import (
+	"assetry/internal/plugin"
 	"encoding/json"
 	"fmt"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"log"
 	"strings"
 	"time"
-
-	"assetry/internal/plugin"
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 const (
@@ -62,7 +61,6 @@ func (a *AppController) miniAnyVisible() bool {
 func (a *AppController) miniSlotVisible(slot string) bool {
 	return lockGet(&a.miniMu, func() bool { return *a.miniRefsLocked(slot).visible })
 }
-
 func (a *AppController) openMiniSlot(slot, key string, anchor miniAnchor, popW, popH float32, failHint string, setFields func(), ensure func() (*mygo.Window, *mygo.WebView)) {
 	if lockGet(&a.miniMu, func() bool {
 		return a.miniActiveSlot == slot && a.miniAnchorKey == key && *a.miniRefsLocked(slot).visible
@@ -95,7 +93,6 @@ func (a *AppController) openMiniSlot(slot, key string, anchor miniAnchor, popW, 
 	a.emitMiniVisibility(slot, true)
 	a.invalidateNotch()
 }
-
 func (a *AppController) openTrustedMini(entry, descKey string, anchor miniAnchor) {
 	a.openMiniSlot(miniSlotTrusted, descKey, anchor, miniDefaultW, miniDefaultH, "迷你浮窗打开失败",
 		func() {
@@ -103,7 +100,6 @@ func (a *AppController) openTrustedMini(entry, descKey string, anchor miniAnchor
 		},
 		func() (*mygo.Window, *mygo.WebView) { return a.ensureTrustedMiniWindow(entry) })
 }
-
 func (a *AppController) openPluginMini(desc plugin.NotchEntryDescriptor, anchor miniAnchor) {
 	if miniSlotKindFor(desc) != miniSlotPlugin {
 		return
@@ -115,7 +111,6 @@ func (a *AppController) openPluginMini(desc plugin.NotchEntryDescriptor, anchor 
 		},
 		func() (*mygo.Window, *mygo.WebView) { return a.ensurePluginMiniWindow(desc) })
 }
-
 func (a *AppController) placeMiniWindow(win *mygo.Window, anchor miniAnchor, popW, popH float32) {
 	d := mygo.Screen.PrimaryDisplay()
 	sw, sh := float32(d.Bounds.Width), float32(d.Bounds.Height)
@@ -124,7 +119,6 @@ func (a *AppController) placeMiniWindow(win *mygo.Window, anchor miniAnchor, pop
 	win.SetBounds(mygo.Rectangle{X: d.Bounds.X + int(x), Y: d.Bounds.Y + int(y), Width: int(popW), Height: int(popH)})
 	applyMiniWindowBehavior(win)
 }
-
 func (a *AppController) closeMiniPopover(slot string) {
 	if slot != miniSlotPlugin && slot != miniSlotTrusted {
 		return
@@ -141,7 +135,6 @@ func (a *AppController) closeMiniPopover(slot string) {
 	when(winAlive(win), func() { win.Hide() })
 	a.invalidateNotch()
 }
-
 func (a *AppController) bumpMiniGenLocked(slot string) uint64 {
 	r := a.miniRefsLocked(slot)
 	*r.gen++
@@ -150,7 +143,6 @@ func (a *AppController) bumpMiniGenLocked(slot string) uint64 {
 	*r.blankStop, *r.destroyStp = nil, nil
 	return *r.gen
 }
-
 func (a *AppController) scheduleMiniTimersLocked(gen uint64, slot string) {
 	r := a.miniRefsLocked(slot)
 	when(!*r.visible && !r.hiddenSince.IsZero(), func() {
@@ -159,7 +151,6 @@ func (a *AppController) scheduleMiniTimersLocked(gen uint64, slot string) {
 		*r.destroyStp = a.afterPluginFunc(max(0, miniDestroyAfter-el), func() { a.dispatchPlugin(func() { a.miniTimerFired(gen, slot, true) }) })
 	})
 }
-
 func (a *AppController) miniTimerFired(gen uint64, slot string, destroy bool) {
 	var (
 		wv  *mygo.WebView
@@ -170,8 +161,7 @@ func (a *AppController) miniTimerFired(gen uint64, slot string, destroy bool) {
 		if gen != *r.gen {
 			return
 		}
-		blank, shouldDestroy := miniRecycleDue(*r.visible, *r.hiddenSince, a.pluginClock())
-		if destroy {
+		if blank, shouldDestroy := miniRecycleDue(*r.visible, *r.hiddenSince, a.pluginClock()); destroy {
 			when(shouldDestroy, func() { wv, win = a.takeMiniSlotLocked(slot) })
 		} else if blank && *r.wv != nil && *r.loadedURL != "about:blank" {
 			*r.loadedURL = "about:blank"
@@ -180,7 +170,6 @@ func (a *AppController) miniTimerFired(gen uint64, slot string, destroy bool) {
 	})
 	when(wv != nil || win != nil, func() { a.destroyTakenMiniSlot(slot, wv, win) })
 }
-
 func (a *AppController) takeMiniSlotLocked(slot string) (*mygo.WebView, *mygo.Window) {
 	r := a.miniRefsLocked(slot)
 	wv, win := *r.wv, *r.win
@@ -193,7 +182,6 @@ func (a *AppController) takeMiniSlotLocked(slot string) (*mygo.WebView, *mygo.Wi
 	when(a.miniActiveSlot == slot, func() { a.miniActiveSlot, a.miniAnchorKey = "", "" })
 	return wv, win
 }
-
 func (a *AppController) destroyTakenMiniSlot(slot string, wv *mygo.WebView, win *mygo.Window) {
 	when(slot == miniSlotPlugin && wv != nil && wv.Page() != nil, func() { a.ensurePluginPages().Unregister(wv.Page()) })
 	when(wv != nil, func() { wv.Destroy() })
@@ -225,7 +213,6 @@ func (a *AppController) cleanupMiniPopovers() {
 func (a *AppController) toggleMiniHold(slot string) {
 	withLock(&a.miniMu, func() { h := a.miniRefsLocked(slot).hold; *h = !*h })
 }
-
 func (a *AppController) emitMiniVisibility(slot string, visible bool) {
 	var (
 		wv    *mygo.WebView
@@ -245,7 +232,6 @@ func (a *AppController) emitMiniVisibility(slot string, visible bool) {
 		_, _ = pg.Eval("window.dispatchEvent(new CustomEvent('assetry:mini-visibility',{detail:" + string(detail) + "}))")
 	}
 }
-
 func (a *AppController) ensureMiniWindow(slot, targetURL string, w, h int, reuseCheck func() bool, makeOpts func() mygo.WebViewOptions, onPage func(*mygo.Page)) (*mygo.Window, *mygo.WebView) {
 	var (
 		win, oldWin *mygo.Window
@@ -253,8 +239,7 @@ func (a *AppController) ensureMiniWindow(slot, targetURL string, w, h int, reuse
 		reused      bool
 	)
 	withLock(&a.miniMu, func() {
-		r := a.miniRefsLocked(slot)
-		if winAlive(*r.win) && wvAlive(*r.wv) && reuseCheck() {
+		if r := a.miniRefsLocked(slot); winAlive(*r.win) && wvAlive(*r.wv) && reuseCheck() {
 			when(*r.loadedURL != targetURL, func() {
 				when((*r.wv).Page() != nil, func() { _ = (*r.wv).Page().LoadURL(targetURL) })
 				*r.loadedURL = targetURL
@@ -287,13 +272,11 @@ func (a *AppController) ensureMiniWindow(slot, targetURL string, w, h int, reuse
 	})
 	return win, wv
 }
-
 func (a *AppController) ensureTrustedMiniWindow(entry string) (*mygo.Window, *mygo.WebView) {
 	u := "assetry-app://app/#/mini/" + firstNonEmpty(entry, "journal")
 	return a.ensureMiniWindow(miniSlotTrusted, u, miniDefaultW, miniDefaultH, func() bool { return true },
 		func() mygo.WebViewOptions { return mygo.WebViewOptions{URL: u, BackgroundColor: "#F7F5F0"} }, nil)
 }
-
 func (a *AppController) ensurePluginMiniWindow(desc plugin.NotchEntryDescriptor) (*mygo.Window, *mygo.WebView) {
 	pid, pageRel := strings.TrimSpace(desc.PluginID), strings.TrimSpace(desc.Action.Page)
 	if pid == "" || pageRel == "" {
@@ -317,7 +300,6 @@ func (a *AppController) ensurePluginMiniWindow(desc plugin.NotchEntryDescriptor)
 	when(win != nil, func() { withLock(&a.miniMu, func() { a.pluginMiniPluginID = pid }) })
 	return win, wv
 }
-
 func (a *AppController) renderMiniPopover(c *ui.Context, slot string) {
 	var (
 		title, pid, eid string
@@ -354,7 +336,6 @@ func (a *AppController) renderMiniPopover(c *ui.Context, slot string) {
 		}
 	})
 }
-
 func (a *AppController) renderMiniBarButton(c *ui.Context, key, label string, active bool, onClick func()) {
 	btn := ui.Box(c.Key(key)).Padding(3, 9).Radius(6).Shrink(0).Background(pick(active, ui.Hex("#C66142"), ui.Hex("#E4DAC4"))).Cursor(ui.CursorPointer)
 	when(btn.Clicked(), onClick)

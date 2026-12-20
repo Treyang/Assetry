@@ -74,7 +74,6 @@ func (r LineRect) Inset(dx, dy float32) LineRect {
 func (r LineRect) Expand(pad float32) LineRect {
 	return LineRect{r.X - pad, r.Y - pad, r.W + 2*pad, r.H + 2*pad}
 }
-
 func LineRopeSag(width float32) float32 {
 	return pick(width <= 0, float32(0), min(float32(30), width*0.018))
 }
@@ -85,10 +84,8 @@ func LineRopeY(x, width float32) float32 {
 	f := x / width
 	return LineRopeTop + 4*LineRopeSag(width)*f*(1-f)
 }
-
 func FitPhotoCardSize(imgW, imgH float32, size TileSize) (cardW, cardH, photoW, photoH float32) {
-	maxW, maxH := size.SlotWidth()-14, size.PhotoMaxHeight()
-	if imgW <= 0 || imgH <= 0 {
+	if maxW, maxH := size.SlotWidth()-14, size.PhotoMaxHeight(); imgW <= 0 || imgH <= 0 {
 		photoW, photoH = maxW, float32(math.Round(float64(maxH)*0.90))
 	} else {
 		scale, minSide := min(maxW/imgW, maxH/imgH), float32(math.Round(float64(42*size.Scale())))
@@ -96,7 +93,6 @@ func FitPhotoCardSize(imgW, imgH float32, size TileSize) (cardW, cardH, photoW, 
 	}
 	return photoW + LineFrameInset*2, photoH + LineFrameInset*2, photoW, photoH
 }
-
 func DeterministicCardTilt(key string) float32 {
 	if key == "" {
 		return 0
@@ -107,14 +103,12 @@ func DeterministicCardTilt(key string) float32 {
 	when(math.Abs(deg) < 0.35, func() { deg = pick(deg < 0, -0.55, 0.55) })
 	return float32(math.Round(deg*100) / 100)
 }
-
 func measureSideItem(it LineItemInput, prefix string) measuredSideItem {
 	iw, ih := it.ImgW, it.ImgH
 	when(it.IsNote && (iw <= 0 || ih <= 0), func() { iw, ih = 136, 96 })
 	cw, ch, pw, ph := FitPhotoCardSize(iw, ih, it.Style.Size)
 	return measuredSideItem{prefix + it.UID, it.UID, it.Style, cw, ch, pw, ph, it.Falling}
 }
-
 func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 	screenW := posOr(in.ScreenW, float32(1440))
 	maxLineW := max(float32(200), screenW-LineScreenMargin)
@@ -137,7 +131,6 @@ func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 	centerX, centerRight := (screenW-centerW)/2, (screenW+centerW)/2
 	sideW := pick(len(centers) == 0, (maxLineW-LineDividerGap)/2, (maxLineW-centerW-LineDividerGap*2)/2)
 	sideW = pick(sideW < LineOverflowTileW, float32(0), sideW)
-
 	pinSet := make(map[string]bool, len(in.Pins))
 	var pinItems, flowItems []measuredSideItem
 	for _, p := range in.Pins {
@@ -157,7 +150,6 @@ func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 		flowItems = append(flowItems, measureSideItem(r, "flow:"))
 	}
 	rightPlaced, rightOverflow := fitSideItems(flowItems, sideW)
-
 	var (
 		placements []TilePlacement
 		maxBottom  float32
@@ -173,7 +165,6 @@ func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 		}
 		placements, maxBottom = append(placements, pl), max(maxBottom, pl.Rect.Bottom())
 	}
-
 	leftAnchor := pick(len(centers) == 0, screenW/2-LineDividerGap/2, centerX-LineDividerGap)
 	cursor := leftAnchor
 	for _, it := range leftPlaced {
@@ -189,7 +180,6 @@ func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 		placeOnRope(TilePlacement{Key: ct.key, Zone: LineZoneCenter, Kind: LineTileEntry, EntryKey: ct.key, Rect: LineRect{X: x, W: ct.w, H: ct.h}, PhotoW: ct.w - LineFrameInset*2, PhotoH: ct.h - LineFrameInset*2, Style: ct.style})
 		x += ct.w + LineGap
 	}
-
 	rightAnchor, scrollMax := pick(len(centers) == 0, screenW/2+LineDividerGap/2, centerRight+LineDividerGap), float32(0)
 	if len(centers) == 0 && len(pinItems) == 0 && len(flowItems) > 0 {
 		if totalW := totalSideWidth(flowItems); totalW <= maxLineW {
@@ -209,7 +199,6 @@ func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 	when(rightOverflow > 0 && sideW > 0, func() {
 		placeOnRope(TilePlacement{Key: "overflow-right", Zone: LineZoneOverflow, Kind: LineTileOverflow, OverflowCount: rightOverflow, Rect: LineRect{X: cursor, W: LineOverflowTileW, H: LineOverflowTileH}, Style: TileStyle{Size: TileSizeS, Skin: TileSkinCapsule}})
 	})
-
 	knotX := pick(len(centers) == 0, screenW/2, leftAnchor+LineDividerGap/2)
 	windowX, windowW := centerX, centerW
 	if len(placements) > 0 {
@@ -222,13 +211,8 @@ func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 		windowW, windowX = LineMinWindowWidth, max(0, screenW/2-LineMinWindowWidth/2)
 	}
 	when(windowW > maxLineW, func() { windowW, windowX = maxLineW, max(0, windowX) })
-	return LineLayoutResult{
-		Placements: placements, CenterWidth: centerW, SideWidth: sideW, LeftOverflow: leftOverflow, RightOverflow: rightOverflow,
-		HasKnot: len(leftPlaced) > 0, KnotX: knotX, KnotY: LineRopeY(knotX, screenW) + 0.5,
-		WindowWidth: windowW, WindowHeight: max(TileSizeM.PanelHeight(), maxBottom+LineBottomMargin), WindowX: windowX, MaxLineWidth: maxLineW, OverflowScrollMax: scrollMax,
-	}
+	return LineLayoutResult{Placements: placements, CenterWidth: centerW, SideWidth: sideW, LeftOverflow: leftOverflow, RightOverflow: rightOverflow, HasKnot: len(leftPlaced) > 0, KnotX: knotX, KnotY: LineRopeY(knotX, screenW) + 0.5, WindowWidth: windowW, WindowHeight: max(TileSizeM.PanelHeight(), maxBottom+LineBottomMargin), WindowX: windowX, MaxLineWidth: maxLineW, OverflowScrollMax: scrollMax}
 }
-
 func totalSideWidth(items []measuredSideItem) (w float32) {
 	for i, it := range items {
 		w += it.cardW + pick(i > 0, LineGap, float32(0))

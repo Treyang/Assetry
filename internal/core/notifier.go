@@ -12,7 +12,6 @@ func (s *LibraryStore) SetNotifier(n model.Notifier) {
 	}
 	s.notifier = n
 }
-
 func (s *LibraryStore) notify(channel model.NoticeChannel, kind model.NoticeKind, text string) {
 	if s != nil && s.notifier != nil {
 		s.notifier.Notice(model.Notice{Channel: channel, Kind: kind, Text: text})

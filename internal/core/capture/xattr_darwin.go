@@ -3,10 +3,9 @@
 package capture
 
 import (
+	"github.com/ebitengine/purego"
 	"sync"
 	"unsafe"
-
-	"github.com/ebitengine/purego"
 )
 
 const screenCaptureXattrName = "com.apple.metadata:kMDItemIsScreenCapture"
@@ -42,7 +41,6 @@ func readXattr(path, name string, maxLen int) (data []byte) {
 	}
 	return nil
 }
-
 func IsScreenCaptureXattr(path string) bool {
 	for _, b := range readXattr(path, screenCaptureXattrName, 0) {
 		if b != 0 {

@@ -1,14 +1,13 @@
 package appui
 
 import (
+	"assetry/internal/facade"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo"
 	"log"
 	"strconv"
 	"strings"
-
-	"assetry/internal/facade"
-	"github.com/egoist/mygo"
 )
 
 const (
@@ -48,21 +47,11 @@ func (mygoLoginItemBackend) IsPackaged() bool               { return mygo.App.Is
 func (mygoLoginItemBackend) OpenAtLogin() bool              { return mygo.App.OpenAtLogin() }
 func (mygoLoginItemBackend) SetOpenAtLogin(open bool) error { return mygo.App.SetOpenAtLogin(open) }
 func (mygoLoginItemBackend) WasOpenedAtLogin() bool         { return mygo.App.WasOpenedAtLogin() }
-
 func DefaultHotkeysPrefs() HotkeysPrefs {
-	return HotkeysPrefs{
-		QuickSearch: HotkeyBinding{Enabled: true, Accelerator: DefaultHotkeyQuickSearch},
-		QuickNote:   HotkeyBinding{Enabled: true, Accelerator: DefaultHotkeyQuickNote},
-		ToggleNotch: HotkeyBinding{Enabled: true, Accelerator: DefaultHotkeyToggleNotch},
-	}
+	return HotkeysPrefs{QuickSearch: HotkeyBinding{Enabled: true, Accelerator: DefaultHotkeyQuickSearch}, QuickNote: HotkeyBinding{Enabled: true, Accelerator: DefaultHotkeyQuickNote}, ToggleNotch: HotkeyBinding{Enabled: true, Accelerator: DefaultHotkeyToggleNotch}}
 }
 
-var validHotkeyKeys = map[string]string{
-	"space": "Space", "tab": "Tab", "enter": "Enter", "return": "Enter", "escape": "Escape", "esc": "Escape",
-	"backspace": "Backspace", "delete": "Delete", "up": "Up", "down": "Down", "left": "Left", "right": "Right",
-	"home": "Home", "end": "End", "pageup": "PageUp", "pagedown": "PageDown", "minus": "-", "-": "-", "equal": "=", "=": "=", "plus": "=",
-	"[": "[", "]": "]", "\\": "\\", ";": ";", "'": "'", ",": ",", ".": ".", "/": "/", "`": "`",
-}
+var validHotkeyKeys = map[string]string{"space": "Space", "tab": "Tab", "enter": "Enter", "return": "Enter", "escape": "Escape", "esc": "Escape", "backspace": "Backspace", "delete": "Delete", "up": "Up", "down": "Down", "left": "Left", "right": "Right", "home": "Home", "end": "End", "pageup": "PageUp", "pagedown": "PageDown", "minus": "-", "-": "-", "equal": "=", "=": "=", "plus": "=", "[": "[", "]": "]", "\\": "\\", ";": ";", "'": "'", ",": ",", ".": ".", "/": "/", "`": "`"}
 
 func NormalizeAccelerator(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
@@ -109,7 +98,6 @@ func NormalizeAccelerator(raw string) (string, error) {
 	when(hasShift, func() { mods = append(mods, "Shift") })
 	return strings.Join(append(mods, key), "+"), nil
 }
-
 func normalizeHotkeyKey(token string) (string, bool) {
 	if len(token) == 1 {
 		ch := token[0]
@@ -131,7 +119,6 @@ func normalizeHotkeyKey(token string) (string, bool) {
 	}
 	return "", false
 }
-
 func normalizeHotkeysPrefs(in HotkeysPrefs) HotkeysPrefs {
 	def := DefaultHotkeysPrefs()
 	norm := func(b HotkeyBinding, fb string) HotkeyBinding {
@@ -140,7 +127,6 @@ func normalizeHotkeysPrefs(in HotkeysPrefs) HotkeysPrefs {
 	}
 	return HotkeysPrefs{QuickSearch: norm(in.QuickSearch, def.QuickSearch.Accelerator), QuickNote: norm(in.QuickNote, def.QuickNote.Accelerator), ToggleNotch: norm(in.ToggleNotch, def.ToggleNotch.Accelerator)}
 }
-
 func validateHotkeysPrefsStrict(in HotkeysPrefs) (HotkeysPrefs, error) {
 	def := DefaultHotkeysPrefs()
 	var out HotkeysPrefs
@@ -173,7 +159,6 @@ func validateHotkeysPrefsStrict(in HotkeysPrefs) (HotkeysPrefs, error) {
 	}
 	return out, nil
 }
-
 func hotkeysToFacadeDTO(h HotkeysPrefs) *facade.HotkeysPrefsDTO {
 	h = normalizeHotkeysPrefs(h)
 	return &facade.HotkeysPrefsDTO{QuickSearch: facade.HotkeyBindingDTO{Enabled: h.QuickSearch.Enabled, Accelerator: h.QuickSearch.Accelerator}, QuickNote: facade.HotkeyBindingDTO{Enabled: h.QuickNote.Enabled, Accelerator: h.QuickNote.Accelerator}, ToggleNotch: facade.HotkeyBindingDTO{Enabled: h.ToggleNotch.Enabled, Accelerator: h.ToggleNotch.Accelerator}}
@@ -190,7 +175,6 @@ func (a *AppController) hotkeyBackend() hotkeyRegistrar {
 func (a *AppController) loginBackend() loginItemBackend {
 	return pick[loginItemBackend](a.loginItemOverride != nil, a.loginItemOverride, pick[loginItemBackend](a.hotkeysWiringEnabled, mygoLoginItemBackend{}, nil))
 }
-
 func hotkeySpecsFor(h HotkeysPrefs) []struct {
 	action, label string
 	b             HotkeyBinding
@@ -200,7 +184,6 @@ func hotkeySpecsFor(h HotkeysPrefs) []struct {
 		b             HotkeyBinding
 	}{{HotkeyActionQuickSearch, "迷你快搜", h.QuickSearch}, {HotkeyActionQuickNote, "快速记录", h.QuickNote}, {HotkeyActionToggleNotch, "展开 / 收起顶部挂线", h.ToggleNotch}}
 }
-
 func (a *AppController) syncGlobalHotkeysFromPrefs() {
 	a.ensurePrefs()
 	h, reg := normalizeHotkeysPrefs(a.prefs.Hotkeys), a.hotkeyBackend()
@@ -234,13 +217,11 @@ func (a *AppController) syncGlobalHotkeysFromPrefs() {
 	}
 	withLock(&a.hotkeyMu, func() { a.registeredHotkeys, a.hotkeyStatuses = registered, statuses })
 }
-
 func (a *AppController) unregisterAllGlobalHotkeys() {
 	reg := a.hotkeyBackend()
 	withLock(&a.hotkeyMu, func() { a.registeredHotkeys = nil })
 	when(reg != nil, func() { reg.UnregisterAll() })
 }
-
 func (a *AppController) triggerGlobalHotkeyAction(action string) {
 	if a.quittingAtomic.Load() {
 		return
@@ -259,7 +240,6 @@ func (a *AppController) triggerGlobalHotkeyAction(action string) {
 		when(a.prefs.Notch.Enabled, a.toggleNotchPreview)
 	}
 }
-
 func (a *AppController) openTrustedMiniFromHotkey(entry, descKey string) {
 	kind := NotchCollapsed
 	when(a.view != nil, func() { kind = a.view.NotchState.Kind })
@@ -276,7 +256,6 @@ func (a *AppController) openTrustedMiniFromHotkey(entry, descKey string) {
 		when(winAlive(win), func() { when(a.hotkeysWiringEnabled, mygo.App.Focus); win.Show(); win.Focus() })
 	})
 }
-
 func (a *AppController) handleSecondInstance(args []string) {
 	if a.quittingAtomic.Load() {
 		return
@@ -290,7 +269,6 @@ func (a *AppController) handleSecondInstance(args []string) {
 	}
 	a.openPrimarySurface()
 }
-
 func (a *AppController) facadeGetDesktopIntegrationStatus() facade.DesktopIntegrationStatusDTO {
 	a.ensurePrefs()
 	hotkeys := lockGet(&a.hotkeyMu, func() []facade.HotkeyActionStatusDTO {
@@ -314,7 +292,6 @@ func (a *AppController) facadeGetDesktopIntegrationStatus() facade.DesktopIntegr
 	}
 	return status
 }
-
 func (a *AppController) facadeSetOpenAtLogin(enabled bool) (facade.DesktopIntegrationStatusDTO, error) {
 	lb := a.loginBackend()
 	if lb == nil {

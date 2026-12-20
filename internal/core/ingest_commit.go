@@ -1,6 +1,10 @@
 package core
 
 import (
+	"assetry/internal/core/ingest"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"context"
 	"errors"
 	"fmt"
@@ -8,11 +12,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"assetry/internal/core/ingest"
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
-	"assetry/internal/core/schema"
 )
 
 const ingestCommitTimeout = 15 * time.Second
@@ -35,7 +34,6 @@ func ingestWriteContext(ctx context.Context) (context.Context, context.CancelFun
 	commitCtx, cancel := context.WithTimeout(ctx, timeout)
 	return commitCtx, cancel, nil
 }
-
 func (s *LibraryStore) CommitIngest(ctx context.Context, p *ingest.PreparedIngest) (model.AssetItem, ingest.CommitOutcome, error) {
 	if s == nil || p == nil || p.Ticket == nil || p.Job == nil {
 		return model.AssetItem{}, ingest.CommitRejected, errors.New("收容准备结果无效或缺少任务句柄")
@@ -76,8 +74,7 @@ func (s *LibraryStore) CommitIngest(ctx context.Context, p *ingest.PreparedInges
 	}
 	defer cancel()
 	if ticket.MountID > 0 {
-		m, ok := s.MountByID(ticket.MountID)
-		if !ok || m.State != model.MountStateOnline || !m.Capability.CanWrite() || !strings.EqualFold(m.UID, ticket.MountUID) || m.RootPath != ticket.MountRoot {
+		if m, ok := s.MountByID(ticket.MountID); !ok || m.State != model.MountStateOnline || !m.Capability.CanWrite() || !strings.EqualFold(m.UID, ticket.MountUID) || m.RootPath != ticket.MountRoot {
 			return reject(fmt.Errorf("目标挂载文件夹状态已变化或不可写，已放弃提交"))
 		}
 	}
@@ -99,7 +96,6 @@ func (s *LibraryStore) CommitIngest(ctx context.Context, p *ingest.PreparedInges
 	s.finishPreparedCommit(p, saved)
 	return saved, ingest.CommitInserted, nil
 }
-
 func (s *LibraryStore) finishPreparedCommit(p *ingest.PreparedIngest, saved model.AssetItem) {
 	if p.Placed && p.RelativePath != "" && p.Ticket != nil && p.Ticket.Runtime != nil {
 		if p.Ticket.MountID > 0 {
@@ -119,7 +115,6 @@ func (s *LibraryStore) finishPreparedCommit(p *ingest.PreparedIngest, saved mode
 		s.EnqueueNewCollectionAISummary([]string{saved.ID})
 	}
 }
-
 func (s *LibraryStore) BeginExternalImageTicket(ctx context.Context) (*ingest.IngestTicket, error) {
 	if s == nil {
 		return nil, model.ExternalErrorf(model.ExternalErrorUnmounted, "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
@@ -147,7 +142,6 @@ func (s *LibraryStore) BeginExternalImageTicket(ctx context.Context) (*ingest.In
 	}
 	return ticket, nil
 }
-
 func (s *LibraryStore) externalCommitGuard(ctx context.Context, ticket *ingest.IngestTicket) error {
 	switch {
 	case s == nil:
@@ -169,7 +163,6 @@ func (s *LibraryStore) externalCommitGuard(ctx context.Context, ticket *ingest.I
 	}
 	return nil
 }
-
 func (s *LibraryStore) commitPreparedExternal(ctx context.Context, p *ingest.PreparedIngest) (model.AssetItem, error) {
 	if p == nil || p.Ticket == nil {
 		return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorDatabase, "收容准备结果无效")
@@ -192,14 +185,12 @@ func (s *LibraryStore) commitPreparedExternal(ctx context.Context, p *ingest.Pre
 	s.finishPreparedCommit(p, saved)
 	return saved, nil
 }
-
 func (s *LibraryStore) CommitExternalImage(ctx context.Context, p *ingest.PreparedIngest) (model.AssetItem, error) {
 	if p == nil || p.Ticket == nil || !p.IsExternal {
 		return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorDatabase, "收容准备结果无效或不是外部图片")
 	}
 	return s.commitPreparedExternal(ctx, p)
 }
-
 func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in model.ExternalClipInput) (model.AssetItem, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -235,7 +226,6 @@ func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in model.E
 	}
 	return s.insertExternalClipTextOrLink(ctx, in, kind)
 }
-
 func (s *LibraryStore) LookupExternalRecords(ctx context.Context, source string, externalIDs []string) (map[string]model.ExternalExistingState, error) {
 	result := map[string]model.ExternalExistingState{}
 	if err := s.requireExternalReadable(); err != nil {
@@ -273,14 +263,12 @@ func (s *LibraryStore) LookupExternalRecords(ctx context.Context, source string,
 	}
 	return result, nil
 }
-
 func (s *LibraryStore) insertExternalClipLinkContext(ctx context.Context, in model.ExternalClipInput) (model.AssetItem, error) {
 	return s.insertExternalClipTextOrLink(ctx, in, "link")
 }
 func (s *LibraryStore) insertExternalClipNoteContext(ctx context.Context, in model.ExternalClipInput) (model.AssetItem, error) {
 	return s.insertExternalClipTextOrLink(ctx, in, "note")
 }
-
 func (s *LibraryStore) insertExternalClipTextOrLink(ctx context.Context, in model.ExternalClipInput, kind string) (model.AssetItem, error) {
 	pageURL, err := ingest.NormalizeExternalHTTPURL(in.URL)
 	if err != nil {
@@ -325,7 +313,6 @@ func (s *LibraryStore) insertExternalClipTextOrLink(ctx context.Context, in mode
 	}
 	return saved, err
 }
-
 func (s *LibraryStore) SyncOneExternalXBookmark(ctx context.Context, batch model.ExternalSyncBatch, item model.ExternalSyncItem, prep *ingest.PreparedIngest) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -427,28 +414,24 @@ func (s *LibraryStore) SyncOneExternalXBookmark(ctx context.Context, batch model
 		return fail(model.ExternalErrorf(model.ExternalErrorInvalidInput, "不支持的条目类型: %q（只支持 image / link / note）", item.Kind))
 	}
 }
-
 func (s *LibraryStore) InFlightIngestCount() int {
 	if s == nil {
 		return 0
 	}
 	return int(s.ingestRuntime.ActiveCount())
 }
-
 func (s *LibraryStore) CancelAllIngest() {
 	if s != nil && s.ingestRuntime != nil {
 		s.ingestRuntime.Cancel()
 	}
 }
-
 func (s *LibraryStore) WaitIngestCleanup(timeout time.Duration) int {
 	if s == nil || s.ingestRuntime == nil {
 		return 0
 	}
 	rt, deadline := s.ingestRuntime, time.Now().Add(timeout)
 	for {
-		remaining := int(rt.ActiveCount()) + int(rt.CleaningCount())
-		if remaining <= 0 || !time.Now().Before(deadline) {
+		if remaining := int(rt.ActiveCount()) + int(rt.CleaningCount()); remaining <= 0 || !time.Now().Before(deadline) {
 			return max(0, remaining)
 		}
 		time.Sleep(5 * time.Millisecond)

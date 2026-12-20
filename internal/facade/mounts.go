@@ -1,16 +1,15 @@
 package facade
 
 import (
+	"assetry/internal/core"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 	"context"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
-
-	"assetry/internal/core"
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
 )
 
 func (s *Service) finishAddMount(st *core.LibraryStore, m model.Mount) MountDTO {
@@ -23,12 +22,9 @@ func (s *Service) finishAddMount(st *core.LibraryStore, m model.Mount) MountDTO 
 	}
 	return s.buildMountDTO(st, m)
 }
-
 func (s *Service) AddMount(ctx context.Context, req AddMountRequest) (MountDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (MountDTO, error) {
-		if strings.TrimSpace(req.DisplayName) == "" && strings.TrimSpace(req.Name) != "" {
-			req.DisplayName = req.Name
-		}
+		req.DisplayName = nonEmpty(strings.TrimSpace(req.DisplayName), strings.TrimSpace(req.Name))
 		opts, err := addMountOptions(req)
 		if err != nil {
 			return MountDTO{}, err
@@ -40,22 +36,15 @@ func (s *Service) AddMount(ctx context.Context, req AddMountRequest) (MountDTO, 
 		return s.finishAddMount(st, m), nil
 	})
 }
-
 func (s *Service) CreateWorkspaceMount(ctx context.Context, req CreateWorkspaceRequest) (MountDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (MountDTO, error) {
 		dir, err := libfs.CreateWorkspaceDirectory(st.HubDataDir(), req.ParentDir, req.Name)
 		if err != nil {
 			return MountDTO{}, err
 		}
-		opts, err := addMountOptions(AddMountRequest{Path: dir, DisplayName: req.DisplayName, DefaultTier: req.DefaultTier, Template: req.Template, Capability: req.Capability})
+		opts, err := addMountOptions(AddMountRequest{Path: dir, DisplayName: nonEmpty(strings.TrimSpace(req.DisplayName), strings.TrimSpace(req.Name)), DefaultTier: req.DefaultTier, Template: nonEmpty(strings.TrimSpace(req.Template), string(model.MountTemplateDocs)), Capability: req.Capability})
 		if err != nil {
 			return MountDTO{}, err
-		}
-		if strings.TrimSpace(opts.DisplayName) == "" {
-			opts.DisplayName = strings.TrimSpace(req.Name)
-		}
-		if opts.Template == "" {
-			opts.Template = model.MountTemplateDocs
 		}
 		m, err := st.AddMount(dir, opts)
 		if err != nil {
@@ -64,7 +53,6 @@ func (s *Service) CreateWorkspaceMount(ctx context.Context, req CreateWorkspaceR
 		return s.finishAddMount(st, m), nil
 	})
 }
-
 func (s *Service) UpdateMountCapability(ctx context.Context, mountUID, capability string) (MountDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (MountDTO, error) {
 		capVal, err := parseCapability(capability)
@@ -84,7 +72,6 @@ func (s *Service) UpdateMountCapability(ctx context.Context, mountUID, capabilit
 		return s.buildMountDTO(st, m), nil
 	})
 }
-
 func (s *Service) RemoveMount(ctx context.Context, mountUID string) error {
 	return s.withStore(ctx, func(st *core.LibraryStore) error {
 		if err := st.RemoveMount(strings.TrimSpace(mountUID)); err != nil {
@@ -95,7 +82,6 @@ func (s *Service) RemoveMount(ctx context.Context, mountUID string) error {
 		return nil
 	})
 }
-
 func (s *Service) RescanMount(ctx context.Context, mountUID string) error {
 	return s.withStore(ctx, func(st *core.LibraryStore) error {
 		uid := strings.TrimSpace(mountUID)
@@ -112,7 +98,6 @@ func (s *Service) RescanMount(ctx context.Context, mountUID string) error {
 		return nil
 	})
 }
-
 func (s *Service) IngestDroppedFiles(ctx context.Context, req DropFilesRequest) (BatchResultDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (BatchResultDTO, error) {
 		if s.sys.DropIngest == nil {
@@ -122,20 +107,17 @@ func (s *Service) IngestDroppedFiles(ctx context.Context, req DropFilesRequest) 
 		if len(paths) == 0 {
 			return BatchResultDTO{}, errors.New("拖入请求缺少文件路径")
 		}
-		accepted, err := s.sys.DropIngest(paths, strings.TrimSpace(req.TargetMountUID))
-		if err != nil {
-			return BatchResultDTO{}, err
+		n, err := s.sys.DropIngest(paths, strings.TrimSpace(req.TargetMountUID))
+		if err == nil {
+			s.notifyChanged("ingest")
+			s.triggerEmbeddingsNow()
 		}
-		s.notifyChanged("ingest")
-		s.triggerEmbeddingsNow()
-		return BatchResultDTO{Affected: accepted, Updated: accepted}, nil
+		return BatchResultDTO{Affected: n, Updated: n}, err
 	})
 }
-
 func makeMountDTO(m model.Mount, count int, items []model.AssetItem) MountDTO {
 	return MountDTO{UID: m.UID, Name: m.DisplayName, RootPath: m.RootPath, Kind: string(m.Kind), Capability: string(m.Capability), State: string(m.State), ItemCount: count, ViewMode: core.InferMountViewMode(m, items), IsSystem: m.Kind != model.MountKindUser}
 }
-
 func (s *Service) buildMountDTO(st *core.LibraryStore, m model.Mount) MountDTO {
 	items, count := st.ReadItemsView(), 0
 	for _, g := range st.ReadGroupsView() {
@@ -145,7 +127,6 @@ func (s *Service) buildMountDTO(st *core.LibraryStore, m model.Mount) MountDTO {
 	}
 	return makeMountDTO(m, count, items)
 }
-
 func addMountOptions(req AddMountRequest) (core.AddMountOptions, error) {
 	opts := core.AddMountOptions{DisplayName: strings.TrimSpace(req.DisplayName), DefaultTier: model.MountDefaultTier(strings.TrimSpace(req.DefaultTier)), Template: model.MountTemplate(strings.TrimSpace(req.Template))}
 	if opts.DefaultTier != "" && !opts.DefaultTier.Valid() {
@@ -154,11 +135,10 @@ func addMountOptions(req AddMountRequest) (core.AddMountOptions, error) {
 	if opts.Template != "" && !opts.Template.Valid() {
 		return core.AddMountOptions{}, fmt.Errorf("无效的工作台模板: %q", req.Template)
 	}
-	capVal, err := parseCapability(req.Capability)
-	opts.Capability = capVal
+	var err error
+	opts.Capability, err = parseCapability(req.Capability)
 	return opts, err
 }
-
 func parseCapability(raw string) (model.MountCapability, error) {
 	switch c := model.MountCapability(strings.TrimSpace(raw)); c {
 	case "", model.MountCapabilityReadWrite, model.MountCapabilityReadOnly:
@@ -167,7 +147,6 @@ func parseCapability(raw string) (model.MountCapability, error) {
 		return "", fmt.Errorf("无效的挂载权限: %q（只允许 read_write / read_only）", raw)
 	}
 }
-
 func (s *Service) ListTreeNodes(ctx context.Context, mountUID string) ([]TreeNodeDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) ([]TreeNodeDTO, error) {
 		return buildTreeNodes(st.ReadItemsView(), strings.TrimSpace(mountUID)), nil
@@ -214,50 +193,33 @@ func buildTreeNodes(items []model.AssetItem, mountUID string) []TreeNodeDTO {
 			parent.files++
 		}
 	}
-	out := make([]TreeNodeDTO, len(roots))
-	for i, r := range roots {
-		out[i] = treeNodeToDTO(r)
+	return treeNodesToDTO(roots)
+}
+func treeNodesToDTO(nodes []*treeNode) []TreeNodeDTO {
+	out := make([]TreeNodeDTO, len(nodes))
+	for i, n := range nodes {
+		out[i] = TreeNodeDTO{Path: n.path, Name: n.name, Depth: n.depth, FileCount: n.files, TotalCount: n.total}
+		if len(n.children) > 0 {
+			out[i].Children = treeNodesToDTO(n.children)
+		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
-
-func treeNodeToDTO(n *treeNode) TreeNodeDTO {
-	dto := TreeNodeDTO{Path: n.path, Name: n.name, Depth: n.depth, FileCount: n.files, TotalCount: n.total}
-	if len(n.children) == 0 {
-		return dto
-	}
-	dto.Children = make([]TreeNodeDTO, len(n.children))
-	for i, c := range n.children {
-		dto.Children[i] = treeNodeToDTO(c)
-	}
-	sort.SliceStable(dto.Children, func(i, j int) bool { return dto.Children[i].Name < dto.Children[j].Name })
-	return dto
-}
-
 func findItem(st *core.LibraryStore, idOrUID string) (model.AssetItem, bool) {
-	key := strings.TrimSpace(idOrUID)
-	if key == "" {
-		return model.AssetItem{}, false
+	if key := strings.TrimSpace(idOrUID); key != "" {
+		if item, ok := st.ItemByID(key); ok {
+			return item, true
+		}
+		return st.ItemByUID(key)
 	}
-	if item, ok := st.ItemByID(key); ok {
-		return item, true
-	}
-	return st.ItemByUID(key)
+	return model.AssetItem{}, false
 }
-
 func itemAbsPath(st *core.LibraryStore, item model.AssetItem) string {
-	if abs := strings.TrimSpace(st.ItemAbsPath(item)); abs != "" {
-		return abs
-	}
-	return strings.TrimSpace(item.LocalFilePath)
+	return nonEmpty(strings.TrimSpace(st.ItemAbsPath(item)), strings.TrimSpace(item.LocalFilePath))
 }
-
-func isCollectionGroup(g model.ItemGroup) bool { return g.Cover.Space == model.ItemSpaceCollection }
-func groupTagsOrEmpty(g model.ItemGroup) []string {
-	return nonNilSlice(groupTagList(g))
-}
-
+func isCollectionGroup(g model.ItemGroup) bool    { return g.Cover.Space == model.ItemSpaceCollection }
+func groupTagsOrEmpty(g model.ItemGroup) []string { return nonNilSlice(groupTagList(g)) }
 func groupTagList(g model.ItemGroup) []string {
 	var tags []string
 	seen := map[string]bool{}
@@ -271,7 +233,6 @@ func groupTagList(g model.ItemGroup) []string {
 	}
 	return tags
 }
-
 func normalizeTags(raw []string) []string {
 	out, seen := make([]string, 0, len(raw)), make(map[string]bool, len(raw))
 	for _, tag := range raw {
@@ -282,14 +243,12 @@ func normalizeTags(raw []string) []string {
 	}
 	return out
 }
-
 func formatTime(t time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
 	return t.UTC().Format(time.RFC3339)
 }
-
 func (s *Service) RelocateMount(ctx context.Context, req RelocateMountRequest) (MountDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (MountDTO, error) {
 		m, err := st.RelocateMount(strings.TrimSpace(req.MountUID), strings.TrimSpace(req.NewPath))
@@ -301,7 +260,6 @@ func (s *Service) RelocateMount(ctx context.Context, req RelocateMountRequest) (
 		return s.buildMountDTO(st, m), nil
 	})
 }
-
 func (s *Service) MigrateHubDataDir(ctx context.Context, newDir string) (string, error) {
 	target := strings.TrimSpace(newDir)
 	if target == "" {

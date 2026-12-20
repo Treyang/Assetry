@@ -4,15 +4,14 @@ package appui
 
 import (
 	"fmt"
+	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
+	"github.com/egoist/mygo"
 	"math"
 	"strings"
 	"sync"
 	"time"
 	"unsafe"
-
-	"github.com/ebitengine/purego"
-	"github.com/ebitengine/purego/objc"
-	"github.com/egoist/mygo"
 )
 
 const (
@@ -70,7 +69,6 @@ func regLib(lib uintptr, name string, fn any) bool {
 	purego.RegisterFunc(fn, addr)
 	return true
 }
-
 func loadCGS() {
 	cgsOnce.Do(func() {
 		if cf, err := purego.Dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", purego.RTLD_NOW); err == nil {
@@ -92,7 +90,6 @@ func loadCGS() {
 		}
 	})
 }
-
 func cfStringFromGo(s string) uintptr {
 	loadCGS()
 	if cfStringCreate == nil {
@@ -100,7 +97,6 @@ func cfStringFromGo(s string) uintptr {
 	}
 	return cfStringCreate(0, s, kCFStringEncodingUTF8)
 }
-
 func objcDictGet(dict objc.ID, key string) objc.ID {
 	if dict == 0 {
 		return 0
@@ -112,7 +108,6 @@ func objcDictGet(dict objc.ID, key string) objc.ID {
 	defer cfRelease(k)
 	return dict.Send(sel("objectForKey:"), k)
 }
-
 func cfObjString(ref uintptr) string {
 	if ref == 0 {
 		return ""
@@ -134,7 +129,6 @@ func cfObjString(ref uintptr) string {
 	}
 	return string(out)
 }
-
 func primaryDisplayUUIDString() string {
 	cls := objc.GetClass("NSScreen")
 	if cgDisplayUUID == nil || cfUUIDCreateStr == nil || cls == 0 {
@@ -160,7 +154,6 @@ func primaryDisplayUUIDString() string {
 	defer cfRelease(strRef)
 	return cfObjString(strRef)
 }
-
 func primaryDisplayIsFullScreenSpace() bool {
 	return fullScreenCache.get(fullScreenCacheDur, primaryDisplayIsFullScreenSpaceCgs)
 }
@@ -195,7 +188,6 @@ func primaryDisplayIsFullScreenSpaceCgs() (result bool) {
 	typ := objcDictGet(objcDictGet(entry, "Current Space"), "type")
 	return typ != 0 && objc.Send[int](typ, sel("intValue")) == fullScreenSpaceType
 }
-
 func missionControlIsOpen() bool { return mcCache.get(mcCacheDur, missionControlIsOpenCG) }
 func missionControlIsOpenCG() (open bool) {
 	defer func() { recover() }()
@@ -221,8 +213,7 @@ func missionControlIsOpenCG() (open bool) {
 	sGet, hasShield, hasBar := sel("objectForKey:"), false, false
 	for i := 0; i < count; i++ {
 		win := arr.Send(sel("objectAtIndex:"), uintptr(i))
-		owner := win.Send(sGet, kOwner)
-		if owner == 0 || cfObjString(uintptr(owner)) != "WindowManager" {
+		if owner := win.Send(sGet, kOwner); owner == 0 || cfObjString(uintptr(owner)) != "WindowManager" {
 			continue
 		}
 		layerObj, boundsObj := win.Send(sGet, kLayer), win.Send(sGet, kBounds)
@@ -246,7 +237,6 @@ func missionControlIsOpenCG() (open bool) {
 	}
 	return false
 }
-
 func systemIsDarkAppearance() bool { return darkCache.get(darkCacheDur, querySystemDarkAppearance) }
 func querySystemDarkAppearance() (dark bool) {
 	defer func() { recover() }()
@@ -263,7 +253,6 @@ func querySystemDarkAppearance() (dark bool) {
 	}
 	return false
 }
-
 func findScreenMetrics(match func(f nsRect, toTL func(nsRect) LineRect) bool) (metrics ScreenMetrics, primaryH float64, ok bool) {
 	scrCls := objc.GetClass("NSScreen")
 	if scrCls == 0 {
@@ -287,8 +276,7 @@ func findScreenMetrics(match func(f nsRect, toTL func(nsRect) LineRect) bool) (m
 	target, targetFrame := primary, primaryFrame
 	for i := 0; i < count; i++ {
 		sc := screens.Send(sel("objectAtIndex:"), uintptr(i))
-		f := objc.Send[nsRect](sc, sFrame)
-		if match(f, toTL) {
+		if f := objc.Send[nsRect](sc, sFrame); match(f, toTL) {
 			target, targetFrame = sc, f
 			break
 		}
@@ -305,7 +293,6 @@ func findScreenMetrics(match func(f nsRect, toTL func(nsRect) LineRect) bool) (m
 	menuBarTL := LineRect{X: boundsTL.X, Y: boundsTL.Y, W: boundsTL.W, H: barH}
 	return ScreenMetrics{Bounds: boundsTL, VisibleFrame: visibleTL, MenuBar: menuBarTL, Notch: screenNotchRect(target, targetFrame, menuBarTL)}, primaryH, true
 }
-
 func queryPointerAndDisplay() (mouseX, mouseY float32, buttons uint64, dragCount int64, metrics ScreenMetrics, ok bool) {
 	defer func() {
 		if recover() != nil {
@@ -335,7 +322,6 @@ func queryPointerAndDisplay() (mouseX, mouseY float32, buttons uint64, dragCount
 	}
 	return float32(pt.X), float32(primaryH - pt.Y), buttons, dragCount, metrics, true
 }
-
 func screenMetricsContainingPoint(x, y float32) (metrics ScreenMetrics, ok bool) {
 	defer func() {
 		if recover() != nil {
@@ -345,7 +331,6 @@ func screenMetricsContainingPoint(x, y float32) (metrics ScreenMetrics, ok bool)
 	metrics, _, ok = findScreenMetrics(func(f nsRect, toTL func(nsRect) LineRect) bool { return toTL(f).Contains(x, y) })
 	return metrics, ok
 }
-
 func screenNotchRect(screen objc.ID, frame nsRect, menuBar LineRect) *LineRect {
 	sL, sR := sel("auxiliaryTopLeftArea"), sel("auxiliaryTopRightArea")
 	if !objc.Send[bool](screen, sel("respondsToSelector:"), sL) || !objc.Send[bool](screen, sel("respondsToSelector:"), sR) {
@@ -363,7 +348,6 @@ func screenNotchRect(screen objc.ID, frame nsRect, menuBar LineRect) *LineRect {
 	r := LineRect{X: float32(gapLeft), Y: menuBar.Y, W: float32(gapRight - gapLeft), H: menuBar.H}
 	return &r
 }
-
 func applyNoFullScreenBehavior(w *mygo.Window) {
 	if w == nil || w.NativeHandle() == 0 {
 		return
@@ -373,7 +357,6 @@ func applyNoFullScreenBehavior(w *mygo.Window) {
 	nsWin.Send(sel("setCollectionBehavior:"), beh)
 }
 func applyMiniWindowBehavior(w *mygo.Window) { applyNoFullScreenBehavior(w) }
-
 func notchReduceMotion() (reduced bool) {
 	defer func() { recover() }()
 	if cls := objc.GetClass("NSWorkspace"); cls != 0 {
@@ -385,7 +368,6 @@ func notchReduceMotion() (reduced bool) {
 	}
 	return false
 }
-
 func applyNotchWindowTopmost(w *mygo.Window, bounds mygo.Rectangle) {
 	applyOverlayWindowLevel(w, nsFloatingWindowLevel, bounds)
 }
@@ -407,7 +389,6 @@ func applyOverlayWindowLevel(w *mygo.Window, level int, bounds mygo.Rectangle) {
 	applyNoFullScreenBehavior(w)
 	w.SetBounds(bounds)
 }
-
 func orderFrontNonActivatingKey(w *mygo.Window) {
 	if w == nil || w.NativeHandle() == 0 {
 		return
@@ -418,11 +399,9 @@ func orderFrontNonActivatingKey(w *mygo.Window) {
 	}
 	nsWin.Send(sel("makeKeyAndOrderFront:"), uintptr(0))
 }
-
 func orderFrontClothesline(w *mygo.Window) {
 	when(w != nil && w.NativeHandle() != 0, func() { objc.ID(w.NativeHandle()).Send(sel("orderFrontRegardless")) })
 }
-
 func primaryDisplayHasPhysicalNotch() (hasNotch bool) {
 	defer func() { recover() }()
 	if cls := objc.GetClass("NSScreen"); cls != 0 {

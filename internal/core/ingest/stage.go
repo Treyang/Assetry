@@ -1,6 +1,8 @@
 package ingest
 
 import (
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -14,9 +16,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
 )
 
 const (
@@ -48,7 +47,6 @@ func NewIngestRuntime() *IngestRuntime {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &IngestRuntime{ctx: ctx, cancel: cancel, inflight: make(map[string]struct{})}
 }
-
 func (r *IngestRuntime) Ctx() context.Context {
 	if r == nil || r.ctx == nil {
 		return context.Background()
@@ -222,7 +220,6 @@ func (r ingestIO) context() context.Context {
 	}
 	return r.ctx
 }
-
 func (r ingestIO) copyAndHash(in io.Reader, out io.Writer) (string, error) {
 	h := sha256.New()
 	dst := io.Writer(h)
@@ -248,7 +245,6 @@ func (r ingestIO) copyAndHash(in io.Reader, out io.Writer) (string, error) {
 		}
 	}
 }
-
 func (r ingestIO) hashFile(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -257,7 +253,6 @@ func (r ingestIO) hashFile(path string) (string, error) {
 	defer f.Close()
 	return r.copyAndHash(f, nil)
 }
-
 func (r ingestIO) writeReaderChunked(dst string, in io.Reader) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return "", fmt.Errorf("创建临时目录失败: %w", err)
@@ -283,7 +278,6 @@ func (r ingestIO) writeReaderChunked(dst string, in io.Reader) (string, error) {
 	}
 	return sum, nil
 }
-
 func (r ingestIO) stageManagedFile(src, staged string) (string, string, error) {
 	if r.hooks == nil || !r.hooks.CloneFails {
 		if libfs.TryCloneFile(src, staged) == nil {
@@ -308,7 +302,6 @@ func (r ingestIO) stageManagedFile(src, staged string) (string, string, error) {
 	}
 	return sum, libfs.CopyStrategyCopy, nil
 }
-
 func stageAndPlaceImageBytes(ctx context.Context, ticket *IngestTicket, prefix string, seq int64, data []byte, rawName string) (name, relPath, targetPath, sum string, info os.FileInfo, err error) {
 	diskIO := ingestIO{ctx: ctx, hooks: ticket.Hooks}
 	tmpPath := filepath.Join(ticket.Loc.TmpDirPath(), fmt.Sprintf("%s-%d-%d.tmp", prefix, ticket.Now.UnixNano(), seq))
@@ -326,7 +319,6 @@ func stageAndPlaceImageBytes(ctx context.Context, ticket *IngestTicket, prefix s
 	}
 	return name, relPath, targetPath, sum, info, nil
 }
-
 func placeIngestStaged(ticket *IngestTicket, diskIO ingestIO, stagedPath, rawName string) (name, relPath, targetPath string, err error) {
 	if ticket == nil {
 		return "", "", "", errors.New("收容票据缺失，无法落位")
@@ -365,7 +357,6 @@ func placeIngestStaged(ticket *IngestTicket, diskIO ingestIO, stagedPath, rawNam
 	}
 	return name, relPath, targetPath, nil
 }
-
 func discardPlacedTarget(ticket *IngestTicket, targetPath, relPath string) error {
 	var err error
 	if targetPath != "" {
@@ -398,7 +389,6 @@ type ingestResult struct {
 	prepared *PreparedIngest
 	err      error
 }
-
 type ingestRunner struct {
 	job               *IngestJob
 	ticket            *IngestTicket
@@ -445,7 +435,6 @@ func (j *IngestJob) Finish() {
 		decFloorZero(&j.Ticket.Runtime.active)
 	}
 }
-
 func initIngestJob(job *IngestJob, ticket *IngestTicket, watchCtx context.Context) *IngestJob {
 	job.state.Store(StatePreparing)
 	base := context.Background()
@@ -461,7 +450,6 @@ func initIngestJob(job *IngestJob, ticket *IngestTicket, watchCtx context.Contex
 	}
 	return job
 }
-
 func NewIngestJob(ticket *IngestTicket, batch *IngestBatch, sourcePath string, data []byte, ext string, isImage bool) *IngestJob {
 	var watchCtx context.Context
 	if batch != nil {
@@ -469,11 +457,9 @@ func NewIngestJob(ticket *IngestTicket, batch *IngestBatch, sourcePath string, d
 	}
 	return initIngestJob(&IngestJob{Ticket: ticket, Batch: batch, SourcePath: sourcePath, ImageBytes: data, ImageExt: ext, IsImage: isImage}, ticket, watchCtx)
 }
-
 func NewExternalIngestJob(ctx context.Context, ticket *IngestTicket) *IngestJob {
 	return initIngestJob(&IngestJob{Ticket: ticket, IsImage: true}, ticket, ctx)
 }
-
 func RunIngestJob(job *IngestJob) (*PreparedIngest, error) {
 	if job == nil || job.Ticket == nil {
 		return nil, errors.New("收容任务缺少票据")
@@ -486,7 +472,6 @@ func RunIngestJob(job *IngestJob) (*PreparedIngest, error) {
 		return r.prepareFile()
 	})
 }
-
 func executeIngestPrepare(job *IngestJob, prepareFn func(context.Context) (*PreparedIngest, error)) (*PreparedIngest, error) {
 	if job == nil || job.Ticket == nil {
 		return nil, errors.New("收容任务缺少票据")
@@ -547,7 +532,6 @@ func executeIngestPrepare(job *IngestJob, prepareFn func(context.Context) (*Prep
 		return waitCanceled()
 	}
 }
-
 func (r *ingestRunner) clearStuck() {
 	if r.stuck.CompareAndSwap(true, false) {
 		if r.gate != nil {
@@ -558,7 +542,6 @@ func (r *ingestRunner) clearStuck() {
 		}
 	}
 }
-
 func (r *ingestRunner) declareStuck() {
 	if !r.stuck.CompareAndSwap(false, true) {
 		return
@@ -573,7 +556,6 @@ func (r *ingestRunner) declareStuck() {
 		r.clearStuck()
 	}
 }
-
 func (r *ingestRunner) workWith(prepareFn func(context.Context) (*PreparedIngest, error)) {
 	defer func() { r.workerDone.Store(true); r.clearStuck() }()
 	prepared, err := prepareFn(r.ctx)
@@ -600,7 +582,6 @@ func (r *ingestRunner) workWith(prepareFn func(context.Context) (*PreparedIngest
 	}
 	r.ch <- ingestResult{prepared: prepared}
 }
-
 func (r *ingestRunner) prepareFile() (*PreparedIngest, error) {
 	job, ticket := r.job, r.job.Ticket
 	loc, diskIO := ticket.Loc, ingestIO{ctx: r.ctx, hooks: ticket.Hooks}
@@ -655,7 +636,6 @@ func (r *ingestRunner) prepareFile() (*PreparedIngest, error) {
 	rec.Sha256 = sum
 	return &PreparedIngest{Ticket: ticket, Job: job, Storage: "managed", RelativePath: relPath, TargetPath: targetPath, CopyStrategy: strategy, Record: rec, Placed: true}, nil
 }
-
 func (r *ingestRunner) prepareImageBytes() (*PreparedIngest, error) {
 	job, ticket := r.job, r.job.Ticket
 	if len(job.ImageBytes) == 0 {
@@ -683,7 +663,6 @@ func (r *ingestRunner) prepareImageBytes() (*PreparedIngest, error) {
 	rec.Sha256 = sum
 	return &PreparedIngest{Ticket: ticket, Job: job, Storage: "managed", RelativePath: relPath, TargetPath: targetPath, Record: rec, Placed: true}, nil
 }
-
 func (p *PreparedIngest) discardFiles() error {
 	if p == nil {
 		return nil
@@ -702,7 +681,6 @@ func (p *PreparedIngest) discardFiles() error {
 	p.Placed, p.TargetPath, p.StagedPath = false, "", ""
 	return errors.Join(errs...)
 }
-
 func DiscardPreparedIngest(p *PreparedIngest) error {
 	if p == nil {
 		return nil
@@ -714,7 +692,6 @@ func DiscardPreparedIngest(p *PreparedIngest) error {
 	}
 	return err
 }
-
 func AbandonIngestJob(job *IngestJob) {
 	if job != nil {
 		job.abandon()

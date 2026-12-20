@@ -1,21 +1,20 @@
 package core
 
 import (
-	"context"
-	"fmt"
-	"slices"
-	"strings"
-	"sync"
-	"sync/atomic"
-	"time"
-
 	"assetry/internal/core/ai"
 	"assetry/internal/core/identity"
 	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"assetry/internal/core/ocrhelper"
+	"context"
+	"fmt"
 	"github.com/egoist/mygo/plugins/sqlite"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
 type (
@@ -101,7 +100,6 @@ const (
 	DeleteNeedsInPlaceConfirm
 	DeleteFailed
 )
-
 const (
 	RestoreNone LaunchRestoreOutcome = iota
 	RestoreMounted
@@ -111,15 +109,8 @@ const (
 )
 
 func NewLibraryStore() *LibraryStore {
-	return &LibraryStore{
-		notifier: model.NoopNotifier{}, nowFn: time.Now, ShowOnboardingWindow: true, trash: libfs.SystemTrashService{},
-		ocrTimeout: 30 * time.Second, itemRevisions: map[string]int64{}, thumbInflight: map[string]int64{},
-		visualInflight: map[string]bool{}, ingestGen: 1, ingestRuntime: ingest.NewIngestRuntime(), aiGeneration: 1,
-		groupIndexRev: -1, embedGeneration: 1, embedInflight: map[string]bool{}, embedFailed: map[string]bool{},
-		embedRows: map[embeddingRowKey]embeddingRow{},
-	}
+	return &LibraryStore{notifier: model.NoopNotifier{}, nowFn: time.Now, ShowOnboardingWindow: true, trash: libfs.SystemTrashService{}, ocrTimeout: 30 * time.Second, itemRevisions: map[string]int64{}, thumbInflight: map[string]int64{}, visualInflight: map[string]bool{}, ingestGen: 1, ingestRuntime: ingest.NewIngestRuntime(), aiGeneration: 1, groupIndexRev: -1, embedGeneration: 1, embedInflight: map[string]bool{}, embedFailed: map[string]bool{}, embedRows: map[embeddingRowKey]embeddingRow{}}
 }
-
 func (s *LibraryStore) bumpItemRevision(id string) int64 {
 	rev := s.revisionCounter.Add(1)
 	if id != "" {
@@ -130,15 +121,12 @@ func (s *LibraryStore) bumpItemRevision(id string) int64 {
 	}
 	return rev
 }
-
 func (s *LibraryStore) itemRevision(id string) int64 { return s.itemRevisions[id] }
-
 func (s *LibraryStore) invalidateSearchCache() {
 	s.searchRevision++
 	s.searchCache, s.excerptCache, s.indexBuiltRev, s.groupIndexRev = nil, nil, -1, -1
 	s.publishMediaSnapshot()
 }
-
 func (s *LibraryStore) SetTrashService(trash libfs.TrashService) {
 	if trash == nil {
 		s.trash = libfs.SystemTrashService{}
@@ -146,7 +134,6 @@ func (s *LibraryStore) SetTrashService(trash libfs.TrashService) {
 		s.trash = trash
 	}
 }
-
 func (s *LibraryStore) SetClock(now func() time.Time) {
 	if now == nil {
 		s.nowFn = time.Now
@@ -154,13 +141,11 @@ func (s *LibraryStore) SetClock(now func() time.Time) {
 		s.nowFn = now
 	}
 }
-
 func (s *LibraryStore) SetLibraryPointerPath(p string) {
 	if s != nil {
 		s.libraryPointerPath = strings.TrimSpace(p)
 	}
 }
-
 func (s *LibraryStore) IsDatabaseOpen() bool { return s != nil && s.db != nil }
 func (s *LibraryStore) HasActiveLibrary() bool {
 	return s.CurrentLocation != nil && !s.CorruptState.IsActive
@@ -179,32 +164,27 @@ func (s *LibraryStore) LibraryPathSubtitle() string {
 	}
 	return "尚未绑定文件夹"
 }
-
 func (s *LibraryStore) clearDeleteUndoState() {
 	s.deleteUndoStack, s.PendingInPlaceDelete = nil, nil
 	s.notifyMain(model.NoticeClearUndoBinding, "")
 }
-
 func (s *LibraryStore) lastUndoEntry() *deleteUndoEntry {
 	if len(s.deleteUndoStack) == 0 {
 		return nil
 	}
 	return &s.deleteUndoStack[len(s.deleteUndoStack)-1]
 }
-
 func (s *LibraryStore) lastDeleted() *deletedSnapshot {
 	if e := s.lastUndoEntry(); e != nil && len(e.items) > 0 {
 		return e.items[len(e.items)-1]
 	}
 	return nil
 }
-
 func (s *LibraryStore) pushUndoEntry(snaps ...*deletedSnapshot) {
 	if len(snaps) > 0 {
 		s.deleteUndoStack = append(s.deleteUndoStack, deleteUndoEntry{items: snaps})
 	}
 }
-
 func (s *LibraryStore) removeFromDeleteUndoStack(purgedIDs []string) {
 	if len(purgedIDs) == 0 || len(s.deleteUndoStack) == 0 {
 		return
@@ -232,7 +212,6 @@ func (s *LibraryStore) removeFromDeleteUndoStack(purgedIDs []string) {
 		s.notifyMain(model.NoticeClearUndoBinding, "")
 	}
 }
-
 func (s *LibraryStore) RebuildFTS() error {
 	if s.IsLibraryDisconnected {
 		return fmt.Errorf("库路径已失联，无法重建检索索引")
@@ -251,7 +230,6 @@ func (s *LibraryStore) RebuildFTS() error {
 	s.invalidateSearchCache()
 	return nil
 }
-
 func (s *LibraryStore) maintainOnWritableOpen() {
 	if s.db == nil || s.IsLibraryReadOnly || s.IsLibraryDisconnected {
 		return
@@ -266,7 +244,6 @@ func (s *LibraryStore) maintainOnWritableOpen() {
 		s.removeFromDeleteUndoStack(purgedIDs)
 	}
 }
-
 func (s *LibraryStore) Items() []model.AssetItem {
 	out := make([]model.AssetItem, len(s.baseItems))
 	for i, item := range s.baseItems {
@@ -274,21 +251,18 @@ func (s *LibraryStore) Items() []model.AssetItem {
 	}
 	return out
 }
-
 func (s *LibraryStore) ItemCount() int {
 	if s == nil {
 		return 0
 	}
 	return len(s.baseItems)
 }
-
 func (s *LibraryStore) ItemByID(id string) (model.AssetItem, bool) {
 	if idx := s.findItemIndex(id); idx >= 0 {
 		return cloneItem(s.baseItems[idx]), true
 	}
 	return model.AssetItem{}, false
 }
-
 func (s *LibraryStore) ItemByUID(uid string) (model.AssetItem, bool) {
 	canonical, ok := identity.ParseULID(uid)
 	if !ok || len(s.baseItems) == 0 {
@@ -300,7 +274,6 @@ func (s *LibraryStore) ItemByUID(uid string) (model.AssetItem, bool) {
 	}
 	return model.AssetItem{}, false
 }
-
 func (s *LibraryStore) mutateItem(id string, update func(*model.AssetItem)) {
 	idx := s.findItemIndex(id)
 	if idx < 0 {
@@ -330,7 +303,6 @@ func (s *LibraryStore) mutateItem(id string, update func(*model.AssetItem)) {
 	s.baseItems[idx] = candidate
 	s.invalidateSearchCache()
 }
-
 func cloneItem(a model.AssetItem) model.AssetItem {
 	cp := a
 	if len(a.Tags) > 0 {

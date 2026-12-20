@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/egoist/mygo"
 	"io"
 	"io/fs"
 	"net/http"
@@ -13,8 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-
-	"github.com/egoist/mygo"
 )
 
 const (

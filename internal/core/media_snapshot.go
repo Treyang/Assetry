@@ -1,12 +1,11 @@
 package core
 
 import (
-	"path/filepath"
-	"strings"
-
 	"assetry/internal/core/identity"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
+	"path/filepath"
+	"strings"
 )
 
 type (
@@ -41,7 +40,6 @@ func (s *LibraryStore) ReadItemsView() []model.AssetItem {
 	}
 	return s.baseItems
 }
-
 func (s *LibraryStore) ItemMediaVersion(item model.AssetItem) int64 {
 	if s != nil {
 		if rev := s.itemRevision(item.ID); rev > 0 {
@@ -53,7 +51,6 @@ func (s *LibraryStore) ItemMediaVersion(item model.AssetItem) int64 {
 	}
 	return 1
 }
-
 func (s *LibraryStore) ensureItemIndexes() {
 	if s == nil {
 		return
@@ -74,7 +71,6 @@ func (s *LibraryStore) ensureItemIndexes() {
 	}
 	s.itemIndexByID, s.itemIndexByUID, s.indexBuiltRev, s.indexBuiltLen = byID, byUID, s.searchRevision, n
 }
-
 func (s *LibraryStore) findItemIndex(id string) int {
 	if s == nil || id == "" {
 		return -1
@@ -85,7 +81,6 @@ func (s *LibraryStore) findItemIndex(id string) int {
 	}
 	return -1
 }
-
 func (s *LibraryStore) publishMediaSnapshot() {
 	if s == nil {
 		return
@@ -120,7 +115,6 @@ func (s *LibraryStore) publishMediaSnapshot() {
 	}
 	s.mediaSnapshot.Store(&MediaSnapshot{HubMode: true, HubDataDir: hubDir, HubRealDir: resolveRealDir(hubDir), ThumbsDir: thumbsDir, ThumbsReal: thumbsReal, ByUID: byUID, ReadRevision: s.searchRevision})
 }
-
 func resolveRealDir(dir string) string {
 	if dir = strings.TrimSpace(dir); dir == "" {
 		return ""

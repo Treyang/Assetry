@@ -1,23 +1,22 @@
 package appui
 
 import (
-	"errors"
-	"fmt"
-	iofs "io/fs"
-	"log"
-	"net/http"
-	"path"
-	"strings"
-	"sync"
-
 	"assetry/frontend"
 	"assetry/internal/core"
 	"assetry/internal/core/ingest"
 	"assetry/internal/core/pace"
 	"assetry/internal/facade"
 	"assetry/internal/plugin"
+	"errors"
+	"fmt"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	iofs "io/fs"
+	"log"
+	"net/http"
+	"path"
+	"strings"
+	"sync"
 )
 
 var (
@@ -105,7 +104,6 @@ func (a *AppController) buildFacadeService() *facade.Service {
 	})
 	return a.facadeSvc
 }
-
 func (a *AppController) bridgeStatusDTO() facade.BridgeStatusDTO {
 	dto := facade.BridgeStatusDTO{ErrorText: a.bridge.startErr}
 	when(a.bridge.server != nil, func() {
@@ -116,7 +114,6 @@ func (a *AppController) bridgeStatusDTO() facade.BridgeStatusDTO {
 	})
 	return dto
 }
-
 func (a *AppController) ingestDroppedPathsForMount(paths []string, targetMountUID string) (int, error) {
 	if a.store == nil || len(paths) == 0 {
 		return 0, nil
@@ -150,7 +147,6 @@ func (a *AppController) ingestDroppedPathsForMount(paths []string, targetMountUI
 	a.launchIngestBatch(batch, jobs, false)
 	return len(jobs), nil
 }
-
 func (a *AppController) ensureVueShellProtocols() {
 	svc := a.buildFacadeService()
 	vueShellRegisterOnce.Do(func() {
@@ -164,7 +160,6 @@ func (a *AppController) ensureVueShellProtocols() {
 		}
 	})
 }
-
 func (a *AppController) showVueMainWindow() {
 	if !a.appReady {
 		return
@@ -190,7 +185,6 @@ func (a *AppController) showVueMainWindow() {
 	a.emitPaceChanged(a.paceDecision())
 	a.notifyVueStateChanged("show")
 }
-
 func (a *AppController) renderMainWindow(c *ui.Context) {
 	slot, slotWV := a.pluginSlotSnapshot()
 	ui.Box(c).Fill().Background(ui.Hex("#F7F5F0")).Children(func() {
@@ -200,7 +194,6 @@ func (a *AppController) renderMainWindow(c *ui.Context) {
 		})
 	})
 }
-
 func emitVuePayload[T any](a *AppController, ev *mygo.Event[T], payload T) {
 	if a.quitting {
 		return
@@ -238,7 +231,6 @@ func (a *AppController) emitPaceChanged(d pace.Decision) {
 		emitVuePayload(a, vuePaceChangedEvent, paceChangedPayload{Level: string(d.Level), Thermal: string(d.Thermal), MemoryPressure: string(d.MemoryPressure), OnBattery: d.OnBattery, MotionPaused: d.MotionPaused})
 	})
 }
-
 func newVueAppAssetHandler() http.Handler {
 	distFS, err := frontend.DistFS()
 	if err != nil {

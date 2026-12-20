@@ -14,14 +14,12 @@ type runtimePortFile struct {
 }
 
 func DefaultRuntimePortPath() (string, error) { return defaultBridgeConfigPath("bridge-runtime.json") }
-
 func writeRuntimePort(path string, port int, now time.Time) error {
 	if path == "" {
 		return nil
 	}
 	return writeConfigJSONAtomic(path, ".bridge-runtime-*.tmp", "运行时端口文件", runtimePortFile{Port: port, PID: os.Getpid(), StartedAt: now.Format(time.RFC3339)})
 }
-
 func removeRuntimePortIfOwned(path string) error {
 	if path == "" {
 		return nil

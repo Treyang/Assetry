@@ -59,11 +59,7 @@ func Decide(s Sample, now time.Time) Decision {
 	hot := s.HotPaused(now)
 	motionPaused, pauseBg := s.Hidden || !s.Focused || s.Thermal == ThermalFair || hot, s.Hidden || hot || s.MemoryPressure.PressureHigh()
 	mult := min(MaxIntervalMultiplier, pick(s.OnBattery, batteryMultiplier, 1.0)*pick(!s.Focused, unfocusedMultiplier, 1.0)*pick(s.Thermal == ThermalFair, fairMultiplier, 1.0))
-	return Decision{
-		Level: pick(pauseBg, LevelPaused, pick(mult > 1, LevelReduced, LevelNormal)), IntervalMultiplier: mult,
-		PauseBackground: pauseBg, MotionPaused: motionPaused,
-		Thermal: cmp.Or(s.Thermal, ThermalUnknown), MemoryPressure: cmp.Or(s.MemoryPressure, MemoryNormal), OnBattery: s.OnBattery,
-	}
+	return Decision{Level: pick(pauseBg, LevelPaused, pick(mult > 1, LevelReduced, LevelNormal)), IntervalMultiplier: mult, PauseBackground: pauseBg, MotionPaused: motionPaused, Thermal: cmp.Or(s.Thermal, ThermalUnknown), MemoryPressure: cmp.Or(s.MemoryPressure, MemoryNormal), OnBattery: s.OnBattery}
 }
 func NormalDecision() Decision {
 	return Decision{Level: LevelNormal, IntervalMultiplier: 1, Thermal: ThermalUnknown, MemoryPressure: MemoryNormal}

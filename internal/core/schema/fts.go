@@ -1,13 +1,12 @@
 package schema
 
 import (
+	"assetry/internal/core/model"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo/plugins/sqlite"
 	"strings"
 	"unicode/utf8"
-
-	"assetry/internal/core/model"
-	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 type CorruptError struct{ Detail string }
@@ -27,21 +26,15 @@ func IsSQLiteUniqueConstraint(err error, contains string) bool {
 	}
 	return contains != "" && strings.Contains(err.Error(), "UNIQUE constraint failed: "+contains)
 }
-
 func IsSQLiteRelPathUniqueConstraint(err error) bool {
-	return IsSQLiteUniqueConstraint(err, "items.rel_path") ||
-		IsSQLiteUniqueConstraint(err, "idx_items_mount_rel_path") ||
-		IsSQLiteUniqueConstraint(err, "index 'idx_items_mount_rel_path'") ||
-		(err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed") && strings.Contains(err.Error(), "idx_items_mount_rel_path"))
+	return IsSQLiteUniqueConstraint(err, "items.rel_path") || IsSQLiteUniqueConstraint(err, "idx_items_mount_rel_path") || IsSQLiteUniqueConstraint(err, "index 'idx_items_mount_rel_path'") || (err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed") && strings.Contains(err.Error(), "idx_items_mount_rel_path"))
 }
-
 func NullableString(s string) any {
 	if s == "" {
 		return nil
 	}
 	return s
 }
-
 func BuildFTSMatchQuery(keywords []string) (string, bool) {
 	exprs := make([]string, 0, len(keywords))
 	for _, kw := range keywords {
@@ -53,7 +46,6 @@ func BuildFTSMatchQuery(keywords []string) (string, bool) {
 	}
 	return strings.Join(exprs, " AND "), len(exprs) > 0
 }
-
 func BuildFTSMatchExpr(kw string) string {
 	var tokens []string
 	for _, raw := range strings.Fields(TokenizeForFTS(kw)) {

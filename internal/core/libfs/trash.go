@@ -3,11 +3,10 @@ package libfs
 import (
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo"
 	"os"
 	"path/filepath"
 	"syscall"
-
-	"github.com/egoist/mygo"
 )
 
 const restoreStagePrefix, restoreStageSuffix = ".assetry-restore-", ".tmp"
@@ -16,13 +15,11 @@ type TrashService interface {
 	MoveToTrash(path string) (string, error)
 	PutBack(trashPath, dst string) error
 }
-
 type SystemTrashService struct{}
 
 func (SystemTrashService) MoveToTrash(path string) (string, error) {
 	return mygo.Shell.TrashItemResult(path)
 }
-
 func (SystemTrashService) PutBack(trashPath, dst string) error {
 	err := PlaceFileNoReplace(trashPath, dst)
 	if err == nil {
@@ -45,7 +42,6 @@ func (SystemTrashService) PutBack(trashPath, dst string) error {
 	}
 	return nil
 }
-
 func stageFileToSiblingTemp(src, dst string) (string, error) {
 	in, err := os.Open(src)
 	if err != nil {
@@ -67,9 +63,7 @@ func stageFileToSiblingTemp(src, dst string) (string, error) {
 	}
 	return tmpPath, nil
 }
-
 func MoveToSystemTrash(path string) (string, error) { return SystemTrashService{}.MoveToTrash(path) }
-
 func RestoreFileFromTrash(trash TrashService, loc LibraryLocation, trashPath, desiredPath string) (string, error) {
 	dir := filepath.Dir(desiredPath)
 	check := func() error {

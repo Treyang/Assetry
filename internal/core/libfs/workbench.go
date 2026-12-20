@@ -29,7 +29,6 @@ func HashTextContent(content []byte) string {
 	s := sha256.Sum256(content)
 	return hex.EncodeToString(s[:])
 }
-
 func normalizeMountRoot(mountRoot string) (string, error) {
 	t := strings.TrimSpace(mountRoot)
 	if t == "" {
@@ -41,18 +40,15 @@ func normalizeMountRoot(mountRoot string) (string, error) {
 	}
 	return filepath.Clean(abs), nil
 }
-
 func hasControlRune(s string) bool {
 	return strings.IndexFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0
 }
-
 func requireWithin(root, target, msg string) error {
 	if within, err := RealPathWithin(root, target); err != nil || !within {
 		return fmt.Errorf("%s: %s", msg, target)
 	}
 	return nil
 }
-
 func ValidateMountRelPath(relPath string) error {
 	switch {
 	case strings.TrimSpace(relPath) == "":
@@ -74,7 +70,6 @@ func ValidateMountRelPath(relPath string) error {
 	}
 	return nil
 }
-
 func ValidateMountEntryName(name string) error {
 	switch {
 	case strings.TrimSpace(name) == "":
@@ -90,7 +85,6 @@ func ValidateMountEntryName(name string) error {
 	}
 	return nil
 }
-
 func resolveMountPath(mountRoot, relPath string) (string, string, error) {
 	root, err := normalizeMountRoot(mountRoot)
 	if err != nil {
@@ -105,7 +99,6 @@ func resolveMountPath(mountRoot, relPath string) (string, string, error) {
 	}
 	return root, absPath, nil
 }
-
 func resolveMountDir(mountRoot, relDir, action string) (root, dirAbs, dirRel string, err error) {
 	if root, err = normalizeMountRoot(mountRoot); err != nil {
 		return "", "", "", err
@@ -130,7 +123,6 @@ func resolveMountDir(mountRoot, relDir, action string) (root, dirAbs, dirRel str
 	}
 	return root, dirAbs, dirRel, nil
 }
-
 func validateEditableContent(content string) error {
 	if len(content) > MaxEditableTextBytes {
 		return fmt.Errorf("%w（待保存 %d 字节）", ErrFileTooLargeToEdit, len(content))
@@ -140,7 +132,6 @@ func validateEditableContent(content string) error {
 	}
 	return nil
 }
-
 func writeExclusiveFile(absPath string, data []byte, perm os.FileMode) error {
 	out, err := os.OpenFile(absPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err != nil {
@@ -162,7 +153,6 @@ func writeExclusiveFile(absPath string, data []byte, perm os.FileMode) error {
 	}
 	return nil
 }
-
 func createExclusiveCollision(root, dir, base string, data []byte) (string, string, error) {
 	for n := 1; n <= 10000; n++ {
 		name := CollisionName(base, n)
@@ -179,7 +169,6 @@ func createExclusiveCollision(root, dir, base string, data []byte) (string, stri
 	}
 	return "", "", fmt.Errorf("同名文件过多，无法为 %s 分配可用文件名", base)
 }
-
 func ReadEditableTextFile(mountRoot, relPath string) (TextFileSnapshot, error) {
 	_, absPath, err := resolveMountPath(mountRoot, relPath)
 	if err != nil {
@@ -210,7 +199,6 @@ func ReadEditableTextFile(mountRoot, relPath string) (TextFileSnapshot, error) {
 	}
 	return TextFileSnapshot{Content: string(raw), Size: int64(len(raw)), MtimeNs: info.ModTime().UnixNano(), Sha256: HashTextContent(raw)}, nil
 }
-
 func SaveEditableTextFileAtomic(mountRoot, relPath, content string, expected TextFileSnapshot) (TextFileSnapshot, error) {
 	if err := validateEditableContent(content); err != nil {
 		return TextFileSnapshot{}, err
@@ -268,7 +256,6 @@ func SaveEditableTextFileAtomic(mountRoot, relPath, content string, expected Tex
 	}
 	return TextFileSnapshot{Content: content, Size: int64(len(content)), MtimeNs: saved.ModTime().UnixNano(), Sha256: HashTextContent([]byte(content))}, nil
 }
-
 func SaveTextFileCopyAtomic(mountRoot, origRelPath, content string) (string, string, TextFileSnapshot, error) {
 	if err := validateEditableContent(content); err != nil {
 		return "", "", TextFileSnapshot{}, err
@@ -302,7 +289,6 @@ func SaveTextFileCopyAtomic(mountRoot, origRelPath, content string) (string, str
 	}
 	return rel, dst, TextFileSnapshot{Content: content, Size: int64(len(content)), MtimeNs: info.ModTime().UnixNano(), Sha256: HashTextContent(data)}, nil
 }
-
 func CreateSubdirInMount(mountRoot, parentRelDir, dirName string) (string, error) {
 	if err := ValidateMountEntryName(dirName); err != nil {
 		return "", err
@@ -333,7 +319,6 @@ func CreateSubdirInMount(mountRoot, parentRelDir, dirName string) (string, error
 	}
 	return dirName, nil
 }
-
 func EnsureSubdirsInMount(mountRoot, relDir string) error {
 	root, err := normalizeMountRoot(mountRoot)
 	if err != nil {
@@ -373,7 +358,6 @@ func EnsureSubdirsInMount(mountRoot, relDir string) error {
 	}
 	return nil
 }
-
 func CreateNewFileInMount(mountRoot, relDir, desiredFileName string, initialContent []byte) (string, string, error) {
 	if err := ValidateMountEntryName(desiredFileName); err != nil {
 		return "", "", err
@@ -391,7 +375,6 @@ func CreateNewFileInMount(mountRoot, relDir, desiredFileName string, initialCont
 	}
 	return name, dst, nil
 }
-
 func RenameFileInMount(mountRoot, oldRelPath, newFileName string) (string, string, error) {
 	root, oldAbs, err := resolveMountPath(mountRoot, oldRelPath)
 	if err != nil {

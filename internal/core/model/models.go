@@ -17,15 +17,10 @@ func AllAssetKinds() []AssetKind {
 	return []AssetKind{AssetKindImage, AssetKindText, AssetKindLink, AssetKindNote, AssetKindVideo, AssetKindAudio, AssetKindPDF, AssetKindDoc, AssetKindCode, AssetKindWeb, AssetKindArchive, AssetKindOther}
 }
 
-var assetKindNames = map[AssetKind]string{
-	AssetKindImage: "图片", AssetKindVideo: "视频", AssetKindAudio: "音频", AssetKindPDF: "PDF",
-	AssetKindDoc: "文档", AssetKindCode: "代码", AssetKindText: "文本", AssetKindWeb: "网页",
-	AssetKindArchive: "压缩包", AssetKindLink: "链接", AssetKindNote: "笔记",
-}
+var assetKindNames = map[AssetKind]string{AssetKindImage: "图片", AssetKindVideo: "视频", AssetKindAudio: "音频", AssetKindPDF: "PDF", AssetKindDoc: "文档", AssetKindCode: "代码", AssetKindText: "文本", AssetKindWeb: "网页", AssetKindArchive: "压缩包", AssetKindLink: "链接", AssetKindNote: "笔记"}
 
 func (k AssetKind) DisplayName() string { return mapOr(assetKindNames, k, "其他") }
 func (k AssetKind) ShortLabel() string  { return mapOr(assetKindNames, k, "素材") }
-
 func AssetKindFromFileExt(ext string) AssetKind {
 	switch strings.ToLower(ext) {
 	case ".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".heic", ".heif", ".tiff", ".tif", ".gif", ".bmp", ".avif", ".svg", ".tga", ".ico", ".icns", ".jxl", ".exr", ".hdr", ".hif",
@@ -76,7 +71,6 @@ type FileHealth struct {
 	Missing              bool
 	ExpectedRelativePath string
 }
-
 type AssetItem struct {
 	ID, UID, Title, Note, SourceURL, LocalFilePath, Storage, RelativePath, Sha256, ThumbPath, Ext string
 	Kind                                                                                          AssetKind
@@ -99,7 +93,6 @@ type AssetItem struct {
 	AIOutputs                                                                                     []AIRuleOutputRecord
 	DominantColors                                                                                []string
 }
-
 type AIRuleOutputRecord struct{ RuleID, RuleName, Text, Model, Format, UpdatedAt string }
 
 func (a AssetItem) IsUntagged() bool { return len(a.Tags) == 0 }
@@ -123,7 +116,6 @@ type SidebarFilter struct {
 	AssetKind               AssetKind
 	Tag, Platform, MountUID string
 }
-
 type ItemQuery struct {
 	Text                          string
 	Filter                        SidebarFilter
@@ -134,7 +126,6 @@ type ItemQuery struct {
 	KindGroup                     KindGroup
 	SortBy                        string
 }
-
 type TagCount struct {
 	Tag   string
 	Count int

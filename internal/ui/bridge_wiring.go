@@ -1,18 +1,17 @@
 package appui
 
 import (
-	"context"
-	"errors"
-	"fmt"
-	"log"
-	"strings"
-	"time"
-
 	"assetry/internal/core/bridge"
 	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
+	"context"
+	"errors"
+	"fmt"
 	"github.com/egoist/mygo"
+	"log"
+	"strings"
+	"time"
 )
 
 const (
@@ -67,7 +66,6 @@ func (a *AppController) setBridgeBanner(msg string) {
 	a.notifyVueNotice(msg)
 	a.invalidateAll()
 }
-
 func (a *AppController) startBridgeServer() {
 	if a.store == nil {
 		return
@@ -111,12 +109,10 @@ func (a *AppController) startBridgeServer() {
 	log.Printf("assetry/bridge: 本地桥接已监听 127.0.0.1:%d", server.Port())
 	a.bridge.startErr, a.bridge.server = "", server
 }
-
 func (a *AppController) stopBridgeServer() {
 	when(a.bridge.pairing != nil, func() { a.resolveBridgePairing(false) })
 	when(a.bridge.server != nil, func() { a.bridge.server.Stop(); a.bridge.server = nil })
 }
-
 func (a *AppController) disconnectBrowserExtensions() {
 	if a.bridge.server == nil {
 		when(a.store != nil, func() {
@@ -135,7 +131,6 @@ func (a *AppController) disconnectBrowserExtensions() {
 		a.setBridgeBanner(fmt.Sprintf("已断开 %d 个浏览器扩展连接", removed))
 	}
 }
-
 func (a *AppController) runBridgeOnMain(fn func()) bool {
 	if fn == nil {
 		return false
@@ -151,7 +146,6 @@ func (a *AppController) runBridgeOnMain(fn func()) bool {
 	mygo.RunOnMain(func() { ran = true; fn() })
 	return ran
 }
-
 func (a *AppController) runBridgeOnMainCall(call *bridge.Call, fn func()) bool {
 	if fn == nil {
 		return false
@@ -161,7 +155,6 @@ func (a *AppController) runBridgeOnMainCall(call *bridge.Call, fn func()) bool {
 		call.Guard(func() { when(delay > 0, func() { time.Sleep(delay) }); fn() })
 	})
 }
-
 func (a *AppController) runBridgeOnMainReadOnly(ctx context.Context, call *bridge.Call, fn func() error) error {
 	if fn == nil {
 		return nil
@@ -211,7 +204,6 @@ func (a *AppController) runBridgeOnMainReadOnly(ctx context.Context, call *bridg
 		return ctx.Err()
 	}
 }
-
 func (a *AppController) runOnMainWithin(call *bridge.Call, timeout time.Duration, fn func()) error {
 	if fn == nil {
 		return nil
@@ -244,7 +236,6 @@ func (a *AppController) runOnMainWithin(call *bridge.Call, timeout time.Duration
 		return nil
 	}
 }
-
 func (a *AppController) runBridgeOnMainErr(call *bridge.Call, fn func() error) error {
 	var callErr error
 	if !a.runBridgeOnMainCall(call, func() { callErr = fn() }) {
@@ -252,7 +243,6 @@ func (a *AppController) runBridgeOnMainErr(call *bridge.Call, fn func() error) e
 	}
 	return callErr
 }
-
 func (a *AppController) requestBridgePairing(req bridge.PairingRequest, timeout time.Duration) bool {
 	reply := make(chan bool, 1)
 	if !a.runBridgeOnMain(func() {
@@ -284,7 +274,6 @@ func (a *AppController) requestBridgePairing(req bridge.PairingRequest, timeout 
 		return false
 	}
 }
-
 func (a *AppController) resolveBridgePairing(approved bool) {
 	prompt := a.bridge.pairing
 	if prompt == nil {
@@ -302,7 +291,6 @@ func (a *AppController) resolveBridgePairing(approved bool) {
 	a.notifyVueStateChanged("bridge:pairing_resolved")
 	a.invalidateAll()
 }
-
 func (a *AppController) refreshAfterBridgeWrite() {
 	when(a.bridge.ingestHooks != nil, func() { callIf(a.bridge.ingestHooks.onAfterBridgeWrite) })
 	a.notifyVueStateChanged("bridge:write")
@@ -311,7 +299,6 @@ func (a *AppController) refreshAfterBridgeWrite() {
 	a.pumpThumb()
 	a.pumpAISummary()
 }
-
 func (a *AppController) refreshAfterBridgeWriteAsync() {
 	switch {
 	case a.ingestDispatch != nil:
@@ -322,12 +309,10 @@ func (a *AppController) refreshAfterBridgeWriteAsync() {
 		mygo.RunOnMain(a.refreshAfterBridgeWrite)
 	}
 }
-
 func (b *bridgeBackend) hooks() (h bridgeIngestHooks) {
 	when(b.ctrl.bridge.ingestHooks != nil, func() { h = *b.ctrl.bridge.ingestHooks })
 	return h
 }
-
 func (b *bridgeBackend) LibraryStatus(call *bridge.Call) (bridge.StatusPayload, error) {
 	var payload bridge.StatusPayload
 	err := b.ctrl.runBridgeOnMainErr(call, func() error {
@@ -341,7 +326,6 @@ func (b *bridgeBackend) LibraryStatus(call *bridge.Call) (bridge.StatusPayload, 
 	})
 	return payload, err
 }
-
 func (b *bridgeBackend) cleanupPrep(prep *ingest.PreparedIngest) error {
 	if prep == nil {
 		return nil
@@ -351,7 +335,6 @@ func (b *bridgeBackend) cleanupPrep(prep *ingest.PreparedIngest) error {
 	b.ctrl.reportBridgeCleanupError(err)
 	return err
 }
-
 func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string, error) {
 	reqCtx, h := pick(req.Ctx == nil, context.Background(), req.Ctx), b.hooks()
 	in := model.ExternalClipInput{Kind: req.Kind, URL: req.URL, SourceURL: req.SourceURL, Title: req.Title, Note: req.Note, Body: req.Body, FileName: req.FileName, ImageBytes: req.ImageBytes}
@@ -420,7 +403,6 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 	}
 	return itemID, nil
 }
-
 func (b *bridgeBackend) queryExistingIDs(call *bridge.Call, fn func() ([]string, error)) ([]string, error) {
 	var existing []string
 	if err := b.ctrl.runBridgeOnMainErr(call, func() error {
@@ -444,7 +426,6 @@ func (b *bridgeBackend) ExistingTweetIDs(call *bridge.Call, ids []string) ([]str
 func (b *bridgeBackend) ExistingExternalIDs(call *bridge.Call, src string, ids []string) ([]string, error) {
 	return b.queryExistingIDs(call, func() ([]string, error) { return b.ctrl.store.ExistingExternalIDs(src, ids) })
 }
-
 func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch) (bridge.SyncResult, error) {
 	result := bridge.SyncResult{Errors: []bridge.ItemError{}}
 	if !call.MarkStarted() {
@@ -576,7 +557,6 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 	when(result.Inserted > 0 || result.Updated > 0, b.ctrl.refreshAfterBridgeWriteAsync)
 	return result, nil
 }
-
 func appendCleanupErrToBridgeError(base, discardErr error) error {
 	if discardErr == nil {
 		return base
@@ -590,7 +570,6 @@ func appendCleanupErrToBridgeError(base, discardErr error) error {
 	}
 	return fmt.Errorf("%w；%v", base, discardErr)
 }
-
 func (a *AppController) reportBridgeCleanupError(discardErr error) {
 	when(a != nil && discardErr != nil, func() {
 		msg := discardErr.Error()
@@ -603,14 +582,12 @@ func (a *AppController) reportBridgeCleanupError(discardErr error) {
 		})
 	})
 }
-
 func appendBridgeSyncDeadlineErrors(result *bridge.SyncResult, items []model.ExternalSyncItem) {
 	for _, it := range items {
 		result.Failed++
 		result.Errors = append(result.Errors, bridge.ItemError{ExternalID: it.ExternalID, Message: pick(it.PrepareError != "", it.PrepareError, bridgeSyncDeadlineMessage)})
 	}
 }
-
 func remainingBridgeSyncTimeout(ctx context.Context, fallback time.Duration) time.Duration {
 	if ctx != nil {
 		if dl, ok := ctx.Deadline(); ok {
@@ -619,7 +596,6 @@ func remainingBridgeSyncTimeout(ctx context.Context, fallback time.Duration) tim
 	}
 	return fallback
 }
-
 func isFatalBridgeSyncError(err error) bool {
 	if err == nil || errors.Is(err, ingest.ErrIngestCanceled) || errors.Is(err, libfs.ErrIngestCleanup) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return false
@@ -634,7 +610,6 @@ func isFatalBridgeSyncError(err error) bool {
 	}
 	return false
 }
-
 func bridgeErrorFromContext(err error, call *bridge.Call, storagePhase bool) error {
 	if err == nil {
 		if storagePhase {
@@ -654,19 +629,13 @@ func bridgeErrorFromContext(err error, call *bridge.Call, storagePhase bool) err
 	}
 	return bridgeErrorFromCore(err)
 }
-
 func (p *bridgePairApprover) ApprovePairing(req bridge.PairingRequest, timeout time.Duration) bool {
 	return p.ctrl.requestBridgePairing(req, timeout)
 }
-
 func toCoreSyncBatch(batch bridge.SyncBatch) model.ExternalSyncBatch {
 	out := model.ExternalSyncBatch{Source: batch.Source, FolderName: batch.FolderName, Tags: batch.Tags, Items: make([]model.ExternalSyncItem, 0, len(batch.Items)), Ctx: batch.Ctx}
 	for _, it := range batch.Items {
-		one := model.ExternalSyncItem{
-			ExternalID: it.ExternalID, TweetID: it.TweetID, Kind: it.Kind, Name: it.Name, Text: it.Text, Note: it.Note, URL: it.URL,
-			AuthorHandle: it.AuthorHandle, AuthorName: it.AuthorName, CreatedAt: it.CreatedAt, CreatedAtMs: it.CreatedAtMs,
-			FolderName: it.FolderName, Tags: it.Tags, MediaTotal: it.MediaTotal, MediaType: it.MediaType, PosterURL: it.PosterURL, VideoURL: it.VideoURL, PrepareError: it.PrepareError,
-		}
+		one := model.ExternalSyncItem{ExternalID: it.ExternalID, TweetID: it.TweetID, Kind: it.Kind, Name: it.Name, Text: it.Text, Note: it.Note, URL: it.URL, AuthorHandle: it.AuthorHandle, AuthorName: it.AuthorName, CreatedAt: it.CreatedAt, CreatedAtMs: it.CreatedAtMs, FolderName: it.FolderName, Tags: it.Tags, MediaTotal: it.MediaTotal, MediaType: it.MediaType, PosterURL: it.PosterURL, VideoURL: it.VideoURL, PrepareError: it.PrepareError}
 		if it.MediaIndex != nil {
 			idx := *it.MediaIndex
 			one.MediaIndex = &idx
@@ -684,7 +653,6 @@ func toCoreSyncBatch(batch bridge.SyncBatch) model.ExternalSyncBatch {
 	}
 	return out
 }
-
 func bridgeErrorFromCore(err error) error {
 	if err == nil {
 		return nil

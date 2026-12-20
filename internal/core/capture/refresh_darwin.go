@@ -5,11 +5,10 @@ package capture
 import (
 	"context"
 	"fmt"
+	"github.com/ebitengine/purego"
 	"os/exec"
 	"sync"
 	"time"
-
-	"github.com/ebitengine/purego"
 )
 
 const kCFStringEncodingUTF8 = 0x08000100

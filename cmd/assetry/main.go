@@ -1,16 +1,15 @@
 package main
 
 import (
+	"assetry/internal/core"
+	"assetry/internal/core/capture"
+	"assetry/internal/core/schema"
+	appui "assetry/internal/ui"
 	"flag"
 	"fmt"
 	"log"
 	"os"
 	"strings"
-
-	"assetry/internal/core"
-	"assetry/internal/core/capture"
-	"assetry/internal/core/schema"
-	appui "assetry/internal/ui"
 )
 
 var selfTestHook func() (handled bool) // 仅 -tags assetry_selftest 注册

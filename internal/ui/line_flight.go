@@ -1,14 +1,13 @@
 package appui
 
 import (
-	"math"
-	"strings"
-	"time"
-
 	"assetry/internal/core/capture"
 	"assetry/internal/core/model"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"math"
+	"strings"
+	"time"
 )
 
 const (
@@ -55,7 +54,6 @@ func FlightEaseInOutCubic(raw float64) float64 {
 	t := -2*raw + 2
 	return 1 - (t*t*t)/2
 }
-
 func FlightSmoothStep(x, a, b float64) float64 {
 	if b <= a {
 		return pick(x >= b, 1.0, 0.0)
@@ -63,7 +61,6 @@ func FlightSmoothStep(x, a, b float64) float64 {
 	t := clampOrd((x-a)/(b-a), 0, 1)
 	return t * t * (3 - 2*t)
 }
-
 func ComputeCaptureFlightFrame(from, to LineRect, baseTilt float32, elapsed time.Duration) (CaptureFlightFrame, bool) {
 	raw := max(0.0, float64(elapsed)/float64(captureFlightDuration))
 	done := raw >= 1
@@ -71,13 +68,8 @@ func ComputeCaptureFlightFrame(from, to LineRect, baseTilt float32, elapsed time
 	kf := float32(k)
 	lerp := func(a, b float32) float32 { return a + (b-a)*kf }
 	radius, inset := lerp(0, LineFrameRadius), LineFrameInset*kf
-	return CaptureFlightFrame{
-		TopX: lerp(from.CenterX(), to.CenterX()), TopY: lerp(from.Y, to.Y) - float32(math.Sin(math.Pi*k))*captureFlightArcPt,
-		W: lerp(from.W, to.W), H: lerp(from.H, to.H), Radius: radius, Inset: inset, InnerRadius: max(float32(0), radius-inset),
-		TiltDeg: baseTilt * kf, ChromeOpacity: float32(FlightSmoothStep(k, 0.35, 1.0)), Progress: k,
-	}, done
+	return CaptureFlightFrame{TopX: lerp(from.CenterX(), to.CenterX()), TopY: lerp(from.Y, to.Y) - float32(math.Sin(math.Pi*k))*captureFlightArcPt, W: lerp(from.W, to.W), H: lerp(from.H, to.H), Radius: radius, Inset: inset, InnerRadius: max(float32(0), radius-inset), TiltDeg: baseTilt * kf, ChromeOpacity: float32(FlightSmoothStep(k, 0.35, 1.0)), Progress: k}, done
 }
-
 func (a *AppController) activeCaptureFlightCount() (n int) {
 	for _, f := range a.lineFlight.flights {
 		when(!f.landed, func() { n++ })
@@ -85,7 +77,6 @@ func (a *AppController) activeCaptureFlightCount() (n int) {
 	return n
 }
 func (a *AppController) isLineCardFlying(uid string) bool { return uid != "" && a.lineFlyingUIDs[uid] }
-
 func (a *AppController) landFlyingCard(uid string, now time.Time) {
 	if uid == "" {
 		return
@@ -99,7 +90,6 @@ func (a *AppController) landFlyingCard(uid string, now time.Time) {
 	when(!notchReduceMotion(), func() { a.nudgeLineCard(key, captureLandNudgeDeg, now) })
 	a.invalidateNotch()
 }
-
 func (a *AppController) afterScreenshotIngest(item *model.AssetItem, from capture.CaptureRect, hasFrom bool) {
 	if item == nil {
 		return
@@ -151,7 +141,6 @@ func (a *AppController) afterScreenshotIngest(item *model.AssetItem, from captur
 	a.invalidateAll()
 	finishQueues()
 }
-
 func (a *AppController) startCaptureFall(pl TilePlacement, item model.AssetItem) {
 	var bmp *ui.Bitmap
 	when(a.bitmaps != nil, func() { bmp = a.bitmaps.getForItem(item) })
@@ -159,7 +148,6 @@ func (a *AppController) startCaptureFall(pl TilePlacement, item model.AssetItem)
 	a.lineFlight.falls = append(a.lineFlight.falls, &activeCaptureFall{pl.UID, bmp, item, cardGlobal, pl.TiltDeg, pl.Kind == LineTilePin, time.Now()})
 	a.showFlightOverlayWindow(a.currentScreenMetrics())
 }
-
 func (a *AppController) showFlightOverlayWindow(metrics ScreenMetrics) {
 	if !a.appReady {
 		return
@@ -175,14 +163,12 @@ func (a *AppController) showFlightOverlayWindow(metrics ScreenMetrics) {
 	orderFrontClothesline(a.lineFlight.win)
 	a.lineFlight.win.Invalidate()
 }
-
 func (a *AppController) cleanupCaptureFlight() {
 	a.lineFlight.flights, a.lineFlight.falls = nil, nil
 	clear(a.lineFlyingUIDs)
 	when(winAlive(a.lineFlight.win), func() { a.lineFlight.win.Hide(); a.lineFlight.win.Destroy() })
 	a.lineFlight.win = nil
 }
-
 func (a *AppController) renderFlightOverlayView(c *ui.Context) {
 	c.Root().Background(ui.Transparent)
 	if len(a.lineFlight.flights) == 0 && len(a.lineFlight.falls) == 0 {
@@ -222,7 +208,6 @@ func (a *AppController) renderFlightOverlayView(c *ui.Context) {
 		})
 	}
 	a.lineFlight.flights = keptFlights
-
 	keptFalls := a.lineFlight.falls[:0]
 	for _, fa := range a.lineFlight.falls {
 		dropY, rotDeg, opacity, done := FallMotionParams(fa.tilt, now.Sub(fa.startedAt))

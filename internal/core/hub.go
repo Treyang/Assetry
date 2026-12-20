@@ -1,6 +1,11 @@
 package core
 
 import (
+	"assetry/internal/core/appconfig"
+	"assetry/internal/core/identity"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"context"
 	"errors"
 	"fmt"
@@ -8,12 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"assetry/internal/core/appconfig"
-	"assetry/internal/core/identity"
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
-	"assetry/internal/core/schema"
 )
 
 func (s *LibraryStore) SetHubPointerPath(path string) { s.hubPointerPath = strings.TrimSpace(path) }
@@ -24,7 +23,6 @@ func (s *LibraryStore) HubDataDir() string {
 	}
 	return s.CurrentLocation.RootPath
 }
-
 func (s *LibraryStore) OpenHub(customDataDir string) error {
 	targetDir := strings.TrimSpace(customDataDir)
 	if targetDir == "" && s.hubPointerPath != "" {
@@ -50,7 +48,6 @@ func (s *LibraryStore) OpenHub(customDataDir string) error {
 	s.IsLibraryReadOnly, s.IsLibraryDisconnected, s.DisconnectedPathText = false, false, ""
 	s.CorruptState, s.PendingInPlaceDelete, s.deleteUndoStack = DatabaseCorruptState{}, nil, nil
 	s.baseItems, s.mounts, s.mountsByID, s.mountsByUID = nil, nil, nil, nil
-
 	if err := s.openHubDatabase(loc); err != nil {
 		var corruptErr *schema.CorruptError
 		if errors.As(err, &corruptErr) {
@@ -74,11 +71,9 @@ func (s *LibraryStore) OpenHub(customDataDir string) error {
 	s.ShowOnboardingWindow = false
 	return nil
 }
-
 func (s *LibraryStore) openHubDatabase(loc libfs.LibraryLocation) error {
 	return s.openSQLiteFile(loc, loc.HubDatabasePath(), "打开全局索引数据库失败")
 }
-
 func (s *LibraryStore) ensureSystemMounts(ctx context.Context, loc libfs.LibraryLocation) error {
 	if s.db == nil {
 		return fmt.Errorf("数据库未打开")
@@ -153,7 +148,6 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`, identity.NewULID(now), s
 	}
 	return err
 }
-
 func (s *LibraryStore) MountForItem(item model.AssetItem) (model.Mount, bool) {
 	if item.MountID > 0 && s.mountsByID != nil {
 		if m := s.mountsByID[item.MountID]; m != nil {
@@ -167,7 +161,6 @@ func (s *LibraryStore) MountForItem(item model.AssetItem) (model.Mount, bool) {
 	}
 	return model.Mount{}, false
 }
-
 func (s *LibraryStore) MountRootForItem(item model.AssetItem) (string, bool) {
 	if m, ok := s.MountForItem(item); ok && m.State != model.MountStateRemoved && m.RootPath != "" {
 		return m.RootPath, true
@@ -177,14 +170,12 @@ func (s *LibraryStore) MountRootForItem(item model.AssetItem) (string, bool) {
 	}
 	return "", false
 }
-
 func (s *LibraryStore) isItemMountOffline(item model.AssetItem) bool {
 	if m, ok := s.MountForItem(item); ok {
 		return m.State != model.MountStateOnline
 	}
 	return s.hubMode && (item.MountID > 0 || item.MountUID != "" || item.RelativePath != "")
 }
-
 func (s *LibraryStore) checkItemMountPerm(item model.AssetItem, trash bool) error {
 	action := "编辑"
 	if trash {
@@ -204,14 +195,12 @@ func (s *LibraryStore) checkItemMountPerm(item model.AssetItem, trash bool) erro
 	}
 	return nil
 }
-
 func (s *LibraryStore) checkItemDeletable(item model.AssetItem) error {
 	return s.checkItemMountPerm(item, true)
 }
 func (s *LibraryStore) checkItemMetadataWritable(item model.AssetItem) error {
 	return s.checkItemMountPerm(item, false)
 }
-
 func (s *LibraryStore) ItemAbsPath(item model.AssetItem) string {
 	if item.RelativePath != "" {
 		if root, ok := s.MountRootForItem(item); ok {
@@ -220,7 +209,6 @@ func (s *LibraryStore) ItemAbsPath(item model.AssetItem) string {
 	}
 	return ""
 }
-
 func (s *LibraryStore) ItemByURI(rawURI string) (model.AssetItem, bool) {
 	libUID, itemUID, err := identity.ParseAssetURI(rawURI)
 	if err != nil {
@@ -237,7 +225,6 @@ func (s *LibraryStore) ItemByURI(rawURI string) (model.AssetItem, bool) {
 	}
 	return s.ItemByUID(itemUID)
 }
-
 func (s *LibraryStore) systemMountByKind(kind model.MountKind) (model.Mount, bool) {
 	for _, m := range s.mounts {
 		if m.Kind == kind && m.State != model.MountStateRemoved {
@@ -246,14 +233,12 @@ func (s *LibraryStore) systemMountByKind(kind model.MountKind) (model.Mount, boo
 	}
 	return model.Mount{}, false
 }
-
 func (s *LibraryStore) InboxMount() (model.Mount, bool) {
 	return s.systemMountByKind(model.MountKindSystemInbox)
 }
 func (s *LibraryStore) CollectionsMount() (model.Mount, bool) {
 	return s.systemMountByKind(model.MountKindSystemCollections)
 }
-
 func (s *LibraryStore) ScreenshotsMount() (model.Mount, bool) {
 	if m, ok := s.systemMountByKind(model.MountKindSystemScreenshots); ok {
 		return m, true
@@ -269,7 +254,6 @@ func (s *LibraryStore) ScreenshotsMount() (model.Mount, bool) {
 	}
 	return model.Mount{}, false
 }
-
 func (s *LibraryStore) isScreenshotsMount(m model.Mount) bool {
 	if m.Kind == model.MountKindSystemScreenshots {
 		return true
@@ -280,7 +264,6 @@ func (s *LibraryStore) isScreenshotsMount(m model.Mount) bool {
 	}
 	return false
 }
-
 func (s *LibraryStore) reloadItemsFromDB() error {
 	items, err := s.loadItems()
 	if err != nil {
@@ -290,7 +273,6 @@ func (s *LibraryStore) reloadItemsFromDB() error {
 	s.invalidateSearchCache()
 	return nil
 }
-
 func (s *LibraryStore) newDBStore() *dbStore {
 	var mounts map[int64]model.Mount
 	if len(s.mountsByID) > 0 {
@@ -361,7 +343,6 @@ func (s *LibraryStore) MigrateHubDataDir(newRawDir string) error {
 	s.notifyMain(model.NoticeInfo, fmt.Sprintf("数据目录已迁移至：%s（旧目录未删除，确认无遗漏后可自行清理）", target))
 	return nil
 }
-
 func (s *LibraryStore) validateHubDataDirTarget(rawDir string) (string, error) {
 	trimmed := strings.TrimSpace(rawDir)
 	if trimmed == "" {
@@ -412,7 +393,6 @@ func (s *LibraryStore) validateHubDataDirTarget(rawDir string) (string, error) {
 	}
 	return realTarget, nil
 }
-
 func checkForbiddenHubDataDir(realTarget string) error {
 	clean := filepath.Clean(realTarget)
 	forbiddenExact := []string{string(filepath.Separator)}
@@ -434,14 +414,12 @@ func checkForbiddenHubDataDir(realTarget string) error {
 		}
 	}
 	for _, tree := range forbiddenTrees {
-		rel, err := filepath.Rel(filepath.Clean(resolve(tree)), clean)
-		if err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))) {
+		if rel, err := filepath.Rel(filepath.Clean(resolve(tree)), clean); err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))) {
 			return fmt.Errorf("不支持把数据目录放在系统受保护目录内: %s", realTarget)
 		}
 	}
 	return nil
 }
-
 func copyHubDataDir(srcRoot, dstRoot string) error {
 	if err := os.MkdirAll(dstRoot, 0o755); err != nil {
 		return fmt.Errorf("创建新数据目录失败: %w", err)
@@ -490,7 +468,6 @@ func copyHubDataDir(srcRoot, dstRoot string) error {
 	}
 	return nil
 }
-
 func verifyHubDataDirCopy(srcRoot, dstRoot string) error {
 	for _, name := range hubDataDirEntryNames {
 		src := filepath.Join(srcRoot, name)

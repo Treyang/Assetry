@@ -1,32 +1,23 @@
 package core
 
 import (
-	"context"
-	"errors"
-	"fmt"
-	"os"
-	"path"
-	"path/filepath"
-	"strings"
-	"time"
-
 	"assetry/internal/core/identity"
 	"assetry/internal/core/ingest"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"assetry/internal/core/schema"
+	"context"
+	"errors"
+	"fmt"
 	"github.com/egoist/mygo/plugins/sqlite"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
 )
 
-var editableTextExts = map[string]bool{
-	".md": true, ".markdown": true, ".txt": true, ".json": true, ".jsonc": true, ".yaml": true, ".yml": true,
-	".toml": true, ".go": true, ".js": true, ".mjs": true, ".cjs": true, ".ts": true, ".tsx": true, ".jsx": true,
-	".py": true, ".html": true, ".htm": true, ".css": true, ".scss": true, ".less": true, ".sql": true,
-	".sh": true, ".zsh": true, ".bash": true, ".xml": true, ".csv": true, ".tsv": true, ".log": true,
-	".ini": true, ".conf": true, ".cfg": true, ".rb": true, ".java": true, ".c": true, ".h": true,
-	".cpp": true, ".hpp": true, ".swift": true, ".rs": true, ".php": true, ".kt": true, ".lua": true,
-	".tex": true, ".r": true, ".pl": true, ".vue": true, ".svelte": true,
-}
+var editableTextExts = map[string]bool{".md": true, ".markdown": true, ".txt": true, ".json": true, ".jsonc": true, ".yaml": true, ".yml": true, ".toml": true, ".go": true, ".js": true, ".mjs": true, ".cjs": true, ".ts": true, ".tsx": true, ".jsx": true, ".py": true, ".html": true, ".htm": true, ".css": true, ".scss": true, ".less": true, ".sql": true, ".sh": true, ".zsh": true, ".bash": true, ".xml": true, ".csv": true, ".tsv": true, ".log": true, ".ini": true, ".conf": true, ".cfg": true, ".rb": true, ".java": true, ".c": true, ".h": true, ".cpp": true, ".hpp": true, ".swift": true, ".rs": true, ".php": true, ".kt": true, ".lua": true, ".tex": true, ".r": true, ".pl": true, ".vue": true, ".svelte": true}
 
 func (s *LibraryStore) CanEditItemText(item model.AssetItem) bool {
 	if s == nil || s.db == nil || s.IsLibraryReadOnly || item.RelativePath == "" || item.Space == model.ItemSpaceCollection ||
@@ -38,7 +29,6 @@ func (s *LibraryStore) CanEditItemText(item model.AssetItem) bool {
 	}
 	return !s.hubMode && s.CurrentLocation != nil
 }
-
 func (s *LibraryStore) workbenchMountWritable(mountUID string) (model.Mount, error) {
 	if err := s.requireDBWritable("执行文件夹操作"); err != nil {
 		return model.Mount{}, err
@@ -52,7 +42,6 @@ func (s *LibraryStore) workbenchMountWritable(mountUID string) (model.Mount, err
 	}
 	return m, nil
 }
-
 func (s *LibraryStore) checkWorkbenchItemWritable(item model.AssetItem) error {
 	if err := s.requireDBWritable("编辑文件"); err != nil {
 		return err
@@ -60,13 +49,11 @@ func (s *LibraryStore) checkWorkbenchItemWritable(item model.AssetItem) error {
 	if item.RelativePath == "" || item.Space == model.ItemSpaceCollection {
 		return fmt.Errorf("该条目不是挂载空间内的文件，无法编辑")
 	}
-	m, ok := s.MountForItem(item)
-	if !ok || m.State != model.MountStateOnline || !m.Capability.CanWrite() {
+	if m, ok := s.MountForItem(item); !ok || m.State != model.MountStateOnline || !m.Capability.CanWrite() {
 		return fmt.Errorf("条目所属文件夹缺失、离线或只读保护，编辑操作已拦截")
 	}
 	return nil
 }
-
 func (s *LibraryStore) itemByMountRelPath(mountID int64, relPath string) (model.AssetItem, bool) {
 	if mountID > 0 && relPath != "" {
 		for i := range s.baseItems {
@@ -77,7 +64,6 @@ func (s *LibraryStore) itemByMountRelPath(mountID int64, relPath string) (model.
 	}
 	return model.AssetItem{}, false
 }
-
 func sanitizeWorkbenchFileStem(raw string) string {
 	var b strings.Builder
 	for _, r := range raw {
@@ -216,12 +202,7 @@ func (s *LibraryStore) createAuthoredFile(spec authoredFileSpec) (model.AssetIte
 func (s *LibraryStore) rollbackAuthoredFile(ctx context.Context, ds *dbStore, inserted model.AssetItem, absPath string) error {
 	var errs []string
 	if id := itemDBID(inserted); id > 0 {
-		if _, err := ds.db.Transaction(ctx, []sqlite.Statement{
-			{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
-			{SQL: `DELETE FROM item_tags WHERE item_id = ?`, Args: []any{id}},
-			{SQL: `DELETE FROM ocr_text WHERE item_id = ?`, Args: []any{id}},
-			{SQL: `DELETE FROM items WHERE id = ?`, Args: []any{id}},
-		}); err != nil {
+		if _, err := ds.db.Transaction(ctx, []sqlite.Statement{{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}}, {SQL: `DELETE FROM item_tags WHERE item_id = ?`, Args: []any{id}}, {SQL: `DELETE FROM ocr_text WHERE item_id = ?`, Args: []any{id}}, {SQL: `DELETE FROM items WHERE id = ?`, Args: []any{id}}}); err != nil {
 			errs = append(errs, err.Error())
 		}
 	}
@@ -420,10 +401,7 @@ func (s *LibraryStore) persistEditedTextItem(item model.AssetItem, relPath strin
 	if err != nil {
 		return err
 	}
-	stmts := append([]sqlite.Statement{{
-		SQL:  `UPDATE items SET size = ?, mtime = ?, sha256 = ?, body = ?, asset_tier = ?, tier_locked = ?, updated_at = ? WHERE id = ?`,
-		Args: []any{snap.Size, snap.MtimeNs / int64(time.Millisecond), snap.Sha256, schema.NullableString(body), nullableTier(tier), boolToInt(tierLocked), s.nowFn().UnixMilli(), id},
-	}}, fts...)
+	stmts := append([]sqlite.Statement{{SQL: `UPDATE items SET size = ?, mtime = ?, sha256 = ?, body = ?, asset_tier = ?, tier_locked = ?, updated_at = ? WHERE id = ?`, Args: []any{snap.Size, snap.MtimeNs / int64(time.Millisecond), snap.Sha256, schema.NullableString(body), nullableTier(tier), boolToInt(tierLocked), s.nowFn().UnixMilli(), id}}}, fts...)
 	if _, err := ds.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("更新条目与搜索索引失败: %w", err)
 	}
@@ -498,10 +476,7 @@ func (s *LibraryStore) persistRenamedItem(item model.AssetItem, newRelPath, newA
 	if err != nil {
 		return err
 	}
-	stmts := append([]sqlite.Statement{{
-		SQL:  `UPDATE items SET rel_path = ?, name = ?, ext = ?, kind = ?, body = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`,
-		Args: []any{newRelPath, title, ext, string(kind), schema.NullableString(body), info.Size(), info.ModTime().UnixMilli(), inode, s.nowFn().UnixMilli(), id},
-	}}, fts...)
+	stmts := append([]sqlite.Statement{{SQL: `UPDATE items SET rel_path = ?, name = ?, ext = ?, kind = ?, body = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`, Args: []any{newRelPath, title, ext, string(kind), schema.NullableString(body), info.Size(), info.ModTime().UnixMilli(), inode, s.nowFn().UnixMilli(), id}}}, fts...)
 	if _, err := ds.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("更新重命名条目失败: %w", err)
 	}

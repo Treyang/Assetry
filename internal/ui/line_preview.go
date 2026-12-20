@@ -1,17 +1,16 @@
 package appui
 
 import (
+	"assetry/internal/core/model"
 	"fmt"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/ui"
 	"math"
 	"os"
 	"slices"
 	"strings"
 	"time"
-
-	"assetry/internal/core/model"
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
-	"github.com/egoist/mygo/ui"
 )
 
 const (
@@ -33,8 +32,7 @@ type linePreviewState struct {
 func ComputePreviewCardSize(imgW, imgH, availW, availH float32) (cardW, cardH, photoW, photoH float32) {
 	aw, ah := posOr(availW, float32(1440)), posOr(availH, float32(875))
 	maxW := max(float32(240), min(aw*0.80, float32(1280))-LineFrameInset*2)
-	maxH := max(float32(180), min(ah*0.78, float32(860))-LineFrameInset*2-linePreviewToolbarHeight-linePreviewToolbarGap)
-	if imgW <= 0 || imgH <= 0 {
+	if maxH := max(float32(180), min(ah*0.78, float32(860))-LineFrameInset*2-linePreviewToolbarHeight-linePreviewToolbarGap); imgW <= 0 || imgH <= 0 {
 		photoW, photoH = min(maxW, float32(720)), min(maxH, float32(480))
 	} else {
 		scale := min(float32(2.0), min(maxW/imgW, maxH/imgH))
@@ -42,7 +40,6 @@ func ComputePreviewCardSize(imgW, imgH, availW, availH float32) (cardW, cardH, p
 	}
 	return photoW + LineFrameInset*2, photoH + LineFrameInset*2, photoW, photoH
 }
-
 func (a *AppController) collectLinePreviewUIDs() []string {
 	layout := a.buildLineLayout(posOr(a.lineScreenW, float32(1440)))
 	out, seen := make([]string, 0, len(layout.Placements)), make(map[string]bool, len(layout.Placements))
@@ -53,7 +50,6 @@ func (a *AppController) collectLinePreviewUIDs() []string {
 	}
 	return out
 }
-
 func (a *AppController) openLinePreview(uid string) bool {
 	if uid = strings.TrimSpace(uid); uid == "" {
 		return false
@@ -85,7 +81,6 @@ func (a *AppController) openLinePreview(uid string) bool {
 	})
 	return true
 }
-
 func (a *AppController) loadLinePreviewBitmap(item model.AssetItem) {
 	p := strings.TrimSpace(pick(item.Kind == model.AssetKindImage && strings.TrimSpace(item.LocalFilePath) != "", item.LocalFilePath, item.ThumbPath))
 	if p == "" {
@@ -98,7 +93,6 @@ func (a *AppController) loadLinePreviewBitmap(item model.AssetItem) {
 	a.linePreview.bmpPath, a.linePreview.bmp = p, decodeScaledBitmapFile(p, linePreviewMaxPixels, linePreviewMaxFileBytes)
 	when(a.linePreview.bmp == nil && a.bitmaps != nil, func() { a.linePreview.bmp = a.bitmaps.getForItem(item) })
 }
-
 func decodeScaledBitmapFile(p string, maxPixels int, maxBytes int64) *ui.Bitmap {
 	if p == "" {
 		return nil
@@ -113,7 +107,6 @@ func decodeScaledBitmapFile(p string, maxPixels int, maxBytes int64) *ui.Bitmap 
 	bmp, _ := ui.DecodeBitmapScaled(raw, maxPixels)
 	return bmp
 }
-
 func (a *AppController) stepLinePreview(step int) bool {
 	if !a.linePreview.open || len(a.linePreview.uids) <= 1 {
 		return false
@@ -133,7 +126,6 @@ func (a *AppController) stepLinePreview(step int) bool {
 	when(winAlive(a.linePreview.win), func() { a.linePreview.win.Invalidate() })
 	return true
 }
-
 func (a *AppController) closeLinePreview() {
 	if !a.linePreview.open && !winAlive(a.linePreview.win) {
 		return
@@ -146,7 +138,6 @@ func (a *AppController) cleanupLinePreview() {
 	when(winAlive(a.linePreview.win), func() { a.linePreview.win.Destroy() })
 	a.linePreview.win = nil
 }
-
 func (a *AppController) renderLinePreviewView(c *ui.Context) {
 	if !a.linePreview.open {
 		return
@@ -212,7 +203,6 @@ func (a *AppController) renderLinePreviewView(c *ui.Context) {
 		} else if frame.Clicked() {
 			cardHit = true
 		}
-
 		idx, total := max(0, slices.Index(a.linePreview.uids, a.linePreview.uid)), len(a.linePreview.uids)
 		_, sub := glassTextColors(dark)
 		barW := pick(total > 1, float32(360), float32(300))
@@ -239,7 +229,6 @@ func (a *AppController) renderLinePreviewView(c *ui.Context) {
 	})
 	when(backdrop.Clicked() && !cardHit && !toolbarHit, a.closeLinePreview)
 }
-
 func (a *AppController) renderPreviewPillBtn(c *ui.Context, key, label string, enabled, dark bool) ui.Element {
 	bg, fg := pick(dark, ui.RGBA(255, 255, 255, 0.14), ui.RGBA(0, 0, 0, 0.08)), pick(dark, ui.Hex("#F5F5F7"), ui.Hex("#1D1D1F"))
 	when(!enabled, func() { fg = fg.Alpha(0.35) })

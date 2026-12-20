@@ -34,7 +34,6 @@ type systemProxy struct {
 func (p systemProxy) manualProxyEnabled() bool {
 	return p.httpEnabled || p.httpsEnabled || p.socksEnabled
 }
-
 func (p systemProxy) matchesException(host string) bool {
 	l := strings.ToLower(strings.Trim(host, "[]"))
 	ip := net.ParseIP(l)
@@ -49,7 +48,6 @@ func (p systemProxy) matchesException(host string) bool {
 	}
 	return false
 }
-
 func (p systemProxy) proxyForURL(target *url.URL) *url.URL {
 	host, port := "", 0
 	if target.Scheme == "https" && p.httpsEnabled {
@@ -65,14 +63,12 @@ func (p systemProxy) proxyForURL(target *url.URL) *url.URL {
 	}
 	return nil
 }
-
 func buildProxyURL(scheme, host string, port int) *url.URL {
 	if host = strings.TrimSpace(host); host == "" || port < 1 || port > 65535 {
 		return nil
 	}
 	return &url.URL{Scheme: scheme, Host: net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))}
 }
-
 func parseScutilProxy(output string) systemProxy {
 	var cfg systemProxy
 	inEx := false
@@ -127,7 +123,6 @@ func parseScutilProxy(output string) systemProxy {
 	}
 	return cfg
 }
-
 func parseProxyException(raw string) (proxyRule, bool) {
 	v := strings.TrimSpace(strings.TrimSuffix(raw, ","))
 	if v == "" || strings.ContainsAny(v, "<>") {
@@ -143,7 +138,6 @@ func parseProxyException(raw string) (proxyRule, bool) {
 	}
 	return proxyRule{host: strings.ToLower(strings.Trim(v, "[]"))}, true
 }
-
 func runScutilProxy(ctx context.Context, path string, timeout time.Duration) (string, error) {
 	if path == "" {
 		path = defaultScutilPath
@@ -159,7 +153,6 @@ func runScutilProxy(ctx context.Context, path string, timeout time.Duration) (st
 	}
 	return string(out), nil
 }
-
 func (f *ImageFetcher) systemProxyConfig(ctx context.Context) (systemProxy, bool) {
 	f.proxyMu.Lock()
 	defer f.proxyMu.Unlock()
@@ -173,7 +166,6 @@ func (f *ImageFetcher) systemProxyConfig(ctx context.Context) (systemProxy, bool
 	}
 	return f.proxyCache, f.proxyCacheOK
 }
-
 func (f *ImageFetcher) proxyForRequest(ctx context.Context, target *url.URL) (*url.URL, bool) {
 	if f.envProxyOverride != nil {
 		return f.envProxyOverride(target), false

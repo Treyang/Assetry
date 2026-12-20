@@ -1,6 +1,10 @@
 package facade
 
 import (
+	"assetry/internal/core"
+	"assetry/internal/core/identity"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 	"bytes"
 	"errors"
 	"io"
@@ -13,11 +17,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"assetry/internal/core"
-	"assetry/internal/core/identity"
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
 )
 
 const (
@@ -45,14 +44,12 @@ type (
 func newMediaFileCache() *mediaFileCache {
 	return &mediaFileCache{entries: make(map[string]*mediaCacheEntry, 64)}
 }
-
 func statDevIno(info os.FileInfo) (uint64, uint64, bool) {
 	if st, ok := info.Sys().(*syscall.Stat_t); ok && st != nil {
 		return uint64(st.Dev), st.Ino, true
 	}
 	return 0, 0, false
 }
-
 func (c *mediaFileCache) getVerified(path string, info os.FileInfo) (*mediaCacheEntry, bool) {
 	dev, ino, ok := statDevIno(info)
 	if c == nil || !ok {
@@ -63,7 +60,6 @@ func (c *mediaFileCache) getVerified(path string, info os.FileInfo) (*mediaCache
 	c.mu.RUnlock()
 	return e, e != nil && e.dev == dev && e.ino == ino && e.size == info.Size() && e.mtimeNs == info.ModTime().UnixNano()
 }
-
 func (c *mediaFileCache) put(path string, e *mediaCacheEntry) {
 	if c == nil || e == nil || int64(len(e.data)) > mediaCacheMaxFileBytes {
 		return
@@ -76,12 +72,9 @@ func (c *mediaFileCache) put(path string, e *mediaCacheEntry) {
 	if len(c.entries) >= mediaCacheMaxEntries || c.totalBytes+int64(len(e.data)) > mediaCacheMaxTotalBytes {
 		c.entries, c.totalBytes = make(map[string]*mediaCacheEntry, 64), 0
 	}
-	c.entries[path] = e
-	c.totalBytes += int64(len(e.data))
+	c.entries[path], c.totalBytes = e, c.totalBytes+int64(len(e.data))
 }
-
 func NewMediaHandler(s *Service) http.Handler { return http.HandlerFunc(s.serveMedia) }
-
 func serveMediaBytes(w http.ResponseWriter, r *http.Request, route, target string, e *mediaCacheEntry) {
 	setMediaSecurityHeaders(w, route, target, e.dangerous, e.contentType)
 	if r.Header.Get("Range") == "" && r.Header.Get("If-Modified-Since") == "" && r.Header.Get("If-None-Match") == "" {
@@ -95,7 +88,6 @@ func serveMediaBytes(w http.ResponseWriter, r *http.Request, route, target strin
 	}
 	http.ServeContent(w, r, filepath.Base(target), e.modTime, bytes.NewReader(e.data))
 }
-
 func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -139,44 +131,43 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 		writeMediaNotFound(w)
 		return
 	}
-	if info.Size() <= mediaCacheMaxFileBytes {
-		if dev, ino, hasID := statDevIno(info); hasID {
-			if data, rerr := io.ReadAll(f); rerr == nil {
-				e := &mediaCacheEntry{dev: dev, ino: ino, size: info.Size(), mtimeNs: info.ModTime().UnixNano(), modTime: info.ModTime(), contentType: detectMediaContentType(target, data), dangerous: isDangerousWebBytes(target, data), data: data}
-				s.mediaCache.put(target, e)
-				serveMediaBytes(w, r, route, target, e)
-				return
+	if dev, ino, hasID := statDevIno(info); hasID && info.Size() <= mediaCacheMaxFileBytes {
+		if data, rerr := io.ReadAll(f); rerr == nil {
+			ct := mime.TypeByExtension(filepath.Ext(target))
+			if ct == "" {
+				ct = http.DetectContentType(data[:min(len(data), 512)])
 			}
-			_, _ = f.Seek(0, io.SeekStart)
+			e := &mediaCacheEntry{dev: dev, ino: ino, size: info.Size(), mtimeNs: info.ModTime().UnixNano(), modTime: info.ModTime(), contentType: ct, dangerous: isDangerousWebBytes(target, data), data: data}
+			s.mediaCache.put(target, e)
+			serveMediaBytes(w, r, route, target, e)
+			return
 		}
+		_, _ = f.Seek(0, io.SeekStart)
 	}
-	setMediaSecurityHeaders(w, route, target, isDangerousWebAsset(target, f), "")
+	var head [512]byte
+	var headSlice []byte
+	if filepath.Ext(target) == "" {
+		n, _ := f.Read(head[:])
+		_, _ = f.Seek(0, io.SeekStart)
+		headSlice = head[:n]
+	}
+	setMediaSecurityHeaders(w, route, target, isDangerousWebBytes(target, headSlice), "")
 	http.ServeContent(w, r, filepath.Base(target), info.ModTime(), f)
 }
-
 func setMediaSecurityHeaders(w http.ResponseWriter, route, target string, dangerous bool, contentType string) {
-	if route == "web" {
+	switch {
+	case route == "web":
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob: assetry-media:; media-src data: blob: assetry-media:; font-src data: assetry-media:; connect-src 'none'; sandbox allow-scripts")
-	} else if strings.EqualFold(filepath.Ext(target), ".svg") {
+	case strings.EqualFold(filepath.Ext(target), ".svg"):
 		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
-	} else if dangerous {
+	case dangerous:
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	} else if contentType != "" {
+	case contentType != "":
 		w.Header().Set("Content-Type", contentType)
 	}
 }
-
-func detectMediaContentType(target string, data []byte) string {
-	if ext := filepath.Ext(target); ext != "" {
-		if ct := mime.TypeByExtension(ext); ct != "" {
-			return ct
-		}
-	}
-	return http.DetectContentType(data[:min(len(data), 512)])
-}
-
 func isDangerousWebBytes(target string, data []byte) bool {
 	switch strings.ToLower(filepath.Ext(target)) {
 	case ".html", ".htm", ".xhtml", ".svg", ".js", ".mjs", ".xml":
@@ -184,47 +175,29 @@ func isDangerousWebBytes(target string, data []byte) bool {
 	case "":
 		if n := min(len(data), 512); n > 0 {
 			ct, trim := strings.ToLower(http.DetectContentType(data[:n])), strings.ToLower(strings.TrimSpace(string(data[:n])))
-			return strings.Contains(ct, "html") || strings.Contains(ct, "xml") || strings.Contains(ct, "javascript") || strings.Contains(ct, "svg") ||
-				strings.HasPrefix(trim, "<svg") || strings.HasPrefix(trim, "<!doctype") || strings.HasPrefix(trim, "<html")
+			return strings.Contains(ct, "html") || strings.Contains(ct, "xml") || strings.Contains(ct, "javascript") || strings.Contains(ct, "svg") || strings.HasPrefix(trim, "<svg") || strings.HasPrefix(trim, "<!doctype") || strings.HasPrefix(trim, "<html")
 		}
 	}
 	return false
 }
-
-func isDangerousWebAsset(target string, f *os.File) bool {
-	if filepath.Ext(target) != "" {
-		return isDangerousWebBytes(target, nil)
-	}
-	var head [512]byte
-	n, _ := f.Read(head[:])
-	_, _ = f.Seek(0, io.SeekStart)
-	return isDangerousWebBytes("", head[:n])
-}
-
 func parseMediaPath(r *http.Request) (route, uid string, ok bool) {
 	if r.URL == nil {
 		return "", "", false
 	}
-	host, p := strings.TrimSpace(r.URL.Host), strings.Trim(r.URL.Path, "/")
-	if host != "" {
+	if host, p := strings.TrimSpace(r.URL.Host), strings.Trim(r.URL.Path, "/"); host != "" {
 		if strings.IndexByte(p, '/') >= 0 {
 			return "", "", false
 		}
 		route, uid = host, p
-	} else {
-		sep := strings.IndexByte(p, '/')
-		if sep <= 0 || sep >= len(p)-1 || strings.IndexByte(p[sep+1:], '/') >= 0 {
-			return "", "", false
-		}
+	} else if sep := strings.IndexByte(p, '/'); sep > 0 && sep < len(p)-1 && strings.IndexByte(p[sep+1:], '/') < 0 {
 		route, uid = p[:sep], p[sep+1:]
-	}
-	route = strings.ToLower(route)
-	if (route != "item" && route != "thumb" && route != "web") || uid == "" || uid == "." || uid == ".." || strings.ContainsAny(uid, `/\`) {
+	} else {
 		return "", "", false
 	}
-	return route, uid, true
+	route = strings.ToLower(route)
+	ok = (route == "item" || route == "thumb" || route == "web") && uid != "" && uid != "." && uid != ".." && !strings.ContainsAny(uid, `/\`)
+	return route, uid, ok
 }
-
 func (s *Service) resolveMediaLockFree(route, rawUID string) (string, bool, *mediaCacheEntry, error) {
 	if s.store == nil {
 		return "", false, nil, errMediaNotFound
@@ -246,8 +219,7 @@ func (s *Service) resolveMediaLockFree(route, rawUID string) (string, bool, *med
 		t, c, err := s.verifyMediaEntryFileCached(snap, entry)
 		return t, false, c, err
 	case "web":
-		switch strings.ToLower(filepath.Ext(entry.LocalFilePath)) {
-		case ".html", ".htm", ".xhtml":
+		if ext := strings.ToLower(filepath.Ext(entry.LocalFilePath)); ext == ".html" || ext == ".htm" || ext == ".xhtml" {
 			t, c, err := s.verifyMediaEntryFileCached(snap, entry)
 			return t, false, c, err
 		}
@@ -269,7 +241,6 @@ func (s *Service) resolveMediaLockFree(route, rawUID string) (string, bool, *med
 	}
 	return "", false, nil, errMediaNotFound
 }
-
 func (s *Service) verifyMediaEntryFileCached(snap *core.MediaSnapshot, entry core.MediaEntry) (string, *mediaCacheEntry, error) {
 	absPath := entry.LocalFilePath
 	if absPath == "" {
@@ -287,7 +258,6 @@ func (s *Service) verifyMediaEntryFileCached(snap *core.MediaSnapshot, entry cor
 	}
 	return "", nil, errMediaNotFound
 }
-
 func targetWithinResolvedRoot(resolvedRoot, target string) bool {
 	if resolvedRoot == "" || strings.TrimSpace(target) == "" {
 		return false
@@ -299,17 +269,14 @@ func targetWithinResolvedRoot(resolvedRoot, target string) bool {
 	rel, err := filepath.Rel(resolvedRoot, filepath.Clean(realTarget))
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
-
 func regularFileWithin(root, target string) bool {
 	info, err := os.Lstat(target)
 	return err == nil && info.Mode().IsRegular() && pathWithinRoot(root, target)
 }
-
 func pathWithinRoot(root, target string) bool {
 	within, err := libfs.RealPathWithin(root, target)
 	return strings.TrimSpace(root) != "" && strings.TrimSpace(target) != "" && err == nil && within
 }
-
 func writeMediaNotFound(w http.ResponseWriter) {
 	http.Error(w, "媒体资源不存在", http.StatusNotFound)
 }

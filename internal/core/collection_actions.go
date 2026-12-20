@@ -1,12 +1,17 @@
 package core
 
 import (
+	"assetry/internal/core/identity"
+	"assetry/internal/core/ingest"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo/plugins/sqlite"
 	"os"
 	"path"
 	"path/filepath"
@@ -14,12 +19,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
-
-	"assetry/internal/core/identity"
-	"assetry/internal/core/ingest"
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
-	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 var collectionActionTempSeq atomic.Int64
@@ -64,11 +63,7 @@ func (s *LibraryStore) CreateCollectionNote(title, body, sourceURL string, tags 
 		kind = model.AssetKindLink
 	}
 	now := s.nowFn()
-	item := model.AssetItem{
-		Title: trimmedTitle, Kind: kind, Note: trimmedBody, Tags: normalizeCollectionTags(tags), SourceURL: canonicalURL,
-		OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.18, CreatedAt: now, UpdatedAt: now,
-		ThumbStatus: model.OCRStatusNotApplicable, Space: model.ItemSpaceCollection,
-	}
+	item := model.AssetItem{Title: trimmedTitle, Kind: kind, Note: trimmedBody, Tags: normalizeCollectionTags(tags), SourceURL: canonicalURL, OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.18, CreatedAt: now, UpdatedAt: now, ThumbStatus: model.OCRStatusNotApplicable, Space: model.ItemSpaceCollection}
 	if kind == model.AssetKindNote {
 		item.BodyRuneCount, item.BodyBytes, bodyForFTS = utf8.RuneCountInString(trimmedBody), len(trimmedBody), trimmedBody
 	}
@@ -79,7 +74,6 @@ func (s *LibraryStore) CreateCollectionNote(title, body, sourceURL string, tags 
 	s.EnqueueNewCollectionAISummary([]string{saved.ID})
 	return saved, nil
 }
-
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if strings.TrimSpace(v) != "" {
@@ -88,7 +82,6 @@ func firstNonEmpty(vals ...string) string {
 	}
 	return ""
 }
-
 func collectionNoteTitleFromBody(body string) string {
 	t := strings.TrimSpace(body)
 	if idx := strings.IndexAny(t, "\r\n"); idx >= 0 {
@@ -96,7 +89,6 @@ func collectionNoteTitleFromBody(body string) string {
 	}
 	return model.TruncateRunes(t, 28)
 }
-
 func collectionNoteTitleFromURL(rawURL string) string {
 	parsed, ok := model.ParseHTTPURL(strings.TrimSpace(rawURL))
 	if !ok {
@@ -108,7 +100,6 @@ func collectionNoteTitleFromURL(rawURL string) string {
 	}
 	return model.TruncateRunes(host, 48)
 }
-
 func normalizeCollectionTags(tags []string) []string {
 	out, seen := make([]string, 0, len(tags)), make(map[string]bool, len(tags))
 	for _, raw := range tags {
@@ -123,7 +114,6 @@ func normalizeCollectionTags(tags []string) []string {
 	}
 	return out
 }
-
 func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string) (SaveToAssetResult, error) {
 	var result SaveToAssetResult
 	if err := s.requireDBWritable("转存为资产"); err != nil {
@@ -253,13 +243,7 @@ func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string)
 		if plan.kind == model.AssetKindImage {
 			thumbSt = model.OCRStatusPending
 		}
-		item := model.AssetItem{
-			Title: plan.title, Kind: plan.kind, Note: plan.note, Tags: append([]string(nil), plan.tags...), SourceURL: plan.sourceURL,
-			OCR: plan.ocr, AspectRatio: plan.aspectRatio, PixelWidth: plan.pixelWidth, PixelHeight: plan.pixelHeight,
-			LocalFilePath: plan.placedPath, CreatedAt: now, UpdatedAt: now, Storage: "in_place", RelativePath: plan.placedRelPath,
-			Sha256: sha, ThumbStatus: thumbSt, SizeBytes: info.Size(), Ext: plan.placedExt, MountID: target.ID, MountUID: target.UID,
-			Space: model.ItemSpaceMount, AssetTier: model.AssetTierAsset, TierLocked: true,
-		}
+		item := model.AssetItem{Title: plan.title, Kind: plan.kind, Note: plan.note, Tags: append([]string(nil), plan.tags...), SourceURL: plan.sourceURL, OCR: plan.ocr, AspectRatio: plan.aspectRatio, PixelWidth: plan.pixelWidth, PixelHeight: plan.pixelHeight, LocalFilePath: plan.placedPath, CreatedAt: now, UpdatedAt: now, Storage: "in_place", RelativePath: plan.placedRelPath, Sha256: sha, ThumbStatus: thumbSt, SizeBytes: info.Size(), Ext: plan.placedExt, MountID: target.ID, MountUID: target.UID, Space: model.ItemSpaceMount, AssetTier: model.AssetTierAsset, TierLocked: true}
 		if plan.kind == model.AssetKindText || plan.kind == model.AssetKindNote {
 			item.BodyRuneCount, item.BodyBytes = utf8.RuneCountInString(body), len(body)
 		}
@@ -300,7 +284,6 @@ func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string)
 	result.CreatedItems, result.TargetMount = created, target
 	return result, nil
 }
-
 func (s *LibraryStore) SavedAssetUIDsForSource(sourceUID string) ([]string, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
@@ -326,7 +309,6 @@ func (s *LibraryStore) SavedAssetUIDsForSource(sourceUID string) ([]string, erro
 	}
 	return out, nil
 }
-
 func (s *LibraryStore) ResolveWritableDropMount(preferredMountUID string) (model.Mount, bool) {
 	if s == nil {
 		return model.Mount{}, false
@@ -344,7 +326,6 @@ func (s *LibraryStore) ResolveWritableDropMount(preferredMountUID string) (model
 	}
 	return model.Mount{}, false
 }
-
 func (s *LibraryStore) ExportCollectionsMarkdown(destPath string) (ExportCollectionsResult, error) {
 	if s == nil {
 		return ExportCollectionsResult{}, fmt.Errorf("资产库尚未就绪，无法导出收藏夹")
@@ -378,7 +359,6 @@ func (s *LibraryStore) ExportCollectionsMarkdown(destPath string) (ExportCollect
 	}
 	return ExportCollectionsResult{resolved, len(groups), len(items), written}, nil
 }
-
 func (s *LibraryStore) ExportLibraryMetadataJSON(destPath string) (ExportMetadataResult, error) {
 	if s == nil {
 		return ExportMetadataResult{}, fmt.Errorf("资产库尚未就绪，无法导出元数据")
@@ -388,10 +368,7 @@ func (s *LibraryStore) ExportLibraryMetadataJSON(destPath string) (ExportMetadat
 	if err != nil {
 		return ExportMetadataResult{}, err
 	}
-	doc := collectionMetadataDocument{
-		ExportedAt: s.nowFn().Format(time.RFC3339), LibraryUID: s.LibraryUID(), HubMode: s.IsHubMode(),
-		Mounts: make([]collectionMetadataMount, 0, len(mounts)), Items: make([]collectionMetadataItem, 0, len(items)), Relations: make([]collectionMetadataRelation, 0, len(relations)),
-	}
+	doc := collectionMetadataDocument{ExportedAt: s.nowFn().Format(time.RFC3339), LibraryUID: s.LibraryUID(), HubMode: s.IsHubMode(), Mounts: make([]collectionMetadataMount, 0, len(mounts)), Items: make([]collectionMetadataItem, 0, len(items)), Relations: make([]collectionMetadataRelation, 0, len(relations))}
 	for _, m := range mounts {
 		doc.Mounts = append(doc.Mounts, collectionMetadataMount{m.UID, string(m.Kind), string(m.DefaultTier), string(m.Template), string(m.Capability), m.DisplayName, m.RootPath, string(m.State), collectionExportTime(m.CreatedAt), collectionExportTime(m.UpdatedAt)})
 	}
@@ -463,12 +440,10 @@ func (s *LibraryStore) collectionCopyableMedia(members []model.AssetItem) ([]col
 	}
 	return out, nil
 }
-
 func collectionGroupHasTextContent(group model.ItemGroup) bool {
 	post := model.ParseGroupPost(group)
 	return firstNonEmpty(collectionGroupBody(group, post), collectionQuotedBlock(post), collectionGroupAISummary(group), collectionGroupNote(group)) != ""
 }
-
 func collectionCopyPlan(source collectionMediaSource) collectionSavePlan {
 	m, baseName := source.member, filepath.Base(source.absPath)
 	ext, kind, aspect, ocr := filepath.Ext(baseName), m.Kind, m.AspectRatio, m.OCR
@@ -483,13 +458,8 @@ func collectionCopyPlan(source collectionMediaSource) collectionSavePlan {
 	if ocr.Kind == "" {
 		ocr = model.OCRStatus{Kind: model.OCRStatusNotApplicable}
 	}
-	return collectionSavePlan{
-		sourceUIDs: []string{m.UID}, title: firstNonEmpty(strings.TrimSpace(m.Title), strings.TrimSuffix(baseName, ext)),
-		kind: kind, note: m.Note, tags: append([]string(nil), m.Tags...), sourceURL: m.SourceURL, ocr: ocr,
-		aspectRatio: aspect, pixelWidth: m.PixelWidth, pixelHeight: m.PixelHeight, sha256: m.Sha256, copyFrom: source.absPath, baseName: baseName,
-	}
+	return collectionSavePlan{sourceUIDs: []string{m.UID}, title: firstNonEmpty(strings.TrimSpace(m.Title), strings.TrimSuffix(baseName, ext)), kind: kind, note: m.Note, tags: append([]string(nil), m.Tags...), sourceURL: m.SourceURL, ocr: ocr, aspectRatio: aspect, pixelWidth: m.PixelWidth, pixelHeight: m.PixelHeight, sha256: m.Sha256, copyFrom: source.absPath, baseName: baseName}
 }
-
 func collectionMarkdownPlan(group model.ItemGroup) collectionSavePlan {
 	title := firstNonEmpty(strings.TrimSpace(model.DisplayTitleForGroup(group)), "收藏转存")
 	content := renderCollectionGroupMarkdown(group, collectionMarkdownOptions{HeadingPrefix: "# "})
@@ -502,13 +472,8 @@ func collectionMarkdownPlan(group model.ItemGroup) collectionSavePlan {
 	if len(sourceUIDs) == 0 && group.Cover.UID != "" {
 		sourceUIDs = append(sourceUIDs, group.Cover.UID)
 	}
-	return collectionSavePlan{
-		sourceUIDs: sourceUIDs, title: title, kind: model.AssetKindText, note: collectionGroupNote(group), tags: collectionGroupTags(group),
-		sourceURL: collectionGroupSourceURL(group), ocr: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, aspectRatio: 1.18,
-		content: []byte(content), body: content, baseName: collectionMarkdownFileName(title),
-	}
+	return collectionSavePlan{sourceUIDs: sourceUIDs, title: title, kind: model.AssetKindText, note: collectionGroupNote(group), tags: collectionGroupTags(group), sourceURL: collectionGroupSourceURL(group), ocr: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, aspectRatio: 1.18, content: []byte(content), body: content, baseName: collectionMarkdownFileName(title)}
 }
-
 func collectionMarkdownFileName(title string) string {
 	var b strings.Builder
 	for _, r := range path.Base(strings.ReplaceAll(title, "\\", "/")) {
@@ -530,7 +495,6 @@ func collectionMarkdownFileName(title string) string {
 	}
 	return stem + ".md"
 }
-
 func (s *LibraryStore) collectionTempPath(label string) string {
 	root := ""
 	if s.CurrentLocation != nil {
@@ -548,7 +512,6 @@ func (s *LibraryStore) unregisterCollectionPlacement(mountID int64, relPath stri
 		rt.RemoveMountInflight(mountID, relPath)
 	}
 }
-
 func (s *LibraryStore) rollbackSavedAssetRows(uids []string) error {
 	if s == nil || s.db == nil || len(uids) == 0 {
 		return nil
@@ -557,19 +520,12 @@ func (s *LibraryStore) rollbackSavedAssetRows(uids []string) error {
 	defer cancel()
 	stmts := make([]sqlite.Statement, 0, len(uids)*5+1)
 	for _, uid := range uids {
-		stmts = append(stmts,
-			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE uid = ?)`, Args: []any{uid}},
-			sqlite.Statement{SQL: `DELETE FROM ocr_text WHERE item_id IN (SELECT id FROM items WHERE uid = ?)`, Args: []any{uid}},
-			sqlite.Statement{SQL: `DELETE FROM item_tags WHERE item_id IN (SELECT id FROM items WHERE uid = ?)`, Args: []any{uid}},
-			sqlite.Statement{SQL: `DELETE FROM item_relations WHERE from_uid = ?`, Args: []any{uid}},
-			sqlite.Statement{SQL: `DELETE FROM items WHERE uid = ?`, Args: []any{uid}},
-		)
+		stmts = append(stmts, sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE uid = ?)`, Args: []any{uid}}, sqlite.Statement{SQL: `DELETE FROM ocr_text WHERE item_id IN (SELECT id FROM items WHERE uid = ?)`, Args: []any{uid}}, sqlite.Statement{SQL: `DELETE FROM item_tags WHERE item_id IN (SELECT id FROM items WHERE uid = ?)`, Args: []any{uid}}, sqlite.Statement{SQL: `DELETE FROM item_relations WHERE from_uid = ?`, Args: []any{uid}}, sqlite.Statement{SQL: `DELETE FROM items WHERE uid = ?`, Args: []any{uid}})
 	}
 	stmts = append(stmts, sqlite.Statement{SQL: `DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM item_tags)`})
 	_, err := s.db.Transaction(ctx, stmts)
 	return err
 }
-
 func (s *LibraryStore) savedAssetUIDsMap() (map[string][]string, error) {
 	if s == nil || s.db == nil {
 		return map[string][]string{}, nil
@@ -591,7 +547,6 @@ func (s *LibraryStore) savedAssetUIDsMap() (map[string][]string, error) {
 	}
 	return out, nil
 }
-
 func savedUIDsForGroup(savedMap map[string][]string, group model.ItemGroup) []string {
 	var out []string
 	seen := make(map[string]bool)
@@ -673,11 +628,9 @@ func renderCollectionGroupMarkdown(group model.ItemGroup, opts collectionMarkdow
 	}
 	return strings.TrimRight(b.String(), "\n") + "\n"
 }
-
 func collectionMarkdownInline(text string) string {
 	return strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(strings.TrimSpace(text)))
 }
-
 func collectionGroupAuthor(post model.ExternalPostContent) string {
 	name, handle := strings.TrimSpace(post.AuthorName), strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(post.AuthorHandle), "@"))
 	if name != "" && handle != "" {
@@ -688,7 +641,6 @@ func collectionGroupAuthor(post model.ExternalPostContent) string {
 	}
 	return name
 }
-
 func firstGroupField(group model.ItemGroup, get func(model.AssetItem) string) string {
 	if v := strings.TrimSpace(get(group.Cover)); v != "" {
 		return v
@@ -700,7 +652,6 @@ func firstGroupField(group model.ItemGroup, get func(model.AssetItem) string) st
 	}
 	return ""
 }
-
 func collectionGroupSourceURL(g model.ItemGroup) string {
 	return firstGroupField(g, func(i model.AssetItem) string { return i.SourceURL })
 }
@@ -727,7 +678,6 @@ func collectionGroupNote(group model.ItemGroup) string {
 	}
 	return firstGroupField(group, func(i model.AssetItem) string { return i.Note })
 }
-
 func collectionQuotedBlock(post model.ExternalPostContent) string {
 	qt, qu := strings.TrimSpace(post.QuotedText), strings.TrimSpace(post.QuotedURL)
 	if qt == "" && qu == "" {
@@ -813,7 +763,6 @@ func (s *LibraryStore) exportItemRelations() ([]model.ItemRelation, error) {
 	}
 	return out, nil
 }
-
 func collectionTableExists(db *sqlite.DB, name string) (bool, error) {
 	if db == nil {
 		return false, nil
@@ -823,14 +772,12 @@ func collectionTableExists(db *sqlite.DB, name string) (bool, error) {
 	rows, err := db.Query(ctx, `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1`, name)
 	return err == nil && len(rows.Values) > 0, err
 }
-
 func collectionExportTime(t time.Time) string {
 	if t.IsZero() || t.UnixMilli() <= 0 {
 		return ""
 	}
 	return t.Format(time.RFC3339)
 }
-
 func writeExportFileAtomic(destPath string, data []byte) (int64, string, error) {
 	trimmed := strings.TrimSpace(destPath)
 	if trimmed == "" {

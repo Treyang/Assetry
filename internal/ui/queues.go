@@ -1,16 +1,15 @@
 package appui
 
 import (
-	"context"
-	"log"
-	"strings"
-	"time"
-
 	"assetry/internal/core"
 	"assetry/internal/core/ai"
 	"assetry/internal/core/ocrhelper"
 	"assetry/internal/core/pace"
+	"context"
 	"github.com/egoist/mygo"
+	"log"
+	"strings"
+	"time"
 )
 
 const workerMaxConcurrency, embeddingMaxConcurrency = 2, 2
@@ -73,7 +72,6 @@ func (defaultOCRClient) Run(ctx context.Context, req ocrhelper.OCRRequest) (ocrh
 	}
 	return ocrhelper.SwiftOCRHelperClient{BinaryPath: binPath}.Run(ctx, req)
 }
-
 func pumpAsyncQueue[J, R any](a *AppController, s asyncQueueSpec[J, R]) {
 	for *s.running < s.limit {
 		job, ok, err := s.next()
@@ -102,7 +100,6 @@ func pumpAsyncQueue[J, R any](a *AppController, s asyncQueueSpec[J, R]) {
 		}
 	}
 }
-
 func (a *AppController) pumpAllBackgroundQueues() {
 	a.pumpOCR()
 	a.pumpThumb()
@@ -156,7 +153,6 @@ func (a *AppController) embeddingQueue() embeddingQueueBackend {
 	}
 	return a.store
 }
-
 func (a *AppController) ensureOCRPool() *ocrhelper.Pool {
 	return lockGet(&a.ocrPoolMu, func() *ocrhelper.Pool {
 		if a.ocrPool != nil || a.quittingAtomic.Load() {
@@ -167,7 +163,6 @@ func (a *AppController) ensureOCRPool() *ocrhelper.Pool {
 		return a.ocrPool
 	})
 }
-
 func (a *AppController) closeOCRPool() {
 	if pool := lockGet(&a.ocrPoolMu, func() *ocrhelper.Pool { p := a.ocrPool; a.ocrPool = nil; return p }); pool != nil {
 		if err := pool.Close(); err != nil {
@@ -175,7 +170,6 @@ func (a *AppController) closeOCRPool() {
 		}
 	}
 }
-
 func (a *AppController) resolveOCRClient() ocrhelper.OCRClient {
 	if p, ok := a.ocrQueue().(ocrClientProvider); ok {
 		if c := p.OCRClient(); c != nil {
@@ -187,7 +181,6 @@ func (a *AppController) resolveOCRClient() ocrhelper.OCRClient {
 	}
 	return defaultOCRClient{}
 }
-
 func (a *AppController) pumpOCR() {
 	q := a.ocrQueue()
 	if !a.canPumpQueue(a.ocrDispatch) || q == nil || !a.paceAllowsPump() {
@@ -210,7 +203,6 @@ func (a *AppController) pumpOCR() {
 		},
 	})
 }
-
 func (a *AppController) pumpThumb() {
 	q := a.thumbQueue()
 	if !a.canPumpQueue(a.thumbDispatch) || q == nil || !a.paceAllowsPump() {
@@ -233,13 +225,11 @@ func (a *AppController) pumpThumb() {
 		},
 	})
 }
-
 func (a *AppController) beginInteractiveAILocal()       { a.aiInteractiveLocal.Add(1) }
 func (a *AppController) interactiveAILocalActive() bool { return a.aiInteractiveLocal.Load() > 0 }
 func (a *AppController) endInteractiveAILocal() {
 	when(a.aiInteractiveLocal.Add(-1) <= 0, func() { a.aiInteractiveLocal.Store(0); a.runOnMainSafe(a.aiSummaryDispatch, a.pumpAISummary) })
 }
-
 func (a *AppController) pumpAISummary() {
 	q := a.aiSummaryQueue()
 	if a.aiInteractiveLocal.Load() > 0 || !a.canPumpQueue(a.aiSummaryDispatch) || q == nil || !a.paceAllowsPump() {
@@ -266,7 +256,6 @@ func (a *AppController) pumpAISummary() {
 		},
 	})
 }
-
 func (a *AppController) paceMonitor() *pace.Monitor {
 	return pick(a.paceOverride != nil, a.paceOverride, a.paceMon)
 }
@@ -328,7 +317,6 @@ func (a *AppController) onPaceDecision(d pace.Decision) {
 		when(!a.quitting, func() { a.emitPaceChanged(d); when(!d.PauseBackground, a.pumpAllBackgroundQueues) })
 	})
 }
-
 func (a *AppController) pumpVisual() {
 	if a.store == nil || a.quitting || !a.store.HasActiveLibrary() || a.store.IsLibraryReadOnly || a.store.IsLibraryDisconnected || !a.paceAllowsPump() {
 		return
@@ -345,7 +333,6 @@ func (a *AppController) pumpVisual() {
 		},
 	})
 }
-
 func (a *AppController) pumpEmbeddings() {
 	q := a.embeddingQueue()
 	if !a.canPumpQueue(a.embeddingDispatch) || q == nil || !a.paceAllowsPump() {

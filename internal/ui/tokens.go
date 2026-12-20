@@ -2,12 +2,11 @@ package appui
 
 import (
 	"cmp"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"math"
 	"strings"
 	"sync"
-
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 const (

@@ -1,21 +1,18 @@
 package core
 
 import (
+	"assetry/internal/core/ai"
+	"assetry/internal/core/model"
 	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
-
-	"assetry/internal/core/ai"
-	"assetry/internal/core/model"
 )
 
 var ErrAIActionNoteConflict = errors.New("备注已在别处修改（CAS 冲突）")
 
-type AIActionInput struct {
-	ItemID, Title, Text, CurrentNote string
-}
+type AIActionInput struct{ ItemID, Title, Text, CurrentNote string }
 
 func (s *LibraryStore) resolveAIActionItem(itemID string) (model.AssetItem, error) {
 	key := strings.TrimSpace(itemID)
@@ -30,7 +27,6 @@ func (s *LibraryStore) resolveAIActionItem(itemID string) (model.AssetItem, erro
 	}
 	return model.AssetItem{}, fmt.Errorf("找不到条目: %s", itemID)
 }
-
 func (s *LibraryStore) PrepareAIActionInput(itemID, selection string) (AIActionInput, error) {
 	if s == nil {
 		return AIActionInput{}, fmt.Errorf("资产库尚未初始化，无法准备 AI 动作输入")
@@ -77,14 +73,12 @@ func (s *LibraryStore) PrepareAIActionInput(itemID, selection string) (AIActionI
 	out.Text = strings.Join(blocks, "\n\n")
 	return out, nil
 }
-
 func (s *LibraryStore) AIActionConfig(action string) (ai.AIConfig, error) {
 	if s == nil {
 		return ai.DefaultAIConfig(), fmt.Errorf("资产库尚未初始化，无法解析 AI 模型配置")
 	}
 	return s.AISettings().ResolveActionConfig(action)
 }
-
 func (s *LibraryStore) RunAIActionWithConfig(ctx context.Context, cfg ai.AIConfig, action, text, targetLang string) (ai.AIActionResult, error) {
 	var completer ai.AIChatCompleter = ai.OpenAICompatClient{}
 	if s != nil {
@@ -94,7 +88,6 @@ func (s *LibraryStore) RunAIActionWithConfig(ctx context.Context, cfg ai.AIConfi
 	}
 	return ai.RunAIAction(ctx, completer, cfg, ai.AIActionRequest{Action: action, Input: text, TargetLang: targetLang})
 }
-
 func (s *LibraryStore) RunAIAction(ctx context.Context, action, text, targetLang string) (ai.AIActionResult, error) {
 	cfg, err := s.AIActionConfig(action)
 	if err != nil {
@@ -102,7 +95,6 @@ func (s *LibraryStore) RunAIAction(ctx context.Context, action, text, targetLang
 	}
 	return s.RunAIActionWithConfig(ctx, cfg, action, text, targetLang)
 }
-
 func appendAIActionNote(existing, content string) string {
 	add := strings.TrimSpace(content)
 	if strings.TrimSpace(existing) == "" {
@@ -110,7 +102,6 @@ func appendAIActionNote(existing, content string) string {
 	}
 	return strings.TrimRight(existing, " \t\r\n") + "\n\n" + add
 }
-
 func (s *LibraryStore) ApplyAIActionNote(itemID, content, expectedNote string) error {
 	if strings.TrimSpace(content) == "" {
 		return fmt.Errorf("AI 产出为空，未写入备注")
@@ -177,7 +168,6 @@ func (s *LibraryStore) ApplyAIActionNote(itemID, content, expectedNote string) e
 	s.invalidateSearchCache()
 	return nil
 }
-
 func (s *LibraryStore) SaveAIActionMarkdown(itemID, title, content, targetMountUID string) (model.AssetItem, error) {
 	if strings.TrimSpace(content) == "" {
 		return model.AssetItem{}, fmt.Errorf("AI 产出为空，未另存 Markdown")

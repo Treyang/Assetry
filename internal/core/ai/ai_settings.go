@@ -1,14 +1,13 @@
 package ai
 
 import (
+	"assetry/internal/core/appconfig"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
-
-	"assetry/internal/core/appconfig"
 )
 
 type aiConfigFileKind int
@@ -76,7 +75,6 @@ func inspectAIConfigFile(path string) (aiConfigFileState, error) {
 	}
 	return state, nil
 }
-
 func LoadAISettings(path string) (AISettings, error) {
 	state, err := inspectAIConfigFile(path)
 	if err != nil || !state.exists || strings.TrimSpace(string(state.data)) == "" {
@@ -102,7 +100,6 @@ func LoadAISettings(path string) (AISettings, error) {
 		return DefaultAISettings(), fmt.Errorf("AI 配置文件内容损坏（已保留原文件，未做任何改写）：%s", state.detail)
 	}
 }
-
 func decodeAISettings(data []byte) (AISettings, error) {
 	var s AISettings
 	if err := json.Unmarshal(data, &s); err != nil {
@@ -110,7 +107,6 @@ func decodeAISettings(data []byte) (AISettings, error) {
 	}
 	return normalizeAISettings(s)
 }
-
 func normalizeAISettings(s AISettings) (AISettings, error) {
 	s.Version = AISettingsVersion
 	if s.Providers == nil {
@@ -186,7 +182,6 @@ func normalizeAISettings(s AISettings) (AISettings, error) {
 	}
 	return s, nil
 }
-
 func SaveAISettings(path string, settings AISettings) error {
 	state, err := inspectAIConfigFile(path)
 	if err != nil {
@@ -202,8 +197,7 @@ func SaveAISettings(path string, settings AISettings) error {
 	if err := validateAISettings(normalized); err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if state.exists && state.kind == aiConfigFileV1 {
+	if dir := filepath.Dir(path); state.exists && state.kind == aiConfigFileV1 {
 		if err := appconfig.BackupConfigFile(path, filepath.Join(dir, "ai-config.v1.bak.json"), false); err != nil {
 			return fmt.Errorf("备份旧版 AI 配置失败，已中止保存: %w", err)
 		}
@@ -219,7 +213,6 @@ func SaveAISettings(path string, settings AISettings) error {
 	}
 	return appconfig.WriteConfigFileAtomic(path, data)
 }
-
 func validateAISettings(s AISettings) error {
 	for _, p := range s.Providers {
 		if p.BaseURL == "" {

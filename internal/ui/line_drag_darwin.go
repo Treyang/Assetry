@@ -3,12 +3,11 @@
 package appui
 
 import (
-	"math"
-	"sync"
-
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 	"github.com/egoist/mygo"
+	"math"
+	"sync"
 )
 
 const (
@@ -76,11 +75,9 @@ func initLineDragRuntime() {
 		lineDragSourceClass, lineDragReady = cls, true
 	})
 }
-
 func beginTendederoDragActive() bool {
 	return lockGet(&lineDragSourcesMu, func() bool { return len(lineDragSources) > 0 })
 }
-
 func beginTendederoFileDrag(w *mygo.Window, filePath, previewImgPath string, cardW, cardH float32, onEnd func(uint)) (started bool) {
 	defer func() {
 		if recover() != nil {

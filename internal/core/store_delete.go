@@ -1,6 +1,10 @@
 package core
 
 import (
+	"assetry/internal/core/ingest"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"context"
 	"fmt"
 	"os"
@@ -8,11 +12,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"assetry/internal/core/ingest"
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
-	"assetry/internal/core/schema"
 )
 
 func (s *LibraryStore) RelinkMissingFile(id, newPath string) bool {
@@ -53,8 +52,7 @@ func (s *LibraryStore) RelinkMissingFile(id, newPath string) bool {
 	now := s.nowFn()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if _, dbErr := s.db.Execute(ctx, `UPDATE items SET rel_path = ?, size = ?, mtime = ?, inode = ?, missing = 0, pixel_w = ?, pixel_h = ?, updated_at = ? WHERE id = ?`,
-		schema.NullableString(relPath), info.Size(), info.ModTime().UnixMilli(), inode, width, height, now.UnixMilli(), dbID); dbErr != nil {
+	if _, dbErr := s.db.Execute(ctx, `UPDATE items SET rel_path = ?, size = ?, mtime = ?, inode = ?, missing = 0, pixel_w = ?, pixel_h = ?, updated_at = ? WHERE id = ?`, schema.NullableString(relPath), info.Size(), info.ModTime().UnixMilli(), inode, width, height, now.UnixMilli(), dbID); dbErr != nil {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("持久化重连文件失败：%v", dbErr))
 		return false
 	}
@@ -73,7 +71,6 @@ func (s *LibraryStore) RelinkMissingFile(id, newPath string) bool {
 	s.notifyMain(model.NoticeInfo, "已重新关联原文件："+filepath.Base(newPath))
 	return true
 }
-
 func (s *LibraryStore) checkDeletePreconditions() bool {
 	if s.IsLibraryReadOnly {
 		s.notifyMain(model.NoticeErrorClearingUndo, "当前库处于只读保护模式，删除操作已被拦截（可先从备份恢复或重新选择库）")
@@ -85,7 +82,6 @@ func (s *LibraryStore) checkDeletePreconditions() bool {
 	}
 	return true
 }
-
 func (s *LibraryStore) DeleteItem(id string) DeleteOutcome {
 	idx := s.findItemIndex(id)
 	if idx < 0 || !s.checkDeletePreconditions() {
@@ -104,7 +100,6 @@ func (s *LibraryStore) DeleteItem(id string) DeleteOutcome {
 	s.PendingInPlaceDelete = nil
 	return s.deleteItemNow(idx, false)
 }
-
 func (s *LibraryStore) deleteMembersWithConfirm(members []string, multiGroup bool) DeleteOutcome {
 	if len(members) == 0 {
 		return DeleteFailed
@@ -138,11 +133,9 @@ func (s *LibraryStore) deleteMembersWithConfirm(members []string, multiGroup boo
 	s.PendingInPlaceDelete = nil
 	return s.deleteGroupNow(members, false, true)
 }
-
 func (s *LibraryStore) DeleteItemGroup(itemID string) DeleteOutcome {
 	return s.deleteMembersWithConfirm(s.GroupMemberIDs(itemID), false)
 }
-
 func (s *LibraryStore) requiresInPlaceDeleteConfirm(item model.AssetItem) bool {
 	if item.RelativePath == "" {
 		return false
@@ -156,7 +149,6 @@ func (s *LibraryStore) requiresInPlaceDeleteConfirm(item model.AssetItem) bool {
 	}
 	return false
 }
-
 func (s *LibraryStore) ConfirmPendingInPlaceDelete() DeleteOutcome {
 	pending := s.PendingInPlaceDelete
 	if pending == nil {
@@ -181,7 +173,6 @@ func (s *LibraryStore) ConfirmPendingInPlaceDelete() DeleteOutcome {
 	}
 	return outcome
 }
-
 func (s *LibraryStore) CancelPendingInPlaceDelete() {
 	if s.PendingInPlaceDelete != nil {
 		s.PendingInPlaceDelete = nil
@@ -199,7 +190,6 @@ type deleteResult struct {
 func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool, recordUndo ...bool) DeleteOutcome {
 	return s.deleteItemAt(idx, deleteRequest{fromNotch, len(recordUndo) == 0 || recordUndo[0], false}).outcome
 }
-
 func (s *LibraryStore) deleteItemAt(idx int, req deleteRequest) deleteResult {
 	fail := func(err error, preserved bool) deleteResult {
 		problem := fmt.Sprintf("删除未完成：%v", err)
@@ -306,7 +296,6 @@ func (s *LibraryStore) deleteItemAt(idx int, req deleteRequest) deleteResult {
 	}
 	return deleteResult{snap, DeletePerformed, ""}
 }
-
 func (s *LibraryStore) deleteGroupNow(memberIDs []string, fromNotch, recordUndo bool) DeleteOutcome {
 	order := dedupNonEmpty(memberIDs)
 	snaps := make([]*deletedSnapshot, 0, len(order))
@@ -342,7 +331,6 @@ func (s *LibraryStore) deleteGroupNow(memberIDs []string, fromNotch, recordUndo 
 	}
 	return DeletePerformed
 }
-
 func (s *LibraryStore) notifyDeleteFailureText(text string, fromNotch bool) {
 	if fromNotch {
 		s.notifyNotch(model.NoticeInfo, text)
@@ -350,7 +338,6 @@ func (s *LibraryStore) notifyDeleteFailureText(text string, fromNotch bool) {
 		s.notifyMain(model.NoticeErrorClearingUndo, text)
 	}
 }
-
 func (s *LibraryStore) UndoLastDelete() *model.AssetItem {
 	entry := s.lastUndoEntry()
 	if entry == nil || len(entry.items) == 0 {
@@ -401,14 +388,12 @@ func (s *LibraryStore) UndoLastDelete() *model.AssetItem {
 	}
 	return primary
 }
-
 func (s *LibraryStore) resolveUndoMount(snap *deletedSnapshot) (model.Mount, bool) {
 	if snap.mountUID != "" {
 		return s.MountByUID(snap.mountUID)
 	}
 	return s.MountForItem(snap.item)
 }
-
 func (s *LibraryStore) restoreDeletedSnapshot(snap *deletedSnapshot) (*model.AssetItem, string) {
 	if snap.libraryRoot != s.CurrentLocation.RootPath {
 		return nil, "删除记录不属于当前资产库，已中止文件恢复"
@@ -455,7 +440,6 @@ func (s *LibraryStore) restoreDeletedSnapshot(snap *deletedSnapshot) (*model.Ass
 	cp := restored
 	return &cp, ""
 }
-
 func (s *LibraryStore) rollbackRestoredFile(ds *dbStore, snap *deletedSnapshot, restored model.AssetItem) string {
 	if restored.LocalFilePath == "" {
 		return ""

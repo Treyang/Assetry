@@ -1,20 +1,19 @@
 package core
 
 import (
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
+	"assetry/internal/core/schema"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo/plugins/sqlite"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
-
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
-	"assetry/internal/core/schema"
-	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 func (s *LibraryStore) expandBatchItemIDs(itemIDs []string) []string {
@@ -39,7 +38,6 @@ func (s *LibraryStore) expandBatchItemIDs(itemIDs []string) []string {
 	}
 	return out
 }
-
 func hasTagFold(tags []string, want string) bool {
 	for _, t := range tags {
 		if strings.EqualFold(t, want) {
@@ -48,7 +46,6 @@ func hasTagFold(tags []string, want string) bool {
 	}
 	return false
 }
-
 func (s *LibraryStore) AddTagToItems(itemIDs []string, rawTag string) (int, error) {
 	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawTag), "#"))
 	if clean == "" {
@@ -98,7 +95,6 @@ func (s *LibraryStore) AddTagToItems(itemIDs []string, rawTag string) (int, erro
 	}
 	return updated, nil
 }
-
 func (s *LibraryStore) AddTagSingleItem(id, rawTag string) (int, error) {
 	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawTag), "#"))
 	if clean == "" {
@@ -145,7 +141,6 @@ func sourceFileMatchesBaseline(srcAbs string, size, mtimeNs int64, sha string) b
 	curHash, err := libfs.Sha256File(srcAbs)
 	return err == nil && curHash == sha
 }
-
 func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string) (int, error) {
 	if s == nil || !s.hubMode || s.CurrentLocation == nil {
 		return 0, fmt.Errorf("仅在统一数据目录（Hub）模式下支持批量移动文件夹")
@@ -287,11 +282,7 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 			dstInode = int64(ino)
 		}
 		movedItems = append(movedItems, moved)
-		stmts = append(stmts,
-			sqlite.Statement{SQL: `UPDATE items SET mount_id = ?, rel_path = ?, storage = ?, space = ?, size = ?, mtime = ?, inode = ?, updated_at = ? WHERE id = ?`, Args: []any{target.ID, schema.NullableString(plan.dstRel), schema.NullableString(storage), string(model.ItemSpaceMount), dstSize, dstMtime, dstInode, nowMs, dbID}},
-			sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}},
-			sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{dbID, schema.BuildItemFTSBody(moved, existingBody)}},
-		)
+		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE items SET mount_id = ?, rel_path = ?, storage = ?, space = ?, size = ?, mtime = ?, inode = ?, updated_at = ? WHERE id = ?`, Args: []any{target.ID, schema.NullableString(plan.dstRel), schema.NullableString(storage), string(model.ItemSpaceMount), dstSize, dstMtime, dstInode, nowMs, dbID}}, sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}}, sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{dbID, schema.BuildItemFTSBody(moved, existingBody)}})
 	}
 	if _, err := s.db.Transaction(ctx, stmts); err != nil {
 		return cleanupPlaced(fmt.Errorf("写入移动结果失败: %w", err))
@@ -316,11 +307,7 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 				origMountArg = plan.item.MountID
 			}
 			origSpace := firstNonEmpty(string(plan.item.Space), string(model.ItemSpaceMount))
-			if _, rbErr := s.db.Transaction(ctx, []sqlite.Statement{
-				{SQL: `UPDATE items SET mount_id = ?, rel_path = ?, storage = ?, space = ?, updated_at = ? WHERE id = ?`, Args: []any{origMountArg, schema.NullableString(plan.item.RelativePath), schema.NullableString(plan.item.Storage), origSpace, plan.item.UpdatedAt.UnixMilli(), dbID}},
-				{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}},
-				{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{dbID, schema.BuildItemFTSBody(plan.item, plan.origBody)}},
-			}); rbErr != nil {
+			if _, rbErr := s.db.Transaction(ctx, []sqlite.Statement{{SQL: `UPDATE items SET mount_id = ?, rel_path = ?, storage = ?, space = ?, updated_at = ? WHERE id = ?`, Args: []any{origMountArg, schema.NullableString(plan.item.RelativePath), schema.NullableString(plan.item.Storage), origSpace, plan.item.UpdatedAt.UnixMilli(), dbID}}, {SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{dbID}}, {SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{dbID, schema.BuildItemFTSBody(plan.item, plan.origBody)}}}); rbErr != nil {
 				deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」%s，但回滚索引失败（%v）", plan.item.Title, reason, rbErr))
 				_ = s.reloadItemsFromDB()
 				return
@@ -382,14 +369,12 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 	}
 	return movedCount, joinBatchProblems("批量移动部分完成", allProblems)
 }
-
 func joinBatchProblems(prefix string, problems []string) error {
 	if len(problems) == 0 {
 		return nil
 	}
 	return fmt.Errorf("%s：%s", prefix, strings.Join(problems, "；"))
 }
-
 func (s *LibraryStore) DeleteItemGroups(itemIDs []string) DeleteOutcome {
 	return s.deleteMembersWithConfirm(s.expandBatchItemIDs(itemIDs), true)
 }

@@ -15,7 +15,6 @@ const BackupKeepCount = 7
 func BackupDatabaseOnOpen(loc LibraryLocation, now time.Time) (bool, string, error) {
 	return BackupDatabaseFileOnOpen(loc, loc.DatabasePath(), now)
 }
-
 func BackupDatabaseFileOnOpen(loc LibraryLocation, dbPath string, now time.Time) (bool, string, error) {
 	date, backupDir := now.Format("20060102"), loc.BackupsDirPath()
 	backupPath := filepath.Join(backupDir, date+".db")
@@ -75,7 +74,6 @@ func BackupDatabaseFileOnOpen(loc LibraryLocation, dbPath string, now time.Time)
 	SyncDirBestEffort(backupDir)
 	return true, backupPath, nil
 }
-
 func hasNonEmptyFile(path, label string) (bool, error) {
 	info, err := os.Stat(path)
 	if os.IsNotExist(err) {
@@ -89,7 +87,6 @@ func hasNonEmptyFile(path, label string) (bool, error) {
 	}
 	return info.Size() > 0, nil
 }
-
 func PruneBackups(loc LibraryLocation) error {
 	names, err := ListBackupNames(loc)
 	if err != nil {
@@ -107,11 +104,9 @@ func PruneBackups(loc LibraryLocation) error {
 	}
 	return nil
 }
-
 func RestoreFromBackup(loc LibraryLocation, ts time.Time, verifyDB func(stagedDB string) error) error {
 	return RestoreDatabaseFileFromBackup(loc, loc.DatabasePath(), ts, verifyDB)
 }
-
 func RestoreDatabaseFileFromBackup(loc LibraryLocation, dbPath string, ts time.Time, verifyDB func(stagedDB string) error) error {
 	if strings.TrimSpace(dbPath) == "" {
 		return fmt.Errorf("待恢复的数据库文件路径为空")
@@ -179,7 +174,6 @@ func RestoreDatabaseFileFromBackup(loc LibraryLocation, dbPath string, ts time.T
 	SyncDirBestEffort(filepath.Dir(dbPath))
 	return nil
 }
-
 func uniqueCorruptKeepBase(dbPath string, ts time.Time) string {
 	base := dbPath + ".corrupt-" + ts.Format("20060102-150405")
 	for i := 1; ; i++ {
@@ -199,7 +193,6 @@ func uniqueCorruptKeepBase(dbPath string, ts time.Time) string {
 		}
 	}
 }
-
 func StageFileToTemp(src, tmpPath string) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -208,7 +201,6 @@ func StageFileToTemp(src, tmpPath string) error {
 	defer in.Close()
 	return stageReaderToTemp(in, tmpPath)
 }
-
 func copyIntoStagedFile(in io.Reader, out *os.File, tmpPath string) error {
 	if _, err := out.ReadFrom(in); err != nil {
 		_ = out.Close()
@@ -223,7 +215,6 @@ func copyIntoStagedFile(in io.Reader, out *os.File, tmpPath string) error {
 	}
 	return nil
 }
-
 func CopyFileAtomic(src, tmpPath, dst string) error {
 	if err := StageFileToTemp(src, tmpPath); err != nil {
 		return err
@@ -233,14 +224,12 @@ func CopyFileAtomic(src, tmpPath, dst string) error {
 	}
 	return nil
 }
-
 func SyncDirBestEffort(dir string) {
 	if d, err := os.Open(dir); err == nil {
 		_ = d.Sync()
 		_ = d.Close()
 	}
 }
-
 func ListBackupDatesSortedDesc(loc LibraryLocation) ([]string, error) {
 	names, err := ListBackupNames(loc)
 	if err != nil {

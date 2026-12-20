@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"assetry/internal/core/appconfig"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -14,8 +15,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"assetry/internal/core/appconfig"
 )
 
 const (
@@ -68,7 +67,6 @@ type LockFile struct {
 	OursPath   string                 `json:"ours_path"`
 	Original   map[string]KeySnapshot `json:"original"`
 }
-
 type ProcessChecker interface{ IsTendederoRunning() (bool, error) }
 type OSProcessChecker struct{}
 
@@ -90,7 +88,6 @@ func (OSProcessChecker) IsTendederoRunning() (bool, error) {
 	}
 	return false, nil
 }
-
 func OSPIDAlive(pid int) bool {
 	if pid <= 0 {
 		return false
@@ -98,7 +95,6 @@ func OSPIDAlive(pid int) bool {
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
-
 func DefaultLockPath() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -106,7 +102,6 @@ func DefaultLockPath() (string, error) {
 	}
 	return filepath.Join(dir, "assetry", "screencapture-takeover.json"), nil
 }
-
 func LoadLockFile(path string) (LockFile, bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -133,7 +128,6 @@ type ManagerOptions struct {
 	PIDAlive                            func(int) bool
 	Now                                 func() time.Time
 }
-
 type Manager struct {
 	mu                               sync.Mutex
 	backend                          PrefsBackend
@@ -169,12 +163,8 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	return &Manager{
-		backend: opts.Backend, checker: opts.Checker, lockPath: opts.LockPath, pid: pid, pidAlive: pidAlive,
-		exe: exe, oursPath: strings.TrimSpace(opts.OursPath), version: strings.TrimSpace(opts.AppVersion), nowFn: nowFn,
-	}, nil
+	return &Manager{backend: opts.Backend, checker: opts.Checker, lockPath: opts.LockPath, pid: pid, pidAlive: pidAlive, exe: exe, oursPath: strings.TrimSpace(opts.OursPath), version: strings.TrimSpace(opts.AppVersion), nowFn: nowFn}, nil
 }
-
 func NewProductionManager(oursPath, appVersion string) (*Manager, error) {
 	lockPath, err := DefaultLockPath()
 	if err != nil {
@@ -182,7 +172,6 @@ func NewProductionManager(oursPath, appVersion string) (*Manager, error) {
 	}
 	return NewManager(ManagerOptions{Backend: NewMacDefaultsBackend(), Checker: OSProcessChecker{}, LockPath: lockPath, PID: os.Getpid(), PIDAlive: OSPIDAlive, OursPath: oursPath, AppVersion: appVersion})
 }
-
 func (m *Manager) OursPath() string {
 	if m == nil {
 		return ""
@@ -191,7 +180,6 @@ func (m *Manager) OursPath() string {
 	defer m.mu.Unlock()
 	return m.oursPath
 }
-
 func (m *Manager) IsActive() bool {
 	if m == nil {
 		return false
@@ -200,7 +188,6 @@ func (m *Manager) IsActive() bool {
 	defer m.mu.Unlock()
 	return m.active
 }
-
 func (m *Manager) Status() (Status, error) {
 	if m == nil {
 		return Status{}, fmt.Errorf("截屏接管管理器为空")
@@ -221,13 +208,11 @@ func (m *Manager) Status() (Status, error) {
 	}
 	return st, nil
 }
-
 func (m *Manager) DetectConflict() (Conflict, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.detectConflictLocked()
 }
-
 func (m *Manager) detectConflictLocked() (Conflict, error) {
 	if m.checker != nil {
 		running, err := m.checker.IsTendederoRunning()
@@ -245,14 +230,10 @@ func (m *Manager) detectConflictLocked() (Conflict, error) {
 	desktop := DefaultDesktopPath()
 	for _, key := range []string{KeyLocation, KeyLocationScreenshot} {
 		snap, ok := domain[key]
-		cur := NormalizeLocationPath(snap.Value)
-		if !ok || !snap.Present || cur == "" || (m.oursPath != "" && EqualLocationPath(cur, m.oursPath)) || EqualLocationPath(cur, desktop) {
+		if cur := NormalizeLocationPath(snap.Value); !ok || !snap.Present || cur == "" || (m.oursPath != "" && EqualLocationPath(cur, m.oursPath)) || EqualLocationPath(cur, desktop) {
 			continue
 		}
-		return Conflict{
-			Kind: ConflictCustomLocation, CurrentPath: snap.Value,
-			Message: fmt.Sprintf("当前系统截图保存到「%s」，不是默认桌面位置。确认接管后，退出 assetry 时会把这里原样还原；中途手动改过的新路径也会被尊重、不覆写。", snap.Value),
-		}, nil
+		return Conflict{Kind: ConflictCustomLocation, CurrentPath: snap.Value, Message: fmt.Sprintf("当前系统截图保存到「%s」，不是默认桌面位置。确认接管后，退出 assetry 时会把这里原样还原；中途手动改过的新路径也会被尊重、不覆写。", snap.Value)}, nil
 	}
 	return Conflict{Kind: ConflictNone}, nil
 }
@@ -273,7 +254,6 @@ func (m *Manager) commitTakeoverLocked(startedAt string, activate bool) error {
 	}
 	return nil
 }
-
 func (m *Manager) Takeover(confirmCustom bool) (TakeoverResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -337,7 +317,6 @@ func (m *Manager) Takeover(confirmCustom bool) (TakeoverResult, error) {
 	}
 	return TakeoverResult{Outcome: TakeoverOutcomeTookOver, OursPath: ours, Message: "系统截图已接管到 assetry 截屏目录，退出时将原样还原。", OriginalLocation: originalLocationOf(m.original)}, nil
 }
-
 func (m *Manager) Retarget(newOursPath string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -356,7 +335,6 @@ func (m *Manager) Retarget(newOursPath string) error {
 	}
 	return m.commitTakeoverLocked(startedAt, false)
 }
-
 func (m *Manager) Restore() (RestoreResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -367,7 +345,6 @@ func (m *Manager) RestoreForced() (RestoreResult, error) {
 	defer m.mu.Unlock()
 	return m.restoreLocked(true)
 }
-
 func (m *Manager) restoreLocked(force bool) (RestoreResult, error) {
 	lock, exists, err := LoadLockFile(m.lockPath)
 	if err != nil {
@@ -396,8 +373,7 @@ func (m *Manager) restoreLocked(force bool) (RestoreResult, error) {
 	restored, skipped := []string{}, []string{}
 	var errs []error
 	for _, key := range ManagedKeys {
-		cur, ok := domain[key]
-		if ok && cur.Present && EqualLocationPath(cur.Value, ours) {
+		if cur, ok := domain[key]; ok && cur.Present && EqualLocationPath(cur.Value, ours) {
 			var werr error
 			if snap := original[key]; snap.Present {
 				werr = m.backend.WriteString(key, snap.Value)
@@ -450,7 +426,6 @@ func (m *Manager) restoreLocked(force bool) (RestoreResult, error) {
 	}
 	return RestoreResult{Outcome: RestoreOutcomeSkippedUserChanged, RestoredKeys: restored, SkippedKeys: skipped, Message: "系统截图位置已被手动更改，assetry 已尊重新位置并清理接管记录，未覆写任何设置。"}, nil
 }
-
 func (m *Manager) CheckExternalOverride() (bool, string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -483,7 +458,6 @@ func (m *Manager) CheckExternalOverride() (bool, string, error) {
 	}
 	return true, fmt.Sprintf("检测到系统截图位置已从 assetry 截屏目录改为「%s」，assetry 已放弃接管并清理记录，不会覆写该新位置。", curText), nil
 }
-
 func RestoreFromLock(lockPath string, backend PrefsBackend) (RestoreResult, error) {
 	mgr, err := NewManager(ManagerOptions{Backend: backend, LockPath: lockPath, PID: os.Getpid(), PIDAlive: OSPIDAlive})
 	if err != nil {
@@ -491,22 +465,17 @@ func RestoreFromLock(lockPath string, backend PrefsBackend) (RestoreResult, erro
 	}
 	return mgr.RestoreForced()
 }
-
 func (m *Manager) removeLockLocked() error {
 	if err := os.Remove(m.lockPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("删除截屏接管锁失败: %w", err)
 	}
 	return nil
 }
-
 func (m *Manager) saveLockLocked(startedAt string) error {
 	if strings.TrimSpace(startedAt) == "" {
 		startedAt = m.nowFn().Format(time.RFC3339)
 	}
-	data, err := json.MarshalIndent(LockFile{
-		PID: m.pid, StartedAt: startedAt, AppVersion: m.version, Exe: m.exe,
-		OursPath: NormalizeLocationPath(m.oursPath), Original: snapshotManaged(m.original),
-	}, "", "  ")
+	data, err := json.MarshalIndent(LockFile{PID: m.pid, StartedAt: startedAt, AppVersion: m.version, Exe: m.exe, OursPath: NormalizeLocationPath(m.oursPath), Original: snapshotManaged(m.original)}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("序列化截屏接管锁失败: %w", err)
 	}
@@ -515,7 +484,6 @@ func (m *Manager) saveLockLocked(startedAt string) error {
 	}
 	return nil
 }
-
 func (m *Manager) writeOursLocked() error {
 	target := NormalizeLocationPath(m.oursPath)
 	if target == "" {
@@ -532,7 +500,6 @@ func (m *Manager) writeOursLocked() error {
 	}
 	return errors.Join(errs...)
 }
-
 func snapshotManaged(domain map[string]KeySnapshot) map[string]KeySnapshot {
 	out := make(map[string]KeySnapshot, len(ManagedKeys)+1)
 	for _, k := range append(append([]string(nil), ManagedKeys...), KeyShowThumbnail) {
@@ -540,7 +507,6 @@ func snapshotManaged(domain map[string]KeySnapshot) map[string]KeySnapshot {
 	}
 	return out
 }
-
 func snapshotFresh(domain map[string]KeySnapshot, ours string) map[string]KeySnapshot {
 	out := snapshotManaged(domain)
 	if strings.TrimSpace(ours) != "" {
@@ -552,7 +518,6 @@ func snapshotFresh(domain map[string]KeySnapshot, ours string) map[string]KeySna
 	}
 	return out
 }
-
 func isBoolVal(snap KeySnapshot, vals ...string) bool {
 	if !snap.Present {
 		return false
@@ -565,14 +530,12 @@ func isBoolVal(snap KeySnapshot, vals ...string) bool {
 	}
 	return false
 }
-
 func (m *Manager) lockHeldByAliveOtherLocked(lock LockFile) bool {
 	if lock.PID <= 0 || lock.PID == m.pid || !m.pidAlive(lock.PID) {
 		return false
 	}
 	return strings.TrimSpace(lock.Exe) == "" || strings.TrimSpace(m.exe) == "" || lock.Exe == m.exe
 }
-
 func originalLocationOf(original map[string]KeySnapshot) string {
 	if s := original[KeyLocation]; s.Present {
 		return s.Value

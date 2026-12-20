@@ -44,7 +44,6 @@ func VerifyFileComplete(path string) (bool, string, error) {
 		return size > 0, cmp.Or(strings.TrimPrefix(ext, "."), "other"), nil
 	}
 }
-
 func verifyTail(path string, size int64, trailer []byte) bool {
 	if size < int64(len(trailer)) {
 		return false
@@ -58,7 +57,6 @@ func verifyTail(path string, size int64, trailer []byte) bool {
 	_, err = f.ReadAt(buf, size-int64(len(trailer)))
 	return err == nil && bytes.Equal(buf, trailer)
 }
-
 func verifyWebP(path string, size int64) bool {
 	if size < 12 {
 		return false
@@ -72,7 +70,6 @@ func verifyWebP(path string, size int64) bool {
 	_, err = io.ReadFull(f, hdr[:])
 	return err == nil && string(hdr[:4]) == "RIFF" && string(hdr[8:12]) == "WEBP" && int64(binary.LittleEndian.Uint32(hdr[4:8]))+8 == size
 }
-
 func verifyISOBoxFile(path string, size int64, requireMoov bool) bool {
 	if size <= 0 {
 		return false
@@ -110,7 +107,6 @@ func verifyISOBoxFile(path string, size int64, requireMoov bool) bool {
 	}
 	return offset == size && (!requireMoov || hasMoov)
 }
-
 func WaitFileStable(ctx context.Context, path string, stableWindow time.Duration) (bool, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -139,7 +135,6 @@ func WaitFileStable(ctx context.Context, path string, stableWindow time.Duration
 		}
 	}
 }
-
 func checkStableOnce(ctx context.Context, path string, stableWindow time.Duration) (bool, string, error) {
 	first, err := os.Stat(path)
 	if err != nil {

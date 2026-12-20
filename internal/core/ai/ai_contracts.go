@@ -139,7 +139,6 @@ type AIModelLister interface {
 }
 
 func clampInt(v, lo, hi int) int { return min(max(v, lo), hi) }
-
 func NormalizeAIEnabledModel(m AIEnabledModel) AIEnabledModel {
 	m.ID, m.Alias = strings.TrimSpace(m.ID), strings.TrimSpace(m.Alias)
 	if m.ContextWindow <= 0 {
@@ -164,9 +163,7 @@ func NormalizeAIEnabledModel(m AIEnabledModel) AIEnabledModel {
 	}
 	return m
 }
-
 func (m AIEnabledModel) DisplayName() string { return firstNonEmpty(m.Alias, m.ID) }
-
 func (p AIProvider) FindEnabledModel(modelID string) (AIEnabledModel, bool) {
 	id := strings.TrimSpace(modelID)
 	for _, m := range p.EnabledModels {
@@ -176,7 +173,6 @@ func (p AIProvider) FindEnabledModel(modelID string) (AIEnabledModel, bool) {
 	}
 	return AIEnabledModel{}, false
 }
-
 func (s AISettings) AllEnabledModels() []AIModelPoolOption {
 	out := make([]AIModelPoolOption, 0)
 	for _, p := range s.Providers {
@@ -189,30 +185,14 @@ func (s AISettings) AllEnabledModels() []AIModelPoolOption {
 	}
 	return out
 }
-
 func DefaultDistillRule() AIFeatureRule {
-	return AIFeatureRule{
-		ID: "r_builtin_distill", Name: "内容蒸馏", Kind: AIRuleKindDistill,
-		Scope:  AIRuleScope{Area: AIRuleAreaCollections},
-		Prompt: "请提炼这条内容的核心观点、关键事实与可执行启发，避免空泛套话，直接输出精炼要点。",
-		Output: AIRuleOutput{Target: AIRuleOutputTargetMeta, Format: AIRuleOutputFormatBullets, MaxChars: AIRuleOutputDefaultMax},
-	}
+	return AIFeatureRule{ID: "r_builtin_distill", Name: "内容蒸馏", Kind: AIRuleKindDistill, Scope: AIRuleScope{Area: AIRuleAreaCollections}, Prompt: "请提炼这条内容的核心观点、关键事实与可执行启发，避免空泛套话，直接输出精炼要点。", Output: AIRuleOutput{Target: AIRuleOutputTargetMeta, Format: AIRuleOutputFormatBullets, MaxChars: AIRuleOutputDefaultMax}}
 }
-
 func DefaultAISettings() AISettings {
-	return AISettings{
-		Version: AISettingsVersion, Providers: []AIProvider{},
-		Features: map[string]AIFeatureBinding{
-			AIFeatureTitleSummary: {}, AIFeatureDistill: {}, AIFeatureSummarize: {},
-			AIFeatureTranslate: {}, AIFeatureKeyPoints: {}, AIFeatureEmbedding: {},
-		},
-		Rules: []AIFeatureRule{DefaultDistillRule()},
-	}
+	return AISettings{Version: AISettingsVersion, Providers: []AIProvider{}, Features: map[string]AIFeatureBinding{AIFeatureTitleSummary: {}, AIFeatureDistill: {}, AIFeatureSummarize: {}, AIFeatureTranslate: {}, AIFeatureKeyPoints: {}, AIFeatureEmbedding: {}}, Rules: []AIFeatureRule{DefaultDistillRule()}}
 }
-
 func NewAIProviderID() string { return newRandomHexID("p_") }
 func NewAIRuleID() string     { return newRandomHexID("r_") }
-
 func newRandomHexID(prefix string) string {
 	var buf [4]byte
 	if _, err := rand.Read(buf[:]); err != nil {
@@ -220,7 +200,6 @@ func newRandomHexID(prefix string) string {
 	}
 	return prefix + hex.EncodeToString(buf[:])
 }
-
 func AISettingsRevision(s AISettings) string {
 	data, err := json.Marshal(s)
 	if err != nil {
@@ -229,7 +208,6 @@ func AISettingsRevision(s AISettings) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:8])
 }
-
 func (s AISettings) ResolveProvider(providerID string) (AIProvider, bool) {
 	id := strings.TrimSpace(providerID)
 	for _, p := range s.Providers {
@@ -239,7 +217,6 @@ func (s AISettings) ResolveProvider(providerID string) (AIProvider, bool) {
 	}
 	return AIProvider{}, false
 }
-
 func buildAIConfigFromProvider(p AIProvider, modelID string, enabled bool) AIConfig {
 	cfg := AIConfig{Enabled: enabled, BaseURL: p.BaseURL, Model: modelID, APIKey: p.APIKey, TimeoutSec: p.TimeoutSec}
 	if em, ok := p.FindEnabledModel(modelID); ok {
@@ -247,7 +224,6 @@ func buildAIConfigFromProvider(p AIProvider, modelID string, enabled bool) AICon
 	}
 	return NormalizeAIConfig(cfg)
 }
-
 func (s AISettings) ResolveFeature(featureID string) (AIConfig, error) {
 	b, ok := s.Features[featureID]
 	if !ok {
@@ -262,7 +238,6 @@ func (s AISettings) ResolveFeature(featureID string) (AIConfig, error) {
 	}
 	return buildAIConfigFromProvider(p, b.Model, b.Enabled), nil
 }
-
 func (s AISettings) ResolveRuleConfig(rule AIFeatureRule) (AIConfig, string, error) {
 	pid, mid := strings.TrimSpace(rule.ProviderID), strings.TrimSpace(rule.Model)
 	if pid == "" {
@@ -282,12 +257,10 @@ func (s AISettings) ResolveRuleConfig(rule AIFeatureRule) (AIConfig, string, err
 	}
 	return buildAIConfigFromProvider(p, mid, true), p.ID, nil
 }
-
 func IsAIActionFeature(action string) bool {
 	a := strings.TrimSpace(action)
 	return a == AIFeatureSummarize || a == AIFeatureTranslate || a == AIFeatureKeyPoints
 }
-
 func (s AISettings) ResolveActionConfig(action string) (AIConfig, error) {
 	act := strings.TrimSpace(action)
 	if !IsAIActionFeature(act) && act != AIFeatureTitleSummary && act != AIFeatureDistill {

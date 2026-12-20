@@ -1,8 +1,14 @@
 package appui
 
 import (
+	"assetry/internal/core"
+	"assetry/internal/core/capture"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
+	"assetry/internal/facade"
 	"context"
 	"errors"
+	"github.com/egoist/mygo"
 	"io"
 	"log"
 	"os"
@@ -11,13 +17,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"assetry/internal/core"
-	"assetry/internal/core/capture"
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
-	"assetry/internal/facade"
-	"github.com/egoist/mygo"
 )
 
 const (
@@ -27,7 +26,6 @@ const (
 func (a *AppController) captureWired() bool {
 	return a != nil && (a.captureWiringEnabled || a.captureMgrOverride != nil || a.capturePrefsBackend != nil || a.captureChecker != nil || strings.TrimSpace(a.captureLockPath) != "")
 }
-
 func (a *AppController) captureManager() *capture.Manager {
 	if a == nil || !a.captureWired() || a.store == nil {
 		return nil
@@ -59,7 +57,6 @@ func (a *AppController) captureManager() *capture.Manager {
 		return mgr
 	})
 }
-
 func (a *AppController) screenshotsTargetDirLocked0() string {
 	if a == nil || a.store == nil {
 		return ""
@@ -80,7 +77,6 @@ func (a *AppController) setCaptureConflict(kind, msg, p string) {
 func (a *AppController) clearCaptureConflict() {
 	withLock(&a.captureMu, func() { a.captureConflictKind, a.captureConflictMsg, a.captureConflictPath = "", "", "" })
 }
-
 func (a *AppController) retargetIfActive(mgr *capture.Manager) {
 	if mgr != nil && mgr.IsActive() {
 		if target := a.screenshotsTargetDir(); target != "" && !capture.EqualLocationPath(target, mgr.OursPath()) {
@@ -90,7 +86,6 @@ func (a *AppController) retargetIfActive(mgr *capture.Manager) {
 		}
 	}
 }
-
 func (a *AppController) initCaptureOnLibraryBound() {
 	mgr := a.captureManager()
 	if mgr == nil {
@@ -100,7 +95,6 @@ func (a *AppController) initCaptureOnLibraryBound() {
 	a.retargetIfActive(mgr)
 	when(a.prefs.Capture.AutoTakeover, func() { _ = a.startCaptureTakeover(a.prefs.Capture.AllowOverrideCustom) })
 }
-
 func (a *AppController) syncCaptureTakeoverFromPrefs() {
 	if a.captureManager() == nil {
 		return
@@ -112,7 +106,6 @@ func (a *AppController) syncCaptureTakeoverFromPrefs() {
 		a.stopCaptureTakeover(true)
 	}
 }
-
 func (a *AppController) startCaptureTakeover(confirmCustom bool) facade.CaptureStatusDTO {
 	mgr := a.captureManager()
 	if mgr == nil {
@@ -142,7 +135,6 @@ func (a *AppController) startCaptureTakeover(confirmCustom bool) facade.CaptureS
 	}
 	return a.captureStatusDTO()
 }
-
 func (a *AppController) stopCaptureTakeover(restore bool) {
 	a.stopCaptureWatcherOnly()
 	if mgr := a.captureManager(); mgr != nil && restore {
@@ -153,7 +145,6 @@ func (a *AppController) stopCaptureTakeover(restore bool) {
 		}
 	}
 }
-
 func (a *AppController) restoreCaptureOnQuit() {
 	if !a.captureWired() {
 		return
@@ -167,7 +158,6 @@ func (a *AppController) restoreCaptureOnQuit() {
 		}
 	}
 }
-
 func (a *AppController) retargetCaptureAfterHubMigrate() {
 	mgr := a.captureManager()
 	if mgr == nil || !mgr.IsActive() {
@@ -182,7 +172,6 @@ func (a *AppController) retargetCaptureAfterHubMigrate() {
 		a.ensureCaptureWatcher()
 	}
 }
-
 func (a *AppController) checkCaptureExternalOverride() {
 	mgr := a.captureManager()
 	if mgr == nil {
@@ -202,7 +191,6 @@ func (a *AppController) checkCaptureExternalOverride() {
 		log.Printf("assetry/capture: %s", msg)
 	})
 }
-
 func (a *AppController) ensureCaptureWatcher() {
 	if lockGet(&a.captureMu, func() bool { return a.captureWatcher != nil }) {
 		return
@@ -243,14 +231,12 @@ func (a *AppController) ensureCaptureWatcher() {
 	}
 	go a.monitorCaptureWatcher(ctx, watcher, root)
 }
-
 func (a *AppController) captureManagerOursPath() string {
 	if mgr := a.captureManager(); mgr != nil {
 		return mgr.OursPath()
 	}
 	return ""
 }
-
 func (a *AppController) stopCaptureWatcherOnly() {
 	var (
 		watcher *mygo.FileWatcher
@@ -263,7 +249,6 @@ func (a *AppController) stopCaptureWatcherOnly() {
 	when(cancel != nil, func() { cancel() })
 	when(watcher != nil, func() { _ = watcher.Close() })
 }
-
 func (a *AppController) monitorCaptureWatcher(ctx context.Context, watcher *mygo.FileWatcher, root string) {
 	for {
 		events, err := watcher.Next(ctx)
@@ -282,7 +267,6 @@ func (a *AppController) monitorCaptureWatcher(ctx context.Context, watcher *mygo
 		}
 	}
 }
-
 func (a *AppController) queueScreenshotFile(absPath string) {
 	if !lockGet(&a.captureMu, func() bool {
 		when(a.capturePending == nil, func() { a.capturePending = make(map[string]bool) })
@@ -299,7 +283,6 @@ func (a *AppController) queueScreenshotFile(absPath string) {
 		a.processScreenshotFile(absPath)
 	}()
 }
-
 func (a *AppController) processScreenshotFile(absPath string) {
 	waitFn := pick(a.captureWaitFn != nil, a.captureWaitFn, func(ctx context.Context, p string) (bool, string, error) {
 		return capture.WaitFileStable(ctx, p, captureStableWindow)
@@ -344,11 +327,9 @@ func (a *AppController) processScreenshotFile(absPath string) {
 		})
 	})
 }
-
 func (a *AppController) shouldSkipPasteboardRead() (bool, string) {
 	return capture.ShouldSkipPasteboard(pick(a.capturePasteTypesFn != nil, a.capturePasteTypesFn, capture.PasteboardTypes)(), pick(a.captureSecureInputFn != nil, a.captureSecureInputFn, capture.IsSecureEventInputEnabled)())
 }
-
 func (a *AppController) installCaptureSignalHandler(ch chan os.Signal) {
 	if !lockGet(&a.captureMu, func() bool {
 		if a.captureSignalsOn {
@@ -373,7 +354,6 @@ func (a *AppController) installCaptureSignalHandler(ch chan os.Signal) {
 		when(a.captureDispatch == nil && a.appQuitFn == nil, func() { time.AfterFunc(captureSignalFallback, func() { os.Exit(0) }) })
 	}()
 }
-
 func (a *AppController) captureStatusDTO() facade.CaptureStatusDTO {
 	a.ensurePrefs()
 	dto := facade.CaptureStatusDTO{Enabled: a.prefs.Capture.AutoTakeover, TargetDir: a.screenshotsTargetDir()}
@@ -401,7 +381,6 @@ func (a *AppController) captureStatusDTO() facade.CaptureStatusDTO {
 	}
 	return dto
 }
-
 func (a *AppController) facadeGetCaptureStatus() (facade.CaptureStatusDTO, error) {
 	return a.captureStatusDTO(), nil
 }

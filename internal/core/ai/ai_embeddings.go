@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"assetry/internal/core/model"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,8 +9,6 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-
-	"assetry/internal/core/model"
 )
 
 type EmbeddingClient interface {
@@ -45,7 +44,6 @@ func BuildEmbeddingsURL(baseURL string) (string, error) {
 	}
 	return n + "/embeddings", nil
 }
-
 func (c OpenAICompatClient) CreateEmbedding(ctx context.Context, cfg AIConfig, input string) ([]float32, error) {
 	cfg = NormalizeAIConfig(cfg)
 	if cfg.Model == "" {
@@ -86,7 +84,6 @@ func (c OpenAICompatClient) CreateEmbedding(ctx context.Context, cfg AIConfig, i
 	}
 	return nil, fmt.Errorf("嵌入接口返回了零向量或非有限数值，已放弃本次结果")
 }
-
 func normalizeEmbeddingVector(vec []float32) ([]float32, bool) {
 	var sumSq float64
 	for _, v := range vec {

@@ -1,6 +1,10 @@
 package core
 
 import (
+	"assetry/internal/core/ai"
+	"assetry/internal/core/model"
+	"assetry/internal/core/ocrhelper"
+	"assetry/internal/core/schema"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,11 +16,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"assetry/internal/core/ai"
-	"assetry/internal/core/model"
-	"assetry/internal/core/ocrhelper"
-	"assetry/internal/core/schema"
 )
 
 // 双后端语义嵌入（API 优先 / Swift 兜底）、int8+scale 量化、无锁原子矩阵快照与 RRF 融合。
@@ -40,13 +39,11 @@ type EmbeddingStatus struct {
 	Indexed, Total                   int
 	Running                          bool
 }
-
 type ScoredItem struct {
 	ItemID int64   `json:"itemId"`
 	ID     string  `json:"id"`
 	Score  float32 `json:"score"`
 }
-
 type EmbeddingJob struct {
 	ItemID, Space, ModelKey, SrcHash, Text, AbsolutePath string
 	DBID, Generation                                     int64
@@ -71,7 +68,6 @@ func QuantizeInt8(vec []float32) (float32, []byte) {
 	}
 	return scale, raw
 }
-
 func DotInt8(aScale float32, a []int8, bScale float32, b []int8) float32 {
 	n, sum := min(len(a), len(b)), float32(0)
 	for i := 0; i < n; i++ {
@@ -79,7 +75,6 @@ func DotInt8(aScale float32, a []int8, bScale float32, b []int8) float32 {
 	}
 	return sum * aScale * bScale
 }
-
 func DotFloat32Int8(query []float32, scale float32, vec []int8) float32 {
 	n := min(len(query), len(vec))
 	if n == 0 {
@@ -100,11 +95,9 @@ func DotFloat32Int8(query []float32, scale float32, vec []int8) float32 {
 	}
 	return sum * scale
 }
-
 func DotQueryInt8(query []float32, scale float32, vec []int8) float32 {
 	return DotFloat32Int8(query, scale, vec)
 }
-
 func NormalizeL2(vec []float32) []float32 {
 	var sumSq float64
 	for _, v := range vec {
@@ -122,7 +115,6 @@ func NormalizeL2(vec []float32) []float32 {
 	}
 	return out
 }
-
 func int8sFromBytes(raw []byte) []int8 {
 	out := make([]int8, len(raw))
 	for i, b := range raw {
@@ -130,7 +122,6 @@ func int8sFromBytes(raw []byte) []int8 {
 	}
 	return out
 }
-
 func FuseRRF(keywordIDs, vectorIDs []int64, k int) []int64 {
 	if k <= 0 {
 		k = DefaultRRFK
@@ -194,7 +185,6 @@ func FuseRRF(keywordIDs, vectorIDs []int64, k int) []int64 {
 }
 
 type embeddingMatrixKey struct{ space, modelKey string }
-
 type embeddingMatrix struct {
 	space, modelKey string
 	dim             int
@@ -204,7 +194,6 @@ type embeddingMatrix struct {
 	rows            [][]int8
 	indexByID       map[int64]int
 }
-
 type EmbeddingIndexSnapshot struct {
 	matrices          map[embeddingMatrixKey]*embeddingMatrix
 	textKey, imageKey string
@@ -224,21 +213,18 @@ func (s *EmbeddingIndexSnapshot) matrixFor(space, modelKey string) *embeddingMat
 	}
 	return s.matrices[embeddingMatrixKey{space: space, modelKey: modelKey}]
 }
-
 func (s *EmbeddingIndexSnapshot) Count(space, modelKey string) int {
 	if m := s.matrixFor(space, modelKey); m != nil {
 		return len(m.dbIDs)
 	}
 	return 0
 }
-
 func (s *EmbeddingIndexSnapshot) Total() int {
 	if s == nil {
 		return 0
 	}
 	return s.total
 }
-
 func (m *embeddingMatrix) rowSlice(i int) []int8 {
 	if len(m.flatData) > 0 && m.dim > 0 {
 		off := i * m.dim
@@ -246,7 +232,6 @@ func (m *embeddingMatrix) rowSlice(i int) []int8 {
 	}
 	return m.rows[i]
 }
-
 func (s *EmbeddingIndexSnapshot) VectorFor(space, modelKey string, dbID int64) ([]float32, bool) {
 	m := s.matrixFor(space, modelKey)
 	if m == nil {
@@ -263,7 +248,6 @@ func (s *EmbeddingIndexSnapshot) VectorFor(space, modelKey string, dbID int64) (
 	}
 	return out, true
 }
-
 func (s *EmbeddingIndexSnapshot) SearchSimilar(space, modelKey string, queryVec []float32, topK int, excludeID int64) []ScoredItem {
 	m := s.matrixFor(space, modelKey)
 	if m == nil || len(queryVec) == 0 || m.dim != len(queryVec) || len(m.dbIDs) == 0 {
@@ -312,7 +296,6 @@ func worseScored(a, b scoredCandidate) bool {
 	}
 	return a.id > b.id
 }
-
 func (m *embeddingMatrix) searchRange(lo, hi int, query []float32, topK int, excludeID int64) []ScoredItem {
 	capK := min(topK, hi-lo)
 	if capK <= 0 {
@@ -366,7 +349,6 @@ func (m *embeddingMatrix) searchRange(lo, hi int, query []float32, topK int, exc
 	sortScoredItems(out)
 	return out
 }
-
 func sortScoredItems(items []ScoredItem) {
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].Score != items[j].Score {
@@ -380,7 +362,6 @@ type embeddingRowKey struct {
 	dbID            int64
 	space, modelKey string
 }
-
 type embeddingRow struct {
 	dbID                     int64
 	space, modelKey, srcHash string
@@ -395,11 +376,9 @@ func (s *LibraryStore) EmbeddingSnapshot() *EmbeddingIndexSnapshot {
 	}
 	return s.embeddingSnapshot.Load()
 }
-
 func (s *LibraryStore) SearchSimilar(space, modelKey string, queryVec []float32, topK int, excludeID int64) []ScoredItem {
 	return s.EmbeddingSnapshot().SearchSimilar(space, modelKey, queryVec, topK, excludeID)
 }
-
 func (s *LibraryStore) SimilarItems(itemID, space string, limit int) []ScoredItem {
 	idx := s.findItemIndex(itemID)
 	snap := s.EmbeddingSnapshot()
@@ -440,24 +419,20 @@ func (s *LibraryStore) SimilarItems(itemID, space string, limit int) []ScoredIte
 	}
 	return nil
 }
-
 func (s *LibraryStore) embeddingGeneration() int64 {
 	s.embedMu.Lock()
 	defer s.embedMu.Unlock()
 	return s.embedGeneration
 }
-
 func (s *LibraryStore) recordEmbeddingError(msg string) {
 	s.embedMu.Lock()
 	s.embedLastError = strings.TrimSpace(msg)
 	s.embedMu.Unlock()
 }
-
 func embeddingInflightKey(dbID int64, space string) string { return fmt.Sprintf("%d|%s", dbID, space) }
 func embeddingFailedKey(dbID int64, space, srcHash string) string {
 	return fmt.Sprintf("%d|%s|%s", dbID, space, srcHash)
 }
-
 func (s *LibraryStore) publishEmbeddingSnapshot() {
 	if s == nil {
 		return
@@ -485,11 +460,7 @@ func (s *LibraryStore) publishEmbeddingSnapshot() {
 		if dim > 0 {
 			flat = make([]int8, len(rows)*dim)
 		}
-		m := &embeddingMatrix{
-			space: k.space, modelKey: k.modelKey, dim: dim,
-			dbIDs: make([]int64, len(rows)), scales: make([]float32, len(rows)),
-			flatData: flat, rows: make([][]int8, len(rows)), indexByID: make(map[int64]int, len(rows)),
-		}
+		m := &embeddingMatrix{space: k.space, modelKey: k.modelKey, dim: dim, dbIDs: make([]int64, len(rows)), scales: make([]float32, len(rows)), flatData: flat, rows: make([][]int8, len(rows)), indexByID: make(map[int64]int, len(rows))}
 		for i, r := range rows {
 			m.dbIDs[i], m.scales[i], m.rows[i], m.indexByID[r.dbID] = r.dbID, r.scale, r.data, i
 			if dim > 0 && len(r.data) == dim {
@@ -503,7 +474,6 @@ func (s *LibraryStore) publishEmbeddingSnapshot() {
 	}
 	s.embeddingSnapshot.Store(&EmbeddingIndexSnapshot{matrices: matrices, textKey: textKey, imageKey: imageKey, total: total})
 }
-
 func (s *LibraryStore) dominantEmbeddingKey(space string) string {
 	counts, best, bestCount := make(map[string]int), "", 0
 	for _, r := range s.embedRows {
@@ -518,7 +488,6 @@ func (s *LibraryStore) dominantEmbeddingKey(space string) string {
 	}
 	return best
 }
-
 func (s *LibraryStore) resetEmbeddingState() {
 	if s == nil {
 		return
@@ -530,7 +499,6 @@ func (s *LibraryStore) resetEmbeddingState() {
 	s.embedRows, s.embedTextCache = make(map[embeddingRowKey]embeddingRow), make(map[string]embeddingTextCacheEntry)
 	s.embeddingSnapshot.Store(&EmbeddingIndexSnapshot{matrices: map[embeddingMatrixKey]*embeddingMatrix{}})
 }
-
 func (s *LibraryStore) embeddingTableExists(ctx context.Context) bool {
 	if s == nil || s.db == nil {
 		return false
@@ -538,7 +506,6 @@ func (s *LibraryStore) embeddingTableExists(ctx context.Context) bool {
 	cols, err := schema.TableColumns(ctx, s.db, "item_embeddings")
 	return err == nil && len(cols) > 0
 }
-
 func (s *LibraryStore) loadEmbeddingRows() {
 	if s == nil {
 		return
@@ -572,13 +539,10 @@ func (s *LibraryStore) loadEmbeddingRows() {
 		if dbID <= 0 || (space != EmbeddingSpaceText && space != EmbeddingSpaceImage) || modelKey == "" || len(data) == 0 || dim != len(data) {
 			continue
 		}
-		s.embedRows[embeddingRowKey{dbID: dbID, space: space, modelKey: modelKey}] = embeddingRow{
-			dbID: dbID, space: space, modelKey: modelKey, dim: dim, scale: float32(rowFloat(raw, 4)), data: data, srcHash: rowStr(raw, 6),
-		}
+		s.embedRows[embeddingRowKey{dbID: dbID, space: space, modelKey: modelKey}] = embeddingRow{dbID: dbID, space: space, modelKey: modelKey, dim: dim, scale: float32(rowFloat(raw, 4)), data: data, srcHash: rowStr(raw, 6)}
 	}
 	s.publishEmbeddingSnapshot()
 }
-
 func blobBytes(v any) []byte {
 	switch b := v.(type) {
 	case []byte:
@@ -588,7 +552,6 @@ func blobBytes(v any) []byte {
 	}
 	return nil
 }
-
 func rowFloat(row []any, i int) float64 {
 	if i >= 0 && i < len(row) {
 		switch n := row[i].(type) {
@@ -600,7 +563,6 @@ func rowFloat(row []any, i int) float64 {
 	}
 	return 0
 }
-
 func (s *LibraryStore) resolveActiveTextModel() (string, ai.AIConfig, bool) {
 	if s == nil || strings.TrimSpace(s.aiConfigPath) == "" {
 		return SwiftTextEmbeddingModelKey, ai.AIConfig{}, false
@@ -613,8 +575,7 @@ func (s *LibraryStore) resolveActiveTextModel() (string, ai.AIConfig, bool) {
 		s.setActiveTextKey(SwiftTextEmbeddingModelKey)
 		return SwiftTextEmbeddingModelKey, ai.AIConfig{}, false
 	}
-	b := settings.Features[ai.AIFeatureEmbedding]
-	if !b.Enabled || strings.TrimSpace(b.ProviderID) == "" || strings.TrimSpace(b.Model) == "" {
+	if b := settings.Features[ai.AIFeatureEmbedding]; !b.Enabled || strings.TrimSpace(b.ProviderID) == "" || strings.TrimSpace(b.Model) == "" {
 		return fallback()
 	}
 	cfg, err := settings.ResolveFeature(ai.AIFeatureEmbedding)
@@ -630,13 +591,11 @@ func (s *LibraryStore) resolveActiveTextModel() (string, ai.AIConfig, bool) {
 	s.setActiveTextKey(key)
 	return key, cfg, true
 }
-
 func (s *LibraryStore) setActiveTextKey(key string) {
 	s.embedMu.Lock()
 	s.embedActiveTextKey = key
 	s.embedMu.Unlock()
 }
-
 func (s *LibraryStore) EmbeddingStatus() EmbeddingStatus {
 	if s == nil {
 		return EmbeddingStatus{TextModel: SwiftTextEmbeddingModelKey, ImageModel: SwiftImageEmbeddingModelKey}
@@ -651,13 +610,11 @@ func (s *LibraryStore) EmbeddingStatus() EmbeddingStatus {
 	s.embedMu.Unlock()
 	return EmbeddingStatus{TextModel: textKey, ImageModel: SwiftImageEmbeddingModelKey, Indexed: indexed, Total: len(s.baseItems), Running: running, LastError: lastErr}
 }
-
 func (s *LibraryStore) SetEmbeddingClient(c ai.EmbeddingClient) {
 	if s != nil {
 		s.embeddingClient = c
 	}
 }
-
 func (s *LibraryStore) embeddingAPIClient() ai.EmbeddingClient {
 	if s != nil {
 		if s.embeddingClient != nil {
@@ -669,14 +626,12 @@ func (s *LibraryStore) embeddingAPIClient() ai.EmbeddingClient {
 	}
 	return ai.OpenAICompatClient{}
 }
-
 func (s *LibraryStore) swiftEmbedClient() ocrhelper.OCRClient {
 	if s != nil && s.ocrClient != nil {
 		return s.ocrClient
 	}
 	return ocrhelper.SwiftOCRHelperClient{}
 }
-
 func (s *LibraryStore) EmbedTextForQuery(ctx context.Context, text string) ([]float32, string, error) {
 	if s == nil {
 		return nil, "", fmt.Errorf("尚未连接资产库，无法计算查询向量")
@@ -698,11 +653,9 @@ func (s *LibraryStore) EmbedTextForQuery(ctx context.Context, text string) ([]fl
 	}
 	return s.runSwiftEmbedText(ocrhelper.WithHighPriority(ctx), trimmed)
 }
-
 func (s *LibraryStore) runSwiftEmbedText(ctx context.Context, text string) ([]float32, string, error) {
 	return s.runSwiftEmbed(ctx, ocrhelper.OCRRequest{Op: ocrhelper.OCROpEmbed, Mode: ocrhelper.EmbedModeText, Text: text})
 }
-
 func (s *LibraryStore) runSwiftEmbed(ctx context.Context, req ocrhelper.OCRRequest) ([]float32, string, error) {
 	res, err := s.swiftEmbedClient().Run(ctx, req)
 	if err != nil {
@@ -731,7 +684,6 @@ func (s *LibraryStore) runSwiftEmbed(ctx context.Context, req ocrhelper.OCRReque
 	}
 	return normalized, modelKey, nil
 }
-
 func embeddingTextForItem(item model.AssetItem) string {
 	raw := []string{strings.TrimSpace(item.Title), strings.TrimSpace(item.OCR.ExtractedText()), strings.TrimSpace(item.ExternalPostText), strings.TrimSpace(item.Note), strings.TrimSpace(item.AISummary), strings.Join(item.Tags, " ")}
 	parts := raw[:0]
@@ -742,7 +694,6 @@ func embeddingTextForItem(item model.AssetItem) string {
 	}
 	return model.TruncateRunes(strings.Join(parts, "\n"), embeddingTextMaxRunes)
 }
-
 func embeddingTextSrcHash(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
@@ -774,12 +725,10 @@ func (s *LibraryStore) embeddingTextAndHash(item model.AssetItem) (string, strin
 	s.embedTextCache[item.ID] = embeddingTextCacheEntry{stamp: stamp, text: text, hash: hash}
 	return text, hash
 }
-
 func imageEmbeddingSrcHash(absPath string, info os.FileInfo) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d", absPath, info.Size(), info.ModTime().UnixNano())))
 	return hex.EncodeToString(sum[:])
 }
-
 func (s *LibraryStore) embeddingTaskClaimable(dbID int64, space, modelKey, srcHash string) bool {
 	if row, ok := s.embedRows[embeddingRowKey{dbID: dbID, space: space, modelKey: modelKey}]; ok && row.srcHash == srcHash {
 		return false
@@ -788,7 +737,6 @@ func (s *LibraryStore) embeddingTaskClaimable(dbID int64, space, modelKey, srcHa
 	defer s.embedMu.Unlock()
 	return !s.embedInflight[embeddingInflightKey(dbID, space)] && !s.embedFailed[embeddingFailedKey(dbID, space, srcHash)]
 }
-
 func (s *LibraryStore) claimEmbeddingJob(job EmbeddingJob) EmbeddingJob {
 	s.embedMu.Lock()
 	if s.embedInflight == nil {
@@ -799,7 +747,6 @@ func (s *LibraryStore) claimEmbeddingJob(job EmbeddingJob) EmbeddingJob {
 	s.embedMu.Unlock()
 	return job
 }
-
 func (s *LibraryStore) NextEmbeddingJob() (EmbeddingJob, bool, error) {
 	if err := s.checkThumbQueueWritable("领取嵌入任务"); err != nil {
 		return EmbeddingJob{}, false, err
@@ -837,11 +784,9 @@ func (s *LibraryStore) NextEmbeddingJob() (EmbeddingJob, bool, error) {
 	}
 	return EmbeddingJob{}, false, nil
 }
-
 func (s *LibraryStore) EmbeddingContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), embeddingDefaultContext)
 }
-
 func (s *LibraryStore) RunEmbeddingJob(ctx context.Context, job EmbeddingJob) ([]float32, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -869,7 +814,6 @@ func (s *LibraryStore) RunEmbeddingJob(ctx context.Context, job EmbeddingJob) ([
 		return nil, "", fmt.Errorf("未知嵌入空间: %q（只允许 text / image）", job.Space)
 	}
 }
-
 func (s *LibraryStore) recordEmbeddingFailure(job EmbeddingJob, err error) {
 	s.embedMu.Lock()
 	if s.embedFailed == nil {
@@ -879,7 +823,6 @@ func (s *LibraryStore) recordEmbeddingFailure(job EmbeddingJob, err error) {
 	s.embedLastError = strings.TrimSpace(err.Error())
 	s.embedMu.Unlock()
 }
-
 func (s *LibraryStore) CompleteEmbedding(job EmbeddingJob, vec []float32, actualModelKey string, runErr error) error {
 	s.embedMu.Lock()
 	delete(s.embedInflight, embeddingInflightKey(job.DBID, job.Space))
@@ -917,7 +860,6 @@ func (s *LibraryStore) CompleteEmbedding(job EmbeddingJob, vec []float32, actual
 	s.embedMu.Unlock()
 	return nil
 }
-
 func (s *LibraryStore) SetItemEmbedding(itemID, space, modelKey string, vec []float32, srcHash string) error {
 	if s == nil {
 		return fmt.Errorf("尚未连接资产库，无法写入嵌入向量")
@@ -939,7 +881,6 @@ func (s *LibraryStore) SetItemEmbedding(itemID, space, modelKey string, vec []fl
 	}
 	return s.writeItemEmbedding(itemDBID(s.baseItems[idx]), space, strings.TrimSpace(modelKey), strings.TrimSpace(srcHash), vec)
 }
-
 func (s *LibraryStore) writeItemEmbedding(dbID int64, space, modelKey, srcHash string, vec []float32) error {
 	if dbID <= 0 {
 		return fmt.Errorf("条目尚未落库，无法写入嵌入向量")
@@ -968,9 +909,7 @@ dim=excluded.dim, scale=excluded.scale, vec=excluded.vec, src_hash=excluded.src_
 	if s.embedRows == nil {
 		s.embedRows = make(map[embeddingRowKey]embeddingRow)
 	}
-	s.embedRows[embeddingRowKey{dbID: dbID, space: space, modelKey: modelKey}] = embeddingRow{
-		dbID: dbID, space: space, modelKey: modelKey, dim: len(normalized), scale: scale, data: int8sFromBytes(raw), srcHash: srcHash,
-	}
+	s.embedRows[embeddingRowKey{dbID: dbID, space: space, modelKey: modelKey}] = embeddingRow{dbID: dbID, space: space, modelKey: modelKey, dim: len(normalized), scale: scale, data: int8sFromBytes(raw), srcHash: srcHash}
 	if space == EmbeddingSpaceText {
 		s.embedMu.Lock()
 		if s.embedActiveTextKey == "" {
@@ -981,7 +920,6 @@ dim=excluded.dim, scale=excluded.scale, vec=excluded.vec, src_hash=excluded.src_
 	s.publishEmbeddingSnapshot()
 	return nil
 }
-
 func (s *LibraryStore) RebuildEmbeddings() error {
 	if err := s.requireDBWritable("重新生成语义嵌入"); err != nil {
 		return err

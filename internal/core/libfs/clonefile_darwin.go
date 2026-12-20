@@ -4,9 +4,8 @@ package libfs
 
 import (
 	"fmt"
-	"sync"
-
 	"github.com/ebitengine/purego"
+	"sync"
 )
 
 var (

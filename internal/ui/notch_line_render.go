@@ -1,17 +1,16 @@
 package appui
 
 import (
+	"assetry/internal/core/model"
+	"assetry/internal/plugin"
 	"fmt"
+	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
 	"math"
 	"net/url"
 	"strings"
 	"time"
-
-	"assetry/internal/core/model"
-	"assetry/internal/plugin"
-	"github.com/egoist/mygo/plugins/glass"
-	"github.com/egoist/mygo/transfer"
-	"github.com/egoist/mygo/ui"
 )
 
 func glassTextColors(dark bool) (ui.Color, ui.Color) {
@@ -24,7 +23,6 @@ func cardGlassFill(dark bool) ui.Color {
 	return pick(dark, ui.RGBA(40, 40, 44, 0.66), ui.RGBA(236, 238, 242, 0.58))
 }
 func boolFloat(b bool) float32 { return pick(b, float32(1), float32(0)) }
-
 func drawTendederoRope(p *ui.Painter, r ui.Rect) {
 	sag := LineRopeSag(r.W)
 	build := func(dy float32) *ui.Path {
@@ -37,7 +35,6 @@ func drawTendederoRope(p *ui.Painter, r ui.Rect) {
 	p.StrokePath(build(0), 1.2, ui.RGBA(140, 140, 140, 1.0))
 	p.StrokePath(build(-0.35), 0.4, ui.RGBA(255, 255, 255, 0.45))
 }
-
 func drawTendederoKnot(p *ui.Painter, r ui.Rect) {
 	cx := r.X + r.W/2
 	knot := ui.Rect{X: cx - 3.5, Y: r.Y + 1, W: 7, H: 5.5}
@@ -68,7 +65,6 @@ func renderTendederoClothespin(c *ui.Context, key string, left, top float32, pin
 		ui.Box(c.Key(key+"-slothi")).Absolute().Left(2.3).Top(9.9).Size(4.4, 0.45).Radius(0.2).Background(slotHi)
 	})
 }
-
 func (a *AppController) renderTendederoLineCanvas(c *ui.Context, dark bool, hits *[]LineRect) float32 {
 	a.ensurePrefs()
 	screenW := posOr(a.lineScreenW, float32(1440))
@@ -114,7 +110,6 @@ func (a *AppController) renderTendederoLineCanvas(c *ui.Context, dark bool, hits
 	}
 	return maxBottom
 }
-
 func (a *AppController) renderEmptyLineGlassHint(c *ui.Context, dark bool, screenW float32, hits *[]LineRect) {
 	w, h, x, y := float32(256), float32(32), (screenW-256)/2, LineRopeY(screenW/2, screenW)+22
 	*hits = append(*hits, LineRect{x, y, w, h})
@@ -123,7 +118,6 @@ func (a *AppController) renderEmptyLineGlassHint(c *ui.Context, dark bool, scree
 		ui.Text(c, "截屏或拖入文件，就会挂在这里").FontSize(12).FontWeight(500).TextColor(sub).NoWrap()
 	})
 }
-
 func (a *AppController) renderDisconnectedGlassCapsule(c *ui.Context, dark bool, screenW float32, hits *[]LineRect) {
 	w, h, x, y := float32(390), float32(46), (screenW-390)/2, LineRopeY(screenW/2, screenW)+20
 	*hits = append(*hits, LineRect{x, y, w, h})
@@ -138,7 +132,6 @@ func (a *AppController) renderDisconnectedGlassCapsule(c *ui.Context, dark bool,
 		btn.Children(func() { ui.Text(c, "重新定位").FontSize(10.5).Bold().TextColor(ui.Hex("#FFFFFF")).NoWrap() })
 	})
 }
-
 func (a *AppController) renderFallingCards(c *ui.Context, dark bool, scrollOffset float32) {
 	if len(a.lineFalling) == 0 {
 		return
@@ -159,7 +152,6 @@ func (a *AppController) renderFallingCards(c *ui.Context, dark bool, scrollOffse
 	}
 	when(needFrame, c.AnimationFrame)
 }
-
 func (a *AppController) renderTendederoTile(c *ui.Context, pl TilePlacement, screenW, scrollOffset float32, dark bool, descByKey map[string]plugin.NotchEntryDescriptor, hits *[]LineRect) {
 	cx := pl.Rect.CenterX()
 	edgeOpacity := clampOrd(min(cx, screenW-cx)/90.0, 0, 1)
@@ -175,7 +167,6 @@ func (a *AppController) renderTendederoTile(c *ui.Context, pl TilePlacement, scr
 	var item model.AssetItem
 	var itemOK bool
 	when(isItem, func() { item, itemOK = a.lineItemByUID(pl.UID) })
-
 	now, reduce := c.Now(), notchReduceMotion()
 	a.ensureLineAnimMaps()
 	anim, seen := a.lineCardMotion[pl.Key]
@@ -200,7 +191,6 @@ func (a *AppController) renderTendederoTile(c *ui.Context, pl TilePlacement, scr
 	showCopied := a.lineCopiedKey == pl.Key && now.Before(a.lineCopiedUntil)
 	when(showCopied, func() { c.After(a.lineCopiedUntil.Sub(now)) })
 	when(animActive, c.AnimationFrame)
-
 	hanger := ui.Box(c.Key("line-hanger-"+pl.Key)).Absolute().Left(pl.Rect.X+scrollOffset).Top(pl.ClipY).Size(pl.Rect.W, LineCardOffsetBelowTop+pl.Rect.H+28).TransformOrigin(0.5, 0)
 	dropY, arriveAlpha := float32(0), float32(1)
 	if !reduce {
@@ -224,13 +214,11 @@ func (a *AppController) renderTendederoTile(c *ui.Context, pl TilePlacement, scr
 	if alpha := edgeOpacity * arriveAlpha; alpha < 0.999 {
 		hanger.Opacity(alpha)
 	}
-
 	var cornerHit, cardClicked, cardDoubleClicked bool
 	hanger.Children(func() {
 		cardBox := ui.Box(c.Key("line-tile-"+pl.Key)).Absolute().Left(0).Top(LineCardOffsetBelowTop).Size(pl.Rect.W, pl.Rect.H).TransformOrigin(0.5, 0).Cursor(ui.CursorPointer)
 		hoverT := cardBox.AnimateWith("line-hov-"+pl.Key, boolFloat(cardBox.Hovered()), 180*time.Millisecond, ui.EaseOut)
-		pressT := cardBox.AnimateWith("line-prs-"+pl.Key, boolFloat(cardBox.Pressed()), 240*time.Millisecond, ui.EaseInOut)
-		if !reduce {
+		if pressT := cardBox.AnimateWith("line-prs-"+pl.Key, boolFloat(cardBox.Pressed()), 240*time.Millisecond, ui.EaseInOut); !reduce {
 			if scale := float32(1) + hoverT*0.035 - pressT*0.085; math.Abs(float64(scale-1)) > 0.001 {
 				cardBox.Scale(scale, scale)
 			}
@@ -291,7 +279,6 @@ func (a *AppController) renderTendederoTile(c *ui.Context, pl TilePlacement, scr
 			})
 		})
 	})
-
 	if isItem && itemOK && cornerHit {
 		a.lineFrameActionKey = pl.Key
 		if pl.Kind == LineTilePin {
@@ -321,13 +308,11 @@ func (a *AppController) renderTendederoTile(c *ui.Context, pl TilePlacement, scr
 	}
 	when(cardClicked && a.lineFrameActionKey != pl.Key, func() { a.copyItemFromLine(item, pl.Key) })
 }
-
 func (a *AppController) renderCardBodyOnly(c *ui.Context, pl TilePlacement, item model.AssetItem, itemOK, dark, _ bool) {
 	ui.Box(c.Key("fall-card-"+pl.Key)).Absolute().Left(0).Top(LineCardOffsetBelowTop).Size(pl.Rect.W, pl.Rect.H).Radius(LineFrameRadius).Background(cardGlassFill(dark)).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).Shadow(0, 5, 10, 0, ui.RGBA(0, 0, 0, 0.22)).Children(func() {
 		a.renderCardInnerContent(c, pl, item, itemOK, dark)
 	})
 }
-
 func (a *AppController) renderCardInnerContent(c *ui.Context, pl TilePlacement, item model.AssetItem, itemOK, dark bool) {
 	innerR, innerW, innerH := LineFrameRadius-LineFrameInset, max(float32(1), pl.Rect.W-LineFrameInset*2), max(float32(1), pl.Rect.H-LineFrameInset*2)
 	ui.Box(c.Key("line-inner-"+pl.Key)).Absolute().Left(LineFrameInset).Top(LineFrameInset).Size(innerW, innerH).Radius(innerR).Clip().
@@ -351,7 +336,6 @@ func (a *AppController) renderCardInnerContent(c *ui.Context, pl TilePlacement, 
 		})
 	})
 }
-
 func renderTendederoNoteSheet(c *ui.Context, cache *notchThumbCache, item model.AssetItem, w, h float32, dark bool) {
 	u := max(float32(0.65), w/136.0)
 	pageBG := pick(dark, ui.RGBA(30, 30, 30, 1), ui.Hex("#FFFFFF"))
@@ -395,7 +379,6 @@ func renderTendederoNoteSheet(c *ui.Context, cache *notchThumbCache, item model.
 		})
 	})
 }
-
 func renderFallbackFileSheet(c *ui.Context, item model.AssetItem, w, h float32, dark bool) {
 	fg, sub := glassTextColors(dark)
 	ext := firstNonEmpty(strings.ToUpper(strings.TrimPrefix(item.Ext, ".")), "FILE")
@@ -406,7 +389,6 @@ func renderFallbackFileSheet(c *ui.Context, item model.AssetItem, w, h float32, 
 		ui.Box(c).Grow(1).MinHeight(0)
 	})
 }
-
 func (a *AppController) renderLineEntryGlassContent(c *ui.Context, pl TilePlacement, desc plugin.NotchEntryDescriptor, dark bool) {
 	innerR, innerW, innerH := LineFrameRadius-LineFrameInset, max(float32(1), pl.Rect.W-LineFrameInset*2), max(float32(1), pl.Rect.H-LineFrameInset*2)
 	fg, sub := glassTextColors(dark)
@@ -456,7 +438,6 @@ func (a *AppController) renderLineEntryGlassContent(c *ui.Context, pl TilePlacem
 		})
 	})
 }
-
 func drawEntryIconBox(c *ui.Context, iconName, title string, accent, fg ui.Color, size float32) {
 	box := ui.Box(c).Size(size, size).Radius(size / 3).Background(accent.Alpha(0.16)).Center()
 	switch iconName {
@@ -468,7 +449,6 @@ func drawEntryIconBox(c *ui.Context, iconName, title string, accent, fg ui.Color
 		})
 	}
 }
-
 func drawBuiltinEntryGlyph(p *ui.Painter, r ui.Rect, name string, col ui.Color) {
 	cx, cy, s := r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H)*0.28
 	switch name {
@@ -496,7 +476,6 @@ func drawBuiltinEntryGlyph(p *ui.Painter, r ui.Rect, name string, col ui.Color) 
 		p.StrokePath(h, 1.6, col)
 	}
 }
-
 func drawCornerGlyph(p *ui.Painter, r ui.Rect, unpin, dark bool) {
 	col, cx, cy := pick(dark, ui.Hex("#F5F5F7"), ui.Hex("#1D1D1F")), r.X+r.W/2, r.Y+r.H/2
 	if unpin {
@@ -515,7 +494,6 @@ func drawCornerGlyph(p *ui.Painter, r ui.Rect, unpin, dark bool) {
 	cross.LineTo(cx-arm, cy+arm)
 	p.StrokePath(cross, 1.5, col)
 }
-
 func drawPlayTriangle(p *ui.Painter, r ui.Rect, dark bool) {
 	cx, cy := r.X+r.W/2+1, r.Y+r.H/2
 	tri := &ui.Path{}
@@ -525,14 +503,12 @@ func drawPlayTriangle(p *ui.Painter, r ui.Rect, dark bool) {
 	tri.Close()
 	p.FillPath(tri, pick(dark, ui.Hex("#F5F5F7"), ui.Hex("#1D1D1F")))
 }
-
 func (a *AppController) renderOverflowGlassCapsule(c *ui.Context, pl TilePlacement, scrollOffset float32, dark bool, opacity float32) {
 	fg, _ := glassTextColors(dark)
 	capBox := ui.Box(c.Key("line-ov-"+pl.Key)).Absolute().Left(pl.Rect.X+scrollOffset).Top(pl.Rect.Y).Size(pl.Rect.W, pl.Rect.H).Radius(pl.Rect.H/2).Center().Cursor(ui.CursorPointer).Material(glass.Glass{Native: true}).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).Shadow(0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.16)).Opacity(opacity)
 	when(capBox.Clicked(), func() { a.openVueLineFilter(pick(pl.Key == "overflow-left", "pins", "recent")) })
 	capBox.Children(func() { ui.Text(c, fmt.Sprintf("+%d", pl.OverflowCount)).FontSize(12).Bold().TextColor(fg).NoWrap() })
 }
-
 func (a *AppController) lineTileAnchor(pl TilePlacement) miniAnchor {
 	return miniAnchor{a.linePanelOriginX + pl.Rect.X, a.linePanelOriginY + pl.Rect.Y, pl.Rect.W, pl.Rect.H}
 }
@@ -560,12 +536,10 @@ func formatNoteDate(t time.Time) string {
 	}
 	loc, now := t.Local(), time.Now().Local()
 	ly, lm, ld := loc.Date()
-	ny, nm, nd := now.Date()
-	if ly == ny && lm == nm && ld == nd {
+	if ny, nm, nd := now.Date(); ly == ny && lm == nm && ld == nd {
 		return fmt.Sprintf("今天 %02d:%02d", loc.Hour(), loc.Minute())
 	}
-	yy, ym, yd := now.AddDate(0, 0, -1).Date()
-	if ly == yy && lm == ym && ld == yd {
+	if yy, ym, yd := now.AddDate(0, 0, -1).Date(); ly == yy && lm == ym && ld == yd {
 		return fmt.Sprintf("昨天 %02d:%02d", loc.Hour(), loc.Minute())
 	}
 	return fmt.Sprintf("%d月%d日", int(lm), ld)

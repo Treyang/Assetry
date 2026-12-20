@@ -33,10 +33,7 @@ var (
 	imageFetchSlots       = make(chan struct{}, imageFetchConcurrency)
 	deniedImageNetworksV4 = mustParseCIDRs("0.0.0.0/8", "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "255.255.255.255/32")
 	deniedImageNetworksV6 = mustParseCIDRs("::/128", "::1/128", "fc00::/7", "fe80::/10")
-	imageExtByMIME        = map[string]string{
-		"image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/gif": ".gif",
-		"image/tiff": ".tiff", "image/webp": ".webp", "image/bmp": ".bmp", "image/heic": ".heic", "image/heif": ".heif",
-	}
+	imageExtByMIME        = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/gif": ".gif", "image/tiff": ".tiff", "image/webp": ".webp", "image/bmp": ".bmp", "image/heic": ".heic", "image/heif": ".heif"}
 )
 
 type ImageFetcherOptions struct {
@@ -87,7 +84,6 @@ func NewImageFetcher(opts ImageFetcherOptions) *ImageFetcher {
 	}
 	return &ImageFetcher{opts: opts}
 }
-
 func (f *ImageFetcher) Fetch(parent context.Context, rawURL, title, referer string) (*FetchedImage, error) {
 	ctx, cancel := context.WithTimeout(parent, f.opts.Timeout)
 	defer cancel()
@@ -138,7 +134,6 @@ func (f *ImageFetcher) Fetch(parent context.Context, rawURL, title, referer stri
 		return f.readImageResponse(ctx, resp, target, title, pacOnly)
 	}
 }
-
 func (f *ImageFetcher) FetchFirst(ctx context.Context, rawURLs []string, title, referer string) (*FetchedImage, error) {
 	var lastErr error
 	for _, raw := range rawURLs {
@@ -156,7 +151,6 @@ func (f *ImageFetcher) FetchFirst(ctx context.Context, rawURLs []string, title, 
 	}
 	return nil, lastErr
 }
-
 func twimgImageCandidates(image *SyncImage) []string {
 	if image == nil {
 		return nil
@@ -169,7 +163,6 @@ func twimgImageCandidates(image *SyncImage) []string {
 	}
 	return out
 }
-
 func (f *ImageFetcher) readImageResponse(ctx context.Context, resp *http.Response, finalURL *url.URL, title string, pacOnly bool) (*FetchedImage, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -205,7 +198,6 @@ func (f *ImageFetcher) readImageResponse(ctx context.Context, resp *http.Respons
 	}
 	return &FetchedImage{Bytes: data, Ext: ext, FileName: imageFileName(finalURL, title, ext), FinalURL: finalURL}, nil
 }
-
 func (f *ImageFetcher) validateURL(raw string) (*url.URL, error) {
 	if len(raw) > maxImageURLLength {
 		return nil, imageURLRejected("图片地址超过 %d 字节，已拒绝", maxImageURLLength)
@@ -241,7 +233,6 @@ func (f *ImageFetcher) validateURL(raw string) (*url.URL, error) {
 	}
 	return parsed, nil
 }
-
 func (f *ImageFetcher) doRequest(ctx context.Context, target, proxy *url.URL, referer string) (*http.Response, error) {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: -1}
 	if proxy == nil && !f.skipDialAddressCheck {
@@ -254,11 +245,7 @@ func (f *ImageFetcher) doRequest(ctx context.Context, target, proxy *url.URL, re
 			return dialer.DialContext(ctx, network, ov(addr))
 		}
 	}
-	transport := &http.Transport{
-		DialContext: dialFunc, TLSHandshakeTimeout: 10 * time.Second, ForceAttemptHTTP2: true,
-		DisableKeepAlives: true, MaxIdleConns: 1, IdleConnTimeout: time.Second,
-		TLSClientConfig: f.tlsConfig, ResponseHeaderTimeout: 15 * time.Second,
-	}
+	transport := &http.Transport{DialContext: dialFunc, TLSHandshakeTimeout: 10 * time.Second, ForceAttemptHTTP2: true, DisableKeepAlives: true, MaxIdleConns: 1, IdleConnTimeout: time.Second, TLSClientConfig: f.tlsConfig, ResponseHeaderTimeout: 15 * time.Second}
 	if proxy != nil {
 		transport.Proxy = http.ProxyURL(proxy)
 	}
@@ -275,7 +262,6 @@ func (f *ImageFetcher) doRequest(ctx context.Context, target, proxy *url.URL, re
 	}
 	return client.Do(req)
 }
-
 func (f *ImageFetcher) controlAddress(_ context.Context, _, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
@@ -294,7 +280,6 @@ func (f *ImageFetcher) controlAddress(_ context.Context, _, address string, _ sy
 	}
 	return nil
 }
-
 func (f *ImageFetcher) checkResolvedHost(ctx context.Context, host string) error {
 	if net.ParseIP(strings.Trim(host, "[]")) != nil {
 		return nil
@@ -312,11 +297,9 @@ func (f *ImageFetcher) checkResolvedHost(ctx context.Context, host string) error
 	}
 	return nil
 }
-
 func (f *ImageFetcher) ipDenied(ip net.IP) bool {
 	return isDeniedImageIP(ip) && !(f.allowLoopback && ip.IsLoopback())
 }
-
 func mustParseCIDRs(raw ...string) []*net.IPNet {
 	out := make([]*net.IPNet, 0, len(raw))
 	for _, s := range raw {
@@ -328,7 +311,6 @@ func mustParseCIDRs(raw ...string) []*net.IPNet {
 	}
 	return out
 }
-
 func isDeniedImageIP(ip net.IP) bool {
 	if ip == nil {
 		return true
@@ -344,12 +326,10 @@ func isDeniedImageIP(ip net.IP) bool {
 	}
 	return ip.IsMulticast()
 }
-
 func isLocalHostname(host string) bool {
 	l := strings.ToLower(strings.TrimSuffix(host, "."))
 	return l == "localhost" || strings.HasSuffix(l, ".localhost") || strings.HasSuffix(l, ".local")
 }
-
 func looksLikeNonStandardIP(host string) bool {
 	if host == "" {
 		return false
@@ -368,7 +348,6 @@ func looksLikeNonStandardIP(host string) bool {
 	}
 	return true
 }
-
 func sniffImageExt(data []byte) string {
 	s := string(data[:min(len(data), 12)])
 	switch {
@@ -394,12 +373,10 @@ func sniffImageExt(data []byte) string {
 	}
 	return ""
 }
-
 func looksLikeTextOrHTML(data []byte) bool {
 	t := strings.TrimSpace(string(data[:min(len(data), 128)]))
 	return t == "" || t[0] == '<' || t[0] == '{' || t[0] == '['
 }
-
 func imageFileName(finalURL *url.URL, title, ext string) string {
 	name := ""
 	if finalURL != nil {
@@ -415,14 +392,11 @@ func imageFileName(finalURL *url.URL, title, ext string) string {
 	}
 	return "web-image" + ext
 }
-
 func isRedirectStatus(s int) bool { return s == 301 || s == 302 || s == 303 || s == 307 || s == 308 }
-
 func isTimeoutError(err error) bool {
 	var netErr net.Error
 	return err != nil && (errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()))
 }
-
 func imageFetchError(status int, code, format string, args ...any) *Error {
 	return Errorf(status, code, "%s 可以把图片直接拖到刘海收集。", fmt.Sprintf(format, args...))
 }

@@ -3,14 +3,13 @@
 package main
 
 import (
+	"assetry/internal/core/libfs"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/egoist/mygo"
 	"log"
 	"os"
-
-	"assetry/internal/core/libfs"
-	"github.com/egoist/mygo"
 )
 
 var trashSelfTestPath string

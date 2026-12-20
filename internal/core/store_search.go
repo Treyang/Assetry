@@ -1,15 +1,14 @@
 package core
 
 import (
+	"assetry/internal/core/identity"
+	"assetry/internal/core/model"
 	"context"
 	"fmt"
 	"slices"
 	"sort"
 	"strings"
 	"time"
-
-	"assetry/internal/core/identity"
-	"assetry/internal/core/model"
 )
 
 func (s *LibraryStore) FilterItems(q model.ItemQuery) []model.AssetItem {
@@ -18,7 +17,6 @@ func (s *LibraryStore) FilterItems(q model.ItemQuery) []model.AssetItem {
 func (s *LibraryStore) FilterItemsView(q model.ItemQuery) []model.AssetItem {
 	return s.filterItemsInternal(q, false)
 }
-
 func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) []model.AssetItem {
 	source := s.baseItems
 	if keywords := strings.Fields(strings.TrimSpace(q.Text)); len(keywords) > 0 {
@@ -87,7 +85,6 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 	sortItemsBy(out, q.SortBy)
 	return out
 }
-
 func sortItemsBy(items []model.AssetItem, sortBy string) {
 	if len(items) <= 1 {
 		return
@@ -136,7 +133,6 @@ func sortItemsBy(items []model.AssetItem, sortBy string) {
 		}
 	}
 }
-
 func (s *LibraryStore) searchHits(keywords []string) []model.AssetItem {
 	key := fmt.Sprintf("%d\x00%s", s.searchRevision, strings.Join(keywords, " "))
 	if items, ok := s.searchCache[key]; ok {
@@ -149,7 +145,6 @@ func (s *LibraryStore) searchHits(keywords []string) []model.AssetItem {
 	s.searchCache[key] = items
 	return items
 }
-
 func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []model.AssetItem {
 	if s.db == nil || s.CurrentLocation == nil {
 		return s.memorySearch(keywords)
@@ -191,7 +186,6 @@ func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []model.Ass
 	}
 	return items
 }
-
 func (s *LibraryStore) memorySearch(keywords []string) []model.AssetItem {
 	query, out := strings.Join(keywords, " "), make([]model.AssetItem, 0, len(s.baseItems))
 	for _, item := range s.baseItems {
@@ -201,7 +195,6 @@ func (s *LibraryStore) memorySearch(keywords []string) []model.AssetItem {
 	}
 	return out
 }
-
 func (s *LibraryStore) reportSearchError(err error, cacheKey string) {
 	marker := "error\x00" + cacheKey
 	if s.searchCache == nil {
@@ -213,12 +206,10 @@ func (s *LibraryStore) reportSearchError(err error, cacheKey string) {
 	s.searchCache[marker] = []model.AssetItem{}
 	s.notifyMain(model.NoticeError, fmt.Sprintf("全文索引检索失败：%v（本次退回逐条匹配，结果可能更慢）", err))
 }
-
 func (s *LibraryStore) AllTagsWithCounts() []model.TagCount { return TagCounts(s.baseItems) }
 func (s *LibraryStore) TotalCount() int                     { return len(s.baseItems) }
 func (s *LibraryStore) UntaggedCount() int                  { return CountUntagged(s.baseItems) }
 func (s *LibraryStore) CountForKind(k model.AssetKind) int  { return CountKind(s.baseItems, k) }
-
 func TagCounts(items []model.AssetItem) []model.TagCount {
 	counts := map[string]int{}
 	for _, item := range items {
@@ -238,7 +229,6 @@ func TagCounts(items []model.AssetItem) []model.TagCount {
 	})
 	return out
 }
-
 func CountUntagged(items []model.AssetItem) (cnt int) {
 	for _, item := range items {
 		if item.IsUntagged() {
@@ -247,7 +237,6 @@ func CountUntagged(items []model.AssetItem) (cnt int) {
 	}
 	return
 }
-
 func CountKind(items []model.AssetItem, kind model.AssetKind) (cnt int) {
 	for _, item := range items {
 		if item.Kind == kind {
@@ -256,7 +245,6 @@ func CountKind(items []model.AssetItem, kind model.AssetKind) (cnt int) {
 	}
 	return
 }
-
 func MatchesQuery(item model.AssetItem, query string) bool {
 	tokens := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
 	if len(tokens) == 0 {
@@ -270,7 +258,6 @@ func MatchesQuery(item model.AssetItem, query string) bool {
 	}
 	return true
 }
-
 func (s *LibraryStore) matchesSidebarFilter(item model.AssetItem, filter model.SidebarFilter) bool {
 	switch filter.Kind {
 	case model.FilterUntagged:

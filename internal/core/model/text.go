@@ -14,14 +14,12 @@ func firstNonEmpty(vals ...string) string {
 	}
 	return ""
 }
-
 func mapOr[K comparable, V any](m map[K]V, k K, def V) V {
 	if v, ok := m[k]; ok {
 		return v
 	}
 	return def
 }
-
 func TruncateUTF8Bytes(b []byte, maxLen int) string {
 	if len(b) <= maxLen {
 		return string(b)
@@ -32,11 +30,9 @@ func TruncateUTF8Bytes(b []byte, maxLen int) string {
 	}
 	return string(cut)
 }
-
 func IsSearchableTextKind(kind AssetKind) bool {
 	return kind == AssetKindText || kind == AssetKindCode || kind == AssetKindWeb
 }
-
 func StripHTMLTags(s string) string {
 	var b strings.Builder
 	depth := 0
@@ -51,10 +47,8 @@ func StripHTMLTags(s string) string {
 	}
 	return b.String()
 }
-
 func ParseHTTPURL(raw string) (*url.URL, bool) {
-	lower := strings.ToLower(raw)
-	if (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) || strings.ContainsAny(raw, " \t\r\n") {
+	if lower := strings.ToLower(raw); (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) || strings.ContainsAny(raw, " \t\r\n") {
 		return nil, false
 	}
 	u, err := url.Parse(raw)

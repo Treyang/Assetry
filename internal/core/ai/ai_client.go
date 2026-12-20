@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"assetry/internal/core/model"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -14,8 +15,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"assetry/internal/core/model"
 )
 
 type AIClient interface {
@@ -91,7 +90,6 @@ func (c OpenAICompatClient) TestConnection(ctx context.Context, cfg AIConfig) (s
 	}
 	return fmt.Sprintf("连接成功：模型 %s 回复「%s」", cfg.Model, model.TruncateRunes(content, 40)), nil
 }
-
 func (c OpenAICompatClient) SummarizeTitle(ctx context.Context, cfg AIConfig, in AISummaryInput) (string, error) {
 	cfg = NormalizeAIConfig(cfg)
 	if cfg.Model == "" {
@@ -106,7 +104,6 @@ func (c OpenAICompatClient) SummarizeTitle(ctx context.Context, cfg AIConfig, in
 	}
 	return "", fmt.Errorf("AI 返回了空标题，已保留原规则标题")
 }
-
 func (c OpenAICompatClient) SummarizeTitleAndSummary(ctx context.Context, cfg AIConfig, in AISummaryInput) (AISummaryOutput, error) {
 	cfg = NormalizeAIConfig(cfg)
 	if cfg.Model == "" {
@@ -122,7 +119,6 @@ func (c OpenAICompatClient) SummarizeTitleAndSummary(ctx context.Context, cfg AI
 	}
 	return out, nil
 }
-
 func (c OpenAICompatClient) CompleteChat(ctx context.Context, cfg AIConfig, systemPrompt, userPrompt string, maxTokens int) (string, error) {
 	cfg = NormalizeAIConfig(cfg)
 	if cfg.Model == "" {
@@ -130,7 +126,6 @@ func (c OpenAICompatClient) CompleteChat(ctx context.Context, cfg AIConfig, syst
 	}
 	return c.chat(ctx, cfg, []aiChatMessage{{Role: "system", Content: systemPrompt}, {Role: "user", Content: userPrompt}}, maxTokens, false, true)
 }
-
 func (c OpenAICompatClient) chat(ctx context.Context, cfg AIConfig, messages []aiChatMessage, maxTokens int, creative, useModelParams bool) (string, error) {
 	endpoint, err := BuildChatCompletionsURL(cfg.BaseURL)
 	if err != nil {
@@ -177,7 +172,6 @@ func (c OpenAICompatClient) chat(ctx context.Context, cfg AIConfig, messages []a
 	}
 	return firstNonEmpty(parsed.Choices[0].Message.Content, parsed.Choices[0].Text), nil
 }
-
 func (c OpenAICompatClient) doGuardedRequest(ctx context.Context, cfg AIConfig, method, endpoint string, body []byte) ([]byte, error) {
 	return c.doGuardedRequestWithLimit(ctx, cfg, method, endpoint, body, aiMaxResponseBytes)
 }
@@ -240,7 +234,6 @@ func (c OpenAICompatClient) doGuardedRequestWithLimit(ctx context.Context, cfg A
 	}
 	return data, nil
 }
-
 func isAILoopbackHost(host string) bool {
 	t := strings.Trim(strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), ".")), "[]")
 	if t == "localhost" {
@@ -255,7 +248,6 @@ func isAILoopbackHost(host string) bool {
 	}
 	return ip.Equal(net.IPv6loopback)
 }
-
 func (c OpenAICompatClient) resolveHostIPs(ctx context.Context, host string) ([]net.IP, error) {
 	if ip := net.ParseIP(strings.Trim(strings.TrimSpace(host), "[]")); ip != nil {
 		return []net.IP{ip}, nil
@@ -265,7 +257,6 @@ func (c OpenAICompatClient) resolveHostIPs(ctx context.Context, host string) ([]
 	}
 	return net.DefaultResolver.LookupIP(ctx, "ip", host)
 }
-
 func (c OpenAICompatClient) newGuardedHTTPClient(endpoint string, timeout time.Duration) (*http.Client, error) {
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Host == "" {
@@ -291,17 +282,8 @@ func (c OpenAICompatClient) newGuardedHTTPClient(endpoint string, timeout time.D
 		}
 		return nil
 	}
-	return &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			Proxy: aiProxyFromEnvironment, DialContext: c.guardedDialContext(dialer, initialLoopback, proxyAddr),
-			ForceAttemptHTTP2: true, MaxIdleConns: 4, IdleConnTimeout: 30 * time.Second,
-			TLSHandshakeTimeout: min(timeout, 10*time.Second), ExpectContinueTimeout: time.Second,
-		},
-		CheckRedirect: c.aiRedirectGuard(initialLoopback),
-	}, nil
+	return &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: aiProxyFromEnvironment, DialContext: c.guardedDialContext(dialer, initialLoopback, proxyAddr), ForceAttemptHTTP2: true, MaxIdleConns: 4, IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: min(timeout, 10*time.Second), ExpectContinueTimeout: time.Second}, CheckRedirect: c.aiRedirectGuard(initialLoopback)}, nil
 }
-
 func aiProxyAddress(target *url.URL) string {
 	pu, err := aiProxyFromEnvironment(&http.Request{URL: target})
 	if err != nil || pu == nil || pu.Hostname() == "" {
@@ -316,7 +298,6 @@ func aiProxyAddress(target *url.URL) string {
 	}
 	return net.JoinHostPort(pu.Hostname(), port)
 }
-
 func (c OpenAICompatClient) proxyDialTargets(ctx context.Context, proxyAddr string) map[string]bool {
 	allowed := make(map[string]bool)
 	host, port, err := net.SplitHostPort(proxyAddr)
@@ -336,7 +317,6 @@ func (c OpenAICompatClient) proxyDialTargets(ctx context.Context, proxyAddr stri
 	}
 	return allowed
 }
-
 func (c OpenAICompatClient) guardedDialContext(dialer *net.Dialer, allowExplicitLoopback bool, proxyAddr string) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		if proxyAddr != "" && strings.EqualFold(address, proxyAddr) {
@@ -368,7 +348,6 @@ func (c OpenAICompatClient) guardedDialContext(dialer *net.Dialer, allowExplicit
 		return nil, lastErr
 	}
 }
-
 func (c OpenAICompatClient) checkAIProxyTarget(ctx context.Context, endpoint string) error {
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Host == "" || isAILoopbackHost(parsed.Hostname()) {
@@ -392,7 +371,6 @@ func (c OpenAICompatClient) checkAIProxyTarget(ctx context.Context, endpoint str
 	}
 	return nil
 }
-
 func (c OpenAICompatClient) aiRedirectGuard(initialLoopback bool) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) > aiMaxRedirects {
@@ -419,7 +397,6 @@ func (c OpenAICompatClient) aiRedirectGuard(initialLoopback bool) func(*http.Req
 		return nil
 	}
 }
-
 func aiStatusHint(status int) string {
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
@@ -433,14 +410,12 @@ func aiStatusHint(status int) string {
 	}
 	return ""
 }
-
 func PromptRuneBudget(contextWindow int) int {
 	if contextWindow <= 0 {
 		contextWindow = AIModelDefaultContext
 	}
 	return clampInt(contextWindow/4, 3000, 32000)
 }
-
 func writePromptFacts(b *strings.Builder, in AISummaryInput, maxRunes int, includeOCR bool, textLabel, noteLabel, titleLabel string) {
 	limit := func(s string) string {
 		if t := strings.TrimSpace(s); t != "" {
@@ -448,8 +423,7 @@ func writePromptFacts(b *strings.Builder, in AISummaryInput, maxRunes int, inclu
 		}
 		return ""
 	}
-	author, handle := strings.TrimSpace(in.AuthorName), strings.TrimSpace(in.AuthorHandle)
-	if author != "" && handle != "" {
+	if author, handle := strings.TrimSpace(in.AuthorName), strings.TrimSpace(in.AuthorHandle); author != "" && handle != "" {
 		fmt.Fprintf(b, "作者：%s（@%s）\n", author, handle)
 	} else if author != "" {
 		b.WriteString("作者：" + author + "\n")
@@ -481,7 +455,6 @@ func writePromptFacts(b *strings.Builder, in AISummaryInput, maxRunes int, inclu
 		b.WriteString("标签：" + strings.Join(in.Tags, "、") + "\n")
 	}
 }
-
 func BuildAISummaryUserPrompt(in AISummaryInput, maxFieldRunes int) string {
 	if maxFieldRunes <= 0 {
 		maxFieldRunes = PromptRuneBudget(AIModelDefaultContext)
@@ -496,7 +469,6 @@ func BuildAISummaryUserPrompt(in AISummaryInput, maxFieldRunes int) string {
 	b.WriteString("请按 JSON 格式输出 title 与完整的 summary。")
 	return b.String()
 }
-
 func buildAITitleUserPrompt(in AISummaryInput) string {
 	var b strings.Builder
 	pName := "社交媒体"
@@ -508,7 +480,6 @@ func buildAITitleUserPrompt(in AISummaryInput) string {
 	b.WriteString("请按要求只输出这一条帖子的标题。")
 	return b.String()
 }
-
 func sanitizeAITitleWithLimit(raw string, maxCJK, maxWords int) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -537,12 +508,10 @@ func sanitizeAITitleWithLimit(raw string, maxCJK, maxWords int) string {
 	}
 	return t
 }
-
 func sanitizeAITitle(raw string) string {
 	return sanitizeAITitleWithLimit(raw, aiTitleMaxCJKRunes, aiTitleMaxWords)
 }
 func sanitizeAISummaryTitle(raw string) string { return sanitizeAITitleWithLimit(raw, 32, 18) }
-
 func ParseAISummaryOutput(raw string) AISummaryOutput {
 	cleaned := strings.TrimSpace(raw)
 	if cleaned == "" {
@@ -564,8 +533,7 @@ func ParseAISummaryOutput(raw string) AISummaryOutput {
 			Abstract  string `json:"摘要"`
 		}
 		if json.Unmarshal([]byte(cand[start:end+1]), &p) == nil {
-			t, s := firstNonEmpty(p.Title, p.TitleCN), firstNonEmpty(p.Summary, p.SummaryCN, p.Abstract)
-			if t != "" || s != "" {
+			if t, s := firstNonEmpty(p.Title, p.TitleCN), firstNonEmpty(p.Summary, p.SummaryCN, p.Abstract); t != "" || s != "" {
 				return AISummaryOutput{Title: sanitizeAISummaryTitle(t), Summary: model.TruncateRunes(s, 1200)}
 			}
 		}
@@ -589,7 +557,6 @@ func ParseAISummaryOutput(raw string) AISummaryOutput {
 	}
 	return AISummaryOutput{Title: sanitizeAISummaryTitle(first), Summary: model.TruncateRunes(strings.TrimSpace(summary), 1200)}
 }
-
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if s := strings.TrimSpace(v); s != "" {

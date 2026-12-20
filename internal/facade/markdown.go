@@ -1,18 +1,17 @@
 package facade
 
 import (
+	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"context"
 	"fmt"
+	"github.com/egoist/mygo/ui/markdown/parser"
 	"io"
 	"os"
 	"path"
 	"regexp"
 	"strconv"
 	"strings"
-
-	"assetry/internal/core"
-	"assetry/internal/core/model"
-	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
 type (
@@ -64,8 +63,7 @@ func (s *Service) RenderMarkdown(ctx context.Context, req RenderMarkdownRequest)
 		var current *model.AssetItem
 		if itemID != "" {
 			if item, ok := findItem(st, itemID); ok {
-				copied := item
-				current, itemID = &copied, item.ID
+				current, itemID = &item, item.ID
 			}
 		}
 		var content string
@@ -109,7 +107,6 @@ func (s *Service) RenderMarkdown(ctx context.Context, req RenderMarkdownRequest)
 		return MarkdownASTDTO{ItemID: itemID, Root: root}, nil
 	})
 }
-
 func (r *markdownRefResolver) convertBlock(doc *parser.Document, idx int, parentHeader bool, depth int) MarkdownNodeDTO {
 	block := doc.Block(idx)
 	if block == nil {
@@ -127,7 +124,8 @@ func (r *markdownRefResolver) convertBlock(doc *parser.Document, idx int, parent
 	}
 	switch block.Kind {
 	case parser.Heading:
-		return MarkdownNodeDTO{Type: "heading", Level: block.Level, Children: r.convertInlineRange(doc.Inlines(idx), 0, len(doc.Inlines(idx)), depth)}
+		in := doc.Inlines(idx)
+		return MarkdownNodeDTO{Type: "heading", Level: block.Level, Children: r.convertInlineRange(in, 0, len(in), depth)}
 	case parser.ThematicBreak:
 		return MarkdownNodeDTO{Type: "thematic_break"}
 	case parser.CodeBlock:
@@ -153,11 +151,12 @@ func (r *markdownRefResolver) convertBlock(doc *parser.Document, idx int, parent
 		node := MarkdownNodeDTO{Type: "table", Children: childBlocks()}
 		for _, a := range block.Align {
 			s := "none"
-			if a == parser.AlignLeft {
+			switch a {
+			case parser.AlignLeft:
 				s = "left"
-			} else if a == parser.AlignCenter {
+			case parser.AlignCenter:
 				s = "center"
-			} else if a == parser.AlignRight {
+			case parser.AlignRight:
 				s = "right"
 			}
 			node.Align = append(node.Align, s)
@@ -166,7 +165,8 @@ func (r *markdownRefResolver) convertBlock(doc *parser.Document, idx int, parent
 	case parser.TableRow:
 		return MarkdownNodeDTO{Type: "table_row", Header: block.Header, Children: childBlocks()}
 	case parser.TableCell:
-		return MarkdownNodeDTO{Type: "table_cell", Header: parentHeader, Children: r.convertInlineRange(doc.Inlines(idx), 0, len(doc.Inlines(idx)), depth)}
+		in := doc.Inlines(idx)
+		return MarkdownNodeDTO{Type: "table_cell", Header: parentHeader, Children: r.convertInlineRange(in, 0, len(in), depth)}
 	case parser.FootnoteDefinition:
 		return MarkdownNodeDTO{Type: "blockquote", Label: block.Label(), Children: childBlocks()}
 	case parser.MathBlock:
@@ -176,7 +176,6 @@ func (r *markdownRefResolver) convertBlock(doc *parser.Document, idx int, parent
 		return MarkdownNodeDTO{Type: "paragraph", Children: r.convertInlineRange(in, 0, len(in), depth)}
 	}
 }
-
 func (r *markdownRefResolver) convertInlineRange(inlines []parser.Inline, start, end, depth int) []MarkdownNodeDTO {
 	if depth > maxMarkdownDepth {
 		var flat strings.Builder
@@ -227,7 +226,6 @@ func (r *markdownRefResolver) convertInlineRange(inlines []parser.Inline, start,
 	}
 	return out
 }
-
 func schemeOf(dest string) string {
 	lower := strings.ToLower(strings.Map(func(r rune) rune {
 		if r <= ' ' {
@@ -240,7 +238,6 @@ func schemeOf(dest string) string {
 	}
 	return ""
 }
-
 func (r *markdownRefResolver) convertLink(in parser.Inline, children []MarkdownNodeDTO) MarkdownNodeDTO {
 	dest := strings.TrimSpace(in.Dest)
 	if dest == "" || strings.HasPrefix(dest, "//") {
@@ -258,7 +255,6 @@ func (r *markdownRefResolver) convertLink(in parser.Inline, children []MarkdownN
 		return MarkdownNodeDTO{Type: "text", Text: plainTextOf(children)}
 	}
 }
-
 func (r *markdownRefResolver) convertImage(in parser.Inline, children []MarkdownNodeDTO) MarkdownNodeDTO {
 	dest, node := strings.TrimSpace(in.Dest), MarkdownNodeDTO{Type: "image", Title: in.Title, Children: children}
 	if dest == "" {
@@ -283,7 +279,6 @@ func (r *markdownRefResolver) convertImage(in parser.Inline, children []Markdown
 	}
 	return node
 }
-
 func (r *markdownRefResolver) resolveRelativeItem(dest string) (model.AssetItem, bool) {
 	if r.current == nil {
 		return model.AssetItem{}, false
@@ -295,8 +290,7 @@ func (r *markdownRefResolver) resolveRelativeItem(dest string) (model.AssetItem,
 	if clean = strings.TrimSpace(clean); clean == "" || strings.HasPrefix(clean, "/") {
 		return model.AssetItem{}, false
 	}
-	baseDir := path.Dir(strings.Trim(strings.TrimSpace(r.current.RelativePath), "/"))
-	joined := path.Clean(clean)
+	baseDir, joined := path.Dir(strings.Trim(strings.TrimSpace(r.current.RelativePath), "/")), path.Clean(clean)
 	if baseDir != "." && baseDir != "" {
 		joined = path.Join(baseDir, clean)
 	}
@@ -314,22 +308,18 @@ func (r *markdownRefResolver) resolveRelativeItem(dest string) (model.AssetItem,
 	item, ok := r.byRelPath[joined]
 	return item, ok
 }
-
 func (r *markdownRefResolver) resolveMarkdownTarget(dest string) string {
 	clean := dest
 	if idx := strings.IndexAny(clean, "#?"); idx >= 0 {
 		clean = clean[:idx]
 	}
-	lower := strings.ToLower(clean)
-	if !strings.HasSuffix(lower, ".md") && !strings.HasSuffix(lower, ".markdown") {
-		return ""
-	}
-	if item, ok := r.resolveRelativeItem(dest); ok {
-		return item.ID
+	if lower := strings.ToLower(clean); strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".markdown") {
+		if item, ok := r.resolveRelativeItem(dest); ok {
+			return item.ID
+		}
 	}
 	return ""
 }
-
 func plainTextOf(nodes []MarkdownNodeDTO) string {
 	var b strings.Builder
 	var walk func([]MarkdownNodeDTO)

@@ -1,12 +1,11 @@
 package appui
 
 import (
+	"assetry/internal/plugin"
 	"math"
 	"slices"
 	"sort"
 	"strings"
-
-	"assetry/internal/plugin"
 )
 
 type TileSize string
@@ -84,19 +83,12 @@ func resolveTileStyle(defaults, base, override TileStyle) TileStyle {
 	}
 	return out
 }
-
 func builtinNotchEntries() []plugin.NotchEntryDescriptor {
 	mini := func(id, title, seg string, size TileSize) plugin.NotchEntryDescriptor {
 		return plugin.NotchEntryDescriptor{Key: plugin.EntryKey("builtin", "", id), Source: "builtin", EntryID: id, Title: title, IconName: id, Action: plugin.EntryAction{Type: "mini", Page: seg}, DefaultStyle: plugin.TileStyle{Size: string(size), Skin: string(TileSkinClipTag)}}
 	}
-	return []plugin.NotchEntryDescriptor{
-		{Key: plugin.EntryKey("builtin", "", "main"), Source: "builtin", EntryID: "main", Title: "主窗", IconName: "main", Action: plugin.EntryAction{Type: "main", Route: "home"}, DefaultStyle: plugin.TileStyle{Size: string(TileSizeM), Skin: string(TileSkinClipTag)}},
-		mini("journal", "今日日记", "journal", TileSizeM),
-		mini("quicknote", "快捷记录", "quicknote", TileSizeM),
-		mini("search", "搜索", "search", TileSizeS),
-	}
+	return []plugin.NotchEntryDescriptor{{Key: plugin.EntryKey("builtin", "", "main"), Source: "builtin", EntryID: "main", Title: "主窗", IconName: "main", Action: plugin.EntryAction{Type: "main", Route: "home"}, DefaultStyle: plugin.TileStyle{Size: string(TileSizeM), Skin: string(TileSkinClipTag)}}, mini("journal", "今日日记", "journal", TileSizeM), mini("quicknote", "快捷记录", "quicknote", TileSizeM), mini("search", "搜索", "search", TileSizeS)}
 }
-
 func normalizeNotchLinePrefs(in NotchLinePrefs) NotchLinePrefs {
 	out := in
 	out.DefaultItemSize = pick(ValidTileSize(out.DefaultItemSize), out.DefaultItemSize, defaultTileSize())
@@ -119,8 +111,7 @@ func normalizeNotchLinePrefs(in NotchLinePrefs) NotchLinePrefs {
 	out.Entries, out.StyleOverrides = list, nil
 	for key, st := range in.StyleOverrides {
 		key = strings.TrimSpace(key)
-		kind, rest, ok := strings.Cut(key, ":")
-		if !ok || strings.TrimSpace(rest) == "" || (kind != "entry" && kind != "pin") {
+		if kind, rest, ok := strings.Cut(key, ":"); !ok || strings.TrimSpace(rest) == "" || (kind != "entry" && kind != "pin") {
 			continue
 		}
 		when(out.StyleOverrides == nil, func() { out.StyleOverrides = map[string]TileStyle{} })
@@ -129,7 +120,6 @@ func normalizeNotchLinePrefs(in NotchLinePrefs) NotchLinePrefs {
 	out.Pins, out.Dismissed, out.ClearedAt = dedupeTrimmed(in.Pins, maxLinePins), dedupeKeepLast(in.Dismissed, maxLineDismissed), max(int64(0), out.ClearedAt)
 	return out
 }
-
 func dedupeTrimmed(in []string, limit int) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -144,7 +134,6 @@ func dedupeTrimmed(in []string, limit int) []string {
 	}
 	return out
 }
-
 func dedupeKeepLast(in []string, limit int) []string {
 	var out []string
 	pos := map[string]int{}
@@ -163,7 +152,6 @@ func dedupeKeepLast(in []string, limit int) []string {
 	}
 	return pick(limit > 0 && len(out) > limit, out[max(0, len(out)-limit):], out)
 }
-
 func (p NotchLinePrefs) EntryEnabled(key string) bool {
 	for _, e := range p.Entries {
 		if e.Key == key {

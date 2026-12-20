@@ -29,13 +29,7 @@ const (
 var (
 	ErrNotFound         = errors.New("not_found")
 	ErrAssetConflict    = errors.New("conflict")
-	rpcMethodPermission = map[string]string{
-		"host.info": "", "ui.toast": "", "ui.openItem": "", "ui.openSidebarPage": "", "ui.close": "", "ui.resize": "",
-		"kv.get": PermKVOwn, "kv.set": PermKVOwn, "kv.delete": PermKVOwn, "kv.list": PermKVOwn, "kv.transact": PermKVOwn,
-		"assets.search": PermAssetsRead, "assets.get": PermAssetsRead, "assets.readText": PermAssetsRead,
-		"assets.createText": PermAssetsWrite, "assets.updateText": PermAssetsWrite,
-		"notch.setBadge": PermNotchBadge, "notch.setSummary": PermNotchBadge,
-	}
+	rpcMethodPermission = map[string]string{"host.info": "", "ui.toast": "", "ui.openItem": "", "ui.openSidebarPage": "", "ui.close": "", "ui.resize": "", "kv.get": PermKVOwn, "kv.set": PermKVOwn, "kv.delete": PermKVOwn, "kv.list": PermKVOwn, "kv.transact": PermKVOwn, "assets.search": PermAssetsRead, "assets.get": PermAssetsRead, "assets.readText": PermAssetsRead, "assets.createText": PermAssetsWrite, "assets.updateText": PermAssetsWrite, "notch.setBadge": PermNotchBadge, "notch.setSummary": PermNotchBadge}
 )
 
 type (
@@ -171,12 +165,7 @@ func parseRPCParams(method string, raw json.RawMessage) (rpcParams, *RPCError) {
 	case "assets.get", "assets.readText", "ui.openItem":
 		return p, checkRPC([]rule{{strings.TrimSpace(p.UID) == "", method + ".uid 必填"}})
 	case "assets.createText":
-		return p, checkRPC([]rule{
-			{strings.TrimSpace(p.Target) == "" || strings.TrimSpace(p.Name) == "", "assets.createText.target/name 必填"},
-			{p.Name == "." || p.Name == "..", "invalid_params: assets.createText.name 不合法"},
-			{strings.ContainsAny(p.Name, `/\`) || strings.Contains(p.Name, ".."), "invalid_params: assets.createText.name 必须是纯文件名，不含路径"},
-			{utf8.RuneCountInString(p.Name) > 200, "invalid_params: assets.createText.name 过长"}, {len(p.Content) > MaxAssetTextBytes, "assets.createText.content 超过 1 MiB 上限"},
-		})
+		return p, checkRPC([]rule{{strings.TrimSpace(p.Target) == "" || strings.TrimSpace(p.Name) == "", "assets.createText.target/name 必填"}, {p.Name == "." || p.Name == "..", "invalid_params: assets.createText.name 不合法"}, {strings.ContainsAny(p.Name, `/\`) || strings.Contains(p.Name, ".."), "invalid_params: assets.createText.name 必须是纯文件名，不含路径"}, {utf8.RuneCountInString(p.Name) > 200, "invalid_params: assets.createText.name 过长"}, {len(p.Content) > MaxAssetTextBytes, "assets.createText.content 超过 1 MiB 上限"}})
 	case "assets.updateText":
 		return p, checkRPC([]rule{{strings.TrimSpace(p.UID) == "", "assets.updateText.uid 必填"}, {p.Expected.Sha256 == "" && p.Expected.MtimeNs == "" && p.Expected.Size == 0, "assets.updateText.expected 三元组基线必填"}, {len(p.Content) > MaxAssetTextBytes, "assets.updateText.content 超过 1 MiB 上限"}})
 	case "ui.toast":

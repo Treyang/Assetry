@@ -1,20 +1,19 @@
 package core
 
 import (
-	"context"
-	"fmt"
-	"os"
-	"path/filepath"
-	"slices"
-	"strings"
-	"time"
-
 	"assetry/internal/core/appconfig"
 	"assetry/internal/core/identity"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"assetry/internal/core/schema"
+	"context"
+	"fmt"
 	"github.com/egoist/mygo/plugins/sqlite"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
 )
 
 func (s *LibraryStore) rememberCurrentLibrary() {
@@ -25,7 +24,6 @@ func (s *LibraryStore) rememberCurrentLibrary() {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("记录上次资产库失败：%v（下次启动将回到引导窗）", err))
 	}
 }
-
 func (s *LibraryStore) RestoreLastLibrary() LaunchRestoreOutcome {
 	if s == nil || s.libraryPointerPath == "" {
 		return RestoreNone
@@ -61,7 +59,6 @@ func (s *LibraryStore) RestoreLastLibrary() LaunchRestoreOutcome {
 	s.ShowOnboardingWindow = true
 	return RestoreFailed
 }
-
 func (s *LibraryStore) enterDisconnectedState(loc libfs.LibraryLocation) {
 	s.clearDeleteUndoState()
 	s.closeDatabaseQuietly()
@@ -73,7 +70,6 @@ func (s *LibraryStore) enterDisconnectedState(loc libfs.LibraryLocation) {
 	s.IsLibraryReadOnly, s.PendingNonEmptyConfirmPath, s.PendingNonEmptyItemCount, s.OnboardingErrorMessage = false, "", 0, ""
 	s.IsLibraryDisconnected, s.DisconnectedPathText, s.ShowOnboardingWindow = true, loc.RootPath, false
 }
-
 func (s *LibraryStore) SelectDirectory(rawPath string, allowNonEmptyDirectly bool) bool {
 	res := libfs.ValidateDirectory(rawPath)
 	s.OnboardingErrorMessage = ""
@@ -104,7 +100,6 @@ func (s *LibraryStore) SelectDirectory(rawPath string, allowNonEmptyDirectly boo
 	}
 	return false
 }
-
 func (s *LibraryStore) mountLocation(loc libfs.LibraryLocation) bool {
 	s.clearDeleteUndoState()
 	s.IsLibraryDisconnected, s.DisconnectedPathText, s.PendingNonEmptyConfirmPath, s.PendingNonEmptyItemCount, s.OnboardingErrorMessage = false, "", "", 0, ""
@@ -132,7 +127,6 @@ func (s *LibraryStore) mountLocation(loc libfs.LibraryLocation) bool {
 	}
 	return true
 }
-
 func (s *LibraryStore) openDatabase() error {
 	s.rotateIngestRuntime()
 	loc := *s.CurrentLocation
@@ -189,14 +183,12 @@ func (s *LibraryStore) openSQLiteFile(loc libfs.LibraryLocation, dbPath, openErr
 	}
 	return nil
 }
-
 func (s *LibraryStore) prepareMigrateOptions(loc libfs.LibraryLocation) schema.MigrateOptions {
 	if _, err := os.Stat(loc.LibraryIDPath()); err == nil {
 		return schema.MigrateOptions{}
 	}
 	return schema.MigrateOptions{LibraryUID: identity.NewULID(s.nowFn())}
 }
-
 func (s *LibraryStore) reconcileLibraryUIDOnOpen(ctx context.Context, db *sqlite.DB, loc libfs.LibraryLocation, readOnly bool) {
 	metaUID, err := schema.ReadLibraryUID(ctx, db)
 	if err != nil {
@@ -220,12 +212,10 @@ func (s *LibraryStore) reconcileLibraryUIDOnOpen(ctx context.Context, db *sqlite
 		}
 	}
 }
-
 func writeLibraryIDAtomically(loc libfs.LibraryLocation, libraryUID string) error {
 	_, _, err := writeExportFileAtomic(loc.LibraryIDPath(), []byte(libraryUID+"\n"))
 	return err
 }
-
 func (s *LibraryStore) handleDatabaseOpenFailure(loc libfs.LibraryLocation, err error) {
 	s.CorruptState = DatabaseCorruptState{IsActive: true, ErrorText: err.Error(), LatestBackupPath: libfs.LatestBackup(loc)}
 	s.baseItems, s.ShowOnboardingWindow = nil, true
@@ -233,7 +223,6 @@ func (s *LibraryStore) handleDatabaseOpenFailure(loc libfs.LibraryLocation, err 
 	s.invalidateSearchCache()
 	s.notifyMain(model.NoticeClear, "")
 }
-
 func (s *LibraryStore) RestoreFromLatestBackup() bool {
 	if s.CurrentLocation == nil {
 		return false
@@ -269,7 +258,6 @@ func (s *LibraryStore) RestoreFromLatestBackup() bool {
 	s.notifyMain(model.NoticeInfo, "已从最近每日备份恢复资产库")
 	return true
 }
-
 func (s *LibraryStore) reopenHubAfterRecovery(loc libfs.LibraryLocation) bool {
 	s.IsLibraryReadOnly, s.IsLibraryDisconnected, s.DisconnectedPathText = false, false, ""
 	s.baseItems, s.mounts, s.mountsByID, s.mountsByUID = nil, nil, nil, nil
@@ -294,7 +282,6 @@ func (s *LibraryStore) reopenHubAfterRecovery(loc libfs.LibraryLocation) bool {
 	s.notifyMain(model.NoticeInfo, "已从最近每日备份恢复数据目录索引")
 	return true
 }
-
 func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 	if s.CurrentLocation == nil {
 		return false
@@ -346,13 +333,11 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 	s.notifyMain(model.NoticeInfo, "已进入只读保护模式：数据库暂不可读，仅可查看空列表")
 	return true
 }
-
 func (s *LibraryStore) Close() {
 	s.clearDeleteUndoState()
 	s.invalidateAISummaryGeneration()
 	s.closeDatabaseQuietly()
 }
-
 func (s *LibraryStore) closeDatabaseQuietly() {
 	s.rotateIngestRuntime()
 	s.invalidateAISummaryGeneration()
@@ -376,7 +361,6 @@ func (s *LibraryStore) closeDatabaseQuietly() {
 	clear(s.visualInflight)
 	s.invalidateSearchCache()
 }
-
 func (s *LibraryStore) CancelPendingNonEmptyConfirmation() {
 	s.PendingNonEmptyConfirmPath, s.PendingNonEmptyItemCount = "", 0
 }
@@ -391,7 +375,6 @@ func (s *LibraryStore) CreateRecommendedSubfolderAndBind(parentPath string) bool
 func (s *LibraryStore) ResetToOnboarding() {
 	s.OnboardingErrorMessage, s.PendingNonEmptyConfirmPath, s.PendingNonEmptyItemCount, s.ShowOnboardingWindow = "", "", 0, true
 }
-
 func (s *LibraryStore) loadItems() ([]model.AssetItem, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("数据库连接未建立")

@@ -21,7 +21,6 @@ func newRateLimiter(limit int, window time.Duration) *rateLimiter {
 	}
 	return &rateLimiter{window: window, limit: limit, events: make(map[string][]time.Time)}
 }
-
 func (l *rateLimiter) allow(key string, now time.Time) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -31,13 +30,11 @@ func (l *rateLimiter) allow(key string, now time.Time) (bool, time.Duration) {
 	}
 	return false, max(time.Second, ev[0].Add(l.window).Sub(now))
 }
-
 func (l *rateLimiter) record(key string, now time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.events[key] = append(l.pruneLocked(key, now), now)
 }
-
 func (l *rateLimiter) pruneLocked(key string, now time.Time) []time.Time {
 	ev, cut, keep := l.events[key], now.Add(-l.window), 0
 	for keep < len(ev) && !ev[keep].After(cut) {

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"assetry/internal/core/ingest"
+	"assetry/internal/core/model"
 	"context"
 	"errors"
 	"fmt"
@@ -10,9 +12,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"assetry/internal/core/ingest"
-	"assetry/internal/core/model"
 )
 
 func (s *LibraryStore) notifyChannel(fromNotch bool, kind model.NoticeKind, msg string) {
@@ -22,7 +21,6 @@ func (s *LibraryStore) notifyChannel(fromNotch bool, kind model.NoticeKind, msg 
 		s.notifyMain(kind, msg)
 	}
 }
-
 func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []model.AssetItem {
 	if !s.ensureLibraryReady(fromNotch) {
 		return nil
@@ -61,7 +59,6 @@ func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []model.Asset
 	s.notifyMain(model.NoticeInfo, msg)
 	return created
 }
-
 func (s *LibraryStore) runIngestJobSync(job *ingest.IngestJob) (model.AssetItem, bool, error) {
 	prepared, err := ingest.RunIngestJob(job)
 	if err != nil {
@@ -81,13 +78,11 @@ func (s *LibraryStore) runIngestJobSync(job *ingest.IngestJob) (model.AssetItem,
 	}
 	return item, true, nil
 }
-
 func (s *LibraryStore) insertItemRecord(rec ingest.ItemRecord) (model.AssetItem, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), ingestCommitTimeout)
 	defer cancel()
 	return s.insertItemRecordContext(ctx, rec)
 }
-
 func (s *LibraryStore) insertItemRecordContext(ctx context.Context, rec ingest.ItemRecord) (model.AssetItem, error) {
 	if s.db == nil {
 		return model.AssetItem{}, fmt.Errorf("数据库连接未建立，无法入库")
@@ -110,11 +105,9 @@ func (s *LibraryStore) insertItemRecordContext(ctx context.Context, rec ingest.I
 	}
 	return saved, nil
 }
-
 func (s *LibraryStore) buildFileItemForDB(path, base, ext string, kind model.AssetKind, title string, info os.FileInfo) (model.AssetItem, error) {
 	return ingest.BuildFileItemForKind(path, ext, kind, title, info.Size(), s.nowFn()), nil
 }
-
 func (s *LibraryStore) decorateLoadedItem(item *model.AssetItem) {
 	if item.AspectRatio <= 0 {
 		item.AspectRatio = 1.24
@@ -131,7 +124,6 @@ func (s *LibraryStore) decorateLoadedItem(item *model.AssetItem) {
 	}
 	item.ThumbPath = thumbDisplayPath(s.CurrentLocation, *item, item.ThumbStatus)
 }
-
 func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *model.AssetItem {
 	if !s.ensureLibraryReady(fromNotch) {
 		return nil
@@ -173,16 +165,13 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *model.As
 	}
 	return &saved
 }
-
 func (s *LibraryStore) IngestClipboardContent(text string, filePaths []string, fromNotch bool) *model.AssetItem {
 	return s.IngestClipboard(ClipboardPayload{Text: text, FilePaths: filePaths}, fromNotch)
 }
-
 func (s *LibraryStore) ensureLibraryReady(fromNotch bool) bool {
 	if !s.HasActiveLibrary() {
 		s.ShowOnboardingWindow = true
-		msg := "请先选定一个文件夹作为资产库，再开始收集内容"
-		if fromNotch {
+		if msg := "请先选定一个文件夹作为资产库，再开始收集内容"; fromNotch {
 			s.notifyNotch(model.NoticeOnboardingRequired, msg)
 		} else {
 			s.OnboardingErrorMessage = msg
@@ -195,11 +184,9 @@ func (s *LibraryStore) ensureLibraryReady(fromNotch bool) bool {
 	}
 	return true
 }
-
 func (s *LibraryStore) reportStoreError(err error, fromNotch bool) {
 	s.notifyChannel(fromNotch, model.NoticeError, fmt.Sprintf("写入数据库失败：%v（本地数据未保存成功）", err))
 }
-
 func (s *LibraryStore) UpdateTitle(id, title string) {
 	if trimmed := strings.TrimSpace(title); trimmed != "" {
 		s.mutateItem(id, func(item *model.AssetItem) {
@@ -210,7 +197,6 @@ func (s *LibraryStore) UpdateTitle(id, title string) {
 		})
 	}
 }
-
 func (s *LibraryStore) UpdateNote(id, note string) {
 	s.mutateItem(id, func(item *model.AssetItem) {
 		if model.IsXPostItem(*item) && strings.TrimSpace(item.ExternalPostText) == "" && strings.TrimSpace(item.Note) != "" {
@@ -225,7 +211,6 @@ func (s *LibraryStore) UpdateNote(id, note string) {
 		}
 	})
 }
-
 func (s *LibraryStore) UpdateSourceURL(id, rawURL string) {
 	trimmed := strings.TrimSpace(rawURL)
 	s.mutateItem(id, func(item *model.AssetItem) { item.SourceURL = trimmed })
@@ -233,14 +218,12 @@ func (s *LibraryStore) UpdateSourceURL(id, rawURL string) {
 		s.bumpItemRevision(id)
 	}
 }
-
 func (s *LibraryStore) itemByID(id string) (model.AssetItem, bool) {
 	if idx := s.findItemIndex(id); idx >= 0 {
 		return s.baseItems[idx], true
 	}
 	return model.AssetItem{}, false
 }
-
 func (s *LibraryStore) AddTag(id, rawTag string) {
 	if clean := strings.TrimSpace(strings.TrimPrefix(rawTag, "#")); clean != "" {
 		s.mutateItem(id, func(item *model.AssetItem) {
@@ -275,7 +258,6 @@ func (s *LibraryStore) UpdateGroupTitle(itemID, title string) {
 		s.UpdateTitle(id, title)
 	}
 }
-
 func (s *LibraryStore) SetItemOCR(id string, ocr model.OCRStatus) error {
 	if s.IsLibraryReadOnly {
 		s.notifyMain(model.NoticeError, "当前库处于只读保护模式，OCR 状态写入已被拦截")

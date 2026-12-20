@@ -18,19 +18,12 @@ type PlatformCount struct {
 	Count                 int
 }
 
-var allPlatformSpecs = []PlatformSpec{
-	{ID: PlatformX, DisplayName: "X", ShortLabel: "X 帖子", Hosts: []string{"x.com", "twitter.com"}},
-	{ID: PlatformDouyin, DisplayName: "抖音", ShortLabel: "抖音", Hosts: []string{"douyin.com", "iesdouyin.com"}},
-	{ID: PlatformBilibili, DisplayName: "B站", ShortLabel: "B站", Hosts: []string{"bilibili.com", "b23.tv"}},
-	{ID: PlatformYouTube, DisplayName: "YouTube", ShortLabel: "YouTube", Hosts: []string{"youtube.com", "youtu.be"}},
-	{ID: PlatformZhihu, DisplayName: "知乎", ShortLabel: "知乎", Hosts: []string{"zhihu.com", "zhuanlan.zhihu.com"}},
-}
+var allPlatformSpecs = []PlatformSpec{{ID: PlatformX, DisplayName: "X", ShortLabel: "X 帖子", Hosts: []string{"x.com", "twitter.com"}}, {ID: PlatformDouyin, DisplayName: "抖音", ShortLabel: "抖音", Hosts: []string{"douyin.com", "iesdouyin.com"}}, {ID: PlatformBilibili, DisplayName: "B站", ShortLabel: "B站", Hosts: []string{"bilibili.com", "b23.tv"}}, {ID: PlatformYouTube, DisplayName: "YouTube", ShortLabel: "YouTube", Hosts: []string{"youtube.com", "youtu.be"}}, {ID: PlatformZhihu, DisplayName: "知乎", ShortLabel: "知乎", Hosts: []string{"zhihu.com", "zhuanlan.zhihu.com"}}}
 
 func clonePlatformSpec(s PlatformSpec) PlatformSpec {
 	s.Hosts = append([]string(nil), s.Hosts...)
 	return s
 }
-
 func AllPlatforms() []PlatformSpec {
 	out := make([]PlatformSpec, len(allPlatformSpecs))
 	for i, s := range allPlatformSpecs {
@@ -38,7 +31,6 @@ func AllPlatforms() []PlatformSpec {
 	}
 	return out
 }
-
 func PlatformInfo(id string) (PlatformSpec, bool) {
 	for _, s := range allPlatformSpecs {
 		if s.ID == strings.TrimSpace(id) {
@@ -47,7 +39,6 @@ func PlatformInfo(id string) (PlatformSpec, bool) {
 	}
 	return PlatformSpec{}, false
 }
-
 func PlatformForURL(rawURL string) string {
 	host := urlHostname(rawURL)
 	if host == "" {
@@ -62,7 +53,6 @@ func PlatformForURL(rawURL string) string {
 	}
 	return ""
 }
-
 func urlHostname(rawURL string) string {
 	t := strings.TrimSpace(rawURL)
 	if t == "" || strings.ContainsAny(t, " \t\r\n") {
@@ -77,7 +67,6 @@ func urlHostname(rawURL string) string {
 	}
 	return ""
 }
-
 func PlatformForItem(item AssetItem) string {
 	if item.ExternalSource == ExternalSourceXBookmark {
 		return PlatformX
@@ -87,9 +76,7 @@ func PlatformForItem(item AssetItem) string {
 	}
 	return PlatformForURL(item.SourceURL)
 }
-
 func IsCollectionItem(item AssetItem) bool { return PlatformForItem(item) != "" }
-
 func PlatformForGroup(g ItemGroup) string {
 	if p := PlatformForItem(g.Cover); p != "" {
 		return p
@@ -101,9 +88,7 @@ func PlatformForGroup(g ItemGroup) string {
 	}
 	return ""
 }
-
 func IsCollectionGroup(g ItemGroup) bool { return PlatformForGroup(g) != "" }
-
 func PlatformCounts(items []AssetItem) []PlatformCount {
 	c := make(map[string]int, len(allPlatformSpecs))
 	for _, it := range items {
@@ -113,7 +98,6 @@ func PlatformCounts(items []AssetItem) []PlatformCount {
 	}
 	return platformCountsFromMap(c)
 }
-
 func GroupPlatformCounts(groups []ItemGroup) []PlatformCount {
 	c := make(map[string]int, len(allPlatformSpecs))
 	for _, g := range groups {
@@ -123,7 +107,6 @@ func GroupPlatformCounts(groups []ItemGroup) []PlatformCount {
 	}
 	return platformCountsFromMap(c)
 }
-
 func platformCountsFromMap(c map[string]int) []PlatformCount {
 	out := make([]PlatformCount, 0, len(c))
 	for _, s := range allPlatformSpecs {

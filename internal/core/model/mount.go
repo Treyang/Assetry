@@ -91,21 +91,13 @@ func AllKindGroups() []KindGroup {
 	return []KindGroup{KindGroupImage, KindGroupVideo, KindGroupAudio, KindGroupDocument, KindGroupCode, KindGroupOther}
 }
 
-var kindGroupNames = map[KindGroup]string{
-	KindGroupImage: "图片", KindGroupVideo: "视频", KindGroupAudio: "音频",
-	KindGroupDocument: "文档", KindGroupCode: "代码", KindGroupOther: "其他",
-}
+var kindGroupNames = map[KindGroup]string{KindGroupImage: "图片", KindGroupVideo: "视频", KindGroupAudio: "音频", KindGroupDocument: "文档", KindGroupCode: "代码", KindGroupOther: "其他"}
 
 func (g KindGroup) DisplayName() string { return mapOr(kindGroupNames, g, "全部类型") }
 
-var assetKindToGroup = map[AssetKind]KindGroup{
-	AssetKindImage: KindGroupImage, AssetKindVideo: KindGroupVideo, AssetKindAudio: KindGroupAudio,
-	AssetKindPDF: KindGroupDocument, AssetKindDoc: KindGroupDocument, AssetKindText: KindGroupDocument, AssetKindWeb: KindGroupDocument,
-	AssetKindCode: KindGroupCode, AssetKindLink: "", AssetKindNote: "",
-}
+var assetKindToGroup = map[AssetKind]KindGroup{AssetKindImage: KindGroupImage, AssetKindVideo: KindGroupVideo, AssetKindAudio: KindGroupAudio, AssetKindPDF: KindGroupDocument, AssetKindDoc: KindGroupDocument, AssetKindText: KindGroupDocument, AssetKindWeb: KindGroupDocument, AssetKindCode: KindGroupCode, AssetKindLink: "", AssetKindNote: ""}
 
 func KindGroupOf(kind AssetKind) KindGroup { return mapOr(assetKindToGroup, kind, KindGroupOther) }
-
 func NormalizeExt(ext string) string {
 	s := strings.ToLower(strings.TrimSpace(ext))
 	if s == "" || strings.HasPrefix(s, ".") {

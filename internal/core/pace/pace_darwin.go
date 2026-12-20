@@ -3,11 +3,10 @@
 package pace
 
 import (
-	"sync"
-	"unsafe"
-
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
+	"sync"
+	"unsafe"
 )
 
 const kCFStringEncodingUTF8 = 0x08000100
@@ -46,8 +45,7 @@ func sampleMemoryPressure() (res MemoryPressure) {
 		return res
 	}
 	name, v := append([]byte("kern.memorystatus_vm_pressure_level"), 0), int32(0)
-	sz := uintptr(unsafe.Sizeof(v))
-	if sysctlByName(unsafe.Pointer(&name[0]), unsafe.Pointer(&v), &sz, nil, 0) != 0 {
+	if sz := uintptr(unsafe.Sizeof(v)); sysctlByName(unsafe.Pointer(&name[0]), unsafe.Pointer(&v), &sz, nil, 0) != 0 {
 		return res
 	}
 	return pick(v >= 3, MemoryCritical, pick(v == 2, MemoryWarning, MemoryNormal))

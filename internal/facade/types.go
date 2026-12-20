@@ -177,7 +177,8 @@ type (
 		Updated  int    `json:"updated"`
 		Message  string `json:"message,omitempty"`
 	}
-	DeleteItemsRequest struct {
+	BatchMutationResponse = BatchResultDTO
+	DeleteItemsRequest    struct {
 		ItemIDs   []string `json:"itemIds"`
 		Confirmed bool     `json:"confirmed"`
 	}
@@ -516,11 +517,6 @@ type (
 	}
 	UnsnoozeItemsRequest struct {
 		ItemIDs []string `json:"itemIds"`
-	}
-	BatchMutationResponse struct {
-		Affected int    `json:"affected"`
-		Updated  int    `json:"updated"`
-		Message  string `json:"message,omitempty"`
 	}
 	AIProviderPresetDTO struct {
 		ID             string `json:"id"`

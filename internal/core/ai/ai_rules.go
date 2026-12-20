@@ -1,13 +1,12 @@
 package ai
 
 import (
+	"assetry/internal/core/model"
 	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
-
-	"assetry/internal/core/model"
 )
 
 func ValidateAIRule(rule AIFeatureRule) error {
@@ -32,7 +31,6 @@ func ValidateAIRule(rule AIFeatureRule) error {
 	}
 	return ValidateDeterministicFields(append(append(append([]string{}, rule.Scope.Kinds...), rule.Scope.Tags...), rule.Scope.Platforms...))
 }
-
 func NormalizeAIRule(rule *AIFeatureRule) {
 	rule.Name, rule.ProviderID, rule.Model = strings.TrimSpace(rule.Name), strings.TrimSpace(rule.ProviderID), strings.TrimSpace(rule.Model)
 	if rule.Scope.Area == "" {
@@ -42,7 +40,6 @@ func NormalizeAIRule(rule *AIFeatureRule) {
 		rule.Output.MaxChars = AIRuleOutputDefaultMax
 	}
 }
-
 func MatchAIRule(rule AIFeatureRule, group model.ItemGroup, libraryRoot string) bool {
 	if root := strings.TrimSpace(rule.Scope.LibraryRoot); root != "" && (strings.TrimSpace(libraryRoot) == "" || filepath.Clean(root) != filepath.Clean(strings.TrimSpace(libraryRoot))) {
 		return false
@@ -60,7 +57,6 @@ func MatchAIRule(rule AIFeatureRule, group model.ItemGroup, libraryRoot string) 
 	}
 	return matchAnyString(rule.Scope.Kinds, kinds, false) && matchAnyString(rule.Scope.Tags, tags, true)
 }
-
 func matchAnyString(filters, values []string, foldCase bool) bool {
 	if len(filters) == 0 {
 		return true
@@ -91,7 +87,6 @@ var (
 )
 
 func DeterministicForbiddenFields() []string { return slices.Clone(deterministicForbiddenFields) }
-
 func compactDeterministicField(s string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
@@ -101,7 +96,6 @@ func compactDeterministicField(s string) string {
 	}
 	return b.String()
 }
-
 func IsDeterministicFieldForbidden(field string) bool {
 	t := strings.TrimSpace(field)
 	if t == "" {
@@ -112,11 +106,9 @@ func IsDeterministicFieldForbidden(field string) bool {
 	}
 	return deterministicForbiddenCompact[compactDeterministicField(t)] || slices.Contains(deterministicForbiddenAliases, t)
 }
-
 func deterministicErr(name string) error {
 	return fmt.Errorf("过滤条件不能引用异步衍生字段「%s」：AI 摘要、OCR 状态、主色、向量等字段由后台异步生成，确定性规则与智能视图禁止依赖它们，请改用标题、标签、类型、平台或创建时间等确定性字段", name)
 }
-
 func ValidateDeterministicFields(fields []string) error {
 	for _, f := range fields {
 		if IsDeterministicFieldForbidden(f) {
@@ -125,7 +117,6 @@ func ValidateDeterministicFields(fields []string) error {
 	}
 	return nil
 }
-
 func ValidateDeterministicFilter(expr string) error {
 	trimmed := strings.TrimSpace(expr)
 	if trimmed == "" {

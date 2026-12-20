@@ -1,19 +1,18 @@
 package appui
 
 import (
+	"assetry/internal/core"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 	"context"
 	"errors"
+	"github.com/egoist/mygo"
 	"io"
 	"log"
 	"os"
 	"strconv"
 	"strings"
 	"time"
-
-	"assetry/internal/core"
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
-	"github.com/egoist/mygo"
 )
 
 const (
@@ -31,7 +30,6 @@ type mountWatcherEntry struct {
 func (a *AppController) watchFiles(ctx context.Context, p string, opts mygo.FileWatchOptions) (*mygo.FileWatcher, error) {
 	return pick(a.watchFilesFn != nil, a.watchFilesFn, mygo.WatchFiles)(ctx, p, opts)
 }
-
 func (a *AppController) syncMountWatchers() {
 	if a == nil || a.store == nil || !a.store.IsHubMode() || a.quittingAtomic.Load() {
 		return
@@ -101,7 +99,6 @@ func (a *AppController) syncMountWatchers() {
 		go a.monitorMountWatcher(entry)
 	}
 }
-
 func (a *AppController) monitorMountWatcher(entry *mountWatcherEntry) {
 	for {
 		events, err := entry.watcher.Next(entry.ctx)
@@ -118,7 +115,6 @@ func (a *AppController) monitorMountWatcher(entry *mountWatcherEntry) {
 		})
 	}
 }
-
 func (a *AppController) stopAllMountWatchers() {
 	entries := lockGet(&a.mountWatchMu, func() []*mountWatcherEntry {
 		out := make([]*mountWatcherEntry, 0, len(a.mountWatchers))
@@ -136,7 +132,6 @@ func (a *AppController) stopAllMountWatchers() {
 func (a *AppController) mountWatcherCount() int {
 	return lockGet(&a.mountWatchMu, func() int { return len(a.mountWatchers) })
 }
-
 func (a *AppController) startDocumentWatch(itemID, absPath string) {
 	a.stopDocumentWatch()
 	itemID, absPath = strings.TrimSpace(itemID), strings.TrimSpace(absPath)
@@ -155,7 +150,6 @@ func (a *AppController) startDocumentWatch(itemID, absPath string) {
 	})
 	go a.monitorDocumentWatcher(itemID, absPath, ctx, watcher)
 }
-
 func (a *AppController) monitorDocumentWatcher(itemID, absPath string, ctx context.Context, watcher *mygo.FileWatcher) {
 	for {
 		events, err := watcher.Next(ctx)
@@ -175,7 +169,6 @@ func (a *AppController) monitorDocumentWatcher(itemID, absPath string, ctx conte
 		a.runOnMainSafe(a.watchDispatch, func() { a.notifyDocumentFileChanged(itemID, mtimeNs) })
 	}
 }
-
 func (a *AppController) isSelfSaveEcho(absPath string, mtimeNs int64) bool {
 	return lockGet(&a.docWatchMu, func() bool {
 		return a.lastSelfSavePath == absPath && a.lastSelfSaveMtimeNs != 0 && !a.lastSelfSaveAt.IsZero() && time.Since(a.lastSelfSaveAt) <= selfSaveEchoWindow && mtimeNs == a.lastSelfSaveMtimeNs

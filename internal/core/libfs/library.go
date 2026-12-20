@@ -24,7 +24,6 @@ func NewLibraryLocation(rawPath string) LibraryLocation {
 	}
 	return LibraryLocation{RootPath: c}
 }
-
 func (l LibraryLocation) DatabasePath() string {
 	return filepath.Join(l.MetaDirPath(), "assetry.sqlite")
 }
@@ -97,7 +96,6 @@ func ValidateDirectory(rawPath string) DirectoryValidationResult {
 	}
 	return res(DirectoryNonEmptyNonLibrary, count)
 }
-
 func RecommendedSubfolderPath(parentPath string) string {
 	return filepath.Join(NewLibraryLocation(parentPath).RootPath, RecommendedSubfolderName)
 }
@@ -120,17 +118,12 @@ func prepareAndVerifyDirs(loc LibraryLocation, dirs []namedDir, action string) e
 	}
 	return nil
 }
-
 func PrepareLibraryStructure(loc LibraryLocation) error {
 	if err := os.MkdirAll(loc.RootPath, 0o755); err != nil {
 		return fmt.Errorf("创建库根目录失败: %w", err)
 	}
-	return prepareAndVerifyDirs(loc, []namedDir{
-		{loc.FilesDirPath(), FilesDirName}, {loc.MetaDirPath(), MetaDirName},
-		{loc.ThumbsDirPath(), "thumbs"}, {loc.BackupsDirPath(), "backups"}, {loc.TmpDirPath(), "tmp"},
-	}, "初始化库目录")
+	return prepareAndVerifyDirs(loc, []namedDir{{loc.FilesDirPath(), FilesDirName}, {loc.MetaDirPath(), MetaDirName}, {loc.ThumbsDirPath(), "thumbs"}, {loc.BackupsDirPath(), "backups"}, {loc.TmpDirPath(), "tmp"}}, "初始化库目录")
 }
-
 func ensureRealDirWithinLibrary(loc LibraryLocation, path, label, action string) error {
 	if info, err := os.Lstat(path); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
@@ -151,7 +144,6 @@ func ensureRealDirWithinLibrary(loc LibraryLocation, path, label, action string)
 	}
 	return nil
 }
-
 func CleanTmpDir(loc LibraryLocation) error {
 	tmpDir := loc.TmpDirPath()
 	if _, err := os.Lstat(tmpDir); os.IsNotExist(err) {
@@ -171,11 +163,9 @@ func CleanTmpDir(loc LibraryLocation) error {
 	}
 	return nil
 }
-
 func RealPathWithinLibrary(loc LibraryLocation, path string) (bool, error) {
 	return RealPathWithin(loc.RootPath, path)
 }
-
 func evalRealPath(path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -195,14 +185,12 @@ func evalRealPath(path string) (string, error) {
 		}
 	}
 }
-
 func LatestBackup(loc LibraryLocation) string {
 	if names, err := ListBackupNames(loc); err == nil && len(names) > 0 {
 		return filepath.Join(loc.BackupsDirPath(), names[len(names)-1])
 	}
 	return ""
 }
-
 func ListBackupNames(loc LibraryLocation) ([]string, error) {
 	entries, err := os.ReadDir(loc.BackupsDirPath())
 	if os.IsNotExist(err) {
@@ -220,7 +208,6 @@ func ListBackupNames(loc LibraryLocation) ([]string, error) {
 	sort.Strings(names)
 	return names, nil
 }
-
 func isDirectoryWritable(dir string) bool {
 	tmp, err := os.CreateTemp(dir, ".assetry-write-probe-*")
 	if err != nil {
@@ -231,7 +218,6 @@ func isDirectoryWritable(dir string) bool {
 	_ = os.Remove(p)
 	return true
 }
-
 func ResolveManagedTargetName(loc LibraryLocation, originalName string) (string, error) {
 	full, err := ResolveAvailablePath(loc.FilesDirPath(), originalName)
 	if err != nil {
@@ -239,7 +225,6 @@ func ResolveManagedTargetName(loc LibraryLocation, originalName string) (string,
 	}
 	return filepath.Base(full), nil
 }
-
 func RelPathFromRoot(loc LibraryLocation, path string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {

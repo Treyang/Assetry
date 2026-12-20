@@ -142,7 +142,6 @@ func PortFromEnv() (int, error) {
 	}
 	return port, nil
 }
-
 func ResolvePortFromEnv() (int, bool, error) {
 	raw := strings.TrimSpace(os.Getenv(PortEnvVar))
 	if raw == "" {
@@ -155,11 +154,7 @@ func ResolvePortFromEnv() (int, bool, error) {
 	return port, true, nil
 }
 
-var httpStatusTexts = map[int]string{
-	http.StatusBadRequest: "参数错误", http.StatusUnauthorized: "未授权", http.StatusForbidden: "请求被拒绝",
-	http.StatusConflict: "资源状态冲突", http.StatusUnprocessableEntity: "校验失败", http.StatusLocked: "资源只读",
-	http.StatusTooManyRequests: "请求过于频繁", http.StatusServiceUnavailable: "服务不可用",
-}
+var httpStatusTexts = map[int]string{http.StatusBadRequest: "参数错误", http.StatusUnauthorized: "未授权", http.StatusForbidden: "请求被拒绝", http.StatusConflict: "资源状态冲突", http.StatusUnprocessableEntity: "校验失败", http.StatusLocked: "资源只读", http.StatusTooManyRequests: "请求过于频繁", http.StatusServiceUnavailable: "服务不可用"}
 
 func statusText(status int) string {
 	if t, ok := httpStatusTexts[status]; ok {

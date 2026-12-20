@@ -1,19 +1,18 @@
 package schema
 
 import (
+	"assetry/internal/core/identity"
+	"assetry/internal/core/libfs"
+	"assetry/internal/core/model"
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/egoist/mygo/plugins/sqlite"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
-
-	"assetry/internal/core/identity"
-	"assetry/internal/core/libfs"
-	"assetry/internal/core/model"
-	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 const DatabaseUserVersion = 6
@@ -23,35 +22,9 @@ type MigrateOptions struct{ LibraryUID string }
 var (
 	sqliteMagicHeader = []byte("SQLite format 3\x00")
 	// V1/V2 冻结迁移 SQL（SHA-256 锁定，严禁改字节）。
-	v1MigrationStatements = []sqlite.Statement{
-		{SQL: "CREATE TABLE items (\n    id            INTEGER PRIMARY KEY AUTOINCREMENT,\n    kind          TEXT NOT NULL,\n    storage       TEXT CHECK (storage IN ('managed','in_place','linked')),\n    rel_path      TEXT,\n    name          TEXT NOT NULL,\n    ext           TEXT,\n    size          INTEGER NOT NULL DEFAULT 0,\n    mtime         INTEGER,\n    inode         INTEGER,\n    sha256        TEXT,\n    source_path   TEXT,\n    url           TEXT,\n    body          TEXT,\n    note          TEXT,\n    created_at    INTEGER NOT NULL,\n    updated_at    INTEGER NOT NULL,\n    deleted_at    INTEGER,\n    trash_path    TEXT,\n    missing       INTEGER NOT NULL DEFAULT 0,\n    ocr_status    TEXT NOT NULL DEFAULT 'pending',\n    ocr_error     TEXT,\n    ocr_attempts  INTEGER NOT NULL DEFAULT 0,\n    thumb_status  TEXT NOT NULL DEFAULT 'pending'\n)"},
-		{SQL: "CREATE TABLE tags (\n    id    INTEGER PRIMARY KEY,\n    name  TEXT NOT NULL COLLATE NOCASE UNIQUE\n)"},
-		{SQL: "CREATE TABLE item_tags (\n    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,\n    tag_id  INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,\n    PRIMARY KEY (item_id, tag_id)\n)"},
-		{SQL: "CREATE TABLE ocr_text (\n    item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,\n    text    TEXT NOT NULL\n)"},
-		{SQL: "CREATE TABLE meta (\n    key   TEXT PRIMARY KEY,\n    value TEXT NOT NULL\n)"},
-		{SQL: `CREATE VIRTUAL TABLE items_fts USING fts5(body)`},
-		{SQL: `CREATE INDEX idx_items_kind ON items(kind)`},
-		{SQL: `CREATE INDEX idx_items_name ON items(name)`},
-		{SQL: `CREATE INDEX idx_items_missing ON items(missing)`},
-		{SQL: `CREATE INDEX idx_items_deleted ON items(deleted_at)`},
-		{SQL: `CREATE INDEX idx_items_ocr_status ON items(ocr_status)`},
-		{SQL: `CREATE INDEX idx_items_thumb_status ON items(thumb_status)`},
-		{SQL: `CREATE INDEX idx_item_tags_tag ON item_tags(tag_id)`},
-		{SQL: `CREATE UNIQUE INDEX idx_items_rel_path ON items(rel_path) WHERE rel_path IS NOT NULL AND deleted_at IS NULL`},
-	}
-	v2MigrationStatements = []sqlite.Statement{
-		{SQL: `ALTER TABLE items ADD COLUMN external_source TEXT`},
-		{SQL: `ALTER TABLE items ADD COLUMN external_id TEXT`},
-		{SQL: `ALTER TABLE items ADD COLUMN external_meta TEXT`},
-		{SQL: `CREATE UNIQUE INDEX idx_items_external_ref ON items(external_source, external_id) WHERE external_source IS NOT NULL AND external_id IS NOT NULL AND deleted_at IS NULL`},
-	}
-	v6MigrationStatements = []sqlite.Statement{
-		{SQL: `CREATE TABLE IF NOT EXISTS item_visual (item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, blurhash TEXT NOT NULL DEFAULT '', dominant_colors TEXT NOT NULL DEFAULT '[]', color_buckets TEXT NOT NULL DEFAULT '[]', src_mtime INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)`},
-		{SQL: `CREATE TABLE IF NOT EXISTS item_triage (item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, snooze_until INTEGER NOT NULL DEFAULT 0, rediscovered_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)`},
-		{SQL: `CREATE INDEX IF NOT EXISTS idx_item_triage_snooze ON item_triage(snooze_until) WHERE snooze_until > 0`},
-		{SQL: `CREATE TABLE IF NOT EXISTS item_embeddings (item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, space TEXT NOT NULL CHECK (space IN ('text', 'image')), model_key TEXT NOT NULL, dim INTEGER NOT NULL, scale REAL NOT NULL, vec BLOB NOT NULL, src_hash TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (item_id, space, model_key)) WITHOUT ROWID`},
-		{SQL: `CREATE INDEX IF NOT EXISTS idx_item_embeddings_model ON item_embeddings(space, model_key)`},
-	}
+	v1MigrationStatements = []sqlite.Statement{{SQL: "CREATE TABLE items (\n    id            INTEGER PRIMARY KEY AUTOINCREMENT,\n    kind          TEXT NOT NULL,\n    storage       TEXT CHECK (storage IN ('managed','in_place','linked')),\n    rel_path      TEXT,\n    name          TEXT NOT NULL,\n    ext           TEXT,\n    size          INTEGER NOT NULL DEFAULT 0,\n    mtime         INTEGER,\n    inode         INTEGER,\n    sha256        TEXT,\n    source_path   TEXT,\n    url           TEXT,\n    body          TEXT,\n    note          TEXT,\n    created_at    INTEGER NOT NULL,\n    updated_at    INTEGER NOT NULL,\n    deleted_at    INTEGER,\n    trash_path    TEXT,\n    missing       INTEGER NOT NULL DEFAULT 0,\n    ocr_status    TEXT NOT NULL DEFAULT 'pending',\n    ocr_error     TEXT,\n    ocr_attempts  INTEGER NOT NULL DEFAULT 0,\n    thumb_status  TEXT NOT NULL DEFAULT 'pending'\n)"}, {SQL: "CREATE TABLE tags (\n    id    INTEGER PRIMARY KEY,\n    name  TEXT NOT NULL COLLATE NOCASE UNIQUE\n)"}, {SQL: "CREATE TABLE item_tags (\n    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,\n    tag_id  INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,\n    PRIMARY KEY (item_id, tag_id)\n)"}, {SQL: "CREATE TABLE ocr_text (\n    item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,\n    text    TEXT NOT NULL\n)"}, {SQL: "CREATE TABLE meta (\n    key   TEXT PRIMARY KEY,\n    value TEXT NOT NULL\n)"}, {SQL: `CREATE VIRTUAL TABLE items_fts USING fts5(body)`}, {SQL: `CREATE INDEX idx_items_kind ON items(kind)`}, {SQL: `CREATE INDEX idx_items_name ON items(name)`}, {SQL: `CREATE INDEX idx_items_missing ON items(missing)`}, {SQL: `CREATE INDEX idx_items_deleted ON items(deleted_at)`}, {SQL: `CREATE INDEX idx_items_ocr_status ON items(ocr_status)`}, {SQL: `CREATE INDEX idx_items_thumb_status ON items(thumb_status)`}, {SQL: `CREATE INDEX idx_item_tags_tag ON item_tags(tag_id)`}, {SQL: `CREATE UNIQUE INDEX idx_items_rel_path ON items(rel_path) WHERE rel_path IS NOT NULL AND deleted_at IS NULL`}}
+	v2MigrationStatements = []sqlite.Statement{{SQL: `ALTER TABLE items ADD COLUMN external_source TEXT`}, {SQL: `ALTER TABLE items ADD COLUMN external_id TEXT`}, {SQL: `ALTER TABLE items ADD COLUMN external_meta TEXT`}, {SQL: `CREATE UNIQUE INDEX idx_items_external_ref ON items(external_source, external_id) WHERE external_source IS NOT NULL AND external_id IS NOT NULL AND deleted_at IS NULL`}}
+	v6MigrationStatements = []sqlite.Statement{{SQL: `CREATE TABLE IF NOT EXISTS item_visual (item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, blurhash TEXT NOT NULL DEFAULT '', dominant_colors TEXT NOT NULL DEFAULT '[]', color_buckets TEXT NOT NULL DEFAULT '[]', src_mtime INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)`}, {SQL: `CREATE TABLE IF NOT EXISTS item_triage (item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, snooze_until INTEGER NOT NULL DEFAULT 0, rediscovered_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)`}, {SQL: `CREATE INDEX IF NOT EXISTS idx_item_triage_snooze ON item_triage(snooze_until) WHERE snooze_until > 0`}, {SQL: `CREATE TABLE IF NOT EXISTS item_embeddings (item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, space TEXT NOT NULL CHECK (space IN ('text', 'image')), model_key TEXT NOT NULL, dim INTEGER NOT NULL, scale REAL NOT NULL, vec BLOB NOT NULL, src_hash TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (item_id, space, model_key)) WITHOUT ROWID`}, {SQL: `CREATE INDEX IF NOT EXISTS idx_item_embeddings_model ON item_embeddings(space, model_key)`}}
 )
 
 func PreflightExistingSQLiteHeader(dbPath string) error {
@@ -69,7 +42,6 @@ func PreflightExistingSQLiteHeader(dbPath string) error {
 	}
 	return nil
 }
-
 func SelfCheck() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -89,20 +61,14 @@ func SelfCheck() error {
 	}
 	return nil
 }
-
 func ApplyConnectionPragmas(ctx context.Context, db *sqlite.DB) error {
-	for _, p := range [][2]string{
-		{"PRAGMA journal_mode = WAL", "设置 WAL 日志模式失败"},
-		{"PRAGMA synchronous = NORMAL", "设置 NORMAL 同步模式失败"},
-		{"PRAGMA foreign_keys = ON", "开启外键约束失败"},
-	} {
+	for _, p := range [][2]string{{"PRAGMA journal_mode = WAL", "设置 WAL 日志模式失败"}, {"PRAGMA synchronous = NORMAL", "设置 NORMAL 同步模式失败"}, {"PRAGMA foreign_keys = ON", "开启外键约束失败"}} {
 		if _, err := db.Query(ctx, p[0]); err != nil {
 			return fmt.Errorf("%s: %w", p[1], err)
 		}
 	}
 	return nil
 }
-
 func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) error {
 	version, err := readDatabaseUserVersion(ctx, db)
 	if err != nil {
@@ -165,7 +131,6 @@ func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) er
 	}
 	return nil
 }
-
 func ReadLibraryUID(ctx context.Context, db *sqlite.DB) (string, error) {
 	rows, err := db.Query(ctx, `SELECT value FROM meta WHERE key = 'library_uid' LIMIT 1`)
 	if err != nil {
@@ -184,7 +149,6 @@ func ReadLibraryUID(ctx context.Context, db *sqlite.DB) (string, error) {
 	}
 	return norm, nil
 }
-
 func resolveV3LibraryUID(ctx context.Context, db *sqlite.DB, opts MigrateOptions) (string, error) {
 	if metaUID, err := ReadLibraryUID(ctx, db); err != nil {
 		return "", fmt.Errorf("V3 增量迁移失败: %w", err)
@@ -217,7 +181,6 @@ func resolveV3LibraryUID(ctx context.Context, db *sqlite.DB, opts MigrateOptions
 	}
 	return identity.NewULID(time.Now()), nil
 }
-
 func readDiskLibraryIDFile(dbPath string) (string, bool, error) {
 	data, err := os.ReadFile(filepath.Join(filepath.Dir(dbPath), libfs.LibraryIDFileName))
 	if err != nil {
@@ -281,11 +244,7 @@ func migrateToV3(ctx context.Context, db *sqlite.DB, opts MigrateOptions) error 
 	if planned != len(targets) {
 		return fmt.Errorf("V3 增量迁移失败: 回填条数核验不符 (planned=%d want=%d)", planned, len(targets))
 	}
-	for _, obj := range [][3]string{
-		{"index", "idx_items_uid", `CREATE UNIQUE INDEX idx_items_uid ON items(uid)`},
-		{"trigger", "trg_items_uid_required", "CREATE TRIGGER trg_items_uid_required\nBEFORE INSERT ON items\nWHEN NEW.uid IS NULL OR length(NEW.uid) <> 26 OR NEW.uid GLOB '*[^0-9A-HJ-KM-NP-TV-Z]*'\nBEGIN\n    SELECT RAISE(ABORT, 'items.uid 缺失或格式错误');\nEND"},
-		{"trigger", "trg_items_uid_immutable", "CREATE TRIGGER trg_items_uid_immutable\nBEFORE UPDATE OF uid ON items\nWHEN OLD.uid IS NOT NULL AND NEW.uid IS NOT OLD.uid\nBEGIN\n    SELECT RAISE(ABORT, 'items.uid 不可修改');\nEND"},
-	} {
+	for _, obj := range [][3]string{{"index", "idx_items_uid", `CREATE UNIQUE INDEX idx_items_uid ON items(uid)`}, {"trigger", "trg_items_uid_required", "CREATE TRIGGER trg_items_uid_required\nBEFORE INSERT ON items\nWHEN NEW.uid IS NULL OR length(NEW.uid) <> 26 OR NEW.uid GLOB '*[^0-9A-HJ-KM-NP-TV-Z]*'\nBEGIN\n    SELECT RAISE(ABORT, 'items.uid 缺失或格式错误');\nEND"}, {"trigger", "trg_items_uid_immutable", "CREATE TRIGGER trg_items_uid_immutable\nBEFORE UPDATE OF uid ON items\nWHEN OLD.uid IS NOT NULL AND NEW.uid IS NOT OLD.uid\nBEGIN\n    SELECT RAISE(ABORT, 'items.uid 不可修改');\nEND"}} {
 		exists, err := sqliteObjectExists(ctx, db, obj[0], obj[1])
 		if err != nil {
 			return fmt.Errorf("读取 %s 失败: %w", obj[1], err)
@@ -294,10 +253,7 @@ func migrateToV3(ctx context.Context, db *sqlite.DB, opts MigrateOptions) error 
 			stmts = append(stmts, sqlite.Statement{SQL: obj[2]})
 		}
 	}
-	stmts = append(stmts,
-		sqlite.Statement{SQL: `INSERT OR IGNORE INTO meta(key, value) VALUES ('library_uid', ?)`, Args: []any{libraryUID}},
-		sqlite.Statement{SQL: "PRAGMA user_version = 3"},
-	)
+	stmts = append(stmts, sqlite.Statement{SQL: `INSERT OR IGNORE INTO meta(key, value) VALUES ('library_uid', ?)`, Args: []any{libraryUID}}, sqlite.Statement{SQL: "PRAGMA user_version = 3"})
 	results, err := db.Transaction(ctx, stmts)
 	if err != nil {
 		return fmt.Errorf("V3 增量迁移失败: %w", err)
@@ -314,13 +270,9 @@ func migrateToV3(ctx context.Context, db *sqlite.DB, opts MigrateOptions) error 
 	}
 	return nil
 }
-
 func migrateToV4(ctx context.Context, db *sqlite.DB) error {
 	var stmts []sqlite.Statement
-	for _, tbl := range [][2]string{
-		{"mounts", `CREATE TABLE mounts (id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('user','system_inbox','system_collections','legacy_library')), default_tier TEXT NOT NULL DEFAULT 'asset' CHECK (default_tier IN ('asset','source','mixed')), template TEXT NOT NULL DEFAULT 'gallery' CHECK (template IN ('gallery','journal','docs')), capability TEXT NOT NULL DEFAULT 'read_write' CHECK (capability IN ('read_only','managed_trash','read_write')), display_name TEXT NOT NULL, root_path TEXT NOT NULL, volume_uuid TEXT, root_dev INTEGER, root_inode INTEGER, legacy_library_uid TEXT, exclude_rules TEXT, state TEXT NOT NULL DEFAULT 'online' CHECK (state IN ('online','offline','removed')), sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_scan_at INTEGER)`},
-		{"item_relations", `CREATE TABLE item_relations (from_uid TEXT NOT NULL, to_uid TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('derived_from','promoted_from','saved_from')), created_at INTEGER NOT NULL, PRIMARY KEY (from_uid, to_uid, kind))`},
-	} {
+	for _, tbl := range [][2]string{{"mounts", `CREATE TABLE mounts (id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('user','system_inbox','system_collections','legacy_library')), default_tier TEXT NOT NULL DEFAULT 'asset' CHECK (default_tier IN ('asset','source','mixed')), template TEXT NOT NULL DEFAULT 'gallery' CHECK (template IN ('gallery','journal','docs')), capability TEXT NOT NULL DEFAULT 'read_write' CHECK (capability IN ('read_only','managed_trash','read_write')), display_name TEXT NOT NULL, root_path TEXT NOT NULL, volume_uuid TEXT, root_dev INTEGER, root_inode INTEGER, legacy_library_uid TEXT, exclude_rules TEXT, state TEXT NOT NULL DEFAULT 'online' CHECK (state IN ('online','offline','removed')), sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_scan_at INTEGER)`}, {"item_relations", `CREATE TABLE item_relations (from_uid TEXT NOT NULL, to_uid TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('derived_from','promoted_from','saved_from')), created_at INTEGER NOT NULL, PRIMARY KEY (from_uid, to_uid, kind))`}} {
 		exists, err := sqliteObjectExists(ctx, db, "table", tbl[0])
 		if err != nil {
 			return fmt.Errorf("检查 %s 表失败: %w", tbl[0], err)
@@ -333,12 +285,7 @@ func migrateToV4(ctx context.Context, db *sqlite.DB) error {
 	if err != nil {
 		return fmt.Errorf("读取 items 表结构失败: %w", err)
 	}
-	for _, col := range [][2]string{
-		{"mount_id", `ALTER TABLE items ADD COLUMN mount_id INTEGER REFERENCES mounts(id)`},
-		{"space", `ALTER TABLE items ADD COLUMN space TEXT`},
-		{"asset_tier", `ALTER TABLE items ADD COLUMN asset_tier TEXT CHECK (asset_tier IN ('asset','source'))`},
-		{"tier_locked", `ALTER TABLE items ADD COLUMN tier_locked INTEGER NOT NULL DEFAULT 0`},
-	} {
+	for _, col := range [][2]string{{"mount_id", `ALTER TABLE items ADD COLUMN mount_id INTEGER REFERENCES mounts(id)`}, {"space", `ALTER TABLE items ADD COLUMN space TEXT`}, {"asset_tier", `ALTER TABLE items ADD COLUMN asset_tier TEXT CHECK (asset_tier IN ('asset','source'))`}, {"tier_locked", `ALTER TABLE items ADD COLUMN tier_locked INTEGER NOT NULL DEFAULT 0`}} {
 		if !columns[col[0]] {
 			stmts = append(stmts, sqlite.Statement{SQL: col[1]})
 		}
@@ -348,16 +295,7 @@ func migrateToV4(ctx context.Context, db *sqlite.DB) error {
 	} else if exists {
 		stmts = append(stmts, sqlite.Statement{SQL: `DROP INDEX idx_items_rel_path`})
 	}
-	for _, idx := range [][2]string{
-		{"idx_mounts_root", `CREATE UNIQUE INDEX idx_mounts_root ON mounts(root_path) WHERE state != 'removed'`},
-		{"idx_mounts_legacy", `CREATE UNIQUE INDEX idx_mounts_legacy ON mounts(legacy_library_uid) WHERE legacy_library_uid IS NOT NULL`},
-		{"idx_item_relations_to", `CREATE INDEX idx_item_relations_to ON item_relations(to_uid)`},
-		{"idx_items_mount_rel_path", `CREATE UNIQUE INDEX idx_items_mount_rel_path ON items(COALESCE(mount_id, 0), rel_path) WHERE rel_path IS NOT NULL AND deleted_at IS NULL`},
-		{"idx_items_mount", `CREATE INDEX idx_items_mount ON items(mount_id)`},
-		{"idx_items_space", `CREATE INDEX idx_items_space ON items(space)`},
-		{"idx_items_tier", `CREATE INDEX idx_items_tier ON items(asset_tier)`},
-		{"idx_items_ext", `CREATE INDEX idx_items_ext ON items(ext)`},
-	} {
+	for _, idx := range [][2]string{{"idx_mounts_root", `CREATE UNIQUE INDEX idx_mounts_root ON mounts(root_path) WHERE state != 'removed'`}, {"idx_mounts_legacy", `CREATE UNIQUE INDEX idx_mounts_legacy ON mounts(legacy_library_uid) WHERE legacy_library_uid IS NOT NULL`}, {"idx_item_relations_to", `CREATE INDEX idx_item_relations_to ON item_relations(to_uid)`}, {"idx_items_mount_rel_path", `CREATE UNIQUE INDEX idx_items_mount_rel_path ON items(COALESCE(mount_id, 0), rel_path) WHERE rel_path IS NOT NULL AND deleted_at IS NULL`}, {"idx_items_mount", `CREATE INDEX idx_items_mount ON items(mount_id)`}, {"idx_items_space", `CREATE INDEX idx_items_space ON items(space)`}, {"idx_items_tier", `CREATE INDEX idx_items_tier ON items(asset_tier)`}, {"idx_items_ext", `CREATE INDEX idx_items_ext ON items(ext)`}} {
 		exists, err := sqliteObjectExists(ctx, db, "index", idx[0])
 		if err != nil {
 			return fmt.Errorf("检查索引 %s 失败: %w", idx[0], err)
@@ -371,17 +309,13 @@ func migrateToV4(ctx context.Context, db *sqlite.DB) error {
 	}
 	return nil
 }
-
 func migrateToV5(ctx context.Context, db *sqlite.DB) error {
 	columns, err := TableColumns(ctx, db, "items")
 	if err != nil {
 		return fmt.Errorf("V5 迁移检查 items 列失败: %w", err)
 	}
 	var stmts []sqlite.Statement
-	for _, col := range [][2]string{
-		{"pixel_w", `ALTER TABLE items ADD COLUMN pixel_w INTEGER NOT NULL DEFAULT 0`},
-		{"pixel_h", `ALTER TABLE items ADD COLUMN pixel_h INTEGER NOT NULL DEFAULT 0`},
-	} {
+	for _, col := range [][2]string{{"pixel_w", `ALTER TABLE items ADD COLUMN pixel_w INTEGER NOT NULL DEFAULT 0`}, {"pixel_h", `ALTER TABLE items ADD COLUMN pixel_h INTEGER NOT NULL DEFAULT 0`}} {
 		if !columns[col[0]] {
 			stmts = append(stmts, sqlite.Statement{SQL: col[1]})
 		}
@@ -396,7 +330,6 @@ func migrateToV5(ctx context.Context, db *sqlite.DB) error {
 	}
 	return nil
 }
-
 func migrateToV6(ctx context.Context, db *sqlite.DB) error {
 	stmts := append(append([]sqlite.Statement(nil), v6MigrationStatements...), sqlite.Statement{SQL: "PRAGMA user_version = 6"})
 	if _, err := db.Transaction(ctx, stmts); err != nil {
@@ -425,7 +358,6 @@ func appendV3BackfillStatements(stmts []sqlite.Statement, libraryUID string, tar
 	}
 	return stmts, planned
 }
-
 func historicalV1V2SQLStrings() []string {
 	out := make([]string, 0, len(v1MigrationStatements)+len(v2MigrationStatements)+2)
 	for _, s := range v1MigrationStatements {
@@ -437,7 +369,6 @@ func historicalV1V2SQLStrings() []string {
 	}
 	return append(out, "PRAGMA user_version = 2")
 }
-
 func readDatabaseUserVersion(ctx context.Context, db *sqlite.DB) (int, error) {
 	rows, err := db.Query(ctx, "PRAGMA user_version")
 	if err != nil {
@@ -450,7 +381,6 @@ func readDatabaseUserVersion(ctx context.Context, db *sqlite.DB) (int, error) {
 	}
 	return 0, nil
 }
-
 func pendingV2Statements(ctx context.Context, db *sqlite.DB) ([]sqlite.Statement, error) {
 	columns, err := TableColumns(ctx, db, "items")
 	if err != nil {
@@ -469,7 +399,6 @@ func pendingV2Statements(ctx context.Context, db *sqlite.DB) ([]sqlite.Statement
 	}
 	return stmts, nil
 }
-
 func TableColumns(ctx context.Context, db *sqlite.DB, table string) (map[string]bool, error) {
 	rows, err := db.Query(ctx, fmt.Sprintf("PRAGMA table_info(%s)", table))
 	if err != nil {
@@ -495,7 +424,6 @@ func TableColumns(ctx context.Context, db *sqlite.DB, table string) (map[string]
 	}
 	return cols, nil
 }
-
 func sqliteObjectExists(ctx context.Context, db *sqlite.DB, kind, name string) (bool, error) {
 	rows, err := db.Query(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = ? AND name = ?`, kind, name)
 	if err != nil {
@@ -508,7 +436,6 @@ func sqliteObjectExists(ctx context.Context, db *sqlite.DB, kind, name string) (
 	}
 	return false, nil
 }
-
 func createPreMigrationBackup(ctx context.Context, db *sqlite.DB, now time.Time, prefix string, allowReuseDaily bool) error {
 	dbPath, err := mainDatabaseFilePath(ctx, db)
 	if err != nil {
@@ -551,7 +478,6 @@ func createPreMigrationBackup(ctx context.Context, db *sqlite.DB, now time.Time,
 	}
 	return nil
 }
-
 func nextPreMigrationBackupPath(backupsDir string, now time.Time, prefix string) (string, error) {
 	stamp := now.Format("20060102-150405")
 	for n := 0; n <= 100; n++ {
@@ -568,7 +494,6 @@ func nextPreMigrationBackupPath(backupsDir string, now time.Time, prefix string)
 	}
 	return "", fmt.Errorf("生成迁移前副本失败：同一秒内同名副本过多")
 }
-
 func verifyDailyBackupReusable(dailyPath string, info os.FileInfo) bool {
 	if info == nil || info.IsDir() || info.Size() <= 0 {
 		return false
@@ -589,7 +514,6 @@ func verifyDailyBackupReusable(dailyPath string, info os.FileInfo) bool {
 	}
 	return VerifyAndCheckpointStagedDB(stagedDB) == nil
 }
-
 func mainDatabaseFilePath(ctx context.Context, db *sqlite.DB) (string, error) {
 	rows, err := db.Query(ctx, "PRAGMA database_list")
 	if err != nil {
@@ -616,7 +540,6 @@ func mainDatabaseFilePath(ctx context.Context, db *sqlite.DB) (string, error) {
 	}
 	return "", nil
 }
-
 func QuickCheck(ctx context.Context, db *sqlite.DB) (bool, string) {
 	rows, err := db.Query(ctx, "PRAGMA quick_check")
 	if err != nil {
@@ -628,7 +551,6 @@ func QuickCheck(ctx context.Context, db *sqlite.DB) (bool, string) {
 	msg := fmt.Sprint(rows.Values[0][0])
 	return msg == "ok", msg
 }
-
 func CheckDatabaseFile(path string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -642,7 +564,6 @@ func CheckDatabaseFile(path string) error {
 	}
 	return nil
 }
-
 func BuildItemFTSBody(item model.AssetItem, extraBody string) string {
 	parts := []string{item.Title, strings.Join(item.Tags, " "), item.Note, item.SourceURL, OCRFTSText(item)}
 	if s := strings.TrimSpace(item.AISummary); s != "" {
@@ -658,14 +579,12 @@ func BuildItemFTSBody(item model.AssetItem, extraBody string) string {
 	}
 	return TokenizeForFTS(strings.Join(parts, "\n"))
 }
-
 func OCRFTSText(item model.AssetItem) string {
 	if item.OCR.Kind == model.OCRStatusReady {
 		return item.OCR.Text
 	}
 	return ""
 }
-
 func TokenizeForFTS(s string) string {
 	var b, word strings.Builder
 	flush := func() {
@@ -696,7 +615,6 @@ func TokenizeForFTS(s string) string {
 	flush()
 	return b.String()
 }
-
 func VerifyAndCheckpointStagedDB(stagedDB string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

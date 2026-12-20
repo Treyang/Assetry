@@ -1,13 +1,12 @@
 package appui
 
 import (
+	"assetry/internal/core"
+	"assetry/internal/core/model"
 	"context"
 	"log"
 	"strings"
 	"time"
-
-	"assetry/internal/core"
-	"assetry/internal/core/model"
 )
 
 const focusScanMinInterval = 5 * time.Second
@@ -20,7 +19,6 @@ func (a *AppController) isMountActivelyWatched(uid, root string) bool {
 }
 func (a *AppController) scanAllMountsAsync()       { a.scanMountsAsync(false) }
 func (a *AppController) scanUnwatchedMountsAsync() { a.scanMountsAsync(true) }
-
 func (a *AppController) scanMountsAsync(skipWatched bool) {
 	if a.store == nil || !a.store.IsHubMode() || a.quitting {
 		return
@@ -30,7 +28,6 @@ func (a *AppController) scanMountsAsync(skipWatched bool) {
 		when(m.State == model.MountStateOnline && (!skipWatched || !a.isMountActivelyWatched(m.UID, m.RootPath)), func() { a.scanSingleMountAsync(m.UID) })
 	}
 }
-
 func (a *AppController) scanSingleMountAsync(mountUID string) {
 	if a.store == nil || !a.store.IsHubMode() || a.quitting {
 		return
@@ -80,7 +77,6 @@ func (a *AppController) scanSingleMountAsync(mountUID string) {
 		})
 	}(m)
 }
-
 func (a *AppController) onVueWindowFocus() {
 	when(a.paceMonitor() != nil, func() { a.paceMonitor().SetFocused(true) })
 	if a.quitting || a.store == nil || !a.store.IsHubMode() {
