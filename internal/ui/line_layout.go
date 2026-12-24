@@ -139,7 +139,7 @@ func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 			pinItems = append(pinItems, measureSideItem(p, "pin:"))
 		}
 	}
-	leftPlaced, leftOverflow := fitSideItems(pinItems, sideW)
+	leftPins, leftOverflow := fitSideItems(pinItems, sideW)
 	for _, r := range in.Recent {
 		if len(flowItems) >= LineMaxFlowItems {
 			break
@@ -149,7 +149,23 @@ func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 		}
 		flowItems = append(flowItems, measureSideItem(r, "flow:"))
 	}
-	rightPlaced, rightOverflow := fitSideItems(flowItems, sideW)
+	var leftFlow, rightPlaced []measuredSideItem
+	var rightOverflow int
+	rightAnchor, scrollMax := pick(len(centers) == 0, screenW/2+LineDividerGap/2, centerRight+LineDividerGap), float32(0)
+	if len(centers) == 0 && len(pinItems) == 0 && len(flowItems) > 0 {
+		if totalW := totalSideWidth(flowItems); totalW <= maxLineW {
+			rightPlaced, rightOverflow, rightAnchor = flowItems, 0, (screenW-totalW)/2
+		} else {
+			rightPlaced, rightOverflow = fitSideItems(flowItems, maxLineW)
+			rightAnchor, scrollMax = (screenW-sideWidthOf(rightPlaced, rightOverflow))/2, max(0, totalW-maxLineW)
+		}
+	} else {
+		leftFlow, rightPlaced, rightOverflow = balanceFlowItems(flowItems, leftPins, leftOverflow, sideW)
+		if rightOverflow > 0 {
+			rightAll := append(append([]measuredSideItem{}, rightPlaced...), flowItems[len(leftFlow)+len(rightPlaced):]...)
+			scrollMax = max(0, totalSideWidth(rightAll)-sideW)
+		}
+	}
 	var (
 		placements []TilePlacement
 		maxBottom  float32
@@ -167,9 +183,14 @@ func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 	}
 	leftAnchor := pick(len(centers) == 0, screenW/2-LineDividerGap/2, centerX-LineDividerGap)
 	cursor := leftAnchor
-	for _, it := range leftPlaced {
+	for _, it := range leftPins {
 		x := cursor - it.cardW
 		placeOnRope(TilePlacement{Key: it.key, Zone: LineZonePin, Kind: LineTilePin, UID: it.uid, Rect: LineRect{X: x, W: it.cardW, H: it.cardH}, PhotoW: it.photoW, PhotoH: it.photoH, Falling: it.falling, Style: it.style})
+		cursor = x - LineGap
+	}
+	for _, it := range leftFlow {
+		x := cursor - it.cardW
+		placeOnRope(TilePlacement{Key: it.key, Zone: LineZoneFlow, Kind: LineTileFlow, UID: it.uid, Rect: LineRect{X: x, W: it.cardW, H: it.cardH}, PhotoW: it.photoW, PhotoH: it.photoH, Falling: it.falling, Style: it.style})
 		cursor = x - LineGap
 	}
 	when(leftOverflow > 0 && sideW > 0, func() {
@@ -179,17 +200,6 @@ func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 	for _, ct := range centers {
 		placeOnRope(TilePlacement{Key: ct.key, Zone: LineZoneCenter, Kind: LineTileEntry, EntryKey: ct.key, Rect: LineRect{X: x, W: ct.w, H: ct.h}, PhotoW: ct.w - LineFrameInset*2, PhotoH: ct.h - LineFrameInset*2, Style: ct.style})
 		x += ct.w + LineGap
-	}
-	rightAnchor, scrollMax := pick(len(centers) == 0, screenW/2+LineDividerGap/2, centerRight+LineDividerGap), float32(0)
-	if len(centers) == 0 && len(pinItems) == 0 && len(flowItems) > 0 {
-		if totalW := totalSideWidth(flowItems); totalW <= maxLineW {
-			rightPlaced, rightOverflow, rightAnchor = flowItems, 0, (screenW-totalW)/2
-		} else {
-			rightPlaced, rightOverflow = fitSideItems(flowItems, maxLineW)
-			rightAnchor, scrollMax = (screenW-sideWidthOf(rightPlaced, rightOverflow))/2, max(0, totalW-maxLineW)
-		}
-	} else if rightOverflow > 0 {
-		scrollMax = max(0, totalSideWidth(flowItems)-sideW)
 	}
 	cursor = rightAnchor - clampOrd(in.ScrollX, 0, scrollMax)
 	for _, it := range rightPlaced {
@@ -211,7 +221,53 @@ func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 		windowW, windowX = LineMinWindowWidth, max(0, screenW/2-LineMinWindowWidth/2)
 	}
 	when(windowW > maxLineW, func() { windowW, windowX = maxLineW, max(0, windowX) })
-	return LineLayoutResult{Placements: placements, CenterWidth: centerW, SideWidth: sideW, LeftOverflow: leftOverflow, RightOverflow: rightOverflow, HasKnot: len(leftPlaced) > 0, KnotX: knotX, KnotY: LineRopeY(knotX, screenW) + 0.5, WindowWidth: windowW, WindowHeight: max(TileSizeM.PanelHeight(), maxBottom+LineBottomMargin), WindowX: windowX, MaxLineWidth: maxLineW, OverflowScrollMax: scrollMax}
+	return LineLayoutResult{Placements: placements, CenterWidth: centerW, SideWidth: sideW, LeftOverflow: leftOverflow, RightOverflow: rightOverflow, HasKnot: len(leftPins) > 0, KnotX: knotX, KnotY: LineRopeY(knotX, screenW) + 0.5, WindowWidth: windowW, WindowHeight: max(TileSizeM.PanelHeight(), maxBottom+LineBottomMargin), WindowX: windowX, MaxLineWidth: maxLineW, OverflowScrollMax: scrollMax}
+}
+func appendSideWidth(curW float32, hasAny bool, cardW float32) float32 {
+	if hasAny {
+		return curW + LineGap + cardW
+	}
+	return cardW
+}
+func distributeFlow(items []measuredSideItem, leftBaseW float32, leftBaseHas bool, leftBudget, rightBudget float32) (leftFlow, rightFlow []measuredSideItem, placed int) {
+	leftW, leftHas := leftBaseW, leftBaseHas
+	var rightW float32
+	rightHas := false
+	for _, it := range items {
+		nextL := appendSideWidth(leftW, leftHas, it.cardW)
+		nextR := appendSideWidth(rightW, rightHas, it.cardW)
+		fitL := leftBudget > 0 && nextL <= leftBudget
+		fitR := rightBudget > 0 && nextR <= rightBudget
+		if !fitL && !fitR {
+			break
+		}
+		// 两侧均能容纳时优先补齐已占宽度较小的一侧，等宽时优先右侧以保持最新图紧邻中轴。
+		chooseLeft := (fitL && !fitR) || (fitL && fitR && leftW < rightW)
+		if chooseLeft {
+			leftFlow = append(leftFlow, it)
+			leftW, leftHas = nextL, true
+		} else {
+			rightFlow = append(rightFlow, it)
+			rightW, rightHas = nextR, true
+		}
+		placed++
+	}
+	return leftFlow, rightFlow, placed
+}
+func balanceFlowItems(flowItems, leftPins []measuredSideItem, leftPinOverflow int, sideW float32) (leftFlow, rightFlow []measuredSideItem, rightOverflow int) {
+	if len(flowItems) == 0 || sideW <= 0 {
+		return nil, nil, len(flowItems)
+	}
+	leftBaseW, leftBaseHas := totalSideWidth(leftPins), len(leftPins) > 0
+	leftBudget := pick(leftPinOverflow == 0, sideW, float32(0))
+	leftFlow, rightFlow, placed := distributeFlow(flowItems, leftBaseW, leftBaseHas, leftBudget, sideW)
+	if placed == len(flowItems) {
+		return leftFlow, rightFlow, 0
+	}
+	// 超出双侧容量时为右侧 +N 胶囊预留宽度后重排，确保可见卡片严格为最新且无断代。
+	rightCapBudget := max(float32(0), sideW-LineGap-LineOverflowTileW)
+	leftFlow, rightFlow, placed = distributeFlow(flowItems, leftBaseW, leftBaseHas, leftBudget, rightCapBudget)
+	return leftFlow, rightFlow, len(flowItems) - placed
 }
 func totalSideWidth(items []measuredSideItem) (w float32) {
 	for i, it := range items {

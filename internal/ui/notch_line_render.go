@@ -253,7 +253,7 @@ func (a *AppController) renderTendederoTile(c *ui.Context, pl TilePlacement, scr
 				when(m.Item(feat).Chosen(), func() { a.toggleFeaturedFromLine(item) })
 				m.Separator()
 				when(m.Item("移出挂线（不删文件）").Chosen(), func() { a.dismissFromLineWithAnim(pl, item); a.setLineHint("已移出挂线，文件未动") })
-				when(m.Item("清空挂线右区").Chosen(), a.clearFlowFromLine)
+				when(m.Item("清空最近截图").Chosen(), a.clearFlowFromLine)
 				m.Separator()
 				when(m.Item("移入废纸篓").Danger().Chosen(), func() { a.deleteItemFromLine(item) })
 			})

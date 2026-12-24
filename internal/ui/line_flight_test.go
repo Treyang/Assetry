@@ -142,6 +142,29 @@ func TestDoubleClickPreviewOpensLightboxWithoutMainWindow(t *testing.T) {
 	if ctrl.linePreview.open || ctrl.linePreview.uid != "" {
 		t.Fatalf("关闭预览后状态应清空：open=%v uid=%q", ctrl.linePreview.open, ctrl.linePreview.uid)
 	}
+
+	// 再新增第 3 张截图（左右均衡分布在屏幕两侧），验证预览翻页顺序严格按视觉从左到右排列。
+	p3 := filepath.Join(shotsMount.RootPath, "preview-3.png")
+	writeTestPNG(t, p3, 800, 600)
+	if _, err := ctrl.store.RegisterMountFiles(shotsMount.UID, []string{"preview-3.png"}, nil); err != nil {
+		t.Fatalf("register preview-3: %v", err)
+	}
+	layout := ctrl.buildLineLayout(1440)
+	xByUID := map[string]float32{}
+	for _, pl := range layout.Placements {
+		if pl.Kind == LineTilePin || pl.Kind == LineTileFlow {
+			xByUID[pl.UID] = pl.Rect.X
+		}
+	}
+	uids := ctrl.collectLinePreviewUIDs()
+	if len(uids) != 3 {
+		t.Fatalf("3 张截图应全部进入预览列表，得到 %d", len(uids))
+	}
+	for i := 1; i < len(uids); i++ {
+		if xByUID[uids[i-1]] > xByUID[uids[i]] {
+			t.Fatalf("预览翻页顺序应严格按视觉从左到右：%v (x=%v > %v)", uids, xByUID[uids[i-1]], xByUID[uids[i]])
+		}
+	}
 }
 
 func TestComputePreviewCardSizeAspectAndCap(t *testing.T) {

@@ -594,7 +594,7 @@ flowchart LR
   - 彻底移除黑色刘海壳体、收起态药丸与顶底按钮栏，面板以 `NSFloatingWindowLevel`（3）+ `NonactivatingPanel` + `orderFrontRegardless` 紧贴系统菜单栏下沿横跨整屏宽；展开时从菜单栏下方弹簧滑出（`420ms / Bounce 0.18`），收起上滑（`220ms EaseIn`）后隐藏窗口实现桌面零残留；
   - 30Hz 纯状态机 `LineRevealMachine` 结合 purego `NSEvent.mouseLocation` / `pressedMouseButtons` / `NSPasteboard(Apple CFPasteboard drag).changeCount` 与 `NSScreen` 物理刘海扣除（菜单栏中段 1/3），实现静止 `6pt` 悬停触发（默认 `250ms`）、空白区动态 `SetIgnoreMouseEvents(true)` 点击穿透、离开 `500ms` 自动收回、点击菜单栏抑制、全屏空间与 Mission Control 避让，以及真实文件拖放靠近顶边唤醒磨砂接收浮条。
 - **1:1 Tendedero 视觉、顺绳布局与物理动效（`internal/ui/line_layout.go`、`line_style.go`、`notch_line_render.go`）**：
-  - 保持「左区 Pin ｜ 中轴常驻入口（≤6）｜ 右区最新流（≤30）」三区中轴锚定（关闭所有常驻入口自动收敛为纯 Tendedero 居中排布），每张卡顶沿衣夹精确贴合抛物线 `LineRopeY(cx, screenW) - 9.5pt`，图片按真实像素宽高比缩放，尺寸档对齐 Tendedero `S(0.8×) / M(1.0×) / L(1.35×)`；
+  - 保持中轴常驻入口（≤6）居中锚定与左侧固定 Pin（深空灰夹 + 绳结），未固定最近截图（≤30）按两侧已占宽度实时均衡分布在中轴左右两侧（存在 Pin 时自动补偿右侧，超出双侧容量时仅右侧预留唯一 `+N` 胶囊防断代；关闭所有常驻入口且无 Pin 时自动收敛为纯 Tendedero 居中排布），每张卡顶沿衣夹精确贴合抛物线 `LineRopeY(cx, screenW) - 9.5pt`，图片按真实像素宽高比缩放，尺寸档对齐 Tendedero `S(0.8×) / M(1.0×) / L(1.35×)`；
   - 渲染三层描边 + 左右 8% 渐隐挂绳、Pin 区绳结与双绳尾、9×26pt 银色/深空灰拉丝铝夹、同心圆角（`16/12pt`）磨砂玻璃框与明暗自适应 `NoteSheet` 便签页（含惰性 1KiB 文本摘要缓存）；
   - 精确实现 `-2.5°~+2.5°` 确定性微倾、到达下落与解析解阻尼钟摆（`16°, k=46, c=2.6`）、周期错峰微风（`k=38, c=2.4`）、顶锚悬停 `1.035` 微抬、左上角 20×20 圆形磨砂角标（`×` 严守零 core 写入 / 解钉）、单击复制轻晃 `3°` + `✓ 已复制` 胶囊、弃置 520pt 立方加速下坠与空位保稳，以及超宽触控板沿绳横滚与边缘渐隐；
   - 拖入接收、收容整理（标签/备注/打开/撤回）与慢盘收容进度统一以轻量 `glass.Glass{Native: true}` 磨砂玻璃浮条呈现；新增 `internal/ui/tray.go` 纯 Go Retina 32×32 单色模板 PNG 菜单栏图标，并在设置页校准为「顶部挂线」。

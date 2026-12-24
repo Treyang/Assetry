@@ -281,7 +281,7 @@ func (a *AppController) clearDismissedFromLine() {
 }
 func (a *AppController) clearFlowFromLine() {
 	a.saveLinePrefs(func(l *NotchLinePrefs) { l.ClearedAt = time.Now().UnixNano() })
-	a.setLineHint("右区已清空，新收容会重新挂上")
+	a.setLineHint("最近截图已清空，新截屏会重新挂上")
 }
 func (a *AppController) toggleFeaturedFromLine(item model.AssetItem) {
 	if a.store == nil {

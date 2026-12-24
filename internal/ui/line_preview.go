@@ -42,11 +42,29 @@ func ComputePreviewCardSize(imgW, imgH, availW, availH float32) (cardW, cardH, p
 }
 func (a *AppController) collectLinePreviewUIDs() []string {
 	layout := a.buildLineLayout(posOr(a.lineScreenW, float32(1440)))
-	out, seen := make([]string, 0, len(layout.Placements)), make(map[string]bool, len(layout.Placements))
+	type itemPl struct {
+		uid string
+		x   float32
+	}
+	items, seen := make([]itemPl, 0, len(layout.Placements)), make(map[string]bool, len(layout.Placements))
 	for _, pl := range layout.Placements {
 		if !pl.Falling && pl.UID != "" && !seen[pl.UID] && (pl.Kind == LineTilePin || pl.Kind == LineTileFlow) {
-			seen[pl.UID], out = true, append(out, pl.UID)
+			seen[pl.UID] = true
+			items = append(items, itemPl{uid: pl.UID, x: pl.Rect.X})
 		}
+	}
+	slices.SortStableFunc(items, func(a, b itemPl) int {
+		if a.x < b.x {
+			return -1
+		}
+		if a.x > b.x {
+			return 1
+		}
+		return 0
+	})
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.uid
 	}
 	return out
 }

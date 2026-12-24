@@ -71,7 +71,7 @@ func (a *AppController) buildTrayMenu() *mygo.Menu {
 	toggle := pick(a.view != nil && a.view.NotchState.Kind != NotchCollapsed, "收起挂线", "展开挂线")
 	return mygo.NewMenu([]*mygo.MenuItem{
 		mi(toggle, a.toggleNotchPreview), mi("打开 assetry 主窗口", a.openPrimarySurface), mygo.Separator(),
-		mi("粘贴剪贴板到素材库", func() { a.pasteClipboardIntoLibrary(true) }), mi("清空挂线右区", a.clearFlowFromLine), mygo.Separator(),
+		mi("粘贴剪贴板到素材库", func() { a.pasteClipboardIntoLibrary(true) }), mi("清空最近截图", a.clearFlowFromLine), mygo.Separator(),
 		mi("偏好设置…", a.openVueSettings), mygo.Separator(), mi("退出 assetry", a.triggerAppQuit),
 	})
 }

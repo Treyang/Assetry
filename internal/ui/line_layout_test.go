@@ -250,3 +250,176 @@ func TestLayoutNarrowAndSixCapFallback(t *testing.T) {
 		t.Fatalf("空输入保底尺寸异常：%vx%v", empty.WindowWidth, empty.WindowHeight)
 	}
 }
+
+// 无 Pin 时截图应在中轴左右均衡放置：4 张等宽图严格 2 左 2 右对称，且无 Pin 不画绳结、左侧流动卡保持银夹属性。
+func TestLayoutBalancedFlowLeftAndRightNoPins(t *testing.T) {
+	res := LayoutNotchLine(LineLayoutInput{
+		ScreenW: 1440,
+		Entries: []LineEntryInput{
+			lineTestEntry("builtin:main", TileSizeM),
+			lineTestEntry("builtin:journal", TileSizeM),
+		},
+		Recent: []LineItemInput{
+			lineTestItem("s0", TileSizeM, 400),
+			lineTestItem("s1", TileSizeM, 300),
+			lineTestItem("s2", TileSizeM, 200),
+			lineTestItem("s3", TileSizeM, 100),
+		},
+	})
+	if res.HasKnot {
+		t.Fatal("无 Pin 固定项时即使左侧放了流动截图也不应绘制绳结")
+	}
+	if res.LeftOverflow != 0 || res.RightOverflow != 0 {
+		t.Fatalf("4 张卡应全部放下无溢出：左=%d 右=%d", res.LeftOverflow, res.RightOverflow)
+	}
+	centerL := findPlacement(t, res, "builtin:main").Rect.X
+	centerR := findPlacement(t, res, "builtin:journal").Rect.Right()
+	var leftFlow, rightFlow []TilePlacement
+	for _, pl := range res.Placements {
+		if pl.Kind != LineTileFlow {
+			continue
+		}
+		if pl.Zone != LineZoneFlow {
+			t.Fatalf("流动截图 Zone 应保持 LineZoneFlow：%s got %q", pl.Key, pl.Zone)
+		}
+		cx := pl.Rect.CenterX()
+		wantClipY := LineRopeY(cx, 1440) - LinePinAbove
+		if math.Abs(float64(pl.ClipY-wantClipY)) > 0.01 {
+			t.Fatalf("卡片 %s 未贴合抛物线绳索：got=%v want=%v", pl.Key, pl.ClipY, wantClipY)
+		}
+		if pl.Rect.Right() <= centerL-LineDividerGap+0.01 {
+			leftFlow = append(leftFlow, pl)
+		} else if pl.Rect.X >= centerR+LineDividerGap-0.01 {
+			rightFlow = append(rightFlow, pl)
+		} else {
+			t.Fatalf("流动截图 %s 位置侵入中轴区：%+v (center=[%v,%v])", pl.Key, pl.Rect, centerL, centerR)
+		}
+	}
+	if len(leftFlow) != 2 || len(rightFlow) != 2 {
+		t.Fatalf("4 张截图应左右各 2 张均衡排布，实际左=%d 右=%d", len(leftFlow), len(rightFlow))
+	}
+	minX := leftFlow[0].Rect.X
+	for _, pl := range leftFlow[1:] {
+		minX = min(minX, pl.Rect.X)
+	}
+	maxR := rightFlow[0].Rect.Right()
+	for _, pl := range rightFlow[1:] {
+		maxR = max(maxR, pl.Rect.Right())
+	}
+	if math.Abs(float64(minX-(1440-maxR))) > 0.5 {
+		t.Fatalf("左右外沿应对称均衡：左距=%v 右距=%v", minX, 1440-maxR)
+	}
+}
+
+// 异形宽高比均衡：1 张 16:9 横图 + 2 张 9:16 竖图应按已占宽度自动平衡（1 横对 2 竖），避免一侧明显更长。
+func TestLayoutBalancedFlowMixedAspectWidths(t *testing.T) {
+	res := LayoutNotchLine(LineLayoutInput{
+		ScreenW: 1440,
+		Entries: []LineEntryInput{lineTestEntry("builtin:main", TileSizeM)},
+		Recent: []LineItemInput{
+			{UID: "wide", Style: TileStyle{Size: TileSizeM}, CreatedAtNano: 300, ImgW: 1920, ImgH: 1080},
+			{UID: "tall-1", Style: TileStyle{Size: TileSizeM}, CreatedAtNano: 200, ImgW: 1080, ImgH: 1920},
+			{UID: "tall-2", Style: TileStyle{Size: TileSizeM}, CreatedAtNano: 100, ImgW: 1080, ImgH: 1920},
+		},
+	})
+	centerX := findPlacement(t, res, "builtin:main").Rect.CenterX()
+	var leftCount, rightCount int
+	for _, pl := range res.Placements {
+		if pl.Kind != LineTileFlow {
+			continue
+		}
+		if pl.Rect.CenterX() < centerX {
+			leftCount++
+		} else {
+			rightCount++
+		}
+	}
+	if leftCount != 2 || rightCount != 1 {
+		t.Fatalf("1 宽 + 2 窄应自动均衡为左 2 窄对右 1 宽，实际左=%d 右=%d", leftCount, rightCount)
+	}
+}
+
+// 有 Pin 时的宽度补偿：左侧 2 张 Pin 占据宽度后，前 2 张新截图先补齐右侧，第 4 张再落到左侧 Pin 外侧并保持银夹。
+func TestLayoutBalancedFlowCompensatesPins(t *testing.T) {
+	res := LayoutNotchLine(LineLayoutInput{
+		ScreenW: 1600,
+		Entries: []LineEntryInput{lineTestEntry("builtin:main", TileSizeM)},
+		Pins: []LineItemInput{
+			lineTestItem("p0", TileSizeM, 0),
+			lineTestItem("p1", TileSizeM, 0),
+		},
+		Recent: []LineItemInput{
+			lineTestItem("s0", TileSizeM, 400),
+			lineTestItem("s1", TileSizeM, 300),
+			lineTestItem("s2", TileSizeM, 200),
+			lineTestItem("s3", TileSizeM, 100),
+		},
+	})
+	if !res.HasKnot {
+		t.Fatal("存在 Pin 时应绘制绳结")
+	}
+	centerX := findPlacement(t, res, "builtin:main").Rect.CenterX()
+	p1 := findPlacement(t, res, "pin:p1")
+	s0 := findPlacement(t, res, "flow:s0")
+	s1 := findPlacement(t, res, "flow:s1")
+	s3 := findPlacement(t, res, "flow:s3")
+	if s0.Rect.CenterX() <= centerX || s1.Rect.CenterX() <= centerX {
+		t.Fatalf("前 2 张新截图应先补齐右侧平衡左区 Pin：s0=%v s1=%v center=%v", s0.Rect.CenterX(), s1.Rect.CenterX(), centerX)
+	}
+	if s3.Rect.Right() >= p1.Rect.X {
+		t.Fatalf("第 4 张截图应均衡落至左区 Pin 外侧：s3=%+v p1=%+v", s3.Rect, p1.Rect)
+	}
+	if s3.Kind != LineTileFlow {
+		t.Fatalf("落在左侧的流动截图仍须保持 LineTileFlow（银夹/可移出），得到 %q", s3.Kind)
+	}
+}
+
+// 超出双侧容量时：左右均展示卡片，右侧出现唯一 +N 胶囊，且可见卡片严格是最新连续前缀（零断代）。
+func TestLayoutBalancedFlowOverflowNoRecencyGap(t *testing.T) {
+	var recent []LineItemInput
+	for i := 0; i < 10; i++ {
+		recent = append(recent, lineTestItem(pinUID(i), TileSizeM, int64(1000-i)))
+	}
+	res := LayoutNotchLine(LineLayoutInput{
+		ScreenW: 1200,
+		Entries: []LineEntryInput{
+			lineTestEntry("builtin:main", TileSizeM),
+			lineTestEntry("builtin:journal", TileSizeM),
+		},
+		Recent: recent,
+	})
+	if res.LeftOverflow != 0 || res.RightOverflow <= 0 {
+		t.Fatalf("无 Pin 溢出时应仅右侧出现 +N 胶囊：左=%d 右=%d", res.LeftOverflow, res.RightOverflow)
+	}
+	if res.OverflowScrollMax <= 0 {
+		t.Fatalf("右侧溢出时应计算正向横滚范围，得到 %v", res.OverflowScrollMax)
+	}
+	centerX := findPlacement(t, res, "builtin:main").Rect.CenterX()
+	visible := map[string]bool{}
+	var leftN, rightN int
+	for _, pl := range res.Placements {
+		if pl.Kind == LineTileFlow {
+			visible[pl.UID] = true
+			if pl.Rect.CenterX() < centerX {
+				leftN++
+			} else {
+				rightN++
+			}
+		}
+		if pl.Rect.X < LineScreenMargin/2-0.5 || pl.Rect.Right() > 1200-LineScreenMargin/2+0.5 {
+			t.Fatalf("卡片 %s 超出屏边距范围：%+v", pl.Key, pl.Rect)
+		}
+	}
+	if leftN == 0 || rightN == 0 {
+		t.Fatalf("溢出场景下左右两侧均应有可见截图：左=%d 右=%d", leftN, rightN)
+	}
+	wantVisible := len(recent) - res.RightOverflow
+	if len(visible) != wantVisible {
+		t.Fatalf("可见数=%d 与 10-RightOverflow(%d) 不符", len(visible), wantVisible)
+	}
+	for i := 0; i < wantVisible; i++ {
+		if !visible[pinUID(i)] {
+			t.Fatalf("可见卡片出现断代：较新项 #%d (%s) 被隐藏", i, pinUID(i))
+		}
+	}
+}
