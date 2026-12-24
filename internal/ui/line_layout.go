@@ -37,6 +37,8 @@ type LineLayoutInput struct {
 	Pins, Recent     []LineItemInput
 	ClearedAtNano    int64
 	Dismissed        map[string]bool
+	// FlowSides 记录流动截图已锁定的侧别（"left" / "right"），删除单张后其余保持原侧顺位补齐。
+	FlowSides map[string]string
 }
 type TilePlacement struct {
 	Key, EntryKey, UID                    string
@@ -54,6 +56,8 @@ type LineLayoutResult struct {
 	CenterWidth, SideWidth, KnotX, KnotY, WindowWidth, WindowHeight, WindowX, MaxLineWidth, OverflowScrollMax float32
 	LeftOverflow, RightOverflow                                                                               int
 	HasKnot                                                                                                   bool
+	// AssignedFlowSides 返回本次已放置流动截图对应的侧别，供调用方留存以稳定后续删除排位。
+	AssignedFlowSides map[string]string
 }
 type measuredSideItem struct {
 	key, uid                     string
@@ -151,6 +155,7 @@ func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 	}
 	var leftFlow, rightPlaced []measuredSideItem
 	var rightOverflow int
+	var assignedFlowSides map[string]string
 	rightAnchor, scrollMax := pick(len(centers) == 0, screenW/2+LineDividerGap/2, centerRight+LineDividerGap), float32(0)
 	if len(centers) == 0 && len(pinItems) == 0 && len(flowItems) > 0 {
 		if totalW := totalSideWidth(flowItems); totalW <= maxLineW {
@@ -159,8 +164,12 @@ func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 			rightPlaced, rightOverflow = fitSideItems(flowItems, maxLineW)
 			rightAnchor, scrollMax = (screenW-sideWidthOf(rightPlaced, rightOverflow))/2, max(0, totalW-maxLineW)
 		}
+		assignedFlowSides = make(map[string]string, len(rightPlaced))
+		for _, it := range rightPlaced {
+			assignedFlowSides[it.uid] = "right"
+		}
 	} else {
-		leftFlow, rightPlaced, rightOverflow = balanceFlowItems(flowItems, leftPins, leftOverflow, sideW)
+		leftFlow, rightPlaced, rightOverflow, assignedFlowSides = balanceFlowItems(flowItems, leftPins, leftOverflow, sideW, in.FlowSides)
 		if rightOverflow > 0 {
 			rightAll := append(append([]measuredSideItem{}, rightPlaced...), flowItems[len(leftFlow)+len(rightPlaced):]...)
 			scrollMax = max(0, totalSideWidth(rightAll)-sideW)
@@ -221,7 +230,7 @@ func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 		windowW, windowX = LineMinWindowWidth, max(0, screenW/2-LineMinWindowWidth/2)
 	}
 	when(windowW > maxLineW, func() { windowW, windowX = maxLineW, max(0, windowX) })
-	return LineLayoutResult{Placements: placements, CenterWidth: centerW, SideWidth: sideW, LeftOverflow: leftOverflow, RightOverflow: rightOverflow, HasKnot: len(leftPins) > 0, KnotX: knotX, KnotY: LineRopeY(knotX, screenW) + 0.5, WindowWidth: windowW, WindowHeight: max(TileSizeM.PanelHeight(), maxBottom+LineBottomMargin), WindowX: windowX, MaxLineWidth: maxLineW, OverflowScrollMax: scrollMax}
+	return LineLayoutResult{Placements: placements, CenterWidth: centerW, SideWidth: sideW, LeftOverflow: leftOverflow, RightOverflow: rightOverflow, HasKnot: len(leftPins) > 0, KnotX: knotX, KnotY: LineRopeY(knotX, screenW) + 0.5, WindowWidth: windowW, WindowHeight: max(TileSizeM.PanelHeight(), maxBottom+LineBottomMargin), WindowX: windowX, MaxLineWidth: maxLineW, OverflowScrollMax: scrollMax, AssignedFlowSides: assignedFlowSides}
 }
 func appendSideWidth(curW float32, hasAny bool, cardW float32) float32 {
 	if hasAny {
@@ -229,10 +238,27 @@ func appendSideWidth(curW float32, hasAny bool, cardW float32) float32 {
 	}
 	return cardW
 }
-func distributeFlow(items []measuredSideItem, leftBaseW float32, leftBaseHas bool, leftBudget, rightBudget float32) (leftFlow, rightFlow []measuredSideItem, placed int) {
+func distributeFlow(items []measuredSideItem, leftBaseW float32, leftBaseHas bool, leftBudget, rightBudget float32, flowSides map[string]string) (leftFlow, rightFlow []measuredSideItem, placed int, assigned map[string]string) {
+	// 预累计已有侧别条目的总宽，让新截图在保持旧截图原侧的前提下自动补齐较短一侧。
+	estL, estLHas := leftBaseW, leftBaseHas
+	var estR float32
+	estRHas := false
+	for _, it := range items {
+		switch flowSides[it.uid] {
+		case "left":
+			if next := appendSideWidth(estL, estLHas, it.cardW); leftBudget > 0 && next <= leftBudget {
+				estL, estLHas = next, true
+			}
+		case "right":
+			if next := appendSideWidth(estR, estRHas, it.cardW); rightBudget > 0 && next <= rightBudget {
+				estR, estRHas = next, true
+			}
+		}
+	}
 	leftW, leftHas := leftBaseW, leftBaseHas
 	var rightW float32
 	rightHas := false
+	assigned = make(map[string]string, len(items))
 	for _, it := range items {
 		nextL := appendSideWidth(leftW, leftHas, it.cardW)
 		nextR := appendSideWidth(rightW, rightHas, it.cardW)
@@ -241,33 +267,51 @@ func distributeFlow(items []measuredSideItem, leftBaseW float32, leftBaseHas boo
 		if !fitL && !fitR {
 			break
 		}
-		// 两侧均能容纳时优先补齐已占宽度较小的一侧，等宽时优先右侧以保持最新图紧邻中轴。
-		chooseLeft := (fitL && !fitR) || (fitL && fitR && leftW < rightW)
+		// 已有侧别记录且该侧仍可容纳时保持原侧顺位补齐；新条目或超容时按预计宽度均衡落位。
+		prev := flowSides[it.uid]
+		var chooseLeft bool
+		isSticky := false
+		switch {
+		case prev == "left" && fitL:
+			chooseLeft, isSticky = true, true
+		case prev == "right" && fitR:
+			chooseLeft, isSticky = false, true
+		default:
+			chooseLeft = (fitL && !fitR) || (fitL && fitR && estL < estR)
+		}
 		if chooseLeft {
 			leftFlow = append(leftFlow, it)
 			leftW, leftHas = nextL, true
+			if !isSticky {
+				estL, estLHas = appendSideWidth(estL, estLHas, it.cardW), true
+			}
+			assigned[it.uid] = "left"
 		} else {
 			rightFlow = append(rightFlow, it)
 			rightW, rightHas = nextR, true
+			if !isSticky {
+				estR, estRHas = appendSideWidth(estR, estRHas, it.cardW), true
+			}
+			assigned[it.uid] = "right"
 		}
 		placed++
 	}
-	return leftFlow, rightFlow, placed
+	return leftFlow, rightFlow, placed, assigned
 }
-func balanceFlowItems(flowItems, leftPins []measuredSideItem, leftPinOverflow int, sideW float32) (leftFlow, rightFlow []measuredSideItem, rightOverflow int) {
+func balanceFlowItems(flowItems, leftPins []measuredSideItem, leftPinOverflow int, sideW float32, flowSides map[string]string) (leftFlow, rightFlow []measuredSideItem, rightOverflow int, assigned map[string]string) {
 	if len(flowItems) == 0 || sideW <= 0 {
-		return nil, nil, len(flowItems)
+		return nil, nil, len(flowItems), nil
 	}
 	leftBaseW, leftBaseHas := totalSideWidth(leftPins), len(leftPins) > 0
 	leftBudget := pick(leftPinOverflow == 0, sideW, float32(0))
-	leftFlow, rightFlow, placed := distributeFlow(flowItems, leftBaseW, leftBaseHas, leftBudget, sideW)
+	leftFlow, rightFlow, placed, assigned := distributeFlow(flowItems, leftBaseW, leftBaseHas, leftBudget, sideW, flowSides)
 	if placed == len(flowItems) {
-		return leftFlow, rightFlow, 0
+		return leftFlow, rightFlow, 0, assigned
 	}
 	// 超出双侧容量时为右侧 +N 胶囊预留宽度后重排，确保可见卡片严格为最新且无断代。
 	rightCapBudget := max(float32(0), sideW-LineGap-LineOverflowTileW)
-	leftFlow, rightFlow, placed = distributeFlow(flowItems, leftBaseW, leftBaseHas, leftBudget, rightCapBudget)
-	return leftFlow, rightFlow, len(flowItems) - placed
+	leftFlow, rightFlow, placed, assigned = distributeFlow(flowItems, leftBaseW, leftBaseHas, leftBudget, rightCapBudget, flowSides)
+	return leftFlow, rightFlow, len(flowItems) - placed, assigned
 }
 func totalSideWidth(items []measuredSideItem) (w float32) {
 	for i, it := range items {

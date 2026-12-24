@@ -25,7 +25,6 @@ export function useSearchState(options: SearchStateOptions) {
   const total = ref(0), revision = ref(''), nextOffset = ref(-1), loadingMore = ref(false)
   const availableExts = ref<ExtCountDTO[]>([]), topTags = ref<TagCountDTO[]>([])
 
-  const isTriageView = computed(() => activeScope.value === 'triage')
   const isCrossLibrarySearch = computed(() => !scopePinned.value && Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length))
   const hasActiveFilters = computed(() => Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length || selectedColors.value.length || assetsOnly.value))
 
@@ -35,7 +34,7 @@ export function useSearchState(options: SearchStateOptions) {
 
   function buildSearchReq(offset = 0, limit = PAGE_SIZE, searchMode: SearchReq['searchMode'] = query.value.trim() && semanticEnabled.value ? 'hybrid' : 'keyword'): SearchReq {
     const hasFilters = Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length)
-    const req: SearchReq = { query: query.value.trim(), scope: isTriageView.value ? 'all' : activeScope.value, scopePinned: scopePinned.value, limit, offset, assetsOnly: activeScope.value === 'assets' || assetsOnly.value, sortBy: sortBy.value, searchMode }
+    const req: SearchReq = { query: query.value.trim(), scope: activeScope.value, scopePinned: scopePinned.value, limit, offset, assetsOnly: activeScope.value === 'assets' || assetsOnly.value, sortBy: sortBy.value, searchMode }
     if (selectedColors.value.length) req.colors = [...selectedColors.value]
     if (activeScope.value === 'mount') { req.mountUid = activeMountUid.value; if (activeSubPath.value) req.relPath = activeSubPath.value }
     if (activeScope.value === 'collections' && activePlatform.value) req.platform = activePlatform.value
@@ -145,7 +144,7 @@ export function useSearchState(options: SearchStateOptions) {
 
   return {
     activeScope, activeMountUid, activeSubPath, activePlatform, assetsOnly, query, semanticEnabled, kindGroup, selectedExts, selectedTags, selectedColors, sortBy, scopePinned,
-    loading, groups, total, revision, nextOffset, loadingMore, availableExts, topTags, isTriageView, isCrossLibrarySearch, hasActiveFilters,
+    loading, groups, total, revision, nextOffset, loadingMore, availableExts, topTags, isCrossLibrarySearch, hasActiveFilters,
     buildSearchReq, currentQueryKey, invalidateSearch, runSearch, requestSearch, scheduleSearch, submitHybridSearch, cancelPendingHybridSearch, searchNow, refreshSearch, loadMore,
     toggleColor, toggleAssetsOnly, toggleExt, toggleTag, clearFilters, disposeSearchTimers: cancelPendingHybridSearch,
   }

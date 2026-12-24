@@ -89,6 +89,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		herr = h.serveSDK(w, r, pluginID)
 	case p == "/__host/v1/rpc":
 		herr = h.serveRPC(w, r, pluginID)
+	case strings.HasPrefix(p, diaryRoutePrefix):
+		herr = h.serveDiary(w, r, pluginID)
 	case strings.HasPrefix(p, "/__media/"):
 		herr = h.serveMedia(w, r, pluginID)
 	default:
@@ -245,8 +247,9 @@ func (h *Handler) serveStatic(w http.ResponseWriter, r *http.Request, pluginID s
 	if !ok {
 		return &httpErr{http.StatusNotFound, CodeNotFound, "资源类型不在白名单内"}
 	}
-	if pluginID == BuiltinQuickNoteID {
-		target := "builtin/quicknote/" + rel
+	if pluginID == BuiltinQuickNoteID || pluginID == BuiltinDiaryID {
+		builtinBase := pick(pluginID == BuiltinDiaryID, "builtin/diary/", "builtin/quicknote/")
+		target := builtinBase + rel
 		info, err := fs.Stat(builtinFS, target)
 		data, err2 := fs.ReadFile(builtinFS, target)
 		if err != nil || info.IsDir() || err2 != nil {

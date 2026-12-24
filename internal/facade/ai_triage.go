@@ -91,29 +91,6 @@ func (s *Service) StartAISummaryBackfill(ctx context.Context) (BatchResultDTO, e
 		return BatchResultDTO{Affected: prog.Total, Updated: prog.Total, Message: fmt.Sprintf("已排队 %d 组收藏等待生成 AI 标题与概要", prog.Total)}, nil
 	})
 }
-func (s *Service) GetTriageQueue(ctx context.Context, limit int) ([]ItemGroupDTO, error) {
-	return callStore(s, ctx, func(st *core.LibraryStore) ([]ItemGroupDTO, error) {
-		return nonNilSlice(s.buildGroupsForItems(st, st.TriageQueue(time.Now(), limit))), nil
-	})
-}
-func (s *Service) SnoozeItems(ctx context.Context, req SnoozeItemsRequest) (BatchMutationResponse, error) {
-	return callStore(s, ctx, func(st *core.LibraryStore) (BatchMutationResponse, error) {
-		n, err := st.SnoozeItems(req.ItemIDs, req.Days)
-		if err == nil && n > 0 {
-			s.notifyChanged("triage:snooze")
-		}
-		return BatchMutationResponse{Affected: n, Updated: n}, err
-	})
-}
-func (s *Service) UnsnoozeItems(ctx context.Context, req UnsnoozeItemsRequest) (BatchMutationResponse, error) {
-	return callStore(s, ctx, func(st *core.LibraryStore) (BatchMutationResponse, error) {
-		n, err := st.UnsnoozeItems(req.ItemIDs)
-		if err == nil && n > 0 {
-			s.notifyChanged("triage:unsnooze")
-		}
-		return BatchMutationResponse{Affected: n, Updated: n}, err
-	})
-}
 func (s *Service) GetRediscover(ctx context.Context, limit int) ([]ItemGroupDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) ([]ItemGroupDTO, error) {
 		return nonNilSlice(s.buildGroupsForItems(st, st.RediscoverItems(time.Now(), limit))), nil

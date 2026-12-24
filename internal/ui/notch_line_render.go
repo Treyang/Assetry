@@ -49,11 +49,13 @@ func drawTendederoKnot(p *ui.Painter, r ui.Rect) {
 }
 
 var (
-	pinBodySilver = []ui.GradientStop{{ui.RGBA(178, 178, 180, 1), 0}, {ui.RGBA(238, 238, 240, 1), 0.35}, {ui.RGBA(210, 210, 212, 1), 0.65}, {ui.RGBA(158, 158, 162, 1), 1}}
-	pinRimSilver  = []ui.GradientStop{{ui.RGBA(255, 255, 255, 0.85), 0}, {ui.RGBA(255, 255, 255, 0.12), 0.25}, {ui.RGBA(0, 0, 0, 0.18), 1}}
-	pinBodyDark   = []ui.GradientStop{{ui.RGBA(76, 76, 79, 1), 0}, {ui.RGBA(120, 120, 125, 1), 0.35}, {ui.RGBA(97, 97, 101, 1), 0.65}, {ui.RGBA(61, 61, 64, 1), 1}}
-	pinRimDark    = []ui.GradientStop{{ui.RGBA(255, 255, 255, 0.45), 0}, {ui.RGBA(255, 255, 255, 0.08), 0.25}, {ui.RGBA(0, 0, 0, 0.24), 1}}
-	ropeFadeMask  = ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{{ui.RGBA(0, 0, 0, 0), 0}, {ui.RGBA(0, 0, 0, 1), 0.08}, {ui.RGBA(0, 0, 0, 1), 0.92}, {ui.RGBA(0, 0, 0, 0), 1}}}
+	// 与 Tendedero LineView.swift 保持一致：.spring(response: 0.55, dampingFraction: 0.78)
+	tendederoGapSpring = ui.SpringOptions{Duration: 550 * time.Millisecond, Bounce: 0.22}
+	pinBodySilver      = []ui.GradientStop{{ui.RGBA(178, 178, 180, 1), 0}, {ui.RGBA(238, 238, 240, 1), 0.35}, {ui.RGBA(210, 210, 212, 1), 0.65}, {ui.RGBA(158, 158, 162, 1), 1}}
+	pinRimSilver       = []ui.GradientStop{{ui.RGBA(255, 255, 255, 0.85), 0}, {ui.RGBA(255, 255, 255, 0.12), 0.25}, {ui.RGBA(0, 0, 0, 0.18), 1}}
+	pinBodyDark        = []ui.GradientStop{{ui.RGBA(76, 76, 79, 1), 0}, {ui.RGBA(120, 120, 125, 1), 0.35}, {ui.RGBA(97, 97, 101, 1), 0.65}, {ui.RGBA(61, 61, 64, 1), 1}}
+	pinRimDark         = []ui.GradientStop{{ui.RGBA(255, 255, 255, 0.45), 0}, {ui.RGBA(255, 255, 255, 0.08), 0.25}, {ui.RGBA(0, 0, 0, 0.24), 1}}
+	ropeFadeMask       = ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{{ui.RGBA(0, 0, 0, 0), 0}, {ui.RGBA(0, 0, 0, 1), 0.08}, {ui.RGBA(0, 0, 0, 1), 0.92}, {ui.RGBA(0, 0, 0, 0), 1}}}
 )
 
 func renderTendederoClothespin(c *ui.Context, key string, left, top float32, pinned bool) {
@@ -191,7 +193,13 @@ func (a *AppController) renderTendederoTile(c *ui.Context, pl TilePlacement, scr
 	showCopied := a.lineCopiedKey == pl.Key && now.Before(a.lineCopiedUntil)
 	when(showCopied, func() { c.After(a.lineCopiedUntil.Sub(now)) })
 	when(animActive, c.AnimationFrame)
-	hanger := ui.Box(c.Key("line-hanger-"+pl.Key)).Absolute().Left(pl.Rect.X+scrollOffset).Top(pl.ClipY).Size(pl.Rect.W, LineCardOffsetBelowTop+pl.Rect.H+28).TransformOrigin(0.5, 0)
+	hanger := ui.Box(c.Key("line-hanger-" + pl.Key))
+	posX, posY := pl.Rect.X, pl.ClipY
+	if !reduce {
+		posX = hanger.Spring("line-x-"+pl.Key, pl.Rect.X, tendederoGapSpring)
+		posY = hanger.Spring("line-y-"+pl.Key, pl.ClipY, tendederoGapSpring)
+	}
+	hanger.Absolute().Left(posX+scrollOffset).Top(posY).Size(pl.Rect.W, LineCardOffsetBelowTop+pl.Rect.H+28).TransformOrigin(0.5, 0)
 	dropY, arriveAlpha := float32(0), float32(1)
 	if !reduce {
 		if landedAt, ok := a.lineLandedAt[pl.UID]; isItem && ok {
@@ -439,6 +447,9 @@ func (a *AppController) renderLineEntryGlassContent(c *ui.Context, pl TilePlacem
 	})
 }
 func drawEntryIconBox(c *ui.Context, iconName, title string, accent, fg ui.Color, size float32) {
+	if iconName == "diary.svg" {
+		iconName = "journal"
+	}
 	box := ui.Box(c).Size(size, size).Radius(size / 3).Background(accent.Alpha(0.16)).Center()
 	switch iconName {
 	case "main", "journal", "quicknote", "search":
@@ -505,7 +516,13 @@ func drawPlayTriangle(p *ui.Painter, r ui.Rect, dark bool) {
 }
 func (a *AppController) renderOverflowGlassCapsule(c *ui.Context, pl TilePlacement, scrollOffset float32, dark bool, opacity float32) {
 	fg, _ := glassTextColors(dark)
-	capBox := ui.Box(c.Key("line-ov-"+pl.Key)).Absolute().Left(pl.Rect.X+scrollOffset).Top(pl.Rect.Y).Size(pl.Rect.W, pl.Rect.H).Radius(pl.Rect.H/2).Center().Cursor(ui.CursorPointer).Material(glass.Glass{Native: true}).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).Shadow(0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.16)).Opacity(opacity)
+	capBox := ui.Box(c.Key("line-ov-" + pl.Key))
+	posX, posY := pl.Rect.X, pl.Rect.Y
+	if !notchReduceMotion() {
+		posX = capBox.Spring("line-ov-x-"+pl.Key, pl.Rect.X, tendederoGapSpring)
+		posY = capBox.Spring("line-ov-y-"+pl.Key, pl.Rect.Y, tendederoGapSpring)
+	}
+	capBox.Absolute().Left(posX+scrollOffset).Top(posY).Size(pl.Rect.W, pl.Rect.H).Radius(pl.Rect.H/2).Center().Cursor(ui.CursorPointer).Material(glass.Glass{Native: true}).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).Shadow(0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.16)).Opacity(opacity)
 	when(capBox.Clicked(), func() { a.openVueLineFilter(pick(pl.Key == "overflow-left", "pins", "recent")) })
 	capBox.Children(func() { ui.Text(c, fmt.Sprintf("+%d", pl.OverflowCount)).FontSize(12).Bold().TextColor(fg).NoWrap() })
 }

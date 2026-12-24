@@ -511,13 +511,6 @@ type (
 	SetThumbPriorityRequest struct {
 		ItemIDs []string `json:"itemIds"`
 	}
-	SnoozeItemsRequest struct {
-		ItemIDs []string `json:"itemIds"`
-		Days    int      `json:"days,omitempty"`
-	}
-	UnsnoozeItemsRequest struct {
-		ItemIDs []string `json:"itemIds"`
-	}
 	AIProviderPresetDTO struct {
 		ID             string `json:"id"`
 		Name           string `json:"name"`

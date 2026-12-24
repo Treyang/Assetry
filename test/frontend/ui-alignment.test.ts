@@ -87,22 +87,41 @@ test('按钮全局居中：裸 button 默认 inline-flex 居中且行高 1', () 
   assert.match(css, /button \{ display: inline-flex; align-items: center; justify-content: center; line-height: 1;/)
 })
 
-test('侧栏主层级与尾部整洁：无边缘数字与插件名尾缀、主层级可折叠无箭头且字号大于子项、+ 号置于文件夹右侧', () => {
+test('双层侧栏（主级 Rail + 次一级卡片面板）与待整理功能已移除', () => {
+  const rail = read('components/PrimaryRail.vue')
+  assert.ok(rail.includes('class="primary-rail"') && rail.includes('rail-brand') && rail.includes('rail-divider'), '主级 Rail 应包含品牌标识与分隔线')
+  assert.match(rail, /\.rail-btn\.is-active \{[^}]*background: var\(--ds-background-primary\);/, '主级选中项应呈现白色浮起圆角块')
+  assert.ok(rail.includes('name="library"') && rail.includes('name="settings"'), '主级 Rail 应包含资产库与底部设置按钮')
+
   const vue = read('components/SidebarNav.vue')
-  assert.match(vue, /\.section-head \{[^}]*height: var\(--ds-size-sm\);/)
-  assert.match(vue, /\.section-toggle \{[^}]*font-size: 16px;[^}]*font-weight: var\(--ds-weight-semibold\);/, '分类主层级字号应大于 14px 子项以明确主次')
-  assert.ok(!vue.includes('{{ counts.assets }}') && !vue.includes('triage-badge') && !vue.includes('{{ mount.itemCount }}'), '侧栏不再显示边缘数字')
-  assert.ok(!vue.includes('{{ entry.pluginName }}'), '扩展子项右侧不再显示插件名尾缀')
-  assert.ok(!vue.includes('add-mount-btn'), '文件夹底部不再保留文字型添加文件夹行')
-  assert.ok(vue.includes('class="section-add-btn"') && vue.includes('<IconSvg name="plus"'), '文件夹标题右侧应放置 + 图标按钮')
-  assert.ok(!/<button[^>]*class="[^"]*section-toggle[^"]*"[^>]*>(?:(?!<\/button>)[\s\S])*?chevron-/.test(vue), '分类主层级折叠按钮不得附带 > 箭头图标')
-  assert.match(vue, /\.account-card \{[^}]*margin: 12px 12px 4px;/, '底部账户卡片应下移贴近底边')
-  assert.ok(!vue.includes('name="logo"') && !vue.includes('traffic-light-spacer'), '侧栏顶行仅保留交通灯右侧切换按钮与纯文字 assetry')
-  assert.match(vue, /\.brand-head \{[^}]*padding: 0 var\(--ds-space-md\) 0 76px;/, '侧栏顶行应与交通灯同行避让 76px')
-  const toolbar = read('components/TopToolbar.vue')
-  assert.match(toolbar, /v-if="!sidebarOpen"[^>]*class="icon-btn sidebar-toggle"/, '内容页顶栏仅在侧栏收起时展示切换按钮')
-  assert.match(toolbar, /\.topbar\.is-sidebar-collapsed \{ padding-left: 76px; \}/, '侧栏收起时内容顶栏左侧应按相同 76px 避让交通灯')
+  assert.ok(!vue.includes('待整理') && !vue.includes("scope === 'triage'"), '侧栏应已彻底移除待整理入口')
+  assert.ok(!vue.includes("select-scope', 'assets'"), '资产库次级抽屉不应再保留与默认主页重复的「资产」项')
+  assert.match(vue, /\.panel-head \{[^}]*border-bottom: var\(--ds-border-width\) solid var\(--ds-border-subtle\);/, '次级面板应具备带底部分割线的固定标题栏')
+  assert.match(vue, /\.row-count \{[^}]*font-variant-numeric: tabular-nums;/, '次级行右侧计数应等宽竖向对齐')
+  assert.ok(vue.includes('nav-add-row') && vue.includes('新建智能视图') && vue.includes('添加文件夹'), '次级面板应提供分组内 + 操作行')
   assert.match(vue, /\.row-label \{[^}]*font-family: "PingFang SC"/, '中文标签用 CJK 字体栈防装饰字体度量漂移')
+
+  const toolbar = read('components/TopToolbar.vue')
+  assert.match(toolbar, /\.topbar \{[^}]*padding: 0 var\(--ds-space-lg\) 0 91px;/, '顶栏避让红绿灯并与 180px 次级抽屉右沿对齐右箭头尖端')
+  assert.ok(toolbar.includes('class="kind-trigger"') && toolbar.includes('name="kind-drawer"') && !toolbar.includes('kind-select-wrap select'), '全部类型应为平滑下滑自定义抽屉菜单而非原生错位 select')
+  assert.ok(toolbar.includes('class="icon-btn sidebar-toggle"'), '顶栏左侧应保留次级侧栏切换按钮')
+  assert.ok(toolbar.includes('class="history-nav"') && toolbar.includes('arrow-left') && toolbar.includes('arrow-right'), '顶栏应包含前进回退箭头')
+  assert.ok(!toolbar.includes("scope !== 'triage'"), '顶栏应移除待整理分支')
+
+  const railTooltip = read('components/PrimaryRail.vue')
+  assert.ok(railTooltip.includes('data-tooltip="资产库"') && railTooltip.includes('data-tooltip="assetry"') && !railTooltip.includes('⌘,'), '主级 Rail 悬浮气泡应仅展示短词（品牌图标为 assetry）且不含快捷键')
+  assert.ok(railTooltip.includes('name="refresh" :size="14"') && railTooltip.includes('name="settings" :size="18"'), '底部刷新与设置图标尺寸应按光学大小互换平衡')
+  assert.ok(!read('components/AssetTreeStage.vue').includes('<h2 id="asset-tree-title">资产树</h2>'), '资产树内容页不应再展示冗余标题')
+
+  const app = read('App.vue')
+  assert.ok(!app.includes('TriageDeckView') && !app.includes('待整理'), 'App.vue 应已移除待整理视图与状态')
+  assert.ok(app.includes('<PrimaryRail') && app.includes('<SidebarNav'), 'App.vue 应挂载主级 Rail + 次级 SidebarNav 双层架构')
+  assert.ok(app.includes('padding: 0 12px 12px 0;') && app.includes('border-radius: 14px;'), '主画布外框底右间距与内圆角应按 macOS 26 同心平行匹配')
+  assert.ok(read('components/SettingsModal.vue').includes('class="settings-embedded"'), '设置页应直接嵌入主界面而非独立弹窗')
+  assert.match(app, /showSecondaryChips && !pluginStageActive/, '扩展页打开时应隐藏格式/标签筛选条')
+  assert.match(app, /selectedIds\.size > 1 && !pluginStageActive/, '扩展页打开时应隐藏批量操作条')
+  assert.match(app, /viewMode\.value !== 'docs' && !pluginStageActive\.value/, '扩展页打开时应隐藏右侧检查器')
+  assert.match(app, /class="plugin-page-stage"[\s\S]*?<\/section>\s*<AssetTreeStage v-else-if=/, '扩展页应与默认视图互斥渲染，禁止在下方漏出其他页面')
 })
 
 test('021：设置导航左对齐成列、搜索框无占位文字且壳体防溢出', () => {
@@ -115,8 +134,6 @@ test('021：设置导航左对齐成列、搜索框无占位文字且壳体防�
   assert.ok(!toolbar.includes('scope-chip'), '搜索栏不再显示范围蓝色小标签（点侧栏分类不新增标签）')
   const ds = read('styles/ds/components.css')
   assert.match(ds, /\.btn \{[^}]*font-family: "PingFang SC"/, '图标+文字按钮统一 CJK 度量栈防文字上偏')
-  const sidebar = read('components/SidebarNav.vue')
-  assert.match(sidebar, /\.section-toggle \{[^}]*justify-content: flex-start;/, '标签折叠行靠左不被全局居中')
   const settingsCss = read('components/SettingsModal.vue')
   assert.match(settingsCss, /\.profile-avatar \{[^}]*line-height: 1;/, '头像字行高 1 防偏心')
   assert.match(settingsCss, /\.state-chip \{[^}]*height: 20px;[^}]*line-height: 1;/, '状态徽标定高 20px 防框底溢出')
@@ -124,11 +141,11 @@ test('021：设置导航左对齐成列、搜索框无占位文字且壳体防�
   assert.match(settingsCss, /height: 32px;[^}]*line-height: 30px;/, '设置输入框定高且行高贴合防文字与光标错位')
 })
 
-test('图标去重影：旧自相交齿轮与双框分诊图标已移除，新分类图标齐全', () => {
+test('图标去重影：旧自相交齿轮与待整理图标已移除，新分类图标齐全', () => {
   const vue = read('components/IconSvg.vue')
   assert.ok(!vue.includes('scale(.92)'), '旧 settings 自相交路径（transform 缩放）应已移除')
-  assert.ok(!vue.includes('x="6.5" y="6.5" width="13"'), '旧 triage 双框叠线应已移除')
-  for (const name of ['doc', 'sheet', 'slides', 'pdf', 'book', 'play']) {
+  assert.ok(!vue.includes("name === 'triage'"), '待整理图标应已移除')
+  for (const name of ['library', 'doc', 'sheet', 'slides', 'pdf', 'book', 'play']) {
     assert.ok(vue.includes(`name === '${name}'`), `应有 ${name} 图标`)
   }
   assert.ok(!vue.includes("name === 'video' || name === 'play'"), 'video 与 play 应拆分不得同框叠画')
@@ -145,9 +162,8 @@ test('检查器拖拽上限已提高：指针与键盘均为 560', () => {
 test('文案收口：自创词与长注释腔不再出现在界面文案中', () => {
   const banned = ['未打标', '双向血缘', '截屏接管（零 TCC）', 'Pond Inter + 系统中文', '已按比较规则还原', '收为资产 · KEEP', '延后 3 天 · SNOOZE', '概念占位 · 交互资产树']
   const files = [
-    'App.vue', 'components/SidebarNav.vue', 'components/InspectorPanel.vue', 'components/SettingsModal.vue',
-    'components/TriageDeckView.vue', 'components/AssetTreeStage.vue', 'components/AIActionPanel.vue',
-    'components/DocsWorkbench.vue',
+    'App.vue', 'components/SidebarNav.vue', 'components/PrimaryRail.vue', 'components/InspectorPanel.vue', 'components/SettingsModal.vue',
+    'components/AssetTreeStage.vue', 'components/AIActionPanel.vue', 'components/DocsWorkbench.vue',
   ]
   for (const rel of files) {
     const src = read(rel)

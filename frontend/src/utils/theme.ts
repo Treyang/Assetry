@@ -31,7 +31,7 @@ export function resolveTheme(p: Pick<PreferencesDTO, 'themePreset' | 'primaryHex
     mode, dark: mode === 'dark', accentTone,
     accentHex: validHex(p.accentHex ?? '') || validHex(p.primaryHex ?? ''),
     fontScale: Number.isFinite(p.fontScale) && (p.fontScale ?? 0) > 0 ? Number(p.fontScale) : 1,
-    fontSizePx: Math.min(18, Math.max(10, p.fontSizePx || 14)),
+    fontSizePx: Math.min(18, Math.max(10, p.fontSizePx || 13)),
   }
 }
 export const accentSourceHex = (theme: ResolvedTheme) => theme.accentTone === 'custom' && theme.accentHex ? theme.accentHex : ''

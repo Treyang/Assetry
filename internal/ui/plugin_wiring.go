@@ -219,8 +219,11 @@ func (b *pluginHostBackend) HostInfo() plugin.HostInfo {
 }
 func (a *AppController) pluginHostInfo() plugin.HostInfo {
 	a.ensurePrefs()
-	preset := lockGet(&a.prefsMu, func() string { return a.prefs.Appearance.Preset })
-	return plugin.HostInfo{HostVersion: core.AppVersion, Theme: pick(preset == AppearancePresetGraphite, "dark", "light"), Locale: "zh-CN"}
+	p := lockGet(&a.prefsMu, func() UIPreferences { return normalizePreferences(a.prefs) })
+	px := clampOrd(int(p.Appearance.FontScale*fontSizeBasePx+0.5), fontSizeMinPx, fontSizeMaxPx)
+	mode := p.Appearance.ThemeMode
+	theme := pick(mode == "dark" || (mode != "light" && p.Appearance.Preset == AppearancePresetGraphite), "dark", "light")
+	return plugin.HostInfo{HostVersion: core.AppVersion, Theme: theme, Locale: "zh-CN", FontFamily: p.Appearance.FontFamily, FontSizePx: px, FontScale: p.Appearance.FontScale}
 }
 func pluginItemTitle(item model.AssetItem) string {
 	if t := strings.TrimSpace(item.Title); t != "" {
@@ -638,7 +641,11 @@ func (a *AppController) ensurePluginSlotWebViewLocked(pluginID, pageID, pageRel 
 		return a.pluginSlotWV
 	}
 	a.destroyPluginSlotLocked()
-	opts := mygo.WebViewOptions{URL: targetURL, BackgroundColor: "#F7F5F0", Page: mygo.PageOptions{Untrusted: true, Session: a.pluginSessionFor(pluginID)}}
+	bgColor := pick(a.pluginHostInfo().Theme == "dark", "#1A1A1A", "#F7F5F0")
+	if pluginID == plugin.BuiltinDiaryID {
+		bgColor = pick(a.pluginHostInfo().Theme == "dark", "#1A1A1A", "#FFFFFF")
+	}
+	opts := mygo.WebViewOptions{URL: targetURL, BackgroundColor: bgColor, Page: mygo.PageOptions{Untrusted: true, Session: a.pluginSessionFor(pluginID)}}
 	if rules := a.compiledPluginRules(); rules != nil {
 		opts.Page.ContentRules = []*mygo.ContentRules{rules}
 	}
@@ -700,7 +707,7 @@ func (a *AppController) emitToPluginSlot(name string, payload any) {
 func (a *AppController) emitPluginContextToSlot() {
 	st, _ := a.pluginSlotSnapshot()
 	info := a.pluginHostInfo()
-	p := map[string]any{"theme": info.Theme, "locale": info.Locale, "hostVersion": info.HostVersion, "visible": st.Visible, "pluginId": st.PluginID, "pageId": st.PageID, "itemId": st.ItemID, "mountUid": st.MountUID}
+	p := map[string]any{"theme": info.Theme, "locale": info.Locale, "hostVersion": info.HostVersion, "fontFamily": info.FontFamily, "fontSizePx": info.FontSizePx, "fontScale": info.FontScale, "visible": st.Visible, "pluginId": st.PluginID, "pageId": st.PageID, "itemId": st.ItemID, "mountUid": st.MountUID}
 	a.emitToPluginSlot("theme", p)
 	a.emitToPluginSlot("context", p)
 	a.emitToPluginSlot("visibility", map[string]any{"visible": st.Visible})

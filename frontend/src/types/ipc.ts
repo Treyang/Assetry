@@ -1,4 +1,4 @@
-export type ScopeType = 'all' | 'assets' | 'collections' | 'untagged' | 'mount' | 'triage'
+export type ScopeType = 'all' | 'assets' | 'collections' | 'untagged' | 'mount'
 export type MountViewMode = 'gallery' | 'docs'
 export type MountCapability = 'read_write' | 'read_only'
 export type AssetTier = 'asset' | 'source' | ''
@@ -43,9 +43,7 @@ export interface RemoveTagReq { itemId: string; tag: string }
 export interface SetTierReq { itemIds: string[]; tier: 'asset' | 'source'; unlock?: boolean }
 export interface MoveToMountReq { itemIds: string[]; targetMountUid: string }
 export interface BatchMutationResp { affected: number; updated: number; message?: string }
-export interface SnoozeItemsReq { itemIds: string[]; days?: number }
 export interface SetThumbPriorityReq { itemIds: string[] }
-export interface UnsnoozeItemsReq { itemIds: string[] }
 export interface AIProviderPresetDTO { id: string; name: string; kind: string; baseUrl: string; description: string; requiresApiKey: boolean }
 export interface RunAIActionReq { itemId: string; action: AIAction; targetLang?: string; selection?: string }
 export interface RunAIActionResp { output: string; model: string; action: AIAction; currentNote: string }

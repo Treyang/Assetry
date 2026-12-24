@@ -1,8 +1,8 @@
 /* Pond 基础组件：重置、按钮、滑动开关、原生模态与系统色适配。 */
 :root { color-scheme: light dark; font-family: var(--ds-ui-font-family); font-size: var(--ds-text-body); line-height: var(--ds-leading-body); color: var(--ds-foreground-primary); background: var(--ds-background-primary); font-synthesis: none; -webkit-font-smoothing: antialiased; accent-color: var(--ds-accent); }
 @supports (corner-shape: superellipse(1.25)) {
-  :where(.island-panes, .card-media, .asset-card.is-list, .post-card, .post-thumb, .deck-card, .deck-face, .deck-media, .rediscover-card, .plugin-card, .recovery-card, .ai-diff-card, .ai-save-card, .ctx-menu, .ctx-submenu, .btn, .icon-btn, .card-menu-btn, .badge, .doc-chip, dialog.assetry-dialog) { corner-shape: superellipse(1.25); }
-  :where([style*='9999px'], .switch-track, .switch-track > *, .account-avatar, .profile-avatar, .avatar-tones i, .state-orbit, .status-dot, .bridge-dot, .select-check, .accent-dot) { corner-shape: round; }
+  :where(.card-media, .asset-card.is-list, .post-card, .post-thumb, .deck-card, .deck-face, .deck-media, .rediscover-card, .plugin-card, .recovery-card, .ai-diff-card, .ai-save-card, .ctx-menu, .ctx-submenu, .btn, .icon-btn, .card-menu-btn, .badge, .doc-chip, dialog.assetry-dialog) { corner-shape: superellipse(1.25); }
+  :where(.island-panes, [style*='9999px'], .switch-track, .switch-track > *, .account-avatar, .profile-avatar, .avatar-tones i, .state-orbit, .status-dot, .bridge-dot, .select-check, .accent-dot) { corner-shape: round; }
 }
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #app { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: var(--ds-background-primary); color: var(--ds-foreground-primary); }

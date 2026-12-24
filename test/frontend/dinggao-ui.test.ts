@@ -48,18 +48,19 @@ test('浅暗双模无复杂多层阴影，深色保持白色描边 + 顶缘高�
   assert.ok(!tokens.includes('inset 0 1px oklch(100% 0 0/.53)'), '浅色控件不得保留 5 层复合阴影')
 })
 
-test('标题 18px(600) / 正文 14px(400-500)、圆角 8px–40px 与 4px 严格栅格', () => {
+test('Pond 紧凑排版（正文 13px / 标题 14px / 页面标题 16px）、圆角 8px–40px 与 2/4/6/8/12/16/24px 栅格', () => {
   const tokens = read('styles/ds/tokens.css')
   assert.match(tokens, /--ds-radius-xs:8px;--ds-radius-sm:8px;--ds-radius-md:8px;--ds-radius-lg:12px;--ds-radius-xl:16px;--ds-radius-2xl:20px;--ds-radius-3xl:24px;--ds-radius-4xl:32px;--ds-radius-5xl:40px;/)
   assert.match(tokens, /--ds-weight-regular:400;--ds-weight-medium:500;--ds-weight-strong:600;--ds-weight-semibold:600;--ds-weight-bold:600;/)
-  assert.match(tokens, /--ds-text-body:14px;--ds-leading-body:22px;--ds-text-heading:18px;--ds-leading-heading:24px;--ds-text-title:18px;--ds-leading-title:24px;/)
-  assert.match(tokens, /--ds-space-2xs:4px;--ds-space-xs:4px;--ds-space-sm:8px;--ds-space-md:12px;--ds-space-lg:16px;--ds-space-xl:24px;--ds-space-2xl:32px;--ds-space-3xl:40px;--ds-space-4xl:48px/)
+  assert.match(tokens, /--ds-text-micro:10px;--ds-leading-micro:14px;--ds-text-mini:11px;--ds-leading-mini:16px;--ds-text-small:12px;--ds-leading-small:18px;--ds-text-body:13px;--ds-leading-body:20px;--ds-text-heading:14px;--ds-leading-heading:24px;--ds-text-title:16px;--ds-leading-title:22px;--ds-text-display:20px;--ds-leading-display:26px;/)
+  assert.match(tokens, /--ds-space-2xs:2px;--ds-space-xs:4px;--ds-space-sm:6px;--ds-space-md:8px;--ds-space-lg:12px;--ds-space-xl:16px;--ds-space-2xl:24px;--ds-space-3xl:32px;--ds-space-4xl:40px/)
+  assert.match(tokens, /--ds-size-xs:24px;--ds-size-sm:28px;--ds-size-md:32px;/)
 })
 
 test('前端源码无 <8px 硬编码圆角，且组件内无 550/650 非规范字重', () => {
   const files = [
     'App.vue', 'components/SettingsModal.vue', 'components/InspectorPanel.vue', 'components/GalleryView.vue',
-    'components/CollectionsFeed.vue', 'components/TriageDeckView.vue', 'components/AIActionPanel.vue',
+    'components/CollectionsFeed.vue', 'components/AIActionPanel.vue', 'components/PrimaryRail.vue',
     'components/AssetTreeStage.vue', 'components/SidebarNav.vue', 'components/DocsWorkbench.vue',
     'components/ModalDialogs.vue', 'components/ContextMenu.vue', 'components/TopToolbar.vue',
     'components/MiniPopoverView.vue', 'components/RediscoverStrip.vue',
@@ -207,8 +208,6 @@ test('列表入场仅在首次显露触发，且覆盖四个列表容器', () =>
 
 test('中文纯净与无光晕焦点、画廊单角标', () => {
   assert.ok(!read('components/InspectorPanel.vue').includes('Quick Look'))
-  assert.match(read('components/TriageDeckView.vue'), /<kbd>Space<\/kbd>快速预览/)
-  assert.ok(!read('components/TriageDeckView.vue').includes('text-transform: uppercase'))
   assert.match(read('components/TopToolbar.vue'), /\.search-shell:focus-within \{ border-color: var\(--ds-accent\); box-shadow: inset 0 0 0 1px var\(--ds-accent\); \}/)
   assert.ok(!read('styles/ds/motion.css').includes('transition: all'))
   const gallery = read('components/GalleryView.vue')
@@ -246,10 +245,6 @@ test('Dinggao 精细工艺：统一弹簧滑动开关、焦点归还、悬停意
   const feed = read('components/CollectionsFeed.vue')
   assert.match(feed, /\.post-card \{[^}]*padding: 16px;[^}]*border-radius: var\(--ds-radius-3xl\);/, '收藏卡片 24px=16px+8px 同心圆角')
   assert.match(feed, /\.post-thumb \{[^}]*border-radius: var\(--ds-radius-md\);/, '收藏内图 8px 同心圆角')
-
-  const triage = read('components/TriageDeckView.vue')
-  assert.match(triage, /\.deck-face \{[^}]*padding: 16px;/, '分诊卡面 24px=16px+8px 同心圆角')
-  assert.match(triage, /\.deck-media \{[^}]*border-radius: var\(--ds-radius-md\);/, '分诊内图 8px 同心圆角')
 
   const toolbar = read('components/TopToolbar.vue')
   assert.ok(toolbar.includes('onSegmentKeydown') && toolbar.includes('onSearchEscape'), '顶栏分段应支持方向键漫游，搜索应支持 Esc 清空')

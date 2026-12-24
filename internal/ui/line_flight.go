@@ -209,10 +209,12 @@ func (a *AppController) renderFlightOverlayView(c *ui.Context) {
 	}
 	a.lineFlight.flights = keptFlights
 	keptFalls := a.lineFlight.falls[:0]
+	fallClosed := false
 	for _, fa := range a.lineFlight.falls {
 		dropY, rotDeg, opacity, done := FallMotionParams(fa.tilt, now.Sub(fa.startedAt))
 		if done {
 			delete(a.lineGapUIDs, fa.uid)
+			fallClosed = true
 			continue
 		}
 		keptFalls = append(keptFalls, fa)
@@ -231,6 +233,7 @@ func (a *AppController) renderFlightOverlayView(c *ui.Context) {
 		})
 	}
 	a.lineFlight.falls = keptFalls
+	when(fallClosed, a.invalidateNotch)
 	if len(a.lineFlight.flights) > 0 || len(a.lineFlight.falls) > 0 {
 		c.AnimationFrame()
 	} else {

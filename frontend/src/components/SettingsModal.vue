@@ -10,7 +10,6 @@ import IconSvg from './IconSvg.vue'
 import MagneticSlider from './MagneticSlider.vue'
 const props = defineProps<{ open: boolean; initialSection?: string; mounts: MountDTO[]; hubDataDir: string; libraryReadOnly: boolean; groups: ItemGroupDTO[] }>()
 const emit = defineEmits<{ close: []; toast: [message: string]; changed: []; 'preferences-saved': [preferences: PreferencesDTO] }>()
-const { dialogRef, outsideDown, outsideUp } = useNativeDialog(() => props.open)
 type Section = 'general' | 'appearance' | 'notch' | 'models' | 'plugins'
 const sections = [{ id: 'general', label: '通用', icon: 'settings' }, { id: 'appearance', label: '外观', icon: 'palette' }, { id: 'notch', label: '顶部挂线', icon: 'sidebar' }, { id: 'plugins', label: '插件', icon: 'grid' }, { id: 'models', label: '模型与规则', icon: 'model' }] as const
 const TILE_SIZE_OPTIONS: { value: TileSize; label: string }[] = [{ value: 'S', label: 'S · 小（0.8×）' }, { value: 'M', label: 'M · 中（1.0× 默认）' }, { value: 'L', label: 'L · 大（1.35×）' }]
@@ -214,13 +213,13 @@ watch(() => props.open, async (open) => {
     recordingHotkey.value = null; hotkeyError.value = ''; approvalPlugin.value = null; uninstallTargetId.value = ''; uninstallRemoveData.value = false; confirmRemoveProvider.value = false; confirmRemoveRule.value = false
     await nextTick(); await load()
   } else flushPrefs()
-})
+}, { immediate: true })
 onBeforeUnmount(() => flushPrefs())
 </script>
 <template>
-  <dialog ref="dialogRef" tabindex="-1" class="assetry-dialog settings-dialog" aria-labelledby="settings-title" closedby="any" @close="emit('close')" @pointerdown="outsideDown" @pointerup="outsideUp">
-    <div class="settings-shell"><nav class="settings-nav" aria-label="设置分区"><header><span class="settings-mark"><IconSvg name="logo" /></span><div><h1 id="settings-title">设置</h1></div></header><button v-for="item in sections" :key="item.id" type="button" :class="{ 'is-active': section === item.id }" :aria-current="section === item.id ? 'page' : undefined" @click="selectSection(item.id)"><IconSvg :name="item.icon" />{{ item.label }}</button><span class="settings-version">{{ preferences.appVersion ? `assetry ${preferences.appVersion}` : 'assetry' }}</span></nav>
-      <div class="settings-content"><header class="settings-top"><h2>{{ sections.find((item) => item.id === section)?.label }}</h2><button type="button" class="icon-btn" aria-label="关闭设置" @click="emit('close')"><IconSvg name="close" /></button></header>
+  <section v-if="open" class="settings-embedded" aria-labelledby="settings-title">
+    <div class="settings-shell"><nav class="settings-nav" aria-label="设置分区"><header><h1 id="settings-title">设置</h1></header><button v-for="item in sections" :key="item.id" type="button" :class="{ 'is-active': section === item.id }" :aria-current="section === item.id ? 'page' : undefined" @click="selectSection(item.id)"><IconSvg :name="item.icon" :size="16" />{{ item.label }}</button><span class="settings-version">{{ preferences.appVersion ? `assetry ${preferences.appVersion}` : 'assetry' }}</span></nav>
+      <div class="settings-content"><header class="settings-top"><h2>{{ sections.find((item) => item.id === section)?.label }}</h2><button type="button" class="icon-btn" aria-label="关闭设置" title="返回" @click="emit('close')"><IconSvg name="close" :size="16" /></button></header>
         <div :key="section" class="settings-body scroller" :class="initialOpenReveal ? 'ds-stagger' : `section-enter-${sectionDirection}`">
           <template v-if="section === 'general'">
             <section class="settings-section profile-section"><div class="profile-preview"><span class="profile-avatar" :style="{ backgroundColor: AVATAR_TONES.find((t) => t.key === preferences.avatarTone)?.color ?? '#b9654d' }">{{ initials }}</span><h3>本地档案</h3></div><div class="avatar-tones"><label v-for="tone in AVATAR_TONES" :key="tone.key" :class="{ 'is-active': preferences.avatarTone === tone.key }"><input v-model="preferences.avatarTone" type="radio" :value="tone.key" class="sr-only" @change="schedulePrefs" /><i :style="{ backgroundColor: tone.color }" />{{ tone.label }}</label></div><div class="form-grid"><label>显示名称<input v-model="preferences.displayName" autocomplete="name" @input="schedulePrefs" /></label><label>首字缩写<input v-model="preferences.initials" maxlength="2" @input="schedulePrefs" /></label><label>身份<input v-model="preferences.role" @input="schedulePrefs" /></label><label>邮箱<input v-model="preferences.email" type="email" autocomplete="email" @input="schedulePrefs" /></label><label class="span-2">个人简介<textarea v-model="preferences.bio" maxlength="200" rows="2" @input="schedulePrefs" /></label></div></section>
@@ -257,23 +256,24 @@ onBeforeUnmount(() => flushPrefs())
         </div>
       </div>
     </div>
-  </dialog>
+  </section>
   <dialog ref="approvalDialogRef" class="assetry-dialog plugin-approval-dialog" aria-labelledby="plugin-approval-title" closedby="any" @close="approvalPlugin = null" @pointerdown="approvalOutsideDown" @pointerup="approvalOutsideUp">
     <div v-if="approvalPlugin" class="plugin-approval-body"><h3 id="plugin-approval-title">允许「{{ approvalPlugin.name || approvalPlugin.id }}」使用以下权限？</h3><ul class="plugin-approval-list"><li v-for="perm in approvalPlugin.permissions" :key="perm"><strong>{{ perm }}</strong><span>{{ permissionLabel(perm) }}</span></li></ul><p v-if="approvalPlugin.assetsWrite" class="form-status">写入范围：{{ approvalPlugin.assetsWrite.targets.join('、') }}；文件类型：{{ approvalPlugin.assetsWrite.kinds.join('、') }}。</p><div class="button-row"><button type="button" class="btn btn-primary" :disabled="pluginsBusy" @click="approvePlugin">允许并启用</button><button type="button" class="btn btn-subtle" @click="approvalPlugin = null">取消</button></div></div>
   </dialog>
 </template>
 <style scoped>
-.settings-dialog { width: min(920px, calc(100vw - 80px)); height: min(640px, calc(100dvh - 80px)); border-radius: var(--ds-radius-4xl); }
-.settings-shell { display: grid; grid-template-columns: 184px minmax(0, 1fr); min-height: 0; height: 100%; }
-.settings-nav { padding: 0 var(--ds-space-lg) var(--ds-space-xl); border-right: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-secondary); display: flex; flex-direction: column; gap: var(--ds-space-xs); }
-.settings-nav header { height: 64px; display: flex; align-items: center; gap: var(--ds-space-sm); padding: 0 var(--ds-space-sm); flex-shrink: 0; }
-.settings-mark { width: 24px; height: 24px; display: grid; place-items: center; color: var(--ds-foreground-primary); } .settings-nav h1 { margin: 0; font-size: var(--ds-text-title); font-weight: var(--ds-weight-bold); line-height: var(--ds-leading-title); }
-.settings-nav > button { display: flex; align-items: center; justify-content: flex-start; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; gap: var(--ds-space-sm); min-height: 36px; padding: var(--ds-space-xs) var(--ds-space-sm); border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); text-align: left; font-size: var(--ds-text-body); transition: background-color var(--ds-duration-fast), color var(--ds-duration-fast); }
-.settings-nav > button:hover { background: var(--ds-surface-primary); } .settings-nav > button.is-active { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); font-weight: var(--ds-weight-semibold); }
+.settings-embedded { width: 100%; height: 100%; min-width: 0; min-height: 0; grid-column: 1 / -1; background: var(--ds-background-primary); color: var(--ds-foreground-primary); overflow: hidden; display: flex; }
+.settings-shell { display: grid; grid-template-columns: var(--window-left-track, 200px) minmax(0, 1fr); width: 100%; min-height: 0; height: 100%; }
+.settings-nav { padding: 0 var(--ds-space-md) var(--ds-space-xl); border-right: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-primary); display: flex; flex-direction: column; gap: var(--ds-space-2xs); min-width: 0; }
+.settings-nav header { height: var(--window-header-height, 40px); margin: 0 calc(var(--ds-space-md) * -1) var(--ds-space-md); padding: 0 var(--ds-space-lg); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); display: flex; align-items: center; gap: var(--ds-space-sm); flex-shrink: 0; }
+.settings-nav h1 { margin: 0; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); line-height: var(--ds-leading-body); }
+.settings-nav > button { display: flex; align-items: center; justify-content: flex-start; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; gap: var(--ds-space-sm); min-height: var(--ds-size-sm); padding: 0 var(--ds-space-sm); border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); text-align: left; font-size: var(--ds-text-body); transition: background-color var(--ds-duration-fast), color var(--ds-duration-fast); }
+.settings-nav > button:hover { background: var(--ds-surface-primary); color: var(--ds-foreground-primary); } .settings-nav > button.is-active { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); font-weight: var(--ds-weight-medium); }
 .settings-version { margin-top: auto; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); padding: var(--ds-space-sm); } .settings-content { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.settings-top { height: 64px; display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-lg); padding: 0 32px; border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); flex-shrink: 0; }
-.settings-top h2 { margin: 0; font-size: var(--ds-text-title); line-height: var(--ds-leading-title); font-weight: var(--ds-weight-bold); letter-spacing: -0.02em; }
-.settings-body { flex: 1; min-height: 0; padding: 24px 32px 36px; display: flex; flex-direction: column; gap: 28px; overflow-y: auto; overflow-x: hidden; }
+.settings-top { height: var(--window-header-height, 40px); display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-lg); padding: 0 var(--ds-space-2xl); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); flex-shrink: 0; }
+.settings-top h2 { margin: 0; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-heading); line-height: var(--ds-leading-heading); font-weight: var(--ds-weight-semibold); letter-spacing: -0.01em; }
+.settings-body { flex: 1; min-height: 0; padding: var(--ds-space-xl) var(--ds-space-2xl) var(--ds-space-3xl); display: flex; flex-direction: column; gap: var(--ds-space-2xl); overflow-y: auto; overflow-x: hidden; }
+.settings-body > * { max-width: 780px; }
 .section-enter-forward { animation: ds-enter-forward var(--ds-duration-medium) var(--ds-easing-snap); } .section-enter-back { animation: ds-enter-back var(--ds-duration-medium) var(--ds-easing-snap); }
 .settings-section { display: flex; flex-direction: column; gap: 12px; }
 .settings-section > label, .provider-editor label, .rule-editor label { display: flex; flex-direction: column; gap: var(--ds-space-sm); color: var(--ds-foreground-secondary); font-size: var(--ds-text-small); }
@@ -355,5 +355,5 @@ onBeforeUnmount(() => flushPrefs())
 @media (prefers-reduced-motion: reduce) { .section-enter-forward, .section-enter-back { animation: none; } .accent-dot, .accent-dot:hover, .accent-dot:active { transform: none; transition: none; } }
 html[data-motion-paused='true'] .section-enter-forward, html[data-motion-paused='true'] .section-enter-back { animation: none; }
 html[data-motion-paused='true'] .accent-dot, html[data-motion-paused='true'] .accent-dot:hover, html[data-motion-paused='true'] .accent-dot:active { transform: none; transition: none; }
-@media (max-width: 780px) { .settings-shell { grid-template-columns: 52px minmax(0, 1fr); } .settings-nav { padding: var(--ds-space-lg) var(--ds-space-xs); } .settings-nav header { padding: var(--ds-space-xs); } .settings-nav header div, .settings-version, .settings-nav > button { font-size: 0; } .settings-nav > button { justify-content: center; padding: var(--ds-space-md) var(--ds-space-xs); } .settings-body, .settings-top { padding: var(--ds-space-xl); } .form-grid, .model-params { grid-template-columns: 1fr; } .span-2 { grid-column: auto; } .setting-row, .accent-setting { grid-template-columns: minmax(0, 1fr); } .accent-picker { align-items: flex-start; } .line-entry-row { grid-template-columns: 1fr 1fr; align-items: center; } }
+@media (max-width: 780px) { .settings-shell { grid-template-columns: 48px minmax(0, 1fr); } .settings-nav { padding: 0 var(--ds-space-xs) var(--ds-space-xl); } .settings-nav header { justify-content: center; margin-inline: calc(var(--ds-space-xs) * -1); padding: 0; } .settings-nav header h1, .settings-version, .settings-nav > button { font-size: 0; } .settings-nav > button { justify-content: center; padding: var(--ds-space-md) var(--ds-space-xs); } .settings-body, .settings-top { padding-inline: var(--ds-space-xl); } .form-grid, .model-params { grid-template-columns: 1fr; } .span-2 { grid-column: auto; } .setting-row, .accent-setting { grid-template-columns: minmax(0, 1fr); } .accent-picker { align-items: flex-start; } .line-entry-row { grid-template-columns: 1fr 1fr; align-items: center; } }
 </style>

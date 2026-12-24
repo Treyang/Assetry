@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 const props = defineProps<{
-  name: 'logo' | 'all' | 'bookmark' | 'untagged' | 'folder' | 'folder-open' | 'inbox' | 'chevron-right' | 'chevron-down' | 'chevron-left' | 'plus' | 'search' | 'refresh' | 'panel-right' | 'spark' | 'tag' | 'trash' | 'undo' | 'close' | 'copy' | 'external' | 'finder' | 'eye' | 'note' | 'calendar' | 'move' | 'more' | 'check' | 'lock' | 'unlock' | 'file-text' | 'video' | 'music' | 'code' | 'link' | 'alert' | 'save' | 'filter' | 'archive' | 'globe' | 'settings' | 'tree' | 'gallery' | 'download' | 'play' | 'pause' | 'model' | 'palette' | 'sidebar' | 'folder-plus' | 'relink' | 'grid' | 'arrow-up-right' | 'view-masonry' | 'view-grid' | 'view-justified' | 'view-list' | 'sliders' | 'sort' | 'swatch' | 'triage' | 'panel-left' | 'doc' | 'sheet' | 'slides' | 'pdf' | 'book'
+  name: 'logo' | 'library' | 'all' | 'bookmark' | 'untagged' | 'folder' | 'folder-open' | 'inbox' | 'chevron-right' | 'chevron-down' | 'chevron-left' | 'arrow-left' | 'arrow-right' | 'plus' | 'search' | 'refresh' | 'panel-right' | 'spark' | 'tag' | 'trash' | 'undo' | 'close' | 'copy' | 'external' | 'finder' | 'eye' | 'note' | 'calendar' | 'move' | 'more' | 'check' | 'lock' | 'unlock' | 'file-text' | 'video' | 'music' | 'code' | 'link' | 'alert' | 'save' | 'filter' | 'archive' | 'globe' | 'settings' | 'tree' | 'gallery' | 'download' | 'play' | 'pause' | 'model' | 'palette' | 'sidebar' | 'folder-plus' | 'relink' | 'grid' | 'arrow-up-right' | 'view-masonry' | 'view-grid' | 'view-justified' | 'view-list' | 'sliders' | 'sort' | 'swatch' | 'panel-left' | 'doc' | 'sheet' | 'slides' | 'pdf' | 'book' | 'clock'
   size?: number
 }>()
 const glyphSize = computed(() => props.size ?? 18)
@@ -11,6 +11,7 @@ const frameSize = computed(() => Math.max(24, glyphSize.value))
   <span class="icon-svg icon-frame" :class="`icon-${name}`" :style="{ width: `${frameSize}px`, height: `${frameSize}px` }" aria-hidden="true">
     <svg class="icon-glyph" :width="glyphSize" :height="glyphSize" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <template v-if="name === 'logo'"><rect x="3.75" y="3.75" width="16.5" height="16.5" rx="4.5" /><path d="M8.5 15.5V11a3.5 3.5 0 0 1 7 0v4.5" /><circle class="solid-fill" cx="12" cy="16.2" r="1.4" /></template>
+      <template v-else-if="name === 'library'"><path d="M7.5 4.5h9M5.5 8h13" /><rect x="3.75" y="11" width="16.5" height="9" rx="2.5" /><path d="M9 15h6" /></template>
       <template v-else-if="name === 'all' || name === 'grid'"><rect x="3.5" y="3.5" width="7" height="7" rx="2" /><rect x="13.5" y="3.5" width="7" height="7" rx="2" /><rect x="3.5" y="13.5" width="7" height="7" rx="2" /><rect class="accent-fill" x="13.5" y="13.5" width="7" height="7" rx="2" /></template>
       <template v-else-if="name === 'bookmark'"><path d="M6 4.5h12a1 1 0 0 1 1 1v14.8l-7-4.2-7 4.2V5.5a1 1 0 0 1 1-1Z" /><path class="accent-stroke" d="m9 9 2 2 4-3" /></template>
       <template v-else-if="name === 'untagged' || name === 'tag'"><path d="M4 11.8V5.5A1.5 1.5 0 0 1 5.5 4h6.3l7.7 7.7a1.5 1.5 0 0 1 0 2.1l-5.7 5.7a1.5 1.5 0 0 1-2.1 0L4 11.8Z" /><circle class="accent-fill" cx="8.3" cy="8.3" r="1.2" /></template>
@@ -20,6 +21,8 @@ const frameSize = computed(() => Math.max(24, glyphSize.value))
       <template v-else-if="name === 'chevron-right'"><path d="m9.5 6.5 5.5 5.5-5.5 5.5" /></template>
       <template v-else-if="name === 'chevron-down'"><path d="m6.5 9.5 5.5 5.5 5.5-5.5" /></template>
       <template v-else-if="name === 'chevron-left'"><path d="m14.5 6.5-5.5 5.5 5.5 5.5" /></template>
+      <template v-else-if="name === 'arrow-left'"><path d="M19 12H5m0 0 6-6m-6 6 6 6" /></template>
+      <template v-else-if="name === 'arrow-right'"><path d="M5 12h14m0 0-6-6m6 6-6 6" /></template>
       <template v-else-if="name === 'plus'"><path d="M12 5v14M5 12h14" /></template>
       <template v-else-if="name === 'search'"><g class="search-lens"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></g></template>
       <template v-else-if="name === 'refresh'"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></template>
@@ -62,8 +65,8 @@ const frameSize = computed(() => Math.max(24, glyphSize.value))
       <template v-else-if="name === 'sliders'"><path d="M4 7.5h7m4 0h5M4 16.5h3m4 0h9" /><circle cx="13" cy="7.5" r="2" /><circle cx="9" cy="16.5" r="2" /></template>
       <template v-else-if="name === 'sort'"><path d="M7 4.5v15m0 0-3.5-3.5M7 19.5l3.5-3.5M13 6.5h7m-7 5.5h5m-5 5.5h3" /></template>
       <template v-else-if="name === 'swatch'"><rect x="3.5" y="3.5" width="17" height="17" rx="3.5" /><path d="M3.5 12h17M12 3.5v17" /><circle class="accent-fill" cx="7.7" cy="7.7" r="1.4" /><circle cx="16.2" cy="16.2" r="1.4" class="solid-fill" /></template>
-      <template v-else-if="name === 'triage'"><rect x="5" y="5" width="14" height="14" rx="2.5" /><path d="m9 12.5 2 2 4-4.5" /></template>
       <template v-else-if="name === 'panel-left'"><rect x="3.5" y="4.5" width="17" height="15" rx="3" /><path d="M9.5 4.5v15" /></template>
+      <template v-else-if="name === 'clock'"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5v4.5l3 2" /></template>
       <template v-else-if="name === 'doc'"><path d="M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 7 19V3.5Z" /><path d="M14 3.5v4h4M9.5 12h5m-5 3.5h5" /></template>
       <template v-else-if="name === 'sheet'"><rect x="6" y="3.5" width="12" height="17" rx="1.5" /><path d="M6 7.5h12M6 12h12M6 16h12M10 7.5v13M14 7.5v13" /></template>
       <template v-else-if="name === 'slides'"><rect x="3.5" y="5" width="17" height="11" rx="2" /><path d="M9 12.5 12 9l3 3.5M12 16v4M9 20.5h6" /></template>

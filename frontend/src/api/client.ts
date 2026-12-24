@@ -8,8 +8,8 @@ import type {
   OpenPluginPageEvent, PaceChangedEvent, PluginInfoDTO, PluginPageCloseEvent, PluginPageResizeEvent, PluginSlotReq,
   PreferencesDTO, RelocateMountReq, RemoveTagReq, RenameItemReq, RenderMarkdownReq, RunAIActionReq, RunAIActionResp,
   SaveAIActionMarkdownReq, SaveCollectionReq, SaveTextFileReq, SearchReq, SearchResp, SetCaptureTakeoverReq,
-  SetMountPluginViewReq, SetOpenAtLoginReq, SetThumbPriorityReq, SetTierReq, SmartViewPreset, SnoozeItemsReq,
-  TextFileDTO, TileSize, TileSkin, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UnsnoozeItemsReq, UpdateItemMetaReq,
+  SetMountPluginViewReq, SetOpenAtLoginReq, SetThumbPriorityReq, SetTierReq, SmartViewPreset,
+  TextFileDTO, TileSize, TileSkin, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
 } from '../types/ipc'
 
 export class DesktopDisconnectedError extends Error {
@@ -154,9 +154,6 @@ export const assetryClient = {
   runAIRuleTrial: (rule: AIFeatureRule, itemId: string) => callDesktop<AIRuleTrialResult>('RunAIRuleTrial', '试跑 AI 规则', { rule, itemId }),
   applyAIRuleTrial: (result: AIRuleTrialResult) => callVoid('ApplyAIRuleTrial', '写入 AI 规则结果', result),
   startAISummaryBackfill: () => callDesktop<BatchMutationResp>('StartAISummaryBackfill', '补生成收藏夹摘要'),
-  getTriageQueue: async (limit = 100): Promise<ItemGroupDTO[]> => isDesktopConnected() ? (await callDesktop<ItemGroupDTO[]>('GetTriageQueue', '读取待整理队列', limit)) ?? [] : [],
-  snoozeItems: (req: SnoozeItemsReq) => callDesktop<BatchMutationResp>('SnoozeItems', '延后整理', req),
-  unsnoozeItems: (req: UnsnoozeItemsReq) => callDesktop<BatchMutationResp>('UnsnoozeItems', '撤销延后', req),
   getRediscover: async (limit = 3): Promise<ItemGroupDTO[]> => isDesktopConnected() ? (await callDesktop<ItemGroupDTO[]>('GetRediscover', '读取每日重温', limit)) ?? [] : [],
   dismissRediscover: (itemId: string) => callVoid('DismissRediscover', '关闭重温卡片', itemId),
   setThumbPriority: (req: SetThumbPriorityReq) => callVoid('SetThumbPriority', '同步缩略图优先级', req),

@@ -25,7 +25,7 @@ const (
 	BuiltinQuickNoteID     = "dev.assetry.quicknote"
 )
 
-//go:embed builtin/quicknote
+//go:embed builtin/quicknote builtin/diary
 var builtinFS embed.FS
 
 type (
@@ -52,9 +52,12 @@ type (
 		SummarySilent bool     `json:"summarySilent,omitempty"`
 	}
 	HostInfo struct {
-		HostVersion string `json:"hostVersion"`
-		Theme       string `json:"theme,omitempty"`
-		Locale      string `json:"locale,omitempty"`
+		HostVersion string  `json:"hostVersion"`
+		Theme       string  `json:"theme,omitempty"`
+		Locale      string  `json:"locale,omitempty"`
+		FontFamily  string  `json:"fontFamily,omitempty"`
+		FontSizePx  int     `json:"fontSizePx,omitempty"`
+		FontScale   float32 `json:"fontScale,omitempty"`
 	}
 	AssetSearchRequest struct {
 		Query  string `json:"query,omitempty"`
@@ -155,6 +158,7 @@ type (
 		bindings                *MountViewBindings
 		runtime                 map[string]*EntryRuntimeState
 		builtinEntries          []NotchEntryDescriptor
+		diary                   *diaryService
 		onKVCorrupt             func(pluginID, backupPath string)
 		now                     func() time.Time
 	}
@@ -165,7 +169,21 @@ func NewManager(hubDataDir, hostVersion string, backend HostBackend) (*Manager, 
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{hubDataDir: hubDataDir, hostVersion: hostVersion, backend: backend, plugins: map[string]*pluginRecord{}, bindings: bindings, runtime: map[string]*EntryRuntimeState{}, now: time.Now}, nil
+	return &Manager{hubDataDir: hubDataDir, hostVersion: hostVersion, backend: backend, plugins: map[string]*pluginRecord{}, bindings: bindings, runtime: map[string]*EntryRuntimeState{}, diary: newDiaryService(""), now: time.Now}, nil
+}
+func (m *Manager) DiaryService() *diaryService {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.diary
+}
+func (m *Manager) SetDiaryDir(dir string) {
+	m.mu.Lock()
+	if m.diary == nil {
+		m.diary = newDiaryService(dir)
+	} else {
+		m.diary.SetDir(dir)
+	}
+	m.mu.Unlock()
 }
 func (m *Manager) SetBackend(b HostBackend) { m.mu.Lock(); m.backend = b; m.mu.Unlock() }
 func (m *Manager) Backend() HostBackend     { m.mu.RLock(); defer m.mu.RUnlock(); return m.backend }
@@ -242,14 +260,10 @@ func (m *Manager) RecordOwned(pluginID, uid string) error {
 	}
 	return fmt.Errorf("host_unavailable: 插件 %q 归属登记不可用", pluginID)
 }
-func (m *Manager) Scan() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.plugins, m.order = map[string]*pluginRecord{}, nil
-	base := "builtin/quicknote"
+func (m *Manager) scanBuiltinLocked(base string) error {
 	data, err := fs.ReadFile(builtinFS, base+"/manifest.json")
 	if err != nil {
-		return fmt.Errorf("扫描内置插件失败: %w", err)
+		return fmt.Errorf("扫描内置插件 %s 失败: %w", base, err)
 	}
 	if mf, err := ParseManifest(data); err != nil {
 		var probe struct{ ID string }
@@ -259,6 +273,17 @@ func (m *Manager) Scan() error {
 		func(rel string) bool { info, e := fs.Stat(builtinFS, base+"/"+rel); return e == nil && !info.IsDir() },
 		func(rel string) ([]byte, error) { return fs.ReadFile(builtinFS, base+"/"+rel) }, true); err != nil {
 		m.addErrorRecord(mf.ID, SourceBuiltin, "", err)
+	}
+	return nil
+}
+func (m *Manager) Scan() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.plugins, m.order = map[string]*pluginRecord{}, nil
+	for _, base := range []string{"builtin/quicknote", "builtin/diary"} {
+		if err := m.scanBuiltinLocked(base); err != nil {
+			return err
+		}
 	}
 	if err := m.scanExternalLocked(); err != nil {
 		return err

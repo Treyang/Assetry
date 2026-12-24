@@ -211,3 +211,23 @@ func TestBuildTrayIconPNGValid(t *testing.T) {
 		t.Fatalf("菜单栏图标有效像素过少：%d", opaque)
 	}
 }
+
+// 补位弹簧曲线严格对齐 Tendedero LineView.swift（response: 0.55, dampingFraction: 0.78 -> bounce: 0.22）。
+func TestTendederoGapSpringMatchesReference(t *testing.T) {
+	if tendederoGapSpring.Duration != 550*time.Millisecond {
+		t.Fatalf("补位弹簧时长应为 550ms（对齐 Tendedero response: 0.55），得到 %v", tendederoGapSpring.Duration)
+	}
+	if math.Abs(tendederoGapSpring.Bounce-0.22) > 0.001 {
+		t.Fatalf("补位弹簧弹跳应为 0.22（对齐 Tendedero dampingFraction: 0.78），得到 %v", tendederoGapSpring.Bounce)
+	}
+	if p0 := tendederoGapSpring.Progress(0); p0 != 0 {
+		t.Fatalf("t=0 进度应为 0，得到 %v", p0)
+	}
+	pMid := tendederoGapSpring.Progress(220 * time.Millisecond)
+	if pMid <= 0.3 || pMid >= 1.15 {
+		t.Fatalf("t=220ms 应处于平滑推进段，得到 %v", pMid)
+	}
+	if settle := tendederoGapSpring.SettleTime(); settle < 450*time.Millisecond || settle > 1500*time.Millisecond {
+		t.Fatalf("补位弹簧收稳时间应在合理区间 [450ms, 1500ms]，得到 %v", settle)
+	}
+}

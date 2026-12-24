@@ -79,7 +79,7 @@ async function loadSSRComponent(relFromSrc: string): Promise<unknown> {
           templateOptions: {
             ssr: true,
             ssrCssVars: [],
-            compilerOptions: { mode: 'module' },
+            compilerOptions: { mode: 'module', isCustomElement: (tag: string) => tag === 'search' },
           },
         })
         return {
@@ -202,7 +202,7 @@ test('MarkdownPreview：白名单 AST 渲染正常且外链图片被阻断、无
 
 test('IconSvg：24x24 线性图标集与 020 新分类图标均可正常输出 SVG', async () => {
   const IconSvg = await loadSSRComponent('components/IconSvg.vue')
-  for (const name of ['search', 'settings', 'triage', 'video', 'play', 'pdf', 'doc', 'sheet', 'slides', 'book']) {
+  for (const name of ['library', 'search', 'settings', 'video', 'play', 'pdf', 'doc', 'sheet', 'slides', 'book']) {
     const html = await renderToString(vue.createSSRApp(IconSvg, { name }))
     assert.match(html, /<svg[^>]*viewBox="0 0 24 24"/, `图标 ${name} 应输出 24x24 SVG`)
   }
@@ -295,10 +295,22 @@ test('AssetTreeStage 与 GalleryView：真实挂载节点、画廊空态与图�
   })
 })
 
-test('SidebarNav：分类主层级无箭头可折叠、文件夹右侧 + 按钮与扩展项无插件名尾缀', async () => {
+test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项切换，且待整理已移除', async () => {
+  const PrimaryRail = await loadSSRComponent('components/PrimaryRail.vue')
+  const railHtml = await renderToString(vue.createSSRApp(PrimaryRail, {
+    activeSection: 'library', hasPlugins: true, loading: false, hasNoticeDot: true,
+  }))
+  assert.match(railHtml, /<button[^>]*class="[^"]*\bis-active\b[^"]*"[^>]*aria-label="资产库"/)
+  assert.match(railHtml, /aria-label="收藏夹"/)
+  assert.match(railHtml, /aria-label="文件夹"/)
+  assert.match(railHtml, /aria-label="标签"/)
+  assert.match(railHtml, /aria-label="扩展"/)
+  assert.match(railHtml, /class="rail-dot"/)
+  assert.ok(!railHtml.includes('待整理'), '主级 Rail 不应包含待整理')
+
   const SidebarNav = await loadSSRComponent('components/SidebarNav.vue')
-  const html = await renderToString(vue.createSSRApp(SidebarNav, {
-    counts: { assets: 1, all: 3, collections: 0, untagged: 0 },
+  const baseProps = {
+    counts: { assets: 1, all: 3, collections: 2, untagged: 1 },
     mounts: [
       { uid: 'm-1', name: '收件箱', rootPath: '/tmp/inbox', kind: 'system_inbox', capability: 'read_write', state: 'online', itemCount: 2, viewMode: 'gallery', isSystem: true },
     ],
@@ -307,41 +319,51 @@ test('SidebarNav：分类主层级无箭头可折叠、文件夹右侧 + 按钮�
     activeScope: 'assets',
     activeMountUid: '',
     activeSubPath: '',
+    activePlatform: '',
     activeTags: [],
     treeByMount: {},
     loadingTreeMounts: {},
     connected: true,
-    preferences: { displayName: '崔雪扬', initials: '崔', avatarTone: 'terracotta' },
     libraryReadOnly: false,
     pluginPages: [{ key: 'dev.assetry.quicknote:board', pluginId: 'dev.assetry.quicknote', pluginName: '快捷便签', pageId: 'board', title: '便签板', page: 'board.html' }],
     activePluginKey: '',
-  }))
-  assert.match(html, /class="section-add-btn"[^>]*aria-label="添加 \/ 新建文件夹"/)
-  assert.ok(!html.includes('添加 / 新建文件夹</button>'), '底部文字型添加文件夹按钮应已删除')
-  assert.match(html, /便签板/)
-  assert.ok(!html.includes('>快捷便签<'), '便签板右侧不应渲染快捷便签尾缀文本')
-  const toggles = html.match(/<button[^>]*class="[^"]*section-toggle[^"]*"[^>]*>(?:(?!<\/button>)[\s\S])*?<\/button>/g) ?? []
-  assert.equal(toggles.length, 4, '文件夹、智能视图、扩展、标签四个主层级均应为可点击折叠按钮')
-  assert.ok(toggles.some((btn) => btn.includes('文件夹') && btn.includes('aria-expanded="true"')))
-  assert.ok(toggles.some((btn) => btn.includes('智能视图') && btn.includes('aria-expanded="true"')))
-  assert.ok(toggles.some((btn) => btn.includes('扩展') && btn.includes('aria-expanded="true"')))
-  assert.ok(toggles.some((btn) => btn.includes('标签') && btn.includes('aria-expanded="false"')))
-  for (const btn of toggles) {
-    assert.ok(!btn.includes('icon-chevron'), `分类主层级折叠按钮不应包含箭头图标: ${btn}`)
   }
-  assert.match(html, /class="icon-btn sidebar-toggle"/)
-  assert.ok(!html.includes('icon-logo'), '侧栏品牌头不应渲染 logo 图标')
+  const libraryHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'library' }))
+  assert.match(libraryHtml, /class="panel-title"[^>]*>资产库<\/span>/)
+  assert.ok(!libraryHtml.includes('待整理'), '次级资产库面板不应包含待整理')
+  assert.ok(!libraryHtml.includes('>资产<'), '次级资产库面板不应包含重复的「资产」行')
+  assert.match(libraryHtml, /智能视图/)
+  assert.match(libraryHtml, /新建智能视图/)
+  assert.match(libraryHtml, /收件箱/)
+  assert.match(libraryHtml, /添加文件夹/)
+  assert.match(libraryHtml, /class="row-count"[^>]*>3<\/span>/)
+
+  const tagsHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'tags' }))
+  assert.match(tagsHtml, /class="panel-title"[^>]*>标签<\/span>/)
+  assert.match(tagsHtml, /设计/)
+
+  const extHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'extensions' }))
+  assert.match(extHtml, /class="panel-title"[^>]*>扩展<\/span>/)
+  assert.match(extHtml, /便签板/)
+
+  const collectionsHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'collections', activeScope: 'collections' }))
+  assert.match(collectionsHtml, /class="panel-title"[^>]*>收藏夹<\/span>/)
+  assert.match(collectionsHtml, /全部平台/)
 
   const TopToolbar = await loadSSRComponent('components/TopToolbar.vue')
-  const baseToolbarProps = {
+  const toolbarHtml = await renderToString(vue.createSSRApp(TopToolbar, {
     scopeTitle: '资产', total: 36, scope: 'assets', assetsOnly: false, query: '',
     kindGroup: '', scopePinned: false, scopePillLabel: '', activeSubPath: '',
-    selectedExts: [], selectedTags: [], availableExts: [], topTags: [],
-    inspectorOpen: false, loading: false, readOnly: false,
-  }
-  const openToolbarHtml = await renderToString(vue.createSSRApp(TopToolbar, { ...baseToolbarProps, sidebarOpen: true }))
-  assert.ok(!openToolbarHtml.includes('sidebar-toggle'), '侧栏展开时内容顶栏不应重复显示切换按钮')
-  const collapsedToolbarHtml = await renderToString(vue.createSSRApp(TopToolbar, { ...baseToolbarProps, sidebarOpen: false }))
-  assert.ok(collapsedToolbarHtml.includes('is-sidebar-collapsed'), '侧栏收起时顶栏应挂上避让交通灯类名')
-  assert.match(collapsedToolbarHtml, /class="icon-btn sidebar-toggle"/)
+    selectedExts: [], selectedTags: [], inspectorOpen: false, loading: false, readOnly: false, sidebarOpen: true,
+  }))
+  assert.match(toolbarHtml, /<button[^>]*class="[^"]*\bsidebar-toggle\b[^"]*"/)
+  assert.match(toolbarHtml, /<h1[^>]*>assetry<\/h1>/)
+  assert.match(toolbarHtml, /class="history-nav"/)
+  assert.match(toolbarHtml, /aria-label="后退"/)
+  assert.match(toolbarHtml, /aria-label="前进"/)
+  assert.match(toolbarHtml, /class="[^"]*\bsemantic-toggle\b/)
+  assert.match(railHtml, /data-tooltip="assetry"/)
+  assert.match(railHtml, /data-tooltip="资产库"/)
+  assert.match(railHtml, /data-tooltip="设置"/)
+  assert.ok(!railHtml.includes('⌘,'))
 })

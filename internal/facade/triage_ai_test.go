@@ -27,58 +27,6 @@ func newLoopbackAIConfigServer(t *testing.T, reply string, hits *int) *httptest.
 	return srv
 }
 
-func TestFacadeTriageQueueSnoozeUnsnooze(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
-	// 副书架默认层级为 source：扫描入库文件应进待整理队列；主书架为 asset 不进。
-	groups, err := f.svc.GetTriageQueue(ctx, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(groups) == 0 {
-		t.Fatal("副书架 source 条目应出现在待整理队列")
-	}
-	for _, g := range groups {
-		if g.Cover.Space == "collection" || g.Cover.AssetTier != "source" {
-			t.Fatalf("队列混入非 source 条目: %+v", g.Cover)
-		}
-	}
-	firstID := groups[0].Cover.ID
-	resp, err := f.svc.SnoozeItems(ctx, SnoozeItemsRequest{ItemIDs: []string{firstID}, Days: 3})
-	if err != nil || resp.Affected != 1 {
-		t.Fatalf("延后失败: resp=%+v err=%v", resp, err)
-	}
-	after, err := f.svc.GetTriageQueue(ctx, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, g := range after {
-		if g.Cover.ID == firstID {
-			t.Fatal("已延后条目不应再出现在队列")
-		}
-	}
-	resp, err = f.svc.UnsnoozeItems(ctx, UnsnoozeItemsRequest{ItemIDs: []string{firstID}})
-	if err != nil || resp.Affected != 1 {
-		t.Fatalf("整批撤回失败: resp=%+v err=%v", resp, err)
-	}
-	back, err := f.svc.GetTriageQueue(ctx, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, g := range back {
-		if g.Cover.ID == firstID {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("撤回延后后条目应回到队列")
-	}
-	if _, err := f.svc.SnoozeItems(ctx, SnoozeItemsRequest{ItemIDs: []string{firstID}, Days: 999}); err == nil {
-		t.Fatal("非法延后天数应拒绝")
-	}
-}
-
 func TestFacadeRediscoverAndDismiss(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

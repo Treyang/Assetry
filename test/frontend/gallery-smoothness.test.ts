@@ -490,7 +490,7 @@ test('021 前端性能改造静态守卫：去死锁队列、分档 v-memo、sha
   assert.ok(!gallery.includes('filter: blur(12px)'), '.media-blurhash 不得保留高开销模糊滤镜')
   assert.ok(!gallery.includes("loading: 'lazy'"), '虚拟化卡片主图不得挂 loading="lazy"')
 
-  for (const rel of ['components/CollectionsFeed.vue', 'components/TriageDeckView.vue', 'components/RediscoverStrip.vue', 'components/SimilarItemsSection.vue']) {
+  for (const rel of ['components/CollectionsFeed.vue', 'components/RediscoverStrip.vue', 'components/SimilarItemsSection.vue']) {
     const src = read(rel)
     assert.ok(src.includes('handleError') && src.includes('onError: handleError'), `${rel} 必须将 DOM onError 接入 useHeldImage().handleError`)
   }

@@ -20,8 +20,8 @@ onMounted(() => {
 onBeforeUnmount(() => { media?.removeEventListener('change', mediaChanged); paceObserver?.disconnect() })
 </script>
 <template>
-  <section class="tree-stage" aria-labelledby="asset-tree-title">
-    <div class="tree-heading"><h2 id="asset-tree-title">资产树</h2><button type="button" class="btn btn-subtle" @click="paused = !paused"><IconSvg :name="paused ? 'play' : 'pause'" />{{ paused ? '继续动态' : '暂停动态' }}</button></div>
+  <section class="tree-stage" aria-label="资产树">
+    <button type="button" class="btn btn-subtle tree-pause-btn" @click="paused = !paused"><IconSvg :name="paused ? 'play' : 'pause'" :size="15" />{{ paused ? '继续动态' : '暂停动态' }}</button>
     <div class="tree-viewport">
       <div class="tree-world" :class="{ 'is-paused': paused || reducedMotion || machinePaused }">
         <svg class="tree-lines" viewBox="0 0 960 520" aria-hidden="true">
@@ -41,9 +41,8 @@ onBeforeUnmount(() => { media?.removeEventListener('change', mediaChanged); pace
   </section>
 </template>
 <style scoped>
-.tree-stage { flex: 1; min-height: 0; overflow: auto; padding: 32px; background: var(--ds-background-primary); display: flex; flex-direction: column; gap: 24px; }
-.tree-heading { display: flex; justify-content: space-between; gap: 24px; align-items: center; max-width: 1040px; width: 100%; margin: 0 auto; }
-.tree-heading h2 { font-size: var(--ds-text-title); line-height: var(--ds-leading-title); font-weight: var(--ds-weight-semibold); letter-spacing: -.02em; margin: 0; text-wrap: balance; }
+.tree-stage { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 32px; background: var(--ds-background-primary); display: flex; flex-direction: column; }
+.tree-pause-btn { position: absolute; top: 16px; right: 16px; z-index: 2; min-height: var(--ds-size-sm); padding: 0 10px; font-size: var(--ds-text-small); gap: 4px; }
 .tree-viewport { position: relative; flex: 1; min-height: 420px; width: 100%; max-width: 1100px; margin: 0 auto; }
 .tree-world { position: absolute; inset: 16px; } .tree-lines { width: 100%; height: 100%; overflow: visible; }
 .ground-line { stroke: var(--ds-border-strong); stroke-width: 1; stroke-dasharray: 2 8; } .trunk { stroke: var(--ds-foreground-primary); stroke-width: 10; stroke-linecap: round; opacity: .68; }

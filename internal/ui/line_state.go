@@ -174,7 +174,9 @@ func (a *AppController) buildLineLayout(screenW float32) LineLayoutResult {
 		}
 		recent = append(recent, LineItemInput{r.UID, line.ItemStyle(r.UID), r.CreatedAtNano, iw, ih, isNote, a.lineGapUIDs[r.UID]})
 	}
-	return LayoutNotchLine(LineLayoutInput{ScreenW: screenW, Entries: entries, Pins: pins, Recent: recent, ClearedAtNano: line.ClearedAt, Dismissed: dismissed, ScrollX: a.lineScroll.X})
+	res := LayoutNotchLine(LineLayoutInput{ScreenW: screenW, Entries: entries, Pins: pins, Recent: recent, ClearedAtNano: line.ClearedAt, Dismissed: dismissed, ScrollX: a.lineScroll.X, FlowSides: a.lineFlowSides})
+	a.lineFlowSides = res.AssignedFlowSides
+	return res
 }
 func (a *AppController) hasLineVisibleContent() bool {
 	if len(a.orderedEnabledEntries()) > 0 {
@@ -319,7 +321,19 @@ func (a *AppController) deleteItemFromLine(item model.AssetItem) {
 	if a.store == nil {
 		return
 	}
+	var fallPl *TilePlacement
+	if a.appReady && !notchReduceMotion() {
+		layout := a.buildLineLayout(posOr(a.lineScreenW, float32(1440)))
+		for i := range layout.Placements {
+			if layout.Placements[i].UID == item.UID && !layout.Placements[i].Falling {
+				pl := layout.Placements[i]
+				fallPl = &pl
+				break
+			}
+		}
+	}
 	finish := func() {
+		when(fallPl != nil, func() { a.startCaptureFall(*fallPl, item) })
 		a.linePendingDeleteUID = ""
 		a.saveLinePrefs(func(l *NotchLinePrefs) { l.Pins = removeString(l.Pins, item.UID) })
 		a.setLineHint("已移入废纸篓，可按 Cmd+Z 撤回")

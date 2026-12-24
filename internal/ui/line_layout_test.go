@@ -423,3 +423,81 @@ func TestLayoutBalancedFlowOverflowNoRecencyGap(t *testing.T) {
 		}
 	}
 }
+
+// 删除单张截图后，其余截图应保持原侧顺位对齐，绝不触发全量左右重排。
+func TestLayoutDeletePreservesOtherItemSides(t *testing.T) {
+	entries := []LineEntryInput{lineTestEntry("builtin:main", TileSizeM), lineTestEntry("builtin:journal", TileSizeM)}
+	items := []LineItemInput{
+		lineTestItem("s0", TileSizeM, 400),
+		lineTestItem("s1", TileSizeM, 300),
+		lineTestItem("s2", TileSizeM, 200),
+		lineTestItem("s3", TileSizeM, 100),
+	}
+	initial := LayoutNotchLine(LineLayoutInput{ScreenW: 1440, Entries: entries, Recent: items})
+	// 初始：s0/s2 在右，s1/s3 在左。
+	if initial.AssignedFlowSides["s0"] != "right" || initial.AssignedFlowSides["s1"] != "left" ||
+		initial.AssignedFlowSides["s2"] != "right" || initial.AssignedFlowSides["s3"] != "left" {
+		t.Fatalf("初始左右分配不符合预期：%v", initial.AssignedFlowSides)
+	}
+
+	// 删除右侧最新图 s0：s2 应留在右侧补位，s1/s3 仍留在左侧原位不动。
+	afterDeleteRight := LayoutNotchLine(LineLayoutInput{
+		ScreenW:   1440,
+		Entries:   entries,
+		Recent:    items[1:],
+		FlowSides: initial.AssignedFlowSides,
+	})
+	if afterDeleteRight.AssignedFlowSides["s1"] != "left" || afterDeleteRight.AssignedFlowSides["s2"] != "right" || afterDeleteRight.AssignedFlowSides["s3"] != "left" {
+		t.Fatalf("删除右侧截图后其余截图不应跨侧重排：%v", afterDeleteRight.AssignedFlowSides)
+	}
+	initS1 := findPlacement(t, initial, "flow:s1")
+	afterS1 := findPlacement(t, afterDeleteRight, "flow:s1")
+	if math.Abs(float64(initS1.Rect.X-afterS1.Rect.X)) > 0.01 {
+		t.Fatalf("删除右侧截图不应移动左侧 s1：before=%v after=%v", initS1.Rect.X, afterS1.Rect.X)
+	}
+	initS0 := findPlacement(t, initial, "flow:s0")
+	afterS2 := findPlacement(t, afterDeleteRight, "flow:s2")
+	if math.Abs(float64(afterS2.Rect.X-initS0.Rect.X)) > 0.01 {
+		t.Fatalf("右侧 s2 应顺位补齐原 s0 位置：got=%v want=%v", afterS2.Rect.X, initS0.Rect.X)
+	}
+
+	// 删除左侧截图 s1：右侧 s2 保持不动，左侧 s3 顺位补齐 s1。
+	afterDeleteLeft := LayoutNotchLine(LineLayoutInput{
+		ScreenW:   1440,
+		Entries:   entries,
+		Recent:    []LineItemInput{items[2], items[3]},
+		FlowSides: afterDeleteRight.AssignedFlowSides,
+	})
+	if afterDeleteLeft.AssignedFlowSides["s2"] != "right" || afterDeleteLeft.AssignedFlowSides["s3"] != "left" {
+		t.Fatalf("删除左侧截图后其余截图不应跨侧重排：%v", afterDeleteLeft.AssignedFlowSides)
+	}
+	afterLeftS2 := findPlacement(t, afterDeleteLeft, "flow:s2")
+	if math.Abs(float64(afterLeftS2.Rect.X-afterS2.Rect.X)) > 0.01 {
+		t.Fatalf("删除左侧截图不应移动右侧 s2：before=%v after=%v", afterS2.Rect.X, afterLeftS2.Rect.X)
+	}
+
+	// 新截图 s4 加入时按当前左右宽度自动均衡落位（左 1 右 1 -> 补右），已有 s2/s3 保持原侧。
+	withNew := LayoutNotchLine(LineLayoutInput{
+		ScreenW:   1440,
+		Entries:   entries,
+		Recent:    []LineItemInput{lineTestItem("s4", TileSizeM, 500), items[2], items[3]},
+		FlowSides: afterDeleteLeft.AssignedFlowSides,
+	})
+	if withNew.AssignedFlowSides["s2"] != "right" || withNew.AssignedFlowSides["s3"] != "left" {
+		t.Fatalf("新增截图不应改变已有截图侧别：%v", withNew.AssignedFlowSides)
+	}
+	if withNew.AssignedFlowSides["s4"] != "right" {
+		t.Fatalf("等宽时新增 s4 应优先落右侧，实际=%q", withNew.AssignedFlowSides["s4"])
+	}
+
+	// 单侧较空（左 0 右 2）时新增截图应补齐较空左侧，同时旧截图仍留在右侧不动。
+	uneven := LayoutNotchLine(LineLayoutInput{
+		ScreenW:   1440,
+		Entries:   entries,
+		Recent:    []LineItemInput{lineTestItem("s5", TileSizeM, 600), items[0], items[2]},
+		FlowSides: map[string]string{"s0": "right", "s2": "right"},
+	})
+	if uneven.AssignedFlowSides["s0"] != "right" || uneven.AssignedFlowSides["s2"] != "right" || uneven.AssignedFlowSides["s5"] != "left" {
+		t.Fatalf("左侧较空时新增 s5 应补左且旧图留右：%v", uneven.AssignedFlowSides)
+	}
+}

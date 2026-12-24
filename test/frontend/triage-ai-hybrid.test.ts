@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  isTriageInputTarget, nextTriageIndex, popTriageUndo, pushTriageUndo, reduceTriageKey,
-} from '../../frontend/src/utils/triage.ts'
-import {
   cancelHybridSearch, createHybridSearchState, flushHybridSearch,
   HYBRID_KEYWORD_DELAY_MS, HYBRID_SEMANTIC_DELAY_MS, isCurrentHybridResponse,
   tickHybridSearch, updateHybridSearch,
@@ -11,56 +8,6 @@ import {
 import {
   appendAIActionNote, appendAIOutput, buildAIActionNoteDiff, insertAIOutput,
 } from '../../frontend/src/utils/aiActions.ts'
-
-const baseCtx = {
-  active: true, modalOpen: false, editing: false, hasCurrent: true,
-  currentItemId: 'item-42', canUndo: true, readOnly: false,
-}
-
-test('triage: P/H/J/K/Arrow/Space/Cmd+Z 归约与输入法/50ms 组字保护/输入框/弹窗屏蔽', () => {
-  assert.deepEqual(reduceTriageKey({ key: 'p' }, baseCtx), { kind: 'keep', itemId: 'item-42' })
-  assert.deepEqual(reduceTriageKey({ key: 'H' }, baseCtx), { kind: 'snooze', itemId: 'item-42', days: 3 })
-  assert.deepEqual(reduceTriageKey({ key: 'j' }, baseCtx), { kind: 'next' })
-  assert.deepEqual(reduceTriageKey({ key: 'ArrowRight' }, baseCtx), { kind: 'next' })
-  assert.deepEqual(reduceTriageKey({ key: 'k' }, baseCtx), { kind: 'previous' })
-  assert.deepEqual(reduceTriageKey({ key: 'ArrowLeft' }, baseCtx), { kind: 'previous' })
-  assert.deepEqual(reduceTriageKey({ key: ' ' }, baseCtx), { kind: 'preview' })
-  assert.deepEqual(reduceTriageKey({ key: 'z', metaKey: true }, baseCtx), { kind: 'undo' })
-
-  // IME 组字、50ms 结束窗口、输入框焦点与模态开启必须屏蔽全部单键
-  assert.deepEqual(reduceTriageKey({ key: 'p', isComposing: true }, baseCtx), { kind: 'ignored' })
-  assert.deepEqual(reduceTriageKey({ key: 'p', keyCode: 229 }, baseCtx), { kind: 'ignored' })
-  assert.deepEqual(
-    reduceTriageKey({ key: 'p' }, { ...baseCtx, compositionEndedAt: 1000, eventTimeStamp: 1020 }),
-    { kind: 'ignored' },
-  )
-  assert.deepEqual(reduceTriageKey({ key: 'p' }, { ...baseCtx, editing: true }), { kind: 'ignored' })
-  assert.deepEqual(reduceTriageKey({ key: 'h' }, { ...baseCtx, modalOpen: true }), { kind: 'ignored' })
-  assert.equal(isTriageInputTarget({ tagName: 'INPUT' }), true)
-  assert.equal(isTriageInputTarget({ tagName: 'TEXTAREA' }), true)
-  assert.equal(isTriageInputTarget({ isContentEditable: true }), true)
-  assert.equal(isTriageInputTarget({ tagName: 'DIV' }), false)
-
-  // 只读态返回 readonly 提示而非执行写操作，浏览键保持可用
-  assert.deepEqual(reduceTriageKey({ key: 'p' }, { ...baseCtx, readOnly: true }), { kind: 'readonly' })
-  assert.deepEqual(reduceTriageKey({ key: 'h' }, { ...baseCtx, readOnly: true }), { kind: 'readonly' })
-  assert.deepEqual(reduceTriageKey({ key: 'j' }, { ...baseCtx, readOnly: true }), { kind: 'next' })
-})
-
-test('triage: 游标边界与撤回栈 LIFO 和容量上限', () => {
-  assert.equal(nextTriageIndex(0, 3, -1), 0)
-  assert.equal(nextTriageIndex(0, 3, 1), 1)
-  assert.equal(nextTriageIndex(2, 3, 1), 2)
-  assert.equal(nextTriageIndex(0, 0, 1), 0)
-
-  let stack = pushTriageUndo([], { kind: 'asset', itemIds: ['1'], prevIndex: 0 }, 2)
-  stack = pushTriageUndo(stack, { kind: 'snooze', itemIds: ['2'], prevIndex: 1 }, 2)
-  stack = pushTriageUndo(stack, { kind: 'asset', itemIds: ['3'], prevIndex: 2 }, 2)
-  assert.equal(stack.length, 2)
-  const first = popTriageUndo(stack)
-  assert.deepEqual(first.entry, { kind: 'asset', itemIds: ['3'], prevIndex: 2 })
-  assert.equal(first.stack.length, 1)
-})
 
 test('hybridSearch: 120ms 关键词首出 + 300ms 语义重排 + 回车直达 + 过期丢弃', () => {
   let state = createHybridSearchState()
