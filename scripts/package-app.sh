@@ -3,7 +3,7 @@
 # 能力：
 #   1. 构建 Vue 3 前端产物（frontend/dist/）、纯 Go 主程序（CGO_ENABLED=0，零 selftest）、Swift release 版 assetry-ocr-helper；
 #   2. 使用 macOS 原生 Swift CoreGraphics + sips + iconutil 生成高分 AppIcon.icns（零外部依赖）；
-#   3. 组装标准 dist/Assetry.app（Contents/Info.plist + MacOS/assetry + MacOS/assetry-ocr-helper + Resources/AppIcon.icns）；
+#   3. 组装标准 dist/Assetry.app（Contents/Info.plist + MacOS/assetry + MacOS/assetry-ocr-helper + Resources/AppIcon.icns、LICENSE.txt、ThirdPartyNotices.txt）；
 #   4. 校验 Info.plist、零 selftest 隔离与本地 ad-hoc 签名（codesign --force --deep --sign -）；
 #   5. 传入 --install 时安全替换安装到 /Applications/Assetry.app。
 #
@@ -262,6 +262,8 @@ iconutil -c icns "$ICONSET_DIR" -o "$STAGED_APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/bin/assetry" "$STAGED_APP/Contents/MacOS/assetry"
 cp "$HELPER_BIN" "$STAGED_APP/Contents/MacOS/assetry-ocr-helper"
 cp "$SQLITE_DYLIB" "$STAGED_APP/Contents/Frameworks/libSqlitecore.dylib"
+cp "$ROOT/LICENSE" "$STAGED_APP/Contents/Resources/LICENSE.txt"
+cp "$ROOT/NOTICE" "$STAGED_APP/Contents/Resources/ThirdPartyNotices.txt"
 chmod 755 "$STAGED_APP/Contents/MacOS/assetry" "$STAGED_APP/Contents/MacOS/assetry-ocr-helper" "$STAGED_APP/Contents/Frameworks/libSqlitecore.dylib"
 
 cat >"$STAGED_APP/Contents/Info.plist" <<PLIST
@@ -304,6 +306,8 @@ cat >"$STAGED_APP/Contents/Info.plist" <<PLIST
 PLIST
 
 plutil -lint "$STAGED_APP/Contents/Info.plist" >/dev/null
+cmp -s "$ROOT/LICENSE" "$STAGED_APP/Contents/Resources/LICENSE.txt"
+cmp -s "$ROOT/NOTICE" "$STAGED_APP/Contents/Resources/ThirdPartyNotices.txt"
 
 echo "==> [5/5] 本地 ad-hoc 签名并落位成品"
 codesign --force --deep --sign - "$STAGED_APP"

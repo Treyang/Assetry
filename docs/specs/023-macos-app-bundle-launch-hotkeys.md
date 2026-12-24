@@ -6,7 +6,7 @@
 
 把 `assetry` 从「命令行敲 `./bin/assetry` 运行」推进为「能直接装进 `/Applications/Assetry.app`、开机静默驻留顶部刘海、在任意应用里按全局快捷键随手呼出」的真 macOS 日常桌面应用：
 
-1. **一键本地 `.app` 打包脚本（`scripts/package-app.sh`）**：编译前端、纯 Go 主程序（默认标签，零自测入口）与 Swift release 版 `assetry-ocr-helper`，用系统原生工具生成应用图标（`AppIcon.icns`），组装标准 `dist/Assetry.app`（`Contents/Info.plist` + 内嵌 `MacOS/assetry-ocr-helper`）并做本地 ad-hoc 签名；提供 `--install` 参数将成品安全装入 `/Applications/Assetry.app`。
+1. **一键本地 `.app` 打包脚本（`scripts/package-app.sh`）**：编译前端、纯 Go 主程序（默认标签，零自测入口）与 Swift release 版 `assetry-ocr-helper`，用系统原生工具生成应用图标（`AppIcon.icns`），组装标准 `dist/Assetry.app`（`Contents/Info.plist` + 内嵌 `MacOS/assetry-ocr-helper` + `Resources/LICENSE.txt` + `Resources/ThirdPartyNotices.txt`）并做本地 ad-hoc 签名；提供 `--install` 参数将成品安全装入 `/Applications/Assetry.app`。
 2. **单实例护栏 + 开机静默自启**：通过 `mygo` 原生单实例锁防重复双开（重复点击图标自动唤起已有窗口），并在设置页「通用」分区提供「开机自动启动」开关（底层走 macOS 13+ 原生登录项 `SMAppService`，无需辅助功能权限）；系统登录自动启动时**仅静默驻留顶部刘海，不弹主窗口**。
 3. **3 项可配置全局快捷键**：基于 `mygo.GlobalShortcut`（零辅助功能 TCC 权限）默认注册：
    - `⌘⇧K`（`CmdOrCtrl+Shift+K`）：随时呼出/收起「迷你快搜」浮窗
@@ -32,6 +32,6 @@
 
 - [x] Go 单测（快捷键校验/去重/冲突/静默登录启动/单实例参数/偏好持久化）与前端纯逻辑单测（快捷键格式化、键盘录入、冲突校验）全部通过，`-race` 无竞态；
 - [x] `./scripts/verify.sh` 11 步 + 全量架构安全守卫 + `-race` 全部通过；
-- [x] `./scripts/package-app.sh` 产出完整 `dist/Assetry.app`（含 `Contents/Frameworks/libSqlitecore.dylib`、`Contents/MacOS/assetry-ocr-helper`、`Contents/Resources/AppIcon.icns`），通过 `plutil -lint`、`codesign --verify --deep --strict`、内嵌 `assetry-ocr-helper --serve` 握手与隔离 `HOME` 实机 GUI 验收（含截图核查设置页「常驻与全局快捷键」区），零残留进程且宿主机 `com.apple.screencapture` 零污染；
+- [x] `./scripts/package-app.sh` 产出完整 `dist/Assetry.app`（含 `Contents/Frameworks/libSqlitecore.dylib`、`Contents/MacOS/assetry-ocr-helper`、`Contents/Resources/AppIcon.icns`、`Contents/Resources/LICENSE.txt`、`Contents/Resources/ThirdPartyNotices.txt`），通过 `plutil -lint`、`codesign --verify --deep --strict`、内嵌 `assetry-ocr-helper --serve` 握手与隔离 `HOME` 实机 GUI 验收（含截图核查设置页「常驻与全局快捷键」区），零残留进程且宿主机 `com.apple.screencapture` 零污染；
 - [x] 按秋老师拍板将验收通过的成品安装至 `/Applications/Assetry.app` 并核验签名、内嵌 Helper 与设置页实机呈现；
 - [x] 更新 `docs/architecture.md`、`docs/progress.md`、`README.md` 与 AOCI 索引。

@@ -3,7 +3,8 @@ assetry 第三方致谢
 本项目挂线刘海的交互形态（细挂绳几何、展开热区、下落/悬停动效参数、衣夹卡片
 比例与全屏避让做法）曾只读审计开源项目 Tendedero 的公开源码并据此校准参数。
 审计过程不复制代码、不使用其名称与图标资源；全部实现为 assetry 原创命名、
-原创矢量绘制与 Go mygo/ui 代码。特此按 MIT 协议致谢：
+原创矢量绘制与 Go mygo/ui 代码。特此按 MIT 协议致谢（上游：https://github.com/alejandrobujan/tendedero）。
+assetry 为独立的非官方实现，与 Tendedero 原作者不存在隶属关系，亦未获得其背书。
 
 Tendedero
 Copyright (c) 2026 Alejandro Buján

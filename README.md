@@ -15,7 +15,7 @@ macOS 优先的原生轻量灵感与本地资产管家——融合「屏幕顶�
 # 一键全量构建与自检（Go 格式/构建/单测/-race/迁移自检 + Swift Helper + 架构安全守卫 + 前端 80 项与扩展单测）
 ./scripts/verify.sh
 
-# 打包本地 macOS .app（产物落位 dist/Assetry.app，内嵌 Swift Helper 与 libSqlitecore.dylib）
+# 打包本地 macOS .app（产物落位 dist/Assetry.app，内嵌 Swift Helper、libSqlitecore.dylib 与许可/致谢文件）
 ./scripts/package-app.sh
 
 # 打包并安装到 /Applications/Assetry.app（可配合设置页开启「开机自动启动」）
@@ -54,3 +54,7 @@ CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry
 3. 点扩展图标里的「连接 assetry」，assetry 主窗会弹出确认卡，点「允许连接」。之后网页右键「发送到 assetry」可以收集链接、文字和图片到独立收藏夹；打开 X 书签页会自动被动同步。
 
 端口默认在 `41627..41646` 区间动态探测并与扩展自动握手（校验 `auth_proof`）；如需锁定固定端口，可用环境变量 `ASSETRY_BRIDGE_PORT` 覆盖并在扩展弹窗填入同一端口。在独立设置窗「通用」分区或应用菜单可重新配对或断开浏览器扩展连接。
+
+## 开源许可
+
+本项目原创代码按 [MIT License](LICENSE) 开源；第三方参考、字体与致谢声明见 [NOTICE](NOTICE)。打包生成的 `.app` 内同时附带 `Contents/Resources/LICENSE.txt` 与 `Contents/Resources/ThirdPartyNotices.txt`。

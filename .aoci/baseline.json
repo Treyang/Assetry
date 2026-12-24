@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-04T18:31:07Z",
-  "updated_at": "2026-12-20T03:29:35Z",
+  "updated_at": "2026-12-24T10:55:56Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -21,23 +21,29 @@
       "size": 24729,
       "normalized_sha256": "fe61919a946b8bbdf223448a20af9e459e2e451a0b8ab0fd68cddc21110f970d"
     },
+    "LICENSE": {
+      "role": "index",
+      "sha256": "5dfc3b9d2154ca13097e57f09b0c13380371e9a946ac45b9e45b9836ef039a62",
+      "size": 1301,
+      "normalized_sha256": "5dfc3b9d2154ca13097e57f09b0c13380371e9a946ac45b9e45b9836ef039a62"
+    },
     "NOTICE": {
       "role": "index",
-      "sha256": "da6785f9caa6849584121dd4080f9271173fc2f601e58311a53faee2933c7069",
-      "size": 2315,
-      "normalized_sha256": "da6785f9caa6849584121dd4080f9271173fc2f601e58311a53faee2933c7069"
+      "sha256": "067ed0fbe1ddc74d1c2ec64338b50beb316cfa54372cddba010e608de6937f10",
+      "size": 2483,
+      "normalized_sha256": "067ed0fbe1ddc74d1c2ec64338b50beb316cfa54372cddba010e608de6937f10"
     },
     "README.md": {
       "role": "index",
-      "sha256": "8a46892809fb46163545f856a8bbfb708b76f1b593aaf42a62d6ba11c89941ed",
-      "size": 4983,
-      "normalized_sha256": "8a46892809fb46163545f856a8bbfb708b76f1b593aaf42a62d6ba11c89941ed"
+      "sha256": "a6b9f5449bce360a125fe891316c07832cf2134bf9e85685bd1f7fb3969a5e01",
+      "size": 5263,
+      "normalized_sha256": "a6b9f5449bce360a125fe891316c07832cf2134bf9e85685bd1f7fb3969a5e01"
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "d0f87f6a40ed98fabb920a0634872142d61b6f9a299562376e98eff54144cefb",
-      "size": 138728,
-      "normalized_sha256": "d0f87f6a40ed98fabb920a0634872142d61b6f9a299562376e98eff54144cefb"
+      "sha256": "c80c15bd583517e1ccf0850dbb84c8f3cdec7e5fd4baa7670d5a7c2dae2f00d2",
+      "size": 138988,
+      "normalized_sha256": "c80c15bd583517e1ccf0850dbb84c8f3cdec7e5fd4baa7670d5a7c2dae2f00d2"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -134,9 +140,9 @@
     },
     "docs/architecture.md": {
       "role": "index",
-      "sha256": "86f89a7d3f325927c0a69536de8e8209285f346046ba45f9d9e6384207fec047",
-      "size": 95398,
-      "normalized_sha256": "86f89a7d3f325927c0a69536de8e8209285f346046ba45f9d9e6384207fec047"
+      "sha256": "64e13dc65c541a78c6faa85a179668ed09e9cc9f2a1800cd06b5adf6e7c776b9",
+      "size": 95622,
+      "normalized_sha256": "64e13dc65c541a78c6faa85a179668ed09e9cc9f2a1800cd06b5adf6e7c776b9"
     },
     "docs/prd.md": {
       "role": "index",
@@ -146,9 +152,9 @@
     },
     "docs/progress.md": {
       "role": "index",
-      "sha256": "7e28eb803eacb56f5ede355de8931e96cc01bf2d70a3dd47fd0fb6fe1b3e81e7",
-      "size": 35165,
-      "normalized_sha256": "7e28eb803eacb56f5ede355de8931e96cc01bf2d70a3dd47fd0fb6fe1b3e81e7"
+      "sha256": "7b48f55bdda197ddf05764de932125588ed64db9b32833ae123b8195ecd64606",
+      "size": 35279,
+      "normalized_sha256": "7b48f55bdda197ddf05764de932125588ed64db9b32833ae123b8195ecd64606"
     },
     "docs/references/competitors-repos.json": {
       "role": "index",
@@ -326,9 +332,9 @@
     },
     "docs/specs/023-macos-app-bundle-launch-hotkeys.md": {
       "role": "index",
-      "sha256": "1ed0e6526ca0a97f795fde12164c3a677db71fc29e8f1be01108795bce68f0b6",
-      "size": 4453,
-      "normalized_sha256": "1ed0e6526ca0a97f795fde12164c3a677db71fc29e8f1be01108795bce68f0b6"
+      "sha256": "dcd1f9d227f9731e66ef5afde64d16cb2024176087c9e1d8d28b94b0b0bceda0",
+      "size": 4595,
+      "normalized_sha256": "dcd1f9d227f9731e66ef5afde64d16cb2024176087c9e1d8d28b94b0b0bceda0"
     },
     "docs/specs/024-tendedero-clothesline-redesign.md": {
       "role": "index",
@@ -2871,9 +2877,9 @@
     },
     "scripts/package-app.sh": {
       "role": "index",
-      "sha256": "e7ec70c37a60d4f4687d44775464ccb98ae7619159388d1df999ccc7e591a859",
-      "size": 12462,
-      "normalized_sha256": "e7ec70c37a60d4f4687d44775464ccb98ae7619159388d1df999ccc7e591a859"
+      "sha256": "a39c4882eb604f595ca8bd04d3eb4532a9354ac66e2cce60c39d6339c8507d87",
+      "size": 12782,
+      "normalized_sha256": "a39c4882eb604f595ca8bd04d3eb4532a9354ac66e2cce60c39d6339c8507d87"
     },
     "scripts/smoke-test.sh": {
       "role": "observe",

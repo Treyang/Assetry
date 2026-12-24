@@ -577,7 +577,7 @@ flowchart LR
 
 - **本地 `.app` 自包含打包（`scripts/package-app.sh`）**：
   - 依次构建 `frontend/dist`、默认标签 `CGO_ENABLED=0` 主二进制（严禁 `-trimpath` 与 `selftest` 符号）与 Swift release 版 `assetry-ocr-helper`；
-  - 用系统原生 Swift CoreGraphics + `sips` + `iconutil` 生成 `AppIcon.icns`，并按 `mygo-plugin.json` 校验 SHA-256 后将原生 `libSqlitecore.dylib` 打入 `Contents/Frameworks/`（确保 `.app` 打包态零缓存/零网络依赖）；
+  - 用系统原生 Swift CoreGraphics + `sips` + `iconutil` 生成 `AppIcon.icns`，并按 `mygo-plugin.json` 校验 SHA-256 后将原生 `libSqlitecore.dylib` 打入 `Contents/Frameworks/`（确保 `.app` 打包态零缓存/零网络依赖）；根目录 `LICENSE` 与 `NOTICE` 同步打入 `Contents/Resources/LICENSE.txt` 与 `Contents/Resources/ThirdPartyNotices.txt` 并在签名前逐字节比对，保证二进制分发随附 MIT 版权许可与第三方致谢；
   - 经 `plutil -lint`、`codesign --force --deep --sign -`、内嵌 `--check` 与 `--serve` ping 握手校验，支持 `--install` 安全安装至 `/Applications/Assetry.app`（运行态防覆盖拦截）。
 - **单实例护栏与开机静默常驻（`cmd/assetry/main.go`、`internal/ui/app.go`、`internal/ui/hotkeys.go`）**：
   - 通过 `mygo.App.RequestSingleInstanceLock()` + `OnSecondInstance` 拦截重复启动并唤醒已有主窗；隔离冒烟脚本传 `ASSETRY_ALLOW_MULTI_INSTANCE=1` 跳过单实例锁，避免与生产 `/Applications/Assetry.app` 冲突；
