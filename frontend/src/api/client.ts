@@ -5,11 +5,11 @@ import type {
   DesktopIntegrationStatusDTO, EmbeddingStatusDTO, EnablePluginReq, ExportResultDTO, FileChangedEvent, FileDropPayload,
   GetSimilarItemsReq, HotkeysPrefsDTO, IngestDroppedFilesReq, ItemDetailDTO, ItemGroupDTO, LineFilterEvent,
   MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, NotchEntryDescriptorDTO, NotchLinePrefsDTO, OpenItemReq,
-  OpenPluginPageEvent, PaceChangedEvent, PluginInfoDTO, PluginPageCloseEvent, PluginPageResizeEvent, PluginSlotReq,
+  OpenPluginPageEvent, OverlayToastDTO, PaceChangedEvent, PluginInfoDTO, PluginPageCloseEvent, PluginPageResizeEvent, PluginSlotReq,
   PreferencesDTO, RelocateMountReq, RemoveTagReq, RenameItemReq, RenderMarkdownReq, RunAIActionReq, RunAIActionResp,
   SaveAIActionMarkdownReq, SaveCollectionReq, SaveTextFileReq, SearchReq, SearchResp, SetCaptureTakeoverReq,
   SetMountPluginViewReq, SetOpenAtLoginReq, SetThumbPriorityReq, SetTierReq, SmartViewPreset,
-  TextFileDTO, TileSize, TileSkin, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
+  TextFileDTO, TileSize, TileSkin, ToastActionEvent, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
 } from '../types/ipc'
 
 export class DesktopDisconnectedError extends Error {
@@ -182,6 +182,7 @@ export const assetryClient = {
   setMountPluginView: (req: SetMountPluginViewReq) => callVoid('SetMountPluginView', '切换文件夹插件视图', req),
   getMountPluginView: async (mountUid: string) => { if (!isDesktopConnected()) return ''; const r = await callDesktop<string>('GetMountPluginView', '读取文件夹插件视图绑定', mountUid); return typeof r === 'string' ? r : '' },
   async setPluginSlot(req: PluginSlotReq) { if (isDesktopConnected()) { try { await callVoid('SetPluginSlot', '上报插件槽矩形', req) } catch {} } },
+  async setOverlayToasts(toasts: OverlayToastDTO[]) { if (isDesktopConnected()) { try { await callVoid('SetOverlayToasts', '同步顶层提示', toasts) } catch {} } },
   getCaptureStatus: async () => isDesktopConnected() ? { ...EMPTY_CAPTURE_STATUS, ...(await callDesktop<CaptureStatusDTO>('GetCaptureStatus', '读取截屏接管状态')) } : structuredClone(EMPTY_CAPTURE_STATUS),
   setCaptureTakeover: async (req: SetCaptureTakeoverReq) => ({ ...EMPTY_CAPTURE_STATUS, ...(await callDesktop<CaptureStatusDTO>('SetCaptureTakeover', '切换截屏接管', req)) }),
   restoreScreencaptureNow: async () => ({ ...EMPTY_CAPTURE_STATUS, ...(await callDesktop<CaptureStatusDTO>('RestoreScreencaptureNow', '还原系统截图位置')) }),
@@ -203,6 +204,7 @@ export const assetryClient = {
   onOpenPluginPage: (h: (e: OpenPluginPageEvent) => void) => onEvent('assetry:open-plugin-page', (raw) => { const v = raw as Partial<OpenPluginPageEvent> | null; const pid = typeof v?.pluginId === 'string' ? v.pluginId.trim() : ''; if (pid) h({ pluginId: pid, pageId: typeof v?.pageId === 'string' ? v.pageId.trim() : '', page: typeof v?.page === 'string' ? v.page.trim() : '' }) }),
   onPluginPageClose: (h: (e: PluginPageCloseEvent) => void) => onEvent('assetry:plugin-page-close', (raw) => { const pid = typeof (raw as Partial<PluginPageCloseEvent> | null)?.pluginId === 'string' ? (raw as Partial<PluginPageCloseEvent>).pluginId!.trim() : ''; if (pid) h({ pluginId: pid }) }),
   onPluginPageResize: (h: (e: PluginPageResizeEvent) => void) => onEvent('assetry:plugin-page-resize', (raw) => { const v = raw as Partial<PluginPageResizeEvent> | null; const pid = typeof v?.pluginId === 'string' ? v.pluginId.trim() : ''; const ht = Number(v?.height); if (pid && Number.isFinite(ht) && ht > 0) h({ pluginId: pid, height: Math.round(ht) }) }),
+  onToastAction: (h: (e: ToastActionEvent) => void) => onEvent('assetry:toast-action', (raw) => { const v = raw as Partial<ToastActionEvent> | null; const id = Number(v?.id); if ((v?.action === 'dismiss' || v?.action === 'undo') && Number.isFinite(id) && id > 0) h({ action: v.action, id }) }),
   onLineFilter: (h: (e: LineFilterEvent) => void) => onEvent('assetry:line-filter', (raw) => h({ filter: (raw as Partial<LineFilterEvent> | null)?.filter === 'pins' ? 'pins' : 'recent' })),
   onPaceChanged: (h: (e: PaceChangedEvent) => void) => onEvent('assetry:pace-changed', (raw) => {
     const v = raw as Partial<PaceChangedEvent> | null

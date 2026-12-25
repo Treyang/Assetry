@@ -395,6 +395,7 @@ html, body {
 .dd-status { margin-left: auto; font-size: var(--dd-text-mini); color: var(--dsw-alias-label-tertiary); }
 .dd-status.is-dirty { color: var(--dsw-alias-state-warn-label); }
 .dd-status.is-error { color: var(--dsw-alias-state-error-primary); }
+.dd-weather-slot { display: inline-flex; align-items: center; }
 .dd-weather {
   display: inline-flex;
   align-items: center;

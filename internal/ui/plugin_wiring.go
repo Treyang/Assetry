@@ -39,9 +39,15 @@ var (
 type pluginSlotState struct {
 	PluginID, PageID, Page, ItemID, MountUID string
 	X, Y, Width, Height                      float64
+	Radii                                    [4]float64
 	Visible                                  bool
 	HiddenSince                              time.Time
 }
+
+func pluginSlotContains(st pluginSlotState, x, y float64) bool {
+	return st.Visible && st.Width > 0 && st.Height > 0 && x >= st.X && x <= st.X+st.Width && y >= st.Y && y <= st.Y+st.Height
+}
+
 type pluginProtocolDispatcher struct{ ctrl *AppController }
 type pluginHostBackend struct{ ctrl *AppController }
 type pluginPageNotifyPayload struct {
@@ -584,7 +590,7 @@ func (a *AppController) setPluginSlot(req facade.PluginSlotRequest) {
 	)
 	withLock(&a.pluginSlotMu, func() {
 		prev = a.pluginSlot
-		st = pluginSlotState{PluginID: strings.TrimSpace(req.PluginID), PageID: strings.TrimSpace(req.PageID), Page: strings.TrimSpace(req.Page), ItemID: strings.TrimSpace(req.ItemID), MountUID: strings.TrimSpace(req.MountUID), X: req.X, Y: req.Y, Width: req.Width, Height: req.Height}
+		st = pluginSlotState{PluginID: strings.TrimSpace(req.PluginID), PageID: strings.TrimSpace(req.PageID), Page: strings.TrimSpace(req.Page), ItemID: strings.TrimSpace(req.ItemID), MountUID: strings.TrimSpace(req.MountUID), X: req.X, Y: req.Y, Width: req.Width, Height: req.Height, Radii: req.Radii}
 		st.Visible = req.Visible && req.Width > 0 && req.Height > 0 && st.PluginID != "" && st.Page != ""
 		st.HiddenSince = pick(st.Visible, time.Time{}, pick(prev.PluginID == st.PluginID && prev.Page == st.Page && !prev.HiddenSince.IsZero(), prev.HiddenSince, now))
 		a.pluginSlot = st
@@ -641,7 +647,7 @@ func (a *AppController) ensurePluginSlotWebViewLocked(pluginID, pageID, pageRel 
 		return a.pluginSlotWV
 	}
 	a.destroyPluginSlotLocked()
-	bgColor := pick(a.pluginHostInfo().Theme == "dark", "#1A1A1A", "#F7F5F0")
+	bgColor := pick(a.pluginHostInfo().Theme == "dark", "#090A0D", "#FFFFFF")
 	if pluginID == plugin.BuiltinDiaryID {
 		bgColor = pick(a.pluginHostInfo().Theme == "dark", "#1A1A1A", "#FFFFFF")
 	}
@@ -687,6 +693,21 @@ func (a *AppController) pluginSlotSnapshot() (pluginSlotState, *mygo.WebView) {
 	defer a.pluginSlotMu.Unlock()
 	return a.pluginSlot, a.pluginSlotWV
 }
+func (a *AppController) setOverlayToasts(toasts []facade.OverlayToastDTO) {
+	withLock(&a.pluginSlotMu, func() {
+		if len(toasts) == 0 {
+			a.overlayToasts = nil
+			return
+		}
+		a.overlayToasts = slices.Clone(toasts)
+	})
+	when(winAlive(a.vueWin), func() { a.vueWin.Invalidate() })
+}
+func (a *AppController) overlayToastsSnapshot() []facade.OverlayToastDTO {
+	a.pluginSlotMu.Lock()
+	defer a.pluginSlotMu.Unlock()
+	return slices.Clone(a.overlayToasts)
+}
 func marshalPluginNotify(payload any) json.RawMessage {
 	if data, err := json.Marshal(payload); err == nil {
 		return data
@@ -721,4 +742,41 @@ func (a *AppController) notifyPluginAssetsChanged(reason string) {
 	if mgr := a.currentPluginManager(); mgr != nil && mgr.IsEnabled(st.PluginID) && mgr.HasGrantedPermission(st.PluginID, plugin.PermAssetsRead) {
 		a.emitToPluginSlot("assets.changed", map[string]any{"reason": reason})
 	}
+}
+func (a *AppController) handleDiaryFileDrop(paths []string, localX, localY float64) {
+	if a == nil || len(paths) == 0 {
+		return
+	}
+	mgr := a.currentPluginManager()
+	if mgr == nil || !mgr.IsEnabled(plugin.BuiltinDiaryID) {
+		return
+	}
+	go func() {
+		saved := make([]string, 0, len(paths))
+		errs := make([]string, 0)
+		for _, p := range paths {
+			rel, _, err := mgr.SaveDiaryAssetFile(p)
+			if err != nil {
+				msg := strings.TrimPrefix(err.Error(), "bad_request: ")
+				errs = append(errs, filepath.Base(p)+"："+msg)
+				continue
+			}
+			saved = append(saved, rel)
+		}
+		a.dispatchPlugin(func() {
+			st, wv := a.pluginSlotSnapshot()
+			if st.PluginID != plugin.BuiltinDiaryID || !st.Visible || !wvAlive(wv) {
+				if len(errs) > 0 {
+					a.notifyVueNotice(strings.Join(errs, "；"))
+				}
+				return
+			}
+			a.emitToPluginSlot("diary.drop-assets", map[string]any{
+				"x":      localX,
+				"y":      localY,
+				"paths":  saved,
+				"errors": errs,
+			})
+		})
+	}()
 }

@@ -496,17 +496,23 @@ type (
 		MountUID string `json:"mountUid"`
 		ViewKey  string `json:"viewKey"`
 	}
+	OverlayToastDTO struct {
+		ID       int64  `json:"id"`
+		Message  string `json:"message"`
+		ShowUndo bool   `json:"showUndo,omitempty"`
+	}
 	PluginSlotRequest struct {
-		PluginID string  `json:"pluginId"`
-		PageID   string  `json:"pageId"`
-		Page     string  `json:"page"`
-		ItemID   string  `json:"itemId,omitempty"`
-		MountUID string  `json:"mountUid,omitempty"`
-		X        float64 `json:"x"`
-		Y        float64 `json:"y"`
-		Width    float64 `json:"width"`
-		Height   float64 `json:"height"`
-		Visible  bool    `json:"visible"`
+		PluginID string     `json:"pluginId"`
+		PageID   string     `json:"pageId"`
+		Page     string     `json:"page"`
+		ItemID   string     `json:"itemId,omitempty"`
+		MountUID string     `json:"mountUid,omitempty"`
+		X        float64    `json:"x"`
+		Y        float64    `json:"y"`
+		Width    float64    `json:"width"`
+		Height   float64    `json:"height"`
+		Radii    [4]float64 `json:"radii,omitempty"`
+		Visible  bool       `json:"visible"`
 	}
 	SetThumbPriorityRequest struct {
 		ItemIDs []string `json:"itemIds"`

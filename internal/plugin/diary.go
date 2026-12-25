@@ -55,6 +55,10 @@ var (
 		"svg":  "image/svg+xml",
 		"bmp":  "image/bmp",
 		"avif": "image/avif",
+		"heic": "image/heic",
+		"heif": "image/heif",
+		"tif":  "image/tiff",
+		"tiff": "image/tiff",
 	}
 	diaryGranularities = map[string]bool{"year": true, "month": true, "week": true}
 	diaryErrBadRequest = errors.New("bad_request")
@@ -969,17 +973,16 @@ func diaryRandomToken4() string {
 	return string(b[:])
 }
 
-func (s *diaryService) saveAsset(name, b64 string) (string, int, error) {
+func (s *diaryService) saveAssetBytes(name string, raw []byte) (string, int, error) {
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
 	if _, ok := diaryAssetMimeTypes[ext]; !ok {
-		return "", 0, fmt.Errorf("%w: 只支持 png / jpg / gif / webp / svg / bmp / avif", diaryErrBadRequest)
-	}
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
-	if err != nil {
-		return "", 0, fmt.Errorf("%w: 图片 base64 解码失败", diaryErrBadRequest)
+		return "", 0, fmt.Errorf("%w: 暂仅支持 png / jpg / gif / webp / svg / bmp / avif / heic / tiff 图片", diaryErrBadRequest)
 	}
 	if len(raw) == 0 {
 		return "", 0, fmt.Errorf("%w: 图片内容为空", diaryErrBadRequest)
+	}
+	if len(raw) > diaryMaxAssetBody {
+		return "", 0, fmt.Errorf("%w: 图片超过 24 MiB 上限", diaryErrBadRequest)
 	}
 	s.mu.Lock()
 	dir := s.dir
@@ -991,6 +994,43 @@ func (s *diaryService) saveAsset(name, b64 string) (string, int, error) {
 		return "", 0, err
 	}
 	return diaryAssetDir + "/" + file, len(raw), nil
+}
+
+func (s *diaryService) saveAsset(name, b64 string) (string, int, error) {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
+	if err != nil {
+		return "", 0, fmt.Errorf("%w: 图片 base64 解码失败", diaryErrBadRequest)
+	}
+	return s.saveAssetBytes(name, raw)
+}
+
+func (s *diaryService) SaveAssetFile(absPath string) (string, int, error) {
+	p := strings.TrimSpace(absPath)
+	if p == "" {
+		return "", 0, fmt.Errorf("%w: 文件路径为空", diaryErrBadRequest)
+	}
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(p), "."))
+	if _, ok := diaryAssetMimeTypes[ext]; !ok {
+		return "", 0, fmt.Errorf("%w: 暂仅支持 png / jpg / gif / webp / svg / bmp / avif / heic / tiff 图片", diaryErrBadRequest)
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		return "", 0, fmt.Errorf("%w: 无法读取文件 %s", diaryErrBadRequest, filepath.Base(p))
+	}
+	if !info.Mode().IsRegular() {
+		return "", 0, fmt.Errorf("%w: 仅支持拖入单个图片文件（不支持文件夹）", diaryErrBadRequest)
+	}
+	if info.Size() <= 0 {
+		return "", 0, fmt.Errorf("%w: 图片内容为空", diaryErrBadRequest)
+	}
+	if info.Size() > diaryMaxAssetBody {
+		return "", 0, fmt.Errorf("%w: 图片超过 24 MiB 上限", diaryErrBadRequest)
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return "", 0, err
+	}
+	return s.saveAssetBytes(filepath.Base(p), raw)
 }
 
 func (s *diaryService) resolveAsset(rel string) (string, string, int64, error) {

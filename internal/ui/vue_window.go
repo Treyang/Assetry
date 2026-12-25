@@ -24,6 +24,7 @@ var (
 	vueOpenSettingsEvent, vueSelectItemEvent          = mygo.NewEvent[map[string]string]("assetry:open-settings"), mygo.NewEvent[map[string]string]("assetry:select-item")
 	vueNoticeEvent, vueOpenPluginPageEvent            = mygo.NewEvent[map[string]string]("assetry:notice"), mygo.NewEvent[map[string]string]("assetry:open-plugin-page")
 	vuePluginPageCloseEvent, vuePluginPageResizeEvent = mygo.NewEvent[map[string]string]("assetry:plugin-page-close"), mygo.NewEvent[map[string]string]("assetry:plugin-page-resize")
+	vueToastActionEvent                               = mygo.NewEvent[map[string]string]("assetry:toast-action")
 	vueLineFilterEvent, vuePaceChangedEvent           = mygo.NewEvent[map[string]string]("assetry:line-filter"), mygo.NewEvent[paceChangedPayload]("assetry:pace-changed")
 	vueShellRegisterOnce                              sync.Once
 )
@@ -99,7 +100,7 @@ func (a *AppController) buildFacadeService() *facade.Service {
 			},
 		},
 		Preference: facade.PreferenceHooks{GetPreferences: a.preferencesToFacadeDTO, SavePreferences: a.applyFacadePreferencesDTOValidated, SaveSmartViews: a.saveSmartViewsNow},
-		Plugin:     facade.PluginHooks{ListPlugins: a.facadeListPlugins, RescanPlugins: a.facadeRescanPlugins, EnablePlugin: a.facadeEnablePlugin, DisablePlugin: a.facadeDisablePlugin, UninstallPlugin: a.facadeUninstallPlugin, SetMountPluginView: a.facadeSetMountPluginView, GetMountPluginView: a.facadeGetMountPluginView, SetPluginSlot: func(req facade.PluginSlotRequest) error { a.setPluginSlot(req); return nil }},
+		Plugin:     facade.PluginHooks{ListPlugins: a.facadeListPlugins, RescanPlugins: a.facadeRescanPlugins, EnablePlugin: a.facadeEnablePlugin, DisablePlugin: a.facadeDisablePlugin, UninstallPlugin: a.facadeUninstallPlugin, SetMountPluginView: a.facadeSetMountPluginView, GetMountPluginView: a.facadeGetMountPluginView, SetPluginSlot: func(req facade.PluginSlotRequest) error { a.setPluginSlot(req); return nil }, SetOverlayToasts: func(toasts []facade.OverlayToastDTO) error { a.setOverlayToasts(toasts); return nil }},
 		Capture:    facade.CaptureHooks{GetCaptureStatus: a.facadeGetCaptureStatus, SetCaptureTakeover: a.facadeSetCaptureTakeover, RestoreScreencaptureNow: a.facadeRestoreScreencaptureNow},
 	})
 	return a.facadeSvc
@@ -177,7 +178,17 @@ func (a *AppController) showVueMainWindow() {
 		a.vueWin.OnFocus(a.onVueWindowFocus)
 		a.vueWin.OnBlur(func() { when(a.paceMonitor() != nil, func() { a.paceMonitor().SetFocused(false) }) })
 		a.vueWin.OnFileDrop(func(e *mygo.FileDropEvent) {
-			when(e != nil && len(e.Paths) > 0, func() { mygo.RunOnMain(func() { _, _ = a.ingestDroppedPathsForMount(e.Paths, "") }) })
+			when(e != nil && len(e.Paths) > 0, func() {
+				st, _ := a.pluginSlotSnapshot()
+				if pluginSlotContains(st, float64(e.X), float64(e.Y)) {
+					if st.PluginID == plugin.BuiltinDiaryID {
+						paths := append([]string(nil), e.Paths...)
+						a.handleDiaryFileDrop(paths, float64(e.X)-st.X, float64(e.Y)-st.Y)
+					}
+					return
+				}
+				mygo.RunOnMain(func() { _, _ = a.ingestDroppedPathsForMount(e.Paths, "") })
+			})
 		})
 	}
 	a.vueWin.Show()
@@ -187,11 +198,44 @@ func (a *AppController) showVueMainWindow() {
 }
 func (a *AppController) renderMainWindow(c *ui.Context) {
 	slot, slotWV := a.pluginSlotSnapshot()
-	ui.Box(c).Fill().Background(ui.Hex("#F7F5F0")).Children(func() {
+	toasts := a.overlayToastsSnapshot()
+	dark := a.pluginHostInfo().Theme == "dark"
+	shellBg := pick(dark, ui.Hex("#13151B"), ui.Hex("#F5F5F7"))
+	ui.Box(c).Fill().Background(shellBg).Children(func() {
 		when(wvAlive(a.vueWebView), func() { ui.WebView(c, a.vueWebView).Fill() })
 		when(slot.Visible && wvAlive(slotWV) && slot.Width > 0 && slot.Height > 0, func() {
-			ui.WebView(c, slotWV).Absolute().Left(float32(slot.X)).Top(float32(slot.Y)).Width(float32(slot.Width)).Height(float32(slot.Height)).ZIndex(50)
+			el := ui.WebView(c, slotWV).Absolute().Left(float32(slot.X)).Top(float32(slot.Y)).Width(float32(slot.Width)).Height(float32(slot.Height)).ZIndex(50)
+			when(slot.Radii != [4]float64{}, func() {
+				el.Radius(float32(slot.Radii[0]), float32(slot.Radii[1]), float32(slot.Radii[2]), float32(slot.Radii[3]))
+			})
 		})
+		when(slot.Visible && len(toasts) > 0, func() {
+			a.renderOverlayToasts(c, toasts, dark)
+		})
+	})
+}
+func (a *AppController) renderOverlayToasts(c *ui.Context, toasts []facade.OverlayToastDTO, dark bool) {
+	pillBg := pick(dark, ui.Hex("#EEEEEE"), ui.Hex("#181818"))
+	pillFg := pick(dark, ui.Hex("#0A0A0A"), ui.Hex("#FFFFFF"))
+	btnBg := pick(dark, ui.RGBA(10, 10, 10, 0.12), ui.RGBA(255, 255, 255, 0.14))
+	border := pick(dark, ui.RGBA(255, 255, 255, 0.12), ui.RGBA(24, 24, 24, 0.12))
+	canUndoNow := a.store != nil && a.view != nil && a.view.CanUndoFromBanner(a.store)
+	ui.Column(c).Absolute().Right(24).Bottom(24).Gap(8).AlignItems(ui.End).ZIndex(100).Children(func() {
+		for _, t := range toasts {
+			id := fmt.Sprintf("%d", t.ID)
+			showUndo := t.ShowUndo && canUndoNow
+			ui.Row(c.Key("overlay-toast-"+id)).AlignItems(ui.Center).Gap(10).Padding(8, 12, 8, 16).Radius(999).Background(pillBg).BorderWidth(1).BorderColor(border).Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.22)).Children(func() {
+				ui.Text(c, t.Message).FontSize(13).TextColor(pillFg).SingleLine().Ellipsis("…")
+				when(showUndo, func() {
+					btn := ui.Box(c.Key("overlay-toast-undo-"+id)).Padding(4, 10).Radius(999).Background(btnBg).Center()
+					btn.Children(func() { ui.Text(c, "撤回 ⌘Z").FontSize(12).TextColor(pillFg).NoWrap() })
+					when(btn.Clicked(), func() { a.emitVueEvent(vueToastActionEvent, map[string]string{"action": "undo", "id": id}) })
+				})
+				closeBtn := ui.Box(c.Key("overlay-toast-close-"+id)).Padding(2, 8).Radius(999).Background(btnBg).Center()
+				closeBtn.Children(func() { ui.Text(c, "×").FontSize(13).TextColor(pillFg).NoWrap() })
+				when(closeBtn.Clicked(), func() { a.emitVueEvent(vueToastActionEvent, map[string]string{"action": "dismiss", "id": id}) })
+			})
+		}
 	})
 }
 func emitVuePayload[T any](a *AppController, ev *mygo.Event[T], payload T) {

@@ -1,4 +1,4 @@
-import type { LineFilterEvent, OpenPluginPageEvent, PaceChangedEvent, PluginPageCloseEvent, PluginPageResizeEvent } from '../types/ipc.ts'
+import type { LineFilterEvent, OpenPluginPageEvent, PaceChangedEvent, PluginPageCloseEvent, PluginPageResizeEvent, ToastActionEvent } from '../types/ipc.ts'
 import { createRefreshScheduler, type RefreshAction } from '../utils/refreshPolicy.ts'
 
 export interface DesktopEventSource {
@@ -11,13 +11,14 @@ export interface DesktopEventSource {
   onPluginPageResize(cb: (event: PluginPageResizeEvent) => void): () => void
   onLineFilter(cb: (event: LineFilterEvent) => void): () => void
   onPaceChanged(cb: (event: PaceChangedEvent) => void): () => void
+  onToastAction?(cb: (event: ToastActionEvent) => void): () => void
 }
 export interface DesktopEventsOptions {
   source: DesktopEventSource; onRefresh: (action: RefreshAction) => void
   onOpenSettings: (section: string) => void; onSelectItem: (id: string) => void; onNotice: (msg: string) => void
   onOpenPluginPage: (event: OpenPluginPageEvent) => void; onPluginPageClose: (event: PluginPageCloseEvent) => void
   onPluginPageResize: (event: PluginPageResizeEvent) => void; onLineFilter: (event: LineFilterEvent) => void
-  onPaceChanged: (event: PaceChangedEvent) => void
+  onPaceChanged: (event: PaceChangedEvent) => void; onToastAction?: (event: ToastActionEvent) => void
   now?: () => number; setTimeoutFn?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>; clearTimeoutFn?: (id: ReturnType<typeof setTimeout>) => void
 }
 
@@ -42,6 +43,7 @@ export function useDesktopEvents(options: DesktopEventsOptions) {
       s.onOpenSettings(options.onOpenSettings), s.onSelectItem(options.onSelectItem), s.onNotice(options.onNotice),
       s.onOpenPluginPage(options.onOpenPluginPage), s.onPluginPageClose(options.onPluginPageClose),
       s.onPluginPageResize(options.onPluginPageResize), s.onLineFilter(options.onLineFilter), s.onPaceChanged(options.onPaceChanged),
+      ...(s.onToastAction && options.onToastAction ? [s.onToastAction(options.onToastAction)] : []),
     ]
   }
   return { refreshScheduler, localWrite, subscribe, dispose }

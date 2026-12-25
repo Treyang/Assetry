@@ -113,7 +113,9 @@ export interface PluginInfoDTO { id: string; name: string; version: string; desc
 export interface EnablePluginReq { pluginId: string; permissions?: string[] }
 export interface UninstallPluginReq { pluginId: string; removeData?: boolean }
 export interface SetMountPluginViewReq { mountUid: string; viewKey: string }
-export interface PluginSlotReq { pluginId: string; pageId: string; page: string; itemId?: string; mountUid?: string; x: number; y: number; width: number; height: number; visible: boolean }
+export interface OverlayToastDTO { id: number; message: string; showUndo?: boolean }
+export interface ToastActionEvent { action: 'dismiss' | 'undo'; id: number }
+export interface PluginSlotReq { pluginId: string; pageId: string; page: string; itemId?: string; mountUid?: string; x: number; y: number; width: number; height: number; radii?: [number, number, number, number]; visible: boolean }
 export interface OpenPluginPageEvent { pluginId: string; pageId: string; page: string }
 export interface PluginPageCloseEvent { pluginId: string }
 export interface PluginPageResizeEvent { pluginId: string; height: number }

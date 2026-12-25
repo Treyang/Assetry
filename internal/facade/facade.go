@@ -45,6 +45,7 @@ type (
 		SetMountPluginView         func(string, string) error
 		GetMountPluginView         func(string) (string, error)
 		SetPluginSlot              func(PluginSlotRequest) error
+		SetOverlayToasts           func([]OverlayToastDTO) error
 	}
 	CaptureHooks struct {
 		GetCaptureStatus, RestoreScreencaptureNow func() (CaptureStatusDTO, error)

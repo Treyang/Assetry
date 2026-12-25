@@ -529,3 +529,70 @@ func TestPluginBackendCreateTextRecordsOwnedSynchronously(t *testing.T) {
 		t.Fatalf("主线程提交落库的同一回调内应已登记归属 uid=%s", created.UID)
 	}
 }
+
+func TestPluginSlotContainsRadiiAndOverlayToasts(t *testing.T) {
+	ctrl, _, _ := newPluginWiringController(t)
+	svc := ctrl.buildFacadeService()
+	ctx := context.Background()
+
+	if err := svc.SetPluginSlot(ctx, facade.PluginSlotRequest{
+		PluginID: plugin.BuiltinDiaryID, PageID: "diary", Page: "index.html",
+		X: 240, Y: 96, Width: 760, Height: 600, Radii: [4]float64{0, 0, 14, 0}, Visible: true,
+	}); err != nil {
+		t.Fatalf("SetPluginSlot 失败: %v", err)
+	}
+	st, _ := ctrl.pluginSlotSnapshot()
+	if st.Radii != [4]float64{0, 0, 14, 0} {
+		t.Fatalf("槽圆角未保留: %+v", st.Radii)
+	}
+	if !pluginSlotContains(st, 300, 200) {
+		t.Fatal("槽内部坐标应命中 pluginSlotContains")
+	}
+	if pluginSlotContains(st, 100, 200) || pluginSlotContains(st, 300, 50) {
+		t.Fatal("槽外部坐标不应命中 pluginSlotContains")
+	}
+	hidden := st
+	hidden.Visible = false
+	if pluginSlotContains(hidden, 300, 200) {
+		t.Fatal("隐藏槽不应吞掉文件拖放")
+	}
+
+	// 原生顶层 Toast 同步与清空（避免被原生 WebView 遮挡）
+	want := []facade.OverlayToastDTO{{ID: 7, Message: "保存失败", ShowUndo: false}}
+	if err := svc.SetOverlayToasts(ctx, want); err != nil {
+		t.Fatalf("SetOverlayToasts 失败: %v", err)
+	}
+	got := ctrl.overlayToastsSnapshot()
+	if len(got) != 1 || got[0].ID != 7 || got[0].Message != "保存失败" {
+		t.Fatalf("overlayToasts 同步异常: %+v", got)
+	}
+	if err := svc.SetOverlayToasts(ctx, nil); err != nil {
+		t.Fatalf("清空 overlayToasts 失败: %v", err)
+	}
+	if len(ctrl.overlayToastsSnapshot()) != 0 {
+		t.Fatal("清空后 overlayToasts 应为空")
+	}
+
+	// 验证原生文件拖放管线：合法图片落入日记 _assets，不支持文件返回可读错误
+	diaryDir := t.TempDir()
+	mgr := ctrl.currentPluginManager()
+	mgr.SetDiaryDir(diaryDir)
+	srcImg := filepath.Join(t.TempDir(), "drop-from-finder.png")
+	if err := os.WriteFile(srcImg, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srcPdf := filepath.Join(t.TempDir(), "not-image.pdf")
+	if err := os.WriteFile(srcPdf, []byte("%PDF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rel, n, err := mgr.SaveDiaryAssetFile(srcImg)
+	if err != nil || n != 8 || !strings.HasPrefix(rel, "_assets/") {
+		t.Fatalf("SaveDiaryAssetFile(png) 异常: rel=%q n=%d err=%v", rel, n, err)
+	}
+	if _, err := os.Stat(filepath.Join(diaryDir, filepath.FromSlash(rel))); err != nil {
+		t.Fatalf("落盘后的日记配图不存在: %v", err)
+	}
+	if _, _, err := mgr.SaveDiaryAssetFile(srcPdf); err == nil {
+		t.Fatal("SaveDiaryAssetFile 应拒绝 PDF")
+	}
+}

@@ -19,7 +19,7 @@ const emit = defineEmits<{
   'clear-sub-path': []; 'open-save-smart-view': []; 'open-create-note': []; refresh: []; 'toggle-inspector': []; 'set-mount-view': [viewKey: string]
   'toggle-sidebar': []; 'update:gridView': [value: GridViewMode]; 'update:gridDensity': [value: number]
   'update:showCardTitles': [value: boolean]; 'update:sortBy': [value: SearchSortBy]; 'toggle-color': [color: string]
-  'update:semanticEnabled': [value: boolean]; 'search-submit': []; 'view-options-open': [open: boolean]
+  'update:semanticEnabled': [value: boolean]; 'search-submit': []; 'view-options-open': [open: boolean]; 'kind-menu-open': [open: boolean]
   'nav-back': []; 'nav-forward': []
 }>()
 const searchInput = ref<HTMLInputElement | null>(null), viewOptionsOpen = ref(false)
@@ -40,11 +40,12 @@ function positionKindMenu() {
 const closeKindMenu = (restoreFocus = false) => {
   if (!kindMenuOpen.value) return
   kindMenuOpen.value = false
+  emit('kind-menu-open', false)
   if (restoreFocus) kindTriggerRef.value?.focus({ preventScroll: true })
 }
 const toggleKindMenu = async () => {
   if (kindMenuOpen.value) { closeKindMenu(); return }
-  positionKindMenu(); kindMenuOpen.value = true
+  positionKindMenu(); kindMenuOpen.value = true; emit('kind-menu-open', true)
   await nextTick()
   const active = kindMenuRef.value?.querySelector<HTMLButtonElement>('button[aria-selected="true"]') ?? kindMenuRef.value?.querySelector<HTMLButtonElement>('button')
   active?.focus({ preventScroll: true })
@@ -102,7 +103,7 @@ async function measureMountPill() {
 let ro: ResizeObserver | null = null
 watch(() => [props.scope, props.query, props.activeMountViewKey, props.mountViews?.length], () => void measureMountPill())
 onMounted(() => { void measureMountPill(); window.addEventListener('pointerdown', onKindOutsideDown); window.addEventListener('resize', onWindowResize); if (typeof ResizeObserver !== 'undefined') { ro = new ResizeObserver(() => void measureMountPill()); if (mountSegmentsRef.value) ro.observe(mountSegmentsRef.value) } })
-onBeforeUnmount(() => { ro?.disconnect(); window.removeEventListener('pointerdown', onKindOutsideDown); window.removeEventListener('resize', onWindowResize); kindMenuOpen.value = false; viewOptionsOpen.value = false; emit('view-options-open', false) })
+onBeforeUnmount(() => { ro?.disconnect(); window.removeEventListener('pointerdown', onKindOutsideDown); window.removeEventListener('resize', onWindowResize); kindMenuOpen.value = false; emit('kind-menu-open', false); viewOptionsOpen.value = false; emit('view-options-open', false) })
 defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.value?.select() }, closeViewOptions: () => { document.getElementById('pond-view-options')?.hidePopover() } })
 </script>
 <template>

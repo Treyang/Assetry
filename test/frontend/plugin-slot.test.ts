@@ -8,6 +8,7 @@ import {
   inspectorSectionHeight,
   matchInspectorSections,
   matchMountViews,
+  mergeCornerRadii,
   permissionLabel,
   pluginNeedsApproval,
   shouldReportSlot,
@@ -51,7 +52,7 @@ function mount(partial: Partial<MountDTO>): MountDTO {
 test('clampSlotRect：负坐标截断、越界钳制、零宽高不可见', () => {
   assert.deepEqual(
     clampSlotRect({ top: -20, left: -30, width: 200, height: 100 }, { width: 800, height: 600 }),
-    { x: 0, y: 0, width: 200, height: 100, inViewport: true },
+    { x: 0, y: 0, width: 170, height: 80, inViewport: true },
   )
   assert.deepEqual(
     clampSlotRect({ top: 550, left: 700, width: 300, height: 200 }, { width: 800, height: 600 }),
@@ -82,6 +83,27 @@ test('shouldReportSlot：微抖去重，身份/可见性变化必报', () => {
   assert.equal(shouldReportSlot(base, { ...base, itemId: 'ITEM1' }), true)
   assert.equal(shouldReportSlot({ ...base, itemId: 'ITEM1' }, { ...base, itemId: 'ITEM1' }), false)
   assert.equal(shouldReportSlot(base, { ...base, page: 'mini.html' }), true)
+  assert.equal(shouldReportSlot(base, { ...base, radii: [0, 0, 14, 0] }), true)
+  assert.equal(shouldReportSlot({ ...base, radii: [0, 0, 14, 0] }, { ...base, radii: [0, 0, 14, 0] }), false)
+})
+
+test('clampSlotRect 祖先裁剪与 mergeCornerRadii 圆角继承', () => {
+  assert.deepEqual(
+    clampSlotRect(
+      { top: 100, left: 220, width: 500, height: 400 },
+      { width: 1000, height: 700 },
+      { top: 120, left: 240, right: 600, bottom: 450 },
+    ),
+    { x: 240, y: 120, width: 360, height: 330, inViewport: true },
+  )
+  assert.deepEqual(
+    mergeCornerRadii([0, 0, 0, 0], [14, 14, 14, 14], [false, false, true, false]),
+    [0, 0, 14, 0],
+  )
+  assert.deepEqual(
+    mergeCornerRadii([12, 12, 12, 12], [14, 14, 14, 14], [false, false, true, true]),
+    [12, 12, 14, 14],
+  )
 })
 
 test('enabledSidebarPages：只展开已启用且无加载错误插件的侧栏页', () => {

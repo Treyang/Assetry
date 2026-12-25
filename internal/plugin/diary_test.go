@@ -171,6 +171,33 @@ func TestDiaryTagsTodoRangeAndAssetsSecurity(t *testing.T) {
 	if _, _, _, err := svc.resolveAsset("_assets/evil.png"); err == nil {
 		t.Fatal("符号链接附图应被拒绝")
 	}
+
+	// SaveAssetFile 直读本地文件（含 HEIC/TIFF），拒绝目录/空文件/不支持格式
+	srcDir := t.TempDir()
+	heicPath := filepath.Join(srcDir, "IMG_001.HEIC")
+	_ = os.WriteFile(heicPath, []byte("fake-heic"), 0o644)
+	heicRel, heicSize, err := svc.SaveAssetFile(heicPath)
+	if err != nil || heicSize != 9 || !strings.HasSuffix(heicRel, ".heic") {
+		t.Fatalf("SaveAssetFile(HEIC) 失败: rel=%q size=%d err=%v", heicRel, heicSize, err)
+	}
+	tifPath := filepath.Join(srcDir, "scan.tiff")
+	_ = os.WriteFile(tifPath, []byte("fake-tiff"), 0o644)
+	if relTif, _, err := svc.SaveAssetFile(tifPath); err != nil || !strings.HasSuffix(relTif, ".tiff") {
+		t.Fatalf("SaveAssetFile(TIFF) 失败: rel=%q err=%v", relTif, err)
+	}
+	pdfPath := filepath.Join(srcDir, "doc.pdf")
+	_ = os.WriteFile(pdfPath, []byte("%PDF"), 0o644)
+	if _, _, err := svc.SaveAssetFile(pdfPath); err == nil {
+		t.Fatal("SaveAssetFile 应拒绝 PDF")
+	}
+	emptyPng := filepath.Join(srcDir, "empty.png")
+	_ = os.WriteFile(emptyPng, nil, 0o644)
+	if _, _, err := svc.SaveAssetFile(emptyPng); err == nil {
+		t.Fatal("SaveAssetFile 应拒绝空文件")
+	}
+	if _, _, err := svc.SaveAssetFile(srcDir); err == nil {
+		t.Fatal("SaveAssetFile 应拒绝目录")
+	}
 }
 
 func TestDiaryRouteAuthIsolation(t *testing.T) {
@@ -236,5 +263,37 @@ func TestDiaryRouteAuthIsolation(t *testing.T) {
 	}
 	if err := json.Unmarshal(recGet.Body.Bytes(), &payload); err != nil || !payload.OK || len(payload.Cards) != 1 || payload.Cards[0].Content != "测试卡片" {
 		t.Fatalf("返回结果异常: %s err=%v", recGet.Body.String(), err)
+	}
+
+	// 附图 HTTP POST 上传 + GET 回读闭环
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3, 4}
+	assetReqBody, _ := json.Marshal(map[string]string{
+		"name": "drop-test.png",
+		"data": base64.StdEncoding.EncodeToString(pngBytes),
+	})
+	reqAssetPost := httptest.NewRequest(http.MethodPost, "assetry-plugin://"+BuiltinDiaryID+"/__diary/asset", bytes.NewReader(assetReqBody))
+	reqAssetPost.Host = BuiltinDiaryID
+	reqAssetPost.Header.Set("Content-Type", "application/json")
+	reqAssetPost = reqAssetPost.WithContext(withTestCaller(reqAssetPost.Context(), BuiltinDiaryID))
+	recAssetPost := httptest.NewRecorder()
+	h.ServeHTTP(recAssetPost, reqAssetPost)
+	if recAssetPost.Code != http.StatusOK {
+		t.Fatalf("POST /__diary/asset 失败: %d %s", recAssetPost.Code, recAssetPost.Body.String())
+	}
+	var assetResp struct {
+		OK    bool   `json:"ok"`
+		Path  string `json:"path"`
+		Bytes int    `json:"bytes"`
+	}
+	if err := json.Unmarshal(recAssetPost.Body.Bytes(), &assetResp); err != nil || !assetResp.OK || !strings.HasPrefix(assetResp.Path, "_assets/") || assetResp.Bytes != len(pngBytes) {
+		t.Fatalf("POST /__diary/asset 响应异常: %s err=%v", recAssetPost.Body.String(), err)
+	}
+	reqAssetGet := httptest.NewRequest(http.MethodGet, "assetry-plugin://"+BuiltinDiaryID+"/__diary/asset?path="+assetResp.Path, nil)
+	reqAssetGet.Host = BuiltinDiaryID
+	reqAssetGet = reqAssetGet.WithContext(withTestCaller(reqAssetGet.Context(), BuiltinDiaryID))
+	recAssetGet := httptest.NewRecorder()
+	h.ServeHTTP(recAssetGet, reqAssetGet)
+	if recAssetGet.Code != http.StatusOK || !bytes.Equal(recAssetGet.Body.Bytes(), pngBytes) || recAssetGet.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("GET /__diary/asset 回读异常: code=%d ct=%q len=%d", recAssetGet.Code, recAssetGet.Header().Get("Content-Type"), recAssetGet.Body.Len())
 	}
 }

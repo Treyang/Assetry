@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	nsDraggingContextOutsideApplication, nsDragOperationNone, nsDragOperationCopy = 0, 0, 1
-	nsEventTypeLeftMouseDown, nsEventTypeLeftMouseDragged                         = 1, 6
+	nsDraggingContextOutsideApplication, nsDraggingContextWithinApplication = 0, 1
+	nsDragOperationNone, nsDragOperationCopy                                = 0, 1
+	nsEventTypeLeftMouseDown, nsEventTypeLeftMouseDragged                   = 1, 6
 )
 
 type nsSize struct{ W, H float64 }
@@ -59,7 +60,7 @@ func initLineDragRuntime() {
 		}
 		cls, err := objc.RegisterClass("AssetryLineDragSource", superCls, protos, nil, []objc.MethodDef{
 			{Cmd: sel("draggingSession:sourceOperationMaskForDraggingContext:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID, ctx int) uint {
-				return pick[uint](ctx == nsDraggingContextOutsideApplication, nsDragOperationCopy, nsDragOperationNone)
+				return pick[uint](ctx == nsDraggingContextOutsideApplication || ctx == nsDraggingContextWithinApplication, nsDragOperationCopy, nsDragOperationNone)
 			}},
 			{Cmd: sel("draggingSession:endedAtPoint:operation:"), Fn: func(self objc.ID, _ objc.SEL, _ objc.ID, _ nsPoint, op uint) {
 				cb := lockGet(&lineDragSourcesMu, func() func(uint) { fn := lineDragSources[self]; delete(lineDragSources, self); return fn })

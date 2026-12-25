@@ -176,6 +176,13 @@ func (m *Manager) DiaryService() *diaryService {
 	defer m.mu.RUnlock()
 	return m.diary
 }
+func (m *Manager) SaveDiaryAssetFile(absPath string) (string, int, error) {
+	svc := m.DiaryService()
+	if svc == nil {
+		return "", 0, fmt.Errorf("host_unavailable: 日记服务尚未初始化")
+	}
+	return svc.SaveAssetFile(absPath)
+}
 func (m *Manager) SetDiaryDir(dir string) {
 	m.mu.Lock()
 	if m.diary == nil {

@@ -181,10 +181,51 @@
       fr.readAsDataURL(file);
     });
   }
+  var IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|avif|heic|heif|tiff?)$/i;
+  var IMAGE_MIME_EXT = {
+    'image/png': '.png',
+    'image/jpeg': '.jpg',
+    'image/jpg': '.jpg',
+    'image/gif': '.gif',
+    'image/webp': '.webp',
+    'image/svg+xml': '.svg',
+    'image/bmp': '.bmp',
+    'image/avif': '.avif',
+    'image/heic': '.heic',
+    'image/heif': '.heif',
+    'image/tiff': '.tiff'
+  };
+  function isSupportedImageFile(file) {
+    if (!file) return false;
+    var mime = String(file.type || '').toLowerCase().trim();
+    if (IMAGE_MIME_EXT[mime]) return true;
+    var name = String(file.name || '').trim();
+    if (IMAGE_EXT_RE.test(name)) return !mime || mime === 'application/octet-stream' || mime.indexOf('image/') === 0;
+    return false;
+  }
+  function normalizeImageFilename(file) {
+    var name = String((file && file.name) || '').trim();
+    if (IMAGE_EXT_RE.test(name)) return name;
+    var mime = String((file && file.type) || '').toLowerCase().trim();
+    var ext = IMAGE_MIME_EXT[mime] || '.png';
+    return (name || 'image') + ext;
+  }
   function hasDroppedFiles(ev) {
     var dt = ev && ev.dataTransfer;
-    if (!dt || !dt.types) return false;
-    return Array.prototype.slice.call(dt.types).indexOf('Files') >= 0;
+    if (!dt) return false;
+    if (dt.files && dt.files.length > 0) return true;
+    if (dt.types && Array.prototype.slice.call(dt.types).indexOf('Files') >= 0) return true;
+    if (dt.items && dt.items.length > 0) {
+      for (var i = 0; i < dt.items.length; i += 1) {
+        if (dt.items[i] && dt.items[i].kind === 'file') return true;
+      }
+    }
+    return false;
+  }
+  function shouldClearDragHighlight(ev) {
+    var cur = ev && ev.currentTarget;
+    var rel = ev && ev.relatedTarget;
+    return !(cur && rel && cur.contains && cur.contains(rel));
   }
   function computeStats(days) {
     var dates = Object.keys(days).sort();
@@ -398,6 +439,9 @@
     ]);
   }
 
+  function isIMEComposing(ev) {
+    return Boolean(ev && (ev.isComposing || ev.keyCode === 229));
+  }
   function api(path, init) {
     return fetch(API + path, Object.assign({ credentials: 'same-origin' }, init || {})).then(function (res) {
       return res.json().catch(function () { return { ok: false, error: '响应不是 JSON' }; }).then(function (data) {
@@ -463,9 +507,23 @@
   var cardTimer = null;
   var deferTimer = null;
   var weatherSkip = false;
+  var isRendering = false;
+  var isCardComposing = false;
+  var isRawComposing = false;
+  var cardSaveDeferred = false;
+  var rawSaveDeferred = false;
+  var lastHtml5DropAt = 0;
+  var pendingSideRender = false;
+  var currentSideEl = null;
+  var errorNode = null;
+  var weatherSlotEl = null;
   var statusNode = null;
   var meterNode = null;
   var cardInputEl = null;
+  var rawInputEl = null;
+  var todoDraftEl = null;
+  var todoEditEl = null;
+  var weatherInputRef = null;
 
   function updateStatusDOM() {
     if (!statusNode) return;
@@ -475,6 +533,23 @@
   function setStatus(kind, text) {
     state.status = { kind: kind, text: text };
     updateStatusDOM();
+  }
+  function updateErrorDOM() {
+    if (!errorNode) return;
+    var msg = state.cardError
+      ? ('保存失败：' + state.cardError + '（内容还在，可稍后再试）')
+      : (state.error || '');
+    errorNode.textContent = msg;
+    errorNode.hidden = !msg;
+  }
+  function showError() {
+    if (errorNode && state.anchor) updateErrorDOM();
+    else render();
+  }
+  function isSideInputFocused() {
+    if (!state.todoAdding && state.editingTodo === null) return false;
+    var ae = document.activeElement;
+    return Boolean(ae && currentSideEl && currentSideEl.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA'));
   }
   function updateMeterDOM() {
     if (!meterNode) return;
@@ -506,12 +581,20 @@
     state.weather = String((r && r.weather) || '');
     cardDirty = false;
     dirty = false;
+    isCardComposing = false;
+    isRawComposing = false;
+    cardSaveDeferred = false;
+    rawSaveDeferred = false;
+    pendingSideRender = false;
   }
 
-  function saveRaw() {
+  function saveRaw(normalizeNow) {
     if (!dirty || !state.date) return Promise.resolve();
     var d = state.date;
-    var text = state.body;
+    var text = normalizeNow ? normalizeIndent(state.body) : state.body;
+    if (normalizeNow && text !== state.body && (!rawInputEl || document.activeElement !== rawInputEl)) {
+      state.body = text;
+    }
     dirty = false;
     setStatus('saving', '保存中…');
     return api('/entry', {
@@ -519,18 +602,23 @@
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ date: d, body: text })
     }).then(function (r) {
-      setStatus('saved', '已保存 ' + r.savedAt);
-      state.error = null;
+      if (state.date === d) {
+        if (!dirty) setStatus('saved', '已保存 ' + r.savedAt);
+        state.error = null;
+        updateErrorDOM();
+      }
       if (state.range && d >= state.range.start && d <= state.range.end) {
         if (r.chars > 0) state.range.days[d] = { date: d, chars: r.chars, mtime: r.mtime };
         else delete state.range.days[d];
       }
       return loadRange(state.granularity, state.anchor || d).then(loadStatsRange);
     }).catch(function (e) {
-      dirty = true;
-      setStatus('error', '保存失败');
-      state.error = String((e && e.message) || e);
-      render();
+      if (state.date === d) {
+        dirty = true;
+        setStatus('error', '保存失败');
+        state.error = String((e && e.message) || e);
+        showError();
+      }
     });
   }
 
@@ -540,9 +628,11 @@
     if (saveTimer !== null) window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(function () {
       saveTimer = null;
-      var fixed = normalizeIndent(state.body);
-      if (fixed !== state.body) state.body = fixed;
-      saveRaw();
+      if (isRawComposing) {
+        rawSaveDeferred = true;
+        return;
+      }
+      saveRaw(true);
     }, 900);
   }
 
@@ -557,8 +647,11 @@
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ date: d, cards: payload })
     }).then(function () {
-      setStatus('saved', '已保存');
-      state.cardError = null;
+      if (state.date === d) {
+        if (!cardDirty) setStatus('saved', '已保存');
+        state.cardError = null;
+        updateErrorDOM();
+      }
       return api('/entry?date=' + d);
     }).then(function (r) {
       var chars = r.chars || 0;
@@ -566,13 +659,15 @@
         if (chars > 0) state.range.days[d] = { date: d, chars: chars, mtime: r.mtime };
         else delete state.range.days[d];
       }
-      state.legacyText = splitLegacy(r.body).legacy;
+      if (state.date === d) state.legacyText = splitLegacy(r.body).legacy;
       return loadRange(state.granularity, state.anchor || d).then(loadStatsRange);
     }).catch(function (e) {
-      cardDirty = true;
-      setStatus('error', '保存失败');
-      state.cardError = String((e && e.message) || e);
-      render();
+      if (state.date === d) {
+        cardDirty = true;
+        setStatus('error', '保存失败');
+        state.cardError = String((e && e.message) || e);
+        showError();
+      }
     });
   }
 
@@ -582,6 +677,10 @@
     if (cardTimer !== null) window.clearTimeout(cardTimer);
     cardTimer = window.setTimeout(function () {
       cardTimer = null;
+      if (isCardComposing) {
+        cardSaveDeferred = true;
+        return;
+      }
       saveCards();
     }, 900);
   }
@@ -589,16 +688,18 @@
   function flush() {
     if (saveTimer !== null) { window.clearTimeout(saveTimer); saveTimer = null; }
     if (cardTimer !== null) { window.clearTimeout(cardTimer); cardTimer = null; }
-    return Promise.all([saveRaw(), saveCards()]);
+    cardSaveDeferred = false;
+    rawSaveDeferred = false;
+    return Promise.all([saveRaw(true), saveCards()]);
   }
 
   function loadRange(g, a) {
     return api('/range?granularity=' + g + '&anchor=' + a).then(function (r) {
       state.range = r;
-      render();
+      renderSide(false);
     }).catch(function (e) {
       state.error = String((e && e.message) || e);
-      render();
+      showError();
     });
   }
 
@@ -608,7 +709,7 @@
     if (state.statsScope !== 'all') {
       return api('/range?granularity=' + state.statsScope + '&anchor=' + state.anchor).then(function (r) {
         state.statsRange = r;
-        render();
+        renderSide(false);
       }).catch(function () {});
     }
     var base = state.today || state.anchor;
@@ -618,7 +719,7 @@
     function step(y) {
       if (y < 2000 || empty >= 3) {
         state.statsRange = { days: merged, stats: computeStats(merged) };
-        render();
+        renderSide(false);
         return Promise.resolve();
       }
       return api('/range?granularity=year&anchor=' + y + '-01-01').then(function (r) {
@@ -640,13 +741,15 @@
   function reloadTodo(d) {
     if (!d) return Promise.resolve();
     return api('/todo?date=' + d).then(function (r) {
+      if (state.date !== d) return;
       state.todoItems = Array.isArray(r.items) ? r.items : [];
       state.todoError = null;
-      render();
+      renderSide(false);
     }).catch(function (e) {
+      if (state.date !== d) return;
       state.todoItems = [];
       state.todoError = String((e && e.message) || e);
-      render();
+      renderSide(false);
     });
   }
 
@@ -657,7 +760,7 @@
       body: JSON.stringify(payload)
     }).then(function () { return reloadTodo(d); }).catch(function (e) {
       state.todoError = String((e && e.message) || e);
-      render();
+      renderSide(false);
     });
   }
 
@@ -691,9 +794,12 @@
   }
 
   function commitCard(id) {
+    if (state.editingCard !== id) return;
     state.cards = dropEmpty(state.cards, id);
     state.editingCard = null;
     state.cardDraft = null;
+    isCardComposing = false;
+    cardSaveDeferred = false;
     scheduleCardSave();
     render();
   }
@@ -705,48 +811,123 @@
     state.editingCard = id;
     state.cardDraft = id;
     state.tagPop = null;
+    isCardComposing = false;
+    cardSaveDeferred = false;
     render();
     focusEditingCard();
     return id;
   }
 
-  function uploadImages(id, files) {
-    var list = Array.prototype.slice.call(files || []).filter(function (f) { return /^image\//.test(String(f.type || '')); });
-    if (!list.length) return;
+  function insertAssetPathsIntoCard(id, relPaths, errs) {
+    var tokens = (Array.isArray(relPaths) ? relPaths : []).filter(Boolean).map(function (rel) { return '![](' + rel + ')'; });
+    var errList = (Array.isArray(errs) ? errs : []).filter(Boolean);
+    if (!tokens.length) {
+      if (errList.length) {
+        state.error = errList.join('；');
+        showError();
+      }
+      return;
+    }
+    var targetId = id;
+    var exists = state.cards.some(function (c) { return c.id === targetId; });
+    if (!exists) targetId = addCard();
+    state.cards = state.cards.map(function (c) {
+      if (c.id !== targetId) return c;
+      var head = c.content.replace(/\s+$/, '');
+      return { id: c.id, content: (head ? head + '\n' : '') + tokens.join('\n'), tags: c.tags.slice() };
+    });
+    state.cardDraft = null;
+    state.editingCard = targetId;
     state.cardError = null;
-    var tokens = [];
+    state.error = errList.length ? errList.join('；') : null;
+    scheduleCardSave();
+    render();
+    focusEditingCard();
+  }
+
+  function handleHostDropAssets(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    if (Date.now() - lastHtml5DropAt < 800) return;
+    var paths = Array.isArray(payload.paths) ? payload.paths.filter(Boolean) : [];
+    var errs = Array.isArray(payload.errors) ? payload.errors.filter(Boolean) : [];
+    if (!paths.length && !errs.length) return;
+    if (!state.ready) {
+      state.cardError = '日记还在加载，请稍后再拖入图片';
+      showError();
+      return;
+    }
+    if (state.rawMode) {
+      state.error = '请返回卡片视图后再拖入图片';
+      showError();
+      return;
+    }
+    var targetId = null;
+    if (typeof payload.x === 'number' && typeof payload.y === 'number' && document.elementFromPoint) {
+      var hit = document.elementFromPoint(payload.x, payload.y);
+      var cardEl = hit && hit.closest ? hit.closest('.dd-ev[data-card-id]') : null;
+      if (cardEl && cardEl.getAttribute) targetId = cardEl.getAttribute('data-card-id');
+    }
+    if (!targetId) {
+      if (!paths.length) {
+        state.error = errs.join('；');
+        showError();
+        return;
+      }
+      targetId = addCard();
+    }
+    insertAssetPathsIntoCard(targetId, paths, errs);
+  }
+
+  function uploadImages(id, files, createdNew) {
+    var all = Array.prototype.slice.call(files || []);
+    var list = all.filter(isSupportedImageFile);
+    if (!list.length) {
+      if (createdNew && state.cardDraft === id) {
+        state.cards = dropEmpty(state.cards, id);
+        if (state.editingCard === id) state.editingCard = null;
+        state.cardDraft = null;
+        render();
+      }
+      if (all.length > 0) {
+        state.error = '暂仅支持 png / jpg / gif / webp / svg / bmp / avif / heic / tiff 图片';
+        showError();
+      }
+      return;
+    }
+    lastHtml5DropAt = Date.now();
+    state.cardError = null;
+    var relPaths = [];
     var chain = Promise.resolve();
     list.forEach(function (f) {
+      var uploadName = normalizeImageFilename(f);
       chain = chain.then(function () { return readFileBase64(f); }).then(function (data) {
         return api('/asset', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name: f.name, data: data })
+          body: JSON.stringify({ name: uploadName, data: data })
         });
-      }).then(function (r) { tokens.push('![](' + r.path + ')'); });
+      }).then(function (r) { relPaths.push(r.path); });
     });
     chain.then(function () {
-      state.cards = state.cards.map(function (c) {
-        if (c.id !== id) return c;
-        var head = c.content.replace(/\s+$/, '');
-        return { id: c.id, content: (head ? head + '\n' : '') + tokens.join('\n'), tags: c.tags.slice() };
-      });
-      state.cardDraft = null;
-      scheduleCardSave();
-      render();
-      if (state.editingCard === id) focusEditingCard();
+      insertAssetPathsIntoCard(id, relPaths, []);
     }).catch(function (e) {
+      if (createdNew && state.cardDraft === id) {
+        state.cards = dropEmpty(state.cards, id);
+        if (state.editingCard === id) state.editingCard = null;
+        state.cardDraft = null;
+        render();
+      }
       state.cardError = String((e && e.message) || e);
-      render();
+      showError();
     });
   }
 
   function commitWeather(value) {
     state.weatherEdit = false;
-    if (weatherSkip) { weatherSkip = false; render(); return; }
+    if (weatherSkip) { weatherSkip = false; updateWeatherDOM(false); return; }
     var v = String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
     state.weather = v;
-    render();
+    updateWeatherDOM(false);
     if (!state.date) return;
     var d = state.date;
     api('/weather', {
@@ -754,13 +935,15 @@
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ date: d, text: v })
     }).then(function (r) {
-      if (state.date === d) {
+      if (state.date === d && !state.weatherEdit) {
         state.weather = String((r && r.weather) || '');
-        render();
+        updateWeatherDOM(false);
       }
     }).catch(function (e) {
-      state.error = '天气没存上：' + String((e && e.message) || e);
-      render();
+      if (state.date === d) {
+        state.error = '天气没存上：' + String((e && e.message) || e);
+        showError();
+      }
     });
   }
 
@@ -775,9 +958,9 @@
       deferTimer = window.setTimeout(function () {
         deferTimer = null;
         state.deferHint = null;
-        render();
+        renderSide(false);
       }, 2800);
-      render();
+      renderSide(false);
     }
     api('/todo?date=' + t).then(function (r) {
       var list = Array.isArray(r.items) ? r.items : [];
@@ -890,6 +1073,7 @@
       placeholder: '输入新标签，回车添加',
       spellcheck: 'false',
       onKeydown: function (ev) {
+        if (isIMEComposing(ev)) return;
         if (ev.key === 'Enter') {
           ev.preventDefault();
           var name = String(ev.currentTarget.value || '').trim().replace(/^#+/, '');
@@ -975,6 +1159,21 @@
         rows: 1,
         placeholder: '写点什么…（图片直接拖进来）',
         spellcheck: 'false',
+        onCompositionstart: function () { isCardComposing = true; },
+        onCompositionend: function (ev) {
+          isCardComposing = false;
+          c.content = ev.target.value;
+          if (c.content.trim() && state.cardDraft === c.id) {
+            state.cardDraft = null;
+            var box = ev.target.closest('.dd-ev');
+            if (box) box.classList.remove('is-draft');
+          }
+          updateMeterDOM();
+          if (cardSaveDeferred || cardDirty) {
+            cardSaveDeferred = false;
+            scheduleCardSave();
+          }
+        },
         onInput: function (ev) {
           growEl(ev.target);
           c.content = ev.target.value;
@@ -987,12 +1186,14 @@
           updateMeterDOM();
         },
         onBlur: function (ev) {
+          if (isRendering) return;
           var to = ev.relatedTarget;
           var box = ev.currentTarget.closest('.dd-ev');
           if (to && box && box.contains(to)) return;
           commitCard(c.id);
         },
         onKeydown: function (ev) {
+          if (isIMEComposing(ev)) return;
           if (ev.key === 'Escape' || (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey))) {
             ev.preventDefault();
             commitCard(c.id);
@@ -1053,25 +1254,27 @@
     });
 
     var article = el('article', {
+      'data-card-id': c.id,
       className: 'dd-ev' + (editing ? ' is-editing' : '') + (draft ? ' is-draft' : '') + (state.dropCard === c.id ? ' is-drop' : ''),
       onClick: function (ev) { ev.stopPropagation(); },
       onDragover: function (ev) {
         if (!hasDroppedFiles(ev)) return;
         ev.preventDefault();
         ev.stopPropagation();
-        ev.dataTransfer.dropEffect = 'copy';
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
         if (state.dropCard !== c.id) { state.dropCard = c.id; article.classList.add('is-drop'); }
       },
-      onDragleave: function () {
-        if (state.dropCard === c.id) { state.dropCard = null; article.classList.remove('is-drop'); }
+      onDragleave: function (ev) {
+        if (state.dropCard === c.id && shouldClearDragHighlight(ev)) { state.dropCard = null; article.classList.remove('is-drop'); }
       },
       onDrop: function (ev) {
         if (!hasDroppedFiles(ev)) return;
         ev.preventDefault();
         ev.stopPropagation();
+        var droppedFiles = Array.prototype.slice.call((ev.dataTransfer && ev.dataTransfer.files) || []);
         state.dropCard = null;
         article.classList.remove('is-drop');
-        uploadImages(c.id, ev.dataTransfer.files);
+        uploadImages(c.id, droppedFiles, false);
       }
     }, [
       el('div', {
@@ -1110,21 +1313,7 @@
     return article;
   }
 
-  function render() {
-    var prevScroll = {};
-    var prevCardsEl = rootEl.querySelector('.dd-cards');
-    if (prevCardsEl) prevScroll.cards = prevCardsEl.scrollTop;
-    var prevSideEl = rootEl.querySelector('.dd-side');
-    if (prevSideEl) prevScroll.side = prevSideEl.scrollTop;
-
-    cardInputEl = null;
-    rootEl.textContent = '';
-
-    if (!state.anchor) {
-      rootEl.appendChild(el('div', { className: 'dd-loading', text: state.error ? ('打开日记失败：' + state.error) : '正在打开日记…' }));
-      return;
-    }
-
+  function buildSideEl() {
     var days = (state.range && state.range.days) || {};
     var stats = (state.range && state.range.stats) || { days: 0, chars: 0, avg: 0, streak: 0, best: null };
     var p = parseDate(state.anchor);
@@ -1234,7 +1423,7 @@
       '日记日历',
       stats.days + ' 天',
       state.calOpen,
-      function () { state.calOpen = !state.calOpen; lsSet(LS.calCollapsed, !state.calOpen); render(); },
+      function () { state.calOpen = !state.calOpen; lsSet(LS.calCollapsed, !state.calOpen); renderSide(true); },
       null,
       [
         el('div', { className: 'dd-seg' }, [['year', '年'], ['month', '月'], ['week', '周']].map(function (pair) {
@@ -1281,14 +1470,14 @@
       '统计',
       fmtNum(scopedStats.chars) + ' 字',
       state.statsOpen,
-      function () { state.statsOpen = !state.statsOpen; lsSet(LS.statsCollapsed, !state.statsOpen); render(); },
+      function () { state.statsOpen = !state.statsOpen; lsSet(LS.statsCollapsed, !state.statsOpen); renderSide(true); },
       el('span', { className: 'dd-viewseg' }, [['bar', '柱状'], ['line', '折线'], ['heat', '热力']].map(function (pair) {
         return el('button', {
           type: 'button',
           className: 'dd-viewbtn' + (state.statsView === pair[0] ? ' on' : ''),
           title: pair[1] + '视图',
           'aria-pressed': state.statsView === pair[0] ? 'true' : 'false',
-          onClick: function () { state.statsView = pair[0]; lsSet(LS.statsView, pair[0]); render(); }
+          onClick: function () { state.statsView = pair[0]; lsSet(LS.statsView, pair[0]); renderSide(true); }
         }, [viewIcon(pair[0])]);
       })),
       [
@@ -1302,7 +1491,7 @@
               onClick: function () {
                 state.statsScope = pair[0];
                 lsSet(LS.statsScope, pair[0]);
-                render();
+                renderSide(true);
                 loadStatsRange();
               }
             });
@@ -1329,15 +1518,17 @@
         spellcheck: 'false',
         onInput: function (ev) { state.todoDraft = ev.target.value; },
         onBlur: function () {
+          if (isRendering) return;
           var text = state.todoDraft.trim();
           state.todoAdding = false;
           state.todoDraft = '';
           if (text && state.date) todoPost('/todo', { date: state.date, text: text }, state.date);
-          else render();
+          else renderSide(false);
         },
         onKeydown: function (ev) {
+          if (isIMEComposing(ev)) return;
           if (ev.key === 'Enter') { ev.preventDefault(); ev.currentTarget.blur(); }
-          else if (ev.key === 'Escape') { ev.preventDefault(); state.todoAdding = false; state.todoDraft = ''; render(); }
+          else if (ev.key === 'Escape') { ev.preventDefault(); state.todoAdding = false; state.todoDraft = ''; renderSide(true); }
         }
       });
       todoDraftInput.value = state.todoDraft;
@@ -1354,15 +1545,17 @@
           spellcheck: 'false',
           onInput: function (ev) { state.editText = ev.target.value; },
           onBlur: function () {
+            if (isRendering) return;
             var text = state.editText.trim();
             state.editingTodo = null;
-            if (text === it.text) { render(); return; }
+            if (text === it.text) { renderSide(false); return; }
             if (!text) todoPost('/todo/delete', { date: state.date, index: i }, state.date);
             else todoPost('/todo/update', { date: state.date, index: i, text: text }, state.date);
           },
           onKeydown: function (ev) {
+            if (isIMEComposing(ev)) return;
             if (ev.key === 'Enter') { ev.preventDefault(); ev.currentTarget.blur(); }
-            else if (ev.key === 'Escape') { ev.preventDefault(); state.editingTodo = null; render(); }
+            else if (ev.key === 'Escape') { ev.preventDefault(); state.editingTodo = null; renderSide(true); }
             else if (ev.key === 'Backspace' && state.editText === '') { ev.preventDefault(); state.editingTodo = null; todoPost('/todo/delete', { date: state.date, index: i }, state.date); }
           }
         });
@@ -1377,7 +1570,7 @@
           state.todoAdding = false;
           state.editingTodo = i;
           state.editText = it.text;
-          render();
+          renderSide(true);
         }
       }, [
         el('span', {
@@ -1404,7 +1597,7 @@
       '待办',
       '',
       state.todoOpen,
-      function () { state.todoOpen = !state.todoOpen; lsSet(LS.todoCollapsed, !state.todoOpen); render(); },
+      function () { state.todoOpen = !state.todoOpen; lsSet(LS.todoCollapsed, !state.todoOpen); renderSide(true); },
       el('button', {
         type: 'button',
         className: 'dd-todo-add',
@@ -1414,7 +1607,7 @@
           state.todoOpen = true;
           state.editingTodo = null;
           state.todoAdding = true;
-          render();
+          renderSide(true);
         }
       }),
       [
@@ -1426,10 +1619,144 @@
     );
 
     var sideEl = el('aside', { className: 'dd-side', style: { flexBasis: state.sideW + 'px' } }, [calCard, statsCard, todoCard]);
+    return { sideEl: sideEl, todoDraftInput: todoDraftInput, todoEditInput: todoEditInput };
+  }
+
+  function renderSide(force) {
+    if (!state.anchor || !currentSideEl || !currentSideEl.parentNode) {
+      render();
+      return;
+    }
+    if (!force && isSideInputFocused()) {
+      pendingSideRender = true;
+      return;
+    }
+    pendingSideRender = false;
+    var prevScroll = currentSideEl.scrollTop;
+    var built = buildSideEl();
+    isRendering = true;
+    try {
+      if (typeof currentSideEl.replaceWith === 'function') currentSideEl.replaceWith(built.sideEl);
+      else currentSideEl.parentNode.replaceChild(built.sideEl, currentSideEl);
+      currentSideEl = built.sideEl;
+    } finally {
+      isRendering = false;
+    }
+    if (prevScroll) currentSideEl.scrollTop = prevScroll;
+    todoDraftEl = built.todoDraftInput;
+    todoEditEl = built.todoEditInput;
+    if (force) {
+      if (todoDraftEl) try { todoDraftEl.focus(); } catch (e) {}
+      if (todoEditEl) try { todoEditEl.focus(); } catch (e) {}
+    }
+  }
+
+  function buildWeatherNode() {
+    if (state.weatherEdit) {
+      var input = el('input', {
+        className: 'dd-weather-input',
+        placeholder: '晴 6~17°',
+        spellcheck: 'false',
+        onBlur: function (ev) {
+          if (isRendering) return;
+          commitWeather(ev.target.value);
+        },
+        onKeydown: function (ev) {
+          if (isIMEComposing(ev)) return;
+          if (ev.key === 'Enter') { ev.preventDefault(); ev.currentTarget.blur(); }
+          else if (ev.key === 'Escape') { ev.preventDefault(); weatherSkip = true; ev.currentTarget.blur(); }
+        }
+      });
+      input.value = state.weatherDraft;
+      weatherInputRef = input;
+      return input;
+    }
+    weatherInputRef = null;
+    return el('button', {
+      type: 'button',
+      className: 'dd-weather' + (state.weather ? '' : ' is-empty'),
+      title: state.weather ? '点一下改天气（存进这篇的 frontmatter）' : '记录这一天的天气',
+      text: state.weather || '＋ 天气',
+      onClick: function () {
+        if (!state.ready) return;
+        state.weatherDraft = state.weather;
+        state.weatherEdit = true;
+        updateWeatherDOM(true);
+      }
+    });
+  }
+
+  function updateWeatherDOM(shouldFocus) {
+    if (!weatherSlotEl) return;
+    var next = buildWeatherNode();
+    isRendering = true;
+    try {
+      weatherSlotEl.textContent = '';
+      weatherSlotEl.appendChild(next);
+    } finally {
+      isRendering = false;
+    }
+    if (shouldFocus && weatherInputRef) {
+      try { weatherInputRef.focus(); weatherInputRef.select(); } catch (e) {}
+    }
+  }
+
+  function render() {
+    var prevScroll = {};
+    var prevCardsEl = rootEl.querySelector('.dd-cards');
+    if (prevCardsEl) prevScroll.cards = prevCardsEl.scrollTop;
+    var prevSideEl = rootEl.querySelector('.dd-side');
+    if (prevSideEl) prevScroll.side = prevSideEl.scrollTop;
+
+    var activeFocus = null;
+    var ae = document.activeElement;
+    if (ae && rootEl.contains(ae)) {
+      if (cardInputEl && ae === cardInputEl && state.editingCard !== null) {
+        activeFocus = {
+          kind: 'card',
+          id: state.editingCard,
+          start: typeof ae.selectionStart === 'number' ? ae.selectionStart : null,
+          end: typeof ae.selectionEnd === 'number' ? ae.selectionEnd : null,
+          dir: ae.selectionDirection || 'none'
+        };
+      } else if (rawInputEl && ae === rawInputEl && state.rawMode) {
+        activeFocus = {
+          kind: 'raw',
+          start: typeof ae.selectionStart === 'number' ? ae.selectionStart : null,
+          end: typeof ae.selectionEnd === 'number' ? ae.selectionEnd : null,
+          dir: ae.selectionDirection || 'none'
+        };
+      }
+    }
+
+    cardInputEl = null;
+    rawInputEl = null;
+    todoDraftEl = null;
+    todoEditEl = null;
+    weatherInputRef = null;
+    currentSideEl = null;
+    errorNode = null;
+    weatherSlotEl = null;
+
+    if (!state.anchor) {
+      isRendering = true;
+      try {
+        rootEl.textContent = '';
+        rootEl.appendChild(el('div', { className: 'dd-loading', text: state.error ? ('打开日记失败：' + state.error) : '正在打开日记…' }));
+      } finally {
+        isRendering = false;
+      }
+      return;
+    }
+
+    var builtSide = buildSideEl();
+    var sideEl = builtSide.sideEl;
+    todoDraftEl = builtSide.todoDraftInput;
+    todoEditEl = builtSide.todoEditInput;
     var splitEl = el('div', {
       className: 'dd-split' + (state.dragging ? ' is-drag' : ''),
       title: '拖动调整左右栏宽度（双击复位）',
-      onDblclick: function () { state.sideW = 268; lsSet(LS.sideW, 268); render(); },
+      onDblclick: function () { state.sideW = 268; lsSet(LS.sideW, 268); renderSide(false); },
       onMousedown: function (ev) {
         ev.preventDefault();
         var startX = ev.clientX;
@@ -1443,7 +1770,7 @@
           var maxW = Math.max(200, Math.min(720, hostW - 320));
           var w = Math.max(200, Math.min(maxW, startW + (e.clientX - startX)));
           state.sideW = w;
-          sideEl.style.flexBasis = w + 'px';
+          if (currentSideEl) currentSideEl.style.flexBasis = w + 'px';
         };
         var up = function () {
           window.removeEventListener('mousemove', move);
@@ -1463,35 +1790,7 @@
 
     statusNode = el('span', { className: 'dd-status' });
     updateStatusDOM();
-    var weatherNode;
-    var weatherInputEl = null;
-    if (state.weatherEdit) {
-      weatherInputEl = el('input', {
-        className: 'dd-weather-input',
-        placeholder: '晴 6~17°',
-        spellcheck: 'false',
-        onBlur: function (ev) { commitWeather(ev.target.value); },
-        onKeydown: function (ev) {
-          if (ev.key === 'Enter') { ev.preventDefault(); ev.currentTarget.blur(); }
-          else if (ev.key === 'Escape') { ev.preventDefault(); weatherSkip = true; ev.currentTarget.blur(); }
-        }
-      });
-      weatherInputEl.value = state.weatherDraft;
-      weatherNode = weatherInputEl;
-    } else {
-      weatherNode = el('button', {
-        type: 'button',
-        className: 'dd-weather' + (state.weather ? '' : ' is-empty'),
-        title: state.weather ? '点一下改天气（存进这篇的 frontmatter）' : '记录这一天的天气',
-        text: state.weather || '＋ 天气',
-        onClick: function () {
-          if (!state.ready) return;
-          state.weatherDraft = state.weather;
-          state.weatherEdit = true;
-          render();
-        }
-      });
-    }
+    weatherSlotEl = el('span', { className: 'dd-weather-slot' }, [buildWeatherNode()]);
 
     var headEl = el('div', { className: 'dd-editor-head' }, [
       el('span', { className: 'dd-title' }, [state.date || '—', el('small', { text: state.date ? weekdayOf(state.date) : '' })]),
@@ -1509,12 +1808,12 @@
             });
           }).catch(function (e) {
             state.error = String((e && e.message) || e);
-            render();
+            showError();
           });
         }
       }) : null,
       statusNode,
-      weatherNode
+      weatherSlotEl
     ]);
 
     var contentArea;
@@ -1524,6 +1823,16 @@
         placeholder: '整篇原文在这里，改完离开自动保存。',
         spellcheck: 'false',
         disabled: !state.ready,
+        onCompositionstart: function () { isRawComposing = true; },
+        onCompositionend: function (ev) {
+          isRawComposing = false;
+          state.body = ev.target.value;
+          updateMeterDOM();
+          if (rawSaveDeferred || dirty) {
+            rawSaveDeferred = false;
+            scheduleRawSave();
+          }
+        },
         onInput: function (ev) {
           state.body = ev.target.value;
           scheduleRawSave();
@@ -1531,7 +1840,7 @@
         },
         onKeydown: function (ev) {
           if ((ev.metaKey || ev.ctrlKey) && ev.key === 's') { ev.preventDefault(); flush(); return; }
-          if (ev.key === 'Enter' && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.isComposing) {
+          if (ev.key === 'Enter' && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !isIMEComposing(ev)) {
             ev.preventDefault();
             var t = ev.target;
             var start = t.selectionStart, end = t.selectionEnd;
@@ -1545,6 +1854,7 @@
         }
       });
       rawTa.value = state.body;
+      rawInputEl = rawTa;
       contentArea = rawTa;
     } else {
       var legacyBlocks = parseLegacyBlocks(state.legacyText);
@@ -1591,20 +1901,22 @@
         onDragover: function (ev) {
           if (!hasDroppedFiles(ev)) return;
           ev.preventDefault();
-          ev.dataTransfer.dropEffect = 'copy';
+          ev.stopPropagation();
+          if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
           if (state.dropCard !== '__blank') { state.dropCard = '__blank'; cardsWrap.classList.add('is-drop'); }
         },
-        onDragleave: function () {
-          if (state.dropCard === '__blank') { state.dropCard = null; cardsWrap.classList.remove('is-drop'); }
+        onDragleave: function (ev) {
+          if (state.dropCard === '__blank' && shouldClearDragHighlight(ev)) { state.dropCard = null; cardsWrap.classList.remove('is-drop'); }
         },
         onDrop: function (ev) {
           if (!hasDroppedFiles(ev)) return;
           ev.preventDefault();
           ev.stopPropagation();
+          var droppedFiles = Array.prototype.slice.call((ev.dataTransfer && ev.dataTransfer.files) || []);
           state.dropCard = null;
           cardsWrap.classList.remove('is-drop');
           var id = addCard();
-          uploadImages(id, ev.dataTransfer.files);
+          uploadImages(id, droppedFiles, true);
         }
       }, cardsNodes);
       contentArea = cardsWrap;
@@ -1613,18 +1925,47 @@
     meterNode = el('div', { className: 'dd-meter' });
     updateMeterDOM();
 
-    var mainCard = el('div', { className: 'dd-main-card' }, [
+    errorNode = el('p', { className: 'dd-err' });
+    updateErrorDOM();
+
+    var mainCard = el('div', {
+      className: 'dd-main-card',
+      onDragover: function (ev) {
+        if (!hasDroppedFiles(ev)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+      },
+      onDrop: function (ev) {
+        if (!hasDroppedFiles(ev)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        var droppedFiles = Array.prototype.slice.call((ev.dataTransfer && ev.dataTransfer.files) || []);
+        if (state.rawMode) {
+          state.error = '请返回卡片视图后再拖入图片';
+          showError();
+          return;
+        }
+        var id = addCard();
+        uploadImages(id, droppedFiles, true);
+      }
+    }, [
       headEl,
-      (state.error || state.cardError)
-        ? el('p', { className: 'dd-err', text: state.cardError ? ('保存失败：' + state.cardError + '（内容还在，可稍后再试）') : state.error })
-        : null,
+      errorNode,
       contentArea,
       meterNode
     ]);
 
-    rootEl.appendChild(sideEl);
-    rootEl.appendChild(splitEl);
-    rootEl.appendChild(el('main', { className: 'dd-editor' }, [mainCard]));
+    isRendering = true;
+    try {
+      rootEl.textContent = '';
+      rootEl.appendChild(sideEl);
+      rootEl.appendChild(splitEl);
+      rootEl.appendChild(el('main', { className: 'dd-editor' }, [mainCard]));
+      currentSideEl = sideEl;
+    } finally {
+      isRendering = false;
+    }
 
     var nextCardsEl = rootEl.querySelector('.dd-cards');
     if (nextCardsEl && prevScroll.cards) nextCardsEl.scrollTop = prevScroll.cards;
@@ -1634,9 +1975,20 @@
     var textNodes = rootEl.querySelectorAll('.dd-ev-text');
     for (var ti = 0; ti < textNodes.length; ti += 1) fitClamp(textNodes[ti]);
 
-    if (todoDraftInput) try { todoDraftInput.focus(); } catch (e) {}
-    if (todoEditInput) try { todoEditInput.focus(); } catch (e) {}
-    if (weatherInputEl) try { weatherInputEl.focus(); weatherInputEl.select(); } catch (e) {}
+    if (activeFocus) {
+      var target = activeFocus.kind === 'card' ? cardInputEl : activeFocus.kind === 'raw' ? rawInputEl : null;
+      if (target && target !== document.activeElement) {
+        try { target.focus({ preventScroll: true }); } catch (e) { try { target.focus(); } catch (e2) {} }
+        if (activeFocus.start !== null && activeFocus.end !== null) {
+          try { target.setSelectionRange(activeFocus.start, activeFocus.end, activeFocus.dir); } catch (e) {}
+        }
+        if (activeFocus.kind === 'card') growEl(target);
+      }
+    } else {
+      if (todoDraftEl) try { todoDraftEl.focus(); } catch (e) {}
+      if (todoEditEl) try { todoEditEl.focus(); } catch (e) {}
+      if (weatherInputRef) try { weatherInputRef.focus(); weatherInputRef.select(); } catch (e) {}
+    }
   }
 
   document.addEventListener('mousedown', function (ev) {
@@ -1645,6 +1997,16 @@
     if (target && target.closest && (target.closest('.dd-tagpop') || target.closest('.dd-ev-side'))) return;
     state.tagPop = null;
     render();
+  });
+  document.addEventListener('dragover', function (ev) {
+    if (!hasDroppedFiles(ev)) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = state.rawMode ? 'none' : 'copy';
+  });
+  document.addEventListener('drop', function (ev) {
+    if (!hasDroppedFiles(ev)) return;
+    ev.preventDefault();
+    state.dropCard = null;
   });
   document.addEventListener('keydown', function (ev) {
     if ((ev.metaKey || ev.ctrlKey) && ev.key === 's') {
@@ -1659,6 +2021,7 @@
     if (window.assetry && window.assetry.on) {
       window.assetry.on('theme', applyHostPrefs);
       window.assetry.on('context', applyHostPrefs);
+      window.assetry.on('diary.drop-assets', handleHostDropAssets);
     }
     if (window.assetry && window.assetry.host && window.assetry.host.info) {
       window.assetry.host.info().then(applyHostPrefs).catch(function () {});

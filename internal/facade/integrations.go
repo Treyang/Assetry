@@ -200,6 +200,14 @@ func (s *Service) SetPluginSlot(ctx context.Context, req PluginSlotRequest) erro
 		return s.plugins.SetPluginSlot(req)
 	})
 }
+func (s *Service) SetOverlayToasts(ctx context.Context, toasts []OverlayToastDTO) error {
+	return s.dispatchMain(ctx, func() error {
+		if s.plugins.SetOverlayToasts == nil {
+			return nil
+		}
+		return s.plugins.SetOverlayToasts(toasts)
+	})
+}
 func (s *Service) GetCaptureStatus(ctx context.Context) (CaptureStatusDTO, error) {
 	return callMain(s, ctx, func() (CaptureStatusDTO, error) {
 		if s.capture.GetCaptureStatus == nil {

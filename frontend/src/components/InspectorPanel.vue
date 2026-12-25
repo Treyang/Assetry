@@ -22,9 +22,11 @@ const emit = defineEmits<{
   'open-item': [payload: { itemId: string; action: OpenAction }]; 'copy-ref': [payload: { itemId: string; kind: CopyRefKind }]
   'delete-item': [itemId: string]; 'jump-to-item': [uid: string]; 'item-updated': [item: ItemDetailDTO]
   toast: [message: string]; 'save-to-asset': [payload: { itemId: string; targetMountUid: string }]; 'derived-created': [item: ItemDetailDTO]
+  'plugin-section-open': [open: boolean]
 }>()
 const titleDraft = ref(''), noteDraft = ref(''), newTag = ref(''), renameDraft = ref(''), renameOpen = ref(false), busy = ref(false)
 const showOcr = ref(false), showSummary = ref(true), activeMemberId = ref(''), saveTarget = ref(''), openSectionKey = ref('')
+watch(() => Boolean(openSectionKey.value), (open) => emit('plugin-section-open', open), { immediate: true })
 watch(() => props.item, (item) => { titleDraft.value = item.title; noteDraft.value = item.note; renameDraft.value = item.title; activeMemberId.value = item.id; renameOpen.value = false; showOcr.value = false; showSummary.value = true }, { immediate: true })
 const writableMounts = computed(() => props.mounts.filter((m) => m.state === 'online' && m.capability === 'read_write' && m.kind !== 'system_collections'))
 const activeMember = computed<ItemSummaryDTO>(() => props.item.members.find((m) => m.id === activeMemberId.value) ?? props.item)
