@@ -78,7 +78,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 </script>
 <template>
   <section class="feed-wrap">
-    <div class="feed-tools"><div class="platform-bar" role="group" aria-label="按平台筛选"><button v-for="o in PLATFORM_OPTIONS" :key="o.value || 'all'" type="button" class="platform-pill" :class="{ 'is-active': activePlatform === o.value }" :aria-pressed="activePlatform === o.value" @click="emit('update:platform', o.value)">{{ o.label }}</button></div><div class="feed-actions"><button type="button" class="btn btn-subtle" @click="emit('export-markdown')"><IconSvg name="download" />导出 Markdown</button><button type="button" class="btn btn-primary" :disabled="libraryReadOnly" @click="emit('create-note')"><IconSvg name="plus" />记一条</button></div></div>
+    <div class="feed-tools"><div class="platform-bar" role="group" aria-label="按平台筛选"><button v-for="o in PLATFORM_OPTIONS" :key="o.value || 'all'" type="button" class="platform-pill" :class="{ 'is-active': activePlatform === o.value }" :aria-pressed="activePlatform === o.value" @click="emit('update:platform', o.value)">{{ o.label }}</button></div><div class="feed-actions"><button type="button" class="btn btn-subtle" @click="emit('export-markdown')"><IconSvg name="download" />导出 Markdown</button></div></div>
     <div ref="scroller" class="feed-scroller scroller" role="listbox" aria-label="收藏夹帖子流" :aria-rowcount="groups.length" @scroll.passive="onScroll">
       <div v-if="loading && !groups.length" class="feed-empty">正在读取收藏夹…</div>
       <div v-else-if="!groups.length" class="feed-empty"><IconSvg name="bookmark" :size="28" /><h2>收藏夹暂无内容</h2><button type="button" class="btn btn-primary" :disabled="libraryReadOnly" @click="emit('create-note')">记下第一条</button></div>

@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import IconSvg from './IconSvg.vue'
 
-export type RailSection = 'library' | 'collections' | 'folders' | 'tags' | 'extensions'
+export type RailSection = 'library' | 'collections' | 'tags' | 'extensions'
 
 defineProps<{
   activeSection: RailSection
   hasPlugins: boolean
-  loading: boolean
   hasNoticeDot: boolean
   settingsOpen?: boolean
   homeActive?: boolean
@@ -15,7 +14,6 @@ defineProps<{
 const emit = defineEmits<{
   'select-section': [section: RailSection]
   'go-home': []
-  refresh: []
   'open-settings': []
 }>()
 </script>
@@ -62,18 +60,6 @@ const emit = defineEmits<{
         type="button"
         role="tab"
         class="rail-btn"
-        :class="{ 'is-active': !settingsOpen && !homeActive && activeSection === 'folders' }"
-        :aria-selected="!settingsOpen && !homeActive && activeSection === 'folders'"
-        aria-label="文件夹"
-        data-tooltip="文件夹"
-        @click="emit('select-section', 'folders')"
-      >
-        <IconSvg name="folder" :size="16" />
-      </button>
-      <button
-        type="button"
-        role="tab"
-        class="rail-btn"
         :class="{ 'is-active': !settingsOpen && !homeActive && activeSection === 'tags' }"
         :aria-selected="!settingsOpen && !homeActive && activeSection === 'tags'"
         aria-label="标签"
@@ -101,17 +87,6 @@ const emit = defineEmits<{
       <button
         type="button"
         class="rail-btn"
-        :class="{ 'is-spinning': loading }"
-        aria-label="同步刷新"
-        data-tooltip="刷新"
-        @click="emit('refresh')"
-      >
-        <IconSvg name="refresh" :size="14" class="ds-refresh" />
-        <span v-if="hasNoticeDot" class="rail-dot" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        class="rail-btn"
         :class="{ 'is-active': settingsOpen }"
         :aria-pressed="Boolean(settingsOpen)"
         aria-label="打开设置"
@@ -119,6 +94,7 @@ const emit = defineEmits<{
         @click="emit('open-settings')"
       >
         <IconSvg name="settings" :size="18" />
+        <span v-if="hasNoticeDot" class="rail-dot" aria-hidden="true" />
       </button>
     </div>
   </nav>

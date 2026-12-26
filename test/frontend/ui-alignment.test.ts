@@ -98,6 +98,7 @@ test('双层侧栏（主级 Rail + 次一级卡片面板）与待整理功能已
   assert.ok(!vue.includes("select-scope', 'assets'"), '资产库次级抽屉不应再保留与默认主页重复的「资产」项')
   assert.match(vue, /\.panel-head \{[^}]*border-bottom: var\(--ds-border-width\) solid var\(--ds-border-subtle\);/, '次级面板应具备带底部分割线的固定标题栏')
   assert.match(vue, /\.row-count \{[^}]*font-variant-numeric: tabular-nums;/, '次级行右侧计数应等宽竖向对齐')
+  assert.ok(!vue.includes('head-menu') && !vue.includes("select-scope', 'collections'"), '资产库次级面板不应包含重复的 ... 菜单和收藏夹行')
   assert.ok(!vue.includes('nav-add-row') && vue.includes('class="section-add-btn"') && vue.includes('aria-label="新建智能视图"') && vue.includes('aria-label="添加文件夹"'), '次级面板应只保留分区/面板头右上角极简 + 入口，移除底部重复操作行')
   assert.match(vue, /\.row-label \{[^}]*font-family: "PingFang SC"/, '中文标签用 CJK 字体栈防装饰字体度量漂移')
 
@@ -110,7 +111,8 @@ test('双层侧栏（主级 Rail + 次一级卡片面板）与待整理功能已
 
   const railTooltip = read('components/PrimaryRail.vue')
   assert.ok(railTooltip.includes('data-tooltip="资产库"') && railTooltip.includes('data-tooltip="assetry"') && !railTooltip.includes('⌘,'), '主级 Rail 悬浮气泡应仅展示短词（品牌图标为 assetry）且不含快捷键')
-  assert.ok(railTooltip.includes('name="refresh" :size="14"') && railTooltip.includes('name="settings" :size="18"'), '底部刷新与设置图标尺寸应按光学大小互换平衡')
+  assert.ok(!toolbar.includes('color-btn'), '顶栏不应再包含与视图调节重复的独立主色筛选按钮')
+  assert.ok(!railTooltip.includes('name="refresh"') && railTooltip.includes('name="settings" :size="18"') && railTooltip.includes('class="rail-dot"'), '主级 Rail 底部应仅保留设置按钮及通知红点，移除重复刷新')
   assert.ok(!read('components/AssetTreeStage.vue').includes('<h2 id="asset-tree-title">资产树</h2>'), '资产树内容页不应再展示冗余标题')
 
   const app = read('App.vue')
