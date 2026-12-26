@@ -72,16 +72,20 @@ test('前端源码无 <8px 硬编码圆角，且组件内无 550/650 非规范�
   }
 })
 
-test('图标严格遵循 24×24 透明外框、18px 本体、1.5px 描边，play 光学右移', () => {
+test('图标严格遵循 24×24 透明外框、三档动态线宽与 kubai-line 利落风格，logo 保留原版', () => {
   const icons = read('components/IconSvg.vue')
+  const data = read('icons/data.ts')
   assert.match(icons, /const glyphSize = computed\(\(\) => props\.size \?\? 18\)/)
   assert.match(icons, /const frameSize = computed\(\(\) => Math\.max\(24, glyphSize\.value\)\)/)
-  assert.match(icons, /stroke-width="1\.5"/)
-  const logo = icons.match(/<template v-if="name === 'logo'">([\s\S]*?)<\/template>/)?.[1] ?? ''
-  assert.ok(logo, '应存在 logo 图形')
-  assert.equal((logo.match(/<(rect|path|circle)\b/g) ?? []).length, 3)
+  assert.match(icons, /resolveIconWeight\(glyphSize\.value\)/)
+  assert.match(icons, /data-variant="outline"/)
+  assert.match(icons, /@pointerenter="onPointerEnter"/)
+  assert.match(data, /if \(size <= 16\) return '1\.5'/)
+  assert.match(data, /if \(size >= 23\) return '2\.25'/)
+  assert.match(data, /return '2'/)
+  assert.ok(icons.includes('v-if="isLogo"'), 'logo 保留原版独立渲染')
+  assert.equal((icons.match(/<(rect|path|circle)\b/g) ?? []).length, 3, 'logo 保留原版 3 元素图形')
   assert.ok(!icons.includes('opacity: .78'))
-  assert.match(icons, /name === 'play'[\s\S]*?transform="translate\(1\.1 0\)"/)
 })
 
 test('桌面端多级菜单安全三角区与开启/关闭延时逻辑', () => {

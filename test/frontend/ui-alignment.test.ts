@@ -141,14 +141,16 @@ test('021：设置导航左对齐成列、搜索框无占位文字且壳体防�
   assert.match(settingsCss, /height: 32px;[^}]*line-height: 30px;/, '设置输入框定高且行高贴合防文字与光标错位')
 })
 
-test('图标去重影：旧自相交齿轮与待整理图标已移除，新分类图标齐全', () => {
+test('图标去重影：旧自相交齿轮与待整理图标已移除，新 kubai-line 分类图标齐全', () => {
   const vue = read('components/IconSvg.vue')
+  const data = read('icons/data.ts')
   assert.ok(!vue.includes('scale(.92)'), '旧 settings 自相交路径（transform 缩放）应已移除')
-  assert.ok(!vue.includes("name === 'triage'"), '待整理图标应已移除')
-  for (const name of ['library', 'doc', 'sheet', 'slides', 'pdf', 'book', 'play']) {
-    assert.ok(vue.includes(`name === '${name}'`), `应有 ${name} 图标`)
+  assert.ok(!data.includes('"triage"'), '待整理图标应已移除')
+  for (const name of ['library', 'doc', 'sheet', 'slides', 'pdf', 'book', 'play', 'untagged', 'finder', 'view-masonry', 'view-justified']) {
+    assert.ok(data.includes(`"${name}"`), `data.ts 应包含 ${name} 图标`)
   }
-  assert.ok(!vue.includes("name === 'video' || name === 'play'"), 'video 与 play 应拆分不得同框叠画')
+  assert.ok(!data.includes('NaN'), '生成图标路径不得包含 NaN')
+  assert.ok(read('icons/motion.ts').includes("dataset?.motionPaused === 'true'"), '动效引擎应尊重全局暂停开关')
 })
 
 test('检查器拖拽上限已提高：指针与键盘均为 560', () => {

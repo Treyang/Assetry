@@ -1,6 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="日记">
-  <rect x="4" y="3" width="16" height="18" rx="2"/>
-  <line x1="8" y1="8" x2="16" y2="8"/>
-  <line x1="8" y1="12" x2="16" y2="12"/>
-  <line x1="8" y1="16" x2="13" y2="16"/>
-</svg>
+<svg role="img" aria-label="日记" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="M7 4C7 3.47 7.211 2.961 7.586 2.586C7.961 2.211 8.47 2 9 2L18 2C18.53 2 19.039 2.211 19.414 2.586C19.789 2.961 20 3.47 20 4L20 20C20 20.53 19.789 21.039 19.414 21.414C19.039 21.789 18.53 22 18 22L9 22C8.47 22 7.961 21.789 7.586 21.414C7.211 21.039 7 20.53 7 20Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 6L7 6M4 12L7 12M4 18L7 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 8L16 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 12L16 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 16L14 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
