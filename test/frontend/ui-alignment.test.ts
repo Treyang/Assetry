@@ -98,7 +98,7 @@ test('双层侧栏（主级 Rail + 次一级卡片面板）与待整理功能已
   assert.ok(!vue.includes("select-scope', 'assets'"), '资产库次级抽屉不应再保留与默认主页重复的「资产」项')
   assert.match(vue, /\.panel-head \{[^}]*border-bottom: var\(--ds-border-width\) solid var\(--ds-border-subtle\);/, '次级面板应具备带底部分割线的固定标题栏')
   assert.match(vue, /\.row-count \{[^}]*font-variant-numeric: tabular-nums;/, '次级行右侧计数应等宽竖向对齐')
-  assert.ok(vue.includes('nav-add-row') && vue.includes('新建智能视图') && vue.includes('添加文件夹'), '次级面板应提供分组内 + 操作行')
+  assert.ok(!vue.includes('nav-add-row') && vue.includes('class="section-add-btn"') && vue.includes('aria-label="新建智能视图"') && vue.includes('aria-label="添加文件夹"'), '次级面板应只保留分区/面板头右上角极简 + 入口，移除底部重复操作行')
   assert.match(vue, /\.row-label \{[^}]*font-family: "PingFang SC"/, '中文标签用 CJK 字体栈防装饰字体度量漂移')
 
   const toolbar = read('components/TopToolbar.vue')

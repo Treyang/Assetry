@@ -107,18 +107,18 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
           :disabled="libraryReadOnly"
           @click="emit('open-create-note')"
         >
-          <IconSvg name="plus" :size="16" />
+          <IconSvg name="plus" :size="14" />
         </button>
         <button
           v-else-if="activeSection === 'folders'"
           type="button"
           class="head-icon-btn"
-          aria-label="添加 / 新建文件夹"
-          title="添加 / 新建文件夹"
+          aria-label="添加文件夹"
+          title="添加文件夹"
           :disabled="libraryReadOnly"
           @click="emit('open-add-mount')"
         >
-          <IconSvg name="plus" :size="16" />
+          <IconSvg name="plus" :size="14" />
         </button>
         <button
           v-else-if="activeSection === 'tags' && activeTags.length"
@@ -202,7 +202,7 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
               title="新建智能视图"
               @click="emit('open-save-smart-view')"
             >
-              <IconSvg name="plus" :size="16" />
+              <IconSvg name="plus" :size="14" />
             </button>
           </div>
           <div class="section-body">
@@ -220,10 +220,6 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
                 <IconSvg name="close" :size="14" />
               </button>
             </div>
-            <button type="button" class="nav-row nav-add-row" @click="emit('open-save-smart-view')">
-              <IconSvg name="plus" :size="16" />
-              <span class="row-label">新建智能视图</span>
-            </button>
           </div>
         </section>
 
@@ -233,12 +229,12 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
             <button
               type="button"
               class="section-add-btn"
-              aria-label="添加 / 新建文件夹"
-              title="添加 / 新建文件夹"
+              aria-label="添加文件夹"
+              title="添加文件夹"
               :disabled="libraryReadOnly"
               @click="emit('open-add-mount')"
             >
-              <IconSvg name="plus" :size="16" />
+              <IconSvg name="plus" :size="14" />
             </button>
           </div>
           <div class="section-body">
@@ -338,10 +334,6 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
                 </template>
               </div>
             </div>
-            <button type="button" class="nav-row nav-add-row" :disabled="libraryReadOnly" @click="emit('open-add-mount')">
-              <IconSvg name="plus" :size="16" />
-              <span class="row-label">添加文件夹</span>
-            </button>
           </div>
         </section>
       </template>
@@ -463,10 +455,6 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
               </template>
             </div>
           </div>
-          <button type="button" class="nav-row nav-add-row" :disabled="libraryReadOnly" @click="emit('open-add-mount')">
-            <IconSvg name="plus" :size="16" />
-            <span class="row-label">添加文件夹</span>
-          </button>
         </div>
       </template>
 
@@ -660,12 +648,6 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
 }
 .nav-row.is-active > :deep(.icon-svg),
 .nav-row.is-active .row-main > :deep(.icon-svg) {
-  color: var(--ds-foreground-primary);
-}
-.nav-add-row {
-  color: var(--ds-foreground-tertiary);
-}
-.nav-add-row:hover:not(:disabled) {
   color: var(--ds-foreground-primary);
 }
 .row-label {
