@@ -1,8 +1,9 @@
 <script lang="ts">
 let instanceSeq = 0
+const HOST_SELECTOR = 'button, a, [role="menuitem"], [role="tab"], [role="option"], summary, label, h1, h2, h3, h4, .batch-count, .ai-progress-copy, .preview-fallback'
 </script>
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { KUBAI_ICONS, resolveIconWeight, type KubaiIconName } from '../icons/data'
 import { attach, type MotionHandle, type MotionSpec } from '../icons/motion'
 
@@ -29,8 +30,10 @@ const markup = computed(() => {
   return 'hasMask' in e && e.hasMask ? raw.replaceAll('__KID__', instanceId) : raw
 })
 
+const rootRef = ref<HTMLElement | null>(null)
 const svgRef = ref<SVGSVGElement | null>(null)
 let handle: MotionHandle | null = null
+let hostEl: Element | null = null
 
 function disposeMotion() {
   handle?.stop()
@@ -46,8 +49,14 @@ function ensureMotion(): MotionHandle | null {
   return handle
 }
 
+function isHostDisabled(): boolean {
+  if (!hostEl) return false
+  if ('disabled' in hostEl && Boolean((hostEl as HTMLButtonElement).disabled)) return true
+  return hostEl.getAttribute('aria-disabled') === 'true'
+}
+
 function onPointerEnter() {
-  if (isLogo.value) return
+  if (isLogo.value || isHostDisabled()) return
   ensureMotion()?.hover(true)
 }
 
@@ -55,21 +64,42 @@ function onPointerLeave() {
   handle?.hover(false)
 }
 
+function unbindHost() {
+  if (!hostEl) return
+  hostEl.removeEventListener('pointerenter', onPointerEnter)
+  hostEl.removeEventListener('pointerleave', onPointerLeave)
+  hostEl = null
+}
+
+function bindHost() {
+  unbindHost()
+  const root = rootRef.value
+  if (!root || isLogo.value) return
+  hostEl = root.closest(HOST_SELECTOR) ?? root
+  hostEl.addEventListener('pointerenter', onPointerEnter)
+  hostEl.addEventListener('pointerleave', onPointerLeave)
+}
+
+onMounted(bindHost)
+
 watch([() => props.name, weight], async () => {
   disposeMotion()
   await nextTick()
+  bindHost()
 })
 
-onBeforeUnmount(disposeMotion)
+onBeforeUnmount(() => {
+  unbindHost()
+  disposeMotion()
+})
 </script>
 <template>
   <span
+    ref="rootRef"
     class="icon-svg icon-frame"
     :class="`icon-${name}`"
     :style="{ width: `${frameSize}px`, height: `${frameSize}px` }"
     aria-hidden="true"
-    @pointerenter="onPointerEnter"
-    @pointerleave="onPointerLeave"
   >
     <svg
       v-if="isLogo"
