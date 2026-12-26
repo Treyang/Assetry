@@ -194,7 +194,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
           <div v-if="hoverAudioId === item.id && audioPeaks[item.id]" class="media-waveform" aria-hidden="true"><span v-for="(peak, i) in audioPeaks[item.id]" :key="i" :style="{ height: `${Math.max(8, Math.round(peak * 100))}%` }" /></div>
           <span v-if="selectedIds.has(item.id)" class="select-check"><IconSvg name="check" /></span>
           <div class="media-badges"><span v-if="item.item.group.cover.missing" class="badge is-warn">缺失</span><span v-else-if="item.item.group.cover.assetTier === 'asset'" class="badge is-asset">精选</span></div>
-          <button type="button" class="card-menu-btn" :aria-label="`更多操作：${item.item.title}`" @click.stop="menuButton(item.item.group, $event)"><IconSvg name="more" /></button>
+          <button type="button" class="card-menu-btn" :aria-label="`更多操作：${item.item.title}`" data-tooltip="更多操作" @click.stop="menuButton(item.item.group, $event)"><IconSvg name="more" /></button>
         </div>
         <div v-if="gridView !== 'list' && showCardTitles" class="card-body"><span class="card-title" :title="item.item.title">{{ item.item.displayTitle }}</span><div class="card-foot"><span>{{ item.item.foot }}</span><time>{{ item.item.timeLabel }}</time></div></div>
         <div v-if="gridView === 'list'" class="list-body"><span class="card-title">{{ item.item.displayTitle }}</span><span class="list-meta">{{ item.item.listMeta }}</span><time>{{ item.item.timeLabel }}</time></div>

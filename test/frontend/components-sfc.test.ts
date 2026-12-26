@@ -215,7 +215,8 @@ test('CopyMorphButton 与 MagneticSlider：语义属性与双层定宽结构正�
   assert.match(textBtn, /已复制/)
 
   const iconBtn = await renderToString(vue.createSSRApp(CopyMorphButton, { label: '复制引用', iconOnly: true }))
-  assert.match(iconBtn, /title="复制引用"/)
+  assert.match(iconBtn, /data-tooltip="复制引用"/)
+  assert.match(iconBtn, /aria-label="复制引用"/)
   assert.match(iconBtn, /is-icon-only/)
 
   const MagneticSlider = await loadSSRComponent('components/MagneticSlider.vue')
@@ -298,12 +299,12 @@ test('AssetTreeStage 与 GalleryView：真实挂载节点、画廊空态与图�
 test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项切换，且待整理已移除', async () => {
   const PrimaryRail = await loadSSRComponent('components/PrimaryRail.vue')
   const railHtml = await renderToString(vue.createSSRApp(PrimaryRail, {
-    activeSection: 'library', hasPlugins: true, hasNoticeDot: true,
+    activeSection: 'library', hasPlugins: true, loading: false, hasNoticeDot: true,
   }))
   assert.match(railHtml, /<button[^>]*class="[^"]*\bis-active\b[^"]*"[^>]*aria-label="资产库"/)
   assert.match(railHtml, /aria-label="收藏夹"/)
   assert.ok(!railHtml.includes('aria-label="文件夹"'), '主级 Rail 不应再重复包含文件夹 Tab')
-  assert.ok(!railHtml.includes('aria-label="同步刷新"'), '主级 Rail 不应再重复包含刷新按钮')
+  assert.match(railHtml, /aria-label="同步刷新"/)
   assert.match(railHtml, /aria-label="标签"/)
   assert.match(railHtml, /aria-label="扩展"/)
   assert.match(railHtml, /class="rail-dot"/)

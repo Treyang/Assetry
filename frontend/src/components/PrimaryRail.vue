@@ -6,6 +6,7 @@ export type RailSection = 'library' | 'collections' | 'tags' | 'extensions'
 defineProps<{
   activeSection: RailSection
   hasPlugins: boolean
+  loading: boolean
   hasNoticeDot: boolean
   settingsOpen?: boolean
   homeActive?: boolean
@@ -14,6 +15,7 @@ defineProps<{
 const emit = defineEmits<{
   'select-section': [section: RailSection]
   'go-home': []
+  refresh: []
   'open-settings': []
 }>()
 </script>
@@ -87,6 +89,17 @@ const emit = defineEmits<{
       <button
         type="button"
         class="rail-btn"
+        :class="{ 'is-spinning': loading }"
+        aria-label="同步刷新"
+        data-tooltip="刷新"
+        @click="emit('refresh')"
+      >
+        <IconSvg name="refresh" :size="14" class="ds-refresh" />
+        <span v-if="hasNoticeDot" class="rail-dot" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        class="rail-btn"
         :class="{ 'is-active': settingsOpen }"
         :aria-pressed="Boolean(settingsOpen)"
         aria-label="打开设置"
@@ -94,7 +107,6 @@ const emit = defineEmits<{
         @click="emit('open-settings')"
       >
         <IconSvg name="settings" :size="18" />
-        <span v-if="hasNoticeDot" class="rail-dot" aria-hidden="true" />
       </button>
     </div>
   </nav>
@@ -176,32 +188,6 @@ const emit = defineEmits<{
   box-shadow: var(--ds-shadow-control);
 }
 /* Pond 悬浮短词气泡：仅显示主词，不展示快捷键 */
-.primary-rail [data-tooltip]::after {
-  content: attr(data-tooltip);
-  position: absolute;
-  left: calc(100% + 10px);
-  top: 50%;
-  transform: translate(-3px, -50%) scale(0.96);
-  padding: var(--ds-space-xs) var(--ds-space-md);
-  border-radius: var(--ds-radius-md);
-  background: var(--ds-background-elevated);
-  color: var(--ds-foreground-primary);
-  box-shadow: var(--ds-shadow-menu);
-  font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
-  font-size: var(--ds-text-small);
-  font-weight: var(--ds-weight-medium);
-  line-height: var(--ds-leading-small);
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  z-index: 60;
-  transition: opacity var(--ds-duration-snap) var(--ds-easing-decelerate), transform var(--ds-duration-snap) var(--ds-easing-decelerate);
-}
-.primary-rail [data-tooltip]:hover::after,
-.primary-rail [data-tooltip]:focus-visible::after {
-  opacity: 1;
-  transform: translate(0, -50%) scale(1);
-}
 .rail-dot {
   position: absolute;
   top: 6px;
@@ -212,14 +198,6 @@ const emit = defineEmits<{
   background: var(--ds-accent);
   box-shadow: 0 0 0 1.5px var(--ds-background-secondary);
 }
-@media (prefers-reduced-motion: reduce) {
-  .primary-rail [data-tooltip]::after { transition: opacity var(--ds-duration-snap); transform: translateY(-50%); }
-  .primary-rail [data-tooltip]:hover::after,
-  .primary-rail [data-tooltip]:focus-visible::after { transform: translateY(-50%); }
-}
-html[data-motion-paused='true'] .primary-rail [data-tooltip]::after { transition: opacity var(--ds-duration-snap); transform: translateY(-50%); }
-html[data-motion-paused='true'] .primary-rail [data-tooltip]:hover::after,
-html[data-motion-paused='true'] .primary-rail [data-tooltip]:focus-visible::after { transform: translateY(-50%); }
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-motion-paused='true']) .rail-btn.is-spinning :deep(.ds-refresh) { animation: ds-rotate .8s linear infinite; }
   html:not([data-motion-paused='true']) .rail-btn:active,

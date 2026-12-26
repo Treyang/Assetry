@@ -134,7 +134,7 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
               type="button"
               class="section-add-btn"
               aria-label="新建智能视图"
-              title="新建智能视图"
+              data-tooltip="新建智能视图"
               @click="emit('open-save-smart-view')"
             >
               <IconSvg name="plus" :size="14" />
@@ -150,6 +150,7 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
                 type="button"
                 class="row-action"
                 :aria-label="`删除智能视图 ${preset.name}`"
+                data-tooltip="删除"
                 @click="emit('delete-smart-view', preset.id)"
               >
                 <IconSvg name="close" :size="14" />
@@ -165,7 +166,7 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
               type="button"
               class="section-add-btn"
               aria-label="添加文件夹"
-              title="添加文件夹"
+              data-tooltip="添加文件夹"
               :disabled="libraryReadOnly"
               @click="emit('open-add-mount')"
             >
@@ -187,6 +188,7 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
                   class="tree-toggle"
                   :aria-label="`${expanded[m.uid] ? '收起' : '展开'}${m.name}子目录`"
                   :aria-expanded="Boolean(expanded[m.uid])"
+                  :data-tooltip="expanded[m.uid] ? '收起' : '展开'"
                   @click="toggleMount(m.uid)"
                 >
                   <IconSvg :name="expanded[m.uid] ? 'chevron-down' : 'chevron-right'" :size="14" />
@@ -202,6 +204,7 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
                   class="row-action"
                   :aria-label="`管理 ${m.name}`"
                   :aria-expanded="menuUid === m.uid"
+                  data-tooltip="管理"
                   @click="menuUid = menuUid === m.uid ? '' : m.uid"
                 >
                   <IconSvg name="more" :size="14" />
@@ -241,6 +244,7 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
                         type="button"
                         class="tree-toggle"
                         :aria-label="`${expandedPaths[`${m.uid}:${node.path}`] ? '收起' : '展开'}${node.name}`"
+                        :data-tooltip="expandedPaths[`${m.uid}:${node.path}`] ? '收起' : '展开'"
                         @click="expandedPaths[`${m.uid}:${node.path}`] = !expandedPaths[`${m.uid}:${node.path}`]"
                       >
                         <IconSvg :name="expandedPaths[`${m.uid}:${node.path}`] ? 'chevron-down' : 'chevron-right'" :size="14" />

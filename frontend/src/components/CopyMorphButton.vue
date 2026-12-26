@@ -17,7 +17,7 @@ onBeforeUnmount(() => window.clearTimeout(holdTimer))
 defineExpose({ showCopied })
 </script>
 <template>
-  <button type="button" :class="[buttonClass, 'copy-morph', { 'is-copied': copied, 'is-icon-only': iconOnly }]" :disabled="disabled" :title="copied ? '已复制' : label" :aria-label="copied ? '已复制' : label" @click="onClick">
+  <button type="button" :class="[buttonClass, 'copy-morph', { 'is-copied': copied, 'is-icon-only': iconOnly }]" :disabled="disabled" :title="iconOnly ? undefined : (copied ? '已复制' : label)" :data-tooltip="iconOnly ? (copied ? '已复制' : label) : undefined" :aria-label="copied ? '已复制' : label" @click="onClick">
     <span class="copy-morph-layer is-idle" aria-hidden="true"><IconSvg :name="icon" :size="iconSize" /><template v-if="!iconOnly">{{ label }}</template></span>
     <span class="copy-morph-layer is-done" aria-hidden="true"><IconSvg name="check" :size="iconSize" /><template v-if="!iconOnly">已复制</template></span>
     <span class="sr-only" role="status">{{ copied ? '已复制' : '' }}</span>
