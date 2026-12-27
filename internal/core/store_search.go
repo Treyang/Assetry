@@ -83,6 +83,9 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 		}
 	}
 	sortItemsBy(out, q.SortBy)
+	if cloneResult {
+		s.hydrateOCRTexts(out)
+	}
 	return out
 }
 func sortItemsBy(items []model.AssetItem, sortBy string) {

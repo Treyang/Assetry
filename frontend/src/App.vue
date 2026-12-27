@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { assetryClient, EMPTY_BOOTSTRAP, EMPTY_PREFERENCES, isDesktopConnected } from './api/client'
 import AssetTreeStage from './components/AssetTreeStage.vue'
 import BatchBar from './components/BatchBar.vue'
@@ -27,10 +27,11 @@ import type { BootstrapDTO, BridgeStatusDTO, CaptureStatusDTO, CollectionPlatfor
 import { enabledSidebarPages, matchInspectorSections, matchMountViews, type PluginSidebarEntry } from './utils/pluginSlot'
 import { copyToClipboard, isEditableElement, isMountWritable, itemIsReadOnly, writableAssetMounts } from './utils/format'
 import { applyPreferencesTheme, resolveTheme } from './utils/theme'
+import { createDetailLoader, decideBackgroundRefresh } from './utils/refreshPolicy'
 const connected = ref(isDesktopConnected()), miniHash = ref(window.location.hash)
 const miniEntry = computed(() => miniHash.value.match(/^#\/mini\/([a-z0-9-]+)$/)?.[1] ?? ''), isMini = computed(() => miniEntry.value !== '')
 const onHashChange = () => { miniHash.value = window.location.hash }
-let systemTheme: MediaQueryList | null = null, mountViewSeq = 0, bridgeTimer = 0, detailSeq = 0, viewPrefTimer = 0
+let systemTheme: MediaQueryList | null = null, mountViewSeq = 0, bridgeTimer = 0, viewPrefTimer = 0
 const onSystemThemeChange = () => { if (resolveTheme(preferences.value).mode === 'system') applyPreferencesTheme(preferences.value) }
 const bootstrap = ref<BootstrapDTO>(structuredClone(EMPTY_BOOTSTRAP)), preferences = ref<PreferencesDTO>({ ...EMPTY_PREFERENCES })
 const bridge = ref<BridgeStatusDTO>({ running: false, port: 0, pairedCount: 0 }), corrupt = ref<CorruptStateDTO>({ isActive: false, errorText: '', latestBackupPath: '', readOnlyMode: false })
@@ -39,8 +40,8 @@ const activeRail = ref<RailSection>('library'), homeMode = ref(true)
 const toolbarRef = ref<InstanceType<typeof TopToolbar> | null>(null)
 const galleryRef = ref<InstanceType<typeof GalleryView> | null>(null), docsRef = ref<InstanceType<typeof DocsWorkbench> | null>(null), feedRef = ref<InstanceType<typeof CollectionsFeed> | null>(null)
 const treeByMount = reactive<Record<string, TreeNodeDTO[]>>({}), treeLoading = reactive<Record<string, boolean>>({})
-const selectedIds = ref<Set<string>>(new Set()), primarySelectedId = ref<string | null>(null), lastAnchorId = ref<string | null>(null)
-const inspectorEnabled = ref(true), activeDetail = ref<ItemDetailDTO | null>(null), loadingDetail = ref(false)
+const selectedIds = shallowRef<Set<string>>(new Set()), primarySelectedId = ref<string | null>(null), lastAnchorId = ref<string | null>(null)
+const inspectorEnabled = ref(true), activeDetail = shallowRef<ItemDetailDTO | null>(null), loadingDetail = ref(false)
 const addMountOpen = ref(false), createNoteOpen = ref(false), noteJournalInitial = ref(false), platformManagerOpen = ref(false), settingsOpen = ref(false), settingsSection = ref('general')
 const deleteConfirm = ref<PendingDeleteConfirm | null>(null), ctxMenu = reactive({ open: false, itemId: '', x: 0, y: 0 })
 const plugins = ref<PluginInfoDTO[]>([]), activePluginPage = ref<OpenPluginPageEvent | null>(null), mountViewKey = ref('')
@@ -51,7 +52,7 @@ const handleError = (e: unknown, fallback = '操作失败') => showToast(e insta
 const activeScrollView = () => viewMode.value === 'gallery' ? galleryRef.value : viewMode.value === 'collections' ? feedRef.value : null
 const captureAnchor = () => { const a = activeScrollView()?.getTopAnchor() ?? null; return a ? { anchorUid: a.id, offsetInViewport: -a.deltaY } : null }
 const restoreAnchor = (a: { anchorUid: string; offsetInViewport: number } | null) => { if (a) activeScrollView()?.restoreAnchor({ id: a.anchorUid, deltaY: -a.offsetInViewport }) }
-const { activeScope, activeMountUid, activeSubPath, activePlatform, assetsOnly, query, semanticEnabled, kindGroup, selectedExts, selectedTags, selectedColors, sortBy, scopePinned, loading, groups, revision, nextOffset, loadingMore, isCrossLibrarySearch, hasActiveFilters, invalidateSearch, requestSearch, scheduleSearch, submitHybridSearch, searchNow, refreshSearch, loadMore, toggleColor, toggleTag, clearFilters, disposeSearchTimers } = useSearchState({
+const { activeScope, activeMountUid, activeSubPath, activePlatform, assetsOnly, query, semanticEnabled, kindGroup, selectedExts, selectedTags, selectedColors, sortBy, scopePinned, loading, groups, groupById, groupIndexById, revision, nextOffset, loadingMore, isCrossLibrarySearch, hasActiveFilters, invalidateSearch, hasPendingThumbsNear, refreshWindow, requestSearch, scheduleSearch, submitHybridSearch, searchNow, refreshSearch, loadMore, toggleColor, toggleTag, clearFilters, disposeSearchTimers } = useSearchState({
   search: (req) => assetryClient.search(req), isScrolling: () => refreshScheduler.isScrolling(), captureAnchor, restoreAnchor,
   resetActiveScroll: () => activeScrollView()?.resetScroll(), onSelectionSync: () => syncSelection(), onError: (e, fb) => handleError(e, fb),
 })
@@ -94,7 +95,22 @@ const handleSidebarToggle = () => {
 const closeSettings = () => { if (!settingsOpen.value) return; const prev = navHistory.back(); if (prev && !prev.settingsOpen) { stageDirection.value = 'back'; applyNavSnapshot(prev) } else { settingsOpen.value = false; recordNavHistory() } }
 const { refreshScheduler, localWrite, subscribe: subscribeDesktopEvents, dispose: disposeDesktopEvents } = useDesktopEvents({
   source: assetryClient,
-  onRefresh: (a) => { invalidateSearch(); if (a.searchOnly) void searchNow(true, 'refresh'); else void Promise.all([refreshBootstrap(), searchNow(true, 'refresh'), refreshBridge(), refreshPlugins()]) },
+  onRefresh: (a, reasons) => {
+    if (a.searchOnly) {
+      const anchorId = activeScrollView()?.getTopAnchor()?.id ?? null
+      const plan = decideBackgroundRefresh(reasons, {
+        hasSearchQuery: Boolean(query.value.trim()),
+        hasColorFilter: selectedColors.value.length > 0,
+        hasPendingThumbs: hasPendingThumbsNear(anchorId),
+        loadedCount: groups.value.length,
+      })
+      if (plan === 'skip') return
+      if (plan === 'window') { void refreshWindow(anchorId); return }
+      invalidateSearch(); void searchNow(true, 'refresh')
+      return
+    }
+    invalidateSearch(); void Promise.all([refreshBootstrap(), searchNow(true, 'refresh'), refreshBridge(), refreshPlugins()])
+  },
   onOpenSettings: (sec) => openSettings(sec), onSelectItem: (id) => void jumpToItem(id), onNotice: (msg) => showToast(msg, { durationMs: 4800 }),
   onOpenPluginPage: (e) => openPluginPage(e), onPluginPageClose: (e) => { if (activePluginPage.value?.pluginId === e.pluginId) activePluginPage.value = null },
   onPluginPageResize: (e) => { pluginHeightsByPlugin[e.pluginId] = e.height },
@@ -107,14 +123,37 @@ const viewMode = computed(() => !isCrossLibrarySearch.value && activeScope.value
 const showRediscover = computed(() => activeScope.value === 'all' && viewMode.value === 'gallery' && !hasActiveFilters.value && !pluginStageActive.value)
 const showInspector = computed(() => inspectorEnabled.value && selectedIds.value.size === 1 && activeDetail.value !== null && viewMode.value !== 'docs' && !pluginStageActive.value)
 const activeDetailReadOnly = computed(() => itemIsReadOnly(activeDetail.value, bootstrap.value.mounts, bootstrap.value.isReadOnly))
-const selectedReadOnly = computed(() => bootstrap.value.isReadOnly || !connected.value || groups.value.some((g) => selectedIds.value.has(g.cover.id) && itemIsReadOnly(g.cover, bootstrap.value.mounts, bootstrap.value.isReadOnly)))
-const ctxMenuItem = computed(() => groups.value.find((g) => g.cover.id === ctxMenu.itemId)?.cover ?? null)
-const ctxMenuReadOnly = computed(() => itemIsReadOnly(ctxMenuItem.value, bootstrap.value.mounts, bootstrap.value.isReadOnly))
+const mountByUid = computed(() => new Map(bootstrap.value.mounts.map((m) => [m.uid, m])))
+const isCoverReadOnly = (item: { mountUid: string; space: string } | undefined | null) =>
+  !item || bootstrap.value.isReadOnly ? true : item.space === 'collection' ? false : !isMountWritable(mountByUid.value.get(item.mountUid))
+const selectedReadOnly = computed(() => {
+  if (bootstrap.value.isReadOnly || !connected.value) return true
+  const map = groupById.value
+  for (const id of selectedIds.value) {
+    const g = map.get(id)
+    if (g && isCoverReadOnly(g.cover)) return true
+  }
+  return false
+})
+const ctxMenuItem = computed(() => ctxMenu.itemId ? groupById.value.get(ctxMenu.itemId)?.cover ?? null : null)
+const ctxMenuReadOnly = computed(() => isCoverReadOnly(ctxMenuItem.value))
 const defaultWritableMountUid = computed(() => (activeMount.value && isMountWritable(activeMount.value) ? activeMount.value.uid : writableAssetMounts(bootstrap.value.mounts).find((m) => m.kind === 'system_inbox')?.uid ?? writableAssetMounts(bootstrap.value.mounts)[0]?.uid ?? ''))
-const canSetTier = computed(() => groups.value.some((g) => selectedIds.value.has(g.cover.id) && g.cover.space !== 'collection'))
+const canSetTier = computed(() => {
+  const map = groupById.value
+  for (const id of selectedIds.value) {
+    const g = map.get(id)
+    if (g && g.cover.space !== 'collection') return true
+  }
+  return false
+})
 const sidebarPluginEntries = computed(() => enabledSidebarPages(plugins.value))
 const activePluginKey = computed(() => activePluginPage.value ? `${activePluginPage.value.pluginId}/${activePluginPage.value.pageId}` : '')
-const currentMountViews = computed(() => matchMountViews(plugins.value, activeMount.value, [...new Set(groups.value.map((g) => g.cover.kind))]))
+const currentMountViews = computed(() => {
+  if (!plugins.value.length || !activeMount.value) return []
+  const kinds = new Set<string>(), list = groups.value
+  for (let i = 0; i < list.length; i++) kinds.add(list[i].cover.kind)
+  return matchMountViews(plugins.value, activeMount.value, [...kinds])
+})
 const effectiveMountViewKey = computed(() => currentMountViews.value.some((v) => v.key === mountViewKey.value) ? mountViewKey.value : '')
 const activeMountView = computed(() => currentMountViews.value.find((v) => v.key === effectiveMountViewKey.value) ?? null)
 const pluginStageActive = computed(() => Boolean(activeMountView.value || activePluginPage.value))
@@ -132,28 +171,55 @@ watch([toastStack, hasActivePluginSlot], ([stack, active]) => {
     void assetryClient.setOverlayToasts([])
   }
 }, { deep: true })
-const toggleInspector = () => { if (!inspectorEnabled.value && selectedIds.value.size === 1 && primarySelectedId.value) void loadDetail(primarySelectedId.value); inspectorEnabled.value = !inspectorEnabled.value }
+const toggleInspector = () => {
+  const opening = !inspectorEnabled.value
+  inspectorEnabled.value = opening
+  if (opening && selectedIds.value.size === 1 && primarySelectedId.value && activeDetail.value?.id !== primarySelectedId.value) {
+    loadDetail(primarySelectedId.value, true)
+  }
+}
 const persistViewPreferences = (patch: Partial<PreferencesDTO>) => { window.clearTimeout(viewPrefTimer); viewPrefTimer = window.setTimeout(() => void assetryClient.savePreferences({ ...preferences.value, ...patch }).then((p) => { preferences.value = p }, (e) => handleError(e, '保存视图偏好失败')), 240) }
 const syncEditingFocus = (e?: FocusEvent) => { const t = e?.target ?? document.activeElement; isEditingKeyFocus.value = isEditableElement(t) || (t instanceof HTMLElement && Boolean(t.closest('[contenteditable]:not([contenteditable="false"])'))) }
 const selectScopeDirectional = (s: ScopeType) => { stageDirection.value = 'forward'; selectScope(s) }
 const selectMountDirectional = (uid: string, path = '') => { stageDirection.value = 'forward'; selectMount(uid, path) }
 function syncSelection() {
-  const vis = new Set(groups.value.map((g) => g.cover.id)), next = new Set([...selectedIds.value].filter((id) => vis.has(id)))
-  selectedIds.value = next; if (primarySelectedId.value && !next.has(primarySelectedId.value)) primarySelectedId.value = null
-  if (!primarySelectedId.value && next.size) primarySelectedId.value = [...next][0]
-  if (!next.size && viewMode.value === 'docs' && groups.value.length) { primarySelectedId.value = groups.value[0].cover.id; selectedIds.value = new Set([primarySelectedId.value]); lastAnchorId.value = primarySelectedId.value; void loadDetail(primarySelectedId.value) }
-  else if (!next.size || next.size > 1) activeDetail.value = null
-  else if (primarySelectedId.value && activeDetail.value?.id !== primarySelectedId.value) void loadDetail(primarySelectedId.value)
+  const map = groupById.value, cur = selectedIds.value
+  let changed = false
+  const next = new Set<string>()
+  for (const id of cur) {
+    if (map.has(id)) next.add(id)
+    else changed = true
+  }
+  if (changed) selectedIds.value = next
+  const eff = changed ? next : cur
+  if (primarySelectedId.value && !eff.has(primarySelectedId.value)) primarySelectedId.value = null
+  if (!primarySelectedId.value && eff.size) primarySelectedId.value = eff.values().next().value ?? null
+  if (!eff.size && viewMode.value === 'docs' && groups.value.length) {
+    primarySelectedId.value = groups.value[0].cover.id
+    selectedIds.value = new Set([primarySelectedId.value])
+    lastAnchorId.value = primarySelectedId.value
+    loadDetail(primarySelectedId.value, true)
+  } else if (!eff.size || eff.size > 1) {
+    detailLoader.cancel(); activeDetail.value = null
+  } else if (primarySelectedId.value && needsDetail() && activeDetail.value?.id !== primarySelectedId.value) {
+    loadDetail(primarySelectedId.value)
+  }
 }
 async function refreshCaptureConflict() { if (!connected.value) return; try { const s = await assetryClient.getCaptureStatus(); captureConflict.value = s.conflictKind ? s : null } catch { captureConflict.value = null } }
 async function refreshBootstrap() { connected.value = isDesktopConnected(); try { bootstrap.value = await assetryClient.getBootstrap() } catch (e) { handleError(e, '加载工作区状态失败') } }
 const reportThumbPriority = (ids: string[]) => { void assetryClient.setThumbPriority({ itemIds: ids }).catch(() => {}) }
-async function loadDetail(id: string) {
+const detailLoader = createDetailLoader<ItemDetailDTO>({
+  fetch: (id) => assetryClient.getItem(id),
+  onResolve: (_id, d) => { activeDetail.value = d },
+  onError: (e) => handleError(e, '读取条目详情失败'),
+  onLoadingChange: (v) => { loadingDetail.value = v },
+})
+const needsDetail = () => viewMode.value === 'docs' || (inspectorEnabled.value && !pluginStageActive.value)
+function loadDetail(id: string, immediate = false) {
   if (!id || !isDesktopConnected()) return
-  const seq = ++detailSeq; loadingDetail.value = true
-  try { const d = await assetryClient.getItem(id); if (seq === detailSeq) activeDetail.value = d } catch (e) { if (seq === detailSeq) handleError(e, '读取条目详情失败') } finally { if (seq === detailSeq) loadingDetail.value = false }
+  detailLoader.load(id, immediate)
 }
-async function refreshAll(silent = true) { invalidateSearch(); await Promise.all([refreshBootstrap(), searchNow(silent, 'refresh')]); if (selectedIds.value.size === 1 && primarySelectedId.value) void loadDetail(primarySelectedId.value) }
+async function refreshAll(silent = true) { invalidateSearch(); await Promise.all([refreshBootstrap(), searchNow(silent, 'refresh')]); if (selectedIds.value.size === 1 && primarySelectedId.value && needsDetail()) loadDetail(primarySelectedId.value, true) }
 const refreshBridge = async () => { if (connected.value) try { bridge.value = await assetryClient.getBridgeStatus() } catch {} }
 const refreshPlugins = async () => { if (connected.value) try { plugins.value = await assetryClient.listPlugins() } catch {} }
 const refreshCorrupt = async () => { if (connected.value) try { corrupt.value = await assetryClient.getCorruptState() } catch (e) { handleError(e, '读取恢复状态失败') } }
@@ -213,17 +279,36 @@ async function expandMount(uid: string) { if (treeLoading[uid]) return; treeLoad
 function selectItem(id: string, e: MouseEvent | KeyboardEvent) {
   ctxMenu.open = false; const range = e.shiftKey, toggle = e.metaKey || e.ctrlKey
   if (range && lastAnchorId.value) {
-    const ids = groups.value.map((g) => g.cover.id), s = ids.indexOf(lastAnchorId.value), end = ids.indexOf(id)
-    if (s >= 0 && end >= 0) { const next = toggle ? new Set(selectedIds.value) : new Set<string>(); for (const i of ids.slice(Math.min(s, end), Math.max(s, end) + 1)) next.add(i); selectedIds.value = next; primarySelectedId.value = id; activeDetail.value = null; if (next.size === 1) void loadDetail(id); return }
+    const idxMap = groupIndexById.value, s = idxMap.get(lastAnchorId.value) ?? -1, end = idxMap.get(id) ?? -1
+    if (s >= 0 && end >= 0) {
+      const lo = Math.min(s, end), hi = Math.max(s, end), list = groups.value
+      const next = toggle ? new Set(selectedIds.value) : new Set<string>()
+      for (let i = lo; i <= hi; i++) next.add(list[i].cover.id)
+      selectedIds.value = next; primarySelectedId.value = id
+      if (next.size === 1 && needsDetail()) loadDetail(id)
+      else { detailLoader.cancel(); activeDetail.value = null }
+      return
+    }
   }
   if (toggle) {
-    const next = new Set(selectedIds.value); if (next.has(id)) next.delete(id); else next.add(id); selectedIds.value = next; lastAnchorId.value = id; primarySelectedId.value = id
-    if (next.size === 1) void loadDetail([...next][0]); else activeDetail.value = null; return
+    const next = new Set(selectedIds.value); if (next.has(id)) next.delete(id); else next.add(id)
+    selectedIds.value = next; lastAnchorId.value = id; primarySelectedId.value = id
+    if (next.size === 1 && needsDetail()) loadDetail(next.values().next().value!)
+    else { detailLoader.cancel(); activeDetail.value = null }
+    return
   }
-  selectedIds.value = new Set([id]); primarySelectedId.value = id; lastAnchorId.value = id; void loadDetail(id)
+  selectedIds.value = new Set([id]); primarySelectedId.value = id; lastAnchorId.value = id
+  if (needsDetail()) loadDetail(id)
+  else { detailLoader.cancel(); activeDetail.value = null }
 }
-const navigateItem = (id: string) => { if (!id) return; if (!groups.value.some((g) => g.cover.id === id)) { void jumpToItem(id); return }; selectedIds.value = new Set([id]); primarySelectedId.value = id; lastAnchorId.value = id; void loadDetail(id) }
-const clearSelection = () => { selectedIds.value = new Set(); primarySelectedId.value = null; lastAnchorId.value = null; activeDetail.value = null }
+const navigateItem = (id: string) => {
+  if (!id) return
+  if (!groupById.value.has(id)) { void jumpToItem(id); return }
+  selectedIds.value = new Set([id]); primarySelectedId.value = id; lastAnchorId.value = id
+  if (needsDetail()) loadDetail(id)
+  else { detailLoader.cancel(); activeDetail.value = null }
+}
+const clearSelection = () => { detailLoader.cancel(); selectedIds.value = new Set(); primarySelectedId.value = null; lastAnchorId.value = null; activeDetail.value = null }
 const openItem = async (p: { itemId: string; action: OpenAction }) => { try { await assetryClient.openItem(p) } catch (e) { handleError(e, '打开条目失败') } }
 const copyRef = async (p: { itemId: string; kind: CopyRefKind }) => { try { const r = await assetryClient.copyRef(p); if (!isDesktopConnected() && r.text && !await copyToClipboard(r.text)) throw new Error('剪贴板写入失败'); return true } catch (e) { handleError(e, '复制引用失败'); return false } }
 async function runAction<T>(fn: () => Promise<T>, msg: (r: T) => string, fallback: string, refresh = true) {
@@ -255,7 +340,7 @@ async function jumpToItem(uid: string) {
     if (d.space === 'collection') selectScope('collections'); else if (d.mountUid) selectMount(d.mountUid); else selectScope('all')
     query.value = ''; selectedExts.value = []; selectedTags.value = []; kindGroup.value = ''; scopePinned.value = true
     await searchNow(true); selectedIds.value = new Set([d.id]); primarySelectedId.value = d.id; activeDetail.value = d; inspectorEnabled.value = true
-    for (let i = 0; !groups.value.some((g) => g.cover.id === d.id) && nextOffset.value >= 0 && i < 10; i++) await loadMore()
+    for (let i = 0; !groupById.value.has(d.id) && nextOffset.value >= 0 && i < 10; i++) await loadMore()
     await nextTick(); if (viewMode.value === 'gallery') await galleryRef.value?.focusItem(d.id); else if (viewMode.value === 'collections') await feedRef.value?.focusItem(d.id)
   } catch (e) { handleError(e, '跳转条目失败') }
 }
@@ -293,9 +378,9 @@ function globalKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') { if (ctxMenu.open) ctxMenu.open = false; else if (settingsOpen.value && !document.querySelector('dialog[open]') && !isEditingKeyFocus.value) closeSettings(); else if (!hasOpenModal() && isEditingKeyFocus.value) (document.activeElement as HTMLElement)?.blur(); else if (!hasOpenModal() && !settingsOpen.value) clearSelection(); return }
   if (hasOpenModal() || settingsOpen.value || isEditingKeyFocus.value || e.isComposing || e.keyCode === 229) return
   if (mod && !e.shiftKey && k === 'z' && bootstrap.value.canUndoDelete) { e.preventDefault(); void undoDelete(); return }
-  if (mod && k === 'a') { e.preventDefault(); selectedIds.value = new Set(groups.value.map((g) => g.cover.id)); primarySelectedId.value = groups.value[0]?.cover.id ?? null; activeDetail.value = null; return }
+  if (mod && k === 'a') { e.preventDefault(); detailLoader.cancel(); selectedIds.value = new Set(groups.value.map((g) => g.cover.id)); primarySelectedId.value = groups.value[0]?.cover.id ?? null; activeDetail.value = null; return }
   if (mod && e.key === 'Backspace' && selectedIds.value.size) { e.preventDefault(); void deleteItems([...selectedIds.value]); return }
-  if (!mod && !e.altKey && k === 'i') { e.preventDefault(); inspectorEnabled.value = !inspectorEnabled.value; return }
+  if (!mod && !e.altKey && k === 'i') { e.preventDefault(); toggleInspector(); return }
   if (!mod && !e.altKey && (e.key === 'Enter' || e.key === ' ') && primarySelectedId.value) { e.preventDefault(); void openItem({ itemId: primarySelectedId.value, action: e.key === 'Enter' ? 'default' : 'quicklook' }) }
 }
 onMounted(async () => {
@@ -309,7 +394,7 @@ onMounted(async () => {
     void refreshCaptureConflict(); bridgeTimer = window.setInterval(() => void refreshBridge(), 3000)
   }
 })
-onBeforeUnmount(() => { disposeDesktopEvents(); disposeSearchTimers(); disposeLayoutTimers(); window.removeEventListener('keydown', globalKeydown); window.removeEventListener('mouseup', onMouseHistoryButton); window.removeEventListener('focusin', syncEditingFocus); window.removeEventListener('focusout', syncEditingFocus); window.removeEventListener('hashchange', onHashChange); systemTheme?.removeEventListener('change', onSystemThemeChange); window.clearInterval(bridgeTimer); window.clearTimeout(viewPrefTimer) })
+onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSearchTimers(); disposeLayoutTimers(); window.removeEventListener('keydown', globalKeydown); window.removeEventListener('mouseup', onMouseHistoryButton); window.removeEventListener('focusin', syncEditingFocus); window.removeEventListener('focusout', syncEditingFocus); window.removeEventListener('hashchange', onHashChange); systemTheme?.removeEventListener('change', onSystemThemeChange); window.clearInterval(bridgeTimer); window.clearTimeout(viewPrefTimer) })
 </script>
 <template>
   <MiniPopoverView v-if="isMini" :entry="miniEntry" />

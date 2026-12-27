@@ -324,6 +324,18 @@ func (s *LibraryStore) SetItemVisual(id string, info VisualInfo) error {
 	}
 	return s.writeItemVisual(id, info)
 }
+func (s *LibraryStore) hasItemVisualTable(ctx context.Context) bool {
+	if s == nil || s.db == nil {
+		return false
+	}
+	if s.visualTableDB == s.db {
+		return s.visualTableExists
+	}
+	cols, err := schema.TableColumns(ctx, s.db, "item_visual")
+	s.visualTableDB = s.db
+	s.visualTableExists = err == nil && len(cols) > 0
+	return s.visualTableExists
+}
 func (s *LibraryStore) writeItemVisual(id string, info VisualInfo) error {
 	idx, dbID := s.findItemIndex(id), parseDBID(id)
 	if idx < 0 || dbID <= 0 {
@@ -331,7 +343,7 @@ func (s *LibraryStore) writeItemVisual(id string, info VisualInfo) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if cols, err := schema.TableColumns(ctx, s.db, "item_visual"); err != nil || len(cols) == 0 {
+	if !s.hasItemVisualTable(ctx) {
 		return fmt.Errorf("当前库缺少 item_visual 派生表（需 V6 库结构），视觉数据未写入")
 	}
 	colorsJSON, bucketsJSON := encodeVisualFields(info)
@@ -339,7 +351,7 @@ func (s *LibraryStore) writeItemVisual(id string, info VisualInfo) error {
 		return fmt.Errorf("写入视觉派生数据失败: %w", err)
 	}
 	s.baseItems[idx].BlurHash, s.baseItems[idx].DominantColors = info.BlurHash, append([]string(nil), info.DominantColors...)
-	s.invalidateSearchCache()
+	s.syncGroupedCacheItem(idx)
 	return nil
 }
 func (s *LibraryStore) NextVisualBackfillJob() (VisualJob, bool, error) {
@@ -351,7 +363,7 @@ func (s *LibraryStore) NextVisualBackfillJob() (VisualJob, bool, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if cols, err := schema.TableColumns(ctx, s.db, "item_visual"); err != nil || len(cols) == 0 {
+	if !s.hasItemVisualTable(ctx) {
 		return VisualJob{}, false, nil
 	}
 	rows, err := s.db.Query(ctx, `SELECT i.id FROM items i LEFT JOIN item_visual v ON v.item_id = i.id WHERE i.deleted_at IS NULL AND i.thumb_status = ? AND v.item_id IS NULL ORDER BY i.created_at ASC, i.id ASC LIMIT 64`, string(model.OCRStatusReady))

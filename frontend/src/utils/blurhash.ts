@@ -91,7 +91,12 @@ export class LruCache<V> {
   clear(): void { this.map.clear() }
 }
 
-const dataUrlCache = new LruCache<string>(256), pixelsCache = new LruCache<Uint8ClampedArray>(256)
+export const BLURHASH_CACHE_CAPACITY = 256
+const dataUrlCache = new LruCache<string>(BLURHASH_CACHE_CAPACITY), pixelsCache = new LruCache<Uint8ClampedArray>(BLURHASH_CACHE_CAPACITY)
+let scratchCanvas: HTMLCanvasElement | null = null
+let scratchCtx: CanvasRenderingContext2D | null = null
+let scratchImageData: ImageData | null = null
+
 export function decodeBlurHashCached(hash: string, width = 32, height = 32): Uint8ClampedArray {
   const key = `${hash}|${width}x${height}`, hit = pixelsCache.get(key)
   if (hit) return hit
@@ -100,9 +105,26 @@ export function decodeBlurHashCached(hash: string, width = 32, height = 32): Uin
 export function blurHashToDataUrl(hash: string, width = 32, height = 32): string {
   const key = `${hash}|${width}x${height}`, hit = dataUrlCache.get(key)
   if (hit) return hit
-  const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height
-  const ctx = canvas.getContext('2d'); if (!ctx) return ''
-  ctx.putImageData(new ImageData(new Uint8ClampedArray(decodeBlurHashCached(hash, width, height)), width, height), 0, 0)
-  const url = canvas.toDataURL('image/png'); dataUrlCache.set(key, url); return url
+  if (!scratchCanvas) {
+    scratchCanvas = document.createElement('canvas')
+    scratchCtx = scratchCanvas.getContext('2d')
+  }
+  if (!scratchCtx || !scratchCanvas) return ''
+  if (scratchCanvas.width !== width || scratchCanvas.height !== height) {
+    scratchCanvas.width = width
+    scratchCanvas.height = height
+    scratchImageData = null
+  }
+  // 直接解码写入复用 ImageData，避免在 pixelsCache 与 dataUrlCache 双份驻留像素内存
+  const pixels = decodeBlurHash(hash, width, height)
+  if (!scratchImageData || scratchImageData.width !== width || scratchImageData.height !== height) {
+    scratchImageData = scratchCtx.createImageData(width, height)
+  }
+  scratchImageData.data.set(pixels)
+  scratchCtx.putImageData(scratchImageData, 0, 0)
+  const url = scratchCanvas.toDataURL('image/png')
+  dataUrlCache.set(key, url)
+  return url
 }
-export const clearBlurHashCaches = (): void => { dataUrlCache.clear(); pixelsCache.clear() }
+export const getBlurHashCacheStats = () => ({ dataUrlCount: dataUrlCache.size, pixelsCount: pixelsCache.size, capacity: BLURHASH_CACHE_CAPACITY })
+export const clearBlurHashCaches = (): void => { dataUrlCache.clear(); pixelsCache.clear(); scratchImageData = null }

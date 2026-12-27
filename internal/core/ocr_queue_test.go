@@ -80,10 +80,8 @@ func runS4OCRWorkerOnce(t *testing.T, store *LibraryStore) (OCRJob, bool) {
 // s4FindItem 按 id 从内存列表取条目（不存在时直接失败）。
 func s4FindItem(t *testing.T, store *LibraryStore, id string) model.AssetItem {
 	t.Helper()
-	for _, item := range store.baseItems {
-		if item.ID == id {
-			return item
-		}
+	if item, ok := store.ItemByID(id); ok {
+		return item
 	}
 	t.Fatalf("内存列表里找不到条目 %s", id)
 	return model.AssetItem{}
@@ -667,5 +665,54 @@ func TestS4InterruptedClaimDoesNotBurnRetryBudget(t *testing.T) {
 	got = s4FindItem(t, reopened, item.ID)
 	if got.OCR.Kind != model.OCRStatusFailed {
 		t.Fatalf("第二次失败应进入 failed: got %s", got.OCR.Kind)
+	}
+}
+
+func TestCompleteOCRNoSnapshotRebuildAndLazyHydration(t *testing.T) {
+	store := m5OpenHubStore(t)
+	mount := m5AddWritableMount(t, store, "OCR按需加载挂载")
+	imgName := "lazy-ocr.png"
+	if err := os.WriteFile(filepath.Join(mount.RootPath, imgName), s4PNGBytes(), 0o644); err != nil {
+		t.Fatalf("写入测试图片失败: %v", err)
+	}
+	if _, err := store.ReconcileMount(mount.UID); err != nil {
+		t.Fatalf("扫描挂载失败: %v", err)
+	}
+	snapBefore := store.MediaSnapshot()
+	revBefore := store.ReadRevision()
+
+	job, ok, err := store.NextOCRJob()
+	if err != nil || !ok {
+		t.Fatalf("NextOCRJob 失败: ok=%v err=%v", ok, err)
+	}
+	const ocrBody = "建筑热工节能负荷预测专项正文 9981"
+	if err := store.CompleteOCR(job, ocrhelper.OCRHelperResult{Status: "ready", Text: ocrBody}, nil); err != nil {
+		t.Fatalf("CompleteOCR 失败: %v", err)
+	}
+	if store.ReadRevision() != revBefore {
+		t.Fatalf("CompleteOCR 不应推进 ReadRevision: before=%d after=%d", revBefore, store.ReadRevision())
+	}
+	if store.MediaSnapshot() != snapBefore {
+		t.Fatal("CompleteOCR 不应触发 MediaSnapshot 重建")
+	}
+	// baseItems 中不应常驻原始 OCR 长文本
+	view, ok := store.ItemViewByID(job.ItemID)
+	if !ok || view.OCR.Kind != model.OCRStatusReady || view.OCR.Text != "" {
+		t.Fatalf("baseItems 不应常驻 OCR 正文: ok=%v ocr=%+v", ok, view.OCR)
+	}
+	// ItemByID 与 FTS 搜索必须准确返回 OCR 正文
+	hydrated, ok := store.ItemByID(job.ItemID)
+	if !ok || hydrated.OCR.Text != ocrBody {
+		t.Fatalf("ItemByID 按需加载 OCR 失败: ok=%v got=%q", ok, hydrated.OCR.Text)
+	}
+	hits := store.FilterItems(model.ItemQuery{Text: "9981"})
+	if len(hits) != 1 || hits[0].ID != job.ItemID || hits[0].OCR.Text != ocrBody {
+		t.Fatalf("FTS 检索 OCR 正文失败: %+v", hits)
+	}
+	// 编辑标题后，FTS 仍必须保留 OCR 正文
+	store.UpdateTitle(job.ItemID, "改名后的节能图")
+	hitsAfterEdit := store.FilterItemsView(model.ItemQuery{Text: "9981"})
+	if len(hitsAfterEdit) != 1 || hitsAfterEdit[0].ID != job.ItemID {
+		t.Fatalf("编辑标题后 FTS 丢失了 OCR 正文: %+v", hitsAfterEdit)
 	}
 }

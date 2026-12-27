@@ -4,6 +4,7 @@ import (
 	"assetry/internal/core/identity"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
+	"maps"
 	"path/filepath"
 	"strings"
 )
@@ -26,7 +27,74 @@ func (s *LibraryStore) MediaSnapshot() *MediaSnapshot {
 	if s == nil {
 		return nil
 	}
-	return s.mediaSnapshot.Load()
+	if !s.mediaDirty.Load() {
+		return s.mediaSnapshot.Load()
+	}
+	s.mediaMu.Lock()
+	defer s.mediaMu.Unlock()
+	if !s.mediaDirty.Load() {
+		return s.mediaSnapshot.Load()
+	}
+	cur := s.mediaSnapshot.Load()
+	if cur == nil || !cur.HubMode || len(s.mediaPending) == 0 {
+		s.mediaPending = nil
+		s.mediaDirty.Store(false)
+		return cur
+	}
+	byUID := maps.Clone(cur.ByUID)
+	if byUID == nil {
+		byUID = make(map[string]MediaEntry, len(s.mediaPending))
+	}
+	for uid, entry := range s.mediaPending {
+		byUID[uid] = entry
+	}
+	clear(s.mediaPending)
+	next := &MediaSnapshot{
+		HubMode:      cur.HubMode,
+		HubDataDir:   cur.HubDataDir,
+		HubRealDir:   cur.HubRealDir,
+		ThumbsDir:    cur.ThumbsDir,
+		ThumbsReal:   cur.ThumbsReal,
+		ByUID:        byUID,
+		ReadRevision: cur.ReadRevision,
+	}
+	s.mediaSnapshot.Store(next)
+	s.mediaDirty.Store(false)
+	return next
+}
+
+// patchMediaEntry queues an O(1) incremental MediaEntry update without rebuilding the full snapshot.
+func (s *LibraryStore) patchMediaEntry(item model.AssetItem) {
+	if s == nil || !s.hubMode || s.CurrentLocation == nil {
+		return
+	}
+	uid, ok := identity.ParseULID(item.UID)
+	if !ok {
+		return
+	}
+	ver := s.ItemMediaVersion(item)
+	s.mediaMu.Lock()
+	mountRoot := s.mediaMountRoots[item.MountID]
+	mountReal := s.mediaMountReals[item.MountID]
+	absPath := strings.TrimSpace(item.LocalFilePath)
+	if absPath == "" && mountRoot != "" && item.RelativePath != "" {
+		absPath = filepath.Join(mountRoot, filepath.FromSlash(item.RelativePath))
+	}
+	if s.mediaPending == nil {
+		s.mediaPending = make(map[string]MediaEntry, 16)
+	}
+	s.mediaPending[uid] = MediaEntry{
+		UID:           uid,
+		Kind:          item.Kind,
+		Storage:       item.Storage,
+		LocalFilePath: absPath,
+		ThumbPath:     strings.TrimSpace(item.ThumbPath),
+		MountRoot:     mountRoot,
+		MountRealRoot: mountReal,
+		Version:       ver,
+	}
+	s.mediaDirty.Store(true)
+	s.mediaMu.Unlock()
 }
 func (s *LibraryStore) ReadRevision() int64 {
 	if s == nil {
@@ -85,7 +153,12 @@ func (s *LibraryStore) publishMediaSnapshot() {
 	if s == nil {
 		return
 	}
+	s.mediaMu.Lock()
+	defer s.mediaMu.Unlock()
+	clear(s.mediaPending)
+	s.mediaDirty.Store(false)
 	if !s.hubMode || s.CurrentLocation == nil {
+		s.mediaMountRoots, s.mediaMountReals = nil, nil
 		s.mediaSnapshot.Store(&MediaSnapshot{ReadRevision: s.searchRevision})
 		return
 	}
@@ -100,6 +173,7 @@ func (s *LibraryStore) publishMediaSnapshot() {
 			mountRootByID[m.ID], mountRealByID[m.ID] = root, resolveRealDir(root)
 		}
 	}
+	s.mediaMountRoots, s.mediaMountReals = mountRootByID, mountRealByID
 	byUID := make(map[string]MediaEntry, len(s.baseItems))
 	for i := range s.baseItems {
 		item := &s.baseItems[i]

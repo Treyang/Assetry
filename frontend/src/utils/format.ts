@@ -125,6 +125,16 @@ export function extractDomain(rawUrl: string): string {
 export const isMountWritable = (mount: MountDTO | undefined | null) => Boolean(mount && mount.state === 'online' && mount.capability === 'read_write')
 export const writableAssetMounts = (mounts: readonly MountDTO[]) => mounts.filter((m) => m.kind !== 'system_collections' && isMountWritable(m))
 export const parseTagInput = (raw: string): string[] => [...new Set(raw.split(/[,，\s]+/).map((s) => s.trim().replace(/^#/, '')).filter(Boolean))]
+export const SMALL_ORIGINAL_FALLBACK_MAX_BYTES = 256 * 1024
+export const isSmallImageOriginalFallbackAllowed = (item: { kind: string; mediaUrl: string; sizeBytes?: number }): boolean =>
+  item.kind === 'image' && Boolean(item.mediaUrl) && typeof item.sizeBytes === 'number' && item.sizeBytes > 0 && item.sizeBytes <= SMALL_ORIGINAL_FALLBACK_MAX_BYTES
+/** 画廊/信息流卡片缩略图 URL：未就绪时不回退大图原图（仅 <=256KB 小原图允许回退），避免 WebKit 解码爆内存。 */
+export const cardThumbnailUrl = (item: { kind: string; thumbUrl: string; mediaUrl: string; sizeBytes?: number }): string =>
+  item.thumbUrl || (isSmallImageOriginalFallbackAllowed(item) ? item.mediaUrl : '')
+/** 卡片缩略图加载失败时的安全回退 URL：大原图返回空串，交由 BlurHash / 占位图兜底。 */
+export const cardFallbackImageUrl = (item: { kind: string; mediaUrl: string; sizeBytes?: number }): string =>
+  isSmallImageOriginalFallbackAllowed(item) ? item.mediaUrl : ''
+/** 详情面板 / 灯箱预览 URL：允许回退完整原图。 */
 export const previewImageUrl = (item: { kind: string; thumbUrl: string; mediaUrl: string }) => item.thumbUrl || (item.kind === 'image' ? item.mediaUrl : '')
 export const itemIsReadOnly = (item: { mountUid: string; space: string } | undefined | null, mounts: MountDTO[], libraryReadOnly: boolean) =>
   !item || libraryReadOnly ? true : item.space === 'collection' ? false : !isMountWritable(mounts.find((m) => m.uid === item.mountUid))

@@ -303,35 +303,16 @@ test('refreshPolicy：reason 分类准确，后台 1000ms 首尾节流、滚动�
   assert.equal(clock.pendingCount(), 0)
 })
 
-// ---- 4. useHeldImage 控制器：首帧不双解 + 覆盖中止 + 卸载中止 + fallback ----
-test('createHeldImageController：首帧不启动重复解码，覆盖/卸载立即中止在途 Image', async () => {
-  interface StubImage extends DecodableImage {
-    resolveDecode: () => void
-    rejectDecode: (err?: unknown) => void
-  }
-  const created: StubImage[] = []
+// ---- 4. useHeldImage 控制器：单路径零双解 + 版本切换暂留 + 卸载清理 + fallback ----
+test('createHeldImageController：全程单路径零离屏 Image 双解，支持过渡暂留、防旧报错污染与卸载清理', () => {
+  let offscreenCreated = 0
   const clock = createFakeClock()
-  const makeStubImage = (): StubImage => {
-    let resolveDecode!: () => void
-    let rejectDecode!: (err?: unknown) => void
-    const promise = new Promise<void>((resolve, reject) => {
-      resolveDecode = resolve
-      rejectDecode = reject
-    })
-    const stub: StubImage = {
-      decoding: '',
-      src: '',
-      onload: () => {},
-      onerror: () => {},
-      decode: () => promise,
-      resolveDecode,
-      rejectDecode,
-    }
-    created.push(stub)
-    return stub
+  const makeStubImage = (): DecodableImage => {
+    offscreenCreated++
+    return { decoding: '', src: '', onload: null, onerror: null, decode: () => Promise.resolve() }
   }
 
-  let fallbackUrl = 'assetry-media://item/1'
+  const fallbackUrl = 'assetry-media://item/1'
   const ctrl = createHeldImageController({
     initialSrc: 'assetry-media://thumb/1',
     getFallback: () => fallbackUrl,
@@ -340,45 +321,50 @@ test('createHeldImageController：首帧不启动重复解码，覆盖/卸载立
     clearTimer: clock.clearTimer,
   })
 
-  // 首帧挂载：不创建 Image，直接交付 DOM <img>。
-  assert.equal(created.length, 0)
+  // 首帧挂载：不创建离屏 Image，直接交付 DOM <img>。
+  assert.equal(offscreenCreated, 0)
   assert.equal(ctrl.state.activeSrc, 'assetry-media://thumb/1')
   assert.equal(ctrl.state.heldSrc, 'assetry-media://thumb/1')
 
-  // 重复同 URL 不触发解码。
+  // 重复同 URL 不触发过渡。
   ctrl.updateSource('assetry-media://thumb/1')
-  assert.equal(created.length, 0)
-
-  // 切新 URL 启动 1 个在途解码，期间保留旧图暂留。
-  ctrl.updateSource('assetry-media://thumb/2')
-  assert.equal(created.length, 1)
-  assert.equal(created[0].src, 'assetry-media://thumb/2')
-  assert.equal(ctrl.state.heldSrc, 'assetry-media://thumb/1')
-
-  // 新任务覆盖旧任务：旧 img 立即清事件并置空 src。
-  ctrl.updateSource('assetry-media://thumb/3')
-  assert.equal(created.length, 2)
-  assert.equal(created[0].src, '')
-  assert.equal(created[0].onload, null)
-  assert.equal(created[0].onerror, null)
-  assert.equal(created[1].src, 'assetry-media://thumb/3')
-
-  // 旧任务迟到的 resolve 不污染当前状态。
-  created[0].resolveDecode()
-  await Promise.resolve()
-  assert.equal(ctrl.state.activeSrc, 'assetry-media://thumb/1')
-
-  // 卸载清理：中止在途 img[1] 并清定时器。
-  ctrl.dispose()
-  assert.equal(created[1].src, '')
-  assert.equal(created[1].onload, null)
-  assert.equal(created[1].onerror, null)
+  assert.equal(offscreenCreated, 0)
   assert.equal(clock.pendingCount(), 0)
-  created[1].resolveDecode()
-  await Promise.resolve()
-  assert.equal(ctrl.state.activeSrc, 'assetry-media://thumb/1')
 
-  // 首帧失败走 fallback，再失败置 failed=true。
+  // 切新 URL：依然不创建离屏 Image，由 DOM <img> 单次解码；期间 heldSrc 保留旧 URL。
+  ctrl.updateSource('assetry-media://thumb/2')
+  assert.equal(offscreenCreated, 0)
+  assert.equal(ctrl.state.activeSrc, 'assetry-media://thumb/2')
+  assert.equal(ctrl.state.heldSrc, 'assetry-media://thumb/1')
+  assert.equal(ctrl.state.incomingSrc, 'assetry-media://thumb/2')
+  assert.equal(ctrl.state.incomingReady, false)
+
+  // 旧 URL 迟到的 load / error 不污染当前状态。
+  ctrl.handleLoad('assetry-media://thumb/1')
+  assert.equal(ctrl.state.incomingReady, false)
+  ctrl.handleError({ currentTarget: { getAttribute: () => 'assetry-media://thumb/1' } } as unknown as Event)
+  assert.equal(ctrl.state.activeSrc, 'assetry-media://thumb/2')
+  assert.equal(ctrl.state.failed, false)
+
+  // 新 URL 加载完成：结算 heldSrc 并清定时器。
+  ctrl.handleLoad({ currentTarget: { getAttribute: () => 'assetry-media://thumb/2' } } as unknown as Event)
+  assert.equal(ctrl.state.heldSrc, 'assetry-media://thumb/2')
+  assert.equal(ctrl.state.incomingSrc, '')
+  assert.equal(ctrl.state.incomingReady, true)
+  assert.equal(clock.pendingCount(), 0)
+
+  // 卸载清理：清状态、清定时器，后续调用门控不再生效。
+  ctrl.updateSource('assetry-media://thumb/3')
+  ctrl.dispose()
+  assert.equal(clock.pendingCount(), 0)
+  assert.equal(ctrl.state.activeSrc, '')
+  assert.equal(ctrl.state.heldSrc, '')
+  ctrl.updateSource('assetry-media://thumb/4')
+  ctrl.handleError('assetry-media://thumb/3')
+  assert.equal(ctrl.state.activeSrc, '')
+  assert.equal(clock.pendingCount(), 0)
+
+  // 首帧失败走 fallback（单路径不建离屏 Image），再失败置 failed=true。
   const ctrl2 = createHeldImageController({
     initialSrc: 'assetry-media://thumb/bad',
     getFallback: () => fallbackUrl,
@@ -387,11 +373,10 @@ test('createHeldImageController：首帧不启动重复解码，覆盖/卸载立
     clearTimer: clock.clearTimer,
   })
   ctrl2.handleError({ currentTarget: { getAttribute: () => 'assetry-media://thumb/bad' } } as unknown as Event)
-  assert.equal(created.length, 3)
-  assert.equal(created[2].src, fallbackUrl)
-  created[2].rejectDecode(new Error('decode failed'))
-  await Promise.resolve()
-  await Promise.resolve()
+  assert.equal(offscreenCreated, 0)
+  assert.equal(ctrl2.state.activeSrc, fallbackUrl)
+  assert.equal(ctrl2.state.failed, false)
+  ctrl2.handleError({ currentTarget: { getAttribute: () => fallbackUrl } } as unknown as Event)
   assert.equal(ctrl2.state.failed, true)
   assert.equal(ctrl2.state.activeSrc, '')
 
@@ -404,41 +389,10 @@ test('createHeldImageController：首帧不启动重复解码，覆盖/卸载立
     clearTimer: clock.clearTimer,
   })
   ctrl2ok.handleError({ currentTarget: { getAttribute: () => 'assetry-media://thumb/bad2' } } as unknown as Event)
-  assert.equal(created.length, 4)
-  created[3].resolveDecode()
-  await Promise.resolve()
+  ctrl2ok.handleLoad({ currentTarget: { getAttribute: () => fallbackUrl } } as unknown as Event)
   assert.equal(ctrl2ok.state.failed, false)
   assert.equal(ctrl2ok.state.activeSrc, fallbackUrl)
-
-  // 旧 URL 失败不得回滚新 URL（含过渡中与已就绪两态）。
-  const ctrl3 = createHeldImageController({
-    initialSrc: 'assetry-media://thumb/v1',
-    getFallback: () => 'assetry-media://item/orig',
-    createImage: makeStubImage,
-    setTimer: clock.setTimer,
-    clearTimer: clock.clearTimer,
-  })
-  ctrl3.updateSource('assetry-media://thumb/v2')
-  assert.equal(created.length, 5)
-  // v2 仍在过渡中时收到 v1 报错：绝不取消 v2，也不触发 v1 原图回退。
-  ctrl3.handleError({ currentTarget: { getAttribute: () => 'assetry-media://thumb/v1' } } as unknown as Event)
-  assert.equal(created.length, 5)
-  created[4].resolveDecode()
-  await Promise.resolve()
-  assert.equal(ctrl3.state.activeSrc, 'assetry-media://thumb/v2')
-  assert.equal(ctrl3.state.failed, false)
-  // v2 已激活后收到迟到的 v1 报错：完全忽略。
-  ctrl3.handleError({ currentTarget: { getAttribute: () => 'assetry-media://thumb/v1' } } as unknown as Event)
-  assert.equal(created.length, 5)
-  assert.equal(ctrl3.state.activeSrc, 'assetry-media://thumb/v2')
-  assert.equal(ctrl3.state.failed, false)
-
-  // dispose() 后门控生效：updateSource 与 handleError 均不再创建 Image 或定时器。
-  ctrl3.dispose()
-  ctrl3.updateSource('assetry-media://thumb/v3')
-  ctrl3.handleError('assetry-media://thumb/v2')
-  assert.equal(created.length, 5)
-  assert.equal(clock.pendingCount(), 0)
+  assert.equal(offscreenCreated, 0)
 })
 
 // ---- 5. layoutGallery 性能基线（N=3,000 <= 3 ms，N=10,000 <= 8 ms） ----

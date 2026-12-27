@@ -9,10 +9,116 @@ import (
 	"github.com/egoist/mygo"
 	"log"
 	"strings"
+	"sync"
 	"time"
 )
 
 const workerMaxConcurrency, embeddingMaxConcurrency = 2, 2
+
+// queueNotifyCoalesceInterval 合并高频后台队列（thumb/ocr/visual）完成通知，避免 10k 素材逐条刷爆前端。
+var queueNotifyCoalesceInterval = 600 * time.Millisecond
+var queueNotifyEmitHook func(a *AppController, reason string, invalidateNotch bool)
+
+type queueNotifySlot struct {
+	lastEmit        time.Time
+	pending         bool
+	invalidateNotch bool
+	timer           *time.Timer
+}
+type queueNotifyCoalescer struct {
+	mu    sync.Mutex
+	slots map[string]*queueNotifySlot
+}
+
+var queueNotifyByCtrl sync.Map // map[*AppController]*queueNotifyCoalescer
+
+func (a *AppController) notifyCoalescer() *queueNotifyCoalescer {
+	if v, ok := queueNotifyByCtrl.Load(a); ok {
+		return v.(*queueNotifyCoalescer)
+	}
+	c := &queueNotifyCoalescer{slots: make(map[string]*queueNotifySlot, 4)}
+	actual, _ := queueNotifyByCtrl.LoadOrStore(a, c)
+	return actual.(*queueNotifyCoalescer)
+}
+func (a *AppController) scheduleQueueNotify(reason string, dispatch func(func()), invalidateNotch bool) {
+	if a == nil || a.quitting {
+		return
+	}
+	interval := queueNotifyCoalesceInterval
+	if interval <= 0 {
+		a.emitQueueNotify(reason, invalidateNotch)
+		return
+	}
+	c := a.notifyCoalescer()
+	c.mu.Lock()
+	slot, ok := c.slots[reason]
+	if !ok {
+		slot = &queueNotifySlot{}
+		c.slots[reason] = slot
+	}
+	now := time.Now()
+	elapsed := now.Sub(slot.lastEmit)
+	if !slot.pending && (slot.lastEmit.IsZero() || elapsed >= interval) {
+		slot.lastEmit = now
+		c.mu.Unlock()
+		a.emitQueueNotify(reason, invalidateNotch)
+		return
+	}
+	slot.pending = true
+	slot.invalidateNotch = slot.invalidateNotch || invalidateNotch
+	if slot.timer == nil {
+		delay := interval - elapsed
+		if delay < 10*time.Millisecond {
+			delay = interval
+		}
+		slot.timer = time.AfterFunc(delay, func() {
+			a.runOnMainSafe(dispatch, func() { a.flushQueueNotify(reason) })
+		})
+	}
+	c.mu.Unlock()
+}
+func (a *AppController) flushQueueNotify(reason string) {
+	if a == nil {
+		return
+	}
+	v, ok := queueNotifyByCtrl.Load(a)
+	if !ok {
+		return
+	}
+	c := v.(*queueNotifyCoalescer)
+	c.mu.Lock()
+	slot, exists := c.slots[reason]
+	if !exists {
+		c.mu.Unlock()
+		return
+	}
+	if slot.timer != nil {
+		slot.timer.Stop()
+		slot.timer = nil
+	}
+	if !slot.pending || a.quitting {
+		slot.pending = false
+		slot.invalidateNotch = false
+		c.mu.Unlock()
+		return
+	}
+	slot.pending = false
+	doNotch := slot.invalidateNotch
+	slot.invalidateNotch = false
+	slot.lastEmit = time.Now()
+	c.mu.Unlock()
+	a.emitQueueNotify(reason, doNotch)
+}
+func (a *AppController) emitQueueNotify(reason string, invalidateNotch bool) {
+	if queueNotifyEmitHook != nil {
+		queueNotifyEmitHook(a, reason, invalidateNotch)
+		return
+	}
+	a.notifyVueStateChanged(reason)
+	if invalidateNotch {
+		a.invalidateNotch()
+	}
+}
 
 type ocrQueueBackend interface {
 	NextOCRJob() (core.OCRJob, bool, error)
@@ -189,6 +295,7 @@ func (a *AppController) pumpOCR() {
 	client := a.resolveOCRClient()
 	pumpAsyncQueue(a, asyncQueueSpec[core.OCRJob, ocrhelper.OCRHelperResult]{
 		limit: workerMaxConcurrency, running: &a.ocrRunning, dispatch: a.ocrDispatch, next: q.NextOCRJob, newCtx: q.OCRContext,
+		onEmpty: func() { when(a.ocrRunning == 0, func() { a.flushQueueNotify("ocr") }) },
 		run: func(ctx context.Context, job core.OCRJob) (ocrhelper.OCRHelperResult, error) {
 			return client.Run(ctx, ocrhelper.OCRRequest{Op: ocrhelper.OCROpOCR, Path: job.AbsolutePath})
 		},
@@ -196,8 +303,7 @@ func (a *AppController) pumpOCR() {
 			if err := q.CompleteOCR(job, res, runErr); err != nil {
 				log.Printf("assetry/ocr: 写入结果失败(%s): %v", job.ItemID, err)
 			}
-			a.notifyVueStateChanged("ocr")
-			a.invalidateNotch()
+			a.scheduleQueueNotify("ocr", a.ocrDispatch, true)
 			a.pumpOCR()
 			a.pumpEmbeddings()
 		},
@@ -211,6 +317,7 @@ func (a *AppController) pumpThumb() {
 	a.ensureOCRPool()
 	pumpAsyncQueue(a, asyncQueueSpec[core.ThumbJob, ocrhelper.OCRHelperResult]{
 		limit: workerMaxConcurrency, running: &a.thumbRunning, dispatch: a.thumbDispatch, next: q.NextThumbJob, newCtx: q.ThumbContext, run: q.RunThumbJob,
+		onEmpty: func() { when(a.thumbRunning == 0, func() { a.flushQueueNotify("thumb") }) },
 		complete: func(job core.ThumbJob, res ocrhelper.OCRHelperResult, runErr error) {
 			if err := q.CompleteThumb(job, res, runErr); err != nil {
 				log.Printf("assetry/thumb: 写入结果失败(%s): %v", job.ItemID, err)
@@ -218,8 +325,7 @@ func (a *AppController) pumpThumb() {
 				a.bitmaps.evict(job.OutPath)
 				a.bitmaps.evict(strings.TrimSuffix(job.OutPath, ".tmp"))
 			}
-			a.notifyVueStateChanged("thumb")
-			a.invalidateNotch()
+			a.scheduleQueueNotify("thumb", a.thumbDispatch, true)
 			a.pumpThumb()
 			when(runErr == nil, a.pumpVisual)
 		},
@@ -324,12 +430,13 @@ func (a *AppController) pumpVisual() {
 	pumpAsyncQueue(a, asyncQueueSpec[core.VisualJob, core.VisualInfo]{
 		limit: 1, running: &a.visualRunning, singleRun: true, next: a.store.NextVisualBackfillJob, run: a.store.RunVisualJob,
 		onNextErr: func(err error) { log.Printf("assetry/visual: 领取补齐任务失败: %v", err) },
+		onEmpty:   func() { when(a.visualRunning == 0, func() { a.flushQueueNotify("visual") }) },
 		complete: func(job core.VisualJob, info core.VisualInfo, runErr error) {
 			if err := a.store.CompleteVisual(job, info, runErr); err != nil {
 				log.Printf("assetry/visual: 回写视觉派生失败(%s): %v", job.ItemID, err)
 				return
 			}
-			when(runErr == nil, func() { a.notifyVueStateChanged("visual"); a.pumpVisual() })
+			when(runErr == nil, func() { a.scheduleQueueNotify("visual", nil, false); a.pumpVisual() })
 		},
 	})
 }

@@ -72,6 +72,13 @@ type (
 		groupIndexByKey                                         map[string]int
 		groupedCache                                            []model.ItemGroup
 		mediaSnapshot                                           atomic.Pointer[MediaSnapshot]
+		mediaMu                                                 sync.Mutex
+		mediaDirty                                              atomic.Bool
+		mediaPending                                            map[string]MediaEntry
+		mediaMountRoots                                         map[int64]string
+		mediaMountReals                                         map[int64]string
+		visualTableExists                                       bool
+		visualTableDB                                           *sqlite.DB
 		ocrClient, thumbClient                                  ocrhelper.OCRClient
 		ocrTimeout, thumbTimeout                                time.Duration
 		thumbAttemptsByID                                       map[string]int
@@ -249,6 +256,7 @@ func (s *LibraryStore) Items() []model.AssetItem {
 	for i, item := range s.baseItems {
 		out[i] = cloneItem(item)
 	}
+	s.hydrateOCRTexts(out)
 	return out
 }
 func (s *LibraryStore) ItemCount() int {
@@ -257,9 +265,28 @@ func (s *LibraryStore) ItemCount() int {
 	}
 	return len(s.baseItems)
 }
+func (s *LibraryStore) ItemViewByID(id string) (model.AssetItem, bool) {
+	if idx := s.findItemIndex(id); idx >= 0 {
+		return s.baseItems[idx], true
+	}
+	return model.AssetItem{}, false
+}
+func (s *LibraryStore) ItemViewByUID(uid string) (model.AssetItem, bool) {
+	canonical, ok := identity.ParseULID(uid)
+	if !ok || len(s.baseItems) == 0 {
+		return model.AssetItem{}, false
+	}
+	s.ensureItemIndexes()
+	if idx, ok := s.itemIndexByUID[canonical]; ok && idx >= 0 && idx < len(s.baseItems) && s.baseItems[idx].UID == canonical {
+		return s.baseItems[idx], true
+	}
+	return model.AssetItem{}, false
+}
 func (s *LibraryStore) ItemByID(id string) (model.AssetItem, bool) {
 	if idx := s.findItemIndex(id); idx >= 0 {
-		return cloneItem(s.baseItems[idx]), true
+		cp := cloneItem(s.baseItems[idx])
+		s.hydrateOCRText(&cp)
+		return cp, true
 	}
 	return model.AssetItem{}, false
 }
@@ -270,9 +297,38 @@ func (s *LibraryStore) ItemByUID(uid string) (model.AssetItem, bool) {
 	}
 	s.ensureItemIndexes()
 	if idx, ok := s.itemIndexByUID[canonical]; ok && idx >= 0 && idx < len(s.baseItems) && s.baseItems[idx].UID == canonical {
-		return cloneItem(s.baseItems[idx]), true
+		cp := cloneItem(s.baseItems[idx])
+		s.hydrateOCRText(&cp)
+		return cp, true
 	}
 	return model.AssetItem{}, false
+}
+
+// syncGroupedCacheItem updates the single cached ItemGroup containing baseItems[idx] in O(1).
+func (s *LibraryStore) syncGroupedCacheItem(idx int) {
+	if s == nil || idx < 0 || idx >= len(s.baseItems) || s.groupIndexRev != s.searchRevision || s.groupKeyByID == nil {
+		return
+	}
+	item := s.baseItems[idx]
+	key, ok := s.groupKeyByID[item.ID]
+	if !ok {
+		return
+	}
+	gi, ok := s.groupIndexByKey[key]
+	if !ok || gi < 0 || gi >= len(s.groupedCache) {
+		return
+	}
+	g := &s.groupedCache[gi]
+	changed := false
+	for j := range g.Members {
+		if g.Members[j].ID == item.ID {
+			g.Members[j] = item
+			changed = true
+		}
+	}
+	if changed {
+		model.FinishGroup(g)
+	}
 }
 func (s *LibraryStore) mutateItem(id string, update func(*model.AssetItem)) {
 	idx := s.findItemIndex(id)

@@ -27,7 +27,7 @@ const emit = defineEmits<{
 const titleDraft = ref(''), noteDraft = ref(''), newTag = ref(''), renameDraft = ref(''), renameOpen = ref(false), busy = ref(false)
 const showOcr = ref(false), showSummary = ref(true), activeMemberId = ref(''), saveTarget = ref(''), openSectionKey = ref('')
 watch(() => Boolean(openSectionKey.value), (open) => emit('plugin-section-open', open), { immediate: true })
-watch(() => props.item, (item) => { titleDraft.value = item.title; noteDraft.value = item.note; renameDraft.value = item.title; activeMemberId.value = item.id; renameOpen.value = false; showOcr.value = false; showSummary.value = true }, { immediate: true })
+watch(() => props.item, (item, prev) => { titleDraft.value = item.title; noteDraft.value = item.note; renameDraft.value = item.title; if (!prev || prev.id !== item.id) { activeMemberId.value = item.id; renameOpen.value = false; showOcr.value = false; showSummary.value = true } }, { immediate: true })
 const writableMounts = computed(() => writableAssetMounts(props.mounts))
 const activeMember = computed<ItemSummaryDTO>(() => props.item.members.find((m) => m.id === activeMemberId.value) ?? props.item)
 const activeMemberIndex = computed(() => Math.max(0, props.item.members.findIndex((m) => m.id === activeMember.value.id)))
@@ -47,10 +47,14 @@ const HeldInspectorImage = defineComponent({
   name: 'HeldInspectorImage', props: { member: { type: Object as () => ItemSummaryDTO, required: true } },
   setup(ip) {
     const broken = ref(false)
+    const blurDataUrl = computed(() => {
+      const hash = ip.member.blurhash?.trim()
+      if (!hash || !isValidBlurHash(hash)) return ''
+      try { return blurHashToDataUrl(hash) } catch { return '' }
+    })
     watch(() => ip.member.id, () => { broken.value = false })
     return () => {
-      const hash = ip.member.blurhash?.trim(); let ph = ''
-      if (hash && isValidBlurHash(hash)) { try { ph = blurHashToDataUrl(hash) } catch { ph = '' } }
+      const ph = blurDataUrl.value
       const src = previewImageUrl(ip.member)
       return h('div', { class: 'preview-image-stack' }, [
         ...(ph ? [h('img', { class: 'preview-blurhash', src: ph, alt: '', 'aria-hidden': 'true' })] : []),

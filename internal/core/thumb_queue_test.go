@@ -878,3 +878,72 @@ func TestS5CompleteThumbBumpsMediaVersionBeforeReady(t *testing.T) {
 		t.Fatalf("快照必须带正式缩略图路径: got %q want %q", entry.ThumbPath, finalPath)
 	}
 }
+
+func TestThumbStatusTransitionsDoNotInvalidateSearchCacheOrRevision(t *testing.T) {
+	store := m5OpenHubStore(t)
+	mount := m5AddWritableMount(t, store, "缩略图免雪崩挂载")
+	imgName := "no-storm.png"
+	if err := os.WriteFile(filepath.Join(mount.RootPath, imgName), s4PNGBytes(), 0o644); err != nil {
+		t.Fatalf("写入测试图片失败: %v", err)
+	}
+	if _, err := store.ReconcileMount(mount.UID); err != nil {
+		t.Fatalf("扫描挂载失败: %v", err)
+	}
+	store.SetThumbClient(&s5ThumbClient{})
+
+	// 预热搜索缓存、组索引与媒体快照
+	_ = store.ReadGroupsView()
+	_ = store.FilterItemsView(model.ItemQuery{Text: "no-storm"})
+	revBefore := store.ReadRevision()
+	groupRevBefore := store.groupIndexRev
+	idxRevBefore := store.indexBuiltRev
+	if len(store.searchCache) == 0 {
+		t.Fatal("测试前提不成立：searchCache 应已预热")
+	}
+
+	job, ok, err := store.NextThumbJob()
+	if err != nil || !ok {
+		t.Fatalf("NextThumbJob 失败: ok=%v err=%v", ok, err)
+	}
+	if store.ReadRevision() != revBefore {
+		t.Fatalf("NextThumbJob 不应推进 ReadRevision: before=%d after=%d", revBefore, store.ReadRevision())
+	}
+	if len(store.searchCache) == 0 {
+		t.Fatal("NextThumbJob 不应清空 searchCache")
+	}
+
+	ctx, cancel := store.ThumbContext()
+	res, runErr := store.RunThumbJob(ctx, job)
+	cancel()
+	if runErr != nil {
+		t.Fatalf("RunThumbJob 失败: %v", runErr)
+	}
+	if err := store.CompleteThumb(job, res, runErr); err != nil {
+		t.Fatalf("CompleteThumb 失败: %v", err)
+	}
+
+	if store.ReadRevision() != revBefore {
+		t.Fatalf("CompleteThumb 不应推进 ReadRevision: before=%d after=%d", revBefore, store.ReadRevision())
+	}
+	if store.groupIndexRev != groupRevBefore || store.indexBuiltRev != idxRevBefore {
+		t.Fatalf("CompleteThumb 不应失效组索引或条目索引: groupRev=%d/%d idxRev=%d/%d", store.groupIndexRev, groupRevBefore, store.indexBuiltRev, idxRevBefore)
+	}
+	if len(store.searchCache) == 0 {
+		t.Fatal("CompleteThumb 不应清空 searchCache")
+	}
+
+	// 增量快照必须带出最新的 ThumbPath 与 Version
+	item, ok := store.ItemByID(job.ItemID)
+	if !ok || item.ThumbStatus != model.OCRStatusReady || item.ThumbPath == "" {
+		t.Fatalf("完成后条目状态异常: ok=%v item=%+v", ok, item)
+	}
+	entry := s5MediaEntryForUID(t, store, item.UID)
+	if entry.ThumbPath != item.ThumbPath || entry.Version != store.ItemMediaVersion(item) {
+		t.Fatalf("增量快照未更新: entry=%+v wantPath=%q wantVer=%d", entry, item.ThumbPath, store.ItemMediaVersion(item))
+	}
+	// 组缓存原地同步应生效
+	g, gok := store.GroupForItem(item.ID)
+	if !gok || g.Cover.ThumbStatus != model.OCRStatusReady || g.Cover.ThumbPath != item.ThumbPath {
+		t.Fatalf("组缓存未同步缩略图状态: ok=%v cover=%+v", gok, g.Cover)
+	}
+}

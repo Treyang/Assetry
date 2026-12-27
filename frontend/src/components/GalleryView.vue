@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { GridViewMode, ItemGroupDTO, ItemSummaryDTO } from '../types/ipc'
-import { formatTimeShort, isEpubExt, isFontExt, kindDisplayLabel, kindPlaceholderIcon, previewImageUrl } from '../utils/format'
-import { findNextInLayout, type SpatialDirection } from '../utils/spatialNav'
-import { anchorScrollTop, collectVisible, computeMaxNodes, findTopAnchor, scrollBand, VIRTUAL_BUFFER_PX, type ScrollAnchor } from '../utils/virtualLayout'
-import { layoutGallery, titleBlockHeight, type PositionedItem } from '../utils/gridLayout'
+import { cardFallbackImageUrl, cardThumbnailUrl, formatTimeShort, isEpubExt, isFontExt, kindDisplayLabel, kindPlaceholderIcon } from '../utils/format'
+import { anchorScrollTop, collectVisible, computeMaxNodes, findNextInColumns, findTopAnchorInColumns, GALLERY_MAX_RENDERED_NODES, GALLERY_VIRTUAL_BUFFER_PX, scrollBand, type NavDirection, type ScrollAnchor } from '../utils/virtualLayout'
+import { columnCountForWidth, columnCountForWidthStable, layoutGallery, titleBlockHeight, type PositionedItem } from '../utils/gridLayout'
 import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
 import { useHeldImage } from '../composables/useHeldImage'
 import { decodeAudioPeaks } from '../utils/waveform'
@@ -14,12 +13,13 @@ const HeldCardImage = defineComponent({
   props: { cover: { type: Object as () => ItemSummaryDTO, required: true }, alt: { type: String, default: '' }, blurUrl: { type: String, default: '' } },
   emits: { broken: (_src: string) => true, loaded: () => true },
   setup(p, { emit }) {
-    const mediaUrl = computed(() => previewImageUrl(p.cover))
-    const { displayedSrc, failed, handleError } = useHeldImage(mediaUrl, { fallback: computed(() => p.cover.kind === 'image' ? p.cover.mediaUrl : '') })
+    const mediaUrl = computed(() => cardThumbnailUrl(p.cover))
+    const { displayedSrc, failed, handleLoad, handleError, imgRef } = useHeldImage(mediaUrl, { fallback: computed(() => cardFallbackImageUrl(p.cover)) })
     const loadedSrc = ref('')
     watch(displayedSrc, (n) => { if (!n) loadedSrc.value = '' })
     watch(failed, (f) => { if (f) emit('broken', mediaUrl.value) })
     const onLoad = (e: Event) => {
+      handleLoad(e)
       const target = e.currentTarget as HTMLImageElement | null, s = target?.getAttribute('src') || ''
       if (s && s === displayedSrc.value && loadedSrc.value !== s) { loadedSrc.value = s; emit('loaded') }
     }
@@ -28,7 +28,7 @@ const HeldCardImage = defineComponent({
       const currentSrc = displayedSrc.value
       return [
         ...(p.blurUrl && (!currentSrc || loadedSrc.value !== currentSrc) ? [h('img', { src: p.blurUrl, alt: '', 'aria-hidden': 'true', class: 'media-blurhash' })] : []),
-        h('img', { style: p.cover.kind === 'image' ? { objectFit: 'cover', objectPosition: 'center' } : { objectFit: 'contain', objectPosition: 'center' }, src: currentSrc || undefined, alt: p.alt, class: 'media-img', decoding: 'async', width: p.cover.pixelWidth || undefined, height: p.cover.pixelHeight || undefined, onLoad, onError: handleError }),
+        h('img', { ref: imgRef, style: p.cover.kind === 'image' ? { objectFit: 'cover', objectPosition: 'center' } : { objectFit: 'contain', objectPosition: 'center' }, src: currentSrc || undefined, alt: p.alt, class: 'media-img', decoding: 'async', width: p.cover.pixelWidth || undefined, height: p.cover.pixelHeight || undefined, onLoad, onError: handleError }),
       ]
     }
   },
@@ -65,7 +65,7 @@ type CardLayout = PositionedItem<CardVM>
 const cardVmCache = new WeakMap<ItemGroupDTO, CardVM>()
 function getCardVM(group: ItemGroupDTO): CardVM {
   const cached = cardVmCache.get(group); if (cached) return cached
-  const c = group.cover, isFont = isFontExt(c.ext), isEpub = isEpubExt(c.ext), isTextPreview = (c.kind === 'text' || c.kind === 'code') && Boolean(c.previewText), raw = previewImageUrl(c)
+  const c = group.cover, isFont = isFontExt(c.ext), isEpub = isEpubExt(c.ext), isTextPreview = (c.kind === 'text' || c.kind === 'code') && Boolean(c.previewText), raw = cardThumbnailUrl(c)
   const thumbUrl = isTextPreview || isFont || isEpub || c.kind === 'archive' ? '' : raw
   let blurUrl = ''; const hash = c.blurhash?.trim()
   if (hash && isValidBlurHash(hash)) { try { blurUrl = blurHashToDataUrl(hash) } catch { blurUrl = '' } }
@@ -73,7 +73,7 @@ function getCardVM(group: ItemGroupDTO): CardVM {
   const tagsLabel = group.tags.length ? group.tags.slice(0, 2).map((t) => `#${t}`).join(' ') : ''
   const vm: CardVM = {
     id: c.id, key: group.key || c.id, aspectRatio: isTextPreview ? 1 : c.aspectRatio > 0 ? c.aspectRatio : c.pixelWidth > 0 && c.pixelHeight > 0 ? c.pixelWidth / c.pixelHeight : 4 / 3,
-    hasMedia: Boolean(raw), group, thumbUrl, blurUrl, title, displayTitle: title || '未命名条目', foot: tagsLabel || kindLabel,
+    hasMedia: Boolean(raw) || c.kind === 'image' || Boolean(blurUrl), group, thumbUrl, blurUrl, title, displayTitle: title || '未命名条目', foot: tagsLabel || kindLabel,
     listMeta: `${kindLabel} · ${tagsLabel}`, timeLabel: formatTimeShort(c.updatedAt || c.createdAt), baseColor: c.dominantColors?.[0] || '',
     hoverVideoUrl: group.hoverVideoUrl || (c.kind === 'video' ? c.mediaUrl : ''), isFont, isEpub, placeholderIcon: kindPlaceholderIcon(c.kind, c.ext),
     docChip: (c.ext || kindLabel).toUpperCase(), kindLabel,
@@ -81,17 +81,31 @@ function getCardVM(group: ItemGroupDTO): CardVM {
   }
   cardVmCache.set(group, vm); return vm
 }
-const scroller = ref<HTMLElement | null>(null), viewportWidth = ref(800), viewportHeight = ref(600), scrollBandTop = ref(0), initialReveal = ref(false)
-let currentScrollTop = 0, prevColumnCount = 0, observer: ResizeObserver | null = null, frame = 0, resizeFrame = 0, pendingResize: { width: number; height: number } | null = null, frozenResize: { width: number; height: number } | null = null, revealTimer = 0, hasRevealed = false, thumbPrioTimer = 0, thumbPrioWindowSig = '', thumbPrioLastPayload = '', hoverIntentTimer = 0
+const scroller = ref<HTMLElement | null>(null), viewportWidth = ref(800), viewportHeight = ref(600), scrollBandTop = ref(0), initialReveal = ref(false), stableColumnCount = ref(0)
+let currentScrollTop = 0, observer: ResizeObserver | null = null, frame = 0, resizeFrame = 0, pendingResize: { width: number; height: number } | null = null, frozenResize: { width: number; height: number } | null = null, revealTimer = 0, hasRevealed = false, thumbPrioTimer = 0, thumbPrioWindowSig = '', thumbPrioLastPayload = '', hoverIntentTimer = 0
+let byIdSource: CardLayout[] | null = null, byIdCache = new Map<string, CardLayout>()
+watch([viewportWidth, () => props.gridDensity, () => props.gridView], ([w, density, mode]) => {
+  if (mode === 'list' || mode === 'justified') { stableColumnCount.value = 1; return }
+  stableColumnCount.value = stableColumnCount.value >= 1 ? columnCountForWidthStable(w, density, stableColumnCount.value) : columnCountForWidth(w, density)
+}, { immediate: true, flush: 'sync' })
 const layoutData = computed(() => {
   const input = new Array<CardVM>(props.groups.length); for (let i = 0; i < props.groups.length; i++) input[i] = getCardVM(props.groups[i])
-  const data = layoutGallery(input, { mode: props.gridView, viewportWidth: viewportWidth.value, density: props.gridDensity, showCardTitles: props.showCardTitles, prevColumnCount })
-  prevColumnCount = data.columnCount; return data
+  return layoutGallery(input, { mode: props.gridView, viewportWidth: viewportWidth.value, density: props.gridDensity, showCardTitles: props.showCardTitles, prevColumnCount: stableColumnCount.value })
 })
 const layouts = computed<CardLayout[]>(() => layoutData.value.items), canvasHeight = computed(() => layoutData.value.canvasHeight)
+function getLayoutByIdMap(): Map<string, CardLayout> {
+  const cur = layouts.value
+  if (byIdSource !== cur) {
+    byIdSource = cur
+    const m = new Map<string, CardLayout>()
+    for (let i = 0; i < cur.length; i++) m.set(cur[i].id, cur[i])
+    byIdCache = m
+  }
+  return byIdCache
+}
 const cardTitleHeight = computed(() => titleBlockHeight({ mode: props.gridView, showCardTitles: props.showCardTitles }))
-const maxNodes = computed(() => computeMaxNodes({ viewportH: viewportHeight.value, minCardH: layoutData.value.minCardHeight, columns: layoutData.value.columnCount, buffer: VIRTUAL_BUFFER_PX }))
-const visible = computed(() => collectVisible(layoutData.value.columns, scrollBandTop.value - VIRTUAL_BUFFER_PX, scrollBandTop.value + viewportHeight.value + VIRTUAL_BUFFER_PX, maxNodes.value))
+const maxNodes = computed(() => Math.min(computeMaxNodes({ viewportH: viewportHeight.value, minCardH: layoutData.value.minCardHeight, columns: layoutData.value.columnCount, buffer: GALLERY_VIRTUAL_BUFFER_PX }), GALLERY_MAX_RENDERED_NODES))
+const visible = computed(() => collectVisible(layoutData.value.columns, scrollBandTop.value - GALLERY_VIRTUAL_BUFFER_PX, scrollBandTop.value + viewportHeight.value + GALLERY_VIRTUAL_BUFFER_PX, maxNodes.value))
 const focusableId = computed(() => { const list = visible.value; if (!list.length) return ''; return props.primarySelectedId && list.some((x) => x.id === props.primarySelectedId) ? props.primarySelectedId : list[0].id })
 const mediaHeight = (item: CardLayout) => props.gridView === 'list' ? item.height : item.height - cardTitleHeight.value
 const mediaStyle = (item: CardLayout) => ({ height: `${mediaHeight(item)}px`, backgroundColor: item.item.baseColor || undefined })
@@ -107,9 +121,9 @@ function emitNearBottomIfNeeded() { const el = scroller.value; if (!el) return; 
 const scheduleVisible = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; syncScrollPosition(scroller.value?.scrollTop ?? 0); emitNearBottomIfNeeded() }) }
 const onScroll = () => { emit('scroll-activity'); scheduleVisible() }
 const resetScroll = () => { if (scroller.value) scroller.value.scrollTop = 0; syncScrollPosition(0) }
-const getTopAnchor = (): ScrollAnchor | null => findTopAnchor(layouts.value, scroller.value?.scrollTop ?? currentScrollTop)
+const getTopAnchor = (): ScrollAnchor | null => findTopAnchorInColumns(layoutData.value.columns, scroller.value?.scrollTop ?? currentScrollTop)
 function restoreAnchor(anchor: ScrollAnchor): boolean {
-  const top = anchorScrollTop(layouts.value, anchor); if (top === null || !scroller.value) return false
+  const top = anchorScrollTop(layouts.value, anchor, getLayoutByIdMap()); if (top === null || !scroller.value) return false
   if (Math.abs(scroller.value.scrollTop - top) >= 1) scroller.value.scrollTop = top
   syncScrollPosition(scroller.value.scrollTop); return true
 }
@@ -138,12 +152,12 @@ onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(
 function handleKeydown(e: KeyboardEvent, item: CardLayout) {
   if (e.key === 'Enter') { e.preventDefault(); emit('open-item', item.id); return }
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
-    const next = findNextInLayout(layouts.value, item.id, e.key as SpatialDirection)
+    const next = findNextInColumns(layoutData.value.columns, item, e.key as NavDirection)
     if (next) { e.preventDefault(); e.stopPropagation(); emit('navigate-item', next); void focusItem(next) }
   }
 }
 async function focusItem(id: string) {
-  const t = layouts.value.find((i) => i.id === id), el = scroller.value; if (!t || !el) return
+  const t = getLayoutByIdMap().get(id), el = scroller.value; if (!t || !el) return
   const top = Math.max(0, t.y - 16), bottom = t.y + t.height + 16
   if (top < el.scrollTop) el.scrollTop = top; else if (bottom > el.scrollTop + el.clientHeight) el.scrollTop = bottom - el.clientHeight
   syncScrollPosition(el.scrollTop); await nextTick(); el.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true })
@@ -185,6 +199,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
       <article v-for="item in visible" :key="item.item.key" v-memo="[item.item.group, item.x, item.y, item.width, item.height, selectedIds.has(item.id), focusableId === item.id, cardHoverState(item), Boolean(item.item.thumbUrl && brokenSrcs[item.item.thumbUrl]), gridView, showCardTitles]" class="asset-card" :class="{ 'is-selected': selectedIds.has(item.id), 'is-missing': item.item.group.cover.missing, 'is-list': gridView === 'list' }" :style="{ transform: `translate(${item.x}px, ${item.y}px)`, width: `${item.width}px`, height: `${item.height}px` }" :data-item-id="item.id" :tabindex="focusableId === item.id ? 0 : -1" role="gridcell" :aria-selected="selectedIds.has(item.id)" :aria-label="item.item.title" @click="emit('select-item', item.id, $event)" @dblclick="emit('open-item', item.id)" @keydown="handleKeydown($event, item)" @contextmenu="contextMenu(item.item.group, $event)">
         <div class="card-media" :style="mediaStyle(item)" @pointerenter="onCardMediaEnter(item)" @pointerleave="onCardMediaLeave(item)">
           <HeldCardImage v-if="item.item.thumbUrl && !brokenSrcs[item.item.thumbUrl]" :cover="item.item.group.cover" :alt="item.item.title" :blur-url="item.item.blurUrl" @broken="markBrokenSrc" />
+          <img v-else-if="item.item.blurUrl" :src="item.item.blurUrl" alt="" aria-hidden="true" class="media-blurhash" />
           <div v-else-if="item.item.group.cover.previewText" class="text-placeholder"><p>{{ item.item.group.cover.previewText }}</p></div>
           <FontSpecimen v-else-if="item.item.isFont" :cover="item.item.group.cover" />
           <div v-else-if="item.item.isEpub" class="epub-cover"><IconSvg name="book" :size="30" class="doc-icon" /><span class="epub-title">{{ item.item.title }}</span><span class="doc-chip">EPUB</span></div>

@@ -11,6 +11,19 @@ export function refreshPageSizes(loadedCount: number): number[] {
   for (let rem = loaded; rem > 0;) { const s = Math.min(MAX_PAGE_SIZE, rem); sizes.push(s); rem -= s }
   return sizes
 }
+
+/** 计算当前可视锚点附近的单页刷新窗口（用于后台缩略图就绪时的局部刷新，避免重拉全量分页）。 */
+export function visibleRefreshWindow(loadedCount: number, anchorIndex: number, windowSize = PAGE_SIZE): { offset: number; limit: number } {
+  const loaded = Math.max(0, Math.floor(loadedCount) || 0)
+  if (loaded === 0) return { offset: 0, limit: PAGE_SIZE }
+  const size = Math.min(MAX_PAGE_SIZE, Math.max(1, Math.floor(windowSize) || PAGE_SIZE))
+  if (loaded <= size) return { offset: 0, limit: loaded }
+  const idx = Math.max(0, Math.min(loaded - 1, Math.floor(anchorIndex) || 0))
+  const lead = Math.floor(size / 4)
+  const offset = Math.max(0, Math.min(loaded - size, idx - lead))
+  return { offset, limit: size }
+}
+
 export function appendDedup<T>(existing: readonly T[], incoming: readonly T[], keyOf: (item: T) => string): T[] {
   const seen = new Set<string>(), out: T[] = []
   for (const list of [existing, incoming]) {

@@ -16,9 +16,19 @@ import (
 	"time"
 )
 
+func findItemView(st *core.LibraryStore, idOrUID string) (model.AssetItem, bool) {
+	key := strings.TrimSpace(idOrUID)
+	if key == "" {
+		return model.AssetItem{}, false
+	}
+	if item, ok := st.ItemViewByID(key); ok {
+		return item, true
+	}
+	return st.ItemViewByUID(key)
+}
 func (s *Service) GetItem(ctx context.Context, idOrUID string) (ItemDetailDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (ItemDetailDTO, error) {
-		item, ok := findItem(st, idOrUID)
+		item, ok := findItemView(st, idOrUID)
 		if !ok {
 			return ItemDetailDTO{}, fmt.Errorf("找不到条目: %s", idOrUID)
 		}
@@ -30,13 +40,21 @@ func (s *Service) buildDetail(st *core.LibraryStore, item model.AssetItem) (Item
 	if m, ok := st.MountForItem(item); ok {
 		detail.MountName = m.DisplayName
 	}
-	if strings.TrimSpace(item.UID) != "" {
-		sources, derived, err := st.RelationsForUID(item.UID)
+	needOCR := item.OCR.Kind == model.OCRStatusReady && detail.OCRText == ""
+	if strings.TrimSpace(item.UID) != "" || needOCR {
+		ocrText, sources, derived, err := st.LoadItemDetailExtras(item.ID, item.UID, needOCR)
 		if err != nil {
 			return ItemDetailDTO{}, err
 		}
-		detail.SourceLinks = relationLinks(st, sources, func(rel model.ItemRelation) string { return rel.ToUID })
-		detail.DerivedLinks = relationLinks(st, derived, func(rel model.ItemRelation) string { return rel.FromUID })
+		if needOCR && ocrText != "" {
+			detail.OCRText = ocrText
+		}
+		if len(sources) > 0 {
+			detail.SourceLinks = relationLinks(st, sources, func(rel model.ItemRelation) string { return rel.ToUID })
+		}
+		if len(derived) > 0 {
+			detail.DerivedLinks = relationLinks(st, derived, func(rel model.ItemRelation) string { return rel.FromUID })
+		}
 	}
 	group, ok := st.GroupForItem(item.ID)
 	if !ok {
@@ -74,7 +92,7 @@ func relationLinks(st *core.LibraryStore, rels []model.ItemRelation, targetUID f
 	for i, rel := range rels {
 		uid := targetUID(rel)
 		out[i] = RelationLinkDTO{UID: uid, Kind: string(rel.Kind), Missing: true, Title: "已移入废纸篓或不可用"}
-		if target, ok := st.ItemByUID(uid); ok {
+		if target, ok := st.ItemViewByUID(uid); ok {
 			out[i].Missing, out[i].Title = false, model.DisplayTitleForGroup(model.ItemGroup{Cover: target, Members: []model.AssetItem{target}})
 		}
 	}

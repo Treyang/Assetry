@@ -463,15 +463,24 @@ func (s *LibraryStore) setItemThumbStatus(id string, status model.OCRStatusKind)
 	if _, err := s.db.Execute(ctx, `UPDATE items SET thumb_status = ? WHERE id = ?`, string(status), dbID); err != nil {
 		return fmt.Errorf("写入缩略图状态失败: %w", err)
 	}
-	s.forceThumbStatusInMemory(id, status)
-	s.invalidateSearchCache()
+	idx, pathChanged := s.forceThumbStatusInMemory(id, status)
+	if idx >= 0 {
+		s.syncGroupedCacheItem(idx)
+		if pathChanged || status == model.OCRStatusReady {
+			s.patchMediaEntry(s.baseItems[idx])
+		}
+	}
 	return nil
 }
-func (s *LibraryStore) forceThumbStatusInMemory(id string, status model.OCRStatusKind) {
+func (s *LibraryStore) forceThumbStatusInMemory(id string, status model.OCRStatusKind) (int, bool) {
 	if idx := s.findItemIndex(id); idx >= 0 {
+		prevPath := s.baseItems[idx].ThumbPath
 		s.baseItems[idx].ThumbStatus = status
-		s.baseItems[idx].ThumbPath = thumbDisplayPath(s.CurrentLocation, s.baseItems[idx], status)
+		nextPath := thumbDisplayPath(s.CurrentLocation, s.baseItems[idx], status)
+		s.baseItems[idx].ThumbPath = nextPath
+		return idx, prevPath != nextPath
 	}
+	return -1, false
 }
 func (s *LibraryStore) thumbJobOwnsClaim(job ThumbJob) bool {
 	return s.thumbInflight != nil && s.thumbInflight[job.ItemID] == job.Revision

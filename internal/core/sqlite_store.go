@@ -132,8 +132,14 @@ func (d *dbStore) updateItemMutable(ctx context.Context, item model.AssetItem) e
 	} else if changed {
 		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE items SET external_meta = ? WHERE id = ?`, Args: []any{mergedMeta, id}})
 	}
+	ftsItem := item
+	if ftsItem.OCR.Kind == model.OCRStatusReady && ftsItem.OCR.Text == "" {
+		if ocrTxt, ocrErr := d.queryItemOCRText(ctx, id); ocrErr == nil {
+			ftsItem.OCR.Text = ocrTxt
+		}
+	}
 	stmts = append(stmts, sqlite.Statement{SQL: `DELETE FROM item_tags WHERE item_id = ?`, Args: []any{id}}, sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}})
-	stmts = append(itemTagIDs(stmts, item), sqlite.Statement{SQL: `DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM item_tags)`}, sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, schema.BuildItemFTSBody(item, existingBody)}})
+	stmts = append(itemTagIDs(stmts, item), sqlite.Statement{SQL: `DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM item_tags)`}, sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, schema.BuildItemFTSBody(ftsItem, existingBody)}})
 	if _, err := d.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("更新条目失败: %w", err)
 	}
@@ -143,6 +149,16 @@ func (d *dbStore) queryItemBody(ctx context.Context, id int64) (string, error) {
 	rows, err := d.db.Query(ctx, `SELECT body FROM items WHERE id = ?`, id)
 	if err != nil {
 		return "", fmt.Errorf("读取条目正文失败: %w", err)
+	}
+	if len(rows.Values) > 0 {
+		return rowStr(rows.Values[0], 0), nil
+	}
+	return "", nil
+}
+func (d *dbStore) queryItemOCRText(ctx context.Context, id int64) (string, error) {
+	rows, err := d.db.Query(ctx, `SELECT text FROM ocr_text WHERE item_id = ?`, id)
+	if err != nil {
+		return "", fmt.Errorf("读取条目 OCR 正文失败: %w", err)
 	}
 	if len(rows.Values) > 0 {
 		return rowStr(rows.Values[0], 0), nil
@@ -305,7 +321,8 @@ func (d *dbStore) loadAllItems(ctx context.Context, loc libfs.LibraryLocation) (
 		return nil, fmt.Errorf("读取条目列表失败: %w", err)
 	}
 	items := scanItemRows(rows, loc, d.mounts)
-	if err := d.attachTagsAndOCR(ctx, items, nil); err != nil {
+	// 仅加载标签，不把全部 OCR 长文本常驻 baseItems 内存；OCR 正文在详情/单项读取时按需加载。
+	if err := d.attachTags(ctx, items, nil); err != nil {
 		return nil, err
 	}
 	return items, d.attachVisualFacts(ctx, items)
@@ -389,7 +406,7 @@ func fillItemFilePath(item *model.AssetItem, row []any, loc libfs.LibraryLocatio
 		item.AspectRatio = 1.28
 	}
 }
-func (d *dbStore) attachTagsAndOCR(ctx context.Context, items []model.AssetItem, scope []int64) error {
+func (d *dbStore) attachTags(ctx context.Context, items []model.AssetItem, scope []int64) error {
 	if len(items) == 0 {
 		return nil
 	}
@@ -402,46 +419,165 @@ func (d *dbStore) attachTagsAndOCR(ctx context.Context, items []model.AssetItem,
 	if err != nil {
 		return fmt.Errorf("读取标签关联失败: %w", err)
 	}
+	if len(tagRows.Values) == 0 {
+		return nil
+	}
+	tagMap := make(map[int64][]string, len(tagRows.Values))
+	for _, row := range tagRows.Values {
+		if len(row) == 2 {
+			id := rowInt(row, 0)
+			tagMap[id] = append(tagMap[id], rowStr(row, 1))
+		}
+	}
+	for i := range items {
+		if tags, ok := tagMap[parseDBID(items[i].ID)]; ok {
+			items[i].Tags = tags
+		}
+	}
+	return nil
+}
+func (d *dbStore) attachOCR(ctx context.Context, items []model.AssetItem, scope []int64) error {
+	if len(items) == 0 {
+		return nil
+	}
+	filter, args := "", []any(nil)
+	if len(scope) > 0 {
+		ph, inArgs := inPlaceholdersArgs(scope)
+		filter, args = " WHERE item_id IN ("+ph+")", inArgs
+	}
 	ocrRows, err := d.db.Query(ctx, `SELECT item_id, text FROM ocr_text`+filter, args...)
 	if err != nil {
 		return fmt.Errorf("读取 OCR 正文失败: %w", err)
 	}
-	if len(tagRows.Values) == 0 && len(ocrRows.Values) == 0 {
+	if len(ocrRows.Values) == 0 {
 		return nil
 	}
-	var tagMap map[int64][]string
-	if len(tagRows.Values) > 0 {
-		tagMap = make(map[int64][]string, len(tagRows.Values))
-		for _, row := range tagRows.Values {
-			if len(row) == 2 {
-				id := rowInt(row, 0)
-				tagMap[id] = append(tagMap[id], rowStr(row, 1))
+	ocrMap := make(map[int64]string, len(ocrRows.Values))
+	for _, row := range ocrRows.Values {
+		if len(row) == 2 {
+			ocrMap[rowInt(row, 0)] = rowStr(row, 1)
+		}
+	}
+	for i := range items {
+		if text, ok := ocrMap[parseDBID(items[i].ID)]; ok {
+			items[i].OCR.Text = text
+		}
+	}
+	return nil
+}
+func (d *dbStore) attachTagsAndOCR(ctx context.Context, items []model.AssetItem, scope []int64) error {
+	if err := d.attachTags(ctx, items, scope); err != nil {
+		return err
+	}
+	return d.attachOCR(ctx, items, scope)
+}
+func (s *LibraryStore) hydrateOCRText(item *model.AssetItem) {
+	if s == nil || item == nil || item.OCR.Kind != model.OCRStatusReady || item.OCR.Text != "" || s.db == nil || s.IsLibraryDisconnected {
+		return
+	}
+	dbID := parseDBID(item.ID)
+	if dbID <= 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if txt, err := (&dbStore{db: s.db}).queryItemOCRText(ctx, dbID); err == nil {
+		item.OCR.Text = txt
+	}
+}
+func (s *LibraryStore) hydrateOCRTexts(items []model.AssetItem) {
+	if s == nil || len(items) == 0 || s.db == nil || s.IsLibraryDisconnected {
+		return
+	}
+	var needIDs []int64
+	for i := range items {
+		if items[i].OCR.Kind == model.OCRStatusReady && items[i].OCR.Text == "" {
+			if dbID := parseDBID(items[i].ID); dbID > 0 {
+				needIDs = append(needIDs, dbID)
 			}
 		}
 	}
-	var ocrMap map[int64]string
-	if len(ocrRows.Values) > 0 {
-		ocrMap = make(map[int64]string, len(ocrRows.Values))
-		for _, row := range ocrRows.Values {
+	if len(needIDs) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ocrMap := make(map[int64]string, len(needIDs))
+	for start := 0; start < len(needIDs); start += 500 {
+		chunk := needIDs[start:min(start+500, len(needIDs))]
+		ph, args := inPlaceholdersArgs(chunk)
+		rows, err := s.db.Query(ctx, `SELECT item_id, text FROM ocr_text WHERE item_id IN (`+ph+`)`, args...)
+		if err != nil {
+			return
+		}
+		for _, row := range rows.Values {
 			if len(row) == 2 {
 				ocrMap[rowInt(row, 0)] = rowStr(row, 1)
 			}
 		}
 	}
+	if len(ocrMap) == 0 {
+		return
+	}
 	for i := range items {
-		dbID := parseDBID(items[i].ID)
-		if tagMap != nil {
-			if tags, ok := tagMap[dbID]; ok {
-				items[i].Tags = tags
-			}
-		}
-		if ocrMap != nil {
-			if text, ok := ocrMap[dbID]; ok {
-				items[i].OCR.Text = text
+		if items[i].OCR.Kind == model.OCRStatusReady && items[i].OCR.Text == "" {
+			if txt, ok := ocrMap[parseDBID(items[i].ID)]; ok {
+				items[i].OCR.Text = txt
 			}
 		}
 	}
-	return nil
+}
+
+// LoadItemDetailExtras fetches relations (sources + derived) and optional OCR text in one SQLite round-trip.
+func (s *LibraryStore) LoadItemDetailExtras(id, uid string, needOCR bool) (ocrText string, sources, derived []model.ItemRelation, err error) {
+	if s == nil || s.db == nil || s.IsLibraryDisconnected {
+		return "", nil, nil, nil
+	}
+	normUID, hasUID := "", false
+	if strings.TrimSpace(uid) != "" {
+		normUID, hasUID = identity.ParseULID(uid)
+		if !hasUID {
+			return "", nil, nil, fmt.Errorf("uid 格式非法: %q", uid)
+		}
+	}
+	dbID := parseDBID(id)
+	if !hasUID && (!needOCR || dbID <= 0) {
+		return "", nil, nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var parts []string
+	var args []any
+	if hasUID {
+		parts = append(parts,
+			`SELECT 0 AS grp, from_uid, to_uid, kind, created_at, '' AS txt FROM item_relations WHERE from_uid = ?`,
+			`SELECT 1 AS grp, from_uid, to_uid, kind, created_at, '' AS txt FROM item_relations WHERE to_uid = ?`,
+		)
+		args = append(args, normUID, normUID)
+	}
+	if needOCR && dbID > 0 {
+		parts = append(parts, `SELECT 2 AS grp, '' AS from_uid, '' AS to_uid, '' AS kind, 0 AS created_at, text AS txt FROM ocr_text WHERE item_id = ?`)
+		args = append(args, dbID)
+	}
+	query := `SELECT grp, from_uid, to_uid, kind, created_at, txt FROM (` + strings.Join(parts, ` UNION ALL `) + `) ORDER BY grp ASC, created_at DESC`
+	rows, qerr := s.db.Query(ctx, query, args...)
+	if qerr != nil {
+		return "", nil, nil, fmt.Errorf("查询条目详情关联数据失败: %w", qerr)
+	}
+	for _, r := range rows.Values {
+		if len(r) < 6 {
+			continue
+		}
+		switch rowInt(r, 0) {
+		case 0:
+			sources = append(sources, model.ItemRelation{FromUID: rowStr(r, 1), ToUID: rowStr(r, 2), Kind: model.RelationKind(rowStr(r, 3)), CreatedAt: time.UnixMilli(rowInt(r, 4))})
+		case 1:
+			derived = append(derived, model.ItemRelation{FromUID: rowStr(r, 1), ToUID: rowStr(r, 2), Kind: model.RelationKind(rowStr(r, 3)), CreatedAt: time.UnixMilli(rowInt(r, 4))})
+		case 2:
+			ocrText = rowStr(r, 5)
+		}
+	}
+	return ocrText, sources, derived, nil
 }
 func (s *LibraryStore) TextExcerpts(ids []string) map[string]string {
 	out := make(map[string]string, len(ids))
@@ -615,10 +751,23 @@ func (d *dbStore) rebuildAllFTS(ctx context.Context, items []model.AssetItem) er
 			bodies[id] = rowStr(raw, 1)
 		}
 	}
+	ocrRows, ocrErr := d.db.Query(ctx, `SELECT item_id, text FROM ocr_text`)
+	if ocrErr != nil {
+		return fmt.Errorf("读取条目 OCR 正文用于重建 FTS 失败: %w", ocrErr)
+	}
+	ocrTexts := make(map[int64]string, len(ocrRows.Values))
+	for _, raw := range ocrRows.Values {
+		if id := rowInt(raw, 0); id > 0 {
+			ocrTexts[id] = rowStr(raw, 1)
+		}
+	}
 	stmts := make([]sqlite.Statement, 0, len(items)+3)
 	stmts = append(stmts, sqlite.Statement{SQL: `DELETE FROM ocr_text WHERE item_id IN (SELECT id FROM items WHERE ocr_status <> ?)`, Args: []any{string(model.OCRStatusReady)}}, sqlite.Statement{SQL: `DELETE FROM items_fts`})
 	for _, it := range items {
 		if dbID := itemDBID(it); dbID > 0 {
+			if it.OCR.Kind == model.OCRStatusReady && it.OCR.Text == "" {
+				it.OCR.Text = ocrTexts[dbID]
+			}
 			stmts = append(stmts, sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{dbID, schema.BuildItemFTSBody(it, bodies[dbID])}})
 		}
 	}

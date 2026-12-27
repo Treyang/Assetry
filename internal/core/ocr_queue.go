@@ -49,7 +49,7 @@ func (s *LibraryStore) NextOCRJob() (OCRJob, bool, error) {
 		if absPath == "" {
 			continue
 		}
-		if err := s.SetItemOCR(id, model.OCRStatus{Kind: model.OCRStatusProcessing, Attempts: s.baseItems[idx].OCR.Attempts + 1}); err != nil {
+		if err := s.setItemOCRNoSnapshot(id, model.OCRStatus{Kind: model.OCRStatusProcessing, Attempts: s.baseItems[idx].OCR.Attempts + 1}, false); err != nil {
 			return OCRJob{}, false, fmt.Errorf("标记条目 %s 为识别中失败: %w", id, err)
 		}
 		claimed := s.baseItems[idx]
@@ -73,22 +73,15 @@ func (s *LibraryStore) CompleteOCR(job OCRJob, res ocrhelper.OCRHelperResult, ru
 		return nil
 	}
 	if s.isItemMountOffline(item) || job.Revision != item.UpdatedAt.UnixMilli() || job.AbsolutePath != s.thumbItemAbsolutePath(item) {
-		if err := s.SetItemOCR(item.ID, model.OCRStatus{Kind: model.OCRStatusPending, Attempts: item.OCR.Attempts, Error: "条目在识别期间已变更，本次结果已丢弃，稍后重新识别"}); err != nil {
-			return err
-		}
-		s.invalidateSearchCache()
-		return nil
+		return s.setItemOCRNoSnapshot(item.ID, model.OCRStatus{Kind: model.OCRStatusPending, Attempts: item.OCR.Attempts, Error: "条目在识别期间已变更，本次结果已丢弃，稍后重新识别"}, false)
 	}
 	kind, text, failure := classifyOCRResult(res, runErr, s.effectiveOCRTimeout())
 	next := model.OCRStatus{Kind: kind, Text: text, Error: failure, Attempts: item.OCR.Attempts}
 	if kind == model.OCRStatusFailed && item.OCR.Attempts < OCRMaxAttempts {
 		next.Kind = model.OCRStatusPending
 	}
-	if err := s.SetItemOCR(job.ItemID, next); err != nil {
-		return err
-	}
-	s.invalidateSearchCache()
-	return nil
+	hasNewText := next.Kind == model.OCRStatusReady && next.Text != ""
+	return s.setItemOCRNoSnapshot(job.ItemID, next, hasNewText)
 }
 func (s *LibraryStore) RetryOCR(id string) error {
 	if s.IsLibraryReadOnly {
@@ -111,11 +104,41 @@ func (s *LibraryStore) RetryOCR(id string) error {
 	if item.OCR.Kind == model.OCRStatusReady {
 		return fmt.Errorf("「%s」已识别成功，无需重试", item.Title)
 	}
-	if err := s.SetItemOCR(id, model.OCRStatus{Kind: model.OCRStatusPending}); err != nil {
+	if err := s.setItemOCRNoSnapshot(id, model.OCRStatus{Kind: model.OCRStatusPending}, true); err != nil {
 		return err
 	}
-	s.invalidateSearchCache()
 	s.notifyMain(model.NoticeInfo, fmt.Sprintf("已重新排队识别「%s」", item.Title))
+	return nil
+}
+
+// setItemOCRNoSnapshot persists OCR status/text to SQLite & FTS without rebuilding MediaSnapshot or item indexes.
+func (s *LibraryStore) setItemOCRNoSnapshot(id string, ocr model.OCRStatus, clearTextSearchCache bool) error {
+	if s.IsLibraryReadOnly {
+		s.notifyMain(model.NoticeError, "当前库处于只读保护模式，OCR 状态写入已被拦截")
+		return fmt.Errorf("当前库处于只读保护模式，无法写入 OCR 状态")
+	}
+	idx := s.findItemIndex(id)
+	if idx < 0 {
+		return fmt.Errorf("找不到条目: %s", id)
+	}
+	if s.db == nil {
+		return fmt.Errorf("数据库连接未建立，OCR 状态未持久化")
+	}
+	candidate := cloneItem(s.baseItems[idx])
+	candidate.OCR, candidate.UpdatedAt = ocr, s.nowFn()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := (&dbStore{db: s.db}).setItemOCR(ctx, candidate); err != nil {
+		s.reportStoreError(err, false)
+		return err
+	}
+	// 不在 baseItems 常驻 OCR 长文本，释放内存；详情和单项查询按需从 ocr_text 加载。
+	candidate.OCR.Text = ""
+	s.baseItems[idx] = candidate
+	s.syncGroupedCacheItem(idx)
+	if clearTextSearchCache && len(s.searchCache) > 0 {
+		s.searchCache = nil
+	}
 	return nil
 }
 func (s *LibraryStore) ResetInterruptedOCR() error {

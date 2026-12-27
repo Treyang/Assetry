@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ItemGroupDTO, ItemSummaryDTO, MountDTO } from '../types/ipc'
-import { extractDomain, formatTimeShort, previewImageUrl, writableAssetMounts } from '../utils/format'
-import { findNextInLayout, type SpatialDirection } from '../utils/spatialNav'
-import { anchorScrollTop, collectVisible, computeMaxNodes, findTopAnchor, groupByColumn, VIRTUAL_BUFFER_PX, type ScrollAnchor } from '../utils/virtualLayout'
+import { cardFallbackImageUrl, cardThumbnailUrl, extractDomain, formatTimeShort, writableAssetMounts } from '../utils/format'
+import { anchorScrollTop, collectVisible, computeMaxNodes, findNextInColumns, findTopAnchorInColumns, GALLERY_MAX_RENDERED_NODES, GALLERY_VIRTUAL_BUFFER_PX, groupByColumn, scrollBand, type NavDirection, type ScrollAnchor } from '../utils/virtualLayout'
 import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
 import { useHeldImage } from '../composables/useHeldImage'
 import IconSvg from './IconSvg.vue'
@@ -16,8 +15,8 @@ const HeldThumb = defineComponent({
   name: 'HeldThumb',
   props: { cover: { type: Object as () => ItemSummaryDTO, required: true } },
   setup(p) {
-    const { displayedSrc, failed, handleError } = useHeldImage(computed(() => previewImageUrl(p.cover)), { fallback: computed(() => p.cover.kind === 'image' ? p.cover.mediaUrl : '') })
-    return () => failed.value ? null : h('img', { src: displayedSrc.value || undefined, alt: p.cover.title, class: 'thumb-img', loading: 'lazy', decoding: 'async', width: p.cover.pixelWidth || undefined, height: p.cover.pixelHeight || undefined, onError: handleError })
+    const { displayedSrc, failed, handleLoad, handleError, imgRef } = useHeldImage(computed(() => cardThumbnailUrl(p.cover)), { fallback: computed(() => cardFallbackImageUrl(p.cover)) })
+    return () => failed.value ? null : h('img', { ref: imgRef, src: displayedSrc.value || undefined, alt: p.cover.title, class: 'thumb-img', decoding: 'async', width: p.cover.pixelWidth || undefined, height: p.cover.pixelHeight || undefined, onLoad: handleLoad, onError: handleError })
   },
 })
 
@@ -42,8 +41,9 @@ const emit = defineEmits<{
   'near-bottom': []
 }>()
 
-const scroller = ref<HTMLElement | null>(null), saveTargetId = ref(''), savingId = ref(''), scrollTop = ref(0), initialReveal = ref(false), height = ref(600), width = ref(920)
-let observer: ResizeObserver | null = null, frame = 0, revealTimer = 0, hasRevealed = false
+const scroller = ref<HTMLElement | null>(null), saveTargetId = ref(''), savingId = ref(''), scrollBandTop = ref(0), initialReveal = ref(false), height = ref(600), width = ref(920)
+let currentScrollTop = 0, observer: ResizeObserver | null = null, frame = 0, revealTimer = 0, hasRevealed = false
+let byIdSource: FeedCardLayout[] | null = null, byIdCache = new Map<string, FeedCardLayout>()
 
 const writableMounts = computed(() => writableAssetMounts(props.mounts))
 const columnCount = computed(() => (width.value >= 1060 ? 2 : 1))
@@ -57,7 +57,7 @@ function cardExcerpt(g: ItemGroupDTO): string {
 }
 
 function hasRealMedia(g: ItemGroupDTO): boolean {
-  return Boolean(previewImageUrl(g.cover)) || g.hasVideo
+  return Boolean(cardThumbnailUrl(g.cover)) || Boolean(g.cover.blurhash && isValidBlurHash(g.cover.blurhash)) || g.cover.kind === 'image' || g.hasVideo
 }
 
 interface FeedCardLayout {
@@ -99,23 +99,39 @@ const layoutState = computed(() => {
 
 const layouts = computed(() => layoutState.value.items)
 const columns = computed(() => groupByColumn(layouts.value, (item) => item.col, layoutState.value.cols))
+function getLayoutByIdMap(): Map<string, FeedCardLayout> {
+  const cur = layouts.value
+  if (byIdSource !== cur) {
+    byIdSource = cur
+    const m = new Map<string, FeedCardLayout>()
+    for (let i = 0; i < cur.length; i++) m.set(cur[i].id, cur[i])
+    byIdCache = m
+  }
+  return byIdCache
+}
 
 const visible = computed(() => {
-  const maxNodes = computeMaxNodes({ viewportH: height.value, minCardH: 118, columns: layoutState.value.cols, buffer: VIRTUAL_BUFFER_PX })
-  return collectVisible(columns.value, scrollTop.value - VIRTUAL_BUFFER_PX, scrollTop.value + height.value + VIRTUAL_BUFFER_PX, maxNodes)
+  const maxNodes = Math.min(computeMaxNodes({ viewportH: height.value, minCardH: 118, columns: layoutState.value.cols, buffer: GALLERY_VIRTUAL_BUFFER_PX }), GALLERY_MAX_RENDERED_NODES)
+  return collectVisible(columns.value, scrollBandTop.value - GALLERY_VIRTUAL_BUFFER_PX, scrollBandTop.value + height.value + GALLERY_VIRTUAL_BUFFER_PX, maxNodes)
+})
+const focusableId = computed(() => {
+  const list = visible.value
+  if (!list.length) return ''
+  return props.primarySelectedId && list.some((e) => e.id === props.primarySelectedId) ? props.primarySelectedId : list[0].id
 })
 
+const syncScrollPosition = (top: number) => { currentScrollTop = top; const b = scrollBand(top); if (b !== scrollBandTop.value) scrollBandTop.value = b }
 function emitNearBottomIfNeeded() {
   const el = scroller.value; if (!el) return
   const vh = el.clientHeight || height.value
   if (vh > 0 && Math.max(0, el.scrollHeight - el.scrollTop - vh) <= 2 * vh) emit('near-bottom')
 }
-const onScroll = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; scrollTop.value = scroller.value?.scrollTop ?? 0; emitNearBottomIfNeeded() }) }
-const resetScroll = () => { if (scroller.value) scroller.value.scrollTop = 0; scrollTop.value = 0 }
-const getTopAnchor = (): ScrollAnchor | null => findTopAnchor(layouts.value, scrollTop.value)
+const onScroll = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; syncScrollPosition(scroller.value?.scrollTop ?? 0); emitNearBottomIfNeeded() }) }
+const resetScroll = () => { if (scroller.value) scroller.value.scrollTop = 0; syncScrollPosition(0) }
+const getTopAnchor = (): ScrollAnchor | null => findTopAnchorInColumns(columns.value, scroller.value?.scrollTop ?? currentScrollTop)
 function restoreAnchor(anchor: ScrollAnchor): boolean {
-  const top = anchorScrollTop(layouts.value, anchor); if (top === null || !scroller.value) return false
-  scroller.value.scrollTop = top; scrollTop.value = scroller.value.scrollTop; return true
+  const top = anchorScrollTop(layouts.value, anchor, getLayoutByIdMap()); if (top === null || !scroller.value) return false
+  scroller.value.scrollTop = top; syncScrollPosition(scroller.value.scrollTop); return true
 }
 onMounted(() => {
   observer = new ResizeObserver(([e]) => { if (!props.layoutFrozen) { height.value = e.contentRect.height; width.value = e.contentRect.width; onScroll() } })
@@ -124,7 +140,7 @@ onMounted(() => {
 })
 watch(() => props.layoutFrozen, (frozen) => {
   if (frozen || !scroller.value) return
-  const anchor = findTopAnchor(layouts.value, scrollTop.value)
+  const anchor = findTopAnchorInColumns(columns.value, scroller.value.scrollTop)
   height.value = scroller.value.clientHeight; width.value = scroller.value.clientWidth
   void nextTick(() => { if (anchor) restoreAnchor(anchor) })
 })
@@ -133,13 +149,13 @@ watch(() => props.groups.length, (count) => {
 }, { immediate: true })
 onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame); window.clearTimeout(revealTimer) })
 async function focusItem(id: string) {
-  const t = layouts.value.find((r) => r.id === id); if (!t || !scroller.value) return
-  scroller.value.scrollTop = Math.max(0, Math.min(t.y - PAD_Y, t.y + t.height + PAD_Y - scroller.value.clientHeight)); scrollTop.value = scroller.value.scrollTop
+  const t = getLayoutByIdMap().get(id); if (!t || !scroller.value) return
+  scroller.value.scrollTop = Math.max(0, Math.min(t.y - PAD_Y, t.y + t.height + PAD_Y - scroller.value.clientHeight)); syncScrollPosition(scroller.value.scrollTop)
   await nextTick(); scroller.value.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true })
 }
 function keydown(ev: KeyboardEvent, id: string) {
   if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(ev.key)) return
-  const next = findNextInLayout(layouts.value, id, ev.key as SpatialDirection)
+  const next = findNextInColumns(columns.value, getLayoutByIdMap().get(id) ?? null, ev.key as NavDirection)
   if (next) { ev.preventDefault(); ev.stopPropagation(); emit('navigate-item', next); void focusItem(next) }
 }
 const menu = (g: ItemGroupDTO, ev: MouseEvent) => { const r = (ev.currentTarget as HTMLElement).getBoundingClientRect(); emit('context-menu', { itemId: g.cover.id, x: r.left, y: r.bottom + 4 }) }
@@ -158,13 +174,13 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
       <div v-else-if="!groups.length" class="feed-empty"><IconSvg name="bookmark" :size="28" /><h2>收藏夹暂无内容</h2><button type="button" class="btn btn-primary" :disabled="libraryReadOnly" @click="emit('create-note')">记下第一条</button></div>
       <div v-else class="feed-canvas" :class="{ 'ds-stagger': initialReveal }" :style="{ height: `${layoutState.canvasHeight}px` }">
         <article
-          v-for="(row, i) in visible"
+          v-for="row in visible"
           :key="row.group.key || row.id"
           class="post-card"
           :class="{ 'is-selected': selectedIds.has(row.id) }"
           :style="{ transform: `translate(${row.x}px, ${row.y}px)`, width: `${row.width}px`, height: `${row.height}px` }"
           :data-item-id="row.id"
-          :tabindex="visible.some((e) => e.id === primarySelectedId) ? (primarySelectedId === row.id ? 0 : -1) : (i === 0 ? 0 : -1)"
+          :tabindex="focusableId === row.id ? 0 : -1"
           role="option"
           :aria-selected="selectedIds.has(row.id)"
           :aria-label="row.group.displayTitle || row.group.cover.title"
@@ -193,9 +209,9 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
               </div>
             </div>
           </div>
-          <div v-if="previewImageUrl(row.group.cover)" class="post-thumb" :style="{ backgroundColor: row.group.cover.dominantColors?.[0] || undefined }">
+          <div v-if="cardThumbnailUrl(row.group.cover) || (row.group.cover.blurhash && isValidBlurHash(row.group.cover.blurhash))" class="post-thumb" :style="{ backgroundColor: row.group.cover.dominantColors?.[0] || undefined }">
             <img v-if="row.group.cover.blurhash && isValidBlurHash(row.group.cover.blurhash)" :src="blurHashToDataUrl(row.group.cover.blurhash)" alt="" aria-hidden="true" class="thumb-blurhash" />
-            <HeldThumb :cover="row.group.cover" />
+            <HeldThumb v-if="cardThumbnailUrl(row.group.cover)" :cover="row.group.cover" />
           </div>
           <div v-else-if="row.group.hasVideo" class="post-thumb is-file">
             <IconSvg name="video" :size="24" />
@@ -213,6 +229,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .post-card {
   position: absolute;
   inset: 0 auto auto 0;
+  contain: layout style;
   display: flex;
   gap: 16px;
   padding: 16px;

@@ -14,7 +14,7 @@ export interface DesktopEventSource {
   onToastAction?(cb: (event: ToastActionEvent) => void): () => void
 }
 export interface DesktopEventsOptions {
-  source: DesktopEventSource; onRefresh: (action: RefreshAction) => void
+  source: DesktopEventSource; onRefresh: (action: RefreshAction, reasons?: readonly string[]) => void
   onOpenSettings: (section: string) => void; onSelectItem: (id: string) => void; onNotice: (msg: string) => void
   onOpenPluginPage: (event: OpenPluginPageEvent) => void; onPluginPageClose: (event: PluginPageCloseEvent) => void
   onPluginPageResize: (event: PluginPageResizeEvent) => void; onLineFilter: (event: LineFilterEvent) => void
@@ -26,9 +26,9 @@ export function useDesktopEvents(options: DesktopEventsOptions) {
   let writeDepth = 0, unsubs: Array<() => void> = []
   const refreshScheduler = createRefreshScheduler({
     now: options.now ?? (() => performance.now()),
-    setTimer: options.setTimeoutFn ? (fn, ms) => options.setTimeoutFn!(fn, ms) : undefined,
-    clearTimer: options.clearTimeoutFn ? (id) => options.clearTimeoutFn!(id as ReturnType<typeof setTimeout>) : undefined,
-    onRefresh: (action) => { if (writeDepth <= 0) options.onRefresh(action) },
+    setTimer: options.setTimeoutFn ? (fn, ms) => options.setTimeoutFn!(fn, ms) as unknown as number : undefined,
+    clearTimer: options.clearTimeoutFn ? (id) => options.clearTimeoutFn!(id as unknown as ReturnType<typeof setTimeout>) : undefined,
+    onRefresh: (action, reasons) => { if (writeDepth <= 0) options.onRefresh(action, reasons) },
   })
   async function localWrite<T>(op: () => Promise<T>): Promise<T> {
     writeDepth++
