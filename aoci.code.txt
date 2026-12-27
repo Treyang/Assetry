@@ -227,7 +227,7 @@ tsconfig.json[FV4T]: F:配置前端 TypeScript 严格模式（ES2022、bundler �
 vite.config.ts[FV4T]: F:配置 Vite Vue 3 构建选项（相对基路径 ./、输出 dist、es2022 与 4KB 内联上限） | R:code:frontend/package.json, code:frontend/embed.go | A:- | S:必须使用 base: ./ 才能适配 Go assetry-app:// 自定义协议相对资源加载
 
 ===/<repository>/frontend/dist/===
-index.html[OV2T]: F:Vite 构建产出的单轨 Vue 3 主窗 HTML 入口页，挂载 #app 并引用最新哈希静态资源 | R:code:frontend/embed.go,code:frontend/dist/assets/index-CxNXW8f1.js,code:frontend/dist/assets/index-CthdPwfU.css | A:- | S:由 vite build 生成并由 verify.sh 校验含 id="app"
+index.html[OV2T]: F:Vite 构建产出的单轨 Vue 3 主窗 HTML 入口页，挂载 #app 并引用最新哈希静态资源 | R:code:frontend/embed.go,code:frontend/dist/assets/index-C-L_p790.js,code:frontend/dist/assets/index-DavO5pr2.css | A:- | S:由 vite build 生成并由 verify.sh 校验含 id="app"
 
 ===/<repository>/frontend/src/===
 App.vue[AU8M]: F:单轨 Vue 3 双层侧栏（PrimaryRail + SidebarNav）与三栏画布根组件，协调导航历史、检索分页、详情检查器、平台管理、插件槽抑制与全局纯图标气泡 | R:code:frontend/src/composables/useLayoutState.ts,code:frontend/src/composables/useSearchState.ts,code:frontend/src/composables/useNavHistory.ts,code:frontend/src/components/PrimaryRail.vue,code:frontend/src/components/SidebarNav.vue,code:frontend/src/components/IconTooltipHost.vue | A:- | S:已移除内容页顶部格式/标签筛选条（.secondary-bar）；插件页与各内容视图不重复渲染次级侧栏顶栏；watch 冻结侧栏与检查器过渡期重排；任意模态/菜单/视图浮层开启时抑制原生插件槽并把 Toast 转交原生覆盖层防遮挡
@@ -255,7 +255,7 @@ MiniPopoverView.vue[AU6T]: F:渲染顶部挂线内置入口受信浮窗（今日
 ModalDialogs.vue[AU6T]: F:渲染新建/挂载文件夹、记一条/今日日记与删除二次确认三类原生模态弹窗，含支持方向键漫游的滑动 Tab 药丸 | R:code:frontend/src/App.vue,code:frontend/src/api/client.ts,code:frontend/src/utils/dialog.ts,code:frontend/src/utils/format.ts | A:PendingDeleteConfirm | S:用 useNativeDialog 处理 showModal、焦点归还与外部点击关闭；删除确认设 closedby=closerequest；关闭纯图标按钮统一配 data-tooltip 且无重叠原生 title
 PlatformManagerModal.vue[AU6L]: F:渲染收藏夹平台与书签导入原生弹窗，支持 10 个内置平台开关、自定义域名平台增删、一键打开平台收藏页及 HTML/JSON/文本书签导入 | R:code:frontend/src/App.vue,code:frontend/src/api/client.ts,code:frontend/src/utils/format.ts,code:internal/facade/bookmarks_import.go | A:- | S:平台变更经 savePreferences 持久化并同步桌面识别表与扩展 /v1/status；严守 4px 栅格与 16px=8px+8px 同心圆角；只读库禁用书签导入按钮
 PluginSlotHost.vue[AU7T]: F:在 Vue 3 主窗内占位测量插件槽裁剪矩形与继承圆角，经 rAF 合帧上报原生 Untrusted WebView，支持模态抑制与失活收起 | R:code:frontend/src/api/client.ts,code:frontend/src/utils/pluginSlot.ts,code:internal/ui/plugin_wiring.go | A:- | S:严禁使用 iframe 或出现 assetry-plugin:（verify.sh 强守卫）；flush 模式零边框铺满主舞台；suppressed 为真或卸载时立即上报 visible:false 防压盖弹窗
-PrimaryRail.vue[AU6S]: F:渲染主窗最左侧主级图标导航栏（品牌主页、资产库/收藏夹/扩展三分区、左下角唯一同步刷新带通知红点与设置入口） | R:code:frontend/src/App.vue,code:frontend/src/components/IconSvg.vue,code:frontend/src/components/IconTooltipHost.vue | A:RailSection | S:全仓唯一同步刷新入口固定在左下角设置上方并承载桥接/截屏异常 .rail-dot；已移除与资产库抽屉重复的文件夹和标签主栏 Tab；全部纯图标走 data-tooltip 短词气泡
+PrimaryRail.vue[AU6S]: F:渲染主窗最左侧主级图标导航栏（品牌主页、资产库/收藏夹/扩展三分区、左下角唯一同步刷新带通知红点与设置入口） | R:code:frontend/src/App.vue,code:frontend/src/components/IconSvg.vue,code:frontend/src/components/IconTooltipHost.vue | A:RailSection | S:刷新图标与设置同为 18px（线宽 2 加粗边缘）且为全仓唯一刷新入口并承载 .rail-dot；已移除重复主栏 Tab；纯图标统一走 data-tooltip 短词气泡
 RediscoverStrip.vue[AU5T]: F:渲染资产库全部视图顶部可折叠每日重温条（1–3 条旧资产），含 BlurHash 防闪、首次交错入场、带气泡关闭钮与 30 天关闭去重 | R:code:frontend/src/api/client.ts,code:frontend/src/utils/blurhash.ts,code:frontend/src/composables/useHeldImage.ts | A:- | S:HeldStripImage 绑定 onError:handleError 保障首帧坏图回退；关闭纯图标配 data-tooltip 且仅记 rediscovered_at 不删文件；遵守减弱动态与 pace 暂停
 SettingsModal.vue[AU7M]: F:渲染内嵌主画布的五分区设置视图（通用/外观/顶部挂线/插件/模型与规则），默认全宽铺满并按容器查询自适应重排表单与卡片栅格 | R:code:frontend/src/App.vue,code:frontend/src/api/client.ts,code:frontend/src/utils/hotkeys.ts,code:frontend/src/utils/theme.ts,code:frontend/src/components/MagneticSlider.vue | A:- | S:右侧内容区移除重复标题栏与关闭叉号，经 container-type:inline-size 随窗口拉伸自适应 1–3 列重排；只读视图走 notchLine/hotkeysView 禁渲染期回写
 SidebarNav.vue[AU6L]: F:渲染次级分类抽屉面板（资产库含全部/无箭头多级文件夹树/合并无标签的标签区、收藏夹含平台筛选与右侧平台管理及导出图标、扩展页列表） | R:code:frontend/src/App.vue,code:frontend/src/components/PrimaryRail.vue,code:frontend/src/utils/format.ts,code:frontend/src/utils/pluginSlot.ts | A:- | S:移除底部重复新增行、... 菜单、智能视图及文件夹左侧 > 箭头（点击文件夹行即展示内容并联动展开子目录）；普通行与文件夹行首图标严格共线竖向对齐；头部纯图标统一配 data-tooltip
@@ -366,6 +366,6 @@ manifest.json[FE5T]: F:官方内置日记插件 dev.assetry.diary 的 v1 清单�
 style.css[FU3L]: F:官方内置日记插件双栏布局、日历统计卡片、浅暗语义色彩与字体缩放样式表 | R:code:internal/plugin/builtin/diary/index.html | A:- | S:运行时由宿主覆盖字体与暗色主题，零外网资源引用
 
 ===/<repository>/frontend/dist/assets/===
-index-CthdPwfU.css[OV2T]: F:Vite 构建产出的主窗样式总表（含 Pond 设计令牌、字体声明与各组件样式），经 Go embed 嵌入主程序 | R:code:frontend/dist/index.html,code:frontend/embed.go | A:- | S:哈希名随构建变化，禁手改 dist 产物
-index-CxNXW8f1.js[OV2T]: F:Vite 构建产出的主窗脚本总表（含 Vue 3 运行时、Kubai 图标动效与前端业务模块），经 Go embed 嵌入主程序 | R:code:frontend/dist/index.html,code:frontend/embed.go | A:- | S:哈希名随构建变化，禁手改且由 verify.sh 验入二进制
+index-C-L_p790.js[OV2T]: F:Vite 构建产出的主窗脚本总表（含 Vue 3 运行时、Kubai 图标动效与前端业务模块），经 Go embed 嵌入主程序 | R:code:frontend/dist/index.html,code:frontend/embed.go | A:- | S:哈希名随构建变化，禁手改且由 verify.sh 验入二进制
+index-DavO5pr2.css[OV2T]: F:Vite 构建产出的主窗样式总表（含 Pond 设计令牌、字体声明与各组件样式），经 Go embed 嵌入主程序 | R:code:frontend/dist/index.html,code:frontend/embed.go | A:- | S:哈希名随构建变化，禁手改 dist 产物
 
