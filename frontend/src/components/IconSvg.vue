@@ -12,6 +12,7 @@ type IconName = 'logo' | KubaiIconName
 const props = defineProps<{
   name: IconName
   size?: number
+  disableMotion?: boolean
 }>()
 
 const glyphSize = computed(() => props.size ?? 18)
@@ -41,6 +42,7 @@ function disposeMotion() {
 }
 
 function ensureMotion(): MotionHandle | null {
+  if (props.disableMotion) return null
   if (handle) return handle
   const el = svgRef.value
   const fx = entry.value?.fx as MotionSpec | readonly MotionSpec[] | null | undefined
@@ -56,7 +58,7 @@ function isHostDisabled(): boolean {
 }
 
 function onPointerEnter() {
-  if (isLogo.value || isHostDisabled()) return
+  if (isLogo.value || props.disableMotion || isHostDisabled()) return
   ensureMotion()?.hover(true)
 }
 
@@ -74,7 +76,7 @@ function unbindHost() {
 function bindHost() {
   unbindHost()
   const root = rootRef.value
-  if (!root || isLogo.value) return
+  if (!root || isLogo.value || props.disableMotion) return
   hostEl = root.closest(HOST_SELECTOR) ?? root
   hostEl.addEventListener('pointerenter', onPointerEnter)
   hostEl.addEventListener('pointerleave', onPointerLeave)
@@ -82,7 +84,7 @@ function bindHost() {
 
 onMounted(bindHost)
 
-watch([() => props.name, weight], async () => {
+watch([() => props.name, weight, () => props.disableMotion], async () => {
   disposeMotion()
   await nextTick()
   bindHost()

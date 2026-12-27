@@ -273,6 +273,12 @@ test('Dinggao 精细工艺：统一弹簧滑动开关、焦点归还、悬停意
   assert.ok(inspector.includes('preview-text-excerpt'), '检查器应对文本/Markdown 条目渲染自适应深浅文字节选卡')
   assert.match(inspector, /\.field-textarea \{[^}]*resize: none;/, '检查器备注框应禁用拖拽斜杠')
   assert.ok(inspector.includes('inspector-head-actions') && inspector.includes('icon-only'), '检查器常用操作应收口至顶部并行纯图标条')
+  const headActionsBlock = inspector.match(/<div[^>]*class="inspector-head-actions"[\s\S]*?<\/header>/)?.[0] ?? ''
+  assert.ok(!headActionsBlock.includes('name="eye"'), '检查器顶栏不应保留与预览框重复的快速预览眼睛图标')
+  assert.equal((headActionsBlock.match(/class="icon-btn head-action/g) ?? []).length, 4, '检查器顶栏应精简为 4 个顶层图标操作（精选、打开、复制、删除）')
+  assert.equal((headActionsBlock.match(/<CopyMorphButton\b/g) ?? []).length, 1, '检查器顶栏复制路径与 Markdown 应合并为单个 CopyMorphButton')
+  assert.ok(headActionsBlock.includes('默认 App 打开') && headActionsBlock.includes('在访达中显示'), '打开菜单应收纳默认 App 打开与在访达中显示')
+  assert.ok(headActionsBlock.includes('复制路径') && headActionsBlock.includes('复制 Markdown 链接'), '复制菜单应收纳复制路径与复制 Markdown 链接')
   assert.ok(!inspector.includes('class="action-grid"') && !inspector.includes('trash-full-btn') && !inspector.includes('tier-switch'), '检查器不应再堆叠底部大按钮网与冗余精选开关行')
   assert.ok(inspector.includes('palette-row') && inspector.includes('copyHexColor'), '检查器主色板应为单行横向色点并支持点击复制 Hex')
 
@@ -308,7 +314,10 @@ test('深色语义前景对比度、反色工具条、菜单图标保护、滑�
 
   const app = read('App.vue')
   assert.ok(app.includes('<Transition name="batch-bar">'), 'BatchBar 出现与隐藏应具备轻量平滑过渡')
-  assert.ok(app.includes('color-mix(in srgb, var(--ds-foreground-inverse) 12%, transparent)'), 'Toast 按钮应随反色背景自适应浅暗双模')
+  assert.match(app, /\.toast-stack \{[^}]*left: 50%;[^}]*transform: translateX\(-50%\);[^}]*pointer-events: none;/, 'Toast 应位于顶部工具栏正下方居中且外层不拦截点击')
+  assert.match(app, /\.toast-bar \{[^}]*background: color-mix\(in srgb, var\(--ds-background-elevated\) 90%, transparent\);[^}]*backdrop-filter: blur\(12px\);/, 'Toast 应采用轻盈磨砂浅浮层，避免高反差反色大胶囊')
+  assert.ok(!app.includes('background: var(--ds-background-inverse)'), 'Toast 不应再使用刺眼的纯黑反色背景')
+  assert.ok(app.includes('<IconSvg name="close" :size="14" disable-motion />'), 'Toast 关闭叉号应禁用悬停旋转动效')
 
   const ctx = read('components/ContextMenu.vue')
   assert.match(ctx, /\.ctx-menu button, \.ctx-submenu button \{[^}]*justify-content: flex-start;/, '右键菜单所有行必须左对齐防止无快捷键项居中错位')

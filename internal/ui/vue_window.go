@@ -215,24 +215,25 @@ func (a *AppController) renderMainWindow(c *ui.Context) {
 	})
 }
 func (a *AppController) renderOverlayToasts(c *ui.Context, toasts []facade.OverlayToastDTO, dark bool) {
-	pillBg := pick(dark, ui.Hex("#EEEEEE"), ui.Hex("#181818"))
-	pillFg := pick(dark, ui.Hex("#0A0A0A"), ui.Hex("#FFFFFF"))
-	btnBg := pick(dark, ui.RGBA(10, 10, 10, 0.12), ui.RGBA(255, 255, 255, 0.14))
-	border := pick(dark, ui.RGBA(255, 255, 255, 0.12), ui.RGBA(24, 24, 24, 0.12))
+	pillBg := pick(dark, ui.RGBA(34, 36, 42, 0.92), ui.RGBA(255, 255, 255, 0.92))
+	pillFg := pick(dark, ui.Hex("#F5F5F7"), ui.Hex("#18181B"))
+	mutedFg := pick(dark, ui.RGBA(245, 245, 247, 0.56), ui.RGBA(24, 24, 27, 0.48))
+	btnBg := pick(dark, ui.RGBA(255, 255, 255, 0.08), ui.RGBA(24, 24, 27, 0.06))
+	border := pick(dark, ui.RGBA(255, 255, 255, 0.10), ui.RGBA(24, 24, 27, 0.08))
 	canUndoNow := a.store != nil && a.view != nil && a.view.CanUndoFromBanner(a.store)
-	ui.Column(c).Absolute().Right(24).Bottom(24).Gap(8).AlignItems(ui.End).ZIndex(100).Children(func() {
+	ui.Column(c).Absolute().Left(24).Right(24).Top(61).Gap(6).AlignItems(ui.Center).ZIndex(100).Children(func() {
 		for _, t := range toasts {
 			id := fmt.Sprintf("%d", t.ID)
 			showUndo := t.ShowUndo && canUndoNow
-			ui.Row(c.Key("overlay-toast-"+id)).AlignItems(ui.Center).Gap(10).Padding(8, 12, 8, 16).Radius(999).Background(pillBg).BorderWidth(1).BorderColor(border).Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.22)).Children(func() {
-				ui.Text(c, t.Message).FontSize(13).TextColor(pillFg).SingleLine().Ellipsis("…")
+			ui.Row(c.Key("overlay-toast-"+id)).AlignItems(ui.Center).Gap(8).Padding(5, 8, 5, 12).Radius(10).Background(pillBg).BorderWidth(1).BorderColor(border).Shadow(0, 2, 10, 0, ui.RGBA(0, 0, 0, 0.08)).Children(func() {
+				ui.Text(c, t.Message).FontSize(12).TextColor(pillFg).SingleLine().Ellipsis("…")
 				when(showUndo, func() {
-					btn := ui.Box(c.Key("overlay-toast-undo-"+id)).Padding(4, 10).Radius(999).Background(btnBg).Center()
-					btn.Children(func() { ui.Text(c, "撤回 ⌘Z").FontSize(12).TextColor(pillFg).NoWrap() })
+					btn := ui.Box(c.Key("overlay-toast-undo-"+id)).Padding(2, 8).Radius(8).Background(btnBg).Center()
+					btn.Children(func() { ui.Text(c, "撤回 ⌘Z").FontSize(11).TextColor(pillFg).NoWrap() })
 					when(btn.Clicked(), func() { a.emitVueEvent(vueToastActionEvent, map[string]string{"action": "undo", "id": id}) })
 				})
-				closeBtn := ui.Box(c.Key("overlay-toast-close-"+id)).Padding(2, 8).Radius(999).Background(btnBg).Center()
-				closeBtn.Children(func() { ui.Text(c, "×").FontSize(13).TextColor(pillFg).NoWrap() })
+				closeBtn := ui.Box(c.Key("overlay-toast-close-"+id)).Padding(2, 6).Radius(8).Center()
+				closeBtn.Children(func() { ui.Text(c, "×").FontSize(13).TextColor(mutedFg).NoWrap() })
 				when(closeBtn.Clicked(), func() { a.emitVueEvent(vueToastActionEvent, map[string]string{"action": "dismiss", "id": id}) })
 			})
 		}

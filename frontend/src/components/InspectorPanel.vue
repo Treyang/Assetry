@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineComponent, h, ref, watch } from 'vue'
+import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { CopyRefKind, ItemDetailDTO, ItemSummaryDTO, MountDTO, OpenAction } from '../types/ipc'
 import { assetryClient, isDesktopConnected } from '../api/client'
 import { copyToClipboard, extractDomain, formatBytes, formatDateTime, isEpubExt, isFontExt, kindDisplayLabel, kindPlaceholderIcon, parseTagInput, previewImageUrl, writableAssetMounts } from '../utils/format'
@@ -26,8 +26,22 @@ const emit = defineEmits<{
 }>()
 const titleDraft = ref(''), noteDraft = ref(''), newTag = ref(''), renameDraft = ref(''), renameOpen = ref(false), busy = ref(false)
 const showOcr = ref(false), showSummary = ref(true), activeMemberId = ref(''), saveTarget = ref(''), openSectionKey = ref('')
+const openMenu = ref<'open' | 'copy' | null>(null)
+const actionsRef = ref<HTMLElement | null>(null)
+const copyBtnRef = ref<InstanceType<typeof CopyMorphButton> | null>(null)
 watch(() => Boolean(openSectionKey.value), (open) => emit('plugin-section-open', open), { immediate: true })
-watch(() => props.item, (item, prev) => { titleDraft.value = item.title; noteDraft.value = item.note; renameDraft.value = item.title; if (!prev || prev.id !== item.id) { activeMemberId.value = item.id; renameOpen.value = false; showOcr.value = false; showSummary.value = true } }, { immediate: true })
+watch(() => props.item, (item, prev) => { titleDraft.value = item.title; noteDraft.value = item.note; renameDraft.value = item.title; if (!prev || prev.id !== item.id) { activeMemberId.value = item.id; renameOpen.value = false; showOcr.value = false; showSummary.value = true; openMenu.value = null } }, { immediate: true })
+function toggleOpenMenu() {
+  if (!props.item.localFilePath) { openMenu.value = null; emit('open-item', { itemId: props.item.id, action: 'default' }); return }
+  openMenu.value = openMenu.value === 'open' ? null : 'open'
+}
+function selectOpenAction(action: OpenAction) { openMenu.value = null; emit('open-item', { itemId: props.item.id, action }) }
+function toggleCopyMenu() { openMenu.value = openMenu.value === 'copy' ? null : 'copy' }
+async function selectCopyAction(kind: CopyRefKind) { openMenu.value = null; if (await copyRefValue(kind)) copyBtnRef.value?.showCopied() }
+function onDocumentPointerDown(e: PointerEvent) { if (openMenu.value && actionsRef.value && !actionsRef.value.contains(e.target as Node)) openMenu.value = null }
+function onDocumentKeyDown(e: KeyboardEvent) { if (openMenu.value && e.key === 'Escape') openMenu.value = null }
+onMounted(() => { document.addEventListener('pointerdown', onDocumentPointerDown); document.addEventListener('keydown', onDocumentKeyDown) })
+onBeforeUnmount(() => { document.removeEventListener('pointerdown', onDocumentPointerDown); document.removeEventListener('keydown', onDocumentKeyDown) })
 const writableMounts = computed(() => writableAssetMounts(props.mounts))
 const activeMember = computed<ItemSummaryDTO>(() => props.item.members.find((m) => m.id === activeMemberId.value) ?? props.item)
 const activeMemberIndex = computed(() => Math.max(0, props.item.members.findIndex((m) => m.id === activeMember.value.id)))
@@ -92,13 +106,22 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
 <template>
   <aside class="inspector" aria-label="条目检查器">
     <header class="inspector-head">
-      <div class="inspector-head-actions" role="toolbar" aria-label="条目快捷操作">
+      <div ref="actionsRef" class="inspector-head-actions" role="toolbar" aria-label="条目快捷操作">
         <button v-if="item.space !== 'collection'" type="button" class="icon-btn head-action" :class="{ 'is-active': item.assetTier === 'asset' }" :disabled="isReadOnly" :aria-pressed="item.assetTier === 'asset'" :data-tooltip="item.assetTier === 'asset' ? '取消精选' : '标为精选'" :aria-label="item.assetTier === 'asset' ? '取消精选' : '标为精选'" @click="emit('toggle-tier', { itemId: item.id, tier: item.assetTier === 'asset' ? 'source' : 'asset' })"><IconSvg name="spark" :size="16" /></button>
-        <button type="button" class="icon-btn head-action" data-tooltip="默认 App 打开" aria-label="默认 App 打开" @click="emit('open-item', { itemId: item.id, action: 'default' })"><IconSvg name="external" :size="16" /></button>
-        <button type="button" class="icon-btn head-action" data-tooltip="快速预览" aria-label="快速预览" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><IconSvg name="eye" :size="16" /></button>
-        <button type="button" class="icon-btn head-action" :disabled="!item.localFilePath" data-tooltip="在访达中显示" aria-label="在访达中显示" @click="emit('open-item', { itemId: item.id, action: 'reveal' })"><IconSvg name="finder" :size="16" /></button>
-        <CopyMorphButton label="复制路径" icon="copy" :icon-size="16" icon-only button-class="icon-btn head-action" :action="() => copyRefValue('path')" />
-        <CopyMorphButton label="复制 Markdown 链接" icon="link" :icon-size="16" icon-only button-class="icon-btn head-action" :action="() => copyRefValue('markdown')" />
+        <div class="head-menu-wrap">
+          <button type="button" class="icon-btn head-action" :class="{ 'is-open': openMenu === 'open' }" :aria-haspopup="item.localFilePath ? 'menu' : undefined" :aria-expanded="item.localFilePath ? openMenu === 'open' : undefined" data-tooltip="打开" aria-label="打开" @click="toggleOpenMenu"><IconSvg name="external" :size="16" /></button>
+          <div v-if="openMenu === 'open'" class="head-popover" role="menu" aria-label="打开方式">
+            <button type="button" role="menuitem" @click="selectOpenAction('default')"><IconSvg name="external" :size="14" /><span>默认 App 打开</span></button>
+            <button type="button" role="menuitem" :disabled="!item.localFilePath" @click="selectOpenAction('reveal')"><IconSvg name="finder" :size="14" /><span>在访达中显示</span></button>
+          </div>
+        </div>
+        <div class="head-menu-wrap">
+          <CopyMorphButton ref="copyBtnRef" label="复制" icon="copy" :icon-size="16" icon-only button-class="icon-btn head-action" :class="{ 'is-open': openMenu === 'copy' }" aria-haspopup="menu" :aria-expanded="openMenu === 'copy'" @copy="toggleCopyMenu" />
+          <div v-if="openMenu === 'copy'" class="head-popover" role="menu" aria-label="复制方式">
+            <button type="button" role="menuitem" @click="selectCopyAction('path')"><IconSvg name="copy" :size="14" /><span>复制路径</span></button>
+            <button type="button" role="menuitem" @click="selectCopyAction('markdown')"><IconSvg name="link" :size="14" /><span>复制 Markdown 链接</span></button>
+          </div>
+        </div>
         <button type="button" class="icon-btn head-action is-danger" :disabled="isReadOnly" data-tooltip="移入废纸篓" aria-label="移入废纸篓" @click="emit('delete-item', item.id)"><IconSvg name="trash" :size="16" /></button>
       </div>
     </header>
@@ -131,7 +154,13 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
 .inspector-head { height: var(--window-header-height, 40px); padding: 0 12px; display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-shrink: 0; border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); user-select: none; }
 .inspector-head-actions { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .head-action { width: 28px; height: 28px; min-width: 28px; min-height: 28px; border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); flex-shrink: 0; }
+.head-action.is-open { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }
 .head-action.is-danger:hover:not(:disabled) { background: var(--ds-danger-tint); color: var(--ds-danger-foreground); }
+.head-menu-wrap { position: relative; display: inline-flex; }
+.head-popover { position: absolute; top: calc(100% + 6px); right: 0; z-index: 60; min-width: 152px; padding: var(--ds-space-xs); border-radius: var(--ds-radius-lg); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); box-shadow: var(--ds-shadow-menu); display: flex; flex-direction: column; gap: 2px; }
+.head-popover button { width: 100%; height: 30px; padding: 0 var(--ds-space-sm); border-radius: var(--ds-radius-md); display: flex; align-items: center; gap: var(--ds-space-sm); font-size: var(--ds-text-small); color: var(--ds-foreground-primary); white-space: nowrap; text-align: left; transition: background-color var(--ds-duration-fast); }
+.head-popover button:hover:not(:disabled), .head-popover button:focus-visible { background: var(--ds-surface-secondary); }
+.head-popover button:disabled { opacity: var(--ds-opacity-disabled); }
 .inspector-body { flex: 1; overflow-y: auto; min-height: 0; padding: 12px 16px 20px; display: flex; flex-direction: column; gap: 16px; }
 .preview-section { flex: none; display: flex; flex-direction: column; gap: var(--ds-space-xs); container-type: inline-size; }
 .preview-box { position: relative; width: 100%; height: 172px; border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-elevated); border-radius: var(--ds-radius-xl); overflow: hidden; display: grid; place-items: center; }
