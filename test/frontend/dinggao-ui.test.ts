@@ -251,6 +251,7 @@ test('Dinggao 精细工艺：统一弹簧滑动开关、焦点归还、悬停意
 
   const feed = read('components/CollectionsFeed.vue')
   assert.match(feed, /\.post-card \{[^}]*padding: 16px;[^}]*border-radius: var\(--ds-radius-3xl\);/, '收藏卡片 24px=16px+8px 同心圆角')
+  assert.ok(!feed.includes('}} 媒体</span>'), '收藏卡片元信息栏不应展示“X 媒体”计数')
   assert.match(feed, /\.post-thumb \{[^}]*border-radius: var\(--ds-radius-md\);/, '收藏内图 8px 同心圆角')
 
   const toolbar = read('components/TopToolbar.vue')

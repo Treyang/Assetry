@@ -212,7 +212,6 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
             <div class="post-meta">
               <span v-if="row.group.tags.length" class="post-domain post-primary-tag">#{{ row.group.tags[0] }}</span>
               <time>{{ formatTimeShort(row.group.cover.createdAt) }}</time>
-              <span v-if="row.group.memberCount > 1">{{ row.group.memberCount }} 媒体</span>
             </div>
             <h2 class="post-title">{{ row.group.displayTitle || row.group.cover.title || '未命名收藏' }}</h2>
             <p v-if="row.excerpt" class="post-excerpt">{{ row.excerpt }}</p>
