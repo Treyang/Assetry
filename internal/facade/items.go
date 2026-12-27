@@ -393,6 +393,20 @@ func (s *Service) CopyRef(ctx context.Context, req CopyRefRequest) (CopyRefRespo
 		}
 		absPath, text := itemAbsPath(st, item), ""
 		switch kind {
+		case "asset":
+			if absPath != "" {
+				if s.sys.ClipboardFileWriter == nil {
+					return CopyRefResponse{}, errClipboardMissing
+				}
+				if err := s.sys.ClipboardFileWriter(absPath, item.Kind); err != nil {
+					return CopyRefResponse{}, fmt.Errorf("复制资产到剪贴板失败: %w", err)
+				}
+				return CopyRefResponse{Text: absPath}, nil
+			}
+			text = nonEmpty(strings.TrimSpace(item.SourceURL), strings.TrimSpace(item.ExternalPostText), strings.TrimSpace(item.Note), strings.TrimSpace(item.Title))
+			if text == "" {
+				return CopyRefResponse{}, errors.New("该条目没有可复制的资产文件或文本内容")
+			}
 		case "path":
 			if text = nonEmpty(absPath, strings.TrimSpace(item.SourceURL)); text == "" {
 				return CopyRefResponse{}, errors.New("该条目没有可复制的文件路径或链接")
@@ -400,7 +414,7 @@ func (s *Service) CopyRef(ctx context.Context, req CopyRefRequest) (CopyRefRespo
 		case "markdown":
 			text = formatMarkdownRef(item, absPath)
 		default:
-			return CopyRefResponse{}, fmt.Errorf("无效的复制类型: %q（只允许 path / markdown）", req.Kind)
+			return CopyRefResponse{}, fmt.Errorf("无效的复制类型: %q（只允许 asset / path / markdown）", req.Kind)
 		}
 		if s.sys.ClipboardWriter == nil {
 			return CopyRefResponse{}, errClipboardMissing

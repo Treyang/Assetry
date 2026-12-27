@@ -17,6 +17,7 @@ type (
 		OpenHandler                           func(string, string) error
 		SaveDialogHandler                     func(string, string) (string, error)
 		ClipboardWriter                       func(string) error
+		ClipboardFileWriter                   func(string, model.AssetKind) error
 		DropIngest                            func([]string, string) (int, error)
 		RescanMount                           func(string) error
 		OnStateChanged                        func(string)
@@ -121,6 +122,9 @@ func NewService(opts Options) *Service {
 	}
 	if s.sys.ClipboardWriter == nil {
 		s.sys.ClipboardWriter = func(text string) error { mygo.Clipboard.WriteText(text); return nil }
+	}
+	if s.sys.ClipboardFileWriter == nil {
+		s.sys.ClipboardFileWriter = WriteAssetToClipboard
 	}
 	pick := func(dir bool, label string) func(string) (string, error) {
 		return func(title string) (string, error) {

@@ -153,7 +153,7 @@ test('021：设置导航左对齐成列、搜索框无占位文字且壳体防�
   const toolbar = read('components/TopToolbar.vue')
   assert.ok(!toolbar.includes(':placeholder='), '搜索框不再显示占位文字')
   assert.match(toolbar, /\.bar-left \{[^}]*flex: 0 1 auto;/, '顶栏左侧按内容占位，不抢占搜索框弹性空间')
-  assert.match(toolbar, /\.search-shell \{[^}]*flex: 1 1 220px;[^}]*max-width: 520px;[^}]*overflow: hidden;/, '搜索壳体弹性扩展且防按钮溢出')
+  assert.match(toolbar, /\.search-shell \{[^}]*flex: 1 1 160px;[^}]*max-width: 520px;[^}]*overflow: hidden;/, '搜索壳体弹性扩展且防按钮溢出')
   assert.ok(!toolbar.includes('scope-chip'), '搜索栏不再显示范围蓝色小标签（点侧栏分类不新增标签）')
   const ds = read('styles/ds/components.css')
   assert.match(ds, /\.btn \{[^}]*font-family: "PingFang SC"/, '图标+文字按钮统一 CJK 度量栈防文字上偏')

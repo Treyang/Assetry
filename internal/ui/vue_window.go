@@ -58,9 +58,10 @@ func (a *AppController) buildFacadeService() *facade.Service {
 					return pick(strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://"), mygo.Shell.OpenExternal, mygo.Shell.OpenPath)(target)
 				}
 			},
-			ClipboardWriter: func(text string) error { mygo.Clipboard.WriteText(text); return nil },
-			DropIngest:      a.ingestDroppedPathsForMount,
-			RescanMount:     func(uid string) error { a.scanSingleMountAsync(uid); return nil },
+			ClipboardWriter:     func(text string) error { mygo.Clipboard.WriteText(text); return nil },
+			ClipboardFileWriter: facade.WriteAssetToClipboard,
+			DropIngest:          a.ingestDroppedPathsForMount,
+			RescanMount:         func(uid string) error { a.scanSingleMountAsync(uid); return nil },
 			OnStateChanged: func(reason string) {
 				when(reason == "hub:migrate", func() {
 					a.initPluginManager()

@@ -276,13 +276,15 @@ test('Dinggao 精细工艺：统一弹簧滑动开关、焦点归还、悬停意
   const headActionsBlock = inspector.match(/<div[^>]*class="inspector-head-actions"[\s\S]*?<\/header>/)?.[0] ?? ''
   assert.ok(!headActionsBlock.includes('name="eye"'), '检查器顶栏不应保留与预览框重复的快速预览眼睛图标')
   assert.equal((headActionsBlock.match(/class="icon-btn head-action/g) ?? []).length, 4, '检查器顶栏应精简为 4 个顶层图标操作（精选、在访达中显示、复制、删除）')
-  assert.equal((headActionsBlock.match(/<CopyMorphButton\b/g) ?? []).length, 1, '检查器顶栏复制路径与 Markdown 应合并为单个 CopyMorphButton')
+  assert.equal((headActionsBlock.match(/<CopyMorphButton\b/g) ?? []).length, 1, '检查器顶栏复制操作应合并为单个 CopyMorphButton')
   assert.ok(headActionsBlock.includes('name="finder"') && headActionsBlock.includes('data-tooltip="在访达中显示"'), '检查器顶栏打开图标应直接触发在访达中显示')
   assert.ok(!headActionsBlock.includes('name="external"') && !headActionsBlock.includes('默认 App 打开'), '检查器顶栏不应保留默认 App 打开或外链下拉菜单')
-  assert.ok(headActionsBlock.includes('复制路径') && headActionsBlock.includes('复制 Markdown 链接'), '复制菜单应收纳复制路径与复制 Markdown 链接')
+  assert.ok(headActionsBlock.includes('复制资产') && headActionsBlock.includes('复制路径') && !headActionsBlock.includes('复制 Markdown 链接'), '复制菜单应精简为复制资产与复制路径两项')
+  assert.match(inspector, /\.head-popover button \{[^}]*justify-content: flex-start;/, '复制下拉菜单项须严格左对齐')
   const previewBtn = inspector.match(/<button[^>]*class="preview-box"[^>]*>/)?.[0] ?? ''
   assert.ok(previewBtn.includes('@dblclick=') && previewBtn.includes("action: 'quicklook'"), '检查器预览图应改为双击触发快速预览')
   assert.ok(!previewBtn.includes('@click='), '检查器预览图不应保留单击触发快速预览')
+  assert.ok(!previewBtn.includes('data-tooltip=') && !inspector.includes('preview-hint'), '检查器预览框不应显示双击快速预览提示')
   assert.ok(!toolbar.includes('记一条'), '通用顶栏不应常驻局部专属的「记一条」按钮')
   assert.ok(read('components/DocsWorkbench.vue').includes('记一条'), '文档/笔记分级视图内部应提供专属的「记一条」入口')
   assert.ok(!inspector.includes('class="action-grid"') && !inspector.includes('trash-full-btn') && !inspector.includes('tier-switch'), '检查器不应再堆叠底部大按钮网与冗余精选开关行')
@@ -294,6 +296,8 @@ test('Dinggao 精细工艺：统一弹簧滑动开关、焦点归还、悬停意
   assert.match(gallery, /\.gallery-scroller \{[^}]*padding-top: 16px;/, '画廊首行卡片顶部应留 16px 呼吸空间')
   assert.match(gallery, /\.text-placeholder \{[^}]*background: var\(--ds-background-elevated\);/, '深色画廊文本卡面应抬层高于画布')
   assert.ok(toolbar.includes('class="kind-icon"'), '窄宽搜索栏折叠类型文案时应展示筛选图标而非裸箭头')
+  assert.match(toolbar, /\.topbar \{[^}]*flex-wrap: nowrap;/, '顶栏须保持单行自适应，不强制换行')
+  assert.ok(!toolbar.includes('flex-wrap: wrap') && !toolbar.includes('flex-basis: 100%'), '顶栏不应在窄窗下将搜索框挤到第二行')
 })
 
 test('深色语义前景对比度、反色工具条、菜单图标保护、滑块防裁切与纯编辑引用修复', () => {

@@ -133,7 +133,7 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 </template>
 <style scoped>
 .top-wrap { container-type: inline-size; grid-row: 1; grid-column: 1 / -1; flex-shrink: 0; background: transparent; user-select: none; -webkit-app-region: drag; }
-.topbar { height: var(--window-bar-height, 51px); padding: 0 var(--ds-space-lg) 0 91px; display: flex; align-items: center; gap: var(--ds-space-lg); }
+.topbar { height: var(--window-bar-height, 51px); padding: 0 var(--ds-space-lg) 0 91px; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--ds-space-lg); }
 .topbar :is(button, input, select, .search-shell, .view-options-wrap) { -webkit-app-region: no-drag; }
 .topbar .sidebar-toggle { min-width: var(--ds-size-xs); min-height: var(--ds-size-xs); width: var(--ds-size-xs); height: var(--ds-size-xs); color: var(--ds-foreground-secondary); background: transparent; }
 .topbar .sidebar-toggle:hover:not(:disabled) { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }
@@ -148,7 +148,7 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 .home-segments { display: flex; align-items: center; height: var(--ds-size-sm); padding: 2px; border-radius: var(--ds-radius-lg); background: var(--ds-surface-primary); gap: 2px; flex-shrink: 1; min-width: 0; overflow: hidden; }
 .home-segments button { display: flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: var(--ds-radius-md); font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
 .home-segments button.is-active { background: transparent; color: var(--ds-foreground-primary); }
-.search-shell { flex: 1 1 220px; max-width: 520px; min-width: 180px; margin-inline: auto; height: var(--ds-size-sm); display: flex; align-items: center; gap: var(--ds-space-sm); padding: 0 8px 0 4px; overflow: hidden; background: var(--ds-background-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-lg); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
+.search-shell { flex: 1 1 160px; max-width: 520px; min-width: 120px; margin-inline: auto; height: var(--ds-size-sm); display: flex; align-items: center; gap: var(--ds-space-sm); padding: 0 8px 0 4px; overflow: hidden; background: var(--ds-background-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-lg); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .search-shell:focus-within { border-color: var(--ds-accent); box-shadow: inset 0 0 0 1px var(--ds-accent); }
 .kind-select-wrap { position: relative; flex-shrink: 0; display: flex; align-items: center; }
 .kind-select-wrap::after { content: ''; width: 1px; height: 14px; background: var(--ds-border-subtle); margin-left: 4px; flex-shrink: 0; }
@@ -183,9 +183,8 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 .vo-colors button.is-active { opacity: 1; box-shadow: inset 0 0 0 2px #fff, 0 0 0 1px var(--ds-accent); }
 @media (prefers-reduced-motion: reduce) { .vo-colors button, .vo-colors button:hover, .vo-colors button:active { transform: none; transition: opacity var(--ds-duration-fast); } }
 html[data-motion-paused='true'] .vo-colors button, html[data-motion-paused='true'] .vo-colors button:hover, html[data-motion-paused='true'] .vo-colors button:active { transform: none; transition: opacity var(--ds-duration-fast); }
-@container (max-width: 820px) { .topbar { gap: var(--ds-space-sm); } .kind-label, .search-shell kbd { display: none; } .kind-icon { display: inline-flex; } .search-shell { min-width: 120px; flex-basis: 140px; } .kind-trigger { padding: 0 4px; gap: 0; } }
-@container (max-width: 700px) { .semantic-toggle { display: none; } .search-shell { min-width: 96px; flex-basis: 112px; } .bar-left h1 { max-width: 120px; } .mount-view-segments button { max-width: 76px; overflow: hidden; text-overflow: ellipsis; } }
-@media (max-width: 1060px) { .topbar { flex-wrap: wrap; height: auto; padding: 8px 12px 8px 88px; gap: 8px; } .bar-left { flex: 1; } .search-shell { order: 3; flex-basis: 100%; max-width: none; margin-inline: 0; } }
+@container (max-width: 760px) { .topbar { gap: var(--ds-space-sm); padding-right: var(--ds-space-md); } .kind-label, .search-shell kbd { display: none; } .kind-icon { display: inline-flex; } .search-shell { min-width: 112px; flex-basis: 132px; gap: var(--ds-space-xs); } .kind-trigger { padding: 0 4px; gap: 0; } }
+@container (max-width: 640px) { .topbar { gap: var(--ds-space-xs); padding-left: 84px; padding-right: var(--ds-space-sm); } .semantic-toggle { display: none; } .search-shell { min-width: 88px; flex-basis: 104px; } .bar-left h1 { max-width: 104px; } .mount-view-segments button { max-width: 72px; overflow: hidden; text-overflow: ellipsis; } }
 </style>
 <style>
 /* 「全部类型」一体化弹簧展开卡片：左右边缘与搜索框左沿、短竖线严格齐平，原地向下弹开。 */
