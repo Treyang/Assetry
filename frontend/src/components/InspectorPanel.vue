@@ -26,20 +26,15 @@ const emit = defineEmits<{
 }>()
 const titleDraft = ref(''), noteDraft = ref(''), newTag = ref(''), renameDraft = ref(''), renameOpen = ref(false), busy = ref(false)
 const showOcr = ref(false), showSummary = ref(true), activeMemberId = ref(''), saveTarget = ref(''), openSectionKey = ref('')
-const openMenu = ref<'open' | 'copy' | null>(null)
+const copyMenuOpen = ref(false)
 const actionsRef = ref<HTMLElement | null>(null)
 const copyBtnRef = ref<InstanceType<typeof CopyMorphButton> | null>(null)
 watch(() => Boolean(openSectionKey.value), (open) => emit('plugin-section-open', open), { immediate: true })
-watch(() => props.item, (item, prev) => { titleDraft.value = item.title; noteDraft.value = item.note; renameDraft.value = item.title; if (!prev || prev.id !== item.id) { activeMemberId.value = item.id; renameOpen.value = false; showOcr.value = false; showSummary.value = true; openMenu.value = null } }, { immediate: true })
-function toggleOpenMenu() {
-  if (!props.item.localFilePath) { openMenu.value = null; emit('open-item', { itemId: props.item.id, action: 'default' }); return }
-  openMenu.value = openMenu.value === 'open' ? null : 'open'
-}
-function selectOpenAction(action: OpenAction) { openMenu.value = null; emit('open-item', { itemId: props.item.id, action }) }
-function toggleCopyMenu() { openMenu.value = openMenu.value === 'copy' ? null : 'copy' }
-async function selectCopyAction(kind: CopyRefKind) { openMenu.value = null; if (await copyRefValue(kind)) copyBtnRef.value?.showCopied() }
-function onDocumentPointerDown(e: PointerEvent) { if (openMenu.value && actionsRef.value && !actionsRef.value.contains(e.target as Node)) openMenu.value = null }
-function onDocumentKeyDown(e: KeyboardEvent) { if (openMenu.value && e.key === 'Escape') openMenu.value = null }
+watch(() => props.item, (item, prev) => { titleDraft.value = item.title; noteDraft.value = item.note; renameDraft.value = item.title; if (!prev || prev.id !== item.id) { activeMemberId.value = item.id; renameOpen.value = false; showOcr.value = false; showSummary.value = true; copyMenuOpen.value = false } }, { immediate: true })
+function toggleCopyMenu() { copyMenuOpen.value = !copyMenuOpen.value }
+async function selectCopyAction(kind: CopyRefKind) { copyMenuOpen.value = false; if (await copyRefValue(kind)) copyBtnRef.value?.showCopied() }
+function onDocumentPointerDown(e: PointerEvent) { if (copyMenuOpen.value && actionsRef.value && !actionsRef.value.contains(e.target as Node)) copyMenuOpen.value = false }
+function onDocumentKeyDown(e: KeyboardEvent) { if (copyMenuOpen.value && e.key === 'Escape') copyMenuOpen.value = false }
 onMounted(() => { document.addEventListener('pointerdown', onDocumentPointerDown); document.addEventListener('keydown', onDocumentKeyDown) })
 onBeforeUnmount(() => { document.removeEventListener('pointerdown', onDocumentPointerDown); document.removeEventListener('keydown', onDocumentKeyDown) })
 const writableMounts = computed(() => writableAssetMounts(props.mounts))
@@ -108,16 +103,10 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
     <header class="inspector-head">
       <div ref="actionsRef" class="inspector-head-actions" role="toolbar" aria-label="条目快捷操作">
         <button v-if="item.space !== 'collection'" type="button" class="icon-btn head-action" :class="{ 'is-active': item.assetTier === 'asset' }" :disabled="isReadOnly" :aria-pressed="item.assetTier === 'asset'" :data-tooltip="item.assetTier === 'asset' ? '取消精选' : '标为精选'" :aria-label="item.assetTier === 'asset' ? '取消精选' : '标为精选'" @click="emit('toggle-tier', { itemId: item.id, tier: item.assetTier === 'asset' ? 'source' : 'asset' })"><IconSvg name="spark" :size="16" /></button>
+        <button type="button" class="icon-btn head-action" :disabled="!item.localFilePath" data-tooltip="在访达中显示" aria-label="在访达中显示" @click="emit('open-item', { itemId: item.id, action: 'reveal' })"><IconSvg name="finder" :size="15" /></button>
         <div class="head-menu-wrap">
-          <button type="button" class="icon-btn head-action" :class="{ 'is-open': openMenu === 'open' }" :aria-haspopup="item.localFilePath ? 'menu' : undefined" :aria-expanded="item.localFilePath ? openMenu === 'open' : undefined" data-tooltip="打开" aria-label="打开" @click="toggleOpenMenu"><IconSvg name="external" :size="16" /></button>
-          <div v-if="openMenu === 'open'" class="head-popover" role="menu" aria-label="打开方式">
-            <button type="button" role="menuitem" @click="selectOpenAction('default')"><IconSvg name="external" :size="14" /><span>默认 App 打开</span></button>
-            <button type="button" role="menuitem" :disabled="!item.localFilePath" @click="selectOpenAction('reveal')"><IconSvg name="finder" :size="14" /><span>在访达中显示</span></button>
-          </div>
-        </div>
-        <div class="head-menu-wrap">
-          <CopyMorphButton ref="copyBtnRef" label="复制" icon="copy" :icon-size="16" icon-only button-class="icon-btn head-action" :class="{ 'is-open': openMenu === 'copy' }" aria-haspopup="menu" :aria-expanded="openMenu === 'copy'" @copy="toggleCopyMenu" />
-          <div v-if="openMenu === 'copy'" class="head-popover" role="menu" aria-label="复制方式">
+          <CopyMorphButton ref="copyBtnRef" label="复制" icon="copy" :icon-size="16" icon-only button-class="icon-btn head-action" :class="{ 'is-open': copyMenuOpen }" aria-haspopup="menu" :aria-expanded="copyMenuOpen" @copy="toggleCopyMenu" />
+          <div v-if="copyMenuOpen" class="head-popover" role="menu" aria-label="复制方式">
             <button type="button" role="menuitem" @click="selectCopyAction('path')"><IconSvg name="copy" :size="14" /><span>复制路径</span></button>
             <button type="button" role="menuitem" @click="selectCopyAction('markdown')"><IconSvg name="link" :size="14" /><span>复制 Markdown 链接</span></button>
           </div>
@@ -127,7 +116,7 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
     </header>
     <div class="inspector-body scroller" data-scroll-fade>
       <section class="preview-section" :class="{ 'has-multiple': item.members.length > 1 }" aria-label="条目预览">
-        <button type="button" class="preview-box" aria-label="快速预览当前条目" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><HeldInspectorImage v-if="previewUrl && !activeMember.hoverHtmlUrl" :member="activeMember" /><iframe v-else-if="activeMember.hoverHtmlUrl" class="preview-html" :src="activeMember.hoverHtmlUrl" sandbox="allow-scripts" loading="lazy" referrerpolicy="no-referrer" tabindex="-1" aria-hidden="true" /><div v-else-if="previewTextExcerpt" class="preview-text-excerpt"><p>{{ previewTextExcerpt }}</p></div><div v-else class="preview-fallback"><IconSvg :name="kindPlaceholderIcon(item.kind, item.ext)" :size="28" /><span>{{ kindDisplayLabel(item.kind, item.ext) }}</span><small>{{ item.relativePath }}</small></div><span class="preview-hint">快速预览</span></button>
+        <button type="button" class="preview-box" aria-label="双击快速预览当前条目" data-tooltip="双击快速预览" @dblclick="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })" @keydown.enter.prevent="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })" @keydown.space.prevent="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><HeldInspectorImage v-if="previewUrl && !activeMember.hoverHtmlUrl" :member="activeMember" /><iframe v-else-if="activeMember.hoverHtmlUrl" class="preview-html" :src="activeMember.hoverHtmlUrl" sandbox="allow-scripts" loading="lazy" referrerpolicy="no-referrer" tabindex="-1" aria-hidden="true" /><div v-else-if="previewTextExcerpt" class="preview-text-excerpt"><p>{{ previewTextExcerpt }}</p></div><div v-else class="preview-fallback"><IconSvg :name="kindPlaceholderIcon(item.kind, item.ext)" :size="28" /><span>{{ kindDisplayLabel(item.kind, item.ext) }}</span><small>{{ item.relativePath }}</small></div><span class="preview-hint">双击快速预览</span></button>
         <div v-if="activeMember.kind === 'audio'" class="audio-preview"><div v-if="audioPeaks.length" class="waveform-bars" aria-hidden="true"><span v-for="(peak, i) in audioPeaks" :key="i" :style="{ height: `${Math.max(8, Math.round(peak * 100))}%` }" /></div><audio v-if="activeMember.mediaUrl" controls preload="none" :src="activeMember.mediaUrl" aria-label="音频播放器" /></div>
         <div v-if="item.members.length > 1" class="member-switcher"><button type="button" class="icon-btn" aria-label="上一项" data-tooltip="上一项" @click="selectMember(-1)"><IconSvg name="chevron-left" /></button><span class="member-position">{{ activeMemberIndex + 1 }} / {{ item.members.length }}</span><button type="button" class="icon-btn" aria-label="下一项" data-tooltip="下一项" @click="selectMember(1)"><IconSvg name="chevron-right" /></button></div>
         <div v-if="item.members.length > 1" class="member-strip" role="group" aria-label="切换组内图片"><button v-for="(m, i) in item.members" :key="m.id" type="button" :class="{ 'is-active': activeMember.id === m.id }" :aria-label="`查看第 ${i + 1} 项：${m.title}`" :data-tooltip="`第 ${i + 1} 项`" :aria-pressed="activeMember.id === m.id" @click="activeMemberId = m.id"><img v-if="previewImageUrl(m)" :src="previewImageUrl(m)" :alt="m.title" decoding="async" /><IconSvg v-else name="file-text" /></button></div>

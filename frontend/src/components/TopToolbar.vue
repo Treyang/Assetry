@@ -6,7 +6,7 @@ import { KIND_GROUP_OPTIONS, kindGroupLabel } from '../utils/format'
 import IconSvg from './IconSvg.vue'
 import MagneticSlider from './MagneticSlider.vue'
 const props = withDefaults(defineProps<{
-  query: string; kindGroup: KindGroup; inspectorOpen: boolean; readOnly: boolean
+  query: string; kindGroup: KindGroup; inspectorOpen: boolean
   mountViews?: MountViewOption[]; activeMountViewKey?: string
   sidebarOpen?: boolean; gridView?: GridViewMode; gridDensity?: number; showCardTitles?: boolean; sortBy?: SearchSortBy
   selectedColors?: string[]; semanticEnabled?: boolean
@@ -14,7 +14,7 @@ const props = withDefaults(defineProps<{
 }>(), { sidebarOpen: true, gridView: 'masonry', gridDensity: 0.5, showCardTitles: true, sortBy: 'newest', selectedColors: () => [], semanticEnabled: true, canNavBack: false, canNavForward: false, settingsOpen: false })
 const emit = defineEmits<{
   'update:query': [value: string]; 'update:kindGroup': [value: KindGroup]
-  'open-create-note': []; 'toggle-inspector': []; 'set-mount-view': [viewKey: string]
+  'toggle-inspector': []; 'set-mount-view': [viewKey: string]
   'toggle-sidebar': []; 'update:gridView': [value: GridViewMode]; 'update:gridDensity': [value: number]
   'update:showCardTitles': [value: boolean]; 'update:sortBy': [value: SearchSortBy]; 'toggle-color': [color: string]
   'update:semanticEnabled': [value: boolean]; 'search-submit': []; 'view-options-open': [open: boolean]; 'kind-menu-open': [open: boolean]
@@ -123,10 +123,9 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
           <div class="vo-section"><span class="vo-label" id="vo-density-label">卡片密度</span><div class="vo-density"><span>紧凑</span><MagneticSlider :model-value="gridDensity" :min="0" :max="1" :step="0.01" :default-value="0.5" label="卡片密度" @update:model-value="emit('update:gridDensity', $event)" /><span>宽松</span></div></div>
           <div class="vo-section"><label class="vo-label" for="vo-sort">排序</label><select id="vo-sort" :value="sortBy" @change="emit('update:sortBy', ($event.target as HTMLSelectElement).value as SearchSortBy)"><option v-for="o in sortOptions" :key="o.value" :value="o.value">{{ o.label }}</option></select></div>
           <div class="vo-section vo-row"><span class="vo-label">显示卡片标题</span><input type="checkbox" role="switch" aria-label="显示卡片标题" :checked="showCardTitles" @change="emit('update:showCardTitles', ($event.target as HTMLInputElement).checked)" /></div>
-          <div class="vo-section"><span class="vo-label">主色筛选</span><div class="vo-colors"><button v-for="c in colorSwatches" :key="c" type="button" :style="{ backgroundColor: c }" :class="{ 'is-active': selectedColors.includes(c) }" :aria-label="`按主色 ${c} 筛选`" :aria-pressed="selectedColors.includes(c)" @click="emit('toggle-color', c)" /></div></div>
+          <div class="vo-section"><span class="vo-label">主色筛选</span><div class="vo-colors"><button v-for="c in colorSwatches" :key="c" type="button" :style="{ backgroundColor: c }" :class="{ 'is-active': selectedColors.includes(c) }" :aria-label="`按主色 ${c} 筛选`" :aria-pressed="selectedColors.includes(c)" @click="emit('toggle-color', c)"></button></div></div>
         </div>
       </div>
-      <button type="button" class="btn btn-primary" aria-label="记一条" :disabled="readOnly" @click="emit('open-create-note')"><IconSvg name="plus" :size="15" /><span class="create-label">记一条</span></button>
       <button type="button" class="icon-btn" :class="{ 'is-active': inspectorOpen }" :aria-pressed="inspectorOpen" aria-label="切换右侧检查器" :data-tooltip="inspectorOpen ? '收起详情' : '展开详情'" @click="emit('toggle-inspector')"><IconSvg name="panel-right" :size="16" /></button>
     </div>
   </div>
@@ -184,7 +183,7 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 .vo-colors button.is-active { opacity: 1; box-shadow: inset 0 0 0 2px #fff, 0 0 0 1px var(--ds-accent); }
 @media (prefers-reduced-motion: reduce) { .vo-colors button, .vo-colors button:hover, .vo-colors button:active { transform: none; transition: opacity var(--ds-duration-fast); } }
 html[data-motion-paused='true'] .vo-colors button, html[data-motion-paused='true'] .vo-colors button:hover, html[data-motion-paused='true'] .vo-colors button:active { transform: none; transition: opacity var(--ds-duration-fast); }
-@container (max-width: 820px) { .topbar { gap: var(--ds-space-sm); } .create-label, .kind-label, .search-shell kbd { display: none; } .kind-icon { display: inline-flex; } .bar-right .btn { width: var(--ds-size-sm); padding: 0; } .search-shell { min-width: 120px; flex-basis: 140px; } .kind-trigger { padding: 0 4px; gap: 0; } }
+@container (max-width: 820px) { .topbar { gap: var(--ds-space-sm); } .kind-label, .search-shell kbd { display: none; } .kind-icon { display: inline-flex; } .search-shell { min-width: 120px; flex-basis: 140px; } .kind-trigger { padding: 0 4px; gap: 0; } }
 @container (max-width: 700px) { .semantic-toggle { display: none; } .search-shell { min-width: 96px; flex-basis: 112px; } .bar-left h1 { max-width: 120px; } .mount-view-segments button { max-width: 76px; overflow: hidden; text-overflow: ellipsis; } }
 @media (max-width: 1060px) { .topbar { flex-wrap: wrap; height: auto; padding: 8px 12px 8px 88px; gap: 8px; } .bar-left { flex: 1; } .search-shell { order: 3; flex-basis: 100%; max-width: none; margin-inline: 0; } }
 </style>

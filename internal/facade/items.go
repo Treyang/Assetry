@@ -369,6 +369,16 @@ func (s *Service) OpenItem(ctx context.Context, req OpenItemRequest) error {
 			return errors.New("链接条目无法在访达中显示或使用 Quick Look 预览")
 		case s.sys.OpenHandler == nil:
 			return errOpenHandlerMissing
+		case action == "default" && !isURL:
+			err := s.sys.OpenHandler(action, target)
+			if err == nil {
+				return nil
+			}
+			if qlErr := s.sys.OpenHandler("quicklook", target); qlErr == nil {
+				return nil
+			} else {
+				return fmt.Errorf("%w（快速预览回退失败: %v）", err, qlErr)
+			}
 		default:
 			return s.sys.OpenHandler(action, target)
 		}

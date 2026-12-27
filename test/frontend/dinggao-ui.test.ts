@@ -275,10 +275,16 @@ test('Dinggao 精细工艺：统一弹簧滑动开关、焦点归还、悬停意
   assert.ok(inspector.includes('inspector-head-actions') && inspector.includes('icon-only'), '检查器常用操作应收口至顶部并行纯图标条')
   const headActionsBlock = inspector.match(/<div[^>]*class="inspector-head-actions"[\s\S]*?<\/header>/)?.[0] ?? ''
   assert.ok(!headActionsBlock.includes('name="eye"'), '检查器顶栏不应保留与预览框重复的快速预览眼睛图标')
-  assert.equal((headActionsBlock.match(/class="icon-btn head-action/g) ?? []).length, 4, '检查器顶栏应精简为 4 个顶层图标操作（精选、打开、复制、删除）')
+  assert.equal((headActionsBlock.match(/class="icon-btn head-action/g) ?? []).length, 4, '检查器顶栏应精简为 4 个顶层图标操作（精选、在访达中显示、复制、删除）')
   assert.equal((headActionsBlock.match(/<CopyMorphButton\b/g) ?? []).length, 1, '检查器顶栏复制路径与 Markdown 应合并为单个 CopyMorphButton')
-  assert.ok(headActionsBlock.includes('默认 App 打开') && headActionsBlock.includes('在访达中显示'), '打开菜单应收纳默认 App 打开与在访达中显示')
+  assert.ok(headActionsBlock.includes('name="finder"') && headActionsBlock.includes('data-tooltip="在访达中显示"'), '检查器顶栏打开图标应直接触发在访达中显示')
+  assert.ok(!headActionsBlock.includes('name="external"') && !headActionsBlock.includes('默认 App 打开'), '检查器顶栏不应保留默认 App 打开或外链下拉菜单')
   assert.ok(headActionsBlock.includes('复制路径') && headActionsBlock.includes('复制 Markdown 链接'), '复制菜单应收纳复制路径与复制 Markdown 链接')
+  const previewBtn = inspector.match(/<button[^>]*class="preview-box"[^>]*>/)?.[0] ?? ''
+  assert.ok(previewBtn.includes('@dblclick=') && previewBtn.includes("action: 'quicklook'"), '检查器预览图应改为双击触发快速预览')
+  assert.ok(!previewBtn.includes('@click='), '检查器预览图不应保留单击触发快速预览')
+  assert.ok(!toolbar.includes('记一条'), '通用顶栏不应常驻局部专属的「记一条」按钮')
+  assert.ok(read('components/DocsWorkbench.vue').includes('记一条'), '文档/笔记分级视图内部应提供专属的「记一条」入口')
   assert.ok(!inspector.includes('class="action-grid"') && !inspector.includes('trash-full-btn') && !inspector.includes('tier-switch'), '检查器不应再堆叠底部大按钮网与冗余精选开关行')
   assert.ok(inspector.includes('palette-row') && inspector.includes('copyHexColor'), '检查器主色板应为单行横向色点并支持点击复制 Hex')
 
