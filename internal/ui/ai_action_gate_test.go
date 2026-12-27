@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"assetry/internal/core"
 )
@@ -34,6 +35,9 @@ func (f *fakeAISummaryBackend) ResetInterruptedAISummary() error { return nil }
 var _ aiSummaryQueueBackend = (*fakeAISummaryBackend)(nil)
 
 func TestInteractiveLocalGatePausesAISummaryPump(t *testing.T) {
+	prevCooldown := aiInteractiveCooldown
+	aiInteractiveCooldown = 0
+	defer func() { aiInteractiveCooldown = prevCooldown }()
 	ctrl, _ := newUITestController(t)
 	backend := &fakeAISummaryBackend{}
 	ctrl.aiSummaryOverride = backend
@@ -78,4 +82,33 @@ func TestInteractiveLocalGatePausesAISummaryPump(t *testing.T) {
 	if ctrl.aiInteractiveLocal.Load() < 0 {
 		t.Fatal("计数不可为负")
 	}
+}
+
+func TestInteractiveLocalGateCooldownDelaysAISummaryPump(t *testing.T) {
+	prevCooldown := aiInteractiveCooldown
+	aiInteractiveCooldown = 60 * time.Millisecond
+	defer func() { aiInteractiveCooldown = prevCooldown }()
+
+	ctrl, _ := newUITestController(t)
+	backend := &fakeAISummaryBackend{}
+	ctrl.aiSummaryOverride = backend
+	ctrl.aiSummaryDispatch = syncDispatch
+	ctrl.appReady = true
+
+	ctrl.beginInteractiveAILocal()
+	ctrl.endInteractiveAILocal()
+
+	ctrl.pumpAISummary()
+	if backend.nextCalls.Load() != 0 {
+		t.Fatalf("冷却期内不应立即领取后台摘要任务, next=%d", backend.nextCalls.Load())
+	}
+
+	deadline := time.Now().Add(400 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if backend.nextCalls.Load() > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("冷却期结束后应自动恢复泵送后台 AI 摘要队列")
 }

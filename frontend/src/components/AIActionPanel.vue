@@ -18,7 +18,13 @@ const emit = defineEmits<{
 }>()
 const result = ref<RunAIActionResp | null>(null), running = ref(false), error = ref(''), diffOpen = ref(false), saveOpen = ref(false)
 const targetLang = ref(''), targetMountUid = ref(''), writeBusy = ref(false)
-let requestSeq = 0, disposed = false
+let requestSeq = 0, disposed = false, activeRequestId = ''
+function cancelActiveRequest() {
+  if (!activeRequestId) return
+  const rid = activeRequestId
+  activeRequestId = ''
+  void assetryClient.cancelAIAction(rid).catch(() => {})
+}
 const writableMounts = computed(() => props.mounts.filter((m) => isMountWritable(m) && m.kind !== 'system_collections'))
 const canWrite = computed(() => !props.libraryReadOnly && writableMounts.value.length > 0)
 const canAppend = computed(() => props.allowNoteAppend && !props.readOnly && !props.libraryReadOnly)
@@ -28,6 +34,7 @@ const currentSelection = computed(() => props.selectionText || props.getSelectio
 const languageOptions = [{ value: '', label: '自动中英' }, { value: 'zh', label: '中文' }, { value: 'en', label: '英文' }, { value: 'ja', label: '日文' }]
 const defaultTargetMount = () => props.mounts.find((m) => m.uid === props.item.mountUid && isMountWritable(m) && m.kind !== 'system_collections')?.uid ?? writableMounts.value[0]?.uid ?? ''
 function resetResult() {
+  cancelActiveRequest()
   requestSeq++; running.value = false; result.value = null; error.value = ''; diffOpen.value = false; saveOpen.value = false; writeBusy.value = false; emit('ai-running', false)
 }
 watch(() => props.item.id, () => { resetResult(); targetMountUid.value = defaultTargetMount() })
@@ -35,17 +42,22 @@ watch(() => props.item.mountUid, () => { targetMountUid.value = defaultTargetMou
 async function run(action: AIAction) {
   if (running.value) return
   const seq = ++requestSeq, itemId = props.item.id, selection = currentSelection.value
+  const requestId = `ai-${Date.now()}-${seq}`
+  activeRequestId = requestId
   running.value = true; error.value = ''; result.value = null; diffOpen.value = false; saveOpen.value = false
   targetMountUid.value = targetMountUid.value || defaultTargetMount(); emit('ai-running', true)
   if (selection) emit('selection-used', selection)
   try {
-    const res = await assetryClient.runAIAction({ itemId, action, selection: selection || undefined, targetLang: action === 'translate' ? targetLang.value || undefined : undefined })
+    const res = await assetryClient.runAIAction({ itemId, action, requestId, selection: selection || undefined, targetLang: action === 'translate' ? targetLang.value || undefined : undefined })
     if (disposed || seq !== requestSeq || props.item.id !== itemId) return
     result.value = res
   } catch (e) { if (!disposed && seq === requestSeq) error.value = errorText(e, 'AI 动作执行失败，请检查模型绑定与连接') }
-  finally { if (!disposed && seq === requestSeq) { running.value = false; emit('ai-running', false) } }
+  finally {
+    if (activeRequestId === requestId) activeRequestId = ''
+    if (!disposed && seq === requestSeq) { running.value = false; emit('ai-running', false) }
+  }
 }
-function cancel() { requestSeq++; running.value = false; error.value = ''; emit('ai-running', false); emit('toast', '已取消等待，返回的本次结果将被丢弃') }
+function cancel() { cancelActiveRequest(); requestSeq++; running.value = false; error.value = ''; emit('ai-running', false); emit('toast', '已取消本次 AI 请求') }
 async function copyResult(): Promise<boolean> {
   if (!result.value?.output) return false
   const ok = await copyToClipboard(result.value.output)
@@ -70,7 +82,7 @@ async function saveMarkdown() {
   } catch (e) { error.value = errorText(e, '另存派生 Markdown 失败') } finally { writeBusy.value = false }
 }
 const insert = (placement: 'selection' | 'end') => { if (result.value?.output) emit('insert-output', { output: result.value.output, placement }) }
-onBeforeUnmount(() => { disposed = true; requestSeq++; emit('ai-running', false) })
+onBeforeUnmount(() => { disposed = true; cancelActiveRequest(); requestSeq++; emit('ai-running', false) })
 </script>
 <template>
   <section class="ai-action-panel" aria-label="AI 动作">

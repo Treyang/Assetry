@@ -116,6 +116,59 @@ func (s *Service) GetAIProviderPresets(ctx context.Context) ([]AIProviderPresetD
 	}
 	return out, nil
 }
+func (s *Service) registerAIActionCancel(requestID string, cancel context.CancelFunc) (string, func()) {
+	token := s.aiActionSeq.Add(1)
+	key := strings.TrimSpace(requestID)
+	if key == "" {
+		key = fmt.Sprintf("auto-%d", token)
+	}
+	s.aiActionMu.Lock()
+	if s.aiActionCancels == nil {
+		s.aiActionCancels = make(map[string]aiActionCancelEntry)
+	}
+	prev := s.aiActionCancels[key]
+	s.aiActionCancels[key] = aiActionCancelEntry{token: token, cancel: cancel}
+	s.aiActionMu.Unlock()
+	if prev.cancel != nil {
+		prev.cancel()
+	}
+	return key, func() {
+		s.aiActionMu.Lock()
+		if cur, ok := s.aiActionCancels[key]; ok && cur.token == token {
+			delete(s.aiActionCancels, key)
+		}
+		s.aiActionMu.Unlock()
+	}
+}
+
+// CancelAIAction 立即取消进行中的交互式 AI 动作（透传 context 取消并中止上游 HTTP 请求）。
+func (s *Service) CancelAIAction(_ context.Context, requestID string) error {
+	if s == nil {
+		return nil
+	}
+	key := strings.TrimSpace(requestID)
+	var toCancel []context.CancelFunc
+	s.aiActionMu.Lock()
+	if key == "" {
+		for k, entry := range s.aiActionCancels {
+			if entry.cancel != nil {
+				toCancel = append(toCancel, entry.cancel)
+			}
+			delete(s.aiActionCancels, k)
+		}
+	} else if entry, ok := s.aiActionCancels[key]; ok {
+		if entry.cancel != nil {
+			toCancel = append(toCancel, entry.cancel)
+		}
+		delete(s.aiActionCancels, key)
+	}
+	s.aiActionMu.Unlock()
+	for _, fn := range toCancel {
+		fn()
+	}
+	return nil
+}
+
 func (s *Service) RunAIAction(ctx context.Context, req RunAIActionRequest) (RunAIActionResponse, error) {
 	action, itemID := strings.TrimSpace(req.Action), strings.TrimSpace(req.ItemID)
 	if !ai.IsAIActionFeature(action) {
@@ -124,11 +177,16 @@ func (s *Service) RunAIAction(ctx context.Context, req RunAIActionRequest) (RunA
 	if itemID == "" {
 		return RunAIActionResponse{}, fmt.Errorf("执行 AI 动作缺少 itemId")
 	}
+	actionCtx, actionCancel := context.WithCancel(ctx)
+	defer actionCancel()
+	_, unregister := s.registerAIActionCancel(req.RequestID, actionCancel)
+	defer unregister()
+
 	type prepared struct {
 		input core.AIActionInput
 		cfg   ai.AIConfig
 	}
-	snap, err := callStore(s, ctx, func(st *core.LibraryStore) (prepared, error) {
+	snap, err := callStore(s, actionCtx, func(st *core.LibraryStore) (prepared, error) {
 		input, err := st.PrepareAIActionInput(itemID, req.Selection)
 		if err != nil {
 			return prepared{}, err
@@ -151,7 +209,7 @@ func (s *Service) RunAIAction(ctx context.Context, req RunAIActionRequest) (RunA
 	if s.store == nil {
 		return RunAIActionResponse{}, errNoStore
 	}
-	netCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	netCtx, cancel := context.WithTimeout(actionCtx, 120*time.Second)
 	defer cancel()
 	res, err := s.store.RunAIActionWithConfig(netCtx, snap.cfg, action, snap.input.Text, strings.TrimSpace(req.TargetLang))
 	if err != nil {

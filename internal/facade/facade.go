@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/egoist/mygo"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -77,6 +78,13 @@ type (
 		searchCache                                               map[string]*searchCacheEntry
 		searchCacheKeys                                           []string
 		mediaCache                                                *mediaFileCache
+		aiActionMu                                                sync.Mutex
+		aiActionSeq                                               atomic.Int64
+		aiActionCancels                                           map[string]aiActionCancelEntry
+	}
+	aiActionCancelEntry struct {
+		token  int64
+		cancel context.CancelFunc
 	}
 	searchPageKey    struct{ offset, limit int }
 	searchCacheEntry struct {

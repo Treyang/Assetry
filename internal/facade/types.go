@@ -558,6 +558,7 @@ type (
 		Action     string `json:"action"`
 		TargetLang string `json:"targetLang,omitempty"`
 		Selection  string `json:"selection,omitempty"`
+		RequestID  string `json:"requestId,omitempty"`
 	}
 	RunAIActionResponse struct {
 		Output      string `json:"output"`

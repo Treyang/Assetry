@@ -15,8 +15,11 @@ import (
 
 const workerMaxConcurrency, embeddingMaxConcurrency = 2, 2
 
-// queueNotifyCoalesceInterval 合并高频后台队列（thumb/ocr/visual）完成通知，避免 10k 素材逐条刷爆前端。
+// queueNotifyCoalesceInterval 合并高频后台队列（thumb/ocr/visual/ai:summary）完成通知，避免 10k 素材逐条刷爆前端。
 var queueNotifyCoalesceInterval = 600 * time.Millisecond
+
+// aiInteractiveCooldown 交互式 AI 动作结束后延迟恢复后台 AI 摘要队列，避免刚总结完就抢占主线程与本地模型。
+var aiInteractiveCooldown = 1500 * time.Millisecond
 var queueNotifyEmitHook func(a *AppController, reason string, invalidateNotch bool)
 
 type queueNotifySlot struct {
@@ -331,18 +334,57 @@ func (a *AppController) pumpThumb() {
 		},
 	})
 }
-func (a *AppController) beginInteractiveAILocal()       { a.aiInteractiveLocal.Add(1) }
+func (a *AppController) beginInteractiveAILocal() {
+	a.aiInteractiveLocal.Add(1)
+	a.aiInteractiveCooldownUntil.Store(0)
+	a.aiInteractiveCooldownMu.Lock()
+	if a.aiInteractiveCooldownTimer != nil {
+		a.aiInteractiveCooldownTimer.Stop()
+		a.aiInteractiveCooldownTimer = nil
+	}
+	a.aiInteractiveCooldownMu.Unlock()
+}
 func (a *AppController) interactiveAILocalActive() bool { return a.aiInteractiveLocal.Load() > 0 }
+func (a *AppController) interactiveAICooldownActive() bool {
+	until := a.aiInteractiveCooldownUntil.Load()
+	return until > 0 && time.Now().UnixNano() < until
+}
 func (a *AppController) endInteractiveAILocal() {
-	when(a.aiInteractiveLocal.Add(-1) <= 0, func() { a.aiInteractiveLocal.Store(0); a.runOnMainSafe(a.aiSummaryDispatch, a.pumpAISummary) })
+	if a.aiInteractiveLocal.Add(-1) > 0 {
+		return
+	}
+	a.aiInteractiveLocal.Store(0)
+	cooldown := aiInteractiveCooldown
+	if cooldown <= 0 {
+		a.aiInteractiveCooldownUntil.Store(0)
+		a.runOnMainSafe(a.aiSummaryDispatch, a.pumpAISummary)
+		return
+	}
+	deadline := time.Now().Add(cooldown).UnixNano()
+	a.aiInteractiveCooldownUntil.Store(deadline)
+	a.aiInteractiveCooldownMu.Lock()
+	if a.aiInteractiveCooldownTimer != nil {
+		a.aiInteractiveCooldownTimer.Stop()
+	}
+	a.aiInteractiveCooldownTimer = time.AfterFunc(cooldown, func() {
+		a.aiInteractiveCooldownMu.Lock()
+		a.aiInteractiveCooldownTimer = nil
+		a.aiInteractiveCooldownMu.Unlock()
+		if a.aiInteractiveCooldownUntil.Load() == deadline {
+			a.aiInteractiveCooldownUntil.Store(0)
+		}
+		a.runOnMainSafe(a.aiSummaryDispatch, a.pumpAISummary)
+	})
+	a.aiInteractiveCooldownMu.Unlock()
 }
 func (a *AppController) pumpAISummary() {
 	q := a.aiSummaryQueue()
-	if a.aiInteractiveLocal.Load() > 0 || !a.canPumpQueue(a.aiSummaryDispatch) || q == nil || !a.paceAllowsPump() {
+	if a.aiInteractiveLocal.Load() > 0 || a.interactiveAICooldownActive() || !a.canPumpQueue(a.aiSummaryDispatch) || q == nil || !a.paceAllowsPump() {
 		return
 	}
 	pumpAsyncQueue(a, asyncQueueSpec[core.AISummaryJob, func() error]{
 		limit: workerMaxConcurrency, running: &a.aiSummaryRunning, dispatch: a.aiSummaryDispatch, next: q.NextAISummaryJob, newCtx: q.AISummaryContext,
+		onEmpty: func() { when(a.aiSummaryRunning == 0, func() { a.flushQueueNotify("ai:summary") }) },
 		run: func(ctx context.Context, job core.AISummaryJob) (func() error, error) {
 			if fq, ok := q.(aiSummaryFullQueueBackend); ok {
 				out, err := fq.RunAISummaryJobFull(ctx, job)
@@ -357,7 +399,7 @@ func (a *AppController) pumpAISummary() {
 					log.Printf("assetry/ai: 回写摘要失败(%s): %v", job.GroupKey, err)
 				}
 			}
-			a.notifyVueStateChanged("ai:summary")
+			a.scheduleQueueNotify("ai:summary", a.aiSummaryDispatch, false)
 			a.pumpAISummary()
 		},
 	})

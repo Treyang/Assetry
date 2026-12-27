@@ -89,8 +89,16 @@ type (
 		posterFetcher                                           PosterFetchFunc
 		aiConfigPath                                            string
 		aiClient                                                ai.AIClient
-		aiConfigMu, aiMu, embedMu                               sync.Mutex
+		aiConfigMu, aiSettingsCacheMu, aiMu, embedMu            sync.Mutex
+		aiSettingsCachePath                                     string
+		aiSettingsCacheMod                                      time.Time
+		aiSettingsCacheSize                                     int64
+		aiSettingsCacheValid                                    bool
+		aiSettingsCacheVal                                      ai.AISettings
 		aiGeneration, embedGeneration                           int64
+		aiScanCursor                                            int
+		aiEmptyScanRev                                          int64
+		aiEmptyScanValid                                        bool
 		aiBatchKeys, aiManualKeys, embedInflight, embedFailed   map[string]bool
 		aiProgress                                              AISummaryProgress
 		moveBeforeRemoveHook, moveAfterQuarantineHook           func(srcAbs string)
@@ -132,7 +140,34 @@ func (s *LibraryStore) itemRevision(id string) int64 { return s.itemRevisions[id
 func (s *LibraryStore) invalidateSearchCache() {
 	s.searchRevision++
 	s.searchCache, s.excerptCache, s.indexBuiltRev, s.groupIndexRev = nil, nil, -1, -1
+	s.aiScanCursor, s.aiEmptyScanValid = 0, false
 	s.publishMediaSnapshot()
+}
+
+// invalidateAIMetaInMemory 原地同步受影响条目的分组缓存并推进 searchRevision，
+// 不重建 itemIndex、groupIndex 与 MediaSnapshot（AI 标题/概要/状态变更不影响文件路径与缩略图）。
+func (s *LibraryStore) invalidateAIMetaInMemory(idxs []int, searchChanged bool) {
+	if s == nil {
+		return
+	}
+	prevRev := s.searchRevision
+	for _, idx := range idxs {
+		s.syncGroupedCacheItem(idx)
+	}
+	s.searchRevision++
+	if s.indexBuiltRev == prevRev {
+		s.indexBuiltRev = s.searchRevision
+	}
+	if s.groupIndexRev == prevRev {
+		s.groupIndexRev = s.searchRevision
+	}
+	if s.excerptCacheRev == prevRev {
+		s.excerptCacheRev = s.searchRevision
+	}
+	if searchChanged || len(s.searchCache) > 0 {
+		s.searchCache = nil
+	}
+	s.aiEmptyScanValid = false
 }
 func (s *LibraryStore) SetTrashService(trash libfs.TrashService) {
 	if trash == nil {

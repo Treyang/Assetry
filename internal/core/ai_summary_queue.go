@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/egoist/mygo/plugins/sqlite"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -96,6 +97,7 @@ func (s *LibraryStore) readItemTextColumn(ctx context.Context, column string, id
 func (s *LibraryStore) SetAIConfigPath(path string) {
 	if s != nil {
 		s.aiConfigPath = strings.TrimSpace(path)
+		s.invalidateAISettingsCache()
 	}
 }
 func (s *LibraryStore) SetAIClient(c ai.AIClient) {
@@ -113,7 +115,7 @@ func (s *LibraryStore) aiTitleConfigState() (ai.AIConfig, string, error) {
 	if s == nil || strings.TrimSpace(s.aiConfigPath) == "" {
 		return ai.DefaultAIConfig(), "", errAIConfigPathUnset
 	}
-	settings, err := ai.LoadAISettings(strings.TrimSpace(s.aiConfigPath))
+	settings, err := s.loadAISettingsCached()
 	if err != nil {
 		return ai.DefaultAIConfig(), "", err
 	}
@@ -140,6 +142,7 @@ func (s *LibraryStore) UpdateAIConfig(cfg ai.AIConfig) error {
 	s.aiConfigMu.Lock()
 	err := ai.SaveAIConfig(strings.TrimSpace(s.aiConfigPath), cfg)
 	s.aiConfigMu.Unlock()
+	s.invalidateAISettingsCache()
 	if err != nil {
 		return err
 	}
@@ -170,6 +173,55 @@ func validateAIConfigForUse(cfg ai.AIConfig) error {
 	}
 	return nil
 }
+func (s *LibraryStore) tryClaimAISummaryGroup(group model.ItemGroup, cfg ai.AIConfig, providerID string, isManual bool) (AISummaryJob, bool, error) {
+	if strings.ToLower(groupAITitleStatus(group)) != aiTitleStatusPending {
+		return AISummaryJob{}, false, nil
+	}
+	if !model.IsCollectionGroup(group) && !isManual {
+		return AISummaryJob{}, false, nil
+	}
+	lockedInMem := anyMemberTitleLocked(group)
+	if lockedInMem && !isManual {
+		return AISummaryJob{}, false, nil
+	}
+	ids := groupMemberDBIDs(group)
+	var metas map[int64]map[string]any
+	var raws map[int64]string
+	locked := false
+	if len(ids) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		var readErr error
+		metas, raws, readErr = s.readAIGroupMetas(ctx, ids)
+		cancel()
+		if readErr != nil {
+			return AISummaryJob{}, false, readErr
+		}
+		locked = anyMetaTitleLocked(metas, ids)
+	}
+	if locked {
+		s.syncTitleLockedInMemory(group)
+	}
+	if (locked || lockedInMem) && !isManual {
+		return AISummaryJob{}, false, nil
+	}
+	job := buildAISummaryJob(group, cfg)
+	job.ProviderID, job.Generation, job.SummaryOnly = providerID, s.aiSummaryGeneration(), locked || lockedInMem
+	if len(ids) > 0 {
+		ocrCtx, ocrCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if ocrText, ocrErr := s.readAIRuleOCRText(ocrCtx, ids); ocrErr == nil && strings.TrimSpace(ocrText) != "" {
+			job.Input.OCRText = ocrText
+		}
+		ocrCancel()
+	}
+	if len(ids) > 0 && metas != nil {
+		if err := s.writeAIGroupMetaWithRead(group, ids, metas, raws, aiTitleStatusProcessing, "", "", isManual); err != nil {
+			return AISummaryJob{}, false, err
+		}
+	} else if err := s.writeAIGroupMetaForce(group, aiTitleStatusProcessing, "", "", isManual); err != nil {
+		return AISummaryJob{}, false, err
+	}
+	return job, true, nil
+}
 func (s *LibraryStore) NextAISummaryJob() (AISummaryJob, bool, error) {
 	if err := s.requireDBWritable("领取 AI 标题摘要任务"); err != nil {
 		return AISummaryJob{}, false, err
@@ -184,8 +236,8 @@ func (s *LibraryStore) NextAISummaryJob() (AISummaryJob, bool, error) {
 	if validateAIConfigForUse(cfg) != nil {
 		return AISummaryJob{}, false, nil
 	}
-	groups := model.GroupItems(s.ReadItemsView())
 	var batch map[string]bool
+	var manual map[string]bool
 	s.aiMu.Lock()
 	if s.aiProgress.Running && len(s.aiBatchKeys) > 0 {
 		batch = make(map[string]bool, len(s.aiBatchKeys))
@@ -193,55 +245,76 @@ func (s *LibraryStore) NextAISummaryJob() (AISummaryJob, bool, error) {
 			batch[k] = v
 		}
 	}
-	s.aiMu.Unlock()
-	passes := []bool{false}
-	if len(batch) > 0 {
-		passes = []bool{true, false}
+	if len(s.aiManualKeys) > 0 {
+		manual = make(map[string]bool, len(s.aiManualKeys))
+		for k, v := range s.aiManualKeys {
+			manual[k] = v
+		}
 	}
-	for _, batchOnly := range passes {
-		for _, group := range groups {
-			if len(batch) > 0 && batch[group.Key] != batchOnly {
-				continue
+	s.aiMu.Unlock()
+	if len(batch) == 0 && len(manual) == 0 && s.aiEmptyScanValid && s.aiEmptyScanRev == s.searchRevision {
+		return AISummaryJob{}, false, nil
+	}
+	groups := s.ReadGroupsView()
+	if len(groups) == 0 {
+		s.aiScanCursor, s.aiEmptyScanValid, s.aiEmptyScanRev = 0, true, s.searchRevision
+		return AISummaryJob{}, false, nil
+	}
+	// 优先消费批量补生成队列：直接通过 groupIndexByKey O(1) 定位候选组卡，避免每轮全扫 10k 组。
+	if len(batch) > 0 {
+		batchIdxs := make([]int, 0, len(batch))
+		for k := range batch {
+			if gi, ok := s.groupIndexByKey[k]; ok && gi >= 0 && gi < len(groups) {
+				batchIdxs = append(batchIdxs, gi)
 			}
-			if strings.ToLower(groupAITitleStatus(group)) != aiTitleStatusPending {
-				continue
+		}
+		sort.Ints(batchIdxs)
+		for _, gi := range batchIdxs {
+			g := groups[gi]
+			job, ok, claimErr := s.tryClaimAISummaryGroup(g, cfg, providerID, manual[g.Key])
+			if claimErr != nil {
+				return AISummaryJob{}, false, claimErr
 			}
-			s.aiMu.Lock()
-			isManual := s.aiManualKeys[group.Key]
-			s.aiMu.Unlock()
-			if !model.IsCollectionGroup(group) && !isManual {
-				continue
+			if ok {
+				return job, true, nil
 			}
-			lockedInMem := anyMemberTitleLocked(group)
-			locked, lockErr := s.aiGroupLockedInDB(group)
-			if lockErr != nil {
-				return AISummaryJob{}, false, lockErr
-			}
-			if locked {
-				s.syncTitleLockedInMemory(group)
-			}
-			if (locked || lockedInMem) && !isManual {
-				continue
-			}
-			job := buildAISummaryJob(group, cfg)
-			job.ProviderID, job.Generation, job.SummaryOnly = providerID, s.aiSummaryGeneration(), locked || lockedInMem
-			if ids := groupMemberDBIDs(group); len(ids) > 0 {
-				ocrCtx, ocrCancel := context.WithTimeout(context.Background(), 5*time.Second)
-				if ocrText, ocrErr := s.readAIRuleOCRText(ocrCtx, ids); ocrErr == nil && strings.TrimSpace(ocrText) != "" {
-					job.Input.OCRText = ocrText
-				}
-				ocrCancel()
-			}
-			if err := s.writeAIGroupMetaForce(group, aiTitleStatusProcessing, "", "", isManual); err != nil {
-				return AISummaryJob{}, false, err
+		}
+	}
+	// 常规队列：游标化环形扫描（均摊 O(1)），避免每次从下标 0 重复扫过已就绪组卡。
+	n := len(groups)
+	start := s.aiScanCursor
+	if start < 0 || start >= n {
+		start = 0
+	}
+	for step := 0; step < n; step++ {
+		i := start + step
+		if i >= n {
+			i -= n
+		}
+		g := groups[i]
+		if len(batch) > 0 && batch[g.Key] {
+			continue
+		}
+		job, ok, claimErr := s.tryClaimAISummaryGroup(g, cfg, providerID, manual[g.Key])
+		if claimErr != nil {
+			return AISummaryJob{}, false, claimErr
+		}
+		if ok {
+			s.aiScanCursor = i + 1
+			if s.aiScanCursor >= n {
+				s.aiScanCursor = 0
 			}
 			return job, true, nil
 		}
 	}
+	s.aiScanCursor = 0
+	if len(batch) == 0 && len(manual) == 0 {
+		s.aiEmptyScanValid, s.aiEmptyScanRev = true, s.searchRevision
+	}
 	return AISummaryJob{}, false, nil
 }
 func (s *LibraryStore) resolveProviderConfig(providerID, modelName string) (ai.AIConfig, error) {
-	settings, err := ai.LoadAISettings(s.aiConfigPath)
+	settings, err := s.loadAISettingsCached()
 	if err != nil {
 		return ai.AIConfig{}, err
 	}
@@ -378,18 +451,20 @@ func (s *LibraryStore) abandonAIInFlight(job AISummaryJob, reason string) error 
 	return errors.New(reason)
 }
 func (s *LibraryStore) resetAIProcessingInMemory(job AISummaryJob, reason string) {
-	ids := make(map[string]bool, len(job.MemberIDs)+1)
+	seen := make(map[string]bool, len(job.MemberIDs)+1)
+	var idxs []int
 	for _, id := range append([]string{job.ItemID}, job.MemberIDs...) {
-		if t := strings.TrimSpace(id); t != "" {
-			ids[t] = true
+		t := strings.TrimSpace(id)
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		if idx := s.findItemIndex(t); idx >= 0 && strings.EqualFold(strings.TrimSpace(s.baseItems[idx].AITitleStatus), aiTitleStatusProcessing) {
+			s.baseItems[idx].AITitleStatus = ""
+			idxs = append(idxs, idx)
 		}
 	}
-	for i := range s.baseItems {
-		if ids[s.baseItems[i].ID] && strings.EqualFold(strings.TrimSpace(s.baseItems[i].AITitleStatus), aiTitleStatusProcessing) {
-			s.baseItems[i].AITitleStatus = ""
-		}
-	}
-	s.invalidateSearchCache()
+	s.invalidateAIMetaInMemory(idxs, false)
 	s.aiMu.Lock()
 	s.aiProgress.Running = false
 	if t := strings.TrimSpace(reason); t != "" {
@@ -410,7 +485,7 @@ func (s *LibraryStore) EnqueueNewCollectionAISummary(itemIDs []string) {
 			interested[t] = true
 		}
 	}
-	for _, group := range model.GroupItems(s.ReadItemsView()) {
+	for _, group := range s.ReadGroupsView() {
 		if !model.IsCollectionGroup(group) || anyMemberTitleLocked(group) || collectionGroupAISummary(group) != "" {
 			continue
 		}
@@ -442,7 +517,7 @@ func (s *LibraryStore) StartAISummaryBackfill() (AISummaryProgress, error) {
 		return cur, fmt.Errorf("AI 标题补生成已在进行中：已完成 %d / 总计 %d，可先点停止", cur.Done+cur.Failed, cur.Total)
 	}
 	batchKeys := make(map[string]bool)
-	for _, group := range model.GroupItems(s.ReadItemsView()) {
+	for _, group := range s.ReadGroupsView() {
 		st := strings.ToLower(groupAITitleStatus(group))
 		if !model.IsCollectionGroup(group) || anyMemberTitleLocked(group) || st == aiTitleStatusReady || collectionGroupAISummary(group) != "" {
 			continue
@@ -606,16 +681,14 @@ func (s *LibraryStore) aiGroupLockedInDB(group model.ItemGroup) (bool, error) {
 	return err == nil && anyMetaTitleLocked(metas, ids), err
 }
 func (s *LibraryStore) syncTitleLockedInMemory(group model.ItemGroup) {
-	ids := make(map[string]bool, len(group.Members))
+	idxs := make([]int, 0, len(group.Members))
 	for _, m := range group.Members {
-		ids[m.ID] = true
-	}
-	for i := range s.baseItems {
-		if ids[s.baseItems[i].ID] {
-			s.baseItems[i].TitleLocked = true
+		if idx := s.findItemIndex(m.ID); idx >= 0 {
+			s.baseItems[idx].TitleLocked = true
+			idxs = append(idxs, idx)
 		}
 	}
-	s.invalidateSearchCache()
+	s.invalidateAIMetaInMemory(idxs, false)
 }
 func casMetaStatement(id int64, encoded, rawMeta string) sqlite.Statement {
 	return sqlite.Statement{SQL: `UPDATE items SET external_meta = ? WHERE id = ? AND COALESCE(external_meta, '') = ?`, Args: []any{encoded, id, rawMeta}}
@@ -655,16 +728,15 @@ func (s *LibraryStore) writeAIGroupMetaForce(group model.ItemGroup, status, mode
 	if len(ids) == 0 {
 		return fmt.Errorf("组卡 %s 缺少已落库成员，AI 标题状态未写入", group.Key)
 	}
-	idSet := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		idSet[dbItemID(id)] = true
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	metas, raws, err := s.readAIGroupMetas(ctx, ids)
 	if err != nil {
 		return err
 	}
+	return s.writeAIGroupMetaWithRead(group, ids, metas, raws, status, modelName, aiError, allowWhenLocked)
+}
+func (s *LibraryStore) writeAIGroupMetaWithRead(group model.ItemGroup, ids []int64, metas map[int64]map[string]any, raws map[int64]string, status, modelName, aiError string, allowWhenLocked bool) error {
 	effStatus, effModel, effErr := status, modelName, model.TruncateRunes(strings.TrimSpace(aiError), 500)
 	if anyMetaTitleLocked(metas, ids) {
 		s.syncTitleLockedInMemory(group)
@@ -691,18 +763,25 @@ func (s *LibraryStore) writeAIGroupMetaForce(group model.ItemGroup, status, mode
 		}
 		stmts = appendMetaCAS(stmts, guardIndexes, id, casMetaStatement(id, encoded, raws[id]), raws[id])
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	if _, err := s.db.Transaction(ctx, stmts); err != nil {
 		if casErr, ok := translateMetaCASError(err, guardIndexes); ok {
 			return fmt.Errorf("写入 AI 标题状态失败：%w", casErr)
 		}
 		return fmt.Errorf("写入 AI 标题状态失败: %w", err)
 	}
-	for i := range s.baseItems {
-		if idSet[s.baseItems[i].ID] {
-			s.baseItems[i].AITitleStatus, s.baseItems[i].AITitleModel, s.baseItems[i].AITitleError = effStatus, effModel, effErr
+	idxs := make([]int, 0, len(ids))
+	for _, id := range ids {
+		if idx := s.findItemIndex(dbItemID(id)); idx >= 0 {
+			s.baseItems[idx].AITitleStatus, s.baseItems[idx].AITitleModel, s.baseItems[idx].AITitleError = effStatus, effModel, effErr
+			idxs = append(idxs, idx)
 		}
 	}
-	s.invalidateSearchCache()
+	s.invalidateAIMetaInMemory(idxs, false)
+	if effStatus == aiTitleStatusPending {
+		s.aiScanCursor = 0
+	}
 	return nil
 }
 func (s *LibraryStore) applyAIGroupTitle(group model.ItemGroup, title, modelName string) error {
@@ -782,22 +861,25 @@ func (s *LibraryStore) applyAIGroupTitleAndSummary(group model.ItemGroup, title,
 		return fmt.Errorf("写入 AI 标题与概要失败: %w", err)
 	}
 	updatedAt := time.UnixMilli(nowMs)
-	for i := range s.baseItems {
-		if !memberIDSet[s.baseItems[i].ID] {
+	idxs := make([]int, 0, len(memberIDSet))
+	for itemID := range memberIDSet {
+		idx := s.findItemIndex(itemID)
+		if idx < 0 {
 			continue
 		}
 		if writeTitle {
-			s.baseItems[i].Title = title
+			s.baseItems[idx].Title = title
 		}
 		if trimmedSummary != "" {
-			s.baseItems[i].AISummary = trimmedSummary
+			s.baseItems[idx].AISummary = trimmedSummary
 		}
 		if trimmedModel != "" {
-			s.baseItems[i].AITitleModel = trimmedModel
+			s.baseItems[idx].AITitleModel = trimmedModel
 		}
-		s.baseItems[i].UpdatedAt, s.baseItems[i].AITitleStatus, s.baseItems[i].AITitleError = updatedAt, aiTitleStatusReady, ""
+		s.baseItems[idx].UpdatedAt, s.baseItems[idx].AITitleStatus, s.baseItems[idx].AITitleError = updatedAt, aiTitleStatusReady, ""
+		idxs = append(idxs, idx)
 	}
-	s.invalidateSearchCache()
+	s.invalidateAIMetaInMemory(idxs, true)
 	return nil
 }
 func (s *LibraryStore) updateAIStatusRows(updates map[string]string) error {

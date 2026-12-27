@@ -88,10 +88,15 @@ watch([viewportWidth, () => props.gridDensity, () => props.gridView], ([w, densi
   if (mode === 'list' || mode === 'justified') { stableColumnCount.value = 1; return }
   stableColumnCount.value = stableColumnCount.value >= 1 ? columnCountForWidthStable(w, density, stableColumnCount.value) : columnCountForWidth(w, density)
 }, { immediate: true, flush: 'sync' })
-const layoutData = computed(() => {
-  const input = new Array<CardVM>(props.groups.length); for (let i = 0; i < props.groups.length; i++) input[i] = getCardVM(props.groups[i])
-  return layoutGallery(input, { mode: props.gridView, viewportWidth: viewportWidth.value, density: props.gridDensity, showCardTitles: props.showCardTitles, prevColumnCount: stableColumnCount.value })
+// 卡片 VM 仅在 props.groups 变更时构建，避免窗口拖拽缩放时每像素重复分配 10k 数组
+const cardVMs = computed(() => {
+  const input = new Array<CardVM>(props.groups.length)
+  for (let i = 0; i < props.groups.length; i++) input[i] = getCardVM(props.groups[i])
+  return input
 })
+const layoutData = computed(() =>
+  layoutGallery(cardVMs.value, { mode: props.gridView, viewportWidth: viewportWidth.value, density: props.gridDensity, showCardTitles: props.showCardTitles, prevColumnCount: stableColumnCount.value })
+)
 const layouts = computed<CardLayout[]>(() => layoutData.value.items), canvasHeight = computed(() => layoutData.value.canvasHeight)
 function getLayoutByIdMap(): Map<string, CardLayout> {
   const cur = layouts.value
@@ -117,7 +122,7 @@ watch(() => { const l = visible.value; return l.length ? `${scrollBandTop.value}
   }, 250)
 })
 const syncScrollPosition = (top: number) => { currentScrollTop = top; const b = scrollBand(top); if (b !== scrollBandTop.value) scrollBandTop.value = b }
-function emitNearBottomIfNeeded() { const el = scroller.value; if (!el) return; const vh = el.clientHeight || viewportHeight.value; if (vh > 0 && Math.max(0, el.scrollHeight - el.scrollTop - vh) <= 2 * vh) emit('near-bottom') }
+function emitNearBottomIfNeeded() { const el = scroller.value; if (!el) return; const vh = viewportHeight.value || el.clientHeight; const sh = canvasHeight.value || el.scrollHeight; if (vh > 0 && Math.max(0, sh - currentScrollTop - vh) <= 2 * vh) emit('near-bottom') }
 const scheduleVisible = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; syncScrollPosition(scroller.value?.scrollTop ?? 0); emitNearBottomIfNeeded() }) }
 const onScroll = () => { emit('scroll-activity'); scheduleVisible() }
 const resetScroll = () => { if (scroller.value) scroller.value.scrollTop = 0; syncScrollPosition(0) }
@@ -130,11 +135,12 @@ function restoreAnchor(anchor: ScrollAnchor): boolean {
 function applySize(w: number, h: number) {
   const nextW = Math.floor(w), nextH = Math.floor(h)
   if (nextW === viewportWidth.value && nextH === viewportHeight.value) return
+  if (hoverIntentTimer) { window.clearTimeout(hoverIntentTimer); hoverIntentTimer = 0 }
   const el = scroller.value
-  const anchor = el && el.scrollTop > 0 && nextW !== viewportWidth.value ? getTopAnchor() : null
+  const anchor = el && currentScrollTop > 0 && nextW !== viewportWidth.value ? getTopAnchor() : null
   viewportWidth.value = nextW; viewportHeight.value = nextH
   if (anchor) void nextTick(() => { restoreAnchor(anchor); emitNearBottomIfNeeded() })
-  else { syncScrollPosition(el?.scrollTop ?? 0); emitNearBottomIfNeeded() }
+  else { syncScrollPosition(currentScrollTop); emitNearBottomIfNeeded() }
 }
 watch(() => props.layoutFrozen, (frozen) => { if (frozen) return; const el = scroller.value, t = frozenResize ?? (el ? { width: el.clientWidth, height: el.clientHeight } : null); frozenResize = null; if (t) applySize(t.width, t.height) })
 onMounted(() => {

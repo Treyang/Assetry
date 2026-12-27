@@ -44,6 +44,22 @@ func (s *LibraryStore) PrepareAIActionInput(itemID, selection string) (AIActionI
 	if group, grouped := s.GroupForItem(item.ID); grouped && len(group.Members) > 0 {
 		members = group.Members
 	}
+	var bodies map[int64]string
+	if s.db != nil {
+		dbIDs := make([]int64, 0, len(members))
+		for _, m := range members {
+			if dbID := itemDBID(m); dbID > 0 {
+				dbIDs = append(dbIDs, dbID)
+			}
+		}
+		if len(dbIDs) > 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			if loaded, bErr := s.readItemTextColumn(ctx, "body", dbIDs); bErr == nil {
+				bodies = loaded
+			}
+			cancel()
+		}
+	}
 	var blocks []string
 	for _, m := range members {
 		var parts []string
@@ -54,12 +70,9 @@ func (s *LibraryStore) PrepareAIActionInput(itemID, selection string) (AIActionI
 		}
 		addPart("标题：", m.Title)
 		addPart("正文：", m.ExternalPostText)
-		if s.db != nil {
+		if bodies != nil {
 			if dbID := itemDBID(m); dbID > 0 {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				body, bErr := (&dbStore{db: s.db}).queryItemBody(ctx, dbID)
-				cancel()
-				if bErr == nil && strings.TrimSpace(body) != strings.TrimSpace(m.ExternalPostText) {
+				if body := bodies[dbID]; strings.TrimSpace(body) != strings.TrimSpace(m.ExternalPostText) {
 					addPart("文档正文：", body)
 				}
 			}

@@ -160,6 +160,11 @@ export const assetryClient = {
   setThumbPriority: (req: SetThumbPriorityReq) => callVoid('SetThumbPriority', '同步缩略图优先级', req),
   getAIProviderPresets: async (): Promise<AIProviderPresetDTO[]> => isDesktopConnected() ? (await callDesktop<AIProviderPresetDTO[]>('GetAIProviderPresets', '读取模型提供方预设')) ?? [] : [],
   runAIAction: (req: RunAIActionReq) => callDesktop<RunAIActionResp>('RunAIAction', '执行 AI 动作', req),
+  cancelAIAction: async (requestId: string): Promise<void> => {
+    if (!isDesktopConnected()) return
+    try { await callVoid('CancelAIAction', '取消 AI 动作', requestId) }
+    catch (err) { if (!isOptionalIPCUnavailable(err)) throw err }
+  },
   applyAIActionNote: (req: ApplyAIActionNoteReq) => callDesktop<ItemDetailDTO>('ApplyAIActionNote', '追加 AI 产出到备注', req),
   saveAIActionMarkdown: (req: SaveAIActionMarkdownReq) => callDesktop<ItemDetailDTO>('SaveAIActionMarkdown', '另存派生 Markdown', req),
   async getSimilarItems(req: GetSimilarItemsReq): Promise<ItemGroupDTO[]> {

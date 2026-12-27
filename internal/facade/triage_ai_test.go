@@ -3,6 +3,7 @@ package facade
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -97,6 +98,83 @@ func TestFacadeRunAIActionLoopbackGateAndApplyNote(t *testing.T) {
 		t.Fatal("过期 expectedNote 应触发 CAS 冲突")
 	}
 	_ = time.Now
+}
+
+func TestFacadeCancelAIActionAbortsInFlightRequest(t *testing.T) {
+	started := make(chan struct{}, 1)
+	aborted := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+			select {
+			case aborted <- struct{}{}:
+			default:
+			}
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer srv.Close()
+
+	f := newFixture(t)
+	f.store.SetAIConfigPath(t.TempDir() + "/ai-config.json")
+	ctx := context.Background()
+	item, err := f.svc.CreateNote(ctx, CreateNoteRequest{Title: "取消测试笔记", Body: "需要被中途取消的较长正文内容。"})
+	if err != nil {
+		t.Fatalf("CreateNote 失败: %v", err)
+	}
+	cfg := ai.DefaultAISettings()
+	cfg.Providers = []ai.AIProvider{{
+		ID: "p-cancel", Name: "CancelMock", Kind: "openai_compatible", BaseURL: srv.URL + "/v1", TimeoutSec: 15,
+		EnabledModels: []ai.AIEnabledModel{{ID: "mock-slow"}},
+	}}
+	cfg.Features[ai.AIFeatureSummarize] = ai.AIFeatureBinding{Enabled: true, ProviderID: "p-cancel", Model: "mock-slow"}
+	if err := f.svc.SaveAISettings(ctx, cfg); err != nil {
+		t.Fatalf("SaveAISettings 失败: %v", err)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, runErr := f.svc.RunAIAction(ctx, RunAIActionRequest{
+			ItemID:    item.ID,
+			Action:    "summarize",
+			RequestID: "req-cancel-test",
+		})
+		errCh <- runErr
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待上游 AI HTTP 请求启动超时")
+	}
+
+	cancelAt := time.Now()
+	if err := f.svc.CancelAIAction(ctx, "req-cancel-test"); err != nil {
+		t.Fatalf("CancelAIAction 失败: %v", err)
+	}
+
+	select {
+	case runErr := <-errCh:
+		if runErr == nil {
+			t.Fatal("取消进行中的 RunAIAction 应返回错误")
+		}
+		if elapsed := time.Since(cancelAt); elapsed > 100*time.Millisecond {
+			t.Fatalf("CancelAIAction 应在 100ms 内中止请求，实际 %v", elapsed)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("CancelAIAction 后 RunAIAction 未及时返回")
+	}
+
+	select {
+	case <-aborted:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("CancelAIAction 应立即中止上游 HTTP 请求 context")
+	}
 }
 
 func TestSaveSmartViewsRejectsDerivedFields(t *testing.T) {

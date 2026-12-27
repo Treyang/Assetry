@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import {
   cancelHybridSearch, createHybridSearchState, flushHybridSearch,
@@ -50,4 +51,18 @@ test('aiActions: 备注 Diff 拼接与编辑器插入/追加', () => {
   ])
   assert.equal(insertAIOutput('hello world', 'assetry', 6, 11), 'hello assetry')
   assert.equal(appendAIOutput('正文', '附注'), '正文\n\n附注')
+})
+
+test('AIActionPanel: 真取消链路（requestId + cancel/切条目/卸载均调用 cancelAIAction）', () => {
+  const panel = readFileSync('frontend/src/components/AIActionPanel.vue', 'utf8')
+  const client = readFileSync('frontend/src/api/client.ts', 'utf8')
+  const ipc = readFileSync('frontend/src/types/ipc.ts', 'utf8')
+
+  assert.ok(ipc.includes('requestId?: string'), 'RunAIActionReq 必须包含 requestId 字段')
+  assert.ok(client.includes("callVoid('CancelAIAction'"), 'client.ts 必须暴露 cancelAIAction -> CancelAIAction')
+  assert.ok(panel.includes('assetryClient.cancelAIAction('), 'AIActionPanel.vue 必须调用 assetryClient.cancelAIAction')
+  assert.ok(panel.includes('requestId,'), 'AIActionPanel.vue 调用 runAIAction 时必须传入 requestId')
+  assert.ok(/function resetResult\(\)[\s\S]*?cancelActiveRequest\(\)/.test(panel), '切换条目重置时必须取消在途 AI 请求')
+  assert.ok(/function cancel\(\)[\s\S]*?cancelActiveRequest\(\)/.test(panel), '点击取消时必须取消在途 AI 请求')
+  assert.ok(/onBeforeUnmount\([\s\S]*?cancelActiveRequest\(\)/.test(panel), '面板卸载时必须取消在途 AI 请求')
 })

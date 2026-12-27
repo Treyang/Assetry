@@ -1,6 +1,9 @@
 package appui
 
 import (
+	"assetry/internal/core"
+	"context"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -46,5 +49,64 @@ func TestQueueNotifyCoalescerBatchesBurstsAndFlushesOnIdle(t *testing.T) {
 	ctrl.flushQueueNotify("thumb")
 	if got := emits.Load(); got != 2 {
 		t.Fatalf("无待发项时冲刷不应多发，实际 %d", got)
+	}
+}
+
+type burstAISummaryBackend struct {
+	remaining atomic.Int32
+}
+
+func (b *burstAISummaryBackend) NextAISummaryJob() (core.AISummaryJob, bool, error) {
+	n := b.remaining.Add(-1)
+	if n < 0 {
+		return core.AISummaryJob{}, false, nil
+	}
+	return core.AISummaryJob{GroupKey: fmt.Sprintf("g-%d", n), ItemID: fmt.Sprintf("db-%d", n)}, true, nil
+}
+func (b *burstAISummaryBackend) RunAISummaryJob(_ context.Context, _ core.AISummaryJob) (string, error) {
+	return "标题", nil
+}
+func (b *burstAISummaryBackend) CompleteAISummary(_ core.AISummaryJob, _ string, _ error) error {
+	return nil
+}
+func (b *burstAISummaryBackend) AISummaryContext() (context.Context, context.CancelFunc) {
+	return context.Background(), func() {}
+}
+func (b *burstAISummaryBackend) ResetInterruptedAISummary() error { return nil }
+
+func TestAISummaryQueueNotifyCoalescesAndFlushesOnDrain(t *testing.T) {
+	prevInterval := queueNotifyCoalesceInterval
+	prevHook := queueNotifyEmitHook
+	queueNotifyCoalesceInterval = 200 * time.Millisecond
+	defer func() {
+		queueNotifyCoalesceInterval = prevInterval
+		queueNotifyEmitHook = prevHook
+	}()
+
+	var emits atomic.Int32
+	queueNotifyEmitHook = func(_ *AppController, reason string, _ bool) {
+		if reason == "ai:summary" {
+			emits.Add(1)
+		}
+	}
+
+	ctrl, _ := newUITestController(t)
+	backend := &burstAISummaryBackend{}
+	backend.remaining.Store(20)
+	ctrl.aiSummaryOverride = backend
+	ctrl.aiSummaryDispatch = syncDispatch
+	ctrl.appReady = true
+
+	ctrl.pumpAISummary()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if backend.remaining.Load() < 0 && ctrl.aiSummaryRunning == 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	got := emits.Load()
+	if got < 2 || got > 4 {
+		t.Fatalf("20 条 ai:summary 突发完成通知应合并为 2~4 次（前沿+空闲尾沿），实际 %d", got)
 	}
 }

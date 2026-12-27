@@ -45,7 +45,7 @@ export interface MoveToMountReq { itemIds: string[]; targetMountUid: string }
 export interface BatchMutationResp { affected: number; updated: number; message?: string }
 export interface SetThumbPriorityReq { itemIds: string[] }
 export interface AIProviderPresetDTO { id: string; name: string; kind: string; baseUrl: string; description: string; requiresApiKey: boolean }
-export interface RunAIActionReq { itemId: string; action: AIAction; targetLang?: string; selection?: string }
+export interface RunAIActionReq { itemId: string; action: AIAction; targetLang?: string; selection?: string; requestId?: string }
 export interface RunAIActionResp { output: string; model: string; action: AIAction; currentNote: string }
 export interface ApplyAIActionNoteReq { itemId: string; content: string; expectedNote: string }
 export interface SaveAIActionMarkdownReq { itemId: string; title?: string; content: string; targetMountUid?: string }

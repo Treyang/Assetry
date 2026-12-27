@@ -2,7 +2,7 @@
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ItemGroupDTO, ItemSummaryDTO, MountDTO } from '../types/ipc'
 import { cardFallbackImageUrl, cardThumbnailUrl, extractDomain, formatTimeShort, writableAssetMounts } from '../utils/format'
-import { anchorScrollTop, collectVisible, computeMaxNodes, findNextInColumns, findTopAnchorInColumns, GALLERY_MAX_RENDERED_NODES, GALLERY_VIRTUAL_BUFFER_PX, groupByColumn, scrollBand, type NavDirection, type ScrollAnchor } from '../utils/virtualLayout'
+import { anchorScrollTop, collectVisible, computeMaxNodes, findNextInColumns, findTopAnchorInColumns, GALLERY_MAX_RENDERED_NODES, GALLERY_VIRTUAL_BUFFER_PX, scrollBand, type NavDirection, type ScrollAnchor } from '../utils/virtualLayout'
 import { feedColumnCountStable } from '../utils/gridLayout'
 import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
 import { useHeldImage } from '../composables/useHeldImage'
@@ -73,33 +73,45 @@ interface FeedCardLayout {
   showMedia: boolean
 }
 
+// 预计算每张卡片的摘要与固定高度，避免窗口拖拽缩放时逐像素重复解析文本与媒体字段
+const feedCardEntries = computed(() =>
+  props.groups.map((group) => {
+    const excerpt = cardExcerpt(group)
+    const showMedia = hasRealMedia(group)
+    const height = showMedia ? 156 : excerpt ? 148 : 118
+    return { group, id: group.cover.id, excerpt, showMedia, height }
+  }),
+)
+
 const layoutState = computed(() => {
   const cols = columnCount.value
   const availW = Math.max(260, width.value - PAD_X * 2)
   const colW = cols === 1 ? availW : Math.floor((availW - GAP * (cols - 1)) / cols)
   const colBottoms = Array.from({ length: cols }, () => PAD_Y)
-  const items: FeedCardLayout[] = []
+  const entries = feedCardEntries.value
+  const items = new Array<FeedCardLayout>(entries.length)
+  const colsArr: FeedCardLayout[][] = Array.from({ length: cols }, () => [])
 
-  for (const group of props.groups) {
-    const excerpt = cardExcerpt(group)
-    const showMedia = hasRealMedia(group)
-    const cardH = showMedia ? 156 : excerpt ? 148 : 118
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]
     let targetCol = 0
     for (let c = 1; c < cols; c++) {
       if (colBottoms[c] < colBottoms[targetCol]) targetCol = c
     }
     const x = PAD_X + targetCol * (colW + GAP)
     const y = colBottoms[targetCol]
-    colBottoms[targetCol] = y + cardH + GAP
-    items.push({ group, id: group.cover.id, col: targetCol, x, y, width: colW, height: cardH, excerpt, showMedia })
+    colBottoms[targetCol] = y + entry.height + GAP
+    const card: FeedCardLayout = { group: entry.group, id: entry.id, col: targetCol, x, y, width: colW, height: entry.height, excerpt: entry.excerpt, showMedia: entry.showMedia }
+    items[i] = card
+    colsArr[targetCol].push(card)
   }
 
   const maxBottom = items.length ? Math.max(...colBottoms) - GAP + PAD_Y : 0
-  return { items, cols, canvasHeight: Math.max(0, maxBottom) }
+  return { items, columns: colsArr, cols, canvasHeight: Math.max(0, maxBottom) }
 })
 
 const layouts = computed(() => layoutState.value.items)
-const columns = computed(() => groupByColumn(layouts.value, (item) => item.col, layoutState.value.cols))
+const columns = computed(() => layoutState.value.columns)
 function getLayoutByIdMap(): Map<string, FeedCardLayout> {
   const cur = layouts.value
   if (byIdSource !== cur) {
@@ -124,8 +136,9 @@ const focusableId = computed(() => {
 const syncScrollPosition = (top: number) => { currentScrollTop = top; const b = scrollBand(top); if (b !== scrollBandTop.value) scrollBandTop.value = b }
 function emitNearBottomIfNeeded() {
   const el = scroller.value; if (!el) return
-  const vh = el.clientHeight || height.value
-  if (vh > 0 && Math.max(0, el.scrollHeight - el.scrollTop - vh) <= 2 * vh) emit('near-bottom')
+  const vh = height.value || el.clientHeight
+  const sh = layoutState.value.canvasHeight || el.scrollHeight
+  if (vh > 0 && Math.max(0, sh - currentScrollTop - vh) <= 2 * vh) emit('near-bottom')
 }
 const onScroll = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; syncScrollPosition(scroller.value?.scrollTop ?? 0); emitNearBottomIfNeeded() }) }
 const resetScroll = () => { if (scroller.value) scroller.value.scrollTop = 0; syncScrollPosition(0) }
@@ -138,10 +151,10 @@ function applySize(w: number, h: number) {
   const nextW = Math.floor(w), nextH = Math.floor(h)
   if (nextW === width.value && nextH === height.value) return
   const el = scroller.value
-  const anchor = el && el.scrollTop > 0 && nextW !== width.value ? findTopAnchorInColumns(columns.value, el.scrollTop) : null
+  const anchor = el && currentScrollTop > 0 && nextW !== width.value ? findTopAnchorInColumns(columns.value, currentScrollTop) : null
   height.value = nextH; width.value = nextW
   if (anchor) void nextTick(() => { restoreAnchor(anchor); emitNearBottomIfNeeded() })
-  else { syncScrollPosition(el?.scrollTop ?? 0); emitNearBottomIfNeeded() }
+  else { syncScrollPosition(currentScrollTop); emitNearBottomIfNeeded() }
 }
 onMounted(() => {
   // ResizeObserver 已在每帧绘制前触发一次，直接同步更新避免 rAF 延迟一帧导致骤停补跳
