@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { ItemGroupDTO, ItemSummaryDTO, MountDTO } from '../types/ipc'
-import { cardFallbackImageUrl, cardThumbnailUrl, extractDomain, formatTimeShort, writableAssetMounts } from '../utils/format'
+import type { ItemGroupDTO, ItemSummaryDTO } from '../types/ipc'
+import { cardFallbackImageUrl, cardThumbnailUrl, formatTimeShort } from '../utils/format'
 import { anchorScrollTop, collectVisible, computeMaxNodes, findNextInColumns, findTopAnchorInColumns, GALLERY_MAX_RENDERED_NODES, GALLERY_VIRTUAL_BUFFER_PX, scrollBand, type NavDirection, type ScrollAnchor } from '../utils/virtualLayout'
 import { feedColumnCountStable } from '../utils/gridLayout'
 import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
@@ -26,7 +26,6 @@ const props = defineProps<{
   selectedIds: Set<string>
   primarySelectedId: string | null
   loading: boolean
-  mounts: MountDTO[]
   libraryReadOnly: boolean
   loadingMore?: boolean
   layoutFrozen?: boolean
@@ -37,16 +36,14 @@ const emit = defineEmits<{
   'open-item': [itemId: string]
   'context-menu': [payload: { itemId: string; x: number; y: number }]
   'create-note': []
-  'save-to-asset': [payload: { itemId: string; targetMountUid: string }]
   'navigate-item': [itemId: string]
   'near-bottom': []
 }>()
 
-const scroller = ref<HTMLElement | null>(null), saveTargetId = ref(''), savingId = ref(''), scrollBandTop = ref(0), initialReveal = ref(false), height = ref(600), width = ref(920), columnCount = ref(1)
+const scroller = ref<HTMLElement | null>(null), scrollBandTop = ref(0), initialReveal = ref(false), height = ref(600), width = ref(920), columnCount = ref(1)
 let currentScrollTop = 0, observer: ResizeObserver | null = null, frame = 0, frozenResize: { width: number; height: number } | null = null, revealTimer = 0, hasRevealed = false
 let byIdSource: FeedCardLayout[] | null = null, byIdCache = new Map<string, FeedCardLayout>()
 
-const writableMounts = computed(() => writableAssetMounts(props.mounts))
 watch(width, (w) => { columnCount.value = feedColumnCountStable(w, columnCount.value) }, { immediate: true, flush: 'sync' })
 
 function cardExcerpt(g: ItemGroupDTO): string {
@@ -78,7 +75,8 @@ const feedCardEntries = computed(() =>
   props.groups.map((group) => {
     const excerpt = cardExcerpt(group)
     const showMedia = hasRealMedia(group)
-    const height = showMedia ? 156 : excerpt ? 148 : 118
+    // 固定卡片高度按内容行高预算：上下 padding 32 + 边框 2 + 元信息行 + 标题 1 行 + 摘要 2 行（含行间距），保证摘要两行完整显示、不被纵向裁半
+    const height = showMedia ? 148 : excerpt ? 132 : 100
     return { group, id: group.cover.id, excerpt, showMedia, height }
   }),
 )
@@ -186,13 +184,6 @@ function keydown(ev: KeyboardEvent, id: string) {
   const next = findNextInColumns(columns.value, getLayoutByIdMap().get(id) ?? null, ev.key as NavDirection)
   if (next) { ev.preventDefault(); ev.stopPropagation(); emit('navigate-item', next); void focusItem(next) }
 }
-const menu = (g: ItemGroupDTO, ev: MouseEvent) => { const r = (ev.currentTarget as HTMLElement).getBoundingClientRect(); emit('context-menu', { itemId: g.cover.id, x: r.left, y: r.bottom + 4 }) }
-function save(g: ItemGroupDTO) {
-  if (savingId.value || props.libraryReadOnly || !writableMounts.value.length) return
-  if (!saveTargetId.value) saveTargetId.value = writableMounts.value[0].uid
-  savingId.value = g.cover.id; emit('save-to-asset', { itemId: g.cover.id, targetMountUid: saveTargetId.value })
-}
-watch(() => props.groups, () => { savingId.value = '' })
 defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount: () => visible.value.length, getTopAnchor, restoreAnchor, resetScroll })
 </script>
 <template>
@@ -219,23 +210,12 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
         >
           <div class="post-main">
             <div class="post-meta">
-              <span v-if="row.group.cover.sourceUrl" class="post-domain"><IconSvg name="link" :size="14" />{{ extractDomain(row.group.cover.sourceUrl) }}</span>
+              <span v-if="row.group.tags.length" class="post-domain post-primary-tag">#{{ row.group.tags[0] }}</span>
               <time>{{ formatTimeShort(row.group.cover.createdAt) }}</time>
               <span v-if="row.group.memberCount > 1">{{ row.group.memberCount }} 媒体</span>
             </div>
             <h2 class="post-title">{{ row.group.displayTitle || row.group.cover.title || '未命名收藏' }}</h2>
             <p v-if="row.excerpt" class="post-excerpt">{{ row.excerpt }}</p>
-            <div class="post-foot">
-              <div class="post-tags"><span v-for="t in row.group.tags.slice(0, 4)" :key="t">#{{ t }}</span></div>
-              <div class="save-target">
-                <select v-model="saveTargetId" aria-label="转存目标文件夹" :disabled="libraryReadOnly" @click.stop>
-                  <option value="" disabled>选择可写文件夹</option>
-                  <option v-for="m in writableMounts" :key="m.uid" :value="m.uid">{{ m.name }}</option>
-                </select>
-                <button type="button" class="btn btn-subtle" :disabled="libraryReadOnly || !writableMounts.length || savingId === row.id" @click.stop="save(row.group)">转存为资产</button>
-                <button type="button" class="icon-btn" :aria-label="`更多操作：${row.group.displayTitle}`" data-tooltip="更多操作" @click.stop="menu(row.group, $event)"><IconSvg name="more" /></button>
-              </div>
-            </div>
           </div>
           <div v-if="cardThumbnailUrl(row.group.cover) || (row.group.cover.blurhash && isValidBlurHash(row.group.cover.blurhash))" class="post-thumb" :style="{ backgroundColor: row.group.cover.dominantColors?.[0] || undefined }">
             <img v-if="row.group.cover.blurhash && isValidBlurHash(row.group.cover.blurhash)" :src="blurHashToDataUrl(row.group.cover.blurhash)" alt="" aria-hidden="true" class="thumb-blurhash" />
@@ -277,7 +257,9 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .post-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .post-meta { display: flex; align-items: center; gap: 10px; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); font-variant-numeric: tabular-nums; }
 .post-domain { display: flex; gap: 4px; align-items: center; min-width: 0; }
+.post-primary-tag { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .post-title { margin: 0; font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); line-height: 1.45; text-wrap: pretty; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+.post-main > * { flex-shrink: 0; }
 .post-excerpt {
   margin: 0;
   color: var(--ds-foreground-secondary);
@@ -288,14 +270,8 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
   -webkit-box-orient: vertical;
   overflow: hidden;
   word-break: break-word;
+  max-height: calc(1.55em * 2);
 }
-.post-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; min-height: 28px; }
-.post-tags { display: flex; gap: 8px; min-width: 0; overflow: hidden; font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); }
-.save-target { display: flex; align-items: center; gap: 8px; min-width: 0; opacity: 0; pointer-events: none; transition: opacity var(--ds-duration-fast) var(--ds-easing-standard); }
-.post-card:hover .save-target, .post-card:focus-within .save-target, .post-card.is-selected .save-target { opacity: 1; pointer-events: auto; }
-@media (hover: none) { .save-target { opacity: 1; pointer-events: auto; } }
-.save-target select { max-width: 120px; height: 28px; background: var(--ds-background-primary); border: var(--ds-border-width) solid var(--ds-border-strong); border-radius: var(--ds-radius-md); padding: 0 8px; font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); }
-.save-target .btn { height: 28px; min-height: 28px; font-size: var(--ds-text-mini); padding: 0 10px; }
 .post-thumb { flex: 0 0 124px; width: 124px; height: 100%; border-radius: var(--ds-radius-md); overflow: hidden; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); position: relative; }
 .thumb-blurhash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: blur(10px); transform: scale(1.15); }
 .post-thumb .thumb-img { position: relative; z-index: 1; }
@@ -304,5 +280,5 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .feed-empty { min-height: 320px; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 16px; color: var(--ds-foreground-secondary); }
 .feed-empty h2 { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-title); line-height: var(--ds-leading-title); letter-spacing: -0.02em; font-weight: var(--ds-weight-semibold); text-wrap: balance; }
 .load-more-hint { padding: 16px; text-align: center; color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); }
-@media (max-width: 860px) { .save-target select { display: none; } .post-card { gap: 12px; padding: 12px 16px; } .post-thumb { flex-basis: 96px; width: 96px; } }
+@media (max-width: 860px) { .post-card { gap: 12px; padding: 12px 16px; } .post-thumb { flex-basis: 96px; width: 96px; } }
 </style>

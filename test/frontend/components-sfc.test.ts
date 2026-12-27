@@ -406,6 +406,9 @@ test('CollectionsFeed 与 PlatformManagerModal：无重复顶栏、摘要正文�
     assert.match(feedHtml, /class="post-excerpt"[^>]*>昨天分享的 Gemini 生成的官网/)
     assert.ok(!feedHtml.includes('class="post-thumb"'), '无真实图片或视频的收藏卡不应渲染右侧空灰占位框')
     assert.match(feedHtml, /transform:translate\(20px,\s*16px\)/, '首张卡片应预留 16px 顶边距避免选中态被上边界截断')
+    assert.match(feedHtml, /class="post-domain post-primary-tag"[^>]*>#x-bookmark<\/span>/, '收藏卡片左上角应展示标签而非来源域名')
+    assert.ok(!feedHtml.includes('x.com</span>') && !feedHtml.includes('post-foot'), '收藏卡片不应重复展示域名或底部标签')
+    assert.ok(!feedHtml.includes('转存为资产') && !feedHtml.includes('选择可写文件夹') && !feedHtml.includes('更多操作'), '收藏卡片不应渲染卡片级操作按钮')
 
     const PlatformManagerModal = await loadSSRComponent('components/PlatformManagerModal.vue')
     const modalHtml = await renderToString(vue.createSSRApp(PlatformManagerModal, {

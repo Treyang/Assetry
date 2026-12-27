@@ -168,7 +168,6 @@ async function focusItem(id: string) {
   syncScrollPosition(el.scrollTop); await nextTick(); el.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true })
 }
 const contextMenu = (g: ItemGroupDTO, e: MouseEvent) => { e.preventDefault(); emit('context-menu', { itemId: g.cover.id, x: e.clientX, y: e.clientY }) }
-const menuButton = (g: ItemGroupDTO, e: MouseEvent) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); emit('context-menu', { itemId: g.cover.id, x: r.left, y: r.bottom + 4 }) }
 const brokenSrcs = ref<Record<string, true>>({}), hoverVideoId = ref(''), hoverFailedSrc = ref(''), hoverWebId = ref(''), hoverAudioId = ref(''), audioPeaks = ref<Record<string, number[]>>({})
 const markBrokenSrc = (s: string) => { if (s && !brokenSrcs.value[s]) brokenSrcs.value = { ...brokenSrcs.value, [s]: true } }
 const cardHoverState = (i: CardLayout) => hoverVideoId.value === i.id ? (i.item.hoverVideoUrl && hoverFailedSrc.value !== i.item.hoverVideoUrl ? 'v:1' : 'v:0') : hoverWebId.value === i.id ? 'w:1' : hoverAudioId.value === i.id ? `a:${audioPeaks.value[i.id]?.length ?? 0}` : ''
@@ -214,7 +213,6 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
           <div v-if="hoverAudioId === item.id && audioPeaks[item.id]" class="media-waveform" aria-hidden="true"><span v-for="(peak, i) in audioPeaks[item.id]" :key="i" :style="{ height: `${Math.max(8, Math.round(peak * 100))}%` }" /></div>
           <span v-if="selectedIds.has(item.id)" class="select-check"><IconSvg name="check" /></span>
           <div class="media-badges"><span v-if="item.item.group.cover.missing" class="badge is-warn">缺失</span><span v-else-if="item.item.group.cover.assetTier === 'asset'" class="badge is-asset">精选</span></div>
-          <button type="button" class="card-menu-btn" :aria-label="`更多操作：${item.item.title}`" data-tooltip="更多操作" @click.stop="menuButton(item.item.group, $event)"><IconSvg name="more" /></button>
         </div>
         <div v-if="gridView !== 'list' && showCardTitles" class="card-body"><span class="card-title" :title="item.item.title">{{ item.item.displayTitle }}</span><div class="card-foot"><span>{{ item.item.foot }}</span><time>{{ item.item.timeLabel }}</time></div></div>
         <div v-if="gridView === 'list'" class="list-body"><span class="card-title">{{ item.item.displayTitle }}</span><span class="list-meta">{{ item.item.listMeta }}</span><time>{{ item.item.timeLabel }}</time></div>
@@ -246,8 +244,6 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .media-badges { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; pointer-events: none; z-index: 2; }
 .badge { min-height: 24px; padding: 4px 8px; border-radius: var(--ds-radius-md); background: var(--ds-media-background); color: var(--ds-media-foreground-primary); font-size: var(--ds-text-micro); }
 .badge.is-asset { background: var(--ds-accent); color: var(--ds-accent-contrast); } .badge.is-warn { background: var(--ds-danger); color: #fff; }
-.card-menu-btn { position: absolute; right: 8px; bottom: 8px; width: var(--ds-size-sm); height: var(--ds-size-sm); border-radius: var(--ds-radius-md); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); display: grid; place-items: center; color: var(--ds-foreground-primary); opacity: 0; transition: opacity var(--ds-duration-fast) var(--ds-easing-standard), background-color var(--ds-duration-fast) var(--ds-easing-standard), transform var(--ds-duration-release) var(--ds-easing-spring-ui); z-index: 2; }
-.card-menu-btn:hover { background: var(--ds-surface-primary); } .asset-card:hover .card-menu-btn, .asset-card:focus-within .card-menu-btn { opacity: 1; } @media (hover: none) { .card-menu-btn { opacity: 1; } }
 .card-body { padding: 8px 8px 0; } .card-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
 .card-foot { display: flex; justify-content: space-between; gap: 8px; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); margin-top: 4px; min-width: 0; }
 .card-foot > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } .card-foot time { font-variant-numeric: tabular-nums; flex-shrink: 0; }

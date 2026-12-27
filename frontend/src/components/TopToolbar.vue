@@ -10,8 +10,8 @@ const props = withDefaults(defineProps<{
   mountViews?: MountViewOption[]; activeMountViewKey?: string
   sidebarOpen?: boolean; gridView?: GridViewMode; gridDensity?: number; showCardTitles?: boolean; sortBy?: SearchSortBy
   selectedColors?: string[]; semanticEnabled?: boolean
-  canNavBack?: boolean; canNavForward?: boolean; settingsOpen?: boolean
-}>(), { sidebarOpen: true, gridView: 'masonry', gridDensity: 0.5, showCardTitles: true, sortBy: 'newest', selectedColors: () => [], semanticEnabled: true, canNavBack: false, canNavForward: false, settingsOpen: false })
+  canNavBack?: boolean; canNavForward?: boolean; settingsOpen?: boolean; showViewOptions?: boolean
+}>(), { sidebarOpen: true, showViewOptions: true, gridView: 'masonry', gridDensity: 0.5, showCardTitles: true, sortBy: 'newest', selectedColors: () => [], semanticEnabled: true, canNavBack: false, canNavForward: false, settingsOpen: false })
 const emit = defineEmits<{
   'update:query': [value: string]; 'update:kindGroup': [value: KindGroup]
   'toggle-inspector': []; 'set-mount-view': [viewKey: string]
@@ -21,7 +21,7 @@ const emit = defineEmits<{
   'nav-back': []; 'nav-forward': []
 }>()
 const searchInput = ref<HTMLInputElement | null>(null), viewOptionsOpen = ref(false)
-const viewOptionsRef = ref<HTMLElement | null>(null), viewOptionsTrigger = ref<HTMLButtonElement | null>(null)
+const viewOptionsPanel = ref<HTMLElement | null>(null), viewOptionsTrigger = ref<HTMLButtonElement | null>(null)
 const kindMenuOpen = ref(false), kindTriggerRef = ref<HTMLButtonElement | null>(null), kindMenuRef = ref<HTMLElement | null>(null)
 const kindMenuStyle = ref<Record<string, string>>({}), kindHeadHeight = ref(26)
 function positionKindMenu() {
@@ -65,7 +65,7 @@ const onKindOutsideDown = (e: PointerEvent) => {
   if (t && (kindTriggerRef.value?.contains(t) || kindMenuRef.value?.contains(t))) return
   closeKindMenu()
 }
-const onWindowResize = () => { if (kindMenuOpen.value) positionKindMenu() }
+const onWindowResize = () => { if (kindMenuOpen.value) positionKindMenu(); if (viewOptionsOpen.value) positionViewOptions() }
 const viewOptions: { value: GridViewMode; label: string; icon: 'view-masonry' | 'view-grid' | 'view-justified' | 'view-list' }[] = [
   { value: 'masonry', label: '瀑布流', icon: 'view-masonry' }, { value: 'grid', label: '等格', icon: 'view-grid' },
   { value: 'justified', label: '等高', icon: 'view-justified' }, { value: 'list', label: '列表', icon: 'view-list' },
@@ -80,8 +80,30 @@ function positionViewOptions() {
   const rect = viewOptionsTrigger.value?.getBoundingClientRect(); if (!rect) return
   viewOptionsPosition.value = { left: `${Math.max(8, Math.min(window.innerWidth - 272, rect.right - 264))}px`, top: `${Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - 540))}px` }
 }
-const onViewOptionsNativeToggle = (e: Event) => { const open = (e as ToggleEvent).newState === 'open'; viewOptionsOpen.value = open; emit('view-options-open', open) }
-const closeOnEscape = (e: KeyboardEvent) => { if (e.key === 'Escape') { viewOptionsOpen.value = false; emit('view-options-open', false) } }
+// 视图调节面板：改用 Vue v-if + Teleport 自管浮层（与「全部类型」菜单同一套开关方式），
+// 规避原生 popover 叠加 CSS Anchor Positioning（position-area）后把 JS 计算的 left/top 当作相对锚点的偏移、导致面板被推到视口右侧之外的问题。
+const closeViewOptions = (restoreFocus = false) => {
+  if (!viewOptionsOpen.value) return
+  viewOptionsOpen.value = false
+  emit('view-options-open', false)
+  if (restoreFocus) viewOptionsTrigger.value?.focus({ preventScroll: true })
+}
+const toggleViewOptions = async () => {
+  if (viewOptionsOpen.value) { closeViewOptions(); return }
+  positionViewOptions()
+  viewOptionsOpen.value = true
+  emit('view-options-open', true)
+  await nextTick()
+  viewOptionsPanel.value?.querySelector<HTMLElement>('button, select, input')?.focus({ preventScroll: true })
+}
+const onViewOptionsOutsideDown = (e: PointerEvent) => {
+  if (!viewOptionsOpen.value) return
+  const t = e.target as Node | null
+  if (t && (viewOptionsTrigger.value?.contains(t) || viewOptionsPanel.value?.contains(t))) return
+  closeViewOptions()
+}
+const onViewOptionsEscape = (e: KeyboardEvent) => { if (e.key === 'Escape' && viewOptionsOpen.value) { e.stopPropagation(); closeViewOptions(true) } }
+watch(() => props.showViewOptions && !props.settingsOpen, (visible) => { if (!visible) closeViewOptions() })
 const submitSearch = (e: KeyboardEvent) => { if (!e.isComposing && e.keyCode !== 229) { e.preventDefault(); emit('search-submit') } }
 const onSearchEscape = (e: KeyboardEvent) => { if (props.query) { e.preventDefault(); e.stopPropagation(); emit('update:query', '') } }
 function onSegmentKeydown(e: KeyboardEvent) {
@@ -99,9 +121,9 @@ async function measureMountPill() {
 }
 let ro: ResizeObserver | null = null
 watch(() => [props.settingsOpen, props.activeMountViewKey, props.mountViews?.length], () => void measureMountPill())
-onMounted(() => { void measureMountPill(); window.addEventListener('pointerdown', onKindOutsideDown); window.addEventListener('resize', onWindowResize); if (typeof ResizeObserver !== 'undefined') { ro = new ResizeObserver(() => void measureMountPill()); if (mountSegmentsRef.value) ro.observe(mountSegmentsRef.value) } })
-onBeforeUnmount(() => { ro?.disconnect(); window.removeEventListener('pointerdown', onKindOutsideDown); window.removeEventListener('resize', onWindowResize); kindMenuOpen.value = false; emit('kind-menu-open', false); viewOptionsOpen.value = false; emit('view-options-open', false) })
-defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.value?.select() }, closeViewOptions: () => { document.getElementById('pond-view-options')?.hidePopover() } })
+onMounted(() => { void measureMountPill(); window.addEventListener('pointerdown', onKindOutsideDown); window.addEventListener('pointerdown', onViewOptionsOutsideDown); window.addEventListener('keydown', onViewOptionsEscape); window.addEventListener('resize', onWindowResize); if (typeof ResizeObserver !== 'undefined') { ro = new ResizeObserver(() => void measureMountPill()); if (mountSegmentsRef.value) ro.observe(mountSegmentsRef.value) } })
+onBeforeUnmount(() => { ro?.disconnect(); window.removeEventListener('pointerdown', onKindOutsideDown); window.removeEventListener('pointerdown', onViewOptionsOutsideDown); window.removeEventListener('keydown', onViewOptionsEscape); window.removeEventListener('resize', onWindowResize); kindMenuOpen.value = false; emit('kind-menu-open', false); viewOptionsOpen.value = false; emit('view-options-open', false) })
+defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.value?.select() }, closeViewOptions: () => closeViewOptions() })
 </script>
 <template>
   <header class="top-wrap"><div class="topbar">
@@ -116,15 +138,15 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
     </div>
     <div v-if="!settingsOpen" class="search-shell" role="search"><div class="kind-select-wrap"><button ref="kindTriggerRef" type="button" class="kind-trigger" :class="{ 'is-open': kindMenuOpen }" aria-haspopup="listbox" :aria-expanded="kindMenuOpen" aria-label="按类型筛选" @click="toggleKindMenu"><IconSvg name="filter" class="kind-icon" :size="14" /><span class="kind-label">{{ kindGroupLabel(kindGroup) }}</span><IconSvg name="chevron-down" class="kind-chevron" :size="13" /></button><Teleport to="body"><Transition name="kind-drawer" :duration="{ enter: 400, leave: 220 }"><div v-if="kindMenuOpen" ref="kindMenuRef" class="kind-accordion" :style="kindMenuStyle" @keydown="onKindMenuKeydown"><button type="button" class="kind-accordion-head" :aria-label="`收起${kindGroupLabel(kindGroup)}菜单`" @click="closeKindMenu(true)"><span class="kind-accordion-label">{{ kindGroupLabel(kindGroup) }}</span><IconSvg name="chevron-down" class="kind-accordion-chevron" :size="13" /></button><div class="kind-accordion-body"><div class="kind-accordion-inner" role="listbox" aria-label="类型筛选"><button v-for="o in KIND_GROUP_OPTIONS" :key="o.value" type="button" role="option" class="kind-option" :class="{ 'is-active': kindGroup === o.value }" :aria-selected="kindGroup === o.value" @click="selectKindOption(o.value)"><span>{{ o.label }}</span><IconSvg v-if="kindGroup === o.value" name="check" :size="12" class="kind-check" /></button></div></div></div></Transition></Teleport></div><IconSvg name="search" class="search-icon" :size="14" /><input ref="searchInput" type="search" :value="query" aria-label="搜索资产" @input="emit('update:query', ($event.target as HTMLInputElement).value)" @keydown.enter="submitSearch" @keydown.escape="onSearchEscape" /><button type="button" class="semantic-toggle" :class="{ 'is-active': semanticEnabled }" :aria-pressed="semanticEnabled" aria-label="语义混合检索" title="关键词即时返回，停顿后按语义重排" @click="emit('update:semanticEnabled', !semanticEnabled)">语义</button><button v-if="query" type="button" class="clear-query" aria-label="清空搜索" data-tooltip="清空搜索" @click="emit('update:query', '')"><IconSvg name="close" :size="14" /></button><kbd v-else>⌘F</kbd></div>
     <div v-if="!settingsOpen" class="bar-right">
-      <div ref="viewOptionsRef" class="view-options-wrap" @keydown="closeOnEscape">
-        <button ref="viewOptionsTrigger" type="button" class="icon-btn" :class="{ 'is-active': viewOptionsOpen }" :aria-expanded="viewOptionsOpen" aria-haspopup="dialog" aria-label="视图调节" data-tooltip="视图调节" popovertarget="pond-view-options" @click="positionViewOptions"><IconSvg name="sliders" :size="16" /></button>
-        <div id="pond-view-options" popover class="view-options ds-pop" role="dialog" aria-label="视图调节面板" :style="viewOptionsPosition" @toggle="onViewOptionsNativeToggle">
+      <div v-if="showViewOptions" class="view-options-wrap">
+        <button ref="viewOptionsTrigger" type="button" class="icon-btn" :class="{ 'is-active': viewOptionsOpen }" :aria-expanded="viewOptionsOpen" aria-haspopup="dialog" aria-label="视图调节" data-tooltip="视图调节" @click="toggleViewOptions"><IconSvg name="sliders" :size="16" /></button>
+        <Teleport to="body"><div v-if="viewOptionsOpen" id="pond-view-options" ref="viewOptionsPanel" class="view-options ds-pop pop-open" role="dialog" aria-label="视图调节面板" :style="viewOptionsPosition" @keydown.escape.stop.prevent="closeViewOptions(true)">
           <div class="vo-section"><span class="vo-label">视图</span><div class="vo-grid"><button v-for="o in viewOptions" :key="o.value" type="button" :class="{ 'is-active': gridView === o.value }" :aria-pressed="gridView === o.value" @click="emit('update:gridView', o.value)"><IconSvg :name="o.icon" /><span>{{ o.label }}</span></button></div></div>
           <div class="vo-section"><span class="vo-label" id="vo-density-label">卡片密度</span><div class="vo-density"><span>紧凑</span><MagneticSlider :model-value="gridDensity" :min="0" :max="1" :step="0.01" :default-value="0.5" label="卡片密度" @update:model-value="emit('update:gridDensity', $event)" /><span>宽松</span></div></div>
           <div class="vo-section"><label class="vo-label" for="vo-sort">排序</label><select id="vo-sort" :value="sortBy" @change="emit('update:sortBy', ($event.target as HTMLSelectElement).value as SearchSortBy)"><option v-for="o in sortOptions" :key="o.value" :value="o.value">{{ o.label }}</option></select></div>
           <div class="vo-section vo-row"><span class="vo-label">显示卡片标题</span><input type="checkbox" role="switch" aria-label="显示卡片标题" :checked="showCardTitles" @change="emit('update:showCardTitles', ($event.target as HTMLInputElement).checked)" /></div>
           <div class="vo-section"><span class="vo-label">主色筛选</span><div class="vo-colors"><button v-for="c in colorSwatches" :key="c" type="button" :style="{ backgroundColor: c }" :class="{ 'is-active': selectedColors.includes(c) }" :aria-label="`按主色 ${c} 筛选`" :aria-pressed="selectedColors.includes(c)" @click="emit('toggle-color', c)"></button></div></div>
-        </div>
+        </div></Teleport>
       </div>
       <button type="button" class="icon-btn" :class="{ 'is-active': inspectorOpen }" :aria-pressed="inspectorOpen" aria-label="切换右侧检查器" :data-tooltip="inspectorOpen ? '收起详情' : '展开详情'" @click="emit('toggle-inspector')"><IconSvg name="panel-right" :size="16" /></button>
     </div>
@@ -166,10 +188,9 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 .semantic-toggle.is-active { border-color: var(--ds-border-strong); background: var(--ds-background-elevated); color: var(--ds-foreground-primary); }
 .bar-right { display: flex; align-items: center; gap: var(--ds-space-xs); } .bar-right .btn { height: var(--ds-size-sm); min-height: var(--ds-size-sm); padding: 0 10px; font-size: var(--ds-text-small); gap: 4px; }
 .view-options-wrap { position: relative; }
-.view-options { position: fixed; width: 280px; max-height: min(520px, calc(100dvh - 24px)); overflow-y: auto; padding: 16px; background: var(--ds-background-elevated); color: var(--ds-foreground-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-3xl); box-shadow: var(--ds-shadow-menu); flex-direction: column; gap: var(--ds-space-lg); overscroll-behavior: contain; transition: opacity var(--ds-duration-modal-out) var(--ds-easing-modal-out), transform var(--ds-duration-modal-out) var(--ds-easing-modal-out); }
-.view-options:popover-open { display: flex; opacity: 1; transition: opacity var(--ds-duration-modal-in) var(--ds-easing-modal-in), transform var(--ds-duration-modal-in) var(--ds-easing-modal-in); }
-@starting-style { .view-options:popover-open { opacity: 0; transform: scale(.96); } }
-@supports (position-area: block-end) { .view-options { inset: auto; margin: 0; position-area: block-end span-inline-end; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; } }
+.view-options { position: fixed; z-index: 170; display: flex; width: 280px; max-height: min(520px, calc(100dvh - 24px)); overflow-y: auto; padding: 16px; background: var(--ds-background-elevated); color: var(--ds-foreground-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-3xl); box-shadow: var(--ds-shadow-menu); flex-direction: column; gap: var(--ds-space-lg); overscroll-behavior: contain; transition: opacity var(--ds-duration-modal-out) var(--ds-easing-modal-out), transform var(--ds-duration-modal-out) var(--ds-easing-modal-out); }
+.view-options.pop-open { opacity: 1; transition: opacity var(--ds-duration-modal-in) var(--ds-easing-modal-in), transform var(--ds-duration-modal-in) var(--ds-easing-modal-in); }
+@starting-style { .view-options.pop-open { opacity: 0; transform: scale(.96); } }
 .vo-section { display: flex; flex-direction: column; gap: var(--ds-space-sm); } .vo-label { font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-tertiary); }
 .vo-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--ds-space-xs); }
 .vo-grid button { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; border-radius: var(--ds-radius-md); border: var(--ds-border-width) solid transparent; color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
