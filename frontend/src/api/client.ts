@@ -3,12 +3,12 @@ import type {
   ApplyAIActionNoteReq, BatchMutationResp, BootstrapDTO, BridgeStatusDTO, CapturePrefsDTO, CaptureStatusDTO,
   CopyRefReq, CopyRefResp, CorruptStateDTO, CreateNoteReq, CreateWorkspaceMountReq, DeleteItemsReq, DeleteItemsResp,
   DesktopIntegrationStatusDTO, EmbeddingStatusDTO, EnablePluginReq, ExportResultDTO, FileChangedEvent, FileDropPayload,
-  GetSimilarItemsReq, HotkeysPrefsDTO, IngestDroppedFilesReq, ItemDetailDTO, ItemGroupDTO, LineFilterEvent,
+  GetSimilarItemsReq, HotkeysPrefsDTO, ImportBookmarksContentReq, ImportBookmarksReq, ImportBookmarksResultDTO, IngestDroppedFilesReq, ItemDetailDTO, ItemGroupDTO, LineFilterEvent,
   MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, NotchEntryDescriptorDTO, NotchLinePrefsDTO, OpenItemReq,
   OpenPluginPageEvent, OverlayToastDTO, PaceChangedEvent, PluginInfoDTO, PluginPageCloseEvent, PluginPageResizeEvent, PluginSlotReq,
   PreferencesDTO, RelocateMountReq, RemoveTagReq, RenameItemReq, RenderMarkdownReq, RunAIActionReq, RunAIActionResp,
   SaveAIActionMarkdownReq, SaveCollectionReq, SaveTextFileReq, SearchReq, SearchResp, SetCaptureTakeoverReq,
-  SetMountPluginViewReq, SetOpenAtLoginReq, SetThumbPriorityReq, SetTierReq, SmartViewPreset,
+  SetMountPluginViewReq, SetOpenAtLoginReq, SetThumbPriorityReq, SetTierReq,
   TextFileDTO, TileSize, TileSkin, ToastActionEvent, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
 } from '../types/ipc'
 
@@ -40,7 +40,8 @@ export const EMPTY_PREFERENCES: PreferencesDTO = {
   displayName: '本地用户', initials: '', avatarTone: 'terracotta', email: '', role: '', bio: '',
   themePreset: 'warm_paper', primaryHex: '', surfaceHex: '', fontFamily: '', fontSizePx: 13,
   notchEnabled: true, notchHoverExpand: true, notchHoverDelayMs: 250, notchShowRecent: true, notchShowQuickText: true, notchShowOrganize: true,
-  defaultDropMountUid: '', lastWorkspaceDir: '', appVersion: '', smartViews: [],
+  defaultDropMountUid: '', lastWorkspaceDir: '', appVersion: '',
+  collectionPlatforms: [],
   notchLine: structuredClone(EMPTY_NOTCH_LINE), availableNotchEntries: [],
   capture: { autoTakeover: true, allowOverrideCustom: false },
   hotkeys: { quickSearch: { enabled: true, accelerator: 'CmdOrCtrl+Shift+K' }, quickNote: { enabled: true, accelerator: 'CmdOrCtrl+Shift+N' }, toggleNotch: { enabled: true, accelerator: 'CmdOrCtrl+Shift+L' } },
@@ -69,8 +70,6 @@ function normalizeClientHotkeys(raw: HotkeysPrefsDTO | null | undefined): Hotkey
   return { quickSearch: norm(raw?.quickSearch, def.quickSearch), quickNote: norm(raw?.quickNote, def.quickNote), toggleNotch: norm(raw?.toggleNotch, def.toggleNotch) }
 }
 export const normalizeCapturePrefs = (c: CapturePrefsDTO | null | undefined): CapturePrefsDTO => ({ autoTakeover: c?.autoTakeover ?? true, allowOverrideCustom: c?.allowOverrideCustom ?? false })
-export const normalizeSmartViews = (views: readonly SmartViewPreset[] | null | undefined): SmartViewPreset[] =>
-  Array.isArray(views) ? views.map((v) => ({ ...v, exts: v.exts ?? [], tags: v.tags ?? [] })) : []
 export const normalizePlugins = (plugins: readonly PluginInfoDTO[] | null | undefined): PluginInfoDTO[] =>
   Array.isArray(plugins) ? plugins.map((p) => ({
     ...p, permissions: p.permissions ?? [], grantedPermissions: p.grantedPermissions ?? [], warnings: p.warnings ?? [],
@@ -106,7 +105,6 @@ export const assetryClient = {
     return { itemId: raw.itemId ?? req.itemId, root: raw.root ?? { type: 'root', children: [] } }
   },
   async watchDocument(itemId: string) { if (isDesktopConnected()) await callVoid('WatchDocument', '监听文档变化', itemId) },
-  async saveSmartViews(views: SmartViewPreset[]) { return normalizeSmartViews(await callDesktop<SmartViewPreset[]>('SaveSmartViews', '保存智能视图', normalizeSmartViews(views))) },
   readTextFile: (itemId: string) => callDesktop<TextFileDTO>('ReadTextFile', '读取文档正文', itemId),
   saveTextFile: (req: SaveTextFileReq) => callDesktop<TextFileDTO>('SaveTextFile', '保存文档正文', req),
   saveTextFileCopy: (req: SaveTextFileReq) => callDesktop<TextFileDTO>('SaveTextFileCopy', '另存文档副本', req),
@@ -126,6 +124,9 @@ export const assetryClient = {
   saveCollectionToAsset: (req: SaveCollectionReq) => callDesktop<BatchMutationResp>('SaveCollectionToAsset', '转存为资产', req),
   exportCollectionsMarkdown: () => callDesktop<ExportResultDTO>('ExportCollectionsMarkdown', '导出收藏夹'),
   exportMetadataJSON: () => callDesktop<ExportResultDTO>('ExportMetadataJSON', '导出元数据'),
+  openExternalUrl: (url: string) => callVoid('OpenExternalURL', '打开外部网页', url),
+  pickAndImportBookmarks: (req: ImportBookmarksReq = {}) => callDesktop<ImportBookmarksResultDTO>('PickAndImportBookmarks', '选择并导入收藏夹文件', req),
+  importBookmarksContent: (req: ImportBookmarksContentReq) => callDesktop<ImportBookmarksResultDTO>('ImportBookmarksContent', '导入收藏链接', req),
   pickDirectory: (title = '选择文件夹') => callDesktop<string>('PickDirectory', title, title),
   addMount: (req: AddMountReq) => callDesktop<MountDTO>('AddMount', '挂载文件夹', req),
   createWorkspaceMount: (req: CreateWorkspaceMountReq) => callDesktop<MountDTO>('CreateWorkspaceMount', '新建文件夹', req),
@@ -144,9 +145,9 @@ export const assetryClient = {
   revokeAllPairings: () => callVoid('RevokeAllPairings', '撤销全部配对'),
   async getPreferences(): Promise<PreferencesDTO> {
     const raw = await callDesktop<PreferencesDTO>('GetPreferences', '读取界面偏好')
-    return { ...EMPTY_PREFERENCES, ...raw, smartViews: normalizeSmartViews(raw.smartViews), notchLine: normalizeNotchLine(raw.notchLine), availableNotchEntries: raw.availableNotchEntries ?? [], capture: normalizeCapturePrefs(raw.capture), hotkeys: normalizeClientHotkeys(raw.hotkeys as HotkeysPrefsDTO | null | undefined) }
+    return { ...EMPTY_PREFERENCES, ...raw, collectionPlatforms: Array.isArray(raw.collectionPlatforms) ? raw.collectionPlatforms : [], notchLine: normalizeNotchLine(raw.notchLine), availableNotchEntries: raw.availableNotchEntries ?? [], capture: normalizeCapturePrefs(raw.capture), hotkeys: normalizeClientHotkeys(raw.hotkeys as HotkeysPrefsDTO | null | undefined) }
   },
-  savePreferences: (req: PreferencesDTO) => callDesktop<PreferencesDTO>('SavePreferences', '保存界面偏好', { ...req, notchLine: normalizeNotchLine(req.notchLine), availableNotchEntries: req.availableNotchEntries ?? [], hotkeys: normalizeClientHotkeys(req.hotkeys) }),
+  savePreferences: (req: PreferencesDTO) => callDesktop<PreferencesDTO>('SavePreferences', '保存界面偏好', { ...req, collectionPlatforms: Array.isArray(req.collectionPlatforms) ? req.collectionPlatforms : undefined, notchLine: normalizeNotchLine(req.notchLine), availableNotchEntries: req.availableNotchEntries ?? [], hotkeys: normalizeClientHotkeys(req.hotkeys) }),
   getAISettings: () => callDesktop<AISettingsResp>('GetAISettings', '读取模型与规则'),
   saveAISettings: (req: AISettings) => callVoid('SaveAISettings', '保存模型与规则', req),
   testAIProvider: (provider: AIProvider, model: string) => callDesktop<string>('TestAIProvider', '测试模型连通性', { provider, model }),

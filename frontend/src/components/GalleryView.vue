@@ -204,7 +204,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
   </div>
 </template>
 <style scoped>
-.gallery-scroller { flex: 1; min-height: 0; overflow-y: auto; padding-top: 16px; background: var(--ds-background-primary); position: relative; }
+.gallery-scroller { flex: 1; min-height: 0; overflow-y: auto; padding-top: 16px; padding-bottom: 16px; background: var(--ds-background-primary); position: relative; }
 .gallery-canvas { position: relative; min-width: 0; contain: layout; }
 .asset-card { position: absolute; inset: 0 auto auto 0; cursor: default; user-select: none; outline-offset: 4px; contain: layout style; }
 .card-media { position: relative; overflow: hidden; contain: layout style paint; border-radius: var(--ds-radius-xl); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }

@@ -35,6 +35,11 @@ body { margin: 0; width: 360px; background: var(--bg); color: var(--text); font:
 .icon-btn:hover, .btn-secondary:hover:not(:disabled), .btn-ghost:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .link-btn { border: none; background: none; padding: 0; color: var(--accent); font-size: 12px; cursor: pointer; } .link-btn:hover { text-decoration: underline; }
 .folder-tag { max-width: 160px; padding: 4px 8px; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; }
+.clip-title-group { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.platform-chips { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
+.platform-chip { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-muted); padding: 4px 8px; font-size: 12px; cursor: pointer; transition: border-color 120ms ease, color 120ms ease; }
+.platform-chip:hover { border-color: var(--accent); color: var(--accent); }
+.platform-chip.is-current { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .btn-group { display: flex; gap: 8px; } .btn-group .btn { flex: 1 1 0; }
 .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .stat-cell { background: var(--surface); border-radius: var(--radius-sm); padding: 8px 4px; align-items: center; gap: 4px; }

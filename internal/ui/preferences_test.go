@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"assetry/internal/core/model"
 	"assetry/internal/facade"
 )
 
@@ -322,5 +323,58 @@ func TestSmartViewsLegacyJSONCompatAndAtomicSave(t *testing.T) {
 	dto := (&AppController{prefs: reloaded, prefsInitialized: true}).preferencesToFacadeDTO()
 	if len(dto.SmartViews) != 2 || dto.SmartViews[0].MountUID != "MNT1" {
 		t.Fatalf("PreferencesDTO 透出智能视图不符：%+v", dto.SmartViews)
+	}
+}
+
+func TestCollectionPlatformsPersistAndSyncActiveModel(t *testing.T) {
+	t.Cleanup(model.ResetActivePlatforms)
+	prefsPath := filepath.Join(t.TempDir(), "assetry", "preferences.json")
+	ctrl, _ := newUITestController(t)
+	ctrl.setPreferencesPath(prefsPath)
+	_ = ctrl.loadPreferencesFromPath()
+
+	dto := ctrl.preferencesToFacadeDTO()
+	var next []facade.CollectionPlatformDTO
+	for _, p := range dto.CollectionPlatforms {
+		if p.ID == "douyin" {
+			p.Enabled = false
+		}
+		if p.ID == "xiaohongshu" {
+			p.Enabled = true
+		}
+		next = append(next, p)
+	}
+	next = append(next, facade.CollectionPlatformDTO{
+		ID:          "custom_v2ex",
+		Label:       "V2EX",
+		Hosts:       []string{"https://www.V2EX.com/go/create"},
+		BookmarkURL: "v2ex.com/my/topics",
+		Enabled:     true,
+		Builtin:     false,
+	})
+	saved := ctrl.applyFacadePreferencesDTO(facade.PreferencesDTO{CollectionPlatforms: next})
+	ctrl.flushPreferences()
+
+	if got := model.PlatformForURL("https://www.douyin.com/video/1"); got != "" {
+		t.Fatalf("停用内置平台后不应再归入收藏夹，got=%q", got)
+	}
+	if got := model.PlatformForURL("https://www.xiaohongshu.com/explore/1"); got != "xiaohongshu" {
+		t.Fatalf("启用内置平台小红书未生效，got=%q", got)
+	}
+	if got := model.PlatformForURL("https://sub.v2ex.com/t/42"); got != "custom_v2ex" {
+		t.Fatalf("自定义域名平台未同步到 model，got=%q", got)
+	}
+	reloaded, err := LoadPreferences(prefsPath)
+	if err != nil {
+		t.Fatalf("重载偏好失败: %v", err)
+	}
+	var foundCustom bool
+	for _, p := range reloaded.CollectionPlatforms {
+		if p.ID == "custom_v2ex" {
+			foundCustom = p.Enabled && len(p.Hosts) == 1 && p.Hosts[0] == "v2ex.com" && p.BookmarkURL == "https://v2ex.com/my/topics"
+		}
+	}
+	if !foundCustom || len(saved.CollectionPlatforms) != len(reloaded.CollectionPlatforms) {
+		t.Fatalf("自定义收藏夹平台落盘重载不符: %+v", reloaded.CollectionPlatforms)
 	}
 }

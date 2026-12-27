@@ -1,13 +1,78 @@
-import type { KindGroup, MountDTO, SmartViewPreset } from '../types/ipc'
+import type { CollectionPlatformDTO, KindGroup, MountDTO } from '../types/ipc'
 
 export const KIND_GROUP_OPTIONS: ReadonlyArray<{ value: KindGroup; label: string }> = [
   { value: '', label: '全部类型' }, { value: 'image', label: '图片' }, { value: 'video', label: '视频' },
   { value: 'audio', label: '音频' }, { value: 'document', label: '文档' }, { value: 'code', label: '代码' }, { value: 'other', label: '其他' },
 ]
-export const PLATFORM_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: '', label: '全部平台' }, { value: 'x', label: 'X' }, { value: 'zhihu', label: '知乎' },
-  { value: 'bilibili', label: 'B站' }, { value: 'youtube', label: 'YouTube' }, { value: 'douyin', label: '抖音' },
+export const DEFAULT_COLLECTION_PLATFORMS: ReadonlyArray<CollectionPlatformDTO> = [
+  { id: 'x', label: 'X', hosts: ['x.com', 'twitter.com'], bookmarkUrl: 'https://x.com/i/bookmarks', enabled: true, builtin: true },
+  { id: 'zhihu', label: '知乎', hosts: ['zhihu.com', 'zhuanlan.zhihu.com'], bookmarkUrl: 'https://www.zhihu.com/collections', enabled: true, builtin: true },
+  { id: 'bilibili', label: 'B站', hosts: ['bilibili.com', 'b23.tv'], bookmarkUrl: 'https://space.bilibili.com', enabled: true, builtin: true },
+  { id: 'youtube', label: 'YouTube', hosts: ['youtube.com', 'youtu.be'], bookmarkUrl: 'https://www.youtube.com/feed/playlists', enabled: true, builtin: true },
+  { id: 'douyin', label: '抖音', hosts: ['douyin.com', 'iesdouyin.com'], bookmarkUrl: 'https://www.douyin.com/user/self?showTab=favorite_collection', enabled: true, builtin: true },
+  { id: 'xiaohongshu', label: '小红书', hosts: ['xiaohongshu.com', 'xhslink.com'], bookmarkUrl: 'https://www.xiaohongshu.com', enabled: false, builtin: true },
+  { id: 'github', label: 'GitHub', hosts: ['github.com', 'gist.github.com'], bookmarkUrl: 'https://github.com/stars', enabled: false, builtin: true },
+  { id: 'reddit', label: 'Reddit', hosts: ['reddit.com'], bookmarkUrl: 'https://www.reddit.com', enabled: false, builtin: true },
+  { id: 'weibo', label: '微博', hosts: ['weibo.com', 'weibo.cn'], bookmarkUrl: 'https://weibo.com/fav', enabled: false, builtin: true },
+  { id: 'douban', label: '豆瓣', hosts: ['douban.com'], bookmarkUrl: 'https://www.douban.com', enabled: false, builtin: true },
 ]
+
+export function normalizePlatformHostInput(raw: string): string {
+  const t = (raw || '').trim()
+  if (!t || /\s/.test(t)) return ''
+  try {
+    const u = new URL(t.includes('://') ? t : `https://${t}`)
+    const h = u.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '')
+    return h.includes('.') ? h : ''
+  } catch {
+    return ''
+  }
+}
+
+export function normalizeCollectionPlatforms(raw: readonly CollectionPlatformDTO[] | null | undefined): CollectionPlatformDTO[] {
+  const byId = new Map<string, CollectionPlatformDTO>()
+  const list: readonly CollectionPlatformDTO[] = Array.isArray(raw) ? raw : []
+  for (const item of list) {
+    const id = (item?.id || '').trim().toLowerCase()
+    if (id) byId.set(id, item)
+  }
+  const out: CollectionPlatformDTO[] = []
+  const seen = new Set<string>()
+  for (const def of DEFAULT_COLLECTION_PLATFORMS) {
+    seen.add(def.id)
+    const saved = byId.get(def.id)
+    if (saved) {
+      const hosts = [...new Set([...def.hosts, ...(saved.hosts ?? []).map(normalizePlatformHostInput).filter(Boolean)])]
+      out.push({
+        id: def.id,
+        label: (saved.label || def.label).trim() || def.label,
+        hosts,
+        bookmarkUrl: (saved.bookmarkUrl || def.bookmarkUrl || '').trim(),
+        enabled: Boolean(saved.enabled),
+        builtin: true,
+      })
+    } else {
+      out.push({ ...def, hosts: [...def.hosts] })
+    }
+  }
+  for (const item of list) {
+    const id = (item?.id || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '').replace(/^[-_]+|[-_]+$/g, '')
+    const label = (item?.label || '').trim()
+    if (!id || !label || seen.has(id)) continue
+    const hosts = [...new Set((item.hosts ?? []).map(normalizePlatformHostInput).filter(Boolean))]
+    if (!hosts.length) continue
+    seen.add(id)
+    let bm = (item.bookmarkUrl || '').trim()
+    if (bm && !/^https?:\/\//i.test(bm)) bm = `https://${bm}`
+    out.push({ id, label, hosts, bookmarkUrl: bm, enabled: Boolean(item.enabled), builtin: false })
+  }
+  return out
+}
+
+export function buildPlatformNavOptions(platforms: readonly CollectionPlatformDTO[] | null | undefined): Array<{ value: string; label: string; bookmarkUrl?: string }> {
+  const list = normalizeCollectionPlatforms(platforms).filter((p) => p.enabled)
+  return [{ value: '', label: '全部平台' }, ...list.map((p) => ({ value: p.id, label: p.label, bookmarkUrl: p.bookmarkUrl }))]
+}
 const KIND_LABELS: Record<string, string> = { image: '图片', video: '视频', audio: '音频', pdf: 'PDF', doc: '文档', text: '文本', code: '代码', web: '网页', link: '链接', note: '笔记', archive: '压缩包' }
 const cleanExt = (ext?: string) => (ext || '').replace(/^\./, '').toLowerCase()
 const pad2 = (n: number) => String(n).padStart(2, '0')
@@ -55,9 +120,11 @@ export function formatDateTime(iso: string): string {
 }
 export function extractDomain(rawUrl: string): string {
   if (!rawUrl) return ''
-  try { return new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`).hostname.replace(/^www\./, '') } catch { return rawUrl }
+  return normalizePlatformHostInput(rawUrl) || rawUrl
 }
 export const isMountWritable = (mount: MountDTO | undefined | null) => Boolean(mount && mount.state === 'online' && mount.capability === 'read_write')
+export const writableAssetMounts = (mounts: readonly MountDTO[]) => mounts.filter((m) => m.kind !== 'system_collections' && isMountWritable(m))
+export const parseTagInput = (raw: string): string[] => [...new Set(raw.split(/[,，\s]+/).map((s) => s.trim().replace(/^#/, '')).filter(Boolean))]
 export const previewImageUrl = (item: { kind: string; thumbUrl: string; mediaUrl: string }) => item.thumbUrl || (item.kind === 'image' ? item.mediaUrl : '')
 export const itemIsReadOnly = (item: { mountUid: string; space: string } | undefined | null, mounts: MountDTO[], libraryReadOnly: boolean) =>
   !item || libraryReadOnly ? true : item.space === 'collection' ? false : !isMountWritable(mounts.find((m) => m.uid === item.mountUid))
@@ -70,16 +137,3 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   document.body.appendChild(ta); ta.select()
   try { return document.execCommand('copy') } finally { document.body.removeChild(ta) }
 }
-
-const SMART_VIEWS_STORAGE_KEY = 'assetry.vue.smartViews.v1', SMART_VIEWS_MIGRATED_KEY = `${SMART_VIEWS_STORAGE_KEY}.migrated-v2`
-export function loadSmartViews(): SmartViewPreset[] {
-  try {
-    const raw = window.localStorage.getItem(SMART_VIEWS_STORAGE_KEY); if (!raw) return []
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter((i): i is SmartViewPreset => Boolean(i) && typeof i.id === 'string' && typeof i.name === 'string') : []
-  } catch { return [] }
-}
-export const saveSmartViews = (presets: SmartViewPreset[]) => { try { window.localStorage.setItem(SMART_VIEWS_STORAGE_KEY, JSON.stringify(presets)) } catch {} }
-export const smartViewsMigrationDone = () => { try { return window.localStorage.getItem(SMART_VIEWS_MIGRATED_KEY) === '1' } catch { return false } }
-export const markSmartViewsMigrated = () => { try { window.localStorage.setItem(SMART_VIEWS_MIGRATED_KEY, '1') } catch {} }
-export const clearStoredSmartViews = () => { try { window.localStorage.removeItem(SMART_VIEWS_STORAGE_KEY) } catch {} }

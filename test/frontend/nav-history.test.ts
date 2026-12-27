@@ -44,7 +44,7 @@ test('useNavHistory：前进/回退、去重与新分支截断', () => {
   assert.equal(fwd?.scope, 'collections')
 
   // 在中间位置导航到新页会截断前进栈
-  h.push(makeEntry({ rail: 'folders', scope: 'mount', mountUid: 'm-1' }))
+  h.push(makeEntry({ rail: 'library', scope: 'mount', mountUid: 'm-1' }))
   assert.equal(h.canForward.value, false)
   assert.equal(h.stack.value.length, 3)
   assert.equal(h.current.value?.mountUid, 'm-1')

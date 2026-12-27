@@ -132,12 +132,6 @@ export function useSearchState(options: SearchStateOptions) {
   }
   const toggleItem = (arr: { value: string[] }, v: string) => { arr.value = arr.value.includes(v) ? arr.value.filter((x) => x !== v) : [...arr.value, v] }
   const toggleColor = (c: string) => { if (!c) selectedColors.value = []; else toggleItem(selectedColors, c) }
-  const toggleAssetsOnly = () => {
-    if (activeScope.value === 'assets') { activeScope.value = 'all'; assetsOnly.value = false }
-    else if (activeScope.value === 'all') { activeScope.value = 'assets'; assetsOnly.value = false }
-    else assetsOnly.value = !assetsOnly.value
-    void searchNow()
-  }
   const toggleExt = (ext: string) => { toggleItem(selectedExts, ext); void searchNow() }
   const toggleTag = (tag: string) => { toggleItem(selectedTags, tag); void searchNow() }
   const clearFilters = () => { query.value = ''; kindGroup.value = ''; selectedExts.value = []; selectedTags.value = []; selectedColors.value = []; assetsOnly.value = false; activeSubPath.value = ''; void searchNow() }
@@ -146,6 +140,6 @@ export function useSearchState(options: SearchStateOptions) {
     activeScope, activeMountUid, activeSubPath, activePlatform, assetsOnly, query, semanticEnabled, kindGroup, selectedExts, selectedTags, selectedColors, sortBy, scopePinned,
     loading, groups, total, revision, nextOffset, loadingMore, availableExts, topTags, isCrossLibrarySearch, hasActiveFilters,
     buildSearchReq, currentQueryKey, invalidateSearch, runSearch, requestSearch, scheduleSearch, submitHybridSearch, cancelPendingHybridSearch, searchNow, refreshSearch, loadMore,
-    toggleColor, toggleAssetsOnly, toggleExt, toggleTag, clearFilters, disposeSearchTimers: cancelPendingHybridSearch,
+    toggleColor, toggleExt, toggleTag, clearFilters, disposeSearchTimers: cancelPendingHybridSearch,
   }
 }

@@ -1,11 +1,11 @@
 'use strict';
 (() => {
-  const IDS = ['librarySubtitle','statusPill','refreshBtn','rateLimitBanner','rateLimitCountdown','rateLimitReason','feedbackBanner','feedbackText','disconnectBtn','pairArea','pairHint','pairBtn','portForm','portInput','savePortBtn','autoPortBtn','folderTag','xTabHint','openBookmarksBtn','incrementalSyncBtn','fullSyncBtn','stopSyncBtn','statInserted','statUpdated','statSkipped','statFailed','syncMessage','resetStatsBtn','clipPageBtn','shortcutKey'];
+  const IDS = ['librarySubtitle','statusPill','refreshBtn','rateLimitBanner','rateLimitCountdown','rateLimitReason','feedbackBanner','feedbackText','disconnectBtn','pairArea','pairHint','pairBtn','portForm','portInput','savePortBtn','autoPortBtn','folderTag','xTabHint','openBookmarksBtn','incrementalSyncBtn','fullSyncBtn','stopSyncBtn','statInserted','statUpdated','statSkipped','statFailed','syncMessage','resetStatsBtn','matchedPlatformTag','platformChips','clipPageBtn','shortcutKey'];
   const el = Object.fromEntries(IDS.map((id) => [id, document.getElementById(id)]));
   const LIB_STATUS_PILL = { token_invalid: ['令牌失效', 'status-error'], ready: ['已就绪', 'status-ready'], unmounted: ['库未挂载', 'status-warn'], read_only: ['库只读', 'status-warn'], disconnected: ['库离线', 'status-error'] };
   const LIB_FEEDBACK = { unmounted: ['warn', 'assetry 尚未挂载资产库，请先在桌面端选择库文件夹'], read_only: ['warn', 'assetry 资产库当前为只读状态，无法写入新条目'], disconnected: ['error', 'assetry 资产库当前离线，请检查磁盘或目录状态'] };
   let currentState = null, isPairing = false, countdownTimer = null;
-  const tabInfo = { tabId: null, isXBookmarks: false, folderName: '', scrollActive: false, scrollMode: 'incremental' };
+  const tabInfo = { tabId: null, url: '', host: '', isXBookmarks: false, folderName: '', scrollActive: false, scrollMode: 'incremental' };
   const send = (msg) => chrome.runtime.sendMessage(msg);
   const fmtSec = (sec) => { const n = Math.max(0, Math.floor(sec)); return `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`; };
   const withBusy = async (btn, fn) => { btn.disabled = true; try { return await fn(); } finally { btn.disabled = false; } };
@@ -48,8 +48,39 @@
     el.statSkipped.textContent = String(sync.skipped || 0); el.statFailed.textContent = String(sync.failed || 0);
     el.syncMessage.textContent = sync.message || '等待捕获 X 书签数据…'; el.syncMessage.title = sync.message || '';
   }
+  function matchPlatformForHost(platforms, host) {
+    if (!host || !Array.isArray(platforms)) return null;
+    const h = host.toLowerCase();
+    for (const p of platforms) {
+      const hosts = Array.isArray(p?.hosts) ? p.hosts : [];
+      if (hosts.some((c) => { const l = String(c || '').toLowerCase().trim(); return l && (h === l || h.endsWith('.' + l)); })) return p;
+    }
+    return null;
+  }
+  function renderPlatformsSection(state) {
+    const platforms = Array.isArray(state?.lastStatus?.platforms) ? state.lastStatus.platforms : [];
+    const matched = matchPlatformForHost(platforms, tabInfo.host);
+    if (el.matchedPlatformTag) {
+      el.matchedPlatformTag.classList.toggle('hidden', !matched);
+      if (matched) { el.matchedPlatformTag.textContent = matched.label || matched.id; el.matchedPlatformTag.title = `当前页将自动归入收藏夹 · ${matched.label || matched.id}`; }
+    }
+    if (el.clipPageBtn) el.clipPageBtn.textContent = matched ? `收集到 ${matched.label || matched.id}` : '收集此页';
+    if (!el.platformChips) return;
+    el.platformChips.textContent = '';
+    const jumpable = platforms.filter((p) => p && typeof p.bookmark_url === 'string' && /^https?:\/\//i.test(p.bookmark_url));
+    el.platformChips.classList.toggle('hidden', jumpable.length === 0);
+    for (const p of jumpable) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `platform-chip${matched?.id === p.id ? ' is-current' : ''}`;
+      btn.textContent = `${p.label || p.id} ↗`;
+      btn.title = `打开 ${p.label || p.id} 收藏夹页面`;
+      btn.addEventListener('click', async () => { await chrome.tabs.create({ url: p.bookmark_url }); window.close(); });
+      el.platformChips.appendChild(btn);
+    }
+  }
   function renderAll(state) {
-    currentState = state; renderStatus(state); renderRateLimit(state.rateLimit); renderSyncSection(state);
+    currentState = state; renderStatus(state); renderRateLimit(state.rateLimit); renderSyncSection(state); renderPlatformsSection(state);
     const s = state.lastStatus || {}, fb = state.lastFeedback, libNotice = s.bridgeOnline && s.paired ? LIB_FEEDBACK[s.libraryStatus] : null;
     if (fb?.text && Date.now() - Number(fb.at || 0) < 15000) showFb(fb.level, fb.text);
     else if (s.errorMessage) showFb('error', s.errorMessage);
@@ -61,6 +92,8 @@
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); if (!tab?.id) return;
       tabInfo.tabId = tab.id; const url = tab.url || '';
+      tabInfo.url = url;
+      try { tabInfo.host = url ? new URL(url).hostname.toLowerCase().replace(/\.$/, '') : ''; } catch (_) { tabInfo.host = ''; }
       if (!/^https:\/\/(x|twitter)\.com\//.test(url)) return Object.assign(tabInfo, { isXBookmarks: false, folderName: '', scrollActive: false });
       const ping = await chrome.tabs.sendMessage(tab.id, { type: 'PING_X_TAB' }).catch(() => null);
       Object.assign(tabInfo, ping?.ok ? { isXBookmarks: Boolean(ping.isBookmarksPage), folderName: ping.folderName || '', scrollActive: Boolean(ping.scrollActive), scrollMode: ping.scrollMode || 'incremental' } : { isXBookmarks: /^https:\/\/(x|twitter)\.com\/i\/bookmarks(?:\/|$|\?)/.test(url), folderName: '', scrollActive: false });

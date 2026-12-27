@@ -14,7 +14,7 @@ function inferPos(el: HTMLElement): TooltipPos {
   const declared = el.dataset.tooltipPos
   if (declared === 'right' || declared === 'bottom' || declared === 'top' || declared === 'left') return declared
   if (el.closest('.primary-rail')) return 'right'
-  if (el.closest('.topbar, .inspector-head, .dlg-head, .settings-top')) return 'bottom'
+  if (el.closest('.topbar, .inspector-head, .dlg-head, .panel-head')) return 'bottom'
   return 'top'
 }
 
@@ -67,6 +67,7 @@ async function showFor(el: HTMLElement) {
   const preferred = inferPos(el)
   pos.value = preferred
   visible.value = true
+  try { tipRef.value?.showPopover?.() } catch {}
   await nextTick()
   if (activeEl !== el || !tipRef.value) return
   place(el, tipRef.value, preferred)
@@ -75,6 +76,7 @@ async function showFor(el: HTMLElement) {
 function hide() {
   activeEl = null
   visible.value = false
+  try { tipRef.value?.hidePopover?.() } catch {}
 }
 
 function findTarget(node: EventTarget | null): HTMLElement | null {
@@ -140,6 +142,7 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div
       ref="tipRef"
+      popover="manual"
       class="ds-icon-tooltip"
       :class="[`is-${pos}`, { 'is-open': visible }]"
       :style="{ left: `${coords.left}px`, top: `${coords.top}px` }"
@@ -151,6 +154,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .ds-icon-tooltip {
   position: fixed;
+  inset: auto;
+  margin: 0;
+  border: 0;
   z-index: 260;
   padding: var(--ds-space-xs) var(--ds-space-md);
   border-radius: var(--ds-radius-md);

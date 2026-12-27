@@ -316,12 +316,22 @@ func (b *bridgeBackend) hooks() (h bridgeIngestHooks) {
 func (b *bridgeBackend) LibraryStatus(call *bridge.Call) (bridge.StatusPayload, error) {
 	var payload bridge.StatusPayload
 	err := b.ctrl.runBridgeOnMainErr(call, func() error {
+		specs := model.AllPlatforms()
+		platforms := make([]bridge.PlatformEntry, 0, len(specs))
+		for _, s := range specs {
+			platforms = append(platforms, bridge.PlatformEntry{
+				ID:          s.ID,
+				Label:       s.DisplayName,
+				Hosts:       append([]string(nil), s.Hosts...),
+				BookmarkURL: s.BookmarkURL,
+			})
+		}
 		if b.ctrl.store == nil {
-			payload = bridge.StatusPayload{LibraryStatus: string(model.BridgeLibraryUnmounted)}
+			payload = bridge.StatusPayload{LibraryStatus: string(model.BridgeLibraryUnmounted), Platforms: platforms}
 			return nil
 		}
 		status, name := b.ctrl.store.BridgeStatus()
-		payload = bridge.StatusPayload{LibraryStatus: string(status), LibraryName: name}
+		payload = bridge.StatusPayload{LibraryStatus: string(status), LibraryName: name, Platforms: platforms}
 		return nil
 	})
 	return payload, err

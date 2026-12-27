@@ -51,9 +51,16 @@ type ClipRequest struct {
 	ImageBytes                                        []byte
 	Ctx                                               context.Context
 }
+type PlatformEntry struct {
+	ID          string   `json:"id"`
+	Label       string   `json:"label"`
+	Hosts       []string `json:"hosts"`
+	BookmarkURL string   `json:"bookmark_url,omitempty"`
+}
 type StatusPayload struct {
-	LibraryStatus string `json:"library_status"`
-	LibraryName   string `json:"library_name"`
+	LibraryStatus string          `json:"library_status"`
+	LibraryName   string          `json:"library_name"`
+	Platforms     []PlatformEntry `json:"platforms,omitempty"`
 }
 type QuotedTweet struct {
 	URL          string `json:"url"`

@@ -546,3 +546,37 @@ test('自动检测解锁发现', async () => {
   assert.equal(bg.storage.data.assetry_port_locked, false);
   assert.equal(bg.storage.data.assetry_port, 41629);
 });
+
+test('checkBridgeStatus 同步桌面端已启用的内置与自定义域名平台列表', async () => {
+  const extId = 'a'.repeat(32);
+  const token = 'platform-sync-token';
+  const bg = loadBackground({
+    storage: { assetry_port: 41627, assetry_token: token, assetry_port_locked: true }
+  });
+  const platforms = [
+    { id: 'x', label: 'X', hosts: ['x.com', 'twitter.com'], bookmark_url: 'https://x.com/i/bookmarks' },
+    { id: 'custom_v2ex', label: 'V2EX', hosts: ['v2ex.com'], bookmark_url: 'https://www.v2ex.com/my/topics' }
+  ];
+  bg.sandbox.fetch = makePortRoutingFetch(
+    {
+      41627: async (url) => {
+        if (url.includes('/v1/health')) {
+          return jsonResponse(200, { app: 'assetry', protocol: 'v1', auth_proof: makeHealthProof(token, extId, url) });
+        }
+        if (url.includes('/v1/status')) {
+          return jsonResponse(200, { library_status: 'ready', library_name: '测试库', platforms });
+        }
+        throw new Error(`未预期的路径: ${url}`);
+      }
+    },
+    async () => {
+      throw new Error('ECONNREFUSED');
+    }
+  );
+
+  const status = await bg.runAsync('checkBridgeStatus()');
+  assert.equal(status.bridgeOnline, true);
+  assert.equal(status.paired, true);
+  assert.deepEqual(status.platforms, platforms);
+  assert.deepEqual(bg.storage.data.assetry_last_status.platforms, platforms);
+});

@@ -304,8 +304,8 @@ test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项
   assert.match(railHtml, /<button[^>]*class="[^"]*\bis-active\b[^"]*"[^>]*aria-label="资产库"/)
   assert.match(railHtml, /aria-label="收藏夹"/)
   assert.ok(!railHtml.includes('aria-label="文件夹"'), '主级 Rail 不应再重复包含文件夹 Tab')
+  assert.ok(!railHtml.includes('aria-label="标签"'), '标签已并入资产库次级面板，主级 Rail 不应再单独占栏')
   assert.match(railHtml, /aria-label="同步刷新"/)
-  assert.match(railHtml, /aria-label="标签"/)
   assert.match(railHtml, /aria-label="扩展"/)
   assert.match(railHtml, /class="rail-dot"/)
   assert.ok(!railHtml.includes('待整理'), '主级 Rail 不应包含待整理')
@@ -317,7 +317,10 @@ test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项
       { uid: 'm-1', name: '收件箱', rootPath: '/tmp/inbox', kind: 'system_inbox', capability: 'read_write', state: 'online', itemCount: 2, viewMode: 'gallery', isSystem: true },
     ],
     tags: [{ tag: '设计', count: 2 }],
-    smartViews: [{ id: 'sv-1', name: '常用图', query: '', kindGroup: 'image', exts: [], tags: [] }],
+    platforms: [
+      { id: 'x', label: 'X', hosts: ['x.com'], bookmarkUrl: 'https://x.com/i/bookmarks', enabled: true, builtin: true },
+      { id: 'custom_v2ex', label: 'V2EX', hosts: ['v2ex.com'], bookmarkUrl: 'https://v2ex.com', enabled: true, builtin: false },
+    ],
     activeScope: 'assets',
     activeMountUid: '',
     activeSubPath: '',
@@ -334,15 +337,14 @@ test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项
   assert.match(libraryHtml, /class="panel-title"[^>]*>资产库<\/span>/)
   assert.ok(!libraryHtml.includes('待整理'), '次级资产库面板不应包含待整理')
   assert.ok(!libraryHtml.includes('>资产<'), '次级资产库面板不应包含重复的「资产」行')
-  assert.match(libraryHtml, /智能视图/)
-  assert.match(libraryHtml, /新建智能视图/)
+  assert.ok(!libraryHtml.includes('智能视图'), '智能视图已彻底移除')
+  assert.ok(!libraryHtml.includes('tree-toggle'), '文件夹行不再保留 > 折叠箭头以保证同级图标竖向对齐')
   assert.match(libraryHtml, /收件箱/)
   assert.match(libraryHtml, /添加文件夹/)
+  assert.match(libraryHtml, /aria-label="标签"/)
+  assert.match(libraryHtml, /无标签/)
+  assert.match(libraryHtml, /设计/)
   assert.match(libraryHtml, /class="row-count"[^>]*>3<\/span>/)
-
-  const tagsHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'tags' }))
-  assert.match(tagsHtml, /class="panel-title"[^>]*>标签<\/span>/)
-  assert.match(tagsHtml, /设计/)
 
   const extHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'extensions' }))
   assert.match(extHtml, /class="panel-title"[^>]*>扩展<\/span>/)
@@ -350,13 +352,14 @@ test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项
 
   const collectionsHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'collections', activeScope: 'collections' }))
   assert.match(collectionsHtml, /class="panel-title"[^>]*>收藏夹<\/span>/)
+  assert.match(collectionsHtml, /aria-label="平台与收藏导入"/)
+  assert.match(collectionsHtml, /aria-label="导出 Markdown"/)
   assert.match(collectionsHtml, /全部平台/)
+  assert.match(collectionsHtml, /V2EX/)
 
   const TopToolbar = await loadSSRComponent('components/TopToolbar.vue')
   const toolbarHtml = await renderToString(vue.createSSRApp(TopToolbar, {
-    scopeTitle: '资产', total: 36, scope: 'assets', assetsOnly: false, query: '',
-    kindGroup: '', scopePinned: false, scopePillLabel: '', activeSubPath: '',
-    selectedExts: [], selectedTags: [], inspectorOpen: false, loading: false, readOnly: false, sidebarOpen: true,
+    query: '', kindGroup: '', inspectorOpen: false, readOnly: false, sidebarOpen: true,
   }))
   assert.match(toolbarHtml, /<button[^>]*class="[^"]*\bsidebar-toggle\b[^"]*"/)
   assert.match(toolbarHtml, /<h1[^>]*>assetry<\/h1>/)
@@ -364,8 +367,55 @@ test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项
   assert.match(toolbarHtml, /aria-label="后退"/)
   assert.match(toolbarHtml, /aria-label="前进"/)
   assert.match(toolbarHtml, /class="[^"]*\bsemantic-toggle\b/)
+  assert.ok(!toolbarHtml.includes('仅看精选'), '顶栏不应再包含重复跳转的仅看精选入口')
+  assert.ok(!toolbarHtml.includes('存视图'), '顶栏不应再包含智能视图入口')
   assert.match(railHtml, /data-tooltip="assetry"/)
   assert.match(railHtml, /data-tooltip="资产库"/)
   assert.match(railHtml, /data-tooltip="设置"/)
   assert.ok(!railHtml.includes('⌘,'))
+})
+
+test('CollectionsFeed 与 PlatformManagerModal：无重复顶栏、摘要正文展示、无图隐藏空框及平台管理渲染', async () => {
+  await renderWithMinimalDom(async () => {
+    const CollectionsFeed = await loadSSRComponent('components/CollectionsFeed.vue')
+    const feedHtml = await renderToString(vue.createSSRApp(CollectionsFeed, {
+      groups: [{
+        key: 'col-1',
+        memberCount: 1,
+        hasVideo: false,
+        tags: ['x-bookmark'],
+        displayTitle: '用 Gemini 迭代调整生成高审美官网',
+        cover: {
+          id: '201', uid: 'uid-201', title: '用 Gemini 迭代调整生成高审美官网', kind: 'link', ext: '',
+          sizeBytes: 0, pixelWidth: 0, pixelHeight: 0, aspectRatio: 1,
+          mountUid: '', space: 'collection', assetTier: 'source', tierLocked: false,
+          sourceUrl: 'https://x.com/demo/status/1', createdAt: '2026-12-03T00:00:00Z', updatedAt: '2026-12-03T00:00:00Z',
+          mediaUrl: '', thumbUrl: '',
+          ocrStatus: 'none', missing: false, blurhash: '', dominantColors: [],
+          previewText: '昨天分享的 Gemini 生成的官网很多人都来问怎么做的，整理了一篇案例与提示词拆解。',
+          hoverHtmlUrl: '',
+        },
+      }],
+      selectedIds: new Set(['201']),
+      primarySelectedId: '201',
+      loading: false,
+      mounts: [],
+      libraryReadOnly: false,
+    }))
+    assert.ok(!feedHtml.includes('feed-tools'), '收藏夹内容区不应重复渲染顶部平台工具栏')
+    assert.match(feedHtml, /class="post-excerpt"[^>]*>昨天分享的 Gemini 生成的官网/)
+    assert.ok(!feedHtml.includes('class="post-thumb"'), '无真实图片或视频的收藏卡不应渲染右侧空灰占位框')
+    assert.match(feedHtml, /transform:translate\(20px,\s*16px\)/, '首张卡片应预留 16px 顶边距避免选中态被上边界截断')
+
+    const PlatformManagerModal = await loadSSRComponent('components/PlatformManagerModal.vue')
+    const modalHtml = await renderToString(vue.createSSRApp(PlatformManagerModal, {
+      open: true,
+      platforms: [],
+      libraryReadOnly: false,
+    }))
+    assert.match(modalHtml, /平台与收藏导入/)
+    assert.match(modalHtml, /内置平台/)
+    assert.match(modalHtml, /自定义域名平台/)
+    assert.match(modalHtml, /导入浏览器书签 \/ 收藏夹/)
+  })
 })

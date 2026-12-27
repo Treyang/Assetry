@@ -60,7 +60,7 @@ onBeforeUnmount(() => { disposed = true; seq++; window.clearTimeout(revealTimer)
     <TransitionGroup v-if="!collapsed" id="rediscover-cards" name="rediscover" tag="div" class="rediscover-cards" :class="{ 'ds-stagger': initialReveal }">
       <article v-for="g in visibleItems" :key="g.key || g.cover.id" class="rediscover-card">
         <button type="button" class="rediscover-main" @click="emit('select', g.cover.id)"><span class="rediscover-thumb"><HeldStripImage v-if="previewImageUrl(g.cover)" :cover="g.cover" /><IconSvg v-else name="file-text" /></span><span class="rediscover-copy"><strong>{{ g.displayTitle || g.cover.title || '未命名条目' }}</strong><time :datetime="g.cover.createdAt">{{ formatTimeShort(g.cover.createdAt) }}</time></span></button>
-        <button type="button" class="rediscover-dismiss" :disabled="dismissing === g.cover.id" :aria-label="`关闭重温：${g.displayTitle || g.cover.title}`" @click="dismiss(g)"><IconSvg name="close" /></button>
+        <button type="button" class="rediscover-dismiss" :disabled="dismissing === g.cover.id" :aria-label="`关闭重温：${g.displayTitle || g.cover.title}`" data-tooltip="关闭重温" @click="dismiss(g)"><IconSvg name="close" /></button>
       </article>
     </TransitionGroup>
     <span v-if="loading" class="sr-only" role="status">正在读取每日重温</span>

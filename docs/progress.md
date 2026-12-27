@@ -1,6 +1,6 @@
 # assetry · 进度总览
 
-**更新**：2026-12-24　**整体进度**：v0.1/v0.2 主体代码与 006–024 均已合入 `main`（本地 MCP 仍按拍板延后）
+**更新**：2026-12-27　**整体进度**：v0.1/v0.2 主体代码与 006–024 均已合入 `main`；`feat/kubai-line-icons` 分支完成 Kubai 利落图标体系、主次极简收口与收藏夹自定义平台/书签导入（本地 MCP 仍按拍板延后）
 
 ## 一、怎么看（状态约定）
 
@@ -29,6 +29,7 @@
 | 13. 022 工程还债：四大巨石拆解、调度治理与零依赖前端组件回归 | `[x]` 已完成（已合入 `main`） | `022-engineering-debt-refactor.md` | 2026-12-19 已合入 `main` 并清理特性分支：拆解 `core/store.go`（→5 文件）、`facade`（→6 文件并移除 `extended.go`，38 回调收口为 6 组 Hook）、`ui/app.go`（→`queues.go` 泛型统一 5 队列 + `mount_scan.go`）、`App.vue`（→3 个 Composable）；落地 Swift 池高优抢占车道（实时搜索/可见缩略图插队）与聚焦扫描跳过已健康监听挂载；补齐零新增依赖的 Composable 响应式与全仓 21 个 `.vue` 编译/SSR 渲染回归测试（前端单测增至 77 项）、`smoke-test.sh` 五阶段隔离实机 GUI 冒烟及顶栏搜索框弹性宽度优化；校准 `AGENTS.md` 与 `vision-and-architecture.md` 工程基线 |
 | 14. 023 本地 macOS `.app` 打包、开机静默常驻与全局快捷键 | `[x]` 已完成（已合入 `main`） | `023-macos-app-bundle-launch-hotkeys.md` | 2026-12-19 已合入 `main` 并清理特性分支：落地 `scripts/package-app.sh`（内嵌 `assetry-ocr-helper`、SHA-256 校验 `libSqlitecore.dylib`、原生矢量 `AppIcon.icns` 与 ad-hoc 签名）并实机安装验收 `/Applications/Assetry.app`；接入 `mygo` 单实例锁、开机静默驻留顶部刘海（`SMAppService` 登录项）与 3 项可配置全局快捷键（默认 `⌘⇧K` 快搜 / `⌘⇧N` 快记 / `⌘⇧L` 挂线）；设置页「通用」新增常驻与快捷键配置区，前端回归增至 80 项，`verify.sh` 11 步 + `-race` + 实机截图验收全绿；后续补齐根目录 MIT `LICENSE`，打包随附 `LICENSE.txt` 与 `ThirdPartyNotices.txt` 并逐字节校验 |
 | 15. 024 Tendedero 形态挂线重做（去刘海化与原生挂线动效） | `[x]` 已完成（含后续精修） | `024-tendedero-clothesline-redesign.md` | 2026-12-19–20 完成主体重做与二轮精修：彻底移除黑刘海壳与收起药丸，1:1 复刻抛物线挂绳、顺绳落位、GPU SDF 无白边拉丝铝夹、Pin 绳结、同心圆角磨砂框、物理钟摆/微风与菜单栏图标；二轮精修落地挂线左右两区仅展示截图/录屏、双击截图直接弹出 `NonactivatingPanel` 高清放大浮窗（不跳主窗，支持 Esc/翻页/复制）、纯 Go 解析 `kMDItemScreenCaptureGlobalRect` 1:1 复刻 Tendedero 全屏 `0.65s` 30pt 上拱抛物线飞挂与 `520pt` 全屏下坠动画；`verify.sh` 全绿 + 隔离实机截图验收通过 |
+| 16. Kubai 利落图标体系、主次极简收口与收藏夹平台导入协同 | `[x]` 已完成（`feat/kubai-line-icons` 待合入） | — | 2026-12-27：69 个主窗图标 + 2 个内置插件 SVG 切换为 `kubai-line` `STYLES.crisp` 三档动态线宽与宿主联动悬停动效（保留 `logo`），全仓纯图标统一接入顶层 `IconTooltipHost` 悬停气泡；主次导航消除全部重复入口与重复顶栏/关闭叉号，标签并入资产库抽屉、文件夹去 `>` 箭头且同级图标共线对齐，设置页与收藏夹自适应铺满重排并根治首卡上边界截断；新增内置/自定义域名平台配置、书签 HTML/JSON/URL 导入及扩展 `/v1/status` 平台同步，并将界面/嵌入构建规范同步固化进 `AGENTS.md`、`verify.sh` 与前端防退化单测 |
 
 ## 三、下一步（待办板）
 

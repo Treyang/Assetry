@@ -46,15 +46,24 @@ type SmartViewPreset struct {
 	RelPath     string          `json:"rel_path,omitempty"`
 	CreatedAt   string          `json:"created_at,omitempty"`
 }
+type CollectionPlatformPref struct {
+	ID          string   `json:"id"`
+	Label       string   `json:"label"`
+	Hosts       []string `json:"hosts"`
+	BookmarkURL string   `json:"bookmark_url,omitempty"`
+	Enabled     bool     `json:"enabled"`
+	Builtin     bool     `json:"builtin"`
+}
 type UIPreferences struct {
-	Version                int               `json:"version"`
-	Account                AccountProfile    `json:"account"`
-	Appearance             AppearancePrefs   `json:"appearance"`
-	Notch                  NotchPrefs        `json:"notch"`
-	Capture                CapturePrefs      `json:"capture"`
-	Hotkeys                HotkeysPrefs      `json:"hotkeys"`
-	SmartViews             []SmartViewPreset `json:"smart_views,omitempty"`
-	LastWorkspaceParentDir string            `json:"last_workspace_parent_dir,omitempty"`
+	Version                int                      `json:"version"`
+	Account                AccountProfile           `json:"account"`
+	Appearance             AppearancePrefs          `json:"appearance"`
+	Notch                  NotchPrefs               `json:"notch"`
+	Capture                CapturePrefs             `json:"capture"`
+	Hotkeys                HotkeysPrefs             `json:"hotkeys"`
+	SmartViews             []SmartViewPreset        `json:"smart_views,omitempty"`
+	CollectionPlatforms    []CollectionPlatformPref `json:"collection_platforms,omitempty"`
+	LastWorkspaceParentDir string                   `json:"last_workspace_parent_dir,omitempty"`
 }
 type CapturePrefs struct {
 	AutoTakeover        bool `json:"auto_takeover"`
@@ -159,8 +168,72 @@ func normalizePreferences(p UIPreferences) UIPreferences {
 	when(p.Appearance.ShowCardTitles == nil, func() { p.Appearance.ShowCardTitles = boolPtr(true) })
 	p.Notch.HoverDelayMs, p.Notch.Style = clampOrd(p.Notch.HoverDelayMs, notchHoverDelayMinMs, notchHoverDelayMaxMs), "classic"
 	p.Notch.Line, p.Hotkeys, p.SmartViews = normalizeNotchLinePrefs(p.Notch.Line), normalizeHotkeysPrefs(p.Hotkeys), normalizeSmartViews(p.SmartViews)
+	p.CollectionPlatforms = normalizeCollectionPlatforms(p.CollectionPlatforms)
 	p.LastWorkspaceParentDir = strings.TrimSpace(p.LastWorkspaceParentDir)
 	return p
+}
+func normalizeCollectionPlatforms(in []CollectionPlatformPref) []CollectionPlatformPref {
+	catalog := model.BuiltinPlatformCatalog()
+	builtinByID := make(map[string]model.BuiltinPlatformOption, len(catalog))
+	for _, b := range catalog {
+		builtinByID[b.Spec.ID] = b
+	}
+	out := make([]CollectionPlatformPref, 0, max(len(catalog), len(in)))
+	seen := make(map[string]bool, len(catalog)+len(in))
+	// 先按内置顺序保留（以用户已存开关与可补充域名/书签页为准，缺失内置项补默认）
+	byInput := make(map[string]CollectionPlatformPref, len(in))
+	for _, item := range in {
+		id := strings.ToLower(strings.TrimSpace(item.ID))
+		if id != "" {
+			byInput[id] = item
+		}
+	}
+	for _, b := range catalog {
+		id := b.Spec.ID
+		seen[id] = true
+		if saved, ok := byInput[id]; ok {
+			hosts := dedupeStrings(append(append([]string(nil), b.Spec.Hosts...), saved.Hosts...), model.NormalizePlatformHost)
+			bm := firstNonEmpty(strings.TrimSpace(saved.BookmarkURL), b.Spec.BookmarkURL)
+			out = append(out, CollectionPlatformPref{ID: id, Label: firstNonEmpty(truncateRunes(strings.TrimSpace(saved.Label), 32), b.Spec.DisplayName), Hosts: hosts, BookmarkURL: bm, Enabled: saved.Enabled, Builtin: true})
+		} else {
+			out = append(out, CollectionPlatformPref{ID: id, Label: b.Spec.DisplayName, Hosts: append([]string(nil), b.Spec.Hosts...), BookmarkURL: b.Spec.BookmarkURL, Enabled: b.DefaultEnabled, Builtin: true})
+		}
+	}
+	// 再追加用户自定义平台（上限 40 个）
+	for _, item := range in {
+		id := sanitizePlatformID(item.ID)
+		label := truncateRunes(strings.TrimSpace(item.Label), 32)
+		if id == "" || label == "" || seen[id] {
+			continue
+		}
+		hosts := dedupeStrings(item.Hosts, model.NormalizePlatformHost)
+		if len(hosts) == 0 {
+			continue
+		}
+		seen[id] = true
+		bm := strings.TrimSpace(item.BookmarkURL)
+		if bm != "" && !strings.HasPrefix(bm, "http://") && !strings.HasPrefix(bm, "https://") {
+			bm = "https://" + bm
+		}
+		out = append(out, CollectionPlatformPref{ID: id, Label: label, Hosts: hosts, BookmarkURL: bm, Enabled: item.Enabled, Builtin: false})
+		if len(out) >= len(catalog)+40 {
+			break
+		}
+	}
+	return out
+}
+func sanitizePlatformID(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+		if b.Len() >= 32 {
+			break
+		}
+	}
+	return strings.Trim(b.String(), "-_")
 }
 func normalizeSmartViews(in []SmartViewPreset) []SmartViewPreset {
 	var out []SmartViewPreset
@@ -226,6 +299,7 @@ func (a *AppController) loadPreferencesFromPath() error {
 	}
 	prefs, err := LoadPreferences(p)
 	a.prefs, a.prefsInitialized = prefs, true
+	a.syncCollectionPlatformsFromPrefs()
 	withLock(&a.prefsMu, func() {
 		a.prefsNeedsCorruptBackup = err != nil
 		a.prefsLoadErr = pick(err != nil, func() string { return err.Error() }, func() string { return "" })()
@@ -236,7 +310,7 @@ func (a *AppController) preferencesToFacadeDTO() facade.PreferencesDTO {
 	a.ensurePrefs()
 	p := normalizePreferences(a.prefs)
 	px := clampOrd(int(p.Appearance.FontScale*fontSizeBasePx+0.5), fontSizeMinPx, fontSizeMaxPx)
-	return facade.PreferencesDTO{DisplayName: p.Account.DisplayName, Initials: p.Account.Initials, AvatarTone: p.Account.AvatarTone, Email: p.Account.Email, Role: p.Account.Role, Bio: p.Account.Bio, ThemePreset: p.Appearance.Preset, PrimaryHex: p.Appearance.PrimaryHex, SurfaceHex: p.Appearance.SurfaceHex, FontFamily: p.Appearance.FontFamily, FontSizePx: px, FontScale: p.Appearance.FontScale, ThemeMode: p.Appearance.ThemeMode, AccentTone: p.Appearance.AccentTone, AccentHex: p.Appearance.AccentHex, GridView: p.Appearance.GridView, GridDensity: float64Ptr(*p.Appearance.GridDensity), ShowCardTitles: boolPtr(p.Appearance.ShowCardTitles != nil && *p.Appearance.ShowCardTitles), NotchEnabled: p.Notch.Enabled, NotchHoverExpand: p.Notch.HoverExpand, NotchHoverDelayMs: p.Notch.HoverDelayMs, NotchShowRecent: p.Notch.ShowRecentShelf, NotchShowQuickText: p.Notch.ShowQuickText, NotchShowOrganize: p.Notch.ShowOrganizeHint, DefaultDropMountUID: p.Notch.DefaultDropMountUID, LastWorkspaceDir: p.LastWorkspaceParentDir, AppVersion: core.AppVersion, SmartViews: smartViewsToDTO(p.SmartViews), NotchLine: notchLineToDTO(p.Notch.Line), AvailableNotchEntries: a.availableNotchEntryDTOs(), Capture: &facade.CapturePrefsDTO{AutoTakeover: p.Capture.AutoTakeover, AllowOverrideCustom: p.Capture.AllowOverrideCustom}, Hotkeys: hotkeysToFacadeDTO(p.Hotkeys)}
+	return facade.PreferencesDTO{DisplayName: p.Account.DisplayName, Initials: p.Account.Initials, AvatarTone: p.Account.AvatarTone, Email: p.Account.Email, Role: p.Account.Role, Bio: p.Account.Bio, ThemePreset: p.Appearance.Preset, PrimaryHex: p.Appearance.PrimaryHex, SurfaceHex: p.Appearance.SurfaceHex, FontFamily: p.Appearance.FontFamily, FontSizePx: px, FontScale: p.Appearance.FontScale, ThemeMode: p.Appearance.ThemeMode, AccentTone: p.Appearance.AccentTone, AccentHex: p.Appearance.AccentHex, GridView: p.Appearance.GridView, GridDensity: float64Ptr(*p.Appearance.GridDensity), ShowCardTitles: boolPtr(p.Appearance.ShowCardTitles != nil && *p.Appearance.ShowCardTitles), NotchEnabled: p.Notch.Enabled, NotchHoverExpand: p.Notch.HoverExpand, NotchHoverDelayMs: p.Notch.HoverDelayMs, NotchShowRecent: p.Notch.ShowRecentShelf, NotchShowQuickText: p.Notch.ShowQuickText, NotchShowOrganize: p.Notch.ShowOrganizeHint, DefaultDropMountUID: p.Notch.DefaultDropMountUID, LastWorkspaceDir: p.LastWorkspaceParentDir, AppVersion: core.AppVersion, SmartViews: smartViewsToDTO(p.SmartViews), CollectionPlatforms: collectionPlatformsToDTO(p.CollectionPlatforms), NotchLine: notchLineToDTO(p.Notch.Line), AvailableNotchEntries: a.availableNotchEntryDTOs(), Capture: &facade.CapturePrefsDTO{AutoTakeover: p.Capture.AutoTakeover, AllowOverrideCustom: p.Capture.AllowOverrideCustom}, Hotkeys: hotkeysToFacadeDTO(p.Hotkeys)}
 }
 func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) facade.PreferencesDTO {
 	a.ensurePrefs()
@@ -259,18 +333,65 @@ func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) fac
 	when(!notchLineDTOIsZero(dto.NotchLine), func() { p.Notch.Line = notchLineFromDTO(dto.NotchLine) })
 	when(strings.TrimSpace(dto.LastWorkspaceDir) != "", func() { p.LastWorkspaceParentDir = dto.LastWorkspaceDir })
 	when(dto.SmartViews != nil, func() { p.SmartViews = smartViewsFromDTO(dto.SmartViews) })
+	when(dto.CollectionPlatforms != nil, func() { p.CollectionPlatforms = collectionPlatformsFromDTO(dto.CollectionPlatforms) })
 	when(dto.Capture != nil, func() {
 		p.Capture = CapturePrefs{AutoTakeover: dto.Capture.AutoTakeover, AllowOverrideCustom: dto.Capture.AllowOverrideCustom}
 	})
 	when(dto.Hotkeys != nil, func() { p.Hotkeys = hotkeysFromFacadeDTO(dto.Hotkeys) })
 	a.prefs = normalizePreferences(p)
+	a.syncCollectionPlatformsFromPrefs()
 	a.schedulePreferencesSave()
 	a.syncNotchVisibilityFromPrefs()
 	a.invalidateNotch()
 	a.syncCaptureTakeoverFromPrefs()
 	a.syncGlobalHotkeysFromPrefs()
 	a.emitPluginThemeToSlot()
+	a.notifyVueStateChanged("preferences")
 	return a.preferencesToFacadeDTO()
+}
+func (a *AppController) syncCollectionPlatformsFromPrefs() {
+	list := normalizeCollectionPlatforms(a.prefs.CollectionPlatforms)
+	specs := make([]model.PlatformSpec, 0, len(list))
+	for _, item := range list {
+		if item.Enabled {
+			specs = append(specs, model.PlatformSpec{
+				ID:          item.ID,
+				DisplayName: item.Label,
+				ShortLabel:  item.Label,
+				Hosts:       append([]string(nil), item.Hosts...),
+				BookmarkURL: item.BookmarkURL,
+			})
+		}
+	}
+	model.SetActivePlatforms(specs)
+}
+func collectionPlatformsToDTO(in []CollectionPlatformPref) []facade.CollectionPlatformDTO {
+	out := make([]facade.CollectionPlatformDTO, 0, len(in))
+	for _, item := range in {
+		out = append(out, facade.CollectionPlatformDTO{
+			ID:          item.ID,
+			Label:       item.Label,
+			Hosts:       append([]string(nil), item.Hosts...),
+			BookmarkURL: item.BookmarkURL,
+			Enabled:     item.Enabled,
+			Builtin:     item.Builtin,
+		})
+	}
+	return out
+}
+func collectionPlatformsFromDTO(in []facade.CollectionPlatformDTO) []CollectionPlatformPref {
+	out := make([]CollectionPlatformPref, 0, len(in))
+	for _, item := range in {
+		out = append(out, CollectionPlatformPref{
+			ID:          item.ID,
+			Label:       item.Label,
+			Hosts:       append([]string(nil), item.Hosts...),
+			BookmarkURL: item.BookmarkURL,
+			Enabled:     item.Enabled,
+			Builtin:     item.Builtin,
+		})
+	}
+	return out
 }
 func (a *AppController) applyFacadePreferencesDTOValidated(dto facade.PreferencesDTO) (facade.PreferencesDTO, error) {
 	if dto.Hotkeys != nil {

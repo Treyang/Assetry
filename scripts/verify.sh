@@ -152,6 +152,14 @@ console.log("前端运行时依赖守卫通过：dependencies 仅 vue");
 # 前端纯逻辑单测（017 M1-B）：分页去重/刷新窗口规划与瀑布流按列二分查找，零 npm 依赖直跑 node --test
 node --test test/frontend/
 CGO_ENABLED=0 go test -v ./frontend/...
+# 前端构建完成后重新编译 bin/assetry，确保 go:embed 始终嵌入最新 frontend/dist 静态产物（防旧前端滞留二进制）
+CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry
+LATEST_FE_JS="$(grep -oE 'index-[A-Za-z0-9_-]+\.js' frontend/dist/index.html | head -n 1)"
+if [[ -z "$LATEST_FE_JS" ]] || ! grep -a -q "$LATEST_FE_JS" bin/assetry; then
+    echo "go:embed 守卫失败：bin/assetry 未嵌入最新前端构建产物 ($LATEST_FE_JS)"
+    exit 1
+fi
+echo "go:embed 守卫通过：bin/assetry 已嵌入最新前端产物 $LATEST_FE_JS"
 
 echo "==> [守卫] internal/ui 异步收容守卫（非测试代码禁调同步文件收容接口）"
 # 013 P1：UI 非测试代码必须改用 BeginFileIngest / BeginImageBytesIngest 异步收容，

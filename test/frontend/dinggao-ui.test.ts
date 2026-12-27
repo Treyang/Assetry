@@ -64,6 +64,7 @@ test('前端源码无 <8px 硬编码圆角，且组件内无 550/650 非规范�
     'components/AssetTreeStage.vue', 'components/SidebarNav.vue', 'components/DocsWorkbench.vue',
     'components/ModalDialogs.vue', 'components/ContextMenu.vue', 'components/TopToolbar.vue',
     'components/MiniPopoverView.vue', 'components/RediscoverStrip.vue',
+    'components/PlatformManagerModal.vue', 'components/IconTooltipHost.vue',
   ]
   for (const rel of files) {
     const src = read(rel)
@@ -320,7 +321,7 @@ test('深色语义前景对比度、反色工具条、菜单图标保护、滑�
   assert.match(slider, /\.magnetic-slider-wrap\.is-dragging \.magnetic-fill \{ transition: none; \}/, '拖拽中滑条应 0ms 跟手，非拖拽时弹簧平滑归位')
 
   const toolbar = read('components/TopToolbar.vue')
-  assert.match(toolbar, /\[data-theme='dark'\] \.vo-switch/, '视图调节浮层开关深色关闭态应具备高对比轨道')
+  assert.ok(toolbar.includes('type="checkbox" role="switch"') && !toolbar.includes('vo-switch') && read('styles/ds/components.css').includes("[data-theme='dark'] input[type='checkbox'][role='switch']"), '视图调节浮层开关应复用全局原生 role="switch" 深色高对比轨道')
 
   const settings = read('components/SettingsModal.vue')
   assert.ok(settings.includes('accentDotCheckColor'), '仅高明度黄/青柠/金色强调点用深色勾，蓝/红/绿/紫保持通透纯白勾')

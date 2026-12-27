@@ -598,3 +598,15 @@ flowchart LR
   - 渲染三层描边 + 左右 8% 渐隐挂绳、Pin 区绳结与双绳尾、9×26pt 银色/深空灰拉丝铝夹、同心圆角（`16/12pt`）磨砂玻璃框与明暗自适应 `NoteSheet` 便签页（含惰性 1KiB 文本摘要缓存）；
   - 精确实现 `-2.5°~+2.5°` 确定性微倾、到达下落与解析解阻尼钟摆（`16°, k=46, c=2.6`）、周期错峰微风（`k=38, c=2.4`）、顶锚悬停 `1.035` 微抬、左上角 20×20 圆形磨砂角标（`×` 严守零 core 写入 / 解钉）、单击复制轻晃 `3°` + `✓ 已复制` 胶囊、弃置 520pt 立方加速下坠与空位保稳，以及超宽触控板沿绳横滚与边缘渐隐；
   - 拖入接收、收容整理（标签/备注/打开/撤回）与慢盘收容进度统一以轻量 `glass.Glass{Native: true}` 磨砂玻璃浮条呈现；新增 `internal/ui/tray.go` 纯 Go Retina 32×32 单色模板 PNG 菜单栏图标，并在设置页校准为「顶部挂线」。
+
+## 十六、Kubai 利落线性图标体系、主次极简界面收口与收藏夹平台协同（2026-12-27）
+
+- **Kubai 利落线性图标与宿主联动动效（`frontend/src/icons/`、`IconSvg.vue`、`IconTooltipHost.vue`、`internal/plugin/builtin/*/icons/`）**：
+  - 69 个主窗界面图标（`data.ts`，`logo` 原样独立保留）与内置插件 SVG（`diary.svg`、`note.svg`）统一采用 `kubai-line` `STYLES.crisp` 纯线性（`outline`、`currentColor`），按尺寸 `≤16→1.5` / `17–22→2` / `≥23→2.25` 动态切换三档真实线宽，`plus` 采用紧凑 `plus-small`；移植零运行时依赖 `motion.ts` 并将悬停触发热区扩展至所属按钮/链接/行/标题宿主，联动 `prefers-reduced-motion` 与 `data-motion-paused`；
+  - 顶层 `IconTooltipHost.vue`（`Teleport` + `popover="manual"` Top-Layer 提升 + 视口边缘翻转钳位）统一接管全仓纯图标按钮 `data-tooltip` 悬停气泡。
+- **主次抽屉极简架构与滚动边界防截断（`PrimaryRail.vue`、`SidebarNav.vue`、`TopToolbar.vue`、`SettingsModal.vue`、`CollectionsFeed.vue`、`InspectorPanel.vue`）**：
+  - 主级 Rail 收敛为「资产库 / 收藏夹 / 扩展」+ 左下角唯一同步刷新与设置入口；文件夹（去左侧 `>` 箭头、点击行即选目录并展开子目录）与标签（含无标签）统一归入「资产库」次级抽屉，所有同级行首图标共线竖向对齐；移除界面端智能视图与顶栏「仅看精选」等重复入口；
+  - 设置页、收藏夹流、扩展插件页与右侧检查器全面移除重复顶部标题栏、分割线与 `×` 关闭钮；设置页与收藏夹流默认 `width: 100%` 自适应铺满并随容器宽度自动重排列数与栅格，后端 `buildSummary` 回填帖子正文/摘要至 `previewText` 且无真实媒体时不渲染右侧空框；画廊与收藏夹滚动容器统一预留 `≥16px` 顶底内距防止首尾卡片选中环截断。
+- **收藏夹平台自定义、书签导入与扩展同步（`internal/core/model/platform.go`、`internal/ui/preferences.go`、`internal/facade/bookmarks_import.go`、`PlatformManagerModal.vue`、`browser-extension/`）**：
+  - 支持 10 个内置平台开关（默认启用 X/知乎/B站/YouTube/抖音，可选开启小红书/GitHub/Reddit/微博/豆瓣）与最多 40 个自定义域名平台持久化至 `preferences.json`，实时原子同步 `model.SetActivePlatforms` 并经 `/v1/status` 的 `platforms` 字段下发浏览器扩展弹窗（自动识别当前页归属平台并提供收藏页快捷跳转）；
+  - `facade` 新增 `ImportBookmarksContent` / `PickAndImportBookmarks` / `OpenExternalURL`，支持导入 Netscape 书签 HTML（保留目录层级为标签与 `<DD>` 备注）、JSON 与多行 Markdown/URL 列表，自动按已启用平台域名分流与规范化 URL 去重（扩展权限严守不变）。

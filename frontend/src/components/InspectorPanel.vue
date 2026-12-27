@@ -2,7 +2,7 @@
 import { computed, defineComponent, h, ref, watch } from 'vue'
 import type { CopyRefKind, ItemDetailDTO, ItemSummaryDTO, MountDTO, OpenAction } from '../types/ipc'
 import { assetryClient, isDesktopConnected } from '../api/client'
-import { copyToClipboard, extractDomain, formatBytes, formatDateTime, isEpubExt, isFontExt, kindDisplayLabel, kindPlaceholderIcon, previewImageUrl } from '../utils/format'
+import { copyToClipboard, extractDomain, formatBytes, formatDateTime, isEpubExt, isFontExt, kindDisplayLabel, kindPlaceholderIcon, parseTagInput, previewImageUrl, writableAssetMounts } from '../utils/format'
 import { decodeAudioPeaks } from '../utils/waveform'
 import { inspectorSectionHeight, type InspectorSectionOption } from '../utils/pluginSlot'
 import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
@@ -28,7 +28,7 @@ const titleDraft = ref(''), noteDraft = ref(''), newTag = ref(''), renameDraft =
 const showOcr = ref(false), showSummary = ref(true), activeMemberId = ref(''), saveTarget = ref(''), openSectionKey = ref('')
 watch(() => Boolean(openSectionKey.value), (open) => emit('plugin-section-open', open), { immediate: true })
 watch(() => props.item, (item) => { titleDraft.value = item.title; noteDraft.value = item.note; renameDraft.value = item.title; activeMemberId.value = item.id; renameOpen.value = false; showOcr.value = false; showSummary.value = true }, { immediate: true })
-const writableMounts = computed(() => props.mounts.filter((m) => m.state === 'online' && m.capability === 'read_write' && m.kind !== 'system_collections'))
+const writableMounts = computed(() => writableAssetMounts(props.mounts))
 const activeMember = computed<ItemSummaryDTO>(() => props.item.members.find((m) => m.id === activeMemberId.value) ?? props.item)
 const activeMemberIndex = computed(() => Math.max(0, props.item.members.findIndex((m) => m.id === activeMember.value.id)))
 const previewTextExcerpt = computed(() => {
@@ -63,8 +63,8 @@ const commitTitle = () => { if (!props.isReadOnly && titleDraft.value.trim() !==
 const commitNote = () => { if (!props.isReadOnly && noteDraft.value !== props.item.note) emit('update-meta', { itemId: props.item.id, note: noteDraft.value }) }
 function submitTag() {
   if (props.isReadOnly) return
-  const tags = newTag.value.split(/[,，\s]+/).map((p) => p.trim().replace(/^#/, '')).filter(Boolean)
-  for (const tag of [...new Set(tags)]) emit('add-tag', { itemId: props.item.id, tag })
+  const tags = parseTagInput(newTag.value)
+  for (const tag of tags) emit('add-tag', { itemId: props.item.id, tag })
   if (tags.length) newTag.value = ''
 }
 async function runBusy(fn: () => Promise<void>, fallback: string) {
@@ -87,7 +87,7 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
 </script>
 <template>
   <aside class="inspector" aria-label="条目检查器">
-    <header class="inspector-head"><h2 class="inspector-title">详情</h2>
+    <header class="inspector-head">
       <div class="inspector-head-actions" role="toolbar" aria-label="条目快捷操作">
         <button v-if="item.space !== 'collection'" type="button" class="icon-btn head-action" :class="{ 'is-active': item.assetTier === 'asset' }" :disabled="isReadOnly" :aria-pressed="item.assetTier === 'asset'" :data-tooltip="item.assetTier === 'asset' ? '取消精选' : '标为精选'" :aria-label="item.assetTier === 'asset' ? '取消精选' : '标为精选'" @click="emit('toggle-tier', { itemId: item.id, tier: item.assetTier === 'asset' ? 'source' : 'asset' })"><IconSvg name="spark" :size="16" /></button>
         <button type="button" class="icon-btn head-action" data-tooltip="默认 App 打开" aria-label="默认 App 打开" @click="emit('open-item', { itemId: item.id, action: 'default' })"><IconSvg name="external" :size="16" /></button>
@@ -96,7 +96,6 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
         <CopyMorphButton label="复制路径" icon="copy" :icon-size="16" icon-only button-class="icon-btn head-action" :action="() => copyRefValue('path')" />
         <CopyMorphButton label="复制 Markdown 链接" icon="link" :icon-size="16" icon-only button-class="icon-btn head-action" :action="() => copyRefValue('markdown')" />
         <button type="button" class="icon-btn head-action is-danger" :disabled="isReadOnly" data-tooltip="移入废纸篓" aria-label="移入废纸篓" @click="emit('delete-item', item.id)"><IconSvg name="trash" :size="16" /></button>
-        <span class="head-divider" aria-hidden="true" /><button type="button" class="icon-btn head-action" data-tooltip="关闭检查器" aria-label="关闭检查器" @click="emit('close')"><IconSvg name="close" :size="16" /></button>
       </div>
     </header>
     <div class="inspector-body scroller" data-scroll-fade>
@@ -104,7 +103,7 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
         <button type="button" class="preview-box" aria-label="快速预览当前条目" @click="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><HeldInspectorImage v-if="previewUrl && !activeMember.hoverHtmlUrl" :member="activeMember" /><iframe v-else-if="activeMember.hoverHtmlUrl" class="preview-html" :src="activeMember.hoverHtmlUrl" sandbox="allow-scripts" loading="lazy" referrerpolicy="no-referrer" tabindex="-1" aria-hidden="true" /><div v-else-if="previewTextExcerpt" class="preview-text-excerpt"><p>{{ previewTextExcerpt }}</p></div><div v-else class="preview-fallback"><IconSvg :name="kindPlaceholderIcon(item.kind, item.ext)" :size="28" /><span>{{ kindDisplayLabel(item.kind, item.ext) }}</span><small>{{ item.relativePath }}</small></div><span class="preview-hint">快速预览</span></button>
         <div v-if="activeMember.kind === 'audio'" class="audio-preview"><div v-if="audioPeaks.length" class="waveform-bars" aria-hidden="true"><span v-for="(peak, i) in audioPeaks" :key="i" :style="{ height: `${Math.max(8, Math.round(peak * 100))}%` }" /></div><audio v-if="activeMember.mediaUrl" controls preload="none" :src="activeMember.mediaUrl" aria-label="音频播放器" /></div>
         <div v-if="item.members.length > 1" class="member-switcher"><button type="button" class="icon-btn" aria-label="上一项" data-tooltip="上一项" @click="selectMember(-1)"><IconSvg name="chevron-left" /></button><span class="member-position">{{ activeMemberIndex + 1 }} / {{ item.members.length }}</span><button type="button" class="icon-btn" aria-label="下一项" data-tooltip="下一项" @click="selectMember(1)"><IconSvg name="chevron-right" /></button></div>
-        <div v-if="item.members.length > 1" class="member-strip" role="group" aria-label="切换组内图片"><button v-for="(m, i) in item.members" :key="m.id" type="button" :class="{ 'is-active': activeMember.id === m.id }" :aria-label="`查看第 ${i + 1} 项：${m.title}`" :aria-pressed="activeMember.id === m.id" @click="activeMemberId = m.id"><img v-if="previewImageUrl(m)" :src="previewImageUrl(m)" :alt="m.title" decoding="async" /><IconSvg v-else name="file-text" /></button></div>
+        <div v-if="item.members.length > 1" class="member-strip" role="group" aria-label="切换组内图片"><button v-for="(m, i) in item.members" :key="m.id" type="button" :class="{ 'is-active': activeMember.id === m.id }" :aria-label="`查看第 ${i + 1} 项：${m.title}`" :data-tooltip="`第 ${i + 1} 项`" :aria-pressed="activeMember.id === m.id" @click="activeMemberId = m.id"><img v-if="previewImageUrl(m)" :src="previewImageUrl(m)" :alt="m.title" decoding="async" /><IconSvg v-else name="file-text" /></button></div>
       </section>
       <button v-if="item.missing" type="button" class="btn btn-subtle relink-btn" :disabled="isReadOnly" @click="relink"><IconSvg name="relink" />重新关联缺失文件</button>
       <section v-if="item.space === 'collection'" class="inspector-section collection-save"><div class="collection-save-controls"><select v-model="saveTarget" aria-label="转存目标" :disabled="libraryReadOnly"><option value="" disabled>转存到文件夹…</option><option v-for="m in writableMounts" :key="m.uid" :value="m.uid">{{ m.name }}</option></select><button type="button" class="btn btn-subtle" :disabled="libraryReadOnly || !writableMounts.length" @click="submitSaveToAsset">转存</button></div></section>
@@ -125,13 +124,10 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
 </template>
 <style scoped>
 .inspector { container-type: inline-size; width: 100%; min-width: 0; height: 100%; background: var(--ds-background-secondary); display: flex; flex-direction: column; min-height: 0; }
-.inspector-head { height: var(--window-header-height, 48px); padding: 0 8px 0 12px; display: flex; align-items: center; gap: 6px; flex-shrink: 0; border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); user-select: none; -webkit-app-region: drag; }
-.inspector-title { margin: 0; font-size: var(--ds-text-small); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-secondary); white-space: nowrap; flex-shrink: 0; }
-.inspector-head-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; min-width: 0; }
+.inspector-head { height: var(--window-header-height, 40px); padding: 0 12px; display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-shrink: 0; border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); user-select: none; }
+.inspector-head-actions { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .head-action { width: 28px; height: 28px; min-width: 28px; min-height: 28px; border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); flex-shrink: 0; }
 .head-action.is-danger:hover:not(:disabled) { background: var(--ds-danger-tint); color: var(--ds-danger-foreground); }
-.head-divider { width: 1px; height: 14px; margin: 0 3px; background: var(--ds-border-subtle); flex-shrink: 0; }
-@container (max-width: 286px) { .inspector-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } .inspector-head-actions { width: 100%; margin-left: 0; } .head-divider { margin-left: auto; } }
 .inspector-body { flex: 1; overflow-y: auto; min-height: 0; padding: 12px 16px 20px; display: flex; flex-direction: column; gap: 16px; }
 .preview-section { flex: none; display: flex; flex-direction: column; gap: var(--ds-space-xs); container-type: inline-size; }
 .preview-box { position: relative; width: 100%; height: 172px; border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-elevated); border-radius: var(--ds-radius-xl); overflow: hidden; display: grid; place-items: center; }
@@ -147,7 +143,7 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
 .preview-box:hover .preview-hint, .preview-box:focus-visible .preview-hint { opacity: 1; }
 .member-switcher { display: flex; flex-shrink: 0; justify-content: center; align-items: center; gap: var(--ds-space-xs); }
 .member-position { min-width: 40px; font-size: var(--ds-text-mini); font-variant-numeric: tabular-nums; color: var(--ds-foreground-secondary); text-align: center; }
-.member-strip { display: flex; gap: var(--ds-space-xs); overflow-x: auto; padding: 2px; }
+.member-strip { display: flex; gap: var(--ds-space-xs); overflow-x: auto; padding: 4px; }
 .member-strip button { width: 36px; height: 36px; flex: none; border-radius: var(--ds-radius-md); overflow: hidden; border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-surface-primary); display: grid; place-items: center; color: var(--ds-accent); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .member-strip button.is-active { border-color: var(--ds-accent); outline: 1px solid var(--ds-accent); } .member-strip img { width: 100%; height: 100%; object-fit: cover; }
 .inspector-section { display: flex; flex-direction: column; gap: 6px; }

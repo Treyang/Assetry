@@ -333,6 +333,8 @@ func (s *Service) buildSummary(st *core.LibraryStore, item model.AssetItem) Item
 	}
 	if item.Kind == model.AssetKindNote {
 		dto.PreviewText = truncatePreviewText(item.Note, 300)
+	} else if excerpt := nonEmpty(strings.TrimSpace(item.ExternalPostText), strings.TrimSpace(item.Note), strings.TrimSpace(item.AISummary)); excerpt != "" {
+		dto.PreviewText = truncatePreviewText(excerpt, 280)
 	}
 	ver := "?v=" + strconv.FormatInt(st.ItemMediaVersion(item), 10)
 	if absPath != "" {

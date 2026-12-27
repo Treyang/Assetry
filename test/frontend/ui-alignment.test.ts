@@ -1,12 +1,23 @@
 // 020 UI 对齐与卡面可视化回归：整数卡宽/列数迟滞、按钮居中、侧栏数字槽、图标去重影、文案收口。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { columnCountForWidthStable, layoutGallery, COLUMN_HYSTERESIS_PX } from '../../frontend/src/utils/gridLayout.ts'
 import { peaksFromSamples, clearAudioPeaksCache } from '../../frontend/src/utils/waveform.ts'
-import { isEpubExt, isFontExt, kindPlaceholderIcon } from '../../frontend/src/utils/format.ts'
+import {
+  buildPlatformNavOptions,
+  isEpubExt,
+  isFontExt,
+  kindPlaceholderIcon,
+  normalizeCollectionPlatforms,
+  normalizePlatformHostInput,
+  parseTagInput,
+  writableAssetMounts,
+} from '../../frontend/src/utils/format.ts'
+import { KUBAI_ICONS } from '../../frontend/src/icons/data.ts'
 
 const read = (rel: string) => readFileSync(new URL(`../../frontend/src/${rel}`, import.meta.url), 'utf8')
+const readRepo = (rel: string) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8')
 
 const sample = Array.from({ length: 24 }, (_, i) => ({
   id: `c${i}`, aspectRatio: [0.6, 1, 1.5, 2.2][i % 4], hasMedia: true,
@@ -99,7 +110,7 @@ test('双层侧栏（主级 Rail + 次一级卡片面板）与待整理功能已
   assert.match(vue, /\.panel-head \{[^}]*border-bottom: var\(--ds-border-width\) solid var\(--ds-border-subtle\);/, '次级面板应具备带底部分割线的固定标题栏')
   assert.match(vue, /\.row-count \{[^}]*font-variant-numeric: tabular-nums;/, '次级行右侧计数应等宽竖向对齐')
   assert.ok(!vue.includes('head-menu') && !vue.includes("select-scope', 'collections'"), '资产库次级面板不应包含重复的 ... 菜单和收藏夹行')
-  assert.ok(!vue.includes('nav-add-row') && vue.includes('class="section-add-btn"') && vue.includes('aria-label="新建智能视图"') && vue.includes('aria-label="添加文件夹"'), '次级面板应只保留分区/面板头右上角极简 + 入口，移除底部重复操作行')
+  assert.ok(!vue.includes('nav-add-row') && !vue.includes('智能视图') && !vue.includes('tree-toggle') && vue.includes('class="section-add-btn"') && vue.includes('aria-label="添加文件夹"') && vue.includes('aria-label="平台与收藏导入"') && vue.includes('aria-label="导出 Markdown"'), '次级面板应只保留头部极简图标入口并移除智能视图与文件夹 > 折叠箭头')
   assert.match(vue, /\.row-label \{[^}]*font-family: "PingFang SC"/, '中文标签用 CJK 字体栈防装饰字体度量漂移')
 
   const toolbar = read('components/TopToolbar.vue')
@@ -125,6 +136,15 @@ test('双层侧栏（主级 Rail + 次一级卡片面板）与待整理功能已
   assert.match(app, /selectedIds\.size > 1 && !pluginStageActive/, '扩展页打开时应隐藏批量操作条')
   assert.match(app, /viewMode\.value !== 'docs' && !pluginStageActive\.value/, '扩展页打开时应隐藏右侧检查器')
   assert.match(app, /class="plugin-page-stage"[\s\S]*?<\/section>\s*<AssetTreeStage v-else-if=/, '扩展页应与默认视图互斥渲染，禁止在下方漏出其他页面')
+  assert.ok(!app.includes('plugin-page-head'), '扩展内容区不应重复渲染次级侧栏标题与返回按钮')
+  const settingsSrc = read('components/SettingsModal.vue')
+  const settingsBodyRule = settingsSrc.match(/\.settings-body\s*\{[^}]*\}/)?.[0] ?? ''
+  assert.ok(!settingsSrc.includes('settings-top') && settingsBodyRule.includes('width: 100%') && !settingsBodyRule.includes('max-width'), '设置内容区应移除重复标题栏/关闭叉号并默认自适应铺满')
+  const feedSrc = read('components/CollectionsFeed.vue')
+  assert.ok(!feedSrc.includes('feed-tools') && !feedSrc.includes('760px'), '收藏夹内容区应移除重复平台标题栏并默认铺满画布')
+  const inspectorSrc = read('components/InspectorPanel.vue')
+  assert.ok(!inspectorSrc.includes('inspector-title') && !inspectorSrc.includes('关闭详情'), '右侧检查器顶栏仅保留快捷动作纯图标，移除详情标题与关闭叉号')
+  assert.ok(!toolbar.includes('仅看精选') && !toolbar.includes('assets-pill'), '顶栏应移除仅看精选重复入口')
 })
 
 test('021：设置导航左对齐成列、搜索框无占位文字且壳体防溢出', () => {
@@ -174,4 +194,93 @@ test('文案收口：自创词与长注释腔不再出现在界面文案中', ()
     const src = read(rel)
     for (const word of banned) assert.ok(!src.includes(word), `${rel} 不应包含「${word}」`)
   }
+})
+
+test('全仓纯图标按钮防漏测守卫：必须携带 data-tooltip 且禁叠原生 title', () => {
+  const copyMorph = read('components/CopyMorphButton.vue')
+  assert.ok(copyMorph.includes(':data-tooltip="iconOnly ?') && copyMorph.includes(':title="iconOnly ? undefined :'), 'CopyMorphButton iconOnly 模式须走 data-tooltip 且屏蔽原生 title')
+
+  const componentFiles = readdirSync(new URL('../../frontend/src/components', import.meta.url))
+    .filter((f) => f.endsWith('.vue') && f !== 'CopyMorphButton.vue')
+    .map((f) => `components/${f}`)
+  const vueFiles = ['App.vue', ...componentFiles]
+
+  let checkedCount = 0
+  for (const rel of vueFiles) {
+    const src = read(rel)
+    const tpl = src.match(/<template>([\s\S]*?)<\/template>/)?.[1] ?? ''
+    const buttonRe = /<button\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/button>/g
+    for (const m of tpl.matchAll(buttonRe)) {
+      const attrs = m[1]
+      const inner = m[2]
+      if (!inner.includes('<IconSvg')) continue
+      const visibleText = inner
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<IconSvg\b[\s\S]*?\/>/g, '')
+        .replace(/<span\b[^>]*class="[^"]*\b(?:sr-only|rail-dot)\b[^"]*"[^>]*>[\s\S]*?<\/span>/g, '')
+        .replace(/<span\b[^>]*class="[^"]*\brail-dot\b[^"]*"[^>]*\/>/g, '')
+        .replace(/<[^>]+>/g, '')
+        .trim()
+      if (visibleText !== '') continue
+      checkedCount++
+      assert.match(attrs, /\bdata-tooltip=/, `${rel} 中的纯图标按钮缺少 data-tooltip: <button${attrs}>`)
+      assert.doesNotMatch(attrs, /(?:^|\s):?title=/, `${rel} 中的纯图标按钮不应同时挂重叠原生 title: <button${attrs}>`)
+    }
+  }
+  assert.ok(checkedCount >= 25, `应扫描覆盖全仓纯图标按钮，实际扫描 ${checkedCount} 处`)
+})
+
+test('Kubai 利落图标防退化守卫：紧凑加号、宿主悬停热区与路径去重', () => {
+  const iconVue = read('components/IconSvg.vue')
+  assert.ok(iconVue.includes('HOST_SELECTOR') && iconVue.includes('root.closest(HOST_SELECTOR)'), 'IconSvg 动效热区必须扩大至按钮/行/标题宿主')
+  assert.ok(iconVue.includes('isHostDisabled()'), '禁用态宿主不得触发悬停动效')
+
+  assert.ok(KUBAI_ICONS.plus.s['2'].includes('M12 5L12 19M5 12L19 12') && !KUBAI_ICONS.plus.s['2'].includes('2.75'), 'plus 图标须保持紧凑 plus-small 比例，防止新建加号过大')
+  const entries = Object.entries(KUBAI_ICONS)
+  const uniquePaths = new Set(entries.map(([, v]) => v.s['2']))
+  assert.ok(uniquePaths.size >= entries.length - 1, `除 doc/file-text 同义别名外禁止图标路径重样，总数=${entries.length} 唯一=${uniquePaths.size}`)
+})
+
+test('极简架构与构建防退化守卫：首卡防截断、同级图标竖轴对齐、client 零相对导入与 verify 嵌入校验', () => {
+  const feed = read('components/CollectionsFeed.vue')
+  assert.match(feed, /const PAD_Y = 16\b/, 'CollectionsFeed 首张卡片须保留 >=16px 顶部安全边距防选中框截断')
+  const gallery = read('components/GalleryView.vue')
+  assert.match(gallery, /\.gallery-scroller \{[^}]*padding-top: 16px; padding-bottom: 16px;/, 'GalleryView 滚动容器须保留上下 16px 安全内距')
+  const docs = read('components/DocsWorkbench.vue')
+  assert.match(docs, /\.doc-row \{[^}]*outline-offset: -2px;/, 'DocsWorkbench 紧凑列表行须使用内缩焦点环防边缘截断')
+
+  const sidebar = read('components/SidebarNav.vue')
+  const navRowRule = sidebar.match(/\.nav-row\s*\{[^}]*\}/)?.[0] ?? ''
+  const rowMainRule = sidebar.match(/\.row-main\s*\{[^}]*\}/)?.[0] ?? ''
+  assert.ok(navRowRule.includes('padding: 0 var(--ds-space-sm)') && !rowMainRule.includes('padding'), '侧栏普通行与文件夹行首图标须共线竖向对齐，零额外左偏移')
+
+  const clientSrc = read('api/client.ts')
+  const runtimeRelativeImports = [...clientSrc.matchAll(/^\s*import\s+(?!type\b)[\s\S]*?from\s+['"]\.\.?\/[^'"]+['"]/gm)]
+  assert.equal(runtimeRelativeImports.length, 0, 'client.ts 严禁引入非 type 相对路径运行时导入以免破坏 node --test 直引')
+
+  const verifySh = readRepo('scripts/verify.sh')
+  const feBuildIdx = verifySh.indexOf('pnpm --dir frontend build')
+  const embedCheckIdx = verifySh.indexOf('LATEST_FE_JS=')
+  assert.ok(feBuildIdx > 0 && embedCheckIdx > feBuildIdx, 'verify.sh 必须在前端构建后重编并校验 bin/assetry 内嵌最新前端产物')
+})
+
+test('收藏夹平台归一化、标签切分与可写挂载过滤纯函数', () => {
+  assert.equal(normalizePlatformHostInput('https://www.V2EX.com/t/123'), 'v2ex.com')
+  assert.equal(normalizePlatformHostInput('invalid host'), '')
+  const list = normalizeCollectionPlatforms([
+    { id: 'douyin', label: '抖音', hosts: ['douyin.com'], enabled: false, builtin: true },
+    { id: 'custom_v2ex', label: 'V2EX', hosts: ['https://www.v2ex.com'], bookmarkUrl: 'v2ex.com/my/topics', enabled: true, builtin: false },
+  ])
+  assert.equal(list.find((p) => p.id === 'douyin')?.enabled, false)
+  const custom = list.find((p) => p.id === 'custom_v2ex')
+  assert.deepEqual(custom?.hosts, ['v2ex.com'])
+  assert.equal(custom?.bookmarkUrl, 'https://v2ex.com/my/topics')
+  const nav = buildPlatformNavOptions(list)
+  assert.ok(nav[0].value === '' && nav.some((n) => n.value === 'custom_v2ex') && !nav.some((n) => n.value === 'douyin'))
+  assert.deepEqual(parseTagInput('#设计, 灵感，#设计  AI '), ['设计', '灵感', 'AI'])
+  assert.equal(writableAssetMounts([
+    { uid: '1', name: '收件箱', rootPath: '/a', kind: 'system_inbox', defaultTier: 'source', template: 'general', viewMode: 'gallery', capability: 'read_write', state: 'online', isSystem: true, itemCount: 0 },
+    { uid: '2', name: '收藏媒体', rootPath: '/b', kind: 'system_collections', defaultTier: 'source', template: 'general', viewMode: 'gallery', capability: 'read_write', state: 'online', isSystem: true, itemCount: 0 },
+    { uid: '3', name: '离线盘', rootPath: '/c', kind: 'user', defaultTier: 'asset', template: 'general', viewMode: 'gallery', capability: 'read_write', state: 'offline', isSystem: false, itemCount: 0 },
+  ]).length, 1)
 })

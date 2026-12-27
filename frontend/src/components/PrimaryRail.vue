@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import IconSvg from './IconSvg.vue'
 
-export type RailSection = 'library' | 'collections' | 'tags' | 'extensions'
+export type RailSection = 'library' | 'collections' | 'extensions'
 
 defineProps<{
   activeSection: RailSection
@@ -57,18 +57,6 @@ const emit = defineEmits<{
         @click="emit('select-section', 'collections')"
       >
         <IconSvg name="bookmark" :size="16" />
-      </button>
-      <button
-        type="button"
-        role="tab"
-        class="rail-btn"
-        :class="{ 'is-active': !settingsOpen && !homeActive && activeSection === 'tags' }"
-        :aria-selected="!settingsOpen && !homeActive && activeSection === 'tags'"
-        aria-label="标签"
-        data-tooltip="标签"
-        @click="emit('select-section', 'tags')"
-      >
-        <IconSvg name="tag" :size="16" />
       </button>
       <button
         v-if="hasPlugins"

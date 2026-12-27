@@ -243,7 +243,7 @@ async function checkBridgeStatus(portOverride = null) {
   if (!paired) return saveBridgeStatus({ bridgeOnline: true, paired: false, libraryStatus: 'unpaired', checkedAt: Date.now(), errorMessage: '' });
   const lib = await bridgeFetch('/v1/status', { requireAuth: true, timeoutMs: 5000, context: 'status', portOverride: opts.portOverride });
   if (!lib.ok) { const inv = [401, 403].includes(lib.status); return saveBridgeStatus({ bridgeOnline: lib.status !== 0, paired: !inv, libraryStatus: lib.status === 0 ? 'offline_app' : inv ? 'token_invalid' : 'error', checkedAt: Date.now(), errorMessage: lib.error }); }
-  return saveBridgeStatus({ bridgeOnline: true, paired: true, libraryStatus: String(lib.data?.library_status || lib.data?.status || 'ready').toLowerCase(), libraryName: typeof lib.data?.library_name === 'string' ? lib.data.library_name : '', checkedAt: Date.now(), errorMessage: '' });
+  return saveBridgeStatus({ bridgeOnline: true, paired: true, libraryStatus: String(lib.data?.library_status || lib.data?.status || 'ready').toLowerCase(), libraryName: typeof lib.data?.library_name === 'string' ? lib.data.library_name : '', platforms: Array.isArray(lib.data?.platforms) ? lib.data.platforms : [], checkedAt: Date.now(), errorMessage: '' });
 }
 async function pairWithDesktop() {
   const { port } = await getConfig(), health = await bridgeFetch('/v1/health', { requireAuth: false, timeoutMs: 4000, context: 'health' });

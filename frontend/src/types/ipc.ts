@@ -69,13 +69,17 @@ export interface RelocateMountReq { mountUid: string; newPath: string }
 export interface CorruptStateDTO { isActive: boolean; errorText: string; latestBackupPath: string; readOnlyMode: boolean }
 export interface PendingPairDTO { extensionId: string; extensionName: string; origin: string }
 export interface BridgeStatusDTO { running: boolean; port: number; pairedCount: number; errorText?: string; pendingPair?: PendingPairDTO }
+export interface CollectionPlatformDTO { id: string; label: string; hosts: string[]; bookmarkUrl?: string; enabled: boolean; builtin: boolean }
+export interface ImportBookmarksReq { platformId?: string; extraTags?: string[] }
+export interface ImportBookmarksContentReq { content: string; formatHint?: string; platformId?: string; extraTags?: string[] }
+export interface ImportBookmarksResultDTO { canceled: boolean; source?: string; total: number; imported: number; skipped: number; failed: number; message: string }
 export interface PreferencesDTO {
   displayName: string; initials: string; avatarTone: string; email: string; role: string; bio: string
   themePreset: string; primaryHex: string; surfaceHex: string; fontFamily: string; fontSizePx: number
   notchEnabled: boolean; notchHoverExpand: boolean; notchHoverDelayMs: number
   notchShowRecent: boolean; notchShowQuickText: boolean; notchShowOrganize: boolean
   defaultDropMountUid: string; lastWorkspaceDir: string; appVersion: string; fontScale?: number
-  smartViews: SmartViewPreset[]; notchLine: NotchLinePrefsDTO; availableNotchEntries: NotchEntryDescriptorDTO[]
+  collectionPlatforms?: CollectionPlatformDTO[]; notchLine: NotchLinePrefsDTO; availableNotchEntries: NotchEntryDescriptorDTO[]
   capture?: CapturePrefsDTO | null; hotkeys?: HotkeysPrefsDTO | null
   themeMode?: ThemeMode; accentTone?: string; accentHex?: string; gridView?: GridViewMode; gridDensity?: number; showCardTitles?: boolean
 }
@@ -99,7 +103,6 @@ export interface AISettings { version: number; providers: AIProvider[]; features
 export interface AISummaryProgress { running: boolean; done: number; total: number; failed: number; lastError: string }
 export interface AISettingsResp { settings: AISettings; loadWarning?: string; progress: AISummaryProgress }
 export interface AIRuleTrialResult { rule_id: string; rule_name: string; item_id: string; group_key: string; model: string; output: string; target: string; format: string; in_scope: boolean; member_ids: string[]; meta_raw: string[]; generation: number; note_raw: string; note_raws: string[] }
-export interface SmartViewPreset { id: string; name: string; query: string; scope: ScopeType; mountUid?: string; platform?: string; kindGroup: KindGroup; exts: string[]; tags: string[]; scopePinned: boolean; assetsOnly?: boolean; relPath?: string; createdAt: string }
 export interface PluginAssetsWriteDTO { targets: string[]; kinds: string[] }
 export interface PluginSidebarPageDTO { id: string; title: string; page: string; icon?: string }
 export interface PluginMountMatchDTO { templates?: string[]; kinds?: string[] }

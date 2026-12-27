@@ -309,6 +309,33 @@ type (
 	SetOpenAtLoginRequest struct {
 		Enabled bool `json:"enabled"`
 	}
+	CollectionPlatformDTO struct {
+		ID          string   `json:"id"`
+		Label       string   `json:"label"`
+		Hosts       []string `json:"hosts"`
+		BookmarkURL string   `json:"bookmarkUrl,omitempty"`
+		Enabled     bool     `json:"enabled"`
+		Builtin     bool     `json:"builtin"`
+	}
+	ImportBookmarksRequest struct {
+		PlatformID string   `json:"platformId,omitempty"`
+		ExtraTags  []string `json:"extraTags,omitempty"`
+	}
+	ImportBookmarksContentRequest struct {
+		Content    string   `json:"content"`
+		FormatHint string   `json:"formatHint,omitempty"`
+		PlatformID string   `json:"platformId,omitempty"`
+		ExtraTags  []string `json:"extraTags,omitempty"`
+	}
+	ImportBookmarksResultDTO struct {
+		Canceled bool   `json:"canceled"`
+		Source   string `json:"source,omitempty"`
+		Total    int    `json:"total"`
+		Imported int    `json:"imported"`
+		Skipped  int    `json:"skipped"`
+		Failed   int    `json:"failed"`
+		Message  string `json:"message"`
+	}
 	PreferencesDTO struct {
 		DisplayName           string                    `json:"displayName"`
 		Initials              string                    `json:"initials"`
@@ -332,6 +359,7 @@ type (
 		AppVersion            string                    `json:"appVersion"`
 		FontScale             float32                   `json:"fontScale,omitempty"`
 		SmartViews            []SmartViewPresetDTO      `json:"smartViews"`
+		CollectionPlatforms   []CollectionPlatformDTO   `json:"collectionPlatforms,omitempty"`
 		NotchLine             NotchLinePrefsDTO         `json:"notchLine"`
 		AvailableNotchEntries []NotchEntryDescriptorDTO `json:"availableNotchEntries"`
 		Capture               *CapturePrefsDTO          `json:"capture,omitempty"`

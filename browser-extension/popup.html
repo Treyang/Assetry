@@ -33,7 +33,8 @@
       <div class="sync-footer"><p class="sync-message" id="syncMessage">等待捕获 X 书签数据…</p><button class="link-btn" id="resetStatsBtn" type="button">清零</button></div>
     </section>
     <section class="card card-compact">
-      <div class="clip-row"><h2 class="card-title">通用网页收集</h2><button class="btn btn-secondary btn-sm" id="clipPageBtn" type="button">收集此页</button></div>
+      <div class="clip-row"><div class="clip-title-group"><h2 class="card-title">收藏夹与网页收集</h2><span class="folder-tag hidden" id="matchedPlatformTag"></span></div><button class="btn btn-secondary btn-sm" id="clipPageBtn" type="button">收集此页</button></div>
+      <div class="platform-chips hidden" id="platformChips" aria-label="已启用收藏夹平台"></div>
       <div class="shortcut-row"><span>快捷键收集当前页</span><kbd id="shortcutKey">⌘⇧A</kbd></div>
     </section>
   </main>

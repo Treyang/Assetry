@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import type { CountsDTO, MountCapability, MountDTO, ScopeType, SmartViewPreset, TagCountDTO, TreeNodeDTO } from '../types/ipc'
+import type { CollectionPlatformDTO, CountsDTO, MountCapability, MountDTO, ScopeType, TagCountDTO, TreeNodeDTO } from '../types/ipc'
 import type { PluginSidebarEntry } from '../utils/pluginSlot'
-import { PLATFORM_OPTIONS } from '../utils/format'
+import { buildPlatformNavOptions } from '../utils/format'
 import type { RailSection } from './PrimaryRail.vue'
 import IconSvg from './IconSvg.vue'
 
@@ -11,7 +11,7 @@ const props = defineProps<{
   counts: CountsDTO
   mounts: MountDTO[]
   tags: TagCountDTO[]
-  smartViews: SmartViewPreset[]
+  platforms?: CollectionPlatformDTO[]
   activeScope: ScopeType
   activeMountUid: string
   activeSubPath: string
@@ -31,16 +31,15 @@ const emit = defineEmits<{
   'select-mount': [mountUid: string, subPath?: string]
   'expand-mount': [mountUid: string]
   'open-add-mount': []
-  'open-save-smart-view': []
   'toggle-mount-capability': [mountUid: string, next: MountCapability]
   'rescan-mount': [mountUid: string]
   'remove-mount': [mountUid: string]
   'relocate-mount': [mountUid: string]
-  'apply-smart-view': [preset: SmartViewPreset]
-  'delete-smart-view': [id: string]
   'toggle-global-tag': [tag: string]
   'clear-tags': []
   'open-plugin-page': [entry: PluginSidebarEntry]
+  'export-collections': []
+  'open-platform-manager': []
 }>()
 
 const expanded = reactive<Record<string, boolean>>({})
@@ -50,16 +49,32 @@ const bodyRef = ref<HTMLElement | null>(null)
 const fadeActive = ref(false), fadeStart = ref('0px'), fadeEnd = ref('0px')
 
 const visibleMounts = computed(() => props.mounts.filter((m) => m.kind !== 'system_collections'))
+const platformNavOptions = computed(() => buildPlatformNavOptions(props.platforms))
 const panelTitle = computed(() => ({
   library: '资产库',
   collections: '收藏夹',
-  tags: '标签',
   extensions: '扩展',
 }[props.activeSection]))
 
-const toggleMount = (uid: string) => {
-  expanded[uid] = !expanded[uid]
-  if (expanded[uid]) emit('expand-mount', uid)
+function onMountRowClick(uid: string) {
+  const isCurrentRoot = props.activeScope === 'mount' && props.activeMountUid === uid && !props.activeSubPath
+  if (isCurrentRoot) {
+    expanded[uid] = !expanded[uid]
+    if (expanded[uid]) emit('expand-mount', uid)
+    return
+  }
+  expanded[uid] = true
+  emit('expand-mount', uid)
+  emit('select-mount', uid)
+}
+
+function onSubNodeClick(mountUid: string, node: TreeNodeDTO) {
+  const key = `${mountUid}:${node.path}`
+  const isCurrent = props.activeScope === 'mount' && props.activeMountUid === mountUid && props.activeSubPath === node.path
+  if (node.children.length) {
+    expandedPaths[key] = isCurrent ? !expandedPaths[key] : true
+  }
+  emit('select-mount', mountUid, node.path)
 }
 
 function updateScrollFade() {
@@ -83,14 +98,26 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
     <div class="panel-head">
       <span class="panel-title">{{ panelTitle }}</span>
       <div class="panel-head-actions">
-        <button
-          v-if="activeSection === 'tags' && activeTags.length"
-          type="button"
-          class="head-clear-btn"
-          @click="emit('clear-tags')"
-        >
-          清空
-        </button>
+        <template v-if="activeSection === 'collections'">
+          <button
+            type="button"
+            class="section-add-btn"
+            aria-label="平台与收藏导入"
+            data-tooltip="平台与收藏导入"
+            @click="emit('open-platform-manager')"
+          >
+            <IconSvg name="sliders" :size="15" />
+          </button>
+          <button
+            type="button"
+            class="section-add-btn"
+            aria-label="导出 Markdown"
+            data-tooltip="导出 Markdown"
+            @click="emit('export-collections')"
+          >
+            <IconSvg name="download" :size="15" />
+          </button>
+        </template>
       </div>
     </div>
 
@@ -102,62 +129,20 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
       :style="{ '--sf-start': fadeStart, '--sf-end': fadeEnd }"
       @scroll.passive="updateScrollFade"
     >
-      <!-- 次一级：资产库 -->
+      <!-- 次一级：资产库（空间 + 文件夹 + 标签，所有同级图标严格同一竖线对齐） -->
       <template v-if="activeSection === 'library'">
         <nav class="nav-group" aria-label="空间">
           <button
             type="button"
             class="nav-row"
-            :class="{ 'is-active': activeScope === 'all' }"
+            :class="{ 'is-active': activeScope === 'all' && !activeTags.length }"
             @click="emit('select-scope', 'all')"
           >
             <IconSvg name="all" :size="16" />
             <span class="row-label">全部</span>
             <span class="row-count">{{ counts.all }}</span>
           </button>
-          <button
-            type="button"
-            class="nav-row"
-            :class="{ 'is-active': activeScope === 'untagged' }"
-            @click="emit('select-scope', 'untagged')"
-          >
-            <IconSvg name="untagged" :size="16" />
-            <span class="row-label">无标签</span>
-            <span class="row-count">{{ counts.untagged }}</span>
-          </button>
         </nav>
-
-        <section class="nav-section" aria-label="智能视图">
-          <div class="section-head">
-            <span class="section-label">智能视图</span>
-            <button
-              type="button"
-              class="section-add-btn"
-              aria-label="新建智能视图"
-              data-tooltip="新建智能视图"
-              @click="emit('open-save-smart-view')"
-            >
-              <IconSvg name="plus" :size="14" />
-            </button>
-          </div>
-          <div class="section-body">
-            <div v-for="preset in smartViews" :key="preset.id" class="nav-row">
-              <button type="button" class="row-main" @click="emit('apply-smart-view', preset)">
-                <IconSvg name="filter" :size="16" />
-                <span class="row-label">{{ preset.name }}</span>
-              </button>
-              <button
-                type="button"
-                class="row-action"
-                :aria-label="`删除智能视图 ${preset.name}`"
-                data-tooltip="删除"
-                @click="emit('delete-smart-view', preset.id)"
-              >
-                <IconSvg name="close" :size="14" />
-              </button>
-            </div>
-          </div>
-        </section>
 
         <section class="nav-section" aria-label="文件夹">
           <div class="section-head">
@@ -185,16 +170,12 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
               >
                 <button
                   type="button"
-                  class="tree-toggle"
-                  :aria-label="`${expanded[m.uid] ? '收起' : '展开'}${m.name}子目录`"
-                  :aria-expanded="Boolean(expanded[m.uid])"
-                  :data-tooltip="expanded[m.uid] ? '收起' : '展开'"
-                  @click="toggleMount(m.uid)"
+                  class="row-main"
+                  :title="m.rootPath"
+                  :aria-expanded="Boolean(expanded[m.uid] && treeByMount[m.uid]?.length)"
+                  @click="onMountRowClick(m.uid)"
                 >
-                  <IconSvg :name="expanded[m.uid] ? 'chevron-down' : 'chevron-right'" :size="14" />
-                </button>
-                <button type="button" class="row-main" :title="m.rootPath" @click="emit('select-mount', m.uid)">
-                  <IconSvg :name="m.kind === 'system_inbox' ? 'inbox' : expanded[m.uid] ? 'folder-open' : 'folder'" :size="16" />
+                  <IconSvg :name="m.kind === 'system_inbox' ? 'inbox' : (expanded[m.uid] && treeByMount[m.uid]?.length) ? 'folder-open' : 'folder'" :size="16" />
                   <span class="row-label">{{ m.name }}</span>
                 </button>
                 <span v-if="m.capability === 'read_only'" class="cap-badge">只读</span>
@@ -230,32 +211,21 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
                   <IconSvg name="close" :size="14" />移除
                 </button>
               </div>
-              <div v-if="expanded[m.uid]" class="subtree">
+              <div v-if="expanded[m.uid] && (loadingTreeMounts[m.uid] || treeByMount[m.uid]?.length)" class="subtree">
                 <span v-if="loadingTreeMounts[m.uid]" class="subtree-hint">读取子目录…</span>
-                <span v-else-if="!treeByMount[m.uid]?.length" class="subtree-hint">无已索引子目录</span>
                 <template v-else>
                   <div v-for="node in treeByMount[m.uid]" :key="node.path">
-                    <div
+                    <button
+                      type="button"
                       class="nav-row sub-row"
                       :class="{ 'is-active': activeScope === 'mount' && activeMountUid === m.uid && activeSubPath === node.path }"
+                      :title="node.path"
+                      @click="onSubNodeClick(m.uid, node)"
                     >
-                      <button
-                        v-if="node.children.length"
-                        type="button"
-                        class="tree-toggle"
-                        :aria-label="`${expandedPaths[`${m.uid}:${node.path}`] ? '收起' : '展开'}${node.name}`"
-                        :data-tooltip="expandedPaths[`${m.uid}:${node.path}`] ? '收起' : '展开'"
-                        @click="expandedPaths[`${m.uid}:${node.path}`] = !expandedPaths[`${m.uid}:${node.path}`]"
-                      >
-                        <IconSvg :name="expandedPaths[`${m.uid}:${node.path}`] ? 'chevron-down' : 'chevron-right'" :size="14" />
-                      </button>
-                      <span v-else class="tree-leaf-spacer" aria-hidden="true" />
-                      <button type="button" class="row-main" :title="node.path" @click="emit('select-mount', m.uid, node.path)">
-                        <IconSvg name="folder" :size="16" />
-                        <span class="row-label">{{ node.name }}</span>
-                      </button>
+                      <IconSvg :name="expandedPaths[`${m.uid}:${node.path}`] && node.children.length ? 'folder-open' : 'folder'" :size="16" />
+                      <span class="row-label">{{ node.name }}</span>
                       <span class="row-count">{{ node.totalCount }}</span>
-                    </div>
+                    </button>
                     <button
                       v-for="child in expandedPaths[`${m.uid}:${node.path}`] ? node.children : []"
                       :key="child.path"
@@ -275,13 +245,51 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
             </div>
           </div>
         </section>
+
+        <section class="nav-section" aria-label="标签">
+          <div class="section-head">
+            <span class="section-label">标签</span>
+            <button
+              v-if="activeTags.length || activeScope === 'untagged'"
+              type="button"
+              class="head-clear-btn"
+              @click="emit('clear-tags')"
+            >
+              清空
+            </button>
+          </div>
+          <div class="section-body">
+            <button
+              type="button"
+              class="nav-row"
+              :class="{ 'is-active': activeScope === 'untagged' }"
+              @click="emit('select-scope', 'untagged')"
+            >
+              <IconSvg name="untagged" :size="16" />
+              <span class="row-label">无标签</span>
+              <span class="row-count">{{ counts.untagged }}</span>
+            </button>
+            <button
+              v-for="item in tags"
+              :key="item.tag"
+              type="button"
+              class="nav-row"
+              :class="{ 'is-active': activeTags.includes(item.tag) }"
+              @click="emit('toggle-global-tag', item.tag)"
+            >
+              <IconSvg name="tag" :size="16" />
+              <span class="row-label">{{ item.tag }}</span>
+              <span class="row-count">{{ item.count }}</span>
+            </button>
+          </div>
+        </section>
       </template>
 
       <!-- 次一级：收藏夹 -->
       <template v-else-if="activeSection === 'collections'">
         <nav class="nav-group" aria-label="收藏夹平台">
           <button
-            v-for="opt in PLATFORM_OPTIONS"
+            v-for="opt in platformNavOptions"
             :key="opt.value || 'all'"
             type="button"
             class="nav-row"
@@ -293,25 +301,6 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
             <span v-if="!opt.value" class="row-count">{{ counts.collections }}</span>
           </button>
         </nav>
-      </template>
-
-      <!-- 次一级：标签 -->
-      <template v-else-if="activeSection === 'tags'">
-        <div class="section-body">
-          <div v-if="!tags.length" class="section-empty">暂无标签</div>
-          <button
-            v-for="item in tags"
-            :key="item.tag"
-            type="button"
-            class="nav-row"
-            :class="{ 'is-active': activeTags.includes(item.tag) }"
-            @click="emit('toggle-global-tag', item.tag)"
-          >
-            <IconSvg name="tag" :size="16" />
-            <span class="row-label">{{ item.tag }}</span>
-            <span class="row-count">{{ item.count }}</span>
-          </button>
-        </div>
       </template>
 
       <!-- 次一级：扩展 -->
@@ -370,7 +359,7 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
 .panel-head-actions {
   display: flex;
   align-items: center;
-  gap: var(--ds-space-xs);
+  gap: 2px;
   flex-shrink: 0;
 }
 .head-clear-btn {
@@ -503,22 +492,9 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
   padding: var(--ds-space-xs) var(--ds-space-sm);
 }
 .mount-row {
-  padding-left: 0;
-  gap: 0;
+  gap: var(--ds-space-xs);
 }
 .mount-row.is-offline { opacity: .65; }
-.tree-toggle,
-.tree-leaf-spacer {
-  width: 16px;
-  height: 24px;
-  margin-right: 0;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ds-foreground-tertiary);
-}
-.mount-row .tree-toggle :deep(.icon-frame) { width: 16px !important; }
 .row-main {
   flex: 1;
   min-width: 0;
@@ -555,7 +531,7 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
   display: flex;
   flex-wrap: wrap;
   gap: var(--ds-space-xs);
-  margin: var(--ds-space-xs) 0 var(--ds-space-xs) var(--ds-space-xl);
+  margin: var(--ds-space-xs) 0 var(--ds-space-xs) var(--ds-space-lg);
   padding: var(--ds-space-sm);
   border-radius: var(--ds-radius-lg);
   background: var(--ds-surface-primary);
@@ -578,14 +554,9 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding-left: var(--ds-space-md);
-}
-.sub-row {
-  padding-left: var(--ds-space-xs);
-  gap: var(--ds-space-xs);
+  padding-left: var(--ds-space-lg);
 }
 .sub-row.is-third {
   padding-left: var(--ds-space-xl);
-  gap: var(--ds-space-sm);
 }
 </style>
