@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-04T18:31:07Z",
-  "updated_at": "2026-12-27T03:25:09Z",
+  "updated_at": "2026-12-27T03:54:47Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -41,9 +41,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "5fb8227f6ac809ba1f020d2e9e1bf2973834e0f20c612efccef00d315a822948",
-      "size": 142599,
-      "normalized_sha256": "5fb8227f6ac809ba1f020d2e9e1bf2973834e0f20c612efccef00d315a822948"
+      "sha256": "2916e8d2941ee7f103a5357fdc362e30d297c6a1aa2dc243ca178fde6a17b417",
+      "size": 142666,
+      "normalized_sha256": "2916e8d2941ee7f103a5357fdc362e30d297c6a1aa2dc243ca178fde6a17b417"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -360,23 +360,23 @@
       "size": 29,
       "normalized_sha256": "038213f0141562436ae4d90f1f33851df21bdecfc6e8cb6b9799c75ad170c4ee"
     },
-    "frontend/dist/assets/index-68N3UN99.js": {
+    "frontend/dist/assets/index-CthdPwfU.css": {
       "role": "index",
-      "sha256": "4ff944c43f48812c71594c604fb0b126f858974de3082aa96b2e82490e146bad",
-      "size": 578639,
-      "normalized_sha256": "4ff944c43f48812c71594c604fb0b126f858974de3082aa96b2e82490e146bad"
+      "sha256": "d8fdebd3ea1ff3a3e1979e080b704160b11415aad54e1671fd22d49c77ed7a48",
+      "size": 163211,
+      "normalized_sha256": "d8fdebd3ea1ff3a3e1979e080b704160b11415aad54e1671fd22d49c77ed7a48"
     },
-    "frontend/dist/assets/index-CNh8Luoq.css": {
+    "frontend/dist/assets/index-CxNXW8f1.js": {
       "role": "index",
-      "sha256": "dcb8b6d68fbc556596d6aa2f1f51a1c1b5b8cd733e327b5514ec56e8491cbecc",
-      "size": 164733,
-      "normalized_sha256": "dcb8b6d68fbc556596d6aa2f1f51a1c1b5b8cd733e327b5514ec56e8491cbecc"
+      "sha256": "78b4d73138f779ef8b308591a22c666b97eaab09b9c600dc8ad382d0c736c140",
+      "size": 576994,
+      "normalized_sha256": "78b4d73138f779ef8b308591a22c666b97eaab09b9c600dc8ad382d0c736c140"
     },
     "frontend/dist/index.html": {
       "role": "index",
-      "sha256": "bb34fc17f9b7a76d0eaff65425a2f082e8b8fd4317b81511d43519da22d85a2a",
+      "sha256": "2f913f6637f25fed2b5ef476a9be83780fee5d0129d1978591184e010a7a6158",
       "size": 450,
-      "normalized_sha256": "bb34fc17f9b7a76d0eaff65425a2f082e8b8fd4317b81511d43519da22d85a2a"
+      "normalized_sha256": "2f913f6637f25fed2b5ef476a9be83780fee5d0129d1978591184e010a7a6158"
     },
     "frontend/embed.go": {
       "role": "index",
@@ -420,9 +420,9 @@
     },
     "frontend/src/App.vue": {
       "role": "index",
-      "sha256": "fbe31419f91806fa6a9eafc6597204e05a4f8451a8aa3c4861d63a5d727530c5",
-      "size": 57550,
-      "normalized_sha256": "fbe31419f91806fa6a9eafc6597204e05a4f8451a8aa3c4861d63a5d727530c5"
+      "sha256": "9ca3d4edb42f31e0c806bb7cbd5abaf4f788ee22f438952bd053a71c3a05643a",
+      "size": 54408,
+      "normalized_sha256": "9ca3d4edb42f31e0c806bb7cbd5abaf4f788ee22f438952bd053a71c3a05643a"
     },
     "frontend/src/api/client.ts": {
       "role": "index",
@@ -649,9 +649,9 @@
     },
     "frontend/src/styles/ds/components.css": {
       "role": "index",
-      "sha256": "87f2513b4566acc407e56d0081a51f41a08686c422a4402b7f8eee0eacea64e8",
-      "size": 11405,
-      "normalized_sha256": "87f2513b4566acc407e56d0081a51f41a08686c422a4402b7f8eee0eacea64e8"
+      "sha256": "e5d994a0d615bc0db2dca0c6982d75085a82b135f5e0580630b3755348c0f7f0",
+      "size": 11385,
+      "normalized_sha256": "e5d994a0d615bc0db2dca0c6982d75085a82b135f5e0580630b3755348c0f7f0"
     },
     "frontend/src/styles/ds/fonts.css": {
       "role": "index",
@@ -3065,9 +3065,9 @@
     },
     "test/frontend/ui-alignment.test.ts": {
       "role": "observe",
-      "sha256": "658c9a3d7a22e06cb69f92953b6d39044432d53c7f52431dad56a520f8c0c226",
-      "size": 20573,
-      "normalized_sha256": "658c9a3d7a22e06cb69f92953b6d39044432d53c7f52431dad56a520f8c0c226"
+      "sha256": "8352b9d4bc08b00ac70b4cc22a7b1f45f29a18eab717521f84d0d0f0ad5f8bb2",
+      "size": 20626,
+      "normalized_sha256": "8352b9d4bc08b00ac70b4cc22a7b1f45f29a18eab717521f84d0d0f0ad5f8bb2"
     },
     "test/frontend/virtual-and-pager.test.ts": {
       "role": "observe",

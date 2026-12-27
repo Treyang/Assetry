@@ -227,10 +227,10 @@ tsconfig.json[FV4T]: F:配置前端 TypeScript 严格模式（ES2022、bundler �
 vite.config.ts[FV4T]: F:配置 Vite Vue 3 构建选项（相对基路径 ./、输出 dist、es2022 与 4KB 内联上限） | R:code:frontend/package.json, code:frontend/embed.go | A:- | S:必须使用 base: ./ 才能适配 Go assetry-app:// 自定义协议相对资源加载
 
 ===/<repository>/frontend/dist/===
-index.html[OV2T]: F:Vite 构建产出的单轨 Vue 3 主窗 HTML 入口页，挂载 #app 并引用最新哈希静态资源 | R:code:frontend/embed.go,code:frontend/dist/assets/index-68N3UN99.js,code:frontend/dist/assets/index-CNh8Luoq.css | A:- | S:由 vite build 生成并由 verify.sh 校验含 id="app"
+index.html[OV2T]: F:Vite 构建产出的单轨 Vue 3 主窗 HTML 入口页，挂载 #app 并引用最新哈希静态资源 | R:code:frontend/embed.go,code:frontend/dist/assets/index-CxNXW8f1.js,code:frontend/dist/assets/index-CthdPwfU.css | A:- | S:由 vite build 生成并由 verify.sh 校验含 id="app"
 
 ===/<repository>/frontend/src/===
-App.vue[AU8L]: F:单轨 Vue 3 双层侧栏（PrimaryRail + SidebarNav）与三栏画布根组件，协调导航历史、检索分页、详情检查器、平台管理、插件槽抑制与全局纯图标气泡 | R:code:frontend/src/composables/useLayoutState.ts,code:frontend/src/composables/useSearchState.ts,code:frontend/src/composables/useNavHistory.ts,code:frontend/src/components/PrimaryRail.vue,code:frontend/src/components/SidebarNav.vue,code:frontend/src/components/IconTooltipHost.vue | A:- | S:插件页与各内容视图不重复渲染次级侧栏顶栏；watch 冻结侧栏与检查器过渡期重排；任意模态/菜单/视图浮层开启时抑制原生插件槽并把 Toast 转交原生覆盖层防遮挡
+App.vue[AU8M]: F:单轨 Vue 3 双层侧栏（PrimaryRail + SidebarNav）与三栏画布根组件，协调导航历史、检索分页、详情检查器、平台管理、插件槽抑制与全局纯图标气泡 | R:code:frontend/src/composables/useLayoutState.ts,code:frontend/src/composables/useSearchState.ts,code:frontend/src/composables/useNavHistory.ts,code:frontend/src/components/PrimaryRail.vue,code:frontend/src/components/SidebarNav.vue,code:frontend/src/components/IconTooltipHost.vue | A:- | S:已移除内容页顶部格式/标签筛选条（.secondary-bar）；插件页与各内容视图不重复渲染次级侧栏顶栏；watch 冻结侧栏与检查器过渡期重排；任意模态/菜单/视图浮层开启时抑制原生插件槽并把 Toast 转交原生覆盖层防遮挡
 main.ts[EU4T]: F:Vue 3 主窗应用挂载入口，加载 Pond 设计系统总入口并注册全局指针/键盘焦点来源监听（html[data-focus-source]） | R:code:frontend/src/App.vue, code:frontend/src/styles/ds/index.css | A:- | S:捕获阶段监听 pointerdown 与 mousedown 同步切 pointer 来源，仅抑制非输入控件的指针焦点环
 vite-env.d.ts[CN3T]: F:声明 Vite 客户端类型引用及 window.mygo 全局桌面 IPC 桥接接口 | R:code:frontend/src/api/client.ts | A:MygoBridge | S:-
 
@@ -336,7 +336,7 @@ useSearchState.ts[AU7S]: F:封装主窗检索条件、两段式混合搜索调�
 
 ===/<repository>/frontend/src/styles/ds/===
 colors.css[CU4T]: F:定义浅暗 90/10 中性语义色板（浅色 #181818/#6A6A6A 与深色 #090A0D/#13151B/#1B1E26）、高对比绿/金语义前景、Display P3 广色域与 15 色 oklch 动态强调变量 | R:code:frontend/src/styles/ds/index.css, code:frontend/src/utils/theme.ts | A:- | S:新增 --ds-green-foreground 与 --ds-gold-foreground 解决深色 tint 暗字低对比问题；--ds-blue-contrast 统一为 #fff 保天蓝勾号通透；:root[data-accent],html[data-accent][data-theme] 提权压过浅色默认蓝
-components.css[CU4T]: F:定义基础组件重置、按钮、36×24px 阻尼弹簧滑动开关、深色卡片顶光、原生弹窗过渡、全局按压微缩回弹与超椭圆圆角白名单 | R:code:frontend/src/styles/ds/index.css,code:frontend/src/styles/ds/tokens.css | A:- | S:superellipse 仅限定明确类选择器而非通配符；role=switch 统一浅暗滑动开关样式；已清理过期选择器和死类；含减弱动态与 data-motion-paused 降级及 forced-colors 适配
+components.css[CU4T]: F:定义基础组件重置、按钮、36×24px 阻尼弹簧滑动开关、深色卡片顶光、原生弹窗过渡、全局按压微缩回弹与超椭圆圆角白名单 | R:code:frontend/src/styles/ds/index.css,code:frontend/src/styles/ds/tokens.css | A:- | S:superellipse 仅限定明确类选择器而非通配符；role=switch 统一浅暗滑动开关样式；已移除过期 .chip-group 选择器；含减弱动态与 data-motion-paused 降级及 forced-colors 适配
 fonts.css[CU3T]: F:声明离线嵌入的 Inter Variable（常规/斜体）与 JetBrains Mono（400/600）OFL 1.1 @font-face 规则 | R:code:frontend/src/styles/ds/index.css, code:NOTICE | A:- | S:仅引用本地 woff2 资产零外网请求；已移除 500 字重
 index.css[CU3T]: F:Pond v2.10.0 前端设计系统样式总入口，按固定层叠顺序导入字体、色彩、令牌、动效与基础组件表 | R:code:frontend/src/main.ts, code:frontend/src/styles/ds/colors.css, code:frontend/src/styles/ds/tokens.css, code:frontend/src/styles/ds/motion.css | A:- | S:严守 fonts→colors→tokens→motion→components 导入序防覆盖错位
 motion-tokens.css[CU3T]: F:定义 Pond linear() 缓动与鼎稿阻尼弹簧（240ms/80ms/180ms/220ms/150ms/40ms）动效时长曲线令牌 | R:code:frontend/src/styles/ds/index.css, code:frontend/src/styles/ds/motion.css | A:- | S:禁默认 linear，提供 240ms 阻尼弹簧、按压与弹层步长令牌
@@ -355,10 +355,6 @@ data.json[FG3L]: F:供 Typst 报告渲染的结构化竞品数据，按参考基
 report.typ[SG3S]: F:读取 data.json 渲染 A4 竞品对比报告的 Typst 模板，定义十列表格、分页表头与状态配色，状态按最近提交 30 天、120 天分界 | R:code:docs/references/survey-2026-12/data.json | A:- | S:改 data.json 后须重跑 Typst 同步生成 PDF，勿手改 PDF
 repos-full.json[FG3M]: F:全量开源竞品调研的项目清单，声明 38 个仓库的分组、类型、平台与核心能力，不设 Stars 门槛 | R:code:docs/references/survey-2026-12/data.json | A:- | S:含 Droppy 共 38 项，比 data.json 的 37 项多一项，改动须同步核对
 
-===/<repository>/frontend/dist/assets/===
-index-68N3UN99.js[OV2T]: F:Vite 构建产出的主窗脚本总表（含 Vue 3 运行时、Kubai 图标动效与前端业务模块），经 Go embed 嵌入主程序 | R:code:frontend/dist/index.html,code:frontend/embed.go | A:- | S:哈希名随构建变化，禁手改 dist 且由 verify.sh 验入二进制
-index-CNh8Luoq.css[OV2T]: F:Vite 构建产出的主窗样式总表（含 Pond 设计令牌、字体声明与各组件样式），经 Go embed 嵌入主程序 | R:code:frontend/dist/index.html,code:frontend/embed.go | A:- | S:哈希名随构建变化，禁手改 dist 产物
-
 ===/<repository>/frontend/src/icons/===
 data.ts[CU5T]: F:导出 69 个 Kubai 利落线性 SVG 图标（STYLES.crisp/outline）的三档线宽几何数据与悬停动效配置表 | R:code:frontend/src/components/IconSvg.vue | A:KubaiIconWeight,KubaiIconEntry,KUBAI_ICONS | S:三档键 1.5/2/2.25 对应 <=16/17-22/>=23px 尺寸；带遮罩图标含 __KID__ 占位符供组件实例隔离 mask id；plus 采用紧凑 plus-small；logo 不在此表保留原版
 motion.ts[CU6L]: F:零运行时依赖的 Kubai 图标悬停动效 TypeScript 引擎，支持弹跳/摇摆/旋转/翻转/轨道/描边/扫描等 14 种关键帧与循环效果 | R:code:frontend/src/components/IconSvg.vue | A:MotionPose,MotionSpec,MotionHandle,attach | S:isMotionDisabled 同时检查 data-motion-paused=true 与 prefers-reduced-motion:reduce；getBBox 不可用时回退路径包围盒；loop 效果仅在移出且当前周期结束后优雅复位
@@ -368,4 +364,8 @@ app.js[AE6L]: F:官方内置日记插件前端脚本，驱动 /__diary 双栏卡
 index.html[EU4T]: F:官方内置日记插件页面模板，挂载 #diary-app 并外链 style.css、/__host/sdk.js 与 app.js | R:code:internal/plugin/builtin/diary/style.css,code:internal/plugin/builtin/diary/app.js | A:- | S:严格零内联脚本满足插件沙箱 CSP，加载顺序先宿主 SDK 后 app.js
 manifest.json[FE5T]: F:官方内置日记插件 dev.assetry.diary 的 v1 清单，声明 kv:own 权限及挂线与侧栏页两个入口贡献 | R:code:internal/plugin/manifest.go,code:internal/plugin/builtin/diary/index.html | A:- | S:minHostVersion 对齐 0.1.0-alpha；图标指向 icons/diary.svg 并经 go:embed 打包进宿主二进制
 style.css[FU3L]: F:官方内置日记插件双栏布局、日历统计卡片、浅暗语义色彩与字体缩放样式表 | R:code:internal/plugin/builtin/diary/index.html | A:- | S:运行时由宿主覆盖字体与暗色主题，零外网资源引用
+
+===/<repository>/frontend/dist/assets/===
+index-CthdPwfU.css[OV2T]: F:Vite 构建产出的主窗样式总表（含 Pond 设计令牌、字体声明与各组件样式），经 Go embed 嵌入主程序 | R:code:frontend/dist/index.html,code:frontend/embed.go | A:- | S:哈希名随构建变化，禁手改 dist 产物
+index-CxNXW8f1.js[OV2T]: F:Vite 构建产出的主窗脚本总表（含 Vue 3 运行时、Kubai 图标动效与前端业务模块），经 Go embed 嵌入主程序 | R:code:frontend/dist/index.html,code:frontend/embed.go | A:- | S:哈希名随构建变化，禁手改且由 verify.sh 验入二进制
 
