@@ -311,11 +311,11 @@ xattr_rect_darwin.go[IH6T]: F:macOS 下经 purego 调用 libSystem getxattr 读�
 xattr_rect_other.go[IH3T]: F:非 macOS 平台下截屏屏幕矩形扩展属性读取的降级空实现，恒返回零矩形与 false | R:code:internal/core/capture/xattr_rect.go | A:ScreenCaptureGlobalRect | S:仅 !darwin 编译
 
 ===/<repository>/internal/plugin/builtin/quicknote/===
-app.js[AE6S]: F:官方样板插件「快捷便签」前端逻辑，驱动迷你浮窗 500ms 去抖落盘/角标同步与便签板 KV 事务排序及一键沉淀为收件箱资产 | R:code:internal/plugin/sdk.go, code:internal/plugin/builtin/quicknote/manifest.json, code:internal/plugin/builtin/quicknote/mini.html, code:internal/plugin/builtin/quicknote/board.html | A:- | S:严格纯外链脚本零内联满足严格 CSP；通过 window.assetry 走同源 Untrusted RPC，监听 visibility:false 立即保存草稿，board 排序使用 kv.transact 带 ifRevision 冲突重试
-board.html[EU4T]: F:官方样板插件「快捷便签」主窗侧栏便签板页面，加载同源 /__host/sdk.js 与外链 app.js | R:code:internal/plugin/builtin/quicknote/app.js, code:internal/plugin/builtin/quicknote/style.css | A:- | S:零内联脚本满足插件严格 CSP 策略
+app.js[AE6L]: F:内置快捷便签插件脚本，驱动迷你浮窗 500ms 去抖落盘/角标同步与便签板内联新建编辑、置顶/色标/排序/二次确认删除及沉淀收件箱 | R:code:internal/plugin/sdk.go,code:internal/plugin/builtin/quicknote/manifest.json,code:internal/plugin/builtin/quicknote/mini.html,code:internal/plugin/builtin/quicknote/board.html | A:- | S:严格零内联满足 CSP；内置 24×24 线性 SVG 图标与 data-tooltip 短词气泡（禁原生 title）；隐藏内部机器 ID 改显时间与已沉淀徽标；board 变更走 kv.transact 冲突重试并同步宿主主题字号
+board.html[EU4T]: F:内置快捷便签主窗便签板页，无重复顶栏标题，提供顶部内联新建条、全宽自适应卡片网格与浮动轻提示 | R:code:internal/plugin/builtin/quicknote/app.js,code:internal/plugin/builtin/quicknote/style.css | A:- | S:零内联脚本满足严格 CSP；不渲染重复标题与开发说明副标题
 manifest.json[FE5T]: F:官方内置样板插件 dev.assetry.quicknote 的 v1 清单，声明 kv:own/assets:write/notch:badge 权限及挂线入口与侧栏页贡献 | R:code:internal/plugin/manifest.go, code:internal/plugin/builtin/quicknote/mini.html, code:internal/plugin/builtin/quicknote/board.html | A:- | S:minHostVersion 对齐 0.1.0-alpha 语义版本；assetsWrite 严格限定 inbox 与 text；经 go:embed 打包与外部插件走同一 Untrusted 通道验真
-mini.html[EU4T]: F:官方样板插件「快捷便签」挂线迷你浮窗页面，加载同源 /__host/sdk.js 与外链 app.js | R:code:internal/plugin/builtin/quicknote/app.js, code:internal/plugin/builtin/quicknote/style.css | A:- | S:零内联脚本满足插件严格 CSP 策略
-style.css[FU3T]: F:官方样板插件「快捷便签」迷你浮窗与便签板 90/8/2 浅暗主题、4px 栅格与按压反馈样式表 | R:code:internal/plugin/builtin/quicknote/mini.html, code:internal/plugin/builtin/quicknote/board.html | A:- | S:深色卡片配 6% 顶光与 8% 描边，按钮含 0.97 按压缩放与减弱动态降级
+mini.html[EU4T]: F:内置快捷便签挂线迷你浮窗页，提供紧凑顶栏、自动保存输入框与对齐 Pond 风格的待整理列表 | R:code:internal/plugin/builtin/quicknote/app.js,code:internal/plugin/builtin/quicknote/style.css | A:- | S:零内联脚本满足严格 CSP；保留 mini-input/mini-list 等固定 id
+style.css[FU3M]: F:快捷便签浅暗 90/10 中性语义、4px 栅格、16px/8px 圆角、data-tooltip 气泡与五色柔Tint样式表 | R:code:internal/plugin/builtin/quicknote/mini.html,code:internal/plugin/builtin/quicknote/board.html | A:- | S:深色卡带6%顶光与柔和底色，按钮按压缩放并兼容减弱动态
 
 ===/<repository>/internal/plugin/===
 diary.go[AB7L]: F:实现内置日记服务（/__diary/* 路由），读写本地日记目录的 Markdown 日记、卡片、天气、预设标签、每日待办与 _assets 配图 | R:code:internal/plugin/manager.go,code:internal/plugin/protocol.go | A:BuiltinDiaryID,DefaultDiaryDir,Manager.DiaryService,Manager.SaveDiaryAssetFile,Manager.SetDiaryDir | S:可用 ASSETRY_DIARY_DIR/DSH_DIARY_DIR 覆盖默认目录；文字与 _assets 配图一体原子落盘不拆入资产库；非 /asset 路由走插件令牌桶限流，JSON/配图请求体分别限 4MiB/24MiB
