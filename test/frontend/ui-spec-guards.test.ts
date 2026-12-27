@@ -119,3 +119,16 @@ test('规范 12：缩放无 rAF 滞后、大原图禁作卡片缩略图回退、
   assert.match(format, /SMALL_ORIGINAL_FALLBACK_MAX_BYTES = 256 \* 1024/, '仅 <=256 KiB 小图允许回退原图')
   assert.ok(read('api/client.ts').includes("callVoid('CancelAIAction'"), 'AI 操作应支持真实后端取消')
 })
+
+test('规则文档：AGENTS.md 项目规范部分保持精简，无补丁式历史解释措辞', () => {
+  const doc = readRepo('AGENTS.md')
+  const project = doc.slice(0, doc.indexOf('<!-- aoci:begin -->'))
+  for (const phrase of ['不再', '以前', '此前', '之前', '原来', '改为', '因为', '已移除', '旧规则']) {
+    assert.ok(!project.includes(phrase), 'AGENTS.md 项目规范部分不应出现补丁式历史解释措辞：' + phrase)
+  }
+  const section = project.slice(project.indexOf('## 4. 界面极简与交互规范'), project.indexOf('## 5. 项目工程守则'))
+  const bullets = section.split('\n').filter((l) => /^\d+\. /.test(l))
+  assert.equal(bullets.length, 6, '界面规范应合并为 6 条核心原则')
+  for (const b of bullets) assert.ok(b.length <= 260, '界面规范每条应保持精简（不超过 260 字）：' + b.slice(0, 20))
+  assert.ok(project.includes('更新一律覆盖重写为当前原则与边界'), '工程守则应写明规则覆盖更新原则')
+})
