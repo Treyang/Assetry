@@ -1,0 +1,121 @@
+// 本次开发会话交互规范集中守卫（对应 AGENTS.md 第 4 节第 6–12 条）：
+// 1) 顶栏分级存放与单行自适应、视图调节 Vue Teleport 浮层
+// 2) 检查器头部精简、按需展示、复制菜单 2 项与左对齐、预览无提示
+// 3) 卡片单击开详情、双击策略区分、卡片无重复操作、收藏卡片去重与防截断
+// 4) Toast 顶栏下方居中浅色毛玻璃细条、关闭叉号静止、原生覆盖层一致
+// 5) 性能红线：缩放无 rAF 滞后、大原图禁回退、AI 真取消
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+const read = (rel: string) => readFileSync(new URL(`../../frontend/src/${rel}`, import.meta.url), 'utf8')
+const readRepo = (rel: string) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8')
+
+test('规范 6：顶栏只放通用功能、强制单行自适应，视图调节用 Vue Teleport 浮层', () => {
+  const toolbar = read('components/TopToolbar.vue')
+  assert.ok(!toolbar.includes('记一条'), '通用顶栏不得常驻文档/便签专属的「记一条」')
+  assert.ok(read('components/DocsWorkbench.vue').includes('记一条'), '「记一条」应归属文档/便签分级视图')
+  assert.match(toolbar, /\.topbar \{[^}]*flex-wrap: nowrap;/, '顶栏必须强制单行')
+  assert.ok(!/flex-wrap:\s*wrap/.test(toolbar) && !toolbar.includes('flex-basis: 100%'), '顶栏不得在窄窗下把搜索框折到第二行')
+  assert.ok(!/@media[^{]*\{[\s\S]*?\.topbar[^}]*flex-wrap:\s*wrap/.test(toolbar), '不得用媒体查询让顶栏换行')
+  assert.match(toolbar, /\.search-shell \{[^}]*flex: 1 1 \d+px;/, '搜索框应随窗宽弹性收窄')
+  assert.ok(!toolbar.includes('popovertarget') && !/<[^>]*\spopover[\s=>]/.test(toolbar), '视图调节不得依赖原生 popover')
+  assert.ok(!/position-area\s*:/.test(toolbar), '视图调节不得使用 position-area 锚点定位')
+  assert.match(toolbar, /<Teleport to="body"><div v-if="viewOptionsOpen"/, '视图调节面板应由 Vue Teleport + v-if 控制')
+  assert.match(toolbar, /<div v-if="showViewOptions" class="view-options-wrap">/, '视图调节入口仅在支持的视图展示')
+  assert.ok(read('App.vue').includes(':show-view-options="galleryStageVisible"'), '视图调节入口仅限资产画廊')
+})
+
+test('规范 7/8：检查器头部精简、按需隐藏不支持入口、复制菜单 2 项且左对齐、预览无提示', () => {
+  const inspector = read('components/InspectorPanel.vue')
+  const header = inspector.match(/<header class="inspector-head">[\s\S]*?<\/header>/)?.[0] ?? ''
+  assert.ok(header.length > 0, '应能定位检查器头部')
+  assert.ok(!/<h[1-6]\b/.test(header) && !header.includes('inspector-title'), '检查器头部不得重复显示条目名或大标题')
+  assert.ok(!header.includes('name="close"') && !header.includes('×') && !/关闭详情|关闭检查器/.test(header), '检查器头部不得放 × 关闭按钮')
+  assert.ok(!header.includes('默认 App 打开') && !header.includes('默认工具打开') && !header.includes('name="external"'), '检查器打开动作只保留直达在访达中显示')
+  assert.ok(!header.includes('name="eye"'), '检查器头部不应保留快速预览眼睛图标')
+
+  // 按需展示：不支持时直接不渲染，不以灰置展示
+  assert.match(inspector, /<button v-if="canRevealInFinder"[^>]*data-tooltip="在访达中显示"/, '无本地文件或缺失文件时不显示访达按钮')
+  assert.ok(inspector.includes('const canRevealInFinder = computed(() => Boolean(props.item.localFilePath) && !props.item.missing)'), '访达按钮支持条件应为存在本地文件且未缺失')
+  assert.ok(!/:disabled="!item\.localFilePath"/.test(inspector), '访达按钮不得以灰置形式展示')
+  assert.match(inspector, /<button v-if="!isReadOnly"[^>]*aria-label="移入废纸篓"/, '只读条目不显示移入废纸篓')
+  assert.match(inspector, /<button v-if="item\.space !== 'collection' && !isReadOnly"/, '只读或收藏条目不显示精选')
+  assert.match(inspector, /<button v-if="item\.relativePath && item\.space !== 'collection' && !isReadOnly"[^>]*@click="renameOpen = !renameOpen">重命名/, '只读条目不显示重命名')
+  assert.ok(inspector.includes('<button v-if="!isReadOnly" type="button" class="tag-remove"'), '只读条目不显示移除标签')
+  assert.ok(inspector.includes('<form v-if="!isReadOnly" class="add-tag-form"'), '只读条目不显示添加标签')
+  assert.match(inspector, /<button v-if="!isReadOnly"[^>]*@click="retryOcr">重新识别/, '只读条目不显示重新识别')
+  assert.ok(inspector.includes('<button v-if="item.missing && !isReadOnly" type="button" class="btn btn-subtle relink-btn"'), '只读条目不显示重新关联')
+  assert.ok(inspector.includes('<section v-if="canSaveToAsset" class="inspector-section collection-save"'), '不可转存时隐藏转存区')
+  assert.ok(inspector.includes("const canSaveToAsset = computed(() => props.item.space === 'collection' && !props.libraryReadOnly && writableMounts.value.length > 0)"), '转存区仅在收藏条目、库可写且有可写文件夹时展示')
+
+  // 复制菜单：恰好 2 项
+  const menu = inspector.match(/<div v-if="copyMenuOpen" class="head-popover"[\s\S]*?<\/div>/)?.[0] ?? ''
+  assert.equal((menu.match(/role="menuitem"/g) ?? []).length, 2, '复制菜单应恰好包含 2 项')
+  assert.ok(menu.includes('复制资产') && menu.includes('复制路径') && menu.includes('复制链接'), '复制菜单应为复制资产 + 复制路径（仅链接时显示复制链接）')
+  assert.ok(!/Markdown/i.test(menu), '复制菜单不得包含 Markdown 链接')
+  assert.match(menu, /<button v-if="canCopyPath"[^>]*>/, '既无路径又无链接时不显示复制路径')
+  assert.match(inspector, /\.head-popover button \{[^}]*justify-content: flex-start;/, '复制菜单按钮须严格左对齐')
+  assert.match(read('components/ContextMenu.vue'), /\.ctx-menu button, \.ctx-submenu button \{[^}]*justify-content: flex-start;/, '右键菜单按钮须严格左对齐')
+
+  // 预览：双击快速预览，无提示浮层
+  const preview = inspector.match(/<button[^>]*class="preview-box"[^>]*>/)?.[0] ?? ''
+  assert.ok(preview.includes('@dblclick=') && preview.includes("action: 'quicklook'"), '预览图双击应触发快速预览')
+  assert.ok(!preview.includes('data-tooltip=') && !inspector.includes('preview-hint') && !inspector.includes('>双击快速预览<'), '预览框不得显示双击快速预览提示')
+})
+
+test('规范 9：单击开详情、双击策略区分、卡片无重复操作、收藏卡片去重且不裁半', () => {
+  const app = read('App.vue')
+  const gallery = read('components/GalleryView.vue')
+  const feed = read('components/CollectionsFeed.vue')
+
+  const sel = app.slice(app.indexOf('function selectItem('), app.indexOf('const navigateItem'))
+  assert.ok(sel.includes("if (!pluginStageActive.value && viewMode.value !== 'docs') inspectorEnabled.value = true"), '单击卡片应自动展开右侧详情栏')
+  assert.ok(feed.includes('@click="emit(\'select-item\', row.id, $event)"') && gallery.includes('@click="emit(\'select-item\', item.id, $event)"'), '收藏卡与画廊卡单击都应走 selectItem')
+
+  assert.ok(gallery.includes('@dblclick="emit(\'open-item\', item.id)"'), '资产卡片双击应请求打开')
+  assert.ok(app.includes('@open-item="openItem({ itemId: $event, action: \'default\' })"'), '资产卡片双击应以默认应用打开')
+  assert.ok(feed.includes(`@dblclick="emit('open-item', { itemId: row.id, action: 'source' })"`), '收藏帖子卡片双击应打开原帖链接')
+  assert.ok(feed.includes('@contextmenu.prevent=') && gallery.includes('@contextmenu='), '卡片右键菜单应保留')
+
+  for (const s of ['选择可写文件夹', '转存为资产', '更多操作', 'save-target', 'post-actions']) assert.ok(!feed.includes(s), `收藏卡片不应保留与详情栏重复的操作：${s}`)
+  assert.ok(!gallery.includes('card-menu-btn') && !gallery.includes('更多操作'), '画廊卡片不应保留悬停更多操作按钮')
+
+  assert.ok(feed.includes('class="post-domain post-primary-tag">#{{ row.group.tags[0] }}'), '收藏卡片左上角应展示主标签')
+  assert.match(feed, /<time>\{\{ formatTimeShort\(row\.group\.cover\.createdAt\) \}\}<\/time>/, '收藏卡片应保留发布时间')
+  assert.ok(!feed.includes('extractDomain(') && !/post-domain">\s*\{\{[^}]*domain/i.test(feed), '收藏卡片左上角不应展示来源域名')
+  assert.ok(!feed.includes('post-foot') && !feed.includes('post-tags'), '收藏卡片底部不应重复展示标签行')
+  assert.ok(!feed.includes('媒体</span>') && !/mediaCount|媒体数/.test(feed), '收藏卡片不应展示媒体计数')
+  assert.match(feed, /\.post-main > \* \{ flex-shrink: 0; \}/, '收藏卡片正文各行不得被 flex 压缩')
+  assert.match(feed, /\.post-excerpt \{[^}]*-webkit-line-clamp: 2;[^}]*max-height: calc\(1\.55em \* 2\);/, '摘要高度应与两行行高精确匹配，避免裁半')
+})
+
+test('规范 10：Toast 顶栏下方居中、浅色毛玻璃细条、关闭叉号静止，原生覆盖层一致', () => {
+  const app = read('App.vue')
+  assert.match(app, /\.toast-stack \{[^}]*top: calc\(var\(--window-bar-height, 51px\) \+ \d+px\);[^}]*left: 50%;[^}]*transform: translateX\(-50%\);/, 'Toast 应位于顶栏正下方居中')
+  assert.match(app, /\.toast-bar \{[^}]*min-height: 30px;/, 'Toast 应为约 30px 高的细条')
+  assert.match(app, /\.toast-bar \{[^}]*background: color-mix\(in srgb, var\(--ds-background-elevated\) 90%, transparent\);[^}]*backdrop-filter: blur\(/, 'Toast 应采用浅色毛玻璃')
+  assert.ok(!app.includes('background: var(--ds-background-inverse)'), 'Toast 不应使用反色大胶囊')
+  assert.ok(app.includes('<IconSvg name="close" :size="14" disable-motion />'), 'Toast 关闭叉号应禁用动效')
+  const closeCss = app.match(/\.toast-bar \.toast-close:hover \{[^}]*\}/)?.[0] ?? ''
+  assert.ok(!/rotate|transform/.test(closeCss), 'Toast 关闭叉号悬停不得旋转')
+
+  const native = readRepo('internal/ui/vue_window.go')
+  const overlay = native.slice(native.indexOf('func (a *AppController) renderOverlayToasts'), native.indexOf('func emitVuePayload'))
+  assert.ok(overlay.length > 0, '应能定位原生覆盖层 Toast 渲染函数')
+  assert.match(overlay, /\.Top\(61\)/, '原生覆盖层 Toast 应位于顶栏（51px）下方')
+  assert.match(overlay, /AlignItems\(ui\.Center\)/, '原生覆盖层 Toast 应居中')
+  assert.match(overlay, /ui\.RGBA\(255, 255, 255, 0\.92\)/, '原生覆盖层 Toast 浅色模式应为浅色底')
+  assert.match(overlay, /Radius\(10\)/, '原生覆盖层 Toast 圆角应与前端 10px 一致')
+  assert.ok(!/Rotate/.test(overlay), '原生覆盖层 Toast 关闭叉号不得旋转')
+})
+
+test('规范 12：缩放无 rAF 滞后、大原图禁作卡片缩略图回退、AI 操作支持真实后端取消', () => {
+  for (const rel of ['components/GalleryView.vue', 'components/CollectionsFeed.vue']) {
+    assert.ok(!read(rel).includes('resizeFrame = requestAnimationFrame('), `${rel} 缩放不得套 rAF 延迟更新`)
+  }
+  assert.ok(read('components/GalleryView.vue').includes('cardThumbnailUrl('), '画廊卡片应走缩略图策略')
+  const format = read('utils/format.ts')
+  assert.match(format, /SMALL_ORIGINAL_FALLBACK_MAX_BYTES = 256 \* 1024/, '仅 <=256 KiB 小图允许回退原图')
+  assert.ok(read('api/client.ts').includes("callVoid('CancelAIAction'"), 'AI 操作应支持真实后端取消')
+})
