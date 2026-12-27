@@ -284,3 +284,15 @@ test('收藏夹平台归一化、标签切分与可写挂载过滤纯函数', ()
     { uid: '3', name: '离线盘', rootPath: '/c', kind: 'user', defaultTier: 'asset', template: 'general', viewMode: 'gallery', capability: 'read_write', state: 'offline', isSystem: false, itemCount: 0 },
   ]).length, 1)
 })
+
+test('内置快捷便签板防退化守卫：无重复标题、无内部机器ID、自适应全宽与无重叠原生title', () => {
+  const boardHtml = readRepo('internal/plugin/builtin/quicknote/board.html')
+  const quicknoteJs = readRepo('internal/plugin/builtin/quicknote/app.js')
+  const quicknoteCss = readRepo('internal/plugin/builtin/quicknote/style.css')
+  assert.ok(!boardHtml.includes('<h1') && !boardHtml.includes('KV 事务'), '便签板不应重复渲染次级侧栏标题或开发口吻副标题')
+  assert.ok(!quicknoteJs.includes("'#' + note.id") && !quicknoteJs.includes('b.title ='), '便签卡片不应暴露内部机器ID或使用原生 title 替代 data-tooltip')
+  assert.ok(quicknoteJs.includes('data-tooltip'), '便签纯图标操作应使用 data-tooltip 悬停气泡')
+  const boardShellRule = quicknoteCss.match(/\.page-board \.board-shell\s*\{[^}]*\}/)?.[0] ?? ''
+  assert.ok(boardShellRule.includes('width: 100%') && !boardShellRule.includes('max-width'), '便签板须全宽自适应铺满画布')
+  assert.match(quicknoteCss, /inset 0 1px 0 rgba\(255, 255, 255, 0\.06\)/, '深色模式便签卡须保留极细顶光')
+})
