@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { ItemGroupDTO, ItemSummaryDTO } from '../types/ipc'
+import type { ItemGroupDTO, ItemSummaryDTO, OpenAction } from '../types/ipc'
 import { cardFallbackImageUrl, cardThumbnailUrl, formatTimeShort } from '../utils/format'
 import { anchorScrollTop, collectVisible, computeMaxNodes, findNextInColumns, findTopAnchorInColumns, GALLERY_MAX_RENDERED_NODES, GALLERY_VIRTUAL_BUFFER_PX, scrollBand, type NavDirection, type ScrollAnchor } from '../utils/virtualLayout'
 import { feedColumnCountStable } from '../utils/gridLayout'
@@ -33,7 +33,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'select-item': [itemId: string, event: MouseEvent | KeyboardEvent]
-  'open-item': [itemId: string]
+  'open-item': [payload: { itemId: string; action: OpenAction }]
   'context-menu': [payload: { itemId: string; x: number; y: number }]
   'create-note': []
   'navigate-item': [itemId: string]
@@ -204,7 +204,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
           :aria-selected="selectedIds.has(row.id)"
           :aria-label="row.group.displayTitle || row.group.cover.title"
           @click="emit('select-item', row.id, $event)"
-          @dblclick="emit('open-item', row.id)"
+          @dblclick="emit('open-item', { itemId: row.id, action: 'source' })"
           @keydown="keydown($event, row.id)"
           @contextmenu.prevent="emit('context-menu', { itemId: row.id, x: $event.clientX, y: $event.clientY })"
         >

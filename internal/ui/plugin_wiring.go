@@ -255,7 +255,14 @@ func (b *pluginHostBackend) SearchAssets(ctx context.Context, req plugin.AssetSe
 				query.Exts = []string{ext}
 			}
 		}
-		all, limit, offset := a.store.FilterItemsView(query), min(posOr(req.Limit, 50), 100), max(0, req.Offset)
+		found := a.store.FilterItemsView(query)
+		all := make([]model.AssetItem, 0, len(found))
+		for _, it := range found {
+			if !a.store.IsCollectionBoundItem(it) {
+				all = append(all, it) // 插件资产检索不返回收藏夹帖子及其绑定媒体
+			}
+		}
+		limit, offset := min(posOr(req.Limit, 50), 100), max(0, req.Offset)
 		items := []plugin.AssetSummary{}
 		if offset < len(all) {
 			for _, item := range all[offset:min(len(all), offset+limit)] {

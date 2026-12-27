@@ -93,7 +93,14 @@ func (s *Service) StartAISummaryBackfill(ctx context.Context) (BatchResultDTO, e
 }
 func (s *Service) GetRediscover(ctx context.Context, limit int) ([]ItemGroupDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) ([]ItemGroupDTO, error) {
-		return nonNilSlice(s.buildGroupsForItems(st, st.RediscoverItems(time.Now(), limit))), nil
+		items := st.RediscoverItems(time.Now(), limit)
+		kept := make([]model.AssetItem, 0, len(items))
+		for _, it := range items {
+			if !st.IsCollectionBoundItem(it) {
+				kept = append(kept, it)
+			}
+		}
+		return nonNilSlice(s.buildGroupsForItems(st, kept)), nil
 	})
 }
 func (s *Service) DismissRediscover(ctx context.Context, itemID string) error {
@@ -279,6 +286,9 @@ func (s *Service) GetSimilarItems(ctx context.Context, req SimilarItemsRequest) 
 		items := make([]model.AssetItem, 0, len(scored))
 		for _, hit := range scored {
 			if cand, ok := st.ItemByID(hit.ID); ok {
+				if st.IsCollectionBoundItem(cand) != st.IsCollectionBoundItem(item) {
+					continue // 收藏夹与资产库互不推荐
+				}
 				if g, ok := st.GroupForItem(cand.ID); targetKey == "" || !ok || g.Key != targetKey {
 					items = append(items, cand)
 				}

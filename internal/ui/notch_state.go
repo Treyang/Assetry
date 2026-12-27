@@ -104,6 +104,9 @@ func (v *ViewState) UntaggedCount(st *core.LibraryStore) int {
 	}
 	n := 0
 	for _, it := range st.ReadItemsView() {
+		if st.IsCollectionBoundItem(it) {
+			continue
+		}
 		when(it.IsUntagged(), func() { n++ })
 	}
 	return n
@@ -117,6 +120,13 @@ func (v *ViewState) NotchFilteredGroups(st *core.LibraryStore) []model.ItemGroup
 		return v.cachedGroups
 	}
 	items := st.FilterItemsView(model.ItemQuery{Text: q, UntaggedOnly: v.NotchFilterUntagged, Filter: model.SidebarFilter{Kind: model.FilterAll}})
+	kept := make([]model.AssetItem, 0, len(items))
+	for _, it := range items {
+		if !st.IsCollectionBoundItem(it) {
+			kept = append(kept, it) // 收藏夹帖子及其绑定媒体不混入资产列表
+		}
+	}
+	items = kept
 	v.cachedRev, v.cachedQuery, v.cachedUntagged, v.cachedGroups = rev, q, v.NotchFilterUntagged, model.GroupItems(items)
 	return v.cachedGroups
 }

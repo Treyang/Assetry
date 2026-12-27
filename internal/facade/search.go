@@ -73,7 +73,7 @@ func (s *Service) searchHybrid(ctx context.Context, req SearchRequest, queryVec 
 			return SearchResponse{}, err
 		}
 		q.Text = ""
-		allowed := filterByTags(filterByExts(filterByRelPathPrefix(st.FilterItemsView(q), req), q.Exts), q.Tags)
+		allowed := excludeCollectionsOutsideScope(st, q, filterByTags(filterByExts(filterByRelPathPrefix(st.FilterItemsView(q), req), q.Exts), q.Tags))
 		byID := make(map[int64]model.AssetItem, len(allowed))
 		for _, item := range allowed {
 			if dbID := hybridDBID(item); dbID > 0 {
@@ -98,6 +98,21 @@ func (s *Service) searchHybrid(ctx context.Context, req SearchRequest, queryVec 
 		return s.paginateGroups(st, rev, req, model.GroupItems(fusedItems), entry.AvailableExts, entry.TopTags), nil
 	})
 }
+
+// excludeCollectionsOutsideScope 在收藏夹范围之外剔除收藏帖子及其绑定的图片/视频，保证资产库与收藏夹互不混入。
+func excludeCollectionsOutsideScope(st *core.LibraryStore, q model.ItemQuery, items []model.AssetItem) []model.AssetItem {
+	if q.Filter.Kind == model.FilterCollections || q.Space == model.ItemSpaceCollection {
+		return items
+	}
+	out := make([]model.AssetItem, 0, len(items))
+	for _, it := range items {
+		if !st.IsCollectionBoundItem(it) {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
 func filterByExts(items []model.AssetItem, exts []string) []model.AssetItem {
 	if len(exts) == 0 {
 		return items
@@ -195,7 +210,7 @@ func (s *Service) computeSearchEntry(st *core.LibraryStore, req SearchRequest) (
 	}
 	baseQuery := query
 	baseQuery.Exts, baseQuery.Tags = nil, nil
-	baseItems := filterByRelPathPrefix(st.FilterItemsView(baseQuery), req)
+	baseItems := excludeCollectionsOutsideScope(st, baseQuery, filterByRelPathPrefix(st.FilterItemsView(baseQuery), req))
 	ecs := core.ExtCounts(baseItems)
 	extDTOs := make([]ExtCountDTO, len(ecs))
 	for i, ec := range ecs {
@@ -282,7 +297,8 @@ func buildItemQuery(req SearchRequest) (model.ItemQuery, error) {
 	if kindGroup != model.KindGroupAll && !slices.Contains(model.AllKindGroups(), kindGroup) {
 		return model.ItemQuery{}, fmt.Errorf("无效的大类型分组: %q", kindGroup)
 	}
-	fullLibrary := query != "" && !req.ScopePinned && filter.Kind != model.FilterAll
+	// 收藏夹范围即使未锁定，搜索时也保持在收藏夹内，不会扩散到资产库
+	fullLibrary := query != "" && !req.ScopePinned && filter.Kind != model.FilterAll && filter.Kind != model.FilterCollections
 	if fullLibrary {
 		filter, untaggedOnly = model.SidebarFilter{Kind: model.FilterAll}, false
 	}

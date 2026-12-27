@@ -121,7 +121,7 @@ func makeMountDTO(m model.Mount, count int, items []model.AssetItem) MountDTO {
 func (s *Service) buildMountDTO(st *core.LibraryStore, m model.Mount) MountDTO {
 	items, count := st.ReadItemsView(), 0
 	for _, g := range st.ReadGroupsView() {
-		if g.Cover.MountUID == m.UID && !isCollectionGroup(g) {
+		if g.Cover.MountUID == m.UID && !isCollectionGroup(g) && !st.IsCollectionBoundItem(g.Cover) {
 			count++
 		}
 	}

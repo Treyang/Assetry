@@ -77,14 +77,14 @@ func TestHybridSearchSemanticReordersAndRecalls(t *testing.T) {
 	ctx := context.Background()
 
 	// 纯关键词：只命中正文含「斑马」的 A。
-	kw, err := f.svc.Search(ctx, SearchRequest{Query: "斑马", SearchMode: "keyword"})
+	kw, err := f.svc.Search(ctx, SearchRequest{Scope: "collections", ScopePinned: true, Query: "斑马", SearchMode: "keyword"})
 	if err != nil {
 		t.Fatalf("keyword Search 失败: %v", err)
 	}
 	assertIDOrder(t, "keyword 命中", groupCoverIDs(kw.Groups), []string{a})
 
 	// 同一查询 hybrid：语义候选补齐 B、C，RRF(k=60) 后 A（关键词+向量双路第一）居首，B 次之、C 末位。
-	hy, err := f.svc.Search(ctx, SearchRequest{Query: "斑马", SearchMode: "hybrid"})
+	hy, err := f.svc.Search(ctx, SearchRequest{Scope: "collections", ScopePinned: true, Query: "斑马", SearchMode: "hybrid"})
 	if err != nil {
 		t.Fatalf("hybrid Search 失败: %v", err)
 	}
@@ -94,21 +94,21 @@ func TestHybridSearchSemanticReordersAndRecalls(t *testing.T) {
 	}
 
 	// 关键词零命中时 hybrid 纯语义召回（查询词不在任何正文中）。
-	none, err := f.svc.Search(ctx, SearchRequest{Query: "量子波动速写", SearchMode: "keyword"})
+	none, err := f.svc.Search(ctx, SearchRequest{Scope: "collections", ScopePinned: true, Query: "量子波动速写", SearchMode: "keyword"})
 	if err != nil {
 		t.Fatalf("keyword 零命中 Search 失败: %v", err)
 	}
 	if none.Total != 0 {
 		t.Fatalf("keyword 零命中 Total 应为 0，实际 %d", none.Total)
 	}
-	sem, err := f.svc.Search(ctx, SearchRequest{Query: "量子波动速写", SearchMode: "hybrid"})
+	sem, err := f.svc.Search(ctx, SearchRequest{Scope: "collections", ScopePinned: true, Query: "量子波动速写", SearchMode: "hybrid"})
 	if err != nil {
 		t.Fatalf("hybrid 语义召回失败: %v", err)
 	}
 	assertIDOrder(t, "hybrid 纯语义召回顺序", groupCoverIDs(sem.Groups), []string{a, b, c})
 
 	// hybrid 空查询走原关键词路径（全部条目），不计算查询向量也不报错。
-	all, err := f.svc.Search(ctx, SearchRequest{Query: "", SearchMode: "hybrid"})
+	all, err := f.svc.Search(ctx, SearchRequest{Scope: "collections", ScopePinned: true, Query: "", SearchMode: "hybrid"})
 	if err != nil {
 		t.Fatalf("hybrid 空查询失败: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestHybridSearchFallbackWhenEmbedUnavailable(t *testing.T) {
 	a, _, _ := seedHybridNotes(t, f)
 	// 查询嵌入替身恒失败（模拟端侧模型不可用/离线）：hybrid 必须无缝回落关键词且不报错。
 	f.store.SetOCRClient(&fakeHybridEmbedder{fail: true})
-	resp, err := f.svc.Search(context.Background(), SearchRequest{Query: "斑马", SearchMode: "hybrid"})
+	resp, err := f.svc.Search(context.Background(), SearchRequest{Scope: "collections", ScopePinned: true, Query: "斑马", SearchMode: "hybrid"})
 	if err != nil {
 		t.Fatalf("hybrid 回落不应报错: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestHybridSearchPaginationFollowsFusedOrder(t *testing.T) {
 	f := newFixture(t)
 	a, b, _ := seedHybridNotes(t, f)
 	f.store.SetOCRClient(&fakeHybridEmbedder{vec: []float32{1, 0, 0}})
-	page1, err := f.svc.Search(context.Background(), SearchRequest{Query: "量子波动速写", SearchMode: "hybrid", Limit: 2, Offset: 0})
+	page1, err := f.svc.Search(context.Background(), SearchRequest{Scope: "collections", ScopePinned: true, Query: "量子波动速写", SearchMode: "hybrid", Limit: 2, Offset: 0})
 	if err != nil {
 		t.Fatalf("hybrid 第一页失败: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestHybridSearchPaginationFollowsFusedOrder(t *testing.T) {
 	if page1.Total != 3 || page1.NextOffset != 2 {
 		t.Fatalf("第一页 Total/NextOffset 应为 3/2，实际 %d/%d", page1.Total, page1.NextOffset)
 	}
-	page2, err := f.svc.Search(context.Background(), SearchRequest{Query: "量子波动速写", SearchMode: "hybrid", Limit: 2, Offset: 2})
+	page2, err := f.svc.Search(context.Background(), SearchRequest{Scope: "collections", ScopePinned: true, Query: "量子波动速写", SearchMode: "hybrid", Limit: 2, Offset: 2})
 	if err != nil {
 		t.Fatalf("hybrid 第二页失败: %v", err)
 	}

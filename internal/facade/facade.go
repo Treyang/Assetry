@@ -275,14 +275,21 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 			return resp, nil
 		}
 		items, groups, mounts := st.ReadItemsView(), st.ReadGroupsView(), st.Mounts()
-		counts, mountCounts := CountsDTO{All: len(items)}, make(map[string]int, len(mounts))
-		for _, g := range groups {
-			if len(groupTagList(g)) == 0 {
-				counts.Untagged++
+		counts, mountCounts := CountsDTO{}, make(map[string]int, len(mounts))
+		assetItems := make([]model.AssetItem, 0, len(items))
+		for _, it := range items {
+			if !st.IsCollectionBoundItem(it) {
+				assetItems = append(assetItems, it)
 			}
-			if isCollectionGroup(g) {
+		}
+		counts.All = len(assetItems) // 「全部」只统计资产库条目，不含收藏夹帖子及其绑定媒体
+		for _, g := range groups {
+			if isCollectionGroup(g) || st.IsCollectionBoundItem(g.Cover) {
 				counts.Collections++
 				continue
+			}
+			if len(groupTagList(g)) == 0 {
+				counts.Untagged++
 			}
 			mountCounts[g.Cover.MountUID]++
 			if g.Cover.AssetTier == model.AssetTierAsset {
@@ -293,7 +300,7 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 		for i, m := range mounts {
 			mountDTOs[i] = makeMountDTO(m, mountCounts[m.UID], items)
 		}
-		out := BootstrapResponse{HubDataDir: hubDir, IsReadOnly: ro, Counts: counts, Mounts: mountDTOs, Tags: toTagCountDTOs(core.TagCounts(items)), CanUndoDelete: canUndo}
+		out := BootstrapResponse{HubDataDir: hubDir, IsReadOnly: ro, Counts: counts, Mounts: mountDTOs, Tags: toTagCountDTOs(core.TagCounts(assetItems)), CanUndoDelete: canUndo}
 		s.bootstrapCacheValid, s.bootstrapCacheRev, s.bootstrapCacheUndo, s.bootstrapCacheRO, s.bootstrapCacheHubDir, s.bootstrapCacheResp = true, rev, canUndo, ro, hubDir, out
 		out.BannerToast = banner
 		return out, nil

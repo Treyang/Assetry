@@ -400,3 +400,14 @@ test('检查器按需展示：不支持的功能入口直接不渲染，不摆�
   assert.match(inspector, /<button v-if="canCopyPath"[^>]*>.*复制路径/, '既无本地路径也无来源链接时不应展示复制路径')
   assert.ok(inspector.includes('v-if="canSaveToAsset"'), '收藏条目的转存为资产入口应保留在详情栏且仅在可转存时展示')
 })
+
+test('双击收藏帖子卡片以 source 动作打开原帖链接，详情栏预览仍走快速预览', () => {
+  const feed = read('components/CollectionsFeed.vue')
+  assert.ok(feed.includes(`@dblclick="emit('open-item', { itemId: row.id, action: 'source' })"`), '收藏帖子卡片双击应请求打开原帖链接')
+  assert.ok(!feed.includes(`@dblclick="emit('open-item', row.id)"`), '收藏帖子卡片双击不应再走默认打开本地文件')
+  const app = read('App.vue')
+  assert.match(app, /<CollectionsFeed[^>]*@open-item="openItem\(\$event\)"/, 'App 应把收藏夹的打开动作原样传给 openItem')
+  assert.ok(read('types/ipc.ts').includes("| 'source'"), 'OpenAction 应包含 source')
+  const inspector = read('components/InspectorPanel.vue')
+  assert.ok(inspector.includes("action: 'quicklook'"), '详情栏预览双击应保持快速预览本地媒体')
+})

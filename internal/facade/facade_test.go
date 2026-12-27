@@ -691,19 +691,20 @@ func TestSearchFollowsM1FullLibrarySemantics(t *testing.T) {
 		t.Fatalf("无 MountUID 的新建笔记应落在收藏夹空间，实际 %q", collection.Space)
 	}
 
-	// 在主书架范围内搜关键词：默认全库检索（含收藏夹）
+	// 在主书架范围内搜关键词：默认扩展到整个资产库，但收藏夹与资产库相互独立，不应命中收藏夹笔记
 	full, err := f.svc.Search(context.Background(), SearchRequest{Query: "收藏夹里的正文", Scope: "mount", MountUID: f.shelfUID})
 	if err != nil {
-		t.Fatalf("默认全库检索失败: %v", err)
+		t.Fatalf("默认资产库检索失败: %v", err)
 	}
-	if full.Total == 0 || len(full.Groups) == 0 {
-		t.Fatal("局部范围下输入搜索词应默认全库检索并命中收藏夹笔记")
+	if full.Total != 0 {
+		t.Fatalf("资产库默认检索不应命中收藏夹笔记，实际 %d", full.Total)
 	}
-	if full.Groups[0].Cover.Space != string(model.ItemSpaceCollection) {
-		t.Fatalf("默认全库检索应命中收藏夹条目，实际 %+v", full.Groups[0].Cover)
+	inCollections, err := f.svc.Search(context.Background(), SearchRequest{Query: "收藏夹里的正文", Scope: "collections"})
+	if err != nil || inCollections.Total != 1 || inCollections.Groups[0].Cover.Space != string(model.ItemSpaceCollection) {
+		t.Fatalf("收藏夹范围内搜索应命中收藏夹笔记: resp=%+v err=%v", inCollections, err)
 	}
-	if full.Groups[0].MemberCount != 1 || full.Groups[0].DisplayTitle == "" {
-		t.Fatalf("组卡投影不正确: %+v", full.Groups[0])
+	if inCollections.Groups[0].MemberCount != 1 || inCollections.Groups[0].DisplayTitle == "" {
+		t.Fatalf("组卡投影不正确: %+v", inCollections.Groups[0])
 	}
 
 	// 锁定范围后只搜主书架，不应再命中收藏夹
@@ -732,8 +733,10 @@ func TestSearchFollowsM1FullLibrarySemantics(t *testing.T) {
 	if !hasPNG {
 		t.Fatalf("动态格式候选应包含 PNG: %+v", all.AvailableExts)
 	}
-	if len(all.TopTags) == 0 || all.TopTags[0].Tag != "灵感" {
-		t.Fatalf("高频标签候选不正确: %+v", all.TopTags)
+	for _, tag := range all.TopTags {
+		if tag.Tag == "灵感" {
+			t.Fatalf("资产库「全部」的高频标签候选不应包含收藏夹标签: %+v", all.TopTags)
+		}
 	}
 
 	// 资产层 / 未打标 / 收藏夹范围

@@ -340,7 +340,7 @@ func pendingExactMatches(st *core.LibraryStore, reqIDs []string, pending *core.P
 func (s *Service) OpenItem(ctx context.Context, req OpenItemRequest) error {
 	action := nonEmpty(strings.ToLower(strings.TrimSpace(req.Action)), "default")
 	switch action {
-	case "default", "reveal", "external", "quicklook":
+	case "default", "reveal", "external", "quicklook", "source":
 	default:
 		return fmt.Errorf("无效的打开方式: %q", req.Action)
 	}
@@ -348,6 +348,16 @@ func (s *Service) OpenItem(ctx context.Context, req OpenItemRequest) error {
 		item, ok := findItem(st, req.ItemID)
 		if !ok {
 			return fmt.Errorf("找不到条目: %s", req.ItemID)
+		}
+		if action == "source" {
+			// 收藏帖子双击：优先在系统浏览器打开原帖链接，即使帖子绑定了本地图片/视频
+			if raw := collectionPostSourceURL(st, item); raw != "" {
+				if s.sys.OpenHandler == nil {
+					return errOpenHandlerMissing
+				}
+				return s.sys.OpenHandler("external", raw)
+			}
+			action = "default" // 没有原帖链接（如纯本地笔记）时回退默认打开 / 快速预览
 		}
 		target, isURL := "", false
 		if absPath := itemAbsPath(st, item); absPath != "" {
@@ -384,6 +394,23 @@ func (s *Service) OpenItem(ctx context.Context, req OpenItemRequest) error {
 		}
 	})
 }
+
+// collectionPostSourceURL 返回条目所属收藏帖子的原帖链接（仅接受合法 http/https）。
+// 条目自身没有链接时，回退到同组其他成员（帖子绑定的图片/视频与帖子共享原帖链接）。
+func collectionPostSourceURL(st *core.LibraryStore, item model.AssetItem) string {
+	if clean, err := sanitizeHTTPURL(item.SourceURL); err == nil {
+		return clean
+	}
+	if group, ok := st.GroupForItem(item.ID); ok {
+		for _, m := range group.Members {
+			if clean, err := sanitizeHTTPURL(m.SourceURL); err == nil {
+				return clean
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Service) CopyRef(ctx context.Context, req CopyRefRequest) (CopyRefResponse, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (CopyRefResponse, error) {
 		kind := nonEmpty(strings.ToLower(strings.TrimSpace(req.Kind)), "path")

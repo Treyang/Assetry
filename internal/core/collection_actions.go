@@ -408,6 +408,21 @@ func (s *LibraryStore) isCollectionEntry(item model.AssetItem) bool {
 	return item.Space == model.ItemSpaceCollection || model.IsCollectionItem(item)
 }
 
+// IsCollectionBoundItem 判断条目是否属于收藏夹（收藏帖子及其绑定的图片/视频）。
+// 收藏夹内容与资产库相互独立：除收藏夹范围外，资产库的检索、计数与推荐都不应包含它们。
+func (s *LibraryStore) IsCollectionBoundItem(item model.AssetItem) bool {
+	if s == nil {
+		return item.Space == model.ItemSpaceCollection
+	}
+	if s.isCollectionEntry(item) {
+		return true
+	}
+	if m, ok := s.MountForItem(item); ok && m.Kind == model.MountKindSystemCollections {
+		return true
+	}
+	return false
+}
+
 type collectionSavePlan struct {
 	sourceUIDs, tags                                                                               []string
 	title, note, sourceURL, sha256, copyFrom, body, baseName, placedPath, placedRelPath, placedExt string
