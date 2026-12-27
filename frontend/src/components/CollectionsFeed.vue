@@ -43,7 +43,7 @@ const emit = defineEmits<{
 }>()
 
 const scroller = ref<HTMLElement | null>(null), saveTargetId = ref(''), savingId = ref(''), scrollBandTop = ref(0), initialReveal = ref(false), height = ref(600), width = ref(920), columnCount = ref(1)
-let currentScrollTop = 0, observer: ResizeObserver | null = null, frame = 0, resizeFrame = 0, pendingResize: { width: number; height: number } | null = null, frozenResize: { width: number; height: number } | null = null, revealTimer = 0, hasRevealed = false
+let currentScrollTop = 0, observer: ResizeObserver | null = null, frame = 0, frozenResize: { width: number; height: number } | null = null, revealTimer = 0, hasRevealed = false
 let byIdSource: FeedCardLayout[] | null = null, byIdCache = new Map<string, FeedCardLayout>()
 
 const writableMounts = computed(() => writableAssetMounts(props.mounts))
@@ -137,24 +137,18 @@ function restoreAnchor(anchor: ScrollAnchor): boolean {
 function applySize(w: number, h: number) {
   const nextW = Math.floor(w), nextH = Math.floor(h)
   if (nextW === width.value && nextH === height.value) return
-  const anchor = scroller.value ? findTopAnchorInColumns(columns.value, scroller.value.scrollTop) : null
+  const el = scroller.value
+  const anchor = el && el.scrollTop > 0 && nextW !== width.value ? findTopAnchorInColumns(columns.value, el.scrollTop) : null
   height.value = nextH; width.value = nextW
-  void nextTick(() => { if (anchor) restoreAnchor(anchor); emitNearBottomIfNeeded() })
+  if (anchor) void nextTick(() => { restoreAnchor(anchor); emitNearBottomIfNeeded() })
+  else { syncScrollPosition(el?.scrollTop ?? 0); emitNearBottomIfNeeded() }
 }
 onMounted(() => {
+  // ResizeObserver 已在每帧绘制前触发一次，直接同步更新避免 rAF 延迟一帧导致骤停补跳
   observer = new ResizeObserver(([e]) => {
     const sz = { width: Math.floor(e.contentRect.width), height: Math.floor(e.contentRect.height) }
-    if (props.layoutFrozen) { frozenResize = sz; pendingResize = null; if (resizeFrame) { cancelAnimationFrame(resizeFrame); resizeFrame = 0 }; return }
-    if (sz.width === width.value && sz.height === height.value) { pendingResize = null; return }
-    pendingResize = sz; if (resizeFrame) return
-    resizeFrame = requestAnimationFrame(() => {
-      resizeFrame = 0; const n = pendingResize; pendingResize = null; if (!n) return
-      if (props.layoutFrozen) { frozenResize = n; return }
-      const changed = n.width !== width.value || n.height !== height.value
-      if (n.width !== width.value) width.value = n.width
-      if (n.height !== height.value) height.value = n.height
-      if (changed) { syncScrollPosition(scroller.value?.scrollTop ?? 0); emitNearBottomIfNeeded() }
-    })
+    if (props.layoutFrozen) { frozenResize = sz; return }
+    applySize(sz.width, sz.height)
   })
   if (scroller.value) observer.observe(scroller.value)
   void nextTick(emitNearBottomIfNeeded)
@@ -168,7 +162,7 @@ watch(() => props.layoutFrozen, (frozen) => {
 watch(() => props.groups.length, (count) => {
   if (count > 0 && !hasRevealed) { hasRevealed = true; initialReveal.value = true; window.clearTimeout(revealTimer); revealTimer = window.setTimeout(() => { initialReveal.value = false }, 700) }
 }, { immediate: true })
-onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame); if (resizeFrame) cancelAnimationFrame(resizeFrame); window.clearTimeout(revealTimer) })
+onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame); window.clearTimeout(revealTimer) })
 async function focusItem(id: string) {
   const t = getLayoutByIdMap().get(id); if (!t || !scroller.value) return
   scroller.value.scrollTop = Math.max(0, Math.min(t.y - PAD_Y, t.y + t.height + PAD_Y - scroller.value.clientHeight)); syncScrollPosition(scroller.value.scrollTop)

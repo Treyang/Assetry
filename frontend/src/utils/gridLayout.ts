@@ -39,15 +39,22 @@ function layoutColumns<T extends LayoutInputItem>(items: readonly T[], options: 
     ? columnCountForWidthStable(width, options.density, options.prevColumnCount) : columnCountForWidth(width, options.density)
   const cardWidth = Math.max(1, Math.floor((width - pad * 2 - gap * (columnCount - 1)) / columnCount))
   const titleHeight = titleBlockHeight(options), bottoms = new Array<number>(columnCount).fill(0)
+  // 瀑布流列分配使用与实时 cardWidth 解耦的基准列宽（targetColumnWidth），避免列数不变时 1px 缩放导致列底交叉、卡片跳列跳闪
+  const refCardWidth = targetColumnWidth(options.density), colWeights = new Array<number>(columnCount).fill(0)
   const columns: PositionedItem<T>[][] = Array.from({ length: columnCount }, () => [])
   const len = items.length, out = new Array<PositionedItem<T>>(len), isGrid = options.mode === 'grid'
   let minCardHeight = Number.POSITIVE_INFINITY
   for (let i = 0; i < len; i++) {
     const item = items[i]
-    const height = (isGrid ? cardWidth : Math.round(item.hasMedia ? cardWidth / safeRatio(item) : 132)) + titleHeight
+    const ratio = safeRatio(item)
+    const height = (isGrid ? cardWidth : Math.round(item.hasMedia ? cardWidth / ratio : 132)) + titleHeight
     let column = 0
     if (isGrid) column = i % columnCount
-    else { let minB = bottoms[0]; for (let c = 1; c < columnCount; c++) if (bottoms[c] < minB) { minB = bottoms[c]; column = c } }
+    else {
+      let minW = colWeights[0]
+      for (let c = 1; c < columnCount; c++) if (colWeights[c] < minW) { minW = colWeights[c]; column = c }
+      colWeights[column] += (item.hasMedia ? refCardWidth / ratio : 132) + titleHeight + gap
+    }
     const pos: PositionedItem<T> = { item, id: item.id, x: pad + column * (cardWidth + gap), y: bottoms[column], width: cardWidth, height, column }
     bottoms[column] += height + gap; columns[column].push(pos); out[i] = pos
     if (height < minCardHeight) minCardHeight = height

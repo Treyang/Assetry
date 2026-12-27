@@ -82,7 +82,7 @@ function getCardVM(group: ItemGroupDTO): CardVM {
   cardVmCache.set(group, vm); return vm
 }
 const scroller = ref<HTMLElement | null>(null), viewportWidth = ref(800), viewportHeight = ref(600), scrollBandTop = ref(0), initialReveal = ref(false), stableColumnCount = ref(0)
-let currentScrollTop = 0, observer: ResizeObserver | null = null, frame = 0, resizeFrame = 0, pendingResize: { width: number; height: number } | null = null, frozenResize: { width: number; height: number } | null = null, revealTimer = 0, hasRevealed = false, thumbPrioTimer = 0, thumbPrioWindowSig = '', thumbPrioLastPayload = '', hoverIntentTimer = 0
+let currentScrollTop = 0, observer: ResizeObserver | null = null, frame = 0, frozenResize: { width: number; height: number } | null = null, revealTimer = 0, hasRevealed = false, thumbPrioTimer = 0, thumbPrioWindowSig = '', thumbPrioLastPayload = '', hoverIntentTimer = 0
 let byIdSource: CardLayout[] | null = null, byIdCache = new Map<string, CardLayout>()
 watch([viewportWidth, () => props.gridDensity, () => props.gridView], ([w, density, mode]) => {
   if (mode === 'list' || mode === 'justified') { stableColumnCount.value = 1; return }
@@ -130,29 +130,24 @@ function restoreAnchor(anchor: ScrollAnchor): boolean {
 function applySize(w: number, h: number) {
   const nextW = Math.floor(w), nextH = Math.floor(h)
   if (nextW === viewportWidth.value && nextH === viewportHeight.value) return
-  const anchor = getTopAnchor(); viewportWidth.value = nextW; viewportHeight.value = nextH
-  void nextTick(() => { if (anchor) restoreAnchor(anchor); emitNearBottomIfNeeded() })
+  const el = scroller.value
+  const anchor = el && el.scrollTop > 0 && nextW !== viewportWidth.value ? getTopAnchor() : null
+  viewportWidth.value = nextW; viewportHeight.value = nextH
+  if (anchor) void nextTick(() => { restoreAnchor(anchor); emitNearBottomIfNeeded() })
+  else { syncScrollPosition(el?.scrollTop ?? 0); emitNearBottomIfNeeded() }
 }
 watch(() => props.layoutFrozen, (frozen) => { if (frozen) return; const el = scroller.value, t = frozenResize ?? (el ? { width: el.clientWidth, height: el.clientHeight } : null); frozenResize = null; if (t) applySize(t.width, t.height) })
 onMounted(() => {
+  // ResizeObserver 已在每帧绘制前触发一次，直接同步更新避免 rAF 延迟一帧导致骤停补跳
   observer = new ResizeObserver(([e]) => {
     const sz = { width: Math.floor(e.contentRect.width), height: Math.floor(e.contentRect.height) }
-    if (props.layoutFrozen) { frozenResize = sz; pendingResize = null; if (resizeFrame) { cancelAnimationFrame(resizeFrame); resizeFrame = 0 }; return }
-    if (sz.width === viewportWidth.value && sz.height === viewportHeight.value) { pendingResize = null; return }
-    pendingResize = sz; if (resizeFrame) return
-    resizeFrame = requestAnimationFrame(() => {
-      resizeFrame = 0; const n = pendingResize; pendingResize = null; if (!n) return
-      if (props.layoutFrozen) { frozenResize = n; return }
-      const changed = n.width !== viewportWidth.value || n.height !== viewportHeight.value
-      if (n.width !== viewportWidth.value) viewportWidth.value = n.width
-      if (n.height !== viewportHeight.value) viewportHeight.value = n.height
-      if (changed) { syncScrollPosition(scroller.value?.scrollTop ?? 0); emitNearBottomIfNeeded() }
-    })
+    if (props.layoutFrozen) { frozenResize = sz; return }
+    applySize(sz.width, sz.height)
   })
   if (scroller.value) observer.observe(scroller.value); void nextTick(emitNearBottomIfNeeded)
 })
 watch(() => props.groups.length, (c) => { if (c > 0 && !hasRevealed) { hasRevealed = true; initialReveal.value = true; window.clearTimeout(revealTimer); revealTimer = window.setTimeout(() => { initialReveal.value = false }, 700) } }, { immediate: true })
-onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame); if (resizeFrame) cancelAnimationFrame(resizeFrame); window.clearTimeout(revealTimer); window.clearTimeout(hoverIntentTimer); window.clearTimeout(thumbPrioTimer) })
+onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame); window.clearTimeout(revealTimer); window.clearTimeout(hoverIntentTimer); window.clearTimeout(thumbPrioTimer) })
 function handleKeydown(e: KeyboardEvent, item: CardLayout) {
   if (e.key === 'Enter') { e.preventDefault(); emit('open-item', item.id); return }
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
