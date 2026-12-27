@@ -3,6 +3,7 @@ import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref
 import type { ItemGroupDTO, ItemSummaryDTO, MountDTO } from '../types/ipc'
 import { cardFallbackImageUrl, cardThumbnailUrl, extractDomain, formatTimeShort, writableAssetMounts } from '../utils/format'
 import { anchorScrollTop, collectVisible, computeMaxNodes, findNextInColumns, findTopAnchorInColumns, GALLERY_MAX_RENDERED_NODES, GALLERY_VIRTUAL_BUFFER_PX, groupByColumn, scrollBand, type NavDirection, type ScrollAnchor } from '../utils/virtualLayout'
+import { feedColumnCountStable } from '../utils/gridLayout'
 import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
 import { useHeldImage } from '../composables/useHeldImage'
 import IconSvg from './IconSvg.vue'
@@ -41,12 +42,12 @@ const emit = defineEmits<{
   'near-bottom': []
 }>()
 
-const scroller = ref<HTMLElement | null>(null), saveTargetId = ref(''), savingId = ref(''), scrollBandTop = ref(0), initialReveal = ref(false), height = ref(600), width = ref(920)
-let currentScrollTop = 0, observer: ResizeObserver | null = null, frame = 0, revealTimer = 0, hasRevealed = false
+const scroller = ref<HTMLElement | null>(null), saveTargetId = ref(''), savingId = ref(''), scrollBandTop = ref(0), initialReveal = ref(false), height = ref(600), width = ref(920), columnCount = ref(1)
+let currentScrollTop = 0, observer: ResizeObserver | null = null, frame = 0, resizeFrame = 0, pendingResize: { width: number; height: number } | null = null, frozenResize: { width: number; height: number } | null = null, revealTimer = 0, hasRevealed = false
 let byIdSource: FeedCardLayout[] | null = null, byIdCache = new Map<string, FeedCardLayout>()
 
 const writableMounts = computed(() => writableAssetMounts(props.mounts))
-const columnCount = computed(() => (width.value >= 1060 ? 2 : 1))
+watch(width, (w) => { columnCount.value = feedColumnCountStable(w, columnCount.value) }, { immediate: true, flush: 'sync' })
 
 function cardExcerpt(g: ItemGroupDTO): string {
   const raw = (g.cover.previewText || '').trim()
@@ -133,21 +134,41 @@ function restoreAnchor(anchor: ScrollAnchor): boolean {
   const top = anchorScrollTop(layouts.value, anchor, getLayoutByIdMap()); if (top === null || !scroller.value) return false
   scroller.value.scrollTop = top; syncScrollPosition(scroller.value.scrollTop); return true
 }
+function applySize(w: number, h: number) {
+  const nextW = Math.floor(w), nextH = Math.floor(h)
+  if (nextW === width.value && nextH === height.value) return
+  const anchor = scroller.value ? findTopAnchorInColumns(columns.value, scroller.value.scrollTop) : null
+  height.value = nextH; width.value = nextW
+  void nextTick(() => { if (anchor) restoreAnchor(anchor); emitNearBottomIfNeeded() })
+}
 onMounted(() => {
-  observer = new ResizeObserver(([e]) => { if (!props.layoutFrozen) { height.value = e.contentRect.height; width.value = e.contentRect.width; onScroll() } })
+  observer = new ResizeObserver(([e]) => {
+    const sz = { width: Math.floor(e.contentRect.width), height: Math.floor(e.contentRect.height) }
+    if (props.layoutFrozen) { frozenResize = sz; pendingResize = null; if (resizeFrame) { cancelAnimationFrame(resizeFrame); resizeFrame = 0 }; return }
+    if (sz.width === width.value && sz.height === height.value) { pendingResize = null; return }
+    pendingResize = sz; if (resizeFrame) return
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = 0; const n = pendingResize; pendingResize = null; if (!n) return
+      if (props.layoutFrozen) { frozenResize = n; return }
+      const changed = n.width !== width.value || n.height !== height.value
+      if (n.width !== width.value) width.value = n.width
+      if (n.height !== height.value) height.value = n.height
+      if (changed) { syncScrollPosition(scroller.value?.scrollTop ?? 0); emitNearBottomIfNeeded() }
+    })
+  })
   if (scroller.value) observer.observe(scroller.value)
   void nextTick(emitNearBottomIfNeeded)
 })
 watch(() => props.layoutFrozen, (frozen) => {
   if (frozen || !scroller.value) return
-  const anchor = findTopAnchorInColumns(columns.value, scroller.value.scrollTop)
-  height.value = scroller.value.clientHeight; width.value = scroller.value.clientWidth
-  void nextTick(() => { if (anchor) restoreAnchor(anchor) })
+  const t = frozenResize ?? { width: scroller.value.clientWidth, height: scroller.value.clientHeight }
+  frozenResize = null
+  applySize(t.width, t.height)
 })
 watch(() => props.groups.length, (count) => {
   if (count > 0 && !hasRevealed) { hasRevealed = true; initialReveal.value = true; window.clearTimeout(revealTimer); revealTimer = window.setTimeout(() => { initialReveal.value = false }, 700) }
 }, { immediate: true })
-onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame); window.clearTimeout(revealTimer) })
+onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame); if (resizeFrame) cancelAnimationFrame(resizeFrame); window.clearTimeout(revealTimer) })
 async function focusItem(id: string) {
   const t = getLayoutByIdMap().get(id); if (!t || !scroller.value) return
   scroller.value.scrollTop = Math.max(0, Math.min(t.y - PAD_Y, t.y + t.height + PAD_Y - scroller.value.clientHeight)); syncScrollPosition(scroller.value.scrollTop)

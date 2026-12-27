@@ -5,7 +5,7 @@ export interface LayoutOptions { mode: GridViewMode; viewportWidth: number; dens
 export interface PositionedItem<T extends LayoutInputItem = LayoutInputItem> { item: T; id: string; x: number; y: number; width: number; height: number; column: number }
 export interface GalleryLayout<T extends LayoutInputItem = LayoutInputItem> { items: PositionedItem<T>[]; columns: PositionedItem<T>[][]; columnCount: number; minCardHeight: number; canvasHeight: number }
 
-export const GALLERY_PAD = 20, GALLERY_GAP = 16, CARD_TITLE_HEIGHT = 56, MIN_COLUMN_WIDTH = 168, MAX_COLUMN_WIDTH = 264, COLUMN_HYSTERESIS_PX = 24, LIST_ROW_HEIGHT = 72
+export const GALLERY_PAD = 20, GALLERY_GAP = 16, CARD_TITLE_HEIGHT = 56, MIN_COLUMN_WIDTH = 168, MAX_COLUMN_WIDTH = 264, COLUMN_HYSTERESIS_PX = 24, FEED_TWO_COL_WIDTH = 1060, LIST_ROW_HEIGHT = 72
 export const clampDensity = (v: number) => Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5
 export const targetColumnWidth = (density: number) => MIN_COLUMN_WIDTH + (MAX_COLUMN_WIDTH - MIN_COLUMN_WIDTH) * clampDensity(density)
 export const columnCountForWidth = (width: number, density: number) => Math.max(1, Math.min(8, Math.floor((Math.max(0, width - GALLERY_PAD * 2) + GALLERY_GAP) / targetColumnWidth(density))))
@@ -18,6 +18,12 @@ export function columnCountForWidthStable(width: number, density: number, prev: 
   return raw > previous
     ? (usable >= raw * target - GALLERY_GAP + COLUMN_HYSTERESIS_PX ? raw : previous)
     : (usable < previous * target - GALLERY_GAP - COLUMN_HYSTERESIS_PX ? raw : previous)
+}
+export function feedColumnCountStable(width: number, prev: number): number {
+  const w = Math.floor(width)
+  if (prev !== 1 && prev !== 2) return w >= FEED_TWO_COL_WIDTH ? 2 : 1
+  if (prev === 1) return w >= FEED_TWO_COL_WIDTH + COLUMN_HYSTERESIS_PX ? 2 : 1
+  return w < FEED_TWO_COL_WIDTH - COLUMN_HYSTERESIS_PX ? 1 : 2
 }
 const safeRatio = (item: LayoutInputItem) => !Number.isFinite(item.aspectRatio) || item.aspectRatio <= 0 ? 4 / 3 : Math.min(2.4, Math.max(0.5, item.aspectRatio))
 

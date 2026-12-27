@@ -128,21 +128,25 @@ function restoreAnchor(anchor: ScrollAnchor): boolean {
   syncScrollPosition(scroller.value.scrollTop); return true
 }
 function applySize(w: number, h: number) {
-  const anchor = getTopAnchor(); viewportWidth.value = w; viewportHeight.value = h
+  const nextW = Math.floor(w), nextH = Math.floor(h)
+  if (nextW === viewportWidth.value && nextH === viewportHeight.value) return
+  const anchor = getTopAnchor(); viewportWidth.value = nextW; viewportHeight.value = nextH
   void nextTick(() => { if (anchor) restoreAnchor(anchor); emitNearBottomIfNeeded() })
 }
 watch(() => props.layoutFrozen, (frozen) => { if (frozen) return; const el = scroller.value, t = frozenResize ?? (el ? { width: el.clientWidth, height: el.clientHeight } : null); frozenResize = null; if (t) applySize(t.width, t.height) })
 onMounted(() => {
   observer = new ResizeObserver(([e]) => {
-    const sz = { width: e.contentRect.width, height: e.contentRect.height }
+    const sz = { width: Math.floor(e.contentRect.width), height: Math.floor(e.contentRect.height) }
     if (props.layoutFrozen) { frozenResize = sz; pendingResize = null; if (resizeFrame) { cancelAnimationFrame(resizeFrame); resizeFrame = 0 }; return }
+    if (sz.width === viewportWidth.value && sz.height === viewportHeight.value) { pendingResize = null; return }
     pendingResize = sz; if (resizeFrame) return
     resizeFrame = requestAnimationFrame(() => {
       resizeFrame = 0; const n = pendingResize; pendingResize = null; if (!n) return
       if (props.layoutFrozen) { frozenResize = n; return }
+      const changed = n.width !== viewportWidth.value || n.height !== viewportHeight.value
       if (n.width !== viewportWidth.value) viewportWidth.value = n.width
       if (n.height !== viewportHeight.value) viewportHeight.value = n.height
-      scheduleVisible()
+      if (changed) { syncScrollPosition(scroller.value?.scrollTop ?? 0); emitNearBottomIfNeeded() }
     })
   })
   if (scroller.value) observer.observe(scroller.value); void nextTick(emitNearBottomIfNeeded)

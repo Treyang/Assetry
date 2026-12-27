@@ -16,7 +16,7 @@ export function clampPaneWidth(edge: 'left' | 'right', next: number): number {
 export function useLayoutState(options: LayoutStateOptions = {}) {
   const setTimer = options.setTimeoutFn ?? ((fn, ms) => globalThis.setTimeout(fn, ms))
   const clearTimer = options.clearTimeoutFn ?? ((id) => { if (id !== undefined) globalThis.clearTimeout(id) })
-  const sidebarOpen = ref(false), sidebarWidth = ref(180), inspectorWidth = ref(300), layoutFrozen = ref(false)
+  const sidebarOpen = ref(false), sidebarWidth = ref(180), inspectorWidth = ref(300), layoutFrozen = ref(false), edgeDragging = ref(false)
   const stageDirection = ref<'forward' | 'back'>('forward')
   const gridView = ref<GridViewMode>(options.initialPrefs?.gridView ?? 'masonry')
   const gridDensity = ref(options.initialPrefs?.gridDensity ?? 0.5)
@@ -26,21 +26,21 @@ export function useLayoutState(options: LayoutStateOptions = {}) {
   const toastTimers = new Map<number, ReturnType<typeof setTimeout>>()
 
   const freezeLayoutForTransition = () => { layoutFrozen.value = true; clearTimer(freezeTimer); freezeTimer = setTimer(() => { layoutFrozen.value = false }, 320) }
-  const onPaneTransitionEnd = (e: TransitionEvent) => { if (e.propertyName === '--window-left-width' || e.propertyName === '--window-right-width') { clearTimer(freezeTimer); layoutFrozen.value = false } }
+  const onPaneTransitionEnd = (e: TransitionEvent) => { if (edgeDragging.value) return; if (e.propertyName === '--window-left-width' || e.propertyName === '--window-right-width') { clearTimer(freezeTimer); layoutFrozen.value = false } }
   const toggleSidebar = () => { sidebarOpen.value = !sidebarOpen.value }
 
   function startEdgeDrag(edge: 'left' | 'right', event: PointerEvent) {
     event.preventDefault()
     const handle = event.currentTarget as HTMLElement; handle.setPointerCapture(event.pointerId)
     const startX = event.clientX, startW = edge === 'left' ? sidebarWidth.value : inspectorWidth.value
-    layoutFrozen.value = true
+    clearTimer(freezeTimer); layoutFrozen.value = false; edgeDragging.value = true
     const onMove = (m: PointerEvent) => {
       const clamped = clampPaneWidth(edge, edge === 'left' ? startW + (m.clientX - startX) : startW - (m.clientX - startX))
       if (edge === 'left') sidebarWidth.value = clamped; else inspectorWidth.value = clamped
     }
     const onUp = () => {
       for (const ev of ['pointermove', 'pointerup', 'pointercancel'] as const) handle.removeEventListener(ev, ev === 'pointermove' ? onMove : onUp)
-      clearTimer(freezeTimer); freezeTimer = setTimer(() => { layoutFrozen.value = false }, 60)
+      edgeDragging.value = false
     }
     handle.addEventListener('pointermove', onMove); handle.addEventListener('pointerup', onUp); handle.addEventListener('pointercancel', onUp)
   }
@@ -58,5 +58,5 @@ export function useLayoutState(options: LayoutStateOptions = {}) {
   }
   const disposeLayoutTimers = () => { clearTimer(freezeTimer); for (const t of toastTimers.values()) clearTimer(t); toastTimers.clear() }
 
-  return { sidebarOpen, sidebarWidth, inspectorWidth, layoutFrozen, stageDirection, gridView, gridDensity, showCardTitles, toastStack, freezeLayoutForTransition, onPaneTransitionEnd, toggleSidebar, startEdgeDrag, dismissToast, showToast, syncLayoutFromPreferences, disposeLayoutTimers }
+  return { sidebarOpen, sidebarWidth, inspectorWidth, layoutFrozen, edgeDragging, stageDirection, gridView, gridDensity, showCardTitles, toastStack, freezeLayoutForTransition, onPaneTransitionEnd, toggleSidebar, startEdgeDrag, dismissToast, showToast, syncLayoutFromPreferences, disposeLayoutTimers }
 }
