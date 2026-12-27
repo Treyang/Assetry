@@ -123,7 +123,7 @@ test('双层侧栏（主级 Rail + 次一级卡片面板）与待整理功能已
   const railTooltip = read('components/PrimaryRail.vue')
   assert.ok(railTooltip.includes('data-tooltip="资产库"') && railTooltip.includes('data-tooltip="assetry"') && !railTooltip.includes('⌘,'), '主级 Rail 悬浮气泡应仅展示短词（品牌图标为 assetry）且不含快捷键')
   assert.ok(!toolbar.includes('color-btn') && !toolbar.includes('name="refresh"'), '顶栏不应再包含重复的独立主色筛选与刷新按钮')
-  assert.ok(railTooltip.includes('name="refresh" :size="14"') && railTooltip.includes('name="settings" :size="18"') && railTooltip.includes('class="rail-dot"'), '主级 Rail 底部应保留唯一同步刷新按钮（含通知红点）与设置按钮')
+  assert.ok(railTooltip.includes('name="refresh" :size="18"') && railTooltip.includes('name="settings" :size="18"') && railTooltip.includes('class="rail-dot"'), '主级 Rail 底部应保留唯一同步刷新按钮（与设置同档 18px/线宽 2 加粗，含通知红点）与设置按钮')
   assert.ok(read('components/IconTooltipHost.vue').includes('ds-icon-tooltip') && read('App.vue').includes('<IconTooltipHost />'), '全仓纯图标悬停提示应走统一无裁切气泡宿主')
   assert.ok(!read('components/AssetTreeStage.vue').includes('<h2 id="asset-tree-title">资产树</h2>'), '资产树内容页不应再展示冗余标题')
 

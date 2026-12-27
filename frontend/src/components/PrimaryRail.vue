@@ -82,7 +82,7 @@ const emit = defineEmits<{
         data-tooltip="刷新"
         @click="emit('refresh')"
       >
-        <IconSvg name="refresh" :size="14" class="ds-refresh" />
+        <IconSvg name="refresh" :size="18" class="ds-refresh" />
         <span v-if="hasNoticeDot" class="rail-dot" aria-hidden="true" />
       </button>
       <button
