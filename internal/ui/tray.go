@@ -7,8 +7,8 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// Kubai 24 点网格，2 点圆头描边。绳心下垂 2 点，短夹连接下方圆角相框。
-// 预渲染为 32 像素黑色透明模板，明暗着色交由菜单栏。
+// 水平直挂绳（无弧线），32 像素 2× Retina 整像素对齐：双短夹居中悬挂两张圆角卡片。
+// 预渲染为黑色透明模板，明暗着色交由 macOS 菜单栏。
 //
 //go:embed clothesline.png
 var trayIconPNG []byte
