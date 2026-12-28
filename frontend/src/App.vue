@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { assetryClient, EMPTY_BOOTSTRAP, EMPTY_PREFERENCES, isDesktopConnected } from './api/client'
-import AssetTreeStage from './components/AssetTreeStage.vue'
+import AssetTreeHome from './components/AssetTreeHome.vue'
 import BatchBar from './components/BatchBar.vue'
 import CollectionsFeed from './components/CollectionsFeed.vue'
 import ContextMenu from './components/ContextMenu.vue'
@@ -46,7 +46,7 @@ const addMountOpen = ref(false), createNoteOpen = ref(false), noteJournalInitial
 const deleteConfirm = ref<PendingDeleteConfirm | null>(null), ctxMenu = reactive({ open: false, itemId: '', x: 0, y: 0 })
 const plugins = ref<PluginInfoDTO[]>([]), activePluginPage = ref<OpenPluginPageEvent | null>(null), mountViewKey = ref('')
 const mountViewBindings = reactive<Record<string, string>>({}), pluginHeightsByPlugin = reactive<Record<string, number>>({})
-const viewOptionsOpen = ref(false), kindMenuOpen = ref(false), inspectorPluginSectionOpen = ref(false), isEditingKeyFocus = ref(false)
+const viewOptionsOpen = ref(false), kindMenuOpen = ref(false), inspectorPluginSectionOpen = ref(false), isEditingKeyFocus = ref(false), treeRefreshKey = ref(0)
 const { sidebarOpen, sidebarWidth, inspectorWidth, layoutFrozen, edgeDragging, stageDirection, gridView, gridDensity, showCardTitles, toastStack, freezeLayoutForTransition, onPaneTransitionEnd, toggleSidebar, startEdgeDrag, dismissToast, showToast, syncLayoutFromPreferences, disposeLayoutTimers } = useLayoutState({ initialPrefs: preferences.value })
 const handleError = (e: unknown, fallback = '操作失败') => showToast(e instanceof Error && e.message ? e.message : fallback)
 const activeScrollView = () => viewMode.value === 'gallery' ? galleryRef.value : viewMode.value === 'collections' ? feedRef.value : null
@@ -221,7 +221,7 @@ function loadDetail(id: string, immediate = false) {
   if (!id || !isDesktopConnected()) return
   detailLoader.load(id, immediate)
 }
-async function refreshAll(silent = true) { invalidateSearch(); await Promise.all([refreshBootstrap(), searchNow(silent, 'refresh')]); if (selectedIds.value.size === 1 && primarySelectedId.value && needsDetail()) loadDetail(primarySelectedId.value, true) }
+async function refreshAll(silent = true) { treeRefreshKey.value++; invalidateSearch(); await Promise.all([refreshBootstrap(), searchNow(silent, 'refresh')]); if (selectedIds.value.size === 1 && primarySelectedId.value && needsDetail()) loadDetail(primarySelectedId.value, true) }
 const refreshBridge = async () => { if (connected.value) try { bridge.value = await assetryClient.getBridgeStatus() } catch {} }
 const refreshPlugins = async () => { if (connected.value) try { plugins.value = await assetryClient.listPlugins() } catch {} }
 const refreshCorrupt = async () => { if (connected.value) try { corrupt.value = await assetryClient.getCorruptState() } catch (e) { handleError(e, '读取恢复状态失败') } }
@@ -321,7 +321,24 @@ async function runAction<T>(fn: () => Promise<T>, msg: (r: T) => string, fallbac
 const updateMeta = async (p: { itemId: string; title?: string; note?: string }) => { try { activeDetail.value = await localWrite(() => assetryClient.updateItemMeta(p)); invalidateSearch(); await requestSearch(true, 'refresh'); showToast('已保存修改') } catch (e) { handleError(e, '保存元信息失败') } }
 const addTag = (ids: string[], tag: string) => runAction(() => assetryClient.addTag({ itemIds: ids, tag }), () => `已添加标签 #${tag}`, '添加标签失败')
 const removeTag = (p: { itemId: string; tag: string }) => runAction(() => assetryClient.removeTag(p), () => `已移除标签 #${p.tag}`, '移除标签失败')
-const setTier = (ids: string[], tier: 'asset' | 'source') => runAction(() => assetryClient.setTier({ itemIds: ids, tier }), (r) => r.message || (tier === 'asset' ? '已标为精选资产' : '已标为原始资料'), '切换精选状态失败')
+const setTier = async (ids: string[], tier: 'asset' | 'source') => {
+  if (!ids.length) return
+  try {
+    await localWrite(async () => {
+      for (const id of ids) {
+        if (tier === 'asset') await assetryClient.curateAsset({ itemId: id, branchId: '' })
+        else await assetryClient.retireTreeAsset(id)
+      }
+    })
+    showToast(tier === 'asset' ? `已精选 ${ids.length} 项上树` : `已取消精选 ${ids.length} 项（原文件与历史保留）`)
+    await refreshAll()
+  } catch (e) { handleError(e, '切换精选状态失败') }
+}
+const selectTreeAsset = (itemId: string) => {
+  selectedIds.value = new Set([itemId]); primarySelectedId.value = itemId; lastAnchorId.value = itemId
+  inspectorEnabled.value = true
+  loadDetail(itemId, true)
+}
 const moveToMount = (ids: string[], targetMountUid: string) => runAction(() => assetryClient.moveToMount({ itemIds: ids, targetMountUid }), (r) => r.message || `已移动 ${r.updated} 项`, '移动失败')
 const saveToAsset = (p: { itemId: string; targetMountUid: string }) => bootstrap.value.isReadOnly ? undefined : runAction(() => assetryClient.saveCollectionToAsset(p), (r) => r.message || `已转存 ${r.affected} 项`, '转存失败')
 async function deleteItems(ids: string[], confirmed = false) {
@@ -407,7 +424,11 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
     <PrimaryRail class="shell-rail" :active-section="activeRail" :home-active="homeMode && !isCrossLibrarySearch" :settings-open="settingsOpen" :has-plugins="sidebarPluginEntries.length > 0" :loading="loading" :has-notice-dot="!connected || Boolean(bridge.pendingPair) || Boolean(captureConflict && !captureConflictDismissed)" @select-section="selectRailSection" @go-home="goHomeFromRail" @refresh="refreshAll(false)" @open-settings="openSettings()" />
     <div class="island-panes" :class="{ 'is-settings': settingsOpen, 'is-home': homeMode && !settingsOpen && !isCrossLibrarySearch }" @transitionend="onPaneTransitionEnd">
       <SettingsModal v-if="settingsOpen" :open="settingsOpen" :initial-section="settingsSection" :mounts="bootstrap.mounts" :hub-data-dir="bootstrap.hubDataDir" :library-read-only="bootstrap.isReadOnly" :groups="groups" @close="closeSettings" @toast="showToast($event)" @changed="refreshAll()" @preferences-saved="preferencesSaved" />
-      <AssetTreeStage v-else-if="homeMode && !isCrossLibrarySearch" class="home-tree-stage" :mounts="bootstrap.mounts" :asset-count="bootstrap.counts.assets" @select-mount="selectMount" @show-all="selectScopeDirectional('all')" />
+      <template v-else-if="homeMode && !isCrossLibrarySearch">
+        <AssetTreeHome class="home-tree-stage" :refresh-key="treeRefreshKey" :selected-item-id="primarySelectedId" :library-read-only="bootstrap.isReadOnly" @select-asset="selectTreeAsset" @open-asset="openItem({ itemId: $event, action: 'default' })" @show-all="selectScopeDirectional('all')" @toast="showToast($event)" />
+        <div v-if="showInspector" class="edge-handle" data-edge="right" role="separator" aria-label="拖动调整检查器宽度" aria-orientation="vertical" tabindex="0" @pointerdown="startEdgeDrag('right', $event)" @keydown.arrow-left="inspectorWidth = Math.min(560, inspectorWidth + 8)" @keydown.arrow-right="inspectorWidth = Math.max(180, inspectorWidth - 8)" />
+        <InspectorPanel v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" :plugin-sections="inspectorPluginSections" :suppressed="pluginSlotSuppressed" :plugin-resize-heights="inspectorResizeHeights" class="pane-right" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-item="jumpToItem" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" @plugin-section-open="inspectorPluginSectionOpen = $event" />
+      </template>
       <template v-else>
       <aside v-if="sidebarOpen" class="pane-left"><SidebarNav :active-section="activeRail" :counts="bootstrap.counts" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :platforms="preferences.collectionPlatforms" :active-scope="activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-platform="activePlatform" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :library-read-only="bootstrap.isReadOnly" :plugin-pages="sidebarPluginEntries" :active-plugin-key="activePluginKey" @select-scope="selectScopeDirectional" @select-platform="selectPlatformFromSidebar" @select-mount="selectMountDirectional" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @toggle-global-tag="(tag) => { scopePinned = false; if (activeScope === 'untagged') activeScope = 'all'; toggleTag(tag) }" @clear-tags="selectedTags = []; if (activeScope === 'untagged') selectScope('all'); else searchNow()" @open-plugin-page="openPluginPageFromSidebar" @export-collections="exportCollections" @open-platform-manager="platformManagerOpen = true" /></aside>
       <div v-if="sidebarOpen" class="edge-handle" data-edge="left" role="separator" aria-label="拖动调整侧栏宽度" aria-orientation="vertical" tabindex="0" @pointerdown="startEdgeDrag('left', $event)" @keydown.arrow-left="sidebarWidth = Math.max(180, sidebarWidth - 8)" @keydown.arrow-right="sidebarWidth = Math.min(360, sidebarWidth + 8)" />
@@ -418,7 +439,7 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
       <Transition name="batch-bar"><BatchBar v-if="selectedIds.size > 1 && !pluginStageActive" :selected-count="selectedIds.size" :mounts="bootstrap.mounts" :can-undo-delete="bootstrap.canUndoDelete" :read-only="selectedReadOnly" :can-set-tier="canSetTier" @batch-add-tag="addTag([...selectedIds], $event)" @batch-set-tier="setTier([...selectedIds], $event)" @batch-move="moveToMount([...selectedIds], $event)" @batch-delete="deleteItems([...selectedIds])" @undo-delete="undoDelete" @clear-selection="clearSelection" /></Transition>
       <div class="main-stage-body" :data-direction="stageDirection">
       <section v-if="pluginStageActive" class="plugin-page-stage"><PluginSlotHost v-if="activeMountView" :plugin-id="activeMountView.pluginId" :page-id="activeMountView.viewId" :page="activeMountView.page" :mount-uid="activeMountUid" :suppressed="pluginSlotSuppressed" flush class="plugin-page-host" /><PluginSlotHost v-else-if="activePluginPage" :plugin-id="activePluginPage.pluginId" :page-id="activePluginPage.pageId" :page="activePluginPage.page" :suppressed="pluginSlotSuppressed" flush class="plugin-page-host" /></section>
-      <AssetTreeStage v-else-if="activeScope === 'assets' && viewMode === 'gallery' && !isCrossLibrarySearch" :mounts="bootstrap.mounts" :asset-count="bootstrap.counts.assets" @select-mount="selectMount" @show-all="selectScopeDirectional('all')" />
+      <AssetTreeHome v-else-if="activeScope === 'assets' && viewMode === 'gallery' && !isCrossLibrarySearch" :refresh-key="treeRefreshKey" :selected-item-id="primarySelectedId" :library-read-only="bootstrap.isReadOnly" @select-asset="selectTreeAsset" @open-asset="openItem({ itemId: $event, action: 'default' })" @show-all="selectScopeDirectional('all')" @toast="showToast($event)" />
       <DocsWorkbench v-else-if="viewMode === 'docs'" ref="docsRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :active-detail="activeDetail" :active-mount="activeMount" :loading="loading" :library-read-only="bootstrap.isReadOnly" :mounts="bootstrap.mounts" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @create-journal-today="openNote(true)" @open-create-note="openNote()" @toast="showToast($event)" @saved="refreshSearch" @navigate-item="navigateItem" @item-updated="itemUpdated" @derived-created="jumpToItem($event.uid)" />
       <CollectionsFeed v-else-if="viewMode === 'collections'" ref="feedRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :loading="loading" :loading-more="loadingMore" :library-read-only="bootstrap.isReadOnly" :layout-frozen="layoutFrozen" @select-item="selectItem" @open-item="openItem($event)" @context-menu="openContextMenu" @create-note="openNote()" @navigate-item="navigateItem" @near-bottom="loadMore" />
       <div v-else class="gallery-stage"><RediscoverStrip :visible="showRediscover" :refresh-key="revision" @select="jumpToItem($event)" @toast="showToast($event)" /><GalleryView ref="galleryRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :loading="loading" :loading-more="loadingMore" :connected="connected" :has-active-filters="hasActiveFilters" :is-assets-home="activeScope === 'assets'" :total-library-count="bootstrap.counts.all" :grid-view="gridView" :grid-density="gridDensity" :show-card-titles="showCardTitles" :layout-frozen="layoutFrozen" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @clear-filters="clearFilters" @view-all="selectScope('all')" @open-create-note="openNote()" @navigate-item="navigateItem" @near-bottom="loadMore" @thumb-priority="reportThumbPriority" @scroll-activity="refreshScheduler.markScroll()" /></div>
@@ -440,8 +461,9 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
 .shell-rail { grid-row: 2; grid-column: 1; min-width: 0; min-height: 0; }
 .island-panes { --window-left-width: 0px; --window-right-width: 0px; grid-row: 2; grid-column: 2; display: grid; grid-template-columns: var(--window-left-width) minmax(0, 1fr) var(--window-right-width); width: 100%; height: 100%; min-width: 0; min-height: 0; background: var(--ds-background-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: 14px; overflow: hidden; position: relative; transition: --window-left-width var(--window-edge-duration) var(--window-edge-easing), --window-right-width var(--window-edge-duration) var(--window-edge-easing); }
 .app-shell[data-edge-dragging] .island-panes { transition: none; }
-.island-panes.is-settings, .island-panes.is-home { grid-template-columns: minmax(0, 1fr); }
-.home-tree-stage { grid-column: 1 / -1; min-width: 0; min-height: 0; }
+.island-panes.is-settings { grid-template-columns: minmax(0, 1fr); }
+.island-panes.is-home { grid-template-columns: 0px minmax(0, 1fr) var(--window-right-width); }
+.home-tree-stage { grid-column: 1 / 3; min-width: 0; min-height: 0; }
 .app-shell[data-left-open] .island-panes { --window-left-width: var(--window-left-track); } .app-shell[data-right-open] .island-panes { --window-right-width: var(--window-right-track); }
 .pane-left { grid-column: 1; min-width: 0; min-height: 0; overflow: hidden; border-right: var(--ds-border-width) solid var(--ds-border-subtle); }
 .pane-right { grid-column: 3; min-width: 0; min-height: 0; overflow: hidden auto; border-left: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-primary); }

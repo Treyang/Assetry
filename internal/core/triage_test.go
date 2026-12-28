@@ -51,11 +51,17 @@ func TestRediscoverDeterministicAndDismiss(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := store.SetItemAssetTier(it.ID, model.AssetTierAsset); err != nil {
+			t.Fatal(err)
+		}
 		setItemCreatedAtForTest(t, store, it, now.AddDate(0, 0, -40))
 		oldIDs = append(oldIDs, it.ID)
 	}
 	recent, err := store.CreateMountMarkdown(f.research.UID, "", "新资产", "# 新\n", nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetItemAssetTier(recent.ID, model.AssetTierAsset); err != nil {
 		t.Fatal(err)
 	}
 	setItemCreatedAtForTest(t, store, recent, now.AddDate(0, 0, -10))

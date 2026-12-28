@@ -127,3 +127,40 @@ export interface NotchLineEntryPrefDTO { key: string; enabled: boolean; order: n
 export interface NotchLinePrefsDTO { entries: NotchLineEntryPrefDTO[]; styleOverrides: Record<string, TileStyleDTO>; defaultItemSize: TileSize; defaultItemSkin: TileSkin; pins: string[]; dismissed: string[]; clearedAt: number }
 export interface NotchEntryDescriptorDTO { key: string; source: string; pluginId?: string; entryId: string; title: string; iconName?: string; action: PluginEntryActionDTO; defaultStyle: TileStyleDTO; badgeEnabled: boolean; badge?: number; summary?: string; progress?: number }
 export interface LineFilterEvent { filter: 'pins' | 'recent' }
+export interface AssetVersionDTO {
+  versionNum: number
+  snapshotSha: string
+  contentKind: string
+  byteSize: number
+  note: string
+  mimeType: string
+  ext: string
+  createdAt: string
+  mediaUrl?: string
+}
+export interface AssetTreeNodeDTO {
+  id: string
+  parentId: string
+  nodeKind: 'branch' | 'asset'
+  name: string
+  assetKind?: string
+  itemId?: string
+  itemUid?: string
+  sortOrder: number
+  usageHint?: string
+  pinnedVersion?: number
+  latestVersion?: number
+  offline?: boolean
+  sourceLabel?: string
+  versions?: AssetVersionDTO[]
+}
+export interface AssetTreeResp { nodes: AssetTreeNodeDTO[] }
+export interface AssetVersionsResp { itemId: string; pinnedVersion: number; latestVersion: number; versions: AssetVersionDTO[] }
+export interface AssetVersionContentDTO { version: AssetVersionDTO; text: string }
+export interface CreateTreeBranchReq { parentId: string; name: string }
+export interface RenameTreeBranchReq { id: string; name: string }
+export interface MoveTreeNodeReq { id: string; targetParentId: string; beforeId: string }
+export interface CurateAssetReq { itemId: string; branchId: string; usageHint?: string; note?: string }
+export interface CommitAssetVersionReq { itemId: string; content?: string; note?: string }
+export interface PinAssetVersionReq { itemId: string; versionNum: number }
+export interface ReadAssetVersionReq { itemId: string; versionNum: number }

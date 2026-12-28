@@ -123,8 +123,8 @@ func TestM4WorkbenchCreateMarkdownJournalAndNoDotAssetry(t *testing.T) {
 	if item.Storage != "in_place" || item.Space != model.ItemSpaceMount || item.MountID != f.research.ID {
 		t.Fatalf("新建条目落库事实不符: %+v", item)
 	}
-	if item.AssetTier != model.AssetTierAsset || item.TierLocked {
-		t.Fatalf("混合工作区新建笔记默认应为未锁定的 asset，实际 tier=%q locked=%v", item.AssetTier, item.TierLocked)
+	if item.AssetTier != model.AssetTierSource || item.TierLocked {
+		t.Fatalf("025 规格：混合工作区新建笔记默认应为未锁定的 source，实际 tier=%q locked=%v", item.AssetTier, item.TierLocked)
 	}
 	if !strings.HasSuffix(item.RelativePath, ".md") || strings.ContainsAny(item.RelativePath, "/\\:") {
 		t.Fatalf("文件名应清洗并补 .md 后缀，实际 %q", item.RelativePath)
@@ -179,8 +179,8 @@ func TestM4WorkbenchCreateMarkdownJournalAndNoDotAssetry(t *testing.T) {
 	if got := mustReadTextFile(t, store.ItemAbsPath(journal)); got != "# 2026-12-06\n\n" {
 		t.Fatalf("日记初始正文不符: %q", got)
 	}
-	if journal.AssetTier != model.AssetTierAsset {
-		t.Fatalf("资产文件夹新建日记默认应为 asset，实际 %q", journal.AssetTier)
+	if journal.AssetTier != model.AssetTierSource {
+		t.Fatalf("025 规格：资产文件夹新建日记默认应为 source，实际 %q", journal.AssetTier)
 	}
 
 	again, createdAgain, err := store.OpenOrCreateJournalToday(f.diary.UID, day)
@@ -241,8 +241,8 @@ func TestM4WorkbenchNoteFromSourceLineage(t *testing.T) {
 	if note.MountID != f.research.ID {
 		t.Fatalf("未指定目标时应就地新建在来源同一挂载根目录，实际 mount=%d", note.MountID)
 	}
-	if note.AssetTier != model.AssetTierAsset {
-		t.Fatalf("提炼笔记在混合工作区默认应为 asset，实际 %q", note.AssetTier)
+	if note.AssetTier != model.AssetTierSource {
+		t.Fatalf("025 规格：提炼笔记默认应为 source，实际 %q", note.AssetTier)
 	}
 	wantTitle := "笔记 - " + source.Title
 	if note.Title != wantTitle {

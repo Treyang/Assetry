@@ -226,8 +226,8 @@ func TestM5CollectionSaveTextToAssetWritesMarkdownAndRelation(t *testing.T) {
 		t.Fatalf("转存结果目标挂载不符: got=%q want=%q", result.TargetMount.UID, mount.UID)
 	}
 	created := result.CreatedItems[0]
-	if created.Space != model.ItemSpaceMount || created.AssetTier != model.AssetTierAsset || !created.TierLocked {
-		t.Fatalf("转存资产必须落挂载空间、asset 阶段且锁定: %+v", created)
+	if created.Space != model.ItemSpaceMount || created.AssetTier != model.AssetTierSource || created.TierLocked {
+		t.Fatalf("025 规格：转存副本必须落挂载空间、默认 source 且未锁定，需用户确认后上树: %+v", created)
 	}
 	if created.MountID != mount.ID || created.Storage != "in_place" {
 		t.Fatalf("转存资产挂载/存储语义不符: mountID=%d storage=%q", created.MountID, created.Storage)
@@ -363,8 +363,8 @@ func TestM5CollectionSaveXGroupImagesToAssetCopiesFiles(t *testing.T) {
 		t.Fatalf("带正文多图整组应生成 3 个资产（2 图 + 1 帖子 MD）与 4 条血缘，实际 items=%d relations=%d", len(result.CreatedItems), result.RelationCount)
 	}
 	for _, created := range result.CreatedItems {
-		if created.Space != model.ItemSpaceMount || created.AssetTier != model.AssetTierAsset || !created.TierLocked {
-			t.Fatalf("转存资产必须落挂载空间、asset 阶段且锁定: %+v", created)
+		if created.Space != model.ItemSpaceMount || created.AssetTier != model.AssetTierSource || created.TierLocked {
+			t.Fatalf("025 规格：转存副本必须落挂载空间、默认 source 且未锁定，需用户确认后上树: %+v", created)
 		}
 		if created.Storage != "in_place" || created.MountID != mount.ID {
 			t.Fatalf("转存资产挂载/存储语义不符: %+v", created)
@@ -429,8 +429,11 @@ func TestM5CollectionSaveXGroupImagesToAssetCopiesFiles(t *testing.T) {
 		}
 	}
 
-	if got := len(store.FilterItems(model.ItemQuery{Filter: model.SidebarFilter{Kind: model.FilterAssets}})); got != 3 {
-		t.Fatalf("资产页应出现 3 个转存资产（2 图 + 1 MD），实际 %d", got)
+	if got := len(store.FilterItems(model.ItemQuery{Filter: model.SidebarFilter{Kind: model.FilterAssets}})); got != 0 {
+		t.Fatalf("025 规格：未经确认精选前，资产页应为 0 项，实际 %d", got)
+	}
+	if got := len(store.FilterItems(model.ItemQuery{Filter: model.SidebarFilter{Kind: model.FilterSources}})); got != 3 {
+		t.Fatalf("025 规格：原始资料页应出现 3 个转存副本（2 图 + 1 MD），实际 %d", got)
 	}
 	if got := len(store.FilterItems(model.ItemQuery{Filter: model.SidebarFilter{Kind: model.FilterCollections}})); got != 2 {
 		t.Fatalf("收藏夹应保留 2 张原图，实际 %d", got)
@@ -618,7 +621,7 @@ func TestM5CollectionExportMarkdownAndMetadataJSON(t *testing.T) {
 	}
 	foundSavedAsset := false
 	for _, item := range doc.Items {
-		if item["space"] == string(model.ItemSpaceMount) && item["asset_tier"] == string(model.AssetTierAsset) && item["tier_locked"] == true {
+		if item["space"] == string(model.ItemSpaceMount) && item["asset_tier"] == string(model.AssetTierSource) && item["tier_locked"] == false {
 			foundSavedAsset = true
 			if item["mount_uid"] != mount.UID {
 				t.Fatalf("转存资产的 mount_uid 不符: %v", item["mount_uid"])

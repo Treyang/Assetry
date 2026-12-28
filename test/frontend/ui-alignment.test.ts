@@ -135,7 +135,7 @@ test('双层侧栏（主级 Rail + 次一级卡片面板）与待整理功能已
   assert.ok(!app.includes('secondary-bar') && !app.includes('showSecondaryChips') && !app.includes('chip-group'), '内容页顶部不应再渲染格式/标签筛选条')
   assert.match(app, /selectedIds\.size > 1 && !pluginStageActive/, '扩展页打开时应隐藏批量操作条')
   assert.match(app, /viewMode\.value !== 'docs' && !pluginStageActive\.value/, '扩展页打开时应隐藏右侧检查器')
-  assert.match(app, /class="plugin-page-stage"[\s\S]*?<\/section>\s*<AssetTreeStage v-else-if=/, '扩展页应与默认视图互斥渲染，禁止在下方漏出其他页面')
+  assert.match(app, /class="plugin-page-stage"[\s\S]*?<\/section>\s*<AssetTreeHome v-else-if=/, '扩展页应与默认视图互斥渲染，禁止在下方漏出其他页面')
   assert.ok(!app.includes('plugin-page-head'), '扩展内容区不应重复渲染次级侧栏标题与返回按钮')
   const settingsSrc = read('components/SettingsModal.vue')
   const settingsBodyRule = settingsSrc.match(/\.settings-body\s*\{[^}]*\}/)?.[0] ?? ''

@@ -243,7 +243,7 @@ func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string)
 		if plan.kind == model.AssetKindImage {
 			thumbSt = model.OCRStatusPending
 		}
-		item := model.AssetItem{Title: plan.title, Kind: plan.kind, Note: plan.note, Tags: append([]string(nil), plan.tags...), SourceURL: plan.sourceURL, OCR: plan.ocr, AspectRatio: plan.aspectRatio, PixelWidth: plan.pixelWidth, PixelHeight: plan.pixelHeight, LocalFilePath: plan.placedPath, CreatedAt: now, UpdatedAt: now, Storage: "in_place", RelativePath: plan.placedRelPath, Sha256: sha, ThumbStatus: thumbSt, SizeBytes: info.Size(), Ext: plan.placedExt, MountID: target.ID, MountUID: target.UID, Space: model.ItemSpaceMount, AssetTier: model.AssetTierAsset, TierLocked: true}
+		item := model.AssetItem{Title: plan.title, Kind: plan.kind, Note: plan.note, Tags: append([]string(nil), plan.tags...), SourceURL: plan.sourceURL, OCR: plan.ocr, AspectRatio: plan.aspectRatio, PixelWidth: plan.pixelWidth, PixelHeight: plan.pixelHeight, LocalFilePath: plan.placedPath, CreatedAt: now, UpdatedAt: now, Storage: "in_place", RelativePath: plan.placedRelPath, Sha256: sha, ThumbStatus: thumbSt, SizeBytes: info.Size(), Ext: plan.placedExt, MountID: target.ID, MountUID: target.UID, Space: model.ItemSpaceMount, AssetTier: model.AssetTierSource, TierLocked: false}
 		if plan.kind == model.AssetKindText || plan.kind == model.AssetKindNote {
 			item.BodyRuneCount, item.BodyBytes = utf8.RuneCountInString(body), len(body)
 		}

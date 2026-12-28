@@ -31,7 +31,10 @@ func (l LibraryLocation) FilesDirPath() string   { return filepath.Join(l.RootPa
 func (l LibraryLocation) MetaDirPath() string    { return filepath.Join(l.RootPath, MetaDirName) }
 func (l LibraryLocation) ThumbsDirPath() string  { return filepath.Join(l.MetaDirPath(), "thumbs") }
 func (l LibraryLocation) BackupsDirPath() string { return filepath.Join(l.MetaDirPath(), "backups") }
-func (l LibraryLocation) TmpDirPath() string     { return filepath.Join(l.MetaDirPath(), "tmp") }
+func (l LibraryLocation) SnapshotsDirPath() string {
+	return filepath.Join(l.MetaDirPath(), "snapshots")
+}
+func (l LibraryLocation) TmpDirPath() string { return filepath.Join(l.MetaDirPath(), "tmp") }
 func (l LibraryLocation) LibraryIDPath() string {
 	return filepath.Join(l.MetaDirPath(), LibraryIDFileName)
 }
@@ -122,7 +125,7 @@ func PrepareLibraryStructure(loc LibraryLocation) error {
 	if err := os.MkdirAll(loc.RootPath, 0o755); err != nil {
 		return fmt.Errorf("创建库根目录失败: %w", err)
 	}
-	return prepareAndVerifyDirs(loc, []namedDir{{loc.FilesDirPath(), FilesDirName}, {loc.MetaDirPath(), MetaDirName}, {loc.ThumbsDirPath(), "thumbs"}, {loc.BackupsDirPath(), "backups"}, {loc.TmpDirPath(), "tmp"}}, "初始化库目录")
+	return prepareAndVerifyDirs(loc, []namedDir{{loc.FilesDirPath(), FilesDirName}, {loc.MetaDirPath(), MetaDirName}, {loc.ThumbsDirPath(), "thumbs"}, {loc.BackupsDirPath(), "backups"}, {loc.SnapshotsDirPath(), "snapshots"}, {loc.TmpDirPath(), "tmp"}}, "初始化库目录")
 }
 func ensureRealDirWithinLibrary(loc LibraryLocation, path, label, action string) error {
 	if info, err := os.Lstat(path); err == nil {

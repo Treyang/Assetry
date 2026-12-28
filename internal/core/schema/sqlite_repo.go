@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const DatabaseUserVersion = 6
+const DatabaseUserVersion = 7
 
 type MigrateOptions struct{ LibraryUID string }
 
@@ -25,6 +25,14 @@ var (
 	v1MigrationStatements = []sqlite.Statement{{SQL: "CREATE TABLE items (\n    id            INTEGER PRIMARY KEY AUTOINCREMENT,\n    kind          TEXT NOT NULL,\n    storage       TEXT CHECK (storage IN ('managed','in_place','linked')),\n    rel_path      TEXT,\n    name          TEXT NOT NULL,\n    ext           TEXT,\n    size          INTEGER NOT NULL DEFAULT 0,\n    mtime         INTEGER,\n    inode         INTEGER,\n    sha256        TEXT,\n    source_path   TEXT,\n    url           TEXT,\n    body          TEXT,\n    note          TEXT,\n    created_at    INTEGER NOT NULL,\n    updated_at    INTEGER NOT NULL,\n    deleted_at    INTEGER,\n    trash_path    TEXT,\n    missing       INTEGER NOT NULL DEFAULT 0,\n    ocr_status    TEXT NOT NULL DEFAULT 'pending',\n    ocr_error     TEXT,\n    ocr_attempts  INTEGER NOT NULL DEFAULT 0,\n    thumb_status  TEXT NOT NULL DEFAULT 'pending'\n)"}, {SQL: "CREATE TABLE tags (\n    id    INTEGER PRIMARY KEY,\n    name  TEXT NOT NULL COLLATE NOCASE UNIQUE\n)"}, {SQL: "CREATE TABLE item_tags (\n    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,\n    tag_id  INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,\n    PRIMARY KEY (item_id, tag_id)\n)"}, {SQL: "CREATE TABLE ocr_text (\n    item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,\n    text    TEXT NOT NULL\n)"}, {SQL: "CREATE TABLE meta (\n    key   TEXT PRIMARY KEY,\n    value TEXT NOT NULL\n)"}, {SQL: `CREATE VIRTUAL TABLE items_fts USING fts5(body)`}, {SQL: `CREATE INDEX idx_items_kind ON items(kind)`}, {SQL: `CREATE INDEX idx_items_name ON items(name)`}, {SQL: `CREATE INDEX idx_items_missing ON items(missing)`}, {SQL: `CREATE INDEX idx_items_deleted ON items(deleted_at)`}, {SQL: `CREATE INDEX idx_items_ocr_status ON items(ocr_status)`}, {SQL: `CREATE INDEX idx_items_thumb_status ON items(thumb_status)`}, {SQL: `CREATE INDEX idx_item_tags_tag ON item_tags(tag_id)`}, {SQL: `CREATE UNIQUE INDEX idx_items_rel_path ON items(rel_path) WHERE rel_path IS NOT NULL AND deleted_at IS NULL`}}
 	v2MigrationStatements = []sqlite.Statement{{SQL: `ALTER TABLE items ADD COLUMN external_source TEXT`}, {SQL: `ALTER TABLE items ADD COLUMN external_id TEXT`}, {SQL: `ALTER TABLE items ADD COLUMN external_meta TEXT`}, {SQL: `CREATE UNIQUE INDEX idx_items_external_ref ON items(external_source, external_id) WHERE external_source IS NOT NULL AND external_id IS NOT NULL AND deleted_at IS NULL`}}
 	v6MigrationStatements = []sqlite.Statement{{SQL: `CREATE TABLE IF NOT EXISTS item_visual (item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, blurhash TEXT NOT NULL DEFAULT '', dominant_colors TEXT NOT NULL DEFAULT '[]', color_buckets TEXT NOT NULL DEFAULT '[]', src_mtime INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)`}, {SQL: `CREATE TABLE IF NOT EXISTS item_triage (item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, snooze_until INTEGER NOT NULL DEFAULT 0, rediscovered_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)`}, {SQL: `CREATE INDEX IF NOT EXISTS idx_item_triage_snooze ON item_triage(snooze_until) WHERE snooze_until > 0`}, {SQL: `CREATE TABLE IF NOT EXISTS item_embeddings (item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, space TEXT NOT NULL CHECK (space IN ('text', 'image')), model_key TEXT NOT NULL, dim INTEGER NOT NULL, scale REAL NOT NULL, vec BLOB NOT NULL, src_hash TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (item_id, space, model_key)) WITHOUT ROWID`}, {SQL: `CREATE INDEX IF NOT EXISTS idx_item_embeddings_model ON item_embeddings(space, model_key)`}}
+	// V7 个人资产树与不可变版本切片（主库 .assetry/snapshots/ 内容寻址存储），并一次性幂等撤销旧资产身份。
+	v7MigrationStatements = []sqlite.Statement{
+		{SQL: `CREATE TABLE IF NOT EXISTS tree_branches (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`},
+		{SQL: `CREATE TABLE IF NOT EXISTS tree_placements (item_uid TEXT PRIMARY KEY, branch_id TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, usage_hint TEXT NOT NULL DEFAULT '', pinned_version INTEGER, retired INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)`},
+		{SQL: `CREATE TABLE IF NOT EXISTS asset_versions (item_uid TEXT NOT NULL, version_num INTEGER NOT NULL, snapshot_sha TEXT NOT NULL, content_kind TEXT NOT NULL DEFAULT 'text', byte_size INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', mime_type TEXT NOT NULL DEFAULT '', ext TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, PRIMARY KEY (item_uid, version_num)) WITHOUT ROWID`},
+		{SQL: `CREATE INDEX IF NOT EXISTS idx_tree_branches_parent ON tree_branches(parent_id, sort_order)`},
+		{SQL: `CREATE INDEX IF NOT EXISTS idx_tree_placements_branch ON tree_placements(branch_id, sort_order) WHERE retired = 0`},
+	}
 )
 
 func PreflightExistingSQLiteHeader(dbPath string) error {
@@ -114,6 +122,7 @@ func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) er
 		{3, "pre-v4", false, func() error { return migrateToV4(ctx, db) }},
 		{4, "pre-v5", false, func() error { return migrateToV5(ctx, db) }},
 		{5, "pre-v6", false, func() error { return migrateToV6(ctx, db) }},
+		{6, "pre-v7", false, func() error { return migrateToV7(ctx, db) }},
 	}
 	for _, s := range steps {
 		if version != s.from {
@@ -334,6 +343,26 @@ func migrateToV6(ctx context.Context, db *sqlite.DB) error {
 	stmts := append(append([]sqlite.Statement(nil), v6MigrationStatements...), sqlite.Statement{SQL: "PRAGMA user_version = 6"})
 	if _, err := db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("V6 增量迁移失败: %w", err)
+	}
+	return nil
+}
+func migrateToV7(ctx context.Context, db *sqlite.DB) error {
+	rows, err := db.Query(ctx, `SELECT value FROM meta WHERE key = 'asset_tree_v7_reset_done' LIMIT 1`)
+	if err != nil {
+		return fmt.Errorf("V7 迁移检查重置标记失败: %w", err)
+	}
+	resetDone := len(rows.Values) > 0 && len(rows.Values[0]) > 0 && strings.TrimSpace(fmt.Sprint(rows.Values[0][0])) == "1"
+	stmts := append([]sqlite.Statement(nil), v7MigrationStatements...)
+	if !resetDone {
+		// 一次性撤销旧资产身份（保留原文件、路径、备注、标签、血缘与收藏原帖及绑定媒体）。
+		stmts = append(stmts,
+			sqlite.Statement{SQL: `UPDATE items SET asset_tier = 'source', tier_locked = 0 WHERE asset_tier = 'asset' AND COALESCE(space, 'mount') != 'collection'`},
+			sqlite.Statement{SQL: `INSERT OR REPLACE INTO meta(key, value) VALUES ('asset_tree_v7_reset_done', '1')`},
+		)
+	}
+	stmts = append(stmts, sqlite.Statement{SQL: "PRAGMA user_version = 7"})
+	if _, err := db.Transaction(ctx, stmts); err != nil {
+		return fmt.Errorf("V7 增量迁移失败: %w", err)
 	}
 	return nil
 }

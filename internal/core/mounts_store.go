@@ -216,10 +216,8 @@ func (s *LibraryStore) UpdateMountDefaultTier(mountUID string, tier model.MountD
 		return fmt.Errorf("文件夹「%s」当前离线或只读保护，无法修改归属", m.DisplayName)
 	}
 	nowMs := s.nowFn().UnixMilli()
+	// 025 规格：修改挂载默认归属不再自动把既有条目升格为资产，仅更新挂载配置本身。
 	stmts := []sqlite.Statement{{SQL: `UPDATE mounts SET default_tier = ?, updated_at = ? WHERE id = ?`, Args: []any{string(tier), nowMs, m.ID}}}
-	if tier == model.MountDefaultTierAsset || tier == model.MountDefaultTierSource {
-		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE items SET asset_tier = ?, updated_at = ? WHERE mount_id = ? AND deleted_at IS NULL AND COALESCE(space,'mount')='mount' AND COALESCE(tier_locked,0)=0`, Args: []any{string(tier), nowMs, m.ID}})
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if _, err := s.db.Transaction(ctx, stmts); err != nil {

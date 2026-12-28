@@ -145,11 +145,11 @@ func TestM1HubOpenMultiMountScanFilterDualTierAndRelations(t *testing.T) {
 		t.Fatalf("跨挂载同名 README.md 应并存 2 条，实际 %d", readmeCount)
 	}
 
-	// 双层解耦验证：日记库默认 asset（2 条），科研库 mixed 扫入默认 source（3 条）
+	// 025 规格：双层解耦验证——即使日记库默认 asset，扫入文件也统一落 source，需显式精选才进入资产层。
 	assets := store.FilterItems(model.ItemQuery{Filter: model.SidebarFilter{Kind: model.FilterAssets}})
 	sources := store.FilterItems(model.ItemQuery{Filter: model.SidebarFilter{Kind: model.FilterSources}})
-	if len(assets) != 2 || len(sources) != 3 {
-		t.Fatalf("双层归属计数不符: assets=%d(want 2) sources=%d(want 3)", len(assets), len(sources))
+	if len(assets) != 0 || len(sources) != 5 {
+		t.Fatalf("双层归属计数不符: assets=%d(want 0) sources=%d(want 5)", len(assets), len(sources))
 	}
 
 	// 原地把 paper1.pdf 标为资产（零复制，原文件不动，tier_locked=1）
@@ -157,8 +157,8 @@ func TestM1HubOpenMultiMountScanFilterDualTierAndRelations(t *testing.T) {
 		t.Fatalf("原地标为资产失败: %v", err)
 	}
 	assetsAfter := store.FilterItems(model.ItemQuery{Filter: model.SidebarFilter{Kind: model.FilterAssets}})
-	if len(assetsAfter) != 3 {
-		t.Fatalf("原地标为资产后资产总数应为 3，实际 %d", len(assetsAfter))
+	if len(assetsAfter) != 1 {
+		t.Fatalf("原地标为资产后资产总数应为 1，实际 %d", len(assetsAfter))
 	}
 	// 修改科研库默认归属为 source，不能覆盖已锁定的 paper1.pdf
 	if err := store.UpdateMountDefaultTier(researchMount.UID, model.MountDefaultTierSource); err != nil {

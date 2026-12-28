@@ -51,7 +51,7 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 		writeMediaNotFound(w)
 		return
 	}
-	versioned := strings.TrimSpace(r.URL.Query().Get("v")) != ""
+	versioned := strings.TrimSpace(r.URL.Query().Get("v")) != "" || route == "snapshot"
 	res, err := s.resolveMediaLockFree(route, uid, versioned)
 	if err != nil {
 		if errors.Is(err, errMediaNotFound) {
@@ -162,7 +162,7 @@ func parseMediaPath(r *http.Request) (route, uid string, ok bool) {
 		return "", "", false
 	}
 	route = strings.ToLower(route)
-	ok = (route == "item" || route == "thumb" || route == "web") && uid != "" && uid != "." && uid != ".." && !strings.ContainsAny(uid, `/\`)
+	ok = (route == "item" || route == "thumb" || route == "web" || route == "snapshot") && uid != "" && uid != "." && uid != ".." && !strings.ContainsAny(uid, `/\`)
 	return route, uid, ok
 }
 
@@ -171,6 +171,23 @@ func (s *Service) resolveMediaLockFree(route, rawUID string, versioned bool) (re
 		return resolvedMedia{}, errMediaNotFound
 	}
 	snap := s.store.MediaSnapshot()
+	if route == "snapshot" {
+		target, root, ok := s.store.SnapshotPathBySHA(rawUID)
+		if !ok {
+			return resolvedMedia{}, errMediaNotFound
+		}
+		info, err := os.Lstat(target)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return resolvedMedia{}, errMediaNotFound
+		}
+		if cached, hit := s.mediaCache.getVerified(target, info); hit {
+			return resolvedMedia{target: target, allowedRoot: root, version: 1, cached: cached}, nil
+		}
+		if !s.mediaCache.withinRootCached(root, target, info) {
+			return resolvedMedia{}, errMediaNotFound
+		}
+		return resolvedMedia{target: target, allowedRoot: root, version: 1}, nil
+	}
 	if snap == nil || !snap.HubMode {
 		return resolvedMedia{}, errMediaNotFound
 	}

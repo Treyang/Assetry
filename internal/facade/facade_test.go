@@ -639,8 +639,14 @@ func TestGetBootstrapCountsMountsAndTags(t *testing.T) {
 	if resp.Counts.All != len(f.store.Items()) || resp.Counts.All < 7 {
 		t.Fatalf("全部条目数不正确: %+v", resp.Counts)
 	}
-	if resp.Counts.Assets == 0 || resp.Counts.Collections != 0 {
-		t.Fatalf("资产/收藏计数不正确: %+v", resp.Counts)
+	if resp.Counts.Assets != 0 || resp.Counts.Collections != 0 {
+		t.Fatalf("025 规格：未精选前资产计数应为 0: %+v", resp.Counts)
+	}
+	if _, err := f.svc.CurateAsset(context.Background(), CurateAssetRequest{ItemID: f.itemByRel(f.shelfUID, "cover.png").ID}); err != nil {
+		t.Fatalf("精选上树失败: %v", err)
+	}
+	if respAfter, err := f.svc.GetBootstrap(context.Background()); err != nil || respAfter.Counts.Assets != 1 {
+		t.Fatalf("精选 1 项后资产计数应为 1: %+v err=%v", respAfter.Counts, err)
 	}
 	if resp.CanUndoDelete {
 		t.Fatal("未删除任何条目时不应可撤回")
@@ -739,9 +745,12 @@ func TestSearchFollowsM1FullLibrarySemantics(t *testing.T) {
 		}
 	}
 
-	// 资产层 / 未打标 / 收藏夹范围
+	// 资产层 / 未打标 / 收藏夹范围（025：扫描默认进入原始资料，需显式精选后出现在资产层）
+	if _, err := f.svc.CurateAsset(context.Background(), CurateAssetRequest{ItemID: f.itemByRel(f.shelfUID, "cover.png").ID}); err != nil {
+		t.Fatalf("精选上树失败: %v", err)
+	}
 	assets, err := f.svc.Search(context.Background(), SearchRequest{Scope: "assets"})
-	if err != nil || assets.Total == 0 {
+	if err != nil || assets.Total != 1 {
 		t.Fatalf("资产层检索失败: total=%d err=%v", assets.Total, err)
 	}
 	collections, err := f.svc.Search(context.Background(), SearchRequest{Scope: "collections"})
