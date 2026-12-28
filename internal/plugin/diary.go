@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"assetry/internal/core/appconfig"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -25,8 +26,7 @@ const (
 	// BuiltinDiaryID 是内置日记扩展的唯一标识。
 	BuiltinDiaryID = "dev.assetry.diary"
 	// DefaultDiaryDir 与 DSH 的 dsh-diary 插件共用同一本地目录；文字与 _assets 配图一体保存，绝不拆入资产库。
-	DefaultDiaryDir = "/Volumes/Tree/Self-anchor/崔雪扬/日记"
-
+	DefaultDiaryDir   = "/Volumes/Tree/Self-anchor/崔雪扬/日记"
 	diaryRoutePrefix  = "/__diary/"
 	diaryTagsFile     = "_tags.md"
 	diaryTodoDir      = "_todo"
@@ -47,91 +47,92 @@ var (
 	diaryHeadingRE      = regexp.MustCompile(`^#\s`)
 	diaryTagsHeaderRE   = regexp.MustCompile(`(?i)^#\s*预设标签\s*$`)
 	diaryAssetMimeTypes = map[string]string{
-		"png":  "image/png",
-		"jpg":  "image/jpeg",
-		"jpeg": "image/jpeg",
-		"gif":  "image/gif",
-		"webp": "image/webp",
-		"svg":  "image/svg+xml",
-		"bmp":  "image/bmp",
-		"avif": "image/avif",
-		"heic": "image/heic",
-		"heif": "image/heif",
-		"tif":  "image/tiff",
-		"tiff": "image/tiff",
+		"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif",
+		"webp": "image/webp", "svg": "image/svg+xml", "bmp": "image/bmp", "avif": "image/avif",
+		"heic": "image/heic", "heif": "image/heif", "tif": "image/tiff", "tiff": "image/tiff",
 	}
 	diaryGranularities = map[string]bool{"year": true, "month": true, "week": true}
 	diaryErrBadRequest = errors.New("bad_request")
 )
 
-type diaryCard struct {
-	Content string   `json:"content"`
-	Tags    []string `json:"tags"`
-}
+type (
+	diaryCard struct {
+		Content string   `json:"content"`
+		Tags    []string `json:"tags"`
+	}
+	diaryDayInfo struct {
+		Date   string  `json:"date"`
+		Chars  int     `json:"chars"`
+		Mtime  float64 `json:"mtime"`
+		Broken bool    `json:"broken,omitempty"`
+	}
+	diaryBestDay struct {
+		Date  string `json:"date"`
+		Chars int    `json:"chars"`
+	}
+	diaryStats struct {
+		Days       int           `json:"days"`
+		TotalFiles int           `json:"totalFiles"`
+		Chars      int           `json:"chars"`
+		Avg        int           `json:"avg"`
+		Streak     int           `json:"streak"`
+		Best       *diaryBestDay `json:"best"`
+	}
+	diaryRangeResult struct {
+		Granularity string                  `json:"granularity"`
+		Anchor      string                  `json:"anchor"`
+		Start       string                  `json:"start"`
+		End         string                  `json:"end"`
+		Days        map[string]diaryDayInfo `json:"days"`
+		Stats       diaryStats              `json:"stats"`
+	}
+	diaryEntryResult struct {
+		Date    string   `json:"date"`
+		Exists  bool     `json:"exists"`
+		Body    string   `json:"body"`
+		Weather string   `json:"weather"`
+		Mtime   *float64 `json:"mtime"`
+	}
+	diaryTodoItem struct {
+		Text      string `json:"text"`
+		Completed bool   `json:"completed"`
+	}
+	diaryTodoResult struct {
+		Date   string          `json:"date"`
+		Exists bool            `json:"exists"`
+		Items  []diaryTodoItem `json:"items"`
+		Mtime  *float64        `json:"mtime"`
+		Error  string          `json:"error,omitempty"`
+	}
+	diarySplitDoc struct {
+		hasTitle   bool
+		head, body string
+	}
+	diaryService struct {
+		mu  sync.Mutex
+		dir string
+		now func() time.Time
+	}
+)
 
-type diaryDayInfo struct {
-	Date   string  `json:"date"`
-	Chars  int     `json:"chars"`
-	Mtime  float64 `json:"mtime"`
-	Broken bool    `json:"broken,omitempty"`
+func diaryBadReq(msg string) error { return fmt.Errorf("%w: %s", diaryErrBadRequest, msg) }
+func diaryLines(raw string) []string {
+	return strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 }
-
-type diaryBestDay struct {
-	Date  string `json:"date"`
-	Chars int    `json:"chars"`
+func diaryTrimBody(s string) string {
+	return strings.TrimRightFunc(strings.TrimLeft(s, "\n"), unicode.IsSpace)
 }
-
-type diaryStats struct {
-	Days       int           `json:"days"`
-	TotalFiles int           `json:"totalFiles"`
-	Chars      int           `json:"chars"`
-	Avg        int           `json:"avg"`
-	Streak     int           `json:"streak"`
-	Best       *diaryBestDay `json:"best"`
+func diaryTodayStr(now time.Time) string { return now.In(time.Local).Format("2006-01-02") }
+func diaryFrontmatterEnd(lines []string) int {
+	if len(lines) > 0 && lines[0] == "---" {
+		for i := 1; i < len(lines); i++ {
+			if lines[i] == "---" {
+				return i
+			}
+		}
+	}
+	return -1
 }
-
-type diaryRangeResult struct {
-	Granularity string                  `json:"granularity"`
-	Anchor      string                  `json:"anchor"`
-	Start       string                  `json:"start"`
-	End         string                  `json:"end"`
-	Days        map[string]diaryDayInfo `json:"days"`
-	Stats       diaryStats              `json:"stats"`
-}
-
-type diaryEntryResult struct {
-	Date    string   `json:"date"`
-	Exists  bool     `json:"exists"`
-	Body    string   `json:"body"`
-	Weather string   `json:"weather"`
-	Mtime   *float64 `json:"mtime"`
-}
-
-type diaryTodoItem struct {
-	Text      string `json:"text"`
-	Completed bool   `json:"completed"`
-}
-
-type diaryTodoResult struct {
-	Date   string          `json:"date"`
-	Exists bool            `json:"exists"`
-	Items  []diaryTodoItem `json:"items"`
-	Mtime  *float64        `json:"mtime"`
-	Error  string          `json:"error,omitempty"`
-}
-
-type diarySplitDoc struct {
-	hasTitle bool
-	head     string
-	body     string
-}
-
-type diaryService struct {
-	mu  sync.Mutex
-	dir string
-	now func() time.Time
-}
-
 func resolveDefaultDiaryDir() string {
 	for _, key := range []string{"ASSETRY_DIARY_DIR", "DSH_DIARY_DIR"} {
 		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -140,41 +141,16 @@ func resolveDefaultDiaryDir() string {
 	}
 	return DefaultDiaryDir
 }
-
 func newDiaryService(dir string) *diaryService {
-	if strings.TrimSpace(dir) == "" {
-		dir = resolveDefaultDiaryDir()
-	}
-	return &diaryService{dir: filepath.Clean(dir), now: time.Now}
+	return &diaryService{dir: filepath.Clean(pick(strings.TrimSpace(dir) == "", resolveDefaultDiaryDir(), dir)), now: time.Now}
 }
-
-func (s *diaryService) Dir() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.dir
-}
-
+func (s *diaryService) Dir() string { s.mu.Lock(); defer s.mu.Unlock(); return s.dir }
 func (s *diaryService) SetDir(dir string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if strings.TrimSpace(dir) == "" {
-		s.dir = resolveDefaultDiaryDir()
-		return
-	}
-	s.dir = filepath.Clean(dir)
+	s.dir = filepath.Clean(pick(strings.TrimSpace(dir) == "", resolveDefaultDiaryDir(), dir))
 }
-
-func (s *diaryService) nowTime() time.Time {
-	if s.now != nil {
-		return s.now()
-	}
-	return time.Now()
-}
-
-func diaryTodayStr(now time.Time) string {
-	return now.In(time.Local).Format("2006-01-02")
-}
-
+func (s *diaryService) nowTime() time.Time { return pick(s.now != nil, s.now, time.Now)() }
 func isValidDiaryDate(date string) bool {
 	if !diaryDateRE.MatchString(date) {
 		return false
@@ -182,79 +158,47 @@ func isValidDiaryDate(date string) bool {
 	t, err := time.ParseInLocation("2006-01-02", date, time.Local)
 	return err == nil && t.Format("2006-01-02") == date
 }
-
 func diaryParseDate(date string) (time.Time, error) {
 	if !isValidDiaryDate(date) {
-		return time.Time{}, fmt.Errorf("%w: date 必须是 YYYY-MM-DD", diaryErrBadRequest)
+		return time.Time{}, diaryBadReq("date 必须是 YYYY-MM-DD")
 	}
 	return time.ParseInLocation("2006-01-02", date, time.Local)
 }
-
 func diaryWeekdayOf(date string) string {
-	t, err := time.ParseInLocation("2006-01-02", date, time.Local)
-	if err != nil {
-		return ""
+	if t, err := time.ParseInLocation("2006-01-02", date, time.Local); err == nil {
+		return diaryWeekdays[t.Weekday()]
 	}
-	return diaryWeekdays[t.Weekday()]
+	return ""
 }
-
-func diaryDaysInMonth(year, month int) int {
-	return time.Date(year, time.Month(month)+1, 0, 0, 0, 0, 0, time.Local).Day()
-}
-
 func diaryAddDays(date string, delta int) string {
-	t, err := time.ParseInLocation("2006-01-02", date, time.Local)
-	if err != nil {
-		return date
+	if t, err := time.ParseInLocation("2006-01-02", date, time.Local); err == nil {
+		return t.AddDate(0, 0, delta).Format("2006-01-02")
 	}
-	return t.AddDate(0, 0, delta).Format("2006-01-02")
+	return date
 }
-
-func diaryMondayOf(date string) string {
-	t, err := time.ParseInLocation("2006-01-02", date, time.Local)
-	if err != nil {
-		return date
-	}
-	dow := int(t.Weekday())
-	back := dow - 1
-	if dow == 0 {
-		back = 6
-	}
-	return t.AddDate(0, 0, -back).Format("2006-01-02")
-}
-
 func diaryRangeOf(granularity, anchor string) (string, string, error) {
 	t, err := diaryParseDate(anchor)
 	if err != nil {
-		return "", "", fmt.Errorf("%w: anchor 必须是 YYYY-MM-DD", diaryErrBadRequest)
+		return "", "", diaryBadReq("anchor 必须是 YYYY-MM-DD")
 	}
 	y, m := t.Year(), int(t.Month())
 	switch granularity {
 	case "year":
 		return fmt.Sprintf("%04d-01-01", y), fmt.Sprintf("%04d-12-31", y), nil
 	case "month":
-		return fmt.Sprintf("%04d-%02d-01", y, m), fmt.Sprintf("%04d-%02d-%02d", y, m, diaryDaysInMonth(y, m)), nil
+		lastDay := time.Date(y, time.Month(m)+1, 0, 0, 0, 0, 0, time.Local).Day()
+		return fmt.Sprintf("%04d-%02d-01", y, m), fmt.Sprintf("%04d-%02d-%02d", y, m, lastDay), nil
 	case "week":
-		start := diaryMondayOf(anchor)
+		start := t.AddDate(0, 0, -((int(t.Weekday()) + 6) % 7)).Format("2006-01-02")
 		return start, diaryAddDays(start, 6), nil
 	default:
-		return "", "", fmt.Errorf("%w: granularity 必须是 year / month / week", diaryErrBadRequest)
+		return "", "", diaryBadReq("granularity 必须是 year / month / week")
 	}
 }
-
 func diarySplitDocument(raw string) diarySplitDoc {
-	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
-	fmEnd := -1
-	if len(lines) > 0 && lines[0] == "---" {
-		for i := 1; i < len(lines); i++ {
-			if lines[i] == "---" {
-				fmEnd = i
-				break
-			}
-		}
-	}
-	start := fmEnd + 1
-	titleIdx := -1
+	lines := diaryLines(raw)
+	fmEnd := diaryFrontmatterEnd(lines)
+	start, titleIdx := fmEnd+1, -1
 	for i := start; i < len(lines); i++ {
 		if strings.TrimSpace(lines[i]) == "" {
 			continue
@@ -264,124 +208,66 @@ func diarySplitDocument(raw string) diarySplitDoc {
 		}
 		break
 	}
-	trimBody := func(s string) string {
-		s = strings.TrimLeft(s, "\n")
-		return strings.TrimRightFunc(s, unicode.IsSpace)
-	}
 	if titleIdx == -1 {
-		head := ""
-		if fmEnd >= 0 {
-			head = strings.Join(lines[:fmEnd+1], "\n")
-		}
-		return diarySplitDoc{hasTitle: false, head: head, body: trimBody(strings.Join(lines[start:], "\n"))}
+		return diarySplitDoc{head: pick(fmEnd >= 0, strings.Join(lines[:max(0, fmEnd+1)], "\n"), ""), body: diaryTrimBody(strings.Join(lines[start:], "\n"))}
 	}
-	return diarySplitDoc{
-		hasTitle: true,
-		head:     strings.Join(lines[:titleIdx+1], "\n"),
-		body:     trimBody(strings.Join(lines[titleIdx+1:], "\n")),
-	}
+	return diarySplitDoc{hasTitle: true, head: strings.Join(lines[:titleIdx+1], "\n"), body: diaryTrimBody(strings.Join(lines[titleIdx+1:], "\n"))}
 }
-
 func diaryComposeDoc(date, body string) string {
-	text := strings.TrimRightFunc(strings.TrimLeft(body, "\n"), unicode.IsSpace)
-	head := strings.Join([]string{
-		"---",
-		"cssclasses:",
-		"  - diary",
-		"date: " + date,
-		"tags:",
-		"  - 日记",
-		"---",
-		"",
-		fmt.Sprintf("# %s · %s", date, diaryWeekdayOf(date)),
-	}, "\n")
-	if text == "" {
-		return head + "\n\n"
-	}
-	return head + "\n\n" + text + "\n"
+	text := diaryTrimBody(body)
+	head := fmt.Sprintf("---\ncssclasses:\n  - diary\ndate: %s\ntags:\n  - 日记\n---\n\n# %s · %s", date, date, diaryWeekdayOf(date))
+	return head + "\n\n" + pick(text == "", "", text+"\n")
 }
-
 func diaryReadWeather(raw string) string {
-	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
-	if len(lines) == 0 || lines[0] != "---" {
+	lines := diaryLines(raw)
+	fmEnd := diaryFrontmatterEnd(lines)
+	if fmEnd < 0 {
 		return ""
 	}
-	for i := 1; i < len(lines); i++ {
-		if lines[i] == "---" {
-			break
+	for _, line := range lines[1:fmEnd] {
+		if m := diaryWeatherLineRE.FindStringSubmatch(line); m != nil {
+			v := strings.TrimSpace(m[1])
+			if len(v) > 1 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+				return v[1 : len(v)-1]
+			}
+			return v
 		}
-		m := diaryWeatherLineRE.FindStringSubmatch(lines[i])
-		if m == nil {
-			continue
-		}
-		v := strings.TrimSpace(m[1])
-		if len(v) > 1 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
-			v = v[1 : len(v)-1]
-		}
-		return v
 	}
 	return ""
 }
-
 func diaryCountChars(body string) int {
 	n := 0
 	for _, line := range strings.Split(body, "\n") {
-		if diaryOldBlockRE.MatchString(strings.TrimSpace(line)) {
-			continue
-		}
-		for _, r := range line {
-			if unicode.IsSpace(r) || r == '\u3000' {
-				continue
+		if !diaryOldBlockRE.MatchString(strings.TrimSpace(line)) {
+			for _, r := range line {
+				if !unicode.IsSpace(r) && r != '\u3000' {
+					n++
+				}
 			}
+		}
+	}
+	return n
+}
+func diaryCountParagraphs(body string) int {
+	n := 0
+	for _, line := range strings.Split(body, "\n") {
+		if t := strings.TrimSpace(line); t != "" && !diaryOldBlockRE.MatchString(t) {
 			n++
 		}
 	}
 	return n
 }
-
-func diaryCountParagraphs(body string) int {
-	n := 0
-	for _, line := range strings.Split(body, "\n") {
-		t := strings.TrimSpace(line)
-		if t == "" || diaryOldBlockRE.MatchString(t) {
-			continue
-		}
-		n++
-	}
-	return n
-}
-
-func diarySplitTagLine(line string) []string {
-	var out []string
-	for _, part := range strings.Fields(line) {
-		name := strings.TrimSpace(strings.TrimLeft(part, "#"))
-		if name != "" && !slices.Contains(out, name) {
-			out = append(out, name)
-		}
-	}
-	return out
-}
-
 func diaryParseCards(body string) []diaryCard {
-	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
-	start := -1
-	for i, line := range lines {
-		if diaryCardSectionRE.MatchString(strings.TrimSpace(line)) {
-			start = i + 1
-			break
-		}
-	}
+	lines := diaryLines(body)
+	start := slices.IndexFunc(lines, func(l string) bool { return diaryCardSectionRE.MatchString(strings.TrimSpace(l)) })
 	if start == -1 {
-		content := strings.TrimSpace(strings.Join(lines, "\n"))
-		if content == "" {
-			return []diaryCard{}
+		if content := strings.TrimSpace(strings.Join(lines, "\n")); content != "" {
+			return []diaryCard{{Content: content, Tags: []string{}}}
 		}
-		return []diaryCard{{Content: content, Tags: []string{}}}
+		return []diaryCard{}
 	}
-	cards := []diaryCard{}
-	curIdx := -1
-	for i := start; i < len(lines); i++ {
-		raw := lines[i]
+	cards, curIdx := []diaryCard{}, -1
+	for _, raw := range lines[start+1:] {
 		t := strings.TrimSpace(raw)
 		if t == "" {
 			continue
@@ -389,174 +275,98 @@ func diaryParseCards(body string) []diaryCard {
 		if diaryHeadingRE.MatchString(t) {
 			break
 		}
-		if curIdx >= 0 && strings.HasPrefix(raw, "  ") {
+		switch {
+		case curIdx >= 0 && strings.HasPrefix(raw, "  "):
 			cards[curIdx].Content += "\n" + raw[2:]
-			continue
-		}
-		if diaryTagLineRE.MatchString(t) {
+		case diaryTagLineRE.MatchString(t):
 			if curIdx >= 0 {
-				for _, tag := range diarySplitTagLine(t) {
-					if !slices.Contains(cards[curIdx].Tags, tag) {
-						cards[curIdx].Tags = append(cards[curIdx].Tags, tag)
+				for _, part := range strings.Fields(t) {
+					if name := strings.TrimSpace(strings.TrimLeft(part, "#")); name != "" && !slices.Contains(cards[curIdx].Tags, name) {
+						cards[curIdx].Tags = append(cards[curIdx].Tags, name)
 					}
 				}
 			}
-			continue
-		}
-		if strings.HasPrefix(t, "- ") {
+		case strings.HasPrefix(t, "- "):
 			cards = append(cards, diaryCard{Content: t[2:], Tags: []string{}})
 			curIdx = len(cards) - 1
-			continue
-		}
-		if curIdx >= 0 {
+		case curIdx >= 0:
 			cards[curIdx].Content += "\n" + t
 		}
 	}
 	return cards
 }
-
 func diarySerializeCards(cards []diaryCard) string {
-	var valid []diaryCard
-	for _, c := range cards {
-		if strings.TrimSpace(c.Content) != "" {
-			valid = append(valid, c)
-		}
-	}
-	if len(valid) == 0 {
-		return ""
-	}
 	out := []string{"## 卡片"}
-	for _, c := range valid {
-		contentLines := strings.Split(strings.TrimSpace(c.Content), "\n")
-		block := []string{"- " + strings.TrimSpace(contentLines[0])}
-		for i := 1; i < len(contentLines); i++ {
-			block = append(block, "  "+contentLines[i])
+	for _, c := range cards {
+		if strings.TrimSpace(c.Content) == "" {
+			continue
+		}
+		cl := strings.Split(strings.TrimSpace(c.Content), "\n")
+		block := []string{"- " + strings.TrimSpace(cl[0])}
+		for _, l := range cl[1:] {
+			block = append(block, "  "+l)
 		}
 		out = append(out, strings.Join(block, "\n"))
 		var tags []string
 		for _, t := range c.Tags {
-			name := strings.TrimSpace(strings.TrimLeft(t, "#"))
-			if name != "" && !slices.Contains(tags, name) {
-				tags = append(tags, name)
+			if name := strings.TrimSpace(strings.TrimLeft(t, "#")); name != "" && !slices.Contains(tags, "#"+name) {
+				tags = append(tags, "#"+name)
 			}
 		}
 		if len(tags) > 0 {
-			prefixed := make([]string, len(tags))
-			for i, t := range tags {
-				prefixed[i] = "#" + t
-			}
-			out = append(out, strings.Join(prefixed, " "))
+			out = append(out, strings.Join(tags, " "))
 		}
 	}
-	return strings.Join(out, "\n\n")
+	return pick(len(out) == 1, "", strings.Join(out, "\n\n"))
 }
-
-func diaryAtomicWrite(target string, data []byte) error {
-	dir := filepath.Dir(target)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, "."+filepath.Base(target)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
-}
-
 func diaryMtimeMs(path string) float64 {
-	st, err := os.Stat(path)
-	if err != nil {
-		return 0
+	if st, err := os.Stat(path); err == nil {
+		return float64(st.ModTime().UnixNano()) / 1e6
 	}
-	return float64(st.ModTime().UnixNano()) / 1e6
+	return 0
 }
-
 func (s *diaryService) readEntryLocked(date string) (diaryEntryResult, error) {
 	if !isValidDiaryDate(date) {
-		return diaryEntryResult{}, fmt.Errorf("%w: date 必须是 YYYY-MM-DD", diaryErrBadRequest)
+		return diaryEntryResult{}, diaryBadReq("date 必须是 YYYY-MM-DD")
 	}
 	file := filepath.Join(s.dir, date+".md")
 	rawBytes, err := os.ReadFile(file)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return diaryEntryResult{Date: date, Exists: false, Body: "", Weather: "", Mtime: nil}, nil
-		}
-		return diaryEntryResult{}, err
+		return diaryEntryResult{Date: date}, pick(os.IsNotExist(err), nil, err)
 	}
-	raw := string(rawBytes)
-	sp := diarySplitDocument(raw)
-	ms := diaryMtimeMs(file)
-	return diaryEntryResult{Date: date, Exists: true, Body: sp.body, Weather: diaryReadWeather(raw), Mtime: &ms}, nil
+	raw, ms := string(rawBytes), diaryMtimeMs(file)
+	return diaryEntryResult{Date: date, Exists: true, Body: diarySplitDocument(raw).body, Weather: diaryReadWeather(raw), Mtime: &ms}, nil
 }
-
 func (s *diaryService) readEntry(date string) (diaryEntryResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.readEntryLocked(date)
 }
-
 func (s *diaryService) writeEntryLocked(date, body string) (float64, error) {
 	if !isValidDiaryDate(date) {
-		return 0, fmt.Errorf("%w: date 必须是 YYYY-MM-DD", diaryErrBadRequest)
+		return 0, diaryBadReq("date 必须是 YYYY-MM-DD")
 	}
-	file := filepath.Join(s.dir, date+".md")
-	text := strings.TrimRightFunc(strings.TrimLeft(body, "\n"), unicode.IsSpace)
+	file, text := filepath.Join(s.dir, date+".md"), diaryTrimBody(body)
 	var next string
 	if rawBytes, err := os.ReadFile(file); err == nil {
 		sp := diarySplitDocument(string(rawBytes))
-		if sp.hasTitle {
-			if text == "" {
-				next = sp.head + "\n\n"
-			} else {
-				next = sp.head + "\n\n" + text + "\n"
-			}
-		} else {
-			title := fmt.Sprintf("# %s · %s", date, diaryWeekdayOf(date))
-			if text == "" {
-				next = sp.head + "\n\n" + title + "\n\n"
-			} else {
-				next = sp.head + "\n\n" + title + "\n\n" + text + "\n"
-			}
-		}
+		head := sp.head + pick(sp.hasTitle, "", fmt.Sprintf("\n\n# %s · %s", date, diaryWeekdayOf(date)))
+		next = head + "\n\n" + pick(text == "", "", text+"\n")
 	} else if os.IsNotExist(err) {
 		next = diaryComposeDoc(date, text)
 	} else {
 		return 0, err
 	}
-	if err := diaryAtomicWrite(file, []byte(next)); err != nil {
+	if err := appconfig.WriteConfigFileAtomic(file, []byte(next)); err != nil {
 		return 0, err
 	}
 	return diaryMtimeMs(file), nil
 }
-
 func (s *diaryService) writeEntry(date, body string) (float64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.writeEntryLocked(date, body)
 }
-
 func (s *diaryService) writeCards(date string, cards []diaryCard) (float64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -564,60 +374,38 @@ func (s *diaryService) writeCards(date string, cards []diaryCard) (float64, erro
 	if err != nil {
 		return 0, err
 	}
-	cardContent := diarySerializeCards(cards)
-	body := entry.Body
-	before := body
-	if loc := diaryCardSectionML.FindStringIndex(body); loc != nil {
-		before = body[:loc[0]]
+	cardContent, before := diarySerializeCards(cards), entry.Body
+	if loc := diaryCardSectionML.FindStringIndex(before); loc != nil {
+		before = before[:loc[0]]
 	}
 	before = strings.TrimSpace(before)
-	var newBody string
-	switch {
-	case before != "" && cardContent != "":
-		newBody = before + "\n\n" + cardContent
-	case before != "":
-		newBody = before
-	default:
-		newBody = cardContent
-	}
+	newBody := pick(before != "" && cardContent != "", before+"\n\n"+cardContent, pick(before != "", before, cardContent))
 	return s.writeEntryLocked(date, newBody)
 }
-
 func (s *diaryService) setWeather(date, text string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !isValidDiaryDate(date) {
-		return "", fmt.Errorf("%w: date 必须是 YYYY-MM-DD", diaryErrBadRequest)
+		return "", diaryBadReq("date 必须是 YYYY-MM-DD")
 	}
-	file := filepath.Join(s.dir, date+".md")
-	raw := diaryComposeDoc(date, "")
+	file, raw := filepath.Join(s.dir, date+".md"), diaryComposeDoc(date, "")
 	if rawBytes, err := os.ReadFile(file); err == nil {
 		raw = string(rawBytes)
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
-	sp := diarySplitDocument(raw)
-	value := strings.Join(strings.Fields(text), " ")
+	sp, value := diarySplitDocument(raw), strings.Join(strings.Fields(text), " ")
 	var lines []string
 	if sp.head != "" {
 		lines = strings.Split(sp.head, "\n")
 	}
-	fmEnd := -1
-	if len(lines) > 0 && lines[0] == "---" {
-		for i := 1; i < len(lines); i++ {
-			if lines[i] == "---" {
-				fmEnd = i
-				break
-			}
-		}
-	}
+	fmEnd := diaryFrontmatterEnd(lines)
 	var nextHead string
 	if fmEnd == -1 {
 		if value == "" {
 			return "", nil
 		}
-		h := append([]string{"---", "weather: " + strconv.Quote(value), "---"}, lines...)
-		nextHead = strings.Join(h, "\n")
+		nextHead = strings.Join(append([]string{"---", "weather: " + strconv.Quote(value), "---"}, lines...), "\n")
 	} else {
 		fm := []string{"---"}
 		for _, l := range lines[1:fmEnd] {
@@ -628,168 +416,100 @@ func (s *diaryService) setWeather(date, text string) (string, error) {
 		if value != "" {
 			fm = append(fm, "weather: "+strconv.Quote(value))
 		}
-		fm = append(fm, lines[fmEnd:]...)
-		nextHead = strings.Join(fm, "\n")
+		nextHead = strings.Join(append(fm, lines[fmEnd:]...), "\n")
 	}
-	bodyText := strings.TrimRightFunc(strings.TrimLeft(sp.body, "\n"), unicode.IsSpace)
-	next := nextHead + "\n\n"
-	if bodyText != "" {
-		next += bodyText + "\n"
-	}
-	if err := diaryAtomicWrite(file, []byte(next)); err != nil {
-		return "", err
-	}
-	return value, nil
+	bodyText := diaryTrimBody(sp.body)
+	next := nextHead + "\n\n" + pick(bodyText == "", "", bodyText+"\n")
+	return value, appconfig.WriteConfigFileAtomic(file, []byte(next))
 }
-
 func (s *diaryService) listRange(granularity, anchor string) (diaryRangeResult, error) {
 	if !diaryGranularities[granularity] {
-		return diaryRangeResult{}, fmt.Errorf("%w: granularity 必须是 year / month / week", diaryErrBadRequest)
+		return diaryRangeResult{}, diaryBadReq("granularity 必须是 year / month / week")
 	}
 	start, end, err := diaryRangeOf(granularity, anchor)
 	if err != nil {
 		return diaryRangeResult{}, err
 	}
-	s.mu.Lock()
-	dir := s.dir
-	s.mu.Unlock()
-
-	days := map[string]diaryDayInfo{}
-	entries, err := os.ReadDir(dir)
-	if err == nil {
+	dir, days := s.Dir(), map[string]diaryDayInfo{}
+	if entries, err := os.ReadDir(dir); err == nil {
 		for _, ent := range entries {
-			if ent.IsDir() {
-				continue
-			}
 			name := ent.Name()
-			if !strings.HasSuffix(name, ".md") {
-				continue
-			}
 			date := strings.TrimSuffix(name, ".md")
-			if !isValidDiaryDate(date) || date < start || date > end {
+			if ent.IsDir() || !strings.HasSuffix(name, ".md") || !isValidDiaryDate(date) || date < start || date > end {
 				continue
 			}
 			file := filepath.Join(dir, name)
-			rawBytes, readErr := os.ReadFile(file)
-			if readErr != nil {
-				days[date] = diaryDayInfo{Date: date, Chars: 0, Mtime: 0, Broken: true}
-				continue
+			if rawBytes, readErr := os.ReadFile(file); readErr != nil {
+				days[date] = diaryDayInfo{Date: date, Broken: true}
+			} else {
+				days[date] = diaryDayInfo{Date: date, Chars: diaryCountChars(diarySplitDocument(string(rawBytes)).body), Mtime: diaryMtimeMs(file)}
 			}
-			sp := diarySplitDocument(string(rawBytes))
-			days[date] = diaryDayInfo{Date: date, Chars: diaryCountChars(sp.body), Mtime: diaryMtimeMs(file)}
 		}
 	}
-
 	dates := make([]string, 0, len(days))
 	for d := range days {
 		dates = append(dates, d)
 	}
 	sort.Strings(dates)
-
-	var withContent []string
-	totalChars := 0
-	streak, run := 0, 0
-	prev := ""
+	withContent, totalChars, streak, run, prev := 0, 0, 0, 0, ""
 	var best *diaryBestDay
 	for _, d := range dates {
-		ch := days[d].Chars
-		if ch <= 0 {
-			continue
-		}
-		withContent = append(withContent, d)
-		totalChars += ch
-		if prev != "" && diaryAddDays(prev, 1) == d {
-			run++
-		} else {
-			run = 1
-		}
-		if run > streak {
-			streak = run
-		}
-		prev = d
-		if best == nil || ch > best.Chars {
-			best = &diaryBestDay{Date: d, Chars: ch}
+		if ch := days[d].Chars; ch > 0 {
+			withContent++
+			totalChars += ch
+			run = pick(prev != "" && diaryAddDays(prev, 1) == d, run+1, 1)
+			streak, prev = max(streak, run), d
+			if best == nil || ch > best.Chars {
+				best = &diaryBestDay{Date: d, Chars: ch}
+			}
 		}
 	}
 	avg := 0
-	if len(withContent) > 0 {
-		avg = int(math.Round(float64(totalChars) / float64(len(withContent))))
+	if withContent > 0 {
+		avg = int(math.Round(float64(totalChars) / float64(withContent)))
 	}
 	return diaryRangeResult{
-		Granularity: granularity,
-		Anchor:      anchor,
-		Start:       start,
-		End:         end,
-		Days:        days,
-		Stats: diaryStats{
-			Days:       len(withContent),
-			TotalFiles: len(dates),
-			Chars:      totalChars,
-			Avg:        avg,
-			Streak:     streak,
-			Best:       best,
-		},
+		Granularity: granularity, Anchor: anchor, Start: start, End: end, Days: days,
+		Stats: diaryStats{Days: withContent, TotalFiles: len(dates), Chars: totalChars, Avg: avg, Streak: streak, Best: best},
 	}, nil
 }
-
-func (s *diaryService) tagsPath() string {
-	return filepath.Join(s.dir, diaryTagsFile)
-}
-
 func (s *diaryService) readTagsLocked() []string {
-	rawBytes, err := os.ReadFile(s.tagsPath())
+	rawBytes, err := os.ReadFile(filepath.Join(s.dir, diaryTagsFile))
 	if err != nil {
 		return []string{}
 	}
-	foundHeader := false
-	tags := []string{}
-	for _, raw := range strings.Split(strings.ReplaceAll(string(rawBytes), "\r\n", "\n"), "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" {
+	foundHeader, tags := false, []string{}
+	for _, raw := range diaryLines(string(rawBytes)) {
+		if line := strings.TrimSpace(raw); line == "" {
 			continue
-		}
-		if !foundHeader && diaryTagsHeaderRE.MatchString(line) {
+		} else if !foundHeader && diaryTagsHeaderRE.MatchString(line) {
 			foundHeader = true
-			continue
-		}
-		if foundHeader && strings.HasPrefix(line, "#") {
-			name := strings.TrimSpace(strings.TrimLeft(line, "#"))
-			if name != "" {
+		} else if foundHeader && strings.HasPrefix(line, "#") {
+			if name := strings.TrimSpace(strings.TrimLeft(line, "#")); name != "" {
 				tags = append(tags, name)
 			}
 		}
 	}
 	return tags
 }
-
 func (s *diaryService) writeTagsLocked(tags []string) error {
-	lines := []string{
-		"---",
-		"cssclasses:",
-		"  - dsh-diary-meta",
-		"title: 预设标签",
-		"---",
-		"",
-		"# 预设标签",
-	}
+	lines := []string{"---", "cssclasses:", "  - dsh-diary-meta", "title: 预设标签", "---", "", "# 预设标签"}
 	for _, name := range tags {
 		if trimmed := strings.TrimSpace(name); trimmed != "" {
 			lines = append(lines, "#"+trimmed)
 		}
 	}
-	return diaryAtomicWrite(s.tagsPath(), []byte(strings.Join(lines, "\n")+"\n"))
+	return appconfig.WriteConfigFileAtomic(filepath.Join(s.dir, diaryTagsFile), []byte(strings.Join(lines, "\n")+"\n"))
 }
-
 func (s *diaryService) readTags() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.readTagsLocked()
 }
-
 func (s *diaryService) addTagName(name string) (bool, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || !diaryTagLineRE.MatchString("#"+name) {
-		return false, fmt.Errorf("%w: 标签名不能为空或包含非法字符", diaryErrBadRequest)
+		return false, diaryBadReq("标签名不能为空或包含非法字符")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -797,17 +517,12 @@ func (s *diaryService) addTagName(name string) (bool, error) {
 	if slices.Contains(tags, name) {
 		return false, nil
 	}
-	tags = append(tags, name)
-	if err := s.writeTagsLocked(tags); err != nil {
-		return false, err
-	}
-	return true, nil
+	return true, s.writeTagsLocked(append(tags, name))
 }
-
 func (s *diaryService) removeTagName(name string) (bool, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return false, fmt.Errorf("%w: 标签名不能为空", diaryErrBadRequest)
+		return false, diaryBadReq("标签名不能为空")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -816,151 +531,107 @@ func (s *diaryService) removeTagName(name string) (bool, error) {
 	if idx < 0 {
 		return false, nil
 	}
-	tags = append(tags[:idx], tags[idx+1:]...)
-	if err := s.writeTagsLocked(tags); err != nil {
-		return false, err
-	}
-	return true, nil
+	return true, s.writeTagsLocked(append(tags[:idx], tags[idx+1:]...))
 }
-
 func (s *diaryService) todoPath(date string) string {
 	return filepath.Join(s.dir, diaryTodoDir, date+".md")
 }
-
 func diaryParseTodoContent(raw string) []diaryTodoItem {
-	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
-	fmEnd := -1
-	if len(lines) > 0 && lines[0] == "---" {
-		for i := 1; i < len(lines); i++ {
-			if lines[i] == "---" {
-				fmEnd = i
-				break
-			}
+	lines, items := diaryLines(raw), []diaryTodoItem{}
+	for _, line := range lines[diaryFrontmatterEnd(lines)+1:] {
+		if m := diaryTodoLineRE.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+			items = append(items, diaryTodoItem{Text: m[2], Completed: m[1] == "x" || m[1] == "X"})
 		}
-	}
-	items := []diaryTodoItem{}
-	for i := fmEnd + 1; i < len(lines); i++ {
-		m := diaryTodoLineRE.FindStringSubmatch(strings.TrimSpace(lines[i]))
-		if m == nil {
-			continue
-		}
-		items = append(items, diaryTodoItem{
-			Text:      m[2],
-			Completed: m[1] == "x" || m[1] == "X",
-		})
 	}
 	return items
 }
-
 func (s *diaryService) readTodoLocked(date string) diaryTodoResult {
 	if !isValidDiaryDate(date) {
-		return diaryTodoResult{Date: date, Exists: false, Items: []diaryTodoItem{}, Error: "date 必须是 YYYY-MM-DD"}
+		return diaryTodoResult{Date: date, Items: []diaryTodoItem{}, Error: "date 必须是 YYYY-MM-DD"}
 	}
 	file := s.todoPath(date)
 	rawBytes, err := os.ReadFile(file)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return diaryTodoResult{Date: date, Exists: false, Items: []diaryTodoItem{}, Mtime: nil}
-		}
-		return diaryTodoResult{Date: date, Exists: false, Items: []diaryTodoItem{}, Mtime: nil, Error: err.Error()}
+		return diaryTodoResult{Date: date, Items: []diaryTodoItem{}, Error: pick(os.IsNotExist(err), "", err.Error())}
 	}
 	ms := diaryMtimeMs(file)
 	return diaryTodoResult{Date: date, Exists: true, Items: diaryParseTodoContent(string(rawBytes)), Mtime: &ms}
 }
-
 func (s *diaryService) writeTodoLocked(date string, items []diaryTodoItem) error {
 	if !isValidDiaryDate(date) {
-		return fmt.Errorf("%w: date 必须是 YYYY-MM-DD", diaryErrBadRequest)
+		return diaryBadReq("date 必须是 YYYY-MM-DD")
 	}
-	lines := []string{
-		"---",
-		"cssclasses:",
-		"  - dsh-diary-meta",
-		"title: Todo",
-		"---",
-		"",
-		"# " + date,
-	}
-	for _, it := range items {
-		if !it.Completed {
-			lines = append(lines, "- [ ] "+it.Text)
+	lines := []string{"---", "cssclasses:", "  - dsh-diary-meta", "title: Todo", "---", "", "# " + date}
+	for _, done := range []bool{false, true} {
+		prefix := pick(done, "- [x] ", "- [ ] ")
+		for _, it := range items {
+			if it.Completed == done {
+				lines = append(lines, prefix+it.Text)
+			}
 		}
 	}
-	for _, it := range items {
-		if it.Completed {
-			lines = append(lines, "- [x] "+it.Text)
-		}
-	}
-	return diaryAtomicWrite(s.todoPath(date), []byte(strings.Join(lines, "\n")+"\n"))
+	return appconfig.WriteConfigFileAtomic(s.todoPath(date), []byte(strings.Join(lines, "\n")+"\n"))
 }
-
 func (s *diaryService) readTodo(date string) (diaryTodoResult, error) {
 	if !isValidDiaryDate(date) {
-		return diaryTodoResult{}, fmt.Errorf("%w: date 必须是 YYYY-MM-DD", diaryErrBadRequest)
+		return diaryTodoResult{}, diaryBadReq("date 必须是 YYYY-MM-DD")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.readTodoLocked(date), nil
 }
-
-func (s *diaryService) addTodo(date, text string) error {
-	text = strings.TrimSpace(text)
-	if !isValidDiaryDate(date) || text == "" {
-		return fmt.Errorf("%w: date 和 text 都必须提供", diaryErrBadRequest)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	todo := s.readTodoLocked(date)
-	next := append([]diaryTodoItem{{Text: text, Completed: false}}, todo.Items...)
-	return s.writeTodoLocked(date, next)
-}
-
-func (s *diaryService) toggleTodo(date string, index int) (bool, error) {
+func (s *diaryService) mutateTodo(date string, fn func([]diaryTodoItem) ([]diaryTodoItem, bool)) (bool, error) {
 	if !isValidDiaryDate(date) {
-		return false, fmt.Errorf("%w: date 必须是 YYYY-MM-DD", diaryErrBadRequest)
+		return false, diaryBadReq("date 必须是 YYYY-MM-DD")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	todo := s.readTodoLocked(date)
-	if index < 0 || index >= len(todo.Items) {
+	next, changed := fn(s.readTodoLocked(date).Items)
+	if !changed {
 		return false, nil
 	}
-	todo.Items[index].Completed = !todo.Items[index].Completed
-	if err := s.writeTodoLocked(date, todo.Items); err != nil {
-		return false, err
-	}
-	return true, nil
+	return true, s.writeTodoLocked(date, next)
 }
-
+func (s *diaryService) addTodo(date, text string) error {
+	if text = strings.TrimSpace(text); !isValidDiaryDate(date) || text == "" {
+		return diaryBadReq("date 和 text 都必须提供")
+	}
+	_, err := s.mutateTodo(date, func(items []diaryTodoItem) ([]diaryTodoItem, bool) {
+		return append([]diaryTodoItem{{Text: text}}, items...), true
+	})
+	return err
+}
+func (s *diaryService) toggleTodo(date string, index int) (bool, error) {
+	return s.mutateTodo(date, func(items []diaryTodoItem) ([]diaryTodoItem, bool) {
+		if index < 0 || index >= len(items) {
+			return items, false
+		}
+		items[index].Completed = !items[index].Completed
+		return items, true
+	})
+}
 func (s *diaryService) deleteTodo(date string, index int) error {
-	if !isValidDiaryDate(date) {
-		return fmt.Errorf("%w: date 必须是 YYYY-MM-DD", diaryErrBadRequest)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	todo := s.readTodoLocked(date)
-	if index < 0 || index >= len(todo.Items) {
-		return nil
-	}
-	next := append(todo.Items[:index], todo.Items[index+1:]...)
-	return s.writeTodoLocked(date, next)
+	_, err := s.mutateTodo(date, func(items []diaryTodoItem) ([]diaryTodoItem, bool) {
+		if index < 0 || index >= len(items) {
+			return items, false
+		}
+		return append(items[:index], items[index+1:]...), true
+	})
+	return err
 }
-
 func (s *diaryService) updateTodo(date string, index int, text string) error {
-	text = strings.TrimSpace(text)
-	if !isValidDiaryDate(date) || text == "" {
-		return fmt.Errorf("%w: date、index 和 text 必须提供", diaryErrBadRequest)
+	if text = strings.TrimSpace(text); !isValidDiaryDate(date) || text == "" {
+		return diaryBadReq("date、index 和 text 必须提供")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	todo := s.readTodoLocked(date)
-	if index < 0 || index >= len(todo.Items) {
-		return nil
-	}
-	todo.Items[index].Text = text
-	return s.writeTodoLocked(date, todo.Items)
+	_, err := s.mutateTodo(date, func(items []diaryTodoItem) ([]diaryTodoItem, bool) {
+		if index < 0 || index >= len(items) {
+			return items, false
+		}
+		items[index].Text = text
+		return items, true
+	})
+	return err
 }
-
 func diaryRandomToken4() string {
 	const chars = "0123456789abcdefghijklmnopqrstuvwxyz"
 	var b [4]byte
@@ -972,59 +643,44 @@ func diaryRandomToken4() string {
 	}
 	return string(b[:])
 }
-
 func (s *diaryService) saveAssetBytes(name string, raw []byte) (string, int, error) {
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
 	if _, ok := diaryAssetMimeTypes[ext]; !ok {
-		return "", 0, fmt.Errorf("%w: 暂仅支持 png / jpg / gif / webp / svg / bmp / avif / heic / tiff 图片", diaryErrBadRequest)
+		return "", 0, diaryBadReq("暂仅支持 png / jpg / gif / webp / svg / bmp / avif / heic / tiff 图片")
 	}
-	if len(raw) == 0 {
-		return "", 0, fmt.Errorf("%w: 图片内容为空", diaryErrBadRequest)
-	}
-	if len(raw) > diaryMaxAssetBody {
-		return "", 0, fmt.Errorf("%w: 图片超过 24 MiB 上限", diaryErrBadRequest)
+	if len(raw) == 0 || len(raw) > diaryMaxAssetBody {
+		return "", 0, diaryBadReq(pick(len(raw) == 0, "图片内容为空", "图片超过 24 MiB 上限"))
 	}
 	s.mu.Lock()
-	dir := s.dir
-	now := s.nowTime().In(time.Local)
+	dir, now := s.dir, s.nowTime().In(time.Local)
 	s.mu.Unlock()
 	file := fmt.Sprintf("%s-%s.%s", now.Format("20060102-150405"), diaryRandomToken4(), ext)
-	abs := filepath.Join(dir, diaryAssetDir, file)
-	if err := diaryAtomicWrite(abs, raw); err != nil {
+	if err := appconfig.WriteConfigFileAtomic(filepath.Join(dir, diaryAssetDir, file), raw); err != nil {
 		return "", 0, err
 	}
 	return diaryAssetDir + "/" + file, len(raw), nil
 }
-
 func (s *diaryService) saveAsset(name, b64 string) (string, int, error) {
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
 	if err != nil {
-		return "", 0, fmt.Errorf("%w: 图片 base64 解码失败", diaryErrBadRequest)
+		return "", 0, diaryBadReq("图片 base64 解码失败")
 	}
 	return s.saveAssetBytes(name, raw)
 }
-
 func (s *diaryService) SaveAssetFile(absPath string) (string, int, error) {
 	p := strings.TrimSpace(absPath)
 	if p == "" {
-		return "", 0, fmt.Errorf("%w: 文件路径为空", diaryErrBadRequest)
+		return "", 0, diaryBadReq("文件路径为空")
 	}
-	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(p), "."))
-	if _, ok := diaryAssetMimeTypes[ext]; !ok {
-		return "", 0, fmt.Errorf("%w: 暂仅支持 png / jpg / gif / webp / svg / bmp / avif / heic / tiff 图片", diaryErrBadRequest)
+	if _, ok := diaryAssetMimeTypes[strings.ToLower(strings.TrimPrefix(filepath.Ext(p), "."))]; !ok {
+		return "", 0, diaryBadReq("暂仅支持 png / jpg / gif / webp / svg / bmp / avif / heic / tiff 图片")
 	}
 	info, err := os.Stat(p)
 	if err != nil {
-		return "", 0, fmt.Errorf("%w: 无法读取文件 %s", diaryErrBadRequest, filepath.Base(p))
+		return "", 0, diaryBadReq("无法读取文件 " + filepath.Base(p))
 	}
-	if !info.Mode().IsRegular() {
-		return "", 0, fmt.Errorf("%w: 仅支持拖入单个图片文件（不支持文件夹）", diaryErrBadRequest)
-	}
-	if info.Size() <= 0 {
-		return "", 0, fmt.Errorf("%w: 图片内容为空", diaryErrBadRequest)
-	}
-	if info.Size() > diaryMaxAssetBody {
-		return "", 0, fmt.Errorf("%w: 图片超过 24 MiB 上限", diaryErrBadRequest)
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > diaryMaxAssetBody {
+		return "", 0, diaryBadReq(pick(!info.Mode().IsRegular(), "仅支持拖入单个图片文件（不支持文件夹）", pick(info.Size() <= 0, "图片内容为空", "图片超过 24 MiB 上限")))
 	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
@@ -1032,49 +688,39 @@ func (s *diaryService) SaveAssetFile(absPath string) (string, int, error) {
 	}
 	return s.saveAssetBytes(filepath.Base(p), raw)
 }
-
+func diaryRelInside(root, target string) bool {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(target))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
 func (s *diaryService) resolveAsset(rel string) (string, string, int64, error) {
 	clean := strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/")
 	if !strings.HasPrefix(clean, diaryAssetDir+"/") || strings.Contains("/"+clean+"/", "/../") {
-		return "", "", 0, fmt.Errorf("%w: 附图路径不合法", diaryErrBadRequest)
+		return "", "", 0, diaryBadReq("附图路径不合法")
 	}
-	s.mu.Lock()
-	root := filepath.Join(s.dir, diaryAssetDir)
-	s.mu.Unlock()
-
-	abs := filepath.Clean(filepath.Join(s.dir, filepath.FromSlash(clean)))
-	relCheck, err := filepath.Rel(root, abs)
-	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
-		return "", "", 0, fmt.Errorf("%w: 附图路径越界", diaryErrBadRequest)
+	dir := s.Dir()
+	root, abs := filepath.Join(dir, diaryAssetDir), filepath.Clean(filepath.Join(dir, filepath.FromSlash(clean)))
+	if !diaryRelInside(root, abs) {
+		return "", "", 0, diaryBadReq("附图路径越界")
 	}
 	info, err := os.Lstat(abs)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return "", "", 0, os.ErrNotExist
-		}
-		return "", "", 0, err
+		return "", "", 0, pick(os.IsNotExist(err), os.ErrNotExist, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return "", "", 0, fmt.Errorf("%w: 附图路径越界", diaryErrBadRequest)
+		return "", "", 0, diaryBadReq("附图路径越界")
 	}
 	realRoot, err1 := filepath.EvalSymlinks(root)
 	realAbs, err2 := filepath.EvalSymlinks(abs)
 	if err1 != nil || err2 != nil {
 		return "", "", 0, os.ErrNotExist
 	}
-	rr, err := filepath.Rel(filepath.Clean(realRoot), filepath.Clean(realAbs))
-	if err != nil || rr == ".." || strings.HasPrefix(rr, ".."+string(filepath.Separator)) {
-		return "", "", 0, fmt.Errorf("%w: 附图路径越界", diaryErrBadRequest)
+	if !diaryRelInside(realRoot, realAbs) {
+		return "", "", 0, diaryBadReq("附图路径越界")
 	}
-	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(abs), "."))
-	mime := diaryAssetMimeTypes[ext]
-	if mime == "" {
-		mime = "application/octet-stream"
-	}
-	return realAbs, mime, info.Size(), nil
+	mime := diaryAssetMimeTypes[strings.ToLower(strings.TrimPrefix(filepath.Ext(abs), "."))]
+	return realAbs, pick(mime == "", "application/octet-stream", mime), info.Size(), nil
 }
-
-func (h *Handler) guardDiaryReq(w http.ResponseWriter, r *http.Request, pluginID string) *httpErr {
+func (h *Handler) guardDiaryReq(r *http.Request, pluginID string) *httpErr {
 	if pluginID != BuiltinDiaryID {
 		return &httpErr{http.StatusForbidden, CodePermissionDenied, "仅内置日记扩展可访问日记接口"}
 	}
@@ -1090,217 +736,121 @@ func (h *Handler) guardDiaryReq(w http.ResponseWriter, r *http.Request, pluginID
 	}
 	return nil
 }
-
 func readDiaryJSONBody(r *http.Request, limit int64, dst any) error {
-	if limit <= 0 {
-		limit = diaryMaxJSONBody
-	}
+	limit = pick(limit <= 0, int64(diaryMaxJSONBody), limit)
 	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
-		return fmt.Errorf("%w: 读取请求体失败", diaryErrBadRequest)
+		return diaryBadReq("读取请求体失败")
 	}
 	if int64(len(data)) > limit {
-		return fmt.Errorf("%w: 请求体过大", diaryErrBadRequest)
+		return diaryBadReq("请求体过大")
 	}
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return nil
 	}
-	if err := json.Unmarshal(data, dst); err != nil {
-		return fmt.Errorf("%w: JSON 解析失败", diaryErrBadRequest)
+	if json.Unmarshal(data, dst) != nil {
+		return diaryBadReq("JSON 解析失败")
 	}
 	return nil
 }
-
 func writeDiaryError(w http.ResponseWriter, status int, msg string) {
 	writePluginJSON(w, status, map[string]any{"ok": false, "error": msg})
 }
-
-func handleDiaryError(w http.ResponseWriter, err error) {
-	if errors.Is(err, diaryErrBadRequest) {
-		msg := strings.TrimPrefix(err.Error(), diaryErrBadRequest.Error()+": ")
-		writeDiaryError(w, http.StatusBadRequest, msg)
-		return
+func diaryReply(w http.ResponseWriter, payload map[string]any, err error) *httpErr {
+	if err != nil {
+		if errors.Is(err, diaryErrBadRequest) {
+			writeDiaryError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), diaryErrBadRequest.Error()+": "))
+		} else {
+			writeDiaryError(w, http.StatusInternalServerError, err.Error())
+		}
+		return nil
 	}
-	writeDiaryError(w, http.StatusInternalServerError, err.Error())
+	payload["ok"] = true
+	writePluginJSON(w, http.StatusOK, payload)
+	return nil
 }
-
 func (h *Handler) serveDiary(w http.ResponseWriter, r *http.Request, pluginID string) *httpErr {
-	if herr := h.guardDiaryReq(w, r, pluginID); herr != nil {
+	if herr := h.guardDiaryReq(r, pluginID); herr != nil {
 		return herr
 	}
 	svc := h.manager.DiaryService()
 	if svc == nil {
 		return &httpErr{http.StatusServiceUnavailable, CodeHostUnavailable, "日记服务尚未初始化"}
 	}
-	sub := "/" + strings.TrimPrefix(r.URL.Path, diaryRoutePrefix)
-	method := r.Method
+	sub, method := "/"+strings.TrimPrefix(r.URL.Path, diaryRoutePrefix), r.Method
 	if sub != "/asset" && !h.limiter.Allow(pluginID) {
 		return &httpErr{http.StatusTooManyRequests, CodeRateLimited, "请求过于频繁，请稍后再试"}
 	}
-
-	switch {
-	case sub == "/meta" && (method == http.MethodGet || method == http.MethodHead):
+	q := r.URL.Query()
+	var body struct {
+		Date  string      `json:"date"`
+		Body  string      `json:"body"`
+		Text  string      `json:"text"`
+		Name  string      `json:"name"`
+		Data  string      `json:"data"`
+		Index *int        `json:"index"`
+		Cards []diaryCard `json:"cards"`
+	}
+	dec := func(limit int64) bool {
+		if err := readDiaryJSONBody(r, limit, &body); err != nil {
+			diaryReply(w, nil, err)
+			return false
+		}
+		return true
+	}
+	switch method + " " + sub {
+	case "GET /meta", "HEAD /meta":
 		today := diaryTodayStr(svc.nowTime())
 		entry, err := svc.readEntry(today)
-		if err != nil {
-			handleDiaryError(w, err)
-			return nil
-		}
-		writePluginJSON(w, http.StatusOK, map[string]any{
-			"ok":          true,
-			"today":       today,
-			"weekday":     diaryWeekdayOf(today),
-			"dir":         svc.Dir(),
-			"existsToday": entry.Exists,
-		})
-		return nil
-
-	case sub == "/range" && method == http.MethodGet:
-		g := r.URL.Query().Get("granularity")
-		if g == "" {
-			g = "month"
-		}
-		anchor := r.URL.Query().Get("anchor")
-		if anchor == "" {
-			anchor = diaryTodayStr(svc.nowTime())
-		}
+		return diaryReply(w, map[string]any{"today": today, "weekday": diaryWeekdayOf(today), "dir": svc.Dir(), "existsToday": entry.Exists}, err)
+	case "GET /range":
+		g, anchor := pick(q.Get("granularity") == "", "month", q.Get("granularity")), pick(q.Get("anchor") == "", diaryTodayStr(svc.nowTime()), q.Get("anchor"))
 		res, err := svc.listRange(g, anchor)
-		if err != nil {
-			handleDiaryError(w, err)
-			return nil
-		}
-		writePluginJSON(w, http.StatusOK, map[string]any{
-			"ok":          true,
-			"granularity": res.Granularity,
-			"anchor":      res.Anchor,
-			"start":       res.Start,
-			"end":         res.End,
-			"days":        res.Days,
-			"stats":       res.Stats,
-		})
-		return nil
-
-	case sub == "/month" && method == http.MethodGet:
-		year, errY := strconv.Atoi(r.URL.Query().Get("year"))
-		month, errM := strconv.Atoi(r.URL.Query().Get("month"))
+		return diaryReply(w, map[string]any{"granularity": res.Granularity, "anchor": res.Anchor, "start": res.Start, "end": res.End, "days": res.Days, "stats": res.Stats}, err)
+	case "GET /month":
+		year, errY := strconv.Atoi(q.Get("year"))
+		month, errM := strconv.Atoi(q.Get("month"))
 		if errY != nil || errM != nil || month < 1 || month > 12 {
 			writeDiaryError(w, http.StatusBadRequest, "year / month 参数不合法")
 			return nil
 		}
-		anchor := fmt.Sprintf("%04d-%02d-01", year, month)
-		res, err := svc.listRange("month", anchor)
-		if err != nil {
-			handleDiaryError(w, err)
+		res, err := svc.listRange("month", fmt.Sprintf("%04d-%02d-01", year, month))
+		return diaryReply(w, map[string]any{"year": year, "month": month, "days": res.Days}, err)
+	case "GET /entry":
+		e, err := svc.readEntry(q.Get("date"))
+		return diaryReply(w, map[string]any{"date": e.Date, "exists": e.Exists, "body": e.Body, "weather": e.Weather, "mtime": e.Mtime, "chars": diaryCountChars(e.Body), "paragraphs": diaryCountParagraphs(e.Body), "cards": diaryParseCards(e.Body)}, err)
+	case "PUT /entry":
+		if !dec(diaryMaxJSONBody) {
 			return nil
 		}
-		writePluginJSON(w, http.StatusOK, map[string]any{"ok": true, "year": year, "month": month, "days": res.Days})
-		return nil
-
-	case sub == "/entry" && method == http.MethodGet:
-		date := r.URL.Query().Get("date")
-		entry, err := svc.readEntry(date)
-		if err != nil {
-			handleDiaryError(w, err)
+		mtime, err := svc.writeEntry(body.Date, body.Body)
+		return diaryReply(w, map[string]any{"date": body.Date, "savedAt": svc.nowTime().In(time.Local).Format("15:04:05"), "mtime": mtime, "chars": diaryCountChars(body.Body), "paragraphs": diaryCountParagraphs(body.Body)}, err)
+	case "PUT /weather":
+		if !dec(diaryMaxJSONBody) {
 			return nil
 		}
-		writePluginJSON(w, http.StatusOK, map[string]any{
-			"ok":         true,
-			"date":       entry.Date,
-			"exists":     entry.Exists,
-			"body":       entry.Body,
-			"weather":    entry.Weather,
-			"mtime":      entry.Mtime,
-			"chars":      diaryCountChars(entry.Body),
-			"paragraphs": diaryCountParagraphs(entry.Body),
-			"cards":      diaryParseCards(entry.Body),
-		})
-		return nil
-
-	case sub == "/entry" && method == http.MethodPut:
-		var req struct {
-			Date string `json:"date"`
-			Body string `json:"body"`
-		}
-		if err := readDiaryJSONBody(r, diaryMaxJSONBody, &req); err != nil {
-			handleDiaryError(w, err)
+		weather, err := svc.setWeather(body.Date, body.Text)
+		return diaryReply(w, map[string]any{"date": body.Date, "weather": weather}, err)
+	case "PUT /cards":
+		if !dec(diaryMaxJSONBody) {
 			return nil
 		}
-		mtime, err := svc.writeEntry(req.Date, req.Body)
-		if err != nil {
-			handleDiaryError(w, err)
+		mtime, err := svc.writeCards(body.Date, body.Cards)
+		return diaryReply(w, map[string]any{"date": body.Date, "mtime": mtime}, err)
+	case "POST /asset":
+		if !dec(diaryMaxAssetBody) {
 			return nil
 		}
-		writePluginJSON(w, http.StatusOK, map[string]any{
-			"ok":         true,
-			"date":       req.Date,
-			"savedAt":    svc.nowTime().In(time.Local).Format("15:04:05"),
-			"mtime":      mtime,
-			"chars":      diaryCountChars(req.Body),
-			"paragraphs": diaryCountParagraphs(req.Body),
-		})
-		return nil
-
-	case sub == "/weather" && method == http.MethodPut:
-		var req struct {
-			Date string `json:"date"`
-			Text string `json:"text"`
-		}
-		if err := readDiaryJSONBody(r, diaryMaxJSONBody, &req); err != nil {
-			handleDiaryError(w, err)
-			return nil
-		}
-		weather, err := svc.setWeather(req.Date, req.Text)
-		if err != nil {
-			handleDiaryError(w, err)
-			return nil
-		}
-		writePluginJSON(w, http.StatusOK, map[string]any{"ok": true, "date": req.Date, "weather": weather})
-		return nil
-
-	case sub == "/cards" && method == http.MethodPut:
-		var req struct {
-			Date  string      `json:"date"`
-			Cards []diaryCard `json:"cards"`
-		}
-		if err := readDiaryJSONBody(r, diaryMaxJSONBody, &req); err != nil {
-			handleDiaryError(w, err)
-			return nil
-		}
-		mtime, err := svc.writeCards(req.Date, req.Cards)
-		if err != nil {
-			handleDiaryError(w, err)
-			return nil
-		}
-		writePluginJSON(w, http.StatusOK, map[string]any{"ok": true, "date": req.Date, "mtime": mtime})
-		return nil
-
-	case sub == "/asset" && method == http.MethodPost:
-		var req struct {
-			Name string `json:"name"`
-			Data string `json:"data"`
-		}
-		if err := readDiaryJSONBody(r, diaryMaxAssetBody, &req); err != nil {
-			handleDiaryError(w, err)
-			return nil
-		}
-		rel, bytesLen, err := svc.saveAsset(req.Name, req.Data)
-		if err != nil {
-			handleDiaryError(w, err)
-			return nil
-		}
-		writePluginJSON(w, http.StatusOK, map[string]any{"ok": true, "path": rel, "bytes": bytesLen})
-		return nil
-
-	case sub == "/asset" && (method == http.MethodGet || method == http.MethodHead):
-		rel := r.URL.Query().Get("path")
-		abs, mime, size, err := svc.resolveAsset(rel)
+		rel, bytesLen, err := svc.saveAsset(body.Name, body.Data)
+		return diaryReply(w, map[string]any{"path": rel, "bytes": bytesLen}, err)
+	case "GET /asset", "HEAD /asset":
+		abs, mime, size, err := svc.resolveAsset(q.Get("path"))
 		if err != nil {
 			if os.IsNotExist(err) {
 				writeDiaryError(w, http.StatusNotFound, "附图不存在")
 				return nil
 			}
-			handleDiaryError(w, err)
-			return nil
+			return diaryReply(w, nil, err)
 		}
 		f, err := os.Open(abs)
 		if err != nil {
@@ -1316,126 +866,45 @@ func (h *Handler) serveDiary(w http.ResponseWriter, r *http.Request, pluginID st
 			_, _ = io.Copy(w, f)
 		}
 		return nil
-
-	case sub == "/tags" && method == http.MethodGet:
-		writePluginJSON(w, http.StatusOK, map[string]any{"ok": true, "tags": svc.readTags()})
-		return nil
-
-	case sub == "/tags/name" && method == http.MethodPost:
-		var req struct {
-			Name string `json:"name"`
-		}
-		if err := readDiaryJSONBody(r, diaryMaxJSONBody, &req); err != nil {
-			handleDiaryError(w, err)
+	case "GET /tags":
+		return diaryReply(w, map[string]any{"tags": svc.readTags()}, nil)
+	case "POST /tags/name":
+		if !dec(diaryMaxJSONBody) {
 			return nil
 		}
-		created, err := svc.addTagName(req.Name)
-		if err != nil {
-			handleDiaryError(w, err)
+		created, err := svc.addTagName(body.Name)
+		return diaryReply(w, map[string]any{"created": created}, err)
+	case "DELETE /tags/name":
+		if !dec(diaryMaxJSONBody) {
 			return nil
 		}
-		writePluginJSON(w, http.StatusOK, map[string]any{"ok": true, "created": created})
-		return nil
-
-	case sub == "/tags/name" && method == http.MethodDelete:
-		var req struct {
-			Name string `json:"name"`
-		}
-		if err := readDiaryJSONBody(r, diaryMaxJSONBody, &req); err != nil {
-			handleDiaryError(w, err)
-			return nil
-		}
-		deleted, err := svc.removeTagName(req.Name)
-		if err != nil {
-			handleDiaryError(w, err)
-			return nil
-		}
-		writePluginJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
-		return nil
-
-	case sub == "/todo" && method == http.MethodGet:
-		date := r.URL.Query().Get("date")
-		if date == "" {
-			date = diaryTodayStr(svc.nowTime())
-		}
-		todo, err := svc.readTodo(date)
-		if err != nil {
-			handleDiaryError(w, err)
-			return nil
-		}
-		resp := map[string]any{"ok": true, "date": todo.Date, "exists": todo.Exists, "items": todo.Items, "mtime": todo.Mtime}
+		deleted, err := svc.removeTagName(body.Name)
+		return diaryReply(w, map[string]any{"deleted": deleted}, err)
+	case "GET /todo":
+		todo, err := svc.readTodo(pick(q.Get("date") == "", diaryTodayStr(svc.nowTime()), q.Get("date")))
+		resp := map[string]any{"date": todo.Date, "exists": todo.Exists, "items": todo.Items, "mtime": todo.Mtime}
 		if todo.Error != "" {
 			resp["error"] = todo.Error
 		}
-		writePluginJSON(w, http.StatusOK, resp)
-		return nil
-
-	case sub == "/todo" && method == http.MethodPost:
-		var req struct {
-			Date string `json:"date"`
-			Text string `json:"text"`
-		}
-		if err := readDiaryJSONBody(r, diaryMaxJSONBody, &req); err != nil {
-			handleDiaryError(w, err)
+		return diaryReply(w, resp, err)
+	case "POST /todo":
+		if !dec(diaryMaxJSONBody) {
 			return nil
 		}
-		if err := svc.addTodo(req.Date, req.Text); err != nil {
-			handleDiaryError(w, err)
+		return diaryReply(w, map[string]any{"date": body.Date}, svc.addTodo(body.Date, body.Text))
+	case "POST /todo/toggle", "POST /todo/delete", "POST /todo/update":
+		if err := readDiaryJSONBody(r, diaryMaxJSONBody, &body); err != nil || body.Index == nil {
+			writeDiaryError(w, http.StatusBadRequest, pick(sub == "/todo/update", "date、index 和 text 必须提供", "date 和 index 必须提供"))
 			return nil
 		}
-		writePluginJSON(w, http.StatusOK, map[string]any{"ok": true, "date": req.Date})
-		return nil
-
-	case sub == "/todo/toggle" && method == http.MethodPost:
-		var req struct {
-			Date  string `json:"date"`
-			Index *int   `json:"index"`
+		if sub == "/todo/toggle" {
+			toggled, err := svc.toggleTodo(body.Date, *body.Index)
+			return diaryReply(w, map[string]any{"toggled": toggled, "date": body.Date}, err)
 		}
-		if err := readDiaryJSONBody(r, diaryMaxJSONBody, &req); err != nil || req.Index == nil {
-			writeDiaryError(w, http.StatusBadRequest, "date 和 index 必须提供")
-			return nil
+		if sub == "/todo/delete" {
+			return diaryReply(w, map[string]any{"date": body.Date}, svc.deleteTodo(body.Date, *body.Index))
 		}
-		toggled, err := svc.toggleTodo(req.Date, *req.Index)
-		if err != nil {
-			handleDiaryError(w, err)
-			return nil
-		}
-		writePluginJSON(w, http.StatusOK, map[string]any{"ok": true, "toggled": toggled, "date": req.Date})
-		return nil
-
-	case sub == "/todo/delete" && method == http.MethodPost:
-		var req struct {
-			Date  string `json:"date"`
-			Index *int   `json:"index"`
-		}
-		if err := readDiaryJSONBody(r, diaryMaxJSONBody, &req); err != nil || req.Index == nil {
-			writeDiaryError(w, http.StatusBadRequest, "date 和 index 必须提供")
-			return nil
-		}
-		if err := svc.deleteTodo(req.Date, *req.Index); err != nil {
-			handleDiaryError(w, err)
-			return nil
-		}
-		writePluginJSON(w, http.StatusOK, map[string]any{"ok": true, "date": req.Date})
-		return nil
-
-	case sub == "/todo/update" && method == http.MethodPost:
-		var req struct {
-			Date  string `json:"date"`
-			Index *int   `json:"index"`
-			Text  string `json:"text"`
-		}
-		if err := readDiaryJSONBody(r, diaryMaxJSONBody, &req); err != nil || req.Index == nil {
-			writeDiaryError(w, http.StatusBadRequest, "date、index 和 text 必须提供")
-			return nil
-		}
-		if err := svc.updateTodo(req.Date, *req.Index, req.Text); err != nil {
-			handleDiaryError(w, err)
-			return nil
-		}
-		writePluginJSON(w, http.StatusOK, map[string]any{"ok": true, "date": req.Date})
-		return nil
-
+		return diaryReply(w, map[string]any{"date": body.Date}, svc.updateTodo(body.Date, *body.Index, body.Text))
 	default:
 		writeDiaryError(w, http.StatusNotFound, "未知的日记接口")
 		return nil

@@ -33,6 +33,9 @@ func cardGlassFill(dark bool) ui.Color {
 	return pick(dark, ui.RGBA(40, 40, 44, 0.66), ui.RGBA(236, 238, 242, 0.58))
 }
 func boolFloat(b bool) float32 { return pick(b, float32(1), float32(0)) }
+func styleGlassCard(el ui.Element, r float32, dark bool) ui.Element {
+	return el.Radius(r).Background(cardGlassFill(dark)).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark))
+}
 func drawTendederoRope(p *ui.Painter, r ui.Rect) {
 	sag := LineRopeSag(r.W)
 	build := func(dy float32) *ui.Path {
@@ -241,7 +244,7 @@ func (a *AppController) renderTendederoTile(c *ui.Context, pl TilePlacement, scr
 				cardBox.Scale(scale, scale)
 			}
 		}
-		cardBox.Radius(LineFrameRadius).Background(cardGlassFill(dark)).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).
+		styleGlassCard(cardBox, LineFrameRadius, dark).
 			Shadow(0, 5+hoverT*3, 10+hoverT*4, 0, ui.RGBA(0, 0, 0, 0.18+hoverT*0.08)).
 			DrawOver(func(p *ui.Painter, r ui.Rect) { p.Stroke(r, ui.RGBA(0, 0, 0, 0.10), LineFrameRadius, 0.5) })
 		when(isItem && a.lineDraggingUID != "" && a.lineDraggingUID == pl.UID, func() { cardBox.Opacity(0.45) })
@@ -284,7 +287,7 @@ func (a *AppController) renderTendederoTile(c *ui.Context, pl TilePlacement, scr
 			}
 			if isItem && itemOK && hoverT > 0.02 {
 				pinned, cs := pl.Kind == LineTilePin, float32(0.6)+hoverT*0.4
-				cornerBtn := ui.Box(c.Key("line-corner-"+pl.Key)).Absolute().Left(5).Top(5).Size(20, 20).Radius(10).Center().Background(cardGlassFill(dark)).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).Shadow(0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.22)).Opacity(hoverT).Scale(cs, cs).Cursor(ui.CursorPointer).Draw(func(p *ui.Painter, r ui.Rect) { drawCornerGlyph(p, r, pinned, dark) })
+				cornerBtn := styleGlassCard(ui.Box(c.Key("line-corner-"+pl.Key)).Absolute().Left(5).Top(5).Size(20, 20).Center(), 10, dark).Shadow(0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.22)).Opacity(hoverT).Scale(cs, cs).Cursor(ui.CursorPointer).Draw(func(p *ui.Painter, r ui.Rect) { drawCornerGlyph(p, r, pinned, dark) })
 				when(cornerBtn.Clicked(), func() { cornerHit = true })
 			}
 		})
@@ -292,7 +295,7 @@ func (a *AppController) renderTendederoTile(c *ui.Context, pl TilePlacement, scr
 		renderTendederoClothespin(c, "line-clip-"+pl.Key, pl.Rect.W/2-LineClipW/2, 0, pl.Kind == LineTilePin)
 		when(showCopied, func() {
 			fg, _ := glassTextColors(dark)
-			ui.Row(c.Key("line-copied-"+pl.Key)).Absolute().Left((pl.Rect.W-74)/2).Top(LineCardOffsetBelowTop+pl.Rect.H+6).Size(74, 22).Radius(11).Center().Gap(3).Background(cardGlassFill(dark)).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).Shadow(0, 3, 8, 0, ui.RGBA(0, 0, 0, 0.18)).Children(func() {
+			styleGlassCard(ui.Row(c.Key("line-copied-"+pl.Key)).Absolute().Left((pl.Rect.W-74)/2).Top(LineCardOffsetBelowTop+pl.Rect.H+6).Size(74, 22).Center().Gap(3), 11, dark).Shadow(0, 3, 8, 0, ui.RGBA(0, 0, 0, 0.18)).Children(func() {
 				ui.Text(c, "✓ 已复制").FontSize(10.5).FontWeight(600).TextColor(fg).NoWrap()
 			})
 		})
@@ -327,9 +330,7 @@ func (a *AppController) renderTendederoTile(c *ui.Context, pl TilePlacement, scr
 	when(cardClicked && a.lineFrameActionKey != pl.Key, func() { a.copyItemFromLine(item, pl.Key) })
 }
 func (a *AppController) renderCardBodyOnly(c *ui.Context, pl TilePlacement, item model.AssetItem, itemOK, dark, _ bool) {
-	ui.Box(c.Key("fall-card-"+pl.Key)).Absolute().Left(0).Top(LineCardOffsetBelowTop).Size(pl.Rect.W, pl.Rect.H).Radius(LineFrameRadius).Background(cardGlassFill(dark)).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).Shadow(0, 5, 10, 0, ui.RGBA(0, 0, 0, 0.22)).Children(func() {
-		a.renderCardInnerContent(c, pl, item, itemOK, dark)
-	})
+	styleGlassCard(ui.Box(c.Key("fall-card-"+pl.Key)).Absolute().Left(0).Top(LineCardOffsetBelowTop).Size(pl.Rect.W, pl.Rect.H), LineFrameRadius, dark).Shadow(0, 5, 10, 0, ui.RGBA(0, 0, 0, 0.22)).Children(func() { a.renderCardInnerContent(c, pl, item, itemOK, dark) })
 }
 func (a *AppController) renderCardInnerContent(c *ui.Context, pl TilePlacement, item model.AssetItem, itemOK, dark bool) {
 	innerR, innerW, innerH := LineFrameRadius-LineFrameInset, max(float32(1), pl.Rect.W-LineFrameInset*2), max(float32(1), pl.Rect.H-LineFrameInset*2)
@@ -795,20 +796,16 @@ func (a *AppController) dismissFromLineWithAnim(pl TilePlacement, item model.Ass
 	}
 	return a.dismissFromLine(pl.UID)
 }
+func dropStr(in []string, v string) []string {
+	return slices.DeleteFunc(slices.Clone(in), func(s string) bool { return s == v })
+}
 func (a *AppController) dismissFromLine(uid string) bool {
 	if uid = strings.TrimSpace(uid); uid == "" {
 		return false
 	}
-	a.saveLinePrefs(func(l *NotchLinePrefs) { l.Dismissed = append(l.Dismissed, uid); l.Pins = removeString(l.Pins, uid) })
+	a.saveLinePrefs(func(l *NotchLinePrefs) { l.Dismissed = append(l.Dismissed, uid); l.Pins = dropStr(l.Pins, uid) })
 	when(a.linePendingDeleteUID == uid, func() { a.linePendingDeleteUID = "" })
 	return true
-}
-func removeString(in []string, v string) []string {
-	out := in[:0:0]
-	for _, s := range in {
-		when(s != v, func() { out = append(out, s) })
-	}
-	return out
 }
 func (a *AppController) togglePinFromLine(uid string) bool {
 	if uid = strings.TrimSpace(uid); uid == "" {
@@ -816,7 +813,7 @@ func (a *AppController) togglePinFromLine(uid string) bool {
 	}
 	line := a.linePrefs()
 	if line.IsPinned(uid) {
-		a.saveLinePrefs(func(l *NotchLinePrefs) { l.Pins = removeString(l.Pins, uid) })
+		a.saveLinePrefs(func(l *NotchLinePrefs) { l.Pins = dropStr(l.Pins, uid) })
 		a.setLineHint("已取消固定")
 		return true
 	}
@@ -887,7 +884,7 @@ func (a *AppController) deleteItemFromLine(item model.AssetItem) {
 	finish := func() {
 		when(fallPl != nil, func() { a.startCaptureFall(*fallPl, item) })
 		a.linePendingDeleteUID = ""
-		a.saveLinePrefs(func(l *NotchLinePrefs) { l.Pins = removeString(l.Pins, item.UID) })
+		a.saveLinePrefs(func(l *NotchLinePrefs) { l.Pins = dropStr(l.Pins, item.UID) })
 		a.setLineHint("已移入废纸篓，可按 Cmd+Z 撤回")
 		a.notifyVueStateChanged("line:delete")
 		a.invalidateAll()
@@ -1335,63 +1332,36 @@ func LayoutNotchLine(in LineLayoutInput) LineLayoutResult {
 	when(windowW > maxLineW, func() { windowW, windowX = maxLineW, max(0, windowX) })
 	return LineLayoutResult{Placements: placements, CenterWidth: centerW, SideWidth: sideW, LeftOverflow: leftOverflow, RightOverflow: rightOverflow, HasKnot: len(leftPins) > 0, KnotX: knotX, KnotY: LineRopeY(knotX, screenW) + 0.5, WindowWidth: windowW, WindowHeight: max(TileSizeM.PanelHeight(), maxBottom+LineBottomMargin), WindowX: windowX, MaxLineWidth: maxLineW, OverflowScrollMax: scrollMax, AssignedFlowSides: assignedFlowSides}
 }
-func appendSideWidth(curW float32, hasAny bool, cardW float32) float32 {
-	if hasAny {
-		return curW + LineGap + cardW
-	}
-	return cardW
-}
+func addSideW(curW float32, has bool, w float32) float32 { return pick(has, curW+LineGap+w, w) }
 func distributeFlow(items []measuredSideItem, leftBaseW float32, leftBaseHas bool, leftBudget, rightBudget float32, flowSides map[string]string) (leftFlow, rightFlow []measuredSideItem, placed int, assigned map[string]string) {
-	// 预累计已有侧别条目的总宽，让新截图在保持旧截图原侧的前提下自动补齐较短一侧。
-	estL, estLHas := leftBaseW, leftBaseHas
-	var estR float32
-	estRHas := false
+	estL, estLHas, estR, estRHas := leftBaseW, leftBaseHas, float32(0), false
 	for _, it := range items {
-		switch flowSides[it.uid] {
-		case "left":
-			if next := appendSideWidth(estL, estLHas, it.cardW); leftBudget > 0 && next <= leftBudget {
+		if side := flowSides[it.uid]; side == "left" {
+			if next := addSideW(estL, estLHas, it.cardW); leftBudget > 0 && next <= leftBudget {
 				estL, estLHas = next, true
 			}
-		case "right":
-			if next := appendSideWidth(estR, estRHas, it.cardW); rightBudget > 0 && next <= rightBudget {
+		} else if side == "right" {
+			if next := addSideW(estR, estRHas, it.cardW); rightBudget > 0 && next <= rightBudget {
 				estR, estRHas = next, true
 			}
 		}
 	}
-	leftW, leftHas := leftBaseW, leftBaseHas
-	var rightW float32
-	rightHas := false
+	leftW, leftHas, rightW, rightHas := leftBaseW, leftBaseHas, float32(0), false
 	assigned = make(map[string]string, len(items))
 	for _, it := range items {
-		nextL := appendSideWidth(leftW, leftHas, it.cardW)
-		nextR := appendSideWidth(rightW, rightHas, it.cardW)
-		fitL := leftBudget > 0 && nextL <= leftBudget
-		fitR := rightBudget > 0 && nextR <= rightBudget
+		nextL, nextR := addSideW(leftW, leftHas, it.cardW), addSideW(rightW, rightHas, it.cardW)
+		fitL, fitR := leftBudget > 0 && nextL <= leftBudget, rightBudget > 0 && nextR <= rightBudget
 		if !fitL && !fitR {
 			break
 		}
-		// 已有侧别记录且该侧仍可容纳时保持原侧顺位补齐；新条目或超容时按预计宽度均衡落位。
 		prev := flowSides[it.uid]
-		var chooseLeft bool
-		isSticky := false
-		switch {
-		case prev == "left" && fitL:
-			chooseLeft, isSticky = true, true
-		case prev == "right" && fitR:
-			chooseLeft, isSticky = false, true
-		default:
-			chooseLeft = (fitL && !fitR) || (fitL && fitR && estL < estR)
-		}
-		if chooseLeft {
-			leftFlow = append(leftFlow, it)
-			leftW, leftHas = nextL, true
-			when(!isSticky, func() { estL, estLHas = appendSideWidth(estL, estLHas, it.cardW), true })
-			assigned[it.uid] = "left"
+		sticky := (prev == "left" && fitL) || (prev == "right" && fitR)
+		if (prev == "left" && fitL) || (!sticky && ((fitL && !fitR) || (fitL && fitR && estL < estR))) {
+			leftFlow, leftW, leftHas, assigned[it.uid] = append(leftFlow, it), nextL, true, "left"
+			when(!sticky, func() { estL, estLHas = addSideW(estL, estLHas, it.cardW), true })
 		} else {
-			rightFlow = append(rightFlow, it)
-			rightW, rightHas = nextR, true
-			when(!isSticky, func() { estR, estRHas = appendSideWidth(estR, estRHas, it.cardW), true })
-			assigned[it.uid] = "right"
+			rightFlow, rightW, rightHas, assigned[it.uid] = append(rightFlow, it), nextR, true, "right"
+			when(!sticky, func() { estR, estRHas = addSideW(estR, estRHas, it.cardW), true })
 		}
 		placed++
 	}
@@ -1550,51 +1520,39 @@ func normalizeNotchLinePrefs(in NotchLinePrefs) NotchLinePrefs {
 	out.Pins, out.Dismissed, out.ClearedAt = dedupeTrimmed(in.Pins, maxLinePins), dedupeKeepLast(in.Dismissed, maxLineDismissed), max(int64(0), out.ClearedAt)
 	return out
 }
-func dedupeTrimmed(in []string, limit int) []string {
+func dedupeTrimmed(in []string, limit int) []string  { return dedupeLineStrings(in, limit, false) }
+func dedupeKeepLast(in []string, limit int) []string { return dedupeLineStrings(in, limit, true) }
+func dedupeLineStrings(in []string, limit int, keepLast bool) []string {
 	var out []string
 	seen := map[string]bool{}
-	for _, s := range in {
-		if v := strings.TrimSpace(s); v != "" && !seen[v] {
-			seen[v] = true
-			out = append(out, v)
-			if limit > 0 && len(out) >= limit {
-				break
-			}
-		}
-	}
-	return out
-}
-func dedupeKeepLast(in []string, limit int) []string {
-	var out []string
-	pos := map[string]int{}
 	for _, s := range in {
 		v := strings.TrimSpace(s)
 		if v == "" {
 			continue
 		}
-		if idx, ok := pos[v]; ok {
-			out = append(out[:idx], out[idx+1:]...)
-			for k, x := range pos {
-				when(x > idx, func() { pos[k] = x - 1 })
+		if seen[v] {
+			if !keepLast {
+				continue
 			}
+			out = slices.DeleteFunc(out, func(x string) bool { return x == v })
 		}
-		pos[v], out = len(out), append(out, v)
+		seen[v], out = true, append(out, v)
+		if !keepLast && limit > 0 && len(out) >= limit {
+			break
+		}
 	}
-	return pick(limit > 0 && len(out) > limit, out[max(0, len(out)-limit):], out)
+	return pick(keepLast && limit > 0 && len(out) > limit, out[max(0, len(out)-limit):], out)
+}
+func (p NotchLinePrefs) entryIdx(key string) int {
+	return slices.IndexFunc(p.Entries, func(e NotchLineEntryPref) bool { return e.Key == key })
 }
 func (p NotchLinePrefs) EntryEnabled(key string) bool {
-	for _, e := range p.Entries {
-		if e.Key == key {
-			return e.Enabled
-		}
-	}
-	return true
+	i := p.entryIdx(key)
+	return i < 0 || p.Entries[i].Enabled
 }
 func (p NotchLinePrefs) EntryOrder(key string) int {
-	for _, e := range p.Entries {
-		if e.Key == key {
-			return e.Order
-		}
+	if i := p.entryIdx(key); i >= 0 {
+		return p.Entries[i].Order
 	}
 	return 1 << 30
 }

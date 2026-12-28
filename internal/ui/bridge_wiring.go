@@ -547,14 +547,12 @@ func (b *bridgeBackend) SyncBookmarks(call *bridge.Call, batch bridge.SyncBatch)
 			continue
 		}
 		switch outcome {
-		case "inserted":
-			result.Inserted++
-			existingMap[extID] = model.ExternalExistingState{Exists: true}
-		case "updated":
-			result.Updated++
-			existingMap[extID] = model.ExternalExistingState{Exists: true}
-		case "skipped":
-			if discardErr := b.cleanupPrep(prep); discardErr != nil {
+		case "inserted", "updated", "skipped":
+			if outcome == "inserted" {
+				result.Inserted++
+			} else if outcome == "updated" {
+				result.Updated++
+			} else if discardErr := b.cleanupPrep(prep); discardErr != nil {
 				recordFail(item.ExternalID, fmt.Sprintf("书签已跳过，但清理多余图片失败：%v", discardErr), nil)
 			} else {
 				result.Skipped++

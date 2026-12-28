@@ -24,28 +24,24 @@ import (
 )
 
 func (s *LibraryStore) RelinkMissingFile(id, newPath string) bool {
+	failMsg := func(msg string) bool { s.notifyMain(model.NoticeError, msg); return false }
 	if s.IsLibraryReadOnly {
-		s.notifyMain(model.NoticeError, "当前库处于只读保护模式，无法重连文件")
-		return false
+		return failMsg("当前库处于只读保护模式，无法重连文件")
 	}
 	if s.IsLibraryDisconnected || s.db == nil {
-		s.notifyMain(model.NoticeError, "当前库路径已失联，无法重连文件；插回磁盘并点击「重新检测」后再试")
-		return false
+		return failMsg("当前库路径已失联，无法重连文件；插回磁盘并点击「重新检测」后再试")
 	}
 	existing, found := s.ItemByID(id)
 	if !found {
-		s.notifyMain(model.NoticeError, "找不到要重连的条目")
-		return false
+		return failMsg("找不到要重连的条目")
 	}
 	dbID := itemDBID(existing)
 	if dbID <= 0 {
-		s.notifyMain(model.NoticeError, "条目尚未落库，无法重连文件")
-		return false
+		return failMsg("条目尚未落库，无法重连文件")
 	}
 	info, err := os.Stat(newPath)
 	if err != nil || info.IsDir() {
-		s.notifyMain(model.NoticeError, "所选文件不存在或是一个文件夹，无法重连")
-		return false
+		return failMsg("所选文件不存在或是一个文件夹，无法重连")
 	}
 	aspect, width, height := ingest.ReadImageDimensions(newPath)
 	relPath := existing.RelativePath
@@ -60,8 +56,7 @@ func (s *LibraryStore) RelinkMissingFile(id, newPath string) bool {
 	}
 	now := s.nowFn()
 	if _, dbErr := s.dbExec(`UPDATE items SET rel_path = ?, size = ?, mtime = ?, inode = ?, missing = 0, pixel_w = ?, pixel_h = ?, updated_at = ? WHERE id = ?`, schema.NullableString(relPath), info.Size(), info.ModTime().UnixMilli(), inode, width, height, now.UnixMilli(), dbID); dbErr != nil {
-		s.notifyMain(model.NoticeError, fmt.Sprintf("持久化重连文件失败：%v", dbErr))
-		return false
+		return failMsg(fmt.Sprintf("持久化重连文件失败：%v", dbErr))
 	}
 	if idx := s.findItemIndex(id); idx >= 0 {
 		item := &s.baseItems[idx]
@@ -127,11 +122,10 @@ func (s *LibraryStore) deleteMembersWithConfirm(members []string, multiGroup boo
 	}
 	for _, id := range members {
 		if item, ok := s.itemByID(id); ok && s.requiresInPlaceDeleteConfirm(item) {
-			title, msg := item.Title, fmt.Sprintf("这组素材含库内原文件「%s」：确认后会把整组 %d 项移入系统废纸篓（稍后可撤回）", item.Title, len(members))
-			if multiGroup {
-				title = fmt.Sprintf("%s 等 %d 项", item.Title, len(members))
-				msg = fmt.Sprintf("所选 %d 项中含库内原文件「%s」：确认后会把 %d 项一起移入系统废纸篓（稍后可一次撤回）", len(members), item.Title, len(members))
-			}
+			title := pick(multiGroup, fmt.Sprintf("%s 等 %d 项", item.Title, len(members)), item.Title)
+			msg := pick(multiGroup,
+				fmt.Sprintf("所选 %d 项中含库内原文件「%s」：确认后会把 %d 项一起移入系统废纸篓（稍后可一次撤回）", len(members), item.Title, len(members)),
+				fmt.Sprintf("这组素材含库内原文件「%s」：确认后会把整组 %d 项移入系统废纸篓（稍后可撤回）", item.Title, len(members)))
 			s.PendingInPlaceDelete = &PendingInPlaceDelete{ItemID: item.ID, Title: title, RelPath: item.RelativePath, MemberIDs: members}
 			s.notifyMain(model.NoticeInfoClearingUndo, msg)
 			return DeleteNeedsInPlaceConfirm
@@ -199,10 +193,7 @@ func (s *LibraryStore) deleteItemNow(idx int, fromNotch bool, recordUndo ...bool
 }
 func (s *LibraryStore) deleteItemAt(idx int, req deleteRequest) deleteResult {
 	fail := func(err error, preserved bool) deleteResult {
-		problem := fmt.Sprintf("删除未完成：%v", err)
-		if preserved {
-			problem = fmt.Sprintf("删除未完成：%v（文件与条目均已保留）", err)
-		}
+		problem := fmt.Sprintf("删除未完成：%v%s", err, pick(preserved, "（文件与条目均已保留）", ""))
 		if !req.quiet {
 			s.notifyDeleteFailureText(problem, req.fromNotch)
 		}
@@ -228,11 +219,9 @@ func (s *LibraryStore) deleteItemAt(idx int, req deleteRequest) deleteResult {
 		}
 		mountRoot = targetRoot
 		absPath := filepath.Join(targetRoot, filepath.FromSlash(item.RelativePath))
-		within, wErr := libfs.RealPathWithin(targetRoot, absPath)
-		if wErr != nil {
+		if within, wErr := libfs.RealPathWithin(targetRoot, absPath); wErr != nil {
 			return fail(fmt.Errorf("无法确认文件真实位置，已拒绝删除: %w", wErr), true)
-		}
-		if !within {
+		} else if !within {
 			return fail(fmt.Errorf("文件真实路径在库外（可能是符号链接），已拒绝删除: %s", absPath), true)
 		}
 		if _, statErr := os.Stat(absPath); statErr == nil {
@@ -260,26 +249,22 @@ func (s *LibraryStore) deleteItemAt(idx int, req deleteRequest) deleteResult {
 		err := (&dbStore{db: s.db}).softDeleteItem(ctx, item.ID, trashPath, nowMs)
 		cancel()
 		if err != nil {
-			if trashPath != "" && trashedAbsPath != "" {
+			switch {
+			case trashPath != "" && trashedAbsPath != "":
 				if putErr := s.trash.PutBack(trashPath, trashedAbsPath); putErr != nil {
 					return fail(fmt.Errorf("写入数据库失败: %w；文件回滚也失败: %v（仍在废纸篓: %s）", err, putErr, trashPath), false)
 				}
 				return fail(err, true)
-			}
-			if fileMoved {
+			case fileMoved:
 				return fail(fmt.Errorf("写入数据库失败: %w；文件已移入废纸篓但未返回路径", err), false)
-			}
-			if fileWasMissing {
+			case fileWasMissing:
 				return fail(fmt.Errorf("写入数据库失败: %w（文件删除前就已缺失）", err), false)
+			default:
+				return fail(err, true)
 			}
-			return fail(err, true)
 		}
 	}
-	libRoot := ""
-	if s.CurrentLocation != nil {
-		libRoot = s.CurrentLocation.RootPath
-	}
-	snap := &deletedSnapshot{item, idx, item.RelativePath, trashPath, libRoot, mountUID, mountRoot}
+	snap := &deletedSnapshot{item, idx, item.RelativePath, trashPath, s.HubDataDir(), mountUID, mountRoot}
 	s.baseItems = slices.Delete(s.baseItems, idx, idx+1)
 	if req.recordUndo {
 		s.pushUndoEntry(snap)
@@ -295,11 +280,7 @@ func (s *LibraryStore) deleteItemAt(idx int, req deleteRequest) deleteResult {
 		} else if fileMoved {
 			msg = fmt.Sprintf("已移除「%s」；文件已移入废纸篓但系统未返回路径，撤回只能恢复条目信息", item.Title)
 		}
-		if req.fromNotch {
-			s.notifyNotch(model.NoticeInfo, msg)
-		} else {
-			s.notifyMain(model.NoticeDeleteSucceeded, msg)
-		}
+		s.notifyChannel(req.fromNotch, pick(req.fromNotch, model.NoticeInfo, model.NoticeDeleteSucceeded), msg)
 	}
 	return deleteResult{snap, DeletePerformed, ""}
 }
@@ -327,23 +308,14 @@ func (s *LibraryStore) deleteGroupNow(memberIDs []string, fromNotch, recordUndo 
 	if recordUndo {
 		s.pushUndoEntry(snaps...)
 	}
-	msg := fmt.Sprintf("已移除 %d 项，可一次撤回", len(snaps))
-	if len(problems) > 0 {
-		msg = fmt.Sprintf("已移除 %d 项，%d 项未删除（%s）；已删项仍可撤回", len(snaps), len(problems), strings.Join(problems, "；"))
-	}
-	if fromNotch {
-		s.notifyNotch(model.NoticeInfo, msg)
-	} else {
-		s.notifyMain(model.NoticeDeleteSucceeded, msg)
-	}
+	msg := pick(len(problems) > 0,
+		fmt.Sprintf("已移除 %d 项，%d 项未删除（%s）；已删项仍可撤回", len(snaps), len(problems), strings.Join(problems, "；")),
+		fmt.Sprintf("已移除 %d 项，可一次撤回", len(snaps)))
+	s.notifyChannel(fromNotch, pick(fromNotch, model.NoticeInfo, model.NoticeDeleteSucceeded), msg)
 	return DeletePerformed
 }
 func (s *LibraryStore) notifyDeleteFailureText(text string, fromNotch bool) {
-	if fromNotch {
-		s.notifyNotch(model.NoticeInfo, text)
-	} else {
-		s.notifyMain(model.NoticeErrorClearingUndo, text)
-	}
+	s.notifyChannel(fromNotch, pick(fromNotch, model.NoticeInfo, model.NoticeErrorClearingUndo), text)
 }
 func (s *LibraryStore) UndoLastDelete() *model.AssetItem {
 	entry := s.lastUndoEntry()
@@ -388,11 +360,7 @@ func (s *LibraryStore) UndoLastDelete() *model.AssetItem {
 		s.notifyMain(model.NoticeUndoFailed, fmt.Sprintf("撤回未完成：已恢复 %d 项、%d 项未恢复（%s），未恢复项仍可再撤回", len(batch)-len(failures), len(failures), failures[0]))
 		return primary
 	}
-	if len(batch) == 1 && primary != nil {
-		s.notifyMain(model.NoticeUndoDone, fmt.Sprintf("已恢复「%s」", primary.Title))
-	} else {
-		s.notifyMain(model.NoticeUndoDone, fmt.Sprintf("已恢复 %d 项", len(batch)))
-	}
+	s.notifyMain(model.NoticeUndoDone, pick(len(batch) == 1 && primary != nil, fmt.Sprintf("已恢复「%s」", primary.Title), fmt.Sprintf("已恢复 %d 项", len(batch))))
 	return primary
 }
 func (s *LibraryStore) resolveUndoMount(snap *deletedSnapshot) (model.Mount, bool) {
@@ -412,7 +380,7 @@ func (s *LibraryStore) restoreDeletedSnapshot(snap *deletedSnapshot) (*model.Ass
 		}
 	}
 	if snap.trashPath != "" && snap.relPath != "" {
-		var targetRoot string
+		targetRoot := firstNonEmpty(snap.mountRoot, s.CurrentLocation.RootPath)
 		if snap.mountUID != "" || s.hubMode {
 			m, ok := s.resolveUndoMount(snap)
 			if !ok || m.State != model.MountStateOnline {
@@ -422,8 +390,6 @@ func (s *LibraryStore) restoreDeletedSnapshot(snap *deletedSnapshot) (*model.Ass
 				return nil, fmt.Sprintf("目标文件夹「%s」已设为只读保护，无法放回文件", m.DisplayName)
 			}
 			targetRoot = m.RootPath
-		} else {
-			targetRoot = firstNonEmpty(snap.mountRoot, s.CurrentLocation.RootPath)
 		}
 		targetLoc := libfs.NewLibraryLocation(targetRoot)
 		finalPath, err := libfs.RestoreFileFromTrash(s.trash, targetLoc, snap.trashPath, filepath.Join(targetLoc.RootPath, filepath.FromSlash(snap.relPath)))
@@ -460,15 +426,9 @@ func (s *LibraryStore) rollbackRestoredFile(ds *dbStore, snap *deletedSnapshot, 
 	dbErr := ds.updateTrashPath(ctx, snap.item.ID, newTrashPath)
 	cancel()
 	if newTrashPath == "" {
-		if dbErr != nil {
-			return fmt.Sprintf("；文件已回到废纸篓但未返回路径（数据库更新失败: %v）", dbErr)
-		}
-		return "；文件已回到废纸篓但系统未返回路径，再次撤回只能恢复条目信息"
+		return pick(dbErr != nil, fmt.Sprintf("；文件已回到废纸篓但未返回路径（数据库更新失败: %v）", dbErr), "；文件已回到废纸篓但系统未返回路径，再次撤回只能恢复条目信息")
 	}
-	if dbErr != nil {
-		return fmt.Sprintf("；文件已回到废纸篓: %s，但路径未能写入数据库（%v）", newTrashPath, dbErr)
-	}
-	return fmt.Sprintf("；文件已回到废纸篓: %s", newTrashPath)
+	return pick(dbErr != nil, fmt.Sprintf("；文件已回到废纸篓: %s，但路径未能写入数据库（%v）", newTrashPath, dbErr), fmt.Sprintf("；文件已回到废纸篓: %s", newTrashPath))
 }
 
 type JustCapturedUndoOutcome int
@@ -541,13 +501,8 @@ func (s *LibraryStore) IngestFiles(paths []string, fromNotch bool) []model.Asset
 		s.notifyNotch(model.NoticeClear, "")
 		return created
 	}
-	msg := fmt.Sprintf("已收容：%s", created[0].Title)
-	if len(created) > 1 {
-		msg = fmt.Sprintf("已批量收容 %d 项素材", len(created))
-	}
-	if skipped > 0 {
-		msg = fmt.Sprintf("已收容 %d 项，自动跳过 %d 个无效项", len(created), skipped)
-	}
+	msg := pick(skipped > 0, fmt.Sprintf("已收容 %d 项，自动跳过 %d 个无效项", len(created), skipped),
+		pick(len(created) > 1, fmt.Sprintf("已批量收容 %d 项素材", len(created)), fmt.Sprintf("已收容：%s", created[0].Title)))
 	s.notifyMain(model.NoticeInfo, msg)
 	return created
 }
@@ -610,7 +565,7 @@ func (s *LibraryStore) decorateLoadedItem(item *model.AssetItem) {
 	if item.Kind != model.AssetKindLink {
 		return
 	}
-	if strings.TrimSpace(item.ExternalPosterURL) == "" {
+	if trim(item.ExternalPosterURL) == "" {
 		item.ThumbStatus, item.ThumbPath = model.OCRStatusNotApplicable, ""
 		return
 	}
@@ -620,7 +575,7 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *model.As
 	if !s.ensureLibraryReady(fromNotch) {
 		return nil
 	}
-	trimmed := strings.TrimSpace(rawText)
+	trimmed := trim(rawText)
 	if trimmed == "" {
 		s.notifyChannel(fromNotch, model.NoticeInfo, "输入内容为空，未创建空白卡片")
 		return nil
@@ -650,11 +605,7 @@ func (s *LibraryStore) IngestTextOrURL(rawText string, fromNotch bool) *model.As
 		s.reportStoreError(err, fromNotch)
 		return nil
 	}
-	if fromNotch {
-		s.notifyNotch(model.NoticeClear, "")
-	} else {
-		s.notifyMain(model.NoticeInfo, "已收容："+saved.Title)
-	}
+	s.notifyChannel(fromNotch, pick(fromNotch, model.NoticeClear, model.NoticeInfo), pick(fromNotch, "", "已收容："+saved.Title))
 	return &saved
 }
 func (s *LibraryStore) IngestClipboardContent(text string, filePaths []string, fromNotch bool) *model.AssetItem {
@@ -680,7 +631,7 @@ func (s *LibraryStore) reportStoreError(err error, fromNotch bool) {
 	s.notifyChannel(fromNotch, model.NoticeError, fmt.Sprintf("写入数据库失败：%v（本地数据未保存成功）", err))
 }
 func (s *LibraryStore) UpdateTitle(id, title string) {
-	if trimmed := strings.TrimSpace(title); trimmed != "" {
+	if trimmed := trim(title); trimmed != "" {
 		s.mutateItem(id, func(item *model.AssetItem) {
 			item.Title = trimmed
 			if model.IsCollectionItem(*item) || model.IsXPostItem(*item) {
@@ -691,7 +642,7 @@ func (s *LibraryStore) UpdateTitle(id, title string) {
 }
 func (s *LibraryStore) UpdateNote(id, note string) {
 	s.mutateItem(id, func(item *model.AssetItem) {
-		if model.IsXPostItem(*item) && strings.TrimSpace(item.ExternalPostText) == "" && strings.TrimSpace(item.Note) != "" {
+		if model.IsXPostItem(*item) && trim(item.ExternalPostText) == "" && trim(item.Note) != "" {
 			legacy := model.ParseExternalPost(*item)
 			item.ExternalPostText = firstNonEmpty(item.ExternalPostText, legacy.Text)
 			item.ExternalAuthorName, item.ExternalAuthorHandle = firstNonEmpty(item.ExternalAuthorName, legacy.AuthorName), firstNonEmpty(item.ExternalAuthorHandle, legacy.AuthorHandle)
@@ -704,9 +655,9 @@ func (s *LibraryStore) UpdateNote(id, note string) {
 	})
 }
 func (s *LibraryStore) UpdateSourceURL(id, rawURL string) {
-	trimmed := strings.TrimSpace(rawURL)
+	trimmed := trim(rawURL)
 	s.mutateItem(id, func(item *model.AssetItem) { item.SourceURL = trimmed })
-	if current, ok := s.itemByID(id); ok && strings.TrimSpace(current.SourceURL) == trimmed {
+	if current, ok := s.itemByID(id); ok && trim(current.SourceURL) == trimmed {
 		s.bumpItemRevision(id)
 	}
 }
@@ -717,7 +668,7 @@ func (s *LibraryStore) itemByID(id string) (model.AssetItem, bool) {
 	return model.AssetItem{}, false
 }
 func (s *LibraryStore) AddTag(id, rawTag string) {
-	if clean := strings.TrimSpace(strings.TrimPrefix(rawTag, "#")); clean != "" {
+	if clean := trim(strings.TrimPrefix(rawTag, "#")); clean != "" {
 		s.mutateItem(id, func(item *model.AssetItem) {
 			if !hasTagFold(item.Tags, clean) {
 				item.Tags = append(item.Tags, clean)
@@ -730,25 +681,22 @@ func (s *LibraryStore) RemoveTag(id, tag string) {
 		item.Tags = slices.DeleteFunc(item.Tags, func(v string) bool { return v == tag })
 	})
 }
-func (s *LibraryStore) AddTagToGroup(itemID, tag string) {
+func (s *LibraryStore) forGroup(itemID string, fn func(string)) {
 	for _, id := range s.GroupMemberIDs(itemID) {
-		s.AddTag(id, tag)
+		fn(id)
 	}
+}
+func (s *LibraryStore) AddTagToGroup(itemID, tag string) {
+	s.forGroup(itemID, func(id string) { s.AddTag(id, tag) })
 }
 func (s *LibraryStore) RemoveTagFromGroup(itemID, tag string) {
-	for _, id := range s.GroupMemberIDs(itemID) {
-		s.RemoveTag(id, tag)
-	}
+	s.forGroup(itemID, func(id string) { s.RemoveTag(id, tag) })
 }
 func (s *LibraryStore) UpdateGroupNote(itemID, note string) {
-	for _, id := range s.GroupMemberIDs(itemID) {
-		s.UpdateNote(id, note)
-	}
+	s.forGroup(itemID, func(id string) { s.UpdateNote(id, note) })
 }
 func (s *LibraryStore) UpdateGroupTitle(itemID, title string) {
-	for _, id := range s.GroupMemberIDs(itemID) {
-		s.UpdateTitle(id, title)
-	}
+	s.forGroup(itemID, func(id string) { s.UpdateTitle(id, title) })
 }
 func (s *LibraryStore) SetItemOCR(id string, ocr model.OCRStatus) error {
 	if s.IsLibraryReadOnly {
@@ -789,10 +737,7 @@ func (s *LibraryStore) triageNow() time.Time {
 	return time.Now()
 }
 func normalizeTriageLimit(limit, def, maxLimit int) int {
-	if limit <= 0 {
-		return def
-	}
-	return min(limit, maxLimit)
+	return pick(limit <= 0, def, min(limit, maxLimit))
 }
 func (s *LibraryStore) triageTableReady(ctx context.Context) bool {
 	if s == nil || s.db == nil {
@@ -874,7 +819,7 @@ func (s *LibraryStore) RediscoverItems(now time.Time, limit int) []model.AssetIt
 		score [32]byte
 	}
 	var candidates []scored
-	seed := now.Format("2006-01-02") + "|" + strings.TrimSpace(s.libraryUID)
+	seed := now.Format("2006-01-02") + "|" + trim(s.libraryUID)
 	for _, item := range s.baseItems {
 		if item.AssetTier != model.AssetTierAsset || item.FileHealth.Missing || item.CreatedAt.IsZero() || !item.CreatedAt.Before(cutoff) {
 			continue
@@ -882,7 +827,7 @@ func (s *LibraryStore) RediscoverItems(now time.Time, limit int) []model.AssetIt
 		if dbID := itemDBID(item); deleted[dbID] || states[dbID].rediscoveredAt > cutoffMs {
 			continue
 		}
-		candidates = append(candidates, scored{cloneItem(item), sha256.Sum256([]byte(seed + "|" + firstNonEmpty(strings.TrimSpace(item.UID), item.ID)))})
+		candidates = append(candidates, scored{cloneItem(item), sha256.Sum256([]byte(seed + "|" + firstNonEmpty(trim(item.UID), item.ID)))})
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		if c := bytes.Compare(candidates[i].score[:], candidates[j].score[:]); c != 0 {
@@ -900,28 +845,19 @@ func (s *LibraryStore) RediscoverItems(now time.Time, limit int) []model.AssetIt
 	}
 	return out
 }
-func (s *LibraryStore) DismissRediscover(itemID string, now time.Time) error {
-	key := strings.TrimSpace(itemID)
-	if key == "" {
-		return fmt.Errorf("关闭重温缺少条目标识")
-	}
+func (s *LibraryStore) DismissRediscover(itemID string, now time.Time) (err error) {
+	defer catchErr(&err)
+	key := trim(itemID)
+	guardf(key == "", "关闭重温缺少条目标识")
 	item, ok := s.ItemByID(key)
 	if !ok {
 		item, ok = s.ItemByUID(key)
 	}
-	if !ok || item.ID == "" {
-		return fmt.Errorf("找不到条目: %s", itemID)
-	}
-	if err := s.requireTriageWritable("关闭重温"); err != nil {
-		return err
-	}
-	if err := s.checkItemMetadataWritable(item); err != nil {
-		return err
-	}
+	guardf(!ok || item.ID == "", "找不到条目: %s", itemID)
+	check(s.requireTriageWritable("关闭重温"))
+	check(s.checkItemMetadataWritable(item))
 	dbID := itemDBID(item)
-	if dbID <= 0 {
-		return fmt.Errorf("条目尚未落库，无法记录重温关闭: %s", item.ID)
-	}
+	guardf(dbID <= 0, "条目尚未落库，无法记录重温关闭: %s", item.ID)
 	if now.IsZero() {
 		now = s.triageNow()
 	}
@@ -934,7 +870,7 @@ func (s *LibraryStore) expandBatchItemIDs(itemIDs []string) []string {
 	s.ensureGroupIndex()
 	out, seen := make([]string, 0, len(itemIDs)), make(map[string]bool, len(itemIDs))
 	for _, id := range itemIDs {
-		if strings.TrimSpace(id) == "" {
+		if trim(id) == "" {
 			continue
 		}
 		if key, ok := s.groupKeyByID[id]; ok {
@@ -950,15 +886,10 @@ func (s *LibraryStore) expandBatchItemIDs(itemIDs []string) []string {
 	return out
 }
 func hasTagFold(tags []string, want string) bool {
-	for _, t := range tags {
-		if strings.EqualFold(t, want) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(tags, func(t string) bool { return strings.EqualFold(t, want) })
 }
 func (s *LibraryStore) AddTagToItems(itemIDs []string, rawTag string) (int, error) {
-	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawTag), "#"))
+	clean := trim(strings.TrimPrefix(trim(rawTag), "#"))
 	if clean == "" {
 		return 0, fmt.Errorf("标签不能为空")
 	}
@@ -1006,32 +937,23 @@ func (s *LibraryStore) AddTagToItems(itemIDs []string, rawTag string) (int, erro
 	}
 	return updated, nil
 }
-func (s *LibraryStore) AddTagSingleItem(id, rawTag string) (int, error) {
-	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawTag), "#"))
-	if clean == "" {
-		return 0, fmt.Errorf("标签不能为空")
-	}
-	if err := s.requireDBWritable("写入标签"); err != nil {
-		return 0, err
-	}
+func (s *LibraryStore) AddTagSingleItem(id, rawTag string) (_ int, err error) {
+	defer catchErr(&err)
+	clean := trim(strings.TrimPrefix(trim(rawTag), "#"))
+	guardf(clean == "", "标签不能为空")
+	check(s.requireDBWritable("写入标签"))
 	idx := s.findItemIndex(id)
-	if idx < 0 {
-		return 0, fmt.Errorf("找不到条目: %s", id)
-	}
+	guardf(idx < 0, "找不到条目: %s", id)
 	item := s.baseItems[idx]
 	if hasTagFold(item.Tags, clean) {
 		return 0, nil
 	}
-	if err := s.checkItemMetadataWritable(item); err != nil {
-		return 0, err
-	}
+	check(s.checkItemMetadataWritable(item))
 	ctx, cancel := dbCtx()
 	defer cancel()
 	candidate := cloneItem(item)
 	candidate.Tags, candidate.UpdatedAt = append(candidate.Tags, clean), s.nowFn()
-	if err := (&dbStore{db: s.db}).updateItemMutable(ctx, candidate); err != nil {
-		return 0, fmt.Errorf("写入标签失败: %w", err)
-	}
+	checkf((&dbStore{db: s.db}).updateItemMutable(ctx, candidate), "写入标签失败")
 	s.baseItems[idx] = candidate
 	s.invalidateSearchCache()
 	return 1, nil
@@ -1112,7 +1034,7 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 	}
 	var placedPaths, inflightRels []string
 	cleanupPlaced := func(cause error) (int, error) {
-		var errs []error
+		errs := []error{cause}
 		for _, rel := range inflightRels {
 			s.unregisterCollectionPlacement(target.ID, rel)
 		}
@@ -1121,10 +1043,7 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 				errs = append(errs, fmt.Errorf("清理刚落位的文件失败（%s）: %w", p, rmErr))
 			}
 		}
-		if len(errs) > 0 {
-			return 0, errors.Join(append([]error{cause}, errs...)...)
-		}
-		return 0, cause
+		return 0, pick(len(errs) > 1, errors.Join(errs...), cause)
 	}
 	ds := &dbStore{db: s.db}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1165,10 +1084,7 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 		}
 		return 0, nil
 	}
-	storage, now := "in_place", s.nowFn()
-	if target.Kind == model.MountKindSystemInbox {
-		storage = "managed"
-	}
+	storage, now := pick(target.Kind == model.MountKindSystemInbox, "managed", "in_place"), s.nowFn()
 	nowMs := now.UnixMilli()
 	stmts, movedItems := make([]sqlite.Statement, 0, len(plans)*3), make([]model.AssetItem, 0, len(plans))
 	for i := range plans {
@@ -1193,7 +1109,10 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 			dstInode = int64(ino)
 		}
 		movedItems = append(movedItems, moved)
-		stmts = append(stmts, stmt(`UPDATE items SET mount_id = ?, rel_path = ?, storage = ?, space = ?, size = ?, mtime = ?, inode = ?, updated_at = ? WHERE id = ?`, target.ID, schema.NullableString(plan.dstRel), schema.NullableString(storage), string(model.ItemSpaceMount), dstSize, dstMtime, dstInode, nowMs, dbID), stmt(`DELETE FROM items_fts WHERE rowid = ?`, dbID), stmt(`INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, dbID, schema.BuildItemFTSBody(moved, existingBody)))
+		stmts = append(stmts,
+			stmt(`UPDATE items SET mount_id = ?, rel_path = ?, storage = ?, space = ?, size = ?, mtime = ?, inode = ?, updated_at = ? WHERE id = ?`, target.ID, schema.NullableString(plan.dstRel), schema.NullableString(storage), string(model.ItemSpaceMount), dstSize, dstMtime, dstInode, nowMs, dbID),
+			stmt(`DELETE FROM items_fts WHERE rowid = ?`, dbID),
+			stmt(`INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, dbID, schema.BuildItemFTSBody(moved, existingBody)))
 	}
 	if _, err := s.db.Transaction(ctx, stmts); err != nil {
 		return cleanupPlaced(fmt.Errorf("写入移动结果失败: %w", err))
@@ -1218,7 +1137,11 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 				origMountArg = plan.item.MountID
 			}
 			origSpace := firstNonEmpty(string(plan.item.Space), string(model.ItemSpaceMount))
-			if _, rbErr := s.db.Transaction(ctx, []sqlite.Statement{stmt(`UPDATE items SET mount_id = ?, rel_path = ?, storage = ?, space = ?, updated_at = ? WHERE id = ?`, origMountArg, schema.NullableString(plan.item.RelativePath), schema.NullableString(plan.item.Storage), origSpace, plan.item.UpdatedAt.UnixMilli(), dbID), stmt(`DELETE FROM items_fts WHERE rowid = ?`, dbID), stmt(`INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, dbID, schema.BuildItemFTSBody(plan.item, plan.origBody))}); rbErr != nil {
+			if _, rbErr := s.db.Transaction(ctx, []sqlite.Statement{
+				stmt(`UPDATE items SET mount_id = ?, rel_path = ?, storage = ?, space = ?, updated_at = ? WHERE id = ?`, origMountArg, schema.NullableString(plan.item.RelativePath), schema.NullableString(plan.item.Storage), origSpace, plan.item.UpdatedAt.UnixMilli(), dbID),
+				stmt(`DELETE FROM items_fts WHERE rowid = ?`, dbID),
+				stmt(`INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, dbID, schema.BuildItemFTSBody(plan.item, plan.origBody)),
+			}); rbErr != nil {
 				deleteProblems = append(deleteProblems, fmt.Sprintf("「%s」%s，但回滚索引失败（%v）", plan.item.Title, reason, rbErr))
 				_ = s.reloadItemsFromDB()
 				return

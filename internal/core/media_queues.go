@@ -23,6 +23,7 @@ const (
 	thumbMaxAttempts          = 2
 	thumbClaimScanLimit       = 64
 	posterThumbMaxBytes       = 20 << 20
+	thumbApplicableSQL        = ` AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '') OR (kind = ? AND IFNULL(external_meta,'') LIKE '%poster_url%'))`
 )
 
 type (
@@ -38,12 +39,7 @@ type (
 	}
 )
 
-func timeoutOr(d, def time.Duration) time.Duration {
-	if d > 0 {
-		return d
-	}
-	return def
-}
+func timeoutOr(d, def time.Duration) time.Duration { return pick(d > 0, d, def) }
 func sqliteCountInt(rows sqlite.Rows) int {
 	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
 		return 0
@@ -56,16 +52,11 @@ func sqliteCountInt(rows sqlite.Rows) int {
 	}
 	return 0
 }
-func (s *LibraryStore) checkThumbQueueWritable(action string) error {
-	if s.IsLibraryDisconnected {
-		return fmt.Errorf("库路径已失联，%s", action)
-	}
-	if s.db == nil {
-		return fmt.Errorf("数据库连接未建立，%s", action)
-	}
-	if s.IsLibraryReadOnly {
-		return fmt.Errorf("当前库处于只读保护模式，%s", action)
-	}
+func (s *LibraryStore) checkThumbQueueWritable(action string) (err error) {
+	defer catchErr(&err)
+	guardf(s.IsLibraryDisconnected, "库路径已失联，%s", action)
+	guardf(s.db == nil, "数据库连接未建立，%s", action)
+	guardf(s.IsLibraryReadOnly, "当前库处于只读保护模式，%s", action)
 	return nil
 }
 func (s *LibraryStore) queryCountNotify(label, sql string, args ...any) int {
@@ -93,12 +84,11 @@ func (s *LibraryStore) runHelper(ctx context.Context, client ocrhelper.OCRClient
 	return client.Run(ctx, req)
 }
 func normalizeOCRCode(code string) string {
-	switch c := strings.ToLower(strings.TrimSpace(code)); c {
+	switch c := strings.ToLower(trim(code)); c {
 	case ocrhelper.OCRCodeUnsupported, ocrhelper.OCRCodeDecodeFailed, ocrhelper.OCRCodeTimeout:
 		return c
-	default:
-		return ocrhelper.OCRCodeIO
 	}
+	return ocrhelper.OCRCodeIO
 }
 func ocrFailureText(code, msg string) string {
 	return fmt.Sprintf("%s（错误码 %s）", msg, normalizeOCRCode(code))
@@ -114,9 +104,9 @@ func classifyOCRResult(res ocrhelper.OCRHelperResult, runErr error, timeout time
 			return model.OCRStatusFailed, "", ocrFailureText(ocrhelper.OCRCodeIO, runErr.Error())
 		}
 	}
-	switch strings.TrimSpace(res.Status) {
+	switch trim(res.Status) {
 	case "ready":
-		if strings.TrimSpace(res.Text) == "" {
+		if trim(res.Text) == "" {
 			return model.OCRStatusNoText, "", ""
 		}
 		return model.OCRStatusReady, res.Text, ""
@@ -124,32 +114,24 @@ func classifyOCRResult(res ocrhelper.OCRHelperResult, runErr error, timeout time
 		return model.OCRStatusNoText, "", ""
 	case "error":
 		code := normalizeOCRCode(res.Code)
-		defaults := map[string]string{ocrhelper.OCRCodeUnsupported: "图片格式不受 Apple Vision 支持", ocrhelper.OCRCodeDecodeFailed: "无法解码图片内容", ocrhelper.OCRCodeTimeout: "识别超时"}
-		msg := firstNonEmpty(strings.TrimSpace(res.Error), defaults[code], "OCR Helper 调用失败")
+		msg := firstNonEmpty(trim(res.Error), map[string]string{ocrhelper.OCRCodeUnsupported: "图片格式不受 Apple Vision 支持", ocrhelper.OCRCodeDecodeFailed: "无法解码图片内容", ocrhelper.OCRCodeTimeout: "识别超时"}[code], "OCR Helper 调用失败")
 		if code == ocrhelper.OCRCodeTimeout {
 			msg = fmt.Sprintf("%s（单张超时 %s）", msg, timeout)
 		}
 		return model.OCRStatusFailed, "", ocrFailureText(code, msg)
 	default:
 		msg := fmt.Sprintf("OCR Helper 返回未知状态 %q", res.Status)
-		if e := strings.TrimSpace(res.Error); e != "" {
+		if e := trim(res.Error); e != "" {
 			msg += "：" + e
 		}
 		return model.OCRStatusFailed, "", ocrFailureText(res.Code, msg)
 	}
 }
-func (s *LibraryStore) NextOCRJob() (OCRJob, bool, error) {
-	if err := s.checkThumbQueueWritable("无法领取 OCR 任务"); err != nil {
-		return OCRJob{}, false, err
-	}
-	mc := ""
-	if s.hubMode {
-		mc = ` AND mount_id IN (SELECT id FROM mounts WHERE state = 'online')`
-	}
-	rows, err := s.dbQuery(`SELECT id FROM items WHERE deleted_at IS NULL AND kind = ? AND ocr_status = ? AND rel_path IS NOT NULL AND rel_path <> ''`+mc+` ORDER BY created_at ASC, id ASC LIMIT ?`, string(model.AssetKindImage), string(model.OCRStatusPending), ocrClaimScanLimit)
-	if err != nil {
-		return OCRJob{}, false, fmt.Errorf("查询待识别图片失败: %w", err)
-	}
+func (s *LibraryStore) NextOCRJob() (job OCRJob, ok bool, err error) {
+	defer catchErr(&err)
+	check(s.checkThumbQueueWritable("无法领取 OCR 任务"))
+	mc := pick(s.hubMode, ` AND mount_id IN (SELECT id FROM mounts WHERE state = 'online')`, "")
+	rows := mustWrap(s.dbQuery(`SELECT id FROM items WHERE deleted_at IS NULL AND kind = ? AND ocr_status = ? AND rel_path IS NOT NULL AND rel_path <> ''`+mc+` ORDER BY created_at ASC, id ASC LIMIT ?`, string(model.AssetKindImage), string(model.OCRStatusPending), ocrClaimScanLimit))("查询待识别图片失败")
 	for _, raw := range rows.Values {
 		dbID := rowInt(raw, 0)
 		id := dbItemID(dbID)
@@ -161,28 +143,22 @@ func (s *LibraryStore) NextOCRJob() (OCRJob, bool, error) {
 		if absPath == "" {
 			continue
 		}
-		if err := s.setItemOCRNoSnapshot(id, model.OCRStatus{Kind: model.OCRStatusProcessing, Attempts: s.baseItems[idx].OCR.Attempts + 1}, false); err != nil {
-			return OCRJob{}, false, fmt.Errorf("标记条目 %s 为识别中失败: %w", id, err)
-		}
+		checkf(s.setItemOCRNoSnapshot(id, model.OCRStatus{Kind: model.OCRStatusProcessing, Attempts: s.baseItems[idx].OCR.Attempts + 1}, false), "标记条目 %s 为识别中失败", id)
 		c := s.baseItems[idx]
 		return OCRJob{ItemID: c.ID, Revision: c.UpdatedAt.UnixMilli(), AbsolutePath: absPath}, true, nil
 	}
-	return OCRJob{}, false, nil
+	return job, false, nil
 }
-func (s *LibraryStore) CompleteOCR(job OCRJob, res ocrhelper.OCRHelperResult, runErr error) error {
-	if err := s.requireDBReadable("写入 OCR 结果"); err != nil {
-		return err
-	}
-	if strings.TrimSpace(job.ItemID) == "" {
-		return fmt.Errorf("OCR 结果缺少条目 id，无法回写")
-	}
+func (s *LibraryStore) CompleteOCR(job OCRJob, res ocrhelper.OCRHelperResult, runErr error) (err error) {
+	defer catchErr(&err)
+	check(s.requireDBReadable("写入 OCR 结果"))
+	guard(trim(job.ItemID) == "", "OCR 结果缺少条目 id，无法回写")
 	idx := s.findItemIndex(job.ItemID)
 	if idx < 0 {
 		if dbID := parseDBID(job.ItemID); !s.IsLibraryReadOnly && dbID > 0 {
-			_, err := s.dbExec(`UPDATE items SET ocr_status = ?, ocr_error = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL AND ocr_status = ?`, string(model.OCRStatusPending), s.nowFn().UnixMilli(), dbID, string(model.OCRStatusProcessing))
-			return err
+			_, err = s.dbExec(`UPDATE items SET ocr_status = ?, ocr_error = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL AND ocr_status = ?`, string(model.OCRStatusPending), s.nowFn().UnixMilli(), dbID, string(model.OCRStatusProcessing))
 		}
-		return nil
+		return err
 	}
 	item := s.baseItems[idx]
 	if item.OCR.Kind != model.OCRStatusProcessing {
@@ -192,46 +168,31 @@ func (s *LibraryStore) CompleteOCR(job OCRJob, res ocrhelper.OCRHelperResult, ru
 		return s.setItemOCRNoSnapshot(item.ID, model.OCRStatus{Kind: model.OCRStatusPending, Attempts: item.OCR.Attempts, Error: "条目在识别期间已变更，本次结果已丢弃，稍后重新识别"}, false)
 	}
 	kind, text, failure := classifyOCRResult(res, runErr, timeoutOr(s.ocrTimeout, 30*time.Second))
-	next := model.OCRStatus{Kind: kind, Text: text, Error: failure, Attempts: item.OCR.Attempts}
-	if kind == model.OCRStatusFailed && item.OCR.Attempts < OCRMaxAttempts {
-		next.Kind = model.OCRStatusPending
-	}
+	next := model.OCRStatus{Kind: pick(kind == model.OCRStatusFailed && item.OCR.Attempts < OCRMaxAttempts, model.OCRStatusPending, kind), Text: text, Error: failure, Attempts: item.OCR.Attempts}
 	return s.setItemOCRNoSnapshot(job.ItemID, next, next.Kind == model.OCRStatusReady && next.Text != "")
 }
-func (s *LibraryStore) RetryOCR(id string) error {
+func (s *LibraryStore) RetryOCR(id string) (err error) {
+	defer catchErr(&err)
 	if s.IsLibraryReadOnly {
 		s.notifyMain(model.NoticeError, "当前库处于只读保护模式，OCR 重试已被拦截")
 	}
-	_, item, err := s.writableItem("重试 OCR", id)
-	if err != nil {
-		return err
-	}
-	switch {
-	case item.Kind != model.AssetKindImage:
-		return fmt.Errorf("「%s」不是图片，没有可执行的 OCR 任务", item.Title)
-	case item.OCR.Kind == model.OCRStatusNotApplicable:
-		return fmt.Errorf("「%s」不在 OCR 识别范围内", item.Title)
-	case item.OCR.Kind == model.OCRStatusReady:
-		return fmt.Errorf("「%s」已识别成功，无需重试", item.Title)
-	}
-	if err := s.setItemOCRNoSnapshot(id, model.OCRStatus{Kind: model.OCRStatusPending}, true); err != nil {
-		return err
-	}
+	_, item, e := s.writableItem("重试 OCR", id)
+	check(e)
+	guardf(item.Kind != model.AssetKindImage, "「%s」不是图片，没有可执行的 OCR 任务", item.Title)
+	guardf(item.OCR.Kind == model.OCRStatusNotApplicable, "「%s」不在 OCR 识别范围内", item.Title)
+	guardf(item.OCR.Kind == model.OCRStatusReady, "「%s」已识别成功，无需重试", item.Title)
+	check(s.setItemOCRNoSnapshot(id, model.OCRStatus{Kind: model.OCRStatusPending}, true))
 	s.notifyMain(model.NoticeInfo, fmt.Sprintf("已重新排队识别「%s」", item.Title))
 	return nil
 }
-func (s *LibraryStore) setItemOCRNoSnapshot(id string, ocr model.OCRStatus, clearSearch bool) error {
+func (s *LibraryStore) setItemOCRNoSnapshot(id string, ocr model.OCRStatus, clearSearch bool) (err error) {
+	defer catchErr(&err)
 	if s.IsLibraryReadOnly {
 		s.notifyMain(model.NoticeError, "当前库处于只读保护模式，OCR 状态写入已被拦截")
-		return fmt.Errorf("当前库处于只读保护模式，无法写入 OCR 状态")
+		return errors.New("当前库处于只读保护模式，无法写入 OCR 状态")
 	}
-	idx, err := s.itemIdx(id)
-	if err != nil {
-		return err
-	}
-	if s.db == nil {
-		return fmt.Errorf("数据库连接未建立，OCR 状态未持久化")
-	}
+	idx := must(s.itemIdx(id))
+	guard(s.db == nil, "数据库连接未建立，OCR 状态未持久化")
 	candidate := cloneItem(s.baseItems[idx])
 	candidate.OCR, candidate.UpdatedAt = ocr, s.nowFn()
 	if err := s.withDB(func(ctx context.Context) error { return (&dbStore{db: s.db}).setItemOCR(ctx, candidate) }); err != nil {
@@ -246,13 +207,12 @@ func (s *LibraryStore) setItemOCRNoSnapshot(id string, ocr model.OCRStatus, clea
 	}
 	return nil
 }
-func (s *LibraryStore) ResetInterruptedOCR() error {
-	if err := s.requireDBWritable("重置 OCR 队列"); err != nil {
-		return err
-	}
-	res, err := s.dbExec(`UPDATE items SET ocr_status = ?, ocr_error = NULL, ocr_attempts = MAX(ocr_attempts - 1, 0), updated_at = ? WHERE ocr_status = ?`, string(model.OCRStatusPending), s.nowFn().UnixMilli(), string(model.OCRStatusProcessing))
-	if err != nil {
-		msg := fmt.Errorf("重置遗留 OCR 任务失败: %w", err)
+func (s *LibraryStore) ResetInterruptedOCR() (err error) {
+	defer catchErr(&err)
+	check(s.requireDBWritable("重置 OCR 队列"))
+	res, e := s.dbExec(`UPDATE items SET ocr_status = ?, ocr_error = NULL, ocr_attempts = MAX(ocr_attempts - 1, 0), updated_at = ? WHERE ocr_status = ?`, string(model.OCRStatusPending), s.nowFn().UnixMilli(), string(model.OCRStatusProcessing))
+	if e != nil {
+		msg := fmt.Errorf("重置遗留 OCR 任务失败: %w", e)
 		s.notifyMain(model.NoticeError, fmt.Sprintf("%v（OCR 队列可能停滞）", msg))
 		return msg
 	}
@@ -271,32 +231,28 @@ func (s *LibraryStore) ResetInterruptedOCR() error {
 	return nil
 }
 func (s *LibraryStore) PendingOCRCount() int {
-	return s.queryCountNotify("OCR ", `SELECT COUNT(*) FROM items WHERE deleted_at IS NULL AND kind = ? AND ocr_status IN (?, ?)`, string(model.AssetKindImage), string(model.OCRStatusPending), string(model.OCRStatusProcessing))
+	return s.queryCountNotify("OCR", `SELECT COUNT(*) FROM items WHERE deleted_at IS NULL AND kind = ? AND ocr_status IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> ''`, string(model.AssetKindImage), string(model.OCRStatusPending), string(model.OCRStatusProcessing))
 }
 func (s *LibraryStore) SetOCRClient(c ocrhelper.OCRClient) { s.ocrClient = c }
-func (s *LibraryStore) SetOCRTimeout(d time.Duration) {
-	if d > 0 {
-		s.ocrTimeout = d
-	}
-}
+func (s *LibraryStore) SetOCRTimeout(d time.Duration)      { s.ocrTimeout = d }
 func (s *LibraryStore) OCRContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), timeoutOr(s.ocrTimeout, 30*time.Second))
 }
 func (s *LibraryStore) RunOCRJob(ctx context.Context, job OCRJob) (ocrhelper.OCRHelperResult, error) {
-	if strings.TrimSpace(job.AbsolutePath) == "" {
+	if trim(job.AbsolutePath) == "" {
 		return ocrhelper.OCRHelperResult{}, fmt.Errorf("OCR 任务缺少图片路径（条目 %s）", job.ItemID)
 	}
 	return s.runHelper(ctx, s.ocrClient, timeoutOr(s.ocrTimeout, 30*time.Second), ocrhelper.OCRRequest{Op: ocrhelper.OCROpOCR, Path: job.AbsolutePath})
 }
-
 func thumbApplicable(item model.AssetItem) bool {
 	if item.Kind == model.AssetKindLink {
-		return strings.TrimSpace(item.ExternalPosterURL) != ""
+		_, ok := model.ParseHTTPURL(item.ExternalPosterURL)
+		return ok
 	}
-	return item.Kind != model.AssetKindNote && strings.TrimSpace(item.RelativePath) != ""
+	return item.Kind != model.AssetKindNote && trim(item.RelativePath) != ""
 }
 func (s *LibraryStore) thumbItemAbsolutePath(item model.AssetItem) string {
-	return firstNonEmpty(strings.TrimSpace(item.LocalFilePath), s.ItemAbsPath(item))
+	return firstNonEmpty(trim(item.LocalFilePath), s.ItemAbsPath(item))
 }
 func thumbFinalPath(loc libfs.LibraryLocation, id string) string {
 	return filepath.Join(loc.ThumbsDirPath(), id+".jpg")
@@ -308,31 +264,28 @@ func thumbDisplayPath(loc *libfs.LibraryLocation, item model.AssetItem, status m
 	return thumbFinalPath(*loc, item.ID)
 }
 func (s *LibraryStore) SetThumbPriority(ids []string) {
-	const maxP = 1024
-	seen, prio := make(map[string]struct{}, len(ids)), make([]string, 0, min(len(ids), maxP))
+	seen, out := make(map[string]struct{}, len(ids)), make([]string, 0, len(ids))
 	for _, raw := range ids {
-		id := strings.TrimSpace(raw)
-		if _, dup := seen[id]; id == "" || parseDBID(id) <= 0 || dup {
-			continue
-		}
-		if seen[id], prio = struct{}{}, append(prio, id); len(prio) >= maxP {
-			break
+		if id := trim(raw); id != "" {
+			if _, dup := seen[id]; !dup {
+				seen[id], out = struct{}{}, append(out, id)
+			}
 		}
 	}
-	s.thumbPriority = prio
+	s.thumbPriority = out
 }
 func (s *LibraryStore) thumbPendingFilterSQL() string {
-	if s.hubMode {
-		return `AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '' AND mount_id IN (SELECT id FROM mounts WHERE state = 'online')) OR kind = ?)`
-	}
-	return `AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '') OR kind = ?)`
+	mountCond := pick(s.hubMode, ` AND mount_id IN (SELECT id FROM mounts WHERE state = 'online')`, "")
+	return `AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> ''` + mountCond + `) OR kind = ?)`
 }
-func (s *LibraryStore) thumbCandidateIDs(ctx context.Context) ([]int64, error) {
-	var ordered []int64
+func (s *LibraryStore) thumbCandidateIDs(ctx context.Context) (ordered []int64, err error) {
+	defer catchErr(&err)
 	seen := make(map[int64]struct{})
 	add := func(id int64) {
-		if _, dup := seen[id]; id > 0 && !dup {
-			seen[id], ordered = struct{}{}, append(ordered, id)
+		if id > 0 {
+			if _, dup := seen[id]; !dup {
+				seen[id], ordered = struct{}{}, append(ordered, id)
+			}
 		}
 	}
 	if len(s.thumbPriority) > 0 {
@@ -343,12 +296,12 @@ func (s *LibraryStore) thumbCandidateIDs(ctx context.Context) ([]int64, error) {
 			}
 		}
 		pending := make(map[int64]struct{})
-		if err := chunked(prio, 500, func(chunk []int64) error {
+		check(chunked(prio, 500, func(chunk []int64) error {
 			ph, idArgs := inPlaceholdersArgs(chunk)
 			args := append(append([]any{string(model.OCRStatusPending)}, idArgs...), string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink))
-			rows, err := s.db.Query(ctx, `SELECT id FROM items WHERE deleted_at IS NULL AND thumb_status = ? AND id IN (`+ph+`) `+s.thumbPendingFilterSQL(), args...)
-			if err != nil {
-				return fmt.Errorf("查询可见优先缩略图条目失败: %w", err)
+			rows, e := s.db.Query(ctx, `SELECT id FROM items WHERE deleted_at IS NULL AND thumb_status = ? AND id IN (`+ph+`) `+s.thumbPendingFilterSQL(), args...)
+			if e != nil {
+				return fmt.Errorf("查询可见优先缩略图条目失败: %w", e)
 			}
 			for _, r := range rows.Values {
 				if id := rowInt(r, 0); id > 0 {
@@ -356,9 +309,7 @@ func (s *LibraryStore) thumbCandidateIDs(ctx context.Context) ([]int64, error) {
 				}
 			}
 			return nil
-		}); err != nil {
-			return nil, err
-		}
+		}))
 		for _, id := range s.thumbPriority {
 			if dbID := parseDBID(id); dbID > 0 {
 				if _, ok := pending[dbID]; ok {
@@ -367,30 +318,21 @@ func (s *LibraryStore) thumbCandidateIDs(ctx context.Context) ([]int64, error) {
 			}
 		}
 	}
-	rows, err := s.db.Query(ctx, `SELECT id FROM items WHERE deleted_at IS NULL AND thumb_status = ? `+s.thumbPendingFilterSQL()+` ORDER BY created_at ASC, id ASC LIMIT ?`, string(model.OCRStatusPending), string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink), thumbClaimScanLimit)
-	if err != nil {
-		return nil, fmt.Errorf("查询待生成缩略图的条目失败: %w", err)
-	}
+	rows := mustWrap(s.db.Query(ctx, `SELECT id FROM items WHERE deleted_at IS NULL AND thumb_status = ? `+s.thumbPendingFilterSQL()+` ORDER BY created_at ASC, id ASC LIMIT ?`, string(model.OCRStatusPending), string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink), thumbClaimScanLimit))("查询待生成缩略图的条目失败")
 	for _, r := range rows.Values {
 		add(rowInt(r, 0))
 	}
 	return ordered, nil
 }
-func (s *LibraryStore) NextThumbJob() (ThumbJob, bool, error) {
-	if err := s.checkThumbQueueWritable("无法领取缩略图任务"); err != nil {
-		return ThumbJob{}, false, err
-	}
-	if s.CurrentLocation == nil {
-		return ThumbJob{}, false, fmt.Errorf("尚未挂载资产库，无法领取缩略图任务")
-	}
+func (s *LibraryStore) NextThumbJob() (job ThumbJob, ok bool, err error) {
+	defer catchErr(&err)
+	check(s.checkThumbQueueWritable("无法领取缩略图任务"))
+	guard(s.CurrentLocation == nil, "尚未挂载资产库，无法领取缩略图任务")
 	loc := *s.CurrentLocation
 	var candidateIDs []int64
-	if err := s.withDB(func(ctx context.Context) error {
-		var err error
-		candidateIDs, err = s.thumbCandidateIDs(ctx)
-		return err
-	}); err != nil || len(candidateIDs) == 0 {
-		return ThumbJob{}, false, err
+	check(s.withDB(func(ctx context.Context) error { candidateIDs, err = s.thumbCandidateIDs(ctx); return err }))
+	if len(candidateIDs) == 0 {
+		return job, false, nil
 	}
 	prioSet := make(map[string]struct{}, len(s.thumbPriority))
 	for _, pid := range s.thumbPriority {
@@ -409,14 +351,12 @@ func (s *LibraryStore) NextThumbJob() (ThumbJob, bool, error) {
 		}
 		c := s.baseItems[idx]
 		if c.Kind == model.AssetKindLink {
-			posterURL := strings.TrimSpace(c.ExternalPosterURL)
+			posterURL := trim(c.ExternalPosterURL)
 			if _, valid := model.ParseHTTPURL(posterURL); !valid {
-				if err := s.setItemThumbStatus(id, model.OCRStatusNotApplicable); err != nil {
-					return ThumbJob{}, false, fmt.Errorf("校正链接条目 %s 的缩略图状态失败: %w", id, err)
-				}
+				checkf(s.setItemThumbStatus(id, model.OCRStatusNotApplicable), "校正链接条目 %s 的缩略图状态失败", id)
 				continue
 			}
-			return s.claimThumbJob(c, loc, ThumbJob{PosterURL: posterURL, PosterReferer: strings.TrimSpace(c.SourceURL), HighPriority: isHigh})
+			return s.claimThumbJob(c, loc, ThumbJob{PosterURL: posterURL, PosterReferer: trim(c.SourceURL), HighPriority: isHigh})
 		}
 		absPath := s.thumbItemAbsolutePath(c)
 		if absPath == "" {
@@ -427,36 +367,30 @@ func (s *LibraryStore) NextThumbJob() (ThumbJob, bool, error) {
 		}
 		return s.claimThumbJob(c, loc, ThumbJob{AbsolutePath: absPath, HighPriority: isHigh})
 	}
-	return ThumbJob{}, false, firstSkipErr
+	return job, false, firstSkipErr
 }
 func (s *LibraryStore) claimThumbJob(item model.AssetItem, loc libfs.LibraryLocation, job ThumbJob) (ThumbJob, bool, error) {
 	if err := s.setItemThumbStatus(item.ID, model.OCRStatusProcessing); err != nil {
 		return ThumbJob{}, false, fmt.Errorf("标记条目 %s 为缩略图生成中失败: %w", item.ID, err)
 	}
 	rev := s.bumpItemRevision(item.ID)
-	if s.thumbInflight == nil {
-		s.thumbInflight = make(map[string]int64)
-	}
+	s.thumbInflight = nonNilMap(s.thumbInflight)
 	s.thumbInflight[item.ID] = rev
 	job.ItemID, job.Revision, job.OutPath = item.ID, rev, filepath.Join(loc.ThumbsDirPath(), item.ID+".jpg.tmp")
 	return job, true, nil
 }
-func (s *LibraryStore) CompleteThumb(job ThumbJob, res ocrhelper.OCRHelperResult, runErr error) error {
-	if err := s.checkThumbQueueWritable("缩略图结果未写入"); err != nil {
-		return err
-	}
-	if strings.TrimSpace(job.ItemID) == "" {
-		return fmt.Errorf("缩略图结果缺少条目 id，无法回写")
-	}
+func (s *LibraryStore) CompleteThumb(job ThumbJob, res ocrhelper.OCRHelperResult, runErr error) (err error) {
+	defer catchErr(&err)
+	check(s.checkThumbQueueWritable("缩略图结果未写入"))
+	guard(trim(job.ItemID) == "", "缩略图结果缺少条目 id，无法回写")
 	idx := s.findItemIndex(job.ItemID)
 	if idx < 0 {
 		s.cleanupThumbJob(job)
 		s.clearThumbAttempts(job.ItemID)
 		if dbID := parseDBID(job.ItemID); !s.IsLibraryReadOnly && dbID > 0 {
-			_, err := s.dbExec(`UPDATE items SET thumb_status = ? WHERE id = ? AND deleted_at IS NOT NULL AND thumb_status = ?`, string(model.OCRStatusPending), dbID, string(model.OCRStatusProcessing))
-			return err
+			_, err = s.dbExec(`UPDATE items SET thumb_status = ? WHERE id = ? AND deleted_at IS NOT NULL AND thumb_status = ?`, string(model.OCRStatusPending), dbID, string(model.OCRStatusProcessing))
 		}
-		return nil
+		return err
 	}
 	item := s.baseItems[idx]
 	if s.thumbInflight == nil || s.thumbInflight[job.ItemID] != job.Revision {
@@ -470,7 +404,7 @@ func (s *LibraryStore) CompleteThumb(job ThumbJob, res ocrhelper.OCRHelperResult
 		s.cleanupThumbJob(job)
 		return s.setItemThumbStatus(item.ID, model.OCRStatusPending)
 	}
-	if runErr != nil || strings.TrimSpace(res.Status) != "ready" {
+	if runErr != nil || trim(res.Status) != "ready" {
 		return s.failThumb(job, item, thumbFailureCause(res, runErr, timeoutOr(s.thumbTimeout, thumbHelperDefaultTimeout)))
 	}
 	if err := s.promoteThumbFile(job); err != nil {
@@ -494,40 +428,28 @@ func (s *LibraryStore) thumbJobMatchesItem(job ThumbJob, item model.AssetItem) b
 	if job.Revision != s.itemRevision(item.ID) {
 		return false
 	}
-	if strings.TrimSpace(job.PosterURL) != "" {
-		return job.PosterURL == strings.TrimSpace(item.ExternalPosterURL) && s.thumbItemAbsolutePath(item) == ""
+	if trim(job.PosterURL) != "" {
+		return job.PosterURL == trim(item.ExternalPosterURL) && s.thumbItemAbsolutePath(item) == ""
 	}
 	return job.AbsolutePath == s.thumbItemAbsolutePath(item)
 }
-func (s *LibraryStore) RetryThumb(id string) error {
-	if err := s.checkThumbQueueWritable("无法重试缩略图"); err != nil {
-		return err
-	}
-	idx, err := s.itemIdx(id)
-	if err != nil {
-		return err
-	}
-	item := s.baseItems[idx]
-	switch {
-	case !thumbApplicable(item):
-		return fmt.Errorf("「%s」不在缩略图生成范围内", item.Title)
-	case item.ThumbStatus == model.OCRStatusReady:
-		return fmt.Errorf("「%s」已有缩略图，无需重试", item.Title)
-	}
+func (s *LibraryStore) RetryThumb(id string) (err error) {
+	defer catchErr(&err)
+	check(s.checkThumbQueueWritable("无法重试缩略图"))
+	item := s.baseItems[must(s.itemIdx(id))]
+	guardf(!thumbApplicable(item), "「%s」不在缩略图生成范围内", item.Title)
+	guardf(item.ThumbStatus == model.OCRStatusReady, "「%s」已有缩略图，无需重试", item.Title)
 	s.clearThumbAttempts(id)
-	if err := s.setItemThumbStatus(id, model.OCRStatusPending); err != nil {
-		return err
-	}
+	check(s.setItemThumbStatus(id, model.OCRStatusPending))
 	s.notifyMain(model.NoticeInfo, fmt.Sprintf("已重新排队生成缩略图「%s」", item.Title))
 	return nil
 }
-func (s *LibraryStore) ResetInterruptedThumb() error {
-	if err := s.requireDBWritable("重置缩略图队列"); err != nil {
-		return err
-	}
-	res, err := s.dbExec(`UPDATE items SET thumb_status = ? WHERE thumb_status = ?`, string(model.OCRStatusPending), string(model.OCRStatusProcessing))
-	if err != nil {
-		msg := fmt.Errorf("重置遗留缩略图任务失败: %w", err)
+func (s *LibraryStore) ResetInterruptedThumb() (err error) {
+	defer catchErr(&err)
+	check(s.requireDBWritable("重置缩略图队列"))
+	res, e := s.dbExec(`UPDATE items SET thumb_status = ? WHERE thumb_status = ?`, string(model.OCRStatusPending), string(model.OCRStatusProcessing))
+	if e != nil {
+		msg := fmt.Errorf("重置遗留缩略图任务失败: %w", e)
 		s.notifyMain(model.NoticeError, fmt.Sprintf("%v（缩略图队列可能停滞）", msg))
 		return msg
 	}
@@ -544,37 +466,29 @@ func (s *LibraryStore) ResetInterruptedThumb() error {
 	}
 	return nil
 }
-func (s *LibraryStore) RepairMissingThumbs() (int, error) {
+func (s *LibraryStore) RepairMissingThumbs() (n int, err error) {
+	defer catchErr(&err)
 	if s.db == nil || s.IsLibraryReadOnly || s.IsLibraryDisconnected || s.CurrentLocation == nil {
 		return 0, nil
 	}
 	loc := *s.CurrentLocation
-	rows, err := s.dbQuery(`SELECT id FROM items WHERE deleted_at IS NULL AND thumb_status = ? AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '') OR (kind = ? AND IFNULL(external_meta,'') LIKE '%poster_url%')) ORDER BY created_at ASC, id ASC`,
-		string(model.OCRStatusReady), string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink))
-	if err != nil {
-		return 0, fmt.Errorf("扫描缩略图文件完整性失败: %w", err)
-	}
+	rows := mustWrap(s.dbQuery(`SELECT id FROM items WHERE deleted_at IS NULL AND thumb_status = ?`+thumbApplicableSQL+` ORDER BY created_at ASC, id ASC`, string(model.OCRStatusReady), string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink)))("扫描缩略图文件完整性失败")
 	var missing []int64
 	for _, r := range rows.Values {
-		dbID := rowInt(r, 0)
-		if dbID <= 0 {
-			continue
+		if dbID := rowInt(r, 0); dbID > 0 {
+			if info, e := os.Stat(thumbFinalPath(loc, dbItemID(dbID))); e != nil && os.IsNotExist(e) || (e == nil && (!info.Mode().IsRegular() || info.Size() <= 0)) {
+				missing = append(missing, dbID)
+			}
 		}
-		if info, err := os.Stat(thumbFinalPath(loc, dbItemID(dbID))); (err == nil && info.Mode().IsRegular() && info.Size() > 0) || (err != nil && !os.IsNotExist(err)) {
-			continue
-		}
-		missing = append(missing, dbID)
 	}
 	if len(missing) == 0 {
 		return 0, nil
 	}
-	if err := chunked(missing, 500, func(chunk []int64) error {
+	checkf(chunked(missing, 500, func(chunk []int64) error {
 		ph, idArgs := inPlaceholdersArgs(chunk)
-		_, err := s.dbExec(`UPDATE items SET thumb_status = ? WHERE thumb_status = ? AND id IN (`+ph+`)`, append([]any{string(model.OCRStatusPending), string(model.OCRStatusReady)}, idArgs...)...)
-		return err
-	}); err != nil {
-		return 0, fmt.Errorf("回退缺失缩略图条目状态失败: %w", err)
-	}
+		_, e := s.dbExec(`UPDATE items SET thumb_status = ? WHERE thumb_status = ? AND id IN (`+ph+`)`, append([]any{string(model.OCRStatusPending), string(model.OCRStatusReady)}, idArgs...)...)
+		return e
+	}), "回退缺失缩略图条目状态失败")
 	for _, dbID := range missing {
 		id := dbItemID(dbID)
 		s.forceThumbStatusInMemory(id, model.OCRStatusPending)
@@ -584,8 +498,7 @@ func (s *LibraryStore) RepairMissingThumbs() (int, error) {
 	return len(missing), nil
 }
 func (s *LibraryStore) PendingThumbCount() int {
-	return s.queryCountNotify("缩略图", `SELECT COUNT(*) FROM items WHERE deleted_at IS NULL AND thumb_status IN (?, ?) AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '') OR (kind = ? AND IFNULL(external_meta,'') LIKE '%poster_url%'))`,
-		string(model.OCRStatusPending), string(model.OCRStatusProcessing), string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink))
+	return s.queryCountNotify("缩略图", `SELECT COUNT(*) FROM items WHERE deleted_at IS NULL AND thumb_status IN (?, ?)`+thumbApplicableSQL, string(model.OCRStatusPending), string(model.OCRStatusProcessing), string(model.AssetKindLink), string(model.AssetKindNote), string(model.AssetKindLink))
 }
 func (s *LibraryStore) SetThumbClient(c ocrhelper.OCRClient) { s.thumbClient = c }
 func (s *LibraryStore) SetThumbTimeout(d time.Duration)      { s.thumbTimeout = d }
@@ -597,69 +510,47 @@ func (s *LibraryStore) SetPosterFetcher(fn PosterFetchFunc) {
 func (s *LibraryStore) ThumbContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), timeoutOr(s.thumbTimeout, thumbHelperDefaultTimeout))
 }
-func (s *LibraryStore) RunThumbJob(ctx context.Context, job ThumbJob) (ocrhelper.OCRHelperResult, error) {
-	if strings.TrimSpace(job.OutPath) == "" {
-		return ocrhelper.OCRHelperResult{}, fmt.Errorf("缩略图任务缺少输出路径（条目 %s）", job.ItemID)
-	}
-	if err := os.MkdirAll(filepath.Dir(job.OutPath), 0o755); err != nil {
-		return ocrhelper.OCRHelperResult{}, fmt.Errorf("创建缩略图输出目录失败: %w", err)
-	}
+func (s *LibraryStore) RunThumbJob(ctx context.Context, job ThumbJob) (res ocrhelper.OCRHelperResult, err error) {
+	defer catchErr(&err)
+	guardf(trim(job.OutPath) == "", "缩略图任务缺少输出路径（条目 %s）", job.ItemID)
+	checkf(os.MkdirAll(filepath.Dir(job.OutPath), 0o755), "创建缩略图输出目录失败")
 	timeout := timeoutOr(s.thumbTimeout, thumbHelperDefaultTimeout)
-	if posterURL := strings.TrimSpace(job.PosterURL); posterURL != "" {
+	if posterURL := trim(job.PosterURL); posterURL != "" {
 		if _, ok := ctx.Deadline(); !ok {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, timeout)
 			defer cancel()
 		}
-		return s.runPosterThumbJob(ctx, job, posterURL)
+		_, ok := model.ParseHTTPURL(posterURL)
+		guardf(!ok, "封面图地址不合法（必须是 http/https）：%s", posterURL)
+		guardf(s.posterFetcher == nil, "未配置封面图下载器，无法拉取视频帖封面（条目 %s）", job.ItemID)
+		data := mustWrap(s.posterFetcher(ctx, posterURL, trim(job.PosterReferer)))("下载视频帖封面失败")
+		guardf(len(data) == 0 || int64(len(data)) > posterThumbMaxBytes, "视频帖封面为空或超过 %d 字节上限", posterThumbMaxBytes)
+		if e := validateThumbImageBytes(data); e != nil {
+			failf("视频帖封面不是有效图片（%v）", e)
+		}
+		_, _, e := writeExportFileAtomic(job.OutPath, data)
+		check(e)
+		return ocrhelper.OCRHelperResult{Status: "ready"}, nil
 	}
-	if strings.TrimSpace(job.AbsolutePath) == "" {
-		return ocrhelper.OCRHelperResult{}, fmt.Errorf("缩略图任务缺少原文件路径（条目 %s）", job.ItemID)
-	}
+	guardf(trim(job.AbsolutePath) == "", "缩略图任务缺少原文件路径（条目 %s）", job.ItemID)
 	if job.HighPriority {
 		ctx = ocrhelper.WithHighPriority(ctx)
 	}
 	return s.runHelper(ctx, s.thumbClient, timeout, ocrhelper.OCRRequest{Op: ocrhelper.OCROpThumb, Path: job.AbsolutePath, Out: job.OutPath})
 }
-func (s *LibraryStore) runPosterThumbJob(ctx context.Context, job ThumbJob, posterURL string) (ocrhelper.OCRHelperResult, error) {
-	if _, ok := model.ParseHTTPURL(posterURL); !ok {
-		return ocrhelper.OCRHelperResult{}, fmt.Errorf("封面图地址不合法（必须是 http/https）：%s", posterURL)
-	}
-	if s.posterFetcher == nil {
-		return ocrhelper.OCRHelperResult{}, fmt.Errorf("未配置封面图下载器，无法拉取视频帖封面（条目 %s）", job.ItemID)
-	}
-	data, err := s.posterFetcher(ctx, posterURL, strings.TrimSpace(job.PosterReferer))
-	if err != nil {
-		return ocrhelper.OCRHelperResult{}, fmt.Errorf("下载视频帖封面失败: %w", err)
-	}
-	if len(data) == 0 || int64(len(data)) > posterThumbMaxBytes {
-		return ocrhelper.OCRHelperResult{}, fmt.Errorf("视频帖封面为空或超过 %d 字节上限", posterThumbMaxBytes)
-	}
-	if err := validateThumbImageBytes(data); err != nil {
-		return ocrhelper.OCRHelperResult{}, fmt.Errorf("视频帖封面不是有效图片（%v）", err)
-	}
-	if _, _, err := writeExportFileAtomic(job.OutPath, data); err != nil {
-		return ocrhelper.OCRHelperResult{}, err
-	}
-	return ocrhelper.OCRHelperResult{Status: "ready"}, nil
-}
 func validateThumbImageBytes(data []byte) error {
 	if bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}) || bytes.HasPrefix(data, []byte{0xFF, 0xD8, 0xFF}) || bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")) || bytes.HasPrefix(data, []byte{'I', 'I', 0x2A, 0x00}) || bytes.HasPrefix(data, []byte{'M', 'M', 0x00, 0x2A}) || (len(data) >= 12 && bytes.HasPrefix(data, []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP"))) {
 		return nil
 	}
-	return fmt.Errorf("文件头不是 PNG / JPEG / GIF / TIFF / WebP")
+	return errors.New("文件头不是 PNG / JPEG / GIF / TIFF / WebP")
 }
-func (s *LibraryStore) setItemThumbStatus(id string, status model.OCRStatusKind) error {
-	if err := s.requireDBWritable("写入缩略图状态"); err != nil {
-		return err
-	}
+func (s *LibraryStore) setItemThumbStatus(id string, status model.OCRStatusKind) (err error) {
+	defer catchErr(&err)
+	check(s.requireDBWritable("写入缩略图状态"))
 	dbID := parseDBID(id)
-	if dbID <= 0 {
-		return fmt.Errorf("条目 id 无效，无法写入缩略图状态: %s", id)
-	}
-	if _, err := s.dbExec(`UPDATE items SET thumb_status = ? WHERE id = ?`, string(status), dbID); err != nil {
-		return fmt.Errorf("写入缩略图状态失败: %w", err)
-	}
+	guardf(dbID <= 0, "条目 id 无效，无法写入缩略图状态: %s", id)
+	_ = mustWrap(s.dbExec(`UPDATE items SET thumb_status = ? WHERE id = ?`, string(status), dbID))("写入缩略图状态失败")
 	if idx, pathChanged := s.forceThumbStatusInMemory(id, status); idx >= 0 {
 		s.syncGroupedCacheItem(idx)
 		if pathChanged || status == model.OCRStatusReady {
@@ -671,15 +562,14 @@ func (s *LibraryStore) setItemThumbStatus(id string, status model.OCRStatusKind)
 func (s *LibraryStore) forceThumbStatusInMemory(id string, status model.OCRStatusKind) (int, bool) {
 	if idx := s.findItemIndex(id); idx >= 0 {
 		prev := s.baseItems[idx].ThumbPath
-		s.baseItems[idx].ThumbStatus = status
-		s.baseItems[idx].ThumbPath = thumbDisplayPath(s.CurrentLocation, s.baseItems[idx], status)
+		s.baseItems[idx].ThumbStatus, s.baseItems[idx].ThumbPath = status, thumbDisplayPath(s.CurrentLocation, s.baseItems[idx], status)
 		return idx, prev != s.baseItems[idx].ThumbPath
 	}
 	return -1, false
 }
 func (s *LibraryStore) clearThumbAttempts(id string) { delete(s.thumbAttemptsByID, id) }
 func (s *LibraryStore) cleanupThumbJob(job ThumbJob) {
-	if tmp := strings.TrimSpace(job.OutPath); tmp != "" && s.CurrentLocation != nil {
+	if tmp := trim(job.OutPath); tmp != "" && s.CurrentLocation != nil {
 		if cleaned := filepath.Clean(tmp); strings.HasPrefix(cleaned, s.CurrentLocation.ThumbsDirPath()+string(filepath.Separator)) {
 			_ = os.Remove(cleaned)
 		}
@@ -688,21 +578,15 @@ func (s *LibraryStore) cleanupThumbJob(job ThumbJob) {
 		delete(s.thumbInflight, job.ItemID)
 	}
 }
-func (s *LibraryStore) promoteThumbFile(job ThumbJob) error {
-	tmp := strings.TrimSpace(job.OutPath)
-	if tmp == "" {
-		return fmt.Errorf("缩略图任务缺少中转路径")
-	}
-	if info, err := os.Stat(tmp); err != nil || info.IsDir() || info.Size() <= 0 {
-		return fmt.Errorf("Helper 生成的缩略图中转文件缺失或为空")
-	}
+func (s *LibraryStore) promoteThumbFile(job ThumbJob) (err error) {
+	defer catchErr(&err)
+	tmp := trim(job.OutPath)
+	guard(tmp == "", "缩略图任务缺少中转路径")
+	info, e := os.Stat(tmp)
+	guard(e != nil || info.IsDir() || info.Size() <= 0, "Helper 生成的缩略图中转文件缺失或为空")
 	final := strings.TrimSuffix(tmp, ".tmp")
-	if final == tmp {
-		return fmt.Errorf("缩略图中转路径缺少 .tmp 后缀: %s", tmp)
-	}
-	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
-		return fmt.Errorf("创建缩略图目录失败: %w", err)
-	}
+	guardf(final == tmp, "缩略图中转路径缺少 .tmp 后缀: %s", tmp)
+	checkf(os.MkdirAll(filepath.Dir(final), 0o755), "创建缩略图目录失败")
 	return os.Rename(tmp, final)
 }
 func (s *LibraryStore) failThumb(job ThumbJob, item model.AssetItem, cause error) error {
@@ -711,36 +595,30 @@ func (s *LibraryStore) failThumb(job ThumbJob, item model.AssetItem, cause error
 		cause = errors.New("缩略图 Helper 调用失败")
 	}
 	resolved := firstNonEmpty(item.ID, job.ItemID)
-	if s.thumbAttemptsByID == nil {
-		s.thumbAttemptsByID = make(map[string]int)
-	}
+	s.thumbAttemptsByID = nonNilMap(s.thumbAttemptsByID)
 	s.thumbAttemptsByID[resolved]++
-	next := model.OCRStatusFailed
-	if s.thumbAttemptsByID[resolved] < thumbMaxAttempts {
-		next = model.OCRStatusPending
-	}
+	next := pick(s.thumbAttemptsByID[resolved] < thumbMaxAttempts, model.OCRStatusPending, model.OCRStatusFailed)
 	if err := s.setItemThumbStatus(resolved, next); err != nil {
 		return err
 	}
-	if next == model.OCRStatusFailed && strings.TrimSpace(job.PosterURL) == "" {
+	if next == model.OCRStatusFailed && trim(job.PosterURL) == "" {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("「%s」缩略图生成失败：%v（可在检查器手动重试）", item.Title, cause))
 	}
 	return nil
 }
 func thumbFailureCause(res ocrhelper.OCRHelperResult, runErr error, timeout time.Duration) error {
 	if runErr != nil {
-		if errors.Is(runErr, context.DeadlineExceeded) {
+		switch {
+		case errors.Is(runErr, context.DeadlineExceeded):
 			return fmt.Errorf("缩略图生成超时（单张超时 %s）", timeout)
-		}
-		if errors.Is(runErr, context.Canceled) {
-			return fmt.Errorf("缩略图生成被取消")
+		case errors.Is(runErr, context.Canceled):
+			return errors.New("缩略图生成被取消")
 		}
 		return runErr
 	}
 	code := normalizeOCRCode(res.Code)
-	defaults := map[string]string{ocrhelper.OCRCodeUnsupported: "该文件类型不支持生成缩略图", ocrhelper.OCRCodeDecodeFailed: "无法解码文件内容", ocrhelper.OCRCodeTimeout: "缩略图生成超时"}
-	msg := firstNonEmpty(strings.TrimSpace(res.Error), defaults[code], "缩略图 Helper 调用失败")
-	if st := strings.TrimSpace(res.Status); st != "" && st != "error" {
+	msg := firstNonEmpty(trim(res.Error), map[string]string{ocrhelper.OCRCodeUnsupported: "该文件类型不支持生成缩略图", ocrhelper.OCRCodeDecodeFailed: "无法解码文件内容", ocrhelper.OCRCodeTimeout: "缩略图生成超时"}[code], "缩略图 Helper 调用失败")
+	if st := trim(res.Status); st != "" && st != "error" {
 		msg = fmt.Sprintf("缩略图 Helper 返回未知状态 %q：%s", st, msg)
 	}
 	return fmt.Errorf("%s（错误码 %s）", msg, code)

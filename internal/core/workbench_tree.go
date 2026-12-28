@@ -27,13 +27,13 @@ func (s *LibraryStore) ensureTreeWritable() (libfs.LibraryLocation, error) {
 	if s.IsLibraryReadOnly {
 		return libfs.LibraryLocation{}, fmt.Errorf("当前库为只读模式，无法修改资产树")
 	}
-	if s.CurrentLocation == nil || strings.TrimSpace(s.CurrentLocation.RootPath) == "" {
+	if s.CurrentLocation == nil || trim(s.CurrentLocation.RootPath) == "" {
 		return libfs.LibraryLocation{}, fmt.Errorf("主库路径未就绪，无法访问快照存储")
 	}
 	return *s.CurrentLocation, nil
 }
 func (s *LibraryStore) resolveTreeItem(idOrUID string) (model.AssetItem, bool) {
-	raw := strings.TrimSpace(idOrUID)
+	raw := trim(idOrUID)
 	if raw == "" {
 		return model.AssetItem{}, false
 	}
@@ -47,15 +47,20 @@ func (s *LibraryStore) hasAssetTreeTables(ctx context.Context) bool {
 		return false
 	}
 	rows, err := s.db.Query(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('tree_branches', 'tree_placements', 'asset_versions')`)
-	if err != nil || len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
-		return false
-	}
-	n, _ := rows.Values[0][0].(int64)
-	return n == 3
+	return err == nil && len(rows.Values) > 0 && rowInt(rows.Values[0], 0) == 3
 }
-
-func (s *LibraryStore) GetAssetTree() (model.AssetTreeState, error) {
-	out := model.AssetTreeState{Branches: []model.TreeBranch{}, Nodes: []model.AssetTreeNode{}}
+func scanAssetVersionRow(row []any, uidOverride string) model.AssetVersion {
+	o := pick(uidOverride != "", -1, 0)
+	uid := pick(uidOverride != "", uidOverride, rowStr(row, 0))
+	return model.AssetVersion{ItemUID: uid, VersionNum: int(rowInt(row, 1+o)), SnapshotSHA: rowStr(row, 2+o), ContentKind: rowStr(row, 3+o), ByteSize: rowInt(row, 4+o), Note: rowStr(row, 5+o), MimeType: rowStr(row, 6+o), Ext: rowStr(row, 7+o), CreatedAt: time.UnixMilli(rowInt(row, 8+o))}
+}
+func (s *LibraryStore) touchTree(itemID string) {
+	s.bumpItemRevision(itemID)
+	s.invalidateSearchCache()
+}
+func (s *LibraryStore) GetAssetTree() (out model.AssetTreeState, err error) {
+	defer catchErr(&err)
+	out = model.AssetTreeState{Branches: []model.TreeBranch{}, Nodes: []model.AssetTreeNode{}}
 	if s == nil || s.db == nil {
 		return out, nil
 	}
@@ -64,73 +69,42 @@ func (s *LibraryStore) GetAssetTree() (model.AssetTreeState, error) {
 	if !s.hasAssetTreeTables(ctx) {
 		return out, nil
 	}
-	bRows, err := s.db.Query(ctx, `SELECT id, parent_id, name, sort_order, created_at, updated_at FROM tree_branches ORDER BY sort_order ASC, created_at ASC, id ASC`)
-	if err != nil {
-		return out, fmt.Errorf("读取资产树分支失败: %w", err)
-	}
+	bRows := mustWrap(s.db.Query(ctx, `SELECT id, parent_id, name, sort_order, created_at, updated_at FROM tree_branches ORDER BY sort_order ASC, created_at ASC, id ASC`))("读取资产树分支失败")
 	branchNodes := make([]model.AssetTreeNode, 0, len(bRows.Values))
 	for _, row := range bRows.Values {
 		b := model.TreeBranch{ID: rowStr(row, 0), ParentID: rowStr(row, 1), Name: rowStr(row, 2), SortOrder: int(rowInt(row, 3)), CreatedAt: time.UnixMilli(rowInt(row, 4)), UpdatedAt: time.UnixMilli(rowInt(row, 5))}
 		out.Branches = append(out.Branches, b)
 		branchNodes = append(branchNodes, model.AssetTreeNode{ID: b.ID, ParentID: b.ParentID, NodeKind: "branch", Name: b.Name, SortOrder: b.SortOrder})
 	}
-	pRows, err := s.db.Query(ctx, `SELECT item_uid, branch_id, sort_order, usage_hint, COALESCE(pinned_version, 0), retired, updated_at FROM tree_placements WHERE retired = 0 ORDER BY sort_order ASC, updated_at ASC, item_uid ASC`)
-	if err != nil {
-		return out, fmt.Errorf("读取资产树挂靠关系失败: %w", err)
-	}
+	pRows := mustWrap(s.db.Query(ctx, `SELECT item_uid, branch_id, sort_order, usage_hint, COALESCE(pinned_version, 0), retired, updated_at FROM tree_placements WHERE retired = 0 ORDER BY sort_order ASC, updated_at ASC, item_uid ASC`))("读取资产树挂靠关系失败")
 	placements := make([]model.TreePlacement, 0, len(pRows.Values))
 	for _, row := range pRows.Values {
 		placements = append(placements, model.TreePlacement{ItemUID: rowStr(row, 0), BranchID: rowStr(row, 1), SortOrder: int(rowInt(row, 2)), UsageHint: rowStr(row, 3), PinnedVersion: int(rowInt(row, 4)), Retired: rowInt(row, 5) != 0, UpdatedAt: time.UnixMilli(rowInt(row, 6))})
 	}
 	versionsByUID := map[string][]model.AssetVersion{}
 	if len(placements) > 0 {
-		vRows, err := s.db.Query(ctx, `SELECT item_uid, version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at FROM asset_versions ORDER BY item_uid ASC, version_num ASC`)
-		if err != nil {
-			return out, fmt.Errorf("读取资产版本切片失败: %w", err)
-		}
+		vRows := mustWrap(s.db.Query(ctx, `SELECT item_uid, version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at FROM asset_versions ORDER BY item_uid ASC, version_num ASC`))("读取资产版本切片失败")
 		for _, row := range vRows.Values {
-			v := model.AssetVersion{ItemUID: rowStr(row, 0), VersionNum: int(rowInt(row, 1)), SnapshotSHA: rowStr(row, 2), ContentKind: rowStr(row, 3), ByteSize: rowInt(row, 4), Note: rowStr(row, 5), MimeType: rowStr(row, 6), Ext: rowStr(row, 7), CreatedAt: time.UnixMilli(rowInt(row, 8))}
+			v := scanAssetVersionRow(row, "")
 			versionsByUID[v.ItemUID] = append(versionsByUID[v.ItemUID], v)
 		}
 	}
 	assetNodes := make([]model.AssetTreeNode, 0, len(placements))
 	for _, p := range placements {
 		item, ok := s.ItemByUID(p.ItemUID)
-		if !ok || s.IsCollectionBoundItem(item) || item.AssetTier != model.AssetTierAsset {
-			continue
-		}
 		versions := versionsByUID[p.ItemUID]
-		if len(versions) == 0 {
+		if !ok || s.IsCollectionBoundItem(item) || item.AssetTier != model.AssetTierAsset || len(versions) == 0 {
 			continue
 		}
 		latest := versions[len(versions)-1].VersionNum
-		pinned := p.PinnedVersion
-		if pinned < 0 || pinned > latest {
-			pinned = 0
-		}
+		pinned := pick(p.PinnedVersion >= 0 && p.PinnedVersion <= latest, p.PinnedVersion, 0)
 		sourceLabel := ""
 		if m, hasM := s.MountForItem(item); hasM {
 			sourceLabel = m.DisplayName
 		}
-		assetNodes = append(assetNodes, model.AssetTreeNode{
-			ID:            item.UID,
-			ParentID:      p.BranchID,
-			NodeKind:      "asset",
-			Name:          item.Title,
-			AssetKind:     treeAssetKindForItem(item),
-			ItemID:        item.ID,
-			ItemUID:       item.UID,
-			SortOrder:     p.SortOrder,
-			UsageHint:     p.UsageHint,
-			PinnedVersion: pinned,
-			LatestVersion: latest,
-			Offline:       item.FileHealth.Missing,
-			SourceLabel:   sourceLabel,
-			Versions:      versions,
-		})
+		assetNodes = append(assetNodes, model.AssetTreeNode{ID: item.UID, ParentID: p.BranchID, NodeKind: "asset", Name: item.Title, AssetKind: treeAssetKindForItem(item), ItemID: item.ID, ItemUID: item.UID, SortOrder: p.SortOrder, UsageHint: p.UsageHint, PinnedVersion: pinned, LatestVersion: latest, Offline: item.FileHealth.Missing, SourceLabel: sourceLabel, Versions: versions})
 	}
-	out.Nodes = append(out.Nodes, branchNodes...)
-	out.Nodes = append(out.Nodes, assetNodes...)
+	out.Nodes = append(append(out.Nodes, branchNodes...), assetNodes...)
 	return out, nil
 }
 func treeAssetKindForItem(item model.AssetItem) string {
@@ -143,136 +117,89 @@ func treeAssetKindForItem(item model.AssetItem) string {
 		return "note"
 	}
 }
-
-func (s *LibraryStore) CreateTreeBranch(parentID, name string) (model.TreeBranch, error) {
-	if _, err := s.ensureTreeWritable(); err != nil {
-		return model.TreeBranch{}, err
-	}
-	cleanName := strings.TrimSpace(name)
-	if cleanName == "" {
-		return model.TreeBranch{}, fmt.Errorf("分支名称不能为空")
-	}
-	cleanParent := strings.TrimSpace(parentID)
+func (s *LibraryStore) CreateTreeBranch(parentID, name string) (out model.TreeBranch, err error) {
+	defer catchErr(&err)
+	must(s.ensureTreeWritable())
+	cleanName, cleanParent := trim(name), trim(parentID)
+	guardf(cleanName == "", "分支名称不能为空")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if cleanParent != "" {
-		rows, err := s.db.Query(ctx, `SELECT id FROM tree_branches WHERE id = ? LIMIT 1`, cleanParent)
-		if err != nil || len(rows.Values) == 0 {
-			return model.TreeBranch{}, fmt.Errorf("找不到上级分支")
-		}
+		rows, qErr := s.db.Query(ctx, `SELECT id FROM tree_branches WHERE id = ? LIMIT 1`, cleanParent)
+		guardf(qErr != nil || len(rows.Values) == 0, "找不到上级分支")
 	}
 	now := s.nowFn()
-	nowMs := now.UnixMilli()
-	id := "br-" + identity.NewULID(now)
-	var nextOrder int
-	if rows, err := s.db.Query(ctx, `SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tree_branches WHERE parent_id = ?`, cleanParent); err == nil && len(rows.Values) > 0 {
+	nowMs, id, nextOrder := now.UnixMilli(), "br-"+identity.NewULID(now), 0
+	if rows, qErr := s.db.Query(ctx, `SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tree_branches WHERE parent_id = ?`, cleanParent); qErr == nil && len(rows.Values) > 0 {
 		nextOrder = int(rowInt(rows.Values[0], 0))
 	}
-	if _, err := s.db.Execute(ctx, `INSERT INTO tree_branches(id, parent_id, name, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`, id, cleanParent, cleanName, nextOrder, nowMs, nowMs); err != nil {
-		return model.TreeBranch{}, fmt.Errorf("创建分支失败: %w", err)
-	}
-	s.bumpItemRevision("")
-	s.invalidateSearchCache()
+	mustWrap(s.db.Execute(ctx, `INSERT INTO tree_branches(id, parent_id, name, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`, id, cleanParent, cleanName, nextOrder, nowMs, nowMs))("创建分支失败")
+	s.touchTree("")
 	return model.TreeBranch{ID: id, ParentID: cleanParent, Name: cleanName, SortOrder: nextOrder, CreatedAt: now, UpdatedAt: now}, nil
 }
-
-func (s *LibraryStore) RenameTreeBranch(id, name string) error {
-	if _, err := s.ensureTreeWritable(); err != nil {
-		return err
-	}
-	cleanID, cleanName := strings.TrimSpace(id), strings.TrimSpace(name)
-	if cleanID == "" || cleanName == "" {
-		return fmt.Errorf("分支标识或名称不能为空")
-	}
+func (s *LibraryStore) RenameTreeBranch(id, name string) (err error) {
+	defer catchErr(&err)
+	must(s.ensureTreeWritable())
+	cleanID, cleanName := trim(id), trim(name)
+	guardf(cleanID == "" || cleanName == "", "分支标识或名称不能为空")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	res, err := s.db.Execute(ctx, `UPDATE tree_branches SET name = ?, updated_at = ? WHERE id = ?`, cleanName, s.nowFn().UnixMilli(), cleanID)
-	if err != nil {
-		return fmt.Errorf("重命名分支失败: %w", err)
-	}
-	if res.Changes == 0 {
-		return fmt.Errorf("找不到目标分支")
-	}
-	s.bumpItemRevision("")
-	s.invalidateSearchCache()
+	res := mustWrap(s.db.Execute(ctx, `UPDATE tree_branches SET name = ?, updated_at = ? WHERE id = ?`, cleanName, s.nowFn().UnixMilli(), cleanID))("重命名分支失败")
+	guardf(res.Changes == 0, "找不到目标分支")
+	s.touchTree("")
 	return nil
 }
-
-func (s *LibraryStore) DeleteTreeBranch(id string) error {
-	if _, err := s.ensureTreeWritable(); err != nil {
-		return err
-	}
-	cleanID := strings.TrimSpace(id)
-	if cleanID == "" {
-		return fmt.Errorf("分支标识不能为空")
-	}
+func (s *LibraryStore) DeleteTreeBranch(id string) (err error) {
+	defer catchErr(&err)
+	must(s.ensureTreeWritable())
+	cleanID := trim(id)
+	guardf(cleanID == "", "分支标识不能为空")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	rows, err := s.db.Query(ctx, `SELECT parent_id FROM tree_branches WHERE id = ? LIMIT 1`, cleanID)
-	if err != nil || len(rows.Values) == 0 {
-		return fmt.Errorf("找不到目标分支")
-	}
-	parentID := rowStr(rows.Values[0], 0)
-	nowMs := s.nowFn().UnixMilli()
-	stmts := []sqlite.Statement{
+	rows, qErr := s.db.Query(ctx, `SELECT parent_id FROM tree_branches WHERE id = ? LIMIT 1`, cleanID)
+	guardf(qErr != nil || len(rows.Values) == 0, "找不到目标分支")
+	parentID, nowMs := rowStr(rows.Values[0], 0), s.nowFn().UnixMilli()
+	mustWrap(s.db.Transaction(ctx, []sqlite.Statement{
 		stmt(`UPDATE tree_branches SET parent_id = ?, updated_at = ? WHERE parent_id = ?`, parentID, nowMs, cleanID),
 		stmt(`UPDATE tree_placements SET branch_id = ?, updated_at = ? WHERE branch_id = ?`, parentID, nowMs, cleanID),
 		stmt(`DELETE FROM tree_branches WHERE id = ?`, cleanID),
-	}
-	if _, err := s.db.Transaction(ctx, stmts); err != nil {
-		return fmt.Errorf("删除分支失败: %w", err)
-	}
-	s.bumpItemRevision("")
-	s.invalidateSearchCache()
+	}))("删除分支失败")
+	s.touchTree("")
 	return nil
 }
-
-func (s *LibraryStore) MoveTreeNode(id, targetParentID, beforeID string) error {
-	if _, err := s.ensureTreeWritable(); err != nil {
-		return err
-	}
-	cleanID, cleanParent, cleanBefore := strings.TrimSpace(id), strings.TrimSpace(targetParentID), strings.TrimSpace(beforeID)
-	if cleanID == "" {
-		return fmt.Errorf("节点标识不能为空")
-	}
+func (s *LibraryStore) MoveTreeNode(id, targetParentID, beforeID string) (err error) {
+	defer catchErr(&err)
+	must(s.ensureTreeWritable())
+	cleanID, cleanParent, cleanBefore := trim(id), trim(targetParentID), trim(beforeID)
+	guardf(cleanID == "", "节点标识不能为空")
 	if cleanID == cleanBefore {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	bRows, err := s.db.Query(ctx, `SELECT id, parent_id, sort_order FROM tree_branches ORDER BY sort_order ASC, id ASC`)
-	if err != nil {
-		return fmt.Errorf("读取分支结构失败: %w", err)
-	}
+	bRows := mustWrap(s.db.Query(ctx, `SELECT id, parent_id, sort_order FROM tree_branches ORDER BY sort_order ASC, id ASC`))("读取分支结构失败")
 	branchParent := map[string]string{}
 	for _, r := range bRows.Values {
 		branchParent[rowStr(r, 0)] = rowStr(r, 1)
 	}
 	if cleanParent != "" {
-		if _, ok := branchParent[cleanParent]; !ok {
-			return fmt.Errorf("目标分支不存在")
-		}
+		_, ok := branchParent[cleanParent]
+		guardf(!ok, "目标分支不存在")
 	}
 	_, isBranch := branchParent[cleanID]
 	if isBranch {
 		for p := cleanParent; p != ""; p = branchParent[p] {
-			if p == cleanID {
-				return fmt.Errorf("不能将分支移动到自身或其子分支下")
-			}
+			guardf(p == cleanID, "不能将分支移动到自身或其子分支下")
 		}
 	}
-	pRows, err := s.db.Query(ctx, `SELECT item_uid, branch_id, sort_order FROM tree_placements WHERE retired = 0 ORDER BY sort_order ASC, item_uid ASC`)
-	if err != nil {
-		return fmt.Errorf("读取节点顺序失败: %w", err)
-	}
+	pRows := mustWrap(s.db.Query(ctx, `SELECT item_uid, branch_id, sort_order FROM tree_placements WHERE retired = 0 ORDER BY sort_order ASC, item_uid ASC`))("读取节点顺序失败")
 	placementBranch := map[string]string{}
 	for _, r := range pRows.Values {
 		placementBranch[rowStr(r, 0)] = rowStr(r, 1)
 	}
 	if !isBranch {
-		if _, ok := placementBranch[cleanID]; !ok {
-			return fmt.Errorf("找不到目标资产节点")
-		}
+		_, ok := placementBranch[cleanID]
+		guardf(!ok, "找不到目标资产节点")
 	}
 	type sibling struct {
 		id       string
@@ -280,15 +207,13 @@ func (s *LibraryStore) MoveTreeNode(id, targetParentID, beforeID string) error {
 	}
 	var siblings []sibling
 	for _, r := range bRows.Values {
-		bid, bp := rowStr(r, 0), rowStr(r, 1)
-		if bp == cleanParent && bid != cleanID {
-			siblings = append(siblings, sibling{id: bid, isBranch: true})
+		if bid, bp := rowStr(r, 0), rowStr(r, 1); bp == cleanParent && bid != cleanID {
+			siblings = append(siblings, sibling{bid, true})
 		}
 	}
 	for _, r := range pRows.Values {
-		uid, bp := rowStr(r, 0), rowStr(r, 1)
-		if bp == cleanParent && uid != cleanID {
-			siblings = append(siblings, sibling{id: uid, isBranch: false})
+		if uid, bp := rowStr(r, 0), rowStr(r, 1); bp == cleanParent && uid != cleanID {
+			siblings = append(siblings, sibling{uid, false})
 		}
 	}
 	insertAt := len(siblings)
@@ -300,211 +225,136 @@ func (s *LibraryStore) MoveTreeNode(id, targetParentID, beforeID string) error {
 			}
 		}
 	}
-	moving := sibling{id: cleanID, isBranch: isBranch}
-	reordered := make([]sibling, 0, len(siblings)+1)
-	reordered = append(reordered, siblings[:insertAt]...)
-	reordered = append(reordered, moving)
-	reordered = append(reordered, siblings[insertAt:]...)
-	nowMs := s.nowFn().UnixMilli()
-	stmts := make([]sqlite.Statement, 0, len(reordered))
+	reordered := append(append(append(make([]sibling, 0, len(siblings)+1), siblings[:insertAt]...), sibling{cleanID, isBranch}), siblings[insertAt:]...)
+	nowMs, stmts := s.nowFn().UnixMilli(), make([]sqlite.Statement, len(reordered))
 	for i, sib := range reordered {
-		if sib.isBranch {
-			stmts = append(stmts, stmt(`UPDATE tree_branches SET parent_id = ?, sort_order = ?, updated_at = ? WHERE id = ?`, cleanParent, i, nowMs, sib.id))
-		} else {
-			stmts = append(stmts, stmt(`UPDATE tree_placements SET branch_id = ?, sort_order = ?, updated_at = ? WHERE item_uid = ?`, cleanParent, i, nowMs, sib.id))
-		}
+		stmts[i] = pick(sib.isBranch,
+			stmt(`UPDATE tree_branches SET parent_id = ?, sort_order = ?, updated_at = ? WHERE id = ?`, cleanParent, i, nowMs, sib.id),
+			stmt(`UPDATE tree_placements SET branch_id = ?, sort_order = ?, updated_at = ? WHERE item_uid = ?`, cleanParent, i, nowMs, sib.id))
 	}
-	if _, err := s.db.Transaction(ctx, stmts); err != nil {
-		return fmt.Errorf("更新资产树位置失败: %w", err)
-	}
-	s.bumpItemRevision("")
-	s.invalidateSearchCache()
+	mustWrap(s.db.Transaction(ctx, stmts))("更新资产树位置失败")
+	s.touchTree("")
 	return nil
 }
-
-func (s *LibraryStore) CurateAsset(itemIDOrUID, branchID, usageHint, note string) (model.AssetVersion, error) {
-	loc, err := s.ensureTreeWritable()
-	if err != nil {
-		return model.AssetVersion{}, err
-	}
+func (s *LibraryStore) CurateAsset(itemIDOrUID, branchID, usageHint, note string) (version model.AssetVersion, err error) {
+	defer catchErr(&err)
+	loc := must(s.ensureTreeWritable())
 	item, ok := s.resolveTreeItem(itemIDOrUID)
-	if !ok {
-		return model.AssetVersion{}, fmt.Errorf("找不到要精选的条目")
-	}
-	if s.IsCollectionBoundItem(item) {
-		return model.AssetVersion{}, fmt.Errorf("收藏帖请先「转存为资产」生成独立副本，再精选上树")
-	}
-	cleanBranch := strings.TrimSpace(branchID)
+	guardf(!ok, "找不到要精选的条目")
+	guardf(s.IsCollectionBoundItem(item), "收藏帖请先「转存为资产」生成独立副本，再精选上树")
+	cleanBranch := trim(branchID)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if cleanBranch != "" {
-		rows, err := s.db.Query(ctx, `SELECT id FROM tree_branches WHERE id = ? LIMIT 1`, cleanBranch)
-		if err != nil || len(rows.Values) == 0 {
-			return model.AssetVersion{}, fmt.Errorf("目标分支不存在")
-		}
+		rows, qErr := s.db.Query(ctx, `SELECT id FROM tree_branches WHERE id = ? LIMIT 1`, cleanBranch)
+		guardf(qErr != nil || len(rows.Values) == 0, "目标分支不存在")
 	}
-	existingRows, err := s.db.Query(ctx, `SELECT version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at FROM asset_versions WHERE item_uid = ? ORDER BY version_num DESC LIMIT 1`, item.UID)
-	if err != nil {
-		return model.AssetVersion{}, fmt.Errorf("查询资产历史版本失败: %w", err)
-	}
+	existingRows := mustWrap(s.db.Query(ctx, `SELECT version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at FROM asset_versions WHERE item_uid = ? ORDER BY version_num DESC LIMIT 1`, item.UID))("查询资产历史版本失败")
 	now := s.nowFn()
 	nowMs := now.UnixMilli()
-	var version model.AssetVersion
 	var stmts []sqlite.Statement
 	if len(existingRows.Values) > 0 {
-		r := existingRows.Values[0]
-		version = model.AssetVersion{ItemUID: item.UID, VersionNum: int(rowInt(r, 0)), SnapshotSHA: rowStr(r, 1), ContentKind: rowStr(r, 2), ByteSize: rowInt(r, 3), Note: rowStr(r, 4), MimeType: rowStr(r, 5), Ext: rowStr(r, 6), CreatedAt: time.UnixMilli(rowInt(r, 7))}
+		version = scanAssetVersionRow(existingRows.Values[0], item.UID)
 	} else {
 		sha, size, contentKind, mimeType, ext, snapErr := s.captureItemSnapshot(loc, item, "")
-		if snapErr != nil {
-			return model.AssetVersion{}, snapErr
-		}
-		version = model.AssetVersion{ItemUID: item.UID, VersionNum: 1, SnapshotSHA: sha, ContentKind: contentKind, ByteSize: size, Note: strings.TrimSpace(note), MimeType: mimeType, Ext: ext, CreatedAt: now}
+		check(snapErr)
+		version = model.AssetVersion{ItemUID: item.UID, VersionNum: 1, SnapshotSHA: sha, ContentKind: contentKind, ByteSize: size, Note: trim(note), MimeType: mimeType, Ext: ext, CreatedAt: now}
 		stmts = append(stmts, stmt(`INSERT INTO asset_versions(item_uid, version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)`, item.UID, sha, contentKind, size, version.Note, mimeType, ext, nowMs))
 	}
-	var nextOrder int
-	if rows, err := s.db.Query(ctx, `SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tree_placements WHERE branch_id = ? AND retired = 0`, cleanBranch); err == nil && len(rows.Values) > 0 {
+	nextOrder := 0
+	if rows, qErr := s.db.Query(ctx, `SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tree_placements WHERE branch_id = ? AND retired = 0`, cleanBranch); qErr == nil && len(rows.Values) > 0 {
 		nextOrder = int(rowInt(rows.Values[0], 0))
 	}
 	stmts = append(stmts,
-		stmt(`INSERT INTO tree_placements(item_uid, branch_id, sort_order, usage_hint, pinned_version, retired, updated_at) VALUES (?, ?, ?, ?, NULL, 0, ?) ON CONFLICT(item_uid) DO UPDATE SET branch_id = excluded.branch_id, usage_hint = CASE WHEN excluded.usage_hint != '' THEN excluded.usage_hint ELSE tree_placements.usage_hint END, retired = 0, updated_at = excluded.updated_at`, item.UID, cleanBranch, nextOrder, strings.TrimSpace(usageHint), nowMs),
+		stmt(`INSERT INTO tree_placements(item_uid, branch_id, sort_order, usage_hint, pinned_version, retired, updated_at) VALUES (?, ?, ?, ?, NULL, 0, ?) ON CONFLICT(item_uid) DO UPDATE SET branch_id = excluded.branch_id, usage_hint = CASE WHEN excluded.usage_hint != '' THEN excluded.usage_hint ELSE tree_placements.usage_hint END, retired = 0, updated_at = excluded.updated_at`, item.UID, cleanBranch, nextOrder, trim(usageHint), nowMs),
 		stmt(`UPDATE items SET asset_tier = 'asset', tier_locked = 1, updated_at = ? WHERE id = ?`, nowMs, itemDBID(item)),
 	)
-	if _, err := s.db.Transaction(ctx, stmts); err != nil {
-		return model.AssetVersion{}, fmt.Errorf("精选上树失败: %w", err)
-	}
+	mustWrap(s.db.Transaction(ctx, stmts))("精选上树失败")
 	_ = s.reloadItemsFromDB()
-	s.bumpItemRevision(item.ID)
-	s.invalidateSearchCache()
+	s.touchTree(item.ID)
 	return version, nil
 }
-
-func (s *LibraryStore) CommitAssetVersion(itemIDOrUID, textContent, note string) (model.AssetVersion, error) {
-	loc, err := s.ensureTreeWritable()
-	if err != nil {
-		return model.AssetVersion{}, err
-	}
+func (s *LibraryStore) CommitAssetVersion(itemIDOrUID, textContent, note string) (out model.AssetVersion, err error) {
+	defer catchErr(&err)
+	loc := must(s.ensureTreeWritable())
 	item, ok := s.resolveTreeItem(itemIDOrUID)
-	if !ok {
-		return model.AssetVersion{}, fmt.Errorf("找不到目标资产")
-	}
-	if s.IsCollectionBoundItem(item) {
-		return model.AssetVersion{}, fmt.Errorf("收藏帖不可直接提交资产版本")
-	}
-	sha, size, contentKind, mimeType, ext, err := s.captureItemSnapshot(loc, item, textContent)
-	if err != nil {
-		return model.AssetVersion{}, err
-	}
+	guardf(!ok, "找不到目标资产")
+	guardf(s.IsCollectionBoundItem(item), "收藏帖不可直接提交资产版本")
+	sha, size, contentKind, mimeType, ext, snapErr := s.captureItemSnapshot(loc, item, textContent)
+	check(snapErr)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	rows, err := s.db.Query(ctx, `SELECT COALESCE(MAX(version_num), 0) + 1 FROM asset_versions WHERE item_uid = ?`, item.UID)
-	if err != nil || len(rows.Values) == 0 {
-		return model.AssetVersion{}, fmt.Errorf("读取当前版本号失败: %w", err)
-	}
-	nextVer := int(rowInt(rows.Values[0], 0))
-	if nextVer < 1 {
-		nextVer = 1
-	}
+	rows := mustWrap(s.db.Query(ctx, `SELECT COALESCE(MAX(version_num), 0) + 1 FROM asset_versions WHERE item_uid = ?`, item.UID))("读取当前版本号失败")
+	guardf(len(rows.Values) == 0, "读取当前版本号失败")
+	nextVer := max(1, int(rowInt(rows.Values[0], 0)))
 	now := s.nowFn()
-	nowMs := now.UnixMilli()
-	cleanNote := strings.TrimSpace(note)
-	stmts := []sqlite.Statement{
+	nowMs, cleanNote := now.UnixMilli(), trim(note)
+	mustWrap(s.db.Transaction(ctx, []sqlite.Statement{
 		stmt(`INSERT INTO asset_versions(item_uid, version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, item.UID, nextVer, sha, contentKind, size, cleanNote, mimeType, ext, nowMs),
 		stmt(`INSERT INTO tree_placements(item_uid, branch_id, sort_order, usage_hint, pinned_version, retired, updated_at) VALUES (?, '', 0, '', NULL, 0, ?) ON CONFLICT(item_uid) DO UPDATE SET retired = 0, updated_at = excluded.updated_at`, item.UID, nowMs),
 		stmt(`UPDATE items SET asset_tier = 'asset', tier_locked = 1, updated_at = ? WHERE id = ?`, nowMs, itemDBID(item)),
-	}
-	if _, err := s.db.Transaction(ctx, stmts); err != nil {
-		return model.AssetVersion{}, fmt.Errorf("保存新版本失败: %w", err)
-	}
+	}))("保存新版本失败")
 	_ = s.reloadItemsFromDB()
-	s.bumpItemRevision(item.ID)
-	s.invalidateSearchCache()
+	s.touchTree(item.ID)
 	return model.AssetVersion{ItemUID: item.UID, VersionNum: nextVer, SnapshotSHA: sha, ContentKind: contentKind, ByteSize: size, Note: cleanNote, MimeType: mimeType, Ext: ext, CreatedAt: now}, nil
 }
-
-func (s *LibraryStore) SetAssetPinnedVersion(itemIDOrUID string, versionNum int) error {
-	if _, err := s.ensureTreeWritable(); err != nil {
-		return err
-	}
+func (s *LibraryStore) SetAssetPinnedVersion(itemIDOrUID string, versionNum int) (err error) {
+	defer catchErr(&err)
+	must(s.ensureTreeWritable())
 	item, ok := s.resolveTreeItem(itemIDOrUID)
-	if !ok {
-		return fmt.Errorf("找不到目标资产")
-	}
+	guardf(!ok, "找不到目标资产")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var pinArg any
 	if versionNum > 0 {
-		rows, err := s.db.Query(ctx, `SELECT 1 FROM asset_versions WHERE item_uid = ? AND version_num = ? LIMIT 1`, item.UID, versionNum)
-		if err != nil || len(rows.Values) == 0 {
-			return fmt.Errorf("找不到目标版本 V%d", versionNum)
-		}
+		rows, qErr := s.db.Query(ctx, `SELECT 1 FROM asset_versions WHERE item_uid = ? AND version_num = ? LIMIT 1`, item.UID, versionNum)
+		guardf(qErr != nil || len(rows.Values) == 0, "找不到目标版本 V%d", versionNum)
 		pinArg = versionNum
 	}
-	res, err := s.db.Execute(ctx, `UPDATE tree_placements SET pinned_version = ?, updated_at = ? WHERE item_uid = ?`, pinArg, s.nowFn().UnixMilli(), item.UID)
-	if err != nil {
-		return fmt.Errorf("更新展示版本失败: %w", err)
-	}
-	if res.Changes == 0 {
-		return fmt.Errorf("该条目尚未加入资产树")
-	}
-	s.bumpItemRevision(item.ID)
-	s.invalidateSearchCache()
+	res := mustWrap(s.db.Execute(ctx, `UPDATE tree_placements SET pinned_version = ?, updated_at = ? WHERE item_uid = ?`, pinArg, s.nowFn().UnixMilli(), item.UID))("更新展示版本失败")
+	guardf(res.Changes == 0, "该条目尚未加入资产树")
+	s.touchTree(item.ID)
 	return nil
 }
-
-func (s *LibraryStore) RetireTreeAsset(itemIDOrUID string) error {
-	if _, err := s.ensureTreeWritable(); err != nil {
-		return err
-	}
+func (s *LibraryStore) RetireTreeAsset(itemIDOrUID string) (err error) {
+	defer catchErr(&err)
+	must(s.ensureTreeWritable())
 	item, ok := s.resolveTreeItem(itemIDOrUID)
-	if !ok {
-		return fmt.Errorf("找不到目标资产")
-	}
+	guardf(!ok, "找不到目标资产")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	nowMs := s.nowFn().UnixMilli()
-	stmts := []sqlite.Statement{
+	mustWrap(s.db.Transaction(ctx, []sqlite.Statement{
 		stmt(`UPDATE tree_placements SET retired = 1, updated_at = ? WHERE item_uid = ?`, nowMs, item.UID),
 		stmt(`UPDATE items SET asset_tier = 'source', tier_locked = 0, updated_at = ? WHERE id = ?`, nowMs, itemDBID(item)),
-	}
-	if _, err := s.db.Transaction(ctx, stmts); err != nil {
-		return fmt.Errorf("取消精选失败: %w", err)
-	}
+	}))("取消精选失败")
 	_ = s.reloadItemsFromDB()
-	s.bumpItemRevision(item.ID)
-	s.invalidateSearchCache()
+	s.touchTree(item.ID)
 	return nil
 }
-
-func (s *LibraryStore) GetAssetVersions(itemIDOrUID string) ([]model.AssetVersion, int, error) {
+func (s *LibraryStore) GetAssetVersions(itemIDOrUID string) (out []model.AssetVersion, pinned int, err error) {
+	defer catchErr(&err)
 	if s == nil || s.db == nil {
 		return nil, 0, nil
 	}
 	item, ok := s.resolveTreeItem(itemIDOrUID)
-	if !ok {
-		return nil, 0, fmt.Errorf("找不到目标条目")
-	}
+	guardf(!ok, "找不到目标条目")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if !s.hasAssetTreeTables(ctx) {
 		return nil, 0, nil
 	}
-	pinned := 0
-	if rows, err := s.db.Query(ctx, `SELECT COALESCE(pinned_version, 0) FROM tree_placements WHERE item_uid = ? LIMIT 1`, item.UID); err == nil && len(rows.Values) > 0 {
+	if rows, qErr := s.db.Query(ctx, `SELECT COALESCE(pinned_version, 0) FROM tree_placements WHERE item_uid = ? LIMIT 1`, item.UID); qErr == nil && len(rows.Values) > 0 {
 		pinned = int(rowInt(rows.Values[0], 0))
 	}
-	vRows, err := s.db.Query(ctx, `SELECT item_uid, version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at FROM asset_versions WHERE item_uid = ? ORDER BY version_num ASC`, item.UID)
-	if err != nil {
-		return nil, 0, fmt.Errorf("读取资产版本失败: %w", err)
-	}
-	out := make([]model.AssetVersion, 0, len(vRows.Values))
+	vRows := mustWrap(s.db.Query(ctx, `SELECT item_uid, version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at FROM asset_versions WHERE item_uid = ? ORDER BY version_num ASC`, item.UID))("读取资产版本失败")
+	out = make([]model.AssetVersion, 0, len(vRows.Values))
 	for _, row := range vRows.Values {
-		out = append(out, model.AssetVersion{ItemUID: rowStr(row, 0), VersionNum: int(rowInt(row, 1)), SnapshotSHA: rowStr(row, 2), ContentKind: rowStr(row, 3), ByteSize: rowInt(row, 4), Note: rowStr(row, 5), MimeType: rowStr(row, 6), Ext: rowStr(row, 7), CreatedAt: time.UnixMilli(rowInt(row, 8))})
+		out = append(out, scanAssetVersionRow(row, ""))
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].VersionNum < out[j].VersionNum })
 	return out, pinned, nil
 }
-
 func (s *LibraryStore) ReadAssetVersionText(itemIDOrUID string, versionNum int) (model.AssetVersion, string, error) {
 	if s == nil || s.db == nil || s.CurrentLocation == nil {
 		return model.AssetVersion{}, "", fmt.Errorf("资产库未就绪")
@@ -516,14 +366,7 @@ func (s *LibraryStore) ReadAssetVersionText(itemIDOrUID string, versionNum int) 
 	if len(versions) == 0 {
 		return model.AssetVersion{}, "", fmt.Errorf("该资产暂无版本切片")
 	}
-	targetNum := versionNum
-	if targetNum <= 0 {
-		if pinned > 0 {
-			targetNum = pinned
-		} else {
-			targetNum = versions[len(versions)-1].VersionNum
-		}
-	}
+	targetNum := pick(versionNum > 0, versionNum, pick(pinned > 0, pinned, versions[len(versions)-1].VersionNum))
 	var chosen *model.AssetVersion
 	for i := range versions {
 		if versions[i].VersionNum == targetNum {
@@ -538,15 +381,11 @@ func (s *LibraryStore) ReadAssetVersionText(itemIDOrUID string, versionNum int) 
 		return *chosen, "", nil
 	}
 	data, err := libfs.ReadSnapshotBytes(*s.CurrentLocation, chosen.SnapshotSHA)
-	if err != nil {
+	if err != nil || !utf8.Valid(data) {
 		return *chosen, "", err
-	}
-	if !utf8.Valid(data) {
-		return *chosen, "", nil
 	}
 	return *chosen, string(data), nil
 }
-
 func (s *LibraryStore) SnapshotPathBySHA(sha string) (string, string, bool) {
 	if s == nil || s.CurrentLocation == nil {
 		return "", "", false
@@ -569,35 +408,20 @@ func (s *LibraryStore) captureItemSnapshot(loc libfs.LibraryLocation, item model
 		sha, size, err = libfs.WriteSnapshotBytes(loc, []byte(overrideText))
 		return sha, size, "text", "text/plain; charset=utf-8", ".txt", err
 	}
-	absPath := s.ItemAbsPath(item)
-	ext = strings.ToLower(strings.TrimSpace(item.Ext))
+	absPath, ext := s.ItemAbsPath(item), strings.ToLower(trim(item.Ext))
 	if absPath != "" && !item.FileHealth.Missing {
-		if item.Kind == model.AssetKindImage {
-			sha, size, err = libfs.WriteSnapshotFromFile(loc, absPath)
-			mt := mime.TypeByExtension(ext)
-			if mt == "" {
-				mt = "image/png"
-			}
-			return sha, size, "image", mt, ext, err
-		}
 		sha, size, err = libfs.WriteSnapshotFromFile(loc, absPath)
-		kind := "file"
-		if item.Kind == model.AssetKindText || item.Kind == model.AssetKindNote || item.Kind == model.AssetKindCode || ext == ".md" || ext == ".txt" {
-			kind = "text"
-		}
 		mt := mime.TypeByExtension(ext)
+		if item.Kind == model.AssetKindImage {
+			return sha, size, "image", firstNonEmpty(mt, "image/png"), ext, err
+		}
+		kind := pick(item.Kind == model.AssetKindText || item.Kind == model.AssetKindNote || item.Kind == model.AssetKindCode || ext == ".md" || ext == ".txt", "text", "file")
 		if mt == "" && kind == "text" {
 			mt = "text/plain; charset=utf-8"
 		}
 		return sha, size, kind, mt, ext, err
 	}
-	body := strings.TrimSpace(item.Note)
-	if body == "" {
-		body = strings.TrimSpace(item.SourceURL)
-	}
-	if body == "" {
-		body = strings.TrimSpace(item.Title)
-	}
+	body := firstNonEmpty(trim(item.Note), trim(item.SourceURL), trim(item.Title))
 	if body == "" {
 		return "", 0, "", "", "", fmt.Errorf("条目内容为空且原文件不可用，无法创建 V1 快照")
 	}
@@ -617,29 +441,20 @@ func (s *LibraryStore) CanEditItemText(item model.AssetItem) bool {
 	}
 	return !s.hubMode && s.CurrentLocation != nil
 }
-func (s *LibraryStore) workbenchMountWritable(mountUID string) (model.Mount, error) {
-	if err := s.requireDBWritable("执行文件夹操作"); err != nil {
-		return model.Mount{}, err
-	}
+func (s *LibraryStore) workbenchMountWritable(mountUID string) (m model.Mount, err error) {
+	defer catchErr(&err)
+	check(s.requireDBWritable("执行文件夹操作"))
 	m, ok := s.MountByUID(mountUID)
-	if !ok {
-		return model.Mount{}, fmt.Errorf("找不到挂载文件夹: %s", mountUID)
-	}
-	if m.State != model.MountStateOnline || !m.Capability.CanWrite() {
-		return model.Mount{}, fmt.Errorf("文件夹「%s」离线或只读保护，无法执行文件夹操作", m.DisplayName)
-	}
+	guardf(!ok, "找不到挂载文件夹: %s", mountUID)
+	guardf(m.State != model.MountStateOnline || !m.Capability.CanWrite(), "文件夹「%s」离线或只读保护，无法执行文件夹操作", m.DisplayName)
 	return m, nil
 }
-func (s *LibraryStore) checkWorkbenchItemWritable(item model.AssetItem) error {
-	if err := s.requireDBWritable("编辑文件"); err != nil {
-		return err
-	}
-	if item.RelativePath == "" || item.Space == model.ItemSpaceCollection {
-		return fmt.Errorf("该条目不是挂载空间内的文件，无法编辑")
-	}
-	if m, ok := s.MountForItem(item); !ok || m.State != model.MountStateOnline || !m.Capability.CanWrite() {
-		return fmt.Errorf("条目所属文件夹缺失、离线或只读保护，编辑操作已拦截")
-	}
+func (s *LibraryStore) checkWorkbenchItemWritable(item model.AssetItem) (err error) {
+	defer catchErr(&err)
+	check(s.requireDBWritable("编辑文件"))
+	guardf(item.RelativePath == "" || item.Space == model.ItemSpaceCollection, "该条目不是挂载空间内的文件，无法编辑")
+	m, ok := s.MountForItem(item)
+	guardf(!ok || m.State != model.MountStateOnline || !m.Capability.CanWrite(), "条目所属文件夹缺失、离线或只读保护，编辑操作已拦截")
 	return nil
 }
 func (s *LibraryStore) itemByMountRelPath(mountID int64, relPath string) (model.AssetItem, bool) {
@@ -717,7 +532,7 @@ func (s *LibraryStore) indexNewMountFile(mountID int64, relPath, absPath, explic
 	}
 	fileBase := filepath.Base(absPath)
 	ext := filepath.Ext(fileBase)
-	kind, title := model.AssetKindFromFileExt(ext), firstNonEmpty(strings.TrimSpace(explicitTitle), strings.TrimSuffix(fileBase, ext), fileBase)
+	kind, title := model.AssetKindFromFileExt(ext), firstNonEmpty(trim(explicitTitle), strings.TrimSuffix(fileBase, ext), fileBase)
 	body, err := editableBodyForKind(kind, absPath)
 	if err != nil {
 		_ = removeFile()
@@ -736,51 +551,41 @@ func (s *LibraryStore) indexNewMountFile(mountID int64, relPath, absPath, explic
 	}
 	return saved, nil
 }
-func (s *LibraryStore) createAuthoredFile(spec authoredFileSpec) (model.AssetItem, error) {
+func (s *LibraryStore) createAuthoredFile(spec authoredFileSpec) (saved model.AssetItem, err error) {
+	defer catchErr(&err)
 	sources := make([]model.AssetItem, 0, len(spec.sourceUIDs))
 	for _, uid := range spec.sourceUIDs {
 		src, ok := s.ItemByUID(uid)
-		if !ok {
-			return model.AssetItem{}, fmt.Errorf("找不到来源资料（或已删除），无法记录血缘: %s", uid)
-		}
+		guardf(!ok, "找不到来源资料（或已删除），无法记录血缘: %s", uid)
 		sources = append(sources, src)
 	}
-	finalRelPath, absPath, err := libfs.CreateNewFileInMount(spec.mount.RootPath, spec.relDir, spec.fileName, []byte(spec.content))
-	if err != nil {
-		return model.AssetItem{}, err
-	}
-	expectedRel := spec.fileName
-	if strings.TrimSpace(spec.relDir) != "" {
-		expectedRel = path.Join(path.Clean(spec.relDir), spec.fileName)
-	}
+	finalRelPath, absPath, cErr := libfs.CreateNewFileInMount(spec.mount.RootPath, spec.relDir, spec.fileName, []byte(spec.content))
+	check(cErr)
+	expectedRel := pick(trim(spec.relDir) != "", path.Join(path.Clean(spec.relDir), spec.fileName), spec.fileName)
 	if spec.exactName && finalRelPath != expectedRel {
 		_ = os.Remove(absPath)
-		return model.AssetItem{}, fmt.Errorf("目标文件已存在（同名文件占用了该路径），请刷新后重试: %s", expectedRel)
+		failf("目标文件已存在（同名文件占用了该路径），请刷新后重试: %s", expectedRel)
 	}
-	inserted, err := s.indexNewMountFile(spec.mount.ID, finalRelPath, absPath, spec.title, "", spec.mount.DefaultTier.DefaultTierForAuthoredFile(), false, true)
-	if err != nil {
-		return model.AssetItem{}, err
-	}
+	inserted := must(s.indexNewMountFile(spec.mount.ID, finalRelPath, absPath, spec.title, "", spec.mount.DefaultTier.DefaultTierForAuthoredFile(), false, true))
 	for _, src := range sources {
-		if err := s.AddItemRelation(inserted.UID, src.UID, model.RelationDerivedFrom); err != nil {
+		if rErr := s.AddItemRelation(inserted.UID, src.UID, model.RelationDerivedFrom); rErr != nil {
 			ctx, cancel := dbCtx()
 			rbErr := s.rollbackAuthoredFile(ctx, s.newDBStore(), inserted, absPath)
 			cancel()
 			if rbErr != nil {
-				return model.AssetItem{}, fmt.Errorf("写入血缘关联失败: %w（回滚失败: %v）", err, rbErr)
+				return model.AssetItem{}, fmt.Errorf("写入血缘关联失败: %w（回滚失败: %v）", rErr, rbErr)
 			}
-			return model.AssetItem{}, fmt.Errorf("写入血缘关联失败: %w", err)
+			return model.AssetItem{}, fmt.Errorf("写入血缘关联失败: %w", rErr)
 		}
 	}
-	if err := s.reloadItemsFromDB(); err != nil {
-		return inserted, err
+	if rErr := s.reloadItemsFromDB(); rErr != nil {
+		return inserted, rErr
 	}
 	saved, ok := s.ItemByID(inserted.ID)
 	if !ok {
 		return inserted, fmt.Errorf("新建文件已落库但内存索引未刷新: %s", inserted.ID)
 	}
-	s.bumpItemRevision(saved.ID)
-	s.invalidateSearchCache()
+	s.touchTree(saved.ID)
 	return saved, nil
 }
 func (s *LibraryStore) rollbackAuthoredFile(ctx context.Context, ds *dbStore, inserted model.AssetItem, absPath string) error {
@@ -810,16 +615,12 @@ func (s *LibraryStore) CreateMountMarkdown(mountUID, relDir, title, initialConte
 		return model.AssetItem{}, err
 	}
 	fileName, stem := markdownFileNameFor(title)
-	if initialContent == "" {
-		initialContent = fmt.Sprintf("# %s\n\n", stem)
-	}
-	return s.createAuthoredFile(authoredFileSpec{m, relDir, fileName, stem, initialContent, sourceUIDs, false})
+	return s.createAuthoredFile(authoredFileSpec{m, relDir, fileName, stem, firstNonEmpty(initialContent, fmt.Sprintf("# %s\n\n", stem)), sourceUIDs, false})
 }
-func (s *LibraryStore) OpenOrCreateJournalToday(mountUID string, now time.Time) (model.AssetItem, bool, error) {
+func (s *LibraryStore) OpenOrCreateJournalToday(mountUID string, now time.Time) (out model.AssetItem, created bool, err error) {
+	defer catchErr(&err)
 	m, ok := s.MountByUID(mountUID)
-	if !ok || m.State == model.MountStateRemoved {
-		return model.AssetItem{}, false, fmt.Errorf("找不到挂载文件夹: %s", mountUID)
-	}
+	guardf(!ok || m.State == model.MountStateRemoved, "找不到挂载文件夹: %s", mountUID)
 	if now.IsZero() {
 		now = s.triageNow()
 	}
@@ -830,236 +631,147 @@ func (s *LibraryStore) OpenOrCreateJournalToday(mountUID string, now time.Time) 
 		return existing, false, nil
 	}
 	if _, statErr := os.Lstat(filepath.Join(m.RootPath, filepath.FromSlash(relPath))); statErr == nil {
-		if _, err := s.ReconcileMount(mountUID); err != nil {
-			return model.AssetItem{}, false, fmt.Errorf("索引已有日记文件失败: %w", err)
-		}
+		mustWrap(s.ReconcileMount(mountUID))("索引已有日记文件失败")
 		if existing, found := s.itemByMountRelPath(m.ID, relPath); found {
 			return existing, false, nil
 		}
-		return model.AssetItem{}, false, fmt.Errorf("已有日记文件但未能入库（可能是空文件），请手动检查: %s", relPath)
+		failf("已有日记文件但未能入库（可能是空文件），请手动检查: %s", relPath)
 	} else if !os.IsNotExist(statErr) {
-		return model.AssetItem{}, false, fmt.Errorf("检查日记文件失败: %w", statErr)
+		checkf(statErr, "检查日记文件失败")
 	}
-	writable, err := s.workbenchMountWritable(mountUID)
-	if err != nil {
-		return model.AssetItem{}, false, err
-	}
-	if err := libfs.EnsureSubdirsInMount(writable.RootPath, dirRel); err != nil {
-		return model.AssetItem{}, false, err
-	}
-	created, err := s.createAuthoredFile(authoredFileSpec{writable, dirRel, fileName, title, fmt.Sprintf("# %s\n\n", title), nil, true})
-	return created, err == nil, err
+	writable := must(s.workbenchMountWritable(mountUID))
+	check(libfs.EnsureSubdirsInMount(writable.RootPath, dirRel))
+	out = must(s.createAuthoredFile(authoredFileSpec{writable, dirRel, fileName, title, fmt.Sprintf("# %s\n\n", title), nil, true}))
+	return out, true, nil
 }
-func (s *LibraryStore) CreateNoteFromSource(sourceItemID, targetMountUID, title, initialContent string) (model.AssetItem, error) {
+func (s *LibraryStore) CreateNoteFromSource(sourceItemID, targetMountUID, title, initialContent string) (out model.AssetItem, err error) {
+	defer catchErr(&err)
 	source, ok := s.ItemByID(sourceItemID)
-	if !ok {
-		return model.AssetItem{}, fmt.Errorf("找不到来源资料: %s", sourceItemID)
-	}
-	if _, ok := identity.ParseULID(source.UID); !ok {
-		return model.AssetItem{}, fmt.Errorf("来源资料缺少有效标识，无法记录血缘关联")
-	}
-	targetUID := strings.TrimSpace(targetMountUID)
+	guardf(!ok, "找不到来源资料: %s", sourceItemID)
+	_, okUID := identity.ParseULID(source.UID)
+	guardf(!okUID, "来源资料缺少有效标识，无法记录血缘关联")
+	targetUID := trim(targetMountUID)
 	if targetUID == "" {
-		if source.Space == model.ItemSpaceCollection {
-			return model.AssetItem{}, fmt.Errorf("收藏夹条目不属于挂载空间，请选择一个可写文件夹作为新笔记的目标位置")
-		}
+		guardf(source.Space == model.ItemSpaceCollection, "收藏夹条目不属于挂载空间，请选择一个可写文件夹作为新笔记的目标位置")
 		m, hasMount := s.MountForItem(source)
-		if !hasMount || m.State != model.MountStateOnline || !m.Capability.CanWrite() {
-			return model.AssetItem{}, fmt.Errorf("来源资料所在文件夹不可写，请选择一个可写文件夹作为新笔记的目标位置")
-		}
+		guardf(!hasMount || m.State != model.MountStateOnline || !m.Capability.CanWrite(), "来源资料所在文件夹不可写，请选择一个可写文件夹作为新笔记的目标位置")
 		targetUID = m.UID
 	}
-	sourceTitle := firstNonEmpty(strings.TrimSpace(source.Title), "未命名资料")
-	noteTitle := firstNonEmpty(strings.TrimSpace(title), "笔记 - "+sourceTitle)
-	if initialContent == "" {
-		initialContent = fmt.Sprintf("# %s\n\n> 来源：%s\n\n", noteTitle, sourceTitle)
-	}
-	return s.CreateMountMarkdown(targetUID, "", noteTitle, initialContent, []string{source.UID})
+	sourceTitle := firstNonEmpty(trim(source.Title), "未命名资料")
+	noteTitle := firstNonEmpty(trim(title), "笔记 - "+sourceTitle)
+	return s.CreateMountMarkdown(targetUID, "", noteTitle, firstNonEmpty(initialContent, fmt.Sprintf("# %s\n\n> 来源：%s\n\n", noteTitle, sourceTitle)), []string{source.UID})
 }
-func (s *LibraryStore) ReadEditableTextItem(itemID string) (libfs.TextFileSnapshot, error) {
+func (s *LibraryStore) ReadEditableTextItem(itemID string) (out libfs.TextFileSnapshot, err error) {
+	defer catchErr(&err)
 	item, ok := s.ItemByID(itemID)
-	if !ok {
-		return libfs.TextFileSnapshot{}, fmt.Errorf("找不到条目: %s", itemID)
-	}
-	if item.RelativePath == "" || item.Space == model.ItemSpaceCollection {
-		return libfs.TextFileSnapshot{}, fmt.Errorf("该条目不是挂载空间内的文件，无法编辑")
-	}
+	guardf(!ok, "找不到条目: %s", itemID)
+	guardf(item.RelativePath == "" || item.Space == model.ItemSpaceCollection, "该条目不是挂载空间内的文件，无法编辑")
 	root, ok := s.MountRootForItem(item)
-	if !ok {
-		return libfs.TextFileSnapshot{}, fmt.Errorf("条目缺少有效的归属文件夹，无法读取文件")
-	}
+	guardf(!ok, "条目缺少有效的归属文件夹，无法读取文件")
 	return libfs.ReadEditableTextFile(root, item.RelativePath)
 }
-func (s *LibraryStore) SaveEditableTextItem(itemID, content string, expected libfs.TextFileSnapshot) (model.AssetItem, libfs.TextFileSnapshot, error) {
+func (s *LibraryStore) SaveEditableTextItem(itemID, content string, expected libfs.TextFileSnapshot) (updated model.AssetItem, snap libfs.TextFileSnapshot, err error) {
+	defer catchErr(&err)
 	item, ok := s.ItemByID(itemID)
-	if !ok {
-		return model.AssetItem{}, libfs.TextFileSnapshot{}, fmt.Errorf("找不到条目: %s", itemID)
-	}
-	if err := s.checkWorkbenchItemWritable(item); err != nil {
-		return model.AssetItem{}, libfs.TextFileSnapshot{}, err
-	}
+	guardf(!ok, "找不到条目: %s", itemID)
+	check(s.checkWorkbenchItemWritable(item))
 	root, ok := s.MountRootForItem(item)
-	if !ok {
-		return model.AssetItem{}, libfs.TextFileSnapshot{}, fmt.Errorf("条目缺少有效的归属文件夹，无法保存文件")
-	}
-	snap, err := libfs.SaveEditableTextFileAtomic(root, item.RelativePath, content, expected)
-	if err != nil {
-		return model.AssetItem{}, libfs.TextFileSnapshot{}, err
-	}
-	if err := s.persistEditedTextItem(item, item.RelativePath, snap, item.AssetTier, item.TierLocked); err != nil {
-		return model.AssetItem{}, snap, fmt.Errorf("文件已写入磁盘，但更新索引失败: %w", err)
-	}
-	updated, ok := s.ItemByID(item.ID)
-	if !ok {
-		return model.AssetItem{}, snap, fmt.Errorf("文件已保存，但条目索引未能刷新: %s", item.ID)
-	}
+	guardf(!ok, "条目缺少有效的归属文件夹，无法保存文件")
+	snap = must(libfs.SaveEditableTextFileAtomic(root, item.RelativePath, content, expected))
+	checkf(s.persistEditedTextItem(item, item.RelativePath, snap, item.AssetTier, item.TierLocked), "文件已写入磁盘，但更新索引失败")
+	updated, ok = s.ItemByID(item.ID)
+	guardf(!ok, "文件已保存，但条目索引未能刷新: %s", item.ID)
 	return updated, snap, nil
 }
-func (s *LibraryStore) SaveEditableTextItemAsCopy(itemID, content string) (model.AssetItem, libfs.TextFileSnapshot, error) {
+func (s *LibraryStore) SaveEditableTextItemAsCopy(itemID, content string) (loaded model.AssetItem, snap libfs.TextFileSnapshot, err error) {
+	defer catchErr(&err)
 	item, ok := s.ItemByID(itemID)
-	if !ok {
-		return model.AssetItem{}, libfs.TextFileSnapshot{}, fmt.Errorf("找不到条目: %s", itemID)
-	}
-	if err := s.checkWorkbenchItemWritable(item); err != nil {
-		return model.AssetItem{}, libfs.TextFileSnapshot{}, err
-	}
+	guardf(!ok, "找不到条目: %s", itemID)
+	check(s.checkWorkbenchItemWritable(item))
 	root, hasRoot := s.MountRootForItem(item)
 	m, hasMount := s.MountForItem(item)
-	if !hasRoot || !hasMount {
-		return model.AssetItem{}, libfs.TextFileSnapshot{}, fmt.Errorf("条目缺少有效的归属文件夹，无法另存副本")
+	guardf(!hasRoot || !hasMount, "条目缺少有效的归属文件夹，无法另存副本")
+	newRel, absPath, sc, cErr := libfs.SaveTextFileCopyAtomic(root, item.RelativePath, content)
+	check(cErr)
+	snap = sc
+	tier := pick(item.AssetTier != "", item.AssetTier, m.DefaultTier.DefaultTierForAuthoredFile())
+	saved := must(s.indexNewMountFile(item.MountID, newRel, absPath, "", snap.Sha256, tier, item.TierLocked, true))
+	if rErr := s.reloadItemsFromDB(); rErr != nil {
+		return saved, snap, rErr
 	}
-	newRel, absPath, snap, err := libfs.SaveTextFileCopyAtomic(root, item.RelativePath, content)
-	if err != nil {
-		return model.AssetItem{}, libfs.TextFileSnapshot{}, err
-	}
-	tier := item.AssetTier
-	if tier == "" {
-		tier = m.DefaultTier.DefaultTierForAuthoredFile()
-	}
-	saved, err := s.indexNewMountFile(item.MountID, newRel, absPath, "", snap.Sha256, tier, item.TierLocked, true)
-	if err != nil {
-		return model.AssetItem{}, snap, err
-	}
-	if err := s.reloadItemsFromDB(); err != nil {
-		return saved, snap, err
-	}
-	loaded, ok := s.ItemByID(saved.ID)
+	loaded, ok = s.ItemByID(saved.ID)
 	if !ok {
 		return saved, snap, fmt.Errorf("副本已落库但索引未刷新: %s", saved.ID)
 	}
-	s.bumpItemRevision(loaded.ID)
-	s.invalidateSearchCache()
+	s.touchTree(loaded.ID)
 	return loaded, snap, nil
 }
-func (s *LibraryStore) persistEditedTextItem(item model.AssetItem, relPath string, snap libfs.TextFileSnapshot, tier model.AssetTier, tierLocked bool) error {
+func (s *LibraryStore) persistEditedTextItem(item model.AssetItem, relPath string, snap libfs.TextFileSnapshot, tier model.AssetTier, tierLocked bool) (err error) {
+	defer catchErr(&err)
 	id := itemDBID(item)
-	if id <= 0 {
-		return fmt.Errorf("条目尚未落库: %s", item.ID)
-	}
+	guardf(id <= 0, "条目尚未落库: %s", item.ID)
 	root, ok := s.MountRootForItem(item)
-	if !ok {
-		return fmt.Errorf("条目缺少有效的归属文件夹")
-	}
-	body, err := editableBodyForKind(item.Kind, filepath.Join(root, filepath.FromSlash(relPath)))
-	if err != nil {
-		return err
-	}
+	guardf(!ok, "条目缺少有效的归属文件夹")
+	body := must(editableBodyForKind(item.Kind, filepath.Join(root, filepath.FromSlash(relPath))))
 	if snap.Size > libfs.MaxEditableTextBytes {
 		body = model.TruncateUTF8Bytes([]byte(body), 256*1024)
 	}
 	ctx, cancel := dbCtx()
 	defer cancel()
 	ds := s.newDBStore()
-	ocr, err := ds.reconcileOCRState(ctx, id)
-	if err != nil {
-		return err
-	}
-	fts, err := ds.reconcileFTSStatements(ctx, reconcileRow{id: id, kind: item.Kind}, item.Title, body, ocr)
-	if err != nil {
-		return err
-	}
+	ocr := must(ds.reconcileOCRState(ctx, id))
+	fts := must(ds.reconcileFTSStatements(ctx, reconcileRow{id: id, kind: item.Kind}, item.Title, body, ocr))
 	stmts := append([]sqlite.Statement{stmt(`UPDATE items SET size = ?, mtime = ?, sha256 = ?, body = ?, asset_tier = ?, tier_locked = ?, updated_at = ? WHERE id = ?`, snap.Size, snap.MtimeNs/int64(time.Millisecond), snap.Sha256, schema.NullableString(body), nullableTier(tier), boolToInt(tierLocked), s.nowFn().UnixMilli(), id)}, fts...)
-	if _, err := ds.db.Transaction(ctx, stmts); err != nil {
-		return fmt.Errorf("更新条目与搜索索引失败: %w", err)
-	}
-	if err := s.reloadItemsFromDB(); err != nil {
-		return err
-	}
+	mustWrap(ds.db.Transaction(ctx, stmts))("更新条目与搜索索引失败")
+	check(s.reloadItemsFromDB())
 	if loaded, ok := s.ItemByID(item.ID); ok {
 		s.bumpItemRevision(loaded.ID)
 	}
 	s.invalidateSearchCache()
 	return nil
 }
-func (s *LibraryStore) RenameMountItem(itemID, newFileName string) (model.AssetItem, error) {
+func (s *LibraryStore) RenameMountItem(itemID, newFileName string) (updated model.AssetItem, err error) {
+	defer catchErr(&err)
 	item, ok := s.ItemByID(itemID)
-	if !ok {
-		return model.AssetItem{}, fmt.Errorf("找不到条目: %s", itemID)
-	}
-	if err := s.checkWorkbenchItemWritable(item); err != nil {
-		return model.AssetItem{}, err
-	}
+	guardf(!ok, "找不到条目: %s", itemID)
+	check(s.checkWorkbenchItemWritable(item))
 	root, ok := s.MountRootForItem(item)
-	if !ok {
-		return model.AssetItem{}, fmt.Errorf("条目缺少有效的归属文件夹，无法重命名")
-	}
+	guardf(!ok, "条目缺少有效的归属文件夹，无法重命名")
 	oldRelPath, oldBase := item.RelativePath, filepath.Base(filepath.FromSlash(item.RelativePath))
-	newRelPath, newAbsPath, err := libfs.RenameFileInMount(root, oldRelPath, newFileName)
-	if err != nil || newRelPath == oldRelPath {
-		return item, err
+	newRelPath, newAbsPath, rErr := libfs.RenameFileInMount(root, oldRelPath, newFileName)
+	if rErr != nil || newRelPath == oldRelPath {
+		return item, rErr
 	}
-	if err := s.persistRenamedItem(item, newRelPath, newAbsPath); err != nil {
+	if pErr := s.persistRenamedItem(item, newRelPath, newAbsPath); pErr != nil {
 		if _, _, undoErr := libfs.RenameFileInMount(root, newRelPath, oldBase); undoErr != nil {
-			return model.AssetItem{}, fmt.Errorf("%w（改回原名也失败: %v）", err, undoErr)
+			return model.AssetItem{}, fmt.Errorf("%w（改回原名也失败: %v）", pErr, undoErr)
 		}
-		return model.AssetItem{}, fmt.Errorf("%w（已把磁盘文件改回原名 %s）", err, oldRelPath)
+		return model.AssetItem{}, fmt.Errorf("%w（已把磁盘文件改回原名 %s）", pErr, oldRelPath)
 	}
-	updated, ok := s.ItemByID(item.ID)
-	if !ok {
-		return model.AssetItem{}, fmt.Errorf("重命名已落库但索引未刷新: %s", item.ID)
-	}
+	updated, ok = s.ItemByID(item.ID)
+	guardf(!ok, "重命名已落库但索引未刷新: %s", item.ID)
 	return updated, nil
 }
-func (s *LibraryStore) persistRenamedItem(item model.AssetItem, newRelPath, newAbsPath string) error {
+func (s *LibraryStore) persistRenamedItem(item model.AssetItem, newRelPath, newAbsPath string) (err error) {
+	defer catchErr(&err)
 	id := itemDBID(item)
-	if id <= 0 {
-		return fmt.Errorf("条目尚未落库: %s", item.ID)
-	}
-	info, err := os.Stat(newAbsPath)
-	if err != nil {
-		return fmt.Errorf("读取重命名后的文件状态失败: %w", err)
-	}
-	_, inode, err := libfs.StatDirIdentity(newAbsPath)
-	if err != nil {
-		return fmt.Errorf("读取重命名后的文件 inode 失败: %w", err)
-	}
+	guardf(id <= 0, "条目尚未落库: %s", item.ID)
+	info := mustWrap(os.Stat(newAbsPath))("读取重命名后的文件状态失败")
+	_, inode, iErr := libfs.StatDirIdentity(newAbsPath)
+	checkf(iErr, "读取重命名后的文件 inode 失败")
 	fileBase := filepath.Base(newAbsPath)
 	ext := filepath.Ext(fileBase)
 	title, kind := firstNonEmpty(strings.TrimSuffix(fileBase, ext), fileBase), model.AssetKindFromFileExt(ext)
-	body, err := editableBodyForKind(kind, newAbsPath)
-	if err != nil {
-		return err
-	}
+	body := must(editableBodyForKind(kind, newAbsPath))
 	ctx, cancel := dbCtx()
 	defer cancel()
 	ds := s.newDBStore()
-	ocr, err := ds.reconcileOCRState(ctx, id)
-	if err != nil {
-		return err
-	}
-	fts, err := ds.reconcileFTSStatements(ctx, reconcileRow{id: id, kind: kind}, title, body, ocr)
-	if err != nil {
-		return err
-	}
+	ocr := must(ds.reconcileOCRState(ctx, id))
+	fts := must(ds.reconcileFTSStatements(ctx, reconcileRow{id: id, kind: kind}, title, body, ocr))
 	stmts := append([]sqlite.Statement{stmt(`UPDATE items SET rel_path = ?, name = ?, ext = ?, kind = ?, body = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`, newRelPath, title, ext, string(kind), schema.NullableString(body), info.Size(), info.ModTime().UnixMilli(), inode, s.nowFn().UnixMilli(), id)}, fts...)
-	if _, err := ds.db.Transaction(ctx, stmts); err != nil {
-		return fmt.Errorf("更新重命名条目失败: %w", err)
-	}
-	if err := s.reloadItemsFromDB(); err != nil {
-		return err
-	}
-	s.bumpItemRevision(item.ID)
-	s.invalidateSearchCache()
+	mustWrap(ds.db.Transaction(ctx, stmts))("更新重命名条目失败")
+	check(s.reloadItemsFromDB())
+	s.touchTree(item.ID)
 	return nil
 }
 func (s *LibraryStore) CreateMountSubdir(mountUID, parentRelDir, dirName string) (string, error) {
@@ -1070,14 +782,6 @@ func (s *LibraryStore) CreateMountSubdir(mountUID, parentRelDir, dirName string)
 	return libfs.CreateSubdirInMount(m.RootPath, parentRelDir, dirName)
 }
 func nullableTier(tier model.AssetTier) any {
-	if tier == model.AssetTierAsset || tier == model.AssetTierSource {
-		return string(tier)
-	}
-	return nil
+	return pick[any](tier == model.AssetTierAsset || tier == model.AssetTierSource, string(tier), nil)
 }
-func boolToInt(v bool) int {
-	if v {
-		return 1
-	}
-	return 0
-}
+func boolToInt(v bool) int { return pick(v, 1, 0) }

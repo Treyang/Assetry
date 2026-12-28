@@ -56,32 +56,13 @@ type aiChatRequest struct {
 	MaxTokens       int             `json:"max_tokens,omitempty"`
 	ReasoningEffort string          `json:"reasoning_effort,omitempty"`
 }
-type aiChatResponse struct {
-	Choices []struct {
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
-		Text string `json:"text"`
-	} `json:"choices"`
-	Error *struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-	} `json:"error"`
+type aiAPIError struct {
+	Message string `json:"message"`
+	Type    string `json:"type"`
 }
 type aiEmbeddingRequest struct {
 	Model string `json:"model"`
 	Input string `json:"input"`
-}
-type aiEmbeddingResponse struct {
-	Data []struct {
-		Embedding []float32 `json:"embedding"`
-		Index     int       `json:"index"`
-	} `json:"data"`
-	Model string `json:"model"`
-	Error *struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-	} `json:"error"`
 }
 
 const (
@@ -94,9 +75,9 @@ const (
 	maxAIActionChunks             = 16
 	aiTitleDecorations            = "\"'“”‘’「」『』《》〈〉*`"
 	aiTitleSystemPrompt           = "你是资深内容编辑，专门为收藏下来的社交媒体帖子拟一个信息量高的标题。\n要求：\n1. 只输出标题本身：一行文字，不要解释、不要前缀后缀、不要 Markdown、不要用引号包裹；\n2. 中文标题 12~20 个字；原文是纯英文时用 6~10 个英文单词；\n3. 写清这条帖子具体在讲什么（对象 + 关键结论或方法），不要出现「分享」「关于」「一条帖子」这类空话；\n4. 不要使用序号、书名号、表情符号或句末标点。"
-	aiTitleAndSummarySystemPrompt = "你是资深内容编辑与知识研究员，专门为收藏下来的社交媒体帖子与本地素材提炼高信息密度标题和完整概要。\n请严格只输出一个合法的 JSON 对象，不要包含 Markdown 代码块、额外寒暄或前后说明，字段如下：\n{\n  \"title\": \"15~30字的精炼中文标题（原文为纯英文时用 8~14 个英文词），写清核心对象与关键结论，不要引号、序号、表情符号或句末标点\",\n  \"summary\": \"100~300字的完整中文概要（原文为纯英文时可用英文），讲清背景/主题、核心观点或方法、关键事实/数据与可执行启发；内容较多时用 2~4 条简洁要点分段输出，不要只重复标题\"\n}\n注意：如果提供了图片 OCR 识字内容或引用内容，务必综合吸收进概要，不要遗漏核心信息。"
-	aiTestConnectionPrompt        = "这是一次连通性测试，请只回复四个字：连接正常。"
-	aiActionSummarizeSystem       = "你是资深编辑。请只输出总结正文，不要寒暄、不要复述原文。用简洁中文写清主题、核心观点与关键事实，保留重要数字与结论。"
+	aiTitleAndSummarySystemPrompt = "你是资深内容编辑，专门把用户收藏的内容提炼为高信息密度的标题与完整概要。\n请严格只输出一个 JSON 对象，不要 Markdown 代码块、不要额外说明：\n{\"title\":\"...\",\"summary\":\"...\"}\n要求：\n1. title：12~28 个中文字符（纯英文则 6~14 个词），写清核心主题与结论，不带序号、书名号、引号或句末标点；\n2. summary：完整、忠实、高信息密度的中文概要，保留关键论点、具体步骤、数据、人名/产品名与结论，不要强行压缩成一两句话，也不要照抄寒暄或无关噪音；信息丰富时可用短段落或要点呈现，最长约 800 字。"
+	aiTestConnectionPrompt        = "请只回复 OK。"
+	aiActionSummarizeSystem       = "你是资深编辑。请把下面的内容总结为忠实、连贯、高信息密度的中文摘要，保留关键事实、数据、结论与可执行要点，只输出总结正文，不要寒暄或解释。"
 	aiActionSummarizeReduce       = "你是资深编辑。下面是同一篇长文的分段摘要，请合并为一篇连贯的完整总结，去掉重复信息，只输出最终总结正文。"
 	aiActionKeyPointsSystem       = "你是资深编辑。请只输出结构化要点：每条一行，以「- 」开头，写清关键事实、数字与可执行启发，不要写成段落总结，不要寒暄。"
 	aiActionKeyPointsReduce       = "你是资深编辑。下面是同一篇长文的分段要点，请合并、去重并整理成最终的结构化要点列表，只输出最终要点。"
@@ -106,12 +87,12 @@ var (
 	aiProxyFromEnvironment = http.ProxyFromEnvironment
 	aiTitlePrefixPattern   = regexp.MustCompile(`(?i)^(?:标题|题目|title)\s*[：:]\s*`)
 	aiTitleNumberPattern   = regexp.MustCompile(`^(?:\d{1,2}[.、)）]\s*|[-*•·]\s+)`)
+	aiThinkBlockPattern    = regexp.MustCompile(`(?is)<think\b[^>]*>.*?</think\b[^>]*>|<think\b[^>]*>.*$|</think\b[^>]*>`)
 	aiActionTargetLangs    = map[string]string{"zh": "简体中文", "zh-cn": "简体中文", "zh_hans": "简体中文", "chinese": "简体中文", "中文": "简体中文", "en": "英文", "english": "英文", "ja": "日文", "japanese": "日文", "ko": "韩文", "korean": "韩文", "fr": "法语", "french": "法语", "de": "德语", "german": "德语", "es": "西班牙语", "spanish": "西班牙语", "ru": "俄语", "russian": "俄语", "ar": "阿拉伯语", "arabic": "阿拉伯语"}
 )
 
 func (c OpenAICompatClient) TestConnection(ctx context.Context, cfg AIConfig) (string, error) {
-	cfg = NormalizeAIConfig(cfg)
-	if cfg.Model == "" {
+	if cfg = NormalizeAIConfig(cfg); cfg.Model == "" {
 		return "", fmt.Errorf("模型名称为空：请填写模型名，例如 qwen2.5:7b 或 gpt-4o-mini")
 	}
 	content, err := c.chat(ctx, cfg, []aiChatMessage{{Role: "user", Content: aiTestConnectionPrompt}}, 64, false, false)
@@ -124,11 +105,10 @@ func (c OpenAICompatClient) TestConnection(ctx context.Context, cfg AIConfig) (s
 	return fmt.Sprintf("连接成功：模型 %s 回复「%s」", cfg.Model, model.TruncateRunes(content, 40)), nil
 }
 func (c OpenAICompatClient) SummarizeTitle(ctx context.Context, cfg AIConfig, in AISummaryInput) (string, error) {
-	cfg = NormalizeAIConfig(cfg)
-	if cfg.Model == "" {
+	if cfg = NormalizeAIConfig(cfg); cfg.Model == "" {
 		return "", fmt.Errorf("模型名称为空：请填写模型名后再生成标题")
 	}
-	content, err := c.chat(ctx, cfg, []aiChatMessage{{Role: "system", Content: aiTitleSystemPrompt}, {Role: "user", Content: buildAITitleUserPrompt(in)}}, 200, true, false)
+	content, err := c.chat(ctx, cfg, []aiChatMessage{{Role: "system", Content: aiTitleSystemPrompt}, {Role: "user", Content: buildAIPrompt(in, aiPromptTextMaxRunes, false)}}, 200, true, false)
 	if err != nil {
 		return "", err
 	}
@@ -138,26 +118,40 @@ func (c OpenAICompatClient) SummarizeTitle(ctx context.Context, cfg AIConfig, in
 	return "", fmt.Errorf("AI 返回了空标题，已保留原规则标题")
 }
 func (c OpenAICompatClient) SummarizeTitleAndSummary(ctx context.Context, cfg AIConfig, in AISummaryInput) (AISummaryOutput, error) {
-	cfg = NormalizeAIConfig(cfg)
-	if cfg.Model == "" {
+	if cfg = NormalizeAIConfig(cfg); cfg.Model == "" {
 		return AISummaryOutput{}, fmt.Errorf("模型名称为空：请先选择或填写模型名后再生成标题与概要")
 	}
 	content, err := c.chat(ctx, cfg, []aiChatMessage{{Role: "system", Content: aiTitleAndSummarySystemPrompt}, {Role: "user", Content: BuildAISummaryUserPrompt(in, PromptRuneBudget(cfg.ContextWindow))}}, AIModelDefaultMaxOutput, true, true)
 	if err != nil {
 		return AISummaryOutput{}, err
 	}
-	out := ParseAISummaryOutput(content)
-	if out.Title == "" && out.Summary == "" {
-		return AISummaryOutput{}, fmt.Errorf("AI 未返回有效的标题或概要，已保留原内容")
+	if out := ParseAISummaryOutput(content); out.Title != "" || out.Summary != "" {
+		return out, nil
 	}
-	return out, nil
+	return AISummaryOutput{}, fmt.Errorf("AI 未返回有效的标题或概要，已保留原内容")
 }
 func (c OpenAICompatClient) CompleteChat(ctx context.Context, cfg AIConfig, systemPrompt, userPrompt string, maxTokens int) (string, error) {
-	cfg = NormalizeAIConfig(cfg)
-	if cfg.Model == "" {
+	if cfg = NormalizeAIConfig(cfg); cfg.Model == "" {
 		return "", fmt.Errorf("模型名称为空：请先为规则选择或填写模型名称")
 	}
 	return c.chat(ctx, cfg, []aiChatMessage{{Role: "system", Content: systemPrompt}, {Role: "user", Content: userPrompt}}, maxTokens, false, true)
+}
+func (c OpenAICompatClient) doJSON(ctx context.Context, cfg AIConfig, method, endpoint string, reqBody any, maxBytes int, reqLabel, respLabel string, dst any) error {
+	var body []byte
+	if reqBody != nil {
+		var err error
+		if body, err = json.Marshal(reqBody); err != nil {
+			return fmt.Errorf("生成%s请求体失败: %w", reqLabel, err)
+		}
+	}
+	data, err := c.doGuardedRequestWithLimit(ctx, cfg, method, endpoint, body, maxBytes)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, dst); err != nil {
+		return fmt.Errorf("%s接口返回的不是合法 JSON：%s", respLabel, model.TruncateRunes(strings.TrimSpace(RedactAPIKey(string(data), cfg.APIKey)), 160))
+	}
+	return nil
 }
 func (c OpenAICompatClient) chat(ctx context.Context, cfg AIConfig, messages []aiChatMessage, maxTokens int, creative, useModelParams bool) (string, error) {
 	endpoint, err := BuildChatCompletionsURL(cfg.BaseURL)
@@ -185,17 +179,17 @@ func (c OpenAICompatClient) chat(ctx context.Context, cfg AIConfig, messages []a
 			payload.ReasoningEffort = e
 		}
 	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return "", fmt.Errorf("生成 AI 请求体失败: %w", err)
+	var parsed struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+			Text string `json:"text"`
+		} `json:"choices"`
+		Error *aiAPIError `json:"error"`
 	}
-	data, err := c.doGuardedRequestWithLimit(ctx, cfg, http.MethodPost, endpoint, body, aiMaxResponseBytes)
-	if err != nil {
+	if err := c.doJSON(ctx, cfg, http.MethodPost, endpoint, payload, aiMaxResponseBytes, " AI ", "AI ", &parsed); err != nil {
 		return "", err
-	}
-	var parsed aiChatResponse
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		return "", fmt.Errorf("AI 接口返回的不是合法 JSON：%s", model.TruncateRunes(strings.TrimSpace(RedactAPIKey(string(data), cfg.APIKey)), 160))
 	}
 	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
 		return "", fmt.Errorf("AI 接口返回错误：%s", RedactAPIKey(strings.TrimSpace(parsed.Error.Message), cfg.APIKey))
@@ -210,10 +204,6 @@ func (c OpenAICompatClient) ListModels(ctx context.Context, cfg AIConfig) ([]str
 	if err != nil {
 		return nil, err
 	}
-	data, err := c.doGuardedRequestWithLimit(ctx, cfg, http.MethodGet, endpoint, nil, aiMaxResponseBytes)
-	if err != nil {
-		return nil, err
-	}
 	var raw struct {
 		Data []struct {
 			ID string `json:"id"`
@@ -223,8 +213,8 @@ func (c OpenAICompatClient) ListModels(ctx context.Context, cfg AIConfig) ([]str
 			Name string `json:"name"`
 		} `json:"models"`
 	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("模型列表接口返回的不是合法 JSON：%s", model.TruncateRunes(strings.TrimSpace(RedactAPIKey(string(data), cfg.APIKey)), 160))
+	if err := c.doJSON(ctx, cfg, http.MethodGet, endpoint, nil, aiMaxResponseBytes, "", "模型列表", &raw); err != nil {
+		return nil, err
 	}
 	seen, models := make(map[string]bool), make([]string, 0, len(raw.Data)+len(raw.Models))
 	add := func(v string) {
@@ -248,8 +238,7 @@ func (c OpenAICompatClient) ListModels(ctx context.Context, cfg AIConfig) ([]str
 	return models, nil
 }
 func (c OpenAICompatClient) CreateEmbedding(ctx context.Context, cfg AIConfig, input string) ([]float32, error) {
-	cfg = NormalizeAIConfig(cfg)
-	if cfg.Model == "" {
+	if cfg = NormalizeAIConfig(cfg); cfg.Model == "" {
 		return nil, fmt.Errorf("嵌入模型名称为空：请先在设置里为「语义嵌入」选择或填写模型名（如 bge-m3 或 qwen3-embedding）")
 	}
 	text := strings.TrimSpace(input)
@@ -260,17 +249,15 @@ func (c OpenAICompatClient) CreateEmbedding(ctx context.Context, cfg AIConfig, i
 	if err != nil {
 		return nil, err
 	}
-	body, err := json.Marshal(aiEmbeddingRequest{Model: cfg.Model, Input: text})
-	if err != nil {
-		return nil, fmt.Errorf("生成嵌入请求体失败: %w", err)
+	var parsed struct {
+		Data []struct {
+			Embedding []float32 `json:"embedding"`
+			Index     int       `json:"index"`
+		} `json:"data"`
+		Error *aiAPIError `json:"error"`
 	}
-	data, err := c.doGuardedRequestWithLimit(ctx, cfg, http.MethodPost, endpoint, body, aiMaxEmbeddingResponseBytes)
-	if err != nil {
+	if err := c.doJSON(ctx, cfg, http.MethodPost, endpoint, aiEmbeddingRequest{Model: cfg.Model, Input: text}, aiMaxEmbeddingResponseBytes, "嵌入", "嵌入", &parsed); err != nil {
 		return nil, err
-	}
-	var parsed aiEmbeddingResponse
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		return nil, fmt.Errorf("嵌入接口返回的不是合法 JSON：%s", model.TruncateRunes(strings.TrimSpace(RedactAPIKey(string(data), cfg.APIKey)), 160))
 	}
 	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
 		return nil, fmt.Errorf("嵌入接口返回错误：%s", RedactAPIKey(strings.TrimSpace(parsed.Error.Message), cfg.APIKey))
@@ -400,10 +387,7 @@ func (c OpenAICompatClient) newGuardedHTTPClient(endpoint string, timeout time.D
 		if ip == nil {
 			return fmt.Errorf("AI 接口实际连接地址不是合法 IP（%s）：已拒绝本次请求", address)
 		}
-		if allowedProxyIPs[net.JoinHostPort(ip.String(), port)] {
-			return nil
-		}
-		if isDeniedAIIP(ip) && !(initialLoopback && ip.IsLoopback()) {
+		if !allowedProxyIPs[net.JoinHostPort(ip.String(), port)] && isDeniedAIIP(ip) && !(initialLoopback && ip.IsLoopback()) {
 			return fmt.Errorf("AI 接口实际连接地址落在内网/本机保留网段（%s）：已拒绝本次请求", ip)
 		}
 		return nil
@@ -428,10 +412,6 @@ func (c OpenAICompatClient) proxyDialTargets(ctx context.Context, proxyAddr stri
 	allowed := make(map[string]bool)
 	host, port, err := net.SplitHostPort(proxyAddr)
 	if proxyAddr == "" || err != nil {
-		return allowed
-	}
-	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
-		allowed[net.JoinHostPort(ip.String(), port)] = true
 		return allowed
 	}
 	rCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -499,20 +479,18 @@ func (c OpenAICompatClient) checkAIProxyTarget(ctx context.Context, endpoint str
 }
 func (c OpenAICompatClient) aiRedirectGuard(initialLoopback bool) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
-		if len(via) > aiMaxRedirects {
+		switch {
+		case len(via) > aiMaxRedirects:
 			return fmt.Errorf("AI 接口重定向超过 %d 跳，已中止本次请求", aiMaxRedirects)
-		}
-		if len(via) == 0 {
+		case len(via) == 0:
 			return nil
-		}
-		if strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
+		case strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http"):
 			return fmt.Errorf("AI 接口重定向试图从 https 降级到 http（%s）：已中止本次请求", req.URL.Host)
+		case !initialLoopback && isAILoopbackHost(req.URL.Hostname()):
+			return fmt.Errorf("AI 接口重定向指向本机环回地址（%s）：已中止本次请求", req.URL.Host)
 		}
 		if _, err := ValidateAIBaseURL(req.URL.String()); err != nil {
 			return fmt.Errorf("AI 接口重定向地址不合法：%v", err)
-		}
-		if !initialLoopback && isAILoopbackHost(req.URL.Hostname()) {
-			return fmt.Errorf("AI 接口重定向指向本机环回地址（%s）：已中止本次请求", req.URL.Host)
 		}
 		if err := c.checkAIProxyTarget(req.Context(), req.URL.String()); err != nil {
 			return err
@@ -542,22 +520,38 @@ func PromptRuneBudget(contextWindow int) int {
 	}
 	return clampInt(contextWindow/4, 3000, 32000)
 }
-func writePromptFacts(b *strings.Builder, in AISummaryInput, maxRunes int, includeOCR bool, textLabel, noteLabel, titleLabel string) {
+func buildAIPrompt(in AISummaryInput, maxRunes int, summaryMode bool) string {
+	if maxRunes <= 0 {
+		maxRunes = PromptRuneBudget(AIModelDefaultContext)
+	}
+	var b strings.Builder
+	pName := "社交媒体"
+	if summaryMode {
+		pName = firstNonEmpty(strings.TrimSpace(in.Platform), "本地素材")
+	}
+	if spec, ok := model.PlatformInfo(in.Platform); ok {
+		pName = spec.DisplayName
+	}
 	limit := func(s string) string {
 		if t := strings.TrimSpace(s); t != "" {
 			return model.TruncateRunes(t, maxRunes)
 		}
 		return ""
 	}
+	prefix, textLbl, noteLbl, titleLbl, footer := "平台：", "原帖正文：", "我的备注：", "现有标题（仅供参考，信息量不足就忽略）：", "请按要求只输出这一条帖子的标题。"
+	if summaryMode {
+		prefix, textLbl, noteLbl, titleLbl, footer = "来源：", "原帖/正文内容：", "用户备注：", "现有标题（仅供参考）：", "请按 JSON 格式输出 title 与完整的 summary。"
+	}
+	b.WriteString(prefix + pName + "\n")
 	if author, handle := strings.TrimSpace(in.AuthorName), strings.TrimSpace(in.AuthorHandle); author != "" && handle != "" {
-		fmt.Fprintf(b, "作者：%s（@%s）\n", author, handle)
+		fmt.Fprintf(&b, "作者：%s（@%s）\n", author, handle)
 	} else if author != "" {
 		b.WriteString("作者：" + author + "\n")
 	} else if handle != "" {
 		b.WriteString("作者：@" + handle + "\n")
 	}
 	if t := limit(in.Text); t != "" {
-		b.WriteString(textLabel + "\n" + t + "\n")
+		b.WriteString(textLbl + "\n" + t + "\n")
 	}
 	if q := limit(in.QuotedText); q != "" {
 		if qa := strings.TrimSpace(in.QuotedAuthor); qa != "" {
@@ -566,45 +560,25 @@ func writePromptFacts(b *strings.Builder, in AISummaryInput, maxRunes int, inclu
 			b.WriteString("引用内容：\n" + q + "\n")
 		}
 	}
-	if includeOCR {
+	if summaryMode {
 		if o := limit(in.OCRText); o != "" {
 			b.WriteString("图片 OCR 识别文字：\n" + o + "\n")
 		}
 	}
 	if n := limit(in.Note); n != "" {
-		b.WriteString(noteLabel + "\n" + n + "\n")
+		b.WriteString(noteLbl + "\n" + n + "\n")
 	}
 	if t := strings.TrimSpace(in.CurrentTitle); t != "" {
-		b.WriteString(titleLabel + model.TruncateRunes(t, 120) + "\n")
+		b.WriteString(titleLbl + model.TruncateRunes(t, 120) + "\n")
 	}
 	if len(in.Tags) > 0 {
 		b.WriteString("标签：" + strings.Join(in.Tags, "、") + "\n")
 	}
+	b.WriteString(footer)
+	return b.String()
 }
 func BuildAISummaryUserPrompt(in AISummaryInput, maxFieldRunes int) string {
-	if maxFieldRunes <= 0 {
-		maxFieldRunes = PromptRuneBudget(AIModelDefaultContext)
-	}
-	var b strings.Builder
-	pName := firstNonEmpty(strings.TrimSpace(in.Platform), "本地素材")
-	if spec, ok := model.PlatformInfo(in.Platform); ok {
-		pName = spec.DisplayName
-	}
-	b.WriteString("来源：" + pName + "\n")
-	writePromptFacts(&b, in, maxFieldRunes, true, "原帖/正文内容：", "用户备注：", "现有标题（仅供参考）：")
-	b.WriteString("请按 JSON 格式输出 title 与完整的 summary。")
-	return b.String()
-}
-func buildAITitleUserPrompt(in AISummaryInput) string {
-	var b strings.Builder
-	pName := "社交媒体"
-	if spec, ok := model.PlatformInfo(in.Platform); ok {
-		pName = spec.DisplayName
-	}
-	b.WriteString("平台：" + pName + "\n")
-	writePromptFacts(&b, in, aiPromptTextMaxRunes, false, "原帖正文：", "我的备注：", "现有标题（仅供参考，信息量不足就忽略）：")
-	b.WriteString("请按要求只输出这一条帖子的标题。")
-	return b.String()
+	return buildAIPrompt(in, maxFieldRunes, true)
 }
 func sanitizeAITitleWithLimit(raw string, maxCJK, maxWords int) string {
 	trimmed := strings.TrimSpace(raw)
@@ -684,43 +658,7 @@ func ParseAISummaryOutput(raw string) AISummaryOutput {
 	return AISummaryOutput{Title: sanitizeAISummaryTitle(first), Summary: model.TruncateRunes(strings.TrimSpace(summary), 1200)}
 }
 func StripThinkTags(text string) string {
-	if text == "" {
-		return ""
-	}
-	lower, i := strings.ToLower(text), 0
-	var b strings.Builder
-	for i < len(text) {
-		oi, ci := strings.Index(lower[i:], "<think"), strings.Index(lower[i:], "</think")
-		if oi < 0 && ci < 0 {
-			b.WriteString(text[i:])
-			break
-		}
-		if ci >= 0 && (oi < 0 || ci < oi) {
-			b.WriteString(text[i : i+ci])
-			if gt := strings.IndexByte(lower[i+ci:], '>'); gt < 0 {
-				break
-			} else {
-				i += ci + gt + 1
-			}
-			continue
-		}
-		b.WriteString(text[i : i+oi])
-		gt := strings.IndexByte(lower[i+oi:], '>')
-		if gt < 0 {
-			break
-		}
-		bodyStart := i + oi + gt + 1
-		endIdx := strings.Index(lower[bodyStart:], "</think")
-		if endIdx < 0 {
-			break
-		}
-		if gt2 := strings.IndexByte(lower[bodyStart+endIdx:], '>'); gt2 < 0 {
-			break
-		} else {
-			i = bodyStart + endIdx + gt2 + 1
-		}
-	}
-	out := strings.TrimSpace(b.String())
+	out := strings.TrimSpace(aiThinkBlockPattern.ReplaceAllString(text, ""))
 	for strings.Contains(out, "\n\n\n") {
 		out = strings.ReplaceAll(out, "\n\n\n", "\n\n")
 	}
@@ -822,18 +760,15 @@ func SplitAIActionChunks(text string, budget int) []string {
 	return chunks
 }
 func RunAIAction(ctx context.Context, client AIChatCompleter, cfg AIConfig, req AIActionRequest) (AIActionResult, error) {
-	cfg, action := NormalizeAIConfig(cfg), strings.TrimSpace(req.Action)
-	if !IsAIActionFeature(action) {
+	cfg, action, input := NormalizeAIConfig(cfg), strings.TrimSpace(req.Action), strings.TrimSpace(req.Input)
+	switch {
+	case !IsAIActionFeature(action):
 		return AIActionResult{}, fmt.Errorf("未知的基础 AI 动作：%s（只支持 summarize、translate、key_points）", action)
-	}
-	if client == nil {
+	case client == nil:
 		return AIActionResult{}, fmt.Errorf("AI 客户端不可用，无法执行%s", action)
-	}
-	if cfg.Model == "" {
+	case cfg.Model == "":
 		return AIActionResult{}, fmt.Errorf("模型名称为空：请先在设置里选择或填写模型名")
-	}
-	input := strings.TrimSpace(req.Input)
-	if input == "" {
+	case input == "":
 		return AIActionResult{}, fmt.Errorf("没有可处理的文本：请先选择条目正文或划选一段文字再试")
 	}
 	if strings.EqualFold(strings.TrimSpace(cfg.ReasoningEffort), AIReasoningOff) {
@@ -882,11 +817,8 @@ func RunAIAction(ctx context.Context, client AIChatCompleter, cfg AIConfig, req 
 		}
 		parts = append(parts, out)
 	}
-	if len(parts) == 1 || action == AIFeatureTranslate {
-		return AIActionResult{Action: action, Output: strings.Join(parts, "\n\n"), Model: cfg.Model}, nil
-	}
 	joined := strings.Join(parts, "\n\n")
-	if len([]rune(joined)) > budget {
+	if len(parts) == 1 || action == AIFeatureTranslate || len([]rune(joined)) > budget {
 		return AIActionResult{Action: action, Output: joined, Model: cfg.Model}, nil
 	}
 	reduceSystem, err := aiActionSystemPrompt(action, req.TargetLang, input, true)

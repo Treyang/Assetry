@@ -17,7 +17,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -67,8 +66,7 @@ type (
 		mounts                                                  []model.Mount
 		mountsByID                                              map[int64]*model.Mount
 		mountsByUID                                             map[string]*model.Mount
-		searchCache                                             map[string][]model.AssetItem
-		filterViewCache                                         map[string][]model.AssetItem
+		searchCache, filterViewCache                            map[string][]model.AssetItem
 		tagCountsCache                                          []model.TagCount
 		tagCountsRev, statsRev                                  int64
 		untaggedCountCache                                      int
@@ -77,11 +75,9 @@ type (
 		excerptCache                                            map[int64]string
 		itemIndexByID, itemIndexByUID                           map[string]int
 		itemIndexByDBID                                         map[int64]int
-		dbIDIndexRev                                            int64
-		tagIndex, extIndex                                      map[string][]int
-		invIndexRev                                             int64
-		indexBuiltRev, groupIndexRev                            int64
+		dbIDIndexRev, invIndexRev, indexBuiltRev, groupIndexRev int64
 		indexBuiltLen                                           int
+		tagIndex, extIndex                                      map[string][]int
 		groupKeyByID                                            map[string]string
 		groupMembersIdx                                         map[string][]int
 		groupIndexByKey                                         map[string]int
@@ -90,8 +86,7 @@ type (
 		mediaMu                                                 sync.Mutex
 		mediaDirty                                              atomic.Bool
 		mediaPending                                            map[string]MediaEntry
-		mediaMountRoots                                         map[int64]string
-		mediaMountReals                                         map[int64]string
+		mediaMountRoots, mediaMountReals                        map[int64]string
 		visualTableExists                                       bool
 		visualTableDB                                           *sqlite.DB
 		ocrClient, thumbClient                                  ocrhelper.OCRClient
@@ -173,7 +168,7 @@ const (
 var ErrUpdateFeedNotConfigured = errors.New("软件更新服务尚未接入，当前版本无法在线检查更新")
 
 func (u UnconfiguredUpdateService) CurrentVersion() string {
-	return firstNonEmpty(strings.TrimSpace(u.Version), AppVersion)
+	return firstNonEmpty(trim(u.Version), AppVersion)
 }
 func (u UnconfiguredUpdateService) Check(context.Context) (UpdateInfo, bool, error) {
 	return UpdateInfo{}, false, ErrUpdateFeedNotConfigured
@@ -196,9 +191,7 @@ func NewLibraryStore() *LibraryStore {
 func (s *LibraryStore) bumpItemRevision(id string) int64 {
 	rev := s.revisionCounter.Add(1)
 	if id != "" {
-		if s.itemRevisions == nil {
-			s.itemRevisions = map[string]int64{}
-		}
+		s.itemRevisions = nonNilMap(s.itemRevisions)
 		s.itemRevisions[id] = rev
 	}
 	return rev
@@ -230,20 +223,14 @@ func (s *LibraryStore) invalidateAIMetaInMemory(idxs []int, searchChanged bool) 
 	s.filterViewCache, s.aiEmptyScanValid = nil, false
 }
 func (s *LibraryStore) SetTrashService(trash libfs.TrashService) {
-	if trash == nil {
-		trash = libfs.SystemTrashService{}
-	}
-	s.trash = trash
+	s.trash = pick[libfs.TrashService](trash != nil, trash, libfs.SystemTrashService{})
 }
 func (s *LibraryStore) SetClock(now func() time.Time) {
-	if now == nil {
-		now = time.Now
-	}
-	s.nowFn = now
+	s.nowFn = pick(now != nil, now, time.Now)
 }
 func (s *LibraryStore) SetLibraryPointerPath(p string) {
 	if s != nil {
-		s.libraryPointerPath = strings.TrimSpace(p)
+		s.libraryPointerPath = trim(p)
 	}
 }
 func (s *LibraryStore) IsDatabaseOpen() bool { return s != nil && s.db != nil }
@@ -289,18 +276,16 @@ func (s *LibraryStore) removeFromDeleteUndoStack(purgedIDs []string) {
 	if len(purgedIDs) == 0 || len(s.deleteUndoStack) == 0 {
 		return
 	}
-	purged := make(map[string]struct{}, len(purgedIDs))
+	purged := make(map[string]bool, len(purgedIDs))
 	for _, id := range purgedIDs {
-		purged[id] = struct{}{}
+		purged[id] = true
 	}
 	kept := make([]deleteUndoEntry, 0, len(s.deleteUndoStack))
 	for _, entry := range s.deleteUndoStack {
 		var items []*deletedSnapshot
 		for _, snap := range entry.items {
-			if snap != nil {
-				if _, gone := purged[snap.item.ID]; !gone {
-					items = append(items, snap)
-				}
+			if snap != nil && !purged[snap.item.ID] {
+				items = append(items, snap)
 			}
 		}
 		if len(items) > 0 {
@@ -312,15 +297,12 @@ func (s *LibraryStore) removeFromDeleteUndoStack(purgedIDs []string) {
 		s.notifyMain(model.NoticeClearUndoBinding, "")
 	}
 }
-func (s *LibraryStore) RebuildFTS() error {
-	if err := s.requireDBWritable("重建检索索引"); err != nil {
-		return err
-	}
+func (s *LibraryStore) RebuildFTS() (err error) {
+	defer catchErr(&err)
+	check(s.requireDBWritable("重建检索索引"))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := (&dbStore{db: s.db}).rebuildAllFTS(ctx, s.baseItems); err != nil {
-		return err
-	}
+	check((&dbStore{db: s.db}).rebuildAllFTS(ctx, s.baseItems))
 	s.invalidateSearchCache()
 	return nil
 }
@@ -370,21 +352,19 @@ func (s *LibraryStore) ItemViewByUID(uid string) (model.AssetItem, bool) {
 	}
 	return model.AssetItem{}, false
 }
-func (s *LibraryStore) ItemByID(id string) (model.AssetItem, bool) {
-	if it, ok := s.ItemViewByID(id); ok {
-		cp := cloneItem(it)
-		s.hydrateOCRText(&cp)
-		return cp, true
+func (s *LibraryStore) cloneHydrated(it model.AssetItem, ok bool) (model.AssetItem, bool) {
+	if !ok {
+		return model.AssetItem{}, false
 	}
-	return model.AssetItem{}, false
+	cp := cloneItem(it)
+	s.hydrateOCRText(&cp)
+	return cp, true
+}
+func (s *LibraryStore) ItemByID(id string) (model.AssetItem, bool) {
+	return s.cloneHydrated(s.ItemViewByID(id))
 }
 func (s *LibraryStore) ItemByUID(uid string) (model.AssetItem, bool) {
-	if it, ok := s.ItemViewByUID(uid); ok {
-		cp := cloneItem(it)
-		s.hydrateOCRText(&cp)
-		return cp, true
-	}
-	return model.AssetItem{}, false
+	return s.cloneHydrated(s.ItemViewByUID(uid))
 }
 func (s *LibraryStore) syncGroupedCacheItem(idx int) {
 	if s == nil || idx < 0 || idx >= len(s.baseItems) || s.groupIndexRev != s.searchRevision || s.groupKeyByID == nil {
@@ -433,24 +413,12 @@ func (s *LibraryStore) mutateItem(id string, update func(*model.AssetItem)) {
 	s.invalidateSearchCache()
 }
 func cloneItem(a model.AssetItem) model.AssetItem {
-	cp := a
-	if len(a.Tags) > 0 {
-		cp.Tags = slices.Clone(a.Tags)
-	}
-	if len(a.AIOutputs) > 0 {
-		cp.AIOutputs = slices.Clone(a.AIOutputs)
-	}
-	if len(a.DominantColors) > 0 {
-		cp.DominantColors = slices.Clone(a.DominantColors)
-	}
-	return cp
+	a.Tags, a.AIOutputs, a.DominantColors = slices.Clone(a.Tags), slices.Clone(a.AIOutputs), slices.Clone(a.DominantColors)
+	return a
 }
 func (s *LibraryStore) SetNotifier(n model.Notifier) {
 	if s != nil {
-		if n == nil {
-			n = model.NoopNotifier{}
-		}
-		s.notifier = n
+		s.notifier = pick[model.Notifier](n != nil, n, model.NoopNotifier{})
 	}
 }
 func (s *LibraryStore) notify(ch model.NoticeChannel, kind model.NoticeKind, text string) {
@@ -466,11 +434,11 @@ func (s *LibraryStore) notifyNotch(kind model.NoticeKind, text string) {
 }
 
 func (s *LibraryStore) buildMediaEntry(uid string, item model.AssetItem, mountRoot, mountReal string) MediaEntry {
-	absPath := strings.TrimSpace(item.LocalFilePath)
+	absPath := trim(item.LocalFilePath)
 	if absPath == "" && mountRoot != "" && item.RelativePath != "" {
 		absPath = filepath.Join(mountRoot, filepath.FromSlash(item.RelativePath))
 	}
-	return MediaEntry{UID: uid, Kind: item.Kind, Storage: item.Storage, LocalFilePath: absPath, ThumbPath: strings.TrimSpace(item.ThumbPath), MountRoot: mountRoot, MountRealRoot: mountReal, Version: s.ItemMediaVersion(item)}
+	return MediaEntry{UID: uid, Kind: item.Kind, Storage: item.Storage, LocalFilePath: absPath, ThumbPath: trim(item.ThumbPath), MountRoot: mountRoot, MountRealRoot: mountReal, Version: s.ItemMediaVersion(item)}
 }
 func (s *LibraryStore) MediaSnapshot() *MediaSnapshot {
 	if s == nil {
@@ -479,43 +447,39 @@ func (s *LibraryStore) MediaSnapshot() *MediaSnapshot {
 	if !s.mediaDirty.Load() {
 		return s.mediaSnapshot.Load()
 	}
-	s.mediaMu.Lock()
-	defer s.mediaMu.Unlock()
-	if !s.mediaDirty.Load() {
-		return s.mediaSnapshot.Load()
-	}
-	cur := s.mediaSnapshot.Load()
-	if cur == nil || !cur.HubMode || len(s.mediaPending) == 0 {
-		s.mediaPending = nil
+	return withLock(&s.mediaMu, func() *MediaSnapshot {
+		if !s.mediaDirty.Load() {
+			return s.mediaSnapshot.Load()
+		}
+		cur := s.mediaSnapshot.Load()
+		if cur == nil || !cur.HubMode || len(s.mediaPending) == 0 {
+			s.mediaPending = nil
+			s.mediaDirty.Store(false)
+			return cur
+		}
+		byUID := maps.Clone(cur.ByUID)
+		if byUID == nil {
+			byUID = make(map[string]MediaEntry, len(s.mediaPending))
+		}
+		maps.Copy(byUID, s.mediaPending)
+		clear(s.mediaPending)
+		next := &MediaSnapshot{HubMode: cur.HubMode, HubDataDir: cur.HubDataDir, HubRealDir: cur.HubRealDir, ThumbsDir: cur.ThumbsDir, ThumbsReal: cur.ThumbsReal, ByUID: byUID, ReadRevision: cur.ReadRevision}
+		s.mediaSnapshot.Store(next)
 		s.mediaDirty.Store(false)
-		return cur
-	}
-	byUID := maps.Clone(cur.ByUID)
-	if byUID == nil {
-		byUID = make(map[string]MediaEntry, len(s.mediaPending))
-	}
-	maps.Copy(byUID, s.mediaPending)
-	clear(s.mediaPending)
-	next := &MediaSnapshot{HubMode: cur.HubMode, HubDataDir: cur.HubDataDir, HubRealDir: cur.HubRealDir, ThumbsDir: cur.ThumbsDir, ThumbsReal: cur.ThumbsReal, ByUID: byUID, ReadRevision: cur.ReadRevision}
-	s.mediaSnapshot.Store(next)
-	s.mediaDirty.Store(false)
-	return next
+		return next
+	})
 }
 func (s *LibraryStore) patchMediaEntry(item model.AssetItem) {
 	if s == nil || !s.hubMode || s.CurrentLocation == nil {
 		return
 	}
-	uid, ok := identity.ParseULID(item.UID)
-	if !ok {
-		return
+	if uid, ok := identity.ParseULID(item.UID); ok {
+		doLock(&s.mediaMu, func() {
+			s.mediaPending = nonNilMap(s.mediaPending)
+			s.mediaPending[uid] = s.buildMediaEntry(uid, item, s.mediaMountRoots[item.MountID], s.mediaMountReals[item.MountID])
+			s.mediaDirty.Store(true)
+		})
 	}
-	s.mediaMu.Lock()
-	if s.mediaPending == nil {
-		s.mediaPending = make(map[string]MediaEntry, 16)
-	}
-	s.mediaPending[uid] = s.buildMediaEntry(uid, item, s.mediaMountRoots[item.MountID], s.mediaMountReals[item.MountID])
-	s.mediaDirty.Store(true)
-	s.mediaMu.Unlock()
 }
 func (s *LibraryStore) ReadRevision() int64 {
 	if s == nil {
@@ -595,37 +559,37 @@ func (s *LibraryStore) publishMediaSnapshot() {
 	if s == nil {
 		return
 	}
-	s.mediaMu.Lock()
-	defer s.mediaMu.Unlock()
-	clear(s.mediaPending)
-	s.mediaDirty.Store(false)
-	if !s.hubMode || s.CurrentLocation == nil {
-		s.mediaMountRoots, s.mediaMountReals = nil, nil
-		s.mediaSnapshot.Store(&MediaSnapshot{ReadRevision: s.searchRevision})
-		return
-	}
-	hubDir, thumbsDir, thumbsReal := strings.TrimSpace(s.CurrentLocation.RootPath), "", ""
-	if hubDir != "" {
-		thumbsDir = filepath.Join(hubDir, libfs.MetaDirName, "thumbs")
-		thumbsReal = resolveRealDir(thumbsDir)
-	}
-	roots, reals := make(map[int64]string, len(s.mounts)), make(map[int64]string, len(s.mounts))
-	for _, m := range s.mounts {
-		if root := strings.TrimSpace(m.RootPath); root != "" {
-			roots[m.ID], reals[m.ID] = root, resolveRealDir(root)
+	doLock(&s.mediaMu, func() {
+		clear(s.mediaPending)
+		s.mediaDirty.Store(false)
+		if !s.hubMode || s.CurrentLocation == nil {
+			s.mediaMountRoots, s.mediaMountReals = nil, nil
+			s.mediaSnapshot.Store(&MediaSnapshot{ReadRevision: s.searchRevision})
+			return
 		}
-	}
-	s.mediaMountRoots, s.mediaMountReals = roots, reals
-	byUID := make(map[string]MediaEntry, len(s.baseItems))
-	for i := range s.baseItems {
-		if uid, ok := identity.ParseULID(s.baseItems[i].UID); ok {
-			byUID[uid] = s.buildMediaEntry(uid, s.baseItems[i], roots[s.baseItems[i].MountID], reals[s.baseItems[i].MountID])
+		hubDir, thumbsDir, thumbsReal := trim(s.CurrentLocation.RootPath), "", ""
+		if hubDir != "" {
+			thumbsDir = filepath.Join(hubDir, libfs.MetaDirName, "thumbs")
+			thumbsReal = resolveRealDir(thumbsDir)
 		}
-	}
-	s.mediaSnapshot.Store(&MediaSnapshot{HubMode: true, HubDataDir: hubDir, HubRealDir: resolveRealDir(hubDir), ThumbsDir: thumbsDir, ThumbsReal: thumbsReal, ByUID: byUID, ReadRevision: s.searchRevision})
+		roots, reals := make(map[int64]string, len(s.mounts)), make(map[int64]string, len(s.mounts))
+		for _, m := range s.mounts {
+			if root := trim(m.RootPath); root != "" {
+				roots[m.ID], reals[m.ID] = root, resolveRealDir(root)
+			}
+		}
+		s.mediaMountRoots, s.mediaMountReals = roots, reals
+		byUID := make(map[string]MediaEntry, len(s.baseItems))
+		for i := range s.baseItems {
+			if uid, ok := identity.ParseULID(s.baseItems[i].UID); ok {
+				byUID[uid] = s.buildMediaEntry(uid, s.baseItems[i], roots[s.baseItems[i].MountID], reals[s.baseItems[i].MountID])
+			}
+		}
+		s.mediaSnapshot.Store(&MediaSnapshot{HubMode: true, HubDataDir: hubDir, HubRealDir: resolveRealDir(hubDir), ThumbsDir: thumbsDir, ThumbsReal: thumbsReal, ByUID: byUID, ReadRevision: s.searchRevision})
+	})
 }
 func resolveRealDir(dir string) string {
-	if dir = strings.TrimSpace(dir); dir == "" {
+	if dir = trim(dir); dir == "" {
 		return ""
 	}
 	if realPath, err := filepath.EvalSymlinks(dir); err == nil {
@@ -656,10 +620,7 @@ func (s *LibraryStore) RestoreLastLibrary() LaunchRestoreOutcome {
 	res := libfs.ValidateDirectory(root)
 	switch res.Kind {
 	case libfs.DirectoryExistingLibrary:
-		if s.mountLocation(res.Location) {
-			return RestoreMounted
-		}
-		return RestoreFailed
+		return pick(s.mountLocation(res.Location), RestoreMounted, RestoreFailed)
 	case libfs.DirectoryMissing:
 		s.enterDisconnectedState(res.Location)
 		return RestoreOffline
@@ -690,22 +651,21 @@ func (s *LibraryStore) enterDisconnectedState(loc libfs.LibraryLocation) {
 func (s *LibraryStore) SelectDirectory(rawPath string, allowNonEmptyDirectly bool) bool {
 	res := libfs.ValidateDirectory(rawPath)
 	s.OnboardingErrorMessage = ""
+	prepareAndMount := func(prefix string) bool {
+		if err := libfs.PrepareLibraryStructure(res.Location); err != nil {
+			s.OnboardingErrorMessage = fmt.Sprintf("%s：%v", prefix, err)
+			return false
+		}
+		return s.mountLocation(res.Location)
+	}
 	switch res.Kind {
 	case libfs.DirectoryExistingLibrary:
 		return s.mountLocation(res.Location)
 	case libfs.DirectoryEmpty:
-		if err := libfs.PrepareLibraryStructure(res.Location); err != nil {
-			s.OnboardingErrorMessage = fmt.Sprintf("创建目录结构失败：%v", err)
-			return false
-		}
-		return s.mountLocation(res.Location)
+		return prepareAndMount("创建目录结构失败")
 	case libfs.DirectoryNonEmptyNonLibrary:
 		if allowNonEmptyDirectly {
-			if err := libfs.PrepareLibraryStructure(res.Location); err != nil {
-				s.OnboardingErrorMessage = fmt.Sprintf("初始化库目录失败：%v", err)
-				return false
-			}
-			return s.mountLocation(res.Location)
+			return prepareAndMount("初始化库目录失败")
 		}
 		s.PendingNonEmptyConfirmPath, s.PendingNonEmptyItemCount = res.Location.RootPath, res.ItemCount
 	case libfs.DirectoryUnreadableOrUnwritable:
@@ -755,53 +715,54 @@ func (s *LibraryStore) openDatabase() error {
 	}
 	return s.openSQLiteFile(loc, loc.DatabasePath(), "打开 SQLite 数据库失败")
 }
-func (s *LibraryStore) openSQLiteFile(loc libfs.LibraryLocation, dbPath, openErrPrefix string) error {
+func (s *LibraryStore) openSQLiteFile(loc libfs.LibraryLocation, dbPath, openErrPrefix string) (err error) {
+	defer catchErr(&err)
 	ctx, cancel := dbCtx()
 	defer cancel()
 	_, statErr := os.Stat(dbPath)
 	isNew := statErr != nil && os.IsNotExist(statErr)
 	if !isNew {
-		if err := schema.PreflightExistingSQLiteHeader(dbPath); err != nil {
+		if e := schema.PreflightExistingSQLiteHeader(dbPath); e != nil {
 			s.db = nil
-			return err
+			return e
 		}
 	}
-	db, err := sqlite.Open(ctx, dbPath, sqlite.OpenOptions{BusyTimeout: 5 * time.Second})
-	if err != nil {
+	db, e := sqlite.Open(ctx, dbPath, sqlite.OpenOptions{BusyTimeout: 5 * time.Second})
+	if e != nil {
 		s.db = nil
-		return fmt.Errorf("%s: %w", openErrPrefix, err)
+		checkf(e, "%s", openErrPrefix)
 	}
-	failDB := func(e error) error { db.Close(); s.db = nil; return e }
 	s.db = db
+	defer func() {
+		if r := recover(); r != nil {
+			db.Close()
+			s.db = nil
+			panic(r)
+		}
+	}()
 	if !isNew {
 		if ok, msg := schema.QuickCheck(ctx, db); !ok {
-			return failDB(schema.NewCorruptError(msg))
+			check(schema.NewCorruptError(msg))
 		}
-		if _, _, err := libfs.BackupDatabaseFileOnOpen(loc, dbPath, s.nowFn()); err != nil {
-			s.notifyMain(model.NoticeError, fmt.Sprintf("今日备份未完成：%v", err))
-		} else if err := libfs.PruneBackups(loc); err != nil {
-			s.notifyMain(model.NoticeError, fmt.Sprintf("清理旧备份未完成：%v", err))
+		if _, _, e := libfs.BackupDatabaseFileOnOpen(loc, dbPath, s.nowFn()); e != nil {
+			s.notifyMain(model.NoticeError, fmt.Sprintf("今日备份未完成：%v", e))
+		} else if e := libfs.PruneBackups(loc); e != nil {
+			s.notifyMain(model.NoticeError, fmt.Sprintf("清理旧备份未完成：%v", e))
 		}
 	}
-	if err := schema.ApplyConnectionPragmas(ctx, db); err != nil {
-		return failDB(err)
-	}
+	check(schema.ApplyConnectionPragmas(ctx, db))
 	var migOpts schema.MigrateOptions
-	if _, err := os.Stat(loc.LibraryIDPath()); err != nil {
+	if _, e := os.Stat(loc.LibraryIDPath()); e != nil {
 		migOpts.LibraryUID = identity.NewULID(s.nowFn())
 	}
-	if err := schema.MigrateDatabase(ctx, db, migOpts); err != nil {
-		return failDB(err)
-	}
+	check(schema.MigrateDatabase(ctx, db, migOpts))
 	s.reconcileLibraryUIDOnOpen(ctx, db, loc, false)
-	if err := libfs.CleanTmpDir(loc); err != nil {
-		return failDB(err)
-	}
+	check(libfs.CleanTmpDir(loc))
 	s.ResetInterruptedOCR()
 	s.ResetInterruptedThumb()
 	_, _ = s.RepairMissingThumbs()
-	if err := s.ResetInterruptedAISummary(); err != nil {
-		s.notifyMain(model.NoticeError, fmt.Sprintf("%v（AI 标题摘要队列可能停滞）", err))
+	if e := s.ResetInterruptedAISummary(); e != nil {
+		s.notifyMain(model.NoticeError, fmt.Sprintf("%v（AI 标题摘要队列可能停滞）", e))
 	}
 	return nil
 }
@@ -816,7 +777,7 @@ func (s *LibraryStore) reconcileLibraryUIDOnOpen(ctx context.Context, db *sqlite
 		return
 	}
 	if data, err := os.ReadFile(loc.LibraryIDPath()); err == nil {
-		if fileUID, ok := identity.ParseULID(strings.TrimSpace(string(data))); !ok || fileUID != metaUID {
+		if fileUID, ok := identity.ParseULID(trim(string(data))); !ok || fileUID != metaUID {
 			s.notifyMain(model.NoticeError, fmt.Sprintf("检测到库身份标识副本与数据库不一致（以数据库 %s 为准，%s 未覆写）", metaUID, libfs.LibraryIDFileName))
 		}
 	} else if !os.IsNotExist(err) {
@@ -839,10 +800,7 @@ func (s *LibraryStore) handleDatabaseOpenFailure(loc libfs.LibraryLocation, err 
 	s.notifyMain(model.NoticeClear, "")
 }
 func (s *LibraryStore) dbPathFor(loc libfs.LibraryLocation) string {
-	if s.hubMode {
-		return loc.HubDatabasePath()
-	}
-	return loc.DatabasePath()
+	return pick(s.hubMode, loc.HubDatabasePath(), loc.DatabasePath())
 }
 func (s *LibraryStore) RestoreFromLatestBackup() bool {
 	if s.CurrentLocation == nil {
@@ -982,21 +940,17 @@ func (s *LibraryStore) CreateRecommendedSubfolderAndBind(parentPath string) bool
 func (s *LibraryStore) ResetToOnboarding() {
 	s.OnboardingErrorMessage, s.PendingNonEmptyConfirmPath, s.PendingNonEmptyItemCount, s.ShowOnboardingWindow = "", "", 0, true
 }
-func (s *LibraryStore) loadItems() ([]model.AssetItem, error) {
-	if s.db == nil {
-		return nil, fmt.Errorf("数据库连接未建立")
-	}
-	var items []model.AssetItem
-	if err := s.withDB(func(ctx context.Context) error {
+func (s *LibraryStore) loadItems() (items []model.AssetItem, err error) {
+	defer catchErr(&err)
+	guard(s.db == nil, "数据库连接未建立")
+	check(s.withDB(func(ctx context.Context) error {
 		ds := s.newDBStore()
-		var err error
-		if items, err = ds.loadAllItems(ctx, *s.CurrentLocation); err != nil {
-			return err
+		var e error
+		if items, e = ds.loadAllItems(ctx, *s.CurrentLocation); e != nil {
+			return e
 		}
 		return ds.attachExternalFacts(ctx, items)
-	}); err != nil {
-		return nil, err
-	}
+	}))
 	s.invalidateSearchCache()
 	for i := range items {
 		s.decorateLoadedItem(&items[i])

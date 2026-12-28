@@ -349,48 +349,23 @@ func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) fac
 	return a.preferencesToFacadeDTO()
 }
 func (a *AppController) syncCollectionPlatformsFromPrefs() {
-	list := normalizeCollectionPlatforms(a.prefs.CollectionPlatforms)
-	specs := make([]model.PlatformSpec, 0, len(list))
-	for _, item := range list {
-		if item.Enabled {
-			specs = append(specs, model.PlatformSpec{
-				ID:          item.ID,
-				DisplayName: item.Label,
-				ShortLabel:  item.Label,
-				Hosts:       append([]string(nil), item.Hosts...),
-				BookmarkURL: item.BookmarkURL,
-			})
-		}
+	var specs []model.PlatformSpec
+	for _, it := range normalizeCollectionPlatforms(a.prefs.CollectionPlatforms) {
+		when(it.Enabled, func() {
+			specs = append(specs, model.PlatformSpec{ID: it.ID, DisplayName: it.Label, ShortLabel: it.Label, Hosts: append([]string(nil), it.Hosts...), BookmarkURL: it.BookmarkURL})
+		})
 	}
 	model.SetActivePlatforms(specs)
 }
 func collectionPlatformsToDTO(in []CollectionPlatformPref) []facade.CollectionPlatformDTO {
-	out := make([]facade.CollectionPlatformDTO, 0, len(in))
-	for _, item := range in {
-		out = append(out, facade.CollectionPlatformDTO{
-			ID:          item.ID,
-			Label:       item.Label,
-			Hosts:       append([]string(nil), item.Hosts...),
-			BookmarkURL: item.BookmarkURL,
-			Enabled:     item.Enabled,
-			Builtin:     item.Builtin,
-		})
-	}
-	return out
+	return mapSlice(in, func(it CollectionPlatformPref) facade.CollectionPlatformDTO {
+		return facade.CollectionPlatformDTO{ID: it.ID, Label: it.Label, Hosts: append([]string(nil), it.Hosts...), BookmarkURL: it.BookmarkURL, Enabled: it.Enabled, Builtin: it.Builtin}
+	})
 }
 func collectionPlatformsFromDTO(in []facade.CollectionPlatformDTO) []CollectionPlatformPref {
-	out := make([]CollectionPlatformPref, 0, len(in))
-	for _, item := range in {
-		out = append(out, CollectionPlatformPref{
-			ID:          item.ID,
-			Label:       item.Label,
-			Hosts:       append([]string(nil), item.Hosts...),
-			BookmarkURL: item.BookmarkURL,
-			Enabled:     item.Enabled,
-			Builtin:     item.Builtin,
-		})
-	}
-	return out
+	return mapSlice(in, func(it facade.CollectionPlatformDTO) CollectionPlatformPref {
+		return CollectionPlatformPref{ID: it.ID, Label: it.Label, Hosts: append([]string(nil), it.Hosts...), BookmarkURL: it.BookmarkURL, Enabled: it.Enabled, Builtin: it.Builtin}
+	})
 }
 func (a *AppController) applyFacadePreferencesDTOValidated(dto facade.PreferencesDTO) (facade.PreferencesDTO, error) {
 	if dto.Hotkeys != nil {

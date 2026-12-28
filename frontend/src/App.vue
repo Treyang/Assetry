@@ -70,19 +70,12 @@ function applyNavSnapshot(entry: NavHistoryEntry) {
   restoringHistory = true
   try {
     activeRail.value = entry.rail === 'collections' || entry.rail === 'extensions' ? entry.rail : 'library'
-    homeMode.value = Boolean(entry.homeMode)
-    settingsOpen.value = entry.settingsOpen
-    settingsSection.value = entry.settingsSection
+    homeMode.value = Boolean(entry.homeMode); settingsOpen.value = entry.settingsOpen; settingsSection.value = entry.settingsSection
     if (entry.homeMode) sidebarOpen.value = false
     activePluginPage.value = entry.pluginPage ? { ...entry.pluginPage } : null
-    activeScope.value = entry.scope
-    activeMountUid.value = entry.mountUid
-    activeSubPath.value = entry.subPath
-    activePlatform.value = entry.platform
-    scopePinned.value = entry.scopePinned
-    assetsOnly.value = entry.assetsOnly
-    void syncMountViewBinding()
-    void searchNow()
+    activeScope.value = entry.scope; activeMountUid.value = entry.mountUid; activeSubPath.value = entry.subPath
+    activePlatform.value = entry.platform; scopePinned.value = entry.scopePinned; assetsOnly.value = entry.assetsOnly
+    void syncMountViewBinding(); void searchNow()
   } finally { restoringHistory = false }
 }
 const navBack = () => { const prev = navHistory.back(); if (prev) { stageDirection.value = 'back'; applyNavSnapshot(prev) } }
@@ -239,35 +232,18 @@ async function setMountView(viewKey: string) {
   mountViewBindings[uid] = viewKey; try { await assetryClient.setMountPluginView({ mountUid: uid, viewKey }) } catch (e) { handleError(e, '切换文件夹插件视图失败') }
 }
 function applyRoute(next: { scope: ScopeType; mountUid?: string; subPath?: string; platform?: string; pinned: boolean; home?: boolean }) {
-  homeMode.value = Boolean(next.home)
-  settingsOpen.value = false
-  activePluginPage.value = null
-  activeScope.value = next.scope
-  activeMountUid.value = next.mountUid ?? ''
-  activeSubPath.value = next.subPath ?? ''
-  activePlatform.value = next.platform ?? ''
-  scopePinned.value = next.pinned
-  assetsOnly.value = false
-  recordNavHistory()
-  void syncMountViewBinding()
-  void searchNow()
+  homeMode.value = Boolean(next.home); settingsOpen.value = false; activePluginPage.value = null
+  activeScope.value = next.scope; activeMountUid.value = next.mountUid ?? ''; activeSubPath.value = next.subPath ?? ''; activePlatform.value = next.platform ?? ''
+  scopePinned.value = next.pinned; assetsOnly.value = false
+  recordNavHistory(); void syncMountViewBinding(); void searchNow()
 }
 function selectRailSection(section: RailSection) {
-  homeMode.value = false
-  settingsOpen.value = false
-  activeRail.value = section
-  sidebarOpen.value = true
+  homeMode.value = false; settingsOpen.value = false; activeRail.value = section; sidebarOpen.value = true
   if (section === 'collections') { stageDirection.value = 'forward'; selectScope('collections') }
   else if (section === 'library' && (activeScope.value === 'collections' || activeScope.value === 'assets')) { stageDirection.value = 'forward'; selectScope('all') }
   else recordNavHistory()
 }
-function goHomeFromRail() {
-  activeRail.value = 'library'
-  sidebarOpen.value = false
-  clearSelection()
-  stageDirection.value = 'back'
-  applyRoute({ scope: 'assets', pinned: false, home: true })
-}
+const goHomeFromRail = () => { activeRail.value = 'library'; sidebarOpen.value = false; clearSelection(); stageDirection.value = 'back'; applyRoute({ scope: 'assets', pinned: false, home: true }) }
 const selectPlatformFromSidebar = (platform: string) => { stageDirection.value = 'forward'; applyRoute({ scope: 'collections', platform, pinned: true }) }
 const selectScope = (s: ScopeType) => applyRoute({ scope: s, pinned: !['all', 'assets'].includes(s) })
 const selectMount = (uid: string, subPath = '') => applyRoute({ scope: 'mount', mountUid: uid, subPath, pinned: true })
@@ -278,40 +254,29 @@ watch(gridView, (n) => { if (connected.value) persistViewPreferences({ gridView:
 watch(gridDensity, (n) => { if (connected.value) persistViewPreferences({ gridDensity: n }) })
 watch(showCardTitles, (n) => { if (connected.value) persistViewPreferences({ showCardTitles: n }) })
 async function expandMount(uid: string) { if (treeLoading[uid]) return; treeLoading[uid] = true; try { treeByMount[uid] = await assetryClient.listTreeNodes(uid) } catch (e) { handleError(e, '读取子目录失败') } finally { treeLoading[uid] = false } }
+function applySelection(next: Set<string>, primary: string, updateAnchor = true) {
+  selectedIds.value = next; primarySelectedId.value = primary; if (updateAnchor) lastAnchorId.value = primary
+  if (next.size === 1 && needsDetail()) loadDetail(next.values().next().value!)
+  else { detailLoader.cancel(); activeDetail.value = null }
+}
 function selectItem(id: string, e: MouseEvent | KeyboardEvent) {
   ctxMenu.open = false; const range = e.shiftKey, toggle = e.metaKey || e.ctrlKey
   if (range && lastAnchorId.value) {
     const idxMap = groupIndexById.value, s = idxMap.get(lastAnchorId.value) ?? -1, end = idxMap.get(id) ?? -1
     if (s >= 0 && end >= 0) {
-      const lo = Math.min(s, end), hi = Math.max(s, end), list = groups.value
-      const next = toggle ? new Set(selectedIds.value) : new Set<string>()
-      for (let i = lo; i <= hi; i++) next.add(list[i].cover.id)
-      selectedIds.value = next; primarySelectedId.value = id
-      if (next.size === 1 && needsDetail()) loadDetail(id)
-      else { detailLoader.cancel(); activeDetail.value = null }
-      return
+      const next = toggle ? new Set(selectedIds.value) : new Set<string>(), list = groups.value
+      for (let i = Math.min(s, end); i <= Math.max(s, end); i++) next.add(list[i].cover.id)
+      return applySelection(next, id, false)
     }
   }
   if (toggle) {
     const next = new Set(selectedIds.value); if (next.has(id)) next.delete(id); else next.add(id)
-    selectedIds.value = next; lastAnchorId.value = id; primarySelectedId.value = id
-    if (next.size === 1 && needsDetail()) loadDetail(next.values().next().value!)
-    else { detailLoader.cancel(); activeDetail.value = null }
-    return
+    return applySelection(next, id)
   }
-  selectedIds.value = new Set([id]); primarySelectedId.value = id; lastAnchorId.value = id
-  // 单击卡片即展开右侧详情栏（此前若被收起则重新打开），卡片上的操作统一收口到详情栏
   if (!pluginStageActive.value && viewMode.value !== 'docs') inspectorEnabled.value = true
-  if (needsDetail()) loadDetail(id)
-  else { detailLoader.cancel(); activeDetail.value = null }
+  applySelection(new Set([id]), id)
 }
-const navigateItem = (id: string) => {
-  if (!id) return
-  if (!groupById.value.has(id)) { void jumpToItem(id); return }
-  selectedIds.value = new Set([id]); primarySelectedId.value = id; lastAnchorId.value = id
-  if (needsDetail()) loadDetail(id)
-  else { detailLoader.cancel(); activeDetail.value = null }
-}
+const navigateItem = (id: string) => { if (!id) return; if (!groupById.value.has(id)) { void jumpToItem(id); return } applySelection(new Set([id]), id) }
 const clearSelection = () => { detailLoader.cancel(); selectedIds.value = new Set(); primarySelectedId.value = null; lastAnchorId.value = null; activeDetail.value = null }
 const openItem = async (p: { itemId: string; action: OpenAction }) => { try { await assetryClient.openItem(p) } catch (e) { handleError(e, '打开条目失败') } }
 const copyRef = async (p: { itemId: string; kind: CopyRefKind }) => { try { const r = await assetryClient.copyRef(p); if (!isDesktopConnected() && r.text && !await copyToClipboard(r.text)) throw new Error('剪贴板写入失败'); return true } catch (e) { handleError(e, '复制引用失败'); return false } }

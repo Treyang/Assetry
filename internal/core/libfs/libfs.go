@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -115,10 +116,8 @@ func (l LibraryLocation) CollectionsMediaDirPath() string {
 	return filepath.Join(l.RootPath, CollectionsDirName, CollectionsMediaSubdirName)
 }
 func (l LibraryLocation) DisplayName() string {
-	if base := filepath.Base(l.RootPath); base != "" && base != "." && base != string(filepath.Separator) {
-		return base
-	}
-	return l.RootPath
+	base := filepath.Base(l.RootPath)
+	return pick(base != "" && base != "." && base != string(filepath.Separator), base, l.RootPath)
 }
 func DefaultHubDataDir() (string, error) {
 	home, err := os.UserHomeDir()
@@ -130,30 +129,24 @@ func DefaultHubDataDir() (string, error) {
 func RecommendedSubfolderPath(parentPath string) string {
 	return filepath.Join(NewLibraryLocation(parentPath).RootPath, RecommendedSubfolderName)
 }
-func statDir(path, label string) (os.FileInfo, error) {
-	info, err := os.Stat(path)
+func statDir(path, label string) (info os.FileInfo, err error) {
+	defer catchErr(&err)
+	info, err = os.Stat(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("%s不存在: %s", label, path)
-		}
-		return nil, fmt.Errorf("检查%s失败: %w", label, err)
+		guardf(os.IsNotExist(err), "%s不存在: %s", label, path)
+		checkf(err, "检查%s失败", label)
 	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("%s不是文件夹: %s", label, path)
-	}
+	guardf(!info.IsDir(), "%s不是文件夹: %s", label, path)
 	return info, nil
 }
-func lstatRegular(path, notExistMsg, notRegMsg string) (os.FileInfo, error) {
-	info, err := os.Lstat(path)
+func lstatRegular(path, notExistMsg, notRegMsg string) (info os.FileInfo, err error) {
+	defer catchErr(&err)
+	info, err = os.Lstat(path)
 	if err != nil {
-		if os.IsNotExist(err) && notExistMsg != "" {
-			return nil, errors.New(notExistMsg)
-		}
-		return nil, fmt.Errorf("读取文件信息失败: %w", err)
+		guardf(os.IsNotExist(err) && notExistMsg != "", "%s", notExistMsg)
+		checkf(err, "读取文件信息失败")
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, errors.New(notRegMsg)
-	}
+	guardf(info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular(), "%s", notRegMsg)
 	return info, nil
 }
 func isDirectoryWritable(dir string) bool {
@@ -173,10 +166,7 @@ func ValidateDirectory(rawPath string) DirectoryValidationResult {
 	}
 	info, err := os.Stat(loc.RootPath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return res(DirectoryMissing, 0)
-		}
-		return res(DirectoryUnreadableOrUnwritable, 0)
+		return res(pick(os.IsNotExist(err), DirectoryMissing, DirectoryUnreadableOrUnwritable), 0)
 	}
 	if !info.IsDir() {
 		return res(DirectoryNotADirectory, 0)
@@ -197,79 +187,52 @@ func ValidateDirectory(rawPath string) DirectoryValidationResult {
 	if hasLib {
 		return res(DirectoryExistingLibrary, count)
 	}
-	if count == 0 {
-		return res(DirectoryEmpty, 0)
-	}
-	return res(DirectoryNonEmptyNonLibrary, count)
+	return res(pick(count == 0, DirectoryEmpty, DirectoryNonEmptyNonLibrary), count)
 }
-func prepareAndVerifyDirs(loc LibraryLocation, dirs []namedDir, action string) error {
+func prepareAndVerifyDirs(loc LibraryLocation, dirs []namedDir, action string) (err error) {
+	defer catchErr(&err)
 	for _, d := range dirs {
-		if err := ensureRealDirWithinLibrary(loc, d.path, d.label, action); err != nil {
-			return err
-		}
+		check(ensureRealDirWithinLibrary(loc, d.path, d.label, action))
 	}
 	for _, d := range dirs {
-		if err := os.MkdirAll(d.path, 0o755); err != nil {
-			return fmt.Errorf("创建 %s 目录失败: %w", d.label, err)
-		}
-		if err := ensureRealDirWithinLibrary(loc, d.path, d.label, action); err != nil {
-			return err
-		}
+		checkf(os.MkdirAll(d.path, 0o755), "创建 %s 目录失败", d.label)
+		check(ensureRealDirWithinLibrary(loc, d.path, d.label, action))
 	}
 	return nil
 }
-func PrepareLibraryStructure(loc LibraryLocation) error {
-	if err := os.MkdirAll(loc.RootPath, 0o755); err != nil {
-		return fmt.Errorf("创建库根目录失败: %w", err)
-	}
+func PrepareLibraryStructure(loc LibraryLocation) (err error) {
+	defer catchErr(&err)
+	checkf(os.MkdirAll(loc.RootPath, 0o755), "创建库根目录失败")
 	return prepareAndVerifyDirs(loc, []namedDir{{loc.FilesDirPath(), FilesDirName}, {loc.MetaDirPath(), MetaDirName}, {loc.ThumbsDirPath(), "thumbs"}, {loc.BackupsDirPath(), "backups"}, {loc.SnapshotsDirPath(), "snapshots"}, {loc.TmpDirPath(), "tmp"}}, "初始化库目录")
 }
-func PrepareHubStructure(loc LibraryLocation) error {
-	if strings.TrimSpace(loc.RootPath) == "" {
-		return fmt.Errorf("数据目录路径为空")
-	}
-	if IsPathUnderICloudDrive(loc.RootPath) {
-		return fmt.Errorf("数据目录不能位于 iCloud Drive 下（云端同步会导致 SQLite 索引损坏）: %s", loc.RootPath)
-	}
-	if err := os.MkdirAll(loc.RootPath, 0o755); err != nil {
-		return fmt.Errorf("创建数据目录失败: %w", err)
-	}
+func PrepareHubStructure(loc LibraryLocation) (err error) {
+	defer catchErr(&err)
+	guardf(strings.TrimSpace(loc.RootPath) == "", "数据目录路径为空")
+	guardf(IsPathUnderICloudDrive(loc.RootPath), "数据目录不能位于 iCloud Drive 下（云端同步会导致 SQLite 索引损坏）: %s", loc.RootPath)
+	checkf(os.MkdirAll(loc.RootPath, 0o755), "创建数据目录失败")
 	return prepareAndVerifyDirs(loc, []namedDir{{loc.MetaDirPath(), MetaDirName}, {loc.ThumbsDirPath(), "thumbs"}, {loc.BackupsDirPath(), "backups"}, {loc.SnapshotsDirPath(), "snapshots"}, {loc.TmpDirPath(), "tmp"}, {loc.InboxDirPath(), InboxDirName}, {loc.ScreenshotsDirPath(), ScreenshotsDirName}, {loc.WorkspacesDirPath(), WorkspacesDirName}, {filepath.Join(loc.RootPath, CollectionsDirName), CollectionsDirName}, {loc.CollectionsMediaDirPath(), filepath.Join(CollectionsDirName, CollectionsMediaSubdirName)}}, "初始化数据目录")
 }
-func ensureRealDirWithinLibrary(loc LibraryLocation, path, label, action string) error {
-	if info, err := os.Lstat(path); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%s 是符号链接，已拒绝%s: %s", label, action, path)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("%s 路径已存在但不是目录，已拒绝%s: %s", label, action, path)
-		}
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("检查 %s 路径失败: %w", label, err)
+func ensureRealDirWithinLibrary(loc LibraryLocation, path, label, action string) (err error) {
+	defer catchErr(&err)
+	if info, e := os.Lstat(path); e == nil {
+		guardf(info.Mode()&os.ModeSymlink != 0, "%s 是符号链接，已拒绝%s: %s", label, action, path)
+		guardf(!info.IsDir(), "%s 路径已存在但不是目录，已拒绝%s: %s", label, action, path)
+	} else if !os.IsNotExist(e) {
+		checkf(e, "检查 %s 路径失败", label)
 	}
-	if within, err := RealPathWithinLibrary(loc, path); err != nil {
-		return fmt.Errorf("校验 %s 真实位置失败: %w", label, err)
-	} else if !within {
-		return fmt.Errorf("%s 真实路径在库外，已拒绝%s: %s", label, action, path)
-	}
+	within := mustWrap(RealPathWithinLibrary(loc, path))("校验 %s 真实位置失败", label)
+	guardf(!within, "%s 真实路径在库外，已拒绝%s: %s", label, action, path)
 	return nil
 }
-func CleanTmpDir(loc LibraryLocation) error {
+func CleanTmpDir(loc LibraryLocation) (err error) {
+	defer catchErr(&err)
 	tmpDir := loc.TmpDirPath()
-	if _, err := os.Lstat(tmpDir); os.IsNotExist(err) {
+	if _, e := os.Lstat(tmpDir); os.IsNotExist(e) {
 		return nil
 	}
-	if err := ensureRealDirWithinLibrary(loc, tmpDir, "tmp", "清理"); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(tmpDir)
-	if err != nil {
-		return fmt.Errorf("读取 tmp 目录失败: %w", err)
-	}
-	for _, e := range entries {
-		if err := os.RemoveAll(filepath.Join(tmpDir, e.Name())); err != nil {
-			return fmt.Errorf("清理 tmp 残留文件 %s 失败: %w", e.Name(), err)
-		}
+	check(ensureRealDirWithinLibrary(loc, tmpDir, "tmp", "清理"))
+	for _, e := range mustWrap(os.ReadDir(tmpDir))("读取 tmp 目录失败") {
+		checkf(os.RemoveAll(filepath.Join(tmpDir, e.Name())), "清理 tmp 残留文件 %s 失败", e.Name())
 	}
 	return nil
 }
@@ -296,16 +259,9 @@ func evalRealPath(path string) (string, error) {
 func RealPathWithinLibrary(loc LibraryLocation, path string) (bool, error) {
 	return RealPathWithin(loc.RootPath, path)
 }
-func RealPathWithin(root, path string) (bool, error) {
-	realRoot, err := evalRealPath(root)
-	if err != nil {
-		return false, fmt.Errorf("解析根目录真实路径失败: %w", err)
-	}
-	realPath, err := evalRealPath(path)
-	if err != nil {
-		return false, fmt.Errorf("解析目标真实路径失败: %w", err)
-	}
-	return isCleanedPathWithin(realRoot, realPath), nil
+func RealPathWithin(root, path string) (within bool, err error) {
+	defer catchErr(&err)
+	return isCleanedPathWithin(mustWrap(evalRealPath(root))("解析根目录真实路径失败"), mustWrap(evalRealPath(path))("解析目标真实路径失败")), nil
 }
 func isCleanedPathWithin(root, target string) bool {
 	rel, err := filepath.Rel(root, target)
@@ -331,15 +287,9 @@ func IsPathUnderICloudDrive(path string) bool {
 	abs, err := filepath.Abs(path)
 	return err == nil && isCleanedPathWithin(icloudRoot, abs)
 }
-func PathsOverlapOrNested(pathA, pathB string) (bool, error) {
-	realA, err := evalRealPath(pathA)
-	if err != nil {
-		return false, err
-	}
-	realB, err := evalRealPath(pathB)
-	if err != nil {
-		return false, err
-	}
+func PathsOverlapOrNested(pathA, pathB string) (overlap bool, err error) {
+	defer catchErr(&err)
+	realA, realB := must(evalRealPath(pathA)), must(evalRealPath(pathB))
 	return isCleanedPathWithin(realA, realB) || isCleanedPathWithin(realB, realA) || sameOrAncestorByStat(realA, realB) || sameOrAncestorByStat(realB, realA), nil
 }
 func sameOrAncestorByStat(ancestor, descendant string) bool {
@@ -380,187 +330,122 @@ func ValidateMountCandidate(rawPath, dataDir string, existingRoots []string) (Mo
 func ValidateMountCandidateReadOnly(rawPath, dataDir string, existingRoots []string) (MountValidationResult, error) {
 	return validateMountCandidate(rawPath, dataDir, existingRoots, false)
 }
-func validateMountCandidate(rawPath, dataDir string, existingRoots []string, probeWritable bool) (MountValidationResult, error) {
+func validateMountCandidate(rawPath, dataDir string, existingRoots []string, probeWritable bool) (res MountValidationResult, err error) {
+	defer catchErr(&err)
 	trimmed := strings.TrimSpace(rawPath)
-	if trimmed == "" {
-		return MountValidationResult{}, fmt.Errorf("文件夹路径不能为空")
-	}
-	info, err := statDir(trimmed, "文件夹")
-	if err != nil {
-		return MountValidationResult{}, err
-	}
-	if _, err := os.ReadDir(trimmed); err != nil {
-		return MountValidationResult{}, fmt.Errorf("文件夹无读取权限: %w", err)
-	}
-	realRoot, err := evalRealPath(trimmed)
-	if err != nil {
-		return MountValidationResult{}, fmt.Errorf("解析文件夹真实路径失败: %w", err)
-	}
-	if err := checkForbiddenMountRoot(realRoot); err != nil {
-		return MountValidationResult{}, err
-	}
-	if strings.TrimSpace(dataDir) != "" {
-		if overlap, err := PathsOverlapOrNested(realRoot, dataDir); err != nil {
-			return MountValidationResult{}, fmt.Errorf("校验与数据目录嵌套关系失败: %w", err)
-		} else if overlap {
-			if allowed, err := isWorkspacesMountCandidate(realRoot, dataDir); err != nil {
-				return MountValidationResult{}, err
-			} else if !allowed {
-				return MountValidationResult{}, fmt.Errorf("不能挂载 assetry 数据目录及其父/子目录: %s", realRoot)
-			}
-		}
+	guardf(trimmed == "", "文件夹路径不能为空")
+	info := must(statDir(trimmed, "文件夹"))
+	mustWrap(os.ReadDir(trimmed))("文件夹无读取权限")
+	realRoot := mustWrap(evalRealPath(trimmed))("解析文件夹真实路径失败")
+	check(checkForbiddenMountRoot(realRoot))
+	if strings.TrimSpace(dataDir) != "" && mustWrap(PathsOverlapOrNested(realRoot, dataDir))("校验与数据目录嵌套关系失败") {
+		guardf(!must(isWorkspacesMountCandidate(realRoot, dataDir)), "不能挂载 assetry 数据目录及其父/子目录: %s", realRoot)
 	}
 	for _, existing := range existingRoots {
 		if strings.TrimSpace(existing) == "" {
 			continue
 		}
-		overlap, err := PathsOverlapOrNested(realRoot, existing)
-		if err != nil {
+		overlap, e := PathsOverlapOrNested(realRoot, existing)
+		if e != nil {
 			clean := filepath.Clean(existing)
 			overlap = isCleanedPathWithin(clean, realRoot) || isCleanedPathWithin(realRoot, clean)
 		}
-		if overlap {
-			return MountValidationResult{}, fmt.Errorf("该文件夹与已挂载目录「%s」重复或存在嵌套关系，无需重复添加", filepath.Base(existing))
-		}
+		guardf(overlap, "该文件夹与已挂载目录「%s」重复或存在嵌套关系，无需重复添加", filepath.Base(existing))
 	}
-	dev, inode, err := StatDirIdentity(realRoot)
-	if err != nil {
-		return MountValidationResult{}, fmt.Errorf("读取文件夹设备与 inode 标识失败: %w", err)
-	}
+	dev, inode, e := StatDirIdentity(realRoot)
+	checkf(e, "读取文件夹设备与 inode 标识失败")
 	name := filepath.Base(realRoot)
-	if name == "" || name == "." || name == string(filepath.Separator) {
-		name = realRoot
-	}
+	name = pick(name == "" || name == "." || name == string(filepath.Separator), realRoot, name)
 	writable := info.Mode().Perm()&0o222 != 0
 	if probeWritable {
 		writable = isDirectoryWritable(realRoot)
 	}
 	return MountValidationResult{RealRootPath: realRoot, DisplayName: name, Dev: dev, Inode: inode, Writable: writable, InICloudDrive: IsPathUnderICloudDrive(realRoot)}, nil
 }
-func isWorkspacesMountCandidate(realRoot, dataDir string) (bool, error) {
-	realData, err := evalRealPath(dataDir)
-	if err != nil {
-		return false, fmt.Errorf("解析数据目录真实路径失败: %w", err)
-	}
+func isWorkspacesMountCandidate(realRoot, dataDir string) (ok bool, err error) {
+	defer catchErr(&err)
+	realData := mustWrap(evalRealPath(dataDir))("解析数据目录真实路径失败")
 	wsPath := filepath.Join(realData, WorkspacesDirName)
-	if info, err := os.Lstat(wsPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if info, e := os.Lstat(wsPath); e == nil && info.Mode()&os.ModeSymlink != 0 {
 		return false, nil
-	} else if err != nil && !os.IsNotExist(err) {
-		return false, fmt.Errorf("检查 workspaces 目录失败: %w", err)
+	} else if e != nil && !os.IsNotExist(e) {
+		checkf(e, "检查 workspaces 目录失败")
 	}
-	realWS, err := evalRealPath(wsPath)
-	if err != nil {
-		return false, fmt.Errorf("解析 workspaces 真实路径失败: %w", err)
-	}
-	if !isStrictlyWithinCleaned(realWS, realRoot) {
+	if !isStrictlyWithinCleaned(mustWrap(evalRealPath(wsPath))("解析 workspaces 真实路径失败"), realRoot) {
 		return false, nil
 	}
 	for _, name := range []string{MetaDirName, InboxDirName, CollectionsDirName} {
-		if realRes, err := evalRealPath(filepath.Join(realData, name)); err == nil &&
-			(isCleanedPathWithin(realRes, realRoot) || (sameOrAncestorByStat(realRes, realRoot) && sameOrAncestorByStat(realRoot, realRes))) {
+		if realRes, e := evalRealPath(filepath.Join(realData, name)); e == nil && (isCleanedPathWithin(realRes, realRoot) || (sameOrAncestorByStat(realRes, realRoot) && sameOrAncestorByStat(realRoot, realRes))) {
 			return false, nil
 		}
 	}
 	return true, nil
 }
-func CreateWorkspaceDirectory(hubDataDir, parentDir, name string) (string, error) {
+func CreateWorkspaceDirectory(hubDataDir, parentDir, name string) (realTarget string, err error) {
+	defer catchErr(&err)
 	cleanName := strings.TrimSpace(name)
-	if err := ValidateMountEntryName(cleanName); err != nil {
-		return "", err
-	}
+	check(ValidateMountEntryName(cleanName))
 	parent := strings.TrimSpace(parentDir)
 	if parent == "" {
 		trimmed := strings.TrimSpace(hubDataDir)
-		if trimmed == "" {
-			return "", fmt.Errorf("数据目录路径为空，无法定位 workspaces 目录")
-		}
+		guardf(trimmed == "", "数据目录路径为空，无法定位 workspaces 目录")
 		loc := NewLibraryLocation(trimmed)
-		if _, err := statDir(loc.RootPath, "数据目录"); err != nil {
-			return "", err
-		}
+		must(statDir(loc.RootPath, "数据目录"))
 		wsPath := loc.WorkspacesDirPath()
-		if info, err := os.Lstat(wsPath); err == nil {
-			if info.Mode()&os.ModeSymlink != 0 {
-				return "", fmt.Errorf("%s 是符号链接，已拒绝在其内创建文件夹: %s", WorkspacesDirName, wsPath)
-			}
-			if !info.IsDir() {
-				return "", fmt.Errorf("%s 路径已存在但不是文件夹: %s", WorkspacesDirName, wsPath)
-			}
-		} else if os.IsNotExist(err) {
-			if err := os.Mkdir(wsPath, 0o755); err != nil && !os.IsExist(err) {
-				return "", fmt.Errorf("创建 %s 目录失败: %w", WorkspacesDirName, err)
+		if info, e := os.Lstat(wsPath); e == nil {
+			guardf(info.Mode()&os.ModeSymlink != 0, "%s 是符号链接，已拒绝在其内创建文件夹: %s", WorkspacesDirName, wsPath)
+			guardf(!info.IsDir(), "%s 路径已存在但不是文件夹: %s", WorkspacesDirName, wsPath)
+		} else if os.IsNotExist(e) {
+			if e := os.Mkdir(wsPath, 0o755); e != nil && !os.IsExist(e) {
+				checkf(e, "创建 %s 目录失败", WorkspacesDirName)
 			}
 		} else {
-			return "", fmt.Errorf("检查 %s 目录失败: %w", WorkspacesDirName, err)
+			checkf(e, "检查 %s 目录失败", WorkspacesDirName)
 		}
-		realWS, err := evalRealPath(wsPath)
-		if err != nil {
-			return "", fmt.Errorf("解析 %s 真实路径失败: %w", WorkspacesDirName, err)
-		}
-		realRoot, err := evalRealPath(loc.RootPath)
-		if err != nil {
-			return "", fmt.Errorf("解析数据目录真实路径失败: %w", err)
-		}
-		if !isStrictlyWithinCleaned(realRoot, realWS) {
-			return "", fmt.Errorf("%s 真实路径越出数据目录，已拒绝: %s", WorkspacesDirName, realWS)
-		}
+		realWS := mustWrap(evalRealPath(wsPath))("解析 %s 真实路径失败", WorkspacesDirName)
+		realRoot := mustWrap(evalRealPath(loc.RootPath))("解析数据目录真实路径失败")
+		guardf(!isStrictlyWithinCleaned(realRoot, realWS), "%s 真实路径越出数据目录，已拒绝: %s", WorkspacesDirName, realWS)
 		parent = realWS
 	} else {
-		realParent, err := evalRealPath(parent)
-		if err != nil {
-			return "", fmt.Errorf("解析父目录真实路径失败: %w", err)
-		}
-		if _, err := statDir(realParent, "父目录"); err != nil {
-			return "", err
-		}
-		parent = realParent
+		parent = mustWrap(evalRealPath(parent))("解析父目录真实路径失败")
+		must(statDir(parent, "父目录"))
 	}
 	target := filepath.Join(parent, cleanName)
-	if _, err := os.Lstat(target); err == nil {
-		return "", fmt.Errorf("同名文件夹已存在: %s", target)
-	} else if !os.IsNotExist(err) {
-		return "", fmt.Errorf("检查目标文件夹失败: %w", err)
+	if _, e := os.Lstat(target); e == nil {
+		guardf(true, "同名文件夹已存在: %s", target)
+	} else if !os.IsNotExist(e) {
+		checkf(e, "检查目标文件夹失败")
 	}
-	if err := os.Mkdir(target, 0o755); err != nil {
-		if os.IsExist(err) {
-			return "", fmt.Errorf("同名文件夹已存在: %s", target)
-		}
-		return "", fmt.Errorf("创建文件夹失败: %w", err)
+	if e := os.Mkdir(target, 0o755); e != nil {
+		guardf(os.IsExist(e), "同名文件夹已存在: %s", target)
+		checkf(e, "创建文件夹失败")
 	}
-	realTarget, err := evalRealPath(target)
-	if err != nil {
-		return "", fmt.Errorf("解析新建文件夹真实路径失败: %w", err)
-	}
-	if !isStrictlyWithinCleaned(parent, realTarget) {
-		return "", fmt.Errorf("新建文件夹真实路径越出父目录，已拒绝: %s", realTarget)
-	}
+	realTarget = mustWrap(evalRealPath(target))("解析新建文件夹真实路径失败")
+	guardf(!isStrictlyWithinCleaned(parent, realTarget), "新建文件夹真实路径越出父目录，已拒绝: %s", realTarget)
 	return realTarget, nil
 }
-func checkForbiddenMountRoot(realRoot string) error {
+func checkForbiddenMountRoot(realRoot string) (err error) {
+	defer catchErr(&err)
 	clean := filepath.Clean(realRoot)
 	forbiddenExact := []string{string(filepath.Separator), "/System", "/Applications", "/Library", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/dev"}
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		if realHome, err := evalRealPath(home); err == nil {
+	if home, e := os.UserHomeDir(); e == nil && strings.TrimSpace(home) != "" {
+		if realHome, e := evalRealPath(home); e == nil {
 			libDir := filepath.Join(realHome, "Library")
 			forbiddenExact = append(forbiddenExact, realHome, libDir)
-			if isCleanedPathWithin(libDir, clean) && !IsPathUnderICloudDrive(clean) {
-				return fmt.Errorf("不支持挂载系统资源库目录: %s", realRoot)
-			}
+			guardf(isCleanedPathWithin(libDir, clean) && !IsPathUnderICloudDrive(clean), "不支持挂载系统资源库目录: %s", realRoot)
 		}
 	}
 	for _, f := range forbiddenExact {
-		if rf, err := evalRealPath(f); (err == nil && (clean == rf || (sameOrAncestorByStat(rf, clean) && sameOrAncestorByStat(clean, rf)))) || (err != nil && clean == filepath.Clean(f)) {
-			return fmt.Errorf("不支持直接挂载系统目录或家目录根: %s", realRoot)
+		if rf, e := evalRealPath(f); (e == nil && (clean == rf || (sameOrAncestorByStat(rf, clean) && sameOrAncestorByStat(clean, rf)))) || (e != nil && clean == filepath.Clean(f)) {
+			guardf(true, "不支持直接挂载系统目录或家目录根: %s", realRoot)
 		}
 	}
 	for _, tree := range []string{"/System", "/Applications", "/usr", "/bin", "/sbin"} {
 		target := tree
-		if rf, err := evalRealPath(tree); err == nil {
+		if rf, e := evalRealPath(tree); e == nil {
 			target = rf
 		}
-		if isCleanedPathWithin(target, clean) {
-			return fmt.Errorf("不支持挂载系统受保护目录: %s", realRoot)
-		}
+		guardf(isCleanedPathWithin(target, clean), "不支持挂载系统受保护目录: %s", realRoot)
 	}
 	return nil
 }
@@ -568,14 +453,14 @@ func ShouldExcludeMountEntry(name string, isDir bool, extraGlobs []string) bool 
 	if name == "" || strings.HasPrefix(name, ".") || (isDir && (builtinExcludedDirNames[name] || macOSBundleExts[strings.ToLower(filepath.Ext(name))])) || (!isDir && strings.HasSuffix(strings.ToLower(name), ".log")) {
 		return true
 	}
-	for _, p := range extraGlobs {
-		if p = strings.TrimSpace(p); p != "" {
-			if ok, err := filepath.Match(p, name); err == nil && ok {
-				return true
-			}
+	return slices.ContainsFunc(extraGlobs, func(p string) bool {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return false
 		}
-	}
-	return false
+		ok, err := filepath.Match(p, name)
+		return err == nil && ok
+	})
 }
 func IsValidSnapshotSHA(sha string) bool {
 	if len(sha) != 64 {
@@ -594,14 +479,10 @@ func SnapshotFilePath(loc LibraryLocation, sha string) (string, bool) {
 	}
 	return filepath.Join(loc.SnapshotsDirPath(), sha[:2], sha), true
 }
-func writeSnapshotReader(loc LibraryLocation, r io.Reader) (string, int64, error) {
-	if err := os.MkdirAll(loc.TmpDirPath(), 0o755); err != nil {
-		return "", 0, fmt.Errorf("创建快照临时目录失败: %w", err)
-	}
-	tmpFile, err := os.CreateTemp(loc.TmpDirPath(), "snap-*")
-	if err != nil {
-		return "", 0, fmt.Errorf("创建快照临时文件失败: %w", err)
-	}
+func writeSnapshotReader(loc LibraryLocation, r io.Reader) (sha string, written int64, err error) {
+	defer catchErr(&err)
+	checkf(os.MkdirAll(loc.TmpDirPath(), 0o755), "创建快照临时目录失败")
+	tmpFile := mustWrap(os.CreateTemp(loc.TmpDirPath(), "snap-*"))("创建快照临时文件失败")
 	tmpPath := tmpFile.Name()
 	defer func() {
 		if tmpPath != "" {
@@ -611,31 +492,21 @@ func writeSnapshotReader(loc LibraryLocation, r io.Reader) (string, int64, error
 	h := sha256.New()
 	written, copyErr := io.Copy(io.MultiWriter(tmpFile, h), io.LimitReader(r, MaxAssetSnapshotBytes+1))
 	syncErr, closeErr := tmpFile.Sync(), tmpFile.Close()
-	if copyErr != nil {
-		return "", 0, fmt.Errorf("写入快照临时文件失败: %w", copyErr)
-	}
-	if written > MaxAssetSnapshotBytes {
-		return "", 0, fmt.Errorf("快照内容超过上限（%d MiB）", MaxAssetSnapshotBytes>>20)
-	}
-	if syncErr != nil || closeErr != nil {
-		return "", 0, fmt.Errorf("落盘快照临时文件失败: %w", errors.Join(syncErr, closeErr))
-	}
-	sha := hex.EncodeToString(h.Sum(nil))
+	checkf(copyErr, "写入快照临时文件失败")
+	guardf(written > MaxAssetSnapshotBytes, "快照内容超过上限（%d MiB）", MaxAssetSnapshotBytes>>20)
+	checkf(errors.Join(syncErr, closeErr), "落盘快照临时文件失败")
+	sha = hex.EncodeToString(h.Sum(nil))
 	target, ok := SnapshotFilePath(loc, sha)
-	if !ok {
-		return "", 0, fmt.Errorf("无法定位快照存储路径")
-	}
-	if err := prepareAndVerifyDirs(loc, []namedDir{{loc.SnapshotsDirPath(), "snapshots"}, {filepath.Dir(target), "snapshots"}}, "写入快照"); err != nil {
-		return "", 0, err
-	}
-	if existing, err := os.Lstat(target); err == nil && existing.Mode().IsRegular() {
+	guardf(!ok, "无法定位快照存储路径")
+	check(prepareAndVerifyDirs(loc, []namedDir{{loc.SnapshotsDirPath(), "snapshots"}, {filepath.Dir(target), "snapshots"}}, "写入快照"))
+	if existing, e := os.Lstat(target); e == nil && existing.Mode().IsRegular() {
 		return sha, existing.Size(), nil
 	}
-	if err := os.Rename(tmpPath, target); err != nil {
+	if e := os.Rename(tmpPath, target); e != nil {
 		if existing, statErr := os.Lstat(target); statErr == nil && existing.Mode().IsRegular() {
 			return sha, existing.Size(), nil
 		}
-		return "", 0, fmt.Errorf("提交快照文件失败: %w", err)
+		checkf(e, "提交快照文件失败")
 	}
 	tmpPath = ""
 	return sha, written, nil
@@ -646,73 +517,51 @@ func WriteSnapshotBytes(loc LibraryLocation, data []byte) (string, int64, error)
 	}
 	return writeSnapshotReader(loc, bytes.NewReader(data))
 }
-func WriteSnapshotFromFile(loc LibraryLocation, srcPath string) (string, int64, error) {
-	info, err := os.Stat(srcPath)
-	if err != nil {
-		return "", 0, fmt.Errorf("读取待快照文件失败: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return "", 0, fmt.Errorf("待快照路径不是普通文件: %s", srcPath)
-	}
-	if info.Size() > MaxAssetSnapshotBytes {
-		return "", 0, fmt.Errorf("文件过大（%.1f MiB），超过单份快照上限 %d MiB", float64(info.Size())/(1<<20), MaxAssetSnapshotBytes>>20)
-	}
-	f, err := os.Open(srcPath)
-	if err != nil {
-		return "", 0, fmt.Errorf("打开待快照文件失败: %w", err)
-	}
+func WriteSnapshotFromFile(loc LibraryLocation, srcPath string) (sha string, size int64, err error) {
+	defer catchErr(&err)
+	info := mustWrap(os.Stat(srcPath))("读取待快照文件失败")
+	guardf(!info.Mode().IsRegular(), "待快照路径不是普通文件: %s", srcPath)
+	guardf(info.Size() > MaxAssetSnapshotBytes, "文件过大（%.1f MiB），超过单份快照上限 %d MiB", float64(info.Size())/(1<<20), MaxAssetSnapshotBytes>>20)
+	f := mustWrap(os.Open(srcPath))("打开待快照文件失败")
 	defer f.Close()
 	return writeSnapshotReader(loc, f)
 }
-func ReadSnapshotBytes(loc LibraryLocation, sha string) ([]byte, error) {
+func ReadSnapshotBytes(loc LibraryLocation, sha string) (data []byte, err error) {
+	defer catchErr(&err)
 	target, ok := SnapshotFilePath(loc, sha)
-	if !ok {
-		return nil, errors.New("快照标识非法")
-	}
-	if err := ensureRealDirWithinLibrary(loc, filepath.Dir(target), "snapshots", "读取快照"); err != nil {
-		return nil, err
-	}
-	if _, err := lstatRegular(target, "快照不存在或不可读取", "快照对象不是普通文件"); err != nil {
-		return nil, err
-	}
+	guardf(!ok, "快照标识非法")
+	check(ensureRealDirWithinLibrary(loc, filepath.Dir(target), "snapshots", "读取快照"))
+	must(lstatRegular(target, "快照不存在或不可读取", "快照对象不是普通文件"))
 	return os.ReadFile(target)
 }
-func CloneOrCopyFile(src, dst string) (string, error) {
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return "", fmt.Errorf("创建复制目标目录失败: %w", err)
-	}
+func CloneOrCopyFile(src, dst string) (strategy string, err error) {
+	defer catchErr(&err)
+	checkf(os.MkdirAll(filepath.Dir(dst), 0o755), "创建复制目标目录失败")
 	if TryCloneFile(src, dst) == nil {
-		if err := FsyncFile(dst); err != nil {
-			return "", RemoveResidual(dst, err)
+		if e := FsyncFile(dst); e != nil {
+			return "", RemoveResidual(dst, e)
 		}
 		return CopyStrategyClone, nil
 	}
-	if err := StageFileToTemp(src, dst); err != nil {
-		return "", err
-	}
+	check(StageFileToTemp(src, dst))
 	return CopyStrategyCopy, nil
 }
-func FsyncFile(path string) error {
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
-	if err != nil {
-		return fmt.Errorf("打开待 fsync 文件失败: %w", err)
-	}
-	if err := f.Sync(); err != nil {
+func FsyncFile(path string) (err error) {
+	defer catchErr(&err)
+	f := mustWrap(os.OpenFile(path, os.O_RDWR, 0))("打开待 fsync 文件失败")
+	if e := f.Sync(); e != nil {
 		_ = f.Close()
-		return fmt.Errorf("fsync 文件失败: %w", err)
+		checkf(e, "fsync 文件失败")
 	}
 	return f.Close()
 }
-func stageReaderToTemp(in io.Reader, tmpPath string) error {
-	if err := os.MkdirAll(filepath.Dir(tmpPath), 0o755); err != nil {
-		return fmt.Errorf("创建临时目录失败: %w", err)
-	}
-	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("暂存文件已存在，已拒绝覆盖: %s", tmpPath)
-		}
-		return fmt.Errorf("创建临时文件失败: %w", err)
+func stageReaderToTemp(in io.Reader, tmpPath string) (err error) {
+	defer catchErr(&err)
+	checkf(os.MkdirAll(filepath.Dir(tmpPath), 0o755), "创建临时目录失败")
+	out, e := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if e != nil {
+		guardf(errors.Is(e, os.ErrExist), "暂存文件已存在，已拒绝覆盖: %s", tmpPath)
+		checkf(e, "创建临时文件失败")
 	}
 	return copyIntoStagedFile(in, out, tmpPath)
 }
@@ -762,16 +611,12 @@ func SyncDirBestEffort(dir string) {
 		_ = d.Close()
 	}
 }
-func Sha256File(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("打开文件计算 sha256 失败: %w", err)
-	}
+func Sha256File(path string) (sum string, err error) {
+	defer catchErr(&err)
+	f := mustWrap(os.Open(path))("打开文件计算 sha256 失败")
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", fmt.Errorf("计算 sha256 失败: %w", err)
-	}
+	mustWrap(io.Copy(h, f))("计算 sha256 失败")
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 func CollisionName(name string, n int) string {
@@ -788,15 +633,13 @@ func CollisionName(name string, n int) string {
 func linkUnsupported(err error) bool {
 	return errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EXDEV)
 }
-func volumeSupportsHardLinks(dir string) (bool, error) {
-	probe, err := os.CreateTemp(dir, ".assetry-link-probe-*")
-	if err != nil {
-		return false, err
-	}
+func volumeSupportsHardLinks(dir string) (ok bool, err error) {
+	defer catchErr(&err)
+	probe := must(os.CreateTemp(dir, ".assetry-link-probe-*"))
 	p := probe.Name()
-	if err := probe.Close(); err != nil {
+	if e := probe.Close(); e != nil {
 		_ = os.Remove(p)
-		return false, fmt.Errorf("关闭硬链接探测文件失败: %w", err)
+		checkf(e, "关闭硬链接探测文件失败")
 	}
 	lErr := os.Link(p, p+".link")
 	_ = os.Remove(p + ".link")
@@ -804,13 +647,11 @@ func volumeSupportsHardLinks(dir string) (bool, error) {
 	if lErr == nil {
 		return true, nil
 	}
-	if linkUnsupported(lErr) {
-		return false, nil
-	}
-	return false, lErr
+	return false, pick(linkUnsupported(lErr), nil, lErr)
 }
-func PlaceFileNoReplace(src, dst string) error {
-	if err := linkFile(src, dst); err == nil {
+func PlaceFileNoReplace(src, dst string) (err error) {
+	defer catchErr(&err)
+	if e := linkFile(src, dst); e == nil {
 		if rmErr := os.Remove(src); rmErr != nil {
 			if undoErr := os.Remove(dst); undoErr != nil {
 				return fmt.Errorf("落位后清理暂存文件失败: %v（暂存残留: %s；目标残留: %s）", rmErr, src, dst)
@@ -818,131 +659,103 @@ func PlaceFileNoReplace(src, dst string) error {
 			return fmt.Errorf("落位后清理暂存文件失败: %w（暂存文件: %s）", rmErr, src)
 		}
 		return nil
-	} else if errors.Is(err, os.ErrExist) {
+	} else if errors.Is(e, os.ErrExist) {
 		return fmt.Errorf("%s: %w", dst, ErrPathExists)
-	} else if errors.Is(err, syscall.EPERM) {
-		if supported, pErr := volumeSupportsHardLinks(filepath.Dir(dst)); pErr != nil {
-			return fmt.Errorf("硬链接落位被拒绝（%v），且无法判定目标卷是否支持硬链接: %w", err, pErr)
-		} else if supported {
-			return fmt.Errorf("硬链接落位被权限拒绝（目标卷支持硬链接，失败来自访问权限而非文件系统能力）: %w", err)
+	} else if errors.Is(e, syscall.EPERM) {
+		supported := mustWrap(volumeSupportsHardLinks(filepath.Dir(dst)))("硬链接落位被拒绝（%v），且无法判定目标卷是否支持硬链接", e)
+		if supported {
+			checkf(e, "硬链接落位被权限拒绝（目标卷支持硬链接，失败来自访问权限而非文件系统能力）")
 		}
-	} else if !linkUnsupported(err) {
-		return fmt.Errorf("硬链接落位失败: %w", err)
+	} else if !linkUnsupported(e) {
+		checkf(e, "硬链接落位失败")
 	}
 	if _, statErr := os.Lstat(dst); statErr == nil {
 		return fmt.Errorf("%s: %w", dst, ErrPathExists)
 	} else if !os.IsNotExist(statErr) {
-		return fmt.Errorf("检查目标路径失败: %w", statErr)
+		checkf(statErr, "检查目标路径失败")
 	}
-	if err := os.Rename(src, dst); err != nil {
-		if errors.Is(err, os.ErrExist) {
+	if e := os.Rename(src, dst); e != nil {
+		if errors.Is(e, os.ErrExist) {
 			return fmt.Errorf("%s: %w", dst, ErrPathExists)
 		}
-		return fmt.Errorf("改名落位失败: %w", err)
+		checkf(e, "改名落位失败")
 	}
 	return nil
 }
 func ResolveManagedTargetName(loc LibraryLocation, originalName string) (string, error) {
 	full, err := ResolveAvailablePath(loc.FilesDirPath(), originalName)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Base(full), nil
+	return pick(err == nil, filepath.Base(full), ""), err
 }
-func ResolveAvailablePath(dir, name string) (string, error) {
+func ResolveAvailablePath(dir, name string) (path string, err error) {
+	defer catchErr(&err)
 	for n := 1; ; n++ {
 		tryName := CollisionName(name, n)
-		if _, err := os.Lstat(filepath.Join(dir, tryName)); err == nil {
+		if _, e := os.Lstat(filepath.Join(dir, tryName)); e == nil {
 			continue
-		} else if !os.IsNotExist(err) {
-			return "", fmt.Errorf("检查目标文件名冲突失败: %w", err)
+		} else if !os.IsNotExist(e) {
+			checkf(e, "检查目标文件名冲突失败")
 		}
-		entries, err := os.ReadDir(dir)
-		if err != nil && !os.IsNotExist(err) {
-			return "", fmt.Errorf("检查目标文件名冲突失败: %w", err)
+		entries, e := os.ReadDir(dir)
+		if e != nil && !os.IsNotExist(e) {
+			checkf(e, "检查目标文件名冲突失败")
 		}
-		conflict := false
-		for _, e := range entries {
-			if strings.EqualFold(e.Name(), tryName) {
-				conflict = true
-				break
-			}
-		}
-		if !conflict {
+		if !slices.ContainsFunc(entries, func(de os.DirEntry) bool { return strings.EqualFold(de.Name(), tryName) }) {
 			return filepath.Join(dir, tryName), nil
 		}
 	}
 }
-func PlaceStagedFile(loc LibraryLocation, stagedPath, originalName string) (string, error) {
+func PlaceStagedFile(loc LibraryLocation, stagedPath, originalName string) (placed string, err error) {
+	defer catchErr(&err)
 	dir := loc.FilesDirPath()
-	if err := ensureRealDirWithinLibrary(loc, dir, FilesDirName, "落位入库文件"); err != nil {
-		return "", err
-	}
-	firstName, err := ResolveManagedTargetName(loc, originalName)
-	if err != nil {
-		return "", err
-	}
+	check(ensureRealDirWithinLibrary(loc, dir, FilesDirName, "落位入库文件"))
+	firstName := must(ResolveManagedTargetName(loc, originalName))
 	for n := 1; ; n++ {
-		name := firstName
-		if n > 1 {
-			name = CollisionName(originalName, n)
-		}
-		if err := PlaceFileNoReplace(stagedPath, filepath.Join(dir, name)); err == nil {
+		name := pick(n == 1, firstName, CollisionName(originalName, n))
+		if e := PlaceFileNoReplace(stagedPath, filepath.Join(dir, name)); e == nil {
 			SyncDirBestEffort(dir)
 			return name, nil
-		} else if !errors.Is(err, ErrPathExists) {
-			return "", fmt.Errorf("提交入库文件失败: %w", err)
+		} else if !errors.Is(e, ErrPathExists) {
+			checkf(e, "提交入库文件失败")
 		}
 	}
 }
-func PlaceStagedFileIntoDir(targetDir, stagedPath, originalName string) (string, error) {
-	if info, err := os.Lstat(targetDir); err != nil {
-		return "", fmt.Errorf("检查目标挂载目录失败: %w", err)
-	} else if !info.IsDir() {
-		return "", fmt.Errorf("目标路径不是目录: %s", targetDir)
-	}
-	realDir, err := evalRealPath(targetDir)
-	if err != nil {
-		return "", fmt.Errorf("解析目标挂载目录真实路径失败: %w", err)
-	}
+func PlaceStagedFileIntoDir(targetDir, stagedPath, originalName string) (placed string, err error) {
+	defer catchErr(&err)
+	info := mustWrap(os.Lstat(targetDir))("检查目标挂载目录失败")
+	guardf(!info.IsDir(), "目标路径不是目录: %s", targetDir)
+	realDir := mustWrap(evalRealPath(targetDir))("解析目标挂载目录真实路径失败")
 	for n := 1; n <= 10000; n++ {
 		name := CollisionName(originalName, n)
 		dst := filepath.Join(realDir, name)
-		if err := requireWithin(realDir, dst, "目标文件真实路径越出挂载目录，已拒绝落位"); err != nil {
-			return "", err
+		check(requireWithin(realDir, dst, "目标文件真实路径越出挂载目录，已拒绝落位"))
+		e := PlaceFileNoReplace(stagedPath, dst)
+		if errors.Is(e, syscall.EXDEV) {
+			e = copyCrossDevice(stagedPath, dst)
 		}
-		err := PlaceFileNoReplace(stagedPath, dst)
-		if errors.Is(err, syscall.EXDEV) {
-			err = copyCrossDevice(stagedPath, dst)
-		}
-		if err == nil {
+		if e == nil {
 			SyncDirBestEffort(realDir)
 			return name, nil
 		}
-		if !errors.Is(err, ErrPathExists) {
-			return "", err
+		if !errors.Is(e, ErrPathExists) {
+			return "", e
 		}
 	}
 	return "", fmt.Errorf("同名文件过多，无法为 %s 分配不冲突的目标文件名", originalName)
 }
-func copyCrossDevice(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return fmt.Errorf("打开暂存文件失败: %w", err)
-	}
+func copyCrossDevice(src, dst string) (err error) {
+	defer catchErr(&err)
+	in := mustWrap(os.Open(src))("打开暂存文件失败")
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		if os.IsExist(err) {
+	out, e := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if e != nil {
+		if os.IsExist(e) {
 			return fmt.Errorf("%s: %w", dst, ErrPathExists)
 		}
-		return fmt.Errorf("跨卷创建目标文件失败: %w", err)
+		checkf(e, "跨卷创建目标文件失败")
 	}
-	if err := copyIntoStagedFile(in, out, dst); err != nil {
-		return fmt.Errorf("跨卷落位文件失败: %w", err)
-	}
+	checkf(copyIntoStagedFile(in, out, dst), "跨卷落位文件失败")
 	if rmErr := os.Remove(src); rmErr != nil && !os.IsNotExist(rmErr) {
-		return fmt.Errorf("跨卷落位后清理暂存文件失败: %w", rmErr)
+		checkf(rmErr, "跨卷落位后清理暂存文件失败")
 	}
 	return nil
 }
@@ -950,142 +763,106 @@ func (SystemTrashService) MoveToTrash(path string) (string, error) {
 	return mygo.Shell.TrashItemResult(path)
 }
 func MoveToSystemTrash(path string) (string, error) { return SystemTrashService{}.MoveToTrash(path) }
-func (SystemTrashService) PutBack(trashPath, dst string) error {
-	if err := PlaceFileNoReplace(trashPath, dst); err == nil {
+func (SystemTrashService) PutBack(trashPath, dst string) (err error) {
+	defer catchErr(&err)
+	if e := PlaceFileNoReplace(trashPath, dst); e == nil {
 		SyncDirBestEffort(filepath.Dir(dst))
 		return nil
-	} else if !errors.Is(err, syscall.EXDEV) {
-		return err
+	} else if !errors.Is(e, syscall.EXDEV) {
+		return e
 	}
-	tmpPath, err := stageFileToSiblingTemp(trashPath, dst)
-	if err != nil {
-		return fmt.Errorf("从废纸篓复制文件失败: %w", err)
-	}
-	if err := PlaceFileNoReplace(tmpPath, dst); err != nil {
-		return RemoveResidual(tmpPath, fmt.Errorf("放回原位置失败: %w", err))
+	tmpPath := mustWrap(stageFileToSiblingTemp(trashPath, dst))("从废纸篓复制文件失败")
+	if e := PlaceFileNoReplace(tmpPath, dst); e != nil {
+		return RemoveResidual(tmpPath, fmt.Errorf("放回原位置失败: %w", e))
 	}
 	SyncDirBestEffort(filepath.Dir(dst))
-	if err := os.Remove(trashPath); err != nil {
-		return fmt.Errorf("清理废纸篓原件失败: %w（残留: %s）", err, trashPath)
+	if e := os.Remove(trashPath); e != nil {
+		return fmt.Errorf("清理废纸篓原件失败: %w（残留: %s）", e, trashPath)
 	}
 	return nil
 }
-func stageFileToSiblingTemp(src, dst string) (string, error) {
-	in, err := os.Open(src)
-	if err != nil {
-		return "", err
-	}
+func stageFileToSiblingTemp(src, dst string) (tmpPath string, err error) {
+	defer catchErr(&err)
+	in := must(os.Open(src))
 	defer in.Close()
-	out, err := os.CreateTemp(filepath.Dir(dst), restoreStagePrefix+"*"+restoreStageSuffix)
-	if err != nil {
-		return "", err
-	}
-	tmpPath := out.Name()
-	if err := out.Chmod(0o644); err != nil {
+	out := must(os.CreateTemp(filepath.Dir(dst), restoreStagePrefix+"*"+restoreStageSuffix))
+	tmpPath = out.Name()
+	if e := out.Chmod(0o644); e != nil {
 		_ = out.Close()
 		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("修正暂存文件权限失败: %w", err)
+		checkf(e, "修正暂存文件权限失败")
 	}
-	if err := copyIntoStagedFile(in, out, tmpPath); err != nil {
-		return "", err
-	}
+	check(copyIntoStagedFile(in, out, tmpPath))
 	return tmpPath, nil
 }
-func RestoreFileFromTrash(trash TrashService, loc LibraryLocation, trashPath, desiredPath string) (string, error) {
+func RestoreFileFromTrash(trash TrashService, loc LibraryLocation, trashPath, desiredPath string) (target string, err error) {
+	defer catchErr(&err)
 	dir := filepath.Dir(desiredPath)
-	check := func() error {
-		if within, err := RealPathWithinLibrary(loc, dir); err != nil {
-			return fmt.Errorf("校验放回目录真实位置失败: %w", err)
-		} else if !within {
-			return fmt.Errorf("放回目录真实路径不在库内（可能是符号链接），已拒绝放回: %s", dir)
-		}
-		return nil
+	verifyDir := func() {
+		within := mustWrap(RealPathWithinLibrary(loc, dir))("校验放回目录真实位置失败")
+		guardf(!within, "放回目录真实路径不在库内（可能是符号链接），已拒绝放回: %s", dir)
 	}
-	if err := check(); err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("创建放回目录失败: %w", err)
-	}
-	if err := check(); err != nil {
-		return "", err
-	}
+	verifyDir()
+	checkf(os.MkdirAll(dir, 0o755), "创建放回目录失败")
+	verifyDir()
 	for n, base := 1, filepath.Base(desiredPath); ; n++ {
-		target := filepath.Join(dir, CollisionName(base, n))
-		if err := trash.PutBack(trashPath, target); err == nil {
+		target = filepath.Join(dir, CollisionName(base, n))
+		if e := trash.PutBack(trashPath, target); e == nil {
 			return target, nil
-		} else if !errors.Is(err, ErrPathExists) {
-			return "", err
+		} else if !errors.Is(e, ErrPathExists) {
+			return "", e
 		}
 	}
 }
 func BackupDatabaseOnOpen(loc LibraryLocation, now time.Time) (bool, string, error) {
 	return BackupDatabaseFileOnOpen(loc, loc.DatabasePath(), now)
 }
-func hasNonEmptyFile(path, label string) (bool, error) {
-	info, err := os.Stat(path)
-	if os.IsNotExist(err) {
+func hasNonEmptyFile(path, label string) (nonEmpty bool, err error) {
+	defer catchErr(&err)
+	info, e := os.Stat(path)
+	if os.IsNotExist(e) {
 		return false, nil
 	}
-	if err != nil {
-		return false, fmt.Errorf("检查%s失败: %w", label, err)
-	}
-	if info.IsDir() {
-		return false, fmt.Errorf("%s路径异常为目录: %s", label, path)
-	}
+	checkf(e, "检查%s失败", label)
+	guardf(info.IsDir(), "%s路径异常为目录: %s", label, path)
 	return info.Size() > 0, nil
 }
-func BackupDatabaseFileOnOpen(loc LibraryLocation, dbPath string, now time.Time) (bool, string, error) {
+func BackupDatabaseFileOnOpen(loc LibraryLocation, dbPath string, now time.Time) (created bool, backupPath string, err error) {
+	defer catchErr(&err)
 	date, backupDir := now.Format("20060102"), loc.BackupsDirPath()
-	backupPath := filepath.Join(backupDir, date+".db")
-	if info, err := os.Lstat(backupPath); err == nil {
-		if info.IsDir() {
-			return false, backupPath, fmt.Errorf("当日备份路径异常为目录: %s", backupPath)
-		}
+	backupPath = filepath.Join(backupDir, date+".db")
+	if info, e := os.Lstat(backupPath); e == nil {
+		guardf(info.IsDir(), "当日备份路径异常为目录: %s", backupPath)
 		return false, backupPath, nil
-	} else if !os.IsNotExist(err) {
-		return false, backupPath, fmt.Errorf("检查当日备份失败: %w", err)
+	} else if !os.IsNotExist(e) {
+		checkf(e, "检查当日备份失败")
 	}
-	if info, err := os.Stat(dbPath); err != nil {
-		return false, backupPath, fmt.Errorf("主库文件不可读: %w", err)
-	} else if info.IsDir() {
-		return false, backupPath, fmt.Errorf("主库路径异常为目录: %s", dbPath)
-	}
-	hasWAL, err := hasNonEmptyFile(dbPath+"-wal", "主库 WAL")
-	if err != nil {
-		return false, backupPath, err
-	}
+	info := mustWrap(os.Stat(dbPath))("主库文件不可读")
+	guardf(info.IsDir(), "主库路径异常为目录: %s", dbPath)
+	hasWAL := must(hasNonEmptyFile(dbPath+"-wal", "主库 WAL"))
 	tmpDir := loc.TmpDirPath()
 	for _, d := range []string{backupDir, tmpDir} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			return false, backupPath, fmt.Errorf("创建备份目录失败: %w", err)
-		}
+		checkf(os.MkdirAll(d, 0o755), "创建备份目录失败")
 	}
 	nonce := time.Now().UnixNano()
 	tmpBackup, tmpWal := filepath.Join(tmpDir, fmt.Sprintf("backup-%s-%d.tmp", date, nonce)), filepath.Join(tmpDir, fmt.Sprintf("backup-%s-%d.tmp-wal", date, nonce))
 	defer func() { _ = os.Remove(tmpBackup); _ = os.Remove(tmpWal) }()
-	if err := StageFileToTemp(dbPath, tmpBackup); err != nil {
-		return false, backupPath, fmt.Errorf("准备主库备份临时文件失败: %w", err)
-	}
+	checkf(StageFileToTemp(dbPath, tmpBackup), "准备主库备份临时文件失败")
 	if hasWAL {
-		if err := StageFileToTemp(dbPath+"-wal", tmpWal); err != nil {
-			return false, backupPath, fmt.Errorf("准备主库 WAL 备份临时文件失败: %w", err)
-		}
+		checkf(StageFileToTemp(dbPath+"-wal", tmpWal), "准备主库 WAL 备份临时文件失败")
 	}
 	backupWal := backupPath + "-wal"
-	if err := os.Remove(backupWal); err != nil && !os.IsNotExist(err) {
-		return false, backupPath, fmt.Errorf("清理残留备份 WAL 失败: %w", err)
+	if e := os.Remove(backupWal); e != nil && !os.IsNotExist(e) {
+		checkf(e, "清理残留备份 WAL 失败")
 	}
 	if hasWAL {
-		if err := os.Rename(tmpWal, backupWal); err != nil {
-			return false, backupPath, fmt.Errorf("提交主库 WAL 备份失败: %w", err)
-		}
+		checkf(os.Rename(tmpWal, backupWal), "提交主库 WAL 备份失败")
 	}
-	if err := os.Rename(tmpBackup, backupPath); err != nil {
+	if e := os.Rename(tmpBackup, backupPath); e != nil {
 		if hasWAL {
 			_ = os.Remove(backupWal)
 		}
-		return false, backupPath, fmt.Errorf("提交主库备份失败: %w", err)
+		checkf(e, "提交主库备份失败")
 	}
 	SyncDirBestEffort(backupDir)
 	return true, backupPath, nil
@@ -1098,11 +875,8 @@ func LatestBackup(loc LibraryLocation) string {
 }
 func ListBackupNames(loc LibraryLocation) ([]string, error) {
 	entries, err := os.ReadDir(loc.BackupsDirPath())
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
+	if os.IsNotExist(err) || err != nil {
+		return nil, pick(os.IsNotExist(err), nil, err)
 	}
 	var names []string
 	for _, e := range entries {
@@ -1115,21 +889,21 @@ func ListBackupNames(loc LibraryLocation) ([]string, error) {
 }
 func ListBackupDatesSortedDesc(loc LibraryLocation) ([]string, error) {
 	names, err := ListBackupNames(loc)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		sort.Sort(sort.Reverse(sort.StringSlice(names)))
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(names)))
-	return names, nil
+	return names, err
 }
-func PruneBackups(loc LibraryLocation) error {
-	names, err := ListBackupNames(loc)
-	if err != nil || len(names) <= BackupKeepCount {
-		return err
+func PruneBackups(loc LibraryLocation) (err error) {
+	defer catchErr(&err)
+	names := must(ListBackupNames(loc))
+	if len(names) <= BackupKeepCount {
+		return nil
 	}
 	for _, name := range names[:len(names)-BackupKeepCount] {
 		for _, sfx := range []string{"", "-wal"} {
-			if err := os.Remove(filepath.Join(loc.BackupsDirPath(), name) + sfx); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("清理旧备份 %s%s 失败: %w", name, sfx, err)
+			if e := os.Remove(filepath.Join(loc.BackupsDirPath(), name) + sfx); e != nil && !os.IsNotExist(e) {
+				checkf(e, "清理旧备份 %s%s 失败", name, sfx)
 			}
 		}
 	}
@@ -1138,84 +912,53 @@ func PruneBackups(loc LibraryLocation) error {
 func RestoreFromBackup(loc LibraryLocation, ts time.Time, verifyDB func(stagedDB string) error) error {
 	return RestoreDatabaseFileFromBackup(loc, loc.DatabasePath(), ts, verifyDB)
 }
-func RestoreDatabaseFileFromBackup(loc LibraryLocation, dbPath string, ts time.Time, verifyDB func(stagedDB string) error) error {
-	if strings.TrimSpace(dbPath) == "" {
-		return fmt.Errorf("待恢复的数据库文件路径为空")
-	}
+func RestoreDatabaseFileFromBackup(loc LibraryLocation, dbPath string, ts time.Time, verifyDB func(stagedDB string) error) (err error) {
+	defer catchErr(&err)
+	guardf(strings.TrimSpace(dbPath) == "", "待恢复的数据库文件路径为空")
 	backup := LatestBackup(loc)
-	if backup == "" {
-		return fmt.Errorf("没有可用的每日备份")
-	}
-	if err := os.MkdirAll(loc.TmpDirPath(), 0o755); err != nil {
-		return fmt.Errorf("创建恢复临时目录失败: %w", err)
-	}
-	stageDir, err := os.MkdirTemp(loc.TmpDirPath(), "restore-stage-*")
-	if err != nil {
-		return fmt.Errorf("创建恢复隔离目录失败: %w", err)
-	}
+	guardf(backup == "", "没有可用的每日备份")
+	checkf(os.MkdirAll(loc.TmpDirPath(), 0o755), "创建恢复临时目录失败")
+	stageDir := mustWrap(os.MkdirTemp(loc.TmpDirPath(), "restore-stage-*"))("创建恢复隔离目录失败")
 	defer os.RemoveAll(stageDir)
 	stagedDB := filepath.Join(stageDir, filepath.Base(dbPath))
-	if err := StageFileToTemp(backup, stagedDB); err != nil {
-		return fmt.Errorf("读取最近备份失败（%s）: %w", backup, err)
-	}
-	if hasWAL, err := hasNonEmptyFile(backup+"-wal", "备份 WAL"); err != nil {
-		return err
-	} else if hasWAL {
-		if err := StageFileToTemp(backup+"-wal", stagedDB+"-wal"); err != nil {
-			return fmt.Errorf("读取最近备份 WAL 失败: %w", err)
-		}
+	checkf(StageFileToTemp(backup, stagedDB), "读取最近备份失败（%s）", backup)
+	if must(hasNonEmptyFile(backup+"-wal", "备份 WAL")) {
+		checkf(StageFileToTemp(backup+"-wal", stagedDB+"-wal"), "读取最近备份 WAL 失败")
 	}
 	if verifyDB != nil {
-		if err := verifyDB(stagedDB); err != nil {
-			return fmt.Errorf("最近备份校验未通过（%s）: %w", backup, err)
-		}
+		checkf(verifyDB(stagedDB), "最近备份校验未通过（%s）", backup)
 	}
-	base := dbPath + ".corrupt-" + ts.Format("20060102-150405")
+	base, suffixes := dbPath+".corrupt-"+ts.Format("20060102-150405"), []string{"", "-wal", "-shm"}
 	corruptBase := base
 	for i := 1; ; i++ {
 		if i > 1 {
 			corruptBase = fmt.Sprintf("%s-%d", base, i)
 		}
-		busy := false
-		for _, sfx := range []string{"", "-wal", "-shm"} {
-			if _, err := os.Lstat(corruptBase + sfx); err == nil {
-				busy = true
-				break
-			}
-		}
-		if !busy {
+		if !slices.ContainsFunc(suffixes, func(sfx string) bool { _, e := os.Lstat(corruptBase + sfx); return e == nil }) {
 			break
 		}
 	}
 	var moved [][2]string
-	rollback := func() {
-		for i := len(moved) - 1; i >= 0; i-- {
-			_ = os.Rename(moved[i][1], moved[i][0])
+	defer func() {
+		if r := recover(); r != nil {
+			for i := len(moved) - 1; i >= 0; i-- {
+				_ = os.Rename(moved[i][1], moved[i][0])
+			}
+			panic(r)
 		}
-	}
-	for _, sfx := range []string{"", "-wal", "-shm"} {
+	}()
+	for _, sfx := range suffixes {
 		orig, keep := dbPath+sfx, corruptBase+sfx
-		info, err := os.Lstat(orig)
-		if os.IsNotExist(err) {
+		info, e := os.Lstat(orig)
+		if os.IsNotExist(e) {
 			continue
 		}
-		if err != nil || info.IsDir() {
-			rollback()
-			if err != nil {
-				return fmt.Errorf("检查主库文件 %s 失败: %w", filepath.Base(orig), err)
-			}
-			return fmt.Errorf("主库路径 %s 异常为目录，已中止恢复以防误伤", filepath.Base(orig))
-		}
-		if err := os.Rename(orig, keep); err != nil {
-			rollback()
-			return fmt.Errorf("移走旧文件 %s 失败: %w", filepath.Base(orig), err)
-		}
+		checkf(e, "检查主库文件 %s 失败", filepath.Base(orig))
+		guardf(info.IsDir(), "主库路径 %s 异常为目录，已中止恢复以防误伤", filepath.Base(orig))
+		checkf(os.Rename(orig, keep), "移走旧文件 %s 失败", filepath.Base(orig))
 		moved = append(moved, [2]string{orig, keep})
 	}
-	if err := os.Rename(stagedDB, dbPath); err != nil {
-		rollback()
-		return fmt.Errorf("切换恢复后的主库失败: %w", err)
-	}
+	checkf(os.Rename(stagedDB, dbPath), "切换恢复后的主库失败")
 	_ = os.Remove(corruptBase + "-shm")
 	SyncDirBestEffort(filepath.Dir(dbPath))
 	return nil

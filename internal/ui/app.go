@@ -523,10 +523,8 @@ func (a *AppController) buildFacadeService() *facade.Service {
 					return pick(strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://"), mygo.Shell.OpenExternal, mygo.Shell.OpenPath)(target)
 				}
 			},
-			ClipboardWriter:     func(text string) error { mygo.Clipboard.WriteText(text); return nil },
-			ClipboardFileWriter: facade.WriteAssetToClipboard,
-			DropIngest:          a.ingestDroppedPathsForMount,
-			RescanMount:         func(uid string) error { a.scanSingleMountAsync(uid); return nil },
+			DropIngest:  a.ingestDroppedPathsForMount,
+			RescanMount: func(uid string) error { a.scanSingleMountAsync(uid); return nil },
 			OnStateChanged: func(reason string) {
 				when(reason == "hub:migrate", func() {
 					a.initPluginManager()
@@ -745,12 +743,11 @@ func (a *AppController) emitPaceChanged(d pace.Decision) {
 func newVueAppAssetHandler() http.Handler {
 	distFS, err := frontend.DistFS()
 	if err != nil {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "前端资源加载失败: "+err.Error(), http.StatusInternalServerError)
 		})
 	}
-	fs := http.FileServer(http.FS(distFS))
-	indexBytes, _ := iofs.ReadFile(distFS, "index.html")
+	fs, indexBytes := http.FileServer(http.FS(distFS)), func() []byte { b, _ := iofs.ReadFile(distFS, "index.html"); return b }()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -763,19 +760,11 @@ func newVueAppAssetHandler() http.Handler {
 		}
 		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 		clean = pick(clean == "" || clean == ".", "index.html", clean)
-		if f, err := distFS.Open(clean); err == nil {
-			info, statErr := f.Stat()
-			_ = f.Close()
-			if statErr == nil && !info.IsDir() {
-				fs.ServeHTTP(w, r)
-				return
-			}
-		}
-		if strings.Contains(path.Base(clean), ".") {
-			http.NotFound(w, r)
+		if info, err := iofs.Stat(distFS, clean); err == nil && !info.IsDir() {
+			fs.ServeHTTP(w, r)
 			return
 		}
-		if len(indexBytes) > 0 {
+		if !strings.Contains(path.Base(clean), ".") && len(indexBytes) > 0 {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = w.Write(indexBytes)
 			return

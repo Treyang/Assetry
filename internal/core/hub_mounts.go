@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -65,9 +66,7 @@ func (s *LibraryStore) MountByID(id int64) (model.Mount, bool) {
 	return model.Mount{}, false
 }
 func cloneMount(m model.Mount) model.Mount {
-	if len(m.ExcludeRules) > 0 {
-		m.ExcludeRules = append([]string(nil), m.ExcludeRules...)
-	}
+	m.ExcludeRules = slices.Clone(m.ExcludeRules)
 	return m
 }
 func (s *LibraryStore) rebuildMountIndex() {
@@ -77,24 +76,26 @@ func (s *LibraryStore) rebuildMountIndex() {
 		s.mountsByID[m.ID], s.mountsByUID[m.UID] = m, m
 	}
 }
-func (s *LibraryStore) reloadMountsFromDB(ctx context.Context) error {
+func (s *LibraryStore) mustWritableMount(mountUID, action string) model.Mount {
+	guardf(s.db == nil || s.IsLibraryReadOnly, "当前不可写，无法%s", action)
+	m, ok := s.MountByUID(mountUID)
+	guardf(!ok, "找不到挂载文件夹: %s", mountUID)
+	return m
+}
+func (s *LibraryStore) reloadMountsFromDB(ctx context.Context) (err error) {
+	defer catchErr(&err)
 	if s.db == nil {
 		s.mounts, s.mountsByID, s.mountsByUID = nil, nil, nil
 		return nil
 	}
-	if exists, err := hasMountsTable(ctx, s.db); err != nil || !exists {
-		if err == nil {
-			s.mounts, s.mountsByID, s.mountsByUID = nil, nil, nil
-		}
-		return err
+	if !must(hasMountsTable(ctx, s.db)) {
+		s.mounts, s.mountsByID, s.mountsByUID = nil, nil, nil
+		return nil
 	}
-	rows, err := s.db.Query(ctx, `SELECT id, uid, kind, default_tier, template, capability, display_name, root_path,
+	rows := mustWrap(s.db.Query(ctx, `SELECT id, uid, kind, default_tier, template, capability, display_name, root_path,
 COALESCE(volume_uuid,''), COALESCE(root_dev,0), COALESCE(root_inode,0), COALESCE(legacy_library_uid,''),
 COALESCE(exclude_rules,''), state, sort_order, created_at, updated_at, COALESCE(last_scan_at,0)
-FROM mounts WHERE state != 'removed' ORDER BY sort_order ASC, id ASC`)
-	if err != nil {
-		return fmt.Errorf("读取挂载列表失败: %w", err)
-	}
+FROM mounts WHERE state != 'removed' ORDER BY sort_order ASC, id ASC`))("读取挂载列表失败: %w")
 	out := make([]model.Mount, 0, len(rows.Values))
 	for _, r := range rows.Values {
 		if len(r) < 18 {
@@ -104,10 +105,8 @@ FROM mounts WHERE state != 'removed' ORDER BY sort_order ASC, id ASC`)
 		if lastScan := asInt64(r[17]); lastScan > 0 {
 			m.LastScanAt = time.UnixMilli(lastScan)
 		}
-		if rawRules := strings.TrimSpace(asString(r[12])); rawRules != "" {
-			if jsonErr := json.Unmarshal([]byte(rawRules), &m.ExcludeRules); jsonErr != nil {
-				return fmt.Errorf("挂载「%s」的排除规则 JSON 已损坏（已拒绝降级放宽扫描范围）: %w", m.DisplayName, jsonErr)
-			}
+		if rawRules := trim(asString(r[12])); rawRules != "" {
+			checkf(json.Unmarshal([]byte(rawRules), &m.ExcludeRules), "挂载「%s」的排除规则 JSON 已损坏（已拒绝降级放宽扫描范围）: %w", m.DisplayName)
 		}
 		out = append(out, s.normalizeScreenshotsMountKind(m))
 	}
@@ -127,34 +126,17 @@ func (s *LibraryStore) activeMountRoots(excludeID int64) []string {
 	}
 	return roots
 }
-func (s *LibraryStore) AddMount(rawPath string, opts AddMountOptions) (model.Mount, error) {
-	if s.db == nil || s.IsLibraryReadOnly {
-		return model.Mount{}, fmt.Errorf("当前不可写，无法添加文件夹")
-	}
-	val, err := libfs.ValidateMountCandidate(rawPath, s.HubDataDir(), s.activeMountRoots(0))
-	if err != nil {
-		return model.Mount{}, err
-	}
-	tier, tmpl, cap := opts.DefaultTier, opts.Template, opts.Capability
-	if tier == "" {
-		tier = model.MountDefaultTierAsset
-	}
-	if tmpl == "" {
-		tmpl = model.MountTemplateGallery
-	}
-	if cap == "" {
-		cap = model.MountCapabilityReadWrite
-	}
-	if !tier.Valid() {
-		return model.Mount{}, fmt.Errorf("无效的文件夹默认归属: %q", tier)
-	}
-	if !tmpl.Valid() {
-		return model.Mount{}, fmt.Errorf("无效的工作台模板: %q", tmpl)
-	}
-	if !cap.Valid() {
-		return model.Mount{}, fmt.Errorf("无效的挂载权限: %q", cap)
-	}
-	displayName, rulesJSON := firstNonEmpty(strings.TrimSpace(opts.DisplayName), val.DisplayName), ""
+func (s *LibraryStore) AddMount(rawPath string, opts AddMountOptions) (out model.Mount, err error) {
+	defer catchErr(&err)
+	guardf(s.db == nil || s.IsLibraryReadOnly, "当前不可写，无法添加文件夹")
+	val := must(libfs.ValidateMountCandidate(rawPath, s.HubDataDir(), s.activeMountRoots(0)))
+	tier := pick(opts.DefaultTier != "", opts.DefaultTier, model.MountDefaultTierAsset)
+	tmpl := pick(opts.Template != "", opts.Template, model.MountTemplateGallery)
+	cap := pick(opts.Capability != "", opts.Capability, model.MountCapabilityReadWrite)
+	guardf(!tier.Valid(), "无效的文件夹默认归属: %q", tier)
+	guardf(!tmpl.Valid(), "无效的工作台模板: %q", tmpl)
+	guardf(!cap.Valid(), "无效的挂载权限: %q", cap)
+	displayName, rulesJSON := firstNonEmpty(trim(opts.DisplayName), val.DisplayName), ""
 	if len(opts.ExcludeRules) > 0 {
 		if b, mErr := json.Marshal(opts.ExcludeRules); mErr == nil {
 			rulesJSON = string(b)
@@ -164,67 +146,39 @@ func (s *LibraryStore) AddMount(rawPath string, opts AddMountOptions) (model.Mou
 	nowMs := now.UnixMilli()
 	ctx, cancel := dbCtx()
 	defer cancel()
-	res, err := s.db.Transaction(ctx, []sqlite.Statement{{
-		SQL: `INSERT INTO mounts (uid, kind, default_tier, template, capability, display_name, root_path, root_dev, root_inode, exclude_rules, state, sort_order, created_at, updated_at)
+	res := mustWrap(s.db.Transaction(ctx, []sqlite.Statement{stmt(
+		`INSERT INTO mounts (uid, kind, default_tier, template, capability, display_name, root_path, root_dev, root_inode, exclude_rules, state, sort_order, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`,
-		Args: []any{identity.NewULID(now), string(model.MountKindUser), string(tier), string(tmpl), string(cap), displayName, val.RealRootPath, val.Dev, val.Inode, schema.NullableString(rulesJSON), len(s.mounts) + 1, nowMs, nowMs},
-	}})
-	if err != nil {
-		return model.Mount{}, fmt.Errorf("登记文件夹挂载失败: %w", err)
-	}
-	if err := s.reloadMountsFromDB(ctx); err != nil {
-		return model.Mount{}, err
-	}
+		identity.NewULID(now), string(model.MountKindUser), string(tier), string(tmpl), string(cap), displayName, val.RealRootPath, val.Dev, val.Inode, schema.NullableString(rulesJSON), len(s.mounts)+1, nowMs, nowMs,
+	)}))("登记文件夹挂载失败: %w")
+	check(s.reloadMountsFromDB(ctx))
 	s.invalidateSearchCache()
 	if val.InICloudDrive {
 		s.notifyMain(model.NoticeInfo, fmt.Sprintf("「%s」位于 iCloud Drive 下，云端同步中的文件编辑可能产生冲突副本", displayName))
 	}
-	m, _ := s.MountByID(res[0].LastInsertID)
-	return m, nil
+	out, _ = s.MountByID(res[0].LastInsertID)
+	return out, nil
 }
-func (s *LibraryStore) updateMountField(mountUID, col, val, errAction string) error {
-	if s.db == nil || s.IsLibraryReadOnly {
-		return fmt.Errorf("当前不可写，无法%s", errAction)
-	}
-	m, ok := s.MountByUID(mountUID)
-	if !ok {
-		return fmt.Errorf("找不到挂载文件夹: %s", mountUID)
-	}
+func (s *LibraryStore) updateMountField(mountUID, col, val, errAction string) (err error) {
+	defer catchErr(&err)
+	m := s.mustWritableMount(mountUID, errAction)
 	ctx, cancel := dbCtx()
 	defer cancel()
-	if _, err := s.db.Execute(ctx, `UPDATE mounts SET `+col+` = ?, updated_at = ? WHERE id = ?`, val, s.nowFn().UnixMilli(), m.ID); err != nil {
-		return fmt.Errorf("%s失败: %w", errAction, err)
-	}
-	if err := s.reloadMountsFromDB(ctx); err != nil {
-		return err
-	}
+	mustWrap(s.db.Execute(ctx, `UPDATE mounts SET `+col+` = ?, updated_at = ? WHERE id = ?`, val, s.nowFn().UnixMilli(), m.ID))("%s失败: %w", errAction)
+	check(s.reloadMountsFromDB(ctx))
 	s.invalidateSearchCache()
 	return nil
 }
-func (s *LibraryStore) UpdateMountDefaultTier(mountUID string, tier model.MountDefaultTier) error {
-	if s.db == nil || s.IsLibraryReadOnly {
-		return fmt.Errorf("当前不可写，无法修改文件夹归属")
-	}
-	if !tier.Valid() {
-		return fmt.Errorf("无效的文件夹默认归属: %q", tier)
-	}
-	m, ok := s.MountByUID(mountUID)
-	if !ok {
-		return fmt.Errorf("找不到挂载文件夹: %s", mountUID)
-	}
-	if m.State != model.MountStateOnline || !m.Capability.CanWrite() {
-		return fmt.Errorf("文件夹「%s」当前离线或只读保护，无法修改归属", m.DisplayName)
-	}
-	nowMs := s.nowFn().UnixMilli()
-	stmts := []sqlite.Statement{stmt(`UPDATE mounts SET default_tier = ?, updated_at = ? WHERE id = ?`, string(tier), nowMs, m.ID)}
+func (s *LibraryStore) UpdateMountDefaultTier(mountUID string, tier model.MountDefaultTier) (err error) {
+	defer catchErr(&err)
+	guardf(s.db == nil || s.IsLibraryReadOnly, "当前不可写，无法修改文件夹归属")
+	guardf(!tier.Valid(), "无效的文件夹默认归属: %q", tier)
+	m := s.mustWritableMount(mountUID, "修改文件夹归属")
+	guardf(m.State != model.MountStateOnline || !m.Capability.CanWrite(), "文件夹「%s」当前离线或只读保护，无法修改归属", m.DisplayName)
 	ctx, cancel := dbCtx()
 	defer cancel()
-	if _, err := s.db.Transaction(ctx, stmts); err != nil {
-		return fmt.Errorf("更新文件夹归属失败: %w", err)
-	}
-	if err := s.reloadMountsFromDB(ctx); err != nil {
-		return err
-	}
+	mustWrap(s.db.Transaction(ctx, []sqlite.Statement{stmt(`UPDATE mounts SET default_tier = ?, updated_at = ? WHERE id = ?`, string(tier), s.nowFn().UnixMilli(), m.ID)}))("更新文件夹归属失败: %w")
+	check(s.reloadMountsFromDB(ctx))
 	return s.reloadItemsFromDB()
 }
 func (s *LibraryStore) UpdateMountCapability(mountUID string, cap model.MountCapability) error {
@@ -243,7 +197,7 @@ func (s *LibraryStore) isBuiltinMount(m model.Mount) bool {
 	return m.Kind == model.MountKindSystemInbox || m.Kind == model.MountKindSystemCollections || m.Kind == model.MountKindSystemScreenshots || s.isScreenshotsMount(m)
 }
 func (s *LibraryStore) RenameMount(mountUID, displayName string) error {
-	name := strings.TrimSpace(displayName)
+	name := trim(displayName)
 	if name == "" {
 		return fmt.Errorf("文件夹显示名称不能为空")
 	}
@@ -252,27 +206,20 @@ func (s *LibraryStore) RenameMount(mountUID, displayName string) error {
 	}
 	return s.updateMountField(mountUID, "display_name", name, "重命名文件夹")
 }
-func (s *LibraryStore) RemoveMount(mountUID string) error {
-	if s.db == nil || s.IsLibraryReadOnly {
-		return fmt.Errorf("当前不可写，无法移除文件夹")
-	}
-	m, ok := s.MountByUID(mountUID)
-	if !ok {
-		return fmt.Errorf("找不到挂载文件夹: %s", mountUID)
-	}
-	if s.isBuiltinMount(m) {
-		return fmt.Errorf("内置目录「%s」不可移除", m.DisplayName)
-	}
+func (s *LibraryStore) RemoveMount(mountUID string) (err error) {
+	defer catchErr(&err)
+	m := s.mustWritableMount(mountUID, "移除文件夹")
+	guardf(s.isBuiltinMount(m), "内置目录「%s」不可移除", m.DisplayName)
 	s.rotateIngestRuntime()
 	nowMs := s.nowFn().UnixMilli()
 	ctx, cancel := dbCtx()
 	defer cancel()
-	if _, err := s.db.Transaction(ctx, []sqlite.Statement{stmt(`DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE mount_id = ? AND deleted_at IS NULL)`, m.ID), stmt(`UPDATE items SET deleted_at = ?, updated_at = ? WHERE mount_id = ? AND deleted_at IS NULL`, nowMs, nowMs, m.ID), stmt(`UPDATE mounts SET state = 'removed', updated_at = ? WHERE id = ?`, nowMs, m.ID)}); err != nil {
-		return fmt.Errorf("移除挂载文件夹失败: %w", err)
-	}
-	if err := s.reloadMountsFromDB(ctx); err != nil {
-		return err
-	}
+	mustWrap(s.db.Transaction(ctx, []sqlite.Statement{
+		stmt(`DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE mount_id = ? AND deleted_at IS NULL)`, m.ID),
+		stmt(`UPDATE items SET deleted_at = ?, updated_at = ? WHERE mount_id = ? AND deleted_at IS NULL`, nowMs, nowMs, m.ID),
+		stmt(`UPDATE mounts SET state = 'removed', updated_at = ? WHERE id = ?`, nowMs, m.ID),
+	}))("移除挂载文件夹失败: %w")
+	check(s.reloadMountsFromDB(ctx))
 	return s.reloadItemsFromDB()
 }
 func (s *LibraryStore) RefreshMountOnlineStates() bool {
@@ -287,10 +234,8 @@ func (s *LibraryStore) RefreshMountOnlineStates() bool {
 		if m.State == model.MountStateRemoved {
 			continue
 		}
-		target := model.MountStateOffline
-		if info, err := os.Stat(m.RootPath); err == nil && info.IsDir() {
-			target = model.MountStateOnline
-		}
+		info, err := os.Stat(m.RootPath)
+		target := pick(err == nil && info.IsDir(), model.MountStateOnline, model.MountStateOffline)
 		if m.State != target {
 			m.State, m.UpdatedAt, changed = target, time.UnixMilli(nowMs), true
 			if !s.IsLibraryReadOnly {
@@ -306,62 +251,39 @@ func (s *LibraryStore) RefreshMountOnlineStates() bool {
 	}
 	return changed
 }
-func (s *LibraryStore) RelocateMount(mountUID, newRawPath string) (model.Mount, error) {
-	if s.db == nil || s.IsLibraryReadOnly {
-		return model.Mount{}, fmt.Errorf("当前不可写，无法重新指定位置")
-	}
-	m, ok := s.MountByUID(mountUID)
-	if !ok {
-		return model.Mount{}, fmt.Errorf("找不到挂载文件夹: %s", mountUID)
-	}
-	if s.isBuiltinMount(m) {
-		return model.Mount{}, fmt.Errorf("内置目录不支持单独重定位，请在设置中迁移数据目录")
-	}
-	val, err := libfs.ValidateMountCandidate(newRawPath, s.HubDataDir(), s.activeMountRoots(m.ID))
-	if err != nil {
-		return model.Mount{}, err
-	}
+func (s *LibraryStore) RelocateMount(mountUID, newRawPath string) (out model.Mount, err error) {
+	defer catchErr(&err)
+	m := s.mustWritableMount(mountUID, "重新指定位置")
+	guardf(s.isBuiltinMount(m), "内置目录不支持单独重定位，请在设置中迁移数据目录")
+	val := must(libfs.ValidateMountCandidate(newRawPath, s.HubDataDir(), s.activeMountRoots(m.ID)))
 	ctx, cancel := dbCtx()
 	defer cancel()
-	if err := s.verifyRelocateMountTarget(ctx, m, val); err != nil {
-		return model.Mount{}, err
-	}
-	if _, err := s.db.Execute(ctx, `UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`, val.RealRootPath, val.Dev, val.Inode, s.nowFn().UnixMilli(), m.ID); err != nil {
-		return model.Mount{}, fmt.Errorf("更新挂载路径失败: %w", err)
-	}
-	if err := s.reloadMountsFromDB(ctx); err != nil {
-		return model.Mount{}, err
-	}
-	if err := s.reloadItemsFromDB(); err != nil {
-		return model.Mount{}, err
-	}
-	updated, _ := s.MountByID(m.ID)
-	return updated, nil
+	check(s.verifyRelocateMountTarget(ctx, m, val))
+	mustWrap(s.db.Execute(ctx, `UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`, val.RealRootPath, val.Dev, val.Inode, s.nowFn().UnixMilli(), m.ID))("更新挂载路径失败: %w")
+	check(s.reloadMountsFromDB(ctx))
+	check(s.reloadItemsFromDB())
+	out, _ = s.MountByID(m.ID)
+	return out, nil
 }
-func (s *LibraryStore) verifyRelocateMountTarget(ctx context.Context, m model.Mount, val libfs.MountValidationResult) error {
+func (s *LibraryStore) verifyRelocateMountTarget(ctx context.Context, m model.Mount, val libfs.MountValidationResult) (err error) {
+	defer catchErr(&err)
 	if m.RootDev > 0 && m.RootInode > 0 && val.Dev == m.RootDev && val.Inode == m.RootInode {
 		return nil
 	}
-	rows, err := s.db.Query(ctx, `SELECT rel_path, size, COALESCE(sha256,'') FROM items WHERE mount_id = ? AND deleted_at IS NULL AND rel_path IS NOT NULL AND rel_path != '' ORDER BY id ASC LIMIT 5`, m.ID)
-	if err != nil {
-		return fmt.Errorf("校验重定位目录样本失败: %w", err)
-	}
+	rows := mustWrap(s.db.Query(ctx, `SELECT rel_path, size, COALESCE(sha256,'') FROM items WHERE mount_id = ? AND deleted_at IS NULL AND rel_path IS NOT NULL AND rel_path != '' ORDER BY id ASC LIMIT 5`, m.ID))("校验重定位目录样本失败: %w")
 	for _, r := range rows.Values {
 		if len(r) < 3 {
 			continue
 		}
-		rel, wantSize, wantSHA := asString(r[0]), asInt64(r[1]), strings.TrimSpace(asString(r[2]))
+		rel, wantSize, wantSHA := asString(r[0]), asInt64(r[1]), trim(asString(r[2]))
 		cand := filepath.Join(val.RealRootPath, filepath.FromSlash(rel))
-		if within, err := libfs.RealPathWithin(val.RealRootPath, cand); err != nil || !within {
-			return fmt.Errorf("所选目录缺少原文件夹样本或路径越界（%s），已拒绝重新指定位置", rel)
-		}
-		if fi, err := os.Stat(cand); err != nil || !fi.Mode().IsRegular() || (wantSize > 0 && fi.Size() != wantSize) {
-			return fmt.Errorf("所选目录中「%s」缺失或大小不符，已拒绝重新指定位置", rel)
-		}
+		within, wErr := libfs.RealPathWithin(val.RealRootPath, cand)
+		guardf(wErr != nil || !within, "所选目录缺少原文件夹样本或路径越界（%s），已拒绝重新指定位置", rel)
+		fi, sErr := os.Stat(cand)
+		guardf(sErr != nil || !fi.Mode().IsRegular() || (wantSize > 0 && fi.Size() != wantSize), "所选目录中「%s」缺失或大小不符，已拒绝重新指定位置", rel)
 		if wantSHA != "" {
-			if gotSHA, hErr := libfs.Sha256File(cand); hErr != nil || !strings.EqualFold(gotSHA, wantSHA) {
-				return fmt.Errorf("所选目录中「%s」内容哈希与原记录不符，已拒绝重新指定位置", rel)
-			}
+			gotSHA, hErr := libfs.Sha256File(cand)
+			guardf(hErr != nil || !strings.EqualFold(gotSHA, wantSHA), "所选目录中「%s」内容哈希与原记录不符，已拒绝重新指定位置", rel)
 		}
 	}
 	return nil
@@ -372,13 +294,10 @@ func (s *LibraryStore) SetItemAssetTier(itemID string, tier model.AssetTier) err
 func (s *LibraryStore) SetItemsAssetTier(itemIDs []string, tier model.AssetTier) error {
 	return s.SetItemsAssetTierWithLock(itemIDs, tier, true)
 }
-func (s *LibraryStore) SetItemsAssetTierWithLock(itemIDs []string, tier model.AssetTier, locked bool) error {
-	if s.db == nil || s.IsLibraryReadOnly {
-		return fmt.Errorf("当前不可写，无法修改资产状态")
-	}
-	if tier != model.AssetTierAsset && tier != model.AssetTierSource {
-		return fmt.Errorf("无效的内容阶段: %q", tier)
-	}
+func (s *LibraryStore) SetItemsAssetTierWithLock(itemIDs []string, tier model.AssetTier, locked bool) (err error) {
+	defer catchErr(&err)
+	guardf(s.db == nil || s.IsLibraryReadOnly, "当前不可写，无法修改资产状态")
+	guardf(tier != model.AssetTierAsset && tier != model.AssetTierSource, "无效的内容阶段: %q", tier)
 	if len(itemIDs) == 0 {
 		return nil
 	}
@@ -389,35 +308,22 @@ func (s *LibraryStore) SetItemsAssetTierWithLock(itemIDs []string, tier model.As
 		}
 		seen[id] = true
 		idx := s.findItemIndex(id)
-		if idx < 0 {
-			return fmt.Errorf("找不到条目: %s", id)
-		}
+		guardf(idx < 0, "找不到条目: %s", id)
 		item := s.baseItems[idx]
-		if item.Space == model.ItemSpaceCollection {
-			return fmt.Errorf("收藏夹条目不属于资产或原始资料，请使用「转存为资产」")
-		}
-		if err := s.checkItemMetadataWritable(item); err != nil {
-			return err
-		}
+		guardf(item.Space == model.ItemSpaceCollection, "收藏夹条目不属于资产或原始资料，请使用「转存为资产」")
+		check(s.checkItemMetadataWritable(item))
 		dbID := itemDBID(item)
-		if dbID <= 0 {
-			return fmt.Errorf("条目尚未落库: %s", id)
-		}
+		guardf(dbID <= 0, "条目尚未落库: %s", id)
 		indices, dbIDs = append(indices, idx), append(dbIDs, dbID)
 	}
-	lockInt, nowMs := 0, s.nowFn().UnixMilli()
-	if locked {
-		lockInt = 1
-	}
+	lockInt, nowMs := pick(locked, 1, 0), s.nowFn().UnixMilli()
 	stmts := make([]sqlite.Statement, len(dbIDs))
 	for i, dbID := range dbIDs {
 		stmts[i] = stmt(`UPDATE items SET asset_tier = ?, tier_locked = ?, updated_at = ? WHERE id = ?`, string(tier), lockInt, nowMs, dbID)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := s.db.Transaction(ctx, stmts); err != nil {
-		return fmt.Errorf("批量更新条目资产状态失败: %w", err)
-	}
+	mustWrap(s.db.Transaction(ctx, stmts))("批量更新条目资产状态失败: %w")
 	now := time.UnixMilli(nowMs)
 	for _, idx := range indices {
 		s.baseItems[idx].AssetTier, s.baseItems[idx].TierLocked, s.baseItems[idx].UpdatedAt = tier, locked, now
@@ -425,47 +331,30 @@ func (s *LibraryStore) SetItemsAssetTierWithLock(itemIDs []string, tier model.As
 	s.invalidateSearchCache()
 	return nil
 }
-func (s *LibraryStore) AddItemRelation(fromUID, toUID string, kind model.RelationKind) error {
-	if s.db == nil || s.IsLibraryReadOnly {
-		return fmt.Errorf("当前不可写，无法记录血缘关联")
-	}
+func (s *LibraryStore) AddItemRelation(fromUID, toUID string, kind model.RelationKind) (err error) {
+	defer catchErr(&err)
+	guardf(s.db == nil || s.IsLibraryReadOnly, "当前不可写，无法记录血缘关联")
 	normFrom, ok1 := identity.ParseULID(fromUID)
 	normTo, ok2 := identity.ParseULID(toUID)
-	if !ok1 || !ok2 {
-		return fmt.Errorf("血缘关联 uid 格式非法")
-	}
-	if normFrom == normTo {
-		return fmt.Errorf("不能将条目与自身建立血缘关联")
-	}
-	if !kind.Valid() {
-		return fmt.Errorf("无效的血缘关联类型: %q", kind)
-	}
+	guardf(!ok1 || !ok2, "血缘关联 uid 格式非法")
+	guardf(normFrom == normTo, "不能将条目与自身建立血缘关联")
+	guardf(!kind.Valid(), "无效的血缘关联类型: %q", kind)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	rows, err := s.db.Query(ctx, `SELECT COUNT(DISTINCT uid) FROM items WHERE deleted_at IS NULL AND uid IN (?, ?)`, normFrom, normTo)
-	if err != nil {
-		return fmt.Errorf("校验血缘条目存在性失败: %w", err)
-	}
-	if len(rows.Values) == 0 || asInt64(rows.Values[0][0]) != 2 {
-		return fmt.Errorf("来源或目标条目不存在（或已删除），已拒绝写入悬空血缘")
-	}
-	if _, err := s.db.Execute(ctx, `INSERT OR IGNORE INTO item_relations (from_uid, to_uid, kind, created_at) VALUES (?, ?, ?, ?)`, normFrom, normTo, string(kind), s.nowFn().UnixMilli()); err != nil {
-		return fmt.Errorf("写入血缘关联失败: %w", err)
-	}
+	rows := mustWrap(s.db.Query(ctx, `SELECT COUNT(DISTINCT uid) FROM items WHERE deleted_at IS NULL AND uid IN (?, ?)`, normFrom, normTo))("校验血缘条目存在性失败: %w")
+	guardf(len(rows.Values) == 0 || asInt64(rows.Values[0][0]) != 2, "来源或目标条目不存在（或已删除），已拒绝写入悬空血缘")
+	mustWrap(s.db.Execute(ctx, `INSERT OR IGNORE INTO item_relations (from_uid, to_uid, kind, created_at) VALUES (?, ?, ?, ?)`, normFrom, normTo, string(kind), s.nowFn().UnixMilli()))("写入血缘关联失败: %w")
 	return nil
 }
-func (s *LibraryStore) RemoveItemRelation(fromUID, toUID string, kind model.RelationKind) error {
-	if s.db == nil || s.IsLibraryReadOnly {
-		return fmt.Errorf("当前不可写，无法移除血缘关联")
-	}
+func (s *LibraryStore) RemoveItemRelation(fromUID, toUID string, kind model.RelationKind) (err error) {
+	defer catchErr(&err)
+	guardf(s.db == nil || s.IsLibraryReadOnly, "当前不可写，无法移除血缘关联")
 	normFrom, ok1 := identity.ParseULID(fromUID)
 	normTo, ok2 := identity.ParseULID(toUID)
-	if !ok1 || !ok2 {
-		return fmt.Errorf("血缘关联 uid 格式非法")
-	}
+	guardf(!ok1 || !ok2, "血缘关联 uid 格式非法")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_, err := s.db.Execute(ctx, `DELETE FROM item_relations WHERE from_uid = ? AND to_uid = ? AND kind = ?`, normFrom, normTo, string(kind))
+	_, err = s.db.Execute(ctx, `DELETE FROM item_relations WHERE from_uid = ? AND to_uid = ? AND kind = ?`, normFrom, normTo, string(kind))
 	return err
 }
 func (s *LibraryStore) queryRelationsBy(ctx context.Context, col, uid, errPrefix string) ([]model.ItemRelation, error) {
@@ -515,9 +404,7 @@ func ScanMountFilesAsync(ctx context.Context, mount model.Mount, maxFiles int) (
 	if snap.RootDev, snap.RootInode, err = libfs.StatDirIdentity(mount.RootPath); err != nil {
 		return snap, fmt.Errorf("读取挂载目录身份失败: %w", err)
 	}
-	if maxFiles <= 0 {
-		maxFiles = DefaultMountScanMaxFiles
-	}
+	maxFiles = pick(maxFiles > 0, maxFiles, DefaultMountScanMaxFiles)
 	return snap, filepath.WalkDir(mount.RootPath, func(p string, d fs.DirEntry, err error) error {
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
@@ -535,20 +422,14 @@ func ScanMountFilesAsync(ctx context.Context, mount model.Mount, maxFiles int) (
 			}
 		}
 		if libfs.ShouldExcludeMountEntry(d.Name(), isDir, mount.ExcludeRules) {
-			if isDir {
-				return filepath.SkipDir
-			}
-			return nil
+			return pick[error](isDir, filepath.SkipDir, nil)
 		}
 		if isDir {
 			return nil
 		}
 		fi, iErr := d.Info()
 		if iErr != nil {
-			if os.IsNotExist(iErr) {
-				return nil
-			}
-			return iErr
+			return pick[error](os.IsNotExist(iErr), nil, iErr)
 		}
 		if !fi.Mode().IsRegular() || fi.Size() <= 0 {
 			return nil
@@ -580,51 +461,36 @@ func (s *LibraryStore) ReconcileMount(mountUID string) (ReconcileResult, error) 
 	}
 	return s.ApplyMountScanSnapshot(snap)
 }
-func (s *LibraryStore) ApplyMountScanSnapshot(snap MountScanSnapshot) (ReconcileResult, error) {
-	var result ReconcileResult
-	if s.db == nil || s.IsLibraryReadOnly {
-		return result, fmt.Errorf("数据库未打开或处于只读保护模式，跳过对账")
-	}
+func (s *LibraryStore) ApplyMountScanSnapshot(snap MountScanSnapshot) (result ReconcileResult, err error) {
+	defer catchErr(&err)
+	guardf(s.db == nil || s.IsLibraryReadOnly, "数据库未打开或处于只读保护模式，跳过对账")
 	m, ok := s.MountByID(snap.MountID)
 	if !ok || m.State == model.MountStateRemoved || snap.MountUID == "" || !strings.EqualFold(m.UID, snap.MountUID) || m.RootPath != snap.RootPath {
 		return result, nil
 	}
 	if !snap.Offline {
-		if curDev, curIno, err := libfs.StatDirIdentity(m.RootPath); err != nil || m.RootInode <= 0 || snap.RootInode <= 0 || curIno <= 0 || snap.RootDev != m.RootDev || snap.RootInode != m.RootInode || curDev != snap.RootDev || curIno != snap.RootInode {
+		if curDev, curIno, sErr := libfs.StatDirIdentity(m.RootPath); sErr != nil || m.RootInode <= 0 || snap.RootInode <= 0 || curIno <= 0 || snap.RootDev != m.RootDev || snap.RootInode != m.RootInode || curDev != snap.RootDev || curIno != snap.RootInode {
 			return result, nil
 		}
 	}
 	nowMs := s.nowFn().UnixMilli()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	targetState := model.MountStateOnline
-	if snap.Offline {
-		targetState = model.MountStateOffline
-	}
+	targetState := pick(snap.Offline, model.MountStateOffline, model.MountStateOnline)
 	if m.State != targetState {
-		if _, err := s.db.Execute(ctx, `UPDATE mounts SET state = ?, updated_at = ? WHERE id = ?`, string(targetState), nowMs, m.ID); err != nil {
-			return result, fmt.Errorf("更新挂载在线状态失败: %w", err)
-		}
-		if err := s.reloadMountsFromDB(ctx); err != nil {
-			return result, err
-		}
+		mustWrap(s.db.Execute(ctx, `UPDATE mounts SET state = ?, updated_at = ? WHERE id = ?`, string(targetState), nowMs, m.ID))("更新挂载在线状态失败: %w")
+		check(s.reloadMountsFromDB(ctx))
 	}
 	if snap.Offline {
 		return result, nil
 	}
 	ds := s.newDBStore()
-	rows, err := ds.reconcileRowsForMount(ctx, m.ID)
-	if err != nil {
-		return result, err
-	}
+	rows := must(ds.reconcileRowsForMount(ctx, m.ID))
 	present, changed := make(map[string]bool, len(snap.Files)), false
 	var disappeared []reconcileRow
-	syncRow := func(row reconcileRow, disk diskFileStat) error {
-		body, rErr := ingest.ReadBodyForKind(row.kind, disk.absPath)
-		if rErr != nil {
-			return fmt.Errorf("读取变更正文失败(%s): %w", row.name, rErr)
-		}
-		return s.reconcileSyncStat(ctx, ds, row, disk, body, nowMs)
+	syncRow := func(row reconcileRow, disk diskFileStat) {
+		body := mustWrap(ingest.ReadBodyForKind(row.kind, disk.absPath))("读取变更正文失败(%s): %w", row.name)
+		check(s.reconcileSyncStat(ctx, ds, row, disk, body, nowMs))
 	}
 	for _, row := range rows {
 		disk, exists := snap.Files[row.relPath]
@@ -638,26 +504,20 @@ func (s *LibraryStore) ApplyMountScanSnapshot(snap MountScanSnapshot) (Reconcile
 		switch {
 		case row.missing:
 			if rowContentChanged(row, disk) {
-				if err := syncRow(row, disk); err != nil {
-					return result, err
-				}
+				syncRow(row, disk)
 				result.Updated++
-			} else if err := ds.reconcileRestoreOnly(ctx, row.id, disk, nowMs); err != nil {
-				return result, err
+			} else {
+				check(ds.reconcileRestoreOnly(ctx, row.id, disk, nowMs))
 			}
 			result.Restored, changed = result.Restored+1, true
 		case rowContentChanged(row, disk):
-			if err := syncRow(row, disk); err != nil {
-				return result, err
-			}
+			syncRow(row, disk)
 			result.Updated, changed = result.Updated+1, true
 		case row.inode == 0 && disk.inode != 0:
-			if err := ds.reconcileSetInodeBaseline(ctx, row.id, disk); err != nil {
-				return result, err
-			}
+			check(ds.reconcileSetInodeBaseline(ctx, row.id, disk))
 		}
 	}
-	newPaths := make([]string, 0)
+	var newPaths []string
 	for rel := range snap.Files {
 		if !present[rel] {
 			newPaths = append(newPaths, rel)
@@ -680,54 +540,38 @@ func (s *LibraryStore) ApplyMountScanSnapshot(snap MountScanSnapshot) (Reconcile
 		if disk.inode != 0 {
 			if idx, ok := inodeToDisappeared[disk.inode]; ok && !matchedDisappeared[idx] {
 				matchedDisappeared[idx] = true
-				if err := ds.reconcileRenameItem(ctx, disappeared[idx], disk, nowMs); err != nil {
-					return result, err
-				}
+				check(ds.reconcileRenameItem(ctx, disappeared[idx], disk, nowMs))
 				s.bumpItemRevision(dbItemID(disappeared[idx].id))
 				result.Renamed, changed = result.Renamed+1, true
 				continue
 			}
 		}
-		rec, bErr := buildMountScannedItemRecord(m.ID, defaultTier, disk, time.UnixMilli(nowMs))
-		if bErr != nil {
-			return result, fmt.Errorf("准备新增扫描条目失败(%s): %w", disk.relPath, bErr)
-		}
+		rec := mustWrap(buildMountScannedItemRecord(m.ID, defaultTier, disk, time.UnixMilli(nowMs)))("准备新增扫描条目失败(%s): %w", disk.relPath)
 		inserted, insErr := ds.insertItem(ctx, rec)
 		if insErr != nil {
 			if schema.IsSQLiteRelPathUniqueConstraint(insErr) {
 				result.SkippedInFlight++
 				continue
 			}
-			return result, insErr
+			check(insErr)
 		}
 		if disk.inode != 0 {
-			if err := ds.reconcileSetInodeBaseline(ctx, itemDBID(inserted), disk); err != nil {
-				return result, err
-			}
+			check(ds.reconcileSetInodeBaseline(ctx, itemDBID(inserted), disk))
 		}
 		result.Added, changed = result.Added+1, true
 	}
 	for i, row := range disappeared {
-		if matchedDisappeared[i] {
-			continue
+		if !matchedDisappeared[i] {
+			check(ds.reconcileMarkMissing(ctx, row.id, nowMs))
+			result.Missing, changed = result.Missing+1, true
 		}
-		if err := ds.reconcileMarkMissing(ctx, row.id, nowMs); err != nil {
-			return result, err
-		}
-		result.Missing, changed = result.Missing+1, true
 	}
-	if _, err := s.db.Execute(ctx, `UPDATE mounts SET last_scan_at = ?, updated_at = ? WHERE id = ?`, nowMs, nowMs, m.ID); err != nil {
-		return result, fmt.Errorf("更新挂载最后扫描时间失败: %w", err)
-	}
-	if err := s.reloadMountsFromDB(ctx); err != nil {
-		return result, err
-	}
+	mustWrap(s.db.Execute(ctx, `UPDATE mounts SET last_scan_at = ?, updated_at = ? WHERE id = ?`, nowMs, nowMs, m.ID))("更新挂载最后扫描时间失败: %w")
+	check(s.reloadMountsFromDB(ctx))
 	if changed {
-		if err := s.reloadItemsFromDB(); err != nil {
-			return result, err
-		}
+		check(s.reloadItemsFromDB())
 	}
-	if purged, err := s.purgeGoneTrashedFiles(ctx, &m.ID); err == nil {
+	if purged, pErr := s.purgeGoneTrashedFiles(ctx, &m.ID); pErr == nil {
 		result.Purged += purged
 	}
 	return result, nil
@@ -763,40 +607,28 @@ var mountViewModeTextExts = map[string]bool{".md": true, ".markdown": true, ".tx
 func isTextViewModeItem(item model.AssetItem) bool {
 	return item.Kind == model.AssetKindText || mountViewModeTextExts[model.NormalizeExt(item.Ext)]
 }
-func InferMountViewMode(m model.Mount, items []model.AssetItem) string {
-	total, textCount := 0, 0
+func mountTextRatio(uid string, items []model.AssetItem, includeCode bool) (total, textCount int) {
 	for _, item := range items {
-		if item.MountUID == m.UID {
+		if item.MountUID == uid {
 			total++
-			if isTextViewModeItem(item) {
+			if isTextViewModeItem(item) || (includeCode && item.Kind == model.AssetKindCode) {
 				textCount++
 			}
 		}
 	}
-	if total > 0 {
-		if textCount > 0 && textCount*2 >= total {
-			return "docs"
-		}
-		return "gallery"
+	return total, textCount
+}
+func InferMountViewMode(m model.Mount, items []model.AssetItem) string {
+	if total, textCount := mountTextRatio(m.UID, items, false); total > 0 {
+		return pick(textCount > 0 && textCount*2 >= total, "docs", "gallery")
 	}
-	if m.Template == model.MountTemplateDocs || m.Template == model.MountTemplateJournal {
-		return "docs"
-	}
-	return "gallery"
+	return pick(m.Template == model.MountTemplateDocs || m.Template == model.MountTemplateJournal, "docs", "gallery")
 }
 func IsSmallTextMount(m model.Mount, items []model.AssetItem) bool {
 	if m.State != model.MountStateOnline || m.IsSystemHidden() {
 		return false
 	}
-	total, textCount := 0, 0
-	for _, item := range items {
-		if item.MountUID == m.UID {
-			total++
-			if item.Kind == model.AssetKindCode || isTextViewModeItem(item) {
-				textCount++
-			}
-		}
-	}
+	total, textCount := mountTextRatio(m.UID, items, true)
 	return total > 0 && total <= SmallTextMountMaxItems && textCount*100 >= total*60
 }
 
@@ -827,7 +659,7 @@ func ExtCounts(items []model.AssetItem) []ExtCount {
 func asString(v any) string { s, _ := v.(string); return s }
 func asInt64(v any) int64   { n, _ := v.(int64); return n }
 func (s *LibraryStore) normalizeScreenshotsMountKind(m model.Mount) model.Mount {
-	if s == nil || s.CurrentLocation == nil || m.Kind != model.MountKindUser || strings.TrimSpace(m.RootPath) == "" {
+	if s == nil || s.CurrentLocation == nil || m.Kind != model.MountKindUser || trim(m.RootPath) == "" {
 		return m
 	}
 	if real, err := libfs.EvalRealPath(s.CurrentLocation.ScreenshotsDirPath()); err == nil && m.RootPath == real {
@@ -835,22 +667,16 @@ func (s *LibraryStore) normalizeScreenshotsMountKind(m model.Mount) model.Mount 
 	}
 	return m
 }
-func (s *LibraryStore) RegisterMountFiles(mountUID string, relPaths, extraTags []string) ([]model.AssetItem, error) {
-	if err := s.requireDBWritable("登记挂载文件"); err != nil {
-		return nil, err
-	}
-	mount, ok := s.MountByUID(strings.TrimSpace(mountUID))
-	if !ok {
-		return nil, fmt.Errorf("找不到挂载文件夹: %s", mountUID)
-	}
-	if mount.State != model.MountStateOnline || !mount.Capability.CanWrite() {
-		return nil, fmt.Errorf("文件夹「%s」当前离线或只读保护，无法登记其中的文件", mount.DisplayName)
-	}
+func (s *LibraryStore) RegisterMountFiles(mountUID string, relPaths, extraTags []string) (results []model.AssetItem, err error) {
+	defer catchErr(&err)
+	check(s.requireDBWritable("登记挂载文件"))
+	mount, ok := s.MountByUID(trim(mountUID))
+	guardf(!ok, "找不到挂载文件夹: %s", mountUID)
+	guardf(mount.State != model.MountStateOnline || !mount.Capability.CanWrite(), "文件夹「%s」当前离线或只读保护，无法登记其中的文件", mount.DisplayName)
 	tags, tier, now := normalizeCollectionTags(extraTags), mount.DefaultTier.DefaultTierForScannedFile(), s.nowFn()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	ds, seen := s.newDBStore(), make(map[string]bool, len(relPaths))
-	var results []model.AssetItem
 	var errs []error
 	for _, rawRel := range relPaths {
 		rel := cleanMountRelPath(rawRel)
@@ -862,9 +688,9 @@ func (s *LibraryStore) RegisterMountFiles(mountUID string, relPaths, extraTags [
 			continue
 		}
 		seen[rel] = true
-		absPath, info, err := s.registerMountAbsPath(mount, rel)
-		if err != nil {
-			errs = append(errs, err)
+		absPath, info, pErr := s.registerMountAbsPath(mount, rel)
+		if pErr != nil {
+			errs = append(errs, pErr)
 			continue
 		}
 		if existing, found := s.itemByMountRelPath(mount.ID, rel); found {
@@ -873,11 +699,8 @@ func (s *LibraryStore) RegisterMountFiles(mountUID string, relPaths, extraTags [
 					errs = append(errs, fmt.Errorf("为已登记文件补标签失败(%s): %w", rel, tagErr))
 				}
 			}
-			if stored, ok2 := s.ItemByID(existing.ID); ok2 {
-				results = append(results, stored)
-			} else {
-				results = append(results, existing)
-			}
+			stored, ok2 := s.ItemByID(existing.ID)
+			results = append(results, pick(ok2, stored, existing))
 			continue
 		}
 		fileName := filepath.Base(absPath)
@@ -885,68 +708,53 @@ func (s *LibraryStore) RegisterMountFiles(mountUID string, relPaths, extraTags [
 		kind, title := model.AssetKindFromFileExt(ext), firstNonEmpty(strings.TrimSuffix(fileName, ext), fileName)
 		item := ingest.BuildFileItemForKind(absPath, ext, kind, title, info.Size(), now)
 		item.Storage, item.RelativePath, item.MountID, item.MountUID, item.Space, item.AssetTier, item.TierLocked = "in_place", rel, mount.ID, mount.UID, model.ItemSpaceMount, tier, false
-		if len(tags) > 0 {
-			item.Tags = append([]string(nil), tags...)
-		}
-		body, err := ingest.ReadBodyForKind(kind, absPath)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("读取挂载内文件正文失败(%s): %w", rel, err))
+		item.Tags = slices.Clone(tags)
+		body, rErr := ingest.ReadBodyForKind(kind, absPath)
+		if rErr != nil {
+			errs = append(errs, fmt.Errorf("读取挂载内文件正文失败(%s): %w", rel, rErr))
 			continue
 		}
-		saved, err := s.insertItemRecordContext(ctx, ingest.ItemRecord{Item: item, Storage: "in_place", RelPath: rel, Name: title, Ext: ext, Size: info.Size(), Mtime: info.ModTime().UnixMilli(), SourcePath: absPath, Body: body})
-		if err != nil {
-			if schema.IsSQLiteRelPathUniqueConstraint(err) {
+		saved, iErr := s.insertItemRecordContext(ctx, ingest.ItemRecord{Item: item, Storage: "in_place", RelPath: rel, Name: title, Ext: ext, Size: info.Size(), Mtime: info.ModTime().UnixMilli(), SourcePath: absPath, Body: body})
+		if iErr != nil {
+			if schema.IsSQLiteRelPathUniqueConstraint(iErr) {
 				if existing, found := s.itemByMountRelPath(mount.ID, rel); found {
 					results = append(results, existing)
 					continue
 				}
 			}
-			errs = append(errs, fmt.Errorf("登记挂载文件失败(%s): %w", rel, err))
+			errs = append(errs, fmt.Errorf("登记挂载文件失败(%s): %w", rel, iErr))
 			continue
 		}
 		if st, ok := info.Sys().(*syscall.Stat_t); ok && st != nil && st.Ino != 0 {
-			if err := ds.reconcileSetInodeBaseline(ctx, itemDBID(saved), diskFileStat{relPath: rel, absPath: absPath, size: info.Size(), mtime: info.ModTime().UnixMilli(), inode: uint64(st.Ino)}); err != nil {
-				errs = append(errs, fmt.Errorf("写入文件身份基线失败(%s): %w", rel, err))
+			if bErr := ds.reconcileSetInodeBaseline(ctx, itemDBID(saved), diskFileStat{relPath: rel, absPath: absPath, size: info.Size(), mtime: info.ModTime().UnixMilli(), inode: uint64(st.Ino)}); bErr != nil {
+				errs = append(errs, fmt.Errorf("写入文件身份基线失败(%s): %w", rel, bErr))
 			}
 		}
 		results = append(results, saved)
 	}
-	if len(errs) > 0 {
-		return results, errors.Join(errs...)
-	}
-	return results, nil
+	return results, errors.Join(errs...)
 }
 func cleanMountRelPath(raw string) string {
-	rel := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	rel := trim(strings.ReplaceAll(raw, "\\", "/"))
 	if rel == "" || strings.HasPrefix(rel, "/") {
 		return ""
 	}
 	clean := strings.TrimPrefix(path.Clean("/"+rel), "/")
-	if clean == "." || clean == "" || strings.HasPrefix(clean[strings.LastIndex(clean, "/")+1:], ".") {
+	if clean == "." || clean == "" || strings.HasPrefix(clean[strings.LastIndex(clean, "/")+1:], ".") || slices.Contains(strings.Split(clean, "/"), "..") {
 		return ""
-	}
-	for _, part := range strings.Split(clean, "/") {
-		if part == ".." {
-			return ""
-		}
 	}
 	return clean
 }
-func (s *LibraryStore) registerMountAbsPath(mount model.Mount, rel string) (string, os.FileInfo, error) {
-	absPath := filepath.Join(mount.RootPath, filepath.FromSlash(rel))
-	if within, err := libfs.RealPathWithin(mount.RootPath, absPath); err != nil || !within {
-		return "", nil, fmt.Errorf("挂载内路径越界已拒绝(%s)", rel)
-	}
-	info, err := os.Stat(absPath)
-	if err != nil {
-		return "", nil, fmt.Errorf("读取挂载内文件失败(%s): %w", rel, err)
-	}
-	if !info.Mode().IsRegular() || info.Size() <= 0 {
-		return "", nil, fmt.Errorf("挂载内路径不是非空普通文件(%s)", rel)
-	}
+func (s *LibraryStore) registerMountAbsPath(mount model.Mount, rel string) (absPath string, info os.FileInfo, err error) {
+	defer catchErr(&err)
+	absPath = filepath.Join(mount.RootPath, filepath.FromSlash(rel))
+	within, wErr := libfs.RealPathWithin(mount.RootPath, absPath)
+	guardf(wErr != nil || !within, "挂载内路径越界已拒绝(%s)", rel)
+	info = mustWrap(os.Stat(absPath))("读取挂载内文件失败(%s): %w", rel)
+	guardf(!info.Mode().IsRegular() || info.Size() <= 0, "挂载内路径不是非空普通文件(%s)", rel)
 	return absPath, info, nil
 }
-func (s *LibraryStore) SetHubPointerPath(path string) { s.hubPointerPath = strings.TrimSpace(path) }
+func (s *LibraryStore) SetHubPointerPath(path string) { s.hubPointerPath = trim(path) }
 func (s *LibraryStore) IsHubMode() bool               { return s.hubMode }
 func (s *LibraryStore) HubDataDir() string {
 	if s.CurrentLocation == nil {
@@ -954,50 +762,40 @@ func (s *LibraryStore) HubDataDir() string {
 	}
 	return s.CurrentLocation.RootPath
 }
-func (s *LibraryStore) OpenHub(customDataDir string) error {
-	targetDir := strings.TrimSpace(customDataDir)
+func (s *LibraryStore) OpenHub(customDataDir string) (err error) {
+	defer catchErr(&err)
+	targetDir := trim(customDataDir)
 	if targetDir == "" && s.hubPointerPath != "" {
-		if ptr, ok, err := appconfig.LoadHubPointer(s.hubPointerPath); err != nil {
-			s.notifyMain(model.NoticeError, fmt.Sprintf("读取数据目录配置失败（将使用默认数据目录）：%v", err))
+		if ptr, ok, pErr := appconfig.LoadHubPointer(s.hubPointerPath); pErr != nil {
+			s.notifyMain(model.NoticeError, fmt.Sprintf("读取数据目录配置失败（将使用默认数据目录）：%v", pErr))
 		} else if ok {
 			targetDir = ptr
 		}
 	}
 	if targetDir == "" {
-		var err error
-		if targetDir, err = libfs.DefaultHubDataDir(); err != nil {
-			return err
-		}
+		targetDir = must(libfs.DefaultHubDataDir())
 	}
 	loc := libfs.NewLibraryLocation(targetDir)
-	if err := libfs.PrepareHubStructure(loc); err != nil {
-		return err
-	}
+	check(libfs.PrepareHubStructure(loc))
 	s.rotateIngestRuntime()
 	s.closeDatabaseQuietly()
 	s.CurrentLocation, s.hubMode = &loc, true
 	s.IsLibraryReadOnly, s.IsLibraryDisconnected, s.DisconnectedPathText = false, false, ""
 	s.CorruptState, s.PendingInPlaceDelete, s.deleteUndoStack = DatabaseCorruptState{}, nil, nil
 	s.baseItems, s.mounts, s.mountsByID, s.mountsByUID = nil, nil, nil, nil
-	if err := s.openHubDatabase(loc); err != nil {
+	if oErr := s.openHubDatabase(loc); oErr != nil {
 		var corruptErr *schema.CorruptError
-		if errors.As(err, &corruptErr) {
+		if errors.As(oErr, &corruptErr) {
 			s.CorruptState = DatabaseCorruptState{IsActive: true, ErrorText: corruptErr.Error(), LatestBackupPath: libfs.LatestBackup(loc)}
 		}
-		return err
+		return oErr
 	}
 	ctx, cancel := dbCtx()
 	defer cancel()
-	if err := s.ensureSystemMounts(ctx, loc); err != nil {
-		return err
-	}
-	if err := s.reloadMountsFromDB(ctx); err != nil {
-		return err
-	}
+	check(s.ensureSystemMounts(ctx, loc))
+	check(s.reloadMountsFromDB(ctx))
 	s.RefreshMountOnlineStates()
-	if err := s.reloadItemsFromDB(); err != nil {
-		return err
-	}
+	check(s.reloadItemsFromDB())
 	s.maintainOnWritableOpen()
 	s.ShowOnboardingWindow = false
 	return nil
@@ -1005,24 +803,16 @@ func (s *LibraryStore) OpenHub(customDataDir string) error {
 func (s *LibraryStore) openHubDatabase(loc libfs.LibraryLocation) error {
 	return s.openSQLiteFile(loc, loc.HubDatabasePath(), "打开全局索引数据库失败")
 }
-func (s *LibraryStore) ensureSystemMounts(ctx context.Context, loc libfs.LibraryLocation) error {
-	if s.db == nil {
-		return fmt.Errorf("数据库未打开")
-	}
-	inboxReal, err := libfs.EvalRealPath(loc.InboxDirPath())
-	if err != nil {
-		return fmt.Errorf("解析内置收件箱路径失败: %w", err)
-	}
-	collReal, err := libfs.EvalRealPath(loc.CollectionsMediaDirPath())
-	if err != nil {
-		return fmt.Errorf("解析内置收藏夹媒体路径失败: %w", err)
-	}
-	shotsReal, err := libfs.EvalRealPath(loc.ScreenshotsDirPath())
-	if err != nil {
-		return fmt.Errorf("解析内置截屏目录路径失败: %w", err)
-	}
+func (s *LibraryStore) ensureSystemMounts(ctx context.Context, loc libfs.LibraryLocation) (err error) {
+	defer catchErr(&err)
+	guardf(s.db == nil, "数据库未打开")
+	inboxReal := mustWrap(libfs.EvalRealPath(loc.InboxDirPath()))("解析内置收件箱路径失败: %w")
+	collReal := mustWrap(libfs.EvalRealPath(loc.CollectionsMediaDirPath()))("解析内置收藏夹媒体路径失败: %w")
+	shotsReal := mustWrap(libfs.EvalRealPath(loc.ScreenshotsDirPath()))("解析内置截屏目录路径失败: %w")
 	now := s.nowFn()
 	nowMs := now.UnixMilli()
+	const insertMountSQL = `INSERT INTO mounts (uid, kind, default_tier, template, capability, display_name, root_path, root_dev, root_inode, state, sort_order, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`
 	for _, sp := range []struct {
 		kind                  model.MountKind
 		displayName, rootPath string
@@ -1031,29 +821,18 @@ func (s *LibraryStore) ensureSystemMounts(ctx context.Context, loc libfs.Library
 		{model.MountKindSystemInbox, libfs.InboxDirName, inboxReal, -20},
 		{model.MountKindSystemCollections, libfs.CollectionsDirName, collReal, -10},
 	} {
-		rows, err := s.db.Query(ctx, `SELECT id, root_path FROM mounts WHERE kind = ? AND state != 'removed' LIMIT 1`, string(sp.kind))
-		if err != nil {
-			return fmt.Errorf("查询内置挂载 %s 失败: %w", sp.kind, err)
-		}
+		rows := mustWrap(s.db.Query(ctx, `SELECT id, root_path FROM mounts WHERE kind = ? AND state != 'removed' LIMIT 1`, string(sp.kind)))("查询内置挂载 %s 失败: %w", sp.kind)
 		dev, inode, _ := libfs.StatDirIdentity(sp.rootPath)
 		if len(rows.Values) > 0 {
 			if rowStr(rows.Values[0], 1) != sp.rootPath {
-				if _, err := s.db.Execute(ctx, `UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`, sp.rootPath, dev, inode, nowMs, rowInt(rows.Values[0], 0)); err != nil {
-					return fmt.Errorf("更新内置挂载路径失败: %w", err)
-				}
+				mustWrap(s.db.Execute(ctx, `UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`, sp.rootPath, dev, inode, nowMs, rowInt(rows.Values[0], 0)))("更新内置挂载路径失败: %w")
 			}
 			continue
 		}
-		if _, err := s.db.Execute(ctx, `INSERT INTO mounts (uid, kind, default_tier, template, capability, display_name, root_path, root_dev, root_inode, state, sort_order, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`, identity.NewULID(now), string(sp.kind), string(model.MountDefaultTierSource), string(model.MountTemplateGallery), string(model.MountCapabilityReadWrite), sp.displayName, sp.rootPath, dev, inode, sp.sortOrder, nowMs, nowMs); err != nil {
-			return fmt.Errorf("初始化内置挂载 %s 失败: %w", sp.displayName, err)
-		}
+		mustWrap(s.db.Execute(ctx, insertMountSQL, identity.NewULID(now), string(sp.kind), string(model.MountDefaultTierSource), string(model.MountTemplateGallery), string(model.MountCapabilityReadWrite), sp.displayName, sp.rootPath, dev, inode, sp.sortOrder, nowMs, nowMs))("初始化内置挂载 %s 失败: %w", sp.displayName)
 	}
 	shotDev, shotInode, _ := libfs.StatDirIdentity(shotsReal)
-	shotRows, err := s.db.Query(ctx, `SELECT id, root_path FROM mounts WHERE kind = 'user' AND state != 'removed'`)
-	if err != nil {
-		return fmt.Errorf("查询内置截屏挂载失败: %w", err)
-	}
+	shotRows := mustWrap(s.db.Query(ctx, `SELECT id, root_path FROM mounts WHERE kind = 'user' AND state != 'removed'`))("查询内置截屏挂载失败: %w")
 	var shotID int64
 	for _, r := range shotRows.Values {
 		candID, candPath := rowInt(r, 0), rowStr(r, 1)
@@ -1063,9 +842,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`, identity.NewULID(now), s
 		}
 		if filepath.Base(candPath) == libfs.ScreenshotsDirName {
 			if info, serr := os.Stat(filepath.Join(filepath.Dir(candPath), libfs.MetaDirName)); serr == nil && info.IsDir() {
-				if _, uerr := s.db.Execute(ctx, `UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`, shotsReal, shotDev, shotInode, nowMs, candID); uerr != nil {
-					return fmt.Errorf("迁移内置截屏挂载路径失败: %w", uerr)
-				}
+				mustWrap(s.db.Execute(ctx, `UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`, shotsReal, shotDev, shotInode, nowMs, candID))("迁移内置截屏挂载路径失败: %w")
 				shotID = candID
 				break
 			}
@@ -1074,8 +851,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`, identity.NewULID(now), s
 	if shotID > 0 {
 		_, err = s.db.Execute(ctx, `UPDATE mounts SET root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`, shotDev, shotInode, nowMs, shotID)
 	} else {
-		_, err = s.db.Execute(ctx, `INSERT INTO mounts (uid, kind, default_tier, template, capability, display_name, root_path, root_dev, root_inode, state, sort_order, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`, identity.NewULID(now), string(model.MountKindUser), string(model.MountDefaultTierSource), string(model.MountTemplateGallery), string(model.MountCapabilityReadWrite), "截屏", shotsReal, shotDev, shotInode, -30, nowMs, nowMs)
+		_, err = s.db.Execute(ctx, insertMountSQL, identity.NewULID(now), string(model.MountKindUser), string(model.MountDefaultTierSource), string(model.MountTemplateGallery), string(model.MountCapabilityReadWrite), "截屏", shotsReal, shotDev, shotInode, -30, nowMs, nowMs)
 	}
 	return err
 }
@@ -1108,10 +884,7 @@ func (s *LibraryStore) isItemMountOffline(item model.AssetItem) bool {
 	return s.hubMode && (item.MountID > 0 || item.MountUID != "" || item.RelativePath != "")
 }
 func (s *LibraryStore) checkItemMountPerm(item model.AssetItem, trash bool) error {
-	action := "编辑"
-	if trash {
-		action = "删除"
-	}
+	action := pick(trash, "删除", "编辑")
 	if m, ok := s.MountForItem(item); ok {
 		if m.State != model.MountStateOnline {
 			return fmt.Errorf("文件夹「%s」当前离线或已移除，%s操作已拦截", m.DisplayName, action)
@@ -1189,7 +962,7 @@ func (s *LibraryStore) isScreenshotsMount(m model.Mount) bool {
 	if m.Kind == model.MountKindSystemScreenshots {
 		return true
 	}
-	if s.CurrentLocation != nil && strings.TrimSpace(m.RootPath) != "" {
+	if s.CurrentLocation != nil && trim(m.RootPath) != "" {
 		real, err := libfs.EvalRealPath(s.CurrentLocation.ScreenshotsDirPath())
 		return err == nil && m.RootPath == real
 	}
@@ -1219,31 +992,23 @@ func (s *LibraryStore) newDBStore() *dbStore {
 
 var hubDataDirEntryNames = []string{libfs.MetaDirName, libfs.InboxDirName, libfs.CollectionsDirName, libfs.ScreenshotsDirName}
 
-func (s *LibraryStore) MigrateHubDataDir(newRawDir string) error {
-	if s == nil || !s.hubMode || s.CurrentLocation == nil {
-		return fmt.Errorf("仅在统一数据目录模式（Hub）下支持迁移数据目录")
-	}
-	if err := s.requireDBWritable("迁移数据目录"); err != nil {
-		return err
-	}
-	target, err := s.validateHubDataDirTarget(newRawDir)
-	if err != nil {
-		return err
-	}
+func (s *LibraryStore) MigrateHubDataDir(newRawDir string) (err error) {
+	defer catchErr(&err)
+	guardf(s == nil || !s.hubMode || s.CurrentLocation == nil, "仅在统一数据目录模式（Hub）下支持迁移数据目录")
+	check(s.requireDBWritable("迁移数据目录"))
+	target := must(s.validateHubDataDirTarget(newRawDir))
 	oldRoot := s.CurrentLocation.RootPath
-	if oldRoot == target {
-		return fmt.Errorf("新数据目录与当前数据目录相同，无需迁移")
-	}
+	guardf(oldRoot == target, "新数据目录与当前数据目录相同，无需迁移")
 	if s.InFlightIngestCount() > 0 {
 		s.CancelAllIngest()
 	}
 	if rem := s.WaitIngestCleanup(2 * time.Second); rem > 0 || s.InFlightIngestCount() > 0 {
-		return fmt.Errorf("当前仍有 %d 项后台文件写入或清理尚未结束，请等待完成后再移动数据目录", max(rem, s.InFlightIngestCount()))
+		failf("当前仍有 %d 项后台文件写入或清理尚未结束，请等待完成后再移动数据目录", max(rem, s.InFlightIngestCount()))
 	}
 	s.rotateIngestRuntime()
 	s.closeDatabaseQuietly()
 	rollback := func(cause error) error {
-		var errs []error
+		errs := []error{cause}
 		if s.hubPointerPath != "" {
 			if ptrErr := appconfig.SaveHubPointer(s.hubPointerPath, oldRoot, s.nowFn()); ptrErr != nil {
 				errs = append(errs, fmt.Errorf("回写数据目录指针失败: %w", ptrErr))
@@ -1252,75 +1017,53 @@ func (s *LibraryStore) MigrateHubDataDir(newRawDir string) error {
 		if reopenErr := s.OpenHub(oldRoot); reopenErr != nil {
 			errs = append(errs, fmt.Errorf("重新打开旧数据目录失败: %w", reopenErr))
 		}
-		if len(errs) > 0 {
-			return errors.Join(append([]error{cause}, errs...)...)
-		}
-		return cause
+		return pick(len(errs) > 1, errors.Join(errs...), cause)
 	}
-	if err := copyHubDataDir(oldRoot, target); err != nil {
-		return rollback(fmt.Errorf("复制数据目录失败：%w", err))
+	if cErr := copyHubDataDir(oldRoot, target); cErr != nil {
+		return rollback(fmt.Errorf("复制数据目录失败：%w", cErr))
 	}
-	if err := verifyHubDataDirCopy(oldRoot, target); err != nil {
-		return rollback(fmt.Errorf("校验数据目录复制结果失败：%w", err))
+	if vErr := verifyHubDataDirCopy(oldRoot, target); vErr != nil {
+		return rollback(fmt.Errorf("校验数据目录复制结果失败：%w", vErr))
 	}
 	if s.hubPointerPath != "" {
-		if err := appconfig.SaveHubPointer(s.hubPointerPath, target, s.nowFn()); err != nil {
-			return rollback(fmt.Errorf("写入数据目录指针失败：%w", err))
+		if pErr := appconfig.SaveHubPointer(s.hubPointerPath, target, s.nowFn()); pErr != nil {
+			return rollback(fmt.Errorf("写入数据目录指针失败：%w", pErr))
 		}
 	}
-	if err := s.OpenHub(target); err != nil {
-		return rollback(fmt.Errorf("打开新数据目录失败：%w", err))
+	if oErr := s.OpenHub(target); oErr != nil {
+		return rollback(fmt.Errorf("打开新数据目录失败：%w", oErr))
 	}
 	s.notifyMain(model.NoticeInfo, fmt.Sprintf("数据目录已迁移至：%s（旧目录未删除，确认无遗漏后可自行清理）", target))
 	return nil
 }
-func (s *LibraryStore) validateHubDataDirTarget(rawDir string) (string, error) {
-	trimmed := strings.TrimSpace(rawDir)
-	if trimmed == "" {
-		return "", fmt.Errorf("目标数据目录路径为空")
-	}
-	realTarget, err := libfs.EvalRealPath(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("解析目标数据目录真实路径失败: %w", err)
-	}
-	if libfs.IsPathUnderICloudDrive(realTarget) {
-		return "", fmt.Errorf("数据目录不能位于 iCloud Drive 下（云端同步会导致 SQLite 索引损坏）: %s", realTarget)
-	}
-	if err := checkForbiddenHubDataDir(realTarget); err != nil {
-		return "", err
-	}
-	checkOverlap := func(label, other string) error {
+func (s *LibraryStore) validateHubDataDirTarget(rawDir string) (realTarget string, err error) {
+	defer catchErr(&err)
+	trimmed := trim(rawDir)
+	guardf(trimmed == "", "目标数据目录路径为空")
+	realTarget = mustWrap(libfs.EvalRealPath(trimmed))("解析目标数据目录真实路径失败: %w")
+	guardf(libfs.IsPathUnderICloudDrive(realTarget), "数据目录不能位于 iCloud Drive 下（云端同步会导致 SQLite 索引损坏）: %s", realTarget)
+	check(checkForbiddenHubDataDir(realTarget))
+	checkOverlap := func(label, other string) {
 		if other == "" {
-			return nil
+			return
 		}
-		if overlap, err := libfs.PathsOverlapOrNested(realTarget, other); err != nil {
-			return fmt.Errorf("校验与%s嵌套关系失败: %w", label, err)
-		} else if overlap {
-			return fmt.Errorf("新数据目录不能与%s相同或互为父/子目录: %s", label, realTarget)
-		}
-		return nil
+		overlap := mustWrap(libfs.PathsOverlapOrNested(realTarget, other))("校验与%s嵌套关系失败: %w", label)
+		guardf(overlap, "新数据目录不能与%s相同或互为父/子目录: %s", label, realTarget)
 	}
 	if s.CurrentLocation != nil {
-		if err := checkOverlap("当前数据目录", s.CurrentLocation.RootPath); err != nil {
-			return "", err
-		}
+		checkOverlap("当前数据目录", s.CurrentLocation.RootPath)
 	}
 	for _, m := range s.mounts {
 		if m.State != model.MountStateRemoved {
-			if err := checkOverlap(fmt.Sprintf("挂载文件夹「%s」", m.DisplayName), strings.TrimSpace(m.RootPath)); err != nil {
-				return "", err
-			}
+			checkOverlap(fmt.Sprintf("挂载文件夹「%s」", m.DisplayName), trim(m.RootPath))
 		}
 	}
 	if info, statErr := os.Stat(realTarget); statErr == nil {
-		if !info.IsDir() {
-			return "", fmt.Errorf("目标路径已存在且不是文件夹: %s", realTarget)
-		}
-		if entries, err := os.ReadDir(realTarget); err != nil || len(entries) > 0 {
-			return "", fmt.Errorf("目标文件夹「%s」不可读或非空，已拒绝迁移（绝不覆盖已有文件）", filepath.Base(realTarget))
-		}
+		guardf(!info.IsDir(), "目标路径已存在且不是文件夹: %s", realTarget)
+		entries, rErr := os.ReadDir(realTarget)
+		guardf(rErr != nil || len(entries) > 0, "目标文件夹「%s」不可读或非空，已拒绝迁移（绝不覆盖已有文件）", filepath.Base(realTarget))
 	} else if !os.IsNotExist(statErr) {
-		return "", fmt.Errorf("检查目标文件夹失败: %w", statErr)
+		checkf(statErr, "检查目标文件夹失败")
 	}
 	return realTarget, nil
 }
@@ -1328,7 +1071,7 @@ func checkForbiddenHubDataDir(realTarget string) error {
 	clean := filepath.Clean(realTarget)
 	forbiddenExact := []string{string(filepath.Separator)}
 	forbiddenTrees := []string{"/System", "/Applications", "/Library", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/dev"}
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+	if home, err := os.UserHomeDir(); err == nil && trim(home) != "" {
 		if realHome, err := libfs.EvalRealPath(home); err == nil {
 			forbiddenExact, forbiddenTrees = append(forbiddenExact, realHome), append(forbiddenTrees, filepath.Join(realHome, "Library"))
 		}
@@ -1351,79 +1094,53 @@ func checkForbiddenHubDataDir(realTarget string) error {
 	}
 	return nil
 }
-func copyHubDataDir(srcRoot, dstRoot string) error {
-	if err := os.MkdirAll(dstRoot, 0o755); err != nil {
-		return fmt.Errorf("创建新数据目录失败: %w", err)
-	}
+func copyHubDataDir(srcRoot, dstRoot string) (err error) {
+	defer catchErr(&err)
+	checkf(os.MkdirAll(dstRoot, 0o755), "创建新数据目录失败: %w")
 	for _, name := range hubDataDirEntryNames {
 		src := filepath.Join(srcRoot, name)
-		info, err := os.Lstat(src)
-		if err != nil {
-			if os.IsNotExist(err) && name != libfs.MetaDirName {
+		info, lErr := os.Lstat(src)
+		if lErr != nil {
+			if os.IsNotExist(lErr) && name != libfs.MetaDirName {
 				continue
 			}
-			return fmt.Errorf("检查 %s 失败: %w", name, err)
+			checkf(lErr, "检查 %s 失败", name)
 		}
-		if !info.IsDir() {
-			return fmt.Errorf("数据目录内的 %s 不是普通目录，已中止迁移", name)
-		}
+		guardf(!info.IsDir(), "数据目录内的 %s 不是普通目录，已中止迁移", name)
 		dst := filepath.Join(dstRoot, name)
-		if err := filepath.WalkDir(src, func(p string, d os.DirEntry, wErr error) error {
-			if wErr != nil {
-				return wErr
-			}
-			rel, err := filepath.Rel(src, p)
-			if err != nil {
-				return err
-			}
-			target, fi := filepath.Join(dst, rel), os.FileInfo(nil)
-			if fi, err = d.Info(); err != nil {
-				return err
-			}
+		check(filepath.WalkDir(src, func(p string, d os.DirEntry, wErr error) (err error) {
+			defer catchErr(&err)
+			check(wErr)
+			rel, fi := must(filepath.Rel(src, p)), must(d.Info())
+			target := filepath.Join(dst, rel)
 			if d.IsDir() {
 				return os.MkdirAll(target, 0o755)
 			}
-			if !fi.Mode().IsRegular() {
-				return fmt.Errorf("数据目录内出现不支持的条目类型（%s），已中止迁移", rel)
-			}
-			if _, err := libfs.CloneOrCopyFile(p, target); err != nil {
-				return fmt.Errorf("复制文件 %s 失败: %w", rel, err)
-			}
-			if err := os.Chmod(target, fi.Mode().Perm()); err != nil {
-				return err
-			}
+			guardf(!fi.Mode().IsRegular(), "数据目录内出现不支持的条目类型（%s），已中止迁移", rel)
+			mustWrap(libfs.CloneOrCopyFile(p, target))("复制文件 %s 失败: %w", rel)
+			check(os.Chmod(target, fi.Mode().Perm()))
 			return os.Chtimes(target, fi.ModTime(), fi.ModTime())
-		}); err != nil {
-			return err
-		}
+		}))
 	}
 	return nil
 }
-func verifyHubDataDirCopy(srcRoot, dstRoot string) error {
+func verifyHubDataDirCopy(srcRoot, dstRoot string) (err error) {
+	defer catchErr(&err)
 	for _, name := range hubDataDirEntryNames {
 		src := filepath.Join(srcRoot, name)
-		if _, err := os.Lstat(src); os.IsNotExist(err) {
+		if _, sErr := os.Lstat(src); os.IsNotExist(sErr) {
 			continue
-		} else if err != nil {
-			return err
+		} else {
+			check(sErr)
 		}
-		srcFiles, err := fingerprintDirTree(src)
-		if err != nil {
-			return err
-		}
-		dstFiles, err := fingerprintDirTree(filepath.Join(dstRoot, name))
-		if err != nil {
-			return err
-		}
+		srcFiles, dstFiles := must(fingerprintDirTree(src)), must(fingerprintDirTree(filepath.Join(dstRoot, name)))
 		for rel, want := range srcFiles {
-			if got, ok := dstFiles[rel]; !ok || got != want {
-				return fmt.Errorf("%s 中的 %s 复制结果缺失或校验不符", name, rel)
-			}
+			got, ok := dstFiles[rel]
+			guardf(!ok || got != want, "%s 中的 %s 复制结果缺失或校验不符", name, rel)
 		}
 		for rel := range dstFiles {
-			if _, ok := srcFiles[rel]; !ok {
-				return fmt.Errorf("新数据目录出现旧目录不存在的文件 %s/%s", name, rel)
-			}
+			_, ok := srcFiles[rel]
+			guardf(!ok, "新数据目录出现旧目录不存在的文件 %s/%s", name, rel)
 		}
 	}
 	return nil
@@ -1439,26 +1156,14 @@ func fingerprintDirTree(root string) (map[string]fileFingerprint, error) {
 		return nil, fmt.Errorf("目录 %s 不可用", root)
 	}
 	out := make(map[string]fileFingerprint)
-	return out, filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+	return out, filepath.WalkDir(root, func(p string, d os.DirEntry, err error) (wErr error) {
+		defer catchErr(&wErr)
 		if err != nil || d.IsDir() {
 			return err
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		fi, err := d.Info()
-		if err != nil {
-			return err
-		}
-		if !fi.Mode().IsRegular() {
-			return fmt.Errorf("目录 %s 内出现不支持的条目类型: %s", root, rel)
-		}
-		sha, err := libfs.Sha256File(p)
-		if err != nil {
-			return err
-		}
-		out[rel] = fileFingerprint{fi.Size(), sha}
+		rel, fi := must(filepath.Rel(root, p)), must(d.Info())
+		guardf(!fi.Mode().IsRegular(), "目录 %s 内出现不支持的条目类型: %s", root, rel)
+		out[rel] = fileFingerprint{fi.Size(), must(libfs.Sha256File(p))}
 		return nil
 	})
 }

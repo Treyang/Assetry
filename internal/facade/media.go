@@ -1,17 +1,18 @@
 package facade
 
 import (
-	"assetry/internal/core"
 	"assetry/internal/core/identity"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"bytes"
+	"cmp"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,23 +21,15 @@ import (
 )
 
 const (
-	mediaCacheMaxFileBytes    = 256 << 10
-	mediaCacheMaxTotalBytes   = 24 << 20
-	mediaCacheMaxEntries      = 2048
-	thumbFallbackMaxOrigBytes = 256 << 10
-	mediaPathCacheMaxEntries  = 4096
+	mediaCacheMaxFileBytes, mediaCacheMaxTotalBytes, mediaCacheMaxEntries = 256 << 10, 24 << 20, 2048
+	thumbFallbackMaxOrigBytes, mediaPathCacheMaxEntries                   = 256 << 10, 4096
 )
 
 var (
-	hdrNosniff     = []string{"nosniff"}
-	hdrCCShort     = []string{"private, max-age=60"}
-	hdrCCNoStore   = []string{"no-store"}
-	hdrCCImmutable = []string{"private, max-age=31536000, immutable"}
-	hdrCTWeb       = []string{"text/html; charset=utf-8"}
-	hdrCTSVG       = []string{"image/svg+xml; charset=utf-8"}
-	hdrCTPlain     = []string{"text/plain; charset=utf-8"}
-	hdrCSPWeb      = []string{"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob: assetry-media:; media-src data: blob: assetry-media:; font-src data: assetry-media:; connect-src 'none'; sandbox allow-scripts"}
-	hdrCSPSVG      = []string{"default-src 'none'; sandbox"}
+	hdrNosniff, hdrCCShort, hdrCCNoStore, hdrCCImmutable = []string{"nosniff"}, []string{"private, max-age=60"}, []string{"no-store"}, []string{"private, max-age=31536000, immutable"}
+	hdrCTWeb, hdrCTSVG, hdrCTPlain                       = []string{"text/html; charset=utf-8"}, []string{"image/svg+xml; charset=utf-8"}, []string{"text/plain; charset=utf-8"}
+	hdrCSPWeb                                            = []string{"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob: assetry-media:; media-src data: blob: assetry-media:; font-src data: assetry-media:; connect-src 'none'; sandbox allow-scripts"}
+	hdrCSPSVG                                            = []string{"default-src 'none'; sandbox"}
 )
 
 type (
@@ -57,15 +50,13 @@ type (
 		within   bool
 	}
 	mediaFileCache struct {
-		mu                          sync.Mutex
-		maxEntries                  int
-		maxTotalBytes, maxFileBytes int64
-		entries                     map[string]*mediaCacheEntry
-		head, tail                  *mediaCacheEntry
-		totalBytes                  int64
-		pathMu                      sync.RWMutex
-		pathMaxEntries              int
-		pathEntries                 map[pathValidationKey]pathValidationEntry
+		mu                                      sync.Mutex
+		maxEntries, pathMaxEntries              int
+		maxTotalBytes, maxFileBytes, totalBytes int64
+		entries                                 map[string]*mediaCacheEntry
+		head, tail                              *mediaCacheEntry
+		pathMu                                  sync.RWMutex
+		pathEntries                             map[pathValidationKey]pathValidationEntry
 	}
 	resolvedMedia struct {
 		target, allowedRoot string
@@ -79,28 +70,13 @@ func newMediaFileCache() *mediaFileCache {
 	return newMediaFileCacheWithLimits(mediaCacheMaxEntries, mediaCacheMaxTotalBytes, mediaCacheMaxFileBytes, mediaPathCacheMaxEntries)
 }
 func newMediaFileCacheWithLimits(maxEntries int, maxTotalBytes, maxFileBytes int64, pathMaxEntries int) *mediaFileCache {
-	if maxEntries <= 0 {
-		maxEntries = mediaCacheMaxEntries
-	}
-	if maxTotalBytes <= 0 {
-		maxTotalBytes = mediaCacheMaxTotalBytes
-	}
-	if maxFileBytes <= 0 {
-		maxFileBytes = mediaCacheMaxFileBytes
-	}
-	if pathMaxEntries <= 0 {
-		pathMaxEntries = mediaPathCacheMaxEntries
-	}
-	return &mediaFileCache{maxEntries: maxEntries, maxTotalBytes: maxTotalBytes, maxFileBytes: maxFileBytes, entries: make(map[string]*mediaCacheEntry, min(maxEntries, 256)), pathMaxEntries: pathMaxEntries, pathEntries: make(map[pathValidationKey]pathValidationEntry, min(pathMaxEntries, 256))}
+	me, mt, mf, pm := pick(maxEntries > 0, maxEntries, mediaCacheMaxEntries), pick(maxTotalBytes > 0, maxTotalBytes, int64(mediaCacheMaxTotalBytes)), pick(maxFileBytes > 0, maxFileBytes, int64(mediaCacheMaxFileBytes)), pick(pathMaxEntries > 0, pathMaxEntries, mediaPathCacheMaxEntries)
+	return &mediaFileCache{maxEntries: me, maxTotalBytes: mt, maxFileBytes: mf, entries: make(map[string]*mediaCacheEntry, min(me, 256)), pathMaxEntries: pm, pathEntries: make(map[pathValidationKey]pathValidationEntry, min(pm, 256))}
 }
 func (e *mediaCacheEntry) prepareHeaders(path string) {
-	if !e.modTime.IsZero() {
-		e.lastModHdr = []string{e.modTime.UTC().Format(http.TimeFormat)}
-	}
+	when(!e.modTime.IsZero(), func() { e.lastModHdr = []string{e.modTime.UTC().Format(http.TimeFormat)} })
 	e.contentLen = []string{strconv.Itoa(len(e.data))}
-	if e.contentType != "" {
-		e.contentTyHdr = []string{e.contentType}
-	}
+	when(e.contentType != "", func() { e.contentTyHdr = []string{e.contentType} })
 	e.isSVG = strings.EqualFold(filepath.Ext(path), ".svg")
 }
 func statDevIno(info os.FileInfo) (uint64, uint64, bool) {
@@ -133,41 +109,38 @@ func (c *mediaFileCache) unlink(e *mediaCacheEntry) {
 	}
 	e.prev, e.next = nil, nil
 }
-func (c *mediaFileCache) touchLocked(e *mediaCacheEntry) {
-	if c.head != e {
-		c.unlink(e)
-		c.linkFront(e)
-	}
-}
-func (c *mediaFileCache) getByVersion(path string, version int64, allowedRoot string) (*mediaCacheEntry, bool) {
-	if c == nil || path == "" || version <= 0 || allowedRoot == "" {
+func (c *mediaFileCache) lookup(path string, match func(*mediaCacheEntry) bool) (*mediaCacheEntry, bool) {
+	if c == nil || path == "" {
 		return nil, false
 	}
 	c.mu.Lock()
 	e, ok := c.entries[path]
-	if !ok || e.version != version || e.allowedRoot != allowedRoot {
+	if !ok || !match(e) {
 		c.mu.Unlock()
 		return nil, false
 	}
-	c.touchLocked(e)
+	if c.head != e {
+		c.unlink(e)
+		c.linkFront(e)
+	}
 	c.mu.Unlock()
 	return e, true
 }
+func (c *mediaFileCache) getByVersion(path string, version int64, allowedRoot string) (*mediaCacheEntry, bool) {
+	if version <= 0 || allowedRoot == "" {
+		return nil, false
+	}
+	return c.lookup(path, func(e *mediaCacheEntry) bool { return e.version == version && e.allowedRoot == allowedRoot })
+}
 func (c *mediaFileCache) getVerified(path string, info os.FileInfo) (*mediaCacheEntry, bool) {
 	dev, ino, ok := statDevIno(info)
-	if c == nil || !ok {
+	if !ok {
 		return nil, false
 	}
 	size, mtimeNs := info.Size(), info.ModTime().UnixNano()
-	c.mu.Lock()
-	e, exists := c.entries[path]
-	if !exists || e.dev != dev || e.ino != ino || e.size != size || e.mtimeNs != mtimeNs {
-		c.mu.Unlock()
-		return nil, false
-	}
-	c.touchLocked(e)
-	c.mu.Unlock()
-	return e, true
+	return c.lookup(path, func(e *mediaCacheEntry) bool {
+		return e.dev == dev && e.ino == ino && e.size == size && e.mtimeNs == mtimeNs
+	})
 }
 func (c *mediaFileCache) put(path string, e *mediaCacheEntry) {
 	if c == nil || e == nil || path == "" {
@@ -184,13 +157,9 @@ func (c *mediaFileCache) put(path string, e *mediaCacheEntry) {
 		c.unlink(old)
 	}
 	c.linkFront(e)
-	c.entries[path] = e
-	c.totalBytes += n
-	for len(c.entries) > c.maxEntries || c.totalBytes > c.maxTotalBytes {
+	c.entries[path], c.totalBytes = e, c.totalBytes+n
+	for (len(c.entries) > c.maxEntries || c.totalBytes > c.maxTotalBytes) && c.tail != nil {
 		back := c.tail
-		if back == nil {
-			break
-		}
 		c.unlink(back)
 		delete(c.entries, back.key)
 		c.totalBytes -= int64(len(back.data))
@@ -223,9 +192,7 @@ func (c *mediaFileCache) withinRootCached(resolvedRoot, target string, info os.F
 	}
 	within := targetWithinResolvedRoot(resolvedRoot, target)
 	c.pathMu.Lock()
-	if len(c.pathEntries) >= c.pathMaxEntries {
-		clear(c.pathEntries)
-	}
+	when(len(c.pathEntries) >= c.pathMaxEntries, func() { clear(c.pathEntries) })
 	c.pathEntries[key] = pathValidationEntry{dev: dev, ino: ino, within: within}
 	c.pathMu.Unlock()
 	return within
@@ -233,14 +200,10 @@ func (c *mediaFileCache) withinRootCached(resolvedRoot, target string, info os.F
 func NewMediaHandler(s *Service) http.Handler { return http.HandlerFunc(s.serveMedia) }
 func hasNonEmptyQueryParam(rawQuery, key string) bool {
 	for rawQuery != "" {
-		part := rawQuery
-		if i := strings.IndexByte(rawQuery, '&'); i >= 0 {
-			part, rawQuery = rawQuery[:i], rawQuery[i+1:]
-		} else {
-			rawQuery = ""
-		}
-		if len(part) > len(key) && part[len(key)] == '=' && part[:len(key)] == key {
-			return strings.TrimSpace(part[len(key)+1:]) != ""
+		part, rest, _ := strings.Cut(rawQuery, "&")
+		rawQuery = rest
+		if k, v, ok := strings.Cut(part, "="); ok && k == key {
+			return strings.TrimSpace(v) != ""
 		}
 	}
 	return false
@@ -263,20 +226,10 @@ func serveMediaBytes(w http.ResponseWriter, r *http.Request, route, target strin
 	h := w.Header()
 	applyMediaSecurityHeaders(h, route, e.isSVG, e.dangerous, e.contentTyHdr, e.contentType)
 	if len(r.Header) == 0 || (r.Header.Get("Range") == "" && r.Header.Get("If-Modified-Since") == "" && r.Header.Get("If-None-Match") == "") {
-		if len(e.lastModHdr) > 0 {
-			h["Last-Modified"] = e.lastModHdr
-		} else {
-			h["Last-Modified"] = []string{e.modTime.UTC().Format(http.TimeFormat)}
-		}
-		if len(e.contentLen) > 0 {
-			h["Content-Length"] = e.contentLen
-		} else {
-			h["Content-Length"] = []string{strconv.Itoa(len(e.data))}
-		}
+		h["Last-Modified"] = pick(len(e.lastModHdr) > 0, e.lastModHdr, []string{e.modTime.UTC().Format(http.TimeFormat)})
+		h["Content-Length"] = pick(len(e.contentLen) > 0, e.contentLen, []string{strconv.Itoa(len(e.data))})
 		w.WriteHeader(http.StatusOK)
-		if r.Method != http.MethodHead {
-			_, _ = w.Write(e.data)
-		}
+		when(r.Method != http.MethodHead, func() { _, _ = w.Write(e.data) })
 		return
 	}
 	http.ServeContent(w, r, filepath.Base(target), e.modTime, bytes.NewReader(e.data))
@@ -303,14 +256,7 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := w.Header()
-	if res.thumbFallback {
-		h["Cache-Control"] = hdrCCNoStore
-	} else if versioned {
-		h["Cache-Control"] = hdrCCImmutable
-	} else {
-		h["Cache-Control"] = hdrCCShort
-	}
-	h["X-Content-Type-Options"] = hdrNosniff
+	h["Cache-Control"], h["X-Content-Type-Options"] = pick(res.thumbFallback, hdrCCNoStore, pick(versioned, hdrCCImmutable, hdrCCShort)), hdrNosniff
 	if res.cached != nil {
 		serveMediaBytes(w, r, route, res.target, res.cached)
 		return
@@ -328,10 +274,7 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	if dev, ino, hasID := statDevIno(info); hasID && info.Size() <= mediaCacheMaxFileBytes {
 		if data, rerr := io.ReadAll(f); rerr == nil {
-			ct := mime.TypeByExtension(filepath.Ext(res.target))
-			if ct == "" {
-				ct = http.DetectContentType(data[:min(len(data), 512)])
-			}
+			ct := cmp.Or(mime.TypeByExtension(filepath.Ext(res.target)), http.DetectContentType(data[:min(len(data), 512)]))
 			e := &mediaCacheEntry{dev: dev, ino: ino, size: info.Size(), mtimeNs: info.ModTime().UnixNano(), modTime: info.ModTime(), contentType: ct, dangerous: isDangerousWebBytes(res.target, data), data: data, version: res.version, allowedRoot: res.allowedRoot}
 			e.prepareHeaders(res.target)
 			s.mediaCache.put(res.target, e)
@@ -351,14 +294,14 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, filepath.Base(res.target), info.ModTime(), f)
 }
 func isDangerousWebBytes(target string, data []byte) bool {
-	switch strings.ToLower(filepath.Ext(target)) {
-	case ".html", ".htm", ".xhtml", ".svg", ".js", ".mjs", ".xml":
+	ext := strings.ToLower(filepath.Ext(target))
+	if slices.Contains([]string{".html", ".htm", ".xhtml", ".svg", ".js", ".mjs", ".xml"}, ext) {
 		return true
-	case "":
-		if n := min(len(data), 512); n > 0 {
-			ct, trim := strings.ToLower(http.DetectContentType(data[:n])), strings.ToLower(strings.TrimSpace(string(data[:n])))
-			return strings.Contains(ct, "html") || strings.Contains(ct, "xml") || strings.Contains(ct, "javascript") || strings.Contains(ct, "svg") || strings.HasPrefix(trim, "<svg") || strings.HasPrefix(trim, "<!doctype") || strings.HasPrefix(trim, "<html")
-		}
+	}
+	if ext == "" && len(data) > 0 {
+		sample := data[:min(len(data), 512)]
+		ct, trim := strings.ToLower(http.DetectContentType(sample)), strings.ToLower(strings.TrimSpace(string(sample)))
+		return strings.Contains(ct, "html") || strings.Contains(ct, "xml") || strings.Contains(ct, "javascript") || strings.Contains(ct, "svg") || strings.HasPrefix(trim, "<svg") || strings.HasPrefix(trim, "<!doctype") || strings.HasPrefix(trim, "<html")
 	}
 	return false
 }
@@ -371,14 +314,42 @@ func parseMediaPath(r *http.Request) (route, uid string, ok bool) {
 			return "", "", false
 		}
 		route, uid = strings.ToLower(host), p
+	} else if a, b, found := strings.Cut(p, "/"); found && a != "" && b != "" && strings.IndexByte(b, '/') < 0 {
+		route, uid = strings.ToLower(a), b
 	} else {
-		i := strings.IndexByte(p, '/')
-		if i <= 0 || i+1 >= len(p) || strings.IndexByte(p[i+1:], '/') >= 0 {
-			return "", "", false
-		}
-		route, uid = strings.ToLower(p[:i]), p[i+1:]
+		return "", "", false
 	}
-	return route, uid, (route == "item" || route == "thumb" || route == "web" || route == "snapshot") && uid != "" && uid != "." && uid != ".." && strings.IndexByte(uid, '/') < 0 && strings.IndexByte(uid, 92) < 0
+	return route, uid, slices.Contains([]string{"item", "thumb", "web", "snapshot"}, route) && uid != "" && uid != "." && uid != ".." && !strings.ContainsAny(uid, "/\\")
+}
+func (s *Service) resolveFileInRoots(target string, roots []string, version int64, versioned, rejectSymlink bool, maxBytes int64) (resolvedMedia, error) {
+	if target == "" {
+		return resolvedMedia{}, errMediaNotFound
+	}
+	primary := ""
+	for _, r := range roots {
+		if r != "" {
+			primary = r
+			break
+		}
+	}
+	if versioned && maxBytes == 0 && version > 0 && primary != "" {
+		if cached, hit := s.mediaCache.getByVersion(target, version, primary); hit {
+			return resolvedMedia{target: target, allowedRoot: primary, version: version, cached: cached}, nil
+		}
+	}
+	info, err := os.Lstat(target)
+	if err != nil || (rejectSymlink && info.Mode()&os.ModeSymlink != 0) || !info.Mode().IsRegular() || (maxBytes > 0 && info.Size() > maxBytes) {
+		return resolvedMedia{}, errMediaNotFound
+	}
+	if cached, hit := s.mediaCache.getVerified(target, info); hit {
+		return resolvedMedia{target: target, allowedRoot: primary, version: version, cached: cached}, nil
+	}
+	for _, root := range roots {
+		if root != "" && s.mediaCache.withinRootCached(root, target, info) {
+			return resolvedMedia{target: target, allowedRoot: root, version: version}, nil
+		}
+	}
+	return resolvedMedia{}, errMediaNotFound
 }
 func (s *Service) resolveMediaLockFree(route, rawUID string, versioned bool) (resolvedMedia, error) {
 	if s.store == nil {
@@ -390,17 +361,7 @@ func (s *Service) resolveMediaLockFree(route, rawUID string, versioned bool) (re
 		if !ok {
 			return resolvedMedia{}, errMediaNotFound
 		}
-		info, err := os.Lstat(target)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return resolvedMedia{}, errMediaNotFound
-		}
-		if cached, hit := s.mediaCache.getVerified(target, info); hit {
-			return resolvedMedia{target: target, allowedRoot: root, version: 1, cached: cached}, nil
-		}
-		if !s.mediaCache.withinRootCached(root, target, info) {
-			return resolvedMedia{}, errMediaNotFound
-		}
-		return resolvedMedia{target: target, allowedRoot: root, version: 1}, nil
+		return s.resolveFileInRoots(target, []string{root}, 1, false, true, 0)
 	}
 	canonical, ok := identity.ParseULID(rawUID)
 	if snap == nil || !snap.HubMode || !ok {
@@ -410,70 +371,24 @@ func (s *Service) resolveMediaLockFree(route, rawUID string, versioned bool) (re
 	if !exists {
 		return resolvedMedia{}, errMediaNotFound
 	}
+	entryRoots := []string{entry.MountRealRoot, pick(entry.Storage == "managed", snap.HubRealDir, "")}
 	switch route {
 	case "item":
-		return s.verifyMediaEntryFileCached(snap, entry, versioned, 0)
+		return s.resolveFileInRoots(entry.LocalFilePath, entryRoots, entry.Version, versioned, false, 0)
 	case "web":
-		if ext := strings.ToLower(filepath.Ext(entry.LocalFilePath)); ext == ".html" || ext == ".htm" || ext == ".xhtml" {
-			return s.verifyMediaEntryFileCached(snap, entry, versioned, 0)
+		if slices.Contains([]string{".html", ".htm", ".xhtml"}, strings.ToLower(filepath.Ext(entry.LocalFilePath))) {
+			return s.resolveFileInRoots(entry.LocalFilePath, entryRoots, entry.Version, versioned, false, 0)
 		}
 	case "thumb":
-		if entry.ThumbPath != "" && snap.ThumbsReal != "" {
-			if versioned && entry.Version > 0 {
-				if cached, hit := s.mediaCache.getByVersion(entry.ThumbPath, entry.Version, snap.ThumbsReal); hit {
-					return resolvedMedia{target: entry.ThumbPath, allowedRoot: snap.ThumbsReal, version: entry.Version, cached: cached}, nil
-				}
-			}
-			if info, err := os.Lstat(entry.ThumbPath); err == nil && info.Mode().IsRegular() {
-				if cached, hit := s.mediaCache.getVerified(entry.ThumbPath, info); hit {
-					return resolvedMedia{target: entry.ThumbPath, allowedRoot: snap.ThumbsReal, version: entry.Version, cached: cached}, nil
-				}
-				if s.mediaCache.withinRootCached(snap.ThumbsReal, entry.ThumbPath, info) {
-					return resolvedMedia{target: entry.ThumbPath, allowedRoot: snap.ThumbsReal, version: entry.Version}, nil
-				}
-			}
+		if res, err := s.resolveFileInRoots(entry.ThumbPath, []string{snap.ThumbsReal}, entry.Version, versioned, false, 0); err == nil {
+			return res, nil
 		}
 		if entry.Kind == model.AssetKindImage {
-			if res, err := s.verifyMediaEntryFileCached(snap, entry, false, thumbFallbackMaxOrigBytes); err == nil {
+			if res, err := s.resolveFileInRoots(entry.LocalFilePath, entryRoots, entry.Version, false, false, thumbFallbackMaxOrigBytes); err == nil {
 				res.thumbFallback = true
 				return res, nil
 			}
 		}
-	}
-	return resolvedMedia{}, errMediaNotFound
-}
-func allowedRootForEntry(snap *core.MediaSnapshot, entry core.MediaEntry) string {
-	if entry.MountRealRoot != "" {
-		return entry.MountRealRoot
-	}
-	if entry.Storage == "managed" && snap.HubRealDir != "" {
-		return snap.HubRealDir
-	}
-	return ""
-}
-func (s *Service) verifyMediaEntryFileCached(snap *core.MediaSnapshot, entry core.MediaEntry, versioned bool, maxBytes int64) (resolvedMedia, error) {
-	absPath := entry.LocalFilePath
-	if absPath == "" {
-		return resolvedMedia{}, errMediaNotFound
-	}
-	primaryRoot := allowedRootForEntry(snap, entry)
-	if versioned && maxBytes == 0 && entry.Version > 0 && primaryRoot != "" {
-		if cached, hit := s.mediaCache.getByVersion(absPath, entry.Version, primaryRoot); hit {
-			return resolvedMedia{target: absPath, allowedRoot: primaryRoot, version: entry.Version, cached: cached}, nil
-		}
-	}
-	info, err := os.Lstat(absPath)
-	if err != nil || !info.Mode().IsRegular() || (maxBytes > 0 && info.Size() > maxBytes) {
-		return resolvedMedia{}, errMediaNotFound
-	}
-	if cached, hit := s.mediaCache.getVerified(absPath, info); hit {
-		return resolvedMedia{target: absPath, allowedRoot: primaryRoot, version: entry.Version, cached: cached}, nil
-	}
-	if entry.MountRealRoot != "" && s.mediaCache.withinRootCached(entry.MountRealRoot, absPath, info) {
-		return resolvedMedia{target: absPath, allowedRoot: entry.MountRealRoot, version: entry.Version}, nil
-	}
-	if entry.Storage == "managed" && snap.HubRealDir != "" && s.mediaCache.withinRootCached(snap.HubRealDir, absPath, info) {
-		return resolvedMedia{target: absPath, allowedRoot: snap.HubRealDir, version: entry.Version}, nil
 	}
 	return resolvedMedia{}, errMediaNotFound
 }

@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,186 +69,207 @@ var (
 	}
 )
 
-type Error struct {
-	Status        int
-	Code, Message string
-}
-
-func (e *Error) Error() string { return e.Message }
-func Errorf(status int, code, format string, args ...any) *Error {
-	return &Error{Status: status, Code: code, Message: fmt.Sprintf(format, args...)}
-}
-
-type PairingRequest struct{ ClientName, ExtensionID string }
-type ClipRequest struct {
-	Kind, URL, SourceURL, Title, Note, Body, FileName string
-	ImageBytes                                        []byte
-	Ctx                                               context.Context
-}
-type PlatformEntry struct {
-	ID          string   `json:"id"`
-	Label       string   `json:"label"`
-	Hosts       []string `json:"hosts"`
-	BookmarkURL string   `json:"bookmark_url,omitempty"`
-}
-type StatusPayload struct {
-	LibraryStatus string          `json:"library_status"`
-	LibraryName   string          `json:"library_name"`
-	Platforms     []PlatformEntry `json:"platforms,omitempty"`
-}
-type QuotedTweet struct {
-	URL          string `json:"url"`
-	AuthorHandle string `json:"author_handle"`
-	AuthorName   string `json:"author_name"`
-	Text         string `json:"text"`
-}
-type MediaItem struct {
-	Type       string `json:"type"`
-	PosterURL  string `json:"poster_url"`
-	VideoURL   string `json:"video_url"`
-	DurationMs int64  `json:"duration_ms"`
-	Width      int    `json:"width"`
-	Height     int    `json:"height"`
-}
-type SyncImage struct {
-	URL           string `json:"url"`
-	FallbackURL   string `json:"fallback_url"`
-	MIMEType      string `json:"mime_type"`
-	Filename      string `json:"filename"`
-	Size          int64  `json:"size"`
-	Width         int    `json:"width"`
-	Height        int    `json:"height"`
-	AltText       string `json:"alt_text"`
-	DataBase64    string `json:"data_base64"`
-	InlineOmitted bool   `json:"inline_omitted"`
-}
-type SyncItem struct {
-	ExternalSource string       `json:"external_source"`
-	ExternalID     string       `json:"external_id"`
-	TweetID        string       `json:"tweet_id"`
-	Kind           string       `json:"kind"`
-	Name           string       `json:"name"`
-	Text           string       `json:"text"`
-	Note           string       `json:"note"`
-	URL            string       `json:"url"`
-	AuthorHandle   string       `json:"author_handle"`
-	AuthorName     string       `json:"author_name"`
-	CreatedAt      string       `json:"created_at"`
-	CreatedAtMs    int64        `json:"created_at_ms"`
-	QuotedTweet    *QuotedTweet `json:"quoted_tweet"`
-	FolderName     string       `json:"folder_name"`
-	Tags           []string     `json:"tags"`
-	MediaIndex     *int         `json:"media_index"`
-	MediaTotal     int          `json:"media_total"`
-	MediaType      string       `json:"media_type"`
-	PosterURL      string       `json:"poster_url"`
-	VideoURL       string       `json:"video_url"`
-	MediaItems     []MediaItem  `json:"media_items"`
-	Image          *SyncImage   `json:"image"`
-	ImageBytes     []byte       `json:"-"`
-	PrepareError   string       `json:"-"`
-}
-type SyncBatch struct {
-	Source, FolderName string
-	Tags               []string
-	Items              []SyncItem
-	Ctx                context.Context
-}
-type ItemError struct {
-	ExternalID string `json:"external_id"`
-	Message    string `json:"message"`
-}
-type SyncResult struct {
-	Inserted int         `json:"inserted"`
-	Updated  int         `json:"updated"`
-	Skipped  int         `json:"skipped"`
-	Failed   int         `json:"failed"`
-	Errors   []ItemError `json:"errors"`
-}
-type Backend interface {
-	LibraryStatus(call *Call) (StatusPayload, error)
-	Clip(call *Call, req ClipRequest) (string, error)
-	ExistingTweetIDs(call *Call, tweetIDs []string) ([]string, error)
-	ExistingExternalIDs(call *Call, source string, externalIDs []string) ([]string, error)
-	SyncBookmarks(call *Call, batch SyncBatch) (SyncResult, error)
-}
-type PairApprover interface {
-	ApprovePairing(req PairingRequest, timeout time.Duration) bool
-}
-type Options struct {
-	Port, PortRangeStart, PortRangeEnd, RateLimitFailures int
-	RuntimePortPath, PairingPath                          string
-	Backend                                               Backend
-	Approver                                              PairApprover
-	PairTimeout, CallTimeout, RateLimitWindow             time.Duration
-	SyncDownloadBudget, SyncDeadline                      time.Duration
-	MaxJSONBytes, MaxImageBytes, MaxMultipartBytes        int64
-	Fetcher                                               *ImageFetcher
-	Now                                                   func() time.Time
-}
-type Server struct {
-	opts                           Options
-	backend                        Backend
-	approver                       PairApprover
-	pairs                          *PairingStore
-	limiter                        *rateLimiter
-	fetcher                        *ImageFetcher
-	now                            func() time.Time
-	mu                             sync.Mutex
-	listener                       net.Listener
-	httpServer                     *http.Server
-	port                           int
-	dynamicPort, starting, stopped bool
-	stopCh                         chan struct{}
-	stopCtx                        context.Context
-	stopCancel                     context.CancelFunc
-	stopOnce                       sync.Once
-	pendingPair                    atomic.Int32
-}
-type Pairing struct {
-	ExtensionID string `json:"extension_id"`
-	ClientName  string `json:"client_name"`
-	TokenSHA256 string `json:"token_sha256"`
-	PairedAt    string `json:"paired_at"`
-}
-type pairingFile struct {
-	Version  int       `json:"version"`
-	Pairings []Pairing `json:"pairings"`
-}
-type PairingStore struct {
-	path  string
-	now   func() time.Time
-	mu    sync.Mutex
-	pairs []Pairing
-}
-type runtimePortFile struct {
-	Port      int    `json:"port"`
-	PID       int    `json:"pid"`
-	StartedAt string `json:"started_at"`
-}
-type rateLimiter struct {
-	window time.Duration
-	limit  int
-	mu     sync.Mutex
-	events map[string][]time.Time
-}
-type CallPhase int
+type (
+	Error struct {
+		Status        int
+		Code, Message string
+	}
+	PairingRequest struct{ ClientName, ExtensionID string }
+	ClipRequest    struct {
+		Kind, URL, SourceURL, Title, Note, Body, FileName string
+		ImageBytes                                        []byte
+		Ctx                                               context.Context
+	}
+	PlatformEntry struct {
+		ID          string   `json:"id"`
+		Label       string   `json:"label"`
+		Hosts       []string `json:"hosts"`
+		BookmarkURL string   `json:"bookmark_url,omitempty"`
+	}
+	StatusPayload struct {
+		LibraryStatus string          `json:"library_status"`
+		LibraryName   string          `json:"library_name"`
+		Platforms     []PlatformEntry `json:"platforms,omitempty"`
+	}
+	QuotedTweet struct {
+		URL          string `json:"url"`
+		AuthorHandle string `json:"author_handle"`
+		AuthorName   string `json:"author_name"`
+		Text         string `json:"text"`
+	}
+	MediaItem struct {
+		Type       string `json:"type"`
+		PosterURL  string `json:"poster_url"`
+		VideoURL   string `json:"video_url"`
+		DurationMs int64  `json:"duration_ms"`
+		Width      int    `json:"width"`
+		Height     int    `json:"height"`
+	}
+	SyncImage struct {
+		URL           string `json:"url"`
+		FallbackURL   string `json:"fallback_url"`
+		MIMEType      string `json:"mime_type"`
+		Filename      string `json:"filename"`
+		Size          int64  `json:"size"`
+		Width         int    `json:"width"`
+		Height        int    `json:"height"`
+		AltText       string `json:"alt_text"`
+		DataBase64    string `json:"data_base64"`
+		InlineOmitted bool   `json:"inline_omitted"`
+	}
+	SyncItem struct {
+		ExternalSource string       `json:"external_source"`
+		ExternalID     string       `json:"external_id"`
+		TweetID        string       `json:"tweet_id"`
+		Kind           string       `json:"kind"`
+		Name           string       `json:"name"`
+		Text           string       `json:"text"`
+		Note           string       `json:"note"`
+		URL            string       `json:"url"`
+		AuthorHandle   string       `json:"author_handle"`
+		AuthorName     string       `json:"author_name"`
+		CreatedAt      string       `json:"created_at"`
+		CreatedAtMs    int64        `json:"created_at_ms"`
+		QuotedTweet    *QuotedTweet `json:"quoted_tweet"`
+		FolderName     string       `json:"folder_name"`
+		Tags           []string     `json:"tags"`
+		MediaIndex     *int         `json:"media_index"`
+		MediaTotal     int          `json:"media_total"`
+		MediaType      string       `json:"media_type"`
+		PosterURL      string       `json:"poster_url"`
+		VideoURL       string       `json:"video_url"`
+		MediaItems     []MediaItem  `json:"media_items"`
+		Image          *SyncImage   `json:"image"`
+		ImageBytes     []byte       `json:"-"`
+		PrepareError   string       `json:"-"`
+	}
+	SyncBatch struct {
+		Source, FolderName string
+		Tags               []string
+		Items              []SyncItem
+		Ctx                context.Context
+	}
+	ItemError struct {
+		ExternalID string `json:"external_id"`
+		Message    string `json:"message"`
+	}
+	SyncResult struct {
+		Inserted int         `json:"inserted"`
+		Updated  int         `json:"updated"`
+		Skipped  int         `json:"skipped"`
+		Failed   int         `json:"failed"`
+		Errors   []ItemError `json:"errors"`
+	}
+	Backend interface {
+		LibraryStatus(call *Call) (StatusPayload, error)
+		Clip(call *Call, req ClipRequest) (string, error)
+		ExistingTweetIDs(call *Call, tweetIDs []string) ([]string, error)
+		ExistingExternalIDs(call *Call, source string, externalIDs []string) ([]string, error)
+		SyncBookmarks(call *Call, batch SyncBatch) (SyncResult, error)
+	}
+	PairApprover interface {
+		ApprovePairing(req PairingRequest, timeout time.Duration) bool
+	}
+	Options struct {
+		Port, PortRangeStart, PortRangeEnd, RateLimitFailures int
+		RuntimePortPath, PairingPath                          string
+		Backend                                               Backend
+		Approver                                              PairApprover
+		PairTimeout, CallTimeout, RateLimitWindow             time.Duration
+		SyncDownloadBudget, SyncDeadline                      time.Duration
+		MaxJSONBytes, MaxImageBytes, MaxMultipartBytes        int64
+		Fetcher                                               *ImageFetcher
+		Now                                                   func() time.Time
+	}
+	Server struct {
+		opts                           Options
+		backend                        Backend
+		approver                       PairApprover
+		pairs                          *PairingStore
+		limiter                        *rateLimiter
+		fetcher                        *ImageFetcher
+		now                            func() time.Time
+		mu                             sync.Mutex
+		listener                       net.Listener
+		httpServer                     *http.Server
+		port                           int
+		dynamicPort, starting, stopped bool
+		stopCh                         chan struct{}
+		stopCtx                        context.Context
+		stopCancel                     context.CancelFunc
+		stopOnce                       sync.Once
+		pendingPair                    atomic.Int32
+	}
+	Pairing struct {
+		ExtensionID string `json:"extension_id"`
+		ClientName  string `json:"client_name"`
+		TokenSHA256 string `json:"token_sha256"`
+		PairedAt    string `json:"paired_at"`
+	}
+	pairingFile struct {
+		Version  int       `json:"version"`
+		Pairings []Pairing `json:"pairings"`
+	}
+	PairingStore struct {
+		path  string
+		now   func() time.Time
+		mu    sync.Mutex
+		pairs []Pairing
+	}
+	runtimePortFile struct {
+		Port      int    `json:"port"`
+		PID       int    `json:"pid"`
+		StartedAt string `json:"started_at"`
+	}
+	rateLimiter struct {
+		window time.Duration
+		limit  int
+		mu     sync.Mutex
+		events map[string][]time.Time
+	}
+	CallPhase int
+	Call      struct {
+		mu                sync.Mutex
+		started, canceled bool
+		phase             CallPhase
+	}
+	outcome[T any] struct {
+		value T
+		err   error
+	}
+)
 
 const (
 	PhaseMainThread CallPhase = iota
 	PhaseStorage
 )
 
-type Call struct {
-	mu                sync.Mutex
-	started, canceled bool
-	phase             CallPhase
+func (e *Error) Error() string { return e.Message }
+func Errorf(status int, code, format string, args ...any) *Error {
+	return &Error{Status: status, Code: code, Message: fmt.Sprintf(format, args...)}
 }
-type outcome[T any] struct {
-	value T
-	err   error
+func abort(status int, code, format string, args ...any) {
+	panic(Errorf(status, code, format, args...))
 }
-
+func abortIf(bad bool, status int, code, format string, args ...any) {
+	if bad {
+		abort(status, code, format, args...)
+	}
+}
+func abortErr(err error) {
+	if err == nil {
+		return
+	}
+	var bErr *Error
+	if errors.As(err, &bErr) {
+		panic(bErr)
+	}
+	msg := strings.TrimSpace(err.Error())
+	if r := []rune(msg); len(r) > 240 {
+		msg = string(r[:240]) + "…"
+	}
+	abort(http.StatusInternalServerError, "internal_error", "本地处理失败：%s", msg)
+}
 func NewCall() *Call                 { return &Call{} }
 func (c *Call) SetPhase(p CallPhase) { c.mu.Lock(); c.phase = p; c.mu.Unlock() }
 func (c *Call) Phase() CallPhase     { c.mu.Lock(); defer c.mu.Unlock(); return c.phase }
@@ -277,11 +299,11 @@ func (c *Call) Cancel() bool {
 	return true
 }
 func PortFromEnv() (int, error) {
-	port, explicit, err := ResolvePortFromEnv()
-	if err != nil || !explicit {
+	if port, explicit, err := ResolvePortFromEnv(); err != nil || !explicit {
 		return DefaultPort, err
+	} else {
+		return port, nil
 	}
-	return port, nil
 }
 func ResolvePortFromEnv() (int, bool, error) {
 	raw := strings.TrimSpace(os.Getenv(PortEnvVar))
@@ -318,22 +340,16 @@ func writeConfigJSONAtomic(path, label string, payload any) error {
 		return fmt.Errorf("保存%s失败: %w", label, err)
 	}
 	tmpPath := tmp.Name()
-	cleanup := func(e error) error {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("保存%s失败: %w", label, e)
+	if err = tmp.Chmod(0o600); err == nil {
+		_, err = tmp.Write(data)
 	}
-	if err := tmp.Chmod(0o600); err != nil {
-		return cleanup(err)
+	if ce := tmp.Close(); err == nil {
+		err = ce
 	}
-	if _, err := tmp.Write(data); err != nil {
-		return cleanup(err)
+	if err == nil {
+		err = os.Rename(tmpPath, path)
 	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("保存%s失败: %w", label, err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("保存%s失败: %w", label, err)
 	}
@@ -420,12 +436,7 @@ func (s *PairingStore) Add(extensionID, clientName string) (string, error) {
 	entry := Pairing{ExtensionID: extensionID, ClientName: clientName, TokenSHA256: hashToken(token), PairedAt: s.now().UTC().Format(time.RFC3339)}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := make([]Pairing, 0, len(s.pairs)+1)
-	for _, p := range s.pairs {
-		if p.ExtensionID != extensionID {
-			next = append(next, p)
-		}
-	}
+	next := slices.DeleteFunc(slices.Clone(s.pairs), func(p Pairing) bool { return p.ExtensionID == extensionID })
 	if len(next) >= MaxPairings {
 		return "", ErrPairingLimit
 	}
@@ -460,23 +471,16 @@ func (s *PairingStore) HealthProof(extensionID, nonce string) (string, bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, p := range s.pairs {
-		if p.ExtensionID == extensionID {
-			sum := sha256.Sum256([]byte("assetry-health-v1:" + p.TokenSHA256 + ":" + extensionID + ":" + nonce))
-			return hex.EncodeToString(sum[:]), true
-		}
+	if i := slices.IndexFunc(s.pairs, func(p Pairing) bool { return p.ExtensionID == extensionID }); i >= 0 {
+		sum := sha256.Sum256([]byte("assetry-health-v1:" + s.pairs[i].TokenSHA256 + ":" + extensionID + ":" + nonce))
+		return hex.EncodeToString(sum[:]), true
 	}
 	return "", false
 }
 func (s *PairingStore) HasExtension(extensionID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, p := range s.pairs {
-		if p.ExtensionID == extensionID {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(s.pairs, func(p Pairing) bool { return p.ExtensionID == extensionID })
 }
 func (s *PairingStore) RevokeAll() (int, error) {
 	s.mu.Lock()
@@ -505,11 +509,11 @@ func newRateLimiter(limit int, window time.Duration) *rateLimiter {
 func (l *rateLimiter) allow(key string, now time.Time) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	ev := l.pruneLocked(key, now)
-	if len(ev) < l.limit {
+	if ev := l.pruneLocked(key, now); len(ev) < l.limit {
 		return true, 0
+	} else {
+		return false, max(time.Second, ev[0].Add(l.window).Sub(now))
 	}
-	return false, max(time.Second, ev[0].Add(l.window).Sub(now))
 }
 func (l *rateLimiter) record(key string, now time.Time) {
 	l.mu.Lock()
@@ -522,7 +526,7 @@ func (l *rateLimiter) pruneLocked(key string, now time.Time) []time.Time {
 		keep++
 	}
 	if keep > 0 {
-		ev = append([]time.Time(nil), ev[keep:]...)
+		ev = slices.Clone(ev[keep:])
 		if len(ev) == 0 {
 			delete(l.events, key)
 		} else {
@@ -536,9 +540,7 @@ func New(opts Options) (*Server, error) {
 	opts.PortRangeStart, opts.PortRangeEnd = cmp.Or(opts.PortRangeStart, DefaultPortStart), cmp.Or(opts.PortRangeEnd, DefaultPortEnd)
 	opts.PairTimeout, opts.CallTimeout = cmp.Or(opts.PairTimeout, DefaultPairTimeout), cmp.Or(opts.CallTimeout, DefaultCallTimeout)
 	opts.MaxJSONBytes, opts.MaxImageBytes = cmp.Or(opts.MaxJSONBytes, DefaultMaxJSONBytes), cmp.Or(opts.MaxImageBytes, DefaultMaxImageBytes)
-	if opts.MaxMultipartBytes <= 0 {
-		opts.MaxMultipartBytes = opts.MaxImageBytes + DefaultMultipartSlack
-	}
+	opts.MaxMultipartBytes = cmp.Or(opts.MaxMultipartBytes, opts.MaxImageBytes+DefaultMultipartSlack)
 	opts.RateLimitFailures, opts.RateLimitWindow = cmp.Or(opts.RateLimitFailures, DefaultRateLimitFailures), cmp.Or(opts.RateLimitWindow, DefaultRateLimitWindow)
 	opts.SyncDeadline = cmp.Or(opts.SyncDeadline, DefaultSyncDeadline)
 	if opts.SyncDownloadBudget <= 0 || opts.SyncDownloadBudget > opts.SyncDeadline {
@@ -572,12 +574,12 @@ func New(opts Options) (*Server, error) {
 }
 func (s *Server) Start() error {
 	s.mu.Lock()
-	if s.stopped {
+	if s.stopped || s.httpServer != nil || s.starting {
+		stopped := s.stopped
 		s.mu.Unlock()
-		return errors.New("本地桥接服务已停止")
-	}
-	if s.httpServer != nil || s.starting {
-		s.mu.Unlock()
+		if stopped {
+			return errors.New("本地桥接服务已停止")
+		}
 		return errors.New("本地桥接服务已在运行")
 	}
 	s.starting = true
@@ -586,6 +588,13 @@ func (s *Server) Start() error {
 	var ln net.Listener
 	var actualPort int
 	var err error
+	listenAny := func(errMsg string) {
+		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			err = fmt.Errorf("%s: %w", errMsg, err)
+		} else if ta, ok := ln.Addr().(*net.TCPAddr); ok {
+			actualPort = ta.Port
+		}
+	}
 	switch {
 	case dyn:
 		for p := rStart; p <= rEnd; p++ {
@@ -595,11 +604,7 @@ func (s *Server) Start() error {
 			}
 		}
 		if ln == nil {
-			if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
-				err = fmt.Errorf("本地桥接动态端口区间 %d~%d 均被占用，且系统分配端口也失败: %w", rStart, rEnd, err)
-			} else if ta, ok := ln.Addr().(*net.TCPAddr); ok {
-				actualPort = ta.Port
-			}
+			listenAny(fmt.Sprintf("本地桥接动态端口区间 %d~%d 均被占用，且系统分配端口也失败", rStart, rEnd))
 		}
 	case port > 0:
 		if ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err != nil {
@@ -607,11 +612,7 @@ func (s *Server) Start() error {
 		}
 		actualPort = port
 	default:
-		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
-			err = fmt.Errorf("本地桥接端口分配失败: %w", err)
-		} else if ta, ok := ln.Addr().(*net.TCPAddr); ok {
-			actualPort = ta.Port
-		}
+		listenAny("本地桥接端口分配失败")
 	}
 	if err != nil {
 		s.mu.Lock()
@@ -643,20 +644,18 @@ func (s *Server) Stop() {
 		}
 	})
 	s.mu.Lock()
-	s.stopped, s.listener = true, nil
 	srv := s.httpServer
-	s.httpServer = nil
+	s.stopped, s.listener, s.httpServer = true, nil, nil
 	s.mu.Unlock()
 	if s.opts.RuntimePortPath != "" {
 		_ = removeRuntimePortIfOwned(s.opts.RuntimePortPath)
 	}
-	if srv == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if srv.Shutdown(ctx) != nil {
-		_ = srv.Close()
+	if srv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if srv.Shutdown(ctx) != nil {
+			_ = srv.Close()
+		}
 	}
 }
 func (s *Server) Addr() string            { return fmt.Sprintf("127.0.0.1:%d", s.Port()) }
@@ -664,35 +663,31 @@ func (s *Server) Port() int               { s.mu.Lock(); defer s.mu.Unlock(); re
 func (s *Server) RevokeAll() (int, error) { return s.pairs.RevokeAll() }
 func (s *Server) PairingCount() int       { return s.pairs.Count() }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackAddress(r.RemoteAddr) {
-		writeError(w, http.StatusForbidden, "forbidden_client", "只接受来自本机回环地址的请求")
-		return
-	}
-	if r.Host != s.Addr() {
-		writeError(w, http.StatusForbidden, "forbidden_host", "请求的 Host 头与本地桥接地址不符")
-		return
-	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			if e, ok := rec.(*Error); ok {
+				writeError(w, e.Status, e.Code, e.Message)
+				return
+			}
+			panic(rec)
+		}
+	}()
+	abortIf(!isLoopbackAddress(r.RemoteAddr), http.StatusForbidden, "forbidden_client", "只接受来自本机回环地址的请求")
+	abortIf(r.Host != s.Addr(), http.StatusForbidden, "forbidden_host", "请求的 Host 头与本地桥接地址不符")
 	origin, extID, originPresent, originValid := parseExtensionOrigin(r.Header.Get("Origin"))
-	if !originValid {
-		writeError(w, http.StatusForbidden, "forbidden_origin", "只接受 chrome-extension:// 扩展来源的请求")
-		return
-	}
+	abortIf(!originValid, http.StatusForbidden, "forbidden_origin", "只接受 chrome-extension:// 扩展来源的请求")
 	if r.Method == http.MethodOptions {
 		s.handlePreflight(w, r.URL.Path, origin, extID, originPresent)
 		return
 	}
 	authed := func(method string, fn func(http.ResponseWriter, *http.Request)) {
-		if requireMethod(w, r, method) {
-			if _, ok := s.authorize(w, r, origin, extID, originPresent); ok {
-				fn(w, r)
-			}
-		}
+		requireMethod(w, r, method)
+		s.authorize(w, r, origin, extID, originPresent)
+		fn(w, r)
 	}
 	switch r.URL.Path {
 	case "/v1/health":
-		if !requireMethod(w, r, http.MethodGet) {
-			return
-		}
+		requireMethod(w, r, http.MethodGet)
 		resp := map[string]string{"app": AppName, "protocol": ProtocolVersion}
 		if originPresent && s.pairs.HasExtension(extID) {
 			s.echoCORS(w, origin)
@@ -704,9 +699,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, resp)
 	case "/v1/pair":
-		if requireMethod(w, r, http.MethodPost) {
-			s.handlePair(w, r, origin, extID, originPresent)
-		}
+		requireMethod(w, r, http.MethodPost)
+		s.handlePair(w, r, origin, extID, originPresent)
 	case "/v1/status":
 		authed(http.MethodGet, s.handleStatus)
 	case "/v1/items/clip":
@@ -716,26 +710,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/x/bookmarks/sync":
 		authed(http.MethodPost, s.handleXBookmarksSync)
 	default:
-		writeError(w, http.StatusNotFound, "not_found", "未知的桥接接口")
+		abort(http.StatusNotFound, "not_found", "未知的桥接接口")
 	}
 }
-func requireMethod(w http.ResponseWriter, r *http.Request, method string) bool {
-	if r.Method == method {
-		return true
+func requireMethod(w http.ResponseWriter, r *http.Request, method string) {
+	if r.Method != method {
+		w.Header().Set("Allow", method)
+		abort(http.StatusMethodNotAllowed, "method_not_allowed", "该接口只接受 %s 请求", method)
 	}
-	w.Header().Set("Allow", method)
-	writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", fmt.Sprintf("该接口只接受 %s 请求", method))
-	return false
 }
 func (s *Server) handlePreflight(w http.ResponseWriter, path, origin, extID string, originPresent bool) {
-	if !originPresent {
-		writeError(w, http.StatusForbidden, "forbidden_origin", "预检请求缺少 Origin")
-		return
-	}
-	if path != "/v1/pair" && !s.pairs.HasExtension(extID) {
-		writeError(w, http.StatusForbidden, "forbidden_origin", "该扩展尚未与 assetry 配对")
-		return
-	}
+	abortIf(!originPresent, http.StatusForbidden, "forbidden_origin", "预检请求缺少 Origin")
+	abortIf(path != "/v1/pair" && !s.pairs.HasExtension(extID), http.StatusForbidden, "forbidden_origin", "该扩展尚未与 assetry 配对")
 	s.echoCORS(w, origin)
 	h := w.Header()
 	h.Set("Access-Control-Allow-Methods", "GET, POST")
@@ -744,62 +730,46 @@ func (s *Server) handlePreflight(w http.ResponseWriter, path, origin, extID stri
 	h.Set("Access-Control-Max-Age", "600")
 	w.WriteHeader(http.StatusNoContent)
 }
-func (s *Server) authorize(w http.ResponseWriter, r *http.Request, origin, extID string, originPresent bool) (Pairing, bool) {
+func (s *Server) authorize(w http.ResponseWriter, r *http.Request, origin, extID string, originPresent bool) Pairing {
 	key, now := rateKey(origin, originPresent), s.now()
-	reject := func(msg string) (Pairing, bool) {
-		if s.allowAttempt(w, key, now) {
-			s.limiter.record(key, now)
-			writeError(w, http.StatusUnauthorized, "unauthorized", msg)
-		}
-		return Pairing{}, false
+	reject := func(msg string) {
+		s.requireAttempt(w, key, now)
+		s.limiter.record(key, now)
+		abort(http.StatusUnauthorized, "unauthorized", "%s", msg)
 	}
 	token := bearerToken(r.Header.Get("Authorization"))
 	if token == "" {
-		return reject("缺少配对令牌：请先在浏览器扩展里连接 assetry 桌面端")
+		reject("缺少配对令牌：请先在浏览器扩展里连接 assetry 桌面端")
 	}
 	pairing, ok := s.pairs.Lookup(token)
 	if !ok {
-		return reject("配对令牌已失效或被撤销：请在浏览器扩展里重新连接 assetry")
+		reject("配对令牌已失效或被撤销：请在浏览器扩展里重新连接 assetry")
 	}
-	if originPresent && extID != pairing.ExtensionID {
-		writeError(w, http.StatusForbidden, "forbidden_origin", "请求来源与已配对的浏览器扩展不一致")
-		return Pairing{}, false
-	}
-	if !originPresent && r.Method != http.MethodGet {
-		writeError(w, http.StatusForbidden, "forbidden_origin", "写请求必须来自已配对的浏览器扩展（缺少 Origin）")
-		return Pairing{}, false
-	}
+	abortIf(originPresent && extID != pairing.ExtensionID, http.StatusForbidden, "forbidden_origin", "请求来源与已配对的浏览器扩展不一致")
+	abortIf(!originPresent && r.Method != http.MethodGet, http.StatusForbidden, "forbidden_origin", "写请求必须来自已配对的浏览器扩展（缺少 Origin）")
 	if originPresent {
 		s.echoCORS(w, origin)
 	}
-	return pairing, true
+	return pairing
 }
-func (s *Server) allowAttempt(w http.ResponseWriter, key string, now time.Time) bool {
-	ok, retry := s.limiter.allow(key, now)
-	if ok {
-		return true
+func (s *Server) requireAttempt(w http.ResponseWriter, key string, now time.Time) {
+	if ok, retry := s.limiter.allow(key, now); !ok {
+		sec := max(1, int((retry+time.Second-1)/time.Second))
+		w.Header().Set("Retry-After", strconv.Itoa(sec))
+		abort(http.StatusTooManyRequests, "rate_limited", "本地请求失败次数过多，请 %d 秒后再试", sec)
 	}
-	sec := max(1, int((retry+time.Second-1)/time.Second))
-	w.Header().Set("Retry-After", strconv.Itoa(sec))
-	writeError(w, http.StatusTooManyRequests, "rate_limited", fmt.Sprintf("本地请求失败次数过多，请 %d 秒后再试", sec))
-	return false
 }
 func (s *Server) echoCORS(w http.ResponseWriter, origin string) {
 	w.Header().Set("Access-Control-Allow-Origin", origin)
 	w.Header().Set("Vary", "Origin")
 }
-func (s *Server) decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+func (s *Server) decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) {
 	r.Body = http.MaxBytesReader(w, r.Body, s.opts.MaxJSONBytes)
 	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
 		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", fmt.Sprintf("请求体超过 %d 字节上限", s.opts.MaxJSONBytes))
-		} else {
-			writeError(w, http.StatusBadRequest, "invalid_body", "请求体不是合法的 JSON")
-		}
-		return false
+		abortIf(errors.As(err, &maxErr), http.StatusRequestEntityTooLarge, "payload_too_large", "请求体超过 %d 字节上限", s.opts.MaxJSONBytes)
+		abort(http.StatusBadRequest, "invalid_body", "请求体不是合法的 JSON")
 	}
-	return true
 }
 func callBackend[T any](s *Server, fn func(call *Call) (T, error)) (T, error) {
 	return callBackendContext[T](s, nil, s.opts.CallTimeout, fn)
@@ -848,18 +818,6 @@ func callBackendContext[T any](s *Server, ctx context.Context, timeout time.Dura
 		return zero, ctx.Err()
 	}
 }
-func writeBackendError(w http.ResponseWriter, err error) {
-	var bErr *Error
-	if errors.As(err, &bErr) {
-		writeError(w, bErr.Status, bErr.Code, bErr.Message)
-		return
-	}
-	msg := strings.TrimSpace(err.Error())
-	if r := []rune(msg); len(r) > 240 {
-		msg = string(r[:240]) + "…"
-	}
-	writeError(w, http.StatusInternalServerError, "internal_error", "本地处理失败："+msg)
-}
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	h := w.Header()
 	h.Set("Content-Type", "application/json; charset=utf-8")
@@ -903,11 +861,10 @@ func rateKey(origin string, present bool) string {
 	return origin
 }
 func bearerToken(header string) string {
-	t := strings.TrimSpace(header)
-	if len(t) <= 7 || !strings.EqualFold(t[:7], "bearer ") {
-		return ""
+	if t := strings.TrimSpace(header); len(t) > 7 && strings.EqualFold(t[:7], "bearer ") {
+		return strings.TrimSpace(t[7:])
 	}
-	return strings.TrimSpace(t[7:])
+	return ""
 }
 func stripControlChars(raw string) string {
 	return strings.Map(func(r rune) rune {
@@ -925,39 +882,20 @@ func sanitizeClientName(raw string) string {
 	return cmp.Or(name, "浏览器扩展")
 }
 func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, origin, extensionID string, originPresent bool) {
-	if !originPresent {
-		writeError(w, http.StatusForbidden, "forbidden_origin", "配对请求必须来自浏览器扩展页面（缺少 Origin）")
-		return
-	}
+	abortIf(!originPresent, http.StatusForbidden, "forbidden_origin", "配对请求必须来自浏览器扩展页面（缺少 Origin）")
 	var body struct {
 		ClientName  string `json:"client_name"`
 		ExtensionID string `json:"extension_id"`
 	}
-	if !s.decodeJSONBody(w, r, &body) {
-		return
-	}
-	if !validExtensionID(body.ExtensionID) {
-		writeError(w, http.StatusBadRequest, "invalid_extension_id", "extension_id 必须是 32 位 a–p 小写字母")
-		return
-	}
-	if extensionID != body.ExtensionID {
-		writeError(w, http.StatusForbidden, "forbidden_origin", "请求来源与 extension_id 不一致")
-		return
-	}
-	if !s.pairs.HasExtension(body.ExtensionID) && s.pairs.Count() >= MaxPairings {
-		writeError(w, http.StatusForbidden, "pairing_limit", "已配对的浏览器扩展达到上限，请先在 assetry 菜单里断开扩展连接")
-		return
-	}
+	s.decodeJSONBody(w, r, &body)
+	abortIf(!validExtensionID(body.ExtensionID), http.StatusBadRequest, "invalid_extension_id", "extension_id 必须是 32 位 a–p 小写字母")
+	abortIf(extensionID != body.ExtensionID, http.StatusForbidden, "forbidden_origin", "请求来源与 extension_id 不一致")
+	abortIf(!s.pairs.HasExtension(body.ExtensionID) && s.pairs.Count() >= MaxPairings, http.StatusForbidden, "pairing_limit", "已配对的浏览器扩展达到上限，请先在 assetry 菜单里断开扩展连接")
 	now, key := s.now(), rateKey(origin, originPresent)
-	if !s.allowAttempt(w, key, now) {
-		return
-	}
+	s.requireAttempt(w, key, now)
 	s.limiter.record(key, now)
 	clientName := sanitizeClientName(body.ClientName)
-	if !s.pendingPair.CompareAndSwap(0, 1) {
-		writeError(w, http.StatusTooManyRequests, "pair_pending", "已有配对请求正在等待确认，请先在 assetry 主窗口处理")
-		return
-	}
+	abortIf(!s.pendingPair.CompareAndSwap(0, 1), http.StatusTooManyRequests, "pair_pending", "已有配对请求正在等待确认，请先在 assetry 主窗口处理")
 	defer s.pendingPair.Store(0)
 	approved := make(chan bool, 1)
 	go func() {
@@ -967,35 +905,23 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, origin, exte
 	defer timer.Stop()
 	select {
 	case ok := <-approved:
-		if !ok {
-			writeError(w, http.StatusForbidden, "pair_rejected", "配对已被拒绝，或未在规定时间内完成确认")
-			return
-		}
+		abortIf(!ok, http.StatusForbidden, "pair_rejected", "配对已被拒绝，或未在规定时间内完成确认")
 	case <-timer.C:
-		writeError(w, http.StatusForbidden, "pair_timeout", "配对等待超时（未在 60 秒内完成确认）")
-		return
+		abort(http.StatusForbidden, "pair_timeout", "配对等待超时（未在 60 秒内完成确认）")
 	case <-s.stopCh:
-		writeError(w, http.StatusForbidden, "pair_rejected", "本地桥接服务正在退出，配对已取消")
-		return
+		abort(http.StatusForbidden, "pair_rejected", "本地桥接服务正在退出，配对已取消")
 	}
 	token, err := s.pairs.Add(body.ExtensionID, clientName)
 	if err != nil {
-		if errors.Is(err, ErrPairingLimit) {
-			writeError(w, http.StatusForbidden, "pairing_limit", "已配对的浏览器扩展达到上限，请先在 assetry 菜单里断开扩展连接")
-		} else {
-			writeError(w, http.StatusInternalServerError, "internal_error", "保存配对凭证失败："+err.Error())
-		}
-		return
+		abortIf(errors.Is(err, ErrPairingLimit), http.StatusForbidden, "pairing_limit", "已配对的浏览器扩展达到上限，请先在 assetry 菜单里断开扩展连接")
+		abort(http.StatusInternalServerError, "internal_error", "保存配对凭证失败：%s", err.Error())
 	}
 	s.echoCORS(w, origin)
 	writeJSON(w, http.StatusOK, map[string]string{"token": token})
 }
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	payload, err := callBackend(s, func(call *Call) (StatusPayload, error) { return s.backend.LibraryStatus(call) })
-	if err != nil {
-		writeBackendError(w, err)
-		return
-	}
+	abortErr(err)
 	payload.LibraryStatus = normalizeLibraryStatus(payload.LibraryStatus)
 	t := strings.TrimSpace(payload.LibraryName)
 	if idx := strings.LastIndexAny(t, `/\`); idx >= 0 {
@@ -1021,10 +947,7 @@ func (s *Server) handleClip(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) submitClip(w http.ResponseWriter, ctx context.Context, req ClipRequest) {
 	itemID, err := callBackendContext(s, ctx, s.opts.CallTimeout, func(call *Call) (string, error) { return s.backend.Clip(call, req) })
-	if err != nil {
-		writeBackendError(w, err)
-		return
-	}
+	abortErr(err)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item_id": itemID})
 }
 func (s *Server) handleClipJSON(w http.ResponseWriter, r *http.Request) {
@@ -1036,68 +959,39 @@ func (s *Server) handleClipJSON(w http.ResponseWriter, r *http.Request) {
 		Note      string `json:"note"`
 		Body      string `json:"body"`
 	}
-	if !s.decodeJSONBody(w, r, &body) {
-		return
-	}
+	s.decodeJSONBody(w, r, &body)
 	kind := strings.ToLower(strings.TrimSpace(body.Kind))
 	switch kind {
 	case "image":
 		s.handleClipJSONImage(w, r, body.URL, body.SourceURL, body.Title, body.Note)
 		return
 	case "link":
-		if err := requireHTTPURL("url", body.URL, true); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_parameter", err.Error())
-			return
-		}
+		requireHTTPURLAbort("url", body.URL, true)
 	case "note":
-		if strings.TrimSpace(body.Body) == "" {
-			writeError(w, http.StatusBadRequest, "invalid_parameter", "笔记片段缺少正文")
-			return
-		}
+		abortIf(strings.TrimSpace(body.Body) == "", http.StatusBadRequest, "invalid_parameter", "笔记片段缺少正文")
 	default:
-		writeError(w, http.StatusBadRequest, "invalid_parameter", fmt.Sprintf("不支持的收容类型: %q（只支持 link / note / image）", body.Kind))
-		return
+		abort(http.StatusBadRequest, "invalid_parameter", "不支持的收容类型: %q（只支持 link / note / image）", body.Kind)
 	}
-	if err := requireHTTPURL("source_url", body.SourceURL, false); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_parameter", err.Error())
-		return
-	}
+	requireHTTPURLAbort("source_url", body.SourceURL, false)
 	s.submitClip(w, r.Context(), ClipRequest{Kind: kind, URL: strings.TrimSpace(body.URL), SourceURL: strings.TrimSpace(body.SourceURL), Title: body.Title, Note: body.Note, Body: body.Body, Ctx: r.Context()})
 }
 func (s *Server) handleClipJSONImage(w http.ResponseWriter, r *http.Request, rawURL, sourceURL, title, note string) {
 	if strings.TrimSpace(rawURL) == "" {
-		writeBackendError(w, imageURLRejected("图片条目缺少图片地址"))
-		return
+		abortErr(imageURLRejected("图片条目缺少图片地址"))
 	}
-	if err := requireHTTPURL("source_url", sourceURL, false); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_parameter", err.Error())
-		return
-	}
-	if !s.ensureLibraryWritable(w) {
-		return
+	requireHTTPURLAbort("source_url", sourceURL, false)
+	status, err := callBackend(s, func(call *Call) (StatusPayload, error) { return s.backend.LibraryStatus(call) })
+	abortErr(err)
+	if info, bad := unwritableStatus[normalizeLibraryStatus(status.LibraryStatus)]; bad {
+		abort(info.status, info.code, "%s", info.msg)
 	}
 	dlCtx, cancelDL := context.WithTimeout(r.Context(), DefaultStorageDeadline)
 	image, err := s.fetcher.Fetch(dlCtx, rawURL, title, sourceURL)
 	cancelDL()
-	if err != nil {
-		writeBackendError(w, err)
-		return
-	}
+	abortErr(err)
 	reqCtx, cancelReq := context.WithTimeout(r.Context(), DefaultStorageDeadline)
 	defer cancelReq()
 	s.submitClip(w, reqCtx, ClipRequest{Kind: "image", URL: strings.TrimSpace(rawURL), SourceURL: strings.TrimSpace(sourceURL), Title: title, Note: note, FileName: image.FileName, ImageBytes: image.Bytes, Ctx: reqCtx})
-}
-func (s *Server) ensureLibraryWritable(w http.ResponseWriter) bool {
-	status, err := callBackend(s, func(call *Call) (StatusPayload, error) { return s.backend.LibraryStatus(call) })
-	if err != nil {
-		writeBackendError(w, err)
-		return false
-	}
-	if info, bad := unwritableStatus[normalizeLibraryStatus(status.LibraryStatus)]; bad {
-		writeError(w, info.status, info.code, info.msg)
-		return false
-	}
-	return true
 }
 func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
 	storageCtx, cancel := context.WithTimeout(r.Context(), DefaultStorageDeadline)
@@ -1105,80 +999,43 @@ func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, s.opts.MaxMultipartBytes)
 	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", fmt.Sprintf("请求体超过 %d 字节上限", s.opts.MaxMultipartBytes))
-		} else {
-			writeError(w, http.StatusBadRequest, "invalid_body", "请求体不是合法的 multipart/form-data")
-		}
-		return
+		abortIf(errors.As(err, &maxErr), http.StatusRequestEntityTooLarge, "payload_too_large", "请求体超过 %d 字节上限", s.opts.MaxMultipartBytes)
+		abort(http.StatusBadRequest, "invalid_body", "请求体不是合法的 multipart/form-data")
 	}
 	if r.MultipartForm != nil {
 		defer func() { _ = r.MultipartForm.RemoveAll() }()
 	}
-	if strings.ToLower(strings.TrimSpace(r.FormValue("kind"))) != "image" {
-		writeError(w, http.StatusBadRequest, "invalid_parameter", "multipart 收容只接受 kind=image")
-		return
-	}
+	abortIf(strings.ToLower(strings.TrimSpace(r.FormValue("kind"))) != "image", http.StatusBadRequest, "invalid_parameter", "multipart 收容只接受 kind=image")
 	file, header, err := r.FormFile("file")
-	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "image_bytes_required", "图片条目缺少 file 字段里的图片字节")
-		return
-	}
+	abortIf(err != nil, http.StatusUnprocessableEntity, "image_bytes_required", "图片条目缺少 file 字段里的图片字节")
 	defer file.Close()
-	if header != nil && header.Size > s.opts.MaxImageBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", fmt.Sprintf("图片超过 %d 字节上限", s.opts.MaxImageBytes))
-		return
-	}
+	abortIf(header != nil && header.Size > s.opts.MaxImageBytes, http.StatusRequestEntityTooLarge, "payload_too_large", "图片超过 %d 字节上限", s.opts.MaxImageBytes)
 	data, err := io.ReadAll(io.LimitReader(file, s.opts.MaxImageBytes+1))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_body", "读取上传图片失败")
-		return
-	}
-	if int64(len(data)) > s.opts.MaxImageBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", fmt.Sprintf("图片超过 %d 字节上限", s.opts.MaxImageBytes))
-		return
-	}
-	if len(data) == 0 {
-		writeError(w, http.StatusUnprocessableEntity, "image_bytes_required", "上传的图片内容为空")
-		return
-	}
+	abortIf(err != nil, http.StatusBadRequest, "invalid_body", "读取上传图片失败")
+	abortIf(int64(len(data)) > s.opts.MaxImageBytes, http.StatusRequestEntityTooLarge, "payload_too_large", "图片超过 %d 字节上限", s.opts.MaxImageBytes)
+	abortIf(len(data) == 0, http.StatusUnprocessableEntity, "image_bytes_required", "上传的图片内容为空")
 	fileName := r.FormValue("name")
 	if header != nil && strings.TrimSpace(header.Filename) != "" {
 		fileName = header.Filename
 	}
-	for _, field := range []string{"url", "source_url"} {
-		if err := requireHTTPURL(field, r.FormValue(field), false); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_parameter", err.Error())
-			return
-		}
-	}
+	requireHTTPURLAbort("url", r.FormValue("url"), false)
+	requireHTTPURLAbort("source_url", r.FormValue("source_url"), false)
 	s.submitClip(w, storageCtx, ClipRequest{Kind: "image", URL: strings.TrimSpace(r.FormValue("url")), SourceURL: strings.TrimSpace(r.FormValue("source_url")), Title: r.FormValue("title"), Note: r.FormValue("note"), FileName: fileName, ImageBytes: data, Ctx: storageCtx})
 }
 func (s *Server) handleXBookmarksCheck(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		TweetIDs []string `json:"tweet_ids"`
 	}
-	if !s.decodeJSONBody(w, r, &body) {
-		return
-	}
-	if len(body.TweetIDs) > MaxCheckTweetIDs {
-		writeError(w, http.StatusBadRequest, "too_many_tweet_ids", fmt.Sprintf("单次最多查询 %d 个推文 ID", MaxCheckTweetIDs))
-		return
-	}
+	s.decodeJSONBody(w, r, &body)
+	abortIf(len(body.TweetIDs) > MaxCheckTweetIDs, http.StatusBadRequest, "too_many_tweet_ids", "单次最多查询 %d 个推文 ID", MaxCheckTweetIDs)
 	ids := make([]string, 0, len(body.TweetIDs))
 	for _, raw := range body.TweetIDs {
 		id := strings.TrimSpace(raw)
-		if id == "" || len(id) > 32 || strings.Trim(id, "0123456789") != "" {
-			writeError(w, http.StatusBadRequest, "invalid_tweet_id", fmt.Sprintf("推文 ID 必须是纯数字字符串: %q", raw))
-			return
-		}
+		abortIf(id == "" || len(id) > 32 || strings.Trim(id, "0123456789") != "", http.StatusBadRequest, "invalid_tweet_id", "推文 ID 必须是纯数字字符串: %q", raw)
 		ids = append(ids, id)
 	}
 	existing, err := callBackend(s, func(call *Call) ([]string, error) { return s.backend.ExistingTweetIDs(call, ids) })
-	if err != nil {
-		writeBackendError(w, err)
-		return
-	}
+	abortErr(err)
 	if existing == nil {
 		existing = []string{}
 	}
@@ -1191,32 +1048,20 @@ func (s *Server) handleXBookmarksSync(w http.ResponseWriter, r *http.Request) {
 		Tags       []string   `json:"tags"`
 		Items      []SyncItem `json:"items"`
 	}
-	if !s.decodeJSONBody(w, r, &body) {
-		return
-	}
-	if strings.TrimSpace(body.Source) != "x_bookmark" {
-		writeError(w, http.StatusBadRequest, "invalid_source", "source 只能是 x_bookmark")
-		return
-	}
-	if len(body.Items) > MaxSyncItems {
-		writeError(w, http.StatusRequestEntityTooLarge, "too_many_items", fmt.Sprintf("单批最多同步 %d 条", MaxSyncItems))
-		return
-	}
+	s.decodeJSONBody(w, r, &body)
+	abortIf(strings.TrimSpace(body.Source) != "x_bookmark", http.StatusBadRequest, "invalid_source", "source 只能是 x_bookmark")
+	abortIf(len(body.Items) > MaxSyncItems, http.StatusRequestEntityTooLarge, "too_many_items", "单批最多同步 %d 条", MaxSyncItems)
 	for i := range body.Items {
 		body.Items[i].PrepareError = prepareSyncItem(&body.Items[i], s.opts.MaxImageBytes)
 	}
 	deadline := s.now().Add(s.opts.SyncDeadline)
 	deadlineCtx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
-	if err := s.fillSyncImages(deadlineCtx, deadline, body.Items); err != nil {
-		writeBackendError(w, err)
-		return
-	}
+	abortErr(s.fillSyncImages(deadlineCtx, deadline, body.Items))
 	wait := min(time.Until(deadline), s.opts.CallTimeout)
 	if !s.now().Before(deadline) || wait <= 0 {
-		res := SyncResult{Errors: []ItemError{}}
+		res := SyncResult{Errors: make([]ItemError, 0, len(body.Items)), Failed: len(body.Items)}
 		for _, it := range body.Items {
-			res.Failed++
 			res.Errors = append(res.Errors, ItemError{ExternalID: it.ExternalID, Message: cmp.Or(it.PrepareError, syncDeadlineMessage)})
 		}
 		writeJSON(w, http.StatusOK, res)
@@ -1225,10 +1070,7 @@ func (s *Server) handleXBookmarksSync(w http.ResponseWriter, r *http.Request) {
 	result, err := callBackendContext(s, deadlineCtx, wait, func(call *Call) (SyncResult, error) {
 		return s.backend.SyncBookmarks(call, SyncBatch{Source: "x_bookmark", FolderName: body.FolderName, Tags: body.Tags, Items: body.Items, Ctx: deadlineCtx})
 	})
-	if err != nil {
-		writeBackendError(w, err)
-		return
-	}
+	abortErr(err)
 	if result.Errors == nil {
 		result.Errors = []ItemError{}
 	}
@@ -1275,16 +1117,11 @@ func (s *Server) fillSyncImages(ctx context.Context, deadline time.Time, items [
 		return err
 	}
 	if len(existing) > 0 {
-		skip, kept := make(map[string]bool, len(existing)), todo[:0]
+		skip := make(map[string]bool, len(existing))
 		for _, id := range existing {
 			skip[id] = true
 		}
-		for _, one := range todo {
-			if !skip[items[one.index].ExternalID] {
-				kept = append(kept, one)
-			}
-		}
-		todo = kept
+		todo = slices.DeleteFunc(todo, func(one target) bool { return skip[items[one.index].ExternalID] })
 	}
 	if len(todo) == 0 {
 		return nil
@@ -1343,9 +1180,7 @@ func prepareSyncItem(item *SyncItem, maxImageBytes int64) string {
 		return "external_id 含空白或控制字符，已跳过"
 	}
 	item.ExternalID = id
-	switch strings.ToLower(strings.TrimSpace(item.Kind)) {
-	case "image", "link", "note":
-	default:
+	if !slices.Contains([]string{"image", "link", "note"}, strings.ToLower(strings.TrimSpace(item.Kind))) {
 		return fmt.Sprintf("不支持的条目类型: %q，已跳过", item.Kind)
 	}
 	if item.Image == nil || item.Image.DataBase64 == "" {
@@ -1368,16 +1203,12 @@ func prepareSyncItem(item *SyncItem, maxImageBytes int64) string {
 	item.ImageBytes, item.Image.DataBase64 = data, ""
 	return ""
 }
-func requireHTTPURL(field, raw string, required bool) error {
+func requireHTTPURLAbort(field, raw string, required bool) {
 	t := strings.TrimSpace(raw)
 	if t == "" {
-		if required {
-			return fmt.Errorf("缺少 %s", field)
-		}
-		return nil
+		abortIf(required, http.StatusBadRequest, "invalid_parameter", "缺少 %s", field)
+		return
 	}
-	if u, err := url.Parse(t); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("%s 必须是以 http:// 或 https:// 开头的网页地址（不接受本地路径或其他协议）", field)
-	}
-	return nil
+	u, err := url.Parse(t)
+	abortIf(err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "", http.StatusBadRequest, "invalid_parameter", "%s 必须是以 http:// 或 https:// 开头的网页地址（不接受本地路径或其他协议）", field)
 }

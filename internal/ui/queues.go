@@ -18,21 +18,80 @@ import (
 	"time"
 )
 
-const workerMaxConcurrency, embeddingMaxConcurrency = 2, 2
+const (
+	workerMaxConcurrency, embeddingMaxConcurrency, maxMountWatchers, mountWatchMaxEntries = 2, 2, 8, 2000
+	mountWatchDebounce, docWatchDebounce, selfSaveEchoWindow, focusScanMinInterval        = 300 * time.Millisecond, 200 * time.Millisecond, 500 * time.Millisecond, 5 * time.Second
+)
 
-// queueNotifyCoalesceInterval 合并高频后台队列（thumb/ocr/visual/ai:summary）完成通知，避免 10k 素材逐条刷爆前端。
-var queueNotifyCoalesceInterval = 600 * time.Millisecond
+var (
+	queueNotifyCoalesceInterval = 600 * time.Millisecond
+	aiInteractiveCooldown       = 1500 * time.Millisecond
+	queueNotifyEmitHook         func(a *AppController, reason string, invalidateNotch bool)
+)
 
-// aiInteractiveCooldown 交互式 AI 动作结束后延迟恢复后台 AI 摘要队列，避免刚总结完就抢占主线程与本地模型。
-var aiInteractiveCooldown = 1500 * time.Millisecond
-var queueNotifyEmitHook func(a *AppController, reason string, invalidateNotch bool)
-
-type queueNotifySlot struct {
-	lastEmit        time.Time
-	pending         bool
-	invalidateNotch bool
-	timer           *time.Timer
-}
+type (
+	queueNotifySlot struct {
+		lastEmit                 time.Time
+		pending, invalidateNotch bool
+		timer                    *time.Timer
+	}
+	ocrQueueBackend interface {
+		NextOCRJob() (core.OCRJob, bool, error)
+		CompleteOCR(core.OCRJob, ocrhelper.OCRHelperResult, error) error
+		OCRContext() (context.Context, context.CancelFunc)
+		ResetInterruptedOCR() error
+	}
+	thumbQueueBackend interface {
+		NextThumbJob() (core.ThumbJob, bool, error)
+		CompleteThumb(core.ThumbJob, ocrhelper.OCRHelperResult, error) error
+		ThumbContext() (context.Context, context.CancelFunc)
+		RunThumbJob(context.Context, core.ThumbJob) (ocrhelper.OCRHelperResult, error)
+		ResetInterruptedThumb() error
+		RepairMissingThumbs() (int, error)
+	}
+	aiSummaryQueueBackend interface {
+		NextAISummaryJob() (core.AISummaryJob, bool, error)
+		RunAISummaryJob(context.Context, core.AISummaryJob) (string, error)
+		CompleteAISummary(core.AISummaryJob, string, error) error
+		AISummaryContext() (context.Context, context.CancelFunc)
+		ResetInterruptedAISummary() error
+	}
+	aiSummaryFullQueueBackend interface {
+		RunAISummaryJobFull(context.Context, core.AISummaryJob) (ai.AISummaryOutput, error)
+		CompleteAISummaryOutput(core.AISummaryJob, ai.AISummaryOutput, error) error
+	}
+	embeddingQueueBackend interface {
+		NextEmbeddingJob() (core.EmbeddingJob, bool, error)
+		RunEmbeddingJob(context.Context, core.EmbeddingJob) ([]float32, string, error)
+		CompleteEmbedding(core.EmbeddingJob, []float32, string, error) error
+		EmbeddingContext() (context.Context, context.CancelFunc)
+	}
+	ocrClientProvider  interface{ OCRClient() ocrhelper.OCRClient }
+	defaultOCRClient   struct{}
+	embeddingRunOutput struct {
+		vec            []float32
+		actualModelKey string
+	}
+	asyncQueueSpec[J, R any] struct {
+		limit                                          int
+		running                                        *int
+		dispatch                                       func(func())
+		next                                           func() (J, bool, error)
+		onNextErr                                      func(error)
+		onEmpty, onClaimed                             func()
+		newCtx                                         func() (context.Context, context.CancelFunc)
+		run                                            func(context.Context, J) (R, error)
+		complete                                       func(J, R, error)
+		singleRun, flushOnEmpty, notifyOnDone, doNotch bool
+		reason                                         string
+	}
+	mountWatcherEntry struct {
+		uid, root string
+		ctx       context.Context
+		cancel    context.CancelFunc
+		watcher   *mygo.FileWatcher
+	}
+)
 
 func (a *AppController) scheduleQueueNotify(reason string, dispatch func(func()), invalidateNotch bool) {
 	if a == nil || a.quitting {
@@ -43,57 +102,42 @@ func (a *AppController) scheduleQueueNotify(reason string, dispatch func(func())
 		a.emitQueueNotify(reason, invalidateNotch)
 		return
 	}
-	a.queueNotifyMu.Lock()
-	when(a.queueNotifySlots == nil, func() { a.queueNotifySlots = make(map[string]*queueNotifySlot, 4) })
-	slot, ok := a.queueNotifySlots[reason]
-	if !ok {
-		slot = &queueNotifySlot{}
-		a.queueNotifySlots[reason] = slot
-	}
-	now := time.Now()
-	elapsed := now.Sub(slot.lastEmit)
-	if !slot.pending && (slot.lastEmit.IsZero() || elapsed >= interval) {
-		slot.lastEmit = now
-		a.queueNotifyMu.Unlock()
-		a.emitQueueNotify(reason, invalidateNotch)
-		return
-	}
-	slot.pending = true
-	slot.invalidateNotch = slot.invalidateNotch || invalidateNotch
-	if slot.timer == nil {
-		delay := interval - elapsed
-		when(delay < 10*time.Millisecond, func() { delay = interval })
-		slot.timer = time.AfterFunc(delay, func() {
-			a.runOnMainSafe(dispatch, func() { a.flushQueueNotify(reason) })
+	emitNow := lockGet(&a.queueNotifyMu, func() bool {
+		when(a.queueNotifySlots == nil, func() { a.queueNotifySlots = make(map[string]*queueNotifySlot, 4) })
+		slot := a.queueNotifySlots[reason]
+		when(slot == nil, func() { slot = &queueNotifySlot{}; a.queueNotifySlots[reason] = slot })
+		now, elapsed := time.Now(), time.Since(slot.lastEmit)
+		if !slot.pending && (slot.lastEmit.IsZero() || elapsed >= interval) {
+			slot.lastEmit = now
+			return true
+		}
+		slot.pending, slot.invalidateNotch = true, slot.invalidateNotch || invalidateNotch
+		when(slot.timer == nil, func() {
+			delay := pick(interval-elapsed < 10*time.Millisecond, interval, interval-elapsed)
+			slot.timer = time.AfterFunc(delay, func() { a.runOnMainSafe(dispatch, func() { a.flushQueueNotify(reason) }) })
 		})
-	}
-	a.queueNotifyMu.Unlock()
+		return false
+	})
+	when(emitNow, func() { a.emitQueueNotify(reason, invalidateNotch) })
 }
 func (a *AppController) flushQueueNotify(reason string) {
 	if a == nil {
 		return
 	}
-	a.queueNotifyMu.Lock()
-	slot := a.queueNotifySlots[reason]
-	if slot == nil {
-		a.queueNotifyMu.Unlock()
-		return
-	}
-	if slot.timer != nil {
-		slot.timer.Stop()
-		slot.timer = nil
-	}
-	if !slot.pending || a.quitting {
-		slot.pending, slot.invalidateNotch = false, false
-		a.queueNotifyMu.Unlock()
-		return
-	}
-	slot.pending = false
-	doNotch := slot.invalidateNotch
-	slot.invalidateNotch = false
-	slot.lastEmit = time.Now()
-	a.queueNotifyMu.Unlock()
-	a.emitQueueNotify(reason, doNotch)
+	doNotch, emit := false, false
+	withLock(&a.queueNotifyMu, func() {
+		slot := a.queueNotifySlots[reason]
+		if slot == nil {
+			return
+		}
+		when(slot.timer != nil, func() { slot.timer.Stop(); slot.timer = nil })
+		if !slot.pending || a.quitting {
+			slot.pending, slot.invalidateNotch = false, false
+			return
+		}
+		doNotch, emit, slot.pending, slot.invalidateNotch, slot.lastEmit = slot.invalidateNotch, true, false, false, time.Now()
+	})
+	when(emit, func() { a.emitQueueNotify(reason, doNotch) })
 }
 func (a *AppController) emitQueueNotify(reason string, invalidateNotch bool) {
 	if queueNotifyEmitHook != nil {
@@ -101,60 +145,8 @@ func (a *AppController) emitQueueNotify(reason string, invalidateNotch bool) {
 		return
 	}
 	a.notifyVueStateChanged(reason)
-	when(invalidateNotch, func() { a.invalidateNotch() })
+	when(invalidateNotch, a.invalidateNotch)
 }
-
-type ocrQueueBackend interface {
-	NextOCRJob() (core.OCRJob, bool, error)
-	CompleteOCR(core.OCRJob, ocrhelper.OCRHelperResult, error) error
-	OCRContext() (context.Context, context.CancelFunc)
-	ResetInterruptedOCR() error
-}
-type thumbQueueBackend interface {
-	NextThumbJob() (core.ThumbJob, bool, error)
-	CompleteThumb(core.ThumbJob, ocrhelper.OCRHelperResult, error) error
-	ThumbContext() (context.Context, context.CancelFunc)
-	RunThumbJob(context.Context, core.ThumbJob) (ocrhelper.OCRHelperResult, error)
-	ResetInterruptedThumb() error
-	RepairMissingThumbs() (int, error)
-}
-type aiSummaryQueueBackend interface {
-	NextAISummaryJob() (core.AISummaryJob, bool, error)
-	RunAISummaryJob(context.Context, core.AISummaryJob) (string, error)
-	CompleteAISummary(core.AISummaryJob, string, error) error
-	AISummaryContext() (context.Context, context.CancelFunc)
-	ResetInterruptedAISummary() error
-}
-type aiSummaryFullQueueBackend interface {
-	RunAISummaryJobFull(context.Context, core.AISummaryJob) (ai.AISummaryOutput, error)
-	CompleteAISummaryOutput(core.AISummaryJob, ai.AISummaryOutput, error) error
-}
-type embeddingQueueBackend interface {
-	NextEmbeddingJob() (core.EmbeddingJob, bool, error)
-	RunEmbeddingJob(context.Context, core.EmbeddingJob) ([]float32, string, error)
-	CompleteEmbedding(core.EmbeddingJob, []float32, string, error) error
-	EmbeddingContext() (context.Context, context.CancelFunc)
-}
-type ocrClientProvider interface{ OCRClient() ocrhelper.OCRClient }
-type defaultOCRClient struct{}
-type embeddingRunOutput struct {
-	vec            []float32
-	actualModelKey string
-}
-type asyncQueueSpec[J, R any] struct {
-	limit     int
-	running   *int
-	dispatch  func(func())
-	next      func() (J, bool, error)
-	onNextErr func(error)
-	onEmpty   func()
-	onClaimed func()
-	newCtx    func() (context.Context, context.CancelFunc)
-	run       func(context.Context, J) (R, error)
-	complete  func(J, R, error)
-	singleRun bool
-}
-
 func (defaultOCRClient) Run(ctx context.Context, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
 	binPath, err := ocrhelper.ResolveOCRHelperPath()
 	if err != nil {
@@ -170,6 +162,7 @@ func pumpAsyncQueue[J, R any](a *AppController, s asyncQueueSpec[J, R]) {
 			return
 		}
 		if !ok {
+			when(s.flushOnEmpty && *s.running == 0, func() { a.flushQueueNotify(s.reason) })
 			callIf(s.onEmpty)
 			return
 		}
@@ -182,7 +175,10 @@ func pumpAsyncQueue[J, R any](a *AppController, s asyncQueueSpec[J, R]) {
 			res, runErr := s.run(ctx, job)
 			a.runOnMainSafe(s.dispatch, func() {
 				*s.running = max(0, *s.running-1)
-				when(!a.quitting, func() { s.complete(job, res, runErr) })
+				when(!a.quitting, func() {
+					s.complete(job, res, runErr)
+					when(s.notifyOnDone, func() { a.scheduleQueueNotify(s.reason, s.dispatch, s.doNotch) })
+				})
 			})
 		}(job)
 		if s.singleRun {
@@ -209,13 +205,7 @@ func (a *AppController) runOnMainSafe(custom func(func()), fn func()) {
 }
 func resolveQueueBackend[T comparable](override T, store *core.LibraryStore, as T) T {
 	var zero T
-	if override != zero {
-		return override
-	}
-	if store == nil {
-		return zero
-	}
-	return as
+	return pick(override != zero, override, pick(store == nil, zero, as))
 }
 func (a *AppController) ocrQueue() ocrQueueBackend {
 	return resolveQueueBackend[ocrQueueBackend](a.ocrQueueOverride, a.store, a.store)
@@ -247,10 +237,8 @@ func (a *AppController) closeOCRPool() {
 	}
 }
 func (a *AppController) resolveOCRClient() ocrhelper.OCRClient {
-	if p, ok := a.ocrQueue().(ocrClientProvider); ok {
-		if c := p.OCRClient(); c != nil {
-			return c
-		}
+	if p, ok := a.ocrQueue().(ocrClientProvider); ok && p.OCRClient() != nil {
+		return p.OCRClient()
 	}
 	if pool := a.ensureOCRPool(); pool != nil {
 		return pool
@@ -264,8 +252,7 @@ func (a *AppController) pumpOCR() {
 	}
 	client := a.resolveOCRClient()
 	pumpAsyncQueue(a, asyncQueueSpec[core.OCRJob, ocrhelper.OCRHelperResult]{
-		limit: workerMaxConcurrency, running: &a.ocrRunning, dispatch: a.ocrDispatch, next: q.NextOCRJob, newCtx: q.OCRContext,
-		onEmpty: func() { when(a.ocrRunning == 0, func() { a.flushQueueNotify("ocr") }) },
+		limit: workerMaxConcurrency, running: &a.ocrRunning, dispatch: a.ocrDispatch, next: q.NextOCRJob, newCtx: q.OCRContext, flushOnEmpty: true, notifyOnDone: true, doNotch: true, reason: "ocr",
 		run: func(ctx context.Context, job core.OCRJob) (ocrhelper.OCRHelperResult, error) {
 			return client.Run(ctx, ocrhelper.OCRRequest{Op: ocrhelper.OCROpOCR, Path: job.AbsolutePath})
 		},
@@ -273,7 +260,6 @@ func (a *AppController) pumpOCR() {
 			if err := q.CompleteOCR(job, res, runErr); err != nil {
 				log.Printf("assetry/ocr: 写入结果失败(%s): %v", job.ItemID, err)
 			}
-			a.scheduleQueueNotify("ocr", a.ocrDispatch, true)
 			a.pumpOCR()
 			a.pumpEmbeddings()
 		},
@@ -286,8 +272,7 @@ func (a *AppController) pumpThumb() {
 	}
 	a.ensureOCRPool()
 	pumpAsyncQueue(a, asyncQueueSpec[core.ThumbJob, ocrhelper.OCRHelperResult]{
-		limit: workerMaxConcurrency, running: &a.thumbRunning, dispatch: a.thumbDispatch, next: q.NextThumbJob, newCtx: q.ThumbContext, run: q.RunThumbJob,
-		onEmpty: func() { when(a.thumbRunning == 0, func() { a.flushQueueNotify("thumb") }) },
+		limit: workerMaxConcurrency, running: &a.thumbRunning, dispatch: a.thumbDispatch, next: q.NextThumbJob, newCtx: q.ThumbContext, run: q.RunThumbJob, flushOnEmpty: true, notifyOnDone: true, doNotch: true, reason: "thumb",
 		complete: func(job core.ThumbJob, res ocrhelper.OCRHelperResult, runErr error) {
 			if err := q.CompleteThumb(job, res, runErr); err != nil {
 				log.Printf("assetry/thumb: 写入结果失败(%s): %v", job.ItemID, err)
@@ -295,7 +280,6 @@ func (a *AppController) pumpThumb() {
 				a.bitmaps.evict(job.OutPath)
 				a.bitmaps.evict(strings.TrimSuffix(job.OutPath, ".tmp"))
 			}
-			a.scheduleQueueNotify("thumb", a.thumbDispatch, true)
 			a.pumpThumb()
 			when(runErr == nil, a.pumpVisual)
 		},
@@ -304,12 +288,9 @@ func (a *AppController) pumpThumb() {
 func (a *AppController) beginInteractiveAILocal() {
 	a.aiInteractiveLocal.Add(1)
 	a.aiInteractiveCooldownUntil.Store(0)
-	a.aiInteractiveCooldownMu.Lock()
-	if a.aiInteractiveCooldownTimer != nil {
-		a.aiInteractiveCooldownTimer.Stop()
-		a.aiInteractiveCooldownTimer = nil
-	}
-	a.aiInteractiveCooldownMu.Unlock()
+	withLock(&a.aiInteractiveCooldownMu, func() {
+		when(a.aiInteractiveCooldownTimer != nil, func() { a.aiInteractiveCooldownTimer.Stop(); a.aiInteractiveCooldownTimer = nil })
+	})
 }
 func (a *AppController) interactiveAILocalActive() bool { return a.aiInteractiveLocal.Load() > 0 }
 func (a *AppController) interactiveAICooldownActive() bool {
@@ -329,16 +310,14 @@ func (a *AppController) endInteractiveAILocal() {
 	}
 	deadline := time.Now().Add(cooldown).UnixNano()
 	a.aiInteractiveCooldownUntil.Store(deadline)
-	a.aiInteractiveCooldownMu.Lock()
-	when(a.aiInteractiveCooldownTimer != nil, func() { a.aiInteractiveCooldownTimer.Stop() })
-	a.aiInteractiveCooldownTimer = time.AfterFunc(cooldown, func() {
-		a.aiInteractiveCooldownMu.Lock()
-		a.aiInteractiveCooldownTimer = nil
-		a.aiInteractiveCooldownMu.Unlock()
-		when(a.aiInteractiveCooldownUntil.Load() == deadline, func() { a.aiInteractiveCooldownUntil.Store(0) })
-		a.runOnMainSafe(a.aiSummaryDispatch, a.pumpAISummary)
+	withLock(&a.aiInteractiveCooldownMu, func() {
+		when(a.aiInteractiveCooldownTimer != nil, func() { a.aiInteractiveCooldownTimer.Stop() })
+		a.aiInteractiveCooldownTimer = time.AfterFunc(cooldown, func() {
+			withLock(&a.aiInteractiveCooldownMu, func() { a.aiInteractiveCooldownTimer = nil })
+			when(a.aiInteractiveCooldownUntil.Load() == deadline, func() { a.aiInteractiveCooldownUntil.Store(0) })
+			a.runOnMainSafe(a.aiSummaryDispatch, a.pumpAISummary)
+		})
 	})
-	a.aiInteractiveCooldownMu.Unlock()
 }
 func (a *AppController) pumpAISummary() {
 	q := a.aiSummaryQueue()
@@ -346,8 +325,7 @@ func (a *AppController) pumpAISummary() {
 		return
 	}
 	pumpAsyncQueue(a, asyncQueueSpec[core.AISummaryJob, func() error]{
-		limit: workerMaxConcurrency, running: &a.aiSummaryRunning, dispatch: a.aiSummaryDispatch, next: q.NextAISummaryJob, newCtx: q.AISummaryContext,
-		onEmpty: func() { when(a.aiSummaryRunning == 0, func() { a.flushQueueNotify("ai:summary") }) },
+		limit: workerMaxConcurrency, running: &a.aiSummaryRunning, dispatch: a.aiSummaryDispatch, next: q.NextAISummaryJob, newCtx: q.AISummaryContext, flushOnEmpty: true, notifyOnDone: true, reason: "ai:summary",
 		run: func(ctx context.Context, job core.AISummaryJob) (func() error, error) {
 			if fq, ok := q.(aiSummaryFullQueueBackend); ok {
 				out, err := fq.RunAISummaryJobFull(ctx, job)
@@ -362,7 +340,6 @@ func (a *AppController) pumpAISummary() {
 					log.Printf("assetry/ai: 回写摘要失败(%s): %v", job.GroupKey, err)
 				}
 			}
-			a.scheduleQueueNotify("ai:summary", a.aiSummaryDispatch, false)
 			a.pumpAISummary()
 		},
 	})
@@ -381,10 +358,7 @@ func (a *AppController) paceGate() (bool, time.Duration) {
 	if d.PauseBackground {
 		return true, 0
 	}
-	if d.Level == pace.LevelReduced {
-		return false, time.Duration(float64(posOr(a.paceDelayUnit, time.Second)) * d.IntervalMultiplier)
-	}
-	return false, 0
+	return false, pick(d.Level == pace.LevelReduced, time.Duration(float64(posOr(a.paceDelayUnit, time.Second))*d.IntervalMultiplier), time.Duration(0))
 }
 func (a *AppController) paceAllowsPump() bool {
 	paused, delay := a.paceGate()
@@ -433,9 +407,8 @@ func (a *AppController) pumpVisual() {
 		return
 	}
 	pumpAsyncQueue(a, asyncQueueSpec[core.VisualJob, core.VisualInfo]{
-		limit: 1, running: &a.visualRunning, singleRun: true, next: a.store.NextVisualBackfillJob, run: a.store.RunVisualJob,
+		limit: 1, running: &a.visualRunning, singleRun: true, next: a.store.NextVisualBackfillJob, run: a.store.RunVisualJob, flushOnEmpty: true, reason: "visual",
 		onNextErr: func(err error) { log.Printf("assetry/visual: 领取补齐任务失败: %v", err) },
-		onEmpty:   func() { when(a.visualRunning == 0, func() { a.flushQueueNotify("visual") }) },
 		complete: func(job core.VisualJob, info core.VisualInfo, runErr error) {
 			if err := a.store.CompleteVisual(job, info, runErr); err != nil {
 				log.Printf("assetry/visual: 回写视觉派生失败(%s): %v", job.ItemID, err)
@@ -460,7 +433,7 @@ func (a *AppController) pumpEmbeddings() {
 		onClaimed: func() { a.embeddingDrainedNotified = false },
 		run: func(ctx context.Context, job core.EmbeddingJob) (embeddingRunOutput, error) {
 			vec, mk, err := q.RunEmbeddingJob(ctx, job)
-			return embeddingRunOutput{vec: vec, actualModelKey: mk}, err
+			return embeddingRunOutput{vec, mk}, err
 		},
 		complete: func(job core.EmbeddingJob, out embeddingRunOutput, runErr error) {
 			if err := q.CompleteEmbedding(job, out.vec, out.actualModelKey, runErr); err != nil {
@@ -470,21 +443,14 @@ func (a *AppController) pumpEmbeddings() {
 		},
 	})
 }
-
-const (
-	maxMountWatchers, mountWatchMaxEntries                   = 8, 2000
-	mountWatchDebounce, docWatchDebounce, selfSaveEchoWindow = 300 * time.Millisecond, 200 * time.Millisecond, 500 * time.Millisecond
-)
-
-type mountWatcherEntry struct {
-	uid, root string
-	ctx       context.Context
-	cancel    context.CancelFunc
-	watcher   *mygo.FileWatcher
-}
-
 func (a *AppController) watchFiles(ctx context.Context, p string, opts mygo.FileWatchOptions) (*mygo.FileWatcher, error) {
 	return pick(a.watchFilesFn != nil, a.watchFilesFn, mygo.WatchFiles)(ctx, p, opts)
+}
+func closeMountWatchers(entries []*mountWatcherEntry) {
+	for _, e := range entries {
+		e.cancel()
+		_ = e.watcher.Close()
+	}
 }
 func (a *AppController) syncMountWatchers() {
 	if a == nil || a.store == nil || !a.store.IsHubMode() || a.quittingAtomic.Load() {
@@ -496,10 +462,9 @@ func (a *AppController) syncMountWatchers() {
 		if len(order) >= maxMountWatchers {
 			break
 		}
-		if m.State != model.MountStateOnline || m.IsSystemHidden() || strings.TrimSpace(m.RootPath) == "" || !core.IsSmallTextMount(m, items) {
-			continue
+		if m.State == model.MountStateOnline && !m.IsSystemHidden() && strings.TrimSpace(m.RootPath) != "" && core.IsSmallTextMount(m, items) {
+			desired[m.UID], order = m, append(order, m.UID)
 		}
-		desired[m.UID], order = m, append(order, m.UID)
 	}
 	var stale []*mountWatcherEntry
 	withLock(&a.mountWatchMu, func() {
@@ -511,35 +476,25 @@ func (a *AppController) syncMountWatchers() {
 			}
 		}
 	})
-	for _, e := range stale {
-		e.cancel()
-		_ = e.watcher.Close()
-	}
+	closeMountWatchers(stale)
 	for _, uid := range order {
 		m := desired[uid]
 		if lockGet(&a.mountWatchMu, func() bool { _, ok := a.mountWatchers[uid]; return ok }) || a.quittingAtomic.Load() {
 			continue
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		watcher, err := a.watchFiles(ctx, m.RootPath, mygo.FileWatchOptions{
-			Recursive: true, Debounce: mountWatchDebounce, MaxEntries: mountWatchMaxEntries,
-			Ignore: func(relPath string, isDir bool) bool {
-				if idx := strings.LastIndex(relPath, "/"); idx >= 0 {
-					relPath = relPath[idx+1:]
-				}
-				return libfs.ShouldExcludeMountEntry(relPath, isDir, m.ExcludeRules)
-			},
-		})
+		watcher, err := a.watchFiles(ctx, m.RootPath, mygo.FileWatchOptions{Recursive: true, Debounce: mountWatchDebounce, MaxEntries: mountWatchMaxEntries, Ignore: func(relPath string, isDir bool) bool {
+			if idx := strings.LastIndex(relPath, "/"); idx >= 0 {
+				relPath = relPath[idx+1:]
+			}
+			return libfs.ShouldExcludeMountEntry(relPath, isDir, m.ExcludeRules)
+		}})
 		if err != nil {
 			cancel()
-			if errors.Is(err, mygo.ErrWatchLimit) {
-				log.Printf("assetry/watch: 挂载「%s」条目超过监听上限，已回退聚焦扫描", m.DisplayName)
-			} else {
-				log.Printf("assetry/watch: 挂载「%s」监听启动失败，已回退聚焦扫描：%v", m.DisplayName, err)
-			}
+			log.Printf(pick(errors.Is(err, mygo.ErrWatchLimit), "assetry/watch: 挂载「%s」条目超过监听上限，已回退聚焦扫描", "assetry/watch: 挂载「%s」监听启动失败，已回退聚焦扫描：%v"), pick(errors.Is(err, mygo.ErrWatchLimit), []any{m.DisplayName}, []any{m.DisplayName, err})...)
 			continue
 		}
-		entry := &mountWatcherEntry{uid: uid, root: m.RootPath, ctx: ctx, cancel: cancel, watcher: watcher}
+		entry := &mountWatcherEntry{uid, m.RootPath, ctx, cancel, watcher}
 		if !lockGet(&a.mountWatchMu, func() bool {
 			if a.quittingAtomic.Load() || a.mountWatchers[uid] != nil {
 				return false
@@ -572,18 +527,14 @@ func (a *AppController) monitorMountWatcher(entry *mountWatcherEntry) {
 	}
 }
 func (a *AppController) stopAllMountWatchers() {
-	entries := lockGet(&a.mountWatchMu, func() []*mountWatcherEntry {
+	closeMountWatchers(lockGet(&a.mountWatchMu, func() []*mountWatcherEntry {
 		out := make([]*mountWatcherEntry, 0, len(a.mountWatchers))
 		for _, e := range a.mountWatchers {
 			out = append(out, e)
 		}
 		clear(a.mountWatchers)
 		return out
-	})
-	for _, e := range entries {
-		e.cancel()
-		_ = e.watcher.Close()
-	}
+	}))
 }
 func (a *AppController) mountWatcherCount() int {
 	return lockGet(&a.mountWatchMu, func() int { return len(a.mountWatchers) })
@@ -619,10 +570,9 @@ func (a *AppController) monitorDocumentWatcher(itemID, absPath string, ctx conte
 		if info, err := os.Stat(absPath); err == nil {
 			mtimeNs = info.ModTime().UnixNano()
 		}
-		if a.isSelfSaveEcho(absPath, mtimeNs) {
-			continue
+		if !a.isSelfSaveEcho(absPath, mtimeNs) {
+			a.runOnMainSafe(a.watchDispatch, func() { a.notifyDocumentFileChanged(itemID, mtimeNs) })
 		}
-		a.runOnMainSafe(a.watchDispatch, func() { a.notifyDocumentFileChanged(itemID, mtimeNs) })
 	}
 }
 func (a *AppController) isSelfSaveEcho(absPath string, mtimeNs int64) bool {
@@ -640,25 +590,17 @@ func (a *AppController) notifyDocumentFileChanged(itemID string, mtimeNs int64) 
 	})
 }
 func (a *AppController) stopDocumentWatch() {
-	var (
-		w *mygo.FileWatcher
-		c context.CancelFunc
-	)
+	var w *mygo.FileWatcher
+	var c context.CancelFunc
 	withLock(&a.docWatchMu, func() {
 		w, c, a.docWatcher, a.docWatchCancel, a.docWatchItemID, a.docWatchPath = a.docWatcher, a.docWatchCancel, nil, nil, "", ""
 	})
-	when(c != nil, func() { c() })
+	callIf(c)
 	when(w != nil, func() { _ = w.Close() })
 }
 func (a *AppController) stopAllFileWatchers() { a.stopAllMountWatchers(); a.stopDocumentWatch() }
-
-const focusScanMinInterval = 5 * time.Second
-
 func (a *AppController) isMountActivelyWatched(uid, root string) bool {
-	if a == nil || uid == "" || root == "" {
-		return false
-	}
-	return lockGet(&a.mountWatchMu, func() bool { e := a.mountWatchers[uid]; return e != nil && e.root == root })
+	return a != nil && uid != "" && root != "" && lockGet(&a.mountWatchMu, func() bool { e := a.mountWatchers[uid]; return e != nil && e.root == root })
 }
 func (a *AppController) scanAllMountsAsync()       { a.scanMountsAsync(false) }
 func (a *AppController) scanUnwatchedMountsAsync() { a.scanMountsAsync(true) }

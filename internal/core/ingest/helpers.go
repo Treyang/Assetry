@@ -58,10 +58,7 @@ func ReadBodyForKind(kind model.AssetKind, p string) (string, error) {
 	}
 	defer f.Close()
 	const maxBody = 256 * 1024
-	limit := int64(maxBody + 4)
-	if kind == model.AssetKindWeb {
-		limit = 4 * 1024 * 1024
-	}
+	limit := int64(pick(kind == model.AssetKindWeb, 4*1024*1024, maxBody+4))
 	b, err := io.ReadAll(io.LimitReader(f, limit))
 	if err != nil {
 		return "", fmt.Errorf("读取文件失败: %w", err)
@@ -75,10 +72,7 @@ func BuildFileItemForKind(p, ext string, kind model.AssetKind, title string, siz
 	item := model.AssetItem{Title: title, Kind: kind, AspectRatio: 1.24, LocalFilePath: p, SizeBytes: size, Ext: ext, CreatedAt: now, UpdatedAt: now, OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, ThumbStatus: model.OCRStatusNotApplicable}
 	if kind == model.AssetKindImage {
 		aspect, w, h := ReadImageDimensions(p)
-		if aspect <= 0 {
-			aspect = 1.28
-		}
-		item.AspectRatio, item.PixelWidth, item.PixelHeight = aspect, w, h
+		item.AspectRatio, item.PixelWidth, item.PixelHeight = pick(aspect > 0, aspect, 1.28), w, h
 		item.OCR, item.ThumbStatus = model.OCRStatus{Kind: model.OCRStatusPending}, model.OCRStatusPending
 	}
 	return item
@@ -115,10 +109,7 @@ func NormalizeImageExt(providedExt string, data []byte) (string, bool) {
 	return "", false
 }
 func EffectiveExternalTags(itemTags, batchTags []string) []string {
-	if len(itemTags) > 0 {
-		return itemTags
-	}
-	return batchTags
+	return pick(len(itemTags) > 0, itemTags, batchTags)
 }
 func NormalizeExternalTags(tags []string) []string {
 	out, seen := make([]string, 0, min(len(tags), model.ExternalTagsMaxCount)), make(map[string]bool, len(tags))
@@ -176,9 +167,7 @@ func NormalizeExternalHTTPURL(raw string) (string, error) {
 func SanitizeExternalFileName(raw, ext string) string {
 	base := strings.TrimSpace(path.Base(strings.ReplaceAll(raw, "\\", "/")))
 	stem := strings.Trim(FilenameSafeText(strings.TrimSuffix(base, path.Ext(base))), " ._")
-	if stem == "" || stem == "." || stem == ".." {
-		stem = "外部图片"
-	}
+	stem = pick(stem == "" || stem == "." || stem == "..", "外部图片", stem)
 	return model.TruncateRunes(stem, 120) + ext
 }
 func ExternalMediaTotal(metaJSON string) int {
@@ -192,13 +181,8 @@ func ExternalMediaTotal(metaJSON string) int {
 }
 func ExternalXDefaultName(item model.ExternalSyncItem) string {
 	h := strings.TrimSpace(item.AuthorHandle)
-	if h == "" {
-		h = "x"
-	}
-	if item.TweetID != "" {
-		return fmt.Sprintf("X-%s-%s", h, item.TweetID)
-	}
-	return "X-" + h
+	h = pick(h == "", "x", h)
+	return pick(item.TweetID != "", fmt.Sprintf("X-%s-%s", h, item.TweetID), "X-"+h)
 }
 func ResolveXItemTitle(originalName string, item model.ExternalSyncItem, altText string) string {
 	cleaned := CleanExternalTitle(originalName)
@@ -216,11 +200,14 @@ func setNonEmpty(m map[string]any, pairs ...string) {
 		}
 	}
 }
+func setPosInt[T ~int | ~int64](m map[string]any, k string, v T) {
+	if v > 0 {
+		m[k] = v
+	}
+}
 func BuildXBookmarkMeta(item model.ExternalSyncItem, folderName, imageURL, altText string) map[string]any {
 	folder := strings.TrimSpace(item.FolderName)
-	if folder == "" {
-		folder = strings.TrimSpace(folderName)
-	}
+	folder = pick(folder == "", strings.TrimSpace(folderName), folder)
 	meta := map[string]any{"tweet_id": item.TweetID, "folder_name": folder}
 	if item.Text != "" {
 		meta["text"] = model.TruncateUTF8Bytes([]byte(item.Text), 8000)
@@ -246,23 +233,15 @@ func BuildXBookmarkMeta(item model.ExternalSyncItem, folderName, imageURL, altTe
 	if total <= 0 && item.MediaIndex != nil {
 		total = *item.MediaIndex + 1
 	}
-	if total > 0 {
-		meta["media_total"] = total
-	}
+	setPosInt(meta, "media_total", total)
 	if len(item.MediaItems) > 0 {
 		media := make([]map[string]any, 0, len(item.MediaItems))
 		for _, e := range item.MediaItems {
 			one := map[string]any{"type": e.Type}
 			setNonEmpty(one, "poster_url", e.PosterURL, "video_url", e.VideoURL)
-			if e.DurationMs > 0 {
-				one["duration_ms"] = e.DurationMs
-			}
-			if e.Width > 0 {
-				one["width"] = e.Width
-			}
-			if e.Height > 0 {
-				one["height"] = e.Height
-			}
+			setPosInt(one, "duration_ms", e.DurationMs)
+			setPosInt(one, "width", e.Width)
+			setPosInt(one, "height", e.Height)
 			media = append(media, one)
 		}
 		meta["media_items"] = media
@@ -281,11 +260,8 @@ func runExternalIngestPrepare(ctx context.Context, ticket *IngestTicket, prepare
 	if errors.As(err, &extErr) {
 		return nil, err
 	}
-	if errors.Is(err, ErrIngestStuck) {
-		return nil, model.ExternalErrorf(model.ExternalErrorDatabase, "%s", ErrIngestStuck.Error())
-	}
-	if errors.Is(err, ErrIngestCanceled) {
-		return nil, model.ExternalErrorf(model.ExternalErrorDatabase, "%s", err.Error())
+	if errors.Is(err, ErrIngestStuck) || errors.Is(err, ErrIngestCanceled) {
+		return nil, model.ExternalErrorf(model.ExternalErrorDatabase, "%s", pick(errors.Is(err, ErrIngestStuck), ErrIngestStuck.Error(), err.Error()))
 	}
 	return nil, err
 }
@@ -306,9 +282,7 @@ func prepareExternalImageBytes(ctx context.Context, ticket *IngestTicket, spec e
 		return nil, err
 	}
 	title := CleanExternalTitle(spec.Title)
-	if title == "" {
-		title = CleanExternalTitle(strings.TrimSuffix(name, filepath.Ext(name)))
-	}
+	title = pick(title == "", CleanExternalTitle(strings.TrimSuffix(name, filepath.Ext(name))), title)
 	item := BuildFileItemForKind(targetPath, spec.Ext, model.AssetKindImage, title, info.Size(), ticket.Now)
 	item.Note, item.SourceURL = spec.Note, spec.URLColumn
 	if len(spec.Tags) > 0 {
@@ -328,16 +302,23 @@ func prepareExternalImageBytes(ctx context.Context, ticket *IngestTicket, spec e
 	}
 	return &PreparedIngest{Ticket: ticket, Storage: "managed", RelativePath: relPath, TargetPath: targetPath, Record: rec, ExternalSource: spec.Source, ExternalID: spec.ExternalID, ExternalMetaJSON: metaJSON, IsExternal: true, Placed: true}, nil
 }
-func PrepareExternalImage(ctx context.Context, ticket *IngestTicket, in model.ExternalClipInput) (*PreparedIngest, error) {
+func validateExternalImage(ticket *IngestTicket, data []byte, fileName, missingMsg string) (string, error) {
 	if ticket == nil {
-		return nil, model.ExternalErrorf(model.ExternalErrorDatabase, "收容票据缺失，本次未写入")
+		return "", model.ExternalErrorf(model.ExternalErrorDatabase, "收容票据缺失，本次未写入")
 	}
-	if len(in.ImageBytes) == 0 {
-		return nil, model.ExternalErrorf(model.ExternalErrorImageBytesRequired, "图片条目缺少图片字节：请让扩展重新下载原图后再提交（桌面端不会自行下载图片）")
+	if len(data) == 0 {
+		return "", model.ExternalErrorf(model.ExternalErrorImageBytesRequired, "%s", missingMsg)
 	}
-	ext, ok := NormalizeImageExt(filepath.Ext(in.FileName), in.ImageBytes)
+	ext, ok := NormalizeImageExt(filepath.Ext(fileName), data)
 	if !ok {
-		return nil, model.ExternalErrorf(model.ExternalErrorInvalidInput, "图片格式无法识别（仅支持 PNG / JPEG / GIF / TIFF 数据）")
+		return "", model.ExternalErrorf(model.ExternalErrorInvalidInput, "图片格式无法识别（仅支持 PNG / JPEG / GIF / TIFF 数据）")
+	}
+	return ext, nil
+}
+func PrepareExternalImage(ctx context.Context, ticket *IngestTicket, in model.ExternalClipInput) (*PreparedIngest, error) {
+	ext, err := validateExternalImage(ticket, in.ImageBytes, in.FileName, "图片条目缺少图片字节：请让扩展重新下载原图后再提交（桌面端不会自行下载图片）")
+	if err != nil {
+		return nil, err
 	}
 	imageURL, err := NormalizeExternalHTTPURL(in.URL)
 	if err != nil {
@@ -347,26 +328,21 @@ func PrepareExternalImage(ctx context.Context, ticket *IngestTicket, in model.Ex
 	if err != nil {
 		return nil, err
 	}
-	urlCol := sourceURL
-	if urlCol == "" {
-		urlCol = imageURL
-	}
 	title := CleanExternalTitle(in.Title)
 	meta := map[string]any{"kind": "image", "url": imageURL, "source_url": sourceURL, "title": title}
 	return runExternalIngestPrepare(ctx, ticket, func(ioCtx context.Context) (*PreparedIngest, error) {
-		return prepareExternalImageBytes(ioCtx, ticket, externalImagePrepare{Bytes: in.ImageBytes, Ext: ext, RawName: SanitizeExternalFileName(in.FileName, ext), Title: title, Note: in.Note, URLColumn: urlCol, Source: model.ExternalSourceBrowserClip, Meta: meta})
+		return prepareExternalImageBytes(ioCtx, ticket, externalImagePrepare{Bytes: in.ImageBytes, Ext: ext, RawName: SanitizeExternalFileName(in.FileName, ext), Title: title, Note: in.Note, URLColumn: pick(sourceURL != "", sourceURL, imageURL), Source: model.ExternalSourceBrowserClip, Meta: meta})
 	})
 }
 func PrepareExternalSyncImage(ctx context.Context, ticket *IngestTicket, item model.ExternalSyncItem) (*PreparedIngest, error) {
-	if ticket == nil {
-		return nil, model.ExternalErrorf(model.ExternalErrorDatabase, "收容票据缺失，本次未写入")
+	var data []byte
+	var fileName, altText string
+	if item.Image != nil {
+		data, fileName, altText = item.Image.Bytes, item.Image.FileName, item.Image.AltText
 	}
-	if item.Image == nil || len(item.Image.Bytes) == 0 {
-		return nil, model.ExternalErrorf(model.ExternalErrorImageBytesRequired, "未收到图片字节（inline_omitted 或下载失败），已跳过该图，不建空卡")
-	}
-	ext, ok := NormalizeImageExt(filepath.Ext(item.Image.FileName), item.Image.Bytes)
-	if !ok {
-		return nil, model.ExternalErrorf(model.ExternalErrorInvalidInput, "图片格式无法识别（仅支持 PNG / JPEG / GIF / TIFF 数据）")
+	ext, err := validateExternalImage(ticket, data, fileName, "未收到图片字节（inline_omitted 或下载失败），已跳过该图，不建空卡")
+	if err != nil {
+		return nil, err
 	}
 	urlCol, err := NormalizeExternalHTTPURL(item.URL)
 	if err != nil {
@@ -374,21 +350,20 @@ func PrepareExternalSyncImage(ctx context.Context, ticket *IngestTicket, item mo
 	}
 	imageTitle := strings.TrimSuffix(CleanExternalTitle(item.Name), filepath.Ext(item.Name))
 	if imageTitle == "" || model.IsAutoGeneratedXTitle(item.Name) {
-		if s := model.GeneratedXPostTitle(item, item.Image.AltText); s != "" {
+		if s := model.GeneratedXPostTitle(item, altText); s != "" {
 			imageTitle = s
 		}
 	}
 	return runExternalIngestPrepare(ctx, ticket, func(ioCtx context.Context) (*PreparedIngest, error) {
-		return prepareExternalImageBytes(ioCtx, ticket, externalImagePrepare{Bytes: item.Image.Bytes, Ext: ext, RawName: SanitizeExternalFileName(item.Image.FileName, ext), Title: imageTitle, Note: item.Note, URLColumn: urlCol, Source: model.ExternalSourceXBookmark, ExternalID: strings.TrimSpace(item.ExternalID)})
+		return prepareExternalImageBytes(ioCtx, ticket, externalImagePrepare{Bytes: data, Ext: ext, RawName: SanitizeExternalFileName(fileName, ext), Title: imageTitle, Note: item.Note, URLColumn: urlCol, Source: model.ExternalSourceXBookmark, ExternalID: strings.TrimSpace(item.ExternalID)})
 	})
 }
 func buildExternalXRecordBase(item model.ExternalSyncItem, batch model.ExternalSyncBatch) (tweetURL, name, meta string, err error) {
 	if tweetURL, err = NormalizeExternalHTTPURL(item.URL); err != nil {
 		return "", "", "", err
 	}
-	if name = ResolveXItemTitle(item.Name, item, ""); name == "" {
-		name = ExternalXDefaultName(item)
-	}
+	name = ResolveXItemTitle(item.Name, item, "")
+	name = pick(name == "", ExternalXDefaultName(item), name)
 	meta, err = model.EncodeExternalMeta(BuildXBookmarkMeta(item, batch.FolderName, "", ""))
 	return tweetURL, name, meta, err
 }
@@ -397,18 +372,13 @@ func BuildExternalXLinkRecord(item model.ExternalSyncItem, batch model.ExternalS
 	if err != nil {
 		return ItemRecord{}, "", err
 	}
-	thumb := model.OCRStatusNotApplicable
-	if strings.TrimSpace(item.PosterURL) != "" || model.FirstMediaPosterURL(item.MediaItems) != "" {
-		thumb = model.OCRStatusPending
-	}
+	thumb := pick(strings.TrimSpace(item.PosterURL) != "" || model.FirstMediaPosterURL(item.MediaItems) != "", model.OCRStatusPending, model.OCRStatusNotApplicable)
 	asset := model.AssetItem{Title: name, Kind: model.AssetKindLink, Note: item.Note, Tags: tags, SourceURL: tweetURL, OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.38, CreatedAt: now, UpdatedAt: now, ThumbStatus: thumb, ExternalSource: source}
 	return ItemRecordFor(asset, "", "", name, "", nil, "", tweetURL, ""), meta, nil
 }
 func BuildExternalXNoteRecord(item model.ExternalSyncItem, batch model.ExternalSyncBatch, source string, tags []string, now time.Time) (ItemRecord, string, error) {
 	body := strings.TrimSpace(item.Note)
-	if body == "" {
-		body = strings.TrimSpace(item.Text)
-	}
+	body = pick(body == "", strings.TrimSpace(item.Text), body)
 	if body == "" {
 		return ItemRecord{}, "", errors.New("纯文字推文没有正文内容")
 	}
@@ -476,10 +446,7 @@ type IngestBatch struct {
 }
 
 func NewIngestBatch(ctx context.Context, fromNotch bool, total int) *IngestBatch {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	subCtx, cancel := context.WithCancel(ctx)
+	subCtx, cancel := context.WithCancel(ctxOrBG(ctx))
 	return &IngestBatch{ctx: subCtx, cancel: cancel, fromNotch: fromNotch, total: total}
 }
 func (b *IngestBatch) Ctx() context.Context {
@@ -502,12 +469,10 @@ func (b *IngestBatch) Cancel() {
 }
 func (b *IngestBatch) Canceled() bool { return b != nil && b.ctx != nil && b.ctx.Err() != nil }
 func (b *IngestBatch) record(field *int) {
-	if b != nil {
-		b.mu.Lock()
-		*field++
-		b.done++
-		b.mu.Unlock()
-	}
+	b.mu.Lock()
+	*field++
+	b.done++
+	b.mu.Unlock()
 }
 func (b *IngestBatch) RecordSubmitted() {
 	if b != nil {
@@ -547,10 +512,10 @@ type IngestJob struct {
 }
 
 func (j *IngestJob) Ctx() context.Context {
-	if j == nil || j.ctx == nil {
+	if j == nil {
 		return context.Background()
 	}
-	return j.ctx
+	return ctxOrBG(j.ctx)
 }
 
 type PreparedIngest struct {

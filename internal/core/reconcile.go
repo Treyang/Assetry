@@ -38,21 +38,16 @@ type reconcileRow struct {
 	missing                bool
 }
 
-func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
-	var result ReconcileResult
+func (s *LibraryStore) Reconcile() (result ReconcileResult, err error) {
+	defer catchErr(&err)
 	if s.hubMode {
-		if err := s.requireDBWritable("对账"); err != nil {
-			return result, err
-		}
+		check(s.requireDBWritable("对账"))
 		s.RefreshMountOnlineStates()
 		for _, m := range s.Mounts() {
 			if m.IsSystemHidden() || m.State != model.MountStateOnline {
 				continue
 			}
-			sub, err := s.ReconcileMount(m.UID)
-			if err != nil {
-				return result, err
-			}
+			sub := must(s.ReconcileMount(m.UID))
 			result.Added += sub.Added
 			result.Missing += sub.Missing
 			result.Restored += sub.Restored
@@ -63,42 +58,33 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 		}
 		ctx, cancel := dbCtx()
 		defer cancel()
-		if purged, err := s.purgeExpiredSoftDeletes(ctx); err == nil {
+		if purged, e := s.purgeExpiredSoftDeletes(ctx); e == nil {
 			result.Purged += purged
 		}
 		return result, nil
 	}
-	if s.CurrentLocation == nil {
-		return result, fmt.Errorf("尚未挂载资产库，无法对账")
-	}
+	guard(s.CurrentLocation == nil, "尚未挂载资产库，无法对账")
 	loc := *s.CurrentLocation
-	if rootInfo, err := os.Stat(loc.RootPath); err != nil || !rootInfo.IsDir() {
+	if rootInfo, e := os.Stat(loc.RootPath); e != nil || !rootInfo.IsDir() {
 		s.rotateIngestRuntime()
 		s.IsLibraryDisconnected, s.DisconnectedPathText = true, loc.RootPath
 		s.notifyMain(model.NoticeInfo, fmt.Sprintf("库目录「%s」不可达，已进入库离线只读态（记录原样保留，不标记缺失）", loc.DisplayName()))
 		return ReconcileResult{}, errLibraryOffline
 	}
-	if s.db == nil {
-		return result, fmt.Errorf("数据库连接未建立，无法对账")
-	}
+	guard(s.db == nil, "数据库连接未建立，无法对账")
 	wasDisconnected := s.IsLibraryDisconnected
 	s.IsLibraryDisconnected, s.DisconnectedPathText = false, ""
-	if s.IsLibraryReadOnly {
-		return result, fmt.Errorf("当前库处于只读保护模式，对账已跳过")
-	}
-	disks, err := scanLibraryFiles(loc)
-	if err != nil {
-		msg := fmt.Errorf("库扫描未完成，本次对账已中止（库内记录未做任何改动）: %w", err)
+	guard(s.IsLibraryReadOnly, "当前库处于只读保护模式，对账已跳过")
+	disks, e := scanLibraryFiles(loc)
+	if e != nil {
+		msg := fmt.Errorf("库扫描未完成，本次对账已中止（库内记录未做任何改动）: %w", e)
 		s.notifyMain(model.NoticeError, msg.Error())
 		return result, msg
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	ds := &dbStore{db: s.db}
-	rows, err := ds.reconcileRows(ctx)
-	if err != nil {
-		return result, err
-	}
+	rows := must(ds.reconcileRows(ctx))
 	nowMs, present, changed := s.nowFn().UnixMilli(), make(map[string]bool, len(disks)), false
 	var disappeared []reconcileRow
 	type rowSync struct {
@@ -120,9 +106,7 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 		if needRequeue := rowContentChanged(row, disk); row.missing || needRequeue {
 			plan := rowSync{row: row, disk: disk, restored: row.missing, requeue: needRequeue}
 			if needRequeue {
-				if plan.body, err = ingest.ReadBodyForKind(row.kind, disk.absPath); err != nil {
-					return result, fmt.Errorf("条目「%s」内容已变化但正文读取失败，本次对账已中止（未覆盖旧索引）: %w", row.name, err)
-				}
+				plan.body = mustWrap(ingest.ReadBodyForKind(row.kind, disk.absPath))("条目「%s」内容已变化但正文读取失败，本次对账已中止（未覆盖旧索引）", row.name)
 			}
 			plans = append(plans, plan)
 		} else if row.inode == 0 && disk.inode != 0 {
@@ -133,13 +117,9 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 		id := dbItemID(plan.row.id)
 		switch {
 		case plan.inodeBase:
-			if err := ds.reconcileSetInodeBaseline(ctx, plan.row.id, plan.disk); err != nil {
-				return result, err
-			}
+			check(ds.reconcileSetInodeBaseline(ctx, plan.row.id, plan.disk))
 		case plan.requeue:
-			if err := s.reconcileSyncStat(ctx, ds, plan.row, plan.disk, plan.body, nowMs); err != nil {
-				return result, err
-			}
+			check(s.reconcileSyncStat(ctx, ds, plan.row, plan.disk, plan.body, nowMs))
 			s.bumpItemRevision(id)
 			s.clearThumbAttempts(id)
 			if plan.restored {
@@ -149,9 +129,7 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 			}
 			changed = true
 		default:
-			if err := ds.reconcileRestoreOnly(ctx, plan.row.id, plan.disk, nowMs); err != nil {
-				return result, err
-			}
+			check(ds.reconcileRestoreOnly(ctx, plan.row.id, plan.disk, nowMs))
 			result.Restored, changed = result.Restored+1, true
 		}
 	}
@@ -178,41 +156,36 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 		}
 		if match >= 0 {
 			renamed[match] = true
-			if err := ds.reconcileRenameItem(ctx, disappeared[match], disk, nowMs); err != nil {
-				return result, err
-			}
+			check(ds.reconcileRenameItem(ctx, disappeared[match], disk, nowMs))
 			s.bumpItemRevision(dbItemID(disappeared[match].id))
 			result.Renamed, changed = result.Renamed+1, true
 			continue
 		}
-		if err := s.reconcileInsertItem(disk); errors.Is(err, errReconcileAlreadyIndexed) {
+		if e := s.reconcileInsertItem(disk); errors.Is(e, errReconcileAlreadyIndexed) {
 			result.SkippedInFlight++
-		} else if err != nil {
-			return result, err
 		} else {
+			check(e)
 			result.Added, changed = result.Added+1, true
 		}
 	}
 	for i, row := range disappeared {
 		if !renamed[i] {
-			if err := ds.reconcileMarkMissing(ctx, row.id, nowMs); err != nil {
-				return result, err
-			}
+			check(ds.reconcileMarkMissing(ctx, row.id, nowMs))
 			result.Missing, changed = result.Missing+1, true
 		}
 	}
 	if changed {
-		if items, err := s.loadItems(); err != nil {
-			s.notifyMain(model.NoticeError, fmt.Sprintf("对账后重新读取条目失败：%v", err))
+		if items, e := s.loadItems(); e != nil {
+			s.notifyMain(model.NoticeError, fmt.Sprintf("对账后重新读取条目失败：%v", e))
 		} else {
 			s.baseItems = items
 			s.invalidateSearchCache()
 		}
 	}
-	if n, err := s.purgeGoneTrashedFiles(ctx, nil); err == nil {
+	if n, e := s.purgeGoneTrashedFiles(ctx, nil); e == nil {
 		result.Purged += n
 	}
-	if n, err := s.purgeExpiredSoftDeletes(ctx); err == nil {
+	if n, e := s.purgeExpiredSoftDeletes(ctx); e == nil {
 		result.Purged += n
 	}
 	if wasDisconnected {
@@ -291,11 +264,7 @@ func scanLibraryFiles(loc libfs.LibraryLocation) (map[string]diskFileStat, error
 			}
 		}
 		rel := libfs.RelPathFromRoot(loc, p)
-		var ino uint64
-		if st, ok := info.Sys().(*syscall.Stat_t); ok {
-			ino = uint64(st.Ino)
-		}
-		found[rel] = diskFileStat{rel, filepath.Join(loc.RootPath, filepath.FromSlash(rel)), info.Size(), info.ModTime().UnixMilli(), ino}
+		found[rel] = diskFileStat{rel, filepath.Join(loc.RootPath, filepath.FromSlash(rel)), info.Size(), info.ModTime().UnixMilli(), statInode(info)}
 		return nil
 	})
 	if err != nil {
@@ -306,64 +275,47 @@ func scanLibraryFiles(loc libfs.LibraryLocation) (map[string]diskFileStat, error
 func rowContentChanged(row reconcileRow, disk diskFileStat) bool {
 	return row.size != disk.size || (row.inode != 0 && disk.inode != 0 && row.inode != disk.inode) || (row.storage == "in_place" && row.mtime != disk.mtime)
 }
-func (s *LibraryStore) reconcileSyncStat(ctx context.Context, ds *dbStore, row reconcileRow, disk diskFileStat, body string, nowMs int64) error {
-	ocrKind := model.OCRStatusNotApplicable
-	if row.kind == model.AssetKindImage {
-		ocrKind = model.OCRStatusPending
-	}
-	fts, err := ds.reconcileFTSStatements(ctx, row, row.name, body, model.OCRStatus{Kind: ocrKind})
-	if err != nil {
-		return err
-	}
+func (s *LibraryStore) reconcileSyncStat(ctx context.Context, ds *dbStore, row reconcileRow, disk diskFileStat, body string, nowMs int64) (err error) {
+	defer catchErr(&err)
+	ocrKind := pick(row.kind == model.AssetKindImage, model.OCRStatusPending, model.OCRStatusNotApplicable)
+	fts := must(ds.reconcileFTSStatements(ctx, row, row.name, body, model.OCRStatus{Kind: ocrKind}))
 	stmts := append([]sqlite.Statement{stmt(`UPDATE items SET missing = 0, size = ?, mtime = ?, inode = ?, updated_at = ? WHERE id = ?`, disk.size, disk.mtime, int64(disk.inode), nowMs, row.id), stmt(`UPDATE items SET ocr_status = ?, ocr_error = NULL, ocr_attempts = 0, thumb_status = ?, body = ? WHERE id = ?`, string(ocrKind), string(model.OCRStatusPending), schema.NullableString(body), row.id), stmt(`DELETE FROM ocr_text WHERE item_id = ?`, row.id)}, fts...)
 	_, err = ds.db.Transaction(ctx, stmts)
 	return err
 }
-func (s *LibraryStore) reconcileInsertItem(disk diskFileStat) error {
-	info, err := os.Stat(disk.absPath)
-	if err != nil {
-		return fmt.Errorf("新文件在落库前已不可读（%s）: %w", disk.relPath, err)
-	}
+func (s *LibraryStore) reconcileInsertItem(disk diskFileStat) (err error) {
+	defer catchErr(&err)
+	info := mustWrap(os.Stat(disk.absPath))("新文件在落库前已不可读（%s）", disk.relPath)
 	ext, base := strings.ToLower(filepath.Ext(disk.absPath)), filepath.Base(disk.absPath)
 	title, kind := firstNonEmpty(strings.TrimSuffix(base, filepath.Ext(base)), base), model.AssetKindFromFileExt(ext)
-	body, err := ingest.ReadBodyForKind(kind, disk.absPath)
-	if err != nil {
-		return fmt.Errorf("新增文件「%s」正文读取失败，本次对账已中止: %w", disk.relPath, err)
-	}
+	body := mustWrap(ingest.ReadBodyForKind(kind, disk.absPath))("新增文件「%s」正文读取失败，本次对账已中止", disk.relPath)
 	item, _ := s.buildFileItemForDB(disk.absPath, base, ext, kind, title, info)
 	ds := &dbStore{db: s.db}
 	ctx, cancel := dbCtx()
 	defer cancel()
-	if rows, err := ds.db.Query(ctx, `SELECT 1 FROM items WHERE rel_path = ? AND deleted_at IS NULL LIMIT 1`, disk.relPath); err != nil {
-		return fmt.Errorf("检查对账新增文件失败（%s）: %w", disk.relPath, err)
-	} else if len(rows.Values) > 0 {
+	if len(mustWrap(ds.db.Query(ctx, `SELECT 1 FROM items WHERE rel_path = ? AND deleted_at IS NULL LIMIT 1`, disk.relPath))("检查对账新增文件失败（%s）", disk.relPath).Values) > 0 {
 		return errReconcileAlreadyIndexed
 	}
-	saved, err := s.insertItemRecord(ingest.ItemRecordFor(item, "in_place", disk.relPath, title, ext, info, disk.absPath, "", body))
-	if err != nil {
-		if schema.IsSQLiteRelPathUniqueConstraint(err) {
+	saved, e := s.insertItemRecord(ingest.ItemRecordFor(item, "in_place", disk.relPath, title, ext, info, disk.absPath, "", body))
+	if e != nil {
+		if schema.IsSQLiteRelPathUniqueConstraint(e) {
 			return errReconcileAlreadyIndexed
 		}
-		return fmt.Errorf("新增对账条目失败（%s）: %w", disk.relPath, err)
+		checkf(e, "新增对账条目失败（%s）", disk.relPath)
 	}
 	dbID := parseDBID(saved.ID)
-	if dbID <= 0 {
-		return fmt.Errorf("新增条目的主键无效: %s", saved.ID)
-	}
+	guardf(dbID <= 0, "新增条目的主键无效: %s", saved.ID)
 	return ds.reconcileSetInodeBaseline(ctx, dbID, disk)
 }
-func (d *dbStore) reconcileRows(ctx context.Context) ([]reconcileRow, error) {
-	rows, err := d.db.Query(ctx, `SELECT id, kind, storage, rel_path, name, size, mtime, inode, missing FROM items WHERE deleted_at IS NULL AND storage IN ('in_place', 'managed') AND rel_path IS NOT NULL AND rel_path <> '' ORDER BY id ASC`)
-	if err != nil {
-		return nil, fmt.Errorf("读取对账条目失败: %w", err)
-	}
-	out := make([]reconcileRow, 0, len(rows.Values))
+func (d *dbStore) reconcileRows(ctx context.Context) (out []reconcileRow, err error) {
+	defer catchErr(&err)
+	rows := mustWrap(d.db.Query(ctx, `SELECT id, kind, storage, rel_path, name, size, mtime, inode, missing FROM items WHERE deleted_at IS NULL AND storage IN ('in_place', 'managed') AND rel_path IS NOT NULL AND rel_path <> '' ORDER BY id ASC`))("读取对账条目失败")
+	out = make([]reconcileRow, 0, len(rows.Values))
 	for _, r := range rows.Values {
-		if len(r) < 9 {
-			continue
-		}
-		if id, rel := rowInt(r, 0), rowStr(r, 3); id > 0 && rel != "" {
-			out = append(out, reconcileRow{id, model.AssetKind(rowStr(r, 1)), rowStr(r, 2), rel, rowStr(r, 4), rowInt(r, 5), rowInt(r, 6), asInode(r[7]), asBool(r[8])})
+		if len(r) >= 9 {
+			if id, rel := rowInt(r, 0), rowStr(r, 3); id > 0 && rel != "" {
+				out = append(out, reconcileRow{id, model.AssetKind(rowStr(r, 1)), rowStr(r, 2), rel, rowStr(r, 4), rowInt(r, 5), rowInt(r, 6), asInode(r[7]), asBool(r[8])})
+			}
 		}
 	}
 	return out, nil
@@ -380,27 +332,18 @@ func (d *dbStore) reconcileSetInodeBaseline(ctx context.Context, id int64, disk 
 	_, err := d.db.Execute(ctx, `UPDATE items SET inode = ?, mtime = ? WHERE id = ?`, int64(disk.inode), disk.mtime, id)
 	return err
 }
-func (d *dbStore) reconcileRenameItem(ctx context.Context, row reconcileRow, disk diskFileStat, nowMs int64) error {
+func (d *dbStore) reconcileRenameItem(ctx context.Context, row reconcileRow, disk diskFileStat, nowMs int64) (err error) {
+	defer catchErr(&err)
 	base := filepath.Base(filepath.FromSlash(disk.relPath))
 	title := firstNonEmpty(strings.TrimSuffix(base, filepath.Ext(base)), base)
-	ocr, err := d.reconcileOCRState(ctx, row.id)
-	if err != nil {
-		return err
-	}
-	body, err := d.queryItemBody(ctx, row.id)
-	if err != nil {
-		return err
-	}
+	ocr, body := must(d.reconcileOCRState(ctx, row.id)), must(d.queryItemBody(ctx, row.id))
 	bodyChanged := false
 	if rowContentChanged(row, disk) && model.IsSearchableTextKind(row.kind) {
 		if fresh, rErr := ingest.ReadBodyForKind(row.kind, disk.absPath); rErr == nil {
 			body, bodyChanged = fresh, true
 		}
 	}
-	fts, err := d.reconcileFTSStatements(ctx, row, title, body, ocr)
-	if err != nil {
-		return err
-	}
+	fts := must(d.reconcileFTSStatements(ctx, row, title, body, ocr))
 	upd := stmt(`UPDATE items SET rel_path = ?, name = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`, disk.relPath, title, disk.size, disk.mtime, int64(disk.inode), nowMs, row.id)
 	if bodyChanged {
 		upd = stmt(`UPDATE items SET rel_path = ?, name = ?, body = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`, disk.relPath, title, schema.NullableString(body), disk.size, disk.mtime, int64(disk.inode), nowMs, row.id)
@@ -408,21 +351,17 @@ func (d *dbStore) reconcileRenameItem(ctx context.Context, row reconcileRow, dis
 	_, err = d.db.Transaction(ctx, append([]sqlite.Statement{upd}, fts...))
 	return err
 }
-func (d *dbStore) reconcileFTSStatements(ctx context.Context, row reconcileRow, title, body string, ocr model.OCRStatus) ([]sqlite.Statement, error) {
-	rows, err := d.db.Query(ctx, `SELECT IFNULL(note,''), IFNULL(url,''), IFNULL(external_meta,'') FROM items WHERE id = ?`, row.id)
-	if err != nil {
-		if rows, err = d.db.Query(ctx, `SELECT IFNULL(note,''), IFNULL(url,'') FROM items WHERE id = ?`, row.id); err != nil {
-			return nil, fmt.Errorf("读取条目备注失败: %w", err)
-		}
+func (d *dbStore) reconcileFTSStatements(ctx context.Context, row reconcileRow, title, body string, ocr model.OCRStatus) (stmts []sqlite.Statement, err error) {
+	defer catchErr(&err)
+	rows, e := d.db.Query(ctx, `SELECT IFNULL(note,''), IFNULL(url,''), IFNULL(external_meta,'') FROM items WHERE id = ?`, row.id)
+	if e != nil {
+		rows = mustWrap(d.db.Query(ctx, `SELECT IFNULL(note,''), IFNULL(url,'') FROM items WHERE id = ?`, row.id))("读取条目备注失败")
 	}
 	var note, url, extMeta string
 	if len(rows.Values) > 0 {
 		note, url, extMeta = rowStr(rows.Values[0], 0), rowStr(rows.Values[0], 1), rowStr(rows.Values[0], 2)
 	}
-	tagRows, err := d.db.Query(ctx, `SELECT t.name FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = ? ORDER BY t.name`, row.id)
-	if err != nil {
-		return nil, fmt.Errorf("读取条目标签失败: %w", err)
-	}
+	tagRows := mustWrap(d.db.Query(ctx, `SELECT t.name FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = ? ORDER BY t.name`, row.id))("读取条目标签失败")
 	tags := make([]string, 0, len(tagRows.Values))
 	for _, r := range tagRows.Values {
 		if name := rowStr(r, 0); name != "" {
@@ -435,26 +374,17 @@ func (d *dbStore) reconcileFTSStatements(ctx context.Context, row reconcileRow, 
 	}
 	return []sqlite.Statement{stmt(`DELETE FROM items_fts WHERE rowid = ?`, row.id), stmt(`INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, row.id, schema.BuildItemFTSBody(item, body))}, nil
 }
-func (d *dbStore) reconcileOCRState(ctx context.Context, id int64) (model.OCRStatus, error) {
-	rows, err := d.db.Query(ctx, `SELECT ocr_status, IFNULL((SELECT text FROM ocr_text WHERE item_id = items.id), '') FROM items WHERE id = ?`, id)
-	if err != nil {
-		return model.OCRStatus{}, fmt.Errorf("读取条目 OCR 状态失败: %w", err)
-	}
+func (d *dbStore) reconcileOCRState(ctx context.Context, id int64) (st model.OCRStatus, err error) {
+	defer catchErr(&err)
+	rows := mustWrap(d.db.Query(ctx, `SELECT ocr_status, IFNULL((SELECT text FROM ocr_text WHERE item_id = items.id), '') FROM items WHERE id = ?`, id))("读取条目 OCR 状态失败")
 	if len(rows.Values) == 0 {
 		return model.OCRStatus{}, nil
 	}
 	return model.OCRStatus{Kind: model.OCRStatusKind(rowStr(rows.Values[0], 0)), Text: rowStr(rows.Values[0], 1)}, nil
 }
 func asInode(v any) uint64 {
-	switch n := v.(type) {
-	case int64:
-		if n > 0 {
-			return uint64(n)
-		}
-	case float64:
-		if n > 0 {
-			return uint64(n)
-		}
+	if n := rowInt([]any{v}, 0); n > 0 {
+		return uint64(n)
 	}
 	return 0
 }
@@ -464,12 +394,4 @@ func statInode(info os.FileInfo) uint64 {
 	}
 	return 0
 }
-func asBool(v any) bool {
-	switch n := v.(type) {
-	case int64:
-		return n != 0
-	case float64:
-		return n != 0
-	}
-	return false
-}
+func asBool(v any) bool { return rowInt([]any{v}, 0) != 0 }

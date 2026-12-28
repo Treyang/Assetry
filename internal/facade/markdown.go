@@ -50,21 +50,20 @@ type (
 	}
 )
 
-const (
-	maxRenderMarkdownBytes = 8 * 1024 * 1024
-	maxMarkdownDepth       = 64
-)
+const maxRenderMarkdownBytes, maxMarkdownDepth = 8 * 1024 * 1024, 64
 
-var mdSchemePattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.\-]*:`)
+var (
+	mdSchemePattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.\-]*:`)
+	mdAlignNames    = map[parser.Align]string{parser.AlignLeft: "left", parser.AlignCenter: "center", parser.AlignRight: "right"}
+	mdInlineSimple  = map[parser.InlineKind]string{parser.SoftBreak: "soft_break", parser.LineBreak: "hard_break", parser.Emphasis: "em", parser.Strong: "strong", parser.Strikethrough: "del"}
+)
 
 func (s *Service) RenderMarkdown(ctx context.Context, req RenderMarkdownRequest) (MarkdownASTDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (MarkdownASTDTO, error) {
 		itemID := strings.TrimSpace(req.ItemID)
 		var current *model.AssetItem
-		if itemID != "" {
-			if item, ok := findItem(st, itemID); ok {
-				current, itemID = &item, item.ID
-			}
+		if item, ok := findItem(st, itemID); ok {
+			current, itemID = &item, item.ID
 		}
 		var content string
 		if req.Content != nil {
@@ -77,18 +76,16 @@ func (s *Service) RenderMarkdown(ctx context.Context, req RenderMarkdownRequest)
 			if absPath == "" {
 				return MarkdownASTDTO{}, fmt.Errorf("该条目没有本地文件，无法渲染 Markdown 预览")
 			}
-			info, err := os.Stat(absPath)
-			if err != nil {
-				return MarkdownASTDTO{}, fmt.Errorf("读取文档正文失败：%w", err)
-			}
-			if info.Size() > maxRenderMarkdownBytes {
-				return MarkdownASTDTO{}, fmt.Errorf("文档超过 %d 字节上限，无法渲染预览", maxRenderMarkdownBytes)
-			}
 			file, err := os.Open(absPath)
 			if err != nil {
 				return MarkdownASTDTO{}, fmt.Errorf("读取文档正文失败：%w", err)
 			}
 			defer file.Close()
+			if info, err := file.Stat(); err != nil {
+				return MarkdownASTDTO{}, fmt.Errorf("读取文档正文失败：%w", err)
+			} else if info.Size() > maxRenderMarkdownBytes {
+				return MarkdownASTDTO{}, fmt.Errorf("文档超过 %d 字节上限，无法渲染预览", maxRenderMarkdownBytes)
+			}
 			data, err := io.ReadAll(io.LimitReader(file, maxRenderMarkdownBytes+1))
 			if err != nil {
 				return MarkdownASTDTO{}, fmt.Errorf("读取文档正文失败：%w", err)
@@ -112,9 +109,11 @@ func (r *markdownRefResolver) convertBlock(doc *parser.Document, idx int, parent
 	if block == nil {
 		return MarkdownNodeDTO{Type: "paragraph"}
 	}
+	rawText := func() string { return strings.TrimSuffix(doc.Lines(idx), "\n") }
 	if depth > maxMarkdownDepth {
-		return MarkdownNodeDTO{Type: "paragraph", Children: []MarkdownNodeDTO{{Type: "text", Text: strings.TrimSuffix(doc.Lines(idx), "\n")}}}
+		return MarkdownNodeDTO{Type: "paragraph", Children: []MarkdownNodeDTO{{Type: "text", Text: rawText()}}}
 	}
+	inlines := func() []MarkdownNodeDTO { in := doc.Inlines(idx); return r.convertInlineRange(in, 0, len(in), depth) }
 	childBlocks := func() []MarkdownNodeDTO {
 		out := []MarkdownNodeDTO{}
 		for childIdx := range doc.Children(idx) {
@@ -124,14 +123,13 @@ func (r *markdownRefResolver) convertBlock(doc *parser.Document, idx int, parent
 	}
 	switch block.Kind {
 	case parser.Heading:
-		in := doc.Inlines(idx)
-		return MarkdownNodeDTO{Type: "heading", Level: block.Level, Children: r.convertInlineRange(in, 0, len(in), depth)}
+		return MarkdownNodeDTO{Type: "heading", Level: block.Level, Children: inlines()}
 	case parser.ThematicBreak:
 		return MarkdownNodeDTO{Type: "thematic_break"}
-	case parser.CodeBlock:
-		return MarkdownNodeDTO{Type: "code_block", Language: block.Language(), Text: strings.TrimSuffix(doc.Lines(idx), "\n")}
+	case parser.CodeBlock, parser.MathBlock:
+		return MarkdownNodeDTO{Type: "code_block", Language: pick(block.Kind == parser.MathBlock, "math", block.Language()), Text: rawText()}
 	case parser.HTMLBlock:
-		return MarkdownNodeDTO{Type: "paragraph", Children: []MarkdownNodeDTO{{Type: "text", Text: strings.TrimSuffix(doc.Lines(idx), "\n")}}}
+		return MarkdownNodeDTO{Type: "paragraph", Children: []MarkdownNodeDTO{{Type: "text", Text: rawText()}}}
 	case parser.Quote:
 		if block.Alert != parser.NoAlert {
 			return MarkdownNodeDTO{Type: "alert", Alert: strings.ToLower(block.Alert.String()), Children: childBlocks()}
@@ -140,40 +138,17 @@ func (r *markdownRefResolver) convertBlock(doc *parser.Document, idx int, parent
 	case parser.List:
 		return MarkdownNodeDTO{Type: "list", Ordered: block.Ordered, Start: block.Number, Children: childBlocks()}
 	case parser.Item:
-		node := MarkdownNodeDTO{Type: "list_item", Children: childBlocks()}
-		if block.Task == parser.Checked {
-			node.Task = "checked"
-		} else if block.Task == parser.Unchecked {
-			node.Task = "unchecked"
-		}
-		return node
+		return MarkdownNodeDTO{Type: "list_item", Task: pick(block.Task == parser.Checked, "checked", pick(block.Task == parser.Unchecked, "unchecked", "")), Children: childBlocks()}
 	case parser.Table:
-		node := MarkdownNodeDTO{Type: "table", Children: childBlocks()}
-		for _, a := range block.Align {
-			s := "none"
-			switch a {
-			case parser.AlignLeft:
-				s = "left"
-			case parser.AlignCenter:
-				s = "center"
-			case parser.AlignRight:
-				s = "right"
-			}
-			node.Align = append(node.Align, s)
-		}
-		return node
+		return MarkdownNodeDTO{Type: "table", Align: mapSlice(block.Align, func(a parser.Align) string { return nonEmpty(mdAlignNames[a], "none") }), Children: childBlocks()}
 	case parser.TableRow:
 		return MarkdownNodeDTO{Type: "table_row", Header: block.Header, Children: childBlocks()}
 	case parser.TableCell:
-		in := doc.Inlines(idx)
-		return MarkdownNodeDTO{Type: "table_cell", Header: parentHeader, Children: r.convertInlineRange(in, 0, len(in), depth)}
+		return MarkdownNodeDTO{Type: "table_cell", Header: parentHeader, Children: inlines()}
 	case parser.FootnoteDefinition:
 		return MarkdownNodeDTO{Type: "blockquote", Label: block.Label(), Children: childBlocks()}
-	case parser.MathBlock:
-		return MarkdownNodeDTO{Type: "code_block", Language: "math", Text: strings.TrimSuffix(doc.Lines(idx), "\n")}
 	default:
-		in := doc.Inlines(idx)
-		return MarkdownNodeDTO{Type: "paragraph", Children: r.convertInlineRange(in, 0, len(in), depth)}
+		return MarkdownNodeDTO{Type: "paragraph", Children: inlines()}
 	}
 }
 func (r *markdownRefResolver) convertInlineRange(inlines []parser.Inline, start, end, depth int) []MarkdownNodeDTO {
@@ -189,46 +164,28 @@ func (r *markdownRefResolver) convertInlineRange(inlines []parser.Inline, start,
 		in, childEnd := inlines[i], inlines[i].Next
 		when(childEnd <= i || childEnd > end, func() { childEnd = i + 1 })
 		children := func() []MarkdownNodeDTO {
-			if i+1 >= childEnd {
-				return []MarkdownNodeDTO{}
-			}
-			return r.convertInlineRange(inlines, i+1, childEnd, depth+1)
+			return pick(i+1 >= childEnd, []MarkdownNodeDTO{}, r.convertInlineRange(inlines, i+1, childEnd, depth+1))
 		}
 		switch in.Kind {
-		case parser.Text, parser.HTML:
-			out = append(out, MarkdownNodeDTO{Type: "text", Text: in.Text})
-		case parser.SoftBreak:
-			out = append(out, MarkdownNodeDTO{Type: "soft_break"})
-		case parser.LineBreak:
-			out = append(out, MarkdownNodeDTO{Type: "hard_break"})
-		case parser.Code:
-			out = append(out, MarkdownNodeDTO{Type: "code", Text: in.Text})
-		case parser.Emphasis:
-			out = append(out, MarkdownNodeDTO{Type: "em", Children: children()})
-		case parser.Strong:
-			out = append(out, MarkdownNodeDTO{Type: "strong", Children: children()})
-		case parser.Strikethrough:
-			out = append(out, MarkdownNodeDTO{Type: "del", Children: children()})
+		case parser.Text, parser.HTML, parser.Code:
+			out = append(out, MarkdownNodeDTO{Type: pick(in.Kind == parser.Code, "code", "text"), Text: in.Text})
+		case parser.SoftBreak, parser.LineBreak:
+			out = append(out, MarkdownNodeDTO{Type: mdInlineSimple[in.Kind]})
+		case parser.Emphasis, parser.Strong, parser.Strikethrough:
+			out = append(out, MarkdownNodeDTO{Type: mdInlineSimple[in.Kind], Children: children()})
 		case parser.Link:
 			out = append(out, r.convertLink(in, children()))
 		case parser.Image:
 			out = append(out, r.convertImage(in, children()))
 		default:
-			text := in.Text
-			when(in.Kind == parser.FootnoteRef && text != "", func() { text = "[" + text + "]" })
-			out = append(out, MarkdownNodeDTO{Type: "text", Text: text})
+			out = append(out, MarkdownNodeDTO{Type: "text", Text: pick(in.Kind == parser.FootnoteRef && in.Text != "", "["+in.Text+"]", in.Text)})
 		}
 		i = childEnd
 	}
 	return out
 }
 func schemeOf(dest string) string {
-	lower := strings.ToLower(strings.Map(func(r rune) rune {
-		if r <= ' ' {
-			return -1
-		}
-		return r
-	}, strings.TrimSpace(dest)))
+	lower := strings.ToLower(strings.Map(func(r rune) rune { return pick(r <= ' ', rune(-1), r) }, strings.TrimSpace(dest)))
 	if loc := mdSchemePattern.FindStringIndex(lower); loc != nil {
 		return lower[:loc[1]-1]
 	}
@@ -243,27 +200,23 @@ func (r *markdownRefResolver) convertLink(in parser.Inline, children []MarkdownN
 		return MarkdownNodeDTO{Type: "link", Dest: dest, Title: in.Title, Children: children}
 	}
 	switch schemeOf(dest) {
-	case "":
-		return MarkdownNodeDTO{Type: "link", Dest: dest, Title: in.Title, Children: children, TargetItemID: r.resolveMarkdownTarget(dest)}
 	case "http", "https", "mailto":
 		return MarkdownNodeDTO{Type: "link", Dest: dest, Title: in.Title, Children: children}
+	case "":
+		return MarkdownNodeDTO{Type: "link", Dest: dest, Title: in.Title, TargetItemID: r.resolveMarkdownTarget(dest), Children: children}
 	default:
 		return MarkdownNodeDTO{Type: "text", Text: plainTextOf(children)}
 	}
 }
 func (r *markdownRefResolver) convertImage(in parser.Inline, children []MarkdownNodeDTO) MarkdownNodeDTO {
-	dest, node := strings.TrimSpace(in.Dest), MarkdownNodeDTO{Type: "image", Title: in.Title, Children: children}
-	if dest == "" {
+	dest, node := strings.TrimSpace(in.Dest), MarkdownNodeDTO{Type: "image", Text: plainTextOf(children), Title: in.Title}
+	if dest == "" || strings.HasPrefix(dest, "//") {
 		node.Unresolved = true
-		return node
-	}
-	if strings.HasPrefix(dest, "//") {
-		node.Dest, node.BlockedExternal = dest, true
 		return node
 	}
 	switch schemeOf(dest) {
 	case "":
-		if item, ok := r.resolveRelativeItem(dest); ok {
+		if item, ok := r.resolveRelativeItem(dest); ok && item.UID != "" {
 			node.Dest = mediaScheme + "://item/" + item.UID + "?v=" + strconv.FormatInt(r.st.ItemMediaVersion(item), 10)
 		} else {
 			node.Unresolved = true
@@ -275,15 +228,18 @@ func (r *markdownRefResolver) convertImage(in parser.Inline, children []Markdown
 	}
 	return node
 }
+func stripFragQuery(dest string) string {
+	if idx := strings.IndexAny(dest, "#?"); idx >= 0 {
+		return dest[:idx]
+	}
+	return dest
+}
 func (r *markdownRefResolver) resolveRelativeItem(dest string) (model.AssetItem, bool) {
 	if r.current == nil {
 		return model.AssetItem{}, false
 	}
-	clean := dest
-	if idx := strings.IndexAny(clean, "#?"); idx >= 0 {
-		clean = clean[:idx]
-	}
-	if clean = strings.TrimSpace(clean); clean == "" || strings.HasPrefix(clean, "/") {
+	clean := strings.TrimSpace(stripFragQuery(dest))
+	if clean == "" || strings.HasPrefix(clean, "/") {
 		return model.AssetItem{}, false
 	}
 	baseDir, joined := path.Dir(strings.Trim(strings.TrimSpace(r.current.RelativePath), "/")), path.Clean(clean)
@@ -303,11 +259,7 @@ func (r *markdownRefResolver) resolveRelativeItem(dest string) (model.AssetItem,
 	return item, ok
 }
 func (r *markdownRefResolver) resolveMarkdownTarget(dest string) string {
-	clean := dest
-	if idx := strings.IndexAny(clean, "#?"); idx >= 0 {
-		clean = clean[:idx]
-	}
-	if lower := strings.ToLower(clean); strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".markdown") {
+	if lower := strings.ToLower(stripFragQuery(dest)); strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".markdown") {
 		if item, ok := r.resolveRelativeItem(dest); ok {
 			return item.ID
 		}

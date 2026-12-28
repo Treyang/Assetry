@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -39,58 +40,46 @@ type ExportMetadataResult struct {
 	BytesWritten                         int64
 }
 
-func (s *LibraryStore) CreateCollectionNote(title, body, sourceURL string, tags []string) (model.AssetItem, error) {
-	if err := s.requireDBWritable("保存收藏速记"); err != nil {
-		return model.AssetItem{}, err
-	}
-	trimmedTitle, trimmedBody, trimmedURL := strings.TrimSpace(title), strings.TrimSpace(body), strings.TrimSpace(sourceURL)
-	if trimmedTitle == "" && trimmedBody == "" && trimmedURL == "" {
-		return model.AssetItem{}, fmt.Errorf("标题、正文与来源链接不能同时为空")
-	}
+func (s *LibraryStore) CreateCollectionNote(title, body, sourceURL string, tags []string) (saved model.AssetItem, err error) {
+	defer catchErr(&err)
+	check(s.requireDBWritable("保存收藏速记"))
+	trimmedTitle, trimmedBody, trimmedURL := trim(title), trim(body), trim(sourceURL)
+	guardf(trimmedTitle == "" && trimmedBody == "" && trimmedURL == "", "标题、正文与来源链接不能同时为空")
 	canonicalURL := ""
 	if trimmedURL != "" {
 		parsed, ok := model.ParseHTTPURL(trimmedURL)
-		if !ok {
-			return model.AssetItem{}, fmt.Errorf("来源链接格式不合法（需以 http:// 或 https:// 开头）: %q", trimmedURL)
-		}
+		guardf(!ok, "来源链接格式不合法（需以 http:// 或 https:// 开头）: %q", trimmedURL)
 		canonicalURL = parsed.String()
 	}
-	if trimmedTitle == "" {
-		trimmedTitle = firstNonEmpty(collectionNoteTitleFromBody(trimmedBody), collectionNoteTitleFromURL(canonicalURL), "收藏速记")
-	}
-	kind, bodyForFTS := model.AssetKindNote, ""
-	if trimmedBody == "" && canonicalURL != "" {
-		kind = model.AssetKindLink
-	}
+	trimmedTitle = firstNonEmpty(trimmedTitle, collectionNoteTitleFromBody(trimmedBody), collectionNoteTitleFromURL(canonicalURL), "收藏速记")
+	kind := pick(trimmedBody == "" && canonicalURL != "", model.AssetKindLink, model.AssetKindNote)
 	now := s.nowFn()
 	item := model.AssetItem{Title: trimmedTitle, Kind: kind, Note: trimmedBody, Tags: normalizeCollectionTags(tags), SourceURL: canonicalURL, OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.18, CreatedAt: now, UpdatedAt: now, ThumbStatus: model.OCRStatusNotApplicable, Space: model.ItemSpaceCollection}
+	bodyForFTS := ""
 	if kind == model.AssetKindNote {
 		item.BodyRuneCount, item.BodyBytes, bodyForFTS = utf8.RuneCountInString(trimmedBody), len(trimmedBody), trimmedBody
 	}
-	saved, err := s.insertItemRecord(ingest.ItemRecordFor(item, "", "", item.Title, "", nil, "", canonicalURL, bodyForFTS))
-	if err != nil {
-		return model.AssetItem{}, fmt.Errorf("保存收藏速记失败: %w", err)
-	}
+	saved = mustWrap(s.insertItemRecord(ingest.ItemRecordFor(item, "", "", item.Title, "", nil, "", canonicalURL, bodyForFTS)))("保存收藏速记失败")
 	s.EnqueueNewCollectionAISummary([]string{saved.ID})
 	return saved, nil
 }
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
-		if strings.TrimSpace(v) != "" {
+		if trim(v) != "" {
 			return v
 		}
 	}
 	return ""
 }
 func collectionNoteTitleFromBody(body string) string {
-	t := strings.TrimSpace(body)
+	t := trim(body)
 	if idx := strings.IndexAny(t, "\r\n"); idx >= 0 {
-		t = strings.TrimSpace(t[:idx])
+		t = trim(t[:idx])
 	}
 	return model.TruncateRunes(t, 28)
 }
 func collectionNoteTitleFromURL(rawURL string) string {
-	parsed, ok := model.ParseHTTPURL(strings.TrimSpace(rawURL))
+	parsed, ok := model.ParseHTTPURL(trim(rawURL))
 	if !ok {
 		return ""
 	}
@@ -103,66 +92,38 @@ func collectionNoteTitleFromURL(rawURL string) string {
 func normalizeCollectionTags(tags []string) []string {
 	out, seen := make([]string, 0, len(tags)), make(map[string]bool, len(tags))
 	for _, raw := range tags {
-		clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
+		clean := trim(strings.TrimPrefix(trim(raw), "#"))
 		if key := strings.ToLower(clean); clean != "" && !seen[key] {
-			seen[key] = true
-			out = append(out, clean)
+			seen[key], out = true, append(out, clean)
 		}
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return pick[[]string](len(out) == 0, nil, out)
 }
-func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string) (SaveToAssetResult, error) {
-	var result SaveToAssetResult
-	if err := s.requireDBWritable("转存为资产"); err != nil {
-		return result, err
-	}
-	if s.CurrentLocation == nil {
-		return result, fmt.Errorf("数据目录尚未就绪，无法转存为资产")
-	}
+func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string) (result SaveToAssetResult, err error) {
+	defer catchErr(&err)
+	check(s.requireDBWritable("转存为资产"))
+	guardf(s.CurrentLocation == nil, "数据目录尚未就绪，无法转存为资产")
 	target, ok := s.MountByUID(targetMountUID)
-	if !ok {
-		return result, fmt.Errorf("找不到目标挂载文件夹: %s", targetMountUID)
-	}
-	if target.Kind == model.MountKindSystemCollections {
-		return result, fmt.Errorf("内置收藏夹媒体目录不能作为转存目标，请选择用户文件夹或内置收件箱")
-	}
-	if target.State != model.MountStateOnline || !target.Capability.CanWrite() || strings.TrimSpace(target.RootPath) == "" {
-		return result, fmt.Errorf("目标文件夹「%s」离线、只读或路径无效，无法转存", target.DisplayName)
-	}
+	guardf(!ok, "找不到目标挂载文件夹: %s", targetMountUID)
+	guardf(target.Kind == model.MountKindSystemCollections, "内置收藏夹媒体目录不能作为转存目标，请选择用户文件夹或内置收件箱")
+	guardf(target.State != model.MountStateOnline || !target.Capability.CanWrite() || trim(target.RootPath) == "", "目标文件夹「%s」离线、只读或路径无效，无法转存", target.DisplayName)
 	targetItem, ok := s.ItemByID(itemID)
-	if !ok {
-		return result, fmt.Errorf("找不到收藏条目: %s", itemID)
-	}
-	if !s.isCollectionEntry(targetItem) {
-		return result, fmt.Errorf("条目「%s」不属于收藏夹，无法转存", targetItem.Title)
-	}
+	guardf(!ok, "找不到收藏条目: %s", itemID)
+	guardf(!s.isCollectionEntry(targetItem), "条目「%s」不属于收藏夹，无法转存", targetItem.Title)
 	group, ok := s.GroupForItem(itemID)
-	if !ok {
-		return result, fmt.Errorf("找不到收藏条目: %s", itemID)
-	}
+	guardf(!ok, "找不到收藏条目: %s", itemID)
 	members := make([]model.AssetItem, 0, len(group.Members))
 	for _, m := range group.Members {
 		if s.isCollectionEntry(m) {
 			members = append(members, m)
 		}
 	}
-	if len(members) == 0 {
-		return result, fmt.Errorf("收藏条目没有可转存的成员: %s", itemID)
-	}
-	cg := model.ItemGroup{Key: group.Key, Members: members, Cover: members[0]}
-	if s.isCollectionEntry(group.Cover) {
-		cg.Cover = group.Cover
-	}
+	guardf(len(members) == 0, "收藏条目没有可转存的成员: %s", itemID)
+	cg := model.ItemGroup{Key: group.Key, Members: members, Cover: pick(s.isCollectionEntry(group.Cover), group.Cover, members[0])}
 	for _, m := range members {
 		cg.HasVideo, cg.HasOCR = cg.HasVideo || m.HasExternalVideo, cg.HasOCR || m.OCR.ExtractedText() != ""
 	}
-	mediaSources, err := s.collectionCopyableMedia(members)
-	if err != nil {
-		return result, err
-	}
+	mediaSources := must(s.collectionCopyableMedia(members))
 	plans := make([]collectionSavePlan, 0, len(members)+1)
 	for _, src := range mediaSources {
 		plans = append(plans, collectionCopyPlan(src))
@@ -173,7 +134,7 @@ func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string)
 	now := s.nowFn()
 	var createdFiles, inflightPaths, createdUIDs []string
 	fail := func(cause error) (SaveToAssetResult, error) {
-		var errs []error
+		errs := []error{cause}
 		if rt := s.currentIngestRuntime(); rt != nil {
 			for _, rel := range inflightPaths {
 				rt.RemoveMountInflight(target.ID, rel)
@@ -187,37 +148,32 @@ func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string)
 		if rbErr := s.rollbackSavedAssetRows(createdUIDs); rbErr != nil {
 			errs = append(errs, rbErr)
 		}
-		if len(errs) > 0 {
-			return SaveToAssetResult{}, errors.Join(append([]error{cause}, errs...)...)
-		}
-		return SaveToAssetResult{}, cause
+		return SaveToAssetResult{}, pick(len(errs) > 1, errors.Join(errs...), cause)
 	}
 	for i := range plans {
 		plan := &plans[i]
 		tmpPath := filepath.Join(s.CurrentLocation.TmpDirPath(), fmt.Sprintf("save-%d-%d.tmp", now.UnixNano(), collectionActionTempSeq.Add(1)))
 		if plan.copyFrom != "" {
-			if _, err := libfs.CloneOrCopyFile(plan.copyFrom, tmpPath); err != nil {
+			if _, cErr := libfs.CloneOrCopyFile(plan.copyFrom, tmpPath); cErr != nil {
 				_ = os.Remove(tmpPath)
-				return fail(fmt.Errorf("复制收藏文件「%s」到暂存区失败: %w", plan.baseName, err))
+				return fail(fmt.Errorf("复制收藏文件「%s」到暂存区失败: %w", plan.baseName, cErr))
 			}
-		} else if err := libfs.WriteBytesToTemp(plan.content, tmpPath); err != nil {
+		} else if wErr := libfs.WriteBytesToTemp(plan.content, tmpPath); wErr != nil {
 			_ = os.Remove(tmpPath)
-			return fail(fmt.Errorf("写入收藏 Markdown 暂存文件失败: %w", err))
+			return fail(fmt.Errorf("写入收藏 Markdown 暂存文件失败: %w", wErr))
 		}
 		placedName, placeErr := libfs.PlaceStagedFileIntoDir(target.RootPath, tmpPath, plan.baseName)
 		if placeErr != nil {
 			return fail(fmt.Errorf("落位收藏文件「%s」失败: %w", plan.baseName, libfs.RemoveResidual(tmpPath, placeErr)))
 		}
 		placedPath := filepath.Join(target.RootPath, placedName)
-		relPath, err := filepath.Rel(target.RootPath, placedPath)
-		if within, wErr := libfs.RealPathWithin(target.RootPath, placedPath); wErr != nil || !within || err != nil {
+		relPath, rErr := filepath.Rel(target.RootPath, placedPath)
+		if within, wErr := libfs.RealPathWithin(target.RootPath, placedPath); wErr != nil || !within || rErr != nil {
 			_ = os.Remove(placedPath)
 			return fail(fmt.Errorf("落位路径越出目标文件夹或无效，已拒绝转存: %s", placedPath))
 		}
 		relSlash := filepath.ToSlash(relPath)
-		if rt := s.currentIngestRuntime(); rt != nil {
-			rt.RegisterMountInflight(target.ID, relSlash)
-		}
+		s.registerCollectionPlacement(target.ID, relSlash)
 		inflightPaths, createdFiles = append(inflightPaths, relSlash), append(createdFiles, placedPath)
 		plan.placedPath, plan.placedRelPath, plan.placedExt = placedPath, relSlash, filepath.Ext(placedName)
 	}
@@ -226,32 +182,29 @@ func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string)
 	ds, created := s.newDBStore(), make([]model.AssetItem, 0, len(plans))
 	for i := range plans {
 		plan := &plans[i]
-		info, err := os.Stat(plan.placedPath)
-		if err != nil {
-			return fail(fmt.Errorf("读取刚创建的资产文件失败（%s）: %w", plan.placedPath, err))
+		info, sErr := os.Stat(plan.placedPath)
+		if sErr != nil {
+			return fail(fmt.Errorf("读取刚创建的资产文件失败（%s）: %w", plan.placedPath, sErr))
 		}
 		body, sha := plan.body, plan.sha256
 		if plan.copyFrom != "" {
-			if body, err = ingest.ReadBodyForKind(plan.kind, plan.placedPath); err != nil {
-				return fail(fmt.Errorf("读取复制后的正文失败（%s）: %w", plan.baseName, err))
+			if body, sErr = ingest.ReadBodyForKind(plan.kind, plan.placedPath); sErr != nil {
+				return fail(fmt.Errorf("读取复制后的正文失败（%s）: %w", plan.baseName, sErr))
 			}
 		} else {
 			sum := sha256.Sum256(plan.content)
 			sha = hex.EncodeToString(sum[:])
 		}
-		thumbSt := model.OCRStatusNotApplicable
-		if plan.kind == model.AssetKindImage {
-			thumbSt = model.OCRStatusPending
-		}
-		item := model.AssetItem{Title: plan.title, Kind: plan.kind, Note: plan.note, Tags: append([]string(nil), plan.tags...), SourceURL: plan.sourceURL, OCR: plan.ocr, AspectRatio: plan.aspectRatio, PixelWidth: plan.pixelWidth, PixelHeight: plan.pixelHeight, LocalFilePath: plan.placedPath, CreatedAt: now, UpdatedAt: now, Storage: "in_place", RelativePath: plan.placedRelPath, Sha256: sha, ThumbStatus: thumbSt, SizeBytes: info.Size(), Ext: plan.placedExt, MountID: target.ID, MountUID: target.UID, Space: model.ItemSpaceMount, AssetTier: model.AssetTierSource, TierLocked: false}
+		thumbSt := pick(plan.kind == model.AssetKindImage, model.OCRStatusPending, model.OCRStatusNotApplicable)
+		item := model.AssetItem{Title: plan.title, Kind: plan.kind, Note: plan.note, Tags: slices.Clone(plan.tags), SourceURL: plan.sourceURL, OCR: plan.ocr, AspectRatio: plan.aspectRatio, PixelWidth: plan.pixelWidth, PixelHeight: plan.pixelHeight, LocalFilePath: plan.placedPath, CreatedAt: now, UpdatedAt: now, Storage: "in_place", RelativePath: plan.placedRelPath, Sha256: sha, ThumbStatus: thumbSt, SizeBytes: info.Size(), Ext: plan.placedExt, MountID: target.ID, MountUID: target.UID, Space: model.ItemSpaceMount, AssetTier: model.AssetTierSource, TierLocked: false}
 		if plan.kind == model.AssetKindText || plan.kind == model.AssetKindNote {
 			item.BodyRuneCount, item.BodyBytes = utf8.RuneCountInString(body), len(body)
 		}
 		rec := ingest.ItemRecordFor(item, "in_place", plan.placedRelPath, plan.title, plan.placedExt, info, "", plan.sourceURL, body)
 		rec.Sha256, rec.OCRText = sha, plan.ocr.ExtractedText()
-		saved, err := ds.insertItem(ctx, rec)
-		if err != nil {
-			return fail(fmt.Errorf("写入转存资产条目失败（%s）: %w", plan.baseName, err))
+		saved, iErr := ds.insertItem(ctx, rec)
+		if iErr != nil {
+			return fail(fmt.Errorf("写入转存资产条目失败（%s）: %w", plan.baseName, iErr))
 		}
 		created, createdUIDs = append(created, saved), append(createdUIDs, saved.UID)
 		if len(plan.sourceUIDs) == 0 {
@@ -271,10 +224,8 @@ func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string)
 			}
 		}
 	}
-	if rt := s.currentIngestRuntime(); rt != nil {
-		for _, rel := range inflightPaths {
-			rt.RemoveMountInflight(target.ID, rel)
-		}
+	for _, rel := range inflightPaths {
+		s.unregisterCollectionPlacement(target.ID, rel)
 	}
 	for _, saved := range created {
 		s.bumpItemRevision(saved.ID)
@@ -284,24 +235,20 @@ func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string)
 	result.CreatedItems, result.TargetMount = created, target
 	return result, nil
 }
-func (s *LibraryStore) SavedAssetUIDsForSource(sourceUID string) ([]string, error) {
+func (s *LibraryStore) SavedAssetUIDsForSource(sourceUID string) (out []string, err error) {
+	defer catchErr(&err)
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
 	norm, ok := identity.ParseULID(sourceUID)
-	if !ok {
-		return nil, fmt.Errorf("来源条目 uid 格式非法: %q", sourceUID)
-	}
-	if exists, err := collectionTableExists(s.db, "item_relations"); err != nil || !exists {
-		return nil, err
+	guardf(!ok, "来源条目 uid 格式非法: %q", sourceUID)
+	if !must(collectionTableExists(s.db, "item_relations")) {
+		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	rows, err := s.db.Query(ctx, `SELECT r.from_uid FROM item_relations r JOIN items i ON i.uid = r.from_uid AND i.deleted_at IS NULL WHERE r.to_uid = ? AND r.kind = ? ORDER BY r.created_at ASC, r.from_uid ASC`, norm, string(model.RelationSavedFrom))
-	if err != nil {
-		return nil, fmt.Errorf("查询已转存资产失败: %w", err)
-	}
-	out := make([]string, 0, len(rows.Values))
+	rows := mustWrap(s.db.Query(ctx, `SELECT r.from_uid FROM item_relations r JOIN items i ON i.uid = r.from_uid AND i.deleted_at IS NULL WHERE r.to_uid = ? AND r.kind = ? ORDER BY r.created_at ASC, r.from_uid ASC`, norm, string(model.RelationSavedFrom)))("查询已转存资产失败")
+	out = make([]string, 0, len(rows.Values))
 	for _, row := range rows.Values {
 		if uid := rowStr(row, 0); uid != "" {
 			out = append(out, uid)
@@ -316,7 +263,7 @@ func (s *LibraryStore) ResolveWritableDropMount(preferredMountUID string) (model
 	okDrop := func(m model.Mount) bool {
 		return m.State == model.MountStateOnline && m.Capability.CanWrite() && m.Kind != model.MountKindSystemCollections
 	}
-	if strings.TrimSpace(preferredMountUID) != "" {
+	if trim(preferredMountUID) != "" {
 		if m, ok := s.MountByUID(preferredMountUID); ok && okDrop(m) {
 			return m, true
 		}
@@ -326,10 +273,9 @@ func (s *LibraryStore) ResolveWritableDropMount(preferredMountUID string) (model
 	}
 	return model.Mount{}, false
 }
-func (s *LibraryStore) ExportCollectionsMarkdown(destPath string) (ExportCollectionsResult, error) {
-	if s == nil {
-		return ExportCollectionsResult{}, fmt.Errorf("资产库尚未就绪，无法导出收藏夹")
-	}
+func (s *LibraryStore) ExportCollectionsMarkdown(destPath string) (out ExportCollectionsResult, err error) {
+	defer catchErr(&err)
+	guardf(s == nil, "资产库尚未就绪，无法导出收藏夹")
 	var items []model.AssetItem
 	for _, item := range s.ReadItemsView() {
 		if s.isCollectionEntry(item) {
@@ -337,10 +283,7 @@ func (s *LibraryStore) ExportCollectionsMarkdown(destPath string) (ExportCollect
 		}
 	}
 	groups := model.GroupItems(items)
-	savedMap, err := s.savedAssetUIDsMap()
-	if err != nil {
-		return ExportCollectionsResult{}, err
-	}
+	savedMap := must(s.savedAssetUIDsMap())
 	var b strings.Builder
 	fmt.Fprintf(&b, "# assetry 收藏夹导出\n\n- 导出时间：%s\n- 收藏条目：%d 条，共 %d 组\n\n", s.nowFn().Format("2006-01-02 15:04:05"), len(items), len(groups))
 	if len(groups) == 0 {
@@ -353,30 +296,20 @@ func (s *LibraryStore) ExportCollectionsMarkdown(destPath string) (ExportCollect
 			b.WriteString(renderCollectionGroupMarkdown(g, collectionMarkdownOptions{"## ", true, savedUIDsForGroup(savedMap, g), true}))
 		}
 	}
-	written, resolved, err := writeExportFileAtomic(destPath, []byte(b.String()))
-	if err != nil {
-		return ExportCollectionsResult{}, err
-	}
+	written, resolved, wErr := writeExportFileAtomic(destPath, []byte(b.String()))
+	check(wErr)
 	return ExportCollectionsResult{resolved, len(groups), len(items), written}, nil
 }
-func (s *LibraryStore) ExportLibraryMetadataJSON(destPath string) (ExportMetadataResult, error) {
-	if s == nil {
-		return ExportMetadataResult{}, fmt.Errorf("资产库尚未就绪，无法导出元数据")
-	}
-	mounts, items := s.Mounts(), s.ReadItemsView()
-	relations, err := s.exportItemRelations()
-	if err != nil {
-		return ExportMetadataResult{}, err
-	}
+func (s *LibraryStore) ExportLibraryMetadataJSON(destPath string) (out ExportMetadataResult, err error) {
+	defer catchErr(&err)
+	guardf(s == nil, "资产库尚未就绪，无法导出元数据")
+	mounts, items, relations := s.Mounts(), s.ReadItemsView(), must(s.exportItemRelations())
 	doc := collectionMetadataDocument{ExportedAt: s.nowFn().Format(time.RFC3339), LibraryUID: s.LibraryUID(), HubMode: s.IsHubMode(), Mounts: make([]collectionMetadataMount, 0, len(mounts)), Items: make([]collectionMetadataItem, 0, len(items)), Relations: make([]collectionMetadataRelation, 0, len(relations))}
 	for _, m := range mounts {
 		doc.Mounts = append(doc.Mounts, collectionMetadataMount{m.UID, string(m.Kind), string(m.DefaultTier), string(m.Template), string(m.Capability), m.DisplayName, m.RootPath, string(m.State), collectionExportTime(m.CreatedAt), collectionExportTime(m.UpdatedAt)})
 	}
 	for _, it := range items {
-		space, mountUID := it.Space, it.MountUID
-		if space == "" {
-			space = model.ItemSpaceMount
-		}
+		space, mountUID := pick(it.Space != "", it.Space, model.ItemSpaceMount), it.MountUID
 		if m, ok := s.MountForItem(it); ok {
 			mountUID = m.UID
 		}
@@ -385,14 +318,9 @@ func (s *LibraryStore) ExportLibraryMetadataJSON(destPath string) (ExportMetadat
 	for _, r := range relations {
 		doc.Relations = append(doc.Relations, collectionMetadataRelation{r.FromUID, r.ToUID, string(r.Kind), collectionExportTime(r.CreatedAt)})
 	}
-	data, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return ExportMetadataResult{}, fmt.Errorf("生成元数据 JSON 失败: %w", err)
-	}
-	written, resolved, err := writeExportFileAtomic(destPath, append(data, '\n'))
-	if err != nil {
-		return ExportMetadataResult{}, err
-	}
+	data := mustWrap(json.MarshalIndent(doc, "", "  "))("生成元数据 JSON 失败")
+	written, resolved, wErr := writeExportFileAtomic(destPath, append(data, '\n'))
+	check(wErr)
 	return ExportMetadataResult{resolved, len(doc.Mounts), len(doc.Items), len(doc.Relations), written}, nil
 }
 
@@ -402,12 +330,8 @@ type collectionMediaSource struct {
 }
 
 func (s *LibraryStore) isCollectionEntry(item model.AssetItem) bool {
-	if s != nil && s.hubMode {
-		return item.Space == model.ItemSpaceCollection
-	}
-	return item.Space == model.ItemSpaceCollection || model.IsCollectionItem(item)
+	return item.Space == model.ItemSpaceCollection || ((s == nil || !s.hubMode) && model.IsCollectionItem(item))
 }
-
 func (s *LibraryStore) IsCollectionBoundItem(item model.AssetItem) bool {
 	if s == nil {
 		return item.Space == model.ItemSpaceCollection
@@ -415,10 +339,8 @@ func (s *LibraryStore) IsCollectionBoundItem(item model.AssetItem) bool {
 	if s.isCollectionEntry(item) {
 		return true
 	}
-	if m, ok := s.MountForItem(item); ok && m.Kind == model.MountKindSystemCollections {
-		return true
-	}
-	return false
+	m, ok := s.MountForItem(item)
+	return ok && m.Kind == model.MountKindSystemCollections
 }
 
 type collectionSavePlan struct {
@@ -431,23 +353,18 @@ type collectionSavePlan struct {
 	content                                                                                        []byte
 }
 
-func (s *LibraryStore) collectionCopyableMedia(members []model.AssetItem) ([]collectionMediaSource, error) {
-	out := make([]collectionMediaSource, 0, len(members))
+func (s *LibraryStore) collectionCopyableMedia(members []model.AssetItem) (out []collectionMediaSource, err error) {
+	defer catchErr(&err)
+	out = make([]collectionMediaSource, 0, len(members))
 	for _, m := range members {
-		if strings.TrimSpace(m.RelativePath) == "" {
+		if trim(m.RelativePath) == "" {
 			continue
 		}
 		absPath := s.ItemAbsPath(m)
-		if m.FileHealth.Missing || absPath == "" {
-			return nil, fmt.Errorf("收藏媒体文件「%s」缺失或不可定位，已中止整组转存", m.Title)
-		}
-		if info, err := os.Stat(absPath); err != nil || !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("收藏媒体文件「%s」缺失或不可访问，已中止整组转存", m.Title)
-		}
-		f, err := os.Open(absPath)
-		if err != nil {
-			return nil, fmt.Errorf("无法读取收藏媒体文件「%s」: %w", m.Title, err)
-		}
+		guardf(m.FileHealth.Missing || absPath == "", "收藏媒体文件「%s」缺失或不可定位，已中止整组转存", m.Title)
+		info, sErr := os.Stat(absPath)
+		guardf(sErr != nil || !info.Mode().IsRegular(), "收藏媒体文件「%s」缺失或不可访问，已中止整组转存", m.Title)
+		f := mustWrap(os.Open(absPath))("无法读取收藏媒体文件「%s」", m.Title)
 		_ = f.Close()
 		out = append(out, collectionMediaSource{m, absPath})
 	}
@@ -459,22 +376,15 @@ func collectionGroupHasTextContent(group model.ItemGroup) bool {
 }
 func collectionCopyPlan(source collectionMediaSource) collectionSavePlan {
 	m, baseName := source.member, filepath.Base(source.absPath)
-	ext, kind, aspect, ocr := filepath.Ext(baseName), m.Kind, m.AspectRatio, m.OCR
-	if kind == "" || kind == model.AssetKindOther {
-		if d := model.AssetKindFromFileExt(ext); d != model.AssetKindOther {
-			kind = d
-		}
+	ext, kind := filepath.Ext(baseName), m.Kind
+	if (kind == "" || kind == model.AssetKindOther) && model.AssetKindFromFileExt(ext) != model.AssetKindOther {
+		kind = model.AssetKindFromFileExt(ext)
 	}
-	if aspect <= 0 {
-		aspect = 1.24
-	}
-	if ocr.Kind == "" {
-		ocr = model.OCRStatus{Kind: model.OCRStatusNotApplicable}
-	}
-	return collectionSavePlan{sourceUIDs: []string{m.UID}, title: firstNonEmpty(strings.TrimSpace(m.Title), strings.TrimSuffix(baseName, ext)), kind: kind, note: m.Note, tags: append([]string(nil), m.Tags...), sourceURL: m.SourceURL, ocr: ocr, aspectRatio: aspect, pixelWidth: m.PixelWidth, pixelHeight: m.PixelHeight, sha256: m.Sha256, copyFrom: source.absPath, baseName: baseName}
+	ocr := pick(m.OCR.Kind != "", m.OCR, model.OCRStatus{Kind: model.OCRStatusNotApplicable})
+	return collectionSavePlan{sourceUIDs: []string{m.UID}, title: firstNonEmpty(trim(m.Title), strings.TrimSuffix(baseName, ext)), kind: kind, note: m.Note, tags: slices.Clone(m.Tags), sourceURL: m.SourceURL, ocr: ocr, aspectRatio: pick(m.AspectRatio > 0, m.AspectRatio, 1.24), pixelWidth: m.PixelWidth, pixelHeight: m.PixelHeight, sha256: m.Sha256, copyFrom: source.absPath, baseName: baseName}
 }
 func collectionMarkdownPlan(group model.ItemGroup) collectionSavePlan {
-	title := firstNonEmpty(strings.TrimSpace(model.DisplayTitleForGroup(group)), "收藏转存")
+	title := firstNonEmpty(trim(model.DisplayTitleForGroup(group)), "收藏转存")
 	content := renderCollectionGroupMarkdown(group, collectionMarkdownOptions{HeadingPrefix: "# "})
 	sourceUIDs, seen := make([]string, 0, len(group.Members)), make(map[string]bool, len(group.Members))
 	for _, m := range group.Members {
@@ -493,20 +403,14 @@ func collectionMarkdownFileName(title string) string {
 		if r < 0x20 || r == 0x7f {
 			continue
 		}
-		if r == ':' {
-			r = '-'
-		}
-		b.WriteRune(r)
+		b.WriteRune(pick(r == ':', '-', r))
 	}
 	stem := strings.Trim(b.String(), " ._")
 	if stem == "" || stem == "." || stem == ".." {
 		stem = "收藏转存"
 	}
 	stem = model.TruncateRunes(stem, 80)
-	if strings.EqualFold(path.Ext(stem), ".md") {
-		return stem
-	}
-	return stem + ".md"
+	return pick(strings.EqualFold(path.Ext(stem), ".md"), stem, stem+".md")
 }
 func (s *LibraryStore) collectionTempPath(label string) string {
 	root := ""
@@ -531,7 +435,12 @@ func (s *LibraryStore) rollbackSavedAssetRows(uids []string) error {
 	}
 	stmts := make([]sqlite.Statement, 0, len(uids)*5+1)
 	for _, uid := range uids {
-		stmts = append(stmts, stmt(`DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE uid = ?)`, uid), stmt(`DELETE FROM ocr_text WHERE item_id IN (SELECT id FROM items WHERE uid = ?)`, uid), stmt(`DELETE FROM item_tags WHERE item_id IN (SELECT id FROM items WHERE uid = ?)`, uid), stmt(`DELETE FROM item_relations WHERE from_uid = ?`, uid), stmt(`DELETE FROM items WHERE uid = ?`, uid))
+		stmts = append(stmts,
+			stmt(`DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE uid = ?)`, uid),
+			stmt(`DELETE FROM ocr_text WHERE item_id IN (SELECT id FROM items WHERE uid = ?)`, uid),
+			stmt(`DELETE FROM item_tags WHERE item_id IN (SELECT id FROM items WHERE uid = ?)`, uid),
+			stmt(`DELETE FROM item_relations WHERE from_uid = ?`, uid),
+			stmt(`DELETE FROM items WHERE uid = ?`, uid))
 	}
 	stmts = append(stmts, stmt(`DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM item_tags)`))
 	_, err := s.dbTx(stmts)
@@ -577,55 +486,51 @@ type collectionMarkdownOptions struct {
 }
 
 func renderCollectionGroupMarkdown(group model.ItemGroup, opts collectionMarkdownOptions) string {
-	title, post := firstNonEmpty(strings.TrimSpace(model.DisplayTitleForGroup(group)), "未命名收藏"), model.ParseGroupPost(group)
+	title, post := firstNonEmpty(trim(model.DisplayTitleForGroup(group)), "未命名收藏"), model.ParseGroupPost(group)
 	var b strings.Builder
 	b.WriteString(firstNonEmpty(opts.HeadingPrefix, "## ") + collectionMarkdownInline(title) + "\n\n")
 	platformName := "收藏夹"
 	if spec, ok := model.PlatformInfo(model.PlatformForGroup(group)); ok {
 		platformName = spec.DisplayName
 	}
-	b.WriteString("- 平台：" + platformName + "\n")
-	if author := collectionGroupAuthor(post); author != "" {
-		b.WriteString("- 作者：" + author + "\n")
+	writeKV := func(k, v string) {
+		if v != "" {
+			b.WriteString("- " + k + "：" + v + "\n")
+		}
 	}
-	if pub := strings.TrimSpace(post.PublishedAt); pub != "" {
-		b.WriteString("- 发布时间：" + collectionMarkdownInline(pub) + "\n")
+	writeKV("平台", platformName)
+	writeKV("作者", collectionGroupAuthor(post))
+	if pub := trim(post.PublishedAt); pub != "" {
+		writeKV("发布时间", collectionMarkdownInline(pub))
 	}
 	sourceURL := collectionGroupSourceURL(group)
-	if sourceURL != "" {
-		b.WriteString("- 来源：" + sourceURL + "\n")
-	}
-	if tags := collectionGroupTags(group); len(tags) > 0 {
-		b.WriteString("- 标签：" + strings.Join(tags, "、") + "\n")
-	}
+	writeKV("来源", sourceURL)
+	writeKV("标签", strings.Join(collectionGroupTags(group), "、"))
 	if !group.Cover.CreatedAt.IsZero() {
-		b.WriteString("- 收藏时间：" + group.Cover.CreatedAt.Format("2006-01-02 15:04:05") + "\n")
+		writeKV("收藏时间", group.Cover.CreatedAt.Format("2006-01-02 15:04:05"))
 	}
 	if opts.IncludeSavedState {
-		state := "否"
-		if len(opts.SavedUIDs) > 0 {
-			state = strings.Join(opts.SavedUIDs, "、")
-		}
-		b.WriteString("- 已转存：" + state + "\n")
+		writeKV("已转存", pick(len(opts.SavedUIDs) > 0, strings.Join(opts.SavedUIDs, "、"), "否"))
 	}
 	b.WriteString("\n")
-	if summary := collectionGroupAISummary(group); summary != "" {
-		b.WriteString("**AI 概要**\n\n" + summary + "\n\n")
+	writeSec := func(head, text string) {
+		if text != "" {
+			b.WriteString("**" + head + "**\n\n" + text + "\n\n")
+		}
 	}
+	writeSec("AI 概要", collectionGroupAISummary(group))
 	body := collectionGroupBody(group, post)
-	if body != "" {
-		b.WriteString("**正文**\n\n" + body + "\n\n")
-	}
+	writeSec("正文", body)
 	if quoted := collectionQuotedBlock(post); quoted != "" {
 		b.WriteString("**引用**\n\n" + quoted + "\n")
 	}
 	if note := collectionGroupNote(group); note != "" && note != body && note != sourceURL {
-		b.WriteString("**备注**\n\n" + note + "\n\n")
+		writeSec("备注", note)
 	}
 	if opts.IncludeLocalMedia {
 		seen, writtenHead := make(map[string]bool), false
 		for _, m := range group.Members {
-			if p := strings.TrimSpace(m.RelativePath); p != "" && !seen[p] {
+			if p := trim(m.RelativePath); p != "" && !seen[p] {
 				seen[p] = true
 				if !writtenHead {
 					b.WriteString("**关联本地文件**\n\n")
@@ -638,24 +543,21 @@ func renderCollectionGroupMarkdown(group model.ItemGroup, opts collectionMarkdow
 	return strings.TrimRight(b.String(), "\n") + "\n"
 }
 func collectionMarkdownInline(text string) string {
-	return strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(strings.TrimSpace(text)))
+	return trim(strings.NewReplacer("\r", " ", "\n", " ").Replace(trim(text)))
 }
 func collectionGroupAuthor(post model.ExternalPostContent) string {
-	name, handle := strings.TrimSpace(post.AuthorName), strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(post.AuthorHandle), "@"))
+	name, handle := trim(post.AuthorName), trim(strings.TrimPrefix(trim(post.AuthorHandle), "@"))
 	if name != "" && handle != "" {
 		return name + " (@" + handle + ")"
 	}
-	if handle != "" {
-		return "@" + handle
-	}
-	return name
+	return pick(handle != "", "@"+handle, name)
 }
 func firstGroupField(group model.ItemGroup, get func(model.AssetItem) string) string {
-	if v := strings.TrimSpace(get(group.Cover)); v != "" {
+	if v := trim(get(group.Cover)); v != "" {
 		return v
 	}
 	for _, m := range group.Members {
-		if v := strings.TrimSpace(get(m)); v != "" {
+		if v := trim(get(m)); v != "" {
 			return v
 		}
 	}
@@ -675,20 +577,17 @@ func collectionGroupTags(group model.ItemGroup) []string {
 	return normalizeCollectionTags(all)
 }
 func collectionGroupBody(group model.ItemGroup, post model.ExternalPostContent) string {
-	body := firstNonEmpty(strings.TrimSpace(post.Text), firstGroupField(group, func(i model.AssetItem) string { return i.Note }))
-	if body == collectionGroupSourceURL(group) {
-		return ""
-	}
-	return body
+	body := firstNonEmpty(trim(post.Text), firstGroupField(group, func(i model.AssetItem) string { return i.Note }))
+	return pick(body == collectionGroupSourceURL(group), "", body)
 }
 func collectionGroupNote(group model.ItemGroup) string {
 	if model.IsXPostGroup(group) {
-		return strings.TrimSpace(model.ExtractGroupUserNote(group))
+		return trim(model.ExtractGroupUserNote(group))
 	}
 	return firstGroupField(group, func(i model.AssetItem) string { return i.Note })
 }
 func collectionQuotedBlock(post model.ExternalPostContent) string {
-	qt, qu := strings.TrimSpace(post.QuotedText), strings.TrimSpace(post.QuotedURL)
+	qt, qu := trim(post.QuotedText), trim(post.QuotedURL)
 	if qt == "" && qu == "" {
 		return ""
 	}
@@ -698,7 +597,7 @@ func collectionQuotedBlock(post model.ExternalPostContent) string {
 			b.WriteString("> " + strings.TrimRight(line, "\r") + "\n")
 		}
 	}
-	if author := strings.TrimSpace(post.QuotedAuthor); author != "" {
+	if author := trim(post.QuotedAuthor); author != "" {
 		b.WriteString(">\n> —— " + collectionMarkdownInline(author) + "\n")
 	}
 	if qu != "" {
@@ -780,54 +679,34 @@ func collectionTableExists(db *sqlite.DB, name string) (bool, error) {
 	return err == nil && len(rows.Values) > 0, err
 }
 func collectionExportTime(t time.Time) string {
-	if t.IsZero() || t.UnixMilli() <= 0 {
-		return ""
-	}
-	return t.Format(time.RFC3339)
+	return pick(t.IsZero() || t.UnixMilli() <= 0, "", t.Format(time.RFC3339))
 }
-func writeExportFileAtomic(destPath string, data []byte) (int64, string, error) {
-	trimmed := strings.TrimSpace(destPath)
-	if trimmed == "" {
-		return 0, "", fmt.Errorf("导出路径不能为空")
-	}
-	abs, err := filepath.Abs(trimmed)
-	if err != nil {
-		return 0, "", fmt.Errorf("解析导出路径失败: %w", err)
-	}
-	abs = filepath.Clean(abs)
-	if info, err := os.Stat(abs); err == nil && info.IsDir() {
-		return 0, "", fmt.Errorf("导出目标是一个文件夹，请指定具体文件名: %s", abs)
-	} else if err != nil && !os.IsNotExist(err) {
-		return 0, "", fmt.Errorf("检查导出目标失败: %w", err)
+func writeExportFileAtomic(destPath string, data []byte) (_ int64, _ string, err error) {
+	defer catchErr(&err)
+	trimmed := trim(destPath)
+	guardf(trimmed == "", "导出路径不能为空")
+	abs := filepath.Clean(mustWrap(filepath.Abs(trimmed))("解析导出路径失败"))
+	if info, sErr := os.Stat(abs); sErr == nil && info.IsDir() {
+		failf("导出目标是一个文件夹，请指定具体文件名: %s", abs)
+	} else if sErr != nil && !os.IsNotExist(sErr) {
+		checkf(sErr, "检查导出目标失败")
 	}
 	dir := filepath.Dir(abs)
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return 0, "", fmt.Errorf("导出目录不可用或不是文件夹: %s", dir)
-	}
-	tmp, err := os.CreateTemp(dir, ".assetry-export-*")
-	if err != nil {
-		return 0, "", fmt.Errorf("创建导出临时文件失败: %w", err)
-	}
+	info, sErr := os.Stat(dir)
+	guardf(sErr != nil || !info.IsDir(), "导出目录不可用或不是文件夹: %s", dir)
+	tmp := mustWrap(os.CreateTemp(dir, ".assetry-export-*"))("创建导出临时文件失败")
 	tmpPath := tmp.Name()
-	cleanup := func(cause error) (int64, string, error) { _ = tmp.Close(); _ = os.Remove(tmpPath); return 0, "", cause }
-	if _, err := tmp.Write(data); err != nil {
-		return cleanup(fmt.Errorf("写入导出内容失败: %w", err))
-	}
-	if err := tmp.Sync(); err != nil {
-		return cleanup(fmt.Errorf("fsync 导出文件失败: %w", err))
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return 0, "", fmt.Errorf("关闭导出临时文件失败: %w", err)
-	}
-	if err := os.Chmod(tmpPath, 0o644); err != nil {
-		_ = os.Remove(tmpPath)
-		return 0, "", fmt.Errorf("设置导出文件权限失败: %w", err)
-	}
-	if err := os.Rename(tmpPath, abs); err != nil {
-		_ = os.Remove(tmpPath)
-		return 0, "", fmt.Errorf("原子替换导出文件失败: %w", err)
-	}
+	defer func() {
+		if err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	mustWrap(tmp.Write(data))("写入导出内容失败")
+	checkf(tmp.Sync(), "fsync 导出文件失败")
+	checkf(tmp.Close(), "关闭导出临时文件失败")
+	checkf(os.Chmod(tmpPath, 0o644), "设置导出文件权限失败")
+	checkf(os.Rename(tmpPath, abs), "原子替换导出文件失败")
 	libfs.SyncDirBestEffort(dir)
 	return int64(len(data)), abs, nil
 }

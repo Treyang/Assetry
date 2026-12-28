@@ -482,77 +482,70 @@ func (a *AppController) pluginDTOList() []facade.PluginInfoDTO {
 	if mgr == nil {
 		return []facade.PluginInfoDTO{}
 	}
-	infos := mgr.List()
-	out := make([]facade.PluginInfoDTO, 0, len(infos))
-	for _, info := range infos {
-		out = append(out, pluginInfoToDTO(info, mgr.ManifestOf(info.ID)))
-	}
-	return out
+	return mapSlice(mgr.List(), func(info plugin.PluginInfo) facade.PluginInfoDTO {
+		return pluginInfoToDTO(info, mgr.ManifestOf(info.ID))
+	})
 }
 func (a *AppController) pluginDTOByID(mgr *plugin.Manager, id string) (facade.PluginInfoDTO, bool) {
 	info, ok := mgr.Get(id)
 	return pick(ok, pluginInfoToDTO(info, mgr.ManifestOf(id)), facade.PluginInfoDTO{}), ok
 }
+func (a *AppController) withPluginMgr(fn func(*plugin.Manager) error) error {
+	mgr, err := a.requirePluginManager()
+	if err != nil {
+		return err
+	}
+	return fn(mgr)
+}
 func (a *AppController) facadeListPlugins() ([]facade.PluginInfoDTO, error) {
 	return a.pluginDTOList(), nil
 }
 func (a *AppController) facadeRescanPlugins() ([]facade.PluginInfoDTO, error) {
-	mgr := a.currentPluginManager()
-	if mgr == nil {
+	if mgr := a.currentPluginManager(); mgr == nil {
 		a.initPluginManager()
-		return a.pluginDTOList(), nil
-	}
-	if err := mgr.Scan(); err != nil {
+	} else if err := mgr.Scan(); err != nil {
 		return nil, err
 	}
 	return a.pluginDTOList(), nil
 }
 func (a *AppController) facadeEnablePlugin(pluginID string, permissions []string) (facade.PluginInfoDTO, error) {
-	mgr, err := a.requirePluginManager()
-	if err != nil {
-		return facade.PluginInfoDTO{}, err
-	}
-	var perms []plugin.Permission
-	for _, p := range permissions {
-		if t := strings.TrimSpace(p); t != "" {
-			perms = append(perms, plugin.Permission(t))
+	var dto facade.PluginInfoDTO
+	return dto, a.withPluginMgr(func(mgr *plugin.Manager) error {
+		var perms []plugin.Permission
+		for _, p := range permissions {
+			if t := strings.TrimSpace(p); t != "" {
+				perms = append(perms, plugin.Permission(t))
+			}
 		}
-	}
-	if err := mgr.Enable(pluginID, perms); err != nil {
-		return facade.PluginInfoDTO{}, err
-	}
-	dto, _ := a.pluginDTOByID(mgr, pluginID)
-	return dto, nil
+		if err := mgr.Enable(pluginID, perms); err != nil {
+			return err
+		}
+		dto, _ = a.pluginDTOByID(mgr, pluginID)
+		return nil
+	})
 }
 func (a *AppController) facadeDisablePlugin(pluginID string) (facade.PluginInfoDTO, error) {
-	mgr, err := a.requirePluginManager()
-	if err != nil {
-		return facade.PluginInfoDTO{}, err
-	}
-	if err := mgr.Disable(pluginID); err != nil {
-		return facade.PluginInfoDTO{}, err
-	}
-	a.hidePluginSlotFor(pluginID)
-	dto, _ := a.pluginDTOByID(mgr, pluginID)
-	return dto, nil
+	var dto facade.PluginInfoDTO
+	return dto, a.withPluginMgr(func(mgr *plugin.Manager) error {
+		if err := mgr.Disable(pluginID); err != nil {
+			return err
+		}
+		a.hidePluginSlotFor(pluginID)
+		dto, _ = a.pluginDTOByID(mgr, pluginID)
+		return nil
+	})
 }
 func (a *AppController) facadeUninstallPlugin(pluginID string, removeData bool) error {
-	mgr, err := a.requirePluginManager()
-	if err != nil {
-		return err
-	}
-	if err := mgr.Uninstall(pluginID, removeData, a.pluginTrashFn()); err != nil {
-		return err
-	}
-	a.hidePluginSlotFor(pluginID)
-	return nil
+	return a.withPluginMgr(func(mgr *plugin.Manager) error {
+		if err := mgr.Uninstall(pluginID, removeData, a.pluginTrashFn()); err != nil {
+			return err
+		}
+		a.hidePluginSlotFor(pluginID)
+		return nil
+	})
 }
 func (a *AppController) facadeSetMountPluginView(mountUID, viewKey string) error {
-	mgr, err := a.requirePluginManager()
-	if err != nil {
-		return err
-	}
-	return mgr.SetMountViewBinding(mountUID, viewKey)
+	return a.withPluginMgr(func(mgr *plugin.Manager) error { return mgr.SetMountViewBinding(mountUID, viewKey) })
 }
 func (a *AppController) facadeGetMountPluginView(mountUID string) (string, error) {
 	if mgr := a.currentPluginManager(); mgr != nil {
@@ -694,13 +687,7 @@ func (a *AppController) pluginSlotSnapshot() (pluginSlotState, *mygo.WebView) {
 	return a.pluginSlot, a.pluginSlotWV
 }
 func (a *AppController) setOverlayToasts(toasts []facade.OverlayToastDTO) {
-	withLock(&a.pluginSlotMu, func() {
-		if len(toasts) == 0 {
-			a.overlayToasts = nil
-			return
-		}
-		a.overlayToasts = slices.Clone(toasts)
-	})
+	withLock(&a.pluginSlotMu, func() { a.overlayToasts = pick(len(toasts) == 0, []facade.OverlayToastDTO(nil), slices.Clone(toasts)) })
 	when(winAlive(a.vueWin), func() { a.vueWin.Invalidate() })
 }
 func (a *AppController) overlayToastsSnapshot() []facade.OverlayToastDTO {
@@ -769,12 +756,7 @@ func (a *AppController) handleDiaryFileDrop(paths []string, localX, localY float
 				when(len(errs) > 0, func() { a.notifyVueNotice(strings.Join(errs, "；")) })
 				return
 			}
-			a.emitToPluginSlot("diary.drop-assets", map[string]any{
-				"x":      localX,
-				"y":      localY,
-				"paths":  saved,
-				"errors": errs,
-			})
+			a.emitToPluginSlot("diary.drop-assets", map[string]any{"x": localX, "y": localY, "paths": saved, "errors": errs})
 		})
 	}()
 }

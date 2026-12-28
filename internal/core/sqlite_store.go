@@ -163,15 +163,9 @@ func normalizeInsertV4Fields(item model.AssetItem) (uid string, mountIDArg any, 
 	if item.MountID > 0 {
 		mountIDArg = item.MountID
 	}
-	if space = item.Space; space == "" {
-		space = model.ItemSpaceMount
-	}
-	if item.AssetTier == model.AssetTierAsset || item.AssetTier == model.AssetTierSource {
-		tierArg = string(item.AssetTier)
-	}
-	if item.TierLocked {
-		tierLocked = 1
-	}
+	space = pick(item.Space != "", item.Space, model.ItemSpaceMount)
+	tierArg = nullableTier(item.AssetTier)
+	tierLocked = boolToInt(item.TierLocked)
 	return
 }
 func appendInsertPostStmts(stmts []sqlite.Statement, rec ingest.ItemRecord) []sqlite.Statement {
@@ -185,29 +179,20 @@ func appendInsertPostStmts(stmts []sqlite.Statement, rec ingest.ItemRecord) []sq
 	}
 	return append(stmts, stmt(`INSERT INTO items_fts(rowid, body) VALUES ((SELECT MAX(id) FROM items), ?)`, schema.BuildItemFTSBody(rec.Item, rec.Body)))
 }
-func (d *dbStore) insertItem(ctx context.Context, rec ingest.ItemRecord) (model.AssetItem, error) {
+func (d *dbStore) insertItem(ctx context.Context, rec ingest.ItemRecord) (out model.AssetItem, err error) {
+	defer catchErr(&err)
 	uid, mountIDArg, space, tierArg, tierLocked := normalizeInsertV4Fields(rec.Item)
 	stmts := []sqlite.Statement{stmt(`INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, uid, mount_id, space, asset_tier, tier_locked, pixel_w, pixel_h) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`, string(rec.Item.Kind), schema.NullableString(rec.Storage), schema.NullableString(rec.RelPath), rec.Name, schema.NullableString(rec.Ext), rec.Size, rec.Mtime, schema.NullableString(rec.Sha256), schema.NullableString(rec.SourcePath), schema.NullableString(rec.URL), schema.NullableString(rec.Body), schema.NullableString(rec.Item.Note), rec.Item.CreatedAt.UnixMilli(), rec.Item.UpdatedAt.UnixMilli(), string(rec.Item.OCR.Kind), schema.NullableString(rec.Item.OCR.Error), rec.Item.OCR.Attempts, uid, mountIDArg, string(space), tierArg, tierLocked, rec.Item.PixelWidth, rec.Item.PixelHeight)}
-	results, err := d.db.Transaction(ctx, appendInsertPostStmts(stmts, rec))
-	if err != nil {
-		return model.AssetItem{}, fmt.Errorf("写入条目与索引失败: %w", err)
-	}
+	results := mustWrap(d.db.Transaction(ctx, appendInsertPostStmts(stmts, rec)))("写入条目与索引失败")
 	rec.Item.ID, rec.Item.UID, rec.Item.Storage, rec.Item.RelativePath, rec.Item.Sha256 = dbItemID(results[0].LastInsertID), uid, rec.Storage, rec.RelPath, rec.Sha256
 	return rec.Item, nil
 }
-func (d *dbStore) updateItemMutable(ctx context.Context, item model.AssetItem) error {
+func (d *dbStore) updateItemMutable(ctx context.Context, item model.AssetItem) (err error) {
+	defer catchErr(&err)
 	id := itemDBID(item)
-	if id <= 0 {
-		return fmt.Errorf("条目尚未落库，无法更新: %s", item.ID)
-	}
-	existingBody, err := d.queryStr(ctx, "读取条目正文", `SELECT body FROM items WHERE id = ?`, id)
-	if err != nil {
-		return err
-	}
-	updatedAtMs := item.UpdatedAt.UnixMilli()
-	if updatedAtMs <= 0 {
-		updatedAtMs = time.Now().UnixMilli()
-	}
+	guardf(id <= 0, "条目尚未落库，无法更新: %s", item.ID)
+	existingBody := must(d.queryStr(ctx, "读取条目正文", `SELECT body FROM items WHERE id = ?`, id))
+	updatedAtMs := pick(item.UpdatedAt.UnixMilli() > 0, item.UpdatedAt.UnixMilli(), time.Now().UnixMilli())
 	var stmts []sqlite.Statement
 	if item.Kind == model.AssetKindNote && !model.IsXPostItem(item) {
 		existingBody = item.Note
@@ -215,25 +200,23 @@ func (d *dbStore) updateItemMutable(ctx context.Context, item model.AssetItem) e
 	} else {
 		stmts = append(stmts, stmt(`UPDATE items SET name = ?, note = ?, url = ?, updated_at = ? WHERE id = ?`, item.Title, schema.NullableString(item.Note), schema.NullableString(item.SourceURL), updatedAtMs, id))
 	}
-	if mergedMeta, changed, err := d.buildItemMetaUpdates(ctx, id, item); err != nil {
-		return fmt.Errorf("合并外部元信息失败: %w", err)
-	} else if changed {
+	mergedMeta, changed, mErr := d.buildItemMetaUpdates(ctx, id, item)
+	checkf(mErr, "合并外部元信息失败")
+	if changed {
 		stmts = append(stmts, stmt(`UPDATE items SET external_meta = ? WHERE id = ?`, mergedMeta, id))
 	}
 	ftsItem := item
 	if ftsItem.OCR.Kind == model.OCRStatusReady && ftsItem.OCR.Text == "" {
-		if ocrTxt, err := d.queryStr(ctx, "读取条目 OCR 正文", `SELECT text FROM ocr_text WHERE item_id = ?`, id); err == nil {
+		if ocrTxt, oErr := d.queryStr(ctx, "读取条目 OCR 正文", `SELECT text FROM ocr_text WHERE item_id = ?`, id); oErr == nil {
 			ftsItem.OCR.Text = ocrTxt
 		}
 	}
 	stmts = append(itemTagIDs(append(stmts, stmt(`DELETE FROM item_tags WHERE item_id = ?`, id)), item), stmt(`DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM item_tags)`))
-	if _, err := d.db.Transaction(ctx, appendFTSReplace(stmts, id, schema.BuildItemFTSBody(ftsItem, existingBody))); err != nil {
-		return fmt.Errorf("更新条目失败: %w", err)
-	}
+	mustWrap(d.db.Transaction(ctx, appendFTSReplace(stmts, id, schema.BuildItemFTSBody(ftsItem, existingBody))))("更新条目失败")
 	return nil
 }
 func decodeExistingExternalMeta(rawMeta string) (map[string]any, error) {
-	trimmed := strings.TrimSpace(rawMeta)
+	trimmed := trim(rawMeta)
 	if trimmed == "" {
 		return map[string]any{}, nil
 	}
@@ -254,19 +237,17 @@ func setIfMissing(m map[string]any, k, v string) {
 	}
 }
 func applyLegacyXPostToMeta(meta map[string]any, item model.AssetItem) bool {
-	if existing, _ := meta["text"].(string); strings.TrimSpace(existing) != "" {
+	if existing, _ := meta["text"].(string); trim(existing) != "" {
 		return false
 	}
-	meta["text"] = model.TruncateUTF8Bytes([]byte(strings.TrimSpace(item.ExternalPostText)), 8000)
+	meta["text"] = model.TruncateUTF8Bytes([]byte(trim(item.ExternalPostText)), 8000)
 	setIfMissing(meta, "author_name", item.ExternalAuthorName)
 	setIfMissing(meta, "author_handle", item.ExternalAuthorHandle)
 	if item.ExternalQuotedText != "" || item.ExternalQuotedAuthor != "" || item.ExternalQuotedURL != "" {
 		q, _ := meta["quoted_tweet"].(map[string]any)
-		if q == nil {
-			q = map[string]any{}
-		}
-		if existingQT, _ := q["text"].(string); strings.TrimSpace(existingQT) == "" && item.ExternalQuotedText != "" {
-			q["text"] = model.TruncateUTF8Bytes([]byte(strings.TrimSpace(item.ExternalQuotedText)), 2000)
+		q = nonNilMap(q)
+		if existingQT, _ := q["text"].(string); trim(existingQT) == "" && item.ExternalQuotedText != "" {
+			q["text"] = model.TruncateUTF8Bytes([]byte(trim(item.ExternalQuotedText)), 2000)
 		}
 		setIfMissing(q, "author_name", item.ExternalQuotedAuthor)
 		setIfMissing(q, "url", item.ExternalQuotedURL)
@@ -275,7 +256,7 @@ func applyLegacyXPostToMeta(meta map[string]any, item model.AssetItem) bool {
 	return true
 }
 func (d *dbStore) buildItemMetaUpdates(ctx context.Context, id int64, item model.AssetItem) (string, bool, error) {
-	needLock, needLegacy := item.TitleLocked && (model.IsCollectionItem(item) || model.IsXPostItem(item)), model.IsXPostItem(item) && strings.TrimSpace(item.ExternalPostText) != ""
+	needLock, needLegacy := item.TitleLocked && (model.IsCollectionItem(item) || model.IsXPostItem(item)), model.IsXPostItem(item) && trim(item.ExternalPostText) != ""
 	if !needLock && !needLegacy {
 		return "", false, nil
 	}
@@ -299,60 +280,39 @@ func (d *dbStore) buildItemMetaUpdates(ctx context.Context, id int64, item model
 	encoded, err := model.EncodeExternalMeta(meta)
 	return encoded, err == nil, err
 }
-func (d *dbStore) setItemOCR(ctx context.Context, item model.AssetItem) error {
+func (d *dbStore) setItemOCR(ctx context.Context, item model.AssetItem) (err error) {
+	defer catchErr(&err)
 	id := itemDBID(item)
-	if id <= 0 {
-		return fmt.Errorf("条目尚未落库，无法写入 OCR 状态: %s", item.ID)
-	}
-	existingBody, err := d.queryStr(ctx, "读取条目正文", `SELECT body FROM items WHERE id = ?`, id)
-	if err != nil {
-		return err
-	}
-	updatedAtMs := item.UpdatedAt.UnixMilli()
-	if updatedAtMs <= 0 {
-		updatedAtMs = time.Now().UnixMilli()
-	}
+	guardf(id <= 0, "条目尚未落库，无法写入 OCR 状态: %s", item.ID)
+	existingBody := must(d.queryStr(ctx, "读取条目正文", `SELECT body FROM items WHERE id = ?`, id))
+	updatedAtMs := pick(item.UpdatedAt.UnixMilli() > 0, item.UpdatedAt.UnixMilli(), time.Now().UnixMilli())
 	stmts := []sqlite.Statement{stmt(`UPDATE items SET ocr_status = ?, ocr_error = ?, ocr_attempts = ?, updated_at = ? WHERE id = ?`, string(item.OCR.Kind), schema.NullableString(item.OCR.Error), item.OCR.Attempts, updatedAtMs, id), stmt(`DELETE FROM ocr_text WHERE item_id = ?`, id)}
 	if item.OCR.Kind == model.OCRStatusReady && item.OCR.Text != "" {
 		stmts = append(stmts, stmt(`INSERT INTO ocr_text(item_id, text) VALUES (?, ?)`, id, item.OCR.Text))
 	}
-	if _, err := d.db.Transaction(ctx, appendFTSReplace(stmts, id, schema.BuildItemFTSBody(item, existingBody))); err != nil {
-		return fmt.Errorf("写入 OCR 状态失败: %w", err)
-	}
+	mustWrap(d.db.Transaction(ctx, appendFTSReplace(stmts, id, schema.BuildItemFTSBody(item, existingBody))))("写入 OCR 状态失败")
 	return nil
 }
-func (d *dbStore) softDeleteItem(ctx context.Context, id, trashPath string, deletedAtMs int64) error {
+func (d *dbStore) softDeleteItem(ctx context.Context, id, trashPath string, deletedAtMs int64) (err error) {
+	defer catchErr(&err)
 	dbID := parseDBID(id)
-	if dbID <= 0 || deletedAtMs <= 0 {
-		return fmt.Errorf("条目尚未落库或删除时间戳无效，无法删除: %s", id)
-	}
-	if _, err := d.db.Transaction(ctx, []sqlite.Statement{stmt(`UPDATE items SET deleted_at = ?, trash_path = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`, deletedAtMs, schema.NullableString(trashPath), deletedAtMs, dbID), stmt(`DELETE FROM items_fts WHERE rowid = ?`, dbID)}); err != nil {
-		return fmt.Errorf("删除条目失败: %w", err)
-	}
+	guardf(dbID <= 0 || deletedAtMs <= 0, "条目尚未落库或删除时间戳无效，无法删除: %s", id)
+	mustWrap(d.db.Transaction(ctx, []sqlite.Statement{stmt(`UPDATE items SET deleted_at = ?, trash_path = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`, deletedAtMs, schema.NullableString(trashPath), deletedAtMs, dbID), stmt(`DELETE FROM items_fts WHERE rowid = ?`, dbID)}))("删除条目失败")
 	return nil
 }
-func (d *dbStore) updateTrashPath(ctx context.Context, id, trashPath string) error {
+func (d *dbStore) updateTrashPath(ctx context.Context, id, trashPath string) (err error) {
+	defer catchErr(&err)
 	dbID := parseDBID(id)
-	if dbID <= 0 {
-		return fmt.Errorf("条目尚未落库，无法更新废纸篓路径: %s", id)
-	}
-	if _, err := d.db.Transaction(ctx, []sqlite.Statement{stmt(`UPDATE items SET trash_path = ? WHERE id = ? AND deleted_at IS NOT NULL`, schema.NullableString(trashPath), dbID)}); err != nil {
-		return fmt.Errorf("更新废纸篓路径失败: %w", err)
-	}
+	guardf(dbID <= 0, "条目尚未落库，无法更新废纸篓路径: %s", id)
+	mustWrap(d.db.Transaction(ctx, []sqlite.Statement{stmt(`UPDATE items SET trash_path = ? WHERE id = ? AND deleted_at IS NOT NULL`, schema.NullableString(trashPath), dbID)}))("更新废纸篓路径失败")
 	return nil
 }
-func (d *dbStore) restoreItem(ctx context.Context, item model.AssetItem, relPath string, restoredAtMs int64) error {
+func (d *dbStore) restoreItem(ctx context.Context, item model.AssetItem, relPath string, restoredAtMs int64) (err error) {
+	defer catchErr(&err)
 	dbID := itemDBID(item)
-	if dbID <= 0 || restoredAtMs <= 0 {
-		return fmt.Errorf("条目尚未落库或撤回时间戳无效，无法撤回: %s", item.ID)
-	}
-	existingBody, err := d.queryStr(ctx, "读取条目正文", `SELECT body FROM items WHERE id = ?`, dbID)
-	if err != nil {
-		return err
-	}
-	if _, err := d.db.Transaction(ctx, appendFTSReplace([]sqlite.Statement{stmt(`UPDATE items SET deleted_at = NULL, trash_path = NULL, rel_path = ?, updated_at = ? WHERE id = ?`, schema.NullableString(relPath), restoredAtMs, dbID)}, dbID, schema.BuildItemFTSBody(item, existingBody))); err != nil {
-		return fmt.Errorf("撤回条目失败: %w", err)
-	}
+	guardf(dbID <= 0 || restoredAtMs <= 0, "条目尚未落库或撤回时间戳无效，无法撤回: %s", item.ID)
+	existingBody := must(d.queryStr(ctx, "读取条目正文", `SELECT body FROM items WHERE id = ?`, dbID))
+	mustWrap(d.db.Transaction(ctx, appendFTSReplace([]sqlite.Statement{stmt(`UPDATE items SET deleted_at = NULL, trash_path = NULL, rel_path = ?, updated_at = ? WHERE id = ?`, schema.NullableString(relPath), restoredAtMs, dbID)}, dbID, schema.BuildItemFTSBody(item, existingBody))))("撤回条目失败")
 	return nil
 }
 func (d *dbStore) itemSelectColumnsFor(ctx context.Context) (string, error) {
@@ -368,24 +328,14 @@ func (d *dbStore) itemSelectColumnsFor(ctx context.Context) (string, error) {
 			parts[i], allPresent = c.fallback, false
 		}
 	}
-	if allPresent {
-		return itemSelectColumns, nil
-	}
-	return "id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, " + strings.Join(parts, ", "), nil
+	return pick(allPresent, itemSelectColumns, "id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, "+strings.Join(parts, ", ")), nil
 }
-func (d *dbStore) loadAllItems(ctx context.Context, loc libfs.LibraryLocation) ([]model.AssetItem, error) {
-	selectCols, err := d.itemSelectColumnsFor(ctx)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := d.db.Query(ctx, `SELECT `+selectCols+` FROM items WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`)
-	if err != nil {
-		return nil, fmt.Errorf("读取条目列表失败: %w", err)
-	}
-	items := scanItemRows(rows, loc, d.mounts)
-	if err := d.attachTags(ctx, items, nil); err != nil {
-		return nil, err
-	}
+func (d *dbStore) loadAllItems(ctx context.Context, loc libfs.LibraryLocation) (items []model.AssetItem, err error) {
+	defer catchErr(&err)
+	selectCols := must(d.itemSelectColumnsFor(ctx))
+	rows := mustWrap(d.db.Query(ctx, `SELECT `+selectCols+` FROM items WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`))("读取条目列表失败")
+	items = scanItemRows(rows, loc, d.mounts)
+	check(d.attachTags(ctx, items, nil))
 	return items, d.attachVisualFacts(ctx, items)
 }
 func scanItemRows(rows sqlite.Rows, loc libfs.LibraryLocation, mounts map[int64]model.Mount) []model.AssetItem {
@@ -405,9 +355,7 @@ func assetItemFromRow(row []any) model.AssetItem {
 	if kind == model.AssetKindNote && note == "" {
 		note = rowStr(row, 9)
 	}
-	if space == "" {
-		space = model.ItemSpaceMount
-	}
+	space = pick(space != "", space, model.ItemSpaceMount)
 	item := model.AssetItem{ID: dbItemID(rowInt(row, 0)), UID: rowStr(row, 21), MountID: rowInt(row, 22), Space: space, AssetTier: model.AssetTier(rowStr(row, 24)), TierLocked: rowInt(row, 25) != 0, Kind: kind, Title: rowStr(row, 4), Note: note, SourceURL: rowStr(row, 8), CreatedAt: created, UpdatedAt: updated, Storage: rowStr(row, 2), Sha256: rowStr(row, 17), ThumbStatus: model.OCRStatusKind(rowStr(row, 19)), Ext: rowStr(row, 5), SizeBytes: rowInt(row, 6), ExternalSource: rowStr(row, 20), OCR: model.OCRStatus{Kind: model.OCRStatusKind(rowStr(row, 14)), Error: rowStr(row, 15), Attempts: int(rowInt(row, 16))}}
 	switch kind {
 	case model.AssetKindLink:
@@ -558,14 +506,14 @@ func (s *LibraryStore) hydrateOCRTexts(items []model.AssetItem) {
 	}
 }
 func (s *LibraryStore) LoadItemDetailExtras(id, uid string, needOCR bool) (ocrText string, sources, derived []model.ItemRelation, err error) {
+	defer catchErr(&err)
 	if s == nil || s.db == nil || s.IsLibraryDisconnected {
 		return "", nil, nil, nil
 	}
 	normUID, hasUID := "", false
-	if strings.TrimSpace(uid) != "" {
-		if normUID, hasUID = identity.ParseULID(uid); !hasUID {
-			return "", nil, nil, fmt.Errorf("uid 格式非法: %q", uid)
-		}
+	if trim(uid) != "" {
+		normUID, hasUID = identity.ParseULID(uid)
+		guardf(!hasUID, "uid 格式非法: %q", uid)
 	}
 	dbID := parseDBID(id)
 	if !hasUID && (!needOCR || dbID <= 0) {
@@ -580,10 +528,7 @@ func (s *LibraryStore) LoadItemDetailExtras(id, uid string, needOCR bool) (ocrTe
 	if needOCR && dbID > 0 {
 		parts, args = append(parts, `SELECT 2 AS grp, '' AS from_uid, '' AS to_uid, '' AS kind, 0 AS created_at, text AS txt FROM ocr_text WHERE item_id = ?`), append(args, dbID)
 	}
-	rows, qerr := s.dbQuery(`SELECT grp, from_uid, to_uid, kind, created_at, txt FROM (`+strings.Join(parts, ` UNION ALL `)+`) ORDER BY grp ASC, created_at DESC`, args...)
-	if qerr != nil {
-		return "", nil, nil, fmt.Errorf("查询条目详情关联数据失败: %w", qerr)
-	}
+	rows := mustWrap(s.dbQuery(`SELECT grp, from_uid, to_uid, kind, created_at, txt FROM (`+strings.Join(parts, ` UNION ALL `)+`) ORDER BY grp ASC, created_at DESC`, args...))("查询条目详情关联数据失败")
 	for _, r := range rows.Values {
 		if len(r) < 6 {
 			continue
@@ -609,7 +554,7 @@ func (s *LibraryStore) TextExcerpts(ids []string) map[string]string {
 	}
 	seen, dbIDs := make(map[int64]struct{}, len(ids)), make([]int64, 0, len(ids))
 	for _, id := range ids {
-		dbID := parseDBID(strings.TrimSpace(id))
+		dbID := parseDBID(trim(id))
 		if _, dup := seen[dbID]; dbID <= 0 || dup {
 			continue
 		}
@@ -639,7 +584,7 @@ func (s *LibraryStore) TextExcerpts(ids []string) map[string]string {
 			s.excerptCache[id] = ""
 		}
 		for _, r := range rows.Values {
-			if dbID, body := rowInt(r, 0), rowStr(r, 1); dbID > 0 && strings.TrimSpace(body) != "" {
+			if dbID, body := rowInt(r, 0), rowStr(r, 1); dbID > 0 && trim(body) != "" {
 				s.excerptCache[dbID], out[dbItemID(dbID)] = body, body
 			}
 		}
@@ -648,10 +593,7 @@ func (s *LibraryStore) TextExcerpts(ids []string) map[string]string {
 	return out
 }
 func itemThumbStatusForInsert(item model.AssetItem) model.OCRStatusKind {
-	if item.ThumbStatus == "" {
-		return model.OCRStatusNotApplicable
-	}
-	return item.ThumbStatus
+	return pick(item.ThumbStatus != "", item.ThumbStatus, model.OCRStatusNotApplicable)
 }
 func parseDBID(id string) int64 {
 	if len(id) < 3 || id[0] != 'a' || id[1] != '-' {
@@ -700,32 +642,27 @@ func (d *dbStore) ftsSearchItemDBIDs(ctx context.Context, keywords []string) ([]
 	}
 	return ids, nil
 }
-func (d *dbStore) ftsSearchItems(ctx context.Context, keywords []string, loc libfs.LibraryLocation) ([]model.AssetItem, error) {
+func (d *dbStore) ftsSearchItems(ctx context.Context, keywords []string, loc libfs.LibraryLocation) (items []model.AssetItem, err error) {
+	defer catchErr(&err)
 	if len(keywords) == 0 {
 		return d.loadAllItems(ctx, loc)
 	}
-	cols, err := d.itemSelectColumnsFor(ctx)
-	if err != nil {
-		return nil, err
+	cols := must(d.itemSelectColumnsFor(ctx))
+	rows, ok, qErr := d.ftsQueryWithLikeFallback(ctx, `SELECT `+cols+` FROM items WHERE deleted_at IS NULL AND id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?) ORDER BY created_at DESC, id DESC`, cols, keywords)
+	check(qErr)
+	if !ok {
+		return nil, nil
 	}
-	rows, ok, err := d.ftsQueryWithLikeFallback(ctx, `SELECT `+cols+` FROM items WHERE deleted_at IS NULL AND id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?) ORDER BY created_at DESC, id DESC`, cols, keywords)
-	if err != nil || !ok {
-		return nil, err
-	}
-	items := scanItemRows(rows, loc, d.mounts)
+	items = scanItemRows(rows, loc, d.mounts)
 	scope := itemDBIDs(items)
-	if err := d.attachTags(ctx, items, scope); err != nil {
-		return nil, err
-	}
-	if err := d.attachOCR(ctx, items, scope); err != nil {
-		return nil, err
-	}
+	check(d.attachTags(ctx, items, scope))
+	check(d.attachOCR(ctx, items, scope))
 	return items, d.attachVisualFacts(ctx, items)
 }
-func (d *dbStore) cleanLegacyFailedOCRFTSOnce(ctx context.Context, items []model.AssetItem) (int, error) {
-	val, err := d.queryStr(ctx, "读取 FTS 历史清理标记", `SELECT value FROM meta WHERE key = ?`, metaKeyFTSFailedOCRCleaned)
-	if err != nil || val == "1" {
-		return 0, err
+func (d *dbStore) cleanLegacyFailedOCRFTSOnce(ctx context.Context, items []model.AssetItem) (_ int, err error) {
+	defer catchErr(&err)
+	if must(d.queryStr(ctx, "读取 FTS 历史清理标记", `SELECT value FROM meta WHERE key = ?`, metaKeyFTSFailedOCRCleaned)) == "1" {
+		return 0, nil
 	}
 	var failed []model.AssetItem
 	for _, it := range items {
@@ -736,27 +673,17 @@ func (d *dbStore) cleanLegacyFailedOCRFTSOnce(ctx context.Context, items []model
 	stmts := append(make([]sqlite.Statement, 0, len(failed)*2+2), stmt(`DELETE FROM ocr_text WHERE item_id IN (SELECT id FROM items WHERE ocr_status = ?)`, string(model.OCRStatusFailed)))
 	for _, it := range failed {
 		dbID := itemDBID(it)
-		body, err := d.queryStr(ctx, "读取条目正文", `SELECT body FROM items WHERE id = ?`, dbID)
-		if err != nil {
-			return 0, err
-		}
+		body := must(d.queryStr(ctx, "读取条目正文", `SELECT body FROM items WHERE id = ?`, dbID))
 		it.OCR.Text = ""
 		stmts = appendFTSReplace(stmts, dbID, schema.BuildItemFTSBody(it, body))
 	}
-	if _, err := d.db.Transaction(ctx, append(stmts, stmt(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`, metaKeyFTSFailedOCRCleaned))); err != nil {
-		return 0, fmt.Errorf("清理历史 failed OCR FTS 诊断失败: %w", err)
-	}
+	mustWrap(d.db.Transaction(ctx, append(stmts, stmt(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`, metaKeyFTSFailedOCRCleaned))))("清理历史 failed OCR FTS 诊断失败")
 	return len(failed), nil
 }
-func (d *dbStore) rebuildAllFTS(ctx context.Context, items []model.AssetItem) error {
-	bodyRows, err := d.db.Query(ctx, `SELECT id, IFNULL(body, '') FROM items WHERE deleted_at IS NULL`)
-	if err != nil {
-		return fmt.Errorf("读取条目正文用于重建 FTS 失败: %w", err)
-	}
-	ocrRows, err := d.db.Query(ctx, `SELECT item_id, text FROM ocr_text`)
-	if err != nil {
-		return fmt.Errorf("读取条目 OCR 正文用于重建 FTS 失败: %w", err)
-	}
+func (d *dbStore) rebuildAllFTS(ctx context.Context, items []model.AssetItem) (err error) {
+	defer catchErr(&err)
+	bodyRows := mustWrap(d.db.Query(ctx, `SELECT id, IFNULL(body, '') FROM items WHERE deleted_at IS NULL`))("读取条目正文用于重建 FTS 失败")
+	ocrRows := mustWrap(d.db.Query(ctx, `SELECT item_id, text FROM ocr_text`))("读取条目 OCR 正文用于重建 FTS 失败")
 	bodies, ocrTexts := rowsToStrMap(bodyRows), rowsToStrMap(ocrRows)
 	stmts := append(make([]sqlite.Statement, 0, len(items)+3), stmt(`DELETE FROM ocr_text WHERE item_id IN (SELECT id FROM items WHERE ocr_status <> ?)`, string(model.OCRStatusReady)), stmt(`DELETE FROM items_fts`))
 	for _, it := range items {
@@ -767,9 +694,7 @@ func (d *dbStore) rebuildAllFTS(ctx context.Context, items []model.AssetItem) er
 			stmts = append(stmts, stmt(`INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, dbID, schema.BuildItemFTSBody(it, bodies[dbID])))
 		}
 	}
-	if _, err := d.db.Transaction(ctx, append(stmts, stmt(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`, metaKeyFTSFailedOCRCleaned))); err != nil {
-		return fmt.Errorf("重建全文检索索引失败: %w", err)
-	}
+	mustWrap(d.db.Transaction(ctx, append(stmts, stmt(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`, metaKeyFTSFailedOCRCleaned))))("重建全文检索索引失败")
 	return nil
 }
 func (d *dbStore) purgeExpiredSoftDeletedNotesAndLinks(ctx context.Context, cutoffMs int64) ([]string, error) {
@@ -800,8 +725,8 @@ func (d *dbStore) softDeletedFileRows(ctx context.Context, mountID *int64) ([]so
 	}
 	out := make([]softDeletedFileRow, 0, len(rows.Values))
 	for _, r := range rows.Values {
-		if id, tp := rowInt(r, 0), rowStr(r, 1); id > 0 && strings.TrimSpace(tp) != "" {
-			out = append(out, softDeletedFileRow{id: id, trashPath: tp})
+		if id, tp := rowInt(r, 0), rowStr(r, 1); id > 0 && trim(tp) != "" {
+			out = append(out, softDeletedFileRow{id, tp})
 		}
 	}
 	return out, nil
@@ -851,24 +776,19 @@ func itemTagIDs(stmts []sqlite.Statement, item model.AssetItem) []sqlite.Stateme
 	}
 	return stmts
 }
-func (d *dbStore) attachExternalFacts(ctx context.Context, items []model.AssetItem) error {
+func (d *dbStore) attachExternalFacts(ctx context.Context, items []model.AssetItem) (err error) {
+	defer catchErr(&err)
 	if len(items) == 0 {
 		return nil
 	}
 	for i := range items {
 		items[i].MediaIndex = -1
 	}
-	cols, err := d.itemsTableColumns(ctx)
-	if err != nil {
-		return fmt.Errorf("检查外部列失败: %w", err)
-	}
+	cols := mustWrap(d.itemsTableColumns(ctx))("检查外部列失败")
 	if !cols["external_id"] || !cols["external_meta"] {
 		return nil
 	}
-	rows, err := d.db.Query(ctx, `SELECT id, COALESCE(external_id, ''), COALESCE(external_meta, '') FROM items WHERE external_id IS NOT NULL OR external_meta IS NOT NULL`)
-	if err != nil {
-		return fmt.Errorf("读取外部条目标识失败: %w", err)
-	}
+	rows := mustWrap(d.db.Query(ctx, `SELECT id, COALESCE(external_id, ''), COALESCE(external_meta, '') FROM items WHERE external_id IS NOT NULL OR external_meta IS NOT NULL`))("读取外部条目标识失败")
 	if len(rows.Values) == 0 {
 		return nil
 	}
@@ -890,7 +810,6 @@ func (d *dbStore) attachExternalFacts(ctx context.Context, items []model.AssetIt
 	}
 	return nil
 }
-
 func (d *dbStore) queryItemBody(ctx context.Context, id int64) (string, error) {
 	return d.queryStr(ctx, "读取条目正文", `SELECT body FROM items WHERE id = ?`, id)
 }
