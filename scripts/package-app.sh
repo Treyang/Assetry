@@ -55,8 +55,8 @@ for tool in go swift pnpm sips iconutil plutil codesign; do
   fi
 done
 
-# 从 internal/core/version.go 提取单一事实源版本号
-APP_VERSION="$(sed -n 's/^[[:space:]]*AppVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' internal/core/version.go | head -n 1)"
+# 从 internal/core/store.go 提取单一事实源版本号（兼容单值或 AppName, AppVersion 并列声明）
+APP_VERSION="$(sed -n 's/.*AppVersion[[:space:]]*=[[:space:]]*\("[^"]*",[[:space:]]*\)*"\([^"]*\)".*/\2/p' internal/core/store.go | head -n 1)"
 if [[ -z "$APP_VERSION" ]]; then
   APP_VERSION="0.1.0-alpha"
 fi
