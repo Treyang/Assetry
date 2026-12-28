@@ -315,7 +315,7 @@ func (s *LibraryStore) reconcileSyncStat(ctx context.Context, ds *dbStore, row r
 	if err != nil {
 		return err
 	}
-	stmts := append([]sqlite.Statement{{SQL: `UPDATE items SET missing = 0, size = ?, mtime = ?, inode = ?, updated_at = ? WHERE id = ?`, Args: []any{disk.size, disk.mtime, int64(disk.inode), nowMs, row.id}}, {SQL: `UPDATE items SET ocr_status = ?, ocr_error = NULL, ocr_attempts = 0, thumb_status = ?, body = ? WHERE id = ?`, Args: []any{string(ocrKind), string(model.OCRStatusPending), schema.NullableString(body), row.id}}, {SQL: `DELETE FROM ocr_text WHERE item_id = ?`, Args: []any{row.id}}}, fts...)
+	stmts := append([]sqlite.Statement{stmt(`UPDATE items SET missing = 0, size = ?, mtime = ?, inode = ?, updated_at = ? WHERE id = ?`, disk.size, disk.mtime, int64(disk.inode), nowMs, row.id), stmt(`UPDATE items SET ocr_status = ?, ocr_error = NULL, ocr_attempts = 0, thumb_status = ?, body = ? WHERE id = ?`, string(ocrKind), string(model.OCRStatusPending), schema.NullableString(body), row.id), stmt(`DELETE FROM ocr_text WHERE item_id = ?`, row.id)}, fts...)
 	_, err = ds.db.Transaction(ctx, stmts)
 	return err
 }
@@ -401,9 +401,9 @@ func (d *dbStore) reconcileRenameItem(ctx context.Context, row reconcileRow, dis
 	if err != nil {
 		return err
 	}
-	upd := sqlite.Statement{SQL: `UPDATE items SET rel_path = ?, name = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`, Args: []any{disk.relPath, title, disk.size, disk.mtime, int64(disk.inode), nowMs, row.id}}
+	upd := stmt(`UPDATE items SET rel_path = ?, name = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`, disk.relPath, title, disk.size, disk.mtime, int64(disk.inode), nowMs, row.id)
 	if bodyChanged {
-		upd = sqlite.Statement{SQL: `UPDATE items SET rel_path = ?, name = ?, body = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`, Args: []any{disk.relPath, title, schema.NullableString(body), disk.size, disk.mtime, int64(disk.inode), nowMs, row.id}}
+		upd = stmt(`UPDATE items SET rel_path = ?, name = ?, body = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`, disk.relPath, title, schema.NullableString(body), disk.size, disk.mtime, int64(disk.inode), nowMs, row.id)
 	}
 	_, err = d.db.Transaction(ctx, append([]sqlite.Statement{upd}, fts...))
 	return err
@@ -433,7 +433,7 @@ func (d *dbStore) reconcileFTSStatements(ctx context.Context, row reconcileRow, 
 	if extMeta != "" {
 		model.AttachExternalMetaFacts(&item, extMeta)
 	}
-	return []sqlite.Statement{{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{row.id}}, {SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{row.id, schema.BuildItemFTSBody(item, body)}}}, nil
+	return []sqlite.Statement{stmt(`DELETE FROM items_fts WHERE rowid = ?`, row.id), stmt(`INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, row.id, schema.BuildItemFTSBody(item, body))}, nil
 }
 func (d *dbStore) reconcileOCRState(ctx context.Context, id int64) (model.OCRStatus, error) {
 	rows, err := d.db.Query(ctx, `SELECT ocr_status, IFNULL((SELECT text FROM ocr_text WHERE item_id = items.id), '') FROM items WHERE id = ?`, id)

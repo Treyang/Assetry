@@ -17,7 +17,6 @@ import (
 	"time"
 )
 
-// 双后端语义嵌入（API 优先 / Swift 兜底）、int8+scale 量化、无锁原子矩阵快照与 RRF 融合。
 const (
 	EmbeddingSpaceText          = "text"
 	EmbeddingSpaceImage         = "image"

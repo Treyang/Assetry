@@ -408,8 +408,6 @@ func (s *LibraryStore) isCollectionEntry(item model.AssetItem) bool {
 	return item.Space == model.ItemSpaceCollection || model.IsCollectionItem(item)
 }
 
-// IsCollectionBoundItem 判断条目是否属于收藏夹（收藏帖子及其绑定的图片/视频）。
-// 收藏夹内容与资产库相互独立：除收藏夹范围外，资产库的检索、计数与推荐都不应包含它们。
 func (s *LibraryStore) IsCollectionBoundItem(item model.AssetItem) bool {
 	if s == nil {
 		return item.Space == model.ItemSpaceCollection
@@ -531,14 +529,12 @@ func (s *LibraryStore) rollbackSavedAssetRows(uids []string) error {
 	if s == nil || s.db == nil || len(uids) == 0 {
 		return nil
 	}
-	ctx, cancel := dbCtx()
-	defer cancel()
 	stmts := make([]sqlite.Statement, 0, len(uids)*5+1)
 	for _, uid := range uids {
-		stmts = append(stmts, sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE uid = ?)`, Args: []any{uid}}, sqlite.Statement{SQL: `DELETE FROM ocr_text WHERE item_id IN (SELECT id FROM items WHERE uid = ?)`, Args: []any{uid}}, sqlite.Statement{SQL: `DELETE FROM item_tags WHERE item_id IN (SELECT id FROM items WHERE uid = ?)`, Args: []any{uid}}, sqlite.Statement{SQL: `DELETE FROM item_relations WHERE from_uid = ?`, Args: []any{uid}}, sqlite.Statement{SQL: `DELETE FROM items WHERE uid = ?`, Args: []any{uid}})
+		stmts = append(stmts, stmt(`DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE uid = ?)`, uid), stmt(`DELETE FROM ocr_text WHERE item_id IN (SELECT id FROM items WHERE uid = ?)`, uid), stmt(`DELETE FROM item_tags WHERE item_id IN (SELECT id FROM items WHERE uid = ?)`, uid), stmt(`DELETE FROM item_relations WHERE from_uid = ?`, uid), stmt(`DELETE FROM items WHERE uid = ?`, uid))
 	}
-	stmts = append(stmts, sqlite.Statement{SQL: `DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM item_tags)`})
-	_, err := s.db.Transaction(ctx, stmts)
+	stmts = append(stmts, stmt(`DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM item_tags)`))
+	_, err := s.dbTx(stmts)
 	return err
 }
 func (s *LibraryStore) savedAssetUIDsMap() (map[string][]string, error) {
@@ -548,9 +544,7 @@ func (s *LibraryStore) savedAssetUIDsMap() (map[string][]string, error) {
 	if exists, err := collectionTableExists(s.db, "item_relations"); err != nil || !exists {
 		return map[string][]string{}, err
 	}
-	ctx, cancel := dbCtx()
-	defer cancel()
-	rows, err := s.db.Query(ctx, `SELECT r.to_uid, r.from_uid FROM item_relations r JOIN items i ON i.uid = r.from_uid AND i.deleted_at IS NULL WHERE r.kind = ? ORDER BY r.created_at ASC, r.from_uid ASC`, string(model.RelationSavedFrom))
+	rows, err := s.dbQuery(`SELECT r.to_uid, r.from_uid FROM item_relations r JOIN items i ON i.uid = r.from_uid AND i.deleted_at IS NULL WHERE r.kind = ? ORDER BY r.created_at ASC, r.from_uid ASC`, string(model.RelationSavedFrom))
 	if err != nil {
 		return nil, fmt.Errorf("查询已转存资产失败: %w", err)
 	}
@@ -764,9 +758,7 @@ func (s *LibraryStore) exportItemRelations() ([]model.ItemRelation, error) {
 	if exists, err := collectionTableExists(s.db, "item_relations"); err != nil || !exists {
 		return nil, err
 	}
-	ctx, cancel := dbCtx()
-	defer cancel()
-	rows, err := s.db.Query(ctx, `SELECT from_uid, to_uid, kind, created_at FROM item_relations ORDER BY created_at ASC, from_uid ASC, to_uid ASC`)
+	rows, err := s.dbQuery(`SELECT from_uid, to_uid, kind, created_at FROM item_relations ORDER BY created_at ASC, from_uid ASC, to_uid ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("读取血缘记录失败: %w", err)
 	}

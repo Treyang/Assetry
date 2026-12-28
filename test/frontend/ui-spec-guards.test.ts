@@ -100,7 +100,7 @@ test('规范 10：Toast 顶栏下方居中、浅色毛玻璃细条、关闭叉�
   const closeCss = app.match(/\.toast-bar \.toast-close:hover \{[^}]*\}/)?.[0] ?? ''
   assert.ok(!/rotate|transform/.test(closeCss), 'Toast 关闭叉号悬停不得旋转')
 
-  const native = readRepo('internal/ui/vue_window.go')
+  const native = readRepo('internal/ui/app.go')
   const overlay = native.slice(native.indexOf('func (a *AppController) renderOverlayToasts'), native.indexOf('func emitVuePayload'))
   assert.ok(overlay.length > 0, '应能定位原生覆盖层 Toast 渲染函数')
   assert.match(overlay, /\.Top\(61\)/, '原生覆盖层 Toast 应位于顶栏（51px）下方')

@@ -2,16 +2,11 @@ import type { LineFilterEvent, OpenPluginPageEvent, PaceChangedEvent, PluginPage
 import { createRefreshScheduler, type RefreshAction } from '../utils/refreshPolicy.ts'
 
 export interface DesktopEventSource {
-  onAssetryChanged(cb: (reason: string) => void): () => void
-  onOpenSettings(cb: (section: string) => void): () => void
-  onSelectItem(cb: (id: string) => void): () => void
-  onNotice(cb: (msg: string) => void): () => void
-  onOpenPluginPage(cb: (event: OpenPluginPageEvent) => void): () => void
-  onPluginPageClose(cb: (event: PluginPageCloseEvent) => void): () => void
-  onPluginPageResize(cb: (event: PluginPageResizeEvent) => void): () => void
-  onLineFilter(cb: (event: LineFilterEvent) => void): () => void
-  onPaceChanged(cb: (event: PaceChangedEvent) => void): () => void
-  onToastAction?(cb: (event: ToastActionEvent) => void): () => void
+  onAssetryChanged(cb: (reason: string) => void): () => void; onOpenSettings(cb: (section: string) => void): () => void
+  onSelectItem(cb: (id: string) => void): () => void; onNotice(cb: (msg: string) => void): () => void
+  onOpenPluginPage(cb: (event: OpenPluginPageEvent) => void): () => void; onPluginPageClose(cb: (event: PluginPageCloseEvent) => void): () => void
+  onPluginPageResize(cb: (event: PluginPageResizeEvent) => void): () => void; onLineFilter(cb: (event: LineFilterEvent) => void): () => void
+  onPaceChanged(cb: (event: PaceChangedEvent) => void): () => void; onToastAction?(cb: (event: ToastActionEvent) => void): () => void
 }
 export interface DesktopEventsOptions {
   source: DesktopEventSource; onRefresh: (action: RefreshAction, reasons?: readonly string[]) => void
@@ -30,19 +25,15 @@ export function useDesktopEvents(options: DesktopEventsOptions) {
     clearTimer: options.clearTimeoutFn ? (id) => options.clearTimeoutFn!(id as unknown as ReturnType<typeof setTimeout>) : undefined,
     onRefresh: (action, reasons) => { if (writeDepth <= 0) options.onRefresh(action, reasons) },
   })
-  async function localWrite<T>(op: () => Promise<T>): Promise<T> {
-    writeDepth++
-    try { return await op() } finally { writeDepth--; refreshScheduler.cancel() }
-  }
-  function dispose() { refreshScheduler.cancel(); for (const fn of unsubs) fn(); unsubs = [] }
+  async function localWrite<T>(op: () => Promise<T>): Promise<T> { writeDepth++; try { return await op() } finally { writeDepth--; refreshScheduler.cancel() } }
+  const dispose = () => { refreshScheduler.cancel(); for (const fn of unsubs) fn(); unsubs = [] }
   function subscribe() {
-    dispose()
-    const s = options.source
+    dispose(); const s = options.source
     unsubs = [
       s.onAssetryChanged((r) => { if (writeDepth > 0) refreshScheduler.cancel(); else refreshScheduler.notify(r) }),
       s.onOpenSettings(options.onOpenSettings), s.onSelectItem(options.onSelectItem), s.onNotice(options.onNotice),
-      s.onOpenPluginPage(options.onOpenPluginPage), s.onPluginPageClose(options.onPluginPageClose),
-      s.onPluginPageResize(options.onPluginPageResize), s.onLineFilter(options.onLineFilter), s.onPaceChanged(options.onPaceChanged),
+      s.onOpenPluginPage(options.onOpenPluginPage), s.onPluginPageClose(options.onPluginPageClose), s.onPluginPageResize(options.onPluginPageResize),
+      s.onLineFilter(options.onLineFilter), s.onPaceChanged(options.onPaceChanged),
       ...(s.onToastAction && options.onToastAction ? [s.onToastAction(options.onToastAction)] : []),
     ]
   }

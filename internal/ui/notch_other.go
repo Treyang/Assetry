@@ -2,12 +2,12 @@
 
 package appui
 
-import "github.com/egoist/mygo"
+import (
+	"github.com/egoist/mygo"
+)
 
 func applyNotchWindowTopmost(w *mygo.Window, bounds mygo.Rectangle) {
-	if w != nil {
-		w.SetBounds(bounds)
-	}
+	when(w != nil, func() { w.SetBounds(bounds) })
 }
 func applyOverlayWindowLevel(w *mygo.Window, _ int, bounds mygo.Rectangle) {
 	applyNotchWindowTopmost(w, bounds)
@@ -26,4 +26,8 @@ func systemIsDarkAppearance() bool          { return false }
 func notchReduceMotion() bool               { return false }
 func queryPointerAndDisplay() (float32, float32, uint64, int64, ScreenMetrics, bool) {
 	return 0, 0, 0, 0, ScreenMetrics{}, false
+}
+func beginTendederoDragActive() bool { return false }
+func beginTendederoFileDrag(*mygo.Window, string, string, float32, float32, func(uint)) bool {
+	return false
 }

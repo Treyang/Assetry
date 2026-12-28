@@ -4,27 +4,40 @@ import (
 	"assetry/internal/core"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
+	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
+	"html"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
 	"maps"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
 func findItemView(st *core.LibraryStore, idOrUID string) (model.AssetItem, bool) {
-	key := strings.TrimSpace(idOrUID)
-	if key == "" {
-		return model.AssetItem{}, false
+	if key := strings.TrimSpace(idOrUID); key != "" {
+		if item, ok := st.ItemViewByID(key); ok {
+			return item, true
+		}
+		return st.ItemViewByUID(key)
 	}
-	if item, ok := st.ItemViewByID(key); ok {
-		return item, true
-	}
-	return st.ItemViewByUID(key)
+	return model.AssetItem{}, false
 }
 func (s *Service) GetItem(ctx context.Context, idOrUID string) (ItemDetailDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (ItemDetailDTO, error) {
@@ -44,9 +57,7 @@ func (s *Service) GetItem(ctx context.Context, idOrUID string) (ItemDetailDTO, e
 		}
 		if s.detailCacheRev != rev {
 			s.detailCacheRev = rev
-			if s.detailCache != nil {
-				clear(s.detailCache)
-			}
+			clear(s.detailCache)
 		}
 		if s.detailCache == nil {
 			s.detailCache = make(map[string]ItemDetailDTO, 16)
@@ -68,9 +79,7 @@ func (s *Service) buildDetail(st *core.LibraryStore, item model.AssetItem) (Item
 		if err != nil {
 			return ItemDetailDTO{}, err
 		}
-		if needOCR && ocrText != "" {
-			detail.OCRText = ocrText
-		}
+		when(needOCR && ocrText != "", func() { detail.OCRText = ocrText })
 		if len(sources) > 0 {
 			detail.SourceLinks = relationLinks(st, sources, func(rel model.ItemRelation) string { return rel.ToUID })
 		}
@@ -85,9 +94,7 @@ func (s *Service) buildDetail(st *core.LibraryStore, item model.AssetItem) (Item
 	detail.Members = make([]ItemSummaryDTO, len(group.Members))
 	var excerptIDs []string
 	want := func(id string, k model.AssetKind, prev string) {
-		if prev == "" && (k == model.AssetKindText || k == model.AssetKindCode) {
-			excerptIDs = append(excerptIDs, id)
-		}
+		when(prev == "" && (k == model.AssetKindText || k == model.AssetKindCode), func() { excerptIDs = append(excerptIDs, id) })
 	}
 	want(item.ID, item.Kind, detail.PreviewText)
 	for i, m := range group.Members {
@@ -96,13 +103,9 @@ func (s *Service) buildDetail(st *core.LibraryStore, item model.AssetItem) (Item
 	}
 	if len(excerptIDs) > 0 {
 		if excerpts := st.TextExcerpts(excerptIDs); len(excerpts) > 0 {
-			if detail.PreviewText == "" && excerpts[item.ID] != "" {
-				detail.PreviewText = truncatePreviewText(excerpts[item.ID], 600)
-			}
+			when(detail.PreviewText == "" && excerpts[item.ID] != "", func() { detail.PreviewText = truncatePreviewText(excerpts[item.ID], 600) })
 			for i := range detail.Members {
-				if detail.Members[i].PreviewText == "" && excerpts[detail.Members[i].ID] != "" {
-					detail.Members[i].PreviewText = truncatePreviewText(excerpts[detail.Members[i].ID], 600)
-				}
+				when(detail.Members[i].PreviewText == "" && excerpts[detail.Members[i].ID] != "", func() { detail.Members[i].PreviewText = truncatePreviewText(excerpts[detail.Members[i].ID], 600) })
 			}
 		}
 	}
@@ -135,11 +138,9 @@ func (s *Service) ReadTextFile(ctx context.Context, itemID string) (EditableText
 	})
 }
 func (s *Service) SaveTextFile(ctx context.Context, req SaveTextRequest) (EditableTextDTO, error) {
-	return callStore(s, ctx, func(st *core.LibraryStore) (EditableTextDTO, error) {
+	return mutateStoreVal(s, ctx, "text:save", func(st *core.LibraryStore) (EditableTextDTO, error) {
 		itemID, rawMtime, baseSize, baseSha := strings.TrimSpace(req.ItemID), strings.TrimSpace(req.Expected.MtimeNs), req.Expected.Size, req.Expected.Sha256
-		if baseSha == "" && req.BaseSha256 != "" {
-			baseSize, rawMtime, baseSha = req.BaseSize, strings.TrimSpace(req.BaseMtimeNs), req.BaseSha256
-		}
+		when(baseSha == "" && req.BaseSha256 != "", func() { baseSize, rawMtime, baseSha = req.BaseSize, strings.TrimSpace(req.BaseMtimeNs), req.BaseSha256 })
 		var mtimeNs int64
 		if rawMtime != "" {
 			var err error
@@ -161,7 +162,6 @@ func (s *Service) SaveTextFile(ctx context.Context, req SaveTextRequest) (Editab
 				}
 			}
 		}
-		s.notifyChanged("text:save")
 		return editableTextDTO(itemID, snap), nil
 	})
 }
@@ -169,7 +169,7 @@ func editableTextDTO(itemID string, snap libfs.TextFileSnapshot) EditableTextDTO
 	return EditableTextDTO{ItemID: itemID, Content: snap.Content, Size: snap.Size, MtimeNs: strconv.FormatInt(snap.MtimeNs, 10), Sha256: snap.Sha256}
 }
 func (s *Service) CreateNote(ctx context.Context, req CreateNoteRequest) (ItemDetailDTO, error) {
-	return callStore(s, ctx, func(st *core.LibraryStore) (ItemDetailDTO, error) {
+	return mutateStoreVal(s, ctx, "create", func(st *core.LibraryStore) (ItemDetailDTO, error) {
 		mountUID, tags := strings.TrimSpace(req.MountUID), normalizeTags(req.Tags)
 		if req.JournalToday && mountUID == "" {
 			if inbox, ok := st.InboxMount(); ok {
@@ -188,9 +188,7 @@ func (s *Service) CreateNote(ctx context.Context, req CreateNoteRequest) (ItemDe
 				}
 				next := snap.Content
 				if strings.TrimSpace(next) != "" {
-					if !strings.HasSuffix(next, "\n") {
-						next += "\n"
-					}
+					when(!strings.HasSuffix(next, "\n"), func() { next += "\n" })
 					next += "\n"
 				}
 				if t := strings.TrimSpace(req.Title); t != "" {
@@ -218,72 +216,55 @@ func (s *Service) CreateNote(ctx context.Context, req CreateNoteRequest) (ItemDe
 		if !ok {
 			return ItemDetailDTO{}, fmt.Errorf("笔记已创建，但条目索引未能刷新: %s", item.ID)
 		}
-		s.notifyChanged("create")
 		s.triggerEmbeddingsNow()
 		return s.buildDetail(st, stored)
 	})
 }
 func (s *Service) UpdateItemMeta(ctx context.Context, req UpdateItemMetaRequest) (ItemDetailDTO, error) {
-	return callStore(s, ctx, func(st *core.LibraryStore) (ItemDetailDTO, error) {
+	return mutateStoreVal(s, ctx, "meta", func(st *core.LibraryStore) (ItemDetailDTO, error) {
 		id := strings.TrimSpace(req.ItemID)
 		if _, ok := findItem(st, id); !ok {
 			return ItemDetailDTO{}, fmt.Errorf("找不到条目: %s", req.ItemID)
 		}
-		if req.Title != nil {
-			st.UpdateGroupTitle(id, *req.Title)
-		}
-		if req.Note != nil {
-			st.UpdateGroupNote(id, *req.Note)
-		}
+		when(req.Title != nil, func() { st.UpdateGroupTitle(id, *req.Title) })
+		when(req.Note != nil, func() { st.UpdateGroupNote(id, *req.Note) })
 		stored, ok := findItem(st, id)
 		if !ok {
 			return ItemDetailDTO{}, fmt.Errorf("条目索引刷新失败: %s", id)
 		}
-		s.notifyChanged("meta")
 		return s.buildDetail(st, stored)
 	})
 }
+func batchDTO(n int) BatchResultDTO { return BatchResultDTO{Affected: n, Updated: n} }
 func (s *Service) AddTag(ctx context.Context, req BatchTagRequest) (BatchResultDTO, error) {
-	return callStore(s, ctx, func(st *core.LibraryStore) (BatchResultDTO, error) {
+	return mutateStoreVal(s, ctx, "tag", func(st *core.LibraryStore) (BatchResultDTO, error) {
 		n, err := st.AddTagToItems(req.ItemIDs, req.Tag)
-		if err == nil {
-			s.notifyChanged("tag")
-		}
-		return BatchResultDTO{Affected: n, Updated: n}, err
+		return batchDTO(n), err
 	})
 }
 func (s *Service) RemoveTag(ctx context.Context, req RemoveTagRequest) (BatchResultDTO, error) {
-	return callStore(s, ctx, func(st *core.LibraryStore) (BatchResultDTO, error) {
+	return mutateStoreVal(s, ctx, "tag", func(st *core.LibraryStore) (BatchResultDTO, error) {
 		id := strings.TrimSpace(req.ItemID)
 		if _, ok := findItem(st, id); !ok {
 			return BatchResultDTO{}, fmt.Errorf("找不到条目: %s", req.ItemID)
 		}
 		st.RemoveTagFromGroup(id, req.Tag)
-		n := len(st.GroupMemberIDs(id))
-		s.notifyChanged("tag")
-		return BatchResultDTO{Affected: n, Updated: n}, nil
+		return batchDTO(len(st.GroupMemberIDs(id))), nil
 	})
 }
 func (s *Service) SetTier(ctx context.Context, req SetTierRequest) (BatchResultDTO, error) {
-	return callStore(s, ctx, func(st *core.LibraryStore) (BatchResultDTO, error) {
+	return mutateStoreVal(s, ctx, "tier", func(st *core.LibraryStore) (BatchResultDTO, error) {
 		tier := model.AssetTier(strings.TrimSpace(req.Tier))
 		if tier != model.AssetTierAsset && tier != model.AssetTierSource {
 			return BatchResultDTO{}, fmt.Errorf("无效的条目归属: %q（只允许 asset / source）", req.Tier)
 		}
-		if err := st.SetItemsAssetTierWithLock(req.ItemIDs, tier, !req.Unlock); err != nil {
-			return BatchResultDTO{}, err
-		}
-		s.notifyChanged("tier")
-		return BatchResultDTO{Affected: len(req.ItemIDs), Updated: len(req.ItemIDs)}, nil
+		return batchDTO(len(req.ItemIDs)), st.SetItemsAssetTierWithLock(req.ItemIDs, tier, !req.Unlock)
 	})
 }
 func (s *Service) MoveToMount(ctx context.Context, req MoveToMountRequest) (BatchResultDTO, error) {
-	return callStore(s, ctx, func(st *core.LibraryStore) (BatchResultDTO, error) {
+	return mutateStoreVal(s, ctx, "move", func(st *core.LibraryStore) (BatchResultDTO, error) {
 		n, err := st.MoveItemsToMount(req.ItemIDs, strings.TrimSpace(req.TargetMountUID))
-		if err == nil {
-			s.notifyChanged("move")
-		}
-		return BatchResultDTO{Affected: n, Updated: n}, err
+		return batchDTO(n), err
 	})
 }
 func (s *Service) DeleteItems(ctx context.Context, req DeleteItemsRequest) (DeleteResultDTO, error) {
@@ -336,9 +317,7 @@ func pendingExactMatches(st *core.LibraryStore, reqIDs []string, pending *core.P
 	}
 	pendingSet, reqSet := make(map[string]bool, len(members)), make(map[string]bool, len(reqIDs))
 	for _, id := range members {
-		if id != "" {
-			pendingSet[id] = true
-		}
+		when(id != "", func() { pendingSet[id] = true })
 	}
 	if len(pendingSet) == 0 {
 		return false
@@ -351,9 +330,7 @@ func pendingExactMatches(st *core.LibraryStore, reqIDs []string, pending *core.P
 			reqSet[id] = true
 		} else {
 			for _, mid := range expanded {
-				if mid != "" {
-					reqSet[mid] = true
-				}
+				when(mid != "", func() { reqSet[mid] = true })
 			}
 		}
 	}
@@ -372,14 +349,13 @@ func (s *Service) OpenItem(ctx context.Context, req OpenItemRequest) error {
 			return fmt.Errorf("找不到条目: %s", req.ItemID)
 		}
 		if action == "source" {
-			// 收藏帖子双击：优先在系统浏览器打开原帖链接，即使帖子绑定了本地图片/视频
 			if raw := collectionPostSourceURL(st, item); raw != "" {
 				if s.sys.OpenHandler == nil {
 					return errOpenHandlerMissing
 				}
 				return s.sys.OpenHandler("external", raw)
 			}
-			action = "default" // 没有原帖链接（如纯本地笔记）时回退默认打开 / 快速预览
+			action = "default"
 		}
 		target, isURL := "", false
 		if absPath := itemAbsPath(st, item); absPath != "" {
@@ -416,9 +392,6 @@ func (s *Service) OpenItem(ctx context.Context, req OpenItemRequest) error {
 		}
 	})
 }
-
-// collectionPostSourceURL 返回条目所属收藏帖子的原帖链接（仅接受合法 http/https）。
-// 条目自身没有链接时，回退到同组其他成员（帖子绑定的图片/视频与帖子共享原帖链接）。
 func collectionPostSourceURL(st *core.LibraryStore, item model.AssetItem) string {
 	if clean, err := sanitizeHTTPURL(item.SourceURL); err == nil {
 		return clean
@@ -432,7 +405,6 @@ func collectionPostSourceURL(st *core.LibraryStore, item model.AssetItem) string
 	}
 	return ""
 }
-
 func (s *Service) CopyRef(ctx context.Context, req CopyRefRequest) (CopyRefResponse, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (CopyRefResponse, error) {
 		kind := nonEmpty(strings.ToLower(strings.TrimSpace(req.Kind)), "path")
@@ -452,8 +424,7 @@ func (s *Service) CopyRef(ctx context.Context, req CopyRefRequest) (CopyRefRespo
 				}
 				return CopyRefResponse{Text: absPath}, nil
 			}
-			text = nonEmpty(strings.TrimSpace(item.SourceURL), strings.TrimSpace(item.ExternalPostText), strings.TrimSpace(item.Note), strings.TrimSpace(item.Title))
-			if text == "" {
+			if text = nonEmpty(strings.TrimSpace(item.SourceURL), strings.TrimSpace(item.ExternalPostText), strings.TrimSpace(item.Note), strings.TrimSpace(item.Title)); text == "" {
 				return CopyRefResponse{}, errors.New("该条目没有可复制的资产文件或文本内容")
 			}
 		case "path":
@@ -476,59 +447,46 @@ func (s *Service) CopyRef(ctx context.Context, req CopyRefRequest) (CopyRefRespo
 }
 func formatMarkdownRef(item model.AssetItem, absPath string) string {
 	title := strings.TrimSpace(item.Title)
-	if title == "" && absPath != "" {
-		title = filepath.Base(absPath)
-	}
-	escaped := nonEmpty(strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(title)), "未命名")
-	escaped = strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]").Replace(escaped)
+	when(title == "" && absPath != "", func() { title = filepath.Base(absPath) })
+	escaped := strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]").Replace(nonEmpty(strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(title)), "未命名"))
+	escParens := strings.NewReplacer("(", "%28", ")", "%29")
 	if absPath != "" {
 		cleaned := filepath.Clean(strings.TrimSpace(absPath))
 		if abs, err := filepath.Abs(cleaned); err == nil {
 			cleaned = abs
 		}
 		slash := filepath.ToSlash(cleaned)
-		if !strings.HasPrefix(slash, "/") {
-			slash = "/" + slash
-		}
+		when(!strings.HasPrefix(slash, "/"), func() { slash = "/" + slash })
 		prefix := "["
-		if item.Kind == model.AssetKindImage {
-			prefix = "!["
-		}
-		return prefix + escaped + "](" + strings.NewReplacer("(", "%28", ")", "%29").Replace((&url.URL{Scheme: "file", Path: slash}).String()) + ")"
+		when(item.Kind == model.AssetKindImage, func() { prefix = "![" })
+		return prefix + escaped + "](" + escParens.Replace((&url.URL{Scheme: "file", Path: slash}).String()) + ")"
 	}
 	if rawURL := strings.TrimSpace(item.SourceURL); rawURL != "" {
-		return "[" + escaped + "](" + strings.NewReplacer("(", "%28", ")", "%29").Replace(rawURL) + ")"
+		return "[" + escaped + "](" + escParens.Replace(rawURL) + ")"
 	}
 	return escaped
 }
 func (s *Service) SaveTextFileCopy(ctx context.Context, req SaveTextRequest) (EditableTextDTO, error) {
-	return callStore(s, ctx, func(st *core.LibraryStore) (EditableTextDTO, error) {
+	return mutateStoreVal(s, ctx, "text:copy", func(st *core.LibraryStore) (EditableTextDTO, error) {
 		created, snap, err := st.SaveEditableTextItemAsCopy(strings.TrimSpace(req.ItemID), req.Content)
-		if err == nil {
-			s.notifyChanged("text:copy")
-		}
 		return editableTextDTO(created.ID, snap), err
 	})
 }
 func (s *Service) RenameItem(ctx context.Context, req RenameItemRequest) (ItemDetailDTO, error) {
-	return callStore(s, ctx, func(st *core.LibraryStore) (ItemDetailDTO, error) {
+	return mutateStoreVal(s, ctx, "rename", func(st *core.LibraryStore) (ItemDetailDTO, error) {
 		updated, err := st.RenameMountItem(strings.TrimSpace(req.ItemID), strings.TrimSpace(req.NewName))
 		if err != nil {
 			return ItemDetailDTO{}, err
 		}
-		s.notifyChanged("rename")
 		return s.buildDetail(st, updated)
 	})
 }
 func (s *Service) RetryOCR(ctx context.Context, itemID string) error {
-	return s.withStore(ctx, func(st *core.LibraryStore) error {
+	return s.mutateStore(ctx, "ocr:retry", func(st *core.LibraryStore) error {
 		if err := st.RetryOCR(strings.TrimSpace(itemID)); err != nil {
 			return err
 		}
-		if s.bg.TriggerOCR != nil {
-			s.bg.TriggerOCR()
-		}
-		s.notifyChanged("ocr:retry")
+		callIf(s.bg.TriggerOCR)
 		return nil
 	})
 }
@@ -537,7 +495,7 @@ func (s *Service) RelinkMissingFile(ctx context.Context, itemID string) (ItemDet
 	if err != nil || strings.TrimSpace(picked) == "" {
 		return ItemDetailDTO{}, err
 	}
-	return callStore(s, ctx, func(st *core.LibraryStore) (ItemDetailDTO, error) {
+	return mutateStoreVal(s, ctx, "relink", func(st *core.LibraryStore) (ItemDetailDTO, error) {
 		id := strings.TrimSpace(itemID)
 		if !st.RelinkMissingFile(id, picked) {
 			return ItemDetailDTO{}, errors.New("重连原文件失败，请检查所选文件是否有效且未被同目录其他条目占用")
@@ -546,18 +504,16 @@ func (s *Service) RelinkMissingFile(ctx context.Context, itemID string) (ItemDet
 		if !ok {
 			return ItemDetailDTO{}, fmt.Errorf("找不到条目: %s", id)
 		}
-		s.notifyChanged("relink")
 		return s.buildDetail(st, stored)
 	})
 }
 func (s *Service) SaveCollectionToAsset(ctx context.Context, req SaveCollectionRequest) (BatchResultDTO, error) {
-	return callStore(s, ctx, func(st *core.LibraryStore) (BatchResultDTO, error) {
+	return mutateStoreVal(s, ctx, "collection:save", func(st *core.LibraryStore) (BatchResultDTO, error) {
 		res, err := st.SaveCollectionGroupToAsset(strings.TrimSpace(req.ItemID), strings.TrimSpace(req.TargetMountUID))
 		if err != nil {
 			return BatchResultDTO{}, err
 		}
 		n := len(res.CreatedItems)
-		s.notifyChanged("collection:save")
 		return BatchResultDTO{Affected: n, Updated: n, Message: fmt.Sprintf("已转存 %d 项到「%s」", n, res.TargetMount.DisplayName)}, nil
 	})
 }
@@ -581,31 +537,349 @@ func (s *Service) ExportMetadataJSON(ctx context.Context) (ExportResultDTO, erro
 	})
 }
 func (s *Service) WatchDocument(ctx context.Context, itemID string) error {
-	if id := strings.TrimSpace(itemID); id == "" {
+	id := strings.TrimSpace(itemID)
+	if id == "" {
 		return s.dispatchMain(ctx, func() error {
-			if s.sys.WatchDocument != nil {
-				s.sys.WatchDocument("", "")
-			}
-			return nil
-		})
-	} else {
-		return s.withStore(ctx, func(st *core.LibraryStore) error {
-			item, ok := findItem(st, id)
-			if !ok {
-				return fmt.Errorf("找不到条目: %s", itemID)
-			}
-			absPath := itemAbsPath(st, item)
-			if absPath == "" {
-				return errors.New("该条目没有本地文件，无法监听文档变化")
-			}
-			if s.sys.WatchDocument == nil {
-				return errors.New("文档监听尚未接线")
-			}
-			s.sys.WatchDocument(item.ID, absPath)
+			when(s.sys.WatchDocument != nil, func() { s.sys.WatchDocument("", "") })
 			return nil
 		})
 	}
+	return s.withStore(ctx, func(st *core.LibraryStore) error {
+		item, ok := findItem(st, id)
+		if !ok {
+			return fmt.Errorf("找不到条目: %s", itemID)
+		}
+		absPath := itemAbsPath(st, item)
+		if absPath == "" {
+			return errors.New("该条目没有本地文件，无法监听文档变化")
+		}
+		if s.sys.WatchDocument == nil {
+			return errors.New("文档监听尚未接线")
+		}
+		s.sys.WatchDocument(item.ID, absPath)
+		return nil
+	})
 }
 func (s *Service) SetThumbPriority(ctx context.Context, req SetThumbPriorityRequest) error {
 	return s.withStore(ctx, func(st *core.LibraryStore) error { st.SetThumbPriority(req.ItemIDs); return nil })
+}
+
+const maxClipboardImageBytes = 64 << 20
+
+var pngMagicHeader = []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}
+
+func WriteAssetToClipboard(path string, kind model.AssetKind) error {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return errors.New("资产路径为空")
+	}
+	cleanPath, err := filepath.Abs(trimmed)
+	if err != nil {
+		return fmt.Errorf("解析资产路径失败: %w", err)
+	}
+	info, err := os.Stat(cleanPath)
+	if err != nil {
+		return fmt.Errorf("读取资产文件失败: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("资产路径不是普通文件: %s", cleanPath)
+	}
+	slashPath := filepath.ToSlash(cleanPath)
+	when(!strings.HasPrefix(slashPath, "/"), func() { slashPath = "/" + slashPath })
+	fileURL := (&url.URL{Scheme: "file", Path: slashPath}).String()
+	reps := []transfer.Representation{transfer.Bytes(transfer.FileList, []byte(fileURL)), transfer.Bytes(transfer.URIList, []byte(fileURL))}
+	if isClipboardImageAsset(cleanPath, kind) && info.Size() > 0 && info.Size() <= maxClipboardImageBytes {
+		if pngData, err := readImageAsPNG(cleanPath); err == nil && len(pngData) > 0 {
+			reps = append(reps, transfer.Bytes(transfer.PNG, pngData))
+		}
+	}
+	return mygo.Clipboard.Write(transfer.New(transfer.NewItem(reps...)))
+}
+func isClipboardImageAsset(path string, kind model.AssetKind) bool {
+	if kind == model.AssetKindImage {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".bmp", ".tif", ".tiff":
+		return true
+	}
+	return false
+}
+func readImageAsPNG(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) >= len(pngMagicHeader) && bytes.Equal(raw[:len(pngMagicHeader)], pngMagicHeader) {
+		return raw, nil
+	}
+	if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
+		var out bytes.Buffer
+		if err := png.Encode(&out, img); err == nil {
+			return out.Bytes(), nil
+		}
+	}
+	if runtime.GOOS != "darwin" {
+		return nil, image.ErrFormat
+	}
+	tmp, err := os.CreateTemp("", "assetry-clip-*.png")
+	if err != nil {
+		return nil, err
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	defer os.Remove(tmpPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := exec.CommandContext(ctx, "sips", "-s", "format", "png", path, "--out", tmpPath).Run(); err != nil {
+		return nil, err
+	}
+	converted, err := os.ReadFile(tmpPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(converted) < len(pngMagicHeader) || !bytes.Equal(converted[:len(pngMagicHeader)], pngMagicHeader) {
+		return nil, errors.New("sips 输出非有效 PNG")
+	}
+	return converted, nil
+}
+
+const maxBookmarkImportBytes = 12 << 20
+
+type parsedBookmark struct {
+	URL, Title, Note string
+	Tags             []string
+}
+
+var (
+	reHTMLAnchor   = regexp.MustCompile(`(?is)<a\b([^>]*)>(.*?)</a>`)
+	reHTMLAttr     = regexp.MustCompile(`(?i)\b(href|tags)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
+	reHTMLTag      = regexp.MustCompile(`<[^>]+>`)
+	reHTMLFolder   = regexp.MustCompile(`(?is)<h3\b[^>]*>(.*?)</h3>`)
+	reHTMLDLClose  = regexp.MustCompile(`(?i)</dl>`)
+	reHTMLDD       = regexp.MustCompile(`(?is)^\s*<dd\b[^>]*>([^<]*)`)
+	reMarkdownLink = regexp.MustCompile(`\[([^\]]+)\]\((https?://[^\s)]+)\)`)
+)
+
+func (s *Service) OpenExternalURL(ctx context.Context, rawURL string) error {
+	clean, err := sanitizeHTTPURL(rawURL)
+	if err != nil {
+		return err
+	}
+	return s.callHookNotify(ctx, "", errOpenHandlerMissing.Error(), s.sys.OpenHandler != nil, func() error { return s.sys.OpenHandler("external", clean) })
+}
+func (s *Service) PickAndImportBookmarks(ctx context.Context, req ImportBookmarksRequest) (ImportBookmarksResultDTO, error) {
+	if s.sys.PickFileHandler == nil {
+		return ImportBookmarksResultDTO{}, errors.New("未配置文件选择器")
+	}
+	picked, err := s.sys.PickFileHandler("选择要导入的书签或收藏夹文件（HTML / JSON / TXT）")
+	if err != nil || strings.TrimSpace(picked) == "" {
+		return ImportBookmarksResultDTO{Canceled: err == nil}, err
+	}
+	info, err := os.Stat(picked)
+	if err != nil {
+		return ImportBookmarksResultDTO{}, fmt.Errorf("读取文件信息失败: %w", err)
+	}
+	if info.Size() > maxBookmarkImportBytes {
+		return ImportBookmarksResultDTO{}, fmt.Errorf("文件过大（超过 12 MB），请拆分后再导入")
+	}
+	raw, err := os.ReadFile(picked)
+	if err != nil {
+		return ImportBookmarksResultDTO{}, fmt.Errorf("读取书签文件失败: %w", err)
+	}
+	res, err := s.ImportBookmarksContent(ctx, ImportBookmarksContentRequest{Content: string(raw), FormatHint: strings.TrimPrefix(strings.ToLower(filepath.Ext(picked)), "."), PlatformID: req.PlatformID, ExtraTags: req.ExtraTags})
+	res.Source = filepath.Base(picked)
+	return res, err
+}
+func (s *Service) ImportBookmarksContent(ctx context.Context, req ImportBookmarksContentRequest) (ImportBookmarksResultDTO, error) {
+	if len(req.Content) > maxBookmarkImportBytes {
+		return ImportBookmarksResultDTO{}, errors.New("导入内容超过 12 MB 上限")
+	}
+	entries := parseBookmarksAny(req.Content, req.FormatHint)
+	if len(entries) == 0 {
+		return ImportBookmarksResultDTO{Message: "未解析到有效的 http/https 收藏链接"}, nil
+	}
+	targetPlatform, extraTags := strings.ToLower(strings.TrimSpace(req.PlatformID)), normalizeTags(req.ExtraTags)
+	return callStore(s, ctx, func(st *core.LibraryStore) (ImportBookmarksResultDTO, error) {
+		existingURLs := make(map[string]bool)
+		for _, it := range st.FilterItemsView(model.ItemQuery{Filter: model.SidebarFilter{Kind: model.FilterAll}}) {
+			if u := normalizeURLKey(it.SourceURL); u != "" {
+				existingURLs[u] = true
+			}
+		}
+		res := ImportBookmarksResultDTO{Total: len(entries)}
+		for _, entry := range entries {
+			cleanURL, err := sanitizeHTTPURL(entry.URL)
+			if err != nil {
+				res.Failed++
+				continue
+			}
+			matched := model.PlatformForURL(cleanURL)
+			if (targetPlatform != "" && matched != targetPlatform) || (targetPlatform == "" && matched == "") {
+				res.Skipped++
+				continue
+			}
+			urlKey := normalizeURLKey(cleanURL)
+			if existingURLs[urlKey] {
+				res.Skipped++
+				continue
+			}
+			saved, ingErr := st.IngestExternalClip(model.ExternalClipInput{Kind: "link", URL: cleanURL, SourceURL: cleanURL, Title: nonEmpty(strings.TrimSpace(entry.Title), cleanURL), Note: strings.TrimSpace(entry.Note)})
+			if ingErr != nil {
+				res.Failed++
+				continue
+			}
+			existingURLs[urlKey] = true
+			res.Imported++
+			for _, tag := range normalizeTags(append(append([]string{matched}, entry.Tags...), extraTags...)) {
+				_, _ = st.AddTagToItems([]string{saved.ID}, tag)
+			}
+		}
+		if res.Imported > 0 {
+			s.invalidateBootstrapCache()
+			s.searchCache = nil
+			s.notifyChanged("bookmarks:import")
+		}
+		res.Message = fmt.Sprintf("共识别 %d 条链接：新增 %d 条，跳过 %d 条（非目标平台或已存在），失败 %d 条", res.Total, res.Imported, res.Skipped, res.Failed)
+		return res, nil
+	})
+}
+func sanitizeHTTPURL(raw string) (string, error) {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return "", errors.New("链接不能为空")
+	}
+	u, ok := model.ParseHTTPURL(t)
+	if !ok {
+		return "", fmt.Errorf("仅支持有效的 http/https 链接: %q", raw)
+	}
+	return u.String(), nil
+}
+func normalizeURLKey(raw string) string {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return ""
+	}
+	u, err := url.Parse(t)
+	if err != nil {
+		return strings.ToLower(t)
+	}
+	u.Fragment, u.Scheme = "", strings.ToLower(u.Scheme)
+	u.Host = nonEmpty(model.NormalizePlatformHost(u.Host), strings.ToLower(strings.TrimPrefix(u.Host, "www.")))
+	return strings.TrimRight(u.String(), "/")
+}
+func parseBookmarksAny(content, hint string) []parsedBookmark {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return nil
+	}
+	h := strings.ToLower(strings.TrimSpace(hint))
+	if h == "json" || strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "{") {
+		if list := parseBookmarksJSON(trimmed); len(list) > 0 {
+			return list
+		}
+	}
+	if h == "html" || h == "htm" || strings.Contains(strings.ToLower(trimmed), "<a ") || strings.Contains(strings.ToLower(trimmed), "netscape-bookmark") {
+		if list := parseBookmarksHTML(trimmed); len(list) > 0 {
+			return list
+		}
+	}
+	return parseBookmarksLines(trimmed)
+}
+func parseBookmarksJSON(raw string) []parsedBookmark {
+	type jsonEntry struct {
+		URL       string   `json:"url"`
+		Href      string   `json:"href"`
+		SourceURL string   `json:"sourceUrl"`
+		Title     string   `json:"title"`
+		Name      string   `json:"name"`
+		Note      string   `json:"note"`
+		Text      string   `json:"text"`
+		Tags      []string `json:"tags"`
+	}
+	var arr []jsonEntry
+	if json.Unmarshal([]byte(raw), &arr) != nil {
+		var w struct {
+			Items     []jsonEntry `json:"items"`
+			Bookmarks []jsonEntry `json:"bookmarks"`
+		}
+		if json.Unmarshal([]byte(raw), &w) != nil {
+			return nil
+		}
+		arr = append(w.Items, w.Bookmarks...)
+	}
+	out := make([]parsedBookmark, 0, len(arr))
+	for _, it := range arr {
+		if u := nonEmpty(strings.TrimSpace(it.URL), strings.TrimSpace(it.Href), strings.TrimSpace(it.SourceURL)); u != "" {
+			out = append(out, parsedBookmark{URL: u, Title: nonEmpty(strings.TrimSpace(it.Title), strings.TrimSpace(it.Name)), Note: nonEmpty(strings.TrimSpace(it.Note), strings.TrimSpace(it.Text)), Tags: it.Tags})
+		}
+	}
+	return out
+}
+func parseBookmarksHTML(raw string) []parsedBookmark {
+	type token struct {
+		pos, end     int
+		kind, a1, a2 string
+	}
+	var tokens []token
+	for _, idx := range reHTMLFolder.FindAllStringSubmatchIndex(raw, -1) {
+		tokens = append(tokens, token{pos: idx[0], end: idx[1], kind: "folder", a1: strings.TrimSpace(html.UnescapeString(reHTMLTag.ReplaceAllString(raw[idx[2]:idx[3]], "")))})
+	}
+	for _, idx := range reHTMLDLClose.FindAllStringIndex(raw, -1) {
+		tokens = append(tokens, token{pos: idx[0], end: idx[1], kind: "close"})
+	}
+	for _, idx := range reHTMLAnchor.FindAllStringSubmatchIndex(raw, -1) {
+		tokens = append(tokens, token{pos: idx[0], end: idx[1], kind: "link", a1: raw[idx[2]:idx[3]], a2: strings.TrimSpace(html.UnescapeString(reHTMLTag.ReplaceAllString(raw[idx[4]:idx[5]], "")))})
+	}
+	slices.SortStableFunc(tokens, func(a, b token) int { return cmp.Compare(a.pos, b.pos) })
+	var folderStack []string
+	var out []parsedBookmark
+	ignore := map[string]bool{"书签栏": true, "bookmarks bar": true, "bookmarks": true, "其他书签": true, "other bookmarks": true, "收藏夹栏": true, "favorites bar": true}
+	for _, tok := range tokens {
+		switch tok.kind {
+		case "folder":
+			when(tok.a1 != "", func() { folderStack = append(folderStack, tok.a1) })
+		case "close":
+			when(len(folderStack) > 0, func() { folderStack = folderStack[:len(folderStack)-1] })
+		case "link":
+			var href string
+			var tags []string
+			for _, m := range reHTMLAttr.FindAllStringSubmatch(tok.a1, -1) {
+				val := html.UnescapeString(nonEmpty(m[2], m[3], m[4]))
+				if strings.EqualFold(m[1], "href") {
+					href = strings.TrimSpace(val)
+				} else if val != "" {
+					tags = append(tags, strings.FieldsFunc(val, func(r rune) bool { return r == ',' || r == ';' })...)
+				}
+			}
+			if !strings.HasPrefix(strings.ToLower(href), "http://") && !strings.HasPrefix(strings.ToLower(href), "https://") {
+				continue
+			}
+			for _, f := range folderStack {
+				when(!ignore[strings.ToLower(f)], func() { tags = append(tags, f) })
+			}
+			var note string
+			if dm := reHTMLDD.FindStringSubmatch(raw[tok.end:min(len(raw), tok.end+600)]); len(dm) > 1 {
+				note = strings.TrimSpace(html.UnescapeString(dm[1]))
+			}
+			out = append(out, parsedBookmark{URL: href, Title: tok.a2, Note: note, Tags: tags})
+		}
+	}
+	return out
+}
+func parseBookmarksLines(raw string) []parsedBookmark {
+	var out []parsedBookmark
+	for _, line := range strings.Split(raw, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if m := reMarkdownLink.FindStringSubmatch(t); len(m) == 3 {
+			out = append(out, parsedBookmark{URL: m[2], Title: strings.TrimSpace(m[1])})
+		} else if strings.HasPrefix(t, "http://") || strings.HasPrefix(t, "https://") {
+			u := strings.Fields(t)[0]
+			out = append(out, parsedBookmark{URL: u, Title: strings.TrimSpace(strings.TrimPrefix(t, u))})
+		}
+	}
+	return out
 }

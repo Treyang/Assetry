@@ -187,9 +187,7 @@ func (r *markdownRefResolver) convertInlineRange(inlines []parser.Inline, start,
 	out := []MarkdownNodeDTO{}
 	for i := start; i < end; {
 		in, childEnd := inlines[i], inlines[i].Next
-		if childEnd <= i || childEnd > end {
-			childEnd = i + 1
-		}
+		when(childEnd <= i || childEnd > end, func() { childEnd = i + 1 })
 		children := func() []MarkdownNodeDTO {
 			if i+1 >= childEnd {
 				return []MarkdownNodeDTO{}
@@ -217,9 +215,7 @@ func (r *markdownRefResolver) convertInlineRange(inlines []parser.Inline, start,
 			out = append(out, r.convertImage(in, children()))
 		default:
 			text := in.Text
-			if in.Kind == parser.FootnoteRef && text != "" {
-				text = "[" + text + "]"
-			}
+			when(in.Kind == parser.FootnoteRef && text != "", func() { text = "[" + text + "]" })
 			out = append(out, MarkdownNodeDTO{Type: "text", Text: text})
 		}
 		i = childEnd
@@ -291,18 +287,16 @@ func (r *markdownRefResolver) resolveRelativeItem(dest string) (model.AssetItem,
 		return model.AssetItem{}, false
 	}
 	baseDir, joined := path.Dir(strings.Trim(strings.TrimSpace(r.current.RelativePath), "/")), path.Clean(clean)
-	if baseDir != "." && baseDir != "" {
-		joined = path.Join(baseDir, clean)
-	}
+	when(baseDir != "." && baseDir != "", func() { joined = path.Join(baseDir, clean) })
 	if joined == ".." || strings.HasPrefix(joined, "../") {
 		return model.AssetItem{}, false
 	}
 	if !r.indexBuilt {
 		r.indexBuilt, r.byRelPath = true, make(map[string]model.AssetItem)
 		for _, item := range r.st.ReadItemsView() {
-			if item.MountUID == r.current.MountUID && item.RelativePath != "" {
+			when(item.MountUID == r.current.MountUID && item.RelativePath != "", func() {
 				r.byRelPath[strings.Trim(path.Clean("/"+strings.Trim(strings.ReplaceAll(item.RelativePath, "\\", "/"), "/")), "/")] = item
-			}
+			})
 		}
 	}
 	item, ok := r.byRelPath[joined]

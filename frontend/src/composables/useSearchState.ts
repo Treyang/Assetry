@@ -14,65 +14,38 @@ export interface SearchStateOptions {
 }
 
 export function useSearchState(options: SearchStateOptions) {
-  const nowFn = options.now ?? (() => performance.now())
-  const setTimer = options.setTimeoutFn ?? ((fn, ms) => globalThis.setTimeout(fn, ms))
+  const nowFn = options.now ?? (() => performance.now()), setTimer = options.setTimeoutFn ?? ((fn, ms) => globalThis.setTimeout(fn, ms))
   const clearTimer = options.clearTimeoutFn ?? ((id) => { if (id !== undefined) globalThis.clearTimeout(id) })
   const activeScope = ref<ScopeType>('assets'), activeMountUid = ref(''), activeSubPath = ref(''), activePlatform = ref('')
   const assetsOnly = ref(false), query = ref(''), semanticEnabled = ref(true), kindGroup = ref<KindGroup>('')
   const selectedExts = ref<string[]>([]), selectedTags = ref<string[]>([]), selectedColors = ref<string[]>([])
   const sortBy = ref<SearchSortBy>('newest'), scopePinned = ref(false), loading = ref(false)
-  const groups = shallowRef<ItemGroupDTO[]>([])
-  const groupById = shallowRef<ReadonlyMap<string, ItemGroupDTO>>(new Map())
-  const groupIndexById = shallowRef<ReadonlyMap<string, number>>(new Map())
-  const total = ref(0), revision = ref(''), nextOffset = ref(-1), loadingMore = ref(false)
-  const availableExts = shallowRef<ExtCountDTO[]>([]), topTags = shallowRef<TagCountDTO[]>([])
-
+  const groups = shallowRef<ItemGroupDTO[]>([]), groupById = shallowRef<ReadonlyMap<string, ItemGroupDTO>>(new Map()), groupIndexById = shallowRef<ReadonlyMap<string, number>>(new Map())
+  const total = ref(0), revision = ref(''), nextOffset = ref(-1), loadingMore = ref(false), availableExts = shallowRef<ExtCountDTO[]>([]), topTags = shallowRef<TagCountDTO[]>([])
   const isCrossLibrarySearch = computed(() => !scopePinned.value && Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length))
   const hasActiveFilters = computed(() => Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length || selectedColors.value.length || assetsOnly.value))
 
-  let activeQueryKey = '', searchTimer: ReturnType<typeof setTimeout> | undefined
-  let hybridSearchState: HybridSearchState = createHybridSearchState()
-  let searchSeq = 0, searchVersion = 0, searchRunning = false, searchQueued = false, queuedSilent = false, queuedMode: SearchMode = 'reset', queuedDispatch: SearchDispatch | undefined
-  let windowRefreshRunning = false
+  let activeQueryKey = '', searchTimer: ReturnType<typeof setTimeout> | undefined, hybridSearchState: HybridSearchState = createHybridSearchState()
+  let searchSeq = 0, searchVersion = 0, searchRunning = false, searchQueued = false, queuedSilent = false, queuedMode: SearchMode = 'reset', queuedDispatch: SearchDispatch | undefined, windowRefreshRunning = false
 
   function rebuildGroupIndex(list: readonly ItemGroupDTO[]) {
-    const byId = new Map<string, ItemGroupDTO>()
-    const byIdx = new Map<string, number>()
-    for (let i = 0; i < list.length; i++) {
-      const g = list[i], id = g.cover.id
-      byId.set(id, g)
-      byIdx.set(id, i)
-    }
-    groupById.value = byId
-    groupIndexById.value = byIdx
+    const byId = new Map<string, ItemGroupDTO>(), byIdx = new Map<string, number>()
+    for (let i = 0; i < list.length; i++) { const g = list[i], id = g.cover.id; byId.set(id, g); byIdx.set(id, i) }
+    groupById.value = byId; groupIndexById.value = byIdx
   }
-
   function appendGroupIndex(list: readonly ItemGroupDTO[], prevLen: number) {
     if (list.length <= prevLen) return
-    const byId = groupById.value as Map<string, ItemGroupDTO>
-    const byIdx = groupIndexById.value as Map<string, number>
-    for (let i = prevLen; i < list.length; i++) {
-      const g = list[i], id = g.cover.id
-      byId.set(id, g)
-      byIdx.set(id, i)
-    }
-    triggerRef(groupById)
-    triggerRef(groupIndexById)
+    const byId = groupById.value as Map<string, ItemGroupDTO>, byIdx = groupIndexById.value as Map<string, number>
+    for (let i = prevLen; i < list.length; i++) { const g = list[i], id = g.cover.id; byId.set(id, g); byIdx.set(id, i) }
+    triggerRef(groupById); triggerRef(groupIndexById)
   }
-
   function patchGroupIndex(prev: readonly ItemGroupDTO[], next: readonly ItemGroupDTO[]) {
-    const byId = groupById.value as Map<string, ItemGroupDTO>
-    let changed = false
-    for (let i = 0; i < next.length; i++) {
-      if (next[i] !== prev[i]) {
-        byId.set(next[i].cover.id, next[i])
-        changed = true
-      }
-    }
+    const byId = groupById.value as Map<string, ItemGroupDTO>; let changed = false
+    for (let i = 0; i < next.length; i++) if (next[i] !== prev[i]) { byId.set(next[i].cover.id, next[i]); changed = true }
     if (changed) triggerRef(groupById)
   }
-
-  function buildSearchReq(offset = 0, limit = PAGE_SIZE, searchMode: SearchReq['searchMode'] = query.value.trim() && semanticEnabled.value ? 'hybrid' : 'keyword'): SearchReq {
+  const defaultMode = (): SearchReq['searchMode'] => query.value.trim() && semanticEnabled.value ? 'hybrid' : 'keyword'
+  function buildSearchReq(offset = 0, limit = PAGE_SIZE, searchMode: SearchReq['searchMode'] = defaultMode()): SearchReq {
     const hasFilters = Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length)
     const req: SearchReq = { query: query.value.trim(), scope: activeScope.value, scopePinned: scopePinned.value, limit, offset, assetsOnly: activeScope.value === 'assets' || assetsOnly.value, sortBy: sortBy.value, searchMode }
     if (selectedColors.value.length) req.colors = [...selectedColors.value]
@@ -87,42 +60,23 @@ export function useSearchState(options: SearchStateOptions) {
   const currentQueryKey = () => { const { limit: _l, offset: _o, ...rest } = buildSearchReq(); return JSON.stringify(rest) }
   const acceptPageMeta = (r: SearchResp) => { total.value = r.total; availableExts.value = r.availableExts; topTags.value = r.topTags; nextOffset.value = r.nextOffset }
   const invalidateSearch = () => { searchVersion++ }
+  const winFor = (anchorUid?: string | null) => visibleRefreshWindow(groups.value.length, anchorUid ? (groupIndexById.value.get(anchorUid) ?? 0) : 0)
+  const hasPendingThumbsNear = (anchorUid?: string | null) => { if (!groups.value.length) return false; const { offset, limit } = winFor(anchorUid); return hasPendingThumbsInWindow(groups.value, offset, limit) }
 
-  function hasPendingThumbsNear(anchorUid?: string | null): boolean {
-    const list = groups.value
-    if (!list.length) return false
-    const anchorIndex = anchorUid ? (groupIndexById.value.get(anchorUid) ?? 0) : 0
-    const { offset, limit } = visibleRefreshWindow(list.length, anchorIndex)
-    return hasPendingThumbsInWindow(list, offset, limit)
-  }
-
-  /** 仅刷新当前视口锚点附近的单页窗口并局部修补变更项，避免后台缩略图事件重拉全量分页。 */
   async function refreshWindow(anchorUid?: string | null): Promise<boolean> {
     if (searchRunning || windowRefreshRunning || !groups.value.length || !revision.value) return false
-    const list = groups.value
-    const anchorIndex = anchorUid ? (groupIndexById.value.get(anchorUid) ?? 0) : 0
-    const { offset, limit } = visibleRefreshWindow(list.length, anchorIndex)
-    if (!hasPendingThumbsInWindow(list, offset, limit)) return false
-    const version = searchVersion, qk = activeQueryKey
-    const searchMode: SearchReq['searchMode'] = query.value.trim() && semanticEnabled.value ? 'hybrid' : 'keyword'
-    windowRefreshRunning = true
+    const { offset, limit } = winFor(anchorUid)
+    if (!hasPendingThumbsInWindow(groups.value, offset, limit)) return false
+    const version = searchVersion, qk = activeQueryKey; windowRefreshRunning = true
     try {
-      const resp = await options.search(buildSearchReq(offset, limit, searchMode))
+      const resp = await options.search(buildSearchReq(offset, limit, defaultMode()))
       if (version !== searchVersion || qk !== activeQueryKey) return false
       if (resp.total === total.value) revision.value = resp.revision
-      const prev = groups.value
-      const patched = patchGroupsWindow(prev, resp.groups)
-      if (patched !== prev) {
-        groups.value = patched
-        patchGroupIndex(prev, patched)
-        return true
-      }
+      const prev = groups.value, patched = patchGroupsWindow(prev, resp.groups)
+      if (patched !== prev) { groups.value = patched; patchGroupIndex(prev, patched); return true }
       return false
-    } catch {
-      return false
-    } finally {
-      windowRefreshRunning = false
-    }
+    } catch { return false }
+    finally { windowRefreshRunning = false }
   }
 
   async function runSearch(silent = false, mode: SearchMode = 'reset', searchMode: SearchReq['searchMode'] = 'keyword', dispatch?: SearchDispatch) {
@@ -139,27 +93,19 @@ export function useSearchState(options: SearchStateOptions) {
         groups.value = resp.groups; rebuildGroupIndex(resp.groups); revision.value = resp.revision; acceptPageMeta(resp); activeQueryKey = queryKey
         options.onSelectionSync?.(); await nextTick(); options.resetActiveScroll?.()
       } else {
-        const merged: ItemGroupDTO[] = [], seen = new Set<string>()
-        let last: SearchResp | null = null, offset = 0
+        const merged: ItemGroupDTO[] = [], seen = new Set<string>(); let last: SearchResp | null = null, offset = 0
         for (const size of refreshPageSizes(groups.value.length)) {
           const resp = await options.search(buildSearchReq(offset, size, searchMode))
           if (seq !== searchSeq || version !== searchVersion || !accept()) { superseded = true; return }
           last = resp
-          for (let i = 0; i < resp.groups.length; i++) {
-            const g = resp.groups[i], k = groupKey(g)
-            if (!seen.has(k)) { seen.add(k); merged.push(g) }
-          }
-          offset += size
-          if (resp.nextOffset < 0) break
+          for (let i = 0; i < resp.groups.length; i++) { const g = resp.groups[i], k = groupKey(g); if (!seen.has(k)) { seen.add(k); merged.push(g) } }
+          offset += size; if (resp.nextOffset < 0) break
         }
         if (!last) return
         acceptPageMeta(last); activeQueryKey = queryKey
         if (last.revision === prevRev && merged.length === groups.value.length) return
         const reused = reuseUnchanged(groups.value, merged); revision.value = last.revision
-        if (reused !== groups.value) {
-          groups.value = reused; rebuildGroupIndex(reused); options.onSelectionSync?.(); await nextTick()
-          if (!options.isScrolling?.()) options.restoreAnchor?.(anchor)
-        }
+        if (reused !== groups.value) { groups.value = reused; rebuildGroupIndex(reused); options.onSelectionSync?.(); await nextTick(); if (!options.isScrolling?.()) options.restoreAnchor?.(anchor) }
       }
     } catch (err) { if (!superseded && seq === searchSeq && version === searchVersion && accept()) options.onError?.(err, '检索条目失败') }
     finally { if (seq === searchSeq) loading.value = false }
@@ -172,7 +118,7 @@ export function useSearchState(options: SearchStateOptions) {
       let s = silent, m = mode, d = dispatch
       do {
         searchQueued = false; const v = searchVersion
-        await runSearch(s, m, d?.mode ?? (query.value.trim() && semanticEnabled.value ? 'hybrid' : 'keyword'), d)
+        await runSearch(s, m, d?.mode ?? defaultMode(), d)
         if (searchQueued) { s = queuedSilent; m = queuedMode; d = queuedDispatch }
         else if (v !== searchVersion) { searchQueued = true; s = silent; m = 'reset'; d = dispatch }
       } while (searchQueued)
@@ -182,41 +128,28 @@ export function useSearchState(options: SearchStateOptions) {
   const hybridFilterKey = () => { const { query: _q, searchMode: _m, limit: _l, offset: _o, ...filters } = buildSearchReq(); return JSON.stringify(filters) }
   function dispatchHybridTick(flush = false) {
     clearTimer(searchTimer)
-    const tick = flush ? flushHybridSearch(hybridSearchState) : tickHybridSearch(hybridSearchState, nowFn())
-    hybridSearchState = tick.state
+    const tick = flush ? flushHybridSearch(hybridSearchState) : tickHybridSearch(hybridSearchState, nowFn()); hybridSearchState = tick.state
     if (!tick.dispatches.length) {
       if (hybridSearchState.pending) searchTimer = setTimer(() => dispatchHybridTick(), Math.max(0, Math.min(hybridSearchState.keywordReadyAt, hybridSearchState.hybridReadyAt) - nowFn()))
       return
     }
-    invalidateSearch()
-    for (const d of tick.dispatches) void requestSearch(false, 'reset', d)
+    invalidateSearch(); for (const d of tick.dispatches) void requestSearch(false, 'reset', d)
   }
-  const scheduleSearch = (immediate = false) => {
-    hybridSearchState = updateHybridSearch(hybridSearchState, { query: query.value, semanticEnabled: semanticEnabled.value, filterKey: hybridFilterKey(), immediate }, nowFn())
-    dispatchHybridTick()
-  }
+  const scheduleSearch = (immediate = false) => { hybridSearchState = updateHybridSearch(hybridSearchState, { query: query.value, semanticEnabled: semanticEnabled.value, filterKey: hybridFilterKey(), immediate }, nowFn()); dispatchHybridTick() }
   const submitHybridSearch = () => dispatchHybridTick(true)
   const cancelPendingHybridSearch = () => { hybridSearchState = cancelHybridSearch(hybridSearchState); clearTimer(searchTimer) }
-  const searchNow = (silent = false, mode: SearchMode = 'reset') => {
-    cancelPendingHybridSearch()
-    hybridSearchState = updateHybridSearch(hybridSearchState, { query: query.value, semanticEnabled: semanticEnabled.value, filterKey: hybridFilterKey(), immediate: true }, nowFn())
-    return requestSearch(silent, mode)
-  }
+  const searchNow = (silent = false, mode: SearchMode = 'reset') => { cancelPendingHybridSearch(); hybridSearchState = updateHybridSearch(hybridSearchState, { query: query.value, semanticEnabled: semanticEnabled.value, filterKey: hybridFilterKey(), immediate: true }, nowFn()); return requestSearch(silent, mode) }
   const refreshSearch = () => { invalidateSearch(); void searchNow(true, 'refresh') }
 
   async function loadMore() {
     if (loadingMore.value || searchRunning || !hasNextPage({ nextOffset: nextOffset.value, loadingMore: loadingMore.value, loadedCount: groups.value.length })) return
-    const seq = searchSeq, version = searchVersion, qk = activeQueryKey, offset = nextOffset.value
-    loadingMore.value = true
+    const seq = searchSeq, version = searchVersion, qk = activeQueryKey, offset = nextOffset.value; loadingMore.value = true
     try {
       const resp = await options.search(buildSearchReq(offset, PAGE_SIZE))
       if (seq !== searchSeq || version !== searchVersion || qk !== currentQueryKey()) return
       if (resp.revision !== revision.value) { refreshSearch(); return }
-      const prevLen = groups.value.length
-      const next = appendDedup(groups.value, resp.groups, groupKey)
-      groups.value = next
-      appendGroupIndex(next, prevLen)
-      acceptPageMeta(resp)
+      const prevLen = groups.value.length, next = appendDedup(groups.value, resp.groups, groupKey)
+      groups.value = next; appendGroupIndex(next, prevLen); acceptPageMeta(resp)
     } catch (err) { options.onError?.(err, '加载更多条目失败') }
     finally { loadingMore.value = false }
   }

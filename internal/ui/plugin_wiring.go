@@ -141,9 +141,9 @@ func (a *AppController) pluginTrashFn() func(string) error {
 }
 func (a *AppController) pluginHandlerFor(mgr *plugin.Manager) http.Handler {
 	return lockGet(&a.pluginHandlerMu, func() http.Handler {
-		if a.pluginHandler == nil || a.pluginHandlerMgr != mgr {
+		when(a.pluginHandler == nil || a.pluginHandlerMgr != mgr, func() {
 			a.pluginHandler, a.pluginHandlerMgr = plugin.NewHandler(mgr, a.ensurePluginPages().IdentityFunc()), mgr
-		}
+		})
 		return a.pluginHandler
 	})
 }
@@ -269,9 +269,7 @@ func (b *pluginHostBackend) SearchAssets(ctx context.Context, req plugin.AssetSe
 			if a.store.IsCollectionBoundItem(found[i]) {
 				continue // 插件资产检索不返回收藏夹帖子及其绑定媒体
 			}
-			if total >= offset && len(items) < limit {
-				items = append(items, pluginSummaryFromItem(found[i]))
-			}
+			when(total >= offset && len(items) < limit, func() { items = append(items, pluginSummaryFromItem(found[i])) })
 			total++
 		}
 		return plugin.AssetSearchResult{Items: items, Total: total}, nil
@@ -455,11 +453,7 @@ func (b *pluginHostBackend) OpenSidebarPage(pluginID, pageID string) {
 	})
 }
 func pluginPermissionsToStrings(in []plugin.Permission) []string {
-	out := make([]string, len(in))
-	for i, p := range in {
-		out[i] = string(p)
-	}
-	return out
+	return mapSlice(in, func(p plugin.Permission) string { return string(p) })
 }
 func pluginInfoToDTO(info plugin.PluginInfo, m *plugin.Manifest) facade.PluginInfoDTO {
 	dto := facade.PluginInfoDTO{ID: info.ID, Name: info.Name, Version: info.Version, Description: info.Description, Source: info.Source, Enabled: info.Enabled, NeedsReapproval: info.NeedsReapproval, Permissions: pluginPermissionsToStrings(info.Permissions), GrantedPermissions: pluginPermissionsToStrings(info.GrantedPermissions), LoadError: info.LoadError, Warnings: append([]string(nil), info.Warnings...), SidebarPages: []facade.PluginSidebarPageDTO{}, MountViews: []facade.PluginMountViewDTO{}, InspectorSections: []facade.PluginInspectorSectionDTO{}, NotchEntries: []facade.PluginNotchEntryDTO{}}
@@ -656,9 +650,7 @@ func (a *AppController) ensurePluginSlotWebViewLocked(pluginID, pageID, pageRel 
 	}
 	a.destroyPluginSlotLocked()
 	bgColor := pick(a.pluginHostInfo().Theme == "dark", "#090A0D", "#FFFFFF")
-	if pluginID == plugin.BuiltinDiaryID {
-		bgColor = pick(a.pluginHostInfo().Theme == "dark", "#1A1A1A", "#FFFFFF")
-	}
+	when(pluginID == plugin.BuiltinDiaryID, func() { bgColor = pick(a.pluginHostInfo().Theme == "dark", "#1A1A1A", "#FFFFFF") })
 	opts := mygo.WebViewOptions{URL: targetURL, BackgroundColor: bgColor, Page: mygo.PageOptions{Untrusted: true, Session: a.pluginSessionFor(pluginID)}}
 	if rules := a.compiledPluginRules(); rules != nil {
 		opts.Page.ContentRules = []*mygo.ContentRules{rules}
@@ -774,9 +766,7 @@ func (a *AppController) handleDiaryFileDrop(paths []string, localX, localY float
 		a.dispatchPlugin(func() {
 			st, wv := a.pluginSlotSnapshot()
 			if st.PluginID != plugin.BuiltinDiaryID || !st.Visible || !wvAlive(wv) {
-				if len(errs) > 0 {
-					a.notifyVueNotice(strings.Join(errs, "；"))
-				}
+				when(len(errs) > 0, func() { a.notifyVueNotice(strings.Join(errs, "；")) })
 				return
 			}
 			a.emitToPluginSlot("diary.drop-assets", map[string]any{

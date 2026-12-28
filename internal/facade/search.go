@@ -275,11 +275,7 @@ func (s *Service) computeSearchEntry(st *core.LibraryStore, req SearchRequest) (
 	return &searchCacheEntry{Groups: model.GroupItems(matches), AvailableExts: extDTOs, TopTags: toTagCountDTOs(topTags)}, nil
 }
 func toTagCountDTOs(tags []model.TagCount) []TagCountDTO {
-	out := make([]TagCountDTO, len(tags))
-	for i, t := range tags {
-		out[i] = TagCountDTO{Tag: t.Tag, Count: t.Count}
-	}
-	return out
+	return mapSlice(tags, func(t model.TagCount) TagCountDTO { return TagCountDTO{Tag: t.Tag, Count: t.Count} })
 }
 func searchReqCacheKey(req SearchRequest) string {
 	var b strings.Builder

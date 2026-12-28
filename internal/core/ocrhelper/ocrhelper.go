@@ -2,6 +2,7 @@ package ocrhelper
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -11,18 +12,52 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 const (
-	defaultPoolSize, maxPoolSize, defaultPoolMaxRequests, defaultPoolMaxLineBytes, poolStderrTailBytes, poolProtoVersion = 2, 4, 500, 4 << 20, 4096, 2
-	defaultPoolIdleExit, defaultPoolTimeout, poolHandshakeTimeout, poolCloseGrace, poolRetireGrace                       = 60 * time.Second, 30 * time.Second, 5 * time.Second, 2 * time.Second, 500 * time.Millisecond
+	OCROpOCR, OCROpThumb, OCROpPing, OCROpEmbed                        = "ocr", "thumb", "ping", "embed"
+	EmbedModeText, EmbedModeImage                                      = "text", "image"
+	OCRCodeUnsupported, OCRCodeDecodeFailed, OCRCodeTimeout, OCRCodeIO = "unsupported", "decode_failed", "timeout", "io"
+	OCRHelperEnvVar, OCRHelperBinaryName                               = "ASSETRY_OCR_HELPER", "assetry-ocr-helper"
+	ocrHelperOutputExcerptRunes, defaultPoolSize, maxPoolSize          = 200, 2, 4
+	defaultPoolMaxRequests, defaultPoolMaxLineBytes                    = 500, 4 << 20
+	poolStderrTailBytes, poolProtoVersion                              = 4096, 2
+	ocrHelperDefaultTimeout, ocrHelperWaitDelay, defaultPoolIdleExit   = 30 * time.Second, 2 * time.Second, 60 * time.Second
+	poolHandshakeTimeout, poolCloseGrace, poolRetireGrace              = 5 * time.Second, 2 * time.Second, 500 * time.Millisecond
 )
 
+type OCRHelperResult struct {
+	Status   string    `json:"status"`
+	Text     string    `json:"text,omitempty"`
+	Error    string    `json:"error,omitempty"`
+	Code     string    `json:"code,omitempty"`
+	ID       uint64    `json:"id,omitempty"`
+	Proto    int       `json:"proto,omitempty"`
+	PID      int       `json:"pid,omitempty"`
+	Vector   []float32 `json:"vector,omitempty"`
+	Dim      int       `json:"dim,omitempty"`
+	ModelKey string    `json:"model_key,omitempty"`
+}
+type OCRRequest struct {
+	Op   string `json:"op"`
+	Path string `json:"path"`
+	Out  string `json:"out,omitempty"`
+	ID   uint64 `json:"id,omitempty"`
+	Mode string `json:"mode,omitempty"`
+	Text string `json:"text,omitempty"`
+}
+type OCRClient interface {
+	Run(ctx context.Context, req OCRRequest) (OCRHelperResult, error)
+}
+type SwiftOCRHelperClient struct{ BinaryPath string }
+type highPriorityCtxKey struct{}
 type PoolOptions struct {
 	BinaryPath               string
 	Size, MaxRequests        int
@@ -44,6 +79,19 @@ type Pool struct {
 	done                                     chan struct{}
 	closeOnce                                sync.Once
 }
+type poolWorker struct {
+	mu, stderrMu           sync.Mutex
+	cmd                    *exec.Cmd
+	stdin, stdout, stderrR *os.File
+	reader                 *bufio.Reader
+	pid, reqCount          int
+	done                   chan struct{}
+	exited, retiredFlag    atomic.Bool
+	exitCod                atomic.Int32
+	inUse                  bool
+	lastUsed               time.Time
+	stderrTail             []byte
+}
 type attemptOutcome int
 
 const (
@@ -54,14 +102,153 @@ const (
 )
 
 var (
-	_              OCRClient = (*Pool)(nil)
-	errLineTooLong           = errors.New("单行超过上限")
+	_                     OCRClient = SwiftOCRHelperClient{}
+	_                     OCRClient = (*Pool)(nil)
+	ocrHelperExecutableFn           = os.Executable
+	ocrHelperDevPath                = filepath.Join("ocr-helper", ".build", "debug", OCRHelperBinaryName)
+	errLineTooLong                  = errors.New("单行超过上限")
 )
 
+func pick[T any](c bool, a, b T) T {
+	if c {
+		return a
+	}
+	return b
+}
+func errResult(code, msg string) OCRHelperResult {
+	return OCRHelperResult{Status: "error", Code: code, Error: msg}
+}
+func timeoutMsg(ctx context.Context) string {
+	return pick(errors.Is(ctx.Err(), context.Canceled), "OCR Helper 调用已被取消，子进程已终止", "OCR Helper 调用超时，子进程已终止")
+}
+func truncateRunes(s string, maxR int) string {
+	if utf8.RuneCountInString(s) <= maxR {
+		return s
+	}
+	return string([]rune(s)[:maxR]) + "…"
+}
+func WithHighPriority(ctx context.Context) context.Context {
+	return context.WithValue(cmp.Or(ctx, context.Background()), highPriorityCtxKey{}, true)
+}
+func IsHighPriority(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(highPriorityCtxKey{}).(bool)
+	return v
+}
+func ResolveOCRHelperPath() (string, error) {
+	if custom := strings.TrimSpace(os.Getenv(OCRHelperEnvVar)); custom != "" {
+		if err := validateOCRHelperExecutable(custom); err != nil {
+			return "", fmt.Errorf("%s 指定的 OCR Helper 不可用（%s）：%w", OCRHelperEnvVar, custom, err)
+		}
+		return custom, nil
+	}
+	var cands []string
+	if exe, err := ocrHelperExecutableFn(); err == nil && strings.TrimSpace(exe) != "" {
+		cands = append(cands, filepath.Join(filepath.Dir(exe), OCRHelperBinaryName), filepath.Join(filepath.Dir(filepath.Dir(exe)), "ocr-helper", ".build", "debug", OCRHelperBinaryName))
+	}
+	dev := ocrHelperDevPath
+	if abs, err := filepath.Abs(dev); err == nil {
+		dev = abs
+	}
+	cands = append(cands, dev)
+	for _, c := range cands {
+		if validateOCRHelperExecutable(c) == nil {
+			return c, nil
+		}
+	}
+	return "", fmt.Errorf("未找到 OCR Helper 可执行文件 %s：已尝试 %s；可用环境变量 %s 指向它，或先在 ocr-helper/ 下执行 swift build", OCRHelperBinaryName, strings.Join(cands, "、"), OCRHelperEnvVar)
+}
+func validateOCRHelperExecutable(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("不是普通文件（mode=%s）", info.Mode())
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("没有可执行权限（mode=%s）", info.Mode())
+	}
+	return nil
+}
+func (c SwiftOCRHelperClient) RecognizeImage(ctx context.Context, p string) (OCRHelperResult, error) {
+	return c.Run(ctx, OCRRequest{Op: OCROpOCR, Path: p})
+}
+func (c SwiftOCRHelperClient) Run(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
+	bp := strings.TrimSpace(c.BinaryPath)
+	if bp == "" {
+		var err error
+		if bp, err = ResolveOCRHelperPath(); err != nil {
+			return errResult(OCRCodeIO, fmt.Sprintf("未找到 OCR Helper，无法识别：%v", err)), nil
+		}
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, ocrHelperDefaultTimeout)
+		defer cancel()
+	}
+	req.Op = cmp.Or(req.Op, OCROpOCR)
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return OCRHelperResult{}, fmt.Errorf("序列化 OCR 请求失败: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, bp)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdin, cmd.WaitDelay, cmd.Stdout, cmd.Stderr = bytes.NewReader(payload), ocrHelperWaitDelay, &stdout, &stderr
+	runErr := cmd.Run()
+	if ctx.Err() != nil {
+		return errResult(OCRCodeTimeout, timeoutMsg(ctx)), nil
+	}
+	parsed, parseErr := parseOCRHelperJSON(stdout.Bytes())
+	if runErr == nil {
+		if parseErr != nil {
+			return errResult(OCRCodeIO, fmt.Sprintf("OCR Helper 输出不是合法 JSON：%v；原始输出：%s", parseErr, truncateRunes(strings.TrimSpace(stdout.String()), ocrHelperOutputExcerptRunes))), nil
+		}
+		return parsed, nil
+	}
+	if cmd.ProcessState == nil {
+		return errResult(OCRCodeIO, fmt.Sprintf("无法启动 OCR Helper（%s）：%v", bp, runErr)), nil
+	}
+	ec := cmd.ProcessState.ExitCode()
+	if ec == 0 {
+		return pick(parseErr == nil && parsed.Status != "", parsed, errResult(OCRCodeIO, fmt.Sprintf("OCR Helper 已以 0 退出，但输出未按期结束（%v）", runErr))), nil
+	}
+	if parseErr == nil && parsed.Status != "" {
+		if parsed.Status != "error" {
+			return errResult(OCRCodeIO, fmt.Sprintf("OCR Helper 退出码 %d 却报告状态 %q，结果不采信", ec, parsed.Status)), nil
+		}
+		parsed.Code, parsed.Error = cmp.Or(parsed.Code, OCRCodeIO), cmp.Or(strings.TrimSpace(parsed.Error), helperFailureDetail(ec, stderr.Bytes(), stdout.Bytes()))
+		return parsed, nil
+	}
+	return errResult(OCRCodeIO, helperFailureDetail(ec, stderr.Bytes(), stdout.Bytes())), nil
+}
+func parseOCRHelperJSON(raw []byte) (OCRHelperResult, error) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || t[0] != '{' {
+		return OCRHelperResult{}, errors.New(pick(len(t) == 0, "stdout 为空", "stdout 不是 JSON 对象"))
+	}
+	var res OCRHelperResult
+	if err := json.Unmarshal(t, &res); err != nil {
+		return OCRHelperResult{}, err
+	}
+	if strings.TrimSpace(res.Status) == "" {
+		return OCRHelperResult{}, errors.New("JSON 缺少 status 字段")
+	}
+	return res, nil
+}
+func helperFailureDetail(ec int, stderrB, stdoutB []byte) string {
+	pfx := pick(ec == 2, "OCR Helper 用法错误（退出码 2，说明 Go 侧请求不合约定的 stdin JSON）", pick(ec == -1, "OCR Helper 被信号终止，未返回退出码", fmt.Sprintf("OCR Helper 调用失败（退出码 %d）", ec)))
+	if detail := cmp.Or(strings.TrimSpace(string(stderrB)), strings.TrimSpace(string(stdoutB))); detail != "" {
+		return pfx + "：" + truncateRunes(detail, ocrHelperOutputExcerptRunes)
+	}
+	return pfx
+}
 func NewPool(opts PoolOptions) *Pool {
 	opts.Size = min(maxPoolSize, pick(opts.Size <= 0, defaultPoolSize, opts.Size))
 	opts.IdleExit, opts.MaxRequests = cmp.Or(opts.IdleExit, defaultPoolIdleExit), pick(opts.MaxRequests <= 0, defaultPoolMaxRequests, opts.MaxRequests)
-	opts.RequestTimeout, opts.MaxLineBytes = pick(opts.RequestTimeout <= 0, defaultPoolTimeout, opts.RequestTimeout), pick(opts.MaxLineBytes <= 0, defaultPoolMaxLineBytes, opts.MaxLineBytes)
+	opts.RequestTimeout, opts.MaxLineBytes = pick(opts.RequestTimeout <= 0, ocrHelperDefaultTimeout, opts.RequestTimeout), pick(opts.MaxLineBytes <= 0, defaultPoolMaxLineBytes, opts.MaxLineBytes)
 	p := &Pool{opts: opts, done: make(chan struct{})}
 	if opts.IdleExit > 0 {
 		go p.reapIdleLoop()
@@ -69,29 +256,18 @@ func NewPool(opts PoolOptions) *Pool {
 	return p
 }
 func (p *Pool) isClosed() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.closed }
-func (p *Pool) timeoutMessage(ctx context.Context) string {
-	return pick(errors.Is(ctx.Err(), context.Canceled), "OCR Helper 调用已被取消，子进程已终止", "OCR Helper 调用超时，子进程已终止")
-}
 func (p *Pool) resolveBinary() (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.binaryResolved {
-		return p.binaryPath, p.binaryErr
+	if !p.binaryResolved {
+		p.binaryResolved = true
+		if bp := strings.TrimSpace(p.opts.BinaryPath); bp != "" {
+			p.binaryPath = bp
+		} else {
+			p.binaryPath, p.binaryErr = ResolveOCRHelperPath()
+		}
 	}
-	p.binaryResolved = true
-	if bp := strings.TrimSpace(p.opts.BinaryPath); bp != "" {
-		p.binaryPath = bp
-		return bp, nil
-	}
-	p.binaryPath, p.binaryErr = ResolveOCRHelperPath()
 	return p.binaryPath, p.binaryErr
-}
-func (p *Pool) signalAvail() {
-	p.mu.Lock()
-	if !p.closed {
-		p.wakeNextLocked()
-	}
-	p.mu.Unlock()
 }
 func (p *Pool) wakeNextLocked() {
 	for _, q := range []*[]chan struct{}{&p.highWaiters, &p.normalWaiters} {
@@ -106,6 +282,13 @@ func (p *Pool) wakeNextLocked() {
 		}
 	}
 }
+func (p *Pool) signalAvail() {
+	p.mu.Lock()
+	if !p.closed {
+		p.wakeNextLocked()
+	}
+	p.mu.Unlock()
+}
 func (p *Pool) cancelWaiter(target chan struct{}, high bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -117,9 +300,7 @@ func (p *Pool) cancelWaiter(target chan struct{}, high bool) {
 	}
 }
 func (p *Pool) Run(ctx context.Context, req OCRRequest) (OCRHelperResult, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = cmp.Or(ctx, context.Background())
 	req.Op = cmp.Or(req.Op, OCROpOCR)
 	for retry := range 2 {
 		if p.fallback.Load() {
@@ -130,7 +311,7 @@ func (p *Pool) Run(ctx context.Context, req OCRRequest) (OCRHelperResult, error)
 			return p.fallbackRun(ctx, req)
 		}
 		if cls == attemptTimeout {
-			return errResult(OCRCodeTimeout, p.timeoutMessage(ctx)), nil
+			return errResult(OCRCodeTimeout, timeoutMsg(ctx)), nil
 		}
 		if cls == attemptIO && retry == 0 && ctx.Err() == nil && !p.isClosed() && !p.fallback.Load() {
 			continue
@@ -167,7 +348,7 @@ func (p *Pool) attempt(ctx context.Context, req OCRRequest) (OCRHelperResult, at
 			return errResult(OCRCodeIO, "OCR Helper 进程池已关闭，请求未执行"), attemptIO
 		}
 		if ctx.Err() != nil {
-			return errResult(OCRCodeTimeout, p.timeoutMessage(ctx)), attemptTimeout
+			return errResult(OCRCodeTimeout, timeoutMsg(ctx)), attemptTimeout
 		}
 		return errResult(OCRCodeIO, fmt.Sprintf("等待 OCR Helper 槽位失败：%v", err)), attemptIO
 	}
@@ -251,50 +432,27 @@ func (p *Pool) reapIdleLoop() {
 		case <-p.done:
 			return
 		case now := <-ticker.C:
-			p.reapIdle(now)
+			var stale []*poolWorker
+			p.mu.Lock()
+			p.workers = slices.DeleteFunc(p.workers, func(w *poolWorker) bool {
+				w.mu.Lock()
+				idle := !w.inUse && !w.lastUsed.IsZero() && now.Sub(w.lastUsed) >= p.opts.IdleExit
+				w.mu.Unlock()
+				if idle {
+					w.retiredFlag.Store(true)
+					stale = append(stale, w)
+				}
+				return idle
+			})
+			p.mu.Unlock()
+			for _, w := range stale {
+				w.stop(pick(w.exited.Load(), time.Duration(0), poolRetireGrace))
+			}
+			if len(stale) > 0 {
+				p.signalAvail()
+			}
 		}
 	}
-}
-func (p *Pool) reapIdle(now time.Time) {
-	var stale []*poolWorker
-	p.mu.Lock()
-	p.workers = slices.DeleteFunc(p.workers, func(w *poolWorker) bool {
-		w.mu.Lock()
-		idle := !w.inUse && !w.lastUsed.IsZero() && now.Sub(w.lastUsed) >= p.opts.IdleExit
-		w.mu.Unlock()
-		if idle {
-			w.retiredFlag.Store(true)
-			stale = append(stale, w)
-		}
-		return idle
-	})
-	p.mu.Unlock()
-	for _, w := range stale {
-		w.stop(pick(w.exited.Load(), time.Duration(0), poolRetireGrace))
-	}
-	if len(stale) > 0 {
-		p.signalAvail()
-	}
-}
-
-type poolWorker struct {
-	mu, stderrMu           sync.Mutex
-	cmd                    *exec.Cmd
-	stdin, stdout, stderrR *os.File
-	reader                 *bufio.Reader
-	pid, reqCount          int
-	done                   chan struct{}
-	exited, retiredFlag    atomic.Bool
-	exitCod                atomic.Int32
-	inUse                  bool
-	lastUsed               time.Time
-	stderrTail             []byte
-}
-
-func (w *poolWorker) stderrTailString() string {
-	w.stderrMu.Lock()
-	defer w.stderrMu.Unlock()
-	return strings.TrimSpace(string(w.stderrTail))
 }
 func (w *poolWorker) drainStderr(r *os.File) {
 	buf := make([]byte, 4096)
@@ -323,10 +481,20 @@ func (p *Pool) doRequest(ctx context.Context, w *poolWorker, req OCRRequest) (OC
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
-	defer context.AfterFunc(ctx, w.killProcess)()
+	defer context.AfterFunc(ctx, func() {
+		w.mu.Lock()
+		var proc *os.Process
+		if w.cmd != nil {
+			proc = w.cmd.Process
+		}
+		w.mu.Unlock()
+		if proc != nil {
+			_ = proc.Kill()
+		}
+	})()
 	if err := w.writeLine(deadline, req); err != nil {
 		if ctx.Err() != nil || time.Now().After(deadline) {
-			return errResult(OCRCodeTimeout, p.timeoutMessage(ctx)), attemptTimeout
+			return errResult(OCRCodeTimeout, timeoutMsg(ctx)), attemptTimeout
 		}
 		return errResult(OCRCodeIO, p.workerFailureDetail(w, fmt.Sprintf("写入 OCR Helper 请求失败：%v", err))), attemptIO
 	}
@@ -336,8 +504,9 @@ func (p *Pool) doRequest(ctx context.Context, w *poolWorker, req OCRRequest) (OC
 			if errors.Is(err, errLineTooLong) {
 				return errResult(OCRCodeIO, p.workerFailureDetail(w, "OCR Helper 输出单行超过上限，连接已丢弃")), attemptIO
 			}
-			if ctx.Err() != nil || isTimeoutErr(err) || time.Now().After(deadline) {
-				return errResult(OCRCodeTimeout, p.timeoutMessage(ctx)), attemptTimeout
+			var netErr interface{ Timeout() bool }
+			if ctx.Err() != nil || errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) || time.Now().After(deadline) {
+				return errResult(OCRCodeTimeout, timeoutMsg(ctx)), attemptTimeout
 			}
 			return errResult(OCRCodeIO, p.workerFailureDetail(w, fmt.Sprintf("读取 OCR Helper 响应失败：%v", err))), attemptIO
 		}
@@ -351,15 +520,22 @@ func (p *Pool) doRequest(ctx context.Context, w *poolWorker, req OCRRequest) (OC
 		return OCRHelperResult{Status: res.Status, Text: res.Text, Error: res.Error, Code: res.Code, Vector: res.Vector, Dim: res.Dim, ModelKey: res.ModelKey}, attemptOK
 	}
 }
-func isTimeoutErr(err error) bool {
-	var netErr interface{ Timeout() bool }
-	return errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
-}
 func closeFiles(fs ...*os.File) {
 	for _, f := range fs {
 		if f != nil {
 			_ = f.Close()
 		}
+	}
+}
+func waitDone(done chan struct{}, d time.Duration) bool {
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
 	}
 }
 func (p *Pool) ensureStarted(w *poolWorker) attemptOutcome {
@@ -416,7 +592,10 @@ func (p *Pool) ensureStarted(w *poolWorker) attemptOutcome {
 	line, readErr := w.readLine(time.Now().Add(max(2*time.Second, max(poolHandshakeTimeout, p.opts.RequestTimeout))), p.opts.MaxLineBytes)
 	if readErr != nil {
 		if w.waitExitCode(300*time.Millisecond) == 2 {
-			p.activateFallback(fmt.Sprintf("OCR Helper 不认 --serve（退出码 2，stderr 尾：%s）", w.stderrTailString()))
+			w.stderrMu.Lock()
+			tail := strings.TrimSpace(string(w.stderrTail))
+			w.stderrMu.Unlock()
+			p.activateFallback(fmt.Sprintf("OCR Helper 不认 --serve（退出码 2，stderr 尾：%s）", tail))
 			w.stop(0)
 			return attemptFallback
 		}
@@ -442,26 +621,10 @@ func (w *poolWorker) waitExitCode(timeout time.Duration) int32 {
 	w.mu.Lock()
 	done := w.done
 	w.mu.Unlock()
-	if done == nil {
-		return -1
-	}
-	select {
-	case <-done:
+	if waitDone(done, timeout) {
 		return w.exitCod.Load()
-	case <-time.After(timeout):
-		return -1
 	}
-}
-func (w *poolWorker) killProcess() {
-	w.mu.Lock()
-	var proc *os.Process
-	if w.cmd != nil {
-		proc = w.cmd.Process
-	}
-	w.mu.Unlock()
-	if proc != nil {
-		_ = proc.Kill()
-	}
+	return -1
 }
 func (w *poolWorker) stop(grace time.Duration) {
 	w.mu.Lock()
@@ -469,24 +632,9 @@ func (w *poolWorker) stop(grace time.Duration) {
 	w.stdin = nil
 	closeFiles(stdin)
 	w.mu.Unlock()
-	if cmd != nil && cmd.Process != nil {
-		exited := false
-		if done != nil {
-			select {
-			case <-done:
-				exited = true
-			case <-time.After(grace):
-			}
-		}
-		if !exited {
-			_ = cmd.Process.Kill()
-			if done != nil {
-				select {
-				case <-done:
-				case <-time.After(poolCloseGrace):
-				}
-			}
-		}
+	if cmd != nil && cmd.Process != nil && !waitDone(done, grace) {
+		_ = cmd.Process.Kill()
+		waitDone(done, poolCloseGrace)
 	}
 	closeFiles(stdout, stderrR)
 	w.mu.Lock()
@@ -515,14 +663,8 @@ func (w *poolWorker) readLine(deadline time.Time, maxBytes int) ([]byte, error) 
 		if err != nil {
 			return nil, err
 		}
-		return bytesTrimCRLF(out), nil
+		return bytes.TrimRight(out, "\r\n"), nil
 	}
-}
-func bytesTrimCRLF(b []byte) []byte {
-	for len(b) > 0 && (b[len(b)-1] == '\n' || b[len(b)-1] == '\r') {
-		b = b[:len(b)-1]
-	}
-	return b
 }
 func (w *poolWorker) writeLine(deadline time.Time, req OCRRequest) error {
 	payload, err := json.Marshal(req)
@@ -557,7 +699,10 @@ func (p *Pool) workerFailureDetail(w *poolWorker, prefix string) string {
 			detail = fmt.Sprintf("%s（退出码 %d）", prefix, code)
 		}
 	}
-	if tail := w.stderrTailString(); tail != "" {
+	w.stderrMu.Lock()
+	tail := strings.TrimSpace(string(w.stderrTail))
+	w.stderrMu.Unlock()
+	if tail != "" {
 		detail += "：" + truncateRunes(tail, 200)
 	}
 	return detail
@@ -565,9 +710,8 @@ func (p *Pool) workerFailureDetail(w *poolWorker, prefix string) string {
 func (p *Pool) Close() error {
 	p.closeOnce.Do(func() {
 		p.mu.Lock()
-		p.closed = true
 		workers := p.workers
-		p.workers = nil
+		p.closed, p.workers = true, nil
 		p.mu.Unlock()
 		close(p.done)
 		for _, w := range workers {

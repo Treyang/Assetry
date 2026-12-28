@@ -1,24 +1,10 @@
-import type {
-  AddMountReq, AddTagReq, AIFeatureRule, AIProvider, AIProviderPresetDTO, AIRuleTrialResult, AISettings, AISettingsResp,
-  ApplyAIActionNoteReq, AssetTreeNodeDTO, AssetTreeResp, AssetVersionContentDTO, AssetVersionDTO, AssetVersionsResp,
-  BatchMutationResp, BootstrapDTO, BridgeStatusDTO, CapturePrefsDTO, CaptureStatusDTO,
-  CommitAssetVersionReq, CopyRefReq, CopyRefResp, CorruptStateDTO, CreateNoteReq, CreateTreeBranchReq, CreateWorkspaceMountReq, CurateAssetReq, DeleteItemsReq, DeleteItemsResp,
-  DesktopIntegrationStatusDTO, EmbeddingStatusDTO, EnablePluginReq, ExportResultDTO, FileChangedEvent, FileDropPayload,
-  GetSimilarItemsReq, HotkeysPrefsDTO, ImportBookmarksContentReq, ImportBookmarksReq, ImportBookmarksResultDTO, IngestDroppedFilesReq, ItemDetailDTO, ItemGroupDTO, LineFilterEvent,
-  MarkdownASTDTO, MountCapability, MountDTO, MoveToMountReq, MoveTreeNodeReq, NotchEntryDescriptorDTO, NotchLinePrefsDTO, OpenItemReq,
-  OpenPluginPageEvent, OverlayToastDTO, PaceChangedEvent, PinAssetVersionReq, PluginInfoDTO, PluginPageCloseEvent, PluginPageResizeEvent, PluginSlotReq,
-  PreferencesDTO, ReadAssetVersionReq, RelocateMountReq, RemoveTagReq, RenameItemReq, RenameTreeBranchReq, RenderMarkdownReq, RunAIActionReq, RunAIActionResp,
-  SaveAIActionMarkdownReq, SaveCollectionReq, SaveTextFileReq, SearchReq, SearchResp, SetCaptureTakeoverReq,
-  SetMountPluginViewReq, SetOpenAtLoginReq, SetThumbPriorityReq, SetTierReq,
-  TextFileDTO, TileSize, TileSkin, ToastActionEvent, TreeNodeDTO, UndoDeleteResp, UninstallPluginReq, UpdateItemMetaReq,
-} from '../types/ipc'
+import type * as T from '../types/ipc'
 
 export class DesktopDisconnectedError extends Error {
   readonly code = 'DESKTOP_DISCONNECTED'
   constructor(action = '执行该操作') { super(`未连接桌面端，暂时无法${action}`); this.name = 'DesktopDisconnectedError' }
 }
 export const isDesktopConnected = () => typeof window !== 'undefined' && typeof window.mygo?.call === 'function'
-
 export function isOptionalIPCUnavailable(error: unknown): boolean {
   if (error instanceof DesktopDisconnectedError) return true
   const msg = error instanceof Error ? error.message : String(error ?? '')
@@ -26,29 +12,27 @@ export function isOptionalIPCUnavailable(error: unknown): boolean {
     || /^(?:method|function|handler|binding)\b.*(?:not found|unknown|undefined|missing|unsupported|unregistered)/i.test(msg)
     || /^Assetry\.[A-Za-z]+\s+(?:not found|unavailable)/i.test(msg)
 }
-
-async function callDesktop<T>(method: string, actionLabel: string, ...args: unknown[]): Promise<T> {
+async function callDesktop<R>(method: string, actionLabel: string, ...args: unknown[]): Promise<R> {
   if (!isDesktopConnected() || !window.mygo) throw new DesktopDisconnectedError(actionLabel)
-  return window.mygo.call<T>(`Assetry.${method}`, ...args)
+  return window.mygo.call<R>(`Assetry.${method}`, ...args)
 }
 const callVoid = async (method: string, label: string, ...args: unknown[]) => { await callDesktop<unknown>(method, label, ...args) }
+const rpc = <A extends unknown[], R>(method: string, label: string) => (...args: A) => callDesktop<R>(method, label, ...args)
+const vrpc = <A extends unknown[]>(method: string, label: string) => (...args: A) => callVoid(method, label, ...args)
 
-export const EMPTY_BOOTSTRAP: BootstrapDTO = { hubDataDir: '', isReadOnly: true, counts: { all: 0, assets: 0, collections: 0, untagged: 0 }, mounts: [], tags: [], canUndoDelete: false }
-export const EMPTY_NOTCH_LINE: NotchLinePrefsDTO = { entries: [], styleOverrides: {}, defaultItemSize: 'M', defaultItemSkin: 'clip-tag', pins: [], dismissed: [], clearedAt: 0 }
-export const EMPTY_CAPTURE_STATUS: CaptureStatusDTO = { enabled: true, active: false, targetDir: '', conflictKind: '', hasBackupLock: false }
-export const EMPTY_DESKTOP_STATUS: DesktopIntegrationStatusDTO = { packaged: false, openAtLogin: false, loginError: '', hotkeys: [] }
-export const EMPTY_PREFERENCES: PreferencesDTO = {
-  displayName: '本地用户', initials: '', avatarTone: 'terracotta', email: '', role: '', bio: '',
-  themePreset: 'warm_paper', primaryHex: '', surfaceHex: '', fontFamily: '', fontSizePx: 13,
+export const EMPTY_BOOTSTRAP: T.BootstrapDTO = { hubDataDir: '', isReadOnly: true, counts: { all: 0, assets: 0, collections: 0, untagged: 0 }, mounts: [], tags: [], canUndoDelete: false }
+export const EMPTY_NOTCH_LINE: T.NotchLinePrefsDTO = { entries: [], styleOverrides: {}, defaultItemSize: 'M', defaultItemSkin: 'clip-tag', pins: [], dismissed: [], clearedAt: 0 }
+export const EMPTY_CAPTURE_STATUS: T.CaptureStatusDTO = { enabled: true, active: false, targetDir: '', conflictKind: '', hasBackupLock: false }
+export const EMPTY_DESKTOP_STATUS: T.DesktopIntegrationStatusDTO = { packaged: false, openAtLogin: false, loginError: '', hotkeys: [] }
+export const EMPTY_PREFERENCES: T.PreferencesDTO = {
+  displayName: '本地用户', initials: '', avatarTone: 'terracotta', email: '', role: '', bio: '', themePreset: 'warm_paper', primaryHex: '', surfaceHex: '', fontFamily: '', fontSizePx: 13,
   notchEnabled: true, notchHoverExpand: true, notchHoverDelayMs: 250, notchShowRecent: true, notchShowQuickText: true, notchShowOrganize: true,
-  defaultDropMountUid: '', lastWorkspaceDir: '', appVersion: '',
-  collectionPlatforms: [],
-  notchLine: structuredClone(EMPTY_NOTCH_LINE), availableNotchEntries: [],
+  defaultDropMountUid: '', lastWorkspaceDir: '', appVersion: '', collectionPlatforms: [], notchLine: structuredClone(EMPTY_NOTCH_LINE), availableNotchEntries: [],
   capture: { autoTakeover: true, allowOverrideCustom: false },
   hotkeys: { quickSearch: { enabled: true, accelerator: 'CmdOrCtrl+Shift+K' }, quickNote: { enabled: true, accelerator: 'CmdOrCtrl+Shift+N' }, toggleNotch: { enabled: true, accelerator: 'CmdOrCtrl+Shift+L' } },
 }
 
-export function normalizeNotchLine(line: NotchLinePrefsDTO | null | undefined): NotchLinePrefsDTO {
+export function normalizeNotchLine(line: T.NotchLinePrefsDTO | null | undefined): T.NotchLinePrefsDTO {
   if (!line) return structuredClone(EMPTY_NOTCH_LINE)
   return {
     entries: line.entries ?? [], styleOverrides: line.styleOverrides ?? {},
@@ -57,25 +41,19 @@ export function normalizeNotchLine(line: NotchLinePrefsDTO | null | undefined): 
     pins: line.pins ?? [], dismissed: line.dismissed ?? [], clearedAt: typeof line.clearedAt === 'number' ? line.clearedAt : 0,
   }
 }
-export const notchLineEntryEnabled = (line: NotchLinePrefsDTO, key: string): boolean => line.entries.find((e) => e.key === key)?.enabled ?? true
-export function notchLineEntryStyle(line: NotchLinePrefsDTO, desc: Pick<NotchEntryDescriptorDTO, 'key' | 'defaultStyle'>): { size: TileSize; skin: TileSkin; accent: string } {
+export const notchLineEntryEnabled = (line: T.NotchLinePrefsDTO, key: string) => line.entries.find((e) => e.key === key)?.enabled ?? true
+export function notchLineEntryStyle(line: T.NotchLinePrefsDTO, desc: Pick<T.NotchEntryDescriptorDTO, 'key' | 'defaultStyle'>): { size: T.TileSize; skin: T.TileSkin; accent: string } {
   const ov = line.styleOverrides[`entry:${desc.key}`]
-  return { size: (ov?.size || desc.defaultStyle?.size || 'M') as TileSize, skin: (ov?.skin || desc.defaultStyle?.skin || 'clip-tag') as TileSkin, accent: ov?.accent || desc.defaultStyle?.accent || '' }
+  return { size: (ov?.size || desc.defaultStyle?.size || 'M') as T.TileSize, skin: (ov?.skin || desc.defaultStyle?.skin || 'clip-tag') as T.TileSkin, accent: ov?.accent || desc.defaultStyle?.accent || '' }
 }
-function normalizeClientHotkeys(raw: HotkeysPrefsDTO | null | undefined): HotkeysPrefsDTO {
+function normalizeClientHotkeys(raw: T.HotkeysPrefsDTO | null | undefined): T.HotkeysPrefsDTO {
   const def = EMPTY_PREFERENCES.hotkeys!
-  const norm = (b: { enabled?: boolean; accelerator?: string } | undefined, fb: { enabled: boolean; accelerator: string }) => ({
-    enabled: typeof b?.enabled === 'boolean' ? b.enabled : fb.enabled,
-    accelerator: typeof b?.accelerator === 'string' && b.accelerator.trim() ? b.accelerator.trim() : fb.accelerator,
-  })
+  const norm = (b: { enabled?: boolean; accelerator?: string } | undefined, fb: { enabled: boolean; accelerator: string }) => ({ enabled: typeof b?.enabled === 'boolean' ? b.enabled : fb.enabled, accelerator: typeof b?.accelerator === 'string' && b.accelerator.trim() ? b.accelerator.trim() : fb.accelerator })
   return { quickSearch: norm(raw?.quickSearch, def.quickSearch), quickNote: norm(raw?.quickNote, def.quickNote), toggleNotch: norm(raw?.toggleNotch, def.toggleNotch) }
 }
-export const normalizeCapturePrefs = (c: CapturePrefsDTO | null | undefined): CapturePrefsDTO => ({ autoTakeover: c?.autoTakeover ?? true, allowOverrideCustom: c?.allowOverrideCustom ?? false })
-export const normalizePlugins = (plugins: readonly PluginInfoDTO[] | null | undefined): PluginInfoDTO[] =>
-  Array.isArray(plugins) ? plugins.map((p) => ({
-    ...p, permissions: p.permissions ?? [], grantedPermissions: p.grantedPermissions ?? [], warnings: p.warnings ?? [],
-    sidebarPages: p.sidebarPages ?? [], mountViews: p.mountViews ?? [], inspectorSections: p.inspectorSections ?? [], notchEntries: p.notchEntries ?? [],
-  })) : []
+export const normalizeCapturePrefs = (c: T.CapturePrefsDTO | null | undefined): T.CapturePrefsDTO => ({ autoTakeover: c?.autoTakeover ?? true, allowOverrideCustom: c?.allowOverrideCustom ?? false })
+export const normalizePlugins = (plugins: readonly T.PluginInfoDTO[] | null | undefined): T.PluginInfoDTO[] =>
+  Array.isArray(plugins) ? plugins.map((p) => ({ ...p, permissions: p.permissions ?? [], grantedPermissions: p.grantedPermissions ?? [], warnings: p.warnings ?? [], sidebarPages: p.sidebarPages ?? [], mountViews: p.mountViews ?? [], inspectorSections: p.inspectorSections ?? [], notchEntries: p.notchEntries ?? [] })) : []
 
 function onEvent(event: string, handler: (raw: unknown) => void): () => void {
   if (typeof window === 'undefined' || typeof window.mygo?.on !== 'function') return () => {}
@@ -86,147 +64,127 @@ const strField = (raw: unknown, key: string) => typeof raw === 'string' ? raw : 
 
 export const assetryClient = {
   isConnected: isDesktopConnected,
-  async getBootstrap(): Promise<BootstrapDTO> {
+  async getBootstrap(): Promise<T.BootstrapDTO> {
     if (!isDesktopConnected()) return structuredClone(EMPTY_BOOTSTRAP)
-    const raw = await callDesktop<BootstrapDTO>('GetBootstrap', '加载工作区信息')
+    const raw = await callDesktop<T.BootstrapDTO>('GetBootstrap', '加载工作区信息')
     return { ...EMPTY_BOOTSTRAP, ...raw, mounts: raw.mounts ?? [], tags: raw.tags ?? [] }
   },
-  async search(req: SearchReq): Promise<SearchResp> {
+  async search(req: T.SearchReq): Promise<T.SearchResp> {
     if (!isDesktopConnected()) return { groups: [], total: 0, availableExts: [], topTags: [], revision: '', nextOffset: -1 }
-    const raw = await callDesktop<SearchResp>('Search', '检索条目', req)
+    const raw = await callDesktop<T.SearchResp>('Search', '检索条目', req)
     return { ...raw, groups: raw.groups ?? [], availableExts: raw.availableExts ?? [], topTags: raw.topTags ?? [], revision: typeof raw.revision === 'string' ? raw.revision : '', nextOffset: typeof raw.nextOffset === 'number' ? raw.nextOffset : -1 }
   },
-  async getItem(idOrUid: string): Promise<ItemDetailDTO> {
-    const raw = await callDesktop<ItemDetailDTO>('GetItem', '读取条目详情', idOrUid)
+  async getItem(idOrUid: string): Promise<T.ItemDetailDTO> {
+    const raw = await callDesktop<T.ItemDetailDTO>('GetItem', '读取条目详情', idOrUid)
     return { ...raw, tags: raw.tags ?? [], sourceLinks: raw.sourceLinks ?? [], derivedLinks: raw.derivedLinks ?? [], members: raw.members ?? [] }
   },
-  async renderMarkdown(req: RenderMarkdownReq): Promise<MarkdownASTDTO> {
+  async renderMarkdown(req: T.RenderMarkdownReq): Promise<T.MarkdownASTDTO> {
     if (!isDesktopConnected()) return { itemId: req.itemId, root: { type: 'root', children: [] } }
-    const raw = await callDesktop<MarkdownASTDTO>('RenderMarkdown', '渲染 Markdown 预览', req)
+    const raw = await callDesktop<T.MarkdownASTDTO>('RenderMarkdown', '渲染 Markdown 预览', req)
     return { itemId: raw.itemId ?? req.itemId, root: raw.root ?? { type: 'root', children: [] } }
   },
-  async watchDocument(itemId: string) { if (isDesktopConnected()) await callVoid('WatchDocument', '监听文档变化', itemId) },
-  readTextFile: (itemId: string) => callDesktop<TextFileDTO>('ReadTextFile', '读取文档正文', itemId),
-  saveTextFile: (req: SaveTextFileReq) => callDesktop<TextFileDTO>('SaveTextFile', '保存文档正文', req),
-  saveTextFileCopy: (req: SaveTextFileReq) => callDesktop<TextFileDTO>('SaveTextFileCopy', '另存文档副本', req),
-  createNote: (req: CreateNoteReq) => callDesktop<ItemDetailDTO>('CreateNote', '新建笔记', req),
-  updateItemMeta: (req: UpdateItemMetaReq) => callDesktop<ItemDetailDTO>('UpdateItemMeta', '更新条目信息', req),
-  renameItem: (req: RenameItemReq) => callDesktop<ItemDetailDTO>('RenameItem', '重命名文件', req),
-  addTag: (req: AddTagReq) => callDesktop<BatchMutationResp>('AddTag', '添加标签', req),
-  removeTag: (req: RemoveTagReq) => callDesktop<BatchMutationResp>('RemoveTag', '移除标签', req),
-  setTier: (req: SetTierReq) => callDesktop<BatchMutationResp>('SetTier', '切换精选状态', req),
-  getAssetTree: async (): Promise<AssetTreeResp> => isDesktopConnected() ? { nodes: (await callDesktop<AssetTreeResp>('GetAssetTree', '读取资产树')).nodes ?? [] } : { nodes: [] },
-  createTreeBranch: (req: CreateTreeBranchReq) => callDesktop<AssetTreeNodeDTO>('CreateTreeBranch', '新建分支', req),
-  renameTreeBranch: (req: RenameTreeBranchReq) => callVoid('RenameTreeBranch', '重命名分支', req),
-  deleteTreeBranch: (branchId: string) => callVoid('DeleteTreeBranch', '删除分支', branchId),
-  moveTreeNode: (req: MoveTreeNodeReq) => callVoid('MoveTreeNode', '移动节点', req),
-  curateAsset: (req: CurateAssetReq) => callDesktop<AssetVersionDTO>('CurateAsset', '精选上树', req),
-  commitAssetVersion: (req: CommitAssetVersionReq) => callDesktop<AssetVersionDTO>('CommitAssetVersion', '保存新版本', req),
-  setAssetPinnedVersion: (req: PinAssetVersionReq) => callVoid('SetAssetPinnedVersion', '切换展示版本', req),
-  retireTreeAsset: (itemId: string) => callVoid('RetireTreeAsset', '取消精选', itemId),
-  getAssetVersions: async (itemId: string): Promise<AssetVersionsResp> => isDesktopConnected() ? await callDesktop<AssetVersionsResp>('GetAssetVersions', '读取版本切片', itemId) : { itemId, pinnedVersion: 0, latestVersion: 0, versions: [] },
-  readAssetVersionContent: (req: ReadAssetVersionReq) => callDesktop<AssetVersionContentDTO>('ReadAssetVersionContent', '读取版本内容', req),
-  moveToMount: (req: MoveToMountReq) => callDesktop<BatchMutationResp>('MoveToMount', '移动到文件夹', req),
-  deleteItems: (req: DeleteItemsReq) => callDesktop<DeleteItemsResp>('DeleteItems', '移入废纸篓', req),
-  undoDelete: () => callDesktop<UndoDeleteResp>('UndoDelete', '撤回删除'),
-  openItem: (req: OpenItemReq) => callVoid('OpenItem', '打开条目', req),
-  copyRef: (req: CopyRefReq) => callDesktop<CopyRefResp>('CopyRef', '复制引用', req),
-  retryOCR: (itemId: string) => callVoid('RetryOCR', '重新识别文字', itemId),
-  relinkMissingFile: (itemId: string) => callDesktop<ItemDetailDTO>('RelinkMissingFile', '重新关联原文件', itemId),
-  saveCollectionToAsset: (req: SaveCollectionReq) => callDesktop<BatchMutationResp>('SaveCollectionToAsset', '转存为资产', req),
-  exportCollectionsMarkdown: () => callDesktop<ExportResultDTO>('ExportCollectionsMarkdown', '导出收藏夹'),
-  exportMetadataJSON: () => callDesktop<ExportResultDTO>('ExportMetadataJSON', '导出元数据'),
-  openExternalUrl: (url: string) => callVoid('OpenExternalURL', '打开外部网页', url),
-  pickAndImportBookmarks: (req: ImportBookmarksReq = {}) => callDesktop<ImportBookmarksResultDTO>('PickAndImportBookmarks', '选择并导入收藏夹文件', req),
-  importBookmarksContent: (req: ImportBookmarksContentReq) => callDesktop<ImportBookmarksResultDTO>('ImportBookmarksContent', '导入收藏链接', req),
+  watchDocument: async (itemId: string) => { if (isDesktopConnected()) await callVoid('WatchDocument', '监听文档变化', itemId) },
+  readTextFile: rpc<[string], T.TextFileDTO>('ReadTextFile', '读取文档正文'),
+  saveTextFile: rpc<[T.SaveTextFileReq], T.TextFileDTO>('SaveTextFile', '保存文档正文'),
+  saveTextFileCopy: rpc<[T.SaveTextFileReq], T.TextFileDTO>('SaveTextFileCopy', '另存文档副本'),
+  createNote: rpc<[T.CreateNoteReq], T.ItemDetailDTO>('CreateNote', '新建笔记'),
+  updateItemMeta: rpc<[T.UpdateItemMetaReq], T.ItemDetailDTO>('UpdateItemMeta', '更新条目信息'),
+  renameItem: rpc<[T.RenameItemReq], T.ItemDetailDTO>('RenameItem', '重命名文件'),
+  addTag: rpc<[T.AddTagReq], T.BatchMutationResp>('AddTag', '添加标签'),
+  removeTag: rpc<[T.RemoveTagReq], T.BatchMutationResp>('RemoveTag', '移除标签'),
+  setTier: rpc<[T.SetTierReq], T.BatchMutationResp>('SetTier', '切换精选状态'),
+  getAssetTree: async (): Promise<T.AssetTreeResp> => isDesktopConnected() ? { nodes: (await callDesktop<T.AssetTreeResp>('GetAssetTree', '读取资产树')).nodes ?? [] } : { nodes: [] },
+  createTreeBranch: rpc<[T.CreateTreeBranchReq], T.AssetTreeNodeDTO>('CreateTreeBranch', '新建分支'),
+  renameTreeBranch: vrpc<[T.RenameTreeBranchReq]>('RenameTreeBranch', '重命名分支'),
+  deleteTreeBranch: vrpc<[string]>('DeleteTreeBranch', '删除分支'),
+  moveTreeNode: vrpc<[T.MoveTreeNodeReq]>('MoveTreeNode', '移动节点'),
+  curateAsset: rpc<[T.CurateAssetReq], T.AssetVersionDTO>('CurateAsset', '精选上树'),
+  commitAssetVersion: rpc<[T.CommitAssetVersionReq], T.AssetVersionDTO>('CommitAssetVersion', '保存新版本'),
+  setAssetPinnedVersion: vrpc<[T.PinAssetVersionReq]>('SetAssetPinnedVersion', '切换展示版本'),
+  retireTreeAsset: vrpc<[string]>('RetireTreeAsset', '取消精选'),
+  getAssetVersions: async (itemId: string): Promise<T.AssetVersionsResp> => isDesktopConnected() ? await callDesktop<T.AssetVersionsResp>('GetAssetVersions', '读取版本切片', itemId) : { itemId, pinnedVersion: 0, latestVersion: 0, versions: [] },
+  readAssetVersionContent: rpc<[T.ReadAssetVersionReq], T.AssetVersionContentDTO>('ReadAssetVersionContent', '读取版本内容'),
+  moveToMount: rpc<[T.MoveToMountReq], T.BatchMutationResp>('MoveToMount', '移动到文件夹'),
+  deleteItems: rpc<[T.DeleteItemsReq], T.DeleteItemsResp>('DeleteItems', '移入废纸篓'),
+  undoDelete: rpc<[], T.UndoDeleteResp>('UndoDelete', '撤回删除'),
+  openItem: vrpc<[T.OpenItemReq]>('OpenItem', '打开条目'),
+  copyRef: rpc<[T.CopyRefReq], T.CopyRefResp>('CopyRef', '复制引用'),
+  retryOCR: vrpc<[string]>('RetryOCR', '重新识别文字'),
+  relinkMissingFile: rpc<[string], T.ItemDetailDTO>('RelinkMissingFile', '重新关联原文件'),
+  saveCollectionToAsset: rpc<[T.SaveCollectionReq], T.BatchMutationResp>('SaveCollectionToAsset', '转存为资产'),
+  exportCollectionsMarkdown: rpc<[], T.ExportResultDTO>('ExportCollectionsMarkdown', '导出收藏夹'),
+  exportMetadataJSON: rpc<[], T.ExportResultDTO>('ExportMetadataJSON', '导出元数据'),
+  openExternalUrl: vrpc<[string]>('OpenExternalURL', '打开外部网页'),
+  pickAndImportBookmarks: (req: T.ImportBookmarksReq = {}) => callDesktop<T.ImportBookmarksResultDTO>('PickAndImportBookmarks', '选择并导入收藏夹文件', req),
+  importBookmarksContent: rpc<[T.ImportBookmarksContentReq], T.ImportBookmarksResultDTO>('ImportBookmarksContent', '导入收藏链接'),
   pickDirectory: (title = '选择文件夹') => callDesktop<string>('PickDirectory', title, title),
-  addMount: (req: AddMountReq) => callDesktop<MountDTO>('AddMount', '挂载文件夹', req),
-  createWorkspaceMount: (req: CreateWorkspaceMountReq) => callDesktop<MountDTO>('CreateWorkspaceMount', '新建文件夹', req),
-  updateMountCapability: (mountUid: string, capability: MountCapability) => callDesktop<MountDTO>('UpdateMountCapability', '切换文件夹权限', mountUid, capability),
-  removeMount: (mountUid: string) => callVoid('RemoveMount', '移除文件夹挂载', mountUid),
-  rescanMount: (mountUid: string) => callVoid('RescanMount', '重扫文件夹', mountUid),
-  relocateMount: (req: RelocateMountReq) => callDesktop<MountDTO>('RelocateMount', '重新指定文件夹位置', req),
-  ingestDroppedFiles: (req: IngestDroppedFilesReq) => callDesktop<BatchMutationResp>('IngestDroppedFiles', '收容拖入文件', req),
-  listTreeNodes: async (mountUid: string): Promise<TreeNodeDTO[]> => isDesktopConnected() ? callDesktop<TreeNodeDTO[]>('ListTreeNodes', '读取子目录', mountUid) : [],
-  getCorruptState: () => callDesktop<CorruptStateDTO>('GetCorruptState', '读取恢复状态'),
-  recoverFromBackup: () => callVoid('RecoverFromBackup', '从备份恢复'),
-  openCorruptReadOnly: () => callVoid('OpenCorruptReadOnly', '只读打开'),
+  addMount: rpc<[T.AddMountReq], T.MountDTO>('AddMount', '挂载文件夹'),
+  createWorkspaceMount: rpc<[T.CreateWorkspaceMountReq], T.MountDTO>('CreateWorkspaceMount', '新建文件夹'),
+  updateMountCapability: rpc<[string, T.MountCapability], T.MountDTO>('UpdateMountCapability', '切换文件夹权限'),
+  removeMount: vrpc<[string]>('RemoveMount', '移除文件夹挂载'),
+  rescanMount: vrpc<[string]>('RescanMount', '重扫文件夹'),
+  relocateMount: rpc<[T.RelocateMountReq], T.MountDTO>('RelocateMount', '重新指定文件夹位置'),
+  ingestDroppedFiles: rpc<[T.IngestDroppedFilesReq], T.BatchMutationResp>('IngestDroppedFiles', '收容拖入文件'),
+  listTreeNodes: async (mountUid: string): Promise<T.TreeNodeDTO[]> => isDesktopConnected() ? callDesktop<T.TreeNodeDTO[]>('ListTreeNodes', '读取子目录', mountUid) : [],
+  getCorruptState: rpc<[], T.CorruptStateDTO>('GetCorruptState', '读取恢复状态'),
+  recoverFromBackup: vrpc<[]>('RecoverFromBackup', '从备份恢复'),
+  openCorruptReadOnly: vrpc<[]>('OpenCorruptReadOnly', '只读打开'),
   migrateHubDataDir: (newDir = '') => callDesktop<string>('MigrateHubDataDir', '迁移数据目录', newDir),
-  getBridgeStatus: () => callDesktop<BridgeStatusDTO>('GetBridgeStatus', '读取扩展桥接状态'),
+  getBridgeStatus: rpc<[], T.BridgeStatusDTO>('GetBridgeStatus', '读取扩展桥接状态'),
   resolvePairing: (approve: boolean) => callVoid('ResolvePairing', '处理扩展配对', { approve }),
-  revokeAllPairings: () => callVoid('RevokeAllPairings', '撤销全部配对'),
-  async getPreferences(): Promise<PreferencesDTO> {
-    const raw = await callDesktop<PreferencesDTO>('GetPreferences', '读取界面偏好')
-    return { ...EMPTY_PREFERENCES, ...raw, collectionPlatforms: Array.isArray(raw.collectionPlatforms) ? raw.collectionPlatforms : [], notchLine: normalizeNotchLine(raw.notchLine), availableNotchEntries: raw.availableNotchEntries ?? [], capture: normalizeCapturePrefs(raw.capture), hotkeys: normalizeClientHotkeys(raw.hotkeys as HotkeysPrefsDTO | null | undefined) }
+  revokeAllPairings: vrpc<[]>('RevokeAllPairings', '撤销全部配对'),
+  async getPreferences(): Promise<T.PreferencesDTO> {
+    if (!isDesktopConnected()) return structuredClone(EMPTY_PREFERENCES)
+    const raw = await callDesktop<T.PreferencesDTO>('GetPreferences', '读取界面偏好')
+    return { ...EMPTY_PREFERENCES, ...raw, collectionPlatforms: Array.isArray(raw.collectionPlatforms) ? raw.collectionPlatforms : [], notchLine: normalizeNotchLine(raw.notchLine), availableNotchEntries: raw.availableNotchEntries ?? [], capture: normalizeCapturePrefs(raw.capture), hotkeys: normalizeClientHotkeys(raw.hotkeys as T.HotkeysPrefsDTO | null | undefined) }
   },
-  savePreferences: (req: PreferencesDTO) => callDesktop<PreferencesDTO>('SavePreferences', '保存界面偏好', { ...req, collectionPlatforms: Array.isArray(req.collectionPlatforms) ? req.collectionPlatforms : undefined, notchLine: normalizeNotchLine(req.notchLine), availableNotchEntries: req.availableNotchEntries ?? [], hotkeys: normalizeClientHotkeys(req.hotkeys) }),
-  getAISettings: () => callDesktop<AISettingsResp>('GetAISettings', '读取模型与规则'),
-  saveAISettings: (req: AISettings) => callVoid('SaveAISettings', '保存模型与规则', req),
-  testAIProvider: (provider: AIProvider, model: string) => callDesktop<string>('TestAIProvider', '测试模型连通性', { provider, model }),
-  fetchAIModels: (provider: AIProvider) => callDesktop<string[]>('FetchAIModels', '拉取模型列表', provider),
-  runAIRuleTrial: (rule: AIFeatureRule, itemId: string) => callDesktop<AIRuleTrialResult>('RunAIRuleTrial', '试跑 AI 规则', { rule, itemId }),
-  applyAIRuleTrial: (result: AIRuleTrialResult) => callVoid('ApplyAIRuleTrial', '写入 AI 规则结果', result),
-  startAISummaryBackfill: () => callDesktop<BatchMutationResp>('StartAISummaryBackfill', '补生成收藏夹摘要'),
-  getRediscover: async (limit = 3): Promise<ItemGroupDTO[]> => isDesktopConnected() ? (await callDesktop<ItemGroupDTO[]>('GetRediscover', '读取每日重温', limit)) ?? [] : [],
-  dismissRediscover: (itemId: string) => callVoid('DismissRediscover', '关闭重温卡片', itemId),
-  setThumbPriority: (req: SetThumbPriorityReq) => callVoid('SetThumbPriority', '同步缩略图优先级', req),
-  getAIProviderPresets: async (): Promise<AIProviderPresetDTO[]> => isDesktopConnected() ? (await callDesktop<AIProviderPresetDTO[]>('GetAIProviderPresets', '读取模型提供方预设')) ?? [] : [],
-  runAIAction: (req: RunAIActionReq) => callDesktop<RunAIActionResp>('RunAIAction', '执行 AI 动作', req),
-  cancelAIAction: async (requestId: string): Promise<void> => {
-    if (!isDesktopConnected()) return
-    try { await callVoid('CancelAIAction', '取消 AI 动作', requestId) }
-    catch (err) { if (!isOptionalIPCUnavailable(err)) throw err }
-  },
-  applyAIActionNote: (req: ApplyAIActionNoteReq) => callDesktop<ItemDetailDTO>('ApplyAIActionNote', '追加 AI 产出到备注', req),
-  saveAIActionMarkdown: (req: SaveAIActionMarkdownReq) => callDesktop<ItemDetailDTO>('SaveAIActionMarkdown', '另存派生 Markdown', req),
-  async getSimilarItems(req: GetSimilarItemsReq): Promise<ItemGroupDTO[]> {
-    if (!isDesktopConnected()) return []
-    try { return (await callDesktop<ItemGroupDTO[]>('GetSimilarItems', '查找相似素材', req)) ?? [] }
-    catch (err) { if (isOptionalIPCUnavailable(err)) return []; throw err }
-  },
-  async getEmbeddingStatus(): Promise<EmbeddingStatusDTO | null> {
+  savePreferences: (req: T.PreferencesDTO) => callDesktop<T.PreferencesDTO>('SavePreferences', '保存界面偏好', { ...req, collectionPlatforms: Array.isArray(req.collectionPlatforms) ? req.collectionPlatforms : undefined, notchLine: normalizeNotchLine(req.notchLine), availableNotchEntries: req.availableNotchEntries ?? [], hotkeys: normalizeClientHotkeys(req.hotkeys) }),
+  getAISettings: rpc<[], T.AISettingsResp>('GetAISettings', '读取模型与规则'),
+  saveAISettings: vrpc<[T.AISettings]>('SaveAISettings', '保存模型与规则'),
+  testAIProvider: (provider: T.AIProvider, model: string) => callDesktop<string>('TestAIProvider', '测试模型连通性', { provider, model }),
+  fetchAIModels: rpc<[T.AIProvider], string[]>('FetchAIModels', '拉取模型列表'),
+  runAIRuleTrial: (rule: T.AIFeatureRule, itemId: string) => callDesktop<T.AIRuleTrialResult>('RunAIRuleTrial', '试跑 AI 规则', { rule, itemId }),
+  applyAIRuleTrial: vrpc<[T.AIRuleTrialResult]>('ApplyAIRuleTrial', '写入 AI 规则结果'),
+  startAISummaryBackfill: rpc<[], T.BatchMutationResp>('StartAISummaryBackfill', '补生成收藏夹摘要'),
+  getRediscover: async (limit = 3): Promise<T.ItemGroupDTO[]> => isDesktopConnected() ? (await callDesktop<T.ItemGroupDTO[]>('GetRediscover', '读取每日重温', limit)) ?? [] : [],
+  dismissRediscover: vrpc<[string]>('DismissRediscover', '关闭重温卡片'),
+  setThumbPriority: vrpc<[T.SetThumbPriorityReq]>('SetThumbPriority', '同步缩略图优先级'),
+  getAIProviderPresets: async (): Promise<T.AIProviderPresetDTO[]> => isDesktopConnected() ? (await callDesktop<T.AIProviderPresetDTO[]>('GetAIProviderPresets', '读取模型提供方预设')) ?? [] : [],
+  runAIAction: rpc<[T.RunAIActionReq], T.RunAIActionResp>('RunAIAction', '执行 AI 动作'),
+  cancelAIAction: async (requestId: string): Promise<void> => { if (!isDesktopConnected()) return; try { await callVoid('CancelAIAction', '取消 AI 动作', requestId) } catch (err) { if (!isOptionalIPCUnavailable(err)) throw err } },
+  applyAIActionNote: rpc<[T.ApplyAIActionNoteReq], T.ItemDetailDTO>('ApplyAIActionNote', '追加 AI 产出到备注'),
+  saveAIActionMarkdown: rpc<[T.SaveAIActionMarkdownReq], T.ItemDetailDTO>('SaveAIActionMarkdown', '另存派生 Markdown'),
+  async getSimilarItems(req: T.GetSimilarItemsReq): Promise<T.ItemGroupDTO[]> { if (!isDesktopConnected()) return []; try { return (await callDesktop<T.ItemGroupDTO[]>('GetSimilarItems', '查找相似素材', req)) ?? [] } catch (err) { if (isOptionalIPCUnavailable(err)) return []; throw err } },
+  async getEmbeddingStatus(): Promise<T.EmbeddingStatusDTO | null> {
     if (!isDesktopConnected()) return null
-    try {
-      const raw = await callDesktop<EmbeddingStatusDTO>('GetEmbeddingStatus', '读取语义索引状态')
-      return { textModel: raw.textModel ?? '', imageModel: raw.imageModel ?? '', indexed: raw.indexed ?? 0, total: raw.total ?? 0, running: Boolean(raw.running), lastError: raw.lastError }
-    } catch (err) { if (isOptionalIPCUnavailable(err)) return null; throw err }
+    try { const r = await callDesktop<T.EmbeddingStatusDTO>('GetEmbeddingStatus', '读取语义索引状态'); return { textModel: r.textModel ?? '', imageModel: r.imageModel ?? '', indexed: r.indexed ?? 0, total: r.total ?? 0, running: Boolean(r.running), lastError: r.lastError } }
+    catch (err) { if (isOptionalIPCUnavailable(err)) return null; throw err }
   },
-  rebuildEmbeddings: () => callVoid('RebuildEmbeddings', '重建语义索引'),
-  listPlugins: async () => isDesktopConnected() ? normalizePlugins(await callDesktop<PluginInfoDTO[]>('ListPlugins', '读取插件列表')) : [],
-  rescanPlugins: async () => isDesktopConnected() ? normalizePlugins(await callDesktop<PluginInfoDTO[]>('RescanPlugins', '重新扫描插件')) : [],
-  enablePlugin: async (req: EnablePluginReq) => { const raw = await callDesktop<PluginInfoDTO>('EnablePlugin', '启用插件', req); return normalizePlugins([raw])[0] ?? raw },
-  disablePlugin: async (pluginId: string) => { const raw = await callDesktop<PluginInfoDTO>('DisablePlugin', '停用插件', pluginId); return normalizePlugins([raw])[0] ?? raw },
-  uninstallPlugin: (req: UninstallPluginReq) => callDesktop<unknown>('UninstallPlugin', '卸载插件', req),
-  setMountPluginView: (req: SetMountPluginViewReq) => callVoid('SetMountPluginView', '切换文件夹插件视图', req),
+  rebuildEmbeddings: vrpc<[]>('RebuildEmbeddings', '重建语义索引'),
+  listPlugins: async () => isDesktopConnected() ? normalizePlugins(await callDesktop<T.PluginInfoDTO[]>('ListPlugins', '读取插件列表')) : [],
+  rescanPlugins: async () => isDesktopConnected() ? normalizePlugins(await callDesktop<T.PluginInfoDTO[]>('RescanPlugins', '重新扫描插件')) : [],
+  enablePlugin: async (req: T.EnablePluginReq) => { const r = await callDesktop<T.PluginInfoDTO>('EnablePlugin', '启用插件', req); return normalizePlugins([r])[0] ?? r },
+  disablePlugin: async (pluginId: string) => { const r = await callDesktop<T.PluginInfoDTO>('DisablePlugin', '停用插件', pluginId); return normalizePlugins([r])[0] ?? r },
+  uninstallPlugin: rpc<[T.UninstallPluginReq], unknown>('UninstallPlugin', '卸载插件'),
+  setMountPluginView: vrpc<[T.SetMountPluginViewReq]>('SetMountPluginView', '切换文件夹插件视图'),
   getMountPluginView: async (mountUid: string) => { if (!isDesktopConnected()) return ''; const r = await callDesktop<string>('GetMountPluginView', '读取文件夹插件视图绑定', mountUid); return typeof r === 'string' ? r : '' },
-  async setPluginSlot(req: PluginSlotReq) { if (isDesktopConnected()) { try { await callVoid('SetPluginSlot', '上报插件槽矩形', req) } catch {} } },
-  async setOverlayToasts(toasts: OverlayToastDTO[]) { if (isDesktopConnected()) { try { await callVoid('SetOverlayToasts', '同步顶层提示', toasts) } catch {} } },
-  getCaptureStatus: async () => isDesktopConnected() ? { ...EMPTY_CAPTURE_STATUS, ...(await callDesktop<CaptureStatusDTO>('GetCaptureStatus', '读取截屏接管状态')) } : structuredClone(EMPTY_CAPTURE_STATUS),
-  setCaptureTakeover: async (req: SetCaptureTakeoverReq) => ({ ...EMPTY_CAPTURE_STATUS, ...(await callDesktop<CaptureStatusDTO>('SetCaptureTakeover', '切换截屏接管', req)) }),
-  restoreScreencaptureNow: async () => ({ ...EMPTY_CAPTURE_STATUS, ...(await callDesktop<CaptureStatusDTO>('RestoreScreencaptureNow', '还原系统截图位置')) }),
-  async getDesktopIntegrationStatus(): Promise<DesktopIntegrationStatusDTO> {
-    if (!isDesktopConnected()) return structuredClone(EMPTY_DESKTOP_STATUS)
-    const raw = await callDesktop<DesktopIntegrationStatusDTO>('GetDesktopIntegrationStatus', '读取常驻与快捷键状态')
-    return { ...EMPTY_DESKTOP_STATUS, ...raw, hotkeys: raw.hotkeys ?? [] }
-  },
-  async setOpenAtLogin(req: SetOpenAtLoginReq): Promise<DesktopIntegrationStatusDTO> {
-    const raw = await callDesktop<DesktopIntegrationStatusDTO>('SetOpenAtLogin', '切换开机自动启动', req)
-    return { ...EMPTY_DESKTOP_STATUS, ...raw, hotkeys: raw.hotkeys ?? [] }
-  },
-  onFileDrop: (h: (p: FileDropPayload) => void) => onEvent('mygo:file-drop', (raw) => { const p = (raw as Partial<FileDropPayload>)?.paths; if (Array.isArray(p)) h({ paths: p.filter((x): x is string => typeof x === 'string' && x.trim() !== '') }) }),
+  setPluginSlot: async (req: T.PluginSlotReq) => { if (isDesktopConnected()) { try { await callVoid('SetPluginSlot', '上报插件槽矩形', req) } catch {} } },
+  setOverlayToasts: async (toasts: T.OverlayToastDTO[]) => { if (isDesktopConnected()) { try { await callVoid('SetOverlayToasts', '同步顶层提示', toasts) } catch {} } },
+  getCaptureStatus: async () => isDesktopConnected() ? { ...EMPTY_CAPTURE_STATUS, ...(await callDesktop<T.CaptureStatusDTO>('GetCaptureStatus', '读取截屏接管状态')) } : structuredClone(EMPTY_CAPTURE_STATUS),
+  setCaptureTakeover: async (req: T.SetCaptureTakeoverReq) => ({ ...EMPTY_CAPTURE_STATUS, ...(await callDesktop<T.CaptureStatusDTO>('SetCaptureTakeover', '切换截屏接管', req)) }),
+  restoreScreencaptureNow: async () => ({ ...EMPTY_CAPTURE_STATUS, ...(await callDesktop<T.CaptureStatusDTO>('RestoreScreencaptureNow', '还原系统截图位置')) }),
+  getDesktopIntegrationStatus: async (): Promise<T.DesktopIntegrationStatusDTO> => { if (!isDesktopConnected()) return structuredClone(EMPTY_DESKTOP_STATUS); const r = await callDesktop<T.DesktopIntegrationStatusDTO>('GetDesktopIntegrationStatus', '读取常驻与快捷键状态'); return { ...EMPTY_DESKTOP_STATUS, ...r, hotkeys: r.hotkeys ?? [] } },
+  setOpenAtLogin: async (req: T.SetOpenAtLoginReq): Promise<T.DesktopIntegrationStatusDTO> => { const r = await callDesktop<T.DesktopIntegrationStatusDTO>('SetOpenAtLogin', '切换开机自动启动', req); return { ...EMPTY_DESKTOP_STATUS, ...r, hotkeys: r.hotkeys ?? [] } },
+  onFileDrop: (h: (p: T.FileDropPayload) => void) => onEvent('mygo:file-drop', (raw) => { const p = (raw as Partial<T.FileDropPayload>)?.paths; if (Array.isArray(p)) h({ paths: p.filter((x): x is string => typeof x === 'string' && x.trim() !== '') }) }),
   onAssetryChanged: (h: (reason: string) => void) => onEvent('assetry:changed', (raw) => { const v = raw as { reason?: unknown; detail?: unknown } | null; h(typeof raw === 'string' ? raw : String(v?.reason ?? v?.detail ?? '')) }),
   onOpenSettings: (h: (section: string) => void) => onEvent('assetry:open-settings', (raw) => h(strField(raw, 'section') || 'general')),
   onSelectItem: (h: (itemId: string) => void) => onEvent('assetry:select-item', (raw) => { const id = strField(raw, 'itemId').trim(); if (id) h(id) }),
-  onFileChanged: (h: (e: FileChangedEvent) => void) => onEvent('assetry:file-changed', (raw) => { const v = raw as Partial<FileChangedEvent> | null; const id = typeof v?.itemId === 'string' ? v.itemId.trim() : ''; if (id) h({ itemId: id, mtimeNs: typeof v?.mtimeNs === 'string' ? v.mtimeNs : '' }) }),
+  onFileChanged: (h: (e: T.FileChangedEvent) => void) => onEvent('assetry:file-changed', (raw) => { const v = raw as Partial<T.FileChangedEvent> | null, id = typeof v?.itemId === 'string' ? v.itemId.trim() : ''; if (id) h({ itemId: id, mtimeNs: typeof v?.mtimeNs === 'string' ? v.mtimeNs : '' }) }),
   onNotice: (h: (msg: string) => void) => onEvent('assetry:notice', (raw) => { const m = strField(raw, 'message').trim(); if (m) h(m) }),
-  onOpenPluginPage: (h: (e: OpenPluginPageEvent) => void) => onEvent('assetry:open-plugin-page', (raw) => { const v = raw as Partial<OpenPluginPageEvent> | null; const pid = typeof v?.pluginId === 'string' ? v.pluginId.trim() : ''; if (pid) h({ pluginId: pid, pageId: typeof v?.pageId === 'string' ? v.pageId.trim() : '', page: typeof v?.page === 'string' ? v.page.trim() : '' }) }),
-  onPluginPageClose: (h: (e: PluginPageCloseEvent) => void) => onEvent('assetry:plugin-page-close', (raw) => { const pid = typeof (raw as Partial<PluginPageCloseEvent> | null)?.pluginId === 'string' ? (raw as Partial<PluginPageCloseEvent>).pluginId!.trim() : ''; if (pid) h({ pluginId: pid }) }),
-  onPluginPageResize: (h: (e: PluginPageResizeEvent) => void) => onEvent('assetry:plugin-page-resize', (raw) => { const v = raw as Partial<PluginPageResizeEvent> | null; const pid = typeof v?.pluginId === 'string' ? v.pluginId.trim() : ''; const ht = Number(v?.height); if (pid && Number.isFinite(ht) && ht > 0) h({ pluginId: pid, height: Math.round(ht) }) }),
-  onToastAction: (h: (e: ToastActionEvent) => void) => onEvent('assetry:toast-action', (raw) => { const v = raw as Partial<ToastActionEvent> | null; const id = Number(v?.id); if ((v?.action === 'dismiss' || v?.action === 'undo') && Number.isFinite(id) && id > 0) h({ action: v.action, id }) }),
-  onLineFilter: (h: (e: LineFilterEvent) => void) => onEvent('assetry:line-filter', (raw) => h({ filter: (raw as Partial<LineFilterEvent> | null)?.filter === 'pins' ? 'pins' : 'recent' })),
-  onPaceChanged: (h: (e: PaceChangedEvent) => void) => onEvent('assetry:pace-changed', (raw) => {
-    const v = raw as Partial<PaceChangedEvent> | null
-    const level = v?.level === 'reduced' || v?.level === 'paused' ? v.level : 'normal'
-    h({ level, thermal: typeof v?.thermal === 'string' ? v.thermal : '', memoryPressure: typeof v?.memoryPressure === 'string' ? v.memoryPressure : '', onBattery: Boolean(v?.onBattery), motionPaused: Boolean(v?.motionPaused) || level === 'paused' })
-  }),
+  onOpenPluginPage: (h: (e: T.OpenPluginPageEvent) => void) => onEvent('assetry:open-plugin-page', (raw) => { const v = raw as Partial<T.OpenPluginPageEvent> | null, pid = typeof v?.pluginId === 'string' ? v.pluginId.trim() : ''; if (pid) h({ pluginId: pid, pageId: typeof v?.pageId === 'string' ? v.pageId.trim() : '', page: typeof v?.page === 'string' ? v.page.trim() : '' }) }),
+  onPluginPageClose: (h: (e: T.PluginPageCloseEvent) => void) => onEvent('assetry:plugin-page-close', (raw) => { const pid = typeof (raw as Partial<T.PluginPageCloseEvent> | null)?.pluginId === 'string' ? (raw as Partial<T.PluginPageCloseEvent>).pluginId!.trim() : ''; if (pid) h({ pluginId: pid }) }),
+  onPluginPageResize: (h: (e: T.PluginPageResizeEvent) => void) => onEvent('assetry:plugin-page-resize', (raw) => { const v = raw as Partial<T.PluginPageResizeEvent> | null, pid = typeof v?.pluginId === 'string' ? v.pluginId.trim() : '', ht = Number(v?.height); if (pid && Number.isFinite(ht) && ht > 0) h({ pluginId: pid, height: Math.round(ht) }) }),
+  onToastAction: (h: (e: T.ToastActionEvent) => void) => onEvent('assetry:toast-action', (raw) => { const v = raw as Partial<T.ToastActionEvent> | null, id = Number(v?.id); if ((v?.action === 'dismiss' || v?.action === 'undo') && Number.isFinite(id) && id > 0) h({ action: v.action, id }) }),
+  onLineFilter: (h: (e: T.LineFilterEvent) => void) => onEvent('assetry:line-filter', (raw) => h({ filter: (raw as Partial<T.LineFilterEvent> | null)?.filter === 'pins' ? 'pins' : 'recent' })),
+  onPaceChanged: (h: (e: T.PaceChangedEvent) => void) => onEvent('assetry:pace-changed', (raw) => { const v = raw as Partial<T.PaceChangedEvent> | null, level = v?.level === 'reduced' || v?.level === 'paused' ? v.level : 'normal'; h({ level, thermal: typeof v?.thermal === 'string' ? v.thermal : '', memoryPressure: typeof v?.memoryPressure === 'string' ? v.memoryPressure : '', onBattery: Boolean(v?.onBattery), motionPaused: Boolean(v?.motionPaused) || level === 'paused' }) }),
 }

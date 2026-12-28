@@ -122,7 +122,6 @@ func encodeBlurHash(pixels []samplePixel, w, h int) string {
 	if w <= 0 || h <= 0 || len(pixels) == 0 {
 		return ""
 	}
-	// 可分离 2D DCT + 线性光查表：将 O(cx*cy*w*h) 次 math.Cos 降至 O(cx*w + cy*h)。
 	cosX := make([]float64, blurHashComponentsX*w)
 	for cx := 0; cx < blurHashComponentsX; cx++ {
 		for x := 0; x < w; x++ {

@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -10,7 +11,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -26,6 +30,9 @@ const (
 	twimgImagePrefix            = "https://pbs.twimg.com/"
 	imageFetchAccept            = "image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8"
 	imageFetchUserAgent         = "Mozilla/5.0 (Macintosh) assetry/0.2"
+	defaultScutilPath           = "/usr/sbin/scutil"
+	defaultScutilTimeout        = 3 * time.Second
+	defaultProxyCacheTTL        = 30 * time.Second
 )
 
 var (
@@ -36,6 +43,16 @@ var (
 	imageExtByMIME        = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/gif": ".gif", "image/tiff": ".tiff", "image/webp": ".webp", "image/bmp": ".bmp", "image/heic": ".heic", "image/heif": ".heif"}
 )
 
+type proxyRule struct {
+	host, suffix string
+	cidr         *net.IPNet
+}
+type systemProxy struct {
+	httpEnabled, httpsEnabled, socksEnabled, pacEnabled bool
+	httpHost, httpsHost, socksHost                      string
+	httpPort, httpsPort, socksPort                      int
+	exceptions                                          []proxyRule
+}
 type ImageFetcherOptions struct {
 	MaxBytes                              int64
 	Timeout, ScutilTimeout, ProxyCacheTTL time.Duration
@@ -59,22 +76,141 @@ type ImageFetcher struct {
 	envProxyOverride                                  func(target *url.URL) *url.URL
 }
 
+func (p systemProxy) matchesException(host string) bool {
+	l := strings.ToLower(strings.Trim(host, "[]"))
+	ip := net.ParseIP(l)
+	for _, r := range p.exceptions {
+		if (r.cidr != nil && ip != nil && r.cidr.Contains(ip)) || (r.host != "" && l == r.host) || (r.suffix != "" && (l == r.suffix || strings.HasSuffix(l, "."+r.suffix))) {
+			return true
+		}
+	}
+	return false
+}
+func (p systemProxy) proxyForURL(target *url.URL) *url.URL {
+	build := func(scheme, host string, port int) *url.URL {
+		if host = strings.TrimSpace(host); host == "" || port < 1 || port > 65535 {
+			return nil
+		}
+		return &url.URL{Scheme: scheme, Host: net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))}
+	}
+	if target.Scheme == "https" && p.httpsEnabled && p.httpsHost != "" {
+		return build("http", p.httpsHost, p.httpsPort)
+	}
+	if target.Scheme == "http" && p.httpEnabled && p.httpHost != "" {
+		return build("http", p.httpHost, p.httpPort)
+	}
+	if p.socksEnabled {
+		return build("socks5", p.socksHost, p.socksPort)
+	}
+	return nil
+}
+func parseScutilProxy(output string) systemProxy {
+	var cfg systemProxy
+	inEx := false
+	for _, line := range strings.Split(output, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || t == "<dictionary> {" {
+			continue
+		}
+		if strings.Contains(t, "<array>") {
+			inEx = strings.TrimSpace(strings.SplitN(t, ":", 2)[0]) == "ExceptionsList"
+			continue
+		}
+		if t == "}" || t == "}," {
+			inEx = false
+			continue
+		}
+		k, v, ok := strings.Cut(t, " : ")
+		if !ok {
+			if k, v, ok = strings.Cut(t, ":"); !ok {
+				continue
+			}
+		}
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if inEx {
+			v = strings.TrimSpace(strings.TrimSuffix(v, ","))
+			if v == "" || strings.ContainsAny(v, "<>") {
+				continue
+			}
+			if strings.Contains(v, "/") {
+				if _, netw, err := net.ParseCIDR(v); err == nil {
+					cfg.exceptions = append(cfg.exceptions, proxyRule{cidr: netw})
+				}
+			} else if sfx, ok := strings.CutPrefix(v, "*."); ok {
+				if sfx = strings.ToLower(sfx); sfx != "" {
+					cfg.exceptions = append(cfg.exceptions, proxyRule{suffix: sfx})
+				}
+			} else {
+				cfg.exceptions = append(cfg.exceptions, proxyRule{host: strings.ToLower(strings.Trim(v, "[]"))})
+			}
+			continue
+		}
+		switch k {
+		case "HTTPEnable":
+			cfg.httpEnabled = v == "1"
+		case "HTTPProxy":
+			cfg.httpHost = v
+		case "HTTPPort":
+			cfg.httpPort, _ = strconv.Atoi(v)
+		case "HTTPSEnable":
+			cfg.httpsEnabled = v == "1"
+		case "HTTPSProxy":
+			cfg.httpsHost = v
+		case "HTTPSPort":
+			cfg.httpsPort, _ = strconv.Atoi(v)
+		case "SOCKSEnable":
+			cfg.socksEnabled = v == "1"
+		case "SOCKSProxy":
+			cfg.socksHost = v
+		case "SOCKSPort":
+			cfg.socksPort, _ = strconv.Atoi(v)
+		case "ProxyAutoConfigEnable":
+			cfg.pacEnabled = v == "1"
+		}
+	}
+	return cfg
+}
+func runScutilProxy(ctx context.Context, path string, timeout time.Duration) (string, error) {
+	path, timeout = cmp.Or(path, defaultScutilPath), cmp.Or(timeout, defaultScutilTimeout)
+	rCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	out, err := exec.CommandContext(rCtx, path, "--proxy").Output()
+	if err != nil {
+		return "", fmt.Errorf("执行 %s --proxy 失败: %w", path, err)
+	}
+	return string(out), nil
+}
+func (f *ImageFetcher) proxyForRequest(ctx context.Context, target *url.URL) (*url.URL, bool) {
+	if f.envProxyOverride != nil {
+		return f.envProxyOverride(target), false
+	}
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			p, _ := http.ProxyFromEnvironment(&http.Request{URL: target})
+			return p, false
+		}
+	}
+	f.proxyMu.Lock()
+	now := f.opts.Now()
+	if f.proxyLoadedAt.IsZero() || now.Sub(f.proxyLoadedAt) >= f.opts.ProxyCacheTTL {
+		f.proxyLoadedAt, f.proxyCacheOK, f.proxyCache = now, false, systemProxy{}
+		if out, err := f.opts.RunScutil(ctx); err == nil {
+			f.proxyCache, f.proxyCacheOK = parseScutilProxy(out), true
+		}
+	}
+	cfg, ok := f.proxyCache, f.proxyCacheOK
+	f.proxyMu.Unlock()
+	if !ok || cfg.matchesException(target.Hostname()) {
+		return nil, false
+	}
+	if cfg.httpEnabled || cfg.httpsEnabled || cfg.socksEnabled {
+		return cfg.proxyForURL(target), false
+	}
+	return nil, cfg.pacEnabled
+}
 func NewImageFetcher(opts ImageFetcherOptions) *ImageFetcher {
-	if opts.MaxBytes <= 0 {
-		opts.MaxBytes = DefaultFetchMaxBytes
-	}
-	if opts.Timeout <= 0 {
-		opts.Timeout = DefaultFetchTimeout
-	}
-	if opts.ScutilPath == "" {
-		opts.ScutilPath = defaultScutilPath
-	}
-	if opts.ScutilTimeout <= 0 {
-		opts.ScutilTimeout = defaultScutilTimeout
-	}
-	if opts.ProxyCacheTTL <= 0 {
-		opts.ProxyCacheTTL = defaultProxyCacheTTL
-	}
+	opts.MaxBytes, opts.Timeout = cmp.Or(opts.MaxBytes, DefaultFetchMaxBytes), cmp.Or(opts.Timeout, DefaultFetchTimeout)
+	opts.ScutilPath, opts.ScutilTimeout, opts.ProxyCacheTTL = cmp.Or(opts.ScutilPath, defaultScutilPath), cmp.Or(opts.ScutilTimeout, defaultScutilTimeout), cmp.Or(opts.ProxyCacheTTL, defaultProxyCacheTTL)
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
@@ -116,7 +252,7 @@ func (f *ImageFetcher) Fetch(parent context.Context, rawURL, title, referer stri
 			}
 			return nil, f.downloadFailed(pacOnly, "网络请求失败：%v", err)
 		}
-		if loc := resp.Header.Get("Location"); isRedirectStatus(resp.StatusCode) {
+		if loc := resp.Header.Get("Location"); resp.StatusCode == 301 || resp.StatusCode == 302 || resp.StatusCode == 303 || resp.StatusCode == 307 || resp.StatusCode == 308 {
 			_ = resp.Body.Close()
 			if strings.TrimSpace(loc) == "" {
 				return nil, f.downloadFailed(pacOnly, "对方返回 %d 重定向但没有 Location", resp.StatusCode)
@@ -137,13 +273,13 @@ func (f *ImageFetcher) Fetch(parent context.Context, rawURL, title, referer stri
 func (f *ImageFetcher) FetchFirst(ctx context.Context, rawURLs []string, title, referer string) (*FetchedImage, error) {
 	var lastErr error
 	for _, raw := range rawURLs {
-		img, err := f.Fetch(ctx, raw, title, referer)
-		if err == nil {
+		if img, err := f.Fetch(ctx, raw, title, referer); err == nil {
 			return img, nil
-		}
-		lastErr = err
-		if ctx.Err() != nil {
-			break
+		} else {
+			lastErr = err
+			if ctx.Err() != nil {
+				break
+			}
 		}
 	}
 	if lastErr == nil {
@@ -225,7 +361,7 @@ func (f *ImageFetcher) validateURL(raw string) (*url.URL, error) {
 		}
 		return parsed, nil
 	}
-	if isLocalHostname(host) {
+	if l := strings.TrimSuffix(host, "."); l == "localhost" || strings.HasSuffix(l, ".localhost") || strings.HasSuffix(l, ".local") {
 		return nil, imageURLRejected("图片地址指向本机域名：%s", host)
 	}
 	if looksLikeNonStandardIP(host) {
@@ -298,22 +434,11 @@ func (f *ImageFetcher) checkResolvedHost(ctx context.Context, host string) error
 	return nil
 }
 func (f *ImageFetcher) ipDenied(ip net.IP) bool {
-	return isDeniedImageIP(ip) && !(f.allowLoopback && ip.IsLoopback())
-}
-func mustParseCIDRs(raw ...string) []*net.IPNet {
-	out := make([]*net.IPNet, 0, len(raw))
-	for _, s := range raw {
-		_, n, err := net.ParseCIDR(s)
-		if err != nil {
-			panic("bridge: 非法的拒绝网段 " + s)
-		}
-		out = append(out, n)
-	}
-	return out
-}
-func isDeniedImageIP(ip net.IP) bool {
 	if ip == nil {
 		return true
+	}
+	if f.allowLoopback && ip.IsLoopback() {
+		return false
 	}
 	nets, target := deniedImageNetworksV6, ip
 	if v4 := ip.To4(); v4 != nil {
@@ -326,9 +451,16 @@ func isDeniedImageIP(ip net.IP) bool {
 	}
 	return ip.IsMulticast()
 }
-func isLocalHostname(host string) bool {
-	l := strings.ToLower(strings.TrimSuffix(host, "."))
-	return l == "localhost" || strings.HasSuffix(l, ".localhost") || strings.HasSuffix(l, ".local")
+func mustParseCIDRs(raw ...string) []*net.IPNet {
+	out := make([]*net.IPNet, 0, len(raw))
+	for _, s := range raw {
+		_, n, err := net.ParseCIDR(s)
+		if err != nil {
+			panic("bridge: 非法的拒绝网段 " + s)
+		}
+		out = append(out, n)
+	}
+	return out
 }
 func looksLikeNonStandardIP(host string) bool {
 	if host == "" {
@@ -392,7 +524,6 @@ func imageFileName(finalURL *url.URL, title, ext string) string {
 	}
 	return "web-image" + ext
 }
-func isRedirectStatus(s int) bool { return s == 301 || s == 302 || s == 303 || s == 307 || s == 308 }
 func isTimeoutError(err error) bool {
 	var netErr net.Error
 	return err != nil && (errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()))
@@ -404,16 +535,14 @@ func imageURLRejected(format string, args ...any) *Error {
 	return imageFetchError(http.StatusUnprocessableEntity, "image_url_rejected", format, args...)
 }
 func (f *ImageFetcher) tooLarge() *Error {
-	return imageFetchError(http.StatusUnprocessableEntity, "image_too_large", "图片超过 %s 上限", humanBytes(f.opts.MaxBytes))
-}
-func humanBytes(size int64) string {
-	if size >= 1<<20 {
-		return fmt.Sprintf("%d MB", size/(1<<20))
+	sz := f.opts.MaxBytes
+	label := fmt.Sprintf("%d 字节", sz)
+	if sz >= 1<<20 {
+		label = fmt.Sprintf("%d MB", sz/(1<<20))
+	} else if sz >= 1<<10 {
+		label = fmt.Sprintf("%d KB", sz/(1<<10))
 	}
-	if size >= 1<<10 {
-		return fmt.Sprintf("%d KB", size/(1<<10))
-	}
-	return fmt.Sprintf("%d 字节", size)
+	return imageFetchError(http.StatusUnprocessableEntity, "image_too_large", "图片超过 %s 上限", label)
 }
 func (f *ImageFetcher) downloadFailed(pacOnly bool, format string, args ...any) *Error {
 	msg := fmt.Sprintf(format, args...)
