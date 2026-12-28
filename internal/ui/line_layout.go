@@ -340,13 +340,3 @@ func fitSideItems(items []measuredSideItem, sideW float32) ([]measuredSideItem, 
 	}
 	return placed, overflow
 }
-func SideUsedWidth(placed []TilePlacement, overflow int) (w float32) {
-	n := 0
-	for _, pl := range placed {
-		if pl.Zone == LineZonePin || pl.Zone == LineZoneFlow {
-			w += pl.Rect.W + pick(n > 0, LineGap, float32(0))
-			n++
-		}
-	}
-	return w + pick(overflow > 0, pick(n > 0, LineGap, float32(0))+LineOverflowTileW, float32(0))
-}

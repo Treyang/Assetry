@@ -7,6 +7,7 @@ public enum ThumbnailGenerator {
     public static let defaultPixelSize: CGFloat = 256, defaultScale: CGFloat = 2.0, jpegCompressionFactor: CGFloat = 0.78
     /// 严格短于 Go 侧 30s 超时，确保先由 Swift 返回结构化超时错误。
     public static let defaultTimeout: TimeInterval = 25
+    private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
     private static let commonRasterExts: Set<String> = ["png", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "heic", "heif", "avif", "svg"]
 
     public static func generateJPEG(sourceURL: URL, outURL: URL, pixelSize: CGFloat = defaultPixelSize, scale: CGFloat = defaultScale, timeout: TimeInterval = defaultTimeout) -> OCRResponse {
@@ -102,7 +103,7 @@ public enum ThumbnailGenerator {
             targetW = w
             targetH = h
         }
-        guard let ctx = CGContext(data: nil, width: targetW, height: targetH, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        guard let ctx = CGContext(data: nil, width: targetW, height: targetH, bitsPerComponent: 8, bytesPerRow: 0, space: deviceRGB, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         ctx.interpolationQuality = .high
         let r = CGRect(x: 0, y: 0, width: targetW, height: targetH)
         ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))

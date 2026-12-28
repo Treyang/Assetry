@@ -44,7 +44,7 @@ const selectedIds = shallowRef<Set<string>>(new Set()), primarySelectedId = ref<
 const inspectorEnabled = ref(true), activeDetail = shallowRef<ItemDetailDTO | null>(null), loadingDetail = ref(false)
 const addMountOpen = ref(false), createNoteOpen = ref(false), noteJournalInitial = ref(false), platformManagerOpen = ref(false), settingsOpen = ref(false), settingsSection = ref('general')
 const deleteConfirm = ref<PendingDeleteConfirm | null>(null), ctxMenu = reactive({ open: false, itemId: '', x: 0, y: 0 })
-const plugins = ref<PluginInfoDTO[]>([]), activePluginPage = ref<OpenPluginPageEvent | null>(null), mountViewKey = ref('')
+const plugins = shallowRef<PluginInfoDTO[]>([]), activePluginPage = ref<OpenPluginPageEvent | null>(null), mountViewKey = ref('')
 const mountViewBindings = reactive<Record<string, string>>({}), pluginHeightsByPlugin = reactive<Record<string, number>>({})
 const viewOptionsOpen = ref(false), kindMenuOpen = ref(false), inspectorPluginSectionOpen = ref(false), isEditingKeyFocus = ref(false), treeRefreshKey = ref(0)
 const { sidebarOpen, sidebarWidth, inspectorWidth, layoutFrozen, edgeDragging, stageDirection, gridView, gridDensity, showCardTitles, toastStack, freezeLayoutForTransition, onPaneTransitionEnd, toggleSidebar, startEdgeDrag, dismissToast, showToast, syncLayoutFromPreferences, disposeLayoutTimers } = useLayoutState({ initialPrefs: preferences.value })

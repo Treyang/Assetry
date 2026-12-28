@@ -114,7 +114,7 @@ func (s *LibraryStore) AddTagSingleItem(id, rawTag string) (int, error) {
 	if err := s.checkItemMetadataWritable(item); err != nil {
 		return 0, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	candidate := cloneItem(item)
 	candidate.Tags, candidate.UpdatedAt = append(candidate.Tags, clean), s.nowFn()

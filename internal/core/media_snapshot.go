@@ -119,6 +119,22 @@ func (s *LibraryStore) ItemMediaVersion(item model.AssetItem) int64 {
 	}
 	return 1
 }
+func (s *LibraryStore) ensureItemDBIDIndex() {
+	if s == nil {
+		return
+	}
+	n := len(s.baseItems)
+	if s.dbIDIndexRev == s.searchRevision && s.itemIndexByDBID != nil && len(s.itemIndexByDBID) >= n {
+		return
+	}
+	byDBID := resetMap(s.itemIndexByDBID, n)
+	for i := range s.baseItems {
+		if dbID := parseDBID(s.baseItems[i].ID); dbID > 0 {
+			byDBID[dbID] = i
+		}
+	}
+	s.itemIndexByDBID, s.dbIDIndexRev = byDBID, s.searchRevision
+}
 func (s *LibraryStore) ensureItemIndexes() {
 	if s == nil {
 		return
@@ -128,7 +144,7 @@ func (s *LibraryStore) ensureItemIndexes() {
 		(n == 0 || (s.itemIndexByID[s.baseItems[0].ID] == 0 && s.itemIndexByID[s.baseItems[n-1].ID] == n-1)) {
 		return
 	}
-	byID, byUID := make(map[string]int, n), make(map[string]int, n)
+	byID, byUID := resetMap(s.itemIndexByID, n), resetMap(s.itemIndexByUID, n)
 	for i := range s.baseItems {
 		if id := s.baseItems[i].ID; id != "" {
 			byID[id] = i
@@ -142,6 +158,12 @@ func (s *LibraryStore) ensureItemIndexes() {
 func (s *LibraryStore) findItemIndex(id string) int {
 	if s == nil || id == "" {
 		return -1
+	}
+	if dbID := parseDBID(id); dbID > 0 {
+		s.ensureItemDBIDIndex()
+		if idx, ok := s.itemIndexByDBID[dbID]; ok && idx >= 0 && idx < len(s.baseItems) && s.baseItems[idx].ID == id {
+			return idx
+		}
 	}
 	s.ensureItemIndexes()
 	if idx, ok := s.itemIndexByID[id]; ok && idx >= 0 && idx < len(s.baseItems) && s.baseItems[idx].ID == id {

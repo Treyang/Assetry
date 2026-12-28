@@ -138,7 +138,7 @@ func (s *LibraryStore) openDatabase() error {
 
 // openSQLiteFile 统一单库与 Hub 模式的 SQLite 校验、备份、迁移、UID 对账与队列复位逻辑。
 func (s *LibraryStore) openSQLiteFile(loc libfs.LibraryLocation, dbPath, openErrPrefix string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	_, statErr := os.Stat(dbPath)
 	isNew := statErr != nil && os.IsNotExist(statErr)
@@ -265,7 +265,7 @@ func (s *LibraryStore) reopenHubAfterRecovery(loc libfs.LibraryLocation) bool {
 	if err := s.openHubDatabase(loc); err != nil {
 		return fail(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if err := s.ensureSystemMounts(ctx, loc); err != nil {
 		return fail(err)
@@ -290,7 +290,7 @@ func (s *LibraryStore) OpenInReadOnlyProtection() bool {
 	loc := *s.CurrentLocation
 	s.invalidateSearchCache()
 	s.invalidateAISummaryGeneration()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	dbPath := loc.DatabasePath()
 	if s.hubMode {
@@ -379,7 +379,7 @@ func (s *LibraryStore) loadItems() ([]model.AssetItem, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("数据库连接未建立")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	ds := s.newDBStore()
 	items, err := ds.loadAllItems(ctx, *s.CurrentLocation)

@@ -61,7 +61,7 @@ func (s *LibraryStore) Reconcile() (ReconcileResult, error) {
 			result.SkippedInFlight += sub.SkippedInFlight
 			result.Purged += sub.Purged
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := dbCtx()
 		defer cancel()
 		if purged, err := s.purgeExpiredSoftDeletes(ctx); err == nil {
 			result.Purged += purged
@@ -332,7 +332,7 @@ func (s *LibraryStore) reconcileInsertItem(disk diskFileStat) error {
 	}
 	item, _ := s.buildFileItemForDB(disk.absPath, base, ext, kind, title, info)
 	ds := &dbStore{db: s.db}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if rows, err := ds.db.Query(ctx, `SELECT 1 FROM items WHERE rel_path = ? AND deleted_at IS NULL LIMIT 1`, disk.relPath); err != nil {
 		return fmt.Errorf("检查对账新增文件失败（%s）: %w", disk.relPath, err)

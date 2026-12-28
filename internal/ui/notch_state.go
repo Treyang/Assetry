@@ -75,10 +75,6 @@ func (v *ViewState) CollapseNotchIfUnpinned() {
 		v.IsNotchQuickTextOpen, v.IsNotchSearchExpanded, v.NotchSearchQuery, v.NotchState = false, false, "", NotchPresentationState{Kind: NotchCollapsed}
 	})
 }
-func (v *ViewState) ToggleNotchPin() {
-	v.IsNotchPinned = !v.IsNotchPinned
-	when(v.IsNotchPinned && v.NotchState.Kind == NotchCollapsed, func() { v.NotchState = NotchPresentationState{Kind: NotchExpanded} })
-}
 func (v *ViewState) ActiveOrganizeItem(st *core.LibraryStore) *model.AssetItem {
 	if st == nil || v.NotchState.OrganizeItemID == "" {
 		return nil

@@ -1,8 +1,10 @@
 package model
 
 import (
+	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type AssetKind string
@@ -129,4 +131,142 @@ type ItemQuery struct {
 type TagCount struct {
 	Tag   string
 	Count int
+}
+
+type NoticeChannel int
+type NoticeKind int
+
+const (
+	NoticeChannelMain NoticeChannel = iota
+	NoticeChannelNotch
+)
+const (
+	NoticeInfo NoticeKind = iota
+	NoticeInfoClearingUndo
+	NoticeInfoIfEmpty
+	NoticeError
+	NoticeErrorClearingUndo
+	NoticeDeleteSucceeded
+	NoticeUndoFailed
+	NoticeUndoDone
+	NoticeClear
+	NoticeClearUndoBinding
+	NoticeOnboardingRequired
+)
+
+type Notice struct {
+	Channel NoticeChannel
+	Kind    NoticeKind
+	Text    string
+}
+type Notifier interface{ Notice(Notice) }
+type NoopNotifier struct{}
+
+func (NoopNotifier) Notice(Notice) {}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+func mapOr[K comparable, V any](m map[K]V, k K, def V) V {
+	if v, ok := m[k]; ok {
+		return v
+	}
+	return def
+}
+func TruncateUTF8Bytes(b []byte, maxLen int) string {
+	if len(b) <= maxLen {
+		return string(b)
+	}
+	cut := b[:maxLen]
+	for len(cut) > 0 && !utf8.Valid(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return string(cut)
+}
+func IsSearchableTextKind(kind AssetKind) bool {
+	return kind == AssetKindText || kind == AssetKindCode || kind == AssetKindWeb
+}
+func StripHTMLTags(s string) string {
+	var b strings.Builder
+	depth := 0
+	for _, r := range s {
+		if r == '<' {
+			depth++
+		} else if r == '>' && depth > 0 {
+			depth--
+		} else if depth == 0 {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+func ParseHTTPURL(raw string) (*url.URL, bool) {
+	if lower := strings.ToLower(raw); (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) || strings.ContainsAny(raw, " \t\r\n") {
+		return nil, false
+	}
+	u, err := url.Parse(raw)
+	return u, err == nil && u.Host != ""
+}
+
+// TreeBranch 表示资产树中的逻辑分组节点，独立于磁盘目录结构。
+type TreeBranch struct {
+	ID        string
+	ParentID  string
+	Name      string
+	SortOrder int
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// AssetVersion 表示某一份资产的单个不可变演进切片。
+type AssetVersion struct {
+	ItemUID     string
+	VersionNum  int
+	SnapshotSHA string
+	ContentKind string
+	ByteSize    int64
+	Note        string
+	MimeType    string
+	Ext         string
+	CreatedAt   time.Time
+}
+
+// TreePlacement 记录已精选资产在树上的逻辑挂靠位置与展示版本固定策略。
+type TreePlacement struct {
+	ItemUID       string
+	BranchID      string
+	SortOrder     int
+	UsageHint     string
+	PinnedVersion int // 0 表示跟随最新版本；>=1 表示固定展示该版本
+	Retired       bool
+	UpdatedAt     time.Time
+}
+
+// AssetTreeNode 表示前端渲染树所需的聚合节点（分支或已精选资产）。
+type AssetTreeNode struct {
+	ID            string
+	ParentID      string
+	NodeKind      string // "branch" | "asset"
+	Name          string
+	AssetKind     string
+	ItemID        string
+	ItemUID       string
+	SortOrder     int
+	UsageHint     string
+	PinnedVersion int
+	LatestVersion int
+	Offline       bool
+	SourceLabel   string
+	Versions      []AssetVersion
+}
+
+// AssetTreeState 是资产树完整读快照（无精选内容时 Nodes 仅含空切片或未空分支）。
+type AssetTreeState struct {
+	Branches []TreeBranch
+	Nodes    []AssetTreeNode
 }

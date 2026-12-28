@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -51,6 +52,22 @@ func (d *dbStore) itemsTableColumns(ctx context.Context) (map[string]bool, error
 		d.itemsCols = cols
 	}
 	return cols, err
+}
+func dbTableExists(ctx context.Context, db *sqlite.DB, name string) (bool, error) {
+	if db == nil {
+		return false, nil
+	}
+	rows, err := db.Query(ctx, `SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1`, name)
+	return err == nil && len(rows.Values) > 0, err
+}
+func dbCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 15*time.Second)
+}
+func appendFTSReplace(stmts []sqlite.Statement, id int64, body string) []sqlite.Statement {
+	return append(stmts,
+		sqlite.Statement{SQL: `DELETE FROM items_fts WHERE rowid = ?`, Args: []any{id}},
+		sqlite.Statement{SQL: `INSERT INTO items_fts(rowid, body) VALUES (?, ?)`, Args: []any{id, body}},
+	)
 }
 func rowStr(row []any, i int) string {
 	if i >= 0 && i < len(row) {
@@ -674,18 +691,30 @@ func (d *dbStore) ftsQueryRows(ctx context.Context, cols string, keywords []stri
 	}
 	return rows, true, nil
 }
-func (d *dbStore) ftsSearchItemIDs(ctx context.Context, keywords []string) ([]string, error) {
+func (d *dbStore) ftsSearchItemDBIDs(ctx context.Context, keywords []string) ([]int64, error) {
 	if len(keywords) == 0 {
 		return nil, nil
 	}
-	rows, ok, err := d.ftsQueryRows(ctx, "id", keywords)
-	if err != nil || !ok {
-		return nil, err
+	expr, ok := schema.BuildFTSMatchQuery(keywords)
+	if !ok {
+		return nil, nil
 	}
-	ids := make([]string, 0, len(rows.Values))
+	rows, err := d.db.Query(ctx, `SELECT rowid FROM items_fts WHERE items_fts MATCH ?`, expr)
+	if err != nil {
+		single, isSingle := schema.SingleRuneKeyword(keywords)
+		if !isSingle {
+			return nil, fmt.Errorf("搜索执行失败: %w", err)
+		}
+		likeRows, likeErr := d.db.Query(ctx, `SELECT id FROM items WHERE `+itemLikeSearchWhere+` ORDER BY created_at DESC, id DESC`, likePatternArgs(single)...)
+		if likeErr != nil {
+			return nil, fmt.Errorf("搜索执行失败: %v（单字 LIKE 兜底同样失败: %w）", err, likeErr)
+		}
+		rows = likeRows
+	}
+	ids := make([]int64, 0, len(rows.Values))
 	for _, row := range rows.Values {
 		if id := rowInt(row, 0); id > 0 {
-			ids = append(ids, dbItemID(id))
+			ids = append(ids, id)
 		}
 	}
 	return ids, nil
@@ -839,4 +868,74 @@ func itemDBIDs(items []model.AssetItem) []int64 {
 		}
 	}
 	return ids
+}
+
+const smallDBIDCacheSize = 4096
+
+var smallDBIDs = func() [smallDBIDCacheSize]string {
+	var t [smallDBIDCacheSize]string
+	for i := range t {
+		t[i] = "a-" + strconv.Itoa(i)
+	}
+	return t
+}()
+
+func dbItemID(id int64) string {
+	if id >= 0 && id < smallDBIDCacheSize {
+		return smallDBIDs[id]
+	}
+	return "a-" + strconv.FormatInt(id, 10)
+}
+func itemDBID(item model.AssetItem) int64 { return parseDBID(item.ID) }
+func itemTagIDs(stmts []sqlite.Statement, item model.AssetItem) []sqlite.Statement {
+	tags, dbID := slices.Clone(item.Tags), itemDBID(item)
+	slices.Sort(tags)
+	for _, tag := range tags {
+		stmts = append(stmts, sqlite.Statement{SQL: `INSERT OR IGNORE INTO tags(name) VALUES (?)`, Args: []any{tag}})
+	}
+	for _, tag := range tags {
+		stmts = append(stmts, sqlite.Statement{SQL: `INSERT OR IGNORE INTO item_tags(item_id, tag_id) SELECT ?, (SELECT id FROM tags WHERE name = ?)`, Args: []any{dbID, tag}})
+	}
+	return stmts
+}
+func (d *dbStore) attachExternalFacts(ctx context.Context, items []model.AssetItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	for i := range items {
+		items[i].MediaIndex = -1
+	}
+	cols, err := d.itemsTableColumns(ctx)
+	if err != nil {
+		return fmt.Errorf("检查外部列失败: %w", err)
+	}
+	if !cols["external_id"] || !cols["external_meta"] {
+		return nil
+	}
+	rows, err := d.db.Query(ctx, `SELECT id, COALESCE(external_id, ''), COALESCE(external_meta, '') FROM items WHERE external_id IS NOT NULL OR external_meta IS NOT NULL`)
+	if err != nil {
+		return fmt.Errorf("读取外部条目标识失败: %w", err)
+	}
+	if len(rows.Values) == 0 {
+		return nil
+	}
+	index := make(map[int64]int, len(items))
+	for i := range items {
+		if id := itemDBID(items[i]); id > 0 {
+			index[id] = i
+		}
+	}
+	for _, row := range rows.Values {
+		if len(row) >= 3 {
+			if dbID, ok := row[0].(int64); ok {
+				if target, exists := index[dbID]; exists {
+					extID, metaJSON := rowStr(row, 1), rowStr(row, 2)
+					items[target].ExternalID = extID
+					items[target].MediaIndex, items[target].HasExternalVideo = model.ExternalMediaFacts(extID, metaJSON)
+					model.AttachExternalMetaFacts(&items[target], metaJSON)
+				}
+			}
+		}
+	}
+	return nil
 }

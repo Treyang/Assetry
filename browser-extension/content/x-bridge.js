@@ -77,7 +77,7 @@
 
   function compareSortIndexDesc(a, b) {
     const l = typeof a === 'string' && /^\d+$/.test(a) ? a : '', r = typeof b === 'string' && /^\d+$/.test(b) ? b : '';
-    if (l && r) return BigInt(l) > BigInt(r) ? -1 : BigInt(l) < BigInt(r) ? 1 : 0;
+    if (l && r) { const x = BigInt(l), y = BigInt(r); return x > y ? -1 : x < y ? 1 : 0; }
     return l.length !== r.length ? r.length - l.length : l > r ? -1 : l < r ? 1 : 0;
   }
   function findTimelineInstructions(root) {
@@ -85,8 +85,8 @@
     const direct = [root.data?.bookmark_timeline_v2?.timeline?.instructions, root.data?.bookmark_collection_timeline?.timeline?.instructions, root.data?.bookmark_timeline?.timeline?.instructions].find((v) => Array.isArray(v) && v.length);
     if (direct) return direct;
     const queue = [root.data || root], visited = new Set();
-    for (let steps = 0; queue.length && steps < 400; steps++) {
-      const node = queue.shift();
+    for (let head = 0, steps = 0; head < queue.length && steps < 400; head++, steps++) {
+      const node = queue[head];
       if (!node || typeof node !== 'object' || visited.has(node)) continue;
       visited.add(node);
       if (Array.isArray(node.instructions) && node.instructions.some((ins) => ins && (ins.type === 'TimelineAddEntries' || Array.isArray(ins.entries)))) return node.instructions;

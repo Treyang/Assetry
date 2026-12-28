@@ -28,11 +28,33 @@ func findItemView(st *core.LibraryStore, idOrUID string) (model.AssetItem, bool)
 }
 func (s *Service) GetItem(ctx context.Context, idOrUID string) (ItemDetailDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (ItemDetailDTO, error) {
-		item, ok := findItemView(st, idOrUID)
+		rev, key := st.ReadRevision(), strings.TrimSpace(idOrUID)
+		if key != "" && s.detailCacheRev == rev {
+			if cached, ok := s.detailCache[key]; ok {
+				return cached, nil
+			}
+		}
+		item, ok := findItemView(st, key)
 		if !ok {
 			return ItemDetailDTO{}, fmt.Errorf("找不到条目: %s", idOrUID)
 		}
-		return s.buildDetail(st, item)
+		detail, err := s.buildDetail(st, item)
+		if err != nil {
+			return ItemDetailDTO{}, err
+		}
+		if s.detailCacheRev != rev {
+			s.detailCacheRev = rev
+			if s.detailCache != nil {
+				clear(s.detailCache)
+			}
+		}
+		if s.detailCache == nil {
+			s.detailCache = make(map[string]ItemDetailDTO, 16)
+		} else if len(s.detailCache) >= maxDetailCacheEntries {
+			clear(s.detailCache)
+		}
+		s.detailCache[key] = detail
+		return detail, nil
 	})
 }
 func (s *Service) buildDetail(st *core.LibraryStore, item model.AssetItem) (ItemDetailDTO, error) {

@@ -68,18 +68,28 @@ interface FeedCardLayout {
   height: number
   excerpt: string
   showMedia: boolean
+  entry: FeedCardEntry
 }
 
-// 预计算每张卡片的摘要与固定高度，避免窗口拖拽缩放时逐像素重复解析文本与媒体字段
-const feedCardEntries = computed(() =>
-  props.groups.map((group) => {
-    const excerpt = cardExcerpt(group)
-    const showMedia = hasRealMedia(group)
-    // 固定卡片高度按内容行高预算：上下 padding 32 + 边框 2 + 元信息行 + 标题 1 行 + 摘要 2 行（含行间距），保证摘要两行完整显示、不被纵向裁半
-    const height = showMedia ? 148 : excerpt ? 132 : 100
-    return { group, id: group.cover.id, excerpt, showMedia, height }
-  }),
-)
+interface FeedCardEntry { group: ItemGroupDTO; id: string; excerpt: string; showMedia: boolean; height: number; thumbUrl: string; readonly blurUrl: string; readonly timeLabel: string }
+const feedEntryCache = new WeakMap<ItemGroupDTO, FeedCardEntry>()
+function getFeedEntry(group: ItemGroupDTO): FeedCardEntry {
+  const cached = feedEntryCache.get(group); if (cached) return cached
+  const excerpt = cardExcerpt(group), showMedia = hasRealMedia(group), height = showMedia ? 148 : excerpt ? 132 : 100
+  const thumbUrl = cardThumbnailUrl(group.cover), hash = group.cover.blurhash?.trim() || ''
+  let blurCached: string | null = null, timeCached: string | null = null
+  const entry: FeedCardEntry = {
+    group, id: group.cover.id, excerpt, showMedia, height, thumbUrl,
+    get blurUrl() { if (blurCached === null) { blurCached = hash && isValidBlurHash(hash) ? (() => { try { return blurHashToDataUrl(hash) } catch { return '' } })() : '' } return blurCached },
+    get timeLabel() { if (timeCached === null) timeCached = formatTimeShort(group.cover.createdAt); return timeCached },
+  }
+  feedEntryCache.set(group, entry); return entry
+}
+const feedCardEntries = computed(() => {
+  const list = props.groups, out = new Array<FeedCardEntry>(list.length)
+  for (let i = 0; i < list.length; i++) out[i] = getFeedEntry(list[i])
+  return out
+})
 
 const layoutState = computed(() => {
   const cols = columnCount.value
@@ -99,7 +109,7 @@ const layoutState = computed(() => {
     const x = PAD_X + targetCol * (colW + GAP)
     const y = colBottoms[targetCol]
     colBottoms[targetCol] = y + entry.height + GAP
-    const card: FeedCardLayout = { group: entry.group, id: entry.id, col: targetCol, x, y, width: colW, height: entry.height, excerpt: entry.excerpt, showMedia: entry.showMedia }
+    const card: FeedCardLayout = { group: entry.group, id: entry.id, col: targetCol, x, y, width: colW, height: entry.height, excerpt: entry.excerpt, showMedia: entry.showMedia, entry }
     items[i] = card
     colsArr[targetCol].push(card)
   }
@@ -192,22 +202,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
       <div v-if="loading && !groups.length" class="feed-empty">正在读取收藏夹…</div>
       <div v-else-if="!groups.length" class="feed-empty"><IconSvg name="bookmark" :size="28" /><h2>收藏夹暂无内容</h2><button type="button" class="btn btn-primary" :disabled="libraryReadOnly" @click="emit('create-note')">记下第一条</button></div>
       <div v-else class="feed-canvas" :class="{ 'ds-stagger': initialReveal }" :style="{ height: `${layoutState.canvasHeight}px` }">
-        <article
-          v-for="row in visible"
-          :key="row.group.key || row.id"
-          class="post-card"
-          :class="{ 'is-selected': selectedIds.has(row.id) }"
-          :style="{ transform: `translate(${row.x}px, ${row.y}px)`, width: `${row.width}px`, height: `${row.height}px` }"
-          :data-item-id="row.id"
-          :tabindex="focusableId === row.id ? 0 : -1"
-          role="option"
-          :aria-selected="selectedIds.has(row.id)"
-          :aria-label="row.group.displayTitle || row.group.cover.title"
-          @click="emit('select-item', row.id, $event)"
-          @dblclick="emit('open-item', { itemId: row.id, action: 'source' })"
-          @keydown="keydown($event, row.id)"
-          @contextmenu.prevent="emit('context-menu', { itemId: row.id, x: $event.clientX, y: $event.clientY })"
-        >
+        <article v-for="row in visible" :key="row.group.key || row.id" class="post-card" :class="{ 'is-selected': selectedIds.has(row.id) }" :style="{ transform: `translate(${row.x}px, ${row.y}px)`, width: `${row.width}px`, height: `${row.height}px` }" :data-item-id="row.id" :tabindex="focusableId === row.id ? 0 : -1" role="option" :aria-selected="selectedIds.has(row.id)" :aria-label="row.group.displayTitle || row.group.cover.title" @click="emit('select-item', row.id, $event)" @dblclick="emit('open-item', { itemId: row.id, action: 'source' })" @keydown="keydown($event, row.id)" @contextmenu.prevent="emit('context-menu', { itemId: row.id, x: $event.clientX, y: $event.clientY })">
           <div class="post-main">
             <div class="post-meta">
               <span v-if="row.group.tags.length" class="post-domain post-primary-tag">#{{ row.group.tags[0] }}</span>
@@ -216,9 +211,9 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
             <h2 class="post-title">{{ row.group.displayTitle || row.group.cover.title || '未命名收藏' }}</h2>
             <p v-if="row.excerpt" class="post-excerpt">{{ row.excerpt }}</p>
           </div>
-          <div v-if="cardThumbnailUrl(row.group.cover) || (row.group.cover.blurhash && isValidBlurHash(row.group.cover.blurhash))" class="post-thumb" :style="{ backgroundColor: row.group.cover.dominantColors?.[0] || undefined }">
-            <img v-if="row.group.cover.blurhash && isValidBlurHash(row.group.cover.blurhash)" :src="blurHashToDataUrl(row.group.cover.blurhash)" alt="" aria-hidden="true" class="thumb-blurhash" />
-            <HeldThumb v-if="cardThumbnailUrl(row.group.cover)" :cover="row.group.cover" />
+          <div v-if="row.entry.thumbUrl || row.entry.blurUrl" class="post-thumb" :style="{ backgroundColor: row.group.cover.dominantColors?.[0] || undefined }">
+            <img v-if="row.entry.blurUrl" :src="row.entry.blurUrl" alt="" aria-hidden="true" class="thumb-blurhash" />
+            <HeldThumb v-if="row.entry.thumbUrl" :cover="row.group.cover" />
           </div>
           <div v-else-if="row.group.hasVideo" class="post-thumb is-file">
             <IconSvg name="video" :size="24" />
@@ -233,44 +228,16 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .feed-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--ds-background-primary); }
 .feed-scroller { flex: 1; min-height: 0; overflow-y: auto; position: relative; }
 .feed-canvas { position: relative; min-width: 0; }
-.post-card {
-  position: absolute;
-  inset: 0 auto auto 0;
-  contain: layout style;
-  display: flex;
-  gap: 16px;
-  padding: 16px;
-  background: var(--ds-background-elevated);
-  border: var(--ds-border-width) solid var(--ds-border-subtle);
-  border-radius: var(--ds-radius-3xl);
-  cursor: default;
-  outline-offset: 2px;
-  transition: border-color var(--ds-duration-fast) var(--ds-easing-standard), background-color var(--ds-duration-fast) var(--ds-easing-standard);
-}
+.post-card { position: absolute; inset: 0 auto auto 0; contain: layout style; display: flex; gap: 16px; padding: 16px; background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-3xl); cursor: default; outline-offset: 2px; transition: border-color var(--ds-duration-fast) var(--ds-easing-standard), background-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .post-card:hover:not(.is-selected) { border-color: var(--ds-border-strong); }
-.post-card.is-selected {
-  border-color: var(--ds-accent);
-  box-shadow: inset 0 0 0 1px var(--ds-accent);
-  background: var(--ds-surface-primary);
-}
+.post-card.is-selected { border-color: var(--ds-accent); box-shadow: inset 0 0 0 1px var(--ds-accent); background: var(--ds-surface-primary); }
 .post-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .post-meta { display: flex; align-items: center; gap: 10px; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); font-variant-numeric: tabular-nums; }
 .post-domain { display: flex; gap: 4px; align-items: center; min-width: 0; }
 .post-primary-tag { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .post-title { margin: 0; font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); line-height: 1.45; text-wrap: pretty; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
 .post-main > * { flex-shrink: 0; }
-.post-excerpt {
-  margin: 0;
-  color: var(--ds-foreground-secondary);
-  font-size: var(--ds-text-small);
-  line-height: 1.55;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  word-break: break-word;
-  max-height: calc(1.55em * 2);
-}
+.post-excerpt { margin: 0; color: var(--ds-foreground-secondary); font-size: var(--ds-text-small); line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; max-height: calc(1.55em * 2); }
 .post-thumb { flex: 0 0 124px; width: 124px; height: 100%; border-radius: var(--ds-radius-md); overflow: hidden; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); position: relative; }
 .thumb-blurhash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: blur(10px); transform: scale(1.15); }
 .post-thumb .thumb-img { position: relative; z-index: 1; }
@@ -279,5 +246,5 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .feed-empty { min-height: 320px; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 16px; color: var(--ds-foreground-secondary); }
 .feed-empty h2 { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-title); line-height: var(--ds-leading-title); letter-spacing: -0.02em; font-weight: var(--ds-weight-semibold); text-wrap: balance; }
 .load-more-hint { padding: 16px; text-align: center; color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); }
-@media (max-width: 860px) { .post-card { gap: 12px; padding: 12px 16px; } .post-thumb { flex-basis: 96px; width: 96px; } }
+@media (max-width: 860px) { .post-card { gap: 12px; padding: 12px 16px; }.post-thumb { flex-basis: 96px; width: 96px; } }
 </style>

@@ -16,7 +16,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 )
 
 const (
@@ -341,7 +340,7 @@ func (s *LibraryStore) writeItemVisual(id string, info VisualInfo) error {
 	if idx < 0 || dbID <= 0 {
 		return fmt.Errorf("找不到或尚未落库条目: %s", id)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if !s.hasItemVisualTable(ctx) {
 		return fmt.Errorf("当前库缺少 item_visual 派生表（需 V6 库结构），视觉数据未写入")
@@ -361,7 +360,7 @@ func (s *LibraryStore) NextVisualBackfillJob() (VisualJob, bool, error) {
 	if s.db == nil {
 		return VisualJob{}, false, fmt.Errorf("数据库连接未建立，无法领取视觉补齐任务")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if !s.hasItemVisualTable(ctx) {
 		return VisualJob{}, false, nil

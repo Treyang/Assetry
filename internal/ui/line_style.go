@@ -178,7 +178,6 @@ func stringSet(in []string) map[string]bool {
 	return set
 }
 func (p NotchLinePrefs) DismissedSet() map[string]bool { return stringSet(p.Dismissed) }
-func (p NotchLinePrefs) PinSet() map[string]bool       { return stringSet(p.Pins) }
 func (p NotchLinePrefs) EntryStyle(key string, descDef TileStyle) TileStyle {
 	return resolveTileStyle(TileStyle{Size: p.DefaultItemSize, Skin: p.DefaultItemSkin}, descDef, p.StyleOverrides["entry:"+key])
 }

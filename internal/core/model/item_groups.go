@@ -1,12 +1,9 @@
 package model
 
 import (
-	"regexp"
 	"sort"
 	"strings"
 )
-
-var xStatusURLPattern = regexp.MustCompile(`(?i)^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/[^/\s]+/status/(\d+)(?:$|[/?#])`)
 
 type ItemGroup struct {
 	Key              string
@@ -15,40 +12,132 @@ type ItemGroup struct {
 	HasVideo, HasOCR bool
 }
 
-func GroupKeyForItem(item AssetItem) string {
+func hasPrefixFoldASCII(s, lower string) bool {
+	if len(s) < len(lower) {
+		return false
+	}
+	for i := 0; i < len(lower); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+func parseXStatusID(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) < 20 {
+		return "", false
+	}
+	switch {
+	case hasPrefixFoldASCII(s, "https://"):
+		s = s[8:]
+	case hasPrefixFoldASCII(s, "http://"):
+		s = s[7:]
+	default:
+		return "", false
+	}
+	if hasPrefixFoldASCII(s, "www.") {
+		s = s[4:]
+	} else if hasPrefixFoldASCII(s, "mobile.") {
+		s = s[7:]
+	}
+	switch {
+	case hasPrefixFoldASCII(s, "x.com/"):
+		s = s[6:]
+	case hasPrefixFoldASCII(s, "twitter.com/"):
+		s = s[12:]
+	default:
+		return "", false
+	}
+	slash := strings.IndexByte(s, '/')
+	if slash <= 0 {
+		return "", false
+	}
+	for i := 0; i < slash; i++ {
+		if c := s[i]; c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' {
+			return "", false
+		}
+	}
+	s = s[slash+1:]
+	if !hasPrefixFoldASCII(s, "status/") {
+		return "", false
+	}
+	s = s[7:]
+	end := 0
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	if end == 0 || (end < len(s) && s[end] != '/' && s[end] != '?' && s[end] != '#') {
+		return "", false
+	}
+	return s[:end], true
+}
+func GroupKeyForItem(item AssetItem) string { return groupKeyForItemPtr(&item) }
+
+func groupKeyForItemPtr(item *AssetItem) string {
 	if item.Space == ItemSpaceMount && (item.MountID > 0 || item.MountUID != "") {
 		return ""
 	}
-	if m := xStatusURLPattern.FindStringSubmatch(strings.TrimSpace(item.SourceURL)); len(m) == 2 {
-		return "x:" + m[1]
+	if item.SourceURL != "" {
+		if id, ok := parseXStatusID(item.SourceURL); ok {
+			return "x:" + id
+		}
 	}
 	if item.ExternalSource == ExternalSourceXBookmark {
-		if head, _, _ := strings.Cut(strings.TrimSpace(item.ExternalID), "#"); head != "" && strings.Trim(head, "0123456789") == "" {
-			return "x:" + head
+		if head, _, _ := strings.Cut(strings.TrimSpace(item.ExternalID), "#"); head != "" {
+			allDigits := true
+			for i := 0; i < len(head); i++ {
+				if head[i] < '0' || head[i] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return "x:" + head
+			}
 		}
 	}
 	return ""
 }
-
 func GroupItems(items []AssetItem) []ItemGroup {
-	groups, idxByKey := make([]ItemGroup, 0, len(items)), make(map[string]int, len(items))
-	for _, item := range items {
-		if key := GroupKeyForItem(item); key == "" {
-			groups = append(groups, ItemGroup{Key: item.ID, Members: []AssetItem{item}})
-		} else if idx, ok := idxByKey[key]; ok {
-			groups[idx].Members = append(groups[idx].Members, item)
+	n := len(items)
+	if n == 0 {
+		return []ItemGroup{}
+	}
+	groups, singlePool := make([]ItemGroup, 0, n), make([]AssetItem, n)
+	var idxByKey map[string]int
+	for i := range items {
+		item := &items[i]
+		key := groupKeyForItemPtr(item)
+		if key == "" {
+			singlePool[i] = *item
+			groups = append(groups, ItemGroup{Key: item.ID, Cover: *item, Members: singlePool[i : i+1 : i+1], HasVideo: item.HasExternalVideo, HasOCR: item.OCR.ExtractedText() != ""})
+			continue
+		}
+		if idxByKey == nil {
+			idxByKey = make(map[string]int, 32)
+		}
+		if idx, ok := idxByKey[key]; ok {
+			groups[idx].Members = append(groups[idx].Members, *item)
 		} else {
 			idxByKey[key] = len(groups)
-			groups = append(groups, ItemGroup{Key: key, Members: []AssetItem{item}})
+			singlePool[i] = *item
+			groups = append(groups, ItemGroup{Key: key, Members: singlePool[i : i+1 : i+1]})
 		}
 	}
-	for i := range groups {
-		sort.SliceStable(groups[i].Members, func(a, b int) bool { return LessGroupMember(groups[i].Members[a], groups[i].Members[b]) })
-		FinishGroup(&groups[i])
+	for _, idx := range idxByKey {
+		g := &groups[idx]
+		if len(g.Members) > 1 {
+			sort.SliceStable(g.Members, func(a, b int) bool { return LessGroupMember(g.Members[a], g.Members[b]) })
+		}
+		FinishGroup(g)
 	}
 	return groups
 }
-
 func LessGroupMember(a, b AssetItem) bool {
 	if (a.Kind == AssetKindImage) != (b.Kind == AssetKindImage) {
 		return a.Kind == AssetKindImage
@@ -64,13 +153,13 @@ func LessGroupMember(a, b AssetItem) bool {
 	}
 	return a.ID < b.ID
 }
-
 func FinishGroup(g *ItemGroup) {
 	if g == nil || len(g.Members) == 0 {
 		return
 	}
 	g.Cover, g.HasVideo, g.HasOCR = g.Members[0], false, false
-	for _, m := range g.Members {
+	for i := range g.Members {
+		m := &g.Members[i]
 		g.HasVideo = g.HasVideo || m.HasExternalVideo
 		g.HasOCR = g.HasOCR || m.OCR.ExtractedText() != ""
 	}

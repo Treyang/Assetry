@@ -25,7 +25,7 @@ func (s *LibraryStore) NextOCRJob() (OCRJob, bool, error) {
 	if err := s.checkThumbQueueWritable("无法领取 OCR 任务"); err != nil {
 		return OCRJob{}, false, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	mountClause := ""
 	if s.hubMode {
@@ -126,7 +126,7 @@ func (s *LibraryStore) setItemOCRNoSnapshot(id string, ocr model.OCRStatus, clea
 	}
 	candidate := cloneItem(s.baseItems[idx])
 	candidate.OCR, candidate.UpdatedAt = ocr, s.nowFn()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if err := (&dbStore{db: s.db}).setItemOCR(ctx, candidate); err != nil {
 		s.reportStoreError(err, false)
@@ -145,7 +145,7 @@ func (s *LibraryStore) ResetInterruptedOCR() error {
 	if err := s.requireDBWritable("重置 OCR 队列"); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	res, err := s.db.Execute(ctx, `UPDATE items SET ocr_status = ?, ocr_error = NULL, ocr_attempts = MAX(ocr_attempts - 1, 0), updated_at = ? WHERE ocr_status = ?`, string(model.OCRStatusPending), s.nowFn().UnixMilli(), string(model.OCRStatusProcessing))
 	if err != nil {
@@ -216,7 +216,7 @@ func (s *LibraryStore) dropOCRResultForDeletedItem(id string) error {
 	if s.IsLibraryReadOnly || dbID <= 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	_, err := s.db.Execute(ctx, `UPDATE items SET ocr_status = ?, ocr_error = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL AND ocr_status = ?`, string(model.OCRStatusPending), s.nowFn().UnixMilli(), dbID, string(model.OCRStatusProcessing))
 	return err

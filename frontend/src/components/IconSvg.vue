@@ -96,43 +96,13 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <span
-    ref="rootRef"
-    class="icon-svg icon-frame"
-    :class="`icon-${name}`"
-    :style="{ width: `${frameSize}px`, height: `${frameSize}px` }"
-    aria-hidden="true"
-  >
-    <svg
-      v-if="isLogo"
-      class="icon-glyph"
-      :width="glyphSize"
-      :height="glyphSize"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.5"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
+  <span ref="rootRef" class="icon-svg icon-frame" :class="`icon-${name}`" :style="{ width: `${frameSize}px`, height: `${frameSize}px` }" aria-hidden="true">
+    <svg v-if="isLogo" class="icon-glyph" :width="glyphSize" :height="glyphSize" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <rect x="3.75" y="3.75" width="16.5" height="16.5" rx="4.5" />
       <path d="M8.5 15.5V11a3.5 3.5 0 0 1 7 0v4.5" />
       <circle class="solid-fill" cx="12" cy="16.2" r="1.4" />
     </svg>
-    <svg
-      v-else
-      ref="svgRef"
-      class="icon-glyph"
-      :width="glyphSize"
-      :height="glyphSize"
-      viewBox="0 0 24 24"
-      fill="none"
-      data-variant="outline"
-      :data-icon-weight="weight"
-      aria-hidden="true"
-      v-html="markup"
-    />
+    <svg v-else ref="svgRef" class="icon-glyph" :width="glyphSize" :height="glyphSize" viewBox="0 0 24 24" fill="none" data-variant="outline" :data-icon-weight="weight" aria-hidden="true" v-html="markup" />
   </span>
 </template>
 <style scoped>

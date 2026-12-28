@@ -55,7 +55,7 @@ func (s *LibraryStore) OpenHub(customDataDir string) error {
 		}
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if err := s.ensureSystemMounts(ctx, loc); err != nil {
 		return err

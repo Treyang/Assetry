@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/egoist/mygo"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,11 +74,14 @@ type (
 		plugins                                                   PluginHooks
 		capture                                                   CaptureHooks
 		bootstrapCacheValid, bootstrapCacheUndo, bootstrapCacheRO bool
-		bootstrapCacheRev, searchCacheRev                         int64
+		bootstrapCacheRev, searchCacheRev, detailCacheRev         int64
 		bootstrapCacheHubDir                                      string
 		bootstrapCacheResp                                        BootstrapResponse
+		searchFastCache                                           map[searchFastKey]*searchCacheEntry
+		searchFastKeys                                            []searchFastKey
 		searchCache                                               map[string]*searchCacheEntry
 		searchCacheKeys                                           []string
+		detailCache                                               map[string]ItemDetailDTO
 		mediaCache                                                *mediaFileCache
 		aiActionMu                                                sync.Mutex
 		aiActionSeq                                               atomic.Int64
@@ -87,12 +91,20 @@ type (
 		token  int64
 		cancel context.CancelFunc
 	}
+	searchFastKey struct {
+		scope, mountUID, relPath, platform, query, kindGroup, sortBy string
+		scopePinned, assetsOnly                                      bool
+	}
 	searchPageKey    struct{ offset, limit int }
 	searchCacheEntry struct {
 		Groups        []model.ItemGroup
 		AvailableExts []ExtCountDTO
 		TopTags       []TagCountDTO
 		MatchIDs      []int64
+		matchIDsReady bool
+		hasFirstPage  bool
+		firstPageKey  searchPageKey
+		firstPageResp SearchResponse
 		Pages         map[searchPageKey]SearchResponse
 	}
 )
@@ -108,12 +120,12 @@ var (
 )
 
 const (
-	defaultSearchLimit, maxSearchLimit, topTagLimit, maxTreeDepth, maxSearchCacheEntries = 300, 1000, 12, 3, 16
-	mediaScheme                                                                          = "assetry-media"
+	defaultSearchLimit, maxSearchLimit, topTagLimit, maxTreeDepth, maxSearchCacheEntries, maxDetailCacheEntries = 300, 1000, 12, 3, 16, 128
+	mediaScheme                                                                                                 = "assetry-media"
 )
 
 func NewService(opts Options) *Service {
-	s := &Service{store: opts.Store, runOnMain: opts.RunOnMain, sys: opts.System, bg: opts.Background, bridge: opts.Bridge, prefs: opts.Preference, plugins: opts.Plugin, capture: opts.Capture, mediaCache: newMediaFileCache()}
+	s := &Service{store: opts.Store, runOnMain: opts.RunOnMain, sys: opts.System, bg: opts.Background, bridge: opts.Bridge, prefs: opts.Preference, plugins: opts.Plugin, capture: opts.Capture, detailCacheRev: -1, mediaCache: newMediaFileCache()}
 	if s.runOnMain == nil {
 		s.runOnMain = mygo.RunOnMain
 	}
@@ -169,40 +181,43 @@ func defaultOpenHandler(action, target string) error {
 		return mygo.Shell.OpenPath(target)
 	}
 }
+func (s *Service) runMainSync(fn func() error) (err error) {
+	var ran bool
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%w（%v）", errMainThreadUnavailable, r)
+		} else if !ran {
+			err = errMainThreadUnavailable
+		}
+	}()
+	s.runOnMain(func() {
+		ran = true
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("主线程执行异常：%v", r)
+			}
+		}()
+		err = fn()
+	})
+	return err
+}
 func (s *Service) dispatchMain(ctx context.Context, fn func() error) error {
 	if fn == nil {
 		return nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	if ctx == nil || ctx.Done() == nil {
+		return s.runMainSync(fn)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	done := make(chan error, 1)
 	go func() {
-		var ran atomic.Bool
-		defer func() {
-			if r := recover(); r != nil {
-				done <- fmt.Errorf("%w（%v）", errMainThreadUnavailable, r)
-			} else if !ran.Load() {
-				done <- errMainThreadUnavailable
-			}
-		}()
-		s.runOnMain(func() {
-			ran.Store(true)
+		done <- s.runMainSync(func() error {
 			if err := ctx.Err(); err != nil {
-				done <- err
-				return
+				return err
 			}
-			done <- func() (err error) {
-				defer func() {
-					if r := recover(); r != nil {
-						err = fmt.Errorf("主线程执行异常：%v", r)
-					}
-				}()
-				return fn()
-			}()
+			return fn()
 		})
 	}()
 	select {
@@ -225,8 +240,14 @@ func (s *Service) withStore(ctx context.Context, fn func(*core.LibraryStore) err
 }
 func callStore[T any](s *Service, ctx context.Context, fn func(*core.LibraryStore) (T, error)) (T, error) {
 	var out T
-	return out, s.withStore(ctx, func(st *core.LibraryStore) error {
-		v, e := fn(st)
+	return out, s.dispatchMain(ctx, func() error {
+		if s.store == nil {
+			return errNoStore
+		}
+		if !s.store.IsHubMode() {
+			return errHubModeRequired
+		}
+		v, e := fn(s.store)
 		if e == nil {
 			out = v
 		}
@@ -244,11 +265,19 @@ func callMain[T any](s *Service, ctx context.Context, fn func() (T, error)) (T, 
 	})
 }
 func (s *Service) notifyChanged(reason string) {
+	s.invalidateDetailCache()
 	if s.sys.OnStateChanged != nil {
 		s.sys.OnStateChanged(reason)
 	}
 }
-func (s *Service) invalidateBootstrapCache() { s.bootstrapCacheValid = false }
+func (s *Service) invalidateBootstrapCache() {
+	s.bootstrapCacheValid = false
+	s.invalidateDetailCache()
+}
+func (s *Service) invalidateDetailCache() {
+	s.detailCacheRev = -1
+	clear(s.detailCache)
+}
 func nonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if v != "" {
@@ -263,6 +292,21 @@ func nonNilSlice[T any](s []T) []T {
 	}
 	return s
 }
+func compareFoldASCII(a, b string) int {
+	for i := 0; i < len(a) && i < len(b); i++ {
+		ca, cb := a[i]|0x20, b[i]|0x20
+		if a[i] < 'A' || a[i] > 'Z' {
+			ca = a[i]
+		}
+		if b[i] < 'A' || b[i] > 'Z' {
+			cb = b[i]
+		}
+		if ca != cb {
+			return int(ca) - int(cb)
+		}
+	}
+	return len(a) - len(b)
+}
 func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (BootstrapResponse, error) {
 		rev, canUndo, ro, hubDir, banner := st.ReadRevision(), st.HasUndoableDelete(), st.IsLibraryReadOnly, st.HubDataDir(), ""
@@ -275,20 +319,23 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 			return resp, nil
 		}
 		items, groups, mounts := st.ReadItemsView(), st.ReadGroupsView(), st.Mounts()
-		counts, mountCounts := CountsDTO{}, make(map[string]int, len(mounts))
-		assetItems := make([]model.AssetItem, 0, len(items))
-		for _, it := range items {
-			if !st.IsCollectionBoundItem(it) {
-				assetItems = append(assetItems, it)
+		counts, mountCounts, tagMap := CountsDTO{}, make(map[string]int, len(mounts)), make(map[string]int, 32)
+		for i := range items {
+			if st.IsCollectionBoundItem(items[i]) {
+				continue
+			}
+			counts.All++
+			for _, tag := range items[i].Tags {
+				tagMap[tag]++
 			}
 		}
-		counts.All = len(assetItems) // 「全部」只统计资产库条目，不含收藏夹帖子及其绑定媒体
-		for _, g := range groups {
-			if isCollectionGroup(g) || st.IsCollectionBoundItem(g.Cover) {
+		for i := range groups {
+			g := &groups[i]
+			if isCollectionGroup(*g) || st.IsCollectionBoundItem(g.Cover) {
 				counts.Collections++
 				continue
 			}
-			if len(groupTagList(g)) == 0 {
+			if len(groupTagList(*g)) == 0 {
 				counts.Untagged++
 			}
 			mountCounts[g.Cover.MountUID]++
@@ -296,11 +343,21 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 				counts.Assets++
 			}
 		}
+		tags := make([]TagCountDTO, 0, len(tagMap))
+		for tag, cnt := range tagMap {
+			tags = append(tags, TagCountDTO{Tag: tag, Count: cnt})
+		}
+		slices.SortFunc(tags, func(a, b TagCountDTO) int {
+			if a.Count != b.Count {
+				return b.Count - a.Count
+			}
+			return compareFoldASCII(a.Tag, b.Tag)
+		})
 		mountDTOs := make([]MountDTO, len(mounts))
 		for i, m := range mounts {
 			mountDTOs[i] = makeMountDTO(m, mountCounts[m.UID], items)
 		}
-		out := BootstrapResponse{HubDataDir: hubDir, IsReadOnly: ro, Counts: counts, Mounts: mountDTOs, Tags: toTagCountDTOs(core.TagCounts(assetItems)), CanUndoDelete: canUndo}
+		out := BootstrapResponse{HubDataDir: hubDir, IsReadOnly: ro, Counts: counts, Mounts: mountDTOs, Tags: tags, CanUndoDelete: canUndo}
 		s.bootstrapCacheValid, s.bootstrapCacheRev, s.bootstrapCacheUndo, s.bootstrapCacheRO, s.bootstrapCacheHubDir, s.bootstrapCacheResp = true, rev, canUndo, ro, hubDir, out
 		out.BannerToast = banner
 		return out, nil

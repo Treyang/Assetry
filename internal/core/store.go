@@ -8,6 +8,7 @@ import (
 	"assetry/internal/core/model"
 	"assetry/internal/core/ocrhelper"
 	"context"
+	"errors"
 	"fmt"
 	"github.com/egoist/mygo/plugins/sqlite"
 	"slices"
@@ -62,9 +63,18 @@ type (
 		mountsByID                                              map[int64]*model.Mount
 		mountsByUID                                             map[string]*model.Mount
 		searchCache                                             map[string][]model.AssetItem
+		filterViewCache                                         map[string][]model.AssetItem
+		tagCountsCache                                          []model.TagCount
+		tagCountsRev, statsRev                                  int64
+		untaggedCountCache                                      int
+		kindCountsCache                                         map[model.AssetKind]int
 		searchRevision, excerptCacheRev                         int64
 		excerptCache                                            map[int64]string
 		itemIndexByID, itemIndexByUID                           map[string]int
+		itemIndexByDBID                                         map[int64]int
+		dbIDIndexRev                                            int64
+		tagIndex, extIndex                                      map[string][]int
+		invIndexRev                                             int64
 		indexBuiltRev, groupIndexRev                            int64
 		indexBuiltLen                                           int
 		groupKeyByID                                            map[string]string
@@ -123,8 +133,15 @@ const (
 	RestoreFailed
 )
 
+func resetMap[K comparable, V any](m map[K]V, hint int) map[K]V {
+	if m == nil {
+		return make(map[K]V, hint)
+	}
+	clear(m)
+	return m
+}
 func NewLibraryStore() *LibraryStore {
-	return &LibraryStore{notifier: model.NoopNotifier{}, nowFn: time.Now, ShowOnboardingWindow: true, trash: libfs.SystemTrashService{}, ocrTimeout: 30 * time.Second, itemRevisions: map[string]int64{}, thumbInflight: map[string]int64{}, visualInflight: map[string]bool{}, ingestGen: 1, ingestRuntime: ingest.NewIngestRuntime(), aiGeneration: 1, groupIndexRev: -1, embedGeneration: 1, embedInflight: map[string]bool{}, embedFailed: map[string]bool{}, embedRows: map[embeddingRowKey]embeddingRow{}}
+	return &LibraryStore{notifier: model.NoopNotifier{}, nowFn: time.Now, ShowOnboardingWindow: true, trash: libfs.SystemTrashService{}, ocrTimeout: 30 * time.Second, itemRevisions: map[string]int64{}, thumbInflight: map[string]int64{}, visualInflight: map[string]bool{}, ingestGen: 1, ingestRuntime: ingest.NewIngestRuntime(), aiGeneration: 1, groupIndexRev: -1, tagCountsRev: -1, statsRev: -1, dbIDIndexRev: -1, invIndexRev: -1, embedGeneration: 1, embedInflight: map[string]bool{}, embedFailed: map[string]bool{}, embedRows: map[embeddingRowKey]embeddingRow{}}
 }
 func (s *LibraryStore) bumpItemRevision(id string) int64 {
 	rev := s.revisionCounter.Add(1)
@@ -139,7 +156,7 @@ func (s *LibraryStore) bumpItemRevision(id string) int64 {
 func (s *LibraryStore) itemRevision(id string) int64 { return s.itemRevisions[id] }
 func (s *LibraryStore) invalidateSearchCache() {
 	s.searchRevision++
-	s.searchCache, s.excerptCache, s.indexBuiltRev, s.groupIndexRev = nil, nil, -1, -1
+	s.searchCache, s.filterViewCache, s.excerptCache, s.indexBuiltRev, s.dbIDIndexRev, s.groupIndexRev, s.tagCountsRev, s.statsRev, s.invIndexRev = nil, nil, nil, -1, -1, -1, -1, -1, -1
 	s.aiScanCursor, s.aiEmptyScanValid = 0, false
 	s.publishMediaSnapshot()
 }
@@ -158,6 +175,12 @@ func (s *LibraryStore) invalidateAIMetaInMemory(idxs []int, searchChanged bool) 
 	if s.indexBuiltRev == prevRev {
 		s.indexBuiltRev = s.searchRevision
 	}
+	if s.dbIDIndexRev == prevRev {
+		s.dbIDIndexRev = s.searchRevision
+	}
+	if s.invIndexRev == prevRev {
+		s.invIndexRev = s.searchRevision
+	}
 	if s.groupIndexRev == prevRev {
 		s.groupIndexRev = s.searchRevision
 	}
@@ -166,6 +189,13 @@ func (s *LibraryStore) invalidateAIMetaInMemory(idxs []int, searchChanged bool) 
 	}
 	if searchChanged || len(s.searchCache) > 0 {
 		s.searchCache = nil
+	}
+	s.filterViewCache = nil
+	if s.tagCountsRev == prevRev {
+		s.tagCountsRev = s.searchRevision
+	}
+	if s.statsRev == prevRev {
+		s.statsRev = s.searchRevision
 	}
 	s.aiEmptyScanValid = false
 }
@@ -276,7 +306,7 @@ func (s *LibraryStore) maintainOnWritableOpen() {
 	if s.db == nil || s.IsLibraryReadOnly || s.IsLibraryDisconnected {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	ds := &dbStore{db: s.db}
 	if cleaned, err := ds.cleanLegacyFailedOCRFTSOnce(ctx, s.baseItems); err == nil && cleaned > 0 {
@@ -385,7 +415,7 @@ func (s *LibraryStore) mutateItem(id string, update func(*model.AssetItem)) {
 	candidate := cloneItem(s.baseItems[idx])
 	update(&candidate)
 	candidate.UpdatedAt = s.nowFn()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if err := (&dbStore{db: s.db}).updateItemMutable(ctx, candidate); err != nil {
 		s.reportStoreError(err, false)
@@ -407,3 +437,68 @@ func cloneItem(a model.AssetItem) model.AssetItem {
 	}
 	return cp
 }
+
+// AppName 与 AppVersion 供界面、桥接与健康自检统一展示。
+const (
+	AppName    = "assetry"
+	AppVersion = "0.1.0-alpha"
+)
+
+func (s *LibraryStore) SetNotifier(n model.Notifier) {
+	if s == nil {
+		return
+	}
+	if n == nil {
+		s.notifier = model.NoopNotifier{}
+		return
+	}
+	s.notifier = n
+}
+func (s *LibraryStore) notify(channel model.NoticeChannel, kind model.NoticeKind, text string) {
+	if s != nil && s.notifier != nil {
+		s.notifier.Notice(model.Notice{Channel: channel, Kind: kind, Text: text})
+	}
+}
+func (s *LibraryStore) notifyMain(kind model.NoticeKind, text string) {
+	s.notify(model.NoticeChannelMain, kind, text)
+}
+func (s *LibraryStore) notifyNotch(kind model.NoticeKind, text string) {
+	s.notify(model.NoticeChannelNotch, kind, text)
+}
+
+type (
+	UpdateInfo struct {
+		Version     string    `json:"version"`
+		Notes       string    `json:"notes"`
+		DownloadURL string    `json:"download_url"`
+		SHA256      string    `json:"sha256"`
+		SizeBytes   int64     `json:"size_bytes"`
+		PublishedAt time.Time `json:"published_at"`
+	}
+	UpdatePhase   string
+	UpdateService interface {
+		CurrentVersion() string
+		Check(ctx context.Context) (UpdateInfo, bool, error)
+		Download(ctx context.Context, info UpdateInfo, progress func(done, total int64)) (string, error)
+		Install(localPath string) error
+	}
+	UnconfiguredUpdateService struct{ Version string }
+)
+
+const (
+	UpdatePhaseIdle, UpdatePhaseChecking, UpdatePhaseUpToDate, UpdatePhaseAvailable      UpdatePhase = "idle", "checking", "up_to_date", "available"
+	UpdatePhaseDownloading, UpdatePhaseReady, UpdatePhaseFailed, UpdatePhaseUnconfigured UpdatePhase = "downloading", "ready", "failed", "unconfigured"
+)
+
+var ErrUpdateFeedNotConfigured = errors.New("软件更新服务尚未接入，当前版本无法在线检查更新")
+
+func (u UnconfiguredUpdateService) CurrentVersion() string {
+	return firstNonEmpty(strings.TrimSpace(u.Version), AppVersion)
+}
+func (u UnconfiguredUpdateService) Check(context.Context) (UpdateInfo, bool, error) {
+	return UpdateInfo{}, false, ErrUpdateFeedNotConfigured
+}
+func (u UnconfiguredUpdateService) Download(context.Context, UpdateInfo, func(int64, int64)) (string, error) {
+	return "", ErrUpdateFeedNotConfigured
+}
+func (u UnconfiguredUpdateService) Install(string) error { return ErrUpdateFeedNotConfigured }

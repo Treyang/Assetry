@@ -124,22 +124,7 @@ async function createBranch() {
         <button type="submit" class="btn btn-primary tool-btn" :disabled="!branchDraft.trim()">创建</button>
       </form>
     </div>
-
-    <AssetTreeCanvas
-      v-if="hasCuratedAssets"
-      :season="season"
-      :rows="treeRows"
-      :editing="editing"
-      :selected="selectedNodeId"
-      :opened="opened"
-      @pick="onPick"
-      @preview="onPreview"
-      @toggle="onToggle"
-      @gallery="emit('show-all')"
-      @move="onMove"
-      @blank="selectedNodeId = ''"
-    />
-
+    <AssetTreeCanvas v-if="hasCuratedAssets" :season="season" :rows="treeRows" :editing="editing" :selected="selectedNodeId" :opened="opened" @pick="onPick" @preview="onPreview" @toggle="onToggle" @gallery="emit('show-all')" @move="onMove" @blank="selectedNodeId = ''" />
     <div v-else class="tree-empty">
       <div class="tree-empty-card">
         <IconSvg name="tree" :size="28" />

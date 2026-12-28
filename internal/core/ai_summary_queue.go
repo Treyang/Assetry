@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/egoist/mygo/plugins/sqlite"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -189,7 +190,7 @@ func (s *LibraryStore) tryClaimAISummaryGroup(group model.ItemGroup, cfg ai.AICo
 	var raws map[int64]string
 	locked := false
 	if len(ids) > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := dbCtx()
 		var readErr error
 		metas, raws, readErr = s.readAIGroupMetas(ctx, ids)
 		cancel()
@@ -675,7 +676,7 @@ func (s *LibraryStore) aiGroupLockedInDB(group model.ItemGroup) (bool, error) {
 	if len(ids) == 0 {
 		return false, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	metas, _, err := s.readAIGroupMetas(ctx, ids)
 	return err == nil && anyMetaTitleLocked(metas, ids), err
@@ -728,7 +729,7 @@ func (s *LibraryStore) writeAIGroupMetaForce(group model.ItemGroup, status, mode
 	if len(ids) == 0 {
 		return fmt.Errorf("组卡 %s 缺少已落库成员，AI 标题状态未写入", group.Key)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	metas, raws, err := s.readAIGroupMetas(ctx, ids)
 	if err != nil {
@@ -763,7 +764,7 @@ func (s *LibraryStore) writeAIGroupMetaWithRead(group model.ItemGroup, ids []int
 		}
 		stmts = appendMetaCAS(stmts, guardIndexes, id, casMetaStatement(id, encoded, raws[id]), raws[id])
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if _, err := s.db.Transaction(ctx, stmts); err != nil {
 		if casErr, ok := translateMetaCASError(err, guardIndexes); ok {
@@ -804,7 +805,7 @@ func (s *LibraryStore) applyAIGroupTitleAndSummary(group model.ItemGroup, title,
 	if len(members) == 0 {
 		return fmt.Errorf("组卡 %s 缺少已落库成员，AI 标题与概要未写入", group.Key)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	metas, raws, err := s.readAIGroupMetas(ctx, ids)
 	if err != nil {
@@ -943,4 +944,97 @@ func (s *LibraryStore) updateAIStatusRows(updates map[string]string) error {
 	}
 	s.invalidateSearchCache()
 	return nil
+}
+func (s *LibraryStore) invalidateAISettingsCache() {
+	if s == nil {
+		return
+	}
+	s.aiSettingsCacheMu.Lock()
+	s.aiSettingsCacheValid = false
+	s.aiSettingsCacheMu.Unlock()
+}
+
+// loadAISettingsCached 按路径 + 文件 ModTime + Size 缓存 ai-config.json，避免后台队列每次领取任务重复读盘与反序列化。
+func (s *LibraryStore) loadAISettingsCached() (ai.AISettings, error) {
+	if s == nil || strings.TrimSpace(s.aiConfigPath) == "" {
+		return ai.DefaultAISettings(), errAIConfigPathUnset
+	}
+	path := strings.TrimSpace(s.aiConfigPath)
+	if st, statErr := os.Stat(path); statErr == nil {
+		s.aiSettingsCacheMu.Lock()
+		if s.aiSettingsCacheValid && s.aiSettingsCachePath == path && s.aiSettingsCacheMod.Equal(st.ModTime()) && s.aiSettingsCacheSize == st.Size() {
+			val := s.aiSettingsCacheVal
+			s.aiSettingsCacheMu.Unlock()
+			return val, nil
+		}
+		s.aiSettingsCacheMu.Unlock()
+	}
+	settings, err := ai.LoadAISettings(path)
+	if err != nil {
+		s.invalidateAISettingsCache()
+		return ai.DefaultAISettings(), err
+	}
+	if st, statErr := os.Stat(path); statErr == nil {
+		s.aiSettingsCacheMu.Lock()
+		s.aiSettingsCachePath = path
+		s.aiSettingsCacheMod = st.ModTime()
+		s.aiSettingsCacheSize = st.Size()
+		s.aiSettingsCacheVal = settings
+		s.aiSettingsCacheValid = true
+		s.aiSettingsCacheMu.Unlock()
+	}
+	return settings, nil
+}
+func (s *LibraryStore) AISettings() ai.AISettings {
+	if s != nil && strings.TrimSpace(s.aiConfigPath) != "" {
+		if settings, err := s.loadAISettingsCached(); err == nil {
+			return settings
+		}
+	}
+	return ai.DefaultAISettings()
+}
+func (s *LibraryStore) AISettingsLoadError() error {
+	if s == nil || strings.TrimSpace(s.aiConfigPath) == "" {
+		return nil
+	}
+	_, err := s.loadAISettingsCached()
+	return err
+}
+func (s *LibraryStore) TestAIProvider(ctx context.Context, provider ai.AIProvider, modelName string) (string, error) {
+	return s.TestAIConnection(ctx, ai.AIConfig{Enabled: true, BaseURL: provider.BaseURL, Model: modelName, APIKey: provider.APIKey, TimeoutSec: provider.TimeoutSec})
+}
+func (s *LibraryStore) FetchAIModels(ctx context.Context, provider ai.AIProvider) ([]string, error) {
+	if _, err := ai.BuildModelsURL(provider.BaseURL); err != nil {
+		return nil, err
+	}
+	lister, ok := s.aiClientOrDefault().(ai.AIModelLister)
+	if !ok {
+		return nil, fmt.Errorf("当前 AI 客户端不支持拉取模型列表")
+	}
+	models, err := lister.ListModels(ctx, ai.NormalizeAIConfig(ai.AIConfig{Enabled: true, BaseURL: provider.BaseURL, APIKey: provider.APIKey, TimeoutSec: provider.TimeoutSec}))
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(s.aiConfigPath) != "" && strings.TrimSpace(provider.ID) != "" {
+		s.aiConfigMu.Lock()
+		defer s.aiConfigMu.Unlock()
+		if err := ai.UpdateProviderModelCache(s.aiConfigPath, provider.ID, provider.BaseURL, models, s.nowFn().Unix()); err != nil {
+			return nil, err
+		}
+		s.invalidateAISettingsCache()
+	}
+	return models, nil
+}
+func (s *LibraryStore) UpdateAISettings(settings ai.AISettings) error {
+	if s == nil || strings.TrimSpace(s.aiConfigPath) == "" {
+		return errAIConfigPathUnset
+	}
+	s.aiConfigMu.Lock()
+	err := ai.SaveAISettings(s.aiConfigPath, settings)
+	s.aiConfigMu.Unlock()
+	s.invalidateAISettingsCache()
+	if err != nil {
+		return err
+	}
+	return s.afterSaveAIConfig()
 }

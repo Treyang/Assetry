@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo"
 	"log"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -28,21 +27,7 @@ type queueNotifySlot struct {
 	invalidateNotch bool
 	timer           *time.Timer
 }
-type queueNotifyCoalescer struct {
-	mu    sync.Mutex
-	slots map[string]*queueNotifySlot
-}
 
-var queueNotifyByCtrl sync.Map // map[*AppController]*queueNotifyCoalescer
-
-func (a *AppController) notifyCoalescer() *queueNotifyCoalescer {
-	if v, ok := queueNotifyByCtrl.Load(a); ok {
-		return v.(*queueNotifyCoalescer)
-	}
-	c := &queueNotifyCoalescer{slots: make(map[string]*queueNotifySlot, 4)}
-	actual, _ := queueNotifyByCtrl.LoadOrStore(a, c)
-	return actual.(*queueNotifyCoalescer)
-}
 func (a *AppController) scheduleQueueNotify(reason string, dispatch func(func()), invalidateNotch bool) {
 	if a == nil || a.quitting {
 		return
@@ -52,18 +37,20 @@ func (a *AppController) scheduleQueueNotify(reason string, dispatch func(func())
 		a.emitQueueNotify(reason, invalidateNotch)
 		return
 	}
-	c := a.notifyCoalescer()
-	c.mu.Lock()
-	slot, ok := c.slots[reason]
+	a.queueNotifyMu.Lock()
+	if a.queueNotifySlots == nil {
+		a.queueNotifySlots = make(map[string]*queueNotifySlot, 4)
+	}
+	slot, ok := a.queueNotifySlots[reason]
 	if !ok {
 		slot = &queueNotifySlot{}
-		c.slots[reason] = slot
+		a.queueNotifySlots[reason] = slot
 	}
 	now := time.Now()
 	elapsed := now.Sub(slot.lastEmit)
 	if !slot.pending && (slot.lastEmit.IsZero() || elapsed >= interval) {
 		slot.lastEmit = now
-		c.mu.Unlock()
+		a.queueNotifyMu.Unlock()
 		a.emitQueueNotify(reason, invalidateNotch)
 		return
 	}
@@ -78,21 +65,16 @@ func (a *AppController) scheduleQueueNotify(reason string, dispatch func(func())
 			a.runOnMainSafe(dispatch, func() { a.flushQueueNotify(reason) })
 		})
 	}
-	c.mu.Unlock()
+	a.queueNotifyMu.Unlock()
 }
 func (a *AppController) flushQueueNotify(reason string) {
 	if a == nil {
 		return
 	}
-	v, ok := queueNotifyByCtrl.Load(a)
-	if !ok {
-		return
-	}
-	c := v.(*queueNotifyCoalescer)
-	c.mu.Lock()
-	slot, exists := c.slots[reason]
-	if !exists {
-		c.mu.Unlock()
+	a.queueNotifyMu.Lock()
+	slot := a.queueNotifySlots[reason]
+	if slot == nil {
+		a.queueNotifyMu.Unlock()
 		return
 	}
 	if slot.timer != nil {
@@ -100,16 +82,15 @@ func (a *AppController) flushQueueNotify(reason string) {
 		slot.timer = nil
 	}
 	if !slot.pending || a.quitting {
-		slot.pending = false
-		slot.invalidateNotch = false
-		c.mu.Unlock()
+		slot.pending, slot.invalidateNotch = false, false
+		a.queueNotifyMu.Unlock()
 		return
 	}
 	slot.pending = false
 	doNotch := slot.invalidateNotch
 	slot.invalidateNotch = false
 	slot.lastEmit = time.Now()
-	c.mu.Unlock()
+	a.queueNotifyMu.Unlock()
 	a.emitQueueNotify(reason, doNotch)
 }
 func (a *AppController) emitQueueNotify(reason string, invalidateNotch bool) {
@@ -226,41 +207,27 @@ func (a *AppController) runOnMainSafe(custom func(func()), fn func()) {
 		mygo.RunOnMain(fn)
 	}
 }
+func resolveQueueBackend[T comparable](override T, store *core.LibraryStore, as T) T {
+	var zero T
+	if override != zero {
+		return override
+	}
+	if store == nil {
+		return zero
+	}
+	return as
+}
 func (a *AppController) ocrQueue() ocrQueueBackend {
-	if a.ocrQueueOverride != nil {
-		return a.ocrQueueOverride
-	}
-	if a.store == nil {
-		return nil
-	}
-	return a.store
+	return resolveQueueBackend[ocrQueueBackend](a.ocrQueueOverride, a.store, a.store)
 }
 func (a *AppController) thumbQueue() thumbQueueBackend {
-	if a.thumbQueueOverride != nil {
-		return a.thumbQueueOverride
-	}
-	if a.store == nil {
-		return nil
-	}
-	return a.store
+	return resolveQueueBackend[thumbQueueBackend](a.thumbQueueOverride, a.store, a.store)
 }
 func (a *AppController) aiSummaryQueue() aiSummaryQueueBackend {
-	if a.aiSummaryOverride != nil {
-		return a.aiSummaryOverride
-	}
-	if a.store == nil {
-		return nil
-	}
-	return a.store
+	return resolveQueueBackend[aiSummaryQueueBackend](a.aiSummaryOverride, a.store, a.store)
 }
 func (a *AppController) embeddingQueue() embeddingQueueBackend {
-	if a.embeddingQueueOverride != nil {
-		return a.embeddingQueueOverride
-	}
-	if a.store == nil {
-		return nil
-	}
-	return a.store
+	return resolveQueueBackend[embeddingQueueBackend](a.embeddingQueueOverride, a.store, a.store)
 }
 func (a *AppController) ensureOCRPool() *ocrhelper.Pool {
 	return lockGet(&a.ocrPoolMu, func() *ocrhelper.Pool {

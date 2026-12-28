@@ -3,24 +3,86 @@ package core
 import (
 	"assetry/internal/core/identity"
 	"assetry/internal/core/model"
-	"context"
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
-	"time"
 )
+
+const maxFilterViewCacheEntries = 64
 
 func (s *LibraryStore) FilterItems(q model.ItemQuery) []model.AssetItem {
 	return s.filterItemsInternal(q, true)
 }
 func (s *LibraryStore) FilterItemsView(q model.ItemQuery) []model.AssetItem {
-	return s.filterItemsInternal(q, false)
+	if s == nil {
+		return nil
+	}
+	key := filterViewCacheKey(s.searchRevision, q)
+	if s.filterViewCache != nil {
+		if cached, ok := s.filterViewCache[key]; ok {
+			return cached
+		}
+	}
+	out := s.filterItemsInternal(q, false)
+	if s.filterViewCache == nil {
+		s.filterViewCache = make(map[string][]model.AssetItem, 8)
+	} else if len(s.filterViewCache) >= maxFilterViewCacheEntries {
+		clear(s.filterViewCache)
+	}
+	s.filterViewCache[key] = out
+	return out
+}
+func filterViewCacheKey(rev int64, q model.ItemQuery) string {
+	var b strings.Builder
+	b.Grow(64)
+	b.WriteString(strconv.FormatInt(rev, 10))
+	for _, s := range [...]string{q.Text, q.SortBy, string(q.Space), string(q.AssetTier), string(q.KindGroup), strconv.Itoa(int(q.Filter.Kind)), string(q.Filter.AssetKind), q.Filter.Tag, q.Filter.Platform, q.Filter.MountUID} {
+		b.WriteByte(0)
+		b.WriteString(s)
+	}
+	if q.UntaggedOnly {
+		b.WriteByte('1')
+	}
+	writeSlice := func(tag byte, vals []string) {
+		if len(vals) == 0 {
+			return
+		}
+		b.WriteByte(tag)
+		for _, v := range vals {
+			b.WriteString(v)
+			b.WriteByte(2)
+		}
+	}
+	writeSlice(1, q.Tags)
+	writeSlice(3, q.Exts)
+	writeSlice(4, q.MountUIDs)
+	writeSlice(5, q.Colors)
+	return b.String()
+}
+func (s *LibraryStore) ensureInvertedIndex() {
+	if s.invIndexRev == s.searchRevision && s.tagIndex != nil && s.extIndex != nil {
+		return
+	}
+	tagIdx, extIdx := resetMap(s.tagIndex, 32), resetMap(s.extIndex, 16)
+	for i := range s.baseItems {
+		item := &s.baseItems[i]
+		for _, tag := range item.Tags {
+			tagIdx[tag] = append(tagIdx[tag], i)
+		}
+		if ext := model.NormalizeExt(item.Ext); ext != "" {
+			extIdx[ext] = append(extIdx[ext], i)
+		}
+	}
+	s.tagIndex, s.extIndex, s.invIndexRev = tagIdx, extIdx, s.searchRevision
 }
 func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) []model.AssetItem {
 	source := s.baseItems
+	fromBase := true
 	if keywords := strings.Fields(strings.TrimSpace(q.Text)); len(keywords) > 0 {
 		source = s.searchHits(keywords)
+		fromBase = false
 	}
 	var extSet, mountSet map[string]bool
 	if len(q.Exts) > 0 {
@@ -41,8 +103,52 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 			}
 		}
 	}
-	out := make([]model.AssetItem, 0, len(source))
-	for _, item := range source {
+	var candIdxs []int
+	if fromBase && len(source) > 256 && (len(q.Tags) > 0 || q.Filter.Kind == model.FilterByTag) {
+		s.ensureInvertedIndex()
+		var best []int
+		bestSet := false
+		for _, reqTag := range q.Tags {
+			if reqTag == "" {
+				continue
+			}
+			list := s.tagIndex[reqTag]
+			if !bestSet || len(list) < len(best) {
+				best, bestSet = list, true
+			}
+		}
+		if q.Filter.Kind == model.FilterByTag && q.Filter.Tag != "" {
+			list := s.tagIndex[q.Filter.Tag]
+			if !bestSet || len(list) < len(best) {
+				best, bestSet = list, true
+			}
+		}
+		if bestSet {
+			candIdxs = best
+			if len(candIdxs) == 0 {
+				return []model.AssetItem{}
+			}
+		}
+	}
+	selective := candIdxs != nil || q.UntaggedOnly || q.KindGroup != "" || len(q.Tags) > 0 || len(extSet) > 0 || len(mountSet) > 0 || len(q.Colors) > 0 ||
+		(q.Filter.Kind != model.FilterAll && q.Filter.Kind != model.FilterMaterials)
+	initCap := len(source)
+	if candIdxs != nil {
+		initCap = len(candIdxs)
+	} else if selective && initCap > 256 {
+		initCap = 256
+	}
+	out := make([]model.AssetItem, 0, initCap)
+	loopLen := len(source)
+	if candIdxs != nil {
+		loopLen = len(candIdxs)
+	}
+	for li := 0; li < loopLen; li++ {
+		i := li
+		if candIdxs != nil {
+			i = candIdxs[li]
+		}
+		item := &source[i]
 		if q.UntaggedOnly && !item.IsUntagged() {
 			continue
 		}
@@ -73,13 +179,13 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 				continue
 			}
 		}
-		if (len(q.Colors) > 0 && !ColorMatches(item.DominantColors, q.Colors)) || !s.matchesSidebarFilter(item, q.Filter) {
+		if (len(q.Colors) > 0 && !ColorMatches(item.DominantColors, q.Colors)) || !s.matchesSidebarFilterPtr(item, q.Filter) {
 			continue
 		}
 		if cloneResult {
-			out = append(out, cloneItem(item))
+			out = append(out, cloneItem(*item))
 		} else {
-			out = append(out, item)
+			out = append(out, *item)
 		}
 	}
 	sortItemsBy(out, q.SortBy)
@@ -88,35 +194,64 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 	}
 	return out
 }
+func asciiLower(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + ('a' - 'A')
+	}
+	return c
+}
+func compareFoldASCII(a, b string) int {
+	for i := 0; i < min(len(a), len(b)); i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 0x80 || cb >= 0x80 {
+			return strings.Compare(strings.ToLower(a[i:]), strings.ToLower(b[i:]))
+		}
+		if ca, cb = asciiLower(ca), asciiLower(cb); ca != cb {
+			if ca < cb {
+				return -1
+			}
+			return 1
+		}
+	}
+	return len(a) - len(b)
+}
 func sortItemsBy(items []model.AssetItem, sortBy string) {
 	if len(items) <= 1 {
 		return
 	}
 	byNewest := func(i, j int) bool {
-		if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
-			return items[i].CreatedAt.After(items[j].CreatedAt)
+		a, b := &items[i], &items[j]
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			return a.CreatedAt.After(b.CreatedAt)
 		}
-		return parseDBID(items[i].ID) > parseDBID(items[j].ID)
+		return parseDBID(a.ID) > parseDBID(b.ID)
 	}
 	switch strings.TrimSpace(sortBy) {
 	case "oldest":
-		sort.SliceStable(items, func(i, j int) bool {
-			if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
-				return items[i].CreatedAt.Before(items[j].CreatedAt)
+		byOldest := func(i, j int) bool {
+			a, b := &items[i], &items[j]
+			if !a.CreatedAt.Equal(b.CreatedAt) {
+				return a.CreatedAt.Before(b.CreatedAt)
 			}
-			return parseDBID(items[i].ID) < parseDBID(items[j].ID)
-		})
+			return parseDBID(a.ID) < parseDBID(b.ID)
+		}
+		for i := 1; i < len(items); i++ {
+			if byOldest(i, i-1) {
+				sort.SliceStable(items, byOldest)
+				return
+			}
+		}
 	case "name_asc":
 		sort.SliceStable(items, func(i, j int) bool {
-			if a, b := strings.ToLower(items[i].Title), strings.ToLower(items[j].Title); a != b {
-				return a < b
+			if cmp := compareFoldASCII(items[i].Title, items[j].Title); cmp != 0 {
+				return cmp < 0
 			}
 			return byNewest(i, j)
 		})
 	case "name_desc":
 		sort.SliceStable(items, func(i, j int) bool {
-			if a, b := strings.ToLower(items[i].Title), strings.ToLower(items[j].Title); a != b {
-				return a > b
+			if cmp := compareFoldASCII(items[i].Title, items[j].Title); cmp != 0 {
+				return cmp > 0
 			}
 			return byNewest(i, j)
 		})
@@ -137,7 +272,7 @@ func sortItemsBy(items []model.AssetItem, sortBy string) {
 	}
 }
 func (s *LibraryStore) searchHits(keywords []string) []model.AssetItem {
-	key := fmt.Sprintf("%d\x00%s", s.searchRevision, strings.Join(keywords, " "))
+	key := strconv.FormatInt(s.searchRevision, 10) + "\x00" + strings.Join(keywords, " ")
 	if items, ok := s.searchCache[key]; ok {
 		return items
 	}
@@ -152,10 +287,10 @@ func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []model.Ass
 	if s.db == nil || s.CurrentLocation == nil {
 		return s.memorySearch(keywords)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	ds := s.newDBStore()
-	hitIDs, err := ds.ftsSearchItemIDs(ctx, keywords)
+	hitIDs, err := ds.ftsSearchItemDBIDs(ctx, keywords)
 	if err != nil {
 		s.reportSearchError(err, cacheKey)
 		return s.memorySearch(keywords)
@@ -163,10 +298,10 @@ func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []model.Ass
 	if len(hitIDs) == 0 {
 		return nil
 	}
-	s.ensureItemIndexes()
+	s.ensureItemDBIDIndex()
 	out, allFound := make([]model.AssetItem, 0, len(hitIDs)), true
-	for _, id := range hitIDs {
-		if idx := s.findItemIndex(id); idx >= 0 {
+	for _, dbID := range hitIDs {
+		if idx, ok := s.itemIndexByDBID[dbID]; ok && idx >= 0 && idx < len(s.baseItems) {
 			out = append(out, s.baseItems[idx])
 		} else {
 			allFound = false
@@ -190,10 +325,19 @@ func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []model.Ass
 	return items
 }
 func (s *LibraryStore) memorySearch(keywords []string) []model.AssetItem {
-	query, out := strings.Join(keywords, " "), make([]model.AssetItem, 0, len(s.baseItems))
-	for _, item := range s.baseItems {
-		if MatchesQuery(item, query) {
-			out = append(out, cloneItem(item))
+	tokens := make([]string, 0, len(keywords))
+	for _, kw := range keywords {
+		for _, tok := range strings.Fields(strings.ToLower(strings.TrimSpace(kw))) {
+			tokens = append(tokens, tok)
+		}
+	}
+	if len(tokens) == 0 {
+		return s.baseItems
+	}
+	out := make([]model.AssetItem, 0, min(len(s.baseItems), 256))
+	for i := range s.baseItems {
+		if matchesTokensPtr(&s.baseItems[i], tokens) {
+			out = append(out, s.baseItems[i])
 		}
 	}
 	return out
@@ -209,14 +353,43 @@ func (s *LibraryStore) reportSearchError(err error, cacheKey string) {
 	s.searchCache[marker] = []model.AssetItem{}
 	s.notifyMain(model.NoticeError, fmt.Sprintf("全文索引检索失败：%v（本次退回逐条匹配，结果可能更慢）", err))
 }
-func (s *LibraryStore) AllTagsWithCounts() []model.TagCount { return TagCounts(s.baseItems) }
-func (s *LibraryStore) TotalCount() int                     { return len(s.baseItems) }
-func (s *LibraryStore) UntaggedCount() int                  { return CountUntagged(s.baseItems) }
-func (s *LibraryStore) CountForKind(k model.AssetKind) int  { return CountKind(s.baseItems, k) }
+func (s *LibraryStore) ensureStatsCache() {
+	if s.statsRev == s.searchRevision && s.kindCountsCache != nil {
+		return
+	}
+	untagged := 0
+	s.kindCountsCache = resetMap(s.kindCountsCache, 12)
+	for i := range s.baseItems {
+		item := &s.baseItems[i]
+		if item.IsUntagged() {
+			untagged++
+		}
+		s.kindCountsCache[item.Kind]++
+	}
+	s.untaggedCountCache = untagged
+	s.statsRev = s.searchRevision
+}
+func (s *LibraryStore) AllTagsWithCounts() []model.TagCount {
+	if s.tagCountsRev == s.searchRevision && s.tagCountsCache != nil {
+		return s.tagCountsCache
+	}
+	s.tagCountsCache = TagCounts(s.baseItems)
+	s.tagCountsRev = s.searchRevision
+	return s.tagCountsCache
+}
+func (s *LibraryStore) TotalCount() int { return len(s.baseItems) }
+func (s *LibraryStore) UntaggedCount() int {
+	s.ensureStatsCache()
+	return s.untaggedCountCache
+}
+func (s *LibraryStore) CountForKind(k model.AssetKind) int {
+	s.ensureStatsCache()
+	return s.kindCountsCache[k]
+}
 func TagCounts(items []model.AssetItem) []model.TagCount {
-	counts := map[string]int{}
-	for _, item := range items {
-		for _, tag := range item.Tags {
+	counts := make(map[string]int, 32)
+	for i := range items {
+		for _, tag := range items[i].Tags {
 			counts[tag]++
 		}
 	}
@@ -228,55 +401,96 @@ func TagCounts(items []model.AssetItem) []model.TagCount {
 		if out[i].Count != out[j].Count {
 			return out[i].Count > out[j].Count
 		}
-		return strings.ToLower(out[i].Tag) < strings.ToLower(out[j].Tag)
+		return compareFoldASCII(out[i].Tag, out[j].Tag) < 0
 	})
 	return out
 }
 func CountUntagged(items []model.AssetItem) (cnt int) {
-	for _, item := range items {
-		if item.IsUntagged() {
+	for i := range items {
+		if items[i].IsUntagged() {
 			cnt++
 		}
 	}
 	return
 }
 func CountKind(items []model.AssetItem, kind model.AssetKind) (cnt int) {
-	for _, item := range items {
-		if item.Kind == kind {
+	for i := range items {
+		if items[i].Kind == kind {
 			cnt++
 		}
 	}
 	return
+}
+func containsFoldLower(s, lowerNeedle string) bool {
+	nl := len(lowerNeedle)
+	if nl == 0 || len(s) < nl {
+		return nl == 0
+	}
+	for i := 0; i < nl; i++ {
+		if lowerNeedle[i] >= 0x80 {
+			return strings.Contains(strings.ToLower(s), lowerNeedle)
+		}
+	}
+	first := lowerNeedle[0]
+	for i := 0; i <= len(s)-nl; i++ {
+		if asciiLower(s[i]) != first {
+			continue
+		}
+		j := 1
+		for j < nl && asciiLower(s[i+j]) == lowerNeedle[j] {
+			j++
+		}
+		if j == nl {
+			return true
+		}
+	}
+	return false
+}
+func matchesTokensPtr(item *model.AssetItem, tokens []string) bool {
+	ocrText := item.OCR.ExtractedText()
+	for _, tok := range tokens {
+		if containsFoldLower(item.Title, tok) ||
+			containsFoldLower(item.Note, tok) ||
+			containsFoldLower(item.SourceURL, tok) ||
+			containsFoldLower(ocrText, tok) {
+			continue
+		}
+		inTag := false
+		for _, tag := range item.Tags {
+			if containsFoldLower(tag, tok) {
+				inTag = true
+				break
+			}
+		}
+		if !inTag {
+			return false
+		}
+	}
+	return true
 }
 func MatchesQuery(item model.AssetItem, query string) bool {
 	tokens := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
 	if len(tokens) == 0 {
 		return true
 	}
-	searchable := strings.ToLower(strings.Join([]string{item.Title, item.Note, strings.Join(item.Tags, " "), item.SourceURL, item.OCR.ExtractedText()}, "\n"))
-	for _, tok := range tokens {
-		if !strings.Contains(searchable, tok) {
-			return false
-		}
-	}
-	return true
+	return matchesTokensPtr(&item, tokens)
 }
-func (s *LibraryStore) matchesSidebarFilter(item model.AssetItem, filter model.SidebarFilter) bool {
+func (s *LibraryStore) matchesSidebarFilterPtr(item *model.AssetItem, filter model.SidebarFilter) bool {
 	switch filter.Kind {
 	case model.FilterUntagged:
 		return item.IsUntagged()
 	case model.FilterByKind:
-		return !model.IsCollectionItem(item) && item.Kind == filter.AssetKind
+		return !model.IsCollectionItem(*item) && item.Kind == filter.AssetKind
 	case model.FilterByTag:
 		return slices.Contains(item.Tags, filter.Tag)
 	case model.FilterMaterials:
-		return item.Space != model.ItemSpaceCollection && (s.hubMode || !model.IsCollectionItem(item))
+		return item.Space != model.ItemSpaceCollection && (s.hubMode || !model.IsCollectionItem(*item))
 	case model.FilterCollections:
-		if item.Space != model.ItemSpaceCollection && (s.hubMode || !model.IsCollectionItem(item)) {
+		if item.Space != model.ItemSpaceCollection && (s.hubMode || !model.IsCollectionItem(*item)) {
 			return false
 		}
 		p := strings.TrimSpace(filter.Platform)
-		return p == "" || model.PlatformForItem(item) == p
+		return p == "" || model.PlatformForItem(*item) == p
 	case model.FilterAssets:
 		return item.Space != model.ItemSpaceCollection && item.AssetTier == model.AssetTierAsset
 	case model.FilterSources:
@@ -286,4 +500,79 @@ func (s *LibraryStore) matchesSidebarFilter(item model.AssetItem, filter model.S
 	default:
 		return true
 	}
+}
+func (s *LibraryStore) ensureGroupIndex() {
+	if s == nil || (s.groupIndexRev == s.searchRevision && s.groupKeyByID != nil && s.groupMembersIdx != nil && s.groupIndexByKey != nil) {
+		return
+	}
+	items := s.ReadItemsView()
+	keyByID, membersByKey, order := make(map[string]string, len(items)), make(map[string][]int, len(items)), make([]string, 0, len(items))
+	for idx, item := range items {
+		key := model.GroupKeyForItem(item)
+		if key == "" {
+			key = item.ID
+		}
+		if item.ID != "" {
+			keyByID[item.ID] = key
+		}
+		if _, seen := membersByKey[key]; !seen {
+			order = append(order, key)
+		}
+		membersByKey[key] = append(membersByKey[key], idx)
+	}
+	groups, indexByKey := make([]model.ItemGroup, len(order)), make(map[string]int, len(order))
+	for i, key := range order {
+		idxs := membersByKey[key]
+		if len(idxs) > 1 {
+			sort.SliceStable(idxs, func(a, b int) bool { return model.LessGroupMember(items[idxs[a]], items[idxs[b]]) })
+		}
+		members := make([]model.AssetItem, len(idxs))
+		for j, itemIdx := range idxs {
+			members[j] = items[itemIdx]
+		}
+		groups[i] = model.ItemGroup{Key: key, Members: members}
+		model.FinishGroup(&groups[i])
+		indexByKey[key] = i
+	}
+	s.groupKeyByID, s.groupMembersIdx, s.groupIndexByKey, s.groupedCache, s.groupIndexRev = keyByID, membersByKey, indexByKey, groups, s.searchRevision
+}
+func (s *LibraryStore) ReadGroupsView() []model.ItemGroup {
+	if s == nil {
+		return nil
+	}
+	s.ensureGroupIndex()
+	return s.groupedCache
+}
+func (s *LibraryStore) GroupMemberIDs(itemID string) []string {
+	if s == nil || itemID == "" {
+		return nil
+	}
+	s.ensureGroupIndex()
+	key, ok := s.groupKeyByID[itemID]
+	if !ok {
+		return nil
+	}
+	idxs := s.groupMembersIdx[key]
+	ids := make([]string, 0, len(idxs))
+	for _, idx := range idxs {
+		if idx >= 0 && idx < len(s.baseItems) {
+			ids = append(ids, s.baseItems[idx].ID)
+		}
+	}
+	return ids
+}
+func (s *LibraryStore) GroupForItem(itemID string) (model.ItemGroup, bool) {
+	if s == nil || itemID == "" {
+		return model.ItemGroup{}, false
+	}
+	s.ensureGroupIndex()
+	key, ok := s.groupKeyByID[itemID]
+	if !ok {
+		return model.ItemGroup{}, false
+	}
+	gi, ok := s.groupIndexByKey[key]
+	if !ok || gi < 0 || gi >= len(s.groupedCache) {
+		return model.ItemGroup{}, false
+	}
+	return s.groupedCache[gi], true
 }

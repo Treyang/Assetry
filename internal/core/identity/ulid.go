@@ -127,3 +127,5 @@ func ParseAssetURI(raw string) (string, string, error) {
 	}
 	return normLib, normItem, nil
 }
+
+const Scheme = "assetry"

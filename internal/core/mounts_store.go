@@ -115,8 +115,7 @@ FROM mounts WHERE state != 'removed' ORDER BY sort_order ASC, id ASC`)
 	return nil
 }
 func hasMountsTable(ctx context.Context, db *sqlite.DB) (bool, error) {
-	rows, err := db.Query(ctx, `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mounts' LIMIT 1`)
-	return err == nil && len(rows.Values) > 0, err
+	return dbTableExists(ctx, db, "mounts")
 }
 func (s *LibraryStore) activeMountRoots(excludeID int64) []string {
 	roots := make([]string, 0, len(s.mounts))
@@ -162,7 +161,7 @@ func (s *LibraryStore) AddMount(rawPath string, opts AddMountOptions) (model.Mou
 	}
 	now := s.nowFn()
 	nowMs := now.UnixMilli()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	res, err := s.db.Transaction(ctx, []sqlite.Statement{{
 		SQL: `INSERT INTO mounts (uid, kind, default_tier, template, capability, display_name, root_path, root_dev, root_inode, exclude_rules, state, sort_order, created_at, updated_at)
@@ -190,7 +189,7 @@ func (s *LibraryStore) updateMountField(mountUID, col, val, errAction string) er
 	if !ok {
 		return fmt.Errorf("找不到挂载文件夹: %s", mountUID)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if _, err := s.db.Execute(ctx, `UPDATE mounts SET `+col+` = ?, updated_at = ? WHERE id = ?`, val, s.nowFn().UnixMilli(), m.ID); err != nil {
 		return fmt.Errorf("%s失败: %w", errAction, err)
@@ -218,7 +217,7 @@ func (s *LibraryStore) UpdateMountDefaultTier(mountUID string, tier model.MountD
 	nowMs := s.nowFn().UnixMilli()
 	// 025 规格：修改挂载默认归属不再自动把既有条目升格为资产，仅更新挂载配置本身。
 	stmts := []sqlite.Statement{{SQL: `UPDATE mounts SET default_tier = ?, updated_at = ? WHERE id = ?`, Args: []any{string(tier), nowMs, m.ID}}}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if _, err := s.db.Transaction(ctx, stmts); err != nil {
 		return fmt.Errorf("更新文件夹归属失败: %w", err)
@@ -266,7 +265,7 @@ func (s *LibraryStore) RemoveMount(mountUID string) error {
 	}
 	s.rotateIngestRuntime()
 	nowMs := s.nowFn().UnixMilli()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if _, err := s.db.Transaction(ctx, []sqlite.Statement{{SQL: `DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE mount_id = ? AND deleted_at IS NULL)`, Args: []any{m.ID}}, {SQL: `UPDATE items SET deleted_at = ?, updated_at = ? WHERE mount_id = ? AND deleted_at IS NULL`, Args: []any{nowMs, nowMs, m.ID}}, {SQL: `UPDATE mounts SET state = 'removed', updated_at = ? WHERE id = ?`, Args: []any{nowMs, m.ID}}}); err != nil {
 		return fmt.Errorf("移除挂载文件夹失败: %w", err)
@@ -322,7 +321,7 @@ func (s *LibraryStore) RelocateMount(mountUID, newRawPath string) (model.Mount, 
 	if err != nil {
 		return model.Mount{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if err := s.verifyRelocateMountTarget(ctx, m, val); err != nil {
 		return model.Mount{}, err
@@ -807,9 +806,9 @@ type ExtCount struct {
 }
 
 func ExtCounts(items []model.AssetItem) []ExtCount {
-	counts := make(map[string]int)
-	for _, item := range items {
-		if ext := model.NormalizeExt(item.Ext); ext != "" {
+	counts := make(map[string]int, 16)
+	for i := range items {
+		if ext := model.NormalizeExt(items[i].Ext); ext != "" {
 			counts[ext]++
 		}
 	}

@@ -254,10 +254,6 @@ type (
 		MountUID string `json:"mountUid"`
 		NewPath  string `json:"newPath"`
 	}
-	UpdateMountCapabilityRequest struct {
-		MountUID   string `json:"mountUid"`
-		Capability string `json:"capability"`
-	}
 	CorruptStateDTO struct {
 		IsActive         bool   `json:"isActive"`
 		ErrorText        string `json:"errorText"`

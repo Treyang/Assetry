@@ -95,6 +95,19 @@ var assetKindToGroup = map[AssetKind]KindGroup{AssetKindImage: KindGroupImage, A
 
 func KindGroupOf(kind AssetKind) KindGroup { return mapOr(assetKindToGroup, kind, KindGroupOther) }
 func NormalizeExt(ext string) string {
+	if len(ext) >= 2 && ext[0] == '.' {
+		clean := true
+		for i := 1; i < len(ext); i++ {
+			c := ext[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+				clean = false
+				break
+			}
+		}
+		if clean {
+			return ext
+		}
+	}
 	s := strings.ToLower(strings.TrimSpace(ext))
 	if s == "" || strings.HasPrefix(s, ".") {
 		return s

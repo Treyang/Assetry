@@ -155,7 +155,7 @@ func (s *LibraryStore) NextThumbJob() (ThumbJob, bool, error) {
 		return ThumbJob{}, false, fmt.Errorf("尚未挂载资产库，无法领取缩略图任务")
 	}
 	loc := *s.CurrentLocation
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	candidateIDs, err := s.thumbCandidateIDs(ctx)
 	cancel()
 	if err != nil || len(candidateIDs) == 0 {
@@ -295,7 +295,7 @@ func (s *LibraryStore) ResetInterruptedThumb() error {
 	if err := s.requireDBWritable("重置缩略图队列"); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	res, err := s.db.Execute(ctx, `UPDATE items SET thumb_status = ? WHERE thumb_status = ?`, string(model.OCRStatusPending), string(model.OCRStatusProcessing))
 	if err != nil {
@@ -321,7 +321,7 @@ func (s *LibraryStore) RepairMissingThumbs() (int, error) {
 		return 0, nil
 	}
 	loc := *s.CurrentLocation
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	rows, err := s.db.Query(ctx, `SELECT id FROM items WHERE deleted_at IS NULL AND thumb_status = ?
 AND ((kind NOT IN (?, ?) AND rel_path IS NOT NULL AND rel_path <> '') OR (kind = ? AND IFNULL(external_meta,'') LIKE '%poster_url%'))
@@ -458,7 +458,7 @@ func (s *LibraryStore) setItemThumbStatus(id string, status model.OCRStatusKind)
 	if dbID <= 0 {
 		return fmt.Errorf("条目 id 无效，无法写入缩略图状态: %s", id)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if _, err := s.db.Execute(ctx, `UPDATE items SET thumb_status = ? WHERE id = ?`, string(status), dbID); err != nil {
 		return fmt.Errorf("写入缩略图状态失败: %w", err)
@@ -537,7 +537,7 @@ func (s *LibraryStore) dropThumbResultForDeletedItem(id string) error {
 	if s.IsLibraryReadOnly || dbID <= 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	_, err := s.db.Execute(ctx, `UPDATE items SET thumb_status = ? WHERE id = ? AND deleted_at IS NOT NULL AND thumb_status = ?`, string(model.OCRStatusPending), dbID, string(model.OCRStatusProcessing))
 	return err

@@ -428,28 +428,24 @@ defineExpose({fit,scaleBy,locate,zoom,snapshot,restore})
   </div>
 </template>
 <style scoped>
-.wood{position:relative;flex:1;min-width:0;overflow:clip;touch-action:none;cursor:grab;user-select:none}
-.wood:active{cursor:grabbing}
-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-button{position:absolute;top:0;left:0;opacity:0;flex-direction:column;gap:4px;transform-origin:top center;padding:0 4px 4px;color:var(--ds-foreground-secondary);border-radius:var(--ds-radius-xs)}
-button[data-id] span:not(.icon-svg){white-space:nowrap;max-width:156px;text-overflow:ellipsis;overflow:hidden;line-height:20px}
-button.inline{flex-direction:row;gap:6px}
-button[data-id].inline span:not(.icon-svg){max-width:84px}
-button[data-id] :deep(.icon-svg){opacity:.57}
-button[data-id] :deep(svg [stroke-width]){stroke-width:1.4}
-button[data-id]:is(:hover,:focus-visible,[aria-expanded=true],.chosen) :deep(.icon-svg){opacity:1;color:var(--ds-foreground-primary)}
-button[data-id]:hover{color:var(--ds-foreground-primary)}
-button.chosen,button.more{color:var(--ds-green-foreground)}
-button.chosen span:not(.icon-svg),button.hovered,.ghost,.root-target{background:var(--ds-green-tint);border-radius:var(--ds-radius-xs)}
-button.chosen span:not(.icon-svg){padding:0 8px}
-.ghost,.root-target{pointer-events:none;position:absolute;padding:8px 12px;color:var(--ds-green-foreground)}
-.root-target{left:4px;top:5%;height:90%;width:76px;display:grid;place-items:center}
-.page{opacity:1;left:auto;right:12px;padding:6px 10px;background:var(--ds-surface-secondary)}
-.sprout{width:52px;height:48px;border-radius:50%;transform-origin:center;cursor:pointer;padding:0}
-button[data-id]{cursor:pointer}
-@media(prefers-reduced-motion:no-preference){
-  html:not([data-motion-paused=true]) button[data-id] :deep(.icon-svg){transition:translate .28s ease-out,scale .24s ease-out,color .2s,opacity .18s}
-  html:not([data-motion-paused=true]) button[data-id]:hover :deep(.icon-svg){translate:0 -2px;scale:1.08}
-  html:not([data-motion-paused=true]) button[data-id]:active :deep(.icon-svg){translate:0 1px;scale:.94}
-}
+.wood { position:relative;flex:1;min-width:0;overflow:clip;touch-action:none;cursor:grab;user-select:none }
+.wood:active { cursor:grabbing }
+canvas { position:absolute;inset:0;width:100%;height:100%;pointer-events:none }
+button { position:absolute;top:0;left:0;opacity:0;flex-direction:column;gap:4px;transform-origin:top center;padding:0 4px 4px;color:var(--ds-foreground-secondary);border-radius:var(--ds-radius-xs) }
+button[data-id] span:not(.icon-svg) { white-space:nowrap;max-width:156px;text-overflow:ellipsis;overflow:hidden;line-height:20px }
+button.inline { flex-direction:row;gap:6px }
+button[data-id].inline span:not(.icon-svg) { max-width:84px }
+button[data-id] :deep(.icon-svg) { opacity:.57 }
+button[data-id] :deep(svg [stroke-width]) { stroke-width:1.4 }
+button[data-id]:is(:hover,:focus-visible,[aria-expanded=true],.chosen) :deep(.icon-svg) { opacity:1;color:var(--ds-foreground-primary) }
+button[data-id]:hover { color:var(--ds-foreground-primary) }
+button.chosen,button.more { color:var(--ds-green-foreground) }
+button.chosen span:not(.icon-svg),button.hovered,.ghost,.root-target { background:var(--ds-green-tint);border-radius:var(--ds-radius-xs) }
+button.chosen span:not(.icon-svg) { padding:0 8px }
+.ghost,.root-target { pointer-events:none;position:absolute;padding:8px 12px;color:var(--ds-green-foreground) }
+.root-target { left:4px;top:5%;height:90%;width:76px;display:grid;place-items:center }
+.page { opacity:1;left:auto;right:12px;padding:6px 10px;background:var(--ds-surface-secondary) }
+.sprout { width:52px;height:48px;border-radius:50%;transform-origin:center;cursor:pointer;padding:0 }
+button[data-id] { cursor:pointer }
+@media(prefers-reduced-motion:no-preference) { html:not([data-motion-paused=true]) button[data-id] :deep(.icon-svg) { transition:translate .28s ease-out,scale .24s ease-out,color .2s,opacity .18s }html:not([data-motion-paused=true]) button[data-id]:hover :deep(.icon-svg) { translate:0 -2px;scale:1.08 }html:not([data-motion-paused=true]) button[data-id]:active :deep(.icon-svg) { translate:0 1px;scale:.94 } }
 </style>

@@ -19,16 +19,13 @@ export function visibleRefreshWindow(loadedCount: number, anchorIndex: number, w
   const size = Math.min(MAX_PAGE_SIZE, Math.max(1, Math.floor(windowSize) || PAGE_SIZE))
   if (loaded <= size) return { offset: 0, limit: loaded }
   const idx = Math.max(0, Math.min(loaded - 1, Math.floor(anchorIndex) || 0))
-  const lead = Math.floor(size / 4)
-  const offset = Math.max(0, Math.min(loaded - size, idx - lead))
-  return { offset, limit: size }
+  return { offset: Math.max(0, Math.min(loaded - size, idx - (size >> 2))), limit: size }
 }
 
 export function appendDedup<T>(existing: readonly T[], incoming: readonly T[], keyOf: (item: T) => string): T[] {
   const seen = new Set<string>(), out: T[] = []
-  for (const list of [existing, incoming]) {
-    for (const item of list) { const k = keyOf(item); if (!seen.has(k)) { seen.add(k); out.push(item) } }
-  }
+  for (let i = 0; i < existing.length; i++) { const it = existing[i], k = keyOf(it); if (!seen.has(k)) { seen.add(k); out.push(it) } }
+  for (let i = 0; i < incoming.length; i++) { const it = incoming[i], k = keyOf(it); if (!seen.has(k)) { seen.add(k); out.push(it) } }
   return out
 }
 export const hasNextPage = (s: { nextOffset: number; loadingMore: boolean; loadedCount: number }) => s.nextOffset >= 0 && !s.loadingMore && s.loadedCount > 0

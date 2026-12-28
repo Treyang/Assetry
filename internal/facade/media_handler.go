@@ -16,21 +16,68 @@ import (
 	"strings"
 )
 
+var (
+	hdrNosniff     = []string{"nosniff"}
+	hdrCCShort     = []string{"private, max-age=60"}
+	hdrCCNoStore   = []string{"no-store"}
+	hdrCCImmutable = []string{"private, max-age=31536000, immutable"}
+	hdrCTWeb       = []string{"text/html; charset=utf-8"}
+	hdrCTSVG       = []string{"image/svg+xml; charset=utf-8"}
+	hdrCTPlain     = []string{"text/plain; charset=utf-8"}
+	hdrCSPWeb      = []string{"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob: assetry-media:; media-src data: blob: assetry-media:; font-src data: assetry-media:; connect-src 'none'; sandbox allow-scripts"}
+	hdrCSPSVG      = []string{"default-src 'none'; sandbox"}
+)
+
 type resolvedMedia struct {
-	target        string
-	allowedRoot   string
-	version       int64
-	thumbFallback bool
-	cached        *mediaCacheEntry
+	target, allowedRoot string
+	version             int64
+	thumbFallback       bool
+	cached              *mediaCacheEntry
 }
 
 func NewMediaHandler(s *Service) http.Handler { return http.HandlerFunc(s.serveMedia) }
-
+func hasNonEmptyQueryParam(rawQuery, key string) bool {
+	for rawQuery != "" {
+		part := rawQuery
+		if i := strings.IndexByte(rawQuery, '&'); i >= 0 {
+			part, rawQuery = rawQuery[:i], rawQuery[i+1:]
+		} else {
+			rawQuery = ""
+		}
+		if len(part) > len(key) && part[len(key)] == '=' && part[:len(key)] == key {
+			return strings.TrimSpace(part[len(key)+1:]) != ""
+		}
+	}
+	return false
+}
+func applyMediaSecurityHeaders(h http.Header, route string, isSVG, dangerous bool, ctHdr []string, contentType string) {
+	switch {
+	case route == "web":
+		h["Content-Type"], h["Content-Security-Policy"] = hdrCTWeb, hdrCSPWeb
+	case isSVG:
+		h["Content-Type"], h["Content-Security-Policy"] = hdrCTSVG, hdrCSPSVG
+	case dangerous:
+		h["Content-Type"] = hdrCTPlain
+	case len(ctHdr) > 0:
+		h["Content-Type"] = ctHdr
+	case contentType != "":
+		h["Content-Type"] = []string{contentType}
+	}
+}
 func serveMediaBytes(w http.ResponseWriter, r *http.Request, route, target string, e *mediaCacheEntry) {
-	setMediaSecurityHeaders(w, route, target, e.dangerous, e.contentType)
-	if r.Header.Get("Range") == "" && r.Header.Get("If-Modified-Since") == "" && r.Header.Get("If-None-Match") == "" {
-		w.Header().Set("Last-Modified", e.modTime.UTC().Format(http.TimeFormat))
-		w.Header().Set("Content-Length", strconv.Itoa(len(e.data)))
+	h := w.Header()
+	applyMediaSecurityHeaders(h, route, e.isSVG, e.dangerous, e.contentTyHdr, e.contentType)
+	if len(r.Header) == 0 || (r.Header.Get("Range") == "" && r.Header.Get("If-Modified-Since") == "" && r.Header.Get("If-None-Match") == "") {
+		if len(e.lastModHdr) > 0 {
+			h["Last-Modified"] = e.lastModHdr
+		} else {
+			h["Last-Modified"] = []string{e.modTime.UTC().Format(http.TimeFormat)}
+		}
+		if len(e.contentLen) > 0 {
+			h["Content-Length"] = e.contentLen
+		} else {
+			h["Content-Length"] = []string{strconv.Itoa(len(e.data))}
+		}
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
 			_, _ = w.Write(e.data)
@@ -39,7 +86,6 @@ func serveMediaBytes(w http.ResponseWriter, r *http.Request, route, target strin
 	}
 	http.ServeContent(w, r, filepath.Base(target), e.modTime, bytes.NewReader(e.data))
 }
-
 func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -51,7 +97,7 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 		writeMediaNotFound(w)
 		return
 	}
-	versioned := strings.TrimSpace(r.URL.Query().Get("v")) != "" || route == "snapshot"
+	versioned := route == "snapshot" || hasNonEmptyQueryParam(r.URL.RawQuery, "v")
 	res, err := s.resolveMediaLockFree(route, uid, versioned)
 	if err != nil {
 		if errors.Is(err, errMediaNotFound) {
@@ -61,14 +107,15 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	cc := "private, max-age=60"
+	h := w.Header()
 	if res.thumbFallback {
-		cc = "no-store"
+		h["Cache-Control"] = hdrCCNoStore
 	} else if versioned {
-		cc = "private, max-age=31536000, immutable"
+		h["Cache-Control"] = hdrCCImmutable
+	} else {
+		h["Cache-Control"] = hdrCCShort
 	}
-	w.Header().Set("Cache-Control", cc)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	h["X-Content-Type-Options"] = hdrNosniff
 	if res.cached != nil {
 		serveMediaBytes(w, r, route, res.target, res.cached)
 		return
@@ -90,18 +137,8 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 			if ct == "" {
 				ct = http.DetectContentType(data[:min(len(data), 512)])
 			}
-			e := &mediaCacheEntry{
-				dev:         dev,
-				ino:         ino,
-				size:        info.Size(),
-				mtimeNs:     info.ModTime().UnixNano(),
-				modTime:     info.ModTime(),
-				contentType: ct,
-				dangerous:   isDangerousWebBytes(res.target, data),
-				data:        data,
-				version:     res.version,
-				allowedRoot: res.allowedRoot,
-			}
+			e := &mediaCacheEntry{dev: dev, ino: ino, size: info.Size(), mtimeNs: info.ModTime().UnixNano(), modTime: info.ModTime(), contentType: ct, dangerous: isDangerousWebBytes(res.target, data), data: data, version: res.version, allowedRoot: res.allowedRoot}
+			e.prepareHeaders(res.target)
 			s.mediaCache.put(res.target, e)
 			serveMediaBytes(w, r, route, res.target, e)
 			return
@@ -115,25 +152,9 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 		_, _ = f.Seek(0, io.SeekStart)
 		headSlice = head[:n]
 	}
-	setMediaSecurityHeaders(w, route, res.target, isDangerousWebBytes(res.target, headSlice), "")
+	applyMediaSecurityHeaders(h, route, strings.EqualFold(filepath.Ext(res.target), ".svg"), isDangerousWebBytes(res.target, headSlice), nil, "")
 	http.ServeContent(w, r, filepath.Base(res.target), info.ModTime(), f)
 }
-
-func setMediaSecurityHeaders(w http.ResponseWriter, route, target string, dangerous bool, contentType string) {
-	switch {
-	case route == "web":
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob: assetry-media:; media-src data: blob: assetry-media:; font-src data: assetry-media:; connect-src 'none'; sandbox allow-scripts")
-	case strings.EqualFold(filepath.Ext(target), ".svg"):
-		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
-	case dangerous:
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	case contentType != "":
-		w.Header().Set("Content-Type", contentType)
-	}
-}
-
 func isDangerousWebBytes(target string, data []byte) bool {
 	switch strings.ToLower(filepath.Ext(target)) {
 	case ".html", ".htm", ".xhtml", ".svg", ".js", ".mjs", ".xml":
@@ -146,7 +167,6 @@ func isDangerousWebBytes(target string, data []byte) bool {
 	}
 	return false
 }
-
 func parseMediaPath(r *http.Request) (route, uid string, ok bool) {
 	if r.URL == nil {
 		return "", "", false
@@ -162,10 +182,9 @@ func parseMediaPath(r *http.Request) (route, uid string, ok bool) {
 		return "", "", false
 	}
 	route = strings.ToLower(route)
-	ok = (route == "item" || route == "thumb" || route == "web" || route == "snapshot") && uid != "" && uid != "." && uid != ".." && !strings.ContainsAny(uid, `/\`)
+	ok = (route == "item" || route == "thumb" || route == "web" || route == "snapshot") && uid != "" && uid != "." && uid != ".." && strings.IndexByte(uid, '/') < 0 && strings.IndexByte(uid, 92) < 0
 	return route, uid, ok
 }
-
 func (s *Service) resolveMediaLockFree(route, rawUID string, versioned bool) (resolvedMedia, error) {
 	if s.store == nil {
 		return resolvedMedia{}, errMediaNotFound
@@ -188,11 +207,8 @@ func (s *Service) resolveMediaLockFree(route, rawUID string, versioned bool) (re
 		}
 		return resolvedMedia{target: target, allowedRoot: root, version: 1}, nil
 	}
-	if snap == nil || !snap.HubMode {
-		return resolvedMedia{}, errMediaNotFound
-	}
 	canonical, ok := identity.ParseULID(rawUID)
-	if !ok {
+	if snap == nil || !snap.HubMode || !ok {
 		return resolvedMedia{}, errMediaNotFound
 	}
 	entry, exists := snap.ByUID[canonical]
@@ -210,36 +226,20 @@ func (s *Service) resolveMediaLockFree(route, rawUID string, versioned bool) (re
 		if entry.ThumbPath != "" && snap.ThumbsReal != "" {
 			if versioned && entry.Version > 0 {
 				if cached, hit := s.mediaCache.getByVersion(entry.ThumbPath, entry.Version, snap.ThumbsReal); hit {
-					return resolvedMedia{
-						target:      entry.ThumbPath,
-						allowedRoot: snap.ThumbsReal,
-						version:     entry.Version,
-						cached:      cached,
-					}, nil
+					return resolvedMedia{target: entry.ThumbPath, allowedRoot: snap.ThumbsReal, version: entry.Version, cached: cached}, nil
 				}
 			}
 			if info, err := os.Lstat(entry.ThumbPath); err == nil && info.Mode().IsRegular() {
 				if cached, hit := s.mediaCache.getVerified(entry.ThumbPath, info); hit {
-					return resolvedMedia{
-						target:      entry.ThumbPath,
-						allowedRoot: snap.ThumbsReal,
-						version:     entry.Version,
-						cached:      cached,
-					}, nil
+					return resolvedMedia{target: entry.ThumbPath, allowedRoot: snap.ThumbsReal, version: entry.Version, cached: cached}, nil
 				}
 				if s.mediaCache.withinRootCached(snap.ThumbsReal, entry.ThumbPath, info) {
-					return resolvedMedia{
-						target:      entry.ThumbPath,
-						allowedRoot: snap.ThumbsReal,
-						version:     entry.Version,
-					}, nil
+					return resolvedMedia{target: entry.ThumbPath, allowedRoot: snap.ThumbsReal, version: entry.Version}, nil
 				}
 			}
 		}
-		// 缩略图尚未就绪时，仅对极小原图（<= 256 KiB）回退原图；大原图直接 404，避免 WebView 解码数 MB 原图。
 		if entry.Kind == model.AssetKindImage {
-			res, err := s.verifyMediaEntryFileCached(snap, entry, false, thumbFallbackMaxOrigBytes)
-			if err == nil {
+			if res, err := s.verifyMediaEntryFileCached(snap, entry, false, thumbFallbackMaxOrigBytes); err == nil {
 				res.thumbFallback = true
 				return res, nil
 			}
@@ -247,7 +247,6 @@ func (s *Service) resolveMediaLockFree(route, rawUID string, versioned bool) (re
 	}
 	return resolvedMedia{}, errMediaNotFound
 }
-
 func allowedRootForEntry(snap *core.MediaSnapshot, entry core.MediaEntry) string {
 	if entry.MountRealRoot != "" {
 		return entry.MountRealRoot
@@ -257,7 +256,6 @@ func allowedRootForEntry(snap *core.MediaSnapshot, entry core.MediaEntry) string
 	}
 	return ""
 }
-
 func (s *Service) verifyMediaEntryFileCached(snap *core.MediaSnapshot, entry core.MediaEntry, versioned bool, maxBytes int64) (resolvedMedia, error) {
 	absPath := entry.LocalFilePath
 	if absPath == "" {
@@ -266,46 +264,24 @@ func (s *Service) verifyMediaEntryFileCached(snap *core.MediaSnapshot, entry cor
 	primaryRoot := allowedRootForEntry(snap, entry)
 	if versioned && maxBytes == 0 && entry.Version > 0 && primaryRoot != "" {
 		if cached, hit := s.mediaCache.getByVersion(absPath, entry.Version, primaryRoot); hit {
-			return resolvedMedia{
-				target:      absPath,
-				allowedRoot: primaryRoot,
-				version:     entry.Version,
-				cached:      cached,
-			}, nil
+			return resolvedMedia{target: absPath, allowedRoot: primaryRoot, version: entry.Version, cached: cached}, nil
 		}
 	}
 	info, err := os.Lstat(absPath)
-	if err != nil || !info.Mode().IsRegular() {
-		return resolvedMedia{}, errMediaNotFound
-	}
-	if maxBytes > 0 && info.Size() > maxBytes {
+	if err != nil || !info.Mode().IsRegular() || (maxBytes > 0 && info.Size() > maxBytes) {
 		return resolvedMedia{}, errMediaNotFound
 	}
 	if cached, hit := s.mediaCache.getVerified(absPath, info); hit {
-		return resolvedMedia{
-			target:      absPath,
-			allowedRoot: primaryRoot,
-			version:     entry.Version,
-			cached:      cached,
-		}, nil
+		return resolvedMedia{target: absPath, allowedRoot: primaryRoot, version: entry.Version, cached: cached}, nil
 	}
 	if entry.MountRealRoot != "" && s.mediaCache.withinRootCached(entry.MountRealRoot, absPath, info) {
-		return resolvedMedia{
-			target:      absPath,
-			allowedRoot: entry.MountRealRoot,
-			version:     entry.Version,
-		}, nil
+		return resolvedMedia{target: absPath, allowedRoot: entry.MountRealRoot, version: entry.Version}, nil
 	}
 	if entry.Storage == "managed" && snap.HubRealDir != "" && s.mediaCache.withinRootCached(snap.HubRealDir, absPath, info) {
-		return resolvedMedia{
-			target:      absPath,
-			allowedRoot: snap.HubRealDir,
-			version:     entry.Version,
-		}, nil
+		return resolvedMedia{target: absPath, allowedRoot: snap.HubRealDir, version: entry.Version}, nil
 	}
 	return resolvedMedia{}, errMediaNotFound
 }
-
 func targetWithinResolvedRoot(resolvedRoot, target string) bool {
 	if resolvedRoot == "" || strings.TrimSpace(target) == "" {
 		return false
@@ -317,19 +293,16 @@ func targetWithinResolvedRoot(resolvedRoot, target string) bool {
 	rel, err := filepath.Rel(resolvedRoot, filepath.Clean(realTarget))
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
-
 func regularFileWithin(root, target string) bool {
 	info, err := os.Lstat(target)
 	return err == nil && info.Mode().IsRegular() && pathWithinRoot(root, target)
 }
-
 func pathWithinRoot(root, target string) bool {
 	within, err := libfs.RealPathWithin(root, target)
 	return strings.TrimSpace(root) != "" && strings.TrimSpace(target) != "" && err == nil && within
 }
-
 func writeMediaNotFound(w http.ResponseWriter) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	h := w.Header()
+	h["Cache-Control"], h["X-Content-Type-Options"] = hdrCCNoStore, hdrNosniff
 	http.Error(w, "媒体资源不存在", http.StatusNotFound)
 }

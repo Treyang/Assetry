@@ -531,7 +531,7 @@ func (s *LibraryStore) rollbackSavedAssetRows(uids []string) error {
 	if s == nil || s.db == nil || len(uids) == 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	stmts := make([]sqlite.Statement, 0, len(uids)*5+1)
 	for _, uid := range uids {
@@ -548,7 +548,7 @@ func (s *LibraryStore) savedAssetUIDsMap() (map[string][]string, error) {
 	if exists, err := collectionTableExists(s.db, "item_relations"); err != nil || !exists {
 		return map[string][]string{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	rows, err := s.db.Query(ctx, `SELECT r.to_uid, r.from_uid FROM item_relations r JOIN items i ON i.uid = r.from_uid AND i.deleted_at IS NULL WHERE r.kind = ? ORDER BY r.created_at ASC, r.from_uid ASC`, string(model.RelationSavedFrom))
 	if err != nil {
@@ -764,7 +764,7 @@ func (s *LibraryStore) exportItemRelations() ([]model.ItemRelation, error) {
 	if exists, err := collectionTableExists(s.db, "item_relations"); err != nil || !exists {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	rows, err := s.db.Query(ctx, `SELECT from_uid, to_uid, kind, created_at FROM item_relations ORDER BY created_at ASC, from_uid ASC, to_uid ASC`)
 	if err != nil {

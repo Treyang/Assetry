@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -465,4 +466,126 @@ func sanitizeClientName(raw string) string {
 		name = string(r[:MaxClientNameRunes])
 	}
 	return cmp.Or(name, "浏览器扩展")
+}
+
+type CallPhase int
+
+const (
+	PhaseMainThread CallPhase = iota
+	PhaseStorage
+)
+
+type Call struct {
+	mu                sync.Mutex
+	started, canceled bool
+	phase             CallPhase
+}
+
+func NewCall() *Call                 { return &Call{} }
+func (c *Call) SetPhase(p CallPhase) { c.mu.Lock(); c.phase = p; c.mu.Unlock() }
+func (c *Call) Phase() CallPhase     { c.mu.Lock(); defer c.mu.Unlock(); return c.phase }
+func (c *Call) Canceled() bool       { c.mu.Lock(); defer c.mu.Unlock(); return c.canceled }
+func (c *Call) Started() bool        { c.mu.Lock(); defer c.mu.Unlock(); return c.started }
+func (c *Call) Guard(fn func()) {
+	if c.MarkStarted() {
+		fn()
+	}
+}
+func (c *Call) MarkStarted() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.canceled {
+		return false
+	}
+	c.started = true
+	return true
+}
+func (c *Call) Cancel() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.started {
+		return false
+	}
+	c.canceled = true
+	return true
+}
+
+type runtimePortFile struct {
+	Port      int    `json:"port"`
+	PID       int    `json:"pid"`
+	StartedAt string `json:"started_at"`
+}
+
+func DefaultRuntimePortPath() (string, error) { return defaultBridgeConfigPath("bridge-runtime.json") }
+func writeRuntimePort(path string, port int, now time.Time) error {
+	if path == "" {
+		return nil
+	}
+	return writeConfigJSONAtomic(path, ".bridge-runtime-*.tmp", "运行时端口文件", runtimePortFile{Port: port, PID: os.Getpid(), StartedAt: now.Format(time.RFC3339)})
+}
+func removeRuntimePortIfOwned(path string) error {
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("读取运行时端口文件失败: %w", err)
+	}
+	var file runtimePortFile
+	if json.Unmarshal(data, &file) != nil || file.PID != os.Getpid() {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("删除运行时端口文件失败: %w", err)
+	}
+	return nil
+}
+
+type rateLimiter struct {
+	window time.Duration
+	limit  int
+	mu     sync.Mutex
+	events map[string][]time.Time
+}
+
+func newRateLimiter(limit int, window time.Duration) *rateLimiter {
+	if limit <= 0 {
+		limit = DefaultRateLimitFailures
+	}
+	if window <= 0 {
+		window = DefaultRateLimitWindow
+	}
+	return &rateLimiter{window: window, limit: limit, events: make(map[string][]time.Time)}
+}
+func (l *rateLimiter) allow(key string, now time.Time) (bool, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ev := l.pruneLocked(key, now)
+	if len(ev) < l.limit {
+		return true, 0
+	}
+	return false, max(time.Second, ev[0].Add(l.window).Sub(now))
+}
+func (l *rateLimiter) record(key string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.events[key] = append(l.pruneLocked(key, now), now)
+}
+func (l *rateLimiter) pruneLocked(key string, now time.Time) []time.Time {
+	ev, cut, keep := l.events[key], now.Add(-l.window), 0
+	for keep < len(ev) && !ev[keep].After(cut) {
+		keep++
+	}
+	if keep > 0 {
+		ev = append([]time.Time(nil), ev[keep:]...)
+		if len(ev) == 0 {
+			delete(l.events, key)
+		} else {
+			l.events[key] = ev
+		}
+	}
+	return ev
 }

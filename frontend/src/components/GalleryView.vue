@@ -67,14 +67,17 @@ function getCardVM(group: ItemGroupDTO): CardVM {
   const cached = cardVmCache.get(group); if (cached) return cached
   const c = group.cover, isFont = isFontExt(c.ext), isEpub = isEpubExt(c.ext), isTextPreview = (c.kind === 'text' || c.kind === 'code') && Boolean(c.previewText), raw = cardThumbnailUrl(c)
   const thumbUrl = isTextPreview || isFont || isEpub || c.kind === 'archive' ? '' : raw
-  let blurUrl = ''; const hash = c.blurhash?.trim()
-  if (hash && isValidBlurHash(hash)) { try { blurUrl = blurHashToDataUrl(hash) } catch { blurUrl = '' } }
+  const hash = c.blurhash?.trim() || ''
   const title = group.displayTitle || c.title || '', kindLabel = kindDisplayLabel(c.kind, c.ext)
-  const tagsLabel = group.tags.length ? group.tags.slice(0, 2).map((t) => `#${t}`).join(' ') : ''
+  const tagsLabel = group.tags.length ? group.tags.slice(0, 2).map((t) => '#' + t).join(' ') : ''
+  let blurCached: string | null = null, timeCached: string | null = null
   const vm: CardVM = {
     id: c.id, key: group.key || c.id, aspectRatio: isTextPreview ? 1 : c.aspectRatio > 0 ? c.aspectRatio : c.pixelWidth > 0 && c.pixelHeight > 0 ? c.pixelWidth / c.pixelHeight : 4 / 3,
-    hasMedia: Boolean(raw) || c.kind === 'image' || Boolean(blurUrl), group, thumbUrl, blurUrl, title, displayTitle: title || '未命名条目', foot: tagsLabel || kindLabel,
-    listMeta: `${kindLabel} · ${tagsLabel}`, timeLabel: formatTimeShort(c.updatedAt || c.createdAt), baseColor: c.dominantColors?.[0] || '',
+    hasMedia: Boolean(raw) || c.kind === 'image' || Boolean(hash), group, thumbUrl,
+    get blurUrl() { if (blurCached === null) { blurCached = hash && isValidBlurHash(hash) ? (() => { try { return blurHashToDataUrl(hash) } catch { return '' } })() : '' } return blurCached },
+    title, displayTitle: title || '未命名条目', foot: tagsLabel || kindLabel, listMeta: kindLabel + ' · ' + tagsLabel,
+    get timeLabel() { if (timeCached === null) timeCached = formatTimeShort(c.updatedAt || c.createdAt); return timeCached },
+    baseColor: c.dominantColors?.[0] || '',
     hoverVideoUrl: group.hoverVideoUrl || (c.kind === 'video' ? c.mediaUrl : ''), isFont, isEpub, placeholderIcon: kindPlaceholderIcon(c.kind, c.ext),
     docChip: (c.ext || kindLabel).toUpperCase(), kindLabel,
     needsThumb: !c.missing && !isTextPreview && c.kind !== 'note' && !isFont && !isEpub && c.kind !== 'archive' && (!c.thumbUrl || (c.kind === 'image' && !hash)),

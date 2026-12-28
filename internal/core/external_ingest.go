@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 func (s *LibraryStore) BridgeStatus() (model.BridgeLibraryStatus, string) {
@@ -250,7 +249,7 @@ func (s *LibraryStore) ExistingXBookmarkTweetIDs(tweetIDs []string) ([]string, e
 	if len(ids) == 0 {
 		return []string{}, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	existing := make(map[string]bool, len(ids))
 	rows, err := s.queryExternalRows(ctx, model.ExternalSourceXBookmark, ids)
@@ -324,7 +323,7 @@ func (s *LibraryStore) ExistingExternalIDs(source string, externalIDs []string) 
 	if len(ids) == 0 {
 		return []string{}, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	rows, err := s.queryExternalRows(ctx, cleanSource, ids)
 	if err != nil {
@@ -487,7 +486,7 @@ type existingExternalItem struct {
 }
 
 func (s *LibraryStore) findExternalItem(source, externalID string) (existingExternalItem, bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	rows, err := s.db.Query(ctx, `SELECT id, deleted_at FROM items WHERE external_source = ? AND external_id = ? ORDER BY (deleted_at IS NOT NULL) ASC, id ASC LIMIT 1`, source, externalID)
 	if err != nil {
@@ -513,7 +512,7 @@ func (s *LibraryStore) findExternalItem(source, externalID string) (existingExte
 	return found, true, nil
 }
 func (s *LibraryStore) appendExternalTags(itemID int64, tags []string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	ftsRows, err := s.db.Query(ctx, `SELECT COALESCE(body, '') FROM items_fts WHERE rowid = ?`, itemID)
 	if err != nil {

@@ -77,7 +77,6 @@ func sanitizeWorkbenchFileStem(raw string) string {
 	}
 	return model.TruncateRunes(strings.Trim(b.String(), " ._"), 120)
 }
-
 func markdownFileNameFor(title string) (string, string) {
 	cleaned := firstNonEmpty(sanitizeWorkbenchFileStem(title), "未命名笔记")
 	if strings.EqualFold(filepath.Ext(cleaned), ".md") {
@@ -86,7 +85,6 @@ func markdownFileNameFor(title string) (string, string) {
 	}
 	return cleaned + ".md", cleaned
 }
-
 func editableBodyForKind(kind model.AssetKind, absPath string) (string, error) {
 	if !model.IsSearchableTextKind(kind) {
 		return "", nil
@@ -139,7 +137,7 @@ func (s *LibraryStore) indexNewMountFile(mountID int64, relPath, absPath, explic
 	}
 	item := ingest.BuildFileItemForKind(absPath, ext, kind, title, info.Size(), now)
 	item.UID, item.Storage, item.RelativePath, item.MountID, item.Space, item.AssetTier, item.TierLocked, item.Sha256, item.SizeBytes = identity.NewULID(now), "in_place", relPath, mountID, model.ItemSpaceMount, tier, tierLocked, sha, info.Size()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	saved, err := s.newDBStore().insertItem(ctx, ingest.ItemRecord{Item: item, Storage: "in_place", RelPath: relPath, Name: title, Ext: ext, Size: info.Size(), Mtime: info.ModTime().UnixMilli(), Sha256: sha, SourcePath: absPath, Body: body})
 	if err != nil {
@@ -150,7 +148,6 @@ func (s *LibraryStore) indexNewMountFile(mountID int64, relPath, absPath, explic
 	}
 	return saved, nil
 }
-
 func (s *LibraryStore) createAuthoredFile(spec authoredFileSpec) (model.AssetItem, error) {
 	sources := make([]model.AssetItem, 0, len(spec.sourceUIDs))
 	for _, uid := range spec.sourceUIDs {
@@ -178,7 +175,7 @@ func (s *LibraryStore) createAuthoredFile(spec authoredFileSpec) (model.AssetIte
 	}
 	for _, src := range sources {
 		if err := s.AddItemRelation(inserted.UID, src.UID, model.RelationDerivedFrom); err != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := dbCtx()
 			rbErr := s.rollbackAuthoredFile(ctx, s.newDBStore(), inserted, absPath)
 			cancel()
 			if rbErr != nil {
@@ -198,7 +195,6 @@ func (s *LibraryStore) createAuthoredFile(spec authoredFileSpec) (model.AssetIte
 	s.invalidateSearchCache()
 	return saved, nil
 }
-
 func (s *LibraryStore) rollbackAuthoredFile(ctx context.Context, ds *dbStore, inserted model.AssetItem, absPath string) error {
 	var errs []string
 	if id := itemDBID(inserted); id > 0 {
@@ -220,7 +216,6 @@ func (s *LibraryStore) rollbackAuthoredFile(ctx context.Context, ds *dbStore, in
 	}
 	return nil
 }
-
 func (s *LibraryStore) CreateMountMarkdown(mountUID, relDir, title, initialContent string, sourceUIDs []string) (model.AssetItem, error) {
 	m, err := s.workbenchMountWritable(mountUID)
 	if err != nil {
@@ -232,7 +227,6 @@ func (s *LibraryStore) CreateMountMarkdown(mountUID, relDir, title, initialConte
 	}
 	return s.createAuthoredFile(authoredFileSpec{m, relDir, fileName, stem, initialContent, sourceUIDs, false})
 }
-
 func (s *LibraryStore) OpenOrCreateJournalToday(mountUID string, now time.Time) (model.AssetItem, bool, error) {
 	m, ok := s.MountByUID(mountUID)
 	if !ok || m.State == model.MountStateRemoved {
@@ -268,7 +262,6 @@ func (s *LibraryStore) OpenOrCreateJournalToday(mountUID string, now time.Time) 
 	created, err := s.createAuthoredFile(authoredFileSpec{writable, dirRel, fileName, title, fmt.Sprintf("# %s\n\n", title), nil, true})
 	return created, err == nil, err
 }
-
 func (s *LibraryStore) CreateNoteFromSource(sourceItemID, targetMountUID, title, initialContent string) (model.AssetItem, error) {
 	source, ok := s.ItemByID(sourceItemID)
 	if !ok {
@@ -295,7 +288,6 @@ func (s *LibraryStore) CreateNoteFromSource(sourceItemID, targetMountUID, title,
 	}
 	return s.CreateMountMarkdown(targetUID, "", noteTitle, initialContent, []string{source.UID})
 }
-
 func (s *LibraryStore) ReadEditableTextItem(itemID string) (libfs.TextFileSnapshot, error) {
 	item, ok := s.ItemByID(itemID)
 	if !ok {
@@ -310,7 +302,6 @@ func (s *LibraryStore) ReadEditableTextItem(itemID string) (libfs.TextFileSnapsh
 	}
 	return libfs.ReadEditableTextFile(root, item.RelativePath)
 }
-
 func (s *LibraryStore) SaveEditableTextItem(itemID, content string, expected libfs.TextFileSnapshot) (model.AssetItem, libfs.TextFileSnapshot, error) {
 	item, ok := s.ItemByID(itemID)
 	if !ok {
@@ -336,7 +327,6 @@ func (s *LibraryStore) SaveEditableTextItem(itemID, content string, expected lib
 	}
 	return updated, snap, nil
 }
-
 func (s *LibraryStore) SaveEditableTextItemAsCopy(itemID, content string) (model.AssetItem, libfs.TextFileSnapshot, error) {
 	item, ok := s.ItemByID(itemID)
 	if !ok {
@@ -373,7 +363,6 @@ func (s *LibraryStore) SaveEditableTextItemAsCopy(itemID, content string) (model
 	s.invalidateSearchCache()
 	return loaded, snap, nil
 }
-
 func (s *LibraryStore) persistEditedTextItem(item model.AssetItem, relPath string, snap libfs.TextFileSnapshot, tier model.AssetTier, tierLocked bool) error {
 	id := itemDBID(item)
 	if id <= 0 {
@@ -390,7 +379,7 @@ func (s *LibraryStore) persistEditedTextItem(item model.AssetItem, relPath strin
 	if snap.Size > libfs.MaxEditableTextBytes {
 		body = model.TruncateUTF8Bytes([]byte(body), 256*1024)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	ds := s.newDBStore()
 	ocr, err := ds.reconcileOCRState(ctx, id)
@@ -414,7 +403,6 @@ func (s *LibraryStore) persistEditedTextItem(item model.AssetItem, relPath strin
 	s.invalidateSearchCache()
 	return nil
 }
-
 func (s *LibraryStore) RenameMountItem(itemID, newFileName string) (model.AssetItem, error) {
 	item, ok := s.ItemByID(itemID)
 	if !ok {
@@ -444,7 +432,6 @@ func (s *LibraryStore) RenameMountItem(itemID, newFileName string) (model.AssetI
 	}
 	return updated, nil
 }
-
 func (s *LibraryStore) persistRenamedItem(item model.AssetItem, newRelPath, newAbsPath string) error {
 	id := itemDBID(item)
 	if id <= 0 {
@@ -465,7 +452,7 @@ func (s *LibraryStore) persistRenamedItem(item model.AssetItem, newRelPath, newA
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	ds := s.newDBStore()
 	ocr, err := ds.reconcileOCRState(ctx, id)
@@ -487,7 +474,6 @@ func (s *LibraryStore) persistRenamedItem(item model.AssetItem, newRelPath, newA
 	s.invalidateSearchCache()
 	return nil
 }
-
 func (s *LibraryStore) CreateMountSubdir(mountUID, parentRelDir, dirName string) (string, error) {
 	m, err := s.workbenchMountWritable(mountUID)
 	if err != nil {
@@ -495,14 +481,12 @@ func (s *LibraryStore) CreateMountSubdir(mountUID, parentRelDir, dirName string)
 	}
 	return libfs.CreateSubdirInMount(m.RootPath, parentRelDir, dirName)
 }
-
 func nullableTier(tier model.AssetTier) any {
 	if tier == model.AssetTierAsset || tier == model.AssetTierSource {
 		return string(tier)
 	}
 	return nil
 }
-
 func boolToInt(v bool) int {
 	if v {
 		return 1

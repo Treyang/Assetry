@@ -5,7 +5,6 @@ import (
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"assetry/internal/core/schema"
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,7 +49,7 @@ func (s *LibraryStore) RelinkMissingFile(id, newPath string) bool {
 		inode = int64(ino)
 	}
 	now := s.nowFn()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if _, dbErr := s.db.Execute(ctx, `UPDATE items SET rel_path = ?, size = ?, mtime = ?, inode = ?, missing = 0, pixel_w = ?, pixel_h = ?, updated_at = ? WHERE id = ?`, schema.NullableString(relPath), info.Size(), info.ModTime().UnixMilli(), inode, width, height, now.UnixMilli(), dbID); dbErr != nil {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("持久化重连文件失败：%v", dbErr))
@@ -249,7 +248,7 @@ func (s *LibraryStore) deleteItemAt(idx int, req deleteRequest) deleteResult {
 		}
 	}
 	if s.db != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := dbCtx()
 		err := (&dbStore{db: s.db}).softDeleteItem(ctx, item.ID, trashPath, nowMs)
 		cancel()
 		if err != nil {
@@ -427,7 +426,7 @@ func (s *LibraryStore) restoreDeletedSnapshot(snap *deletedSnapshot) (*model.Ass
 	}
 	restored.UpdatedAt = time.UnixMilli(restoredAtMs)
 	if s.db != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := dbCtx()
 		ds := &dbStore{db: s.db}
 		err := ds.restoreItem(ctx, restored, restored.RelativePath, restoredAtMs)
 		cancel()
@@ -449,7 +448,7 @@ func (s *LibraryStore) rollbackRestoredFile(ds *dbStore, snap *deletedSnapshot, 
 		return fmt.Sprintf("；文件回滚也失败: %v（文件当前在: %s）", moveErr, restored.LocalFilePath)
 	}
 	snap.trashPath = newTrashPath
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	dbErr := ds.updateTrashPath(ctx, snap.item.ID, newTrashPath)
 	cancel()
 	if newTrashPath == "" {

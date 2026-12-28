@@ -53,7 +53,6 @@ func clonePlatformSpec(s PlatformSpec) PlatformSpec {
 	s.Hosts = append([]string(nil), s.Hosts...)
 	return s
 }
-
 func BuiltinPlatformCatalog() []BuiltinPlatformOption {
 	out := make([]BuiltinPlatformOption, len(builtinCatalog))
 	for i, item := range builtinCatalog {
@@ -112,18 +111,15 @@ func SetActivePlatforms(specs []PlatformSpec) {
 	}
 	customActiveSpecs.Store(&cleaned)
 }
-
 func ResetActivePlatforms() {
 	customActiveSpecs.Store(nil)
 }
-
 func activePlatformSpecs() []PlatformSpec {
 	if p := customActiveSpecs.Load(); p != nil {
 		return *p
 	}
 	return defaultPlatformSpecs
 }
-
 func AllPlatforms() []PlatformSpec {
 	src := activePlatformSpecs()
 	out := make([]PlatformSpec, len(src))
@@ -132,7 +128,6 @@ func AllPlatforms() []PlatformSpec {
 	}
 	return out
 }
-
 func PlatformInfo(id string) (PlatformSpec, bool) {
 	target := strings.TrimSpace(id)
 	for _, s := range activePlatformSpecs() {
@@ -142,7 +137,6 @@ func PlatformInfo(id string) (PlatformSpec, bool) {
 	}
 	return PlatformSpec{}, false
 }
-
 func PlatformForURL(rawURL string) string {
 	host := urlHostname(rawURL)
 	if host == "" {
@@ -157,7 +151,6 @@ func PlatformForURL(rawURL string) string {
 	}
 	return ""
 }
-
 func urlHostname(rawURL string) string {
 	t := strings.TrimSpace(rawURL)
 	if t == "" || strings.ContainsAny(t, " \t\r\n") {
@@ -172,7 +165,6 @@ func urlHostname(rawURL string) string {
 	}
 	return ""
 }
-
 func PlatformForItem(item AssetItem) string {
 	if item.ExternalSource == ExternalSourceXBookmark {
 		if _, ok := PlatformInfo(PlatformX); ok {
@@ -187,7 +179,6 @@ func PlatformForItem(item AssetItem) string {
 	}
 	return PlatformForURL(item.SourceURL)
 }
-
 func IsCollectionItem(item AssetItem) bool { return PlatformForItem(item) != "" }
 
 func PlatformForGroup(g ItemGroup) string {
@@ -201,7 +192,6 @@ func PlatformForGroup(g ItemGroup) string {
 	}
 	return ""
 }
-
 func IsCollectionGroup(g ItemGroup) bool { return PlatformForGroup(g) != "" }
 
 func PlatformCounts(items []AssetItem) []PlatformCount {
@@ -214,7 +204,6 @@ func PlatformCounts(items []AssetItem) []PlatformCount {
 	}
 	return platformCountsFromMap(specs, c)
 }
-
 func GroupPlatformCounts(groups []ItemGroup) []PlatformCount {
 	specs := activePlatformSpecs()
 	c := make(map[string]int, len(specs))
@@ -225,7 +214,6 @@ func GroupPlatformCounts(groups []ItemGroup) []PlatformCount {
 	}
 	return platformCountsFromMap(specs, c)
 }
-
 func platformCountsFromMap(specs []PlatformSpec, c map[string]int) []PlatformCount {
 	out := make([]PlatformCount, 0, len(c))
 	for _, s := range specs {

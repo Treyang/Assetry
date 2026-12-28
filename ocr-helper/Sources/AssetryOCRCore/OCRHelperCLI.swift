@@ -15,31 +15,33 @@ public enum OCRHelperCLI {
         guard arguments.isEmpty else { emit(OCRResponse(status: "error", error: "不支持的命令行参数：\(arguments.joined(separator: " "))；\(usageMessage)"), to: output); return 2 }
         let data = input.readDataToEndOfFile()
         guard !data.isEmpty else { emit(OCRResponse(status: "error", error: "stdin 没有收到请求 JSON；\(usageMessage)"), to: output); return 2 }
-        guard let req = try? JSONDecoder().decode(OCRRequest.self, from: data) else { emit(OCRResponse(status: "error", error: "stdin 请求不是合法的 OCRRequest JSON"), to: output); return 2 }
-        let (resp, code) = dispatch(req); emit(resp, to: output); return code
+        guard let req = try? sharedDecoder.decode(OCRRequest.self, from: data) else { emit(OCRResponse(status: "error", error: "stdin 请求不是合法的 OCRRequest JSON"), to: output); return 2 }
+        return autoreleasepool { let (resp, code) = dispatch(req); emit(resp, to: output); return code }
     }
 
     /// 常驻 NDJSON 模式：握手后逐行响应，单行错误不退出，EOF 立即退出 0。
     public static func serve(input: FileHandle, output: FileHandle) -> Int32 {
         emit(OCRResponse(status: "ready", proto: OCRProtocol.protoVersion, pid: ProcessInfo.processInfo.processIdentifier), to: output)
-        var buf = Data(); let nl = UInt8(ascii: "\n")
+        var buf = Data(); var start = 0; let nl = UInt8(ascii: "\n")
+        let tooLong = { emit(.failure(code: OCRProtocol.codeIO, message: "请求行超过 4 MiB 上限，已拒绝处理"), to: output) }
         while true {
             let chunk = input.availableData
             if chunk.isEmpty { return 0 }
             buf.append(chunk)
-            while let idx = buf.firstIndex(of: nl) {
-                let line = Data(buf[buf.startIndex..<idx]); buf.removeSubrange(buf.startIndex...idx)
+            while let idx = buf[start...].firstIndex(of: nl) {
+                let line = buf[start..<idx]; start = idx + 1
                 if line.isEmpty || line.allSatisfy({ $0 == 0x20 || $0 == 0x09 || $0 == 0x0D }) { continue }
-                if line.count > maxServeLineBytes { emit(.failure(code: OCRProtocol.codeIO, message: "请求行超过 4 MiB 上限，已拒绝处理"), to: output); continue }
-                handleServeLine(line, output: output)
+                if line.count > maxServeLineBytes { tooLong(); continue }
+                autoreleasepool { handleServeLine(line, output: output) }
             }
-            if buf.count > maxServeLineBytes { emit(.failure(code: OCRProtocol.codeIO, message: "请求行超过 4 MiB 上限，已拒绝处理"), to: output); buf.removeAll(keepingCapacity: false) }
+            if buf.count - start > maxServeLineBytes { tooLong(); buf.removeAll(keepingCapacity: false); start = 0 }
+            else if start > 0 { buf.removeSubrange(buf.startIndex..<(buf.startIndex + start)); start = 0 }
         }
     }
 
     private static func handleServeLine(_ line: Data, output: FileHandle) {
         let req: OCRRequest
-        do { req = try JSONDecoder().decode(OCRRequest.self, from: line) }
+        do { req = try sharedDecoder.decode(OCRRequest.self, from: line) }
         catch { emit(.failure(code: OCRProtocol.codeDecodeFailed, message: "请求不是合法的 OCRRequest JSON：\(error)"), to: output); return }
         if req.op == OCRProtocol.opPing { emit(OCRResponse(status: "ready", text: "pong", id: req.id), to: output); return }
         emit(dispatch(req).response.withID(req.id), to: output)
@@ -73,9 +75,13 @@ public enum OCRHelperCLI {
         }
     }
 
+    private static let sharedEncoder: JSONEncoder = { let e = JSONEncoder(); e.outputFormatting = [.withoutEscapingSlashes]; return e }()
+    private static let sharedDecoder = JSONDecoder()
+    private static let newline = Data([0x0A])
+    private static let encodeFailure = Data(#"{"status":"error","error":"OCRResponse 编码失败"}"#.utf8)
+
     public static func emit(_ response: OCRResponse, to output: FileHandle = .standardOutput) {
-        let enc = JSONEncoder(); enc.outputFormatting = [.withoutEscapingSlashes]
-        output.write((try? enc.encode(response)) ?? Data(#"{"status":"error","error":"OCRResponse 编码失败"}"#.utf8))
-        output.write(Data("\n".utf8))
+        output.write((try? sharedEncoder.encode(response)) ?? encodeFailure)
+        output.write(newline)
     }
 }

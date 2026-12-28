@@ -128,18 +128,8 @@ async function submitCommit() {
         <button v-if="!isReadOnly" type="button" class="text-button" :disabled="busy" @click="openCommit">保存新版本</button>
       </div>
     </div>
-
     <div v-if="versions.length" class="version-strip scroller" role="tablist" aria-label="版本时间线">
-      <button
-        v-for="v in versions"
-        :key="v.versionNum"
-        type="button"
-        role="tab"
-        class="version-chip"
-        :class="{ 'is-selected': activeVersion?.versionNum === v.versionNum, 'is-displayed': displayedNum === v.versionNum }"
-        :aria-selected="activeVersion?.versionNum === v.versionNum"
-        @click="selectVersion(v.versionNum)"
-      >
+      <button v-for="v in versions" :key="v.versionNum" type="button" role="tab" class="version-chip" :class="{ 'is-selected': activeVersion?.versionNum === v.versionNum, 'is-displayed': displayedNum === v.versionNum }" :aria-selected="activeVersion?.versionNum === v.versionNum" @click="selectVersion(v.versionNum)">
         <strong>V{{ v.versionNum }}</strong>
         <span v-if="displayedNum === v.versionNum" class="chip-tag">展示中</span>
         <span v-else-if="v.versionNum === latestVersion" class="chip-tag is-latest">最新</span>
@@ -147,7 +137,6 @@ async function submitCommit() {
     </div>
     <p v-else-if="loading" class="muted-hint">读取版本记录…</p>
     <p v-else class="muted-hint">暂无快照记录</p>
-
     <div v-if="activeVersion" class="version-detail">
       <div class="version-meta">
         <span>V{{ activeVersion.versionNum }} · {{ formatDateTime(activeVersion.createdAt) }}</span>
@@ -160,7 +149,6 @@ async function submitCommit() {
       <img v-if="activeVersion.contentKind === 'image' && activeVersion.mediaUrl" :src="activeVersion.mediaUrl" :alt="`V${activeVersion.versionNum} 图像快照`" class="version-img" decoding="async" />
       <pre v-else-if="previewText" class="version-text scroller">{{ previewText }}</pre>
     </div>
-
     <form v-if="commitOpen && !isReadOnly" class="commit-form" @submit.prevent="submitCommit">
       <textarea v-if="canEditText" v-model="commitDraft" rows="3" class="field-input field-textarea scroller" placeholder="输入这一版的文本内容…" aria-label="新版本内容" />
       <input v-model="commitNote" class="field-input" placeholder="一句话说明改进了什么（可选）" aria-label="改进说明" />

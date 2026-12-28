@@ -176,11 +176,23 @@ func (a *AppController) afterPluginFunc(d time.Duration, fn func()) func() {
 	t := time.AfterFunc(d, fn)
 	return func() { t.Stop() }
 }
+func runRecover[T any](fn func() (T, error)) (out T, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("主线程执行异常：%v", r)
+		}
+	}()
+	return fn()
+}
 func callPluginOnMainValue[T any](a *AppController, ctx context.Context, fn func() (T, error)) (T, error) {
-	var zero T
-	ctx = pick(ctx == nil, context.Background(), ctx)
-	if err := ctx.Err(); err != nil {
-		return zero, err
+	var out T
+	var err error
+	if ctx == nil || ctx.Done() == nil {
+		a.dispatchPlugin(func() { out, err = runRecover(fn) })
+		return out, err
+	}
+	if err = ctx.Err(); err != nil {
+		return out, err
 	}
 	type res struct {
 		v   T
@@ -188,23 +200,18 @@ func callPluginOnMainValue[T any](a *AppController, ctx context.Context, fn func
 	}
 	done := make(chan res, 1)
 	a.dispatchPlugin(func() {
-		defer func() {
-			if r := recover(); r != nil {
-				done <- res{zero, fmt.Errorf("主线程执行异常：%v", r)}
-			}
-		}()
-		if err := ctx.Err(); err != nil {
-			done <- res{zero, err}
+		if ce := ctx.Err(); ce != nil {
+			done <- res{out, ce}
 			return
 		}
-		v, err := fn()
-		done <- res{v, err}
+		v, e := runRecover(fn)
+		done <- res{v, e}
 	})
 	select {
 	case r := <-done:
 		return r.v, r.err
 	case <-ctx.Done():
-		return zero, ctx.Err()
+		return out, ctx.Err()
 	}
 }
 func callPluginStore[T any](b *pluginHostBackend, ctx context.Context, fn func(*AppController) (T, error)) (T, error) {
@@ -256,20 +263,18 @@ func (b *pluginHostBackend) SearchAssets(ctx context.Context, req plugin.AssetSe
 			}
 		}
 		found := a.store.FilterItemsView(query)
-		all := make([]model.AssetItem, 0, len(found))
-		for _, it := range found {
-			if !a.store.IsCollectionBoundItem(it) {
-				all = append(all, it) // 插件资产检索不返回收藏夹帖子及其绑定媒体
-			}
-		}
 		limit, offset := min(posOr(req.Limit, 50), 100), max(0, req.Offset)
-		items := []plugin.AssetSummary{}
-		if offset < len(all) {
-			for _, item := range all[offset:min(len(all), offset+limit)] {
-				items = append(items, pluginSummaryFromItem(item))
+		items, total := make([]plugin.AssetSummary, 0, min(limit, len(found))), 0
+		for i := range found {
+			if a.store.IsCollectionBoundItem(found[i]) {
+				continue // 插件资产检索不返回收藏夹帖子及其绑定媒体
 			}
+			if total >= offset && len(items) < limit {
+				items = append(items, pluginSummaryFromItem(found[i]))
+			}
+			total++
 		}
-		return plugin.AssetSearchResult{Items: items, Total: len(all)}, nil
+		return plugin.AssetSearchResult{Items: items, Total: total}, nil
 	})
 }
 func (a *AppController) findPluginItem(uid string) (model.AssetItem, error) {
@@ -392,21 +397,17 @@ func (b *pluginHostBackend) ResolveMediaFile(route, rawUID string) (string, erro
 	}
 }
 func pluginVerifyMediaEntry(snap *core.MediaSnapshot, entry core.MediaEntry) (string, error) {
-	absPath := entry.LocalFilePath
-	if info, err := os.Lstat(absPath); absPath == "" || err != nil || !info.Mode().IsRegular() {
-		return "", errPluginMediaNotFound
-	}
-	if (entry.MountRealRoot != "" && pluginTargetWithin(entry.MountRealRoot, absPath)) || (entry.Storage == "managed" && snap.HubRealDir != "" && pluginTargetWithin(snap.HubRealDir, absPath)) {
-		return absPath, nil
+	p := entry.LocalFilePath
+	if (entry.MountRealRoot != "" && pluginRegularWithin(entry.MountRealRoot, p)) || (entry.Storage == "managed" && snap.HubRealDir != "" && pluginRegularWithin(snap.HubRealDir, p)) {
+		return p, nil
 	}
 	return "", errPluginMediaNotFound
 }
 func pluginRegularWithin(resolvedRoot, target string) bool {
-	info, err := os.Lstat(target)
-	return err == nil && info.Mode().IsRegular() && pluginTargetWithin(resolvedRoot, target)
-}
-func pluginTargetWithin(resolvedRoot, target string) bool {
 	if resolvedRoot == "" || strings.TrimSpace(target) == "" {
+		return false
+	}
+	if info, err := os.Lstat(target); err != nil || !info.Mode().IsRegular() {
 		return false
 	}
 	realTarget, err := filepath.EvalSymlinks(target)

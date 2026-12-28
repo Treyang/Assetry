@@ -123,3 +123,29 @@ func savePointer(path, target, label, field string, ver int, now time.Time) erro
 	}
 	return WriteConfigFileAtomic(path, data)
 }
+
+const hubPointerVersion = 1
+
+func DefaultHubPointerPath() (string, error) { return defaultAppConfigPath("hub-dir.json") }
+func LoadHubPointer(path string) (string, bool, error) {
+	return loadPointer(path, "数据目录指针", "data_dir", hubPointerVersion)
+}
+func SaveHubPointer(path, dir string, now time.Time) error {
+	return savePointer(path, dir, "数据目录指针", "data_dir", hubPointerVersion, now)
+}
+
+const libraryPointerVersion = 1
+
+type libraryPointerFile struct {
+	Version  int    `json:"version"`
+	RootPath string `json:"root_path"`
+	SavedAt  int64  `json:"saved_at"`
+}
+
+func DefaultLibraryPointerPath() (string, error) { return defaultAppConfigPath("last-library.json") }
+func LoadLibraryPointer(path string) (string, bool, error) {
+	return loadPointer(path, "上次资产库指针", "root_path", libraryPointerVersion)
+}
+func SaveLibraryPointer(path, root string, now time.Time) error {
+	return savePointer(path, root, "上次资产库指针", "root_path", libraryPointerVersion, now)
+}

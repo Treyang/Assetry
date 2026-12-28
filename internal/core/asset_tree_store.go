@@ -27,7 +27,6 @@ func (s *LibraryStore) ensureTreeWritable() (libfs.LibraryLocation, error) {
 	}
 	return *s.CurrentLocation, nil
 }
-
 func (s *LibraryStore) resolveTreeItem(idOrUID string) (model.AssetItem, bool) {
 	raw := strings.TrimSpace(idOrUID)
 	if raw == "" {
@@ -38,7 +37,6 @@ func (s *LibraryStore) resolveTreeItem(idOrUID string) (model.AssetItem, bool) {
 	}
 	return s.ItemByID(raw)
 }
-
 func (s *LibraryStore) hasAssetTreeTables(ctx context.Context) bool {
 	if s == nil || s.db == nil {
 		return false
@@ -57,7 +55,7 @@ func (s *LibraryStore) GetAssetTree() (model.AssetTreeState, error) {
 	if s == nil || s.db == nil {
 		return out, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if !s.hasAssetTreeTables(ctx) {
 		return out, nil
@@ -162,7 +160,6 @@ func (s *LibraryStore) GetAssetTree() (model.AssetTreeState, error) {
 	out.Nodes = append(out.Nodes, assetNodes...)
 	return out, nil
 }
-
 func treeAssetKindForItem(item model.AssetItem) string {
 	switch item.Kind {
 	case model.AssetKindImage:
@@ -647,7 +644,6 @@ func (s *LibraryStore) SnapshotPathBySHA(sha string) (string, string, bool) {
 	}
 	return target, root, true
 }
-
 func (s *LibraryStore) captureItemSnapshot(loc libfs.LibraryLocation, item model.AssetItem, overrideText string) (sha string, size int64, contentKind, mimeType, ext string, err error) {
 	if overrideText != "" {
 		if len(overrideText) > libfs.MaxAssetTextSnapshotBytes {

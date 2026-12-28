@@ -285,6 +285,7 @@ func newVueAppAssetHandler() http.Handler {
 		})
 	}
 	fs := http.FileServer(http.FS(distFS))
+	indexBytes, _ := iofs.ReadFile(distFS, "index.html")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -309,9 +310,9 @@ func newVueAppAssetHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if b, err := iofs.ReadFile(distFS, "index.html"); err == nil {
+		if len(indexBytes) > 0 {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write(b)
+			_, _ = w.Write(indexBytes)
 			return
 		}
 		http.NotFound(w, r)

@@ -25,7 +25,7 @@ export function useSearchState(options: SearchStateOptions) {
   const groupById = shallowRef<ReadonlyMap<string, ItemGroupDTO>>(new Map())
   const groupIndexById = shallowRef<ReadonlyMap<string, number>>(new Map())
   const total = ref(0), revision = ref(''), nextOffset = ref(-1), loadingMore = ref(false)
-  const availableExts = ref<ExtCountDTO[]>([]), topTags = ref<TagCountDTO[]>([])
+  const availableExts = shallowRef<ExtCountDTO[]>([]), topTags = shallowRef<TagCountDTO[]>([])
 
   const isCrossLibrarySearch = computed(() => !scopePinned.value && Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length))
   const hasActiveFilters = computed(() => Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length || selectedColors.value.length || assetsOnly.value))

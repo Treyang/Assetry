@@ -4,7 +4,6 @@ import (
 	"assetry/internal/core/ai"
 	"assetry/internal/core/model"
 	"assetry/internal/core/ocrhelper"
-	"assetry/internal/core/schema"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -28,7 +27,7 @@ const (
 	embeddingTextMaxRunes       = 4000
 	embeddingTextCacheMax       = 8192
 	embeddingParallelMinItems   = 2048
-	embeddingParallelMaxWorks   = 8
+	embeddingParallelMaxWorks   = 16
 	embeddingDefaultContext     = 30 * time.Second
 )
 
@@ -260,29 +259,43 @@ func (s *EmbeddingIndexSnapshot) SearchSimilar(space, modelKey string, queryVec 
 	if len(m.dbIDs) >= embeddingParallelMinItems {
 		workers = max(1, min(runtime.NumCPU(), embeddingParallelMaxWorks))
 	}
+	var cands []scoredCandidate
 	if workers == 1 {
-		return m.searchRange(0, len(m.dbIDs), queryVec, topK, excludeID)
-	}
-	var wg sync.WaitGroup
-	partials, chunk := make([][]ScoredItem, workers), (len(m.dbIDs)+workers-1)/workers
-	for w := 0; w < workers; w++ {
-		lo, hi := w*chunk, min((w+1)*chunk, len(m.dbIDs))
-		if lo >= hi {
-			continue
+		cands = m.searchRange(0, len(m.dbIDs), queryVec, topK, excludeID)
+	} else {
+		var wg sync.WaitGroup
+		partials, chunk := make([][]scoredCandidate, workers), (len(m.dbIDs)+workers-1)/workers
+		for w := 0; w < workers; w++ {
+			lo, hi := w*chunk, min((w+1)*chunk, len(m.dbIDs))
+			if lo >= hi {
+				continue
+			}
+			wg.Add(1)
+			go func(slot, lo, hi int) {
+				defer wg.Done()
+				partials[slot] = m.searchRange(lo, hi, queryVec, topK, excludeID)
+			}(w, lo, hi)
 		}
-		wg.Add(1)
-		go func(slot, lo, hi int) {
-			defer wg.Done()
-			partials[slot] = m.searchRange(lo, hi, queryVec, topK, excludeID)
-		}(w, lo, hi)
+		wg.Wait()
+		cands = make([]scoredCandidate, 0, topK*workers)
+		for _, p := range partials {
+			cands = append(cands, p...)
+		}
 	}
-	wg.Wait()
-	merged := make([]ScoredItem, 0, topK*workers)
-	for _, p := range partials {
-		merged = append(merged, p...)
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].score != cands[j].score {
+			return cands[i].score > cands[j].score
+		}
+		return cands[i].id < cands[j].id
+	})
+	if len(cands) > topK {
+		cands = cands[:topK]
 	}
-	sortScoredItems(merged)
-	return merged[:min(len(merged), topK)]
+	out := make([]ScoredItem, len(cands))
+	for i, c := range cands {
+		out[i] = ScoredItem{ItemID: c.id, ID: dbItemID(c.id), Score: c.score}
+	}
+	return out
 }
 
 type scoredCandidate struct {
@@ -296,15 +309,105 @@ func worseScored(a, b scoredCandidate) bool {
 	}
 	return a.id > b.id
 }
-func (m *embeddingMatrix) searchRange(lo, hi int, query []float32, topK int, excludeID int64) []ScoredItem {
+func pushTopKCand(heap []scoredCandidate, capK int, cand scoredCandidate) []scoredCandidate {
+	if len(heap) < capK {
+		heap = append(heap, cand)
+		for idx := len(heap) - 1; idx > 0; {
+			p := (idx - 1) >> 1
+			if !worseScored(heap[idx], heap[p]) {
+				break
+			}
+			heap[idx], heap[p], idx = heap[p], heap[idx], p
+		}
+		return heap
+	}
+	if worseScored(heap[0], cand) {
+		heap[0] = cand
+		for idx, n := 0, len(heap); ; {
+			l := idx*2 + 1
+			if l >= n {
+				break
+			}
+			w := l
+			if r := l + 1; r < n && worseScored(heap[r], heap[l]) {
+				w = r
+			}
+			if !worseScored(heap[w], heap[idx]) {
+				break
+			}
+			heap[idx], heap[w], idx = heap[w], heap[idx], w
+		}
+	}
+	return heap
+}
+func quantizeQueryInt16(q []float32) ([]int32, float32, bool) {
+	if len(q) == 0 || len(q) > 4096 {
+		return nil, 0, false
+	}
+	var maxAbs float32
+	for _, v := range q {
+		if a := float32(math.Abs(float64(v))); a > maxAbs {
+			maxAbs = a
+		}
+	}
+	if maxAbs <= 0 {
+		return nil, 0, false
+	}
+	qScale := maxAbs / 4096.0
+	inv := 4096.0 / maxAbs
+	qInt := make([]int32, len(q))
+	for i, v := range q {
+		qInt[i] = int32(math.Round(float64(v * inv)))
+	}
+	return qInt, qScale, true
+}
+func dot4Int32Int8(q []int32, r0, r1, r2, r3 []int8) (int32, int32, int32, int32) {
+	n := len(q)
+	q = q[:n:n]
+	r0, r1, r2, r3 = r0[:n:n], r1[:n:n], r2[:n:n], r3[:n:n]
+	var s0, s1, s2, s3 int32
+	k := 0
+	for ; k+3 < n; k += 4 {
+		q0, q1, q2, q3 := q[k], q[k+1], q[k+2], q[k+3]
+		s0 += q0*int32(r0[k]) + q1*int32(r0[k+1]) + q2*int32(r0[k+2]) + q3*int32(r0[k+3])
+		s1 += q0*int32(r1[k]) + q1*int32(r1[k+1]) + q2*int32(r1[k+2]) + q3*int32(r1[k+3])
+		s2 += q0*int32(r2[k]) + q1*int32(r2[k+1]) + q2*int32(r2[k+2]) + q3*int32(r2[k+3])
+		s3 += q0*int32(r3[k]) + q1*int32(r3[k+1]) + q2*int32(r3[k+2]) + q3*int32(r3[k+3])
+	}
+	for ; k < n; k++ {
+		qk := q[k]
+		s0 += qk * int32(r0[k])
+		s1 += qk * int32(r1[k])
+		s2 += qk * int32(r2[k])
+		s3 += qk * int32(r3[k])
+	}
+	return s0, s1, s2, s3
+}
+func (m *embeddingMatrix) searchRange(lo, hi int, query []float32, topK int, excludeID int64) []scoredCandidate {
 	capK := min(topK, hi-lo)
 	if capK <= 0 {
 		return nil
 	}
 	heap, dim, flat := make([]scoredCandidate, 0, capK), m.dim, m.flatData
 	useFlat := len(flat) >= hi*dim && dim > 0
-	for i := lo; i < hi; i++ {
-		dbID := m.dbIDs[i]
+	ids, scales := m.dbIDs, m.scales
+	i := lo
+	if useFlat {
+		if qInt, qScale, ok := quantizeQueryInt16(query); ok {
+			for ; i+3 < hi; i += 4 {
+				base := i * dim
+				s0, s1, s2, s3 := dot4Int32Int8(qInt, flat[base:base+dim], flat[base+dim:base+2*dim], flat[base+2*dim:base+3*dim], flat[base+3*dim:base+4*dim])
+				scores := [4]int32{s0, s1, s2, s3}
+				for lane := 0; lane < 4; lane++ {
+					if id := ids[i+lane]; id != excludeID {
+						heap = pushTopKCand(heap, capK, scoredCandidate{id: id, score: float32(scores[lane]) * qScale * scales[i+lane]})
+					}
+				}
+			}
+		}
+	}
+	for ; i < hi; i++ {
+		dbID := ids[i]
 		if dbID == excludeID {
 			continue
 		}
@@ -314,48 +417,9 @@ func (m *embeddingMatrix) searchRange(lo, hi int, query []float32, topK int, exc
 		} else {
 			row = m.rows[i]
 		}
-		cand := scoredCandidate{id: dbID, score: DotFloat32Int8(query, m.scales[i], row)}
-		if len(heap) < capK {
-			heap = append(heap, cand)
-			for idx := len(heap) - 1; idx > 0; {
-				p := (idx - 1) >> 1
-				if !worseScored(heap[idx], heap[p]) {
-					break
-				}
-				heap[idx], heap[p], idx = heap[p], heap[idx], p
-			}
-		} else if worseScored(heap[0], cand) {
-			heap[0] = cand
-			for idx, n := 0, len(heap); ; {
-				l := idx*2 + 1
-				if l >= n {
-					break
-				}
-				w := l
-				if r := l + 1; r < n && worseScored(heap[r], heap[l]) {
-					w = r
-				}
-				if !worseScored(heap[w], heap[idx]) {
-					break
-				}
-				heap[idx], heap[w], idx = heap[w], heap[idx], w
-			}
-		}
+		heap = pushTopKCand(heap, capK, scoredCandidate{id: dbID, score: DotFloat32Int8(query, scales[i], row)})
 	}
-	out := make([]ScoredItem, len(heap))
-	for i, c := range heap {
-		out[i] = ScoredItem{ItemID: c.id, ID: dbItemID(c.id), Score: c.score}
-	}
-	sortScoredItems(out)
-	return out
-}
-func sortScoredItems(items []ScoredItem) {
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].Score != items[j].Score {
-			return items[i].Score > items[j].Score
-		}
-		return items[i].ItemID < items[j].ItemID
-	})
+	return heap
 }
 
 type embeddingRowKey struct {
@@ -500,11 +564,11 @@ func (s *LibraryStore) resetEmbeddingState() {
 	s.embeddingSnapshot.Store(&EmbeddingIndexSnapshot{matrices: map[embeddingMatrixKey]*embeddingMatrix{}})
 }
 func (s *LibraryStore) embeddingTableExists(ctx context.Context) bool {
-	if s == nil || s.db == nil {
+	if s == nil {
 		return false
 	}
-	cols, err := schema.TableColumns(ctx, s.db, "item_embeddings")
-	return err == nil && len(cols) > 0
+	ok, _ := dbTableExists(ctx, s.db, "item_embeddings")
+	return ok
 }
 func (s *LibraryStore) loadEmbeddingRows() {
 	if s == nil {
@@ -514,7 +578,7 @@ func (s *LibraryStore) loadEmbeddingRows() {
 	if s.db == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if !s.embeddingTableExists(ctx) {
 		return
@@ -751,7 +815,7 @@ func (s *LibraryStore) NextEmbeddingJob() (EmbeddingJob, bool, error) {
 	if err := s.checkThumbQueueWritable("领取嵌入任务"); err != nil {
 		return EmbeddingJob{}, false, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if !s.embeddingTableExists(ctx) {
 		return EmbeddingJob{}, false, nil
@@ -895,7 +959,7 @@ func (s *LibraryStore) writeItemEmbedding(dbID int64, space, modelKey, srcHash s
 		}
 	}
 	scale, raw := QuantizeInt8(normalized)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if !s.embeddingTableExists(ctx) {
 		return fmt.Errorf("当前库缺少 item_embeddings 派生表（需 V6 库结构），嵌入向量未写入")
@@ -924,7 +988,7 @@ func (s *LibraryStore) RebuildEmbeddings() error {
 	if err := s.requireDBWritable("重新生成语义嵌入"); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := dbCtx()
 	defer cancel()
 	if !s.embeddingTableExists(ctx) {
 		return fmt.Errorf("当前库缺少 item_embeddings 派生表（需 V6 库结构），无法重建嵌入")

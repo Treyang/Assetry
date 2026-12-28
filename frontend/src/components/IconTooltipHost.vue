@@ -140,49 +140,16 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <Teleport to="body">
-    <div
-      ref="tipRef"
-      popover="manual"
-      class="ds-icon-tooltip"
-      :class="[`is-${pos}`, { 'is-open': visible }]"
-      :style="{ left: `${coords.left}px`, top: `${coords.top}px` }"
-      role="tooltip"
-      aria-hidden="true"
-    >{{ text }}</div>
+    <div ref="tipRef" popover="manual" class="ds-icon-tooltip" :class="[`is-${pos}`, { 'is-open': visible }]" :style="{ left: `${coords.left}px`, top: `${coords.top}px` }" role="tooltip" aria-hidden="true" >{{ text }}</div>
   </Teleport>
 </template>
 <style scoped>
-.ds-icon-tooltip {
-  position: fixed;
-  inset: auto;
-  margin: 0;
-  border: 0;
-  z-index: 260;
-  padding: var(--ds-space-xs) var(--ds-space-md);
-  border-radius: var(--ds-radius-md);
-  background: var(--ds-background-elevated);
-  color: var(--ds-foreground-primary);
-  box-shadow: var(--ds-shadow-menu);
-  font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
-  font-size: var(--ds-text-small);
-  font-weight: var(--ds-weight-medium);
-  line-height: var(--ds-leading-small);
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transform: scale(0.96);
-  transition: opacity var(--ds-duration-snap) var(--ds-easing-decelerate), transform var(--ds-duration-snap) var(--ds-easing-decelerate);
-}
+.ds-icon-tooltip { position: fixed; inset: auto; margin: 0; border: 0; z-index: 260; padding: var(--ds-space-xs) var(--ds-space-md); border-radius: var(--ds-radius-md); background: var(--ds-background-elevated); color: var(--ds-foreground-primary); box-shadow: var(--ds-shadow-menu); font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); line-height: var(--ds-leading-small); white-space: nowrap; opacity: 0; pointer-events: none; transform: scale(0.96); transition: opacity var(--ds-duration-snap) var(--ds-easing-decelerate), transform var(--ds-duration-snap) var(--ds-easing-decelerate); }
 .ds-icon-tooltip.is-right { transform: translateX(-3px) scale(0.96); }
 .ds-icon-tooltip.is-left { transform: translateX(3px) scale(0.96); }
 .ds-icon-tooltip.is-bottom { transform: translateY(-3px) scale(0.96); }
 .ds-icon-tooltip.is-top { transform: translateY(3px) scale(0.96); }
-.ds-icon-tooltip.is-open {
-  opacity: 1;
-  transform: translate(0, 0) scale(1);
-}
-@media (prefers-reduced-motion: reduce) {
-  .ds-icon-tooltip { transition: opacity var(--ds-duration-snap); transform: none; }
-}
+.ds-icon-tooltip.is-open { opacity: 1; transform: translate(0, 0) scale(1); }
+@media (prefers-reduced-motion: reduce) { .ds-icon-tooltip { transition: opacity var(--ds-duration-snap); transform: none; } }
 html[data-motion-paused='true'] .ds-icon-tooltip { transition: opacity var(--ds-duration-snap); transform: none; }
 </style>
