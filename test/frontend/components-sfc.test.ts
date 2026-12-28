@@ -296,6 +296,35 @@ test('AssetTreeStage 与 GalleryView：真实挂载节点、画廊空态与图�
   })
 })
 
+test('AssetTreeHome 与 AssetVersionStrip：正式主页空态无演示数据，版本切片按需渲染', async () => {
+  await renderWithMinimalDom(async () => {
+    const AssetTreeHome = await loadSSRComponent('components/AssetTreeHome.vue')
+    const emptyTreeHtml = await renderToString(vue.createSSRApp(AssetTreeHome, {
+      refreshKey: 0, selectedItemId: null, libraryReadOnly: false,
+    }))
+    assert.match(emptyTreeHtml, /还没有精选资产/)
+    assert.match(emptyTreeHtml, /去资料中选择/)
+    assert.ok(!emptyTreeHtml.includes('科研') && !emptyTreeHtml.includes('配色手册'), '正式空树不得混入演示数据')
+
+    const AssetVersionStrip = await loadSSRComponent('components/AssetVersionStrip.vue')
+    const stripHtml = await renderToString(vue.createSSRApp(AssetVersionStrip, {
+      isReadOnly: false,
+      item: {
+        id: '101', uid: 'uid-101', title: '检查流程', kind: 'text', ext: '.md',
+        sizeBytes: 128, pixelWidth: 0, pixelHeight: 0, aspectRatio: 1,
+        mountUid: 'm-1', space: 'mount', assetTier: 'asset', tierLocked: true,
+        sourceUrl: '', createdAt: '2026-12-28T00:00:00Z', updatedAt: '2026-12-28T00:00:00Z',
+        mediaUrl: '', thumbUrl: '', ocrStatus: 'not_applicable', missing: false,
+        tags: [], note: '', localFilePath: '/tmp/a.md', relativePath: 'a.md', mountName: '笔记',
+        ocrText: '', aiSummary: '', postText: '', postAuthor: '',
+        sourceLinks: [], derivedLinks: [], members: [],
+      },
+    }))
+    assert.match(stripHtml, /版本切片/)
+    assert.match(stripHtml, /保存新版本/)
+  })
+})
+
 test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项切换，且待整理已移除', async () => {
   const PrimaryRail = await loadSSRComponent('components/PrimaryRail.vue')
   const railHtml = await renderToString(vue.createSSRApp(PrimaryRail, {

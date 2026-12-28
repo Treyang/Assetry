@@ -32,13 +32,12 @@ func IsValidSnapshotSHA(sha string) bool {
 	return true
 }
 
-// SnapshotFilePath 返回指定内容寻址快照在主库中的绝对路径（仅校验格式，不探测磁盘）。
+// SnapshotFilePath 返回指定内容寻址快照在主库中的绝对路径（仅校验 64 位小写 hex，不探测磁盘）。
 func SnapshotFilePath(loc LibraryLocation, sha string) (string, bool) {
-	s := strings.ToLower(strings.TrimSpace(sha))
-	if !IsValidSnapshotSHA(s) || strings.TrimSpace(loc.RootPath) == "" {
+	if !IsValidSnapshotSHA(sha) || strings.TrimSpace(loc.RootPath) == "" {
 		return "", false
 	}
-	return filepath.Join(loc.SnapshotsDirPath(), s[:2], s), true
+	return filepath.Join(loc.SnapshotsDirPath(), sha[:2], sha), true
 }
 
 // WriteSnapshotBytes 将字节内容按 SHA-256 内容寻址写入 .assetry/snapshots/（已存在则去重跳过）。

@@ -632,7 +632,7 @@ func (s *LibraryStore) ReadAssetVersionText(itemIDOrUID string, versionNum int) 
 	return *chosen, string(data), nil
 }
 
-// SnapshotPathBySHA 返回只读快照路径（供 assetry-media://snapshot/<sha> 使用）。
+// SnapshotPathBySHA 返回只读快照路径及规范化后的 snapshots 根目录（供 assetry-media://snapshot/<sha> 使用）。
 func (s *LibraryStore) SnapshotPathBySHA(sha string) (string, string, bool) {
 	if s == nil || s.CurrentLocation == nil {
 		return "", "", false
@@ -641,7 +641,11 @@ func (s *LibraryStore) SnapshotPathBySHA(sha string) (string, string, bool) {
 	if !ok {
 		return "", "", false
 	}
-	return target, s.CurrentLocation.SnapshotsDirPath(), true
+	root := s.CurrentLocation.SnapshotsDirPath()
+	if realRoot, err := libfs.EvalRealPath(root); err == nil {
+		root = realRoot
+	}
+	return target, root, true
 }
 
 func (s *LibraryStore) captureItemSnapshot(loc libfs.LibraryLocation, item model.AssetItem, overrideText string) (sha string, size int64, contentKind, mimeType, ext string, err error) {

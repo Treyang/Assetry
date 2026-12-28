@@ -1,6 +1,7 @@
 package facade
 
 import (
+	"assetry/internal/core/libfs"
 	"bytes"
 	"context"
 	"fmt"
@@ -340,4 +341,66 @@ func BenchmarkServeMediaVersionedThumbHit(b *testing.B) {
 		}
 	}
 	_ = context.Background()
+}
+
+// TestMediaHandlerSnapshotRouteSecurityAndImmutableCache 验证 assetry-media://snapshot/<sha>
+// 的内容读取、immutable 长缓存、非法 SHA 拒绝与符号链接逃逸拦截。
+func TestMediaHandlerSnapshotRouteSecurityAndImmutableCache(t *testing.T) {
+	f := newFixture(t)
+	loc := *f.store.CurrentLocation
+	payload := []byte("snapshot-v1-immutable-bytes")
+	sha, _, err := libfs.WriteSnapshotBytes(loc, payload)
+	if err != nil {
+		t.Fatalf("写入快照失败: %v", err)
+	}
+	handler := NewMediaHandler(f.svc)
+
+	// 1. 合法快照返回 200、精确字节与 immutable 长缓存头。
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "assetry-media://snapshot/"+sha, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("合法快照应返回 200，实际 %d", rec.Code)
+	}
+	if !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("快照响应应带 immutable 缓存头，实际 %q", rec.Header().Get("Cache-Control"))
+	}
+	if !bytes.Equal(rec.Body.Bytes(), payload) {
+		t.Fatalf("快照正文不一致: got=%q want=%q", rec.Body.Bytes(), payload)
+	}
+
+	// 2. 非法 SHA / 大写 hex / 路径穿越必须返回 404。
+	for _, bad := range []string{
+		"not-a-sha",
+		strings.ToUpper(sha),
+		"../secret",
+		strings.Repeat("0", 64),
+	} {
+		r := httptest.NewRecorder()
+		handler.ServeHTTP(r, httptest.NewRequest(http.MethodGet, "assetry-media://snapshot/"+bad, nil))
+		if r.Code != http.StatusNotFound {
+			t.Fatalf("非法/缺失快照 %q 应返回 404，实际 %d", bad, r.Code)
+		}
+	}
+
+	// 3. 快照目录内的符号链接（指向库外文件）必须被拒绝。
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fakeSHA := strings.Repeat("a", 64)
+	fakePath, ok := libfs.SnapshotFilePath(loc, fakeSHA)
+	if !ok {
+		t.Fatal("生成测试快照路径失败")
+	}
+	if err := os.MkdirAll(filepath.Dir(fakePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, fakePath); err != nil {
+		t.Skipf("当前系统不支持符号链接: %v", err)
+	}
+	symRec := httptest.NewRecorder()
+	handler.ServeHTTP(symRec, httptest.NewRequest(http.MethodGet, "assetry-media://snapshot/"+fakeSHA, nil))
+	if symRec.Code != http.StatusNotFound {
+		t.Fatalf("符号链接快照必须返回 404，实际 %d", symRec.Code)
+	}
 }

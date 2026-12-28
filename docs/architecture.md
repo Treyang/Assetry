@@ -597,7 +597,7 @@ flowchart LR
   - 保持中轴常驻入口（≤6）居中锚定与左侧固定 Pin（深空灰夹 + 绳结），未固定最近截图（≤30）按两侧已占宽度实时均衡分布在中轴左右两侧（存在 Pin 时自动补偿右侧，超出双侧容量时仅右侧预留唯一 `+N` 胶囊防断代；关闭所有常驻入口且无 Pin 时自动收敛为纯 Tendedero 居中排布），每张卡顶沿衣夹精确贴合抛物线 `LineRopeY(cx, screenW) - 9.5pt`，图片按真实像素宽高比缩放，尺寸档对齐 Tendedero `S(0.8×) / M(1.0×) / L(1.35×)`；
   - 渲染三层描边 + 左右 8% 渐隐挂绳、Pin 区绳结与双绳尾、9×26pt 银色/深空灰拉丝铝夹、同心圆角（`16/12pt`）磨砂玻璃框与明暗自适应 `NoteSheet` 便签页（含惰性 1KiB 文本摘要缓存）；
   - 精确实现 `-2.5°~+2.5°` 确定性微倾、到达下落与解析解阻尼钟摆（`16°, k=46, c=2.6`）、周期错峰微风（`k=38, c=2.4`）、顶锚悬停 `1.035` 微抬、左上角 20×20 圆形磨砂角标（`×` 严守零 core 写入 / 解钉）、单击复制轻晃 `3°` + `✓ 已复制` 胶囊、弃置 520pt 立方加速下坠与空位保稳，以及超宽触控板沿绳横滚与边缘渐隐；
-  - 拖入接收、收容整理（标签/备注/打开/撤回）与慢盘收容进度统一以轻量 `glass.Glass{Native: true}` 磨砂玻璃浮条呈现；`internal/ui/tray.go` 通过 `go:embed` 嵌入 `clothesline.png`，以 32×32 黑色透明模板交由系统着色。设置页称「顶部挂线」。
+  - 拖入接收、收容整理（标签/备注/打开/撤回）与慢盘收容进度统一以轻量 `glass.Glass{Native: true}` 磨砂玻璃浮条呈现；`internal/ui/tray.go` 通过 `go:embed` 嵌入 `clothesline.png`（32×32 整像素对齐的无弧线平直横线、双短夹悬挂两张圆角卡片），以纯黑透明模板交由系统着色。设置页称「顶部挂线」。
 
 ## 十六、Kubai 利落线性图标体系、主次极简界面收口与收藏夹平台协同（2026-12-27）
 
@@ -610,3 +610,19 @@ flowchart LR
 - **收藏夹平台自定义、书签导入与扩展同步（`internal/core/model/platform.go`、`internal/ui/preferences.go`、`internal/facade/bookmarks_import.go`、`PlatformManagerModal.vue`、`browser-extension/`）**：
   - 支持 10 个内置平台开关（默认启用 X/知乎/B站/YouTube/抖音，可选开启小红书/GitHub/Reddit/微博/豆瓣）与最多 40 个自定义域名平台持久化至 `preferences.json`，实时原子同步 `model.SetActivePlatforms` 并经 `/v1/status` 的 `platforms` 字段下发浏览器扩展弹窗（自动识别当前页归属平台并提供收藏页快捷跳转）；
   - `facade` 新增 `ImportBookmarksContent` / `PickAndImportBookmarks` / `OpenExternalURL`，支持导入 Netscape 书签 HTML（保留目录层级为标签与 `<DD>` 备注）、JSON 与多行 Markdown/URL 列表，自动按已启用平台域名分流与规范化 URL 去重（扩展权限严守不变）。
+
+## 十七、个人资产树、内容寻址快照与 SQLite V7（2026-12-28）
+
+> 对应规格：`docs/specs/025-asset-tree.md`。V1–V6 冻结不变；V6→V7 强制生成不可轮转 `pre-v7` 备份。
+
+- **内容寻址不可变快照（`internal/core/libfs/snapshots.go`）**：
+  - 统一存放于主库 `.assetry/snapshots/<sha[:2]>/<sha>`，按 SHA-256 去重并通过 `.assetry/tmp/` 原子 `rename` 落盘；单份快照上限 `64 MiB`，直接文本切片上限 `1 MiB`；严格校验 64 位小写 hex 并拒绝符号链接与库外路径。
+- **SQLite V7 三表与一次性重置（`internal/core/schema/sqlite_repo.go`）**：
+  - `tree_branches(id, parent_id, name, sort_order, created_at, updated_at)`：独立于磁盘路径的逻辑分组；
+  - `tree_placements(item_uid, branch_id, sort_order, usage_hint, pinned_version, retired, updated_at)`：`pinned_version` 为 `NULL` 时跟随最新版本，`>=1` 时固定展示版本，`retired=1` 移出树但保留原文件与完整历史；
+  - `asset_versions(item_uid, version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at)`（`WITHOUT ROWID`）：按 `(item_uid, version_num)` 线性追加不可变切片；
+  - 以 `meta['asset_tree_v7_reset_done']='1'` 幂等守卫，仅在首次迁至 V7 时将非收藏空间旧 `asset` 身份重置为 `source`（`tier_locked=0`），原文件、路径、备注、标签、血缘与收藏原帖完整保留。
+- **阻断自动赋权与门面流式读取（`internal/core/asset_tree_store.go`、`internal/facade/asset_tree.go`、`internal/facade/media_handler.go`）**：
+  - `DefaultTierForScannedFile` / `DefaultTierForAuthoredFile` 恒返回 `source`；`UpdateMountDefaultTier` 不再批量升格已有条目；收藏转存副本默认落为 `source`；仅经 `CurateAsset` 写入 V1 快照成功后才登上资产树；
+  - `assetry-media://snapshot/<sha>` 按 64 位小写 hex 严格校验并返回 `Cache-Control: private, max-age=31536000, immutable` 只读流，拒绝符号链接与库外路径；
+  - 正式主页由 `AssetTreeHome.vue` 承接（复用 `AssetTreeCanvas.vue` 纯粒子绘制与增量绕行算法，无精选时展示空态引导、无演示数据），检查器内按需挂载 `AssetVersionStrip.vue` 横向版本胶片。
