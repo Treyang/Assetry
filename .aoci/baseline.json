@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-04T18:31:07Z",
-  "updated_at": "2026-12-28T04:09:16Z",
+  "updated_at": "2026-12-28T04:24:34Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -23,9 +23,9 @@
     },
     "DESIGN.md": {
       "role": "index",
-      "sha256": "9c031f30a70454859bd88a600e7f2726a74c08176069717a978689f953301f13",
-      "size": 2399,
-      "normalized_sha256": "9c031f30a70454859bd88a600e7f2726a74c08176069717a978689f953301f13"
+      "sha256": "1fdb586a0e0118a8738b05a62f6f713f5969c48e9e68e48ba7fd213bcf87ff00",
+      "size": 2425,
+      "normalized_sha256": "1fdb586a0e0118a8738b05a62f6f713f5969c48e9e68e48ba7fd213bcf87ff00"
     },
     "LICENSE": {
       "role": "index",
@@ -47,9 +47,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "06753402f5b479f70468a78cb68fed929dbfbbf4edeb1b3e0fef56af11a6ac62",
-      "size": 140629,
-      "normalized_sha256": "06753402f5b479f70468a78cb68fed929dbfbbf4edeb1b3e0fef56af11a6ac62"
+      "sha256": "0bbe7e8dd6345db42eef764c1b715aeddccb17358262f03de3c7b75ba825fe91",
+      "size": 140655,
+      "normalized_sha256": "0bbe7e8dd6345db42eef764c1b715aeddccb17358262f03de3c7b75ba825fe91"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -2973,10 +2973,10 @@
     },
     "internal/ui/notch_line_render_test.go": {
       "role": "observe",
-      "sha256": "8d0a41b89b77e31f891d7aa7cef85bd2278cc51b53f7c2a0d2bb2291d19a2954",
-      "size": 9634,
-      "normalized_sha256": "8d0a41b89b77e31f891d7aa7cef85bd2278cc51b53f7c2a0d2bb2291d19a2954",
-      "format_sha256": "8d0a41b89b77e31f891d7aa7cef85bd2278cc51b53f7c2a0d2bb2291d19a2954",
+      "sha256": "45d32c3d0f3b4cd4de95325c89a35e041914aea3ecc42311941bdcc0b9dac359",
+      "size": 10147,
+      "normalized_sha256": "45d32c3d0f3b4cd4de95325c89a35e041914aea3ecc42311941bdcc0b9dac359",
+      "format_sha256": "45d32c3d0f3b4cd4de95325c89a35e041914aea3ecc42311941bdcc0b9dac359",
       "format_kind": "gofmt"
     },
     "internal/ui/notch_other.go": {
@@ -3093,10 +3093,10 @@
     },
     "internal/ui/tray.go": {
       "role": "index",
-      "sha256": "a25569311d9ee697cfcdc90b7e31a509be9250f74d87a4ab5781de0c5ccf086b",
-      "size": 1665,
-      "normalized_sha256": "a25569311d9ee697cfcdc90b7e31a509be9250f74d87a4ab5781de0c5ccf086b",
-      "format_sha256": "a25569311d9ee697cfcdc90b7e31a509be9250f74d87a4ab5781de0c5ccf086b",
+      "sha256": "7fe66064c375c669ff75e914f0092c62fb77e52e0104bca26b5f6f0017bf5c88",
+      "size": 1681,
+      "normalized_sha256": "7fe66064c375c669ff75e914f0092c62fb77e52e0104bca26b5f6f0017bf5c88",
+      "format_sha256": "7fe66064c375c669ff75e914f0092c62fb77e52e0104bca26b5f6f0017bf5c88",
       "format_kind": "gofmt"
     },
     "internal/ui/vue_window.go": {
