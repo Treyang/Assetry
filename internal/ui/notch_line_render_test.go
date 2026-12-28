@@ -186,7 +186,7 @@ func TestLineRevealMachineLifecycle(t *testing.T) {
 
 // 菜单栏单色模板图标 PNG 合法性：32×32 Retina 且含非零不透明像素。
 func TestBuildTrayIconPNGValid(t *testing.T) {
-	raw := buildTrayIconPNG()
+	raw := trayIconPNG
 	if len(raw) == 0 {
 		t.Fatal("菜单栏图标 PNG 不能为空")
 	}
@@ -229,5 +229,29 @@ func TestTendederoGapSpringMatchesReference(t *testing.T) {
 	}
 	if settle := tendederoGapSpring.SettleTime(); settle < 450*time.Millisecond || settle > 1500*time.Millisecond {
 		t.Fatalf("补位弹簧收稳时间应在合理区间 [450ms, 1500ms]，得到 %v", settle)
+	}
+}
+
+func TestTrayHangingFrame(t *testing.T) {
+	img, err := png.Decode(bytes.NewReader(trayIconPNG))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha := func(x, y int) uint32 {
+		r, g, b, a := img.At(x, y).RGBA()
+		if r|g|b != 0 {
+			t.Fatal("模板只能有黑色和透明度")
+		}
+		return a
+	}
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 16; x++ {
+			if alpha(x, y) != alpha(31-x, y) {
+				t.Fatal("悬挂中心偏离中轴")
+			}
+		}
+	}
+	if alpha(15, 9) < 50000 || alpha(10, 9) != 0 || alpha(16, 19) != 0 || alpha(16, 27) < 50000 {
+		t.Fatal("夹子须连接绳与相框，两侧和框内须留空")
 	}
 }

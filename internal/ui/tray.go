@@ -1,63 +1,23 @@
 package appui
 
 import (
-	"bytes"
-	"github.com/egoist/mygo"
-	"image"
-	"image/color"
-	"image/png"
+	_ "embed"
 	"log"
-	"math"
+
+	"github.com/egoist/mygo"
 )
 
-func buildTrayIconPNG() []byte {
-	const size = 32
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	blend := func(x, y int, alpha uint8) {
-		if x < 0 || x >= size || y < 0 || y >= size || alpha == 0 {
-			return
-		}
-		cur := img.NRGBAAt(x, y)
-		a := min(uint16(255), uint16(cur.A)+uint16(alpha)-(uint16(cur.A)*uint16(alpha))/255)
-		img.SetNRGBA(x, y, color.NRGBA{A: uint8(a)})
-	}
-	for step := 0; step <= 80; step++ {
-		t := float64(step) / 80.0
-		fx, fy, r := 2.0+t*28.0, 7.5+12.0*t*(1.0-t), 1.05
-		for y := int(math.Floor(fy - r - 1)); y <= int(math.Ceil(fy+r+1)); y++ {
-			for x := int(math.Floor(fx - r - 1)); x <= int(math.Ceil(fx+r+1)); x++ {
-				if d := math.Hypot(float64(x)+0.5-fx, float64(y)+0.5-fy); d <= r+0.75 {
-					blend(x, y, uint8(math.Round(clampOrd(r+0.5-d, 0, 1)*255)))
-				}
-			}
-		}
-	}
-	for y := 7; y <= 14; y++ {
-		for x := 14; x <= 17; x++ {
-			blend(x, y, 255)
-		}
-	}
-	const cx, cy, hw, hh, rad, stroke, rot = 16.0, 18.5, 7.5, 6.2, 2.6, 1.9, -0.06
-	cosR, sinR := math.Cos(rot), math.Sin(rot)
-	for y := 0; y < size; y++ {
-		for x := 0; x < size; x++ {
-			dx, dy := float64(x)+0.5-cx, float64(y)+0.5-cy
-			qx, qy := math.Abs(dx*cosR-dy*sinR)-(hw-rad), math.Abs(dx*sinR+dy*cosR)-(hh-rad)
-			sdf := math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - rad
-			if dist := math.Abs(sdf + stroke/2); dist <= stroke/2+0.65 {
-				blend(x, y, uint8(math.Round(clampOrd(stroke/2+0.35-dist, 0, 1)*255)))
-			}
-		}
-	}
-	var buf bytes.Buffer
-	_ = png.Encode(&buf, img)
-	return buf.Bytes()
-}
+// Kubai 24 点网格，2 点圆头描边。绳心下垂 2 点，短夹连接下方圆角相框。
+// 预渲染为 32 像素黑色透明模板，明暗着色交由菜单栏。
+//
+//go:embed clothesline.png
+var trayIconPNG []byte
+
 func (a *AppController) setupTray() {
 	if a == nil || !a.appReady || a.quitting || a.tray != nil {
 		return
 	}
-	t, err := mygo.NewTray(mygo.TrayOptions{ID: "assetry-clothesline", Icon: buildTrayIconPNG(), IconIsTemplate: true, ToolTip: "assetry 顶部挂线", Menu: a.buildTrayMenu()})
+	t, err := mygo.NewTray(mygo.TrayOptions{ID: "assetry-clothesline", Icon: trayIconPNG, IconIsTemplate: true, ToolTip: "assetry 顶部挂线", Menu: a.buildTrayMenu()})
 	if err != nil {
 		log.Printf("assetry/tray: 创建菜单栏状态图标失败: %v", err)
 		return
