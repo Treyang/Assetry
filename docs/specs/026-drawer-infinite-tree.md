@@ -17,7 +17,9 @@
    - **外部跳转同步**：前进/后退历史或外部路由选中深层目录（`activeScope === 'mount'` 且 `activeSubPath` 非空）时，自动展开挂载与全部祖先目录，未加载该挂载目录树时自动发出 `expand-mount` 请求数据。
    - **键盘**：`↑`/`↓` 在可见目录行间移动焦点，`→` 展开或聚焦首个子行，`←` 收起或回到父目录/挂载行；仅改变焦点，不改动选中状态；输入法合成期间（`isComposing`/`keyCode === 229`）及带修饰键时不拦截；焦点行超出抽屉可见区时平滑纵向滚入（遵守减弱动态）。
    - **目录树刷新**：`refreshBootstrap` 在库数据刷新时同步重新拉取已展开的挂载目录树，保证新增/移动文件后深层计数与子目录及时更新。
-3. **抽屉默认宽度**：`useLayoutState` 初始 `sidebarWidth` 从 180 调整为 260（原型拍板默认宽度，便于展示 5–8 级目录）；拖拽范围仍严格钳位在 180–360px，顶栏前进箭头尖端继续按实时 `--window-left-track` 对齐抽屉右分隔线。
+3. **抽屉宽度与右边界线拖拽**：`useLayoutState` 初始 `sidebarWidth` 为 260px；拖拽范围严格钳位在 180–360px，顶栏前进箭头尖端按实时 `--window-left-track`（与 `sidebarWidth` 同源）对齐抽屉右分隔线中心。
+   - **右边界线拖拽热区（`.edge-handle-left`）**：热区宽 12px 且以分界线为中心（`left: calc(var(--window-left-track) - 6px)`；严禁使用 `--window-left-width`，因 `motion.css` 将其注册为 `@property inherits:false`，子元素读取恒为 `0px`）；仅响应鼠标左键（`button === 0`）启动拖拽；按下期间设置 `edgeDragging=true` 关闭 `.island-panes` 过渡并全局锁定 `col-resize` 光标与防文字选中；指针捕获在松手/取消/丢失捕获时均释放。
+   - **极简视觉**：只保留鼠标悬停/拖拽时的系统 `col-resize` 指针变化与拖拽调宽本身；**不渲染**提示文案气泡卡片、整条高亮竖线、`〈 〉` 拖拽手柄图标或短竖线伪元素，也不在分隔线上挂 `data-tooltip`。双击复位 260px 与键盘方向键 ±8px 微调、`aria-valuenow/min/max` 作为无视觉装饰的既有能力保留。
 
 ## 验收判据（代码固化）
 

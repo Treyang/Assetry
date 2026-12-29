@@ -37,7 +37,7 @@
 
 - [x] 次级抽屉与图片焦点（2026-12-29）。前进箭头尖端对齐抽屉右分隔线，目录采用弯线和三级文字明度，字标改用衬线体。画廊采用 16px 侧距、12px 卡间距、48px 标题区和低干扰精选角标，资产树翻页避开编排工具。
 
-- [x] 次级抽屉不限深度目录树（2026-12-29，`feat/drawer-infinite-tree` → 合入 `main`，规格 `docs/specs/026-drawer-infinite-tree.md`）。移除后端 `maxTreeDepth=3` 限制并保证 `Children` 非 `null`；新增 `SidebarTreeBranch.vue` 递归组件与 `drawerTree.ts` 纯函数，第 1/2 级 20px、第 3 级起 12px 紧凑弯线缩进，支持 9 层以上逐级展开/选中、键盘导航、外部深层路径自动展开祖先与已展开挂载随刷新同步更新；抽屉默认宽 260px（拖动仍 180–360px，前进箭头实时对齐）。
+- [x] 次级抽屉不限深度目录树（2026-12-29，`feat/drawer-infinite-tree` → 合入 `main`，规格 `docs/specs/026-drawer-infinite-tree.md`）。移除后端 `maxTreeDepth=3` 限制并保证 `Children` 非 `null`；新增 `SidebarTreeBranch.vue` 递归组件与 `drawerTree.ts` 纯函数，第 1/2 级 20px、第 3 级起 12px 紧凑弯线缩进，支持 9 层以上逐级展开/选中、键盘导航、外部深层路径自动展开祖先与已展开挂载随刷新同步更新；抽屉默认宽 260px（拖动仍 180–360px，前进箭头实时对齐）；右边界线支持左键直接拖宽与双击复位（仅保留 `col-resize` 指针变化，无提示气泡/高亮线/手柄图标/短竖线装饰）（修复 `--window-left-width` 的 `inherits:false` 导致把手偏移到左栏内侧的根因）。
 
 - [>] [025 个人资产树与进化切片](specs/025-asset-tree.md) 已完成 V7 底座、阻断自动赋权与正式主页接线（`wip/asset-tree-design`，暂未切换真实库与未合入 `main`）。已落地 `.assetry/snapshots/` 内容寻址不可变快照（单份上限 64 MiB）、SQLite V7（`tree_branches`/`tree_placements`/`asset_versions`、`pre-v7` 备份与幂等一次性撤销旧资产身份标记）、切断扫描/新建/转存默认赋权、`facade` 资产树接口与 `assetry-media://snapshot/<sha>` 只读流、`AssetTreeHome.vue` 正式主页接线（空树无演示数据）及 `AssetVersionStrip.vue` 检查器横向版本胶片。待秋老师试跑确认后，再备份真实库、副本核对 ≤5 条样本并合入 `main` 打包更新 `/Applications/Assetry.app`。
 
