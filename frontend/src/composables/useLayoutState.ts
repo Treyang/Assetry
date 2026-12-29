@@ -16,7 +16,7 @@ export function clampPaneWidth(edge: 'left' | 'right', next: number): number {
 export function useLayoutState(options: LayoutStateOptions = {}) {
   const setTimer = options.setTimeoutFn ?? ((fn, ms) => globalThis.setTimeout(fn, ms))
   const clearTimer = options.clearTimeoutFn ?? ((id) => { if (id !== undefined) globalThis.clearTimeout(id) })
-  const sidebarOpen = ref(false), sidebarWidth = ref(180), inspectorWidth = ref(300), layoutFrozen = ref(false), edgeDragging = ref(false)
+  const sidebarOpen = ref(false), sidebarWidth = ref(260), inspectorWidth = ref(300), layoutFrozen = ref(false), edgeDragging = ref(false)
   const stageDirection = ref<'forward' | 'back'>('forward')
   const gridView = ref<GridViewMode>(options.initialPrefs?.gridView ?? 'masonry')
   const gridDensity = ref(options.initialPrefs?.gridDensity ?? 0.5)

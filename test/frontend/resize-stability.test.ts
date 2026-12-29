@@ -73,7 +73,7 @@ test('useLayoutState.startEdgeDrag：拖拽期禁用过渡不冻结重排，停�
       fn({ clientX: 200 + dx } as PointerEvent)
     }
   }
-  assert.equal(layout.sidebarWidth.value, 205)
+  assert.equal(layout.sidebarWidth.value, 285, '默认宽 260px 右拖 25px 后为 285px')
 
   // 拖拽中途若误收到 transitionend 应被忽略且保持拖拽态
   layout.onPaneTransitionEnd({ propertyName: '--window-left-width' } as TransitionEvent)

@@ -1229,29 +1229,84 @@ func TestCreateWorkspaceMountAndListTreeNodes(t *testing.T) {
 		t.Fatal("同名工作区已存在时应报错")
 	}
 
-	// 文件夹树：最多 3 级，proj/a/b 是第三级，更深的 deep.txt 折叠计入 b
+	// 文件夹树：不限目录深度，proj/a/b/c/deep.txt 落到真实第 4 级目录 c
 	nodes, err := f.svc.ListTreeNodes(context.Background(), f.shelfUID)
 	if err != nil {
 		t.Fatalf("列文件夹树失败: %v", err)
 	}
-	if len(nodes) != 1 || nodes[0].Name != "proj" || nodes[0].Depth != 1 {
-		t.Fatalf("一级目录树不正确: %+v", nodes)
+	if len(nodes) != 1 || nodes[0].Name != "proj" || nodes[0].Depth != 1 || nodes[0].Children == nil {
+		t.Fatalf("一级目录树不正确或 Children 为 null: %+v", nodes)
 	}
-	if nodes[0].TotalCount != 2 {
-		t.Fatalf("proj 子树应含 2 个文件（readme.md + deep.txt），实际 %+v", nodes[0])
+	if nodes[0].TotalCount != 2 || nodes[0].FileCount != 1 {
+		t.Fatalf("proj 子树应含 2 个文件（直属 readme.md + 深层 deep.txt），实际 %+v", nodes[0])
 	}
-	if len(nodes[0].Children) != 1 || nodes[0].Children[0].Name != "a" {
+	if len(nodes[0].Children) != 1 || nodes[0].Children[0].Name != "a" || nodes[0].Children[0].Depth != 2 {
 		t.Fatalf("二级目录树不正确: %+v", nodes[0].Children)
 	}
 	b := nodes[0].Children[0].Children
-	if len(b) != 1 || b[0].Name != "b" || b[0].Depth != 3 || b[0].FileCount != 1 || b[0].TotalCount != 1 {
-		t.Fatalf("三级目录树应折叠更深文件: %+v", b)
+	if len(b) != 1 || b[0].Name != "b" || b[0].Depth != 3 || b[0].FileCount != 0 || b[0].TotalCount != 1 {
+		t.Fatalf("三级目录 b 计数不正确: %+v", b)
 	}
-	if len(b[0].Children) != 0 {
-		t.Fatalf("最多只建 3 级，实际出现第 4 级: %+v", b[0].Children)
+	c := b[0].Children
+	if len(c) != 1 || c[0].Name != "c" || c[0].Path != "proj/a/b/c" || c[0].Depth != 4 || c[0].FileCount != 1 || c[0].TotalCount != 1 {
+		t.Fatalf("第 4 级目录 c 应独立成节点并含 deep.txt: %+v", c)
+	}
+	if c[0].Children == nil || len(c[0].Children) != 0 {
+		t.Fatalf("叶节点 Children 必须是非 nil 空数组，不能是 null: %+v", c[0].Children)
 	}
 	if empty, err := f.svc.ListTreeNodes(context.Background(), ""); err != nil || len(empty) != 0 {
 		t.Fatalf("缺少挂载 UID 应返回空树: %+v err=%v", empty, err)
+	}
+}
+
+func TestListTreeNodesUnlimitedDepthAndJSONChildren(t *testing.T) {
+	f := newFixture(t)
+	files := map[string][]byte{}
+	for lv := 1; lv <= 12; lv++ {
+		parts := make([]string, lv)
+		for i := range parts {
+			parts[i] = fmt.Sprintf("层%d", i+1)
+		}
+		files[strings.Join(parts, "/")+fmt.Sprintf("/item%d.md", lv)] = []byte(fmt.Sprintf("第%d层正文", lv))
+	}
+	f.writeFiles(files)
+	if _, err := f.store.ReconcileMount(f.shelfUID); err != nil {
+		t.Fatalf("重扫挂载失败: %v", err)
+	}
+	nodes, err := f.svc.ListTreeNodes(context.Background(), f.shelfUID)
+	if err != nil {
+		t.Fatalf("ListTreeNodes 失败: %v", err)
+	}
+	var findRoot *TreeNodeDTO
+	for i := range nodes {
+		if nodes[i].Name == "层1" {
+			findRoot = &nodes[i]
+		}
+	}
+	if findRoot == nil {
+		t.Fatal("缺少层1根目录")
+	}
+	cur := *findRoot
+	for depth := 1; depth <= 12; depth++ {
+		if cur.Depth != depth || cur.TotalCount != 13-depth || cur.FileCount != 1 {
+			t.Fatalf("深度 %d 节点应 depth=%d total=%d fileCount=1，实际 %+v", depth, depth, 13-depth, cur)
+		}
+		if depth < 12 {
+			if len(cur.Children) != 1 {
+				t.Fatalf("深度 %d 应有 1 个下级目录，实际 %d", depth, len(cur.Children))
+			}
+			cur = cur.Children[0]
+		}
+	}
+	if cur.Path != "层1/层2/层3/层4/层5/层6/层7/层8/层9/层10/层11/层12" {
+		t.Fatalf("第 12 层路径不正确: %s", cur.Path)
+	}
+	raw, err := json.Marshal(nodes)
+	if err != nil {
+		t.Fatalf("JSON 序列化失败: %v", err)
+	}
+	if strings.Contains(string(raw), `"children":null`) {
+		t.Fatalf("TreeNodeDTO.children 严禁输出 null，前端递归组件依赖数组: %s", string(raw))
 	}
 }
 

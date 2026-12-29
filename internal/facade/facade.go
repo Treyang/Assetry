@@ -198,9 +198,9 @@ var (
 )
 
 const (
-	defaultSearchLimit, maxSearchLimit, topTagLimit, maxTreeDepth, maxSearchCacheEntries, maxDetailCacheEntries = 300, 1000, 12, 3, 16, 128
-	maxSmartViews, maxSmartViewNameRunes, defaultSimilarLimit, maxSimilarLimit                                  = 100, 40, 12, 100
-	mediaScheme                                                                                                 = "assetry-media"
+	defaultSearchLimit, maxSearchLimit, topTagLimit, maxSearchCacheEntries, maxDetailCacheEntries = 300, 1000, 12, 16, 128
+	maxSmartViews, maxSmartViewNameRunes, defaultSimilarLimit, maxSimilarLimit                    = 100, 40, 12, 100
+	mediaScheme                                                                                   = "assetry-media"
 )
 
 func NewService(opts Options) *Service {
@@ -1071,7 +1071,7 @@ func buildTreeNodes(items []model.AssetItem, mountUID string) []TreeNodeDTO {
 			continue
 		}
 		var parent *treeNode
-		for level := 1; level <= min(len(parts)-1, maxTreeDepth); level++ {
+		for level := 1; level <= len(parts)-1; level++ {
 			key := strings.Join(parts[:level], "/")
 			node := index[key]
 			if node == nil {
@@ -1092,8 +1092,7 @@ func buildTreeNodes(items []model.AssetItem, mountUID string) []TreeNodeDTO {
 }
 func treeNodesToDTO(nodes []*treeNode) []TreeNodeDTO {
 	out := mapSlice(nodes, func(n *treeNode) TreeNodeDTO {
-		dto := TreeNodeDTO{Path: n.path, Name: n.name, Depth: n.depth, FileCount: n.files, TotalCount: n.total}
-		when(len(n.children) > 0, func() { dto.Children = treeNodesToDTO(n.children) })
+		dto := TreeNodeDTO{Path: n.path, Name: n.name, Depth: n.depth, FileCount: n.files, TotalCount: n.total, Children: treeNodesToDTO(n.children)}
 		return dto
 	})
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })

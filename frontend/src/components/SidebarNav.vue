@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { CollectionPlatformDTO, CountsDTO, MountCapability, MountDTO, ScopeType, TagCountDTO, TreeNodeDTO } from '../types/ipc'
 import type { PluginSidebarEntry } from '../utils/pluginSlot'
 import { buildPlatformNavOptions } from '../utils/format'
 import type { RailSection } from './PrimaryRail.vue'
 import IconSvg from './IconSvg.vue'
+import SidebarTreeBranch from './SidebarTreeBranch.vue'
+import { ancestorPathsOf, findTreeNodeByPath } from '../utils/drawerTree'
 
 const props = defineProps<{
   activeSection: RailSection; counts: CountsDTO; mounts: MountDTO[]; tags: TagCountDTO[]; platforms?: CollectionPlatformDTO[]
@@ -28,15 +30,93 @@ const panelTitle = computed(() => ({ library: '资产库', collections: '收藏�
 
 function onMountRowClick(uid: string) {
   if (props.activeScope === 'mount' && props.activeMountUid === uid && !props.activeSubPath) {
-    expanded[uid] = !expanded[uid]; if (expanded[uid]) emit('expand-mount', uid); return
+    expanded[uid] = !expanded[uid]; if (expanded[uid]) emit('expand-mount', uid)
+    void nextTick(updateScrollFade); return
   }
   expanded[uid] = true; emit('expand-mount', uid); emit('select-mount', uid)
+  void nextTick(updateScrollFade)
 }
-function onSubNodeClick(mountUid: string, node: TreeNodeDTO) {
+function isNodeExpanded(mountUid: string, node: TreeNodeDTO) {
+  return Boolean(expandedPaths[`${mountUid}:${node.path}`])
+}
+function revealVertically(target: HTMLElement | null) {
+  const scroller = bodyRef.value
+  if (!scroller || !target) return
+  const r = target.getBoundingClientRect(), b = scroller.getBoundingClientRect()
+  let top = scroller.scrollTop
+  if (r.bottom > b.bottom - 20) top += r.bottom - (b.bottom - 20)
+  else if (r.top < b.top + 20) top -= (b.top + 20) - r.top
+  if (top !== scroller.scrollTop) {
+    const smooth = window.matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.dataset.motionPaused === 'true'
+    scroller.scrollTo({ top, behavior: smooth ? 'auto' : 'smooth' })
+  }
+  void nextTick(updateScrollFade)
+}
+function onSubNodeClick(mountUid: string, node: TreeNodeDTO, ev?: MouseEvent | KeyboardEvent) {
   const key = `${mountUid}:${node.path}`, isCurrent = props.activeScope === 'mount' && props.activeMountUid === mountUid && props.activeSubPath === node.path
   if (node.children.length) expandedPaths[key] = isCurrent ? !expandedPaths[key] : true
   emit('select-mount', mountUid, node.path)
+  const row = ev?.currentTarget instanceof HTMLElement ? ev.currentTarget : null
+  if (row) void nextTick(() => revealVertically(row))
 }
+function visibleDirectoryRows(): HTMLElement[] {
+  if (!bodyRef.value) return []
+  return [...bodyRef.value.querySelectorAll<HTMLElement>('.section-body .row-main, .section-body .sub-row')].filter(el => el.getClientRects().length > 0)
+}
+function focusTreeRow(el: HTMLElement | null | undefined) {
+  if (!el) return
+  el.focus({ preventScroll: true })
+  revealVertically(el)
+}
+function onTreeKeydown(ev: KeyboardEvent, mountUid: string, node: TreeNodeDTO) {
+  if (ev.isComposing || ev.keyCode === 229 || ev.metaKey || ev.ctrlKey || ev.altKey) return
+  if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp' && ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return
+  const row = ev.currentTarget instanceof HTMLElement ? ev.currentTarget : null
+  if (!row || !bodyRef.value) return
+  ev.preventDefault()
+  const key = `${mountUid}:${node.path}`, hasChildren = node.children.length > 0
+  if (ev.key === 'ArrowRight') {
+    if (hasChildren && !expandedPaths[key]) { expandedPaths[key] = true; void nextTick(updateScrollFade); return }
+    if (hasChildren) {
+      const rows = visibleDirectoryRows(), next = rows[rows.indexOf(row) + 1]
+      if (next?.classList.contains('sub-row')) focusTreeRow(next)
+    }
+    return
+  }
+  if (ev.key === 'ArrowLeft') {
+    if (hasChildren && expandedPaths[key]) { expandedPaths[key] = false; void nextTick(updateScrollFade); return }
+    const parentPath = node.path.includes('/') ? node.path.slice(0, node.path.lastIndexOf('/')) : ''
+    const prev = parentPath
+      ? [...bodyRef.value.querySelectorAll<HTMLElement>('.section-body .sub-row')].find(el => (el.getAttribute('title') || '') === parentPath)
+      : row.closest('.mount-wrap')?.querySelector<HTMLElement>(':scope > .mount-row .row-main')
+    focusTreeRow(prev)
+    return
+  }
+  const rows = visibleDirectoryRows(), i = rows.indexOf(row)
+  const target = rows[ev.key === 'ArrowDown' ? Math.min(rows.length - 1, i + 1) : Math.max(0, i - 1)]
+  focusTreeRow(target)
+}
+// 外部路由/前进后退/搜索跳转选中深层目录时，自动展开该挂载与祖先链，并补齐尚未加载的目录树。
+function ensureActiveSubtreeVisible(mountUid: string, subPath: string) {
+  if (!mountUid) return
+  expanded[mountUid] = true
+  if (!props.treeByMount[mountUid]) {
+    if (!props.loadingTreeMounts[mountUid]) emit('expand-mount', mountUid)
+    return
+  }
+  for (const anc of ancestorPathsOf(subPath)) {
+    if (findTreeNodeByPath(props.treeByMount[mountUid], anc)) expandedPaths[`${mountUid}:${anc}`] = true
+  }
+  void nextTick(updateScrollFade)
+}
+watch(() => [props.activeSection, props.activeScope, props.activeMountUid, props.activeSubPath] as const, () => {
+  if (props.activeSection === 'library' && props.activeScope === 'mount' && props.activeMountUid) {
+    ensureActiveSubtreeVisible(props.activeMountUid, props.activeSubPath)
+  }
+}, { immediate: true })
+watch(() => props.activeMountUid ? props.treeByMount[props.activeMountUid] : undefined, (nodes) => {
+  if (nodes && props.activeScope === 'mount' && props.activeMountUid) ensureActiveSubtreeVisible(props.activeMountUid, props.activeSubPath)
+})
 function updateScrollFade() {
   const el = bodyRef.value; if (!el) return
   fadeActive.value = el.scrollHeight > el.clientHeight + 1
@@ -92,19 +172,18 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
               <div v-if="expanded[m.uid] && (loadingTreeMounts[m.uid] || treeByMount[m.uid]?.length)" class="subtree">
                 <span v-if="loadingTreeMounts[m.uid]" class="subtree-hint">读取子目录…</span>
                 <template v-else>
-                  <div v-for="node in treeByMount[m.uid]" :key="node.path">
-                    <button type="button" class="nav-row sub-row" :class="{ 'is-active': activeScope === 'mount' && activeMountUid === m.uid && activeSubPath === node.path }" :title="node.path" @click="onSubNodeClick(m.uid, node)">
-                      <IconSvg :name="expandedPaths[`${m.uid}:${node.path}`] && node.children.length ? 'folder-open' : 'folder'" :size="16" />
-                      <span class="row-label">{{ node.name }}</span><span class="row-count">{{ node.totalCount }}</span>
-                    </button>
-                    <div v-if="expandedPaths[`${m.uid}:${node.path}`] && node.children.length" class="subtree">
-                      <div v-for="child in node.children" :key="child.path">
-                        <button type="button" class="nav-row sub-row is-third" :class="{ 'is-active': activeScope === 'mount' && activeMountUid === m.uid && activeSubPath === child.path }" :title="child.path" @click="emit('select-mount', m.uid, child.path)">
-                          <IconSvg name="folder" :size="16" /><span class="row-label">{{ child.name }}</span><span class="row-count">{{ child.totalCount }}</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
+                  <SidebarTreeBranch
+                    v-for="node in treeByMount[m.uid]"
+                    :key="node.path"
+                    :mount-uid="m.uid"
+                    :node="node"
+                    :depth="1"
+                    :active-mount-uid="activeMountUid"
+                    :active-sub-path="activeScope === 'mount' ? activeSubPath : ''"
+                    :is-expanded="isNodeExpanded"
+                    :on-node-click="onSubNodeClick"
+                    :on-node-keydown="onTreeKeydown"
+                  />
                 </template>
               </div>
             </div>
@@ -176,22 +255,8 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
 .mount-actions { display: flex; flex-wrap: wrap; gap: var(--ds-space-xs); margin: var(--ds-space-xs) 0 var(--ds-space-xs) var(--ds-space-lg); padding: var(--ds-space-sm); border-radius: var(--ds-radius-lg); background: var(--ds-surface-primary); }
 .mount-actions button { display: inline-flex; align-items: center; gap: var(--ds-space-xs); padding: var(--ds-space-xs) var(--ds-space-sm); font-size: var(--ds-text-mini); border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); }
 .mount-actions button:hover:not(:disabled) { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); } .mount-actions .is-danger { color: var(--ds-danger-foreground); }
-/* 线干落在父级图标中心，最后一项只画到本行中线。 */
+/* 线干落在父级图标中心，最后一项只画到本行中线；递归子项内部样式在 SidebarTreeBranch.vue 自包含声明。 */
 .mount-row:not(.is-offline) .row-label, .nav-group .row-label { color: var(--ds-foreground-primary); font-weight: var(--ds-weight-medium); }
 .subtree { --indent: 20px; --axis: calc(var(--ds-space-sm) + var(--ds-size-xs) / 2); }
-.subtree > div { position: relative; padding-left: var(--indent); }
-.subtree > div:not(:last-child)::before, .sub-row::after {
-  content: ''; position: absolute; top: 0; pointer-events: none;
-  border-left: 1px solid var(--directory-line);
-}
-.subtree > div:not(:last-child)::before { left: var(--axis); bottom: 0; }
-.sub-row::after {
-  left: calc(var(--axis) - var(--indent)); height: 50%; width: var(--ds-space-md);
-  border-bottom: 1px solid var(--directory-line); border-bottom-left-radius: var(--ds-radius-xs);
-}
-.subtree > div:not(:last-child) > .sub-row::after { height: var(--ds-space-md); top: calc(50% - var(--ds-space-md)); }
-.sub-row:not(:hover, .is-active) { color: var(--directory-child); }
-.sub-row.is-third:not(:hover, .is-active) { color: var(--directory-leaf); }
-.sub-row.is-active { font-weight: var(--ds-weight-semibold); }
 .subtree-hint { padding-left: var(--indent); }
 </style>

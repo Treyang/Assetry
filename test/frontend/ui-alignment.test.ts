@@ -344,7 +344,15 @@ test('前进箭头的可见尖端跟随次级抽屉右分隔线，不受字标�
 
 test('目录层级用引导线和文字明度区分，树的翻页按钮避开编排控件', () => {
   const side = read('components/SidebarNav.vue')
-  assert.ok(side.includes('.subtree') && side.includes('.sub-row::after') && side.includes('.sub-row.is-third'), '多级目录需要连续树线和末端弯钩')
+  assert.ok(side.includes('SidebarTreeBranch') && side.includes('--directory-child') && side.includes('--directory-leaf'), '目录树须使用递归分支组件并定义层级明度令牌')
+  const branch = read('components/SidebarTreeBranch.vue')
+  assert.ok(branch.includes('<SidebarTreeBranch') && !branch.includes('maxTreeDepth'), '目录分支须由递归组件渲染且不设固定层数上限')
+  assert.ok(branch.includes('.sub-row.is-third') && branch.includes('.subtree.is-compact') && branch.includes('.sub-row::after'), '递归组件须提供深层文字明度、紧凑缩进与连续弯线')
+  // scoped CSS 不跨子组件边界：递归分支的行、标签、计数样式必须在 SidebarTreeBranch.vue 内自包含声明（原生实测曾因此挤压计数）
+  const branchRowRule = branch.match(/\.row-label\s*\{([^}]+)\}/)?.[1] ?? ''
+  const branchCountRule = branch.match(/\.row-count\s*\{([^}]+)\}/)?.[1] ?? ''
+  assert.ok(branchRowRule.includes('flex: 1') && branchRowRule.includes('text-overflow: ellipsis'), '递归子组件必须自包含 .row-label flex:1 防计数贴死目录名')
+  assert.ok(branchCountRule.includes('margin-left: auto') && branchCountRule.includes('min-width: 20px'), '递归子组件必须自包含 .row-count margin-left:auto 保持计数靠右对齐')
   assert.ok(side.includes('--directory-child') && side.includes('--directory-leaf'), '子目录和末级目录应分别定义文字颜色')
   assert.ok(read('components/AssetTreeCanvas.vue').includes('var(--tree-page-offset'), '翻页按钮须给右上工具组留出位置')
   assert.ok(read('components/AssetTreeHome.vue').includes('--tree-page-offset:'), '主页提供工具组避让高度')

@@ -28,6 +28,7 @@ import { enabledSidebarPages, matchInspectorSections, matchMountViews, type Plug
 import { copyToClipboard, isEditableElement, isMountWritable, itemIsReadOnly, writableAssetMounts } from './utils/format'
 import { applyPreferencesTheme, resolveTheme } from './utils/theme'
 import { createDetailLoader, decideBackgroundRefresh } from './utils/refreshPolicy'
+import { normalizeTreeNodes } from './utils/drawerTree'
 const connected = ref(isDesktopConnected()), miniHash = ref(window.location.hash)
 const miniEntry = computed(() => miniHash.value.match(/^#\/mini\/([a-z0-9-]+)$/)?.[1] ?? ''), isMini = computed(() => miniEntry.value !== '')
 const onHashChange = () => { miniHash.value = window.location.hash }
@@ -201,7 +202,14 @@ function syncSelection() {
   }
 }
 async function refreshCaptureConflict() { if (!connected.value) return; try { const s = await assetryClient.getCaptureStatus(); captureConflict.value = s.conflictKind ? s : null } catch { captureConflict.value = null } }
-async function refreshBootstrap() { connected.value = isDesktopConnected(); try { bootstrap.value = await assetryClient.getBootstrap() } catch (e) { handleError(e, '加载工作区状态失败') } }
+async function refreshBootstrap() {
+  connected.value = isDesktopConnected()
+  try {
+    bootstrap.value = await assetryClient.getBootstrap()
+    const loadedUids = Object.keys(treeByMount).filter(uid => treeByMount[uid] && !treeLoading[uid] && bootstrap.value.mounts.some(m => m.uid === uid))
+    for (const uid of loadedUids) void expandMount(uid)
+  } catch (e) { handleError(e, '加载工作区状态失败') }
+}
 const reportThumbPriority = (ids: string[]) => { void assetryClient.setThumbPriority({ itemIds: ids }).catch(() => {}) }
 const detailLoader = createDetailLoader<ItemDetailDTO>({
   fetch: (id) => assetryClient.getItem(id),
@@ -253,7 +261,11 @@ watch([sidebarOpen, inspectorEnabled, showInspector], ([nl, , nr], [pl, , pr]) =
 watch(gridView, (n) => { if (connected.value) persistViewPreferences({ gridView: n }) })
 watch(gridDensity, (n) => { if (connected.value) persistViewPreferences({ gridDensity: n }) })
 watch(showCardTitles, (n) => { if (connected.value) persistViewPreferences({ showCardTitles: n }) })
-async function expandMount(uid: string) { if (treeLoading[uid]) return; treeLoading[uid] = true; try { treeByMount[uid] = await assetryClient.listTreeNodes(uid) } catch (e) { handleError(e, '读取子目录失败') } finally { treeLoading[uid] = false } }
+async function expandMount(uid: string) {
+  if (treeLoading[uid]) return
+  treeLoading[uid] = true
+  try { treeByMount[uid] = normalizeTreeNodes(await assetryClient.listTreeNodes(uid)) } catch (e) { handleError(e, '读取子目录失败') } finally { treeLoading[uid] = false }
+}
 function applySelection(next: Set<string>, primary: string, updateAnchor = true) {
   selectedIds.value = next; primarySelectedId.value = primary; if (updateAnchor) lastAnchorId.value = primary
   if (next.size === 1 && needsDetail()) loadDetail(next.values().next().value!)

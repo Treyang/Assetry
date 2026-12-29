@@ -150,7 +150,7 @@ if (deps.length !== 1 || deps[0] !== "vue") {
 console.log("前端运行时依赖守卫通过：dependencies 仅 vue");
 ' frontend/package.json
 # 前端纯逻辑单测（017 M1-B）：分页去重/刷新窗口规划与瀑布流按列二分查找，零 npm 依赖直跑 node --test
-node --test test/frontend/
+node --test --test-concurrency=1 test/frontend/
 CGO_ENABLED=0 go test -v ./frontend/...
 # 前端构建完成后重新编译 bin/assetry，确保 go:embed 始终嵌入最新 frontend/dist 静态产物（防旧前端滞留二进制）
 CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry
