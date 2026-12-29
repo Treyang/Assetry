@@ -26,9 +26,9 @@ main.go[EG8T]: F:assetry 桌面与无头主入口，路由健康自检、截屏�
 selftest_trash.go[TQ5T]: F:仅在 assetry_selftest 构建标签下编译的测试专用入口，验证 mygo 主循环真实移入系统废纸篓 | R:code:cmd/assetry/main.go, code:internal/core/libfs/trash.go | A:-trash-selftest | S:必须显式设置 ASSETRY_TRASH_SELFTEST=1 才允许真实写入系统废纸篓，由 verify.sh 守卫确保默认构建不含该文件
 
 ===/<repository>/docs/===
-architecture.md[SG9L]: F:全仓唯一技术架构权威文档，覆盖 Hub 多挂载、SQLite V1–V7、资产树与内容寻址快照、线程模型、本地桥接、单轨 Vue、插件、挂线与 Kubai 视觉 | R:code:AGENTS.md,code:docs/progress.md,code:docs/specs/025-asset-tree.md,code:internal/core/asset_tree_store.go,code:internal/facade/media_handler.go,code:internal/ui/tray.go | A:- | S:V1–V6 冻结，V6→V7 强制 pre-v7 备份并幂等重置非收藏旧资产身份；快照存 .assetry/snapshots/ 上限 64 MiB；菜单栏为无弧线平直横线双夹双卡模板；verify.sh 守卫 R1–R7 和嵌入产物一致性
+architecture.md[SG9L]: F:全仓唯一技术架构权威文档，覆盖 Hub 多挂载、SQLite V1–V7、资产树与内容寻址快照、线程模型、本地桥接、单轨 Vue、插件、挂线与 Kubai 视觉 | R:code:docs/specs/026-drawer-infinite-tree.md,code:docs/specs/025-asset-tree.md | A:- | S:V1–V6 冻结，V6→V7 强制 pre-v7 备份；快照存 .assetry/snapshots/ 上限 64 MiB；次级抽屉目录树为不限深度递归（第 1/2 级 20px、第 3 级起 12px 紧凑缩进，详见 026）
 prd.md[SB6T]: F:定义可复用资产的判断标准与收集、浏览、检索、本地存储和悬浮挂线的产品边界 | R:code:docs/vision-and-architecture.md,code:docs/specs/025-asset-tree.md | A:- | S:普通文件与作品可收集，只有认定长期可复用的精选资产进入个人树
-progress.md[SG6T]: F:记录各模块进度、次级抽屉与画廊图片焦点调整和个人资产树工作交接 | R:code:docs/architecture.md,code:docs/specs/025-asset-tree.md | A:- | S:区分待验收分支与已完成改动，未合入的分支不能当作主干状态。
+progress.md[SG6T]: F:记录各模块进度、次级抽屉无限递归与图片焦点调整和个人资产树工作交接 | R:code:docs/architecture.md,code:docs/specs/026-drawer-infinite-tree.md | A:- | S:区分待验收分支与已完成改动，未合入的分支不能当作主干状态。
 vision-and-architecture.md[SB6M]: F:阐述个人资产的长期复用价值、感知制品认知三类原型、进化切片、蒸馏、外置 Agent 与产品路线 | R:code:docs/architecture.md,code:docs/specs/025-asset-tree.md,code:docs/specs/backlog-archetype-classifier.md | A:- | S:精选由用户决定，文件改动不直接提交，预览历史不改展示版。快照落盘位置仍为备选，现行技术契约以架构文档为准
 
 ===/<repository>/docs/references/===
@@ -62,6 +62,7 @@ refto-spec.md[SU5M]: F:Refto.app 静态架构解析与运行态 UI 像素测量�
 023-macos-app-bundle-launch-hotkeys.md[SG6T]: F:023 规格：本地 macOS .app 自包含打包（含 LICENSE.txt 与 ThirdPartyNotices.txt）及 /Applications 安装、单实例锁、开机静默常驻与三项可配置全局快捷键 | R:code:docs/architecture.md,code:docs/progress.md,code:scripts/package-app.sh,code:internal/ui/hotkeys.go | A:- | S:零新增依赖与零 SQLite 迁移；开机自启仅静默驻留顶部刘海；非 .app 拒绝登录项；隔离测试靠 ASSETRY_ALLOW_MULTI_INSTANCE=1 避撞生产实例
 024-tendedero-clothesline-redesign.md[SU7S]: F:024 规格：1:1 复刻 Tendedero 透明悬浮挂线视觉、纯截图左右均衡分布、双击高清放大预览、全屏飞挂与 520pt 下坠及菜单栏图标 | R:code:docs/architecture.md,code:docs/progress.md,code:internal/ui/notch.go,code:internal/ui/line_flight.go,code:internal/ui/line_preview.go | A:- | S:零新增依赖与零 SQLite 迁移；收起态隐藏零残留、空白区 30Hz 穿透；左右两区仅展示截图/录屏且按宽度实时均衡放置，溢出仅在右侧保留唯一 +N 胶囊；双击放大按视觉左右翻页不激活主窗；点叉严守零 core 写入
 025-asset-tree.md[SU7T]: F:约定个人资产认定与编排、随邻枝生长状态选路、植被响应、缩放回位、线性切片与正式验收 | R:code:docs/vision-and-architecture.md,code:docs/progress.md,code:frontend/src/mocks/TreeLab.vue,code:frontend/tree-prototype.mjs | A:- | S:每组最多三梢，旧枝原位保留，新枝按点击时画面绕行；滚轮缩放40%至200%；提交版本不增资产数；3项正式验收已勾选，数百项桌面端实测待补
+026-drawer-infinite-tree.md[SU7T]: F:约定次级抽屉不限深度目录树的后端建树契约、递归缩进与文字明度、祖先自动展开和键盘交互及验收判据 | R:code:frontend/src/components/SidebarTreeBranch.vue,code:frontend/src/utils/drawerTree.ts | A:- | S:目录缩进第 1/2 级 20px、第 3 级起 12px；子组件内部行样式必须在自身 scoped CSS 自包含；Children 严禁为 JSON null
 backlog-archetype-classifier.md[SA4T]: F:三大资产原型顺序启发分类草案(待真实库验证) | R:code:docs/vision-and-architecture.md | A:- | S:非实施规格；用户手改锁定优先，图不自动蒸馏
 
 ===/<repository>/internal/core/bridge/===
@@ -144,7 +145,7 @@ ThumbnailSizeTests.swift[TH5T]: F:用真实大图检验默认缩略图目标、�
 
 ===/<repository>/scripts/===
 package-app.sh[OV7M]: F:构建 Vue、纯 Go 主程序和 Swift 发布版辅助进程，制作 macOS 应用包及可选安装 | R:code:internal/core/store.go,code:cmd/assetry/main.go | A:- | S:从 store.go 提取版本，先构建前端再编译主程序。仅显式安装时替换应用，目标正在运行则拒绝。
-verify.sh[OQ9M]: F:全仓统一构建与自检脚本（11 步 + R1–R7/pace/iframe/vue 单依赖/go:embed 产物守卫 + -race），覆盖 Go/Swift/扩展/Vue 3 全量构建单测 | R:code:cmd/assetry/main.go,code:browser-extension/manifest.json,code:frontend/package.json,code:ocr-helper/Package.swift | A:- | S:第 11 步 pnpm build 后重编 bin/assetry 并用 LATEST_FE_JS 校验 go:embed 含最新前端产物防旧 dist 滞留；强守卫覆盖 selftest 隔离、core 禁 UI、扩展最小权限、R1–R7、pace、vue 单依赖与 iframe 红线；-race 覆 core/facade/plugin
+verify.sh[OQ9M]: F:全仓统一构建与自检脚本（11 步 + R1–R7/pace/iframe/vue 单依赖/go:embed 产物守卫 + -race），覆盖 Go/Swift/扩展/Vue 3 全量构建单测 | R:code:frontend/package.json,code:ocr-helper/Package.swift | A:- | S:第 11 步 pnpm build 后重编 bin/assetry 并校验 go:embed 含最新前端产物；前端单测以 --test-concurrency=1 按文件串行执行防基准超时
 
 ===/<repository>/test/extension/===
 background.test.cjs[TE6L]: F:使用 Node 原生 node:test 验证扩展 background.js 端口校验、图片推断、拆卡分片、auth_proof 防泄令牌及已启用平台列表同步逻辑 | R:code:test/extension/load.cjs,code:browser-extension/background.js | A:- | S:通过 node:vm 沙箱与本地 fetch 替身零网络、零 npm 依赖直接测试扩展生产原脚本；含 checkBridgeStatus 同步内置与自定义域名平台断言
@@ -162,10 +163,10 @@ tsconfig.json[FV4T]: F:配置前端 TypeScript 严格模式（ES2022、bundler �
 vite.config.ts[FV4T]: F:配置 Vite Vue 3 构建选项（相对基路径 ./、输出 dist、es2022 与 4KB 内联上限） | R:code:frontend/package.json, code:frontend/embed.go | A:- | S:必须使用 base: ./ 才能适配 Go assetry-app:// 自定义协议相对资源加载
 
 ===/<repository>/frontend/dist/===
-index.html[OV2T]: F:Vue 主窗挂载页，按哈希引用当前生产脚本与样式 | R:code:frontend/index.html | A:- | S:构建后须重编嵌入前端的主程序。
+index.html[OV2T]: F:Vue 主窗挂载页，引用最新哈希产物 index-aKst5yB1.js 与 index-DmXa1mEq.css | R:code:frontend/index.html | A:- | S:构建后须重编嵌入前端的主程序。
 
 ===/<repository>/frontend/src/===
-App.vue[AU8L]: F:协调双层导航、资产树主页、检索分页、选择与检查器、挂载视图、插件槽和通知弹窗 | R:code:frontend/src/components/TopToolbar.vue,code:frontend/src/components/SidebarNav.vue,code:frontend/src/components/AssetTreeHome.vue,code:frontend/src/composables/useLayoutState.ts,code:frontend/src/composables/useSearchState.ts | A:- | S:外壳下发左右轨宽度，次级抽屉分隔线与顶栏共享左轨。精选走 curateAsset，取消调用 retireTreeAsset。后台更新先按影响范围决定局部或整窗刷新。
+App.vue[AU8L]: F:协调双层导航、资产树主页、检索分页、选择与检查器、挂载视图、插件槽和通知弹窗 | R:code:frontend/src/utils/drawerTree.ts,code:frontend/src/components/SidebarNav.vue | A:- | S:外壳下发左右轨宽度，前进箭头尖端与抽屉右分隔线共享左轨；expandMount 与刷新拉取的目录树须经 normalizeTreeNodes 归一化 children
 main.ts[EU4T]: F:Vue 3 主窗应用挂载入口，加载 Pond 设计系统总入口并注册全局指针/键盘焦点来源监听（html[data-focus-source]） | R:code:frontend/src/App.vue, code:frontend/src/styles/ds/index.css | A:- | S:捕获阶段监听 pointerdown 与 mousedown 同步切 pointer 来源，仅抑制非输入控件的指针焦点环
 vite-env.d.ts[CN3T]: F:声明 Vite 客户端类型引用及 window.mygo 全局桌面 IPC 桥接接口 | R:code:frontend/src/api/client.ts | A:MygoBridge | S:-
 
@@ -196,7 +197,8 @@ PluginSlotHost.vue[AU7T]: F:在 Vue 3 主窗内占位测量插件槽裁剪矩形
 PrimaryRail.vue[AU5T]: F:提供主页、资产库、收藏、插件与底部刷新设置导航 | R:code:frontend/src/App.vue | A:RailSection | S:无插件时隐藏扩展，主页和设置独立于分类选中态。
 RediscoverStrip.vue[AU5T]: F:渲染资产库全部视图顶部可折叠每日重温条（1–3 条旧资产），含 BlurHash 防闪、首次交错入场、带气泡关闭钮与 30 天关闭去重 | R:code:frontend/src/api/client.ts,code:frontend/src/utils/blurhash.ts,code:frontend/src/composables/useHeldImage.ts | A:- | S:HeldStripImage 绑定 onError:handleError 保障首帧坏图回退；关闭纯图标配 data-tooltip 且仅记 rediscovered_at 不删文件；遵守减弱动态与 pace 暂停
 SettingsModal.vue[AU7M]: F:管理分区偏好、主题、快捷键、登录启动和截屏接管 | R:code:frontend/src/api/client.ts,code:frontend/src/utils/hotkeys.ts | A:- | S:切换设置分区前提交待保存偏好，登录项状态使用门面返回值。
-SidebarNav.vue[AU6S]: F:呈现资产库、收藏和扩展次级导航，支持挂载目录与标签筛选 | R:code:frontend/src/components/PrimaryRail.vue,code:frontend/src/components/IconSvg.vue | A:- | S:排除系统收藏挂载，目录再次点击当前项才切换展开。每级缩进20px，弯线对齐父图标并止于末项，子孙层级文字逐级减淡。
+SidebarNav.vue[AU6S]: F:呈现资产库、收藏和扩展次级导航，内嵌不限深度递归文件夹树与标签筛选 | R:code:frontend/src/components/SidebarTreeBranch.vue,code:frontend/src/utils/drawerTree.ts | A:- | S:再次点击当前已选中目录才收起子树；外部跳转深层 subPath 自动展开挂载与祖先链；定义 --directory-child/--directory-leaf 供子组件继承
+SidebarTreeBranch.vue[AU6T]: F:递归渲染挂载下单个子目录分支及其展开子树，支持任意深度选中、折叠与键盘事件上抛 | R:code:frontend/src/utils/drawerTree.ts,code:frontend/src/components/IconSvg.vue | A:- | S:scoped CSS 不会跨子组件边界生效，.row-label/.row-count/弯钩线必须在本文件内完整声明，否则计数会贴死目录名
 SimilarItemsSection.vue[AU5T]: F:渲染检查器底部默认折叠的相似素材推荐区，展开后 280ms 防抖查询后端文本/图片向量 Top6 相似项并以 BlurHash 防闪九宫格展示，首帧错误走回退并隐藏破图 | R:code:frontend/src/api/client.ts, code:frontend/src/utils/blurhash.ts, code:frontend/src/composables/useHeldImage.ts | A:- | S:HeldSimilarImage 绑定 onError:handleError 保障首帧失败触发回退；默认折叠不增首屏查询负载；切换条目或折叠即递增 seq 取消防抖并丢弃过期响应；缩略图失败隐藏只留 BlurHash 底不破图
 TopToolbar.vue[AU6M]: F:单行展示衬线字标、抽屉开关、历史导航、插件分段、检索及视图调节 | R:code:frontend/src/App.vue,code:frontend/src/components/IconSvg.vue,code:frontend/src/icons/data.ts | A:focusSearch | S:抽屉展开时前进箭头可见尖端含圆头描边对齐右分隔线中心。15px 图标偏移5.1875px，按压以此为原点，禁用悬停位移，插件分段独立布局。
 
@@ -208,6 +210,7 @@ aiActions.ts[CU4T]: F:提供 AI 动作中文标签、备注追加拼接、逐行
 assetTree.ts[KU6S]: F:计算分支布局、相机轨迹、季节和切片状态，处理节点移动 | R:code:frontend/src/components/AssetTreeCanvas.vue | A:treeLayout,branchCamera,moveNode,commitVersion,displayVersion | S:分支、离线条目及空正文不允许提交版本。
 blurhash.ts[KU5S]: F:校验并解码模糊哈希，生成图片占位地址 | R:code:frontend/src/components/GalleryView.vue | A:isValidBlurHash,decodeBlurHash,blurHashToDataUrl | S:余弦表与解码结果均有缓存上限。
 dialog.ts[CU4T]: F:封装原生 HTML dialog 开关同步、初始焦点托管、关闭后焦点归还与不支持 closedby=any 的 WebKit 外部点击轻关闭 composable | R:code:frontend/src/components/ModalDialogs.vue, code:frontend/src/components/SettingsModal.vue, code:frontend/src/components/DocsWorkbench.vue | A:useNativeDialog | S:打开前记录 previouslyFocused 并在 native close 后 rAF 归还；无 autofocus 且含 tabindex 时由 dialog 自身接焦点；pointerdown/up 均在矩形外才轻关闭防拖选误关
+drawerTree.ts[CU6T]: F:提供次级抽屉目录树缩进梯度、祖先路径计算、children 归一化与按路径查找的纯函数 | R:- | A:drawerIndentPx,ancestorPathsOf,normalizeTreeNodes,findTreeNodeByPath | S:第 1/2 级缩进 20px、第 3 级起 12px；children 为 null/非数组时归一化为空数组
 format.ts[CU5S]: F:归一化平台域名和平台列表，提供媒体类型、时间与容量展示 | R:code:frontend/src/types/ipc.ts | A:normalizePlatformHostInput,normalizeCollectionPlatforms,buildPlatformNavOptions,kindGroupLabel,formatBytes | S:域名快速解析拒绝控制字符，遇到端口、路径和查询边界停止。
 gridLayout.ts[KU6T]: F:按密度与可用宽度计算画廊布局、标题区和稳定列数 | R:code:frontend/src/components/GalleryView.vue | A:columnCountForWidthStable,feedColumnCountStable,layoutGallery,titleBlockHeight | S:画廊侧边距16px，卡距12px，标题区48px，列表或隐藏标题时不扣标题区。列数阈值须保留24px迟滞，等高非末行累计取整铺满。
 hotkeys.ts[CU5T]: F:归一化快捷键偏好、转换键盘输入并检测冲突 | R:code:frontend/src/components/SettingsModal.vue | A:normalizeHotkeysPrefs,formatAcceleratorMac,acceleratorFromKeyEvent,findDuplicateHotkey | S:单独按修饰键不产生绑定。
@@ -224,7 +227,7 @@ virtualLayout.ts[KU5T]: F:按列二分可见区间并合并滚动缓冲带内的
 waveform.ts[KU3T]: F:按需解码真实音频生成峰值波形：以 WebAudio 解码媒体字节、逐桶取最大绝对样本并归一化，失败返回空数组 | R:code:frontend/src/components/GalleryView.vue, code:frontend/src/components/InspectorPanel.vue | A:peaksFromSamples, decodeAudioPeaks, clearAudioPeaksCache | S:只画真实数据禁止伪造波形；同地址并发合并且缓存有界 24，解码后关闭 AudioContext
 
 ===/<repository>/internal/facade/===
-facade.go[AB9L]: F:组装桌面门面、主线程调度、系统回调和启动数据缓存 | R:code:internal/core/store.go,code:internal/facade/types.go,code:internal/facade/media.go | A:NewService,GetBootstrap,Service | S:通过主线程访问库，统计时排除收藏绑定条目，变更通知需要处理启动缓存失效。
+facade.go[AB9L]: F:组装桌面门面、主线程调度、系统回调和启动数据缓存 | R:code:internal/core/store.go,code:internal/facade/types.go | A:NewService,GetBootstrap,ListTreeNodes | S:通过主线程访问库，统计排除收藏绑定项；buildTreeNodes 不限目录深度且 Children 恒非 nil，ListTreeNodes 按相对路径建树
 items.go[AB8L]: F:提供条目详情、关联链接、文本编辑、批量标签、移动和删除撤销接口 | R:code:internal/facade/facade.go,code:internal/core/store_ops.go | A:GetItem,ReadTextFile,SaveTextFile,CreateNote,DeleteItems,UndoDelete | S:文本编辑能力针对具体条目判断，路径转换须处理开头斜杠。
 markdown.go[KS7M]: F:将 Markdown 块和行内节点转换为预览语法树，解析资产链接和图片 | R:code:internal/facade/types.go,code:frontend/src/components/MarkdownPreview.ts | A:RenderMarkdown | S:拒绝协议相对地址，外链按允许的协议处理，内部引用另走条目解析。
 media.go[IS8L]: F:处理主窗媒体请求、文件缓存、版本匹配与真实根目录验证 | R:code:internal/facade/facade.go | A:NewMediaHandler | S:缓存命中也需绑定允许的根目录。缺少有效版本或根路径时不可用版本快捷路径，校验含文件身份。
@@ -258,7 +261,7 @@ sdk.go[LE6T]: F:内嵌标准插件 Host SDK 前端脚本（/__host/sdk.js），�
 ===/<repository>/frontend/src/composables/===
 useDesktopEvents.ts[AU6T]: F:订阅桌面事件并调度聚合刷新与本地写操作 | R:code:frontend/src/utils/refreshPolicy.ts | A:useDesktopEvents | S:本地写入深度大于零时抑制刷新回调，退出时释放深度。
 useHeldImage.ts[KU6T]: F:协调图片换源保留、载入确认、失败回退和释放 | R:code:frontend/src/components/GalleryView.vue | A:useHeldImage,createHeldImageController,releaseImageElement | S:序号不符或已销毁的回调不得提交，空地址重置状态。
-useLayoutState.ts[AU6T]: F:管理侧栏、检查器的显隐与拖动宽度，协调布局过渡、显示密度和通知栈 | R:code:frontend/src/App.vue,code:frontend/src/types/ipc.ts | A:useLayoutState,clampPaneWidth | S:边缘拖动捕获指针并解除重排冻结，拖动期间忽略过渡结束事件
+useLayoutState.ts[AU6T]: F:管理侧栏、检查器的显隐与拖动宽度，协调布局过渡、显示密度和通知栈 | R:code:frontend/src/App.vue | A:useLayoutState,clampPaneWidth | S:左栏默认宽 260px、钳位 180–360px，右栏钳位 180–560px；边缘拖动捕获指针并解除重排冻结
 useNavHistory.ts[AU5T]: F:维护前进后退历史和当前位置 | R:code:frontend/src/App.vue | A:useNavHistory | S:比较历史项还须区分主页、范围锁定和设置分区。
 useSearchState.ts[AU7S]: F:管理检索筛选、跨库范围、分组索引和搜索结果更新 | R:code:frontend/src/App.vue,code:frontend/src/utils/hybridSearch.ts | A:useSearchState | S:请求序号、失效版本以及接受条件均须通过才写回结果。
 
@@ -293,8 +296,8 @@ manifest.json[FE5T]: F:官方内置日记插件 dev.assetry.diary 的 v1 清单�
 style.css[FU3M]: F:渲染日记根布局、编辑区和七列周历，复用宿主主题变量 | R:code:internal/plugin/builtin/diary/index.html | A:- | S:-
 
 ===/<repository>/frontend/dist/assets/===
-index-CXv4sXTw.js[OV2T]: F:Vite 生成主窗程序，含抽屉层级、画廊虚拟布局和树视图交互 | R:code:frontend/src/main.ts | A:- | S:由前端构建生成，禁止手改。
-index-Dztq1WTF.css[OV2T]: F:生产样式包，含画廊选中轮廓、窄图角标、抽屉对齐与翻页避让 | R:code:frontend/src/styles/ds/index.css | A:- | S:随 Vite 构建更新。
+index-DmXa1mEq.css[OV2T]: F:生产样式包，含抽屉递归目录样式、画廊选中轮廓与顶栏对齐规则 | R:code:frontend/src/styles/ds/index.css | A:- | S:随 Vite 构建更新，禁止手改；须随主程序重编嵌入
+index-aKst5yB1.js[OV2T]: F:Vite 生成主窗程序，含递归抽屉目录树、画廊虚拟布局与视图交互 | R:code:frontend/src/main.ts | A:- | S:由前端构建生成，禁止手改
 
 ===/<repository>/frontend/src/mocks/===
 treeSamples.ts[TU4T]: F:创建可回看的组会流程、开发经验、离线记录和三百二十份分级配色示例 | R:code:frontend/src/utils/assetTree.ts,code:frontend/src/mocks/TreeLab.vue | A:treeSamples | S:仅供原型演示，离线记录刻意保留空快照正文
