@@ -563,7 +563,7 @@ test('右键视频优先上传真实字节并记录来源、原始地址和去�
   const sent = [];
   bg.sandbox.fetch = async (url, init = {}) => {
     if (url.includes('/v1/health')) return jsonResponse(200, { app: 'assetry', protocol: 'v1', auth_proof: makeHealthProof(token, 'a'.repeat(32), url) });
-    if (url === 'https://cdn.example.com/motion.mp4') {
+    if (url === 'https://pbs.twimg.com/motion.mp4') {
       return {
         ok: true,
         headers: { get: (name) => name.toLowerCase() === 'content-length' ? '128' : name.toLowerCase() === 'content-type' ? 'video/mp4' : null },
@@ -580,16 +580,71 @@ test('右键视频优先上传真实字节并记录来源、原始地址和去�
     }
     throw new Error(`未预期请求: ${url}`);
   };
-  bg.sandbox.__payload = { kind: 'video', mediaUrl: 'https://cdn.example.com/motion.mp4', sourceUrl: 'https://dribbble.com/shots/123', title: '交互动效' };
+  bg.sandbox.__payload = { kind: 'video', mediaUrl: 'https://pbs.twimg.com/motion.mp4', sourceUrl: 'https://x.com/demo/status/123', title: '交互动效' };
   const result = await bg.runAsync('clipToAssetry(__payload)');
   assert.equal(result.ok, true);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].kind, 'video');
   assert.equal(sent[0].name, '交互动效.mp4');
-  assert.equal(sent[0].url, 'https://cdn.example.com/motion.mp4');
-  assert.equal(sent[0].source, 'https://dribbble.com/shots/123');
-  assert.equal(sent[0].id, 'web:https://cdn.example.com/motion.mp4');
+  assert.equal(sent[0].url, 'https://pbs.twimg.com/motion.mp4');
+  assert.equal(sent[0].source, 'https://x.com/demo/status/123');
+  assert.equal(sent[0].id, 'web:https://pbs.twimg.com/motion.mp4');
   assert.equal(sent[0].bytes.byteLength, 128);
+});
+
+test('并发注册右键菜单串行执行且消费 lastError，不触发 duplicate id', async () => {
+  const bg = loadBackground();
+  const ids = new Set();
+  const errors = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let callbackCount = 0;
+  let lastErrorReads = 0;
+  Object.defineProperty(bg.chrome.runtime, 'lastError', {
+    get() { lastErrorReads += 1; return undefined; }
+  });
+  bg.chrome.contextMenus.removeAll = (cb) => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    setTimeout(() => {
+      ids.clear();
+      cb();
+    }, 10);
+  };
+  bg.chrome.contextMenus.create = (opts, cb) => {
+    assert.equal(typeof cb, 'function', 'create 应传入回调以消费 runtime.lastError');
+    if (ids.has(opts.id)) errors.push(`duplicate:${opts.id}`);
+    ids.add(opts.id);
+    callbackCount += 1;
+    setTimeout(() => {
+      inFlight -= 1;
+      cb();
+    }, 5);
+  };
+  await Promise.all([bg.sandbox.registerContextMenus(), bg.sandbox.registerContextMenus()]);
+  assert.equal(maxInFlight, 1, '并发调用必须严格串行，避免 removeAll/create 交错');
+  assert.deepEqual(errors, []);
+  assert.equal(ids.size, 1);
+  assert.equal(callbackCount, 2);
+  assert.ok(lastErrorReads >= 2);
+});
+
+test('可选权限域名媒体（如 Pinterest 图片）跳过后台直取交桌面端下载，避免 CORS 报错', async () => {
+  const bg = loadBackground();
+  const network = [], submitted = [];
+  bg.chrome.permissions.contains = async () => true;
+  bg.sandbox.fetch = async (url) => { network.push(url); throw new Error('不应在扩展后台直取可选权限图片'); };
+  bg.sandbox.bridgeFetch = async (path, { body }) => { submitted.push({ path, body }); return { ok: true }; };
+  const mediaUrl = 'https://i.pinimg.com/736x/70/eb/c7/70ebc787cae857ee8f632c628e649d6d.jpg';
+  const sourceUrl = 'https://www.pinterest.com/pin/42/';
+  const res = await bg.sandbox.clipToAssetry({ kind: 'image', mediaUrl, sourceUrl, title: '灵感图', destination: 'asset', tags: [] });
+  assert.equal(res.ok, true);
+  assert.deepEqual(network, []);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].path, '/v1/items/clip');
+  assert.equal(submitted[0].body.url, mediaUrl);
+  assert.equal(submitted[0].body.source_url, sourceUrl);
+  assert.equal(submitted[0].body.external_id, `web:${mediaUrl}`);
 });
 
 test('浏览器临时媒体地址明确失败，不创建链接卡或空文件', async () => {

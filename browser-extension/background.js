@@ -296,6 +296,13 @@ async function fetchImageBlobSafe(imageUrl, fallbackUrl = '', maxBytes = MAX_CLI
   return { ok: false, tooLarge: false, size: 0, url: imageUrl };
 }
 
+function hasStaticHostPermission(rawUrl) {
+  const pattern = publicSitePattern(rawUrl);
+  if (!pattern) return false;
+  const hosts = chrome.runtime?.getManifest?.().host_permissions;
+  return Array.isArray(hosts) && hosts.includes(pattern);
+}
+
 async function clipToAssetry(payload, options = {}) {
   const { kind, destination = 'asset', tags = [] } = payload; let body, timeoutMs = CLIP_TEXT_TIMEOUT_MS;
   if ((kind === 'image' || kind === 'video') && payload.mediaUrl) {
@@ -306,8 +313,9 @@ async function clipToAssetry(payload, options = {}) {
     const maxBytes = kind === 'video' ? MAX_CLIP_VIDEO_BYTES : MAX_CLIP_IMAGE_BYTES;
     const pattern = publicSitePattern(payload.mediaUrl);
     if (!pattern) return { ok: false, error: '无法收集本机、内网或含凭据的媒体地址' };
-    const allowed = await chrome.permissions.contains({ origins: [pattern] });
-    const dl = allowed ? await fetchImageBlobSafe(payload.mediaUrl, '', maxBytes) : { ok: false };
+    // 仅对静态 host_permissions 站点在扩展后台直取字节；可选权限站点交桌面端安全代下载，避免 Chromium/ego lite 在 SW 触发 CORS 错误。
+    const canFetchInExtension = hasStaticHostPermission(payload.mediaUrl) && await chrome.permissions.contains({ origins: [pattern] });
+    const dl = canFetchInExtension ? await fetchImageBlobSafe(payload.mediaUrl, '', maxBytes) : { ok: false };
     timeoutMs = CLIP_MEDIA_TIMEOUT_MS;
     if (dl.tooLarge) { const msg = `${kind === 'video' ? '视频超过 200MB' : '图片超过 50MB'}上限，已跳过收容`; if (!options.quiet) await setFeedback('error', msg, '', { ...options, openPopupOnError: true }); return { ok: false, error: msg }; }
     const externalID = browserClipExternalID(payload.mediaUrl);
@@ -343,7 +351,20 @@ async function requestMediaSiteAccess(mediaUrl) {
   } catch (_) { return false; }
 }
 
-const registerContextMenus = () => chrome.contextMenus.removeAll(() => chrome.contextMenus.create({ id: CONTEXT_MENU_ID, title: '发送到 assetry', contexts: ['link', 'image', 'video', 'selection', 'page'] }));
+let contextMenuChain = Promise.resolve();
+function registerContextMenus() {
+  const task = contextMenuChain.then(() => new Promise((resolve) => {
+    chrome.contextMenus.removeAll(() => {
+      void chrome.runtime?.lastError;
+      chrome.contextMenus.create({ id: CONTEXT_MENU_ID, title: '发送到 assetry', contexts: ['link', 'image', 'video', 'selection', 'page'] }, () => {
+        void chrome.runtime?.lastError;
+        resolve();
+      });
+    });
+  }));
+  contextMenuChain = task.catch(() => {});
+  return task;
+}
 chrome.runtime.onInstalled.addListener(registerContextMenus);
 chrome.runtime.onStartup.addListener(registerContextMenus);
 chrome.contextMenus.onClicked.addListener((info, tab) => {

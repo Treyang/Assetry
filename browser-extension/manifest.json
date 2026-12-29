@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "assetry",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "assetry 本地资产收集与 X 书签被动同步扩展（Chrome / Edge 共用，零外部依赖）",
   "icons": {
     "16": "icons/icon-16.png",

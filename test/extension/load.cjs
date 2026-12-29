@@ -11,6 +11,8 @@ const { randomBytes } = require('node:crypto');
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const X_BRIDGE_PATH = path.join(REPO_ROOT, 'browser-extension', 'content', 'x-bridge.js');
 const BACKGROUND_PATH = path.join(REPO_ROOT, 'browser-extension', 'background.js');
+const MANIFEST_PATH = path.join(REPO_ROOT, 'browser-extension', 'manifest.json');
+const REAL_MANIFEST = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
 
 // makeAttributeElement 构造只支持 set/get/remove/hasAttribute 的 documentElement 替身。
 function makeAttributeElement() {
@@ -160,6 +162,7 @@ function makeBackgroundChrome(storageApi, calls) {
   return {
     runtime: {
       id: 'a'.repeat(32),
+      getManifest: () => REAL_MANIFEST,
       sendMessage: () => Promise.resolve(),
       onInstalled: { addListener() {} },
       onStartup: { addListener() {} },
@@ -172,8 +175,11 @@ function makeBackgroundChrome(storageApi, calls) {
           callback();
         }
       },
-      create(options) {
+      create(options, callback) {
         calls.contextMenus.push(options);
+        if (typeof callback === 'function') {
+          callback();
+        }
       },
       onClicked: { addListener(fn) { calls.onClick = fn; } }
     },
