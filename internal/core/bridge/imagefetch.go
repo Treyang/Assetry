@@ -68,6 +68,7 @@ type (
 		ScutilPath                            string
 		Now                                   func() time.Time
 		RunScutil                             func(ctx context.Context) (string, error)
+		AllowVideo                            bool
 	}
 	FetchedImage struct {
 		Bytes         []byte
@@ -300,6 +301,12 @@ func twimgImageCandidates(image *SyncImage) []string {
 	}
 	return out
 }
+func (f *ImageFetcher) FetchVideo(parent context.Context, rawURL, title, referer string) (*FetchedImage, error) {
+	opts := f.opts
+	opts.AllowVideo = true
+	return (&ImageFetcher{opts: opts, proxyCache: f.proxyCache, proxyLoadedAt: f.proxyLoadedAt, proxyCacheOK: f.proxyCacheOK, allowLoopback: f.allowLoopback, skipDialAddressCheck: f.skipDialAddressCheck, dialOverride: f.dialOverride, tlsConfig: f.tlsConfig, envProxyOverride: f.envProxyOverride}).Fetch(parent, rawURL, title, referer)
+}
+
 func (f *ImageFetcher) readImageResponse(ctx context.Context, resp *http.Response, finalURL *url.URL, title string, pacOnly bool) (*FetchedImage, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -322,9 +329,14 @@ func (f *ImageFetcher) readImageResponse(ctx context.Context, resp *http.Respons
 		return nil, f.downloadFailed(pacOnly, "对方返回了空正文")
 	}
 	ext := sniffImageExt(data)
+	if f.opts.AllowVideo {
+		if videoExt := sniffVideoExt(data, resp.Header.Get("Content-Type")); videoExt != "" {
+			return &FetchedImage{Bytes: data, Ext: videoExt, FileName: imageFileName(finalURL, title, videoExt), FinalURL: finalURL}, nil
+		}
+	}
 	if ext == "" {
 		if looksLikeTextOrHTML(data) {
-			return nil, imageFetchError(http.StatusUnprocessableEntity, "image_not_supported", "下载到的内容是网页或文本，不是有效图片")
+			return nil, imageFetchError(http.StatusUnprocessableEntity, "image_not_supported", "下载到的内容是网页或文本，不是有效媒体")
 		}
 		if mt, _, err := mime.ParseMediaType(strings.TrimSpace(resp.Header.Get("Content-Type"))); err == nil {
 			ext = imageExtByMIME[strings.ToLower(mt)]
@@ -483,6 +495,25 @@ func sniffImageExt(data []byte) string {
 	}
 	return ""
 }
+func sniffVideoExt(data []byte, contentType string) string {
+	if len(data) >= 12 && string(data[4:8]) == "ftyp" {
+		brand := string(data[8:12])
+		if slices.Contains([]string{"isom", "iso2", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1", "dash", "MSNV", "mmp4"}, brand) {
+			return ".mp4"
+		}
+		if brand == "qt  " {
+			return ".mov"
+		}
+	}
+	if len(data) >= 4 && string(data[:4]) == "\x1a\x45\xdf\xa3" {
+		mt, _, err := mime.ParseMediaType(strings.TrimSpace(contentType))
+		if err == nil && strings.EqualFold(mt, "video/webm") {
+			return ".webm"
+		}
+	}
+	return ""
+}
+
 func looksLikeTextOrHTML(data []byte) bool {
 	t := strings.TrimSpace(string(data[:min(len(data), 128)]))
 	return t == "" || t[0] == '<' || t[0] == '{' || t[0] == '['
@@ -516,7 +547,11 @@ func (f *ImageFetcher) tooLarge() *Error {
 	} else if sz >= 1<<10 {
 		label = fmt.Sprintf("%d KB", sz/(1<<10))
 	}
-	return imageFetchError(http.StatusUnprocessableEntity, "image_too_large", "图片超过 %s 上限", label)
+	kind := "图片"
+	if f.opts.AllowVideo {
+		kind = "视频"
+	}
+	return imageFetchError(http.StatusUnprocessableEntity, "image_too_large", "%s超过 %s 上限", kind, label)
 }
 func (f *ImageFetcher) downloadFailed(pacOnly bool, format string, args ...any) *Error {
 	msg := fmt.Sprintf(format, args...)

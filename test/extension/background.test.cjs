@@ -46,8 +46,7 @@ function jsonResponse(status, data) {
 // （默认模拟端口不可达，抛出网络错误），用于端口自动发现相关测试。
 function makePortRoutingFetch(portHandlers, defaultHandler) {
   return async (url) => {
-    const match = /:(\d+)\//.exec(url);
-    const port = match ? Number(match[1]) : null;
+    const port = Number(new URL(url).port);
     const handler = (port !== null && portHandlers[port]) || defaultHandler;
     return handler(url);
   };
@@ -545,6 +544,61 @@ test('自动检测解锁发现', async () => {
   assert.equal(discovered, 41629);
   assert.equal(bg.storage.data.assetry_port_locked, false);
   assert.equal(bg.storage.data.assetry_port, 41629);
+});
+
+test('通用右键菜单包含视频且按需申请媒体主机权限', async () => {
+  const bg = loadBackground();
+  await bg.run('registerContextMenus()');
+  assert.deepEqual(JSON.parse(JSON.stringify(bg.calls.contextMenus[0].contexts)), ['link', 'image', 'video', 'selection', 'page']);
+  assert.equal(await bg.runAsync('requestMediaSiteAccess("https://cdn.example.com/media/demo.mp4")'), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(bg.calls.permissionRequests)), [{ origins: ['https://cdn.example.com/*'] }]);
+  assert.equal(bg.run('browserClipKind("video")'), 'video');
+  assert.equal(bg.run('browserClipKind("image")'), 'image');
+  assert.equal(bg.run('browserClipExternalID("https://cdn.example.com/media/demo.mp4")'), 'web:https://cdn.example.com/media/demo.mp4');
+});
+
+test('右键视频优先上传真实字节并记录来源、原始地址和去重标识', async () => {
+  const token = 'clip-video-token';
+  const bg = loadBackground({ storage: { assetry_port: 41927, assetry_token: token, assetry_port_locked: true } });
+  const sent = [];
+  bg.sandbox.fetch = async (url, init = {}) => {
+    if (url.includes('/v1/health')) return jsonResponse(200, { app: 'assetry', protocol: 'v1', auth_proof: makeHealthProof(token, 'a'.repeat(32), url) });
+    if (url === 'https://cdn.example.com/motion.mp4') {
+      return {
+        ok: true,
+        headers: { get: (name) => name.toLowerCase() === 'content-length' ? '128' : name.toLowerCase() === 'content-type' ? 'video/mp4' : null },
+        arrayBuffer: async () => bg.makeBuffer(128),
+      };
+    }
+    if (url.includes('/v1/items/clip')) {
+      const form = init.body;
+      sent.push({
+        kind: form.get('kind'), name: form.get('name'), url: form.get('url'), source: form.get('source_url'), id: form.get('external_id'),
+        bytes: await form.get('file').arrayBuffer(),
+      });
+      return jsonResponse(200, { ok: true, item_id: '42' });
+    }
+    throw new Error(`未预期请求: ${url}`);
+  };
+  bg.sandbox.__payload = { kind: 'video', mediaUrl: 'https://cdn.example.com/motion.mp4', sourceUrl: 'https://dribbble.com/shots/123', title: '交互动效' };
+  const result = await bg.runAsync('clipToAssetry(__payload)');
+  assert.equal(result.ok, true);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].kind, 'video');
+  assert.equal(sent[0].name, '交互动效.mp4');
+  assert.equal(sent[0].url, 'https://cdn.example.com/motion.mp4');
+  assert.equal(sent[0].source, 'https://dribbble.com/shots/123');
+  assert.equal(sent[0].id, 'web:https://cdn.example.com/motion.mp4');
+  assert.equal(sent[0].bytes.byteLength, 128);
+});
+
+test('浏览器临时媒体地址明确失败，不创建链接卡或空文件', async () => {
+  const bg = loadBackground();
+  bg.sandbox.__payload = { kind: 'video', mediaUrl: 'blob:https://www.tiktok.com/abcdef', sourceUrl: 'https://www.tiktok.com/@demo/video/1' };
+  const result = await bg.runAsync('clipToAssetry(__payload)');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /平台收藏同步/);
+  assert.equal(bg.storage.data.assetry_last_feedback.level, 'warn');
 });
 
 test('checkBridgeStatus 同步桌面端已启用的内置与自定义域名平台列表', async () => {

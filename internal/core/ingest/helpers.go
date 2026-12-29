@@ -164,6 +164,15 @@ func NormalizeExternalHTTPURL(raw string) (string, error) {
 	}
 	return u.String(), nil
 }
+
+// BrowserClipExternalID 是网页媒体按地址幂等的唯一外部标识来源：先归一化地址，避免同一媒体因写法差异重复建卡。
+func BrowserClipExternalID(rawURL string) string {
+	if normalized, err := NormalizeExternalHTTPURL(rawURL); err == nil && normalized != "" {
+		return "web:" + normalized
+	}
+	return ""
+}
+
 func SanitizeExternalFileName(raw, ext string) string {
 	base := strings.TrimSpace(path.Base(strings.ReplaceAll(raw, "\\", "/")))
 	stem := strings.Trim(FilenameSafeText(strings.TrimSuffix(base, path.Ext(base))), " ._")
@@ -266,6 +275,26 @@ func runExternalIngestPrepare(ctx context.Context, ticket *IngestTicket, prepare
 	return nil, err
 }
 
+type externalMediaPrepare struct {
+	externalImagePrepare
+	Kind model.AssetKind
+}
+
+func prepareExternalMediaBytes(ctx context.Context, ticket *IngestTicket, spec externalMediaPrepare) (*PreparedIngest, error) {
+	if ticket == nil {
+		return nil, model.ExternalErrorf(model.ExternalErrorDatabase, "收容票据缺失，本次未写入")
+	}
+	prepared, err := prepareExternalImageBytes(ctx, ticket, spec.externalImagePrepare)
+	if err != nil {
+		return nil, err
+	}
+	if spec.Kind == model.AssetKindVideo {
+		prepared.Record.Item.Kind = model.AssetKindVideo
+		prepared.Record.Item.OCR, prepared.Record.Item.ThumbStatus = model.OCRStatus{Kind: model.OCRStatusNotApplicable}, model.OCRStatusPending
+	}
+	return prepared, nil
+}
+
 type externalImagePrepare struct {
 	Bytes                                                    []byte
 	Ext, RawName, Title, Note, URLColumn, Source, ExternalID string
@@ -315,6 +344,53 @@ func validateExternalImage(ticket *IngestTicket, data []byte, fileName, missingM
 	}
 	return ext, nil
 }
+func PrepareExternalMedia(ctx context.Context, ticket *IngestTicket, in model.ExternalClipInput) (*PreparedIngest, error) {
+	if ticket == nil {
+		return nil, model.ExternalErrorf(model.ExternalErrorDatabase, "收容票据缺失，本次未写入")
+	}
+	if len(in.ImageBytes) == 0 {
+		return nil, model.ExternalErrorf(model.ExternalErrorImageBytesRequired, "媒体条目缺少真实文件字节")
+	}
+	ext := model.NormalizeExt(filepath.Ext(in.FileName))
+	kind := model.AssetKindFromFileExt(ext)
+	if kind != model.AssetKindImage && kind != model.AssetKindVideo {
+		return nil, model.ExternalErrorf(model.ExternalErrorInvalidInput, "媒体格式不支持，请选择图片或常见视频文件")
+	}
+	if kind == model.AssetKindImage {
+		var ok bool
+		if ext, ok = NormalizeImageExt(ext, in.ImageBytes); !ok {
+			return nil, model.ExternalErrorf(model.ExternalErrorInvalidInput, "图片格式无法识别，未创建卡片")
+		}
+	} else if !supportedExternalVideo(ext, in.ImageBytes) {
+		return nil, model.ExternalErrorf(model.ExternalErrorInvalidInput, "视频内容不是可识别的 MP4 / MOV / WebM 文件，未创建卡片")
+	}
+	mediaURL, err := NormalizeExternalHTTPURL(in.URL)
+	if err != nil {
+		return nil, err
+	}
+	sourceURL, err := NormalizeExternalHTTPURL(in.SourceURL)
+	if err != nil {
+		return nil, err
+	}
+	title := CleanExternalTitle(in.Title)
+	meta := map[string]any{"kind": string(kind), "url": mediaURL, "source_url": sourceURL, "title": title}
+	externalID := strings.TrimSpace(in.ExternalID)
+	if externalID == "" {
+		externalID = BrowserClipExternalID(mediaURL)
+	}
+	return runExternalIngestPrepare(ctx, ticket, func(ioCtx context.Context) (*PreparedIngest, error) {
+		return prepareExternalMediaBytes(ioCtx, ticket, externalMediaPrepare{Bytes: in.ImageBytes, Ext: ext, Kind: kind, RawName: SanitizeExternalFileName(in.FileName, ext), Title: title, Note: in.Note, URLColumn: pick(sourceURL != "", sourceURL, mediaURL), Source: model.ExternalSourceBrowserClip, ExternalID: externalID, Meta: meta})
+	})
+}
+
+func supportedExternalVideo(ext string, data []byte) bool {
+	if len(data) >= 12 && string(data[4:8]) == "ftyp" {
+		brand := string(data[8:12])
+		return (ext == ".mp4" || ext == ".m4v") && brand != "qt  " || ext == ".mov" && brand == "qt  "
+	}
+	return ext == ".webm" && len(data) >= 4 && string(data[:4]) == "\x1a\x45\xdf\xa3"
+}
+
 func PrepareExternalImage(ctx context.Context, ticket *IngestTicket, in model.ExternalClipInput) (*PreparedIngest, error) {
 	ext, err := validateExternalImage(ticket, in.ImageBytes, in.FileName, "图片条目缺少图片字节：请让扩展重新下载原图后再提交（桌面端不会自行下载图片）")
 	if err != nil {

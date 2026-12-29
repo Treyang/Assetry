@@ -325,7 +325,7 @@ flowchart LR
 
 | 文件 | 运行环境 | 职责 |
 |---|---|---|
-| `browser-extension/manifest.json` | 清单 | MV3 最小权限（`storage`/`activeTab`/`contextMenus` + 顶层 `commands`；`host_permissions` 限定 `x.com`/`twitter.com`/`pbs.twimg.com`/`127.0.0.1`） |
+| `browser-extension/manifest.json` | 清单 | MV3 最小权限（`storage`/`activeTab`/`contextMenus` + 顶层 `commands`；`host_permissions` 限定 `x.com`/`twitter.com`/`pbs.twimg.com`/`127.0.0.1`；`optional_host_permissions` 仅 `http://*/*` 与 `https://*/*`，用户右键时按媒体主机按需申请，不申请 `<all_urls>`） |
 | `browser-extension/content/x-tap.js` | `MAIN` · `document_start` | 缓存原生 API 后非阻塞 Hook `window.fetch` 与 `XMLHttpRequest.prototype`，匹配 `Bookmarks`/`BookmarkFolderTimeline`，附带限流响应头通过签名同源 `postMessage` 转发 |
 | `browser-extension/content/x-bridge.js` | `ISOLATED` · `document_start` | 生成一次性 256-bit 随机信道 ID 与签名种子（DOM 载体读后即焚），校验来源/单调序号/SHA-256 签名，解析 `TimelineAddEntries`（`sortIndex` 重排、`note_tweet` 长文、引用帖、原图/视频媒体、文件夹名），并执行 2.5~4s 随机抖动慢速滚动 |
 | `browser-extension/background.js` | Service Worker | 管理本地端口（默认 `41627`）与配对 Token；直连 `/v1/health`、`/v1/pair`、`/v1/status`、`/v1/items/clip`、`/v1/x/bookmarks/check`、`/v1/x/bookmarks/sync`；实现高清原图下载、按图存储（`<tweet_id>#<序号>`，混合图+视频推文在 `#0` 附带 `media_items`，纯视频/GIF 推文传封面与原推链接，展示层按 008 聚合为单帖卡片）、分片防超限、限流暂停与中文错误提示 |
@@ -354,7 +354,7 @@ flowchart LR
 ### 7.1 本地桥接服务（`internal/core/bridge`）
 
 - 只监听 `127.0.0.1:<port>`：默认采用动态区间 `41627..41646` 顺延监听（全满回退 OS 分配 `127.0.0.1:0`；若 20 个端口全满回退到系统随机端口，扩展无法在默认区间自动扫到，可在弹窗手动填入日志或 `bridge-runtime.json` 中的端口），并在 `os.UserConfigDir()/assetry/bridge-runtime.json`（目录 `0700`、文件 `0600`）原子记录当前端口与 PID（退出时仅在 PID 匹配时清理，绝不写资产库目录）；仅当显式设置 `ASSETRY_BRIDGE_PORT` 时严格锁定单端口，冲突才提示「本地桥接端口 <port> 被占用，浏览器扩展暂不可用」。
-- 浏览器扩展自动发现零新增权限（已有 `http://127.0.0.1/*`）：所有带 `Authorization: Bearer` 的请求在发出第一跳前都必须先通过免鉴权 `GET /v1/health?nonce=<random>` 与桌面端 `TokenSHA256` 派生的 `auth_proof` 校验，**在任何情况下均绝不向未验明身份的端口发送 Bearer Token**；多实例按「已验明身份且库就绪 > 已验明身份」择优，记忆端口遇连接失败或非 assetry 404/错误响应时自动重发现并重试 1 次（手动锁定端口时保持锁定，弹窗支持「自动检测」解锁）。
+- 浏览器扩展自动发现零新增权限（已有 `http://127.0.0.1/*`）：所有带 `Authorization: Bearer` 的请求在发出第一跳前都必须先通过免鉴权 `GET /v1/health?nonce=<random>&extension_id=<id>` 与桌面端 `TokenSHA256` 派生的 `auth_proof` 校验，**在任何情况下均绝不向未验明身份的端口发送 Bearer Token**；真实 MV3 的 GET 请求可能没有 `Origin` 与 `Referer`，服务端以显式扩展 ID 选择已配对记录计算证明，其他写接口仍要求 `Origin` 与 Bearer。多实例按「已验明身份且库就绪 > 已验明身份」择优，记忆端口遇连接失败或非 assetry 404/错误响应时自动重发现并重试 1 次（手动锁定端口时保持锁定，弹窗支持「自动检测」解锁）。
 - 每次请求校验 `RemoteAddr` 为回环、`Host` 等于 `127.0.0.1:<port>`、`Origin` 为 `chrome-extension://<32 位 a–p>`；写请求必须带已配对扩展的 `Origin`，`GET /v1/status` 允许不带 `Origin` 但仍需 Bearer。绝不返回 `Access-Control-Allow-Origin: *`，只对已配对来源回显精确值，并处理 `OPTIONS` 预检（`GET, POST` / `Authorization, Content-Type` / `Access-Control-Allow-Private-Network: true`）。
 - 令牌为 `crypto/rand` 32 字节，明文只在配对成功响应出现一次；落盘只存 SHA-256 摘要、扩展 ID、客户端名与配对时间，位置 `os.UserConfigDir()/assetry/bridge-pairing.json`（目录 0700、文件 0600、临时文件 + rename），最多 8 个扩展，比对用常量时间；菜单「断开浏览器扩展连接」撤销全部配对。
 - 失败尝试按来源统计：1 分钟内无效令牌或配对请求累计 10 次返回 `429 + Retry-After`；携带有效令牌的请求不受影响。同一时刻只允许 1 个待确认配对，其余返回 `429 pair_pending`；配对最长等待 60 秒，拒绝、超时与退出都按拒绝处理。
@@ -368,7 +368,7 @@ flowchart LR
 | `GET /v1/health` | 无（可选 nonce 质询） | `{"app":"assetry","protocol":"v1"}`；已配对扩展携带 `nonce` 时附带基于 `TokenSHA256` 派生的 `auth_proof` 供安全端口发现，不含库信息 |
 | `POST /v1/pair` | 人工确认 | 阻塞等待主窗确认（≤60 秒）；允许返回 `{"token":...}`，拒绝/超时 403，已有待确认 429 |
 | `GET /v1/status` | Bearer | `library_status` ∈ `ready/unmounted/read_only/disconnected` + `library_name`，不含路径 |
-| `POST /v1/items/clip` | Bearer | multipart 图片；JSON 链接 / 笔记片段；JSON 图片先查库状态再代下载 |
+| `POST /v1/items/clip` | Bearer | multipart 图片 / 视频；JSON 链接 / 笔记片段；JSON 媒体先查库状态再代下载。普通真实媒体进主库收件箱，平台链接仍按收藏夹平台分区 |
 | `POST /v1/x/bookmarks/check` | Bearer | 返回已完整归档的推文 ID（纯文字 `tid`；视频/GIF `tid#0` 且 `kind=link`；图片要求 `tid#0…tid#(media_total-1)` 全部存在） |
 | `POST /v1/x/bookmarks/sync` | Bearer | 幂等写入，返回 `inserted/updated/skipped/failed/errors`；已存在条目只补缺失标签，绝不覆盖用户改过的名称与备注 |
 
@@ -381,9 +381,11 @@ flowchart LR
   - `meta['library_uid']` 写入 26 位 ULID 并在主库 `.assetry/library-id` 保存 `0644` 副本；V3 迁移前执行 `meta` / 文件 / 传入参数三方校验（`meta` 优先；无 `meta` 且文件合法时采用文件身份；文件损坏时拒绝静默生成新身份；重开冲突时以 `meta` 为准提示且绝不覆写磁盘副本）。
   - 路径支持 `0 → V1 → V2 → V3`、`1 → V2 → V3`、`2 → V3`、`3 → 不动`、`>3` 拒绝打开；存在历史数据的库升级前先复用经 `VerifyAndCheckpointStagedDB` 校验通过的当日备份，否则强制生成不进 7 份轮转的 `pre-v2-*.db` / `pre-v3-*.db`，失败则拒绝迁移。
 
-### 7.3 桌面端代下载图片（`internal/core/bridge/imagefetch.go`）
+### 7.3 桌面端代下载图片与视频（`internal/core/bridge/imagefetch.go`）
 
-扩展拿不到图片字节时会提交 JSON `{kind:"image", url, ...}`；桌面端先查库状态（409/423/503 时直接返回、不下载），再在 handler 协程里下载，成功与否都不占主线程。
+扩展拿不到媒体字节时会提交 JSON `{kind:"image" | "video", url, source_url, external_id, ...}`；桌面端先查库状态（409/423/503 时直接返回、不下载），再在 handler 协程里下载，成功与否都不占主线程。图片保持 50 MiB 上限；视频支持直接 MP4/MOV/M4V/WebM 文件，单份上限 200 MiB，下载与入库超时分别控制。HLS/DASH、Blob 地址与需要登录态的受保护媒体明确拒绝，不转码、不伪装成功。
+
+普通网页真实媒体统一通过 `BeginExternalMediaTicket` 落主库内置收件箱（`space=mount`、默认原始资料），`source_url` 保存来源网页、`url` 保存媒体原始地址，同一地址重复提交返回既有真实条目 ID。`BeginExternalImageTicket` 继续专供 X 书签同步，平台链接仍按已启用平台归收藏夹，普通链接与摘录归主库。
 
 - 地址检查：只接受 http/https；拒绝带账号密码、空主机、超过 8 KB 的 URL；拒绝 `0.0.0.0/8`、`127.0.0.0/8`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`100.64.0.0/10`、`255.255.255.255`、组播、`::`、`::1`、`fc00::/7`、`fe80::/10`，IPv4 映射的 IPv6 写法先归一再判断；主机名 `localhost`、`*.localhost`、`*.local` 与 `2130706433` / `0x7f.1` / `0177.0.0.1` 这类非标准 IP 写法一律拒绝。**`198.18.0.0/15` 刻意不拦**：它是本机代理软件 fake-ip 模式的网段，拦了会让开 TUN 时的直连下载全部失败。
 - 直连时在 `net.Dialer.ControlContext` 中按实际连接的 IP 复查，防 DNS 重绑定；走代理时先本地 DNS 解析，任一结果落在拒绝网段就拒绝（本地解析失败不拦截，交给代理远端解析）。只检查目标地址，代理本身在 `127.0.0.1` 不算违规。

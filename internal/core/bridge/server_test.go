@@ -1638,3 +1638,40 @@ func TestHealthChallengeProofVerifiesPairedExtensionWithoutToken(t *testing.T) {
 		t.Fatalf("非法 nonce 不应返回 auth_proof: %+v", payload3)
 	}
 }
+
+func TestHealthChallengeAcceptsPairedRefererWithoutOrigin(t *testing.T) {
+	server := newTestServer(t, &fakeBackend{}, &fakeApprover{approve: true}, nil)
+	if _, err := server.pairs.Add(testExtensionID, "assetry 扩展 (Chrome)"); err != nil {
+		t.Fatal(err)
+	}
+	nonce := "0123456789abcdef0123456789abcdef"
+	rec := doRequest(t, server, http.MethodGet, "/v1/health?nonce="+nonce, nil, requestOptions{omitOrigin: true, headers: map[string]string{"Referer": testOrigin + "/background.js"}})
+	var payload map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := server.pairs.HealthProof(testExtensionID, nonce)
+	if rec.Code != http.StatusOK || payload["auth_proof"] != want {
+		t.Fatalf("MV3 无 Origin 的 Referer 应能证明已配对扩展: %d %+v", rec.Code, payload)
+	}
+	byID := doRequest(t, server, http.MethodGet, "/v1/health?nonce="+nonce+"&extension_id="+testExtensionID, nil, requestOptions{omitOrigin: true})
+	var byIDPayload map[string]string
+	if err := json.Unmarshal(byID.Body.Bytes(), &byIDPayload); err != nil {
+		t.Fatal(err)
+	}
+	if byID.Code != http.StatusOK || byIDPayload["auth_proof"] != want {
+		t.Fatalf("无 Origin/Referer 的 MV3 请求应能按扩展 ID 证明身份: %d %+v", byID.Code, byIDPayload)
+	}
+	for _, referer := range []string{"https://evil.example/page", "chrome-extension://" + strings.Repeat("b", 32) + "/background.js", "chrome-extension://invalid/"} {
+		bad := doRequest(t, server, http.MethodGet, "/v1/health?nonce="+nonce, nil, requestOptions{omitOrigin: true, headers: map[string]string{"Referer": referer}})
+		var other map[string]string
+		_ = json.Unmarshal(bad.Body.Bytes(), &other)
+		if other["auth_proof"] != "" {
+			t.Fatalf("伪造或未配对 Referer 不得获得证明: %s %+v", referer, other)
+		}
+	}
+	write := doRequest(t, server, http.MethodPost, "/v1/items/clip", []byte(`{"kind":"link","url":"https://example.com"}`), requestOptions{omitOrigin: true, headers: map[string]string{"Referer": testOrigin + "/background.js"}})
+	if write.Code != http.StatusUnauthorized {
+		t.Fatalf("Referer 不得替代写请求的 Origin 与令牌: %d", write.Code)
+	}
+}

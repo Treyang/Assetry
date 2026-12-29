@@ -58,6 +58,8 @@ function listVueFiles(dir: string): string[] {
 }
 
 /** 使用现有 vue/compiler-sfc + esbuild 把真实 .vue / .ts 组件编译为 Node 可执行 SSR 组件对象。 */
+let capturedBridgeRef: { value: unknown } | undefined
+
 async function loadSSRComponent(relFromSrc: string): Promise<unknown> {
   const entry = path.join(frontendSrcDir, relFromSrc)
   let sfcCounter = 0
@@ -105,7 +107,21 @@ async function loadSSRComponent(relFromSrc: string): Promise<unknown> {
   const code = result.outputFiles[0].text
   const moduleObj: { exports: Record<string, unknown> } = { exports: {} }
   const customRequire = (spec: string) => {
-    if (spec === 'vue' || spec === 'vue/server-renderer') return frontendRequire(spec)
+    if (spec === 'vue') {
+      const actual = frontendRequire('vue') as Record<string, unknown>
+      if (relFromSrc !== 'App.vue') return actual
+      return new Proxy(actual, {
+        get(target, key, receiver) {
+          if (key !== 'ref') return Reflect.get(target, key, receiver)
+          return (value: unknown) => {
+            const result = (target.ref as (input: unknown) => { value: unknown })(value)
+            if (value && typeof value === 'object' && 'running' in value && 'pairedCount' in value) capturedBridgeRef = result
+            return result
+          }
+        },
+      })
+    }
+    if (spec === 'vue/server-renderer') return frontendRequire(spec)
     return frontendRequire(spec)
   }
   const fn = vm.runInThisContext(`(function(require, module, exports) {\n${code}\n})`, {
@@ -175,6 +191,36 @@ test('全仓全部 .vue 单文件组件均可通过 vue/compiler-sfc 解析与�
       assert.equal(ssrTpl.errors.length, 0, `${rel} SSR 模板编译失败: ${ssrTpl.errors.map(String).join('; ')}`)
     }
   }
+})
+
+test('App：默认资产树主页也展示浏览器扩展配对审批横幅', async () => {
+  await renderWithMinimalDom(async () => {
+    const App = await loadSSRComponent('App.vue') as { setup: (...args: unknown[]) => unknown }
+    const originalSetup = App.setup
+    const runtimeVue = frontendRequire('vue') as {
+      createSSRApp: (root: unknown) => unknown
+      h: (...args: unknown[]) => { component?: { ssrRender?: unknown, render?: unknown, setupState?: unknown, ctx?: Record<string, unknown> } }
+      getCurrentInstance: () => { setupState: Record<string, unknown>, ctx: Record<string, unknown>, ssrRender?: (...args: unknown[]) => unknown } | null
+      ref: (value: unknown) => { value: unknown }
+    }
+    App.setup = function (...args: unknown[]) {
+      return originalSetup.apply(this, args)
+    }
+    const rootVNode = runtimeVue.h(App)
+    await renderToString(rootVNode)
+    const instance = rootVNode.component as { ssrRender?: (...args: unknown[]) => unknown, ctx?: Record<string, unknown>, setupState?: Record<string, unknown> } | null
+    const ssrRender = instance?.ssrRender
+    assert.ok(ssrRender, '应取得真实 App SSR 渲染函数')
+    assert.ok(capturedBridgeRef, '应从真实 Vue ref 捕获 bridge 状态')
+    capturedBridgeRef.value = { running: true, port: 41927, pairedCount: 0, pendingPair: { extensionId: 'abcdefghijklmnopabcdefghijklmnop', extensionName: 'assetry 扩展 (Chrome)' } }
+    const output: string[] = []
+    const push = (s: string) => { output.push(s) }
+    ssrRender(instance?.ctx || {}, push, null, {}, instance?.setupState || {}, instance?.setupState || {}, instance?.ctx || {})
+    const html = output.join('')
+    assert.match(html, /pairing-banner/, '默认资产树主页必须包含配对审批横幅')
+    assert.match(html, /允许配对/)
+    assert.match(html, /拒绝/)
+  })
 })
 
 test('MarkdownPreview：白名单 AST 渲染正常且外链图片被阻断、无 raw HTML 注入', async () => {

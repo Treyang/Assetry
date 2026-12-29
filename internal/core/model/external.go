@@ -50,8 +50,8 @@ func ExternalErrorf(kind ExternalErrorKind, format string, args ...any) *Externa
 
 type ExternalExistingState struct{ Exists, SoftDeleted bool }
 type ExternalClipInput struct {
-	Kind, URL, SourceURL, Title, Note, Body, FileName string
-	ImageBytes                                        []byte
+	Kind, URL, SourceURL, Title, Note, Body, FileName, ExternalID string
+	ImageBytes                                                    []byte
 }
 type ExternalQuotedTweet struct{ URL, AuthorHandle, AuthorName, Text string }
 type ExternalMediaItem struct {

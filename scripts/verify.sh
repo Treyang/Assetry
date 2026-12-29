@@ -113,6 +113,8 @@ const forbidden = ["cookies", "webRequest", "webRequestBlocking", "debugger", "<
 const declared = [...(m.permissions || []), ...(m.optional_permissions || []), ...(m.host_permissions || []), ...(m.optional_host_permissions || [])];
 const bad = declared.filter((p) => forbidden.includes(p));
 if (bad.length) fail("出现高危权限 " + bad.join(", "));
+const optionalHosts = m.optional_host_permissions || [];
+if (optionalHosts.some((h) => !["http://*/*", "https://*/*"].includes(h)) || new Set(optionalHosts).size !== optionalHosts.length) fail("optional_host_permissions 只允许 http/https 通配，供用户右键时按需授权");
 const allowedHosts = ["https://x.com/*", "https://twitter.com/*", "https://pbs.twimg.com/*", "http://127.0.0.1/*"];
 const extraHosts = (m.host_permissions || []).filter((h) => !allowedHosts.includes(h));
 if (extraHosts.length) fail("host_permissions 超出 004 拍板范围：" + extraHosts.join(", "));

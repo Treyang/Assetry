@@ -37,6 +37,8 @@ const (
 	AppName                   = "assetry"
 	DefaultMaxJSONBytes       = int64(4 << 20)
 	DefaultMaxImageBytes      = int64(50 << 20)
+	DefaultMaxVideoBytes      = int64(200 << 20)
+	DefaultVideoFetchTimeout  = 90 * time.Second
 	DefaultMultipartSlack     = int64(1 << 20)
 	MaxCheckTweetIDs          = 500
 	MaxSyncItems              = 200
@@ -76,9 +78,9 @@ type (
 	}
 	PairingRequest struct{ ClientName, ExtensionID string }
 	ClipRequest    struct {
-		Kind, URL, SourceURL, Title, Note, Body, FileName string
-		ImageBytes                                        []byte
-		Ctx                                               context.Context
+		Kind, URL, SourceURL, Title, Note, Body, FileName, ExternalID string
+		ImageBytes                                                    []byte
+		Ctx                                                           context.Context
 	}
 	PlatformEntry struct {
 		ID          string   `json:"id"`
@@ -540,7 +542,7 @@ func New(opts Options) (*Server, error) {
 	opts.PortRangeStart, opts.PortRangeEnd = cmp.Or(opts.PortRangeStart, DefaultPortStart), cmp.Or(opts.PortRangeEnd, DefaultPortEnd)
 	opts.PairTimeout, opts.CallTimeout = cmp.Or(opts.PairTimeout, DefaultPairTimeout), cmp.Or(opts.CallTimeout, DefaultCallTimeout)
 	opts.MaxJSONBytes, opts.MaxImageBytes = cmp.Or(opts.MaxJSONBytes, DefaultMaxJSONBytes), cmp.Or(opts.MaxImageBytes, DefaultMaxImageBytes)
-	opts.MaxMultipartBytes = cmp.Or(opts.MaxMultipartBytes, opts.MaxImageBytes+DefaultMultipartSlack)
+	opts.MaxMultipartBytes = cmp.Or(opts.MaxMultipartBytes, DefaultMaxVideoBytes+DefaultMultipartSlack)
 	opts.RateLimitFailures, opts.RateLimitWindow = cmp.Or(opts.RateLimitFailures, DefaultRateLimitFailures), cmp.Or(opts.RateLimitWindow, DefaultRateLimitWindow)
 	opts.SyncDeadline = cmp.Or(opts.SyncDeadline, DefaultSyncDeadline)
 	if opts.SyncDownloadBudget <= 0 || opts.SyncDownloadBudget > opts.SyncDeadline {
@@ -676,6 +678,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	abortIf(r.Host != s.Addr(), http.StatusForbidden, "forbidden_host", "请求的 Host 头与本地桥接地址不符")
 	origin, extID, originPresent, originValid := parseExtensionOrigin(r.Header.Get("Origin"))
 	abortIf(!originValid, http.StatusForbidden, "forbidden_origin", "只接受 chrome-extension:// 扩展来源的请求")
+	healthOrigin, healthExtID := origin, extID
+	if r.URL.Path == "/v1/health" && !originPresent {
+		healthOrigin, healthExtID, _, _ = parseExtensionOrigin(extensionSourceFromReferer(r.Referer()))
+		if healthExtID == "" {
+			healthExtID = strings.TrimSpace(r.URL.Query().Get("extension_id"))
+			if validExtensionID(healthExtID) {
+				healthOrigin = "chrome-extension://" + healthExtID
+			}
+		}
+	}
 	if r.Method == http.MethodOptions {
 		s.handlePreflight(w, r.URL.Path, origin, extID, originPresent)
 		return
@@ -689,10 +701,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/health":
 		requireMethod(w, r, http.MethodGet)
 		resp := map[string]string{"app": AppName, "protocol": ProtocolVersion}
-		if originPresent && s.pairs.HasExtension(extID) {
-			s.echoCORS(w, origin)
+		if s.pairs.HasExtension(healthExtID) {
+			s.echoCORS(w, healthOrigin)
 			if nonce := strings.TrimSpace(r.URL.Query().Get("nonce")); nonce != "" {
-				if proof, ok := s.pairs.HealthProof(extID, nonce); ok {
+				if proof, ok := s.pairs.HealthProof(healthExtID, nonce); ok {
 					resp["auth_proof"] = proof
 				}
 			}
@@ -854,6 +866,14 @@ func parseExtensionOrigin(raw string) (origin, extensionID string, present, vali
 	}
 	return pfx + id, id, true, true
 }
+func extensionSourceFromReferer(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "chrome-extension" || u.Host == "" {
+		return ""
+	}
+	return "chrome-extension://" + u.Host
+}
+
 func rateKey(origin string, present bool) string {
 	if !present {
 		return ""
@@ -952,32 +972,33 @@ func (s *Server) submitClip(w http.ResponseWriter, ctx context.Context, req Clip
 }
 func (s *Server) handleClipJSON(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Kind      string `json:"kind"`
-		URL       string `json:"url"`
-		SourceURL string `json:"source_url"`
-		Title     string `json:"title"`
-		Note      string `json:"note"`
-		Body      string `json:"body"`
+		Kind       string `json:"kind"`
+		URL        string `json:"url"`
+		SourceURL  string `json:"source_url"`
+		Title      string `json:"title"`
+		Note       string `json:"note"`
+		Body       string `json:"body"`
+		ExternalID string `json:"external_id"`
 	}
 	s.decodeJSONBody(w, r, &body)
 	kind := strings.ToLower(strings.TrimSpace(body.Kind))
 	switch kind {
-	case "image":
-		s.handleClipJSONImage(w, r, body.URL, body.SourceURL, body.Title, body.Note)
+	case "image", "video":
+		s.handleClipJSONMedia(w, r, kind, body.URL, body.SourceURL, body.Title, body.Note, body.ExternalID)
 		return
 	case "link":
 		requireHTTPURLAbort("url", body.URL, true)
 	case "note":
 		abortIf(strings.TrimSpace(body.Body) == "", http.StatusBadRequest, "invalid_parameter", "笔记片段缺少正文")
 	default:
-		abort(http.StatusBadRequest, "invalid_parameter", "不支持的收容类型: %q（只支持 link / note / image）", body.Kind)
+		abort(http.StatusBadRequest, "invalid_parameter", "不支持的收容类型: %q（只支持 link / note / image / video）", body.Kind)
 	}
 	requireHTTPURLAbort("source_url", body.SourceURL, false)
 	s.submitClip(w, r.Context(), ClipRequest{Kind: kind, URL: strings.TrimSpace(body.URL), SourceURL: strings.TrimSpace(body.SourceURL), Title: body.Title, Note: body.Note, Body: body.Body, Ctx: r.Context()})
 }
-func (s *Server) handleClipJSONImage(w http.ResponseWriter, r *http.Request, rawURL, sourceURL, title, note string) {
+func (s *Server) handleClipJSONMedia(w http.ResponseWriter, r *http.Request, kind, rawURL, sourceURL, title, note, externalID string) {
 	if strings.TrimSpace(rawURL) == "" {
-		abortErr(imageURLRejected("图片条目缺少图片地址"))
+		abortErr(imageURLRejected("媒体条目缺少媒体地址"))
 	}
 	requireHTTPURLAbort("source_url", sourceURL, false)
 	status, err := callBackend(s, func(call *Call) (StatusPayload, error) { return s.backend.LibraryStatus(call) })
@@ -985,13 +1006,22 @@ func (s *Server) handleClipJSONImage(w http.ResponseWriter, r *http.Request, raw
 	if info, bad := unwritableStatus[normalizeLibraryStatus(status.LibraryStatus)]; bad {
 		abort(info.status, info.code, "%s", info.msg)
 	}
-	dlCtx, cancelDL := context.WithTimeout(r.Context(), DefaultStorageDeadline)
-	image, err := s.fetcher.Fetch(dlCtx, rawURL, title, sourceURL)
+	timeout := DefaultStorageDeadline
+	if kind == "video" {
+		timeout = DefaultVideoFetchTimeout
+	}
+	dlCtx, cancelDL := context.WithTimeout(r.Context(), timeout)
+	var image *FetchedImage
+	if kind == "video" {
+		image, err = s.fetcher.FetchVideo(dlCtx, rawURL, title, sourceURL)
+	} else {
+		image, err = s.fetcher.Fetch(dlCtx, rawURL, title, sourceURL)
+	}
 	cancelDL()
 	abortErr(err)
 	reqCtx, cancelReq := context.WithTimeout(r.Context(), DefaultStorageDeadline)
 	defer cancelReq()
-	s.submitClip(w, reqCtx, ClipRequest{Kind: "image", URL: strings.TrimSpace(rawURL), SourceURL: strings.TrimSpace(sourceURL), Title: title, Note: note, FileName: image.FileName, ImageBytes: image.Bytes, Ctx: reqCtx})
+	s.submitClip(w, reqCtx, ClipRequest{Kind: kind, URL: strings.TrimSpace(rawURL), SourceURL: strings.TrimSpace(sourceURL), Title: title, Note: note, FileName: image.FileName, ImageBytes: image.Bytes, ExternalID: externalID, Ctx: reqCtx})
 }
 func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
 	storageCtx, cancel := context.WithTimeout(r.Context(), DefaultStorageDeadline)
@@ -1005,14 +1035,19 @@ func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
 	if r.MultipartForm != nil {
 		defer func() { _ = r.MultipartForm.RemoveAll() }()
 	}
-	abortIf(strings.ToLower(strings.TrimSpace(r.FormValue("kind"))) != "image", http.StatusBadRequest, "invalid_parameter", "multipart 收容只接受 kind=image")
+	kind := strings.ToLower(strings.TrimSpace(r.FormValue("kind")))
+	abortIf(kind != "image" && kind != "video", http.StatusBadRequest, "invalid_parameter", "multipart 收容只接受 kind=image / video")
+	maxMediaBytes := s.opts.MaxImageBytes
+	if kind == "video" {
+		maxMediaBytes = DefaultMaxVideoBytes
+	}
 	file, header, err := r.FormFile("file")
 	abortIf(err != nil, http.StatusUnprocessableEntity, "image_bytes_required", "图片条目缺少 file 字段里的图片字节")
 	defer file.Close()
-	abortIf(header != nil && header.Size > s.opts.MaxImageBytes, http.StatusRequestEntityTooLarge, "payload_too_large", "图片超过 %d 字节上限", s.opts.MaxImageBytes)
-	data, err := io.ReadAll(io.LimitReader(file, s.opts.MaxImageBytes+1))
-	abortIf(err != nil, http.StatusBadRequest, "invalid_body", "读取上传图片失败")
-	abortIf(int64(len(data)) > s.opts.MaxImageBytes, http.StatusRequestEntityTooLarge, "payload_too_large", "图片超过 %d 字节上限", s.opts.MaxImageBytes)
+	abortIf(header != nil && header.Size > maxMediaBytes, http.StatusRequestEntityTooLarge, "payload_too_large", "媒体超过 %d 字节上限", maxMediaBytes)
+	data, err := io.ReadAll(io.LimitReader(file, maxMediaBytes+1))
+	abortIf(err != nil, http.StatusBadRequest, "invalid_body", "读取上传媒体失败")
+	abortIf(int64(len(data)) > maxMediaBytes, http.StatusRequestEntityTooLarge, "payload_too_large", "媒体超过 %d 字节上限", maxMediaBytes)
 	abortIf(len(data) == 0, http.StatusUnprocessableEntity, "image_bytes_required", "上传的图片内容为空")
 	fileName := r.FormValue("name")
 	if header != nil && strings.TrimSpace(header.Filename) != "" {
@@ -1020,7 +1055,7 @@ func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
 	}
 	requireHTTPURLAbort("url", r.FormValue("url"), false)
 	requireHTTPURLAbort("source_url", r.FormValue("source_url"), false)
-	s.submitClip(w, storageCtx, ClipRequest{Kind: "image", URL: strings.TrimSpace(r.FormValue("url")), SourceURL: strings.TrimSpace(r.FormValue("source_url")), Title: r.FormValue("title"), Note: r.FormValue("note"), FileName: fileName, ImageBytes: data, Ctx: storageCtx})
+	s.submitClip(w, storageCtx, ClipRequest{Kind: kind, URL: strings.TrimSpace(r.FormValue("url")), SourceURL: strings.TrimSpace(r.FormValue("source_url")), Title: r.FormValue("title"), Note: r.FormValue("note"), FileName: fileName, ImageBytes: data, ExternalID: strings.TrimSpace(r.FormValue("external_id")), Ctx: storageCtx})
 }
 func (s *Server) handleXBookmarksCheck(w http.ResponseWriter, r *http.Request) {
 	var body struct {

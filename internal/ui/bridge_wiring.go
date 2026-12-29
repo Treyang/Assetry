@@ -24,11 +24,13 @@ const (
 
 type bridgeIngestHooks struct {
 	ingestClipContext  func(context.Context, model.ExternalClipInput) (model.AssetItem, error)
-	beginImageTicket   func(context.Context) (*ingest.IngestTicket, error)
-	prepareImage       func(context.Context, *ingest.IngestTicket, model.ExternalClipInput) (*ingest.PreparedIngest, error)
+	beginMediaTicket   func(context.Context) (*ingest.IngestTicket, error)
+	prepareMedia       func(context.Context, *ingest.IngestTicket, model.ExternalClipInput) (*ingest.PreparedIngest, error)
 	commitImage        func(context.Context, *ingest.PreparedIngest) (model.AssetItem, error)
 	discardPrepared    func(*ingest.PreparedIngest) error
 	lookupExternal     func(context.Context, string, []string) (map[string]model.ExternalExistingState, error)
+	beginImageTicket   func(context.Context) (*ingest.IngestTicket, error)
+	prepareImage       func(context.Context, *ingest.IngestTicket, model.ExternalClipInput) (*ingest.PreparedIngest, error)
 	prepareSyncImage   func(context.Context, *ingest.IngestTicket, model.ExternalSyncItem) (*ingest.PreparedIngest, error)
 	syncOneBookmark    func(context.Context, model.ExternalSyncBatch, model.ExternalSyncItem, *ingest.PreparedIngest) (string, error)
 	onAfterBridgeWrite func()
@@ -347,8 +349,9 @@ func (b *bridgeBackend) cleanupPrep(prep *ingest.PreparedIngest) error {
 }
 func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string, error) {
 	reqCtx, h := pick(req.Ctx == nil, context.Background(), req.Ctx), b.hooks()
-	in := model.ExternalClipInput{Kind: req.Kind, URL: req.URL, SourceURL: req.SourceURL, Title: req.Title, Note: req.Note, Body: req.Body, FileName: req.FileName, ImageBytes: req.ImageBytes}
-	if !strings.EqualFold(strings.TrimSpace(req.Kind), "image") {
+	in := model.ExternalClipInput{Kind: req.Kind, URL: req.URL, SourceURL: req.SourceURL, Title: req.Title, Note: req.Note, Body: req.Body, FileName: req.FileName, ImageBytes: req.ImageBytes, ExternalID: req.ExternalID}
+	kind := strings.ToLower(strings.TrimSpace(req.Kind))
+	if kind != "image" && kind != "video" {
 		var itemID string
 		err := b.ctrl.runBridgeOnMainErr(call, func() error {
 			if b.ctrl.store == nil {
@@ -364,13 +367,46 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 		})
 		return itemID, err
 	}
+	if in.URL != "" {
+		in.ExternalID = ingest.BrowserClipExternalID(in.URL)
+	}
+	if in.ExternalID != "" {
+		var duplicateID string
+		if err := b.ctrl.runBridgeOnMainErr(call, func() error {
+			if b.ctrl.store == nil {
+				return bridge.Errorf(409, "library_unmounted", "%s", bridgeMsgUnmounted)
+			}
+			var err error
+			duplicateID, err = b.ctrl.store.ExistingBrowserClipID(reqCtx, in.ExternalID)
+			return bridgeErrorFromCore(err)
+		}); err != nil {
+			return "", err
+		}
+		if duplicateID != "" {
+			return duplicateID, nil
+		}
+	}
+	beginTicket := h.beginMediaTicket
+	if beginTicket == nil {
+		beginTicket = h.beginImageTicket
+	}
+	if beginTicket == nil {
+		beginTicket = b.ctrl.store.BeginExternalMediaTicket
+	}
+	prepareMedia := h.prepareMedia
+	if prepareMedia == nil {
+		prepareMedia = h.prepareImage
+	}
+	if prepareMedia == nil {
+		prepareMedia = ingest.PrepareExternalMedia
+	}
 	var ticket *ingest.IngestTicket
 	if err := b.ctrl.runBridgeOnMainReadOnly(reqCtx, call, func() error {
 		if b.ctrl.store == nil {
 			return bridge.Errorf(409, "library_unmounted", "%s", bridgeMsgUnmounted)
 		}
 		var err error
-		ticket, err = pick(h.beginImageTicket != nil, h.beginImageTicket, b.ctrl.store.BeginExternalImageTicket)(reqCtx)
+		ticket, err = beginTicket(reqCtx)
 		return bridgeErrorFromCore(err)
 	}); err != nil {
 		return "", bridgeErrorFromContext(err, call, false)
@@ -379,7 +415,7 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 		return "", bridge.Errorf(500, "internal_error", "获取图片收容票据失败，本次未写入，可重试")
 	}
 	call.SetPhase(bridge.PhaseStorage)
-	prep, err := pick(h.prepareImage != nil, h.prepareImage, ingest.PrepareExternalImage)(reqCtx, ticket, in)
+	prep, err := prepareMedia(reqCtx, ticket, in)
 	if err != nil {
 		return "", appendCleanupErrToBridgeError(bridgeErrorFromContext(err, call, true), b.cleanupPrep(prep))
 	}

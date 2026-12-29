@@ -521,6 +521,79 @@ func (g *mainThreadGate) pendingCount() int {
 	return len(g.pending)
 }
 
+// TestBridgeWebMediaIdempotencyReturnsRealItemID 验证普通网页媒体进入主库且重试返回既有真实条目 ID。
+func TestBridgeWebMediaIdempotencyReturnsRealItemID(t *testing.T) {
+	ctrl, _ := newUITestController(t)
+	ctrl.bridge.dispatch = func(fn func()) { fn() }
+	server, err := bridge.New(bridge.Options{Port: -1, PairingPath: filepath.Join(t.TempDir(), "bridge-pairing.json"), Backend: &bridgeBackend{ctrl: ctrl}, Approver: &uiTestApprover{approve: true}, PairTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Stop)
+	base := "http://" + server.Addr()
+	var pair struct {
+		Token string `json:"token"`
+	}
+	if status := bridgeJSON(t, http.MethodPost, base+"/v1/pair", uiTestOrigin, "", map[string]string{"client_name": "隔离 Chrome", "extension_id": uiTestExtensionID}, &pair); status != http.StatusOK {
+		t.Fatalf("配对失败: %d", status)
+	}
+	video := append([]byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, bytes.Repeat([]byte{5}, 64)...)
+	var first struct {
+		ItemID string `json:"item_id"`
+		OK     bool   `json:"ok"`
+	}
+	for range 2 {
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		_ = writer.WriteField("kind", "video")
+		_ = writer.WriteField("url", "https://cdn.example.com/demo.mp4")
+		_ = writer.WriteField("source_url", "https://dribbble.com/shots/123")
+		_ = writer.WriteField("external_id", "web:https://cdn.example.com/demo.mp4")
+		_ = writer.WriteField("title", "交互动效")
+		part, err := writer.CreateFormFile("file", "demo.mp4")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = part.Write(video)
+		_ = writer.Close()
+		status, data, _ := bridgeCall(t, http.MethodPost, base+"/v1/items/clip", uiTestOrigin, pair.Token, writer.FormDataContentType(), body.Bytes())
+		if status != http.StatusOK {
+			t.Fatalf("视频收容失败: %d %s", status, data)
+		}
+		var got struct {
+			ItemID string `json:"item_id"`
+			OK     bool   `json:"ok"`
+		}
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if first.ItemID == "" {
+			first = got
+		} else if got.ItemID != first.ItemID {
+			t.Fatalf("重试应返回同一真实条目 ID: first=%+v retry=%+v", first, got)
+		}
+	}
+	items := ctrl.store.FilterItems(model.ItemQuery{})
+	var media []model.AssetItem
+	for _, item := range items {
+		if item.ExternalID == "web:https://cdn.example.com/demo.mp4" {
+			media = append(media, item)
+		}
+	}
+	if len(media) != 1 {
+		t.Fatalf("同一媒体重复提交应只有一张卡: %d", len(media))
+	}
+	if media[0].Kind != model.AssetKindVideo || media[0].Space != model.ItemSpaceMount || media[0].SourceURL != "https://dribbble.com/shots/123" {
+		t.Fatalf("媒体归属或来源错误: %+v", media[0])
+	}
+	if got := ctrl.store.FilterItems(model.ItemQuery{Filter: model.SidebarFilter{Kind: model.FilterCollections}}); len(got) != 0 {
+		t.Fatal("普通网页视频不得进入收藏夹")
+	}
+}
+
 // TestBridgeMainThreadTimeoutLeavesNoWrite 验证审查 B5：
 // 主线程一直忙时 handler 返回 500 main_thread_timeout，之后放开闸门闭包也不执行、库里没有新行。
 func TestBridgeMainThreadTimeoutLeavesNoWrite(t *testing.T) {

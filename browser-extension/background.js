@@ -2,8 +2,8 @@
 
 // 先以无凭证 /v1/health?nonce 验明身份，再向该端口发送 Bearer Token。
 const DEFAULT_PORT_START = 41627, DEFAULT_PORT_END = 41646, MIN_PORT = 1024, MAX_PORT = 65535, RATE_LIMIT_THRESHOLD = 5;
-const MAX_CLIP_IMAGE_BYTES = 50 * 1024 * 1024, MAX_SYNC_BATCH_JSON_BYTES = 3.2 * 1024 * 1024, MAX_INLINE_IMAGE_BYTES = 2.4 * 1024 * 1024;
-const IMAGE_DOWNLOAD_CONCURRENCY = 3, IMAGE_FETCH_TIMEOUT_MS = 20000, CLIP_TEXT_TIMEOUT_MS = 35000, CONTEXT_MENU_ID = 'assetry-send-to-library', VERIFIED_PORT_TTL_MS = 60000;
+const MAX_CLIP_IMAGE_BYTES = 50 * 1024 * 1024, MAX_CLIP_VIDEO_BYTES = 200 * 1024 * 1024, MAX_SYNC_BATCH_JSON_BYTES = 3.2 * 1024 * 1024, MAX_INLINE_IMAGE_BYTES = 2.4 * 1024 * 1024;
+const IMAGE_DOWNLOAD_CONCURRENCY = 3, IMAGE_FETCH_TIMEOUT_MS = 20000, CLIP_TEXT_TIMEOUT_MS = 35000, CLIP_MEDIA_TIMEOUT_MS = 135000, CONTEXT_MENU_ID = 'assetry-send-to-library', VERIFIED_PORT_TTL_MS = 60000;
 const K = { PORT: 'assetry_port', TOKEN: 'assetry_token', LAST_STATUS: 'assetry_last_status', SYNC_STATE: 'assetry_sync_state', RATE_LIMIT: 'assetry_rate_limit', LAST_FEEDBACK: 'assetry_last_feedback', PORT_LOCKED: 'assetry_port_locked' };
 const storage = chrome.storage.local, send = (m) => chrome.runtime.sendMessage(m).catch(() => {}), runtimeId = () => chrome.runtime?.id || '';
 const toHex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(''), isXUrl = (url) => /^https:\/\/(x|twitter)\.com\//.test(url || '');
@@ -29,6 +29,19 @@ function inferImageExt(mimeType, urlStr) {
   } catch (_) { return mimeMap[mime] || 'jpg'; }
 }
 const sanitizeFilenamePart = (str, fallback = 'item') => String(str || '').replace(/[^\w\u4e00-\u9fa5-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48) || fallback;
+function inferMediaExt(kind, mimeType, urlStr) {
+  if (kind === 'image') return inferImageExt(mimeType, urlStr);
+  const mime = String(mimeType || '').toLowerCase().split(';')[0].trim();
+  const map = { 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-m4v': 'm4v' };
+  if (map[mime]) return map[mime];
+  try {
+    const ext = new URL(urlStr).pathname.match(/\.(mp4|mov|m4v|webm)$/i)?.[1]?.toLowerCase();
+    if (ext) return ext;
+  } catch (_) {}
+  return 'mp4';
+}
+const browserClipExternalID = (mediaUrl) => `web:${mediaUrl}`;
+const browserClipKind = (mediaType) => mediaType === 'video' ? 'video' : 'image';
 
 function formatTweetNote(tweet) {
   const lines = [];
@@ -135,7 +148,11 @@ async function probeHealth(port, timeoutMs, { token = '', extensionId = '' } = {
   const canChallenge = Boolean(token && extensionId && crypto?.subtle);
   const nonce = canChallenge ? generateHealthNonce() : '';
   try {
-    const resp = await fetchWithTimeout(`http://127.0.0.1:${port}/v1/health${nonce ? `?nonce=${encodeURIComponent(nonce)}` : ''}`, {}, timeoutMs);
+    const query = new URLSearchParams();
+    if (nonce) query.set('nonce', nonce);
+    if (extensionId) query.set('extension_id', extensionId);
+    const suffix = query.size ? `?${query}` : '';
+    const resp = await fetchWithTimeout(`http://127.0.0.1:${port}/v1/health${suffix}`, {}, timeoutMs);
     if (!resp.ok) return { port, ok: false, verified: false };
     const data = await resp.json().catch(() => null);
     const ok = Boolean(data && data.app === 'assetry' && data.protocol === 'v1');
@@ -275,15 +292,21 @@ async function fetchImageBlobSafe(imageUrl, fallbackUrl = '', maxBytes = MAX_CLI
 
 async function clipToAssetry(payload, options = {}) {
   const { kind } = payload; let body, timeoutMs = CLIP_TEXT_TIMEOUT_MS;
-  if (kind === 'image' && payload.imageUrl) {
-    const dl = await fetchImageBlobSafe(payload.imageUrl);
-    if (dl.tooLarge) { const msg = '图片超过 50MB 上限，已跳过收容'; await setFeedback('error', msg, '', { ...options, openPopupOnError: true }); return { ok: false, error: msg }; }
-    timeoutMs = dl.ok ? 45000 : 65000;
+  if ((kind === 'image' || kind === 'video') && payload.mediaUrl) {
+    if (!isHttpUrl(payload.mediaUrl)) {
+      const msg = '这个媒体使用浏览器临时地址或流媒体分片，暂时无法直接收容；请使用平台收藏同步';
+      await setFeedback('warn', msg, '', { ...options, openPopupOnError: true }); return { ok: false, error: msg };
+    }
+    const maxBytes = kind === 'video' ? MAX_CLIP_VIDEO_BYTES : MAX_CLIP_IMAGE_BYTES;
+    const dl = await fetchImageBlobSafe(payload.mediaUrl, '', maxBytes);
+    timeoutMs = CLIP_MEDIA_TIMEOUT_MS;
+    if (dl.tooLarge) { const msg = `${kind === 'video' ? '视频超过 200MB' : '图片超过 50MB'}上限，已跳过收容`; await setFeedback('error', msg, '', { ...options, openPopupOnError: true }); return { ok: false, error: msg }; }
+    const externalID = browserClipExternalID(payload.mediaUrl);
     if (dl.ok) {
-      const ext = inferImageExt(dl.mimeType, dl.url), filename = `${sanitizeFilenamePart(payload.title || 'web-image', 'web-image')}.${ext}`;
-      body = new FormData(); body.append('kind', 'image'); body.append('file', new Blob([dl.buffer], { type: dl.mimeType }), filename); body.append('name', filename); body.append('url', payload.imageUrl);
+      const ext = inferMediaExt(kind, dl.mimeType, dl.url), filename = `${sanitizeFilenamePart(payload.title || `web-${kind}`, `web-${kind}`)}.${ext}`;
+      body = new FormData(); body.append('kind', kind); body.append('file', new Blob([dl.buffer], { type: dl.mimeType }), filename); body.append('name', filename); body.append('url', payload.mediaUrl); body.append('external_id', externalID);
       for (const [k, v] of [['source_url', payload.sourceUrl], ['title', payload.title], ['note', payload.note]]) if (v) body.append(k, v);
-    } else body = { kind: 'image', url: payload.imageUrl, source_url: payload.sourceUrl || '', title: payload.title || '', note: payload.note || '' };
+    } else body = { kind, url: payload.mediaUrl, source_url: payload.sourceUrl || '', title: payload.title || '', note: payload.note || '', external_id: externalID };
   } else if (kind === 'note') {
     body = { kind: 'note', title: payload.title || '网页摘录', body: payload.body || '', note: payload.note || '', url: payload.sourceUrl || '', source_url: payload.sourceUrl || '' };
   } else {
@@ -291,8 +314,8 @@ async function clipToAssetry(payload, options = {}) {
   }
   const resp = await bridgeFetch('/v1/items/clip', { method: 'POST', body, timeoutMs, context: 'clip' });
   if (!resp.ok) { await setFeedback('error', resp.error, '', { ...options, openPopupOnError: true }); return { ok: false, error: resp.error }; }
-  const message = `已发送${{ image: '图片', note: '文本片段', link: '链接' }[kind] || '内容'}到 assetry`;
-  await setFeedback('success', message, payload.title || payload.url || '', options);
+  const message = `已发送${{ image: '图片', video: '视频', note: '文本片段', link: '链接' }[kind] || '内容'}到 assetry 全部`;
+  await setFeedback('success', message, payload.title || payload.mediaUrl || payload.url || '', options);
   return { ok: true, data: resp.data, message };
 }
 
@@ -306,20 +329,33 @@ async function clipActiveTab(tabCandidate = null) {
   return clipToAssetry({ kind: 'link', url: tab.url, sourceUrl: tab.url, title: tab.title || tab.url }, { tabId: tab.id, showPageToast: isXUrl(tab.url) });
 }
 
-const registerContextMenus = () => chrome.contextMenus.removeAll(() => chrome.contextMenus.create({ id: CONTEXT_MENU_ID, title: '发送到 assetry', contexts: ['link', 'image', 'selection', 'page'] }));
+async function requestMediaSiteAccess(mediaUrl) {
+  if (!isHttpUrl(mediaUrl) || typeof chrome.permissions?.request !== 'function') return false;
+  try {
+    const origin = new URL(mediaUrl).origin;
+    return await chrome.permissions.request({ origins: [`${origin}/*`] });
+  } catch (_) { return false; }
+}
+
+const registerContextMenus = () => chrome.contextMenus.removeAll(() => chrome.contextMenus.create({ id: CONTEXT_MENU_ID, title: '发送到 assetry', contexts: ['link', 'image', 'video', 'selection', 'page'] }));
 chrome.runtime.onInstalled.addListener(registerContextMenus);
 chrome.runtime.onStartup.addListener(registerContextMenus);
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId !== CONTEXT_MENU_ID) return;
   (async () => {
     const pageUrl = info.pageUrl || tab?.url || '', opts = { tabId: tab?.id, showPageToast: isXUrl(pageUrl) };
-    const payload = info.mediaType === 'image' && info.srcUrl
-      ? { kind: 'image', imageUrl: info.srcUrl, sourceUrl: pageUrl, title: tab?.title || '网页图片' }
-      : info.linkUrl ? { kind: 'link', url: info.linkUrl, sourceUrl: pageUrl, title: (info.selectionText || '').trim() || tab?.title || info.linkUrl }
+    const mediaType = browserClipKind(info.mediaType);
+    if ((info.mediaType === 'image' || info.mediaType === 'video') && info.srcUrl) {
+      await requestMediaSiteAccess(info.srcUrl);
+      return clipToAssetry({ kind: mediaType, mediaUrl: info.srcUrl, sourceUrl: pageUrl, title: tab?.title || `网页${mediaType === 'video' ? '视频' : '图片'}` }, opts);
+    }
+    const payload = info.linkUrl ? { kind: 'link', url: info.linkUrl, sourceUrl: pageUrl, title: (info.selectionText || '').trim() || tab?.title || info.linkUrl }
       : info.selectionText?.trim() ? { kind: 'note', title: tab?.title ? `摘录 · ${tab.title}` : '网页摘录', body: info.selectionText.trim(), sourceUrl: pageUrl }
       : null;
     return payload ? clipToAssetry(payload, opts) : clipActiveTab(tab);
-  })();
+  })().catch(async (err) => {
+    await setFeedback('error', err instanceof Error ? err.message : '收容过程发生异常', '', { tabId: tab?.id, openPopupOnError: true });
+  });
 });
 chrome.commands.onCommand.addListener((cmd, tab) => { if (cmd === 'clip-current-page') clipActiveTab(tab); });
 
@@ -495,6 +531,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 if (globalThis.__ASSETRY_EXT_TEST__ === true) {
   globalThis.__assetryBackground = {
     normalizePort, inferImageExt, sanitizeFilenamePart, formatTweetNote,
+    inferMediaExt, browserClipExternalID, browserClipKind, requestMediaSiteAccess, clipToAssetry, registerContextMenus,
     preparePhotoCardPayload, expandTweetsIntoSyncItems, splitItemsByJsonBudget,
     handleCapturedXBookmarks, discoverBridgePort, bridgeFetch, checkBridgeStatus
   };

@@ -100,6 +100,7 @@ function loadXBridge(options = {}) {
     chrome: makeChromeStub(),
     TextEncoder,
     URL,
+    URLSearchParams,
     btoa,
     crypto: {
       getRandomValues(view) {
@@ -171,10 +172,18 @@ function makeBackgroundChrome(storageApi, calls) {
           callback();
         }
       },
-      create() {},
+      create(options) {
+        calls.contextMenus.push(options);
+      },
       onClicked: { addListener() {} }
     },
     commands: { onCommand: { addListener() {} } },
+    permissions: {
+      request: async (request) => {
+        calls.permissionRequests.push(request);
+        return true;
+      }
+    },
     tabs: {
       query: () => Promise.resolve([]),
       sendMessage: (tabId, message) => {
@@ -198,7 +207,7 @@ function makeBackgroundChrome(storageApi, calls) {
 // loadBackground 在沙箱里加载 background.js，并暴露按需执行的 run 帮助方法。
 function loadBackground(options = {}) {
   const storage = makeStorage(options.storage);
-  const calls = { tabs: [], titles: [], badges: [] };
+  const calls = { tabs: [], titles: [], badges: [], contextMenus: [], permissionRequests: [] };
   const sandbox = {
     console,
     chrome: makeBackgroundChrome(storage.api, calls),
@@ -208,6 +217,7 @@ function loadBackground(options = {}) {
     AbortController,
     TextEncoder,
     URL,
+    URLSearchParams,
     btoa,
     Blob,
     FormData,

@@ -28,6 +28,10 @@
     "https://pbs.twimg.com/*",
     "http://127.0.0.1/*"
   ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },
