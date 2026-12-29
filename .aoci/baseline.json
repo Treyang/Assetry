@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-04T18:31:07Z",
-  "updated_at": "2026-12-29T15:10:05Z",
+  "updated_at": "2026-12-29T15:25:05Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -23,9 +23,9 @@
     },
     "DESIGN.md": {
       "role": "index",
-      "sha256": "1fdb586a0e0118a8738b05a62f6f713f5969c48e9e68e48ba7fd213bcf87ff00",
-      "size": 2425,
-      "normalized_sha256": "1fdb586a0e0118a8738b05a62f6f713f5969c48e9e68e48ba7fd213bcf87ff00"
+      "sha256": "cfc1586a8cae53d710669a7f2d01ede64df640e987a940a0200a161199260910",
+      "size": 2598,
+      "normalized_sha256": "cfc1586a8cae53d710669a7f2d01ede64df640e987a940a0200a161199260910"
     },
     "LICENSE": {
       "role": "index",
@@ -47,9 +47,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "9f453d20771fe4752d36f0988e11b2adcc4ab84c10c623b95ac8ff4f9e7344de",
-      "size": 85716,
-      "normalized_sha256": "9f453d20771fe4752d36f0988e11b2adcc4ab84c10c623b95ac8ff4f9e7344de"
+      "sha256": "48630142212d2c0d53b32ad07ee38be37b917e9ba57d9917ab8c1d071489525c",
+      "size": 86256,
+      "normalized_sha256": "48630142212d2c0d53b32ad07ee38be37b917e9ba57d9917ab8c1d071489525c"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -146,9 +146,9 @@
     },
     "docs/architecture.md": {
       "role": "index",
-      "sha256": "1c61ef83a7b196799dbaf97364012fb99c34e60e85533082bf6b275ae937cb56",
-      "size": 102869,
-      "normalized_sha256": "1c61ef83a7b196799dbaf97364012fb99c34e60e85533082bf6b275ae937cb56"
+      "sha256": "6d97e6f3c7ed345e888cd242b474012d36fdc47be8bea7f618e90c94e06cff62",
+      "size": 103154,
+      "normalized_sha256": "6d97e6f3c7ed345e888cd242b474012d36fdc47be8bea7f618e90c94e06cff62"
     },
     "docs/prd.md": {
       "role": "index",
@@ -158,9 +158,9 @@
     },
     "docs/progress.md": {
       "role": "index",
-      "sha256": "1c8078b320c70494de2c29cf56a1f8c6ae889f4616373e1c25777e9303122a16",
-      "size": 38963,
-      "normalized_sha256": "1c8078b320c70494de2c29cf56a1f8c6ae889f4616373e1c25777e9303122a16"
+      "sha256": "65153bacf723fc5ccab161a5d00f0d090a1a02afa00abc5da79c0ba354d0bca7",
+      "size": 39213,
+      "normalized_sha256": "65153bacf723fc5ccab161a5d00f0d090a1a02afa00abc5da79c0ba354d0bca7"
     },
     "docs/references/competitors-repos.json": {
       "role": "index",
@@ -356,9 +356,9 @@
     },
     "docs/specs/026-drawer-infinite-tree.md": {
       "role": "index",
-      "sha256": "d129dc412ad700773e9110ecb043a8f5b8c02307df14636ce7d0a9f32e32e217",
-      "size": 4188,
-      "normalized_sha256": "d129dc412ad700773e9110ecb043a8f5b8c02307df14636ce7d0a9f32e32e217"
+      "sha256": "92f26f104c47d93bbb472be0fffb2f194cccd97f73e65539e0aded2d5f67557d",
+      "size": 5068,
+      "normalized_sha256": "92f26f104c47d93bbb472be0fffb2f194cccd97f73e65539e0aded2d5f67557d"
     },
     "docs/specs/027-extension-bridge-and-web-media-clip.md": {
       "role": "index",
@@ -384,23 +384,23 @@
       "size": 29,
       "normalized_sha256": "038213f0141562436ae4d90f1f33851df21bdecfc6e8cb6b9799c75ad170c4ee"
     },
-    "frontend/dist/assets/index-C_NODSe9.js": {
+    "frontend/dist/assets/index-5Jz9Rn8j.css": {
       "role": "index",
-      "sha256": "62bf336b00d741d396c6f7baacfca7330edb82b4f05757945867d88c422d0e61",
-      "size": 609733,
-      "normalized_sha256": "62bf336b00d741d396c6f7baacfca7330edb82b4f05757945867d88c422d0e61"
+      "sha256": "10d1d3a660fdc3fe27f49f026608ad808f6b07c766551e96c69f945a7beea2ad",
+      "size": 170841,
+      "normalized_sha256": "10d1d3a660fdc3fe27f49f026608ad808f6b07c766551e96c69f945a7beea2ad"
     },
-    "frontend/dist/assets/index-CtOHUor4.css": {
+    "frontend/dist/assets/index-DsnJnv0N.js": {
       "role": "index",
-      "sha256": "54381fc30ccf99a3bc88cb21507522e7bcc7f68b4ab28dd348b52b455abb7240",
-      "size": 170557,
-      "normalized_sha256": "54381fc30ccf99a3bc88cb21507522e7bcc7f68b4ab28dd348b52b455abb7240"
+      "sha256": "aa2fc4ff0bed3c8f3f038b68fd5d6add69f465363b3390be198db3215b160033",
+      "size": 610087,
+      "normalized_sha256": "aa2fc4ff0bed3c8f3f038b68fd5d6add69f465363b3390be198db3215b160033"
     },
     "frontend/dist/index.html": {
       "role": "index",
-      "sha256": "08fbc5076e771d731c1c62200a3bb2c3e7eddc37a43ab6d809667c0381d16116",
+      "sha256": "e3224879437fda3661e0440c46d5c17193cb132468e72771b9380fd30fd0e22c",
       "size": 450,
-      "normalized_sha256": "08fbc5076e771d731c1c62200a3bb2c3e7eddc37a43ab6d809667c0381d16116"
+      "normalized_sha256": "e3224879437fda3661e0440c46d5c17193cb132468e72771b9380fd30fd0e22c"
     },
     "frontend/embed.go": {
       "role": "index",
@@ -444,9 +444,9 @@
     },
     "frontend/src/App.vue": {
       "role": "index",
-      "sha256": "8ffafe15c84b31af92d060aad396df6cb07c19997b2f52ba616b3aa4b663f5b6",
-      "size": 60373,
-      "normalized_sha256": "8ffafe15c84b31af92d060aad396df6cb07c19997b2f52ba616b3aa4b663f5b6"
+      "sha256": "4f0961ebc75b267cb4fec87457ea7a62b9120e0fc9e08cb6f5408e0f7029afe5",
+      "size": 60734,
+      "normalized_sha256": "4f0961ebc75b267cb4fec87457ea7a62b9120e0fc9e08cb6f5408e0f7029afe5"
     },
     "frontend/src/api/client.ts": {
       "role": "index",
@@ -655,9 +655,9 @@
     },
     "frontend/src/composables/useLayoutState.ts": {
       "role": "index",
-      "sha256": "c140ef0a98f46aef03b089bc70b86ba29679a3153e3db0d9f0b560513fee2173",
-      "size": 4235,
-      "normalized_sha256": "c140ef0a98f46aef03b089bc70b86ba29679a3153e3db0d9f0b560513fee2173"
+      "sha256": "9aab4a17046c8b5c585d18486258dc9fa47b44dfe192ead50c4b5f55bdb5eabc",
+      "size": 4574,
+      "normalized_sha256": "9aab4a17046c8b5c585d18486258dc9fa47b44dfe192ead50c4b5f55bdb5eabc"
     },
     "frontend/src/composables/useNavHistory.ts": {
       "role": "index",
@@ -2622,6 +2622,12 @@
       "sha256": "ca694fc85225d5879884e28cad8c2fcc1016412d773565ab3626a836e11ce298",
       "size": 31665,
       "normalized_sha256": "ca694fc85225d5879884e28cad8c2fcc1016412d773565ab3626a836e11ce298"
+    },
+    "test/frontend/drawer-edge-drag.test.ts": {
+      "role": "observe",
+      "sha256": "9c4838879fa16fba33221081d96f585dc3e6fdf057118bca4d65dac71fdc19b5",
+      "size": 7081,
+      "normalized_sha256": "9c4838879fa16fba33221081d96f585dc3e6fdf057118bca4d65dac71fdc19b5"
     },
     "test/frontend/drawer-tree.test.ts": {
       "role": "observe",
