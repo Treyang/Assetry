@@ -30,19 +30,28 @@ export function useLayoutState(options: LayoutStateOptions = {}) {
   const toggleSidebar = () => { sidebarOpen.value = !sidebarOpen.value }
 
   function startEdgeDrag(edge: 'left' | 'right', event: PointerEvent) {
+    if (event.button != null && event.button !== 0) return
     event.preventDefault()
-    const handle = event.currentTarget as HTMLElement; handle.setPointerCapture(event.pointerId)
+    const handle = event.currentTarget as HTMLElement
+    handle.setPointerCapture(event.pointerId)
     const startX = event.clientX, startW = edge === 'left' ? sidebarWidth.value : inspectorWidth.value
     clearTimer(freezeTimer); layoutFrozen.value = false; edgeDragging.value = true
+    let ended = false
     const onMove = (m: PointerEvent) => {
+      if (ended) return
       const clamped = clampPaneWidth(edge, edge === 'left' ? startW + (m.clientX - startX) : startW - (m.clientX - startX))
       if (edge === 'left') sidebarWidth.value = clamped; else inspectorWidth.value = clamped
     }
     const onUp = () => {
+      if (ended) return
+      ended = true
       for (const ev of ['pointermove', 'pointerup', 'pointercancel'] as const) handle.removeEventListener(ev, ev === 'pointermove' ? onMove : onUp)
+      handle.removeEventListener('lostpointercapture', onUp)
+      if (handle.hasPointerCapture?.(event.pointerId)) handle.releasePointerCapture(event.pointerId)
       edgeDragging.value = false
     }
-    handle.addEventListener('pointermove', onMove); handle.addEventListener('pointerup', onUp); handle.addEventListener('pointercancel', onUp)
+    handle.addEventListener('pointermove', onMove)
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) handle.addEventListener(ev, onUp)
   }
   const dismissToast = (id: number) => { clearTimer(toastTimers.get(id)); toastTimers.delete(id); toastStack.value = toastStack.value.filter((e) => e.id !== id) }
   const showToast = (message: string, opts?: { showUndo?: boolean; durationMs?: number }) => {
