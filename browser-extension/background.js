@@ -1,4 +1,5 @@
 'use strict';
+importScripts('collect.js');
 
 // 先以无凭证 /v1/health?nonce 验明身份，再向该端口发送 Bearer Token。
 const DEFAULT_PORT_START = 41627, DEFAULT_PORT_END = 41646, MIN_PORT = 1024, MAX_PORT = 65535, RATE_LIMIT_THRESHOLD = 5;
@@ -54,7 +55,6 @@ function formatTweetNote(tweet) {
   }
   return lines.join('\n\n').trim();
 }
-const isHttpUrl = (s) => { try { return ['http:', 'https:'].includes(new URL(s).protocol); } catch (_) { return false; } };
 
 async function runWithConcurrency(items, limit, worker) {
   const results = new Array(items.length); let cursor = 0;
@@ -63,7 +63,7 @@ async function runWithConcurrency(items, limit, worker) {
   return results;
 }
 
-const defaultSyncState = () => ({ active: false, mode: 'incremental', tabId: null, inserted: 0, updated: 0, skipped: 0, failed: 0, batchesProcessed: 0, lastFolderName: '', lastSyncAt: 0, message: '等待打开 X 书签页或手动启动同步' });
+const defaultSyncState = () => ({ active: false, mode: 'incremental', tabId: null, inserted: 0, updated: 0, skipped: 0, failed: 0, batchesProcessed: 0, lastBatch: null, lastFolderName: '', lastSyncAt: 0, message: '等待打开 X 书签页或手动启动同步' });
 const defaultRateLimitState = () => ({ limited: false, remaining: null, resetAt: 0, retryAfterSec: 0, reason: '' });
 
 async function getConfig() {
@@ -90,7 +90,7 @@ async function setRateLimitState(nextRateLimit) {
   await storage.set({ [K.RATE_LIMIT]: rateLimit }); send({ type: 'STATE_UPDATED', payload: { rateLimit } }); return rateLimit;
 }
 async function setFeedback(level, text, detail = '', options = {}) {
-  const feedback = { level, text, detail, at: Date.now() };
+  const feedback = { level, text, detail, at: Date.now(), tabId: options.tabId };
   await storage.set({ [K.LAST_FEEDBACK]: feedback }); send({ type: 'STATE_UPDATED', payload: { lastFeedback: feedback } });
   try {
     await chrome.action.setTitle({ title: `assetry：${text}` });
@@ -260,7 +260,7 @@ async function checkBridgeStatus(portOverride = null) {
   if (!paired) return saveBridgeStatus({ bridgeOnline: true, paired: false, libraryStatus: 'unpaired', checkedAt: Date.now(), errorMessage: '' });
   const lib = await bridgeFetch('/v1/status', { requireAuth: true, timeoutMs: 5000, context: 'status', portOverride: opts.portOverride });
   if (!lib.ok) { const inv = [401, 403].includes(lib.status); return saveBridgeStatus({ bridgeOnline: lib.status !== 0, paired: !inv, libraryStatus: lib.status === 0 ? 'offline_app' : inv ? 'token_invalid' : 'error', checkedAt: Date.now(), errorMessage: lib.error }); }
-  return saveBridgeStatus({ bridgeOnline: true, paired: true, libraryStatus: String(lib.data?.library_status || lib.data?.status || 'ready').toLowerCase(), libraryName: typeof lib.data?.library_name === 'string' ? lib.data.library_name : '', platforms: Array.isArray(lib.data?.platforms) ? lib.data.platforms : [], checkedAt: Date.now(), errorMessage: '' });
+  return saveBridgeStatus({ bridgeOnline: true, paired: true, libraryStatus: String(lib.data?.library_status || lib.data?.status || 'ready').toLowerCase(), libraryName: typeof lib.data?.library_name === 'string' ? lib.data.library_name : '', contentClip: lib.data?.content_clip === true, platforms: Array.isArray(lib.data?.platforms) ? lib.data.platforms : [], checkedAt: Date.now(), errorMessage: '' });
 }
 async function pairWithDesktop() {
   const { port } = await getConfig(), health = await bridgeFetch('/v1/health', { requireAuth: false, timeoutMs: 4000, context: 'health' });
@@ -269,7 +269,12 @@ async function pairWithDesktop() {
   if (!resp.ok) { await setFeedback('error', resp.error); return { ok: false, error: resp.error }; }
   const token = String(resp.data?.token || resp.data?.access_token || '').trim();
   if (!token) { const msg = '桌面端未返回有效配对令牌，请重试'; await setFeedback('error', msg); return { ok: false, error: msg }; }
-  await storage.set({ [K.TOKEN]: token }); const status = await checkBridgeStatus(); await setFeedback('success', '已成功连接 assetry 桌面端');
+  await storage.set({ [K.TOKEN]: token }); const status = await checkBridgeStatus(); if (!status.paired) {
+    const error = status.errorMessage || '配对后连接验证失败，请重新加载扩展';
+    await setFeedback('error', error);
+    return { ok: false, error, status };
+  }
+  await setFeedback('success', '已成功连接 assetry 桌面端');
   return { ok: true, status };
 }
 async function disconnectPair() { await storage.remove(K.TOKEN); const status = await checkBridgeStatus(); await setFeedback('info', '已清除本地配对令牌，可随时重新连接'); return { ok: true, status }; }
@@ -277,7 +282,8 @@ async function disconnectPair() { await storage.remove(K.TOKEN); const status = 
 async function fetchImageBlobSafe(imageUrl, fallbackUrl = '', maxBytes = MAX_CLIP_IMAGE_BYTES) {
   for (const url of [...new Set([imageUrl, fallbackUrl].filter(Boolean))]) {
     try {
-      const resp = await fetchWithTimeout(url, { credentials: 'omit' }, IMAGE_FETCH_TIMEOUT_MS);
+      if (!publicSitePattern(url)) continue;
+      const resp = await fetch(url, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS) });
       if (!resp.ok) continue;
       const size = Number.parseInt(resp.headers.get('content-length') || '0', 10);
       if (size > maxBytes) return { ok: false, tooLarge: true, size, url };
@@ -291,16 +297,19 @@ async function fetchImageBlobSafe(imageUrl, fallbackUrl = '', maxBytes = MAX_CLI
 }
 
 async function clipToAssetry(payload, options = {}) {
-  const { kind } = payload; let body, timeoutMs = CLIP_TEXT_TIMEOUT_MS;
+  const { kind, destination = 'asset', tags = [] } = payload; let body, timeoutMs = CLIP_TEXT_TIMEOUT_MS;
   if ((kind === 'image' || kind === 'video') && payload.mediaUrl) {
     if (!isHttpUrl(payload.mediaUrl)) {
       const msg = '这个媒体使用浏览器临时地址或流媒体分片，暂时无法直接收容；请使用平台收藏同步';
-      await setFeedback('warn', msg, '', { ...options, openPopupOnError: true }); return { ok: false, error: msg };
+      if (!options.quiet) await setFeedback('warn', msg, '', { ...options, openPopupOnError: true }); return { ok: false, error: msg };
     }
     const maxBytes = kind === 'video' ? MAX_CLIP_VIDEO_BYTES : MAX_CLIP_IMAGE_BYTES;
-    const dl = await fetchImageBlobSafe(payload.mediaUrl, '', maxBytes);
+    const pattern = publicSitePattern(payload.mediaUrl);
+    if (!pattern) return { ok: false, error: '无法收集本机、内网或含凭据的媒体地址' };
+    const allowed = await chrome.permissions.contains({ origins: [pattern] });
+    const dl = allowed ? await fetchImageBlobSafe(payload.mediaUrl, '', maxBytes) : { ok: false };
     timeoutMs = CLIP_MEDIA_TIMEOUT_MS;
-    if (dl.tooLarge) { const msg = `${kind === 'video' ? '视频超过 200MB' : '图片超过 50MB'}上限，已跳过收容`; await setFeedback('error', msg, '', { ...options, openPopupOnError: true }); return { ok: false, error: msg }; }
+    if (dl.tooLarge) { const msg = `${kind === 'video' ? '视频超过 200MB' : '图片超过 50MB'}上限，已跳过收容`; if (!options.quiet) await setFeedback('error', msg, '', { ...options, openPopupOnError: true }); return { ok: false, error: msg }; }
     const externalID = browserClipExternalID(payload.mediaUrl);
     if (dl.ok) {
       const ext = inferMediaExt(kind, dl.mimeType, dl.url), filename = `${sanitizeFilenamePart(payload.title || `web-${kind}`, `web-${kind}`)}.${ext}`;
@@ -309,31 +318,28 @@ async function clipToAssetry(payload, options = {}) {
     } else body = { kind, url: payload.mediaUrl, source_url: payload.sourceUrl || '', title: payload.title || '', note: payload.note || '', external_id: externalID };
   } else if (kind === 'note') {
     body = { kind: 'note', title: payload.title || '网页摘录', body: payload.body || '', note: payload.note || '', url: payload.sourceUrl || '', source_url: payload.sourceUrl || '' };
-  } else {
-    body = { kind: 'link', url: payload.url || '', title: payload.title || payload.url || '', note: payload.note || '', source_url: payload.sourceUrl || payload.url || '' };
-  }
+  } else return { ok: false, error: '未找到可收集的内容，未创建链接卡' };
+  if (body instanceof FormData) {
+    body.append('destination', destination);
+    for (const tag of tags) body.append('tags', tag);
+  } else Object.assign(body, { destination, tags });
   const resp = await bridgeFetch('/v1/items/clip', { method: 'POST', body, timeoutMs, context: 'clip' });
-  if (!resp.ok) { await setFeedback('error', resp.error, '', { ...options, openPopupOnError: true }); return { ok: false, error: resp.error }; }
+  if (!resp.ok) { if (!options.quiet) await setFeedback('error', resp.error, '', { ...options, openPopupOnError: true }); return { ok: false, error: resp.error }; }
   const message = `已发送${{ image: '图片', video: '视频', note: '文本片段', link: '链接' }[kind] || '内容'}到 assetry 全部`;
-  await setFeedback('success', message, payload.title || payload.mediaUrl || payload.url || '', options);
+  if (!options.quiet) await setFeedback('success', message, payload.title || payload.mediaUrl || payload.url || '', options);
   return { ok: true, data: resp.data, message };
 }
 
-async function clipActiveTab(tabCandidate = null) {
-  let tab = tabCandidate;
+async function clipActiveTab(tab) {
   if (!tab?.url) [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.url || !isHttpUrl(tab.url)) {
-    const msg = '当前页面不是可收集的网页地址（仅支持 http/https 页面）';
-    await setFeedback('warn', msg, '', { openPopupOnError: true }); return { ok: false, error: msg };
-  }
-  return clipToAssetry({ kind: 'link', url: tab.url, sourceUrl: tab.url, title: tab.title || tab.url }, { tabId: tab.id, showPageToast: isXUrl(tab.url) });
+  return collectFromTab(tab);
 }
 
 async function requestMediaSiteAccess(mediaUrl) {
-  if (!isHttpUrl(mediaUrl) || typeof chrome.permissions?.request !== 'function') return false;
+  const pattern = publicSitePattern(mediaUrl);
+  if (!pattern || typeof chrome.permissions?.request !== 'function') return false;
   try {
-    const origin = new URL(mediaUrl).origin;
-    return await chrome.permissions.request({ origins: [`${origin}/*`] });
+    return await chrome.permissions.request({ origins: [pattern] });
   } catch (_) { return false; }
 }
 
@@ -342,17 +348,17 @@ chrome.runtime.onInstalled.addListener(registerContextMenus);
 chrome.runtime.onStartup.addListener(registerContextMenus);
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId !== CONTEXT_MENU_ID) return;
-  (async () => {
+  return (async () => {
     const pageUrl = info.pageUrl || tab?.url || '', opts = { tabId: tab?.id, showPageToast: isXUrl(pageUrl) };
+    if (info.linkUrl && !info.selectionText?.trim()) return collectFromTab(tab, info.linkUrl);
     const mediaType = browserClipKind(info.mediaType);
     if ((info.mediaType === 'image' || info.mediaType === 'video') && info.srcUrl) {
-      await requestMediaSiteAccess(info.srcUrl);
-      return clipToAssetry({ kind: mediaType, mediaUrl: info.srcUrl, sourceUrl: pageUrl, title: tab?.title || `网页${mediaType === 'video' ? '视频' : '图片'}` }, opts);
+      if (!publicSitePattern(info.srcUrl)) throw new Error('无法收集临时地址、本机或内网的媒体');
+      if (!await requestMediaSiteAccess(info.srcUrl)) throw new Error('未获媒体网站授权，已取消收集');
+      return saveContent([{ kind: mediaType, mediaUrl: info.srcUrl, sourceUrl: pageUrl, title: tab?.title || '网页媒体' }], 'asset', [], opts);
     }
-    const payload = info.linkUrl ? { kind: 'link', url: info.linkUrl, sourceUrl: pageUrl, title: (info.selectionText || '').trim() || tab?.title || info.linkUrl }
-      : info.selectionText?.trim() ? { kind: 'note', title: tab?.title ? `摘录 · ${tab.title}` : '网页摘录', body: info.selectionText.trim(), sourceUrl: pageUrl }
-      : null;
-    return payload ? clipToAssetry(payload, opts) : clipActiveTab(tab);
+    if (info.selectionText?.trim()) return saveContent([{ kind: 'note', title: tab?.title || '网页摘录', body: info.selectionText.trim(), sourceUrl: pageUrl }], 'asset', [], opts);
+    return collectFromTab(tab);
   })().catch(async (err) => {
     await setFeedback('error', err instanceof Error ? err.message : '收容过程发生异常', '', { tabId: tab?.id, openPopupOnError: true });
   });
@@ -448,7 +454,7 @@ async function handleCapturedXBookmarks(payload, senderTabId) {
     const earlyStop = activeMode === 'incremental';
     const message = earlyStop ? '同步完成：本页书签均已归档，已自动早停' : `本页 ${existingCount} 条书签均已存在，继续检查后续记录`;
     if (earlyStop) await stopTabAutoScroll(senderTabId, 'all_existing', message);
-    await updateSyncState({ active: earlyStop ? false : prevState.active, skipped: prevState.skipped + existingCount, batchesProcessed: prevState.batchesProcessed + 1, lastFolderName: folderName || prevState.lastFolderName, lastSyncAt: Date.now(), message });
+    await updateSyncState({ active: earlyStop ? false : prevState.active, lastBatch: { inserted: 0, updated: 0, skipped: existingCount, failed: 0 }, skipped: prevState.skipped + existingCount, batchesProcessed: prevState.batchesProcessed + 1, lastFolderName: folderName || prevState.lastFolderName, lastSyncAt: Date.now(), message });
     if (earlyStop) await setFeedback('success', message, '', { tabId: senderTabId, showPageToast: true });
     return { ok: true, allExisting: true };
   }
@@ -461,7 +467,7 @@ async function handleCapturedXBookmarks(payload, senderTabId) {
   }
   const state = (await getAllState()).syncState;
   const message = `本批新增 ${totals.inserted}、更新 ${totals.updated}、跳过 ${totals.skipped}${totals.failed ? `、失败 ${totals.failed}` : ''}${folderName ? `（文件夹：${folderName}）` : ''}`;
-  const patch = { lastFolderName: folderName || state.lastFolderName, lastSyncAt: Date.now(), message, batchesProcessed: state.batchesProcessed + 1 };
+  const patch = { lastBatch: totals, lastFolderName: folderName || state.lastFolderName, lastSyncAt: Date.now(), message, batchesProcessed: state.batchesProcessed + 1 };
   for (const k of Object.keys(totals)) patch[k] = state[k] + totals[k];
   await updateSyncState(patch);
   if (totals.inserted > 0 || totals.updated > 0) await setFeedback('success', `X 书签已同步：${message}`, '', { tabId: senderTabId, showPageToast: true });
@@ -478,7 +484,7 @@ async function startXSync({ tabId, mode }) {
   const syncMode = mode === 'full' ? 'full' : 'incremental';
   const scroll = await chrome.tabs.sendMessage(tabId, { type: 'START_AUTO_SCROLL', mode: syncMode });
   if (!scroll?.ok) return { ok: false, error: scroll?.error || '无法在当前标签页启动自动滚动，请刷新 X 书签页后重试' };
-  const syncState = await updateSyncState({ active: true, mode: syncMode, tabId, inserted: 0, updated: 0, skipped: 0, failed: 0, batchesProcessed: 0, message: syncMode === 'full' ? '全量同步运行中（慢速自动滚动）…' : '快速增量同步运行中（整页命中已归档将自动早停）…' });
+  const syncState = await updateSyncState({ active: true, mode: syncMode, tabId, inserted: 0, updated: 0, skipped: 0, failed: 0, batchesProcessed: 0, lastBatch: null, message: syncMode === 'full' ? '全量同步运行中（慢速自动滚动）…' : '快速增量同步运行中（整页命中已归档将自动早停）…' });
   return { ok: true, syncState };
 }
 
@@ -508,8 +514,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         case 'PAIR_START': return sendResponse(await withState(await pairWithDesktop()));
         case 'PAIR_DISCONNECT': return sendResponse(await withState(await disconnectPair()));
+        case 'SAVE_CONTENT':
+          if (sender.url !== chrome.runtime.getURL('popup.html')) throw new Error('只接受扩展弹窗的收集操作');
+          return sendResponse(await saveContent(message.items, message.destination, message.tags));
         case 'CLIP_ACTIVE_TAB': return sendResponse(await withState(await clipActiveTab()));
-        case 'RESET_SYNC_STATS': return sendResponse({ ok: true, syncState: await updateSyncState({ inserted: 0, updated: 0, skipped: 0, failed: 0, batchesProcessed: 0, message: '统计已清零，等待新的 X 书签捕获' }) });
+        case 'RESET_SYNC_STATS': return sendResponse({ ok: true, syncState: await updateSyncState({ inserted: 0, updated: 0, skipped: 0, failed: 0, batchesProcessed: 0, lastBatch: null, message: '统计已清零，等待新的 X 书签捕获' }) });
         case 'START_X_SYNC': return sendResponse(await startXSync(message));
         case 'STOP_X_SYNC': {
           await stopTabAutoScroll(message.tabId || (await getAllState()).syncState.tabId, 'user_stopped', '已手动停止同步');

@@ -79,7 +79,7 @@ func parseXStatusID(raw string) (string, bool) {
 func GroupKeyForItem(item AssetItem) string { return groupKeyForItemPtr(&item) }
 
 func groupKeyForItemPtr(item *AssetItem) string {
-	if item.Space == ItemSpaceMount && (item.MountID > 0 || item.MountUID != "") {
+	if isBrowserAsset(item) || (item.Space == ItemSpaceMount && (item.MountID > 0 || item.MountUID != "")) {
 		return ""
 	}
 	if item.SourceURL != "" {

@@ -634,3 +634,136 @@ test('checkBridgeStatus 同步桌面端已启用的内置与自定义域名平�
   assert.deepEqual(status.platforms, platforms);
   assert.deepEqual(bg.storage.data.assetry_last_status.platforms, platforms);
 });
+test('旧链接请求绝不回退为链接卡', async () => {
+  const bg = loadBackground();
+  const result = await bg.runAsync("clipToAssetry({kind:'link',url:'https://example.org/pin/42'})");
+  assert.equal(result.ok, false);
+  assert.match(result.error, /内容/);
+});
+
+test('弹窗独立读取当前页，不依赖后台全局对象', async () => {
+  const bg = loadBackground();
+  const vm = require('node:vm');
+  const context = vm.createContext({ URL, chrome: { scripting: {
+    executeScript: async ({ args }) => [{ result: { items: [{ sourceUrl: args[1] }] } }]
+  } } });
+  vm.runInContext(require('node:fs').readFileSync(require.resolve('../../browser-extension/collect.js'), 'utf8'), context);
+  const tab = { id: 8, url: 'https://example.org/article' };
+  const result = await context.inspectContent(tab);
+  assert.equal(result.items[0].sourceUrl, tab.url);
+  await assert.rejects(bg.sandbox.inspectContent({ id: 1, url: 'chrome://settings' }), /不支持/);
+});
+
+test('右键图文链接先读目标作品，保留出处，拒绝权限或没有内容均不写卡', async () => {
+  const bg = loadBackground();
+  const tab = { id: 8, url: 'https://example.org/feed' };
+  const target = 'https://www.pinterest.com/pin/42/';
+  const page = '<meta property="og:image" content="https://i.pinimg.com/art.jpg">';
+  const sent = [];
+  bg.sandbox.fetch = async (url, options) => {
+    assert.equal(url, target);
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.redirect, 'error');
+    return new Response(page, { headers: { 'content-type': 'text/html' } });
+  };
+  bg.chrome.scripting = { executeScript: async ({args}) => {
+    assert.deepEqual([...args], [tab.url, target, page]);
+    return [{result:{items:[{kind:'image', sourceUrl:target, mediaUrl:'https://i.pinimg.com/art.jpg'}]}}];
+  }};
+  bg.sandbox.saveContent = async (items) => { sent.push(...items); return {ok:true}; };
+  await bg.calls.onClick({menuItemId:'assetry-send-to-library', linkUrl:target, mediaType:'image', srcUrl:'https://example.org/thumb.jpg'}, tab);
+  assert.equal(sent[0]?.mediaUrl, 'https://i.pinimg.com/art.jpg');
+  assert.equal(sent[0]?.sourceUrl, target);
+  assert.equal(bg.calls.permissionRequests[0].origins[0], 'https://www.pinterest.com/*');
+  bg.chrome.permissions.request = async () => false;
+  assert.match((await bg.sandbox.collectFromTab(tab, target)).error, /未授权/);
+  bg.chrome.scripting.executeScript = async () => [{result:{items:[]}}];
+  assert.match((await bg.sandbox.collectFromTab(tab)).error, /未找到/);
+  assert.equal(sent.length, 1);
+});
+
+test('多项等待勾选，旧桌面端拒绝提交，部分失败仅返回未收集项', async () => {
+  const bg = loadBackground();
+  const tab = {id:4, url:'https://example.org/'};
+  const items = [{kind:'note',body:'作品说明'}, {kind:'image',mediaUrl:'https://example.org/a.jpg'}];
+  bg.chrome.scripting = {executeScript:async () => [{result:{items}}]};
+  bg.chrome.action.openPopup = async () => {};
+  const sent = [];
+  bg.sandbox.clipToAssetry = async (item) => { sent.push(item); return {ok:item.kind==='note',error:'图片下载失败'}; };
+  assert.ok((await bg.sandbox.collectFromTab(tab)).choosing);
+  assert.equal((await bg.chrome.storage.session.get('assetry_pick_4')).assetry_pick_4.data.items.length, 2);
+  bg.sandbox.checkBridgeStatus = async () => ({paired:true,libraryStatus:'ready'});
+  await assert.rejects(bg.sandbox.saveContent(items), /更新/);
+  assert.equal(sent.length, 0);
+  bg.sandbox.checkBridgeStatus = async () => ({paired:true,libraryStatus:'ready',contentClip:true});
+  const r = await bg.sandbox.saveContent(items, 'collection', ['字体']);
+  assert.equal(r.failed.length, 1);
+  assert.equal(r.failed[0].kind, 'image');
+  assert.ok(sent.every(i => i.destination === 'collection' && i.tags[0] === '字体'));
+});
+
+test('网页媒体拒绝内网及凭证地址，未授权主机只能交桌面安全下载', async () => {
+  const bg = loadBackground();
+  const network = [], submitted = [];
+  bg.sandbox.fetch = async (url) => { network.push(url); throw Error('不应发起请求'); };
+  bg.sandbox.bridgeFetch = async (path, {body}) => { submitted.push(body); return {ok:true}; };
+  bg.chrome.permissions.contains = async () => false;
+  for (const mediaUrl of ['http://127.0.0.1/a.png', 'http://[::1]/b.png', 'http://localhost./c.png', 'http://user@example.com/image.jpg', 'http://10.0.0.1/a.jpg']) {
+    assert.equal((await bg.sandbox.clipToAssetry({kind:'image', mediaUrl})).ok, false);
+  }
+  const input = {kind:'image', mediaUrl:'https://cdn.example.org/a.png', sourceUrl:'https://zhihu.com/question/1', destination:'collection', tags:['封面']};
+  assert.ok((await bg.sandbox.clipToAssetry(input)).ok);
+  assert.equal(network.length, 0);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].destination, 'collection');
+  assert.equal(submitted[0].tags[0], '封面');
+});
+
+test('右键媒体拒绝授权后停止，不请求原图或代下载', async () => {
+  const bg = loadBackground();
+  bg.chrome.permissions.request = async () => false;
+  const calls = [];
+  bg.sandbox.saveContent = async () => calls.push('save');
+  bg.sandbox.fetch = async () => calls.push('fetch');
+  await bg.calls.onClick({menuItemId:'assetry-send-to-library', mediaType:'image', srcUrl:'https://cdn.example.com/image.jpg'}, {id:4, url:'https://example.org/'});
+  assert.deepEqual(calls, []);
+  assert.match(bg.storage.data.assetry_last_feedback.text, /未获媒体网站授权/);
+});
+
+test('真实识别函数保留单图容器说明，临时视频不降级为纯文，作品页跳过推荐图', () => {
+  const { sandbox } = loadBackground();
+  const source = 'https://example.org/art';
+  sandbox.location = {href:source};
+  const meta = new Map();
+  const media = { localName:'img', currentSrc:'https://example.org/art.jpg', closest:() => null, getClientRects:() => [1], getAttribute:() => null };
+  const article = {
+    matches:() => true,
+    querySelectorAll: selector => selector === 'img,video' ? [media] : [],
+    cloneNode: () => ({ querySelectorAll:() => [], textContent:'作品说明' })
+  };
+  sandbox.document = {
+    querySelectorAll:selector => selector === 'article' ? [article] : [],
+    querySelector:selector => meta.get(selector.split('"')[1])
+  };
+  const read = (url = source) => sandbox.readPageContent(source, url, null);
+  const one = read();
+  assert.equal(one.items.length, 1);
+  assert.equal(one.items[0].note, '作品说明');
+  assert.equal(one.items[0].sourceUrl, source);
+  const pin = 'https://www.pinterest.com/pin/42/';
+  assert.match(read(pin).error, /作品/);
+  meta.set('og:image', {content:'https://i.pinimg.com/originals/work.jpg'});
+  meta.set('og:description', {content:'图文介绍'});
+  const result = read(pin);
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0].note, '图文介绍');
+  assert.equal(result.items[0].mediaUrl, 'https://i.pinimg.com/originals/work.jpg');
+  assert.equal(result.items[0].sourceUrl, pin);
+  media.localName = 'video';
+  for (const address of ['blob:https://example.org/abc','https://cdn.example.org/movie.m3u8']) {
+    media.currentSrc = address;
+    assert.match(read().error, /流媒体/);
+  }
+  sandbox.location.href += '/changed';
+  assert.match(read().error, /已切换/);
+});

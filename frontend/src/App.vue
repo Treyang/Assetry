@@ -23,7 +23,7 @@ import { useDesktopEvents } from './composables/useDesktopEvents'
 import { useLayoutState } from './composables/useLayoutState'
 import { useNavHistory, type NavHistoryEntry } from './composables/useNavHistory'
 import { useSearchState } from './composables/useSearchState'
-import type { BootstrapDTO, BridgeStatusDTO, CaptureStatusDTO, CollectionPlatformDTO, CopyRefKind, CorruptStateDTO, ItemDetailDTO, MountCapability, OpenAction, OpenPluginPageEvent, PluginInfoDTO, PreferencesDTO, ScopeType, TreeNodeDTO } from './types/ipc'
+import type { BootstrapDTO, BridgeStatusDTO, CaptureStatusDTO, CollectionPlatformDTO, CopyRefKind, CorruptStateDTO, ItemDetailDTO, ItemSummaryDTO, MountCapability, OpenAction, OpenPluginPageEvent, PluginInfoDTO, PreferencesDTO, ScopeType, TreeNodeDTO } from './types/ipc'
 import { enabledSidebarPages, matchInspectorSections, matchMountViews, type PluginSidebarEntry } from './utils/pluginSlot'
 import { copyToClipboard, isEditableElement, isMountWritable, itemIsReadOnly, writableAssetMounts } from './utils/format'
 import { applyPreferencesTheme, resolveTheme } from './utils/theme'
@@ -116,21 +116,21 @@ const activeMount = computed(() => activeScope.value === 'mount' ? bootstrap.val
 const viewMode = computed(() => !isCrossLibrarySearch.value && activeScope.value === 'collections' ? 'collections' : !isCrossLibrarySearch.value && activeMount.value?.viewMode === 'docs' ? 'docs' : 'gallery')
 const showRediscover = computed(() => activeScope.value === 'all' && viewMode.value === 'gallery' && !hasActiveFilters.value && !pluginStageActive.value)
 const showInspector = computed(() => inspectorEnabled.value && selectedIds.value.size === 1 && activeDetail.value !== null && viewMode.value !== 'docs' && !pluginStageActive.value)
-const activeDetailReadOnly = computed(() => itemIsReadOnly(activeDetail.value, bootstrap.value.mounts, bootstrap.value.isReadOnly))
 const mountByUid = computed(() => new Map(bootstrap.value.mounts.map((m) => [m.uid, m])))
-const isCoverReadOnly = (item: { mountUid: string; space: string } | undefined | null) =>
-  !item || bootstrap.value.isReadOnly ? true : item.space === 'collection' ? false : !isMountWritable(mountByUid.value.get(item.mountUid))
+const isItemLocked = (item: ItemSummaryDTO | null) =>
+  itemIsReadOnly(item, mountByUid.value, bootstrap.value.isReadOnly || !connected.value)
+const activeDetailReadOnly = computed(() => isItemLocked(activeDetail.value))
 const selectedReadOnly = computed(() => {
   if (bootstrap.value.isReadOnly || !connected.value) return true
   const map = groupById.value
   for (const id of selectedIds.value) {
     const g = map.get(id)
-    if (g && isCoverReadOnly(g.cover)) return true
+    if (g && isItemLocked(g.cover)) return true
   }
   return false
 })
 const ctxMenuItem = computed(() => ctxMenu.itemId ? groupById.value.get(ctxMenu.itemId)?.cover ?? null : null)
-const ctxMenuReadOnly = computed(() => isCoverReadOnly(ctxMenuItem.value))
+const ctxMenuReadOnly = computed(() => isItemLocked(ctxMenuItem.value))
 const defaultWritableMountUid = computed(() => (activeMount.value && isMountWritable(activeMount.value) ? activeMount.value.uid : writableAssetMounts(bootstrap.value.mounts).find((m) => m.kind === 'system_inbox')?.uid ?? writableAssetMounts(bootstrap.value.mounts)[0]?.uid ?? ''))
 const canSetTier = computed(() => {
   const map = groupById.value

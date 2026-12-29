@@ -7,7 +7,7 @@ macOS 优先的原生轻量灵感与本地资产管家——融合「屏幕顶�
 - **主程序**：Go 1.27+（`CGO_ENABLED=0` 纯 Go）+ **`github.com/egoist/mygo`**（原生 Metal 挂线刘海 + 单轨 Vue 3 主窗 WebView + `purego` 系统桥接）+ SQLite（V1–V6）
 - **单轨前端（`frontend/`）**：Vue 3 + TypeScript + Vite（生产依赖锁定仅 `vue`，经 `go:embed` 随单二进制打包）
 - **端侧 OCR / 缩略图 / 嵌入 Helper**：`ocr-helper/` 小型独立 Swift 6 包，以 `--serve` 常驻池调用 Apple `Vision`、`QuickLookThumbnailing` 与 `NLContextualEmbedding`（零额外模型下载）
-- **浏览器扩展（v0.2）**：`browser-extension/` Chrome / Edge 共用的 Manifest V3 扩展（纯原生 JS、零构建、零 npm 依赖），经本机 `127.0.0.1` 动态端口（默认区间 `41627..41646`）与主程序通信
+- **浏览器扩展（v0.3）**：`browser-extension/` Chrome / Edge 共用的 Manifest V3 扩展（纯原生 JS、零构建、零 npm 依赖），经本机 `127.0.0.1` 动态端口（默认区间 `41627..41646`）与主程序通信
 
 ## 常用命令
 
@@ -47,11 +47,13 @@ CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry
 - `docs/prd.md` · `docs/architecture.md` · `docs/progress.md` · `docs/vision-and-architecture.md`：产品边界、唯一架构契约、实时进度与长期蓝图
 - `docs/references/refto-spec.md`：前期调研参考规格书
 
-## 浏览器扩展（v0.2）
+## 浏览器扩展（v0.3）
 
 1. 先启动 assetry（默认直接打开 `~/assetry/` 数据目录并进入主页）。
 2. Chrome 打开 `chrome://extensions`，打开右上角「开发者模式」，点「加载已解压的扩展程序」，选本仓库的 `browser-extension/` 目录（Edge 在 `edge://extensions` 操作相同）。
-3. 点扩展图标里的「连接 assetry」，assetry 主窗会弹出确认卡，点「允许连接」。之后网页右键「发送到 assetry」可以收集链接、文字和图片到独立收藏夹；打开 X 书签页会自动被动同步。
+3. 升级旧版时先启动配套桌面端，再在扩展管理页重新加载整个扩展。未配对时点「发起配对」，在桌面主窗允许连接。
+4. 点「收集」或按快捷键读取当前页。右键「发送到 assetry」读取目标链接内容，跨站时按需授权。单件保存媒体、说明和出处，多件勾选，纯文保存为笔记。无法提取时请打开目标页重试，不创建链接卡。
+5. 普通收集进入资产库。已启用的平台另有「收藏并整理」，可以加标签。X 书签页保留被动、增量和全量同步。
 
 端口默认在 `41627..41646` 区间动态探测并与扩展自动握手（校验 `auth_proof`）；如需锁定固定端口，可用环境变量 `ASSETRY_BRIDGE_PORT` 覆盖并在扩展弹窗填入同一端口。在独立设置窗「通用」分区或应用菜单可重新配对或断开浏览器扩展连接。
 

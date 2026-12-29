@@ -7,9 +7,27 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { itemIsReadOnly } from '../../frontend/src/utils/format.ts'
 
 const read = (rel: string) => readFileSync(new URL(`../../frontend/src/${rel}`, import.meta.url), 'utf8')
 const readRepo = (rel: string) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8')
+
+test('无挂载的网页链接和摘录可编辑、删除，文件与只读库仍受保护', () => {
+  const mounts = new Map()
+  for (const kind of ['link', 'note']) {
+    const item = { kind, space: 'mount', mountUid: '' }
+    assert.equal(itemIsReadOnly(item, mounts, false), false)
+    assert.equal(itemIsReadOnly(item, mounts, true), true)
+    assert.equal(itemIsReadOnly({ ...item, mountUid: '失联' }, mounts, false), true)
+    assert.equal(itemIsReadOnly({ ...item, relativePath: 'file.md' }, mounts, false), true)
+  }
+  assert.equal(itemIsReadOnly({ kind: 'image', space: 'mount', mountUid: '' }, mounts, false), true)
+  const mounted = { kind: 'note', space: 'mount', mountUid: '目录' }
+  for (const [state, capability, locked] of [['online', 'read_write', false], ['offline', 'read_write', true], ['online', 'read_only', true]]) {
+    mounts.set('目录', { state, capability })
+    assert.equal(itemIsReadOnly(mounted, mounts, false), locked)
+  }
+})
 
 test('规范 6：顶栏只放通用功能、强制单行自适应，视图调节用 Vue Teleport 浮层', () => {
   const toolbar = read('components/TopToolbar.vue')

@@ -349,7 +349,10 @@ func (b *bridgeBackend) cleanupPrep(prep *ingest.PreparedIngest) error {
 }
 func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string, error) {
 	reqCtx, h := pick(req.Ctx == nil, context.Background(), req.Ctx), b.hooks()
-	in := model.ExternalClipInput{Kind: req.Kind, URL: req.URL, SourceURL: req.SourceURL, Title: req.Title, Note: req.Note, Body: req.Body, FileName: req.FileName, ImageBytes: req.ImageBytes, ExternalID: req.ExternalID}
+	in := model.ExternalClipInput{Destination: req.Destination, Tags: req.Tags, Kind: req.Kind, URL: req.URL, SourceURL: req.SourceURL, Title: req.Title, Note: req.Note, Body: req.Body, FileName: req.FileName, ImageBytes: req.ImageBytes, ExternalID: req.ExternalID}
+	if err := in.ValidateDestination(); err != nil {
+		return "", bridgeErrorFromCore(err)
+	}
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
 	if kind != "image" && kind != "video" {
 		var itemID string
@@ -367,9 +370,7 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 		})
 		return itemID, err
 	}
-	if in.URL != "" {
-		in.ExternalID = ingest.BrowserClipExternalID(in.URL)
-	}
+	in.ExternalID = ingest.ClipMediaID(in)
 	if in.ExternalID != "" {
 		var duplicateID string
 		if err := b.ctrl.runBridgeOnMainErr(call, func() error {
@@ -377,7 +378,10 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 				return bridge.Errorf(409, "library_unmounted", "%s", bridgeMsgUnmounted)
 			}
 			var err error
-			duplicateID, err = b.ctrl.store.ExistingBrowserClipID(reqCtx, in.ExternalID)
+			duplicateID, err = b.ctrl.store.ReuseBrowserClip(reqCtx, in)
+			if err == nil && duplicateID != "" && len(in.Tags) > 0 {
+				b.ctrl.refreshAfterBridgeWrite()
+			}
 			return bridgeErrorFromCore(err)
 		}); err != nil {
 			return "", err
@@ -385,13 +389,6 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 		if duplicateID != "" {
 			return duplicateID, nil
 		}
-	}
-	beginTicket := h.beginMediaTicket
-	if beginTicket == nil {
-		beginTicket = h.beginImageTicket
-	}
-	if beginTicket == nil {
-		beginTicket = b.ctrl.store.BeginExternalMediaTicket
 	}
 	prepareMedia := h.prepareMedia
 	if prepareMedia == nil {
@@ -406,6 +403,16 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 			return bridge.Errorf(409, "library_unmounted", "%s", bridgeMsgUnmounted)
 		}
 		var err error
+		beginTicket := h.beginMediaTicket
+		if in.Destination == "collection" || beginTicket == nil {
+			beginTicket = h.beginImageTicket
+		}
+		if beginTicket == nil {
+			beginTicket = b.ctrl.store.BeginExternalMediaTicket
+			if in.Destination == "collection" {
+				beginTicket = b.ctrl.store.BeginExternalImageTicket
+			}
+		}
 		ticket, err = beginTicket(reqCtx)
 		return bridgeErrorFromCore(err)
 	}); err != nil {

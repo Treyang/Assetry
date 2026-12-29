@@ -165,7 +165,7 @@ function makeBackgroundChrome(storageApi, calls) {
       onStartup: { addListener() {} },
       onMessage: { addListener() {} }
     },
-    storage: { local: storageApi },
+    storage: { local: storageApi, session: makeStorage().api },
     contextMenus: {
       removeAll(callback) {
         if (typeof callback === 'function') {
@@ -175,10 +175,11 @@ function makeBackgroundChrome(storageApi, calls) {
       create(options) {
         calls.contextMenus.push(options);
       },
-      onClicked: { addListener() {} }
+      onClicked: { addListener(fn) { calls.onClick = fn; } }
     },
     commands: { onCommand: { addListener() {} } },
     permissions: {
+      contains: async () => true,
       request: async (request) => {
         calls.permissionRequests.push(request);
         return true;
@@ -214,7 +215,7 @@ function loadBackground(options = {}) {
     navigator: { userAgent: options.userAgent || 'Mozilla/5.0 Chrome/140' },
     setTimeout,
     clearTimeout,
-    AbortController,
+    AbortController, AbortSignal, TextDecoder,
     TextEncoder,
     URL,
     URLSearchParams,
@@ -227,6 +228,7 @@ function loadBackground(options = {}) {
     })
   };
   const context = vm.createContext(sandbox);
+  sandbox.importScripts = (name) => vm.runInContext(fs.readFileSync(path.join(path.dirname(BACKGROUND_PATH), name), 'utf8'), context, { filename: name });
   vm.runInContext(fs.readFileSync(BACKGROUND_PATH, 'utf8'), context, { filename: 'background.js' });
   return {
     context,

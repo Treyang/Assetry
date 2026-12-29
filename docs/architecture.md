@@ -311,12 +311,12 @@ CREATE UNIQUE INDEX idx_items_rel_path
 
 ## 六、浏览器扩展架构（v0.2）
 
-> 对应方案：`docs/specs/004-browser-bridge-x-bookmark-sync.md`。纯原生 JS、Manifest V3、零构建依赖，Chrome 与 Edge 共用 `browser-extension/` 目录。
+> 对应规格为 004 与 027。纯原生 JS、Manifest V3、零构建依赖，Chrome 与 Edge 共用 `browser-extension/` 目录。
 
 ```mermaid
 flowchart LR
     XTap["content/x-tap.js<br/>(x.com MAIN · document_start)<br/>Hook fetch/XHR · 签名 postMessage"] -->|"同源防伪 postMessage"| XBridge["content/x-bridge.js<br/>(x.com ISOLATED · document_start)<br/>验签 · 解析 TimelineAddEntries · 慢速滚动"]
-    Popup["popup.html / popup.js<br/>配对 / 端口 / 同步控制 / 限流倒计时"] <-->|"chrome.runtime / tabs"| SW["background.js (Service Worker)<br/>Token · 去重拆卡 · 原图拉取 · 右键/快捷键"]
+    Popup["popup.html / popup.js<br/>收集 / 选择与整理 / 连接 / 书签同步"] <-->|"chrome.runtime / tabs"| SW["background.js (Service Worker)<br/>Token · 去重拆卡 · 原图拉取 · 右键/快捷键"]
     XBridge -->|"chrome.runtime.sendMessage"| SW
     SW -->|"127.0.0.1:&lt;port&gt; /v1/*"| Bridge["assetry 本地桥接服务"]
 ```
@@ -325,11 +325,12 @@ flowchart LR
 
 | 文件 | 运行环境 | 职责 |
 |---|---|---|
-| `browser-extension/manifest.json` | 清单 | MV3 最小权限（`storage`/`activeTab`/`contextMenus` + 顶层 `commands`；`host_permissions` 限定 `x.com`/`twitter.com`/`pbs.twimg.com`/`127.0.0.1`；`optional_host_permissions` 仅 `http://*/*` 与 `https://*/*`，用户右键时按媒体主机按需申请，不申请 `<all_urls>`） |
+| `browser-extension/manifest.json` | 清单 | MV3 最小权限（`storage`/`activeTab`/`scripting`/`contextMenus` + 顶层 `commands`；`host_permissions` 限定 `x.com`/`twitter.com`/`pbs.twimg.com`/`127.0.0.1`；`optional_host_permissions` 仅 `http://*/*` 与 `https://*/*`，右键时按目标网站或媒体主机申请，不申请 `<all_urls>`） |
 | `browser-extension/content/x-tap.js` | `MAIN` · `document_start` | 缓存原生 API 后非阻塞 Hook `window.fetch` 与 `XMLHttpRequest.prototype`，匹配 `Bookmarks`/`BookmarkFolderTimeline`，附带限流响应头通过签名同源 `postMessage` 转发 |
 | `browser-extension/content/x-bridge.js` | `ISOLATED` · `document_start` | 生成一次性 256-bit 随机信道 ID 与签名种子（DOM 载体读后即焚），校验来源/单调序号/SHA-256 签名，解析 `TimelineAddEntries`（`sortIndex` 重排、`note_tweet` 长文、引用帖、原图/视频媒体、文件夹名），并执行 2.5~4s 随机抖动慢速滚动 |
 | `browser-extension/background.js` | Service Worker | 管理本地端口（默认 `41627`）与配对 Token；直连 `/v1/health`、`/v1/pair`、`/v1/status`、`/v1/items/clip`、`/v1/x/bookmarks/check`、`/v1/x/bookmarks/sync`；实现高清原图下载、按图存储（`<tweet_id>#<序号>`，混合图+视频推文在 `#0` 附带 `media_items`，纯视频/GIF 推文传封面与原推链接，展示层按 008 聚合为单帖卡片）、分片防超限、限流暂停与中文错误提示 |
-| `browser-extension/popup.html` / `popup.css` / `popup.js` | 扩展弹窗 | 展示桌面端与库状态、发起「连接 assetry」配对、编辑本地端口、触发「快速增量同步 / 全量同步 / 停止」、展示 X 限流冷却倒计时与同步统计 |
+| `browser-extension/collect.js` | 弹窗与后台共用 | 用户打开弹窗、右键或按快捷键时，在活动标签页隔离环境识别作品与正文。目标链接无凭据读取，拒绝跳转，HTML 上限 4 MiB，仅在惰性模板解析。多项选择按标签页暂存于 session，超过 5 分钟或页面变化时丢弃 |
+| `browser-extension/popup.html` / `popup.css` / `popup.js` | 扩展弹窗 | 当前页内容、选取多项、匹配平台单项收藏与标签、X 书签页同步及统计、配对和端口设置。无跨站清单 |
 | `browser-extension/icons/icon-{16,48,128}.png` | 图标资产 | 标准 16/48/128 像素 PNG 图标 |
 
 ### 6.2 安全与接口边界
@@ -341,7 +342,7 @@ flowchart LR
 
 - 测试位于仓库根目录 `test/extension/`（`load.cjs`、`x-bridge.test.cjs`、`background.test.cjs` 与 `fixtures/` 脱敏夹具），不放进 `browser-extension/`，不引入 `package.json` 或 npm 依赖。
 - 加载器通过 Node 原生 `node:vm` 注入最小 `chrome`/`window`/`document`/`crypto` 替身加载原脚本：`background.js` 与运行在页面 `MAIN` 世界的 `x-tap.js` 零改动；运行在 `ISOLATED` 世界的 `x-bridge.js` 仅在 IIFE 末尾加一行受 `globalThis.__ASSETRY_EXT_TEST__ === true` 门控的只读测试出口。
-- 纳入 `./scripts/verify.sh` 第 10 步，每次自检运行 `node --test test/extension/`（含 31 个纯逻辑用例，覆盖图+视频混合媒体保留、全链路无令牌泄露握手与 404/多实例择优）。
+- 纳入 `./scripts/verify.sh` 第 10 步，每次自检运行 `node --test test/extension/`，覆盖内容分流、授权、选择、目标作品识别、书签和握手。
 
 ### 6.4 X 帖子单卡逻辑聚合与统一呈现（008 / 009）
 
@@ -358,7 +359,7 @@ flowchart LR
 - 每次请求校验 `RemoteAddr` 为回环、`Host` 等于 `127.0.0.1:<port>`、`Origin` 为 `chrome-extension://<32 位 a–p>`；写请求必须带已配对扩展的 `Origin`，`GET /v1/status` 允许不带 `Origin` 但仍需 Bearer。绝不返回 `Access-Control-Allow-Origin: *`，只对已配对来源回显精确值，并处理 `OPTIONS` 预检（`GET, POST` / `Authorization, Content-Type` / `Access-Control-Allow-Private-Network: true`）。
 - 令牌为 `crypto/rand` 32 字节，明文只在配对成功响应出现一次；落盘只存 SHA-256 摘要、扩展 ID、客户端名与配对时间，位置 `os.UserConfigDir()/assetry/bridge-pairing.json`（目录 0700、文件 0600、临时文件 + rename），最多 8 个扩展，比对用常量时间；菜单「断开浏览器扩展连接」撤销全部配对。
 - 失败尝试按来源统计：1 分钟内无效令牌或配对请求累计 10 次返回 `429 + Retry-After`；携带有效令牌的请求不受影响。同一时刻只允许 1 个待确认配对，其余返回 `429 pair_pending`；配对最长等待 60 秒，拒绝、超时与退出都按拒绝处理。
-- 尺寸：JSON ≤ 4 MB、multipart ≤ 51 MB（其中单图 ≤ 50 MB）、sync 每批 ≤ 200 条、check 每次 ≤ 500 个 ID；`http.Server` 的 `WriteTimeout` 取 90 秒，必须大于 60 秒配对等待。
+- 尺寸：JSON ≤ 4 MB、multipart ≤ 201 MiB（图片 ≤ 50 MiB，视频 ≤ 200 MiB）、sync 每批 ≤ 200 条、check 每次 ≤ 500 个 ID；`http.Server` 的 `WriteTimeout` 取 90 秒，必须大于 60 秒配对等待。
 - 线程边界：handler 不碰 SQLite / `LibraryStore`，业务调用由 UI 层封装成闭包经 `mygo.RunOnMain` 投递到主线程，handler 最多等 30 秒（超时返回 500，不用 503）；base64 解码与参数校验在 handler 协程完成。写入成功后 UI 层调用 `invalidateAll` / `pumpOCR` / `pumpThumb`，新卡片立刻出现并进入既有队列。
 - 投递取消标记：每次业务调用带一个 `bridge.Call`，闭包用 `call.Guard` 包裹。handler 到点而闭包还没开始执行时置取消标记并返回 `500 main_thread_timeout`（message 写明「本次未写入，可重试」），闭包之后即使被主线程执行也什么都不做；闭包已开始执行时 handler 等它跑完返回真实结果，绝不中途报失败。这样「扩展看到失败」与「库里没写入」始终一致，不会出现报错之后主线程又把整批写进库。等闭包跑完这段没有单独的时限：sync 闭包由下面的截止时间约束（每条之间检查），其余接口的闭包只做一次查询或一条写入；SQLite 每次操作自带 15 秒超时，不会无限期卡住。
 - 接口与状态码：
@@ -367,8 +368,8 @@ flowchart LR
 |---|---|---|
 | `GET /v1/health` | 无（可选 nonce 质询） | `{"app":"assetry","protocol":"v1"}`；已配对扩展携带 `nonce` 时附带基于 `TokenSHA256` 派生的 `auth_proof` 供安全端口发现，不含库信息 |
 | `POST /v1/pair` | 人工确认 | 阻塞等待主窗确认（≤60 秒）；允许返回 `{"token":...}`，拒绝/超时 403，已有待确认 429 |
-| `GET /v1/status` | Bearer | `library_status` ∈ `ready/unmounted/read_only/disconnected` + `library_name`，不含路径 |
-| `POST /v1/items/clip` | Bearer | multipart 图片 / 视频；JSON 链接 / 笔记片段；JSON 媒体先查库状态再代下载。普通真实媒体进主库收件箱，平台链接仍按收藏夹平台分区 |
+| `GET /v1/status` | Bearer | `library_status` ∈ `ready/unmounted/read_only/disconnected` + `library_name`，不含路径，content_clip 表示支持显式内容归属 |
+| `POST /v1/items/clip` | Bearer | JSON 笔记、图片、视频或 multipart 媒体。destination 为 asset 时进资产库，collection 时校验已启用平台并进收藏夹，tags 为标签列表，multipart 用重复字段。省略归属保留旧客户端语义。原有链接接口仅兼容旧请求 |
 | `POST /v1/x/bookmarks/check` | Bearer | 返回已完整归档的推文 ID（纯文字 `tid`；视频/GIF `tid#0` 且 `kind=link`；图片要求 `tid#0…tid#(media_total-1)` 全部存在） |
 | `POST /v1/x/bookmarks/sync` | Bearer | 幂等写入，返回 `inserted/updated/skipped/failed/errors`；已存在条目只补缺失标签，绝不覆盖用户改过的名称与备注 |
 
@@ -385,7 +386,7 @@ flowchart LR
 
 扩展拿不到媒体字节时会提交 JSON `{kind:"image" | "video", url, source_url, external_id, ...}`；桌面端先查库状态（409/423/503 时直接返回、不下载），再在 handler 协程里下载，成功与否都不占主线程。图片保持 50 MiB 上限；视频支持直接 MP4/MOV/M4V/WebM 文件，单份上限 200 MiB，下载与入库超时分别控制。HLS/DASH、Blob 地址与需要登录态的受保护媒体明确拒绝，不转码、不伪装成功。
 
-普通网页真实媒体统一通过 `BeginExternalMediaTicket` 落主库内置收件箱（`space=mount`、默认原始资料），`source_url` 保存来源网页、`url` 保存媒体原始地址，同一地址重复提交返回既有真实条目 ID。`BeginExternalImageTicket` 继续专供 X 书签同步，平台链接仍按已启用平台归收藏夹，普通链接与摘录归主库。
+普通媒体经 `BeginExternalMediaTicket` 落收件箱，默认原始资料。显式收藏与 X 书签经 `BeginExternalImageTicket` 落收藏挂载。媒体以 `web:<媒体地址>` 或 `collection:<平台>:web:<媒体地址>` 分开查重，重复收藏只补标签。`source_url` 记录目标页，媒体地址保留在外部元数据。普通摘录独立于同帖 X 书签，无文件、无挂载的链接和笔记在可写库中可编辑、删除和撤销。旧桌面端未声明 `content_clip` 时新扩展停止提交并提示更新。
 
 - 地址检查：只接受 http/https；拒绝带账号密码、空主机、超过 8 KB 的 URL；拒绝 `0.0.0.0/8`、`127.0.0.0/8`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`100.64.0.0/10`、`255.255.255.255`、组播、`::`、`::1`、`fc00::/7`、`fe80::/10`，IPv4 映射的 IPv6 写法先归一再判断；主机名 `localhost`、`*.localhost`、`*.local` 与 `2130706433` / `0x7f.1` / `0177.0.0.1` 这类非标准 IP 写法一律拒绝。**`198.18.0.0/15` 刻意不拦**：它是本机代理软件 fake-ip 模式的网段，拦了会让开 TUN 时的直连下载全部失败。
 - 直连时在 `net.Dialer.ControlContext` 中按实际连接的 IP 复查，防 DNS 重绑定；走代理时先本地 DNS 解析，任一结果落在拒绝网段就拒绝（本地解析失败不拦截，交给代理远端解析）。只检查目标地址，代理本身在 `127.0.0.1` 不算违规。
