@@ -62,7 +62,8 @@ async function createBranch() {
   </section>
 </template>
 <style scoped>
-.tree-home { position: relative; flex: 1; min-width: 0; min-height: 0; width: 100%; height: 100%; display: flex; flex-direction: column; background: var(--ds-background-primary); overflow: hidden; }
+.tree-home { --tree-page-offset: 40px; position: relative; flex: 1; min-width: 0; min-height: 0; width: 100%; height: 100%; display: flex; flex-direction: column; background: var(--ds-background-primary); overflow: hidden; }
+.tree-home:has(.branch-popover) { --tree-page-offset: 88px; }
 .tree-home-tools { position: absolute; top: 14px; right: 14px; z-index: 6; display: flex; align-items: center; gap: 6px; }
 .season-pill { font-size: var(--ds-text-micro); color: var(--ds-foreground-secondary); padding: 4px 8px; border-radius: var(--ds-radius-full); border: var(--ds-border-width) solid var(--ds-border-subtle); background: color-mix(in srgb, var(--ds-background-elevated) 90%, transparent); }
 .tool-btn { min-height: 28px; height: 28px; padding: 0 10px; font-size: var(--ds-text-mini); gap: 4px; } .tool-btn.is-active { border-color: var(--ds-accent); color: var(--ds-accent-foreground); background: var(--ds-accent-tint); }

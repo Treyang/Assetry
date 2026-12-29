@@ -112,7 +112,7 @@ test('等高：行内卡片高度一致且铺满整行', () => {
     const last = row[row.length - 1]
     const isLastRow = y === Math.max(...rows.keys())
     if (!isLastRow && row.length > 1) {
-      assert.ok(Math.abs(last.x + last.width - (800 - 20)) < 1, '非末行应铺满整行')
+      assert.ok(Math.abs(last.x + last.width - (800 - 16)) < 1, '非末行应铺满整行')
     }
   }
 })

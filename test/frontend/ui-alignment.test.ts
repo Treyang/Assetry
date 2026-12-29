@@ -14,7 +14,7 @@ import {
   parseTagInput,
   writableAssetMounts,
 } from '../../frontend/src/utils/format.ts'
-import { KUBAI_ICONS } from '../../frontend/src/icons/data.ts'
+import { KUBAI_ICONS, resolveIconWeight } from '../../frontend/src/icons/data.ts'
 
 const read = (rel: string) => readFileSync(new URL(`../../frontend/src/${rel}`, import.meta.url), 'utf8')
 const readRepo = (rel: string) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8')
@@ -51,21 +51,42 @@ test('等高（justified）：行高整数一致、非末行累计取整精确�
       assert.equal(new Set(row.map((it) => it.height)).size, 1, '同行高度应一致')
       if (index < ys.length - 1 && row.length > 1) {
         const last = row[row.length - 1]
-        assert.equal(last.x + last.width, width - 20, '非末行应精确铺满到右内边距')
+        assert.equal(last.x + last.width, width - 16, '非末行应精确铺满到右内边距')
       }
     }
   }
 })
 
+test('图片焦点：三种画廊的边距、卡间距和标题开关均按实际位置校验', () => {
+  for (const mode of ['masonry', 'grid', 'justified'] as const) {
+    const options = { mode, viewportWidth: 900, density: 0.5 }
+    const withTitles = layoutGallery(sample, { ...options, showCardTitles: true }).items
+    const hidden = layoutGallery(sample, { ...options, showCardTitles: false }).items
+    const [first, second] = withTitles
+    assert.equal(first.x, 16)
+    assert.equal(second.x - first.x - first.width, 12)
+    const below = withTitles.find(item => item.x === first.x && item.y > first.y)!
+    assert.equal(below.y - first.y - first.height, 12)
+    assert.equal(first.height - hidden[0].height, 48)
+    assert.equal(first.width, hidden[0].width)
+  }
+  const gallery = read('components/GalleryView.vue')
+  assert.match(gallery, /\.card-media \{[^}]*border-radius: var\(--ds-radius-lg\)/)
+  assert.match(gallery, /\.card-foot \{[^}]*font-size: var\(--ds-text-small\)/)
+  assert.match(gallery, /\.asset-card\.is-selected \.card-media \{[^}]*outline: 2px solid var\(--ds-accent\);[^}]*outline-offset: 2px;/)
+  assert.match(gallery, /\.card-foot time \{[^}]*max-width: calc\(100% - var\(--ds-space-md\)\)/, '窄图日期须给间距留出空间')
+  assert.match(gallery, /\.asset-card\.is-selected \.card-title \{[^}]*color: var\(--ds-accent-foreground\)/)
+})
+
 test('列数迟滞：临界带内保持旧列数，越带才增减', () => {
-  // density 0.5 → target 216；3→4 列临界 usable = 4*216-16 = 848（viewport = 888）。
+  // density 0.5 → target 216；3→4 列临界 usable = 4*216-12 = 852（viewport = 884）。
   const at = (viewport: number, prev: number) => columnCountForWidthStable(viewport, 0.5, prev)
-  assert.equal(at(888, 3), 3, '刚越界 0px 应保持 3 列（迟滞带内）')
-  assert.equal(at(888 + COLUMN_HYSTERESIS_PX - 1, 3), 3, '带内保持')
-  assert.equal(at(888 + COLUMN_HYSTERESIS_PX, 3), 4, '越过迟滞带增至 4 列')
-  assert.equal(at(888 - COLUMN_HYSTERESIS_PX + 1, 4), 4, '回落带内保持 4 列')
-  assert.equal(at(888 - COLUMN_HYSTERESIS_PX - 1, 4), 3, '跌破迟滞带减至 3 列')
-  assert.equal(columnCountForWidthStable(888, 0.5, 0), 4, '无上一帧时直通原始列数')
+  assert.equal(at(884, 3), 3, '刚越界 0px 应保持 3 列（迟滞带内）')
+  assert.equal(at(884 + COLUMN_HYSTERESIS_PX - 1, 3), 3, '带内保持')
+  assert.equal(at(884 + COLUMN_HYSTERESIS_PX, 3), 4, '越过迟滞带增至 4 列')
+  assert.equal(at(884 - COLUMN_HYSTERESIS_PX + 1, 4), 4, '回落带内保持 4 列')
+  assert.equal(at(884 - COLUMN_HYSTERESIS_PX - 1, 4), 3, '跌破迟滞带减至 3 列')
+  assert.equal(columnCountForWidthStable(884, 0.5, 0), 4, '无上一帧时直通原始列数')
 })
 
 test('波形峰值：真实样本归一化、静音保底、空输入为空', () => {
@@ -114,7 +135,7 @@ test('双层侧栏（主级 Rail + 次一级卡片面板）与待整理功能已
   assert.match(vue, /\.row-label \{[^}]*font-family: "PingFang SC"/, '中文标签用 CJK 字体栈防装饰字体度量漂移')
 
   const toolbar = read('components/TopToolbar.vue')
-  assert.match(toolbar, /\.topbar \{[^}]*padding: 0 var\(--ds-space-lg\) 0 91px;/, '顶栏避让红绿灯并与 180px 次级抽屉右沿对齐右箭头尖端')
+  assert.match(toolbar, /\.topbar \{[^}]*--traffic-inset: 91px;[^}]*padding: 0 var\(--ds-space-lg\) 0 var\(--traffic-inset\);/, '顶栏须保留 91px 红绿灯避让区')
   assert.ok(toolbar.includes('class="kind-trigger"') && toolbar.includes('name="kind-drawer"') && !toolbar.includes('kind-select-wrap select'), '全部类型应为平滑下滑自定义抽屉菜单而非原生错位 select')
   assert.ok(toolbar.includes('class="icon-btn sidebar-toggle"'), '顶栏左侧应保留次级侧栏切换按钮')
   assert.ok(toolbar.includes('class="history-nav"') && toolbar.includes('arrow-left') && toolbar.includes('arrow-right'), '顶栏应包含前进回退箭头')
@@ -295,4 +316,36 @@ test('内置快捷便签板防退化守卫：无重复标题、无内部机器ID
   const boardShellRule = quicknoteCss.match(/\.page-board \.board-shell\s*\{[^}]*\}/)?.[0] ?? ''
   assert.ok(boardShellRule.includes('width: 100%') && !boardShellRule.includes('max-width'), '便签板须全宽自适应铺满画布')
   assert.match(quicknoteCss, /inset 0 1px 0 rgba\(255, 255, 255, 0\.06\)/, '深色模式便签卡须保留极细顶光')
+})
+
+test('前进箭头的可见尖端跟随次级抽屉右分隔线，不受字标或插件视图宽度影响', () => {
+  const toolbar = read('components/TopToolbar.vue')
+  const shell = read('App.vue')
+  assert.ok(shell.includes('--window-left-track') && shell.includes('--window-rail-width'))
+  assert.ok(toolbar.includes('sidebarOpen && !settingsOpen') && toolbar.includes('class="drawer-nav"'), '抽屉展开时要独立约束导航组')
+  const group = toolbar.slice(toolbar.indexOf('class="drawer-nav"'), toolbar.indexOf('ref="mountSegmentsRef"'))
+  assert.ok(group.includes('class="history-nav"') && group.includes('name="arrow-right"'), '插件分段不能占用箭头之前的空间')
+  const arrow = toolbar.match(/<IconSvg name="arrow-right"[^>]+/)?.[0] ?? ''
+  assert.ok(arrow.includes('disable-motion'), '前进箭头悬停时不能水平漂移')
+  const size = Number(arrow.match(/:size="(\d+)"/)?.[1])
+  const path = KUBAI_ICONS['arrow-right'].s[resolveIconWeight(size)]
+  const tip = Number(path.match(/L([\d.]+) 12/)?.[1]) + Number(path.match(/stroke-width="([\d.]+)"/)?.[1]) / 2
+  const offset = Number(toolbar.match(/--forward-tip-offset: ([\d.]+)px/)?.[1])
+  assert.ok(Math.abs(offset - (tip - 12) * size / 24) < 0.01, '偏移须取 SVG 右端含圆头描边的实际位置')
+  assert.match(toolbar, /@media \(resolution < 2dppx\) \{ \.drawer-nav\.is-docked \{ --drawer-border: 1px;/, '普通屏的半像素边框会绘制成 1px')
+  const dock = toolbar.match(/\.drawer-nav\.is-docked \{([^}]+)\}/)?.[1] ?? ''
+  assert.ok(dock.includes('--drawer-border: var(--ds-border-width)') &&
+    dock.includes('--drawer-edge: calc(var(--window-rail-width) + var(--window-left-track) + var(--drawer-border) / 2)') &&
+    dock.includes('width: calc(var(--drawer-edge) - var(--traffic-inset) + var(--ds-size-xs) / 2 - var(--forward-tip-offset))'),
+  '导航组末端必须由两栏宽度和按钮右侧透明边距共同确定')
+  assert.match(toolbar, /\.drawer-nav\.is-docked \.history-nav \{[^}]*margin-left: auto/, '历史导航靠右，字标宽度不影响箭头')
+  assert.match(toolbar, /\.nav-arrow-btn:last-child \{[^}]*transform-origin: calc\(50% \+ var\(--forward-tip-offset/, '按压缩放也须固定尖端')
+})
+
+test('目录层级用引导线和文字明度区分，树的翻页按钮避开编排控件', () => {
+  const side = read('components/SidebarNav.vue')
+  assert.ok(side.includes('.subtree') && side.includes('.sub-row::after') && side.includes('.sub-row.is-third'), '多级目录需要连续树线和末端弯钩')
+  assert.ok(side.includes('--directory-child') && side.includes('--directory-leaf'), '子目录和末级目录应分别定义文字颜色')
+  assert.ok(read('components/AssetTreeCanvas.vue').includes('var(--tree-page-offset'), '翻页按钮须给右上工具组留出位置')
+  assert.ok(read('components/AssetTreeHome.vue').includes('--tree-page-offset:'), '主页提供工具组避让高度')
 })

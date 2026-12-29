@@ -214,7 +214,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
           <video v-if="hoverVideoId === item.id && item.item.hoverVideoUrl && hoverFailedSrc !== item.item.hoverVideoUrl" class="media-video" :src="item.item.hoverVideoUrl" muted loop playsinline preload="auto" :aria-label="item.item.title" @loadedmetadata="playHoverVideo" @error="onHoverVideoError(item)" />
           <iframe v-if="gridView !== 'list' && hoverWebId === item.id && item.item.group.cover.hoverHtmlUrl" class="media-html" :style="webFrameStyle(item)" :src="item.item.group.cover.hoverHtmlUrl" sandbox="allow-scripts" loading="lazy" referrerpolicy="no-referrer" tabindex="-1" aria-hidden="true" />
           <div v-if="hoverAudioId === item.id && audioPeaks[item.id]" class="media-waveform" aria-hidden="true"><span v-for="(peak, i) in audioPeaks[item.id]" :key="i" :style="{ height: `${Math.max(8, Math.round(peak * 100))}%` }" /></div>
-          <span v-if="selectedIds.has(item.id)" class="select-check"><IconSvg name="check" /></span>
+          <span v-if="selectedIds.has(item.id)" class="select-check"><IconSvg name="check" :size="14" /></span>
           <div class="media-badges"><span v-if="item.item.group.cover.missing" class="badge is-warn">缺失</span><span v-else-if="item.item.group.cover.assetTier === 'asset'" class="badge is-asset">精选</span></div>
         </div>
         <div v-if="gridView !== 'list' && showCardTitles" class="card-body"><span class="card-title" :title="item.item.title">{{ item.item.displayTitle }}</span><div class="card-foot"><span>{{ item.item.foot }}</span><time>{{ item.item.timeLabel }}</time></div></div>
@@ -228,7 +228,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .gallery-scroller { flex: 1; min-height: 0; overflow-y: auto; padding-top: 16px; padding-bottom: 16px; background: var(--ds-background-primary); position: relative; }
 .gallery-canvas { position: relative; min-width: 0; contain: layout; }
 .asset-card { position: absolute; inset: 0 auto auto 0; cursor: default; user-select: none; outline-offset: 4px; contain: layout style; }
-.card-media { position: relative; overflow: hidden; contain: layout style paint; border-radius: var(--ds-radius-xl); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
+.card-media { position: relative; overflow: hidden; contain: layout style paint; container-type: inline-size; border-radius: var(--ds-radius-lg); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); transition: border-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .card-media :deep(.media-img) { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; position: relative; z-index: 1; }
 .card-media :deep(.media-blurhash) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 0; }
 .media-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; background: #000; }
@@ -237,19 +237,33 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .font-placeholder { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; position: relative; z-index: 1; background: var(--ds-background-secondary); color: var(--ds-foreground-primary); font-size: 22px; line-height: 1.3; letter-spacing: .02em; }
 .epub-cover { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px; position: relative; z-index: 1; background: var(--ds-background-secondary); text-align: center; }
 .epub-title { font-family: Georgia, 'Songti SC', 'STSong', serif; font-size: 16px; line-height: 1.45; color: var(--ds-foreground-primary); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.asset-card.is-selected .card-media { border-color: var(--ds-accent); box-shadow: inset 0 0 0 1px var(--ds-accent); }
+.asset-card.is-selected .card-media { outline: 2px solid var(--ds-accent); outline-offset: 2px; }
+.asset-card.is-selected .card-title { color: var(--ds-accent-foreground); }
 .doc-placeholder { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; position: relative; z-index: 1; background: var(--ds-background-secondary); }
 .doc-icon, .doc-kind { color: var(--ds-foreground-tertiary); } .doc-kind { font-size: var(--ds-text-mini); }
 .doc-chip { background: var(--ds-background-primary); color: var(--ds-foreground-secondary); border-radius: var(--ds-radius-md); border: var(--ds-border-width) solid var(--ds-border-subtle); padding: 8px 16px; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-bold); letter-spacing: .06em; }
 .text-placeholder { height: 100%; padding: 36px 52px 40px var(--ds-space-lg); background: var(--ds-background-elevated); position: relative; z-index: 1; overflow: hidden; }
 .text-placeholder p { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-body); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; word-break: break-word; text-align: left; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); }
-.select-check { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border-radius: var(--ds-radius-full); background: var(--ds-accent); color: var(--ds-accent-contrast); display: grid; place-items: center; z-index: 2; }
-.media-badges { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; pointer-events: none; z-index: 2; }
-.badge { min-height: 24px; padding: 4px 8px; border-radius: var(--ds-radius-md); background: var(--ds-media-background); color: var(--ds-media-foreground-primary); font-size: var(--ds-text-micro); }
-.badge.is-asset { background: var(--ds-accent); color: var(--ds-accent-contrast); } .badge.is-warn { background: var(--ds-danger); color: #fff; }
-.card-body { padding: 8px 8px 0; } .card-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
-.card-foot { display: flex; justify-content: space-between; gap: 8px; color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); margin-top: 4px; min-width: 0; }
-.card-foot > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } .card-foot time { font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.select-check { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; border-radius: var(--ds-radius-md); background: var(--ds-accent); color: var(--ds-accent-contrast); display: flex; align-items: center; justify-content: center; z-index: 2; }
+.media-badges { position: absolute; top: 4px; left: 4px; display: flex; gap: 4px; pointer-events: none; z-index: 2; }
+.badge { min-height: 20px; padding: 2px 8px; border-radius: var(--ds-radius-md); font-size: var(--ds-text-small); line-height: var(--ds-leading-mini); white-space: nowrap; }
+.badge.is-asset { background: var(--ds-background-primary); color: var(--ds-foreground-primary); display: flex; align-items: center; gap: 4px; box-shadow: var(--ds-shadow-low); }
+.badge.is-asset::before { content: ''; width: 6px; height: 6px; background: var(--ds-accent); border-radius: var(--ds-radius-full); }
+.badge.is-warn { background: var(--ds-danger); color: #fff; }
+/* 窄缩略图将状态放在下方，避开右上角的选中勾。 */
+@container (max-width: 92px) {
+  .media-badges { top: auto; bottom: 4px; }
+  .badge { padding-inline: 4px; }
+}
+@container (max-width: 50px) {
+  .badge.is-asset::before { display: none; }
+  .media-badges { left: 0; width: 100%; justify-content: center; }
+  .badge { padding-inline: 2px; }
+}
+.card-body { padding: 8px 4px 0; }
+.card-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-body); line-height: var(--ds-leading-body); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
+.card-foot { display: flex; justify-content: space-between; gap: 8px; color: var(--ds-foreground-secondary); font-size: var(--ds-text-small); line-height: var(--ds-leading-mini); min-width: 0; }
+.card-foot > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } .card-foot time { font-variant-numeric: tabular-nums; flex-shrink: 0; max-width: calc(100% - var(--ds-space-md)); }
 .asset-card.is-list { display: flex; align-items: center; gap: 16px; padding: 8px; border-radius: var(--ds-radius-xl); border: var(--ds-border-width) solid transparent; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .asset-card.is-list:hover { background: var(--ds-surface-primary); } .asset-card.is-list .card-media { flex: 0 0 56px; width: 56px; border-radius: var(--ds-radius-md); }
 .asset-card.is-list.is-selected { background: var(--ds-surface-primary); border-color: var(--ds-border-subtle); }

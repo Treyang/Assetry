@@ -97,9 +97,13 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
                       <IconSvg :name="expandedPaths[`${m.uid}:${node.path}`] && node.children.length ? 'folder-open' : 'folder'" :size="16" />
                       <span class="row-label">{{ node.name }}</span><span class="row-count">{{ node.totalCount }}</span>
                     </button>
-                    <button v-for="child in expandedPaths[`${m.uid}:${node.path}`] ? node.children : []" :key="child.path" type="button" class="nav-row sub-row is-third" :class="{ 'is-active': activeScope === 'mount' && activeMountUid === m.uid && activeSubPath === child.path }" :title="child.path" @click="emit('select-mount', m.uid, child.path)">
-                      <IconSvg name="folder" :size="16" /><span class="row-label">{{ child.name }}</span><span class="row-count">{{ child.totalCount }}</span>
-                    </button>
+                    <div v-if="expandedPaths[`${m.uid}:${node.path}`] && node.children.length" class="subtree">
+                      <div v-for="child in node.children" :key="child.path">
+                        <button type="button" class="nav-row sub-row is-third" :class="{ 'is-active': activeScope === 'mount' && activeMountUid === m.uid && activeSubPath === child.path }" :title="child.path" @click="emit('select-mount', m.uid, child.path)">
+                          <IconSvg name="folder" :size="16" /><span class="row-label">{{ child.name }}</span><span class="row-count">{{ child.totalCount }}</span>
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </template>
               </div>
@@ -140,7 +144,11 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
   </aside>
 </template>
 <style scoped>
-.sidebar { width: 100%; height: 100%; min-width: 0; display: flex; flex-direction: column; background: var(--ds-background-primary); user-select: none; }
+.sidebar {
+  --directory-child: color-mix(in srgb, var(--ds-foreground-primary) 54%, var(--ds-foreground-secondary));
+  --directory-leaf: var(--ds-foreground-secondary);
+  --directory-line: color-mix(in srgb, var(--ds-foreground-secondary) 26%, transparent);
+  width: 100%; height: 100%; min-width: 0; display: flex; flex-direction: column; background: var(--ds-background-primary); user-select: none; }
 .panel-head { position: relative; height: var(--window-header-height, 40px); padding: 0 var(--ds-space-md) 0 var(--ds-space-lg); display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-xs); flex-shrink: 0; background: var(--ds-background-primary); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); }
 .panel-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
 .panel-head-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
@@ -168,5 +176,22 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
 .mount-actions { display: flex; flex-wrap: wrap; gap: var(--ds-space-xs); margin: var(--ds-space-xs) 0 var(--ds-space-xs) var(--ds-space-lg); padding: var(--ds-space-sm); border-radius: var(--ds-radius-lg); background: var(--ds-surface-primary); }
 .mount-actions button { display: inline-flex; align-items: center; gap: var(--ds-space-xs); padding: var(--ds-space-xs) var(--ds-space-sm); font-size: var(--ds-text-mini); border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); }
 .mount-actions button:hover:not(:disabled) { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); } .mount-actions .is-danger { color: var(--ds-danger-foreground); }
-.subtree { display: flex; flex-direction: column; gap: 2px; padding-left: var(--ds-space-lg); } .sub-row.is-third { padding-left: var(--ds-space-xl); }
+/* 线干落在父级图标中心，最后一项只画到本行中线。 */
+.mount-row:not(.is-offline) .row-label, .nav-group .row-label { color: var(--ds-foreground-primary); font-weight: var(--ds-weight-medium); }
+.subtree { --indent: 20px; --axis: calc(var(--ds-space-sm) + var(--ds-size-xs) / 2); }
+.subtree > div { position: relative; padding-left: var(--indent); }
+.subtree > div:not(:last-child)::before, .sub-row::after {
+  content: ''; position: absolute; top: 0; pointer-events: none;
+  border-left: 1px solid var(--directory-line);
+}
+.subtree > div:not(:last-child)::before { left: var(--axis); bottom: 0; }
+.sub-row::after {
+  left: calc(var(--axis) - var(--indent)); height: 50%; width: var(--ds-space-md);
+  border-bottom: 1px solid var(--directory-line); border-bottom-left-radius: var(--ds-radius-xs);
+}
+.subtree > div:not(:last-child) > .sub-row::after { height: var(--ds-space-md); top: calc(50% - var(--ds-space-md)); }
+.sub-row:not(:hover, .is-active) { color: var(--directory-child); }
+.sub-row.is-third:not(:hover, .is-active) { color: var(--directory-leaf); }
+.sub-row.is-active { font-weight: var(--ds-weight-semibold); }
+.subtree-hint { padding-left: var(--indent); }
 </style>

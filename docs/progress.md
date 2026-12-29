@@ -1,6 +1,6 @@
 # assetry · 进度总览
 
-**更新**：2026-12-28　**整体进度**：v0.1/v0.2 主体代码与 006–024 均已合入 `main`；`feat/kubai-line-icons` 分支完成 Kubai 利落图标体系、主次极简收口与收藏夹自定义平台/书签导入（本地 MCP 仍按拍板延后）
+**更新**：2026-12-29　**整体进度**：v0.1/v0.2 主体代码与 006–024 均已合入 `main`；`feat/kubai-line-icons` 分支完成 Kubai 利落图标体系、主次极简收口与收藏夹自定义平台/书签导入（本地 MCP 仍按拍板延后）
 
 ## 一、怎么看（状态约定）
 
@@ -32,6 +32,8 @@
 | 16. Kubai 利落图标体系、主次极简收口与收藏夹平台导入协同 | `[x]` 已完成（`feat/kubai-line-icons` 待合入） | — | 2026-12-27：69 个主窗图标 + 2 个内置插件 SVG 切换为 `kubai-line` `STYLES.crisp` 三档动态线宽与宿主联动悬停动效（保留 `logo`），全仓纯图标统一接入顶层 `IconTooltipHost` 悬停气泡；主次导航消除全部重复入口与重复顶栏/关闭叉号，标签并入资产库抽屉、文件夹去 `>` 箭头且同级图标共线对齐，设置页与收藏夹自适应铺满重排并根治首卡上边界截断；新增内置/自定义域名平台配置、书签 HTML/JSON/URL 导入及扩展 `/v1/status` 平台同步，并将界面/嵌入构建规范同步固化进 `AGENTS.md`、`verify.sh` 与前端防退化单测 |
 
 ## 三、下一步（待办板）
+
+- [x] 次级抽屉与图片焦点（2026-12-29）。前进箭头尖端对齐抽屉右分隔线，目录采用弯线和三级文字明度，字标改用衬线体。画廊采用 16px 侧距、12px 卡间距、48px 标题区和低干扰精选角标，资产树翻页避开编排工具。
 
 - [>] [025 个人资产树与进化切片](specs/025-asset-tree.md) 已完成 V7 底座、阻断自动赋权与正式主页接线（`wip/asset-tree-design`，暂未切换真实库与未合入 `main`）。已落地 `.assetry/snapshots/` 内容寻址不可变快照（单份上限 64 MiB）、SQLite V7（`tree_branches`/`tree_placements`/`asset_versions`、`pre-v7` 备份与幂等一次性撤销旧资产身份标记）、切断扫描/新建/转存默认赋权、`facade` 资产树接口与 `assetry-media://snapshot/<sha>` 只读流、`AssetTreeHome.vue` 正式主页接线（空树无演示数据）及 `AssetVersionStrip.vue` 检查器横向版本胶片。待秋老师试跑确认后，再备份真实库、副本核对 ≤5 条样本并合入 `main` 打包更新 `/Applications/Assetry.app`。
 

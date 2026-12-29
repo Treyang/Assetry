@@ -247,7 +247,10 @@ test('Dinggao 精细工艺：统一弹簧滑动开关、焦点归还、悬停意
 
   const gallery = read('components/GalleryView.vue')
   assert.ok(gallery.includes('HOVER_INTENT_DELAY_MS'), '画廊悬停媒体预览应具备悬停意图延时')
-  assert.match(gallery, /\.card-media \{[^}]*border-radius: var\(--ds-radius-xl\);/, '画廊媒体框 16px 应与 8px 边距+8px 内角严格同心')
+  assert.match(gallery, /\.card-media \{[^}]*border-radius: var\(--ds-radius-lg\);/, '画廊媒体框 12px 应与 4px 边距和 8px 内角同心')
+  assert.match(gallery, /\.media-badges \{[^}]*top: 4px; left: 4px;/)
+  assert.match(gallery, /\.badge \{[^}]*border-radius: var\(--ds-radius-md\);/)
+  assert.match(gallery, /\.select-check \{[^}]*top: 4px; right: 4px; width: 20px; height: 20px; border-radius: var\(--ds-radius-md\);/)
 
   const feed = read('components/CollectionsFeed.vue')
   assert.match(feed, /\.post-card \{[^}]*padding: 16px;[^}]*border-radius: var\(--ds-radius-3xl\);/, '收藏卡片 24px=16px+8px 同心圆角')
@@ -348,7 +351,8 @@ test('深色语义前景对比度、反色工具条、菜单图标保护、滑�
 
   const gallery = read('components/GalleryView.vue')
   assert.match(gallery, /\.select-check \{[^}]*color: var\(--ds-accent-contrast\);/, '选中勾号应使用 --ds-accent-contrast 防亮色强调色发白')
-  assert.match(gallery, /\.badge\.is-asset \{[^}]*color: var\(--ds-accent-contrast\);/, '精选角标应使用 --ds-accent-contrast')
+  assert.match(gallery, /\.badge\.is-asset \{[^}]*background: var\(--ds-background-primary\);[^}]*color: var\(--ds-foreground-primary\);/, '精选角标须用主题底色与高对比文字')
+  assert.match(gallery, /\.badge\.is-asset::before \{[^}]*background: var\(--ds-accent\);/, '用小圆点保留精选强调色')
 
   const docs = read('components/DocsWorkbench.vue')
   assert.equal((docs.match(/ref="editorRef"/g) ?? []).length, 2, '分屏与纯编辑态均须绑定 editorRef 以支持 AI 划选插入')

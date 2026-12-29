@@ -128,11 +128,13 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 <template>
   <header class="top-wrap"><div class="topbar">
     <div class="bar-left">
-      <button type="button" class="icon-btn sidebar-toggle" :class="{ 'is-active': sidebarOpen && !settingsOpen }" :aria-pressed="sidebarOpen && !settingsOpen" :aria-label="settingsOpen ? '返回工作区' : '切换次级导航栏'" :data-tooltip="settingsOpen ? '返回工作区' : (sidebarOpen ? '收起侧栏' : '展开侧栏')" @click="emit('toggle-sidebar')"><IconSvg name="panel-left" :size="16" /></button>
-      <div class="title-cluster"><h1>assetry</h1></div>
-      <div class="history-nav" role="group" aria-label="历史导航">
-        <button type="button" class="icon-btn nav-arrow-btn" :disabled="!canNavBack" aria-label="后退" data-tooltip="后退" @click="emit('nav-back')"><IconSvg name="arrow-left" :size="15" /></button>
-        <button type="button" class="icon-btn nav-arrow-btn" :disabled="!canNavForward" aria-label="前进" data-tooltip="前进" @click="emit('nav-forward')"><IconSvg name="arrow-right" :size="15" /></button>
+      <div class="drawer-nav" :class="{ 'is-docked': sidebarOpen && !settingsOpen }">
+        <button type="button" class="icon-btn sidebar-toggle" :class="{ 'is-active': sidebarOpen && !settingsOpen }" :aria-pressed="sidebarOpen && !settingsOpen" :aria-label="settingsOpen ? '返回工作区' : '切换次级导航栏'" :data-tooltip="settingsOpen ? '返回工作区' : (sidebarOpen ? '收起侧栏' : '展开侧栏')" @click="emit('toggle-sidebar')"><IconSvg name="panel-left" :size="16" /></button>
+        <div class="title-cluster"><h1>assetry</h1></div>
+        <div class="history-nav" role="group" aria-label="历史导航">
+          <button type="button" class="icon-btn nav-arrow-btn" :disabled="!canNavBack" aria-label="后退" data-tooltip="后退" @click="emit('nav-back')"><IconSvg name="arrow-left" :size="15" /></button>
+          <button type="button" class="icon-btn nav-arrow-btn" :disabled="!canNavForward" aria-label="前进" data-tooltip="前进" @click="emit('nav-forward')"><IconSvg name="arrow-right" :size="15" disable-motion /></button>
+        </div>
       </div>
       <div v-if="!settingsOpen && mountViews?.length" ref="mountSegmentsRef" class="home-segments ds-segments mount-view-segments" role="group" aria-label="文件夹插件视图" @keydown="onSegmentKeydown"><span v-if="mountPillStyle" class="ds-segment-pill" aria-hidden="true" :style="mountPillStyle" /><button type="button" :class="{ 'is-active': !activeMountViewKey }" :aria-pressed="!activeMountViewKey" @click="emit('set-mount-view', '')">默认视图</button><button v-for="v in mountViews" :key="v.key" type="button" :class="{ 'is-active': activeMountViewKey === v.key }" :aria-pressed="activeMountViewKey === v.key" :title="`${v.pluginName} · ${v.title}`" @click="emit('set-mount-view', v.key)">{{ v.title }}</button></div>
     </div>
@@ -155,15 +157,28 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 </template>
 <style scoped>
 .top-wrap { container-type: inline-size; grid-row: 1; grid-column: 1 / -1; flex-shrink: 0; background: transparent; user-select: none; -webkit-app-region: drag; }
-.topbar { height: var(--window-bar-height, 51px); padding: 0 var(--ds-space-lg) 0 91px; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--ds-space-lg); }
+.topbar { --traffic-inset: 91px; height: var(--window-bar-height, 51px); padding: 0 var(--ds-space-lg) 0 var(--traffic-inset); display: flex; flex-wrap: nowrap; align-items: center; gap: var(--ds-space-lg); }
 .topbar :is(button, input, select, .search-shell, .view-options-wrap) { -webkit-app-region: no-drag; }
 .topbar .sidebar-toggle { min-width: var(--ds-size-xs); min-height: var(--ds-size-xs); width: var(--ds-size-xs); height: var(--ds-size-xs); color: var(--ds-foreground-secondary); background: transparent; }
 .topbar .sidebar-toggle:hover:not(:disabled) { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }
 .topbar .sidebar-toggle.is-active { background: transparent; color: var(--ds-foreground-secondary); }
 .topbar .sidebar-toggle.is-active:hover:not(:disabled) { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }
-.bar-left { display: flex; align-items: center; gap: var(--ds-space-md); min-width: 0; flex: 0 1 auto; overflow: hidden; }.bar-left .sidebar-toggle, .title-cluster, .history-nav, .search-icon, .clear-query, .search-shell kbd, .semantic-toggle, .bar-right { flex-shrink: 0; }
+.bar-left { display: flex; align-items: center; gap: var(--ds-space-md); min-width: 0; flex: 0 1 auto; overflow: hidden; }.bar-left .sidebar-toggle, .history-nav, .search-icon, .clear-query, .search-shell kbd, .semantic-toggle, .bar-right { flex-shrink: 0; }
+.drawer-nav { display: flex; flex: none; align-items: center; gap: var(--ds-space-md); }
+/* 15px 图标的右尖端含圆头描边，距中心 (19.55 + 0.75 - 12) × 15 / 24。
+   外框与抽屉各有一道细边，以分隔线中心为锚点，按钮仍保留完整点击区。 */
+.drawer-nav.is-docked {
+  --forward-tip-offset: 5.1875px;
+  --drawer-border: var(--ds-border-width);
+  --drawer-edge: calc(var(--window-rail-width) + var(--window-left-track) + var(--drawer-border) / 2);
+  width: calc(var(--drawer-edge) - var(--traffic-inset) + var(--ds-size-xs) / 2 - var(--forward-tip-offset));
+}
+/* 普通屏会把半像素细边绘制成一个物理像素。 */
+@media (resolution < 2dppx) { .drawer-nav.is-docked { --drawer-border: 1px; } }
+.drawer-nav.is-docked .history-nav { margin-left: auto; }
+.drawer-nav .nav-arrow-btn:last-child { transform-origin: calc(50% + var(--forward-tip-offset, 0px)) center; }
 .title-cluster { display: inline-flex; align-items: center; min-width: 0; line-height: 1; }
-.bar-left h1 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--ds-ui-font-family); font-size: var(--ds-text-heading); font-weight: var(--ds-weight-semibold); line-height: 1; letter-spacing: -.015em; color: var(--ds-foreground-primary); white-space: nowrap; }
+.bar-left h1 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: Georgia, "Times New Roman", serif; font-size: var(--ds-text-title); font-weight: var(--ds-weight-regular); line-height: 1.25; letter-spacing: -.025em; color: var(--ds-foreground-primary); white-space: nowrap; }
 .history-nav { display: inline-flex; align-items: center; gap: var(--ds-space-2xs); margin-left: var(--ds-space-2xs); }
 .nav-arrow-btn { min-width: var(--ds-size-xs); min-height: var(--ds-size-xs); width: var(--ds-size-xs); height: var(--ds-size-xs); color: var(--ds-foreground-secondary); }
 .nav-arrow-btn:disabled { opacity: .34; }
@@ -205,7 +220,7 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 @media (prefers-reduced-motion: reduce) { .vo-colors button, .vo-colors button:hover, .vo-colors button:active { transform: none; transition: opacity var(--ds-duration-fast); } }
 html[data-motion-paused='true'] .vo-colors button, html[data-motion-paused='true'] .vo-colors button:hover, html[data-motion-paused='true'] .vo-colors button:active { transform: none; transition: opacity var(--ds-duration-fast); }
 @container (max-width: 760px) { .topbar { gap: var(--ds-space-sm); padding-right: var(--ds-space-md); }.kind-label, .search-shell kbd { display: none; }.kind-icon { display: inline-flex; }.search-shell { min-width: 112px; flex-basis: 132px; gap: var(--ds-space-xs); }.kind-trigger { padding: 0 4px; gap: 0; } }
-@container (max-width: 640px) { .topbar { gap: var(--ds-space-xs); padding-left: 84px; padding-right: var(--ds-space-sm); }.semantic-toggle { display: none; }.search-shell { min-width: 88px; flex-basis: 104px; }.bar-left h1 { max-width: 104px; }.mount-view-segments button { max-width: 72px; overflow: hidden; text-overflow: ellipsis; } }
+@container (max-width: 640px) { .topbar { gap: var(--ds-space-xs); --traffic-inset: 84px; padding-right: var(--ds-space-sm); }.semantic-toggle { display: none; }.search-shell { min-width: 88px; flex-basis: 104px; }.bar-left h1 { max-width: 104px; }.mount-view-segments button { max-width: 72px; overflow: hidden; text-overflow: ellipsis; } }
 </style>
 <style>
 /* 「全部类型」一体化弹簧展开卡片：左右边缘与搜索框左沿、短竖线严格齐平，原地向下弹开。 */
