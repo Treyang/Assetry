@@ -74,30 +74,33 @@ test('startEdgeDrag：左键按下-拖动-松开后侧栏宽度实时变化并�
   assert.equal(mock.totalListeners(), 0)
 })
 
-test('分隔线拖拽视觉与无障碍守卫：悬停出现横向拖拽图标与整条高亮线、宽度 12px 热区居中于分界线、拖拽时全局保持 col-resize 光标', () => {
+test('分隔线拖拽极简守卫：只保留 col-resize 指针变化与拖拽功能，无提示卡片、高亮线、手柄图标或短竖线', () => {
   const app = read('App.vue')
-  // 左分隔线元素必须暴露当前宽度并携带把手图标
   const handleTag = app.split('\n').find(l => l.includes('edge-handle-left') && l.includes('data-edge="left"')) ?? ''
   assert.ok(handleTag, 'App.vue 应存在左侧抽屉右边界分隔线元素')
   assert.ok(handleTag.includes(':aria-valuenow="sidebarWidth"') && handleTag.includes(':aria-valuemin="180"') && handleTag.includes(':aria-valuemax="360"'), '分隔线须暴露 aria-valuenow/min/max 供辅助功能读取当前宽度')
-  assert.ok(handleTag.includes('class="edge-grip"') && handleTag.includes('<svg'), '分隔线内须包含横向双箭头拖拽图标 SVG')
-  assert.ok(handleTag.includes("'is-dragging': edgeDragging"), '分隔线须随 edgeDragging 切换 is-dragging 高亮态')
-  assert.ok(app.includes('.edge-handle-left::after { content: none; }'), '左分隔线须关闭旧 4px 药丸 ::after，避免与横向双箭头拖拽图标重叠')
+  assert.ok(handleTag.includes(`@pointerdown="startEdgeDrag('left', $event)"`), '分隔线须保留左键拖拽入口')
+  assert.ok(handleTag.trimEnd().endsWith('/>'), '左分隔线须为空元素，不内嵌任何手柄图标或装饰子节点')
 
-  // 热区以分界线为中心、宽 12px（覆盖线两侧各 6px），不再只覆盖线的一侧或偏移
+  // 秋老师 2026-12-29 拍板：删掉多余装饰，保持简洁，其他什么都不要加
+  assert.ok(!handleTag.includes('data-tooltip'), '左分隔线不得携带 data-tooltip 提示卡片')
+  assert.ok(!app.includes('左右拖动调整抽屉宽度'), '不得残留左右拖动提示文案')
+  assert.ok(!app.includes('edge-grip') && !app.includes('onDrawerEdgePointerMove') && !app.includes('--grip-y'), '须彻底移除横向双箭头拖拽手柄与跟随鼠标定位脚本')
+  assert.ok(!app.includes('.edge-handle-left::before') && !app.includes('.edge-handle-left.is-dragging'), '左分隔线不得渲染整条高亮竖线或拖拽态高亮样式')
+  assert.ok(app.includes('.edge-handle.edge-handle-left::after { content: none; }'), '左分隔线须以更高优先级关闭 ::after 短竖线药丸，防止通用 .edge-handle::after 后写覆盖')
+  assert.ok(app.lastIndexOf('.edge-handle.edge-handle-left::after') > app.lastIndexOf('.edge-handle:hover::after'), '左分隔线关闭 ::after 的规则必须放在通用 ::after 规则之后，确保计算样式 content 为 none')
+
+  // 热区以分界线为中心、宽 12px（覆盖线两侧各 6px）
   const leftRule = app.match(/\.edge-handle-left\s*\{([^}]+)\}/)?.[1] ?? ''
   assert.ok(leftRule.includes('--handle-hit: 12px'), '左分隔线拖拽热区宽度应为 12px')
   const posRule = app.match(/\.edge-handle-left\[data-edge='left'\],\s*\.edge-handle\[data-edge='left'\]\s*\{([^}]+)\}/)?.[1]
     ?? app.match(/\.edge-handle\[data-edge='left'\]\s*\{([^}]+)\}/)?.[1] ?? ''
   assert.ok(posRule.includes('left: calc(var(--window-left-track) - var(--handle-hit) / 2)'), '拖拽热区中心必须用 --window-left-track 精确定位在抽屉右边界线上（--window-left-width 的 @property inherits:false 不会继承给子元素！）')
 
-  // 悬停/聚焦/拖拽均同时显示高亮细线和拖拽图标
-  assert.match(app, /\.edge-handle-left::before\s*\{[^}]*background: var\(--ds-accent\)[^}]*opacity: 0/, '左分隔线须提供整条强调色高亮线')
-  assert.match(app, /\.edge-handle-left:hover \.edge-grip,[^{]*\.edge-handle-left\.is-dragging \.edge-grip\s*\{[^}]*opacity: 1/, '悬停、键盘聚焦或拖拽时分隔线必须显示拖拽图标')
-  assert.match(app, /\.edge-handle-left:hover::before,[^{]*\.edge-handle-left\.is-dragging::before\s*\{[^}]*opacity: (?:1|\.55)/, '悬停或拖拽时整条右边界线高亮')
-
-  // 拖拽过程中鼠标移出热区也不丢失 col-resize 光标
-  assert.match(app, /\.app-shell\[data-edge-dragging\][^{]*\{[^}]*cursor: col-resize !important/, '拖拽期间全局指针须保持 col-resize 拖拽光标')
+  // 仅保留鼠标悬停/拖拽时的指针变化与拖拽中防选中
+  const baseRule = app.match(/\.edge-handle\s*\{([^}]+)\}/)?.[1] ?? ''
+  assert.ok(baseRule.includes('cursor: col-resize'), '悬停分隔线时系统指针须变为 col-resize 左右拖拽形态')
+  assert.match(app, /\.app-shell\[data-edge-dragging\][^{]*\{[^}]*cursor: col-resize !important[^}]*user-select: none !important/, '拖拽期间全局保持 col-resize 指针并防止误选文字')
 })
 
 test('前进箭头顶点与右边界线同源约束：拖动全程 TopToolbar 箭头锚定 --window-left-track（即实时 sidebarWidth）', () => {
