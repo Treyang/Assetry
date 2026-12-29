@@ -4,7 +4,7 @@
 .gitattributes[FG2T]: F:强制跨平台文本检出使用 LF 行尾以保证 AOCI 基线字节一致 | R:- | A:* text=auto eol=lf | S:覆盖 Windows 默认 autocrlf，避免整仓被误判漂移
 .gitignore[FG3T]: F:定义构建产物（含根 /dist/）、密钥、AI 本地缓存与外部参考仓的 Git 忽略规则 | R:- | A:- | S:仅屏蔽根 /references/ 与 /dist/，不屏蔽子目录同名目录
 AGENTS.md[SG7S]: F:规定工程技术栈、SQLite V7、单轨 Vue 与 Metal 分工、6 条精简界面规范、安全边界、交付流程和 AOCI 合同 | R:code:docs/architecture.md,code:docs/progress.md,code:scripts/verify.sh | A:- | S:生产前端仅 vue，先构建前端再重编 Go 并实机验证；显式精选上树与无弧线双夹双卡挂线图标；合入主干验通后安装应用，推送和新增依赖须明确许可
-DESIGN.md[SU5T]: F:规定 Pond 明暗主题、颗粒树的色彩和疏密、目录间距、增量伸展与相机交互、切片检查器和直挂线菜单栏图标 | R:code:docs/specs/025-asset-tree.md,code:frontend/src/utils/treePaint.ts,code:frontend/src/components/AssetTreeCanvas.vue,code:internal/ui/tray.go | A:- | S:原有枝桠保留形状，仅新枝按邻枝生长状态绕行，完整收回才重新选路；菜单栏图标为无弧线平直横线双夹双卡单色模板
+DESIGN.md[SU5T]: F:规定 Pond 明暗主题、颗粒树的色彩和疏密、目录间距、增量伸展与相机交互、切片检查器、直挂线菜单栏图标及抽屉拖拽极简原则 | R:code:docs/specs/025-asset-tree.md,code:docs/specs/026-drawer-infinite-tree.md,code:frontend/src/utils/treePaint.ts,code:internal/ui/tray.go | A:- | S:原有枝桠保留形状，仅新枝按邻枝生长状态绕行；抽屉分隔线拖拽只保留系统 col-resize 指针变化与拖拽本身，禁加提示气泡、高亮线或手柄图标
 LICENSE[SV6T]: F:声明 assetry 以 Treyang 为版权署名并采用 MIT 开源许可，第三方授权指向 NOTICE | R:code:NOTICE | A:- | S:第三方组件与参考授权以随附 NOTICE 为准，.app 内对应 ThirdPartyNotices.txt
 NOTICE[SG2T]: F:声明 Tendedero（附上游链接与非官方无背书说明）、Pond 的 MIT 致谢及 Inter 与 JetBrains Mono 字体 OFL 1.1 授权 | R:code:LICENSE | A:- | S:不复制商业字体与品牌图标；不使用 Tendedero 名称图标
 README.md[SG4T]: F:提供项目简介、技术栈、自检与本地 .app 打包安装命令、全局快捷键、排障、浏览器扩展及 MIT/第三方许可入口说明 | R:code:scripts/package-app.sh,code:LICENSE,code:NOTICE,code:docs/architecture.md | A:- | S:桥接默认探测 41627..41646，可用 ASSETRY_BRIDGE_PORT 锁定
@@ -26,9 +26,9 @@ main.go[EG8T]: F:assetry 桌面与无头主入口，路由健康自检、截屏�
 selftest_trash.go[TQ5T]: F:仅在 assetry_selftest 构建标签下编译的测试专用入口，验证 mygo 主循环真实移入系统废纸篓 | R:code:cmd/assetry/main.go, code:internal/core/libfs/trash.go | A:-trash-selftest | S:必须显式设置 ASSETRY_TRASH_SELFTEST=1 才允许真实写入系统废纸篓，由 verify.sh 守卫确保默认构建不含该文件
 
 ===/<repository>/docs/===
-architecture.md[SG9L]: F:全仓唯一技术架构权威文档，覆盖 Hub 多挂载、SQLite V1–V7、资产树与内容寻址快照、线程模型、本地桥接、单轨 Vue、插件、挂线与 Kubai 视觉 | R:code:docs/specs/026-drawer-infinite-tree.md,code:docs/specs/025-asset-tree.md | A:- | S:V1–V6 冻结，V6→V7 强制 pre-v7 备份；快照存 .assetry/snapshots/ 上限 64 MiB；抽屉右分界线拖拽与箭头顶点共用 --window-left-track
+architecture.md[SG9L]: F:全仓唯一技术架构权威文档，覆盖 Hub 多挂载、SQLite V1–V7、资产树与内容寻址快照、线程模型、本地桥接、单轨 Vue、插件、挂线与 Kubai 视觉 | R:code:docs/specs/026-drawer-infinite-tree.md,code:docs/specs/025-asset-tree.md | A:- | S:V1–V6 冻结，V6→V7 强制 pre-v7 备份；快照存 .assetry/snapshots/ 上限 64 MiB；抽屉右分界线拖拽与箭头顶点共用 --window-left-track，拖拽仅保留 col-resize 指针、无装饰
 prd.md[SB6T]: F:定义可复用资产的判断标准与收集、浏览、检索、本地存储和悬浮挂线的产品边界 | R:code:docs/vision-and-architecture.md,code:docs/specs/025-asset-tree.md | A:- | S:普通文件与作品可收集，只有认定长期可复用的精选资产进入个人树
-progress.md[SG6T]: F:记录各模块进度、次级抽屉无限递归与右分界线拖拽和画廊焦点工作交接 | R:code:docs/architecture.md,code:docs/specs/026-drawer-infinite-tree.md | A:- | S:区分待验收分支与已完成改动，未合入的分支不能当作主干状态。
+progress.md[SG6T]: F:记录各模块进度、次级抽屉无限递归与右分界线极简拖拽和画廊焦点工作交接 | R:code:docs/architecture.md,code:docs/specs/026-drawer-infinite-tree.md | A:- | S:区分待验收分支与已完成改动，未合入的分支不能当作主干状态。
 vision-and-architecture.md[SB6M]: F:阐述个人资产的长期复用价值、感知制品认知三类原型、进化切片、蒸馏、外置 Agent 与产品路线 | R:code:docs/architecture.md,code:docs/specs/025-asset-tree.md,code:docs/specs/backlog-archetype-classifier.md | A:- | S:精选由用户决定，文件改动不直接提交，预览历史不改展示版。快照落盘位置仍为备选，现行技术契约以架构文档为准
 
 ===/<repository>/docs/references/===
@@ -62,7 +62,7 @@ refto-spec.md[SU5M]: F:Refto.app 静态架构解析与运行态 UI 像素测量�
 023-macos-app-bundle-launch-hotkeys.md[SG6T]: F:023 规格：本地 macOS .app 自包含打包（含 LICENSE.txt 与 ThirdPartyNotices.txt）及 /Applications 安装、单实例锁、开机静默常驻与三项可配置全局快捷键 | R:code:docs/architecture.md,code:docs/progress.md,code:scripts/package-app.sh,code:internal/ui/hotkeys.go | A:- | S:零新增依赖与零 SQLite 迁移；开机自启仅静默驻留顶部刘海；非 .app 拒绝登录项；隔离测试靠 ASSETRY_ALLOW_MULTI_INSTANCE=1 避撞生产实例
 024-tendedero-clothesline-redesign.md[SU7S]: F:024 规格：1:1 复刻 Tendedero 透明悬浮挂线视觉、纯截图左右均衡分布、双击高清放大预览、全屏飞挂与 520pt 下坠及菜单栏图标 | R:code:docs/architecture.md,code:docs/progress.md,code:internal/ui/notch.go,code:internal/ui/line_flight.go,code:internal/ui/line_preview.go | A:- | S:零新增依赖与零 SQLite 迁移；收起态隐藏零残留、空白区 30Hz 穿透；左右两区仅展示截图/录屏且按宽度实时均衡放置，溢出仅在右侧保留唯一 +N 胶囊；双击放大按视觉左右翻页不激活主窗；点叉严守零 core 写入
 025-asset-tree.md[SU7T]: F:约定个人资产认定与编排、随邻枝生长状态选路、植被响应、缩放回位、线性切片与正式验收 | R:code:docs/vision-and-architecture.md,code:docs/progress.md,code:frontend/src/mocks/TreeLab.vue,code:frontend/tree-prototype.mjs | A:- | S:每组最多三梢，旧枝原位保留，新枝按点击时画面绕行；滚轮缩放40%至200%；提交版本不增资产数；3项正式验收已勾选，数百项桌面端实测待补
-026-drawer-infinite-tree.md[SU7T]: F:约定次级抽屉不限深度目录树与右边界线拖拽把手、前进箭头顶点对齐及键盘交互规格 | R:code:frontend/src/components/SidebarTreeBranch.vue,code:frontend/src/utils/drawerTree.ts | A:- | S:右分界线定位必须用 --window-left-track，严禁使用 inherits:false 的 --window-left-width；子组件样式须在本文件 scoped CSS 自包含；Children 非 null
+026-drawer-infinite-tree.md[SU7T]: F:约定次级抽屉不限深度目录树、右边界线极简拖拽热区、前进箭头顶点对齐及键盘交互规格 | R:code:frontend/src/components/SidebarTreeBranch.vue,code:frontend/src/utils/drawerTree.ts,code:frontend/src/composables/useLayoutState.ts | A:- | S:右分界线定位必须用 --window-left-track，严禁使用 inherits:false 的 --window-left-width；拖拽禁加提示气泡、高亮线、手柄 SVG 或短竖线；Children 非 null
 backlog-archetype-classifier.md[SA4T]: F:三大资产原型顺序启发分类草案(待真实库验证) | R:code:docs/vision-and-architecture.md | A:- | S:非实施规格；用户手改锁定优先，图不自动蒸馏
 
 ===/<repository>/internal/core/bridge/===
@@ -163,10 +163,10 @@ tsconfig.json[FV4T]: F:配置前端 TypeScript 严格模式（ES2022、bundler �
 vite.config.ts[FV4T]: F:配置 Vite Vue 3 构建选项（相对基路径 ./、输出 dist、es2022 与 4KB 内联上限） | R:code:frontend/package.json, code:frontend/embed.go | A:- | S:必须使用 base: ./ 才能适配 Go assetry-app:// 自定义协议相对资源加载
 
 ===/<repository>/frontend/dist/===
-index.html[OV2T]: F:Vue 主窗挂载页，引用最新哈希产物 index-QbQ9S1uE.js 与 index-CcPrvHkk.css | R:code:frontend/index.html | A:- | S:构建后须重编嵌入前端的主程序。
+index.html[OV2T]: F:Vue 主窗挂载页，引用最新哈希产物 index-D5tbZhb-.js 与 index-CGT53R0f.css | R:code:frontend/index.html | A:- | S:构建后须重编嵌入前端的主程序。
 
 ===/<repository>/frontend/src/===
-App.vue[AU8L]: F:协调双层导航、右分界线拖拽手柄、资产树主页、检索分页、检查器与插件槽和通知弹窗 | R:code:frontend/src/utils/drawerTree.ts,code:frontend/src/components/SidebarNav.vue | A:- | S:左抽屉右分界线 left 必须用 var(--window-left-track)（--window-left-width 的 @property inherits:false 不传给子元素）；目录树经 normalizeTreeNodes 归一化
+App.vue[AU8L]: F:协调双层导航、右分界线极简拖拽热区、资产树主页、检索分页、检查器与插件槽和通知弹窗 | R:code:frontend/src/composables/useLayoutState.ts,code:frontend/src/components/SidebarNav.vue | A:- | S:左边界 left 必须用 var(--window-left-track)；左拖拽仅保留 col-resize 指针与拖拽，禁加 tooltip 与手柄；.edge-handle.edge-handle-left::after 须置于通用 ::after 之后以关闭短竖线
 main.ts[EU4T]: F:Vue 3 主窗应用挂载入口，加载 Pond 设计系统总入口并注册全局指针/键盘焦点来源监听（html[data-focus-source]） | R:code:frontend/src/App.vue, code:frontend/src/styles/ds/index.css | A:- | S:捕获阶段监听 pointerdown 与 mousedown 同步切 pointer 来源，仅抑制非输入控件的指针焦点环
 vite-env.d.ts[CN3T]: F:声明 Vite 客户端类型引用及 window.mygo 全局桌面 IPC 桥接接口 | R:code:frontend/src/api/client.ts | A:MygoBridge | S:-
 
@@ -296,8 +296,8 @@ manifest.json[FE5T]: F:官方内置日记插件 dev.assetry.diary 的 v1 清单�
 style.css[FU3M]: F:渲染日记根布局、编辑区和七列周历，复用宿主主题变量 | R:code:internal/plugin/builtin/diary/index.html | A:- | S:-
 
 ===/<repository>/frontend/dist/assets/===
-index-CcPrvHkk.css[OV2T]: F:生产样式包，含抽屉递归目录、右边界线拖拽手柄与画廊选中样式 | R:code:frontend/src/styles/ds/index.css | A:- | S:随 Vite 构建更新，禁止手改；须随主程序重编嵌入
-index-QbQ9S1uE.js[OV2T]: F:Vite 生成主窗程序，含右分界线拖拽交互、递归抽屉目录树与视图交互 | R:code:frontend/src/main.ts | A:- | S:由前端构建生成，禁止手改
+index-CGT53R0f.css[OV3T]: F:前端生产构建的压缩样式产物，含 Pond 令牌与各组件 scoped 样式及左边界无装饰拖拽规则 | R:code:frontend/dist/index.html | A:- | S:由主程序 go:embed 嵌入，须先 build 再重编二进制
+index-D5tbZhb-.js[OV3T]: F:前端生产构建的压缩 JS 产物，包含 Vue 运行时与主窗 App、递归目录树及无边把手图标拖拽逻辑 | R:code:frontend/dist/index.html | A:- | S:由主程序 go:embed 嵌入，须随前端 build 同步重编
 
 ===/<repository>/frontend/src/mocks/===
 treeSamples.ts[TU4T]: F:创建可回看的组会流程、开发经验、离线记录和三百二十份分级配色示例 | R:code:frontend/src/utils/assetTree.ts,code:frontend/src/mocks/TreeLab.vue | A:treeSamples | S:仅供原型演示，离线记录刻意保留空快照正文
