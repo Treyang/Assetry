@@ -92,3 +92,51 @@ func TestClipJSONVideoRejectsHTMLMedia(t *testing.T) {
 		t.Fatal("拒绝下载后不得写入媒体")
 	}
 }
+
+func TestClipCollectionVideoConvertsToCoverLinkWithoutDownload(t *testing.T) {
+	backend := &fakeBackend{}
+	server := newTestServer(t, backend, &fakeApprover{approve: true}, nil)
+	token := pairForToken(t, server, testExtensionID)
+	body := `{"kind":"video","destination":"collection","url":"http://127.0.0.1/blocked.mp4","source_url":"https://www.bilibili.com/video/BV1demo","poster_url":"https://i0.hdslb.com/bfs/archive/demo.jpg","title":"示例视频","tags":["动效"]}`
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41627/v1/items/clip", strings.NewReader(body))
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Host = "127.0.0.1:41627"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Origin", testOrigin)
+	recorder := httptest.NewRecorder()
+	server.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("收藏视频应直接转封面链接卡而非下载视频: %d %s", recorder.Code, recorder.Body.String())
+	}
+	if len(backend.clipCalls) != 1 {
+		t.Fatalf("应提交一次链接收藏: %d", len(backend.clipCalls))
+	}
+	clip := backend.clipCalls[0]
+	if clip.Kind != "link" || clip.Destination != "collection" || clip.SourceURL != "https://www.bilibili.com/video/BV1demo" || clip.PosterURL != "https://i0.hdslb.com/bfs/archive/demo.jpg" || clip.MediaType != "video" || len(clip.ImageBytes) != 0 {
+		t.Fatalf("收藏视频转换结果不符: %+v", clip)
+	}
+
+	var mp bytes.Buffer
+	writer := multipart.NewWriter(&mp)
+	_ = writer.WriteField("kind", "video")
+	_ = writer.WriteField("destination", "collection")
+	_ = writer.WriteField("source_url", "https://www.bilibili.com/video/BV1demo")
+	part, err := writer.CreateFormFile("file", "demo.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.Write([]byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'})
+	_ = writer.Close()
+	mpReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41627/v1/items/clip", &mp)
+	mpReq.RemoteAddr = "127.0.0.1:12345"
+	mpReq.Host = "127.0.0.1:41627"
+	mpReq.Header.Set("Content-Type", writer.FormDataContentType())
+	mpReq.Header.Set("Authorization", "Bearer "+token)
+	mpReq.Header.Set("Origin", testOrigin)
+	mpRec := httptest.NewRecorder()
+	server.ServeHTTP(mpRec, mpReq)
+	if mpRec.Code != http.StatusBadRequest {
+		t.Fatalf("收藏夹应拒绝 multipart 视频上传: %d %s", mpRec.Code, mpRec.Body.String())
+	}
+}

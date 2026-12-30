@@ -164,3 +164,5 @@ export interface CurateAssetReq { itemId: string; branchId: string; usageHint?: 
 export interface CommitAssetVersionReq { itemId: string; content?: string; note?: string }
 export interface PinAssetVersionReq { itemId: string; versionNum: number }
 export interface ReadAssetVersionReq { itemId: string; versionNum: number }
+export interface StartItemDragReq { itemIds: string[]; width?: number; height?: number }
+export interface StartItemDragResp { started: boolean }

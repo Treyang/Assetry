@@ -6,6 +6,7 @@ import { anchorScrollTop, collectVisible, computeMaxNodes, findNextInColumns, fi
 import { feedColumnCountStable } from '../utils/gridLayout'
 import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
 import { useHeldImage } from '../composables/useHeldImage'
+import { useItemDragOut } from '../composables/useItemDragOut'
 import IconSvg from './IconSvg.vue'
 
 const PAD_X = 20, GAP = 16
@@ -14,7 +15,7 @@ const HeldThumb = defineComponent({
   name: 'HeldThumb', props: { cover: { type: Object as () => ItemSummaryDTO, required: true } },
   setup(p) {
     const { displayedSrc, failed, handleLoad, handleError, imgRef } = useHeldImage(computed(() => cardThumbnailUrl(p.cover)), { fallback: computed(() => cardFallbackImageUrl(p.cover)) })
-    return () => failed.value ? null : h('img', { ref: imgRef, src: displayedSrc.value || undefined, alt: p.cover.title, class: 'thumb-img', decoding: 'async', width: p.cover.pixelWidth || undefined, height: p.cover.pixelHeight || undefined, onLoad: handleLoad, onError: handleError })
+    return () => failed.value ? null : h('img', { ref: imgRef, src: displayedSrc.value || undefined, alt: p.cover.title, class: 'thumb-img', decoding: 'async', draggable: false, width: p.cover.pixelWidth || undefined, height: p.cover.pixelHeight || undefined, onLoad: handleLoad, onError: handleError })
   },
 })
 
@@ -98,6 +99,8 @@ function keydown(ev: KeyboardEvent, id: string) {
   const next = findNextInColumns(columns.value, getLayoutByIdMap().get(id) ?? null, ev.key as NavDirection)
   if (next) { ev.preventDefault(); ev.stopPropagation(); emit('navigate-item', next); void focusItem(next) }
 }
+const { onDragPointerDown } = useItemDragOut()
+const onCardPointerDown = (e: PointerEvent, row: FeedCardLayout) => { onDragPointerDown(e, { itemId: row.id, selectedIds: props.selectedIds, width: 124, height: row.height - 32 }) }
 defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount: () => visible.value.length, getTopAnchor, restoreAnchor, resetScroll })
 </script>
 <template>
@@ -106,14 +109,14 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
       <div v-if="loading && !groups.length" class="feed-empty">正在读取收藏夹…</div>
       <div v-else-if="!groups.length" class="feed-empty"><IconSvg name="bookmark" :size="28" /><h2>收藏夹暂无内容</h2><button type="button" class="btn btn-primary" :disabled="libraryReadOnly" @click="emit('create-note')">记下第一条</button></div>
       <div v-else class="feed-canvas" :class="{ 'ds-stagger': initialReveal }" :style="{ height: `${layoutState.canvasHeight}px` }">
-        <article v-for="row in visible" :key="row.group.key || row.id" class="post-card" :class="{ 'is-selected': selectedIds.has(row.id) }" :style="{ transform: `translate(${row.x}px, ${row.y}px)`, width: `${row.width}px`, height: `${row.height}px` }" :data-item-id="row.id" :tabindex="focusableId === row.id ? 0 : -1" role="option" :aria-selected="selectedIds.has(row.id)" :aria-label="row.group.displayTitle || row.group.cover.title" @click="emit('select-item', row.id, $event)" @dblclick="emit('open-item', { itemId: row.id, action: 'source' })" @keydown="keydown($event, row.id)" @contextmenu.prevent="emit('context-menu', { itemId: row.id, x: $event.clientX, y: $event.clientY })">
+        <article v-for="row in visible" :key="row.group.key || row.id" class="post-card" :class="{ 'is-selected': selectedIds.has(row.id) }" :style="{ transform: `translate(${row.x}px, ${row.y}px)`, width: `${row.width}px`, height: `${row.height}px` }" :data-item-id="row.id" :tabindex="focusableId === row.id ? 0 : -1" role="option" :aria-selected="selectedIds.has(row.id)" :aria-label="row.group.displayTitle || row.group.cover.title" @pointerdown="onCardPointerDown($event, row)" @dragstart.prevent @click="emit('select-item', row.id, $event)" @dblclick="emit('open-item', { itemId: row.id, action: 'source' })" @keydown="keydown($event, row.id)" @contextmenu.prevent="emit('context-menu', { itemId: row.id, x: $event.clientX, y: $event.clientY })">
           <div class="post-main">
             <div class="post-meta"><span v-if="row.group.tags.length" class="post-domain post-primary-tag">#{{ row.group.tags[0] }}</span><time>{{ formatTimeShort(row.group.cover.createdAt) }}</time></div>
             <h2 class="post-title">{{ row.group.displayTitle || row.group.cover.title || '未命名收藏' }}</h2>
             <p v-if="row.excerpt" class="post-excerpt">{{ row.excerpt }}</p>
           </div>
           <div v-if="row.entry.thumbUrl || row.entry.blurUrl" class="post-thumb" :style="{ backgroundColor: row.group.cover.dominantColors?.[0] || undefined }">
-            <img v-if="row.entry.blurUrl" :src="row.entry.blurUrl" alt="" aria-hidden="true" class="thumb-blurhash" />
+            <img v-if="row.entry.blurUrl" :src="row.entry.blurUrl" alt="" aria-hidden="true" class="thumb-blurhash" draggable="false" />
             <HeldThumb v-if="row.entry.thumbUrl" :cover="row.group.cover" />
           </div>
           <div v-else-if="row.group.hasVideo" class="post-thumb is-file"><IconSvg name="video" :size="24" /></div>

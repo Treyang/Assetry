@@ -2,6 +2,7 @@ package appui
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"assetry/internal/plugin"
@@ -96,5 +97,29 @@ func TestCollectionsIsolatedFromNotchAndPluginSearch(t *testing.T) {
 	}
 	if !hitAsset {
 		t.Fatal("测试前提：插件检索应命中资产库条目")
+	}
+}
+
+func TestScreenshotsExcludedFromPluginAndNotchSearch(t *testing.T) {
+	ctrl, _, backend := newPluginWiringController(t)
+	st := ctrl.store
+	m, ok := st.ScreenshotsMount()
+	if !ok {
+		t.Fatal("找不到截屏目录")
+	}
+	before := NewViewState().UntaggedCount(st)
+	writeTestPNG(t, filepath.Join(m.RootPath, "独有截屏.png"), 6, 4)
+	items, err := st.RegisterMountFiles(m.UID, []string{"独有截屏.png"}, nil)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("登记失败 %v", err)
+	}
+	view := NewViewState()
+	view.NotchSearchQuery = "独有截屏"
+	if view.UntaggedCount(st) != before || len(view.NotchFilteredGroups(st)) != 0 {
+		t.Error("挂线检索和无标签计数应排除截屏")
+	}
+	res, err := backend.SearchAssets(context.Background(), plugin.AssetSearchRequest{Query: "独有截屏", Limit: 10})
+	if err != nil || res.Total != 0 {
+		t.Errorf("插件搜索混入截屏 %v %v", res, err)
 	}
 }

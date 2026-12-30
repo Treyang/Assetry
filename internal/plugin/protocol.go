@@ -40,6 +40,7 @@ type (
 	}
 	PageIdentityFunc func(ctx context.Context) (pluginID string, pageCtx PageContext, ok bool)
 	Handler          struct {
+		PondFS   fs.FS
 		manager  *Manager
 		identity PageIdentityFunc
 		limiter  *rateLimiter
@@ -249,9 +250,15 @@ func (h *Handler) serveStatic(w http.ResponseWriter, r *http.Request, pluginID s
 	}
 	if pluginID == BuiltinQuickNoteID || pluginID == BuiltinDiaryID {
 		builtinBase := pick(pluginID == BuiltinDiaryID, "builtin/diary/", "builtin/quicknote/")
+		var assets fs.FS = builtinFS
 		target := builtinBase + rel
-		info, err := fs.Stat(builtinFS, target)
-		data, err2 := fs.ReadFile(builtinFS, target)
+		if rel == "pond.js" {
+			target = "builtin/pond.js"
+		} else if strings.HasPrefix(rel, "src/") && h.PondFS != nil {
+			assets, target = h.PondFS, rel
+		}
+		info, err := fs.Stat(assets, target)
+		data, err2 := fs.ReadFile(assets, target)
 		if err != nil || info.IsDir() || err2 != nil {
 			return errResNotFound
 		}

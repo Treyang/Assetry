@@ -63,7 +63,7 @@ onBeforeUnmount(() => { window.removeEventListener('assetry:mini-visibility', on
       <p v-if="searching" class="mini-status">搜索中…</p>
       <ol v-else-if="results.length" class="mini-results">
         <li v-for="g in results" :key="g.cover.id">
-          <img v-if="g.cover.thumbUrl" :src="g.cover.thumbUrl" :alt="g.displayTitle || g.cover.title" /><span v-else class="mini-thumb-fallback">{{ (g.cover.ext || g.cover.kind || 'FILE').replace('.', '').toUpperCase() }}</span>
+          <img v-if="g.cover.thumbUrl" :src="g.cover.thumbUrl" :alt="g.displayTitle || g.cover.title" draggable="false" /><span v-else class="mini-thumb-fallback">{{ (g.cover.ext || g.cover.kind || 'FILE').replace('.', '').toUpperCase() }}</span>
           <button type="button" class="mini-result-main" @click="openResult(g)"><strong>{{ g.displayTitle || g.cover.title }}</strong><small>{{ g.cover.kind }}<template v-if="g.memberCount > 1"> · {{ g.memberCount }} 项</template></small></button>
           <CopyMorphButton label="复制引用" icon="copy" button-class="mini-copy" :action="() => copyResult(g)" />
         </li>

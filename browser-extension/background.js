@@ -305,6 +305,21 @@ function hasStaticHostPermission(rawUrl) {
 
 async function clipToAssetry(payload, options = {}) {
   const { kind, destination = 'asset', tags = [] } = payload; let body, timeoutMs = CLIP_TEXT_TIMEOUT_MS;
+  if (kind === 'video' && destination === 'collection') {
+    const pageUrl = isHttpUrl(payload.sourceUrl) ? payload.sourceUrl : (isHttpUrl(payload.mediaUrl) ? payload.mediaUrl : '');
+    if (!pageUrl) {
+      const msg = '未找到可跳转的视频网页原链接，无法收藏';
+      if (!options.quiet) await setFeedback('error', msg, '', { ...options, openPopupOnError: true });
+      return { ok: false, error: msg };
+    }
+    const posterUrl = isHttpUrl(payload.posterUrl) && publicSitePattern(payload.posterUrl) ? payload.posterUrl : '';
+    body = { kind: 'link', url: pageUrl, source_url: pageUrl, title: payload.title || '视频收藏', note: payload.note || '', poster_url: posterUrl, media_type: 'video', destination, tags };
+    const resp = await bridgeFetch('/v1/items/clip', { method: 'POST', body, timeoutMs, context: 'clip' });
+    if (!resp.ok) { if (!options.quiet) await setFeedback('error', resp.error, '', { ...options, openPopupOnError: true }); return { ok: false, error: resp.error }; }
+    const message = '已收藏视频封面与网页链接到 assetry 收藏夹';
+    if (!options.quiet) await setFeedback('success', message, payload.title || pageUrl, options);
+    return { ok: true, data: resp.data, message };
+  }
   if ((kind === 'image' || kind === 'video') && payload.mediaUrl) {
     if (!isHttpUrl(payload.mediaUrl)) {
       const msg = '这个媒体使用浏览器临时地址或流媒体分片，暂时无法直接收容；请使用平台收藏同步';

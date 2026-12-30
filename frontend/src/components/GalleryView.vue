@@ -6,6 +6,7 @@ import { anchorScrollTop, collectVisible, computeMaxNodes, findNextInColumns, fi
 import { columnCountForWidth, columnCountForWidthStable, layoutGallery, titleBlockHeight, type PositionedItem } from '../utils/gridLayout'
 import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
 import { useHeldImage } from '../composables/useHeldImage'
+import { useItemDragOut } from '../composables/useItemDragOut'
 import { decodeAudioPeaks } from '../utils/waveform'
 import IconSvg from './IconSvg.vue'
 const HeldCardImage = defineComponent({
@@ -27,8 +28,8 @@ const HeldCardImage = defineComponent({
       if (failed.value) return null
       const currentSrc = displayedSrc.value
       return [
-        ...(p.blurUrl && (!currentSrc || loadedSrc.value !== currentSrc) ? [h('img', { src: p.blurUrl, alt: '', 'aria-hidden': 'true', class: 'media-blurhash' })] : []),
-        h('img', { ref: imgRef, style: p.cover.kind === 'image' ? { objectFit: 'cover', objectPosition: 'center' } : { objectFit: 'contain', objectPosition: 'center' }, src: currentSrc || undefined, alt: p.alt, class: 'media-img', decoding: 'async', width: p.cover.pixelWidth || undefined, height: p.cover.pixelHeight || undefined, onLoad, onError: handleError }),
+        ...(p.blurUrl && (!currentSrc || loadedSrc.value !== currentSrc) ? [h('img', { src: p.blurUrl, alt: '', 'aria-hidden': 'true', class: 'media-blurhash', draggable: false })] : []),
+        h('img', { ref: imgRef, style: p.cover.kind === 'image' ? { objectFit: 'cover', objectPosition: 'center' } : { objectFit: 'contain', objectPosition: 'center' }, src: currentSrc || undefined, alt: p.alt, class: 'media-img', decoding: 'async', draggable: false, width: p.cover.pixelWidth || undefined, height: p.cover.pixelHeight || undefined, onLoad, onError: handleError }),
       ]
     }
   },
@@ -191,6 +192,8 @@ function onCardMediaLeave(item: CardLayout) { window.clearTimeout(hoverIntentTim
 const webFrameStyle = (i: CardLayout) => ({ width: `${Math.max(1, Math.round(i.width))}px`, height: `${Math.max(1, Math.round(mediaHeight(i)))}px` })
 const playHoverVideo = (e: Event) => { void (e.currentTarget as HTMLVideoElement).play().catch(() => {}) }
 const onHoverVideoError = (i: CardLayout) => { hoverFailedSrc.value = i.item.hoverVideoUrl }
+const { onDragPointerDown } = useItemDragOut()
+const onCardPointerDown = (e: PointerEvent, item: CardLayout) => { onDragPointerDown(e, { itemId: item.id, selectedIds: props.selectedIds, width: item.width, height: mediaHeight(item) }) }
 defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount: () => visible.value.length, getTopAnchor, restoreAnchor, resetScroll })
 </script>
 <template>
@@ -203,10 +206,10 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
       <div v-else-if="connected" class="state-actions"><button v-if="isAssetsHome && (totalLibraryCount ?? 0) > 0" type="button" class="btn btn-primary" @click="emit('view-all')">查看全部内容</button><button type="button" class="btn btn-subtle" @click="emit('open-create-note')"><IconSvg name="plus" />记一条灵感</button></div>
     </div>
     <div v-else class="gallery-canvas" :class="{ 'ds-stagger': initialReveal }" :style="{ height: `${canvasHeight}px` }">
-      <article v-for="item in visible" :key="item.item.key" v-memo="[item.item.group, item.x, item.y, item.width, item.height, selectedIds.has(item.id), focusableId === item.id, cardHoverState(item), Boolean(item.item.thumbUrl && brokenSrcs[item.item.thumbUrl]), gridView, showCardTitles]" class="asset-card" :class="{ 'is-selected': selectedIds.has(item.id), 'is-missing': item.item.group.cover.missing, 'is-list': gridView === 'list' }" :style="{ transform: `translate(${item.x}px, ${item.y}px)`, width: `${item.width}px`, height: `${item.height}px` }" :data-item-id="item.id" :tabindex="focusableId === item.id ? 0 : -1" role="gridcell" :aria-selected="selectedIds.has(item.id)" :aria-label="item.item.title" @click="emit('select-item', item.id, $event)" @dblclick="emit('open-item', item.id)" @keydown="handleKeydown($event, item)" @contextmenu="contextMenu(item.item.group, $event)">
+      <article v-for="item in visible" :key="item.item.key" v-memo="[item.item.group, item.x, item.y, item.width, item.height, selectedIds.has(item.id), focusableId === item.id, cardHoverState(item), Boolean(item.item.thumbUrl && brokenSrcs[item.item.thumbUrl]), gridView, showCardTitles]" class="asset-card" :class="{ 'is-selected': selectedIds.has(item.id), 'is-missing': item.item.group.cover.missing, 'is-list': gridView === 'list' }" :style="{ transform: `translate(${item.x}px, ${item.y}px)`, width: `${item.width}px`, height: `${item.height}px` }" :data-item-id="item.id" :tabindex="focusableId === item.id ? 0 : -1" role="gridcell" :aria-selected="selectedIds.has(item.id)" :aria-label="item.item.title" @pointerdown="onCardPointerDown($event, item)" @dragstart.prevent @click="emit('select-item', item.id, $event)" @dblclick="emit('open-item', item.id)" @keydown="handleKeydown($event, item)" @contextmenu="contextMenu(item.item.group, $event)">
         <div class="card-media" :style="mediaStyle(item)" @pointerenter="onCardMediaEnter(item)" @pointerleave="onCardMediaLeave(item)">
           <HeldCardImage v-if="item.item.thumbUrl && !brokenSrcs[item.item.thumbUrl]" :cover="item.item.group.cover" :alt="item.item.title" :blur-url="item.item.blurUrl" @broken="markBrokenSrc" />
-          <img v-else-if="item.item.blurUrl" :src="item.item.blurUrl" alt="" aria-hidden="true" class="media-blurhash" />
+          <img v-else-if="item.item.blurUrl" :src="item.item.blurUrl" alt="" aria-hidden="true" class="media-blurhash" draggable="false" />
           <div v-else-if="item.item.group.cover.previewText" class="text-placeholder"><p>{{ item.item.group.cover.previewText }}</p></div>
           <FontSpecimen v-else-if="item.item.isFont" :cover="item.item.group.cover" />
           <div v-else-if="item.item.isEpub" class="epub-cover"><IconSvg name="book" :size="30" class="doc-icon" /><span class="epub-title">{{ item.item.title }}</span><span class="doc-chip">EPUB</span></div>

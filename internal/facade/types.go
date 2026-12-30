@@ -200,6 +200,14 @@ type (
 		ItemID string `json:"itemId"`
 		Action string `json:"action"`
 	}
+	StartItemDragRequest struct {
+		ItemIDs []string `json:"itemIds"`
+		Width   float32  `json:"width,omitempty"`
+		Height  float32  `json:"height,omitempty"`
+	}
+	StartItemDragResponse struct {
+		Started bool `json:"started"`
+	}
 	CopyRefRequest struct {
 		ItemID string `json:"itemId"`
 		Kind   string `json:"kind"`

@@ -93,7 +93,7 @@ func (s *LibraryStore) GetAssetTree() (out model.AssetTreeState, err error) {
 	for _, p := range placements {
 		item, ok := s.ItemByUID(p.ItemUID)
 		versions := versionsByUID[p.ItemUID]
-		if !ok || s.IsCollectionBoundItem(item) || item.AssetTier != model.AssetTierAsset || len(versions) == 0 {
+		if !ok || s.IsScreenshotItem(item) || s.IsCollectionBoundItem(item) || item.AssetTier != model.AssetTierAsset || len(versions) == 0 {
 			continue
 		}
 		latest := versions[len(versions)-1].VersionNum
@@ -241,6 +241,7 @@ func (s *LibraryStore) CurateAsset(itemIDOrUID, branchID, usageHint, note string
 	loc := must(s.ensureTreeWritable())
 	item, ok := s.resolveTreeItem(itemIDOrUID)
 	guardf(!ok, "找不到要精选的条目")
+	guardf(s.IsScreenshotItem(item), "请先将截屏移到普通文件夹再精选")
 	guardf(s.IsCollectionBoundItem(item), "收藏帖请先「转存为资产」生成独立副本，再精选上树")
 	cleanBranch := trim(branchID)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

@@ -349,12 +349,12 @@ func (b *bridgeBackend) cleanupPrep(prep *ingest.PreparedIngest) error {
 }
 func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string, error) {
 	reqCtx, h := pick(req.Ctx == nil, context.Background(), req.Ctx), b.hooks()
-	in := model.ExternalClipInput{Destination: req.Destination, Tags: req.Tags, Kind: req.Kind, URL: req.URL, SourceURL: req.SourceURL, Title: req.Title, Note: req.Note, Body: req.Body, FileName: req.FileName, ImageBytes: req.ImageBytes, ExternalID: req.ExternalID}
+	in := model.ExternalClipInput{Destination: req.Destination, Tags: req.Tags, Kind: req.Kind, URL: req.URL, SourceURL: req.SourceURL, Title: req.Title, Note: req.Note, Body: req.Body, FileName: req.FileName, ImageBytes: req.ImageBytes, ExternalID: req.ExternalID, PosterURL: req.PosterURL, MediaType: req.MediaType}
 	if err := in.ValidateDestination(); err != nil {
 		return "", bridgeErrorFromCore(err)
 	}
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
-	if kind != "image" && kind != "video" {
+	if kind != "image" && !(kind == "video" && in.Destination != "collection") {
 		var itemID string
 		err := b.ctrl.runBridgeOnMainErr(call, func() error {
 			if b.ctrl.store == nil {

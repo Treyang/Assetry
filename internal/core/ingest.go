@@ -442,12 +442,19 @@ func (s *LibraryStore) CommitExternalImage(ctx context.Context, p *ingest.Prepar
 	return s.commitPreparedExternal(ctx, p)
 }
 
-// ReuseBrowserClip 复用已入库媒体，重复整理时只追加缺少的标签。
+func clipLookupID(in model.ExternalClipInput) string {
+	if strings.EqualFold(strings.TrimSpace(in.Kind), "link") && in.Destination == "collection" {
+		return ingest.ClipLinkExternalID(in)
+	}
+	return ingest.ClipMediaID(in)
+}
+
+// ReuseBrowserClip 复用已入库媒体或收藏链接，重复整理时只追加缺少的标签。
 func (s *LibraryStore) ReuseBrowserClip(ctx context.Context, in model.ExternalClipInput) (string, error) {
 	if err := s.requireExternalReadable(); err != nil {
 		return "", err
 	}
-	id := strings.TrimSpace(ingest.ClipMediaID(in))
+	id := strings.TrimSpace(clipLookupID(in))
 	if id == "" {
 		return "", nil
 	}
@@ -494,6 +501,13 @@ func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in model.E
 	}
 	if ctx.Err() != nil {
 		return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorDatabase, "本次收容已取消：%v", ctx.Err())
+	}
+	if kind == "video" && in.Destination == "collection" {
+		in.Kind = "link"
+		in.URL = firstNonEmpty(trim(in.SourceURL), trim(in.URL))
+		in.SourceURL = firstNonEmpty(trim(in.SourceURL), in.URL)
+		in.MediaType = firstNonEmpty(strings.ToLower(trim(in.MediaType)), "video")
+		kind = "link"
 	}
 	if kind == "image" || kind == "video" {
 		in.ExternalID = ingest.ClipMediaID(in)
@@ -590,8 +604,64 @@ func (s *LibraryStore) insertExternalClipTextOrLink(ctx context.Context, in mode
 		if pageURL == "" {
 			return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorInvalidInput, "链接条目缺少 url")
 		}
+		posterURL := ""
+		if rawPoster := trim(in.PosterURL); rawPoster != "" {
+			if normalized, pErr := ingest.NormalizeExternalHTTPURL(rawPoster); pErr == nil {
+				posterURL = normalized
+			}
+		}
+		mediaType := strings.ToLower(trim(in.MediaType))
+		in.Kind, in.URL, in.SourceURL = "link", pageURL, urlColumn
+		externalID := ""
+		if in.Destination == "collection" {
+			externalID = ingest.ClipLinkExternalID(in)
+			if externalID != "" {
+				existingID, lookupErr := s.ReuseBrowserClip(ctx, in)
+				if lookupErr != nil {
+					return model.AssetItem{}, lookupErr
+				}
+				if existingID != "" {
+					existing, found := s.ItemByID(existingID)
+					if !found {
+						return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorDatabase, "已存在的收藏链接条目读取失败")
+					}
+					return existing, nil
+				}
+			}
+		}
 		title = firstNonEmpty(ingest.CleanExternalTitle(in.Title), ingest.CleanExternalTitle(pageURL))
-		item = model.AssetItem{Title: title, Kind: model.AssetKindLink, Note: in.Note, SourceURL: urlColumn, OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.38, CreatedAt: now, UpdatedAt: now, ThumbStatus: model.OCRStatusNotApplicable}
+		thumbStatus := model.OCRStatusNotApplicable
+		if posterURL != "" {
+			thumbStatus = model.OCRStatusPending
+		}
+		item = model.AssetItem{Title: title, Kind: model.AssetKindLink, Note: in.Note, SourceURL: urlColumn, OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.38, CreatedAt: now, UpdatedAt: now, ThumbStatus: thumbStatus}
+		item.Tags = ingest.NormalizeExternalTags(in.Tags)
+		if in.Destination == "asset" {
+			item.Space = model.ItemSpaceMount
+		}
+		if in.Destination == "collection" {
+			item.Space = model.ItemSpaceCollection
+		}
+		rec := ingest.ItemRecordFor(item, "", "", title, "", nil, "", urlColumn, body)
+		metaMap := map[string]any{"kind": kind, "url": pageURL, "source_url": sourceURL, "title": title}
+		if posterURL != "" {
+			metaMap["poster_url"] = posterURL
+		}
+		if mediaType != "" {
+			metaMap["media_type"] = mediaType
+		}
+		meta := must(model.EncodeExternalMeta(metaMap))
+		saved, err = s.insertExternalRecordContext(ctx, rec, model.ExternalSourceBrowserClip, externalID, meta)
+		if err != nil && externalID != "" && schema.IsSQLiteUniqueConstraint(err, "items.external_source") {
+			if existingID, lookupErr := s.ReuseBrowserClip(ctx, in); lookupErr == nil && existingID != "" {
+				if existing, found := s.ItemByID(existingID); found {
+					return existing, nil
+				}
+			}
+		}
+		check(err)
+		s.notifyMain(model.NoticeInfo, "已从浏览器收容："+saved.Title)
+		return saved, nil
 	} else {
 		body = trim(in.Body)
 		if body == "" {

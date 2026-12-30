@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>快捷便签</title>
+  <link rel="stylesheet" href="/src/styles/ds/fonts.css">
+  <link rel="stylesheet" href="/src/styles/ds/colors.css">
+  <link rel="stylesheet" href="/src/styles/ds/tokens.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body data-page="mini" class="page-mini">
@@ -11,15 +14,16 @@
     <header class="mini-head">
       <span id="mini-count" class="mini-count">待整理 0 条</span>
       <div class="mini-head-actions">
-        <button id="mini-add" type="button" class="qn-btn-subtle">清空新建</button>
+        <button id="mini-add" type="button" class="qn-btn-subtle">新建</button>
         <button id="mini-board-link" type="button" class="qn-btn-primary">打开便签板</button>
       </div>
     </header>
-    <textarea id="mini-input" rows="3" placeholder="随手记一条…（500ms 自动保存）" aria-label="随手记一条"></textarea>
+    <textarea id="mini-input" rows="4" placeholder="随手记一条…" aria-label="随手记一条"></textarea>
+    <p id="mini-status" class="status" role="status">停笔后自动保存</p>
     <ul id="mini-list" class="mini-list"></ul>
-    <p id="mini-status" class="status" role="status"></p>
   </main>
   <script src="/__host/sdk.js"></script>
+  <script src="/pond.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

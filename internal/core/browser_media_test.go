@@ -241,3 +241,47 @@ func TestExplicitBrowserClipRejectsEmptyMediaURL(t *testing.T) {
 		t.Fatal("必须拒绝空地址借用另一归属的媒体标识")
 	}
 }
+
+func TestCollectionVideoSavesCoverLinkWithoutMediaFileAndDedups(t *testing.T) {
+	s := m5OpenHubStore(t)
+	poster := "https://i0.hdslb.com/bfs/archive/demo-cover.jpg"
+	source := "https://www.bilibili.com/video/BV1demo"
+	first, err := s.IngestExternalClipContext(context.Background(), model.ExternalClipInput{
+		Destination: "collection",
+		Kind:        "video",
+		URL:         "https://upos.example.com/blocked.m4s",
+		SourceURL:   source,
+		PosterURL:   poster,
+		Title:       "示例视频",
+		Note:        "视频简介",
+		Tags:        []string{"动效"},
+	})
+	if err != nil {
+		t.Fatalf("收藏视频应落为封面链接卡: %v", err)
+	}
+	if first.Kind != model.AssetKindLink || first.Space != model.ItemSpaceCollection || !s.IsCollectionBoundItem(first) {
+		t.Fatalf("归属或类型错误: %+v", first)
+	}
+	if first.SourceURL != source || first.ExternalPosterURL != poster || !first.HasExternalVideo || first.ThumbStatus != model.OCRStatusPending {
+		t.Fatalf("封面/视频标记/缩略图排队错误: %+v", first)
+	}
+	if first.RelativePath != "" {
+		t.Fatalf("收藏视频不得写入本地媒体文件: %q", first.RelativePath)
+	}
+	second, err := s.IngestExternalClipContext(context.Background(), model.ExternalClipInput{
+		Destination: "collection",
+		Kind:        "link",
+		URL:         source,
+		SourceURL:   source,
+		PosterURL:   poster,
+		MediaType:   "video",
+		Title:       "示例视频",
+		Tags:        []string{"动效", "参考"},
+	})
+	if err != nil {
+		t.Fatalf("重复收藏视频链接应幂等复用: %v", err)
+	}
+	if second.ID != first.ID || strings.Join(second.Tags, ",") != "动效,参考" {
+		t.Fatalf("重复收藏应复用原卡并追加缺失标签: first=%s second=%+v", first.ID, second)
+	}
+}

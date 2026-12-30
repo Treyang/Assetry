@@ -125,6 +125,8 @@ export function extractDomain(rawUrl: string): string {
   const val = normalizePlatformHostInput(rawUrl) || rawUrl
   if (domainCache.size >= 512) domainCache.clear(); domainCache.set(rawUrl, val); return val
 }
+export const isScreenshotItem = (item: Pick<ItemSummaryDTO, 'mountUid'>, mounts: readonly MountDTO[]) =>
+  mounts.some((mount) => mount.kind === 'system_screenshots' && mount.uid === item.mountUid)
 export const isMountWritable = (mount: MountDTO | undefined | null) => Boolean(mount && mount.state === 'online' && mount.capability === 'read_write')
 export const writableAssetMounts = (mounts: readonly MountDTO[]) => mounts.filter((m) => m.kind !== 'system_collections' && isMountWritable(m))
 export const parseTagInput = (raw: string): string[] => [...new Set(raw.split(/[,，\s]+/).map((s) => s.trim().replace(/^#/, '')).filter(Boolean))]

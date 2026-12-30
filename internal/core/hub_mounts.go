@@ -310,6 +310,7 @@ func (s *LibraryStore) SetItemsAssetTierWithLock(itemIDs []string, tier model.As
 		idx := s.findItemIndex(id)
 		guardf(idx < 0, "找不到条目: %s", id)
 		item := s.baseItems[idx]
+		guardf(tier == model.AssetTierAsset && s.IsScreenshotItem(item), "请先将截屏移到普通文件夹再精选")
 		guardf(item.Space == model.ItemSpaceCollection, "收藏夹条目不属于资产或原始资料，请使用「转存为资产」")
 		check(s.checkItemMetadataWritable(item))
 		dbID := itemDBID(item)
@@ -943,6 +944,13 @@ func (s *LibraryStore) InboxMount() (model.Mount, bool) {
 func (s *LibraryStore) CollectionsMount() (model.Mount, bool) {
 	return s.systemMountByKind(model.MountKindSystemCollections)
 }
+
+// IsScreenshotItem 按加载时已归一化的挂载归属判断，不查磁盘，也不依赖名称或标签。
+func (s *LibraryStore) IsScreenshotItem(item model.AssetItem) bool {
+	m := s.mountsByID[item.MountID]
+	return m != nil && m.Kind == model.MountKindSystemScreenshots
+}
+
 func (s *LibraryStore) ScreenshotsMount() (model.Mount, bool) {
 	if m, ok := s.systemMountByKind(model.MountKindSystemScreenshots); ok {
 		return m, true

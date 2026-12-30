@@ -990,6 +990,51 @@ func (a *AppController) prepareLineDragFile(item model.AssetItem) (filePath, pre
 	when(previewPath == "" && item.Kind == model.AssetKindImage, func() { previewPath = filePath })
 	return filePath, previewPath
 }
+func (a *AppController) containsStagedDragPath(paths []string) bool {
+	if a.lineDragTempDir == "" {
+		return false
+	}
+	base := filepath.Clean(a.lineDragTempDir) + string(filepath.Separator)
+	for _, p := range paths {
+		if strings.HasPrefix(filepath.Clean(p), base) {
+			return true
+		}
+	}
+	return false
+}
+func (a *AppController) startVueItemDrag(itemIDs []string, cardW, cardH float32) (bool, error) {
+	if !winAlive(a.vueWin) || a.store == nil || len(itemIDs) == 0 {
+		return false, nil
+	}
+	filePaths := make([]string, 0, len(itemIDs))
+	previewPath := ""
+	for _, id := range itemIDs {
+		item, ok := a.store.ItemByID(id)
+		if !ok {
+			continue
+		}
+		if item.LocalFilePath == "" {
+			item.LocalFilePath = a.store.ItemAbsPath(item)
+		}
+		fp, pp := a.prepareLineDragFile(item)
+		if fp == "" {
+			continue
+		}
+		filePaths = append(filePaths, fp)
+		if previewPath == "" && pp != "" {
+			previewPath = pp
+		}
+	}
+	if len(filePaths) == 0 {
+		return false, nil
+	}
+	a.vueDragActive = true
+	if !beginNativeFilesDrag(a.vueWin, filePaths, previewPath, cardW, cardH, func(uint) { a.vueDragActive = false }) {
+		a.vueDragActive = false
+		return false, nil
+	}
+	return true, nil
+}
 func (a *AppController) startLineNativeDrag(pl TilePlacement, item model.AssetItem) bool {
 	filePath, previewPath := a.prepareLineDragFile(item)
 	if filePath == "" {

@@ -11,9 +11,7 @@
     'image/heic': '.heic', 'image/heif': '.heif', 'image/tiff': '.tiff'
   };
   var LS = {
-    granularity: 'assetry-diary.granularity', calCollapsed: 'assetry-diary.cal.collapsed',
-    statsCollapsed: 'assetry-diary.stats.collapsed', statsView: 'assetry-diary.stats.view',
-    statsScope: 'assetry-diary.stats.scope', sideW: 'assetry-diary.side.width', todoCollapsed: 'assetry-diary.todo.collapsed'
+    statsView: 'assetry-diary.stats.view', statsScope: 'assetry-diary.stats.scope'
   };
   var lsGet = function (k, d) { try { var v = window.localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } };
   var lsSet = function (k, v) { try { window.localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
@@ -30,21 +28,6 @@
   var assetUrl = function (rel) { return API + '/asset?path=' + encodeURIComponent(rel); };
   var isIMEComposing = function (ev) { return Boolean(ev && (ev.isComposing || ev.keyCode === 229)); };
   var errMsg = function (e) { return String((e && e.message) || e); };
-
-  function applyHostPrefs(info) {
-    if (!info || typeof info !== 'object') return;
-    var root = document.documentElement;
-    if (info.theme) {
-      var t = info.theme === 'system' ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : info.theme;
-      root.dataset.theme = t === 'dark' ? 'dark' : 'light';
-    }
-    var sz = Number(info.fontSizePx) || 13, scale = Number(info.fontScale);
-    if (!info.fontSizePx && Number.isFinite(scale) && scale > 0) sz = 13 * scale;
-    root.style.setProperty('--dd-font-size', Math.min(20, Math.max(10, sz)) + 'px');
-    var fam = String(info.fontFamily || '').replace(/"/g, '').trim();
-    var base = 'ui-sans-serif, system-ui, -apple-system, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif';
-    root.style.setProperty('--dd-font-family', fam ? '"' + fam + '", ' + base : base);
-  }
 
   function countChars(body) {
     return String(body || '').split('\n').reduce(function (n, line) {
@@ -201,21 +184,6 @@
     var st = mondayOf(anchor), a = parseDate(st), b = parseDate(addDays(st, 6));
     return a.m + ' 月 ' + a.d + ' 日 – ' + b.m + ' 月 ' + b.d + ' 日';
   }
-  function fitClamp(node) {
-    if (!node || !node.closest) return;
-    var card = node.closest('.dd-ev'), main = node.closest('.dd-ev-main');
-    if (!card || !main) return;
-    var side = card.querySelector('.dd-ev-side'), lh = parseFloat(window.getComputedStyle(node).lineHeight) || 24;
-    var ms = window.getComputedStyle(main), padY = (parseFloat(ms.paddingTop) || 0) + (parseFloat(ms.paddingBottom) || 0), sideH = 0;
-    if (side) {
-      var ss = window.getComputedStyle(side), inner = 0;
-      for (var i = 0; i < side.children.length; i += 1) inner += side.children[i].getBoundingClientRect().height;
-      if (side.children.length > 1) inner += (parseFloat(ss.rowGap) || 0) * (side.children.length - 1);
-      sideH = inner + (parseFloat(ss.paddingTop) || 0) + (parseFloat(ss.paddingBottom) || 0);
-    }
-    var n = String(Math.max(1, Math.floor((Math.max(sideH, lh + padY) - padY) / lh + 0.02)));
-    if (node.style.getPropertyValue('-webkit-line-clamp') !== n) node.style.setProperty('-webkit-line-clamp', n);
-  }
   function growEl(node) { if (node && node.scrollHeight > node.offsetHeight) node.style.height = node.scrollHeight + 'px'; }
   function el(tag, attrs, children) {
     var node = document.createElement(tag);
@@ -265,15 +233,12 @@
   }
 
   var rootEl = document.getElementById('diary-app');
-  var initGran = (function () { var g = lsGet(LS.granularity, 'month'); return g === 'year' || g === 'week' ? g : 'month'; })();
   var state = {
-    granularity: initGran, anchor: null, today: null, range: null, statsRange: null, date: null, body: '',
+    granularity: 'week', anchor: null, today: null, range: null, statsRange: null, date: null, body: '',
     status: { kind: 'idle', text: '' }, error: null, ready: false,
-    calOpen: !lsGet(LS.calCollapsed, false), statsOpen: !lsGet(LS.statsCollapsed, false), statsView: lsGet(LS.statsView, 'bar'),
-    statsScope: (function () { var v = lsGet(LS.statsScope, null); return (v === 'all' || v === 'year' || v === 'month' || v === 'week') ? v : initGran; })(),
-    todoOpen: !lsGet(LS.todoCollapsed, false),
-    sideW: (function () { var v = lsGet(LS.sideW, 268); return typeof v === 'number' && v >= 200 && v <= 720 ? v : 268; })(),
-    dragging: false, cards: [], legacyText: '', rawMode: false, editingCard: null, cardDraft: null,
+    panel: '', statsView: lsGet(LS.statsView, 'bar'),
+    statsScope: (function () { var v = lsGet(LS.statsScope, null); return (v === 'all' || v === 'year' || v === 'month' || v === 'week') ? v : 'week'; })(),
+    cards: [], legacyText: '', rawMode: false, editingCard: null, cardDraft: null,
     tagPop: null, tagPos: null, tagPool: [], cardError: null, weather: '', weatherEdit: false, weatherDraft: '',
     dropCard: null, todoItems: [], todoDraft: '', todoError: null, todoAdding: false, editingTodo: null, editText: '', deferHint: null
   };
@@ -335,10 +300,18 @@
       if (state.date === d) { dirty = true; setStatus('error', '保存失败'); state.error = errMsg(e); showError(); }
     });
   }
+  // 自动保存与切日共用同一写入队列，等待在途写入后再读取下一天。
+  var pendingSave = null;
+  function persist() {
+    if (pendingSave) return pendingSave.then(persist);
+    if (!dirty && !cardDirty) return Promise.resolve();
+    pendingSave = Promise.all([saveRaw(true), saveCards()]).finally(function () { pendingSave = null; });
+    return pendingSave;
+  }
   function scheduleRawSave() {
     dirty = true; setStatus('dirty', '未保存…');
     if (saveTimer !== null) window.clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(function () { saveTimer = null; if (isRawComposing) { rawSaveDeferred = true; return; } saveRaw(true); }, 900);
+    saveTimer = window.setTimeout(function () { saveTimer = null; if (isRawComposing) { rawSaveDeferred = true; return; } persist(); }, 900);
   }
   function saveCards() {
     if (!cardDirty || !state.date) return Promise.resolve();
@@ -358,20 +331,22 @@
   function scheduleCardSave() {
     cardDirty = true; setStatus('dirty', '未保存…');
     if (cardTimer !== null) window.clearTimeout(cardTimer);
-    cardTimer = window.setTimeout(function () { cardTimer = null; if (isCardComposing) { cardSaveDeferred = true; return; } saveCards(); }, 900);
+    cardTimer = window.setTimeout(function () { cardTimer = null; if (isCardComposing) { cardSaveDeferred = true; return; } persist(); }, 900);
   }
   function flush() {
     if (saveTimer !== null) { window.clearTimeout(saveTimer); saveTimer = null; }
     if (cardTimer !== null) { window.clearTimeout(cardTimer); cardTimer = null; }
     cardSaveDeferred = rawSaveDeferred = false;
-    return Promise.all([saveRaw(true), saveCards()]);
+    return persist();
   }
+  var rangeSeq = 0, dateSeq = 0;
   function loadRange(g, a) {
-    return api('/range?granularity=' + g + '&anchor=' + a).then(function (r) { state.range = r; renderSide(false); })
+    var seq = ++rangeSeq;
+    return api('/range?granularity=' + g + '&anchor=' + a).then(function (r) { if (seq !== rangeSeq) return; state.range = r; renderSide(false); })
       .catch(function (e) { state.error = errMsg(e); showError(); });
   }
   function loadStatsRange() {
-    if (!state.ready || !state.anchor || state.statsScope === state.granularity) return Promise.resolve();
+    if (state.panel !== 'stats' || !state.ready || !state.anchor || state.statsScope === state.granularity) return Promise.resolve();
     if (state.statsScope !== 'all') {
       return api('/range?granularity=' + state.statsScope + '&anchor=' + state.anchor).then(function (r) { state.statsRange = r; renderSide(false); }).catch(function () {});
     }
@@ -400,13 +375,18 @@
     return apiJson(path, 'POST', payload).then(function () { return reloadTodo(d); }).catch(function (e) { state.todoError = errMsg(e); renderSide(false); });
   }
   function openDate(d) {
+    var seq = ++dateSeq;
     if (d === state.date) return Promise.resolve();
     return flush().then(function () {
-      state.date = d; state.editingTodo = null; state.todoAdding = false; state.deferHint = null;
-      state.status = { kind: 'idle', text: '' }; state.cardError = null;
-      return api('/entry?date=' + d);
-    }).then(function (r) { applyEntry(r); state.error = null; render(); return reloadTodo(d); })
-      .catch(function (e) { state.error = errMsg(e); render(); });
+      if (seq !== dateSeq || dirty || cardDirty || pendingSave) return;
+      return api('/entry?date=' + d).then(function (r) {
+        if (seq !== dateSeq || dirty || cardDirty || pendingSave) return;
+        state.date = d; state.editingTodo = null; state.todoAdding = false; state.deferHint = null;
+        state.todoItems = []; state.todoError = null;
+        state.status = { kind: 'idle', text: '' }; state.cardError = null;
+        applyEntry(r); state.error = null; render(); return reloadTodo(d);
+      });
+    }).catch(function (e) { state.error = errMsg(e); showError(); });
   }
   function dropEmpty(list, id) {
     var cur = list.find(function (c) { return c.id === id; });
@@ -517,17 +497,6 @@
     if (card && scroller) { var after = card.getBoundingClientRect().top; if (after !== before) scroller.scrollTop += after - before; }
   }
 
-  function renderCardShell(title, sub, open, onToggle, extra, bodyChildren) {
-    return el('section', { className: 'dd-card' }, [
-      el('div', { className: 'dd-card-head', onClick: onToggle }, [
-        el('span', { className: 'dd-card-caret' + (open ? ' is-open' : ''), text: '▸' }),
-        el('span', { className: 'dd-card-title', text: title }),
-        extra ? el('span', { className: 'dd-card-extra', onClick: function (ev) { ev.stopPropagation(); } }, [extra]) : null,
-        sub ? el('span', { className: 'dd-card-sub', text: sub }) : null
-      ]),
-      open ? el('div', { className: 'dd-card-body' }, bodyChildren) : null
-    ]);
-  }
   function renderTrendChart(points, mode, heat) {
     var H = 36;
     if (mode === 'heat' && heat) {
@@ -549,8 +518,8 @@
       var areaD = lineD + ' L' + pts[pts.length - 1].x.toFixed(2) + ' ' + H + ' L' + pts[0].x.toFixed(2) + ' ' + H + ' Z';
       return el('div', { className: 'dd-trend' }, [
         svgEl('svg', { class: 'dd-trend-svg', viewBox: '0 0 100 ' + H, preserveAspectRatio: 'none', 'aria-hidden': 'true' }, [
-          svgEl('path', { d: areaD, fill: 'var(--dsw-alias-state-business-primary)', opacity: 0.12 }),
-          svgEl('path', { d: lineD, fill: 'none', stroke: 'var(--dsw-alias-state-business-primary)', 'stroke-width': 1.6, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'vector-effect': 'non-scaling-stroke' })
+          svgEl('path', { d: areaD, fill: 'var(--ds-accent)', opacity: 0.12 }),
+          svgEl('path', { d: lineD, fill: 'none', stroke: 'var(--ds-accent)', 'stroke-width': 1.6, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'vector-effect': 'non-scaling-stroke' })
         ]), labels
       ]);
     }
@@ -558,7 +527,7 @@
     return el('div', { className: 'dd-trend' }, [
       svgEl('svg', { class: 'dd-trend-svg', viewBox: '0 0 100 ' + H, preserveAspectRatio: 'none', 'aria-hidden': 'true' }, points.map(function (p, i) {
         var v = p.value, hgt = v > 0 ? Math.max(1.2, (v / max) * H) : 0.8;
-        return svgEl('rect', { x: (i * 100) / n + gap / 2, y: H - hgt, width: barW, height: hgt, rx: 0.6, fill: v > 0 ? 'var(--dsw-alias-state-business-primary)' : 'var(--dsw-alias-border-l2)', opacity: v > 0 ? (p.current ? 1 : 0.72) : 0.5 });
+        return svgEl('rect', { x: (i * 100) / n + gap / 2, y: H - hgt, width: barW, height: hgt, rx: 0.6, fill: v > 0 ? 'var(--ds-accent)' : 'var(--ds-border-strong)', opacity: v > 0 ? (p.current ? 1 : 0.72) : 0.5 });
       })), labels
     ]);
   }
@@ -630,7 +599,7 @@
         onBlur: function (ev) {
           if (isRendering) return;
           var box = ev.currentTarget.closest('.dd-ev');
-          if (ev.relatedTarget && box && box.contains(ev.relatedTarget)) return;
+          if (ev.relatedTarget && ((box && box.contains(ev.relatedTarget)) || currentSideEl.contains(ev.relatedTarget))) return;
           commitCard(c.id);
         },
         onKeydown: function (ev) {
@@ -641,8 +610,6 @@
       ta.value = c.content; cardInputEl = ta; viewNodes.push(ta);
     } else if (textParts.length) {
       textParts.forEach(function (p) { viewNodes.push(el('div', { className: 'dd-ev-text', text: p.text })); });
-    } else {
-      viewNodes.push(el('div', { className: 'dd-ev-text' + (imgParts.length ? ' dd-ev-imgph' : ''), text: imgParts.length ? ('（图 ×' + imgParts.length + '）') : '' }));
     }
     imgParts.forEach(function (p) {
       var img = el('img', { className: 'dd-ev-img', src: assetUrl(p.path), alt: '', draggable: 'false', style: p.width ? { width: p.width + 'px' } : null });
@@ -689,17 +656,17 @@
           state.tagPop = null; state.editingCard = c.id; state.cardDraft = !c.content.trim() && !c.tags.length ? c.id : null; render(); focusEditingCard();
         }
       }, [el('div', { className: 'dd-ev-view' }, viewNodes)]),
-      el('div', {
-        className: 'dd-ev-side', title: '选择分类标签',
+      el('button', {
+        type: 'button', className: 'dd-ev-side', 'aria-label': '选择分类标签',
         onClick: function () {
           if (state.tagPop === c.id) { state.tagPop = null; render(); return; }
           if (state.editingCard !== null && state.editingCard !== c.id) { state.cards = dropEmpty(state.cards, state.editingCard); state.editingCard = state.cardDraft = null; scheduleCardSave(); }
           var r = article.getBoundingClientRect(), w = 232, hgt = 150;
           var top = r.top + hgt > window.innerHeight - 12 ? Math.max(12, window.innerHeight - hgt - 12) : r.top;
-          state.tagPos = { top: top, left: Math.max(12, Math.min(window.innerWidth - w - 12, r.right - w - 46)) };
+          state.tagPos = { top: top, left: Math.max(12, Math.min(window.innerWidth - w - 12, r.left + 12)) };
           state.tagPop = c.id; render();
         }
-      }, c.tags.length ? c.tags.map(function (t) { return el('span', { className: 'dd-ev-tag', text: t }); }) : [el('span', { className: 'dd-ev-add', text: '#' })]),
+      }, c.tags.length ? c.tags.map(function (t) { return el('span', { className: 'dd-ev-tag', text: '# ' + t }); }) : [el('span', { className: 'dd-ev-add', text: '#' })]),
       state.tagPop === c.id ? renderTagPop(c) : null
     ]);
     return article;
@@ -717,7 +684,7 @@
         return el('button', {
           type: 'button', className: 'dd-ycell' + (m === p.m ? ' is-current' : ''),
           title: p.y + ' 年 ' + m + ' 月 · ' + ms.cnt + ' 天 · ' + fmtNum(ms.sum) + ' 字',
-          onClick: function () { var next = dateStr(p.y, m, 1); state.anchor = next; state.granularity = 'month'; lsSet(LS.granularity, 'month'); loadRange('month', next).then(loadStatsRange); }
+          onClick: function () { var next = dateStr(p.y, m, 1); state.anchor = next; state.granularity = 'month'; loadRange('month', next).then(loadStatsRange); }
         }, [el('span', { className: 'dd-ymonth', text: m + ' 月' }), el('span', { className: 'dd-ymeta', text: ms.cnt + ' 天 · ' + fmtNum(ms.sum) + ' 字' }), el('span', { className: 'dd-ybar' }, [el('i', { style: { width: Math.max(2, pct) + '%' } })])]);
       }));
     } else if (state.granularity === 'week') {
@@ -726,8 +693,8 @@
         var ds = addDays(startW, idx), rec = days[ds];
         return el('button', {
           type: 'button', className: 'dd-wcell' + (ds === state.date ? ' is-selected' : '') + (ds === state.today ? ' is-today' : ''),
-          title: ds + (rec ? ' · ' + rec.chars + ' 字' : ''), onClick: pickDay(ds)
-        }, [el('span', { className: 'dd-wday', text: WEEK_SHORT[idx] }), el('span', { className: 'dd-wnum', text: String(parseDate(ds).d) }), el('span', { className: 'dd-wchars', text: rec ? String(rec.chars) : '—' })]);
+          'aria-pressed': String(ds === state.date), 'aria-label': ds + (rec ? ' · ' + rec.chars + ' 字' : ''), onClick: pickDay(ds)
+        }, [el('span', { className: 'dd-wday', text: ds === state.today ? '今天' : WEEK_SHORT[idx] }), el('span', { className: 'dd-wnum', text: String(parseDate(ds).d) }), rec ? el('span', { className: 'dd-dot' }) : null]);
       }));
     } else {
       var gCells = Array.from({ length: firstWeekdayOffset(p.y, p.m) }, function () { return el('button', { type: 'button', className: 'dd-cell is-empty', disabled: true }); });
@@ -747,106 +714,122 @@
     };
     var seg = function (pairs, active, onPick, titleSuffix) {
       return el('div', { className: 'dd-seg' }, pairs.map(function (pair) {
-        return el('button', { type: 'button', className: active === pair[0] ? 'on' : '', title: titleSuffix ? pair[1] + titleSuffix : null, text: pair[1], onClick: function () { onPick(pair[0]); } });
+        return el('button', { type: 'button', className: active === pair[0] ? 'on' : '', 'aria-pressed': String(active === pair[0]), title: titleSuffix ? pair[1] + titleSuffix : null, text: pair[1], onClick: function () { onPick(pair[0]); } });
       }));
     };
-    var calCard = renderCardShell('日记日历', stats.days + ' 天', state.calOpen,
-      function () { state.calOpen = !state.calOpen; lsSet(LS.calCollapsed, !state.calOpen); renderSide(true); }, null, [
+    function togglePanel(name, label) {
+      return el('button', {
+        type: 'button', className: 'dd-toggle-' + name, text: label, 'aria-expanded': String(state.panel === name),
+        onClick: function () {
+          state.panel = state.panel === name ? '' : name;
+          renderSide(true);
+          if (state.panel === 'stats') loadStatsRange();
+        }
+      });
+    }
+    var done = state.todoItems.filter(function (item) { return item.completed; }).length;
+    var toolbar = el('div', { className: 'dd-calendar-tools' }, [
         seg([['year', '年'], ['month', '月'], ['week', '周']], state.granularity, function (g) {
           if (state.granularity === g) return;
-          state.granularity = g; lsSet(LS.granularity, g); loadRange(g, state.anchor).then(loadStatsRange);
+          state.granularity = g; loadRange(g, state.anchor).then(loadStatsRange);
         }),
         el('div', { className: 'dd-period' }, [
-          el('button', { type: 'button', className: 'dd-navbtn', text: '‹', title: '上一段', onClick: function () { shiftPeriod(-1); } }),
+          el('button', { type: 'button', className: 'dd-navbtn', text: '‹', 'aria-label': '上一段', 'data-tooltip': '上一段', onClick: function () { shiftPeriod(-1); } }),
           el('span', { className: 'dd-period-label', text: periodLabel(state.granularity, state.anchor) }),
-          el('button', { type: 'button', className: 'dd-navbtn', text: '›', title: '下一段', onClick: function () { shiftPeriod(1); } }),
+          el('button', { type: 'button', className: 'dd-navbtn', text: '›', 'aria-label': '下一段', 'data-tooltip': '下一段', onClick: function () { shiftPeriod(1); } }),
           el('button', { type: 'button', className: 'dd-today-btn', text: '今天', title: '回到今天', onClick: function () {
             if (!state.today) return; state.anchor = state.today; loadRange(state.granularity, state.today).then(loadStatsRange); openDate(state.today);
           } })
-        ]), calBody
-      ]);
-    var scoped = state.statsScope === state.granularity ? state.range : state.statsRange;
-    var scopedDays = (scoped && scoped.days) || {}, scopedStats = (scoped && scoped.stats) || { days: 0, chars: 0, avg: 0, streak: 0, best: null };
-    var points = state.statsScope === 'all' ? trendPointsAll(scopedDays) : trendPoints(state.statsScope, state.anchor, scopedDays);
-    var statTile = function (k, v, unit) { return el('div', { className: 'dd-stat' }, [el('div', { className: 'dd-stat-k', text: k }), el('div', { className: 'dd-stat-v' }, unit ? [v, el('small', { text: unit })] : [v])]); };
-    var statsCard = renderCardShell('统计', fmtNum(scopedStats.chars) + ' 字', state.statsOpen,
-      function () { state.statsOpen = !state.statsOpen; lsSet(LS.statsCollapsed, !state.statsOpen); renderSide(true); },
-      el('span', { className: 'dd-viewseg' }, [['bar', '柱状'], ['line', '折线'], ['heat', '热力']].map(function (pair) {
-        return el('button', {
-          type: 'button', className: 'dd-viewbtn' + (state.statsView === pair[0] ? ' on' : ''), title: pair[1] + '视图',
-          'aria-pressed': String(state.statsView === pair[0]), onClick: function () { state.statsView = pair[0]; lsSet(LS.statsView, pair[0]); renderSide(true); }
-        }, [viewIcon(pair[0])]);
-      })), [
-        el('div', { className: 'dd-scopebar' }, [seg([['all', '全部'], ['year', '年'], ['month', '月'], ['week', '周']], state.statsScope, function (sc) {
-          state.statsScope = sc; lsSet(LS.statsScope, sc); renderSide(true); loadStatsRange();
-        }, '口径')]),
-        el('div', { className: 'dd-stats' }, [
-          statTile('写了', String(scopedStats.days), '天'), statTile('总字数', fmtNum(scopedStats.chars)),
-          statTile('日均', fmtNum(scopedStats.avg)), statTile('最长连续', String(scopedStats.streak), '天')
         ]),
-        (points.some(function (pt) { return pt.value > 0; }) || state.statsView === 'heat')
-          ? renderTrendChart(points, state.statsView, state.statsView === 'heat' ? heatGrid(state.statsScope, state.anchor, scopedDays) : null)
-          : el('div', { className: 'dd-trend-empty', text: '这段还没有内容' })
+        togglePanel('todo', '待办' + (state.todoItems.length ? ' ' + done + '/' + state.todoItems.length : '')),
+        togglePanel('stats', '统计')
       ]);
-    var todoRows = [], todoDraftInput = null, todoEditInput = null;
-    if (state.todoAdding) {
-      todoDraftInput = el('input', {
-        className: 'dd-todo-edit', placeholder: '写点什么…', spellcheck: 'false',
-        onInput: function (ev) { state.todoDraft = ev.target.value; },
-        onBlur: function () {
-          if (isRendering) return;
-          var text = state.todoDraft.trim(); state.todoAdding = false; state.todoDraft = '';
-          if (text && state.date) todoPost('/todo', { date: state.date, text: text }, state.date); else renderSide(false);
-        },
-        onKeydown: function (ev) {
-          if (isIMEComposing(ev)) return;
-          if (ev.key === 'Enter') { ev.preventDefault(); ev.currentTarget.blur(); }
-          else if (ev.key === 'Escape') { ev.preventDefault(); state.todoAdding = false; state.todoDraft = ''; renderSide(true); }
-        }
-      });
-      todoDraftInput.value = state.todoDraft;
-      todoRows.push(el('div', { className: 'dd-todo-row is-draft' }, [el('span', { className: 'dd-todo-radio' }), todoDraftInput]));
+    var calCard = el('section', { className: 'dd-calendar' }, [toolbar, calBody]);
+    var statsCard = null;
+    if (state.panel === 'stats') {
+      var scoped = state.statsScope === state.granularity ? state.range : state.statsRange;
+      var scopedDays = (scoped && scoped.days) || {}, scopedStats = (scoped && scoped.stats) || { days: 0, chars: 0, avg: 0, streak: 0, best: null };
+      var points = state.statsScope === 'all' ? trendPointsAll(scopedDays) : trendPoints(state.statsScope, state.anchor, scopedDays);
+      var statTile = function (k, v, unit) { return el('div', { className: 'dd-stat' }, [el('div', { className: 'dd-stat-k', text: k }), el('div', { className: 'dd-stat-v' }, unit ? [v, el('small', { text: unit })] : [v])]); };
+      statsCard = el('section', { className: 'dd-panel' }, [
+        el('span', { className: 'dd-viewseg' }, [['bar', '柱状'], ['line', '折线'], ['heat', '热力']].map(function (pair) {
+          return el('button', {
+            type: 'button', className: 'dd-viewbtn' + (state.statsView === pair[0] ? ' on' : ''), 'aria-label': pair[1] + '视图', 'data-tooltip': pair[1] + '视图',
+            'aria-pressed': String(state.statsView === pair[0]), onClick: function () { state.statsView = pair[0]; lsSet(LS.statsView, pair[0]); renderSide(true); }
+          }, [viewIcon(pair[0])]);
+        })),
+          el('div', { className: 'dd-scopebar' }, [seg([['all', '全部'], ['year', '年'], ['month', '月'], ['week', '周']], state.statsScope, function (sc) {
+            state.statsScope = sc; lsSet(LS.statsScope, sc); renderSide(true); loadStatsRange();
+          }, '口径')]),
+          el('div', { className: 'dd-stats' }, [
+            statTile('写了', String(scopedStats.days), '天'), statTile('总字数', fmtNum(scopedStats.chars)),
+            statTile('日均', fmtNum(scopedStats.avg)), statTile('最长连续', String(scopedStats.streak), '天')
+          ]),
+          (points.some(function (pt) { return pt.value > 0; }) || state.statsView === 'heat')
+            ? renderTrendChart(points, state.statsView, state.statsView === 'heat' ? heatGrid(state.statsScope, state.anchor, scopedDays) : null)
+            : el('div', { className: 'dd-trend-empty', text: '这段还没有内容' })
+        ]);
     }
-    state.todoItems.forEach(function (it, i) {
-      var isEdit = state.editingTodo === i, canDefer = !it.completed && !isEdit && state.date && state.today && state.date < state.today;
-      var rowContent;
-      if (isEdit) {
-        todoEditInput = el('input', {
-          className: 'dd-todo-edit', spellcheck: 'false',
-          onInput: function (ev) { state.editText = ev.target.value; },
+    var todoCard = null, todoRows = [], todoDraftInput = null, todoEditInput = null;
+    if (state.panel === 'todo') {
+      if (state.todoAdding) {
+        todoDraftInput = el('input', {
+          className: 'dd-todo-edit', placeholder: '写点什么…', spellcheck: 'false',
+          onInput: function (ev) { state.todoDraft = ev.target.value; },
           onBlur: function () {
             if (isRendering) return;
-            var text = state.editText.trim(); state.editingTodo = null;
-            if (text === it.text) { renderSide(false); return; }
-            todoPost(text ? '/todo/update' : '/todo/delete', text ? { date: state.date, index: i, text: text } : { date: state.date, index: i }, state.date);
+            var text = state.todoDraft.trim(); state.todoAdding = false; state.todoDraft = '';
+            if (text && state.date) todoPost('/todo', { date: state.date, text: text }, state.date); else renderSide(false);
           },
           onKeydown: function (ev) {
             if (isIMEComposing(ev)) return;
             if (ev.key === 'Enter') { ev.preventDefault(); ev.currentTarget.blur(); }
-            else if (ev.key === 'Escape') { ev.preventDefault(); state.editingTodo = null; renderSide(true); }
-            else if (ev.key === 'Backspace' && state.editText === '') { ev.preventDefault(); state.editingTodo = null; todoPost('/todo/delete', { date: state.date, index: i }, state.date); }
+            else if (ev.key === 'Escape') { ev.preventDefault(); state.todoAdding = false; state.todoDraft = ''; renderSide(true); }
           }
         });
-        todoEditInput.value = state.editText; rowContent = todoEditInput;
-      } else rowContent = el('span', { className: 'dd-todo-text', text: it.text });
-      todoRows.push(el('div', {
-        className: 'dd-todo-row' + (it.completed ? ' is-done' : ''),
-        onClick: isEdit ? null : function () { state.todoAdding = false; state.editingTodo = i; state.editText = it.text; renderSide(true); }
-      }, [
-        el('span', { className: 'dd-todo-radio', title: it.completed ? '标记为未完成' : '标记为已完成', onClick: function (ev) { ev.stopPropagation(); if (!isEdit && state.date) todoPost('/todo/toggle', { date: state.date, index: i }, state.date); } }),
-        rowContent,
-        canDefer ? el('button', { type: 'button', className: 'dd-todo-defer', title: '推迟到今天（' + state.today + '）：复制到今天的清单', 'aria-label': '推迟到今天', onClick: function (ev) { ev.stopPropagation(); deferTodo(i); } }, [deferIcon()]) : null
-      ]));
-    });
-    var todoCard = renderCardShell('待办', '', state.todoOpen,
-      function () { state.todoOpen = !state.todoOpen; lsSet(LS.todoCollapsed, !state.todoOpen); renderSide(true); },
-      el('button', { type: 'button', className: 'dd-todo-add', text: '＋', title: '添加待办', onClick: function () { state.todoOpen = true; state.editingTodo = null; state.todoAdding = true; renderSide(true); } }), [
-        state.todoError ? el('div', { className: 'dd-todo-err', text: '待办加载失败：' + state.todoError }) : null,
-        (!state.todoItems.length && !state.todoAdding) ? el('div', { className: 'dd-todo-empty', text: state.date ? '这一天还没有待办' : '先选一个日期' }) : null,
-        el('div', { className: 'dd-todo-list' }, todoRows),
-        state.deferHint ? el('div', { className: 'dd-todo-hint' + (state.deferHint.err ? ' is-err' : ''), text: state.deferHint.text }) : null
-      ]);
-    return { sideEl: el('aside', { className: 'dd-side', style: { flexBasis: state.sideW + 'px' } }, [calCard, statsCard, todoCard]), todoDraftInput: todoDraftInput, todoEditInput: todoEditInput };
+        todoDraftInput.value = state.todoDraft;
+        todoRows.push(el('div', { className: 'dd-todo-row is-draft' }, [el('span', { className: 'dd-todo-radio' }), todoDraftInput]));
+      }
+      state.todoItems.forEach(function (it, i) {
+        var isEdit = state.editingTodo === i, canDefer = !it.completed && !isEdit && state.date && state.today && state.date < state.today;
+        var rowContent;
+        if (isEdit) {
+          todoEditInput = el('input', {
+            className: 'dd-todo-edit', spellcheck: 'false',
+            onInput: function (ev) { state.editText = ev.target.value; },
+            onBlur: function () {
+              if (isRendering) return;
+              var text = state.editText.trim(); state.editingTodo = null;
+              if (text === it.text) { renderSide(false); return; }
+              todoPost(text ? '/todo/update' : '/todo/delete', text ? { date: state.date, index: i, text: text } : { date: state.date, index: i }, state.date);
+            },
+            onKeydown: function (ev) {
+              if (isIMEComposing(ev)) return;
+              if (ev.key === 'Enter') { ev.preventDefault(); ev.currentTarget.blur(); }
+              else if (ev.key === 'Escape') { ev.preventDefault(); state.editingTodo = null; renderSide(true); }
+              else if (ev.key === 'Backspace' && state.editText === '') { ev.preventDefault(); state.editingTodo = null; todoPost('/todo/delete', { date: state.date, index: i }, state.date); }
+            }
+          });
+          todoEditInput.value = state.editText; rowContent = todoEditInput;
+        } else rowContent = el('span', { className: 'dd-todo-text', text: it.text });
+        todoRows.push(el('div', {
+          className: 'dd-todo-row' + (it.completed ? ' is-done' : ''),
+          onClick: isEdit ? null : function () { state.todoAdding = false; state.editingTodo = i; state.editText = it.text; renderSide(true); }
+        }, [
+          el('span', { className: 'dd-todo-radio', title: it.completed ? '标记为未完成' : '标记为已完成', onClick: function (ev) { ev.stopPropagation(); if (!isEdit && state.date) todoPost('/todo/toggle', { date: state.date, index: i }, state.date); } }),
+          rowContent,
+          canDefer ? el('button', { type: 'button', className: 'dd-todo-defer', title: '推迟到今天（' + state.today + '）：复制到今天的清单', 'aria-label': '推迟到今天', onClick: function (ev) { ev.stopPropagation(); deferTodo(i); } }, [deferIcon()]) : null
+        ]));
+      });
+      todoCard = el('section', { className: 'dd-panel' }, [
+          el('button', { type: 'button', className: 'dd-todo-add', text: '＋ 添加待办', onClick: function () { state.editingTodo = null; state.todoAdding = true; renderSide(true); } }),
+          state.todoError ? el('div', { className: 'dd-todo-err', text: '待办加载失败：' + state.todoError }) : null,
+          (!state.todoItems.length && !state.todoAdding) ? el('div', { className: 'dd-todo-empty', text: state.date ? '这一天还没有待办' : '先选一个日期' }) : null,
+          el('div', { className: 'dd-todo-list' }, todoRows),
+          state.deferHint ? el('div', { className: 'dd-todo-hint' + (state.deferHint.err ? ' is-err' : ''), text: state.deferHint.text }) : null
+        ]);
+    }
+    return { sideEl: el('section', { className: 'dd-side' }, [calCard, statsCard, todoCard]), todoDraftInput: todoDraftInput, todoEditInput: todoEditInput };
   }
 
   function renderSide(force) {
@@ -880,7 +863,7 @@
     weatherInputRef = null;
     return el('button', {
       type: 'button', className: 'dd-weather' + (state.weather ? '' : ' is-empty'),
-      title: state.weather ? '点一下改天气（存进这篇的 frontmatter）' : '记录这一天的天气', text: state.weather || '＋ 天气',
+      'aria-label': state.weather ? '修改天气' : '记录天气', text: state.weather || '＋ 天气',
       onClick: function () { if (!state.ready) return; state.weatherDraft = state.weather; state.weatherEdit = true; updateWeatherDOM(true); }
     });
   }
@@ -910,32 +893,14 @@
     }
     var builtSide = buildSideEl(), sideEl = builtSide.sideEl;
     todoDraftEl = builtSide.todoDraftInput; todoEditEl = builtSide.todoEditInput;
-    var splitEl = el('div', {
-      className: 'dd-split' + (state.dragging ? ' is-drag' : ''), title: '拖动调整左右栏宽度（双击复位）',
-      onDblclick: function () { state.sideW = 268; lsSet(LS.sideW, 268); renderSide(false); },
-      onMousedown: function (ev) {
-        ev.preventDefault();
-        var startX = ev.clientX, startW = state.sideW, hostW = rootEl.clientWidth || window.innerWidth || 1000;
-        state.dragging = true; splitEl.classList.add('is-drag'); document.body.style.cursor = 'col-resize'; document.body.style.userSelect = 'none';
-        var move = function (e) {
-          var w = Math.max(200, Math.min(Math.max(200, Math.min(720, hostW - 320)), startW + (e.clientX - startX)));
-          state.sideW = w; if (currentSideEl) currentSideEl.style.flexBasis = w + 'px';
-        };
-        var up = function () {
-          ['mousemove', 'mouseup', 'blur'].forEach(function (t, i) { window.removeEventListener(t, i ? up : move); });
-          document.body.style.cursor = ''; document.body.style.userSelect = ''; state.dragging = false; splitEl.classList.remove('is-drag'); lsSet(LS.sideW, state.sideW);
-        };
-        window.addEventListener('mousemove', move); window.addEventListener('mouseup', up); window.addEventListener('blur', up);
-      }
-    });
     statusNode = el('span', { className: 'dd-status' }); updateStatusDOM();
     weatherSlotEl = el('span', { className: 'dd-weather-slot' }, [buildWeatherNode()]);
     var headEl = el('div', { className: 'dd-editor-head' }, [
-      el('span', { className: 'dd-title' }, [state.date || '—', el('small', { text: state.date ? weekdayOf(state.date) : '' })]),
+      el('span', { className: 'dd-title' }, [state.date ? state.date.replace(/^(\d+)-0?(\d+)-0?(\d+)$/, '$1 年 $2 月 $3 日') : '—', el('small', { text: state.date ? weekdayOf(state.date) : '' })]),
       state.rawMode ? el('button', {
         type: 'button', className: 'dd-rawbtn', text: '返回卡片',
         onClick: function () {
-          flush().then(function () { return state.date && api('/entry?date=' + state.date).then(function (r) { applyEntry(r); state.error = null; render(); }); })
+          flush().then(function () { if (dirty || cardDirty || pendingSave) return; return state.date && api('/entry?date=' + state.date).then(function (r) { applyEntry(r); state.error = null; render(); }); })
             .catch(function (e) { state.error = errMsg(e); showError(); });
         }
       }) : null,
@@ -973,6 +938,7 @@
       }
       state.cards.forEach(function (c) { cardsNodes.push(renderCardItem(c)); });
       if (!state.cards.length) cardsNodes.push(el('div', { className: 'dd-cards-empty' }, [el('b', { text: '这一天还没有记录' }), el('span', { text: '点这块空白处，直接开始写第一条' })]));
+      else if (!state.editingCard) cardsNodes.push(el('button', { type: 'button', className: 'dd-write', text: '写下下一条…' }));
       var cardsWrap = el('div', {
         className: 'dd-cards' + (state.dropCard === '__blank' ? ' is-drop' : ''),
         onScroll: function () { if (state.tagPop !== null) { state.tagPop = null; render(); } },
@@ -1005,16 +971,15 @@
         if (state.rawMode) { state.error = '请返回卡片视图后再拖入图片'; showError(); return; }
         uploadImages(addCard(), files, true);
       }
-    }, [headEl, errorNode, contentArea, meterNode]);
+    }, [errorNode, contentArea, meterNode]);
     isRendering = true;
     try {
-      rootEl.textContent = ''; rootEl.appendChild(sideEl); rootEl.appendChild(splitEl);
+      rootEl.textContent = ''; rootEl.appendChild(headEl); rootEl.appendChild(sideEl);
       rootEl.appendChild(el('main', { className: 'dd-editor' }, [mainCard])); currentSideEl = sideEl;
     } finally { isRendering = false; }
     var nextCardsEl = rootEl.querySelector('.dd-cards'), nextSideEl = rootEl.querySelector('.dd-side');
     if (nextCardsEl && prevScroll.cards) nextCardsEl.scrollTop = prevScroll.cards;
     if (nextSideEl && prevScroll.side) nextSideEl.scrollTop = prevScroll.side;
-    Array.prototype.forEach.call(rootEl.querySelectorAll('.dd-ev-text'), fitClamp);
     if (activeFocus) {
       var target = activeFocus.kind === 'card' ? cardInputEl : activeFocus.kind === 'raw' ? rawInputEl : null;
       if (target && target !== document.activeElement) {
@@ -1039,9 +1004,8 @@
   window.addEventListener('pagehide', flush); window.addEventListener('beforeunload', flush);
 
   if (window.assetry && window.assetry.on) {
-    window.assetry.on('theme', applyHostPrefs); window.assetry.on('context', applyHostPrefs); window.assetry.on('diary.drop-assets', handleHostDropAssets);
+    window.assetry.on('diary.drop-assets', handleHostDropAssets);
   }
-  if (window.assetry && window.assetry.host && window.assetry.host.info) window.assetry.host.info().then(applyHostPrefs).catch(function () {});
 
   api('/meta').then(function (meta) {
     state.today = state.anchor = state.date = meta.today;

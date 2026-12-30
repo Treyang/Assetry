@@ -2,7 +2,9 @@ package facade
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -115,5 +117,108 @@ func TestCollectionsIsolatedFromSidebarCountsAndRecommendations(t *testing.T) {
 	}
 	if groupContainsID(rediscovered, post.ID) || groupContainsID(rediscovered, note.ID) || len(collectionMediaLeaks(t, rediscovered)) > 0 {
 		t.Fatalf("重发现列表不应包含收藏夹内容: %+v", groupCoverIDs(rediscovered))
+	}
+}
+
+// 同名、同标签文件分属普通目录和截屏目录，只有归属决定可见性。
+func TestScreenshotsExclusiveToMount(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	shots, ok := f.store.ScreenshotsMount()
+	if !ok {
+		t.Fatal("缺少截屏目录")
+	}
+	inbox, _ := f.store.InboxMount()
+	register := func(m model.Mount, name string, tags ...string) model.AssetItem {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(m.RootPath, name), samplePNG, 0600); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := f.store.RegisterMountFiles(m.UID, []string{name}, tags)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("登记失败 %v %v", rows, err)
+		}
+		return rows[0]
+	}
+	normal := register(inbox, "隔离样张.png", "截图")
+	before, err := f.svc.GetBootstrap(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shot := register(shots, "隔离样张.png", "截图", "截屏独有")
+	plain := register(shots, "无标签样张.png")
+	after, err := f.svc.GetBootstrap(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Counts != after.Counts || !reflect.DeepEqual(before.Tags, after.Tags) {
+		t.Errorf("截屏影响全库计数或标签 %v -> %v", before.Counts, after.Counts)
+	}
+	count := -1
+	for _, m := range after.Mounts {
+		if m.UID == shots.UID {
+			count = m.ItemCount
+		}
+	}
+	if count != 2 {
+		t.Errorf("截屏目录计数 %d", count)
+	}
+	for _, req := range []SearchRequest{{Scope: "all"}, {Scope: "untagged"}, {Query: "隔离样张"}, {Tags: []string{"截图"}}, {Scope: "mount", MountUID: shots.UID, ScopePinned: true, Query: "隔离样张"}, {Scope: "mount", MountUID: shots.UID, ScopePinned: true}} {
+		req.Limit = 100
+		res, err := f.svc.Search(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		local := req.Scope == "mount"
+		if groupContainsID(res.Groups, shot.ID) != local || groupContainsID(res.Groups, plain.ID) != (local && req.Query == "") || groupContainsID(res.Groups, normal.ID) != (!local && req.Scope != "untagged") {
+			t.Errorf("范围 %+v 混入条目 %v", req, groupCoverIDs(res.Groups))
+		}
+		if req.Query != "" && res.Total != 1 {
+			t.Errorf("命中总数 %d", res.Total)
+		}
+	}
+	if _, err := f.store.CurateAsset(shot.ID, "", "", ""); err == nil {
+		t.Error("截屏不能直接上树")
+	}
+	for _, item := range []model.AssetItem{normal, shot} {
+		if err := f.store.SetItemEmbedding(item.ID, core.EmbeddingSpaceText, core.SwiftTextEmbeddingModelKey, []float32{1, 0, 0}, "seed-"+item.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results, err := f.svc.GetSimilarItems(ctx, SimilarItemsRequest{ItemID: normal.ID, Space: "text", Limit: 10})
+	if err != nil || groupContainsID(results, shot.ID) {
+		t.Errorf("相似推荐混入截屏 %v %v", groupCoverIDs(results), err)
+	}
+	hybrid, err := f.svc.searchHybrid(ctx, SearchRequest{Query: "隔离样张"}, []float32{1, 0, 0}, core.SwiftTextEmbeddingModelKey)
+	if err != nil || hybrid.Total != 1 || !groupContainsID(hybrid.Groups, normal.ID) {
+		t.Errorf("混合检索未隔离 %v %v", groupCoverIDs(hybrid.Groups), err)
+	}
+	// 只有一个名额，范围外的高分结果不能挤掉范围内的低分结果。
+	other := register(inbox, "另一张.png", "普通独有")
+	for _, item := range []model.AssetItem{plain, register(shots, "第三张.png"), other} {
+		vec := []float32{1, 0, 0}
+		if item.ID == other.ID {
+			vec = []float32{0.8, 0.6, 0}
+		}
+		if err := f.store.SetItemEmbedding(item.ID, core.EmbeddingSpaceText, core.SwiftTextEmbeddingModelKey, vec, "seed-"+item.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results, err = f.svc.GetSimilarItems(ctx, SimilarItemsRequest{ItemID: normal.ID, Space: "text", Limit: 1})
+	if err != nil || len(results) != 1 || !groupContainsID(results, other.ID) {
+		t.Errorf("截屏挤掉普通推荐 %v %v", groupCoverIDs(results), err)
+	}
+	hybrid, err = f.svc.searchHybrid(ctx, SearchRequest{Query: "语义召回", Tags: []string{"普通独有"}}, []float32{1, 0, 0}, core.SwiftTextEmbeddingModelKey)
+	if err != nil || hybrid.Total != 1 || !groupContainsID(hybrid.Groups, other.ID) {
+		t.Errorf("范围外结果挤掉语义命中 %v %v", groupCoverIDs(hybrid.Groups), err)
+	}
+	hybrid, err = f.svc.searchHybrid(ctx, SearchRequest{Scope: "mount", MountUID: shots.UID, ScopePinned: true, Query: "语义召回", Tags: []string{"截屏独有"}}, []float32{0.8, 0.6, 0}, core.SwiftTextEmbeddingModelKey)
+	if err != nil || hybrid.Total != 1 || !groupContainsID(hybrid.Groups, shot.ID) {
+		t.Errorf("截屏目录内未召回截屏 %v %v", groupCoverIDs(hybrid.Groups), err)
+	}
+	ageItemsAsRediscoverCandidates(t, f, normal.UID, shot.UID)
+	groups, err := f.svc.GetRediscover(ctx, 50)
+	if err != nil || groupContainsID(groups, shot.ID) || !groupContainsID(groups, normal.ID) {
+		t.Errorf("重温未隔离 %v %v", groupCoverIDs(groups), err)
 	}
 }

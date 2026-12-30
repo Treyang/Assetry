@@ -78,7 +78,7 @@ async function submitCommit() {
         </div>
       </div>
       <p v-if="activeVersion.note" class="version-note">{{ activeVersion.note }}</p>
-      <img v-if="activeVersion.contentKind === 'image' && activeVersion.mediaUrl" :src="activeVersion.mediaUrl" :alt="`V${activeVersion.versionNum} 图像快照`" class="version-img" decoding="async" />
+      <img v-if="activeVersion.contentKind === 'image' && activeVersion.mediaUrl" :src="activeVersion.mediaUrl" :alt="`V${activeVersion.versionNum} 图像快照`" class="version-img" decoding="async" draggable="false" />
       <pre v-else-if="previewText" class="version-text scroller">{{ previewText }}</pre>
     </div>
     <form v-if="commitOpen && !isReadOnly" class="commit-form" @submit.prevent="submitCommit">

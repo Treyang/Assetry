@@ -822,3 +822,69 @@ test('真实识别函数保留单图容器说明，临时视频不降级为纯�
   sandbox.location.href += '/changed';
   assert.match(read().error, /已切换/);
 });
+
+test('平台视频页允许提取封面且收藏夹不下载视频，只保存封面与网页原链接', async () => {
+  const bg = loadBackground();
+  const source = 'https://www.bilibili.com/video/BV1demo/';
+  const poster = 'https://i0.hdslb.com/bfs/archive/demo-cover.jpg';
+  bg.sandbox.location = { href: source };
+  const meta = new Map([
+    ['og:title', { content: '示例视频' }],
+    ['og:image', { content: poster }],
+    ['og:description', { content: '视频简介' }],
+  ]);
+  const videoEl = {
+    localName: 'video',
+    currentSrc: 'blob:https://www.bilibili.com/stream-id',
+    title: '示例视频',
+    closest: () => null,
+    getClientRects: () => [1],
+    getAttribute: (name) => name === 'poster' ? poster : null,
+    querySelector: () => null,
+  };
+  const article = {
+    matches: () => true,
+    querySelectorAll: (sel) => sel === 'img,video' ? [videoEl] : [],
+    cloneNode: () => ({ querySelectorAll: () => [], textContent: '视频简介' }),
+  };
+  bg.sandbox.document = {
+    querySelectorAll: (sel) => sel === 'article' ? [article] : [],
+    querySelector: (sel) => meta.get(sel.split('"')[1]),
+  };
+  assert.match(bg.sandbox.readPageContent(source, source, null, false).error, /流媒体/);
+  const extracted = bg.sandbox.readPageContent(source, source, null, true);
+  assert.equal(extracted.items.length, 1);
+  assert.equal(extracted.items[0].kind, 'video');
+  assert.equal(extracted.items[0].mediaUrl, '');
+  assert.equal(extracted.items[0].posterUrl, poster);
+  assert.equal(extracted.items[0].sourceUrl, source);
+  assert.equal(extracted.items[0].note, '视频简介');
+
+  const network = [], submitted = [];
+  bg.sandbox.fetch = async (url) => { network.push(url); throw new Error('收藏视频不应发起视频下载'); };
+  bg.sandbox.bridgeFetch = async (path, { body }) => { submitted.push({ path, body }); return { ok: true, data: { item_id: '9' } }; };
+  const res = await bg.sandbox.clipToAssetry({
+    kind: 'video',
+    mediaUrl: 'https://cdn.example.com/blocked.mp4',
+    posterUrl: poster,
+    sourceUrl: source,
+    title: '示例视频',
+    note: '视频简介',
+    destination: 'collection',
+    tags: ['动效'],
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(network, []);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].path, '/v1/items/clip');
+  assert.equal(submitted[0].body.kind, 'link');
+  assert.equal(submitted[0].body.url, source);
+  assert.equal(submitted[0].body.source_url, source);
+  assert.equal(submitted[0].body.poster_url, poster);
+  assert.equal(submitted[0].body.media_type, 'video');
+  assert.equal(submitted[0].body.destination, 'collection');
+  assert.deepEqual(submitted[0].body.tags, ['动效']);
+
+  assert.equal(bg.sandbox.isPlatformHost('www.bilibili.com', [{ hosts: ['bilibili.com'] }]), true);
+  assert.equal(bg.sandbox.isPlatformHost('example.org', [{ hosts: ['bilibili.com'] }]), false);
+});

@@ -50,19 +50,35 @@ func ExternalErrorf(kind ExternalErrorKind, format string, args ...any) *Externa
 
 type ExternalExistingState struct{ Exists, SoftDeleted bool }
 type ExternalClipInput struct {
-	Destination                                                   string
-	Tags                                                          []string
-	Kind, URL, SourceURL, Title, Note, Body, FileName, ExternalID string
-	ImageBytes                                                    []byte
+	Destination                                                                         string
+	Tags                                                                                []string
+	Kind, URL, SourceURL, Title, Note, Body, FileName, ExternalID, PosterURL, MediaType string
+	ImageBytes                                                                          []byte
 }
 
 // ValidateDestination 保留旧客户端未指定归属时的分流规则。
 func (in ExternalClipInput) ValidateDestination() error {
 	if in.Destination != "" {
 		switch strings.ToLower(strings.TrimSpace(in.Kind)) {
-		case "image", "video":
+		case "image":
 			if u, ok := ParseHTTPURL(strings.TrimSpace(in.URL)); !ok || u.User != nil {
 				return ExternalErrorf(ExternalErrorInvalidInput, "媒体缺少有效的原始地址")
+			}
+		case "video":
+			// 收藏夹不下载视频文件，允许仅带网页原链接与封面地址作为链接卡入库。
+			if in.Destination == "collection" {
+				if u, ok := ParseHTTPURL(strings.TrimSpace(firstNonEmpty(in.SourceURL, in.URL))); !ok || u.User != nil {
+					return ExternalErrorf(ExternalErrorInvalidInput, "视频收藏缺少有效的网页原链接")
+				}
+			} else if u, ok := ParseHTTPURL(strings.TrimSpace(in.URL)); !ok || u.User != nil {
+				return ExternalErrorf(ExternalErrorInvalidInput, "媒体缺少有效的原始地址")
+			}
+		case "link":
+			if in.Destination != "collection" {
+				return ExternalErrorf(ExternalErrorInvalidInput, "内容收集仅支持图片、视频或正文")
+			}
+			if u, ok := ParseHTTPURL(strings.TrimSpace(firstNonEmpty(in.URL, in.SourceURL))); !ok || u.User != nil {
+				return ExternalErrorf(ExternalErrorInvalidInput, "链接收藏缺少有效的网页原链接")
 			}
 		case "note":
 		default:

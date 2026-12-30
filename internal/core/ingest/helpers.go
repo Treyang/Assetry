@@ -185,6 +185,26 @@ func ClipMediaID(in model.ExternalClipInput) string {
 	return id
 }
 
+// ClipLinkExternalID 为平台收藏链接卡（如视频封面书签）生成按平台与原链接隔离的去重标识。
+func ClipLinkExternalID(in model.ExternalClipInput) string {
+	if in.Destination != "collection" {
+		return ""
+	}
+	target := strings.TrimSpace(in.URL)
+	if target == "" {
+		target = strings.TrimSpace(in.SourceURL)
+	}
+	normalized, err := NormalizeExternalHTTPURL(target)
+	if err != nil || normalized == "" {
+		return ""
+	}
+	source := strings.TrimSpace(in.SourceURL)
+	if source == "" {
+		source = normalized
+	}
+	return "collection:" + model.PlatformForURL(source) + ":link:" + normalized
+}
+
 func SanitizeExternalFileName(raw, ext string) string {
 	base := strings.TrimSpace(path.Base(strings.ReplaceAll(raw, "\\", "/")))
 	stem := strings.Trim(FilenameSafeText(strings.TrimSuffix(base, path.Ext(base))), " ._")

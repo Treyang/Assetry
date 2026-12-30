@@ -2,7 +2,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const send = (type, args = {}) => chrome.runtime.sendMessage({ type, ...args });
-  let state, tab, platform, content, pending, x, noticeTimer, tipTimer, lastFeedbackAt = 0;
+  let state, tab, platform, content, pending, x, noticeTimer, tipTimer, lastFeedbackAt = 0, inspectedAsPlatform = false;
   let view = 'content', collecting = false, errorText = '', saving = false;
   const text = (id, value) => { $(id).textContent = value || ''; };
   const show = (id, visible) => { $(id).hidden = !visible; };
@@ -71,14 +71,16 @@
     text('hint', guidance[key] || s.errorMessage || '请刷新连接');
     show('pair', ['unpaired', 'token_invalid'].includes(key));
     if (!$('pair').disabled) text('pair', key === 'token_invalid' ? '重新配对' : '发起配对');
-    platform = (s.platforms || []).find((p) => p.hosts?.some((h) => tab.host === h || tab.host.endsWith('.' + h)));
+    platform = findPlatformForHost(tab.host, s.platforms);
     const label = platform?.label || platform?.id;
     text('title', content?.title || tab.title || tab.host || '当前页面');
     const list = content?.items || [], one = list[0];
+    const assetItems = list.filter((v) => !(v.kind === 'video' && !v.mediaUrl));
     const media = list.filter((v) => v.kind !== 'note');
-    const desc = one?.kind === 'note' ? '正文' : one?.note ? '含作品说明' : '';
-    text('summary', !s.contentClip ? '请更新 assetry 桌面端后再收集' : errorText || (content ? [desc, media.length && (media.length + ' 项媒体')].filter(Boolean).join(' · ') : '正在识别内容…'));
-    show('clip', s.contentClip && list.length);
+    const coverOnly = Boolean(platform) && list.length > 0 && !assetItems.length;
+    const desc = coverOnly ? '视频帖 · 仅存封面与原链接' : one?.kind === 'note' ? '正文' : one?.note ? '含作品说明' : '';
+    text('summary', !s.contentClip ? '请更新 assetry 桌面端后再收集' : errorText || (content ? [desc, !coverOnly && media.length && (media.length + ' 项媒体')].filter(Boolean).join(' · ') : '正在识别内容…'));
+    show('clip', s.contentClip && assetItems.length);
     const sync = platform?.id === 'x' && x?.isBookmarksPage;
     show('platform', platform && !sync);
     show('bookmarks', /^https?:\/\//i.test(platform?.bookmark_url || ''));
@@ -137,7 +139,7 @@
       label.className = 'choice row';
       checkbox.type = 'checkbox'; checkbox.checked = true; checkbox.onchange = updateSelection;
       value.textContent = it.kind === 'note' ? '正文 · ' + it.body.slice(0, 56) :
-        (it.kind === 'video' ? '视频' : '图片') + ' ' + (++counters[it.kind]) + ' · ' + (it.title || it.mediaUrl);
+        (it.kind === 'video' ? (collection ? '视频封面' : '视频') : '图片') + ' ' + (++counters[it.kind]) + ' · ' + (it.title || it.mediaUrl || it.sourceUrl);
       label.append(checkbox, icon(it.kind === 'image' ? 'gallery' : it.kind), value);
       return label;
     }));
@@ -183,14 +185,20 @@
     if (!x && /^(x|twitter)\.com$/.test(tab.host) && /^\/i\/bookmarks(\/|$)/.test(new URL(tab.url).pathname)) x = { isBookmarksPage:true };
     content = null; errorText = '';
     if (!tab.host) errorText = '当前页面不支持收集';
-    else try { content = await inspectContent(tab); }
-    catch (err) { errorText = err.message; }
+    else {
+      inspectedAsPlatform = isPlatformHost(tab.host, state?.lastStatus?.platforms);
+      try { content = await inspectContent(tab, '', { allowVideoCover: inspectedAsPlatform }); }
+      catch (err) { errorText = err.message; }
+    }
   }
   async function refresh() {
     if (view === 'content') await inspect();
     apply(await send('REFRESH_STATUS'));
   }
-  bind('clip', () => content.items.length > 1 ? choose(content.items, false) : save(content.items, false));
+  bind('clip', () => {
+    const assetItems = (content?.items || []).filter((v) => !(v.kind === 'video' && !v.mediaUrl));
+    return assetItems.length > 1 ? choose(assetItems, false) : save(assetItems, false);
+  });
   bind('organize', () => choose(content.items, true));
   bind('save', () => save(candidates.filter((_, i) => $('choices').children[i].querySelector('input').checked), collecting));
   bind('cancel', async () => { await discardPending(); setView('content'); });
@@ -255,11 +263,17 @@
     text('version', 'v' + chrome.runtime.getManifest().version);
     const commands = await chrome.commands.getAll();
     text('shortcut', commands.find((c) => c.name === 'clip-current-page')?.shortcut);
+    const cached = await send('GET_STATE');
+    if (cached?.state) state = cached.state;
     await inspect();
     const key = pendingKey(tab.id);
     pending = (await chrome.storage.session.get(key))[key];
     if (pending && (pending.url !== tab.url || Date.now() - pending.at > 300000)) await discardPending();
     apply(await send('REFRESH_STATUS'));
+    if (view === 'content' && Boolean(platform) !== inspectedAsPlatform) {
+      await inspect();
+      render();
+    }
     if (pending) choose(pending.data.items, false);
     if (state.lastFeedback?.level !== 'success') feedback(state.lastFeedback);
   }

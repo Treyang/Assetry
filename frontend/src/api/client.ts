@@ -108,6 +108,11 @@ export const assetryClient = {
   deleteItems: rpc<[T.DeleteItemsReq], T.DeleteItemsResp>('DeleteItems', '移入废纸篓'),
   undoDelete: rpc<[], T.UndoDeleteResp>('UndoDelete', '撤回删除'),
   openItem: vrpc<[T.OpenItemReq]>('OpenItem', '打开条目'),
+  startItemDrag: async (req: T.StartItemDragReq): Promise<T.StartItemDragResp> => {
+    if (!isDesktopConnected()) return { started: false }
+    try { return await callDesktop<T.StartItemDragResp>('StartItemDrag', '拖出原文件', req) }
+    catch (err) { if (isOptionalIPCUnavailable(err)) return { started: false }; throw err }
+  },
   copyRef: rpc<[T.CopyRefReq], T.CopyRefResp>('CopyRef', '复制引用'),
   retryOCR: vrpc<[string]>('RetryOCR', '重新识别文字'),
   relinkMissingFile: rpc<[string], T.ItemDetailDTO>('RelinkMissingFile', '重新关联原文件'),

@@ -10,8 +10,26 @@ function publicSitePattern(raw) {
   return u.protocol + '//' + u.hostname + '/*';
 }
 
+function isPlatformHost(host, platforms) {
+  const h = String(host || '').toLowerCase().replace(/\.$/, '');
+  if (!h || !Array.isArray(platforms)) return false;
+  return platforms.some((p) => Array.isArray(p?.hosts) && p.hosts.some((d) => {
+    const base = String(d || '').toLowerCase().replace(/\.$/, '');
+    return base && (h === base || h.endsWith('.' + base));
+  }));
+}
+
+function findPlatformForHost(host, platforms) {
+  const h = String(host || '').toLowerCase().replace(/\.$/, '');
+  if (!h || !Array.isArray(platforms)) return null;
+  return platforms.find((p) => Array.isArray(p?.hosts) && p.hosts.some((d) => {
+    const base = String(d || '').toLowerCase().replace(/\.$/, '');
+    return base && (h === base || h.endsWith('.' + base));
+  })) || null;
+}
+
 // 以独立函数注入当前标签页的隔离环境。链接 HTML 只在惰性模板中读取，不挂入页面。
-function readPageContent(expected, source, html) {
+function readPageContent(expected, source, html, allowVideoCover = false) {
   if (location.href !== expected) return { error: '页面已切换，请重新收集' };
   let doc = document;
   if (html !== null) {
@@ -41,20 +59,38 @@ function readPageContent(expected, source, html) {
   if (denied) return { error: '页面需要登录或验证，请打开目标页后再试' };
   const items = [], seen = new Set();
   let unsupported = false;
-  function add(kind, raw, label) {
-    if (/^(blob:|data:video)|\.(m3u8|mpd)([?#]|$)/i.test(raw || '') || (kind === 'video' && !raw)) {
+  const cover = meta('og:image:secure_url') || meta('og:image') || meta('twitter:image');
+  const coverUrl = url(cover);
+  function add(kind, raw, label, posterRaw = '') {
+    const isStreamOrTemp = /^(blob:|data:video)|\.(m3u8|mpd)([?#]|$)/i.test(raw || '');
+    if (kind === 'video' && allowVideoCover) {
+      const posterUrl = url(posterRaw) || coverUrl;
+      const coverKey = 'video-cover:' + (posterUrl || source);
+      if (seen.has(coverKey)) return;
+      seen.add(coverKey);
+    }
+    if (kind === 'video' && (isStreamOrTemp || !raw)) {
+      if (allowVideoCover) {
+        const posterUrl = url(posterRaw) || coverUrl;
+        items.push({ kind: 'video', mediaUrl: '', posterUrl, title: clean(label).slice(0, 160) || title, sourceUrl: source });
+        return;
+      }
       unsupported = true;
       return;
     }
     const mediaUrl = url(raw);
     if (!mediaUrl || seen.has(mediaUrl) || /\.(m3u8|mpd|svg|ico)([?#]|$)/i.test(mediaUrl)) return;
     seen.add(mediaUrl);
-    items.push({ kind, mediaUrl, title: clean(label).slice(0, 160) || new URL(mediaUrl).pathname.split('/').pop() || title, sourceUrl: source });
+    const entry = { kind, mediaUrl, title: clean(label).slice(0, 160) || new URL(mediaUrl).pathname.split('/').pop() || title, sourceUrl: source };
+    if (kind === 'video') {
+      const posterUrl = url(posterRaw) || coverUrl;
+      if (posterUrl) entry.posterUrl = posterUrl;
+    }
+    items.push(entry);
   }
-  const cover = meta('og:image:secure_url') || meta('og:image') || meta('twitter:image');
   const video = meta('og:video:secure_url') || meta('og:video');
-  if (video && (/^video\//.test(meta('og:video:type')) || /\.(mp4|mov|webm|m4v|m3u8|mpd)([?#]|$)/i.test(video))) add('video', video);
-  if (isPin && !items.length && cover && /\.pinimg\.com$/i.test(new URL(url(cover) || source).hostname)) add('image', cover);
+  if (video && (/^video\//.test(meta('og:video:type')) || /\.(mp4|mov|webm|m4v|m3u8|mpd)([?#]|$)/i.test(video))) add('video', video, '', cover);
+  if (isPin && !items.length && cover && /\.pinimg\.com$/i.test(new URL(coverUrl || source).hostname)) add('image', cover);
   if (isPin && !items.length) {
     const image = doc.querySelector('[data-test-id="pin-closeup-image"] img, img[data-test-id="pin-closeup-image"]');
     if (image) add('image', image.currentSrc || image.getAttribute('src'));
@@ -64,7 +100,7 @@ function readPageContent(expected, source, html) {
     for (const el of root.querySelectorAll('img,video')) {
       if (!visible(el) || el.closest('[class*="avatar" i],[class*="logo" i],[role="banner"]')) continue;
       if (el.localName === 'video') {
-        add('video', el.currentSrc || el.getAttribute('src') || el.querySelector('source')?.getAttribute('src'), el.title);
+        add('video', el.currentSrc || el.getAttribute('src') || el.querySelector('source')?.getAttribute('src'), el.title, el.getAttribute?.('poster') || cover);
         continue;
       }
       const w = el.naturalWidth || Number(el.getAttribute('width')), h = el.naturalHeight || Number(el.getAttribute('height'));
@@ -91,7 +127,7 @@ function readPageContent(expected, source, html) {
 }
 
 // 只读取用户点选的目标，不携带站点凭据，不跟随到未授权的其他来源。
-async function inspectContent(tab, target) {
+async function inspectContent(tab, target, options = {}) {
   if (!tab?.id || !isHttpUrl(tab.url)) throw new Error('此页面不支持收集，请切换到普通网页');
   let html = null;
   const source = target || tab.url;
@@ -124,7 +160,8 @@ async function inspectContent(tab, target) {
     }
     html += decoder.decode();
   }
-  const [frame] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readPageContent, args: [tab.url, source, html] });
+  const scriptArgs = options.allowVideoCover ? [tab.url, source, html, true] : [tab.url, source, html];
+  const [frame] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readPageContent, args: scriptArgs });
   const result = frame?.result;
   if (result?.error || !result?.items?.length) throw new Error(result?.error || '未找到可保存的正文、图片或视频，请打开具体作品后重试');
   return result;

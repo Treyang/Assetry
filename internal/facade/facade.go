@@ -21,6 +21,7 @@ import (
 type (
 	SystemHooks struct {
 		OpenHandler                           func(string, string) error
+		StartItemDrag                         func([]string, float32, float32) (bool, error)
 		SaveDialogHandler                     func(string, string) (string, error)
 		ClipboardWriter                       func(string) error
 		ClipboardFileWriter                   func(string, model.AssetKind) error
@@ -426,7 +427,7 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 		items, groups, mounts := st.ReadItemsView(), st.ReadGroupsView(), st.Mounts()
 		counts, mountCounts, tagMap := CountsDTO{}, make(map[string]int, len(mounts)), make(map[string]int, 32)
 		for i := range items {
-			if st.IsCollectionBoundItem(items[i]) {
+			if st.IsScreenshotItem(items[i]) || st.IsCollectionBoundItem(items[i]) {
 				continue
 			}
 			counts.All++
@@ -440,8 +441,11 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 				counts.Collections++
 				continue
 			}
-			when(len(groupTagList(*g)) == 0, func() { counts.Untagged++ })
 			mountCounts[g.Cover.MountUID]++
+			if st.IsScreenshotItem(g.Cover) {
+				continue
+			}
+			when(len(groupTagList(*g)) == 0, func() { counts.Untagged++ })
 			when(g.Cover.AssetTier == model.AssetTierAsset, func() { counts.Assets++ })
 		}
 		tags := make([]TagCountDTO, 0, len(tagMap))
@@ -845,6 +849,9 @@ func (s *Service) GetSimilarItems(ctx context.Context, req SimilarItemsRequest) 
 		item, ok := findItem(st, itemID)
 		if !ok {
 			return nil, fmt.Errorf("找不到条目: %s", req.ItemID)
+		}
+		if st.IsScreenshotItem(item) {
+			return []ItemGroupDTO{}, nil
 		}
 		limit, targetKey := pick(req.Limit > 0, min(req.Limit, maxSimilarLimit), defaultSimilarLimit), ""
 		if g, ok := st.GroupForItem(item.ID); ok {
