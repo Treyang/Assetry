@@ -32,6 +32,9 @@ export async function readPreview(url: string, bytes: number, signal: AbortSigna
 export function nativePhoto(ext: string) {
   return /^(psd|psb|tiff?|arw|cr[23w]|dng|erf|mrw|nef|nrw|orf|pef|raf|raw|rw2|sr2|srw|x3f|3fr|exr|hdr|tga|icns|jxl|hif)$/.test(extension(ext))
 }
+export function isNativeDocPreview(ext: string) {
+  return /^(docx?|rtf|pages|odt)$/.test(extension(ext))
+}
 export async function pairedURL(item: ItemSummaryDTO, signal: AbortSignal) {
   if (!item.motionUid) return ''
   const res = await fetch(item.mediaUrl+'&preview=photo&motion='+encodeURIComponent(item.motionUid),{signal})

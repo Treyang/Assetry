@@ -427,6 +427,7 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 		}
 		items, groups, mounts := st.ReadItemsView(), st.ReadGroupsView(), st.Mounts()
 		counts, mountCounts, tagMap := CountsDTO{}, make(map[string]int, len(mounts)), make(map[string]int, 32)
+		untaggedPreviews := make([]string, 0, 7)
 		for i := range items {
 			if st.IsScreenshotItem(items[i]) || st.IsCollectionBoundItem(items[i]) {
 				continue
@@ -446,7 +447,19 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 			if st.IsScreenshotItem(g.Cover) {
 				continue
 			}
-			when(len(groupTagList(*g)) == 0, func() { counts.Untagged++ })
+			when(len(groupTagList(*g)) == 0, func() {
+				counts.Untagged++
+				if len(untaggedPreviews) < 7 && !g.Cover.FileHealth.Missing {
+					dto := s.buildSummary(st, g.Cover)
+					preview := dto.ThumbURL
+					if preview == "" && g.Cover.Kind == model.AssetKindImage && g.Cover.SizeBytes > 0 && g.Cover.SizeBytes <= 256*1024 {
+						preview = dto.MediaURL
+					}
+					if preview != "" {
+						untaggedPreviews = append(untaggedPreviews, preview)
+					}
+				}
+			})
 			when(g.Cover.AssetTier == model.AssetTierAsset, func() { counts.Assets++ })
 		}
 		tags := make([]TagCountDTO, 0, len(tagMap))
@@ -457,7 +470,7 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 			return pick(a.Count != b.Count, b.Count-a.Count, compareFoldASCII(a.Tag, b.Tag))
 		})
 		mountDTOs := mapSlice(mounts, func(m model.Mount) MountDTO { return makeMountDTO(m, mountCounts[m.UID], items) })
-		out := BootstrapResponse{HubDataDir: hubDir, IsReadOnly: ro, Counts: counts, Mounts: mountDTOs, Tags: tags, CanUndoDelete: canUndo}
+		out := BootstrapResponse{HubDataDir: hubDir, IsReadOnly: ro, Counts: counts, UntaggedPreviews: untaggedPreviews, Mounts: mountDTOs, Tags: tags, CanUndoDelete: canUndo}
 		s.bootstrapCacheValid, s.bootstrapCacheRev, s.bootstrapCacheUndo, s.bootstrapCacheRO, s.bootstrapCacheHubDir, s.bootstrapCacheResp = true, rev, canUndo, ro, hubDir, out
 		out.BannerToast = banner
 		return out, nil
@@ -979,7 +992,7 @@ func (s *Service) CreateWorkspaceMount(ctx context.Context, req CreateWorkspaceR
 		if err != nil {
 			return MountDTO{}, err
 		}
-		return s.addMountWithReq(st, AddMountRequest{Path: dir, DisplayName: nonEmpty(strings.TrimSpace(req.DisplayName), strings.TrimSpace(req.Name)), DefaultTier: req.DefaultTier, Template: nonEmpty(strings.TrimSpace(req.Template), string(model.MountTemplateDocs)), Capability: req.Capability})
+		return s.addMountWithReq(st, AddMountRequest{Path: dir, DisplayName: nonEmpty(strings.TrimSpace(req.DisplayName), strings.TrimSpace(req.Name)), DefaultTier: req.DefaultTier, Template: nonEmpty(strings.TrimSpace(req.Template), string(model.MountTemplateGallery)), Capability: req.Capability})
 	})
 }
 func (s *Service) UpdateMountCapability(ctx context.Context, mountUID, capability string) (MountDTO, error) {
@@ -998,6 +1011,74 @@ func (s *Service) UpdateMountCapability(ctx context.Context, mountUID, capabilit
 		}
 		s.invalidateBootstrapCache()
 		return s.buildMountDTO(st, m), nil
+	})
+}
+func (s *Service) RenameMount(ctx context.Context, req RenameMountRequest) (MountDTO, error) {
+	return mutateStoreVal(s, ctx, "mount:rename", func(st *core.LibraryStore) (MountDTO, error) {
+		uid := strings.TrimSpace(req.MountUID)
+		if err := st.RenameMount(uid, req.Name); err != nil {
+			return MountDTO{}, err
+		}
+		m, ok := st.MountByUID(uid)
+		if !ok {
+			return MountDTO{}, fmt.Errorf("找不到挂载文件夹: %s", uid)
+		}
+		s.invalidateBootstrapCache()
+		return s.buildMountDTO(st, m), nil
+	})
+}
+func (s *Service) UpdateMountProps(ctx context.Context, req UpdateMountPropsRequest) (MountDTO, error) {
+	return mutateStoreVal(s, ctx, "mount:update", func(st *core.LibraryStore) (MountDTO, error) {
+		uid := strings.TrimSpace(req.MountUID)
+		if name := strings.TrimSpace(req.Name); name != "" {
+			if m, ok := st.MountByUID(uid); ok && m.DisplayName != name {
+				if err := st.RenameMount(uid, name); err != nil {
+					return MountDTO{}, err
+				}
+			}
+		}
+		if strings.TrimSpace(req.Capability) != "" {
+			capVal, err := parseCapability(req.Capability)
+			if err != nil {
+				return MountDTO{}, err
+			}
+			if err := st.UpdateMountCapability(uid, capVal); err != nil {
+				return MountDTO{}, err
+			}
+		}
+		if rawTmpl := strings.TrimSpace(req.Template); rawTmpl != "" {
+			tmpl := model.MountTemplate(rawTmpl)
+			if !tmpl.Valid() {
+				return MountDTO{}, fmt.Errorf("无效的工作台模板: %q", rawTmpl)
+			}
+			if err := st.UpdateMountTemplate(uid, tmpl); err != nil {
+				return MountDTO{}, err
+			}
+		}
+		m, ok := st.MountByUID(uid)
+		if !ok {
+			return MountDTO{}, fmt.Errorf("找不到挂载文件夹: %s", uid)
+		}
+		s.invalidateBootstrapCache()
+		return s.buildMountDTO(st, m), nil
+	})
+}
+func (s *Service) DissolveMount(ctx context.Context, req DissolveMountRequest) (DissolveMountResponse, error) {
+	return mutateStoreVal(s, ctx, "mount:dissolve", func(st *core.LibraryStore) (DissolveMountResponse, error) {
+		moved, err := st.DissolveMount(strings.TrimSpace(req.MountUID), req.RemoveItems)
+		if err != nil {
+			return DissolveMountResponse{}, err
+		}
+		s.invalidateBootstrapCache()
+		msg := "已解散分组并移除内容记录，磁盘原文件未改动"
+		if !req.RemoveItems {
+			if moved > 0 {
+				msg = fmt.Sprintf("已解散分组，%d 项内容已保留在「全部」中", moved)
+			} else {
+				msg = "已解散空分组"
+			}
+		}
+		return DissolveMountResponse{Moved: moved, RemoveItems: req.RemoveItems, Message: msg}, nil
 	})
 }
 func (s *Service) RemoveMount(ctx context.Context, mountUID string) error {
@@ -1033,7 +1114,7 @@ func (s *Service) IngestDroppedFiles(ctx context.Context, req DropFilesRequest) 
 	})
 }
 func makeMountDTO(m model.Mount, count int, items []model.AssetItem) MountDTO {
-	return MountDTO{UID: m.UID, Name: m.DisplayName, RootPath: m.RootPath, Kind: string(m.Kind), Capability: string(m.Capability), State: string(m.State), ItemCount: count, ViewMode: core.InferMountViewMode(m, items), IsSystem: m.Kind != model.MountKindUser}
+	return MountDTO{UID: m.UID, Name: m.DisplayName, RootPath: m.RootPath, Kind: string(m.Kind), Capability: string(m.Capability), State: string(m.State), ItemCount: count, ViewMode: core.InferMountViewMode(m, items), IsSystem: core.IsBuiltinMountKind(m.Kind)}
 }
 func (s *Service) buildMountDTO(st *core.LibraryStore, m model.Mount) MountDTO {
 	items, count := st.ReadItemsView(), 0

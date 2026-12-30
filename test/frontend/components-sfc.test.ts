@@ -417,7 +417,8 @@ test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项
   assert.match(libraryHtml, /收件箱/)
   assert.match(libraryHtml, /添加文件夹/)
   assert.match(libraryHtml, /aria-label="标签"/)
-  assert.match(libraryHtml, /无标签/)
+  assert.match(libraryHtml, /未整理/)
+  assert.ok(!libraryHtml.includes('无标签'), '「无标签」已由「全部」下方的「未整理」卡片取代')
   assert.match(libraryHtml, /设计/)
   assert.match(libraryHtml, /class="row-count"[^>]*>3<\/span>/)
 

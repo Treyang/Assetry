@@ -450,41 +450,38 @@ func TestDeleteItemGroupsGuardsReadOnlyLibrary(t *testing.T) {
 	}
 }
 
-// TestInferMountViewMode 验证按真实内容推断目录视图，并在无条目时按模板回退。
+// TestInferMountViewMode 验证目录视图严格以用户手动选择的模板为准，不被目录内文件占比覆盖。
 func TestInferMountViewMode(t *testing.T) {
-	mount := model.Mount{UID: "01HXVIEWMODE00000000000000", Template: model.MountTemplateGallery}
 	item := func(uid string, ext string, kind model.AssetKind) model.AssetItem {
 		return model.AssetItem{MountUID: uid, Ext: ext, Kind: kind}
 	}
-	other := "01HXOTHERMOUNT000000000000"
+	galleryMount := model.Mount{UID: "01HXVIEWMODE00000000000000", Template: model.MountTemplateGallery}
+	docsMount := model.Mount{UID: "01HXDOCSMOUNT0000000000000", Template: model.MountTemplateDocs}
+	journalMount := model.Mount{UID: "01HXJOURNALMNT000000000000", Template: model.MountTemplateJournal}
 
-	docsCase := []model.AssetItem{
-		item(mount.UID, ".md", model.AssetKindText),
-		item(mount.UID, ".markdown", model.AssetKindText),
-		item(mount.UID, ".png", model.AssetKindImage),
-		item(other, ".png", model.AssetKindImage), // 其他挂载的条目不计入
+	mostlyText := []model.AssetItem{
+		item(galleryMount.UID, ".md", model.AssetKindText),
+		item(galleryMount.UID, ".markdown", model.AssetKindText),
+		item(galleryMount.UID, ".png", model.AssetKindImage),
 	}
-	if got := InferMountViewMode(mount, docsCase); got != "docs" {
-		t.Fatalf("2/3 文本应出 docs，实际 %q", got)
-	}
-
-	galleryCase := []model.AssetItem{
-		item(mount.UID, ".md", model.AssetKindText),
-		item(mount.UID, ".png", model.AssetKindImage),
-		item(mount.UID, ".jpg", model.AssetKindImage),
-	}
-	if got := InferMountViewMode(mount, galleryCase); got != "gallery" {
-		t.Fatalf("1/3 文本应出 gallery，实际 %q", got)
+	if got := InferMountViewMode(galleryMount, mostlyText); got != "gallery" {
+		t.Fatalf("手动选择画廊时即使文本占多数也应保持 gallery，实际 %q", got)
 	}
 
-	// 无条目时按模板回退
-	galleryMount := model.Mount{UID: other, Template: model.MountTemplateGallery}
+	mostlyImages := []model.AssetItem{
+		item(docsMount.UID, ".png", model.AssetKindImage),
+		item(docsMount.UID, ".jpg", model.AssetKindImage),
+		item(docsMount.UID, ".md", model.AssetKindText),
+	}
+	if got := InferMountViewMode(docsMount, mostlyImages); got != "docs" {
+		t.Fatalf("手动选择文档时即使图片占多数也应保持 docs，实际 %q", got)
+	}
 	if got := InferMountViewMode(galleryMount, nil); got != "gallery" {
-		t.Fatalf("画廊模板空目录应回退 gallery，实际 %q", got)
+		t.Fatalf("画廊模板空目录应返回 gallery，实际 %q", got)
 	}
-	for _, tmpl := range []model.MountTemplate{model.MountTemplateDocs, model.MountTemplateJournal} {
-		if got := InferMountViewMode(model.Mount{UID: other, Template: tmpl}, nil); got != "docs" {
-			t.Fatalf("模板 %s 的空目录应回退 docs，实际 %q", tmpl, got)
+	for _, m := range []model.Mount{docsMount, journalMount} {
+		if got := InferMountViewMode(m, nil); got != "docs" {
+			t.Fatalf("模板 %s 的空目录应返回 docs，实际 %q", m.Template, got)
 		}
 	}
 }

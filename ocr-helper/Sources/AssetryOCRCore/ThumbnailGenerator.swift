@@ -9,6 +9,7 @@ public enum ThumbnailGenerator {
     public static let defaultTimeout: TimeInterval = 25
     private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
     private static let commonRasterExts: Set<String> = ["png", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "heic", "heif", "avif", "svg"]
+    private static let docTrimExts: Set<String> = ["doc", "docx", "rtf", "pages", "odt"]
 
     public static func generateJPEG(sourceURL: URL, outURL: URL, pixelSize: CGFloat = defaultPixelSize, scale: CGFloat = defaultScale, timeout: TimeInterval = defaultTimeout) -> OCRResponse {
         if let err = OCRProtocol.checkReadableFile(sourceURL, label: "缩略图源文件") ?? checkWritableOutput(outURL) { return err }
@@ -23,7 +24,8 @@ public enum ThumbnailGenerator {
             }
         }
         let maxLongSide = max(1, Int((pixelSize * scale).rounded()))
-        guard let data = jpegData(from: image, maxLongSide: maxLongSide) else { return .failure(code: OCRProtocol.codeDecodeFailed, message: "缩略图编码 JPEG 失败：\(sourceURL.path)") }
+        let trimmed = docTrimExts.contains(sourceURL.pathExtension.lowercased()) ? (trimUniformMargins(image) ?? image) : image
+        guard let data = jpegData(from: trimmed, maxLongSide: maxLongSide) else { return .failure(code: OCRProtocol.codeDecodeFailed, message: "缩略图编码 JPEG 失败：\(sourceURL.path)") }
         do { try data.write(to: outURL, options: .atomic); return .ready(text: "") }
         catch { return .failure(code: OCRProtocol.codeIO, message: "写入缩略图失败：\(error.localizedDescription)") }
     }
@@ -76,6 +78,39 @@ public enum ThumbnailGenerator {
         if FileManager.default.fileExists(atPath: outURL.path, isDirectory: &isDir), isDir.boolValue { return .failure(code: OCRProtocol.codeIO, message: "缩略图输出路径是目录：\(outURL.path)") }
         let parent = outURL.deletingLastPathComponent(); var pDir: ObjCBool = false
         return (FileManager.default.fileExists(atPath: parent.path, isDirectory: &pDir) && pDir.boolValue) ? nil : .failure(code: OCRProtocol.codeIO, message: "缩略图输出目录不存在：\(parent.path)")
+    }
+
+    /// 对 Quick Look 返回的文档页缩略图裁掉四周多余的纯白/透明边距，保留微小呼吸边距，避免卡片内缩成细条。
+    private static func trimUniformMargins(_ img: CGImage) -> CGImage? {
+        let w = img.width, h = img.height
+        guard w >= 40, h >= 40 else { return nil }
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: deviceRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let ptr = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let stride = w * 4
+        let isInk = { (x: Int, y: Int) -> Bool in
+            let i = y * stride + x * 4
+            return ptr[i] < 245 || ptr[i + 1] < 245 || ptr[i + 2] < 245
+        }
+        var minX = w, maxX = -1, minY = h, maxY = -1
+        for y in 0..<h {
+            for x in 0..<w where isInk(x, y) {
+                if x < minX { minX = x }
+                if x > maxX { maxX = x }
+                if y < minY { minY = y }
+                if y > maxY { maxY = y }
+            }
+        }
+        guard maxX > minX, maxY > minY else { return nil }
+        let pad = max(4, Int(Double(min(maxX - minX, maxY - minY)) * 0.02))
+        let x0 = max(0, minX - pad), y0 = max(0, minY - pad)
+        let x1 = min(w - 1, maxX + pad), y1 = min(h - 1, maxY + pad)
+        let cw = x1 - x0 + 1, ch = y1 - y0 + 1
+        // 若裁剪量极小则保留原图
+        guard cw < Int(Double(w) * 0.94) || ch < Int(Double(h) * 0.94) else { return nil }
+        return img.cropping(to: CGRect(x: x0, y: y0, width: cw, height: ch))
     }
 
     private static func jpegData(from image: CGImage, maxLongSide: Int) -> Data? {

@@ -13,6 +13,10 @@ struct AssetryOCRHelperCLI {
             FileHandle.standardOutput.write(data)
             return
         }
+        if args.count == 3 && args[0] == "--doc-preview" {
+            let res = ThumbnailGenerator.generateJPEG(sourceURL: URL(fileURLWithPath: args[1]), outURL: URL(fileURLWithPath: args[2]), pixelSize: 640, scale: 2.0, timeout: 12)
+            Foundation.exit(res.status == "ready" ? 0 : 1)
+        }
         Foundation.exit(OCRHelperCLI.run(arguments: args))
     }
 

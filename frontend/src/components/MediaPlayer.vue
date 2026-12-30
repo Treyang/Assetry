@@ -67,6 +67,7 @@ onBeforeUnmount(() => {
 </template>
 <style scoped>
 .player { display: flex; flex-direction: column; gap: 6px; justify-content: center; border-radius: 12px; overflow: hidden; background: var(--ds-background-primary); }
+.player.compact { height: 100%; padding: 0 8px; border-radius: 0; background: color-mix(in srgb, var(--ds-background-primary) 92%, transparent); }
 audio, video, canvas { width: 100%; display: block; }
 audio:not([controls]) { display: none; }
 video { max-height: 46vh; background: black; }

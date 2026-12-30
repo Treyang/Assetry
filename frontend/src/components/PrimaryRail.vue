@@ -112,11 +112,12 @@ onUnmounted(() => {
   </nav>
 </template>
 <style scoped>
-.primary-rail { position: relative; z-index: 45; width: 44px; height: calc(100% + 8px); display: flex; flex-direction: column; align-items: center; gap: var(--ds-space-2xs); padding: 10px 0 0; background: transparent; overflow: visible; user-select: none; }
+.primary-rail { position: relative; z-index: 45; width: 44px; height: calc(100% + 8px); display: flex; flex-direction: column; align-items: center; gap: var(--ds-space-2xs); padding: 8px 0 0; background: transparent; overflow: visible; user-select: none; }
 .rail-brand { position: relative; width: 32px; height: 32px; flex-shrink: 0; border-radius: var(--ds-radius-md); background: transparent; color: var(--ds-accent-contrast); display: inline-flex; align-items: center; justify-content: center; transition: opacity var(--ds-duration-fast) var(--ds-easing-standard), transform var(--ds-duration-release) var(--ds-easing-spring-ui); }
 .rail-brand:hover { opacity: .9; }
 .rail-brand.is-active { box-shadow: 0 1px 2px rgb(0 0 0 / 16%), 0 0 0 1px var(--ds-border-strong); }
-.rail-divider { flex: none; width: 18px; height: 1px; margin: var(--ds-space-xs) 0; border: 0; background: var(--ds-border-strong); }
+/* 与主界面顶部横向界线 (--window-bar-height: 48px) 精确共线：8px padding + 32px brand + 2px gap + 5.5px margin-top + 0.5px 半高 = 48px */
+.rail-divider { flex: none; width: 18px; height: 1px; margin: 5.5px 0 var(--ds-space-xs); border: 0; background: var(--ds-border-strong); }
 .rail-group,
 .rail-footer { display: flex; flex-direction: column; align-items: center; gap: var(--ds-space-2xs); }
 .rail-spacer { flex: 1; }
@@ -130,6 +131,7 @@ onUnmounted(() => {
 .primary-rail::before, .rail-footer {
   border-radius: 10px;
   background: var(--ds-background-secondary);
+  box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle);
 }
 .rail-btn :deep(.icon-svg), .rail-brand img { filter: drop-shadow(0 1px 0 rgb(255 255 255 / 60%)) drop-shadow(0 1px 1px rgb(0 0 0 / 14%)); }
 .extension-tray.expanded :deep(.icon-svg), .page-icon, [data-theme="dark"] .rail-btn :deep(.icon-svg) { filter: drop-shadow(0 1px 1px rgb(0 0 0 / 36%)); }

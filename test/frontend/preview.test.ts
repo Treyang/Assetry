@@ -87,7 +87,7 @@ test('内置扩展使用主窗字号与间距，独立栏只有展开槽使用�
   }
   const rail=readFileSync(new URL('../../frontend/src/components/PrimaryRail.vue',import.meta.url),'utf8')
   const shell=rail.match(/\.primary-rail::before, \.rail-footer \{([^}]+)\}/)?.[1]
-  assert.ok(shell && !/box-shadow|gradient/.test(shell))
+  assert.ok(shell && shell.includes('inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle)') && !/gradient/.test(shell))
   assert.match(rail,/\.extension-tray\.expanded \{[^}]*inset/)
 })
 

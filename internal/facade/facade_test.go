@@ -1209,8 +1209,8 @@ func TestCreateWorkspaceMountAndListTreeNodes(t *testing.T) {
 	if mount.Name != "生图工作区" || mount.Capability != "read_write" || mount.IsSystem {
 		t.Fatalf("工作区挂载投影不正确: %+v", mount)
 	}
-	if mount.ViewMode != "docs" {
-		t.Fatalf("空的工作区默认按文档模板起步: %q", mount.ViewMode)
+	if mount.ViewMode != "gallery" {
+		t.Fatalf("空的工作区默认按画廊模板起步: %q", mount.ViewMode)
 	}
 	if _, ok := f.store.MountByUID(mount.UID); !ok {
 		t.Fatal("工作区应已登记进挂载表")

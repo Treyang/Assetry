@@ -4,11 +4,12 @@ import type { CollectionPlatformDTO, CountsDTO, MountCapability, MountDTO, Scope
 import { buildPlatformNavOptions } from '../utils/format'
 import type { RailSection } from './PrimaryRail.vue'
 import IconSvg from './IconSvg.vue'
+import UnorganizedIcon from './UnorganizedIcon.vue'
 import SidebarTreeBranch from './SidebarTreeBranch.vue'
 import { ancestorPathsOf, findTreeNodeByPath } from '../utils/drawerTree'
 
 const props = defineProps<{
-  activeSection: RailSection; counts: CountsDTO; mounts: MountDTO[]; tags: TagCountDTO[]; platforms?: CollectionPlatformDTO[]
+  activeSection: RailSection; counts: CountsDTO; untaggedPreviews?: string[]; mounts: MountDTO[]; tags: TagCountDTO[]; platforms?: CollectionPlatformDTO[]
   activeScope: ScopeType; activeMountUid: string; activeSubPath: string; activePlatform: string; activeTags: string[]
   treeByMount: Record<string, TreeNodeDTO[]>; loadingTreeMounts: Record<string, boolean>
   connected: boolean; libraryReadOnly: boolean
@@ -17,13 +18,43 @@ const emit = defineEmits<{
   'select-scope': [scope: ScopeType]; 'select-platform': [platform: string]; 'select-mount': [mountUid: string, subPath?: string]
   'expand-mount': [mountUid: string]; 'open-add-mount': []; 'toggle-mount-capability': [mountUid: string, next: MountCapability]
   'rescan-mount': [mountUid: string]; 'remove-mount': [mountUid: string]; 'relocate-mount': [mountUid: string]
+  'rename-mount': [mount: MountDTO]; 'edit-mount-props': [mount: MountDTO]; 'dissolve-mount': [mount: MountDTO]
   'toggle-global-tag': [tag: string]; 'clear-tags': []
   'export-collections': []; 'open-platform-manager': []
 }>()
 
 const expanded = reactive<Record<string, boolean>>({}), expandedPaths = reactive<Record<string, boolean>>({})
-const menuUid = ref(''), bodyRef = ref<HTMLElement | null>(null), fadeActive = ref(false), fadeStart = ref('0px'), fadeEnd = ref('0px')
+const menuUid = ref(''), menuPos = ref<Record<string, string>>({}), menuRef = ref<HTMLElement | null>(null)
+const bodyRef = ref<HTMLElement | null>(null), fadeActive = ref(false), fadeStart = ref('0px'), fadeEnd = ref('0px')
 const visibleMounts = computed(() => props.mounts.filter((m) => m.kind !== 'system_collections'))
+const activeMenuMount = computed(() => menuUid.value ? visibleMounts.value.find((m) => m.uid === menuUid.value) ?? null : null)
+const unorganizedThumbs = computed(() => (props.untaggedPreviews ?? []).filter(Boolean).slice(0, 7))
+const unorganizedCountLabel = computed(() => (props.counts.untagged ?? 0).toLocaleString('en-US'))
+const THUMB_TILTS = [-9, 7, -6, 8, -7, 5, -4]
+const THUMB_SHIFTS = [-2, 2, -1, 2, -2, 1, -1]
+const thumbStyle = (idx: number) => ({ '--tilt': `${THUMB_TILTS[idx % THUMB_TILTS.length]}deg`, '--shift': `${THUMB_SHIFTS[idx % THUMB_SHIFTS.length]}px`, zIndex: 10 + (idx % 2 === 0 ? 1 : 2) })
+function openMountMenu(m: MountDTO, ev: MouseEvent) {
+  if (menuUid.value === m.uid) { menuUid.value = ''; return }
+  const btn = ev.currentTarget as HTMLElement | null
+  const r = btn?.getBoundingClientRect()
+  if (r) {
+    const menuW = 136, menuH = 164
+    const leftRight = r.right + 6
+    const left = leftRight + menuW <= window.innerWidth - 8 ? leftRight : Math.max(8, r.left - menuW - 6)
+    const top = Math.min(window.innerHeight - menuH, Math.max(8, r.top - 4))
+    menuPos.value = { top: `${Math.round(top)}px`, left: `${Math.round(left)}px` }
+  }
+  menuUid.value = m.uid
+}
+const closeMountMenu = () => { menuUid.value = '' }
+const onMenuOutsideDown = (e: PointerEvent) => {
+  if (!menuUid.value) return
+  const t = e.target as Node | null
+  if (t && menuRef.value?.contains(t)) return
+  if (t instanceof Element && t.closest('.row-action')) return
+  closeMountMenu()
+}
+const onMenuKeydown = (e: KeyboardEvent) => { if (menuUid.value && e.key === 'Escape') { e.stopPropagation(); closeMountMenu() } }
 const platformNavOptions = computed(() => buildPlatformNavOptions(props.platforms))
 const panelTitle = computed(() => ({ library: '资产库', collections: '收藏夹', extensions: '扩展' }[props.activeSection]))
 
@@ -123,8 +154,18 @@ function updateScrollFade() {
   fadeEnd.value = el.scrollHeight - el.scrollTop - el.clientHeight > 8 ? '20px' : '0px'
 }
 let fadeObserver: ResizeObserver | null = null
-onMounted(() => { fadeObserver = new ResizeObserver(updateScrollFade); if (bodyRef.value) fadeObserver.observe(bodyRef.value); void nextTick(updateScrollFade) })
-onBeforeUnmount(() => fadeObserver?.disconnect())
+onMounted(() => {
+  fadeObserver = new ResizeObserver(updateScrollFade)
+  if (bodyRef.value) fadeObserver.observe(bodyRef.value)
+  void nextTick(updateScrollFade)
+  window.addEventListener('pointerdown', onMenuOutsideDown, true)
+  window.addEventListener('keydown', onMenuKeydown, true)
+})
+onBeforeUnmount(() => {
+  fadeObserver?.disconnect()
+  window.removeEventListener('pointerdown', onMenuOutsideDown, true)
+  window.removeEventListener('keydown', onMenuKeydown, true)
+})
 </script>
 <template>
   <aside v-if="activeSection !== 'extensions'" class="sidebar" :aria-label="`${panelTitle}次级导航`">
@@ -143,6 +184,16 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
           <button type="button" class="nav-row" :class="{ 'is-active': activeScope === 'all' && !activeTags.length }" @click="emit('select-scope', 'all')">
             <IconSvg name="all" :size="16" /><span class="row-label">全部</span><span class="row-count">{{ counts.all }}</span>
           </button>
+          <button type="button" class="unorganized-card" :class="{ 'is-active': activeScope === 'untagged' }" @click="emit('select-scope', 'untagged')">
+            <div class="unorg-head">
+              <UnorganizedIcon :size="16" class="unorg-icon" />
+              <span class="unorg-label">未整理</span>
+              <span class="unorg-count">{{ unorganizedCountLabel }}</span>
+            </div>
+            <div v-if="unorganizedThumbs.length" class="unorg-strip" aria-hidden="true">
+              <img v-for="(src, idx) in unorganizedThumbs" :key="`${idx}-${src}`" :src="src" alt="" class="unorg-thumb" :style="thumbStyle(idx)" draggable="false" decoding="async" />
+            </div>
+          </button>
         </nav>
         <section class="nav-section" aria-label="文件夹">
           <div class="section-head">
@@ -152,21 +203,15 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
           <div class="section-body">
             <div v-if="!visibleMounts.length" class="section-empty">{{ connected ? '暂无文件夹' : '未连接桌面端' }}</div>
             <div v-for="m in visibleMounts" :key="m.uid" class="mount-wrap">
-              <div class="nav-row mount-row" :class="{ 'is-active': activeScope === 'mount' && activeMountUid === m.uid && !activeSubPath, 'is-offline': m.state !== 'online' }">
+              <div class="nav-row mount-row" :class="{ 'is-active': activeScope === 'mount' && activeMountUid === m.uid && !activeSubPath, 'is-offline': m.state !== 'online' }" :data-drop-mount-uid="!libraryReadOnly && m.state === 'online' && m.capability === 'read_write' ? m.uid : undefined" :data-drop-mount-name="m.name">
                 <button type="button" class="row-main" :title="m.rootPath" :aria-expanded="Boolean(expanded[m.uid] && treeByMount[m.uid]?.length)" @click="onMountRowClick(m.uid)">
                   <IconSvg :name="m.kind === 'system_inbox' ? 'inbox' : (expanded[m.uid] && treeByMount[m.uid]?.length) ? 'folder-open' : 'folder'" :size="16" />
                   <span class="row-label">{{ m.name }}</span>
                 </button>
                 <span v-if="m.capability === 'read_only'" class="cap-badge">只读</span>
                 <span v-if="m.state !== 'online'" class="cap-badge is-offline">离线</span>
-                <button type="button" class="row-action" :aria-label="`管理 ${m.name}`" :aria-expanded="menuUid === m.uid" data-tooltip="管理" @click="menuUid = menuUid === m.uid ? '' : m.uid"><IconSvg name="more" :size="14" /></button>
+                <button type="button" class="row-action is-vertical" :class="{ 'is-open': menuUid === m.uid }" :aria-label="`管理 ${m.name}`" aria-haspopup="menu" :aria-expanded="menuUid === m.uid" data-tooltip="管理" @click.stop="openMountMenu(m, $event)"><IconSvg name="more" :size="14" disable-motion /></button>
                 <span class="row-count">{{ m.itemCount }}</span>
-              </div>
-              <div v-if="menuUid === m.uid" class="mount-actions">
-                <button v-if="m.state !== 'online'" type="button" @click="emit('relocate-mount', m.uid); menuUid = ''"><IconSvg name="relink" :size="14" />重新指定位置</button>
-                <button type="button" :disabled="libraryReadOnly" @click="emit('toggle-mount-capability', m.uid, m.capability === 'read_only' ? 'read_write' : 'read_only'); menuUid = ''"><IconSvg :name="m.capability === 'read_only' ? 'unlock' : 'lock'" :size="14" />{{ m.capability === 'read_only' ? '设为可写' : '设为只读' }}</button>
-                <button type="button" @click="emit('rescan-mount', m.uid); menuUid = ''"><IconSvg name="refresh" :size="14" />重新扫描</button>
-                <button v-if="!m.isSystem" type="button" class="is-danger" @click="emit('remove-mount', m.uid); menuUid = ''"><IconSvg name="close" :size="14" />移除</button>
               </div>
               <div v-if="expanded[m.uid] && (loadingTreeMounts[m.uid] || treeByMount[m.uid]?.length)" class="subtree">
                 <span v-if="loadingTreeMounts[m.uid]" class="subtree-hint">读取子目录…</span>
@@ -194,9 +239,6 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
             <button v-if="activeTags.length || activeScope === 'untagged'" type="button" class="head-clear-btn" @click="emit('clear-tags')">清空</button>
           </div>
           <div class="section-body">
-            <button type="button" class="nav-row" :class="{ 'is-active': activeScope === 'untagged' }" @click="emit('select-scope', 'untagged')">
-              <IconSvg name="untagged" :size="16" /><span class="row-label">无标签</span><span class="row-count">{{ counts.untagged }}</span>
-            </button>
             <button v-for="item in tags" :key="item.tag" type="button" class="nav-row" :class="{ 'is-active': activeTags.includes(item.tag) }" @click="emit('toggle-global-tag', item.tag)">
               <IconSvg name="tag" :size="16" /><span class="row-label">{{ item.tag }}</span><span class="row-count">{{ item.count }}</span>
             </button>
@@ -211,6 +253,29 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
         </nav>
       </template>
     </div>
+    <Teleport to="body">
+      <div v-if="activeMenuMount" ref="menuRef" class="mount-menu-card" role="menu" :aria-label="`${activeMenuMount.name} 菜单`" :style="menuPos">
+        <button v-if="!activeMenuMount.isSystem" type="button" role="menuitem" :disabled="libraryReadOnly" @click="emit('rename-mount', activeMenuMount); closeMountMenu()">
+          <span class="menu-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" /></svg></span>
+          <span>重命名</span>
+        </button>
+        <button type="button" role="menuitem" :disabled="libraryReadOnly" @click="emit('edit-mount-props', activeMenuMount); closeMountMenu()">
+          <IconSvg name="sliders" :size="14" disable-motion /><span>属性编辑</span>
+        </button>
+        <button type="button" role="menuitem" @click="emit('rescan-mount', activeMenuMount.uid); closeMountMenu()">
+          <IconSvg name="refresh" :size="14" disable-motion /><span>同步</span>
+        </button>
+        <button v-if="activeMenuMount.state !== 'online'" type="button" role="menuitem" @click="emit('relocate-mount', activeMenuMount.uid); closeMountMenu()">
+          <IconSvg name="relink" :size="14" disable-motion /><span>重新指定位置</span>
+        </button>
+        <template v-if="!activeMenuMount.isSystem">
+          <hr class="menu-sep" aria-hidden="true" />
+          <button type="button" role="menuitem" class="is-danger" :disabled="libraryReadOnly" @click="emit('dissolve-mount', activeMenuMount); closeMountMenu()">
+            <IconSvg name="trash" :size="14" disable-motion /><span>解散分组</span>
+          </button>
+        </template>
+      </div>
+    </Teleport>
     <slot />
   </aside>
 </template>
@@ -240,13 +305,34 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
 .section-add-btn:hover:not(:disabled) { background: var(--ds-surface-primary); color: var(--ds-foreground-primary); }
 .section-empty, .subtree-hint { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); padding: var(--ds-space-xs) var(--ds-space-sm); }
 .mount-row { gap: var(--ds-space-xs); } .mount-row.is-offline { opacity: .65; }
+.mount-row.is-drop-target { --sidebar-fill: var(--ds-accent-tint); box-shadow: inset 0 0 0 1px var(--ds-accent); color: var(--ds-accent-foreground); }
 .row-main { flex: 1; min-width: 0; height: var(--ds-size-sm); display: flex; align-items: center; justify-content: flex-start; gap: var(--ds-space-sm); text-align: left; color: inherit; }
 .row-action { width: 22px; height: 22px; flex-shrink: 0; border-radius: var(--ds-radius-md); display: inline-flex; align-items: center; justify-content: center; color: var(--ds-foreground-tertiary); opacity: 0; transition: opacity var(--ds-duration-fast), background-color var(--ds-duration-fast); }
-.nav-row:hover .row-action, .nav-row:focus-within .row-action { opacity: 1; } .row-action:hover { background: var(--ds-surface-tertiary); color: var(--ds-foreground-primary); }
+.row-action.is-vertical :deep(.icon-glyph) { transform: rotate(90deg); }
+.nav-row:hover .row-action, .nav-row:focus-within .row-action, .row-action.is-open { opacity: 1; } .row-action:hover, .row-action.is-open { background: var(--ds-surface-tertiary); color: var(--ds-foreground-primary); }
 .cap-badge { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); white-space: nowrap; } .cap-badge.is-offline { color: var(--ds-gold-foreground); }
-.mount-actions { display: flex; flex-wrap: wrap; gap: var(--ds-space-xs); margin: var(--ds-space-xs) 0 var(--ds-space-xs) var(--ds-space-lg); padding: var(--ds-space-sm); border-radius: var(--ds-radius-lg); background: var(--ds-surface-primary); }
-.mount-actions button { display: inline-flex; align-items: center; gap: var(--ds-space-xs); padding: var(--ds-space-xs) var(--ds-space-sm); font-size: var(--ds-text-mini); border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); }
-.mount-actions button:hover:not(:disabled) { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); } .mount-actions .is-danger { color: var(--ds-danger-foreground); }
+/* 图8 复刻：「未整理」卡片（零 border 占位确保与「全部」0px 误差共线 + 原地轻浮无左右伸展） */
+.unorganized-card { width: 100%; margin-top: var(--ds-space-xs); padding: 8px var(--ds-space-sm) 10px; border: 0; border-radius: var(--ds-radius-xl); background: var(--ds-background-elevated); box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle), 0 1px 3px oklch(0% 0 0 / 0.04); display: flex; flex-direction: column; align-items: stretch; gap: 8px; text-align: left; color: var(--ds-foreground-primary); transition: background-color var(--ds-duration-fast), box-shadow var(--ds-duration-fast); }
+.unorganized-card:hover { box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-strong), 0 2px 6px oklch(0% 0 0 / 0.06); }
+.unorganized-card.is-active { background: var(--ds-surface-primary); box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-strong), 0 1px 3px oklch(0% 0 0 / 0.06); }
+.unorg-head { display: flex; align-items: center; gap: var(--ds-space-sm); min-width: 0; min-height: 24px; }
+.unorg-icon { color: var(--ds-foreground-tertiary); }
+.unorganized-card.is-active .unorg-icon { color: var(--ds-foreground-primary); }
+.unorg-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-body); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-primary); }
+.unorg-count { flex: none; min-width: 20px; padding-left: var(--ds-space-xs); text-align: right; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-regular); font-variant-numeric: tabular-nums; color: var(--ds-foreground-tertiary); }
+.unorg-strip { display: flex; align-items: center; justify-content: center; padding: 6px 2px 4px; min-height: 40px; overflow: hidden; }
+.unorg-thumb { flex: none; width: 38px; height: 32px; object-fit: cover; object-position: top center; border-radius: var(--ds-radius-xs); border: 2px solid var(--ds-background-elevated); background: var(--ds-surface-secondary); box-shadow: 0 2px 5px oklch(0% 0 0 / 0.16); transform: translateY(var(--shift, 0px)) rotate(var(--tilt, 0deg)); margin-left: -10px; transition: transform var(--ds-duration-fast) var(--ds-easing-standard); }
+.unorg-thumb:first-child { margin-left: 0; }
+.unorganized-card:hover .unorg-thumb { transform: translateY(calc(var(--shift, 0px) - 1.5px)) rotate(var(--tilt, 0deg)); }
+/* 图4 复刻：竖向三点功能卡片（紧凑宽度，从按钮右侧弹出） */
+.mount-menu-card { position: fixed; z-index: 260; min-width: 132px; padding: 4px; border-radius: var(--ds-radius-lg); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-strong); box-shadow: 0 10px 28px oklch(0% 0 0 / 0.12), 0 1px 3px oklch(0% 0 0 / 0.06); display: flex; flex-direction: column; gap: 1px; }
+.mount-menu-card button { width: 100%; height: 30px; padding: 0 8px; border-radius: var(--ds-radius-md); display: flex; align-items: center; justify-content: flex-start; gap: 8px; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); font-weight: var(--ds-weight-regular); color: var(--ds-foreground-primary); text-align: left; white-space: nowrap; transition: background-color var(--ds-duration-fast); }
+.mount-menu-card button:hover:not(:disabled), .mount-menu-card button:focus-visible { background: var(--ds-surface-secondary); }
+.mount-menu-card button:disabled { opacity: var(--ds-opacity-disabled); }
+.mount-menu-card button.is-danger { color: var(--ds-danger-foreground); }
+.mount-menu-card button.is-danger:hover:not(:disabled) { background: var(--ds-danger-tint); }
+.mount-menu-card .menu-ico { flex: none; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; }
+.mount-menu-card .menu-sep { border: 0; border-top: var(--ds-border-width) solid var(--ds-border-subtle); margin: 4px 6px; }
 /* 线干落在父级图标中心，最后一项只画到本行中线；递归子项内部样式在 SidebarTreeBranch.vue 自包含声明。 */
 .mount-row:not(.is-offline) .row-label, .nav-group .row-label { color: var(--ds-foreground-primary); font-weight: var(--ds-weight-medium); }
 .subtree { --indent: 20px; --axis: calc(var(--ds-space-sm) + var(--ds-size-xs) / 2); }

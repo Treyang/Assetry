@@ -69,13 +69,14 @@ type (
 		DisplayTitle  string         `json:"displayTitle"`
 	}
 	BootstrapResponse struct {
-		HubDataDir    string        `json:"hubDataDir"`
-		IsReadOnly    bool          `json:"isReadOnly"`
-		Counts        CountsDTO     `json:"counts"`
-		Mounts        []MountDTO    `json:"mounts"`
-		Tags          []TagCountDTO `json:"tags"`
-		CanUndoDelete bool          `json:"canUndoDelete"`
-		BannerToast   string        `json:"bannerToast,omitempty"`
+		HubDataDir       string        `json:"hubDataDir"`
+		IsReadOnly       bool          `json:"isReadOnly"`
+		Counts           CountsDTO     `json:"counts"`
+		UntaggedPreviews []string      `json:"untaggedPreviews,omitempty"`
+		Mounts           []MountDTO    `json:"mounts"`
+		Tags             []TagCountDTO `json:"tags"`
+		CanUndoDelete    bool          `json:"canUndoDelete"`
+		BannerToast      string        `json:"bannerToast,omitempty"`
 	}
 	SearchRequest struct {
 		Query       string   `json:"query"`
@@ -243,6 +244,25 @@ type (
 		FileCount  int           `json:"fileCount"`
 		TotalCount int           `json:"totalCount"`
 		Children   []TreeNodeDTO `json:"children"`
+	}
+	RenameMountRequest struct {
+		MountUID string `json:"mountUid"`
+		Name     string `json:"name"`
+	}
+	UpdateMountPropsRequest struct {
+		MountUID   string `json:"mountUid"`
+		Name       string `json:"name,omitempty"`
+		Capability string `json:"capability,omitempty"`
+		Template   string `json:"template,omitempty"`
+	}
+	DissolveMountRequest struct {
+		MountUID    string `json:"mountUid"`
+		RemoveItems bool   `json:"removeItems"`
+	}
+	DissolveMountResponse struct {
+		Moved       int    `json:"moved"`
+		RemoveItems bool   `json:"removeItems"`
+		Message     string `json:"message"`
 	}
 	RenameItemRequest struct {
 		ItemID  string `json:"itemId"`

@@ -18,6 +18,8 @@ import PrimaryRail, { type RailSection } from './components/PrimaryRail.vue'
 import RediscoverStrip from './components/RediscoverStrip.vue'
 import MiniPopoverView from './components/MiniPopoverView.vue'
 import ModalDialogs, { type PendingDeleteConfirm } from './components/ModalDialogs.vue'
+import MountDialogs from './components/MountDialogs.vue'
+import { INTERNAL_DROP_MOUNT_EVENT, type InternalDropMountDetail } from './composables/useItemDragOut'
 import PlatformManagerModal from './components/PlatformManagerModal.vue'
 import PluginSlotHost from './components/PluginSlotHost.vue'
 import SettingsModal from './components/SettingsModal.vue'
@@ -27,7 +29,7 @@ import { useDesktopEvents } from './composables/useDesktopEvents'
 import { useLayoutState } from './composables/useLayoutState'
 import { useNavHistory, type NavHistoryEntry } from './composables/useNavHistory'
 import { useSearchState } from './composables/useSearchState'
-import type { BootstrapDTO, BridgeStatusDTO, CaptureStatusDTO, CollectionPlatformDTO, CopyRefKind, CorruptStateDTO, ItemDetailDTO, ItemSummaryDTO, MountCapability, OpenAction, OpenPluginPageEvent, PluginInfoDTO, PreferencesDTO, ScopeType, TreeNodeDTO } from './types/ipc'
+import type { BootstrapDTO, BridgeStatusDTO, CaptureStatusDTO, CollectionPlatformDTO, CopyRefKind, CorruptStateDTO, ItemDetailDTO, ItemSummaryDTO, MountCapability, MountDTO, MountViewMode, OpenAction, OpenPluginPageEvent, PluginInfoDTO, PreferencesDTO, ScopeType, TreeNodeDTO } from './types/ipc'
 import { enabledSidebarPages, matchInspectorSections, matchMountViews } from './utils/pluginSlot'
 import { copyToClipboard, isEditableElement, isMountWritable, isScreenshotItem, itemIsReadOnly, writableAssetMounts } from './utils/format'
 import { applyPreferencesTheme, resolveTheme } from './utils/theme'
@@ -45,9 +47,10 @@ const activeRail = ref<RailSection>('library'), homeMode = ref(true)
 const toolbarRef = ref<InstanceType<typeof TopToolbar> | null>(null)
 const galleryRef = ref<InstanceType<typeof GalleryView> | null>(null), docsRef = ref<InstanceType<typeof DocsWorkbench> | null>(null), feedRef = ref<InstanceType<typeof CollectionsFeed> | null>(null)
 const treeByMount = reactive<Record<string, TreeNodeDTO[]>>({}), treeLoading = reactive<Record<string, boolean>>({})
-const selectedIds = shallowRef<Set<string>>(new Set()), primarySelectedId = ref<string | null>(null), lastAnchorId = ref<string | null>(null)
+const selectedIds = shallowRef<Set<string>>(new Set()), primarySelectedId = ref<string | null>(null), lastAnchorId = ref<string | null>(null), lastPrimaryIndex = ref(-1)
 const inspectorEnabled = ref(true), activeDetail = shallowRef<ItemDetailDTO | null>(null), loadingDetail = ref(false)
 const addMountOpen = ref(false), createNoteOpen = ref(false), noteJournalInitial = ref(false), platformManagerOpen = ref(false), settingsOpen = ref(false), settingsSection = ref('general')
+const renameMountTarget = ref<MountDTO | null>(null), propsMountTarget = ref<MountDTO | null>(null), dissolveMountTarget = ref<MountDTO | null>(null)
 const deleteConfirm = ref<PendingDeleteConfirm | null>(null), ctxMenu = reactive({ open: false, itemId: '', x: 0, y: 0 })
 const plugins = shallowRef<PluginInfoDTO[]>([]), activePluginPage = ref<OpenPluginPageEvent | null>(null), mountViewKey = ref('')
 const mountViewBindings = reactive<Record<string, string>>({}), pluginHeightsByPlugin = reactive<Record<string, number>>({})
@@ -205,7 +208,7 @@ async function saveFile() {
   } catch (err) { saveError.value = String(err) }
   finally { savingFile.value = false }
 }
-const pluginSlotSuppressed = computed(() => !!quickView.value || !!editingFile.value || settingsOpen.value || addMountOpen.value || createNoteOpen.value || platformManagerOpen.value || Boolean(deleteConfirm.value) || ctxMenu.open || viewOptionsOpen.value || kindMenuOpen.value)
+const pluginSlotSuppressed = computed(() => !!quickView.value || !!editingFile.value || settingsOpen.value || addMountOpen.value || createNoteOpen.value || platformManagerOpen.value || Boolean(deleteConfirm.value) || Boolean(renameMountTarget.value) || Boolean(propsMountTarget.value) || Boolean(dissolveMountTarget.value) || ctxMenu.open || viewOptionsOpen.value || kindMenuOpen.value)
 const hasActivePluginSlot = computed(() => !pluginSlotSuppressed.value && (pluginStageActive.value || (showInspector.value && inspectorPluginSectionOpen.value && inspectorPluginSections.value.length > 0)))
 let lastOverlayToastSent = false
 watch([toastStack, hasActivePluginSlot], ([stack, active]) => {
@@ -230,6 +233,7 @@ const selectScopeDirectional = (s: ScopeType) => { stageDirection.value = 'forwa
 const selectMountDirectional = (uid: string, path = '') => { stageDirection.value = 'forward'; selectMount(uid, path) }
 function syncSelection() {
   const map = groupById.value, cur = selectedIds.value
+  const hadInspectorDetail = inspectorEnabled.value && activeDetail.value !== null && cur.size === 1
   let changed = false
   const next = new Set<string>()
   for (const id of cur) {
@@ -240,11 +244,18 @@ function syncSelection() {
   const eff = changed ? next : cur
   if (primarySelectedId.value && !eff.has(primarySelectedId.value)) primarySelectedId.value = null
   if (!primarySelectedId.value && eff.size) primarySelectedId.value = eff.values().next().value ?? null
-  if (!eff.size && viewMode.value === 'docs' && groups.value.length) {
-    primarySelectedId.value = groups.value[0].cover.id
-    selectedIds.value = new Set([primarySelectedId.value])
-    lastAnchorId.value = primarySelectedId.value
-    loadDetail(primarySelectedId.value, true)
+  if (primarySelectedId.value) {
+    const idx = groupIndexById.value.get(primarySelectedId.value)
+    if (idx !== undefined) lastPrimaryIndex.value = idx
+  }
+  if (!eff.size && (viewMode.value === 'docs' || hadInspectorDetail) && groups.value.length) {
+    const nextIdx = Math.min(Math.max(0, lastPrimaryIndex.value), groups.value.length - 1)
+    const nextId = groups.value[nextIdx].cover.id
+    primarySelectedId.value = nextId
+    selectedIds.value = new Set([nextId])
+    lastAnchorId.value = nextId
+    lastPrimaryIndex.value = nextIdx
+    loadDetail(nextId, true)
   } else if (!eff.size || eff.size > 1) {
     detailLoader.cancel(); activeDetail.value = null
   } else if (primarySelectedId.value && needsDetail() && activeDetail.value?.id !== primarySelectedId.value) {
@@ -326,6 +337,8 @@ async function expandMount(uid: string) {
 }
 function applySelection(next: Set<string>, primary: string, updateAnchor = true) {
   selectedIds.value = next; primarySelectedId.value = primary; if (updateAnchor) lastAnchorId.value = primary
+  const idx = groupIndexById.value.get(primary)
+  if (idx !== undefined) lastPrimaryIndex.value = idx
   if (next.size === 1 && needsDetail()) loadDetail(next.values().next().value!)
   else { detailLoader.cancel(); activeDetail.value = null }
 }
@@ -415,6 +428,26 @@ const createWorkspace = async (p: { name: string; parentDir?: string; capability
 const updateCapability = (uid: string, cap: MountCapability) => runAction(() => assetryClient.updateMountCapability(uid, cap), (m) => `「${m.name}」已设为${cap === 'read_only' ? '只读' : '可写'}`, '修改权限失败')
 const rescanMount = async (uid: string) => { try { await assetryClient.rescanMount(uid); showToast('已触发目录重扫'); delete treeByMount[uid] } catch (e) { handleError(e, '重扫失败') } }
 const removeMount = (uid: string) => runAction(() => assetryClient.removeMount(uid), () => { if (activeMountUid.value === uid) selectScope('all'); return '已移除挂载，磁盘文件未改动' }, '移除挂载失败')
+const submitRenameMount = async (p: { mountUid: string; name: string }) => {
+  const m = await runAction(() => assetryClient.renameMount(p), (x) => `已重命名为「${x.name}」`, '重命名文件夹失败')
+  if (m) renameMountTarget.value = null
+}
+const submitMountProps = async (p: { mountUid: string; name?: string; capability: MountCapability; template: MountViewMode }) => {
+  const m = await runAction(() => assetryClient.updateMountProps(p), (x) => `已更新「${x.name}」属性`, '更新文件夹属性失败')
+  if (m) propsMountTarget.value = null
+}
+const confirmDissolveMount = async (p: { mountUid: string; removeItems: boolean }) => {
+  const r = await runAction(() => assetryClient.dissolveMount(p), (x) => x.message, '解散分组失败')
+  if (r) {
+    dissolveMountTarget.value = null
+    if (activeMountUid.value === p.mountUid) selectScope('all')
+  }
+}
+const onInternalDropToMount = (ev: Event) => {
+  const detail = (ev as CustomEvent<InternalDropMountDetail>).detail
+  if (!detail?.itemIds?.length || !detail.targetMountUid) return
+  void moveToMount(detail.itemIds, detail.targetMountUid)
+}
 async function relocateMount(uid: string) { try { const path = await assetryClient.pickDirectory('重新指定文件夹位置'); if (path) await runAction(() => assetryClient.relocateMount({ mountUid: uid, newPath: path }), (m) => `已重新连接「${m.name}」`, '重定位失败') } catch (e) { handleError(e, '重定位失败') } }
 function onPlatformsSaved(next: CollectionPlatformDTO[]) {
   preferences.value = { ...preferences.value, collectionPlatforms: next }
@@ -423,13 +456,17 @@ function onPlatformsSaved(next: CollectionPlatformDTO[]) {
   }
   void refreshAll(false)
 }
-const openContextMenu = (p: { itemId: string; x: number; y: number }) => { if (!selectedIds.value.has(p.itemId)) selectItem(p.itemId, new MouseEvent('click')); Object.assign(ctxMenu, { ...p, open: true }) }
+const openContextMenu = (p: { itemId: string; x: number; y: number }) => {
+  // 详情页已开启时右键另一张卡片不抢占当前选中与详情页，仅操作右键目标项
+  if (!showInspector.value && !selectedIds.value.has(p.itemId)) selectItem(p.itemId, new MouseEvent('click'))
+  Object.assign(ctxMenu, { ...p, open: true })
+}
 const openSettings = (sec = 'general') => { settingsSection.value = sec || 'general'; settingsOpen.value = true; recordNavHistory() }
 const preferencesSaved = (next: PreferencesDTO) => { preferences.value = { ...EMPTY_PREFERENCES, ...next }; applyPreferencesTheme(preferences.value); syncLayoutFromPreferences(next) }
 const resolvePairing = async (ok: boolean) => { try { await assetryClient.resolvePairing(ok); showToast(ok ? '已允许扩展配对' : '已拒绝本次配对'); await refreshBridge() } catch (e) { handleError(e, '处理配对失败') } }
 const recover = async (m: 'backup' | 'readonly') => { try { await (m === 'backup' ? assetryClient.recoverFromBackup() : assetryClient.openCorruptReadOnly()); showToast(m === 'backup' ? '已从最近备份恢复' : '已以只读保护模式打开'); await Promise.all([refreshAll(), refreshCorrupt()]) } catch (e) { handleError(e, '恢复失败'); await refreshCorrupt() } }
 const exportCollections = async () => { try { const r = await assetryClient.exportCollectionsMarkdown(); if (!r.canceled) showToast(`已导出 ${r.groupCount} 组收藏到 ${r.outputPath}`) } catch (e) { handleError(e, '导出失败') } }
-const hasOpenModal = () => addMountOpen.value || createNoteOpen.value || platformManagerOpen.value || Boolean(deleteConfirm.value) || Boolean(document.querySelector('dialog[open]'))
+const hasOpenModal = () => addMountOpen.value || createNoteOpen.value || platformManagerOpen.value || Boolean(deleteConfirm.value) || Boolean(renameMountTarget.value) || Boolean(propsMountTarget.value) || Boolean(dissolveMountTarget.value) || Boolean(document.querySelector('dialog[open]'))
 function onMouseHistoryButton(e: MouseEvent) {
   if (e.button === 3) { e.preventDefault(); navBack() }
   else if (e.button === 4) { e.preventDefault(); navForward() }
@@ -452,7 +489,7 @@ function globalKeydown(e: KeyboardEvent) {
 onMounted(async () => {
   window.addEventListener('hashchange', onHashChange); if (isMini.value) return
   applyPreferencesTheme(preferences.value); systemTheme = window.matchMedia('(prefers-color-scheme: dark)'); systemTheme.addEventListener('change', onSystemThemeChange)
-  window.addEventListener('keydown', globalKeydown); window.addEventListener('mouseup', onMouseHistoryButton); window.addEventListener('focusin', syncEditingFocus); window.addEventListener('focusout', syncEditingFocus); syncEditingFocus(); subscribeDesktopEvents()
+  window.addEventListener('keydown', globalKeydown); window.addEventListener('mouseup', onMouseHistoryButton); window.addEventListener('focusin', syncEditingFocus); window.addEventListener('focusout', syncEditingFocus); window.addEventListener(INTERNAL_DROP_MOUNT_EVENT, onInternalDropToMount); syncEditingFocus(); subscribeDesktopEvents()
   await Promise.all([refreshAll(false), refreshBridge(), refreshCorrupt(), refreshPlugins()])
   if (bootstrap.value.bannerToast) showToast(bootstrap.value.bannerToast, { durationMs: 5200 })
   if (connected.value) {
@@ -460,7 +497,7 @@ onMounted(async () => {
     void refreshCaptureConflict(); bridgeTimer = window.setInterval(() => void refreshBridge(), 3000)
   }
 })
-onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSearchTimers(); disposeLayoutTimers(); window.removeEventListener('keydown', globalKeydown); window.removeEventListener('mouseup', onMouseHistoryButton); window.removeEventListener('focusin', syncEditingFocus); window.removeEventListener('focusout', syncEditingFocus); window.removeEventListener('hashchange', onHashChange); systemTheme?.removeEventListener('change', onSystemThemeChange); window.clearInterval(bridgeTimer); window.clearTimeout(viewPrefTimer) })
+onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSearchTimers(); disposeLayoutTimers(); window.removeEventListener('keydown', globalKeydown); window.removeEventListener('mouseup', onMouseHistoryButton); window.removeEventListener('focusin', syncEditingFocus); window.removeEventListener('focusout', syncEditingFocus); window.removeEventListener(INTERNAL_DROP_MOUNT_EVENT, onInternalDropToMount); window.removeEventListener('hashchange', onHashChange); systemTheme?.removeEventListener('change', onSystemThemeChange); window.clearInterval(bridgeTimer); window.clearTimeout(viewPrefTimer) })
 </script>
 <template>
   <MiniPopoverView v-if="isMini" :entry="miniEntry" />
@@ -491,7 +528,7 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
         <InspectorPanel v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" :plugin-sections="inspectorPluginSections" :suppressed="pluginSlotSuppressed" :plugin-resize-heights="inspectorResizeHeights" class="pane-right" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @move="moveToMount([activeDetail.id], $event)" @edit="editFile" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-item="jumpToItem" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" @plugin-section-open="inspectorPluginSectionOpen = $event" />
       </template>
       <template v-else>
-      <aside v-if="sidebarOpen" class="pane-left"><SidebarNav :active-section="activeRail" :counts="bootstrap.counts" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :platforms="preferences.collectionPlatforms" :active-scope="activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-platform="activePlatform" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :library-read-only="bootstrap.isReadOnly" @select-scope="selectScopeDirectional" @select-platform="selectPlatformFromSidebar" @select-mount="selectMountDirectional" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @toggle-global-tag="(tag) => { scopePinned = false; if (activeScope === 'untagged') activeScope = 'all'; toggleTag(tag) }" @clear-tags="selectedTags = []; if (activeScope === 'untagged') selectScope('all'); else searchNow()" @export-collections="exportCollections" @open-platform-manager="platformManagerOpen = true" ><RediscoverStrip :visible="showRediscover" :refresh-key="revision" @select="jumpToItem($event)" @toast="showToast($event)" /></SidebarNav></aside>
+      <aside v-if="sidebarOpen" class="pane-left"><SidebarNav :active-section="activeRail" :counts="bootstrap.counts" :untagged-previews="bootstrap.untaggedPreviews ?? []" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :platforms="preferences.collectionPlatforms" :active-scope="activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-platform="activePlatform" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :library-read-only="bootstrap.isReadOnly" @select-scope="selectScopeDirectional" @select-platform="selectPlatformFromSidebar" @select-mount="selectMountDirectional" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @rename-mount="renameMountTarget = $event" @edit-mount-props="propsMountTarget = $event" @dissolve-mount="dissolveMountTarget = $event" @toggle-global-tag="(tag) => { scopePinned = false; if (activeScope === 'untagged') activeScope = 'all'; toggleTag(tag) }" @clear-tags="selectedTags = []; if (activeScope === 'untagged') selectScope('all'); else searchNow()" @export-collections="exportCollections" @open-platform-manager="platformManagerOpen = true" ><RediscoverStrip :visible="showRediscover" :refresh-key="revision" @select="jumpToItem($event)" @toast="showToast($event)" /></SidebarNav></aside>
       <div v-if="sidebarOpen" class="edge-handle edge-handle-left" data-edge="left" role="separator" aria-label="拖动调整侧栏宽度" aria-orientation="vertical" :aria-valuenow="sidebarWidth" :aria-valuemin="180" :aria-valuemax="360" tabindex="0" @pointerdown="startEdgeDrag('left', $event)" @dblclick="sidebarWidth = 260" @keydown.arrow-left="sidebarWidth = Math.max(180, sidebarWidth - 8)" @keydown.arrow-right="sidebarWidth = Math.min(360, sidebarWidth + 8)" />
     <main class="main-stage"><div v-if="!connected" class="status-banner is-warning"><IconSvg name="alert" /><span>未连接桌面端</span></div>
       <div v-if="captureConflict && !captureConflictDismissed" class="status-banner" role="alert"><IconSvg name="alert" /><span>{{ captureConflict.conflictMessage || '截屏接管遇到冲突，请到设置中处理' }}</span><button type="button" class="btn btn-primary" @click="openSettings('notch')">去处理</button><button type="button" class="btn btn-subtle" @click="captureConflictDismissed = true">关闭</button></div>
@@ -512,6 +549,7 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
     </div>
     <ContextMenu :open="ctxMenu.open" :x="ctxMenu.x" :y="ctxMenu.y" :item="ctxMenuItem" :mounts="bootstrap.mounts" :read-only="ctxMenuReadOnly" :library-read-only="bootstrap.isReadOnly" @close="ctxMenu.open = false" @open-item="openItem" @copy-ref="copyRef" @toggle-tier="setTier([$event.itemId], $event.tier)" @move-to-mount="moveToMount([$event.itemId], $event.targetMountUid)" @delete-item="deleteItems([$event])" @save-to-asset="saveToAsset" />
     <ModalDialogs :add-mount-open="addMountOpen" :create-note-open="createNoteOpen" :delete-confirm="deleteConfirm" :mounts="bootstrap.mounts" :default-mount-uid="defaultWritableMountUid" :library-read-only="bootstrap.isReadOnly" :initial-journal="noteJournalInitial" @close-add-mount="addMountOpen = false" @submit-create-workspace="createWorkspace" @submit-add-mount="addMount" @close-create-note="createNoteOpen = false" @submit-create-note="createNote" @close-delete-confirm="deleteConfirm = null" @confirm-delete="deleteItems($event, true)" @toast="showToast($event)" />
+    <MountDialogs :rename-mount="renameMountTarget" :props-mount="propsMountTarget" :dissolve-mount="dissolveMountTarget" :library-read-only="bootstrap.isReadOnly" @close-rename="renameMountTarget = null" @submit-rename="submitRenameMount" @close-props="propsMountTarget = null" @submit-props="submitMountProps" @close-dissolve="dissolveMountTarget = null" @confirm-dissolve="confirmDissolveMount" />
     <PlatformManagerModal :open="platformManagerOpen" :platforms="preferences.collectionPlatforms ?? []" :library-read-only="bootstrap.isReadOnly || !connected" @close="platformManagerOpen = false" @platforms-saved="onPlatformsSaved" @imported="refreshAll(false)" @toast="showToast($event)" />
     <div v-if="!hasActivePluginSlot" class="toast-stack" aria-live="polite"><TransitionGroup name="toast"><div v-for="entry in toastStack" :key="entry.id" class="toast-bar" role="status"><span>{{ entry.message }}</span><button v-if="entry.showUndo && bootstrap.canUndoDelete" type="button" class="toast-undo" @click="undoDelete(); dismissToast(entry.id)">撤回 ⌘Z</button><button type="button" class="toast-close" aria-label="关闭提示" data-tooltip="关闭提示" @click="dismissToast(entry.id)"><IconSvg name="close" :size="14" disable-motion /></button></div></TransitionGroup></div>
     <IconTooltipHost :overlay-active="hasActivePluginSlot" />
@@ -523,10 +561,10 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
 .preview-body { height: 100%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 48px; line-height: 1.65; user-select: text; }
 .preview-dialog > .icon-btn { position: absolute; top: 6px; right: 8px; z-index: 1; }
 .preview-dialog :deep(.tools) { padding-right: 44px; }
-.app-shell { --window-bar-height: 51px; --window-header-height: 40px; --window-rail-width: 58px; position: relative; isolation: isolate; --window-edge-duration: var(--ds-duration-medium); --window-edge-easing: var(--ds-easing-decelerate); width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 0 8px 8px 0; display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: var(--window-rail-width) minmax(0, 1fr); background: transparent; overflow: hidden; }
-.app-shell::before { content: ""; position: absolute; inset: 0 0 0 calc(var(--window-rail-width) - 8px); background: var(--ds-background-secondary); border-radius: 12px; z-index: -1; }
+.app-shell { --window-bar-height: 48px; --window-header-height: 40px; --window-rail-width: 58px; position: relative; isolation: isolate; --window-edge-duration: var(--ds-duration-medium); --window-edge-easing: var(--ds-easing-decelerate); width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 0 8px 8px 0; display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: var(--window-rail-width) minmax(0, 1fr); background: transparent; overflow: hidden; }
+.app-shell::before { content: ""; position: absolute; inset: 0 0 0 calc(var(--window-rail-width) - 8px); background: var(--ds-background-secondary); border-radius: 12px; box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle); z-index: -1; }
 .shell-rail { grid-row: 1 / -1; grid-column: 1; min-width: 0; min-height: 0; }
-.island-panes { --window-left-width: 0px; --window-right-width: 0px; grid-row: 2; grid-column: 2; display: grid; grid-template-columns: var(--window-left-width) minmax(0, 1fr) var(--window-right-width); width: 100%; height: 100%; min-width: 0; min-height: 0; background: var(--ds-background-primary); border: 0; border-radius: 8px; overflow: hidden; position: relative; transition: --window-left-width var(--window-edge-duration) var(--window-edge-easing), --window-right-width var(--window-edge-duration) var(--window-edge-easing); }
+.island-panes { --window-left-width: 0px; --window-right-width: 0px; grid-row: 2; grid-column: 2; display: grid; grid-template-columns: var(--window-left-width) minmax(0, 1fr) var(--window-right-width); width: 100%; height: 100%; min-width: 0; min-height: 0; background: var(--ds-background-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: 8px; overflow: hidden; position: relative; transition: --window-left-width var(--window-edge-duration) var(--window-edge-easing), --window-right-width var(--window-edge-duration) var(--window-edge-easing); }
 .app-shell[data-edge-dragging] .island-panes { transition: none; }
 .island-panes.is-settings { grid-template-columns: minmax(0, 1fr); }
 .island-panes.is-home { grid-template-columns: 0px minmax(0, 1fr) var(--window-right-width); }
@@ -558,7 +596,7 @@ html[data-motion-paused='true'] .island-panes { transition: none; } html[data-mo
 .recovery-card h1 { margin: 0; font-size: var(--ds-text-heading); font-weight: var(--ds-weight-bold); color: var(--ds-foreground-primary); }
 .recovery-card p { margin: 4px 0; font-size: var(--ds-text-body); color: var(--ds-foreground-secondary); } .recovery-card code { display: block; font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); overflow-wrap: break-word; }
 .recovery-card > div:last-child { flex-wrap: wrap; gap: 8px; } .recovery-card .btn { font-size: var(--ds-text-small); }
-.toast-stack { position: fixed; top: calc(var(--window-bar-height, 51px) + 10px); left: 50%; transform: translateX(-50%); z-index: 200; display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: min(460px, calc(100vw - 48px)); pointer-events: none; }
+.toast-stack { position: fixed; top: calc(var(--window-bar-height, 48px) + 10px); left: 50%; transform: translateX(-50%); z-index: 200; display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: min(460px, calc(100vw - 48px)); pointer-events: none; }
 .toast-bar { pointer-events: auto; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 6px 4px 12px; border-radius: 10px; border: var(--ds-border-width) solid var(--ds-border-subtle); background: color-mix(in srgb, var(--ds-background-elevated) 90%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); color: var(--ds-foreground-primary); font-size: var(--ds-text-small); line-height: 1.4; font-variant-numeric: tabular-nums; box-shadow: 0 2px 10px oklch(0% 0 0 / 0.06), 0 0 0 var(--ds-border-width) var(--ds-border-subtle); max-width: 100%; }
 .toast-bar > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .toast-bar .toast-undo { color: var(--ds-foreground-primary); background: var(--ds-surface-primary); border-radius: var(--ds-radius-md); padding: 2px 8px; font-size: var(--ds-text-mini); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard); }
