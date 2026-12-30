@@ -64,29 +64,29 @@ test('图片焦点：三种画廊的边距、卡间距和标题开关均按实�
     const hidden = layoutGallery(sample, { ...options, showCardTitles: false }).items
     const [first, second] = withTitles
     assert.equal(first.x, 16)
-    assert.equal(second.x - first.x - first.width, 12)
+    assert.equal(second.x - first.x - first.width, 6)
     const below = withTitles.find(item => item.x === first.x && item.y > first.y)!
-    assert.equal(below.y - first.y - first.height, 12)
+    assert.equal(below.y - first.y - first.height, 6)
     assert.equal(first.height - hidden[0].height, 48)
     assert.equal(first.width, hidden[0].width)
   }
   const gallery = read('components/GalleryView.vue')
   assert.match(gallery, /\.card-media \{[^}]*border-radius: var\(--ds-radius-lg\)/)
-  assert.match(gallery, /\.card-foot \{[^}]*font-size: var\(--ds-text-small\)/)
+  assert.doesNotMatch(gallery, /class="card-foot"|class="card-body"/)
   assert.match(gallery, /\.asset-card\.is-selected \.card-media \{[^}]*outline: 2px solid var\(--ds-accent\);[^}]*outline-offset: 2px;/)
-  assert.match(gallery, /\.card-foot time \{[^}]*max-width: calc\(100% - var\(--ds-space-md\)\)/, '窄图日期须给间距留出空间')
+  assert.match(gallery, /selectedIds.size > 1 && selectedIds.has\(item.id\)/)
   assert.match(gallery, /\.asset-card\.is-selected \.card-title \{[^}]*color: var\(--ds-accent-foreground\)/)
 })
 
 test('列数迟滞：临界带内保持旧列数，越带才增减', () => {
-  // density 0.5 → target 216；3→4 列临界 usable = 4*216-12 = 852（viewport = 884）。
+  // density 0.5 → target 216；3→4 列临界 usable = 4*216-6 = 858（viewport = 890）。
   const at = (viewport: number, prev: number) => columnCountForWidthStable(viewport, 0.5, prev)
-  assert.equal(at(884, 3), 3, '刚越界 0px 应保持 3 列（迟滞带内）')
-  assert.equal(at(884 + COLUMN_HYSTERESIS_PX - 1, 3), 3, '带内保持')
-  assert.equal(at(884 + COLUMN_HYSTERESIS_PX, 3), 4, '越过迟滞带增至 4 列')
-  assert.equal(at(884 - COLUMN_HYSTERESIS_PX + 1, 4), 4, '回落带内保持 4 列')
-  assert.equal(at(884 - COLUMN_HYSTERESIS_PX - 1, 4), 3, '跌破迟滞带减至 3 列')
-  assert.equal(columnCountForWidthStable(884, 0.5, 0), 4, '无上一帧时直通原始列数')
+  assert.equal(at(890, 3), 3, '刚越界 0px 应保持 3 列（迟滞带内）')
+  assert.equal(at(890 + COLUMN_HYSTERESIS_PX - 1, 3), 3, '带内保持')
+  assert.equal(at(890 + COLUMN_HYSTERESIS_PX, 3), 4, '越过迟滞带增至 4 列')
+  assert.equal(at(890 - COLUMN_HYSTERESIS_PX + 1, 4), 4, '回落带内保持 4 列')
+  assert.equal(at(890 - COLUMN_HYSTERESIS_PX - 1, 4), 3, '跌破迟滞带减至 3 列')
+  assert.equal(columnCountForWidthStable(890, 0.5, 0), 4, '无上一帧时直通原始列数')
 })
 
 test('波形峰值：真实样本归一化、静音保底、空输入为空', () => {
@@ -135,7 +135,7 @@ test('双层侧栏（主级 Rail + 次一级卡片面板）与待整理功能已
   assert.match(vue, /\.row-label \{[^}]*font-family: "PingFang SC"/, '中文标签用 CJK 字体栈防装饰字体度量漂移')
 
   const toolbar = read('components/TopToolbar.vue')
-  assert.match(toolbar, /\.topbar \{[^}]*--traffic-inset: 91px;[^}]*padding: 0 var\(--ds-space-lg\) 0 var\(--traffic-inset\);/, '顶栏须保留 91px 红绿灯避让区')
+  assert.match(toolbar, /\.topbar \{[^}]*--traffic-inset: 141px;[^}]*padding: 0 var\(--ds-space-lg\) 0 var\(--traffic-inset\);/, '顶栏须在分离的 50px 右侧保留 91px 红绿灯避让区')
   assert.ok(toolbar.includes('class="kind-trigger"') && toolbar.includes('name="kind-drawer"') && !toolbar.includes('kind-select-wrap select'), '全部类型应为平滑下滑自定义抽屉菜单而非原生错位 select')
   assert.ok(toolbar.includes('class="icon-btn sidebar-toggle"'), '顶栏左侧应保留次级侧栏切换按钮')
   assert.ok(toolbar.includes('class="history-nav"') && toolbar.includes('arrow-left') && toolbar.includes('arrow-right'), '顶栏应包含前进回退箭头')
@@ -145,13 +145,15 @@ test('双层侧栏（主级 Rail + 次一级卡片面板）与待整理功能已
   assert.ok(railTooltip.includes('data-tooltip="资产库"') && railTooltip.includes('data-tooltip="assetry"') && !railTooltip.includes('⌘,'), '主级 Rail 悬浮气泡应仅展示短词（品牌图标为 assetry）且不含快捷键')
   assert.ok(!toolbar.includes('color-btn') && !toolbar.includes('name="refresh"'), '顶栏不应再包含重复的独立主色筛选与刷新按钮')
   assert.ok(railTooltip.includes('name="refresh" :size="18"') && railTooltip.includes('name="settings" :size="18"') && railTooltip.includes('class="rail-dot"'), '主级 Rail 底部应保留唯一同步刷新按钮（与设置同档 18px/线宽 2 加粗，含通知红点）与设置按钮')
-  assert.ok(read('components/IconTooltipHost.vue').includes('ds-icon-tooltip') && read('App.vue').includes('<IconTooltipHost />'), '全仓纯图标悬停提示应走统一无裁切气泡宿主')
+  assert.ok(read('components/IconTooltipHost.vue').includes('ds-icon-tooltip') && read('App.vue').includes('<IconTooltipHost :overlay-active="hasActivePluginSlot" />'), '全仓纯图标悬停提示应走统一无裁切气泡宿主并接入插件槽顶层覆盖层')
   assert.ok(!read('components/AssetTreeStage.vue').includes('<h2 id="asset-tree-title">资产树</h2>'), '资产树内容页不应再展示冗余标题')
 
   const app = read('App.vue')
   assert.ok(!app.includes('TriageDeckView') && !app.includes('待整理'), 'App.vue 应已移除待整理视图与状态')
   assert.ok(app.includes('<PrimaryRail') && app.includes('<SidebarNav'), 'App.vue 应挂载主级 Rail + 次级 SidebarNav 双层架构')
-  assert.ok(app.includes('padding: 0 12px 12px 0;') && app.includes('border-radius: 14px;'), '主画布外框底右间距与内圆角应按 macOS 26 同心平行匹配')
+  assert.match(app, /\.app-shell \{[^}]*--window-rail-width: 58px;[^}]*padding: 0 8px 8px 0;/)
+  assert.match(app, /\.app-shell::before \{[^}]*calc\(var\(--window-rail-width\) - 8px\)[^}]*border-radius: 12px;/)
+  assert.match(app, /\.island-panes \{[^}]*border-radius: 8px;/)
   assert.ok(read('components/SettingsModal.vue').includes('class="settings-embedded"'), '设置页应直接嵌入主界面而非独立弹窗')
   assert.ok(!app.includes('secondary-bar') && !app.includes('showSecondaryChips') && !app.includes('chip-group'), '内容页顶部不应再渲染格式/标签筛选条')
   assert.match(app, /selectedIds\.size > 1 && !pluginStageActive/, '扩展页打开时应隐藏批量操作条')
@@ -229,7 +231,7 @@ test('全仓纯图标按钮防漏测守卫：必须携带 data-tooltip 且禁叠
   let checkedCount = 0
   for (const rel of vueFiles) {
     const src = read(rel)
-    const tpl = src.match(/<template>([\s\S]*?)<\/template>/)?.[1] ?? ''
+    const tpl = src.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? ''
     const buttonRe = /<button\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/button>/g
     for (const m of tpl.matchAll(buttonRe)) {
       const attrs = m[1]

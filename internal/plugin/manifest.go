@@ -62,10 +62,11 @@ type (
 		Badge        bool        `json:"badge,omitempty"`
 	}
 	SidebarPageContrib struct {
-		ID    string `json:"id"`
-		Title string `json:"title"`
-		Icon  string `json:"icon"`
-		Page  string `json:"page"`
+		IconData string `json:"-"`
+		ID       string `json:"id"`
+		Title    string `json:"title"`
+		Icon     string `json:"icon"`
+		Page     string `json:"page"`
 	}
 	MountViewMatch struct {
 		Templates []string `json:"templates,omitempty"`
@@ -255,6 +256,11 @@ func (m *Manifest) validateContributes() error {
 		return firstErr(validateIDTitle(id, title, pfx), validatePagePath(page, pfx+".page"))
 	}
 	for i, p := range c.SidebarPages {
+		if p.Icon != "" {
+			if err := validateRelativeAsset(p.Icon, fmt.Sprintf("contributes.sidebarPages[%d].icon", i)); err != nil {
+				return err
+			}
+		}
 		if err := checkPage("sidebarPages", i, p.ID, p.Title, p.Page); err != nil {
 			return err
 		}

@@ -140,16 +140,16 @@ fi
 pnpm --dir frontend install --frozen-lockfile
 pnpm --dir frontend typecheck
 pnpm --dir frontend build
-# 前端零新增运行时依赖守卫（018 M2）：frontend/package.json dependencies 只允许 vue。
+# 028 主入口只含 Vue，预览依赖按需加载。
 node -e '
 const fs = require("fs");
 const m = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
 const deps = Object.keys(m.dependencies || {}).sort();
-if (deps.length !== 1 || deps[0] !== "vue") {
-  console.error("前端运行时依赖守卫失败：dependencies 只允许 vue，实际 " + deps.join(", "));
+if (deps.join(",") !== "fflate,pdfjs-dist,three,vue") {
+  console.error("前端运行时依赖守卫失败：仅允许 vue 与三项已批准的预览依赖，实际 " + deps.join(", "));
   process.exit(1);
 }
-console.log("前端运行时依赖守卫通过：dependencies 仅 vue");
+console.log("前端运行时依赖守卫通过", deps);
 ' frontend/package.json
 # 前端纯逻辑单测（017 M1-B）：分页去重/刷新窗口规划与瀑布流按列二分查找，零 npm 依赖直跑 node --test
 node --test --test-concurrency=1 test/frontend/

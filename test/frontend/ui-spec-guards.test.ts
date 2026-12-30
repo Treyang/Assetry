@@ -110,8 +110,8 @@ test('规范 9：单击开详情、双击策略区分、卡片无重复操作、
   for (const s of ['选择可写文件夹', '转存为资产', '更多操作', 'save-target', 'post-actions']) assert.ok(!feed.includes(s), `收藏卡片不应保留与详情栏重复的操作：${s}`)
   assert.ok(!gallery.includes('card-menu-btn') && !gallery.includes('更多操作'), '画廊卡片不应保留悬停更多操作按钮')
 
-  assert.ok(feed.includes('class="post-domain post-primary-tag">#{{ row.group.tags[0] }}'), '收藏卡片左上角应展示主标签')
-  assert.match(feed, /<time>\{\{ formatTimeShort\(row\.group\.cover\.createdAt\) \}\}<\/time>/, '收藏卡片应保留发布时间')
+  assert.doesNotMatch(feed, /post-primary-tag|<time/)
+  assert.match(feed, /class="post-format"/)
   assert.ok(!feed.includes('extractDomain(') && !/post-domain">\s*\{\{[^}]*domain/i.test(feed), '收藏卡片左上角不应展示来源域名')
   assert.ok(!feed.includes('post-foot') && !feed.includes('post-tags'), '收藏卡片底部不应重复展示标签行')
   assert.ok(!feed.includes('媒体</span>') && !/mediaCount|媒体数/.test(feed), '收藏卡片不应展示媒体计数')
@@ -147,6 +147,59 @@ test('规范 12：缩放无 rAF 滞后、大原图禁作卡片缩略图回退、
   const format = read('utils/format.ts')
   assert.match(format, /SMALL_ORIGINAL_FALLBACK_MAX_BYTES = 256 \* 1024/, '仅 <=256 KiB 小图允许回退原图')
   assert.ok(read('api/client.ts').includes("callVoid('CancelAIAction'"), 'AI 操作应支持真实后端取消')
+})
+
+test('规范 13：外框去重描边、插件页贴实不遮挡悬浮标签、插件排版与主界面单一真源同步', () => {
+  // 1. 窗口与独立栏外边界不得有重描边线条或系统轮廓重影
+  const nativeApp = readRepo('internal/ui/app.go')
+  assert.match(nativeApp, /TitleBarStyle: mygo\.TitleBarHiddenInset, Transparent: true, DisableShadow: true/, '透明主窗须关闭系统轮廓阴影避免外框与透明间隙出现重描边')
+  const app = read('App.vue')
+  const appBefore = app.match(/\.app-shell::before \{([^}]+)\}/)?.[1] ?? ''
+  assert.ok(appBefore && !/box-shadow|\bborder(?:-color|-width)?\s*:/.test(appBefore), '主窗外框 .app-shell::before 不得添加重描边')
+  const rail = read('components/PrimaryRail.vue')
+  const railShell = rail.match(/\.primary-rail::before, \.rail-footer \{([^}]+)\}/)?.[1] ?? ''
+  assert.ok(railShell && !/border:|box-shadow|gradient/.test(railShell), '独立栏外框与底组不得添加重描边或阴影')
+
+  // 2. 插件主页面贴实主内容区，严禁遮挡主窗悬浮标签（tooltip 覆盖层 ZIndex 必须高于插件槽）
+  assert.match(app, /<PluginSlotHost[^>]*flush[^>]*class="plugin-page-host"/, '插件主页面必须 flush 贴实主内容区，禁漂浮框线')
+  assert.match(app, /<IconTooltipHost :overlay-active="hasActivePluginSlot" \/>/, '插件槽激活时 IconTooltipHost 必须接入原生顶层覆盖层')
+  const tipHost = read('components/IconTooltipHost.vue')
+  assert.match(tipHost, /setOverlayTooltip\(/, 'IconTooltipHost 必须同步顶层覆盖层悬浮标签')
+  assert.match(tipHost, /'is-open': visible && !overlayActive/, '覆盖层接管时应隐藏底层 DOM 气泡防双影')
+  const renderMain = nativeApp.slice(nativeApp.indexOf('func (a *AppController) renderMainWindow'), nativeApp.indexOf('func emitVuePayload'))
+  const slotZ = Number(renderMain.match(/ui\.WebView\(c, slotWV\)[^;\n]*\.ZIndex\((\d+)\)/)?.[1] ?? 0)
+  const tipZ = Number(renderMain.match(/renderOverlayTooltip[\s\S]*?\.ZIndex\((\d+)\)\.PassThrough\(\)/)?.[1] ?? 0)
+  assert.ok(slotZ > 0 && tipZ > slotZ, `原生覆盖层悬浮标签 ZIndex(${tipZ}) 必须严格高于插件槽 ZIndex(${slotZ}) 且 PassThrough`)
+
+  // 3. 插件字体、基准字号、字阶、行高与间距必须与主界面单一真源严格一致
+  const tokens = read('styles/ds/tokens.css')
+  for (const name of ['--ds-text-micro', '--ds-text-mini', '--ds-text-small', '--ds-text-body', '--ds-text-heading', '--ds-text-title', '--ds-text-display']) {
+    assert.match(tokens, new RegExp(`${name}:(?:calc\\()?var\\(--ds-ui-font-size\\)`), `tokens.css 中 ${name} 必须由 --ds-ui-font-size 派生，保证主界面与插件同步缩放`)
+  }
+  assert.match(tokens, /:lang\(zh\)\{[^}]*text-autospace:normal/, 'tokens.css 须包含共享 CJK 排版规则供主窗与插件共用')
+  const pondJs = readRepo('internal/plugin/builtin/pond.js')
+  assert.ok(!/fontSizePx[\s\S]{0,60}\*\s*\(?Number\(prefs\.fontScale\)/.test(pondJs), 'pond.js 严禁将已折算的 fontSizePx 二次乘以 fontScale')
+  assert.match(pondJs, /host\.on\('theme'/, 'pond.js 必须实时响应主窗外观广播')
+  const pluginWiring = readRepo('internal/ui/plugin_wiring.go')
+  assert.match(pluginWiring, /for _, cached := range a\.builtinEditors[\s\S]*?emitToPluginWebView\(wv, "theme"/, '偏好变更必须同时广播至后台缓存的内置插件页（日记/便签）')
+  for (const id of ['diary', 'quicknote']) {
+    const css = readRepo(`internal/plugin/builtin/${id}/style.css`)
+    assert.doesNotMatch(css, /font-size:\s*[.\d]+(?:px|rem|em)/, `${id} 严禁硬编码字号`)
+    assert.doesNotMatch(css, /font-size:\s*var\(--ds-ui-font-size\)/, `${id} 正文与组件应统一使用 --ds-text-* 语义字阶令牌`)
+    assert.doesNotMatch(css, /font-family:\s*["']/, `${id} 严禁硬编码自定义字体族`)
+    assert.doesNotMatch(css, /border-radius:\s*(?:16px|999px|9999px)/, `${id} 严禁硬编码圆角，必须使用 --ds-radius-* 令牌`)
+    assert.doesNotMatch(css, /line-height:\s*\d+px/, `${id} 严禁硬编码像素行高，必须使用 --ds-leading-* 令牌`)
+    assert.doesNotMatch(css, /(?:padding|margin|gap):\s*(?:\d*\.?\d+px\s+)*(?:3px|5px|7px|9px|14px|22px)\b/, `${id} 严禁使用脱离 4px 栅格的硬编码间距`)
+  }
+
+  // 4. 全资产检查器双击统一进快速查看大页，3D 画布退出大页不得残留大尺寸裁切
+  const inspector = read('components/InspectorPanel.vue')
+  assert.match(inspector, /<section class="preview-section"[^\n]*@dblclick\.capture="quickLookPreview"/, '检查器预览区必须统一捕获双击触发快速查看')
+  assert.match(read('components/ModelPreview.vue'), /renderer\?\.setSize\(width,height,false\)/, '3D 画布缩放必须使用 updateStyle=false 避免退出大页后裁切')
+
+  // 5. 浏览器扩展剪藏失败零残留：写请求发出后禁跨端口重投，桌面端查重走只读路径
+  assert.match(readRepo('browser-extension/background.js'), /if \(path === '\/v1\/items\/clip' && method === 'POST'\) return result/, '剪藏 POST 发出后遇断连/超时不得跨端口重投')
+  assert.match(readRepo('internal/ui/bridge_wiring.go'), /runBridgeOnMainReadOnly\(reqCtx, call[\s\S]*?ReuseBrowserClip/, '剪藏去重查重必须走只读主线程路径，避免写盘超时回滚失效')
 })
 
 test('规则文档：AGENTS.md 项目规范部分保持精简，无补丁式历史解释措辞', () => {

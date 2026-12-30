@@ -372,22 +372,44 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 	}
 	in.ExternalID = ingest.ClipMediaID(in)
 	if in.ExternalID != "" {
+		// 查重不应提前标记写入已开始。重复收藏的标签合并另走可取消的主线程提交。
+		lookup := in
+		lookup.Tags = nil
 		var duplicateID string
-		if err := b.ctrl.runBridgeOnMainErr(call, func() error {
+		if err := b.ctrl.runBridgeOnMainReadOnly(reqCtx, call, func() error {
 			if b.ctrl.store == nil {
 				return bridge.Errorf(409, "library_unmounted", "%s", bridgeMsgUnmounted)
 			}
 			var err error
-			duplicateID, err = b.ctrl.store.ReuseBrowserClip(reqCtx, in)
-			if err == nil && duplicateID != "" && len(in.Tags) > 0 {
-				b.ctrl.refreshAfterBridgeWrite()
-			}
+			duplicateID, err = b.ctrl.store.ReuseBrowserClip(reqCtx, lookup)
 			return bridgeErrorFromCore(err)
 		}); err != nil {
-			return "", err
+			return "", bridgeErrorFromContext(err, call, false)
 		}
 		if duplicateID != "" {
-			return duplicateID, nil
+			if in.Destination != "collection" || len(in.Tags) == 0 {
+				return duplicateID, nil
+			}
+			var saved string
+			err := b.ctrl.runBridgeOnMainErr(call, func() error {
+				if b.ctrl.store == nil {
+					return bridge.Errorf(409, "library_unmounted", "%s", bridgeMsgUnmounted)
+				}
+				var err error
+				saved, err = b.ctrl.store.ReuseBrowserClip(reqCtx, in)
+				if err != nil {
+					return bridgeErrorFromCore(err)
+				}
+				if saved == "" {
+					return bridge.Errorf(409, "invalid_request", "收藏已变更，请重新收集")
+				}
+				b.ctrl.refreshAfterBridgeWrite()
+				return nil
+			})
+			if err == nil && saved == "" {
+				return "", bridge.Errorf(500, "main_thread_timeout", "%s", bridgeMsgMainTimeout)
+			}
+			return saved, err
 		}
 	}
 	prepareMedia := h.prepareMedia

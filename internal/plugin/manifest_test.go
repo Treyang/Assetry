@@ -177,3 +177,13 @@ func TestCompareSemVer(t *testing.T) {
 		t.Fatal("预发布应小于正式版")
 	}
 }
+
+func TestSidebarIconConfinedToPlugin(t *testing.T) {
+	for _, icon := range []string{"../other.svg", "/external.svg", "icons/../../outside.svg"} {
+		candidate := baseManifestMap("dev.test.hello")
+		candidate["contributes"] = map[string]any{"sidebarPages": []any{map[string]any{"id": "board", "title": "面板", "page": "board.html", "icon": icon}}}
+		if _, err := ParseManifest(marshalManifest(t, candidate)); err == nil || !strings.Contains(err.Error(), ".icon") {
+			t.Fatalf("应拒绝越界图标 %s: %v", icon, err)
+		}
+	}
+}

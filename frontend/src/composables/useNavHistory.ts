@@ -4,7 +4,7 @@ import type { RailSection } from '../components/PrimaryRail.vue'
 
 export interface NavHistoryEntry {
   rail: RailSection; scope: ScopeType; mountUid: string; subPath: string; platform: string; scopePinned: boolean; assetsOnly: boolean
-  homeMode?: boolean; settingsOpen: boolean; settingsSection: string; pluginPage: { pluginId: string; pageId: string; page: string } | null
+  homeMode?: boolean; sidebarOpen?: boolean; settingsOpen: boolean; settingsSection: string; pluginPage: { pluginId: string; pageId: string; page: string } | null
 }
 export const NAV_HISTORY_LIMIT = 50
 export const sameNavEntry = (a: NavHistoryEntry, b: NavHistoryEntry) =>

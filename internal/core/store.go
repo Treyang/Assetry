@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -73,6 +74,7 @@ type (
 		kindCountsCache                                         map[model.AssetKind]int
 		searchRevision, excerptCacheRev                         int64
 		excerptCache                                            map[int64]string
+		movieByStem                                             map[motionKey]int
 		itemIndexByID, itemIndexByUID                           map[string]int
 		itemIndexByDBID                                         map[int64]int
 		dbIDIndexRev, invIndexRev, indexBuiltRev, groupIndexRev int64
@@ -529,7 +531,11 @@ func (s *LibraryStore) ensureItemIndexes() {
 		return
 	}
 	byID, byUID := resetMap(s.itemIndexByID, n), resetMap(s.itemIndexByUID, n)
+	s.movieByStem = resetMap(s.movieByStem, 0)
 	for i := range s.baseItems {
+		if it := &s.baseItems[i]; it.Kind == model.AssetKindVideo && strings.EqualFold(it.Ext, ".mov") && it.RelativePath != "" {
+			s.movieByStem[motionStem(it)] = i
+		}
 		if id := s.baseItems[i].ID; id != "" {
 			byID[id] = i
 		}
@@ -538,6 +544,32 @@ func (s *LibraryStore) ensureItemIndexes() {
 		}
 	}
 	s.itemIndexByID, s.itemIndexByUID, s.indexBuiltRev, s.indexBuiltLen = byID, byUID, s.searchRevision, n
+}
+
+type motionKey struct {
+	mount int64
+	stem  string
+}
+
+func motionStem(item *model.AssetItem) motionKey {
+	return motionKey{item.MountID, strings.TrimSuffix(item.RelativePath, filepath.Ext(item.RelativePath))}
+}
+
+// 同名只是候选，播放前还要比对照片和视频的 Apple 内容标识。
+func (s *LibraryStore) MotionCandidate(item model.AssetItem) string {
+	if item.Kind != model.AssetKindImage || item.RelativePath == "" || item.FileHealth.Missing || s.IsCollectionBoundItem(item) {
+		return ""
+	}
+	s.ensureItemIndexes()
+	idx, ok := s.movieByStem[motionStem(&item)]
+	if !ok {
+		return ""
+	}
+	m := s.baseItems[idx]
+	if m.FileHealth.Missing || s.IsCollectionBoundItem(m) || m.MountUID != item.MountUID {
+		return ""
+	}
+	return m.UID
 }
 func (s *LibraryStore) findItemIndex(id string) int {
 	if s == nil || id == "" {

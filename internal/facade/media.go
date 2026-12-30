@@ -256,6 +256,18 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := w.Header()
+	// 只给主窗读取原件字节的权限，网页及插件槽保持隔离。
+	if route == "item" {
+		h.Set("Access-Control-Allow-Origin", "assetry-app://app")
+		if r.URL.Query().Get("preview") == "blend" {
+			serveBlend(w, r, res.target)
+			return
+		}
+		if r.URL.Query().Get("preview") == "photo" {
+			s.servePhoto(w, r, res.target)
+			return
+		}
+	}
 	h["Cache-Control"], h["X-Content-Type-Options"] = pick(res.thumbFallback, hdrCCNoStore, pick(versioned, hdrCCImmutable, hdrCCShort)), hdrNosniff
 	if res.cached != nil {
 		serveMediaBytes(w, r, route, res.target, res.cached)

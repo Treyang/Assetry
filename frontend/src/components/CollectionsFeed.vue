@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import { useCardMotion } from '../composables/useCardMotion'
+import MediaDuration from './MediaDuration.vue'
+import { extension } from '../utils/preview'
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ItemGroupDTO, ItemSummaryDTO, OpenAction } from '../types/ipc'
-import { cardFallbackImageUrl, cardThumbnailUrl, formatTimeShort } from '../utils/format'
+import { cardFallbackImageUrl, cardThumbnailUrl } from '../utils/format'
 import { anchorScrollTop, collectVisible, computeMaxNodes, findNextInColumns, findTopAnchorInColumns, GALLERY_MAX_RENDERED_NODES, GALLERY_VIRTUAL_BUFFER_PX, scrollBand, type NavDirection, type ScrollAnchor } from '../utils/virtualLayout'
 import { feedColumnCountStable } from '../utils/gridLayout'
 import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
@@ -9,7 +12,7 @@ import { useHeldImage } from '../composables/useHeldImage'
 import { useItemDragOut } from '../composables/useItemDragOut'
 import IconSvg from './IconSvg.vue'
 
-const PAD_X = 20, GAP = 16
+const PAD_X = 20, GAP = 6
 const PAD_Y = 16
 const HeldThumb = defineComponent({
   name: 'HeldThumb', props: { cover: { type: Object as () => ItemSummaryDTO, required: true } },
@@ -21,13 +24,13 @@ const HeldThumb = defineComponent({
 
 const props = defineProps<{ groups: ItemGroupDTO[]; selectedIds: Set<string>; primarySelectedId: string | null; loading: boolean; libraryReadOnly: boolean; loadingMore?: boolean; layoutFrozen?: boolean }>()
 const emit = defineEmits<{ 'select-item': [itemId: string, event: MouseEvent | KeyboardEvent]; 'open-item': [payload: { itemId: string; action: OpenAction }]; 'context-menu': [payload: { itemId: string; x: number; y: number }]; 'create-note': []; 'navigate-item': [itemId: string]; 'near-bottom': [] }>()
-const scroller = ref<HTMLElement | null>(null), scrollBandTop = ref(0), initialReveal = ref(false), height = ref(600), width = ref(920), columnCount = ref(1)
-let currentScrollTop = 0, observer: ResizeObserver | null = null, frame = 0, frozenResize: { width: number; height: number } | null = null, revealTimer = 0, hasRevealed = false
+const scroller = ref<HTMLElement | null>(null), scrollBandTop = ref(0), height = ref(600), width = ref(920), columnCount = ref(1)
+let currentScrollTop = 0, observer: ResizeObserver | null = null, frame = 0, frozenResize: { width: number; height: number } | null = null
 let byIdSource: FeedCardLayout[] | null = null, byIdCache = new Map<string, FeedCardLayout>()
 watch(width, (w) => { columnCount.value = feedColumnCountStable(w, columnCount.value) }, { immediate: true, flush: 'sync' })
 
 interface FeedCardLayout { group: ItemGroupDTO; id: string; col: number; x: number; y: number; width: number; height: number; excerpt: string; showMedia: boolean; entry: FeedCardEntry }
-interface FeedCardEntry { group: ItemGroupDTO; id: string; excerpt: string; showMedia: boolean; height: number; thumbUrl: string; readonly blurUrl: string; readonly timeLabel: string }
+interface FeedCardEntry { group: ItemGroupDTO; id: string; excerpt: string; showMedia: boolean; height: number; thumbUrl: string; readonly blurUrl: string }
 const feedEntryCache = new WeakMap<ItemGroupDTO, FeedCardEntry>()
 function getFeedEntry(group: ItemGroupDTO): FeedCardEntry {
   const cached = feedEntryCache.get(group); if (cached) return cached
@@ -36,11 +39,10 @@ function getFeedEntry(group: ItemGroupDTO): FeedCardEntry {
   const thumbUrl = cardThumbnailUrl(group.cover), hash = group.cover.blurhash?.trim() || ''
   const showMedia = Boolean(thumbUrl) || Boolean(hash && isValidBlurHash(hash)) || group.cover.kind === 'image' || group.hasVideo
   const hgt = showMedia ? 148 : excerpt ? 132 : 100
-  let blurCached: string | null = null, timeCached: string | null = null
+  let blurCached: string | null = null
   const entry: FeedCardEntry = {
     group, id: group.cover.id, excerpt, showMedia, height: hgt, thumbUrl,
     get blurUrl() { if (blurCached === null) { blurCached = hash && isValidBlurHash(hash) ? (() => { try { return blurHashToDataUrl(hash) } catch { return '' } })() : '' } return blurCached },
-    get timeLabel() { if (timeCached === null) timeCached = formatTimeShort(group.cover.createdAt); return timeCached },
   }
   feedEntryCache.set(group, entry); return entry
 }
@@ -68,7 +70,7 @@ const visible = computed(() => collectVisible(columns.value, scrollBandTop.value
 const focusableId = computed(() => { const list = visible.value; return !list.length ? '' : props.primarySelectedId && list.some((e) => e.id === props.primarySelectedId) ? props.primarySelectedId : list[0].id })
 const syncScrollPosition = (top: number) => { currentScrollTop = top; const b = scrollBand(top); if (b !== scrollBandTop.value) scrollBandTop.value = b }
 function emitNearBottomIfNeeded() { const el = scroller.value; if (!el) return; const vh = height.value || el.clientHeight, sh = layoutState.value.canvasHeight || el.scrollHeight; if (vh > 0 && Math.max(0, sh - currentScrollTop - vh) <= 2 * vh) emit('near-bottom') }
-const onScroll = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; syncScrollPosition(scroller.value?.scrollTop ?? 0); emitNearBottomIfNeeded() }) }
+const onScroll = () => { stopVideo(); if (!frame) frame = requestAnimationFrame(() => { frame = 0; syncScrollPosition(scroller.value?.scrollTop ?? 0); emitNearBottomIfNeeded() }) }
 const resetScroll = () => { if (scroller.value) scroller.value.scrollTop = 0; syncScrollPosition(0) }
 const getTopAnchor = (): ScrollAnchor | null => findTopAnchorInColumns(columns.value, scroller.value?.scrollTop ?? currentScrollTop)
 function restoreAnchor(anchor: ScrollAnchor): boolean {
@@ -87,8 +89,8 @@ onMounted(() => {
   if (scroller.value) observer.observe(scroller.value); void nextTick(emitNearBottomIfNeeded)
 })
 watch(() => props.layoutFrozen, (frozen) => { if (frozen || !scroller.value) return; const t = frozenResize ?? { width: scroller.value.clientWidth, height: scroller.value.clientHeight }; frozenResize = null; applySize(t.width, t.height) })
-watch(() => props.groups.length, (c) => { if (c > 0 && !hasRevealed) { hasRevealed = true; initialReveal.value = true; window.clearTimeout(revealTimer); revealTimer = window.setTimeout(() => { initialReveal.value = false }, 700) } }, { immediate: true })
-onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame); window.clearTimeout(revealTimer) })
+useCardMotion(scroller, () => props.groups)
+onBeforeUnmount(() => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame);  })
 async function focusItem(id: string) {
   const t = getLayoutByIdMap().get(id); if (!t || !scroller.value) return
   scroller.value.scrollTop = Math.max(0, Math.min(t.y - PAD_Y, t.y + t.height + PAD_Y - scroller.value.clientHeight)); syncScrollPosition(scroller.value.scrollTop)
@@ -102,21 +104,41 @@ function keydown(ev: KeyboardEvent, id: string) {
 const { onDragPointerDown } = useItemDragOut()
 const onCardPointerDown = (e: PointerEvent, row: FeedCardLayout) => { onDragPointerDown(e, { itemId: row.id, selectedIds: props.selectedIds, width: 124, height: row.height - 32 }) }
 defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount: () => visible.value.length, getTopAnchor, restoreAnchor, resetScroll })
+const playing = ref('')
+let intent: number
+function stopVideo() { clearTimeout(intent); playing.value = '' }
+function enterVideo(id: string) {
+  stopVideo()
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.dataset.motionPaused === 'true') return
+  intent = window.setTimeout(() => { if (!document.hidden && !Array.from(document.querySelectorAll<HTMLMediaElement>('.inspector video,.inspector audio')).some(m=>!m.paused)) playing.value = id },140)
+}
+watch(() => props.primarySelectedId, stopVideo)
+function onPlay(e: Event) { if ((e.target as HTMLElement).closest('.inspector')) stopVideo() }
+onMounted(() => {
+  document.addEventListener('visibilitychange',stopVideo)
+  window.addEventListener('blur',stopVideo)
+  document.addEventListener('play',onPlay,true)
+})
+onBeforeUnmount(() => { stopVideo(); document.removeEventListener('visibilitychange',stopVideo)
+  window.removeEventListener('blur',stopVideo)
+  document.removeEventListener('play',onPlay,true) })
 </script>
 <template>
   <section class="feed-wrap">
     <div ref="scroller" class="feed-scroller scroller" role="listbox" aria-label="收藏夹帖子流" :aria-rowcount="groups.length" @scroll.passive="onScroll">
       <div v-if="loading && !groups.length" class="feed-empty">正在读取收藏夹…</div>
       <div v-else-if="!groups.length" class="feed-empty"><IconSvg name="bookmark" :size="28" /><h2>收藏夹暂无内容</h2><button type="button" class="btn btn-primary" :disabled="libraryReadOnly" @click="emit('create-note')">记下第一条</button></div>
-      <div v-else class="feed-canvas" :class="{ 'ds-stagger': initialReveal }" :style="{ height: `${layoutState.canvasHeight}px` }">
+      <div v-else class="feed-canvas" :style="{ height: `${layoutState.canvasHeight}px` }">
         <article v-for="row in visible" :key="row.group.key || row.id" class="post-card" :class="{ 'is-selected': selectedIds.has(row.id) }" :style="{ transform: `translate(${row.x}px, ${row.y}px)`, width: `${row.width}px`, height: `${row.height}px` }" :data-item-id="row.id" :tabindex="focusableId === row.id ? 0 : -1" role="option" :aria-selected="selectedIds.has(row.id)" :aria-label="row.group.displayTitle || row.group.cover.title" @pointerdown="onCardPointerDown($event, row)" @dragstart.prevent @click="emit('select-item', row.id, $event)" @dblclick="emit('open-item', { itemId: row.id, action: 'source' })" @keydown="keydown($event, row.id)" @contextmenu.prevent="emit('context-menu', { itemId: row.id, x: $event.clientX, y: $event.clientY })">
           <div class="post-main">
-            <div class="post-meta"><span v-if="row.group.tags.length" class="post-domain post-primary-tag">#{{ row.group.tags[0] }}</span><time>{{ formatTimeShort(row.group.cover.createdAt) }}</time></div>
-            <h2 class="post-title">{{ row.group.displayTitle || row.group.cover.title || '未命名收藏' }}</h2>
+            <h2 v-if="!row.excerpt" class="post-title">{{ row.group.displayTitle || row.group.cover.title || '未命名收藏' }}</h2>
             <p v-if="row.excerpt" class="post-excerpt">{{ row.excerpt }}</p>
           </div>
-          <div v-if="row.entry.thumbUrl || row.entry.blurUrl" class="post-thumb" :style="{ backgroundColor: row.group.cover.dominantColors?.[0] || undefined }">
+          <div v-if="row.entry.thumbUrl || row.entry.blurUrl || row.group.hoverVideoUrl" class="post-thumb" @pointerenter="enterVideo(row.id)" @pointerleave="stopVideo" :style="{ backgroundColor: row.group.cover.dominantColors?.[0] || undefined }">
             <img v-if="row.entry.blurUrl" :src="row.entry.blurUrl" alt="" aria-hidden="true" class="thumb-blurhash" draggable="false" />
+            <video v-if="playing === row.id && row.group.hoverVideoUrl" :src="row.group.hoverVideoUrl" autoplay muted playsinline loop />
+            <MediaDuration v-if="row.group.hoverVideoUrl" :url="row.group.hoverVideoUrl" :key="row.group.hoverVideoUrl" />
+            <span v-if="row.group.cover.mediaUrl && row.group.cover.ext" class="post-format">{{ extension(row.group.cover.ext).toUpperCase() }}</span>
             <HeldThumb v-if="row.entry.thumbUrl" :cover="row.group.cover" />
           </div>
           <div v-else-if="row.group.hasVideo" class="post-thumb is-file"><IconSvg name="video" :size="24" /></div>
@@ -132,8 +154,6 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .post-card { position: absolute; inset: 0 auto auto 0; contain: layout style; display: flex; gap: 16px; padding: 16px; background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-3xl); cursor: default; user-select: none; outline-offset: 2px; transition: border-color var(--ds-duration-fast) var(--ds-easing-standard), background-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .post-card:hover:not(.is-selected) { border-color: var(--ds-border-strong); } .post-card.is-selected { border-color: var(--ds-accent); box-shadow: inset 0 0 0 1px var(--ds-accent); background: var(--ds-surface-primary); }
 .post-main { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 6px; overflow: hidden; } .post-main > * { flex-shrink: 0; }
-.post-meta { display: flex; align-items: center; gap: 8px; font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); } .post-meta time { margin-left: auto; font-variant-numeric: tabular-nums; flex-shrink: 0; }
-.post-domain { display: flex; gap: 4px; align-items: center; min-width: 0; } .post-primary-tag { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .post-title { margin: 0; font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); line-height: 1.45; text-wrap: pretty; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
 .post-excerpt { margin: 0; color: var(--ds-foreground-secondary); font-size: var(--ds-text-small); line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; max-height: calc(1.55em * 2); }
 .post-thumb { flex: 0 0 124px; width: 124px; height: 100%; border-radius: var(--ds-radius-md); overflow: hidden; background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); position: relative; }
@@ -143,4 +163,6 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .feed-empty h2 { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-title); line-height: var(--ds-leading-title); letter-spacing: -0.02em; font-weight: var(--ds-weight-semibold); text-wrap: balance; }
 .load-more-hint { padding: 16px; text-align: center; color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); }
 @media (max-width: 860px) { .post-card { gap: 12px; padding: 12px 16px; } .post-thumb { flex-basis: 96px; width: 96px; } }
+.post-thumb video { position: absolute; inset: 0; object-fit: cover; height: 100%; width: 100%; z-index: 2; }
+.post-format { position: absolute; top: 6px; right: 6px; background: rgb(0 0 0 / 52%); padding: 2px 5px; color: white; font-size: var(--ds-text-micro); border-radius: var(--ds-radius-sm); z-index: 3; }
 </style>

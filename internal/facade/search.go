@@ -297,6 +297,9 @@ func (s *Service) buildSummary(st *core.LibraryStore, item model.AssetItem) Item
 		ver := "?v=" + strconv.FormatInt(st.ItemMediaVersion(item), 10)
 		if absPath != "" {
 			dto.MediaURL = mediaScheme + "://item/" + item.UID + ver
+			if item.Kind == model.AssetKindImage {
+				dto.MotionUID = st.MotionCandidate(item)
+			}
 			if ext := strings.TrimPrefix(strings.ToLower(item.Ext), "."); item.Kind == model.AssetKindWeb && (ext == "html" || ext == "htm") {
 				dto.HoverHTMLURL = mediaScheme + "://web/" + item.UID + ver
 			}

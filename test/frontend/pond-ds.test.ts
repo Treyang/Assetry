@@ -2,7 +2,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { decodeBlurHash, isValidBlurHash, LruCache, clearBlurHashCaches, decodeBlurHashCached } from '../../frontend/src/utils/blurhash.ts'
-import { mapLegacyPreset, resolveTheme } from '../../frontend/src/utils/theme.ts'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+import { effectiveFontSizePx, mapLegacyPreset, resolveFontFamilyStack, resolveTheme } from '../../frontend/src/utils/theme.ts'
 import { clampDensity, columnCountForWidth, layoutGallery, LIST_ROW_HEIGHT, targetColumnWidth } from '../../frontend/src/utils/gridLayout.ts'
 
 // ---- BlurHash ----
@@ -70,6 +72,57 @@ test('主题：新字段优先，缺省安全回落', () => {
   assert.equal(resolveTheme({ themePreset: 'warm_paper', primaryHex: '', fontSizePx: 99 }).fontSizePx, 18)
   assert.equal(resolveTheme({ themePreset: 'warm_paper', primaryHex: '', fontSizePx: 2 }).fontSizePx, 10)
   assert.equal(resolveTheme({ themePreset: 'warm_paper', primaryHex: '', fontSizePx: 13, accentTone: 'custom', accentHex: 'bad' }).accentHex, '')
+  // 基准字号单一真源：传 fontSizePx 与对应 fontScale 时绝不双倍缩放，并与 pond.js 保持一致
+  assert.equal(effectiveFontSizePx(15, 15 / 13), 15)
+  assert.equal(effectiveFontSizePx(14, 14 / 13), 14)
+  assert.equal(effectiveFontSizePx(undefined, 16 / 13), 16)
+  assert.equal(effectiveFontSizePx(99, 1), 18)
+  assert.equal(effectiveFontSizePx(4, 1), 10)
+  assert.match(resolveFontFamilyStack('PingFang SC'), /^"PingFang SC", inter-variable/)
+  assert.match(resolveFontFamilyStack(''), /^inter-variable,/)
+})
+
+test('行为校验：pond.js 与主窗 theme.ts 在任意字号/字体/主题偏好下产出完全一致的 CSS 变量', async () => {
+  const pondSrc = readFileSync(new URL('../../internal/plugin/builtin/pond.js', import.meta.url), 'utf8')
+  const props: Record<string, string> = {}
+  const listeners: Record<string, (payload: unknown) => void> = {}
+  const root = {
+    dataset: {} as Record<string, string>,
+    style: {
+      fontSize: '',
+      colorScheme: '',
+      setProperty: (k: string, v: string) => { props[k] = v },
+    },
+  }
+  const initialInfo = { theme: 'light', themeMode: 'light', accentTone: 'orange', fontFamily: '', fontSizePx: 14, fontScale: 14 / 13 }
+  const sandbox: Record<string, unknown> = {
+    window: {
+      assetry: {
+        host: { info: async () => initialInfo },
+        on: (ev: string, fn: (payload: unknown) => void) => { listeners[ev] = fn },
+      },
+      matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+      addEventListener: () => {},
+    },
+    document: { documentElement: root },
+    getComputedStyle: () => ({ getPropertyValue: () => '#fff' }),
+    console,
+  }
+  vm.runInNewContext(pondSrc, sandbox)
+  await new Promise((r) => setImmediate(r))
+
+  assert.equal(props['--ds-ui-font-size'], `${effectiveFontSizePx(initialInfo.fontSizePx, initialInfo.fontScale)}px`)
+  assert.equal(root.style.fontSize, '14px', '14px 配合 fontScale=14/13 不得被双倍缩放为 15.08px')
+  assert.equal(props['--ds-ui-font-family'], resolveFontFamilyStack(initialInfo.fontFamily))
+
+  // 模拟用户在主窗设置页实时切换字号到 16px、字体到 Menlo、主题到深色
+  const updated = { theme: 'dark', themeMode: 'dark', accentTone: 'blue', fontFamily: 'Menlo', fontSizePx: 16, fontScale: 16 / 13 }
+  listeners.theme?.(updated)
+  assert.equal(root.dataset.theme, 'dark')
+  assert.equal(root.style.colorScheme, 'dark')
+  assert.equal(props['--ds-ui-font-size'], `${effectiveFontSizePx(updated.fontSizePx, updated.fontScale)}px`)
+  assert.equal(root.style.fontSize, '16px', '16px 配合 fontScale=16/13 必须严格输出 16px')
+  assert.equal(props['--ds-ui-font-family'], resolveFontFamilyStack(updated.fontFamily))
 })
 
 // ---- 四视图布局 ----

@@ -339,10 +339,14 @@ func (d *dbStore) loadAllItems(ctx context.Context, loc libfs.LibraryLocation) (
 	return items, d.attachVisualFacts(ctx, items)
 }
 func scanItemRows(rows sqlite.Rows, loc libfs.LibraryLocation, mounts map[int64]model.Mount) []model.AssetItem {
-	items := make([]model.AssetItem, len(rows.Values))
-	for i, row := range rows.Values {
-		items[i] = assetItemFromRow(row)
-		fillItemFilePath(&items[i], row, loc, mounts)
+	items := make([]model.AssetItem, 0, len(rows.Values))
+	for _, row := range rows.Values {
+		item := assetItemFromRow(row)
+		if legacyBackupConfig(mounts[item.MountID].Kind, rowStr(row, 3)) {
+			continue
+		}
+		fillItemFilePath(&item, row, loc, mounts)
+		items = append(items, item)
 	}
 	return items
 }

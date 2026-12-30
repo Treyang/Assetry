@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -414,8 +415,17 @@ func validatePluginFiles(mf *Manifest, exists func(string) bool, readFile func(s
 			if err != nil {
 				return fmt.Errorf("读取图标 %q 失败: %w", rel, err)
 			}
-			if _, err := SanitizeSVG(data); err != nil {
+			clean, err := SanitizeSVG(data)
+			if err != nil {
 				return fmt.Errorf("manifest.%s: %w", field, err)
+			}
+			if len(clean) <= 64<<10 {
+				for i := range mf.Contributes.SidebarPages {
+					page := &mf.Contributes.SidebarPages[i]
+					if page.Icon == rel || (page.Icon == "" && mf.Icon == rel) {
+						page.IconData = "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(clean)
+					}
+				}
 			}
 		}
 	}

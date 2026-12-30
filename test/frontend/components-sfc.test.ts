@@ -215,7 +215,7 @@ test('App：默认资产树主页也展示浏览器扩展配对审批横幅', as
     capturedBridgeRef.value = { running: true, port: 41927, pairedCount: 0, pendingPair: { extensionId: 'abcdefghijklmnopabcdefghijklmnop', extensionName: 'assetry 扩展 (Chrome)' } }
     const output: string[] = []
     const push = (s: string) => { output.push(s) }
-    ssrRender(instance?.ctx || {}, push, null, {}, instance?.setupState || {}, instance?.setupState || {}, instance?.ctx || {})
+    ssrRender(instance?.ctx || {}, push, instance, {}, instance?.setupState || {}, instance?.setupState || {}, instance?.ctx || {})
     const html = output.join('')
     assert.match(html, /pairing-banner/, '默认资产树主页必须包含配对审批横幅')
     assert.match(html, /允许配对/)
@@ -374,7 +374,7 @@ test('AssetTreeHome 与 AssetVersionStrip：正式主页空态无演示数据，
 test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项切换，且待整理已移除', async () => {
   const PrimaryRail = await loadSSRComponent('components/PrimaryRail.vue')
   const railHtml = await renderToString(vue.createSSRApp(PrimaryRail, {
-    activeSection: 'library', hasPlugins: true, loading: false, hasNoticeDot: true,
+    activeSection: 'library', pages: [{key:'notes/board',title:'便签板',pluginId:'notes',pageId:'board',page:'board.html',icon:''}], loading: false, hasNoticeDot: true,
   }))
   assert.match(railHtml, /<button[^>]*class="[^"]*\bis-active\b[^"]*"[^>]*aria-label="资产库"/)
   assert.match(railHtml, /aria-label="收藏夹"/)
@@ -422,8 +422,12 @@ test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项
   assert.match(libraryHtml, /class="row-count"[^>]*>3<\/span>/)
 
   const extHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'extensions' }))
-  assert.match(extHtml, /class="panel-title"[^>]*>扩展<\/span>/)
-  assert.match(extHtml, /便签板/)
+  assert.doesNotMatch(extHtml, /便签板|扩展/)
+  assert.match(railHtml, /aria-label="独立栏"/)
+  assert.match(railHtml, /aria-expanded="false"/)
+  assert.match(railHtml, /aria-label="便签板"/)
+  const noPages = await renderToString(vue.createSSRApp(PrimaryRail, {activeSection:'library', pages:[], loading:false, hasNoticeDot:false}))
+  assert.doesNotMatch(noPages, /aria-label="扩展"/)
 
   const collectionsHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'collections', activeScope: 'collections' }))
   assert.match(collectionsHtml, /class="panel-title"[^>]*>收藏夹<\/span>/)
@@ -481,7 +485,7 @@ test('CollectionsFeed 与 PlatformManagerModal：无重复顶栏、摘要正文�
     assert.match(feedHtml, /class="post-excerpt"[^>]*>昨天分享的 Gemini 生成的官网/)
     assert.ok(!feedHtml.includes('class="post-thumb"'), '无真实图片或视频的收藏卡不应渲染右侧空灰占位框')
     assert.match(feedHtml, /transform:translate\(20px,\s*16px\)/, '首张卡片应预留 16px 顶边距避免选中态被上边界截断')
-    assert.match(feedHtml, /class="post-domain post-primary-tag"[^>]*>#x-bookmark<\/span>/, '收藏卡片左上角应展示标签而非来源域名')
+    assert.doesNotMatch(feedHtml, /post-primary-tag|#x-bookmark|<time/)
     assert.ok(!feedHtml.includes('x.com</span>') && !feedHtml.includes('post-foot'), '收藏卡片不应重复展示域名或底部标签')
     assert.ok(!feedHtml.includes('转存为资产') && !feedHtml.includes('选择可写文件夹') && !feedHtml.includes('更多操作'), '收藏卡片不应渲染卡片级操作按钮')
 

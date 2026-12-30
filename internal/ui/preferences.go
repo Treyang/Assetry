@@ -117,7 +117,7 @@ func DefaultAccountProfile() AccountProfile {
 	return AccountProfile{DisplayName: defaultAccountDisplayName(), AvatarTone: "terracotta"}
 }
 func DefaultAppearancePrefs() AppearancePrefs {
-	return AppearancePrefs{Preset: AppearancePresetWarmPaper, FontScale: fontScaleStandard, ThemeMode: "system", GridView: "masonry", GridDensity: float64Ptr(0.5), ShowCardTitles: boolPtr(true)}
+	return AppearancePrefs{Preset: AppearancePresetWarmPaper, FontScale: fontScaleStandard, ThemeMode: "system", GridView: "justified", GridDensity: float64Ptr(0.5), ShowCardTitles: boolPtr(false)}
 }
 func DefaultNotchPrefs() NotchPrefs {
 	return NotchPrefs{Enabled: true, HoverExpand: true, HoverDelayMs: notchHoverDelayDefaultMs, ShowRecentShelf: true, ShowQuickText: true, ShowOrganizeHint: true, Style: "classic", Line: defaultNotchLinePrefs()}
@@ -162,13 +162,13 @@ func normalizePreferences(p UIPreferences) UIPreferences {
 	p.Appearance.PrimaryHex, p.Appearance.SurfaceHex = normalizeHex(p.Appearance.PrimaryHex), normalizeHex(p.Appearance.SurfaceHex)
 	p.Appearance.FontFamily, p.Appearance.FontScale = strings.TrimSpace(p.Appearance.FontFamily), clampFontScale(p.Appearance.FontScale)
 	tm, gv := strings.ToLower(strings.TrimSpace(p.Appearance.ThemeMode)), strings.TrimSpace(p.Appearance.GridView)
-	p.Appearance.ThemeMode, p.Appearance.GridView = pick(validThemeModes[tm], tm, "system"), pick(validGridViews[gv], gv, "masonry")
+	p.Appearance.ThemeMode, p.Appearance.GridView = pick(validThemeModes[tm], tm, "system"), pick(validGridViews[gv], gv, "justified")
 	at := strings.ToLower(strings.TrimSpace(p.Appearance.AccentTone))
 	p.Appearance.AccentTone, p.Appearance.AccentHex = pick(len(at) <= 32, at, ""), normalizeHex(p.Appearance.AccentHex)
 	gd := 0.5
 	when(p.Appearance.GridDensity != nil, func() { gd = clampOrd(*p.Appearance.GridDensity, 0, 1) })
 	p.Appearance.GridDensity = &gd
-	when(p.Appearance.ShowCardTitles == nil, func() { p.Appearance.ShowCardTitles = boolPtr(true) })
+	when(p.Appearance.ShowCardTitles == nil, func() { p.Appearance.ShowCardTitles = boolPtr(false) })
 	p.Notch.HoverDelayMs, p.Notch.Style = clampOrd(p.Notch.HoverDelayMs, notchHoverDelayMinMs, notchHoverDelayMaxMs), "classic"
 	p.Notch.Line, p.Hotkeys, p.SmartViews = normalizeNotchLinePrefs(p.Notch.Line), normalizeHotkeysPrefs(p.Hotkeys), normalizeSmartViews(p.SmartViews)
 	p.CollectionPlatforms = normalizeCollectionPlatforms(p.CollectionPlatforms)

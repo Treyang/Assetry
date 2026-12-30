@@ -56,6 +56,7 @@ type (
 		BlurHash       string   `json:"blurhash,omitempty"`
 		DominantColors []string `json:"dominantColors,omitempty"`
 		PreviewText    string   `json:"previewText,omitempty"`
+		MotionUID      string   `json:"motionUid,omitempty"`
 		HoverHTMLURL   string   `json:"hoverHtmlUrl,omitempty"`
 	}
 	ItemGroupDTO struct {
@@ -532,6 +533,12 @@ type (
 		ID       int64  `json:"id"`
 		Message  string `json:"message"`
 		ShowUndo bool   `json:"showUndo,omitempty"`
+	}
+	OverlayTooltipDTO struct {
+		Visible bool    `json:"visible"`
+		Text    string  `json:"text,omitempty"`
+		X       float64 `json:"x,omitempty"`
+		Y       float64 `json:"y,omitempty"`
 	}
 	PluginSlotRequest struct {
 		PluginID string     `json:"pluginId"`

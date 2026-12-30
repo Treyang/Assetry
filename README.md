@@ -5,7 +5,7 @@ macOS 优先的原生轻量灵感与本地资产管家——融合「屏幕顶�
 ## 技术栈
 
 - **主程序**：Go 1.27+（`CGO_ENABLED=0` 纯 Go）+ **`github.com/egoist/mygo`**（原生 Metal 挂线刘海 + 单轨 Vue 3 主窗 WebView + `purego` 系统桥接）+ SQLite（V1–V6）
-- **单轨前端（`frontend/`）**：Vue 3 + TypeScript + Vite（生产依赖锁定仅 `vue`，经 `go:embed` 随单二进制打包）
+- **单轨前端（`frontend/`）**：Vue 3 + TypeScript + Vite（主入口使用 `vue`，模型、PDF 和压缩文档分别按需加载 `three`、`pdfjs-dist` 和 `fflate`，经 `go:embed` 随单二进制打包）
 - **端侧 OCR / 缩略图 / 嵌入 Helper**：`ocr-helper/` 小型独立 Swift 6 包，以 `--serve` 常驻池调用 Apple `Vision`、`QuickLookThumbnailing` 与 `NLContextualEmbedding`（零额外模型下载）
 - **浏览器扩展（v0.3）**：`browser-extension/` Chrome / Edge 共用的 Manifest V3 扩展（纯原生 JS、零构建、零 npm 依赖），经本机 `127.0.0.1` 动态端口（默认区间 `41627..41646`）与主程序通信
 

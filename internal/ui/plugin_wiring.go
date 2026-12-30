@@ -481,7 +481,7 @@ func pluginInfoToDTO(info plugin.PluginInfo, m *plugin.Manifest) facade.PluginIn
 		dto.AssetsWrite = &facade.PluginAssetsWriteDTO{Targets: append([]string(nil), m.AssetsWrite.Targets...), Kinds: append([]string(nil), m.AssetsWrite.Kinds...)}
 	})
 	for _, p := range m.Contributes.SidebarPages {
-		dto.SidebarPages = append(dto.SidebarPages, facade.PluginSidebarPageDTO{ID: p.ID, Title: p.Title, Page: p.Page, Icon: p.Icon})
+		dto.SidebarPages = append(dto.SidebarPages, facade.PluginSidebarPageDTO{ID: p.ID, Title: p.Title, Page: p.Page, Icon: p.IconData})
 	}
 	for _, v := range m.Contributes.MountViews {
 		dto.MountViews = append(dto.MountViews, facade.PluginMountViewDTO{ID: v.ID, Title: v.Title, Page: v.Page, Match: facade.PluginMountMatchDTO{Templates: append([]string(nil), v.Match.Templates...), Kinds: append([]string(nil), v.Match.Kinds...)}})
@@ -617,6 +617,14 @@ func (a *AppController) setPluginSlot(req facade.PluginSlotRequest) {
 	}
 }
 func (a *AppController) hidePluginSlotFor(pluginID string) {
+	defer func() {
+		withLock(&a.pluginSlotMu, func() {
+			if a.pluginSlotFor == pluginID {
+				a.destroyPluginSlotLocked()
+			}
+			a.releaseEditorLocked(pluginID)
+		})
+	}()
 	st, _ := a.pluginSlotSnapshot()
 	when(st.PluginID != "" && st.PluginID == pluginID, func() {
 		a.setPluginSlot(facade.PluginSlotRequest{PluginID: st.PluginID, PageID: st.PageID, Page: st.Page, ItemID: st.ItemID, MountUID: st.MountUID, X: st.X, Y: st.Y, Width: st.Width, Height: st.Height})
@@ -645,6 +653,9 @@ func (a *AppController) pluginSlotTimerFired(gen uint64, destroy bool) {
 		if gen != a.pluginSlotGen {
 			return
 		}
+		if a.isBuiltinEditorLocked() {
+			return
+		}
 		blank, shouldDestroy := pluginSlotRecycleDue(a.pluginSlot, a.pluginClock())
 		when(destroy && shouldDestroy, a.destroyPluginSlotLocked)
 		when(!destroy && blank, a.blankPluginSlotLocked)
@@ -658,7 +669,23 @@ func (a *AppController) ensurePluginSlotWebViewLocked(pluginID, pageID, pageRel 
 	if wvAlive(a.pluginSlotWV) && a.pluginSlotFor == pluginID && a.pluginLoadedURL == targetURL {
 		return a.pluginSlotWV
 	}
-	a.destroyPluginSlotLocked()
+	// 两个内置编辑器分别保留未提交的输入和光标。外部插件仍按原有协议回收。
+	if a.isBuiltinEditorLocked() {
+		if a.builtinEditors == nil {
+			a.builtinEditors = make(map[string]*mygo.WebView)
+		}
+		a.builtinEditors[a.pluginSlotFor] = a.pluginSlotWV
+		a.pluginSlotWV, a.pluginSlotFor, a.pluginLoadedURL = nil, "", ""
+	} else {
+		a.destroyPluginSlotLocked()
+	}
+	if cached := a.builtinEditors[pluginID]; cached != nil && targetURL == editorURL(pluginID) {
+		delete(a.builtinEditors, pluginID)
+		if wvAlive(cached) {
+			a.pluginSlotWV, a.pluginSlotFor, a.pluginLoadedURL = cached, pluginID, targetURL
+			return cached
+		}
+	}
 	bgColor := pick(a.pluginHostInfo().Theme == "dark", "#090A0D", "#FFFFFF")
 
 	opts := mygo.WebViewOptions{URL: targetURL, BackgroundColor: bgColor, Page: mygo.PageOptions{Untrusted: true, Session: a.pluginSessionFor(pluginID)}}
@@ -691,11 +718,44 @@ func (a *AppController) destroyPluginSlotLocked() {
 	})
 	a.pluginSlotFor, a.pluginLoadedURL = "", ""
 }
+func editorURL(id string) string {
+	switch id {
+	case plugin.BuiltinDiaryID:
+		return plugin.PluginPageURL(id, "index.html")
+	case plugin.BuiltinQuickNoteID:
+		return plugin.PluginPageURL(id, "board.html")
+	}
+	return ""
+}
+func (a *AppController) isBuiltinEditorLocked() bool {
+	return a.pluginLoadedURL != "" && a.pluginLoadedURL == editorURL(a.pluginSlotFor) && wvAlive(a.pluginSlotWV)
+}
+func (a *AppController) releaseEditorLocked(id string) {
+	wv := a.builtinEditors[id]
+	delete(a.builtinEditors, id)
+	if wvAlive(wv) {
+		if pg := wv.Page(); pg != nil {
+			a.ensurePluginPages().Unregister(pg)
+		}
+		wv.Destroy()
+	}
+}
+func (a *AppController) releaseAllSlotsLocked() {
+	a.destroyPluginSlotLocked()
+	for id := range a.builtinEditors {
+		a.releaseEditorLocked(id)
+	}
+}
 func (a *AppController) cleanupPluginSlot() {
-	withLock(&a.pluginSlotMu, func() { a.bumpPluginSlotGenLocked(); a.destroyPluginSlotLocked() })
+	withLock(&a.pluginSlotMu, func() { a.bumpPluginSlotGenLocked(); a.releaseAllSlotsLocked() })
 }
 func (a *AppController) clearPluginSlotOnRebind() {
-	withLock(&a.pluginSlotMu, func() { a.bumpPluginSlotGenLocked(); a.pluginSlot = pluginSlotState{}; a.destroyPluginSlotLocked() })
+	withLock(&a.pluginSlotMu, func() {
+		a.bumpPluginSlotGenLocked()
+		a.pluginSlot = pluginSlotState{}
+		a.overlayTooltip = facade.OverlayTooltipDTO{}
+		a.releaseAllSlotsLocked()
+	})
 	when(winAlive(a.vueWin), func() { a.vueWin.Invalidate() })
 }
 func (a *AppController) pluginSlotSnapshot() (pluginSlotState, *mygo.WebView) {
@@ -712,14 +772,26 @@ func (a *AppController) overlayToastsSnapshot() []facade.OverlayToastDTO {
 	defer a.pluginSlotMu.Unlock()
 	return slices.Clone(a.overlayToasts)
 }
+func (a *AppController) setOverlayTooltip(tip facade.OverlayTooltipDTO) {
+	tip.Text = strings.TrimSpace(tip.Text)
+	if !tip.Visible || tip.Text == "" {
+		tip = facade.OverlayTooltipDTO{}
+	}
+	withLock(&a.pluginSlotMu, func() { a.overlayTooltip = tip })
+	when(winAlive(a.vueWin), func() { a.vueWin.Invalidate() })
+}
+func (a *AppController) overlayTooltipSnapshot() facade.OverlayTooltipDTO {
+	a.pluginSlotMu.Lock()
+	defer a.pluginSlotMu.Unlock()
+	return a.overlayTooltip
+}
 func marshalPluginNotify(payload any) json.RawMessage {
 	if data, err := json.Marshal(payload); err == nil {
 		return data
 	}
 	return json.RawMessage("null")
 }
-func (a *AppController) emitToPluginSlot(name string, payload any) {
-	_, wv := a.pluginSlotSnapshot()
+func emitToPluginWebView(wv *mygo.WebView, name string, payload any) {
 	if !wvAlive(wv) || wv.Page() == nil {
 		return
 	}
@@ -729,15 +801,41 @@ func (a *AppController) emitToPluginSlot(name string, payload any) {
 		_, _ = pg.Eval("window.dispatchEvent(new CustomEvent('assetry:event',{detail:" + string(detail) + "}))")
 	}
 }
+func (a *AppController) emitToPluginSlot(name string, payload any) {
+	_, wv := a.pluginSlotSnapshot()
+	emitToPluginWebView(wv, name, payload)
+}
+func (a *AppController) pluginThemePayload(st pluginSlotState) map[string]any {
+	info := a.pluginHostInfo()
+	return map[string]any{"theme": info.Theme, "themeMode": info.ThemeMode, "accentTone": info.AccentTone, "accentHex": info.AccentHex, "locale": info.Locale, "hostVersion": info.HostVersion, "fontFamily": info.FontFamily, "fontSizePx": info.FontSizePx, "fontScale": info.FontScale, "visible": st.Visible, "pluginId": st.PluginID, "pageId": st.PageID, "itemId": st.ItemID, "mountUid": st.MountUID}
+}
 func (a *AppController) emitPluginContextToSlot() {
 	st, _ := a.pluginSlotSnapshot()
-	info := a.pluginHostInfo()
-	p := map[string]any{"theme": info.Theme, "themeMode": info.ThemeMode, "accentTone": info.AccentTone, "accentHex": info.AccentHex, "locale": info.Locale, "hostVersion": info.HostVersion, "fontFamily": info.FontFamily, "fontSizePx": info.FontSizePx, "fontScale": info.FontScale, "visible": st.Visible, "pluginId": st.PluginID, "pageId": st.PageID, "itemId": st.ItemID, "mountUid": st.MountUID}
+	p := a.pluginThemePayload(st)
 	a.emitToPluginSlot("theme", p)
 	a.emitToPluginSlot("context", p)
 	a.emitToPluginSlot("visibility", map[string]any{"visible": st.Visible})
 }
-func (a *AppController) emitPluginThemeToSlot() { a.emitPluginContextToSlot() }
+func (a *AppController) emitPluginThemeToSlot() {
+	// 同步广播到当前插件槽、全部后台缓存内置编辑器以及迷你插件浮窗，保证字号/字体/主题严格实时一致。
+	var targets []*mygo.WebView
+	var st pluginSlotState
+	withLock(&a.pluginSlotMu, func() {
+		st = a.pluginSlot
+		when(wvAlive(a.pluginSlotWV), func() { targets = append(targets, a.pluginSlotWV) })
+		for _, cached := range a.builtinEditors {
+			when(wvAlive(cached) && cached != a.pluginSlotWV, func() { targets = append(targets, cached) })
+		}
+	})
+	withLock(&a.miniMu, func() {
+		when(wvAlive(a.pluginMiniWV), func() { targets = append(targets, a.pluginMiniWV) })
+	})
+	p := a.pluginThemePayload(st)
+	for _, wv := range targets {
+		emitToPluginWebView(wv, "theme", p)
+	}
+	a.emitToPluginSlot("context", p)
+}
 func (a *AppController) notifyPluginAssetsChanged(reason string) {
 	st, wv := a.pluginSlotSnapshot()
 	if wv == nil || st.PluginID == "" {

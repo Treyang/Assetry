@@ -52,7 +52,7 @@ test('Pond 紧凑排版（正文 13px / 标题 14px / 页面标题 16px）、圆
   const tokens = read('styles/ds/tokens.css')
   assert.match(tokens, /--ds-radius-xs:8px;--ds-radius-sm:8px;--ds-radius-md:8px;--ds-radius-lg:12px;--ds-radius-xl:16px;--ds-radius-2xl:20px;--ds-radius-3xl:24px;--ds-radius-4xl:32px;--ds-radius-5xl:40px;/)
   assert.match(tokens, /--ds-weight-regular:400;--ds-weight-medium:500;--ds-weight-strong:600;--ds-weight-semibold:600;--ds-weight-bold:600;/)
-  assert.match(tokens, /--ds-text-micro:10px;--ds-leading-micro:14px;--ds-text-mini:11px;--ds-leading-mini:16px;--ds-text-small:12px;--ds-leading-small:18px;--ds-text-body:13px;--ds-leading-body:20px;--ds-text-heading:14px;--ds-leading-heading:24px;--ds-text-title:16px;--ds-leading-title:22px;--ds-text-display:20px;--ds-leading-display:26px;/)
+  assert.match(tokens, /--ds-ui-font-size:13px;--ds-text-micro:calc\(var\(--ds-ui-font-size\) - 3px\);--ds-leading-micro:calc\(var\(--ds-text-micro\) \+ 4px\);--ds-text-mini:calc\(var\(--ds-ui-font-size\) - 2px\);--ds-leading-mini:calc\(var\(--ds-text-mini\) \+ 5px\);--ds-text-small:calc\(var\(--ds-ui-font-size\) - 1px\);--ds-leading-small:calc\(var\(--ds-text-small\) \+ 6px\);--ds-text-body:var\(--ds-ui-font-size\);--ds-leading-body:calc\(var\(--ds-text-body\) \+ 7px\);--ds-text-heading:calc\(var\(--ds-ui-font-size\) \+ 1px\);--ds-leading-heading:calc\(var\(--ds-text-heading\) \+ 10px\);--ds-text-title:calc\(var\(--ds-ui-font-size\) \+ 3px\);--ds-leading-title:calc\(var\(--ds-text-title\) \+ 6px\);--ds-text-display:calc\(var\(--ds-ui-font-size\) \+ 7px\);--ds-leading-display:calc\(var\(--ds-text-display\) \+ 6px\);/)
   assert.match(tokens, /--ds-space-2xs:2px;--ds-space-xs:4px;--ds-space-sm:6px;--ds-space-md:8px;--ds-space-lg:12px;--ds-space-xl:16px;--ds-space-2xl:24px;--ds-space-3xl:32px;--ds-space-4xl:40px/)
   assert.match(tokens, /--ds-size-xs:24px;--ds-size-sm:28px;--ds-size-md:32px;/)
 })
@@ -201,13 +201,12 @@ test('复制就地微变形：三处接线、1800ms 保持、零布局跳动', (
 
 test('列表入场仅在首次显露触发，且覆盖四个列表容器', () => {
   for (const rel of [
-    'components/GalleryView.vue', 'components/CollectionsFeed.vue',
     'components/RediscoverStrip.vue', 'components/DocsWorkbench.vue', 'components/SettingsModal.vue',
   ]) {
     assert.ok(read(rel).includes('ds-stagger'), `${rel} 缺少交错入场类`)
   }
   for (const rel of ['components/GalleryView.vue', 'components/CollectionsFeed.vue', 'components/DocsWorkbench.vue']) {
-    assert.ok(read(rel).includes('hasRevealed'), `${rel} 应只初次入场`)
+    assert.ok(read(rel).includes(rel.endsWith('DocsWorkbench.vue') ? 'hasRevealed' : 'useCardMotion(scroller'), `${rel} 应只初次入场`)
   }
   assert.match(read('styles/ds/motion.css'), /prefers-reduced-motion: no-preference/)
   assert.match(read('styles/ds/motion.css'), /data-motion-paused='true'/)
@@ -220,7 +219,7 @@ test('中文纯净与无光晕焦点、画廊单角标', () => {
   const gallery = read('components/GalleryView.vue')
   const badges = gallery.match(/<div class="media-badges">([\s\S]*?)<\/div>/)?.[1] ?? ''
   assert.ok(badges)
-  assert.equal((badges.match(/class="badge/g) ?? []).length, 2, '缺失与精选二选一，只渲染一个')
+  assert.equal((badges.match(/class="badge/g) ?? []).length, 2, '缺失与真实格式二选一，只渲染一个')
   assert.ok(!badges.includes('memberCount'))
   assert.ok(!badges.includes('hasVideo'))
 })
@@ -248,9 +247,9 @@ test('Dinggao 精细工艺：统一弹簧滑动开关、焦点归还、悬停意
   const gallery = read('components/GalleryView.vue')
   assert.ok(gallery.includes('HOVER_INTENT_DELAY_MS'), '画廊悬停媒体预览应具备悬停意图延时')
   assert.match(gallery, /\.card-media \{[^}]*border-radius: var\(--ds-radius-lg\);/, '画廊媒体框 12px 应与 4px 边距和 8px 内角同心')
-  assert.match(gallery, /\.media-badges \{[^}]*top: 4px; left: 4px;/)
+  assert.match(gallery, /\.media-badges \{[^}]*top: 6px; right: 6px;/)
   assert.match(gallery, /\.badge \{[^}]*border-radius: var\(--ds-radius-md\);/)
-  assert.match(gallery, /\.select-check \{[^}]*top: 4px; right: 4px; width: 20px; height: 20px; border-radius: var\(--ds-radius-md\);/)
+  assert.match(gallery, /\.select-check \{[^}]*top: 6px; left: 6px; width: 20px; height: 20px; border-radius: var\(--ds-radius-md\);/)
 
   const feed = read('components/CollectionsFeed.vue')
   assert.match(feed, /\.post-card \{[^}]*padding: 16px;[^}]*border-radius: var\(--ds-radius-3xl\);/, '收藏卡片 24px=16px+8px 同心圆角')
@@ -344,15 +343,15 @@ test('深色语义前景对比度、反色工具条、菜单图标保护、滑�
   assert.match(slider, /\.magnetic-slider-wrap\.is-dragging \.magnetic-fill \{ transition: none; \}/, '拖拽中滑条应 0ms 跟手，非拖拽时弹簧平滑归位')
 
   const toolbar = read('components/TopToolbar.vue')
-  assert.ok(toolbar.includes('type="checkbox" role="switch"') && !toolbar.includes('vo-switch') && read('styles/ds/components.css').includes("[data-theme='dark'] input[type='checkbox'][role='switch']"), '视图调节浮层开关应复用全局原生 role="switch" 深色高对比轨道')
+  assert.ok(!toolbar.includes("显示卡片标题") && !toolbar.includes("vo-switch") && read('styles/ds/components.css').includes("[data-theme='dark'] input[type='checkbox'][role='switch']"), '去掉标题开关且保留通用开关的深色高对比轨道')
 
   const settings = read('components/SettingsModal.vue')
   assert.ok(settings.includes('accentDotCheckColor'), '仅高明度黄/青柠/金色强调点用深色勾，蓝/红/绿/紫保持通透纯白勾')
 
   const gallery = read('components/GalleryView.vue')
   assert.match(gallery, /\.select-check \{[^}]*color: var\(--ds-accent-contrast\);/, '选中勾号应使用 --ds-accent-contrast 防亮色强调色发白')
-  assert.match(gallery, /\.badge\.is-asset \{[^}]*background: var\(--ds-background-primary\);[^}]*color: var\(--ds-foreground-primary\);/, '精选角标须用主题底色与高对比文字')
-  assert.match(gallery, /\.badge\.is-asset::before \{[^}]*background: var\(--ds-accent\);/, '用小圆点保留精选强调色')
+  assert.doesNotMatch(gallery, /is-asset|>精选</)
+  assert.match(gallery, /\.media-badges \{[^}]*top: 6px; right: 6px;/)
 
   const docs = read('components/DocsWorkbench.vue')
   assert.equal((docs.match(/ref="editorRef"/g) ?? []).length, 2, '分屏与纯编辑态均须绑定 editorRef 以支持 AI 划选插入')
@@ -381,9 +380,10 @@ test('视图调节面板：自管浮层可靠开合，且仅在资产画廊视�
   assert.match(app, /const galleryStageVisible = computed\(\(\) => .*viewMode\.value === 'gallery'/, 'galleryStageVisible 应限定为资产画廊视图')
 })
 
-test('收藏夹卡片：左上角标签 + 时间、无重复标签与卡片级操作，摘要不被纵向裁半', () => {
+test('收藏夹卡片：右上角格式、无重复标签与卡片级操作，摘要不被纵向裁半', () => {
   const feed = read('components/CollectionsFeed.vue')
-  assert.ok(feed.includes('class="post-domain post-primary-tag">#{{ row.group.tags[0] }}'), '收藏卡片左上角应展示首个标签')
+  assert.doesNotMatch(feed, /post-primary-tag|<time|post-meta/)
+  assert.match(feed, /class="post-format"/)
   assert.ok(!feed.includes('extractDomain('), '收藏卡片左上角不应再展示来源域名')
   assert.ok(!feed.includes('post-foot') && !feed.includes('post-tags'), '收藏卡片底部不应重复展示标签行')
   for (const s of ['选择可写文件夹', '转存为资产', '更多操作', 'save-target']) assert.ok(!feed.includes(s), `收藏卡片不应保留卡片级操作：${s}`)

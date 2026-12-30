@@ -39,6 +39,7 @@ type LaunchOptions struct {
 
 // AppController 协调核心、Vue 3 主窗、原生 Metal 挂线、双槽浮窗、插件槽与后台队列。
 type AppController struct {
+	builtinEditors                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   map[string]*mygo.WebView
 	store                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            *core.LibraryStore
 	view                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             *ViewState
 	opts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             LaunchOptions
@@ -56,6 +57,7 @@ type AppController struct {
 	bridge                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           bridgeState
 	pluginSlot                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       pluginSlotState
 	overlayToasts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    []facade.OverlayToastDTO
+	overlayTooltip                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   facade.OverlayTooltipDTO
 	prefs, prefsPendingSnapshot                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      UIPreferences
 	appReady, quitting, lineRevealed, lineDragActive, vueDragActive, paceDelayedGrant, embeddingDrainedNotified, pluginRulesDone, trustedMiniHold, trustedMiniVisible, pluginMiniHold, pluginMiniVisible, captureWiringEnabled, captureSignalsOn, quitConfirmed, quitPromptOpen, quitChClosed, prefsInitialized, prefsDirty, prefsNeedsCorruptBackup, prefsQuitting, hotkeysWiringEnabled, startSilentOnLaunch                                                                                                                                                       bool
 	organizeTagDraft, organizeNoteDraft, lineCopiedKey, lineDraggingUID, linePendingDeleteUID, lineDragTempDir, lineFrameActionKey, docWatchItemID, docWatchPath, lastSelfSavePath, pluginSlotFor, pluginLoadedURL, trustedMiniEntry, trustedMiniKey, trustedMiniTitle, trustedMiniLoadedURL, pluginMiniPluginID, pluginMiniEntryKey, pluginMiniEntryID, pluginMiniPage, pluginMiniTitle, pluginMiniLoadedURL, miniActiveSlot, miniAnchorKey, captureLockPath, captureVersion, captureConflictKind, captureConflictMsg, captureConflictPath, prefsPath, prefsLoadErr string
@@ -294,7 +296,7 @@ func (a *AppController) syncNotchVisibilityFromPrefs() {
 	}
 	a.ensurePrefs()
 	if !a.prefs.Notch.Enabled {
-		a.stopClotheslineTracker()
+		a.startClotheslineTracker()
 		a.retractClothesline()
 		a.notchWin.Hide()
 		return
@@ -565,7 +567,7 @@ func (a *AppController) buildFacadeService() *facade.Service {
 			},
 		},
 		Preference: facade.PreferenceHooks{GetPreferences: a.preferencesToFacadeDTO, SavePreferences: a.applyFacadePreferencesDTOValidated, SaveSmartViews: a.saveSmartViewsNow},
-		Plugin:     facade.PluginHooks{ListPlugins: a.facadeListPlugins, RescanPlugins: a.facadeRescanPlugins, EnablePlugin: a.facadeEnablePlugin, DisablePlugin: a.facadeDisablePlugin, UninstallPlugin: a.facadeUninstallPlugin, SetMountPluginView: a.facadeSetMountPluginView, GetMountPluginView: a.facadeGetMountPluginView, SetPluginSlot: func(req facade.PluginSlotRequest) error { a.setPluginSlot(req); return nil }, SetOverlayToasts: func(toasts []facade.OverlayToastDTO) error { a.setOverlayToasts(toasts); return nil }},
+		Plugin:     facade.PluginHooks{ListPlugins: a.facadeListPlugins, RescanPlugins: a.facadeRescanPlugins, EnablePlugin: a.facadeEnablePlugin, DisablePlugin: a.facadeDisablePlugin, UninstallPlugin: a.facadeUninstallPlugin, SetMountPluginView: a.facadeSetMountPluginView, GetMountPluginView: a.facadeGetMountPluginView, SetPluginSlot: func(req facade.PluginSlotRequest) error { a.setPluginSlot(req); return nil }, SetOverlayToasts: func(toasts []facade.OverlayToastDTO) error { a.setOverlayToasts(toasts); return nil }, SetOverlayTooltip: func(tip facade.OverlayTooltipDTO) error { a.setOverlayTooltip(tip); return nil }},
 		Capture:    facade.CaptureHooks{GetCaptureStatus: a.facadeGetCaptureStatus, SetCaptureTakeover: a.facadeSetCaptureTakeover, RestoreScreencaptureNow: a.facadeRestoreScreencaptureNow},
 	})
 	return a.facadeSvc
@@ -632,9 +634,9 @@ func (a *AppController) showVueMainWindow() {
 	}
 	a.ensureVueShellProtocols()
 	if a.vueWin == nil {
-		// Content 型主窗并排承载受信 Vue 与 Untrusted 插件槽（禁 iframe）。
-		a.vueWin = mygo.NewWindow(mygo.WindowOptions{Title: core.AppName, Width: MainWindowWidth, Height: MainWindowHeight, MinWidth: MainWindowMinW, MinHeight: MainWindowMinH, TitleBarStyle: mygo.TitleBarHiddenInset, BackgroundColor: "#F7F5F0", StateKey: "main-window", Content: ui.View(a.renderMainWindow)})
-		if vueWV, err := a.vueWin.NewWebView(mygo.WebViewOptions{URL: "assetry-app://app/", BackgroundColor: "#F7F5F0"}); err != nil {
+		// Content 型主窗并排承载受信 Vue 与 Untrusted 插件槽（禁 iframe）；关闭系统轮廓阴影以避免透明外框出现重描边。
+		a.vueWin = mygo.NewWindow(mygo.WindowOptions{Title: core.AppName, Width: MainWindowWidth, Height: MainWindowHeight, MinWidth: MainWindowMinW, MinHeight: MainWindowMinH, TitleBarStyle: mygo.TitleBarHiddenInset, Transparent: true, DisableShadow: true, TrafficLightPosition: &mygo.Point{X: 70, Y: 19}, StateKey: "main-window", Content: ui.View(a.renderMainWindow)})
+		if vueWV, err := a.vueWin.NewWebView(mygo.WebViewOptions{URL: "assetry-app://app/", Transparent: true}); err != nil {
 			log.Printf("assetry/vue: 创建受信 Vue WebView 失败: %v", err)
 		} else {
 			a.vueWebView = vueWV
@@ -667,9 +669,9 @@ func (a *AppController) showVueMainWindow() {
 func (a *AppController) renderMainWindow(c *ui.Context) {
 	slot, slotWV := a.pluginSlotSnapshot()
 	toasts := a.overlayToastsSnapshot()
+	tooltip := a.overlayTooltipSnapshot()
 	dark := a.pluginHostInfo().Theme == "dark"
-	shellBg := pick(dark, ui.Hex("#13151B"), ui.Hex("#F5F5F7"))
-	ui.Box(c).Fill().Background(shellBg).Children(func() {
+	ui.Box(c).Fill().Children(func() {
 		when(wvAlive(a.vueWebView), func() { ui.WebView(c, a.vueWebView).Fill() })
 		when(slot.Visible && wvAlive(slotWV) && slot.Width > 0 && slot.Height > 0, func() {
 			el := ui.WebView(c, slotWV).Absolute().Left(float32(slot.X)).Top(float32(slot.Y)).Width(float32(slot.Width)).Height(float32(slot.Height)).ZIndex(50)
@@ -680,6 +682,18 @@ func (a *AppController) renderMainWindow(c *ui.Context) {
 		when(slot.Visible && len(toasts) > 0, func() {
 			a.renderOverlayToasts(c, toasts, dark)
 		})
+		when(slot.Visible && tooltip.Visible && strings.TrimSpace(tooltip.Text) != "", func() {
+			a.renderOverlayTooltip(c, tooltip, dark)
+		})
+	})
+}
+func (a *AppController) renderOverlayTooltip(c *ui.Context, tip facade.OverlayTooltipDTO, dark bool) {
+	bg := pick(dark, ui.Hex("#1B1E26"), ui.Hex("#FFFFFF"))
+	fg := pick(dark, ui.Hex("#F2F3F5"), ui.Hex("#181818"))
+	border := pick(dark, ui.RGBA(255, 255, 255, 0.08), ui.RGBA(24, 24, 24, 0.08))
+	fontPx := float32(max(10, a.pluginHostInfo().FontSizePx-1))
+	ui.Row(c.Key("overlay-tooltip")).Absolute().Left(float32(tip.X)).Top(float32(tip.Y)).Padding(4, 8).Radius(8).Background(bg).BorderWidth(0.5).BorderColor(border).Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.08)).ZIndex(110).PassThrough().Children(func() {
+		ui.Text(c, tip.Text).FontSize(fontPx).TextColor(fg).NoWrap()
 	})
 }
 func (a *AppController) renderOverlayToasts(c *ui.Context, toasts []facade.OverlayToastDTO, dark bool) {

@@ -24,7 +24,7 @@ export interface TagCountDTO { tag: string; count: number }
 export interface ExtCountDTO { ext: string; label: string; count: number }
 export interface BootstrapDTO { hubDataDir: string; isReadOnly: boolean; counts: CountsDTO; mounts: MountDTO[]; tags: TagCountDTO[]; canUndoDelete: boolean; bannerToast?: string }
 export interface SearchReq { query: string; scope: ScopeType; mountUid?: string; relPath?: string; platform?: string; kindGroup?: KindGroup; exts?: string[]; tags?: string[]; scopePinned?: boolean; assetsOnly?: boolean; limit?: number; offset?: number; colors?: string[]; sortBy?: SearchSortBy; searchMode?: SearchMode }
-export interface ItemSummaryDTO { id: string; uid: string; title: string; kind: string; ext: string; sizeBytes: number; pixelWidth: number; pixelHeight: number; aspectRatio: number; mountUid: string; space: string; assetTier: AssetTier; tierLocked: boolean; sourceUrl: string; createdAt: string; updatedAt: string; mediaUrl: string; thumbUrl: string; ocrStatus: string; missing: boolean; blurhash?: string; dominantColors?: string[]; previewText?: string; hoverHtmlUrl?: string }
+export interface ItemSummaryDTO { id: string; uid: string; title: string; kind: string; ext: string; sizeBytes: number; pixelWidth: number; pixelHeight: number; aspectRatio: number; mountUid: string; space: string; assetTier: AssetTier; tierLocked: boolean; sourceUrl: string; createdAt: string; updatedAt: string; mediaUrl: string; thumbUrl: string; ocrStatus: string; missing: boolean; blurhash?: string; dominantColors?: string[]; previewText?: string; motionUid?: string; hoverHtmlUrl?: string }
 export interface ItemGroupDTO { key: string; cover: ItemSummaryDTO; memberCount: number; hasVideo: boolean; tags: string[]; displayTitle: string; hoverVideoUrl?: string; members?: ItemSummaryDTO[] }
 export interface SearchResp { groups: ItemGroupDTO[]; total: number; availableExts: ExtCountDTO[]; topTags: TagCountDTO[]; revision: string; nextOffset: number }
 export interface RelationLinkDTO { uid: string; title: string; kind: string; missing?: boolean }
@@ -117,6 +117,7 @@ export interface EnablePluginReq { pluginId: string; permissions?: string[] }
 export interface UninstallPluginReq { pluginId: string; removeData?: boolean }
 export interface SetMountPluginViewReq { mountUid: string; viewKey: string }
 export interface OverlayToastDTO { id: number; message: string; showUndo?: boolean }
+export interface OverlayTooltipDTO { visible: boolean; text?: string; x?: number; y?: number }
 export interface ToastActionEvent { action: 'dismiss' | 'undo'; id: number }
 export interface PluginSlotReq { pluginId: string; pageId: string; page: string; itemId?: string; mountUid?: string; x: number; y: number; width: number; height: number; radii?: [number, number, number, number]; visible: boolean }
 export interface OpenPluginPageEvent { pluginId: string; pageId: string; page: string }
