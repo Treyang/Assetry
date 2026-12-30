@@ -441,11 +441,20 @@ func (s *LibraryStore) CommitExternalImage(ctx context.Context, p *ingest.Prepar
 	}
 	return s.commitPreparedExternal(ctx, p)
 }
-func (s *LibraryStore) ExistingBrowserClipID(ctx context.Context, externalID string) (string, error) {
+
+func clipLookupID(in model.ExternalClipInput) string {
+	if strings.EqualFold(strings.TrimSpace(in.Kind), "link") && in.Destination == "collection" {
+		return ingest.ClipLinkExternalID(in)
+	}
+	return ingest.ClipMediaID(in)
+}
+
+// ReuseBrowserClip 复用已入库媒体或收藏链接，重复整理时只追加缺少的标签。
+func (s *LibraryStore) ReuseBrowserClip(ctx context.Context, in model.ExternalClipInput) (string, error) {
 	if err := s.requireExternalReadable(); err != nil {
 		return "", err
 	}
-	id := strings.TrimSpace(externalID)
+	id := strings.TrimSpace(clipLookupID(in))
 	if id == "" {
 		return "", nil
 	}
@@ -461,7 +470,23 @@ func (s *LibraryStore) ExistingBrowserClipID(ctx context.Context, externalID str
 	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
 		return "", nil
 	}
-	return dbItemID(rowInt(rows.Values[0], 0)), nil
+	itemID := rowInt(rows.Values[0], 0)
+	item, ok := s.ItemByID(dbItemID(itemID))
+	if !ok {
+		return "", model.ExternalErrorf(model.ExternalErrorDatabase, "无法读取已保存的媒体")
+	}
+	if in.Destination != "" && s.IsCollectionBoundItem(item) != (in.Destination == "collection") {
+		return "", model.ExternalErrorf(model.ExternalErrorInvalidInput, "已有媒体归属不一致，未修改条目")
+	}
+	if in.Destination == "collection" && len(in.Tags) > 0 {
+		if err := s.requireExternalWritable(); err != nil {
+			return "", err
+		}
+		if _, err := s.syncExistingExternalTags(existingExternalItem{ID: itemID, Tags: item.Tags}, ingest.NormalizeExternalTags(in.Tags)); err != nil {
+			return "", err
+		}
+	}
+	return dbItemID(itemID), nil
 }
 
 func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in model.ExternalClipInput) (saved model.AssetItem, err error) {
@@ -469,6 +494,7 @@ func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in model.E
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	check(in.ValidateDestination())
 	kind := strings.ToLower(trim(in.Kind))
 	if kind != "image" && kind != "video" && kind != "link" && kind != "note" {
 		return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorInvalidInput, "不支持的收容类型: %q（只支持 link / note / image / video）", in.Kind)
@@ -476,12 +502,17 @@ func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in model.E
 	if ctx.Err() != nil {
 		return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorDatabase, "本次收容已取消：%v", ctx.Err())
 	}
+	if kind == "video" && in.Destination == "collection" {
+		in.Kind = "link"
+		in.URL = firstNonEmpty(trim(in.SourceURL), trim(in.URL))
+		in.SourceURL = firstNonEmpty(trim(in.SourceURL), in.URL)
+		in.MediaType = firstNonEmpty(strings.ToLower(trim(in.MediaType)), "video")
+		kind = "link"
+	}
 	if kind == "image" || kind == "video" {
-		if in.URL != "" {
-			in.ExternalID = ingest.BrowserClipExternalID(in.URL)
-		}
+		in.ExternalID = ingest.ClipMediaID(in)
 		if in.ExternalID != "" {
-			existingID, lookupErr := s.ExistingBrowserClipID(ctx, in.ExternalID)
+			existingID, lookupErr := s.ReuseBrowserClip(ctx, in)
 			if lookupErr != nil {
 				return model.AssetItem{}, lookupErr
 			}
@@ -493,7 +524,11 @@ func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in model.E
 				return existing, nil
 			}
 		}
-		ticket := must(s.BeginExternalMediaTicket(ctx))
+		begin := s.BeginExternalMediaTicket
+		if in.Destination == "collection" {
+			begin = s.BeginExternalImageTicket
+		}
+		ticket := must(begin(ctx))
 		prepared := must(ingest.PrepareExternalMedia(ctx, ticket, in))
 		saved, cErr := s.CommitExternalImage(ctx, prepared)
 		if cErr != nil {
@@ -501,7 +536,7 @@ func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in model.E
 				if discardErr := ingest.DiscardPreparedIngest(prepared); discardErr != nil {
 					return model.AssetItem{}, errors.Join(cErr, discardErr)
 				}
-				existingID, lookupErr := s.ExistingBrowserClipID(ctx, in.ExternalID)
+				existingID, lookupErr := s.ReuseBrowserClip(ctx, in)
 				if lookupErr != nil {
 					return model.AssetItem{}, lookupErr
 				}
@@ -569,8 +604,64 @@ func (s *LibraryStore) insertExternalClipTextOrLink(ctx context.Context, in mode
 		if pageURL == "" {
 			return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorInvalidInput, "链接条目缺少 url")
 		}
+		posterURL := ""
+		if rawPoster := trim(in.PosterURL); rawPoster != "" {
+			if normalized, pErr := ingest.NormalizeExternalHTTPURL(rawPoster); pErr == nil {
+				posterURL = normalized
+			}
+		}
+		mediaType := strings.ToLower(trim(in.MediaType))
+		in.Kind, in.URL, in.SourceURL = "link", pageURL, urlColumn
+		externalID := ""
+		if in.Destination == "collection" {
+			externalID = ingest.ClipLinkExternalID(in)
+			if externalID != "" {
+				existingID, lookupErr := s.ReuseBrowserClip(ctx, in)
+				if lookupErr != nil {
+					return model.AssetItem{}, lookupErr
+				}
+				if existingID != "" {
+					existing, found := s.ItemByID(existingID)
+					if !found {
+						return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorDatabase, "已存在的收藏链接条目读取失败")
+					}
+					return existing, nil
+				}
+			}
+		}
 		title = firstNonEmpty(ingest.CleanExternalTitle(in.Title), ingest.CleanExternalTitle(pageURL))
-		item = model.AssetItem{Title: title, Kind: model.AssetKindLink, Note: in.Note, SourceURL: urlColumn, OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.38, CreatedAt: now, UpdatedAt: now, ThumbStatus: model.OCRStatusNotApplicable}
+		thumbStatus := model.OCRStatusNotApplicable
+		if posterURL != "" {
+			thumbStatus = model.OCRStatusPending
+		}
+		item = model.AssetItem{Title: title, Kind: model.AssetKindLink, Note: in.Note, SourceURL: urlColumn, OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.38, CreatedAt: now, UpdatedAt: now, ThumbStatus: thumbStatus}
+		item.Tags = ingest.NormalizeExternalTags(in.Tags)
+		if in.Destination == "asset" {
+			item.Space = model.ItemSpaceMount
+		}
+		if in.Destination == "collection" {
+			item.Space = model.ItemSpaceCollection
+		}
+		rec := ingest.ItemRecordFor(item, "", "", title, "", nil, "", urlColumn, body)
+		metaMap := map[string]any{"kind": kind, "url": pageURL, "source_url": sourceURL, "title": title}
+		if posterURL != "" {
+			metaMap["poster_url"] = posterURL
+		}
+		if mediaType != "" {
+			metaMap["media_type"] = mediaType
+		}
+		meta := must(model.EncodeExternalMeta(metaMap))
+		saved, err = s.insertExternalRecordContext(ctx, rec, model.ExternalSourceBrowserClip, externalID, meta)
+		if err != nil && externalID != "" && schema.IsSQLiteUniqueConstraint(err, "items.external_source") {
+			if existingID, lookupErr := s.ReuseBrowserClip(ctx, in); lookupErr == nil && existingID != "" {
+				if existing, found := s.ItemByID(existingID); found {
+					return existing, nil
+				}
+			}
+		}
+		check(err)
+		s.notifyMain(model.NoticeInfo, "已从浏览器收容："+saved.Title)
+		return saved, nil
 	} else {
 		body = trim(in.Body)
 		if body == "" {
@@ -585,6 +676,16 @@ func (s *LibraryStore) insertExternalClipTextOrLink(ctx context.Context, in mode
 		}
 		title = model.TruncateRunes(title, 120)
 		item = model.AssetItem{Title: title, Kind: model.AssetKindNote, Note: in.Note, SourceURL: urlColumn, OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.18, BodyRuneCount: utf8.RuneCountInString(body), BodyBytes: len(body), CreatedAt: now, UpdatedAt: now, ThumbStatus: model.OCRStatusNotApplicable}
+	}
+	item.Tags = ingest.NormalizeExternalTags(in.Tags)
+	if in.Destination == "asset" {
+		item.Space = model.ItemSpaceMount
+	}
+	if in.Destination == "collection" {
+		item.Space = model.ItemSpaceCollection
+	}
+	if kind == "note" && in.Destination != "" {
+		item.Note = body
 	}
 	rec := ingest.ItemRecordFor(item, "", "", title, "", nil, "", urlColumn, body)
 	meta := must(model.EncodeExternalMeta(map[string]any{"kind": kind, "url": pageURL, "source_url": sourceURL, "title": title}))
@@ -762,6 +863,9 @@ func (s *LibraryStore) requireExternalState(writable bool) error {
 func (s *LibraryStore) requireExternalWritable() error { return s.requireExternalState(true) }
 func (s *LibraryStore) requireExternalReadable() error { return s.requireExternalState(false) }
 func (s *LibraryStore) IngestExternalClip(in model.ExternalClipInput) (model.AssetItem, error) {
+	if in.Destination != "" {
+		return s.IngestExternalClipContext(context.Background(), in)
+	}
 	if err := s.requireExternalWritable(); err != nil {
 		return model.AssetItem{}, err
 	}
@@ -873,7 +977,7 @@ func (s *LibraryStore) insertExternalRecordContext(ctx context.Context, rec inge
 		ctx, cancel = context.WithTimeout(ctx, ingestCommitTimeout)
 		defer cancel()
 	}
-	if s.hubMode && (source == model.ExternalSourceXBookmark || rec.RelPath == "" && model.PlatformForURL(rec.Item.SourceURL) != "") {
+	if s.hubMode && (source == model.ExternalSourceXBookmark || rec.RelPath == "" && rec.Item.Space == "" && model.PlatformForURL(rec.Item.SourceURL) != "") {
 		rec.Item.Space, rec.Item.AssetTier = model.ItemSpaceCollection, ""
 		if rec.RelPath != "" && rec.Item.MountID == 0 {
 			if coll, ok := s.CollectionsMount(); ok {

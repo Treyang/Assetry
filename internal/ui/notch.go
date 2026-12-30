@@ -508,7 +508,7 @@ func (v *ViewState) UntaggedCount(st *core.LibraryStore) int {
 	}
 	n := 0
 	for _, it := range st.ReadItemsView() {
-		if st.IsCollectionBoundItem(it) {
+		if st.IsScreenshotItem(it) || st.IsCollectionBoundItem(it) {
 			continue
 		}
 		when(it.IsUntagged(), func() { n++ })
@@ -526,8 +526,8 @@ func (v *ViewState) NotchFilteredGroups(st *core.LibraryStore) []model.ItemGroup
 	items := st.FilterItemsView(model.ItemQuery{Text: q, UntaggedOnly: v.NotchFilterUntagged, Filter: model.SidebarFilter{Kind: model.FilterAll}})
 	kept := make([]model.AssetItem, 0, len(items))
 	for _, it := range items {
-		if !st.IsCollectionBoundItem(it) {
-			kept = append(kept, it) // 收藏夹帖子及其绑定媒体不混入资产列表
+		if !st.IsScreenshotItem(it) && !st.IsCollectionBoundItem(it) {
+			kept = append(kept, it)
 		}
 	}
 	items = kept
@@ -849,6 +849,10 @@ func (a *AppController) emitMiniVisibility(slot string, visible bool) {
 		_, _ = pg.Eval("window.dispatchEvent(new CustomEvent('assetry:mini-visibility',{detail:" + string(detail) + "}))")
 	}
 }
+func (a *AppController) miniDark() bool {
+	mode := lockGet(&a.prefsMu, func() string { return a.prefs.Appearance.ThemeMode })
+	return mode == "dark" || (mode != "light" && systemIsDarkAppearance())
+}
 func (a *AppController) ensureMiniWindow(slot, targetURL string, w, h int, reuseCheck func() bool, makeOpts func() mygo.WebViewOptions, onPage func(*mygo.Page)) (*mygo.Window, *mygo.WebView) {
 	var (
 		win, oldWin *mygo.Window
@@ -870,10 +874,12 @@ func (a *AppController) ensureMiniWindow(slot, targetURL string, w, h int, reuse
 		return win, wv
 	}
 	a.destroyTakenMiniSlot(slot, oldWV, oldWin)
-	win = mygo.NewWindow(mygo.WindowOptions{Title: "assetry 迷你浮窗", Width: w, Height: h, Frameless: true, BackgroundColor: "#F7F5F0", CornerRadius: 14, Panel: true, AlwaysOnTop: true, DisableResize: true, DisableMove: true, Hidden: true, Content: ui.View(func(c *ui.Context) { a.renderMiniPopover(c, slot) })})
+	opts := makeOpts()
+	opts.BackgroundColor = pick(a.miniDark(), "#090A0D", "#FFFFFF")
+	win = mygo.NewWindow(mygo.WindowOptions{Title: "assetry 迷你浮窗", Width: w, Height: h, Frameless: true, BackgroundColor: opts.BackgroundColor, CornerRadius: 16, Panel: true, AlwaysOnTop: true, DisableResize: true, DisableMove: true, Hidden: true, Content: ui.View(func(c *ui.Context) { a.renderMiniPopover(c, slot) })})
 	applyMiniWindowBehavior(win)
 	var err error
-	if wv, err = win.NewWebView(makeOpts()); err != nil {
+	if wv, err = win.NewWebView(opts); err != nil {
 		log.Printf("assetry/mini: 创建迷你浮窗 WebView 失败 (%s): %v", slot, err)
 		win.Destroy()
 		return nil, nil
@@ -892,7 +898,7 @@ func (a *AppController) ensureMiniWindow(slot, targetURL string, w, h int, reuse
 func (a *AppController) ensureTrustedMiniWindow(entry string) (*mygo.Window, *mygo.WebView) {
 	u := "assetry-app://app/#/mini/" + firstNonEmpty(entry, "journal")
 	return a.ensureMiniWindow(miniSlotTrusted, u, miniDefaultW, miniDefaultH, func() bool { return true },
-		func() mygo.WebViewOptions { return mygo.WebViewOptions{URL: u, BackgroundColor: "#F7F5F0"} }, nil)
+		func() mygo.WebViewOptions { return mygo.WebViewOptions{URL: u} }, nil)
 }
 func (a *AppController) ensurePluginMiniWindow(desc plugin.NotchEntryDescriptor) (*mygo.Window, *mygo.WebView) {
 	pid, pageRel := strings.TrimSpace(desc.PluginID), strings.TrimSpace(desc.Action.Page)
@@ -904,7 +910,7 @@ func (a *AppController) ensurePluginMiniWindow(desc plugin.NotchEntryDescriptor)
 	win, wv := a.ensureMiniWindow(miniSlotPlugin, u, w, h,
 		func() bool { return a.pluginMiniPluginID == pid && a.pluginMiniLoadedURL == u },
 		func() mygo.WebViewOptions {
-			opts := mygo.WebViewOptions{URL: u, BackgroundColor: "#F7F5F0", Page: mygo.PageOptions{Untrusted: true, Session: a.pluginSessionFor(pid)}}
+			opts := mygo.WebViewOptions{URL: u, Page: mygo.PageOptions{Untrusted: true, Session: a.pluginSessionFor(pid)}}
 			if rules := a.compiledPluginRules(); rules != nil {
 				opts.Page.ContentRules = []*mygo.ContentRules{rules}
 			}
@@ -927,37 +933,44 @@ func (a *AppController) renderMiniPopover(c *ui.Context, slot string) {
 		r := a.miniRefsLocked(slot)
 		title, hold, wv, pid, eid = *r.title, *r.hold, *r.wv, a.pluginMiniPluginID, a.pluginMiniEntryID
 	})
-	root := ui.Column(c.Key("mini-" + slot)).Fill().Background(ui.Hex("#F7F5F0"))
+	dark := a.miniDark()
+	ink := ui.Hex(pick(dark, "#F2F3F5", "#181818"))
+	surface := ui.Hex(pick(dark, "#090A0D", "#FFFFFF"))
+	button := func(key, label string, active bool, onClick func()) {
+		fill := ui.Hex(pick(dark, "#1B1E26", "#EBEBEE"))
+		btn := ui.Box(c.Key("mini-"+slot+"-"+key)).Padding(4, 8).Radius(8).Shrink(0).Background(pick(active, ink, fill)).Cursor(ui.CursorPointer)
+		when(btn.Clicked(), onClick)
+		btn.Children(func() {
+			ui.Text(c, label).FontSize(11).TextColor(pick(active, surface, ink)).NoWrap()
+		})
+	}
+	root := ui.Column(c.Key("mini-" + slot)).Fill().Background(surface)
 	if root.OverlayShortcut(0, ui.KeyEscape) {
 		a.closeMiniPopover(slot)
 		return
 	}
 	root.Children(func() {
-		ui.Row(c.Key("mini-"+slot+"-bar")).FillWidth().Height(30).Padding(0, 8).Gap(6).AlignItems(ui.Center).Background(ui.Hex("#EFE9DC")).Children(func() {
-			ui.Text(c, firstNonEmpty(title, "迷你浮窗")).FontSize(11.5).Bold().TextColor(ui.Hex("#3B352A")).Shrink(1).MinWidth(0).SingleLine().Ellipsis("…")
+		ui.Row(c.Key("mini-"+slot+"-bar")).FillWidth().Height(40).Padding(0, 16).Gap(8).AlignItems(ui.Center).Background(surface).Children(func() {
+			ui.Text(c, firstNonEmpty(title, "迷你浮窗")).FontSize(13).Bold().TextColor(ink).Shrink(1).MinWidth(0).SingleLine().Ellipsis("…")
 			ui.Box(c).Grow(1).MinWidth(0)
-			a.renderMiniBarButton(c, "mini-"+slot+"-hold", pick(hold, "已钉住", "钉住"), hold, func() { a.toggleMiniHold(slot); a.invalidateMiniWindow(slot) })
-			a.renderMiniBarButton(c, "mini-"+slot+"-main", "在主窗打开", false, func() {
-				if slot == miniSlotPlugin && pid != "" {
-					(&pluginHostBackend{ctrl: a}).OpenSidebarPage(pid, eid)
-				} else {
-					a.showVueMainWindow()
-				}
-			})
-			a.renderMiniBarButton(c, "mini-"+slot+"-close", "关闭", false, func() { a.closeMiniPopover(slot) })
+			button("hold", pick(hold, "已钉住", "钉住"), hold, func() { a.toggleMiniHold(slot); a.invalidateMiniWindow(slot) })
+			// 快捷便签由页面保存草稿后打开便签板，挂线入口 ID 不是侧栏页 ID。
+			if slot != miniSlotPlugin || pid != plugin.BuiltinQuickNoteID {
+				button("main", "在主窗打开", false, func() {
+					if slot == miniSlotPlugin && pid != "" {
+						(&pluginHostBackend{ctrl: a}).OpenSidebarPage(pid, eid)
+					} else {
+						a.showVueMainWindow()
+					}
+				})
+			}
+			button("close", "关闭", false, func() { a.closeMiniPopover(slot) })
 		})
 		if wvAlive(wv) {
 			ui.WebView(c, wv).Fill()
 		} else {
-			ui.Box(c).Fill().Center().Children(func() { ui.Text(c, "迷你浮窗加载中…").FontSize(12).TextColor(ui.Hex("#8A8171")) })
+			ui.Box(c).Fill().Center().Children(func() { ui.Text(c, "迷你浮窗加载中…").FontSize(12).TextColor(ink) })
 		}
-	})
-}
-func (a *AppController) renderMiniBarButton(c *ui.Context, key, label string, active bool, onClick func()) {
-	btn := ui.Box(c.Key(key)).Padding(3, 9).Radius(6).Shrink(0).Background(pick(active, ui.Hex("#C66142"), ui.Hex("#E4DAC4"))).Cursor(ui.CursorPointer)
-	when(btn.Clicked(), onClick)
-	btn.Children(func() {
-		ui.Text(c, label).FontSize(10.5).Bold().TextColor(pick(active, ui.Hex("#FFFFFF"), ui.Hex("#4A4234"))).NoWrap()
 	})
 }
 func (a *AppController) invalidateMiniWindow(slot string) {

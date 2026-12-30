@@ -821,7 +821,7 @@ func (s *LibraryStore) RediscoverItems(now time.Time, limit int) []model.AssetIt
 	var candidates []scored
 	seed := now.Format("2006-01-02") + "|" + trim(s.libraryUID)
 	for _, item := range s.baseItems {
-		if item.AssetTier != model.AssetTierAsset || item.FileHealth.Missing || item.CreatedAt.IsZero() || !item.CreatedAt.Before(cutoff) {
+		if item.AssetTier != model.AssetTierAsset || s.IsScreenshotItem(item) || item.FileHealth.Missing || item.CreatedAt.IsZero() || !item.CreatedAt.Before(cutoff) {
 			continue
 		}
 		if dbID := itemDBID(item); deleted[dbID] || states[dbID].rediscoveredAt > cutoffMs {

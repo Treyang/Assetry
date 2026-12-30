@@ -53,6 +53,36 @@ func smallPNG(t *testing.T) []byte {
 	return append([]byte(nil), s4PNGBytes()...)
 }
 
+func TestBrowserClipWithoutMountEditDeleteUndo(t *testing.T) {
+	store := m5OpenHubStore(t)
+	for _, kind := range []string{"link", "note"} {
+		t.Run(kind, func(t *testing.T) {
+			item, err := store.IngestExternalClip(model.ExternalClipInput{
+				Kind: kind, URL: "https://example.org/pin/42", SourceURL: "https://example.org/",
+				Title: "网页作品", Body: "选中的正文",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if item.MountID != 0 || item.MountUID != "" || item.RelativePath != "" || item.Space != model.ItemSpaceMount {
+				t.Fatal("用例必须为无文件、无挂载的普通网页条目")
+			}
+			store.UpdateTitle(item.ID, "修订标题")
+			store.UpdateNote(item.ID, "补充说明")
+			if store.DeleteItem(item.ID) != DeletePerformed {
+				t.Fatalf("删除失败：%s", banner(t, store))
+			}
+			if _, ok := store.ItemByID(item.ID); ok {
+				t.Fatal("删除后条目仍可见")
+			}
+			restored := store.UndoLastDelete()
+			if restored == nil || restored.ID != item.ID || restored.Title != "修订标题" || restored.Note != "补充说明" {
+				t.Fatalf("撤销未能恢复编辑后的条目：%+v", restored)
+			}
+		})
+	}
+}
+
 // TestExternalClipLinkAndNote 验证链接 / 笔记片段真实入库：字段落位、external 列、FTS 可搜。
 func TestExternalClipLinkAndNote(t *testing.T) {
 	store := newTestLibraryStore(t)

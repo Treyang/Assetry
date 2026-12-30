@@ -66,22 +66,12 @@
     var md = pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
     return d.getFullYear() === now.getFullYear() ? md : d.getFullYear() + '-' + md;
   };
-  var applyHostPrefs = function (info) {
-    if (!info || typeof info !== 'object') return;
-    var root = document.documentElement, t = info.theme;
-    if (t === 'system') t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    if (t === 'dark' || t === 'light') root.dataset.theme = t;
-    if (info.fontSizePx) root.style.setProperty('--qn-font-size', Math.min(20, Math.max(10, Number(info.fontSizePx) || 13)) + 'px');
-    var fam = String(info.fontFamily || '').replace(/"/g, '').trim();
-    if (fam) root.style.setProperty('--qn-font-family', '"' + fam + '", ui-sans-serif, system-ui, -apple-system, "SF Pro Text", "PingFang SC", sans-serif');
-  };
-
   var toastTimer = null;
   var setStatus = function (t, isError) {
     var s = $(page === 'board' ? 'board-status' : 'mini-status');
     if (!s) return;
     s.textContent = t || '';
-    if (page !== 'board') return;
+    if (page !== 'board') { s.classList.toggle('is-error', Boolean(isError)); return; }
     s.classList.toggle('is-visible', Boolean(t));
     s.classList.toggle('is-error', Boolean(isError));
     if (toastTimer) clearTimeout(toastTimer);
@@ -98,9 +88,6 @@
       return { notes: Array.isArray(v) ? v : [], revision: (r && r.revision) || 0 };
     });
   };
-  var persistNotes = function (ns) {
-    return a.kv.set(NOTES_KEY, ns).then(function (r) { return a.notch.setBadge('compose', unsettledCount(ns)).then(function () { return r; }); });
-  };
   var transactNotes = function (mutator, attempt) {
     attempt = attempt || 0;
     return loadNotes().then(function (l) {
@@ -111,29 +98,35 @@
     });
   };
   var autoResize = function (ta) { if (!ta) return; ta.style.height = 'auto'; ta.style.height = Math.max(ta.scrollHeight, 24) + 'px'; };
-  var onMetaEnter = function (fn) { return function (ev) { if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') { ev.preventDefault(); fn(); } }; };
-
-  applyHostPrefs(a.context());
-  a.host.info().then(applyHostPrefs).catch(function () {});
-  a.on('theme', function (p) { applyHostPrefs(typeof p === 'string' ? { theme: p } : p); });
-  a.on('context', applyHostPrefs);
+  var onMetaEnter = function (fn) { return function (ev) { if (!ev.isComposing && (ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') { ev.preventDefault(); fn(); } }; };
 
   function initMini() {
     var input = $('mini-input'), list = $('mini-list'), countEl = $('mini-count');
-    var notes = [], editingId = null, timer = null;
+    var notes = [], editingId = null, timer = null, pending = null, changed = false;
+    function edit(note) {
+      flushDraft().then(function () {
+        if (changed) return;
+        editingId = note ? note.id : null;
+        input.value = note ? note.text : '';
+        setStatus(note ? '正在编辑 · 自动保存' : '停笔后自动保存');
+        render(); input.focus();
+      }).catch(toastErr);
+    }
     function render() {
       list.innerHTML = '';
       sortNotes(notes).forEach(function (note) {
         var meta = note.settledUid
-          ? el('span', 'mini-item-meta', el('span', 'note-settled', makeIcon('check', 12), '已沉淀'))
+          ? el('span', 'mini-item-meta', el('span', 'note-settled', makeIcon('check', 12), '已存入收件箱'))
           : (note.createdAt ? el('span', { cls: 'mini-item-meta', text: formatTime(note.createdAt) }) : null);
         list.appendChild(el('li', {
-          data: { done: note.done ? 'true' : 'false', color: safeColor(note.color) },
-          on: { click: function () { editingId = note.id; input.value = note.text || ''; input.focus(); } }
+          cls: note.id === editingId ? 'is-editing' : '', data: { done: note.done ? 'true' : 'false', color: safeColor(note.color) },
+          on: { click: function () { edit(note); } }
         },
           el('input', {
             type: 'checkbox', checked: !!note.done, attrs: { 'aria-label': note.done ? '取消完成' : '标记完成' },
-            on: { click: function (ev) { ev.stopPropagation(); }, change: function (ev) { note.done = ev.target.checked; persistNotes(notes).then(render).catch(toastErr); } }
+            on: { click: function (ev) { ev.stopPropagation(); }, change: function (ev) { var done = ev.target.checked;
+              transactNotes(function (d) { d.forEach(function (n) { if (n.id === note.id) n.done = done; }); return d; })
+                .then(function (r) { notes = r.notes; render(); }).catch(function (err) { render(); toastErr(err); }); } }
           }),
           el('div', 'mini-item-body', el('span', { cls: 'note-text', text: note.text || '（空便签）' }), meta)
         ));
@@ -141,30 +134,51 @@
       countEl.textContent = '待整理 ' + unsettledCount(notes) + ' 条';
     }
     function flushDraft() {
+      clearTimeout(timer);
+      if (pending) return pending.then(flushDraft);
       var text = input.value.trim();
-      if (!text) return Promise.resolve();
-      var found = notes.find(function (n) { return n.id === editingId; });
-      if (found) found.text = text;
-      else { found = newNote(text, 'paper'); notes.unshift(found); editingId = found.id; }
-      return persistNotes(notes).then(function () { render(); setStatus('已保存'); });
+      if (!changed || !text) return Promise.resolve();
+      var id = editingId, draft = id ? null : newNote(text, 'paper');
+      changed = false;
+      pending = transactNotes(function (d) {
+        if (draft) d.unshift(draft);
+        else {
+          var found = d.find(function (n) { return n.id === id; });
+          if (!found) throw new Error('这条便签已移除，草稿仍在输入框中');
+          found.text = text;
+        }
+        return d;
+      }).then(function (r) {
+        if (draft) editingId = draft.id;
+        notes = r.notes; render(); if (!changed) setStatus('已保存');
+      }).catch(function (err) { changed = true; throw err; }).finally(function () { pending = null; });
+      return pending;
     }
-    input.addEventListener('input', function () { setStatus('输入中…'); if (timer) clearTimeout(timer); timer = setTimeout(function () { flushDraft().catch(toastErr); }, 500); });
-    input.addEventListener('keydown', onMetaEnter(function () { flushDraft().catch(toastErr); }));
-    $('mini-add').addEventListener('click', function () { editingId = null; input.value = ''; input.focus(); render(); });
-    $('mini-board-link').addEventListener('click', function () {
-      flushDraft().catch(function () {}).finally(function () {
-        a.ui.openSidebarPage('board').catch(function () { setStatus('请在主窗侧栏打开「便签板」', true); });
-      });
+    input.addEventListener('input', function (ev) {
+      changed = Boolean(input.value.trim());
+      setStatus(changed ? '输入中…' : '停笔后自动保存');
+      clearTimeout(timer);
+      if (!ev.isComposing) timer = setTimeout(function () { flushDraft().catch(toastErr); }, 500);
     });
-    document.addEventListener('visibilitychange', function () { if (document.hidden) flushDraft().catch(function () {}); });
-    a.on('visibility', function (p) { if (p && p.visible === false) flushDraft().catch(function () {}); });
+    input.addEventListener('keydown', onMetaEnter(function () { flushDraft().catch(toastErr); }));
+    $('mini-add').addEventListener('click', function () { edit(null); });
+    $('mini-board-link').addEventListener('click', function () {
+      flushDraft().then(function () {
+        a.ui.openSidebarPage('board').catch(function () { setStatus('请在主窗侧栏打开「便签板」', true); });
+      }).catch(toastErr);
+    });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) flushDraft().catch(toastErr); });
+    window.addEventListener('assetry:mini-visibility', function (ev) {
+      if (!ev.detail.visible) flushDraft().catch(toastErr);
+      else if (!changed && !pending) loadNotes().then(function (r) { notes = r.notes; render(); }).catch(toastErr);
+    });
     loadNotes().then(function (l) { notes = l.notes; render(); input.focus(); }).catch(toastErr);
   }
 
   function initBoard() {
     var grid = $('board-grid'), composeInput = $('board-input'), composeColors = $('board-compose-colors'), addBtn = $('board-add');
-    var notes = [], composeColor = 'paper', confirmDeleteId = null, confirmDeleteTimer = null;
-    var mutate = function (fn) { return transactNotes(fn).then(function (r) { notes = r.notes; render(); }).catch(toastErr); };
+    var submitting = false, notes = [], composeColor = 'paper', confirmDeleteId = null, confirmDeleteTimer = null;
+    var mutate = function (fn) { return transactNotes(fn).then(function (r) { notes = r.notes; render(); return true; }).catch(function (err) { toastErr(err); return false; }); };
     var updateNote = function (id, fn) { return mutate(function (d) { d.forEach(function (n) { if (n.id === id) fn(n); }); return d; }); };
     var resetDeleteConfirm = function () { if (confirmDeleteTimer) { clearTimeout(confirmDeleteTimer); confirmDeleteTimer = null; } confirmDeleteId = null; };
 
@@ -181,11 +195,17 @@
     function submitCompose() {
       var text = composeInput.value.trim();
       if (!text) { composeInput.focus(); return; }
+      if (submitting) return;
+      submitting = true;
       var chosenColor = composeColor;
       addBtn.disabled = true;
       mutate(function (d) { d.unshift(newNote(text, chosenColor)); return d; })
-        .then(function () { composeInput.value = ''; autoResize(composeInput); setStatus('已保存'); })
-        .finally(function () { addBtn.disabled = false; });
+        .then(function (ok) {
+          if (!ok) return;
+          if (composeInput.value.trim() === text) composeInput.value = '';
+          autoResize(composeInput); setStatus('已保存');
+        })
+        .finally(function () { submitting = false; addBtn.disabled = !composeInput.value.trim(); });
     }
     function move(id, delta) {
       mutate(function (d) {
@@ -197,7 +217,7 @@
     function settle(note) {
       a.assets.createText({ target: 'inbox', name: '便签-' + stamp(new Date()) + '.md', content: note.text || '', kind: 'text' })
         .then(function (c) { return transactNotes(function (d) { d.forEach(function (n) { if (n.id === note.id) n.settledUid = c.uid; }); return d; }); })
-        .then(function (r) { notes = r.notes; render(); setStatus('已沉淀至收件箱'); a.ui.toast('便签已沉淀为资产').catch(function () {}); })
+        .then(function (r) { notes = r.notes; render(); setStatus('已写入收件箱'); a.ui.toast('便签已存入收件箱').catch(function () {}); })
         .catch(toastErr);
     }
 
@@ -217,8 +237,7 @@
             blur: function () {
               var next = editor.value.trim();
               if (next === lastSaved.trim()) return;
-              lastSaved = next;
-              updateNote(note.id, function (n) { n.text = next; }).then(function () { setStatus('已更新'); });
+              updateNote(note.id, function (n) { n.text = next; }).then(function (ok) { if (ok) setStatus('已更新'); });
             },
             keydown: onMetaEnter(function () { editor.blur(); })
           }
@@ -241,14 +260,14 @@
             attrs: { 'aria-label': '切换颜色（当前' + COLOR_LABELS[color] + '）', 'data-tooltip': '颜色：' + COLOR_LABELS[color] },
             on: { click: function () { updateNote(note.id, function (n) { n.color = COLORS[(COLORS.indexOf(color) + 1) % COLORS.length]; }); } }
           }, el('span', { cls: 'color-swatch-inner', data: { color: color } })),
-          iconBtn('left', '前移', { disabled: idx === 0, onClick: function () { move(note.id, -1); } }),
-          iconBtn('right', '后移', { disabled: idx === ordered.length - 1, onClick: function () { move(note.id, 1); } }),
+          idx > 0 && !!ordered[idx - 1].pinned === !!note.pinned && iconBtn('left', '前移', { onClick: function () { move(note.id, -1); } }),
+          idx + 1 < ordered.length && !!ordered[idx + 1].pinned === !!note.pinned && iconBtn('right', '后移', { onClick: function () { move(note.id, 1); } }),
           iconBtn('trash', armed ? '再点确认删除' : '删除', {
             cls: armed ? 'is-danger-armed' : 'is-danger',
             onClick: function () {
               if (confirmDeleteId === note.id) {
                 resetDeleteConfirm();
-                mutate(function (d) { return d.filter(function (n) { return n.id !== note.id; }); }).then(function () { setStatus('已删除'); });
+                mutate(function (d) { return d.filter(function (n) { return n.id !== note.id; }); }).then(function (ok) { if (ok) setStatus('已删除'); });
               } else {
                 resetDeleteConfirm(); confirmDeleteId = note.id; render();
                 confirmDeleteTimer = setTimeout(function () { resetDeleteConfirm(); render(); }, 3000);
@@ -256,18 +275,18 @@
             }
           }),
           !note.settledUid && el('button', {
-            type: 'button', cls: 'note-settle-btn', attrs: { 'aria-label': '沉淀到收件箱', 'data-tooltip': '写入收件箱' },
+            type: 'button', cls: 'note-settle-btn', attrs: { 'aria-label': '写入收件箱', 'data-tooltip': '写入收件箱' },
             on: { click: function () { settle(note); } }
-          }, makeIcon('inbox', 13), '沉淀')
+          }, makeIcon('inbox', 13), '收件箱')
         );
         var meta = note.settledUid
-          ? el('div', 'note-meta', el('span', 'settled-badge', makeIcon('check', 12), '已沉淀'))
+          ? el('div', 'note-meta', el('span', 'settled-badge', makeIcon('check', 12), '已存入收件箱'))
           : el('div', { cls: 'note-meta', text: formatTime(note.createdAt) || '草稿' });
         grid.appendChild(el('article', { cls: 'note-card' + (note.pinned ? ' is-pinned' : ''), data: { color: color } }, editor, el('div', 'note-foot', meta, tools)));
         requestAnimationFrame(function () { autoResize(editor); });
       });
     }
-    composeInput.addEventListener('input', function () { autoResize(composeInput); });
+    composeInput.addEventListener('input', function () { autoResize(composeInput); addBtn.disabled = submitting || !composeInput.value.trim(); });
     composeInput.addEventListener('keydown', onMetaEnter(submitCompose));
     addBtn.addEventListener('click', submitCompose);
     renderComposeColors();

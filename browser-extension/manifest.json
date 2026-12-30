@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "assetry",
-  "version": "0.2.0",
+  "version": "0.3.1",
   "description": "assetry 本地资产收集与 X 书签被动同步扩展（Chrome / Edge 共用，零外部依赖）",
   "icons": {
     "16": "icons/icon-16.png",
@@ -20,6 +20,7 @@
   "permissions": [
     "storage",
     "activeTab",
+    "scripting",
     "contextMenus"
   ],
   "host_permissions": [
@@ -65,7 +66,7 @@
         "default": "Ctrl+Shift+A",
         "mac": "Command+Shift+A"
       },
-      "description": "收集当前网页链接到 assetry"
+      "description": "收集当前网页内容到 assetry"
     }
   }
 }

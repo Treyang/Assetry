@@ -1,12 +1,14 @@
 package appui
 
 import (
+	"assetry/frontend"
 	"assetry/internal/core"
 	"assetry/internal/core/identity"
 	"assetry/internal/core/libfs"
 	"assetry/internal/core/model"
 	"assetry/internal/facade"
 	"assetry/internal/plugin"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -142,7 +144,9 @@ func (a *AppController) pluginTrashFn() func(string) error {
 func (a *AppController) pluginHandlerFor(mgr *plugin.Manager) http.Handler {
 	return lockGet(&a.pluginHandlerMu, func() http.Handler {
 		when(a.pluginHandler == nil || a.pluginHandlerMgr != mgr, func() {
-			a.pluginHandler, a.pluginHandlerMgr = plugin.NewHandler(mgr, a.ensurePluginPages().IdentityFunc()), mgr
+			handler := plugin.NewHandler(mgr, a.ensurePluginPages().IdentityFunc())
+			handler.PondFS = frontend.PondFS
+			a.pluginHandler, a.pluginHandlerMgr = handler, mgr
 		})
 		return a.pluginHandler
 	})
@@ -236,7 +240,20 @@ func (a *AppController) pluginHostInfo() plugin.HostInfo {
 	px := clampOrd(int(p.Appearance.FontScale*fontSizeBasePx+0.5), fontSizeMinPx, fontSizeMaxPx)
 	mode := p.Appearance.ThemeMode
 	theme := pick(mode == "dark" || (mode != "light" && p.Appearance.Preset == AppearancePresetGraphite), "dark", "light")
-	return plugin.HostInfo{HostVersion: core.AppVersion, Theme: theme, Locale: "zh-CN", FontFamily: p.Appearance.FontFamily, FontSizePx: px, FontScale: p.Appearance.FontScale}
+	tone, hex := p.Appearance.AccentTone, cmp.Or(p.Appearance.AccentHex, p.Appearance.PrimaryHex)
+	if tone == "" {
+		switch {
+		case p.Appearance.PrimaryHex != "":
+			tone = "custom"
+		case p.Appearance.Preset == AppearancePresetSage:
+			tone = "green"
+		case p.Appearance.Preset == AppearancePresetMistBlue:
+			tone = "blue"
+		default:
+			tone = "orange"
+		}
+	}
+	return plugin.HostInfo{HostVersion: core.AppVersion, Theme: theme, ThemeMode: mode, AccentTone: tone, AccentHex: hex, Locale: "zh-CN", FontFamily: p.Appearance.FontFamily, FontSizePx: px, FontScale: p.Appearance.FontScale}
 }
 func pluginItemTitle(item model.AssetItem) string {
 	if t := strings.TrimSpace(item.Title); t != "" {
@@ -266,8 +283,8 @@ func (b *pluginHostBackend) SearchAssets(ctx context.Context, req plugin.AssetSe
 		limit, offset := min(posOr(req.Limit, 50), 100), max(0, req.Offset)
 		items, total := make([]plugin.AssetSummary, 0, min(limit, len(found))), 0
 		for i := range found {
-			if a.store.IsCollectionBoundItem(found[i]) {
-				continue // 插件资产检索不返回收藏夹帖子及其绑定媒体
+			if a.store.IsScreenshotItem(found[i]) || a.store.IsCollectionBoundItem(found[i]) {
+				continue
 			}
 			when(total >= offset && len(items) < limit, func() { items = append(items, pluginSummaryFromItem(found[i])) })
 			total++
@@ -643,7 +660,7 @@ func (a *AppController) ensurePluginSlotWebViewLocked(pluginID, pageID, pageRel 
 	}
 	a.destroyPluginSlotLocked()
 	bgColor := pick(a.pluginHostInfo().Theme == "dark", "#090A0D", "#FFFFFF")
-	when(pluginID == plugin.BuiltinDiaryID, func() { bgColor = pick(a.pluginHostInfo().Theme == "dark", "#1A1A1A", "#FFFFFF") })
+
 	opts := mygo.WebViewOptions{URL: targetURL, BackgroundColor: bgColor, Page: mygo.PageOptions{Untrusted: true, Session: a.pluginSessionFor(pluginID)}}
 	if rules := a.compiledPluginRules(); rules != nil {
 		opts.Page.ContentRules = []*mygo.ContentRules{rules}
@@ -715,7 +732,7 @@ func (a *AppController) emitToPluginSlot(name string, payload any) {
 func (a *AppController) emitPluginContextToSlot() {
 	st, _ := a.pluginSlotSnapshot()
 	info := a.pluginHostInfo()
-	p := map[string]any{"theme": info.Theme, "locale": info.Locale, "hostVersion": info.HostVersion, "fontFamily": info.FontFamily, "fontSizePx": info.FontSizePx, "fontScale": info.FontScale, "visible": st.Visible, "pluginId": st.PluginID, "pageId": st.PageID, "itemId": st.ItemID, "mountUid": st.MountUID}
+	p := map[string]any{"theme": info.Theme, "themeMode": info.ThemeMode, "accentTone": info.AccentTone, "accentHex": info.AccentHex, "locale": info.Locale, "hostVersion": info.HostVersion, "fontFamily": info.FontFamily, "fontSizePx": info.FontSizePx, "fontScale": info.FontScale, "visible": st.Visible, "pluginId": st.PluginID, "pageId": st.PageID, "itemId": st.ItemID, "mountUid": st.MountUID}
 	a.emitToPluginSlot("theme", p)
 	a.emitToPluginSlot("context", p)
 	a.emitToPluginSlot("visibility", map[string]any{"visible": st.Visible})

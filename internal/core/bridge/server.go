@@ -78,9 +78,11 @@ type (
 	}
 	PairingRequest struct{ ClientName, ExtensionID string }
 	ClipRequest    struct {
-		Kind, URL, SourceURL, Title, Note, Body, FileName, ExternalID string
-		ImageBytes                                                    []byte
-		Ctx                                                           context.Context
+		Destination                                                                         string
+		Tags                                                                                []string
+		Kind, URL, SourceURL, Title, Note, Body, FileName, ExternalID, PosterURL, MediaType string
+		ImageBytes                                                                          []byte
+		Ctx                                                                                 context.Context
 	}
 	PlatformEntry struct {
 		ID          string   `json:"id"`
@@ -89,6 +91,7 @@ type (
 		BookmarkURL string   `json:"bookmark_url,omitempty"`
 	}
 	StatusPayload struct {
+		ContentClip   bool            `json:"content_clip"`
 		LibraryStatus string          `json:"library_status"`
 		LibraryName   string          `json:"library_name"`
 		Platforms     []PlatformEntry `json:"platforms,omitempty"`
@@ -942,6 +945,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, origin, exte
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	payload, err := callBackend(s, func(call *Call) (StatusPayload, error) { return s.backend.LibraryStatus(call) })
 	abortErr(err)
+	payload.ContentClip = true
 	payload.LibraryStatus = normalizeLibraryStatus(payload.LibraryStatus)
 	t := strings.TrimSpace(payload.LibraryName)
 	if idx := strings.LastIndexAny(t, `/\`); idx >= 0 {
@@ -972,31 +976,50 @@ func (s *Server) submitClip(w http.ResponseWriter, ctx context.Context, req Clip
 }
 func (s *Server) handleClipJSON(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Kind       string `json:"kind"`
-		URL        string `json:"url"`
-		SourceURL  string `json:"source_url"`
-		Title      string `json:"title"`
-		Note       string `json:"note"`
-		Body       string `json:"body"`
-		ExternalID string `json:"external_id"`
+		Destination string   `json:"destination"`
+		Tags        []string `json:"tags"`
+		Kind        string   `json:"kind"`
+		URL         string   `json:"url"`
+		SourceURL   string   `json:"source_url"`
+		Title       string   `json:"title"`
+		Note        string   `json:"note"`
+		Body        string   `json:"body"`
+		ExternalID  string   `json:"external_id"`
+		PosterURL   string   `json:"poster_url"`
+		MediaType   string   `json:"media_type"`
 	}
 	s.decodeJSONBody(w, r, &body)
 	kind := strings.ToLower(strings.TrimSpace(body.Kind))
+	destination := strings.TrimSpace(body.Destination)
+	posterURL := strings.TrimSpace(body.PosterURL)
+	mediaType := strings.ToLower(strings.TrimSpace(body.MediaType))
 	switch kind {
-	case "image", "video":
-		s.handleClipJSONMedia(w, r, kind, body.URL, body.SourceURL, body.Title, body.Note, body.ExternalID)
+	case "image":
+		s.handleClipJSONMedia(w, r, ClipRequest{Kind: kind, URL: body.URL, SourceURL: body.SourceURL, Title: body.Title, Note: body.Note, ExternalID: body.ExternalID, Destination: destination, Tags: body.Tags})
+		return
+	case "video":
+		if strings.EqualFold(destination, "collection") {
+			pageURL := cmp.Or(strings.TrimSpace(body.SourceURL), strings.TrimSpace(body.URL))
+			requireHTTPURLAbort("source_url", pageURL, true)
+			requireHTTPURLAbort("poster_url", posterURL, false)
+			s.submitClip(w, r.Context(), ClipRequest{Destination: "collection", Tags: body.Tags, Kind: "link", URL: pageURL, SourceURL: pageURL, Title: body.Title, Note: body.Note, ExternalID: strings.TrimSpace(body.ExternalID), PosterURL: posterURL, MediaType: cmp.Or(mediaType, "video"), Ctx: r.Context()})
+			return
+		}
+		s.handleClipJSONMedia(w, r, ClipRequest{Kind: kind, URL: body.URL, SourceURL: body.SourceURL, Title: body.Title, Note: body.Note, ExternalID: body.ExternalID, Destination: destination, Tags: body.Tags})
 		return
 	case "link":
 		requireHTTPURLAbort("url", body.URL, true)
+		requireHTTPURLAbort("poster_url", posterURL, false)
 	case "note":
 		abortIf(strings.TrimSpace(body.Body) == "", http.StatusBadRequest, "invalid_parameter", "笔记片段缺少正文")
 	default:
 		abort(http.StatusBadRequest, "invalid_parameter", "不支持的收容类型: %q（只支持 link / note / image / video）", body.Kind)
 	}
 	requireHTTPURLAbort("source_url", body.SourceURL, false)
-	s.submitClip(w, r.Context(), ClipRequest{Kind: kind, URL: strings.TrimSpace(body.URL), SourceURL: strings.TrimSpace(body.SourceURL), Title: body.Title, Note: body.Note, Body: body.Body, Ctx: r.Context()})
+	s.submitClip(w, r.Context(), ClipRequest{Destination: destination, Tags: body.Tags, Kind: kind, URL: strings.TrimSpace(body.URL), SourceURL: strings.TrimSpace(body.SourceURL), Title: body.Title, Note: body.Note, Body: body.Body, ExternalID: strings.TrimSpace(body.ExternalID), PosterURL: posterURL, MediaType: mediaType, Ctx: r.Context()})
 }
-func (s *Server) handleClipJSONMedia(w http.ResponseWriter, r *http.Request, kind, rawURL, sourceURL, title, note, externalID string) {
+func (s *Server) handleClipJSONMedia(w http.ResponseWriter, r *http.Request, req ClipRequest) {
+	kind, rawURL, sourceURL, title := req.Kind, strings.TrimSpace(req.URL), strings.TrimSpace(req.SourceURL), req.Title
 	if strings.TrimSpace(rawURL) == "" {
 		abortErr(imageURLRejected("媒体条目缺少媒体地址"))
 	}
@@ -1021,7 +1044,8 @@ func (s *Server) handleClipJSONMedia(w http.ResponseWriter, r *http.Request, kin
 	abortErr(err)
 	reqCtx, cancelReq := context.WithTimeout(r.Context(), DefaultStorageDeadline)
 	defer cancelReq()
-	s.submitClip(w, reqCtx, ClipRequest{Kind: kind, URL: strings.TrimSpace(rawURL), SourceURL: strings.TrimSpace(sourceURL), Title: title, Note: note, FileName: image.FileName, ImageBytes: image.Bytes, ExternalID: externalID, Ctx: reqCtx})
+	req.URL, req.SourceURL, req.FileName, req.ImageBytes, req.Ctx = rawURL, sourceURL, image.FileName, image.Bytes, reqCtx
+	s.submitClip(w, reqCtx, req)
 }
 func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
 	storageCtx, cancel := context.WithTimeout(r.Context(), DefaultStorageDeadline)
@@ -1037,6 +1061,7 @@ func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
 	}
 	kind := strings.ToLower(strings.TrimSpace(r.FormValue("kind")))
 	abortIf(kind != "image" && kind != "video", http.StatusBadRequest, "invalid_parameter", "multipart 收容只接受 kind=image / video")
+	abortIf(kind == "video" && strings.EqualFold(strings.TrimSpace(r.FormValue("destination")), "collection"), http.StatusBadRequest, "invalid_parameter", "收藏夹不下载或接收视频文件，请改用封面与网页原链接收藏")
 	maxMediaBytes := s.opts.MaxImageBytes
 	if kind == "video" {
 		maxMediaBytes = DefaultMaxVideoBytes
@@ -1055,7 +1080,7 @@ func (s *Server) handleClipMultipart(w http.ResponseWriter, r *http.Request) {
 	}
 	requireHTTPURLAbort("url", r.FormValue("url"), false)
 	requireHTTPURLAbort("source_url", r.FormValue("source_url"), false)
-	s.submitClip(w, storageCtx, ClipRequest{Kind: kind, URL: strings.TrimSpace(r.FormValue("url")), SourceURL: strings.TrimSpace(r.FormValue("source_url")), Title: r.FormValue("title"), Note: r.FormValue("note"), FileName: fileName, ImageBytes: data, ExternalID: strings.TrimSpace(r.FormValue("external_id")), Ctx: storageCtx})
+	s.submitClip(w, storageCtx, ClipRequest{Destination: r.FormValue("destination"), Tags: r.MultipartForm.Value["tags"], Kind: kind, URL: strings.TrimSpace(r.FormValue("url")), SourceURL: strings.TrimSpace(r.FormValue("source_url")), Title: r.FormValue("title"), Note: r.FormValue("note"), FileName: fileName, ImageBytes: data, ExternalID: strings.TrimSpace(r.FormValue("external_id")), Ctx: storageCtx})
 }
 func (s *Server) handleXBookmarksCheck(w http.ResponseWriter, r *http.Request) {
 	var body struct {

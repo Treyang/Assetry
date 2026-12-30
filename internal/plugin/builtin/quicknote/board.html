@@ -4,21 +4,26 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>快捷便签</title>
+  <link rel="stylesheet" href="/src/styles/ds/fonts.css">
+  <link rel="stylesheet" href="/src/styles/ds/colors.css">
+  <link rel="stylesheet" href="/src/styles/ds/tokens.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body data-page="board" class="page-board">
   <main class="board-shell">
     <section class="board-compose" aria-label="新建便签">
-      <textarea id="board-input" rows="1" placeholder="写一条便签…（⌘↵ 保存）" aria-label="便签内容"></textarea>
+      <textarea id="board-input" rows="1" placeholder="写一条便签…" aria-label="便签内容"></textarea>
       <div class="board-compose-foot">
         <div id="board-compose-colors" class="color-dots" role="radiogroup" aria-label="便签颜色"></div>
-        <button id="board-add" type="button" class="qn-btn-primary">保存</button>
+        <span class="board-shortcut">⌘ ↵</span>
+        <button disabled id="board-add" type="button" class="qn-btn-primary">保存</button>
       </div>
     </section>
     <section id="board-grid" class="board-grid" aria-live="polite"></section>
   </main>
   <p id="board-status" class="qn-toast" role="status" aria-live="polite"></p>
   <script src="/__host/sdk.js"></script>
+  <script src="/pond.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

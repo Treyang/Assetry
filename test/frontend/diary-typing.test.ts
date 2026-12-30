@@ -54,6 +54,7 @@ class MiniClassList {
   remove(cls: string): void {
     this.owner.className = this.items().filter((c) => c !== cls).join(' ')
   }
+  toggle(cls: string, active: boolean): void { if (active) this.add(cls); else this.remove(cls) }
   contains(cls: string): boolean {
     return this.items().includes(cls)
   }
@@ -94,6 +95,7 @@ class MiniNode {
     }, {}) as MiniNode['style']
   }
 
+  set innerHTML(v: string) { assert.equal(v, ''); this.textContent = '' }
   get textContent(): string {
     if (this.nodeType === 3) return this._text
     if (this.children.length === 0) return this._text
@@ -606,10 +608,11 @@ test('输入法合成期间延后卡片自动保存且不因回车误提交', as
   assert.equal(h.calls.some((c) => c.url === '/__diary/tags/name' && c.method === 'POST'), false, '标签输入法回车不应误提交')
 })
 
-test('侧栏待办输入期间后台范围刷新会延后而不是销毁输入框', async () => {
+test('顶部待办输入期间后台范围刷新会延后而不是销毁输入框', async () => {
+  let weekRequests = 0
   let resolveWeekRange: ((res: { ok: boolean; status: number; json(): Promise<unknown> }) => void) | null = null
   const h = createDiaryHarness(async (url) => {
-    if (url.startsWith('/__diary/range?granularity=week')) {
+    if (url.startsWith('/__diary/range?granularity=week') && ++weekRequests > 1) {
       return new Promise((r) => { resolveWeekRange = r })
     }
     return undefined as never
@@ -617,6 +620,10 @@ test('侧栏待办输入期间后台范围刷新会延后而不是销毁输入�
   await h.flushMicrotasks()
 
   // 发起一次异步范围刷新（如点击“周”视图按钮），在请求未返回时点开待办输入框打字
+  h.doc.rootEl.querySelectorAll('button').find((b) => b.textContent === '月')!.dispatchEvent(makeEvent('click'))
+  await h.flushMicrotasks()
+  assert.ok(h.doc.rootEl.querySelector('.dd-grid'))
+  h.doc.rootEl.querySelector('.dd-toggle-todo')!.dispatchEvent(makeEvent('click'))
   const buttons = h.doc.rootEl.querySelectorAll('button')
   const weekBtn = buttons.find((b) => b.textContent === '周')!
   weekBtn.dispatchEvent(makeEvent('click'))
@@ -739,4 +746,83 @@ test('宿主原生 diary.drop-assets 事件：按坐标命中卡片、空白新�
   assert.equal(h.doc.rootEl.querySelectorAll('.dd-ev').length, before + 1, '空白区应新增卡片')
   assert.ok(h.getDocBody().includes('![](_assets/native-2.png)'), '新增卡片应写入图片')
   assert.match(h.doc.rootEl.querySelector('.dd-err')!.textContent, /notes\.pdf/, '错误提示应展示在日记内')
+})
+
+test('日记默认周历与全宽正文，辅助面板按需展开且不打断编辑', async () => {
+  const h = createDiaryHarness()
+  await h.flushMicrotasks()
+  const root = h.doc.rootEl
+  assert.equal(root.querySelectorAll('.dd-wcell').length, 7)
+  assert.equal(root.querySelector('.dd-split'), null)
+  assert.equal(root.querySelector('.dd-todo-list'), null)
+  assert.equal(root.querySelector('.dd-stats'), null)
+  root.querySelector('.dd-ev-main')!.dispatchEvent(makeEvent('click'))
+  const input = root.querySelector('.dd-ev-input')!
+  typeInto(input, '保留这段文字')
+  root.querySelector('.dd-toggle-todo')!.dispatchEvent(makeEvent('click'))
+  assert.ok(root.querySelector('.dd-todo-list'))
+  root.querySelector('.dd-toggle-stats')!.dispatchEvent(makeEvent('click'))
+  assert.ok(root.querySelector('.dd-stats'))
+  assert.equal(root.querySelector('.dd-todo-list'), null)
+  assert.equal(root.querySelector('.dd-ev-input'), input)
+  assert.equal(input.value, '保留这段文字')
+})
+
+test('切换日期前保存失败，保留当天正文和错误提示', async () => {
+  const h = createDiaryHarness(async (url) => url === '/__diary/cards'
+    ? makeJsonResponse({ ok: false, error: '写入失败' }, 500) : undefined as never)
+  await h.flushMicrotasks()
+  const root = h.doc.rootEl
+  root.querySelector('.dd-ev-main')!.dispatchEvent(makeEvent('click'))
+  typeInto(root.querySelector('.dd-ev-input')!, '不能丢的内容')
+  root.querySelector('.dd-wcell')!.dispatchEvent(makeEvent('click'))
+  await h.flushMicrotasks()
+  assert.equal(h.calls.filter(c => c.url.startsWith('/__diary/entry?')).length, 1)
+  assert.equal(root.querySelector('.dd-ev-input')!.value, '不能丢的内容')
+  assert.match(root.querySelector('.dd-err')!.textContent, /写入失败/)
+})
+
+test('便签板和小窗运行真实脚本，失败保留输入，快速新建先提交，跨页面保留其他便签', async () => {
+  const source = readFileSync(resolve('internal/plugin/builtin/quicknote/app.js'), 'utf8')
+  let notes: { text: string }[] = [], fail = true
+  const kv = {
+    get: async () => ({ value: structuredClone(notes), found: true }),
+    transact: async ([op]: { value: typeof notes }[]) => {
+      if (fail) throw new Error('磁盘忙')
+      notes = structuredClone(op.value)
+      return { revision: 2 }
+    },
+  }
+  function open(page: string) {
+    const doc = new MiniDocument(), nodes = new Map<string, MiniNode>()
+    doc.body.dataset.page = page
+    const html = readFileSync(resolve('internal/plugin/builtin/quicknote/' + page + '.html'), 'utf8')
+    for (const m of html.matchAll(/<(\w+)[^>]* id="([^"]+)"/g)) {
+      const node = doc.createElement(m[1])
+      nodes.set(m[2], node)
+      doc.rootEl.appendChild(node)
+    }
+    doc.getElementById = id => nodes.get(id) ?? null
+    const assetry = { kv, notch: { setBadge: async () => {} }, ui: { toast: async () => {} } }
+    vm.runInNewContext(source, { window: { assetry, addEventListener() {} }, document: doc, requestAnimationFrame: (fn: () => void) => fn(), setTimeout: () => 1, clearTimeout() {} })
+    return (id: string) => nodes.get(page + '-' + id)!
+  }
+  const board = open('board'), mini = open('mini')
+  await flushMicrotasks()
+  typeInto(board('input'), '第一条')
+  board('add').dispatchEvent(makeEvent('click'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(board('input').value, '第一条')
+  assert.match(board('status').textContent, /磁盘忙/)
+  fail = false
+  board('add').dispatchEvent(makeEvent('click'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(board('input').value, '')
+  assert.equal(board('grid').querySelectorAll('.note-card').length, 1)
+  typeInto(mini('input'), '第二条')
+  mini('add').dispatchEvent(makeEvent('click'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(mini('input').value, '')
+  assert.equal(mini('list').querySelectorAll('li').length, 2)
+  assert.equal(notes.map(n => n.text).join('/'), '第二条/第一条')
 })

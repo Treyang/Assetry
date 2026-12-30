@@ -429,6 +429,8 @@ var (
 	msgLineConvertPtFromView func(objc.ID, objc.SEL, nsPoint, objc.ID) nsPoint
 	msgLineImageSize         func(objc.ID, objc.SEL) nsSize
 	msgLineSetImageSize      func(objc.ID, objc.SEL, nsSize)
+	msgWinMouseOutside       func(objc.ID, objc.SEL) nsPoint
+	msgSyntheticDragEvent    func(objc.ID, objc.SEL, uint64, nsPoint, uint64, float64, int64, objc.ID, int64, int64, float32) objc.ID
 	msgLineRetain            objc.SEL
 	msgLineRelease           objc.SEL
 	msgLineAutorelease       objc.SEL
@@ -449,6 +451,8 @@ func initLineDragRuntime() {
 		purego.RegisterFunc(&msgLineConvertPtFromView, msgSend)
 		purego.RegisterFunc(&msgLineImageSize, msgSend)
 		purego.RegisterFunc(&msgLineSetImageSize, msgSend)
+		purego.RegisterFunc(&msgWinMouseOutside, msgSend)
+		purego.RegisterFunc(&msgSyntheticDragEvent, msgSend)
 		msgLineRetain, msgLineRelease, msgLineAutorelease = sel("retain"), sel("release"), sel("autorelease")
 		superCls := objc.GetClass("NSObject")
 		if superCls == 0 {
@@ -479,19 +483,42 @@ func initLineDragRuntime() {
 func beginTendederoDragActive() bool {
 	return lockGet(&lineDragSourcesMu, func() bool { return len(lineDragSources) > 0 })
 }
-func beginTendederoFileDrag(w *mygo.Window, filePath, previewImgPath string, cardW, cardH float32, onEnd func(uint)) (started bool) {
+func beginTendederoFileDrag(w *mygo.Window, filePath, previewImgPath string, cardW, cardH float32, onEnd func(uint)) bool {
+	if filePath == "" {
+		return false
+	}
+	return beginNativeFilesDrag(w, []string{filePath}, previewImgPath, cardW, cardH, onEnd)
+}
+
+func beginNativeFilesDrag(w *mygo.Window, filePaths []string, previewImgPath string, cardW, cardH float32, onEnd func(uint)) (started bool) {
 	defer func() {
 		when(recover() != nil, func() { started = false })
 	}()
-	if w == nil || filePath == "" {
+	if w == nil || len(filePaths) == 0 {
+		return false
+	}
+	validPaths := make([]string, 0, len(filePaths))
+	seen := make(map[string]struct{}, len(filePaths))
+	for _, p := range filePaths {
+		if p == "" {
+			continue
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		validPaths = append(validPaths, p)
+	}
+	if len(validPaths) == 0 {
 		return false
 	}
 	initLineDragRuntime()
 	if !lineDragReady || lineDragSourceClass == 0 || w.NativeHandle() == 0 {
 		return false
 	}
-	view := objc.ID(w.NativeHandle()).Send(sel("contentView"))
-	appCls, urlCls, dragItemCls, arrCls := objc.GetClass("NSApplication"), objc.GetClass("NSURL"), objc.GetClass("NSDraggingItem"), objc.GetClass("NSArray")
+	win := objc.ID(w.NativeHandle())
+	view := win.Send(sel("contentView"))
+	appCls, evCls, urlCls, dragItemCls, arrCls := objc.GetClass("NSApplication"), objc.GetClass("NSEvent"), objc.GetClass("NSURL"), objc.GetClass("NSDraggingItem"), objc.GetClass("NSMutableArray")
 	if view == 0 || appCls == 0 || urlCls == 0 || dragItemCls == 0 || arrCls == 0 {
 		return false
 	}
@@ -500,55 +527,85 @@ func beginTendederoFileDrag(w *mygo.Window, filePath, previewImgPath string, car
 		return false
 	}
 	ev := nsApp.Send(sel("currentEvent"))
-	if ev == 0 {
-		return false
+	evType := 0
+	if ev != 0 {
+		evType = objc.Send[int](ev, sel("type"))
 	}
-	if evType := objc.Send[int](ev, sel("type")); evType != nsEventTypeLeftMouseDown && evType != nsEventTypeLeftMouseDragged {
-		return false
-	}
-	cfPath := cfStringFromGo(filePath)
-	if cfPath == 0 {
-		return false
-	}
-	defer cfRelease(cfPath)
-	fileURL := objc.ID(urlCls).Send(sel("fileURLWithPath:"), cfPath)
-	if fileURL == 0 {
-		return false
+	if ev == 0 || (evType != nsEventTypeLeftMouseDown && evType != nsEventTypeLeftMouseDragged) {
+		if evCls == 0 {
+			return false
+		}
+		if buttons := objc.Send[uint64](objc.ID(evCls), sel("pressedMouseButtons")); buttons&1 == 0 {
+			return false
+		}
+		pt := msgWinMouseOutside(win, sel("mouseLocationOutsideOfEventStream"))
+		winNum := objc.Send[int64](win, sel("windowNumber"))
+		ev = msgSyntheticDragEvent(objc.ID(evCls), sel("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"), uint64(nsEventTypeLeftMouseDragged), pt, 0, 0, winNum, 0, 0, 1, 1.0)
+		if ev == 0 {
+			return false
+		}
 	}
 	dw, dh := float64(posOr(cardW, float32(140))), float64(posOr(cardH, float32(100)))
 	var nsImg objc.ID
-	if imgCls := objc.GetClass("NSImage"); imgCls != 0 {
-		if cfImg := cfStringFromGo(firstNonEmpty(previewImgPath, filePath)); cfImg != 0 {
-			nsImg = objc.ID(imgCls).Send(sel("alloc")).Send(sel("initWithContentsOfFile:"), cfImg)
-			cfRelease(cfImg)
-		}
-		if nsImg != 0 {
-			defer nsImg.Send(msgLineRelease)
-			if orig := msgLineImageSize(nsImg, sel("size")); orig.W > 0 && orig.H > 0 {
-				if scale := math.Min(dw/orig.W, dh/orig.H); scale > 0 {
-					dw, dh = math.Max(32, math.Round(orig.W*scale)), math.Max(32, math.Round(orig.H*scale))
+	ownsImg := false
+	firstPath := validPaths[0]
+	if cfFirst := cfStringFromGo(firstPath); cfFirst != 0 {
+		defer cfRelease(cfFirst)
+		if imgCls := objc.GetClass("NSImage"); imgCls != 0 {
+			if cfImg := cfStringFromGo(firstNonEmpty(previewImgPath, firstPath)); cfImg != 0 {
+				nsImg = objc.ID(imgCls).Send(sel("alloc")).Send(sel("initWithContentsOfFile:"), cfImg)
+				cfRelease(cfImg)
+			}
+			if nsImg != 0 {
+				ownsImg = true
+				if orig := msgLineImageSize(nsImg, sel("size")); orig.W > 0 && orig.H > 0 {
+					if scale := math.Min(dw/orig.W, dh/orig.H); scale > 0 {
+						dw, dh = math.Max(32, math.Round(orig.W*scale)), math.Max(32, math.Round(orig.H*scale))
+					}
+				}
+				msgLineSetImageSize(nsImg, sel("setSize:"), nsSize{dw, dh})
+			} else if wsCls := objc.GetClass("NSWorkspace"); wsCls != 0 {
+				if ws := objc.ID(wsCls).Send(sel("sharedWorkspace")); ws != 0 {
+					if icon := ws.Send(sel("iconForFile:"), cfFirst); icon != 0 {
+						nsImg, dw, dh = icon, 64, 64
+						msgLineSetImageSize(nsImg, sel("setSize:"), nsSize{dw, dh})
+					}
 				}
 			}
-			msgLineSetImageSize(nsImg, sel("setSize:"), nsSize{dw, dh})
-		} else if wsCls := objc.GetClass("NSWorkspace"); wsCls != 0 {
-			if ws := objc.ID(wsCls).Send(sel("sharedWorkspace")); ws != 0 {
-				if icon := ws.Send(sel("iconForFile:"), cfPath); icon != 0 {
-					nsImg, dw, dh = icon, 64, 64
-					msgLineSetImageSize(nsImg, sel("setSize:"), nsSize{dw, dh})
-				}
-			}
 		}
+	}
+	if ownsImg {
+		defer nsImg.Send(msgLineRelease)
 	}
 	viewPt := msgLineConvertPtFromView(view, sel("convertPoint:fromView:"), msgLineLocationInWindow(ev, sel("locationInWindow")), 0)
-	dragItem := objc.ID(dragItemCls).Send(sel("alloc")).Send(sel("initWithPasteboardWriter:"), fileURL)
-	if dragItem == 0 {
+	items := objc.ID(arrCls).Send(sel("arrayWithCapacity:"), uintptr(len(validPaths)))
+	if items == 0 {
 		return false
 	}
-	defer dragItem.Send(msgLineRelease)
-	msgLineSetDraggingFrame(dragItem, sel("setDraggingFrame:contents:"), nsRect{viewPt.X - dw/2, viewPt.Y - dh/2, dw, dh}, nsImg)
-	items := objc.ID(arrCls).Send(sel("arrayWithObject:"), dragItem)
+	for i, filePath := range validPaths {
+		cfPath := cfStringFromGo(filePath)
+		if cfPath == 0 {
+			continue
+		}
+		fileURL := objc.ID(urlCls).Send(sel("fileURLWithPath:"), cfPath)
+		cfRelease(cfPath)
+		if fileURL == 0 {
+			continue
+		}
+		dragItem := objc.ID(dragItemCls).Send(sel("alloc")).Send(sel("initWithPasteboardWriter:"), fileURL)
+		if dragItem == 0 {
+			continue
+		}
+		offset := float64(min(i, 4)) * 6
+		msgLineSetDraggingFrame(dragItem, sel("setDraggingFrame:contents:"), nsRect{viewPt.X - dw/2 + offset, viewPt.Y - dh/2 + offset, dw, dh}, nsImg)
+		items.Send(sel("addObject:"), dragItem)
+		dragItem.Send(msgLineRelease)
+	}
+	if objc.Send[int](items, sel("count")) == 0 {
+		return false
+	}
 	srcObj := objc.ID(lineDragSourceClass).Send(sel("alloc")).Send(sel("init"))
-	if items == 0 || srcObj == 0 {
+	if srcObj == 0 {
 		return false
 	}
 	withLock(&lineDragSourcesMu, func() { lineDragSources[srcObj] = onEnd })

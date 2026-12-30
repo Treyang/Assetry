@@ -25,7 +25,7 @@ const (
 	BuiltinQuickNoteID     = "dev.assetry.quicknote"
 )
 
-//go:embed builtin/quicknote builtin/diary
+//go:embed builtin/quicknote builtin/diary builtin/pond.js
 var builtinFS embed.FS
 
 type (
@@ -54,6 +54,9 @@ type (
 	HostInfo struct {
 		HostVersion string  `json:"hostVersion"`
 		Theme       string  `json:"theme,omitempty"`
+		ThemeMode   string  `json:"themeMode,omitempty"`
+		AccentTone  string  `json:"accentTone,omitempty"`
+		AccentHex   string  `json:"accentHex,omitempty"`
 		Locale      string  `json:"locale,omitempty"`
 		FontFamily  string  `json:"fontFamily,omitempty"`
 		FontSizePx  int     `json:"fontSizePx,omitempty"`

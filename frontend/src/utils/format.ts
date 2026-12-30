@@ -1,4 +1,4 @@
-import type { CollectionPlatformDTO, KindGroup, MountDTO } from '../types/ipc'
+import type { CollectionPlatformDTO, ItemSummaryDTO, KindGroup, MountDTO } from '../types/ipc'
 
 export const KIND_GROUP_OPTIONS: ReadonlyArray<{ value: KindGroup; label: string }> = [
   { value: '', label: '全部类型' }, { value: 'image', label: '图片' }, { value: 'video', label: '视频' },
@@ -125,6 +125,8 @@ export function extractDomain(rawUrl: string): string {
   const val = normalizePlatformHostInput(rawUrl) || rawUrl
   if (domainCache.size >= 512) domainCache.clear(); domainCache.set(rawUrl, val); return val
 }
+export const isScreenshotItem = (item: Pick<ItemSummaryDTO, 'mountUid'>, mounts: readonly MountDTO[]) =>
+  mounts.some((mount) => mount.kind === 'system_screenshots' && mount.uid === item.mountUid)
 export const isMountWritable = (mount: MountDTO | undefined | null) => Boolean(mount && mount.state === 'online' && mount.capability === 'read_write')
 export const writableAssetMounts = (mounts: readonly MountDTO[]) => mounts.filter((m) => m.kind !== 'system_collections' && isMountWritable(m))
 export const parseTagInput = (raw: string): string[] => [...new Set(raw.split(/[,，\s]+/).map((s) => s.trim().replace(/^#/, '')).filter(Boolean))]
@@ -134,8 +136,17 @@ export const isSmallImageOriginalFallbackAllowed = (item: { kind: string; mediaU
 export const cardThumbnailUrl = (item: { kind: string; thumbUrl: string; mediaUrl: string; sizeBytes?: number }) => item.thumbUrl || (isSmallImageOriginalFallbackAllowed(item) ? item.mediaUrl : '')
 export const cardFallbackImageUrl = (item: { kind: string; mediaUrl: string; sizeBytes?: number }) => isSmallImageOriginalFallbackAllowed(item) ? item.mediaUrl : ''
 export const previewImageUrl = (item: { kind: string; thumbUrl: string; mediaUrl: string }) => item.thumbUrl || (item.kind === 'image' ? item.mediaUrl : '')
-export const itemIsReadOnly = (item: { mountUid: string; space: string } | undefined | null, mounts: MountDTO[], libraryReadOnly: boolean) =>
-  !item || libraryReadOnly ? true : item.space === 'collection' ? false : !isMountWritable(mounts.find((m) => m.uid === item.mountUid))
+export function itemIsReadOnly(
+  item: (Pick<ItemSummaryDTO, 'kind' | 'space' | 'mountUid'> & { relativePath?: string }) | null | undefined,
+  mounts: ReadonlyMap<string, MountDTO>,
+  libraryReadOnly: boolean,
+) {
+  if (!item || libraryReadOnly) return true
+  if (item.space === 'collection') return false
+  // 网页链接和摘录可以只存在数据库里，编辑和删除不需要文件夹权限。
+  if (item.space === 'mount' && !item.mountUid && !item.relativePath && (item.kind === 'link' || item.kind === 'note')) return false
+  return !isMountWritable(mounts.get(item.mountUid))
+}
 export const isEditableElement = (el: EventTarget | null) => el instanceof HTMLElement && (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable)
 export async function copyToClipboard(text: string): Promise<boolean> {
   if (!text) return false

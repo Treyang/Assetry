@@ -31,3 +31,6 @@ func beginTendederoDragActive() bool { return false }
 func beginTendederoFileDrag(*mygo.Window, string, string, float32, float32, func(uint)) bool {
 	return false
 }
+func beginNativeFilesDrag(*mygo.Window, []string, string, float32, float32, func(uint)) bool {
+	return false
+}

@@ -173,6 +173,38 @@ func BrowserClipExternalID(rawURL string) string {
 	return ""
 }
 
+// ClipMediaID 将同一地址的收藏副本和普通收集分开去重。
+func ClipMediaID(in model.ExternalClipInput) string {
+	id := BrowserClipExternalID(in.URL)
+	if id == "" && in.Destination == "" {
+		return in.ExternalID
+	}
+	if in.Destination == "collection" {
+		return "collection:" + model.PlatformForURL(in.SourceURL) + ":" + id
+	}
+	return id
+}
+
+// ClipLinkExternalID 为平台收藏链接卡（如视频封面书签）生成按平台与原链接隔离的去重标识。
+func ClipLinkExternalID(in model.ExternalClipInput) string {
+	if in.Destination != "collection" {
+		return ""
+	}
+	target := strings.TrimSpace(in.URL)
+	if target == "" {
+		target = strings.TrimSpace(in.SourceURL)
+	}
+	normalized, err := NormalizeExternalHTTPURL(target)
+	if err != nil || normalized == "" {
+		return ""
+	}
+	source := strings.TrimSpace(in.SourceURL)
+	if source == "" {
+		source = normalized
+	}
+	return "collection:" + model.PlatformForURL(source) + ":link:" + normalized
+}
+
 func SanitizeExternalFileName(raw, ext string) string {
 	base := strings.TrimSpace(path.Base(strings.ReplaceAll(raw, "\\", "/")))
 	stem := strings.Trim(FilenameSafeText(strings.TrimSuffix(base, path.Ext(base))), " ._")
@@ -374,12 +406,9 @@ func PrepareExternalMedia(ctx context.Context, ticket *IngestTicket, in model.Ex
 	}
 	title := CleanExternalTitle(in.Title)
 	meta := map[string]any{"kind": string(kind), "url": mediaURL, "source_url": sourceURL, "title": title}
-	externalID := strings.TrimSpace(in.ExternalID)
-	if externalID == "" {
-		externalID = BrowserClipExternalID(mediaURL)
-	}
+	externalID := ClipMediaID(in)
 	return runExternalIngestPrepare(ctx, ticket, func(ioCtx context.Context) (*PreparedIngest, error) {
-		return prepareExternalMediaBytes(ioCtx, ticket, externalMediaPrepare{Bytes: in.ImageBytes, Ext: ext, Kind: kind, RawName: SanitizeExternalFileName(in.FileName, ext), Title: title, Note: in.Note, URLColumn: pick(sourceURL != "", sourceURL, mediaURL), Source: model.ExternalSourceBrowserClip, ExternalID: externalID, Meta: meta})
+		return prepareExternalMediaBytes(ioCtx, ticket, externalMediaPrepare{Kind: kind, externalImagePrepare: externalImagePrepare{Tags: NormalizeExternalTags(in.Tags), Bytes: in.ImageBytes, Ext: ext, RawName: SanitizeExternalFileName(in.FileName, ext), Title: title, Note: in.Note, URLColumn: pick(sourceURL != "", sourceURL, mediaURL), Source: model.ExternalSourceBrowserClip, ExternalID: externalID, Meta: meta}})
 	})
 }
 

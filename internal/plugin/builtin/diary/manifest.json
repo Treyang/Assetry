@@ -4,7 +4,7 @@
   "name": "日记",
   "version": "1.0.0",
   "minHostVersion": "0.1.0-alpha",
-  "description": "双栏卡片日记、日历统计与每日待办；直连本地日记目录，文字与配图一体保存",
+  "description": "周历与全宽卡片日记、日历统计与每日待办；直连本地日记目录，文字与配图一体保存",
   "author": { "name": "assetry 官方", "url": "https://example.invalid/assetry" },
   "icon": "icons/diary.svg",
   "permissions": ["kv:own"],

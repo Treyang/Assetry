@@ -57,7 +57,7 @@ type AppController struct {
 	pluginSlot                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       pluginSlotState
 	overlayToasts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    []facade.OverlayToastDTO
 	prefs, prefsPendingSnapshot                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      UIPreferences
-	appReady, quitting, lineRevealed, lineDragActive, paceDelayedGrant, embeddingDrainedNotified, pluginRulesDone, trustedMiniHold, trustedMiniVisible, pluginMiniHold, pluginMiniVisible, captureWiringEnabled, captureSignalsOn, quitConfirmed, quitPromptOpen, quitChClosed, prefsInitialized, prefsDirty, prefsNeedsCorruptBackup, prefsQuitting, hotkeysWiringEnabled, startSilentOnLaunch                                                                                                                                                                      bool
+	appReady, quitting, lineRevealed, lineDragActive, vueDragActive, paceDelayedGrant, embeddingDrainedNotified, pluginRulesDone, trustedMiniHold, trustedMiniVisible, pluginMiniHold, pluginMiniVisible, captureWiringEnabled, captureSignalsOn, quitConfirmed, quitPromptOpen, quitChClosed, prefsInitialized, prefsDirty, prefsNeedsCorruptBackup, prefsQuitting, hotkeysWiringEnabled, startSilentOnLaunch                                                                                                                                                       bool
 	organizeTagDraft, organizeNoteDraft, lineCopiedKey, lineDraggingUID, linePendingDeleteUID, lineDragTempDir, lineFrameActionKey, docWatchItemID, docWatchPath, lastSelfSavePath, pluginSlotFor, pluginLoadedURL, trustedMiniEntry, trustedMiniKey, trustedMiniTitle, trustedMiniLoadedURL, pluginMiniPluginID, pluginMiniEntryKey, pluginMiniEntryID, pluginMiniPage, pluginMiniTitle, pluginMiniLoadedURL, miniActiveSlot, miniAnchorKey, captureLockPath, captureVersion, captureConflictKind, captureConflictMsg, captureConflictPath, prefsPath, prefsLoadErr string
 	lineRevealChangedAt, lineCopiedUntil, lineLastGustAt, lastFocusScanAt, lastSelfSaveAt, trustedMiniHiddenSince, pluginMiniHiddenSince                                                                                                                                                                                                                                                                                                                                                                                                                             time.Time
 	lineNextGustAfter, paceDelayUnit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 time.Duration
@@ -157,7 +157,7 @@ func Run(opts LaunchOptions) error {
 	}
 	pf := bridge.NewImageFetcher(bridge.ImageFetcherOptions{})
 	ctrl.store.SetPosterFetcher(func(ctx context.Context, rawURL, referer string) ([]byte, error) {
-		img, err := pf.Fetch(ctx, rawURL, referer, "")
+		img, err := pf.Fetch(ctx, rawURL, "", referer)
 		if err != nil {
 			return nil, err
 		}
@@ -523,8 +523,9 @@ func (a *AppController) buildFacadeService() *facade.Service {
 					return pick(strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://"), mygo.Shell.OpenExternal, mygo.Shell.OpenPath)(target)
 				}
 			},
-			DropIngest:  a.ingestDroppedPathsForMount,
-			RescanMount: func(uid string) error { a.scanSingleMountAsync(uid); return nil },
+			StartItemDrag: a.startVueItemDrag,
+			DropIngest:    a.ingestDroppedPathsForMount,
+			RescanMount:   func(uid string) error { a.scanSingleMountAsync(uid); return nil },
 			OnStateChanged: func(reason string) {
 				when(reason == "hub:migrate", func() {
 					a.initPluginManager()
@@ -643,6 +644,9 @@ func (a *AppController) showVueMainWindow() {
 		a.vueWin.OnBlur(func() { when(a.paceMonitor() != nil, func() { a.paceMonitor().SetFocused(false) }) })
 		a.vueWin.OnFileDrop(func(e *mygo.FileDropEvent) {
 			when(e != nil && len(e.Paths) > 0, func() {
+				if a.vueDragActive || a.containsStagedDragPath(e.Paths) {
+					return
+				}
 				st, _ := a.pluginSlotSnapshot()
 				if pluginSlotContains(st, float64(e.X), float64(e.Y)) {
 					if st.PluginID == plugin.BuiltinDiaryID {

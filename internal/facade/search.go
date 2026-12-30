@@ -103,8 +103,9 @@ func (s *Service) searchHybrid(ctx context.Context, req SearchRequest, queryVec 
 		}
 		var vectorIDs []int64
 		if snap, topK := st.EmbeddingSnapshot(), min(hybridVectorTopK, len(byID)); snap != nil && topK > 0 {
-			for _, h := range snap.SearchSimilar(core.EmbeddingSpaceText, queryModelKey, queryVec, topK, 0) {
-				when(byID[h.ItemID].ID != "", func() { vectorIDs = append(vectorIDs, h.ItemID) })
+			allow := func(id int64) bool { _, ok := byID[id]; return ok }
+			for _, h := range snap.SearchSimilarFiltered(core.EmbeddingSpaceText, queryModelKey, queryVec, topK, 0, allow) {
+				vectorIDs = append(vectorIDs, h.ItemID)
 			}
 		}
 		fused := core.FuseRRF(entry.getMatchIDs(), vectorIDs, core.DefaultRRFK)
@@ -132,11 +133,12 @@ func filterBaseItems(st *core.LibraryStore, q model.ItemQuery, req SearchRequest
 	excludeColl := q.Filter.Kind != model.FilterCollections && q.Space != model.ItemSpaceCollection
 	relPrefix := strings.Trim(strings.TrimSpace(req.RelPath), "/")
 	filterRel := relPrefix != "" && (strings.TrimSpace(req.Query) == "" || req.ScopePinned)
-	if !excludeColl && !filterRel {
-		return items
-	}
+
 	slashPrefix := relPrefix + "/"
 	return filterItems(items, func(it *model.AssetItem) bool {
+		if st.IsScreenshotItem(*it) && (q.Filter.Kind != model.FilterByMount || q.Filter.MountUID != it.MountUID) {
+			return false
+		}
 		if excludeColl && st.IsCollectionBoundItem(*it) {
 			return false
 		}

@@ -596,3 +596,17 @@ func TestPluginSlotContainsRadiiAndOverlayToasts(t *testing.T) {
 		t.Fatal("SaveDiaryAssetFile 应拒绝 PDF")
 	}
 }
+
+func TestBuiltinPluginPondAssets(t *testing.T) {
+	ctrl, _, _ := newPluginWiringController(t)
+	h := ctrl.pluginHandlerFor(ctrl.currentPluginManager())
+	for _, id := range []string{plugin.BuiltinDiaryID, plugin.BuiltinQuickNoteID} {
+		for _, path := range []string{"src/styles/ds/colors.css", "src/styles/ds/tokens.css", "src/assets/fonts/inter-variable.woff2", "pond.js"} {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", "assetry-plugin://"+id+"/"+path, nil))
+			if w.Code != 200 || w.Body.Len() == 0 {
+				t.Errorf("%s/%s 资源不可用 %d", id, path, w.Code)
+			}
+		}
+	}
+}

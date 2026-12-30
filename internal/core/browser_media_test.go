@@ -172,3 +172,116 @@ func TestPrepareExternalMediaRejectsHTMLAndUnknownVideo(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserExplicitDestinations(t *testing.T) {
+	s := m5OpenHubStore(t)
+	for _, kind := range []string{"image", "note"} {
+		in := model.ExternalClipInput{Kind: kind, URL: "https://cdn.example.org/art.png", SourceURL: "https://www.zhihu.com/question/123", Title: "作品", Body: "文章正文", Note: "作品说明", FileName: "art.png", ImageBytes: smallPNG(t), Destination: "asset"}
+		asset, err := s.IngestExternalClipContext(context.Background(), in)
+		if err != nil || s.IsCollectionBoundItem(asset) || model.IsCollectionItem(asset) || asset.Space != model.ItemSpaceMount {
+			t.Fatalf("普通收集误入收藏夹：%+v %v", asset, err)
+		}
+		in.Destination = "collection"
+		in.Tags = []string{"设计", "#设计", "字体"}
+		saved, err := s.IngestExternalClipContext(context.Background(), in)
+		if err != nil || !s.IsCollectionBoundItem(saved) || saved.ID == asset.ID || strings.Join(saved.Tags, ",") != "设计,字体" {
+			t.Fatalf("收藏归属或标签错误：%+v %v", saved, err)
+		}
+		if kind == "image" {
+			m, ok := s.MountForItem(saved)
+			if !ok || m.Kind != model.MountKindSystemCollections {
+				t.Fatal("收藏图片必须落入收藏挂载")
+			}
+			in.Tags = []string{"字体", "海报"}
+			again, err := s.IngestExternalClipContext(context.Background(), in)
+			if err != nil || again.ID != saved.ID || strings.Join(again.Tags, ",") != "设计,字体,海报" {
+				t.Fatalf("重复收藏需复用图片并追加标签：%v %v", again.Tags, err)
+			}
+		}
+		in.SourceURL = "https://example.org/not-enabled"
+		if _, err := s.IngestExternalClipContext(context.Background(), in); err == nil {
+			t.Fatal("没有启用的平台不能显式收藏")
+		}
+	}
+}
+
+func TestBrowserAssetDoesNotMutateMatchingXBookmark(t *testing.T) {
+	s := m5OpenHubStore(t)
+	const source = "https://x.com/user/status/777"
+	report, err := s.SyncExternalXBookmarks(model.ExternalSyncBatch{Source: model.ExternalSourceXBookmark, Items: []model.ExternalSyncItem{{ExternalID: "777", TweetID: "777", Kind: "note", URL: source, Text: "原帖", Note: "原帖"}}})
+	if err != nil || report.Inserted != 1 {
+		t.Fatalf("创建书签失败：%+v %v", report, err)
+	}
+	bookmark := s.Items()[0]
+	asset, err := s.IngestExternalClip(model.ExternalClipInput{Destination: "asset", Kind: "note", SourceURL: source, Body: "摘录"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.UpdateGroupNote(asset.ID, "编辑摘录")
+	s.AddTagToGroup(asset.ID, "摘录标签")
+	s.DeleteItemGroup(asset.ID)
+	got, found := s.ItemByID(bookmark.ID)
+	if !found || got.Note != bookmark.Note || len(got.Tags) != len(bookmark.Tags) {
+		t.Fatalf("编辑或删除资产误伤书签：found=%v note=%q tags=%v", found, got.Note, got.Tags)
+	}
+	if _, found := s.ItemByID(asset.ID); found {
+		t.Fatal("摘录未移除")
+	}
+}
+
+func TestExplicitBrowserClipRejectsEmptyMediaURL(t *testing.T) {
+	s := m5OpenHubStore(t)
+	in := model.ExternalClipInput{Destination: "asset", Kind: "image", URL: "https://cdn.example.org/art.png", FileName: "art.png", ImageBytes: smallPNG(t)}
+	asset, err := s.IngestExternalClip(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Destination, in.SourceURL, in.URL, in.ExternalID, in.Tags = "collection", "https://zhihu.com/question/1", "", asset.ExternalID, []string{"海报"}
+	if _, err := s.IngestExternalClip(in); err == nil {
+		t.Fatal("必须拒绝空地址借用另一归属的媒体标识")
+	}
+}
+
+func TestCollectionVideoSavesCoverLinkWithoutMediaFileAndDedups(t *testing.T) {
+	s := m5OpenHubStore(t)
+	poster := "https://i0.hdslb.com/bfs/archive/demo-cover.jpg"
+	source := "https://www.bilibili.com/video/BV1demo"
+	first, err := s.IngestExternalClipContext(context.Background(), model.ExternalClipInput{
+		Destination: "collection",
+		Kind:        "video",
+		URL:         "https://upos.example.com/blocked.m4s",
+		SourceURL:   source,
+		PosterURL:   poster,
+		Title:       "示例视频",
+		Note:        "视频简介",
+		Tags:        []string{"动效"},
+	})
+	if err != nil {
+		t.Fatalf("收藏视频应落为封面链接卡: %v", err)
+	}
+	if first.Kind != model.AssetKindLink || first.Space != model.ItemSpaceCollection || !s.IsCollectionBoundItem(first) {
+		t.Fatalf("归属或类型错误: %+v", first)
+	}
+	if first.SourceURL != source || first.ExternalPosterURL != poster || !first.HasExternalVideo || first.ThumbStatus != model.OCRStatusPending {
+		t.Fatalf("封面/视频标记/缩略图排队错误: %+v", first)
+	}
+	if first.RelativePath != "" {
+		t.Fatalf("收藏视频不得写入本地媒体文件: %q", first.RelativePath)
+	}
+	second, err := s.IngestExternalClipContext(context.Background(), model.ExternalClipInput{
+		Destination: "collection",
+		Kind:        "link",
+		URL:         source,
+		SourceURL:   source,
+		PosterURL:   poster,
+		MediaType:   "video",
+		Title:       "示例视频",
+		Tags:        []string{"动效", "参考"},
+	})
+	if err != nil {
+		t.Fatalf("重复收藏视频链接应幂等复用: %v", err)
+	}
+	if second.ID != first.ID || strings.Join(second.Tags, ",") != "动效,参考" {
+		t.Fatalf("重复收藏应复用原卡并追加缺失标签: first=%s second=%+v", first.ID, second)
+	}
+}

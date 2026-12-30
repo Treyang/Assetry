@@ -7,9 +7,38 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { itemIsReadOnly } from '../../frontend/src/utils/format.ts'
 
 const read = (rel: string) => readFileSync(new URL(`../../frontend/src/${rel}`, import.meta.url), 'utf8')
 const readRepo = (rel: string) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8')
+
+test('便签小窗原生顶栏跟随主题，打开便签板仅走先保存草稿的入口', () => {
+  const native = readRepo('internal/ui/notch.go').split('func (a *AppController) ensureMiniWindow')[1]
+  assert.doesNotMatch(native, /#F7F5F0|#EFE9DC|#E4DAC4/i)
+  assert.match(native, /slot != miniSlotPlugin \|\| pid != plugin.BuiltinQuickNoteID/)
+  assert.match(readRepo('internal/plugin/builtin/quicknote/app.js'), /mini-board-link[\s\S]*?flushDraft\(\)\.then[\s\S]*?openSidebarPage\('board'\)/)
+  const app = read('App.vue')
+  assert.match(app, /const openPluginPage = [\s\S]*?activePluginPage\.value = [\s\S]*?selectRailSection\('extensions'\)/)
+  assert.match(app, /const activeMountView = computed\(\(\) => activePluginPage\.value \? null/)
+  assert.match(app, /@open-plugin-page="openPluginPage"/)
+})
+
+test('无挂载的网页链接和摘录可编辑、删除，文件与只读库仍受保护', () => {
+  const mounts = new Map()
+  for (const kind of ['link', 'note']) {
+    const item = { kind, space: 'mount', mountUid: '' }
+    assert.equal(itemIsReadOnly(item, mounts, false), false)
+    assert.equal(itemIsReadOnly(item, mounts, true), true)
+    assert.equal(itemIsReadOnly({ ...item, mountUid: '失联' }, mounts, false), true)
+    assert.equal(itemIsReadOnly({ ...item, relativePath: 'file.md' }, mounts, false), true)
+  }
+  assert.equal(itemIsReadOnly({ kind: 'image', space: 'mount', mountUid: '' }, mounts, false), true)
+  const mounted = { kind: 'note', space: 'mount', mountUid: '目录' }
+  for (const [state, capability, locked] of [['online', 'read_write', false], ['offline', 'read_write', true], ['online', 'read_only', true]]) {
+    mounts.set('目录', { state, capability })
+    assert.equal(itemIsReadOnly(mounted, mounts, false), locked)
+  }
+})
 
 test('规范 6：顶栏只放通用功能、强制单行自适应，视图调节用 Vue Teleport 浮层', () => {
   const toolbar = read('components/TopToolbar.vue')
@@ -40,7 +69,7 @@ test('规范 7/8：检查器头部精简、按需隐藏不支持入口、复制�
   assert.ok(inspector.includes('const canRevealInFinder = computed(() => Boolean(props.item.localFilePath) && !props.item.missing)'), '访达按钮支持条件应为存在本地文件且未缺失')
   assert.ok(!/:disabled="!item\.localFilePath"/.test(inspector), '访达按钮不得以灰置形式展示')
   assert.match(inspector, /<button v-if="!isReadOnly"[^>]*aria-label="移入废纸篓"/, '只读条目不显示移入废纸篓')
-  assert.match(inspector, /<button v-if="item\.space !== 'collection' && !isReadOnly"/, '只读或收藏条目不显示精选')
+  assert.match(inspector, /<button v-if="item\.space !== 'collection' && !isReadOnly && !screenshot"/, '只读、收藏或截屏条目不显示精选')
   assert.match(inspector, /<button v-if="item\.relativePath && item\.space !== 'collection' && !isReadOnly"[^>]*@click="renameOpen = !renameOpen">重命名/, '只读条目不显示重命名')
   assert.ok(inspector.includes('<button v-if="!isReadOnly" type="button" class="tag-remove"'), '只读条目不显示移除标签')
   assert.ok(inspector.includes('<form v-if="!isReadOnly" class="add-tag-form"'), '只读条目不显示添加标签')

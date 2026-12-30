@@ -2,10 +2,11 @@
 import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { CopyRefKind, ItemDetailDTO, ItemSummaryDTO, MountDTO, OpenAction } from '../types/ipc'
 import { assetryClient, isDesktopConnected } from '../api/client'
-import { copyToClipboard, extractDomain, formatBytes, formatDateTime, isEpubExt, isFontExt, kindDisplayLabel, kindPlaceholderIcon, parseTagInput, previewImageUrl, writableAssetMounts } from '../utils/format'
+import { copyToClipboard, extractDomain, formatBytes, formatDateTime, isEpubExt, isFontExt, isScreenshotItem, kindDisplayLabel, kindPlaceholderIcon, parseTagInput, previewImageUrl, writableAssetMounts } from '../utils/format'
 import { decodeAudioPeaks } from '../utils/waveform'
 import { inspectorSectionHeight, type InspectorSectionOption } from '../utils/pluginSlot'
 import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
+import { useItemDragOut } from '../composables/useItemDragOut'
 import IconSvg from './IconSvg.vue'
 import AssetVersionStrip from './AssetVersionStrip.vue'
 import PluginSlotHost from './PluginSlotHost.vue'
@@ -38,6 +39,7 @@ function onDocumentPointerDown(e: PointerEvent) { if (copyMenuOpen.value && acti
 function onDocumentKeyDown(e: KeyboardEvent) { if (copyMenuOpen.value && e.key === 'Escape') copyMenuOpen.value = false }
 onMounted(() => { document.addEventListener('pointerdown', onDocumentPointerDown); document.addEventListener('keydown', onDocumentKeyDown) })
 onBeforeUnmount(() => { document.removeEventListener('pointerdown', onDocumentPointerDown); document.removeEventListener('keydown', onDocumentKeyDown) })
+const screenshot = computed(() => isScreenshotItem(props.item, props.mounts))
 const writableMounts = computed(() => writableAssetMounts(props.mounts))
 // 按需展示：当前条目不支持的功能入口直接不渲染，不摆放灰置不可点的按钮
 const canRevealInFinder = computed(() => Boolean(props.item.localFilePath) && !props.item.missing)
@@ -71,8 +73,8 @@ const HeldInspectorImage = defineComponent({
       const ph = blurDataUrl.value
       const src = previewImageUrl(ip.member)
       return h('div', { class: 'preview-image-stack' }, [
-        ...(ph ? [h('img', { class: 'preview-blurhash', src: ph, alt: '', 'aria-hidden': 'true' })] : []),
-        ...(broken.value || !src ? [] : [h('img', { class: 'preview-image', src, alt: ip.member.title, decoding: 'async', width: ip.member.pixelWidth || undefined, height: ip.member.pixelHeight || undefined, onError: () => { broken.value = true } })]),
+        ...(ph ? [h('img', { class: 'preview-blurhash', src: ph, alt: '', 'aria-hidden': 'true', draggable: false })] : []),
+        ...(broken.value || !src ? [] : [h('img', { class: 'preview-image', src, alt: ip.member.title, decoding: 'async', draggable: false, width: ip.member.pixelWidth || undefined, height: ip.member.pixelHeight || undefined, onError: () => { broken.value = true } })]),
       ])
     }
   },
@@ -101,13 +103,15 @@ async function copyRefValue(kind: CopyRefKind): Promise<boolean> {
   } catch (e) { emit('toast', e instanceof Error ? e.message : '复制引用失败'); return false }
 }
 const relationKindLabel = (k: string) => ({ derived_from: '衍生笔记', saved_from: '转存资产', promoted_from: '提炼资产' } as Record<string, string>)[k] ?? '关联'
+const { onDragPointerDown } = useItemDragOut()
+const onPreviewPointerDown = (e: PointerEvent) => { const el = e.currentTarget as HTMLElement | null; onDragPointerDown(e, { itemId: activeMember.value.id, width: el?.clientWidth || 180, height: el?.clientHeight || 172, allowButton: true }) }
 const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit('toast', await copyToClipboard(v) ? `已复制色值 ${v}` : '复制色值失败') }
 </script>
 <template>
   <aside class="inspector" aria-label="条目检查器">
     <header class="inspector-head">
       <div ref="actionsRef" class="inspector-head-actions" role="toolbar" aria-label="条目快捷操作">
-        <button v-if="item.space !== 'collection' && !isReadOnly" type="button" class="icon-btn head-action" :class="{ 'is-active': item.assetTier === 'asset' }" :aria-pressed="item.assetTier === 'asset'" :data-tooltip="item.assetTier === 'asset' ? '取消精选' : '标为精选'" :aria-label="item.assetTier === 'asset' ? '取消精选' : '标为精选'" @click="emit('toggle-tier', { itemId: item.id, tier: item.assetTier === 'asset' ? 'source' : 'asset' })"><IconSvg name="spark" :size="16" /></button>
+        <button v-if="item.space !== 'collection' && !isReadOnly && !screenshot" type="button" class="icon-btn head-action" :class="{ 'is-active': item.assetTier === 'asset' }" :aria-pressed="item.assetTier === 'asset'" :data-tooltip="item.assetTier === 'asset' ? '取消精选' : '标为精选'" :aria-label="item.assetTier === 'asset' ? '取消精选' : '标为精选'" @click="emit('toggle-tier', { itemId: item.id, tier: item.assetTier === 'asset' ? 'source' : 'asset' })"><IconSvg name="spark" :size="16" /></button>
         <button v-if="canRevealInFinder" type="button" class="icon-btn head-action" data-tooltip="在访达中显示" aria-label="在访达中显示" @click="emit('open-item', { itemId: item.id, action: 'reveal' })"><IconSvg name="finder" :size="15" /></button>
         <div class="head-menu-wrap">
           <CopyMorphButton ref="copyBtnRef" label="复制" icon="copy" :icon-size="16" icon-only button-class="icon-btn head-action" :class="{ 'is-open': copyMenuOpen }" aria-haspopup="menu" :aria-expanded="copyMenuOpen" @copy="toggleCopyMenu" />
@@ -121,10 +125,10 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
     </header>
     <div class="inspector-body scroller" data-scroll-fade>
       <section class="preview-section" :class="{ 'has-multiple': item.members.length > 1 }" aria-label="条目预览">
-        <button type="button" class="preview-box" aria-label="双击快速预览当前条目" @dblclick="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })" @keydown.enter.prevent="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })" @keydown.space.prevent="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><HeldInspectorImage v-if="previewUrl && !activeMember.hoverHtmlUrl" :member="activeMember" /><iframe v-else-if="activeMember.hoverHtmlUrl" class="preview-html" :src="activeMember.hoverHtmlUrl" sandbox="allow-scripts" loading="lazy" referrerpolicy="no-referrer" tabindex="-1" aria-hidden="true" /><div v-else-if="previewTextExcerpt" class="preview-text-excerpt"><p>{{ previewTextExcerpt }}</p></div><div v-else class="preview-fallback"><IconSvg :name="kindPlaceholderIcon(item.kind, item.ext)" :size="28" /><span>{{ kindDisplayLabel(item.kind, item.ext) }}</span><small>{{ item.relativePath }}</small></div></button>
+        <button type="button" class="preview-box" aria-label="双击快速预览当前条目" @pointerdown="onPreviewPointerDown" @dragstart.prevent @dblclick="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })" @keydown.enter.prevent="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })" @keydown.space.prevent="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><HeldInspectorImage v-if="previewUrl && !activeMember.hoverHtmlUrl" :member="activeMember" /><iframe v-else-if="activeMember.hoverHtmlUrl" class="preview-html" :src="activeMember.hoverHtmlUrl" sandbox="allow-scripts" loading="lazy" referrerpolicy="no-referrer" tabindex="-1" aria-hidden="true" /><div v-else-if="previewTextExcerpt" class="preview-text-excerpt"><p>{{ previewTextExcerpt }}</p></div><div v-else class="preview-fallback"><IconSvg :name="kindPlaceholderIcon(item.kind, item.ext)" :size="28" /><span>{{ kindDisplayLabel(item.kind, item.ext) }}</span><small>{{ item.relativePath }}</small></div></button>
         <div v-if="activeMember.kind === 'audio'" class="audio-preview"><div v-if="audioPeaks.length" class="waveform-bars" aria-hidden="true"><span v-for="(peak, i) in audioPeaks" :key="i" :style="{ height: `${Math.max(8, Math.round(peak * 100))}%` }" /></div><audio v-if="activeMember.mediaUrl" controls preload="none" :src="activeMember.mediaUrl" aria-label="音频播放器" /></div>
         <div v-if="item.members.length > 1" class="member-switcher"><button type="button" class="icon-btn" aria-label="上一项" data-tooltip="上一项" @click="selectMember(-1)"><IconSvg name="chevron-left" /></button><span class="member-position">{{ activeMemberIndex + 1 }} / {{ item.members.length }}</span><button type="button" class="icon-btn" aria-label="下一项" data-tooltip="下一项" @click="selectMember(1)"><IconSvg name="chevron-right" /></button></div>
-        <div v-if="item.members.length > 1" class="member-strip" role="group" aria-label="切换组内图片"><button v-for="(m, i) in item.members" :key="m.id" type="button" :class="{ 'is-active': activeMember.id === m.id }" :aria-label="`查看第 ${i + 1} 项：${m.title}`" :data-tooltip="`第 ${i + 1} 项`" :aria-pressed="activeMember.id === m.id" @click="activeMemberId = m.id"><img v-if="previewImageUrl(m)" :src="previewImageUrl(m)" :alt="m.title" decoding="async" /><IconSvg v-else name="file-text" /></button></div>
+        <div v-if="item.members.length > 1" class="member-strip" role="group" aria-label="切换组内图片"><button v-for="(m, i) in item.members" :key="m.id" type="button" :class="{ 'is-active': activeMember.id === m.id }" :aria-label="`查看第 ${i + 1} 项：${m.title}`" :data-tooltip="`第 ${i + 1} 项`" :aria-pressed="activeMember.id === m.id" @click="activeMemberId = m.id"><img v-if="previewImageUrl(m)" :src="previewImageUrl(m)" :alt="m.title" decoding="async" draggable="false" /><IconSvg v-else name="file-text" /></button></div>
       </section>
       <button v-if="item.missing && !isReadOnly" type="button" class="btn btn-subtle relink-btn" @click="relink"><IconSvg name="relink" />重新关联缺失文件</button>
       <section v-if="canSaveToAsset" class="inspector-section collection-save"><div class="collection-save-controls"><select v-model="saveTarget" aria-label="转存目标" :disabled="libraryReadOnly"><option value="" disabled>转存到文件夹…</option><option v-for="m in writableMounts" :key="m.uid" :value="m.uid">{{ m.name }}</option></select><button type="button" class="btn btn-subtle" :disabled="libraryReadOnly || !writableMounts.length" @click="submitSaveToAsset">转存</button></div></section>
@@ -138,7 +142,7 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
       <section class="inspector-section ai-action-section"><AIActionPanel :item="item" :mounts="mounts" :library-read-only="libraryReadOnly" :read-only="isReadOnly" compact @toast="emit('toast', $event)" @item-updated="emit('item-updated', $event)" @derived-created="emit('derived-created', $event)" /></section>
       <section v-if="item.kind === 'image'" class="inspector-section collapsible-section"><div class="field-label-row"><button type="button" class="collapse-btn" :aria-expanded="showOcr" :disabled="!item.ocrText" @click="showOcr = !showOcr"><IconSvg :name="showOcr ? 'chevron-down' : 'chevron-right'" :size="16" /><span>识别文字</span><small v-if="item.ocrText">{{ item.ocrText.length }} 字</small></button><button v-if="!isReadOnly" type="button" class="text-button intent-action" :disabled="busy" @click="retryOcr">重新识别</button></div><p v-if="showOcr && item.ocrText" class="excerpt scroller">{{ item.ocrText }}</p><p v-else-if="!item.ocrText" class="muted-hint">{{ item.ocrStatus === 'failed' ? '识别失败' : item.ocrStatus === 'pending' || item.ocrStatus === 'processing' ? '识别中' : '暂无文字' }}</p></section>
       <section class="inspector-section metadata-section"><h3 class="section-title">文件信息</h3><dl class="meta-grid"><template v-if="item.mountName"><dt>文件夹</dt><dd>{{ item.mountName }}</dd></template><dt>大小</dt><dd>{{ formatBytes(item.sizeBytes) }}</dd><template v-if="item.pixelWidth"><dt>尺寸</dt><dd>{{ item.pixelWidth }} × {{ item.pixelHeight }}</dd></template><template v-if="item.sourceUrl"><dt>出处</dt><dd :title="item.sourceUrl">{{ extractDomain(item.sourceUrl) }}</dd></template><dt>更新</dt><dd>{{ formatDateTime(item.updatedAt || item.createdAt) }}</dd></dl></section>
-      <section class="inspector-section similar-section-wrap"><SimilarItemsSection :item-id="item.id" @select="emit('jump-to-item', $event)" /></section>
+      <section v-if="!screenshot" class="inspector-section similar-section-wrap"><SimilarItemsSection :item-id="item.id" @select="emit('jump-to-item', $event)" /></section>
       <section v-for="sec in pluginSections ?? []" :key="sec.key" class="inspector-section plugin-section"><button type="button" class="plugin-section-head" :aria-expanded="openSectionKey === sec.key" @click="openSectionKey = openSectionKey === sec.key ? '' : sec.key"><IconSvg :name="openSectionKey === sec.key ? 'chevron-down' : 'chevron-right'" :size="16" /><span>{{ sec.title }}</span><span class="plugin-section-owner">{{ sec.pluginName }}</span></button><PluginSlotHost v-if="openSectionKey === sec.key" :plugin-id="sec.pluginId" :page-id="sec.sectionId" :page="sec.page" :item-id="item.id" :suppressed="suppressed" :height="inspectorSectionHeight(sec, pluginResizeHeights?.[sec.key])" /></section>
       <span v-if="isReadOnly" class="readonly-note"><IconSvg name="lock" :size="14" />只读条目</span><span v-if="loading" class="loading-tip" role="status">加载中…</span>
     </div>

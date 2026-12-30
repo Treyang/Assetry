@@ -165,7 +165,17 @@ func urlHostname(rawURL string) string {
 	}
 	return ""
 }
+
+// 普通摘录没有挂载，仍须与同帖书签隔离。旧单库未分区的链接和无标识图片保留原平台归组。
+func isBrowserAsset(item *AssetItem) bool {
+	return item.ExternalSource == ExternalSourceBrowserClip && item.Space == ItemSpaceMount &&
+		(item.Kind == AssetKindNote || item.MountID > 0 || item.MountUID != "" || strings.HasPrefix(item.ExternalID, "web:"))
+}
+
 func PlatformForItem(item AssetItem) string {
+	if isBrowserAsset(&item) {
+		return ""
+	}
 	if item.ExternalSource == ExternalSourceXBookmark {
 		if _, ok := PlatformInfo(PlatformX); ok {
 			return PlatformX

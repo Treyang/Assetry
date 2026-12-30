@@ -1,143 +1,281 @@
 'use strict';
 (() => {
-  const IDS = ['librarySubtitle','statusPill','refreshBtn','rateLimitBanner','rateLimitCountdown','rateLimitReason','feedbackBanner','feedbackText','disconnectBtn','pairArea','pairHint','pairBtn','portForm','portInput','savePortBtn','autoPortBtn','folderTag','xTabHint','openBookmarksBtn','incrementalSyncBtn','fullSyncBtn','stopSyncBtn','statInserted','statUpdated','statSkipped','statFailed','syncMessage','resetStatsBtn','matchedPlatformTag','platformChips','clipPageBtn','shortcutKey'];
-  const el = Object.fromEntries(IDS.map((id) => [id, document.getElementById(id)]));
-  const LIB_STATUS_PILL = { token_invalid: ['令牌失效', 'status-error'], ready: ['已就绪', 'status-ready'], unmounted: ['库未挂载', 'status-warn'], read_only: ['库只读', 'status-warn'], disconnected: ['库离线', 'status-error'] };
-  const LIB_FEEDBACK = { unmounted: ['warn', 'assetry 尚未挂载资产库，请先在桌面端选择库文件夹'], read_only: ['warn', 'assetry 资产库当前为只读状态，无法写入新条目'], disconnected: ['error', 'assetry 资产库当前离线，请检查磁盘或目录状态'] };
-  let currentState = null, isPairing = false, countdownTimer = null;
-  const tabInfo = { tabId: null, url: '', host: '', isXBookmarks: false, folderName: '', scrollActive: false, scrollMode: 'incremental' };
-  const send = (msg) => chrome.runtime.sendMessage(msg);
-  const fmtSec = (sec) => { const n = Math.max(0, Math.floor(sec)); return `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`; };
-  const withBusy = async (btn, fn) => { btn.disabled = true; try { return await fn(); } finally { btn.disabled = false; } };
-  const showFb = (level, text) => { if (!text) return el.feedbackBanner.classList.add('hidden'); el.feedbackBanner.className = `alert-banner alert-${level || 'info'}`; el.feedbackText.textContent = text; };
-
-  function renderStatus(state) {
-    const s = state.lastStatus || {}, lib = s.libraryStatus || 'unknown';
-    let sub = `127.0.0.1:${state.port}`, pill = !s.bridgeOnline ? ['桌面端未启动', 'status-error'] : (!s.paired || lib === 'unpaired') ? ['未配对', 'status-warn'] : (LIB_STATUS_PILL[lib] || ['状态异常', 'status-error']);
-    if (s.bridgeOnline && s.paired && lib === 'ready') sub = s.libraryName ? `库：${s.libraryName} · :${state.port}` : `127.0.0.1:${state.port} · 已连接`;
-    el.statusPill.textContent = pill[0]; el.statusPill.className = `status-pill ${pill[1]}`; el.librarySubtitle.textContent = sub;
-    if (document.activeElement !== el.portInput) el.portInput.value = String(state.port);
-    const showPair = !s.paired || lib === 'token_invalid';
-    el.pairArea.classList.toggle('hidden', !showPair); el.disconnectBtn.classList.toggle('hidden', showPair); el.pairBtn.disabled = isPairing;
-    el.pairBtn.textContent = isPairing ? '等待桌面端确认（60 秒内）…' : (lib === 'token_invalid' ? '重新连接 assetry' : '连接 assetry');
-    el.pairHint.textContent = isPairing ? '请切到 assetry 主窗口点击「允许配对」。' : !s.bridgeOnline ? `未检测到 127.0.0.1:${state.port}，请先启动 assetry 桌面端。` : lib === 'token_invalid' ? '配对令牌已失效或被撤销，请重新配对。' : '首次使用需在 assetry 桌面端点击确认配对。';
+  const $ = (id) => document.getElementById(id);
+  const send = (type, args = {}) => chrome.runtime.sendMessage({ type, ...args });
+  let state, tab, platform, content, pending, x, noticeTimer, tipTimer, lastFeedbackAt = 0, inspectedAsPlatform = false;
+  let view = 'content', collecting = false, errorText = '', saving = false;
+  const text = (id, value) => { $(id).textContent = value || ''; };
+  const show = (id, visible) => { $(id).hidden = !visible; };
+  function icon(name) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const use = document.createElementNS(svg.namespaceURI, 'use');
+    use.setAttribute('href', 'icons/popup.svg#' + name);
+    svg.setAttribute('aria-hidden', 'true');
+    svg.append(use);
+    return svg;
   }
-  function renderRateLimit(rl) {
-    if (countdownTimer) { window.clearInterval(countdownTimer); countdownTimer = null; }
-    const update = () => {
-      const left = rl?.limited ? Math.ceil((rl.resetAt - Date.now()) / 1000) : 0;
-      if (left <= 0) { el.rateLimitBanner.classList.add('hidden'); return false; }
-      el.rateLimitBanner.classList.remove('hidden'); el.rateLimitCountdown.textContent = fmtSec(left);
-      el.rateLimitReason.textContent = rl.reason || 'X 触发限流保护，已暂停自动滚动。'; return true;
+  for (const b of document.querySelectorAll('[data-icon]')) b.prepend(icon(b.dataset.icon));
+  for (const b of document.querySelectorAll('[data-tooltip]')) {
+    const hide = () => { clearTimeout(tipTimer); show('tooltip', false); };
+    const reveal = () => {
+      hide();
+      tipTimer = setTimeout(() => {
+        const pos = b.getBoundingClientRect();
+        if (!pos.width) return;
+        text('tooltip', b.dataset.tooltip);
+        show('tooltip', true);
+        $('tooltip').style.top = pos.bottom + 4 + 'px';
+        $('tooltip').style.left = Math.max(8, Math.min(pos.left, innerWidth - $('tooltip').offsetWidth - 8)) + 'px';
+      }, 380);
     };
-    if (update()) countdownTimer = window.setInterval(() => { if (!update()) { window.clearInterval(countdownTimer); countdownTimer = null; renderSyncSection(currentState); } }, 1000);
+    b.onpointerenter = reveal;
+    b.onfocus = () => { if (b.matches(':focus-visible')) reveal(); };
+    b.onpointerleave = b.onblur = b.onpointerdown = hide;
   }
-  function renderSyncSection(state) {
-    if (!state) return;
-    const sync = state.syncState || {}, s = state.lastStatus || {}, rl = Boolean(state.rateLimit?.limited && state.rateLimit.resetAt > Date.now());
-    const running = Boolean(sync.active || tabInfo.scrollActive), canWrite = Boolean(s.bridgeOnline && s.paired && s.libraryStatus === 'ready');
-    const folder = tabInfo.folderName || sync.lastFolderName || '';
-    el.folderTag.classList.toggle('hidden', !folder);
-    if (folder) { el.folderTag.textContent = `x/${folder}`; el.folderTag.title = `将附加标签 x/${folder}`; }
-    el.openBookmarksBtn.classList.toggle('hidden', tabInfo.isXBookmarks);
-    el.xTabHint.textContent = tabInfo.isXBookmarks ? (running ? '慢速自动滚动运行中（每 2.5~4 秒滚动一次），可随时停止。' : '当前已在 X 书签页：正常浏览即可被动捕获，或手动触发滚动。') : '请先打开 X 书签页再使用自动滚动同步。';
-    const disableStart = !canWrite || !tabInfo.isXBookmarks || rl || running;
-    el.incrementalSyncBtn.disabled = el.fullSyncBtn.disabled = disableStart;
-    el.incrementalSyncBtn.classList.toggle('hidden', running); el.fullSyncBtn.classList.toggle('hidden', running); el.stopSyncBtn.classList.toggle('hidden', !running);
-    el.statInserted.textContent = String(sync.inserted || 0); el.statUpdated.textContent = String(sync.updated || 0);
-    el.statSkipped.textContent = String(sync.skipped || 0); el.statFailed.textContent = String(sync.failed || 0);
-    el.syncMessage.textContent = sync.message || '等待捕获 X 书签数据…'; el.syncMessage.title = sync.message || '';
+  function notice(level, message, duration = 2400) {
+    clearTimeout(noticeTimer);
+    $('feedback').className = 'row ' + level;
+    text('message', message);
+    show('feedback', message);
+    if (message && level === 'success') noticeTimer = setTimeout(() => show('feedback', false), duration);
   }
-  function matchPlatformForHost(platforms, host) {
-    if (!host || !Array.isArray(platforms)) return null;
-    const h = host.toLowerCase();
-    for (const p of platforms) {
-      const hosts = Array.isArray(p?.hosts) ? p.hosts : [];
-      if (hosts.some((c) => { const l = String(c || '').toLowerCase().trim(); return l && (h === l || h.endsWith('.' + l)); })) return p;
-    }
-    return null;
+  function bind(id, fn) {
+    $(id).onclick = async () => {
+      $(id).disabled = true;
+      try { await fn(); }
+      catch (e) { notice('error', e.message); }
+      finally { $(id).disabled = false; if (id === 'save') updateSelection(); }
+    };
   }
-  function renderPlatformsSection(state) {
-    const platforms = Array.isArray(state?.lastStatus?.platforms) ? state.lastStatus.platforms : [];
-    const matched = matchPlatformForHost(platforms, tabInfo.host);
-    if (el.matchedPlatformTag) {
-      el.matchedPlatformTag.classList.toggle('hidden', !matched);
-      if (matched) { el.matchedPlatformTag.textContent = matched.label || matched.id; el.matchedPlatformTag.title = `当前页将自动归入收藏夹 · ${matched.label || matched.id}`; }
-    }
-    if (el.clipPageBtn) el.clipPageBtn.textContent = matched ? `收集到 ${matched.label || matched.id}` : '收集此页';
-    if (!el.platformChips) return;
-    el.platformChips.textContent = '';
-    const jumpable = platforms.filter((p) => p && typeof p.bookmark_url === 'string' && /^https?:\/\//i.test(p.bookmark_url));
-    el.platformChips.classList.toggle('hidden', jumpable.length === 0);
-    for (const p of jumpable) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `platform-chip${matched?.id === p.id ? ' is-current' : ''}`;
-      btn.textContent = `${p.label || p.id} ↗`;
-      btn.title = `打开 ${p.label || p.id} 收藏夹页面`;
-      btn.addEventListener('click', async () => { await chrome.tabs.create({ url: p.bookmark_url }); window.close(); });
-      el.platformChips.appendChild(btn);
-    }
+  const statuses = { ready: '已就绪', unpaired: '未配对', token_invalid: '验证失败', unmounted: '库未挂载', read_only: '库只读', disconnected: '库离线', offline_app: '未连接' };
+  const guidance = {
+    unpaired: '请在桌面端允许配对。', token_invalid: '请重新加载扩展并刷新连接，仍失败时再重新配对。',
+    unmounted: '请先在桌面端打开资产库。', read_only: '请切换到可写的资产库。', disconnected: '请检查资产库所在磁盘。',
+    offline_app: '请启动桌面端，或在连接设置中检查端口。'
+  };
+  function render() {
+    const s = state?.lastStatus;
+    if (!s) return;
+    const key = !s.bridgeOnline ? 'offline_app' : s.libraryStatus;
+    const ready = key === 'ready' && s.paired, setup = view === 'config';
+    text('status', statuses[key] || '连接异常');
+    $('status').classList.toggle('ready', ready);
+    show('brand', !setup); show('settings', !setup && (!ready || view !== 'picker')); show('backGroup', setup);
+    show('config', setup); show('connection', !setup && !ready);
+    show('content', !setup && ready && view !== 'picker');
+    show('picker', !setup && ready && view === 'picker');
+    text('library', s.libraryName || 'assetry');
+    if (document.activeElement !== $('port') && !$('port').dataset.dirty) $('port').value = state.port;
+    show('unpair', state.paired || s.paired);
+    text('problem', key === 'unpaired' ? '连接 assetry' : (statuses[key] || '连接异常'));
+    text('hint', guidance[key] || s.errorMessage || '请刷新连接');
+    show('pair', ['unpaired', 'token_invalid'].includes(key));
+    if (!$('pair').disabled) text('pair', key === 'token_invalid' ? '重新配对' : '发起配对');
+    platform = findPlatformForHost(tab.host, s.platforms);
+    const label = platform?.label || platform?.id;
+    text('title', content?.title || tab.title || tab.host || '当前页面');
+    const list = content?.items || [], one = list[0];
+    const assetItems = list.filter((v) => !(v.kind === 'video' && !v.mediaUrl));
+    const media = list.filter((v) => v.kind !== 'note');
+    const coverOnly = Boolean(platform) && list.length > 0 && !assetItems.length;
+    const desc = coverOnly ? '视频帖 · 仅存封面与原链接' : one?.kind === 'note' ? '正文' : one?.note ? '含作品说明' : '';
+    text('summary', !s.contentClip ? '请更新 assetry 桌面端后再收集' : errorText || (content ? [desc, !coverOnly && media.length && (media.length + ' 项媒体')].filter(Boolean).join(' · ') : '正在识别内容…'));
+    show('clip', s.contentClip && assetItems.length);
+    const sync = platform?.id === 'x' && x?.isBookmarksPage;
+    show('platform', platform && !sync);
+    show('bookmarks', /^https?:\/\//i.test(platform?.bookmark_url || ''));
+    show('organize', s.contentClip && platform && list.length);
+    text('platformName', label ? label + '收藏夹' : '');
+    show('sync', sync);
+    if (sync) renderSync();
   }
-  function renderAll(state) {
-    currentState = state; renderStatus(state); renderRateLimit(state.rateLimit); renderSyncSection(state); renderPlatformsSection(state);
-    const s = state.lastStatus || {}, fb = state.lastFeedback, libNotice = s.bridgeOnline && s.paired ? LIB_FEEDBACK[s.libraryStatus] : null;
-    if (fb?.text && Date.now() - Number(fb.at || 0) < 15000) showFb(fb.level, fb.text);
-    else if (s.errorMessage) showFb('error', s.errorMessage);
-    else if (libNotice) showFb(libNotice[0], libNotice[1]);
-    else if (fb?.text) showFb(fb.level, fb.text);
-    else showFb('', '');
+  function renderSync() {
+    const st = state.syncState || {}, rl = state.rateLimit;
+    const left = rl?.limited ? Math.max(0, Math.ceil((rl.resetAt - Date.now()) / 1000)) : 0;
+    const running = st.active || x?.scrollActive;
+    text('syncName', x?.folderName ? 'X · ' + x.folderName : 'X 书签');
+    text('syncHint', left ? '自动滚动已暂停' : running ? (st.mode === 'full' ? '全量同步中' : '增量同步中') : '浏览时自动收集');
+    text('limit', left ? '限流剩余 ' + [Math.floor(left / 60), left % 60].map((n) => String(n).padStart(2, '0')).join(':') : '');
+    show('increment', !running && !left); show('full', !running && !left); show('stop', running);
+    const keys = ['inserted','updated','skipped','failed'];
+    const fill = (id, stats) => $(id).replaceChildren(...keys.map((k) => {
+      const el = document.createElement('span');
+      el.textContent = String(stats?.[k] ?? '—');
+      return el;
+    }));
+    fill('counts', st); fill('batch', st.lastBatch);
+    show('stats', keys.some((k) => st[k]) || st.batchesProcessed);
+    $('clear').style.visibility = running ? 'hidden' : '';
+    text('syncMessage', st.message && !st.message.startsWith('本批新增') && !st.message.startsWith('等待打开') ? st.message : '');
   }
-  async function inspectActiveTab() {
+  function apply(result) {
+    if (result?.state) state = result.state;
+    if (result?.syncState) state.syncState = result.syncState;
+    render();
+    if (!result?.ok) throw new Error(result?.error || '操作失败，请重试');
+  }
+  function setView(next) {
+    view = next;
+    text('disconnect', '断开配对'); show('cancelDisconnect', false);
+    delete $('port').dataset.dirty;
+    render();
+  }
+  function updateSelection() {
+    const n = $('choices').querySelectorAll(':checked').length;
+    text('save', (collecting ? '收藏 ' : '收集 ') + n + ' 项');
+    $('save').disabled = saving || !n;
+  }
+  let candidates = [];
+  function choose(items, collection) {
+    notice('', '');
+    candidates = items;
+    collecting = collection;
+    text('pickerTitle', collection ? '收藏并整理' : '选择要收集的内容');
+    text('destination', collection ? '存入 ' + platform.label + ' 收藏夹' : '存入资产库');
+    show('tagField', collection);
+    const counters = { image: 0, video: 0 };
+    $('choices').replaceChildren(...items.map((it) => {
+      const label = document.createElement('label'), checkbox = document.createElement('input'), value = document.createElement('span');
+      label.className = 'choice row';
+      checkbox.type = 'checkbox'; checkbox.checked = true; checkbox.onchange = updateSelection;
+      value.textContent = it.kind === 'note' ? '正文 · ' + it.body.slice(0, 56) :
+        (it.kind === 'video' ? (collection ? '视频封面' : '视频') : '图片') + ' ' + (++counters[it.kind]) + ' · ' + (it.title || it.mediaUrl || it.sourceUrl);
+      label.append(checkbox, icon(it.kind === 'image' ? 'gallery' : it.kind), value);
+      return label;
+    }));
+    updateSelection(); setView('picker');
+  }
+  async function discardPending() {
+    if (!pending) return;
+    await chrome.storage.session.remove(pendingKey(tab.id));
+    pending = null;
+  }
+  async function save(items, collection) {
+    if (saving) return;
+    saving = true;
+    $('cancel').disabled = $('back').disabled = $('settings').disabled = $('refresh').disabled = $('organize').disabled = true;
     try {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); if (!tab?.id) return;
-      tabInfo.tabId = tab.id; const url = tab.url || '';
-      tabInfo.url = url;
-      try { tabInfo.host = url ? new URL(url).hostname.toLowerCase().replace(/\.$/, '') : ''; } catch (_) { tabInfo.host = ''; }
-      if (!/^https:\/\/(x|twitter)\.com\//.test(url)) return Object.assign(tabInfo, { isXBookmarks: false, folderName: '', scrollActive: false });
-      const ping = await chrome.tabs.sendMessage(tab.id, { type: 'PING_X_TAB' }).catch(() => null);
-      Object.assign(tabInfo, ping?.ok ? { isXBookmarks: Boolean(ping.isBookmarksPage), folderName: ping.folderName || '', scrollActive: Boolean(ping.scrollActive), scrollMode: ping.scrollMode || 'incremental' } : { isXBookmarks: /^https:\/\/(x|twitter)\.com\/i\/bookmarks(?:\/|$|\?)/.test(url), folderName: '', scrollActive: false });
-    } catch (_) { tabInfo.isXBookmarks = false; }
+      const tags = collection ? $('tags').value.split(/[,，\n]/).map((t) => t.trim()).filter(Boolean) : [];
+      if (tags.length > 10 || tags.some((t) => [...t].length > 64)) throw new Error('最多 10 个标签，每个不超过 64 字');
+      const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (active?.id !== tab.id || active.url !== tab.url) throw new Error('页面已切换，请重新打开弹窗');
+      const r = await send('SAVE_CONTENT', { items, destination: collection ? 'collection' : 'asset', tags });
+      if (r?.failed?.length) {
+        choose(r.failed, collection);
+        if (pending) {
+          pending.data.items = r.failed;
+          await chrome.storage.session.set({ [pendingKey(tab.id)]: pending });
+        }
+      }
+      if (!r?.ok) throw new Error(r?.error || '收集失败');
+      await discardPending();
+      $('tags').value = '';
+      setView('content');
+    } finally {
+      saving = false;
+      $('cancel').disabled = $('back').disabled = $('settings').disabled = $('refresh').disabled = $('organize').disabled = false;
+      updateSelection();
+    }
   }
-  const refreshAll = () => withBusy(el.refreshBtn, async () => { await inspectActiveTab(); const r = await send({ type: 'REFRESH_STATUS' }); if (r?.ok && r.state) renderAll(r.state); });
-  async function startSync(mode) {
-    if (!tabInfo.tabId || !tabInfo.isXBookmarks) return showFb('warn', '请先切换到 X 书签页（x.com/i/bookmarks）');
-    const r = await send({ type: 'START_X_SYNC', tabId: tabInfo.tabId, mode });
-    if (!r?.ok) return showFb('error', r?.error || '启动同步失败');
-    Object.assign(tabInfo, { scrollActive: true, scrollMode: mode });
-    if (currentState) { currentState.syncState = r.syncState; renderSyncSection(currentState); }
-    showFb('info', mode === 'full' ? '已启动全量慢速同步' : '已启动快速增量同步');
+  async function inspect() {
+    [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id) throw new Error('找不到当前标签页');
+    tab.host = /^https?:\/\//i.test(tab.url || '') ? new URL(tab.url).hostname.toLowerCase().replace(/\.$/, '') : '';
+    x = /^(x|twitter)\.com$/.test(tab.host) ? await chrome.tabs.sendMessage(tab.id, {type:'PING_X_TAB'}).catch(() => null) : null;
+    if (!x && /^(x|twitter)\.com$/.test(tab.host) && /^\/i\/bookmarks(\/|$)/.test(new URL(tab.url).pathname)) x = { isBookmarksPage:true };
+    content = null; errorText = '';
+    if (!tab.host) errorText = '当前页面不支持收集';
+    else {
+      inspectedAsPlatform = isPlatformHost(tab.host, state?.lastStatus?.platforms);
+      try { content = await inspectContent(tab, '', { allowVideoCover: inspectedAsPlatform }); }
+      catch (err) { errorText = err.message; }
+    }
   }
-
-  el.refreshBtn.addEventListener('click', refreshAll);
-  el.pairBtn.addEventListener('click', async () => {
-    if (isPairing) return; isPairing = true; if (currentState) renderStatus(currentState);
-    showFb('info', '正在请求配对，请在 assetry 桌面端主窗点击确认（60 秒超时）…');
-    try { const r = await send({ type: 'PAIR_START' }); isPairing = false; if (r?.state) renderAll(r.state); if (!r?.ok) showFb('error', r?.error || '配对失败'); }
-    catch (err) { isPairing = false; if (currentState) renderStatus(currentState); showFb('error', err instanceof Error ? err.message : '配对过程发生异常'); }
+  async function refresh() {
+    if (view === 'content') await inspect();
+    apply(await send('REFRESH_STATUS'));
+  }
+  bind('clip', () => {
+    const assetItems = (content?.items || []).filter((v) => !(v.kind === 'video' && !v.mediaUrl));
+    return assetItems.length > 1 ? choose(assetItems, false) : save(assetItems, false);
   });
-  el.disconnectBtn.addEventListener('click', async () => { const r = await send({ type: 'PAIR_DISCONNECT' }); if (r?.state) renderAll(r.state); });
-  el.portForm.addEventListener('submit', (e) => { e.preventDefault(); withBusy(el.savePortBtn, async () => { const r = await send({ type: 'SET_PORT', port: el.portInput.value }); if (!r?.ok) return showFb('error', r?.error || '端口号无效'); if (r.state) renderAll(r.state); showFb('success', `已切换本地端口为 ${r.port}`); }); });
-  el.autoPortBtn.addEventListener('click', () => withBusy(el.autoPortBtn, async () => { const r = await send({ type: 'AUTO_DETECT_PORT' }); if (r?.state) renderAll(r.state); showFb(r?.ok ? 'success' : 'error', r?.ok ? `已自动发现并切换到端口 ${r.port}` : (r?.error || '未检测到 assetry 桌面端，请确认已启动')); }));
-  el.openBookmarksBtn.addEventListener('click', async () => { await chrome.tabs.create({ url: 'https://x.com/i/bookmarks' }); window.close(); });
-  el.incrementalSyncBtn.addEventListener('click', () => startSync('incremental'));
-  el.fullSyncBtn.addEventListener('click', () => startSync('full'));
-  el.stopSyncBtn.addEventListener('click', async () => { const r = await send({ type: 'STOP_X_SYNC', tabId: tabInfo.tabId }); tabInfo.scrollActive = false; if (r?.ok && currentState) { currentState.syncState = r.syncState; renderSyncSection(currentState); } });
-  el.resetStatsBtn.addEventListener('click', async () => { const r = await send({ type: 'RESET_SYNC_STATS' }); if (r?.ok && currentState) { currentState.syncState = r.syncState; renderSyncSection(currentState); } });
-  el.clipPageBtn.addEventListener('click', () => withBusy(el.clipPageBtn, async () => { const r = await send({ type: 'CLIP_ACTIVE_TAB' }); if (r?.state) renderAll(r.state); if (r && !r.ok) showFb('error', r.error || '收集当前页失败'); }));
-
+  bind('organize', () => choose(content.items, true));
+  bind('save', () => save(candidates.filter((_, i) => $('choices').children[i].querySelector('input').checked), collecting));
+  bind('cancel', async () => { await discardPending(); setView('content'); });
+  bind('settings', () => { notice('', ''); setView('config'); });
+  bind('back', () => setView(pending ? 'picker' : 'content'));
+  bind('refresh', refresh);
+  bind('dismiss', () => show('feedback', false));
+  bind('bookmarks', async () => { await chrome.tabs.create({ url: platform.bookmark_url }); window.close(); });
+  bind('pair', async () => {
+    text('pair','请在桌面端确认（60 秒内）');
+    try { apply(await send('PAIR_START')); }
+    finally { text('pair','发起配对'); }
+  });
+  bind('disconnect', async () => {
+    if ($('cancelDisconnect').hidden) { show('cancelDisconnect', true); return text('disconnect', '确认断开配对'); }
+    apply(await send('PAIR_DISCONNECT')); setView('content');
+  });
+  bind('cancelDisconnect', () => setView('config'));
+  $('tags').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) $('save').click(); };
+  $('port').oninput = () => { $('port').dataset.dirty = '1'; };
+  $('portForm').onsubmit = async (e) => {
+    e.preventDefault();
+    try { delete $('port').dataset.dirty; apply(await send('SET_PORT', { port: $('port').value })); notice('success', '端口已保存'); }
+    catch (err) { notice('error', err.message); }
+  };
+  bind('auto', async () => {
+    delete $('port').dataset.dirty;
+    const result = await send('AUTO_DETECT_PORT');
+    if (!result.ok) result.error ||= '未找到桌面端，请检查连接';
+    apply(result); notice('success', '已切换到端口 ' + result.port);
+  });
+  for (const [id, mode] of [['increment', 'incremental'], ['full', 'full']]) bind(id, async () => {
+    const other = $(id === 'increment' ? 'full' : 'increment');
+    other.disabled = true;
+    try { apply(await send('START_X_SYNC', { tabId: tab.id, mode })); }
+    finally { other.disabled = false; }
+  });
+  bind('stop', async () => { const r = await send('STOP_X_SYNC', { tabId: state.syncState?.tabId || tab.id }); if (r.ok) x.scrollActive = false; apply(r); });
+  bind('clear', async () => {
+    if ($('clear').textContent === '清零') {
+      text('clear','确认清零'); setTimeout(() => text('clear','清零'), 3000); return;
+    }
+    apply(await send('RESET_SYNC_STATS')); text('clear','清零');
+  });
+  document.onkeydown = (e) => {
+    if (e.key === 'Escape' && view !== 'content' && !saving) { e.preventDefault(); $(view === 'picker' ? 'cancel' : 'back').click(); }
+  };
+  function feedback(fb) {
+    if (!fb?.at || (fb.tabId && fb.tabId !== tab?.id) || fb.at <= lastFeedbackAt || Date.now() - fb.at > (fb.level === 'success' ? 2400 : 15000)) return;
+    lastFeedbackAt = fb.at;
+    if (fb.level !== 'info') notice(fb.level, fb.text);
+  }
   chrome.runtime.onMessage.addListener((m) => {
-    if (m?.type !== 'STATE_UPDATED' || !currentState) return;
-    const p = m.payload || {};
-    for (const k of ['port', 'lastStatus', 'syncState', 'rateLimit', 'lastFeedback']) if (p[k]) currentState[k] = p[k];
-    if (p.syncState && !p.syncState.active) tabInfo.scrollActive = false;
-    renderAll(currentState);
+    if (m.type !== 'STATE_UPDATED' || !state) return;
+    Object.assign(state, m.payload);
+    if (m.payload.syncState && x) x.scrollActive = m.payload.syncState.active;
+    feedback(m.payload.lastFeedback);
+    render();
   });
-  (async () => {
-    el.shortcutKey.textContent = /Mac/i.test(navigator.platform || navigator.userAgent || '') ? '⌘⇧A' : 'Ctrl+Shift+A';
-    await inspectActiveTab();
-    const cached = await send({ type: 'GET_STATE' }).catch(() => null);
-    if (cached?.ok && cached.state) renderAll(cached.state);
-    await refreshAll();
-  })();
+  setInterval(() => { if (state?.rateLimit?.limited && !$('sync').hidden) renderSync(); }, 1000);
+  async function start() {
+    text('version', 'v' + chrome.runtime.getManifest().version);
+    const commands = await chrome.commands.getAll();
+    text('shortcut', commands.find((c) => c.name === 'clip-current-page')?.shortcut);
+    const cached = await send('GET_STATE');
+    if (cached?.state) state = cached.state;
+    await inspect();
+    const key = pendingKey(tab.id);
+    pending = (await chrome.storage.session.get(key))[key];
+    if (pending && (pending.url !== tab.url || Date.now() - pending.at > 300000)) await discardPending();
+    apply(await send('REFRESH_STATUS'));
+    if (view === 'content' && Boolean(platform) !== inspectedAsPlatform) {
+      await inspect();
+      render();
+    }
+    if (pending) choose(pending.data.items, false);
+    if (state.lastFeedback?.level !== 'success') feedback(state.lastFeedback);
+  }
+  start().catch((error) => notice('error', error.message));
 })();

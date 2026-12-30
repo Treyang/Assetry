@@ -11,6 +11,8 @@ const { randomBytes } = require('node:crypto');
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const X_BRIDGE_PATH = path.join(REPO_ROOT, 'browser-extension', 'content', 'x-bridge.js');
 const BACKGROUND_PATH = path.join(REPO_ROOT, 'browser-extension', 'background.js');
+const MANIFEST_PATH = path.join(REPO_ROOT, 'browser-extension', 'manifest.json');
+const REAL_MANIFEST = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
 
 // makeAttributeElement 构造只支持 set/get/remove/hasAttribute 的 documentElement 替身。
 function makeAttributeElement() {
@@ -160,25 +162,30 @@ function makeBackgroundChrome(storageApi, calls) {
   return {
     runtime: {
       id: 'a'.repeat(32),
+      getManifest: () => REAL_MANIFEST,
       sendMessage: () => Promise.resolve(),
       onInstalled: { addListener() {} },
       onStartup: { addListener() {} },
       onMessage: { addListener() {} }
     },
-    storage: { local: storageApi },
+    storage: { local: storageApi, session: makeStorage().api },
     contextMenus: {
       removeAll(callback) {
         if (typeof callback === 'function') {
           callback();
         }
       },
-      create(options) {
+      create(options, callback) {
         calls.contextMenus.push(options);
+        if (typeof callback === 'function') {
+          callback();
+        }
       },
-      onClicked: { addListener() {} }
+      onClicked: { addListener(fn) { calls.onClick = fn; } }
     },
     commands: { onCommand: { addListener() {} } },
     permissions: {
+      contains: async () => true,
       request: async (request) => {
         calls.permissionRequests.push(request);
         return true;
@@ -214,7 +221,7 @@ function loadBackground(options = {}) {
     navigator: { userAgent: options.userAgent || 'Mozilla/5.0 Chrome/140' },
     setTimeout,
     clearTimeout,
-    AbortController,
+    AbortController, AbortSignal, TextDecoder,
     TextEncoder,
     URL,
     URLSearchParams,
@@ -227,6 +234,7 @@ function loadBackground(options = {}) {
     })
   };
   const context = vm.createContext(sandbox);
+  sandbox.importScripts = (name) => vm.runInContext(fs.readFileSync(path.join(path.dirname(BACKGROUND_PATH), name), 'utf8'), context, { filename: name });
   vm.runInContext(fs.readFileSync(BACKGROUND_PATH, 'utf8'), context, { filename: 'background.js' });
   return {
     context,

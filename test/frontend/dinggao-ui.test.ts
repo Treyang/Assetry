@@ -400,7 +400,7 @@ test('检查器按需展示：不支持的功能入口直接不渲染，不摆�
   assert.match(inspector, /<button v-if="canRevealInFinder"[^>]*data-tooltip="在访达中显示"/, '无本地文件的条目不应展示在访达中显示按钮')
   assert.ok(!inspector.includes(':disabled="!item.localFilePath"'), '在访达中显示不应以灰置方式展示')
   assert.match(inspector, /<button v-if="!isReadOnly" type="button" class="icon-btn head-action is-danger"/, '只读条目不应展示移入废纸篓按钮')
-  assert.match(inspector, /<button v-if="item\.space !== 'collection' && !isReadOnly"/, '只读条目不应展示精选按钮')
+  assert.match(inspector, /<button v-if="item\.space !== 'collection' && !isReadOnly && !screenshot"/, '只读、收藏与截屏条目不应展示精选按钮')
   assert.match(inspector, /<button v-if="canCopyPath"[^>]*>.*复制路径/, '既无本地路径也无来源链接时不应展示复制路径')
   assert.ok(inspector.includes('v-if="canSaveToAsset"'), '收藏条目的转存为资产入口应保留在详情栏且仅在可转存时展示')
 })

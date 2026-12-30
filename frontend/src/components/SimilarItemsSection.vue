@@ -21,8 +21,8 @@ const HeldSimilarImage = defineComponent({
       const hash = p.cover.blurhash?.trim(); let ph = ''
       if (hash && isValidBlurHash(hash)) { try { ph = blurHashToDataUrl(hash) } catch {} }
       return h('span', { class: 'similar-image-stack' }, [
-        ...(ph ? [h('img', { class: 'similar-blurhash', src: ph, alt: '', 'aria-hidden': 'true' })] : []),
-        ...(failed.value ? [] : [h('img', { class: 'similar-image', src: displayedSrc.value || undefined, alt: p.cover.title, loading: 'lazy', decoding: 'async', onError: handleError })]),
+        ...(ph ? [h('img', { class: 'similar-blurhash', src: ph, alt: '', 'aria-hidden': 'true', draggable: false })] : []),
+        ...(failed.value ? [] : [h('img', { class: 'similar-image', src: displayedSrc.value || undefined, alt: p.cover.title, loading: 'lazy', decoding: 'async', draggable: false, onError: handleError })]),
       ])
     }
   },

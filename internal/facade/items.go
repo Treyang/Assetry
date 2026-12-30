@@ -375,6 +375,33 @@ func collectionPostSourceURL(st *core.LibraryStore, item model.AssetItem) string
 	}
 	return ""
 }
+
+// StartItemDrag 启动原生文件拖出，始终传递真实原文件路径（严禁让 WebView 回退拖拽低清缩略图）。
+func (s *Service) StartItemDrag(ctx context.Context, req StartItemDragRequest) (StartItemDragResponse, error) {
+	if s.sys.StartItemDrag == nil {
+		return StartItemDragResponse{}, nil
+	}
+	ids := make([]string, 0, len(req.ItemIDs))
+	seen := make(map[string]struct{}, len(req.ItemIDs))
+	for _, raw := range req.ItemIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return StartItemDragResponse{}, nil
+	}
+	return callStore(s, ctx, func(_ *core.LibraryStore) (StartItemDragResponse, error) {
+		started, err := s.sys.StartItemDrag(ids, req.Width, req.Height)
+		return StartItemDragResponse{Started: started}, err
+	})
+}
 func (s *Service) CopyRef(ctx context.Context, req CopyRefRequest) (CopyRefResponse, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (CopyRefResponse, error) {
 		kind := cmp.Or(strings.ToLower(strings.TrimSpace(req.Kind)), "path")

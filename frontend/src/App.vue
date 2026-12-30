@@ -23,9 +23,9 @@ import { useDesktopEvents } from './composables/useDesktopEvents'
 import { useLayoutState } from './composables/useLayoutState'
 import { useNavHistory, type NavHistoryEntry } from './composables/useNavHistory'
 import { useSearchState } from './composables/useSearchState'
-import type { BootstrapDTO, BridgeStatusDTO, CaptureStatusDTO, CollectionPlatformDTO, CopyRefKind, CorruptStateDTO, ItemDetailDTO, MountCapability, OpenAction, OpenPluginPageEvent, PluginInfoDTO, PreferencesDTO, ScopeType, TreeNodeDTO } from './types/ipc'
-import { enabledSidebarPages, matchInspectorSections, matchMountViews, type PluginSidebarEntry } from './utils/pluginSlot'
-import { copyToClipboard, isEditableElement, isMountWritable, itemIsReadOnly, writableAssetMounts } from './utils/format'
+import type { BootstrapDTO, BridgeStatusDTO, CaptureStatusDTO, CollectionPlatformDTO, CopyRefKind, CorruptStateDTO, ItemDetailDTO, ItemSummaryDTO, MountCapability, OpenAction, OpenPluginPageEvent, PluginInfoDTO, PreferencesDTO, ScopeType, TreeNodeDTO } from './types/ipc'
+import { enabledSidebarPages, matchInspectorSections, matchMountViews } from './utils/pluginSlot'
+import { copyToClipboard, isEditableElement, isMountWritable, isScreenshotItem, itemIsReadOnly, writableAssetMounts } from './utils/format'
 import { applyPreferencesTheme, resolveTheme } from './utils/theme'
 import { createDetailLoader, decideBackgroundRefresh } from './utils/refreshPolicy'
 import { normalizeTreeNodes } from './utils/drawerTree'
@@ -116,29 +116,29 @@ const activeMount = computed(() => activeScope.value === 'mount' ? bootstrap.val
 const viewMode = computed(() => !isCrossLibrarySearch.value && activeScope.value === 'collections' ? 'collections' : !isCrossLibrarySearch.value && activeMount.value?.viewMode === 'docs' ? 'docs' : 'gallery')
 const showRediscover = computed(() => activeScope.value === 'all' && viewMode.value === 'gallery' && !hasActiveFilters.value && !pluginStageActive.value)
 const showInspector = computed(() => inspectorEnabled.value && selectedIds.value.size === 1 && activeDetail.value !== null && viewMode.value !== 'docs' && !pluginStageActive.value)
-const activeDetailReadOnly = computed(() => itemIsReadOnly(activeDetail.value, bootstrap.value.mounts, bootstrap.value.isReadOnly))
 const mountByUid = computed(() => new Map(bootstrap.value.mounts.map((m) => [m.uid, m])))
-const isCoverReadOnly = (item: { mountUid: string; space: string } | undefined | null) =>
-  !item || bootstrap.value.isReadOnly ? true : item.space === 'collection' ? false : !isMountWritable(mountByUid.value.get(item.mountUid))
+const isItemLocked = (item: ItemSummaryDTO | null) =>
+  itemIsReadOnly(item, mountByUid.value, bootstrap.value.isReadOnly || !connected.value)
+const activeDetailReadOnly = computed(() => isItemLocked(activeDetail.value))
 const selectedReadOnly = computed(() => {
   if (bootstrap.value.isReadOnly || !connected.value) return true
   const map = groupById.value
   for (const id of selectedIds.value) {
     const g = map.get(id)
-    if (g && isCoverReadOnly(g.cover)) return true
+    if (g && isItemLocked(g.cover)) return true
   }
   return false
 })
 const ctxMenuItem = computed(() => ctxMenu.itemId ? groupById.value.get(ctxMenu.itemId)?.cover ?? null : null)
-const ctxMenuReadOnly = computed(() => isCoverReadOnly(ctxMenuItem.value))
+const ctxMenuReadOnly = computed(() => isItemLocked(ctxMenuItem.value))
 const defaultWritableMountUid = computed(() => (activeMount.value && isMountWritable(activeMount.value) ? activeMount.value.uid : writableAssetMounts(bootstrap.value.mounts).find((m) => m.kind === 'system_inbox')?.uid ?? writableAssetMounts(bootstrap.value.mounts)[0]?.uid ?? ''))
 const canSetTier = computed(() => {
   const map = groupById.value
   for (const id of selectedIds.value) {
     const g = map.get(id)
-    if (g && g.cover.space !== 'collection') return true
+    if (!g || g.cover.space === 'collection' || isScreenshotItem(g.cover, bootstrap.value.mounts)) return false
   }
-  return false
+  return selectedIds.value.size > 0
 })
 const sidebarPluginEntries = computed(() => enabledSidebarPages(plugins.value))
 const activePluginKey = computed(() => activePluginPage.value ? `${activePluginPage.value.pluginId}/${activePluginPage.value.pageId}` : '')
@@ -149,7 +149,7 @@ const currentMountViews = computed(() => {
   return matchMountViews(plugins.value, activeMount.value, [...kinds])
 })
 const effectiveMountViewKey = computed(() => currentMountViews.value.some((v) => v.key === mountViewKey.value) ? mountViewKey.value : '')
-const activeMountView = computed(() => currentMountViews.value.find((v) => v.key === effectiveMountViewKey.value) ?? null)
+const activeMountView = computed(() => activePluginPage.value ? null : currentMountViews.value.find((v) => v.key === effectiveMountViewKey.value) ?? null)
 // 视图调节（布局 / 密度 / 排序 / 标题 / 主色）只作用于资产画廊；收藏夹流、文档工作台、插件页、资产树主页与设置页不展示该入口
 const galleryStageVisible = computed(() => !settingsOpen.value && !(homeMode.value && !isCrossLibrarySearch.value) && !pluginStageActive.value && viewMode.value === 'gallery' && !(activeScope.value === 'assets' && !isCrossLibrarySearch.value))
 const pluginStageActive = computed(() => Boolean(activeMountView.value || activePluginPage.value))
@@ -226,8 +226,12 @@ async function refreshAll(silent = true) { treeRefreshKey.value++; invalidateSea
 const refreshBridge = async () => { if (connected.value) try { bridge.value = await assetryClient.getBridgeStatus() } catch {} }
 const refreshPlugins = async () => { if (connected.value) try { plugins.value = await assetryClient.listPlugins() } catch {} }
 const refreshCorrupt = async () => { if (connected.value) try { corrupt.value = await assetryClient.getCorruptState() } catch (e) { handleError(e, '读取恢复状态失败') } }
-const openPluginPage = (e: OpenPluginPageEvent) => { const entry = sidebarPluginEntries.value.find((i) => i.pluginId === e.pluginId && i.pageId === e.pageId); settingsOpen.value = false; activePluginPage.value = { pluginId: e.pluginId, pageId: e.pageId, page: entry?.page || e.page }; recordNavHistory() }
-const openPluginPageFromSidebar = (e: PluginSidebarEntry) => { stageDirection.value = 'forward'; openPluginPage({ pluginId: e.pluginId, pageId: e.pageId, page: e.page }) }
+const openPluginPage = (e: OpenPluginPageEvent) => {
+  const entry = sidebarPluginEntries.value.find((i) => i.pluginId === e.pluginId && i.pageId === e.pageId)
+  activePluginPage.value = { pluginId: e.pluginId, pageId: e.pageId, page: entry?.page || e.page }
+  stageDirection.value = 'forward'
+  selectRailSection('extensions')
+}
 async function syncMountViewBinding() {
   const seq = ++mountViewSeq, uid = activeScope.value === 'mount' ? activeMountUid.value : ''
   if (!uid) { mountViewKey.value = ''; return }
@@ -408,7 +412,7 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
         <InspectorPanel v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" :plugin-sections="inspectorPluginSections" :suppressed="pluginSlotSuppressed" :plugin-resize-heights="inspectorResizeHeights" class="pane-right" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-item="jumpToItem" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" @plugin-section-open="inspectorPluginSectionOpen = $event" />
       </template>
       <template v-else>
-      <aside v-if="sidebarOpen" class="pane-left"><SidebarNav :active-section="activeRail" :counts="bootstrap.counts" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :platforms="preferences.collectionPlatforms" :active-scope="activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-platform="activePlatform" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :library-read-only="bootstrap.isReadOnly" :plugin-pages="sidebarPluginEntries" :active-plugin-key="activePluginKey" @select-scope="selectScopeDirectional" @select-platform="selectPlatformFromSidebar" @select-mount="selectMountDirectional" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @toggle-global-tag="(tag) => { scopePinned = false; if (activeScope === 'untagged') activeScope = 'all'; toggleTag(tag) }" @clear-tags="selectedTags = []; if (activeScope === 'untagged') selectScope('all'); else searchNow()" @open-plugin-page="openPluginPageFromSidebar" @export-collections="exportCollections" @open-platform-manager="platformManagerOpen = true" /></aside>
+      <aside v-if="sidebarOpen" class="pane-left"><SidebarNav :active-section="activeRail" :counts="bootstrap.counts" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :platforms="preferences.collectionPlatforms" :active-scope="activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-platform="activePlatform" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :library-read-only="bootstrap.isReadOnly" :plugin-pages="sidebarPluginEntries" :active-plugin-key="activePluginKey" @select-scope="selectScopeDirectional" @select-platform="selectPlatformFromSidebar" @select-mount="selectMountDirectional" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @toggle-global-tag="(tag) => { scopePinned = false; if (activeScope === 'untagged') activeScope = 'all'; toggleTag(tag) }" @clear-tags="selectedTags = []; if (activeScope === 'untagged') selectScope('all'); else searchNow()" @open-plugin-page="openPluginPage" @export-collections="exportCollections" @open-platform-manager="platformManagerOpen = true" /></aside>
       <div v-if="sidebarOpen" class="edge-handle edge-handle-left" data-edge="left" role="separator" aria-label="拖动调整侧栏宽度" aria-orientation="vertical" :aria-valuenow="sidebarWidth" :aria-valuemin="180" :aria-valuemax="360" tabindex="0" @pointerdown="startEdgeDrag('left', $event)" @dblclick="sidebarWidth = 260" @keydown.arrow-left="sidebarWidth = Math.max(180, sidebarWidth - 8)" @keydown.arrow-right="sidebarWidth = Math.min(360, sidebarWidth + 8)" />
     <main class="main-stage"><div v-if="!connected" class="status-banner is-warning"><IconSvg name="alert" /><span>未连接桌面端</span></div>
       <div v-if="captureConflict && !captureConflictDismissed" class="status-banner" role="alert"><IconSvg name="alert" /><span>{{ captureConflict.conflictMessage || '截屏接管遇到冲突，请到设置中处理' }}</span><button type="button" class="btn btn-primary" @click="openSettings('notch')">去处理</button><button type="button" class="btn btn-subtle" @click="captureConflictDismissed = true">关闭</button></div>
