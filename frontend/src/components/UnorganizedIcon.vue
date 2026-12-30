@@ -7,7 +7,7 @@ import { resolveIconWeight } from '../icons/data'
 import { attach, type MotionHandle } from '../icons/motion'
 
 // 按 kubai-line 24×24 网格、圆角描边、三档线宽与宿主悬停动效规范绘制的「未整理」图标：
-// 三格圆角框与 KUBAI_ICONS.all 严格对齐，右上角换成待整理圆点，悬停时圆点轻弹并依次缩放三格。
+// 错落待整理卡片叠层 + 右上角圆点（区别于「全部」的 2×2 四格），悬停时后页轻抬、圆点微弹。
 const props = defineProps<{ size?: number; disableMotion?: boolean }>()
 const glyphSize = computed(() => props.size ?? 16)
 const frameSize = computed(() => Math.max(24, glyphSize.value))
@@ -23,8 +23,8 @@ const disposeMotion = () => { handle?.stop(); handle = null }
 function ensureMotion(): MotionHandle | null {
   if (props.disableMotion || handle || !svgRef.value) return handle
   handle = attach(svgRef.value, [
-    { t: 'keys', on: [['t0'], ['t2'], ['t3']], by: true, stagger: 65, o: [12, 12], s: [0.88, 1.03] },
-    { t: 'bounce', on: ['dot'], o: [17.5, 7], amp: 0.9 },
+    { t: 'keys', on: ['back'], y: [-1.2, 0.2], ms: 320 },
+    { t: 'bounce', on: ['dot'], o: [18.5, 5.5], amp: 0.9 },
   ])
   return handle
 }
@@ -53,17 +53,15 @@ onBeforeUnmount(() => { unbindHost(); disposeMotion() })
   <span ref="rootRef" class="icon-svg icon-frame icon-unorganized" :style="{ width: `${frameSize}px`, height: `${frameSize}px` }" aria-hidden="true">
     <svg ref="svgRef" class="icon-glyph" :width="glyphSize" :height="glyphSize" viewBox="0 0 24 24" fill="none" data-variant="outline" :data-icon-weight="weight" aria-hidden="true">
       <g data-l="all">
-        <g data-l="t0">
-          <rect x="3.25" y="3.25" width="7.5" height="7.5" rx="2.2" stroke="currentColor" :stroke-width="strokeW" stroke-linecap="round" stroke-linejoin="round" pathLength="1" />
+        <g data-l="back">
+          <path d="M6.5 8V6C6.5 4.62 7.62 3.5 9 3.5H12.5" stroke="currentColor" :stroke-width="strokeW" stroke-linecap="round" stroke-linejoin="round" pathLength="1" />
+        </g>
+        <g data-l="front">
+          <rect x="3.5" y="8" width="14.5" height="12.5" rx="2.75" stroke="currentColor" :stroke-width="strokeW" stroke-linecap="round" stroke-linejoin="round" pathLength="1" />
+          <path d="M7.5 12.75H12.5M7.5 16H11" stroke="currentColor" :stroke-width="strokeW" stroke-linecap="round" stroke-linejoin="round" pathLength="1" />
         </g>
         <g data-l="dot">
-          <circle cx="17.5" cy="7" r="3.25" stroke="currentColor" :stroke-width="strokeW" pathLength="1" />
-        </g>
-        <g data-l="t2">
-          <rect x="3.25" y="13.75" width="7.5" height="7.5" rx="2.2" stroke="currentColor" :stroke-width="strokeW" stroke-linecap="round" stroke-linejoin="round" pathLength="1" />
-        </g>
-        <g data-l="t3">
-          <rect x="13.75" y="13.75" width="7.5" height="7.5" rx="2.2" stroke="currentColor" :stroke-width="strokeW" stroke-linecap="round" stroke-linejoin="round" pathLength="1" />
+          <circle cx="18.75" cy="5.25" r="2.5" fill="currentColor" stroke="none" />
         </g>
       </g>
     </svg>

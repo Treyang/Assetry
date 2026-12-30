@@ -1114,7 +1114,7 @@ func (s *Service) IngestDroppedFiles(ctx context.Context, req DropFilesRequest) 
 	})
 }
 func makeMountDTO(m model.Mount, count int, items []model.AssetItem) MountDTO {
-	return MountDTO{UID: m.UID, Name: m.DisplayName, RootPath: m.RootPath, Kind: string(m.Kind), Capability: string(m.Capability), State: string(m.State), ItemCount: count, ViewMode: core.InferMountViewMode(m, items), IsSystem: m.Kind != model.MountKindUser}
+	return MountDTO{UID: m.UID, Name: m.DisplayName, RootPath: m.RootPath, Kind: string(m.Kind), Capability: string(m.Capability), State: string(m.State), ItemCount: count, ViewMode: core.InferMountViewMode(m, items), IsSystem: core.IsBuiltinMountKind(m.Kind)}
 }
 func (s *Service) buildMountDTO(st *core.LibraryStore, m model.Mount) MountDTO {
 	items, count := st.ReadItemsView(), 0

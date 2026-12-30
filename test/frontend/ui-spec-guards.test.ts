@@ -244,7 +244,10 @@ test('固化规则：分隔线 48px 共线、PDF/文档原格式图面与视频�
   assert.ok(readRepo('internal/facade/facade.go').includes('string(model.MountTemplateGallery)'), '新建并挂载工作区默认应为画廊模板而非日记模板')
   const hubMounts = readRepo('internal/core/hub_mounts.go')
   assert.match(hubMounts, /func InferMountViewMode\(m model\.Mount, _ \[\]model\.AssetItem\) string \{/, '目录视图应严格以用户手动选择的模板为准，不被文件占比覆盖')
-  assert.match(hubMounts, /m\.Kind == model\.MountKindSystemInbox \|\| m\.Kind == model\.MountKindSystemCollections \|\| m\.Kind == model\.MountKindSystemScreenshots/, '仅保留内置收件箱/截屏/收藏夹不可删，其余目录均可增删')
+  assert.match(hubMounts, /return kind == model\.MountKindSystemInbox \|\| kind == model\.MountKindSystemCollections \|\| kind == model\.MountKindSystemScreenshots/, '仅保留内置收件箱/截屏/收藏夹不可删，其余目录（含 legacy_library）均可增删')
+  assert.ok(readRepo('internal/facade/facade.go').includes('IsSystem: core.IsBuiltinMountKind(m.Kind)'), 'facade IsSystem 须复用 core.IsBuiltinMountKind，避免把 legacy_library 误锁为不可删除')
+  assert.ok(!sidebar.includes('.unorganized-card:hover .unorg-thumb { margin-left:'), '未整理缩略图 hover 不得设计成左右伸展')
+  assert.match(sidebar, /\.unorganized-card \{[^}]*border: 0;/, '未整理卡片不应使用占宽 border 导致左侧图标相对「全部」偏移')
 })
 
 test('规则文档：AGENTS.md 项目规范部分保持精简，无补丁式历史解释措辞', () => {

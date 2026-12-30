@@ -193,8 +193,12 @@ func (s *LibraryStore) UpdateMountTemplate(mountUID string, tmpl model.MountTemp
 	}
 	return s.updateMountField(mountUID, "template", string(tmpl), "修改工作台模板")
 }
+// IsBuiltinMountKind 仅保护内置收件箱、收藏夹与截屏目录；legacy_library 等迁移目录按普通用户文件夹允许增删与重命名。
+func IsBuiltinMountKind(kind model.MountKind) bool {
+	return kind == model.MountKindSystemInbox || kind == model.MountKindSystemCollections || kind == model.MountKindSystemScreenshots
+}
 func (s *LibraryStore) isBuiltinMount(m model.Mount) bool {
-	return m.Kind == model.MountKindSystemInbox || m.Kind == model.MountKindSystemCollections || m.Kind == model.MountKindSystemScreenshots || s.isScreenshotsMount(m)
+	return IsBuiltinMountKind(m.Kind) || s.isScreenshotsMount(m)
 }
 func (s *LibraryStore) RenameMount(mountUID, displayName string) error {
 	name := trim(displayName)
