@@ -32,9 +32,11 @@ const HeldCardImage = defineComponent({
     return () => {
       if (failed.value) return null
       const currentSrc = displayedSrc.value
+      const isDocPage = !isEpubExt(p.cover.ext) && ['doc', 'pdf', 'text', 'code'].includes(p.cover.kind)
+      const imgStyle = isDocPage ? { objectFit: 'cover', objectPosition: 'top center' } : { objectFit: 'cover', objectPosition: 'center' }
       return [
         ...(p.blurUrl && (!currentSrc || loadedSrc.value !== currentSrc) ? [h('img', { src: p.blurUrl, alt: '', 'aria-hidden': 'true', class: 'media-blurhash', draggable: false })] : []),
-        h('img', { ref: imgRef, style: p.cover.kind === 'image' || p.cover.kind === 'video' ? { objectFit: 'cover', objectPosition: 'center' } : { objectFit: 'cover', objectPosition: 'top center' }, src: currentSrc || undefined, alt: p.alt, class: 'media-img', decoding: 'async', draggable: false, width: p.cover.pixelWidth || undefined, height: p.cover.pixelHeight || undefined, onLoad, onError: handleError }),
+        h('img', { ref: imgRef, style: imgStyle, src: currentSrc || undefined, alt: p.alt, class: 'media-img', decoding: 'async', draggable: false, width: p.cover.pixelWidth || undefined, height: p.cover.pixelHeight || undefined, onLoad, onError: handleError }),
       ]
     }
   },
@@ -217,8 +219,7 @@ function onCardMediaEnter(item: CardLayout) {
     if (props.gridView !== 'list' && item.item.group.cover.hoverHtmlUrl) hoverWebId.value = item.id
   }, HOVER_INTENT_DELAY_MS)
 }
-function onCardMediaLeave() { stopPreview() }
-const webFrameStyle = (i: CardLayout) => ({ width: `${Math.max(1, Math.round(i.width))}px`, height: `${Math.max(1, Math.round(mediaHeight(i)))}px` })
+const onCardMediaLeave = () => { stopPreview() }
 function playHoverVideo(e: Event) {
   const video = e.currentTarget as HTMLVideoElement
   void video.play().catch(() => { if (video.isConnected) hoverFailedSrc.value = video.src })
@@ -241,7 +242,10 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
       <article v-for="item in visible" :key="item.item.key" v-memo="[item.item.group, item.x, item.y, item.width, item.height, selectedIds.has(item.id), focusableId === item.id, cardHoverState(item), Boolean(item.item.thumbUrl && brokenSrcs[item.item.thumbUrl]), gridView, selectedIds.size > 1, liveId === item.id]" class="asset-card" :class="{ 'is-selected': selectedIds.has(item.id), 'is-missing': item.item.group.cover.missing, 'is-list': gridView === 'list' }" :style="{ transform: `translate(${item.x}px, ${item.y}px)`, width: `${item.width}px`, height: `${item.height}px` }" :data-item-id="item.id" :tabindex="focusableId === item.id ? 0 : -1" role="gridcell" :aria-selected="selectedIds.has(item.id)" :aria-label="item.item.title" @pointerdown="onCardPointerDown($event, item)" @dragstart.prevent @click="emit('select-item', item.id, $event)" @dblclick="emit('open-item', item.id)" @keydown="handleKeydown($event, item)" @contextmenu="contextMenu(item.item.group, $event)">
         <div class="card-media" :style="mediaStyle(item)" @pointerenter="onCardMediaEnter(item)" @pointerleave="onCardMediaLeave" @pointermove="scrub">
           <ContentFace v-if="item.item.group.cover.mediaUrl && previewFamily(item.item.group.cover.ext)==='model'" :key="item.item.group.cover.mediaUrl" :item="item.item.group.cover" />
-          <ContentFace v-else-if="item.item.group.cover.mediaUrl && previewFamily(item.item.group.cover.ext)==='pdf'" :key="`pdf:${item.item.group.cover.mediaUrl}`" :item="item.item.group.cover" />
+          <template v-else-if="item.item.group.cover.mediaUrl && previewFamily(item.item.group.cover.ext)==='pdf'">
+            <HeldCardImage v-if="item.item.thumbUrl && !brokenSrcs[item.item.thumbUrl]" :cover="item.item.group.cover" :alt="item.item.title" :blur-url="item.item.blurUrl" @broken="markBrokenSrc" />
+            <ContentFace :key="`pdf:${item.item.group.cover.mediaUrl}`" :item="item.item.group.cover" />
+          </template>
           <HeldCardImage v-else-if="item.item.thumbUrl && !brokenSrcs[item.item.thumbUrl]" :cover="item.item.group.cover" :alt="item.item.title" :blur-url="item.item.blurUrl" @broken="markBrokenSrc" />
           <img v-else-if="item.item.blurUrl" :src="item.item.blurUrl" alt="" aria-hidden="true" class="media-blurhash" draggable="false" />
           <div v-else-if="item.item.group.cover.previewText" class="text-placeholder"><p>{{ item.item.group.cover.previewText }}</p></div>
@@ -251,7 +255,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
           <img v-if="liveId === item.id && !item.item.hoverVideoUrl && item.item.group.cover.mediaUrl && ['gif','webp','svg','apng'].includes(extension(item.item.group.cover.ext))" :src="item.item.group.cover.mediaUrl" draggable="false" class="animated-image" alt="" />
           <video v-if="hoverVideoId === item.id && item.item.hoverVideoUrl && hoverFailedSrc !== item.item.hoverVideoUrl" class="media-video" :src="item.item.hoverVideoUrl" muted loop playsinline preload="auto" :aria-label="item.item.title" @loadedmetadata="playHoverVideo" @error="onHoverVideoError(item)" />
           <span v-if="liveId === item.id && item.item.hoverVideoUrl && hoverFailedSrc === item.item.hoverVideoUrl" class="hover-error">无法播放，请用系统打开</span>
-          <iframe v-if="gridView !== 'list' && hoverWebId === item.id && item.item.group.cover.hoverHtmlUrl" class="media-html" :style="webFrameStyle(item)" :src="item.item.group.cover.hoverHtmlUrl" sandbox="allow-scripts" loading="lazy" referrerpolicy="no-referrer" tabindex="-1" aria-hidden="true" />
+          <iframe v-if="gridView !== 'list' && hoverWebId === item.id && item.item.group.cover.hoverHtmlUrl" class="media-html" :src="item.item.group.cover.hoverHtmlUrl" sandbox="allow-scripts" loading="lazy" referrerpolicy="no-referrer" tabindex="-1" aria-hidden="true" />
           <template v-if="liveId === item.id && item.item.group.cover.mediaUrl">
             <MediaPlayer v-if="item.item.group.cover.kind === 'audio'" class="rich-face" :item="item.item.group.cover" compact />
             <PhotoPreview v-else-if="nativePhoto(item.item.group.cover.ext) || item.item.group.cover.motionUid" class="rich-face" :item="item.item.group.cover" compact />
@@ -276,7 +280,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .animated-image { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; }
 .hover-error { position: absolute; inset: auto 8px 8px; padding: 4px; z-index: 3; border-radius: 8px; background: var(--ds-background-primary); font-size: var(--ds-text-small); }
 .media-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; background: #000; }
-.media-html { position: absolute; inset: 0; border: 0; pointer-events: none; z-index: 1; background: transparent; }
+.media-html { position: absolute; inset: 0; width: 100%; height: 100%; display: block; border: 0; pointer-events: none; z-index: 1; background: var(--ds-background-primary); }
 .rich-face { position: absolute; inset: 0; z-index: 2; pointer-events: none; } .rich-face.player { pointer-events: auto; }
 .font-placeholder { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; position: relative; z-index: 1; background: var(--ds-background-secondary); color: var(--ds-foreground-primary); font-size: 22px; line-height: 1.3; letter-spacing: .02em; }
 .epub-cover { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px; position: relative; z-index: 1; background: var(--ds-background-secondary); text-align: center; }

@@ -37,7 +37,7 @@ onMounted(async () => {
 onBeforeUnmount(() => abort.abort())
 </script>
 <template>
-  <div class="photo">
+  <div class="photo" :class="{ compact }">
     <video v-if="video" :src="video" :poster="item.thumbUrl" muted playsinline :controls="!compact" :autoplay="compact" :loop="compact" />
     <div v-else class="surface" @dblclick="emit('open')">
       <img v-if="image || item.thumbUrl" :src="image || item.thumbUrl" alt="" draggable="false" :style="{width:scale*100+'%'}" @load="image && histogram($event)" @wheel="e => { if(!compact){e.preventDefault();scale=Math.max(1,Math.min(6,scale-e.deltaY*.01))} }">
@@ -50,6 +50,8 @@ onBeforeUnmount(() => abort.abort())
 </template>
 <style scoped>
 .photo { background: var(--ds-background-secondary); overflow: hidden; }
+.photo.compact, .photo.compact .surface { width: 100%; height: 100%; max-height: none; border-radius: 0; }
+.photo.compact img, .photo.compact video { width: 100%; height: 100%; object-fit: cover; object-position: center; }
 .surface { max-height: 48vh; overflow: auto; border-radius: 12px; }
 img,video { width: 100%; display: block; }
 .histogram { display: flex; align-items: end; gap: 1px; height: 48px; margin: 8px 0; }
