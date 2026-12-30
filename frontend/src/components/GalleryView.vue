@@ -34,7 +34,7 @@ const HeldCardImage = defineComponent({
       const currentSrc = displayedSrc.value
       return [
         ...(p.blurUrl && (!currentSrc || loadedSrc.value !== currentSrc) ? [h('img', { src: p.blurUrl, alt: '', 'aria-hidden': 'true', class: 'media-blurhash', draggable: false })] : []),
-        h('img', { ref: imgRef, style: p.cover.kind === 'image' || p.cover.kind === 'video' ? { objectFit: 'cover', objectPosition: 'center' } : { objectFit: 'contain', objectPosition: 'center' }, src: currentSrc || undefined, alt: p.alt, class: 'media-img', decoding: 'async', draggable: false, width: p.cover.pixelWidth || undefined, height: p.cover.pixelHeight || undefined, onLoad, onError: handleError }),
+        h('img', { ref: imgRef, style: p.cover.kind === 'image' || p.cover.kind === 'video' ? { objectFit: 'cover', objectPosition: 'center' } : { objectFit: 'cover', objectPosition: 'top center' }, src: currentSrc || undefined, alt: p.alt, class: 'media-img', decoding: 'async', draggable: false, width: p.cover.pixelWidth || undefined, height: p.cover.pixelHeight || undefined, onLoad, onError: handleError }),
       ]
     }
   },

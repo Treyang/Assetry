@@ -47,7 +47,7 @@ const activeRail = ref<RailSection>('library'), homeMode = ref(true)
 const toolbarRef = ref<InstanceType<typeof TopToolbar> | null>(null)
 const galleryRef = ref<InstanceType<typeof GalleryView> | null>(null), docsRef = ref<InstanceType<typeof DocsWorkbench> | null>(null), feedRef = ref<InstanceType<typeof CollectionsFeed> | null>(null)
 const treeByMount = reactive<Record<string, TreeNodeDTO[]>>({}), treeLoading = reactive<Record<string, boolean>>({})
-const selectedIds = shallowRef<Set<string>>(new Set()), primarySelectedId = ref<string | null>(null), lastAnchorId = ref<string | null>(null)
+const selectedIds = shallowRef<Set<string>>(new Set()), primarySelectedId = ref<string | null>(null), lastAnchorId = ref<string | null>(null), lastPrimaryIndex = ref(-1)
 const inspectorEnabled = ref(true), activeDetail = shallowRef<ItemDetailDTO | null>(null), loadingDetail = ref(false)
 const addMountOpen = ref(false), createNoteOpen = ref(false), noteJournalInitial = ref(false), platformManagerOpen = ref(false), settingsOpen = ref(false), settingsSection = ref('general')
 const renameMountTarget = ref<MountDTO | null>(null), propsMountTarget = ref<MountDTO | null>(null), dissolveMountTarget = ref<MountDTO | null>(null)
@@ -233,6 +233,7 @@ const selectScopeDirectional = (s: ScopeType) => { stageDirection.value = 'forwa
 const selectMountDirectional = (uid: string, path = '') => { stageDirection.value = 'forward'; selectMount(uid, path) }
 function syncSelection() {
   const map = groupById.value, cur = selectedIds.value
+  const hadInspectorDetail = inspectorEnabled.value && activeDetail.value !== null && cur.size === 1
   let changed = false
   const next = new Set<string>()
   for (const id of cur) {
@@ -243,11 +244,18 @@ function syncSelection() {
   const eff = changed ? next : cur
   if (primarySelectedId.value && !eff.has(primarySelectedId.value)) primarySelectedId.value = null
   if (!primarySelectedId.value && eff.size) primarySelectedId.value = eff.values().next().value ?? null
-  if (!eff.size && viewMode.value === 'docs' && groups.value.length) {
-    primarySelectedId.value = groups.value[0].cover.id
-    selectedIds.value = new Set([primarySelectedId.value])
-    lastAnchorId.value = primarySelectedId.value
-    loadDetail(primarySelectedId.value, true)
+  if (primarySelectedId.value) {
+    const idx = groupIndexById.value.get(primarySelectedId.value)
+    if (idx !== undefined) lastPrimaryIndex.value = idx
+  }
+  if (!eff.size && (viewMode.value === 'docs' || hadInspectorDetail) && groups.value.length) {
+    const nextIdx = Math.min(Math.max(0, lastPrimaryIndex.value), groups.value.length - 1)
+    const nextId = groups.value[nextIdx].cover.id
+    primarySelectedId.value = nextId
+    selectedIds.value = new Set([nextId])
+    lastAnchorId.value = nextId
+    lastPrimaryIndex.value = nextIdx
+    loadDetail(nextId, true)
   } else if (!eff.size || eff.size > 1) {
     detailLoader.cancel(); activeDetail.value = null
   } else if (primarySelectedId.value && needsDetail() && activeDetail.value?.id !== primarySelectedId.value) {
@@ -329,6 +337,8 @@ async function expandMount(uid: string) {
 }
 function applySelection(next: Set<string>, primary: string, updateAnchor = true) {
   selectedIds.value = next; primarySelectedId.value = primary; if (updateAnchor) lastAnchorId.value = primary
+  const idx = groupIndexById.value.get(primary)
+  if (idx !== undefined) lastPrimaryIndex.value = idx
   if (next.size === 1 && needsDetail()) loadDetail(next.values().next().value!)
   else { detailLoader.cancel(); activeDetail.value = null }
 }
@@ -446,7 +456,11 @@ function onPlatformsSaved(next: CollectionPlatformDTO[]) {
   }
   void refreshAll(false)
 }
-const openContextMenu = (p: { itemId: string; x: number; y: number }) => { if (!selectedIds.value.has(p.itemId)) selectItem(p.itemId, new MouseEvent('click')); Object.assign(ctxMenu, { ...p, open: true }) }
+const openContextMenu = (p: { itemId: string; x: number; y: number }) => {
+  // 详情页已开启时右键另一张卡片不抢占当前选中与详情页，仅操作右键目标项
+  if (!showInspector.value && !selectedIds.value.has(p.itemId)) selectItem(p.itemId, new MouseEvent('click'))
+  Object.assign(ctxMenu, { ...p, open: true })
+}
 const openSettings = (sec = 'general') => { settingsSection.value = sec || 'general'; settingsOpen.value = true; recordNavHistory() }
 const preferencesSaved = (next: PreferencesDTO) => { preferences.value = { ...EMPTY_PREFERENCES, ...next }; applyPreferencesTheme(preferences.value); syncLayoutFromPreferences(next) }
 const resolvePairing = async (ok: boolean) => { try { await assetryClient.resolvePairing(ok); showToast(ok ? '已允许扩展配对' : '已拒绝本次配对'); await refreshBridge() } catch (e) { handleError(e, '处理配对失败') } }

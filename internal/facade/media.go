@@ -267,6 +267,10 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 			s.servePhoto(w, r, res.target)
 			return
 		}
+		if r.URL.Query().Get("preview") == "doc" {
+			s.serveDocPreview(w, r, res.target)
+			return
+		}
 	}
 	h["Cache-Control"], h["X-Content-Type-Options"] = pick(res.thumbFallback, hdrCCNoStore, pick(versioned, hdrCCImmutable, hdrCCShort)), hdrNosniff
 	if res.cached != nil {

@@ -215,21 +215,31 @@ test('固化规则：分隔线 48px 共线、PDF/文档原格式图面与视频�
   assert.match(rail, /\.primary-rail \{[^}]*padding:\s*8px 0 0;/, '独立栏顶部内距应为 8px')
   assert.match(rail, /\.rail-divider \{[^}]*margin:\s*5\.5px 0/, '独立栏分隔线中心应精确落在 48px')
 
-  // PDF 初始直接展示原格式文档面；视频与缩略图统一 cover 零缩放；DOCX/文字有缩略图优先原格式图面
+  // PDF 初始直接展示原格式文档面；视频与缩略图统一 cover 零缩放；DOCX/文字卡片与检查器展示原格式页面并顶对齐铺满
   assert.match(gallery, /previewFamily\(item\.item\.group\.cover\.ext\)==='pdf'/, 'PDF 卡片应在初始渲染阶段直接挂载文档原格式面')
   assert.ok(!gallery.includes("previewFamily(item.item.group.cover.ext)==='pdf' ||"), 'PDF 不得仅在 hover 后才切换预览造成缩放')
+  assert.match(gallery, /objectFit: 'cover', objectPosition: 'top center'/, 'Word/文档/文字类卡片原格式图面应顶对齐铺满图框')
   assert.match(gallery, /p\.cover\.kind === 'image' \|\| p\.cover\.kind === 'video' \? \{ objectFit: 'cover'/, '视频缩略图与 hover 视频播放器须统一 cover 裁切避免缩放')
   assert.ok(!gallery.includes("previewFamily(item.item.group.cover.ext)==='document'"), 'DOCX/文档类卡片不得用纯文字 ContentFace 覆盖原格式缩略图')
+  const inspector = read('components/InspectorPanel.vue')
+  assert.ok(inspector.includes('preview=doc') && inspector.includes('preview-doc-native'), '检查器 Word/文档应使用原生 Quick Look 高分原页面预览而非纯文字排版')
+
+  // 详情页开启时增减/删除卡片不关闭详情页，删除当前项自动顺延下一张
+  assert.ok(app.includes('const hadInspectorDetail = inspectorEnabled.value && activeDetail.value !== null && cur.size === 1'), 'syncSelection 须记录详情页是否开启')
+  assert.ok(app.includes('(viewMode.value === \'docs\' || hadInspectorDetail) && groups.value.length'), '当前详情卡片被删除后应自动顺延选中下一张')
+  assert.ok(app.includes('if (!showInspector.value && !selectedIds.value.has(p.itemId))'), '详情页开启时右键其他卡片不得抢占当前选中与详情页')
 
   // 新加文件挂线不弹「已保存」提示框
   assert.ok(!nativeApp.includes('EnterOrganizeToast('), 'afterIngest 不得再自动弹出已保存提示框')
   assert.match(prefs, /ShowOrganizeHint:\s*false/, '默认偏好中 ShowOrganizeHint 必须为 false')
 
-  // 文件夹竖向三点浮层卡片 + 解散分组二选一 + 拖入目标 + 未整理取代无标签
+  // 文件夹竖向三点浮层卡片（紧凑宽度、按钮右侧弹出）+ 解散分组二选一 + 拖入目标 + 未整理 kubai 图标与放宽预览
   assert.ok(sidebar.includes('row-action is-vertical') && sidebar.includes('mount-menu-card'), '文件夹行应使用竖向三点与浮层功能卡片')
+  assert.match(sidebar, /\.mount-menu-card \{[^}]*min-width:\s*132px/, '文件夹功能卡片应保持紧凑窄宽度')
+  assert.ok(sidebar.includes('r.right + 6'), '文件夹功能卡片应优先从竖向三点按钮右侧弹出')
   assert.ok(sidebar.includes('解散分组') && sidebar.includes('属性编辑') && sidebar.includes('重命名') && sidebar.includes('同步'), '文件夹菜单应包含重命名/属性编辑/同步/解散分组')
   assert.ok(sidebar.includes('data-drop-mount-uid'), '可写在线文件夹行必须声明拖放目标属性')
-  assert.ok(sidebar.includes('unorganized-card') && !sidebar.includes('无标签'), '侧栏应用「未整理」卡片取代「无标签」')
+  assert.ok(sidebar.includes('UnorganizedIcon') && sidebar.includes('unorganized-card') && !sidebar.includes('无标签'), '侧栏应用「未整理」卡片与 kubai 图标取代「无标签」')
   assert.ok(read('components/MountDialogs.vue').includes('仅解散分组，保留内容在「全部」中') && read('components/MountDialogs.vue').includes('解散分组并移除里面的内容'), '解散分组必须提供二选一')
   assert.ok(readRepo('internal/facade/facade.go').includes('string(model.MountTemplateGallery)'), '新建并挂载工作区默认应为画廊模板而非日记模板')
 })

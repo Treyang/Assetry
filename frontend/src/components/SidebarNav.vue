@@ -4,6 +4,7 @@ import type { CollectionPlatformDTO, CountsDTO, MountCapability, MountDTO, Scope
 import { buildPlatformNavOptions } from '../utils/format'
 import type { RailSection } from './PrimaryRail.vue'
 import IconSvg from './IconSvg.vue'
+import UnorganizedIcon from './UnorganizedIcon.vue'
 import SidebarTreeBranch from './SidebarTreeBranch.vue'
 import { ancestorPathsOf, findTreeNodeByPath } from '../utils/drawerTree'
 
@@ -29,15 +30,18 @@ const visibleMounts = computed(() => props.mounts.filter((m) => m.kind !== 'syst
 const activeMenuMount = computed(() => menuUid.value ? visibleMounts.value.find((m) => m.uid === menuUid.value) ?? null : null)
 const unorganizedThumbs = computed(() => (props.untaggedPreviews ?? []).filter(Boolean).slice(0, 7))
 const unorganizedCountLabel = computed(() => (props.counts.untagged ?? 0).toLocaleString('en-US'))
-const THUMB_TILTS = [-5, 3.5, -2.5, 4.5, -3.5, 2.5, -2]
-const thumbStyle = (idx: number) => ({ '--tilt': `${THUMB_TILTS[idx % THUMB_TILTS.length]}deg`, zIndex: 10 + (idx % 2 === 0 ? 1 : 2) })
+const THUMB_TILTS = [-9, 7, -6, 8, -7, 5, -4]
+const THUMB_SHIFTS = [-2, 2, -1, 2, -2, 1, -1]
+const thumbStyle = (idx: number) => ({ '--tilt': `${THUMB_TILTS[idx % THUMB_TILTS.length]}deg`, '--shift': `${THUMB_SHIFTS[idx % THUMB_SHIFTS.length]}px`, zIndex: 10 + (idx % 2 === 0 ? 1 : 2) })
 function openMountMenu(m: MountDTO, ev: MouseEvent) {
   if (menuUid.value === m.uid) { menuUid.value = ''; return }
   const btn = ev.currentTarget as HTMLElement | null
   const r = btn?.getBoundingClientRect()
   if (r) {
-    const top = Math.min(window.innerHeight - 210, Math.max(8, r.bottom + 6))
-    const left = Math.min(window.innerWidth - 196, Math.max(8, r.right - 176))
+    const menuW = 136, menuH = 164
+    const leftRight = r.right + 6
+    const left = leftRight + menuW <= window.innerWidth - 8 ? leftRight : Math.max(8, r.left - menuW - 6)
+    const top = Math.min(window.innerHeight - menuH, Math.max(8, r.top - 4))
     menuPos.value = { top: `${Math.round(top)}px`, left: `${Math.round(left)}px` }
   }
   menuUid.value = m.uid
@@ -182,14 +186,7 @@ onBeforeUnmount(() => {
           </button>
           <button type="button" class="unorganized-card" :class="{ 'is-active': activeScope === 'untagged' }" @click="emit('select-scope', 'untagged')">
             <div class="unorg-head">
-              <span class="unorg-icon" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                  <rect x="2.5" y="2.5" width="6.2" height="6.2" rx="2" fill="currentColor" opacity="0.55" />
-                  <rect x="2.5" y="11.3" width="6.2" height="6.2" rx="2" fill="currentColor" opacity="0.82" />
-                  <rect x="11.3" y="11.3" width="6.2" height="6.2" rx="2" fill="currentColor" opacity="0.68" />
-                  <circle cx="14.4" cy="5.6" r="3" fill="currentColor" />
-                </svg>
-              </span>
+              <UnorganizedIcon :size="16" class="unorg-icon" />
               <span class="unorg-label">未整理</span>
               <span class="unorg-count">{{ unorganizedCountLabel }}</span>
             </div>
@@ -314,22 +311,23 @@ onBeforeUnmount(() => {
 .row-action.is-vertical :deep(.icon-glyph) { transform: rotate(90deg); }
 .nav-row:hover .row-action, .nav-row:focus-within .row-action, .row-action.is-open { opacity: 1; } .row-action:hover, .row-action.is-open { background: var(--ds-surface-tertiary); color: var(--ds-foreground-primary); }
 .cap-badge { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); white-space: nowrap; } .cap-badge.is-offline { color: var(--ds-gold-foreground); }
-/* 图8 复刻：「未整理」卡片（白底圆角大卡 + 四格圆点图标 + 千分位计数 + 扇形真实资产预览） */
-.unorganized-card { width: 100%; margin-top: var(--ds-space-xs); padding: 10px 12px 10px; border-radius: var(--ds-radius-xl); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); box-shadow: 0 1px 3px oklch(0% 0 0 / 0.04); display: flex; flex-direction: column; align-items: stretch; gap: 10px; text-align: left; color: var(--ds-foreground-primary); transition: background-color var(--ds-duration-fast), border-color var(--ds-duration-fast), box-shadow var(--ds-duration-fast); }
+/* 图8 复刻：「未整理」卡片（左右内距与「全部」对齐 + kubai-line 图标 + 放宽放大错落真实资产缩略图） */
+.unorganized-card { width: 100%; margin-top: var(--ds-space-xs); padding: 8px var(--ds-space-sm) 10px; border-radius: var(--ds-radius-xl); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); box-shadow: 0 1px 3px oklch(0% 0 0 / 0.04); display: flex; flex-direction: column; align-items: stretch; gap: 8px; text-align: left; color: var(--ds-foreground-primary); transition: background-color var(--ds-duration-fast), border-color var(--ds-duration-fast), box-shadow var(--ds-duration-fast); }
 .unorganized-card:hover { border-color: var(--ds-border-strong); box-shadow: 0 2px 6px oklch(0% 0 0 / 0.06); }
 .unorganized-card.is-active { background: var(--ds-surface-primary); border-color: var(--ds-border-strong); box-shadow: 0 1px 3px oklch(0% 0 0 / 0.06); }
-.unorg-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.unorg-icon { flex: none; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; color: var(--ds-foreground-tertiary); }
+.unorg-head { display: flex; align-items: center; gap: var(--ds-space-sm); min-width: 0; min-height: 24px; }
+.unorg-icon { color: var(--ds-foreground-tertiary); }
+.unorganized-card.is-active .unorg-icon { color: var(--ds-foreground-primary); }
 .unorg-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-body); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-primary); }
-.unorg-count { flex: none; font-size: var(--ds-text-small); font-weight: var(--ds-weight-regular); font-variant-numeric: tabular-nums; color: var(--ds-foreground-primary); }
-.unorg-strip { display: flex; align-items: center; justify-content: flex-start; padding: 2px 4px 2px 18px; min-height: 30px; overflow: hidden; }
-.unorg-thumb { flex: none; width: 28px; height: 26px; object-fit: cover; border-radius: var(--ds-radius-xs); border: 2px solid var(--ds-background-elevated); background: var(--ds-surface-secondary); box-shadow: 0 1px 3px oklch(0% 0 0 / 0.16); transform: rotate(var(--tilt, 0deg)); margin-left: -6px; transition: transform var(--ds-duration-fast) var(--ds-easing-standard), margin-left var(--ds-duration-fast) var(--ds-easing-standard); }
+.unorg-count { flex: none; min-width: 20px; text-align: right; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-regular); font-variant-numeric: tabular-nums; color: var(--ds-foreground-tertiary); }
+.unorg-strip { display: flex; align-items: center; justify-content: center; padding: 6px 2px 4px; min-height: 40px; overflow: hidden; }
+.unorg-thumb { flex: none; width: 38px; height: 32px; object-fit: cover; object-position: top center; border-radius: var(--ds-radius-xs); border: 2px solid var(--ds-background-elevated); background: var(--ds-surface-secondary); box-shadow: 0 2px 5px oklch(0% 0 0 / 0.16); transform: translateY(var(--shift, 0px)) rotate(var(--tilt, 0deg)); margin-left: -10px; transition: transform var(--ds-duration-fast) var(--ds-easing-standard), margin-left var(--ds-duration-fast) var(--ds-easing-standard); }
 .unorg-thumb:first-child { margin-left: 0; }
-.unorganized-card:hover .unorg-thumb { margin-left: -4px; }
+.unorganized-card:hover .unorg-thumb { margin-left: -5px; }
 .unorganized-card:hover .unorg-thumb:first-child { margin-left: 0; }
-/* 图4 复刻：竖向三点功能卡片（Teleport 全局层） */
-.mount-menu-card { position: fixed; z-index: 260; min-width: 176px; padding: 5px; border-radius: var(--ds-radius-lg); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-strong); box-shadow: 0 10px 28px oklch(0% 0 0 / 0.12), 0 1px 3px oklch(0% 0 0 / 0.06); display: flex; flex-direction: column; gap: 1px; }
-.mount-menu-card button { width: 100%; height: 32px; padding: 0 10px; border-radius: var(--ds-radius-md); display: flex; align-items: center; justify-content: flex-start; gap: 10px; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-body); font-weight: var(--ds-weight-regular); color: var(--ds-foreground-primary); text-align: left; white-space: nowrap; transition: background-color var(--ds-duration-fast); }
+/* 图4 复刻：竖向三点功能卡片（紧凑宽度，从按钮右侧弹出） */
+.mount-menu-card { position: fixed; z-index: 260; min-width: 132px; padding: 4px; border-radius: var(--ds-radius-lg); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-strong); box-shadow: 0 10px 28px oklch(0% 0 0 / 0.12), 0 1px 3px oklch(0% 0 0 / 0.06); display: flex; flex-direction: column; gap: 1px; }
+.mount-menu-card button { width: 100%; height: 30px; padding: 0 8px; border-radius: var(--ds-radius-md); display: flex; align-items: center; justify-content: flex-start; gap: 8px; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); font-weight: var(--ds-weight-regular); color: var(--ds-foreground-primary); text-align: left; white-space: nowrap; transition: background-color var(--ds-duration-fast); }
 .mount-menu-card button:hover:not(:disabled), .mount-menu-card button:focus-visible { background: var(--ds-surface-secondary); }
 .mount-menu-card button:disabled { opacity: var(--ds-opacity-disabled); }
 .mount-menu-card button.is-danger { color: var(--ds-danger-foreground); }

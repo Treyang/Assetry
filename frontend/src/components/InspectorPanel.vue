@@ -7,7 +7,7 @@ import MediaPlayer from './MediaPlayer.vue'
 import DocumentPreview from './DocumentPreview.vue'
 import TextPreview from './TextPreview.vue'
 import PhotoPreview from './PhotoPreview.vue'
-import { nativePhoto, previewFamily } from '../utils/preview'
+import { isNativeDocPreview, nativePhoto, previewFamily } from '../utils/preview'
 import { defineAsyncComponent } from 'vue'
 const ModelPreview = defineAsyncComponent(() => import('./ModelPreview.vue'))
 import { inspectorSectionHeight, type InspectorSectionOption } from '../utils/pluginSlot'
@@ -60,6 +60,14 @@ const previewTextExcerpt = computed(() => {
 const previewUrl = computed(() => previewTextExcerpt.value || isFontExt(activeMember.value.ext) || isEpubExt(activeMember.value.ext) ? '' : previewImageUrl(activeMember.value))
 const zoom = ref(1), dx = ref(0), dy = ref(0), swatch = ref('')
 const family = computed(() => previewFamily(activeMember.value.ext))
+const isDocNative = computed(() => isNativeDocPreview(activeMember.value.ext))
+const docPreviewFailed = ref(false)
+const docPreviewSrc = computed(() => {
+  if (!isDocNative.value || activeMember.value.missing) return ''
+  if (!docPreviewFailed.value && activeMember.value.mediaUrl) return `${activeMember.value.mediaUrl}&preview=doc`
+  return activeMember.value.thumbUrl || ''
+})
+watch(() => activeMember.value.id, () => { docPreviewFailed.value = false })
 const modelStage = inject<{inspector:string; enlarged:string} | null>('modelStage',null)
 const modelURL = computed(() => family.value === 'model' && !activeMember.value.missing ? activeMember.value.mediaUrl : '')
 const inQuickView = computed(() => !!modelURL.value && modelURL.value === modelStage?.enlarged)
@@ -147,6 +155,7 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
       <section class="preview-section" :class="{ 'has-multiple': item.members.length > 1 }" aria-label="条目预览" @dblclick.capture="quickLookPreview">
         <div v-if="activeMember.missing" role="status">文件缺失或挂载已离线</div>
         <PhotoPreview v-else-if="activeMember.mediaUrl && (nativePhoto(activeMember.ext) || activeMember.motionUid)" :key="activeMember.mediaUrl" :item="activeMember" @open="emit('open-item',{itemId:activeMember.id,action:'quicklook'})" />
+        <button v-else-if="isDocNative && docPreviewSrc" type="button" class="preview-box preview-doc-native" aria-label="双击快速预览文档原页面" @pointerdown="onPreviewPointerDown" @dragstart.prevent @dblclick="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })" @keydown.enter.prevent="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })" @keydown.space.prevent="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><img :src="docPreviewSrc" :alt="activeMember.title" class="preview-doc-img" draggable="false" decoding="async" @error="docPreviewFailed = true" /></button>
         <template v-else-if="activeMember.mediaUrl && family">
           <template v-if="family==='model'">
             <div v-if="inQuickView" class="model-space" />
@@ -219,6 +228,8 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
 .model-space { height: 272px; }
 .preview-section { flex: none; display: flex; flex-direction: column; gap: var(--ds-space-xs); container-type: inline-size; }
 .preview-box { position: relative; width: 100%; height: auto; min-height: 96px; max-height: 48vh; border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-elevated); border-radius: var(--ds-radius-xl); overflow: hidden; display: grid; place-items: center; }
+.preview-doc-native { aspect-ratio: 3 / 4; padding: 0; align-items: stretch; }
+.preview-doc-img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top center; }
 .preview-text-excerpt { width: 100%; height: 100%; padding: 12px 14px; text-align: left; overflow: hidden; display: flex; align-items: flex-start; }
 .preview-text-excerpt p { margin: 0; width: 100%; color: var(--ds-foreground-primary); font-size: var(--ds-text-mini); line-height: 1.65; white-space: pre-wrap; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 7; -webkit-box-orient: vertical; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
 .preview-image-stack { position: absolute; inset: 0; } .preview-html { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; background: transparent; }
