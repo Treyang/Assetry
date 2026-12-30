@@ -242,6 +242,9 @@ test('固化规则：分隔线 48px 共线、PDF/文档原格式图面与视频�
   assert.ok(sidebar.includes('UnorganizedIcon') && sidebar.includes('unorganized-card') && !sidebar.includes('无标签'), '侧栏应用「未整理」卡片与 kubai 图标取代「无标签」')
   assert.ok(read('components/MountDialogs.vue').includes('仅解散分组，保留内容在「全部」中') && read('components/MountDialogs.vue').includes('解散分组并移除里面的内容'), '解散分组必须提供二选一')
   assert.ok(readRepo('internal/facade/facade.go').includes('string(model.MountTemplateGallery)'), '新建并挂载工作区默认应为画廊模板而非日记模板')
+  const hubMounts = readRepo('internal/core/hub_mounts.go')
+  assert.match(hubMounts, /func InferMountViewMode\(m model\.Mount, _ \[\]model\.AssetItem\) string \{/, '目录视图应严格以用户手动选择的模板为准，不被文件占比覆盖')
+  assert.match(hubMounts, /m\.Kind == model\.MountKindSystemInbox \|\| m\.Kind == model\.MountKindSystemCollections \|\| m\.Kind == model\.MountKindSystemScreenshots/, '仅保留内置收件箱/截屏/收藏夹不可删，其余目录均可增删')
 })
 
 test('规则文档：AGENTS.md 项目规范部分保持精简，无补丁式历史解释措辞', () => {

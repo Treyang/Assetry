@@ -697,10 +697,8 @@ func mountTextRatio(uid string, items []model.AssetItem, includeCode bool) (tota
 	}
 	return total, textCount
 }
-func InferMountViewMode(m model.Mount, items []model.AssetItem) string {
-	if total, textCount := mountTextRatio(m.UID, items, false); total > 0 {
-		return pick(textCount > 0 && textCount*2 >= total, "docs", "gallery")
-	}
+// InferMountViewMode 严格以用户手动选择的模板为准（画廊 / 文档），不再按文件占比强制覆写视图。
+func InferMountViewMode(m model.Mount, _ []model.AssetItem) string {
 	return pick(m.Template == model.MountTemplateDocs || m.Template == model.MountTemplateJournal, "docs", "gallery")
 }
 func IsSmallTextMount(m model.Mount, items []model.AssetItem) bool {
