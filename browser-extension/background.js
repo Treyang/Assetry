@@ -203,8 +203,9 @@ const discoverBridgePort = async (options = {}) => (await discoverBridgePortDeta
 const ASSETRY_KNOWN_ERROR_CODES = new Set([
   'forbidden_client', 'forbidden_host', 'forbidden_origin', 'unauthorized', 'rate_limited', 'pair_pending', 'pair_rejected',
   'library_unmounted', 'unmounted', 'library_read_only', 'read_only', 'library_disconnected', 'disconnected', 'invalid_request',
-  'payload_too_large', 'image_url_rejected', 'image_too_large', 'image_not_supported', 'image_download_failed',
-  'main_thread_timeout', 'main_thread_unavailable', 'bridge_stopped', 'not_paired', 'unverified_bridge'
+  'invalid_parameter', 'invalid_body', 'payload_too_large', 'image_url_rejected', 'image_too_large', 'image_not_supported',
+  'image_download_failed', 'image_bytes_required', 'main_thread_timeout', 'main_thread_unavailable', 'bridge_stopped',
+  'storage_write_timeout', 'request_canceled', 'internal_error', 'not_paired', 'unverified_bridge'
 ]);
 
 async function bridgeFetch(path, options = {}) {
@@ -238,6 +239,8 @@ async function bridgeFetch(path, options = {}) {
     const isTimeout = err?.name === 'AbortError';
     result = { ok: false, status: 0, code: isTimeout ? 'timeout' : 'unreachable', error: isTimeout ? (context === 'pair' ? '配对等待超时（60 秒内未收到桌面端确认）' : `连接 assetry 桌面端超时（127.0.0.1:${port}）`) : describeBridgeError(0, null, port, context) };
   }
+  // 剪藏请求已经发出，连接中断时桌面端可能已经提交。仅允许发送前自动发现。
+  if (path === '/v1/items/clip' && method === 'POST') return result;
   const isHealth = path === '/v1/health';
   const healthWrong = isHealth && (!result.ok || result.data?.app !== 'assetry' || result.data?.protocol !== 'v1');
   let nonHealthWrong = false;

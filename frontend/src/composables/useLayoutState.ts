@@ -18,9 +18,9 @@ export function useLayoutState(options: LayoutStateOptions = {}) {
   const clearTimer = options.clearTimeoutFn ?? ((id) => { if (id !== undefined) globalThis.clearTimeout(id) })
   const sidebarOpen = ref(false), sidebarWidth = ref(260), inspectorWidth = ref(300), layoutFrozen = ref(false), edgeDragging = ref(false)
   const stageDirection = ref<'forward' | 'back'>('forward')
-  const gridView = ref<GridViewMode>(options.initialPrefs?.gridView ?? 'masonry')
+  const gridView = ref<GridViewMode>(options.initialPrefs?.gridView ?? 'justified')
   const gridDensity = ref(options.initialPrefs?.gridDensity ?? 0.5)
-  const showCardTitles = ref(options.initialPrefs?.showCardTitles ?? true)
+  const showCardTitles = ref(options.initialPrefs?.showCardTitles ?? false)
   const toastStack = ref<ToastEntry[]>([])
   let toastSeq = 0, freezeTimer: ReturnType<typeof setTimeout> | undefined
   const toastTimers = new Map<number, ReturnType<typeof setTimeout>>()

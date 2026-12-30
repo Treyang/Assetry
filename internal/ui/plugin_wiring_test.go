@@ -573,6 +573,21 @@ func TestPluginSlotContainsRadiiAndOverlayToasts(t *testing.T) {
 		t.Fatal("清空后 overlayToasts 应为空")
 	}
 
+	// 原生顶层悬浮标签同步与清空（插件主页面贴实嵌入，绝不遮挡主窗悬浮标签）
+	wantTip := facade.OverlayTooltipDTO{Visible: true, Text: "日记", X: 54, Y: 168}
+	if err := svc.SetOverlayTooltip(ctx, wantTip); err != nil {
+		t.Fatalf("SetOverlayTooltip 失败: %v", err)
+	}
+	if gotTip := ctrl.overlayTooltipSnapshot(); gotTip != wantTip {
+		t.Fatalf("overlayTooltip 同步异常: got=%+v want=%+v", gotTip, wantTip)
+	}
+	if err := svc.SetOverlayTooltip(ctx, facade.OverlayTooltipDTO{Visible: false}); err != nil {
+		t.Fatalf("清空 overlayTooltip 失败: %v", err)
+	}
+	if gotTip := ctrl.overlayTooltipSnapshot(); gotTip.Visible || gotTip.Text != "" {
+		t.Fatalf("清空后 overlayTooltip 应为空: %+v", gotTip)
+	}
+
 	// 验证原生文件拖放管线：合法图片落入日记 _assets，不支持文件返回可读错误
 	diaryDir := t.TempDir()
 	mgr := ctrl.currentPluginManager()

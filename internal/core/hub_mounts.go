@@ -395,6 +395,22 @@ type MountScanSnapshot struct {
 	Files                       map[string]diskFileStat
 }
 
+// 旧库程序自动生成的时间戳备份，不排除普通目录的同名 JSON 或备份中的实际素材。
+func legacyBackupConfig(kind model.MountKind, rel string) bool {
+	if kind != model.MountKindLegacyLibrary || !strings.HasPrefix(rel, "backup/") {
+		return false
+	}
+	switch path.Base(rel) {
+	case "settings.json", "metadata.json", "rules.json", "organization.json":
+		stamp, _, ok := strings.Cut(rel[len("backup/"):], "/")
+		if !ok || len(stamp) != 24 {
+			return false
+		}
+		_, err := time.Parse("2006-01-02T15-04-05.000Z", stamp[:19]+"."+stamp[20:])
+		return err == nil && stamp[19] == '-'
+	}
+	return false
+}
 func ScanMountFilesAsync(ctx context.Context, mount model.Mount, maxFiles int) (MountScanSnapshot, error) {
 	snap := MountScanSnapshot{MountID: mount.ID, MountUID: mount.UID, RootPath: mount.RootPath, ScannedAt: time.Now(), Files: make(map[string]diskFileStat)}
 	if info, err := os.Stat(mount.RootPath); err != nil || !info.IsDir() {
@@ -438,6 +454,9 @@ func ScanMountFilesAsync(ctx context.Context, mount model.Mount, maxFiles int) (
 		rel, rErr := filepath.Rel(mount.RootPath, p)
 		if rErr != nil {
 			return rErr
+		}
+		if legacyBackupConfig(mount.Kind, filepath.ToSlash(rel)) {
+			return nil
 		}
 		if len(snap.Files) >= maxFiles {
 			return fmt.Errorf("%w（>%d）", ErrMountScanLimitExceeded, maxFiles)
@@ -494,6 +513,9 @@ func (s *LibraryStore) ApplyMountScanSnapshot(snap MountScanSnapshot) (result Re
 		check(s.reconcileSyncStat(ctx, ds, row, disk, body, nowMs))
 	}
 	for _, row := range rows {
+		if legacyBackupConfig(m.Kind, row.relPath) {
+			continue
+		}
 		disk, exists := snap.Files[row.relPath]
 		if !exists {
 			if !row.missing {

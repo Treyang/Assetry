@@ -36,6 +36,19 @@ export function resolveTheme(p: Pick<PreferencesDTO, 'themePreset' | 'primaryHex
 }
 export const accentSourceHex = (theme: ResolvedTheme) => theme.accentTone === 'custom' && theme.accentHex ? theme.accentHex : ''
 
+export function effectiveFontSizePx(fontSizePx?: number, fontScale?: number): number {
+  const raw = Number(fontSizePx)
+  if (Number.isFinite(raw) && raw > 0) return Math.min(18, Math.max(10, Math.round(raw)))
+  const scale = Number(fontScale)
+  return Math.min(18, Math.max(10, Math.round(13 * (Number.isFinite(scale) && scale > 0 ? scale : 1))))
+}
+export function resolveFontFamilyStack(fontFamily?: string): string {
+  const clean = (fontFamily ?? '').replaceAll('"', '').trim()
+  return clean
+    ? `"${clean}", inter-variable, ui-sans-serif, system-ui, -apple-system, "PingFang SC", sans-serif`
+    : 'inter-variable, ui-sans-serif, system-ui, -apple-system, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif'
+}
+
 export function applyPreferencesTheme(preferences: PreferencesDTO): void {
   const theme = resolveTheme(preferences), root = document.documentElement
   root.dataset.theme = theme.mode === 'system' ? (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : theme.mode
@@ -54,9 +67,8 @@ export function applyPreferencesTheme(preferences: PreferencesDTO): void {
       root.style.setProperty(k, `var(--ds-${tone}${s})`)
     }
   }
-  const px = `${theme.fontSizePx * theme.fontScale}px`
+  // 基准字号 fontSizePx 已由后端从 fontScale 折算得到，绝不二次乘 fontScale 造成双倍放大。
+  const px = `${effectiveFontSizePx(preferences.fontSizePx, preferences.fontScale)}px`
   root.style.setProperty('--ds-ui-font-size', px); root.style.fontSize = px
-  root.style.setProperty('--ds-ui-font-family', preferences.fontFamily.trim()
-    ? `"${preferences.fontFamily.replaceAll('"', '')}", inter-variable, ui-sans-serif, system-ui, -apple-system, "PingFang SC", sans-serif`
-    : 'inter-variable, ui-sans-serif, system-ui, -apple-system, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif')
+  root.style.setProperty('--ds-ui-font-family', resolveFontFamilyStack(preferences.fontFamily))
 }

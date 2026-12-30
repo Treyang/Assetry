@@ -8,15 +8,15 @@ import MagneticSlider from './MagneticSlider.vue'
 const props = withDefaults(defineProps<{
   query: string; kindGroup: KindGroup; inspectorOpen: boolean
   mountViews?: MountViewOption[]; activeMountViewKey?: string
-  sidebarOpen?: boolean; gridView?: GridViewMode; gridDensity?: number; showCardTitles?: boolean; sortBy?: SearchSortBy
+  sidebarOpen?: boolean; gridView?: GridViewMode; gridDensity?: number; sortBy?: SearchSortBy
   selectedColors?: string[]; semanticEnabled?: boolean
   canNavBack?: boolean; canNavForward?: boolean; settingsOpen?: boolean; showViewOptions?: boolean
-}>(), { sidebarOpen: true, showViewOptions: true, gridView: 'masonry', gridDensity: 0.5, showCardTitles: true, sortBy: 'newest', selectedColors: () => [], semanticEnabled: true, canNavBack: false, canNavForward: false, settingsOpen: false })
+}>(), { sidebarOpen: true, showViewOptions: true, gridView: 'justified', gridDensity: 0.5, sortBy: 'newest', selectedColors: () => [], semanticEnabled: true, canNavBack: false, canNavForward: false, settingsOpen: false })
 const emit = defineEmits<{
   'update:query': [value: string]; 'update:kindGroup': [value: KindGroup]
   'toggle-inspector': []; 'set-mount-view': [viewKey: string]
   'toggle-sidebar': []; 'update:gridView': [value: GridViewMode]; 'update:gridDensity': [value: number]
-  'update:showCardTitles': [value: boolean]; 'update:sortBy': [value: SearchSortBy]; 'toggle-color': [color: string]
+  'update:sortBy': [value: SearchSortBy]; 'toggle-color': [color: string]
   'update:semanticEnabled': [value: boolean]; 'search-submit': []; 'view-options-open': [open: boolean]; 'kind-menu-open': [open: boolean]
   'nav-back': []; 'nav-forward': []
 }>()
@@ -146,7 +146,6 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
           <div class="vo-section"><span class="vo-label">视图</span><div class="vo-grid"><button v-for="o in viewOptions" :key="o.value" type="button" :class="{ 'is-active': gridView === o.value }" :aria-pressed="gridView === o.value" @click="emit('update:gridView', o.value)"><IconSvg :name="o.icon" /><span>{{ o.label }}</span></button></div></div>
           <div class="vo-section"><span class="vo-label" id="vo-density-label">卡片密度</span><div class="vo-density"><span>紧凑</span><MagneticSlider :model-value="gridDensity" :min="0" :max="1" :step="0.01" :default-value="0.5" label="卡片密度" @update:model-value="emit('update:gridDensity', $event)" /><span>宽松</span></div></div>
           <div class="vo-section"><label class="vo-label" for="vo-sort">排序</label><select id="vo-sort" :value="sortBy" @change="emit('update:sortBy', ($event.target as HTMLSelectElement).value as SearchSortBy)"><option v-for="o in sortOptions" :key="o.value" :value="o.value">{{ o.label }}</option></select></div>
-          <div class="vo-section vo-row"><span class="vo-label">显示卡片标题</span><input type="checkbox" role="switch" aria-label="显示卡片标题" :checked="showCardTitles" @change="emit('update:showCardTitles', ($event.target as HTMLInputElement).checked)" /></div>
           <div class="vo-section"><span class="vo-label">主色筛选</span><div class="vo-colors"><button v-for="c in colorSwatches" :key="c" type="button" :style="{ backgroundColor: c }" :class="{ 'is-active': selectedColors.includes(c) }" :aria-label="`按主色 ${c} 筛选`" :aria-pressed="selectedColors.includes(c)" @click="emit('toggle-color', c)"></button></div></div>
         </div></Teleport>
       </div>
@@ -156,8 +155,8 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
   </header>
 </template>
 <style scoped>
-.top-wrap { container-type: inline-size; grid-row: 1; grid-column: 1 / -1; flex-shrink: 0; background: transparent; user-select: none; -webkit-app-region: drag; }
-.topbar { --traffic-inset: 91px; height: var(--window-bar-height, 51px); padding: 0 var(--ds-space-lg) 0 var(--traffic-inset); display: flex; flex-wrap: nowrap; align-items: center; gap: var(--ds-space-lg); }
+.top-wrap { position: relative; container-type: inline-size; grid-row: 1; grid-column: 1 / -1; flex-shrink: 0; background: transparent; user-select: none; -webkit-app-region: drag; }
+.topbar { --traffic-inset: 141px; height: var(--window-bar-height, 51px); padding: 0 var(--ds-space-lg) 0 var(--traffic-inset); display: flex; flex-wrap: nowrap; align-items: center; gap: var(--ds-space-lg); }
 .topbar :is(button, input, select, .search-shell, .view-options-wrap) { -webkit-app-region: no-drag; }
 .topbar .sidebar-toggle { min-width: var(--ds-size-xs); min-height: var(--ds-size-xs); width: var(--ds-size-xs); height: var(--ds-size-xs); color: var(--ds-foreground-secondary); background: transparent; }
 .topbar .sidebar-toggle:hover:not(:disabled) { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }
@@ -220,7 +219,7 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 @media (prefers-reduced-motion: reduce) { .vo-colors button, .vo-colors button:hover, .vo-colors button:active { transform: none; transition: opacity var(--ds-duration-fast); } }
 html[data-motion-paused='true'] .vo-colors button, html[data-motion-paused='true'] .vo-colors button:hover, html[data-motion-paused='true'] .vo-colors button:active { transform: none; transition: opacity var(--ds-duration-fast); }
 @container (max-width: 760px) { .topbar { gap: var(--ds-space-sm); padding-right: var(--ds-space-md); }.kind-label, .search-shell kbd { display: none; }.kind-icon { display: inline-flex; }.search-shell { min-width: 112px; flex-basis: 132px; gap: var(--ds-space-xs); }.kind-trigger { padding: 0 4px; gap: 0; } }
-@container (max-width: 640px) { .topbar { gap: var(--ds-space-xs); --traffic-inset: 84px; padding-right: var(--ds-space-sm); }.semantic-toggle { display: none; }.search-shell { min-width: 88px; flex-basis: 104px; }.bar-left h1 { max-width: 104px; }.mount-view-segments button { max-width: 72px; overflow: hidden; text-overflow: ellipsis; } }
+@container (max-width: 640px) { .topbar { gap: var(--ds-space-xs); --traffic-inset: 138px; padding-right: var(--ds-space-sm); }.semantic-toggle { display: none; }.search-shell { min-width: 88px; flex-basis: 104px; }.bar-left h1 { max-width: 104px; }.mount-view-segments button { max-width: 72px; overflow: hidden; text-overflow: ellipsis; } }
 </style>
 <style>
 /* 「全部类型」一体化弹簧展开卡片：左右边缘与搜索框左沿、短竖线严格齐平，原地向下弹开。 */

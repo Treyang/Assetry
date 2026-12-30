@@ -95,3 +95,29 @@ func TestAISummaryInMemorySyncAdvancesRevision(t *testing.T) {
 		t.Fatalf("processing 回滚后 ReadRevision 必须前进: before=%d after=%d", revBefore, got)
 	}
 }
+
+func TestMotionCandidateRequiresSameSource(t *testing.T) {
+	photo := model.AssetItem{ID: "p", Kind: model.AssetKindImage, MountID: 1, MountUID: "a", RelativePath: "相册/海边.HEIC"}
+	video := model.AssetItem{ID: "v", UID: "movie", Kind: model.AssetKindVideo, MountID: 1, MountUID: "a", RelativePath: "相册/海边.MOV", Ext: ".MOV"}
+	candidate := func(p, v model.AssetItem) string {
+		s := &LibraryStore{hubMode: true, baseItems: []model.AssetItem{p, v}}
+		return s.MotionCandidate(p)
+	}
+	if got := candidate(photo, video); got != video.UID {
+		t.Fatalf("同目录的同名 MOV 应进入配对校验，得到 %q", got)
+	}
+	for _, change := range []func(*model.AssetItem){
+		func(it *model.AssetItem) { it.MountID++ },
+		func(it *model.AssetItem) { it.MountUID = "b" },
+		func(it *model.AssetItem) { it.RelativePath = "其他/" + it.RelativePath },
+		func(it *model.AssetItem) { it.FileHealth.Missing = true },
+		func(it *model.AssetItem) { it.Space = model.ItemSpaceCollection },
+	} {
+		p, v := photo, video
+		change(&p)
+		change(&v)
+		if candidate(p, video) != "" || candidate(photo, v) != "" {
+			t.Fatalf("错配照片或视频，照片 %v 视频 %v", p, v)
+		}
+	}
+}

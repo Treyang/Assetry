@@ -1,0 +1,85 @@
+/* 原型桌面只用于衬出窗口之间的留空。三色窗控是 macOS 窗框示意。 */
+html, body { background: transparent; }
+#app {
+  --ink: #232631;
+  --rim: var(--ds-background-secondary);
+  --lift: 0 1px 2px #27231a24, 0 10px 28px #342d2426, inset 0 0 0 1px #ffffff70;
+  --rail: 52px;
+  --seam: 12px;
+  --offset: calc(var(--rail) + var(--seam));
+  padding: clamp(20px, 3.8vw, 64px);
+  background: radial-gradient(ellipse at 70% 0%, #f4f1ed, transparent 70%),
+              linear-gradient(125deg, #d7d1c8, #eee9e2 50%, #c9c2b9);
+}
+html[data-theme=dark] #app { --lift: 0 1px 2px #0003, 0 12px 26px #0003, inset 0 0 0 1px #ffffff1f; background: #393a41; }
+.embed #app { padding: 20px; height: 590px; border-radius: 16px; }
+#app .app-shell {
+  position: relative; margin-inline-start: var(--offset); width: calc(100% - var(--offset));
+  --window-rail-width: 12px; grid-template-rows: var(--window-bar-height) minmax(0,1fr);
+  border-radius: 20px; overflow: visible; box-shadow: var(--lift);
+}
+#app .top-wrap::before {
+  content: ''; position: absolute; top: 19px; left: 19px; width: 13px; height: 13px;
+  background: #ff6058; border-radius: 50%; box-shadow: 20px 0 #ffbd44, 40px 0 #28c840;
+}
+#app .top-wrap { position: relative; }
+#app .shell-rail {
+  position: absolute; inset: 0 auto 0 calc(-1 * var(--offset)); grid-area: auto;
+  width: var(--rail); padding: 12px 0 0; gap: 2px; isolation: isolate;
+  --foot: 92px; --split: 8px;
+}
+/* 两片浅色外壳之间露出桌面，深色内衬贯穿大类区。 */
+#app .shell-rail::before, #app .rail-footer {
+  background: var(--rim); border-radius: 16px; box-shadow: var(--lift);
+}
+#app .shell-rail::before, #app .shell-rail::after {
+  content: ''; pointer-events: none; position: absolute; z-index: -1;
+  inset: 0 0 calc(var(--foot) + var(--split));
+}
+#app .shell-rail::after {
+  inset: 6px 6px calc(var(--foot) + var(--split) + 6px);
+  background: var(--ink); border-radius: 11px;
+  box-shadow: inset 0 1px 1px #0004, 0 2px 4px #16162118;
+}
+#app .rail-brand { color: white; background: transparent; }
+#app .rail-brand.is-active { box-shadow: 0 0 0 1.5px #f5f6faac; }
+#app .rail-divider { background: #ffffff35; margin: 8px 0; }
+#app .rail-group .rail-btn { color: #dcdfe7; }
+#app .rail-group .rail-btn:hover { background: #ffffff14; color: white; }
+#app .rail-group .rail-btn.is-active {
+  background: #50535f; color: white;
+  box-shadow: inset 0 1px 0 #ffffff36, inset 0 0 0 1px #ffffff14, 0 2px 4px #0002;
+}
+#app .rail-footer {
+  width: 100%; height: var(--foot); flex-shrink: 0; justify-content: center; gap: 8px;
+}
+#app .rail-footer .rail-btn:last-child { color: white; background: var(--ink); }
+#app .rail-footer .rail-btn:last-child:hover { background: #383b48; }
+#app .rail-footer .rail-btn.is-active { box-shadow: 0 0 0 2px var(--rim), 0 0 0 3.5px var(--ds-foreground-secondary); }
+#app .rail-footer .rail-btn:first-child { color: var(--ds-foreground-secondary); }
+#app .rail-footer .rail-btn:first-child:hover { background: var(--ds-surface-secondary); }
+#app .rail-group { gap: 2px; }
+#app .island-panes { border-radius: 12px; }
+@media (max-width: 900px) {
+  #app { padding: 16px; --seam: 8px; }
+  #app .topbar { gap: 8px; --traffic-inset: 76px; padding-right: 4px; }
+  #app .top-wrap::before { left: 14px; width: 12px; height: 12px; }
+}
+@media (max-width: 620px) {
+  #app { padding: 12px; }
+  #app .top-wrap::before { display: none; }
+  #app .topbar { --traffic-inset: 12px; }
+  #app .bar-left { flex: 1; }
+  #app .title-cluster, #app .history-nav { display: none; }
+  #app .drawer-nav { width: auto; }
+  #app .pane-left { position: absolute; inset: 0 auto 0 0; width: min(100%,var(--window-left-track)); z-index: 3; background: var(--ds-background-primary); }
+  #app .island-panes { grid-template-columns: 0 minmax(0,1fr) 0; }
+  #app .pane-right { position: absolute; inset: 0 0 0 auto; width: min(100%,var(--window-right-track)); z-index: 4; }
+  #app .edge-handle { display: none; }
+}
+dialog.print { padding: 0; border: 0; border-radius: 12px; }
+dialog.print img { display: block; max-width: 80vw; max-height: 520px; }
+dialog.print::backdrop { background: #15161e80; }
+/* 内嵌首帧直接定位到示例，交互沿用正式动效。 */
+.preparing #app .island-panes { transition-duration: 1ms; }
+.preparing #app .main-stage-body > *, .preparing #app .asset-card { animation: none; }

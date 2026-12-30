@@ -5,7 +5,7 @@ export interface LayoutOptions { mode: GridViewMode; viewportWidth: number; dens
 export interface PositionedItem<T extends LayoutInputItem = LayoutInputItem> { item: T; id: string; x: number; y: number; width: number; height: number; column: number }
 export interface GalleryLayout<T extends LayoutInputItem = LayoutInputItem> { items: PositionedItem<T>[]; columns: PositionedItem<T>[][]; columnCount: number; minCardHeight: number; canvasHeight: number }
 
-export const GALLERY_PAD = 16, GALLERY_GAP = 12, CARD_TITLE_HEIGHT = 48, MIN_COLUMN_WIDTH = 168, MAX_COLUMN_WIDTH = 264, COLUMN_HYSTERESIS_PX = 24, FEED_TWO_COL_WIDTH = 1060, LIST_ROW_HEIGHT = 72
+export const GALLERY_PAD = 16, GALLERY_GAP = 6, CARD_TITLE_HEIGHT = 48, MIN_COLUMN_WIDTH = 168, MAX_COLUMN_WIDTH = 264, COLUMN_HYSTERESIS_PX = 24, FEED_TWO_COL_WIDTH = 1060, LIST_ROW_HEIGHT = 72
 export const clampDensity = (v: number) => Number.isFinite(v) ? (v < 0 ? 0 : v > 1 ? 1 : v) : 0.5
 export const targetColumnWidth = (density: number) => MIN_COLUMN_WIDTH + (MAX_COLUMN_WIDTH - MIN_COLUMN_WIDTH) * clampDensity(density)
 export const columnCountForWidth = (width: number, density: number) => { const n = Math.floor((Math.max(0, width - GALLERY_PAD * 2) + GALLERY_GAP) / targetColumnWidth(density)); return n < 1 ? 1 : n > 8 ? 8 : n }

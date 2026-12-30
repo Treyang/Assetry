@@ -106,8 +106,8 @@ func TestPreferencesPondFieldsRoundTrip(t *testing.T) {
 	ctrl.setPreferencesPath(path)
 
 	dto := ctrl.preferencesToFacadeDTO()
-	if dto.ThemeMode != "system" || dto.GridView != "masonry" || dto.GridDensity == nil || *dto.GridDensity != 0.5 ||
-		dto.ShowCardTitles == nil || !*dto.ShowCardTitles {
+	if dto.ThemeMode != "system" || dto.GridView != "justified" || dto.GridDensity == nil || *dto.GridDensity != 0.5 ||
+		dto.ShowCardTitles == nil || *dto.ShowCardTitles {
 		t.Fatalf("默认 DTO 应带 Pond 安全回落值, got theme=%q grid=%q density=%v titles=%v",
 			dto.ThemeMode, dto.GridView, dto.GridDensity, dto.ShowCardTitles)
 	}
@@ -159,8 +159,8 @@ func TestPreferencesLegacyFileKeepsDefaults(t *testing.T) {
 	if prefs.Appearance.Preset != "sage" {
 		t.Fatalf("旧 preset 应保留, got %q", prefs.Appearance.Preset)
 	}
-	if prefs.Appearance.ThemeMode != "system" || prefs.Appearance.GridView != "masonry" ||
-		prefs.Appearance.ShowCardTitles == nil || !*prefs.Appearance.ShowCardTitles {
+	if prefs.Appearance.ThemeMode != "system" || prefs.Appearance.GridView != "justified" ||
+		prefs.Appearance.ShowCardTitles == nil || *prefs.Appearance.ShowCardTitles {
 		t.Fatalf("旧文件缺 Pond 字段应安全回落默认, got %+v", prefs.Appearance)
 	}
 }

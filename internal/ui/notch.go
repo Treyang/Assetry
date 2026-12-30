@@ -69,10 +69,24 @@ func (a *AppController) stopClotheslineTracker() {
 }
 func (a *AppController) tickClothesline() {
 	a.ensurePrefs()
-	if !a.prefs.Notch.Enabled || !winAlive(a.notchWin) {
+	if !a.prefs.Notch.Enabled && (!winAlive(a.vueWin) || !a.vueWin.IsVisible()) {
 		return
 	}
 	mx, my, buttons, dragCount, metrics, ok := queryPointerAndDisplay()
+	// 与主窗 CSS 的两段独立栏保持一致。按住时不切换，避免打断拖动。
+	if w := a.vueWin; ok && buttons == 0 && winAlive(w) && w.IsVisible() {
+		b := w.Bounds()
+		x, y := mx-float32(b.X), my-float32(b.Y)
+		const edge = 50
+		ignore := x >= 0 && x < edge && y >= 0 && y < float32(b.Height) &&
+			(x >= 44 || (y >= float32(b.Height-100) && y < float32(b.Height-92)))
+		if ignore != w.IgnoresMouseEvents() {
+			w.SetIgnoreMouseEvents(ignore)
+		}
+	}
+	if !a.prefs.Notch.Enabled || !winAlive(a.notchWin) {
+		return
+	}
 	if !ok {
 		return
 	}

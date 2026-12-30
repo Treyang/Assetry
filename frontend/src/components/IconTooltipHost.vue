@@ -1,10 +1,21 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { assetryClient } from '../api/client'
 
 type TooltipPos = 'right' | 'bottom' | 'top' | 'left'
+const props = defineProps<{ overlayActive?: boolean }>()
 const text = ref(''), visible = ref(false), pos = ref<TooltipPos>('top'), coords = ref({ left: 0, top: 0 }), tipRef = ref<HTMLElement | null>(null)
-let activeEl: HTMLElement | null = null, mo: MutationObserver | null = null
+let activeEl: HTMLElement | null = null, mo: MutationObserver | null = null, overlaySent = false
 
+function syncOverlay(show: boolean) {
+  if (show && props.overlayActive && text.value) {
+    overlaySent = true
+    void assetryClient.setOverlayTooltip({ visible: true, text: text.value, x: coords.value.left, y: coords.value.top })
+  } else if (overlaySent) {
+    overlaySent = false
+    void assetryClient.setOverlayTooltip({ visible: false })
+  }
+}
 function inferPos(el: HTMLElement): TooltipPos {
   const d = el.dataset.tooltipPos
   if (d === 'right' || d === 'bottom' || d === 'top' || d === 'left') return d
@@ -26,9 +37,16 @@ async function showFor(el: HTMLElement) {
   activeEl = el; text.value = label; const preferred = inferPos(el); pos.value = preferred; visible.value = true
   try { tipRef.value?.showPopover?.() } catch {}
   await nextTick()
-  if (activeEl === el && tipRef.value) place(el, tipRef.value, preferred)
+  if (activeEl === el && tipRef.value) {
+    place(el, tipRef.value, preferred)
+    syncOverlay(true)
+  }
 }
-function hide() { activeEl = null; visible.value = false; try { tipRef.value?.hidePopover?.() } catch {} }
+function hide() { activeEl = null; visible.value = false; syncOverlay(false); try { tipRef.value?.hidePopover?.() } catch {} }
+watch(() => Boolean(props.overlayActive), (active) => {
+  if (!active) syncOverlay(false)
+  else if (visible.value && activeEl && tipRef.value) { place(activeEl, tipRef.value, inferPos(activeEl)); syncOverlay(true) }
+})
 const findTarget = (node: EventTarget | null) => node instanceof Element ? node.closest<HTMLElement>('[data-tooltip]') : null
 const onPointerOver = (e: PointerEvent) => { const el = findTarget(e.target); if (!el) hide(); else if (el !== activeEl) void showFor(el) }
 const onPointerOut = (e: PointerEvent) => { if (activeEl && findTarget(e.relatedTarget) !== activeEl) hide() }
@@ -44,15 +62,15 @@ onMounted(() => {
     if (!activeEl || !visible.value) return
     const next = activeEl.dataset.tooltip?.trim() || ''
     if (!next) hide()
-    else if (next !== text.value) { text.value = next; void nextTick(() => { if (activeEl && tipRef.value) place(activeEl, tipRef.value, inferPos(activeEl)) }) }
+    else if (next !== text.value) { text.value = next; void nextTick(() => { if (activeEl && tipRef.value) { place(activeEl, tipRef.value, inferPos(activeEl)); syncOverlay(true) } }) }
   })
   mo.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-tooltip'] })
 })
-onBeforeUnmount(() => { mo?.disconnect(); for (const [ev, fn] of LISTENERS) document.removeEventListener(ev, fn, true) })
+onBeforeUnmount(() => { syncOverlay(false); mo?.disconnect(); for (const [ev, fn] of LISTENERS) document.removeEventListener(ev, fn, true) })
 </script>
 <template>
   <Teleport to="body">
-    <div ref="tipRef" popover="manual" class="ds-icon-tooltip" :class="[`is-${pos}`, { 'is-open': visible }]" :style="{ left: `${coords.left}px`, top: `${coords.top}px` }" role="tooltip" aria-hidden="true">{{ text }}</div>
+    <div ref="tipRef" popover="manual" class="ds-icon-tooltip" :class="[`is-${pos}`, { 'is-open': visible && !overlayActive }]" :style="{ left: `${coords.left}px`, top: `${coords.top}px` }" role="tooltip" aria-hidden="true">{{ text }}</div>
   </Teleport>
 </template>
 <style scoped>

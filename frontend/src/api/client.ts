@@ -175,6 +175,7 @@ export const assetryClient = {
   getMountPluginView: async (mountUid: string) => { if (!isDesktopConnected()) return ''; const r = await callDesktop<string>('GetMountPluginView', '读取文件夹插件视图绑定', mountUid); return typeof r === 'string' ? r : '' },
   setPluginSlot: async (req: T.PluginSlotReq) => { if (isDesktopConnected()) { try { await callVoid('SetPluginSlot', '上报插件槽矩形', req) } catch {} } },
   setOverlayToasts: async (toasts: T.OverlayToastDTO[]) => { if (isDesktopConnected()) { try { await callVoid('SetOverlayToasts', '同步顶层提示', toasts) } catch {} } },
+  setOverlayTooltip: async (tip: T.OverlayTooltipDTO) => { if (isDesktopConnected()) { try { await callVoid('SetOverlayTooltip', '同步顶层悬浮标签', tip) } catch {} } },
   getCaptureStatus: async () => isDesktopConnected() ? { ...EMPTY_CAPTURE_STATUS, ...(await callDesktop<T.CaptureStatusDTO>('GetCaptureStatus', '读取截屏接管状态')) } : structuredClone(EMPTY_CAPTURE_STATUS),
   setCaptureTakeover: async (req: T.SetCaptureTakeoverReq) => ({ ...EMPTY_CAPTURE_STATUS, ...(await callDesktop<T.CaptureStatusDTO>('SetCaptureTakeover', '切换截屏接管', req)) }),
   restoreScreencaptureNow: async () => ({ ...EMPTY_CAPTURE_STATUS, ...(await callDesktop<T.CaptureStatusDTO>('RestoreScreencaptureNow', '还原系统截图位置')) }),

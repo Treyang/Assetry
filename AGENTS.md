@@ -7,11 +7,11 @@ macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日�
 ## 2. 技术栈与常用命令
 
 - **主程序**：Go 1.27+（`CGO_ENABLED=0` 纯 Go）+ `github.com/egoist/mygo`（原生 Metal 挂线 + Content 型唯一 Vue 3 主窗 WebView + `purego` 系统桥接）+ SQLite（V1–V7，V1–V6 冻结）。
-- **单轨前端（`frontend/`）**：Vue 3 + TypeScript + Vite（`pnpm` 管理，生产 `dependencies` 锁定仅 `vue`，产物经 `go:embed` 打包）；零新增依赖 `node --test` 覆盖纯工具、Composable、全量 `.vue` 编译/SSR 及界面规范守卫。`frontend/src/api/client.ts` 禁引入非 `type` 相对路径运行时导入以保 `node --test` 直引兼容。
+- **单轨前端（`frontend/`）**：Vue 3 + TypeScript + Vite（`pnpm` 管理，生产依赖为 `vue` 与按格式懒加载的 `three`、`pdfjs-dist`、`fflate`，产物经 `go:embed` 打包）；零新增依赖 `node --test` 覆盖纯工具、Composable、全量 `.vue` 编译/SSR 及界面规范守卫。`frontend/src/api/client.ts` 禁引入非 `type` 相对路径运行时导入以保 `node --test` 直引兼容。
 - **端侧 Helper（`ocr-helper/`）**：独立 Swift 6 包，以 `--serve` 常驻池调用 Apple `Vision`、`QuickLookThumbnailing` 与 `NLContextualEmbedding`（零模型下载；本机无 `Xcode.app`，严禁 `xcodebuild` 或生成 `.xcodeproj`）。
 - **浏览器扩展（`browser-extension/`）**：Chrome / Edge 共用 MV3 纯原生 JS（零构建、无 npm 依赖），经本地桥接（`127.0.0.1:41627..41646`）收集网页、同步已启用收藏夹平台配置与被动捕获 X 书签。
 - **统一自检与构建顺序**：
-  - 全量验证（11 步 + R1–R7 / `pace` / `iframe` / `vue` 单依赖 / `go:embed` 产物一致性 + `-race`）：`./scripts/verify.sh`
+  - 全量验证（11 步 + R1–R7 / `pace` / `iframe` / 前端依赖白名单及预览分包 / `go:embed` 产物一致性 + `-race`）：`./scripts/verify.sh`
   - **前端改动重编铁律**：`bin/assetry` 静态 `go:embed` `frontend/dist`，改前端后**必须先执行 `pnpm --dir frontend build` 再执行 `CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry`**，严禁交付嵌有旧 `dist` 的二进制。
   - 核心单测：`go test ./internal/core/... ./internal/facade/... ./internal/plugin/... ./internal/ui/...` 与 `node --test test/frontend/ test/extension/`
 
@@ -30,8 +30,8 @@ macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日�
 
 1. **主次极简与唯一入口**：主内容区与右侧检查器不重复顶部标题栏与 `×` 关闭按钮（仅独立模态 `<dialog>` 保留）；同一功能全仓保留唯一入口，卡片本体不重复详情栏已有操作（保留右键菜单）。
 2. **分级存放与按需展示**：通用顶栏仅放跨视图通用功能且保持单行自适应收窄，场景专属功能归属对应分级栏；所有功能入口仅在当前视图或条目支持时渲染（`v-if`），不渲染无用或不可点的灰置入口（空输入、运行中等短暂状态除外）。
-3. **检查器、卡片与通知交互**：单击任意卡片展开右侧详情栏；资产卡片双击默认应用打开（失败回退快速预览），收藏卡片双击直达原帖链接，检查器预览图双击快速预览。检查器头部仅留按需高频图标，复制菜单提供「复制资产」与「复制路径/链接」，所有菜单项严格左对齐；收藏卡片左上角展示主标签与时间且摘要完整防截断。通知浮条位于顶栏正下方居中，采用浅色毛玻璃细条与静止关闭按钮，原生覆盖层与前端样式一致。
-4. **自适应铺满与视觉一致**：工作区默认 `width: 100%` 铺满并随画布宽度自适应重排，严守 4px 栅格、同心圆角与滚动首尾安全内距；图标统一 `kubai-line`，纯图标使用 `data-tooltip` 走 `IconTooltipHost`（禁叠原生 `title`），侧栏树无折叠箭头且同级图标共线；菜单栏挂线图标保持无弧线平直横线、双夹双卡纯黑透明模板。
+3. **检查器、卡片与通知交互**：单击任意卡片展开右侧详情栏；资产卡片双击默认应用打开（失败回退快速预览），收藏卡片双击直达原帖链接，检查器预览图双击快速预览。检查器头部仅留按需高频图标，复制菜单提供「复制资产」与「复制路径/链接」，所有菜单项严格左对齐；独立栏顶端复用应用图标，扩展页从悬停槽进入。画廊卡面只展示内容，真实文件格式放右上角，时长放右下角，不显示精选标记。收藏摘要完整防截断。通知浮条位于顶栏正下方居中，采用浅色毛玻璃细条与静止关闭按钮，原生覆盖层与前端样式一致。
+4. **铺满贴实与视觉一致**：工作区默认全宽铺满，守 4px 栅格、无外框重描边与同心圆角；插件主页面 `flush` 贴实主内容区，插件槽激活时悬浮标签与 Toast 走高于插件槽的原生覆盖层；所有插件字体、字号、字阶、行高、间距与 CJK 排版复用 `tokens.css` + `pond.js` 单一真源并实时同步；图标统一 `kubai-line` 与 `data-tooltip`，侧栏树无箭头且同级共线；挂线为平直双夹双卡纯黑模板。
 5. **收藏隔离与显式精选资产树**：收藏帖及其绑定媒体由 `IsCollectionBoundItem` 统一界定，与资产库所有视图、搜索、计数、推荐及插件检索完全隔离；挂载扫描、新建、改默认归属与收藏转存统一落为原始资料，仅经确认精选并写入 `.assetry/snapshots/` 不可变快照的条目登上主页资产树（新枝实时绕行、旧枝原位保留）。
 6. **主线程流畅红线**：窗口缩放保持同帧响应、无瀑布流列抖动；卡片缩略图不回退大原图（`<= 256 KiB` 小图除外）；AI 任务异步批量写回且支持后端真取消。
 
@@ -50,7 +50,7 @@ macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日�
 
 - `git push`、删文件/目录、`reset --hard`、覆盖用户本地资产库、**新增第三方 Go / SwiftPM / npm 依赖（按已有锁文件恢复除外）** 必先征求用户明确同意；非主分支可按节点本地 `commit`，合入 `main` 前先出大白话摘要确认。
 - **桌面 UI 核查底线**：禁手改 `bin/`、`frontend/dist/` 与 `ocr-helper/.build/`；界面或挂线改动后除 `./scripts/verify.sh` 外，必须重编并实际启动核查运行态视觉与交互。
-- **本地桥接安全底线**：桥接只监听 `127.0.0.1`、禁 `Access-Control-Allow-Origin: *`；配对令牌只存摘要且凭证仅放 `~/Library/Application Support/assetry/`；代下载严拒本机与内网地址；扩展严禁申请 `cookies`、`webRequest`、`<all_urls>`。
+- **本地桥接安全与失败零残留底线**：桥接只监听 `127.0.0.1`、禁 `Access-Control-Allow-Origin: *`；配对令牌只存摘要且凭证仅放 `~/Library/Application Support/assetry/`；代下载严拒本机与内网地址；扩展严禁申请 `cookies`、`webRequest`、`<all_urls>`；剪藏写请求发出后禁跨端口重投，任一阶段失败须全链路回滚清暂存、不产生任何卡片或无关文件。
 - **不做护栏（v0.1）**：不做无限情绪板画布、多格式媒体压缩转码、视频剪辑/GIF 合成、云端账号与付费授权体系。
 
 ## 8. 任务与演进约定

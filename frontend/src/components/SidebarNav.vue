@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { CollectionPlatformDTO, CountsDTO, MountCapability, MountDTO, ScopeType, TagCountDTO, TreeNodeDTO } from '../types/ipc'
-import type { PluginSidebarEntry } from '../utils/pluginSlot'
 import { buildPlatformNavOptions } from '../utils/format'
 import type { RailSection } from './PrimaryRail.vue'
 import IconSvg from './IconSvg.vue'
@@ -12,13 +11,13 @@ const props = defineProps<{
   activeSection: RailSection; counts: CountsDTO; mounts: MountDTO[]; tags: TagCountDTO[]; platforms?: CollectionPlatformDTO[]
   activeScope: ScopeType; activeMountUid: string; activeSubPath: string; activePlatform: string; activeTags: string[]
   treeByMount: Record<string, TreeNodeDTO[]>; loadingTreeMounts: Record<string, boolean>
-  connected: boolean; libraryReadOnly: boolean; pluginPages?: PluginSidebarEntry[]; activePluginKey?: string
+  connected: boolean; libraryReadOnly: boolean
 }>()
 const emit = defineEmits<{
   'select-scope': [scope: ScopeType]; 'select-platform': [platform: string]; 'select-mount': [mountUid: string, subPath?: string]
   'expand-mount': [mountUid: string]; 'open-add-mount': []; 'toggle-mount-capability': [mountUid: string, next: MountCapability]
   'rescan-mount': [mountUid: string]; 'remove-mount': [mountUid: string]; 'relocate-mount': [mountUid: string]
-  'toggle-global-tag': [tag: string]; 'clear-tags': []; 'open-plugin-page': [entry: PluginSidebarEntry]
+  'toggle-global-tag': [tag: string]; 'clear-tags': []
   'export-collections': []; 'open-platform-manager': []
 }>()
 
@@ -128,7 +127,7 @@ onMounted(() => { fadeObserver = new ResizeObserver(updateScrollFade); if (bodyR
 onBeforeUnmount(() => fadeObserver?.disconnect())
 </script>
 <template>
-  <aside class="sidebar" :aria-label="`${panelTitle}次级导航`">
+  <aside v-if="activeSection !== 'extensions'" class="sidebar" :aria-label="`${panelTitle}次级导航`">
     <div class="panel-head">
       <span class="panel-title">{{ panelTitle }}</span>
       <div class="panel-head-actions">
@@ -211,15 +210,8 @@ onBeforeUnmount(() => fadeObserver?.disconnect())
           </button>
         </nav>
       </template>
-      <template v-else-if="activeSection === 'extensions'">
-        <div class="section-body">
-          <div v-if="!pluginPages?.length" class="section-empty">暂无扩展页面</div>
-          <button v-for="entry in pluginPages" :key="entry.key" type="button" class="nav-row" :class="{ 'is-active': activePluginKey === entry.key }" :title="`${entry.pluginName} · ${entry.title}`" @click="emit('open-plugin-page', entry)">
-            <IconSvg name="note" :size="16" /><span class="row-label">{{ entry.title }}</span>
-          </button>
-        </div>
-      </template>
     </div>
+    <slot />
   </aside>
 </template>
 <style scoped>

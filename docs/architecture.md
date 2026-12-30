@@ -26,7 +26,7 @@ flowchart TD
 | 模块 | 职责（一句话） | 入口文件/目录 | 备注（坑/边界） |
 |---|---|---|---|
 | `NotchUI` | 管顶部刘海定位、无刘海药丸、悬停展开/收起与拖放接入 | `internal/ui/notch.go`、`notch_state.go`、`notch_darwin.go` | `mygo` `Panel` + `Frameless` + `Transparent`；非刘海屏收起宿主窗缩至 `84×18 pt`（`PillWidth+24`）防压状态栏图标；收起态仅覆盖药丸热区消除透明死区；暖炭黑 `#292923` 外壳 + `ui.Path` Metal 绘制顶部耳翼 |
-| `VueShell` | 唯一默认三栏 Island 主窗与五分区设置抽屉：Pond 设计体系、四视图虚拟画廊（含 BlurHash/防闪/主色筛选）、分诊叠堆、收藏夹帖子流、文档与日记工作台、检查器（AI 动作与相似素材）、插件槽托管与受信迷你浮窗 | `frontend/src/`、`internal/ui/vue_window.go` | Content 型主窗并排承载受信 Vue WebView 与复用 `Untrusted: true` 插件槽（禁 `iframe`）；`frontend/package.json` 生产依赖锁定仅 `vue`，静态产物 `go:embed` 随单二进制打包；经 `assetry:changed` / `assetry:notice` / `assetry:pace-changed` 等事件与原生刘海联动 |
+| `VueShell` | 独立栏、可调抽屉、工作区、检查器组成的主窗与五分区设置抽屉：Pond 设计体系、四视图虚拟画廊（含 BlurHash/防闪/主色筛选）、分诊叠堆、收藏夹帖子流、文档与日记工作台、检查器（AI 动作与相似素材）、插件槽托管与受信迷你浮窗 | `frontend/src/`、`internal/ui/vue_window.go` | Content 型主窗并排承载受信 Vue WebView 与复用 `Untrusted: true` 插件槽（禁 `iframe`）；主包使用 `vue`，三个预览依赖按格式分包，静态产物 `go:embed` 随单二进制打包；经 `assetry:changed` / `assetry:notice` / `assetry:pace-changed` 等事件与原生刘海联动 |
 | `StorageCore` | Hub 多挂载打开/迁移、工作台文件原语、O(1) 内存索引与无锁 `MediaSnapshot`/`EmbeddingIndexSnapshot`、OCR/缩略图/视觉/嵌入/AI 摘要队列调度、分诊重温与异步收容提交 | `internal/core/` + 11 个领域子包 | 唯一写库入口；子包单向依赖受 `verify.sh` R1–R7 及 `pace` 守卫强制约束，`CGO_ENABLED=0` |
 | `StorageCore/identity` & `schema` | Crockford Base32 ULID、`assetry://` URI、SQLite V1–V6 迁移、不可轮转 pre-migration 副本、FTS5 分词与只读列探测 | `internal/core/identity/`、`internal/core/schema/` | V1–V5 历史 DDL 与字面量版本号冻结；V6 增量建 `item_visual`/`item_triage`/`item_embeddings` 三张派生表并保留独立 `pre-v6` 备份，不宽化 `items` 主表 |
 | `StorageCore/ingest` | 本地/粘贴/外部图片三段式异步准备、库级取消与进程级卡死写盘上限（`stuckLimit=4`） | `internal/core/ingest/`、`internal/core/ingest_commit.go` | 只碰文件系统与 `model`/`libfs`，禁止依赖 `sqlite` 或 `schema`；取消或被拒时零分配 `uid` |
@@ -634,3 +634,13 @@ flowchart LR
   - `DefaultTierForScannedFile` / `DefaultTierForAuthoredFile` 恒返回 `source`；`UpdateMountDefaultTier` 不再批量升格已有条目；收藏转存副本默认落为 `source`；仅经 `CurateAsset` 写入 V1 快照成功后才登上资产树；
   - `assetry-media://snapshot/<sha>` 按 64 位小写 hex 严格校验并返回 `Cache-Control: private, max-age=31536000, immutable` 只读流，拒绝符号链接与库外路径；
   - 正式主页由 `AssetTreeHome.vue` 承接（复用 `AssetTreeCanvas.vue` 纯粒子绘制与增量绕行算法，无精选时展示空态引导、无演示数据），检查器内按需挂载 `AssetVersionStrip.vue` 横向版本胶片。
+
+## 十八、028 独立栏与本地预览（2026-12-30）
+
+- 主窗与受信 WebView 共用透明背景。独立栏和工作区在同一窗口内排版，原生窗控随工作区右移。栏宽 44px，透明间隙 6px，原生命中检测同步。主窗可见时沿用挂线定时器检测两块透明间隔，按下鼠标时不切换命中。关闭挂线仍保留主窗检测。主窗图标取自 Assetry 的 AppIcon.icns（128px）。
+- 独立栏取宿主已启用的页面贡献。扩展入口在悬停与点击固定间切换，固定状态仅在再次点击或无可用页面时解除。清单图标经过相对路径校验和 SVG 清洗后以内联数据传输。导航历史包含页面身份。主区仍由原生隔离 WebView 承载，离开后保留内置日记与便签页，禁用、换库或退出释放。第三方页面保留定时回收。
+- 画廊与收藏流按可见条目标识过渡，退出层移除播放器、网页及画布。资产库沿用四视图，未设偏好时默认等高。检查器接管播放，Markdown 编辑使用文件快照校验。平台收藏只有封面与链接时仍需打开原帖。
+- `assetry-media://item` 使用库内标识和既有挂载校验。照片请求加 `preview=photo`，可带候选 `motion` 标识。同一挂载、同一相对路径去后缀匹配的 MOV 仅是候选，排除丢失及收藏绑定项。辅助进程比对静态图和 MOV 的 Apple 内容标识，匹配才播放。ImageIO 输出最长边 2048px 的 JPEG 和可用拍摄信息。最多并发两个请求，超时 12 秒。无数据库迁移。
+- `preview=blend` 仅接受已校验的 .blend 原件。通过 macOS 沙盒启动本机 /Applications/Blender.app，禁自动执行脚本和 IP 联网，写入限私有临时目录与空设备。单并发导出当前可见模型到 GLB 并检查头部与长度，完成后清理。卡面与检查器按带版本的地址复用转换，最后一个视图退出 350ms 后释放。
+- PPTX 的应用内快速预览使用本地对话框，检查器和放大窗口共享当前文件版本的页码。按演示文稿关系表确定顺序，解析主题、布局和组合坐标，按页创建绘图层并整体等比缩放，换页释放图片地址。仅使用现有前端依赖。
+- Vite 校验入口的静态依赖图。模型按格式导入 three 与加载器，PDF 使用本地 PDF.js 和工作线程，压缩文档按需加载 fflate。模型只解析内嵌资源，文档仅读取内容，表格不执行公式。大小、适用范围和实测记录见 [028 规格](specs/028-independent-rail-and-live-preview.md)。

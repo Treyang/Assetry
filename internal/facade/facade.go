@@ -55,6 +55,7 @@ type (
 		GetMountPluginView         func(string) (string, error)
 		SetPluginSlot              func(PluginSlotRequest) error
 		SetOverlayToasts           func([]OverlayToastDTO) error
+		SetOverlayTooltip          func(OverlayTooltipDTO) error
 	}
 	CaptureHooks struct {
 		GetCaptureStatus, RestoreScreencaptureNow func() (CaptureStatusDTO, error)
@@ -628,6 +629,9 @@ func (s *Service) SetPluginSlot(ctx context.Context, req PluginSlotRequest) erro
 }
 func (s *Service) SetOverlayToasts(ctx context.Context, toasts []OverlayToastDTO) error {
 	return optHook(s, ctx, s.plugins.SetOverlayToasts != nil, func() error { return s.plugins.SetOverlayToasts(toasts) })
+}
+func (s *Service) SetOverlayTooltip(ctx context.Context, tip OverlayTooltipDTO) error {
+	return optHook(s, ctx, s.plugins.SetOverlayTooltip != nil, func() error { return s.plugins.SetOverlayTooltip(tip) })
 }
 func (s *Service) GetCaptureStatus(ctx context.Context) (CaptureStatusDTO, error) {
 	return getHookValErr(s, ctx, s.capture.GetCaptureStatus)

@@ -248,17 +248,30 @@ func (h *Handler) serveStatic(w http.ResponseWriter, r *http.Request, pluginID s
 	if !ok {
 		return &httpErr{http.StatusNotFound, CodeNotFound, "资源类型不在白名单内"}
 	}
-	if pluginID == BuiltinQuickNoteID || pluginID == BuiltinDiaryID {
-		builtinBase := pick(pluginID == BuiltinDiaryID, "builtin/diary/", "builtin/quicknote/")
+	if rel == "pond.js" || (strings.HasPrefix(rel, "src/") && h.PondFS != nil) {
 		var assets fs.FS = builtinFS
-		target := builtinBase + rel
-		if rel == "pond.js" {
-			target = "builtin/pond.js"
-		} else if strings.HasPrefix(rel, "src/") && h.PondFS != nil {
+		target := "builtin/pond.js"
+		if rel != "pond.js" {
 			assets, target = h.PondFS, rel
 		}
 		info, err := fs.Stat(assets, target)
 		data, err2 := fs.ReadFile(assets, target)
+		if err != nil || info.IsDir() || err2 != nil {
+			return errResNotFound
+		}
+		w.Header().Set("Content-Type", mime)
+		w.Header().Set("Cache-Control", "private, max-age=60")
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(data)
+		}
+		return nil
+	}
+	if pluginID == BuiltinQuickNoteID || pluginID == BuiltinDiaryID {
+		builtinBase := pick(pluginID == BuiltinDiaryID, "builtin/diary/", "builtin/quicknote/")
+		target := builtinBase + rel
+		info, err := fs.Stat(builtinFS, target)
+		data, err2 := fs.ReadFile(builtinFS, target)
 		if err != nil || info.IsDir() || err2 != nil {
 			return errResNotFound
 		}

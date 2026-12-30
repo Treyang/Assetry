@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, watch } from 'vue'
 import { assetryClient, EMPTY_BOOTSTRAP, EMPTY_PREFERENCES, isDesktopConnected } from './api/client'
 import AssetTreeHome from './components/AssetTreeHome.vue'
 import BatchBar from './components/BatchBar.vue'
 import CollectionsFeed from './components/CollectionsFeed.vue'
 import ContextMenu from './components/ContextMenu.vue'
+import DocumentPreview from './components/DocumentPreview.vue'
+import { extension, previewFamily } from './utils/preview'
 import DocsWorkbench from './components/DocsWorkbench.vue'
 import GalleryView from './components/GalleryView.vue'
 import IconSvg from './components/IconSvg.vue'
 import IconTooltipHost from './components/IconTooltipHost.vue'
+import { useNativeDialog } from './utils/dialog'
+import type { TextFileDTO } from './types/ipc'
 import InspectorPanel from './components/InspectorPanel.vue'
 import PrimaryRail, { type RailSection } from './components/PrimaryRail.vue'
 import RediscoverStrip from './components/RediscoverStrip.vue'
@@ -48,7 +52,7 @@ const deleteConfirm = ref<PendingDeleteConfirm | null>(null), ctxMenu = reactive
 const plugins = shallowRef<PluginInfoDTO[]>([]), activePluginPage = ref<OpenPluginPageEvent | null>(null), mountViewKey = ref('')
 const mountViewBindings = reactive<Record<string, string>>({}), pluginHeightsByPlugin = reactive<Record<string, number>>({})
 const viewOptionsOpen = ref(false), kindMenuOpen = ref(false), inspectorPluginSectionOpen = ref(false), isEditingKeyFocus = ref(false), treeRefreshKey = ref(0)
-const { sidebarOpen, sidebarWidth, inspectorWidth, layoutFrozen, edgeDragging, stageDirection, gridView, gridDensity, showCardTitles, toastStack, freezeLayoutForTransition, onPaneTransitionEnd, toggleSidebar, startEdgeDrag, dismissToast, showToast, syncLayoutFromPreferences, disposeLayoutTimers } = useLayoutState({ initialPrefs: preferences.value })
+const { sidebarOpen, sidebarWidth, inspectorWidth, layoutFrozen, edgeDragging, stageDirection, gridView, gridDensity, toastStack, freezeLayoutForTransition, onPaneTransitionEnd, toggleSidebar, startEdgeDrag, dismissToast, showToast, syncLayoutFromPreferences, disposeLayoutTimers } = useLayoutState({ initialPrefs: preferences.value })
 const handleError = (e: unknown, fallback = '操作失败') => showToast(e instanceof Error && e.message ? e.message : fallback)
 const activeScrollView = () => viewMode.value === 'gallery' ? galleryRef.value : viewMode.value === 'collections' ? feedRef.value : null
 const captureAnchor = () => { const a = activeScrollView()?.getTopAnchor() ?? null; return a ? { anchorUid: a.id, offsetInViewport: -a.deltaY } : null }
@@ -60,7 +64,7 @@ const { activeScope, activeMountUid, activeSubPath, activePlatform, assetsOnly, 
 const currentNavSnapshot = (): NavHistoryEntry => ({
   rail: activeRail.value, scope: activeScope.value, mountUid: activeMountUid.value, subPath: activeSubPath.value,
   platform: activePlatform.value, scopePinned: scopePinned.value, assetsOnly: assetsOnly.value,
-  homeMode: homeMode.value,
+  homeMode: homeMode.value, sidebarOpen: sidebarOpen.value,
   settingsOpen: settingsOpen.value, settingsSection: settingsSection.value,
   pluginPage: activePluginPage.value ? { ...activePluginPage.value } : null,
 })
@@ -72,8 +76,10 @@ function applyNavSnapshot(entry: NavHistoryEntry) {
   try {
     activeRail.value = entry.rail === 'collections' || entry.rail === 'extensions' ? entry.rail : 'library'
     homeMode.value = Boolean(entry.homeMode); settingsOpen.value = entry.settingsOpen; settingsSection.value = entry.settingsSection
-    if (entry.homeMode) sidebarOpen.value = false
-    activePluginPage.value = entry.pluginPage ? { ...entry.pluginPage } : null
+    const page = entry.pluginPage
+    activePluginPage.value = page && sidebarPluginEntries.value.some(p => p.pluginId === page.pluginId && p.pageId === page.pageId) ? page : null
+    if (!activePluginPage.value && activeRail.value === 'extensions') activeRail.value = entry.scope === 'collections' ? 'collections' : 'library'
+    sidebarOpen.value = !entry.homeMode && !activePluginPage.value && (entry.sidebarOpen ?? true)
     activeScope.value = entry.scope; activeMountUid.value = entry.mountUid; activeSubPath.value = entry.subPath
     activePlatform.value = entry.platform; scopePinned.value = entry.scopePinned; assetsOnly.value = entry.assetsOnly
     void syncMountViewBinding(); void searchNow()
@@ -84,6 +90,7 @@ const navForward = () => { const next = navHistory.forward(); if (next) { stageD
 const handleSidebarToggle = () => {
   if (settingsOpen.value) closeSettings()
   else if (homeMode.value) { homeMode.value = false; sidebarOpen.value = true; recordNavHistory() }
+  else if (activePluginPage.value) navBack()
   else toggleSidebar()
 }
 const closeSettings = () => { if (!settingsOpen.value) return; const prev = navHistory.back(); if (prev && !prev.settingsOpen) { stageDirection.value = 'back'; applyNavSnapshot(prev) } else { settingsOpen.value = false; recordNavHistory() } }
@@ -106,7 +113,7 @@ const { refreshScheduler, localWrite, subscribe: subscribeDesktopEvents, dispose
     invalidateSearch(); void Promise.all([refreshBootstrap(), searchNow(true, 'refresh'), refreshBridge(), refreshPlugins()])
   },
   onOpenSettings: (sec) => openSettings(sec), onSelectItem: (id) => void jumpToItem(id), onNotice: (msg) => showToast(msg, { durationMs: 4800 }),
-  onOpenPluginPage: (e) => openPluginPage(e), onPluginPageClose: (e) => { if (activePluginPage.value?.pluginId === e.pluginId) activePluginPage.value = null },
+  onOpenPluginPage: (e) => openPluginPage(e), onPluginPageClose: (e) => { if (activePluginPage.value?.pluginId === e.pluginId) navBack() },
   onPluginPageResize: (e) => { pluginHeightsByPlugin[e.pluginId] = e.height },
   onLineFilter: (e) => { selectScope('all'); if (e.filter === 'pins') showToast('已置顶条目显示在顶部小窗，文件在「全部」中') },
   onPaceChanged: (e) => { document.documentElement.dataset.motionPaused = e.motionPaused ? 'true' : 'false' },
@@ -155,7 +162,50 @@ const galleryStageVisible = computed(() => !settingsOpen.value && !(homeMode.val
 const pluginStageActive = computed(() => Boolean(activeMountView.value || activePluginPage.value))
 const inspectorPluginSections = computed(() => matchInspectorSections(plugins.value, activeDetail.value))
 const inspectorResizeHeights = computed(() => Object.fromEntries(inspectorPluginSections.value.flatMap((s) => pluginHeightsByPlugin[s.pluginId] ? [[s.key, pluginHeightsByPlugin[s.pluginId]]] : [])))
-const pluginSlotSuppressed = computed(() => settingsOpen.value || addMountOpen.value || createNoteOpen.value || platformManagerOpen.value || Boolean(deleteConfirm.value) || ctxMenu.open || viewOptionsOpen.value || kindMenuOpen.value)
+const ModelPreview = defineAsyncComponent(() => import('./components/ModelPreview.vue'))
+const quickView = shallowRef<ItemSummaryDTO>()
+// 详情已装载时把同一画布移入大页，复用相机、材质与 GPU 资源。
+const modelStage = reactive({ inspector: '', enlarged: computed(() => quickView.value?.mediaUrl || '') })
+provide('modelStage',modelStage)
+const previewBody = computed(() => {
+  const item = quickView.value, detail = activeDetail.value
+  if (!item || item.mediaUrl) return ''
+  return (detail?.id === item.id && (detail.postText || detail.note)) || item.previewText || item.sourceUrl || item.title
+})
+provide('slidePosition', reactive({url:'', index:0}))
+const slideView = ref<InstanceType<typeof DocumentPreview>>()
+const { dialogRef: previewDialog } = useNativeDialog(() => !!quickView.value)
+function previewKey(e: KeyboardEvent) {
+  if (e.target instanceof HTMLInputElement) return
+  if (['ArrowRight','ArrowDown','PageDown','ArrowLeft','ArrowUp','PageUp'].includes(e.key)) {
+    e.preventDefault()
+    slideView.value?.turn(['ArrowRight','ArrowDown','PageDown'].includes(e.key) ? 1 : -1)
+  } else if (e.key === ' ' && !(e.target instanceof HTMLButtonElement)) {
+    e.preventDefault()
+    quickView.value = undefined
+  }
+}
+const editingFile = ref<TextFileDTO>()
+const draft = ref(''), savingFile = ref(false), saveError = ref('')
+const { dialogRef: fileDialog } = useNativeDialog(() => !!editingFile.value)
+function editFile(file: TextFileDTO) {
+  if (editingFile.value) return
+  editingFile.value = file
+  draft.value = file.content
+  saveError.value = ''
+}
+async function saveFile() {
+  if (savingFile.value || !editingFile.value) return
+  const {itemId, size, mtimeNs, sha256} = editingFile.value
+  savingFile.value = true
+  try {
+    await assetryClient.saveTextFile({itemId,content:draft.value,expected:{size,mtimeNs,sha256}})
+    editingFile.value = undefined
+    await refreshAll(false)
+  } catch (err) { saveError.value = String(err) }
+  finally { savingFile.value = false }
+}
+const pluginSlotSuppressed = computed(() => !!quickView.value || !!editingFile.value || settingsOpen.value || addMountOpen.value || createNoteOpen.value || platformManagerOpen.value || Boolean(deleteConfirm.value) || ctxMenu.open || viewOptionsOpen.value || kindMenuOpen.value)
 const hasActivePluginSlot = computed(() => !pluginSlotSuppressed.value && (pluginStageActive.value || (showInspector.value && inspectorPluginSectionOpen.value && inspectorPluginSections.value.length > 0)))
 let lastOverlayToastSent = false
 watch([toastStack, hasActivePluginSlot], ([stack, active]) => {
@@ -224,11 +274,15 @@ function loadDetail(id: string, immediate = false) {
 }
 async function refreshAll(silent = true) { treeRefreshKey.value++; invalidateSearch(); await Promise.all([refreshBootstrap(), searchNow(silent, 'refresh')]); if (selectedIds.value.size === 1 && primarySelectedId.value && needsDetail()) loadDetail(primarySelectedId.value, true) }
 const refreshBridge = async () => { if (connected.value) try { bridge.value = await assetryClient.getBridgeStatus() } catch {} }
-const refreshPlugins = async () => { if (connected.value) try { plugins.value = await assetryClient.listPlugins() } catch {} }
+const refreshPlugins = async () => { if (connected.value) try { plugins.value = await assetryClient.listPlugins() } catch (e) { handleError(e,'读取扩展列表失败') } }
 const refreshCorrupt = async () => { if (connected.value) try { corrupt.value = await assetryClient.getCorruptState() } catch (e) { handleError(e, '读取恢复状态失败') } }
+watch(sidebarPluginEntries, pages => {
+  if (activePluginPage.value && !pages.some(p => p.key === activePluginKey.value)) navBack()
+})
 const openPluginPage = (e: OpenPluginPageEvent) => {
   const entry = sidebarPluginEntries.value.find((i) => i.pluginId === e.pluginId && i.pageId === e.pageId)
-  activePluginPage.value = { pluginId: e.pluginId, pageId: e.pageId, page: entry?.page || e.page }
+  if (!entry) return
+  activePluginPage.value = { pluginId: e.pluginId, pageId: e.pageId, page: entry.page }
   stageDirection.value = 'forward'
   selectRailSection('extensions')
 }
@@ -250,7 +304,8 @@ function applyRoute(next: { scope: ScopeType; mountUid?: string; subPath?: strin
   recordNavHistory(); void syncMountViewBinding(); void searchNow()
 }
 function selectRailSection(section: RailSection) {
-  homeMode.value = false; settingsOpen.value = false; activeRail.value = section; sidebarOpen.value = true
+  homeMode.value = false; settingsOpen.value = false; activeRail.value = section; sidebarOpen.value = section !== 'extensions'
+  if (section !== 'extensions') activePluginPage.value = null
   if (section === 'collections') { stageDirection.value = 'forward'; selectScope('collections') }
   else if (section === 'library' && (activeScope.value === 'collections' || activeScope.value === 'assets')) { stageDirection.value = 'forward'; selectScope('all') }
   else recordNavHistory()
@@ -264,7 +319,6 @@ watch([kindGroup, activePlatform, sortBy, selectedColors], () => { invalidateSea
 watch([sidebarOpen, inspectorEnabled, showInspector], ([nl, , nr], [pl, , pr]) => { if (nl !== pl || nr !== pr) freezeLayoutForTransition() })
 watch(gridView, (n) => { if (connected.value) persistViewPreferences({ gridView: n }) })
 watch(gridDensity, (n) => { if (connected.value) persistViewPreferences({ gridDensity: n }) })
-watch(showCardTitles, (n) => { if (connected.value) persistViewPreferences({ showCardTitles: n }) })
 async function expandMount(uid: string) {
   if (treeLoading[uid]) return
   treeLoading[uid] = true
@@ -294,7 +348,16 @@ function selectItem(id: string, e: MouseEvent | KeyboardEvent) {
 }
 const navigateItem = (id: string) => { if (!id) return; if (!groupById.value.has(id)) { void jumpToItem(id); return } applySelection(new Set([id]), id) }
 const clearSelection = () => { detailLoader.cancel(); selectedIds.value = new Set(); primarySelectedId.value = null; lastAnchorId.value = null; activeDetail.value = null }
-const openItem = async (p: { itemId: string; action: OpenAction }) => { try { await assetryClient.openItem(p) } catch (e) { handleError(e, '打开条目失败') } }
+const openItem = async (p: { itemId: string; action: OpenAction }) => {
+  if (p.action === 'quicklook') {
+    const item = activeDetail.value?.members.find(m => m.id === p.itemId) ?? groupById.value.get(p.itemId)?.cover
+    if (item && !item.missing && (!item.mediaUrl || previewFamily(item.ext) === 'model' || extension(item.ext) === 'pptx')) {
+      quickView.value = item
+      return
+    }
+  }
+  try { await assetryClient.openItem(p) } catch (e) { handleError(e, '打开条目失败') }
+}
 const copyRef = async (p: { itemId: string; kind: CopyRefKind }) => { try { const r = await assetryClient.copyRef(p); if (!isDesktopConnected() && r.text && !await copyToClipboard(r.text)) throw new Error('剪贴板写入失败'); return true } catch (e) { handleError(e, '复制引用失败'); return false } }
 async function runAction<T>(fn: () => Promise<T>, msg: (r: T) => string, fallback: string, refresh = true) {
   try { const r = await localWrite(fn); const text = msg(r); if (text) showToast(text); if (refresh) await refreshAll(); return r } catch (e) { handleError(e, fallback); return undefined }
@@ -376,6 +439,7 @@ function globalKeydown(e: KeyboardEvent) {
   if (mod && e.key === ',') { e.preventDefault(); openSettings(); return }
   if (mod && e.key === '[') { e.preventDefault(); navBack(); return }
   if (mod && e.key === ']') { e.preventDefault(); navForward(); return }
+  if (pluginStageActive.value && !settingsOpen.value) return
   if (mod && k === 'f') { e.preventDefault(); if (!settingsOpen.value) toolbarRef.value?.focusSearch(); return }
   if (e.key === 'Escape') { if (ctxMenu.open) ctxMenu.open = false; else if (settingsOpen.value && !document.querySelector('dialog[open]') && !isEditingKeyFocus.value) closeSettings(); else if (!hasOpenModal() && isEditingKeyFocus.value) (document.activeElement as HTMLElement)?.blur(); else if (!hasOpenModal() && !settingsOpen.value) clearSelection(); return }
   if (hasOpenModal() || settingsOpen.value || isEditingKeyFocus.value || e.isComposing || e.keyCode === 229) return
@@ -401,18 +465,33 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
 <template>
   <MiniPopoverView v-if="isMini" :entry="miniEntry" />
   <div v-else class="app-shell" :data-left-open="sidebarOpen || undefined" :data-right-open="showInspector || undefined" :data-edge-dragging="edgeDragging || undefined" :style="{ '--window-left-track': `${sidebarWidth}px`, '--window-right-track': `${inspectorWidth}px` }">
-    <TopToolbar ref="toolbarRef" :query="query" :kind-group="kindGroup" :inspector-open="showInspector" :mount-views="currentMountViews" :active-mount-view-key="effectiveMountViewKey" :sidebar-open="sidebarOpen" :grid-view="gridView" :grid-density="gridDensity" :show-card-titles="showCardTitles" :sort-by="sortBy" :selected-colors="selectedColors" :semantic-enabled="semanticEnabled" :can-nav-back="navHistory.canBack.value" :can-nav-forward="navHistory.canForward.value" :settings-open="settingsOpen" :show-view-options="galleryStageVisible" @update:query="query = $event" @update:kind-group="kindGroup = $event" @update:semantic-enabled="semanticEnabled = $event" @search-submit="submitHybridSearch" @toggle-inspector="toggleInspector" @set-mount-view="setMountView" @toggle-sidebar="handleSidebarToggle" @nav-back="navBack" @nav-forward="navForward" @update:grid-view="gridView = $event" @update:grid-density="gridDensity = $event" @update:show-card-titles="showCardTitles = $event" @update:sort-by="sortBy = $event" @toggle-color="toggleColor" @view-options-open="viewOptionsOpen = $event" @kind-menu-open="kindMenuOpen = $event" />
-    <PrimaryRail class="shell-rail" :active-section="activeRail" :home-active="homeMode && !isCrossLibrarySearch" :settings-open="settingsOpen" :has-plugins="sidebarPluginEntries.length > 0" :loading="loading" :has-notice-dot="!connected || Boolean(bridge.pendingPair) || Boolean(captureConflict && !captureConflictDismissed)" @select-section="selectRailSection" @go-home="goHomeFromRail" @refresh="refreshAll(false)" @open-settings="openSettings()" />
+    <TopToolbar ref="toolbarRef" :query="query" :kind-group="kindGroup" :inspector-open="showInspector" :mount-views="currentMountViews" :active-mount-view-key="effectiveMountViewKey" :sidebar-open="sidebarOpen" :grid-view="gridView" :grid-density="gridDensity" :sort-by="sortBy" :selected-colors="selectedColors" :semantic-enabled="semanticEnabled" :can-nav-back="navHistory.canBack.value" :can-nav-forward="navHistory.canForward.value" :settings-open="settingsOpen" :show-view-options="galleryStageVisible" @update:query="query = $event" @update:kind-group="kindGroup = $event" @update:semantic-enabled="semanticEnabled = $event" @search-submit="submitHybridSearch" @toggle-inspector="toggleInspector" @set-mount-view="setMountView" @toggle-sidebar="handleSidebarToggle" @nav-back="navBack" @nav-forward="navForward" @update:grid-view="gridView = $event" @update:grid-density="gridDensity = $event" @update:sort-by="sortBy = $event" @toggle-color="toggleColor" @view-options-open="viewOptionsOpen = $event" @kind-menu-open="kindMenuOpen = $event" />
+    <dialog id="asset-quick-view" ref="previewDialog" class="preview-dialog" aria-label="快速查看" tabindex="-1" @close="quickView=undefined" @keydown.stop="previewKey">
+      <button class="icon-btn" aria-label="关闭预览" data-tooltip="关闭" @click="quickView=undefined"><IconSvg name="close" :size="16" /></button>
+      <template v-if="quickView">
+        <article v-if="!quickView.mediaUrl" class="preview-body">{{ previewBody }}</article>
+        <template v-else-if="previewFamily(quickView.ext)==='model'">
+          <ModelPreview v-if="modelStage.inspector!==quickView.mediaUrl" :key="quickView.mediaUrl" :item="quickView" />
+        </template>
+        <DocumentPreview v-else ref="slideView" :key="quickView.mediaUrl" :item="quickView" enlarged />
+      </template>
+    </dialog>
+    <dialog ref="fileDialog" class="assetry-dialog file-editor" aria-label="编辑 Markdown" @cancel.prevent @keydown.stop>
+      <textarea v-model="draft" autofocus aria-label="编辑正文" :readonly="savingFile" @keydown.meta.enter.prevent="saveFile" />
+      <output v-if="saveError">{{ saveError }}</output>
+      <footer><button class="btn" :disabled="savingFile" @click="editingFile=undefined">{{ editingFile?.content===draft ? '取消' : '放弃修改' }}</button><button class="btn btn-primary" :disabled="savingFile" @click="saveFile">保存</button></footer>
+    </dialog>
+    <PrimaryRail class="shell-rail" :active-section="activeRail" :home-active="homeMode && !isCrossLibrarySearch" :settings-open="settingsOpen" :pages="sidebarPluginEntries" :active-plugin-key="activePluginKey" @open-plugin-page="openPluginPage" :loading="loading" :has-notice-dot="!connected || Boolean(bridge.pendingPair) || Boolean(captureConflict && !captureConflictDismissed)" @select-section="selectRailSection" @go-home="goHomeFromRail" @refresh="refreshAll(false)" @open-settings="openSettings()" />
     <div class="island-panes" :class="{ 'is-settings': settingsOpen, 'is-home': homeMode && !settingsOpen && !isCrossLibrarySearch }" @transitionend="onPaneTransitionEnd">
       <SettingsModal v-if="settingsOpen" :open="settingsOpen" :initial-section="settingsSection" :mounts="bootstrap.mounts" :hub-data-dir="bootstrap.hubDataDir" :library-read-only="bootstrap.isReadOnly" :groups="groups" @close="closeSettings" @toast="showToast($event)" @changed="refreshAll()" @preferences-saved="preferencesSaved" />
       <template v-else-if="homeMode && !isCrossLibrarySearch">
         <div v-if="bridge.pendingPair" class="status-banner pairing-banner home-pairing-banner" role="alert"><IconSvg name="link" /><span><strong>{{ bridge.pendingPair.extensionName || '浏览器扩展' }}</strong> 请求连接 assetry<small>{{ bridge.pendingPair.origin || bridge.pendingPair.extensionId }}</small></span><button type="button" class="btn btn-primary" @click="resolvePairing(true)">允许配对</button><button type="button" class="btn btn-subtle" @click="resolvePairing(false)">拒绝</button></div>
         <AssetTreeHome class="home-tree-stage" :refresh-key="treeRefreshKey" :selected-item-id="primarySelectedId" :library-read-only="bootstrap.isReadOnly" @select-asset="selectTreeAsset" @open-asset="openItem({ itemId: $event, action: 'default' })" @show-all="selectScopeDirectional('all')" @toast="showToast($event)" />
         <div v-if="showInspector" class="edge-handle" data-edge="right" role="separator" aria-label="拖动调整检查器宽度" aria-orientation="vertical" tabindex="0" @pointerdown="startEdgeDrag('right', $event)" @keydown.arrow-left="inspectorWidth = Math.min(560, inspectorWidth + 8)" @keydown.arrow-right="inspectorWidth = Math.max(180, inspectorWidth - 8)" />
-        <InspectorPanel v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" :plugin-sections="inspectorPluginSections" :suppressed="pluginSlotSuppressed" :plugin-resize-heights="inspectorResizeHeights" class="pane-right" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-item="jumpToItem" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" @plugin-section-open="inspectorPluginSectionOpen = $event" />
+        <InspectorPanel v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" :plugin-sections="inspectorPluginSections" :suppressed="pluginSlotSuppressed" :plugin-resize-heights="inspectorResizeHeights" class="pane-right" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @move="moveToMount([activeDetail.id], $event)" @edit="editFile" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-item="jumpToItem" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" @plugin-section-open="inspectorPluginSectionOpen = $event" />
       </template>
       <template v-else>
-      <aside v-if="sidebarOpen" class="pane-left"><SidebarNav :active-section="activeRail" :counts="bootstrap.counts" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :platforms="preferences.collectionPlatforms" :active-scope="activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-platform="activePlatform" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :library-read-only="bootstrap.isReadOnly" :plugin-pages="sidebarPluginEntries" :active-plugin-key="activePluginKey" @select-scope="selectScopeDirectional" @select-platform="selectPlatformFromSidebar" @select-mount="selectMountDirectional" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @toggle-global-tag="(tag) => { scopePinned = false; if (activeScope === 'untagged') activeScope = 'all'; toggleTag(tag) }" @clear-tags="selectedTags = []; if (activeScope === 'untagged') selectScope('all'); else searchNow()" @open-plugin-page="openPluginPage" @export-collections="exportCollections" @open-platform-manager="platformManagerOpen = true" /></aside>
+      <aside v-if="sidebarOpen" class="pane-left"><SidebarNav :active-section="activeRail" :counts="bootstrap.counts" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :platforms="preferences.collectionPlatforms" :active-scope="activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-platform="activePlatform" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :library-read-only="bootstrap.isReadOnly" @select-scope="selectScopeDirectional" @select-platform="selectPlatformFromSidebar" @select-mount="selectMountDirectional" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @toggle-global-tag="(tag) => { scopePinned = false; if (activeScope === 'untagged') activeScope = 'all'; toggleTag(tag) }" @clear-tags="selectedTags = []; if (activeScope === 'untagged') selectScope('all'); else searchNow()" @export-collections="exportCollections" @open-platform-manager="platformManagerOpen = true" ><RediscoverStrip :visible="showRediscover" :refresh-key="revision" @select="jumpToItem($event)" @toast="showToast($event)" /></SidebarNav></aside>
       <div v-if="sidebarOpen" class="edge-handle edge-handle-left" data-edge="left" role="separator" aria-label="拖动调整侧栏宽度" aria-orientation="vertical" :aria-valuenow="sidebarWidth" :aria-valuemin="180" :aria-valuemax="360" tabindex="0" @pointerdown="startEdgeDrag('left', $event)" @dblclick="sidebarWidth = 260" @keydown.arrow-left="sidebarWidth = Math.max(180, sidebarWidth - 8)" @keydown.arrow-right="sidebarWidth = Math.min(360, sidebarWidth + 8)" />
     <main class="main-stage"><div v-if="!connected" class="status-banner is-warning"><IconSvg name="alert" /><span>未连接桌面端</span></div>
       <div v-if="captureConflict && !captureConflictDismissed" class="status-banner" role="alert"><IconSvg name="alert" /><span>{{ captureConflict.conflictMessage || '截屏接管遇到冲突，请到设置中处理' }}</span><button type="button" class="btn btn-primary" @click="openSettings('notch')">去处理</button><button type="button" class="btn btn-subtle" @click="captureConflictDismissed = true">关闭</button></div>
@@ -424,24 +503,30 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
       <AssetTreeHome v-else-if="activeScope === 'assets' && viewMode === 'gallery' && !isCrossLibrarySearch" :refresh-key="treeRefreshKey" :selected-item-id="primarySelectedId" :library-read-only="bootstrap.isReadOnly" @select-asset="selectTreeAsset" @open-asset="openItem({ itemId: $event, action: 'default' })" @show-all="selectScopeDirectional('all')" @toast="showToast($event)" />
       <DocsWorkbench v-else-if="viewMode === 'docs'" ref="docsRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :active-detail="activeDetail" :active-mount="activeMount" :loading="loading" :library-read-only="bootstrap.isReadOnly" :mounts="bootstrap.mounts" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @create-journal-today="openNote(true)" @open-create-note="openNote()" @toast="showToast($event)" @saved="refreshSearch" @navigate-item="navigateItem" @item-updated="itemUpdated" @derived-created="jumpToItem($event.uid)" />
       <CollectionsFeed v-else-if="viewMode === 'collections'" ref="feedRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :loading="loading" :loading-more="loadingMore" :library-read-only="bootstrap.isReadOnly" :layout-frozen="layoutFrozen" @select-item="selectItem" @open-item="openItem($event)" @context-menu="openContextMenu" @create-note="openNote()" @navigate-item="navigateItem" @near-bottom="loadMore" />
-      <div v-else class="gallery-stage"><RediscoverStrip :visible="showRediscover" :refresh-key="revision" @select="jumpToItem($event)" @toast="showToast($event)" /><GalleryView ref="galleryRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :loading="loading" :loading-more="loadingMore" :connected="connected" :has-active-filters="hasActiveFilters" :is-assets-home="activeScope === 'assets'" :total-library-count="bootstrap.counts.all" :grid-view="gridView" :grid-density="gridDensity" :show-card-titles="showCardTitles" :layout-frozen="layoutFrozen" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @clear-filters="clearFilters" @view-all="selectScope('all')" @open-create-note="openNote()" @navigate-item="navigateItem" @near-bottom="loadMore" @thumb-priority="reportThumbPriority" @scroll-activity="refreshScheduler.markScroll()" /></div>
+      <div v-else class="gallery-stage"><GalleryView ref="galleryRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :loading="loading" :loading-more="loadingMore" :connected="connected" :has-active-filters="hasActiveFilters" :is-assets-home="activeScope === 'assets'" :total-library-count="bootstrap.counts.all" :grid-view="gridView" :grid-density="gridDensity" :layout-frozen="layoutFrozen" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @clear-filters="clearFilters" @view-all="selectScope('all')" @open-create-note="openNote()" @navigate-item="navigateItem" @near-bottom="loadMore" @thumb-priority="reportThumbPriority" @scroll-activity="refreshScheduler.markScroll()" /></div>
       </div>
       <div v-if="showInspector" class="edge-handle" data-edge="right" role="separator" aria-label="拖动调整检查器宽度" aria-orientation="vertical" tabindex="0" @pointerdown="startEdgeDrag('right', $event)" @keydown.arrow-left="inspectorWidth = Math.min(560, inspectorWidth + 8)" @keydown.arrow-right="inspectorWidth = Math.max(180, inspectorWidth - 8)" />
     </main>
-    <InspectorPanel v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" :plugin-sections="inspectorPluginSections" :suppressed="pluginSlotSuppressed" :plugin-resize-heights="inspectorResizeHeights" class="pane-right" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-item="jumpToItem" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" @plugin-section-open="inspectorPluginSectionOpen = $event" />
+    <InspectorPanel v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" :plugin-sections="inspectorPluginSections" :suppressed="pluginSlotSuppressed" :plugin-resize-heights="inspectorResizeHeights" class="pane-right" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @move="moveToMount([activeDetail.id], $event)" @edit="editFile" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-item="jumpToItem" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" @plugin-section-open="inspectorPluginSectionOpen = $event" />
       </template>
     </div>
     <ContextMenu :open="ctxMenu.open" :x="ctxMenu.x" :y="ctxMenu.y" :item="ctxMenuItem" :mounts="bootstrap.mounts" :read-only="ctxMenuReadOnly" :library-read-only="bootstrap.isReadOnly" @close="ctxMenu.open = false" @open-item="openItem" @copy-ref="copyRef" @toggle-tier="setTier([$event.itemId], $event.tier)" @move-to-mount="moveToMount([$event.itemId], $event.targetMountUid)" @delete-item="deleteItems([$event])" @save-to-asset="saveToAsset" />
     <ModalDialogs :add-mount-open="addMountOpen" :create-note-open="createNoteOpen" :delete-confirm="deleteConfirm" :mounts="bootstrap.mounts" :default-mount-uid="defaultWritableMountUid" :library-read-only="bootstrap.isReadOnly" :initial-journal="noteJournalInitial" @close-add-mount="addMountOpen = false" @submit-create-workspace="createWorkspace" @submit-add-mount="addMount" @close-create-note="createNoteOpen = false" @submit-create-note="createNote" @close-delete-confirm="deleteConfirm = null" @confirm-delete="deleteItems($event, true)" @toast="showToast($event)" />
     <PlatformManagerModal :open="platformManagerOpen" :platforms="preferences.collectionPlatforms ?? []" :library-read-only="bootstrap.isReadOnly || !connected" @close="platformManagerOpen = false" @platforms-saved="onPlatformsSaved" @imported="refreshAll(false)" @toast="showToast($event)" />
     <div v-if="!hasActivePluginSlot" class="toast-stack" aria-live="polite"><TransitionGroup name="toast"><div v-for="entry in toastStack" :key="entry.id" class="toast-bar" role="status"><span>{{ entry.message }}</span><button v-if="entry.showUndo && bootstrap.canUndoDelete" type="button" class="toast-undo" @click="undoDelete(); dismissToast(entry.id)">撤回 ⌘Z</button><button type="button" class="toast-close" aria-label="关闭提示" data-tooltip="关闭提示" @click="dismissToast(entry.id)"><IconSvg name="close" :size="14" disable-motion /></button></div></TransitionGroup></div>
-    <IconTooltipHost />
+    <IconTooltipHost :overlay-active="hasActivePluginSlot" />
   </div>
 </template>
 <style scoped>
-.app-shell { --window-bar-height: 51px; --window-header-height: 40px; --window-rail-width: 44px; --window-edge-duration: var(--ds-duration-medium); --window-edge-easing: var(--ds-easing-decelerate); width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 0 12px 12px 0; display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: var(--window-rail-width) minmax(0, 1fr); background: var(--ds-background-secondary); overflow: hidden; }
-.shell-rail { grid-row: 2; grid-column: 1; min-width: 0; min-height: 0; }
-.island-panes { --window-left-width: 0px; --window-right-width: 0px; grid-row: 2; grid-column: 2; display: grid; grid-template-columns: var(--window-left-width) minmax(0, 1fr) var(--window-right-width); width: 100%; height: 100%; min-width: 0; min-height: 0; background: var(--ds-background-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: 14px; overflow: hidden; position: relative; transition: --window-left-width var(--window-edge-duration) var(--window-edge-easing), --window-right-width var(--window-edge-duration) var(--window-edge-easing); }
+.preview-dialog { width: 90vw; height: 88vh; padding: 0; border: 0; border-radius: var(--ds-radius-lg); background: var(--ds-background-primary); }
+.preview-dialog :deep(.model) { height: 100%; }
+.preview-body { height: 100%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 48px; line-height: 1.65; user-select: text; }
+.preview-dialog > .icon-btn { position: absolute; top: 6px; right: 8px; z-index: 1; }
+.preview-dialog :deep(.tools) { padding-right: 44px; }
+.app-shell { --window-bar-height: 51px; --window-header-height: 40px; --window-rail-width: 58px; position: relative; isolation: isolate; --window-edge-duration: var(--ds-duration-medium); --window-edge-easing: var(--ds-easing-decelerate); width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 0 8px 8px 0; display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: var(--window-rail-width) minmax(0, 1fr); background: transparent; overflow: hidden; }
+.app-shell::before { content: ""; position: absolute; inset: 0 0 0 calc(var(--window-rail-width) - 8px); background: var(--ds-background-secondary); border-radius: 12px; z-index: -1; }
+.shell-rail { grid-row: 1 / -1; grid-column: 1; min-width: 0; min-height: 0; }
+.island-panes { --window-left-width: 0px; --window-right-width: 0px; grid-row: 2; grid-column: 2; display: grid; grid-template-columns: var(--window-left-width) minmax(0, 1fr) var(--window-right-width); width: 100%; height: 100%; min-width: 0; min-height: 0; background: var(--ds-background-primary); border: 0; border-radius: 8px; overflow: hidden; position: relative; transition: --window-left-width var(--window-edge-duration) var(--window-edge-easing), --window-right-width var(--window-edge-duration) var(--window-edge-easing); }
 .app-shell[data-edge-dragging] .island-panes { transition: none; }
 .island-panes.is-settings { grid-template-columns: minmax(0, 1fr); }
 .island-panes.is-home { grid-template-columns: 0px minmax(0, 1fr) var(--window-right-width); }
@@ -492,4 +577,8 @@ html[data-motion-paused='true'] .toast-enter-active { transition: opacity var(--
 .plugin-page-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .plugin-page-host { flex: 1; min-height: 0; }
 @media (max-width: 900px) { .recovery-card { margin: 8px; } }
+.main-stage-body[data-direction] > :is(.feed-wrap,.gallery-stage) { animation: none; }
+.file-editor { width: min(640px,80vw); padding: 16px; }
+.file-editor textarea { width: 100%; height: 48vh; line-height: 1.6; }
+.file-editor footer { display: flex; justify-content: flex-end; gap: 8px; }
 </style>

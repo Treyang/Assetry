@@ -21,8 +21,8 @@ const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const
 const PAD2: string[] = Array.from({ length: 60 }, (_, i) => (i < 10 ? '0' + i : '' + i))
 const KIND_LABELS: Record<string, string> = { image: '图片', video: '视频', audio: '音频', pdf: 'PDF', doc: '文档', text: '文本', code: '代码', archive: '压缩包', note: '笔记', web: '网页', link: '链接', other: '文件' }
 const SHEET_EXTS = new Set(['xlsx', 'xls', 'csv', 'ods', 'numbers']), SLIDES_EXTS = new Set(['pptx', 'ppt', 'odp', 'key'])
-const MODEL_EXTS = new Set(['glb', 'gltf', 'obj', 'stl', 'fbx', 'ply', '3mf', 'dae']), FONT_EXTS = new Set(['ttf', 'otf', 'woff', 'woff2'])
-const cleanExt = (ext?: string) => (ext ? (ext.charCodeAt(0) === 46 ? ext.slice(1) : ext).toLowerCase() : '')
+const MODEL_EXTS = new Set(['blend', 'glb', 'gltf', 'obj', 'stl', 'fbx', 'ply', '3mf', 'dae']), FONT_EXTS = new Set(['ttf', 'otf', 'woff', 'woff2'])
+export const cleanExt = (ext?: string) => (ext ? (ext.charCodeAt(0) === 46 ? ext.slice(1) : ext).toLowerCase() : '')
 
 export function normalizePlatformHostInput(raw: string): string {
   const t = raw ? raw.trim() : ''; if (!t) return ''

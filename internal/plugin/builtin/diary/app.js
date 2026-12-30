@@ -1001,6 +1001,10 @@
   document.addEventListener('dragover', function (ev) { if (!hasDroppedFiles(ev)) return; ev.preventDefault(); if (ev.dataTransfer) ev.dataTransfer.dropEffect = state.rawMode ? 'none' : 'copy'; });
   document.addEventListener('drop', function (ev) { if (!hasDroppedFiles(ev)) return; ev.preventDefault(); state.dropCard = null; });
   document.addEventListener('keydown', function (ev) { if ((ev.metaKey || ev.ctrlKey) && ev.key === 's') { ev.preventDefault(); flush(); } });
+  window.addEventListener('assetry:event', function (event) {
+    var detail = event.detail;
+    if (detail && detail.name === 'visibility' && detail.payload && !detail.payload.visible && !isRawComposing && !isCardComposing) flush();
+  });
   window.addEventListener('pagehide', flush); window.addEventListener('beforeunload', flush);
 
   if (window.assetry && window.assetry.on) {
