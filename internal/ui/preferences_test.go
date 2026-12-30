@@ -24,8 +24,8 @@ func TestPreferencesReadWritePermissionsAndDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("不存在的偏好文件应返回默认值而不报错: %v", err)
 	}
-	if !def.Notch.Enabled || !def.Notch.HoverExpand || !def.Notch.ShowRecentShelf || !def.Notch.ShowQuickText || !def.Notch.ShowOrganizeHint {
-		t.Fatalf("默认快捷栏核心开关应全部为 true: %+v", def.Notch)
+	if !def.Notch.Enabled || !def.Notch.HoverExpand || !def.Notch.ShowRecentShelf || !def.Notch.ShowQuickText || def.Notch.ShowOrganizeHint {
+		t.Fatalf("默认快捷栏核心开关应符合预期（已保存提示框默认关闭）: %+v", def.Notch)
 	}
 	if def.Notch.HoverDelayMs != 250 || def.Notch.Style != "classic" {
 		t.Fatalf("默认快捷栏延迟/样式不符: %+v", def.Notch)
@@ -119,7 +119,7 @@ func TestPreferencesReadWritePermissionsAndDefaults(t *testing.T) {
 	if partial.Appearance.Preset != AppearancePresetWarmPaper || partial.Appearance.FontScale != fontScaleStandard {
 		t.Fatalf("缺失外观字段应补默认: %+v", partial.Appearance)
 	}
-	if !partial.Notch.Enabled || !partial.Notch.HoverExpand || !partial.Notch.ShowRecentShelf || !partial.Notch.ShowQuickText || !partial.Notch.ShowOrganizeHint {
+	if !partial.Notch.Enabled || !partial.Notch.HoverExpand || !partial.Notch.ShowRecentShelf || !partial.Notch.ShowQuickText || partial.Notch.ShowOrganizeHint {
 		t.Fatalf("缺失 notch 字段时默认开关必须补全为 true: %+v", partial.Notch)
 	}
 }

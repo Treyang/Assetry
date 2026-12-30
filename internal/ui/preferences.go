@@ -120,7 +120,7 @@ func DefaultAppearancePrefs() AppearancePrefs {
 	return AppearancePrefs{Preset: AppearancePresetWarmPaper, FontScale: fontScaleStandard, ThemeMode: "system", GridView: "justified", GridDensity: float64Ptr(0.5), ShowCardTitles: boolPtr(false)}
 }
 func DefaultNotchPrefs() NotchPrefs {
-	return NotchPrefs{Enabled: true, HoverExpand: true, HoverDelayMs: notchHoverDelayDefaultMs, ShowRecentShelf: true, ShowQuickText: true, ShowOrganizeHint: true, Style: "classic", Line: defaultNotchLinePrefs()}
+	return NotchPrefs{Enabled: true, HoverExpand: true, HoverDelayMs: notchHoverDelayDefaultMs, ShowRecentShelf: true, ShowQuickText: true, ShowOrganizeHint: false, Style: "classic", Line: defaultNotchLinePrefs()}
 }
 func DefaultPreferences() UIPreferences {
 	return UIPreferences{Version: preferencesVersion, Account: DefaultAccountProfile(), Appearance: DefaultAppearancePrefs(), Notch: DefaultNotchPrefs(), Capture: CapturePrefs{AutoTakeover: true}, Hotkeys: DefaultHotkeysPrefs()}

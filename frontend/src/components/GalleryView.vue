@@ -13,7 +13,6 @@ import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
 import { useHeldImage } from '../composables/useHeldImage'
 import { useItemDragOut } from '../composables/useItemDragOut'
 import MediaPlayer from './MediaPlayer.vue'
-import DocumentPreview from './DocumentPreview.vue'
 import IconSvg from './IconSvg.vue'
 const HeldCardImage = defineComponent({
   name: 'HeldCardImage',
@@ -35,7 +34,7 @@ const HeldCardImage = defineComponent({
       const currentSrc = displayedSrc.value
       return [
         ...(p.blurUrl && (!currentSrc || loadedSrc.value !== currentSrc) ? [h('img', { src: p.blurUrl, alt: '', 'aria-hidden': 'true', class: 'media-blurhash', draggable: false })] : []),
-        h('img', { ref: imgRef, style: p.cover.kind === 'image' ? { objectFit: 'cover', objectPosition: 'center' } : { objectFit: 'contain', objectPosition: 'center' }, src: currentSrc || undefined, alt: p.alt, class: 'media-img', decoding: 'async', draggable: false, width: p.cover.pixelWidth || undefined, height: p.cover.pixelHeight || undefined, onLoad, onError: handleError }),
+        h('img', { ref: imgRef, style: p.cover.kind === 'image' || p.cover.kind === 'video' ? { objectFit: 'cover', objectPosition: 'center' } : { objectFit: 'contain', objectPosition: 'center' }, src: currentSrc || undefined, alt: p.alt, class: 'media-img', decoding: 'async', draggable: false, width: p.cover.pixelWidth || undefined, height: p.cover.pixelHeight || undefined, onLoad, onError: handleError }),
       ]
     }
   },
@@ -72,21 +71,23 @@ type CardLayout = PositionedItem<CardVM>
 const cardVmCache = new WeakMap<ItemGroupDTO, CardVM>()
 function getCardVM(group: ItemGroupDTO): CardVM {
   const cached = cardVmCache.get(group); if (cached) return cached
-  const c = group.cover, isFont = isFontExt(c.ext), isEpub = isEpubExt(c.ext), isTextPreview = (c.kind === 'text' || c.kind === 'code') && Boolean(c.previewText), raw = cardThumbnailUrl(c)
-  const thumbUrl = isTextPreview || isFont || isEpub || c.kind === 'archive' ? '' : raw
+  const c = group.cover, isFont = isFontExt(c.ext), isEpub = isEpubExt(c.ext), isTextNote = c.kind === 'note'
+  const raw = cardThumbnailUrl(c)
+  // 原格式图面优先：仅纯便签无缩略图时置空；文字/代码/Word/文档类只要有 QuickLook 缩略图就展示原格式图面
+  const thumbUrl = isFont || c.kind === 'archive' || (isTextNote && !raw) ? '' : raw
   const hash = c.blurhash?.trim() || ''
   const title = group.displayTitle || c.title || '', kindLabel = kindDisplayLabel(c.kind, c.ext)
   const tagsLabel = group.tags.length ? group.tags.slice(0, 2).map((t) => '#' + t).join(' ') : ''
   let blurCached: string | null = null, timeCached: string | null = null
   const vm: CardVM = {
-    id: c.id, key: group.key || c.id, aspectRatio: isTextPreview ? 1 : c.aspectRatio > 0 ? c.aspectRatio : c.pixelWidth > 0 && c.pixelHeight > 0 ? c.pixelWidth / c.pixelHeight : 4 / 3,
+    id: c.id, key: group.key || c.id, aspectRatio: isTextNote && !raw ? 1 : c.aspectRatio > 0 ? c.aspectRatio : c.pixelWidth > 0 && c.pixelHeight > 0 ? c.pixelWidth / c.pixelHeight : 4 / 3,
     hasMedia: Boolean(raw) || c.kind === 'image' || Boolean(hash), group, thumbUrl,
     get blurUrl() { if (blurCached === null) { blurCached = hash && isValidBlurHash(hash) ? (() => { try { return blurHashToDataUrl(hash) } catch { return '' } })() : '' } return blurCached },
     title, displayTitle: title || '未命名条目', listMeta: kindLabel + ' · ' + tagsLabel,
     get timeLabel() { if (timeCached === null) timeCached = formatTimeShort(c.updatedAt || c.createdAt); return timeCached },
     baseColor: c.dominantColors?.[0] || '',
     hoverVideoUrl: group.hoverVideoUrl || (c.kind === 'video' ? c.mediaUrl : ''), isFont, isEpub, placeholderIcon: kindPlaceholderIcon(c.kind, c.ext),
-    needsThumb: !c.missing && !isTextPreview && c.kind !== 'note' && !isFont && !isEpub && c.kind !== 'archive' && (!c.thumbUrl || (c.kind === 'image' && !hash)),
+    needsThumb: !c.missing && c.kind !== 'note' && !isFont && c.kind !== 'archive' && (!c.thumbUrl || (c.kind === 'image' && !hash)),
   }
   cardVmCache.set(group, vm); return vm
 }
@@ -223,7 +224,7 @@ function playHoverVideo(e: Event) {
   void video.play().catch(() => { if (video.isConnected) hoverFailedSrc.value = video.src })
 }
 const onHoverVideoError = (i: CardLayout) => { hoverFailedSrc.value = i.item.hoverVideoUrl }
-const { onDragPointerDown } = useItemDragOut()
+const { onDragPointerDown } = useItemDragOut({ allowInternalDrop: true })
 const onCardPointerDown = (e: PointerEvent, item: CardLayout) => { onDragPointerDown(e, { itemId: item.id, selectedIds: props.selectedIds, width: item.width, height: mediaHeight(item) }) }
 defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount: () => visible.value.length, getTopAnchor, restoreAnchor, resetScroll })
 </script>
@@ -240,14 +241,13 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
       <article v-for="item in visible" :key="item.item.key" v-memo="[item.item.group, item.x, item.y, item.width, item.height, selectedIds.has(item.id), focusableId === item.id, cardHoverState(item), Boolean(item.item.thumbUrl && brokenSrcs[item.item.thumbUrl]), gridView, selectedIds.size > 1, liveId === item.id]" class="asset-card" :class="{ 'is-selected': selectedIds.has(item.id), 'is-missing': item.item.group.cover.missing, 'is-list': gridView === 'list' }" :style="{ transform: `translate(${item.x}px, ${item.y}px)`, width: `${item.width}px`, height: `${item.height}px` }" :data-item-id="item.id" :tabindex="focusableId === item.id ? 0 : -1" role="gridcell" :aria-selected="selectedIds.has(item.id)" :aria-label="item.item.title" @pointerdown="onCardPointerDown($event, item)" @dragstart.prevent @click="emit('select-item', item.id, $event)" @dblclick="emit('open-item', item.id)" @keydown="handleKeydown($event, item)" @contextmenu="contextMenu(item.item.group, $event)">
         <div class="card-media" :style="mediaStyle(item)" @pointerenter="onCardMediaEnter(item)" @pointerleave="onCardMediaLeave" @pointermove="scrub">
           <ContentFace v-if="item.item.group.cover.mediaUrl && previewFamily(item.item.group.cover.ext)==='model'" :key="item.item.group.cover.mediaUrl" :item="item.item.group.cover" />
-          <div v-else-if="item.item.group.cover.previewText && ['text','code','note'].includes(item.item.group.cover.kind)" class="text-placeholder"><p>{{ item.item.group.cover.previewText }}</p></div>
+          <ContentFace v-else-if="item.item.group.cover.mediaUrl && previewFamily(item.item.group.cover.ext)==='pdf'" :key="`pdf:${item.item.group.cover.mediaUrl}`" :item="item.item.group.cover" />
           <HeldCardImage v-else-if="item.item.thumbUrl && !brokenSrcs[item.item.thumbUrl]" :cover="item.item.group.cover" :alt="item.item.title" :blur-url="item.item.blurUrl" @broken="markBrokenSrc" />
           <img v-else-if="item.item.blurUrl" :src="item.item.blurUrl" alt="" aria-hidden="true" class="media-blurhash" draggable="false" />
           <div v-else-if="item.item.group.cover.previewText" class="text-placeholder"><p>{{ item.item.group.cover.previewText }}</p></div>
           <FontSpecimen v-else-if="item.item.isFont" :cover="item.item.group.cover" />
           <div v-else-if="item.item.isEpub" class="epub-cover"><IconSvg name="book" :size="30" class="doc-icon" /></div>
           <div v-else class="doc-placeholder"><IconSvg :name="item.item.placeholderIcon" :size="34" class="doc-icon" /></div>
-          <ContentFace v-if="item.item.group.cover.mediaUrl && item.item.group.cover.sizeBytes <= 2097152 && (previewFamily(item.item.group.cover.ext)==='document' || (!previewFamily(item.item.group.cover.ext) && !item.item.group.cover.previewText && item.item.group.cover.sizeBytes <= 524288 && ['text','code'].includes(item.item.group.cover.kind)))" :key="item.item.group.cover.mediaUrl" :item="item.item.group.cover" />
           <img v-if="liveId === item.id && !item.item.hoverVideoUrl && item.item.group.cover.mediaUrl && ['gif','webp','svg','apng'].includes(extension(item.item.group.cover.ext))" :src="item.item.group.cover.mediaUrl" draggable="false" class="animated-image" alt="" />
           <video v-if="hoverVideoId === item.id && item.item.hoverVideoUrl && hoverFailedSrc !== item.item.hoverVideoUrl" class="media-video" :src="item.item.hoverVideoUrl" muted loop playsinline preload="auto" :aria-label="item.item.title" @loadedmetadata="playHoverVideo" @error="onHoverVideoError(item)" />
           <span v-if="liveId === item.id && item.item.hoverVideoUrl && hoverFailedSrc === item.item.hoverVideoUrl" class="hover-error">无法播放，请用系统打开</span>
@@ -255,7 +255,6 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
           <template v-if="liveId === item.id && item.item.group.cover.mediaUrl">
             <MediaPlayer v-if="item.item.group.cover.kind === 'audio'" class="rich-face" :item="item.item.group.cover" compact />
             <PhotoPreview v-else-if="nativePhoto(item.item.group.cover.ext) || item.item.group.cover.motionUid" class="rich-face" :item="item.item.group.cover" compact />
-            <DocumentPreview v-else-if="previewFamily(item.item.group.cover.ext)==='pdf' || (previewFamily(item.item.group.cover.ext)==='document' && item.item.group.cover.sizeBytes>2097152)" class="rich-face" :item="item.item.group.cover" compact />
           </template>
           <span v-if="selectedIds.size > 1 && selectedIds.has(item.id)" class="select-check"><IconSvg name="check" :size="14" /></span>
           <MediaDuration v-if="item.item.hoverVideoUrl || (item.item.group.cover.kind === 'audio' && item.item.group.cover.mediaUrl)" :key="item.item.hoverVideoUrl || item.item.group.cover.mediaUrl" :url="item.item.hoverVideoUrl || item.item.group.cover.mediaUrl" />

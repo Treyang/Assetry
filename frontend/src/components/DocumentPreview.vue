@@ -131,7 +131,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .document { display: flex; flex-direction: column; overflow: hidden; border-radius: 12px; background: var(--ds-background-primary); }
 .sheet { max-height: 52vh; overflow: auto; user-select: text; }
-.compact .sheet { overflow: hidden; }
+.compact .sheet { height: 100%; max-height: none; overflow: hidden; }
+.compact canvas, .compact img { width: 100%; height: 100%; object-fit: cover; object-position: top center; }
 .slides .sheet { max-height: none; background: var(--ds-background-secondary); overflow: hidden; }
 .slides:not(.compact,.enlarged) .sheet { position: relative; }
 .slide-open { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; background: transparent; cursor: zoom-in; }

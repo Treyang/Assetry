@@ -259,8 +259,7 @@ func (a *AppController) afterIngest(item *model.AssetItem, fromNotch bool) {
 	if fromNotch {
 		a.view.IsNotchQuickTextOpen = false
 		when(a.organizeEditor == organizeEditorNone, func() {
-			when(a.prefs.Notch.ShowOrganizeHint, func() { a.view.EnterOrganizeToast(item.ID) })
-			when(!a.prefs.Notch.ShowOrganizeHint, func() { a.view.NotchState = NotchPresentationState{Kind: NotchExpanded} })
+			a.view.NotchState = NotchPresentationState{Kind: NotchExpanded}
 			a.revealClothesline(false, linePeekDuration)
 		})
 	} else if a.appReady && a.prefs.Notch.Enabled && isLineScreenshotItem(*item, a.screenshotsMountID()) {
@@ -703,7 +702,7 @@ func (a *AppController) renderOverlayToasts(c *ui.Context, toasts []facade.Overl
 	btnBg := pick(dark, ui.RGBA(255, 255, 255, 0.08), ui.RGBA(24, 24, 27, 0.06))
 	border := pick(dark, ui.RGBA(255, 255, 255, 0.10), ui.RGBA(24, 24, 27, 0.08))
 	canUndoNow := a.store != nil && a.view != nil && a.view.CanUndoFromBanner(a.store)
-	ui.Column(c).Absolute().Left(24).Right(24).Top(61).Gap(6).AlignItems(ui.Center).ZIndex(100).Children(func() {
+	ui.Column(c).Absolute().Left(24).Right(24).Top(58).Gap(6).AlignItems(ui.Center).ZIndex(100).Children(func() {
 		for _, t := range toasts {
 			id := fmt.Sprintf("%d", t.ID)
 			showUndo := t.ShowUndo && canUndoNow

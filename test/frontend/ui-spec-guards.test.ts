@@ -121,7 +121,7 @@ test('规范 9：单击开详情、双击策略区分、卡片无重复操作、
 
 test('规范 10：Toast 顶栏下方居中、浅色毛玻璃细条、关闭叉号静止，原生覆盖层一致', () => {
   const app = read('App.vue')
-  assert.match(app, /\.toast-stack \{[^}]*top: calc\(var\(--window-bar-height, 51px\) \+ \d+px\);[^}]*left: 50%;[^}]*transform: translateX\(-50%\);/, 'Toast 应位于顶栏正下方居中')
+  assert.match(app, /\.toast-stack \{[^}]*top: calc\(var\(--window-bar-height, 48px\) \+ \d+px\);[^}]*left: 50%;[^}]*transform: translateX\(-50%\);/, 'Toast 应位于顶栏正下方居中')
   assert.match(app, /\.toast-bar \{[^}]*min-height: 30px;/, 'Toast 应为约 30px 高的细条')
   assert.match(app, /\.toast-bar \{[^}]*background: color-mix\(in srgb, var\(--ds-background-elevated\) 90%, transparent\);[^}]*backdrop-filter: blur\(/, 'Toast 应采用浅色毛玻璃')
   assert.ok(!app.includes('background: var(--ds-background-inverse)'), 'Toast 不应使用反色大胶囊')
@@ -132,7 +132,7 @@ test('规范 10：Toast 顶栏下方居中、浅色毛玻璃细条、关闭叉�
   const native = readRepo('internal/ui/app.go')
   const overlay = native.slice(native.indexOf('func (a *AppController) renderOverlayToasts'), native.indexOf('func emitVuePayload'))
   assert.ok(overlay.length > 0, '应能定位原生覆盖层 Toast 渲染函数')
-  assert.match(overlay, /\.Top\(61\)/, '原生覆盖层 Toast 应位于顶栏（51px）下方')
+  assert.match(overlay, /\.Top\(58\)/, '原生覆盖层 Toast 应位于顶栏（48px）下方')
   assert.match(overlay, /AlignItems\(ui\.Center\)/, '原生覆盖层 Toast 应居中')
   assert.match(overlay, /ui\.RGBA\(255, 255, 255, 0\.92\)/, '原生覆盖层 Toast 浅色模式应为浅色底')
   assert.match(overlay, /Radius\(10\)/, '原生覆盖层 Toast 圆角应与前端 10px 一致')
@@ -150,15 +150,15 @@ test('规范 12：缩放无 rAF 滞后、大原图禁作卡片缩略图回退、
 })
 
 test('规范 13：外框去重描边、插件页贴实不遮挡悬浮标签、插件排版与主界面单一真源同步', () => {
-  // 1. 窗口与独立栏外边界不得有重描边线条或系统轮廓重影
+  // 1. 窗口与独立栏外边界保留 0.5px 浅边缘线，严禁重描边或系统轮廓重影
   const nativeApp = readRepo('internal/ui/app.go')
   assert.match(nativeApp, /TitleBarStyle: mygo\.TitleBarHiddenInset, Transparent: true, DisableShadow: true/, '透明主窗须关闭系统轮廓阴影避免外框与透明间隙出现重描边')
   const app = read('App.vue')
   const appBefore = app.match(/\.app-shell::before \{([^}]+)\}/)?.[1] ?? ''
-  assert.ok(appBefore && !/box-shadow|\bborder(?:-color|-width)?\s*:/.test(appBefore), '主窗外框 .app-shell::before 不得添加重描边')
+  assert.ok(appBefore && appBefore.includes('inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle)'), '主窗外框 .app-shell::before 应保留 0.5px 浅边缘线')
   const rail = read('components/PrimaryRail.vue')
   const railShell = rail.match(/\.primary-rail::before, \.rail-footer \{([^}]+)\}/)?.[1] ?? ''
-  assert.ok(railShell && !/border:|box-shadow|gradient/.test(railShell), '独立栏外框与底组不得添加重描边或阴影')
+  assert.ok(railShell && railShell.includes('inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle)') && !/gradient/.test(railShell), '独立栏外框与底组应保留 0.5px 浅边缘线且无渐变重影')
 
   // 2. 插件主页面贴实主内容区，严禁遮挡主窗悬浮标签（tooltip 覆盖层 ZIndex 必须高于插件槽）
   assert.match(app, /<PluginSlotHost[^>]*flush[^>]*class="plugin-page-host"/, '插件主页面必须 flush 贴实主内容区，禁漂浮框线')
@@ -200,6 +200,38 @@ test('规范 13：外框去重描边、插件页贴实不遮挡悬浮标签、�
   // 5. 浏览器扩展剪藏失败零残留：写请求发出后禁跨端口重投，桌面端查重走只读路径
   assert.match(readRepo('browser-extension/background.js'), /if \(path === '\/v1\/items\/clip' && method === 'POST'\) return result/, '剪藏 POST 发出后遇断连/超时不得跨端口重投')
   assert.match(readRepo('internal/ui/bridge_wiring.go'), /runBridgeOnMainReadOnly\(reqCtx, call[\s\S]*?ReuseBrowserClip/, '剪藏去重查重必须走只读主线程路径，避免写盘超时回滚失效')
+})
+
+test('固化规则：分隔线 48px 共线、PDF/文档原格式图面与视频零缩放、无已保存提示框、未整理与文件夹竖三点菜单', () => {
+  const app = read('App.vue')
+  const rail = read('components/PrimaryRail.vue')
+  const gallery = read('components/GalleryView.vue')
+  const sidebar = read('components/SidebarNav.vue')
+  const nativeApp = readRepo('internal/ui/app.go')
+  const prefs = readRepo('internal/ui/preferences.go')
+
+  // 独立栏图标下分隔线 (8 + 32 + 2 + 5.5 + 0.5 = 48px) 与主界面横向界线共线
+  assert.match(app, /--window-bar-height:\s*48px/, '主界面顶栏高度应为 48px 以对齐独立栏分隔线')
+  assert.match(rail, /\.primary-rail \{[^}]*padding:\s*8px 0 0;/, '独立栏顶部内距应为 8px')
+  assert.match(rail, /\.rail-divider \{[^}]*margin:\s*5\.5px 0/, '独立栏分隔线中心应精确落在 48px')
+
+  // PDF 初始直接展示原格式文档面；视频与缩略图统一 cover 零缩放；DOCX/文字有缩略图优先原格式图面
+  assert.match(gallery, /previewFamily\(item\.item\.group\.cover\.ext\)==='pdf'/, 'PDF 卡片应在初始渲染阶段直接挂载文档原格式面')
+  assert.ok(!gallery.includes("previewFamily(item.item.group.cover.ext)==='pdf' ||"), 'PDF 不得仅在 hover 后才切换预览造成缩放')
+  assert.match(gallery, /p\.cover\.kind === 'image' \|\| p\.cover\.kind === 'video' \? \{ objectFit: 'cover'/, '视频缩略图与 hover 视频播放器须统一 cover 裁切避免缩放')
+  assert.ok(!gallery.includes("previewFamily(item.item.group.cover.ext)==='document'"), 'DOCX/文档类卡片不得用纯文字 ContentFace 覆盖原格式缩略图')
+
+  // 新加文件挂线不弹「已保存」提示框
+  assert.ok(!nativeApp.includes('EnterOrganizeToast('), 'afterIngest 不得再自动弹出已保存提示框')
+  assert.match(prefs, /ShowOrganizeHint:\s*false/, '默认偏好中 ShowOrganizeHint 必须为 false')
+
+  // 文件夹竖向三点浮层卡片 + 解散分组二选一 + 拖入目标 + 未整理取代无标签
+  assert.ok(sidebar.includes('row-action is-vertical') && sidebar.includes('mount-menu-card'), '文件夹行应使用竖向三点与浮层功能卡片')
+  assert.ok(sidebar.includes('解散分组') && sidebar.includes('属性编辑') && sidebar.includes('重命名') && sidebar.includes('同步'), '文件夹菜单应包含重命名/属性编辑/同步/解散分组')
+  assert.ok(sidebar.includes('data-drop-mount-uid'), '可写在线文件夹行必须声明拖放目标属性')
+  assert.ok(sidebar.includes('unorganized-card') && !sidebar.includes('无标签'), '侧栏应用「未整理」卡片取代「无标签」')
+  assert.ok(read('components/MountDialogs.vue').includes('仅解散分组，保留内容在「全部」中') && read('components/MountDialogs.vue').includes('解散分组并移除里面的内容'), '解散分组必须提供二选一')
+  assert.ok(readRepo('internal/facade/facade.go').includes('string(model.MountTemplateGallery)'), '新建并挂载工作区默认应为画廊模板而非日记模板')
 })
 
 test('规则文档：AGENTS.md 项目规范部分保持精简，无补丁式历史解释措辞', () => {

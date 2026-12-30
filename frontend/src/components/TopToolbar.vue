@@ -156,7 +156,7 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 </template>
 <style scoped>
 .top-wrap { position: relative; container-type: inline-size; grid-row: 1; grid-column: 1 / -1; flex-shrink: 0; background: transparent; user-select: none; -webkit-app-region: drag; }
-.topbar { --traffic-inset: 141px; height: var(--window-bar-height, 51px); padding: 0 var(--ds-space-lg) 0 var(--traffic-inset); display: flex; flex-wrap: nowrap; align-items: center; gap: var(--ds-space-lg); }
+.topbar { --traffic-inset: 141px; height: var(--window-bar-height, 48px); padding: 0 var(--ds-space-lg) 0 var(--traffic-inset); display: flex; flex-wrap: nowrap; align-items: center; gap: var(--ds-space-lg); }
 .topbar :is(button, input, select, .search-shell, .view-options-wrap) { -webkit-app-region: no-drag; }
 .topbar .sidebar-toggle { min-width: var(--ds-size-xs); min-height: var(--ds-size-xs); width: var(--ds-size-xs); height: var(--ds-size-xs); color: var(--ds-foreground-secondary); background: transparent; }
 .topbar .sidebar-toggle:hover:not(:disabled) { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }

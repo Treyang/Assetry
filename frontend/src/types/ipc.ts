@@ -22,7 +22,7 @@ export interface CountsDTO { all: number; assets: number; collections: number; u
 export interface MountDTO { uid: string; name: string; rootPath: string; kind: string; capability: MountCapability; state: string; itemCount: number; viewMode: MountViewMode; isSystem: boolean }
 export interface TagCountDTO { tag: string; count: number }
 export interface ExtCountDTO { ext: string; label: string; count: number }
-export interface BootstrapDTO { hubDataDir: string; isReadOnly: boolean; counts: CountsDTO; mounts: MountDTO[]; tags: TagCountDTO[]; canUndoDelete: boolean; bannerToast?: string }
+export interface BootstrapDTO { hubDataDir: string; isReadOnly: boolean; counts: CountsDTO; untaggedPreviews?: string[]; mounts: MountDTO[]; tags: TagCountDTO[]; canUndoDelete: boolean; bannerToast?: string }
 export interface SearchReq { query: string; scope: ScopeType; mountUid?: string; relPath?: string; platform?: string; kindGroup?: KindGroup; exts?: string[]; tags?: string[]; scopePinned?: boolean; assetsOnly?: boolean; limit?: number; offset?: number; colors?: string[]; sortBy?: SearchSortBy; searchMode?: SearchMode }
 export interface ItemSummaryDTO { id: string; uid: string; title: string; kind: string; ext: string; sizeBytes: number; pixelWidth: number; pixelHeight: number; aspectRatio: number; mountUid: string; space: string; assetTier: AssetTier; tierLocked: boolean; sourceUrl: string; createdAt: string; updatedAt: string; mediaUrl: string; thumbUrl: string; ocrStatus: string; missing: boolean; blurhash?: string; dominantColors?: string[]; previewText?: string; motionUid?: string; hoverHtmlUrl?: string }
 export interface ItemGroupDTO { key: string; cover: ItemSummaryDTO; memberCount: number; hasVideo: boolean; tags: string[]; displayTitle: string; hoverVideoUrl?: string; members?: ItemSummaryDTO[] }
@@ -62,6 +62,10 @@ export interface CreateWorkspaceMountReq { name: string; parentDir?: string; dis
 export interface IngestDroppedFilesReq { paths: string[]; targetMountUid?: string }
 export interface TreeNodeDTO { path: string; name: string; depth: number; fileCount: number; totalCount: number; children: TreeNodeDTO[] }
 export interface FileDropPayload { paths: string[] }
+export interface RenameMountReq { mountUid: string; name: string }
+export interface UpdateMountPropsReq { mountUid: string; name?: string; capability?: MountCapability; template?: MountViewMode }
+export interface DissolveMountReq { mountUid: string; removeItems: boolean }
+export interface DissolveMountResp { moved: number; removeItems: boolean; message: string }
 export interface RenameItemReq { itemId: string; newName: string }
 export interface SaveCollectionReq { itemId: string; targetMountUid: string }
 export interface ExportResultDTO { canceled: boolean; outputPath: string; itemCount: number; groupCount: number; bytesWritten: number }

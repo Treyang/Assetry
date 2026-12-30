@@ -222,6 +222,62 @@ func (s *LibraryStore) RemoveMount(mountUID string) (err error) {
 	check(s.reloadMountsFromDB(ctx))
 	return s.reloadItemsFromDB()
 }
+
+// DissolveMount 解散文件夹分组：removeItems 为 true 时同 RemoveMount 移除组内条目记录（不动磁盘原文件）；
+// 为 false 时先把组内条目保留并迁移到系统收件箱，确保继续出现在「全部」中且原文件安全可访问。
+func (s *LibraryStore) DissolveMount(mountUID string, removeItems bool) (moved int, err error) {
+	defer catchErr(&err)
+	if removeItems {
+		check(s.RemoveMount(mountUID))
+		return 0, nil
+	}
+	m := s.mustWritableMount(mountUID, "解散分组")
+	guardf(s.isBuiltinMount(m), "内置目录「%s」不可解散", m.DisplayName)
+	guardf(m.State != model.MountStateOnline || !m.Capability.CanWrite(), "文件夹「%s」当前离线或只读保护，请先恢复在线并设为可写，再解散并保留内容", m.DisplayName)
+	inbox, ok := s.systemMount(model.MountKindSystemInbox)
+	guardf(!ok || inbox.State != model.MountStateOnline || !inbox.Capability.CanWrite(), "默认收件箱当前离线或只读，无法承接保留的内容")
+	var fileIDs []string
+	var metaIDs []int64
+	for _, it := range s.baseItems {
+		if it.MountID != m.ID || it.Space == model.ItemSpaceCollection {
+			continue
+		}
+		if it.RelativePath != "" && it.Kind != model.AssetKindLink && it.Kind != model.AssetKindNote {
+			fileIDs = append(fileIDs, it.ID)
+		} else if dbID := parseDBID(it.ID); dbID > 0 {
+			metaIDs = append(metaIDs, dbID)
+		}
+	}
+	if len(fileIDs) > 0 {
+		n, mErr := s.MoveItemsToMount(fileIDs, inbox.UID)
+		moved += n
+		if mErr != nil {
+			return moved, fmt.Errorf("解散分组已中止，部分内容未能迁入收件箱：%w", mErr)
+		}
+	}
+	s.rotateIngestRuntime()
+	nowMs := s.nowFn().UnixMilli()
+	ctx, cancel := dbCtx()
+	defer cancel()
+	stmts := make([]sqlite.Statement, 0, len(metaIDs)+1)
+	for _, id := range metaIDs {
+		stmts = append(stmts, stmt(`UPDATE items SET mount_id = ?, storage = 'managed', updated_at = ? WHERE id = ? AND mount_id = ? AND deleted_at IS NULL`, inbox.ID, nowMs, id, m.ID))
+	}
+	stmts = append(stmts, stmt(`UPDATE mounts SET state = 'removed', updated_at = ? WHERE id = ?`, nowMs, m.ID))
+	mustWrap(s.db.Transaction(ctx, stmts))("解散分组失败: %w")
+	moved += len(metaIDs)
+	check(s.reloadMountsFromDB(ctx))
+	check(s.reloadItemsFromDB())
+	return moved, nil
+}
+func (s *LibraryStore) systemMount(kind model.MountKind) (model.Mount, bool) {
+	for _, m := range s.mounts {
+		if m.Kind == kind && m.State != model.MountStateRemoved {
+			return cloneMount(m), true
+		}
+	}
+	return model.Mount{}, false
+}
 func (s *LibraryStore) RefreshMountOnlineStates() bool {
 	if s.db == nil || len(s.mounts) == 0 {
 		return false
