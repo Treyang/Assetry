@@ -1,6 +1,6 @@
 # assetry · 进度总览
 
-**更新**：2026-12-30　**整体进度**：v0.1/v0.2 主体代码与 006–024 均已合入 `main`；`feat/kubai-line-icons` 分支完成 Kubai 利落图标体系、主次极简收口与收藏夹自定义平台/书签导入（本地 MCP 仍按拍板延后）
+**更新于 2026-12-31。** 主干已有多目录资料库、混合检索、插件 v1、个人资产树与 V7 切片。已整理[个人资产管理与复用路线图](vision-and-architecture.md)。下一步先验证一份作品的保存与取用。跨会话接续、本地 MCP、内置 PA 与扩展生成尚未实现。
 
 ## 一、怎么看（状态约定）
 
@@ -29,10 +29,18 @@
 | 13. 022 工程还债：四大巨石拆解、调度治理与零依赖前端组件回归 | `[x]` 已完成（已合入 `main`） | `022-engineering-debt-refactor.md` | 2026-12-19 已合入 `main` 并清理特性分支：拆解 `core/store.go`（→5 文件）、`facade`（→6 文件并移除 `extended.go`，38 回调收口为 6 组 Hook）、`ui/app.go`（→`queues.go` 泛型统一 5 队列 + `mount_scan.go`）、`App.vue`（→3 个 Composable）；落地 Swift 池高优抢占车道（实时搜索/可见缩略图插队）与聚焦扫描跳过已健康监听挂载；补齐零新增依赖的 Composable 响应式与全仓 21 个 `.vue` 编译/SSR 渲染回归测试（前端单测增至 77 项）、`smoke-test.sh` 五阶段隔离实机 GUI 冒烟及顶栏搜索框弹性宽度优化；校准 `AGENTS.md` 与 `vision-and-architecture.md` 工程基线 |
 | 14. 023 本地 macOS `.app` 打包、开机静默常驻与全局快捷键 | `[x]` 已完成（已合入 `main`） | `023-macos-app-bundle-launch-hotkeys.md` | 2026-12-19 已合入 `main` 并清理特性分支：落地 `scripts/package-app.sh`（内嵌 `assetry-ocr-helper`、SHA-256 校验 `libSqlitecore.dylib`、原生矢量 `AppIcon.icns` 与 ad-hoc 签名）并实机安装验收 `/Applications/Assetry.app`；接入 `mygo` 单实例锁、开机静默驻留顶部刘海（`SMAppService` 登录项）与 3 项可配置全局快捷键（默认 `⌘⇧K` 快搜 / `⌘⇧N` 快记 / `⌘⇧L` 挂线）；设置页「通用」新增常驻与快捷键配置区，前端回归增至 80 项，`verify.sh` 11 步 + `-race` + 实机截图验收全绿；后续补齐根目录 MIT `LICENSE`，打包随附 `LICENSE.txt` 与 `ThirdPartyNotices.txt` 并逐字节校验 |
 | 15. 024 Tendedero 形态挂线重做（去刘海化与原生挂线动效） | `[x]` 已完成（含后续精修） | `024-tendedero-clothesline-redesign.md` | 2026-12-19–20 完成主体重做与二轮精修：彻底移除黑刘海壳与收起药丸，1:1 复刻抛物线挂绳、顺绳落位、GPU SDF 无白边拉丝铝夹、Pin 绳结、同心圆角磨砂框、物理钟摆/微风与菜单栏图标；二轮精修落地挂线左右两区仅展示截图/录屏、双击截图直接弹出 `NonactivatingPanel` 高清放大浮窗（不跳主窗，支持 Esc/翻页/复制）、纯 Go 解析 `kMDItemScreenCaptureGlobalRect` 1:1 复刻 Tendedero 全屏 `0.65s` 30pt 上拱抛物线飞挂与 `520pt` 全屏下坠动画；`verify.sh` 全绿 + 隔离实机截图验收通过 |
-| 16. Kubai 利落图标体系、主次极简收口与收藏夹平台导入协同 | `[x]` 已完成（`feat/kubai-line-icons` 待合入） | — | 2026-12-27：69 个主窗图标 + 2 个内置插件 SVG 切换为 `kubai-line` `STYLES.crisp` 三档动态线宽与宿主联动悬停动效（保留 `logo`），全仓纯图标统一接入顶层 `IconTooltipHost` 悬停气泡；主次导航消除全部重复入口与重复顶栏/关闭叉号，标签并入资产库抽屉、文件夹去 `>` 箭头且同级图标共线对齐，设置页与收藏夹自适应铺满重排并根治首卡上边界截断；新增内置/自定义域名平台配置、书签 HTML/JSON/URL 导入及扩展 `/v1/status` 平台同步，并将界面/嵌入构建规范同步固化进 `AGENTS.md`、`verify.sh` 与前端防退化单测 |
+| 16. Kubai 利落图标体系、主次极简收口与收藏夹平台导入协同 | `[x]` 已完成（已合入 `main`） | — | 2026-12-27：69 个主窗图标 + 2 个内置插件 SVG 切换为 `kubai-line` `STYLES.crisp` 三档动态线宽与宿主联动悬停动效（保留 `logo`），全仓纯图标统一接入顶层 `IconTooltipHost` 悬停气泡；主次导航消除全部重复入口与重复顶栏/关闭叉号，标签并入资产库抽屉、文件夹去 `>` 箭头且同级图标共线对齐，设置页与收藏夹自适应铺满重排并根治首卡上边界截断；新增内置/自定义域名平台配置、书签 HTML/JSON/URL 导入及扩展 `/v1/status` 平台同步，并将界面/嵌入构建规范同步固化进 `AGENTS.md`、`verify.sh` 与前端防退化单测 |
 | 17. 独立栏、内容卡片和本地预览 | `[x]` 已完成（已合入 `main`） | [028](specs/028-independent-rail-and-live-preview.md) | 2026-12-30 合入 `main`：完成无重描边独立栏、扩展悬停展开与点击固定、插件贴实嵌入与顶层悬浮标签防遮挡、主窗与插件字体/字号/字阶/间距单一真源同步、3D/Blender 卡面自动出图与 256 MiB 本地缓存、全资产检查器双击大页查看、PPTX 原稿坐标预览、扩展失败零残留与旧库备份过滤；11 步 `verify.sh`（前端 191 项、扩展 51 项、Swift 与 Go `-race`）与隔离实机验收全绿。 |
 
 ## 三、下一步（待办板）
+
+**作品与复用。** [短期](vision-and-architecture.md#短期)先做 T01 和 T02，二者可独立启动。[中期](vision-and-architecture.md#中期)验证跨会话接续、检索和扩展输入输出。[长期](vision-and-architecture.md#长期)按实际复用需求推进 PA 与扩展生态。会话采集方式待选，Magpie 仅作参考。
+
+- [ ] [T01 快照取用核查](vision-and-architecture.md#t01-快照取用核查)。现有两项 Go 测试和前端资产树 28 项测试通过。仍需在隔离桌面库用可辨别的 V2、V3、V4 和未提交原件核对打开、预览、复制与拖出的实际内容。先报告逐入口结果，不预判缺陷。
+- [ ] [T02 字标与模板例卡](vision-and-architecture.md#t02-字标与模板例卡)。交付一页保存与接续流程，区分已有证据、待选原件和可跳过的判断。无须先接入模型、读取私人语料或改数据库。
+- [ ] [T03 交互原型](vision-and-architecture.md#t03-保存和继续的交互原型)按 T02 验证批量收下、跨文件修订和局部判断。结合 T01 结果与确认后的原型，再做 [T04 手动保存与复用](vision-and-architecture.md#t04-打通不依赖-ai-的最小实现)。
+
+**已有工作与其他待验项**
 
 - [ ] 028 已实机验证两份 `.blend` 与 `OBJ` 卡面自动出图、本地缓存加速（1.4–1.9 ms 命中）、检查器双击进 3D 大页与退出画布恢复、PPTX 21 页与检查器页码同步，以及扩展弱网/超时零残留与旧库备份配置过滤。待补跨屏及全屏间隙、扩展草稿与其他格式实测。隔离测试除临时 HOME 外须显式设置 ASSETRY_DIARY_DIR。
 
@@ -44,7 +52,7 @@
 
 - [x] 次级抽屉不限深度目录树（2026-12-29，`feat/drawer-infinite-tree` → 合入 `main`，规格 `docs/specs/026-drawer-infinite-tree.md`）。移除后端 `maxTreeDepth=3` 限制并保证 `Children` 非 `null`；新增 `SidebarTreeBranch.vue` 递归组件与 `drawerTree.ts` 纯函数，第 1/2 级 20px、第 3 级起 12px 紧凑弯线缩进，支持 9 层以上逐级展开/选中、键盘导航、外部深层路径自动展开祖先与已展开挂载随刷新同步更新；抽屉默认宽 260px（拖动仍 180–360px，前进箭头实时对齐）；右边界线支持左键直接拖宽与双击复位（仅保留 `col-resize` 指针变化，无提示气泡/高亮线/手柄图标/短竖线装饰）（修复 `--window-left-width` 的 `inherits:false` 导致把手偏移到左栏内侧的根因）。
 
-- [>] [025 个人资产树与进化切片](specs/025-asset-tree.md) 已完成 V7 底座、阻断自动赋权与正式主页接线（`wip/asset-tree-design`，暂未切换真实库与未合入 `main`）。已落地 `.assetry/snapshots/` 内容寻址不可变快照（单份上限 64 MiB）、SQLite V7（`tree_branches`/`tree_placements`/`asset_versions`、`pre-v7` 备份与幂等一次性撤销旧资产身份标记）、切断扫描/新建/转存默认赋权、`facade` 资产树接口与 `assetry-media://snapshot/<sha>` 只读流、`AssetTreeHome.vue` 正式主页接线（空树无演示数据）及 `AssetVersionStrip.vue` 检查器横向版本胶片。待秋老师试跑确认后，再备份真实库、副本核对 ≤5 条样本并合入 `main` 打包更新 `/Applications/Assetry.app`。
+- [>] [025 个人资产树与进化切片](specs/025-asset-tree.md) 已进入 `main`。已实现显式精选、主库不可变快照、SQLite V7、树主页及检查器版本胶片。正式验收记录已核对 `pre-v7` 备份与 5 条副本样本，仍待数百项分支的桌面画廊返回与编排实测。固定版的实际取用另见 T01。
 
 - [x] S0：确认 `002-real-library.md` 的 10 项开放问题，把库布局、存储语义、DDL、删除/备份/对账契约写入 `docs/architecture.md`，并对齐 PRD 与进度（2026-11-27）。
 - [x] S1 持久化 + 备份 + 去示例：接 `mygo/plugins/sqlite`、建表与迁移、WAL、每日首开双阶段原子备份（保留 7 份）、关闭 checkpoint、损坏恢复/只读保护；删除自动灌示例与生产示例入口，夹具移入 `_test.go`（2026-11-27）。
@@ -65,9 +73,7 @@
 - [ ] v0.2 真实浏览器联调：在 Chrome 加载 `browser-extension/` 并配对，登录 X 打开书签页，确认被动拦截、按图拆卡、限流暂停与右键收集。需要秋老师本人的 X 登录状态。
 - [x] 005 / 013 入库写盘移出主线程、`internal/core` 拆包与 SQLite V3 稳定资产 `uid`（`docs/specs/013-async-ingest-core-split-v3-uid.md`，2026-12-05 已合入 `main`）：① **P1（005）**：文件/图片字节/外部收图与 X 书签写盘移入后台双阶段可取消流水线，修复 B7/B8、卡死句柄上限（`stuckLimit=4`）、在途任务期间非重入 `Cmd+Q` 退出二次确认，UI 异步守卫阻止调用同步入口；② **P2（`core` 拆包）**：按叶子 DAG 一次切换为 9 个子包（`appconfig` / `ocrhelper` / `model` / `libfs` / `ai` / `identity` / `schema` / `ingest` / `bridge`）+ 根包 `internal/core`，`verify.sh` 新增 R1–R5 子包依赖边界/零 CGO 守卫与 `-race` 常驻检查并经正反测试验证；③ **P3（V3 `uid`）**：落地 Crockford Base32 ULID、`assetry://<library_uid>/<uid>` URI、锁定冻结 V1+V2 DDL SHA-256 与字面量版本、单事务原子回填（10 万行 `-race` ~1.0s）、强制 `pre-v3` 安全副本、三方 `library_uid` 校验与 pre-V3 V1/V2 只读保护兼容查询。P1/P2/P3 均经 Kimi-K3.1-Pro（max）跨家族只读复审闭环全部阻塞项，并通过隔离沙盒真机 GUI（V2→V3 升级、标签/搜索/刘海快记、改名对账 `uid` 不变、`Cmd+Q` 退出归并）与真实同卷/跨卷系统废纸篓实测。
 - [ ] Claude 风格 UI 探索原型（2026-12-01）：`docs/prototypes/claude-redesign.html` 为主方案，另有画廊与工作台对照稿；独立对抗审查后修正删除撤回、键盘焦点与误导性状态文案，合并批量拖入暂存整理。仅页面内存演示，未接真实库；供秋老师试玩后拍板，不计入原生 UI 完成度。
-- [x] 愿景文档修订（2026-12-01）：按秋老师拍板的产品主轴（非实体资产管理与沉淀，Agent 方向聚焦产品内蒸馏 + MCP 开放）修订 `docs/vision-and-architecture.md`；定下真相源分层与「主库 + 外部挂载」方案（`architecture.md` 第八节）；路线图改为 v0.3 本地只读 MCP → v0.4 蒸馏 MVP → v0.5 多挂载 → v0.6 体验增强 → v0.7 远程 MCP；原型分类草案原样迁至 `docs/specs/backlog-archetype-classifier.md`。
-- [x] 愿景文档评审后修正（2026-12-01）：竞品矩阵与竞品类未闭环核验迁至 `docs/references/market-2026-11.md`；补入稳定资产身份 `uid`（V3，排在 v0.3 前，`architecture.md` 8.4）；日记 / 笔记文件夹只读挂载前移到 v0.4；工程前置定为「界面状态移出 core → 005 → core 拆包 + V3 `uid`」；删除无依据的「覆盖 95%–99%」。文档内矛盾项的处理方案待秋老师确认后再写入。
-- [x] 矛盾清单 C1–C10 与新拍板方向落地到文档（2026-12-01）：外部挂载默认 `read_only`、截图目录显式授权 `managed_trash`；切片快照统一放主库；分类锁定只存 SQLite；产物检验状态以 frontmatter 为准；MCP 改为增删改查 + L0–L2 分级审批（v0.3 开 L0/L1，新增 v0.3.1 审批箱）；资产区蒸馏规则与落盘关卡（vision 5.6、architecture 8.5）；启动恢复行为（architecture 8.6）。
+- [x] 已整合产品愿景与后续分期。当前以[路线图](vision-and-architecture.md)为准，存储分层、MCP 权限规划和 V7 快照见[架构第八、十七节](architecture.md)。[竞品资料](references/market-2026-11.md)与[分类草案](specs/backlog-archetype-classifier.md)保留供后续验证。
 - [x] 006 界面状态移出 core（`docs/specs/006-ui-state-out-of-core.md`，工程前置第 ① 步，纯搬迁、行为不变）：2026-12-02 完成。刘海状态机、提示文案、主窗筛选/选中、原型演练投影与卡片外观全部移入 `internal/ui`（`ViewState` / `cardpresent.go`）；core 改为 `FilterItems(ItemQuery)` / `ItemByID` 显式查询与注入式 `Notifier` 通知，`AssetItem` 只保留事实字段并补齐字节数、像素尺寸、正文字数、外部来源；`./scripts/verify.sh` 9 步全绿（含新增第 8 步 core 界面状态守卫，改用 `grep` 覆盖未跟踪文件），`func Test` 192 个（core+ui，含 bridge 共 230 个）；core+ui 生产代码中文字面量集合搬迁前后完全一致。Pi DeepSeek 独立审查报 2 阻塞项（B1 跨库切库撞号选错首条、B2 刘海整理小条缺端到端测试）与建议项（S4 守卫漏未跟踪文件、S6 `ApplyNotice` 未使用返回值与文档口径、S7 统计方法注释），已全部修复并重跑 9 步全绿后合入 `main`；真机 GUI 3 步手测（刘海收容整理撤回、主窗中文搜索与 Quick Look、托管图删除 3 秒自动消失与 `Cmd+Z` 恢复）全部通过并截图核查。
 - [x] 007 P0 提效闭环（`docs/specs/007-p0-startup-skin-ext-tests.md`，2026-12-03 已合入 `main`）：① 提前落地重启自动恢复上次主库（`os.UserConfigDir()/assetry/last-library.json` 指针、`RestoreLastLibrary()` 五态、失联进主窗离线只读态且支持重新检测重连、`db==nil` 全守卫）；② 按路线 A 第 1 步将 `claude-redesign.html` 暖纸/陶土红/暖炭黑（`#292923`）视觉体系迁入原生 `mygo/ui`，卡片类型色改为低饱和暖色并同步更新 `cardpresent_test.go`；③ 修复 M4、M6 与 860×560 最小窗搜索框/检查器占位文字裁切；④ 新增零依赖 `test/extension/`（`node:vm` + `node --test` 24 个纯逻辑用例），`scripts/verify.sh` 升级至 10 步全绿；⑤ 固化 005 拍板结果并刷新全仓文档口径。
 - [x] 008 瀑布流连续自适应平滑过渡 + 全界面文案精简 + X 帖子单卡聚合（`docs/specs/008-masonry-fluid-and-x-single-card.md`，2026-12-03 已合入 `main`）：① 瀑布流改用滞回列数规划（`[168, 260]` 理想 `210`、铺满缩放、大屏自然增列）+ 绝对定位逐卡 `ui.Smooth` 350ms 平滑补间与同列 `Jump` 实时跟手；② 全界面文案去重去专业名词（消双标题、去「原型异常态演示」与 `PROMPT`/`OCR`/`SQLite` 等技术词）；③ 查明 X 帖子多卡与 OCR 无关（系旧按图拆卡 + 右键未去重），采用方案 G 零迁移逻辑聚合单卡（`internal/core/item_groups.go` + 整组编辑/整组删除单次撤回 + 主窗/刘海/检查器多图切图与分段图中文字 + Quick Look 组内翻页 + 扩展 R3 混合媒体保视频），旧库既有拆卡数据开箱自动合为单卡；`verify.sh` 10 步全绿（扩展单测增至 25 项）。
