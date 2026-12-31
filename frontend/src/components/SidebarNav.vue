@@ -234,7 +234,39 @@ onBeforeUnmount(() => {
             <div v-if="unorganizedThumbs.length" class="unorg-strip" aria-hidden="true">
               <svg class="unorg-cord" viewBox="0 0 220 20" preserveAspectRatio="none"><path d="M0 4.5 Q110 11.5 220 4.5" /></svg>
               <span v-for="(src, idx) in unorganizedThumbs" :key="`${idx}-${src}`" class="unorg-hang" :style="thumbStyle(idx, unorganizedThumbs.length)">
-                <span class="unorg-clip" aria-hidden="true" />
+                <svg class="unorg-clip" viewBox="0 0 16 26" aria-hidden="true">
+                  <defs>
+                    <linearGradient :id="`wood-front-${idx}`" x1="0" y1="0" x2="1" y2="0">
+                      <stop offset="0%" stop-color="#f6efe0" />
+                      <stop offset="52%" stop-color="#e7d9be" />
+                      <stop offset="100%" stop-color="#ccb793" />
+                    </linearGradient>
+                    <linearGradient :id="`wood-side-${idx}`" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stop-color="#cbb48e" />
+                      <stop offset="100%" stop-color="#a88c63" />
+                    </linearGradient>
+                    <linearGradient :id="`brass-coil-${idx}`" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="#f5e4b5" />
+                      <stop offset="48%" stop-color="#be9c5e" />
+                      <stop offset="100%" stop-color="#76582a" />
+                    </linearGradient>
+                  </defs>
+                  <!-- 后片木夹：略向左上错位，呈现参考图的双片立体厚度 -->
+                  <path d="M4.2 2.2 L6.8 1.2 L8.2 9.8 L7.6 14.5 L8.6 22.8 L6.2 23.6 L4.6 14.5 L4.8 9.8 Z" :fill="`url(#wood-side-${idx})`" />
+                  <!-- 前片原木夹身：顶部微张斜切、中段收腰、下端夹口贴合相片 -->
+                  <path d="M6.4 1.4 L11.4 2.1 L10.9 10.6 L11.3 14.6 L11.0 23.8 L7.2 24.4 L6.4 14.8 L6.9 10.6 Z" :fill="`url(#wood-front-${idx})`" stroke="#b9a079" stroke-width="0.6" stroke-linejoin="round" />
+                  <!-- 侧面浅木棱面与细微木纹 -->
+                  <path d="M10.4 2.0 L11.4 2.1 L10.9 10.6 L11.3 14.6 L11.0 23.8 L9.8 24.0 L10.1 14.6 L9.9 10.6 Z" fill="#c3ab84" opacity="0.58" />
+                  <path d="M7.8 3.8 L7.6 9.6 M8.6 15.8 L8.4 22.5" stroke="#bfa47c" stroke-width="0.45" opacity="0.45" stroke-linecap="round" />
+                  <!-- 中段金属槽口（参考图卡住弹簧的斜槽） -->
+                  <path d="M7.2 14.2 L10.7 13.0" stroke="#7d6034" stroke-width="0.8" stroke-linecap="round" opacity="0.8" />
+                  <!-- 黄铜螺旋弹簧圈（横向双圈） -->
+                  <ellipse cx="7.4" cy="11.2" rx="3.4" ry="1.65" fill="none" :stroke="`url(#brass-coil-${idx})`" stroke-width="1.3" />
+                  <ellipse cx="7.5" cy="12.5" rx="3.4" ry="1.5" fill="none" :stroke="`url(#brass-coil-${idx})`" stroke-width="1.15" />
+                  <!-- 向上抱住前片木身的黄铜压臂（参考图标志性弯钩） -->
+                  <path d="M8.8 10.8 C8.8 8.2 8.7 6.8 8.3 5.2" fill="none" stroke="#f0dba2" stroke-width="1.15" stroke-linecap="round" />
+                  <path d="M8.8 10.8 C8.8 8.2 8.7 6.8 8.3 5.2" fill="none" stroke="#856533" stroke-width="0.45" stroke-linecap="round" opacity="0.65" />
+                </svg>
                 <img :src="src" alt="" class="unorg-thumb" draggable="false" decoding="async" />
               </span>
             </div>
@@ -438,10 +470,8 @@ onBeforeUnmount(() => {
 .unorg-cord path { fill: none; stroke: color-mix(in srgb, #8c6a4a 42%, var(--ds-foreground-secondary)); stroke-width: 1.2; vector-effect: non-scaling-stroke; stroke-linecap: round; }
 .unorg-hang { position: relative; flex: none; margin-left: -9px; padding-top: 4px; transform-origin: center 1px; transform: translateY(var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); animation: unorg-sway var(--sway-dur, 6.5s) ease-in-out var(--sway-delay, 0s) infinite; will-change: transform; }
 .unorg-hang:first-of-type { margin-left: 0; }
-/* 小号桃木夹：暖桃木色阶 + 中段暗金属弹簧圈 + 轻微立体阴影 */
-.unorg-clip { position: absolute; top: 0; left: 50%; z-index: 3; width: 4.5px; height: 8.5px; margin-left: -2.25px; border-radius: var(--ds-radius-xs); background: linear-gradient(90deg, #9a653f 0%, #c99266 28%, #dca97b 50%, #b87e52 78%, #8b5632 100%); box-shadow: inset 0 1px 0 rgb(255 232 204 / 0.55), inset 0 -1px 0 rgb(72 38 16 / 0.45), 0 1px 2px rgb(60 32 12 / 0.30); pointer-events: none; }
-.unorg-clip::before { content: ''; position: absolute; left: -0.25px; right: -0.25px; top: 3.25px; height: 1.5px; background: linear-gradient(90deg, #525760, #adb3bd, #4b5059); box-shadow: 0 0.5px 0 rgb(0 0 0 / 0.25); }
-.unorg-clip::after { content: ''; position: absolute; left: 1.5px; right: 1.5px; bottom: 0.75px; height: 1.5px; background: rgb(88 48 22 / 0.38); }
+/* 参照参考图的浅原木色双片木夹：收腰双颌 + 黄铜螺旋弹簧与抱臂 */
+.unorg-clip { position: absolute; top: -1.5px; left: 50%; z-index: 3; width: 6.5px; height: 10.5px; margin-left: -3.25px; pointer-events: none; overflow: visible; filter: drop-shadow(0 1px 1.2px rgb(68 50 28 / 0.28)); }
 .unorg-thumb { display: block; width: 38px; height: 32px; object-fit: cover; object-position: top center; border-radius: var(--ds-radius-xs); border: 2px solid var(--ds-background-elevated); background: var(--ds-surface-secondary); box-shadow: 0 2px 5px oklch(0% 0 0 / 0.18); transition: box-shadow var(--ds-duration-fast) var(--ds-easing-standard); }
 .unorganized-card:hover .unorg-thumb { box-shadow: 0 4px 8px oklch(0% 0 0 / 0.22); }
 /* 参照挂线刘海 DampedPendulumAngle(stiffness=38, damping=2.4) + 0.30s 阵风推起 + 静息等待自然回落 */

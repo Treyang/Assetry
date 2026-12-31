@@ -298,9 +298,9 @@ test('macOS 红绿灯与顶栏图标 24px 圆心严格对齐、顶栏可拖拽�
   assert.ok(!/app-region:\s*drag/.test(sidebar), '侧栏 SidebarNav 标题栏不得设为窗口拖拽区')
   assert.match(components, /button, a, input, textarea, select, \[tabindex\] \{[^}]*--app-region:\s*no-drag;/, '基础交互元素须声明 --app-region: no-drag')
 
-  // 未整理卡片采用挂线 + 小号桃木夹 + 阻尼阵风微晃动效，并遵守减弱动效设置
+  // 未整理卡片采用挂线 + 浅原木色黄铜弹簧夹 + 阻尼阵风微晃动效，并遵守减弱动效设置
   assert.ok(sidebar.includes('class="unorg-cord"') && sidebar.includes('class="unorg-clip"') && sidebar.includes('@keyframes unorg-sway'), '未整理卡片应渲染贯穿左右的挂线、木夹与自然抖动动效')
-  assert.match(sidebar, /\.unorg-clip \{[^}]*width:\s*4\.5px;[^}]*height:\s*8\.5px;[^}]*#c99266/, '未整理挂线夹子应为比银夹更小号的暖桃木色夹子')
+  assert.ok(sidebar.includes('#e7d9be') && sidebar.includes('#be9c5e') && /width:\s*6\.5px;\s*height:\s*10\.5px;/.test(sidebar), '未整理挂线夹子应为参考图浅原木色双片木夹配黄铜螺旋弹簧')
   assert.ok(sidebar.includes('var(--gust'), '未整理卡片微晃动效须复用阵风阻尼衰减而非生硬匀速往返')
   assert.match(sidebar, /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.unorg-hang \{ animation: none; \}/, '未整理挂线动效须尊重 prefers-reduced-motion')
   assert.match(sidebar, /html\[data-motion-paused='true'\] \.unorg-hang \{ animation: none; \}/, '未整理挂线动效须尊重 data-motion-paused')
