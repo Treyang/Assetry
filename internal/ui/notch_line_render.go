@@ -841,7 +841,7 @@ func (a *AppController) toggleFeaturedFromLine(item model.AssetItem) {
 	if item.Space == model.ItemSpaceCollection {
 		inbox, ok := a.store.InboxMount()
 		if !ok {
-			a.setLineHint("内置收件箱不可用，暂时无法转存")
+			a.setLineHint("「全部」目录不可用，暂时无法转存")
 			a.invalidateNotch()
 			return
 		}

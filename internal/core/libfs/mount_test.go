@@ -17,7 +17,8 @@ func TestPrepareHubStructureCreatesLayoutAndRejectsSymlinkEscape(t *testing.T) {
 		loc.ThumbsDirPath(),
 		loc.BackupsDirPath(),
 		loc.TmpDirPath(),
-		loc.InboxDirPath(),
+		loc.FilesDirPath(),
+		loc.ScreenshotsDirPath(),
 		loc.CollectionsMediaDirPath(),
 	} {
 		info, err := os.Stat(mustDir)
@@ -26,17 +27,22 @@ func TestPrepareHubStructureCreatesLayoutAndRejectsSymlinkEscape(t *testing.T) {
 		}
 	}
 
+	// 旧「收件箱」目录不再由初始化创建，只保留常量供旧库定位与迁移使用
+	if _, err := os.Stat(loc.InboxDirPath()); !os.IsNotExist(err) {
+		t.Fatalf("初始化不应再创建旧「收件箱」目录: %v", err)
+	}
+
 	// 符号链接逃逸到数据目录外时必须拒绝
 	outside := t.TempDir()
 	badRoot := filepath.Join(t.TempDir(), "bad-hub")
 	if err := os.MkdirAll(badRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(badRoot, InboxDirName)); err != nil {
+	if err := os.Symlink(outside, filepath.Join(badRoot, FilesDirName)); err != nil {
 		t.Fatal(err)
 	}
 	if err := PrepareHubStructure(NewLibraryLocation(badRoot)); err == nil {
-		t.Fatalf("收件箱为符号链接逃逸时必须拒绝初始化")
+		t.Fatalf("「全部」直接目录为符号链接逃逸时必须拒绝初始化")
 	}
 }
 
@@ -78,8 +84,8 @@ func TestValidateMountCandidateRejectsSystemAndNestedPaths(t *testing.T) {
 	if _, err := ValidateMountCandidate(dataDir, dataDir, nil); err == nil {
 		t.Fatalf("挂载数据目录本身必须被拒绝")
 	}
-	if _, err := ValidateMountCandidate(filepath.Join(dataDir, InboxDirName), dataDir, nil); err == nil {
-		t.Fatalf("挂载数据目录子目录必须被拒绝")
+	if _, err := ValidateMountCandidate(filepath.Join(dataDir, FilesDirName), dataDir, nil); err == nil {
+		t.Fatalf("重复挂载「全部」兜底目录 files/ 必须被拒绝")
 	}
 	if _, err := ValidateMountCandidate(base, dataDir, nil); err == nil {
 		t.Fatalf("挂载数据目录父目录必须被拒绝")

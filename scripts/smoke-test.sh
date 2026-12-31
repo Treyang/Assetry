@@ -85,7 +85,7 @@ else
     fi
 
     # 1. 在隔离 HOME 下准备真实可见数据目录与测试素材（PNG + Markdown + HTML）
-    INBOX_DIR="$SANDBOX_HOME/assetry/收件箱"
+    INBOX_DIR="$SANDBOX_HOME/assetry/files"
     mkdir -p "$INBOX_DIR"
     python3 - "$INBOX_DIR" <<'PY'
 import struct, zlib, sys
@@ -222,7 +222,7 @@ try:
     st0, elems0, shot0 = None, [], None
     for _ in range(20):
         st0, elems0, _ = observe("01-initial", save_shot=False)
-        if find_elem(elems0, exact_label="全部") and find_elem(elems0, text_sub="收件箱"):
+        if find_elem(elems0, exact_label="全部") and find_elem(elems0, text_sub="全部"):
             break
         time.sleep(0.3)
 
@@ -231,8 +231,8 @@ try:
         raise RuntimeError(f"首屏 AX 树未渲染出侧栏「全部」入口（共 {len(elems0)} 个元素），请查看 {artifact_dir / 'state-01-initial.json'}")
     st0, elems0, shot0 = observe("01-initial", save_shot=True)
     all_btn = find_elem(elems0, exact_label="全部")
-    inbox_tree = find_elem(elems0, text_sub="收件箱 5 项")
-    print(f"  [OK] Vue 3 主窗首屏已渲染（元素数={len(elems0)}，收件箱5项命中={bool(inbox_tree)}，截图={shot0}）")
+    inbox_tree = find_elem(elems0, text_sub="全部 5")
+    print(f"  [OK] Vue 3 主窗首屏已渲染（元素数={len(elems0)}，全部5项命中={bool(inbox_tree)}，截图={shot0}）")
 
     # 动作 1：点击「全部」切换到瀑布流画廊
     click_elem(all_btn)
@@ -320,7 +320,7 @@ try:
             raise RuntimeError("切到「待整理」后页面元素异常缺失")
         print(f"  [OK] 切到「待整理」视图正常渲染（元素数={len(elems_triage)}，截图={shot_triage}）")
 
-    # 动作 5：外部修改收件箱 Markdown，确认运行态稳定不崩溃
+    # 动作 5：外部修改「全部」（files/）里的 Markdown，确认运行态稳定不崩溃
     (inbox_dir / "smoke-guide.md").write_text("# 冒烟测试指南\n\n已由外部脚本实时修改。\n", encoding="utf-8")
     time.sleep(1.0)
     _, elems_final, _ = observe("06-after-external-edit", save_shot=False)

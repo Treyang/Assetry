@@ -13,7 +13,7 @@ flowchart TD
     Facade -->|"mygo.RunOnMain 串行写库"| Core
     Facade -.->|"atomic.Pointer[MediaSnapshot] 零主线程直读"| Core
     Core --> CoreSub["internal/core/{appconfig,ocrhelper,model,libfs,ai,identity,schema,ingest,capture,pace}"]
-    Core --> Disk["可见数据目录 ~/assetry/（.assetry/hub.sqlite、收件箱/、收藏夹/media/、screenshots/、workspaces/）+ 多用户挂载目录（零 .assetry 污染）"]
+    Core --> Disk["可见数据目录 ~/assetry/（.assetry/hub.sqlite、files/「全部」、收藏夹/media/、screenshots/、workspaces/）+ 多用户挂载目录（零 .assetry 污染）"]
     Core -.->|"JSON / NDJSON 常驻池协议"| Helper["ocr-helper (Swift) · Apple Vision OCR + QLThumbnailGenerator + NLContextualEmbedding/FeaturePrint"]
     Core --> Adapters["mygo 适配层 · sqlite / 废纸篓 / prefs / win.Update"]
     Adapters --> Mygo["github.com/egoist/mygo"]
@@ -386,7 +386,7 @@ flowchart LR
 
 扩展拿不到媒体字节时会提交 JSON `{kind:"image" | "video", url, source_url, external_id, ...}`；桌面端先查库状态（409/423/503 时直接返回、不下载），再在 handler 协程里下载，成功与否都不占主线程。**平台收藏夹（`destination=collection`）不下载视频文件**，视频帖统一落为 `kind=link` + `poster_url` + `media_type=video`，由既有轻封面队列安全拉取进 `.assetry/thumbs/`（不污染 `收藏夹/media/`），用户双击收藏卡片即可直达原网页；普通资产库收集仍保留图片 50 MiB / 直接 MP4·MOV·M4V·WebM 视频 200 MiB 下载上限，HLS/DASH、Blob 地址与受保护媒体明确拒绝。
 
-普通媒体经 `BeginExternalMediaTicket` 落收件箱，默认原始资料。显式收藏与 X 书签经 `BeginExternalImageTicket` 落收藏挂载。媒体以 `web:<媒体地址>` 或 `collection:<平台>:web:<媒体地址>` 分开查重，重复收藏只补标签。`source_url` 记录目标页，媒体地址保留在外部元数据。普通摘录独立于同帖 X 书签，无文件、无挂载的链接和笔记在可写库中可编辑、删除和撤销。旧桌面端未声明 `content_clip` 时新扩展停止提交并提示更新。
+普通媒体经 `BeginExternalMediaTicket` 落「全部」（`files/`），默认原始资料。显式收藏与 X 书签经 `BeginExternalImageTicket` 落收藏挂载。媒体以 `web:<媒体地址>` 或 `collection:<平台>:web:<媒体地址>` 分开查重，重复收藏只补标签。`source_url` 记录目标页，媒体地址保留在外部元数据。普通摘录独立于同帖 X 书签，无文件、无挂载的链接和笔记在可写库中可编辑、删除和撤销。旧桌面端未声明 `content_clip` 时新扩展停止提交并提示更新。
 
 - 地址检查：只接受 http/https；拒绝带账号密码、空主机、超过 8 KB 的 URL；拒绝 `0.0.0.0/8`、`127.0.0.0/8`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`100.64.0.0/10`、`255.255.255.255`、组播、`::`、`::1`、`fc00::/7`、`fe80::/10`，IPv4 映射的 IPv6 写法先归一再判断；主机名 `localhost`、`*.localhost`、`*.local` 与 `2130706433` / `0x7f.1` / `0177.0.0.1` 这类非标准 IP 写法一律拒绝。**`198.18.0.0/15` 刻意不拦**：它是本机代理软件 fake-ip 模式的网段，拦了会让开 TUN 时的直连下载全部失败。
 - 直连时在 `net.Dialer.ControlContext` 中按实际连接的 IP 复查，防 DNS 重绑定；走代理时先本地 DNS 解析，任一结果落在拒绝网段就拒绝（本地解析失败不拦截，交给代理远端解析）。只检查目标地址，代理本身在 `127.0.0.1` 不算违规。
@@ -449,7 +449,9 @@ flowchart LR
 
 ### 8.2 多目录挂载与三层空间（014 拍板修订，2026-12-06）
 
-- **去主库心智 + 可见数据目录**：取消「单主库」界面概念与启动前置选库窗。首启静默创建可见数据目录 `~/assetry/`（刻意避开 `~/Documents` 防 iCloud 同步损坏 SQLite，拒绝落入 `~/Library/Mobile Documents`，设置页可迁移），内含 `.assetry/hub.sqlite`（全局唯一索引，含每日 7 份备份与迁移不可轮转副本）、内置 `收件箱/` 与 `收藏夹/media/`；「库数据不写入系统应用目录」红线原样保留。所有用户文件夹均为平级挂载点，外部文件夹内**绝不写入 `.assetry/`、标记文件或 sidecar**。
+- **「全部」兜底目录与截屏独立区（030）**：内置兜底目录统一为 `files/`（显示名「全部」），`system_inbox` 与 `system_screenshots` 不出现在资产库「文件夹」列表；截屏由独立栏进入，仅在截屏挂载内浏览与按 `created_at` 做「全部截屏 / 今天 / 本周」筛选。旧库 `收件箱/` 在可写模式启动时先备份 `hub.sqlite`、逐文件按 SHA-256 校验并入 `files/`（同名走 `CollisionName` 加 `(2)`，冲突改 `rel_path`），确认为空才移除旧目录，失败或残留则保留旧目录并告警。
+
+- **去主库心智 + 可见数据目录**：取消「单主库」界面概念与启动前置选库窗。首启静默创建可见数据目录 `~/assetry/`（刻意避开 `~/Documents` 防 iCloud 同步损坏 SQLite，拒绝落入 `~/Library/Mobile Documents`，设置页可迁移），内含 `.assetry/hub.sqlite`（全局唯一索引，含每日 7 份备份与迁移不可轮转副本）、兜底目录 `files/`（「全部」）与 `收藏夹/media/`；「库数据不写入系统应用目录」红线原样保留。所有用户文件夹均为平级挂载点，外部文件夹内**绝不写入 `.assetry/`、标记文件或 sidecar**。
 - **双层解耦模型（资产 vs 原始资料）**：
   - 文件夹级：在 `mounts` 表登记真实根路径、卷/dev/inode、工作台模板（`gallery / journal / docs`）、默认归属（`default_tier: asset / source / mixed`）与能力（`capability: read_write / managed_trash / read_only`）。**资产、原始资料、混合文件夹一律默认 `read_write`**（按需可切 `read_only` 保护），后台任务（OCR/缩略图/AI）对用户目录绝对零写入；删除一律走系统废纸篓 + 撤回，永不硬删。
   - 条目级：`items` 新增 `mount_id`、`space ('mount' | 'collection')`、`asset_tier ('asset' | 'source')`、`tier_locked`；单条文件可原地一键切换「资产 ↔ 原始资料」（零复制、置 `tier_locked=1`，重扫或改文件夹默认归属均不覆盖）；跨条目双向血缘由 `item_relations(from_uid, to_uid, kind)` 记录（支持 1 对多，供原始资料→提炼资产与收藏→转存资产复用）。
@@ -541,7 +543,7 @@ flowchart LR
 - **三维负载节流（`internal/core/pace/`，受 `verify.sh` 叶子包守卫约束）**：每 5s 通过 purego/sysctl/IOKit/Foundation 采样内存压力（`kern.memorystatus_vm_pressure_level`）、电池态、热状态（含 20s 冷却缓冲）与窗口聚焦/隐藏态。高温、内存高压或窗口隐藏触发 `paused` 暂停后台队列；失焦（`2.5x`）、电池（`2.5x`）或 `fair` 热态（`2x`，封顶 `4x`）触发 `reduced` 延后重泵（经 `paceDelayedGrant` 一次性放行窗口，避免失焦卡死刘海收容或定时器死循环），同步向前端派发 `assetry:pace-changed` 控制 `html[data-motion-paused]`。
 - **SQLite V6 派生表与视觉防闪**：`V1–V5` DDL 冻结不变；`V5 → V6` 强制生成独立不轮转 `pre-v6` 备份，单事务幂等建 3 张派生表（`item_visual`、`item_triage`、`item_embeddings`，`ON DELETE CASCADE`），不 `ALTER` 宽化 `items` 主表。Go 侧纯标准库生成 4×3 BlurHash 与 4096 桶 Top5 主色板；前端提供 32×32 BlurHash 惰性解码（单卡 ~0.14 ms）与 `useHeldImage` 双层暂留防闪切图（250ms 封顶；021 移除死锁的原图高清解码队列并改为首帧交由 DOM 直载、卸载与换源 URL 严格校验）。
 
-### 11.3 收件箱分诊、每日重温与确定性规则铁律（`internal/core/triage.go`、`TriageDeckView.vue`、`RediscoverStrip.vue`）
+### 11.3 待整理分诊、每日重温与确定性规则铁律（`internal/core/triage.go`、`TriageDeckView.vue`、`RediscoverStrip.vue`）
 
 - **分诊与撤回闭环**：`TriageQueue` 展示未锁定且未延后到期的原始资料，支持 `P`（升为正式资产并加锁）/ `H`（延后 3 天）/ `J`/`K` / `Space` / `Cmd+Z` 撤回（撤回 `P` 经 `SetTierRequest.Unlock` 调用 `SetItemsAssetTierWithLock(..., source, false)` 恢复未锁定态回队，且分诊页 `Cmd+Z` 独立于删除撤回栈）；全部写操作后端均校验 `checkItemMetadataWritable` 拦截只读/离线挂载。
 - **每日重温与规则白名单**：`RediscoverItems` 按 `日期 + library_uid` 确定性抽取 30 天前旧资产并支持 30 天内关闭去重；`ai_rules.go` 与智能视图硬性拒绝引用异步派生字段（`ai_summary`/`ocr_status`/`embedding`/`dominant_colors` 等）。

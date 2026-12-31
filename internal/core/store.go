@@ -867,7 +867,7 @@ func (s *LibraryStore) reopenHubAfterRecovery(loc libfs.LibraryLocation) bool {
 		return fail(err)
 	}
 	if err := s.withDB(func(ctx context.Context) error {
-		if err := s.ensureSystemMounts(ctx, loc); err != nil {
+		if err := s.ensureSystemMounts(ctx, loc, s.migrateLegacyInboxDir(ctx, loc)); err != nil {
 			return err
 		}
 		return s.reloadMountsFromDB(ctx)

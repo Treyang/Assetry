@@ -210,7 +210,8 @@ func PrepareHubStructure(loc LibraryLocation) (err error) {
 	guardf(strings.TrimSpace(loc.RootPath) == "", "数据目录路径为空")
 	guardf(IsPathUnderICloudDrive(loc.RootPath), "数据目录不能位于 iCloud Drive 下（云端同步会导致 SQLite 索引损坏）: %s", loc.RootPath)
 	checkf(os.MkdirAll(loc.RootPath, 0o755), "创建数据目录失败")
-	return prepareAndVerifyDirs(loc, []namedDir{{loc.MetaDirPath(), MetaDirName}, {loc.ThumbsDirPath(), "thumbs"}, {loc.BackupsDirPath(), "backups"}, {loc.SnapshotsDirPath(), "snapshots"}, {loc.TmpDirPath(), "tmp"}, {loc.InboxDirPath(), InboxDirName}, {loc.ScreenshotsDirPath(), ScreenshotsDirName}, {loc.WorkspacesDirPath(), WorkspacesDirName}, {filepath.Join(loc.RootPath, CollectionsDirName), CollectionsDirName}, {loc.CollectionsMediaDirPath(), filepath.Join(CollectionsDirName, CollectionsMediaSubdirName)}}, "初始化数据目录")
+	// 统一数据目录的「全部」兜底目录是 files/；旧库的 收件箱/ 由迁移逻辑并入，初始化阶段不再创建。
+	return prepareAndVerifyDirs(loc, []namedDir{{loc.MetaDirPath(), MetaDirName}, {loc.ThumbsDirPath(), "thumbs"}, {loc.BackupsDirPath(), "backups"}, {loc.SnapshotsDirPath(), "snapshots"}, {loc.TmpDirPath(), "tmp"}, {loc.FilesDirPath(), FilesDirName}, {loc.ScreenshotsDirPath(), ScreenshotsDirName}, {loc.WorkspacesDirPath(), WorkspacesDirName}, {filepath.Join(loc.RootPath, CollectionsDirName), CollectionsDirName}, {loc.CollectionsMediaDirPath(), filepath.Join(CollectionsDirName, CollectionsMediaSubdirName)}}, "初始化数据目录")
 }
 func ensureRealDirWithinLibrary(loc LibraryLocation, path, label, action string) (err error) {
 	defer catchErr(&err)
@@ -341,6 +342,9 @@ func validateMountCandidate(rawPath, dataDir string, existingRoots []string, pro
 	if strings.TrimSpace(dataDir) != "" && mustWrap(PathsOverlapOrNested(realRoot, dataDir))("校验与数据目录嵌套关系失败") {
 		guardf(!must(isWorkspacesMountCandidate(realRoot, dataDir)), "不能挂载 assetry 数据目录及其父/子目录: %s", realRoot)
 	}
+	if mustWrap(isSystemHubDir(realRoot, dataDir))("校验内置目录失败") {
+		guardf(true, "「%s」是数据目录的内置目录，不能重复挂载", filepath.Base(realRoot))
+	}
 	for _, existing := range existingRoots {
 		if strings.TrimSpace(existing) == "" {
 			continue
@@ -362,6 +366,22 @@ func validateMountCandidate(rawPath, dataDir string, existingRoots []string, pro
 	}
 	return MountValidationResult{RealRootPath: realRoot, DisplayName: name, Dev: dev, Inode: inode, Writable: writable, InICloudDrive: IsPathUnderICloudDrive(realRoot)}, nil
 }
+
+// isSystemHubDir 判定 realRoot 是否为数据目录下的内置目录（files / 收件箱 / 收藏夹 / screenshots / .assetry），
+// 用于拒绝把内置目录重复登记为用户挂载。dataDir 为空时不做判定。
+func isSystemHubDir(realRoot, dataDir string) (isSystem bool, err error) {
+	defer catchErr(&err)
+	if strings.TrimSpace(dataDir) == "" || strings.TrimSpace(realRoot) == "" {
+		return false, nil
+	}
+	realData := mustWrap(evalRealPath(dataDir))("解析数据目录真实路径失败")
+	parent := filepath.Dir(realRoot)
+	if parent != realData {
+		return false, nil
+	}
+	base := filepath.Base(realRoot)
+	return slices.Contains([]string{MetaDirName, InboxDirName, FilesDirName, CollectionsDirName, ScreenshotsDirName}, base), nil
+}
 func isWorkspacesMountCandidate(realRoot, dataDir string) (ok bool, err error) {
 	defer catchErr(&err)
 	realData := mustWrap(evalRealPath(dataDir))("解析数据目录真实路径失败")
@@ -374,7 +394,7 @@ func isWorkspacesMountCandidate(realRoot, dataDir string) (ok bool, err error) {
 	if !isStrictlyWithinCleaned(mustWrap(evalRealPath(wsPath))("解析 workspaces 真实路径失败"), realRoot) {
 		return false, nil
 	}
-	for _, name := range []string{MetaDirName, InboxDirName, CollectionsDirName} {
+	for _, name := range []string{MetaDirName, InboxDirName, FilesDirName, CollectionsDirName, ScreenshotsDirName} {
 		if realRes, e := evalRealPath(filepath.Join(realData, name)); e == nil && (isCleanedPathWithin(realRes, realRoot) || (sameOrAncestorByStat(realRes, realRoot) && sameOrAncestorByStat(realRoot, realRes))) {
 			return false, nil
 		}
@@ -694,6 +714,151 @@ func PlaceFileNoReplace(src, dst string) (err error) {
 func ResolveManagedTargetName(loc LibraryLocation, originalName string) (string, error) {
 	full, err := ResolveAvailablePath(loc.FilesDirPath(), originalName)
 	return pick(err == nil, filepath.Base(full), ""), err
+}
+
+// LegacyDirMerge 记录旧目录内容安全并入新目录的结果。
+// Renames 是「旧相对路径 → 新相对路径」（同名冲突时用 CollisionName 加后缀），
+// Rollback 用于数据库写入失败时把本次移动过的文件精确挪回原位。
+type LegacyDirMerge struct {
+	Moved, Collided int
+	Renames         map[string]string
+	Rollback        func() error
+}
+
+// MergeLegacyDirInto 把 srcDir 内的普通文件逐个挪入 dstDir 并保持子目录层级，
+// 同名一律用 CollisionName 加 (2) 后缀，绝不覆盖；每个文件落位后按 SHA-256 校验，
+// 任一环节失败都会把本次已移动的文件回滚回 srcDir。符号链接与非常规文件一律拒绝迁移。
+func MergeLegacyDirInto(srcDir, dstDir string) (merge LegacyDirMerge, err error) {
+	defer catchErr(&err)
+	merge.Renames = make(map[string]string)
+	srcReal := mustWrap(evalRealPath(srcDir))("解析旧目录真实路径失败")
+	dstReal := mustWrap(evalRealPath(dstDir))("解析目标目录真实路径失败")
+	guardf(srcReal == dstReal, "旧目录与目标目录相同，无需迁移: %s", srcReal)
+	for _, root := range []string{srcReal, dstReal} {
+		info := mustWrap(os.Lstat(root))("检查迁移目录失败")
+		guardf(info.Mode()&os.ModeSymlink != 0 || !info.IsDir(), "迁移目录不是普通文件夹: %s", root)
+	}
+	type movedFile struct{ src, dst string }
+	var moved []movedFile
+	rollback := func() error {
+		var errs []error
+		for i := len(moved) - 1; i >= 0; i-- {
+			mf := moved[i]
+			if _, e := os.Lstat(mf.dst); os.IsNotExist(e) {
+				continue
+			}
+			if e := os.MkdirAll(filepath.Dir(mf.src), 0o755); e != nil {
+				errs = append(errs, fmt.Errorf("重建原目录失败（%s）: %w", filepath.Dir(mf.src), e))
+				continue
+			}
+			if e := PlaceFileNoReplace(mf.dst, mf.src); e != nil {
+				errs = append(errs, fmt.Errorf("回滚文件失败（%s）: %w", filepath.Base(mf.src), e))
+			}
+		}
+		return errors.Join(errs...)
+	}
+	merge.Rollback = rollback
+	fail := func(cause error) (LegacyDirMerge, error) {
+		if rbErr := rollback(); rbErr != nil {
+			return LegacyDirMerge{}, fmt.Errorf("%w；已有文件回滚失败（文件保留在 %s）: %v", cause, dstReal, rbErr)
+		}
+		return LegacyDirMerge{}, cause
+	}
+	// 内层 walk 用 catchErr 把校验类 panic 转成 error，保证失败时一定走到回滚。
+	walkErr := func() (walkErr error) {
+		defer catchErr(&walkErr)
+		return filepath.WalkDir(srcReal, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if p == srcReal {
+				return nil
+			}
+			rel, rErr := filepath.Rel(srcReal, p)
+			if rErr != nil {
+				return rErr
+			}
+			if d.IsDir() {
+				return os.MkdirAll(filepath.Join(dstReal, rel), 0o755)
+			}
+			if d.Type()&os.ModeSymlink != 0 || !d.Type().IsRegular() {
+				return fmt.Errorf("旧目录内出现不支持的条目（%s），已中止迁移", rel)
+			}
+			sum, hErr := Sha256File(p)
+			if hErr != nil {
+				return fmt.Errorf("读取 %s 内容指纹失败: %w", rel, hErr)
+			}
+			targetDir := filepath.Join(dstReal, filepath.Dir(rel))
+			if mkErr := os.MkdirAll(targetDir, 0o755); mkErr != nil {
+				return mkErr
+			}
+			target := mustWrap(ResolveAvailablePath(targetDir, filepath.Base(rel)))("分配目标文件名失败: %w")
+			if filepath.Base(target) != filepath.Base(rel) {
+				merge.Collided++
+			}
+			if placeErr := PlaceFileNoReplace(p, target); placeErr != nil {
+				return fmt.Errorf("移动 %s 失败: %w", rel, placeErr)
+			}
+			moved = append(moved, movedFile{p, target})
+			got, gErr := Sha256File(target)
+			if gErr != nil || got != sum {
+				return fmt.Errorf("移动 %s 后内容校验不一致，已回滚", rel)
+			}
+			newRel, relErr := filepath.Rel(dstReal, target)
+			if relErr != nil {
+				return relErr
+			}
+			merge.Moved++
+			merge.Renames[filepath.ToSlash(rel)] = filepath.ToSlash(newRel)
+			return nil
+		})
+	}()
+	if walkErr != nil {
+		return fail(fmt.Errorf("迁移旧目录内容失败: %w", walkErr))
+	}
+	return merge, nil
+}
+
+// RemoveEmptyDirTree 只在目录确实为空时逐层移除：先自底向上删掉空子目录，
+// 再在 root 自身为空时移除它，返回 root 里仍然存在的条目数（0 表示 root 已被移除）。
+// 任何非空目录与被占用的条目都原样保留，绝不递归删除内容。
+func RemoveEmptyDirTree(root string) (left int, err error) {
+	defer catchErr(&err)
+	info, statErr := os.Lstat(root)
+	if os.IsNotExist(statErr) {
+		return 0, nil
+	}
+	checkf(statErr, "检查待清理目录失败")
+	guardf(info.Mode()&os.ModeSymlink != 0 || !info.IsDir(), "待清理路径不是普通文件夹: %s", root)
+	var dirs []string
+	checkf(filepath.WalkDir(root, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() && p != root {
+			dirs = append(dirs, p)
+		}
+		return nil
+	}), "遍历待清理目录失败")
+	slices.SortFunc(dirs, func(a, b string) int { return len(b) - len(a) })
+	for _, dir := range dirs {
+		entries, readErr := os.ReadDir(dir)
+		checkf(readErr, "读取待清理子目录失败")
+		if len(entries) == 0 {
+			if rmErr := os.Remove(dir); rmErr != nil && !os.IsNotExist(rmErr) {
+				return 0, fmt.Errorf("移除空目录 %s 失败: %w", dir, rmErr)
+			}
+		}
+	}
+	entries, readErr := os.ReadDir(root)
+	checkf(readErr, "读取待清理目录失败")
+	if len(entries) > 0 {
+		return len(entries), nil
+	}
+	if rmErr := os.Remove(root); rmErr != nil && !os.IsNotExist(rmErr) {
+		return 0, fmt.Errorf("移除空目录 %s 失败: %w", root, rmErr)
+	}
+	return 0, nil
 }
 func ResolveAvailablePath(dir, name string) (path string, err error) {
 	defer catchErr(&err)

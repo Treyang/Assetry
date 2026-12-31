@@ -22,6 +22,9 @@ type (
 		ItemCount  int    `json:"itemCount"`
 		ViewMode   string `json:"viewMode"`
 		IsSystem   bool   `json:"isSystem"`
+		// Hidden 标记不在资产库「文件夹」列表渲染的内置目录（「全部」的 system_inbox 与 system_screenshots），
+		// 前端靠它把截屏与「全部」从文件夹列表移出，同时保留挂载信息用于截屏隔离判断。
+		Hidden bool `json:"hidden,omitempty"`
 	}
 	TagCountDTO struct {
 		Tag   string `json:"tag"`
@@ -94,6 +97,43 @@ type (
 		Colors      []string `json:"colors,omitempty"`
 		SortBy      string   `json:"sortBy,omitempty"`
 		SearchMode  string   `json:"searchMode,omitempty"`
+		// CreatedAfter 是截屏时间范围筛选的下界（Unix 毫秒，0 表示不限），
+		// 用于「全部截屏 / 今天 / 本周」三档；判定基准是条目 created_at。
+		CreatedAfter int64 `json:"createdAfter,omitempty"`
+	}
+	ScreenshotItemDTO struct {
+		ID        string `json:"id"`
+		UID       string `json:"uid"`
+		Title     string `json:"title"`
+		Ext       string `json:"ext"`
+		SizeBytes int64  `json:"sizeBytes"`
+		CreatedAt string `json:"createdAt"`
+	}
+	ScreenshotCleanupPreviewRequest struct {
+		MonthsAgo int `json:"monthsAgo"`
+	}
+	ScreenshotCleanupPreviewDTO struct {
+		MonthsAgo  int                 `json:"monthsAgo"`
+		Cutoff     string              `json:"cutoff"`
+		Count      int                 `json:"count"`
+		Skipped    int                 `json:"skipped"`
+		SizeBytes  int64               `json:"sizeBytes"`
+		Items      []ScreenshotItemDTO `json:"items"`
+		CanCleanup bool                `json:"canCleanup"`
+	}
+	ScreenshotCleanupResultDTO struct {
+		Deleted   int    `json:"deleted"`
+		Skipped   int    `json:"skipped"`
+		SizeBytes int64  `json:"sizeBytes"`
+		CanUndo   bool   `json:"canUndo"`
+		Message   string `json:"message"`
+	}
+	MoveScreenshotsRequest struct {
+		ItemIDs []string `json:"itemIds"`
+	}
+	MoveScreenshotsResultDTO struct {
+		Moved   int    `json:"moved"`
+		Message string `json:"message"`
 	}
 	SearchResponse struct {
 		Groups        []ItemGroupDTO `json:"groups"`

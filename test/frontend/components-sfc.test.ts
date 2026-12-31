@@ -382,6 +382,11 @@ test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项
   assert.ok(!railHtml.includes('aria-label="标签"'), '标签已并入资产库次级面板，主级 Rail 不应再单独占栏')
   assert.match(railHtml, /aria-label="同步刷新"/)
   assert.match(railHtml, /aria-label="扩展"/)
+  assert.match(railHtml, /aria-label="截屏"/, '主级 Rail 必须在「收藏」下方提供「截屏」一级入口')
+  assert.ok(railHtml.indexOf('aria-label="收藏夹"') < railHtml.indexOf('aria-label="截屏"'), '「截屏」应位于「收藏」下方')
+  assert.ok(railHtml.indexOf('aria-label="截屏"') < railHtml.indexOf('aria-label="扩展"'), '「截屏」不得放进扩展')
+  assert.match(railHtml, /data-tooltip="截屏"/)
+  assert.match(railHtml, /data-drop-screenshots-library/, '「资产库」图标必须是截屏拖放目标')
   assert.match(railHtml, /class="rail-dot"/)
   assert.ok(!railHtml.includes('待整理'), '主级 Rail 不应包含待整理')
 
@@ -389,7 +394,10 @@ test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项
   const baseProps = {
     counts: { assets: 1, all: 3, collections: 2, untagged: 1 },
     mounts: [
-      { uid: 'm-1', name: '收件箱', rootPath: '/tmp/inbox', kind: 'system_inbox', capability: 'read_write', state: 'online', itemCount: 2, viewMode: 'gallery', isSystem: true },
+      // 内置「全部」与截屏各有独立入口，hidden 标记后不得再出现在「文件夹」列表
+      { uid: 'm-1', name: '全部', rootPath: '/tmp/files', kind: 'system_inbox', capability: 'read_write', state: 'online', itemCount: 2, viewMode: 'gallery', isSystem: true, hidden: true },
+      { uid: 'm-2', name: '截屏', rootPath: '/tmp/screenshots', kind: 'system_screenshots', capability: 'read_write', state: 'online', itemCount: 5, viewMode: 'gallery', isSystem: true, hidden: true },
+      { uid: 'm-3', name: '工作目录', rootPath: '/tmp/work', kind: 'user', capability: 'read_write', state: 'online', itemCount: 4, viewMode: 'gallery', isSystem: false },
     ],
     tags: [{ tag: '设计', count: 2 }],
     platforms: [
@@ -414,7 +422,9 @@ test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项
   assert.ok(!libraryHtml.includes('>资产<'), '次级资产库面板不应包含重复的「资产」行')
   assert.ok(!libraryHtml.includes('智能视图'), '智能视图已彻底移除')
   assert.ok(!libraryHtml.includes('tree-toggle'), '文件夹行不再保留 > 折叠箭头以保证同级图标竖向对齐')
-  assert.match(libraryHtml, /收件箱/)
+  assert.ok(!libraryHtml.includes('/tmp/files'), '内置「全部」不再占「文件夹」列表行')
+  assert.ok(!libraryHtml.includes('/tmp/screenshots'), '截屏不再占「文件夹」列表行')
+  assert.match(libraryHtml, /工作目录/)
   assert.match(libraryHtml, /添加文件夹/)
   assert.match(libraryHtml, /aria-label="标签"/)
   assert.match(libraryHtml, /未整理/)
@@ -429,6 +439,15 @@ test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项
   assert.match(railHtml, /aria-label="便签板"/)
   const noPages = await renderToString(vue.createSSRApp(PrimaryRail, {activeSection:'library', pages:[], loading:false, hasNoticeDot:false}))
   assert.doesNotMatch(noPages, /aria-label="扩展"/)
+
+  const shotsHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'screenshots', activeScope: 'mount', activeMountUid: 'm-2', screenshotRange: 'today' }))
+  assert.match(shotsHtml, /class="panel-title"[^>]*>截屏<\/span>/)
+  assert.match(shotsHtml, /全部截屏/)
+  assert.match(shotsHtml, /aria-label="截屏时间范围"/)
+  assert.ok(shotsHtml.includes('aria-pressed="true"') && shotsHtml.includes('>今天<'), '「今天」档位应处于选中态')
+  assert.match(shotsHtml, /清理过期截屏/)
+  const shotsReadOnlyHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'screenshots', libraryReadOnly: true }))
+  assert.ok(!shotsReadOnlyHtml.includes('清理过期截屏'), '只读库不渲染破坏性清理入口')
 
   const collectionsHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'collections', activeScope: 'collections' }))
   assert.match(collectionsHtml, /class="panel-title"[^>]*>收藏夹<\/span>/)
@@ -453,6 +472,18 @@ test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项
   assert.match(railHtml, /data-tooltip="资产库"/)
   assert.match(railHtml, /data-tooltip="设置"/)
   assert.ok(!railHtml.includes('⌘,'))
+})
+
+test('ScreenshotCleanupModal：阈值三档、关闭叉号与只读保护正确渲染', async () => {
+  const Modal = await loadSSRComponent('components/ScreenshotCleanupModal.vue')
+  const html = await renderToString(vue.createSSRApp(Modal, { open: true, libraryReadOnly: false }))
+  assert.match(html, /aria-labelledby="screenshot-cleanup-title"/)
+  assert.match(html, />清理过期截屏</)
+  for (const label of ['3 个月前', '6 个月前', '12 个月前']) assert.ok(html.includes(label), `缺少阈值 ${label}`)
+  assert.match(html, /aria-label="关闭" data-tooltip="关闭"/, '独立模态保留 × 关闭按钮')
+  assert.match(html, /aria-pressed="true"[^>]*>6 个月前<|aria-pressed="true"[^>]*>6 个月前/, '默认阈值应为 6 个月前')
+  assert.match(html, /移入系统废纸篓/)
+  assert.ok(!html.includes('aria-label="关闭" data-tooltip="关闭" style'), '关闭按钮不得额外改样式')
 })
 
 test('CollectionsFeed 与 PlatformManagerModal：无重复顶栏、摘要正文展示、无图隐藏空框及平台管理渲染', async () => {

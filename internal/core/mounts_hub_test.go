@@ -635,18 +635,31 @@ func TestM1Round2EndToEndIngestInflightUndoAndZeroIdentityGuards(t *testing.T) {
 	}
 }
 
-// seedHubSampleData 在 Hub 中准备「一个收件箱文件 + 一个用户挂载文件」，返回用户挂载与条目数。
+// mustRealPath 解析真实路径，用于和库里记录的挂载根路径（已解析符号链接）比较。
+func mustRealPath(t *testing.T, path string) string {
+	t.Helper()
+	real, err := libfs.EvalRealPath(path)
+	if err != nil {
+		t.Fatalf("解析真实路径失败(%s): %v", path, err)
+	}
+	return real
+}
+
+// seedHubSampleData 在 Hub 中准备「一个「全部」文件 + 一个用户挂载文件」，返回用户挂载与条目数。
 func seedHubSampleData(t *testing.T, store *LibraryStore, hubDir, workDir string) (model.Mount, int) {
 	t.Helper()
 	inbox, ok := store.InboxMount()
 	if !ok {
-		t.Fatalf("内置收件箱挂载缺失")
+		t.Fatalf("内置「全部」挂载缺失")
 	}
-	if err := os.WriteFile(filepath.Join(hubDir, libfs.InboxDirName, "收件箱样本.md"), []byte("收件箱样本内容"), 0o644); err != nil {
+	if wantFiles := filepath.Join(mustRealPath(t, hubDir), libfs.FilesDirName); inbox.RootPath != wantFiles {
+		t.Fatalf("「全部」挂载应指向 files/ 兜底目录: got=%q want=%q", inbox.RootPath, wantFiles)
+	}
+	if err := os.WriteFile(filepath.Join(inbox.RootPath, "全部样本.md"), []byte("全部样本内容"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.ReconcileMount(inbox.UID); err != nil {
-		t.Fatalf("扫描收件箱失败: %v", err)
+		t.Fatalf("扫描「全部」目录失败: %v", err)
 	}
 	m, err := store.AddMount(workDir, AddMountOptions{DisplayName: "工作目录"})
 	if err != nil {
@@ -870,7 +883,7 @@ func TestMigrateHubDataDirCopiesStructureAndRejectsUnsafeTargets(t *testing.T) {
 	}
 	for _, rel := range []string{
 		filepath.Join(".assetry", libfs.HubDatabaseFileName),
-		filepath.Join(libfs.InboxDirName, "收件箱样本.md"),
+		filepath.Join(libfs.FilesDirName, "全部样本.md"),
 		filepath.Join(libfs.CollectionsDirName, libfs.CollectionsMediaSubdirName),
 	} {
 		if _, err := os.Stat(filepath.Join(realNew, rel)); err != nil {
@@ -896,7 +909,7 @@ func TestMigrateHubDataDirCopiesStructureAndRejectsUnsafeTargets(t *testing.T) {
 	// 旧数据目录原样保留（复制而非搬移，可回滚）
 	for _, rel := range []string{
 		filepath.Join(".assetry", libfs.HubDatabaseFileName),
-		filepath.Join(libfs.InboxDirName, "收件箱样本.md"),
+		filepath.Join(libfs.FilesDirName, "全部样本.md"),
 	} {
 		if _, err := os.Stat(filepath.Join(oldHub, rel)); err != nil {
 			t.Fatalf("迁移绝不能删除旧数据目录内容（%s）: %v", rel, err)
@@ -1027,8 +1040,8 @@ func TestHubDefaultIngestRoutesToInboxAndCollection(t *testing.T) {
 	if _, err := os.Stat(inboxTarget); err != nil {
 		t.Fatalf("外部文件未落入内置收件箱: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(hubDir, libfs.FilesDirName)); !os.IsNotExist(err) {
-		t.Fatal("Hub 模式绝不能创建没有挂载归属的 files/ 目录")
+	if _, err := os.Stat(filepath.Join(hubDir, libfs.InboxDirName)); !os.IsNotExist(err) {
+		t.Fatal("统一兜底目录是 files/，Hub 模式绝不能创建旧「收件箱」目录")
 	}
 	saved, outcome, err := store.CommitIngest(context.Background(), prepared)
 	if err != nil || outcome != ingest.CommitInserted {

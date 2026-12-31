@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import type { CollectionPlatformDTO, CountsDTO, MountCapability, MountDTO, ScopeType, TagCountDTO, TreeNodeDTO } from '../types/ipc'
+import type { CollectionPlatformDTO, CountsDTO, MountCapability, MountDTO, ScreenshotRange, ScopeType, TagCountDTO, TreeNodeDTO } from '../types/ipc'
 import { buildPlatformNavOptions } from '../utils/format'
 import type { RailSection } from './PrimaryRail.vue'
 import IconSvg from './IconSvg.vue'
@@ -12,7 +12,7 @@ const props = defineProps<{
   activeSection: RailSection; counts: CountsDTO; untaggedPreviews?: string[]; mounts: MountDTO[]; tags: TagCountDTO[]; platforms?: CollectionPlatformDTO[]
   activeScope: ScopeType; activeMountUid: string; activeSubPath: string; activePlatform: string; activeTags: string[]
   treeByMount: Record<string, TreeNodeDTO[]>; loadingTreeMounts: Record<string, boolean>
-  connected: boolean; libraryReadOnly: boolean
+  connected: boolean; libraryReadOnly: boolean; screenshotRange?: ScreenshotRange
 }>()
 const emit = defineEmits<{
   'select-scope': [scope: ScopeType]; 'select-platform': [platform: string]; 'select-mount': [mountUid: string, subPath?: string]
@@ -21,12 +21,20 @@ const emit = defineEmits<{
   'rename-mount': [mount: MountDTO]; 'edit-mount-props': [mount: MountDTO]; 'dissolve-mount': [mount: MountDTO]
   'toggle-global-tag': [tag: string]; 'clear-tags': []
   'export-collections': []; 'open-platform-manager': []
+  'select-screenshot-range': [range: ScreenshotRange]; 'open-screenshot-cleanup': []
 }>()
 
 const expanded = reactive<Record<string, boolean>>({}), expandedPaths = reactive<Record<string, boolean>>({})
 const menuUid = ref(''), menuPos = ref<Record<string, string>>({}), menuRef = ref<HTMLElement | null>(null)
 const bodyRef = ref<HTMLElement | null>(null), fadeActive = ref(false), fadeStart = ref('0px'), fadeEnd = ref('0px')
-const visibleMounts = computed(() => props.mounts.filter((m) => m.kind !== 'system_collections'))
+// 「文件夹」只渲染用户自己挂载的外部目录：system_collections 以及 hidden 的内置目录
+// （「全部」的 system_inbox 与 system_screenshots）各有独立入口，不在此重复占行。
+const visibleMounts = computed(() => props.mounts.filter((m) => m.kind !== 'system_collections' && !m.hidden))
+const screenshotRanges: { value: ScreenshotRange; label: string; icon: 'camera' | 'calendar' }[] = [
+  { value: 'all', label: '全部截屏', icon: 'camera' },
+  { value: 'today', label: '今天', icon: 'calendar' },
+  { value: 'week', label: '本周', icon: 'calendar' },
+]
 const activeMenuMount = computed(() => menuUid.value ? visibleMounts.value.find((m) => m.uid === menuUid.value) ?? null : null)
 const unorganizedThumbs = computed(() => (props.untaggedPreviews ?? []).filter(Boolean).slice(0, 7))
 const unorganizedCountLabel = computed(() => (props.counts.untagged ?? 0).toLocaleString('en-US'))
@@ -56,7 +64,7 @@ const onMenuOutsideDown = (e: PointerEvent) => {
 }
 const onMenuKeydown = (e: KeyboardEvent) => { if (menuUid.value && e.key === 'Escape') { e.stopPropagation(); closeMountMenu() } }
 const platformNavOptions = computed(() => buildPlatformNavOptions(props.platforms))
-const panelTitle = computed(() => ({ library: '资产库', collections: '收藏夹', extensions: '扩展' }[props.activeSection]))
+const panelTitle = computed(() => ({ library: '资产库', collections: '收藏夹', screenshots: '截屏', extensions: '扩展' }[props.activeSection]))
 
 function onMountRowClick(uid: string) {
   if (props.activeScope === 'mount' && props.activeMountUid === uid && !props.activeSubPath) {
@@ -205,7 +213,7 @@ onBeforeUnmount(() => {
             <div v-for="m in visibleMounts" :key="m.uid" class="mount-wrap">
               <div class="nav-row mount-row" :class="{ 'is-active': activeScope === 'mount' && activeMountUid === m.uid && !activeSubPath, 'is-offline': m.state !== 'online' }" :data-drop-mount-uid="!libraryReadOnly && m.state === 'online' && m.capability === 'read_write' ? m.uid : undefined" :data-drop-mount-name="m.name">
                 <button type="button" class="row-main" :title="m.rootPath" :aria-expanded="Boolean(expanded[m.uid] && treeByMount[m.uid]?.length)" @click="onMountRowClick(m.uid)">
-                  <IconSvg :name="m.kind === 'system_inbox' ? 'inbox' : (expanded[m.uid] && treeByMount[m.uid]?.length) ? 'folder-open' : 'folder'" :size="16" />
+                  <IconSvg :name="(expanded[m.uid] && treeByMount[m.uid]?.length) ? 'folder-open' : 'folder'" :size="16" />
                   <span class="row-label">{{ m.name }}</span>
                 </button>
                 <span v-if="m.capability === 'read_only'" class="cap-badge">只读</span>
@@ -251,6 +259,20 @@ onBeforeUnmount(() => {
             <IconSvg :name="opt.value ? 'globe' : 'bookmark'" :size="16" /><span class="row-label">{{ opt.label }}</span><span v-if="!opt.value" class="row-count">{{ counts.collections }}</span>
           </button>
         </nav>
+      </template>
+      <template v-else-if="activeSection === 'screenshots'">
+        <nav class="nav-group" aria-label="截屏时间范围">
+          <button v-for="opt in screenshotRanges" :key="opt.value" type="button" class="nav-row" :class="{ 'is-active': (screenshotRange ?? 'all') === opt.value }" :aria-pressed="(screenshotRange ?? 'all') === opt.value" @click="emit('select-screenshot-range', opt.value)">
+            <IconSvg :name="opt.icon" :size="16" /><span class="row-label">{{ opt.label }}</span>
+          </button>
+        </nav>
+        <section v-if="!libraryReadOnly" class="nav-section" aria-label="截屏清理">
+          <div class="section-body">
+            <button type="button" class="nav-row" @click="emit('open-screenshot-cleanup')">
+              <IconSvg name="trash" :size="16" /><span class="row-label">清理过期截屏</span>
+            </button>
+          </div>
+        </section>
       </template>
     </div>
     <Teleport to="body">

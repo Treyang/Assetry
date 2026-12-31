@@ -106,6 +106,9 @@ export const assetryClient = {
   readAssetVersionContent: rpc<[T.ReadAssetVersionReq], T.AssetVersionContentDTO>('ReadAssetVersionContent', '读取版本内容'),
   moveToMount: rpc<[T.MoveToMountReq], T.BatchMutationResp>('MoveToMount', '移动到文件夹'),
   deleteItems: rpc<[T.DeleteItemsReq], T.DeleteItemsResp>('DeleteItems', '移入废纸篓'),
+  previewExpiredScreenshots: (monthsAgo: number) => callDesktop<T.ScreenshotCleanupPreviewDTO>('PreviewExpiredScreenshots', '统计过期截屏', { monthsAgo }),
+  cleanupExpiredScreenshots: (monthsAgo: number) => callDesktop<T.ScreenshotCleanupResultDTO>('CleanupExpiredScreenshots', '清理过期截屏', { monthsAgo }),
+  moveScreenshotsToLibrary: (itemIds: string[]) => callDesktop<T.MoveScreenshotsResultDTO>('MoveScreenshotsToLibrary', '把截屏移入全部', { itemIds }),
   undoDelete: rpc<[], T.UndoDeleteResp>('UndoDelete', '撤回删除'),
   openItem: vrpc<[T.OpenItemReq]>('OpenItem', '打开条目'),
   startItemDrag: async (req: T.StartItemDragReq): Promise<T.StartItemDragResp> => {

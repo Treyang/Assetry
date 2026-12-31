@@ -1,4 +1,5 @@
 export type ScopeType = 'all' | 'assets' | 'collections' | 'untagged' | 'mount'
+export type ScreenshotRange = 'all' | 'today' | 'week'
 export type MountViewMode = 'gallery' | 'docs'
 export type MountCapability = 'read_write' | 'read_only'
 export type AssetTier = 'asset' | 'source' | ''
@@ -19,11 +20,15 @@ export type TileSize = 'S' | 'M' | 'L'
 export type TileSkin = 'minimal' | 'capsule' | 'clip-tag' | 'charcoal'
 
 export interface CountsDTO { all: number; assets: number; collections: number; untagged: number }
-export interface MountDTO { uid: string; name: string; rootPath: string; kind: string; capability: MountCapability; state: string; itemCount: number; viewMode: MountViewMode; isSystem: boolean }
+export interface MountDTO { uid: string; name: string; rootPath: string; kind: string; capability: MountCapability; state: string; itemCount: number; viewMode: MountViewMode; isSystem: boolean; hidden?: boolean }
 export interface TagCountDTO { tag: string; count: number }
 export interface ExtCountDTO { ext: string; label: string; count: number }
 export interface BootstrapDTO { hubDataDir: string; isReadOnly: boolean; counts: CountsDTO; untaggedPreviews?: string[]; mounts: MountDTO[]; tags: TagCountDTO[]; canUndoDelete: boolean; bannerToast?: string }
-export interface SearchReq { query: string; scope: ScopeType; mountUid?: string; relPath?: string; platform?: string; kindGroup?: KindGroup; exts?: string[]; tags?: string[]; scopePinned?: boolean; assetsOnly?: boolean; limit?: number; offset?: number; colors?: string[]; sortBy?: SearchSortBy; searchMode?: SearchMode }
+export interface SearchReq { query: string; scope: ScopeType; mountUid?: string; relPath?: string; platform?: string; kindGroup?: KindGroup; exts?: string[]; tags?: string[]; scopePinned?: boolean; assetsOnly?: boolean; limit?: number; offset?: number; colors?: string[]; sortBy?: SearchSortBy; searchMode?: SearchMode; createdAfter?: number }
+export interface ScreenshotItemDTO { id: string; uid: string; title: string; ext: string; sizeBytes: number; createdAt: string }
+export interface ScreenshotCleanupPreviewDTO { monthsAgo: number; cutoff: string; count: number; skipped: number; sizeBytes: number; items: ScreenshotItemDTO[]; canCleanup: boolean }
+export interface ScreenshotCleanupResultDTO { deleted: number; skipped: number; sizeBytes: number; canUndo: boolean; message: string }
+export interface MoveScreenshotsResultDTO { moved: number; message: string }
 export interface ItemSummaryDTO { id: string; uid: string; title: string; kind: string; ext: string; sizeBytes: number; pixelWidth: number; pixelHeight: number; aspectRatio: number; mountUid: string; space: string; assetTier: AssetTier; tierLocked: boolean; sourceUrl: string; createdAt: string; updatedAt: string; mediaUrl: string; thumbUrl: string; ocrStatus: string; missing: boolean; blurhash?: string; dominantColors?: string[]; previewText?: string; motionUid?: string; hoverHtmlUrl?: string }
 export interface ItemGroupDTO { key: string; cover: ItemSummaryDTO; memberCount: number; hasVideo: boolean; tags: string[]; displayTitle: string; hoverVideoUrl?: string; members?: ItemSummaryDTO[] }
 export interface SearchResp { groups: ItemGroupDTO[]; total: number; availableExts: ExtCountDTO[]; topTags: TagCountDTO[]; revision: string; nextOffset: number }

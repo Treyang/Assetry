@@ -110,6 +110,9 @@ export function suppressNativeDrag(ev: Event) {
 
 export const INTERNAL_DROP_MOUNT_EVENT = 'assetry:drop-items-to-mount'
 export interface InternalDropMountDetail { itemIds: string[]; targetMountUid: string }
+// 截屏拖到独立栏「资产库」图标：命中即把截屏正式移入「全部」（files/）。
+export const INTERNAL_DROP_LIBRARY_EVENT = 'assetry:drop-items-to-library'
+export interface InternalDropLibraryDetail { itemIds: string[] }
 
 function findDropMountEl(x: number, y: number): HTMLElement | null {
   if (typeof document === 'undefined' || typeof document.elementsFromPoint !== 'function') return null
@@ -120,13 +123,37 @@ function findDropMountEl(x: number, y: number): HTMLElement | null {
   return null
 }
 
+export const LIBRARY_DROP_SELECTOR = '[data-drop-screenshots-library]'
+
+/** 从命中元素链里挑出独立栏「资产库」投放目标；用鸭子类型判定，便于无 DOM 环境单测。 */
+export function closestLibraryDropTarget(candidates: Iterable<Element | null | undefined>): Element | null {
+  for (const el of candidates) {
+    if (!el || typeof (el as Element).closest !== 'function') continue
+    const hit = (el as Element).closest(LIBRARY_DROP_SELECTOR)
+    if (hit) return hit
+  }
+  return null
+}
+
+/** 拖拽悬停高亮：与侧栏文件夹投放共用 .is-drop-target 视觉语言。 */
+export function setDropHighlight(el: Element | null, on: boolean): void {
+  el?.classList.toggle('is-drop-target', on)
+}
+
+function findDropLibraryEl(x: number, y: number): Element | null {
+  if (typeof document === 'undefined' || typeof document.elementsFromPoint !== 'function') return null
+  return closestLibraryDropTarget(document.elementsFromPoint(x, y))
+}
+
 function isNearWindowEdge(x: number, y: number): boolean {
   if (typeof window === 'undefined') return false
   return x <= 4 || y <= 4 || x >= window.innerWidth - 4 || y >= window.innerHeight - 4
 }
 
-export function useItemDragOut(options?: { allowInternalDrop?: boolean; displayed?: () => boolean; onError?: (message: string) => void }) {
+export function useItemDragOut(options?: { allowInternalDrop?: boolean; allowLibraryDrop?: () => boolean; displayed?: () => boolean; onError?: (message: string) => void }) {
   const allowInternalDrop = Boolean(options?.allowInternalDrop)
+  // 只有截屏视图才把独立栏「资产库」图标当作投放目标，其他来源拖拽一律不误触发。
+  const libraryDropOpen = () => allowInternalDrop && Boolean(options?.allowLibraryDrop?.())
   const ctrl = createItemDragController({
     startDrag: (payload) => assetryClient.startItemDrag(options?.displayed?.() ? { ...payload, displayed: true } : payload)
       .catch(e => options?.onError?.(e instanceof Error ? e.message : '拖出失败')),
@@ -134,10 +161,14 @@ export function useItemDragOut(options?: { allowInternalDrop?: boolean; displaye
   let listening = false
   let internalActive: { itemIds: string[]; width?: number; height?: number; startX: number; startY: number; pointerId?: number; engaged: boolean } | null = null
   let hoveredMountEl: HTMLElement | null = null
+  let hoveredLibraryEl: Element | null = null
   let ghostEl: HTMLElement | null = null
 
   const clearHoverMount = () => {
-    if (hoveredMountEl) { hoveredMountEl.classList.remove('is-drop-target'); hoveredMountEl = null }
+    setDropHighlight(hoveredMountEl, false)
+    setDropHighlight(hoveredLibraryEl, false)
+    hoveredMountEl = null
+    hoveredLibraryEl = null
   }
   const removeGhost = () => {
     if (ghostEl) { ghostEl.remove(); ghostEl = null }
@@ -175,13 +206,16 @@ export function useItemDragOut(options?: { allowInternalDrop?: boolean; displaye
         return
       }
       const nextTarget = findDropMountEl(ev.clientX, ev.clientY)
-      if (nextTarget !== hoveredMountEl) {
+      const nextLibrary = nextTarget || !libraryDropOpen() ? null : findDropLibraryEl(ev.clientX, ev.clientY)
+      if (nextTarget !== hoveredMountEl || nextLibrary !== hoveredLibraryEl) {
         clearHoverMount()
         hoveredMountEl = nextTarget
-        if (hoveredMountEl) hoveredMountEl.classList.add('is-drop-target')
+        hoveredLibraryEl = nextLibrary
+        setDropHighlight(hoveredMountEl, true)
+        setDropHighlight(hoveredLibraryEl, true)
       }
-      const targetName = hoveredMountEl?.dataset.dropMountName
-      updateGhost(ev.clientX, ev.clientY, internalActive.itemIds.length, targetName)
+      if (hoveredLibraryEl) updateGhost(ev.clientX, ev.clientY, internalActive.itemIds.length, '全部')
+      else updateGhost(ev.clientX, ev.clientY, internalActive.itemIds.length, hoveredMountEl?.dataset.dropMountName)
       return
     }
     if (ctrl.onPointerMove(ev)) detach()
@@ -191,9 +225,14 @@ export function useItemDragOut(options?: { allowInternalDrop?: boolean; displaye
       if (internalActive.engaged && ev instanceof PointerEvent) {
         const target = findDropMountEl(ev.clientX, ev.clientY)
         const targetMountUid = target?.dataset.dropMountUid || ''
+        const libraryTarget = !targetMountUid && libraryDropOpen() ? findDropLibraryEl(ev.clientX, ev.clientY) : null
         if (targetMountUid && typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent<InternalDropMountDetail>(INTERNAL_DROP_MOUNT_EVENT, {
             detail: { itemIds: internalActive.itemIds, targetMountUid },
+          }))
+        } else if (libraryTarget && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent<InternalDropLibraryDetail>(INTERNAL_DROP_LIBRARY_EVENT, {
+            detail: { itemIds: internalActive.itemIds },
           }))
         }
       }

@@ -52,9 +52,13 @@ func TestM2ReviewB1ExternalImageLandsInCollectionsMediaAndDeletesCleanly(t *test
 	if !strings.HasPrefix(expectedPath, coll.RootPath+string(os.PathSeparator)) {
 		t.Fatalf("外部图片未落入收藏夹/media/，实际落点: %s", expectedPath)
 	}
-	// 确认 Hub 根目录下绝未创建旧 files/ 目录
-	if _, statErr := os.Stat(filepath.Join(hubDir, "files")); !os.IsNotExist(statErr) {
-		t.Fatalf("Hub 模式下绝不应在根下创建旧 files/ 目录: err=%v", statErr)
+	// files/ 是「全部」唯一兜底目录，必须存在；收藏夹图片绝不能落进去
+	inbox, ok := store.InboxMount()
+	if !ok || filepath.Base(inbox.RootPath) != "files" {
+		t.Fatalf("内置「全部」挂载应落在 files/ 兜底目录: ok=%v root=%q", ok, inbox.RootPath)
+	}
+	if entries, readErr := os.ReadDir(inbox.RootPath); readErr != nil || len(entries) != 0 {
+		t.Fatalf("收藏夹图片不得写入「全部」目录: entries=%d err=%v", len(entries), readErr)
 	}
 
 	saved, err := store.CommitExternalImage(context.Background(), prep)
@@ -124,8 +128,9 @@ func TestM2ReviewB1ExternalImageLandsInCollectionsMediaAndDeletesCleanly(t *test
 	if err != nil || report.Inserted != 1 {
 		t.Fatalf("SyncExternalXBookmarks(image) 失败: report=%+v err=%v", report, err)
 	}
-	if _, statErr := os.Stat(filepath.Join(hubDir, "files")); !os.IsNotExist(statErr) {
-		t.Fatalf("公开同步入口绝不应在 Hub 根下创建旧 files/ 目录: err=%v", statErr)
+	// files/ 是「全部」兜底目录，公开同步入口的收藏图片同样不得写进去
+	if entries, readErr := os.ReadDir(inbox.RootPath); readErr != nil || len(entries) != 0 {
+		t.Fatalf("公开同步入口不得把收藏图片写入「全部」目录: entries=%d err=%v", len(entries), readErr)
 	}
 	for _, it := range store.Items() {
 		if it.ExternalID == "123456789#0" {

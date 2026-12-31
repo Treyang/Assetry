@@ -102,6 +102,7 @@ type (
 	}
 	searchFastKey struct {
 		scope, mountUID, relPath, platform, query, kindGroup, sortBy string
+		createdAfter                                                 int64
 		scopePinned, assetsOnly                                      bool
 	}
 	searchPageKey    struct{ offset, limit int }
@@ -1127,7 +1128,13 @@ func (s *Service) IngestDroppedFiles(ctx context.Context, req DropFilesRequest) 
 	})
 }
 func makeMountDTO(m model.Mount, count int, items []model.AssetItem) MountDTO {
-	return MountDTO{UID: m.UID, Name: m.DisplayName, RootPath: m.RootPath, Kind: string(m.Kind), Capability: string(m.Capability), State: string(m.State), ItemCount: count, ViewMode: core.InferMountViewMode(m, items), IsSystem: core.IsBuiltinMountKind(m.Kind)}
+	return MountDTO{UID: m.UID, Name: m.DisplayName, RootPath: m.RootPath, Kind: string(m.Kind), Capability: string(m.Capability), State: string(m.State), ItemCount: count, ViewMode: core.InferMountViewMode(m, items), IsSystem: core.IsBuiltinMountKind(m.Kind), Hidden: isMountHiddenInFolders(m.Kind)}
+}
+
+// isMountHiddenInFolders 标记不进资产库「文件夹」列表的内置目录：
+// 「全部」（system_inbox，物理目录 files/）与截屏（system_screenshots）各有独立入口。
+func isMountHiddenInFolders(kind model.MountKind) bool {
+	return kind == model.MountKindSystemInbox || kind == model.MountKindSystemScreenshots
 }
 func (s *Service) buildMountDTO(st *core.LibraryStore, m model.Mount) MountDTO {
 	items, count := st.ReadItemsView(), 0
