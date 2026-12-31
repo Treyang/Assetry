@@ -368,6 +368,20 @@ func TestMediaHandlerSnapshotRouteSecurityAndImmutableCache(t *testing.T) {
 		t.Fatalf("快照正文不一致: got=%q want=%q", rec.Body.Bytes(), payload)
 	}
 
+	// 缓存过的同长内容被替换后仍应拒绝，重复提交不得复用坏对象。
+	target, _ := libfs.SnapshotFilePath(loc, sha)
+	if err := os.WriteFile(target, bytes.Repeat([]byte("x"), len(payload)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	badRec := httptest.NewRecorder()
+	handler.ServeHTTP(badRec, httptest.NewRequest(http.MethodGet, "assetry-media://snapshot/"+sha, nil))
+	if badRec.Code != http.StatusNotFound {
+		t.Error("损坏后仍返回快照")
+	}
+	if _, _, err := libfs.WriteSnapshotBytes(loc, payload); err == nil {
+		t.Error("重复提交复用了损坏的快照")
+	}
+
 	// 2. 非法 SHA / 大写 hex / 路径穿越必须返回 404。
 	for _, bad := range []string{
 		"not-a-sha",

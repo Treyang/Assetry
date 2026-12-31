@@ -97,7 +97,7 @@ func (s *LibraryStore) GetAssetTree() (out model.AssetTreeState, err error) {
 			continue
 		}
 		latest := versions[len(versions)-1].VersionNum
-		pinned := pick(p.PinnedVersion >= 0 && p.PinnedVersion <= latest, p.PinnedVersion, 0)
+		pinned := p.PinnedVersion
 		sourceLabel := ""
 		if m, hasM := s.MountForItem(item); hasM {
 			sourceLabel = m.DisplayName
@@ -345,7 +345,8 @@ func (s *LibraryStore) GetAssetVersions(itemIDOrUID string) (out []model.AssetVe
 	if !s.hasAssetTreeTables(ctx) {
 		return nil, 0, nil
 	}
-	if rows, qErr := s.db.Query(ctx, `SELECT COALESCE(pinned_version, 0) FROM tree_placements WHERE item_uid = ? LIMIT 1`, item.UID); qErr == nil && len(rows.Values) > 0 {
+	rows := mustWrap(s.db.Query(ctx, `SELECT COALESCE(pinned_version, 0) FROM tree_placements WHERE item_uid = ? LIMIT 1`, item.UID))("读取展示版失败")
+	if len(rows.Values) > 0 {
 		pinned = int(rowInt(rows.Values[0], 0))
 	}
 	vRows := mustWrap(s.db.Query(ctx, `SELECT item_uid, version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at FROM asset_versions WHERE item_uid = ? ORDER BY version_num ASC`, item.UID))("读取资产版本失败")
@@ -356,16 +357,16 @@ func (s *LibraryStore) GetAssetVersions(itemIDOrUID string) (out []model.AssetVe
 	sort.SliceStable(out, func(i, j int) bool { return out[i].VersionNum < out[j].VersionNum })
 	return out, pinned, nil
 }
-func (s *LibraryStore) ReadAssetVersionText(itemIDOrUID string, versionNum int) (model.AssetVersion, string, error) {
+func (s *LibraryStore) ResolveAssetVersion(itemIDOrUID string, versionNum int) (model.AssetVersion, error) {
 	if s == nil || s.db == nil || s.CurrentLocation == nil {
-		return model.AssetVersion{}, "", fmt.Errorf("资产库未就绪")
+		return model.AssetVersion{}, fmt.Errorf("资产库未就绪")
 	}
 	versions, pinned, err := s.GetAssetVersions(itemIDOrUID)
 	if err != nil {
-		return model.AssetVersion{}, "", err
+		return model.AssetVersion{}, err
 	}
 	if len(versions) == 0 {
-		return model.AssetVersion{}, "", fmt.Errorf("该资产暂无版本切片")
+		return model.AssetVersion{}, fmt.Errorf("该资产暂无版本切片")
 	}
 	targetNum := pick(versionNum > 0, versionNum, pick(pinned > 0, pinned, versions[len(versions)-1].VersionNum))
 	var chosen *model.AssetVersion
@@ -376,30 +377,29 @@ func (s *LibraryStore) ReadAssetVersionText(itemIDOrUID string, versionNum int) 
 		}
 	}
 	if chosen == nil {
-		return model.AssetVersion{}, "", fmt.Errorf("找不到版本 V%d", targetNum)
+		return model.AssetVersion{}, fmt.Errorf("找不到版本 V%d", targetNum)
 	}
-	if chosen.ContentKind != "text" {
-		return *chosen, "", nil
-	}
-	data, err := libfs.ReadSnapshotBytes(*s.CurrentLocation, chosen.SnapshotSHA)
-	if err != nil || !utf8.Valid(data) {
-		return *chosen, "", err
-	}
-	return *chosen, string(data), nil
+	return *chosen, nil
 }
-func (s *LibraryStore) SnapshotPathBySHA(sha string) (string, string, bool) {
-	if s == nil || s.CurrentLocation == nil {
-		return "", "", false
+func (s *LibraryStore) ReadAssetVersionText(itemIDOrUID string, versionNum int) (model.AssetVersion, string, error) {
+	v, err := s.ResolveAssetVersion(itemIDOrUID, versionNum)
+	if err != nil {
+		return v, "", err
 	}
-	target, ok := libfs.SnapshotFilePath(*s.CurrentLocation, sha)
-	if !ok {
-		return "", "", false
+	text, err := ReadSnapshotText(*s.CurrentLocation, v)
+	return v, text, err
+}
+
+// ReadSnapshotText 校验各类切片，只有文本切片才返回正文。可脱离主线程使用。
+func ReadSnapshotText(loc libfs.LibraryLocation, v model.AssetVersion) (string, error) {
+	data, err := libfs.ReadSnapshotBytes(loc, v.SnapshotSHA)
+	if err != nil || v.ContentKind != "text" {
+		return "", err
 	}
-	root := s.CurrentLocation.SnapshotsDirPath()
-	if realRoot, err := libfs.EvalRealPath(root); err == nil {
-		root = realRoot
+	if !utf8.Valid(data) {
+		return "", errors.New("快照不是有效的 UTF-8 文本")
 	}
-	return target, root, true
+	return string(data), nil
 }
 func (s *LibraryStore) captureItemSnapshot(loc libfs.LibraryLocation, item model.AssetItem, overrideText string) (sha string, size int64, contentKind, mimeType, ext string, err error) {
 	if overrideText != "" {

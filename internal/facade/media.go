@@ -245,7 +245,29 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 		writeMediaNotFound(w)
 		return
 	}
-	versioned := route == "snapshot" || hasNonEmptyQueryParam(r.URL.RawQuery, "v")
+	// 按本次校验过的字节响应，不能以旧媒体缓存或再次打开路径代替校验。
+	if route == "snapshot" {
+		if s.store == nil {
+			writeMediaNotFound(w)
+			return
+		}
+		snap := s.store.MediaSnapshot()
+		if snap == nil || !snap.HubMode || snap.HubDataDir == "" {
+			writeMediaNotFound(w)
+			return
+		}
+		data, err := libfs.ReadSnapshotBytes(libfs.LibraryLocation{RootPath: snap.HubDataDir}, uid)
+		if err != nil {
+			writeMediaNotFound(w)
+			return
+		}
+		h := w.Header()
+		h["Cache-Control"], h["X-Content-Type-Options"] = hdrCCImmutable, hdrNosniff
+		applyMediaSecurityHeaders(h, route, false, isDangerousWebBytes(uid, data), nil, http.DetectContentType(data))
+		http.ServeContent(w, r, uid, time.Time{}, bytes.NewReader(data))
+		return
+	}
+	versioned := hasNonEmptyQueryParam(r.URL.RawQuery, "v")
 	res, err := s.resolveMediaLockFree(route, uid, versioned)
 	if err != nil {
 		if errors.Is(err, errMediaNotFound) {
@@ -372,13 +394,6 @@ func (s *Service) resolveMediaLockFree(route, rawUID string, versioned bool) (re
 		return resolvedMedia{}, errNoStore
 	}
 	snap := s.store.MediaSnapshot()
-	if route == "snapshot" {
-		target, root, ok := s.store.SnapshotPathBySHA(rawUID)
-		if !ok {
-			return resolvedMedia{}, errMediaNotFound
-		}
-		return s.resolveFileInRoots(target, []string{root}, 1, false, true, 0)
-	}
 	canonical, ok := identity.ParseULID(rawUID)
 	if snap == nil || !snap.HubMode || !ok {
 		return resolvedMedia{}, errMediaNotFound

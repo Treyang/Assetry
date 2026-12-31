@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; img-src blob: data:; font-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'">
+<title>Assetry · 保存与继续</title>
+<link rel="stylesheet" href="../../../frontend/src/styles/ds/fonts.css">
+<link rel="stylesheet" href="../../../frontend/src/styles/ds/colors.css">
+<link rel="stylesheet" href="../../../frontend/src/styles/ds/tokens.css">
+<link rel="stylesheet" href="style.css">
+<header><b>assetry</b><nav id="cases"></nav><span class="grow"></span><small>本页演示 · 刷新清空</small><button data-do="setup">演练设置</button></header>
+<main id="desk"></main>
+<footer><span id="notice" role="status"></span><span class="grow"></span><button data-do="resume" class="primary">继续工作 →</button></footer>
+<input type="file" multiple hidden id="input">
+<dialog aria-labelledby="caption"></dialog>
+<script src="journey.js"></script>
+</html>

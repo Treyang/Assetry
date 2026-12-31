@@ -991,12 +991,9 @@ func (a *AppController) prepareLineDragFile(item model.AssetItem) (filePath, pre
 	return filePath, previewPath
 }
 func (a *AppController) containsStagedDragPath(paths []string) bool {
-	if a.lineDragTempDir == "" {
-		return false
-	}
 	base := filepath.Clean(a.lineDragTempDir) + string(filepath.Separator)
 	for _, p := range paths {
-		if strings.HasPrefix(filepath.Clean(p), base) {
+		if (a.facadeSvc != nil && a.facadeSvc.IsDisplayCopy(p)) || (a.lineDragTempDir != "" && strings.HasPrefix(filepath.Clean(p), base)) {
 			return true
 		}
 	}
@@ -1025,7 +1022,10 @@ func (a *AppController) startVueItemDrag(itemIDs []string, cardW, cardH float32)
 			previewPath = pp
 		}
 	}
-	if len(filePaths) == 0 {
+	return a.startVueFileDrag(filePaths, previewPath, cardW, cardH)
+}
+func (a *AppController) startVueFileDrag(filePaths []string, previewPath string, cardW, cardH float32) (bool, error) {
+	if !winAlive(a.vueWin) || len(filePaths) == 0 {
 		return false, nil
 	}
 	a.vueDragActive = true
@@ -1075,6 +1075,11 @@ func (a *AppController) stageLineDragCopy(src string) (string, error) {
 	return dst, nil
 }
 func (a *AppController) cleanupLineDragTemp() {
+	if a.facadeSvc != nil {
+		if err := a.facadeSvc.CleanupDisplayFiles(); err != nil {
+			fmt.Printf("清理展示版副本失败：%v\n", err)
+		}
+	}
 	when(a.lineDragTempDir != "", func() { _ = os.RemoveAll(a.lineDragTempDir); a.lineDragTempDir = "" })
 	a.lineDragDirs = nil
 }

@@ -2,46 +2,42 @@
 import { computed, ref, watch } from 'vue'
 import { assetryClient, isDesktopConnected } from '../api/client'
 import type { AssetVersionDTO, ItemDetailDTO } from '../types/ipc'
+import { useSnapshot } from '../composables/useSnapshot'
 import { formatDateTime } from '../utils/format'
 import IconSvg from './IconSvg.vue'
 
 const props = defineProps<{ item: ItemDetailDTO; isReadOnly: boolean }>()
 const emit = defineEmits<{ toast: [message: string]; changed: [] }>()
 const versions = ref<AssetVersionDTO[]>([]), pinnedVersion = ref(0), latestVersion = ref(0), selectedNum = ref(0)
-const previewText = ref(''), loading = ref(false), busy = ref(false), commitOpen = ref(false), commitNote = ref(''), commitDraft = ref('')
+const loading = ref(false), busy = ref(false), commitOpen = ref(false), commitNote = ref(''), commitDraft = ref('')
 const displayedNum = computed(() => pinnedVersion.value > 0 ? pinnedVersion.value : latestVersion.value)
 const activeVersion = computed(() => versions.value.find((v) => v.versionNum === selectedNum.value) ?? versions.value[versions.value.length - 1] ?? null)
 const canEditText = computed(() => { const k = activeVersion.value?.contentKind || props.item.kind; return k === 'text' || k === 'note' || k === 'code' })
 
-async function loadContent(itemId: string, versionNum: number) {
-  if (!isDesktopConnected() || versionNum <= 0) return
-  try { const res = await assetryClient.readAssetVersionContent({ itemId, versionNum }); if (props.item.id === itemId && selectedNum.value === versionNum) previewText.value = res.text ?? '' }
-  catch { if (props.item.id === itemId && selectedNum.value === versionNum) previewText.value = '' }
-}
+const { snapshot, error: previewError, retry } = useSnapshot(() => props.item.id, () => selectedNum.value || undefined, () => undefined)
 async function loadVersions(itemId: string) {
-  if (!isDesktopConnected() || !itemId) { versions.value = []; pinnedVersion.value = latestVersion.value = selectedNum.value = 0; previewText.value = ''; return }
+  if (!isDesktopConnected() || !itemId) { versions.value = []; pinnedVersion.value = latestVersion.value = selectedNum.value = 0; return }
   loading.value = true
   try {
     const resp = await assetryClient.getAssetVersions(itemId); if (props.item.id !== itemId) return
     versions.value = resp.versions ?? []; pinnedVersion.value = resp.pinnedVersion ?? 0; latestVersion.value = resp.latestVersion ?? 0
     const nextSel = selectedNum.value && versions.value.some((v) => v.versionNum === selectedNum.value) ? selectedNum.value : (pinnedVersion.value > 0 ? pinnedVersion.value : latestVersion.value)
     selectedNum.value = nextSel
-    if (nextSel > 0) await loadContent(itemId, nextSel); else previewText.value = ''
   } catch (e) { emit('toast', e instanceof Error ? e.message : '读取版本记录失败') }
   finally { loading.value = false }
 }
 watch(() => props.item.id, (id, prev) => {
-  if (id !== prev) { selectedNum.value = 0; commitOpen.value = false; commitNote.value = ''; commitDraft.value = ''; previewText.value = '' }
+  if (id !== prev) { selectedNum.value = 0; commitOpen.value = false; commitNote.value = ''; commitDraft.value = '' }
   void loadVersions(id)
 }, { immediate: true })
-const selectVersion = (num: number) => { selectedNum.value = num; void loadContent(props.item.id, num) }
+const selectVersion = (num: number) => { selectedNum.value = num }
 async function togglePin(num: number) {
   if (busy.value || props.isReadOnly) return; busy.value = true
   try { await assetryClient.setAssetPinnedVersion({ itemId: props.item.id, versionNum: num }); pinnedVersion.value = num; emit('toast', num > 0 ? `展示已固定为 V${num}` : '已恢复跟随最新版本'); emit('changed') }
   catch (e) { emit('toast', e instanceof Error ? e.message : '切换展示版本失败') }
   finally { busy.value = false }
 }
-const openCommit = () => { if (!commitOpen.value && canEditText.value) commitDraft.value = previewText.value; commitOpen.value = !commitOpen.value }
+const openCommit = () => { if (!commitOpen.value && canEditText.value) commitDraft.value = snapshot.value?.text ?? ''; commitOpen.value = !commitOpen.value }
 async function submitCommit() {
   if (busy.value || props.isReadOnly) return; busy.value = true
   try {
@@ -59,7 +55,7 @@ async function submitCommit() {
       <h3 class="section-title">版本切片</h3>
       <div class="version-head-actions">
         <span v-if="pinnedVersion > 0" class="pin-badge">固定 V{{ pinnedVersion }}</span>
-        <button v-if="!isReadOnly" type="button" class="text-button" :disabled="busy" @click="openCommit">保存新版本</button>
+        <button v-if="!isReadOnly" type="button" class="text-button" :disabled="busy || (canEditText && !snapshot)" @click="openCommit">保存新版本</button>
       </div>
     </div>
     <div v-if="versions.length" class="version-chips" role="tablist" aria-label="版本列表">
@@ -73,13 +69,14 @@ async function submitCommit() {
       <div class="version-meta">
         <span>V{{ activeVersion.versionNum }} · {{ formatDateTime(activeVersion.createdAt) }}</span>
         <div v-if="!isReadOnly" class="version-pin-actions">
-          <button v-if="pinnedVersion !== activeVersion.versionNum" type="button" class="text-button" :disabled="busy" @click="togglePin(activeVersion.versionNum)">固定此版</button>
+          <button v-if="pinnedVersion !== activeVersion.versionNum" type="button" class="text-button" :disabled="busy || !snapshot" @click="togglePin(activeVersion.versionNum)">固定此版</button>
           <button v-else type="button" class="text-button" :disabled="busy" @click="togglePin(0)">跟随最新</button>
         </div>
       </div>
       <p v-if="activeVersion.note" class="version-note">{{ activeVersion.note }}</p>
-      <img v-if="activeVersion.contentKind === 'image' && activeVersion.mediaUrl" :src="activeVersion.mediaUrl" :alt="`V${activeVersion.versionNum} 图像快照`" class="version-img" decoding="async" draggable="false" />
-      <pre v-else-if="previewText" class="version-text scroller">{{ previewText }}</pre>
+      <div v-if="previewError" role="alert">{{ previewError }} <button class="text-button" @click="retry">重试</button></div>
+      <img v-else-if="snapshot && activeVersion.contentKind === 'image' && activeVersion.mediaUrl" :src="activeVersion.mediaUrl" :alt="`V${activeVersion.versionNum} 图像快照`" class="version-img" :key="activeVersion.snapshotSha" @error="previewError = '无法预览这份图像快照'" decoding="async" draggable="false" />
+      <pre v-else-if="snapshot?.text" class="version-text scroller">{{ snapshot.text }}</pre>
     </div>
     <form v-if="commitOpen && !isReadOnly" class="commit-form" @submit.prevent="submitCommit">
       <textarea v-if="canEditText" v-model="commitDraft" rows="3" class="field-input field-textarea scroller" placeholder="输入这一版的文本内容…" aria-label="新版本内容" />

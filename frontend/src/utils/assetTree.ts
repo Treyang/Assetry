@@ -1,3 +1,5 @@
+import type { AssetTreeNodeDTO } from '../types/ipc'
+
 export interface Slice { body: string; note: string; date: string }
 export interface TreeItem { id: string; parent: string; name: string; kind: 'branch' | 'note' | 'palette' | 'slides' | 'code' | 'image' | 'gallery'; versions?: Slice[]; usage?: string; pin?: number; retired?: boolean; offline?: boolean; source?: string }
 export interface Twig extends TreeItem { x: number; y: number; depth: number; count: number; more?: boolean; pages: number }
@@ -25,6 +27,23 @@ export function listAssets(rows: TreeItem[], parent = '') {
   const index = indexTree(rows), assets: TreeItem[] = []
   const collect = (id: string) => { const list = index.get(id); if (!list) return; for (let i = 0; i < list.length; i++) { const it = list[i]; if (it.kind === 'branch') collect(it.id); else assets.push(it) } }
   collect(parent); return assets
+}
+export const treeItem = (n: AssetTreeNodeDTO): TreeItem => ({
+  id: n.id, parent: n.parentId, name: n.name, usage: n.usageHint, offline: n.offline, source: n.sourceLabel,
+  kind: n.nodeKind === 'branch' ? 'branch' : (n.assetKind === 'image' ? 'image' : n.assetKind === 'code' ? 'code' : 'note'),
+  pin: n.pinnedVersion && n.pinnedVersion > 0 ? n.pinnedVersion : undefined,
+  versions: (n.versions ?? []).map((v) => ({ body: v.mediaUrl || v.note || `V${v.versionNum}`, note: v.note, date: v.createdAt })),
+})
+
+// 与树枝计数共用同一遍历，历史版号有空缺时不能当成数组下标。
+export function branchAssets(nodes: AssetTreeNodeDTO[], parent: string) {
+  const byId = new Map(nodes.map(n => [n.id, n]))
+  return listAssets(nodes.map(treeItem), parent).flatMap(row => {
+    const node = byId.get(row.id)
+    if (!node?.itemId) return []
+    const num = node.pinnedVersion || node.latestVersion
+    return [{ id: node.id, name: node.name, itemId: node.itemId, version: node.versions?.find(v => v.versionNum === num) }]
+  })
 }
 export const seasons = ['春', '夏', '秋', '冬'] as const
 export type Season = typeof seasons[number]

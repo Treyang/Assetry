@@ -502,3 +502,44 @@ test('CollectionsFeed 与 PlatformManagerModal：无重复顶栏、摘要正文�
     assert.match(modalHtml, /导入浏览器书签 \/ 收藏夹/)
   })
 })
+
+test('快照展示使用版号零，快速切换丢弃旧响应，失败清空预览并允许重试', async () => {
+  await renderWithMinimalDom(async () => {
+    const { useSnapshot } = await loadSSRComponent('composables/useSnapshot.ts') as typeof import('../../frontend/src/composables/useSnapshot.ts')
+    const { effectScope, ref, nextTick } = frontendRequire('vue')
+    const pending: Array<ReturnType<typeof Promise.withResolvers>> = []
+    const calls: number[] = []
+    window.mygo = { call(method: string, req: { versionNum: number }) {
+      assert.equal(method, 'Assetry.ReadAssetVersionContent')
+      calls.push(req.versionNum)
+      const task = Promise.withResolvers()
+      pending.push(task)
+      return task.promise
+    } } as unknown as typeof window.mygo
+    const num = ref(0), scope = effectScope()
+    const flush = () => new Promise(resolve => setImmediate(resolve))
+    try {
+      const { snapshot, error, retry } = scope.run(() => useSnapshot(() => 'A', () => num.value, () => 0))
+      num.value = 3
+      await nextTick()
+      pending[1].resolve({ text: '预览 V3' })
+      await flush()
+      pending[0].resolve({ text: '迟到的展示 V2' })
+      await flush()
+      assert.equal(snapshot.value.text, '预览 V3')
+      num.value = 0
+      await nextTick()
+      assert.equal(snapshot.value, undefined)
+      pending[2].reject(new Error('快照已损坏'))
+      await flush()
+      assert.equal(error.value, '快照已损坏')
+      retry()
+      await nextTick()
+      pending[3].resolve({ text: '展示 V2' })
+      await flush()
+      assert.deepEqual(calls, [0, 3, 0, 0])
+      assert.equal(snapshot.value.text, '展示 V2')
+      assert.equal(error.value, '')
+    } finally { scope.stop() }
+  })
+})

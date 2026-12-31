@@ -524,9 +524,10 @@ func (a *AppController) buildFacadeService() *facade.Service {
 					return pick(strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://"), mygo.Shell.OpenExternal, mygo.Shell.OpenPath)(target)
 				}
 			},
-			StartItemDrag: a.startVueItemDrag,
-			DropIngest:    a.ingestDroppedPathsForMount,
-			RescanMount:   func(uid string) error { a.scanSingleMountAsync(uid); return nil },
+			StartItemDrag:     a.startVueItemDrag,
+			StartSnapshotDrag: func(paths []string, w, h float32) (bool, error) { return a.startVueFileDrag(paths, paths[0], w, h) },
+			DropIngest:        a.ingestDroppedPathsForMount,
+			RescanMount:       func(uid string) error { a.scanSingleMountAsync(uid); return nil },
 			OnStateChanged: func(reason string) {
 				when(reason == "hub:migrate", func() {
 					a.initPluginManager()

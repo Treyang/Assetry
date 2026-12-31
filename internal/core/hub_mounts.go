@@ -193,6 +193,7 @@ func (s *LibraryStore) UpdateMountTemplate(mountUID string, tmpl model.MountTemp
 	}
 	return s.updateMountField(mountUID, "template", string(tmpl), "修改工作台模板")
 }
+
 // IsBuiltinMountKind 仅保护内置收件箱、收藏夹与截屏目录；legacy_library 等迁移目录按普通用户文件夹允许增删与重命名。
 func IsBuiltinMountKind(kind model.MountKind) bool {
 	return kind == model.MountKindSystemInbox || kind == model.MountKindSystemCollections || kind == model.MountKindSystemScreenshots
@@ -701,6 +702,7 @@ func mountTextRatio(uid string, items []model.AssetItem, includeCode bool) (tota
 	}
 	return total, textCount
 }
+
 // InferMountViewMode 严格以用户手动选择的模板为准（画廊 / 文档），不再按文件占比强制覆写视图。
 func InferMountViewMode(m model.Mount, _ []model.AssetItem) string {
 	return pick(m.Template == model.MountTemplateDocs || m.Template == model.MountTemplateJournal, "docs", "gallery")

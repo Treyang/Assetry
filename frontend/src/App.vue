@@ -161,6 +161,8 @@ const currentMountViews = computed(() => {
 const effectiveMountViewKey = computed(() => currentMountViews.value.some((v) => v.key === mountViewKey.value) ? mountViewKey.value : '')
 const activeMountView = computed(() => activePluginPage.value ? null : currentMountViews.value.find((v) => v.key === effectiveMountViewKey.value) ?? null)
 // 视图调节（布局 / 密度 / 排序 / 标题 / 主色）只作用于资产画廊；收藏夹流、文档工作台、插件页、资产树主页与设置页不展示该入口
+const treeActive = computed(() => !isCrossLibrarySearch.value && !settingsOpen.value &&
+  (homeMode.value || (!pluginStageActive.value && activeScope.value === 'assets' && viewMode.value === 'gallery')))
 const galleryStageVisible = computed(() => !settingsOpen.value && !(homeMode.value && !isCrossLibrarySearch.value) && !pluginStageActive.value && viewMode.value === 'gallery' && !(activeScope.value === 'assets' && !isCrossLibrarySearch.value))
 const pluginStageActive = computed(() => Boolean(activeMountView.value || activePluginPage.value))
 const inspectorPluginSections = computed(() => matchInspectorSections(plugins.value, activeDetail.value))
@@ -232,6 +234,8 @@ const syncEditingFocus = (e?: FocusEvent) => { const t = e?.target ?? document.a
 const selectScopeDirectional = (s: ScopeType) => { stageDirection.value = 'forward'; selectScope(s) }
 const selectMountDirectional = (uid: string, path = '') => { stageDirection.value = 'forward'; selectMount(uid, path) }
 function syncSelection() {
+  // 树的选择由完整节点列表核对，不能按当前资料搜索页清掉。
+  if (treeActive.value) return
   const map = groupById.value, cur = selectedIds.value
   const hadInspectorDetail = inspectorEnabled.value && activeDetail.value !== null && cur.size === 1
   let changed = false
@@ -362,16 +366,16 @@ function selectItem(id: string, e: MouseEvent | KeyboardEvent) {
 const navigateItem = (id: string) => { if (!id) return; if (!groupById.value.has(id)) { void jumpToItem(id); return } applySelection(new Set([id]), id) }
 const clearSelection = () => { detailLoader.cancel(); selectedIds.value = new Set(); primarySelectedId.value = null; lastAnchorId.value = null; activeDetail.value = null }
 const openItem = async (p: { itemId: string; action: OpenAction }) => {
-  if (p.action === 'quicklook') {
+  if (p.action === 'quicklook' && !treeActive.value) {
     const item = activeDetail.value?.members.find(m => m.id === p.itemId) ?? groupById.value.get(p.itemId)?.cover
     if (item && !item.missing && (!item.mediaUrl || previewFamily(item.ext) === 'model' || extension(item.ext) === 'pptx')) {
       quickView.value = item
       return
     }
   }
-  try { await assetryClient.openItem(p) } catch (e) { handleError(e, '打开条目失败') }
+  try { await assetryClient.openItem({ ...p, displayed: treeActive.value }) } catch (e) { handleError(e, '打开条目失败') }
 }
-const copyRef = async (p: { itemId: string; kind: CopyRefKind }) => { try { const r = await assetryClient.copyRef(p); if (!isDesktopConnected() && r.text && !await copyToClipboard(r.text)) throw new Error('剪贴板写入失败'); return true } catch (e) { handleError(e, '复制引用失败'); return false } }
+const copyRef = async (p: { itemId: string; kind: CopyRefKind }) => { try { const r = await assetryClient.copyRef({ ...p, displayed: treeActive.value }); if (!isDesktopConnected() && r.text && !await copyToClipboard(r.text)) throw new Error('剪贴板写入失败'); return true } catch (e) { handleError(e, '复制引用失败'); return false } }
 async function runAction<T>(fn: () => Promise<T>, msg: (r: T) => string, fallback: string, refresh = true) {
   try { const r = await localWrite(fn); const text = msg(r); if (text) showToast(text); if (refresh) await refreshAll(); return r } catch (e) { handleError(e, fallback); return undefined }
 }
@@ -472,6 +476,7 @@ function onMouseHistoryButton(e: MouseEvent) {
   else if (e.button === 4) { e.preventDefault(); navForward() }
 }
 function globalKeydown(e: KeyboardEvent) {
+  if (e.defaultPrevented) return
   const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase()
   if (mod && e.key === ',') { e.preventDefault(); openSettings(); return }
   if (mod && e.key === '[') { e.preventDefault(); navBack(); return }
@@ -481,9 +486,16 @@ function globalKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') { if (ctxMenu.open) ctxMenu.open = false; else if (settingsOpen.value && !document.querySelector('dialog[open]') && !isEditingKeyFocus.value) closeSettings(); else if (!hasOpenModal() && isEditingKeyFocus.value) (document.activeElement as HTMLElement)?.blur(); else if (!hasOpenModal() && !settingsOpen.value) clearSelection(); return }
   if (hasOpenModal() || settingsOpen.value || isEditingKeyFocus.value || e.isComposing || e.keyCode === 229) return
   if (mod && !e.shiftKey && k === 'z' && bootstrap.value.canUndoDelete) { e.preventDefault(); void undoDelete(); return }
+  if (treeActive.value && mod && k === 'a') return
+  if (treeActive.value && mod && !e.shiftKey && !e.altKey && k === 'c' && primarySelectedId.value && !window.getSelection()?.toString()) {
+    e.preventDefault()
+    if (!e.repeat) void copyRef({ itemId: primarySelectedId.value, kind: 'asset' }).then(ok => { if (ok) showToast('已复制展示版') })
+    return
+  }
   if (mod && k === 'a') { e.preventDefault(); detailLoader.cancel(); selectedIds.value = new Set(groups.value.map((g) => g.cover.id)); primarySelectedId.value = groups.value[0]?.cover.id ?? null; activeDetail.value = null; return }
   if (mod && e.key === 'Backspace' && selectedIds.value.size) { e.preventDefault(); void deleteItems([...selectedIds.value]); return }
   if (!mod && !e.altKey && k === 'i') { e.preventDefault(); toggleInspector(); return }
+  if (treeActive.value && (e.repeat || (e.target instanceof Element && e.target.closest('button,a,[role="tab"]')))) return
   if (!mod && !e.altKey && (e.key === 'Enter' || e.key === ' ') && primarySelectedId.value) { e.preventDefault(); void openItem({ itemId: primarySelectedId.value, action: e.key === 'Enter' ? 'default' : 'quicklook' }) }
 }
 onMounted(async () => {
@@ -523,9 +535,9 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
       <SettingsModal v-if="settingsOpen" :open="settingsOpen" :initial-section="settingsSection" :mounts="bootstrap.mounts" :hub-data-dir="bootstrap.hubDataDir" :library-read-only="bootstrap.isReadOnly" :groups="groups" @close="closeSettings" @toast="showToast($event)" @changed="refreshAll()" @preferences-saved="preferencesSaved" />
       <template v-else-if="homeMode && !isCrossLibrarySearch">
         <div v-if="bridge.pendingPair" class="status-banner pairing-banner home-pairing-banner" role="alert"><IconSvg name="link" /><span><strong>{{ bridge.pendingPair.extensionName || '浏览器扩展' }}</strong> 请求连接 assetry<small>{{ bridge.pendingPair.origin || bridge.pendingPair.extensionId }}</small></span><button type="button" class="btn btn-primary" @click="resolvePairing(true)">允许配对</button><button type="button" class="btn btn-subtle" @click="resolvePairing(false)">拒绝</button></div>
-        <AssetTreeHome class="home-tree-stage" :refresh-key="treeRefreshKey" :selected-item-id="primarySelectedId" :library-read-only="bootstrap.isReadOnly" @select-asset="selectTreeAsset" @open-asset="openItem({ itemId: $event, action: 'default' })" @show-all="selectScopeDirectional('all')" @toast="showToast($event)" />
+        <AssetTreeHome class="home-tree-stage" :refresh-key="treeRefreshKey" :selected-item-id="primarySelectedId" :library-read-only="bootstrap.isReadOnly" @clear-selection="clearSelection" @select-asset="selectTreeAsset" @quick-look="openItem({ itemId: $event, action: 'quicklook' })" @open-asset="openItem({ itemId: $event, action: 'default' })" @show-all="selectScopeDirectional('all')" @toast="showToast($event)" />
         <div v-if="showInspector" class="edge-handle" data-edge="right" role="separator" aria-label="拖动调整检查器宽度" aria-orientation="vertical" tabindex="0" @pointerdown="startEdgeDrag('right', $event)" @keydown.arrow-left="inspectorWidth = Math.min(560, inspectorWidth + 8)" @keydown.arrow-right="inspectorWidth = Math.max(180, inspectorWidth - 8)" />
-        <InspectorPanel v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" :plugin-sections="inspectorPluginSections" :suppressed="pluginSlotSuppressed" :plugin-resize-heights="inspectorResizeHeights" class="pane-right" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @move="moveToMount([activeDetail.id], $event)" @edit="editFile" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-item="jumpToItem" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" @plugin-section-open="inspectorPluginSectionOpen = $event" />
+        <InspectorPanel :displayed="treeActive" :refresh-key="treeRefreshKey" v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" :plugin-sections="inspectorPluginSections" :suppressed="pluginSlotSuppressed" :plugin-resize-heights="inspectorResizeHeights" class="pane-right" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @move="moveToMount([activeDetail.id], $event)" @edit="editFile" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-item="jumpToItem" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" @plugin-section-open="inspectorPluginSectionOpen = $event" />
       </template>
       <template v-else>
       <aside v-if="sidebarOpen" class="pane-left"><SidebarNav :active-section="activeRail" :counts="bootstrap.counts" :untagged-previews="bootstrap.untaggedPreviews ?? []" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :platforms="preferences.collectionPlatforms" :active-scope="activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-platform="activePlatform" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :library-read-only="bootstrap.isReadOnly" @select-scope="selectScopeDirectional" @select-platform="selectPlatformFromSidebar" @select-mount="selectMountDirectional" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @rename-mount="renameMountTarget = $event" @edit-mount-props="propsMountTarget = $event" @dissolve-mount="dissolveMountTarget = $event" @toggle-global-tag="(tag) => { scopePinned = false; if (activeScope === 'untagged') activeScope = 'all'; toggleTag(tag) }" @clear-tags="selectedTags = []; if (activeScope === 'untagged') selectScope('all'); else searchNow()" @export-collections="exportCollections" @open-platform-manager="platformManagerOpen = true" ><RediscoverStrip :visible="showRediscover" :refresh-key="revision" @select="jumpToItem($event)" @toast="showToast($event)" /></SidebarNav></aside>
@@ -537,14 +549,14 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
       <Transition name="batch-bar"><BatchBar v-if="selectedIds.size > 1 && !pluginStageActive" :selected-count="selectedIds.size" :mounts="bootstrap.mounts" :can-undo-delete="bootstrap.canUndoDelete" :read-only="selectedReadOnly" :can-set-tier="canSetTier" @batch-add-tag="addTag([...selectedIds], $event)" @batch-set-tier="setTier([...selectedIds], $event)" @batch-move="moveToMount([...selectedIds], $event)" @batch-delete="deleteItems([...selectedIds])" @undo-delete="undoDelete" @clear-selection="clearSelection" /></Transition>
       <div class="main-stage-body" :data-direction="stageDirection">
       <section v-if="pluginStageActive" class="plugin-page-stage"><PluginSlotHost v-if="activeMountView" :plugin-id="activeMountView.pluginId" :page-id="activeMountView.viewId" :page="activeMountView.page" :mount-uid="activeMountUid" :suppressed="pluginSlotSuppressed" flush class="plugin-page-host" /><PluginSlotHost v-else-if="activePluginPage" :plugin-id="activePluginPage.pluginId" :page-id="activePluginPage.pageId" :page="activePluginPage.page" :suppressed="pluginSlotSuppressed" flush class="plugin-page-host" /></section>
-      <AssetTreeHome v-else-if="activeScope === 'assets' && viewMode === 'gallery' && !isCrossLibrarySearch" :refresh-key="treeRefreshKey" :selected-item-id="primarySelectedId" :library-read-only="bootstrap.isReadOnly" @select-asset="selectTreeAsset" @open-asset="openItem({ itemId: $event, action: 'default' })" @show-all="selectScopeDirectional('all')" @toast="showToast($event)" />
+      <AssetTreeHome v-else-if="activeScope === 'assets' && viewMode === 'gallery' && !isCrossLibrarySearch" :refresh-key="treeRefreshKey" :selected-item-id="primarySelectedId" :library-read-only="bootstrap.isReadOnly" @clear-selection="clearSelection" @select-asset="selectTreeAsset" @quick-look="openItem({ itemId: $event, action: 'quicklook' })" @open-asset="openItem({ itemId: $event, action: 'default' })" @show-all="selectScopeDirectional('all')" @toast="showToast($event)" />
       <DocsWorkbench v-else-if="viewMode === 'docs'" ref="docsRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :active-detail="activeDetail" :active-mount="activeMount" :loading="loading" :library-read-only="bootstrap.isReadOnly" :mounts="bootstrap.mounts" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @create-journal-today="openNote(true)" @open-create-note="openNote()" @toast="showToast($event)" @saved="refreshSearch" @navigate-item="navigateItem" @item-updated="itemUpdated" @derived-created="jumpToItem($event.uid)" />
       <CollectionsFeed v-else-if="viewMode === 'collections'" ref="feedRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :loading="loading" :loading-more="loadingMore" :library-read-only="bootstrap.isReadOnly" :layout-frozen="layoutFrozen" @select-item="selectItem" @open-item="openItem($event)" @context-menu="openContextMenu" @create-note="openNote()" @navigate-item="navigateItem" @near-bottom="loadMore" />
       <div v-else class="gallery-stage"><GalleryView ref="galleryRef" :groups="groups" :selected-ids="selectedIds" :primary-selected-id="primarySelectedId" :loading="loading" :loading-more="loadingMore" :connected="connected" :has-active-filters="hasActiveFilters" :is-assets-home="activeScope === 'assets'" :total-library-count="bootstrap.counts.all" :grid-view="gridView" :grid-density="gridDensity" :layout-frozen="layoutFrozen" @select-item="selectItem" @open-item="openItem({ itemId: $event, action: 'default' })" @context-menu="openContextMenu" @clear-filters="clearFilters" @view-all="selectScope('all')" @open-create-note="openNote()" @navigate-item="navigateItem" @near-bottom="loadMore" @thumb-priority="reportThumbPriority" @scroll-activity="refreshScheduler.markScroll()" /></div>
       </div>
       <div v-if="showInspector" class="edge-handle" data-edge="right" role="separator" aria-label="拖动调整检查器宽度" aria-orientation="vertical" tabindex="0" @pointerdown="startEdgeDrag('right', $event)" @keydown.arrow-left="inspectorWidth = Math.min(560, inspectorWidth + 8)" @keydown.arrow-right="inspectorWidth = Math.max(180, inspectorWidth - 8)" />
     </main>
-    <InspectorPanel v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" :plugin-sections="inspectorPluginSections" :suppressed="pluginSlotSuppressed" :plugin-resize-heights="inspectorResizeHeights" class="pane-right" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @move="moveToMount([activeDetail.id], $event)" @edit="editFile" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-item="jumpToItem" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" @plugin-section-open="inspectorPluginSectionOpen = $event" />
+    <InspectorPanel :displayed="treeActive" :refresh-key="treeRefreshKey" v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" :plugin-sections="inspectorPluginSections" :suppressed="pluginSlotSuppressed" :plugin-resize-heights="inspectorResizeHeights" class="pane-right" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @move="moveToMount([activeDetail.id], $event)" @edit="editFile" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-item="jumpToItem" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" @plugin-section-open="inspectorPluginSectionOpen = $event" />
       </template>
     </div>
     <ContextMenu :open="ctxMenu.open" :x="ctxMenu.x" :y="ctxMenu.y" :item="ctxMenuItem" :mounts="bootstrap.mounts" :read-only="ctxMenuReadOnly" :library-read-only="bootstrap.isReadOnly" @close="ctxMenu.open = false" @open-item="openItem" @copy-ref="copyRef" @toggle-tier="setTier([$event.itemId], $event.tier)" @move-to-mount="moveToMount([$event.itemId], $event.targetMountUid)" @delete-item="deleteItems([$event])" @save-to-asset="saveToAsset" />

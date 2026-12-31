@@ -623,17 +623,19 @@ flowchart LR
 
 > 对应规格：`docs/specs/025-asset-tree.md`。V1–V6 冻结不变；V6→V7 强制生成不可轮转 `pre-v7` 备份。
 
-- **内容寻址不可变快照（`internal/core/libfs/snapshots.go`）**：
-  - 统一存放于主库 `.assetry/snapshots/<sha[:2]>/<sha>`，按 SHA-256 去重并通过 `.assetry/tmp/` 原子 `rename` 落盘；单份快照上限 `64 MiB`，直接文本切片上限 `1 MiB`；严格校验 64 位小写 hex 并拒绝符号链接与库外路径。
+- **内容寻址不可变快照（`internal/core/libfs/libfs.go`）**：
+  - 统一存放于主库 `.assetry/snapshots/<sha[:2]>/<sha>`，在 `.assetry/tmp/` 写完同步后用 `PlaceFileNoReplace` 落位，已有对象须校验 SHA-256 后才可复用；单份快照上限 `64 MiB`，直接文本切片上限 `1 MiB`；严格校验 64 位小写 hex 并拒绝符号链接与库外路径。
 - **SQLite V7 三表与一次性重置（`internal/core/schema/sqlite_repo.go`）**：
   - `tree_branches(id, parent_id, name, sort_order, created_at, updated_at)`：独立于磁盘路径的逻辑分组；
   - `tree_placements(item_uid, branch_id, sort_order, usage_hint, pinned_version, retired, updated_at)`：`pinned_version` 为 `NULL` 时跟随最新版本，`>=1` 时固定展示版本，`retired=1` 移出树但保留原文件与完整历史；
   - `asset_versions(item_uid, version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at)`（`WITHOUT ROWID`）：按 `(item_uid, version_num)` 线性追加不可变切片；
   - 以 `meta['asset_tree_v7_reset_done']='1'` 幂等守卫，仅在首次迁至 V7 时将非收藏空间旧 `asset` 身份重置为 `source`（`tier_locked=0`），原文件、路径、备注、标签、血缘与收藏原帖完整保留。
-- **阻断自动赋权与门面流式读取（`internal/core/asset_tree_store.go`、`internal/facade/asset_tree.go`、`internal/facade/media_handler.go`）**：
+- **精选、读版本与取用**
   - `DefaultTierForScannedFile` / `DefaultTierForAuthoredFile` 恒返回 `source`；`UpdateMountDefaultTier` 不再批量升格已有条目；收藏转存副本默认落为 `source`；仅经 `CurateAsset` 写入 V1 快照成功后才登上资产树；
-  - `assetry-media://snapshot/<sha>` 按 64 位小写 hex 严格校验并返回 `Cache-Control: private, max-age=31536000, immutable` 只读流，拒绝符号链接与库外路径；
-  - 正式主页由 `AssetTreeHome.vue` 承接（复用 `AssetTreeCanvas.vue` 纯粒子绘制与增量绕行算法，无精选时展示空态引导、无演示数据），检查器内按需挂载 `AssetVersionStrip.vue` 横向版本胶片。
+  - `internal/core/workbench_tree.go` 的 `ResolveAssetVersion` 用正版号预览指定版本，零取固定版或最新提交。预览不改固定，指定记录缺失时报告错误。原件离线不影响已保存的内容。
+  - `ReadSnapshotBytes` 限量读取并核对内容摘要。文本、图片、普通文件与外部交付共享校验。媒体请求 `assetry-media://snapshot/<sha>` 从只读库位置取得快照，直接用本次校验的字节响应，保留私有 immutable 缓存语义。失败返回 404。界面可重试或改看其他版本。
+  - `AssetTreeHome.vue` 的「查看全部」沿用树的子树计数，保留画布与镜头。树、分支画廊和相应检查器向 `OpenItem` 的 default / quicklook、`CopyRef` 的 asset、`StartItemDrag` 传 `displayed: true`。路径、访达、编辑和普通资料入口仍定位原件。空格只走一次快速查看。树上节点拖动仍用于编排。
+  - `internal/facade/snapshot.go` 主线程解析版本，调用线程校验并写入独立临时目录，交接前复核条目与版本。每次交付保留版号与扩展名的副本，失败回收，成功留到正常退出。外部编辑须另存。取用不改历史与原件，主窗忽略自身回落的拖动副本。
 
 ## 十八、028 独立栏与本地预览（2026-12-30）
 

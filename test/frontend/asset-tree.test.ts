@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { wheelCamera, branchCamera, createBranchTrail, glide, treeSeason, commitVersion, displayVersion, listAssets, moveNode, treeLayout, type TreeItem } from '../../frontend/src/utils/assetTree.ts'
+import { branchAssets, wheelCamera, branchCamera, createBranchTrail, glide, treeSeason, commitVersion, displayVersion, listAssets, moveNode, treeLayout, type TreeItem } from '../../frontend/src/utils/assetTree.ts'
 
 import { treeSamples } from '../../frontend/src/mocks/treeSamples.ts'
 import { blendFoliage, createBreeze, createTreeRoutes, displayTree, foliage, paintTree } from '../../frontend/src/utils/treePaint.ts'
@@ -462,4 +462,15 @@ test('新枝按点击时的生长状态选路，旧枝和子梢保持原路径�
   assert.deepEqual(initial[0].at(-1),detour[0].at(-1))
   route(scene([]))
   assert.deepEqual(samples(route(scene(['practice'])),'practice'),initial)
+})
+
+test('分支画廊只取本枝及子枝，保留原顺序和离线项，按实际版号查找，失效固定不回退', () => {
+  const versions = [2, 4].map(versionNum => ({versionNum, contentKind:'text', snapshotSha:String(versionNum), byteSize:1, note:'', mimeType:'', ext:'.txt', createdAt:''}))
+  const nodes = [
+    { id:'a', parentId:'', name:'分支', nodeKind:'branch' as const, sortOrder:0 },
+    { id:'b', parentId:'a', name:'子枝', nodeKind:'branch' as const, sortOrder:1 },
+    ...['a','b','','a'].map((parentId,i) => ({parentId, id:String(i), itemId:String(i), nodeKind:'asset' as const, name:'作品', sortOrder:i, versions, offline:true, pinnedVersion:[2,0,4,3][i], latestVersion:4})),
+  ]
+  assert.deepEqual(branchAssets(nodes,'a').map(x=>[x.itemId,x.version?.versionNum]), [['1',4],['0',2],['3',undefined]])
+  assert.equal(branchAssets(nodes,'').length,4)
 })
