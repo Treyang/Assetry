@@ -155,9 +155,9 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
   </header>
 </template>
 <style scoped>
-.top-wrap { position: relative; container-type: inline-size; grid-row: 1; grid-column: 1 / -1; flex-shrink: 0; background: transparent; user-select: none; -webkit-app-region: drag; }
-.topbar { --traffic-inset: 141px; height: var(--window-bar-height, 48px); padding: 0 var(--ds-space-lg) 0 var(--traffic-inset); display: flex; flex-wrap: nowrap; align-items: center; gap: var(--ds-space-lg); }
-.topbar :is(button, input, select, .search-shell, .view-options-wrap) { -webkit-app-region: no-drag; }
+.top-wrap { position: relative; container-type: inline-size; grid-row: 1; grid-column: 1 / -1; flex-shrink: 0; background: transparent; user-select: none; --app-region: drag; -webkit-app-region: drag; }
+.topbar { --traffic-inset: 141px; height: var(--window-bar-height, 48px); padding: 0 var(--ds-space-lg) 0 var(--traffic-inset); display: flex; flex-wrap: nowrap; align-items: center; gap: var(--ds-space-lg); --app-region: drag; -webkit-app-region: drag; }
+.topbar :is(button, input, select, .search-shell, .view-options-wrap, .mount-view-segments) { --app-region: no-drag; -webkit-app-region: no-drag; }
 .topbar .sidebar-toggle { min-width: var(--ds-size-xs); min-height: var(--ds-size-xs); width: var(--ds-size-xs); height: var(--ds-size-xs); color: var(--ds-foreground-secondary); background: transparent; }
 .topbar .sidebar-toggle:hover:not(:disabled) { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }
 .topbar .sidebar-toggle.is-active { background: transparent; color: var(--ds-foreground-secondary); }
@@ -223,7 +223,7 @@ html[data-motion-paused='true'] .vo-colors button, html[data-motion-paused='true
 </style>
 <style>
 /* 「全部类型」一体化弹簧展开卡片：左右边缘与搜索框左沿、短竖线严格齐平，原地向下弹开。 */
-.kind-accordion { position: fixed; z-index: 160; display: flex; flex-direction: column; background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-strong); border-radius: var(--ds-radius-lg); box-shadow: var(--ds-shadow-menu); overflow: hidden; transform-origin: top center; user-select: none; -webkit-app-region: no-drag; }
+.kind-accordion { position: fixed; z-index: 160; display: flex; flex-direction: column; background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-strong); border-radius: var(--ds-radius-lg); box-shadow: var(--ds-shadow-menu); overflow: hidden; transform-origin: top center; user-select: none; --app-region: no-drag; -webkit-app-region: no-drag; }
 .kind-accordion-head { width: 100%; height: var(--kind-head-h, 26px); padding: 0 11px 0 10px; display: flex; align-items: center; justify-content: space-between; gap: 4px; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-medium); line-height: 1; color: var(--ds-foreground-primary); white-space: nowrap; flex-shrink: 0; }
 .kind-accordion-label { flex: 1; text-align: left; }
 .kind-accordion-chevron { transform: rotate(180deg); color: var(--ds-foreground-secondary); transition: transform 320ms cubic-bezier(0.22, 1.18, 0.36, 1); }

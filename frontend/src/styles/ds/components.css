@@ -11,7 +11,7 @@ html, body, #app { margin: 0; padding: 0; width: 100%; height: 100%; overflow: h
 button, input, textarea, select { font: inherit; color: inherit; }
 button { display: inline-flex; align-items: center; justify-content: center; line-height: 1; text-box: trim-both ideographic alphabetic; border: 0; background: transparent; cursor: pointer; padding: 0; white-space: nowrap; }
 button:disabled { opacity: var(--ds-opacity-disabled); cursor: not-allowed; }
-button, a, input, textarea, select, [tabindex] { -webkit-app-region: no-drag; }
+button, a, input, textarea, select, [tabindex] { --app-region: no-drag; -webkit-app-region: no-drag; }
 ::selection { background: var(--ds-accent-tint); color: var(--ds-foreground-primary); }
 svg { display: block; }
 .scroller { scrollbar-width: thin; scrollbar-color: var(--ds-surface-tertiary) transparent; overscroll-behavior: contain; }

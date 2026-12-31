@@ -1,4 +1,5 @@
 export type ScopeType = 'all' | 'assets' | 'collections' | 'untagged' | 'mount'
+export type ScreenshotRange = 'all' | 'today' | 'week'
 export type MountViewMode = 'gallery' | 'docs'
 export type MountCapability = 'read_write' | 'read_only'
 export type AssetTier = 'asset' | 'source' | ''
@@ -19,11 +20,135 @@ export type TileSize = 'S' | 'M' | 'L'
 export type TileSkin = 'minimal' | 'capsule' | 'clip-tag' | 'charcoal'
 
 export interface CountsDTO { all: number; assets: number; collections: number; untagged: number }
-export interface MountDTO { uid: string; name: string; rootPath: string; kind: string; capability: MountCapability; state: string; itemCount: number; viewMode: MountViewMode; isSystem: boolean }
+export interface MountDTO { uid: string; name: string; rootPath: string; kind: string; capability: MountCapability; state: string; itemCount: number; viewMode: MountViewMode; isSystem: boolean; hidden?: boolean }
 export interface TagCountDTO { tag: string; count: number }
 export interface ExtCountDTO { ext: string; label: string; count: number }
 export interface BootstrapDTO { hubDataDir: string; isReadOnly: boolean; counts: CountsDTO; untaggedPreviews?: string[]; mounts: MountDTO[]; tags: TagCountDTO[]; canUndoDelete: boolean; bannerToast?: string }
-export interface SearchReq { query: string; scope: ScopeType; mountUid?: string; relPath?: string; platform?: string; kindGroup?: KindGroup; exts?: string[]; tags?: string[]; scopePinned?: boolean; assetsOnly?: boolean; limit?: number; offset?: number; colors?: string[]; sortBy?: SearchSortBy; searchMode?: SearchMode }
+export interface SearchReq { query: string; scope: ScopeType; mountUid?: string; relPath?: string; platform?: string; kindGroup?: KindGroup; exts?: string[]; tags?: string[]; scopePinned?: boolean; assetsOnly?: boolean; limit?: number; offset?: number; colors?: string[]; sortBy?: SearchSortBy; searchMode?: SearchMode; createdAfter?: number; createdBefore?: number }
+export interface ScreenshotCleanupRuleDTO { id: string; label: string; value: number; unit: 'month' | 'day' }
+export interface TagMutationResp { tag: string; affected: number }
+export interface ScreenshotItemDTO { id: string; uid: string; title: string; ext: string; sizeBytes: number; createdAt: string }
+export interface ScreenshotCleanupPreviewDTO { monthsAgo: number; cutoff: string; count: number; skipped: number; sizeBytes: number; items: ScreenshotItemDTO[]; canCleanup: boolean }
+export interface ScreenshotCleanupResultDTO { deleted: number; skipped: number; sizeBytes: number; canUndo: boolean; message: string }
+export interface MoveScreenshotsResultDTO { moved: number; message: string }
+// 031 精确去重（M1）：涉及字段与 internal/facade/types.go 一致。
+export interface DuplicateItemDTO {
+  id: string
+  uid: string
+  title: string
+  ext: string
+  storage: string
+  mountUid: string
+  mountName: string
+  relPath: string
+  sizeBytes: number
+  createdAt: string
+  inPlace: boolean
+  protected: boolean
+  protectedReason?: string
+  treePinned: boolean
+  hasRelations: boolean
+  tagCount: number
+  hasNote: boolean
+  ocrReady: boolean
+  needsInPlaceConfirm: boolean
+  thumbUrl?: string
+  mediaUrl?: string
+}
+export interface DuplicateGroupDTO {
+  sha256: string
+  sizeBytes: number
+  items: DuplicateItemDTO[]
+  recommendedKeepUid: string
+  keepLockedUid?: string
+  protectedOnly: boolean
+  safeToBulkMerge: boolean
+  removableCount: number
+  removableBytes: number
+}
+export interface DuplicateScanDTO {
+  groups: DuplicateGroupDTO[]
+  groupCount: number
+  removableCount: number
+  removableBytes: number
+  safeGroupCount: number
+  scanned: number
+  hashed: number
+  skipped: number
+  canScan: boolean
+}
+export interface DuplicateBadgeDTO { groups: number }
+export interface DuplicateMergePreviewReq { keepId: string; removeIds: string[] }
+export interface DuplicateMergePreviewDTO {
+  keepId: string
+  keepUid: string
+  keepTitle: string
+  removeIds: string[]
+  removeCount: number
+  removeBytes: number
+  mergedTags: string[]
+  addedTags: string[]
+  mergedNote: string
+  noteChanged: boolean
+  appendedSources: string[]
+  relations: number
+  requiresInPlaceConfirm: boolean
+  canMerge: boolean
+  problem?: string
+}
+export interface DuplicateMergeReq { keepId: string; removeIds: string[]; confirmInPlace?: boolean; noteOverride?: string }
+export interface DuplicateMergeResultDTO { status: 'performed' | 'needs_confirm' | 'failed'; message: string; keepId: string; removed: number; canUndo: boolean; mergedTags: string[]; mergedNote: string }
+export interface BatchMergeDuplicatesResultDTO { groups: number; removed: number; bytes: number; skipped: number; canUndo: boolean; message: string }
+export interface DuplicateAINoteDTO { note: string; model: string }
+export interface DuplicatesFoundEvent { count: number }
+// 032 视觉相似图去重与 3D 建模弱提示（M2）。
+export interface VisualDuplicateItemDTO {
+  id: string
+  uid: string
+  title: string
+  ext: string
+  storage: string
+  mountUid: string
+  mountName: string
+  relPath: string
+  sizeBytes: number
+  createdAt: string
+  pixelWidth: number
+  pixelHeight: number
+  thumbUrl?: string
+  mediaUrl?: string
+  inPlace: boolean
+  protected: boolean
+  protectedReason?: string
+  treePinned: boolean
+  hasRelations: boolean
+  tagCount: number
+  hasNote: boolean
+  ocrReady: boolean
+  needsInPlaceConfirm: boolean
+  similarity: number
+}
+export interface VisualDuplicateGroupDTO {
+  key: string
+  items: VisualDuplicateItemDTO[]
+  recommendedKeepUid: string
+  keepLockedUid?: string
+  protectedOnly: boolean
+  minSimilarity: number
+}
+export interface VisualDuplicateScanDTO {
+  imageGroups: VisualDuplicateGroupDTO[]
+  modelGroups: VisualDuplicateGroupDTO[]
+  indexed: number
+  total: number
+  threshold: number
+  running: boolean
+  canIndex: boolean
+}
+export interface VisualPairResultDTO { status: string; message: string; fromUid?: string; toUid?: string; ignored?: boolean }
+export interface IgnoredDuplicatePairDTO { key: string; aUid: string; bUid: string; aTitle: string; bTitle: string; aExists: boolean; bExists: boolean }
+export interface IgnoredDuplicatePairsDTO { pairs: IgnoredDuplicatePairDTO[]; count: number }
+export interface VisualIndexTriggerDTO { pending: number; message: string }
 export interface ItemSummaryDTO { id: string; uid: string; title: string; kind: string; ext: string; sizeBytes: number; pixelWidth: number; pixelHeight: number; aspectRatio: number; mountUid: string; space: string; assetTier: AssetTier; tierLocked: boolean; sourceUrl: string; createdAt: string; updatedAt: string; mediaUrl: string; thumbUrl: string; ocrStatus: string; missing: boolean; blurhash?: string; dominantColors?: string[]; previewText?: string; motionUid?: string; hoverHtmlUrl?: string }
 export interface ItemGroupDTO { key: string; cover: ItemSummaryDTO; memberCount: number; hasVideo: boolean; tags: string[]; displayTitle: string; hoverVideoUrl?: string; members?: ItemSummaryDTO[] }
 export interface SearchResp { groups: ItemGroupDTO[]; total: number; availableExts: ExtCountDTO[]; topTags: TagCountDTO[]; revision: string; nextOffset: number }
@@ -83,7 +208,7 @@ export interface PreferencesDTO {
   notchEnabled: boolean; notchHoverExpand: boolean; notchHoverDelayMs: number
   notchShowRecent: boolean; notchShowQuickText: boolean; notchShowOrganize: boolean
   defaultDropMountUid: string; lastWorkspaceDir: string; appVersion: string; fontScale?: number
-  collectionPlatforms?: CollectionPlatformDTO[]; notchLine: NotchLinePrefsDTO; availableNotchEntries: NotchEntryDescriptorDTO[]
+  collectionPlatforms?: CollectionPlatformDTO[]; screenshotCleanupRules?: ScreenshotCleanupRuleDTO[]; notchLine: NotchLinePrefsDTO; availableNotchEntries: NotchEntryDescriptorDTO[]
   capture?: CapturePrefsDTO | null; hotkeys?: HotkeysPrefsDTO | null
   themeMode?: ThemeMode; accentTone?: string; accentHex?: string; gridView?: GridViewMode; gridDensity?: number; showCardTitles?: boolean
 }

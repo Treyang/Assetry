@@ -333,7 +333,7 @@ func (b *pluginHostBackend) CreateTextAsset(ctx context.Context, req plugin.Crea
 		if mountUID == "inbox" {
 			inbox, ok := a.store.InboxMount()
 			if !ok {
-				return plugin.CreatedAssetResult{}, errors.New("host_unavailable: 内置收件箱不可用")
+				return plugin.CreatedAssetResult{}, errors.New("host_unavailable: 「全部」目录不可用")
 			}
 			mountUID = inbox.UID
 		} else if _, ok := a.store.MountByUID(mountUID); !ok {

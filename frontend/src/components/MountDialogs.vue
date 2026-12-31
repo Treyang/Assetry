@@ -87,7 +87,7 @@ function submitProps() {
       <div class="dissolve-choices">
         <button type="button" class="choice-card" :disabled="libraryReadOnly" @click="dissolveMount && emit('confirm-dissolve', { mountUid: dissolveMount.uid, removeItems: false })">
           <strong>仅解散分组，保留内容在「全部」中</strong>
-          <span>将分组里的内容移入默认收件箱继续保存和检索</span>
+          <span>将分组里的内容移入「全部」继续保存和检索</span>
         </button>
         <button type="button" class="choice-card is-danger" :disabled="libraryReadOnly" @click="dissolveMount && emit('confirm-dissolve', { mountUid: dissolveMount.uid, removeItems: true })">
           <strong>解散分组并移除里面的内容</strong>

@@ -264,3 +264,45 @@ test('规则文档：AGENTS.md 项目规范部分保持精简，无补丁式历�
   for (const b of bullets) assert.ok(b.length <= 260, '界面规范每条应保持精简（不超过 260 字）：' + b.slice(0, 20))
   assert.ok(project.includes('更新一律覆盖重写为当前原则与边界'), '工程守则应写明规则覆盖更新原则')
 })
+
+test('侧栏去重、标签管理与截屏清理档位守卫（禁止解释性 tooltip 与画蛇添足文案）', () => {
+  const sidebar = read('components/SidebarNav.vue')
+  assert.ok(!sidebar.includes('按字节精确比对重复文件'), '去重入口禁止保留画蛇添足的解释性 tooltip')
+  assert.ok(!sidebar.includes('head-clear-btn') && !sidebar.includes('>清空<'), '标签区不应保留「清空」按钮')
+  assert.ok(sidebar.includes('aria-label="新建标签"') && sidebar.includes("emit('open-create-tag')"), '标签区需保留 + 新建标签入口')
+  assert.ok(sidebar.includes("emit('rename-tag'") && sidebar.includes("emit('delete-tag'"), '标签行竖三点菜单需支持重命名与删除')
+  assert.ok(!sidebar.includes('清理过期截屏'), '截屏抽屉清理标题须精简为「清理」')
+  assert.ok(sidebar.includes('aria-label="清理"') && sidebar.includes('rule-dot-btn'), '截屏清理区须使用「清理」标题、左圆点选中与 +/三点菜单')
+  assert.ok(sidebar.includes('class="nav-row cleanup-head-row"') && sidebar.includes('<IconSvg name="trash" :size="16" /><span class="row-label">清理</span>'), '「清理」行与垃圾桶图标须与全部截屏/今天/本周同列同尺寸，且点击文字或图标都触发清理')
+  assert.ok(sidebar.indexOf('aria-label="清理"') < sidebar.indexOf('aria-label="清理周期"'), '截屏清理行的加号必须放在最右侧')
+  assert.ok(!sidebar.includes('新建档位'), '截屏清理加号不得再叫「新建档位」')
+})
+
+test('macOS 红绿灯与顶栏图标 24px 圆心严格对齐、顶栏可拖拽与未整理挂线动效守卫', () => {
+  const nativeApp = readRepo('internal/ui/app.go')
+  const toolbar = read('components/TopToolbar.vue')
+  const rail = read('components/PrimaryRail.vue')
+  const components = read('styles/ds/components.css')
+  const sidebar = read('components/SidebarNav.vue')
+
+  // macOS 交通灯高 14px，Y=17 时圆心 Y=24px，与 --window-bar-height(48px) 顶栏图标中心 24px 严格对齐
+  assert.match(nativeApp, /TrafficLightPosition:\s*&mygo\.Point\{X:\s*70,\s*Y:\s*17\}/, '主窗 TrafficLightPosition.Y 应为 17 以对齐 48px 顶栏 24px 中心线')
+  // 仅主界面上方灰色顶栏（随 --window-bar-height 伸缩）为可拖区，独立栏与侧栏标题栏不扩大拖拽范围
+  assert.match(toolbar, /\.top-wrap \{[^}]*--app-region:\s*drag;/, 'TopToolbar .top-wrap 须声明 --app-region: drag 以适配 mygo 拖拽')
+  assert.match(toolbar, /\.topbar \{[^}]*height:\s*var\(--window-bar-height,\s*48px\);[^}]*--app-region:\s*drag;/, 'TopToolbar .topbar 高度须跟随 --window-bar-height 并保持可拖')
+  assert.match(toolbar, /\.topbar :is\([^)]*\)\s*\{[^}]*--app-region:\s*no-drag;/, '顶栏交互控件须声明 --app-region: no-drag')
+  for (const mq of toolbar.match(/@(?:container|media)[^{]*\{[\s\S]*?\}\s*\}/g) ?? []) {
+    assert.ok(!/app-region:\s*no-drag/.test(mq), '窄屏/缩小高度响应规则不得关闭灰色顶栏的拖拽能力')
+  }
+  assert.ok(!/app-region:\s*drag/.test(rail), '独立栏 PrimaryRail 不得设为窗口拖拽区')
+  assert.ok(!/app-region:\s*drag/.test(sidebar), '侧栏 SidebarNav 标题栏不得设为窗口拖拽区')
+  assert.match(components, /button, a, input, textarea, select, \[tabindex\] \{[^}]*--app-region:\s*no-drag;/, '基础交互元素须声明 --app-region: no-drag')
+
+  // 未整理卡片采用银灰反光挂线 + 参考色(#cea476)双片木夹 + 中心锚定自适应数量 + 阻尼阵风微晃
+  assert.ok(sidebar.includes('class="unorg-cord"') && sidebar.includes('class="unorg-clip"') && sidebar.includes('@keyframes unorg-sway'), '未整理卡片应渲染贯穿左右的挂线、木夹与自然抖动动效')
+  assert.ok(sidebar.includes('#cea476') && sidebar.includes('#c09142') && sidebar.includes('cord-sheen'), '未整理挂线夹子应为参考木色 #cea476 配黄铜弹簧，挂线应带银灰反光高光')
+  assert.ok(sidebar.includes('layoutClotheslineSlots') && sidebar.includes('ResizeObserver') && sidebar.includes('left: 50%'), '未整理挂线须按宽度自适应铺满并严格中心锚定，避免缩放时图片跳变')
+  assert.ok(sidebar.includes('var(--gust'), '未整理卡片微晃动效须复用阵风阻尼衰减而非生硬匀速往返')
+  assert.match(sidebar, /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.unorg-hang \{ animation: none; \}/, '未整理挂线动效须尊重 prefers-reduced-motion')
+  assert.match(sidebar, /html\[data-motion-paused='true'\] \.unorg-hang \{ animation: none; \}/, '未整理挂线动效须尊重 data-motion-paused')
+})

@@ -102,6 +102,7 @@ type (
 	}
 	searchFastKey struct {
 		scope, mountUID, relPath, platform, query, kindGroup, sortBy string
+		createdAfter, createdBefore                                  int64
 		scopePinned, assetsOnly                                      bool
 	}
 	searchPageKey    struct{ offset, limit int }
@@ -429,7 +430,7 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 		}
 		items, groups, mounts := st.ReadItemsView(), st.ReadGroupsView(), st.Mounts()
 		counts, mountCounts, tagMap := CountsDTO{}, make(map[string]int, len(mounts)), make(map[string]int, 32)
-		untaggedPreviews := make([]string, 0, 7)
+		untaggedPreviews := make([]string, 0, 20)
 		for i := range items {
 			if st.IsScreenshotItem(items[i]) || st.IsCollectionBoundItem(items[i]) {
 				continue
@@ -451,7 +452,7 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 			}
 			when(len(groupTagList(*g)) == 0, func() {
 				counts.Untagged++
-				if len(untaggedPreviews) < 7 && !g.Cover.FileHealth.Missing {
+				if len(untaggedPreviews) < 20 && !g.Cover.FileHealth.Missing {
 					dto := s.buildSummary(st, g.Cover)
 					preview := dto.ThumbURL
 					if preview == "" && g.Cover.Kind == model.AssetKindImage && g.Cover.SizeBytes > 0 && g.Cover.SizeBytes <= 256*1024 {
@@ -463,6 +464,11 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 				}
 			})
 			when(g.Cover.AssetTier == model.AssetTierAsset, func() { counts.Assets++ })
+		}
+		for _, tag := range st.UserTags() {
+			if _, exists := tagMap[tag]; !exists {
+				tagMap[tag] = 0
+			}
 		}
 		tags := make([]TagCountDTO, 0, len(tagMap))
 		for tag, cnt := range tagMap {
@@ -1127,7 +1133,13 @@ func (s *Service) IngestDroppedFiles(ctx context.Context, req DropFilesRequest) 
 	})
 }
 func makeMountDTO(m model.Mount, count int, items []model.AssetItem) MountDTO {
-	return MountDTO{UID: m.UID, Name: m.DisplayName, RootPath: m.RootPath, Kind: string(m.Kind), Capability: string(m.Capability), State: string(m.State), ItemCount: count, ViewMode: core.InferMountViewMode(m, items), IsSystem: core.IsBuiltinMountKind(m.Kind)}
+	return MountDTO{UID: m.UID, Name: m.DisplayName, RootPath: m.RootPath, Kind: string(m.Kind), Capability: string(m.Capability), State: string(m.State), ItemCount: count, ViewMode: core.InferMountViewMode(m, items), IsSystem: core.IsBuiltinMountKind(m.Kind), Hidden: isMountHiddenInFolders(m.Kind)}
+}
+
+// isMountHiddenInFolders 标记不进资产库「文件夹」列表的内置目录：
+// 「全部」（system_inbox，物理目录 files/）与截屏（system_screenshots）各有独立入口。
+func isMountHiddenInFolders(kind model.MountKind) bool {
+	return kind == model.MountKindSystemInbox || kind == model.MountKindSystemScreenshots
 }
 func (s *Service) buildMountDTO(st *core.LibraryStore, m model.Mount) MountDTO {
 	items, count := st.ReadItemsView(), 0

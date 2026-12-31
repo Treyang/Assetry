@@ -106,6 +106,46 @@ export const assetryClient = {
   readAssetVersionContent: rpc<[T.ReadAssetVersionReq], T.AssetVersionContentDTO>('ReadAssetVersionContent', '读取版本内容'),
   moveToMount: rpc<[T.MoveToMountReq], T.BatchMutationResp>('MoveToMount', '移动到文件夹'),
   deleteItems: rpc<[T.DeleteItemsReq], T.DeleteItemsResp>('DeleteItems', '移入废纸篓'),
+  previewExpiredScreenshots: (monthsAgo: number, cutoffMs = 0) => callDesktop<T.ScreenshotCleanupPreviewDTO>('PreviewExpiredScreenshots', '统计过期截屏', { monthsAgo, cutoffMs }),
+  cleanupExpiredScreenshots: (monthsAgo: number, cutoffMs = 0) => callDesktop<T.ScreenshotCleanupResultDTO>('CleanupExpiredScreenshots', '清理过期截屏', { monthsAgo, cutoffMs }),
+  createTag: (name: string) => callDesktop<T.TagMutationResp>('CreateTag', '新建标签', { name }),
+  renameTag: (oldName: string, newName: string) => callDesktop<T.TagMutationResp>('RenameTag', '重命名标签', { oldName, newName }),
+  deleteTag: (name: string) => callDesktop<T.TagMutationResp>('DeleteTag', '删除标签', { name }),
+  moveScreenshotsToLibrary: (itemIds: string[]) => callDesktop<T.MoveScreenshotsResultDTO>('MoveScreenshotsToLibrary', '把截屏移入全部', { itemIds }),
+  // 031 精确去重：扫描/预览/合并/一键去重/AI 同义整理；未配置模型时前端不会调用 AI 方法。
+  scanDuplicates: async (): Promise<T.DuplicateScanDTO> => {
+    if (!isDesktopConnected()) return { groups: [], groupCount: 0, removableCount: 0, removableBytes: 0, safeGroupCount: 0, scanned: 0, hashed: 0, skipped: 0, canScan: false }
+    const raw = await callDesktop<T.DuplicateScanDTO>('ScanDuplicates', '扫描重复文件')
+    return { ...raw, groups: (raw.groups ?? []).map((g) => ({ ...g, items: g.items ?? [] })) }
+  },
+  duplicatesBadge: async (): Promise<T.DuplicateBadgeDTO> => isDesktopConnected() ? await callDesktop<T.DuplicateBadgeDTO>('DuplicatesBadge', '统计重复组数') : { groups: 0 },
+  previewDuplicateMerge: (keepId: string, removeIds: string[]) => callDesktop<T.DuplicateMergePreviewDTO>('PreviewDuplicateMerge', '预览去重合并', { keepId, removeIds }),
+  mergeDuplicateGroup: (req: T.DuplicateMergeReq) => callDesktop<T.DuplicateMergeResultDTO>('MergeDuplicateGroup', '合并重复项', req),
+  batchMergeSafeDuplicates: () => callDesktop<T.BatchMergeDuplicatesResultDTO>('BatchMergeSafeDuplicates', '一键去重', {}),
+  aiMergeDuplicateNotes: (keepId: string, removeIds: string[]) => callDesktop<T.DuplicateAINoteDTO>('AIMergeDuplicateNotes', 'AI 整理重复备注', { keepId, removeIds }),
+  // 032 视觉相似图去重与 3D 建模弱提示（M2）：不进入一键去重，不删视觉相似图。
+  scanVisualDuplicates: async (threshold: number): Promise<T.VisualDuplicateScanDTO> => {
+    if (!isDesktopConnected()) return { imageGroups: [], modelGroups: [], indexed: 0, total: 0, threshold, running: false, canIndex: false }
+    const raw = await callDesktop<T.VisualDuplicateScanDTO>('ScanVisualDuplicates', '扫描视觉相似图', { threshold })
+    const normGroup = (g: T.VisualDuplicateGroupDTO) => ({ ...g, items: g.items ?? [], minSimilarity: typeof g.minSimilarity === 'number' ? g.minSimilarity : 0 })
+    return {
+      ...raw, imageGroups: (raw.imageGroups ?? []).map(normGroup), modelGroups: (raw.modelGroups ?? []).map(normGroup),
+      indexed: raw.indexed ?? 0, total: raw.total ?? 0, threshold: typeof raw.threshold === 'number' ? raw.threshold : threshold,
+      running: Boolean(raw.running), canIndex: Boolean(raw.canIndex),
+    }
+  },
+  triggerVisualEmbeddingIndex: () => callDesktop<T.VisualIndexTriggerDTO>('TriggerVisualEmbeddingIndex', '补充视觉索引', {}),
+  previewVisualDuplicateMerge: (keepId: string, removeIds: string[]) => callDesktop<T.DuplicateMergePreviewDTO>('PreviewVisualDuplicateMerge', '预览视觉相似合并', { keepId, removeIds }),
+  mergeVisualDuplicateGroup: (req: T.DuplicateMergeReq) => callDesktop<T.DuplicateMergeResultDTO>('MergeVisualDuplicateGroup', '合并视觉相似图', req),
+  ignoreVisualPair: (uidA: string, uidB: string) => callDesktop<T.VisualPairResultDTO>('IgnoreVisualPair', '忽略视觉相似对', { uidA, uidB }),
+  unignoreVisualPair: (uidA: string, uidB: string) => callDesktop<T.VisualPairResultDTO>('UnignoreVisualPair', '撤销忽略视觉相似对', { uidA, uidB }),
+  listIgnoredDuplicatePairs: async (): Promise<T.IgnoredDuplicatePairsDTO> => {
+    if (!isDesktopConnected()) return { pairs: [], count: 0 }
+    const raw = await callDesktop<T.IgnoredDuplicatePairsDTO>('ListIgnoredDuplicatePairs', '读取已忽略相似对')
+    const pairs = (raw.pairs ?? []).map((p) => ({ ...p, aTitle: p.aTitle ?? '', bTitle: p.bTitle ?? '' }))
+    return { pairs, count: pairs.length }
+  },
+  linkVisualPairAsRelated: (keepId: string, otherId: string) => callDesktop<T.VisualPairResultDTO>('LinkVisualPairAsRelated', '保留两份并关联', { keepId, otherId }),
   undoDelete: rpc<[], T.UndoDeleteResp>('UndoDelete', '撤回删除'),
   openItem: vrpc<[T.OpenItemReq]>('OpenItem', '打开条目'),
   startItemDrag: async (req: T.StartItemDragReq): Promise<T.StartItemDragResp> => {
@@ -144,9 +184,9 @@ export const assetryClient = {
   async getPreferences(): Promise<T.PreferencesDTO> {
     if (!isDesktopConnected()) return structuredClone(EMPTY_PREFERENCES)
     const raw = await callDesktop<T.PreferencesDTO>('GetPreferences', '读取界面偏好')
-    return { ...EMPTY_PREFERENCES, ...raw, collectionPlatforms: Array.isArray(raw.collectionPlatforms) ? raw.collectionPlatforms : [], notchLine: normalizeNotchLine(raw.notchLine), availableNotchEntries: raw.availableNotchEntries ?? [], capture: normalizeCapturePrefs(raw.capture), hotkeys: normalizeClientHotkeys(raw.hotkeys as T.HotkeysPrefsDTO | null | undefined) }
+    return { ...EMPTY_PREFERENCES, ...raw, collectionPlatforms: Array.isArray(raw.collectionPlatforms) ? raw.collectionPlatforms : [], screenshotCleanupRules: Array.isArray(raw.screenshotCleanupRules) ? raw.screenshotCleanupRules : undefined, notchLine: normalizeNotchLine(raw.notchLine), availableNotchEntries: raw.availableNotchEntries ?? [], capture: normalizeCapturePrefs(raw.capture), hotkeys: normalizeClientHotkeys(raw.hotkeys as T.HotkeysPrefsDTO | null | undefined) }
   },
-  savePreferences: (req: T.PreferencesDTO) => callDesktop<T.PreferencesDTO>('SavePreferences', '保存界面偏好', { ...req, collectionPlatforms: Array.isArray(req.collectionPlatforms) ? req.collectionPlatforms : undefined, notchLine: normalizeNotchLine(req.notchLine), availableNotchEntries: req.availableNotchEntries ?? [], hotkeys: normalizeClientHotkeys(req.hotkeys) }),
+  savePreferences: (req: T.PreferencesDTO) => callDesktop<T.PreferencesDTO>('SavePreferences', '保存界面偏好', { ...req, collectionPlatforms: Array.isArray(req.collectionPlatforms) ? req.collectionPlatforms : undefined, screenshotCleanupRules: Array.isArray(req.screenshotCleanupRules) ? req.screenshotCleanupRules : undefined, notchLine: normalizeNotchLine(req.notchLine), availableNotchEntries: req.availableNotchEntries ?? [], hotkeys: normalizeClientHotkeys(req.hotkeys) }),
   getAISettings: rpc<[], T.AISettingsResp>('GetAISettings', '读取模型与规则'),
   saveAISettings: vrpc<[T.AISettings]>('SaveAISettings', '保存模型与规则'),
   testAIProvider: (provider: T.AIProvider, model: string) => callDesktop<string>('TestAIProvider', '测试模型连通性', { provider, model }),
@@ -193,6 +233,7 @@ export const assetryClient = {
   onOpenPluginPage: (h: (e: T.OpenPluginPageEvent) => void) => onEvent('assetry:open-plugin-page', (raw) => { const v = raw as Partial<T.OpenPluginPageEvent> | null, pid = typeof v?.pluginId === 'string' ? v.pluginId.trim() : ''; if (pid) h({ pluginId: pid, pageId: typeof v?.pageId === 'string' ? v.pageId.trim() : '', page: typeof v?.page === 'string' ? v.page.trim() : '' }) }),
   onPluginPageClose: (h: (e: T.PluginPageCloseEvent) => void) => onEvent('assetry:plugin-page-close', (raw) => { const pid = typeof (raw as Partial<T.PluginPageCloseEvent> | null)?.pluginId === 'string' ? (raw as Partial<T.PluginPageCloseEvent>).pluginId!.trim() : ''; if (pid) h({ pluginId: pid }) }),
   onPluginPageResize: (h: (e: T.PluginPageResizeEvent) => void) => onEvent('assetry:plugin-page-resize', (raw) => { const v = raw as Partial<T.PluginPageResizeEvent> | null, pid = typeof v?.pluginId === 'string' ? v.pluginId.trim() : '', ht = Number(v?.height); if (pid && Number.isFinite(ht) && ht > 0) h({ pluginId: pid, height: Math.round(ht) }) }),
+  onDuplicatesFound: (h: (e: T.DuplicatesFoundEvent) => void) => onEvent('assetry:duplicates-found', (raw) => { const n = Number((raw as Partial<T.DuplicatesFoundEvent> | null)?.count); if (Number.isFinite(n) && n > 0) h({ count: Math.round(n) }) }),
   onToastAction: (h: (e: T.ToastActionEvent) => void) => onEvent('assetry:toast-action', (raw) => { const v = raw as Partial<T.ToastActionEvent> | null, id = Number(v?.id); if ((v?.action === 'dismiss' || v?.action === 'undo') && Number.isFinite(id) && id > 0) h({ action: v.action, id }) }),
   onLineFilter: (h: (e: T.LineFilterEvent) => void) => onEvent('assetry:line-filter', (raw) => h({ filter: (raw as Partial<T.LineFilterEvent> | null)?.filter === 'pins' ? 'pins' : 'recent' })),
   onPaceChanged: (h: (e: T.PaceChangedEvent) => void) => onEvent('assetry:pace-changed', (raw) => { const v = raw as Partial<T.PaceChangedEvent> | null, level = v?.level === 'reduced' || v?.level === 'paused' ? v.level : 'normal'; h({ level, thermal: typeof v?.thermal === 'string' ? v.thermal : '', memoryPressure: typeof v?.memoryPressure === 'string' ? v.memoryPressure : '', onBattery: Boolean(v?.onBattery), motionPaused: Boolean(v?.motionPaused) || level === 'paused' }) }),

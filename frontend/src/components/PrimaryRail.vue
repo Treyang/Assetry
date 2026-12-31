@@ -3,7 +3,7 @@ import { computed, nextTick, watch, onMounted, onUnmounted, ref } from 'vue'
 import type { PluginSidebarEntry } from '../utils/pluginSlot'
 import IconSvg from './IconSvg.vue'
 
-export type RailSection = 'library' | 'collections' | 'extensions'
+export type RailSection = 'library' | 'collections' | 'screenshots' | 'extensions'
 
 const props = defineProps<{
   activeSection: RailSection
@@ -76,11 +76,14 @@ onUnmounted(() => {
     </button>
     <hr class="rail-divider" aria-hidden="true" />
     <div class="rail-group" role="tablist" aria-orientation="vertical" aria-label="主级分类">
-      <button type="button" role="tab" class="rail-btn" :class="{ 'is-active': !settingsOpen && !homeActive && activeSection === 'library' }" :aria-selected="!settingsOpen && !homeActive && activeSection === 'library'" aria-label="资产库" data-tooltip="资产库" @click="emit('select-section', 'library')">
+      <button type="button" role="tab" class="rail-btn" :class="{ 'is-active': !settingsOpen && !homeActive && activeSection === 'library' }" :aria-selected="!settingsOpen && !homeActive && activeSection === 'library'" aria-label="资产库" data-tooltip="资产库" data-drop-screenshots-library="1" @click="emit('select-section', 'library')">
         <IconSvg name="library" :size="16" />
       </button>
       <button type="button" role="tab" class="rail-btn" :class="{ 'is-active': !settingsOpen && !homeActive && activeSection === 'collections' }" :aria-selected="!settingsOpen && !homeActive && activeSection === 'collections'" aria-label="收藏夹" data-tooltip="收藏" @click="emit('select-section', 'collections')">
         <IconSvg name="bookmark" :size="16" />
+      </button>
+      <button type="button" role="tab" class="rail-btn" :class="{ 'is-active': !settingsOpen && !homeActive && activeSection === 'screenshots' }" :aria-selected="!settingsOpen && !homeActive && activeSection === 'screenshots'" aria-label="截屏" data-tooltip="截屏" @click="emit('select-section', 'screenshots')">
+        <IconSvg name="camera" :size="16" />
       </button>
       <div v-if="pages?.length" ref="tray" :style="{ '--tray-height': pages.length * 32 + 'px' }" class="extension-tray" :class="{ expanded }"
         @pointerenter="toggle(true, 120)" @pointerleave="toggle(false, 220)"
@@ -124,6 +127,8 @@ onUnmounted(() => {
 .rail-btn { position: relative; width: var(--ds-size-md); height: var(--ds-size-md); flex-shrink: 0; border-radius: var(--ds-radius-md); color: var(--ds-foreground-tertiary); background: transparent; display: inline-flex; align-items: center; justify-content: center; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard), box-shadow var(--ds-duration-fast) var(--ds-easing-standard), transform var(--ds-duration-release) var(--ds-easing-spring-ui); }
 .rail-btn:hover { background: var(--ds-surface-primary); color: var(--ds-foreground-primary); }
 .rail-btn.is-active { background: var(--ds-background-primary); color: var(--ds-foreground-primary); box-shadow: var(--ds-shadow-border), var(--ds-shadow-low); }
+/* 截屏拖到「资产库」图标上的明确高亮态：与侧栏文件夹投放共用同一视觉语言 */
+.rail-btn.is-drop-target { background: var(--ds-accent-tint); color: var(--ds-accent-foreground); box-shadow: inset 0 0 0 1px var(--ds-accent); }
 [data-theme='dark'] .rail-btn.is-active { background: var(--ds-background-elevated); box-shadow: var(--ds-shadow-control); }
 /* Pond 悬浮短词气泡：仅显示主词，不展示快捷键 */
 .rail-dot { position: absolute; top: 6px; right: 6px; width: 6px; height: 6px; border-radius: var(--ds-radius-full); background: var(--ds-accent); box-shadow: 0 0 0 1.5px var(--ds-background-secondary); }

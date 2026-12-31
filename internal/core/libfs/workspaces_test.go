@@ -54,9 +54,10 @@ func TestValidateMountCandidateAllowsWorkspacesSubdir(t *testing.T) {
 	rejected := []string{
 		loc.WorkspacesDirPath(),                         // workspaces 自身不算严格子目录
 		loc.MetaDirPath(),                               // 内置 .assetry
-		loc.InboxDirPath(),                              // 内置收件箱
+		loc.FilesDirPath(),                              // 「全部」唯一兜底目录 files/
 		filepath.Join(loc.RootPath, "随机目录"),             // 数据目录内其他子目录不享受例外
 		filepath.Join(loc.RootPath, CollectionsDirName), // 内置收藏夹
+		loc.ScreenshotsDirPath(),                        // 内置截屏目录
 	}
 	if err := os.MkdirAll(filepath.Join(loc.RootPath, "随机目录"), 0o755); err != nil {
 		t.Fatal(err)

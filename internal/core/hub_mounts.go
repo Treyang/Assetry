@@ -194,7 +194,7 @@ func (s *LibraryStore) UpdateMountTemplate(mountUID string, tmpl model.MountTemp
 	return s.updateMountField(mountUID, "template", string(tmpl), "修改工作台模板")
 }
 
-// IsBuiltinMountKind 仅保护内置收件箱、收藏夹与截屏目录；legacy_library 等迁移目录按普通用户文件夹允许增删与重命名。
+// IsBuiltinMountKind 仅保护内置「全部」、收藏夹与截屏目录；legacy_library 等迁移目录按普通用户文件夹允许增删与重命名。
 func IsBuiltinMountKind(kind model.MountKind) bool {
 	return kind == model.MountKindSystemInbox || kind == model.MountKindSystemCollections || kind == model.MountKindSystemScreenshots
 }
@@ -229,7 +229,7 @@ func (s *LibraryStore) RemoveMount(mountUID string) (err error) {
 }
 
 // DissolveMount 解散文件夹分组：removeItems 为 true 时同 RemoveMount 移除组内条目记录（不动磁盘原文件）；
-// 为 false 时先把组内条目保留并迁移到系统收件箱，确保继续出现在「全部」中且原文件安全可访问。
+// 为 false 时先把组内条目保留并迁移到「全部」（files/），确保继续出现在「全部」中且原文件安全可访问。
 func (s *LibraryStore) DissolveMount(mountUID string, removeItems bool) (moved int, err error) {
 	defer catchErr(&err)
 	if removeItems {
@@ -240,7 +240,7 @@ func (s *LibraryStore) DissolveMount(mountUID string, removeItems bool) (moved i
 	guardf(s.isBuiltinMount(m), "内置目录「%s」不可解散", m.DisplayName)
 	guardf(m.State != model.MountStateOnline || !m.Capability.CanWrite(), "文件夹「%s」当前离线或只读保护，请先恢复在线并设为可写，再解散并保留内容", m.DisplayName)
 	inbox, ok := s.systemMount(model.MountKindSystemInbox)
-	guardf(!ok || inbox.State != model.MountStateOnline || !inbox.Capability.CanWrite(), "默认收件箱当前离线或只读，无法承接保留的内容")
+	guardf(!ok || inbox.State != model.MountStateOnline || !inbox.Capability.CanWrite(), "「全部」当前离线或只读，无法承接保留的内容")
 	var fileIDs []string
 	var metaIDs []int64
 	for _, it := range s.baseItems {
@@ -257,7 +257,7 @@ func (s *LibraryStore) DissolveMount(mountUID string, removeItems bool) (moved i
 		n, mErr := s.MoveItemsToMount(fileIDs, inbox.UID)
 		moved += n
 		if mErr != nil {
-			return moved, fmt.Errorf("解散分组已中止，部分内容未能迁入收件箱：%w", mErr)
+			return moved, fmt.Errorf("解散分组已中止，部分内容未能迁入「全部」：%w", mErr)
 		}
 	}
 	s.rotateIngestRuntime()
@@ -875,7 +875,8 @@ func (s *LibraryStore) OpenHub(customDataDir string) (err error) {
 	}
 	ctx, cancel := dbCtx()
 	defer cancel()
-	check(s.ensureSystemMounts(ctx, loc))
+	keepLegacyInbox := s.migrateLegacyInboxDir(ctx, loc)
+	check(s.ensureSystemMounts(ctx, loc, keepLegacyInbox))
 	check(s.reloadMountsFromDB(ctx))
 	s.RefreshMountOnlineStates()
 	check(s.reloadItemsFromDB())
@@ -886,10 +887,104 @@ func (s *LibraryStore) OpenHub(customDataDir string) (err error) {
 func (s *LibraryStore) openHubDatabase(loc libfs.LibraryLocation) error {
 	return s.openSQLiteFile(loc, loc.HubDatabasePath(), "打开全局索引数据库失败")
 }
-func (s *LibraryStore) ensureSystemMounts(ctx context.Context, loc libfs.LibraryLocation) (err error) {
+
+// migrateLegacyInboxDir 把旧版「收件箱/」安全并入「全部」兜底目录 files/，绝不丢文件：
+// 先备份 hub.sqlite → 逐文件挪进 files/（同名用 CollisionName 加 (2) 后缀）并按 SHA-256 校验 →
+// 同一事务更新 mounts.root_path / display_name 与受影响的 items.rel_path →
+// 逐层只删确认为空的旧目录。返回 keepLegacy=true 表示旧目录仍被保留（只读、失败或有未识别残留），
+// 此时内置挂载继续指向旧目录以便兼容读取，下次启动会再尝试迁移。
+func (s *LibraryStore) migrateLegacyInboxDir(ctx context.Context, loc libfs.LibraryLocation) (keepLegacy bool) {
+	fail := func(format string, args ...any) bool {
+		s.notifyMain(model.NoticeError, fmt.Sprintf(format, args...))
+		return true
+	}
+	if s.db == nil {
+		return false
+	}
+	legacy := loc.InboxDirPath()
+	info, statErr := os.Lstat(legacy)
+	if os.IsNotExist(statErr) {
+		return false
+	}
+	if statErr != nil {
+		return fail("检查旧「收件箱」目录失败，已保留原样：%v", statErr)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fail("旧「收件箱」路径不是普通文件夹，已保留原样：%s", legacy)
+	}
+	if s.IsLibraryReadOnly {
+		s.notifyMain(model.NoticeInfo, "当前为只读保护模式：旧「收件箱」目录保持原样，未执行迁移")
+		return true
+	}
+	legacyReal, realErr := libfs.EvalRealPath(legacy)
+	if realErr != nil {
+		return fail("解析旧「收件箱」目录失败，已保留原样：%v", realErr)
+	}
+	filesReal, filesErr := libfs.EvalRealPath(loc.FilesDirPath())
+	if filesErr != nil {
+		return fail("解析「全部」目录失败，已跳过迁移：%v", filesErr)
+	}
+	if legacyReal == filesReal {
+		return false
+	}
+	rows, qErr := s.db.Query(ctx, `SELECT id FROM mounts WHERE kind = ? AND state != 'removed' ORDER BY id ASC LIMIT 1`, string(model.MountKindSystemInbox))
+	if qErr != nil {
+		return fail("读取「全部」挂载失败，已跳过迁移：%v", qErr)
+	}
+	var inboxID int64
+	if len(rows.Values) > 0 {
+		inboxID = rowInt(rows.Values[0], 0)
+	}
+	entries, readErr := os.ReadDir(legacyReal)
+	if readErr != nil {
+		return fail("读取旧「收件箱」目录失败，已保留原样：%v", readErr)
+	}
+	if len(entries) > 0 {
+		created, backupPath, bErr := libfs.BackupDatabaseFileOnOpen(loc, loc.HubDatabasePath(), s.nowFn())
+		if bErr != nil {
+			return fail("迁移旧「收件箱」前备份 hub.sqlite 失败，已跳过迁移：%v", bErr)
+		}
+		merge, mErr := libfs.MergeLegacyDirInto(legacyReal, filesReal)
+		if mErr != nil {
+			return fail("旧「收件箱」内容未能全部并入「全部」，已保留旧目录：%v", mErr)
+		}
+		nowMs := s.nowFn().UnixMilli()
+		stmts := make([]sqlite.Statement, 0, len(merge.Renames)+1)
+		if inboxID > 0 {
+			dev, inode, _ := libfs.StatDirIdentity(filesReal)
+			stmts = append(stmts, stmt(`UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, display_name = ?, state = 'online', updated_at = ? WHERE id = ?`, filesReal, dev, inode, "全部", nowMs, inboxID))
+			for oldRel, newRel := range merge.Renames {
+				if oldRel != newRel {
+					stmts = append(stmts, stmt(`UPDATE items SET rel_path = ?, updated_at = ? WHERE mount_id = ? AND rel_path = ? AND deleted_at IS NULL`, newRel, nowMs, inboxID, oldRel))
+				}
+			}
+		}
+		if len(stmts) > 0 {
+			if _, txErr := s.db.Transaction(ctx, stmts); txErr != nil {
+				if rbErr := merge.Rollback(); rbErr != nil {
+					return fail("写入旧「收件箱」迁移结果失败：%v；文件回滚也失败：%v（文件保留在 %s）", txErr, rbErr, filesReal)
+				}
+				return fail("写入旧「收件箱」迁移结果失败，文件已回滚：%v", txErr)
+			}
+		}
+		backupNote := pick(created, "", fmt.Sprintf("（当日备份已在 %s）", backupPath))
+		s.notifyMain(model.NoticeInfo, fmt.Sprintf("旧「收件箱」已并入「全部」，共迁移 %d 个文件（冲突改名 %d 个）%s", merge.Moved, merge.Collided, backupNote))
+	}
+	// 逐层只删确认为空的目录；还有未识别残留就保留并告警，绝不递归删除内容。
+	left, pruneErr := libfs.RemoveEmptyDirTree(legacyReal)
+	if pruneErr != nil {
+		return fail("清理旧「收件箱」空目录失败，已保留原样：%v", pruneErr)
+	}
+	if left > 0 {
+		return fail("旧「收件箱」仍有 %d 项未识别残留，已保留该目录：%s", left, legacyReal)
+	}
+	return false
+}
+func (s *LibraryStore) ensureSystemMounts(ctx context.Context, loc libfs.LibraryLocation, keepLegacyInbox bool) (err error) {
 	defer catchErr(&err)
 	guardf(s.db == nil, "数据库未打开")
-	inboxReal := mustWrap(libfs.EvalRealPath(loc.InboxDirPath()))("解析内置收件箱路径失败: %w")
+	// 「全部」唯一兜底目录是 files/：旧库的 收件箱/ 已在 migrateLegacyInboxDir 并入。
+	inboxReal := mustWrap(libfs.EvalRealPath(loc.FilesDirPath()))("解析「全部」目录路径失败: %w")
 	collReal := mustWrap(libfs.EvalRealPath(loc.CollectionsMediaDirPath()))("解析内置收藏夹媒体路径失败: %w")
 	shotsReal := mustWrap(libfs.EvalRealPath(loc.ScreenshotsDirPath()))("解析内置截屏目录路径失败: %w")
 	now := s.nowFn()
@@ -901,14 +996,22 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`
 		displayName, rootPath string
 		sortOrder             int
 	}{
-		{model.MountKindSystemInbox, libfs.InboxDirName, inboxReal, -20},
+		{model.MountKindSystemInbox, "全部", inboxReal, -20},
 		{model.MountKindSystemCollections, libfs.CollectionsDirName, collReal, -10},
 	} {
-		rows := mustWrap(s.db.Query(ctx, `SELECT id, root_path FROM mounts WHERE kind = ? AND state != 'removed' LIMIT 1`, string(sp.kind)))("查询内置挂载 %s 失败: %w", sp.kind)
+		rows := mustWrap(s.db.Query(ctx, `SELECT id, root_path, COALESCE(display_name,'') FROM mounts WHERE kind = ? AND state != 'removed' LIMIT 1`, string(sp.kind)))("查询内置挂载 %s 失败: %w", sp.kind)
 		dev, inode, _ := libfs.StatDirIdentity(sp.rootPath)
+		if len(rows.Values) > 0 && sp.kind == model.MountKindSystemInbox && keepLegacyInbox {
+			// 旧「收件箱」仍有内容且迁移未完成：保留原根路径，避免把已有条目指丢。
+			continue
+		}
 		if len(rows.Values) > 0 {
-			if rowStr(rows.Values[0], 1) != sp.rootPath {
-				mustWrap(s.db.Execute(ctx, `UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, state = 'online', updated_at = ? WHERE id = ?`, sp.rootPath, dev, inode, nowMs, rowInt(rows.Values[0], 0)))("更新内置挂载路径失败: %w")
+			mountID, curPath, curName := rowInt(rows.Values[0], 0), rowStr(rows.Values[0], 1), rowStr(rows.Values[0], 2)
+			if curPath != sp.rootPath || curName != sp.displayName {
+				// 只读保护模式下只兼容读取，不回写旧路径与旧显示名。
+				if !s.IsLibraryReadOnly {
+					mustWrap(s.db.Execute(ctx, `UPDATE mounts SET root_path = ?, root_dev = ?, root_inode = ?, display_name = ?, state = 'online', updated_at = ? WHERE id = ?`, sp.rootPath, dev, inode, sp.displayName, nowMs, mountID))("更新内置挂载失败: %w")
+				}
 			}
 			continue
 		}
@@ -1080,7 +1183,7 @@ func (s *LibraryStore) newDBStore() *dbStore {
 	return &dbStore{db: s.db, mounts: mounts}
 }
 
-var hubDataDirEntryNames = []string{libfs.MetaDirName, libfs.InboxDirName, libfs.CollectionsDirName, libfs.ScreenshotsDirName}
+var hubDataDirEntryNames = []string{libfs.MetaDirName, libfs.InboxDirName, libfs.FilesDirName, libfs.CollectionsDirName, libfs.ScreenshotsDirName}
 
 func (s *LibraryStore) MigrateHubDataDir(newRawDir string) (err error) {
 	defer catchErr(&err)

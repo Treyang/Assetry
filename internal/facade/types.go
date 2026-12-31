@@ -22,6 +22,9 @@ type (
 		ItemCount  int    `json:"itemCount"`
 		ViewMode   string `json:"viewMode"`
 		IsSystem   bool   `json:"isSystem"`
+		// Hidden 标记不在资产库「文件夹」列表渲染的内置目录（「全部」的 system_inbox 与 system_screenshots），
+		// 前端靠它把截屏与「全部」从文件夹列表移出，同时保留挂载信息用于截屏隔离判断。
+		Hidden bool `json:"hidden,omitempty"`
 	}
 	TagCountDTO struct {
 		Tag   string `json:"tag"`
@@ -94,6 +97,246 @@ type (
 		Colors      []string `json:"colors,omitempty"`
 		SortBy      string   `json:"sortBy,omitempty"`
 		SearchMode  string   `json:"searchMode,omitempty"`
+		// CreatedAfter / CreatedBefore 是截屏时间范围筛选的上下界（Unix 毫秒，0 表示不限），
+		// 用于「全部截屏 / 今天 / 本周 / 清理档位」；判定基准是条目 created_at。
+		CreatedAfter  int64 `json:"createdAfter,omitempty"`
+		CreatedBefore int64 `json:"createdBefore,omitempty"`
+	}
+	ScreenshotCleanupRuleDTO struct {
+		ID    string `json:"id"`
+		Label string `json:"label"`
+		Value int    `json:"value"`
+		Unit  string `json:"unit"`
+	}
+	CreateTagRequest struct {
+		Name string `json:"name"`
+	}
+	RenameTagRequest struct {
+		OldName string `json:"oldName"`
+		NewName string `json:"newName"`
+	}
+	DeleteTagRequest struct {
+		Name string `json:"name"`
+	}
+	TagMutationResultDTO struct {
+		Tag      string `json:"tag"`
+		Affected int    `json:"affected"`
+	}
+	ScreenshotItemDTO struct {
+		ID        string `json:"id"`
+		UID       string `json:"uid"`
+		Title     string `json:"title"`
+		Ext       string `json:"ext"`
+		SizeBytes int64  `json:"sizeBytes"`
+		CreatedAt string `json:"createdAt"`
+	}
+	ScreenshotCleanupPreviewRequest struct {
+		MonthsAgo int   `json:"monthsAgo"`
+		CutoffMs  int64 `json:"cutoffMs,omitempty"`
+	}
+	ScreenshotCleanupPreviewDTO struct {
+		MonthsAgo  int                 `json:"monthsAgo"`
+		Cutoff     string              `json:"cutoff"`
+		Count      int                 `json:"count"`
+		Skipped    int                 `json:"skipped"`
+		SizeBytes  int64               `json:"sizeBytes"`
+		Items      []ScreenshotItemDTO `json:"items"`
+		CanCleanup bool                `json:"canCleanup"`
+	}
+	ScreenshotCleanupResultDTO struct {
+		Deleted   int    `json:"deleted"`
+		Skipped   int    `json:"skipped"`
+		SizeBytes int64  `json:"sizeBytes"`
+		CanUndo   bool   `json:"canUndo"`
+		Message   string `json:"message"`
+	}
+	MoveScreenshotsRequest struct {
+		ItemIDs []string `json:"itemIds"`
+	}
+	MoveScreenshotsResultDTO struct {
+		Moved   int    `json:"moved"`
+		Message string `json:"message"`
+	}
+	// 031 精确去重：范围仅资产库普通条目，收藏夹与截屏永远不进入。
+	DuplicateItemDTO struct {
+		ID              string `json:"id"`
+		UID             string `json:"uid"`
+		Title           string `json:"title"`
+		Ext             string `json:"ext"`
+		Storage         string `json:"storage"`
+		MountUID        string `json:"mountUid"`
+		MountName       string `json:"mountName"`
+		RelPath         string `json:"relPath"`
+		SizeBytes       int64  `json:"sizeBytes"`
+		CreatedAt       string `json:"createdAt"`
+		InPlace         bool   `json:"inPlace"`
+		Protected       bool   `json:"protected"`
+		ProtectedReason string `json:"protectedReason,omitempty"`
+		TreePinned      bool   `json:"treePinned"`
+		HasRelations    bool   `json:"hasRelations"`
+		TagCount        int    `json:"tagCount"`
+		HasNote         bool   `json:"hasNote"`
+		OCRReady        bool   `json:"ocrReady"`
+		// NeedsInPlaceConfirm 表示移除该项会把用户库内原文件移入系统废纸篓，必须二次确认。
+		NeedsInPlaceConfirm bool   `json:"needsInPlaceConfirm"`
+		ThumbURL            string `json:"thumbUrl,omitempty"`
+		MediaURL            string `json:"mediaUrl,omitempty"`
+	}
+	DuplicateGroupDTO struct {
+		SHA256             string             `json:"sha256"`
+		SizeBytes          int64              `json:"sizeBytes"`
+		Items              []DuplicateItemDTO `json:"items"`
+		RecommendedKeepUID string             `json:"recommendedKeepUid"`
+		KeepLockedUID      string             `json:"keepLockedUid,omitempty"`
+		ProtectedOnly      bool               `json:"protectedOnly"`
+		SafeToBulkMerge    bool               `json:"safeToBulkMerge"`
+		RemovableCount     int                `json:"removableCount"`
+		RemovableBytes     int64              `json:"removableBytes"`
+	}
+	DuplicateScanDTO struct {
+		Groups         []DuplicateGroupDTO `json:"groups"`
+		GroupCount     int                 `json:"groupCount"`
+		RemovableCount int                 `json:"removableCount"`
+		RemovableBytes int64               `json:"removableBytes"`
+		SafeGroupCount int                 `json:"safeGroupCount"`
+		Scanned        int                 `json:"scanned"`
+		Hashed         int                 `json:"hashed"`
+		Skipped        int                 `json:"skipped"`
+		CanScan        bool                `json:"canScan"`
+	}
+	DuplicateBadgeDTO struct {
+		Groups int `json:"groups"`
+	}
+	DuplicateMergePreviewRequest struct {
+		KeepID    string   `json:"keepId"`
+		RemoveIDs []string `json:"removeIds"`
+	}
+	DuplicateMergePreviewDTO struct {
+		KeepID                 string   `json:"keepId"`
+		KeepUID                string   `json:"keepUid"`
+		KeepTitle              string   `json:"keepTitle"`
+		RemoveIDs              []string `json:"removeIds"`
+		RemoveCount            int      `json:"removeCount"`
+		RemoveBytes            int64    `json:"removeBytes"`
+		MergedTags             []string `json:"mergedTags"`
+		AddedTags              []string `json:"addedTags"`
+		MergedNote             string   `json:"mergedNote"`
+		NoteChanged            bool     `json:"noteChanged"`
+		AppendedSources        []string `json:"appendedSources"`
+		Relations              int      `json:"relations"`
+		RequiresInPlaceConfirm bool     `json:"requiresInPlaceConfirm"`
+		CanMerge               bool     `json:"canMerge"`
+		Problem                string   `json:"problem,omitempty"`
+	}
+	DuplicateMergeRequest struct {
+		KeepID         string   `json:"keepId"`
+		RemoveIDs      []string `json:"removeIds"`
+		ConfirmInPlace bool     `json:"confirmInPlace"`
+		NoteOverride   string   `json:"noteOverride"`
+	}
+	DuplicateMergeResultDTO struct {
+		Status     string   `json:"status"`
+		Message    string   `json:"message"`
+		KeepID     string   `json:"keepId"`
+		Removed    int      `json:"removed"`
+		CanUndo    bool     `json:"canUndo"`
+		MergedTags []string `json:"mergedTags"`
+		MergedNote string   `json:"mergedNote"`
+	}
+	BatchMergeDuplicatesResultDTO struct {
+		Groups  int    `json:"groups"`
+		Removed int    `json:"removed"`
+		Bytes   int64  `json:"bytes"`
+		Skipped int    `json:"skipped"`
+		CanUndo bool   `json:"canUndo"`
+		Message string `json:"message"`
+	}
+	DuplicateAINoteRequest struct {
+		KeepID    string   `json:"keepId"`
+		RemoveIDs []string `json:"removeIds"`
+	}
+	DuplicateAINoteDTO struct {
+		Note  string `json:"note"`
+		Model string `json:"model"`
+	}
+	// 032 视觉相似图去重与 3D 建模弱提示（M2）。
+	VisualDuplicateItemDTO struct {
+		ID                  string  `json:"id"`
+		UID                 string  `json:"uid"`
+		Title               string  `json:"title"`
+		Ext                 string  `json:"ext"`
+		Storage             string  `json:"storage"`
+		MountUID            string  `json:"mountUid"`
+		MountName           string  `json:"mountName"`
+		RelPath             string  `json:"relPath"`
+		SizeBytes           int64   `json:"sizeBytes"`
+		CreatedAt           string  `json:"createdAt"`
+		PixelWidth          int     `json:"pixelWidth"`
+		PixelHeight         int     `json:"pixelHeight"`
+		ThumbURL            string  `json:"thumbUrl,omitempty"`
+		MediaURL            string  `json:"mediaUrl,omitempty"`
+		InPlace             bool    `json:"inPlace"`
+		Protected           bool    `json:"protected"`
+		ProtectedReason     string  `json:"protectedReason,omitempty"`
+		TreePinned          bool    `json:"treePinned"`
+		HasRelations        bool    `json:"hasRelations"`
+		TagCount            int     `json:"tagCount"`
+		HasNote             bool    `json:"hasNote"`
+		OCRReady            bool    `json:"ocrReady"`
+		NeedsInPlaceConfirm bool    `json:"needsInPlaceConfirm"`
+		Similarity          float64 `json:"similarity"`
+	}
+	VisualDuplicateGroupDTO struct {
+		Key                string                   `json:"key"`
+		Items              []VisualDuplicateItemDTO `json:"items"`
+		RecommendedKeepUID string                   `json:"recommendedKeepUid"`
+		KeepLockedUID      string                   `json:"keepLockedUid,omitempty"`
+		ProtectedOnly      bool                     `json:"protectedOnly"`
+		MinSimilarity      float64                  `json:"minSimilarity"`
+	}
+	VisualDuplicateScanRequest struct {
+		Threshold float64 `json:"threshold"`
+	}
+	VisualDuplicateScanDTO struct {
+		ImageGroups []VisualDuplicateGroupDTO `json:"imageGroups"`
+		ModelGroups []VisualDuplicateGroupDTO `json:"modelGroups"`
+		Indexed     int                       `json:"indexed"`
+		Total       int                       `json:"total"`
+		Threshold   float64                   `json:"threshold"`
+		Running     bool                      `json:"running"`
+		CanIndex    bool                      `json:"canIndex"`
+	}
+	VisualPairRequest struct {
+		UIDA string `json:"uidA"`
+		UIDB string `json:"uidB"`
+	}
+	VisualPairResultDTO struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+		FromUID string `json:"fromUid,omitempty"`
+		ToUID   string `json:"toUid,omitempty"`
+		Ignored bool   `json:"ignored"`
+	}
+	VisualPairLinkRequest struct {
+		KeepID  string `json:"keepId"`
+		OtherID string `json:"otherId"`
+	}
+	IgnoredDuplicatePairDTO struct {
+		Key     string `json:"key"`
+		AUID    string `json:"aUid"`
+		BUID    string `json:"bUid"`
+		ATitle  string `json:"aTitle"`
+		BTitle  string `json:"bTitle"`
+		AExists bool   `json:"aExists"`
+		BExists bool   `json:"bExists"`
+	}
+	IgnoredDuplicatePairsDTO struct {
+		Pairs []IgnoredDuplicatePairDTO `json:"pairs"`
+		Count int                       `json:"count"`
+	}
+	VisualIndexTriggerDTO struct {
+		Pending int    `json:"pending"`
+		Message string `json:"message"`
 	}
 	SearchResponse struct {
 		Groups        []ItemGroupDTO `json:"groups"`
@@ -365,39 +608,40 @@ type (
 		Message  string `json:"message"`
 	}
 	PreferencesDTO struct {
-		DisplayName           string                    `json:"displayName"`
-		Initials              string                    `json:"initials"`
-		AvatarTone            string                    `json:"avatarTone"`
-		Email                 string                    `json:"email"`
-		Role                  string                    `json:"role"`
-		Bio                   string                    `json:"bio"`
-		ThemePreset           string                    `json:"themePreset"`
-		PrimaryHex            string                    `json:"primaryHex"`
-		SurfaceHex            string                    `json:"surfaceHex"`
-		FontFamily            string                    `json:"fontFamily"`
-		FontSizePx            int                       `json:"fontSizePx"`
-		NotchEnabled          bool                      `json:"notchEnabled"`
-		NotchHoverExpand      bool                      `json:"notchHoverExpand"`
-		NotchHoverDelayMs     int                       `json:"notchHoverDelayMs"`
-		NotchShowRecent       bool                      `json:"notchShowRecent"`
-		NotchShowQuickText    bool                      `json:"notchShowQuickText"`
-		NotchShowOrganize     bool                      `json:"notchShowOrganize"`
-		DefaultDropMountUID   string                    `json:"defaultDropMountUid"`
-		LastWorkspaceDir      string                    `json:"lastWorkspaceDir"`
-		AppVersion            string                    `json:"appVersion"`
-		FontScale             float32                   `json:"fontScale,omitempty"`
-		SmartViews            []SmartViewPresetDTO      `json:"smartViews"`
-		CollectionPlatforms   []CollectionPlatformDTO   `json:"collectionPlatforms,omitempty"`
-		NotchLine             NotchLinePrefsDTO         `json:"notchLine"`
-		AvailableNotchEntries []NotchEntryDescriptorDTO `json:"availableNotchEntries"`
-		Capture               *CapturePrefsDTO          `json:"capture,omitempty"`
-		Hotkeys               *HotkeysPrefsDTO          `json:"hotkeys,omitempty"`
-		ThemeMode             string                    `json:"themeMode,omitempty"`
-		AccentTone            string                    `json:"accentTone,omitempty"`
-		AccentHex             string                    `json:"accentHex,omitempty"`
-		GridView              string                    `json:"gridView,omitempty"`
-		GridDensity           *float64                  `json:"gridDensity,omitempty"`
-		ShowCardTitles        *bool                     `json:"showCardTitles,omitempty"`
+		DisplayName            string                     `json:"displayName"`
+		Initials               string                     `json:"initials"`
+		AvatarTone             string                     `json:"avatarTone"`
+		Email                  string                     `json:"email"`
+		Role                   string                     `json:"role"`
+		Bio                    string                     `json:"bio"`
+		ThemePreset            string                     `json:"themePreset"`
+		PrimaryHex             string                     `json:"primaryHex"`
+		SurfaceHex             string                     `json:"surfaceHex"`
+		FontFamily             string                     `json:"fontFamily"`
+		FontSizePx             int                        `json:"fontSizePx"`
+		NotchEnabled           bool                       `json:"notchEnabled"`
+		NotchHoverExpand       bool                       `json:"notchHoverExpand"`
+		NotchHoverDelayMs      int                        `json:"notchHoverDelayMs"`
+		NotchShowRecent        bool                       `json:"notchShowRecent"`
+		NotchShowQuickText     bool                       `json:"notchShowQuickText"`
+		NotchShowOrganize      bool                       `json:"notchShowOrganize"`
+		DefaultDropMountUID    string                     `json:"defaultDropMountUid"`
+		LastWorkspaceDir       string                     `json:"lastWorkspaceDir"`
+		AppVersion             string                     `json:"appVersion"`
+		FontScale              float32                    `json:"fontScale,omitempty"`
+		SmartViews             []SmartViewPresetDTO       `json:"smartViews"`
+		CollectionPlatforms    []CollectionPlatformDTO    `json:"collectionPlatforms,omitempty"`
+		ScreenshotCleanupRules []ScreenshotCleanupRuleDTO `json:"screenshotCleanupRules"`
+		NotchLine              NotchLinePrefsDTO          `json:"notchLine"`
+		AvailableNotchEntries  []NotchEntryDescriptorDTO  `json:"availableNotchEntries"`
+		Capture                *CapturePrefsDTO           `json:"capture,omitempty"`
+		Hotkeys                *HotkeysPrefsDTO           `json:"hotkeys,omitempty"`
+		ThemeMode              string                     `json:"themeMode,omitempty"`
+		AccentTone             string                     `json:"accentTone,omitempty"`
+		AccentHex              string                     `json:"accentHex,omitempty"`
+		GridView               string                     `json:"gridView,omitempty"`
+		GridDensity            *float64                   `json:"gridDensity,omitempty"`
+		ShowCardTitles         *bool                      `json:"showCardTitles,omitempty"`
 	}
 	CaptureStatusDTO struct {
 		Enabled          bool   `json:"enabled"`

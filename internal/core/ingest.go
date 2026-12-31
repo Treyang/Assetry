@@ -85,7 +85,7 @@ func applyMountIngestTarget(ticket *ingest.IngestTicket, m model.Mount) {
 func (s *LibraryStore) hubInboxIngestMount() (model.Mount, error) {
 	m, ok := s.InboxMount()
 	if !ok || m.State != model.MountStateOnline || !m.Capability.CanWrite() {
-		return model.Mount{}, fmt.Errorf("内置收件箱未就绪、离线或只读保护，无法收容新文件")
+		return model.Mount{}, fmt.Errorf("「全部」目录未就绪、离线或只读保护，无法收容新文件")
 	}
 	return m, nil
 }
@@ -358,7 +358,7 @@ func (s *LibraryStore) BeginExternalMediaTicket(ctx context.Context) (*ingest.In
 	if s.hubMode {
 		inbox, err := s.hubInboxIngestMount()
 		if err != nil {
-			return nil, model.ExternalErrorf(model.ExternalErrorReadOnly, "内置收件箱不可用或只读，无法保存网页媒体")
+			return nil, model.ExternalErrorf(model.ExternalErrorReadOnly, "「全部」目录不可用或只读，无法保存网页媒体")
 		}
 		applyMountIngestTarget(ticket, inbox)
 	}

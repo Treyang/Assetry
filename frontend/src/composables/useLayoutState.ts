@@ -1,7 +1,9 @@
 import { ref } from 'vue'
 import type { GridViewMode, PreferencesDTO } from '../types/ipc.ts'
 
-export interface ToastEntry { id: number; message: string; showUndo?: boolean }
+// action 是细条内的可选快捷动作：目前只有「查看去重」（open-dedup），由 App 渲染对应按钮。
+export type ToastAction = 'open-dedup'
+export interface ToastEntry { id: number; message: string; showUndo?: boolean; action?: ToastAction }
 export interface LayoutStateOptions {
   initialPrefs?: Partial<Pick<PreferencesDTO, 'gridView' | 'gridDensity' | 'showCardTitles'>>
   setTimeoutFn?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
@@ -54,9 +56,9 @@ export function useLayoutState(options: LayoutStateOptions = {}) {
     for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) handle.addEventListener(ev, onUp)
   }
   const dismissToast = (id: number) => { clearTimer(toastTimers.get(id)); toastTimers.delete(id); toastStack.value = toastStack.value.filter((e) => e.id !== id) }
-  const showToast = (message: string, opts?: { showUndo?: boolean; durationMs?: number }) => {
+  const showToast = (message: string, opts?: { showUndo?: boolean; durationMs?: number; action?: ToastAction }) => {
     const id = ++toastSeq
-    toastStack.value = [...toastStack.value.slice(-3), { id, message, showUndo: opts?.showUndo }]
+    toastStack.value = [...toastStack.value.slice(-3), { id, message, showUndo: opts?.showUndo, action: opts?.action }]
     toastTimers.set(id, setTimer(() => dismissToast(id), opts?.durationMs ?? 3600))
     return id
   }

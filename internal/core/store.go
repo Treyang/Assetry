@@ -322,6 +322,7 @@ func (s *LibraryStore) maintainOnWritableOpen() {
 		}
 		return nil
 	})
+	_, _ = s.cleanLegacyScreenshotAutoTagsOnce()
 }
 func (s *LibraryStore) Items() []model.AssetItem {
 	out := make([]model.AssetItem, len(s.baseItems))
@@ -867,7 +868,7 @@ func (s *LibraryStore) reopenHubAfterRecovery(loc libfs.LibraryLocation) bool {
 		return fail(err)
 	}
 	if err := s.withDB(func(ctx context.Context) error {
-		if err := s.ensureSystemMounts(ctx, loc); err != nil {
+		if err := s.ensureSystemMounts(ctx, loc, s.migrateLegacyInboxDir(ctx, loc)); err != nil {
 			return err
 		}
 		return s.reloadMountsFromDB(ctx)

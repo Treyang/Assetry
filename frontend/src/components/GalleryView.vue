@@ -57,8 +57,8 @@ const FontSpecimen = defineComponent({
 const props = withDefaults(defineProps<{
   groups: ItemGroupDTO[]; selectedIds: Set<string>; primarySelectedId: string | null; loading: boolean; connected: boolean
   hasActiveFilters: boolean; isAssetsHome?: boolean; totalLibraryCount?: number; loadingMore?: boolean
-  gridView?: GridViewMode; gridDensity?: number; layoutFrozen?: boolean
-}>(), { gridView: 'justified', gridDensity: 0.5, layoutFrozen: false })
+  gridView?: GridViewMode; gridDensity?: number; layoutFrozen?: boolean; dropToLibrary?: boolean
+}>(), { gridView: 'justified', gridDensity: 0.5, layoutFrozen: false, dropToLibrary: false })
 const emit = defineEmits<{
   'select-item': [itemId: string, ev: MouseEvent | KeyboardEvent]; 'open-item': [itemId: string]
   'context-menu': [payload: { itemId: string; x: number; y: number }]; 'clear-filters': []; 'view-all': []
@@ -225,7 +225,8 @@ function playHoverVideo(e: Event) {
   void video.play().catch(() => { if (video.isConnected) hoverFailedSrc.value = video.src })
 }
 const onHoverVideoError = (i: CardLayout) => { hoverFailedSrc.value = i.item.hoverVideoUrl }
-const { onDragPointerDown } = useItemDragOut({ allowInternalDrop: true })
+// 截屏视图里才允许把卡片拖到独立栏「资产库」图标上移入「全部」。
+const { onDragPointerDown } = useItemDragOut({ allowInternalDrop: true, allowLibraryDrop: () => props.dropToLibrary })
 const onCardPointerDown = (e: PointerEvent, item: CardLayout) => { onDragPointerDown(e, { itemId: item.id, selectedIds: props.selectedIds, width: item.width, height: mediaHeight(item) }) }
 defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount: () => visible.value.length, getTopAnchor, restoreAnchor, resetScroll })
 </script>
