@@ -241,23 +241,36 @@ onBeforeUnmount(() => {
               <span class="unorg-count">{{ unorganizedCountLabel }}</span>
             </div>
             <div v-if="unorganizedSlots.length" ref="unorgStripRef" class="unorg-strip" aria-hidden="true">
-              <svg class="unorg-cord" viewBox="0 0 220 20" preserveAspectRatio="none"><path d="M0 4.5 Q110 11.5 220 4.5" /></svg>
+              <svg class="unorg-cord" viewBox="0 0 220 20" preserveAspectRatio="none">
+                <defs>
+                  <linearGradient id="unorg-cord-silver" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0%" stop-color="#c3c8d1" />
+                    <stop offset="28%" stop-color="#dde1e8" />
+                    <stop offset="50%" stop-color="#eef1f6" />
+                    <stop offset="72%" stop-color="#d5dae2" />
+                    <stop offset="100%" stop-color="#bcc2cc" />
+                  </linearGradient>
+                </defs>
+                <path class="cord-shadow" d="M0 5.1 Q110 12.1 220 5.1" />
+                <path class="cord-base" d="M0 4.5 Q110 11.5 220 4.5" stroke="url(#unorg-cord-silver)" />
+                <path class="cord-sheen" d="M0 4.05 Q110 11.05 220 4.05" />
+              </svg>
               <span v-for="(slot, idx) in unorganizedSlots" :key="slot.key" class="unorg-hang" :style="thumbStyle(slot)">
                 <svg class="unorg-clip" viewBox="0 0 18 28" aria-hidden="true">
                   <defs>
                     <linearGradient :id="`wood-front-${idx}`" x1="0" y1="0" x2="1" y2="0">
-                      <stop offset="0%" stop-color="#e4b274" />
-                      <stop offset="46%" stop-color="#c48544" />
-                      <stop offset="82%" stop-color="#a2632e" />
-                      <stop offset="100%" stop-color="#7f491e" />
+                      <stop offset="0%" stop-color="#ddb689" />
+                      <stop offset="48%" stop-color="#cea476" />
+                      <stop offset="84%" stop-color="#b88c5c" />
+                      <stop offset="100%" stop-color="#9b7247" />
                     </linearGradient>
                     <linearGradient :id="`wood-top-${idx}`" x1="0" y1="0" x2="1" y2="1">
-                      <stop offset="0%" stop-color="#f0c993" />
-                      <stop offset="100%" stop-color="#bd7c3e" />
+                      <stop offset="0%" stop-color="#e3c198" />
+                      <stop offset="100%" stop-color="#cea476" />
                     </linearGradient>
                     <linearGradient :id="`wood-back-${idx}`" x1="0" y1="0" x2="1" y2="1">
-                      <stop offset="0%" stop-color="#9e6230" />
-                      <stop offset="100%" stop-color="#613615" />
+                      <stop offset="0%" stop-color="#b38859" />
+                      <stop offset="100%" stop-color="#89623a" />
                     </linearGradient>
                     <linearGradient :id="`brass-coil-${idx}`" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stop-color="#fae4a2" />
@@ -266,25 +279,25 @@ onBeforeUnmount(() => {
                       <stop offset="100%" stop-color="#8c6327" />
                     </linearGradient>
                   </defs>
-                  <!-- 后片深木棕颌面：拉开前后层次与真实厚度 -->
+                  <!-- 后片深木色颌面：拉开前后层次与真实厚度 -->
                   <path d="M4.2 2.4 L7.6 1.2 L9.0 10.6 L8.4 15.8 L9.4 24.4 L6.4 25.4 L4.6 15.8 L5.0 10.6 Z" :fill="`url(#wood-back-${idx})`" />
                   <!-- 弹簧下方内凹暗影，突出金属圈与木夹的立体咬合 -->
-                  <ellipse cx="8.6" cy="14.2" rx="4.2" ry="1.8" fill="#3a1e09" opacity="0.52" />
-                  <!-- 前片棕黄色原木夹身：顶沿斜切、中段收腰、下端紧夹相片 -->
-                  <path d="M6.8 1.5 L12.9 2.3 L12.2 11.2 L12.8 15.9 L12.3 25.4 L7.6 26.2 L6.7 16.0 L7.3 11.2 Z" :fill="`url(#wood-front-${idx})`" stroke="#693b18" stroke-width="0.65" stroke-linejoin="round" />
+                  <ellipse cx="8.6" cy="14.2" rx="4.2" ry="1.8" fill="#5c3f21" opacity="0.46" />
+                  <!-- 前片参考木色夹身（基准 #cea476）：顶沿斜切、中段收腰、下端紧夹相片 -->
+                  <path d="M6.8 1.5 L12.9 2.3 L12.2 11.2 L12.8 15.9 L12.3 25.4 L7.6 26.2 L6.7 16.0 L7.3 11.2 Z" :fill="`url(#wood-front-${idx})`" stroke="#8a633b" stroke-width="0.6" stroke-linejoin="round" />
                   <!-- 顶沿受光斜切面 -->
                   <path d="M6.8 1.5 L12.9 2.3 L12.1 4.2 L7.2 3.5 Z" :fill="`url(#wood-top-${idx})`" opacity="0.92" />
-                  <!-- 右侧厚木暗棱与细密木纹 -->
-                  <path d="M11.5 2.2 L12.9 2.3 L12.2 11.2 L12.8 15.9 L12.3 25.4 L10.7 25.7 L11.1 15.9 L10.8 11.2 Z" fill="#6b3d19" opacity="0.48" />
-                  <path d="M8.3 4.0 L8.1 10.5 M9.6 4.4 L9.4 10.4 M8.8 17.0 L8.6 24.4 M10.0 17.2 L9.8 24.2" stroke="#75421b" stroke-width="0.5" opacity="0.42" stroke-linecap="round" />
+                  <!-- 右侧暗棱与细密木纹 -->
+                  <path d="M11.5 2.2 L12.9 2.3 L12.2 11.2 L12.8 15.9 L12.3 25.4 L10.7 25.7 L11.1 15.9 L10.8 11.2 Z" fill="#89623a" opacity="0.38" />
+                  <path d="M8.3 4.0 L8.1 10.5 M9.6 4.4 L9.4 10.4 M8.8 17.0 L8.6 24.4 M10.0 17.2 L9.8 24.2" stroke="#8f673e" stroke-width="0.5" opacity="0.36" stroke-linecap="round" />
                   <!-- 左侧高光木棱 -->
-                  <path d="M7.5 3.6 L7.8 10.8 M7.3 16.4 L8.1 25.2" stroke="#f5d5a4" stroke-width="0.55" opacity="0.52" stroke-linecap="round" />
+                  <path d="M7.5 3.6 L7.8 10.8 M7.3 16.4 L8.1 25.2" stroke="#eed1ad" stroke-width="0.55" opacity="0.52" stroke-linecap="round" />
                   <!-- 中段斜槽与黄铜双圈螺旋弹簧 -->
-                  <path d="M7.4 15.3 L12.1 13.7" stroke="#3c200b" stroke-width="1.05" stroke-linecap="round" opacity="0.82" />
+                  <path d="M7.4 15.3 L12.1 13.7" stroke="#5c3f21" stroke-width="0.95" stroke-linecap="round" opacity="0.72" />
                   <ellipse cx="8.0" cy="12.0" rx="4.0" ry="1.85" fill="none" :stroke="`url(#brass-coil-${idx})`" stroke-width="1.5" />
                   <ellipse cx="8.1" cy="13.5" rx="4.0" ry="1.7" fill="none" :stroke="`url(#brass-coil-${idx})`" stroke-width="1.35" />
                   <!-- 向上抱住前片木身的黄铜压臂高光与背影 -->
-                  <path d="M9.6 11.6 C9.7 8.8 9.5 7.1 9.0 5.4" fill="none" stroke="#4f3312" stroke-width="1.6" stroke-linecap="round" opacity="0.55" transform="translate(0.5, 0.5)" />
+                  <path d="M9.6 11.6 C9.7 8.8 9.5 7.1 9.0 5.4" fill="none" stroke="#5c3f21" stroke-width="1.55" stroke-linecap="round" opacity="0.45" transform="translate(0.5, 0.5)" />
                   <path d="M9.6 11.6 C9.7 8.8 9.5 7.1 9.0 5.4" fill="none" stroke="#f8df9c" stroke-width="1.25" stroke-linecap="round" />
                 </svg>
                 <img :src="slot.src" alt="" class="unorg-thumb" draggable="false" decoding="async" />
@@ -487,7 +500,9 @@ onBeforeUnmount(() => {
 .dedup-count { min-width: 18px; height: 16px; padding: 0 5px; border-radius: var(--ds-radius-full); display: inline-flex; align-items: center; justify-content: center; background: var(--ds-accent-tint); color: var(--ds-accent-foreground); font-variant-numeric: tabular-nums; }
 .unorg-strip { position: relative; margin: 0 calc(var(--ds-space-sm) * -1) -2px; height: 50px; overflow: visible; }
 .unorg-cord { position: absolute; left: 0; right: 0; top: 2px; width: 100%; height: 20px; pointer-events: none; z-index: 1; }
-.unorg-cord path { fill: none; stroke: color-mix(in srgb, #a89279 34%, var(--ds-border-strong)); stroke-width: 0.75; vector-effect: non-scaling-stroke; stroke-linecap: round; }
+.unorg-cord .cord-shadow { fill: none; stroke: rgb(110 118 130 / 0.22); stroke-width: 1.5; vector-effect: non-scaling-stroke; stroke-linecap: round; }
+.unorg-cord .cord-base { fill: none; stroke-width: 1.7; vector-effect: non-scaling-stroke; stroke-linecap: round; }
+.unorg-cord .cord-sheen { fill: none; stroke: rgb(255 255 255 / 0.72); stroke-width: 0.65; vector-effect: non-scaling-stroke; stroke-linecap: round; }
 .unorg-hang { position: absolute; top: 6px; left: 50%; margin-left: -19px; padding-top: 4px; transform-origin: center 1px; transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); animation: unorg-sway var(--sway-dur, 6.5s) ease-in-out var(--sway-delay, 0s) infinite; will-change: transform; }
 /* 立体棕黄色双片木夹：厚木明暗层次 + 内凹暗影 + 黄铜螺旋弹簧与抱臂 */
 .unorg-clip { position: absolute; top: -1.5px; left: 50%; z-index: 3; width: 7px; height: 11px; margin-left: -3.5px; pointer-events: none; overflow: visible; filter: drop-shadow(0 1.2px 1.6px rgb(48 26 8 / 0.36)); }
