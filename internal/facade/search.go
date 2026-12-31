@@ -64,7 +64,7 @@ func getOrPutSearchCache[K comparable](s *Service, st *core.LibraryStore, rev in
 }
 func (s *Service) getOrComputeSearchEntry(st *core.LibraryStore, rev int64, req SearchRequest) (*searchCacheEntry, error) {
 	if len(req.Exts) == 0 && len(req.Tags) == 0 && len(req.Colors) == 0 {
-		return getOrPutSearchCache(s, st, rev, req, &s.searchFastCache, &s.searchFastKeys, searchFastKey{req.Scope, req.MountUID, req.RelPath, req.Platform, req.Query, req.KindGroup, req.SortBy, max(0, req.CreatedAfter), req.ScopePinned, req.AssetsOnly})
+		return getOrPutSearchCache(s, st, rev, req, &s.searchFastCache, &s.searchFastKeys, searchFastKey{req.Scope, req.MountUID, req.RelPath, req.Platform, req.Query, req.KindGroup, req.SortBy, max(0, req.CreatedAfter), max(0, req.CreatedBefore), req.ScopePinned, req.AssetsOnly})
 	}
 	return getOrPutSearchCache(s, st, rev, req, &s.searchCache, &s.searchCacheKeys, searchReqCacheKey(req))
 }
@@ -133,12 +133,15 @@ func filterBaseItems(st *core.LibraryStore, q model.ItemQuery, req SearchRequest
 	excludeColl := q.Filter.Kind != model.FilterCollections && q.Space != model.ItemSpaceCollection
 	relPrefix := strings.Trim(strings.TrimSpace(req.RelPath), "/")
 	filterRel := relPrefix != "" && (strings.TrimSpace(req.Query) == "" || req.ScopePinned)
-	// 截屏时间范围筛选（「全部截屏 / 今天 / 本周」）按条目 created_at 下界过滤。
-	createdAfter := max(0, req.CreatedAfter)
+	// 截屏时间范围筛选（「全部截屏 / 今天 / 本周 / 过期清理档位」）按条目 created_at 上下界过滤。
+	createdAfter, createdBefore := max(0, req.CreatedAfter), max(0, req.CreatedBefore)
 
 	slashPrefix := relPrefix + "/"
 	return filterItems(items, func(it *model.AssetItem) bool {
 		if createdAfter > 0 && it.CreatedAt.UnixMilli() < createdAfter {
+			return false
+		}
+		if createdBefore > 0 && it.CreatedAt.UnixMilli() >= createdBefore {
 			return false
 		}
 		if st.IsScreenshotItem(*it) && (q.Filter.Kind != model.FilterByMount || q.Filter.MountUID != it.MountUID) {
@@ -237,7 +240,7 @@ func toTagCountDTOs(tags []model.TagCount) []TagCountDTO {
 	return mapSlice(tags, func(t model.TagCount) TagCountDTO { return TagCountDTO{Tag: t.Tag, Count: t.Count} })
 }
 func searchReqCacheKey(req SearchRequest) string {
-	return strings.Join([]string{req.Scope, req.MountUID, req.RelPath, req.Platform, req.Query, req.KindGroup, req.SortBy, strconv.FormatInt(max(0, req.CreatedAfter), 10), pick(req.ScopePinned, "1", ""), pick(req.AssetsOnly, "1", ""), strings.Join(req.Exts, ","), strings.Join(req.Tags, ","), strings.Join(req.Colors, ",")}, "\x00")
+	return strings.Join([]string{req.Scope, req.MountUID, req.RelPath, req.Platform, req.Query, req.KindGroup, req.SortBy, strconv.FormatInt(max(0, req.CreatedAfter), 10), strconv.FormatInt(max(0, req.CreatedBefore), 10), pick(req.ScopePinned, "1", ""), pick(req.AssetsOnly, "1", ""), strings.Join(req.Exts, ","), strings.Join(req.Tags, ","), strings.Join(req.Colors, ",")}, "\x00")
 }
 func buildItemQuery(req SearchRequest) (model.ItemQuery, error) {
 	query, scope := strings.TrimSpace(req.Query), cmp.Or(strings.ToLower(strings.TrimSpace(req.Scope)), "all")

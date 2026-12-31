@@ -97,9 +97,30 @@ type (
 		Colors      []string `json:"colors,omitempty"`
 		SortBy      string   `json:"sortBy,omitempty"`
 		SearchMode  string   `json:"searchMode,omitempty"`
-		// CreatedAfter 是截屏时间范围筛选的下界（Unix 毫秒，0 表示不限），
-		// 用于「全部截屏 / 今天 / 本周」三档；判定基准是条目 created_at。
-		CreatedAfter int64 `json:"createdAfter,omitempty"`
+		// CreatedAfter / CreatedBefore 是截屏时间范围筛选的上下界（Unix 毫秒，0 表示不限），
+		// 用于「全部截屏 / 今天 / 本周 / 清理档位」；判定基准是条目 created_at。
+		CreatedAfter  int64 `json:"createdAfter,omitempty"`
+		CreatedBefore int64 `json:"createdBefore,omitempty"`
+	}
+	ScreenshotCleanupRuleDTO struct {
+		ID    string `json:"id"`
+		Label string `json:"label"`
+		Value int    `json:"value"`
+		Unit  string `json:"unit"`
+	}
+	CreateTagRequest struct {
+		Name string `json:"name"`
+	}
+	RenameTagRequest struct {
+		OldName string `json:"oldName"`
+		NewName string `json:"newName"`
+	}
+	DeleteTagRequest struct {
+		Name string `json:"name"`
+	}
+	TagMutationResultDTO struct {
+		Tag      string `json:"tag"`
+		Affected int    `json:"affected"`
 	}
 	ScreenshotItemDTO struct {
 		ID        string `json:"id"`
@@ -110,7 +131,8 @@ type (
 		CreatedAt string `json:"createdAt"`
 	}
 	ScreenshotCleanupPreviewRequest struct {
-		MonthsAgo int `json:"monthsAgo"`
+		MonthsAgo int   `json:"monthsAgo"`
+		CutoffMs  int64 `json:"cutoffMs,omitempty"`
 	}
 	ScreenshotCleanupPreviewDTO struct {
 		MonthsAgo  int                 `json:"monthsAgo"`
@@ -156,7 +178,9 @@ type (
 		HasNote         bool   `json:"hasNote"`
 		OCRReady        bool   `json:"ocrReady"`
 		// NeedsInPlaceConfirm 表示移除该项会把用户库内原文件移入系统废纸篓，必须二次确认。
-		NeedsInPlaceConfirm bool `json:"needsInPlaceConfirm"`
+		NeedsInPlaceConfirm bool   `json:"needsInPlaceConfirm"`
+		ThumbURL            string `json:"thumbUrl,omitempty"`
+		MediaURL            string `json:"mediaUrl,omitempty"`
 	}
 	DuplicateGroupDTO struct {
 		SHA256             string             `json:"sha256"`
@@ -584,39 +608,40 @@ type (
 		Message  string `json:"message"`
 	}
 	PreferencesDTO struct {
-		DisplayName           string                    `json:"displayName"`
-		Initials              string                    `json:"initials"`
-		AvatarTone            string                    `json:"avatarTone"`
-		Email                 string                    `json:"email"`
-		Role                  string                    `json:"role"`
-		Bio                   string                    `json:"bio"`
-		ThemePreset           string                    `json:"themePreset"`
-		PrimaryHex            string                    `json:"primaryHex"`
-		SurfaceHex            string                    `json:"surfaceHex"`
-		FontFamily            string                    `json:"fontFamily"`
-		FontSizePx            int                       `json:"fontSizePx"`
-		NotchEnabled          bool                      `json:"notchEnabled"`
-		NotchHoverExpand      bool                      `json:"notchHoverExpand"`
-		NotchHoverDelayMs     int                       `json:"notchHoverDelayMs"`
-		NotchShowRecent       bool                      `json:"notchShowRecent"`
-		NotchShowQuickText    bool                      `json:"notchShowQuickText"`
-		NotchShowOrganize     bool                      `json:"notchShowOrganize"`
-		DefaultDropMountUID   string                    `json:"defaultDropMountUid"`
-		LastWorkspaceDir      string                    `json:"lastWorkspaceDir"`
-		AppVersion            string                    `json:"appVersion"`
-		FontScale             float32                   `json:"fontScale,omitempty"`
-		SmartViews            []SmartViewPresetDTO      `json:"smartViews"`
-		CollectionPlatforms   []CollectionPlatformDTO   `json:"collectionPlatforms,omitempty"`
-		NotchLine             NotchLinePrefsDTO         `json:"notchLine"`
-		AvailableNotchEntries []NotchEntryDescriptorDTO `json:"availableNotchEntries"`
-		Capture               *CapturePrefsDTO          `json:"capture,omitempty"`
-		Hotkeys               *HotkeysPrefsDTO          `json:"hotkeys,omitempty"`
-		ThemeMode             string                    `json:"themeMode,omitempty"`
-		AccentTone            string                    `json:"accentTone,omitempty"`
-		AccentHex             string                    `json:"accentHex,omitempty"`
-		GridView              string                    `json:"gridView,omitempty"`
-		GridDensity           *float64                  `json:"gridDensity,omitempty"`
-		ShowCardTitles        *bool                     `json:"showCardTitles,omitempty"`
+		DisplayName            string                     `json:"displayName"`
+		Initials               string                     `json:"initials"`
+		AvatarTone             string                     `json:"avatarTone"`
+		Email                  string                     `json:"email"`
+		Role                   string                     `json:"role"`
+		Bio                    string                     `json:"bio"`
+		ThemePreset            string                     `json:"themePreset"`
+		PrimaryHex             string                     `json:"primaryHex"`
+		SurfaceHex             string                     `json:"surfaceHex"`
+		FontFamily             string                     `json:"fontFamily"`
+		FontSizePx             int                        `json:"fontSizePx"`
+		NotchEnabled           bool                       `json:"notchEnabled"`
+		NotchHoverExpand       bool                       `json:"notchHoverExpand"`
+		NotchHoverDelayMs      int                        `json:"notchHoverDelayMs"`
+		NotchShowRecent        bool                       `json:"notchShowRecent"`
+		NotchShowQuickText     bool                       `json:"notchShowQuickText"`
+		NotchShowOrganize      bool                       `json:"notchShowOrganize"`
+		DefaultDropMountUID    string                     `json:"defaultDropMountUid"`
+		LastWorkspaceDir       string                     `json:"lastWorkspaceDir"`
+		AppVersion             string                     `json:"appVersion"`
+		FontScale              float32                    `json:"fontScale,omitempty"`
+		SmartViews             []SmartViewPresetDTO       `json:"smartViews"`
+		CollectionPlatforms    []CollectionPlatformDTO    `json:"collectionPlatforms,omitempty"`
+		ScreenshotCleanupRules []ScreenshotCleanupRuleDTO `json:"screenshotCleanupRules"`
+		NotchLine              NotchLinePrefsDTO          `json:"notchLine"`
+		AvailableNotchEntries  []NotchEntryDescriptorDTO  `json:"availableNotchEntries"`
+		Capture                *CapturePrefsDTO           `json:"capture,omitempty"`
+		Hotkeys                *HotkeysPrefsDTO           `json:"hotkeys,omitempty"`
+		ThemeMode              string                     `json:"themeMode,omitempty"`
+		AccentTone             string                     `json:"accentTone,omitempty"`
+		AccentHex              string                     `json:"accentHex,omitempty"`
+		GridView               string                     `json:"gridView,omitempty"`
+		GridDensity            *float64                   `json:"gridDensity,omitempty"`
+		ShowCardTitles         *bool                      `json:"showCardTitles,omitempty"`
 	}
 	CaptureStatusDTO struct {
 		Enabled          bool   `json:"enabled"`

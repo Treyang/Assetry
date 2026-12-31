@@ -440,14 +440,16 @@ test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项
   const noPages = await renderToString(vue.createSSRApp(PrimaryRail, {activeSection:'library', pages:[], loading:false, hasNoticeDot:false}))
   assert.doesNotMatch(noPages, /aria-label="扩展"/)
 
-  const shotsHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'screenshots', activeScope: 'mount', activeMountUid: 'm-2', screenshotRange: 'today' }))
+  const shotsHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'screenshots', activeScope: 'mount', activeMountUid: 'm-2', screenshotRange: 'today', cleanupRules: [{ id: 'preset-3m', label: '3 个月前', value: 3, unit: 'month' }], selectedCleanupRuleId: 'preset-3m' }))
   assert.match(shotsHtml, /class="panel-title"[^>]*>截屏<\/span>/)
   assert.match(shotsHtml, /全部截屏/)
   assert.match(shotsHtml, /aria-label="截屏时间范围"/)
   assert.ok(shotsHtml.includes('aria-pressed="true"') && shotsHtml.includes('>今天<'), '「今天」档位应处于选中态')
-  assert.match(shotsHtml, /清理过期截屏/)
-  const shotsReadOnlyHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'screenshots', libraryReadOnly: true }))
-  assert.ok(!shotsReadOnlyHtml.includes('清理过期截屏'), '只读库不渲染破坏性清理入口')
+  assert.match(shotsHtml, /aria-label="清理"/)
+  assert.match(shotsHtml, /3 个月前/)
+  assert.match(shotsHtml, /is-checked rule-dot-btn|rule-dot-btn is-checked/)
+  const shotsReadOnlyHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'screenshots', libraryReadOnly: true, cleanupRules: [{ id: 'preset-3m', label: '3 个月前', value: 3, unit: 'month' }] }))
+  assert.ok(!shotsReadOnlyHtml.includes('aria-label="清理"'), '只读库不渲染破坏性清理入口')
 
   const collectionsHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'collections', activeScope: 'collections' }))
   assert.match(collectionsHtml, /class="panel-title"[^>]*>收藏夹<\/span>/)
@@ -474,14 +476,12 @@ test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项
   assert.ok(!railHtml.includes('⌘,'))
 })
 
-test('ScreenshotCleanupModal：阈值三档、关闭叉号与只读保护正确渲染', async () => {
+test('ScreenshotCleanupModal：简洁标题、关闭叉号与废纸篓确认', async () => {
   const Modal = await loadSSRComponent('components/ScreenshotCleanupModal.vue')
-  const html = await renderToString(vue.createSSRApp(Modal, { open: true, libraryReadOnly: false }))
+  const html = await renderToString(vue.createSSRApp(Modal, { open: true, libraryReadOnly: false, rule: { id: 'preset-6m', label: '6 个月前', value: 6, unit: 'month' } }))
   assert.match(html, /aria-labelledby="screenshot-cleanup-title"/)
-  assert.match(html, />清理过期截屏</)
-  for (const label of ['3 个月前', '6 个月前', '12 个月前']) assert.ok(html.includes(label), `缺少阈值 ${label}`)
+  assert.match(html, />清理 · 6 个月前</)
   assert.match(html, /aria-label="关闭" data-tooltip="关闭"/, '独立模态保留 × 关闭按钮')
-  assert.match(html, /aria-pressed="true"[^>]*>6 个月前<|aria-pressed="true"[^>]*>6 个月前/, '默认阈值应为 6 个月前')
   assert.match(html, /移入系统废纸篓/)
   assert.ok(!html.includes('aria-label="关闭" data-tooltip="关闭" style'), '关闭按钮不得额外改样式')
 })
@@ -575,13 +575,13 @@ test('快照展示使用版号零，快速切换丢弃旧响应，失败清空�
   })
 })
 
-test('DedupModal：独立模态真 SSR 渲染标题、关闭叉与空态', async () => {
+test('DedupView：主内容页真 SSR 渲染页签与空态', async () => {
   await renderWithMinimalDom(async () => {
-    const DedupModal = await loadSSRComponent('components/DedupModal.vue')
-    const html = await renderToString(vue.createSSRApp(DedupModal, { open: false, libraryReadOnly: false }))
-    assert.match(html, /<dialog[^>]*class="assetry-dialog dedup-modal"/)
-    assert.match(html, /<h1 id="dedup-title"[^>]*>去重<\/h1>/)
-    assert.ok(html.includes('aria-label="关闭" data-tooltip="关闭"'), '独立模态保留 × 关闭按钮')
-    assert.match(html, /没有发现字节完全相同的重复文件/)
+    const DedupView = await loadSSRComponent('components/DedupView.vue')
+    const html = await renderToString(vue.createSSRApp(DedupView, { libraryReadOnly: false }))
+    assert.match(html, /<section[^>]*class="dedup-page/)
+    assert.match(html, /精确重复/)
+    assert.match(html, /视觉相似/)
+    assert.match(html, /无精确重复/)
   })
 })

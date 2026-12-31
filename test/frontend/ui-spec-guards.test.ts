@@ -264,3 +264,13 @@ test('规则文档：AGENTS.md 项目规范部分保持精简，无补丁式历�
   for (const b of bullets) assert.ok(b.length <= 260, '界面规范每条应保持精简（不超过 260 字）：' + b.slice(0, 20))
   assert.ok(project.includes('更新一律覆盖重写为当前原则与边界'), '工程守则应写明规则覆盖更新原则')
 })
+
+test('侧栏去重、标签管理与截屏清理档位守卫（禁止解释性 tooltip 与画蛇添足文案）', () => {
+  const sidebar = read('components/SidebarNav.vue')
+  assert.ok(!sidebar.includes('按字节精确比对重复文件'), '去重入口禁止保留画蛇添足的解释性 tooltip')
+  assert.ok(!sidebar.includes('head-clear-btn') && !sidebar.includes('>清空<'), '标签区不应保留「清空」按钮')
+  assert.ok(sidebar.includes('aria-label="新建标签"') && sidebar.includes("emit('open-create-tag')"), '标签区需保留 + 新建标签入口')
+  assert.ok(sidebar.includes("emit('rename-tag'") && sidebar.includes("emit('delete-tag'"), '标签行竖三点菜单需支持重命名与删除')
+  assert.ok(!sidebar.includes('清理过期截屏'), '截屏抽屉清理标题须精简为「清理」')
+  assert.ok(sidebar.includes('aria-label="清理"') && sidebar.includes('rule-dot-btn'), '截屏清理区须使用「清理」标题、左圆点选中与 +/三点菜单')
+})

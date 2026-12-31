@@ -4,13 +4,20 @@ import (
 	"assetry/internal/core"
 	"context"
 	"fmt"
+	"time"
 )
 
 // PreviewExpiredScreenshots 返回指定阈值下待清理的过期截屏预览（张数、逻辑大小与逐项列表），
 // 已打过标签、写了备注、在资产树精选在用或有血缘引用的截屏只计入 Skipped。
 func (s *Service) PreviewExpiredScreenshots(ctx context.Context, req ScreenshotCleanupPreviewRequest) (ScreenshotCleanupPreviewDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (ScreenshotCleanupPreviewDTO, error) {
-		plan, err := st.PreviewExpiredScreenshots(req.MonthsAgo)
+		var plan core.ScreenshotCleanupPlan
+		var err error
+		if req.CutoffMs > 0 {
+			plan, err = st.PreviewExpiredScreenshotsBefore(time.UnixMilli(req.CutoffMs), req.MonthsAgo)
+		} else {
+			plan, err = st.PreviewExpiredScreenshots(req.MonthsAgo)
+		}
 		if err != nil {
 			return ScreenshotCleanupPreviewDTO{}, err
 		}
@@ -28,7 +35,13 @@ func (s *Service) PreviewExpiredScreenshots(ctx context.Context, req ScreenshotC
 // CleanupExpiredScreenshots 把预览里的过期截屏经既有废纸篓路径移入系统废纸篓，支持 Cmd+Z 单步撤回。
 func (s *Service) CleanupExpiredScreenshots(ctx context.Context, req ScreenshotCleanupPreviewRequest) (ScreenshotCleanupResultDTO, error) {
 	return mutateStoreVal(s, ctx, "screenshot:cleanup", func(st *core.LibraryStore) (ScreenshotCleanupResultDTO, error) {
-		result, err := st.CleanupExpiredScreenshots(req.MonthsAgo)
+		var result core.ScreenshotCleanupResult
+		var err error
+		if req.CutoffMs > 0 {
+			result, err = st.CleanupExpiredScreenshotsBefore(time.UnixMilli(req.CutoffMs), req.MonthsAgo)
+		} else {
+			result, err = st.CleanupExpiredScreenshots(req.MonthsAgo)
+		}
 		if err != nil {
 			return ScreenshotCleanupResultDTO{}, err
 		}

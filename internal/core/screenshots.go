@@ -55,11 +55,17 @@ func (s *LibraryStore) PreviewExpiredScreenshots(months int) (plan ScreenshotCle
 	defer catchErr(&err)
 	guardf(!validScreenshotCutoff(months), "不支持的清理阈值: %d（只允许 3 / 6 / 12 个月前）", months)
 	guardf(s.db == nil, "数据库未打开，无法统计过期截屏")
+	cutoff := s.nowFn().AddDate(0, -months, 0)
+	return s.PreviewExpiredScreenshotsBefore(cutoff, months)
+}
+
+// PreviewExpiredScreenshotsBefore 按任意 cutoff 时间点预览过期截屏，跳过已标记或被引用的截屏。
+func (s *LibraryStore) PreviewExpiredScreenshotsBefore(cutoff time.Time, monthsHint int) (plan ScreenshotCleanupPlan, err error) {
+	defer catchErr(&err)
+	guardf(s.db == nil, "数据库未打开，无法统计过期截屏")
 	mount, ok := s.ScreenshotsMount()
 	guardf(!ok || mount.State == model.MountStateRemoved, "找不到截屏目录，无法统计过期截屏")
-	now := s.nowFn()
-	cutoff := now.AddDate(0, -months, 0)
-	plan = ScreenshotCleanupPlan{MonthsAgo: months, Cutoff: cutoff, Items: make([]model.AssetItem, 0, 16)}
+	plan = ScreenshotCleanupPlan{MonthsAgo: monthsHint, Cutoff: cutoff, Items: make([]model.AssetItem, 0, 16)}
 	treePlaced, err := s.activeTreePlacedUIDs()
 	check(err)
 	related, err := s.relationLinkedUIDs()
@@ -85,11 +91,18 @@ func (s *LibraryStore) PreviewExpiredScreenshots(months int) (plan ScreenshotCle
 // 保留单步撤回（Cmd+Z 复用 DeleteItemGroups 的 undo 栈）。
 func (s *LibraryStore) CleanupExpiredScreenshots(months int) (result ScreenshotCleanupResult, err error) {
 	defer catchErr(&err)
+	guardf(!validScreenshotCutoff(months), "不支持的清理阈值: %d（只允许 3 / 6 / 12 个月前）", months)
+	return s.CleanupExpiredScreenshotsBefore(s.nowFn().AddDate(0, -months, 0), months)
+}
+
+// CleanupExpiredScreenshotsBefore 按任意 cutoff 时间点把过期截屏移入系统废纸篓，可 Cmd+Z 撤回。
+func (s *LibraryStore) CleanupExpiredScreenshotsBefore(cutoff time.Time, monthsHint int) (result ScreenshotCleanupResult, err error) {
+	defer catchErr(&err)
 	check(s.requireDBWritable("清理过期截屏"))
 	mount, ok := s.ScreenshotsMount()
 	guardf(!ok, "找不到截屏目录，无法清理过期截屏")
 	guardf(mount.State != model.MountStateOnline || !mount.Capability.CanTrash(), "截屏目录当前离线或只读保护，无法清理过期截屏")
-	plan, err := s.PreviewExpiredScreenshots(months)
+	plan, err := s.PreviewExpiredScreenshotsBefore(cutoff, monthsHint)
 	check(err)
 	result.Skipped = plan.Skipped
 	if len(plan.Items) == 0 {

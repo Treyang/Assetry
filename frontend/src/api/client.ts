@@ -106,8 +106,11 @@ export const assetryClient = {
   readAssetVersionContent: rpc<[T.ReadAssetVersionReq], T.AssetVersionContentDTO>('ReadAssetVersionContent', '读取版本内容'),
   moveToMount: rpc<[T.MoveToMountReq], T.BatchMutationResp>('MoveToMount', '移动到文件夹'),
   deleteItems: rpc<[T.DeleteItemsReq], T.DeleteItemsResp>('DeleteItems', '移入废纸篓'),
-  previewExpiredScreenshots: (monthsAgo: number) => callDesktop<T.ScreenshotCleanupPreviewDTO>('PreviewExpiredScreenshots', '统计过期截屏', { monthsAgo }),
-  cleanupExpiredScreenshots: (monthsAgo: number) => callDesktop<T.ScreenshotCleanupResultDTO>('CleanupExpiredScreenshots', '清理过期截屏', { monthsAgo }),
+  previewExpiredScreenshots: (monthsAgo: number, cutoffMs = 0) => callDesktop<T.ScreenshotCleanupPreviewDTO>('PreviewExpiredScreenshots', '统计过期截屏', { monthsAgo, cutoffMs }),
+  cleanupExpiredScreenshots: (monthsAgo: number, cutoffMs = 0) => callDesktop<T.ScreenshotCleanupResultDTO>('CleanupExpiredScreenshots', '清理过期截屏', { monthsAgo, cutoffMs }),
+  createTag: (name: string) => callDesktop<T.TagMutationResp>('CreateTag', '新建标签', { name }),
+  renameTag: (oldName: string, newName: string) => callDesktop<T.TagMutationResp>('RenameTag', '重命名标签', { oldName, newName }),
+  deleteTag: (name: string) => callDesktop<T.TagMutationResp>('DeleteTag', '删除标签', { name }),
   moveScreenshotsToLibrary: (itemIds: string[]) => callDesktop<T.MoveScreenshotsResultDTO>('MoveScreenshotsToLibrary', '把截屏移入全部', { itemIds }),
   // 031 精确去重：扫描/预览/合并/一键去重/AI 同义整理；未配置模型时前端不会调用 AI 方法。
   scanDuplicates: async (): Promise<T.DuplicateScanDTO> => {
@@ -181,9 +184,9 @@ export const assetryClient = {
   async getPreferences(): Promise<T.PreferencesDTO> {
     if (!isDesktopConnected()) return structuredClone(EMPTY_PREFERENCES)
     const raw = await callDesktop<T.PreferencesDTO>('GetPreferences', '读取界面偏好')
-    return { ...EMPTY_PREFERENCES, ...raw, collectionPlatforms: Array.isArray(raw.collectionPlatforms) ? raw.collectionPlatforms : [], notchLine: normalizeNotchLine(raw.notchLine), availableNotchEntries: raw.availableNotchEntries ?? [], capture: normalizeCapturePrefs(raw.capture), hotkeys: normalizeClientHotkeys(raw.hotkeys as T.HotkeysPrefsDTO | null | undefined) }
+    return { ...EMPTY_PREFERENCES, ...raw, collectionPlatforms: Array.isArray(raw.collectionPlatforms) ? raw.collectionPlatforms : [], screenshotCleanupRules: Array.isArray(raw.screenshotCleanupRules) ? raw.screenshotCleanupRules : undefined, notchLine: normalizeNotchLine(raw.notchLine), availableNotchEntries: raw.availableNotchEntries ?? [], capture: normalizeCapturePrefs(raw.capture), hotkeys: normalizeClientHotkeys(raw.hotkeys as T.HotkeysPrefsDTO | null | undefined) }
   },
-  savePreferences: (req: T.PreferencesDTO) => callDesktop<T.PreferencesDTO>('SavePreferences', '保存界面偏好', { ...req, collectionPlatforms: Array.isArray(req.collectionPlatforms) ? req.collectionPlatforms : undefined, notchLine: normalizeNotchLine(req.notchLine), availableNotchEntries: req.availableNotchEntries ?? [], hotkeys: normalizeClientHotkeys(req.hotkeys) }),
+  savePreferences: (req: T.PreferencesDTO) => callDesktop<T.PreferencesDTO>('SavePreferences', '保存界面偏好', { ...req, collectionPlatforms: Array.isArray(req.collectionPlatforms) ? req.collectionPlatforms : undefined, screenshotCleanupRules: Array.isArray(req.screenshotCleanupRules) ? req.screenshotCleanupRules : undefined, notchLine: normalizeNotchLine(req.notchLine), availableNotchEntries: req.availableNotchEntries ?? [], hotkeys: normalizeClientHotkeys(req.hotkeys) }),
   getAISettings: rpc<[], T.AISettingsResp>('GetAISettings', '读取模型与规则'),
   saveAISettings: vrpc<[T.AISettings]>('SaveAISettings', '保存模型与规则'),
   testAIProvider: (provider: T.AIProvider, model: string) => callDesktop<string>('TestAIProvider', '测试模型连通性', { provider, model }),

@@ -615,6 +615,19 @@ func (s *LibraryStore) VisualIndexProgress() (indexed, total int, err error) {
 	return indexed, total, nil
 }
 
+// CountTotalDuplicateGroups 汇总侧栏角标：已知 sha256 精确重复组 + 默认阈值 0.92 下的视觉相似图片组。
+// 全程不触盘计算哈希，适合启动与刷新期轻量调用。
+func (s *LibraryStore) CountTotalDuplicateGroups() int {
+	total := s.CountKnownDuplicateGroups()
+	if s == nil || s.db == nil {
+		return total
+	}
+	if scan, err := s.ScanVisualDuplicates(float64(visualDedupDefaultThreshold)); err == nil {
+		total += len(scan.ImageGroups)
+	}
+	return total
+}
+
 // RequestVisualEmbeddingIndex 校验可写并返回尚未建立图片向量的资产库图片张数；
 // 后台嵌入队列仍由界面层 pumpEmbeddings 按 pace 节流领取，不伪造任何向量结果。
 func (s *LibraryStore) RequestVisualEmbeddingIndex() (pending int, err error) {

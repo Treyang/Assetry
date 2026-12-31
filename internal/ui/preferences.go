@@ -57,16 +57,23 @@ type CollectionPlatformPref struct {
 	Enabled     bool     `json:"enabled"`
 	Builtin     bool     `json:"builtin"`
 }
+type ScreenshotCleanupRulePref struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Value int    `json:"value"`
+	Unit  string `json:"unit"`
+}
 type UIPreferences struct {
-	Version                int                      `json:"version"`
-	Account                AccountProfile           `json:"account"`
-	Appearance             AppearancePrefs          `json:"appearance"`
-	Notch                  NotchPrefs               `json:"notch"`
-	Capture                CapturePrefs             `json:"capture"`
-	Hotkeys                HotkeysPrefs             `json:"hotkeys"`
-	SmartViews             []SmartViewPreset        `json:"smart_views,omitempty"`
-	CollectionPlatforms    []CollectionPlatformPref `json:"collection_platforms,omitempty"`
-	LastWorkspaceParentDir string                   `json:"last_workspace_parent_dir,omitempty"`
+	Version                int                          `json:"version"`
+	Account                AccountProfile               `json:"account"`
+	Appearance             AppearancePrefs              `json:"appearance"`
+	Notch                  NotchPrefs                   `json:"notch"`
+	Capture                CapturePrefs                 `json:"capture"`
+	Hotkeys                HotkeysPrefs                 `json:"hotkeys"`
+	SmartViews             []SmartViewPreset            `json:"smart_views,omitempty"`
+	CollectionPlatforms    []CollectionPlatformPref     `json:"collection_platforms,omitempty"`
+	ScreenshotCleanupRules *[]ScreenshotCleanupRulePref `json:"screenshot_cleanup_rules,omitempty"`
+	LastWorkspaceParentDir string                       `json:"last_workspace_parent_dir,omitempty"`
 }
 type CapturePrefs struct {
 	AutoTakeover        bool `json:"auto_takeover"`
@@ -172,6 +179,7 @@ func normalizePreferences(p UIPreferences) UIPreferences {
 	p.Notch.HoverDelayMs, p.Notch.Style = clampOrd(p.Notch.HoverDelayMs, notchHoverDelayMinMs, notchHoverDelayMaxMs), "classic"
 	p.Notch.Line, p.Hotkeys, p.SmartViews = normalizeNotchLinePrefs(p.Notch.Line), normalizeHotkeysPrefs(p.Hotkeys), normalizeSmartViews(p.SmartViews)
 	p.CollectionPlatforms = normalizeCollectionPlatforms(p.CollectionPlatforms)
+	p.ScreenshotCleanupRules = normalizeScreenshotCleanupRules(p.ScreenshotCleanupRules)
 	p.LastWorkspaceParentDir = strings.TrimSpace(p.LastWorkspaceParentDir)
 	return p
 }
@@ -309,7 +317,7 @@ func (a *AppController) preferencesToFacadeDTO() facade.PreferencesDTO {
 	a.ensurePrefs()
 	p := normalizePreferences(a.prefs)
 	px := clampOrd(int(p.Appearance.FontScale*fontSizeBasePx+0.5), fontSizeMinPx, fontSizeMaxPx)
-	return facade.PreferencesDTO{DisplayName: p.Account.DisplayName, Initials: p.Account.Initials, AvatarTone: p.Account.AvatarTone, Email: p.Account.Email, Role: p.Account.Role, Bio: p.Account.Bio, ThemePreset: p.Appearance.Preset, PrimaryHex: p.Appearance.PrimaryHex, SurfaceHex: p.Appearance.SurfaceHex, FontFamily: p.Appearance.FontFamily, FontSizePx: px, FontScale: p.Appearance.FontScale, ThemeMode: p.Appearance.ThemeMode, AccentTone: p.Appearance.AccentTone, AccentHex: p.Appearance.AccentHex, GridView: p.Appearance.GridView, GridDensity: float64Ptr(*p.Appearance.GridDensity), ShowCardTitles: boolPtr(p.Appearance.ShowCardTitles != nil && *p.Appearance.ShowCardTitles), NotchEnabled: p.Notch.Enabled, NotchHoverExpand: p.Notch.HoverExpand, NotchHoverDelayMs: p.Notch.HoverDelayMs, NotchShowRecent: p.Notch.ShowRecentShelf, NotchShowQuickText: p.Notch.ShowQuickText, NotchShowOrganize: p.Notch.ShowOrganizeHint, DefaultDropMountUID: p.Notch.DefaultDropMountUID, LastWorkspaceDir: p.LastWorkspaceParentDir, AppVersion: core.AppVersion, SmartViews: smartViewsToDTO(p.SmartViews), CollectionPlatforms: collectionPlatformsToDTO(p.CollectionPlatforms), NotchLine: notchLineToDTO(p.Notch.Line), AvailableNotchEntries: a.availableNotchEntryDTOs(), Capture: &facade.CapturePrefsDTO{AutoTakeover: p.Capture.AutoTakeover, AllowOverrideCustom: p.Capture.AllowOverrideCustom}, Hotkeys: hotkeysToFacadeDTO(p.Hotkeys)}
+	return facade.PreferencesDTO{DisplayName: p.Account.DisplayName, Initials: p.Account.Initials, AvatarTone: p.Account.AvatarTone, Email: p.Account.Email, Role: p.Account.Role, Bio: p.Account.Bio, ThemePreset: p.Appearance.Preset, PrimaryHex: p.Appearance.PrimaryHex, SurfaceHex: p.Appearance.SurfaceHex, FontFamily: p.Appearance.FontFamily, FontSizePx: px, FontScale: p.Appearance.FontScale, ThemeMode: p.Appearance.ThemeMode, AccentTone: p.Appearance.AccentTone, AccentHex: p.Appearance.AccentHex, GridView: p.Appearance.GridView, GridDensity: float64Ptr(*p.Appearance.GridDensity), ShowCardTitles: boolPtr(p.Appearance.ShowCardTitles != nil && *p.Appearance.ShowCardTitles), NotchEnabled: p.Notch.Enabled, NotchHoverExpand: p.Notch.HoverExpand, NotchHoverDelayMs: p.Notch.HoverDelayMs, NotchShowRecent: p.Notch.ShowRecentShelf, NotchShowQuickText: p.Notch.ShowQuickText, NotchShowOrganize: p.Notch.ShowOrganizeHint, DefaultDropMountUID: p.Notch.DefaultDropMountUID, LastWorkspaceDir: p.LastWorkspaceParentDir, AppVersion: core.AppVersion, SmartViews: smartViewsToDTO(p.SmartViews), CollectionPlatforms: collectionPlatformsToDTO(p.CollectionPlatforms), ScreenshotCleanupRules: screenshotCleanupRulesToDTO(p.ScreenshotCleanupRules), NotchLine: notchLineToDTO(p.Notch.Line), AvailableNotchEntries: a.availableNotchEntryDTOs(), Capture: &facade.CapturePrefsDTO{AutoTakeover: p.Capture.AutoTakeover, AllowOverrideCustom: p.Capture.AllowOverrideCustom}, Hotkeys: hotkeysToFacadeDTO(p.Hotkeys)}
 }
 func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) facade.PreferencesDTO {
 	a.ensurePrefs()
@@ -333,6 +341,10 @@ func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) fac
 	when(strings.TrimSpace(dto.LastWorkspaceDir) != "", func() { p.LastWorkspaceParentDir = dto.LastWorkspaceDir })
 	when(dto.SmartViews != nil, func() { p.SmartViews = smartViewsFromDTO(dto.SmartViews) })
 	when(dto.CollectionPlatforms != nil, func() { p.CollectionPlatforms = collectionPlatformsFromDTO(dto.CollectionPlatforms) })
+	when(dto.ScreenshotCleanupRules != nil, func() {
+		rules := screenshotCleanupRulesFromDTO(dto.ScreenshotCleanupRules)
+		p.ScreenshotCleanupRules = &rules
+	})
 	when(dto.Capture != nil, func() {
 		p.Capture = CapturePrefs{AutoTakeover: dto.Capture.AutoTakeover, AllowOverrideCustom: dto.Capture.AllowOverrideCustom}
 	})
@@ -365,6 +377,53 @@ func collectionPlatformsToDTO(in []CollectionPlatformPref) []facade.CollectionPl
 func collectionPlatformsFromDTO(in []facade.CollectionPlatformDTO) []CollectionPlatformPref {
 	return mapSlice(in, func(it facade.CollectionPlatformDTO) CollectionPlatformPref {
 		return CollectionPlatformPref{ID: it.ID, Label: it.Label, Hosts: append([]string(nil), it.Hosts...), BookmarkURL: it.BookmarkURL, Enabled: it.Enabled, Builtin: it.Builtin}
+	})
+}
+func defaultScreenshotCleanupRules() []ScreenshotCleanupRulePref {
+	return []ScreenshotCleanupRulePref{
+		{ID: "preset-3m", Label: "3 个月前", Value: 3, Unit: "month"},
+		{ID: "preset-6m", Label: "6 个月前", Value: 6, Unit: "month"},
+		{ID: "preset-12m", Label: "12 个月前", Value: 12, Unit: "month"},
+	}
+}
+func normalizeScreenshotCleanupRules(in *[]ScreenshotCleanupRulePref) *[]ScreenshotCleanupRulePref {
+	if in == nil {
+		d := defaultScreenshotCleanupRules()
+		return &d
+	}
+	out := make([]ScreenshotCleanupRulePref, 0, len(*in))
+	seen := make(map[string]bool, len(*in))
+	for i, r := range *in {
+		unit := strings.ToLower(strings.TrimSpace(r.Unit))
+		if unit != "day" {
+			unit = "month"
+		}
+		val := clampOrd(r.Value, 1, pick(unit == "day", 3650, 120))
+		id := strings.TrimSpace(r.ID)
+		if id == "" {
+			id = fmt.Sprintf("rule-%d-%s-%d", i+1, unit, val)
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		fallback := pick(unit == "day", fmt.Sprintf("%d 天前", val), fmt.Sprintf("%d 个月前", val))
+		label := firstNonEmpty(truncateRunes(strings.TrimSpace(r.Label), 24), fallback)
+		out = append(out, ScreenshotCleanupRulePref{ID: id, Label: label, Value: val, Unit: unit})
+	}
+	return &out
+}
+func screenshotCleanupRulesToDTO(in *[]ScreenshotCleanupRulePref) []facade.ScreenshotCleanupRuleDTO {
+	if in == nil {
+		return nil
+	}
+	return mapSlice(*in, func(it ScreenshotCleanupRulePref) facade.ScreenshotCleanupRuleDTO {
+		return facade.ScreenshotCleanupRuleDTO{ID: it.ID, Label: it.Label, Value: it.Value, Unit: it.Unit}
+	})
+}
+func screenshotCleanupRulesFromDTO(in []facade.ScreenshotCleanupRuleDTO) []ScreenshotCleanupRulePref {
+	return mapSlice(in, func(it facade.ScreenshotCleanupRuleDTO) ScreenshotCleanupRulePref {
+		return ScreenshotCleanupRulePref{ID: it.ID, Label: it.Label, Value: it.Value, Unit: it.Unit}
 	})
 }
 func (a *AppController) applyFacadePreferencesDTOValidated(dto facade.PreferencesDTO) (facade.PreferencesDTO, error) {

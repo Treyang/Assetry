@@ -9,7 +9,8 @@ import (
 // 031 精确去重（M1）门面：扫描、预览、合并、一键去重与可选 AI 同义整理。
 // 所有写操作统一走 mutateStoreVal，成功后通知前端刷新；未配置 AI 模型时零网络请求。
 
-func duplicateItemDTO(item core.DedupItem) DuplicateItemDTO {
+func (s *Service) duplicateItemDTO(st *core.LibraryStore, item core.DedupItem) DuplicateItemDTO {
+	sum := s.buildSummary(st, item.Item)
 	return DuplicateItemDTO{
 		ID: item.Item.ID, UID: item.Item.UID, Title: item.Item.Title, Ext: item.Item.Ext,
 		Storage: item.Item.Storage, MountUID: item.Item.MountUID, MountName: item.MountName,
@@ -17,6 +18,7 @@ func duplicateItemDTO(item core.DedupItem) DuplicateItemDTO {
 		InPlace: item.InPlace, Protected: item.Protected, ProtectedReason: item.ProtectedReason,
 		TreePinned: item.TreePinned, HasRelations: item.HasRelations, TagCount: item.TagCount,
 		HasNote: item.NoteRunes > 0, OCRReady: item.OCRReady, NeedsInPlaceConfirm: item.NeedsInPlaceConfirm,
+		ThumbURL: sum.ThumbURL, MediaURL: sum.MediaURL,
 	}
 }
 
@@ -39,7 +41,7 @@ func (s *Service) ScanDuplicates(ctx context.Context) (DuplicateScanDTO, error) 
 				RemovableCount: group.RemovableCount, RemovableBytes: group.RemovableBytes,
 			}
 			for _, item := range group.Items {
-				dto.Items = append(dto.Items, duplicateItemDTO(item))
+				dto.Items = append(dto.Items, s.duplicateItemDTO(st, item))
 			}
 			out.Groups = append(out.Groups, dto)
 			out.RemovableCount += group.RemovableCount
@@ -52,10 +54,10 @@ func (s *Service) ScanDuplicates(ctx context.Context) (DuplicateScanDTO, error) 
 	})
 }
 
-// DuplicatesBadge 只统计已知 sha256 相同的组数，供侧栏角标使用（不做补算，启动零开销）。
+// DuplicatesBadge 汇总已知精确重复组 + 默认阈值视觉相似图组数，供侧栏角标与可点击态使用。
 func (s *Service) DuplicatesBadge(ctx context.Context) (DuplicateBadgeDTO, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (DuplicateBadgeDTO, error) {
-		return DuplicateBadgeDTO{Groups: st.CountKnownDuplicateGroups()}, nil
+		return DuplicateBadgeDTO{Groups: st.CountTotalDuplicateGroups()}, nil
 	})
 }
 

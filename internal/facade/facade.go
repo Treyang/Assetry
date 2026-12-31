@@ -102,7 +102,7 @@ type (
 	}
 	searchFastKey struct {
 		scope, mountUID, relPath, platform, query, kindGroup, sortBy string
-		createdAfter                                                 int64
+		createdAfter, createdBefore                                  int64
 		scopePinned, assetsOnly                                      bool
 	}
 	searchPageKey    struct{ offset, limit int }
@@ -464,6 +464,11 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 				}
 			})
 			when(g.Cover.AssetTier == model.AssetTierAsset, func() { counts.Assets++ })
+		}
+		for _, tag := range st.UserTags() {
+			if _, exists := tagMap[tag]; !exists {
+				tagMap[tag] = 0
+			}
 		}
 		tags := make([]TagCountDTO, 0, len(tagMap))
 		for tag, cnt := range tagMap {

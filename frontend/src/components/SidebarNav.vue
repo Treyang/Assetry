@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import type { CollectionPlatformDTO, CountsDTO, MountCapability, MountDTO, ScreenshotRange, ScopeType, TagCountDTO, TreeNodeDTO } from '../types/ipc'
+import type { CollectionPlatformDTO, CountsDTO, MountCapability, MountDTO, ScreenshotCleanupRuleDTO, ScreenshotRange, ScopeType, TagCountDTO, TreeNodeDTO } from '../types/ipc'
 import { buildPlatformNavOptions } from '../utils/format'
 import type { RailSection } from './PrimaryRail.vue'
 import IconSvg from './IconSvg.vue'
@@ -13,59 +13,74 @@ const props = defineProps<{
   activeScope: ScopeType; activeMountUid: string; activeSubPath: string; activePlatform: string; activeTags: string[]
   treeByMount: Record<string, TreeNodeDTO[]>; loadingTreeMounts: Record<string, boolean>
   connected: boolean; libraryReadOnly: boolean; screenshotRange?: ScreenshotRange
-  // duplicateGroups 为已知精确重复组数，0 时不显示角标（入口常驻，是去重中心唯一入口）。
-  duplicateGroups?: number
+  // duplicateGroups 为精确 + 视觉重复总组数；0 时置灰不可点击。
+  duplicateGroups?: number; dedupActive?: boolean
+  cleanupRules?: ScreenshotCleanupRuleDTO[]; activeCleanupRuleId?: string; selectedCleanupRuleId?: string
 }>()
 const emit = defineEmits<{
   'select-scope': [scope: ScopeType]; 'select-platform': [platform: string]; 'select-mount': [mountUid: string, subPath?: string]
   'expand-mount': [mountUid: string]; 'open-add-mount': []; 'toggle-mount-capability': [mountUid: string, next: MountCapability]
   'rescan-mount': [mountUid: string]; 'remove-mount': [mountUid: string]; 'relocate-mount': [mountUid: string]
   'rename-mount': [mount: MountDTO]; 'edit-mount-props': [mount: MountDTO]; 'dissolve-mount': [mount: MountDTO]
-  'toggle-global-tag': [tag: string]; 'clear-tags': []
+  'toggle-global-tag': [tag: string]; 'open-create-tag': []; 'rename-tag': [tag: string]; 'delete-tag': [tag: string]
   'export-collections': []; 'open-platform-manager': []
   'select-screenshot-range': [range: ScreenshotRange]; 'open-screenshot-cleanup': []
+  'select-cleanup-rule': [rule: ScreenshotCleanupRuleDTO]; 'toggle-cleanup-rule-dot': [ruleId: string]
+  'open-create-cleanup-rule': []; 'edit-cleanup-rule': [rule: ScreenshotCleanupRuleDTO]; 'delete-cleanup-rule': [rule: ScreenshotCleanupRuleDTO]
   'open-dedup': []
 }>()
 
 const expanded = reactive<Record<string, boolean>>({}), expandedPaths = reactive<Record<string, boolean>>({})
-const menuUid = ref(''), menuPos = ref<Record<string, string>>({}), menuRef = ref<HTMLElement | null>(null)
+const menuUid = ref(''), menuTag = ref(''), menuRuleId = ref(''), menuPos = ref<Record<string, string>>({}), menuRef = ref<HTMLElement | null>(null)
 const bodyRef = ref<HTMLElement | null>(null), fadeActive = ref(false), fadeStart = ref('0px'), fadeEnd = ref('0px')
-// 「文件夹」只渲染用户自己挂载的外部目录：system_collections 以及 hidden 的内置目录
-// （「全部」的 system_inbox 与 system_screenshots）各有独立入口，不在此重复占行。
 const visibleMounts = computed(() => props.mounts.filter((m) => m.kind !== 'system_collections' && !m.hidden))
 const screenshotRanges: { value: ScreenshotRange; label: string; icon: 'camera' | 'calendar' }[] = [
   { value: 'all', label: '全部截屏', icon: 'camera' },
   { value: 'today', label: '今天', icon: 'calendar' },
   { value: 'week', label: '本周', icon: 'calendar' },
 ]
+const cleanupRulesList = computed(() => props.cleanupRules ?? [])
+const hasDuplicates = computed(() => (props.duplicateGroups ?? 0) > 0)
 const activeMenuMount = computed(() => menuUid.value ? visibleMounts.value.find((m) => m.uid === menuUid.value) ?? null : null)
+const activeMenuRule = computed(() => menuRuleId.value ? cleanupRulesList.value.find((r) => r.id === menuRuleId.value) ?? null : null)
 const unorganizedThumbs = computed(() => (props.untaggedPreviews ?? []).filter(Boolean).slice(0, 7))
 const unorganizedCountLabel = computed(() => (props.counts.untagged ?? 0).toLocaleString('en-US'))
 const THUMB_TILTS = [-9, 7, -6, 8, -7, 5, -4]
 const THUMB_SHIFTS = [-2, 2, -1, 2, -2, 1, -1]
 const thumbStyle = (idx: number) => ({ '--tilt': `${THUMB_TILTS[idx % THUMB_TILTS.length]}deg`, '--shift': `${THUMB_SHIFTS[idx % THUMB_SHIFTS.length]}px`, zIndex: 10 + (idx % 2 === 0 ? 1 : 2) })
-function openMountMenu(m: MountDTO, ev: MouseEvent) {
-  if (menuUid.value === m.uid) { menuUid.value = ''; return }
+function placeMenu(ev: MouseEvent, menuH = 120) {
   const btn = ev.currentTarget as HTMLElement | null
   const r = btn?.getBoundingClientRect()
   if (r) {
-    const menuW = 136, menuH = 164
+    const menuW = 136
     const leftRight = r.right + 6
     const left = leftRight + menuW <= window.innerWidth - 8 ? leftRight : Math.max(8, r.left - menuW - 6)
     const top = Math.min(window.innerHeight - menuH, Math.max(8, r.top - 4))
     menuPos.value = { top: `${Math.round(top)}px`, left: `${Math.round(left)}px` }
   }
-  menuUid.value = m.uid
 }
-const closeMountMenu = () => { menuUid.value = '' }
+const closeAllMenus = () => { menuUid.value = ''; menuTag.value = ''; menuRuleId.value = '' }
+function openMountMenu(m: MountDTO, ev: MouseEvent) {
+  if (menuUid.value === m.uid) { closeAllMenus(); return }
+  closeAllMenus(); placeMenu(ev, 164); menuUid.value = m.uid
+}
+function openTagMenu(tag: string, ev: MouseEvent) {
+  if (menuTag.value === tag) { closeAllMenus(); return }
+  closeAllMenus(); placeMenu(ev, 96); menuTag.value = tag
+}
+function openRuleMenu(rule: ScreenshotCleanupRuleDTO, ev: MouseEvent) {
+  if (menuRuleId.value === rule.id) { closeAllMenus(); return }
+  closeAllMenus(); placeMenu(ev, 96); menuRuleId.value = rule.id
+}
+const closeMountMenu = closeAllMenus
 const onMenuOutsideDown = (e: PointerEvent) => {
-  if (!menuUid.value) return
+  if (!menuUid.value && !menuTag.value && !menuRuleId.value) return
   const t = e.target as Node | null
   if (t && menuRef.value?.contains(t)) return
   if (t instanceof Element && t.closest('.row-action')) return
-  closeMountMenu()
+  closeAllMenus()
 }
-const onMenuKeydown = (e: KeyboardEvent) => { if (menuUid.value && e.key === 'Escape') { e.stopPropagation(); closeMountMenu() } }
+const onMenuKeydown = (e: KeyboardEvent) => { if ((menuUid.value || menuTag.value || menuRuleId.value) && e.key === 'Escape') { e.stopPropagation(); closeAllMenus() } }
 const platformNavOptions = computed(() => buildPlatformNavOptions(props.platforms))
 const panelTitle = computed(() => ({ library: '资产库', collections: '收藏夹', screenshots: '截屏', extensions: '扩展' }[props.activeSection]))
 
@@ -205,9 +220,9 @@ onBeforeUnmount(() => {
               <img v-for="(src, idx) in unorganizedThumbs" :key="`${idx}-${src}`" :src="src" alt="" class="unorg-thumb" :style="thumbStyle(idx)" draggable="false" decoding="async" />
             </div>
           </button>
-          <button type="button" class="nav-row dedup-row" data-tooltip="按字节精确比对重复文件" @click="emit('open-dedup')">
+          <button type="button" class="nav-row dedup-row" :class="{ 'is-active': dedupActive, 'is-ready': hasDuplicates, 'is-empty': !hasDuplicates }" :disabled="!hasDuplicates && !dedupActive" @click="hasDuplicates && emit('open-dedup')">
             <IconSvg name="copy" :size="16" /><span class="row-label">去重</span>
-            <span v-if="duplicateGroups" class="row-count dedup-count">{{ duplicateGroups }}</span>
+            <span v-if="hasDuplicates" class="row-count dedup-count">{{ duplicateGroups }}</span>
           </button>
         </nav>
         <section class="nav-section" aria-label="文件夹">
@@ -251,12 +266,16 @@ onBeforeUnmount(() => {
         <section class="nav-section" aria-label="标签">
           <div class="section-head">
             <span class="section-label">标签</span>
-            <button v-if="activeTags.length || activeScope === 'untagged'" type="button" class="head-clear-btn" @click="emit('clear-tags')">清空</button>
+            <button v-if="!libraryReadOnly" type="button" class="section-add-btn" aria-label="新建标签" data-tooltip="新建标签" @click="emit('open-create-tag')"><IconSvg name="plus" :size="14" /></button>
           </div>
           <div class="section-body">
-            <button v-for="item in tags" :key="item.tag" type="button" class="nav-row" :class="{ 'is-active': activeTags.includes(item.tag) }" @click="emit('toggle-global-tag', item.tag)">
-              <IconSvg name="tag" :size="16" /><span class="row-label">{{ item.tag }}</span><span class="row-count">{{ item.count }}</span>
-            </button>
+            <div v-for="item in tags" :key="item.tag" class="nav-row tag-row" :class="{ 'is-active': activeTags.includes(item.tag) }">
+              <button type="button" class="row-main" @click="emit('toggle-global-tag', item.tag)">
+                <IconSvg name="tag" :size="16" /><span class="row-label">{{ item.tag }}</span>
+              </button>
+              <button v-if="!libraryReadOnly" type="button" class="row-action is-vertical" :class="{ 'is-open': menuTag === item.tag }" :aria-label="`管理标签 ${item.tag}`" aria-haspopup="menu" :aria-expanded="menuTag === item.tag" data-tooltip="管理" @click.stop="openTagMenu(item.tag, $event)"><IconSvg name="more" :size="14" disable-motion /></button>
+              <span class="row-count">{{ item.count }}</span>
+            </div>
           </div>
         </section>
       </template>
@@ -269,15 +288,28 @@ onBeforeUnmount(() => {
       </template>
       <template v-else-if="activeSection === 'screenshots'">
         <nav class="nav-group" aria-label="截屏时间范围">
-          <button v-for="opt in screenshotRanges" :key="opt.value" type="button" class="nav-row" :class="{ 'is-active': (screenshotRange ?? 'all') === opt.value }" :aria-pressed="(screenshotRange ?? 'all') === opt.value" @click="emit('select-screenshot-range', opt.value)">
+          <button v-for="opt in screenshotRanges" :key="opt.value" type="button" class="nav-row" :class="{ 'is-active': !activeCleanupRuleId && (screenshotRange ?? 'all') === opt.value }" :aria-pressed="!activeCleanupRuleId && (screenshotRange ?? 'all') === opt.value" @click="emit('select-screenshot-range', opt.value)">
             <IconSvg :name="opt.icon" :size="16" /><span class="row-label">{{ opt.label }}</span>
           </button>
         </nav>
-        <section v-if="!libraryReadOnly" class="nav-section" aria-label="截屏清理">
+        <section v-if="!libraryReadOnly" class="nav-section" aria-label="清理">
+          <div class="section-head">
+            <span class="section-label">清理</span>
+            <div class="section-head-actions">
+              <button type="button" class="section-add-btn" aria-label="新建档位" data-tooltip="新建档位" @click="emit('open-create-cleanup-rule')"><IconSvg name="plus" :size="14" /></button>
+              <button type="button" class="section-add-btn" aria-label="清理" data-tooltip="清理" :disabled="!selectedCleanupRuleId" @click="emit('open-screenshot-cleanup')"><IconSvg name="trash" :size="14" /></button>
+            </div>
+          </div>
           <div class="section-body">
-            <button type="button" class="nav-row" @click="emit('open-screenshot-cleanup')">
-              <IconSvg name="trash" :size="16" /><span class="row-label">清理过期截屏</span>
-            </button>
+            <div v-for="rule in cleanupRulesList" :key="rule.id" class="nav-row cleanup-rule-row" :class="{ 'is-active': activeCleanupRuleId === rule.id }">
+              <button type="button" class="rule-dot-btn" :class="{ 'is-checked': selectedCleanupRuleId === rule.id }" :aria-label="`选择 ${rule.label}`" :aria-pressed="selectedCleanupRuleId === rule.id" @click.stop="emit('toggle-cleanup-rule-dot', rule.id)">
+                <span class="rule-dot" aria-hidden="true" />
+              </button>
+              <button type="button" class="row-main" @click="emit('select-cleanup-rule', rule)">
+                <span class="row-label">{{ rule.label }}</span>
+              </button>
+              <button type="button" class="row-action is-vertical" :class="{ 'is-open': menuRuleId === rule.id }" :aria-label="`管理 ${rule.label}`" aria-haspopup="menu" :aria-expanded="menuRuleId === rule.id" data-tooltip="管理" @click.stop="openRuleMenu(rule, $event)"><IconSvg name="more" :size="14" disable-motion /></button>
+            </div>
           </div>
         </section>
       </template>
@@ -304,6 +336,26 @@ onBeforeUnmount(() => {
           </button>
         </template>
       </div>
+      <div v-else-if="menuTag" ref="menuRef" class="mount-menu-card" role="menu" :aria-label="`${menuTag} 菜单`" :style="menuPos">
+        <button type="button" role="menuitem" :disabled="libraryReadOnly" @click="emit('rename-tag', menuTag); closeAllMenus()">
+          <span class="menu-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" /></svg></span>
+          <span>重命名</span>
+        </button>
+        <hr class="menu-sep" aria-hidden="true" />
+        <button type="button" role="menuitem" class="is-danger" :disabled="libraryReadOnly" @click="emit('delete-tag', menuTag); closeAllMenus()">
+          <IconSvg name="trash" :size="14" disable-motion /><span>删除</span>
+        </button>
+      </div>
+      <div v-else-if="activeMenuRule" ref="menuRef" class="mount-menu-card" role="menu" :aria-label="`${activeMenuRule.label} 菜单`" :style="menuPos">
+        <button type="button" role="menuitem" :disabled="libraryReadOnly" @click="emit('edit-cleanup-rule', activeMenuRule); closeAllMenus()">
+          <span class="menu-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" /></svg></span>
+          <span>编辑</span>
+        </button>
+        <hr class="menu-sep" aria-hidden="true" />
+        <button type="button" role="menuitem" class="is-danger" :disabled="libraryReadOnly" @click="emit('delete-cleanup-rule', activeMenuRule); closeAllMenus()">
+          <IconSvg name="trash" :size="14" disable-motion /><span>删除</span>
+        </button>
+      </div>
     </Teleport>
     <slot />
   </aside>
@@ -317,7 +369,6 @@ onBeforeUnmount(() => {
 .panel-head { position: relative; height: var(--window-header-height, 40px); padding: 0 var(--ds-space-md) 0 var(--ds-space-lg); display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-xs); flex-shrink: 0; background: var(--ds-background-primary); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); }
 .panel-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
 .panel-head-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
-.head-clear-btn { padding: 0 var(--ds-space-sm); height: var(--ds-size-xs); border-radius: var(--ds-radius-md); font-size: var(--ds-text-mini); color: var(--ds-accent); } .head-clear-btn:hover { background: var(--ds-accent-tint); }
 .sidebar-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--ds-space-md) var(--ds-space-md) var(--ds-space-xl); display: flex; flex-direction: column; gap: var(--ds-space-lg); }
 .nav-group, .nav-section, .section-body { display: flex; flex-direction: column; gap: var(--ds-space-2xs); } .nav-section { gap: var(--ds-space-xs); }
 .nav-row { --sidebar-fill: transparent; position: relative; isolation: isolate; width: 100%; min-height: var(--ds-size-sm); padding: 0 var(--ds-space-sm); border-radius: var(--ds-radius-md); display: flex; align-items: center; justify-content: flex-start; gap: var(--ds-space-sm); text-align: left; color: var(--ds-foreground-secondary); transition: color var(--ds-duration-fast) var(--ds-easing-standard), transform var(--ds-duration-release) var(--ds-easing-spring-ui); }
@@ -332,6 +383,17 @@ onBeforeUnmount(() => {
 .section-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-tertiary); }
 .section-add-btn { width: var(--ds-size-xs); height: var(--ds-size-xs); border-radius: var(--ds-radius-md); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--ds-foreground-tertiary); transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
 .section-add-btn:hover:not(:disabled) { background: var(--ds-surface-primary); color: var(--ds-foreground-primary); }
+.section-add-btn:disabled { opacity: .4; cursor: default; }
+.section-head-actions { display: inline-flex; align-items: center; gap: 2px; }
+.dedup-row.is-ready { color: var(--ds-foreground-primary); }
+.dedup-row.is-ready > :deep(.icon-svg) { color: var(--ds-foreground-primary); }
+.dedup-row.is-empty { color: var(--ds-foreground-tertiary); cursor: default; }
+.dedup-row.is-empty:hover { --sidebar-fill: transparent; color: var(--ds-foreground-tertiary); }
+.tag-row, .cleanup-rule-row { gap: var(--ds-space-xs); }
+.rule-dot-btn { width: 20px; height: 20px; flex-shrink: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+.rule-dot { width: 10px; height: 10px; border-radius: 50%; box-shadow: inset 0 0 0 1.4px var(--ds-foreground-tertiary); background: transparent; transition: background-color var(--ds-duration-fast), box-shadow var(--ds-duration-fast); }
+.rule-dot-btn:hover .rule-dot { box-shadow: inset 0 0 0 1.4px var(--ds-foreground-primary); }
+.rule-dot-btn.is-checked .rule-dot { background: var(--ds-foreground-primary); box-shadow: inset 0 0 0 1.4px var(--ds-foreground-primary); }
 .section-empty, .subtree-hint { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); padding: var(--ds-space-xs) var(--ds-space-sm); }
 .mount-row { gap: var(--ds-space-xs); } .mount-row.is-offline { opacity: .65; }
 .mount-row.is-drop-target { --sidebar-fill: var(--ds-accent-tint); box-shadow: inset 0 0 0 1px var(--ds-accent); color: var(--ds-accent-foreground); }

@@ -24,7 +24,9 @@ export interface MountDTO { uid: string; name: string; rootPath: string; kind: s
 export interface TagCountDTO { tag: string; count: number }
 export interface ExtCountDTO { ext: string; label: string; count: number }
 export interface BootstrapDTO { hubDataDir: string; isReadOnly: boolean; counts: CountsDTO; untaggedPreviews?: string[]; mounts: MountDTO[]; tags: TagCountDTO[]; canUndoDelete: boolean; bannerToast?: string }
-export interface SearchReq { query: string; scope: ScopeType; mountUid?: string; relPath?: string; platform?: string; kindGroup?: KindGroup; exts?: string[]; tags?: string[]; scopePinned?: boolean; assetsOnly?: boolean; limit?: number; offset?: number; colors?: string[]; sortBy?: SearchSortBy; searchMode?: SearchMode; createdAfter?: number }
+export interface SearchReq { query: string; scope: ScopeType; mountUid?: string; relPath?: string; platform?: string; kindGroup?: KindGroup; exts?: string[]; tags?: string[]; scopePinned?: boolean; assetsOnly?: boolean; limit?: number; offset?: number; colors?: string[]; sortBy?: SearchSortBy; searchMode?: SearchMode; createdAfter?: number; createdBefore?: number }
+export interface ScreenshotCleanupRuleDTO { id: string; label: string; value: number; unit: 'month' | 'day' }
+export interface TagMutationResp { tag: string; affected: number }
 export interface ScreenshotItemDTO { id: string; uid: string; title: string; ext: string; sizeBytes: number; createdAt: string }
 export interface ScreenshotCleanupPreviewDTO { monthsAgo: number; cutoff: string; count: number; skipped: number; sizeBytes: number; items: ScreenshotItemDTO[]; canCleanup: boolean }
 export interface ScreenshotCleanupResultDTO { deleted: number; skipped: number; sizeBytes: number; canUndo: boolean; message: string }
@@ -50,6 +52,8 @@ export interface DuplicateItemDTO {
   hasNote: boolean
   ocrReady: boolean
   needsInPlaceConfirm: boolean
+  thumbUrl?: string
+  mediaUrl?: string
 }
 export interface DuplicateGroupDTO {
   sha256: string
@@ -204,7 +208,7 @@ export interface PreferencesDTO {
   notchEnabled: boolean; notchHoverExpand: boolean; notchHoverDelayMs: number
   notchShowRecent: boolean; notchShowQuickText: boolean; notchShowOrganize: boolean
   defaultDropMountUid: string; lastWorkspaceDir: string; appVersion: string; fontScale?: number
-  collectionPlatforms?: CollectionPlatformDTO[]; notchLine: NotchLinePrefsDTO; availableNotchEntries: NotchEntryDescriptorDTO[]
+  collectionPlatforms?: CollectionPlatformDTO[]; screenshotCleanupRules?: ScreenshotCleanupRuleDTO[]; notchLine: NotchLinePrefsDTO; availableNotchEntries: NotchEntryDescriptorDTO[]
   capture?: CapturePrefsDTO | null; hotkeys?: HotkeysPrefsDTO | null
   themeMode?: ThemeMode; accentTone?: string; accentHex?: string; gridView?: GridViewMode; gridDensity?: number; showCardTitles?: boolean
 }

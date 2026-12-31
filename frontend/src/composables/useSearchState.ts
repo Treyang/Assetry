@@ -20,8 +20,8 @@ export function useSearchState(options: SearchStateOptions) {
   const assetsOnly = ref(false), query = ref(''), semanticEnabled = ref(true), kindGroup = ref<KindGroup>('')
   const selectedExts = ref<string[]>([]), selectedTags = ref<string[]>([]), selectedColors = ref<string[]>([])
   const sortBy = ref<SearchSortBy>('newest'), scopePinned = ref(false), loading = ref(false)
-  // 截屏轻量抽屉的时间档位（全部截屏 / 今天 / 本周）折算出的 created_at 下界，0 表示不限。
-  const createdAfter = ref(0)
+  // 截屏轻量抽屉的时间档位（今天 / 本周 / 清理档位）折算出的 created_at 上下界，0 表示不限。
+  const createdAfter = ref(0), createdBefore = ref(0)
   const groups = shallowRef<ItemGroupDTO[]>([]), groupById = shallowRef<ReadonlyMap<string, ItemGroupDTO>>(new Map()), groupIndexById = shallowRef<ReadonlyMap<string, number>>(new Map())
   const total = ref(0), revision = ref(''), nextOffset = ref(-1), loadingMore = ref(false), availableExts = shallowRef<ExtCountDTO[]>([]), topTags = shallowRef<TagCountDTO[]>([])
   const isCrossLibrarySearch = computed(() => !scopePinned.value && Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length))
@@ -52,6 +52,7 @@ export function useSearchState(options: SearchStateOptions) {
     const req: SearchReq = { query: query.value.trim(), scope: activeScope.value, scopePinned: scopePinned.value, limit, offset, assetsOnly: activeScope.value === 'assets' || assetsOnly.value, sortBy: sortBy.value, searchMode }
     if (selectedColors.value.length) req.colors = [...selectedColors.value]
     if (createdAfter.value > 0) req.createdAfter = createdAfter.value
+    if (createdBefore.value > 0) req.createdBefore = createdBefore.value
     if (activeScope.value === 'mount') { req.mountUid = activeMountUid.value; if (activeSubPath.value) req.relPath = activeSubPath.value }
     if (activeScope.value === 'collections' && activePlatform.value) req.platform = activePlatform.value
     if (kindGroup.value) req.kindGroup = kindGroup.value
@@ -163,7 +164,7 @@ export function useSearchState(options: SearchStateOptions) {
   const clearFilters = () => { query.value = ''; kindGroup.value = ''; selectedExts.value = []; selectedTags.value = []; selectedColors.value = []; assetsOnly.value = false; activeSubPath.value = ''; void searchNow() }
 
   return {
-    activeScope, activeMountUid, activeSubPath, activePlatform, assetsOnly, query, semanticEnabled, kindGroup, selectedExts, selectedTags, selectedColors, sortBy, scopePinned, createdAfter,
+    activeScope, activeMountUid, activeSubPath, activePlatform, assetsOnly, query, semanticEnabled, kindGroup, selectedExts, selectedTags, selectedColors, sortBy, scopePinned, createdAfter, createdBefore,
     loading, groups, groupById, groupIndexById, total, revision, nextOffset, loadingMore, availableExts, topTags, isCrossLibrarySearch, hasActiveFilters,
     buildSearchReq, currentQueryKey, invalidateSearch, hasPendingThumbsNear, refreshWindow, runSearch, requestSearch, scheduleSearch, submitHybridSearch, cancelPendingHybridSearch, searchNow, refreshSearch, loadMore,
     toggleColor, toggleExt, toggleTag, clearFilters, disposeSearchTimers: cancelPendingHybridSearch,
