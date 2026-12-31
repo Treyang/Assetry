@@ -281,18 +281,27 @@ test('侧栏去重、标签管理与截屏清理档位守卫（禁止解释性 t
 test('macOS 红绿灯与顶栏图标 24px 圆心严格对齐、顶栏可拖拽与未整理挂线动效守卫', () => {
   const nativeApp = readRepo('internal/ui/app.go')
   const toolbar = read('components/TopToolbar.vue')
+  const rail = read('components/PrimaryRail.vue')
   const components = read('styles/ds/components.css')
   const sidebar = read('components/SidebarNav.vue')
 
   // macOS 交通灯高 14px，Y=17 时圆心 Y=24px，与 --window-bar-height(48px) 顶栏图标中心 24px 严格对齐
   assert.match(nativeApp, /TrafficLightPosition:\s*&mygo\.Point\{X:\s*70,\s*Y:\s*17\}/, '主窗 TrafficLightPosition.Y 应为 17 以对齐 48px 顶栏 24px 中心线')
+  // 仅主界面上方灰色顶栏（随 --window-bar-height 伸缩）为可拖区，独立栏与侧栏标题栏不扩大拖拽范围
   assert.match(toolbar, /\.top-wrap \{[^}]*--app-region:\s*drag;/, 'TopToolbar .top-wrap 须声明 --app-region: drag 以适配 mygo 拖拽')
-  assert.match(toolbar, /\.topbar \{[^}]*--app-region:\s*drag;/, 'TopToolbar .topbar 须声明 --app-region: drag 扩大可拖区域')
+  assert.match(toolbar, /\.topbar \{[^}]*height:\s*var\(--window-bar-height,\s*48px\);[^}]*--app-region:\s*drag;/, 'TopToolbar .topbar 高度须跟随 --window-bar-height 并保持可拖')
   assert.match(toolbar, /\.topbar :is\([^)]*\)\s*\{[^}]*--app-region:\s*no-drag;/, '顶栏交互控件须声明 --app-region: no-drag')
+  for (const mq of toolbar.match(/@(?:container|media)[^{]*\{[\s\S]*?\}\s*\}/g) ?? []) {
+    assert.ok(!/app-region:\s*no-drag/.test(mq), '窄屏/缩小高度响应规则不得关闭灰色顶栏的拖拽能力')
+  }
+  assert.ok(!/app-region:\s*drag/.test(rail), '独立栏 PrimaryRail 不得设为窗口拖拽区')
+  assert.ok(!/app-region:\s*drag/.test(sidebar), '侧栏 SidebarNav 标题栏不得设为窗口拖拽区')
   assert.match(components, /button, a, input, textarea, select, \[tabindex\] \{[^}]*--app-region:\s*no-drag;/, '基础交互元素须声明 --app-region: no-drag')
 
-  // 未整理卡片采用挂线 + 银夹微晃样式，并遵守减弱动效设置
-  assert.ok(sidebar.includes('class="unorg-cord"') && sidebar.includes('class="unorg-clip"') && sidebar.includes('@keyframes unorg-sway'), '未整理卡片应渲染贯穿左右的挂线、银色夹子与微晃动效')
+  // 未整理卡片采用挂线 + 小号桃木夹 + 阻尼阵风微晃动效，并遵守减弱动效设置
+  assert.ok(sidebar.includes('class="unorg-cord"') && sidebar.includes('class="unorg-clip"') && sidebar.includes('@keyframes unorg-sway'), '未整理卡片应渲染贯穿左右的挂线、木夹与自然抖动动效')
+  assert.match(sidebar, /\.unorg-clip \{[^}]*width:\s*4\.5px;[^}]*height:\s*8\.5px;[^}]*#c99266/, '未整理挂线夹子应为比银夹更小号的暖桃木色夹子')
+  assert.ok(sidebar.includes('var(--gust'), '未整理卡片微晃动效须复用阵风阻尼衰减而非生硬匀速往返')
   assert.match(sidebar, /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.unorg-hang \{ animation: none; \}/, '未整理挂线动效须尊重 prefers-reduced-motion')
   assert.match(sidebar, /html\[data-motion-paused='true'\] \.unorg-hang \{ animation: none; \}/, '未整理挂线动效须尊重 data-motion-paused')
 })

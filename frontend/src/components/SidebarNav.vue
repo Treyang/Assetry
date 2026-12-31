@@ -46,14 +46,17 @@ const activeMenuRule = computed(() => menuRuleId.value ? cleanupRulesList.value.
 const unorganizedThumbs = computed(() => (props.untaggedPreviews ?? []).filter(Boolean).slice(0, 7))
 const unorganizedCountLabel = computed(() => (props.counts.untagged ?? 0).toLocaleString('en-US'))
 const THUMB_TILTS = [-6, 5, -4, 6, -5, 4, -3]
-const THUMB_SWAY_DURS = [3.4, 4.1, 3.7, 4.4, 3.6, 4.2, 3.9]
-const THUMB_SWAY_DELAYS = [-0.4, -1.7, -0.9, -2.3, -1.2, -2.8, -0.6]
+// 复刻挂线刘海的阵风阻尼摆动：每张卡有微小周期差异与 45ms 级错峰，避免机械同步晃动。
+const THUMB_GUST_DEG = [2.6, -2.2, 2.9, -2.4, 2.3, -2.7, 2.1]
+const THUMB_SWAY_DURS = [6.4, 6.9, 6.2, 7.1, 6.6, 7.3, 6.5]
+const THUMB_SWAY_DELAYS = [0.15, 0.24, 0.33, 0.42, 0.51, 0.60, 0.69]
 const thumbStyle = (idx: number, total: number) => {
   const t = total > 1 ? idx / (total - 1) : 0.5
-  // 沿 SVG 抛物线 M0 4.5 Q110 11.5 220 4.5 计算下垂量，让每枚银夹稳稳咬在挂线上。
+  // 沿 SVG 抛物线 M0 4.5 Q110 11.5 220 4.5 计算下垂量，让每枚桃木夹稳稳咬在挂线上。
   const sag = Math.round(4 * t * (1 - t) * 3.5 * 10) / 10
   return {
     '--tilt': `${THUMB_TILTS[idx % THUMB_TILTS.length]}deg`,
+    '--gust': `${THUMB_GUST_DEG[idx % THUMB_GUST_DEG.length]}deg`,
     '--hang-y': `${sag}px`,
     '--sway-dur': `${THUMB_SWAY_DURS[idx % THUMB_SWAY_DURS.length]}s`,
     '--sway-delay': `${THUMB_SWAY_DELAYS[idx % THUMB_SWAY_DELAYS.length]}s`,
@@ -381,7 +384,7 @@ onBeforeUnmount(() => {
   --directory-leaf: var(--ds-foreground-secondary);
   --directory-line: color-mix(in srgb, var(--ds-foreground-secondary) 26%, transparent);
   width: 100%; height: 100%; min-width: 0; display: flex; flex-direction: column; background: var(--ds-background-primary); user-select: none; }
-.panel-head { position: relative; height: var(--window-header-height, 40px); padding: 0 var(--ds-space-md) 0 var(--ds-space-lg); display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-xs); flex-shrink: 0; background: var(--ds-background-primary); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); --app-region: drag; -webkit-app-region: drag; }
+.panel-head { position: relative; height: var(--window-header-height, 40px); padding: 0 var(--ds-space-md) 0 var(--ds-space-lg); display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-xs); flex-shrink: 0; background: var(--ds-background-primary); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); }
 .panel-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
 .panel-head-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .sidebar-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--ds-space-md) var(--ds-space-md) var(--ds-space-xl); display: flex; flex-direction: column; gap: var(--ds-space-lg); }
@@ -419,7 +422,7 @@ onBeforeUnmount(() => {
 .row-action.is-vertical :deep(.icon-glyph) { transform: rotate(90deg); }
 .nav-row:hover .row-action, .nav-row:focus-within .row-action, .row-action.is-open { opacity: 1; } .row-action:hover, .row-action.is-open { background: var(--ds-surface-tertiary); color: var(--ds-foreground-primary); }
 .cap-badge { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); white-space: nowrap; } .cap-badge.is-offline { color: var(--ds-gold-foreground); }
-/* 图8 复刻：「未整理」卡片（零 border 占位确保与「全部」0px 误差共线 + 挂线刘海银夹微晃） */
+/* 图8 复刻：「未整理」卡片（零 border 占位确保与「全部」0px 误差共线 + 小号桃木夹挂线阵风微晃） */
 .unorganized-card { width: 100%; margin-top: var(--ds-space-xs); padding: 8px var(--ds-space-sm) 10px; border: 0; border-radius: var(--ds-radius-xl); background: var(--ds-background-elevated); box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle), 0 1px 3px oklch(0% 0 0 / 0.04); display: flex; flex-direction: column; align-items: stretch; gap: 6px; text-align: left; color: var(--ds-foreground-primary); overflow: hidden; transition: background-color var(--ds-duration-fast), box-shadow var(--ds-duration-fast); }
 .unorganized-card:hover { box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-strong), 0 2px 6px oklch(0% 0 0 / 0.06); }
 .unorganized-card.is-active { background: var(--ds-surface-primary); box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-strong), 0 1px 3px oklch(0% 0 0 / 0.06); }
@@ -432,17 +435,25 @@ onBeforeUnmount(() => {
 .dedup-count { min-width: 18px; height: 16px; padding: 0 5px; border-radius: var(--ds-radius-full); display: inline-flex; align-items: center; justify-content: center; background: var(--ds-accent-tint); color: var(--ds-accent-foreground); font-variant-numeric: tabular-nums; }
 .unorg-strip { position: relative; margin: 0 calc(var(--ds-space-sm) * -1) -2px; padding: 6px 12px 6px; min-height: 50px; display: flex; align-items: flex-start; justify-content: center; overflow: visible; }
 .unorg-cord { position: absolute; left: 0; right: 0; top: 2px; width: 100%; height: 20px; pointer-events: none; z-index: 1; }
-.unorg-cord path { fill: none; stroke: color-mix(in srgb, var(--ds-foreground-secondary) 48%, transparent); stroke-width: 1.25; vector-effect: non-scaling-stroke; stroke-linecap: round; }
-.unorg-hang { position: relative; flex: none; margin-left: -9px; padding-top: 4px; transform-origin: center 1px; transform: translateY(var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); animation: unorg-sway var(--sway-dur, 4s) ease-in-out var(--sway-delay, 0s) infinite alternate; will-change: transform; }
+.unorg-cord path { fill: none; stroke: color-mix(in srgb, #8c6a4a 42%, var(--ds-foreground-secondary)); stroke-width: 1.2; vector-effect: non-scaling-stroke; stroke-linecap: round; }
+.unorg-hang { position: relative; flex: none; margin-left: -9px; padding-top: 4px; transform-origin: center 1px; transform: translateY(var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); animation: unorg-sway var(--sway-dur, 6.5s) ease-in-out var(--sway-delay, 0s) infinite; will-change: transform; }
 .unorg-hang:first-of-type { margin-left: 0; }
-.unorg-clip { position: absolute; top: -1px; left: 50%; z-index: 3; width: 6px; height: 11px; margin-left: -3px; border-radius: 1.5px; background: linear-gradient(90deg, #8e96a3 0%, #f4f6f9 36%, #c8cdd6 68%, #7d8594 100%); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.85), inset 0 -1px 0 rgb(0 0 0 / 0.25), 0 1.5px 2px rgb(0 0 0 / 0.28); pointer-events: none; }
-.unorg-clip::before { content: ''; position: absolute; left: 1px; right: 1px; top: 3.5px; height: 1px; background: rgb(55 62 74 / 0.48); }
-.unorg-clip::after { content: ''; position: absolute; left: 1.5px; right: 1.5px; bottom: 1.5px; height: 2px; border-radius: 0.5px; background: rgb(255 255 255 / 0.45); }
+/* 小号桃木夹：暖桃木色阶 + 中段暗金属弹簧圈 + 轻微立体阴影 */
+.unorg-clip { position: absolute; top: 0; left: 50%; z-index: 3; width: 4.5px; height: 8.5px; margin-left: -2.25px; border-radius: var(--ds-radius-xs); background: linear-gradient(90deg, #9a653f 0%, #c99266 28%, #dca97b 50%, #b87e52 78%, #8b5632 100%); box-shadow: inset 0 1px 0 rgb(255 232 204 / 0.55), inset 0 -1px 0 rgb(72 38 16 / 0.45), 0 1px 2px rgb(60 32 12 / 0.30); pointer-events: none; }
+.unorg-clip::before { content: ''; position: absolute; left: -0.25px; right: -0.25px; top: 3.25px; height: 1.5px; background: linear-gradient(90deg, #525760, #adb3bd, #4b5059); box-shadow: 0 0.5px 0 rgb(0 0 0 / 0.25); }
+.unorg-clip::after { content: ''; position: absolute; left: 1.5px; right: 1.5px; bottom: 0.75px; height: 1.5px; background: rgb(88 48 22 / 0.38); }
 .unorg-thumb { display: block; width: 38px; height: 32px; object-fit: cover; object-position: top center; border-radius: var(--ds-radius-xs); border: 2px solid var(--ds-background-elevated); background: var(--ds-surface-secondary); box-shadow: 0 2px 5px oklch(0% 0 0 / 0.18); transition: box-shadow var(--ds-duration-fast) var(--ds-easing-standard); }
 .unorganized-card:hover .unorg-thumb { box-shadow: 0 4px 8px oklch(0% 0 0 / 0.22); }
+/* 参照挂线刘海 DampedPendulumAngle(stiffness=38, damping=2.4) + 0.30s 阵风推起 + 静息等待自然回落 */
 @keyframes unorg-sway {
-  0% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - 1.8deg)); }
-  100% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + 1.8deg)); }
+  0% { transform: translateY(var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); }
+  4.6% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + var(--gust, 2.6deg))); }
+  12.6% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - var(--gust, 2.6deg) * 0.54)); }
+  20.6% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + var(--gust, 2.6deg) * 0.29)); }
+  28.6% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - var(--gust, 2.6deg) * 0.16)); }
+  36.6% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + var(--gust, 2.6deg) * 0.08)); }
+  44.6% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - var(--gust, 2.6deg) * 0.04)); }
+  53.8%, 100% { transform: translateY(var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); }
 }
 @media (prefers-reduced-motion: reduce) { .unorg-hang { animation: none; } }
 html[data-motion-paused='true'] .unorg-hang { animation: none; }

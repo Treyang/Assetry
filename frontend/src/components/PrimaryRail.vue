@@ -115,7 +115,7 @@ onUnmounted(() => {
   </nav>
 </template>
 <style scoped>
-.primary-rail { position: relative; z-index: 45; width: 44px; height: calc(100% + 8px); display: flex; flex-direction: column; align-items: center; gap: var(--ds-space-2xs); padding: 8px 0 0; background: transparent; overflow: visible; user-select: none; --app-region: drag; -webkit-app-region: drag; }
+.primary-rail { position: relative; z-index: 45; width: 44px; height: calc(100% + 8px); display: flex; flex-direction: column; align-items: center; gap: var(--ds-space-2xs); padding: 8px 0 0; background: transparent; overflow: visible; user-select: none; }
 .rail-brand { position: relative; width: 32px; height: 32px; flex-shrink: 0; border-radius: var(--ds-radius-md); background: transparent; color: var(--ds-accent-contrast); display: inline-flex; align-items: center; justify-content: center; transition: opacity var(--ds-duration-fast) var(--ds-easing-standard), transform var(--ds-duration-release) var(--ds-easing-spring-ui); }
 .rail-brand:hover { opacity: .9; }
 .rail-brand.is-active { box-shadow: 0 1px 2px rgb(0 0 0 / 16%), 0 0 0 1px var(--ds-border-strong); }
@@ -142,7 +142,7 @@ onUnmounted(() => {
 .extension-tray.expanded :deep(.icon-svg), .page-icon, [data-theme="dark"] .rail-btn :deep(.icon-svg) { filter: drop-shadow(0 1px 1px rgb(0 0 0 / 36%)); }
 .primary-rail::before { content: ""; position: absolute; inset: 0 0 100px; z-index: -1; }
 .rail-footer { width: 44px; height: 92px; justify-content: center; flex: none; }
-.extension-tray { width: 36px; padding: 2px; border-radius: 9px; transition: background-color 180ms ease, box-shadow 180ms ease; --app-region: no-drag; -webkit-app-region: no-drag; }
+.extension-tray { width: 36px; padding: 2px; border-radius: 9px; transition: background-color 180ms ease, box-shadow 180ms ease; }
 .extension-tray.expanded { background: linear-gradient(#363944, #21232b 36%, #1c1e25); box-shadow: inset 0 1px 1px #ffffff48, inset 0 -1px 1px #0008, 0 2px 3px #0003; }
 .extension-tray.expanded .rail-btn { color: #fff; background: transparent; box-shadow: none; }
 .extension-tray.expanded .rail-btn:is(:hover,:focus-visible,[aria-pressed=true]) { background: #ffffff24; }
