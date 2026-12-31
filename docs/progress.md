@@ -1,6 +1,6 @@
 # assetry · 进度总览
 
-**更新于 2026-12-31。** 主干已有多目录资料库、混合检索、插件 v1、个人资产树与 V7 切片。已整理[个人资产管理与复用路线图](vision-and-architecture.md)。前三项核查与原型已交付，生产版的历史取用仍待修复。跨会话接续、本地 MCP、内置 PA 与扩展生成尚未实现。
+**更新于 2026-12-31。** 主干已有多目录资料库、混合检索、插件 v1、个人资产树与 V7 切片。已整理[个人资产管理与复用路线图](vision-and-architecture.md)。前三项核查与原型已交付，快照取用与分支画廊已在 `fix/snapshot-reuse` 分支修复（待合入 `main` 与实机手测落地）。跨会话接续、本地 MCP、内置 PA 与扩展生成尚未实现。
 
 ## 一、怎么看（状态约定）
 
@@ -34,12 +34,12 @@
 
 ## 三、下一步（待办板）
 
-**作品与复用。** [短期](vision-and-architecture.md#短期)先处理取用偏差。[中期](vision-and-architecture.md#中期)验证跨会话接续、检索和扩展输入输出。[长期](vision-and-architecture.md#长期)按实际复用需求推进 PA 与扩展生态。会话采集方式待选，Magpie 仅作参考。
+**作品与复用。** [短期](vision-and-architecture.md#短期)先验证实际取用与手动保存。[中期](vision-and-architecture.md#中期)验证跨会话接续、检索和扩展输入输出。[长期](vision-and-architecture.md#长期)按实际复用需求推进 PA 与扩展生态。会话采集方式待选，Magpie 仅作参考。
 
-- [x] [T01 快照取用核查](specs/029-snapshot-audit.md)。文本与 PNG 均复现展示版和系统交接文件不一致。隔离桌面测试抵达系统调用前，未验证外部应用落地。另有损坏未报告、空格重复响应和分支画廊缺失。
+- [x] [T01 快照取用核查](specs/029-snapshot-audit.md)。`fix/snapshot-reuse` 已修复展示版取用、空格重复响应、异常提示和分支画廊。320 项隔离库两次返回保留镜头与选择，文本及 PNG 的 40 次系统交接摘要一致。定向竞态、前端与浏览器扩展 245 项通过。全量验证仍受已有的 hub_mounts.go 格式和文件夹模板断言阻挡。
 - [x] [T02 例卡与流程](specs/029-asset-journey.md)。字标保留原件缺口，组会模板区分母版更新与一次取用。
 - [x] [T03 离线交互原型](prototypes/asset-journey/index.html)。可批量拖入、比较局部、固定版本、导出接续资料。演示数据仅保留在本页，不接生产库。
-- [ ] [T04 手动保存与复用](vision-and-architecture.md#t04-打通不依赖-ai-的最小实现)。先明确取用意图、损坏处理与回归，补非锁屏实际落地，再根据原型使用结果确定最小存储契约。
+- [ ] [T04 手动保存与复用](vision-and-architecture.md#t04-打通不依赖-ai-的最小实现)。补外部应用打开、Quick Look、访达拖放与剪贴板粘贴实测，再根据原型使用结果确定最小存储契约。
 
 **已有工作与其他待验项**
 
@@ -53,7 +53,7 @@
 
 - [x] 次级抽屉不限深度目录树（2026-12-29，`feat/drawer-infinite-tree` → 合入 `main`，规格 `docs/specs/026-drawer-infinite-tree.md`）。移除后端 `maxTreeDepth=3` 限制并保证 `Children` 非 `null`；新增 `SidebarTreeBranch.vue` 递归组件与 `drawerTree.ts` 纯函数，第 1/2 级 20px、第 3 级起 12px 紧凑弯线缩进，支持 9 层以上逐级展开/选中、键盘导航、外部深层路径自动展开祖先与已展开挂载随刷新同步更新；抽屉默认宽 260px（拖动仍 180–360px，前进箭头实时对齐）；右边界线支持左键直接拖宽与双击复位（仅保留 `col-resize` 指针变化，无提示气泡/高亮线/手柄图标/短竖线装饰）（修复 `--window-left-width` 的 `inherits:false` 导致把手偏移到左栏内侧的根因）。
 
-- [>] [025 个人资产树与进化切片](specs/025-asset-tree.md) 已进入 `main`。已实现显式精选、主库不可变快照、SQLite V7、树主页及检查器版本胶片。正式验收记录已核对 `pre-v7` 备份与 5 条副本样本，仍待数百项分支的桌面画廊返回与编排实测。固定版的实际取用另见 T01。
+- [>] [025 个人资产树与进化切片](specs/025-asset-tree.md) 已进入 `main`。已实现显式精选、主库不可变快照、SQLite V7、树主页及检查器版本胶片。正式验收记录已核对 `pre-v7` 备份与 5 条副本样本，320 项画廊返回见 T01，仍待桌面编排后原路径复测。
 
 - [x] S0：确认 `002-real-library.md` 的 10 项开放问题，把库布局、存储语义、DDL、删除/备份/对账契约写入 `docs/architecture.md`，并对齐 PRD 与进度（2026-11-27）。
 - [x] S1 持久化 + 备份 + 去示例：接 `mygo/plugins/sqlite`、建表与迁移、WAL、每日首开双阶段原子备份（保留 7 份）、关闭 checkpoint、损坏恢复/只读保护；删除自动灌示例与生产示例入口，夹具移入 `_test.go`（2026-11-27）。

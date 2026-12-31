@@ -313,6 +313,14 @@ func (s *Service) OpenItem(ctx context.Context, req OpenItemRequest) error {
 	if !slices.Contains([]string{"default", "reveal", "external", "quicklook", "source"}, action) {
 		return fmt.Errorf("无效的打开方式: %q", req.Action)
 	}
+	if req.Displayed && (action == "default" || action == "quicklook") {
+		return s.withDisplayFiles(ctx, []string{req.ItemID}, func(paths []string, _ model.AssetKind) error {
+			if s.sys.OpenHandler == nil {
+				return errOpenHandlerMissing
+			}
+			return s.openLocal(action, paths[0])
+		})
+	}
 	return s.withStore(ctx, func(st *core.LibraryStore) error {
 		item, ok := findItem(st, req.ItemID)
 		if !ok {
@@ -348,19 +356,25 @@ func (s *Service) OpenItem(ctx context.Context, req OpenItemRequest) error {
 		case s.sys.OpenHandler == nil:
 			return errOpenHandlerMissing
 		case action == "default" && !isURL:
-			err := s.sys.OpenHandler(action, target)
-			if err == nil {
-				return nil
-			}
-			if qlErr := s.sys.OpenHandler("quicklook", target); qlErr == nil {
-				return nil
-			} else {
-				return fmt.Errorf("%w（快速预览回退失败: %v）", err, qlErr)
-			}
+			return s.openLocal(action, target)
 		default:
 			return s.sys.OpenHandler(action, target)
 		}
 	})
+}
+func (s *Service) openLocal(action, target string) error {
+	if action != "default" {
+		return s.sys.OpenHandler(action, target)
+	}
+	err := s.sys.OpenHandler(action, target)
+	if err == nil {
+		return nil
+	}
+	if qlErr := s.sys.OpenHandler("quicklook", target); qlErr == nil {
+		return nil
+	} else {
+		return fmt.Errorf("%w（快速预览回退失败: %v）", err, qlErr)
+	}
 }
 func collectionPostSourceURL(st *core.LibraryStore, item model.AssetItem) string {
 	if clean, err := sanitizeHTTPURL(item.SourceURL); err == nil {
@@ -376,9 +390,9 @@ func collectionPostSourceURL(st *core.LibraryStore, item model.AssetItem) string
 	return ""
 }
 
-// StartItemDrag 启动原生文件拖出，始终传递真实原文件路径（严禁让 WebView 回退拖拽低清缩略图）。
+// StartItemDrag 启动原生文件拖出，普通入口传原件，树入口交付经验证的展示版副本。
 func (s *Service) StartItemDrag(ctx context.Context, req StartItemDragRequest) (StartItemDragResponse, error) {
-	if s.sys.StartItemDrag == nil {
+	if !req.Displayed && s.sys.StartItemDrag == nil {
 		return StartItemDragResponse{}, nil
 	}
 	ids := make([]string, 0, len(req.ItemIDs))
@@ -397,12 +411,42 @@ func (s *Service) StartItemDrag(ctx context.Context, req StartItemDragRequest) (
 	if len(ids) == 0 {
 		return StartItemDragResponse{}, nil
 	}
+	if req.Displayed {
+		err := s.withDisplayFiles(ctx, ids, func(paths []string, _ model.AssetKind) error {
+			if s.sys.StartSnapshotDrag == nil {
+				return errors.New("当前窗口无法拖出展示版")
+			}
+			ok, e := s.sys.StartSnapshotDrag(paths, req.Width, req.Height)
+			if e != nil {
+				return e
+			}
+			if !ok {
+				return errors.New("未能启动展示版拖动")
+			}
+			return nil
+		})
+		return StartItemDragResponse{Started: err == nil}, err
+	}
 	return callStore(s, ctx, func(_ *core.LibraryStore) (StartItemDragResponse, error) {
 		started, err := s.sys.StartItemDrag(ids, req.Width, req.Height)
 		return StartItemDragResponse{Started: started}, err
 	})
 }
 func (s *Service) CopyRef(ctx context.Context, req CopyRefRequest) (CopyRefResponse, error) {
+	if req.Displayed && strings.EqualFold(strings.TrimSpace(req.Kind), "asset") {
+		var out CopyRefResponse
+		err := s.withDisplayFiles(ctx, []string{req.ItemID}, func(paths []string, kind model.AssetKind) error {
+			if s.sys.ClipboardFileWriter == nil {
+				return errClipboardMissing
+			}
+			if err := s.sys.ClipboardFileWriter(paths[0], kind); err != nil {
+				return err
+			}
+			out.Text = paths[0]
+			return nil
+		})
+		return out, err
+	}
 	return callStore(s, ctx, func(st *core.LibraryStore) (CopyRefResponse, error) {
 		kind := cmp.Or(strings.ToLower(strings.TrimSpace(req.Kind)), "path")
 		item, ok := findItem(st, req.ItemID)

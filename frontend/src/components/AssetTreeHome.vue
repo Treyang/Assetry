@@ -1,29 +1,59 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { assetryClient, isDesktopConnected } from '../api/client'
 import type { AssetTreeNodeDTO } from '../types/ipc'
-import { treeSeason, type TreeItem } from '../utils/assetTree'
+import { useItemDragOut } from '../composables/useItemDragOut'
+import { branchAssets, treeItem, treeSeason, type TreeItem } from '../utils/assetTree'
 import AssetTreeCanvas from './AssetTreeCanvas.vue'
 import IconSvg from './IconSvg.vue'
 
 const props = defineProps<{ refreshKey?: string | number; selectedItemId?: string | null; libraryReadOnly?: boolean }>()
-const emit = defineEmits<{ 'select-asset': [itemId: string]; 'open-asset': [itemId: string]; 'show-all': []; toast: [message: string] }>()
+const emit = defineEmits<{ 'select-asset': [itemId: string]; 'open-asset': [itemId: string]; 'quick-look': [itemId: string]; 'show-all': []; 'clear-selection': []; toast: [message: string] }>()
 const rawNodes = ref<AssetTreeNodeDTO[]>([]), loading = ref(false), editing = ref(false), branchDraft = ref(''), branchFormOpen = ref(false)
 const persistedOpened = new Set<string>(), opened = ref<Set<string>>(new Set(persistedOpened)), selectedNodeId = ref(''), season = ref(treeSeason(new Date()))
-const treeRows = computed<TreeItem[]>(() => rawNodes.value.map((n) => ({
-  id: n.id, parent: n.parentId, name: n.name, usage: n.usageHint, offline: n.offline, source: n.sourceLabel,
-  kind: n.nodeKind === 'branch' ? 'branch' : (n.assetKind === 'image' ? 'image' : n.assetKind === 'code' ? 'code' : 'note'),
-  pin: n.pinnedVersion && n.pinnedVersion > 0 ? n.pinnedVersion : undefined,
-  versions: (n.versions ?? []).map((v) => ({ body: v.mediaUrl || v.note || `V${v.versionNum}`, note: v.note, date: v.createdAt })),
-})))
+const treeRows = computed<TreeItem[]>(() => rawNodes.value.map(treeItem))
+const gallery = ref<string | null>(null)
+const cards = computed(() => gallery.value === null ? [] : branchAssets(rawNodes.value, gallery.value))
+const back = ref<HTMLButtonElement>()
+const canvas = ref<InstanceType<typeof AssetTreeCanvas>>()
+const { onDragPointerDown } = useItemDragOut({ displayed: () => true, onError: message => emit('toast', message) })
+let camera: ReturnType<InstanceType<typeof AssetTreeCanvas>['snapshot']> | undefined
+async function showGallery(parent: string) {
+  camera = canvas.value?.snapshot()
+  gallery.value = parent
+  await nextTick()
+  back.value?.focus()
+}
+async function closeGallery() {
+  const id = '~' + gallery.value
+  gallery.value = null
+  await nextTick()
+  canvas.value?.$el.querySelector('[data-id="' + CSS.escape(id) + '"]')?.focus({ preventScroll: true })
+  if (camera) canvas.value?.restore(camera)
+}
+function quickLook(item: TreeItem) {
+  const id = rawNodes.value.find(n => n.id === item.id)?.itemId
+  if (id) emit('quick-look', id)
+}
 const hasCuratedAssets = computed(() => rawNodes.value.some((n) => n.nodeKind === 'asset' && (n.versions?.length ?? 0) > 0))
 const syncSelected = (id?: string | null) => { selectedNodeId.value = (id ? rawNodes.value.find((n) => n.itemId === id)?.id : '') ?? '' }
+let request = 0
 async function loadTree() {
+  const seq = ++request
   if (!isDesktopConnected()) { rawNodes.value = []; return }
   loading.value = true
-  try { rawNodes.value = (await assetryClient.getAssetTree()).nodes ?? []; syncSelected(props.selectedItemId) }
-  catch (e) { emit('toast', e instanceof Error ? e.message : '读取资产树失败') }
-  finally { loading.value = false }
+  try {
+    const result = await assetryClient.getAssetTree()
+    if (seq !== request) return
+    rawNodes.value = result.nodes ?? []
+    syncSelected(props.selectedItemId)
+    if (props.selectedItemId && !selectedNodeId.value) emit('clear-selection')
+    if (gallery.value !== null && !cards.value.length) await closeGallery()
+  } catch (e) {
+    if (seq === request) emit('toast', e instanceof Error ? e.message : '读取资产树失败')
+  } finally {
+    if (seq === request) loading.value = false
+  }
 }
 onMounted(() => { void loadTree() })
 watch(() => props.refreshKey, () => { void loadTree() })
@@ -44,7 +74,7 @@ async function createBranch() {
 </script>
 <template>
   <section class="tree-home" aria-label="个人资产树">
-    <div v-if="hasCuratedAssets" class="tree-home-tools">
+    <div v-if="hasCuratedAssets && gallery === null" class="tree-home-tools">
       <span class="season-pill">{{ season.name }}季</span>
       <button v-if="!libraryReadOnly" type="button" class="btn btn-subtle tool-btn" @click="branchFormOpen = !branchFormOpen"><IconSvg name="plus" :size="14" />分支</button>
       <button v-if="!libraryReadOnly" type="button" class="btn btn-subtle tool-btn" :class="{ 'is-active': editing }" :aria-pressed="editing" @click="editing = !editing">{{ editing ? '完成编排' : '编排' }}</button>
@@ -53,15 +83,36 @@ async function createBranch() {
         <button type="submit" class="btn btn-primary tool-btn" :disabled="!branchDraft.trim()">创建</button>
       </form>
     </div>
-    <AssetTreeCanvas v-if="hasCuratedAssets" :season="season" :rows="treeRows" :editing="editing" :selected="selectedNodeId" :opened="opened" @pick="onPick" @preview="onPreview" @toggle="onToggle" @gallery="emit('show-all')" @move="onMove" @blank="selectedNodeId = ''" />
+    <AssetTreeCanvas ref="canvas" :class="{ concealed: gallery !== null }" :inert="gallery !== null" v-if="hasCuratedAssets" :season="season" :rows="treeRows" :editing="editing" :selected="selectedNodeId" :opened="opened" @pick="onPick" @preview="onPreview" @toggle="onToggle" @gallery="showGallery" @quick-look="quickLook" @move="onMove" @blank="selectedNodeId = ''" />
     <div v-else class="tree-empty"><div class="tree-empty-card">
       <IconSvg name="tree" :size="28" /><h2>还没有精选资产</h2>
       <p>{{ loading ? '正在读取资产树…' : '挂载和扫描不会自动上树。去资料里选中想反复使用的内容，点「标为精选」就会长到这里。' }}</p>
       <div class="tree-empty-actions"><button type="button" class="btn btn-primary" @click="emit('show-all')">去资料中选择</button></div>
     </div></div>
+    <section v-if="gallery !== null" class="branch-gallery" aria-label="分支画廊" @keydown.esc.stop.prevent="closeGallery">
+      <button ref="back" class="btn btn-subtle tool-btn" @click="closeGallery"><IconSvg name="tree" :size="16" />返回资产树</button>
+      <div class="branch-cards scroller">
+        <button v-for="card in cards" :key="card.id" class="branch-card" :aria-label="card.name" :aria-pressed="selectedNodeId === card.id"
+          @click="emit('select-asset', card.itemId)" @dblclick="emit('open-asset', card.itemId)"
+          @keydown.enter.stop.prevent="!$event.repeat && emit('open-asset', card.itemId)"
+          @keydown.space.stop.prevent="!$event.repeat && emit('quick-look', card.itemId)"
+          @dragstart.prevent @pointerdown="onDragPointerDown($event, { itemId: card.itemId, allowButton: true })">
+          <img v-if="card.version?.mediaUrl" :key="card.version.snapshotSha" :src="card.version.mediaUrl" draggable="false" loading="lazy" :alt="card.name + ' · 无法预览此快照'" />
+          <span v-else>{{ card.name }}<br>{{ card.version ? 'V' + card.version.versionNum : '展示版缺失' }}</span>
+        </button>
+      </div>
+    </section>
   </section>
 </template>
 <style scoped>
+.concealed { visibility: hidden; }
+.branch-gallery { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 12px; padding: 16px; }
+.branch-gallery > button { align-self: flex-start; }
+.branch-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr)); grid-auto-rows: 160px; min-height: 0; gap: 8px; overflow-y: auto; align-content: start; }
+.branch-card { border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-lg); overflow: hidden; background: var(--ds-background-elevated); width: 100%; height: 100%; min-width: 0; color: var(--ds-foreground-primary); }
+.branch-card[aria-pressed="true"] { border-color: var(--ds-accent); }
+.branch-card img { width: 100%; height: 100%; object-fit: cover; }
+.branch-card span { display: block; padding: 12px; overflow-wrap: anywhere; }
 .tree-home { --tree-page-offset: 40px; position: relative; flex: 1; min-width: 0; min-height: 0; width: 100%; height: 100%; display: flex; flex-direction: column; background: var(--ds-background-primary); overflow: hidden; }
 .tree-home:has(.branch-popover) { --tree-page-offset: 88px; }
 .tree-home-tools { position: absolute; top: 14px; right: 14px; z-index: 6; display: flex; align-items: center; gap: 6px; }

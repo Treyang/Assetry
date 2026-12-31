@@ -199,20 +199,23 @@ type (
 		CanUndo  bool   `json:"canUndo"`
 	}
 	OpenItemRequest struct {
-		ItemID string `json:"itemId"`
-		Action string `json:"action"`
+		Displayed bool   `json:"displayed,omitempty"`
+		ItemID    string `json:"itemId"`
+		Action    string `json:"action"`
 	}
 	StartItemDragRequest struct {
-		ItemIDs []string `json:"itemIds"`
-		Width   float32  `json:"width,omitempty"`
-		Height  float32  `json:"height,omitempty"`
+		Displayed bool     `json:"displayed,omitempty"`
+		ItemIDs   []string `json:"itemIds"`
+		Width     float32  `json:"width,omitempty"`
+		Height    float32  `json:"height,omitempty"`
 	}
 	StartItemDragResponse struct {
 		Started bool `json:"started"`
 	}
 	CopyRefRequest struct {
-		ItemID string `json:"itemId"`
-		Kind   string `json:"kind"`
+		Displayed bool   `json:"displayed,omitempty"`
+		ItemID    string `json:"itemId"`
+		Kind      string `json:"kind"`
 	}
 	CopyRefResponse struct {
 		Text string `json:"text"`

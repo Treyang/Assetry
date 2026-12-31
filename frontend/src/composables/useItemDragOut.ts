@@ -125,10 +125,11 @@ function isNearWindowEdge(x: number, y: number): boolean {
   return x <= 4 || y <= 4 || x >= window.innerWidth - 4 || y >= window.innerHeight - 4
 }
 
-export function useItemDragOut(options?: { allowInternalDrop?: boolean }) {
+export function useItemDragOut(options?: { allowInternalDrop?: boolean; displayed?: () => boolean; onError?: (message: string) => void }) {
   const allowInternalDrop = Boolean(options?.allowInternalDrop)
   const ctrl = createItemDragController({
-    startDrag: (payload) => assetryClient.startItemDrag(payload),
+    startDrag: (payload) => assetryClient.startItemDrag(options?.displayed?.() ? { ...payload, displayed: true } : payload)
+      .catch(e => options?.onError?.(e instanceof Error ? e.message : '拖出失败')),
   })
   let listening = false
   let internalActive: { itemIds: string[]; width?: number; height?: number; startX: number; startY: number; pointerId?: number; engaged: boolean } | null = null

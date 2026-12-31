@@ -482,6 +482,7 @@ func SnapshotFilePath(loc LibraryLocation, sha string) (string, bool) {
 func writeSnapshotReader(loc LibraryLocation, r io.Reader) (sha string, written int64, err error) {
 	defer catchErr(&err)
 	checkf(os.MkdirAll(loc.TmpDirPath(), 0o755), "创建快照临时目录失败")
+	check(ensureRealDirWithinLibrary(loc, loc.TmpDirPath(), "tmp", "写入快照"))
 	tmpFile := mustWrap(os.CreateTemp(loc.TmpDirPath(), "snap-*"))("创建快照临时文件失败")
 	tmpPath := tmpFile.Name()
 	defer func() {
@@ -499,16 +500,17 @@ func writeSnapshotReader(loc LibraryLocation, r io.Reader) (sha string, written 
 	target, ok := SnapshotFilePath(loc, sha)
 	guardf(!ok, "无法定位快照存储路径")
 	check(prepareAndVerifyDirs(loc, []namedDir{{loc.SnapshotsDirPath(), "snapshots"}, {filepath.Dir(target), "snapshots"}}, "写入快照"))
-	if existing, e := os.Lstat(target); e == nil && existing.Mode().IsRegular() {
-		return sha, existing.Size(), nil
-	}
-	if e := os.Rename(tmpPath, target); e != nil {
-		if existing, statErr := os.Lstat(target); statErr == nil && existing.Mode().IsRegular() {
-			return sha, existing.Size(), nil
+	// 独占落位，冲突时只复用已校验的同一内容，不覆盖损坏文件。
+	if e := PlaceFileNoReplace(tmpPath, target); e != nil {
+		if !errors.Is(e, ErrPathExists) {
+			return "", 0, fmt.Errorf("提交快照文件失败: %w", e)
 		}
-		checkf(e, "提交快照文件失败")
+		if _, e = ReadSnapshotBytes(loc, sha); e != nil {
+			return "", 0, e
+		}
+	} else {
+		tmpPath = ""
 	}
-	tmpPath = ""
 	return sha, written, nil
 }
 func WriteSnapshotBytes(loc LibraryLocation, data []byte) (string, int64, error) {
@@ -531,8 +533,15 @@ func ReadSnapshotBytes(loc LibraryLocation, sha string) (data []byte, err error)
 	target, ok := SnapshotFilePath(loc, sha)
 	guardf(!ok, "快照标识非法")
 	check(ensureRealDirWithinLibrary(loc, filepath.Dir(target), "snapshots", "读取快照"))
-	must(lstatRegular(target, "快照不存在或不可读取", "快照对象不是普通文件"))
-	return os.ReadFile(target)
+	before := must(lstatRegular(target, "快照不存在或不可读取", "快照对象不是普通文件"))
+	check(ensureRealDirWithinLibrary(loc, loc.SnapshotsDirPath(), "snapshots", "读取快照"))
+	f := mustWrap(os.Open(target))("无法打开快照")
+	defer f.Close()
+	info := must(f.Stat())
+	guardf(!os.SameFile(before, info) || !info.Mode().IsRegular() || info.Size() > MaxAssetSnapshotBytes, "快照异常或超过大小限制")
+	data = must(io.ReadAll(io.LimitReader(f, MaxAssetSnapshotBytes+1)))
+	guardf(len(data) > MaxAssetSnapshotBytes || HashTextContent(data) != sha, "快照已损坏，内容与保存时不一致")
+	return data, nil
 }
 func CloneOrCopyFile(src, dst string) (strategy string, err error) {
 	defer catchErr(&err)

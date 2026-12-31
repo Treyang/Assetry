@@ -54,8 +54,8 @@ export interface EmbeddingStatusDTO { textModel: string; imageModel: string; ind
 export interface DeleteItemsReq { itemIds: string[]; confirmed?: boolean }
 export interface DeleteItemsResp { outcome: 'performed' | 'needs_confirm' | 'failed'; message: string; pendingTitle?: string; pendingCount?: number; canUndo: boolean }
 export interface UndoDeleteResp { restored: boolean; itemId?: string; title?: string; message: string; canUndo: boolean }
-export interface OpenItemReq { itemId: string; action: OpenAction }
-export interface CopyRefReq { itemId: string; kind: CopyRefKind }
+export interface OpenItemReq { displayed?: boolean; itemId: string; action: OpenAction }
+export interface CopyRefReq { displayed?: boolean; itemId: string; kind: CopyRefKind }
 export interface CopyRefResp { text: string }
 export interface AddMountReq { path: string; displayName?: string; defaultTier?: string; template?: string; capability?: MountCapability }
 export interface CreateWorkspaceMountReq { name: string; parentDir?: string; displayName?: string; defaultTier?: string; template?: string; capability?: MountCapability }
@@ -169,5 +169,5 @@ export interface CurateAssetReq { itemId: string; branchId: string; usageHint?: 
 export interface CommitAssetVersionReq { itemId: string; content?: string; note?: string }
 export interface PinAssetVersionReq { itemId: string; versionNum: number }
 export interface ReadAssetVersionReq { itemId: string; versionNum: number }
-export interface StartItemDragReq { itemIds: string[]; width?: number; height?: number }
+export interface StartItemDragReq { displayed?: boolean; itemIds: string[]; width?: number; height?: number }
 export interface StartItemDragResp { started: boolean }

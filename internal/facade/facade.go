@@ -20,6 +20,7 @@ import (
 
 type (
 	SystemHooks struct {
+		StartSnapshotDrag                     func([]string, float32, float32) (bool, error)
 		OpenHandler                           func(string, string) error
 		StartItemDrag                         func([]string, float32, float32) (bool, error)
 		SaveDialogHandler                     func(string, string) (string, error)
@@ -72,6 +73,7 @@ type (
 		Capture    CaptureHooks
 	}
 	Service struct {
+		displayDirs                                               []string
 		store                                                     *core.LibraryStore
 		runOnMain                                                 func(func())
 		sys                                                       SystemHooks
@@ -959,10 +961,21 @@ func (s *Service) GetAssetVersions(ctx context.Context, itemID string) (AssetVer
 	})
 }
 func (s *Service) ReadAssetVersionContent(ctx context.Context, req ReadAssetVersionRequest) (AssetVersionContentDTO, error) {
-	return callStore(s, ctx, func(st *core.LibraryStore) (AssetVersionContentDTO, error) {
-		v, text, err := st.ReadAssetVersionText(req.ItemID, req.VersionNum)
-		return AssetVersionContentDTO{Version: toAssetVersionDTO(v), Text: text}, err
+	src, err := callStore(s, ctx, func(st *core.LibraryStore) (displayFile, error) {
+		v, err := st.ResolveAssetVersion(req.ItemID, req.VersionNum)
+		if err != nil {
+			return displayFile{}, err
+		}
+		return displayFile{loc: *st.CurrentLocation, version: v}, nil
 	})
+	if err != nil {
+		return AssetVersionContentDTO{}, err
+	}
+	text, err := core.ReadSnapshotText(src.loc, src.version)
+	if err != nil {
+		return AssetVersionContentDTO{}, err
+	}
+	return AssetVersionContentDTO{Version: toAssetVersionDTO(src.version), Text: text}, nil
 }
 func (s *Service) addMountWithReq(st *core.LibraryStore, req AddMountRequest) (MountDTO, error) {
 	req.DisplayName = nonEmpty(strings.TrimSpace(req.DisplayName), strings.TrimSpace(req.Name))

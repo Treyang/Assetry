@@ -120,11 +120,33 @@ func TestSnapshotJourney(t *testing.T) {
 				}
 			}
 			var got []string
+			copies := map[string]bool{}
+			original := false
 			observe := func(action, target string) error {
 				b, e := os.ReadFile(target)
 				check(t, e)
-				if action != "路径" && !bytes.Equal(b, sample(t, p, want)) && !bytes.Equal(b, sample(t, p, 5)) {
-					return fmt.Errorf("收到非展示版且非原件的内容 %s", target)
+				if original {
+					if target != p || !bytes.Equal(b, sample(t, p, 5)) {
+						t.Fatal("原件操作取错文件", target)
+					}
+					got = append(got, action)
+					return nil
+				}
+				if action != "路径" {
+					if copies[target] {
+						t.Fatal("复用了可能被修改的临时副本")
+					}
+					copies[target] = true
+					// 模拟外部应用改写刚打开的副本。
+					if action == "default" {
+						check(t, os.WriteFile(target, []byte("外部编辑"), 0600))
+					}
+				}
+				if action != "路径" && !bytes.Equal(b, sample(t, p, want)) {
+					return fmt.Errorf("收到非展示版内容 %s", target)
+				}
+				if action != "路径" && (target == p || filepath.Ext(target) != filepath.Ext(p) || strings.HasPrefix(target, base+"/")) {
+					t.Fatal("取用必须使用独立副本", target)
 				}
 				for n := 1; n <= 5; n++ {
 					if bytes.Equal(b, sample(t, p, n)) {
@@ -134,24 +156,49 @@ func TestSnapshotJourney(t *testing.T) {
 				}
 				return fmt.Errorf("未知内容 %s", target)
 			}
-			svc := facade.NewService(facade.Options{Store: s, RunOnMain: func(fn func()) { fn() }, System: facade.SystemHooks{OpenHandler: observe, ClipboardFileWriter: func(p string, _ model.AssetKind) error { return observe("复制", p) }, ClipboardWriter: func(p string) error {
+			svc := facade.NewService(facade.Options{Store: s, RunOnMain: func(fn func()) { fn() }, System: facade.SystemHooks{StartSnapshotDrag: func(paths []string, _, _ float32) (bool, error) { return true, observe("拖出", paths[0]) }, OpenHandler: observe, ClipboardFileWriter: func(p string, _ model.AssetKind) error { return observe("复制", p) }, ClipboardWriter: func(p string) error {
 				if p != s.ItemAbsPath(i) {
 					return fmt.Errorf("原件路径异常")
 				}
 				return observe("路径", p)
 			}}})
+			t.Cleanup(func() { check(t, svc.CleanupDisplayFiles()) })
 			ctx := context.Background()
+			_, e = svc.StartItemDrag(ctx, facade.StartItemDragRequest{Displayed: true, ItemIDs: []string{i.ID}})
+			check(t, e)
 			for _, a := range []string{"default", "quicklook"} {
-				check(t, svc.OpenItem(ctx, facade.OpenItemRequest{ItemID: i.ID, Action: a}))
+				check(t, svc.OpenItem(ctx, facade.OpenItemRequest{Displayed: true, ItemID: i.ID, Action: a}))
 			}
 			for _, k := range []string{"asset", "path"} {
-				_, e = svc.CopyRef(ctx, facade.CopyRefRequest{ItemID: i.ID, Kind: k})
+				_, e = svc.CopyRef(ctx, facade.CopyRefRequest{Displayed: true, ItemID: i.ID, Kind: k})
 				check(t, e)
 			}
-			if len(got) != 4 {
+			if len(got) != 5 {
 				t.Fatal(got)
 			}
 			t.Log(stage, filepath.Base(p), "预览=3 展示=", want, got)
+			original = true
+			check(t, svc.OpenItem(ctx, facade.OpenItemRequest{ItemID: i.ID, Action: "default"}))
+			check(t, svc.OpenItem(ctx, facade.OpenItemRequest{ItemID: i.ID, Action: "reveal", Displayed: true}))
+			_, e = svc.CopyRef(ctx, facade.CopyRefRequest{ItemID: i.ID, Kind: "asset"})
+			check(t, e)
+			if strings.Join(got[5:], ",") != "default,reveal,复制" {
+				t.Fatal(got)
+			}
+			for name := range copies {
+				if !svc.IsDisplayCopy(name) || svc.IsDisplayCopy(p) {
+					t.Fatal("未识别当前会话的副本", name)
+				}
+			}
+			check(t, svc.CleanupDisplayFiles())
+			for name := range copies {
+				if svc.IsDisplayCopy(name) {
+					t.Fatal("清理后仍保留副本标记")
+				}
+				if _, e := os.Stat(name); !os.IsNotExist(e) {
+					t.Fatal("副本未回收", name)
+				}
+			}
 		}
 	}
 	for _, i := range items {
@@ -215,8 +262,35 @@ func TestSnapshotExceptions(t *testing.T) {
 			}
 			_, b, e := s.ReadAssetVersionText(i.UID, 0)
 			t.Log("读取", b, e)
-			if mode == "损坏" && e == nil && b != "损坏" {
-				t.Fatal("读取了未知内容")
+			called := 0
+			svc := facade.NewService(facade.Options{Store: s, RunOnMain: func(f func()) { f() }, System: facade.SystemHooks{
+				OpenHandler: func(_, target string) error {
+					called++
+					data, err := os.ReadFile(target)
+					check(t, err)
+					if string(data) != "原始" {
+						t.Fatal("取用内容错误")
+					}
+					return nil
+				},
+				ClipboardFileWriter: func(string, model.AssetKind) error { called++; return nil },
+				StartSnapshotDrag:   func([]string, float32, float32) (bool, error) { called++; return true, nil },
+			}})
+			t.Cleanup(func() { check(t, svc.CleanupDisplayFiles()) })
+			ctx := context.Background()
+			_, previewErr := svc.ReadAssetVersionContent(ctx, facade.ReadAssetVersionRequest{ItemID: i.ID})
+			openErr := svc.OpenItem(ctx, facade.OpenItemRequest{ItemID: i.ID, Displayed: true})
+			_, copyErr := svc.CopyRef(ctx, facade.CopyRefRequest{ItemID: i.ID, Displayed: true, Kind: "asset"})
+			_, dragErr := svc.StartItemDrag(ctx, facade.StartItemDragRequest{ItemIDs: []string{i.ID}, Displayed: true})
+			if mode == "缺失" || mode == "损坏" {
+				if called != 0 || previewErr == nil || openErr == nil || copyErr == nil || dragErr == nil {
+					t.Fatal("异常快照应阻止所有交接并报告错误", called, previewErr, openErr, copyErr, dragErr)
+				}
+			} else if called != 3 || previewErr != nil || openErr != nil || copyErr != nil || dragErr != nil {
+				t.Fatal("已保存的快照应可独立取用", called, previewErr, openErr, copyErr, dragErr)
+			}
+			if mode == "损坏" && e == nil {
+				t.Fatal("损坏未报告")
 			}
 			if mode == "缺失" && e == nil {
 				t.Fatal("缺失未报告")
