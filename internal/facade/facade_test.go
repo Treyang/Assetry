@@ -668,9 +668,20 @@ func TestGetBootstrapCountsMountsAndTags(t *testing.T) {
 	if shelf.ItemCount == 0 {
 		t.Fatalf("挂载条目数不应为 0: %+v", shelf)
 	}
-	// 内容推断：主书架里 md/txt 占比过半，自动出 docs 列表视图（不依赖文件夹模板）
-	if shelf.ViewMode != "docs" {
-		t.Fatalf("文本占比过半的文件夹应推断为 docs，实际 %q", shelf.ViewMode)
+	// 文件夹视图严格以用户手动选择的模板为准（主书架 gallery，副书架 docs），不再按文本占比覆写
+	if shelf.ViewMode != "gallery" {
+		t.Fatalf("主书架模板为 gallery，视图应保持 gallery，实际 %q", shelf.ViewMode)
+	}
+	var second MountDTO
+	foundSecond := false
+	for _, m := range resp.Mounts {
+		if m.UID == f.secondUID {
+			second = m
+			foundSecond = true
+		}
+	}
+	if !foundSecond || second.ViewMode != "docs" {
+		t.Fatalf("副书架模板为 docs，视图应保持 docs，实际 found=%v mode=%q", foundSecond, second.ViewMode)
 	}
 	if len(resp.Tags) == 0 || resp.Tags[0].Tag != "共用标签" || resp.Tags[0].Count != 2 {
 		t.Fatalf("标签统计不正确: %+v", resp.Tags)
