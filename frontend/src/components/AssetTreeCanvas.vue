@@ -11,7 +11,7 @@ const sprouts = new Map<string, HTMLElement>(), buttons = new Map<string, HTMLEl
 const season = computed(() => foliage(props.season.name, props.season.progress)), cues = { 春: '轻摇新芽', 夏: '轻摇枝叶', 秋: '轻触落叶', 冬: '抖落积雪' }
 const pageEnds = computed(() => visible.value.filter((n, i, all) => n.pages > 1 && !all.slice(i + 1).some(x => x.parent === n.parent)))
 let structure = '', action = '', scene: Pose[] = [], frame = 0, mounted = false, ro: ResizeObserver, theme: MutationObserver
-const layout = computed<Twig[]>((previous) => { const key = JSON.stringify(props.rows.map(n => [n.id, n.parent, n.retired])); const res = treeLayout(props.rows, props.opened, key === structure ? previous : undefined, pages.value); structure = key; return res })
+const layout = computed<Twig[]>((previous) => { const key = JSON.stringify([props.editing, props.rows.map(n => [n.id, n.parent, n.retired])]); const res = treeLayout(props.rows, props.opened, key === structure ? previous : undefined, pages.value, props.editing); structure = key; return res })
 const width = ref(0), height = ref(0), zoom = ref(1), view = { x: 0, y: 0 }, trail = createBranchTrail()
 const cap = (n: number) => Math.max(0, Math.min(n, 1))
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.dataset.motionPaused === 'true'
