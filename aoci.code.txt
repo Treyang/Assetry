@@ -29,8 +29,8 @@ selftest_trash.go[TQ5T]: F:仅在 assetry_selftest 构建标签下编译的测�
 ===/<repository>/docs/===
 architecture.md[SG9L]: F:定义主线程与库迁移、资产树和版本取用、检索、浏览器桥接、插件隔离和本地预览契约 | R:code:internal/core/workbench_tree.go,code:internal/facade/snapshot.go,code:internal/facade/media.go,code:internal/ui/plugin_wiring.go | A:- | S:V1 至 V6 冻结，升级前备份。默认展示跟随最新提交或固定版，历史预览不改展示。外部取用交付临时副本，编辑和路径仍指原件。
 prd.md[SB6T]: F:定义可复用资产的判断标准与收集、浏览、检索、本地存储和悬浮挂线的产品边界 | R:code:docs/vision-and-architecture.md,code:docs/specs/025-asset-tree.md | A:- | S:普通文件与作品可收集，只有认定长期可复用的精选资产进入个人树
-progress.md[SG6T]: F:记录桌面项目交付进展、快照取用修复与验证结论、既有回归障碍及后续复用任务 | R:code:docs/vision-and-architecture.md,code:docs/specs/029-snapshot-audit.md | A:- | S:320 项分支画廊返回与 40 次系统交接摘要已验；外部应用打开、Quick Look、粘贴及访达放下仍待实测。
-vision-and-architecture.md[SB6M]: F:规划成果和能力资产的复用、过程判断、版本、助手与扩展，分期安排十二项任务并关联首轮交付 | R:code:docs/progress.md,code:docs/architecture.md,code:docs/specs/029-asset-journey.md,code:docs/specs/029-snapshot-audit.md | A:- | S:保存过程、精选与定稿独立。补判断不增版，跨会话不自动合并，Magpie 仅作可替换参考。
+progress.md[SG6T]: F:记录桌面项目交付进展、快照取用修复与全量验证结论及后续复用任务 | R:code:docs/vision-and-architecture.md,code:docs/specs/029-snapshot-audit.md | A:- | S:320 项分支画廊返回与 40 次系统交接摘要已验，verify.sh 11 步全绿；外部应用打开、Quick Look、粘贴及访达放下仍待实测。
+vision-and-architecture.md[SB6M]: F:规划成果和能力资产的复用、过程判断、版本、助手与扩展，分期安排十二项任务并关联首轮交付 | R:code:docs/progress.md,code:docs/architecture.md,code:docs/specs/029-asset-journey.md,code:docs/specs/029-snapshot-audit.md | A:- | S:保存过程、精选与定稿独立。补判断不增版，跨会话不自动合并，Magpie 仅作可替换参考；快照取用已按 displayed 副本契约落地。
 
 ===/<repository>/docs/references/===
 competitors-repos.json[FG3M]: F:开源竞品横向调研的项目清单数据源，声明 34 个仓库的分组、类型、平台与核心能力，Stars 门槛为 500 | R:- | A:- | S:调研时点快照，仓库状态会变化，引用前须核对官网
