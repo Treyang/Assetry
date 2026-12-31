@@ -29,7 +29,7 @@ selftest_trash.go[TQ5T]: F:仅在 assetry_selftest 构建标签下编译的测�
 ===/<repository>/docs/===
 architecture.md[SG9L]: F:定义主线程与库迁移、资产树和版本取用、检索、浏览器桥接、插件隔离和本地预览契约 | R:code:internal/core/workbench_tree.go,code:internal/facade/snapshot.go,code:internal/facade/media.go,code:internal/ui/plugin_wiring.go | A:- | S:V1 至 V6 冻结，升级前备份。默认展示跟随最新提交或固定版，历史预览不改展示。外部取用交付临时副本，编辑和路径仍指原件。
 prd.md[SB6T]: F:定义可复用资产的判断标准与收集、浏览、检索、本地存储和悬浮挂线的产品边界 | R:code:docs/vision-and-architecture.md,code:docs/specs/025-asset-tree.md | A:- | S:普通文件与作品可收集，只有认定长期可复用的精选资产进入个人树
-progress.md[SG6T]: F:记录桌面项目交付进展、快照取用修复与全量验证结论及后续复用任务 | R:code:docs/vision-and-architecture.md,code:docs/specs/029-snapshot-audit.md | A:- | S:320 项分支画廊返回与 40 次系统交接摘要已验，verify.sh 11 步全绿；外部应用打开、Quick Look、粘贴及访达放下仍待实测。
+progress.md[SG6T]: F:记录桌面项目交付进展、快照取用修复、真机CUA实测结果与后续复用任务 | R:code:docs/vision-and-architecture.md,code:docs/specs/029-snapshot-audit.md | A:- | S:五项真机CUA手测与verify.sh 11步均通过；T03待实操反馈，T04–T12待后续开发。
 vision-and-architecture.md[SB6M]: F:规划成果和能力资产的复用、过程判断、版本、助手与扩展，分期安排十二项任务并关联首轮交付 | R:code:docs/progress.md,code:docs/architecture.md,code:docs/specs/029-asset-journey.md,code:docs/specs/029-snapshot-audit.md | A:- | S:保存过程、精选与定稿独立。补判断不增版，跨会话不自动合并，Magpie 仅作可替换参考；快照取用已按 displayed 副本契约落地。
 
 ===/<repository>/docs/references/===
@@ -67,7 +67,7 @@ refto-spec.md[SU5M]: F:Refto.app 静态架构解析与运行态 UI 像素测量�
 027-extension-bridge-and-web-media-clip.md[SE6T]: F:规定浏览器页面与链接内容识别、勾选收集、平台收藏、旧卡编辑和权限验收 | R:code:browser-extension/collect.js,code:internal/core/bridge/server.go,code:docs/architecture.md | A:- | S:普通收集保留真实文件或正文，平台视频收藏只保存封面及原网页。同一归属去重，普通摘录不能参与同帖书签归组
 028-independent-rail-and-live-preview.md[SU7T]: F:规定独立栏与扩展入口、纯内容卡片、检查器操作、多格式预览及实机验证边界 | R:code:frontend/src/components/PrimaryRail.vue,code:frontend/src/components/DocumentPreview.vue,code:internal/facade/blender.go | A:- | S:应用图标是唯一主页入口，点击固定扩展槽后移出仍保留。区分系统快速查看和应用内播放，离屏释放资源，明确不支持的格式。
 029-asset-journey.md[SU5T]: F:约定取用核查、字标与模板例卡、独立收稿原型及走查取舍 | R:code:docs/specs/029-snapshot-audit.md,code:docs/prototypes/asset-journey/index.html | A:- | S:字标采用稿未核实，模板为示意。接续导出不等于生产持久化。
-029-snapshot-audit.md[SB6T]: F:记录快照取用错误的基线、展示版和原件的适用范围及修复前后验收 | R:code:internal/facade/snapshot.go,code:frontend/src/components/AssetTreeHome.vue,code:internal/core/libfs/libfs.go | A:- | S:复测固定 V2、预览 V3、跟随 V4、工作原件 W。40 次交接在系统调用前核对，异常重试另用独立样本。
+029-snapshot-audit.md[SB6T]: F:记录快照取用错误的基线、展示版和原件范围、修复验收及真机CUA端到端实测 | R:code:internal/facade/snapshot.go,code:frontend/src/components/AssetTreeHome.vue,code:internal/core/libfs/libfs.go | A:- | S:已通过TextEdit打开、Quick Look、剪贴板粘贴、访达拖放与编排态空分支拖入实测，原件路径及摘要未变且截屏偏好一致。
 backlog-archetype-classifier.md[SA4T]: F:三大资产原型顺序启发分类草案(待真实库验证) | R:code:docs/vision-and-architecture.md | A:- | S:非实施规格；用户手改锁定优先，图不自动蒸馏
 
 ===/<repository>/internal/core/bridge/===
@@ -181,8 +181,8 @@ client.ts[IN7S]: F:封装桌面门面调用、事件订阅、挂载解散、切�
 
 ===/<repository>/frontend/src/components/===
 AIActionPanel.vue[AU6S]: F:检查器和文档工作台共用的 AI 摘要翻译提炼面板，提供取消、差异预览、追加与另存 | R:code:frontend/src/api/client.ts,code:frontend/src/utils/aiActions.ts | A:- | S:切条目和卸载时同样通知后端取消，序号拦截晚到结果，追加携带 expectedNote 防覆盖
-AssetTreeCanvas.vue[AU6M]: F:管理粒子树画布、镜头定位、分支展开、分页、节点选择与编排 | R:code:frontend/src/utils/treePaint.ts,code:frontend/src/utils/assetTree.ts,code:frontend/src/components/AssetTreeHome.vue | A:fit,scaleBy,locate,snapshot,restore,zoom | S:节点空格阻止冒泡与按住重复，普通资产只快速查看，分支和更多节点保留各自操作。镜头恢复需停止跟随。
-AssetTreeHome.vue[AU7S]: F:加载精选树与逻辑分支，协调编排、分支画廊、选择、取用和返回 | R:code:frontend/src/components/AssetTreeCanvas.vue,code:frontend/src/utils/assetTree.ts,code:frontend/src/composables/useItemDragOut.ts | A:- | S:空串是根分支，null 才关闭画廊。画布保留挂载但不可交互，返回恢复按钮焦点与镜头。只接受最近一轮节点请求。
+AssetTreeCanvas.vue[AU6M]: F:管理粒子树画布、镜头定位、分支展开、分页、节点选择与编排 | R:code:frontend/src/utils/treePaint.ts,code:frontend/src/utils/assetTree.ts,code:frontend/src/components/AssetTreeHome.vue | A:fit,scaleBy,locate,snapshot,restore,zoom | S:编排态向 treeLayout 传 showEmptyBranches=true 并在布局键内追踪 editing；节点空格阻止冒泡与重复，镜头恢复须停止跟随。
+AssetTreeHome.vue[AU7S]: F:加载精选树与逻辑分支，协调编排、分支画廊、选择、取用和返回 | R:code:frontend/src/components/AssetTreeCanvas.vue,code:frontend/src/utils/assetTree.ts,code:frontend/src/composables/useItemDragOut.ts | A:- | S:空串是根分支，null 才关闭画廊；新建分支后自动进入编排态以便拖入资产。返回恢复按钮焦点与镜头，只接受最新一轮请求。
 AssetTreeStage.vue[AU5T]: F:基于设计令牌渲染资产主页无重复标题的交互资产树视图，以纯色 SVG 枝干与真实挂载节点直达文件夹或全部素材 | R:code:frontend/src/App.vue,code:frontend/src/types/ipc.ts,code:frontend/src/components/IconSvg.vue | A:- | S:不渲染冗余页面标题；中心 Hub 节点触发 show-all 直达「全部」；节点用 span:not(.icon-svg) 防误伤图标；遵守 prefers-reduced-motion 与 data-motion-paused 控制光点流动
 AssetVersionStrip.vue[AU6S]: F:展示版本列表、历史正文和图片，处理保存新版本、固定与跟随最新 | R:code:frontend/src/composables/useSnapshot.ts,code:frontend/src/components/InspectorPanel.vue | A:- | S:选择历史只改变预览。内容不可读时提供重试，不把空白预览用作新文本草稿。
 BatchBar.vue[AU5T]: F:基于设计令牌渲染多选批量操作工具条，支持 Esc 可取消的批量打标、切换精选、等高下拉移动、移入废纸篓与撤回 | R:code:frontend/src/App.vue, code:frontend/src/types/ipc.ts, code:frontend/src/utils/format.ts | A:- | S:浅色模式用深色反色条，深色模式切为深炭灰抬升面配暗透红危险钮杜绝刺眼白底；select 与按钮等高 32px；移动下拉仅在选中含非收藏夹条目时展示在线可写挂载
@@ -223,7 +223,7 @@ ipc.ts[CN7S]: F:声明主窗与桌面的启动数据、挂载操作、条目预�
 
 ===/<repository>/frontend/src/utils/===
 aiActions.ts[CU4T]: F:提供 AI 动作中文标签、备注追加拼接、逐行 Diff 计算、工作台编辑器光标/文末插入与错误文案提取纯函数 | R:code:frontend/src/components/AIActionPanel.vue, code:frontend/src/components/DocsWorkbench.vue | A:AI_ACTION_LABELS, appendAIActionNote, buildAIActionNoteDiff, insertAIOutput, appendAIOutput, errorText | S:纯函数零 DOM 依赖供 node:test 覆盖，备注拼接口径与后端 appendAIActionNote 严格一致
-assetTree.ts[KU6S]: F:计算分支布局、分支资产映射、相机轨迹、季节和切片状态，处理节点移动 | R:code:frontend/src/components/AssetTreeCanvas.vue,code:frontend/src/components/AssetTreeHome.vue | A:treeLayout,branchAssets,treeItem,branchCamera,moveNode,commitVersion | S:branchAssets 与树枝计数共用遍历，按版本号匹配切片而非数组下标；分支、离线条目及空正文禁交版本。
+assetTree.ts[KU6S]: F:计算分支布局、分支资产映射、相机轨迹、季节和切片状态，处理节点移动 | R:code:frontend/src/components/AssetTreeCanvas.vue,code:frontend/src/components/AssetTreeHome.vue | A:treeLayout,branchAssets,treeItem,branchCamera,moveNode,commitVersion | S:treeLayout 默认隐藏空枝，仅 showEmptyBranches=true 时展示空分支且保留跨度>=88；branchAssets 与树枝计数共用遍历，按版本号匹配切片。
 blurhash.ts[KU5S]: F:校验并解码模糊哈希，生成图片占位地址 | R:code:frontend/src/components/GalleryView.vue | A:isValidBlurHash,decodeBlurHash,blurHashToDataUrl | S:余弦表与解码结果均有缓存上限。
 dialog.ts[CU4T]: F:封装原生 HTML dialog 开关同步、初始焦点托管、关闭后焦点归还与不支持 closedby=any 的 WebKit 外部点击轻关闭 composable | R:code:frontend/src/components/ModalDialogs.vue, code:frontend/src/components/SettingsModal.vue, code:frontend/src/components/DocsWorkbench.vue | A:useNativeDialog | S:打开前记录 previouslyFocused 并在 native close 后 rAF 归还；无 autofocus 且含 tabindex 时由 dialog 自身接焦点；pointerdown/up 均在矩形外才轻关闭防拖选误关
 documents.ts[KU6S]: F:解析 CSV、Office、EPUB 与 ZIP，按关系图装配演示稿及工作表 | R:code:frontend/src/utils/slides.ts,code:frontend/src/components/DocumentPreview.vue | A:csvRows,archiveRelative,readPages | S:按文稿关系确定页序，复用母版、版式和主题。限制压缩条目、解包总量与单元格，拒绝实体声明，不执行公式
@@ -333,14 +333,14 @@ settings.go[FC7L]: F:维护模型提供方、启用模型、端点构造、规�
 ocrhelper.go[IR8L]: F:封装 Swift 辅助进程协议、工作池、优先队列、超时和兼容回退 | R:- | A:OCRRequest,OCRHelperResult,Pool,PoolOptions,WithHighPriority | S:常驻服务启动遇到退出码2时切换兼容模式。高优先级由请求上下文携带。
 
 ===/<repository>/frontend/dist/assets/===
-GLTFLoader-ytUwU1VU.js[OV2T]: F:为模型预览提供 glTF 场景、几何体和动画解析分包 | R:code:frontend/src/components/ModelPreview.vue | A:GLTFLoader | S:由构建生成。
+GLTFLoader-B6TW94Bi.js[OV2T]: F:为模型预览提供 glTF 场景、几何体和动画解析分包 | R:code:frontend/src/components/ModelPreview.vue | A:GLTFLoader | S:由构建生成。
+ModelPreview-2nO1FcYV.js[OV2L]: F:按需加载三维格式解析器、组织预览场景并管理渲染器和资源释放 | R:code:frontend/src/components/ModelPreview.vue | A:- | S:构建产物与动态引用的各加载器同批发布。
 ModelPreview-xMsqkqHC.css[OV2T]: F:提供模型预览分包的画布布局、加载动画和模式按钮样式 | R:code:frontend/src/components/ModelPreview.vue | A:- | S:由构建生成。
-ModelPreview-xTTCtxbD.js[OV2L]: F:按需加载三维格式解析器、组织预览场景并管理渲染器和资源释放 | R:code:frontend/src/components/ModelPreview.vue | A:- | S:构建产物与动态引用的各加载器同批发布。
-OBJLoader-DubTOY-b.js[OV2T]: F:解析 OBJ 顶点、法线和几何分组供三维预览使用 | R:code:frontend/src/components/ModelPreview.vue | A:OBJLoader | S:由构建生成。
-STLLoader-2h1vA9jL.js[OV2T]: F:解析二进制和文本 STL 文件中的顶点及法线 | R:code:frontend/src/components/ModelPreview.vue | A:STLLoader | S:由构建生成。
+OBJLoader-BDEJlfJm.js[OV2T]: F:解析 OBJ 顶点、法线和几何分组供三维预览使用 | R:code:frontend/src/components/ModelPreview.vue | A:OBJLoader | S:由构建生成。
+STLLoader-Cqvid6LN.js[OV2T]: F:解析二进制和文本 STL 文件中的顶点及法线 | R:code:frontend/src/components/ModelPreview.vue | A:STLLoader | S:由构建生成。
 browser-nGFRzWMy.js[OV2T]: F:提供浏览器端压缩文档解包与字节转换 | R:code:frontend/src/utils/documents.ts | A:inflateSync,strFromU8,unzipSync | S:由文档解析器限制提取范围
-index-CU2mfPtw.js[OV3T]: F:打包主窗导航、树与画廊、版本取用和桌面通信并加载预览分包 | R:code:frontend/src/App.vue,code:frontend/dist/index.html | A:- | S:须随入口同步构建，禁止手工修改。
-index-x4Bk6cev.css[OV2T]: F:为主窗口提供本地字体、通用主题、分支画廊和展示版样式 | R:code:frontend/dist/index.html | A:- | S:构建时生成同批字体引用。
+index-B7Ynvioo.css[OV2T]: F:为主窗口提供本地字体、通用主题、分支画廊和展示版样式 | R:code:frontend/dist/index.html | A:- | S:构建时生成同批字体引用。
+index-CFreArc-.js[OV3T]: F:打包主窗导航、树与画廊、编排空分支、版本取用和桌面通信并加载预览分包 | R:code:frontend/src/App.vue,code:frontend/dist/index.html | A:- | S:须随入口同步构建，禁止手工修改。
 pdf-DwFNQ7fH.js[OV2T]: F:打包 PDF 文档读取、文本提取和画布渲染接口 | R:code:frontend/src/components/DocumentPreview.vue | A:getDocument,GlobalWorkerOptions | S:工作线程地址由文档组件指定
 pdf.worker.min-Bv8u2HKX.js[OV2T]: F:导出当前构建的 PDF 工作线程模块地址 | R:code:frontend/src/components/DocumentPreview.vue | A:default | S:按模块位置解析相对地址
 slides-CPIQSsf1.js[OV2T]: F:按需加载幻灯片组合坐标变换、开放路径与版面绘制逻辑 | R:code:frontend/src/utils/slides.ts | A:groupSpace,makeSlide,slidePath | S:由文档解析器加载

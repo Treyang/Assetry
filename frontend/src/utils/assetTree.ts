@@ -86,19 +86,20 @@ export function glide(t: number) {
   return t < ramp ? rise(t) : t > 1 - ramp ? 1 - rise(1 - t) : (t - ramp / 2) / (1 - ramp)
 }
 const ROOT_SLOTS_2 = [[222, -55], [364, 17]] as const, ROOT_SLOTS_3 = [[222, -43], [600, -28], [364, 11]] as const
-export function treeLayout(rows: TreeItem[], opened: Set<string>, previous: Twig[] = [], pages = new Map<string, number>()): Twig[] {
+export function treeLayout(rows: TreeItem[], opened: Set<string>, previous: Twig[] = [], pages = new Map<string, number>(), showEmptyBranches = false): Twig[] {
   const index = indexTree(rows), counts = new Map<string, number>(), groups = new Map<string, TreeItem[]>(), spans = new Map<string, number>()
+  const visibleNode = (n: TreeItem) => counts.get(n.id) !== 0 || (showEmptyBranches && n.kind === 'branch')
   const count = (parent: string): number => { const list = index.get(parent); let t = 0; if (list) for (let i = 0; i < list.length; i++) { const x = list[i]; t += x.kind === 'branch' ? count(x.id) : 1 }; counts.set(parent, t); return t }
   count('')
   function measure(parent: string): number {
     const raw = index.get(parent); if (!raw?.length) { groups.set(parent, []); spans.set(parent, 0); return 0 }
     let folders = 0, groupLen = 0, files = 0, span = 0, page = 0
-    for (let i = 0; i < raw.length; i++) if (counts.get(raw[i].id) !== 0) { groupLen++; if (raw[i].kind === 'branch') folders++ }
+    for (let i = 0; i < raw.length; i++) if (visibleNode(raw[i])) { groupLen++; if (raw[i].kind === 'branch') folders++ }
     const limit = groupLen > 3 ? 2 - (folders % 3) : 3, list: TreeItem[] = []
-    for (let i = 0; i < raw.length; i++) { const n = raw[i]; if (counts.get(n.id) !== 0 && (n.kind === 'branch' || ++files <= limit)) list.push(n) }
+    for (let i = 0; i < raw.length; i++) { const n = raw[i]; if (visibleNode(n) && (n.kind === 'branch' || ++files <= limit)) list.push(n) }
     if (files > limit) list.push({ id: '~' + parent, parent, kind: 'gallery', name: '查看全部' })
     groups.set(parent, list)
-    for (let i = 0; i < list.length; i++) { if (i % 3 === 0) page = 0; page += list[i].kind === 'branch' ? measure(list[i].id) : 88; if (page > span) span = page }
+    for (let i = 0; i < list.length; i++) { if (i % 3 === 0) page = 0; page += list[i].kind === 'branch' ? Math.max(88, measure(list[i].id)) : 88; if (page > span) span = page }
     spans.set(parent, span); return span
   }
   measure('')

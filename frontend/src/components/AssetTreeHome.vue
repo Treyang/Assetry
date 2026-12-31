@@ -68,7 +68,7 @@ async function onMove(id: string, parent: string, before: string) {
 }
 async function createBranch() {
   const name = branchDraft.value.trim(); if (!name || props.libraryReadOnly) return
-  try { await assetryClient.createTreeBranch({ parentId: '', name }); branchDraft.value = ''; branchFormOpen.value = false; emit('toast', `已新建分支「${name}」`); await loadTree() }
+  try { await assetryClient.createTreeBranch({ parentId: '', name }); branchDraft.value = ''; branchFormOpen.value = false; editing.value = true; emit('toast', `已新建分支「${name}」，可拖入资产`); await loadTree() }
   catch (e) { emit('toast', e instanceof Error ? e.message : '新建分支失败') }
 }
 </script>

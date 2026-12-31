@@ -26,6 +26,12 @@ test('不展示空枝、普通内容或已撤销的资产，画廊与树计数�
   assert.ok(!visible.some(x => ['c','off','raw'].includes(x.id)))
   assert.equal(treeLayout(rows,new Set()).length, 1)
   assert.deepEqual(treeLayout(rows.slice(0,5),new Set()), [])
+  // 编排态下显示空分支以便拖入资产，但仍隐藏已撤销或无版本的普通内容
+  const editingNodes = treeLayout(rows, new Set(['a','b']), [], new Map(), true)
+  const emptyBranch = editingNodes.find(x => x.id === 'c')
+  assert.ok(emptyBranch)
+  assert.equal(emptyBranch.count, 0)
+  assert.ok(!editingNodes.some(x => ['off','raw'].includes(x.id)))
 })
 
 test('移动只改归属和顺序，保留历史，防止循环或移入文件', () => {
