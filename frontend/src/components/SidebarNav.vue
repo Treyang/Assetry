@@ -45,9 +45,21 @@ const activeMenuMount = computed(() => menuUid.value ? visibleMounts.value.find(
 const activeMenuRule = computed(() => menuRuleId.value ? cleanupRulesList.value.find((r) => r.id === menuRuleId.value) ?? null : null)
 const unorganizedThumbs = computed(() => (props.untaggedPreviews ?? []).filter(Boolean).slice(0, 7))
 const unorganizedCountLabel = computed(() => (props.counts.untagged ?? 0).toLocaleString('en-US'))
-const THUMB_TILTS = [-9, 7, -6, 8, -7, 5, -4]
-const THUMB_SHIFTS = [-2, 2, -1, 2, -2, 1, -1]
-const thumbStyle = (idx: number) => ({ '--tilt': `${THUMB_TILTS[idx % THUMB_TILTS.length]}deg`, '--shift': `${THUMB_SHIFTS[idx % THUMB_SHIFTS.length]}px`, zIndex: 10 + (idx % 2 === 0 ? 1 : 2) })
+const THUMB_TILTS = [-6, 5, -4, 6, -5, 4, -3]
+const THUMB_SWAY_DURS = [3.4, 4.1, 3.7, 4.4, 3.6, 4.2, 3.9]
+const THUMB_SWAY_DELAYS = [-0.4, -1.7, -0.9, -2.3, -1.2, -2.8, -0.6]
+const thumbStyle = (idx: number, total: number) => {
+  const t = total > 1 ? idx / (total - 1) : 0.5
+  // 沿 SVG 抛物线 M0 4.5 Q110 11.5 220 4.5 计算下垂量，让每枚银夹稳稳咬在挂线上。
+  const sag = Math.round(4 * t * (1 - t) * 3.5 * 10) / 10
+  return {
+    '--tilt': `${THUMB_TILTS[idx % THUMB_TILTS.length]}deg`,
+    '--hang-y': `${sag}px`,
+    '--sway-dur': `${THUMB_SWAY_DURS[idx % THUMB_SWAY_DURS.length]}s`,
+    '--sway-delay': `${THUMB_SWAY_DELAYS[idx % THUMB_SWAY_DELAYS.length]}s`,
+    zIndex: 10 + (idx % 2 === 0 ? 1 : 2),
+  }
+}
 function placeMenu(ev: MouseEvent, menuH = 120) {
   const btn = ev.currentTarget as HTMLElement | null
   const r = btn?.getBoundingClientRect()
@@ -217,7 +229,11 @@ onBeforeUnmount(() => {
               <span class="unorg-count">{{ unorganizedCountLabel }}</span>
             </div>
             <div v-if="unorganizedThumbs.length" class="unorg-strip" aria-hidden="true">
-              <img v-for="(src, idx) in unorganizedThumbs" :key="`${idx}-${src}`" :src="src" alt="" class="unorg-thumb" :style="thumbStyle(idx)" draggable="false" decoding="async" />
+              <svg class="unorg-cord" viewBox="0 0 220 20" preserveAspectRatio="none"><path d="M0 4.5 Q110 11.5 220 4.5" /></svg>
+              <span v-for="(src, idx) in unorganizedThumbs" :key="`${idx}-${src}`" class="unorg-hang" :style="thumbStyle(idx, unorganizedThumbs.length)">
+                <span class="unorg-clip" aria-hidden="true" />
+                <img :src="src" alt="" class="unorg-thumb" draggable="false" decoding="async" />
+              </span>
             </div>
           </button>
           <button type="button" class="nav-row dedup-row" :class="{ 'is-active': dedupActive, 'is-ready': hasDuplicates, 'is-empty': !hasDuplicates }" :disabled="!hasDuplicates && !dedupActive" @click="hasDuplicates && emit('open-dedup')">
@@ -297,7 +313,7 @@ onBeforeUnmount(() => {
             <button type="button" class="row-main" aria-label="清理" :disabled="!selectedCleanupRuleId" @click="selectedCleanupRuleId && emit('open-screenshot-cleanup')">
               <IconSvg name="trash" :size="16" /><span class="row-label">清理</span>
             </button>
-            <button type="button" class="section-add-btn" aria-label="新建档位" data-tooltip="新建档位" @click.stop="emit('open-create-cleanup-rule')"><IconSvg name="plus" :size="14" /></button>
+            <button type="button" class="section-add-btn" aria-label="清理周期" data-tooltip="清理周期" @click.stop="emit('open-create-cleanup-rule')"><IconSvg name="plus" :size="14" /></button>
           </div>
           <div class="section-body">
             <div v-for="rule in cleanupRulesList" :key="rule.id" class="nav-row cleanup-rule-row" :class="{ 'is-active': activeCleanupRuleId === rule.id }">
@@ -365,7 +381,7 @@ onBeforeUnmount(() => {
   --directory-leaf: var(--ds-foreground-secondary);
   --directory-line: color-mix(in srgb, var(--ds-foreground-secondary) 26%, transparent);
   width: 100%; height: 100%; min-width: 0; display: flex; flex-direction: column; background: var(--ds-background-primary); user-select: none; }
-.panel-head { position: relative; height: var(--window-header-height, 40px); padding: 0 var(--ds-space-md) 0 var(--ds-space-lg); display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-xs); flex-shrink: 0; background: var(--ds-background-primary); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); }
+.panel-head { position: relative; height: var(--window-header-height, 40px); padding: 0 var(--ds-space-md) 0 var(--ds-space-lg); display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-xs); flex-shrink: 0; background: var(--ds-background-primary); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); --app-region: drag; -webkit-app-region: drag; }
 .panel-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
 .panel-head-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .sidebar-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--ds-space-md) var(--ds-space-md) var(--ds-space-xl); display: flex; flex-direction: column; gap: var(--ds-space-lg); }
@@ -403,8 +419,8 @@ onBeforeUnmount(() => {
 .row-action.is-vertical :deep(.icon-glyph) { transform: rotate(90deg); }
 .nav-row:hover .row-action, .nav-row:focus-within .row-action, .row-action.is-open { opacity: 1; } .row-action:hover, .row-action.is-open { background: var(--ds-surface-tertiary); color: var(--ds-foreground-primary); }
 .cap-badge { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-micro); white-space: nowrap; } .cap-badge.is-offline { color: var(--ds-gold-foreground); }
-/* 图8 复刻：「未整理」卡片（零 border 占位确保与「全部」0px 误差共线 + 原地轻浮无左右伸展） */
-.unorganized-card { width: 100%; margin-top: var(--ds-space-xs); padding: 8px var(--ds-space-sm) 10px; border: 0; border-radius: var(--ds-radius-xl); background: var(--ds-background-elevated); box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle), 0 1px 3px oklch(0% 0 0 / 0.04); display: flex; flex-direction: column; align-items: stretch; gap: 8px; text-align: left; color: var(--ds-foreground-primary); transition: background-color var(--ds-duration-fast), box-shadow var(--ds-duration-fast); }
+/* 图8 复刻：「未整理」卡片（零 border 占位确保与「全部」0px 误差共线 + 挂线刘海银夹微晃） */
+.unorganized-card { width: 100%; margin-top: var(--ds-space-xs); padding: 8px var(--ds-space-sm) 10px; border: 0; border-radius: var(--ds-radius-xl); background: var(--ds-background-elevated); box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle), 0 1px 3px oklch(0% 0 0 / 0.04); display: flex; flex-direction: column; align-items: stretch; gap: 6px; text-align: left; color: var(--ds-foreground-primary); overflow: hidden; transition: background-color var(--ds-duration-fast), box-shadow var(--ds-duration-fast); }
 .unorganized-card:hover { box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-strong), 0 2px 6px oklch(0% 0 0 / 0.06); }
 .unorganized-card.is-active { background: var(--ds-surface-primary); box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-strong), 0 1px 3px oklch(0% 0 0 / 0.06); }
 .unorg-head { display: flex; align-items: center; gap: var(--ds-space-sm); min-width: 0; min-height: 24px; }
@@ -414,10 +430,22 @@ onBeforeUnmount(() => {
 .unorg-count { flex: none; min-width: 20px; padding-left: var(--ds-space-xs); text-align: right; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-regular); font-variant-numeric: tabular-nums; color: var(--ds-foreground-tertiary); }
 .dedup-row { margin-top: 2px; }
 .dedup-count { min-width: 18px; height: 16px; padding: 0 5px; border-radius: var(--ds-radius-full); display: inline-flex; align-items: center; justify-content: center; background: var(--ds-accent-tint); color: var(--ds-accent-foreground); font-variant-numeric: tabular-nums; }
-.unorg-strip { display: flex; align-items: center; justify-content: center; padding: 6px 2px 4px; min-height: 40px; overflow: hidden; }
-.unorg-thumb { flex: none; width: 38px; height: 32px; object-fit: cover; object-position: top center; border-radius: var(--ds-radius-xs); border: 2px solid var(--ds-background-elevated); background: var(--ds-surface-secondary); box-shadow: 0 2px 5px oklch(0% 0 0 / 0.16); transform: translateY(var(--shift, 0px)) rotate(var(--tilt, 0deg)); margin-left: -10px; transition: transform var(--ds-duration-fast) var(--ds-easing-standard); }
-.unorg-thumb:first-child { margin-left: 0; }
-.unorganized-card:hover .unorg-thumb { transform: translateY(calc(var(--shift, 0px) - 1.5px)) rotate(var(--tilt, 0deg)); }
+.unorg-strip { position: relative; margin: 0 calc(var(--ds-space-sm) * -1) -2px; padding: 6px 12px 6px; min-height: 50px; display: flex; align-items: flex-start; justify-content: center; overflow: visible; }
+.unorg-cord { position: absolute; left: 0; right: 0; top: 2px; width: 100%; height: 20px; pointer-events: none; z-index: 1; }
+.unorg-cord path { fill: none; stroke: color-mix(in srgb, var(--ds-foreground-secondary) 48%, transparent); stroke-width: 1.25; vector-effect: non-scaling-stroke; stroke-linecap: round; }
+.unorg-hang { position: relative; flex: none; margin-left: -9px; padding-top: 4px; transform-origin: center 1px; transform: translateY(var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); animation: unorg-sway var(--sway-dur, 4s) ease-in-out var(--sway-delay, 0s) infinite alternate; will-change: transform; }
+.unorg-hang:first-of-type { margin-left: 0; }
+.unorg-clip { position: absolute; top: -1px; left: 50%; z-index: 3; width: 6px; height: 11px; margin-left: -3px; border-radius: 1.5px; background: linear-gradient(90deg, #8e96a3 0%, #f4f6f9 36%, #c8cdd6 68%, #7d8594 100%); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.85), inset 0 -1px 0 rgb(0 0 0 / 0.25), 0 1.5px 2px rgb(0 0 0 / 0.28); pointer-events: none; }
+.unorg-clip::before { content: ''; position: absolute; left: 1px; right: 1px; top: 3.5px; height: 1px; background: rgb(55 62 74 / 0.48); }
+.unorg-clip::after { content: ''; position: absolute; left: 1.5px; right: 1.5px; bottom: 1.5px; height: 2px; border-radius: 0.5px; background: rgb(255 255 255 / 0.45); }
+.unorg-thumb { display: block; width: 38px; height: 32px; object-fit: cover; object-position: top center; border-radius: var(--ds-radius-xs); border: 2px solid var(--ds-background-elevated); background: var(--ds-surface-secondary); box-shadow: 0 2px 5px oklch(0% 0 0 / 0.18); transition: box-shadow var(--ds-duration-fast) var(--ds-easing-standard); }
+.unorganized-card:hover .unorg-thumb { box-shadow: 0 4px 8px oklch(0% 0 0 / 0.22); }
+@keyframes unorg-sway {
+  0% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - 1.8deg)); }
+  100% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + 1.8deg)); }
+}
+@media (prefers-reduced-motion: reduce) { .unorg-hang { animation: none; } }
+html[data-motion-paused='true'] .unorg-hang { animation: none; }
 /* 图4 复刻：竖向三点功能卡片（紧凑宽度，从按钮右侧弹出） */
 .mount-menu-card { position: fixed; z-index: 260; min-width: 132px; padding: 4px; border-radius: var(--ds-radius-lg); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-strong); box-shadow: 0 10px 28px oklch(0% 0 0 / 0.12), 0 1px 3px oklch(0% 0 0 / 0.06); display: flex; flex-direction: column; gap: 1px; }
 .mount-menu-card button { width: 100%; height: 30px; padding: 0 8px; border-radius: var(--ds-radius-md); display: flex; align-items: center; justify-content: flex-start; gap: 8px; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); font-weight: var(--ds-weight-regular); color: var(--ds-foreground-primary); text-align: left; white-space: nowrap; transition: background-color var(--ds-duration-fast); }

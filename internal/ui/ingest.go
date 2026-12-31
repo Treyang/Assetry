@@ -784,9 +784,7 @@ func (a *AppController) processScreenshotFile(absPath string) {
 		log.Printf("assetry/capture: 等待截屏文件 %s 稳定失败: %v", absPath, err)
 		return
 	}
-	isShot := pick(a.captureXattrFn != nil, a.captureXattrFn, capture.IsScreenCaptureXattr)(absPath)
 	fromRect, hasFrom := pick(a.captureRectFn != nil, a.captureRectFn, capture.ScreenCaptureGlobalRect)(absPath)
-	tags := pick(isShot, []string{"#截图"}, nil)
 	register := a.captureRegisterFn
 	a.runOnMainSafe(a.captureDispatch, func() {
 		if a.quittingAtomic.Load() || a.store == nil {
@@ -803,7 +801,7 @@ func (a *AppController) processScreenshotFile(absPath string) {
 			return
 		}
 		relSlash := filepath.ToSlash(rel)
-		items, regErr := pick(register != nil, register, a.store.RegisterMountFiles)(mount.UID, []string{relSlash}, tags)
+		items, regErr := pick(register != nil, register, a.store.RegisterMountFiles)(mount.UID, []string{relSlash}, nil)
 		if regErr != nil {
 			log.Printf("assetry/capture: 登记截屏文件 %s 失败: %v", relSlash, regErr)
 			when(len(items) == 0, func() {

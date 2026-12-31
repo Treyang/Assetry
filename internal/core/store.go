@@ -322,6 +322,7 @@ func (s *LibraryStore) maintainOnWritableOpen() {
 		}
 		return nil
 	})
+	_, _ = s.cleanLegacyScreenshotAutoTagsOnce()
 }
 func (s *LibraryStore) Items() []model.AssetItem {
 	out := make([]model.AssetItem, len(s.baseItems))

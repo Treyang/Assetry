@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { ScreenshotCleanupRuleDTO } from '../types/ipc'
 import { useNativeDialog } from '../utils/dialog'
+import { formatCleanupRuleLabel } from '../utils/screenshotCleanup'
 import IconSvg from './IconSvg.vue'
 
 const props = defineProps<{
@@ -22,7 +23,9 @@ const emit = defineEmits<{
 const tagDlg = useNativeDialog(() => props.tagMode !== '')
 const ruleDlg = useNativeDialog(() => props.ruleMode !== '')
 const tagName = ref('')
-const ruleLabel = ref(''), ruleValue = ref(3), ruleUnit = ref<'month' | 'day'>('month')
+const ruleValue = ref(3), ruleUnit = ref<'month' | 'day'>('month')
+const normalizedRuleValue = computed(() => Math.max(1, Math.min(ruleUnit.value === 'day' ? 3650 : 120, Math.round(Number(ruleValue.value) || 1))))
+const computedRuleLabel = computed(() => formatCleanupRuleLabel(normalizedRuleValue.value, ruleUnit.value))
 
 watch(() => [props.tagMode, props.tagInitial] as const, ([mode, init]) => {
   if (mode) tagName.value = mode === 'rename' ? init : ''
@@ -31,9 +34,9 @@ watch(() => [props.tagMode, props.tagInitial] as const, ([mode, init]) => {
 watch(() => [props.ruleMode, props.ruleInitial] as const, ([mode, init]) => {
   if (!mode) return
   if (mode === 'edit' && init) {
-    ruleLabel.value = init.label; ruleValue.value = init.value; ruleUnit.value = init.unit
+    ruleValue.value = init.value; ruleUnit.value = init.unit
   } else {
-    ruleLabel.value = ''; ruleValue.value = 30; ruleUnit.value = 'day'
+    ruleValue.value = 30; ruleUnit.value = 'day'
   }
 }, { immediate: true })
 
@@ -45,8 +48,8 @@ function submitTag() {
 
 function submitRule() {
   if (!props.ruleMode || props.libraryReadOnly) return
-  const val = Math.max(1, Math.min(ruleUnit.value === 'day' ? 3650 : 120, Math.round(Number(ruleValue.value) || 1)))
-  const label = ruleLabel.value.trim() || (ruleUnit.value === 'day' ? `${val} 天前` : `${val} 个月前`)
+  const val = normalizedRuleValue.value
+  const label = computedRuleLabel.value
   const id = props.ruleMode === 'edit' && props.ruleInitial?.id ? props.ruleInitial.id : `rule-${Date.now()}`
   emit('submit-rule', { id, label, value: val, unit: ruleUnit.value })
 }
@@ -69,11 +72,10 @@ function submitRule() {
 
   <dialog :ref="ruleDlg.dialogRef" class="assetry-dialog compact-dlg" aria-labelledby="rule-dlg-title" closedby="any" @close="emit('close-rule')" @pointerdown="ruleDlg.outsideDown" @pointerup="ruleDlg.outsideUp">
     <header class="dlg-head">
-      <h1 id="rule-dlg-title">{{ ruleMode === 'edit' ? '编辑清理档位' : '新建清理档位' }}</h1>
+      <h1 id="rule-dlg-title">{{ ruleMode === 'edit' ? '编辑清理周期' : '清理周期' }}</h1>
       <button type="button" class="icon-btn" aria-label="关闭" data-tooltip="关闭" @click="emit('close-rule')"><IconSvg name="close" /></button>
     </header>
     <form class="dlg-body" @submit.prevent="submitRule">
-      <label>名称（可选）<input v-model="ruleLabel" maxlength="24" /></label>
       <div class="rule-row">
         <label>时长<input v-model.number="ruleValue" type="number" min="1" :max="ruleUnit === 'day' ? 3650 : 120" required /></label>
         <label>单位
@@ -83,6 +85,7 @@ function submitRule() {
           </select>
         </label>
       </div>
+      <div class="rule-preview" aria-live="polite">{{ computedRuleLabel }}</div>
       <footer class="dlg-foot">
         <button type="button" class="btn btn-subtle" @click="emit('close-rule')">取消</button>
         <button type="submit" class="btn btn-primary" :disabled="libraryReadOnly">{{ ruleMode === 'edit' ? '保存' : '创建' }}</button>
@@ -99,5 +102,6 @@ function submitRule() {
 .dlg-body label { display: flex; flex-direction: column; gap: 6px; font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); }
 .dlg-body input, .dlg-body select { height: 34px; padding: 0 10px; border-radius: var(--ds-radius-md); border: var(--ds-border-width) solid var(--ds-border-strong); background: var(--ds-background-primary); color: var(--ds-foreground-primary); font-size: var(--ds-text-small); }
 .rule-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.rule-preview { font-size: var(--ds-text-small); color: var(--ds-foreground-secondary); padding: 6px 10px; border-radius: var(--ds-radius-md); background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); font-variant-numeric: tabular-nums; }
 .dlg-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
 </style>

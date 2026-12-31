@@ -381,9 +381,9 @@ func collectionPlatformsFromDTO(in []facade.CollectionPlatformDTO) []CollectionP
 }
 func defaultScreenshotCleanupRules() []ScreenshotCleanupRulePref {
 	return []ScreenshotCleanupRulePref{
-		{ID: "preset-3m", Label: "3 个月前", Value: 3, Unit: "month"},
+		{ID: "preset-3m", Label: "1 季度前", Value: 3, Unit: "month"},
 		{ID: "preset-6m", Label: "6 个月前", Value: 6, Unit: "month"},
-		{ID: "preset-12m", Label: "12 个月前", Value: 12, Unit: "month"},
+		{ID: "preset-12m", Label: "1 年前", Value: 12, Unit: "month"},
 	}
 }
 func normalizeScreenshotCleanupRules(in *[]ScreenshotCleanupRulePref) *[]ScreenshotCleanupRulePref {

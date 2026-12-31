@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"assetry/internal/core/model"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 // screenshotFixture 是一套真实的 Hub 库 + 可拨动的时钟，用于按 created_at 造 3/6/12 个月前的截屏。
@@ -283,5 +285,53 @@ func TestMoveScreenshotsToLibraryRejectsReadOnlyLibrary(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(f.mount.RootPath, "readonly.png")); statErr != nil {
 		t.Fatalf("拒绝后原文件必须仍在: %v", statErr)
+	}
+}
+
+// TestCleanLegacyScreenshotAutoTagsOnce 验证启动清理仅移除截屏挂载上的历史自动「截图」标签，
+// 保留截屏上的其他标签与非截屏挂载的手动「截图」标签，且受 meta 标记保护保持幂等。
+func TestCleanLegacyScreenshotAutoTagsOnce(t *testing.T) {
+	f := newScreenshotFixture(t)
+	onlyAuto := f.add(8, "auto-only.png")
+	mixed := f.add(8, "auto-mixed.png")
+	otherID := taggedLibraryItemID(t, f.store)
+
+	f.store.AddTag(onlyAuto.ID, "截图")
+	f.store.AddTag(mixed.ID, "截图")
+	f.store.AddTag(mixed.ID, "设计")
+	f.store.AddTag(otherID, "截图")
+
+	// 重置一次清理标记以模拟旧库首次升级打开。
+	if _, err := f.store.dbTx([]sqlite.Statement{stmt(`DELETE FROM meta WHERE key = ?`, metaKeyScreenshotsAutoTagCleaned)}); err != nil {
+		t.Fatalf("清除清理标记失败: %v", err)
+	}
+
+	cleaned, err := f.store.cleanLegacyScreenshotAutoTagsOnce()
+	if err != nil {
+		t.Fatalf("执行历史截图标签清理失败: %v", err)
+	}
+	if cleaned != 2 {
+		t.Fatalf("应清理 2 张截屏上的历史「截图」标签，实际 %d", cleaned)
+	}
+
+	if got := f.itemByRel("auto-only.png"); len(got.Tags) != 0 {
+		t.Fatalf("仅含自动截图标签的截屏清理后应无标签，实际 %v", got.Tags)
+	}
+	if got := f.itemByRel("auto-mixed.png"); len(got.Tags) != 1 || got.Tags[0] != "设计" {
+		t.Fatalf("截屏上的非截图标签应完整保留，实际 %v", got.Tags)
+	}
+	if got := f.itemByRel("plain.md"); len(got.Tags) != 1 || got.Tags[0] != "截图" {
+		t.Fatalf("非截屏挂载上的手动「截图」标签应保持不变，实际 %v", got.Tags)
+	}
+
+	// 清理后 auto-only.png 应能被 6 个月过期清理命中，auto-mixed.png 因仍有「设计」继续跳过。
+	if count, skipped := previewCounts(t, f.store, 6); count != 1 || skipped != 1 {
+		t.Fatalf("清理自动截图标签后 6 个月预览应为 count=1 skipped=1，实际 count=%d skipped=%d", count, skipped)
+	}
+
+	// 幂等验证：再次调用应为 0（即使再手动给截屏加回标签也不再自动删）。
+	f.store.AddTag(onlyAuto.ID, "截图")
+	if again, err := f.store.cleanLegacyScreenshotAutoTagsOnce(); err != nil || again != 0 {
+		t.Fatalf("第二次调用应幂等跳过，got cleaned=%d err=%v", again, err)
 	}
 }

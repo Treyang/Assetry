@@ -274,5 +274,25 @@ test('侧栏去重、标签管理与截屏清理档位守卫（禁止解释性 t
   assert.ok(!sidebar.includes('清理过期截屏'), '截屏抽屉清理标题须精简为「清理」')
   assert.ok(sidebar.includes('aria-label="清理"') && sidebar.includes('rule-dot-btn'), '截屏清理区须使用「清理」标题、左圆点选中与 +/三点菜单')
   assert.ok(sidebar.includes('class="nav-row cleanup-head-row"') && sidebar.includes('<IconSvg name="trash" :size="16" /><span class="row-label">清理</span>'), '「清理」行与垃圾桶图标须与全部截屏/今天/本周同列同尺寸，且点击文字或图标都触发清理')
-  assert.ok(sidebar.indexOf('aria-label="清理"') < sidebar.indexOf('aria-label="新建档位"'), '截屏清理行的加号必须放在最右侧')
+  assert.ok(sidebar.indexOf('aria-label="清理"') < sidebar.indexOf('aria-label="清理周期"'), '截屏清理行的加号必须放在最右侧')
+  assert.ok(!sidebar.includes('新建档位'), '截屏清理加号不得再叫「新建档位」')
+})
+
+test('macOS 红绿灯与顶栏图标 24px 圆心严格对齐、顶栏可拖拽与未整理挂线动效守卫', () => {
+  const nativeApp = readRepo('internal/ui/app.go')
+  const toolbar = read('components/TopToolbar.vue')
+  const components = read('styles/ds/components.css')
+  const sidebar = read('components/SidebarNav.vue')
+
+  // macOS 交通灯高 14px，Y=17 时圆心 Y=24px，与 --window-bar-height(48px) 顶栏图标中心 24px 严格对齐
+  assert.match(nativeApp, /TrafficLightPosition:\s*&mygo\.Point\{X:\s*70,\s*Y:\s*17\}/, '主窗 TrafficLightPosition.Y 应为 17 以对齐 48px 顶栏 24px 中心线')
+  assert.match(toolbar, /\.top-wrap \{[^}]*--app-region:\s*drag;/, 'TopToolbar .top-wrap 须声明 --app-region: drag 以适配 mygo 拖拽')
+  assert.match(toolbar, /\.topbar \{[^}]*--app-region:\s*drag;/, 'TopToolbar .topbar 须声明 --app-region: drag 扩大可拖区域')
+  assert.match(toolbar, /\.topbar :is\([^)]*\)\s*\{[^}]*--app-region:\s*no-drag;/, '顶栏交互控件须声明 --app-region: no-drag')
+  assert.match(components, /button, a, input, textarea, select, \[tabindex\] \{[^}]*--app-region:\s*no-drag;/, '基础交互元素须声明 --app-region: no-drag')
+
+  // 未整理卡片采用挂线 + 银夹微晃样式，并遵守减弱动效设置
+  assert.ok(sidebar.includes('class="unorg-cord"') && sidebar.includes('class="unorg-clip"') && sidebar.includes('@keyframes unorg-sway'), '未整理卡片应渲染贯穿左右的挂线、银色夹子与微晃动效')
+  assert.match(sidebar, /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.unorg-hang \{ animation: none; \}/, '未整理挂线动效须尊重 prefers-reduced-motion')
+  assert.match(sidebar, /html\[data-motion-paused='true'\] \.unorg-hang \{ animation: none; \}/, '未整理挂线动效须尊重 data-motion-paused')
 })

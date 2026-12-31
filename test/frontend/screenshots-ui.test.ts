@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { INTERNAL_DROP_LIBRARY_EVENT, LIBRARY_DROP_SELECTOR, closestLibraryDropTarget, setDropHighlight } from '../../frontend/src/composables/useItemDragOut.ts'
-import { cleanupSkipNote, screenshotCutoffMs } from '../../frontend/src/utils/screenshotCleanup.ts'
+import { cleanupSkipNote, formatCleanupRuleLabel, screenshotCutoffMs } from '../../frontend/src/utils/screenshotCleanup.ts'
 
 const read = (rel: string) => readFileSync(new URL(`../../frontend/src/${rel}`, import.meta.url), 'utf8')
 
@@ -23,6 +23,28 @@ test('截屏时间档位按本机日历折算 created_at 下界', () => {
 test('过期清理跳过说明与后端 Skipped 计数一致，0 时不显示', () => {
   assert.equal(cleanupSkipNote(0), '')
   assert.equal(cleanupSkipNote(3), '已跳过 3 项已标记/被引用的截屏')
+})
+
+test('清理周期标签按时长自动折算（周/月/季度/年）且弹窗不含可选名称输入框', () => {
+  assert.equal(formatCleanupRuleLabel(7, 'day'), '1 周前')
+  assert.equal(formatCleanupRuleLabel(14, 'day'), '2 周前')
+  assert.equal(formatCleanupRuleLabel(30, 'day'), '1 个月前')
+  assert.equal(formatCleanupRuleLabel(60, 'day'), '2 个月前')
+  assert.equal(formatCleanupRuleLabel(90, 'day'), '1 季度前')
+  assert.equal(formatCleanupRuleLabel(360, 'day'), '1 年前')
+  assert.equal(formatCleanupRuleLabel(365, 'day'), '1 年前')
+  assert.equal(formatCleanupRuleLabel(730, 'day'), '2 年前')
+  assert.equal(formatCleanupRuleLabel(5, 'day'), '5 天前')
+  assert.equal(formatCleanupRuleLabel(3, 'month'), '1 季度前')
+  assert.equal(formatCleanupRuleLabel(6, 'month'), '6 个月前')
+  assert.equal(formatCleanupRuleLabel(12, 'month'), '1 年前')
+  assert.equal(formatCleanupRuleLabel(24, 'month'), '2 年前')
+
+  const dlg = read('components/TagAndRuleDialogs.vue')
+  assert.ok(!dlg.includes('名称（可选）'), '清理周期弹窗不应再展示「名称（可选）」输入框')
+  assert.ok(!dlg.includes('新建清理档位') && !dlg.includes('编辑清理档位'), '弹窗标题不应再使用「档位」措辞')
+  assert.ok(dlg.includes("'编辑清理周期' : '清理周期'"), '弹窗标题应使用「清理周期 / 编辑清理周期」')
+  assert.ok(dlg.includes('formatCleanupRuleLabel('), '弹窗须复用 formatCleanupRuleLabel 自动生成周期名称')
 })
 
 test('拖拽投放：只认「资产库」图标作为截屏投放目标，并共用 is-drop-target 高亮', () => {

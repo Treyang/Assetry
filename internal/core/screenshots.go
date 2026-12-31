@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -18,6 +19,9 @@ import (
 // ScreenshotCleanupCutoffs 是「清理过期截屏」允许的预设阈值（几个月前），
 // 判定一律按截屏条目的 created_at（本机日历月），不看文件 mtime。
 var ScreenshotCleanupCutoffs = []int{3, 6, 12}
+
+// metaKeyScreenshotsAutoTagCleaned 标记一次性清理截屏挂载内历史自动「截图」标签已完成。
+const metaKeyScreenshotsAutoTagCleaned = "screenshots_auto_tag_cleaned_v1"
 
 func validScreenshotCutoff(months int) bool {
 	for _, m := range ScreenshotCleanupCutoffs {
@@ -300,4 +304,82 @@ func moveFileNoReplace(src, dst string) error {
 		return fmt.Errorf("复制完成但删除原文件失败: %w", err)
 	}
 	return nil
+}
+
+// cleanLegacyScreenshotAutoTagsOnce 一次性移除截屏挂载内条目上的历史自动「截图」标签，
+// 保留非截屏挂载上的手动标签与其它标签，并同步重建受影响条目的 FTS 索引。
+// 若无其他条目引用且不在 user_tags_v1 中，同时删除 tags 表中的孤立「截图」行。
+func (s *LibraryStore) cleanLegacyScreenshotAutoTagsOnce() (cleaned int, err error) {
+	defer catchErr(&err)
+	if s == nil || s.db == nil || s.IsLibraryReadOnly || s.IsLibraryDisconnected {
+		return 0, nil
+	}
+	ctx, cancel := dbCtx()
+	defer cancel()
+	ds := &dbStore{db: s.db}
+	if must(ds.queryStr(ctx, "读取截屏标签清理标记", `SELECT value FROM meta WHERE key = ?`, metaKeyScreenshotsAutoTagCleaned)) == "1" {
+		return 0, nil
+	}
+	shotsMount, ok := s.ScreenshotsMount()
+	if !ok {
+		return 0, nil
+	}
+	tagRows, qErr := s.db.Query(ctx, `SELECT id FROM tags WHERE name = ? COLLATE NOCASE LIMIT 1`, "截图")
+	checkf(qErr, "查询历史截图标签失败")
+	stmts := make([]sqlite.Statement, 0, 8)
+	var updatedIdxs []int
+	if len(tagRows.Values) > 0 {
+		tagID := rowInt(tagRows.Values[0], 0)
+		stmts = append(stmts, stmt(`DELETE FROM item_tags WHERE tag_id = ? AND item_id IN (SELECT id FROM items WHERE mount_id = ?)`, tagID, shotsMount.ID))
+		refRows, rErr := s.db.Query(ctx, `SELECT COUNT(*) FROM item_tags WHERE tag_id = ? AND item_id NOT IN (SELECT id FROM items WHERE mount_id = ?)`, tagID, shotsMount.ID)
+		checkf(rErr, "检查其他挂载的截图标签引用失败")
+		remainingRefs := 0
+		if len(refRows.Values) > 0 {
+			remainingRefs = int(rowInt(refRows.Values[0], 0))
+		}
+		userTags, _ := s.loadUserTags()
+		inUserTags := slices.ContainsFunc(userTags, func(t string) bool { return strings.EqualFold(t, "截图") })
+		if remainingRefs == 0 && !inUserTags {
+			stmts = append(stmts, stmt(`DELETE FROM tags WHERE id = ?`, tagID))
+		}
+		nowMs := s.nowFn().UnixMilli()
+		for idx := range s.baseItems {
+			item := s.baseItems[idx]
+			if item.MountID != shotsMount.ID || !slices.ContainsFunc(item.Tags, func(t string) bool { return strings.EqualFold(t, "截图") }) {
+				continue
+			}
+			updated := cloneItem(item)
+			updated.Tags = slices.DeleteFunc(slices.Clone(updated.Tags), func(t string) bool { return strings.EqualFold(t, "截图") })
+			if dbID := itemDBID(updated); dbID > 0 {
+				body, _ := ds.queryStr(ctx, "读取条目正文", `SELECT body FROM items WHERE id = ?`, dbID)
+				ftsItem := updated
+				if ftsItem.OCR.Text == "" {
+					if ocrTxt, oErr := ds.queryStr(ctx, "读取 OCR", `SELECT text FROM ocr_text WHERE item_id = ?`, dbID); oErr == nil {
+						ftsItem.OCR.Text = ocrTxt
+					}
+				}
+				stmts = append(stmts, stmt(`UPDATE items SET updated_at = ? WHERE id = ?`, nowMs, dbID))
+				stmts = appendFTSReplace(stmts, dbID, schema.BuildItemFTSBody(ftsItem, body))
+			}
+			updatedIdxs = append(updatedIdxs, idx)
+		}
+	}
+	stmts = append(stmts, stmt(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`, metaKeyScreenshotsAutoTagCleaned))
+	_, txErr := s.db.Transaction(ctx, stmts)
+	check(txErr)
+	now := s.nowFn()
+	for _, idx := range updatedIdxs {
+		tags := slices.DeleteFunc(slices.Clone(s.baseItems[idx].Tags), func(t string) bool { return strings.EqualFold(t, "截图") })
+		if len(tags) == 0 {
+			tags = nil
+		}
+		s.baseItems[idx].Tags = tags
+		s.baseItems[idx].UpdatedAt = now
+		s.bumpItemRevision(s.baseItems[idx].ID)
+		cleaned++
+	}
+	if cleaned > 0 {
+		s.invalidateSearchCache()
+	}
+	return cleaned, nil
 }

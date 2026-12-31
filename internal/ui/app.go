@@ -637,7 +637,8 @@ func (a *AppController) showVueMainWindow() {
 	a.ensureVueShellProtocols()
 	if a.vueWin == nil {
 		// Content 型主窗并排承载受信 Vue 与 Untrusted 插件槽（禁 iframe）；关闭系统轮廓阴影以避免透明外框出现重描边。
-		a.vueWin = mygo.NewWindow(mygo.WindowOptions{Title: core.AppName, Width: MainWindowWidth, Height: MainWindowHeight, MinWidth: MainWindowMinW, MinHeight: MainWindowMinH, TitleBarStyle: mygo.TitleBarHiddenInset, Transparent: true, DisableShadow: true, TrafficLightPosition: &mygo.Point{X: 70, Y: 19}, StateKey: "main-window", Content: ui.View(a.renderMainWindow)})
+		// macOS 27 交通灯按钮高 14px，Y=17 时圆心 Y=17+7=24px，与 --window-bar-height(48px) 顶栏图标中心严格对齐。
+		a.vueWin = mygo.NewWindow(mygo.WindowOptions{Title: core.AppName, Width: MainWindowWidth, Height: MainWindowHeight, MinWidth: MainWindowMinW, MinHeight: MainWindowMinH, TitleBarStyle: mygo.TitleBarHiddenInset, Transparent: true, DisableShadow: true, TrafficLightPosition: &mygo.Point{X: 70, Y: 17}, StateKey: "main-window", Content: ui.View(a.renderMainWindow)})
 		if vueWV, err := a.vueWin.NewWebView(mygo.WebViewOptions{URL: "assetry-app://app/", Transparent: true}); err != nil {
 			log.Printf("assetry/vue: 创建受信 Vue WebView 失败: %v", err)
 		} else {

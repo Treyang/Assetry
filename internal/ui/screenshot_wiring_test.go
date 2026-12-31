@@ -246,14 +246,10 @@ func TestNewScreenshotRegistersWithScreenshotTagE2E(t *testing.T) {
 			if item.PixelWidth != 7 || item.PixelHeight != 5 {
 				t.Fatalf("像素尺寸应为 7x5，actual=%dx%d", item.PixelWidth, item.PixelHeight)
 			}
-			hasTag := false
 			for _, tag := range item.Tags {
 				if tag == "截图" {
-					hasTag = true
+					t.Fatalf("新截屏不应再自动附加「截图」标签，actual tags=%v", item.Tags)
 				}
-			}
-			if !hasTag {
-				t.Fatalf("xattr 命中时应附截图标签，actual tags=%v", item.Tags)
 			}
 		}
 	}

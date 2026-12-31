@@ -705,7 +705,7 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
 .main-stage-body[data-direction='back'] > * { animation: ds-enter-back var(--ds-duration-medium) var(--ds-easing-snap); }
 @media (prefers-reduced-motion: reduce) { .island-panes { transition: none; } .main-stage-body[data-direction] > * { animation: none; } .edge-handle::after { transition: opacity var(--ds-duration-fast); scale: 1 1; } .batch-bar-enter-active, .batch-bar-leave-active { transition: opacity var(--ds-duration-fast); } .batch-bar-enter-from, .batch-bar-leave-to, .toast-enter-from { transform: none; } .toast-enter-active { transition: opacity var(--ds-duration-snap); } }
 html[data-motion-paused='true'] .island-panes { transition: none; } html[data-motion-paused='true'] .main-stage-body[data-direction] > * { animation: none; }
-.edge-handle { --handle-hit: 8px; --pill-height: 32px; position: absolute; top: var(--window-header-height); bottom: 0; width: var(--handle-hit); z-index: 30; touch-action: none; cursor: col-resize; -webkit-app-region: no-drag; }
+.edge-handle { --handle-hit: 8px; --pill-height: 32px; position: absolute; top: var(--window-header-height); bottom: 0; width: var(--handle-hit); z-index: 30; touch-action: none; cursor: col-resize; --app-region: no-drag; -webkit-app-region: no-drag; }
 .edge-handle[data-edge='left'] { left: calc(var(--window-left-track) - var(--handle-hit) / 2); } .edge-handle[data-edge='right'] { right: -4px; }
 .edge-handle-left { --handle-hit: 12px; z-index: 40; }
 .app-shell[data-edge-dragging] *, .app-shell[data-edge-dragging] { cursor: col-resize !important; user-select: none !important; }
