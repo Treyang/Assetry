@@ -430,7 +430,7 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 		}
 		items, groups, mounts := st.ReadItemsView(), st.ReadGroupsView(), st.Mounts()
 		counts, mountCounts, tagMap := CountsDTO{}, make(map[string]int, len(mounts)), make(map[string]int, 32)
-		untaggedPreviews := make([]string, 0, 7)
+		untaggedPreviews := make([]string, 0, 20)
 		for i := range items {
 			if st.IsScreenshotItem(items[i]) || st.IsCollectionBoundItem(items[i]) {
 				continue
@@ -452,7 +452,7 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 			}
 			when(len(groupTagList(*g)) == 0, func() {
 				counts.Untagged++
-				if len(untaggedPreviews) < 7 && !g.Cover.FileHealth.Missing {
+				if len(untaggedPreviews) < 20 && !g.Cover.FileHealth.Missing {
 					dto := s.buildSummary(st, g.Cover)
 					preview := dto.ThumbURL
 					if preview == "" && g.Cover.Kind == model.AssetKindImage && g.Cover.SizeBytes > 0 && g.Cover.SizeBytes <= 256*1024 {

@@ -7,6 +7,7 @@ import IconSvg from './IconSvg.vue'
 import UnorganizedIcon from './UnorganizedIcon.vue'
 import SidebarTreeBranch from './SidebarTreeBranch.vue'
 import { ancestorPathsOf, findTreeNodeByPath } from '../utils/drawerTree'
+import { CLOTHESLINE_STEP, layoutClotheslineSlots } from '../utils/clotheslineLayout'
 
 const props = defineProps<{
   activeSection: RailSection; counts: CountsDTO; untaggedPreviews?: string[]; mounts: MountDTO[]; tags: TagCountDTO[]; platforms?: CollectionPlatformDTO[]
@@ -33,6 +34,7 @@ const emit = defineEmits<{
 const expanded = reactive<Record<string, boolean>>({}), expandedPaths = reactive<Record<string, boolean>>({})
 const menuUid = ref(''), menuTag = ref(''), menuRuleId = ref(''), menuPos = ref<Record<string, string>>({}), menuRef = ref<HTMLElement | null>(null)
 const bodyRef = ref<HTMLElement | null>(null), fadeActive = ref(false), fadeStart = ref('0px'), fadeEnd = ref('0px')
+const unorgStripRef = ref<HTMLElement | null>(null), unorgStripWidth = ref(236)
 const visibleMounts = computed(() => props.mounts.filter((m) => m.kind !== 'system_collections' && !m.hidden))
 const screenshotRanges: { value: ScreenshotRange; label: string; icon: 'camera' | 'calendar' }[] = [
   { value: 'all', label: '全部截屏', icon: 'camera' },
@@ -43,26 +45,18 @@ const cleanupRulesList = computed(() => props.cleanupRules ?? [])
 const hasDuplicates = computed(() => (props.duplicateGroups ?? 0) > 0)
 const activeMenuMount = computed(() => menuUid.value ? visibleMounts.value.find((m) => m.uid === menuUid.value) ?? null : null)
 const activeMenuRule = computed(() => menuRuleId.value ? cleanupRulesList.value.find((r) => r.id === menuRuleId.value) ?? null : null)
-const unorganizedThumbs = computed(() => (props.untaggedPreviews ?? []).filter(Boolean).slice(0, 7))
+const unorganizedSlots = computed(() => layoutClotheslineSlots(props.untaggedPreviews ?? [], unorgStripWidth.value))
 const unorganizedCountLabel = computed(() => (props.counts.untagged ?? 0).toLocaleString('en-US'))
-const THUMB_TILTS = [-6, 5, -4, 6, -5, 4, -3]
-// 复刻挂线刘海的阵风阻尼摆动：每张卡有微小周期差异与 45ms 级错峰，避免机械同步晃动。
-const THUMB_GUST_DEG = [2.6, -2.2, 2.9, -2.4, 2.3, -2.7, 2.1]
-const THUMB_SWAY_DURS = [6.4, 6.9, 6.2, 7.1, 6.6, 7.3, 6.5]
-const THUMB_SWAY_DELAYS = [0.15, 0.24, 0.33, 0.42, 0.51, 0.60, 0.69]
-const thumbStyle = (idx: number, total: number) => {
-  const t = total > 1 ? idx / (total - 1) : 0.5
-  // 沿 SVG 抛物线 M0 4.5 Q110 11.5 220 4.5 计算下垂量，让每枚桃木夹稳稳咬在挂线上。
-  const sag = Math.round(4 * t * (1 - t) * 3.5 * 10) / 10
-  return {
-    '--tilt': `${THUMB_TILTS[idx % THUMB_TILTS.length]}deg`,
-    '--gust': `${THUMB_GUST_DEG[idx % THUMB_GUST_DEG.length]}deg`,
-    '--hang-y': `${sag}px`,
-    '--sway-dur': `${THUMB_SWAY_DURS[idx % THUMB_SWAY_DURS.length]}s`,
-    '--sway-delay': `${THUMB_SWAY_DELAYS[idx % THUMB_SWAY_DELAYS.length]}s`,
-    zIndex: 10 + (idx % 2 === 0 ? 1 : 2),
-  }
-}
+const thumbStyle = (slot: ReturnType<typeof layoutClotheslineSlots>[number]) => ({
+  '--offset': slot.offset,
+  '--step': `${CLOTHESLINE_STEP}px`,
+  '--tilt': `${slot.tiltDeg}deg`,
+  '--gust': `${slot.gustDeg}deg`,
+  '--hang-y': `${slot.sagPx}px`,
+  '--sway-dur': `${slot.swayDurSec}s`,
+  '--sway-delay': `${slot.swayDelaySec}s`,
+  zIndex: slot.zIndex,
+})
 function placeMenu(ev: MouseEvent, menuH = 120) {
   const btn = ev.currentTarget as HTMLElement | null
   const r = btn?.getBoundingClientRect()
@@ -195,15 +189,30 @@ function updateScrollFade() {
   fadeEnd.value = el.scrollHeight - el.scrollTop - el.clientHeight > 8 ? '20px' : '0px'
 }
 let fadeObserver: ResizeObserver | null = null
+let stripObserver: ResizeObserver | null = null
+function syncStripWidth() {
+  const w = unorgStripRef.value?.clientWidth ?? 0
+  if (w > 0) unorgStripWidth.value = w
+}
+watch(unorgStripRef, (el) => {
+  stripObserver?.disconnect()
+  if (el && typeof ResizeObserver !== 'undefined') {
+    stripObserver = new ResizeObserver(syncStripWidth)
+    stripObserver.observe(el)
+    syncStripWidth()
+  }
+})
 onMounted(() => {
   fadeObserver = new ResizeObserver(updateScrollFade)
   if (bodyRef.value) fadeObserver.observe(bodyRef.value)
+  syncStripWidth()
   void nextTick(updateScrollFade)
   window.addEventListener('pointerdown', onMenuOutsideDown, true)
   window.addEventListener('keydown', onMenuKeydown, true)
 })
 onBeforeUnmount(() => {
   fadeObserver?.disconnect()
+  stripObserver?.disconnect()
   window.removeEventListener('pointerdown', onMenuOutsideDown, true)
   window.removeEventListener('keydown', onMenuKeydown, true)
 })
@@ -231,43 +240,54 @@ onBeforeUnmount(() => {
               <span class="unorg-label">未整理</span>
               <span class="unorg-count">{{ unorganizedCountLabel }}</span>
             </div>
-            <div v-if="unorganizedThumbs.length" class="unorg-strip" aria-hidden="true">
+            <div v-if="unorganizedSlots.length" ref="unorgStripRef" class="unorg-strip" aria-hidden="true">
               <svg class="unorg-cord" viewBox="0 0 220 20" preserveAspectRatio="none"><path d="M0 4.5 Q110 11.5 220 4.5" /></svg>
-              <span v-for="(src, idx) in unorganizedThumbs" :key="`${idx}-${src}`" class="unorg-hang" :style="thumbStyle(idx, unorganizedThumbs.length)">
-                <svg class="unorg-clip" viewBox="0 0 16 26" aria-hidden="true">
+              <span v-for="(slot, idx) in unorganizedSlots" :key="slot.key" class="unorg-hang" :style="thumbStyle(slot)">
+                <svg class="unorg-clip" viewBox="0 0 18 28" aria-hidden="true">
                   <defs>
                     <linearGradient :id="`wood-front-${idx}`" x1="0" y1="0" x2="1" y2="0">
-                      <stop offset="0%" stop-color="#f6efe0" />
-                      <stop offset="52%" stop-color="#e7d9be" />
-                      <stop offset="100%" stop-color="#ccb793" />
+                      <stop offset="0%" stop-color="#e4b274" />
+                      <stop offset="46%" stop-color="#c48544" />
+                      <stop offset="82%" stop-color="#a2632e" />
+                      <stop offset="100%" stop-color="#7f491e" />
                     </linearGradient>
-                    <linearGradient :id="`wood-side-${idx}`" x1="0" y1="0" x2="1" y2="1">
-                      <stop offset="0%" stop-color="#cbb48e" />
-                      <stop offset="100%" stop-color="#a88c63" />
+                    <linearGradient :id="`wood-top-${idx}`" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stop-color="#f0c993" />
+                      <stop offset="100%" stop-color="#bd7c3e" />
+                    </linearGradient>
+                    <linearGradient :id="`wood-back-${idx}`" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stop-color="#9e6230" />
+                      <stop offset="100%" stop-color="#613615" />
                     </linearGradient>
                     <linearGradient :id="`brass-coil-${idx}`" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stop-color="#f5e4b5" />
-                      <stop offset="48%" stop-color="#be9c5e" />
-                      <stop offset="100%" stop-color="#76582a" />
+                      <stop offset="0%" stop-color="#fae4a2" />
+                      <stop offset="42%" stop-color="#c09142" />
+                      <stop offset="78%" stop-color="#69461a" />
+                      <stop offset="100%" stop-color="#8c6327" />
                     </linearGradient>
                   </defs>
-                  <!-- 后片木夹：略向左上错位，呈现参考图的双片立体厚度 -->
-                  <path d="M4.2 2.2 L6.8 1.2 L8.2 9.8 L7.6 14.5 L8.6 22.8 L6.2 23.6 L4.6 14.5 L4.8 9.8 Z" :fill="`url(#wood-side-${idx})`" />
-                  <!-- 前片原木夹身：顶部微张斜切、中段收腰、下端夹口贴合相片 -->
-                  <path d="M6.4 1.4 L11.4 2.1 L10.9 10.6 L11.3 14.6 L11.0 23.8 L7.2 24.4 L6.4 14.8 L6.9 10.6 Z" :fill="`url(#wood-front-${idx})`" stroke="#b9a079" stroke-width="0.6" stroke-linejoin="round" />
-                  <!-- 侧面浅木棱面与细微木纹 -->
-                  <path d="M10.4 2.0 L11.4 2.1 L10.9 10.6 L11.3 14.6 L11.0 23.8 L9.8 24.0 L10.1 14.6 L9.9 10.6 Z" fill="#c3ab84" opacity="0.58" />
-                  <path d="M7.8 3.8 L7.6 9.6 M8.6 15.8 L8.4 22.5" stroke="#bfa47c" stroke-width="0.45" opacity="0.45" stroke-linecap="round" />
-                  <!-- 中段金属槽口（参考图卡住弹簧的斜槽） -->
-                  <path d="M7.2 14.2 L10.7 13.0" stroke="#7d6034" stroke-width="0.8" stroke-linecap="round" opacity="0.8" />
-                  <!-- 黄铜螺旋弹簧圈（横向双圈） -->
-                  <ellipse cx="7.4" cy="11.2" rx="3.4" ry="1.65" fill="none" :stroke="`url(#brass-coil-${idx})`" stroke-width="1.3" />
-                  <ellipse cx="7.5" cy="12.5" rx="3.4" ry="1.5" fill="none" :stroke="`url(#brass-coil-${idx})`" stroke-width="1.15" />
-                  <!-- 向上抱住前片木身的黄铜压臂（参考图标志性弯钩） -->
-                  <path d="M8.8 10.8 C8.8 8.2 8.7 6.8 8.3 5.2" fill="none" stroke="#f0dba2" stroke-width="1.15" stroke-linecap="round" />
-                  <path d="M8.8 10.8 C8.8 8.2 8.7 6.8 8.3 5.2" fill="none" stroke="#856533" stroke-width="0.45" stroke-linecap="round" opacity="0.65" />
+                  <!-- 后片深木棕颌面：拉开前后层次与真实厚度 -->
+                  <path d="M4.2 2.4 L7.6 1.2 L9.0 10.6 L8.4 15.8 L9.4 24.4 L6.4 25.4 L4.6 15.8 L5.0 10.6 Z" :fill="`url(#wood-back-${idx})`" />
+                  <!-- 弹簧下方内凹暗影，突出金属圈与木夹的立体咬合 -->
+                  <ellipse cx="8.6" cy="14.2" rx="4.2" ry="1.8" fill="#3a1e09" opacity="0.52" />
+                  <!-- 前片棕黄色原木夹身：顶沿斜切、中段收腰、下端紧夹相片 -->
+                  <path d="M6.8 1.5 L12.9 2.3 L12.2 11.2 L12.8 15.9 L12.3 25.4 L7.6 26.2 L6.7 16.0 L7.3 11.2 Z" :fill="`url(#wood-front-${idx})`" stroke="#693b18" stroke-width="0.65" stroke-linejoin="round" />
+                  <!-- 顶沿受光斜切面 -->
+                  <path d="M6.8 1.5 L12.9 2.3 L12.1 4.2 L7.2 3.5 Z" :fill="`url(#wood-top-${idx})`" opacity="0.92" />
+                  <!-- 右侧厚木暗棱与细密木纹 -->
+                  <path d="M11.5 2.2 L12.9 2.3 L12.2 11.2 L12.8 15.9 L12.3 25.4 L10.7 25.7 L11.1 15.9 L10.8 11.2 Z" fill="#6b3d19" opacity="0.48" />
+                  <path d="M8.3 4.0 L8.1 10.5 M9.6 4.4 L9.4 10.4 M8.8 17.0 L8.6 24.4 M10.0 17.2 L9.8 24.2" stroke="#75421b" stroke-width="0.5" opacity="0.42" stroke-linecap="round" />
+                  <!-- 左侧高光木棱 -->
+                  <path d="M7.5 3.6 L7.8 10.8 M7.3 16.4 L8.1 25.2" stroke="#f5d5a4" stroke-width="0.55" opacity="0.52" stroke-linecap="round" />
+                  <!-- 中段斜槽与黄铜双圈螺旋弹簧 -->
+                  <path d="M7.4 15.3 L12.1 13.7" stroke="#3c200b" stroke-width="1.05" stroke-linecap="round" opacity="0.82" />
+                  <ellipse cx="8.0" cy="12.0" rx="4.0" ry="1.85" fill="none" :stroke="`url(#brass-coil-${idx})`" stroke-width="1.5" />
+                  <ellipse cx="8.1" cy="13.5" rx="4.0" ry="1.7" fill="none" :stroke="`url(#brass-coil-${idx})`" stroke-width="1.35" />
+                  <!-- 向上抱住前片木身的黄铜压臂高光与背影 -->
+                  <path d="M9.6 11.6 C9.7 8.8 9.5 7.1 9.0 5.4" fill="none" stroke="#4f3312" stroke-width="1.6" stroke-linecap="round" opacity="0.55" transform="translate(0.5, 0.5)" />
+                  <path d="M9.6 11.6 C9.7 8.8 9.5 7.1 9.0 5.4" fill="none" stroke="#f8df9c" stroke-width="1.25" stroke-linecap="round" />
                 </svg>
-                <img :src="src" alt="" class="unorg-thumb" draggable="false" decoding="async" />
+                <img :src="slot.src" alt="" class="unorg-thumb" draggable="false" decoding="async" />
               </span>
             </div>
           </button>
@@ -465,25 +485,24 @@ onBeforeUnmount(() => {
 .unorg-count { flex: none; min-width: 20px; padding-left: var(--ds-space-xs); text-align: right; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-regular); font-variant-numeric: tabular-nums; color: var(--ds-foreground-tertiary); }
 .dedup-row { margin-top: 2px; }
 .dedup-count { min-width: 18px; height: 16px; padding: 0 5px; border-radius: var(--ds-radius-full); display: inline-flex; align-items: center; justify-content: center; background: var(--ds-accent-tint); color: var(--ds-accent-foreground); font-variant-numeric: tabular-nums; }
-.unorg-strip { position: relative; margin: 0 calc(var(--ds-space-sm) * -1) -2px; padding: 6px 12px 6px; min-height: 50px; display: flex; align-items: flex-start; justify-content: center; overflow: visible; }
+.unorg-strip { position: relative; margin: 0 calc(var(--ds-space-sm) * -1) -2px; height: 50px; overflow: visible; }
 .unorg-cord { position: absolute; left: 0; right: 0; top: 2px; width: 100%; height: 20px; pointer-events: none; z-index: 1; }
-.unorg-cord path { fill: none; stroke: color-mix(in srgb, #8c6a4a 42%, var(--ds-foreground-secondary)); stroke-width: 1.2; vector-effect: non-scaling-stroke; stroke-linecap: round; }
-.unorg-hang { position: relative; flex: none; margin-left: -9px; padding-top: 4px; transform-origin: center 1px; transform: translateY(var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); animation: unorg-sway var(--sway-dur, 6.5s) ease-in-out var(--sway-delay, 0s) infinite; will-change: transform; }
-.unorg-hang:first-of-type { margin-left: 0; }
-/* 参照参考图的浅原木色双片木夹：收腰双颌 + 黄铜螺旋弹簧与抱臂 */
-.unorg-clip { position: absolute; top: -1.5px; left: 50%; z-index: 3; width: 6.5px; height: 10.5px; margin-left: -3.25px; pointer-events: none; overflow: visible; filter: drop-shadow(0 1px 1.2px rgb(68 50 28 / 0.28)); }
+.unorg-cord path { fill: none; stroke: color-mix(in srgb, #a89279 34%, var(--ds-border-strong)); stroke-width: 0.75; vector-effect: non-scaling-stroke; stroke-linecap: round; }
+.unorg-hang { position: absolute; top: 6px; left: 50%; margin-left: -19px; padding-top: 4px; transform-origin: center 1px; transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); animation: unorg-sway var(--sway-dur, 6.5s) ease-in-out var(--sway-delay, 0s) infinite; will-change: transform; }
+/* 立体棕黄色双片木夹：厚木明暗层次 + 内凹暗影 + 黄铜螺旋弹簧与抱臂 */
+.unorg-clip { position: absolute; top: -1.5px; left: 50%; z-index: 3; width: 7px; height: 11px; margin-left: -3.5px; pointer-events: none; overflow: visible; filter: drop-shadow(0 1.2px 1.6px rgb(48 26 8 / 0.36)); }
 .unorg-thumb { display: block; width: 38px; height: 32px; object-fit: cover; object-position: top center; border-radius: var(--ds-radius-xs); border: 2px solid var(--ds-background-elevated); background: var(--ds-surface-secondary); box-shadow: 0 2px 5px oklch(0% 0 0 / 0.18); transition: box-shadow var(--ds-duration-fast) var(--ds-easing-standard); }
 .unorganized-card:hover .unorg-thumb { box-shadow: 0 4px 8px oklch(0% 0 0 / 0.22); }
 /* 参照挂线刘海 DampedPendulumAngle(stiffness=38, damping=2.4) + 0.30s 阵风推起 + 静息等待自然回落 */
 @keyframes unorg-sway {
-  0% { transform: translateY(var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); }
-  4.6% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + var(--gust, 2.6deg))); }
-  12.6% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - var(--gust, 2.6deg) * 0.54)); }
-  20.6% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + var(--gust, 2.6deg) * 0.29)); }
-  28.6% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - var(--gust, 2.6deg) * 0.16)); }
-  36.6% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + var(--gust, 2.6deg) * 0.08)); }
-  44.6% { transform: translateY(var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - var(--gust, 2.6deg) * 0.04)); }
-  53.8%, 100% { transform: translateY(var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); }
+  0% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); }
+  4.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + var(--gust, 2.6deg))); }
+  12.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - var(--gust, 2.6deg) * 0.54)); }
+  20.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + var(--gust, 2.6deg) * 0.29)); }
+  28.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - var(--gust, 2.6deg) * 0.16)); }
+  36.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + var(--gust, 2.6deg) * 0.08)); }
+  44.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - var(--gust, 2.6deg) * 0.04)); }
+  53.8%, 100% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); }
 }
 @media (prefers-reduced-motion: reduce) { .unorg-hang { animation: none; } }
 html[data-motion-paused='true'] .unorg-hang { animation: none; }
