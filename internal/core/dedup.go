@@ -564,9 +564,20 @@ func (s *LibraryStore) resolveDedupItem(idOrUID string) (model.AssetItem, bool) 
 	return s.ItemByUID(idOrUID)
 }
 
-// PreviewDuplicateMerge 预演一次合并：校验范围与硬保护，并算出标签并集、备注增量合并、
-// 补充出处与血缘改挂数量。不写库、不移动文件。
+// PreviewDuplicateMerge 预演一次精确重复合并：严格校验 sha256 与大小一致，再算标签并集、
+// 备注增量合并、补充出处与血缘改挂数量。不写库、不移动文件。
 func (s *LibraryStore) PreviewDuplicateMerge(keepID string, removeIDs []string) (plan DuplicateMergePlan, err error) {
+	return s.previewMergeInternal(keepID, removeIDs, false)
+}
+
+// PreviewVisualDuplicateMerge 预演一次视觉相似合并：视觉相似图天然尺寸/格式/字节不同，
+// 因此只跳过精确去重的 sha256/size 硬校验，其余保护、标签并集、备注增量与血缘改挂规则完全一致。
+// 031 精确去重自身的 PreviewDuplicateMerge 仍然严格拒绝内容或大小不一致的条目。
+func (s *LibraryStore) PreviewVisualDuplicateMerge(keepID string, removeIDs []string) (plan DuplicateMergePlan, err error) {
+	return s.previewMergeInternal(keepID, removeIDs, true)
+}
+
+func (s *LibraryStore) previewMergeInternal(keepID string, removeIDs []string, visual bool) (plan DuplicateMergePlan, err error) {
 	defer catchErr(&err)
 	guardf(s == nil || s.db == nil, "数据库未打开，无法预览去重合并")
 	keep, ok := s.resolveDedupItem(keepID)
@@ -586,8 +597,10 @@ func (s *LibraryStore) PreviewDuplicateMerge(keepID string, removeIDs []string) 
 		}
 		guardf(item.UID == keep.UID, "保留项不能同时被移除: %s", keep.Title)
 		guardf(s.IsCollectionBoundItem(item) || s.IsScreenshotItem(item), "「%s」属于收藏夹或截屏，不参与去重", item.Title)
-		guardf(trim(keep.Sha256) != "" && trim(item.Sha256) != "" && item.Sha256 != keep.Sha256, "「%s」与保留项内容不一致，已拒绝合并", item.Title)
-		guardf(keep.SizeBytes > 0 && item.SizeBytes > 0 && keep.SizeBytes != item.SizeBytes, "「%s」与保留项大小不一致，已拒绝合并", item.Title)
+		if !visual {
+			guardf(trim(keep.Sha256) != "" && trim(item.Sha256) != "" && item.Sha256 != keep.Sha256, "「%s」与保留项内容不一致，已拒绝合并", item.Title)
+			guardf(keep.SizeBytes > 0 && item.SizeBytes > 0 && keep.SizeBytes != item.SizeBytes, "「%s」与保留项大小不一致，已拒绝合并", item.Title)
+		}
 		removeSet[item.UID] = true
 		removes = append(removes, item)
 		plan.Remove = append(plan.Remove, s.buildDedupItem(item, treePinned[item.UID], related[item.UID]))
@@ -706,14 +719,28 @@ func (s *LibraryStore) MergeDuplicateGroup(req DuplicateMergeRequest) (Duplicate
 	func() {
 		defer catchErr(&err)
 		check(s.requireDBWritable("合并重复项"))
-		result, err = s.mergeDuplicateGroup(req, false)
+		result, err = s.mergeDuplicateGroup(req, false, false)
 	}()
 	return result, err
 }
 
-func (s *LibraryStore) mergeDuplicateGroup(req DuplicateMergeRequest, quiet bool) (result DuplicateMergeResult, err error) {
+// MergeVisualDuplicateGroup 执行一组合并视觉相似图：复用 031 的血缘改挂、补充出处、标签并集、
+// 备注增量合并、只读/资产树硬保护与 in_place 二次确认，但跳过精确去重的同字节/同大小硬校验。
+// 副本仍走系统废纸篓路径，可 ⌘Z 单步撤回。
+func (s *LibraryStore) MergeVisualDuplicateGroup(req DuplicateMergeRequest) (DuplicateMergeResult, error) {
+	var result DuplicateMergeResult
+	var err error
+	func() {
+		defer catchErr(&err)
+		check(s.requireDBWritable("合并视觉相似项"))
+		result, err = s.mergeDuplicateGroup(req, false, true)
+	}()
+	return result, err
+}
+
+func (s *LibraryStore) mergeDuplicateGroup(req DuplicateMergeRequest, quiet, visual bool) (result DuplicateMergeResult, err error) {
 	defer catchErr(&err)
-	plan, err := s.PreviewDuplicateMerge(req.KeepID, req.RemoveIDs)
+	plan, err := s.previewMergeInternal(req.KeepID, req.RemoveIDs, visual)
 	check(err)
 	result.KeepID = plan.Keep.Item.ID
 	if !plan.CanMerge {
@@ -870,7 +897,7 @@ func (s *LibraryStore) MergeSafeDuplicates() (result BatchMergeResult, err error
 				removes = append(removes, it.Item.ID)
 			}
 		}
-		merged, mergeErr := s.mergeDuplicateGroup(DuplicateMergeRequest{KeepID: group.RecommendedKeepUID, RemoveIDs: removes}, true)
+		merged, mergeErr := s.mergeDuplicateGroup(DuplicateMergeRequest{KeepID: group.RecommendedKeepUID, RemoveIDs: removes}, true, false)
 		if mergeErr != nil || merged.Status != "performed" {
 			result.Skipped++
 			continue

@@ -235,6 +235,85 @@ type (
 		Note  string `json:"note"`
 		Model string `json:"model"`
 	}
+	// 032 视觉相似图去重与 3D 建模弱提示（M2）。
+	VisualDuplicateItemDTO struct {
+		ID                  string  `json:"id"`
+		UID                 string  `json:"uid"`
+		Title               string  `json:"title"`
+		Ext                 string  `json:"ext"`
+		Storage             string  `json:"storage"`
+		MountUID            string  `json:"mountUid"`
+		MountName           string  `json:"mountName"`
+		RelPath             string  `json:"relPath"`
+		SizeBytes           int64   `json:"sizeBytes"`
+		CreatedAt           string  `json:"createdAt"`
+		PixelWidth          int     `json:"pixelWidth"`
+		PixelHeight         int     `json:"pixelHeight"`
+		ThumbURL            string  `json:"thumbUrl,omitempty"`
+		MediaURL            string  `json:"mediaUrl,omitempty"`
+		InPlace             bool    `json:"inPlace"`
+		Protected           bool    `json:"protected"`
+		ProtectedReason     string  `json:"protectedReason,omitempty"`
+		TreePinned          bool    `json:"treePinned"`
+		HasRelations        bool    `json:"hasRelations"`
+		TagCount            int     `json:"tagCount"`
+		HasNote             bool    `json:"hasNote"`
+		OCRReady            bool    `json:"ocrReady"`
+		NeedsInPlaceConfirm bool    `json:"needsInPlaceConfirm"`
+		Similarity          float64 `json:"similarity"`
+	}
+	VisualDuplicateGroupDTO struct {
+		Key                string                   `json:"key"`
+		Items              []VisualDuplicateItemDTO `json:"items"`
+		RecommendedKeepUID string                   `json:"recommendedKeepUid"`
+		KeepLockedUID      string                   `json:"keepLockedUid,omitempty"`
+		ProtectedOnly      bool                     `json:"protectedOnly"`
+		MinSimilarity      float64                  `json:"minSimilarity"`
+	}
+	VisualDuplicateScanRequest struct {
+		Threshold float64 `json:"threshold"`
+	}
+	VisualDuplicateScanDTO struct {
+		ImageGroups []VisualDuplicateGroupDTO `json:"imageGroups"`
+		ModelGroups []VisualDuplicateGroupDTO `json:"modelGroups"`
+		Indexed     int                       `json:"indexed"`
+		Total       int                       `json:"total"`
+		Threshold   float64                   `json:"threshold"`
+		Running     bool                      `json:"running"`
+		CanIndex    bool                      `json:"canIndex"`
+	}
+	VisualPairRequest struct {
+		UIDA string `json:"uidA"`
+		UIDB string `json:"uidB"`
+	}
+	VisualPairResultDTO struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+		FromUID string `json:"fromUid,omitempty"`
+		ToUID   string `json:"toUid,omitempty"`
+		Ignored bool   `json:"ignored"`
+	}
+	VisualPairLinkRequest struct {
+		KeepID  string `json:"keepId"`
+		OtherID string `json:"otherId"`
+	}
+	IgnoredDuplicatePairDTO struct {
+		Key     string `json:"key"`
+		AUID    string `json:"aUid"`
+		BUID    string `json:"bUid"`
+		ATitle  string `json:"aTitle"`
+		BTitle  string `json:"bTitle"`
+		AExists bool   `json:"aExists"`
+		BExists bool   `json:"bExists"`
+	}
+	IgnoredDuplicatePairsDTO struct {
+		Pairs []IgnoredDuplicatePairDTO `json:"pairs"`
+		Count int                       `json:"count"`
+	}
+	VisualIndexTriggerDTO struct {
+		Pending int    `json:"pending"`
+		Message string `json:"message"`
+	}
 	SearchResponse struct {
 		Groups        []ItemGroupDTO `json:"groups"`
 		Total         int            `json:"total"`

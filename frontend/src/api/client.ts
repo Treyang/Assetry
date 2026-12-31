@@ -120,6 +120,29 @@ export const assetryClient = {
   mergeDuplicateGroup: (req: T.DuplicateMergeReq) => callDesktop<T.DuplicateMergeResultDTO>('MergeDuplicateGroup', '合并重复项', req),
   batchMergeSafeDuplicates: () => callDesktop<T.BatchMergeDuplicatesResultDTO>('BatchMergeSafeDuplicates', '一键去重', {}),
   aiMergeDuplicateNotes: (keepId: string, removeIds: string[]) => callDesktop<T.DuplicateAINoteDTO>('AIMergeDuplicateNotes', 'AI 整理重复备注', { keepId, removeIds }),
+  // 032 视觉相似图去重与 3D 建模弱提示（M2）：不进入一键去重，不删视觉相似图。
+  scanVisualDuplicates: async (threshold: number): Promise<T.VisualDuplicateScanDTO> => {
+    if (!isDesktopConnected()) return { imageGroups: [], modelGroups: [], indexed: 0, total: 0, threshold, running: false, canIndex: false }
+    const raw = await callDesktop<T.VisualDuplicateScanDTO>('ScanVisualDuplicates', '扫描视觉相似图', { threshold })
+    const normGroup = (g: T.VisualDuplicateGroupDTO) => ({ ...g, items: g.items ?? [], minSimilarity: typeof g.minSimilarity === 'number' ? g.minSimilarity : 0 })
+    return {
+      ...raw, imageGroups: (raw.imageGroups ?? []).map(normGroup), modelGroups: (raw.modelGroups ?? []).map(normGroup),
+      indexed: raw.indexed ?? 0, total: raw.total ?? 0, threshold: typeof raw.threshold === 'number' ? raw.threshold : threshold,
+      running: Boolean(raw.running), canIndex: Boolean(raw.canIndex),
+    }
+  },
+  triggerVisualEmbeddingIndex: () => callDesktop<T.VisualIndexTriggerDTO>('TriggerVisualEmbeddingIndex', '补充视觉索引', {}),
+  previewVisualDuplicateMerge: (keepId: string, removeIds: string[]) => callDesktop<T.DuplicateMergePreviewDTO>('PreviewVisualDuplicateMerge', '预览视觉相似合并', { keepId, removeIds }),
+  mergeVisualDuplicateGroup: (req: T.DuplicateMergeReq) => callDesktop<T.DuplicateMergeResultDTO>('MergeVisualDuplicateGroup', '合并视觉相似图', req),
+  ignoreVisualPair: (uidA: string, uidB: string) => callDesktop<T.VisualPairResultDTO>('IgnoreVisualPair', '忽略视觉相似对', { uidA, uidB }),
+  unignoreVisualPair: (uidA: string, uidB: string) => callDesktop<T.VisualPairResultDTO>('UnignoreVisualPair', '撤销忽略视觉相似对', { uidA, uidB }),
+  listIgnoredDuplicatePairs: async (): Promise<T.IgnoredDuplicatePairsDTO> => {
+    if (!isDesktopConnected()) return { pairs: [], count: 0 }
+    const raw = await callDesktop<T.IgnoredDuplicatePairsDTO>('ListIgnoredDuplicatePairs', '读取已忽略相似对')
+    const pairs = (raw.pairs ?? []).map((p) => ({ ...p, aTitle: p.aTitle ?? '', bTitle: p.bTitle ?? '' }))
+    return { pairs, count: pairs.length }
+  },
+  linkVisualPairAsRelated: (keepId: string, otherId: string) => callDesktop<T.VisualPairResultDTO>('LinkVisualPairAsRelated', '保留两份并关联', { keepId, otherId }),
   undoDelete: rpc<[], T.UndoDeleteResp>('UndoDelete', '撤回删除'),
   openItem: vrpc<[T.OpenItemReq]>('OpenItem', '打开条目'),
   startItemDrag: async (req: T.StartItemDragReq): Promise<T.StartItemDragResp> => {

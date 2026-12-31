@@ -97,6 +97,54 @@ export interface DuplicateMergeResultDTO { status: 'performed' | 'needs_confirm'
 export interface BatchMergeDuplicatesResultDTO { groups: number; removed: number; bytes: number; skipped: number; canUndo: boolean; message: string }
 export interface DuplicateAINoteDTO { note: string; model: string }
 export interface DuplicatesFoundEvent { count: number }
+// 032 视觉相似图去重与 3D 建模弱提示（M2）。
+export interface VisualDuplicateItemDTO {
+  id: string
+  uid: string
+  title: string
+  ext: string
+  storage: string
+  mountUid: string
+  mountName: string
+  relPath: string
+  sizeBytes: number
+  createdAt: string
+  pixelWidth: number
+  pixelHeight: number
+  thumbUrl?: string
+  mediaUrl?: string
+  inPlace: boolean
+  protected: boolean
+  protectedReason?: string
+  treePinned: boolean
+  hasRelations: boolean
+  tagCount: number
+  hasNote: boolean
+  ocrReady: boolean
+  needsInPlaceConfirm: boolean
+  similarity: number
+}
+export interface VisualDuplicateGroupDTO {
+  key: string
+  items: VisualDuplicateItemDTO[]
+  recommendedKeepUid: string
+  keepLockedUid?: string
+  protectedOnly: boolean
+  minSimilarity: number
+}
+export interface VisualDuplicateScanDTO {
+  imageGroups: VisualDuplicateGroupDTO[]
+  modelGroups: VisualDuplicateGroupDTO[]
+  indexed: number
+  total: number
+  threshold: number
+  running: boolean
+  canIndex: boolean
+}
+export interface VisualPairResultDTO { status: string; message: string; fromUid?: string; toUid?: string; ignored?: boolean }
+export interface IgnoredDuplicatePairDTO { key: string; aUid: string; bUid: string; aTitle: string; bTitle: string; aExists: boolean; bExists: boolean }
+export interface IgnoredDuplicatePairsDTO { pairs: IgnoredDuplicatePairDTO[]; count: number }
+export interface VisualIndexTriggerDTO { pending: number; message: string }
 export interface ItemSummaryDTO { id: string; uid: string; title: string; kind: string; ext: string; sizeBytes: number; pixelWidth: number; pixelHeight: number; aspectRatio: number; mountUid: string; space: string; assetTier: AssetTier; tierLocked: boolean; sourceUrl: string; createdAt: string; updatedAt: string; mediaUrl: string; thumbUrl: string; ocrStatus: string; missing: boolean; blurhash?: string; dominantColors?: string[]; previewText?: string; motionUid?: string; hoverHtmlUrl?: string }
 export interface ItemGroupDTO { key: string; cover: ItemSummaryDTO; memberCount: number; hasVideo: boolean; tags: string[]; displayTitle: string; hoverVideoUrl?: string; members?: ItemSummaryDTO[] }
 export interface SearchResp { groups: ItemGroupDTO[]; total: number; availableExts: ExtCountDTO[]; topTags: TagCountDTO[]; revision: string; nextOffset: number }
