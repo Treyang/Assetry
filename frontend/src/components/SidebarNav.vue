@@ -293,12 +293,11 @@ onBeforeUnmount(() => {
           </button>
         </nav>
         <section v-if="!libraryReadOnly" class="nav-section" aria-label="清理">
-          <div class="section-head">
-            <span class="section-label">清理</span>
-            <div class="section-head-actions">
-              <button type="button" class="section-add-btn" aria-label="新建档位" data-tooltip="新建档位" @click="emit('open-create-cleanup-rule')"><IconSvg name="plus" :size="14" /></button>
-              <button type="button" class="section-add-btn" aria-label="清理" data-tooltip="清理" :disabled="!selectedCleanupRuleId" @click="emit('open-screenshot-cleanup')"><IconSvg name="trash" :size="14" /></button>
-            </div>
+          <div class="nav-row cleanup-head-row">
+            <button type="button" class="row-main" aria-label="清理" :disabled="!selectedCleanupRuleId" @click="selectedCleanupRuleId && emit('open-screenshot-cleanup')">
+              <IconSvg name="trash" :size="16" /><span class="row-label">清理</span>
+            </button>
+            <button type="button" class="section-add-btn" aria-label="新建档位" data-tooltip="新建档位" @click.stop="emit('open-create-cleanup-rule')"><IconSvg name="plus" :size="14" /></button>
           </div>
           <div class="section-body">
             <div v-for="rule in cleanupRulesList" :key="rule.id" class="nav-row cleanup-rule-row" :class="{ 'is-active': activeCleanupRuleId === rule.id }">
@@ -381,10 +380,12 @@ onBeforeUnmount(() => {
 .row-count { flex: none; min-width: 20px; margin-left: auto; padding-left: var(--ds-space-xs); text-align: right; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-regular); font-variant-numeric: tabular-nums; color: var(--ds-foreground-tertiary); }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-xs); height: var(--ds-size-xs); padding: 0 0 0 var(--ds-space-sm); }
 .section-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-tertiary); }
+.cleanup-head-row { gap: var(--ds-space-xs); }
+.cleanup-head-row .row-main:disabled { color: var(--ds-foreground-tertiary); cursor: default; }
+.cleanup-head-row .row-main:disabled > :deep(.icon-svg) { color: var(--ds-foreground-tertiary); }
 .section-add-btn { width: var(--ds-size-xs); height: var(--ds-size-xs); border-radius: var(--ds-radius-md); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--ds-foreground-tertiary); transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
 .section-add-btn:hover:not(:disabled) { background: var(--ds-surface-primary); color: var(--ds-foreground-primary); }
 .section-add-btn:disabled { opacity: .4; cursor: default; }
-.section-head-actions { display: inline-flex; align-items: center; gap: 2px; }
 .dedup-row.is-ready { color: var(--ds-foreground-primary); }
 .dedup-row.is-ready > :deep(.icon-svg) { color: var(--ds-foreground-primary); }
 .dedup-row.is-empty { color: var(--ds-foreground-tertiary); cursor: default; }

@@ -100,7 +100,7 @@ func visualDedupExtIsModel(ext string) bool {
 
 func visualDedupExtIsLossless(ext string) bool {
 	switch strings.TrimPrefix(strings.ToLower(trim(ext)), ".") {
-	case "png", "tiff", "tif", "webp":
+	case "png", "tiff", "tif", "webp", "bmp":
 		return true
 	}
 	return false
@@ -405,7 +405,7 @@ func visualDedupDot(snap *EmbeddingIndexSnapshot, uidA, uidB string, dbIDs map[s
 }
 
 // visualDedupKeepRank 实现 032 推荐保留顺序：
-// 资产树精选在用 > 受保护（只读/离线） > 像素分辩率更高 > 无损/原格式偏好 > 字节体积更大 > 最早入库。
+// 资产树精选在用 > 受保护（只读/离线） > 像素分辨率更高 > 无损/原格式偏好 > 字节体积更大 > 最早入库。
 func visualDedupKeepRank(a, b VisualDedupItem) int {
 	flag := func(v bool) int { return pick(v, 1, 0) }
 	for _, cmp := range []int{

@@ -273,4 +273,6 @@ test('侧栏去重、标签管理与截屏清理档位守卫（禁止解释性 t
   assert.ok(sidebar.includes("emit('rename-tag'") && sidebar.includes("emit('delete-tag'"), '标签行竖三点菜单需支持重命名与删除')
   assert.ok(!sidebar.includes('清理过期截屏'), '截屏抽屉清理标题须精简为「清理」')
   assert.ok(sidebar.includes('aria-label="清理"') && sidebar.includes('rule-dot-btn'), '截屏清理区须使用「清理」标题、左圆点选中与 +/三点菜单')
+  assert.ok(sidebar.includes('class="nav-row cleanup-head-row"') && sidebar.includes('<IconSvg name="trash" :size="16" /><span class="row-label">清理</span>'), '「清理」行与垃圾桶图标须与全部截屏/今天/本周同列同尺寸，且点击文字或图标都触发清理')
+  assert.ok(sidebar.indexOf('aria-label="清理"') < sidebar.indexOf('aria-label="新建档位"'), '截屏清理行的加号必须放在最右侧')
 })
