@@ -251,6 +251,7 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*i
 	var (
 		mu                  sync.Mutex
 		firstItem           *model.AssetItem
+		createdIDs          []string
 		lastErr, cleanupErr string
 		alreadyIndexed      int
 	)
@@ -366,7 +367,10 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*i
 				switch {
 				case res.err == nil && res.outcome == ingest.CommitInserted:
 					entry.batch.RecordSubmitted()
-					withLock(&mu, func() { when(firstItem == nil, func() { cp := res.item; firstItem = &cp }) })
+					withLock(&mu, func() {
+						when(firstItem == nil, func() { cp := res.item; firstItem = &cp })
+						createdIDs = append(createdIDs, res.item.ID)
+					})
 				case res.err == nil && res.outcome == ingest.CommitAlreadyIndexed:
 					withLock(&mu, func() { alreadyIndexed++ })
 					entry.batch.RecordSkipped()
@@ -386,10 +390,12 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*i
 	sub, skip, aband := entry.batch.Counts()
 	canceled := entry.batch.Canceled()
 	a.dispatchIngestToMain(func() {
-		a.finishIngestBatchOnMain(entry, firstItem, sub, skip, aband, alreadyIndexed, canceled, lastErr, cleanupErr)
+		var submittedIDs []string
+		withLock(&mu, func() { submittedIDs = append([]string(nil), createdIDs...) })
+		a.finishIngestBatchOnMain(entry, firstItem, submittedIDs, sub, skip, aband, alreadyIndexed, canceled, lastErr, cleanupErr)
 	})
 }
-func (a *AppController) finishIngestBatchOnMain(entry *activeIngestBatch, firstItem *model.AssetItem, submitted, skipped, abandoned, alreadyIndexed int, canceled bool, lastErr, cleanupErr string) {
+func (a *AppController) finishIngestBatchOnMain(entry *activeIngestBatch, firstItem *model.AssetItem, submittedIDs []string, submitted, skipped, abandoned, alreadyIndexed int, canceled bool, lastErr, cleanupErr string) {
 	delete(a.activeIngests, entry.id)
 	when(len(a.activeIngests) == 0, a.resetIngestBusyUI)
 	msg := formatIngestBatchSummary(firstItem, submitted, skipped, abandoned, alreadyIndexed, canceled, lastErr)
@@ -408,9 +414,20 @@ func (a *AppController) finishIngestBatchOnMain(entry *activeIngestBatch, firstI
 		a.view.ApplyNotice(model.Notice{Channel: model.NoticeChannelMain, Kind: kind, Text: msg})
 		a.notifyVueNotice(msg)
 	}
+	a.notifyDuplicatesFound(submittedIDs)
 	a.syncNotchWindowBounds()
 	a.notifyVueStateChanged("ingest")
 	a.invalidateAll()
+}
+
+// notifyDuplicatesFound 在整批提交完成后才提醒：发现与库内文件字节完全相同的条目时，
+// 发一条带动作的居中细条事件打开去重中心，不打断也不回滚批量收容。
+func (a *AppController) notifyDuplicatesFound(submittedIDs []string) {
+	when(a.store != nil && len(submittedIDs) > 0, func() {
+		if count := a.store.CountIngestDuplicates(submittedIDs); count > 0 {
+			a.emitVueEvent(vueDuplicatesFoundEvent, map[string]string{"count": fmt.Sprintf("%d", count)})
+		}
+	})
 }
 func formatIngestBatchSummary(firstItem *model.AssetItem, submitted, skipped, abandoned, alreadyIndexed int, canceled bool, lastErr string) string {
 	switch {

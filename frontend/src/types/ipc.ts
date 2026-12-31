@@ -29,6 +29,74 @@ export interface ScreenshotItemDTO { id: string; uid: string; title: string; ext
 export interface ScreenshotCleanupPreviewDTO { monthsAgo: number; cutoff: string; count: number; skipped: number; sizeBytes: number; items: ScreenshotItemDTO[]; canCleanup: boolean }
 export interface ScreenshotCleanupResultDTO { deleted: number; skipped: number; sizeBytes: number; canUndo: boolean; message: string }
 export interface MoveScreenshotsResultDTO { moved: number; message: string }
+// 031 精确去重（M1）：涉及字段与 internal/facade/types.go 一致。
+export interface DuplicateItemDTO {
+  id: string
+  uid: string
+  title: string
+  ext: string
+  storage: string
+  mountUid: string
+  mountName: string
+  relPath: string
+  sizeBytes: number
+  createdAt: string
+  inPlace: boolean
+  protected: boolean
+  protectedReason?: string
+  treePinned: boolean
+  hasRelations: boolean
+  tagCount: number
+  hasNote: boolean
+  ocrReady: boolean
+  needsInPlaceConfirm: boolean
+}
+export interface DuplicateGroupDTO {
+  sha256: string
+  sizeBytes: number
+  items: DuplicateItemDTO[]
+  recommendedKeepUid: string
+  keepLockedUid?: string
+  protectedOnly: boolean
+  safeToBulkMerge: boolean
+  removableCount: number
+  removableBytes: number
+}
+export interface DuplicateScanDTO {
+  groups: DuplicateGroupDTO[]
+  groupCount: number
+  removableCount: number
+  removableBytes: number
+  safeGroupCount: number
+  scanned: number
+  hashed: number
+  skipped: number
+  canScan: boolean
+}
+export interface DuplicateBadgeDTO { groups: number }
+export interface DuplicateMergePreviewReq { keepId: string; removeIds: string[] }
+export interface DuplicateMergePreviewDTO {
+  keepId: string
+  keepUid: string
+  keepTitle: string
+  removeIds: string[]
+  removeCount: number
+  removeBytes: number
+  mergedTags: string[]
+  addedTags: string[]
+  mergedNote: string
+  noteChanged: boolean
+  appendedSources: string[]
+  relations: number
+  requiresInPlaceConfirm: boolean
+  canMerge: boolean
+  problem?: string
+}
+export interface DuplicateMergeReq { keepId: string; removeIds: string[]; confirmInPlace?: boolean; noteOverride?: string }
+export interface DuplicateMergeResultDTO { status: 'performed' | 'needs_confirm' | 'failed'; message: string; keepId: string; removed: number; canUndo: boolean; mergedTags: string[]; mergedNote: string }
+export interface BatchMergeDuplicatesResultDTO { groups: number; removed: number; bytes: number; skipped: number; canUndo: boolean; message: string }
+export interface DuplicateAINoteDTO { note: string; model: string }
+export interface DuplicatesFoundEvent { count: number }
 export interface ItemSummaryDTO { id: string; uid: string; title: string; kind: string; ext: string; sizeBytes: number; pixelWidth: number; pixelHeight: number; aspectRatio: number; mountUid: string; space: string; assetTier: AssetTier; tierLocked: boolean; sourceUrl: string; createdAt: string; updatedAt: string; mediaUrl: string; thumbUrl: string; ocrStatus: string; missing: boolean; blurhash?: string; dominantColors?: string[]; previewText?: string; motionUid?: string; hoverHtmlUrl?: string }
 export interface ItemGroupDTO { key: string; cover: ItemSummaryDTO; memberCount: number; hasVideo: boolean; tags: string[]; displayTitle: string; hoverVideoUrl?: string; members?: ItemSummaryDTO[] }
 export interface SearchResp { groups: ItemGroupDTO[]; total: number; availableExts: ExtCountDTO[]; topTags: TagCountDTO[]; revision: string; nextOffset: number }

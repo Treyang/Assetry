@@ -109,6 +109,17 @@ export const assetryClient = {
   previewExpiredScreenshots: (monthsAgo: number) => callDesktop<T.ScreenshotCleanupPreviewDTO>('PreviewExpiredScreenshots', '统计过期截屏', { monthsAgo }),
   cleanupExpiredScreenshots: (monthsAgo: number) => callDesktop<T.ScreenshotCleanupResultDTO>('CleanupExpiredScreenshots', '清理过期截屏', { monthsAgo }),
   moveScreenshotsToLibrary: (itemIds: string[]) => callDesktop<T.MoveScreenshotsResultDTO>('MoveScreenshotsToLibrary', '把截屏移入全部', { itemIds }),
+  // 031 精确去重：扫描/预览/合并/一键去重/AI 同义整理；未配置模型时前端不会调用 AI 方法。
+  scanDuplicates: async (): Promise<T.DuplicateScanDTO> => {
+    if (!isDesktopConnected()) return { groups: [], groupCount: 0, removableCount: 0, removableBytes: 0, safeGroupCount: 0, scanned: 0, hashed: 0, skipped: 0, canScan: false }
+    const raw = await callDesktop<T.DuplicateScanDTO>('ScanDuplicates', '扫描重复文件')
+    return { ...raw, groups: (raw.groups ?? []).map((g) => ({ ...g, items: g.items ?? [] })) }
+  },
+  duplicatesBadge: async (): Promise<T.DuplicateBadgeDTO> => isDesktopConnected() ? await callDesktop<T.DuplicateBadgeDTO>('DuplicatesBadge', '统计重复组数') : { groups: 0 },
+  previewDuplicateMerge: (keepId: string, removeIds: string[]) => callDesktop<T.DuplicateMergePreviewDTO>('PreviewDuplicateMerge', '预览去重合并', { keepId, removeIds }),
+  mergeDuplicateGroup: (req: T.DuplicateMergeReq) => callDesktop<T.DuplicateMergeResultDTO>('MergeDuplicateGroup', '合并重复项', req),
+  batchMergeSafeDuplicates: () => callDesktop<T.BatchMergeDuplicatesResultDTO>('BatchMergeSafeDuplicates', '一键去重', {}),
+  aiMergeDuplicateNotes: (keepId: string, removeIds: string[]) => callDesktop<T.DuplicateAINoteDTO>('AIMergeDuplicateNotes', 'AI 整理重复备注', { keepId, removeIds }),
   undoDelete: rpc<[], T.UndoDeleteResp>('UndoDelete', '撤回删除'),
   openItem: vrpc<[T.OpenItemReq]>('OpenItem', '打开条目'),
   startItemDrag: async (req: T.StartItemDragReq): Promise<T.StartItemDragResp> => {
@@ -196,6 +207,7 @@ export const assetryClient = {
   onOpenPluginPage: (h: (e: T.OpenPluginPageEvent) => void) => onEvent('assetry:open-plugin-page', (raw) => { const v = raw as Partial<T.OpenPluginPageEvent> | null, pid = typeof v?.pluginId === 'string' ? v.pluginId.trim() : ''; if (pid) h({ pluginId: pid, pageId: typeof v?.pageId === 'string' ? v.pageId.trim() : '', page: typeof v?.page === 'string' ? v.page.trim() : '' }) }),
   onPluginPageClose: (h: (e: T.PluginPageCloseEvent) => void) => onEvent('assetry:plugin-page-close', (raw) => { const pid = typeof (raw as Partial<T.PluginPageCloseEvent> | null)?.pluginId === 'string' ? (raw as Partial<T.PluginPageCloseEvent>).pluginId!.trim() : ''; if (pid) h({ pluginId: pid }) }),
   onPluginPageResize: (h: (e: T.PluginPageResizeEvent) => void) => onEvent('assetry:plugin-page-resize', (raw) => { const v = raw as Partial<T.PluginPageResizeEvent> | null, pid = typeof v?.pluginId === 'string' ? v.pluginId.trim() : '', ht = Number(v?.height); if (pid && Number.isFinite(ht) && ht > 0) h({ pluginId: pid, height: Math.round(ht) }) }),
+  onDuplicatesFound: (h: (e: T.DuplicatesFoundEvent) => void) => onEvent('assetry:duplicates-found', (raw) => { const n = Number((raw as Partial<T.DuplicatesFoundEvent> | null)?.count); if (Number.isFinite(n) && n > 0) h({ count: Math.round(n) }) }),
   onToastAction: (h: (e: T.ToastActionEvent) => void) => onEvent('assetry:toast-action', (raw) => { const v = raw as Partial<T.ToastActionEvent> | null, id = Number(v?.id); if ((v?.action === 'dismiss' || v?.action === 'undo') && Number.isFinite(id) && id > 0) h({ action: v.action, id }) }),
   onLineFilter: (h: (e: T.LineFilterEvent) => void) => onEvent('assetry:line-filter', (raw) => h({ filter: (raw as Partial<T.LineFilterEvent> | null)?.filter === 'pins' ? 'pins' : 'recent' })),
   onPaceChanged: (h: (e: T.PaceChangedEvent) => void) => onEvent('assetry:pace-changed', (raw) => { const v = raw as Partial<T.PaceChangedEvent> | null, level = v?.level === 'reduced' || v?.level === 'paused' ? v.level : 'normal'; h({ level, thermal: typeof v?.thermal === 'string' ? v.thermal : '', memoryPressure: typeof v?.memoryPressure === 'string' ? v.memoryPressure : '', onBattery: Boolean(v?.onBattery), motionPaused: Boolean(v?.motionPaused) || level === 'paused' }) }),

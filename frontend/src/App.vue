@@ -5,6 +5,7 @@ import AssetTreeHome from './components/AssetTreeHome.vue'
 import BatchBar from './components/BatchBar.vue'
 import CollectionsFeed from './components/CollectionsFeed.vue'
 import ContextMenu from './components/ContextMenu.vue'
+import DedupModal from './components/DedupModal.vue'
 import DocumentPreview from './components/DocumentPreview.vue'
 import { extension, previewFamily } from './utils/preview'
 import DocsWorkbench from './components/DocsWorkbench.vue'
@@ -54,6 +55,8 @@ const inspectorEnabled = ref(true), activeDetail = shallowRef<ItemDetailDTO | nu
 const addMountOpen = ref(false), createNoteOpen = ref(false), noteJournalInitial = ref(false), platformManagerOpen = ref(false), settingsOpen = ref(false), settingsSection = ref('general')
 // 截屏轻量抽屉的时间档位与过期清理模态（清理入口只给单个 <dialog>，关闭保留 ×）
 const screenshotRange = ref<ScreenshotRange>('all'), screenshotCleanupOpen = ref(false)
+// 去重中心：全仓唯一入口在侧栏「未整理」下方，角标为已知精确重复组数（0 时不打扰）。
+const dedupOpen = ref(false), duplicateGroups = ref(0)
 const renameMountTarget = ref<MountDTO | null>(null), propsMountTarget = ref<MountDTO | null>(null), dissolveMountTarget = ref<MountDTO | null>(null)
 const deleteConfirm = ref<PendingDeleteConfirm | null>(null), ctxMenu = reactive({ open: false, itemId: '', x: 0, y: 0 })
 const plugins = shallowRef<PluginInfoDTO[]>([]), activePluginPage = ref<OpenPluginPageEvent | null>(null), mountViewKey = ref('')
@@ -126,6 +129,7 @@ const { refreshScheduler, localWrite, subscribe: subscribeDesktopEvents, dispose
   onLineFilter: (e) => { selectScope('all'); if (e.filter === 'pins') showToast('已置顶条目显示在顶部小窗，文件在「全部」中') },
   onPaceChanged: (e) => { document.documentElement.dataset.motionPaused = e.motionPaused ? 'true' : 'false' },
   onToastAction: (e) => { if (e.action === 'undo') void undoDelete(); dismissToast(e.id) },
+  onDuplicatesFound: (e) => { void refreshDedupBadge(); showToast(`发现 ${e.count} 项与库内文件完全相同`, { action: 'open-dedup', durationMs: 6400 }) },
 })
 const activeMount = computed(() => activeScope.value === 'mount' ? bootstrap.value.mounts.find((m) => m.uid === activeMountUid.value) ?? null : null)
 // 截屏独立栏：截屏挂载是唯一入口，截屏条目永远不混入「全部 / 未整理 / 搜索 / 去重」。
@@ -219,7 +223,7 @@ async function saveFile() {
   } catch (err) { saveError.value = String(err) }
   finally { savingFile.value = false }
 }
-const pluginSlotSuppressed = computed(() => !!quickView.value || !!editingFile.value || settingsOpen.value || addMountOpen.value || createNoteOpen.value || platformManagerOpen.value || screenshotCleanupOpen.value || Boolean(deleteConfirm.value) || Boolean(renameMountTarget.value) || Boolean(propsMountTarget.value) || Boolean(dissolveMountTarget.value) || ctxMenu.open || viewOptionsOpen.value || kindMenuOpen.value)
+const pluginSlotSuppressed = computed(() => !!quickView.value || !!editingFile.value || settingsOpen.value || addMountOpen.value || createNoteOpen.value || platformManagerOpen.value || screenshotCleanupOpen.value || dedupOpen.value || Boolean(deleteConfirm.value) || Boolean(renameMountTarget.value) || Boolean(propsMountTarget.value) || Boolean(dissolveMountTarget.value) || ctxMenu.open || viewOptionsOpen.value || kindMenuOpen.value)
 const hasActivePluginSlot = computed(() => !pluginSlotSuppressed.value && (pluginStageActive.value || (showInspector.value && inspectorPluginSectionOpen.value && inspectorPluginSections.value.length > 0)))
 let lastOverlayToastSent = false
 watch([toastStack, hasActivePluginSlot], ([stack, active]) => {
@@ -311,8 +315,11 @@ function loadDetail(id: string, immediate = false) {
   if (!id || !isDesktopConnected()) return
   detailLoader.load(id, immediate)
 }
-async function refreshAll(silent = true) { treeRefreshKey.value++; invalidateSearch(); await Promise.all([refreshBootstrap(), searchNow(silent, 'refresh')]); if (selectedIds.value.size === 1 && primarySelectedId.value && needsDetail()) loadDetail(primarySelectedId.value, true) }
+async function refreshAll(silent = true) { treeRefreshKey.value++; invalidateSearch(); await Promise.all([refreshBootstrap(), searchNow(silent, 'refresh'), refreshDedupBadge()]); if (selectedIds.value.size === 1 && primarySelectedId.value && needsDetail()) loadDetail(primarySelectedId.value, true) }
 const refreshBridge = async () => { if (connected.value) try { bridge.value = await assetryClient.getBridgeStatus() } catch {} }
+// 角标只统计已知 sha256 相同的组数，廉价查询；完整补算由去重中心打开时执行。
+const refreshDedupBadge = async () => { if (!isDesktopConnected()) { duplicateGroups.value = 0; return }; try { duplicateGroups.value = (await assetryClient.duplicatesBadge()).groups } catch { duplicateGroups.value = 0 } }
+const openDedup = () => { dedupOpen.value = true; void refreshDedupBadge() }
 const refreshPlugins = async () => { if (connected.value) try { plugins.value = await assetryClient.listPlugins() } catch (e) { handleError(e,'读取扩展列表失败') } }
 const refreshCorrupt = async () => { if (connected.value) try { corrupt.value = await assetryClient.getCorruptState() } catch (e) { handleError(e, '读取恢复状态失败') } }
 watch(sidebarPluginEntries, pages => {
@@ -440,6 +447,7 @@ async function deleteItems(ids: string[], confirmed = false) {
     showToast(r.message || '已移入废纸篓', { showUndo: r.canUndo, durationMs: 4800 }); await refreshAll()
   } catch (e) { deleteConfirm.value = null; handleError(e, '移入废纸篓失败') }
 }
+const applyToastAction = (entry: { id: number; action?: string }) => { if (entry.action === 'open-dedup') openDedup(); dismissToast(entry.id) }
 const undoDelete = async () => { try { const r = await localWrite(() => assetryClient.undoDelete()); bootstrap.value.canUndoDelete = r.canUndo; showToast(r.message || '已恢复'); if (r.restored) await refreshAll() } catch (e) { handleError(e, '撤回失败') } }
 const openNote = (journal = false) => { noteJournalInitial.value = journal; createNoteOpen.value = true }
 async function createNote(p: { mountUid?: string; title: string; body: string; tags: string[]; journalToday: boolean }) {
@@ -578,7 +586,7 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
         <InspectorPanel :displayed="treeActive" :refresh-key="treeRefreshKey" v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" :plugin-sections="inspectorPluginSections" :suppressed="pluginSlotSuppressed" :plugin-resize-heights="inspectorResizeHeights" class="pane-right" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @move="moveToMount([activeDetail.id], $event)" @edit="editFile" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-item="jumpToItem" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" @plugin-section-open="inspectorPluginSectionOpen = $event" />
       </template>
       <template v-else>
-      <aside v-if="sidebarOpen" class="pane-left"><SidebarNav :active-section="activeRail" :counts="bootstrap.counts" :untagged-previews="bootstrap.untaggedPreviews ?? []" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :platforms="preferences.collectionPlatforms" :active-scope="activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-platform="activePlatform" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :library-read-only="bootstrap.isReadOnly" :screenshot-range="screenshotRange" @select-scope="selectScopeDirectional" @select-platform="selectPlatformFromSidebar" @select-mount="selectMountDirectional" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @rename-mount="renameMountTarget = $event" @edit-mount-props="propsMountTarget = $event" @dissolve-mount="dissolveMountTarget = $event" @toggle-global-tag="(tag) => { scopePinned = false; if (activeScope === 'untagged') activeScope = 'all'; toggleTag(tag) }" @clear-tags="selectedTags = []; if (activeScope === 'untagged') selectScope('all'); else searchNow()" @export-collections="exportCollections" @open-platform-manager="platformManagerOpen = true" @select-screenshot-range="applyScreenshotRange" @open-screenshot-cleanup="screenshotCleanupOpen = true" ><RediscoverStrip :visible="showRediscover" :refresh-key="revision" @select="jumpToItem($event)" @toast="showToast($event)" /></SidebarNav></aside>
+      <aside v-if="sidebarOpen" class="pane-left"><SidebarNav :active-section="activeRail" :duplicate-groups="duplicateGroups" :counts="bootstrap.counts" :untagged-previews="bootstrap.untaggedPreviews ?? []" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :platforms="preferences.collectionPlatforms" :active-scope="activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-platform="activePlatform" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :library-read-only="bootstrap.isReadOnly" :screenshot-range="screenshotRange" @select-scope="selectScopeDirectional" @select-platform="selectPlatformFromSidebar" @select-mount="selectMountDirectional" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @rename-mount="renameMountTarget = $event" @edit-mount-props="propsMountTarget = $event" @dissolve-mount="dissolveMountTarget = $event" @toggle-global-tag="(tag) => { scopePinned = false; if (activeScope === 'untagged') activeScope = 'all'; toggleTag(tag) }" @clear-tags="selectedTags = []; if (activeScope === 'untagged') selectScope('all'); else searchNow()" @export-collections="exportCollections" @open-platform-manager="platformManagerOpen = true" @select-screenshot-range="applyScreenshotRange" @open-screenshot-cleanup="screenshotCleanupOpen = true" @open-dedup="openDedup" ><RediscoverStrip :visible="showRediscover" :refresh-key="revision" @select="jumpToItem($event)" @toast="showToast($event)" /></SidebarNav></aside>
       <div v-if="sidebarOpen" class="edge-handle edge-handle-left" data-edge="left" role="separator" aria-label="拖动调整侧栏宽度" aria-orientation="vertical" :aria-valuenow="sidebarWidth" :aria-valuemin="180" :aria-valuemax="360" tabindex="0" @pointerdown="startEdgeDrag('left', $event)" @dblclick="sidebarWidth = 260" @keydown.arrow-left="sidebarWidth = Math.max(180, sidebarWidth - 8)" @keydown.arrow-right="sidebarWidth = Math.min(360, sidebarWidth + 8)" />
     <main class="main-stage"><div v-if="!connected" class="status-banner is-warning"><IconSvg name="alert" /><span>未连接桌面端</span></div>
       <div v-if="captureConflict && !captureConflictDismissed" class="status-banner" role="alert"><IconSvg name="alert" /><span>{{ captureConflict.conflictMessage || '截屏接管遇到冲突，请到设置中处理' }}</span><button type="button" class="btn btn-primary" @click="openSettings('notch')">去处理</button><button type="button" class="btn btn-subtle" @click="captureConflictDismissed = true">关闭</button></div>
@@ -601,8 +609,9 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
     <ModalDialogs :add-mount-open="addMountOpen" :create-note-open="createNoteOpen" :delete-confirm="deleteConfirm" :mounts="bootstrap.mounts" :default-mount-uid="defaultWritableMountUid" :library-read-only="bootstrap.isReadOnly" :initial-journal="noteJournalInitial" @close-add-mount="addMountOpen = false" @submit-create-workspace="createWorkspace" @submit-add-mount="addMount" @close-create-note="createNoteOpen = false" @submit-create-note="createNote" @close-delete-confirm="deleteConfirm = null" @confirm-delete="deleteItems($event, true)" @toast="showToast($event)" />
     <MountDialogs :rename-mount="renameMountTarget" :props-mount="propsMountTarget" :dissolve-mount="dissolveMountTarget" :library-read-only="bootstrap.isReadOnly" @close-rename="renameMountTarget = null" @submit-rename="submitRenameMount" @close-props="propsMountTarget = null" @submit-props="submitMountProps" @close-dissolve="dissolveMountTarget = null" @confirm-dissolve="confirmDissolveMount" />
     <ScreenshotCleanupModal :open="screenshotCleanupOpen" :library-read-only="bootstrap.isReadOnly" @close="screenshotCleanupOpen = false" @toast="showToast($event)" @changed="refreshAll()" />
+    <DedupModal :open="dedupOpen" :library-read-only="bootstrap.isReadOnly" @close="dedupOpen = false; refreshDedupBadge()" @toast="showToast($event)" @changed="refreshAll()" />
     <PlatformManagerModal :open="platformManagerOpen" :platforms="preferences.collectionPlatforms ?? []" :library-read-only="bootstrap.isReadOnly || !connected" @close="platformManagerOpen = false" @platforms-saved="onPlatformsSaved" @imported="refreshAll(false)" @toast="showToast($event)" />
-    <div v-if="!hasActivePluginSlot" class="toast-stack" aria-live="polite"><TransitionGroup name="toast"><div v-for="entry in toastStack" :key="entry.id" class="toast-bar" role="status"><span>{{ entry.message }}</span><button v-if="entry.showUndo && bootstrap.canUndoDelete" type="button" class="toast-undo" @click="undoDelete(); dismissToast(entry.id)">撤回 ⌘Z</button><button type="button" class="toast-close" aria-label="关闭提示" data-tooltip="关闭提示" @click="dismissToast(entry.id)"><IconSvg name="close" :size="14" disable-motion /></button></div></TransitionGroup></div>
+    <div v-if="!hasActivePluginSlot" class="toast-stack" aria-live="polite"><TransitionGroup name="toast"><div v-for="entry in toastStack" :key="entry.id" class="toast-bar" role="status"><span>{{ entry.message }}</span><button v-if="entry.showUndo && bootstrap.canUndoDelete" type="button" class="toast-undo" @click="undoDelete(); dismissToast(entry.id)">撤回 ⌘Z</button><button v-if="entry.action === 'open-dedup'" type="button" class="toast-undo" @click="applyToastAction(entry)">查看去重</button><button type="button" class="toast-close" aria-label="关闭提示" data-tooltip="关闭提示" @click="dismissToast(entry.id)"><IconSvg name="close" :size="14" disable-motion /></button></div></TransitionGroup></div>
     <IconTooltipHost :overlay-active="hasActivePluginSlot" />
   </div>
 </template>

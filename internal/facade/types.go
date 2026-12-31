@@ -135,6 +135,106 @@ type (
 		Moved   int    `json:"moved"`
 		Message string `json:"message"`
 	}
+	// 031 精确去重：范围仅资产库普通条目，收藏夹与截屏永远不进入。
+	DuplicateItemDTO struct {
+		ID              string `json:"id"`
+		UID             string `json:"uid"`
+		Title           string `json:"title"`
+		Ext             string `json:"ext"`
+		Storage         string `json:"storage"`
+		MountUID        string `json:"mountUid"`
+		MountName       string `json:"mountName"`
+		RelPath         string `json:"relPath"`
+		SizeBytes       int64  `json:"sizeBytes"`
+		CreatedAt       string `json:"createdAt"`
+		InPlace         bool   `json:"inPlace"`
+		Protected       bool   `json:"protected"`
+		ProtectedReason string `json:"protectedReason,omitempty"`
+		TreePinned      bool   `json:"treePinned"`
+		HasRelations    bool   `json:"hasRelations"`
+		TagCount        int    `json:"tagCount"`
+		HasNote         bool   `json:"hasNote"`
+		OCRReady        bool   `json:"ocrReady"`
+		// NeedsInPlaceConfirm 表示移除该项会把用户库内原文件移入系统废纸篓，必须二次确认。
+		NeedsInPlaceConfirm bool `json:"needsInPlaceConfirm"`
+	}
+	DuplicateGroupDTO struct {
+		SHA256             string             `json:"sha256"`
+		SizeBytes          int64              `json:"sizeBytes"`
+		Items              []DuplicateItemDTO `json:"items"`
+		RecommendedKeepUID string             `json:"recommendedKeepUid"`
+		KeepLockedUID      string             `json:"keepLockedUid,omitempty"`
+		ProtectedOnly      bool               `json:"protectedOnly"`
+		SafeToBulkMerge    bool               `json:"safeToBulkMerge"`
+		RemovableCount     int                `json:"removableCount"`
+		RemovableBytes     int64              `json:"removableBytes"`
+	}
+	DuplicateScanDTO struct {
+		Groups         []DuplicateGroupDTO `json:"groups"`
+		GroupCount     int                 `json:"groupCount"`
+		RemovableCount int                 `json:"removableCount"`
+		RemovableBytes int64               `json:"removableBytes"`
+		SafeGroupCount int                 `json:"safeGroupCount"`
+		Scanned        int                 `json:"scanned"`
+		Hashed         int                 `json:"hashed"`
+		Skipped        int                 `json:"skipped"`
+		CanScan        bool                `json:"canScan"`
+	}
+	DuplicateBadgeDTO struct {
+		Groups int `json:"groups"`
+	}
+	DuplicateMergePreviewRequest struct {
+		KeepID    string   `json:"keepId"`
+		RemoveIDs []string `json:"removeIds"`
+	}
+	DuplicateMergePreviewDTO struct {
+		KeepID                 string   `json:"keepId"`
+		KeepUID                string   `json:"keepUid"`
+		KeepTitle              string   `json:"keepTitle"`
+		RemoveIDs              []string `json:"removeIds"`
+		RemoveCount            int      `json:"removeCount"`
+		RemoveBytes            int64    `json:"removeBytes"`
+		MergedTags             []string `json:"mergedTags"`
+		AddedTags              []string `json:"addedTags"`
+		MergedNote             string   `json:"mergedNote"`
+		NoteChanged            bool     `json:"noteChanged"`
+		AppendedSources        []string `json:"appendedSources"`
+		Relations              int      `json:"relations"`
+		RequiresInPlaceConfirm bool     `json:"requiresInPlaceConfirm"`
+		CanMerge               bool     `json:"canMerge"`
+		Problem                string   `json:"problem,omitempty"`
+	}
+	DuplicateMergeRequest struct {
+		KeepID         string   `json:"keepId"`
+		RemoveIDs      []string `json:"removeIds"`
+		ConfirmInPlace bool     `json:"confirmInPlace"`
+		NoteOverride   string   `json:"noteOverride"`
+	}
+	DuplicateMergeResultDTO struct {
+		Status     string   `json:"status"`
+		Message    string   `json:"message"`
+		KeepID     string   `json:"keepId"`
+		Removed    int      `json:"removed"`
+		CanUndo    bool     `json:"canUndo"`
+		MergedTags []string `json:"mergedTags"`
+		MergedNote string   `json:"mergedNote"`
+	}
+	BatchMergeDuplicatesResultDTO struct {
+		Groups  int    `json:"groups"`
+		Removed int    `json:"removed"`
+		Bytes   int64  `json:"bytes"`
+		Skipped int    `json:"skipped"`
+		CanUndo bool   `json:"canUndo"`
+		Message string `json:"message"`
+	}
+	DuplicateAINoteRequest struct {
+		KeepID    string   `json:"keepId"`
+		RemoveIDs []string `json:"removeIds"`
+	}
+	DuplicateAINoteDTO struct {
+		Note  string `json:"note"`
+		Model string `json:"model"`
+	}
 	SearchResponse struct {
 		Groups        []ItemGroupDTO `json:"groups"`
 		Total         int            `json:"total"`

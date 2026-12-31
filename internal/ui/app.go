@@ -491,8 +491,10 @@ var (
 	vueNoticeEvent, vueOpenPluginPageEvent            = mygo.NewEvent[map[string]string]("assetry:notice"), mygo.NewEvent[map[string]string]("assetry:open-plugin-page")
 	vuePluginPageCloseEvent, vuePluginPageResizeEvent = mygo.NewEvent[map[string]string]("assetry:plugin-page-close"), mygo.NewEvent[map[string]string]("assetry:plugin-page-resize")
 	vueToastActionEvent                               = mygo.NewEvent[map[string]string]("assetry:toast-action")
-	vueLineFilterEvent, vuePaceChangedEvent           = mygo.NewEvent[map[string]string]("assetry:line-filter"), mygo.NewEvent[paceChangedPayload]("assetry:pace-changed")
-	vueShellRegisterOnce                              sync.Once
+	// 031：批量收容提交后发现库内已有同 sha256 副本时异步提醒，不打断批量流程。
+	vueDuplicatesFoundEvent                 = mygo.NewEvent[map[string]string]("assetry:duplicates-found")
+	vueLineFilterEvent, vuePaceChangedEvent = mygo.NewEvent[map[string]string]("assetry:line-filter"), mygo.NewEvent[paceChangedPayload]("assetry:pace-changed")
+	vueShellRegisterOnce                    sync.Once
 )
 
 type paceChangedPayload struct {

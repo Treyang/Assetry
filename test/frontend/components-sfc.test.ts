@@ -574,3 +574,14 @@ test('快照展示使用版号零，快速切换丢弃旧响应，失败清空�
     } finally { scope.stop() }
   })
 })
+
+test('DedupModal：独立模态真 SSR 渲染标题、关闭叉与空态', async () => {
+  await renderWithMinimalDom(async () => {
+    const DedupModal = await loadSSRComponent('components/DedupModal.vue')
+    const html = await renderToString(vue.createSSRApp(DedupModal, { open: false, libraryReadOnly: false }))
+    assert.match(html, /<dialog[^>]*class="assetry-dialog dedup-modal"/)
+    assert.match(html, /<h1 id="dedup-title"[^>]*>去重<\/h1>/)
+    assert.ok(html.includes('aria-label="关闭" data-tooltip="关闭"'), '独立模态保留 × 关闭按钮')
+    assert.match(html, /没有发现字节完全相同的重复文件/)
+  })
+})

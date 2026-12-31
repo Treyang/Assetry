@@ -13,6 +13,8 @@ const props = defineProps<{
   activeScope: ScopeType; activeMountUid: string; activeSubPath: string; activePlatform: string; activeTags: string[]
   treeByMount: Record<string, TreeNodeDTO[]>; loadingTreeMounts: Record<string, boolean>
   connected: boolean; libraryReadOnly: boolean; screenshotRange?: ScreenshotRange
+  // duplicateGroups 为已知精确重复组数，0 时不显示角标（入口常驻，是去重中心唯一入口）。
+  duplicateGroups?: number
 }>()
 const emit = defineEmits<{
   'select-scope': [scope: ScopeType]; 'select-platform': [platform: string]; 'select-mount': [mountUid: string, subPath?: string]
@@ -22,6 +24,7 @@ const emit = defineEmits<{
   'toggle-global-tag': [tag: string]; 'clear-tags': []
   'export-collections': []; 'open-platform-manager': []
   'select-screenshot-range': [range: ScreenshotRange]; 'open-screenshot-cleanup': []
+  'open-dedup': []
 }>()
 
 const expanded = reactive<Record<string, boolean>>({}), expandedPaths = reactive<Record<string, boolean>>({})
@@ -202,6 +205,10 @@ onBeforeUnmount(() => {
               <img v-for="(src, idx) in unorganizedThumbs" :key="`${idx}-${src}`" :src="src" alt="" class="unorg-thumb" :style="thumbStyle(idx)" draggable="false" decoding="async" />
             </div>
           </button>
+          <button type="button" class="nav-row dedup-row" data-tooltip="按字节精确比对重复文件" @click="emit('open-dedup')">
+            <IconSvg name="copy" :size="16" /><span class="row-label">去重</span>
+            <span v-if="duplicateGroups" class="row-count dedup-count">{{ duplicateGroups }}</span>
+          </button>
         </nav>
         <section class="nav-section" aria-label="文件夹">
           <div class="section-head">
@@ -342,6 +349,8 @@ onBeforeUnmount(() => {
 .unorganized-card.is-active .unorg-icon { color: var(--ds-foreground-primary); }
 .unorg-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-body); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-primary); }
 .unorg-count { flex: none; min-width: 20px; padding-left: var(--ds-space-xs); text-align: right; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-regular); font-variant-numeric: tabular-nums; color: var(--ds-foreground-tertiary); }
+.dedup-row { margin-top: 2px; }
+.dedup-count { min-width: 18px; height: 16px; padding: 0 5px; border-radius: var(--ds-radius-full); display: inline-flex; align-items: center; justify-content: center; background: var(--ds-accent-tint); color: var(--ds-accent-foreground); font-variant-numeric: tabular-nums; }
 .unorg-strip { display: flex; align-items: center; justify-content: center; padding: 6px 2px 4px; min-height: 40px; overflow: hidden; }
 .unorg-thumb { flex: none; width: 38px; height: 32px; object-fit: cover; object-position: top center; border-radius: var(--ds-radius-xs); border: 2px solid var(--ds-background-elevated); background: var(--ds-surface-secondary); box-shadow: 0 2px 5px oklch(0% 0 0 / 0.16); transform: translateY(var(--shift, 0px)) rotate(var(--tilt, 0deg)); margin-left: -10px; transition: transform var(--ds-duration-fast) var(--ds-easing-standard); }
 .unorg-thumb:first-child { margin-left: 0; }
