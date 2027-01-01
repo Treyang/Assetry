@@ -51,6 +51,7 @@ public enum OCRHelperCLI {
         let path = request.path.trimmingCharacters(in: .whitespacesAndNewlines)
         let wrap = { (r: OCRResponse) -> (OCRResponse, Int32) in (r, r.status == "error" ? 1 : 0) }
         switch request.op {
+        case "media_facts": return wrap(MediaFacts.read(URL(fileURLWithPath: path), image: request.mode == "image"))
         case OCRProtocol.opPing: return (OCRResponse(status: "ready", text: "pong", id: request.id), 0)
         case OCRProtocol.opOCR:
             guard !path.isEmpty else { return (.failure(code: OCRProtocol.codeIO, message: "ocr 请求缺少图片路径"), 1) }

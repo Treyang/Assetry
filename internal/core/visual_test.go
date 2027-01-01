@@ -445,3 +445,57 @@ func TestVisualReadOnlyV5CompatAttach(t *testing.T) {
 		t.Fatalf("缺表时不应填充视觉字段, got %+v", items[0])
 	}
 }
+
+func TestMediaFactsBackfillRecovery(t *testing.T) {
+	s := m5OpenHubStore(t)
+	m := m5AddWritableMount(t, s, "画册")
+	if err := os.WriteFile(filepath.Join(m.RootPath, "旧图.png"), m2TestPNGBytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReconcileMount(m.UID); err != nil {
+		t.Fatal(err)
+	}
+	it := s.ReadItemsView()[0]
+	take := func() VisualJob {
+		t.Helper()
+		job, ok, err := s.NextVisualIndexJob()
+		if err != nil || !ok || job.UID != it.UID {
+			t.Fatalf("未领取历史图片 %+v %v", job, err)
+		}
+		return job
+	}
+	job := take()
+	if _, ok, _ := s.NextVisualIndexJob(); ok {
+		t.Fatal("重复领取")
+	}
+	facts := mediaFacts{Mtime: job.Mtime, Size: job.Size, Width: 360, Height: 640, Labels: "tree 树"}
+	if err := s.CompleteVisual(job, VisualInfo{Facts: facts}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.NextVisualIndexJob(); ok {
+		t.Fatal("已入索引的素材不应重复领取")
+	}
+	reopen := func() *LibraryStore {
+		t.Helper()
+		other := NewLibraryStore()
+		if err := other.OpenHub(s.HubDataDir()); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { other.Close() })
+		return other
+	}
+	loaded, _ := reopen().ItemByID(it.ID)
+	if !loaded.FactsReady || loaded.PixelHeight != 640 || loaded.ImageLabels != "tree 树" || len(loaded.Tags) > 0 {
+		t.Fatalf("重开索引异常 %+v", loaded)
+	}
+	if _, err := s.dbExec("UPDATE meta SET value='{' WHERE key=?", factPrefix+job.UID); err != nil {
+		t.Fatal(err)
+	}
+	other := reopen()
+	if item, ok := other.ItemByID(it.ID); !ok || item.FactsReady || item.Title != "旧图" {
+		t.Fatal("派生损坏不能阻断开库")
+	}
+	if _, ok, err := other.NextVisualIndexJob(); !ok || err != nil {
+		t.Fatalf("未重新提取损坏索引 %v", err)
+	}
+}

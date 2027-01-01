@@ -109,6 +109,8 @@ export const assetryClient = {
   previewExpiredScreenshots: (monthsAgo: number, cutoffMs = 0) => callDesktop<T.ScreenshotCleanupPreviewDTO>('PreviewExpiredScreenshots', '统计过期截屏', { monthsAgo, cutoffMs }),
   cleanupExpiredScreenshots: (monthsAgo: number, cutoffMs = 0) => callDesktop<T.ScreenshotCleanupResultDTO>('CleanupExpiredScreenshots', '清理过期截屏', { monthsAgo, cutoffMs }),
   createTag: (name: string) => callDesktop<T.TagMutationResp>('CreateTag', '新建标签', { name }),
+  editTag: (action: string, name: string, value = '') => callDesktop<T.TagMutationResp>('EditTag', '管理标签', { action, name, value }),
+  saveSmartViews: (views: T.SmartView[]) => callDesktop<T.SmartView[]>('SaveSmartViews', '保存搜索', views),
   renameTag: (oldName: string, newName: string) => callDesktop<T.TagMutationResp>('RenameTag', '重命名标签', { oldName, newName }),
   deleteTag: (name: string) => callDesktop<T.TagMutationResp>('DeleteTag', '删除标签', { name }),
   moveScreenshotsToLibrary: (itemIds: string[]) => callDesktop<T.MoveScreenshotsResultDTO>('MoveScreenshotsToLibrary', '把截屏移入全部', { itemIds }),

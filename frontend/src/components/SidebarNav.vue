@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import type { CollectionPlatformDTO, CountsDTO, MountCapability, MountDTO, ScreenshotCleanupRuleDTO, ScreenshotRange, ScopeType, TagCountDTO, TreeNodeDTO } from '../types/ipc'
+import type { TagCatalog, SmartView, CollectionPlatformDTO, CountsDTO, MountCapability, MountDTO, ScreenshotCleanupRuleDTO, ScreenshotRange, ScopeType, TagCountDTO, TreeNodeDTO } from '../types/ipc'
 import { buildPlatformNavOptions } from '../utils/format'
 import type { RailSection } from './PrimaryRail.vue'
 import IconSvg from './IconSvg.vue'
@@ -10,6 +10,10 @@ import { ancestorPathsOf, findTreeNodeByPath } from '../utils/drawerTree'
 import { CLOTHESLINE_STEP, layoutClotheslineSlots } from '../utils/clotheslineLayout'
 
 const props = defineProps<{
+  saved?: SmartView[]
+  catalog?: TagCatalog
+  relatedTag?: string
+  canExplore?: boolean
   activeSection: RailSection; counts: CountsDTO; untaggedPreviews?: string[]; mounts: MountDTO[]; tags: TagCountDTO[]; platforms?: CollectionPlatformDTO[]
   activeScope: ScopeType; activeMountUid: string; activeSubPath: string; activePlatform: string; activeTags: string[]
   treeByMount: Record<string, TreeNodeDTO[]>; loadingTreeMounts: Record<string, boolean>
@@ -19,6 +23,10 @@ const props = defineProps<{
   cleanupRules?: ScreenshotCleanupRuleDTO[]; activeCleanupRuleId?: string; selectedCleanupRuleId?: string
 }>()
 const emit = defineEmits<{
+  'edit-tag': [mode: 'aliases' | 'merge' | 'archive' | 'restore' | 'undo', tag: string]
+  'explore': [tag: string]
+  'open-search': [view: SmartView]
+  'remove-search': [id: string]
   'select-scope': [scope: ScopeType]; 'select-platform': [platform: string]; 'select-mount': [mountUid: string, subPath?: string]
   'expand-mount': [mountUid: string]; 'open-add-mount': []; 'toggle-mount-capability': [mountUid: string, next: MountCapability]
   'rescan-mount': [mountUid: string]; 'remove-mount': [mountUid: string]; 'relocate-mount': [mountUid: string]
@@ -35,6 +43,9 @@ const expanded = reactive<Record<string, boolean>>({}), expandedPaths = reactive
 const menuUid = ref(''), menuTag = ref(''), menuRuleId = ref(''), menuPos = ref<Record<string, string>>({}), menuRef = ref<HTMLElement | null>(null)
 const bodyRef = ref<HTMLElement | null>(null), fadeActive = ref(false), fadeStart = ref('0px'), fadeEnd = ref('0px')
 const unorgStripRef = ref<HTMLElement | null>(null), unorgStripWidth = ref(236)
+const archiveOpen = ref(false)
+const visibleTags = computed(() => props.tags.filter(t => !props.catalog?.archived[t.tag]))
+const archivedTags = computed(() => props.tags.filter(t => props.catalog?.archived[t.tag]))
 const visibleMounts = computed(() => props.mounts.filter((m) => m.kind !== 'system_collections' && !m.hidden))
 const screenshotRanges: { value: ScreenshotRange; label: string; icon: 'camera' | 'calendar' }[] = [
   { value: 'all', label: '全部截屏', icon: 'camera' },
@@ -75,7 +86,7 @@ function openMountMenu(m: MountDTO, ev: MouseEvent) {
 }
 function openTagMenu(tag: string, ev: MouseEvent) {
   if (menuTag.value === tag) { closeAllMenus(); return }
-  closeAllMenus(); placeMenu(ev, 96); menuTag.value = tag
+  closeAllMenus(); placeMenu(ev, 208); menuTag.value = tag
 }
 function openRuleMenu(rule: ScreenshotCleanupRuleDTO, ev: MouseEvent) {
   if (menuRuleId.value === rule.id) { closeAllMenus(); return }
@@ -347,19 +358,40 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </section>
+        <section v-if="saved?.length" class="nav-section" aria-label="已保存的搜索">
+          <div class="section-head"><span class="section-label">已保存的搜索</span></div>
+          <div class="section-body">
+            <div v-for="view in saved" :key="view.id" class="nav-row tag-row">
+              <button class="row-main" type="button" @click="emit('open-search', view)"><IconSvg name="bookmark" :size="16" /><span class="row-label">{{ view.name }}</span></button>
+              <button class="row-action" type="button" :aria-label="`移除搜索 ${view.name}`" data-tooltip="移除搜索" @click="emit('remove-search', view.id)"><IconSvg name="close" :size="14" /></button>
+            </div>
+          </div>
+        </section>
         <section class="nav-section" aria-label="标签">
           <div class="section-head">
             <span class="section-label">标签</span>
             <button v-if="!libraryReadOnly" type="button" class="section-add-btn" aria-label="新建标签" data-tooltip="新建标签" @click="emit('open-create-tag')"><IconSvg name="plus" :size="14" /></button>
           </div>
           <div class="section-body">
-            <div v-for="item in tags" :key="item.tag" class="nav-row tag-row" :class="{ 'is-active': activeTags.includes(item.tag) }">
+            <template v-for="item in visibleTags" :key="item.tag">
+            <div class="nav-row tag-row" :class="{ 'is-active': !relatedTag && activeTags.includes(item.tag) }">
               <button type="button" class="row-main" @click="emit('toggle-global-tag', item.tag)">
                 <IconSvg name="tag" :size="16" /><span class="row-label">{{ item.tag }}</span>
               </button>
               <button v-if="!libraryReadOnly" type="button" class="row-action is-vertical" :class="{ 'is-open': menuTag === item.tag }" :aria-label="`管理标签 ${item.tag}`" aria-haspopup="menu" :aria-expanded="menuTag === item.tag" data-tooltip="管理" @click.stop="openTagMenu(item.tag, $event)"><IconSvg name="more" :size="14" disable-motion /></button>
               <span class="row-count">{{ item.count }}</span>
             </div>
+            <button v-if="canExplore && activeTags.length === 1 && activeTags[0] === item.tag" class="nav-row" type="button" :class="{ 'is-active': relatedTag }" @click="emit('explore', relatedTag ? '' : item.tag)">
+              <IconSvg name="search" :size="14" /><span class="row-label">{{ relatedTag ? '返回已标记' : '查看相关素材' }}</span>
+            </button>
+            </template>
+            <template v-if="archivedTags.length && !libraryReadOnly">
+              <button type="button" class="nav-row" :aria-expanded="archiveOpen" @click="archiveOpen = !archiveOpen"><IconSvg name="archive" :size="16" />已归档（{{ archivedTags.length }}）</button>
+              <template v-if="archiveOpen">
+              <button v-for="t in archivedTags" :key="t.tag" class="nav-row" type="button" @click="emit('edit-tag', 'restore', t.tag)"><span class="row-label">{{ t.tag }}</span>恢复</button>
+              </template>
+            </template>
+            <button v-if="catalog?.undo && !libraryReadOnly" class="nav-row" type="button" @click="emit('edit-tag', 'undo', catalog.undo)"><span class="row-label">撤回删除「{{ catalog.undo }}」</span></button>
           </div>
         </section>
       </template>
@@ -424,6 +456,9 @@ onBeforeUnmount(() => {
           <span class="menu-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" /></svg></span>
           <span>重命名</span>
         </button>
+        <button type="button" role="menuitem" @click="emit('edit-tag', 'aliases', menuTag); closeAllMenus()"><IconSvg name="tag" :size="14" /><span>编辑别名</span></button>
+        <button v-if="visibleTags.length > 1" type="button" role="menuitem" @click="emit('edit-tag', 'merge', menuTag); closeAllMenus()"><IconSvg name="link" :size="14" /><span>合并到…</span></button>
+        <button type="button" role="menuitem" @click="emit('edit-tag', 'archive', menuTag); closeAllMenus()"><IconSvg name="archive" :size="14" /><span>归档</span></button>
         <hr class="menu-sep" aria-hidden="true" />
         <button type="button" role="menuitem" class="is-danger" :disabled="libraryReadOnly" @click="emit('delete-tag', menuTag); closeAllMenus()">
           <IconSvg name="trash" :size="14" disable-motion /><span>删除</span>

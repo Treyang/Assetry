@@ -815,3 +815,16 @@ private final class ServeOutputBox: @unchecked Sendable {
         return text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
     }
 }
+
+@Test("检索属性从真实图片读取原始尺寸")
+func recognizeMediaFacts() throws {
+    try withTempImage(text: "ASSET", named: "facts.png") { url in
+        let (response, code) = OCRHelperCLI.dispatch(OCRRequest(op: "media_facts", path: url.path, mode: "image"))
+        #expect(code == 0)
+        let data = Data(try #require(response.text).utf8)
+        let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(fields["width"] as? Int == 640)
+        #expect(fields["height"] as? Int == 180)
+        #expect(fields["labels"] is String)
+    }
+}

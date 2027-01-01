@@ -108,6 +108,7 @@ test('decideBackgroundRefresh：无搜索词时 ocr/embeddings/ai:summary 直接
   assert.equal(decideBackgroundRefresh(['ocr'], { hasSearchQuery: true, hasColorFilter: false, hasPendingThumbs: false, loadedCount: 500 }), 'full')
 
   // 有颜色筛选时的 visual：全量刷新
+  assert.equal(decideBackgroundRefresh(['visual'], { hasSearchQuery: true, hasColorFilter: false, hasPendingThumbs: false, loadedCount: 0 }), 'full')
   assert.equal(decideBackgroundRefresh(['visual'], { hasSearchQuery: false, hasColorFilter: true, hasPendingThumbs: false, loadedCount: 500 }), 'full')
 
   // thumb 事件：当前视口无待生成缩略图时跳过；有待生成缩略图时只局部刷新可视窗口

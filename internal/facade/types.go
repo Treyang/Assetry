@@ -72,16 +72,18 @@ type (
 		DisplayTitle  string         `json:"displayTitle"`
 	}
 	BootstrapResponse struct {
-		HubDataDir       string        `json:"hubDataDir"`
-		IsReadOnly       bool          `json:"isReadOnly"`
-		Counts           CountsDTO     `json:"counts"`
-		UntaggedPreviews []string      `json:"untaggedPreviews,omitempty"`
-		Mounts           []MountDTO    `json:"mounts"`
-		Tags             []TagCountDTO `json:"tags"`
-		CanUndoDelete    bool          `json:"canUndoDelete"`
-		BannerToast      string        `json:"bannerToast,omitempty"`
+		Catalog          core.TagCatalog `json:"catalog"`
+		HubDataDir       string          `json:"hubDataDir"`
+		IsReadOnly       bool            `json:"isReadOnly"`
+		Counts           CountsDTO       `json:"counts"`
+		UntaggedPreviews []string        `json:"untaggedPreviews,omitempty"`
+		Mounts           []MountDTO      `json:"mounts"`
+		Tags             []TagCountDTO   `json:"tags"`
+		CanUndoDelete    bool            `json:"canUndoDelete"`
+		BannerToast      string          `json:"bannerToast,omitempty"`
 	}
 	SearchRequest struct {
+		RelatedTag  string   `json:"relatedTag,omitempty"`
 		Query       string   `json:"query"`
 		Scope       string   `json:"scope"`
 		MountUID    string   `json:"mountUid"`
@@ -353,6 +355,7 @@ type (
 		Missing bool   `json:"missing,omitempty"`
 	}
 	ItemDetailDTO struct {
+		SuggestedTags []string `json:"suggestedTags,omitempty"`
 		ItemSummaryDTO
 		Tags          []string          `json:"tags"`
 		Note          string            `json:"note"`
@@ -690,6 +693,9 @@ type (
 		Progress     *float64             `json:"progress,omitempty"`
 	}
 	SmartViewPresetDTO struct {
+		Colors      []string `json:"colors,omitempty"`
+		SortBy      string   `json:"sortBy,omitempty"`
+		KeywordOnly bool     `json:"keywordOnly,omitempty"`
 		ID          string   `json:"id"`
 		Name        string   `json:"name"`
 		Query       string   `json:"query"`

@@ -188,9 +188,17 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - 非中文词按原词加前缀匹配（`word*`）；每个用户输入词都加引号并转义，防止 FTS5 语法注入。
 - 兜底：正常路径两字与单字都走 FTS 短语，不依赖 LIKE；仅当 FTS 异常时，1 字查询退回 LIKE。
 - 范围：文件名、标签、备注、来源 URL、文本正文、OCR 正文；多条关键词沿用「同时满足」语义。OCR `failed` 的诊断文本只供展示，不进入 FTS。
-- 主窗 `FilteredItems` 与刘海 `NotchFilteredItems` 已接 `items_fts`，查询结果回填路径与展示字段；缓存按搜索条件与修订号复用，所有写路径调用 `invalidateSearchCache()`。
+- 主窗 `FilteredItems` 与刘海 `NotchFilteredItems` 已接 `items_fts`，查询结果回填路径与展示字段；缓存按搜索条件与修订号复用，内容变更使查询缓存失效，媒体属性补齐只更新对应分组和检索修订号。
 - 普通文本/代码读取前 256 KB；HTML 完整读取并去标签，再按可见正文的前 256 KB 做 UTF-8 边界截断。打开可写库时会自动执行一次幂等清理（`meta['fts_failed_ocr_cleaned']='1'`），清除早期旧库可能残留进 `items_fts` / `ocr_text` 的 `failed` OCR 诊断文本；同时提供 `LibraryStore.RebuildFTS()` 支持按需全量重索引。
 - 目标：10k 条目常用两字查询 < 50 ms；S3 真实临时库基准 `333662 ns/op`（约 0.33 ms）。
+
+#### 4.2.1 个人标签与历史检索（033）
+
+- 主库的正式标签沿用 `tags`、`item_tags` 和 `meta.user_tags_v1`。个人词表 `meta.personal_tags_v1` 记录别名、归档状态、按标签和资产 UID 排除的候选、最近一次删除可恢复的关联。无组名继承。主库操作跳过收藏及截屏，合并与改名保留旧名为别名，标签关联与 FTS 同事务更新，素材撤回快照同步跟随。归档保留精确搜索和已有关系。
+- `Search` 的主库查询将时间、显示方向、像素、比例、主色、大小、时长与格式解析为必须同时满足的条件。比例按宽高交叉相乘，未知属性不匹配。多个 `#标签` 取交集。整句加引号按全文词检索。普通检索先返回直接命中，再补充相似项。时间词在执行时按本地日历解释。
+- `relatedTag` 只在主动查看单个标签的相关素材时传入，跳过已标、已拒绝和缺失项。以直接文本、画面分类、文字向量和最多 8 个已标图片样本召回。明确筛选先于相似度排名，文字和图片的余弦阈值分别为 0.65、0.83，向量补充最多 32 项。检查器最多建议 5 个现存未归档标签，点击才写入。阈值属于初始经验值。
+- `NextVisualIndexJob` 分批检查主色队列并逐项在后台调用 Swift `media_facts`。ImageIO 和 AVFoundation 读取显示尺寸与时长，Vision 分类保留高置信度词及部分中文对应词。仅在 UID、文件时间及大小仍匹配时写入 `meta` 的 `media_facts_v1:<uid>`，不上传图像。损坏时记录日志并重算，分类失败保留可用尺寸，下次开库重试。用户另行配置的文字向量服务沿用现有设置。
+- `SaveSmartViews` 将查询、筛选、范围、排序和语义开关写入偏好。侧栏仅列出已保存的条件，点击重新执行，移除不改资产。收藏搜索保留原有独立范围与排序。
 
 ### 4.3 删除与撤回
 
@@ -556,7 +564,7 @@ flowchart LR
 ### 11.5 双引擎语义嵌入与 RRF（k=60）混合检索（`ocr-helper/.../Embedder.swift`、`internal/core/embeddings.go`、`facade`）
 
 - **双引擎策略与向量空间隔离**：文本嵌入优先使用配置的 Ollama/API `/v1/embeddings`，离线或未配置时无缝回退 Swift `NLContextualEmbedding(.simplifiedChinese)`（持锁串行推理规避 CoreML 多线程崩溃，中英共享 512 维统一空间；仅当本机缺失中文模型资产时回退 `.english` 并独立标示 `swift:nl-contextual-en-v1`）；图片特征走 `VNGenerateImageFeaturePrintRequest`（`swift:vn-featureprint-v1`）。API 回退 Swift 时按真实 `actualModelKey` 落库并对主目标模型记失败标记防止队列重复领取死循环；`writeItemEmbedding` 强制同 `(space, model_key)` 维度一致性守卫。
-- **无锁量化矩阵与 RRF 融合**：向量以 `int8 + float32 scale` BLOB 落盘 `item_embeddings`，内存按 `atomic.Pointer[EmbeddingIndexSnapshot]` 无锁发布，纯 Go 分片并发暴力点积在 Apple M4 上 10k×1024 实测 **1.78 ms/op**；`facade.Search` 在 `searchMode='hybrid'` 下与中文 FTS5 按标准 RRF（`Σ 1/(60 + rank)`）融合排序，前端采用 120ms 关键词首出 + 300ms/回车语义重排两段式策略，检查器提供 `GetSimilarItems` 相似素材推荐。
+- **无锁量化矩阵与 RRF 融合**：向量以 `int8 + float32 scale` BLOB 落盘 `item_embeddings`，内存按 `atomic.Pointer[EmbeddingIndexSnapshot]` 无锁发布，纯 Go 分片并发暴力点积在 Apple M4 上 10k×1024 实测 **1.78 ms/op**；收藏检索在 `searchMode='hybrid'` 下与中文 FTS5 按标准 RRF（`Σ 1/(60 + rank)`）融合排序，前端采用 120ms 关键词首出 + 300ms/回车语义重排两段式策略，检查器提供 `GetSimilarItems` 相似素材推荐。
 
 ## 十二、021 瀑布流丝滑度与画廊全链路性能优化（2026-12-13）
 

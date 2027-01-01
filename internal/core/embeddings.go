@@ -458,10 +458,11 @@ func (s *LibraryStore) SimilarItems(itemID, space string, limit int) []ScoredIte
 	}
 	for _, sp := range order {
 		if vec, ok := snap.VectorFor(sp, "", dbID); ok {
+			collection := s.IsCollectionBoundItem(item)
 			s.ensureItemDBIDIndex()
 			return snap.SearchSimilarFiltered(sp, "", vec, limit, dbID, func(id int64) bool {
 				i, exists := s.itemIndexByDBID[id]
-				return exists && !s.IsScreenshotItem(s.baseItems[i])
+				return exists && !s.IsScreenshotItem(s.baseItems[i]) && s.IsCollectionBoundItem(s.baseItems[i]) == collection
 			})
 		}
 	}

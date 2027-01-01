@@ -478,7 +478,11 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 			return pick(a.Count != b.Count, b.Count-a.Count, compareFoldASCII(a.Tag, b.Tag))
 		})
 		mountDTOs := mapSlice(mounts, func(m model.Mount) MountDTO { return makeMountDTO(m, mountCounts[m.UID], items) })
-		out := BootstrapResponse{HubDataDir: hubDir, IsReadOnly: ro, Counts: counts, UntaggedPreviews: untaggedPreviews, Mounts: mountDTOs, Tags: tags, CanUndoDelete: canUndo}
+		catalog, err := st.TagCatalog()
+		if err != nil {
+			return BootstrapResponse{}, err
+		}
+		out := BootstrapResponse{Catalog: catalog, HubDataDir: hubDir, IsReadOnly: ro, Counts: counts, UntaggedPreviews: untaggedPreviews, Mounts: mountDTOs, Tags: tags, CanUndoDelete: canUndo}
 		s.bootstrapCacheValid, s.bootstrapCacheRev, s.bootstrapCacheUndo, s.bootstrapCacheRO, s.bootstrapCacheHubDir, s.bootstrapCacheResp = true, rev, canUndo, ro, hubDir, out
 		out.BannerToast = banner
 		return out, nil
@@ -559,7 +563,7 @@ func validateSmartViews(views []SmartViewPresetDTO) error {
 			return fmt.Errorf("智能视图名称「%s」超过 %d 字，请缩短后再保存", name, maxSmartViewNameRunes)
 		}
 		seen[id] = true
-		if err := ai.ValidateDeterministicFilter(v.Query); err != nil {
+		if err := ai.ValidateDeterministicFilter(v.Query); err != nil && !parseDiscovery(v.Query, time.Now()).literal {
 			return fmt.Errorf("智能视图「%s」：%w", name, err)
 		}
 		for _, fields := range [][]string{{v.Platform, v.KindGroup}, v.Exts, v.Tags} {

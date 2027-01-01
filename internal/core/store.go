@@ -97,6 +97,7 @@ type (
 		revisionCounter                                         atomic.Int64
 		itemRevisions, thumbInflight                            map[string]int64
 		thumbPriority                                           []string
+		mediaFactsCursor                                        int
 		visualInflight                                          map[string]bool
 		posterFetcher                                           PosterFetchFunc
 		aiConfigPath                                            string

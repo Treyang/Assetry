@@ -336,6 +336,7 @@ func (d *dbStore) loadAllItems(ctx context.Context, loc libfs.LibraryLocation) (
 	rows := mustWrap(d.db.Query(ctx, `SELECT `+selectCols+` FROM items WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`))("读取条目列表失败")
 	items = scanItemRows(rows, loc, d.mounts)
 	check(d.attachTags(ctx, items, nil))
+	check(d.attachMediaFacts(ctx, items, nil))
 	return items, d.attachVisualFacts(ctx, items)
 }
 func scanItemRows(rows sqlite.Rows, loc libfs.LibraryLocation, mounts map[int64]model.Mount) []model.AssetItem {
@@ -661,6 +662,7 @@ func (d *dbStore) ftsSearchItems(ctx context.Context, keywords []string, loc lib
 	scope := itemDBIDs(items)
 	check(d.attachTags(ctx, items, scope))
 	check(d.attachOCR(ctx, items, scope))
+	check(d.attachMediaFacts(ctx, items, scope))
 	return items, d.attachVisualFacts(ctx, items)
 }
 func (d *dbStore) cleanLegacyFailedOCRFTSOnce(ctx context.Context, items []model.AssetItem) (_ int, err error) {
@@ -739,7 +741,7 @@ func (d *dbStore) hardDeleteItemsByIDs(ctx context.Context, dbIDs []int64) error
 	stmts := make([]sqlite.Statement, 0, len(dbIDs)*3+1)
 	for _, id := range dbIDs {
 		if id > 0 {
-			stmts = append(stmts, stmt(`DELETE FROM item_relations WHERE from_uid IN (SELECT uid FROM items WHERE id = ?) OR to_uid IN (SELECT uid FROM items WHERE id = ?)`, id, id), stmt(`DELETE FROM items WHERE id = ?`, id), stmt(`DELETE FROM items_fts WHERE rowid = ?`, id))
+			stmts = append(stmts, stmt(`DELETE FROM item_relations WHERE from_uid IN (SELECT uid FROM items WHERE id = ?) OR to_uid IN (SELECT uid FROM items WHERE id = ?)`, id, id), stmt(`DELETE FROM meta WHERE key=?||(SELECT uid FROM items WHERE id=?)`, factPrefix, id), stmt(`DELETE FROM items WHERE id = ?`, id), stmt(`DELETE FROM items_fts WHERE rowid = ?`, id))
 		}
 	}
 	if len(stmts) == 0 {

@@ -83,6 +83,9 @@ type AssetItem struct {
 	CreatedAt, UpdatedAt                                                                          time.Time
 	ThumbStatus                                                                                   OCRStatusKind
 	SizeBytes                                                                                     int64
+	FactsReady                                                                                    bool
+	DurationSeconds                                                                               float64
+	ImageLabels                                                                                   string
 	PixelWidth, PixelHeight, BodyRuneCount, BodyBytes, MediaIndex                                 int
 	ExternalSource, ExternalID                                                                    string
 	HasExternalVideo, TitleLocked, TierLocked                                                     bool

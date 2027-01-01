@@ -407,11 +407,14 @@ func (a *AppController) pumpVisual() {
 		return
 	}
 	pumpAsyncQueue(a, asyncQueueSpec[core.VisualJob, core.VisualInfo]{
-		limit: 1, running: &a.visualRunning, singleRun: true, next: a.store.NextVisualBackfillJob, run: a.store.RunVisualJob, flushOnEmpty: true, reason: "visual",
+		limit: 1, running: &a.visualRunning, singleRun: true, next: a.store.NextVisualIndexJob, run: a.store.RunVisualJob, flushOnEmpty: true, reason: "visual",
 		onNextErr: func(err error) { log.Printf("assetry/visual: 领取补齐任务失败: %v", err) },
 		complete: func(job core.VisualJob, info core.VisualInfo, runErr error) {
 			if err := a.store.CompleteVisual(job, info, runErr); err != nil {
 				log.Printf("assetry/visual: 回写视觉派生失败(%s): %v", job.ItemID, err)
+				if job.UID != "" && runErr != nil {
+					a.pumpVisual()
+				}
 				return
 			}
 			when(runErr == nil, func() { a.scheduleQueueNotify("visual", nil, false); a.pumpVisual() })
