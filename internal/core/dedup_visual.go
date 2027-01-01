@@ -166,10 +166,7 @@ func (s *LibraryStore) ScanVisualDuplicates(threshold float64) (result VisualDed
 	check(err)
 	dupShas, err := s.visualDedupDuplicateShas()
 	check(err)
-	treePinned, err := s.activeTreePlacedUIDs()
-	check(err)
-	related, err := s.relationLinkedUIDs()
-	check(err)
+	usage := s.dedupUsage()
 	snap := s.EmbeddingSnapshot()
 	images, models := make([]visualDedupCandidate, 0, 16), make([]visualDedupCandidate, 0, 8)
 	for _, item := range s.baseItems {
@@ -208,8 +205,8 @@ func (s *LibraryStore) ScanVisualDuplicates(threshold float64) (result VisualDed
 			images = append(images, cand)
 		}
 	}
-	result.ImageGroups = s.buildVisualGroups(images, th, ignored, treePinned, related, snap)
-	result.ModelGroups = s.buildVisualGroups(models, th, ignored, treePinned, related, snap)
+	result.ImageGroups = s.buildVisualGroups(images, th, ignored, usage, snap)
+	result.ModelGroups = s.buildVisualGroups(models, th, ignored, usage, snap)
 	var running bool
 	doLock(&s.embedMu, func() { running = len(s.embedInflight) > 0 })
 	result.Running = running
@@ -217,7 +214,7 @@ func (s *LibraryStore) ScanVisualDuplicates(threshold float64) (result VisualDed
 	return result, nil
 }
 
-func (s *LibraryStore) buildVisualGroups(cands []visualDedupCandidate, threshold float32, ignored map[string]bool, treePinned, related map[string]bool, snap *EmbeddingIndexSnapshot) []VisualDedupGroup {
+func (s *LibraryStore) buildVisualGroups(cands []visualDedupCandidate, threshold float32, ignored map[string]bool, usage dedupUsage, snap *EmbeddingIndexSnapshot) []VisualDedupGroup {
 	out := make([]VisualDedupGroup, 0, 4)
 	if len(cands) < 2 || snap == nil {
 		return out
@@ -335,7 +332,7 @@ func (s *LibraryStore) buildVisualGroups(cands []visualDedupCandidate, threshold
 		// 组内条目与推荐保留项的点积相似度用于并排对照展示。
 		for _, m := range members[i] {
 			view := VisualDedupItem{
-				DedupItem:  s.buildDedupItem(cands[m].item, treePinned[cands[m].item.UID], related[cands[m].item.UID]),
+				DedupItem:  s.buildDedupItem(cands[m].item, usage),
 				PixelWidth: cands[m].item.PixelWidth, PixelHeight: cands[m].item.PixelHeight,
 			}
 			group.Items = append(group.Items, view)

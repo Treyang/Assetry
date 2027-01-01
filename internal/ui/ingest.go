@@ -29,10 +29,11 @@ const (
 )
 
 type activeIngestBatch struct {
-	id        uint64
-	batch     *ingest.IngestBatch
-	fromNotch bool
-	remaining int
+	id         uint64
+	batch      *ingest.IngestBatch
+	fromNotch  bool
+	windowDrop bool
+	remaining  int
 }
 
 func (a *AppController) quitDone() <-chan struct{} {
@@ -172,7 +173,7 @@ func (a *AppController) startFileIngest(paths []string, fromNotch bool) {
 		a.reportIngestNotice(model.NoticeError, err.Error(), fromNotch)
 		return
 	}
-	when(batch != nil && len(jobs) > 0, func() { a.launchIngestBatch(batch, jobs, fromNotch) })
+	when(batch != nil && len(jobs) > 0, func() { a.launchIngestBatch(batch, jobs, fromNotch, false) })
 }
 func (a *AppController) startImageBytesIngest(data []byte, ext string, fromNotch bool) {
 	if len(data) == 0 {
@@ -184,7 +185,7 @@ func (a *AppController) startImageBytesIngest(data []byte, ext string, fromNotch
 		a.reportIngestNotice(model.NoticeError, err.Error(), fromNotch)
 		return
 	}
-	when(batch != nil && job != nil, func() { a.launchIngestBatch(batch, []*ingest.IngestJob{job}, fromNotch) })
+	when(batch != nil && job != nil, func() { a.launchIngestBatch(batch, []*ingest.IngestJob{job}, fromNotch, false) })
 }
 func (a *AppController) ingestTextAndRefresh(raw string, fromNotch bool) {
 	a.afterIngest(a.store.IngestTextOrURL(raw, fromNotch), fromNotch)
@@ -195,13 +196,17 @@ func (a *AppController) ingestTextAndRefresh(raw string, fromNotch bool) {
 func (a *AppController) exitNotchDropToExpandedIfNeeded(fromNotch bool) {
 	when(fromNotch && a.view != nil && a.view.NotchState.Kind == NotchDropTarget, func() { a.view.NotchState = NotchPresentationState{Kind: NotchExpanded}; a.syncNotchWindowBounds() })
 }
-func (a *AppController) launchIngestBatch(batch *ingest.IngestBatch, jobs []*ingest.IngestJob, fromNotch bool) {
+func (a *AppController) launchIngestBatch(batch *ingest.IngestBatch, jobs []*ingest.IngestJob, fromNotch, windowDrop bool) {
 	when(a.activeIngests == nil, func() { a.activeIngests = make(map[uint64]*activeIngestBatch) })
 	wasEmpty := len(a.activeIngests) == 0
 	a.quitConfirmed = false
 	a.ingestSeq++
 	entry := &activeIngestBatch{id: a.ingestSeq, batch: batch, fromNotch: fromNotch, remaining: max(len(jobs), batch.Total())}
 	a.activeIngests[entry.id] = entry
+	entry.windowDrop = windowDrop
+	if windowDrop {
+		a.emitVueEvent(vueWorkDropEvent, map[string]string{"begin": fmt.Sprint(entry.id)})
+	}
 	when(wasEmpty, func() { a.ingestBusyGen++; a.scheduleIngestBusyTimer(a.ingestBusyGen) })
 	go a.runIngestBatchWorker(entry, jobs)
 }
@@ -413,6 +418,9 @@ func (a *AppController) finishIngestBatchOnMain(entry *activeIngestBatch, firstI
 	} else if msg != "" {
 		a.view.ApplyNotice(model.Notice{Channel: model.NoticeChannelMain, Kind: kind, Text: msg})
 		a.notifyVueNotice(msg)
+	}
+	if entry.windowDrop {
+		a.emitVueEvent(vueWorkDropEvent, map[string]string{"end": fmt.Sprint(entry.id), "ids": strings.Join(submittedIDs, ","), "message": msg})
 	}
 	a.notifyDuplicatesFound(submittedIDs)
 	a.syncNotchWindowBounds()

@@ -954,6 +954,11 @@ func (s *Service) CommitAssetVersion(ctx context.Context, req CommitAssetVersion
 	})
 }
 func (s *Service) SetAssetPinnedVersion(ctx context.Context, req PinAssetVersionRequest) error {
+	if req.VersionNum > 0 {
+		if _, err := s.ReadAssetVersionContent(ctx, req); err != nil {
+			return err
+		}
+	}
 	return s.mutateStore(ctx, "tree", func(st *core.LibraryStore) error { return st.SetAssetPinnedVersion(req.ItemID, req.VersionNum) })
 }
 func (s *Service) RetireTreeAsset(ctx context.Context, itemID string) error {

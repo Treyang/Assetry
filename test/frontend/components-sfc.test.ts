@@ -286,12 +286,14 @@ test('BatchBar：多选计数、可写挂载移动选项、只读保护与撤回
   }))
   assert.match(writableHtml, /3/)
   assert.match(writableHtml, /灵感仓库/)
+  assert.match(writableHtml, /整理为作品/)
   assert.ok(!writableHtml.includes('只读参考'), '移动下拉列表不应包含只读挂载')
   assert.match(writableHtml, /撤回/)
 
   const readOnlyHtml = await renderToString(vue.createSSRApp(BatchBar, {
     selectedCount: 2, mounts, canUndoDelete: false, readOnly: true, canSetTier: true,
   }))
+  assert.doesNotMatch(readOnlyHtml, /整理为作品/)
   assert.ok(!readOnlyHtml.includes('撤回'), 'canUndoDelete=false 时不显示撤回按钮')
 })
 

@@ -260,7 +260,7 @@ func (s *LibraryStore) CurateAsset(itemIDOrUID, branchID, usageHint, note string
 		sha, size, contentKind, mimeType, ext, snapErr := s.captureItemSnapshot(loc, item, "")
 		check(snapErr)
 		version = model.AssetVersion{ItemUID: item.UID, VersionNum: 1, SnapshotSHA: sha, ContentKind: contentKind, ByteSize: size, Note: trim(note), MimeType: mimeType, Ext: ext, CreatedAt: now}
-		stmts = append(stmts, stmt(`INSERT INTO asset_versions(item_uid, version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)`, item.UID, sha, contentKind, size, version.Note, mimeType, ext, nowMs))
+		stmts = append(stmts, insertAssetVersion(version))
 	}
 	nextOrder := 0
 	if rows, qErr := s.db.Query(ctx, `SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tree_placements WHERE branch_id = ? AND retired = 0`, cleanBranch); qErr == nil && len(rows.Values) > 0 {
@@ -290,20 +290,22 @@ func (s *LibraryStore) CommitAssetVersion(itemIDOrUID, textContent, note string)
 	nextVer := max(1, int(rowInt(rows.Values[0], 0)))
 	now := s.nowFn()
 	nowMs, cleanNote := now.UnixMilli(), trim(note)
+	version := model.AssetVersion{ItemUID: item.UID, VersionNum: nextVer, SnapshotSHA: sha, ContentKind: contentKind, ByteSize: size, Note: cleanNote, MimeType: mimeType, Ext: ext, CreatedAt: now}
 	mustWrap(s.db.Transaction(ctx, []sqlite.Statement{
-		stmt(`INSERT INTO asset_versions(item_uid, version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, item.UID, nextVer, sha, contentKind, size, cleanNote, mimeType, ext, nowMs),
+		insertAssetVersion(version),
 		stmt(`INSERT INTO tree_placements(item_uid, branch_id, sort_order, usage_hint, pinned_version, retired, updated_at) VALUES (?, '', 0, '', NULL, 0, ?) ON CONFLICT(item_uid) DO UPDATE SET retired = 0, updated_at = excluded.updated_at`, item.UID, nowMs),
 		stmt(`UPDATE items SET asset_tier = 'asset', tier_locked = 1, updated_at = ? WHERE id = ?`, nowMs, itemDBID(item)),
 	}))("保存新版本失败")
 	_ = s.reloadItemsFromDB()
 	s.touchTree(item.ID)
-	return model.AssetVersion{ItemUID: item.UID, VersionNum: nextVer, SnapshotSHA: sha, ContentKind: contentKind, ByteSize: size, Note: cleanNote, MimeType: mimeType, Ext: ext, CreatedAt: now}, nil
+	return version, nil
 }
 func (s *LibraryStore) SetAssetPinnedVersion(itemIDOrUID string, versionNum int) (err error) {
 	defer catchErr(&err)
 	must(s.ensureTreeWritable())
 	item, ok := s.resolveTreeItem(itemIDOrUID)
 	guardf(!ok, "找不到目标资产")
+	check(s.checkItemMetadataWritable(item))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var pinArg any
@@ -786,3 +788,7 @@ func nullableTier(tier model.AssetTier) any {
 	return pick[any](tier == model.AssetTierAsset || tier == model.AssetTierSource, string(tier), nil)
 }
 func boolToInt(v bool) int { return pick(v, 1, 0) }
+
+func insertAssetVersion(v model.AssetVersion) sqlite.Statement {
+	return stmt(`INSERT INTO asset_versions(item_uid, version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, v.ItemUID, v.VersionNum, v.SnapshotSHA, v.ContentKind, v.ByteSize, v.Note, v.MimeType, v.Ext, v.CreatedAt.UnixMilli())
+}

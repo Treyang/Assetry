@@ -23,10 +23,11 @@ import SimilarItemsSection from './SimilarItemsSection.vue'
 const props = defineProps<{
   relatedTag?: string
   item: ItemDetailDTO; tags: string[]; isReadOnly: boolean; loading: boolean; mounts: MountDTO[]; libraryReadOnly: boolean
-  displayed?: boolean; refreshKey?: number
+  displayed?: boolean; refreshKey?: number; workRevision?: number
   pluginSections?: InspectorSectionOption[]; suppressed?: boolean; pluginResizeHeights?: Record<string, number>
 }>()
 const emit = defineEmits<{
+  work: [id: string]
   'reject-tag': [id: string]
   move: [target: string]; edit: [file: TextFileDTO]; close: []; 'update-meta': [payload: { itemId: string; title?: string; note?: string }]
   'toggle-tier': [payload: { itemId: string; tier: 'asset' | 'source' }]
@@ -240,7 +241,8 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
         </label>
       </section>
       <section class="inspector-section"><div class="field-group"><label :for="`note-${item.id}`">备注</label><textarea :id="`note-${item.id}`" v-model="noteDraft" rows="2" class="field-input field-textarea scroller" :readonly="isReadOnly" @blur="commitNote" @keydown.meta.enter.prevent="commitNote" @keydown.ctrl.enter.prevent="commitNote" /></div></section>
-      <section v-if="item.space !== 'collection' && item.assetTier === 'asset'" class="inspector-section-wrap"><AssetVersionStrip :key="item.id" :item="item" :is-read-only="isReadOnly" @toast="emit('toast', $event)" @changed="emit('item-updated', item)" /></section>
+      <button v-if="item.space !== 'collection' && !screenshot" type="button" class="btn btn-subtle" @click="emit('work', item.id)">作品与版本</button>
+      <section v-if="item.space !== 'collection' && item.assetTier === 'asset'" class="inspector-section-wrap"><AssetVersionStrip :key="item.id + '/' + workRevision" :item="item" :is-read-only="isReadOnly" @toast="emit('toast', $event)" @changed="emit('item-updated', item)" /></section>
       <section v-if="item.sourceLinks.length || item.derivedLinks?.length" class="inspector-section lineage-section"><h3 class="section-title">关联条目</h3><button v-for="s in [...item.sourceLinks, ...(item.derivedLinks ?? [])]" :key="`${s.kind}-${s.uid}`" type="button" class="source-link" :class="{ 'is-missing': s.missing }" :disabled="s.missing" :title="s.missing ? '目标已删除或不可用' : undefined" @click="emit('jump-to-item', s.uid)"><IconSvg name="link" :size="16" /><span class="rel-badge">{{ relationKindLabel(s.kind) }}</span><span>{{ s.title || s.uid }}</span></button></section>
       <section v-if="item.aiSummary" class="inspector-section collapsible-section"><button type="button" class="collapse-btn" :aria-expanded="showSummary" @click="showSummary = !showSummary"><IconSvg :name="showSummary ? 'chevron-down' : 'chevron-right'" :size="16" /><span>AI 概要</span></button><p v-if="showSummary" class="excerpt scroller">{{ item.aiSummary }}</p></section>
       <section class="inspector-section ai-action-section"><AIActionPanel :item="item" :mounts="mounts" :library-read-only="libraryReadOnly" :read-only="isReadOnly" compact @toast="emit('toast', $event)" @item-updated="emit('item-updated', $event)" @derived-created="emit('derived-created', $event)" /></section>
