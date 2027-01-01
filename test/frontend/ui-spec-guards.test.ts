@@ -93,6 +93,8 @@ test('规范 7/8：检查器头部精简、按需隐藏不支持入口、复制�
   assert.match(menu, /<button v-if="canCopyPath"[^>]*>/, '既无路径又无链接时不显示复制路径')
   assert.match(inspector, /\.head-popover button \{[^}]*justify-content: flex-start;/, '复制菜单按钮须严格左对齐')
   assert.match(read('components/ContextMenu.vue'), /\.ctx-menu button, \.ctx-submenu button \{[^}]*justify-content: flex-start;/, '右键菜单按钮须严格左对齐')
+  const ctxMenuSrc = read('components/ContextMenu.vue')
+  assert.ok(ctxMenuSrc.includes("kind: 'asset'") && ctxMenuSrc.includes('复制资产') && ctxMenuSrc.includes("kind: 'path'") && ctxMenuSrc.includes('复制路径') && !/Markdown/i.test(ctxMenuSrc) && !ctxMenuSrc.includes("kind: 'markdown'"), '右键菜单复制项须与详情栏同步为「复制资产 + 复制路径/链接」，禁止残留 Markdown 链接')
 
   // 预览：双击快速预览，无提示浮层
   const preview = inspector.match(/<button[^>]*class="preview-box"[^>]*>/)?.[0] ?? ''
@@ -236,7 +238,7 @@ test('固化规则：分隔线 48px 共线、PDF/文档原格式图面与视频�
   // 详情页开启时增减/删除卡片不关闭详情页，删除当前项自动顺延下一张
   assert.ok(app.includes('const hadInspectorDetail = inspectorEnabled.value && activeDetail.value !== null && cur.size === 1'), 'syncSelection 须记录详情页是否开启')
   assert.ok(app.includes('(viewMode.value === \'docs\' || hadInspectorDetail) && groups.value.length'), '当前详情卡片被删除后应自动顺延选中下一张')
-  assert.ok(app.includes('if (!showInspector.value && !selectedIds.value.has(p.itemId))'), '详情页开启时右键其他卡片不得抢占当前选中与详情页')
+  assert.ok(app.includes("const openContextMenu = (p: { itemId: string; x: number; y: number }) => {") && !app.match(/const openContextMenu[\s\S]*?\n\}/)?.[0]?.includes('selectItem('), '右键仅弹出选项菜单，不得调用 selectItem 打开或抢占详情页')
 
   // 新加文件挂线不弹「已保存」提示框
   assert.ok(!nativeApp.includes('EnterOrganizeToast('), 'afterIngest 不得再自动弹出已保存提示框')

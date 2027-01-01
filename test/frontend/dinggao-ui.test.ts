@@ -335,6 +335,7 @@ test('深色语义前景对比度、反色工具条、菜单图标保护、滑�
 
   const ctx = read('components/ContextMenu.vue')
   assert.match(ctx, /\.ctx-menu button, \.ctx-submenu button \{[^}]*justify-content: flex-start;/, '右键菜单所有行必须左对齐防止无快捷键项居中错位')
+  assert.ok(ctx.includes('复制资产') && ctx.includes('复制路径') && !ctx.includes('复制 Markdown 链接'), '右键菜单复制项须与详情栏同步为复制资产与复制路径')
   assert.match(ctx, /\.ctx-submenu button > span:not\(\.icon-svg\)/, '子菜单不得误拉伸 IconSvg 外框')
   assert.match(ctx, /\.ctx-group \+ \.ctx-group/, '右键菜单分组应具备极细边界分隔')
   assert.match(ctx, /\.ctx-menu \.is-danger:hover:not\(:disabled\)/, '危险菜单项悬停应呈现红色提示底')
