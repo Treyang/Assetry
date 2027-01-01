@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { CopyRefKind, ItemDetailDTO, ItemSummaryDTO, MountDTO, OpenAction, TextFileDTO } from '../types/ipc'
+import type { CopyRefKind, ItemDetailDTO, ItemSummaryDTO, MountDTO, OpenAction, TagCatalog, TagCountDTO, TextFileDTO } from '../types/ipc'
 import { assetryClient, isDesktopConnected } from '../api/client'
 import { copyToClipboard, extractDomain, formatBytes, formatDateTime, isEpubExt, isFontExt, isScreenshotItem, kindDisplayLabel, kindPlaceholderIcon, parseTagInput, previewImageUrl, writableAssetMounts } from '../utils/format'
+import { rankTagsForItem } from '../utils/tagRank'
 import MediaPlayer from './MediaPlayer.vue'
 import DocumentPreview from './DocumentPreview.vue'
 import TextPreview from './TextPreview.vue'
@@ -22,7 +23,7 @@ import CopyMorphButton from './CopyMorphButton.vue'
 import SimilarItemsSection from './SimilarItemsSection.vue'
 const props = defineProps<{
   relatedTag?: string
-  item: ItemDetailDTO; tags: string[]; isReadOnly: boolean; loading: boolean; mounts: MountDTO[]; libraryReadOnly: boolean
+  item: ItemDetailDTO; tags: string[]; allTags?: TagCountDTO[]; tagCatalog?: TagCatalog; isReadOnly: boolean; loading: boolean; mounts: MountDTO[]; libraryReadOnly: boolean
   displayed?: boolean; refreshKey?: number; workRevision?: number
   pluginSections?: InspectorSectionOption[]; suppressed?: boolean; pluginResizeHeights?: Record<string, number>
 }>()
@@ -37,14 +38,15 @@ const emit = defineEmits<{
   toast: [message: string]; 'save-to-asset': [payload: { itemId: string; targetMountUid: string }]; 'derived-created': [item: ItemDetailDTO]
   'plugin-section-open': [open: boolean]
 }>()
-const titleDraft = ref(''), noteDraft = ref(''), newTag = ref(''), titleEditing = ref(false), busy = ref(false)
+const titleDraft = ref(''), noteDraft = ref(''), newTag = ref(''), addingTag = ref(false), titleEditing = ref(false), busy = ref(false)
 const showOcr = ref(false), showSummary = ref(true), activeMemberId = ref(''), saveTarget = ref(''), openSectionKey = ref('')
 const copyMenuOpen = ref(false), copyMenuRef = ref<HTMLElement | null>(null), copyMenuStyle = ref<Record<string, string>>({})
 const actionsRef = ref<HTMLElement | null>(null), bodyRef = ref<HTMLElement | null>(null)
 const copyBtnRef = ref<InstanceType<typeof CopyMorphButton> | null>(null)
-const titleInputRef = ref<HTMLInputElement | null>(null)
+const titleInputRef = ref<HTMLInputElement | null>(null), tagInputRef = ref<HTMLInputElement | null>(null)
+const rankedTags = computed(() => rankTagsForItem(props.item, props.allTags, props.tagCatalog))
 watch(() => Boolean(openSectionKey.value), (open) => emit('plugin-section-open', open), { immediate: true })
-watch(() => props.item, (item, prev) => { titleDraft.value = item.title; noteDraft.value = item.note; if (!prev || prev.id !== item.id) { activeMemberId.value = item.id; titleEditing.value = false; showOcr.value = false; showSummary.value = true; copyMenuOpen.value = false } }, { immediate: true })
+watch(() => props.item, (item, prev) => { titleDraft.value = item.title; noteDraft.value = item.note; if (!prev || prev.id !== item.id) { activeMemberId.value = item.id; titleEditing.value = false; addingTag.value = false; newTag.value = ''; showOcr.value = false; showSummary.value = true; copyMenuOpen.value = false } }, { immediate: true })
 function positionCopyMenu() {
   const btn = (copyBtnRef.value?.$el as HTMLElement | undefined) ?? actionsRef.value?.querySelector<HTMLElement>('.head-menu-wrap button')
   if (!btn || typeof window === 'undefined') return
@@ -182,11 +184,35 @@ async function submitInlineTitle() {
   }
 }
 const commitNote = () => { if (!props.isReadOnly && noteDraft.value !== props.item.note) emit('update-meta', { itemId: props.item.id, note: noteDraft.value }) }
+async function beginAddTag() {
+  if (props.isReadOnly) return
+  newTag.value = ''
+  addingTag.value = true
+  await nextTick()
+  tagInputRef.value?.focus()
+}
+function cancelAddTag() {
+  newTag.value = ''
+  addingTag.value = false
+}
+function onTagInputBlur() {
+  if (!newTag.value.trim()) addingTag.value = false
+}
+function toggleTag(tag: string, selected: boolean) {
+  if (props.isReadOnly) return
+  if (selected) emit('remove-tag', { itemId: props.item.id, tag })
+  else emit('add-tag', { itemId: props.item.id, tag })
+}
+function onTagInputKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') { e.preventDefault(); cancelAddTag(); return }
+  if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229)) e.preventDefault()
+}
 function submitTag() {
   if (props.isReadOnly) return
   const tags = parseTagInput(newTag.value)
   for (const tag of tags) emit('add-tag', { itemId: props.item.id, tag })
-  if (tags.length) newTag.value = ''
+  newTag.value = ''
+  addingTag.value = false
 }
 async function runBusy(fn: () => Promise<void>, fallback: string) {
   if (busy.value || props.isReadOnly) return
@@ -272,14 +298,24 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
     </header>
       <button v-if="item.missing && !isReadOnly" type="button" class="btn btn-subtle relink-btn" @click="relink"><IconSvg name="relink" />重新关联缺失文件</button>
       <section v-if="canSaveToAsset" class="inspector-section collection-save"><div class="collection-save-controls"><select v-model="saveTarget" aria-label="转存目标" :disabled="libraryReadOnly"><option value="" disabled>转存到文件夹…</option><option v-for="m in writableMounts" :key="m.uid" :value="m.uid">{{ m.name }}</option></select><button type="button" class="btn btn-subtle" :disabled="libraryReadOnly || !writableMounts.length" @click="submitSaveToAsset">转存</button></div></section>
-      <section class="inspector-section"><div class="field-label-row"><h3 class="section-title">标签</h3><span v-if="item.tags.length" class="section-count">{{ item.tags.length }}</span></div><div v-if="item.tags.length" class="tag-list"><span v-for="tag in item.tags" :key="tag" class="tag-chip">#{{ tag }}<button v-if="!isReadOnly" type="button" class="tag-remove" :aria-label="`移除标签 ${tag}`" data-tooltip="移除标签" @click="emit('remove-tag', { itemId: item.id, tag })"><IconSvg name="close" :size="14" /></button></span></div><form v-if="!isReadOnly" class="add-tag-form" @submit.prevent="submitTag"><input v-model="newTag" class="field-input" aria-label="添加标签" placeholder="输入标签，回车添加" :readonly="isReadOnly" /><button type="submit" class="icon-btn tag-add-btn" :disabled="isReadOnly || !newTag.trim()" data-tooltip="添加标签" aria-label="添加标签"><IconSvg name="plus" :size="16" /></button></form>
-        <div v-if="!isReadOnly && relatedTag" class="tag-list">
-          <button class="tag-chip" @click="emit('add-tag', { itemId: item.id, tag: relatedTag })">添加 #{{ relatedTag }}</button>
-          <button class="text-button" @click="emit('reject-tag', item.id)">不相关</button>
+      <section class="inspector-section tag-section">
+        <div class="field-label-row tag-head-row">
+          <h3 class="section-title">标签</h3>
+          <template v-if="!isReadOnly">
+            <form v-if="addingTag" class="inline-tag-form" @submit.prevent="submitTag">
+              <input ref="tagInputRef" v-model="newTag" class="field-input inline-tag-input" aria-label="新标签" placeholder="输入后回车" @keydown="onTagInputKeydown" @blur="onTagInputBlur" />
+            </form>
+            <button v-else type="button" class="icon-btn tag-add-trigger" data-tooltip="新建标签" aria-label="新建标签" @click="beginAddTag"><IconSvg name="plus" :size="15" /></button>
+          </template>
         </div>
-        <div v-else-if="!isReadOnly && item.suggestedTags?.length" class="tag-list">
-          <span class="section-count">建议</span>
-          <button v-for="tag in item.suggestedTags" :key="tag" class="tag-chip" @click="emit('add-tag', { itemId: item.id, tag })">+ {{ tag }}</button>
+        <div v-if="!isReadOnly && rankedTags.length" class="tag-list" role="group" aria-label="标签列表">
+          <button v-for="opt in rankedTags" :key="opt.tag" type="button" class="tag-chip tag-toggle" :class="{ 'is-selected': opt.selected }" :aria-pressed="opt.selected" @click="toggleTag(opt.tag, opt.selected)">#{{ opt.tag }}</button>
+        </div>
+        <div v-else-if="isReadOnly && item.tags.length" class="tag-list">
+          <span v-for="tag in item.tags" :key="tag" class="tag-chip is-selected">#{{ tag }}</span>
+        </div>
+        <div v-if="!isReadOnly && relatedTag && !item.tags.includes(relatedTag)" class="tag-list">
+          <button type="button" class="text-button" @click="emit('reject-tag', item.id)">{{ relatedTag }} 不相关</button>
         </div>
       </section>
       <section v-if="item.mountName" class="inspector-section folder-field">
@@ -344,16 +380,20 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
 .field-label-row { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-sm); min-height: 20px; }
 .intent-action { opacity: 0; transition: opacity var(--ds-duration-fast) var(--ds-easing-standard); }
 .field-group:hover .intent-action, .field-group:focus-within .intent-action, .collapsible-section:hover .intent-action, .collapsible-section:focus-within .intent-action { opacity: 1; }
-@media (hover: none) { .intent-action, .tag-chip .tag-remove { opacity: 1; } }
+@media (hover: none) { .intent-action { opacity: 1; } }
 .field-input { width: 100%; min-width: 0; height: 32px; border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-background-primary); padding: 0 10px; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); line-height: 30px; color: var(--ds-foreground-primary); }
 .field-textarea { height: auto; padding: 6px 10px; resize: none; min-height: 60px; line-height: 1.55; text-wrap: pretty; }
 .field-input:focus { border-color: var(--ds-accent); outline: var(--ds-focus-width) solid var(--ds-accent); outline-offset: var(--ds-focus-offset); }
+.tag-head-row { min-height: 26px; align-items: center; }
+.tag-add-trigger { width: 24px; height: 24px; min-width: 24px; min-height: 24px; margin-left: auto; border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); }
+.tag-add-trigger:hover:not(:disabled) { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }
+.inline-tag-form { flex: 1; max-width: 180px; margin-left: auto; display: flex; }
+.inline-tag-input { width: 100%; height: 26px; padding: 0 8px; line-height: 24px; font-size: var(--ds-text-mini); border-color: var(--ds-border-strong); }
 .tag-list { display: flex; flex-wrap: wrap; gap: 6px; }
-.tag-chip { display: inline-flex; align-items: center; gap: 2px; min-height: 24px; background: var(--ds-background-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); color: var(--ds-foreground-primary); border-radius: var(--ds-radius-full); padding: 2px 4px 2px 10px; font-size: var(--ds-text-mini); }
-.tag-chip .tag-remove { width: 20px; height: 20px; display: grid; place-items: center; color: var(--ds-foreground-tertiary); border-radius: var(--ds-radius-full); opacity: 0; transition: opacity var(--ds-duration-fast); }
-.tag-chip:hover .tag-remove, .tag-chip:focus-within .tag-remove { opacity: 1; }
-.add-tag-form { display: flex; gap: 6px; align-items: center; }
-.tag-add-btn { width: 32px; height: 32px; min-width: 32px; min-height: 32px; flex-shrink: 0; border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-primary); }
+.tag-chip { display: inline-flex; align-items: center; justify-content: center; min-height: 24px; background: var(--ds-background-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); color: var(--ds-foreground-secondary); border-radius: var(--ds-radius-full); padding: 2px 10px; font-size: var(--ds-text-mini); line-height: 1.25; transition: background-color var(--ds-duration-fast), border-color var(--ds-duration-fast), color var(--ds-duration-fast); }
+.tag-toggle { cursor: pointer; }
+.tag-toggle:hover { border-color: var(--ds-border-strong); color: var(--ds-foreground-primary); }
+.tag-chip.is-selected { background: var(--ds-accent-tint); border-color: var(--ds-accent); color: var(--ds-accent-foreground); font-weight: var(--ds-weight-medium); }
 .text-button { color: var(--ds-accent-foreground); font-size: var(--ds-text-micro); padding: 2px 4px; } .lineage-section { gap: 4px; }
 .source-link { display: flex; align-items: center; justify-content: flex-start; gap: 6px; min-height: 32px; padding: 4px 8px; border-radius: var(--ds-radius-md); background: var(--ds-background-primary); color: var(--ds-foreground-primary); text-align: left; }
 .source-link > span:last-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-mini); }
