@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-04T18:31:07Z",
-  "updated_at": "2027-01-01T15:44:23Z",
+  "updated_at": "2027-01-01T15:52:28Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -47,9 +47,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "c779ca31801e997514cd5a8967b61fe63ac032df6eadb5156885fff995c1345e",
-      "size": 110526,
-      "normalized_sha256": "c779ca31801e997514cd5a8967b61fe63ac032df6eadb5156885fff995c1345e"
+      "sha256": "14ddf1a1c50ee51831926eb898494f08798aa493b25c9562a025efe4ce8e2a64",
+      "size": 110646,
+      "normalized_sha256": "14ddf1a1c50ee51831926eb898494f08798aa493b25c9562a025efe4ce8e2a64"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -434,9 +434,9 @@
     },
     "docs/specs/029-asset-journey.md": {
       "role": "index",
-      "sha256": "20c178784ca16ce89e7e50a9254fe35b596ef58837a1fa6d4b39c9bca6345a25",
-      "size": 6934,
-      "normalized_sha256": "20c178784ca16ce89e7e50a9254fe35b596ef58837a1fa6d4b39c9bca6345a25"
+      "sha256": "0325cb90448fff50e8f1a73e0869b6e01ba164c125878e784a0c99092703305b",
+      "size": 6925,
+      "normalized_sha256": "0325cb90448fff50e8f1a73e0869b6e01ba164c125878e784a0c99092703305b"
     },
     "docs/specs/029-snapshot-audit.md": {
       "role": "index",
@@ -470,9 +470,9 @@
     },
     "docs/specs/034-work-reuse.md": {
       "role": "index",
-      "sha256": "ffec04fc7954c46c1070c47388cb26f46b1342a5fa1b1b78e6ffaeb385f94d49",
-      "size": 6465,
-      "normalized_sha256": "ffec04fc7954c46c1070c47388cb26f46b1342a5fa1b1b78e6ffaeb385f94d49"
+      "sha256": "832e6e1f33da8876a07e9bda1f3814ff21c5e6ff3de50a46ef5e53e7bab857fb",
+      "size": 8632,
+      "normalized_sha256": "832e6e1f33da8876a07e9bda1f3814ff21c5e6ff3de50a46ef5e53e7bab857fb"
     },
     "docs/specs/backlog-archetype-classifier.md": {
       "role": "index",
@@ -482,9 +482,9 @@
     },
     "docs/vision-and-architecture.md": {
       "role": "index",
-      "sha256": "7a5899f8a4a14bcc98b4d886e8fa9e953534a105736b7b4994e351db9b94330b",
-      "size": 34251,
-      "normalized_sha256": "7a5899f8a4a14bcc98b4d886e8fa9e953534a105736b7b4994e351db9b94330b"
+      "sha256": "9649430005440ea970abe5479df72f2be009719b289fbfe1897f8c7bc082bbc9",
+      "size": 34653,
+      "normalized_sha256": "9649430005440ea970abe5479df72f2be009719b289fbfe1897f8c7bc082bbc9"
     },
     "frontend/.gitignore": {
       "role": "index",

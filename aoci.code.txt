@@ -30,7 +30,7 @@ selftest_trash.go[TQ5T]: F:仅在 assetry_selftest 构建标签下编译的测�
 architecture.md[SG9L]: F:规范桌面架构、库与迁移、标签检索、作品与版本取用、插件及浏览器通信 | R:code:internal/core/tags.go,code:internal/facade/discovery.go,code:internal/core/work.go,code:internal/core/work_export.go,code:internal/ui/app.go | A:- | S:标签和全文索引同步更新，主库检索先过滤范围。作品按独立标识存入库内元数据，手稿保留引用，正式版本使用校验快照。取消精选不解除去重保护。
 prd.md[SB6T]: F:定义可复用资产的判断标准与收集、浏览、检索、本地存储和悬浮挂线的产品边界 | R:code:docs/vision-and-architecture.md,code:docs/specs/025-asset-tree.md | A:- | S:普通文件与作品可收集，只有认定长期可复用的精选资产进入个人树
 progress.md[SG6T]: F:汇总项目模块状态、保存作品与跨文件修订实测、后续会话接续和桌面验收缺口 | R:code:docs/architecture.md,code:docs/specs/034-work-reuse.md | A:- | S:作品功能在分支实现，原型视觉尚未定稿。区分桌面收容入口测试与实际访达拖放。
-vision-and-architecture.md[SB6M]: F:规划成果和能力资产的复用、过程判断、版本、助手与扩展，分期安排十二项任务并关联首轮交付 | R:code:docs/progress.md,code:docs/architecture.md,code:docs/specs/029-asset-journey.md,code:docs/specs/029-snapshot-audit.md | A:- | S:保存过程、精选与定稿独立。补判断不增版，跨会话不自动合并，Magpie 仅作可替换参考；快照取用已按 displayed 副本契约落地。
+vision-and-architecture.md[SB6M]: F:规划成果和能力资产的复用、过程判断、版本、助手与扩展，分期安排十二项任务并记录顺序调整 | R:code:docs/progress.md,code:docs/architecture.md,code:docs/specs/029-asset-journey.md,code:docs/specs/029-snapshot-audit.md,code:docs/specs/034-work-reuse.md | A:- | S:保存过程、精选与定稿独立；补判断不增版，跨会话不自动合并。2027-01-01 拍板按方案 A 先打磨 UI、T06 提前至 T05 前，原始语料按 Magpie/CC Switch、MCP、授权兜底自采三级获取。
 
 ===/<repository>/docs/references/===
 competitors-repos.json[FG3M]: F:开源竞品横向调研的项目清单数据源，声明 34 个仓库的分组、类型、平台与核心能力，Stars 门槛为 500 | R:- | A:- | S:调研时点快照，仓库状态会变化，引用前须核对官网
@@ -66,13 +66,13 @@ refto-spec.md[SU5M]: F:Refto.app 静态架构解析与运行态 UI 像素测量�
 026-drawer-infinite-tree.md[SU7T]: F:约定次级抽屉不限深度目录树的后端建树契约、递归缩进与文字明度、祖先自动展开、右边界线拖拽与键盘交互及验收判据 | R:code:frontend/src/components/SidebarTreeBranch.vue,code:frontend/src/utils/drawerTree.ts,code:frontend/src/composables/useLayoutState.ts | A:- | S:目录缩进第 1/2 级 20px、第 3 级起 12px；子组件行样式必须在自身 scoped CSS 自包含；Children 严禁为 JSON null；分隔线热区禁用 inherits:false 的 --window-left-width，仅左键启动拖拽
 027-extension-bridge-and-web-media-clip.md[SE6T]: F:规定浏览器页面与链接内容识别、勾选收集、平台收藏、旧卡编辑和权限验收 | R:code:browser-extension/collect.js,code:internal/core/bridge/server.go,code:docs/architecture.md | A:- | S:普通收集保留真实文件或正文，平台视频收藏只保存封面及原网页。同一归属去重，普通摘录不能参与同帖书签归组
 028-independent-rail-and-live-preview.md[SU7T]: F:规定独立栏与扩展入口、纯内容卡片、检查器操作、多格式预览及实机验证边界 | R:code:frontend/src/components/PrimaryRail.vue,code:frontend/src/components/DocumentPreview.vue,code:internal/facade/blender.go | A:- | S:应用图标是唯一主页入口，点击固定扩展槽后移出仍保留。区分系统快速查看和应用内播放，离屏释放资源，明确不支持的格式。
-029-asset-journey.md[SU5T]: F:约定取用核查、字标与模板例卡、独立收稿原型及闪卡连线新交互验收清单 | R:code:docs/specs/029-snapshot-audit.md,code:docs/specs/034-work-reuse.md,code:docs/prototypes/asset-journey/index.html | A:- | S:字标采用稿与先后顺序未核实，模板为示意；接续导出不等于生产持久化，后续以字母A真实文件组做新UI验收样板。
+029-asset-journey.md[SU5T]: F:约定取用核查、字标与模板例卡、独立收稿原型及闪卡连线新交互验收清单 | R:code:docs/specs/029-snapshot-audit.md,code:docs/specs/034-work-reuse.md,code:docs/prototypes/asset-journey/index.html | A:- | S:字标采用稿与先后顺序未核实，模板为示意；接续导出不等于生产持久化，后续以字母A真实文件组做新UI验收样板，链接已指向034完整反馈节。
 029-snapshot-audit.md[SB6T]: F:记录快照取用基线、修复验收、真机CUA实测及非编排态树节点拖出展示版增强 | R:code:internal/facade/snapshot.go,code:frontend/src/components/AssetTreeHome.vue,code:frontend/src/components/AssetTreeCanvas.vue,code:internal/core/libfs/libfs.go | A:- | S:已通过TextEdit、Quick Look、粘贴、访达拖放与编排态空枝实测；树节点直接拖出展示版待真机手势补测SHA-256。
 030-sidebar-inbox-screenshots.md[SB7T]: F:规定侧栏层次、旧收件箱迁往 files、独立截屏管理和验收 | R:code:internal/core/hub_mounts.go,code:internal/core/screenshots.go | A:- | S:保留同名双方与非空残留，只有迁移校验成功后才能移除空旧目录。
 031-dedup-exact.md[SB7T]: F:规定精确重复扫描、入库提醒、保留项选择、血缘和备注合并 | R:code:internal/core/dedup.go,code:frontend/src/components/DedupView.vue | A:- | S:排除收藏和截屏，副本进系统废纸篓，核心流程无需配置模型。
 032-dedup-visual.md[SB7T]: F:规定视觉近似组、忽略和关联、建模文件弱提示及验收 | R:code:internal/core/dedup_visual.go,code:internal/facade/dedup.go | A:- | S:视觉候选不能参与一键清理。忽略对以库内 meta 持久化。
 033-tags-and-search.md[SB7T]: F:定义扁平个人标签、属性检索、历史候选、命名搜索与三步验收 | R:code:internal/core/tags.go,code:internal/facade/discovery.go,code:frontend/src/App.vue | A:- | S:无组名继承，属性和建议不写入正式标签。只有用户确认才增加计数，拒绝后排除同项。
-034-work-reuse.md[SB7T]: F:规定手动收稿、采用稿精选、局部判断、跨文件版本、接续导出验收及体验反馈参考 | R:code:docs/architecture.md,code:docs/prototypes/asset-journey/index.html,code:frontend/src/components/WorkDialog.vue,code:internal/ui/ingest.go | A:- | S:无需采用稿即可保存过程，补充判断不增版；手稿变更须确认，预览不改展示版。当前拖入事件仅收外部文件，内部主库资产暂无法拖入模态弹窗，后续拟改闪卡与连线图交互。
+034-work-reuse.md[SB7T]: F:规定手动收稿、采用稿精选、跨文件版本、接续导出验收及完整反馈与路线参考 | R:code:docs/architecture.md,code:docs/prototypes/asset-journey/index.html,code:frontend/src/components/WorkDialog.vue,code:internal/ui/ingest.go | A:- | S:无需采用稿即可保存过程；内部主库资产暂无法拖入模态弹窗。已拍板先改闪卡/连线UI、T06提前至T05前，原始语料按Magpie/CC Switch共用、MCP推入、授权兜底自采三级策略获取。
 backlog-archetype-classifier.md[SA4T]: F:三大资产原型顺序启发分类草案(待真实库验证) | R:code:docs/vision-and-architecture.md | A:- | S:非实施规格；用户手改锁定优先，图不自动蒸馏
 
 ===/<repository>/internal/core/bridge/===
