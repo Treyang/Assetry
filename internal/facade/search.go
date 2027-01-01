@@ -16,7 +16,7 @@ import (
 const hybridVectorTopK = 200
 
 func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse, error) {
-	if !strings.EqualFold(strings.TrimSpace(req.Scope), "collections") && (strings.TrimSpace(req.Query) != "" || req.RelatedTag != "" || len(req.Tags) > 0) {
+	if !strings.EqualFold(strings.TrimSpace(req.Scope), "collections") && (strings.TrimSpace(req.Query) != "" || req.RelatedTag != "" || len(req.Tags) > 0 || len(req.TagsAny) > 0 || len(req.TagsNot) > 0) {
 		if ctx == nil {
 			ctx = context.Background()
 		}
@@ -69,7 +69,7 @@ func getOrPutSearchCache[K comparable](s *Service, st *core.LibraryStore, rev in
 	return entry, nil
 }
 func (s *Service) getOrComputeSearchEntry(st *core.LibraryStore, rev int64, req SearchRequest) (*searchCacheEntry, error) {
-	if len(req.Exts) == 0 && len(req.Tags) == 0 && len(req.Colors) == 0 {
+	if len(req.Exts) == 0 && len(req.Tags) == 0 && len(req.TagsAny) == 0 && len(req.TagsNot) == 0 && len(req.Colors) == 0 {
 		return getOrPutSearchCache(s, st, rev, req, &s.searchFastCache, &s.searchFastKeys, searchFastKey{req.Scope, req.MountUID, req.RelPath, req.Platform, req.Query, req.KindGroup, req.SortBy, max(0, req.CreatedAfter), max(0, req.CreatedBefore), req.ScopePinned, req.AssetsOnly})
 	}
 	return getOrPutSearchCache(s, st, rev, req, &s.searchCache, &s.searchCacheKeys, searchReqCacheKey(req))
@@ -100,7 +100,7 @@ func (s *Service) searchHybrid(ctx context.Context, req SearchRequest, queryVec 
 			return SearchResponse{}, err
 		}
 		q.Text = ""
-		allowed := filterByTags(filterByExts(filterBaseItems(st, q, req, st.FilterItemsView(q)), q.Exts), q.Tags)
+		allowed := filterByTagRules(filterByExts(filterBaseItems(st, q, req, st.FilterItemsView(q)), q.Exts), q.Tags, req.TagsAny, req.TagsNot)
 		byID := make(map[int64]model.AssetItem, len(allowed))
 		for i := range allowed {
 			if dbID := hybridDBID(allowed[i]); dbID > 0 {
@@ -175,13 +175,42 @@ func filterByExts(items []model.AssetItem, exts []string) []model.AssetItem {
 	}
 	return filterItems(items, func(it *model.AssetItem) bool { return set[model.NormalizeExt(it.Ext)] })
 }
-func filterByTags(items []model.AssetItem, tags []string) []model.AssetItem {
-	if len(tags) == 0 {
+func nonEmptyTrimmed(in []string) []string {
+	var out []string
+	for _, s := range in {
+		if t := strings.TrimSpace(s); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+func filterByTagRules(items []model.AssetItem, tagsAll, tagsAny, tagsNot []string) []model.AssetItem {
+	allClean := nonEmptyTrimmed(tagsAll)
+	anyClean := nonEmptyTrimmed(tagsAny)
+	notClean := nonEmptyTrimmed(tagsNot)
+	if len(allClean) == 0 && len(anyClean) == 0 && len(notClean) == 0 {
 		return items
 	}
 	return filterItems(items, func(it *model.AssetItem) bool {
-		for _, rt := range tags {
-			if rt != "" && !slices.Contains(it.Tags, rt) {
+		for _, rt := range allClean {
+			if !slices.Contains(it.Tags, rt) {
+				return false
+			}
+		}
+		if len(anyClean) > 0 {
+			hasAny := false
+			for _, rt := range anyClean {
+				if slices.Contains(it.Tags, rt) {
+					hasAny = true
+					break
+				}
+			}
+			if !hasAny {
+				return false
+			}
+		}
+		for _, rt := range notClean {
+			if slices.Contains(it.Tags, rt) {
 				return false
 			}
 		}
@@ -240,13 +269,27 @@ func (s *Service) computeSearchEntry(st *core.LibraryStore, req SearchRequest) (
 	extItems := filterByExts(baseItems, query.Exts)
 	topTags := core.TagCounts(extItems)
 	topTags = topTags[:min(len(topTags), topTagLimit)]
-	return &searchCacheEntry{Groups: model.GroupItems(filterByTags(extItems, query.Tags)), AvailableExts: extDTOs, TopTags: toTagCountDTOs(topTags)}, nil
+	return &searchCacheEntry{Groups: model.GroupItems(filterByTagRules(extItems, query.Tags, req.TagsAny, req.TagsNot)), AvailableExts: extDTOs, TopTags: toTagCountDTOs(topTags)}, nil
 }
 func toTagCountDTOs(tags []model.TagCount) []TagCountDTO {
 	return mapSlice(tags, func(t model.TagCount) TagCountDTO { return TagCountDTO{Tag: t.Tag, Count: t.Count} })
 }
+func sortedUniqueKey(in []string) string {
+	if len(in) == 0 {
+		return ""
+	}
+	cp := make([]string, 0, len(in))
+	for _, s := range in {
+		if t := strings.TrimSpace(s); t != "" {
+			cp = append(cp, t)
+		}
+	}
+	slices.Sort(cp)
+	cp = slices.Compact(cp)
+	return strings.Join(cp, ",")
+}
 func searchReqCacheKey(req SearchRequest) string {
-	return strings.Join([]string{req.Scope, req.MountUID, req.RelPath, req.Platform, req.Query, req.KindGroup, req.SortBy, strconv.FormatInt(max(0, req.CreatedAfter), 10), strconv.FormatInt(max(0, req.CreatedBefore), 10), pick(req.ScopePinned, "1", ""), pick(req.AssetsOnly, "1", ""), strings.Join(req.Exts, ","), strings.Join(req.Tags, ","), strings.Join(req.Colors, ",")}, "\x00")
+	return strings.Join([]string{req.Scope, req.MountUID, req.RelPath, req.Platform, req.Query, req.KindGroup, req.SortBy, strconv.FormatInt(max(0, req.CreatedAfter), 10), strconv.FormatInt(max(0, req.CreatedBefore), 10), pick(req.ScopePinned, "1", ""), pick(req.AssetsOnly, "1", ""), strings.Join(req.Exts, ","), sortedUniqueKey(req.Tags), sortedUniqueKey(req.TagsAny), sortedUniqueKey(req.TagsNot), strings.Join(req.Colors, ",")}, "\x00")
 }
 func buildItemQuery(req SearchRequest) (model.ItemQuery, error) {
 	query, scope := strings.TrimSpace(req.Query), cmp.Or(strings.ToLower(strings.TrimSpace(req.Scope)), "all")

@@ -164,3 +164,52 @@ func TestPreferencesLegacyFileKeepsDefaults(t *testing.T) {
 		t.Fatalf("旧文件缺 Pond 字段应安全回落默认, got %+v", prefs.Appearance)
 	}
 }
+
+func TestSmartViewTagRulesRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "preferences.json")
+	ctrl := &AppController{prefs: DefaultPreferences(), prefsInitialized: true}
+	ctrl.setPreferencesPath(path)
+
+	saved, err := ctrl.saveSmartViewsNow([]facade.SmartViewPresetDTO{
+		{
+			ID:      "rule-ai-portrait",
+			Name:    "AI 大头照",
+			Scope:   "all",
+			Tags:    []string{"大头照", " 大头照 "},
+			TagsAny: []string{"DeepSeek", "千问", "DeepSeek", "  "},
+			TagsNot: []string{"废稿", "废稿"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("保存智能规则组失败: %v", err)
+	}
+	if len(saved) != 1 || len(saved[0].Tags) != 1 || len(saved[0].TagsAny) != 2 || len(saved[0].TagsNot) != 1 {
+		t.Fatalf("归一化去重异常: %+v", saved)
+	}
+	reloaded, err := LoadPreferences(path)
+	if err != nil {
+		t.Fatalf("重读偏好失败: %v", err)
+	}
+	if len(reloaded.SmartViews) != 1 {
+		t.Fatalf("重读智能视图数量不符: %+v", reloaded.SmartViews)
+	}
+	sv := reloaded.SmartViews[0]
+	if len(sv.TagsAny) != 2 || sv.TagsAny[0] != "DeepSeek" || sv.TagsAny[1] != "千问" || len(sv.TagsNot) != 1 || sv.TagsNot[0] != "废稿" {
+		t.Fatalf("TagsAny/TagsNot 往返持久化异常: %+v", sv)
+	}
+
+	// 旧 JSON 缺 tags_any / tags_not 时应兼容读为空切片。
+	legacyPath := filepath.Join(dir, "legacy.json")
+	legacy := []byte(`{"version":1,"smart_views":[{"id":"old-1","name":"竖版参考","query":"9:16","scope":"all","tags":["UI"]}]}`)
+	if err := os.WriteFile(legacyPath, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyPrefs, err := LoadPreferences(legacyPath)
+	if err != nil {
+		t.Fatalf("读取旧 smart_views 失败: %v", err)
+	}
+	if len(legacyPrefs.SmartViews) != 1 || len(legacyPrefs.SmartViews[0].Tags) != 1 || len(legacyPrefs.SmartViews[0].TagsAny) != 0 || len(legacyPrefs.SmartViews[0].TagsNot) != 0 {
+		t.Fatalf("旧 smart_views 兼容读取异常: %+v", legacyPrefs.SmartViews)
+	}
+}

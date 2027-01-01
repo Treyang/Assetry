@@ -73,3 +73,109 @@ func TestDiscoveryLabelIsolation(t *testing.T) {
 	}
 	check("#UI", "", a.ID)
 }
+
+func TestFilterByTagRulesAndCacheKey(t *testing.T) {
+	items := []model.AssetItem{
+		{ID: "A", Tags: []string{"大头照", "DeepSeek"}},
+		{ID: "B", Tags: []string{"DeepSeek"}},
+		{ID: "C", Tags: []string{"大头照", "千问", "废稿"}},
+	}
+	got := filterByTagRules(items, []string{"大头照"}, []string{"DeepSeek", "千问", "Claude", "OpenAI"}, []string{"废稿"})
+	if len(got) != 1 || got[0].ID != "A" {
+		t.Fatalf("AI 大头照规则应仅命中 A，实际: %+v", got)
+	}
+	// 空槽与仅含空白字符串不限制结果。
+	all := filterByTagRules(items, []string{"  "}, []string{""}, []string{" "})
+	if len(all) != 3 {
+		t.Fatalf("空/空白槽应放行全部条目，实际: %d", len(all))
+	}
+	// 仅 ANY / 仅 NOT 也须生效。
+	anyOnly := filterByTagRules(items, nil, []string{"千问"}, nil)
+	if len(anyOnly) != 1 || anyOnly[0].ID != "C" {
+		t.Fatalf("仅 ANY=[千问] 应命中 C，实际: %+v", anyOnly)
+	}
+	notOnly := filterByTagRules(items, nil, nil, []string{"废稿"})
+	if len(notOnly) != 2 {
+		t.Fatalf("仅 NOT=[废稿] 应命中 2 项，实际: %d", len(notOnly))
+	}
+	// 缓存键应顺序无关且隔离不同 TagsAny / TagsNot 组合。
+	k1 := searchReqCacheKey(SearchRequest{Tags: []string{"大头照"}, TagsAny: []string{"千问", "DeepSeek", "千问"}, TagsNot: []string{"废稿"}})
+	k2 := searchReqCacheKey(SearchRequest{Tags: []string{"大头照"}, TagsAny: []string{"DeepSeek", "千问"}, TagsNot: []string{"废稿"}})
+	k3 := searchReqCacheKey(SearchRequest{Tags: []string{"大头照"}, TagsAny: []string{"DeepSeek"}, TagsNot: []string{"废稿"}})
+	k4 := searchReqCacheKey(SearchRequest{Tags: []string{"大头照"}, TagsAny: []string{"DeepSeek", "千问"}, TagsNot: []string{"草稿"}})
+	if k1 != k2 {
+		t.Fatalf("缓存键应对 TagsAny 去重排序无关: %q != %q", k1, k2)
+	}
+	if k1 == k3 || k1 == k4 {
+		t.Fatalf("不同 TagsAny / TagsNot 组合缓存键必须不同: k1=%q k3=%q k4=%q", k1, k3, k4)
+	}
+}
+
+func TestSearchTagRulesViaDiscover(t *testing.T) {
+	f := newFixture(t)
+	a := f.itemByRel(f.shelfUID, "cover.png")
+	b := f.itemByRel(f.shelfUID, "prompt-shot.png")
+	c := f.itemByRel(f.shelfUID, "note.md")
+	f.store.AddTag(a.ID, "大头照")
+	f.store.AddTag(a.ID, "DeepSeek")
+	f.store.AddTag(b.ID, "DeepSeek")
+	f.store.AddTag(c.ID, "大头照")
+	f.store.AddTag(c.ID, "千问")
+	f.store.AddTag(c.ID, "废稿")
+	if _, err := f.store.EditTag("aliases", "DeepSeek", "DS"); err != nil {
+		t.Fatal(err)
+	}
+
+	assertMatch := func(name string, req SearchRequest, want ...string) {
+		t.Helper()
+		resp, err := f.svc.Search(context.Background(), req)
+		if err != nil {
+			t.Fatalf("%s 检索失败: %v", name, err)
+		}
+		got := groupCoverIDs(resp.Groups)
+		if len(got) != len(want) {
+			t.Fatalf("%s 数量不符: got=%v want=%v", name, got, want)
+		}
+		for _, id := range want {
+			if !tagHas(got, id) {
+				t.Fatalf("%s 缺少期望条目 %s: got=%v", name, id, got)
+			}
+		}
+	}
+
+	assertMatch("AI 大头照三槽组合", SearchRequest{
+		Scope:   "all",
+		Tags:    []string{"大头照"},
+		TagsAny: []string{"DeepSeek", "千问", "Claude", "OpenAI"},
+		TagsNot: []string{"废稿"},
+	}, a.ID)
+
+	assertMatch("别名进入 ANY 槽", SearchRequest{
+		Scope:   "all",
+		Tags:    []string{"大头照"},
+		TagsAny: []string{"DS"},
+		TagsNot: []string{"废稿"},
+	}, a.ID)
+
+	assertMatch("仅 ANY 槽（无 Query / Tags）", SearchRequest{
+		Scope:   "all",
+		TagsAny: []string{"千问"},
+	}, c.ID)
+
+	assertMatch("仅 NOT 槽（排除废稿）", SearchRequest{
+		Scope:   "all",
+		TagsNot: []string{"废稿"},
+	}, func() []string {
+		resp, err := f.svc.Search(context.Background(), SearchRequest{Scope: "all"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, id := range groupCoverIDs(resp.Groups) {
+			if id != c.ID {
+				out = append(out, id)
+			}
+		}
+		return out
+	}()...)
+}

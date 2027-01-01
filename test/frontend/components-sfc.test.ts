@@ -598,3 +598,59 @@ test('DedupView：主内容页真 SSR 渲染页签与空态', async () => {
     assert.match(html, /无精确重复/)
   })
 })
+
+test('SidebarNav 与 TagAndRuleDialogs：标签折叠与智能规则组双页/三槽编辑 SSR 渲染', async () => {
+  await renderWithMinimalDom(async () => {
+    const SidebarNav = await loadSSRComponent('components/SidebarNav.vue')
+    const navHtml = await renderToString(vue.createSSRApp(SidebarNav, {
+      activeSection: 'library',
+      counts: { assets: 1, all: 3, collections: 0, untagged: 0 },
+      mounts: [],
+      tags: [{ tag: '大头照', count: 2 }, { tag: 'DeepSeek', count: 3 }],
+      activeScope: 'all',
+      activeMountUid: '',
+      activeSubPath: '',
+      activePlatform: '',
+      activeTags: [],
+      treeByMount: {},
+      loadingTreeMounts: {},
+      connected: true,
+      libraryReadOnly: false,
+      saved: [{ id: 'r-1', name: 'AI 大头照', query: '', scope: 'all', tags: ['大头照'], tagsAny: ['DeepSeek'], tagsNot: ['废稿'] }],
+    }))
+    assert.match(navHtml, /class="section-toggle"[^>]*aria-expanded="true"/)
+    assert.match(navHtml, /data-tooltip="新建标签或规则组"/)
+    assert.match(navHtml, /规则组 \/ 搜索/)
+    assert.match(navHtml, /aria-label="编辑规则组 AI 大头照"/)
+    assert.match(navHtml, /含 #大头照 · 任一 #DeepSeek · 排除 #废稿/)
+
+    const TagAndRuleDialogs = await loadSSRComponent('components/TagAndRuleDialogs.vue')
+    const createHtml = await renderToString(vue.createSSRApp(TagAndRuleDialogs, {
+      tagMode: 'create',
+      tagInitial: '',
+      tags: [{ tag: '大头照', count: 2 }],
+      ruleMode: '',
+      ruleInitial: null,
+      libraryReadOnly: false,
+    }))
+    assert.match(createHtml, /role="tablist"/)
+    assert.match(createHtml, />新建标签</)
+    assert.match(createHtml, />新建规则组</)
+
+    const editHtml = await renderToString(vue.createSSRApp(TagAndRuleDialogs, {
+      tagMode: '',
+      tagInitial: '',
+      smartViewEdit: { id: 'r-1', name: 'AI 大头照', query: '', scope: 'all', tags: ['大头照'], tagsAny: ['DeepSeek'], tagsNot: ['废稿'] },
+      tags: [{ tag: '大头照', count: 2 }, { tag: 'DeepSeek', count: 3 }, { tag: '废稿', count: 1 }],
+      ruleMode: '',
+      ruleInitial: null,
+      libraryReadOnly: false,
+    }))
+    assert.match(editHtml, />编辑规则组</)
+    assert.match(editHtml, /必须包含（ALL）/)
+    assert.match(editHtml, /包含任一（ANY）/)
+    assert.match(editHtml, /排除（NOT）/)
+    assert.match(editHtml, /class="[^"]*\bis-selected\b[^"]*\brule-tag-pill\b[^"]*"|class="[^"]*\brule-tag-pill\b[^"]*\bis-selected\b[^"]*"/)
+    assert.match(editHtml, /class="[^"]*\bis-not\b[^"]*"/)
+  })
+})

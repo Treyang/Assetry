@@ -26,6 +26,7 @@ const emit = defineEmits<{
   'edit-tag': [mode: 'aliases' | 'merge' | 'archive' | 'restore' | 'undo', tag: string]
   'explore': [tag: string]
   'open-search': [view: SmartView]
+  'edit-search': [view: SmartView]
   'remove-search': [id: string]
   'select-scope': [scope: ScopeType]; 'select-platform': [platform: string]; 'select-mount': [mountUid: string, subPath?: string]
   'expand-mount': [mountUid: string]; 'open-add-mount': []; 'toggle-mount-capability': [mountUid: string, next: MountCapability]
@@ -43,9 +44,16 @@ const expanded = reactive<Record<string, boolean>>({}), expandedPaths = reactive
 const menuUid = ref(''), menuTag = ref(''), menuRuleId = ref(''), menuPos = ref<Record<string, string>>({}), menuRef = ref<HTMLElement | null>(null)
 const bodyRef = ref<HTMLElement | null>(null), fadeActive = ref(false), fadeStart = ref('0px'), fadeEnd = ref('0px')
 const unorgStripRef = ref<HTMLElement | null>(null), unorgStripWidth = ref(236)
-const archiveOpen = ref(false)
+const archiveOpen = ref(false), tagsOpen = ref(true)
 const visibleTags = computed(() => props.tags.filter(t => !props.catalog?.archived[t.tag]))
 const archivedTags = computed(() => props.tags.filter(t => props.catalog?.archived[t.tag]))
+const ruleSummary = (v: SmartView) => {
+  const parts: string[] = []
+  if (v.tags?.length) parts.push(`含 ${v.tags.map(t => '#' + t).join(' ')}`)
+  if (v.tagsAny?.length) parts.push(`任一 ${v.tagsAny.map(t => '#' + t).join('/')}`)
+  if (v.tagsNot?.length) parts.push(`排除 ${v.tagsNot.map(t => '#' + t).join(' ')}`)
+  return parts.join(' · ')
+}
 const visibleMounts = computed(() => props.mounts.filter((m) => m.kind !== 'system_collections' && !m.hidden))
 const screenshotRanges: { value: ScreenshotRange; label: string; icon: 'camera' | 'calendar' }[] = [
   { value: 'all', label: '全部截屏', icon: 'camera' },
@@ -359,20 +367,24 @@ onBeforeUnmount(() => {
           </div>
         </section>
         <section v-if="saved?.length" class="nav-section" aria-label="已保存的搜索">
-          <div class="section-head"><span class="section-label">已保存的搜索</span></div>
+          <div class="section-head"><span class="section-label">规则组 / 搜索</span></div>
           <div class="section-body">
             <div v-for="view in saved" :key="view.id" class="nav-row tag-row">
-              <button class="row-main" type="button" @click="emit('open-search', view)"><IconSvg name="bookmark" :size="16" /><span class="row-label">{{ view.name }}</span></button>
-              <button class="row-action" type="button" :aria-label="`移除搜索 ${view.name}`" data-tooltip="移除搜索" @click="emit('remove-search', view.id)"><IconSvg name="close" :size="14" /></button>
+              <button class="row-main" type="button" :title="ruleSummary(view) || undefined" @click="emit('open-search', view)"><IconSvg name="bookmark" :size="16" /><span class="row-label">{{ view.name }}</span></button>
+              <button v-if="!libraryReadOnly && (view.tags?.length || view.tagsAny?.length || view.tagsNot?.length)" type="button" class="row-action" :aria-label="`编辑规则组 ${view.name}`" data-tooltip="编辑规则" @click.stop="emit('edit-search', view)"><IconSvg name="sliders" :size="13" disable-motion /></button>
+              <button class="row-action" type="button" :aria-label="`移除搜索 ${view.name}`" data-tooltip="移除" @click="emit('remove-search', view.id)"><IconSvg name="close" :size="14" /></button>
             </div>
           </div>
         </section>
         <section class="nav-section" aria-label="标签">
           <div class="section-head">
-            <span class="section-label">标签</span>
-            <button v-if="!libraryReadOnly" type="button" class="section-add-btn" aria-label="新建标签" data-tooltip="新建标签" @click="emit('open-create-tag')"><IconSvg name="plus" :size="14" /></button>
+            <button type="button" class="section-toggle" :aria-expanded="tagsOpen" @click="tagsOpen = !tagsOpen">
+              <span class="section-label">标签</span>
+              <IconSvg :name="tagsOpen ? 'chevron-down' : 'chevron-right'" :size="12" class="section-chevron" disable-motion />
+            </button>
+            <button v-if="!libraryReadOnly" type="button" class="section-add-btn" aria-label="新建标签" data-tooltip="新建标签或规则组" @click="emit('open-create-tag')"><IconSvg name="plus" :size="14" /></button>
           </div>
-          <div class="section-body">
+          <div v-if="tagsOpen" class="section-body">
             <template v-for="item in visibleTags" :key="item.tag">
             <div class="nav-row tag-row" :class="{ 'is-active': !relatedTag && activeTags.includes(item.tag) }">
               <button type="button" class="row-main" @click="emit('toggle-global-tag', item.tag)">
@@ -498,6 +510,9 @@ onBeforeUnmount(() => {
 .row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-body); line-height: var(--ds-leading-small); }
 .row-count { flex: none; min-width: 20px; margin-left: auto; padding-left: var(--ds-space-xs); text-align: right; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-regular); font-variant-numeric: tabular-nums; color: var(--ds-foreground-tertiary); }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-xs); height: var(--ds-size-xs); padding: 0 0 0 var(--ds-space-sm); }
+.section-toggle { display: inline-flex; align-items: center; gap: 2px; min-width: 0; padding: 2px 4px 2px 0; border-radius: var(--ds-radius-md); color: var(--ds-foreground-tertiary); transition: color var(--ds-duration-fast); }
+.section-toggle:hover { color: var(--ds-foreground-primary); }
+.section-chevron { flex: none; opacity: .75; }
 .section-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-tertiary); }
 .cleanup-head-row { gap: var(--ds-space-xs); }
 .cleanup-head-row .row-main:disabled { color: var(--ds-foreground-tertiary); cursor: default; }

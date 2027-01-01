@@ -60,7 +60,7 @@ const addMountOpen = ref(false), createNoteOpen = ref(false), noteJournalInitial
 const screenshotRange = ref<ScreenshotRange>('all'), screenshotCleanupOpen = ref(false)
 // 去重中心：侧栏「未整理」下方唯一入口，点击切入主内容页 DedupView；0 组时置灰不可点。
 const dedupActive = ref(false), duplicateGroups = ref(0), dedupRefreshKey = ref(0)
-const tagDlgMode = ref<'' | TagMode>(''), tagDlgInitial = ref('')
+const tagDlgMode = ref<'' | TagMode>(''), tagDlgInitial = ref(''), smartViewEdit = ref<SmartView | null>(null)
 const ruleDlgMode = ref<'' | 'create' | 'edit'>(''), ruleDlgInitial = ref<ScreenshotCleanupRuleDTO | null>(null)
 const activeCleanupRuleId = ref(''), selectedCleanupRuleId = ref('')
 const renameMountTarget = ref<MountDTO | null>(null), propsMountTarget = ref<MountDTO | null>(null), dissolveMountTarget = ref<MountDTO | null>(null)
@@ -73,7 +73,7 @@ const handleError = (e: unknown, fallback = '操作失败') => showToast(e insta
 const activeScrollView = () => viewMode.value === 'gallery' ? galleryRef.value : viewMode.value === 'collections' ? feedRef.value : null
 const captureAnchor = () => { const a = activeScrollView()?.getTopAnchor() ?? null; return a ? { anchorUid: a.id, offsetInViewport: -a.deltaY } : null }
 const restoreAnchor = (a: { anchorUid: string; offsetInViewport: number } | null) => { if (a) activeScrollView()?.restoreAnchor({ id: a.anchorUid, deltaY: -a.offsetInViewport }) }
-const { relatedTag, buildSearchReq, activeScope, activeMountUid, activeSubPath, activePlatform, assetsOnly, query, semanticEnabled, kindGroup, selectedExts, selectedTags, selectedColors, sortBy, scopePinned, createdAfter, createdBefore, loading, groups, groupById, groupIndexById, revision, nextOffset, loadingMore, isCrossLibrarySearch, hasActiveFilters, invalidateSearch, hasPendingThumbsNear, refreshWindow, requestSearch, scheduleSearch, submitHybridSearch, searchNow, refreshSearch, loadMore, toggleColor, toggleTag, clearFilters, disposeSearchTimers } = useSearchState({
+const { relatedTag, buildSearchReq, activeScope, activeMountUid, activeSubPath, activePlatform, assetsOnly, query, semanticEnabled, kindGroup, selectedExts, selectedTags, selectedTagsAny, selectedTagsNot, selectedColors, sortBy, scopePinned, createdAfter, createdBefore, loading, groups, groupById, groupIndexById, revision, nextOffset, loadingMore, isCrossLibrarySearch, hasActiveFilters, invalidateSearch, hasPendingThumbsNear, refreshWindow, requestSearch, scheduleSearch, submitHybridSearch, searchNow, refreshSearch, loadMore, toggleColor, toggleTag, clearFilters, disposeSearchTimers } = useSearchState({
   search: (req) => assetryClient.search(req), isScrolling: () => refreshScheduler.isScrolling(), captureAnchor, restoreAnchor,
   resetActiveScroll: () => activeScrollView()?.resetScroll(), onSelectionSync: () => syncSelection(), onError: (e, fb) => handleError(e, fb),
 })
@@ -91,7 +91,7 @@ function applyNavSnapshot(entry: NavHistoryEntry) {
   restoringHistory = true
   try {
     relatedTag.value = ''
-    selectedTags.value = []
+    selectedTags.value = []; selectedTagsAny.value = []; selectedTagsNot.value = []
     activeRail.value = entry.rail === 'collections' || entry.rail === 'extensions' || entry.rail === 'screenshots' ? entry.rail : 'library'
     createdAfter.value = 0; screenshotRange.value = 'all'
     homeMode.value = Boolean(entry.homeMode); settingsOpen.value = entry.settingsOpen; settingsSection.value = entry.settingsSection
@@ -310,9 +310,24 @@ async function changeTag(mode: Exclude<TagMode, 'save'> | 'archive' | 'restore' 
   const messages = { create: '已新建标签', rename: '已重命名', merge: '已合并标签', aliases: '已保存别名', archive: '已归档', restore: '已恢复', delete: '已删除标签', undo: '已撤回删除', reject: '不再推荐这项素材' }
   const result = await runAction(() => mode === 'create' ? assetryClient.createTag(value) : assetryClient.editTag(mode, tag, value), () => messages[mode], '更新标签失败', false)
   if (!result) return false
-  if (selectedTags.value.includes(tag) && ['rename', 'merge', 'delete', 'archive'].includes(mode)) {
-    relatedTag.value = ''
-    selectedTags.value = [...new Set(selectedTags.value.map(t => t === tag ? value : t).filter(Boolean))]
+  if (['rename', 'merge', 'delete', 'archive'].includes(mode)) {
+    const syncActive = (list: string[]) => list.includes(tag) ? [...new Set(list.map(t => t === tag ? value : t).filter(Boolean))] : list
+    if (selectedTags.value.includes(tag)) relatedTag.value = ''
+    selectedTags.value = syncActive(selectedTags.value)
+    selectedTagsAny.value = syncActive(selectedTagsAny.value)
+    selectedTagsNot.value = syncActive(selectedTagsNot.value)
+  }
+  if (['rename', 'merge', 'delete'].includes(mode) && preferences.value.smartViews?.length) {
+    const rewrite = (list?: string[]) => list?.length ? [...new Set(list.map(t => t === tag ? (mode === 'delete' ? '' : value) : t).filter(Boolean))] : list
+    const nextViews = preferences.value.smartViews.map(v => ({
+      ...v,
+      tags: rewrite(v.tags),
+      tagsAny: rewrite(v.tagsAny),
+      tagsNot: rewrite(v.tagsNot),
+    }))
+    if (JSON.stringify(nextViews) !== JSON.stringify(preferences.value.smartViews)) {
+      await saveSearches(nextViews)
+    }
   }
   await refreshAll()
   return true
@@ -322,6 +337,13 @@ async function saveSearches(views: SmartView[]) {
   if (saved === undefined) return false
   preferences.value = { ...preferences.value, smartViews: saved ?? [] }
   return true
+}
+async function saveSmartViewRule(payload: { id?: string; name: string; tags: string[]; tagsAny: string[]; tagsNot: string[] }) {
+  const cur = preferences.value.smartViews ?? []
+  const next: SmartView[] = payload.id
+    ? cur.map(v => v.id === payload.id ? { ...v, name: payload.name, tags: payload.tags, tagsAny: payload.tagsAny, tagsNot: payload.tagsNot } : v)
+    : [...cur, { id: String(Date.now()), name: payload.name, query: '', scope: 'all', scopePinned: false, tags: payload.tags, tagsAny: payload.tagsAny, tagsNot: payload.tagsNot, createdAt: new Date().toISOString() }]
+  if (await saveSearches(next)) { tagDlgMode.value = ''; smartViewEdit.value = null }
 }
 async function submitTagDialog({ mode, oldName, name }: { mode: TagMode; oldName: string; name: string }) {
   if (mode === 'save') {
@@ -334,8 +356,11 @@ function openSearch(view: SmartView) {
   if (view.scope === 'mount' && !bootstrap.value.mounts.some(m => m.uid === view.mountUid)) { showToast('这个搜索的文件夹已移除'); return }
   query.value = view.query
   const aliases = bootstrap.value.catalog?.aliases ?? {}
-  selectedTags.value = [...new Set((view.tags ?? []).map(tag => Object.keys(aliases).find(key =>
+  const resolveAlias = (list?: string[]) => [...new Set((list ?? []).map(tag => Object.keys(aliases).find(key =>
     aliases[key]?.some(a => a.toLowerCase() === tag.toLowerCase())) ?? tag))]
+  selectedTags.value = resolveAlias(view.tags)
+  selectedTagsAny.value = resolveAlias(view.tagsAny)
+  selectedTagsNot.value = resolveAlias(view.tagsNot)
   selectedExts.value = [...(view.exts ?? [])]
   selectedColors.value = [...(view.colors ?? [])]
   semanticEnabled.value = !view.keywordOnly
@@ -450,7 +475,7 @@ async function setMountView(viewKey: string) {
 }
 function applyRoute(next: { scope: ScopeType; mountUid?: string; subPath?: string; platform?: string; pinned: boolean; home?: boolean; saved?: boolean; assetsOnly?: boolean }) {
   relatedTag.value = ''
-  if (!next.saved) selectedTags.value = []
+  if (!next.saved) { selectedTags.value = []; selectedTagsAny.value = []; selectedTagsNot.value = [] }
   dedupActive.value = false; homeMode.value = Boolean(next.home); settingsOpen.value = false; activePluginPage.value = null
   activeScope.value = next.scope; activeMountUid.value = next.mountUid ?? ''; activeSubPath.value = next.subPath ?? ''; activePlatform.value = next.platform ?? ''
   scopePinned.value = next.pinned; assetsOnly.value = !!next.assetsOnly
@@ -693,7 +718,7 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
         <InspectorPanel :work-revision="workRevision" @work="workIds = [$event]" :related-tag="relatedTag" @reject-tag="changeTag('reject', relatedTag, $event)" :displayed="treeActive" :refresh-key="treeRefreshKey" v-if="showInspector && activeDetail" :item="activeDetail" :tags="activeDetail.tags" :all-tags="bootstrap.tags" :tag-catalog="bootstrap.catalog" :is-read-only="activeDetailReadOnly" :loading="loadingDetail" :mounts="bootstrap.mounts" :library-read-only="bootstrap.isReadOnly" :plugin-sections="inspectorPluginSections" :suppressed="pluginSlotSuppressed" :plugin-resize-heights="inspectorResizeHeights" class="pane-right" @close="inspectorEnabled = false" @update-meta="updateMeta" @toggle-tier="setTier([$event.itemId], $event.tier)" @add-tag="addTag([$event.itemId], $event.tag)" @remove-tag="removeTag" @open-item="openItem" @move="moveToMount([activeDetail.id], $event)" @edit="editFile" @copy-ref="copyRef" @delete-item="deleteItems([$event])" @jump-to-item="jumpToItem" @item-updated="itemUpdated" @toast="showToast($event)" @save-to-asset="saveToAsset" @plugin-section-open="inspectorPluginSectionOpen = $event" />
       </template>
       <template v-else>
-      <aside v-if="sidebarOpen" class="pane-left"><SidebarNav :saved="preferences.smartViews" :catalog="bootstrap.catalog" :related-tag="relatedTag" :can-explore="!query.trim() && !dedupActive && !homeMode && !activePluginPage" @edit-tag="editSidebarTag" @explore="exploreTag" @open-search="openSearch" @remove-search="saveSearches((preferences.smartViews ?? []).filter(v => v.id !== $event))" :active-section="activeRail" :duplicate-groups="duplicateGroups" :dedup-active="dedupActive" :cleanup-rules="cleanupRules" :active-cleanup-rule-id="activeCleanupRuleId" :selected-cleanup-rule-id="selectedCleanupRuleId" :counts="bootstrap.counts" :untagged-previews="bootstrap.untaggedPreviews ?? []" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :platforms="preferences.collectionPlatforms" :active-scope="dedupActive ? 'all' : activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-platform="activePlatform" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :library-read-only="bootstrap.isReadOnly" :screenshot-range="screenshotRange" @select-scope="selectScopeDirectional" @select-platform="selectPlatformFromSidebar" @select-mount="selectMountDirectional" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @rename-mount="renameMountTarget = $event" @edit-mount-props="propsMountTarget = $event" @dissolve-mount="dissolveMountTarget = $event" @toggle-global-tag="(tag) => { dedupActive = false; scopePinned = false; homeMode = false; activePluginPage = null; activeScope = 'all'; activeMountUid = ''; activeSubPath = ''; toggleTag(tag) }" @open-create-tag="tagDlgMode = 'create'; tagDlgInitial = ''" @rename-tag="(tag) => { tagDlgMode = 'rename'; tagDlgInitial = tag }" @delete-tag="openTagDialog('delete', $event)" @export-collections="exportCollections" @open-platform-manager="platformManagerOpen = true" @select-screenshot-range="applyScreenshotRange" @select-cleanup-rule="selectCleanupRule" @toggle-cleanup-rule-dot="toggleCleanupRuleDot" @open-create-cleanup-rule="ruleDlgMode = 'create'; ruleDlgInitial = null" @edit-cleanup-rule="(r) => { ruleDlgMode = 'edit'; ruleDlgInitial = r }" @delete-cleanup-rule="deleteCleanupRule" @open-screenshot-cleanup="openScreenshotCleanupFromRail" @open-dedup="openDedup" ><RediscoverStrip :visible="showRediscover" :refresh-key="revision" @select="jumpToItem($event)" @toast="showToast($event)" /></SidebarNav></aside>
+      <aside v-if="sidebarOpen" class="pane-left"><SidebarNav :saved="preferences.smartViews" :catalog="bootstrap.catalog" :related-tag="relatedTag" :can-explore="!query.trim() && !dedupActive && !homeMode && !activePluginPage" @edit-tag="editSidebarTag" @explore="exploreTag" @open-search="openSearch" @edit-search="(v) => { tagDlgMode = ''; smartViewEdit = v }" @remove-search="saveSearches((preferences.smartViews ?? []).filter(v => v.id !== $event))" :active-section="activeRail" :duplicate-groups="duplicateGroups" :dedup-active="dedupActive" :cleanup-rules="cleanupRules" :active-cleanup-rule-id="activeCleanupRuleId" :selected-cleanup-rule-id="selectedCleanupRuleId" :counts="bootstrap.counts" :untagged-previews="bootstrap.untaggedPreviews ?? []" :mounts="bootstrap.mounts" :tags="bootstrap.tags" :platforms="preferences.collectionPlatforms" :active-scope="dedupActive ? 'all' : activeScope" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :active-platform="activePlatform" :active-tags="selectedTags" :tree-by-mount="treeByMount" :loading-tree-mounts="treeLoading" :connected="connected" :library-read-only="bootstrap.isReadOnly" :screenshot-range="screenshotRange" @select-scope="selectScopeDirectional" @select-platform="selectPlatformFromSidebar" @select-mount="selectMountDirectional" @expand-mount="expandMount" @open-add-mount="addMountOpen = true" @toggle-mount-capability="updateCapability" @rescan-mount="rescanMount" @remove-mount="removeMount" @relocate-mount="relocateMount" @rename-mount="renameMountTarget = $event" @edit-mount-props="propsMountTarget = $event" @dissolve-mount="dissolveMountTarget = $event" @toggle-global-tag="(tag) => { dedupActive = false; scopePinned = false; homeMode = false; activePluginPage = null; activeScope = 'all'; activeMountUid = ''; activeSubPath = ''; toggleTag(tag) }" @open-create-tag="smartViewEdit = null; tagDlgMode = 'create'; tagDlgInitial = ''" @rename-tag="(tag) => { smartViewEdit = null; tagDlgMode = 'rename'; tagDlgInitial = tag }" @delete-tag="openTagDialog('delete', $event)" @export-collections="exportCollections" @open-platform-manager="platformManagerOpen = true" @select-screenshot-range="applyScreenshotRange" @select-cleanup-rule="selectCleanupRule" @toggle-cleanup-rule-dot="toggleCleanupRuleDot" @open-create-cleanup-rule="ruleDlgMode = 'create'; ruleDlgInitial = null" @edit-cleanup-rule="(r) => { ruleDlgMode = 'edit'; ruleDlgInitial = r }" @delete-cleanup-rule="deleteCleanupRule" @open-screenshot-cleanup="openScreenshotCleanupFromRail" @open-dedup="openDedup" ><RediscoverStrip :visible="showRediscover" :refresh-key="revision" @select="jumpToItem($event)" @toast="showToast($event)" /></SidebarNav></aside>
       <div v-if="sidebarOpen" class="edge-handle edge-handle-left" data-edge="left" role="separator" aria-label="拖动调整侧栏宽度" aria-orientation="vertical" :aria-valuenow="sidebarWidth" :aria-valuemin="180" :aria-valuemax="360" tabindex="0" @pointerdown="startEdgeDrag('left', $event)" @dblclick="sidebarWidth = 260" @keydown.arrow-left="sidebarWidth = Math.max(180, sidebarWidth - 8)" @keydown.arrow-right="sidebarWidth = Math.min(360, sidebarWidth + 8)" />
     <main class="main-stage"><div v-if="!connected" class="status-banner is-warning"><IconSvg name="alert" /><span>未连接桌面端</span></div>
       <div v-if="captureConflict && !captureConflictDismissed" class="status-banner" role="alert"><IconSvg name="alert" /><span>{{ captureConflict.conflictMessage || '截屏接管遇到冲突，请到设置中处理' }}</span><button type="button" class="btn btn-primary" @click="openSettings('notch')">去处理</button><button type="button" class="btn btn-subtle" @click="captureConflictDismissed = true">关闭</button></div>
@@ -718,7 +743,7 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
     <MountDialogs :rename-mount="renameMountTarget" :props-mount="propsMountTarget" :dissolve-mount="dissolveMountTarget" :library-read-only="bootstrap.isReadOnly" @close-rename="renameMountTarget = null" @submit-rename="submitRenameMount" @close-props="propsMountTarget = null" @submit-props="submitMountProps" @close-dissolve="dissolveMountTarget = null" @confirm-dissolve="confirmDissolveMount" />
     <WorkDialog v-if="workIds.length" :ids="workIds" :read-only="bootstrap.isReadOnly" @close="workIds = []" @changed="workRevision++; refreshAll()" />
     <ScreenshotCleanupModal :open="screenshotCleanupOpen" :library-read-only="bootstrap.isReadOnly" :rule="selectedCleanupRule" @close="screenshotCleanupOpen = false" @toast="showToast($event)" @changed="refreshAll()" />
-    <TagAndRuleDialogs :tags="activeTagList" :aliases="bootstrap.catalog?.aliases[tagDlgInitial]" :tag-mode="tagDlgMode" :tag-initial="tagDlgInitial" :rule-mode="ruleDlgMode" :rule-initial="ruleDlgInitial" :library-read-only="bootstrap.isReadOnly" @close-tag="tagDlgMode = ''" @submit-tag="submitTagDialog" @close-rule="ruleDlgMode = ''" @submit-rule="submitCleanupRule" />
+    <TagAndRuleDialogs :tags="activeTagList" :aliases="bootstrap.catalog?.aliases[tagDlgInitial]" :tag-mode="tagDlgMode" :tag-initial="tagDlgInitial" :smart-view-edit="smartViewEdit" :rule-mode="ruleDlgMode" :rule-initial="ruleDlgInitial" :library-read-only="bootstrap.isReadOnly" @close-tag="tagDlgMode = ''" @submit-tag="submitTagDialog" @close-smart-view="smartViewEdit = null" @save-smart-view="saveSmartViewRule" @close-rule="ruleDlgMode = ''" @submit-rule="submitCleanupRule" />
     <PlatformManagerModal :open="platformManagerOpen" :platforms="preferences.collectionPlatforms ?? []" :library-read-only="bootstrap.isReadOnly || !connected" @close="platformManagerOpen = false" @platforms-saved="onPlatformsSaved" @imported="refreshAll(false)" @toast="showToast($event)" />
     <div v-if="!hasActivePluginSlot" class="toast-stack" aria-live="polite"><TransitionGroup name="toast"><div v-for="entry in toastStack" :key="entry.id" class="toast-bar" role="status"><span>{{ entry.message }}</span><button v-if="entry.showUndo && bootstrap.canUndoDelete" type="button" class="toast-undo" @click="undoDelete(); dismissToast(entry.id)">撤回 ⌘Z</button><button v-if="entry.action === 'open-dedup'" type="button" class="toast-undo" @click="applyToastAction(entry)">查看去重</button><button type="button" class="toast-close" aria-label="关闭提示" data-tooltip="关闭提示" @click="dismissToast(entry.id)"><IconSvg name="close" :size="14" disable-motion /></button></div></TransitionGroup></div>
     <IconTooltipHost :overlay-active="hasActivePluginSlot" />

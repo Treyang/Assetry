@@ -19,14 +19,14 @@ export function useSearchState(options: SearchStateOptions) {
   const activeScope = ref<ScopeType>('assets'), activeMountUid = ref(''), activeSubPath = ref(''), activePlatform = ref('')
   const assetsOnly = ref(false), query = ref(''), semanticEnabled = ref(true), kindGroup = ref<KindGroup>('')
   const relatedTag = ref('')
-  const selectedExts = ref<string[]>([]), selectedTags = ref<string[]>([]), selectedColors = ref<string[]>([])
+  const selectedExts = ref<string[]>([]), selectedTags = ref<string[]>([]), selectedTagsAny = ref<string[]>([]), selectedTagsNot = ref<string[]>([]), selectedColors = ref<string[]>([])
   const sortBy = ref<SearchSortBy>('newest'), scopePinned = ref(false), loading = ref(false)
   // 截屏轻量抽屉的时间档位（今天 / 本周 / 清理档位）折算出的 created_at 上下界，0 表示不限。
   const createdAfter = ref(0), createdBefore = ref(0)
   const groups = shallowRef<ItemGroupDTO[]>([]), groupById = shallowRef<ReadonlyMap<string, ItemGroupDTO>>(new Map()), groupIndexById = shallowRef<ReadonlyMap<string, number>>(new Map())
   const total = ref(0), revision = ref(''), nextOffset = ref(-1), loadingMore = ref(false), availableExts = shallowRef<ExtCountDTO[]>([]), topTags = shallowRef<TagCountDTO[]>([])
-  const isCrossLibrarySearch = computed(() => !scopePinned.value && Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length))
-  const hasActiveFilters = computed(() => Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length || selectedColors.value.length || assetsOnly.value))
+  const isCrossLibrarySearch = computed(() => !scopePinned.value && Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length || selectedTagsAny.value.length || selectedTagsNot.value.length))
+  const hasActiveFilters = computed(() => Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length || selectedTagsAny.value.length || selectedTagsNot.value.length || selectedColors.value.length || assetsOnly.value))
 
   let activeQueryKey = '', searchTimer: ReturnType<typeof setTimeout> | undefined, hybridSearchState: HybridSearchState = createHybridSearchState()
   let searchSeq = 0, searchVersion = 0, searchRunning = false, searchQueued = false, queuedSilent = false, queuedMode: SearchMode = 'reset', queuedDispatch: SearchDispatch | undefined, windowRefreshRunning = false
@@ -49,7 +49,7 @@ export function useSearchState(options: SearchStateOptions) {
   }
   const defaultMode = (): SearchReq['searchMode'] => query.value.trim() && semanticEnabled.value ? 'hybrid' : 'keyword'
   function buildSearchReq(offset = 0, limit = PAGE_SIZE, searchMode: SearchReq['searchMode'] = defaultMode()): SearchReq {
-    const hasFilters = Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length)
+    const hasFilters = Boolean(query.value.trim() || kindGroup.value || selectedExts.value.length || selectedTags.value.length || selectedTagsAny.value.length || selectedTagsNot.value.length)
     const req: SearchReq = { query: query.value.trim(), scope: activeScope.value, scopePinned: scopePinned.value, limit, offset, assetsOnly: activeScope.value === 'assets' || assetsOnly.value, sortBy: sortBy.value, searchMode }
     if (selectedColors.value.length) req.colors = [...selectedColors.value]
     if (createdAfter.value > 0) req.createdAfter = createdAfter.value
@@ -59,7 +59,11 @@ export function useSearchState(options: SearchStateOptions) {
     if (kindGroup.value) req.kindGroup = kindGroup.value
     if (selectedExts.value.length) req.exts = [...selectedExts.value]
     if (relatedTag.value && selectedTags.value.length === 1 && selectedTags.value[0] === relatedTag.value && !req.query) req.relatedTag = relatedTag.value
-    else if (selectedTags.value.length) req.tags = [...selectedTags.value]
+    else {
+      if (selectedTags.value.length) req.tags = [...selectedTags.value]
+      if (selectedTagsAny.value.length) req.tagsAny = [...selectedTagsAny.value]
+      if (selectedTagsNot.value.length) req.tagsNot = [...selectedTagsNot.value]
+    }
     if (hasFilters && !scopePinned.value) { req.scope = assetsOnly.value ? 'assets' : 'all'; delete req.mountUid; delete req.relPath; delete req.platform }
     return req
   }
@@ -162,11 +166,11 @@ export function useSearchState(options: SearchStateOptions) {
   const toggleItem = (arr: { value: string[] }, v: string) => { arr.value = arr.value.includes(v) ? arr.value.filter((x) => x !== v) : [...arr.value, v] }
   const toggleColor = (c: string) => { if (!c) selectedColors.value = []; else toggleItem(selectedColors, c) }
   const toggleExt = (ext: string) => { toggleItem(selectedExts, ext); void searchNow() }
-  const toggleTag = (tag: string) => { relatedTag.value = ''; toggleItem(selectedTags, tag); void searchNow() }
-  const clearFilters = () => { relatedTag.value = ''; query.value = ''; kindGroup.value = ''; selectedExts.value = []; selectedTags.value = []; selectedColors.value = []; assetsOnly.value = false; activeSubPath.value = ''; void searchNow() }
+  const toggleTag = (tag: string) => { relatedTag.value = ''; selectedTagsAny.value = []; selectedTagsNot.value = []; toggleItem(selectedTags, tag); void searchNow() }
+  const clearFilters = () => { relatedTag.value = ''; query.value = ''; kindGroup.value = ''; selectedExts.value = []; selectedTags.value = []; selectedTagsAny.value = []; selectedTagsNot.value = []; selectedColors.value = []; assetsOnly.value = false; activeSubPath.value = ''; void searchNow() }
 
   return {
-    activeScope, activeMountUid, activeSubPath, activePlatform, assetsOnly, query, semanticEnabled, kindGroup, selectedExts, selectedTags, selectedColors, sortBy, scopePinned, createdAfter, createdBefore,
+    activeScope, activeMountUid, activeSubPath, activePlatform, assetsOnly, query, semanticEnabled, kindGroup, selectedExts, selectedTags, selectedTagsAny, selectedTagsNot, selectedColors, sortBy, scopePinned, createdAfter, createdBefore,
     loading, groups, groupById, groupIndexById, total, revision, nextOffset, loadingMore, availableExts, topTags, isCrossLibrarySearch, hasActiveFilters,
     relatedTag, buildSearchReq, currentQueryKey, invalidateSearch, hasPendingThumbsNear, refreshWindow, runSearch, requestSearch, scheduleSearch, submitHybridSearch, cancelPendingHybridSearch, searchNow, refreshSearch, loadMore,
     toggleColor, toggleExt, toggleTag, clearFilters, disposeSearchTimers: cancelPendingHybridSearch,

@@ -45,6 +45,8 @@ type SmartViewPreset struct {
 	KindGroup   model.KindGroup `json:"kind_group,omitempty"`
 	Exts        []string        `json:"exts,omitempty"`
 	Tags        []string        `json:"tags,omitempty"`
+	TagsAny     []string        `json:"tags_any,omitempty"`
+	TagsNot     []string        `json:"tags_not,omitempty"`
 	AssetsOnly  bool            `json:"assets_only,omitempty"`
 	MountUID    string          `json:"mount_uid,omitempty"`
 	Platform    string          `json:"platform,omitempty"`
@@ -258,7 +260,7 @@ func normalizeSmartViews(in []SmartViewPreset) []SmartViewPreset {
 			continue
 		}
 		seen[id] = true
-		out = append(out, SmartViewPreset{ID: id, Name: truncateRunes(name, 48), Query: strings.TrimSpace(sv.Query), Scope: strings.TrimSpace(sv.Scope), Platform: strings.TrimSpace(sv.Platform), Colors: append([]string(nil), sv.Colors...), SortBy: sv.SortBy, KeywordOnly: sv.KeywordOnly, ScopePinned: sv.ScopePinned, RelPath: strings.Trim(strings.TrimSpace(sv.RelPath), "/"), CreatedAt: strings.TrimSpace(sv.CreatedAt), KindGroup: sv.KindGroup, AssetsOnly: sv.AssetsOnly, MountUID: strings.TrimSpace(sv.MountUID), Exts: dedupeStrings(sv.Exts, model.NormalizeExt), Tags: dedupeStrings(sv.Tags, strings.TrimSpace)})
+		out = append(out, SmartViewPreset{ID: id, Name: truncateRunes(name, 48), Query: strings.TrimSpace(sv.Query), Scope: strings.TrimSpace(sv.Scope), Platform: strings.TrimSpace(sv.Platform), Colors: append([]string(nil), sv.Colors...), SortBy: sv.SortBy, KeywordOnly: sv.KeywordOnly, ScopePinned: sv.ScopePinned, RelPath: strings.Trim(strings.TrimSpace(sv.RelPath), "/"), CreatedAt: strings.TrimSpace(sv.CreatedAt), KindGroup: sv.KindGroup, AssetsOnly: sv.AssetsOnly, MountUID: strings.TrimSpace(sv.MountUID), Exts: dedupeStrings(sv.Exts, model.NormalizeExt), Tags: dedupeStrings(sv.Tags, strings.TrimSpace), TagsAny: dedupeStrings(sv.TagsAny, strings.TrimSpace), TagsNot: dedupeStrings(sv.TagsNot, strings.TrimSpace)})
 		if len(out) >= maxSmartViews {
 			break
 		}
@@ -446,12 +448,12 @@ func (a *AppController) applyFacadePreferencesDTOValidated(dto facade.Preference
 }
 func smartViewsToDTO(views []SmartViewPreset) []facade.SmartViewPresetDTO {
 	return mapSlice(views, func(sv SmartViewPreset) facade.SmartViewPresetDTO {
-		return facade.SmartViewPresetDTO{ID: sv.ID, Name: sv.Name, Query: sv.Query, Scope: sv.Scope, MountUID: sv.MountUID, Platform: sv.Platform, KindGroup: string(sv.KindGroup), Exts: append([]string{}, sv.Exts...), Tags: append([]string{}, sv.Tags...), Colors: append([]string(nil), sv.Colors...), SortBy: sv.SortBy, KeywordOnly: sv.KeywordOnly, ScopePinned: sv.ScopePinned, AssetsOnly: sv.AssetsOnly, RelPath: sv.RelPath, CreatedAt: sv.CreatedAt}
+		return facade.SmartViewPresetDTO{ID: sv.ID, Name: sv.Name, Query: sv.Query, Scope: sv.Scope, MountUID: sv.MountUID, Platform: sv.Platform, KindGroup: string(sv.KindGroup), Exts: append([]string{}, sv.Exts...), Tags: append([]string{}, sv.Tags...), TagsAny: append([]string{}, sv.TagsAny...), TagsNot: append([]string{}, sv.TagsNot...), Colors: append([]string(nil), sv.Colors...), SortBy: sv.SortBy, KeywordOnly: sv.KeywordOnly, ScopePinned: sv.ScopePinned, AssetsOnly: sv.AssetsOnly, RelPath: sv.RelPath, CreatedAt: sv.CreatedAt}
 	})
 }
 func smartViewsFromDTO(views []facade.SmartViewPresetDTO) []SmartViewPreset {
 	return mapSlice(views, func(sv facade.SmartViewPresetDTO) SmartViewPreset {
-		return SmartViewPreset{ID: sv.ID, Name: sv.Name, Query: sv.Query, Scope: sv.Scope, MountUID: sv.MountUID, Platform: sv.Platform, KindGroup: model.KindGroup(sv.KindGroup), Exts: sv.Exts, Tags: sv.Tags, Colors: append([]string(nil), sv.Colors...), SortBy: sv.SortBy, KeywordOnly: sv.KeywordOnly, ScopePinned: sv.ScopePinned, AssetsOnly: sv.AssetsOnly, RelPath: sv.RelPath, CreatedAt: sv.CreatedAt}
+		return SmartViewPreset{ID: sv.ID, Name: sv.Name, Query: sv.Query, Scope: sv.Scope, MountUID: sv.MountUID, Platform: sv.Platform, KindGroup: model.KindGroup(sv.KindGroup), Exts: sv.Exts, Tags: sv.Tags, TagsAny: sv.TagsAny, TagsNot: sv.TagsNot, Colors: append([]string(nil), sv.Colors...), SortBy: sv.SortBy, KeywordOnly: sv.KeywordOnly, ScopePinned: sv.ScopePinned, AssetsOnly: sv.AssetsOnly, RelPath: sv.RelPath, CreatedAt: sv.CreatedAt}
 	})
 }
 func (a *AppController) saveSmartViewsNow(views []facade.SmartViewPresetDTO) ([]facade.SmartViewPresetDTO, error) {

@@ -27,7 +27,7 @@ export interface TagCatalog { aliases: Record<string, string[]>; archived: Recor
 export type TagMode = 'create' | 'rename' | 'aliases' | 'merge' | 'delete' | 'save'
 export interface SmartView extends SearchReq { id: string; name: string; createdAt: string; keywordOnly?: boolean }
 export interface BootstrapDTO { catalog?: TagCatalog; hubDataDir: string; isReadOnly: boolean; counts: CountsDTO; untaggedPreviews?: string[]; mounts: MountDTO[]; tags: TagCountDTO[]; canUndoDelete: boolean; bannerToast?: string }
-export interface SearchReq { relatedTag?: string; query: string; scope: ScopeType; mountUid?: string; relPath?: string; platform?: string; kindGroup?: KindGroup; exts?: string[]; tags?: string[]; scopePinned?: boolean; assetsOnly?: boolean; limit?: number; offset?: number; colors?: string[]; sortBy?: SearchSortBy; searchMode?: SearchMode; createdAfter?: number; createdBefore?: number }
+export interface SearchReq { relatedTag?: string; query: string; scope: ScopeType; mountUid?: string; relPath?: string; platform?: string; kindGroup?: KindGroup; exts?: string[]; tags?: string[]; tagsAny?: string[]; tagsNot?: string[]; scopePinned?: boolean; assetsOnly?: boolean; limit?: number; offset?: number; colors?: string[]; sortBy?: SearchSortBy; searchMode?: SearchMode; createdAfter?: number; createdBefore?: number }
 export interface ScreenshotCleanupRuleDTO { id: string; label: string; value: number; unit: 'month' | 'day' }
 export interface TagMutationResp { tag: string; affected: number }
 export interface ScreenshotItemDTO { id: string; uid: string; title: string; ext: string; sizeBytes: number; createdAt: string }

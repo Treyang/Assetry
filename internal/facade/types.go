@@ -92,6 +92,8 @@ type (
 		KindGroup   string   `json:"kindGroup"`
 		Exts        []string `json:"exts"`
 		Tags        []string `json:"tags"`
+		TagsAny     []string `json:"tagsAny,omitempty"`
+		TagsNot     []string `json:"tagsNot,omitempty"`
 		ScopePinned bool     `json:"scopePinned"`
 		AssetsOnly  bool     `json:"assetsOnly,omitempty"`
 		Limit       int      `json:"limit"`
@@ -706,6 +708,8 @@ type (
 		KindGroup   string   `json:"kindGroup"`
 		Exts        []string `json:"exts"`
 		Tags        []string `json:"tags"`
+		TagsAny     []string `json:"tagsAny,omitempty"`
+		TagsNot     []string `json:"tagsNot,omitempty"`
 		ScopePinned bool     `json:"scopePinned"`
 		AssetsOnly  bool     `json:"assetsOnly,omitempty"`
 		RelPath     string   `json:"relPath,omitempty"`

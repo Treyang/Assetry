@@ -266,10 +266,18 @@ func (s *Service) discover(ctx context.Context, req SearchRequest) (SearchRespon
 		if err != nil {
 			return SearchResponse{}, err
 		}
-		required := append(slices.Clone(q.Tags), p.tags...)
-		for i, t := range required {
-			required[i] = cat.Resolve(t)
+		resolveList := func(raw []string) []string {
+			var out []string
+			for _, t := range nonEmptyTrimmed(raw) {
+				if r := cat.Resolve(t); r != "" {
+					out = append(out, r)
+				}
+			}
+			return out
 		}
+		required := resolveList(append(slices.Clone(q.Tags), p.tags...))
+		anyTags := resolveList(req.TagsAny)
+		notTags := resolveList(req.TagsNot)
 		q.Tags = nil
 		q.Text = p.text
 		var hits map[string]bool
@@ -294,6 +302,12 @@ func (s *Service) discover(ctx context.Context, req SearchRequest) (SearchRespon
 				samples = append(samples, hybridDBID(it))
 			}
 			if !p.matches(it) || slices.ContainsFunc(required, func(t string) bool { return !tagHas(it.Tags, t) }) {
+				continue
+			}
+			if len(anyTags) > 0 && !slices.ContainsFunc(anyTags, func(t string) bool { return tagHas(it.Tags, t) }) {
+				continue
+			}
+			if len(notTags) > 0 && slices.ContainsFunc(notTags, func(t string) bool { return tagHas(it.Tags, t) }) {
 				continue
 			}
 			if related != "" && (tagged || it.FileHealth.Missing || cat.Rejected[needle][it.UID]) {
