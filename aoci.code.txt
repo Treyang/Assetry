@@ -5,7 +5,7 @@
 .gitignore[FG3T]: F:定义构建产物（含根 /dist/）、密钥、AI 本地缓存与外部参考仓的 Git 忽略规则 | R:- | A:- | S:仅屏蔽根 /references/ 与 /dist/，不屏蔽子目录同名目录
 AGENTS.md[SG7S]: F:约定开发边界、构建与真机验证、界面和数据隔离规范、版本控制及认知维护流程 | R:code:docs/architecture.md,code:scripts/verify.sh | A:- | S:先构建前端再嵌入 Go。改界面须实机验证，新增依赖及推送须授权。收藏和截屏独立，主窗仅顶栏灰区可拖动。
 DESIGN.md[SU5T]: F:规定 Pond 的布局、字体、挂线、目录、独立栏、插件页与资产树动效和交互 | R:code:frontend/src/components/PrimaryRail.vue,code:docs/specs/028-independent-rail-and-live-preview.md,code:docs/specs/025-asset-tree.md | A:- | S:独立栏宽 44px，距主窗 6px。插件页贴实，提示与通知浮于原生槽上。树的新枝绕行，既有枝条不改形，预览不改展示版。
-LICENSE[SV6T]: F:声明 assetry 以 Treyang 为版权署名并采用 MIT 开源许可，第三方授权指向 NOTICE | R:code:NOTICE | A:- | S:第三方组件与参考授权以随附 NOTICE 为准，.app 内对应 ThirdPartyNotices.txt
+LICENSE[SV6T]: F:声明 assetry 以 modeTrees 为版权署名并采用 MIT 开源许可，第三方授权指向 NOTICE | R:code:NOTICE | A:- | S:第三方组件与参考授权以随附 NOTICE 为准，.app 内对应 ThirdPartyNotices.txt
 NOTICE[SG3M]: F:汇集挂线参考、Pond、字体及 three、fflate 和 PDF.js 的第三方许可与致谢 | R:code:scripts/package-app.sh | A:- | S:随应用包复制为 ThirdPartyNotices.txt
 README.md[SG4T]: F:介绍桌面资产管理、浏览器收集、按需本地预览依赖、构建自检和应用安装 | R:code:scripts/package-app.sh,code:scripts/verify.sh | A:- | S:配套桌面启动后再重载完整扩展，普通收集和平台收藏分离
 go.mod[FV6T]: F:Go模块清单，声明assetry主模块、Go 1.27.4工具链与纯Go零CGO依赖边界 | R:- | A:- | S:仅直连mygo与purego；新增第三方依赖须先征得用户同意
