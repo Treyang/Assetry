@@ -171,12 +171,13 @@ test('磁吸滑杆：±3% 吸附、指针换算、键盘步进与百分比', () 
   assert.equal(isAtDefaultValue(14, { min: 10, max: 18, step: 1, defaultValue: 14 }), true)
 })
 
-test('四处 range 全量替换为 MagneticSlider，滑杆具备指针捕获与默认刻度', () => {
+test('视图与设置滑块全量使用 MagneticSlider，滑杆具备指针捕获与默认刻度', () => {
   const toolbar = read('components/TopToolbar.vue')
   const settings = read('components/SettingsModal.vue')
   assert.ok(!toolbar.includes('type="range"'))
   assert.ok(!settings.includes('type="range"'))
-  assert.equal((toolbar.match(/<MagneticSlider/g) ?? []).length, 1)
+  assert.equal((toolbar.match(/<MagneticSlider/g) ?? []).length, 2, '视图调节面板应包含卡片密度与卡片大小两个 MagneticSlider')
+  assert.ok(toolbar.includes('label="卡片密度"') && toolbar.includes('label="卡片大小"'))
   assert.equal((settings.match(/<MagneticSlider/g) ?? []).length, 3)
   const slider = read('components/MagneticSlider.vue')
   assert.ok(slider.includes('setPointerCapture'))

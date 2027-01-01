@@ -214,7 +214,7 @@ export interface PreferencesDTO {
   defaultDropMountUid: string; lastWorkspaceDir: string; appVersion: string; fontScale?: number
   collectionPlatforms?: CollectionPlatformDTO[]; screenshotCleanupRules?: ScreenshotCleanupRuleDTO[]; notchLine: NotchLinePrefsDTO; availableNotchEntries: NotchEntryDescriptorDTO[]
   capture?: CapturePrefsDTO | null; hotkeys?: HotkeysPrefsDTO | null
-  themeMode?: ThemeMode; accentTone?: string; accentHex?: string; gridView?: GridViewMode; gridDensity?: number; showCardTitles?: boolean
+  themeMode?: ThemeMode; accentTone?: string; accentHex?: string; gridView?: GridViewMode; gridDensity?: number; gridSize?: number; showCardTitles?: boolean
 }
 export interface PaceChangedEvent { level: 'normal' | 'reduced' | 'paused'; thermal: string; memoryPressure: string; onBattery: boolean; motionPaused: boolean }
 export interface CapturePrefsDTO { autoTakeover: boolean; allowOverrideCustom: boolean }

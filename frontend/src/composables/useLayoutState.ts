@@ -5,7 +5,7 @@ import type { GridViewMode, PreferencesDTO } from '../types/ipc.ts'
 export type ToastAction = 'open-dedup'
 export interface ToastEntry { id: number; message: string; showUndo?: boolean; action?: ToastAction }
 export interface LayoutStateOptions {
-  initialPrefs?: Partial<Pick<PreferencesDTO, 'gridView' | 'gridDensity' | 'showCardTitles'>>
+  initialPrefs?: Partial<Pick<PreferencesDTO, 'gridView' | 'gridDensity' | 'gridSize' | 'showCardTitles'>>
   setTimeoutFn?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
   clearTimeoutFn?: (id: ReturnType<typeof setTimeout> | undefined) => void
 }
@@ -22,6 +22,7 @@ export function useLayoutState(options: LayoutStateOptions = {}) {
   const stageDirection = ref<'forward' | 'back'>('forward')
   const gridView = ref<GridViewMode>(options.initialPrefs?.gridView ?? 'justified')
   const gridDensity = ref(options.initialPrefs?.gridDensity ?? 0.5)
+  const gridSize = ref(options.initialPrefs?.gridSize ?? 0.5)
   const showCardTitles = ref(options.initialPrefs?.showCardTitles ?? false)
   const toastStack = ref<ToastEntry[]>([])
   let toastSeq = 0, freezeTimer: ReturnType<typeof setTimeout> | undefined
@@ -65,9 +66,10 @@ export function useLayoutState(options: LayoutStateOptions = {}) {
   const syncLayoutFromPreferences = (next: Partial<PreferencesDTO>) => {
     if (next.gridView) gridView.value = next.gridView
     if (typeof next.gridDensity === 'number') gridDensity.value = next.gridDensity
+    if (typeof next.gridSize === 'number') gridSize.value = next.gridSize
     if (typeof next.showCardTitles === 'boolean') showCardTitles.value = next.showCardTitles
   }
   const disposeLayoutTimers = () => { clearTimer(freezeTimer); for (const t of toastTimers.values()) clearTimer(t); toastTimers.clear() }
 
-  return { sidebarOpen, sidebarWidth, inspectorWidth, layoutFrozen, edgeDragging, stageDirection, gridView, gridDensity, showCardTitles, toastStack, freezeLayoutForTransition, onPaneTransitionEnd, toggleSidebar, startEdgeDrag, dismissToast, showToast, syncLayoutFromPreferences, disposeLayoutTimers }
+  return { sidebarOpen, sidebarWidth, inspectorWidth, layoutFrozen, edgeDragging, stageDirection, gridView, gridDensity, gridSize, showCardTitles, toastStack, freezeLayoutForTransition, onPaneTransitionEnd, toggleSidebar, startEdgeDrag, dismissToast, showToast, syncLayoutFromPreferences, disposeLayoutTimers }
 }

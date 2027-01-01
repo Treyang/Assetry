@@ -57,8 +57,8 @@ const FontSpecimen = defineComponent({
 const props = withDefaults(defineProps<{
   groups: ItemGroupDTO[]; selectedIds: Set<string>; primarySelectedId: string | null; loading: boolean; connected: boolean
   hasActiveFilters: boolean; isAssetsHome?: boolean; totalLibraryCount?: number; loadingMore?: boolean
-  gridView?: GridViewMode; gridDensity?: number; layoutFrozen?: boolean; dropToLibrary?: boolean
-}>(), { gridView: 'justified', gridDensity: 0.5, layoutFrozen: false, dropToLibrary: false })
+  gridView?: GridViewMode; gridDensity?: number; gridSize?: number; layoutFrozen?: boolean; dropToLibrary?: boolean
+}>(), { gridView: 'justified', gridDensity: 0.5, gridSize: 0.5, layoutFrozen: false, dropToLibrary: false })
 const emit = defineEmits<{
   'select-item': [itemId: string, ev: MouseEvent | KeyboardEvent]; 'open-item': [itemId: string]
   'context-menu': [payload: { itemId: string; x: number; y: number }]; 'clear-filters': []; 'view-all': []
@@ -96,9 +96,9 @@ function getCardVM(group: ItemGroupDTO): CardVM {
 const scroller = ref<HTMLElement | null>(null), viewportWidth = ref(800), viewportHeight = ref(600), scrollBandTop = ref(0), stableColumnCount = ref(0)
 let currentScrollTop = 0, observer: ResizeObserver | null = null, frame = 0, frozenResize: { width: number; height: number } | null = null, thumbPrioTimer = 0, thumbPrioWindowSig = '', thumbPrioLastPayload = '', hoverIntentTimer = 0
 let byIdSource: CardLayout[] | null = null, byIdCache = new Map<string, CardLayout>()
-watch([viewportWidth, () => props.gridDensity, () => props.gridView], ([w, density, mode]) => {
+watch([viewportWidth, () => props.gridDensity, () => props.gridSize, () => props.gridView], ([w, density, size, mode]) => {
   if (mode === 'list' || mode === 'justified') { stableColumnCount.value = 1; return }
-  stableColumnCount.value = stableColumnCount.value >= 1 ? columnCountForWidthStable(w, density, stableColumnCount.value) : columnCountForWidth(w, density)
+  stableColumnCount.value = stableColumnCount.value >= 1 ? columnCountForWidthStable(w, density, stableColumnCount.value, size) : columnCountForWidth(w, density, size)
 }, { immediate: true, flush: 'sync' })
 // 卡片 VM 仅在 props.groups 变更时构建，避免窗口拖拽缩放时每像素重复分配 10k 数组
 const cardVMs = computed(() => {
@@ -107,7 +107,7 @@ const cardVMs = computed(() => {
   return input
 })
 const layoutData = computed(() =>
-  layoutGallery(cardVMs.value, { mode: props.gridView, viewportWidth: viewportWidth.value, density: props.gridDensity, showCardTitles: false, prevColumnCount: stableColumnCount.value })
+  layoutGallery(cardVMs.value, { mode: props.gridView, viewportWidth: viewportWidth.value, density: props.gridDensity, cardSize: props.gridSize, showCardTitles: false, prevColumnCount: stableColumnCount.value })
 )
 const layouts = computed<CardLayout[]>(() => layoutData.value.items), canvasHeight = computed(() => layoutData.value.canvasHeight)
 function getLayoutByIdMap(): Map<string, CardLayout> {

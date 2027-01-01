@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineComponent, h, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineComponent, h, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { CopyRefKind, ItemDetailDTO, ItemSummaryDTO, MountDTO, OpenAction, TextFileDTO } from '../types/ipc'
 import { assetryClient, isDesktopConnected } from '../api/client'
 import { copyToClipboard, extractDomain, formatBytes, formatDateTime, isEpubExt, isFontExt, isScreenshotItem, kindDisplayLabel, kindPlaceholderIcon, parseTagInput, previewImageUrl, writableAssetMounts } from '../utils/format'
@@ -37,19 +37,43 @@ const emit = defineEmits<{
   toast: [message: string]; 'save-to-asset': [payload: { itemId: string; targetMountUid: string }]; 'derived-created': [item: ItemDetailDTO]
   'plugin-section-open': [open: boolean]
 }>()
-const titleDraft = ref(''), noteDraft = ref(''), newTag = ref(''), renameDraft = ref(''), renameOpen = ref(false), busy = ref(false)
+const titleDraft = ref(''), noteDraft = ref(''), newTag = ref(''), titleEditing = ref(false), busy = ref(false)
 const showOcr = ref(false), showSummary = ref(true), activeMemberId = ref(''), saveTarget = ref(''), openSectionKey = ref('')
-const copyMenuOpen = ref(false)
-const actionsRef = ref<HTMLElement | null>(null)
+const copyMenuOpen = ref(false), copyMenuRef = ref<HTMLElement | null>(null), copyMenuStyle = ref<Record<string, string>>({})
+const actionsRef = ref<HTMLElement | null>(null), bodyRef = ref<HTMLElement | null>(null)
 const copyBtnRef = ref<InstanceType<typeof CopyMorphButton> | null>(null)
+const titleInputRef = ref<HTMLInputElement | null>(null)
 watch(() => Boolean(openSectionKey.value), (open) => emit('plugin-section-open', open), { immediate: true })
-watch(() => props.item, (item, prev) => { titleDraft.value = item.title; noteDraft.value = item.note; renameDraft.value = item.title; if (!prev || prev.id !== item.id) { activeMemberId.value = item.id; renameOpen.value = false; showOcr.value = false; showSummary.value = true; copyMenuOpen.value = false } }, { immediate: true })
-function toggleCopyMenu() { copyMenuOpen.value = !copyMenuOpen.value }
+watch(() => props.item, (item, prev) => { titleDraft.value = item.title; noteDraft.value = item.note; if (!prev || prev.id !== item.id) { activeMemberId.value = item.id; titleEditing.value = false; showOcr.value = false; showSummary.value = true; copyMenuOpen.value = false } }, { immediate: true })
+function positionCopyMenu() {
+  const btn = (copyBtnRef.value?.$el as HTMLElement | undefined) ?? actionsRef.value?.querySelector<HTMLElement>('.head-menu-wrap button')
+  if (!btn || typeof window === 'undefined') return
+  const r = btn.getBoundingClientRect()
+  const menuEl = copyMenuRef.value
+  const mw = menuEl?.offsetWidth || 104, mh = menuEl?.offsetHeight || 72, pad = 8, gap = 6
+  // 默认向右弹出（左沿对齐触发按钮）；仅当越过视口右/底边时才向内钳位。
+  const left = Math.round(Math.max(pad, Math.min(Math.max(pad, window.innerWidth - mw - pad), r.left)))
+  const top = r.bottom + gap + mh <= window.innerHeight - pad ? Math.round(r.bottom + gap) : Math.round(Math.max(pad, r.top - gap - mh))
+  copyMenuStyle.value = { left: `${left}px`, top: `${top}px` }
+}
+async function toggleCopyMenu() {
+  if (copyMenuOpen.value) { copyMenuOpen.value = false; return }
+  positionCopyMenu()
+  copyMenuOpen.value = true
+  await nextTick()
+  positionCopyMenu()
+}
 async function selectCopyAction(kind: CopyRefKind) { copyMenuOpen.value = false; if (await copyRefValue(kind)) copyBtnRef.value?.showCopied() }
-function onDocumentPointerDown(e: PointerEvent) { if (copyMenuOpen.value && actionsRef.value && !actionsRef.value.contains(e.target as Node)) copyMenuOpen.value = false }
+function onDocumentPointerDown(e: PointerEvent) {
+  if (!copyMenuOpen.value) return
+  const t = e.target as Node | null
+  if (t && (actionsRef.value?.contains(t) || copyMenuRef.value?.contains(t))) return
+  copyMenuOpen.value = false
+}
 function onDocumentKeyDown(e: KeyboardEvent) { if (copyMenuOpen.value && e.key === 'Escape') copyMenuOpen.value = false }
-onMounted(() => { document.addEventListener('pointerdown', onDocumentPointerDown); document.addEventListener('keydown', onDocumentKeyDown) })
-onBeforeUnmount(() => { document.removeEventListener('pointerdown', onDocumentPointerDown); document.removeEventListener('keydown', onDocumentKeyDown) })
+function onViewportChange() { if (copyMenuOpen.value) copyMenuOpen.value = false }
+onMounted(() => { document.addEventListener('pointerdown', onDocumentPointerDown); document.addEventListener('keydown', onDocumentKeyDown); window.addEventListener('resize', onViewportChange); bodyRef.value?.addEventListener('scroll', onViewportChange, { passive: true }) })
+onBeforeUnmount(() => { document.removeEventListener('pointerdown', onDocumentPointerDown); document.removeEventListener('keydown', onDocumentKeyDown); window.removeEventListener('resize', onViewportChange); bodyRef.value?.removeEventListener('scroll', onViewportChange) })
 const screenshot = computed(() => isScreenshotItem(props.item, props.mounts))
 const writableMounts = computed(() => writableAssetMounts(props.mounts))
 // 按需展示：当前条目不支持的功能入口直接不渲染，不摆放灰置不可点的按钮
@@ -130,7 +154,33 @@ const HeldInspectorImage = defineComponent({
     }
   },
 })
-const commitTitle = () => { if (!props.isReadOnly && titleDraft.value.trim() !== props.item.title.trim()) emit('update-meta', { itemId: props.item.id, title: titleDraft.value.trim() }) }
+async function beginInlineTitleEdit() {
+  if (props.isReadOnly) return
+  titleDraft.value = props.item.title
+  titleEditing.value = true
+  await nextTick()
+  titleInputRef.value?.focus()
+  titleInputRef.value?.select()
+}
+function cancelInlineTitleEdit() {
+  titleDraft.value = props.item.title
+  titleEditing.value = false
+}
+async function submitInlineTitle() {
+  if (props.isReadOnly || busy.value) return
+  const next = titleDraft.value.trim()
+  if (!next || next === props.item.title.trim()) { cancelInlineTitleEdit(); return }
+  if (props.item.relativePath && props.item.space !== 'collection') {
+    await runBusy(async () => {
+      emit('item-updated', await assetryClient.renameItem({ itemId: props.item.id, newName: next }))
+      titleEditing.value = false
+      emit('toast', '文件已重命名')
+    }, '重命名失败')
+  } else {
+    emit('update-meta', { itemId: props.item.id, title: next })
+    titleEditing.value = false
+  }
+}
 const commitNote = () => { if (!props.isReadOnly && noteDraft.value !== props.item.note) emit('update-meta', { itemId: props.item.id, note: noteDraft.value }) }
 function submitTag() {
   if (props.isReadOnly) return
@@ -142,7 +192,6 @@ async function runBusy(fn: () => Promise<void>, fallback: string) {
   if (busy.value || props.isReadOnly) return
   busy.value = true; try { await fn() } catch (e) { emit('toast', e instanceof Error ? e.message : fallback) } finally { busy.value = false }
 }
-const rename = () => renameDraft.value.trim() ? runBusy(async () => { emit('item-updated', await assetryClient.renameItem({ itemId: props.item.id, newName: renameDraft.value.trim() })); renameOpen.value = false; emit('toast', '文件已重命名') }, '重命名失败') : undefined
 const retryOcr = () => runBusy(async () => { await assetryClient.retryOCR(props.item.id); emit('toast', '已重新开始识别') }, '重试失败')
 const relink = () => runBusy(async () => { const u = await assetryClient.relinkMissingFile(props.item.id); if (u.id) { emit('item-updated', u); emit('toast', '已重新关联文件') } }, '关联失败')
 const submitSaveToAsset = () => { const t = saveTarget.value || writableMounts.value[0]?.uid; if (t && !props.libraryReadOnly) emit('save-to-asset', { itemId: props.item.id, targetMountUid: t }) }
@@ -166,7 +215,7 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
 </script>
 <template>
   <aside class="inspector" aria-label="条目检查器">
-    <div class="inspector-body scroller" data-scroll-fade>
+    <div ref="bodyRef" class="inspector-body scroller" data-scroll-fade>
       <section v-if="item.postText" class="inspector-section"><h3 class="section-title">帖子正文<template v-if="item.postAuthor"> · {{ item.postAuthor }}</template></h3><p class="excerpt scroller">{{ item.postText }}</p></section>
       <section class="preview-section" :class="{ 'has-multiple': !displayed && item.members.length > 1 }" :aria-label="displayed ? '展示版' : '条目预览'" @dblclick.capture="quickLookPreview">
         <template v-if="displayed">
@@ -204,17 +253,19 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
         </template>
       </section>
       <section v-if="!displayed && palette.length" class="inspector-section palette-section"><div class="field-label-row"><div class="palette-row"><button v-for="c in palette" :key="c" type="button" class="palette-swatch" :style="{ backgroundColor: c }" @pointerenter="swatch=c" :data-tooltip="`点击复制 ${c.toUpperCase()}`" :aria-label="`复制色值 ${c.toUpperCase()}`" @click="copyHexColor(c)" /></div><code>{{ (swatch || palette[0]).toUpperCase() }}</code></div></section>
-      <section class="inspector-section inspector-fields"><div class="field-group"><div class="field-label-row"><label :for="`title-${item.id}`">标题</label><button v-if="item.relativePath && item.space !== 'collection' && !isReadOnly" type="button" class="text-button intent-action" @click="renameOpen = !renameOpen">重命名</button></div><input :id="`title-${item.id}`" v-model="titleDraft" class="field-input" :readonly="isReadOnly" @blur="commitTitle" @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" /><form v-if="renameOpen" class="rename-form" @submit.prevent="rename"><input v-model="renameDraft" class="field-input" aria-label="新文件名" required /><button type="submit" class="btn btn-subtle" :disabled="busy">确认</button></form></div><small v-if="!displayed && activeMember.mediaUrl"><template v-if="activeMember.pixelWidth">{{ activeMember.pixelWidth }} × {{ activeMember.pixelHeight }} · </template>{{ formatBytes(activeMember.sizeBytes) }}</small></section>
+      <section class="inspector-section inspector-fields"><div class="field-group"><div v-if="!titleEditing" class="title-display" :class="{ 'is-editable': !isReadOnly }" @dblclick="beginInlineTitleEdit">{{ item.title }}</div><form v-else class="inline-title-form" @submit.prevent="submitInlineTitle"><input ref="titleInputRef" v-model="titleDraft" class="field-input inline-title-input" :aria-label="`重命名 ${item.title}`" @keydown.escape.prevent="cancelInlineTitleEdit" /><button type="submit" class="icon-btn inline-title-confirm" :disabled="busy || !titleDraft.trim()" data-tooltip="确认重命名" aria-label="确认重命名"><IconSvg name="check" :size="14" /></button></form></div><small v-if="!displayed && activeMember.mediaUrl"><template v-if="activeMember.pixelWidth">{{ activeMember.pixelWidth }} × {{ activeMember.pixelHeight }} · </template>{{ formatBytes(activeMember.sizeBytes) }}</small></section>
     <header class="inspector-head">
       <div ref="actionsRef" class="inspector-head-actions" role="toolbar" aria-label="条目快捷操作">
         <button v-if="item.space !== 'collection' && !isReadOnly && !screenshot" type="button" class="icon-btn head-action" :class="{ 'is-active': item.assetTier === 'asset' }" :aria-pressed="item.assetTier === 'asset'" :data-tooltip="item.assetTier === 'asset' ? '取消精选' : '标为精选'" :aria-label="item.assetTier === 'asset' ? '取消精选' : '标为精选'" @click="emit('toggle-tier', { itemId: item.id, tier: item.assetTier === 'asset' ? 'source' : 'asset' })"><IconSvg name="spark" :size="16" /></button>
         <button v-if="canRevealInFinder" type="button" class="icon-btn head-action" data-tooltip="在访达中显示" aria-label="在访达中显示" @click="emit('open-item', { itemId: item.id, action: 'reveal' })"><IconSvg name="finder" :size="15" /></button>
         <div class="head-menu-wrap">
           <CopyMorphButton ref="copyBtnRef" label="复制" icon="copy" :icon-size="16" icon-only button-class="icon-btn head-action" :class="{ 'is-open': copyMenuOpen }" aria-haspopup="menu" :aria-expanded="copyMenuOpen" @copy="toggleCopyMenu" />
-          <div v-if="copyMenuOpen" class="head-popover" role="menu" aria-label="复制方式">
-            <button type="button" role="menuitem" @click="selectCopyAction('asset')"><IconSvg name="copy" :size="14" /><span>复制资产</span></button>
-            <button v-if="canCopyPath" type="button" role="menuitem" @click="selectCopyAction('path')"><IconSvg name="link" :size="14" /><span>{{ item.localFilePath ? '复制路径' : '复制链接' }}</span></button>
-          </div>
+          <Teleport to="body">
+            <div v-if="copyMenuOpen" class="head-popover" ref="copyMenuRef" role="menu" aria-label="复制方式" :style="copyMenuStyle">
+              <button type="button" role="menuitem" @click="selectCopyAction('asset')"><IconSvg name="copy" :size="14" /><span>复制资产</span></button>
+              <button v-if="canCopyPath" type="button" role="menuitem" @click="selectCopyAction('path')"><IconSvg name="link" :size="14" /><span>{{ item.localFilePath ? '复制路径' : '复制链接' }}</span></button>
+            </div>
+          </Teleport>
         </div>
         <button v-if="!isReadOnly" type="button" class="icon-btn head-action is-danger" data-tooltip="移入废纸篓" aria-label="移入废纸篓" @click="emit('delete-item', item.id)"><IconSvg name="trash" :size="16" /></button>
       </div>
@@ -262,10 +313,6 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
 .head-action.is-open { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }
 .head-action.is-danger:hover:not(:disabled) { background: var(--ds-danger-tint); color: var(--ds-danger-foreground); }
 .head-menu-wrap { position: relative; display: inline-flex; }
-.head-popover { position: absolute; top: calc(100% + 6px); right: 0; z-index: 60; min-width: 152px; padding: var(--ds-space-xs); border-radius: var(--ds-radius-lg); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); box-shadow: var(--ds-shadow-menu); display: flex; flex-direction: column; gap: 2px; }
-.head-popover button { width: 100%; height: 30px; padding: 0 var(--ds-space-sm); border-radius: var(--ds-radius-md); display: flex; align-items: center; justify-content: flex-start; gap: var(--ds-space-sm); font-size: var(--ds-text-small); color: var(--ds-foreground-primary); white-space: nowrap; text-align: left; transition: background-color var(--ds-duration-fast); }
-.head-popover button:hover:not(:disabled), .head-popover button:focus-visible { background: var(--ds-surface-secondary); }
-.head-popover button:disabled { opacity: var(--ds-opacity-disabled); }
 .inspector-body { flex: 1; overflow-y: auto; min-height: 0; padding: 12px 16px 20px; display: flex; flex-direction: column; gap: 16px; }
 .model-space { height: 272px; }
 .displayed-preview img { width: 100%; max-height: 46vh; object-fit: contain; }
@@ -305,7 +352,7 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
 .tag-chip { display: inline-flex; align-items: center; gap: 2px; min-height: 24px; background: var(--ds-background-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); color: var(--ds-foreground-primary); border-radius: var(--ds-radius-full); padding: 2px 4px 2px 10px; font-size: var(--ds-text-mini); }
 .tag-chip .tag-remove { width: 20px; height: 20px; display: grid; place-items: center; color: var(--ds-foreground-tertiary); border-radius: var(--ds-radius-full); opacity: 0; transition: opacity var(--ds-duration-fast); }
 .tag-chip:hover .tag-remove, .tag-chip:focus-within .tag-remove { opacity: 1; }
-.add-tag-form, .rename-form { display: flex; gap: 6px; align-items: center; }
+.add-tag-form { display: flex; gap: 6px; align-items: center; }
 .tag-add-btn { width: 32px; height: 32px; min-width: 32px; min-height: 32px; flex-shrink: 0; border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-primary); }
 .text-button { color: var(--ds-accent-foreground); font-size: var(--ds-text-micro); padding: 2px 4px; } .lineage-section { gap: 4px; }
 .source-link { display: flex; align-items: center; justify-content: flex-start; gap: 6px; min-height: 32px; padding: 4px 8px; border-radius: var(--ds-radius-md); background: var(--ds-background-primary); color: var(--ds-foreground-primary); text-align: left; }
@@ -330,15 +377,25 @@ html[data-motion-paused='true'] .palette-swatch, html[data-motion-paused='true']
 .preview-section > * { min-width: 0; }
 .inspector-body > * { flex-shrink: 0; }
 .inspector-fields { gap: 2px; }
-.inspector-fields .field-input { background: transparent; border-color: transparent; padding: 0; font-size: var(--ds-text-body); font-weight: 600; }
+.title-display { min-height: 28px; display: flex; align-items: center; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-body); font-weight: 600; line-height: 1.4; color: var(--ds-foreground-primary); word-break: break-word; user-select: text; }
+.title-display.is-editable { cursor: text; }
+.inline-title-form { display: flex; align-items: center; gap: 6px; }
+.inline-title-input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; line-height: 26px; font-size: var(--ds-text-body); font-weight: 600; background: var(--ds-background-primary); border-color: var(--ds-border-strong); }
+.inline-title-confirm { width: 28px; height: 28px; min-width: 28px; min-height: 28px; flex-shrink: 0; border-radius: var(--ds-radius-md); border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-background-primary); color: var(--ds-accent-foreground); }
+.inline-title-confirm:hover:not(:disabled) { background: var(--ds-accent-tint); border-color: var(--ds-accent); }
+.inline-title-confirm:disabled { opacity: var(--ds-opacity-disabled); }
 .inspector-fields small, .palette-section code { color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); }
-.inspector-fields .field-label-row { position: absolute; right: 0; top: 0; }
-.inspector-fields .field-group { position: relative; }
-.inspector-fields label { position: absolute; clip-path: inset(50%); }
 .inspector-head { justify-content: start; padding: 0; margin-top: -12px; }
 .palette-row { gap: 0; }
 .palette-swatch { height: 26px; width: 26px; border: 1px solid var(--ds-background-secondary); }
 .palette-swatch + .palette-swatch { margin-left: -6px; }
 .folder-field label { display: flex; gap: 8px; align-items: center; }
 .folder-field select { min-width: 0; flex: 1; }
+</style>
+<style>
+/* 详情栏弹出菜单：Teleport 置顶浮层、紧凑贴合内容（无宽空隙）、默认向右弹出。 */
+.head-popover { position: fixed; z-index: 220; width: max-content; min-width: 0; padding: 4px; border-radius: var(--ds-radius-lg); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); box-shadow: var(--ds-shadow-menu); display: flex; flex-direction: column; gap: 2px; --app-region: no-drag; -webkit-app-region: no-drag; }
+.head-popover button { width: 100%; height: 30px; padding: 0 10px 0 8px; border-radius: var(--ds-radius-md); display: flex; align-items: center; justify-content: flex-start; gap: 6px; font-size: var(--ds-text-small); color: var(--ds-foreground-primary); white-space: nowrap; text-align: left; transition: background-color var(--ds-duration-fast); }
+.head-popover button:hover:not(:disabled), .head-popover button:focus-visible { background: var(--ds-surface-secondary); }
+.head-popover button:disabled { opacity: var(--ds-opacity-disabled); }
 </style>

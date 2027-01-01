@@ -33,6 +33,7 @@ function place(el: HTMLElement, tipEl: HTMLElement, preferred: TooltipPos) {
   coords.value = { left: Math.round(Math.max(pad, Math.min(Math.max(pad, vw - tw - pad), left))), top: Math.round(Math.max(pad, Math.min(Math.max(pad, vh - th - pad), top))) }
 }
 async function showFor(el: HTMLElement) {
+  if (el.getAttribute('aria-expanded') === 'true') { hide(); return }
   const label = el.dataset.tooltip?.trim(); if (!label) { hide(); return }
   activeEl = el; text.value = label; const preferred = inferPos(el); pos.value = preferred; visible.value = true
   try { tipRef.value?.showPopover?.() } catch {}
@@ -60,11 +61,12 @@ onMounted(() => {
   for (const [ev, fn] of LISTENERS) document.addEventListener(ev, fn, true)
   mo = new MutationObserver(() => {
     if (!activeEl || !visible.value) return
+    if (activeEl.getAttribute('aria-expanded') === 'true') { hide(); return }
     const next = activeEl.dataset.tooltip?.trim() || ''
     if (!next) hide()
     else if (next !== text.value) { text.value = next; void nextTick(() => { if (activeEl && tipRef.value) { place(activeEl, tipRef.value, inferPos(activeEl)); syncOverlay(true) } }) }
   })
-  mo.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-tooltip'] })
+  mo.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-tooltip', 'aria-expanded'] })
 })
 onBeforeUnmount(() => { syncOverlay(false); mo?.disconnect(); for (const [ev, fn] of LISTENERS) document.removeEventListener(ev, fn, true) })
 </script>

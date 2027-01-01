@@ -644,6 +644,7 @@ type (
 		AccentHex              string                     `json:"accentHex,omitempty"`
 		GridView               string                     `json:"gridView,omitempty"`
 		GridDensity            *float64                   `json:"gridDensity,omitempty"`
+		GridSize               *float64                   `json:"gridSize,omitempty"`
 		ShowCardTitles         *bool                      `json:"showCardTitles,omitempty"`
 	}
 	CaptureStatusDTO struct {

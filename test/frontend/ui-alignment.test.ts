@@ -78,6 +78,27 @@ test('图片焦点：三种画廊的边距、卡间距和标题开关均按实�
   assert.match(gallery, /\.asset-card\.is-selected \.card-title \{[^}]*color: var\(--ds-accent-foreground\)/)
 })
 
+test('卡片大小滑块：等比缩放保持宽高比并触发自适应列数/行高重排', () => {
+  const smallM = layoutGallery(sample, { mode: 'masonry', viewportWidth: 1200, density: 0.5, cardSize: 0, showCardTitles: false })
+  const baseM = layoutGallery(sample, { mode: 'masonry', viewportWidth: 1200, density: 0.5, cardSize: 0.5, showCardTitles: false })
+  const largeM = layoutGallery(sample, { mode: 'masonry', viewportWidth: 1200, density: 0.5, cardSize: 1, showCardTitles: false })
+  assert.ok(smallM.columnCount > baseM.columnCount && baseM.columnCount > largeM.columnCount, '缩小增加列数、放大减少列数')
+  assert.ok(smallM.items[0].width < baseM.items[0].width && baseM.items[0].width < largeM.items[0].width)
+  for (const layout of [smallM, baseM, largeM]) {
+    for (const pos of layout.items) {
+      const actualRatio = pos.width / pos.height
+      assert.ok(Math.abs(actualRatio - pos.item.aspectRatio) < 0.05, `瀑布流缩放须保持原始宽高比（期望 ${pos.item.aspectRatio}，实际 ${actualRatio.toFixed(3)}）`)
+    }
+  }
+  const smallJ = layoutGallery(sample, { mode: 'justified', viewportWidth: 1200, density: 0.5, cardSize: 0, showCardTitles: false })
+  const baseJ = layoutGallery(sample, { mode: 'justified', viewportWidth: 1200, density: 0.5, cardSize: 0.5, showCardTitles: false })
+  const largeJ = layoutGallery(sample, { mode: 'justified', viewportWidth: 1200, density: 0.5, cardSize: 1, showCardTitles: false })
+  assert.ok(smallJ.items[0].height < baseJ.items[0].height && baseJ.items[0].height < largeJ.items[0].height, '等高视图随卡片大小等比缩放行高')
+  const smallL = layoutGallery(sample, { mode: 'list', viewportWidth: 1200, density: 0.5, cardSize: 0, showCardTitles: false })
+  const largeL = layoutGallery(sample, { mode: 'list', viewportWidth: 1200, density: 0.5, cardSize: 1, showCardTitles: false })
+  assert.ok(smallL.items[0].height < largeL.items[0].height, '列表视图随卡片大小调整行高')
+})
+
 test('列数迟滞：临界带内保持旧列数，越带才增减', () => {
   // density 0.5 → target 216；3→4 列临界 usable = 4*216-6 = 858（viewport = 890）。
   const at = (viewport: number, prev: number) => columnCountForWidthStable(viewport, 0.5, prev)

@@ -70,7 +70,8 @@ test('规范 7/8：检查器头部精简、按需隐藏不支持入口、复制�
   assert.ok(!/:disabled="!item\.localFilePath"/.test(inspector), '访达按钮不得以灰置形式展示')
   assert.match(inspector, /<button v-if="!isReadOnly"[^>]*aria-label="移入废纸篓"/, '只读条目不显示移入废纸篓')
   assert.match(inspector, /<button v-if="item\.space !== 'collection' && !isReadOnly && !screenshot"/, '只读、收藏或截屏条目不显示精选')
-  assert.match(inspector, /<button v-if="item\.relativePath && item\.space !== 'collection' && !isReadOnly"[^>]*@click="renameOpen = !renameOpen">重命名/, '只读条目不显示重命名')
+  assert.ok(inspector.includes('@dblclick="beginInlineTitleEdit"') && inspector.includes('class="inline-title-form"') && inspector.includes('class="icon-btn inline-title-confirm"'), '标题须支持双击原地变为命名框并配确认按钮')
+  assert.ok(!inspector.includes('renameOpen') && !inspector.includes('rename-form') && !inspector.includes('>重命名</button>'), '须彻底移除悬停重命名按钮与下方独立命名框')
   assert.ok(inspector.includes('<button v-if="!isReadOnly" type="button" class="tag-remove"'), '只读条目不显示移除标签')
   assert.ok(inspector.includes('<form v-if="!isReadOnly" class="add-tag-form"'), '只读条目不显示添加标签')
   assert.match(inspector, /<button v-if="!isReadOnly"[^>]*@click="retryOcr">重新识别/, '只读条目不显示重新识别')
@@ -78,7 +79,13 @@ test('规范 7/8：检查器头部精简、按需隐藏不支持入口、复制�
   assert.ok(inspector.includes('<section v-if="canSaveToAsset" class="inspector-section collection-save"'), '不可转存时隐藏转存区')
   assert.ok(inspector.includes("const canSaveToAsset = computed(() => props.item.space === 'collection' && !props.libraryReadOnly && writableMounts.value.length > 0)"), '转存区仅在收藏条目、库可写且有可写文件夹时展示')
 
-  // 复制菜单：恰好 2 项
+  // 复制菜单：恰好 2 项、Teleport 置顶浮层、紧凑无宽空隙、默认向右弹出且抑制触发器气泡
+  assert.ok(inspector.includes('<Teleport to="body">') && inspector.includes('class="head-popover"'), '详情栏弹出菜单须 Teleport 到 body 置顶渲染，防被遮挡或裁切')
+  const popoverRule = inspector.match(/\.head-popover\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.ok(popoverRule.includes('position: fixed') && popoverRule.includes('z-index: 220'), '详情栏弹出菜单须使用高 z-index fixed 浮层置顶')
+  assert.ok(popoverRule.includes('width: max-content') && !popoverRule.includes('min-width: 152px'), '详情栏弹出菜单须紧凑贴合内容，严禁留出宽空隙')
+  assert.ok(inspector.includes('window.innerWidth - mw - pad), r.left'), '详情栏弹出菜单须默认向右弹出（左沿对齐触发按钮）')
+  assert.ok(read('components/IconTooltipHost.vue').includes("aria-expanded') === 'true'"), '菜单展开时须自动抑制触发器悬停气泡，防遮挡菜单')
   const menu = inspector.match(/<div v-if="copyMenuOpen" class="head-popover"[\s\S]*?<\/div>/)?.[0] ?? ''
   assert.equal((menu.match(/role="menuitem"/g) ?? []).length, 2, '复制菜单应恰好包含 2 项')
   assert.ok(menu.includes('复制资产') && menu.includes('复制路径') && menu.includes('复制链接'), '复制菜单应为复制资产 + 复制路径（仅链接时显示复制链接）')

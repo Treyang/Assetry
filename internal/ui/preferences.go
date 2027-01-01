@@ -101,6 +101,7 @@ type AppearancePrefs struct {
 	AccentHex      string   `json:"accent_hex,omitempty"`
 	GridView       string   `json:"grid_view,omitempty"`
 	GridDensity    *float64 `json:"grid_density,omitempty"`
+	GridSize       *float64 `json:"grid_size,omitempty"`
 	ShowCardTitles *bool    `json:"show_card_titles,omitempty"`
 }
 type NotchPrefs struct {
@@ -127,7 +128,7 @@ func DefaultAccountProfile() AccountProfile {
 	return AccountProfile{DisplayName: defaultAccountDisplayName(), AvatarTone: "terracotta"}
 }
 func DefaultAppearancePrefs() AppearancePrefs {
-	return AppearancePrefs{Preset: AppearancePresetWarmPaper, FontScale: fontScaleStandard, ThemeMode: "system", GridView: "justified", GridDensity: float64Ptr(0.5), ShowCardTitles: boolPtr(false)}
+	return AppearancePrefs{Preset: AppearancePresetWarmPaper, FontScale: fontScaleStandard, ThemeMode: "system", GridView: "justified", GridDensity: float64Ptr(0.5), GridSize: float64Ptr(0.5), ShowCardTitles: boolPtr(false)}
 }
 func DefaultNotchPrefs() NotchPrefs {
 	return NotchPrefs{Enabled: true, HoverExpand: true, HoverDelayMs: notchHoverDelayDefaultMs, ShowRecentShelf: true, ShowQuickText: true, ShowOrganizeHint: false, Style: "classic", Line: defaultNotchLinePrefs()}
@@ -178,6 +179,9 @@ func normalizePreferences(p UIPreferences) UIPreferences {
 	gd := 0.5
 	when(p.Appearance.GridDensity != nil, func() { gd = clampOrd(*p.Appearance.GridDensity, 0, 1) })
 	p.Appearance.GridDensity = &gd
+	gs := 0.5
+	when(p.Appearance.GridSize != nil, func() { gs = clampOrd(*p.Appearance.GridSize, 0, 1) })
+	p.Appearance.GridSize = &gs
 	when(p.Appearance.ShowCardTitles == nil, func() { p.Appearance.ShowCardTitles = boolPtr(false) })
 	p.Notch.HoverDelayMs, p.Notch.Style = clampOrd(p.Notch.HoverDelayMs, notchHoverDelayMinMs, notchHoverDelayMaxMs), "classic"
 	p.Notch.Line, p.Hotkeys, p.SmartViews = normalizeNotchLinePrefs(p.Notch.Line), normalizeHotkeysPrefs(p.Hotkeys), normalizeSmartViews(p.SmartViews)
@@ -320,7 +324,7 @@ func (a *AppController) preferencesToFacadeDTO() facade.PreferencesDTO {
 	a.ensurePrefs()
 	p := normalizePreferences(a.prefs)
 	px := clampOrd(int(p.Appearance.FontScale*fontSizeBasePx+0.5), fontSizeMinPx, fontSizeMaxPx)
-	return facade.PreferencesDTO{DisplayName: p.Account.DisplayName, Initials: p.Account.Initials, AvatarTone: p.Account.AvatarTone, Email: p.Account.Email, Role: p.Account.Role, Bio: p.Account.Bio, ThemePreset: p.Appearance.Preset, PrimaryHex: p.Appearance.PrimaryHex, SurfaceHex: p.Appearance.SurfaceHex, FontFamily: p.Appearance.FontFamily, FontSizePx: px, FontScale: p.Appearance.FontScale, ThemeMode: p.Appearance.ThemeMode, AccentTone: p.Appearance.AccentTone, AccentHex: p.Appearance.AccentHex, GridView: p.Appearance.GridView, GridDensity: float64Ptr(*p.Appearance.GridDensity), ShowCardTitles: boolPtr(p.Appearance.ShowCardTitles != nil && *p.Appearance.ShowCardTitles), NotchEnabled: p.Notch.Enabled, NotchHoverExpand: p.Notch.HoverExpand, NotchHoverDelayMs: p.Notch.HoverDelayMs, NotchShowRecent: p.Notch.ShowRecentShelf, NotchShowQuickText: p.Notch.ShowQuickText, NotchShowOrganize: p.Notch.ShowOrganizeHint, DefaultDropMountUID: p.Notch.DefaultDropMountUID, LastWorkspaceDir: p.LastWorkspaceParentDir, AppVersion: core.AppVersion, SmartViews: smartViewsToDTO(p.SmartViews), CollectionPlatforms: collectionPlatformsToDTO(p.CollectionPlatforms), ScreenshotCleanupRules: screenshotCleanupRulesToDTO(p.ScreenshotCleanupRules), NotchLine: notchLineToDTO(p.Notch.Line), AvailableNotchEntries: a.availableNotchEntryDTOs(), Capture: &facade.CapturePrefsDTO{AutoTakeover: p.Capture.AutoTakeover, AllowOverrideCustom: p.Capture.AllowOverrideCustom}, Hotkeys: hotkeysToFacadeDTO(p.Hotkeys)}
+	return facade.PreferencesDTO{DisplayName: p.Account.DisplayName, Initials: p.Account.Initials, AvatarTone: p.Account.AvatarTone, Email: p.Account.Email, Role: p.Account.Role, Bio: p.Account.Bio, ThemePreset: p.Appearance.Preset, PrimaryHex: p.Appearance.PrimaryHex, SurfaceHex: p.Appearance.SurfaceHex, FontFamily: p.Appearance.FontFamily, FontSizePx: px, FontScale: p.Appearance.FontScale, ThemeMode: p.Appearance.ThemeMode, AccentTone: p.Appearance.AccentTone, AccentHex: p.Appearance.AccentHex, GridView: p.Appearance.GridView, GridDensity: float64Ptr(*p.Appearance.GridDensity), GridSize: float64Ptr(*p.Appearance.GridSize), ShowCardTitles: boolPtr(p.Appearance.ShowCardTitles != nil && *p.Appearance.ShowCardTitles), NotchEnabled: p.Notch.Enabled, NotchHoverExpand: p.Notch.HoverExpand, NotchHoverDelayMs: p.Notch.HoverDelayMs, NotchShowRecent: p.Notch.ShowRecentShelf, NotchShowQuickText: p.Notch.ShowQuickText, NotchShowOrganize: p.Notch.ShowOrganizeHint, DefaultDropMountUID: p.Notch.DefaultDropMountUID, LastWorkspaceDir: p.LastWorkspaceParentDir, AppVersion: core.AppVersion, SmartViews: smartViewsToDTO(p.SmartViews), CollectionPlatforms: collectionPlatformsToDTO(p.CollectionPlatforms), ScreenshotCleanupRules: screenshotCleanupRulesToDTO(p.ScreenshotCleanupRules), NotchLine: notchLineToDTO(p.Notch.Line), AvailableNotchEntries: a.availableNotchEntryDTOs(), Capture: &facade.CapturePrefsDTO{AutoTakeover: p.Capture.AutoTakeover, AllowOverrideCustom: p.Capture.AllowOverrideCustom}, Hotkeys: hotkeysToFacadeDTO(p.Hotkeys)}
 }
 func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) facade.PreferencesDTO {
 	a.ensurePrefs()
@@ -333,6 +337,7 @@ func (a *AppController) applyFacadePreferencesDTO(dto facade.PreferencesDTO) fac
 	p.Appearance.AccentHex = pick(dto.AccentHex != "", dto.AccentHex, p.Appearance.AccentHex)
 	p.Appearance.GridView = pick(dto.GridView != "", dto.GridView, p.Appearance.GridView)
 	when(dto.GridDensity != nil, func() { p.Appearance.GridDensity = float64Ptr(clampOrd(*dto.GridDensity, 0, 1)) })
+	when(dto.GridSize != nil, func() { p.Appearance.GridSize = float64Ptr(clampOrd(*dto.GridSize, 0, 1)) })
 	when(dto.ShowCardTitles != nil, func() { p.Appearance.ShowCardTitles = boolPtr(*dto.ShowCardTitles) })
 	if dto.FontSizePx >= fontSizeMinPx && dto.FontSizePx <= fontSizeMaxPx {
 		p.Appearance.FontScale = float32(dto.FontSizePx) / fontSizeBasePx

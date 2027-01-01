@@ -9,15 +9,15 @@ const props = withDefaults(defineProps<{
   allowSave?: boolean
   query: string; kindGroup: KindGroup; inspectorOpen: boolean
   mountViews?: MountViewOption[]; activeMountViewKey?: string
-  sidebarOpen?: boolean; gridView?: GridViewMode; gridDensity?: number; sortBy?: SearchSortBy
+  sidebarOpen?: boolean; gridView?: GridViewMode; gridDensity?: number; gridSize?: number; sortBy?: SearchSortBy
   selectedColors?: string[]; semanticEnabled?: boolean
   settingsOpen?: boolean; showViewOptions?: boolean
-}>(), { sidebarOpen: true, showViewOptions: true, gridView: 'justified', gridDensity: 0.5, sortBy: 'newest', selectedColors: () => [], semanticEnabled: true, settingsOpen: false })
+}>(), { sidebarOpen: true, showViewOptions: true, gridView: 'justified', gridDensity: 0.5, gridSize: 0.5, sortBy: 'newest', selectedColors: () => [], semanticEnabled: true, settingsOpen: false })
 const emit = defineEmits<{
   'save-search': []
   'update:query': [value: string]; 'update:kindGroup': [value: KindGroup]
   'toggle-inspector': []; 'set-mount-view': [viewKey: string]
-  'toggle-sidebar': []; 'update:gridView': [value: GridViewMode]; 'update:gridDensity': [value: number]
+  'toggle-sidebar': []; 'update:gridView': [value: GridViewMode]; 'update:gridDensity': [value: number]; 'update:gridSize': [value: number]
   'update:sortBy': [value: SearchSortBy]; 'toggle-color': [color: string]
   'update:semanticEnabled': [value: boolean]; 'search-submit': []; 'view-options-open': [open: boolean]; 'kind-menu-open': [open: boolean]
 }>()
@@ -174,6 +174,7 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
         <Teleport to="body"><div v-if="viewOptionsOpen" id="pond-view-options" ref="viewOptionsPanel" class="view-options ds-pop pop-open" role="dialog" aria-label="视图调节面板" :style="viewOptionsPosition" @keydown.escape.stop.prevent="closeViewOptions(true)">
           <div class="vo-section"><span class="vo-label">视图</span><div class="vo-grid"><button v-for="o in viewOptions" :key="o.value" type="button" :class="{ 'is-active': gridView === o.value }" :aria-pressed="gridView === o.value" @click="emit('update:gridView', o.value)"><IconSvg :name="o.icon" /><span>{{ o.label }}</span></button></div></div>
           <div class="vo-section"><span class="vo-label" id="vo-density-label">卡片密度</span><div class="vo-density"><span>紧凑</span><MagneticSlider :model-value="gridDensity" :min="0" :max="1" :step="0.01" :default-value="0.5" label="卡片密度" @update:model-value="emit('update:gridDensity', $event)" /><span>宽松</span></div></div>
+          <div class="vo-section"><span class="vo-label" id="vo-size-label">卡片大小</span><div class="vo-density"><span>小</span><MagneticSlider :model-value="gridSize" :min="0" :max="1" :step="0.01" :default-value="0.5" label="卡片大小" @update:model-value="emit('update:gridSize', $event)" /><span>大</span></div></div>
           <div class="vo-section"><label class="vo-label" for="vo-sort">排序</label><select id="vo-sort" :value="sortBy" @change="emit('update:sortBy', ($event.target as HTMLSelectElement).value as SearchSortBy)"><option v-for="o in sortOptions" :key="o.value" :value="o.value">{{ o.label }}</option></select></div>
           <div class="vo-section"><span class="vo-label">主色筛选</span><div class="vo-colors"><button v-for="c in colorSwatches" :key="c" type="button" :style="{ backgroundColor: c }" :class="{ 'is-active': selectedColors.includes(c) }" :aria-label="`按主色 ${c} 筛选`" :aria-pressed="selectedColors.includes(c)" @click="emit('toggle-color', c)"></button></div></div>
         </div></Teleport>
