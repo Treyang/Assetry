@@ -151,7 +151,7 @@ type (
 )
 
 const (
-	AppName, AppVersion                                                                              = "assetry", "0.1.0-alpha"
+	AppName, AppVersion                                                                              = "AsseTry", "0.1.0-alpha"
 	UpdatePhaseIdle, UpdatePhaseChecking, UpdatePhaseUpToDate, UpdatePhaseAvailable      UpdatePhase = "idle", "checking", "up_to_date", "available"
 	UpdatePhaseDownloading, UpdatePhaseReady, UpdatePhaseFailed, UpdatePhaseUnconfigured UpdatePhase = "downloading", "ready", "failed", "unconfigured"
 )
@@ -659,7 +659,7 @@ func (s *LibraryStore) RestoreLastLibrary() LaunchRestoreOutcome {
 		s.enterDisconnectedState(res.Location)
 		return RestoreOffline
 	case libfs.DirectoryEmpty, libfs.DirectoryNonEmptyNonLibrary:
-		s.OnboardingErrorMessage, s.ShowOnboardingWindow = fmt.Sprintf("上次的资产库「%s」中未找到 assetry 索引，请重新选择", res.Location.DisplayName()), true
+		s.OnboardingErrorMessage, s.ShowOnboardingWindow = fmt.Sprintf("上次的资产库「%s」中未找到 AsseTry 索引，请重新选择", res.Location.DisplayName()), true
 		return RestoreNotLibrary
 	case libfs.DirectoryUnreadableOrUnwritable:
 		s.OnboardingErrorMessage = fmt.Sprintf("上次的资产库「%s」当前不可读写，请检查权限或重新选择文件夹", res.Location.DisplayName())

@@ -211,7 +211,7 @@ func (a *AppController) setupAppMenu() {
 	mi := func(label, acc string, fn func()) *mygo.MenuItem {
 		return &mygo.MenuItem{Label: label, Accelerator: acc, Click: func(*mygo.MenuItem, *mygo.Window) { fn() }}
 	}
-	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Role: mygo.RoleAppMenu}, {Label: "文件", Submenu: []*mygo.MenuItem{mi("打开 assetry 主窗口", "CmdOrCtrl+O", a.openPrimarySurface), mi("偏好设置…", "CmdOrCtrl+,", a.openVueSettings), mi("展开 / 收起顶部挂线", "CmdOrCtrl+K", a.toggleNotchPreview), mi("重新扫描挂载文件夹", "CmdOrCtrl+R", a.scanAllMountsAsync), mi("断开浏览器扩展连接", "", a.disconnectBrowserExtensions), mygo.Separator(), {Role: mygo.RoleClose}}}, {Role: mygo.RoleEditMenu}, {Role: mygo.RoleWindowMenu}}))
+	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Role: mygo.RoleAppMenu}, {Label: "文件", Submenu: []*mygo.MenuItem{mi("打开 AsseTry 主窗口", "CmdOrCtrl+O", a.openPrimarySurface), mi("偏好设置…", "CmdOrCtrl+,", a.openVueSettings), mi("展开 / 收起顶部挂线", "CmdOrCtrl+K", a.toggleNotchPreview), mi("重新扫描挂载文件夹", "CmdOrCtrl+R", a.scanAllMountsAsync), mi("断开浏览器扩展连接", "", a.disconnectBrowserExtensions), mygo.Separator(), {Role: mygo.RoleClose}}}, {Role: mygo.RoleEditMenu}, {Role: mygo.RoleWindowMenu}}))
 }
 func (a *AppController) setupWindows() {
 	when(a.opts.ExpandNotchOnLaunch, func() {
@@ -460,7 +460,7 @@ func (a *AppController) setupTray() {
 	if a == nil || !a.appReady || a.quitting || a.tray != nil {
 		return
 	}
-	t, err := mygo.NewTray(mygo.TrayOptions{ID: "assetry-clothesline", Icon: trayIconPNG, IconIsTemplate: true, ToolTip: "assetry 顶部挂线", Menu: a.buildTrayMenu()})
+	t, err := mygo.NewTray(mygo.TrayOptions{ID: "assetry-clothesline", Icon: trayIconPNG, IconIsTemplate: true, ToolTip: "AsseTry", Menu: a.buildTrayMenu()})
 	if err != nil {
 		log.Printf("assetry/tray: 创建菜单栏状态图标失败: %v", err)
 		return
@@ -473,9 +473,9 @@ func (a *AppController) buildTrayMenu() *mygo.Menu {
 	}
 	toggle := pick(a.view != nil && a.view.NotchState.Kind != NotchCollapsed, "收起挂线", "展开挂线")
 	return mygo.NewMenu([]*mygo.MenuItem{
-		mi(toggle, a.toggleNotchPreview), mi("打开 assetry 主窗口", a.openPrimarySurface), mygo.Separator(),
+		mi(toggle, a.toggleNotchPreview), mi("打开 AsseTry 主窗口", a.openPrimarySurface), mygo.Separator(),
 		mi("粘贴剪贴板到素材库", func() { a.pasteClipboardIntoLibrary(true) }), mi("清空最近截图", a.clearFlowFromLine), mygo.Separator(),
-		mi("偏好设置…", a.openVueSettings), mygo.Separator(), mi("退出 assetry", a.triggerAppQuit),
+		mi("偏好设置…", a.openVueSettings), mygo.Separator(), mi("退出 AsseTry", a.triggerAppQuit),
 	})
 }
 func (a *AppController) refreshTrayMenu() {

@@ -71,7 +71,7 @@ onUnmounted(() => {
 </script>
 <template>
   <nav class="primary-rail" aria-label="独立栏">
-    <button type="button" class="rail-brand" :class="{ 'is-active': homeActive && !settingsOpen }" :aria-pressed="Boolean(homeActive && !settingsOpen)" aria-label="assetry 资产树主页" data-tooltip="assetry" data-tooltip-pos="bottom" @click="emit('go-home')">
+    <button type="button" class="rail-brand" :class="{ 'is-active': homeActive && !settingsOpen }" :aria-pressed="Boolean(homeActive && !settingsOpen)" aria-label="AsseTry 资产树主页" data-tooltip="AsseTry" data-tooltip-pos="bottom" @click="emit('go-home')">
       <img :src="'./assetry.png'" alt="" width="36" height="36" draggable="false" />
     </button>
     <hr class="rail-divider" aria-hidden="true" />
@@ -83,7 +83,7 @@ onUnmounted(() => {
         <IconSvg name="bookmark" :size="16" />
       </button>
       <button type="button" role="tab" class="rail-btn" :class="{ 'is-active': !settingsOpen && !homeActive && activeSection === 'screenshots' }" :aria-selected="!settingsOpen && !homeActive && activeSection === 'screenshots'" aria-label="截屏" data-tooltip="截屏" @click="emit('select-section', 'screenshots')">
-        <IconSvg name="camera" :size="16" />
+        <IconSvg name="clothesline" :size="16" />
       </button>
       <div v-if="pages?.length" ref="tray" :style="{ '--tray-height': pages.length * 32 + 'px' }" class="extension-tray" :class="{ expanded }"
         @pointerenter="toggle(true, 120)" @pointerleave="toggle(false, 220)"

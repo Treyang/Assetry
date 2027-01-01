@@ -13,7 +13,7 @@ function normalizePort(value) {
   const port = Number.parseInt(String(value ?? '').trim(), 10);
   return Number.isInteger(port) && port >= MIN_PORT && port <= MAX_PORT ? port : DEFAULT_PORT_START;
 }
-const detectClientName = () => `assetry 扩展 (${/Edg\//i.test(typeof navigator !== 'undefined' ? navigator.userAgent || '' : '') ? 'Edge' : 'Chrome'})`;
+const detectClientName = () => `AsseTry 扩展 (${/Edg\//i.test(typeof navigator !== 'undefined' ? navigator.userAgent || '' : '') ? 'Edge' : 'Chrome'})`;
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer); let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -93,7 +93,7 @@ async function setFeedback(level, text, detail = '', options = {}) {
   const feedback = { level, text, detail, at: Date.now(), tabId: options.tabId };
   await storage.set({ [K.LAST_FEEDBACK]: feedback }); send({ type: 'STATE_UPDATED', payload: { lastFeedback: feedback } });
   try {
-    await chrome.action.setTitle({ title: `assetry：${text}` });
+    await chrome.action.setTitle({ title: `AsseTry：${text}` });
     const [color, badge] = { error: ['#DC2626', '!'], warn: ['#D97706', '限'], success: ['#0D9384', '✓'] }[level] || ['', ''];
     if (color) await chrome.action.setBadgeBackgroundColor({ color });
     await chrome.action.setBadgeText({ text: badge });
@@ -107,14 +107,14 @@ function describeBridgeError(httpStatus, body, port, context = 'request') {
   const code = String(body?.code || body?.error_code || '').toLowerCase();
   const serverMsg = String(body?.message || body?.error || '').trim();
   const messages = {
-    0: `无法连接 assetry 桌面端（127.0.0.1:${port}），请确认桌面端已启动且端口一致`,
-    401: '配对令牌已失效或被撤销，请在扩展弹窗点击「连接 assetry」重新配对',
+    0: `无法连接 AsseTry 桌面端（127.0.0.1:${port}），请确认桌面端已启动且端口一致`,
+    401: '配对令牌已失效或被撤销，请在扩展弹窗点击「连接 AsseTry」重新配对',
     403: context === 'pair' ? '桌面端已拒绝配对，或 60 秒内未完成确认' : serverMsg || '无权访问本地桥接服务，请重新配对扩展',
-    409: 'assetry 当前尚未挂载资产库，请先在桌面端打开或选择库文件夹',
+    409: 'AsseTry 当前尚未挂载资产库，请先在桌面端打开或选择库文件夹',
     413: '提交内容超过本地桥接大小限制（单批 JSON ≤ 4MB，单图 ≤ 50MB）',
-    423: 'assetry 资产库当前处于只读状态，无法写入新条目',
+    423: 'AsseTry 资产库当前处于只读状态，无法写入新条目',
     429: serverMsg || '本地请求过于频繁，请稍候再试',
-    503: 'assetry 资产库当前离线或不可用，请检查外接磁盘或库目录状态'
+    503: 'AsseTry 资产库当前离线或不可用，请检查外接磁盘或库目录状态'
   };
   if (['library_unmounted', 'unmounted'].includes(code)) return messages[409];
   if (['library_read_only', 'read_only'].includes(code)) return messages[423];
@@ -212,7 +212,7 @@ async function bridgeFetch(path, options = {}) {
   const { method = 'GET', body, headers = {}, requireAuth = true, timeoutMs = 15000, portOverride = null, context = 'request', _autoDiscoverAttempted = false } = options;
   const config = await getConfig();
   const port = portOverride ? normalizePort(portOverride) : config.port, { token } = config;
-  if (requireAuth && !token) return { ok: false, status: 401, code: 'not_paired', error: '扩展尚未与 assetry 配对，请先点击「连接 assetry」' };
+  if (requireAuth && !token) return { ok: false, status: 401, code: 'not_paired', error: '扩展尚未与 AsseTry 配对，请先点击「连接 AsseTry」' };
   if (requireAuth && !isPortVerifiedForToken(port, token)) {
     const pre = await probeHealth(port, 1200, { token, extensionId: runtimeId() });
     if (!pre.verified) {
@@ -220,7 +220,7 @@ async function bridgeFetch(path, options = {}) {
         const found = await discoverBridgePortDetailed({ preferredPort: port, token });
         if (found.port && found.verified) return bridgeFetch(path, { ...options, portOverride: found.port, _autoDiscoverAttempted: true });
       }
-      return { ok: false, status: pre.ok ? 401 : 0, code: pre.ok ? 'unverified_bridge' : 'unreachable', error: pre.ok ? '未能验证桌面端身份，配对令牌可能已失效或该端口非已配对的 assetry，请在弹窗重新配对' : describeBridgeError(0, null, port, context) };
+      return { ok: false, status: pre.ok ? 401 : 0, code: pre.ok ? 'unverified_bridge' : 'unreachable', error: pre.ok ? '未能验证桌面端身份，配对令牌可能已失效或该端口非已配对的 AsseTry，请在弹窗重新配对' : describeBridgeError(0, null, port, context) };
     }
   }
   const finalHeaders = { ...headers, ...(requireAuth ? { Authorization: `Bearer ${token}` } : {}) };
@@ -237,7 +237,7 @@ async function bridgeFetch(path, options = {}) {
   } catch (err) {
     invalidateVerifiedPort(port);
     const isTimeout = err?.name === 'AbortError';
-    result = { ok: false, status: 0, code: isTimeout ? 'timeout' : 'unreachable', error: isTimeout ? (context === 'pair' ? '配对等待超时（60 秒内未收到桌面端确认）' : `连接 assetry 桌面端超时（127.0.0.1:${port}）`) : describeBridgeError(0, null, port, context) };
+    result = { ok: false, status: 0, code: isTimeout ? 'timeout' : 'unreachable', error: isTimeout ? (context === 'pair' ? '配对等待超时（60 秒内未收到桌面端确认）' : `连接 AsseTry 桌面端超时（127.0.0.1:${port}）`) : describeBridgeError(0, null, port, context) };
   }
   // 剪藏请求已经发出，连接中断时桌面端可能已经提交。仅允许发送前自动发现。
   if (path === '/v1/items/clip' && method === 'POST') return result;
@@ -267,7 +267,7 @@ async function checkBridgeStatus(portOverride = null) {
 }
 async function pairWithDesktop() {
   const { port } = await getConfig(), health = await bridgeFetch('/v1/health', { requireAuth: false, timeoutMs: 4000, context: 'health' });
-  if (!health.ok || health.data?.app !== 'assetry' || health.data?.protocol !== 'v1') { const msg = health.ok ? `端口 ${port} 上的服务不是 assetry，请确认端口号是否正确` : health.error; await setFeedback('error', msg); return { ok: false, error: msg }; }
+  if (!health.ok || health.data?.app !== 'assetry' || health.data?.protocol !== 'v1') { const msg = health.ok ? `端口 ${port} 上的服务不是 AsseTry，请确认端口号是否正确` : health.error; await setFeedback('error', msg); return { ok: false, error: msg }; }
   const resp = await bridgeFetch('/v1/pair', { method: 'POST', requireAuth: false, timeoutMs: 65000, context: 'pair', body: { client_name: detectClientName(), extension_id: runtimeId() } });
   if (!resp.ok) { await setFeedback('error', resp.error); return { ok: false, error: resp.error }; }
   const token = String(resp.data?.token || resp.data?.access_token || '').trim();
@@ -277,7 +277,7 @@ async function pairWithDesktop() {
     await setFeedback('error', error);
     return { ok: false, error, status };
   }
-  await setFeedback('success', '已成功连接 assetry 桌面端');
+  await setFeedback('success', '已成功连接 AsseTry 桌面端');
   return { ok: true, status };
 }
 async function disconnectPair() { await storage.remove(K.TOKEN); const status = await checkBridgeStatus(); await setFeedback('info', '已清除本地配对令牌，可随时重新连接'); return { ok: true, status }; }
@@ -319,7 +319,7 @@ async function clipToAssetry(payload, options = {}) {
     body = { kind: 'link', url: pageUrl, source_url: pageUrl, title: payload.title || '视频收藏', note: payload.note || '', poster_url: posterUrl, media_type: 'video', destination, tags };
     const resp = await bridgeFetch('/v1/items/clip', { method: 'POST', body, timeoutMs, context: 'clip' });
     if (!resp.ok) { if (!options.quiet) await setFeedback('error', resp.error, '', { ...options, openPopupOnError: true }); return { ok: false, error: resp.error }; }
-    const message = '已收藏视频封面与网页链接到 assetry 收藏夹';
+    const message = '已收藏视频封面与网页链接到 AsseTry 收藏夹';
     if (!options.quiet) await setFeedback('success', message, payload.title || pageUrl, options);
     return { ok: true, data: resp.data, message };
   }
@@ -351,7 +351,7 @@ async function clipToAssetry(payload, options = {}) {
   } else Object.assign(body, { destination, tags });
   const resp = await bridgeFetch('/v1/items/clip', { method: 'POST', body, timeoutMs, context: 'clip' });
   if (!resp.ok) { if (!options.quiet) await setFeedback('error', resp.error, '', { ...options, openPopupOnError: true }); return { ok: false, error: resp.error }; }
-  const message = `已发送${{ image: '图片', video: '视频', note: '文本片段', link: '链接' }[kind] || '内容'}到 assetry 全部`;
+  const message = `已发送${{ image: '图片', video: '视频', note: '文本片段', link: '链接' }[kind] || '内容'}到 AsseTry 全部`;
   if (!options.quiet) await setFeedback('success', message, payload.title || payload.mediaUrl || payload.url || '', options);
   return { ok: true, data: resp.data, message };
 }
@@ -374,7 +374,7 @@ function registerContextMenus() {
   const task = contextMenuChain.then(() => new Promise((resolve) => {
     chrome.contextMenus.removeAll(() => {
       void chrome.runtime?.lastError;
-      chrome.contextMenus.create({ id: CONTEXT_MENU_ID, title: '发送到 assetry', contexts: ['link', 'image', 'video', 'selection', 'page'] }, () => {
+      chrome.contextMenus.create({ id: CONTEXT_MENU_ID, title: '发送到 AsseTry', contexts: ['link', 'image', 'video', 'selection', 'page'] }, () => {
         void chrome.runtime?.lastError;
         resolve();
       });
@@ -483,7 +483,7 @@ async function handleCapturedXBookmarks(payload, senderTabId) {
     await setRateLimitState({ limited: false, remaining, resetAt: resetSec ? resetSec * 1000 : 0, retryAfterSec: 0, reason: '' });
   }
   if (!tweets.length) return { ok: true, empty: true };
-  if (!(await getConfig()).token) return stopXSyncOnError(senderTabId, `已拦截 ${tweets.length} 条 X 书签，请先点击扩展图标「连接 assetry」`, 'warn', { lastFolderName: folderName });
+  if (!(await getConfig()).token) return stopXSyncOnError(senderTabId, `已拦截 ${tweets.length} 条 X 书签，请先点击扩展图标「连接 AsseTry」`, 'warn', { lastFolderName: folderName });
   const checkResp = await bridgeFetch('/v1/x/bookmarks/check', { method: 'POST', body: { tweet_ids: tweets.map((t) => t.tweet_id) }, timeoutMs: 15000, context: 'x_check' });
   if (!checkResp.ok) return stopXSyncOnError(senderTabId, checkResp.error);
   const existingIds = new Set(Array.isArray(checkResp.data?.existing_ids) ? checkResp.data.existing_ids.map(String) : []);
@@ -515,8 +515,8 @@ async function handleCapturedXBookmarks(payload, senderTabId) {
 
 const withState = async (result) => ({ ...result, state: await getAllState() });
 async function startXSync({ tabId, mode }) {
-  const status = await checkBridgeStatus(), reasons = { unmounted: 'assetry 尚未挂载资产库，请先在桌面端选择库文件夹', read_only: 'assetry 资产库当前为只读状态，无法写入', disconnected: 'assetry 资产库当前离线，请检查磁盘连接' };
-  let error = !status.bridgeOnline ? (status.errorMessage || 'assetry 桌面端未启动') : !status.paired ? '扩展尚未配对，请先点击「连接 assetry」' : status.libraryStatus !== 'ready' ? (reasons[status.libraryStatus] || `资产库状态不可写（${status.libraryStatus}）`) : '';
+  const status = await checkBridgeStatus(), reasons = { unmounted: 'AsseTry 尚未挂载资产库，请先在桌面端选择库文件夹', read_only: 'AsseTry 资产库当前为只读状态，无法写入', disconnected: 'AsseTry 资产库当前离线，请检查磁盘连接' };
+  let error = !status.bridgeOnline ? (status.errorMessage || 'AsseTry 桌面端未启动') : !status.paired ? '扩展尚未配对，请先点击「连接 AsseTry」' : status.libraryStatus !== 'ready' ? (reasons[status.libraryStatus] || `资产库状态不可写（${status.libraryStatus}）`) : '';
   const state = await getAllState();
   if (!error && state.rateLimit.limited && state.rateLimit.resetAt > Date.now()) error = `当前处于 X 限流冷却中，请在 ${Math.ceil((state.rateLimit.resetAt - Date.now()) / 1000)} 秒后再启动自动滚动`;
   if (error) return { ok: false, error };

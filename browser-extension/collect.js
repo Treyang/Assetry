@@ -171,7 +171,7 @@ async function saveContent(items, destination = 'asset', tags = [], options = {}
   if (!items?.length) throw new Error('请先选择内容');
   const status = await checkBridgeStatus();
   if (!status.paired || status.libraryStatus !== 'ready') throw new Error(status.errorMessage || '请先连接可写的资产库');
-  if (!status.contentClip) throw new Error('桌面端需要更新才能收集内容，请安装新版 assetry');
+  if (!status.contentClip) throw new Error('桌面端需要更新才能收集内容，请安装新版 AsseTry');
   const failed = [];
   let error = '';
   for (const item of items) {

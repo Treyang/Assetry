@@ -71,7 +71,7 @@ test('PrimaryRail：截屏入口位于收藏与扩展之间，资产库图标承
   assert.ok(order.every((i) => i > 0), '主级 Rail 必须包含四个入口')
   assert.deepEqual([...order].sort((a, b) => a - b), order, '截屏必须位于收藏下方、扩展上方')
   assert.ok(rail.includes('data-tooltip="截屏"'), '截屏入口须带 data-tooltip')
-  assert.match(rail, /<IconSvg name="camera" :size="16" \/>/, '截屏入口应使用 kubai-line 相机图标')
+  assert.match(rail, /<IconSvg name="clothesline" :size="16" \/>/, '截屏入口应同步使用菜单栏挂线图标')
   assert.ok(rail.includes('data-drop-screenshots-library'), '「资产库」图标必须声明截屏投放目标')
   assert.match(rail, /\.rail-btn\.is-drop-target \{[^}]*var\(--ds-accent\)/, 'dragover 必须有明确高亮态')
 })

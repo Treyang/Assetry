@@ -1,4 +1,4 @@
-# assetry
+# AsseTry
 
 macOS 优先的原生轻量灵感与本地资产管家——融合「屏幕顶部刘海悬浮操作盘 + 去主库多文件夹挂载（`~/assetry/` 可见数据目录 + 外部文件夹零 `.assetry` 污染）」体验，区分「资产 / 原始资料 / 独立收藏夹」三层空间，专注随手收容、端侧 Apple Vision OCR 识图、防臃肿中文全文检索、文档/日记工作台与轻量复用。
 
@@ -15,10 +15,10 @@ macOS 优先的原生轻量灵感与本地资产管家——融合「屏幕顶�
 # 一键全量构建与自检（Go 格式/构建/单测/-race/迁移自检 + Swift Helper + 架构安全守卫 + 前端 80 项与扩展单测）
 ./scripts/verify.sh
 
-# 打包本地 macOS .app（产物落位 dist/Assetry.app，内嵌 Swift Helper、libSqlitecore.dylib 与许可/致谢文件）
+# 打包本地 macOS .app（产物落位 dist/AsseTry.app，内嵌 Swift Helper、libSqlitecore.dylib 与许可/致谢文件）
 ./scripts/package-app.sh
 
-# 打包并安装到 /Applications/Assetry.app（可配合设置页开启「开机自动启动」）
+# 打包并安装到 /Applications/AsseTry.app（可配合设置页开启「开机自动启动」）
 ./scripts/package-app.sh --install
 
 # 单独开发运行（首启自动创建 ~/assetry/ 并直进主页）
@@ -32,9 +32,9 @@ CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry
   - `⌘⇧K`：随时呼出 / 收起「迷你快搜」浮窗
   - `⌘⇧N`：随时呼出 / 收起「快速记录」浮窗
   - `⌘⇧L`：随时展开 / 收起顶部挂线刘海
-- **开机静默常驻**：从 `/Applications/Assetry.app` 启动后，在「设置 → 通用」打开「开机自动启动」，系统登录时将仅静默驻留顶部刘海、不弹主窗口。
-- **截屏位置急救还原**：若异常退出导致系统截图位置未自动还原，可随时在终端执行 `/Applications/Assetry.app/Contents/MacOS/assetry --restore-screencapture` 按比较后规则无损恢复。
-- **排障与日志**：命令行排障可直接前台运行 `/Applications/Assetry.app/Contents/MacOS/assetry` 查看标准错误日志；数据库健康自检可执行 `/Applications/Assetry.app/Contents/MacOS/assetry --check`。
+- **开机静默常驻**：从 `/Applications/AsseTry.app` 启动后，在「设置 → 通用」打开「开机自动启动」，系统登录时将仅静默驻留顶部刘海、不弹主窗口。
+- **截屏位置急救还原**：若异常退出导致系统截图位置未自动还原，可随时在终端执行 `/Applications/AsseTry.app/Contents/MacOS/assetry --restore-screencapture` 按比较后规则无损恢复。
+- **排障与日志**：命令行排障可直接前台运行 `/Applications/AsseTry.app/Contents/MacOS/assetry` 查看标准错误日志；数据库健康自检可执行 `/Applications/AsseTry.app/Contents/MacOS/assetry --check`。
 
 ## 目录导览
 
@@ -49,10 +49,10 @@ CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry
 
 ## 浏览器扩展（v0.3）
 
-1. 先启动 assetry（默认直接打开 `~/assetry/` 数据目录并进入主页）。
+1. 先启动 AsseTry（默认直接打开 `~/assetry/` 数据目录并进入主页）。
 2. Chrome 打开 `chrome://extensions`，打开右上角「开发者模式」，点「加载已解压的扩展程序」，选本仓库的 `browser-extension/` 目录（Edge 在 `edge://extensions` 操作相同）。
 3. 升级旧版时先启动配套桌面端，再在扩展管理页重新加载整个扩展。未配对时点「发起配对」，在桌面主窗允许连接。
-4. 点「收集」或按快捷键读取当前页。右键「发送到 assetry」读取目标链接内容，跨站时按需授权。单件保存媒体、说明和出处，多件勾选，纯文保存为笔记。无法提取时请打开目标页重试，不创建链接卡。
+4. 点「收集」或按快捷键读取当前页。右键「发送到 AsseTry」读取目标链接内容，跨站时按需授权。单件保存媒体、说明和出处，多件勾选，纯文保存为笔记。无法提取时请打开目标页重试，不创建链接卡。
 5. 普通收集进入资产库。已启用的平台另有「收藏并整理」，可以加标签。X 书签页保留被动、增量和全量同步。
 
 端口默认在 `41627..41646` 区间动态探测并与扩展自动握手（校验 `auth_proof`）；如需锁定固定端口，可用环境变量 `ASSETRY_BRIDGE_PORT` 覆盖并在扩展弹窗填入同一端口。在独立设置窗「通用」分区或应用菜单可重新配对或断开浏览器扩展连接。

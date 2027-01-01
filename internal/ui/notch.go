@@ -890,7 +890,7 @@ func (a *AppController) ensureMiniWindow(slot, targetURL string, w, h int, reuse
 	a.destroyTakenMiniSlot(slot, oldWV, oldWin)
 	opts := makeOpts()
 	opts.BackgroundColor = pick(a.miniDark(), "#090A0D", "#FFFFFF")
-	win = mygo.NewWindow(mygo.WindowOptions{Title: "assetry 迷你浮窗", Width: w, Height: h, Frameless: true, BackgroundColor: opts.BackgroundColor, CornerRadius: 16, Panel: true, AlwaysOnTop: true, DisableResize: true, DisableMove: true, Hidden: true, Content: ui.View(func(c *ui.Context) { a.renderMiniPopover(c, slot) })})
+	win = mygo.NewWindow(mygo.WindowOptions{Title: "AsseTry 迷你浮窗", Width: w, Height: h, Frameless: true, BackgroundColor: opts.BackgroundColor, CornerRadius: 16, Panel: true, AlwaysOnTop: true, DisableResize: true, DisableMove: true, Hidden: true, Content: ui.View(func(c *ui.Context) { a.renderMiniPopover(c, slot) })})
 	applyMiniWindowBehavior(win)
 	var err error
 	if wv, err = win.NewWebView(opts); err != nil {

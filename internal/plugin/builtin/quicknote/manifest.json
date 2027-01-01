@@ -1,6 +1,6 @@
 {"manifestVersion":1,"id":"dev.assetry.quicknote","name":"快捷便签","version":"1.0.0","minHostVersion":"0.1.0-alpha",
 "description":"挂线迷你浮窗随手记，侧栏便签板整理后一键沉淀为收件箱文本资产",
-"author":{"name":"assetry 官方","url":"https://example.invalid/assetry"},"icon":"icons/note.svg",
+"author":{"name":"AsseTry 官方","url":"https://example.invalid/assetry"},"icon":"icons/note.svg",
 "permissions":["kv:own","assets:write","notch:badge"],"assetsWrite":{"targets":["inbox"],"kinds":["text"]},
 "contributes":{"notchEntries":[{"id":"compose","title":"快捷便签","icon":"icons/note.svg",
 "action":{"type":"mini","page":"mini.html","width":360,"height":420},

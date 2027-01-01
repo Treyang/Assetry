@@ -65,7 +65,7 @@ var (
 		status    int
 		code, msg string
 	}{
-		"unmounted":    {http.StatusConflict, "library_unmounted", "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹"},
+		"unmounted":    {http.StatusConflict, "library_unmounted", "尚未挂载资产库：请先在 AsseTry 桌面端选择或打开库文件夹"},
 		"read_only":    {http.StatusLocked, "library_read_only", "资产库处于只读保护状态，无法写入新条目"},
 		"disconnected": {http.StatusServiceUnavailable, "library_disconnected", "资产库当前离线或不可用：请检查外接磁盘或库目录状态"},
 	}
@@ -736,7 +736,7 @@ func requireMethod(w http.ResponseWriter, r *http.Request, method string) {
 }
 func (s *Server) handlePreflight(w http.ResponseWriter, path, origin, extID string, originPresent bool) {
 	abortIf(!originPresent, http.StatusForbidden, "forbidden_origin", "预检请求缺少 Origin")
-	abortIf(path != "/v1/pair" && !s.pairs.HasExtension(extID), http.StatusForbidden, "forbidden_origin", "该扩展尚未与 assetry 配对")
+	abortIf(path != "/v1/pair" && !s.pairs.HasExtension(extID), http.StatusForbidden, "forbidden_origin", "该扩展尚未与 AsseTry 配对")
 	s.echoCORS(w, origin)
 	h := w.Header()
 	h.Set("Access-Control-Allow-Methods", "GET, POST")
@@ -754,7 +754,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, origin, extID
 	}
 	token := bearerToken(r.Header.Get("Authorization"))
 	if token == "" {
-		reject("缺少配对令牌：请先在浏览器扩展里连接 assetry 桌面端")
+		reject("缺少配对令牌：请先在浏览器扩展里连接 AsseTry 桌面端")
 	}
 	pairing, ok := s.pairs.Lookup(token)
 	if !ok {
@@ -913,12 +913,12 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, origin, exte
 	s.decodeJSONBody(w, r, &body)
 	abortIf(!validExtensionID(body.ExtensionID), http.StatusBadRequest, "invalid_extension_id", "extension_id 必须是 32 位 a–p 小写字母")
 	abortIf(extensionID != body.ExtensionID, http.StatusForbidden, "forbidden_origin", "请求来源与 extension_id 不一致")
-	abortIf(!s.pairs.HasExtension(body.ExtensionID) && s.pairs.Count() >= MaxPairings, http.StatusForbidden, "pairing_limit", "已配对的浏览器扩展达到上限，请先在 assetry 菜单里断开扩展连接")
+	abortIf(!s.pairs.HasExtension(body.ExtensionID) && s.pairs.Count() >= MaxPairings, http.StatusForbidden, "pairing_limit", "已配对的浏览器扩展达到上限，请先在 AsseTry 菜单里断开扩展连接")
 	now, key := s.now(), rateKey(origin, originPresent)
 	s.requireAttempt(w, key, now)
 	s.limiter.record(key, now)
 	clientName := sanitizeClientName(body.ClientName)
-	abortIf(!s.pendingPair.CompareAndSwap(0, 1), http.StatusTooManyRequests, "pair_pending", "已有配对请求正在等待确认，请先在 assetry 主窗口处理")
+	abortIf(!s.pendingPair.CompareAndSwap(0, 1), http.StatusTooManyRequests, "pair_pending", "已有配对请求正在等待确认，请先在 AsseTry 主窗口处理")
 	defer s.pendingPair.Store(0)
 	approved := make(chan bool, 1)
 	go func() {
@@ -936,7 +936,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, origin, exte
 	}
 	token, err := s.pairs.Add(body.ExtensionID, clientName)
 	if err != nil {
-		abortIf(errors.Is(err, ErrPairingLimit), http.StatusForbidden, "pairing_limit", "已配对的浏览器扩展达到上限，请先在 assetry 菜单里断开扩展连接")
+		abortIf(errors.Is(err, ErrPairingLimit), http.StatusForbidden, "pairing_limit", "已配对的浏览器扩展达到上限，请先在 AsseTry 菜单里断开扩展连接")
 		abort(http.StatusInternalServerError, "internal_error", "保存配对凭证失败：%s", err.Error())
 	}
 	s.echoCORS(w, origin)

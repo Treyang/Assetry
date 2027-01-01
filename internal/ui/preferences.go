@@ -820,7 +820,7 @@ func (a *AppController) facadeGetDesktopIntegrationStatus() facade.DesktopIntegr
 		if status.Packaged {
 			status.OpenAtLogin = lb.OpenAtLogin()
 		} else {
-			status.LoginError = "当前从命令行二进制运行，请从 Assetry.app 启动后再开启开机自动启动"
+			status.LoginError = "当前从命令行二进制运行，请从 AsseTry.app 启动后再开启开机自动启动"
 		}
 	} else {
 		status.LoginError = "当前运行环境不支持开机登录项管理"
@@ -833,7 +833,7 @@ func (a *AppController) facadeSetOpenAtLogin(enabled bool) (facade.DesktopIntegr
 		return a.facadeGetDesktopIntegrationStatus(), errors.New("当前运行环境不支持开机登录项管理")
 	}
 	if !lb.IsPackaged() {
-		return a.facadeGetDesktopIntegrationStatus(), errors.New("需从 Assetry.app 启动后才能注册为 macOS 登录项")
+		return a.facadeGetDesktopIntegrationStatus(), errors.New("需从 AsseTry.app 启动后才能注册为 macOS 登录项")
 	}
 	if err := lb.SetOpenAtLogin(enabled); err != nil {
 		return a.facadeGetDesktopIntegrationStatus(), fmt.Errorf("更新开机自动启动失败：%w", err)

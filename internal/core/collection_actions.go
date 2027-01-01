@@ -289,7 +289,7 @@ func (s *LibraryStore) ExportCollectionsMarkdown(destPath string) (out ExportCol
 	groups := model.GroupItems(items)
 	savedMap := must(s.savedAssetUIDsMap())
 	var b strings.Builder
-	fmt.Fprintf(&b, "# assetry 收藏夹导出\n\n- 导出时间：%s\n- 收藏条目：%d 条，共 %d 组\n\n", s.nowFn().Format("2006-01-02 15:04:05"), len(items), len(groups))
+	fmt.Fprintf(&b, "# AsseTry 收藏夹导出\n\n- 导出时间：%s\n- 收藏条目：%d 条，共 %d 组\n\n", s.nowFn().Format("2006-01-02 15:04:05"), len(items), len(groups))
 	if len(groups) == 0 {
 		b.WriteString("暂无收藏内容。\n")
 	} else {

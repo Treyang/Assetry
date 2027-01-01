@@ -566,7 +566,7 @@ func (s *Service) ExportCollectionsMarkdown(ctx context.Context) (ExportResultDT
 	})
 }
 func (s *Service) ExportMetadataJSON(ctx context.Context) (ExportResultDTO, error) {
-	return s.exportDialog(ctx, "导出 assetry 元数据 JSON", "assetry-metadata.json", func(st *core.LibraryStore, dest string) (ExportResultDTO, error) {
+	return s.exportDialog(ctx, "导出 AsseTry 元数据 JSON", "assetry-metadata.json", func(st *core.LibraryStore, dest string) (ExportResultDTO, error) {
 		r, err := st.ExportLibraryMetadataJSON(dest)
 		return ExportResultDTO{OutputPath: r.OutputPath, ItemCount: r.ItemCount, BytesWritten: r.BytesWritten}, err
 	})

@@ -340,7 +340,7 @@ func validateMountCandidate(rawPath, dataDir string, existingRoots []string, pro
 	realRoot := mustWrap(evalRealPath(trimmed))("解析文件夹真实路径失败")
 	check(checkForbiddenMountRoot(realRoot))
 	if strings.TrimSpace(dataDir) != "" && mustWrap(PathsOverlapOrNested(realRoot, dataDir))("校验与数据目录嵌套关系失败") {
-		guardf(!must(isWorkspacesMountCandidate(realRoot, dataDir)), "不能挂载 assetry 数据目录及其父/子目录: %s", realRoot)
+		guardf(!must(isWorkspacesMountCandidate(realRoot, dataDir)), "不能挂载 AsseTry 数据目录及其父/子目录: %s", realRoot)
 	}
 	if mustWrap(isSystemHubDir(realRoot, dataDir))("校验内置目录失败") {
 		guardf(true, "「%s」是数据目录的内置目录，不能重复挂载", filepath.Base(realRoot))

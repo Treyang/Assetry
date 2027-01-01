@@ -126,7 +126,7 @@ func TestRestoreLastLibraryEmptyDirectoryDoesNotCreateLibrary(t *testing.T) {
 	if !store.ShowOnboardingWindow {
 		t.Fatal("空目录应回引导窗")
 	}
-	if !strings.Contains(store.OnboardingErrorMessage, "未找到 assetry 索引") {
+	if !strings.Contains(store.OnboardingErrorMessage, "未找到 AsseTry 索引") {
 		t.Fatalf("应提示未找到索引: got %q", store.OnboardingErrorMessage)
 	}
 	if _, err := os.Stat(filepath.Join(root, libfs.MetaDirName)); !os.IsNotExist(err) {

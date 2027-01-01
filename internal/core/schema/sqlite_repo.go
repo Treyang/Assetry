@@ -148,7 +148,7 @@ func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) er
 		return fmt.Errorf("读取库结构版本失败: %w", err)
 	}
 	if version > DatabaseUserVersion {
-		return fmt.Errorf("库结构版本 %d 高于当前程序支持的 %d：请升级 assetry 后再打开该库（程序不会降级或改写更高版本的库）", version, DatabaseUserVersion)
+		return fmt.Errorf("库结构版本 %d 高于当前程序支持的 %d：请升级 AsseTry 后再打开该库（程序不会降级或改写更高版本的库）", version, DatabaseUserVersion)
 	}
 	if version == DatabaseUserVersion {
 		return nil

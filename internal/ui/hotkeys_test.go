@@ -233,7 +233,7 @@ func TestLoginItemHonestDegradationAndFacadeIPC(t *testing.T) {
 	ctx := context.Background()
 
 	// 非 .app 打包态：如实拒绝注册，不伪装成功
-	if _, err := svc.SetOpenAtLogin(ctx, facade.SetOpenAtLoginRequest{Enabled: true}); err == nil || !strings.Contains(err.Error(), "Assetry.app") {
+	if _, err := svc.SetOpenAtLogin(ctx, facade.SetOpenAtLoginRequest{Enabled: true}); err == nil || !strings.Contains(err.Error(), "AsseTry.app") {
 		t.Fatalf("非打包态开启登录项应诚实报错，实际=%v", err)
 	}
 	if login.setCallCount != 0 {

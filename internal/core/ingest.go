@@ -339,7 +339,7 @@ func (s *LibraryStore) finishPreparedCommit(p *ingest.PreparedIngest, saved mode
 }
 func (s *LibraryStore) BeginExternalMediaTicket(ctx context.Context) (*ingest.IngestTicket, error) {
 	if s == nil {
-		return nil, model.ExternalErrorf(model.ExternalErrorUnmounted, "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
+		return nil, model.ExternalErrorf(model.ExternalErrorUnmounted, "尚未挂载资产库：请先在 AsseTry 桌面端选择或打开库文件夹")
 	}
 	if ctx != nil && ctx.Err() != nil {
 		return nil, model.ExternalErrorf(model.ExternalErrorDatabase, "本次收容已取消：%v", ctx.Err())
@@ -367,7 +367,7 @@ func (s *LibraryStore) BeginExternalMediaTicket(ctx context.Context) (*ingest.In
 
 func (s *LibraryStore) BeginExternalImageTicket(ctx context.Context) (*ingest.IngestTicket, error) {
 	if s == nil {
-		return nil, model.ExternalErrorf(model.ExternalErrorUnmounted, "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
+		return nil, model.ExternalErrorf(model.ExternalErrorUnmounted, "尚未挂载资产库：请先在 AsseTry 桌面端选择或打开库文件夹")
 	}
 	if ctx != nil && ctx.Err() != nil {
 		return nil, model.ExternalErrorf(model.ExternalErrorDatabase, "本次收容已取消：%v", ctx.Err())
@@ -853,7 +853,7 @@ const (
 func (s *LibraryStore) requireExternalState(writable bool) error {
 	switch {
 	case !s.HasActiveLibrary():
-		return model.ExternalErrorf(model.ExternalErrorUnmounted, "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹")
+		return model.ExternalErrorf(model.ExternalErrorUnmounted, "尚未挂载资产库：请先在 AsseTry 桌面端选择或打开库文件夹")
 	case s.IsLibraryDisconnected:
 		return model.ExternalErrorf(model.ExternalErrorDisconnected, "资产库当前离线或不可用：请检查外接磁盘或库目录状态")
 	case writable && s.IsLibraryReadOnly:

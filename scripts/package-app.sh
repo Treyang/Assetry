@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# assetry macOS 本地 .app 打包脚本（023）
+# AsseTry macOS 本地 .app 打包脚本（023）
 # 能力：
 #   1. 构建 Vue 3 前端产物（frontend/dist/）、纯 Go 主程序（CGO_ENABLED=0，零 selftest）、Swift release 版 assetry-ocr-helper；
 #   2. 使用 macOS 原生 Swift CoreGraphics + sips + iconutil 生成高分 AppIcon.icns（零外部依赖）；
-#   3. 组装标准 dist/Assetry.app（Contents/Info.plist + MacOS/assetry + MacOS/assetry-ocr-helper + Resources/AppIcon.icns、LICENSE.txt、ThirdPartyNotices.txt）；
+#   3. 组装标准 dist/AsseTry.app（Contents/Info.plist + MacOS/assetry + MacOS/assetry-ocr-helper + Resources/AppIcon.icns、LICENSE.txt、ThirdPartyNotices.txt）；
 #   4. 校验 Info.plist、零 selftest 隔离与本地 ad-hoc 签名（codesign --force --deep --sign -）；
-#   5. 传入 --install 时安全替换安装到 /Applications/Assetry.app。
+#   5. 传入 --install 时安全替换安装到 /Applications/AsseTry.app。
 #
 # 用法：
-#   ./scripts/package-app.sh                 # 仅产出 dist/Assetry.app
-#   ./scripts/package-app.sh --install       # 打包并安装到 /Applications/Assetry.app
+#   ./scripts/package-app.sh                 # 仅产出 dist/AsseTry.app
+#   ./scripts/package-app.sh --install       # 打包并安装到 /Applications/AsseTry.app
 #   ./scripts/package-app.sh --skip-build    # 跳过前端/Go/Swift 重编，仅重新组装已有产物
 
 set -euo pipefail
@@ -20,7 +20,7 @@ cd "$ROOT"
 INSTALL=0
 SKIP_BUILD=0
 OUT_DIR="$ROOT/dist"
-APP_NAME="Assetry.app"
+APP_NAME="AsseTry.app"
 BUNDLE_ID="dev.assetry.app"
 
 while [[ $# -gt 0 ]]; do
@@ -64,7 +64,7 @@ SHORT_VERSION="${APP_VERSION%%-*}"
 BUILD_NUMBER="$(git rev-list --count HEAD 2>/dev/null || echo "1")"
 
 echo "============================================================"
-echo " assetry macOS .app 打包"
+echo " AsseTry macOS .app 打包"
 echo " 版本：$APP_VERSION (short=$SHORT_VERSION, build=$BUILD_NUMBER)"
 echo " 目标：$OUT_DIR/$APP_NAME"
 echo "============================================================"
@@ -274,7 +274,7 @@ cat >"$STAGED_APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDevelopmentRegion</key>
   <string>zh_CN</string>
   <key>CFBundleDisplayName</key>
-  <string>assetry</string>
+  <string>AsseTry</string>
   <key>CFBundleExecutable</key>
   <string>assetry</string>
   <key>CFBundleIconFile</key>
@@ -284,7 +284,7 @@ cat >"$STAGED_APP/Contents/Info.plist" <<PLIST
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>assetry</string>
+  <string>AsseTry</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -340,5 +340,5 @@ if [[ "$INSTALL" -eq 1 ]]; then
 fi
 
 echo "============================================================"
-echo " ✅ assetry .app 打包完成"
+echo " ✅ AsseTry .app 打包完成"
 echo "============================================================"

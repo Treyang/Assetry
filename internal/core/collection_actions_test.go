@@ -558,7 +558,7 @@ func TestM5CollectionExportMarkdownAndMetadataJSON(t *testing.T) {
 	}
 	mdContent := string(mdBytes)
 	for _, want := range []string{
-		"# assetry 收藏夹导出",
+		"# AsseTry 收藏夹导出",
 		"## 导出笔记",
 		"- 来源：https://example.com/a",
 		"导出正文",

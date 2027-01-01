@@ -103,9 +103,9 @@ test('分隔线拖拽极简守卫：只保留 col-resize 指针变化与拖拽�
   assert.match(app, /\.app-shell\[data-edge-dragging\][^{]*\{[^}]*cursor: col-resize !important[^}]*user-select: none !important/, '拖拽期间全局保持 col-resize 指针并防止误选文字')
 })
 
-test('前进箭头顶点与右边界线同源约束：拖动全程 TopToolbar 箭头锚定 --window-left-track（即实时 sidebarWidth）', () => {
+test('收起边栏图标右边线与右边界线同源约束：拖动全程 TopToolbar 锚定 --window-left-track（即实时 sidebarWidth）', () => {
   const app = read('App.vue')
   const toolbar = read('components/TopToolbar.vue')
   assert.ok(app.includes("'--window-left-track': `${sidebarWidth}px`"), 'app-shell 的 --window-left-track 必须绑定实时 sidebarWidth')
-  assert.ok(toolbar.includes('--drawer-edge: calc(var(--window-rail-width) + var(--window-left-track) + var(--drawer-border) / 2)'), '顶栏 --drawer-edge 必须由同一个 --window-left-track 计算，保证拖宽时箭头顶点同步跟随分界线')
+  assert.ok(toolbar.includes('--drawer-edge: calc(var(--window-rail-width) + var(--window-left-track) + var(--drawer-border) / 2)'), '顶栏 --drawer-edge 必须由同一个 --window-left-track 计算，保证拖宽时收起边栏图标右边线同步跟随分界线')
 })

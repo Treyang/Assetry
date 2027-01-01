@@ -242,7 +242,7 @@
     if (!isBookmarksRoute()) return { ok: false, error: '当前页面不是 X 书签页（x.com/i/bookmarks）' };
     window.clearTimeout(scrollState.timerId);
     Object.assign(scrollState, { active: true, mode: mode === 'full' ? 'full' : 'incremental', stagnantRounds: 0, lastHeight: document.documentElement.scrollHeight, lastScrollY: window.scrollY, lastCaptureAt: Date.now() });
-    showPageToast(`assetry：已开始${scrollState.mode === 'full' ? '全量同步' : '快速增量同步'}（慢速滚动中）`, 'info');
+    showPageToast(`AsseTry：已开始${scrollState.mode === 'full' ? '全量同步' : '快速增量同步'}（慢速滚动中）`, 'info');
     scheduleNextScrollStep(); return { ok: true, mode: scrollState.mode };
   }
 

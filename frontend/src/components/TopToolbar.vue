@@ -11,8 +11,8 @@ const props = withDefaults(defineProps<{
   mountViews?: MountViewOption[]; activeMountViewKey?: string
   sidebarOpen?: boolean; gridView?: GridViewMode; gridDensity?: number; sortBy?: SearchSortBy
   selectedColors?: string[]; semanticEnabled?: boolean
-  canNavBack?: boolean; canNavForward?: boolean; settingsOpen?: boolean; showViewOptions?: boolean
-}>(), { sidebarOpen: true, showViewOptions: true, gridView: 'justified', gridDensity: 0.5, sortBy: 'newest', selectedColors: () => [], semanticEnabled: true, canNavBack: false, canNavForward: false, settingsOpen: false })
+  settingsOpen?: boolean; showViewOptions?: boolean
+}>(), { sidebarOpen: true, showViewOptions: true, gridView: 'justified', gridDensity: 0.5, sortBy: 'newest', selectedColors: () => [], semanticEnabled: true, settingsOpen: false })
 const emit = defineEmits<{
   'save-search': []
   'update:query': [value: string]; 'update:kindGroup': [value: KindGroup]
@@ -20,8 +20,39 @@ const emit = defineEmits<{
   'toggle-sidebar': []; 'update:gridView': [value: GridViewMode]; 'update:gridDensity': [value: number]
   'update:sortBy': [value: SearchSortBy]; 'toggle-color': [color: string]
   'update:semanticEnabled': [value: boolean]; 'search-submit': []; 'view-options-open': [open: boolean]; 'kind-menu-open': [open: boolean]
-  'nav-back': []; 'nav-forward': []
 }>()
+// 借鉴 Pond sidebar-toggle/index.tsx：圆角框内竖线在展开（5.75..12.25）与收起（7.5..10.5）间以 180ms cubic-bezier(0.25, 0.1, 0.25, 1) 平滑伸缩，保留完美圆头描边。
+const toggleTargetInset = () => (props.sidebarOpen && !props.settingsOpen ? 5.75 : 7.5)
+const sidebarBarInset = ref(toggleTargetInset())
+let sidebarBarRaf = 0
+function bezierEase(t: number) {
+  // cubic-bezier(0.25, 0.1, 0.25, 1) 的牛顿迭代近似
+  const cx = 3 * 0.25, bx = 3 * (0.25 - 0.25) - cx, ax = 1 - cx - bx
+  const cy = 3 * 0.1, by = 3 * (1 - 0.1) - cy, ay = 1 - cy - by
+  let u = t
+  for (let i = 0; i < 6; i++) {
+    const x = ((ax * u + bx) * u + cx) * u - t
+    const dx = (3 * ax * u + 2 * bx) * u + cx
+    if (Math.abs(dx) < 1e-6) break
+    u = Math.max(0, Math.min(1, u - x / dx))
+  }
+  return ((ay * u + by) * u + cy) * u
+}
+watch(() => props.sidebarOpen && !props.settingsOpen, () => {
+  const to = toggleTargetInset()
+  if (sidebarBarRaf) { cancelAnimationFrame(sidebarBarRaf); sidebarBarRaf = 0 }
+  const reduce = typeof window !== 'undefined' && (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || document.documentElement?.dataset?.motionPaused === 'true')
+  if (typeof requestAnimationFrame === 'undefined' || reduce) { sidebarBarInset.value = to; return }
+  const from = sidebarBarInset.value
+  const start = performance.now()
+  const tick = (now: number) => {
+    const p = Math.min(1, (now - start) / 180)
+    sidebarBarInset.value = from + (to - from) * bezierEase(p)
+    if (p < 1) sidebarBarRaf = requestAnimationFrame(tick)
+    else sidebarBarRaf = 0
+  }
+  sidebarBarRaf = requestAnimationFrame(tick)
+})
 const searchInput = ref<HTMLInputElement | null>(null), viewOptionsOpen = ref(false)
 const viewOptionsPanel = ref<HTMLElement | null>(null), viewOptionsTrigger = ref<HTMLButtonElement | null>(null)
 const kindMenuOpen = ref(false), kindTriggerRef = ref<HTMLButtonElement | null>(null), kindMenuRef = ref<HTMLElement | null>(null)
@@ -124,19 +155,15 @@ async function measureMountPill() {
 let ro: ResizeObserver | null = null
 watch(() => [props.settingsOpen, props.activeMountViewKey, props.mountViews?.length], () => void measureMountPill())
 onMounted(() => { void measureMountPill(); window.addEventListener('pointerdown', onKindOutsideDown); window.addEventListener('pointerdown', onViewOptionsOutsideDown); window.addEventListener('keydown', onViewOptionsEscape); window.addEventListener('resize', onWindowResize); if (typeof ResizeObserver !== 'undefined') { ro = new ResizeObserver(() => void measureMountPill()); if (mountSegmentsRef.value) ro.observe(mountSegmentsRef.value) } })
-onBeforeUnmount(() => { ro?.disconnect(); window.removeEventListener('pointerdown', onKindOutsideDown); window.removeEventListener('pointerdown', onViewOptionsOutsideDown); window.removeEventListener('keydown', onViewOptionsEscape); window.removeEventListener('resize', onWindowResize); kindMenuOpen.value = false; emit('kind-menu-open', false); viewOptionsOpen.value = false; emit('view-options-open', false) })
+onBeforeUnmount(() => { if (sidebarBarRaf) { cancelAnimationFrame(sidebarBarRaf); sidebarBarRaf = 0 } ro?.disconnect(); window.removeEventListener('pointerdown', onKindOutsideDown); window.removeEventListener('pointerdown', onViewOptionsOutsideDown); window.removeEventListener('keydown', onViewOptionsEscape); window.removeEventListener('resize', onWindowResize); kindMenuOpen.value = false; emit('kind-menu-open', false); viewOptionsOpen.value = false; emit('view-options-open', false) })
 defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.value?.select() }, closeViewOptions: () => closeViewOptions() })
 </script>
 <template>
   <header class="top-wrap"><div class="topbar">
     <div class="bar-left">
       <div class="drawer-nav" :class="{ 'is-docked': sidebarOpen && !settingsOpen }">
-        <button type="button" class="icon-btn sidebar-toggle" :class="{ 'is-active': sidebarOpen && !settingsOpen }" :aria-pressed="sidebarOpen && !settingsOpen" :aria-label="settingsOpen ? '返回工作区' : '切换次级导航栏'" :data-tooltip="settingsOpen ? '返回工作区' : (sidebarOpen ? '收起侧栏' : '展开侧栏')" @click="emit('toggle-sidebar')"><IconSvg name="panel-left" :size="16" /></button>
-        <div class="title-cluster"><h1>assetry</h1></div>
-        <div class="history-nav" role="group" aria-label="历史导航">
-          <button type="button" class="icon-btn nav-arrow-btn" :disabled="!canNavBack" aria-label="后退" data-tooltip="后退" @click="emit('nav-back')"><IconSvg name="arrow-left" :size="15" /></button>
-          <button type="button" class="icon-btn nav-arrow-btn" :disabled="!canNavForward" aria-label="前进" data-tooltip="前进" @click="emit('nav-forward')"><IconSvg name="arrow-right" :size="15" disable-motion /></button>
-        </div>
+        <div class="title-cluster"><h1>AsseTry</h1></div>
+        <button type="button" class="icon-btn sidebar-toggle" :class="{ 'is-active': sidebarOpen && !settingsOpen }" :aria-pressed="sidebarOpen && !settingsOpen" :aria-label="settingsOpen ? '返回工作区' : '切换次级导航栏'" :data-tooltip="settingsOpen ? '返回工作区' : (sidebarOpen ? '收起侧栏' : '展开侧栏')" @click="emit('toggle-sidebar')"><svg class="sidebar-toggle-glyph" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" width="18" height="18" fill="none" aria-hidden="true"><rect x="1.75" y="2.75" width="14.5" height="12.5" rx="2" ry="2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /><line x1="4.75" x2="4.75" :y1="sidebarBarInset" :y2="18 - sidebarBarInset" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
       </div>
       <div v-if="!settingsOpen && mountViews?.length" ref="mountSegmentsRef" class="home-segments ds-segments mount-view-segments" role="group" aria-label="文件夹插件视图" @keydown="onSegmentKeydown"><span v-if="mountPillStyle" class="ds-segment-pill" aria-hidden="true" :style="mountPillStyle" /><button type="button" :class="{ 'is-active': !activeMountViewKey }" :aria-pressed="!activeMountViewKey" @click="emit('set-mount-view', '')">默认视图</button><button v-for="v in mountViews" :key="v.key" type="button" :class="{ 'is-active': activeMountViewKey === v.key }" :aria-pressed="activeMountViewKey === v.key" :title="`${v.pluginName} · ${v.title}`" @click="emit('set-mount-view', v.key)">{{ v.title }}</button></div>
     </div>
@@ -164,25 +191,22 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 .topbar .sidebar-toggle:hover:not(:disabled) { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }
 .topbar .sidebar-toggle.is-active { background: transparent; color: var(--ds-foreground-secondary); }
 .topbar .sidebar-toggle.is-active:hover:not(:disabled) { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }
-.bar-left { display: flex; align-items: center; gap: var(--ds-space-md); min-width: 0; flex: 0 1 auto; overflow: hidden; }.bar-left .sidebar-toggle, .history-nav, .search-icon, .clear-query, .search-shell kbd, .semantic-toggle, .bar-right { flex-shrink: 0; }
+.bar-left { display: flex; align-items: center; gap: var(--ds-space-md); min-width: 0; flex: 0 1 auto; overflow: hidden; }.bar-left .sidebar-toggle, .search-icon, .clear-query, .search-shell kbd, .semantic-toggle, .bar-right { flex-shrink: 0; }
 .drawer-nav { display: flex; flex: none; align-items: center; gap: var(--ds-space-md); }
-/* 15px 图标的右尖端含圆头描边，距中心 (19.55 + 0.75 - 12) × 15 / 24。
-   外框与抽屉各有一道细边，以分隔线中心为锚点，按钮仍保留完整点击区。 */
+/* 18px Pond 收起边栏图标的外框右外沿（含描边半宽）距中心 (1.75 + 14.5 + 0.75 - 9) = 8px。
+   外框与抽屉各有一道细边，以分隔线中心为锚点，保证图标右边线与下面侧边栏右边线对齐。 */
 .drawer-nav.is-docked {
-  --forward-tip-offset: 5.1875px;
+  --toggle-right-edge-offset: 8px;
   --drawer-border: var(--ds-border-width);
   --drawer-edge: calc(var(--window-rail-width) + var(--window-left-track) + var(--drawer-border) / 2);
-  width: calc(var(--drawer-edge) - var(--traffic-inset) + var(--ds-size-xs) / 2 - var(--forward-tip-offset));
+  width: calc(var(--drawer-edge) - var(--traffic-inset) + var(--ds-size-xs) / 2 - var(--toggle-right-edge-offset));
 }
 /* 普通屏会把半像素细边绘制成一个物理像素。 */
 @media (resolution < 2dppx) { .drawer-nav.is-docked { --drawer-border: 1px; } }
-.drawer-nav.is-docked .history-nav { margin-left: auto; }
-.drawer-nav .nav-arrow-btn:last-child { transform-origin: calc(50% + var(--forward-tip-offset, 0px)) center; }
+.drawer-nav.is-docked .sidebar-toggle { margin-left: auto; transform-origin: calc(50% + var(--toggle-right-edge-offset, 0px)) center; }
+.sidebar-toggle-glyph { display: block; flex-shrink: 0; }
 .title-cluster { display: inline-flex; align-items: center; min-width: 0; line-height: 1; }
 .bar-left h1 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: Georgia, "Times New Roman", serif; font-size: var(--ds-text-title); font-weight: var(--ds-weight-regular); line-height: 1.25; letter-spacing: -.025em; color: var(--ds-foreground-primary); white-space: nowrap; }
-.history-nav { display: inline-flex; align-items: center; gap: var(--ds-space-2xs); margin-left: var(--ds-space-2xs); }
-.nav-arrow-btn { min-width: var(--ds-size-xs); min-height: var(--ds-size-xs); width: var(--ds-size-xs); height: var(--ds-size-xs); color: var(--ds-foreground-secondary); }
-.nav-arrow-btn:disabled { opacity: .34; }
 .home-segments { display: flex; align-items: center; height: var(--ds-size-sm); padding: 2px; border-radius: var(--ds-radius-lg); background: var(--ds-surface-primary); gap: 2px; flex-shrink: 1; min-width: 0; overflow: hidden; }
 .home-segments button { display: flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: var(--ds-radius-md); font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
 .home-segments button.is-active { background: transparent; color: var(--ds-foreground-primary); }

@@ -64,10 +64,10 @@
     show('config', setup); show('connection', !setup && !ready);
     show('content', !setup && ready && view !== 'picker');
     show('picker', !setup && ready && view === 'picker');
-    text('library', s.libraryName || 'assetry');
+    text('library', s.libraryName || 'AsseTry');
     if (document.activeElement !== $('port') && !$('port').dataset.dirty) $('port').value = state.port;
     show('unpair', state.paired || s.paired);
-    text('problem', key === 'unpaired' ? '连接 assetry' : (statuses[key] || '连接异常'));
+    text('problem', key === 'unpaired' ? '连接 AsseTry' : (statuses[key] || '连接异常'));
     text('hint', guidance[key] || s.errorMessage || '请刷新连接');
     show('pair', ['unpaired', 'token_invalid'].includes(key));
     if (!$('pair').disabled) text('pair', key === 'token_invalid' ? '重新配对' : '发起配对');
@@ -79,7 +79,7 @@
     const media = list.filter((v) => v.kind !== 'note');
     const coverOnly = Boolean(platform) && list.length > 0 && !assetItems.length;
     const desc = coverOnly ? '视频帖 · 仅存封面与原链接' : one?.kind === 'note' ? '正文' : one?.note ? '含作品说明' : '';
-    text('summary', !s.contentClip ? '请更新 assetry 桌面端后再收集' : errorText || (content ? [desc, !coverOnly && media.length && (media.length + ' 项媒体')].filter(Boolean).join(' · ') : '正在识别内容…'));
+    text('summary', !s.contentClip ? '请更新 AsseTry 桌面端后再收集' : errorText || (content ? [desc, !coverOnly && media.length && (media.length + ' 项媒体')].filter(Boolean).join(' · ') : '正在识别内容…'));
     show('clip', s.contentClip && assetItems.length);
     const sync = platform?.id === 'x' && x?.isBookmarksPage;
     show('platform', platform && !sync);

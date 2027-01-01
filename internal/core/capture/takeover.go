@@ -236,7 +236,7 @@ func (m *Manager) detectConflictLocked() (Conflict, error) {
 		if cur := NormalizeLocationPath(snap.Value); !ok || !snap.Present || cur == "" || (m.oursPath != "" && EqualLocationPath(cur, m.oursPath)) || EqualLocationPath(cur, desktop) {
 			continue
 		}
-		return Conflict{Kind: ConflictCustomLocation, CurrentPath: snap.Value, Message: fmt.Sprintf("当前系统截图保存到「%s」，不是默认桌面位置。确认接管后，退出 assetry 时会把这里原样还原；中途手动改过的新路径也会被尊重、不覆写。", snap.Value)}, nil
+		return Conflict{Kind: ConflictCustomLocation, CurrentPath: snap.Value, Message: fmt.Sprintf("当前系统截图保存到「%s」，不是默认桌面位置。确认接管后，退出 AsseTry 时会把这里原样还原；中途手动改过的新路径也会被尊重、不覆写。", snap.Value)}, nil
 	}
 	return Conflict{Kind: ConflictNone}, nil
 }
@@ -278,7 +278,7 @@ func (m *Manager) Takeover(confirmCustom bool) (TakeoverResult, error) {
 			return TakeoverResult{Outcome: TakeoverOutcomeAlreadyActive, OursPath: ours, Message: "截屏接管已在进行中，目标路径已确认。", OriginalLocation: originalLocationOf(m.original)}, nil
 		}
 		if m.lockHeldByAliveOtherLocked(lock) {
-			return TakeoverResult{Outcome: TakeoverOutcomeOwnedByOther, OursPath: ours, Message: fmt.Sprintf("另一 assetry 进程（%d）正在接管系统截图，本次未重复接管。", lock.PID)}, nil
+			return TakeoverResult{Outcome: TakeoverOutcomeOwnedByOther, OursPath: ours, Message: fmt.Sprintf("另一 AsseTry 进程（%d）正在接管系统截图，本次未重复接管。", lock.PID)}, nil
 		}
 		domain, derr := m.backend.ReadDomain()
 		if derr != nil {
@@ -289,7 +289,7 @@ func (m *Manager) Takeover(confirmCustom bool) (TakeoverResult, error) {
 				return TakeoverResult{}, err
 			}
 			m.active, m.original = false, nil
-			return TakeoverResult{Outcome: TakeoverOutcomeExternalRespected, OursPath: ours, Message: fmt.Sprintf("assetry 上次异常退出后，系统截图位置已被改到「%s」。已尊重该新设置并清理接管记录，未强行覆盖；下次启动可重新接管。", cur.Value)}, nil
+			return TakeoverResult{Outcome: TakeoverOutcomeExternalRespected, OursPath: ours, Message: fmt.Sprintf("AsseTry 上次异常退出后，系统截图位置已被改到「%s」。已尊重该新设置并清理接管记录，未强行覆盖；下次启动可重新接管。", cur.Value)}, nil
 		}
 		m.original = snapshotFresh(lock.Original, ours)
 		if err := m.commitTakeoverLocked(lock.StartedAt, true); err != nil {
@@ -318,7 +318,7 @@ func (m *Manager) Takeover(confirmCustom bool) (TakeoverResult, error) {
 		}
 		return TakeoverResult{}, err
 	}
-	return TakeoverResult{Outcome: TakeoverOutcomeTookOver, OursPath: ours, Message: "系统截图已接管到 assetry 截屏目录，退出时将原样还原。", OriginalLocation: originalLocationOf(m.original)}, nil
+	return TakeoverResult{Outcome: TakeoverOutcomeTookOver, OursPath: ours, Message: "系统截图已接管到 AsseTry 截屏目录，退出时将原样还原。", OriginalLocation: originalLocationOf(m.original)}, nil
 }
 func (m *Manager) Retarget(newOursPath string) error {
 	m.mu.Lock()
@@ -357,7 +357,7 @@ func (m *Manager) restoreLocked(force bool) (RestoreResult, error) {
 		return RestoreResult{Outcome: RestoreOutcomeNoTakeover, RestoredKeys: []string{}, SkippedKeys: []string{}, Message: "当前没有生效的截屏接管记录，系统截图位置无需还原。"}, nil
 	}
 	if exists && !force && m.lockHeldByAliveOtherLocked(lock) {
-		return RestoreResult{}, fmt.Errorf("另一 assetry 进程（%d）正在接管系统截图，本进程退出不还原其设置（接管锁已保留）", lock.PID)
+		return RestoreResult{}, fmt.Errorf("另一 AsseTry 进程（%d）正在接管系统截图，本进程退出不还原其设置（接管锁已保留）", lock.PID)
 	}
 	original, ours := m.original, m.oursPath
 	if exists {
@@ -427,7 +427,7 @@ func (m *Manager) restoreLocked(force bool) (RestoreResult, error) {
 	if len(restored) > 0 {
 		return RestoreResult{Outcome: RestoreOutcomePartial, RestoredKeys: restored, SkippedKeys: skipped, Message: "系统截图位置已部分还原；中途手动改过的新位置已保留，未被覆写。"}, nil
 	}
-	return RestoreResult{Outcome: RestoreOutcomeSkippedUserChanged, RestoredKeys: restored, SkippedKeys: skipped, Message: "系统截图位置已被手动更改，assetry 已尊重新位置并清理接管记录，未覆写任何设置。"}, nil
+	return RestoreResult{Outcome: RestoreOutcomeSkippedUserChanged, RestoredKeys: restored, SkippedKeys: skipped, Message: "系统截图位置已被手动更改，AsseTry 已尊重新位置并清理接管记录，未覆写任何设置。"}, nil
 }
 func (m *Manager) CheckExternalOverride() (bool, string, error) {
 	m.mu.Lock()
@@ -459,7 +459,7 @@ func (m *Manager) CheckExternalOverride() (bool, string, error) {
 	if ok && cur.Present && strings.TrimSpace(cur.Value) != "" {
 		curText = cur.Value
 	}
-	return true, fmt.Sprintf("检测到系统截图位置已从 assetry 截屏目录改为「%s」，assetry 已放弃接管并清理记录，不会覆写该新位置。", curText), nil
+	return true, fmt.Sprintf("检测到系统截图位置已从 AsseTry 截屏目录改为「%s」，AsseTry 已放弃接管并清理记录，不会覆写该新位置。", curText), nil
 }
 func RestoreFromLock(lockPath string, backend PrefsBackend) (RestoreResult, error) {
 	mgr, err := NewManager(ManagerOptions{Backend: backend, LockPath: lockPath, PID: os.Getpid(), PIDAlive: OSPIDAlive})

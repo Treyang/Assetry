@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image/png"
 	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -268,5 +269,19 @@ func TestTrayHangingFrame(t *testing.T) {
 	}
 	if alpha(9, 25) < 55000 || alpha(22, 25) < 55000 {
 		t.Fatal("两张卡片底边须清晰闭合")
+	}
+}
+
+func TestTrayTooltipConciseBrand(t *testing.T) {
+	raw, err := os.ReadFile("app.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(raw)
+	if !strings.Contains(src, `ToolTip: "AsseTry"`) {
+		t.Fatal("菜单栏挂线图标 ToolTip 须简洁展示 AsseTry")
+	}
+	if strings.Contains(src, `ToolTip: "assetry 顶部挂线"`) || strings.Contains(src, `ToolTip: "AsseTry 顶部挂线"`) {
+		t.Fatal("菜单栏挂线图标 ToolTip 不得残留「顶部挂线」后缀")
 	}
 }

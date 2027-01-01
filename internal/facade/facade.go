@@ -1272,7 +1272,7 @@ func (s *Service) RelocateMount(ctx context.Context, req RelocateMountRequest) (
 func (s *Service) MigrateHubDataDir(ctx context.Context, newDir string) (string, error) {
 	target := strings.TrimSpace(newDir)
 	if target == "" {
-		picked, err := s.sys.PickDirectoryHandler("选择新的 assetry 数据目录（须为空目录）")
+		picked, err := s.sys.PickDirectoryHandler("选择新的 AsseTry 数据目录（须为空目录）")
 		if err != nil || strings.TrimSpace(picked) == "" {
 			return "", err
 		}

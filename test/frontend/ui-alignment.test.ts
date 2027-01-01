@@ -14,7 +14,7 @@ import {
   parseTagInput,
   writableAssetMounts,
 } from '../../frontend/src/utils/format.ts'
-import { KUBAI_ICONS, resolveIconWeight } from '../../frontend/src/icons/data.ts'
+import { KUBAI_ICONS } from '../../frontend/src/icons/data.ts'
 
 const read = (rel: string) => readFileSync(new URL(`../../frontend/src/${rel}`, import.meta.url), 'utf8')
 const readRepo = (rel: string) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8')
@@ -137,12 +137,13 @@ test('双层侧栏（主级 Rail + 次一级卡片面板）与待整理功能已
   const toolbar = read('components/TopToolbar.vue')
   assert.match(toolbar, /\.topbar \{[^}]*--traffic-inset: 141px;[^}]*padding: 0 var\(--ds-space-lg\) 0 var\(--traffic-inset\);/, '顶栏须在分离的 50px 右侧保留 91px 红绿灯避让区')
   assert.ok(toolbar.includes('class="kind-trigger"') && toolbar.includes('name="kind-drawer"') && !toolbar.includes('kind-select-wrap select'), '全部类型应为平滑下滑自定义抽屉菜单而非原生错位 select')
-  assert.ok(toolbar.includes('class="icon-btn sidebar-toggle"'), '顶栏左侧应保留次级侧栏切换按钮')
-  assert.ok(toolbar.includes('class="history-nav"') && toolbar.includes('arrow-left') && toolbar.includes('arrow-right'), '顶栏应包含前进回退箭头')
+  assert.ok(toolbar.includes('class="icon-btn sidebar-toggle"'), '顶栏应保留次级侧栏切换按钮')
+  assert.ok(toolbar.includes('class="sidebar-toggle-glyph"') && toolbar.includes('<h1>AsseTry</h1>'), '顶栏应使用 Pond 风格侧栏切换图标并展示 AsseTry 品牌名')
+  assert.ok(!toolbar.includes('class="history-nav"') && !toolbar.includes('arrow-left') && !toolbar.includes('arrow-right'), '顶栏已移除前进后退按钮')
   assert.ok(!toolbar.includes("scope !== 'triage'"), '顶栏应移除待整理分支')
 
   const railTooltip = read('components/PrimaryRail.vue')
-  assert.ok(railTooltip.includes('data-tooltip="资产库"') && railTooltip.includes('data-tooltip="assetry"') && !railTooltip.includes('⌘,'), '主级 Rail 悬浮气泡应仅展示短词（品牌图标为 assetry）且不含快捷键')
+  assert.ok(railTooltip.includes('data-tooltip="资产库"') && railTooltip.includes('data-tooltip="AsseTry"') && !railTooltip.includes('⌘,'), '主级 Rail 悬浮气泡应仅展示短词（品牌图标为 AsseTry）且不含快捷键')
   assert.ok(!toolbar.includes('color-btn') && !toolbar.includes('name="refresh"'), '顶栏不应再包含重复的独立主色筛选与刷新按钮')
   assert.ok(railTooltip.includes('name="refresh" :size="18"') && railTooltip.includes('name="settings" :size="18"') && railTooltip.includes('class="rail-dot"'), '主级 Rail 底部应保留唯一同步刷新按钮（与设置同档 18px/线宽 2 加粗，含通知红点）与设置按钮')
   assert.ok(read('components/IconTooltipHost.vue').includes('ds-icon-tooltip') && read('App.vue').includes('<IconTooltipHost :overlay-active="hasActivePluginSlot" />'), '全仓纯图标悬停提示应走统一无裁切气泡宿主并接入插件槽顶层覆盖层')
@@ -320,28 +321,32 @@ test('内置快捷便签板防退化守卫：无重复标题、无内部机器ID
   assert.match(quicknoteCss, /inset 0 1px 0 rgba\(255, 255, 255, 0\.06\)/, '深色模式便签卡须保留极细顶光')
 })
 
-test('前进箭头的可见尖端跟随次级抽屉右分隔线，不受字标或插件视图宽度影响', () => {
+test('收起边栏图标的右边线跟随次级抽屉右分隔线，不受字标或插件视图宽度影响', () => {
   const toolbar = read('components/TopToolbar.vue')
   const shell = read('App.vue')
   assert.ok(shell.includes('--window-left-track') && shell.includes('--window-rail-width'))
   assert.ok(toolbar.includes('sidebarOpen && !settingsOpen') && toolbar.includes('class="drawer-nav"'), '抽屉展开时要独立约束导航组')
+  assert.ok(!toolbar.includes('class="history-nav"'), '顶栏不再渲染前进后退按钮组')
   const group = toolbar.slice(toolbar.indexOf('class="drawer-nav"'), toolbar.indexOf('ref="mountSegmentsRef"'))
-  assert.ok(group.includes('class="history-nav"') && group.includes('name="arrow-right"'), '插件分段不能占用箭头之前的空间')
-  const arrow = toolbar.match(/<IconSvg name="arrow-right"[^>]+/)?.[0] ?? ''
-  assert.ok(arrow.includes('disable-motion'), '前进箭头悬停时不能水平漂移')
-  const size = Number(arrow.match(/:size="(\d+)"/)?.[1])
-  const path = KUBAI_ICONS['arrow-right'].s[resolveIconWeight(size)]
-  const tip = Number(path.match(/L([\d.]+) 12/)?.[1]) + Number(path.match(/stroke-width="([\d.]+)"/)?.[1]) / 2
-  const offset = Number(toolbar.match(/--forward-tip-offset: ([\d.]+)px/)?.[1])
-  assert.ok(Math.abs(offset - (tip - 12) * size / 24) < 0.01, '偏移须取 SVG 右端含圆头描边的实际位置')
+  assert.ok(group.indexOf('<h1>AsseTry</h1>') < group.indexOf('class="icon-btn sidebar-toggle"'), 'AsseTry 应位于左侧，收起边栏按钮位于原前进后退右侧位置')
+  const svg = group.match(/<svg class="sidebar-toggle-glyph"[\s\S]*?<\/svg>/)?.[0] ?? ''
+  assert.ok(svg, '收起边栏按钮须渲染 Pond 风格 SVG')
+  assert.ok(svg.includes('viewBox="0 0 18 18"') && svg.includes('width="18"') && svg.includes('height="18"'), '须保持 Pond 18x18 比例')
+  const rectX = Number(svg.match(/<rect[^>]*\sx="([\d.]+)"/)?.[1])
+  const rectW = Number(svg.match(/<rect[^>]*\swidth="([\d.]+)"/)?.[1])
+  const strokeW = Number(svg.match(/<rect[^>]*\sstroke-width="([\d.]+)"/)?.[1])
+  const expectedOffset = (rectX + rectW + strokeW / 2 - 9)
+  const offset = Number(toolbar.match(/--toggle-right-edge-offset:\s*([\d.]+)px/)?.[1])
+  assert.ok(Math.abs(offset - expectedOffset) < 0.01, `偏移须取 SVG 外框右边线含描边半宽的实际位置（期望 ${expectedOffset}px，实际 ${offset}px）`)
+  assert.ok(toolbar.includes('5.75') && toolbar.includes('7.5'), '收起边栏竖线须在 Pond 展开(5.75)与收起(7.5)两端点间动画切换')
   assert.match(toolbar, /@media \(resolution < 2dppx\) \{ \.drawer-nav\.is-docked \{ --drawer-border: 1px;/, '普通屏的半像素边框会绘制成 1px')
   const dock = toolbar.match(/\.drawer-nav\.is-docked \{([^}]+)\}/)?.[1] ?? ''
   assert.ok(dock.includes('--drawer-border: var(--ds-border-width)') &&
     dock.includes('--drawer-edge: calc(var(--window-rail-width) + var(--window-left-track) + var(--drawer-border) / 2)') &&
-    dock.includes('width: calc(var(--drawer-edge) - var(--traffic-inset) + var(--ds-size-xs) / 2 - var(--forward-tip-offset))'),
+    dock.includes('width: calc(var(--drawer-edge) - var(--traffic-inset) + var(--ds-size-xs) / 2 - var(--toggle-right-edge-offset))'),
   '导航组末端必须由两栏宽度和按钮右侧透明边距共同确定')
-  assert.match(toolbar, /\.drawer-nav\.is-docked \.history-nav \{[^}]*margin-left: auto/, '历史导航靠右，字标宽度不影响箭头')
-  assert.match(toolbar, /\.nav-arrow-btn:last-child \{[^}]*transform-origin: calc\(50% \+ var\(--forward-tip-offset/, '按压缩放也须固定尖端')
+  assert.match(toolbar, /\.drawer-nav\.is-docked \.sidebar-toggle \{[^}]*margin-left: auto/, '收起边栏按钮靠右，字标宽度不影响右边线对齐')
+  assert.match(toolbar, /\.drawer-nav\.is-docked \.sidebar-toggle \{[^}]*transform-origin: calc\(50% \+ var\(--toggle-right-edge-offset/, '按压缩放也须固定右边线')
 })
 
 test('目录层级用引导线和文字明度区分，树的翻页按钮避开编排控件', () => {

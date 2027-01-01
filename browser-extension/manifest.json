@@ -1,15 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "assetry",
+  "name": "AsseTry",
   "version": "0.3.1",
-  "description": "assetry 本地资产收集与 X 书签被动同步扩展（Chrome / Edge 共用，零外部依赖）",
+  "description": "AsseTry 本地资产收集与 X 书签被动同步扩展（Chrome / Edge 共用，零外部依赖）",
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
   "action": {
-    "default_title": "assetry",
+    "default_title": "AsseTry",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",
@@ -66,7 +66,7 @@
         "default": "Ctrl+Shift+A",
         "mac": "Command+Shift+A"
       },
-      "description": "收集当前网页内容到 assetry"
+      "description": "收集当前网页内容到 AsseTry"
     }
   }
 }

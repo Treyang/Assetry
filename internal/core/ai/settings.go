@@ -510,7 +510,7 @@ func LoadAISettings(path string) (AISettings, error) {
 	case aiConfigFileV2:
 		return decodeAISettings(state.data)
 	case aiConfigFileFuture:
-		return DefaultAISettings(), fmt.Errorf("AI 配置来自更新版本的 assetry（version=%d），当前版本只支持到 %d；为避免丢失配置，已拒绝读取", state.version, AISettingsVersion)
+		return DefaultAISettings(), fmt.Errorf("AI 配置来自更新版本的 AsseTry（version=%d），当前版本只支持到 %d；为避免丢失配置，已拒绝读取", state.version, AISettingsVersion)
 	default:
 		return DefaultAISettings(), fmt.Errorf("AI 配置文件内容损坏（已保留原文件，未做任何改写）：%s", state.detail)
 	}
@@ -597,7 +597,7 @@ func SaveAISettings(path string, settings AISettings) (err error) {
 	defer catchErr(&err)
 	state := must(inspectAIConfigFile(path))
 	if state.exists && state.kind == aiConfigFileFuture {
-		return fmt.Errorf("配置来自更新版本的 assetry（version=%d），当前版本拒绝覆盖；请先备份文件或升级 assetry", state.version)
+		return fmt.Errorf("配置来自更新版本的 AsseTry（version=%d），当前版本拒绝覆盖；请先备份文件或升级 AsseTry", state.version)
 	}
 	normalized := must(normalizeAISettings(settings))
 	check(validateAISettings(normalized))
@@ -660,7 +660,7 @@ func UpdateProviderModelCache(configPath, providerID, baseURL string, models []s
 	}
 	state := must(inspectAIConfigFile(configPath))
 	if state.exists && state.kind == aiConfigFileFuture {
-		return fmt.Errorf("配置来自更新版本的 assetry，模型缓存未写回")
+		return fmt.Errorf("配置来自更新版本的 AsseTry，模型缓存未写回")
 	}
 	if !state.exists || state.kind != aiConfigFileV2 {
 		return nil

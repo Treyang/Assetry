@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	bridgeMsgUnmounted        = "尚未挂载资产库：请先在 assetry 桌面端选择或打开库文件夹"
-	bridgeMsgMainUnavailable  = "assetry 主线程尚未就绪，本次未写入，可重试"
+	bridgeMsgUnmounted        = "尚未挂载资产库：请先在 AsseTry 桌面端选择或打开库文件夹"
+	bridgeMsgMainUnavailable  = "AsseTry 主线程尚未就绪，本次未写入，可重试"
 	bridgeMsgMainTimeout      = "主线程处理超时，本次未写入，可重试"
 	bridgeMsgStorageTimeout   = "写入磁盘超时，本次未入库，可重试"
 	bridgeSyncDeadlineMessage = "桌面端处理超时，本次未写入，下次同步会重试"
@@ -249,7 +249,7 @@ func (a *AppController) requestBridgePairing(req bridge.PairingRequest, timeout 
 	reply := make(chan bool, 1)
 	if !a.runBridgeOnMain(func() {
 		a.bridge.pairing = &bridgePairingPrompt{clientName: req.ClientName, extensionID: req.ExtensionID, respond: reply}
-		when(a.store != nil, func() { a.view.MainBannerToast = "浏览器扩展请求连接 assetry，请确认是否允许" })
+		when(a.store != nil, func() { a.view.MainBannerToast = "浏览器扩展请求连接 AsseTry，请确认是否允许" })
 		a.showVueMainWindow()
 		a.notifyVueStateChanged("bridge:pairing")
 		a.invalidateAll()
