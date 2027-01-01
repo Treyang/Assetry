@@ -5,6 +5,9 @@ export interface TreeItem { id: string; parent: string; name: string; kind: 'bra
 export interface Twig extends TreeItem { x: number; y: number; depth: number; count: number; more?: boolean; pages: number }
 
 export const displayVersion = (item: TreeItem) => item.versions?.[(item.pin ?? item.versions.length) - 1]
+/** 仅非编排态下的普通资产果实节点允许直接拖出展示版副本，分支、「查看全部」和编排态保持原交互。 */
+export const canDragTreeAsset = (editing: boolean, node: Pick<Twig, 'id' | 'kind' | 'more'>) =>
+  !editing && node.kind !== 'branch' && !node.more && !node.id.startsWith('~')
 export function commitVersion(item: TreeItem, body: string, note: string, date: string): TreeItem {
   if (!body.trim() || item.kind === 'branch' || item.offline) throw new Error('当前内容无法保存，请检查内容或来源。')
   return { ...item, retired: false, versions: [...(item.versions ?? []), { body, note: note.trim(), date }] }

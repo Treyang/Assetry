@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { branchCamera, createBranchTrail, glide, scaleCamera, treeLayout, wheelCamera, type Season, type TreeItem, type Twig } from '../utils/assetTree.ts'
+import { branchCamera, canDragTreeAsset, createBranchTrail, glide, scaleCamera, treeLayout, wheelCamera, type Season, type TreeItem, type Twig } from '../utils/assetTree.ts'
 import { blendFoliage, createBreeze, createTreeRoutes, displayTree, type Climate, foliage, grain, paintTree, type Pose } from '../utils/treePaint.ts'
 import IconSvg from './IconSvg.vue'
 
 const props = defineProps<{ season: { name: Season; progress: number }; rows: TreeItem[]; editing: boolean; selected: string; opened: Set<string>; startExpanded?: boolean }>()
-const emit = defineEmits<{ pick: [item: TreeItem]; preview: [item: TreeItem]; 'quick-look': [item: TreeItem]; toggle: [id: string]; gallery: [parent: string]; move: [id: string, parent: string, before: string]; blank: [] }>()
+const emit = defineEmits<{ pick: [item: TreeItem]; preview: [item: TreeItem]; 'quick-look': [item: TreeItem]; 'drag-asset': [event: PointerEvent, item: TreeItem]; toggle: [id: string]; gallery: [parent: string]; move: [id: string, parent: string, before: string]; blank: [] }>()
 const surface = ref<HTMLElement>(), canvas = ref<HTMLCanvasElement>(), pages = ref(new Map<string, number>()), visible = ref<Pose[]>([])
 const sprouts = new Map<string, HTMLElement>(), buttons = new Map<string, HTMLElement>(), sideBuds: { id: string; x: number; y: number }[] = []
 const season = computed(() => foliage(props.season.name, props.season.progress)), cues = { 春: '轻摇新芽', 夏: '轻摇枝叶', 秋: '轻触落叶', 冬: '抖落积雪' }
@@ -181,6 +181,7 @@ function up(e: PointerEvent) {
   drag = undefined; dragId.value = ''; over.value = ''
 }
 const activate = (node: Twig, e: UIEvent) => { if (moved && e.detail) return; if (node.more) emit('gallery', node.parent); else if (node.kind === 'branch' && !props.editing) toggle(node.id); else emit('pick', node) }
+const onNodePointerDown = (e: PointerEvent, node: Twig) => { if (canDragTreeAsset(props.editing, node)) emit('drag-asset', e, node) }
 function keyboard(node: Twig, e: KeyboardEvent) {
   if (e.repeat) return
   if (props.editing || node.more || node.kind === 'branch') activate(node, e)
@@ -205,7 +206,7 @@ defineExpose({ fit, scaleBy, locate, zoom, snapshot, restore })
   <div ref="surface" class="wood" :data-season="props.season.name" @wheel.prevent="wheel" @pointerdown="down" @pointermove="move" @pointerup="up" @pointercancel="up" @pointerleave="leave">
     <canvas ref="canvas" aria-hidden="true" />
     <button v-for="n in visible" :key="'bud-' + n.id" class="sprout" :ref="el => el ? sprouts.set(n.id, el as HTMLElement) : sprouts.delete(n.id)" :aria-label="cues[props.season.name] + ' · ' + n.name" :data-tooltip="cues[props.season.name]" @click="touch(n.id, $event)" />
-    <button v-for="n in visible" :key="n.id" :ref="el => el ? buttons.set(n.id, el as HTMLElement) : buttons.delete(n.id)" :class="{ chosen: selected === n.id, hovered: over === n.id, branch: n.kind === 'branch', more: n.more, inline: !n.depth && n.y < 0 }" :data-id="n.id" :aria-label="n.name" :aria-expanded="n.kind === 'branch' ? opened.has(n.id) : undefined" @pointerenter="pointAt(n.id)" @pointerleave="pointAt('')" @click="activate(n, $event)" @dblclick="preview(n)" @keydown.space.stop.prevent="keyboard(n, $event)" @keydown.enter.stop.prevent="keyboard(n, $event)" @focus="($event.target as HTMLElement).matches(':focus-visible') && follow([n])">
+    <button v-for="n in visible" :key="n.id" :ref="el => el ? buttons.set(n.id, el as HTMLElement) : buttons.delete(n.id)" :class="{ chosen: selected === n.id, hovered: over === n.id, branch: n.kind === 'branch', more: n.more, inline: !n.depth && n.y < 0 }" :data-id="n.id" :aria-label="n.name" :aria-expanded="n.kind === 'branch' ? opened.has(n.id) : undefined" @pointerenter="pointAt(n.id)" @pointerleave="pointAt('')" @dragstart.prevent @pointerdown="onNodePointerDown($event, n)" @click="activate(n, $event)" @dblclick="preview(n)" @keydown.space.stop.prevent="keyboard(n, $event)" @keydown.enter.stop.prevent="keyboard(n, $event)" @focus="($event.target as HTMLElement).matches(':focus-visible') && follow([n])">
       <IconSvg :name="n.kind === 'branch' ? (opened.has(n.id) ? 'folder-open' : 'folder') : n.kind === 'image' ? 'gallery' : n.kind" :size="n.kind === 'branch' ? 24 : 20" disable-motion />
       <span>{{ n.name }}<small v-if="n.more"> · {{ n.count }}</small><small v-if="n.offline"> · 离线</small></span>
     </button>

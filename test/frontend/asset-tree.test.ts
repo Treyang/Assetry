@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { branchAssets, wheelCamera, branchCamera, createBranchTrail, glide, treeSeason, commitVersion, displayVersion, listAssets, moveNode, treeLayout, type TreeItem } from '../../frontend/src/utils/assetTree.ts'
+import { branchAssets, canDragTreeAsset, wheelCamera, branchCamera, createBranchTrail, glide, treeSeason, commitVersion, displayVersion, listAssets, moveNode, treeLayout, type TreeItem } from '../../frontend/src/utils/assetTree.ts'
 
 import { treeSamples } from '../../frontend/src/mocks/treeSamples.ts'
 import { blendFoliage, createBreeze, createTreeRoutes, displayTree, foliage, paintTree } from '../../frontend/src/utils/treePaint.ts'
@@ -479,4 +479,13 @@ test('分支画廊只取本枝及子枝，保留原顺序和离线项，按实�
   ]
   assert.deepEqual(branchAssets(nodes,'a').map(x=>[x.itemId,x.version?.versionNum]), [['1',4],['0',2],['3',undefined]])
   assert.equal(branchAssets(nodes,'').length,4)
+})
+
+test('资产树仅非编排态的普通资产节点可直接拖出展示版副本', () => {
+  assert.equal(canDragTreeAsset(false, { id: 'asset-1', kind: 'image' }), true)
+  assert.equal(canDragTreeAsset(false, { id: 'asset-2', kind: 'note' }), true)
+  assert.equal(canDragTreeAsset(true, { id: 'asset-1', kind: 'image' }), false)
+  assert.equal(canDragTreeAsset(false, { id: 'branch-1', kind: 'branch' }), false)
+  assert.equal(canDragTreeAsset(false, { id: '~branch-1', kind: 'gallery', more: true }), false)
+  assert.equal(canDragTreeAsset(false, { id: '~root', kind: 'image' }), false)
 })

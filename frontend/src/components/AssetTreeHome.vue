@@ -35,6 +35,10 @@ function quickLook(item: TreeItem) {
   const id = rawNodes.value.find(n => n.id === item.id)?.itemId
   if (id) emit('quick-look', id)
 }
+function onDragAsset(event: PointerEvent, item: TreeItem) {
+  const id = rawNodes.value.find(n => n.id === item.id)?.itemId
+  if (id) onDragPointerDown(event, { itemId: id, allowButton: true })
+}
 const hasCuratedAssets = computed(() => rawNodes.value.some((n) => n.nodeKind === 'asset' && (n.versions?.length ?? 0) > 0))
 const syncSelected = (id?: string | null) => { selectedNodeId.value = (id ? rawNodes.value.find((n) => n.itemId === id)?.id : '') ?? '' }
 let request = 0
@@ -83,7 +87,7 @@ async function createBranch() {
         <button type="submit" class="btn btn-primary tool-btn" :disabled="!branchDraft.trim()">创建</button>
       </form>
     </div>
-    <AssetTreeCanvas ref="canvas" :class="{ concealed: gallery !== null }" :inert="gallery !== null" v-if="hasCuratedAssets" :season="season" :rows="treeRows" :editing="editing" :selected="selectedNodeId" :opened="opened" @pick="onPick" @preview="onPreview" @toggle="onToggle" @gallery="showGallery" @quick-look="quickLook" @move="onMove" @blank="selectedNodeId = ''" />
+    <AssetTreeCanvas ref="canvas" :class="{ concealed: gallery !== null }" :inert="gallery !== null" v-if="hasCuratedAssets" :season="season" :rows="treeRows" :editing="editing" :selected="selectedNodeId" :opened="opened" @pick="onPick" @preview="onPreview" @toggle="onToggle" @gallery="showGallery" @quick-look="quickLook" @drag-asset="onDragAsset" @move="onMove" @blank="selectedNodeId = ''" />
     <div v-else class="tree-empty"><div class="tree-empty-card">
       <IconSvg name="tree" :size="28" /><h2>还没有精选资产</h2>
       <p>{{ loading ? '正在读取资产树…' : '挂载和扫描不会自动上树。去资料里选中想反复使用的内容，点「标为精选」就会长到这里。' }}</p>
