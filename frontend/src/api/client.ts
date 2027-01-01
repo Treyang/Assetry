@@ -98,6 +98,11 @@ export const assetryClient = {
   renameTreeBranch: vrpc<[T.RenameTreeBranchReq]>('RenameTreeBranch', '重命名分支'),
   deleteTreeBranch: vrpc<[string]>('DeleteTreeBranch', '删除分支'),
   moveTreeNode: vrpc<[T.MoveTreeNodeReq]>('MoveTreeNode', '移动节点'),
+  getWorkDesk: rpc<[T.WorkQuery], T.WorkDesk>('GetWorkDesk', '读取作品'),
+  editWork: rpc<[T.WorkEdit], string>('EditWork', '保存作品'),
+  exportWork: rpc<[T.WorkExport], string>('ExportWork', '导出接续资料'),
+  onWorkDrop: (h: (drop: { begin?: string; end?: string; ids?: string; message?: string }) => void) =>
+    onEvent('assetry:work-drop', raw => { if (raw && typeof raw === 'object') h(raw) }),
   curateAsset: rpc<[T.CurateAssetReq], T.AssetVersionDTO>('CurateAsset', '精选上树'),
   commitAssetVersion: rpc<[T.CommitAssetVersionReq], T.AssetVersionDTO>('CommitAssetVersion', '保存新版本'),
   setAssetPinnedVersion: vrpc<[T.PinAssetVersionReq]>('SetAssetPinnedVersion', '切换展示版本'),

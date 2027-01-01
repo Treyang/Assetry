@@ -147,10 +147,7 @@ func (s *LibraryStore) ScanExactDuplicates() (result DedupScanResult, err error)
 	if len(candidates) == 0 {
 		return result, nil
 	}
-	treePinned, err := s.activeTreePlacedUIDs()
-	check(err)
-	related, err := s.relationLinkedUIDs()
-	check(err)
+	usage := s.dedupUsage()
 	byHash := make(map[string][]DedupItem, len(candidates))
 	for _, cand := range candidates {
 		sha, backfilled, skip := s.ensureCandidateHash(cand)
@@ -169,7 +166,7 @@ func (s *LibraryStore) ScanExactDuplicates() (result DedupScanResult, err error)
 		if s.IsCollectionBoundItem(item) || s.IsScreenshotItem(item) {
 			continue
 		}
-		byHash[sha] = append(byHash[sha], s.buildDedupItem(item, treePinned[item.UID], related[item.UID]))
+		byHash[sha] = append(byHash[sha], s.buildDedupItem(item, usage))
 	}
 	for sha, items := range byHash {
 		if len(items) < 2 {
@@ -363,7 +360,23 @@ func (s *LibraryStore) dedupItemAbsPath(item model.AssetItem) (string, bool) {
 	return abs, true
 }
 
-func (s *LibraryStore) buildDedupItem(item model.AssetItem, treePinned, related bool) DedupItem {
+type dedupUsage struct {
+	tree, related, works map[string]bool
+}
+
+// 作品与精选分别维护。取消精选不应让手稿或版本链成为可清理的副本。
+func (s *LibraryStore) dedupUsage() dedupUsage {
+	usage := dedupUsage{tree: must(s.activeTreePlacedUIDs()), related: must(s.relationLinkedUIDs()), works: make(map[string]bool)}
+	for _, w := range s.works() {
+		for _, ref := range w.Refs {
+			usage.works[ref.UID] = true
+		}
+	}
+	return usage
+}
+
+func (s *LibraryStore) buildDedupItem(item model.AssetItem, usage dedupUsage) DedupItem {
+	treePinned, related := usage.tree[item.UID], usage.related[item.UID]
 	view := DedupItem{
 		Item: item, InPlace: item.Storage == "in_place", TreePinned: treePinned, HasRelations: related,
 		NeedsInPlaceConfirm: s.requiresInPlaceDeleteConfirm(item),
@@ -373,6 +386,7 @@ func (s *LibraryStore) buildDedupItem(item model.AssetItem, treePinned, related 
 		view.MountName = m.DisplayName
 		for _, reason := range []string{
 			pick(treePinned, "资产树精选在用", ""),
+			pick(usage.works[item.UID], "作品正在使用", ""),
 			pick(m.State != model.MountStateOnline, "文件夹离线", ""),
 			pick(!m.Capability.CanTrash(), "只读挂载", ""),
 		} {
@@ -583,11 +597,8 @@ func (s *LibraryStore) previewMergeInternal(keepID string, removeIDs []string, v
 	keep, ok := s.resolveDedupItem(keepID)
 	guardf(!ok, "找不到要保留的条目: %s", keepID)
 	guardf(s.IsCollectionBoundItem(keep) || s.IsScreenshotItem(keep), "「%s」属于收藏夹或截屏，不参与去重", keep.Title)
-	treePinned, err := s.activeTreePlacedUIDs()
-	check(err)
-	related, err := s.relationLinkedUIDs()
-	check(err)
-	plan.Keep = s.buildDedupItem(keep, treePinned[keep.UID], related[keep.UID])
+	usage := s.dedupUsage()
+	plan.Keep = s.buildDedupItem(keep, usage)
 	removeSet := make(map[string]bool, len(removeIDs))
 	removes := make([]model.AssetItem, 0, len(removeIDs))
 	for _, id := range dedupNonEmpty(removeIDs) {
@@ -603,7 +614,7 @@ func (s *LibraryStore) previewMergeInternal(keepID string, removeIDs []string, v
 		}
 		removeSet[item.UID] = true
 		removes = append(removes, item)
-		plan.Remove = append(plan.Remove, s.buildDedupItem(item, treePinned[item.UID], related[item.UID]))
+		plan.Remove = append(plan.Remove, s.buildDedupItem(item, usage))
 		plan.RemoveBytes += max(0, item.SizeBytes)
 		if s.requiresInPlaceDeleteConfirm(item) {
 			plan.RequiresInPlaceConfirm = true

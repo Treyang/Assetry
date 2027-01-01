@@ -300,3 +300,21 @@ export interface PinAssetVersionReq { itemId: string; versionNum: number }
 export interface ReadAssetVersionReq { itemId: string; versionNum: number }
 export interface StartItemDragReq { displayed?: boolean; itemIds: string[]; width?: number; height?: number }
 export interface StartItemDragResp { started: boolean }
+
+export interface WorkPoint { x: number; y: number }
+export interface WorkMark { uid: string; hash: string; text: string; point?: WorkPoint; at: number; replaces?: number }
+export interface WorkFile { readOnly: boolean; uid: string; name: string; hash: string; kind: string; changed: boolean; related: boolean; pending: boolean; problem: string }
+export interface WorkDesk {
+  library: string
+  work: { id: string; title: string; revision: number; main: string; marks: WorkMark[] | null; sources: Record<number, string> | null }
+  choices: { id: string; title: string; matches: boolean }[]
+  files: WorkFile[]
+  active: boolean; latest: number; pinned: number
+}
+export interface WorkQuery { id: string; ids: string[] }
+export interface WorkEdit extends WorkQuery {
+  library: string; revision: number; latest: number; title: string; target: string; branch: string
+  action: 'save' | 'bind' | 'adopt' | 'restore' | 'revise' | 'relate' | 'unlink' | 'remove' | 'accept' | 'mark'
+  hashes: string[]; text: string; point?: WorkPoint; replaces: number
+}
+export interface WorkExport { id: string; library: string; revision: number; version: number; expected: number; files: string[]; marks: number[] }

@@ -27,9 +27,9 @@ main.go[EG8T]: F:assetry 桌面与无头主入口，路由健康自检、截屏�
 selftest_trash.go[TQ5T]: F:仅在 assetry_selftest 构建标签下编译的测试专用入口，验证 mygo 主循环真实移入系统废纸篓 | R:code:cmd/assetry/main.go, code:internal/core/libfs/trash.go | A:-trash-selftest | S:必须显式设置 ASSETRY_TRASH_SELFTEST=1 才允许真实写入系统废纸篓，由 verify.sh 守卫确保默认构建不含该文件
 
 ===/<repository>/docs/===
-architecture.md[SG9L]: F:规范桌面架构、库与迁移、标签及媒体检索、版本取用、插件和浏览器通信 | R:code:internal/core/tags.go,code:internal/facade/discovery.go,code:internal/core/workbench_tree.go,code:internal/ui/app.go | A:- | S:标签与全文索引同时写入，派生数据按 UID 与文件状态校验。主库检索先过滤范围，精确标签取交集。外部取用按展示版交付副本。
+architecture.md[SG9L]: F:规范桌面架构、库与迁移、标签检索、作品与版本取用、插件及浏览器通信 | R:code:internal/core/tags.go,code:internal/facade/discovery.go,code:internal/core/work.go,code:internal/core/work_export.go,code:internal/ui/app.go | A:- | S:标签和全文索引同步更新，主库检索先过滤范围。作品按独立标识存入库内元数据，手稿保留引用，正式版本使用校验快照。取消精选不解除去重保护。
 prd.md[SB6T]: F:定义可复用资产的判断标准与收集、浏览、检索、本地存储和悬浮挂线的产品边界 | R:code:docs/vision-and-architecture.md,code:docs/specs/025-asset-tree.md | A:- | S:普通文件与作品可收集，只有认定长期可复用的精选资产进入个人树
-progress.md[SG6T]: F:汇总项目模块交付、标签检索和去重验证、后续复用任务与验收缺口 | R:code:docs/architecture.md,code:docs/specs/033-tags-and-search.md | A:- | S:033 在分支完成三图隔离库实测，未用个人库校准阈值或进行万图压测。
+progress.md[SG6T]: F:汇总项目模块状态、保存作品与跨文件修订实测、后续会话接续和桌面验收缺口 | R:code:docs/architecture.md,code:docs/specs/034-work-reuse.md | A:- | S:作品功能在分支实现，原型视觉尚未定稿。区分桌面收容入口测试与实际访达拖放。
 vision-and-architecture.md[SB6M]: F:规划成果和能力资产的复用、过程判断、版本、助手与扩展，分期安排十二项任务并关联首轮交付 | R:code:docs/progress.md,code:docs/architecture.md,code:docs/specs/029-asset-journey.md,code:docs/specs/029-snapshot-audit.md | A:- | S:保存过程、精选与定稿独立。补判断不增版，跨会话不自动合并，Magpie 仅作可替换参考；快照取用已按 displayed 副本契约落地。
 
 ===/<repository>/docs/references/===
@@ -72,6 +72,7 @@ refto-spec.md[SU5M]: F:Refto.app 静态架构解析与运行态 UI 像素测量�
 031-dedup-exact.md[SB7T]: F:规定精确重复扫描、入库提醒、保留项选择、血缘和备注合并 | R:code:internal/core/dedup.go,code:frontend/src/components/DedupView.vue | A:- | S:排除收藏和截屏，副本进系统废纸篓，核心流程无需配置模型。
 032-dedup-visual.md[SB7T]: F:规定视觉近似组、忽略和关联、建模文件弱提示及验收 | R:code:internal/core/dedup_visual.go,code:internal/facade/dedup.go | A:- | S:视觉候选不能参与一键清理。忽略对以库内 meta 持久化。
 033-tags-and-search.md[SB7T]: F:定义扁平个人标签、属性检索、历史候选、命名搜索与三步验收 | R:code:internal/core/tags.go,code:internal/facade/discovery.go,code:frontend/src/App.vue | A:- | S:无组名继承，属性和建议不写入正式标签。只有用户确认才增加计数，拒绝后排除同项。
+034-work-reuse.md[SB7T]: F:规定手动收稿、采用稿精选、局部判断、跨文件版本与接续导出及验收 | R:code:docs/architecture.md,code:docs/prototypes/asset-journey/index.html,code:frontend/src/components/WorkDialog.vue | A:- | S:无需采用稿就能保存过程，补充判断不增版。手稿变更须确认，预览不改展示版，接续只附选中的资料与判断。
 backlog-archetype-classifier.md[SA4T]: F:三大资产原型顺序启发分类草案(待真实库验证) | R:code:docs/vision-and-architecture.md | A:- | S:非实施规格；用户手改锁定优先，图不自动蒸馏
 
 ===/<repository>/internal/core/bridge/===
@@ -81,8 +82,8 @@ server.go[EN8L]: F:处理本地桥接发现、健康证明与配对、内容收�
 ===/<repository>/internal/core/===
 ai.go[AA8L]: F:协调库内模型配置、收藏摘要、规则试跑、动作输入快照及结果写回 | R:code:internal/core/ai/settings.go,code:internal/core/ai/client.go | A:UpdateAISettings,PrepareAIActionInput,RunAIActionWithConfig,ApplyAIActionNote | S:备注写回携带预期旧值，处理收藏正文时保留历史 X 元数据。
 collection_actions.go[AB8L]: F:协调收藏笔记、整组媒体和正文转存、来源血缘、可写挂载选择与收藏导出 | R:code:internal/core/model/models.go,code:internal/core/tags.go,code:internal/core/ingest.go | A:CreateCollectionNote,SaveCollectionGroupToAsset,ResolveWritableDropMount,IsCollectionBoundItem,ExportCollectionsMarkdown | S:收藏区条目与内置收藏媒体挂载均须隔离。转存按主库词表解析别名并登记 saved_from，部分失败须清除在途登记、已落文件和已建记录。
-dedup.go[AB8L]: F:按大小和内容摘要扫描精确重复，预演并执行副本移除、标签与备注合并、来源和血缘重映射 | R:code:internal/core/store_ops.go,code:internal/core/dedup_visual.go,code:internal/facade/dedup.go | A:ScanExactDuplicates,PreviewDuplicateMerge,MergeDuplicateGroup,MergeSafeDuplicates,MergeVisualDuplicateGroup,MergeNotesIncremental | S:排除收藏及截屏，保护在树精选项、离线或只读挂载。批量仅处理安全精确组。需要原地删除确认时先返回待确认，部分移除后按删除前快照仅合并实际移除项。
-dedup_visual.go[KB8L]: F:按图片特征向量构建相似图片和模型分组，维护忽略对、保留关联和视觉索引进度 | R:code:internal/core/embeddings.go,code:internal/core/dedup.go,code:internal/facade/dedup.go | A:ScanVisualDuplicates,IgnoreDuplicatePair,UnignoreDuplicatePair,ListIgnoredDuplicatePairs,LinkVisualPairAsRelated,VisualIndexProgress | S:排除收藏、截屏和精确重复，合并分组前检查跨组所有忽略对及组大小上限，防止经第三项间接重聚。保留关联把血缘和忽略键写在同一事务内，不删除文件。
+dedup.go[AB8L]: F:扫描精确重复，预演并执行合并、删除、标签与备注汇集和血缘映射，为视觉去重提供共用保护判断 | R:code:internal/core/work.go,code:internal/core/dedup_visual.go,code:internal/core/store_ops.go,code:internal/facade/dedup.go | A:ScanExactDuplicates,PreviewDuplicateMerge,MergeDuplicateGroup,MergeSafeDuplicates,MergeVisualDuplicateGroup,MergeNotesIncremental | S:排除收藏与截屏。扫描与合并预演分别加载作品引用，取消精选仍保护引用文件，不能混同在树状态。批量只处理安全精确组，部分移除仅合并实际移除项。
+dedup_visual.go[KB8L]: F:根据视觉向量聚合相似图片和模型，管理忽略对、保留关联及索引进度 | R:code:internal/core/embeddings.go,code:internal/core/dedup.go,code:internal/facade/dedup.go | A:ScanVisualDuplicates,LinkVisualPairAsRelated,VisualIndexProgress | S:排除精确重复、收藏与截屏，合组时检查跨组忽略对及数量限制。共用精确去重的作品引用与挂载保护，保留关联不删除文件。
 embeddings.go[AA9L]: F:管理双空间嵌入任务、模型回退、向量量化与矩阵快照，按允许范围并行排名及融合结果 | R:code:internal/core/store.go,code:internal/core/collection_actions.go,code:internal/facade/discovery.go,code:internal/facade/search.go | A:NextEmbeddingJob,CompleteEmbedding,SearchSimilar,SearchSimilarFiltered,SimilarItems,FuseRRF | S:模型回退按实际模型键写入，并将原任务记为失败。单行与并行路径均须在入堆前检查范围，回调只读稳定数据。相似推荐预建编号索引，排除失效编号、截屏及与目标收藏归属不同的条目。
 helpers.go[CG5T]: F:提供核心包错误包装、条件检查、锁与映射工具 | R:- | A:- | S:只恢复内部 tryErr，其余异常继续抛出。
 hub_mounts.go[AB8L]: F:管理统一数据目录、多挂载生命周期、旧收件箱迁移、分组解散、扫描对账和资产分层 | R:code:internal/core/store.go,code:internal/core/sqlite_store.go,code:internal/core/libfs/libfs.go,code:internal/core/model/mount.go | A:OpenHub,AddMount,DissolveMount,IsBuiltinMountKind,InferMountViewMode,IsScreenshotItem | S:旧收件箱迁入 files 前备份数据库，迁移未完成时保留原挂载根。内置目录受保护。截屏按条目挂载身份判断。文档与日记模板决定文档视图，不按文件占比切换。
@@ -97,7 +98,9 @@ store_ops.go[AB8L]: F:协调缺失重连、删除确认和撤回、重温、批�
 store_search.go[KB8L]: F:维护检索命中、倒排索引、过滤排序与统计缓存 | R:code:internal/core/store.go,code:internal/core/model/models.go | A:FilterItems,FilterItemsView | S:视图接口可能直接返回缓存，不能就地修改共享结果。需要副本时使用克隆路径。
 tags.go[DB8M]: F:管理扁平个人词表、别名、合并归档、候选排除与标签删除撤回 | R:code:internal/core/store_ops.go,code:internal/core/sqlite_store.go,code:internal/facade/tags.go | A:CreateTag,UserTags,TagCatalog,EditTag,RenameTag,DeleteTag | S:主库 EditTag 排除收藏和截屏。关联、全文索引与词表同事务更新，成功后同步素材撤回快照。仅最近一次标签删除可撤回，按 UID 追加关联并保留后续打标。
 visual.go[KP7L]: F:计算图片模糊占位、主色分桶和匹配，调度视觉补齐及媒体属性任务 | R:code:internal/core/media_facts.go,code:internal/ui/queues.go | A:ComputeVisualFromImage,ColorMatches,SetItemVisual,NextVisualBackfillJob,RunVisualJob,CompleteVisual | S:普通补齐只选缩略图就绪且未删除项。携带 UID 的任务按媒体属性处理，结束时释放在途标记。
-workbench_tree.go[AB8L]: F:管理工作台文件、资产树编排、精选、展示版解析与不可变版本 | R:code:internal/core/hub_mounts.go,code:internal/core/libfs/libfs.go,code:internal/core/libfs/workbench.go | A:GetAssetTree,CreateTreeBranch,RenameTreeBranch,DeleteTreeBranch,MoveTreeNode,CurateAsset | S:读树排除截屏、收藏绑定、非精选和无版本项。直接精选同样检查截屏归属，读版本与解析展示版须传真实数据库错误而非吞错。
+work.go[AB8L]: F:管理独立作品、手稿引用与变化核验、局部记录、更正、选稿和跨文件版本提交 | R:code:internal/core/workbench_tree.go,code:internal/core/libfs/libfs.go,code:internal/core/hub_mounts.go,code:internal/facade/work.go | A:GetWorkDesk,WorkDesk.Inspect,PlanWork,WorkPlan.Prepare,ApplyWork,WorkEdit | S:按独立标识写入库内元数据。读文件及快照准备在主线程外执行，提交重查修订号、库、挂载权限和文件身份。作品、树位置和版本同事务变更。接受手稿内容只更新引用，保存过程或更正判断不新增版本。
+work_export.go[AB7S]: F:按接续请求选取正式快照、手稿及判断，在新目录写出文件及 Markdown 说明 | R:code:internal/core/work.go,code:internal/core/workbench_tree.go,code:internal/core/libfs/libfs.go,code:internal/facade/work.go | A:WorkExport,PlanWorkExport,WorkPackage.Write | S:零号指展示版，须与预期版本相符。拷贝手稿时校验已确认的摘要，失败只清理本次新建目录，未选资料不复制。
+workbench_tree.go[AB8L]: F:管理工作台文件、资产树编排、精选与退役、版本提交、固定和展示版解析 | R:code:internal/core/work.go,code:internal/core/hub_mounts.go,code:internal/core/libfs/libfs.go,code:internal/core/libfs/workbench.go | A:GetAssetTree,CurateAsset,CommitAssetVersion,SetAssetPinnedVersion,ResolveAssetVersion,RetireTreeAsset | S:树查询排除截屏、收藏绑定、非精选及无版本项。单文件提交与跨文件修订共用版本插入语句。固定或解除固定须核对挂载写权限，读取版本时保留数据库错误。
 
 ===/<repository>/internal/core/identity/===
 ulid.go[CI7S]: F:生成和解析普通及确定性 ULID，编解码资产统一资源标识 | R:- | A:NewULID,DeterministicULID,ParseULID,IsCanonicalULID,AssetURI,ParseAssetURI | S:首个编码值不能超过7，规范性检查须与可解析性分开。
@@ -129,9 +132,9 @@ configfile.go[PC7S]: F:统一配置路径、安全读写、备份以及数据目
 sqlite_repo.go[PD9L]: F:预检 SQLite 文件头、配置连接、自检、执行版本备份和增量迁移 | R:code:internal/core/libfs/libfs.go | A:PreflightExistingSQLiteHeader,SelfCheck,ApplyConnectionPragmas,MigrateDatabase | S:历史迁移冻结，升级第七版保留 pre-v7 备份。按 asset_tree_v7_reset_done 一次性重置非收藏的旧资产层级和锁。
 
 ===/<repository>/internal/ui/===
-app.go[AU9L]: F:协调应用生命周期、主窗与挂线、扩展槽、门面能力、事件和拖放路由 | R:code:internal/ui/notch_line_render.go,code:internal/ui/plugin_wiring.go,code:internal/facade/facade.go,code:frontend/src/App.vue | A:AppController,Run,LaunchOptions | S:拖出会话及暂存路径不再次收容。重复提示通过单独事件发送，主窗交通灯与顶栏图标中心对齐。
+app.go[AU9L]: F:协调应用生命周期、主窗和挂线、插件槽、桌面门面、事件分发及拖放入口 | R:code:internal/ui/ingest.go,code:internal/ui/notch_line_render.go,code:internal/ui/plugin_wiring.go,code:internal/facade/facade.go,code:frontend/src/App.vue | A:AppController,Run,LaunchOptions | S:原生拖出会话与暂存副本不得重复收容。仅主窗文件拖入标记为作品候选批次，挂线和其他收容入口不触发作品选入。
 bridge_wiring.go[IE8L]: F:接入浏览器桥接的收集、重复项复用、媒体准备、书签同步与失败清理 | R:code:internal/core/bridge/server.go,code:internal/core/ingest.go,code:internal/core/ingest/helpers.go | A:Clip,ExistingTweetIDs,ExistingExternalIDs,SyncBookmarks | S:先校验归属。媒体查重清空标签并走只读路径，重复项合并标签单独提交。平台视频收藏走非媒体入口，清理失败须一并报告。
-ingest.go[AW8L]: F:调度桌面批量收容、取消清理、入库重复提醒及截屏接管 | R:code:internal/core/ingest.go,code:internal/core/dedup.go,code:internal/ui/app.go | A:- | S:成功提交的编号在锁内汇总，主线程按本批编号检查重复，不中断收容流程。接管按偏好决定。
+ingest.go[AW8L]: F:调度桌面批量收容、取消清理、作品窗口拖入通知、重复提醒与截屏接管 | R:code:internal/core/ingest.go,code:internal/core/dedup.go,code:internal/ui/app.go,code:frontend/src/components/WorkDialog.vue | A:- | S:主窗拖入发送同批起止编号，结束时仅传提交成功的条目标识。重复提醒独立发送，截屏接管按偏好决定。
 notch.go[AU8L]: F:管理挂线、预览搜索、迷你插件浮窗及主窗独立栏透明区域穿透 | R:code:internal/ui/app.go,code:internal/ui/notch_darwin.go,code:frontend/src/components/PrimaryRail.vue | A:- | S:独立栏宽 44，右侧间隔 6，上下段间隔 8。按住鼠标不切换穿透，挂线停用仍检测主窗间隙。搜索跳过截屏和收藏绑定
 notch_darwin.go[IH7L]: F:用原生运行时桥接 macOS 屏幕、全屏状态、挂线窗口和多文件拖出会话 | R:code:internal/ui/notch.go,code:internal/ui/notch_line_render.go | A:- | S:对有效路径去重，首文件提供预览。当前事件不是鼠标按下或拖动时，仅在左键确实仍按住时构造拖动事件，避免误发会话
 notch_line_render.go[AU8L]: F:绘制挂线、组织预览和原生拖出、准备主窗展示副本并回收临时文件 | R:code:internal/ui/notch.go,code:internal/ui/notch_darwin.go,code:internal/facade/snapshot.go | A:- | S:预览区和拖出按挂线状态处理。暂存副本与展示版文件均须避开重复导入。转存依赖内置全部目录。
@@ -179,15 +182,15 @@ tsconfig.json[FV4T]: F:配置前端 TypeScript 严格模式（ES2022、bundler �
 vite.config.ts[FV6T]: F:配置 Vue 生产构建并遍历静态依赖图校验模型、PDF 与解包库按需加载 | R:code:frontend/package.json,code:frontend/embed.go,code:scripts/verify.sh | A:- | S:使用相对基路径适配自定义协议。三项预览库缺少分包或被任意入口静态引用时构建失败
 
 ===/<repository>/frontend/dist/===
-index.html[OV2T]: F:加载打包后的主窗脚本和样式并挂载应用 | R:code:frontend/embed.go,code:frontend/index.html | A:- | S:引用同批次带哈希的资源相对路径。
+index.html[OV2T]: F:提供打包后的主窗挂载节点并加载入口脚本与样式 | R:code:frontend/embed.go,code:frontend/index.html | A:- | S:相对地址指向同批构建的带哈希资源。
 
 ===/<repository>/frontend/src/===
-App.vue[AU8L]: F:协调独立栏导航、画廊、资产树、标签管理、保存搜索、去重清理、检查器和扩展 | R:code:frontend/src/composables/useSearchState.ts,code:frontend/src/components/SidebarNav.vue,code:frontend/src/api/client.ts | A:- | S:切换范围清除相关素材状态，保存查询不保存分页游标。树预览和取用遵循展示版，弹窗抑制插件槽。
+App.vue[AU8L]: F:协调主窗导航、画廊与资产树、标签检索、去重、检查器、作品弹窗和扩展 | R:code:frontend/src/composables/useSearchState.ts,code:frontend/src/components/WorkDialog.vue,code:frontend/src/api/client.ts | A:- | S:切换范围清除相关素材状态，保存查询不存游标。作品弹窗打开时抑制插件槽，提交后更新检查器版本栏并刷新。树内取用遵循展示版。
 main.ts[EU4T]: F:Vue 3 主窗应用挂载入口，加载 Pond 设计系统总入口并注册全局指针/键盘焦点来源监听（html[data-focus-source]） | R:code:frontend/src/App.vue, code:frontend/src/styles/ds/index.css | A:- | S:捕获阶段监听 pointerdown 与 mousedown 同步切 pointer 来源，仅抑制非输入控件的指针焦点环
 vite-env.d.ts[CN3T]: F:声明 Vite 客户端类型引用及 window.mygo 全局桌面 IPC 桥接接口 | R:code:frontend/src/api/client.ts | A:MygoBridge | S:-
 
 ===/<repository>/frontend/src/api/===
-client.ts[IN7M]: F:封装桌面通信、启动载荷、素材搜索、标签、清理、去重和事件订阅 | R:code:frontend/src/types/ipc.ts,code:internal/facade/types.go | A:assetryClient,isDesktopConnected,DesktopDisconnectedError | S:相对导入只用类型，启动时挂载与标签列表缺失归一为空数组。保存搜索直接传数组。
+client.ts[IN7M]: F:封装桌面通信、启动载荷、检索和整理、作品读取编辑与接续导出、拖入事件订阅 | R:code:frontend/src/types/ipc.ts,code:internal/facade/work.go,code:internal/facade/types.go | A:assetryClient,isDesktopConnected,DesktopDisconnectedError | S:相对路径只导入类型，启动时缺失的挂载与标签列表转为空数组。主窗拖入按批次发送起止事件。
 
 ===/<repository>/frontend/src/components/===
 AIActionPanel.vue[AU6S]: F:检查器和文档工作台共用的 AI 摘要翻译提炼面板，提供取消、差异预览、追加与另存 | R:code:frontend/src/api/client.ts,code:frontend/src/utils/aiActions.ts | A:- | S:切条目和卸载时同样通知后端取消，序号拦截晚到结果，追加携带 expectedNote 防覆盖
@@ -195,7 +198,7 @@ AssetTreeCanvas.vue[AU6M]: F:管理粒子树画布、镜头定位、分支展开
 AssetTreeHome.vue[AU7S]: F:加载精选树与逻辑分支，协调编排、分支画廊、选择、取用和返回 | R:code:frontend/src/components/AssetTreeCanvas.vue,code:frontend/src/utils/assetTree.ts,code:frontend/src/composables/useItemDragOut.ts | A:- | S:空串是根分支，null 才关闭画廊；新建分支后自动进入编排态以便拖入资产。返回恢复按钮焦点与镜头，只接受最新一轮请求。
 AssetTreeStage.vue[AU5T]: F:基于设计令牌渲染资产主页无重复标题的交互资产树视图，以纯色 SVG 枝干与真实挂载节点直达文件夹或全部素材 | R:code:frontend/src/App.vue,code:frontend/src/types/ipc.ts,code:frontend/src/components/IconSvg.vue | A:- | S:不渲染冗余页面标题；中心 Hub 节点触发 show-all 直达「全部」；节点用 span:not(.icon-svg) 防误伤图标；遵守 prefers-reduced-motion 与 data-motion-paused 控制光点流动
 AssetVersionStrip.vue[AU6S]: F:展示版本列表、历史正文和图片，处理保存新版本、固定与跟随最新 | R:code:frontend/src/composables/useSnapshot.ts,code:frontend/src/components/InspectorPanel.vue | A:- | S:选择历史只改变预览。内容不可读时提供重试，不把空白预览用作新文本草稿。
-BatchBar.vue[AU5T]: F:基于设计令牌渲染多选批量操作工具条，支持 Esc 可取消的批量打标、切换精选、等高下拉移动、移入废纸篓与撤回 | R:code:frontend/src/App.vue, code:frontend/src/types/ipc.ts, code:frontend/src/utils/format.ts | A:- | S:浅色模式用深色反色条，深色模式切为深炭灰抬升面配暗透红危险钮杜绝刺眼白底；select 与按钮等高 32px；移动下拉仅在选中含非收藏夹条目时展示在线可写挂载
+BatchBar.vue[AU5T]: F:提供多选条目的作品整理、打标、精选、移动、删除与撤回操作 | R:code:frontend/src/App.vue,code:frontend/src/utils/format.ts | A:- | S:作品入口仅在允许分层操作且可写时展示。移动排除收藏挂载，打标去除开头井号。
 CollectionsFeed.vue[AU6S]: F:以虚拟帖子流展示收藏正文与媒体，支持本地视频悬停播放、选区拖出和位置过渡 | R:code:frontend/src/composables/useCardMotion.ts,code:frontend/src/components/MediaDuration.vue,code:frontend/src/utils/gridLayout.ts | A:- | S:仅在缺少摘要时显示标题。没有本地媒体不猜格式，检查器播放时停止卡面视频
 ContentFace.vue[CU5T]: F:按可见性加载模型、文档首屏或文本摘录卡面 | R:code:frontend/src/components/DocumentPreview.vue,code:frontend/src/components/ModelPreview.vue,code:frontend/src/utils/modelCards.ts | A:- | S:已缓存模型可立即显示，入屏等待 100 毫秒。文本上限 512 KiB，截取开头 1800 字节，卸载中止读取。
 ContextMenu.vue[AU5S]: F:提供条目打开预览、复制、转存、精选、移动删除与延时多级菜单 | R:code:frontend/src/utils/format.ts,code:frontend/src/utils/menuSafeTriangle.ts,code:frontend/src/App.vue | A:- | S:截屏不渲染精选，收藏按转存路径处理。菜单左对齐，子菜单采用安全三角区、延时关闭与视口翻转
@@ -206,7 +209,7 @@ DocumentPreview.vue[AU6S]: F:展示 PDF、幻灯片和结构化文档，支持�
 GalleryView.vue[AU7M]: F:组织多视图画廊布局、可见图片加载、缩略占位、视频预览和选择拖出 | R:code:frontend/src/composables/useHeldImage.ts,code:frontend/src/utils/gridLayout.ts,code:frontend/src/composables/useItemDragOut.ts | A:- | S:异步加载成功仅认可当前图片地址，失败上报源地址。关闭原生图片拖动。
 IconSvg.vue[CU5T]: F:渲染 Kubai 图标及独立品牌符号并绑定动效 | R:code:frontend/src/icons/data.ts,code:frontend/src/icons/motion.ts | A:- | S:框至少24px，实际图形按指定尺寸选线宽，遮罩标识按实例隔离。
 IconTooltipHost.vue[CU5T]: F:委托图标提示并按目标位置调整浮层，必要时同步原生覆盖层 | R:code:frontend/src/App.vue,code:frontend/src/api/client.ts | A:- | S:目标失效或退出覆盖状态要清除已发送的提示。
-InspectorPanel.vue[AU7M]: F:组织条目预览、切片、编辑、复制和拖出，展示已标标签并允许采纳建议或排除候选 | R:code:frontend/src/components/AssetVersionStrip.vue,code:frontend/src/composables/useSnapshot.ts,code:frontend/src/composables/useItemDragOut.ts,code:frontend/src/App.vue | A:- | S:树内取零号展示版，复制和拖动传递展示意图，Markdown 编辑仍指向原件。相关素材模式优先显示指定标签的添加和拒绝操作，普通建议只在可写时出现。截屏隐藏精选及相似推荐。
+InspectorPanel.vue[AU7M]: F:展示条目预览、版本与作品入口、编辑及取用操作，处理标签建议和关联素材 | R:code:frontend/src/components/AssetVersionStrip.vue,code:frontend/src/composables/useSnapshot.ts,code:frontend/src/composables/useItemDragOut.ts,code:frontend/src/App.vue | A:- | S:收藏和截屏隐藏作品入口。作品修订后重建版本栏。树内按展示版预览、复制和拖出，编辑仍针对原件，相关模式优先处理指定标签。
 MagneticSlider.vue[CU5T]: F:提供指针捕获拖拽、默认刻度高亮、±3% 磁吸、非拖拽弹簧归位、双击复位与等宽读数的可访问滑杆组件，全量替代原生 range | R:code:frontend/src/utils/magneticSlider.ts | A:- | S:setPointerCapture 捕获拖拽（拖拽期 0ms 跟手、点击/双击/键盘 180ms 弹簧滑位）；滑道两端留 margin-inline:8px 防端点滑球裁切；浅暗双模亮白球配悬停 1.08/拖拽 1.14 缩放与减弱动态降级
 MarkdownPreview.ts[CU5T]: F:将 Markdown 语法树转为 Vue 节点，渲染表格、提示和媒体 | R:code:frontend/src/types/ipc.ts | A:- | S:内部导航与外链打开分别发事件。
 MediaDuration.vue[CU4T]: F:在卡片进入视口时读取媒体元数据并显示右下角时长 | R:code:frontend/src/utils/preview.ts | A:- | S:取到时长、失败或离屏立即释放探测媒体，未知时长不显示
@@ -230,9 +233,11 @@ TagAndRuleDialogs.vue[AU6S]: F:处理个人标签新建、改名、别名、合�
 TextPreview.vue[AU5T]: F:展示文本、代码、Markdown 及字体试排和字符复制 | R:code:frontend/src/api/client.ts,code:frontend/src/components/MarkdownPreview.ts | A:- | S:字体从本地媒体加载，检测可变字体表后展示字重选项，卸载时移除字体
 TopToolbar.vue[AU6M]: F:协调搜索与保存入口、类型筛选、语义开关、视图菜单和挂载视图切换 | R:code:frontend/src/App.vue | A:focusSearch,closeViewOptions | S:保存搜索仅在 allowSave 为真时出现。输入法组字时回车不提交，类型菜单响应 Escape 后阻止冒泡并归还焦点。
 UnorganizedIcon.vue[CU4T]: F:绘制未整理图标并将分层悬停动效绑定到宿主 | R:code:frontend/src/components/SidebarNav.vue | A:- | S:宿主禁用时不启动动画，权重变化重新绑定，卸载释放。
+WorkDialog.vue[AU7M]: F:协调作品收稿与主库搜索、选稿精选、历史对照、局部记录、关联撤销和接续导出 | R:code:frontend/src/components/WorkPreview.vue,code:frontend/src/api/client.ts,code:frontend/src/types/ipc.ts | A:- | S:只接收本次打开期间同一作品的拖入批次。手稿变更须确认，预览版本与接续起点分开，打开接续时默认展示版并清空附带选择。
+WorkPreview.vue[AU6T]: F:分别显示正式版本和手稿的图片或文字，并定位图片局部标记 | R:code:frontend/src/components/WorkDialog.vue,code:frontend/src/utils/preview.ts,code:frontend/src/api/client.ts | A:- | S:坐标按图片显示区域归一化。切换时中止读取并忽略过期响应，手稿地址含本次内容摘要。
 
 ===/<repository>/frontend/src/types/===
-ipc.ts[CN7M]: F:声明主窗启动、检索与个人标签、保存搜索、去重、截屏、挂载、条目和版本操作的桌面通信类型 | R:code:frontend/src/api/client.ts,code:internal/facade/types.go | A:BootstrapDTO,SearchReq,TagCatalog,SmartView,ItemDetailDTO,PreferencesDTO | S:条目标识为字符串。relatedTag 专用于相关素材，建议标签与正式标签分开。打开、复制及拖出请求通过可选 displayed 区分展示版与原件。
+ipc.ts[CN7M]: F:定义桌面启动、检索与标签、去重、挂载、作品资料、标记和版本接续的通信类型 | R:code:frontend/src/api/client.ts,code:internal/facade/types.go,code:internal/core/work.go,code:internal/core/work_export.go | A:BootstrapDTO,SearchReq,ItemDetailDTO,WorkDesk,WorkEdit,WorkExport | S:条目标识用字符串，作品修改携带库与修订号、最新版本及文件摘要。导出区分单次指定版本与预期版本，标记及来源可为空。
 
 ===/<repository>/frontend/src/utils/===
 aiActions.ts[CU4T]: F:提供 AI 动作中文标签、备注追加拼接、逐行 Diff 计算、工作台编辑器光标/文末插入与错误文案提取纯函数 | R:code:frontend/src/components/AIActionPanel.vue, code:frontend/src/components/DocsWorkbench.vue | A:AI_ACTION_LABELS, appendAIActionNote, buildAIActionNoteDiff, insertAIOutput, appendAIOutput, errorText | S:纯函数零 DOM 依赖供 node:test 覆盖，备注拼接口径与后端 appendAIActionNote 严格一致
@@ -267,7 +272,7 @@ blender.go[IH6T]: F:校验本地 Blender 工程并调起外部程序导出预览
 blender_cache.go[IP7S]: F:生成模型缓存键，校验并原子保存 GLB，串行协调转换和缓存淘汰 | R:code:internal/facade/blender.go | A:- | S:单份限 64 MiB，总量 256 MiB。取得并发槽后再查缓存，转换后源身份有变则拒绝，缓存写失败仍返回本次结果。
 dedup.go[AB7M]: F:为主窗提供精确与视觉重复扫描、预演、合并、忽略及关联接口 | R:code:internal/core/dedup.go,code:internal/core/dedup_visual.go,code:frontend/src/components/DedupView.vue | A:ScanDuplicates,MergeDuplicateGroup,BatchMergeSafeDuplicates,ScanVisualDuplicates,IgnoreVisualPair,LinkVisualPairAsRelated | S:批量安全合并限精确重复，原地确认与备注覆盖显式转交核心层，视觉合并独立调用。
 discovery.go[KB8L]: F:解析属性和井号标签，融合全文、画面分类、文字及样本相似度并给出已有标签建议 | R:code:internal/facade/search.go,code:internal/core/tags.go,code:internal/core/embeddings.go,code:internal/facade/items.go | A:- | S:明确条件先过滤，比例不猜未知值。相关模式排除已标和拒绝项，最多取八张样本，向量补充上限三十二项。建议最多五项且不含归档词。
-facade.go[AB9L]: F:接入主线程存储和系统回调，汇总启动数据、标签词表、偏好保存、相似推荐和挂载管理 | R:code:internal/core/hub_mounts.go,code:internal/facade/discovery.go,code:internal/facade/types.go,code:internal/facade/snapshot.go | A:Service,NewService,GetBootstrap,SaveSmartViews,GetSimilarItems,DissolveMount | S:标签计数排除收藏与截屏。保存查询校验名称和唯一标识，整体加引号的文本按字面处理。截屏不能作为相似推荐来源。
+facade.go[AB9L]: F:接入主线程存储与系统回调，协调启动、标签、已保存查询、推荐、挂载和资产版本操作 | R:code:internal/core/workbench_tree.go,code:internal/core/hub_mounts.go,code:internal/facade/discovery.go,code:internal/facade/types.go,code:internal/facade/snapshot.go | A:Service,GetBootstrap,SaveSmartViews,GetSimilarItems,SetAssetPinnedVersion,ReadAssetVersionContent | S:标签计数排除收藏与截屏，保存查询检查名称与唯一标识。固定指定版本前在主线程外验证快照内容，解除固定无需旧快照可读。
 items.go[AB8L]: F:组织详情、建议标签、文本编辑、批量操作、删除撤回和版本取用 | R:code:internal/facade/discovery.go,code:internal/facade/snapshot.go,code:internal/core/store_ops.go | A:GetItem,AddTag,RemoveTag,ReadTextFile,SaveTextFile,StartItemDrag | S:建议与已标字段分开，按库修订使详情缓存失效。展示版打开及拖出用校验副本，路径和编辑仍针对原件。
 markdown.go[KS7M]: F:将 Markdown 块和行内节点转换为预览语法树，解析资产链接和图片 | R:code:internal/facade/types.go,code:frontend/src/components/MarkdownPreview.ts | A:RenderMarkdown | S:拒绝协议相对地址，外链按允许的协议处理，内部引用另走条目解析。
 media.go[IN8L]: F:校验只读媒体路由和允许根目录，流式响应经校验的快照、原件、缩略图及专用预览请求 | R:code:internal/facade/photo.go,code:internal/facade/blender.go,code:internal/core/libfs/libfs.go | A:- | S:仅原件路由给主窗跨源读取权限。snapshot 路由跳过路径缓存直接调用 ReadSnapshotBytes 验 SHA-256，损坏返回 404；缩略图回退禁缓存。
@@ -277,6 +282,7 @@ search.go[AB9M]: F:分派主库属性与标签查询和收藏混合检索，处�
 snapshot.go[AU7S]: F:在门面层解析展示版资产，校验并写出独立临时副本供外部打开、复制与拖出，并在退出时清理 | R:code:internal/facade/facade.go,code:internal/core/libfs/libfs.go,code:internal/core/workbench_tree.go | A:IsDisplayCopy,CleanupDisplayFiles | S:仅放行资产树上的非截屏非收藏资产。校验落盘后重回主线程复核版本未变再交接，成功交接的临时目录留到退出，失败立即移除。
 tags.go[AB7T]: F:为主窗提供标签创建、改名、删除及个人词表操作，返回影响数并刷新启动缓存 | R:code:internal/core/tags.go,code:internal/facade/facade.go | A:CreateTag,RenameTag,DeleteTag,EditTag,TagEditRequest | S:旧改名与删除入口也调用主库范围的 EditTag，避免误改同名收藏标签。
 types.go[CN8L]: F:声明桌面启动、查询、标签、去重、截屏、取用与偏好的通信结构 | R:code:frontend/src/types/ipc.ts,code:internal/facade/facade.go | A:BootstrapResponse,SearchRequest,ItemDetailDTO,SmartViewPresetDTO,OpenItemRequest,CopyRefRequest | S:相关目标与正式筛选标签分别传递，建议字段可省略。保存条件含颜色、排序与仅关键词标志，条目标识使用字符串。
+work.go[AB7T]: F:接收作品读取、编辑和导出请求，分派文件核验、主线程提交和系统目录选择 | R:code:internal/core/work.go,code:internal/core/work_export.go,code:internal/facade/facade.go,code:frontend/src/api/client.ts | A:GetWorkDesk,EditWork,ExportWork | S:文件核验和写出不占用主线程。目录选择取消返回空路径，不生成接续目录。
 
 ===/<repository>/internal/core/capture/===
 platform_darwin.go[IH6S]: F:读取 macOS 截屏扩展属性和区域、查询安全输入和剪贴板类型并刷新系统截屏服务 | R:code:internal/core/capture/prefs.go | A:IsScreenCaptureXattr,ScreenCaptureGlobalRect,IsSecureEventInputEnabled,PasteboardTypes | S:读取扩展属性前先按长度和上限检查再分配。
@@ -353,14 +359,14 @@ settings.go[FC7L]: F:维护模型提供方、启用模型、端点构造、规�
 ocrhelper.go[IR8L]: F:封装 Swift 辅助进程协议、工作池、优先队列、超时和兼容回退 | R:- | A:OCRRequest,OCRHelperResult,Pool,PoolOptions,WithHighPriority | S:常驻服务启动遇到退出码2时切换兼容模式。高优先级由请求上下文携带。
 
 ===/<repository>/frontend/dist/assets/===
-GLTFLoader-CrdbMbFJ.js[OV2T]: F:提供 glTF 解析加载分包 | R:code:frontend/src/components/ModelPreview.vue | A:GLTFLoader | S:随前端构建生成。
-ModelPreview-DfaWktBR.js[OV2L]: F:按需加载三维预览器以及模型解析分包 | R:code:frontend/src/components/ModelPreview.vue | A:- | S:必须与对应解析器和入口脚本同批构建。
+GLTFLoader-BtmdzfU7.js[OV2T]: F:按需加载 glTF 模型解析器 | R:code:frontend/src/components/ModelPreview.vue | A:GLTFLoader | S:由前端构建生成。
+ModelPreview-BXcsgero.js[OV2L]: F:提供三维模型预览与各格式解析器的动态加载 | R:code:frontend/src/components/ModelPreview.vue | A:- | S:与入口和模型加载分包同批构建。
 ModelPreview-xMsqkqHC.css[OV2T]: F:提供模型预览分包的画布布局、加载动画和模式按钮样式 | R:code:frontend/src/components/ModelPreview.vue | A:- | S:由构建生成。
-OBJLoader-BanHCYMO.js[OV2T]: F:提供 OBJ 模型文件加载与解析分包 | R:code:frontend/src/components/ModelPreview.vue | A:OBJLoader | S:依赖同批模型预览分包。
-STLLoader-DQ-Hp-yS.js[OV2T]: F:加载 STL 模型并解析二进制或文本格式 | R:code:frontend/src/components/ModelPreview.vue | A:STLLoader | S:依赖同批模型预览分包。
+OBJLoader-esqtliPB.js[OV2T]: F:解析 OBJ 文件并构建模型几何体 | R:code:frontend/src/components/ModelPreview.vue | A:OBJLoader | S:依赖同批模型预览分包。
+STLLoader-CrteQkPG.js[OV2T]: F:按需解析文本与二进制 STL 模型 | R:code:frontend/src/components/ModelPreview.vue | A:STLLoader | S:依赖同批模型预览分包。
 browser-nGFRzWMy.js[OV2T]: F:提供浏览器端压缩文档解包与字节转换 | R:code:frontend/src/utils/documents.ts | A:inflateSync,strFromU8,unzipSync | S:由文档解析器限制提取范围
-index-D0QWcWqC.css[OV2T]: F:打包本地字体、主题、搜索与标签等主窗组件样式 | R:code:frontend/dist/index.html | A:- | S:由 Vite 构建生成。
-index-DlWwgLvZ.js[OV3T]: F:打包主窗、标签管理、搜索、去重及桌面通信并动态引用预览分包 | R:code:frontend/src/App.vue,code:frontend/dist/index.html | A:- | S:构建后重编 Go 才更新嵌入资源。
+index-CHCC6K0R.js[OV3T]: F:打包主窗界面、作品与版本、检索和桌面通信并按需载入预览 | R:code:frontend/src/App.vue,code:frontend/dist/index.html | A:- | S:重新编译主程序才会更新嵌入资源。
+index-Di6E55NI.css[OV2T]: F:打包离线字体、主题和作品对照等主窗组件的样式 | R:code:frontend/dist/index.html | A:- | S:由前端构建生成。
 pdf-DwFNQ7fH.js[OV2T]: F:打包 PDF 文档读取、文本提取和画布渲染接口 | R:code:frontend/src/components/DocumentPreview.vue | A:getDocument,GlobalWorkerOptions | S:工作线程地址由文档组件指定
 pdf.worker.min-Bv8u2HKX.js[OV2T]: F:导出当前构建的 PDF 工作线程模块地址 | R:code:frontend/src/components/DocumentPreview.vue | A:default | S:按模块位置解析相对地址
 slides-CPIQSsf1.js[OV2T]: F:按需加载幻灯片组合坐标变换、开放路径与版面绘制逻辑 | R:code:frontend/src/utils/slides.ts | A:groupSpace,makeSlide,slidePath | S:由文档解析器加载

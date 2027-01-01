@@ -491,6 +491,7 @@ var (
 	vueNoticeEvent, vueOpenPluginPageEvent            = mygo.NewEvent[map[string]string]("assetry:notice"), mygo.NewEvent[map[string]string]("assetry:open-plugin-page")
 	vuePluginPageCloseEvent, vuePluginPageResizeEvent = mygo.NewEvent[map[string]string]("assetry:plugin-page-close"), mygo.NewEvent[map[string]string]("assetry:plugin-page-resize")
 	vueToastActionEvent                               = mygo.NewEvent[map[string]string]("assetry:toast-action")
+	vueWorkDropEvent                                  = mygo.NewEvent[map[string]string]("assetry:work-drop")
 	// 031：批量收容提交后发现库内已有同 sha256 副本时异步提醒，不打断批量流程。
 	vueDuplicatesFoundEvent                 = mygo.NewEvent[map[string]string]("assetry:duplicates-found")
 	vueLineFilterEvent, vuePaceChangedEvent = mygo.NewEvent[map[string]string]("assetry:line-filter"), mygo.NewEvent[paceChangedPayload]("assetry:pace-changed")
@@ -585,6 +586,9 @@ func (a *AppController) bridgeStatusDTO() facade.BridgeStatusDTO {
 	return dto
 }
 func (a *AppController) ingestDroppedPathsForMount(paths []string, targetMountUID string) (int, error) {
+	return a.ingestPaths(paths, targetMountUID, false)
+}
+func (a *AppController) ingestPaths(paths []string, targetMountUID string, windowDrop bool) (int, error) {
 	if a.store == nil || len(paths) == 0 {
 		return 0, nil
 	}
@@ -614,7 +618,7 @@ func (a *AppController) ingestDroppedPathsForMount(paths []string, targetMountUI
 	if err != nil || batch == nil || len(jobs) == 0 {
 		return 0, err
 	}
-	a.launchIngestBatch(batch, jobs, false)
+	a.launchIngestBatch(batch, jobs, false, windowDrop)
 	return len(jobs), nil
 }
 func (a *AppController) ensureVueShellProtocols() {
@@ -660,7 +664,11 @@ func (a *AppController) showVueMainWindow() {
 					}
 					return
 				}
-				mygo.RunOnMain(func() { _, _ = a.ingestDroppedPathsForMount(e.Paths, "") })
+				mygo.RunOnMain(func() {
+					if _, err := a.ingestPaths(e.Paths, "", true); err != nil {
+						a.notifyVueNotice(err.Error())
+					}
+				})
 			})
 		})
 	}
