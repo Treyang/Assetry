@@ -16,6 +16,12 @@ import (
 const hybridVectorTopK = 200
 
 func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse, error) {
+	if !strings.EqualFold(strings.TrimSpace(req.Scope), "collections") && (strings.TrimSpace(req.Query) != "" || req.RelatedTag != "" || len(req.Tags) > 0) {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return s.discover(ctx, req)
+	}
 	if strings.EqualFold(strings.TrimSpace(req.SearchMode), "hybrid") && s.store != nil {
 		if query := strings.TrimSpace(req.Query); query != "" {
 			qctx, cancel := context.WithTimeout(pick(ctx == nil, context.Background(), ctx), 2500*time.Millisecond)

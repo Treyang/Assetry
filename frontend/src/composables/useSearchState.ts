@@ -18,6 +18,7 @@ export function useSearchState(options: SearchStateOptions) {
   const clearTimer = options.clearTimeoutFn ?? ((id) => { if (id !== undefined) globalThis.clearTimeout(id) })
   const activeScope = ref<ScopeType>('assets'), activeMountUid = ref(''), activeSubPath = ref(''), activePlatform = ref('')
   const assetsOnly = ref(false), query = ref(''), semanticEnabled = ref(true), kindGroup = ref<KindGroup>('')
+  const relatedTag = ref('')
   const selectedExts = ref<string[]>([]), selectedTags = ref<string[]>([]), selectedColors = ref<string[]>([])
   const sortBy = ref<SearchSortBy>('newest'), scopePinned = ref(false), loading = ref(false)
   // 截屏轻量抽屉的时间档位（今天 / 本周 / 清理档位）折算出的 created_at 上下界，0 表示不限。
@@ -57,7 +58,8 @@ export function useSearchState(options: SearchStateOptions) {
     if (activeScope.value === 'collections' && activePlatform.value) req.platform = activePlatform.value
     if (kindGroup.value) req.kindGroup = kindGroup.value
     if (selectedExts.value.length) req.exts = [...selectedExts.value]
-    if (selectedTags.value.length) req.tags = [...selectedTags.value]
+    if (relatedTag.value && selectedTags.value.length === 1 && selectedTags.value[0] === relatedTag.value && !req.query) req.relatedTag = relatedTag.value
+    else if (selectedTags.value.length) req.tags = [...selectedTags.value]
     if (hasFilters && !scopePinned.value) { req.scope = assetsOnly.value ? 'assets' : 'all'; delete req.mountUid; delete req.relPath; delete req.platform }
     return req
   }
@@ -160,13 +162,13 @@ export function useSearchState(options: SearchStateOptions) {
   const toggleItem = (arr: { value: string[] }, v: string) => { arr.value = arr.value.includes(v) ? arr.value.filter((x) => x !== v) : [...arr.value, v] }
   const toggleColor = (c: string) => { if (!c) selectedColors.value = []; else toggleItem(selectedColors, c) }
   const toggleExt = (ext: string) => { toggleItem(selectedExts, ext); void searchNow() }
-  const toggleTag = (tag: string) => { toggleItem(selectedTags, tag); void searchNow() }
-  const clearFilters = () => { query.value = ''; kindGroup.value = ''; selectedExts.value = []; selectedTags.value = []; selectedColors.value = []; assetsOnly.value = false; activeSubPath.value = ''; void searchNow() }
+  const toggleTag = (tag: string) => { relatedTag.value = ''; toggleItem(selectedTags, tag); void searchNow() }
+  const clearFilters = () => { relatedTag.value = ''; query.value = ''; kindGroup.value = ''; selectedExts.value = []; selectedTags.value = []; selectedColors.value = []; assetsOnly.value = false; activeSubPath.value = ''; void searchNow() }
 
   return {
     activeScope, activeMountUid, activeSubPath, activePlatform, assetsOnly, query, semanticEnabled, kindGroup, selectedExts, selectedTags, selectedColors, sortBy, scopePinned, createdAfter, createdBefore,
     loading, groups, groupById, groupIndexById, total, revision, nextOffset, loadingMore, availableExts, topTags, isCrossLibrarySearch, hasActiveFilters,
-    buildSearchReq, currentQueryKey, invalidateSearch, hasPendingThumbsNear, refreshWindow, runSearch, requestSearch, scheduleSearch, submitHybridSearch, cancelPendingHybridSearch, searchNow, refreshSearch, loadMore,
+    relatedTag, buildSearchReq, currentQueryKey, invalidateSearch, hasPendingThumbsNear, refreshWindow, runSearch, requestSearch, scheduleSearch, submitHybridSearch, cancelPendingHybridSearch, searchNow, refreshSearch, loadMore,
     toggleColor, toggleExt, toggleTag, clearFilters, disposeSearchTimers: cancelPendingHybridSearch,
   }
 }

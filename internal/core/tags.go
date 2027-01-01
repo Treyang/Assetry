@@ -1,6 +1,7 @@
 package core
 
 import (
+	"assetry/internal/core/model"
 	"assetry/internal/core/schema"
 	"encoding/json"
 	"fmt"
@@ -83,6 +84,8 @@ func (s *LibraryStore) CreateTag(rawName string) (created string, err error) {
 	check(s.requireDBWritable("新建标签"))
 	clean := normalizeTagName(rawName)
 	guardf(clean == "", "标签名称不能为空")
+	cat := must(s.TagCatalog())
+	guardf(!strings.EqualFold(clean, cat.Resolve(clean)), "这个名称已用作标签别名")
 	list, lerr := s.loadUserTags()
 	check(lerr)
 	for _, existing := range list {
@@ -103,146 +106,241 @@ func (s *LibraryStore) CreateTag(rawName string) (created string, err error) {
 	return clean, nil
 }
 
-// RenameTag 把指定标签重命名为 newName，同步更新 tags 表、user_tags_v1、内存条目与 FTS5。
-func (s *LibraryStore) RenameTag(oldRaw, newRaw string) (affected int, err error) {
-	defer catchErr(&err)
-	check(s.requireDBWritable("重命名标签"))
-	oldName, newName := normalizeTagName(oldRaw), normalizeTagName(newRaw)
-	guardf(oldName == "", "原标签名不能为空")
-	guardf(newName == "", "新标签名不能为空")
-	if oldName == newName {
-		return 0, nil
-	}
-	ctx, cancel := dbCtx()
-	defer cancel()
-	list, lerr := s.loadUserTags()
-	check(lerr)
-	oldIdx := slices.IndexFunc(list, func(t string) bool { return strings.EqualFold(t, oldName) })
-	sameFold := strings.EqualFold(oldName, newName)
-	if !sameFold {
-		clashRows, qErr := s.db.Query(ctx, `SELECT id FROM tags WHERE name = ? COLLATE NOCASE LIMIT 1`, newName)
-		checkf(qErr, "检查目标标签重名失败")
-		guardf(len(clashRows.Values) > 0, "标签「%s」已存在", newName)
-		guardf(slices.ContainsFunc(list, func(t string) bool { return strings.EqualFold(t, newName) }), "标签「%s」已存在", newName)
-	}
-	var stmts []sqlite.Statement
-	oldRows, qErr := s.db.Query(ctx, `SELECT id FROM tags WHERE name = ? COLLATE NOCASE LIMIT 1`, oldName)
-	checkf(qErr, "查询原标签失败")
-	if len(oldRows.Values) > 0 {
-		stmts = append(stmts, stmt(`UPDATE tags SET name = ? WHERE id = ?`, newName, rowInt(oldRows.Values[0], 0)))
-	} else {
-		stmts = append(stmts, stmt(`INSERT OR IGNORE INTO tags(name) VALUES (?)`, newName))
-	}
-	if oldIdx >= 0 {
-		list[oldIdx] = newName
-	} else {
-		list = append(list, newName)
-	}
-	metaStmt, serr := saveUserTagsStmt(list)
-	check(serr)
-	stmts = append(stmts, metaStmt)
-	nowMs := s.nowFn().UnixMilli()
-	ds := &dbStore{db: s.db}
-	var updatedIdxs []int
-	for idx := range s.baseItems {
-		item := s.baseItems[idx]
-		ti := slices.IndexFunc(item.Tags, func(t string) bool { return strings.EqualFold(t, oldName) })
-		if ti < 0 {
-			continue
-		}
-		updated := cloneItem(item)
-		updated.Tags[ti] = newName
-		updated.UpdatedAt = s.nowFn()
-		dbID := itemDBID(updated)
-		if dbID > 0 {
-			body, _ := ds.queryStr(ctx, "读取正文", `SELECT body FROM items WHERE id = ?`, dbID)
-			ftsItem := updated
-			if ftsItem.OCR.Text == "" {
-				if ocrTxt, oErr := ds.queryStr(ctx, "读取 OCR", `SELECT text FROM ocr_text WHERE item_id = ?`, dbID); oErr == nil {
-					ftsItem.OCR.Text = ocrTxt
-				}
-			}
-			stmts = append(stmts, stmt(`UPDATE items SET updated_at = ? WHERE id = ?`, nowMs, dbID))
-			stmts = appendFTSReplace(stmts, dbID, schema.BuildItemFTSBody(ftsItem, body))
-		}
-		updatedIdxs = append(updatedIdxs, idx)
-	}
-	_, txErr := s.db.Transaction(ctx, stmts)
-	check(txErr)
-	for _, idx := range updatedIdxs {
-		ti := slices.IndexFunc(s.baseItems[idx].Tags, func(t string) bool { return strings.EqualFold(t, oldName) })
-		if ti >= 0 {
-			tags := slices.Clone(s.baseItems[idx].Tags)
-			tags[ti] = newName
-			s.baseItems[idx].Tags = tags
-			s.baseItems[idx].UpdatedAt = s.nowFn()
-			s.bumpItemRevision(s.baseItems[idx].ID)
-			affected++
-		}
-	}
-	s.invalidateSearchCache()
-	return affected, nil
+// 标签词表只保存使用者的选择，图片分类与检索候选永不写入词表。
+type TagCatalog struct {
+	Aliases  map[string][]string        `json:"aliases"`
+	Archived map[string]bool            `json:"archived"`
+	Rejected map[string]map[string]bool `json:"-"`
+	Undo     string                     `json:"undo,omitempty"`
+}
+type tagState struct {
+	TagCatalog
+	Exclusions map[string]map[string]bool
+	Removed    *removedTag
+}
+type removedTag struct {
+	Name     string
+	Aliases  []string
+	Archived bool
+	Rejected map[string]bool
+	UIDs     map[string]bool
 }
 
-// DeleteTag 删除标签定义并从所有条目上移除该标签，绝不删除任何图片或文件。
-func (s *LibraryStore) DeleteTag(rawName string) (affected int, err error) {
+const tagStateKey = "personal_tags_v1"
+
+func (s *LibraryStore) tagState() (state tagState, err error) {
 	defer catchErr(&err)
-	check(s.requireDBWritable("删除标签"))
-	clean := normalizeTagName(rawName)
-	guardf(clean == "", "标签名称不能为空")
+	if s.db != nil {
+		rows := must(s.dbQuery("SELECT value FROM meta WHERE key=?", tagStateKey))
+		if len(rows.Values) > 0 {
+			checkf(json.Unmarshal([]byte(rowStr(rows.Values[0], 0)), &state), "读取个人标签失败")
+		}
+	}
+	state.Aliases = nonNilMap(state.Aliases)
+	state.Archived = nonNilMap(state.Archived)
+	state.Exclusions = nonNilMap(state.Exclusions)
+	state.Rejected = state.Exclusions
+	return state, nil
+}
+func (s *LibraryStore) TagCatalog() (TagCatalog, error) {
+	c, err := s.tagState()
+	return c.TagCatalog, err
+}
+func (c TagCatalog) Resolve(name string) string {
+	for key, aliases := range c.Aliases {
+		if strings.EqualFold(key, name) || hasTagFold(aliases, name) {
+			return key
+		}
+	}
+	return name
+}
+func (s *LibraryStore) personalItem(item model.AssetItem) bool {
+	return !s.IsScreenshotItem(item) && !s.IsCollectionBoundItem(item)
+}
+func (c TagCatalog) resolveAll(names []string) []string {
+	out := slices.Clone(names)
+	for i, name := range out {
+		out[i] = c.Resolve(normalizeTagName(name))
+	}
+	return dedupTagList(out)
+}
+func (s *LibraryStore) RenameTag(oldRaw, newRaw string) (int, error) {
+	return s.editTag("rename", oldRaw, newRaw, false)
+}
+func (s *LibraryStore) DeleteTag(raw string) (int, error) { return s.editTag("delete", raw, "", false) }
+
+// EditTag 在一次事务中变更可见主库关联、全文索引和词表，撤回只追加仍存在的关联。
+func (s *LibraryStore) EditTag(action, raw, value string) (int, error) {
+	return s.editTag(action, raw, value, true)
+}
+func (s *LibraryStore) editTag(action, raw, value string, libraryOnly bool) (affected int, err error) {
+	defer catchErr(&err)
+	check(s.requireDBWritable("管理标签"))
+	state := must(s.tagState())
+	list := must(s.loadUserTags())
+	names := slices.Clone(list)
+	for _, it := range s.baseItems {
+		if len(it.Tags) > 0 && (!libraryOnly || !s.IsScreenshotItem(it) && !s.IsCollectionBoundItem(it)) {
+			names = append(names, it.Tags...)
+		}
+	}
+	names = dedupTagList(names)
+	name := normalizeTagName(raw)
+	target := normalizeTagName(value)
+	idx := slices.IndexFunc(names, func(t string) bool { return strings.EqualFold(name, t) })
+	if action != "undo" {
+		guardf(idx < 0, "标签已不存在")
+		name = names[idx]
+	}
+	free := func(v string) bool { return v != "" && !hasTagFold(names, v) && state.Resolve(v) == v }
+	drop := func() {
+		delete(state.Aliases, name)
+		delete(state.Archived, name)
+		delete(state.Exclusions, name)
+		list = slices.DeleteFunc(list, func(t string) bool { return strings.EqualFold(t, name) })
+	}
+	restore := state.Removed
+	switch action {
+	case "aliases":
+		aliases := dedupTagList(strings.FieldsFunc(value, func(r rune) bool { return strings.ContainsRune(",，、\n", r) }))
+		for _, a := range aliases {
+			guardf(hasTagFold(names, a) || (!free(a) && state.Resolve(a) != name), "「%s」已被占用", a)
+		}
+		state.Aliases[name] = aliases
+	case "archive":
+		state.Archived[name] = true
+	case "restore":
+		delete(state.Archived, name)
+	case "reject":
+		it, ok := s.ItemByID(value)
+		guardf(!ok || it.UID == "" || s.IsCollectionBoundItem(it) || s.IsScreenshotItem(it) || hasTagFold(it.Tags, name), "无效的候选素材")
+		state.Exclusions[name] = nonNilMap(state.Exclusions[name])
+		state.Exclusions[name][it.UID] = true
+	case "delete":
+		state.Removed = &removedTag{name, state.Aliases[name], state.Archived[name], state.Exclusions[name], map[string]bool{}}
+		state.Undo = name
+		drop()
+	case "undo":
+		guardf(restore == nil, "没有可撤回的标签")
+		name = restore.Name
+		guardf(!free(name), "原标签名称已被占用")
+		for _, a := range restore.Aliases {
+			guardf(!free(a), "原别名「%s」已被占用", a)
+		}
+		state.Aliases[name], state.Archived[name], state.Exclusions[name] = restore.Aliases, restore.Archived, restore.Rejected
+		state.Removed = nil
+		state.Undo = ""
+		list = append(list, name)
+	case "rename", "merge":
+		if action == "merge" {
+			j := slices.IndexFunc(names, func(t string) bool { return strings.EqualFold(t, target) })
+			guardf(j < 0 || j == idx, "请选择其他已有标签")
+			target = names[j]
+		} else {
+			guardf(target == "" || !free(target) && !strings.EqualFold(target, name), "标签「%s」已存在", target)
+			if target == name {
+				return 0, nil
+			}
+		}
+		aliases := slices.Clone(state.Aliases[name])
+		if !strings.EqualFold(target, name) {
+			aliases = append(aliases, name)
+		}
+		state.Aliases[target] = dedupTagList(append(state.Aliases[target], aliases...))
+		if action == "rename" {
+			state.Archived[target] = state.Archived[name]
+		}
+		state.Exclusions[target] = nonNilMap(state.Exclusions[target])
+		for uid := range state.Exclusions[name] {
+			state.Exclusions[target][uid] = true
+		}
+		drop()
+		list = append(list, target)
+	default:
+		return 0, fmt.Errorf("不支持的标签操作")
+	}
+	if action == "aliases" || action == "archive" {
+		list = append(list, name)
+	}
 	ctx, cancel := dbCtx()
 	defer cancel()
-	list, lerr := s.loadUserTags()
-	check(lerr)
-	nextList := make([]string, 0, len(list))
-	for _, t := range list {
-		if !strings.EqualFold(t, clean) {
-			nextList = append(nextList, t)
-		}
-	}
-	metaStmt, serr := saveUserTagsStmt(nextList)
-	check(serr)
-	stmts := []sqlite.Statement{
-		stmt(`DELETE FROM item_tags WHERE tag_id IN (SELECT id FROM tags WHERE name = ? COLLATE NOCASE)`, clean),
-		stmt(`DELETE FROM tags WHERE name = ? COLLATE NOCASE`, clean),
-		metaStmt,
-	}
-	nowMs := s.nowFn().UnixMilli()
 	ds := &dbStore{db: s.db}
-	var updatedIdxs []int
-	for idx := range s.baseItems {
-		item := s.baseItems[idx]
-		if !slices.ContainsFunc(item.Tags, func(t string) bool { return strings.EqualFold(t, clean) }) {
-			continue
-		}
-		updated := cloneItem(item)
-		updated.Tags = slices.DeleteFunc(slices.Clone(updated.Tags), func(t string) bool { return strings.EqualFold(t, clean) })
-		dbID := itemDBID(updated)
-		if dbID > 0 {
-			body, _ := ds.queryStr(ctx, "读取正文", `SELECT body FROM items WHERE id = ?`, dbID)
-			ftsItem := updated
-			if ftsItem.OCR.Text == "" {
-				if ocrTxt, oErr := ds.queryStr(ctx, "读取 OCR", `SELECT text FROM ocr_text WHERE item_id = ?`, dbID); oErr == nil {
-					ftsItem.OCR.Text = ocrTxt
+	stmts := []sqlite.Statement{must(saveUserTagsStmt(list))}
+	changes := map[int][]string{}
+	pending := map[*deletedSnapshot]model.AssetItem{}
+	if action == "rename" || action == "merge" || action == "delete" || action == "undo" {
+		edit := func(item model.AssetItem) (model.AssetItem, bool) {
+			if libraryOnly && (s.IsScreenshotItem(item) || s.IsCollectionBoundItem(item)) {
+				return item, false
+			}
+			if action == "undo" {
+				if !restore.UIDs[item.UID] || hasTagFold(item.Tags, name) {
+					return item, false
+				}
+				item.Tags = append(slices.Clone(item.Tags), name)
+			} else {
+				if !hasTagFold(item.Tags, name) {
+					return item, false
+				}
+				item.Tags = slices.DeleteFunc(slices.Clone(item.Tags), func(t string) bool { return strings.EqualFold(t, name) })
+				if action == "delete" {
+					guardf(item.UID == "", "条目缺少可恢复标识")
+					state.Removed.UIDs[item.UID] = true
+				} else if !hasTagFold(item.Tags, target) {
+					item.Tags = append(item.Tags, target)
 				}
 			}
-			stmts = append(stmts, stmt(`UPDATE items SET updated_at = ? WHERE id = ?`, nowMs, dbID))
-			stmts = appendFTSReplace(stmts, dbID, schema.BuildItemFTSBody(ftsItem, body))
+			return item, true
 		}
-		updatedIdxs = append(updatedIdxs, idx)
+		// 撤回素材使用删除时快照。同步它的关联，但保留软删除状态并等恢复时再重建全文索引。
+		for _, entry := range s.deleteUndoStack {
+			for _, snap := range entry.items {
+				if snap == nil {
+					continue
+				}
+				if item, ok := edit(snap.item); ok {
+					stmts = append(stmts, stmt("DELETE FROM item_tags WHERE item_id=?", itemDBID(item)))
+					pending[snap] = item
+				}
+			}
+		}
+		for i, original := range s.baseItems {
+			item, ok := edit(original)
+			if !ok {
+				continue
+			}
+			check(s.checkItemMetadataWritable(item))
+			id := itemDBID(item)
+			body := must(ds.queryStr(ctx, "读取正文", "SELECT body FROM items WHERE id=?", id))
+			if item.OCR.Kind == model.OCRStatusReady && item.OCR.Text == "" {
+				item.OCR.Text = must(ds.queryStr(ctx, "读取识别文字", "SELECT text FROM ocr_text WHERE item_id=?", id))
+			}
+			stmts = append(stmts, stmt("DELETE FROM item_tags WHERE item_id=?", id), stmt("UPDATE items SET updated_at=? WHERE id=?", s.nowFn().UnixMilli(), id))
+			changes[i] = item.Tags
+			stmts = appendFTSReplace(stmts, id, schema.BuildItemFTSBody(item, body))
+		}
+		stmts = append(stmts, stmt("DELETE FROM tags WHERE name=? AND NOT EXISTS (SELECT 1 FROM item_tags WHERE tag_id=tags.id)", name))
+		for _, item := range pending {
+			stmts = itemTagIDs(stmts, item)
+		}
+		for i, tags := range changes {
+			it := s.baseItems[i]
+			it.Tags = tags
+			stmts = itemTagIDs(stmts, it)
+		}
 	}
-	_, txErr := s.db.Transaction(ctx, stmts)
+	data := must(json.Marshal(state))
+	stmts = append(stmts, stmt("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)", tagStateKey, string(data)))
+	_, txErr := s.dbTx(stmts)
 	check(txErr)
-	for _, idx := range updatedIdxs {
-		tags := slices.DeleteFunc(slices.Clone(s.baseItems[idx].Tags), func(t string) bool { return strings.EqualFold(t, clean) })
-		if len(tags) == 0 {
-			tags = nil
-		}
-		s.baseItems[idx].Tags = tags
-		s.baseItems[idx].UpdatedAt = s.nowFn()
-		s.bumpItemRevision(s.baseItems[idx].ID)
-		affected++
+	for snap, item := range pending {
+		snap.item = item
+	}
+	for i, tags := range changes {
+		s.baseItems[i].Tags = tags
+		s.baseItems[i].UpdatedAt = s.nowFn()
+		s.bumpItemRevision(s.baseItems[i].ID)
 	}
 	s.invalidateSearchCache()
-	return affected, nil
+	return len(changes), nil
 }

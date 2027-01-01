@@ -288,3 +288,21 @@ test('useDesktopEvents：localWrite 抑制回声、后台事件节流与全量�
   assert.equal(notices.length, 1)
   assert.equal(Object.values(listeners).every((arr) => arr.length === 0), true)
 })
+
+test('个人标签默认精确，相关素材不叠加同一标签条件，退出后恢复正常搜索', async () => {
+  const requests: SearchReq[] = []
+  const state = useSearchState({ search: async req => { requests.push(req); return makeSearchResp([]) } })
+  state.activeScope.value = 'all'
+  state.selectedTags.value = ['UI']
+  assert.deepEqual(state.buildSearchReq().tags, ['UI'])
+  state.relatedTag.value = 'UI'
+  await state.searchNow()
+  assert.equal(requests.at(-1)?.relatedTag, 'UI')
+  assert.equal(requests.at(-1)?.tags, undefined)
+  state.toggleTag('树')
+  assert.equal(state.buildSearchReq().relatedTag, undefined)
+  assert.deepEqual(state.buildSearchReq().tags, ['UI', '树'])
+  state.clearFilters()
+  assert.equal(state.buildSearchReq().tags, undefined)
+  state.disposeSearchTimers()
+})

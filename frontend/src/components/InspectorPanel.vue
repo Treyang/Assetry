@@ -21,11 +21,13 @@ import AIActionPanel from './AIActionPanel.vue'
 import CopyMorphButton from './CopyMorphButton.vue'
 import SimilarItemsSection from './SimilarItemsSection.vue'
 const props = defineProps<{
+  relatedTag?: string
   item: ItemDetailDTO; tags: string[]; isReadOnly: boolean; loading: boolean; mounts: MountDTO[]; libraryReadOnly: boolean
   displayed?: boolean; refreshKey?: number
   pluginSections?: InspectorSectionOption[]; suppressed?: boolean; pluginResizeHeights?: Record<string, number>
 }>()
 const emit = defineEmits<{
+  'reject-tag': [id: string]
   move: [target: string]; edit: [file: TextFileDTO]; close: []; 'update-meta': [payload: { itemId: string; title?: string; note?: string }]
   'toggle-tier': [payload: { itemId: string; tier: 'asset' | 'source' }]
   'add-tag': [payload: { itemId: string; tag: string }]; 'remove-tag': [payload: { itemId: string; tag: string }]
@@ -218,7 +220,16 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
     </header>
       <button v-if="item.missing && !isReadOnly" type="button" class="btn btn-subtle relink-btn" @click="relink"><IconSvg name="relink" />重新关联缺失文件</button>
       <section v-if="canSaveToAsset" class="inspector-section collection-save"><div class="collection-save-controls"><select v-model="saveTarget" aria-label="转存目标" :disabled="libraryReadOnly"><option value="" disabled>转存到文件夹…</option><option v-for="m in writableMounts" :key="m.uid" :value="m.uid">{{ m.name }}</option></select><button type="button" class="btn btn-subtle" :disabled="libraryReadOnly || !writableMounts.length" @click="submitSaveToAsset">转存</button></div></section>
-      <section class="inspector-section"><div class="field-label-row"><h3 class="section-title">标签</h3><span v-if="item.tags.length" class="section-count">{{ item.tags.length }}</span></div><div v-if="item.tags.length" class="tag-list"><span v-for="tag in item.tags" :key="tag" class="tag-chip">#{{ tag }}<button v-if="!isReadOnly" type="button" class="tag-remove" :aria-label="`移除标签 ${tag}`" data-tooltip="移除标签" @click="emit('remove-tag', { itemId: item.id, tag })"><IconSvg name="close" :size="14" /></button></span></div><form v-if="!isReadOnly" class="add-tag-form" @submit.prevent="submitTag"><input v-model="newTag" class="field-input" aria-label="添加标签" placeholder="输入标签，回车添加" :readonly="isReadOnly" /><button type="submit" class="icon-btn tag-add-btn" :disabled="isReadOnly || !newTag.trim()" data-tooltip="添加标签" aria-label="添加标签"><IconSvg name="plus" :size="16" /></button></form></section>
+      <section class="inspector-section"><div class="field-label-row"><h3 class="section-title">标签</h3><span v-if="item.tags.length" class="section-count">{{ item.tags.length }}</span></div><div v-if="item.tags.length" class="tag-list"><span v-for="tag in item.tags" :key="tag" class="tag-chip">#{{ tag }}<button v-if="!isReadOnly" type="button" class="tag-remove" :aria-label="`移除标签 ${tag}`" data-tooltip="移除标签" @click="emit('remove-tag', { itemId: item.id, tag })"><IconSvg name="close" :size="14" /></button></span></div><form v-if="!isReadOnly" class="add-tag-form" @submit.prevent="submitTag"><input v-model="newTag" class="field-input" aria-label="添加标签" placeholder="输入标签，回车添加" :readonly="isReadOnly" /><button type="submit" class="icon-btn tag-add-btn" :disabled="isReadOnly || !newTag.trim()" data-tooltip="添加标签" aria-label="添加标签"><IconSvg name="plus" :size="16" /></button></form>
+        <div v-if="!isReadOnly && relatedTag" class="tag-list">
+          <button class="tag-chip" @click="emit('add-tag', { itemId: item.id, tag: relatedTag })">添加 #{{ relatedTag }}</button>
+          <button class="text-button" @click="emit('reject-tag', item.id)">不相关</button>
+        </div>
+        <div v-else-if="!isReadOnly && item.suggestedTags?.length" class="tag-list">
+          <span class="section-count">建议</span>
+          <button v-for="tag in item.suggestedTags" :key="tag" class="tag-chip" @click="emit('add-tag', { itemId: item.id, tag })">+ {{ tag }}</button>
+        </div>
+      </section>
       <section v-if="item.mountName" class="inspector-section folder-field">
         <label>文件夹
           <select v-if="!isReadOnly && item.space !== 'collection' && writableMounts.some(m=>m.uid!==item.mountUid)" :value="item.mountUid" @change="emit('move',($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value=item.mountUid">

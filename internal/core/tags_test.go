@@ -2,8 +2,11 @@ package core
 
 import (
 	"assetry/internal/core/model"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestUserTagCreateRenameDeleteAndEmptyPersistence(t *testing.T) {
@@ -71,5 +74,71 @@ func TestUserTagDoesNotLeakCollectionOnlyTags(t *testing.T) {
 	}
 	if got := store.UserTags(); slices.Contains(got, "收藏专属标签") {
 		t.Fatalf("收藏专属标签绝不能混入 UserTags: %v", got)
+	}
+}
+
+func TestPersonalTagLifecycle(t *testing.T) {
+	s := newScreenshotFixture(t).store
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "旧图.png"), m2TestPNGBytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.AddMount(dir, AddMountOptions{DisplayName: "测试"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ReconcileMount(m.UID); err != nil {
+		t.Fatal(err)
+	}
+	id := s.ReadItemsView()[0].ID
+	s.AddTag(id, "UI")
+	s.AddTag(id, "界面")
+	edit := func(action, tag, value string) {
+		t.Helper()
+		if _, err := s.EditTag(action, tag, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit("aliases", "UI", "用户界面")
+	if _, err := s.CreateTag("用户界面"); err == nil {
+		t.Fatal("不能把别名再建成正式标签")
+	}
+	edit("merge", "界面", "UI")
+	edit("archive", "UI", "")
+	cat, err := s.TagCatalog()
+	if err != nil || !cat.Archived["UI"] || cat.Resolve("用户界面") != "UI" || cat.Resolve("界面") != "UI" {
+		t.Fatalf("归档或合并丢失别名 %+v %v", cat, err)
+	}
+	edit("restore", "UI", "")
+	edit("delete", "UI", "")
+	s.AddTag(id, "树")
+	edit("undo", "", "")
+	item, _ := s.ItemByID(id)
+	if len(item.Tags) != 2 || !hasTagFold(item.Tags, "树") || !hasTagFold(item.Tags, "UI") {
+		t.Fatalf("撤回损坏其它标签 %v", item.Tags)
+	}
+}
+
+func TestPersonalTagsFollowUndo(t *testing.T) {
+	s := newTestLibraryStore(t)
+	a := insertVisualTestItem(t, s, "示例", time.Now(), 100)
+	b := insertVisualTestItem(t, s, "旧图", time.Now(), 100)
+	if _, err := s.CreateTag("UI"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddTagToItems([]string{a.ID, b.ID}, "界面"); err != nil {
+		t.Fatal(err)
+	}
+	if s.DeleteItem(a.ID) != DeletePerformed {
+		t.Fatal("删除测试记录失败")
+	}
+	if _, err := s.EditTag("merge", "界面", "UI"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.UndoLastDelete(); got == nil || !slices.Equal(got.Tags, []string{"UI"}) {
+		t.Fatalf("素材撤回带回旧标签 %+v", got)
+	}
+	if n, err := s.AddTagToItems([]string{a.ID}, "界面"); n != 0 || err != nil {
+		t.Fatalf("旧别名重复打标 %v %v", n, err)
 	}
 }

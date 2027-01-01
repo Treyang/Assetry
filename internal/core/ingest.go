@@ -495,6 +495,9 @@ func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in model.E
 		ctx = context.Background()
 	}
 	check(in.ValidateDestination())
+	if in.Destination == "asset" && len(in.Tags) > 0 {
+		in.Tags = must(s.TagCatalog()).resolveAll(in.Tags)
+	}
 	kind := strings.ToLower(trim(in.Kind))
 	if kind != "image" && kind != "video" && kind != "link" && kind != "note" {
 		return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorInvalidInput, "不支持的收容类型: %q（只支持 link / note / image / video）", in.Kind)

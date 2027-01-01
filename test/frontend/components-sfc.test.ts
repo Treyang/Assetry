@@ -432,6 +432,18 @@ test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项
   assert.match(libraryHtml, /设计/)
   assert.match(libraryHtml, /class="row-count"[^>]*>3<\/span>/)
 
+  assert.doesNotMatch(libraryHtml, /已保存的搜索|查看相关素材/)
+  const tagged = await renderToString(vue.createSSRApp(SidebarNav, {
+    ...baseProps, activeSection: 'library', canExplore: true, activeTags: ['UI'],
+    tags: [{ tag: 'UI', count: 1 }, { tag: '设计', count: 2 }],
+    catalog: { archived: { 设计: true }, aliases: { UI: ['界面'] }, undo: '树' },
+    saved: [{ id: 'v', name: '竖版参考', query: '9:16' }],
+  }))
+  assert.match(tagged, /查看相关素材/)
+  assert.match(tagged, /已归档（1）/)
+  assert.match(tagged, /撤回删除「树」/)
+  assert.match(tagged, /竖版参考/)
+  assert.doesNotMatch(tagged, />设计<|>界面</)
   const extHtml = await renderToString(vue.createSSRApp(SidebarNav, { ...baseProps, activeSection: 'extensions' }))
   assert.doesNotMatch(extHtml, /便签板|扩展/)
   assert.match(railHtml, /aria-label="独立栏"/)

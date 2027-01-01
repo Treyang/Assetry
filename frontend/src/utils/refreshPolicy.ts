@@ -60,7 +60,7 @@ export function decideBackgroundRefresh(reasons: readonly string[] | undefined, 
     const r = (reasons[i] || '').trim().toLowerCase(); if (!BACKGROUND_DERIVED_REASONS.has(r)) return 'full'
     if (SEARCH_TEXT_REASONS.has(r)) hasSearchReason = true; if (THUMB_VISUAL_REASONS.has(r)) hasThumbVisual = true; if (r === 'visual') hasVisual = true
   }
-  if ((ctx.hasSearchQuery && hasSearchReason) || (ctx.hasColorFilter && hasVisual)) return 'full'
+  if ((ctx.hasSearchQuery && (hasSearchReason || hasVisual)) || (ctx.hasColorFilter && hasVisual)) return 'full'
   return hasThumbVisual && ctx.hasPendingThumbs && ctx.loadedCount > 0 ? 'window' : 'skip'
 }
 

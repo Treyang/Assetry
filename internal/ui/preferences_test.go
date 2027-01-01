@@ -298,7 +298,7 @@ func TestSmartViewsLegacyJSONCompatAndAtomicSave(t *testing.T) {
 		{
 			ID: "sv-1", Name: "设计参考", Query: "海报", Scope: "mount", MountUID: "MNT1",
 			Platform: "x", KindGroup: "image", Exts: []string{"png"}, Tags: []string{"甲"},
-			ScopePinned: true, RelPath: "2026/01", CreatedAt: "2026-12-10T00:00:00Z",
+			Colors: []string{"#308421"}, KeywordOnly: true, SortBy: "oldest", ScopePinned: true, RelPath: "2026/01", CreatedAt: "2026-12-10T00:00:00Z",
 		},
 		{
 			ID: "sv-2", Name: "空扩展视图", Scope: "all", KindGroup: "", CreatedAt: "2026-12-10T01:00:00Z",
@@ -317,7 +317,7 @@ func TestSmartViewsLegacyJSONCompatAndAtomicSave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("重载失败: %v", err)
 	}
-	if len(reloaded.SmartViews) != 2 || reloaded.SmartViews[0].Name != "设计参考" || reloaded.SmartViews[0].RelPath != "2026/01" || reloaded.SmartViews[0].CreatedAt != "2026-12-10T00:00:00Z" {
+	if len(reloaded.SmartViews) != 2 || !reloaded.SmartViews[0].KeywordOnly || reloaded.SmartViews[0].SortBy != "oldest" || len(reloaded.SmartViews[0].Colors) != 1 || reloaded.SmartViews[0].Colors[0] != "#308421" || reloaded.SmartViews[0].Name != "设计参考" || reloaded.SmartViews[0].RelPath != "2026/01" || reloaded.SmartViews[0].CreatedAt != "2026-12-10T00:00:00Z" {
 		t.Fatalf("重载不一致：%+v", reloaded.SmartViews)
 	}
 	dto := (&AppController{prefs: reloaded, prefsInitialized: true}).preferencesToFacadeDTO()

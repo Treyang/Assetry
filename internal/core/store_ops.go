@@ -55,7 +55,7 @@ func (s *LibraryStore) RelinkMissingFile(id, newPath string) bool {
 		inode = int64(ino)
 	}
 	now := s.nowFn()
-	if _, dbErr := s.dbExec(`UPDATE items SET rel_path = ?, size = ?, mtime = ?, inode = ?, missing = 0, pixel_w = ?, pixel_h = ?, updated_at = ? WHERE id = ?`, schema.NullableString(relPath), info.Size(), info.ModTime().UnixMilli(), inode, width, height, now.UnixMilli(), dbID); dbErr != nil {
+	if _, dbErr := s.dbTx([]sqlite.Statement{stmt(`UPDATE items SET rel_path = ?, size = ?, mtime = ?, inode = ?, missing = 0, pixel_w = ?, pixel_h = ?, updated_at = ? WHERE id = ?`, schema.NullableString(relPath), info.Size(), info.ModTime().UnixMilli(), inode, width, height, now.UnixMilli(), dbID), stmt("DELETE FROM meta WHERE key=?", factPrefix+existing.UID)}); dbErr != nil {
 		return failMsg(fmt.Sprintf("持久化重连文件失败：%v", dbErr))
 	}
 	if idx := s.findItemIndex(id); idx >= 0 {
@@ -64,9 +64,8 @@ func (s *LibraryStore) RelinkMissingFile(id, newPath string) bool {
 		if aspect > 0 {
 			item.AspectRatio = aspect
 		}
-		if width > 0 && height > 0 {
-			item.PixelWidth, item.PixelHeight = width, height
-		}
+		item.PixelWidth, item.PixelHeight = width, height
+		item.FactsReady, item.ImageLabels, item.DurationSeconds = false, "", 0
 	}
 	s.bumpItemRevision(id)
 	s.invalidateSearchCache()
@@ -669,6 +668,14 @@ func (s *LibraryStore) itemByID(id string) (model.AssetItem, bool) {
 }
 func (s *LibraryStore) AddTag(id, rawTag string) {
 	if clean := trim(strings.TrimPrefix(rawTag, "#")); clean != "" {
+		if it, ok := s.ItemByID(id); ok && s.personalItem(it) {
+			cat, err := s.TagCatalog()
+			if err != nil {
+				s.notifyMain(model.NoticeError, err.Error())
+				return
+			}
+			clean = cat.Resolve(clean)
+		}
 		s.mutateItem(id, func(item *model.AssetItem) {
 			if !hasTagFold(item.Tags, clean) {
 				item.Tags = append(item.Tags, clean)
@@ -904,13 +911,25 @@ func (s *LibraryStore) AddTagToItems(itemIDs []string, rawTag string) (int, erro
 	ds := &dbStore{db: s.db}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	cat, err := s.TagCatalog()
+	if err != nil {
+		return 0, err
+	}
+	canonical := cat.Resolve(clean)
 	updated, problems := 0, []string(nil)
 	for _, id := range ids {
 		idx := s.findItemIndex(id)
-		if idx < 0 || hasTagFold(s.baseItems[idx].Tags, clean) {
+		if idx < 0 {
 			continue
 		}
 		item := s.baseItems[idx]
+		clean := clean
+		if s.personalItem(item) {
+			clean = canonical
+		}
+		if hasTagFold(item.Tags, clean) {
+			continue
+		}
 		if err := s.checkItemMetadataWritable(item); err != nil {
 			problems = append(problems, fmt.Sprintf("「%s」%v", item.Title, err))
 			continue
@@ -945,6 +964,9 @@ func (s *LibraryStore) AddTagSingleItem(id, rawTag string) (_ int, err error) {
 	idx := s.findItemIndex(id)
 	guardf(idx < 0, "找不到条目: %s", id)
 	item := s.baseItems[idx]
+	if s.personalItem(item) {
+		clean = must(s.TagCatalog()).Resolve(clean)
+	}
 	if hasTagFold(item.Tags, clean) {
 		return 0, nil
 	}

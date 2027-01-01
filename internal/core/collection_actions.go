@@ -180,6 +180,10 @@ func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	ds, created := s.newDBStore(), make([]model.AssetItem, 0, len(plans))
+	catalog, cErr := s.TagCatalog()
+	if cErr != nil {
+		return fail(cErr)
+	}
 	for i := range plans {
 		plan := &plans[i]
 		info, sErr := os.Stat(plan.placedPath)
@@ -196,7 +200,7 @@ func (s *LibraryStore) SaveCollectionGroupToAsset(itemID, targetMountUID string)
 			sha = hex.EncodeToString(sum[:])
 		}
 		thumbSt := pick(plan.kind == model.AssetKindImage, model.OCRStatusPending, model.OCRStatusNotApplicable)
-		item := model.AssetItem{Title: plan.title, Kind: plan.kind, Note: plan.note, Tags: slices.Clone(plan.tags), SourceURL: plan.sourceURL, OCR: plan.ocr, AspectRatio: plan.aspectRatio, PixelWidth: plan.pixelWidth, PixelHeight: plan.pixelHeight, LocalFilePath: plan.placedPath, CreatedAt: now, UpdatedAt: now, Storage: "in_place", RelativePath: plan.placedRelPath, Sha256: sha, ThumbStatus: thumbSt, SizeBytes: info.Size(), Ext: plan.placedExt, MountID: target.ID, MountUID: target.UID, Space: model.ItemSpaceMount, AssetTier: model.AssetTierSource, TierLocked: false}
+		item := model.AssetItem{Title: plan.title, Kind: plan.kind, Note: plan.note, Tags: catalog.resolveAll(plan.tags), SourceURL: plan.sourceURL, OCR: plan.ocr, AspectRatio: plan.aspectRatio, PixelWidth: plan.pixelWidth, PixelHeight: plan.pixelHeight, LocalFilePath: plan.placedPath, CreatedAt: now, UpdatedAt: now, Storage: "in_place", RelativePath: plan.placedRelPath, Sha256: sha, ThumbStatus: thumbSt, SizeBytes: info.Size(), Ext: plan.placedExt, MountID: target.ID, MountUID: target.UID, Space: model.ItemSpaceMount, AssetTier: model.AssetTierSource, TierLocked: false}
 		if plan.kind == model.AssetKindText || plan.kind == model.AssetKindNote {
 			item.BodyRuneCount, item.BodyBytes = utf8.RuneCountInString(body), len(body)
 		}

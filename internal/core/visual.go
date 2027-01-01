@@ -2,6 +2,7 @@ package core
 
 import (
 	"assetry/internal/core/model"
+	"assetry/internal/core/ocrhelper"
 	"assetry/internal/core/schema"
 	"bytes"
 	"context"
@@ -26,15 +27,19 @@ const (
 
 type (
 	VisualInfo struct {
+		Facts          mediaFacts
 		BlurHash       string
 		DominantColors []string
 		ColorBuckets   []int
 		SrcMtime       int64
 	}
 	VisualJob struct {
-		ItemID    string
-		Revision  int64
-		ThumbPath string
+		UID, Path, Mode string
+		Mtime, Size     int64
+		Client          ocrhelper.OCRClient
+		ItemID          string
+		Revision        int64
+		ThumbPath       string
 	}
 	samplePixel   struct{ r, g, b uint8 }
 	blurComponent struct{ r, g, b float64 }
@@ -398,6 +403,9 @@ func (s *LibraryStore) NextVisualBackfillJob() (VisualJob, bool, error) {
 	return VisualJob{}, false, nil
 }
 func (s *LibraryStore) RunVisualJob(ctx context.Context, job VisualJob) (VisualInfo, error) {
+	if job.UID != "" {
+		return s.runMediaFacts(ctx, job)
+	}
 	if strings.TrimSpace(job.ThumbPath) == "" {
 		return VisualInfo{}, fmt.Errorf("视觉补齐任务缺少缩略图路径（条目 %s）", job.ItemID)
 	}
@@ -408,6 +416,9 @@ func (s *LibraryStore) RunVisualJob(ctx context.Context, job VisualJob) (VisualI
 }
 func (s *LibraryStore) CompleteVisual(job VisualJob, info VisualInfo, runErr error) error {
 	delete(s.visualInflight, job.ItemID)
+	if job.UID != "" {
+		return s.completeMediaFacts(job, info.Facts, runErr)
+	}
 	if runErr != nil || s.findItemIndex(job.ItemID) < 0 {
 		return nil
 	}

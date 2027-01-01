@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { ScreenshotCleanupRuleDTO } from '../types/ipc'
+import type { TagMode, TagCountDTO, ScreenshotCleanupRuleDTO } from '../types/ipc'
 import { useNativeDialog } from '../utils/dialog'
 import { formatCleanupRuleLabel } from '../utils/screenshotCleanup'
 import IconSvg from './IconSvg.vue'
 
 const props = defineProps<{
-  tagMode: '' | 'create' | 'rename'
+  tagMode: '' | TagMode
+  tags?: TagCountDTO[]
+  aliases?: string[]
   tagInitial: string
   ruleMode: '' | 'create' | 'edit'
   ruleInitial: ScreenshotCleanupRuleDTO | null
@@ -15,7 +17,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'close-tag': []
-  'submit-tag': [payload: { mode: 'create' | 'rename'; oldName: string; name: string }]
+  'submit-tag': [payload: { mode: TagMode; oldName: string; name: string }]
   'close-rule': []
   'submit-rule': [rule: ScreenshotCleanupRuleDTO]
 }>()
@@ -23,12 +25,15 @@ const emit = defineEmits<{
 const tagDlg = useNativeDialog(() => props.tagMode !== '')
 const ruleDlg = useNativeDialog(() => props.ruleMode !== '')
 const tagName = ref('')
+const titles = { create: '新建标签', rename: '重命名标签', merge: '合并标签', aliases: '编辑别名', delete: '删除标签', save: '保存搜索' }
+const canSubmit = computed(() => (!props.libraryReadOnly || props.tagMode === 'save') &&
+  (props.tagMode === 'delete' || props.tagMode === 'aliases' || Boolean(tagName.value.trim())))
 const ruleValue = ref(3), ruleUnit = ref<'month' | 'day'>('month')
 const normalizedRuleValue = computed(() => Math.max(1, Math.min(ruleUnit.value === 'day' ? 3650 : 120, Math.round(Number(ruleValue.value) || 1))))
 const computedRuleLabel = computed(() => formatCleanupRuleLabel(normalizedRuleValue.value, ruleUnit.value))
 
 watch(() => [props.tagMode, props.tagInitial] as const, ([mode, init]) => {
-  if (mode) tagName.value = mode === 'rename' ? init : ''
+  if (mode) tagName.value = mode === 'rename' ? init : mode === 'aliases' ? (props.aliases ?? []).join('，') : ''
 }, { immediate: true })
 
 watch(() => [props.ruleMode, props.ruleInitial] as const, ([mode, init]) => {
@@ -41,8 +46,8 @@ watch(() => [props.ruleMode, props.ruleInitial] as const, ([mode, init]) => {
 }, { immediate: true })
 
 function submitTag() {
-  const clean = tagName.value.trim().replace(/^#+/, '')
-  if (!clean || !props.tagMode || props.libraryReadOnly) return
+  if (!props.tagMode || !canSubmit.value) return
+  const clean = tagName.value.trim()
   emit('submit-tag', { mode: props.tagMode, oldName: props.tagInitial, name: clean })
 }
 
@@ -58,14 +63,19 @@ function submitRule() {
 <template>
   <dialog :ref="tagDlg.dialogRef" class="assetry-dialog compact-dlg" aria-labelledby="tag-dlg-title" closedby="any" @close="emit('close-tag')" @pointerdown="tagDlg.outsideDown" @pointerup="tagDlg.outsideUp">
     <header class="dlg-head">
-      <h1 id="tag-dlg-title">{{ tagMode === 'rename' ? '重命名标签' : '新建标签' }}</h1>
+      <h1 id="tag-dlg-title">{{ tagMode && titles[tagMode] }}</h1>
       <button type="button" class="icon-btn" aria-label="关闭" data-tooltip="关闭" @click="emit('close-tag')"><IconSvg name="close" /></button>
     </header>
     <form class="dlg-body" @submit.prevent="submitTag">
-      <label>名称<input v-model="tagName" autofocus required maxlength="32" /></label>
+      <p v-if="tagMode === 'delete'">从 {{ tags?.find(t => t.tag === tagInitial)?.count ?? 0 }} 项素材移除「{{ tagInitial }}」？保留原文件，可撤回最近一次删除。</p>
+      <label v-else-if="tagMode === 'merge'">将「{{ tagInitial }}」合并到
+        <select v-model="tagName" required autofocus><option disabled value="">选择已有标签</option><option v-for="t in tags?.filter(t => t.tag !== tagInitial)" :key="t.tag" :value="t.tag">{{ t.tag }}</option></select>
+      </label>
+      <label v-else-if="tagMode === 'aliases'">「{{ tagInitial }}」的别名<input v-model="tagName" autofocus placeholder="用逗号分隔，留空清除" /></label>
+      <label v-else>名称<input v-model="tagName" autofocus required :maxlength="tagMode === 'save' ? 40 : 32" /></label>
       <footer class="dlg-foot">
         <button type="button" class="btn btn-subtle" @click="emit('close-tag')">取消</button>
-        <button type="submit" class="btn btn-primary" :disabled="libraryReadOnly || !tagName.trim()">{{ tagMode === 'rename' ? '保存' : '创建' }}</button>
+        <button type="submit" class="btn btn-primary" :disabled="!canSubmit">{{ tagMode === 'delete' ? '确认删除' : tagMode === 'merge' ? '确认合并' : tagMode === 'create' ? '创建' : '保存' }}</button>
       </footer>
     </form>
   </dialog>

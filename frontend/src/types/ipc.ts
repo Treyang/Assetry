@@ -23,8 +23,11 @@ export interface CountsDTO { all: number; assets: number; collections: number; u
 export interface MountDTO { uid: string; name: string; rootPath: string; kind: string; capability: MountCapability; state: string; itemCount: number; viewMode: MountViewMode; isSystem: boolean; hidden?: boolean }
 export interface TagCountDTO { tag: string; count: number }
 export interface ExtCountDTO { ext: string; label: string; count: number }
-export interface BootstrapDTO { hubDataDir: string; isReadOnly: boolean; counts: CountsDTO; untaggedPreviews?: string[]; mounts: MountDTO[]; tags: TagCountDTO[]; canUndoDelete: boolean; bannerToast?: string }
-export interface SearchReq { query: string; scope: ScopeType; mountUid?: string; relPath?: string; platform?: string; kindGroup?: KindGroup; exts?: string[]; tags?: string[]; scopePinned?: boolean; assetsOnly?: boolean; limit?: number; offset?: number; colors?: string[]; sortBy?: SearchSortBy; searchMode?: SearchMode; createdAfter?: number; createdBefore?: number }
+export interface TagCatalog { aliases: Record<string, string[]>; archived: Record<string, boolean>; undo?: string }
+export type TagMode = 'create' | 'rename' | 'aliases' | 'merge' | 'delete' | 'save'
+export interface SmartView extends SearchReq { id: string; name: string; createdAt: string; keywordOnly?: boolean }
+export interface BootstrapDTO { catalog?: TagCatalog; hubDataDir: string; isReadOnly: boolean; counts: CountsDTO; untaggedPreviews?: string[]; mounts: MountDTO[]; tags: TagCountDTO[]; canUndoDelete: boolean; bannerToast?: string }
+export interface SearchReq { relatedTag?: string; query: string; scope: ScopeType; mountUid?: string; relPath?: string; platform?: string; kindGroup?: KindGroup; exts?: string[]; tags?: string[]; scopePinned?: boolean; assetsOnly?: boolean; limit?: number; offset?: number; colors?: string[]; sortBy?: SearchSortBy; searchMode?: SearchMode; createdAfter?: number; createdBefore?: number }
 export interface ScreenshotCleanupRuleDTO { id: string; label: string; value: number; unit: 'month' | 'day' }
 export interface TagMutationResp { tag: string; affected: number }
 export interface ScreenshotItemDTO { id: string; uid: string; title: string; ext: string; sizeBytes: number; createdAt: string }
@@ -153,7 +156,7 @@ export interface ItemSummaryDTO { id: string; uid: string; title: string; kind: 
 export interface ItemGroupDTO { key: string; cover: ItemSummaryDTO; memberCount: number; hasVideo: boolean; tags: string[]; displayTitle: string; hoverVideoUrl?: string; members?: ItemSummaryDTO[] }
 export interface SearchResp { groups: ItemGroupDTO[]; total: number; availableExts: ExtCountDTO[]; topTags: TagCountDTO[]; revision: string; nextOffset: number }
 export interface RelationLinkDTO { uid: string; title: string; kind: string; missing?: boolean }
-export interface ItemDetailDTO extends ItemSummaryDTO { tags: string[]; note: string; localFilePath: string; relativePath: string; mountName: string; ocrText: string; aiSummary: string; postText: string; postAuthor: string; sourceLinks: RelationLinkDTO[]; derivedLinks: RelationLinkDTO[]; members: ItemSummaryDTO[]; canEditText: boolean }
+export interface ItemDetailDTO extends ItemSummaryDTO { suggestedTags?: string[]; tags: string[]; note: string; localFilePath: string; relativePath: string; mountName: string; ocrText: string; aiSummary: string; postText: string; postAuthor: string; sourceLinks: RelationLinkDTO[]; derivedLinks: RelationLinkDTO[]; members: ItemSummaryDTO[]; canEditText: boolean }
 export interface RenderMarkdownReq { itemId: string; content?: string }
 export interface MarkdownNodeDTO { type: string; children?: MarkdownNodeDTO[]; text?: string; level?: number; language?: string; ordered?: boolean; start?: number; task?: MarkdownTaskState; header?: boolean; alert?: MarkdownAlertKind; align?: MarkdownAlign[]; label?: string; dest?: string; title?: string; blockedExternal?: boolean; unresolved?: boolean; targetItemId?: string }
 export interface MarkdownASTDTO { itemId: string; root: MarkdownNodeDTO }
@@ -203,6 +206,7 @@ export interface ImportBookmarksReq { platformId?: string; extraTags?: string[] 
 export interface ImportBookmarksContentReq { content: string; formatHint?: string; platformId?: string; extraTags?: string[] }
 export interface ImportBookmarksResultDTO { canceled: boolean; source?: string; total: number; imported: number; skipped: number; failed: number; message: string }
 export interface PreferencesDTO {
+  smartViews?: SmartView[]
   displayName: string; initials: string; avatarTone: string; email: string; role: string; bio: string
   themePreset: string; primaryHex: string; surfaceHex: string; fontFamily: string; fontSizePx: number
   notchEnabled: boolean; notchHoverExpand: boolean; notchHoverDelayMs: number

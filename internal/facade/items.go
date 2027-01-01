@@ -102,6 +102,11 @@ func (s *Service) buildDetail(st *core.LibraryStore, item model.AssetItem) (Item
 		}
 	}
 	detail.Tags = groupTagsOrEmpty(group)
+	suggestions, err := suggestedTags(st, item, detail.OCRText)
+	if err != nil {
+		return ItemDetailDTO{}, err
+	}
+	detail.SuggestedTags = suggestions
 	return detail, nil
 }
 func relationLinks(st *core.LibraryStore, rels []model.ItemRelation, targetUID func(model.ItemRelation) string) []RelationLinkDTO {
