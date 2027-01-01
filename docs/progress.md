@@ -35,7 +35,7 @@
 | 19. 资产库精确字节去重（M1）：侧栏入口、入库查重提醒、血缘与备注增量合并 | `[>]` 待合入 `main` | [031](specs/031-dedup-exact.md) | 2026-12-31 在 `feat/030-032-sidebar-screenshots-dedup`（`ff92998`）完成并 Review 修复 2 处 Bug（安全项统一按 `NeedsInPlaceConfirm` 判定、部分删除后改用快照重算合并计划）：两阶段 `size`+`sha256` 懒补算（零 V8 迁移），严格排除收藏与截屏；血缘双向改挂、出处追加、标签并集、离线备注增量合并与可选 AI 整理；侧栏「未整理」下方唯一入口 + `DedupModal.vue` + 入库非阻塞提醒。 |
 | 20. 资产库视觉相似图去重与 3D 建模弱提示（M2） | `[>]` 待合入 `main` | [032](specs/032-dedup-visual.md) | 2027-01-01 在 `feat/030-032-sidebar-screenshots-dedup` 完成并 Review 修正未预览时「合并去重」按钮死锁与 `role`/`radigroup` 拼写：复用 `swift:vn-featureprint-v1` 图片向量与无锁点积检索（零新增依赖、不升 V8），支持 0.95/0.92/0.88 三档阈值、单组上限 12、精确重复不重列、忽略对存 `meta['dedup_ignored_pairs_v1']` 可撤销、三选一分流（合并复用 031 且不放宽精确去重守卫 / 永久忽略 / 留作 `derived_from` 关联）；3D 模型独立折叠区仅提供关联与忽略。 |
 | 21. 个人标签、属性搜索与历史素材召回 | `[>]` 待合入 `main` | [033](specs/033-tags-and-search.md) | 2027-01-01 在 `feat/033-tags-and-search` 完成。全量 11 步、竞态检查通过。三图隔离库验证了 9:16、保存搜索重启与移除、候选拒绝与确认、别名精确搜索、归档恢复和删除撤回。未用个人库校准相似度或做万图压测。 |
-| 22. 智能标签规则组（ALL / ANY / NOT 反膨胀方案） | `[>]` 待合入 `main` | [035](specs/035-smart-tag-groups.md) | 2027-01-02 在 `feat/035-smart-tag-groups` 完成：复用并扩展 `SmartView` 增加 `tagsAny` / `tagsNot` 可选槽（零 SQLite DDL / 零 V8 迁移），统一覆盖 `filterByTagRules` 与 `discover`（含别名解析、空槽过滤与缓存键隔离）；侧栏「标签」支持小三角折叠与双页新建/编辑弹窗（含防误配实时命中计数预览）；单标签重命名/合并/删除同步更新规则组引用。 |
+| 22. 智能标签规则组（ALL / ANY / NOT 反膨胀方案） | `[x]` 已完成（已合入 `main`） | [035](specs/035-smart-tag-groups.md) | 2027-01-02 合入 `main`：复用并扩展 `SmartView` 增加 `tagsAny` / `tagsNot` 可选槽（零 SQLite DDL / 零 V8 迁移），统一覆盖 `filterByTagRules` 与 `discover`（含别名解析、空槽过滤与缓存键隔离）；侧栏「标签」支持小三角折叠与双页新建/编辑弹窗（含实时命中计数预览）；单标签重命名/合并/删除同步更新规则组引用。已废弃纯词抽屉分支 `feat/tag-groups` 并同步修订 `033-tags-and-search.md` 与 `architecture.md`。 |
 
 ## 三、下一步（待办板）
 

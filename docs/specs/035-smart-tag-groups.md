@@ -1,6 +1,6 @@
 # 035 · 智能标签规则组（反膨胀方案）
 
-**状态**：已在 `feat/035-smart-tag-groups` 实现，待合入 `main`（取代纯词抽屉版 `feat/tag-groups`）。
+**状态**：已实现并合入 `main`（取代纯词抽屉版 `feat/tag-groups`）。
 
 ## 一、背景与要解决的问题
 
