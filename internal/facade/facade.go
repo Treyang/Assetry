@@ -304,9 +304,46 @@ func (s *Service) withStore(ctx context.Context, fn func(*core.LibraryStore) err
 func (s *Service) mutateStore(ctx context.Context, reason string, fn func(*core.LibraryStore) error) error {
 	return s.withStore(ctx, func(st *core.LibraryStore) error { return afterErr(fn(st), func() { s.notifyChanged(reason) }) })
 }
-func callStore[T any](s *Service, ctx context.Context, fn func(*core.LibraryStore) (T, error)) (T, error) {
-	var out T
-	return out, s.withStore(ctx, func(st *core.LibraryStore) error { v, e := fn(st); when(e == nil, func() { out = v }); return e })
+func callStore[T any](s *Service, ctx context.Context, fn func(*core.LibraryStore) (T, error)) (out T, err error) {
+	if ctx == nil || ctx.Done() == nil {
+		ran := false
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("%w（%v）", errMainThreadUnavailable, r)
+			} else if !ran {
+				err = errMainThreadUnavailable
+			}
+		}()
+		s.runOnMain(func() {
+			ran = true
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("主线程执行异常：%v", r)
+				}
+			}()
+			if s.store == nil {
+				err = errNoStore
+				return
+			}
+			if !s.store.IsHubMode() {
+				err = errHubModeRequired
+				return
+			}
+			if v, e := fn(s.store); e == nil {
+				out = v
+			} else {
+				err = e
+			}
+		})
+		return out, err
+	}
+	return out, s.withStore(ctx, func(st *core.LibraryStore) error {
+		v, e := fn(st)
+		if e == nil {
+			out = v
+		}
+		return e
+	})
 }
 func mutateStoreVal[T any](s *Service, ctx context.Context, reason string, fn func(*core.LibraryStore) (T, error)) (T, error) {
 	return callStore(s, ctx, func(st *core.LibraryStore) (T, error) {
@@ -401,7 +438,12 @@ func nonEmpty(vals ...string) string {
 	}
 	return ""
 }
-func nonNilSlice[T any](s []T) []T { return pick(s == nil, []T{}, s) }
+func nonNilSlice[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
 func compareFoldASCII(a, b string) int {
 	for i := 0; i < len(a) && i < len(b); i++ {
 		ca, cb := a[i], b[i]
@@ -1125,7 +1167,12 @@ func normalizeTags(raw []string) []string {
 	}
 	return out
 }
-func formatTime(t time.Time) string { return pick(t.IsZero(), "", t.UTC().Format(time.RFC3339)) }
+func formatTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
 func (s *Service) RelocateMount(ctx context.Context, req RelocateMountRequest) (MountDTO, error) {
 	return mutateStoreVal(s, ctx, "mount:relocate", func(st *core.LibraryStore) (MountDTO, error) {
 		m, err := st.RelocateMount(strings.TrimSpace(req.MountUID), strings.TrimSpace(req.NewPath))

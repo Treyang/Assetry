@@ -985,11 +985,8 @@ func (s *Server) handleClipJSON(w http.ResponseWriter, r *http.Request) {
 	posterURL := strings.TrimSpace(body.PosterURL)
 	mediaType := strings.ToLower(strings.TrimSpace(body.MediaType))
 	switch kind {
-	case "image":
-		s.handleClipJSONMedia(w, r, ClipRequest{Kind: kind, URL: body.URL, SourceURL: body.SourceURL, Title: body.Title, Note: body.Note, ExternalID: body.ExternalID, Destination: destination, Tags: body.Tags})
-		return
-	case "video":
-		if strings.EqualFold(destination, "collection") {
+	case "image", "video":
+		if kind == "video" && strings.EqualFold(destination, "collection") {
 			pageURL := cmp.Or(strings.TrimSpace(body.SourceURL), strings.TrimSpace(body.URL))
 			requireHTTPURLAbort("source_url", pageURL, true)
 			requireHTTPURLAbort("poster_url", posterURL, false)

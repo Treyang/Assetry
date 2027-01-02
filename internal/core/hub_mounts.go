@@ -701,22 +701,27 @@ type ExtCount struct {
 	Count      int
 }
 
+func (s *LibraryStore) AllExtCounts() []ExtCount {
+	if s.extCountsRev == s.searchRevision && s.extCountsCache != nil {
+		return s.extCountsCache
+	}
+	s.extCountsCache = ExtCounts(s.baseItems)
+	s.extCountsRev = s.searchRevision
+	return s.extCountsCache
+}
 func ExtCounts(items []model.AssetItem) []ExtCount {
-	counts := make(map[string]int, 16)
+	var c smallStrCounter
 	for i := range items {
 		if ext := model.NormalizeExt(items[i].Ext); ext != "" {
-			counts[ext]++
+			c.inc(ext)
 		}
 	}
-	out := make([]ExtCount, 0, len(counts))
-	for ext, cnt := range counts {
+	out := make([]ExtCount, 0, c.count())
+	c.each(func(ext string, cnt int) {
 		out = append(out, ExtCount{Ext: ext, Label: strings.ToUpper(strings.TrimPrefix(ext, ".")), Count: cnt})
-	}
+	})
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
-		}
-		return out[i].Ext < out[j].Ext
+		return pick(out[i].Count != out[j].Count, out[i].Count > out[j].Count, out[i].Ext < out[j].Ext)
 	})
 	return out
 }
@@ -1147,7 +1152,11 @@ func (s *LibraryStore) newDBStore() *dbStore {
 			}
 		}
 	}
-	return &dbStore{db: s.db, mounts: mounts}
+	var cols map[string]bool
+	if s.itemsColsDB == s.db && s.itemsColsCache != nil {
+		cols = s.itemsColsCache
+	}
+	return &dbStore{db: s.db, mounts: mounts, itemsCols: cols, store: s}
 }
 
 var hubDataDirEntryNames = []string{libfs.MetaDirName, libfs.InboxDirName, libfs.FilesDirName, libfs.CollectionsDirName, libfs.ScreenshotsDirName}

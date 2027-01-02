@@ -1,30 +1,36 @@
-import AppKit
 import Foundation
+import ImageIO
 import QuickLookThumbnailing
+import UniformTypeIdentifiers
 
 public enum ThumbnailGenerator {
     /// 256pt × 2.0 scale = 512px 长边：兼顾 Retina 卡片清晰度与 4× 更低的解码内存占用。
     public static let defaultPixelSize: CGFloat = 256, defaultScale: CGFloat = 2.0, jpegCompressionFactor: CGFloat = 0.78
     /// 严格短于 Go 侧 30s 超时，确保先由 Swift 返回结构化超时错误。
     public static let defaultTimeout: TimeInterval = 25
-    private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
-    private static let commonRasterExts: Set<String> = ["png", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "heic", "heif", "avif", "svg"]
+    private static let deviceRGB = CGColorSpaceCreateDeviceRGB(), whiteColor = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+    private static let directImageIOExts: Set<String> = ["png", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "heic", "heif", "avif", "tif", "tiff"]
+    private static let commonRasterExts: Set<String> = directImageIOExts.union(["svg"])
     private static let docTrimExts: Set<String> = ["doc", "docx", "rtf", "pages", "odt"]
 
     public static func generateJPEG(sourceURL: URL, outURL: URL, pixelSize: CGFloat = defaultPixelSize, scale: CGFloat = defaultScale, timeout: TimeInterval = defaultTimeout) -> OCRResponse {
         if let err = OCRProtocol.checkReadableFile(sourceURL, label: "缩略图源文件") ?? checkWritableOutput(outURL) { return err }
+        let ext = sourceURL.pathExtension.lowercased(), maxLongSide = max(1, Int((pixelSize * scale).rounded()))
         let image: CGImage
-        switch requestRep(for: sourceURL, pixelSize: pixelSize, scale: scale, types: .thumbnail, timeout: timeout) {
-        case .success(let img): image = img
-        case .failure(let f1):
-            if commonRasterExts.contains(sourceURL.pathExtension.lowercased()) { return .failure(code: OCRProtocol.codeDecodeFailed, message: "无法解码图片内容生成缩略图：\(f1.reason)") }
-            switch requestRep(for: sourceURL, pixelSize: pixelSize, scale: scale, types: .icon, timeout: timeout) {
-            case .success(let icon): image = icon
-            case .failure(let f2): return failureResponse(attempts: [f1, f2], timeout: timeout)
+        if directImageIOExts.contains(ext), let fast = directImageIOThumb(for: sourceURL, maxLongSide: maxLongSide) {
+            image = fast
+        } else {
+            switch requestRep(for: sourceURL, pixelSize: pixelSize, scale: scale, types: .thumbnail, timeout: timeout) {
+            case .success(let img): image = img
+            case .failure(let f1):
+                if commonRasterExts.contains(ext) { return .failure(code: OCRProtocol.codeDecodeFailed, message: "无法解码图片内容生成缩略图：\(f1.reason)") }
+                switch requestRep(for: sourceURL, pixelSize: pixelSize, scale: scale, types: .icon, timeout: timeout) {
+                case .success(let icon): image = icon
+                case .failure(let f2): return failureResponse(attempts: [f1, f2], timeout: timeout)
+                }
             }
         }
-        let maxLongSide = max(1, Int((pixelSize * scale).rounded()))
-        let trimmed = docTrimExts.contains(sourceURL.pathExtension.lowercased()) ? (trimUniformMargins(image) ?? image) : image
+        let trimmed = docTrimExts.contains(ext) ? (trimUniformMargins(image) ?? image) : image
         guard let data = jpegData(from: trimmed, maxLongSide: maxLongSide) else { return .failure(code: OCRProtocol.codeDecodeFailed, message: "缩略图编码 JPEG 失败：\(sourceURL.path)") }
         do { try data.write(to: outURL, options: .atomic); return .ready(text: "") }
         catch { return .failure(code: OCRProtocol.codeIO, message: "写入缩略图失败：\(error.localizedDescription)") }
@@ -85,7 +91,7 @@ public enum ThumbnailGenerator {
         let w = img.width, h = img.height
         guard w >= 40, h >= 40 else { return nil }
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: deviceRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.setFillColor(whiteColor)
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
         ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
         guard let ptr = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
@@ -113,9 +119,18 @@ public enum ThumbnailGenerator {
         return img.cropping(to: CGRect(x: x0, y: y0, width: cw, height: ch))
     }
 
+    private static func directImageIOThumb(for url: URL, maxLongSide: Int) -> CGImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: maxLongSide]
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+    }
+
     private static func jpegData(from image: CGImage, maxLongSide: Int) -> Data? {
         let prepared = prepareForJPEG(image, maxLongSide: maxLongSide) ?? image
-        return NSBitmapImageRep(cgImage: prepared).representation(using: .jpeg, properties: [.compressionFactor: jpegCompressionFactor])
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, prepared, [kCGImageDestinationLossyCompressionQuality: jpegCompressionFactor] as CFDictionary)
+        return CGImageDestinationFinalize(dest) ? out as Data : nil
     }
 
     /// 必要时单次绘制完成等比缩放到 maxLongSide 以内，并将透明通道铺白底。

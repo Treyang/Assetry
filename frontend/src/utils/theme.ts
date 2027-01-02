@@ -30,7 +30,6 @@ export function resolveTheme(p: Pick<PreferencesDTO, 'themePreset' | 'primaryHex
     fontSizePx: Math.min(18, Math.max(10, p.fontSizePx || 13)),
   }
 }
-export const accentSourceHex = (theme: ResolvedTheme) => theme.accentTone === 'custom' && theme.accentHex ? theme.accentHex : ''
 export function effectiveFontSizePx(fontSizePx?: number, fontScale?: number): number {
   const raw = Number(fontSizePx)
   if (Number.isFinite(raw) && raw > 0) return Math.min(18, Math.max(10, Math.round(raw)))

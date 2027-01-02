@@ -19,7 +19,8 @@ import (
 )
 
 const (
-	itemSelectColumns          = `id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, external_source, uid, mount_id, space, asset_tier, tier_locked, pixel_w, pixel_h`
+	itemSelectCoreColumns      = `id, kind, NULLIF(storage,''), NULLIF(rel_path,''), NULLIF(name,''), NULLIF(ext,''), NULLIF(size,0), NULLIF(url,''), CASE WHEN kind='note' AND IFNULL(note,'')='' THEN body ELSE NULL END, NULLIF(note,''), created_at, updated_at, NULLIF(missing,0), NULLIF(ocr_status,''), NULLIF(ocr_error,''), NULLIF(ocr_attempts,0), NULLIF(sha256,''), NULLIF(thumb_status,'')`
+	itemSelectColumns          = itemSelectCoreColumns + `, NULLIF(external_source,''), NULLIF(uid,''), NULLIF(mount_id,0), NULLIF(space,''), NULLIF(asset_tier,''), NULLIF(tier_locked,0), NULLIF(pixel_w,0), NULLIF(pixel_h,0)`
 	itemLikeSearchWhere        = `deleted_at IS NULL AND (name LIKE ? ESCAPE '\' OR IFNULL(note, '') LIKE ? ESCAPE '\' OR IFNULL(url, '') LIKE ? ESCAPE '\' OR IFNULL(body, '') LIKE ? ESCAPE '\' OR id IN (SELECT item_id FROM ocr_text WHERE text LIKE ? ESCAPE '\') OR id IN (SELECT it.item_id FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE t.name LIKE ? ESCAPE '\'))`
 	SoftDeleteRetention        = 30 * 24 * time.Hour
 	metaKeyFTSFailedOCRCleaned = "fts_failed_ocr_cleaned"
@@ -31,6 +32,7 @@ type (
 		db        *sqlite.DB
 		mounts    map[int64]model.Mount
 		itemsCols map[string]bool
+		store     *LibraryStore
 	}
 	softDeletedFileRow struct {
 		id        int64
@@ -39,7 +41,7 @@ type (
 )
 
 var (
-	optionalItemSelectCols = []struct{ name, fallback string }{{"external_source", "'' AS external_source"}, {"uid", "'' AS uid"}, {"mount_id", "0 AS mount_id"}, {"space", "'mount' AS space"}, {"asset_tier", "'' AS asset_tier"}, {"tier_locked", "0 AS tier_locked"}, {"pixel_w", "0 AS pixel_w"}, {"pixel_h", "0 AS pixel_h"}}
+	optionalItemSelectCols = []struct{ name, expr, fallback string }{{"external_source", "NULLIF(external_source,'')", "NULL AS external_source"}, {"uid", "NULLIF(uid,'')", "NULL AS uid"}, {"mount_id", "NULLIF(mount_id,0)", "NULL AS mount_id"}, {"space", "NULLIF(space,'')", "NULL AS space"}, {"asset_tier", "NULLIF(asset_tier,'')", "NULL AS asset_tier"}, {"tier_locked", "NULLIF(tier_locked,0)", "NULL AS tier_locked"}, {"pixel_w", "NULLIF(pixel_w,0)", "NULL AS pixel_w"}, {"pixel_h", "NULLIF(pixel_h,0)", "NULL AS pixel_h"}}
 	smallDBIDs             = func() [smallDBIDCacheSize]string {
 		var t [smallDBIDCacheSize]string
 		for i := range t {
@@ -97,9 +99,16 @@ func (d *dbStore) itemsTableColumns(ctx context.Context) (map[string]bool, error
 	if d.itemsCols != nil {
 		return d.itemsCols, nil
 	}
+	if d.store != nil && d.store.itemsColsDB == d.db && d.store.itemsColsCache != nil {
+		d.itemsCols = d.store.itemsColsCache
+		return d.itemsCols, nil
+	}
 	cols, err := schema.TableColumns(ctx, d.db, "items")
 	if err == nil {
 		d.itemsCols = cols
+		if d.store != nil {
+			d.store.itemsColsDB, d.store.itemsColsCache = d.db, cols
+		}
 	}
 	return cols, err
 }
@@ -313,12 +322,12 @@ func (d *dbStore) itemSelectColumnsFor(ctx context.Context) (string, error) {
 	allPresent, parts := true, make([]string, len(optionalItemSelectCols))
 	for i, c := range optionalItemSelectCols {
 		if cols[c.name] {
-			parts[i] = c.name
+			parts[i] = c.expr
 		} else {
 			parts[i], allPresent = c.fallback, false
 		}
 	}
-	return pick(allPresent, itemSelectColumns, "id, kind, storage, rel_path, name, ext, size, source_path, url, body, note, created_at, updated_at, missing, ocr_status, ocr_error, ocr_attempts, sha256, inode, thumb_status, "+strings.Join(parts, ", ")), nil
+	return pick(allPresent, itemSelectColumns, itemSelectCoreColumns+", "+strings.Join(parts, ", ")), nil
 }
 func (d *dbStore) loadAllItems(ctx context.Context, loc libfs.LibraryLocation) (items []model.AssetItem, err error) {
 	defer catchErr(&err)
@@ -342,23 +351,25 @@ func scanItemRows(rows sqlite.Rows, loc libfs.LibraryLocation, mounts map[int64]
 	return items
 }
 func assetItemFromRow(row []any) model.AssetItem {
-	created, updated := time.UnixMilli(rowInt(row, 11)), time.UnixMilli(rowInt(row, 12))
-	if updated.IsZero() || updated.UnixMilli() <= 0 {
-		updated = created
+	createdMs, updatedMs := rowInt(row, 10), rowInt(row, 11)
+	created := time.UnixMilli(createdMs)
+	updated := created
+	if updatedMs > 0 && updatedMs != createdMs {
+		updated = time.UnixMilli(updatedMs)
 	}
-	kind, note, space := model.AssetKind(rowStr(row, 1)), rowStr(row, 10), model.ItemSpace(rowStr(row, 23))
+	kind, note, space := model.AssetKind(rowStr(row, 1)), rowStr(row, 9), model.ItemSpace(rowStr(row, 21))
 	if kind == model.AssetKindNote && note == "" {
-		note = rowStr(row, 9)
+		note = rowStr(row, 8)
 	}
 	space = pick(space != "", space, model.ItemSpaceMount)
-	item := model.AssetItem{ID: dbItemID(rowInt(row, 0)), UID: rowStr(row, 21), MountID: rowInt(row, 22), Space: space, AssetTier: model.AssetTier(rowStr(row, 24)), TierLocked: rowInt(row, 25) != 0, Kind: kind, Title: rowStr(row, 4), Note: note, SourceURL: rowStr(row, 8), CreatedAt: created, UpdatedAt: updated, Storage: rowStr(row, 2), Sha256: rowStr(row, 17), ThumbStatus: model.OCRStatusKind(rowStr(row, 19)), Ext: rowStr(row, 5), SizeBytes: rowInt(row, 6), ExternalSource: rowStr(row, 20), OCR: model.OCRStatus{Kind: model.OCRStatusKind(rowStr(row, 14)), Error: rowStr(row, 15), Attempts: int(rowInt(row, 16))}}
+	item := model.AssetItem{ID: dbItemID(rowInt(row, 0)), UID: rowStr(row, 19), MountID: rowInt(row, 20), Space: space, AssetTier: model.AssetTier(rowStr(row, 22)), TierLocked: rowInt(row, 23) != 0, Kind: kind, Title: rowStr(row, 4), Note: note, SourceURL: rowStr(row, 7), CreatedAt: created, UpdatedAt: updated, Storage: rowStr(row, 2), Sha256: rowStr(row, 16), ThumbStatus: model.OCRStatusKind(rowStr(row, 17)), Ext: rowStr(row, 5), SizeBytes: rowInt(row, 6), ExternalSource: rowStr(row, 18), OCR: model.OCRStatus{Kind: model.OCRStatusKind(rowStr(row, 13)), Error: rowStr(row, 14), Attempts: int(rowInt(row, 15))}}
 	switch kind {
 	case model.AssetKindLink:
 		item.AspectRatio = 1.38
 	case model.AssetKindNote:
 		item.BodyRuneCount, item.BodyBytes, item.AspectRatio = utf8.RuneCountInString(note), len(note), 1.18
 	case model.AssetKindImage:
-		if pw, ph := int(rowInt(row, 26)), int(rowInt(row, 27)); pw > 0 && ph > 0 {
+		if pw, ph := int(rowInt(row, 24)), int(rowInt(row, 25)); pw > 0 && ph > 0 {
 			item.PixelWidth, item.PixelHeight, item.AspectRatio = pw, ph, max(0.52, min(2.2, float64(pw)/float64(ph)))
 		} else {
 			item.AspectRatio = 1.28
@@ -368,7 +379,6 @@ func assetItemFromRow(row []any) model.AssetItem {
 }
 func fillItemFilePath(item *model.AssetItem, row []any, loc libfs.LibraryLocation, mounts map[int64]model.Mount) {
 	relPath := rowStr(row, 3)
-	item.Title, item.Ext = firstNonEmpty(item.Title, rowStr(row, 4)), firstNonEmpty(item.Ext, rowStr(row, 5))
 	fileRoot, mountOffline := loc.RootPath, false
 	if item.MountID > 0 && mounts != nil {
 		if m, ok := mounts[item.MountID]; ok {
@@ -383,9 +393,6 @@ func fillItemFilePath(item *model.AssetItem, row []any, loc libfs.LibraryLocatio
 		return
 	}
 	item.RelativePath = relPath
-	if dbSize := rowInt(row, 6); dbSize > 0 && item.SizeBytes <= 0 {
-		item.SizeBytes = dbSize
-	}
 	if fileRoot == "" {
 		return
 	}
@@ -402,7 +409,7 @@ func fillItemFilePath(item *model.AssetItem, row []any, loc libfs.LibraryLocatio
 		item.ThumbPath = thumbDisplayPath(&loc, *item, item.ThumbStatus)
 	}
 	if !mountOffline {
-		if rowInt(row, 13) != 0 {
+		if rowInt(row, 12) != 0 {
 			item.FileHealth = model.FileHealth{Missing: true, ExpectedRelativePath: relPath}
 		} else if item.Kind == model.AssetKindImage && item.AspectRatio <= 0 {
 			item.AspectRatio = 1.28
@@ -420,8 +427,21 @@ func (d *dbStore) attachTags(ctx context.Context, items []model.AssetItem, scope
 	if len(items) == 0 {
 		return nil
 	}
+	tagRows, err := d.db.Query(ctx, `SELECT id, name FROM tags`)
+	if err != nil {
+		return fmt.Errorf("读取标签关联失败: %w", err)
+	}
+	if len(tagRows.Values) == 0 {
+		return nil
+	}
+	tagNames := make(map[int64]string, len(tagRows.Values))
+	for _, r := range tagRows.Values {
+		if id := rowInt(r, 0); id > 0 {
+			tagNames[id] = rowStr(r, 1)
+		}
+	}
 	filter, args := scopeWhere("item_id", scope)
-	rows, err := d.db.Query(ctx, `SELECT it.item_id, t.name FROM item_tags it JOIN tags t ON t.id = it.tag_id`+filter+` ORDER BY it.item_id, t.name`, args...)
+	rows, err := d.db.Query(ctx, `SELECT item_id, GROUP_CONCAT(tag_id) FROM item_tags`+filter+` GROUP BY item_id`, args...)
 	if err != nil {
 		return fmt.Errorf("读取标签关联失败: %w", err)
 	}
@@ -434,28 +454,34 @@ func (d *dbStore) attachTags(ctx context.Context, items []model.AssetItem, scope
 			idxByID[id] = i
 		}
 	}
-	allTags := make([]string, 0, len(rows.Values))
-	var curID int64 = -1
-	start := 0
-	flush := func() {
-		if curID > 0 && len(allTags) > start {
-			if idx, ok := idxByID[curID]; ok {
-				items[idx].Tags = allTags[start:len(allTags):len(allTags)]
-			}
-		}
-	}
+	allTags := make([]string, 0, len(rows.Values)*2)
 	for _, r := range rows.Values {
 		if len(r) < 2 {
 			continue
 		}
-		id := rowInt(r, 0)
-		if id != curID {
-			flush()
-			curID, start = id, len(allTags)
+		idx, ok := idxByID[rowInt(r, 0)]
+		if !ok {
+			continue
 		}
-		allTags = append(allTags, rowStr(r, 1))
+		start := len(allTags)
+		forEachCSVInt64(rowStr(r, 1), func(tid int64) {
+			if name, exists := tagNames[tid]; exists {
+				allTags = append(allTags, name)
+			}
+		})
+		if n := len(allTags) - start; n > 0 {
+			sl := allTags[start:len(allTags):len(allTags)]
+			for i := 1; i < n; i++ {
+				v := sl[i]
+				j := i - 1
+				for ; j >= 0 && sl[j] > v; j-- {
+					sl[j+1] = sl[j]
+				}
+				sl[j+1] = v
+			}
+			items[idx].Tags = sl
+		}
 	}
-	flush()
 	return nil
 }
 func (d *dbStore) attachOCR(ctx context.Context, items []model.AssetItem, scope []int64) error {
@@ -649,17 +675,33 @@ func (d *dbStore) ftsSearchItemDBIDs(ctx context.Context, keywords []string) ([]
 	if len(keywords) == 0 {
 		return nil, nil
 	}
-	rows, ok, err := d.ftsQueryWithLikeFallback(ctx, `SELECT rowid FROM items_fts WHERE items_fts MATCH ?`, "id", keywords)
-	if err != nil || !ok {
+	rows, ok, err := d.ftsQueryWithLikeFallback(ctx, `SELECT GROUP_CONCAT(rowid) FROM items_fts WHERE items_fts MATCH ?`, "GROUP_CONCAT(id)", keywords)
+	if err != nil || !ok || len(rows.Values) == 0 {
 		return nil, err
 	}
-	ids := make([]int64, 0, len(rows.Values))
-	for _, r := range rows.Values {
-		if id := rowInt(r, 0); id > 0 {
+	csv := rowStr(rows.Values[0], 0)
+	if csv == "" {
+		return nil, nil
+	}
+	ids := make([]int64, 0, 1+strings.Count(csv, ","))
+	forEachCSVInt64(csv, func(id int64) {
+		if id > 0 {
 			ids = append(ids, id)
 		}
-	}
+	})
 	return ids, nil
+}
+func forEachCSVInt64(csv string, fn func(int64)) {
+	var cur int64
+	hasNum := false
+	for i := 0; i <= len(csv); i++ {
+		if i < len(csv) && csv[i] >= '0' && csv[i] <= '9' {
+			cur, hasNum = cur*10+int64(csv[i]-'0'), true
+		} else if hasNum {
+			fn(cur)
+			cur, hasNum = 0, false
+		}
+	}
 }
 func (d *dbStore) ftsSearchItems(ctx context.Context, keywords []string, loc libfs.LibraryLocation) (items []model.AssetItem, err error) {
 	defer catchErr(&err)

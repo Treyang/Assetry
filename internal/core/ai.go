@@ -60,10 +60,18 @@ func (s *LibraryStore) requireDBWritable(action string) (err error) {
 	guardf(s.IsLibraryReadOnly, "当前库处于只读保护模式，无法%s", action)
 	return nil
 }
+
+var prebuiltPlaceholders = strings.TrimSuffix(strings.Repeat("?,", 512), ",")
+
 func inPlaceholdersArgs(ids []int64) (string, []any) {
 	args := make([]any, len(ids))
 	for i, id := range ids {
 		args[i] = id
+	}
+	if n := len(ids); n == 0 {
+		return "", args
+	} else if n <= 512 {
+		return prebuiltPlaceholders[:n*2-1], args
 	}
 	return strings.TrimSuffix(strings.Repeat("?,", len(ids)), ","), args
 }

@@ -58,9 +58,6 @@ watch(() => [props.open, props.rule?.id, props.rule?.value, props.rule?.unit] as
 </template>
 <style scoped>
 .screenshot-cleanup { width: min(400px, calc(100vw - 32px)); }
-.dlg-head { display: flex; justify-content: space-between; align-items: center; padding: 20px 24px 12px; }
-.dlg-head h1 { margin: 0; font-size: var(--ds-text-title); font-weight: var(--ds-weight-semibold); }
-.dlg-body { padding: 8px 24px 24px; display: flex; flex-direction: column; gap: 16px; }
 .cleanup-error { margin: 0; color: var(--ds-danger-foreground); font-size: var(--ds-text-mini); }
 .cleanup-preview { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px 16px; border-radius: var(--ds-radius-lg); background: var(--ds-surface-primary); border: var(--ds-border-width) solid var(--ds-border-subtle); }
 .cleanup-preview strong { font-size: var(--ds-text-body); font-weight: var(--ds-weight-medium); color: var(--ds-foreground-primary); }
@@ -71,5 +68,4 @@ watch(() => [props.open, props.rule?.id, props.rule?.value, props.rule?.unit] as
 .cleanup-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); }
 .cleanup-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cleanup-meta { flex: none; color: var(--ds-foreground-tertiary); font-variant-numeric: tabular-nums; }
-.dlg-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
 </style>

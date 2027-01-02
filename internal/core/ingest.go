@@ -440,38 +440,33 @@ func clipLookupID(in model.ExternalClipInput) string {
 	}
 	return ingest.ClipMediaID(in)
 }
+func extGuard(cond bool, code model.ExternalErrorKind, format string, args ...any) {
+	if cond {
+		check(model.ExternalErrorf(code, format, args...))
+	}
+}
 func (s *LibraryStore) ReuseBrowserClip(ctx context.Context, in model.ExternalClipInput) (_ string, err error) {
 	defer catchErr(&err)
 	check(s.requireExternalReadable())
-	id := strings.TrimSpace(clipLookupID(in))
+	id := trim(clipLookupID(in))
 	if id == "" {
 		return "", nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	queryCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	queryCtx, cancel := context.WithTimeout(pick(ctx != nil, ctx, context.Background()), 15*time.Second)
 	defer cancel()
-	rows, err := s.db.Query(queryCtx, `SELECT id FROM items WHERE external_source = ? AND external_id = ? AND deleted_at IS NULL LIMIT 1`, model.ExternalSourceBrowserClip, id)
-	if err != nil {
-		return "", model.ExternalErrorf(model.ExternalErrorDatabase, "查询网页媒体去重状态失败: %v", err)
-	}
+	rows, qErr := s.db.Query(queryCtx, `SELECT id FROM items WHERE external_source = ? AND external_id = ? AND deleted_at IS NULL LIMIT 1`, model.ExternalSourceBrowserClip, id)
+	extGuard(qErr != nil, model.ExternalErrorDatabase, "查询网页媒体去重状态失败: %v", qErr)
 	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
 		return "", nil
 	}
 	itemID := rowInt(rows.Values[0], 0)
 	item, ok := s.ItemByID(dbItemID(itemID))
-	if !ok {
-		return "", model.ExternalErrorf(model.ExternalErrorDatabase, "无法读取已保存的媒体")
-	}
-	if in.Destination != "" && s.IsCollectionBoundItem(item) != (in.Destination == "collection") {
-		return "", model.ExternalErrorf(model.ExternalErrorInvalidInput, "已有媒体归属不一致，未修改条目")
-	}
+	extGuard(!ok, model.ExternalErrorDatabase, "无法读取已保存的媒体")
+	extGuard(in.Destination != "" && s.IsCollectionBoundItem(item) != (in.Destination == "collection"), model.ExternalErrorInvalidInput, "已有媒体归属不一致，未修改条目")
 	if in.Destination == "collection" && len(in.Tags) > 0 {
 		check(s.requireExternalWritable())
-		if _, err := s.syncExistingExternalTags(existingExternalItem{ID: itemID, Tags: item.Tags}, ingest.NormalizeExternalTags(in.Tags)); err != nil {
-			return "", err
-		}
+		_, err = s.syncExistingExternalTags(existingExternalItem{ID: itemID, Tags: item.Tags}, ingest.NormalizeExternalTags(in.Tags))
+		check(err)
 	}
 	return dbItemID(itemID), nil
 }
@@ -485,12 +480,8 @@ func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in model.E
 		in.Tags = must(s.TagCatalog()).resolveAll(in.Tags)
 	}
 	kind := strings.ToLower(trim(in.Kind))
-	if kind != "image" && kind != "video" && kind != "link" && kind != "note" {
-		return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorInvalidInput, "不支持的收容类型: %q（只支持 link / note / image / video）", in.Kind)
-	}
-	if ctx.Err() != nil {
-		return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorDatabase, "本次收容已取消：%v", ctx.Err())
-	}
+	extGuard(kind != "image" && kind != "video" && kind != "link" && kind != "note", model.ExternalErrorInvalidInput, "不支持的收容类型: %q（只支持 link / note / image / video）", in.Kind)
+	extGuard(ctx.Err() != nil, model.ExternalErrorDatabase, "本次收容已取消：%v", ctx.Err())
 	if kind == "video" && in.Destination == "collection" {
 		in.Kind = "link"
 		in.URL = firstNonEmpty(trim(in.SourceURL), trim(in.URL))
@@ -547,17 +538,12 @@ func (s *LibraryStore) LookupExternalRecords(ctx context.Context, source string,
 	result = map[string]model.ExternalExistingState{}
 	check(s.requireExternalReadable())
 	cleanSource := trim(source)
-	if cleanSource == "" {
-		return nil, model.ExternalErrorf(model.ExternalErrorInvalidInput, "缺少外部来源标识")
-	}
+	extGuard(cleanSource == "", model.ExternalErrorInvalidInput, "缺少外部来源标识")
 	ids := dedupNonEmpty(externalIDs)
 	if len(ids) == 0 {
 		return result, nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	queryCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	queryCtx, cancel := context.WithTimeout(pick(ctx != nil, ctx, context.Background()), 15*time.Second)
 	defer cancel()
 	check(chunked(ids, 200, func(chunk []string) error {
 		args := append(make([]any, 0, len(chunk)+1), cleanSource)

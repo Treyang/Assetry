@@ -857,26 +857,22 @@ func sourceFileMatchesBaseline(srcAbs string, size, mtimeNs int64, sha string) b
 	curHash, err := libfs.Sha256File(srcAbs)
 	return err == nil && curHash == sha
 }
-func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string) (int, error) {
-	if s == nil || !s.hubMode || s.CurrentLocation == nil {
-		return 0, fmt.Errorf("仅在统一数据目录（Hub）模式下支持批量移动文件夹")
-	}
-	if err := s.requireDBWritable("批量移动"); err != nil {
-		s.notifyMain(model.NoticeErrorClearingUndo, err.Error())
-		return 0, err
+func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string) (movedCount int, err error) {
+	defer catchErr(&err)
+	guardf(s == nil || !s.hubMode || s.CurrentLocation == nil, "仅在统一数据目录（Hub）模式下支持批量移动文件夹")
+	if wErr := s.requireDBWritable("批量移动"); wErr != nil {
+		s.notifyMain(model.NoticeErrorClearingUndo, wErr.Error())
+		return 0, wErr
 	}
 	target, ok := s.MountByUID(targetMountUID)
-	if !ok || target.State == model.MountStateRemoved {
-		return 0, fmt.Errorf("目标文件夹不存在或已被移除")
-	}
-	if target.State != model.MountStateOnline || target.Capability != model.MountCapabilityReadWrite || target.IsSystemHidden() {
-		return 0, fmt.Errorf("目标文件夹「%s」不可作为移动目标（离线/只读/内置收藏目录）", target.DisplayName)
-	}
+	guardf(!ok || target.State == model.MountStateRemoved, "目标文件夹不存在或已被移除")
+	guardf(target.State != model.MountStateOnline || target.Capability != model.MountCapabilityReadWrite || target.IsSystemHidden(), "目标文件夹「%s」不可作为移动目标（离线/只读/内置收藏目录）", target.DisplayName)
 	ids := s.expandBatchItemIDs(itemIDs)
 	if len(ids) == 0 {
 		return 0, nil
 	}
 	plans, problems := make([]moveItemPlan, 0, len(ids)), []string(nil)
+	addProb := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 	for _, id := range ids {
 		idx := s.findItemIndex(id)
 		if idx < 0 {
@@ -887,27 +883,27 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 			continue
 		}
 		if item.Space == model.ItemSpaceCollection {
-			problems = append(problems, fmt.Sprintf("「%s」是收藏夹条目，请使用「转存为资产」移动到文件夹", item.Title))
+			addProb("「%s」是收藏夹条目，请使用「转存为资产」移动到文件夹", item.Title)
 			continue
 		}
 		srcMount, mounted := s.MountForItem(item)
 		if !mounted || srcMount.State != model.MountStateOnline || !srcMount.Capability.CanTrash() {
-			problems = append(problems, fmt.Sprintf("「%s」所属文件夹离线或只读保护，已跳过", item.Title))
+			addProb("「%s」所属文件夹离线或只读保护，已跳过", item.Title)
 			continue
 		}
 		srcAbs := filepath.Join(srcMount.RootPath, filepath.FromSlash(item.RelativePath))
-		if within, err := libfs.RealPathWithin(srcMount.RootPath, srcAbs); err != nil || !within {
-			problems = append(problems, fmt.Sprintf("「%s」源文件真实路径不在文件夹内（可能是符号链接），已跳过", item.Title))
+		if within, wErr := libfs.RealPathWithin(srcMount.RootPath, srcAbs); wErr != nil || !within {
+			addProb("「%s」源文件真实路径不在文件夹内（可能是符号链接），已跳过", item.Title)
 			continue
 		}
-		info, err := os.Stat(srcAbs)
-		if err != nil || info.IsDir() {
-			problems = append(problems, fmt.Sprintf("「%s」源文件已缺失，已跳过", item.Title))
+		info, sErr := os.Stat(srcAbs)
+		if sErr != nil || info.IsDir() {
+			addProb("「%s」源文件已缺失，已跳过", item.Title)
 			continue
 		}
-		srcHash, err := libfs.Sha256File(srcAbs)
-		if err != nil {
-			problems = append(problems, fmt.Sprintf("「%s」读取源文件指纹失败（%v），已跳过", item.Title, err))
+		srcHash, hErr := libfs.Sha256File(srcAbs)
+		if hErr != nil {
+			addProb("「%s」读取源文件指纹失败（%v），已跳过", item.Title, hErr)
 			continue
 		}
 		plans = append(plans, moveItemPlan{index: idx, item: item, srcAbs: srcAbs, fileName: filepath.Base(srcAbs), srcSize: info.Size(), srcMtimeNs: info.ModTime().UnixNano(), srcSha256: srcHash})
@@ -1004,7 +1000,6 @@ func (s *LibraryStore) MoveItemsToMount(itemIDs []string, targetMountUID string)
 		s.unregisterCollectionPlacement(target.ID, rel)
 	}
 	var deleteProblems []string
-	movedCount := 0
 	for i := range plans {
 		plan, moved := &plans[i], movedItems[i]
 		if s.moveBeforeRemoveHook != nil {

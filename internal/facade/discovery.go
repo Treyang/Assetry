@@ -280,7 +280,10 @@ func (s *Service) discover(ctx context.Context, req SearchRequest) (SearchRespon
 		q.Tags = nil
 		baseOK, needle := baseItemMatcher(st, q, req), resolveAlias(am, p.text)
 		rejectedNeedle := cat.Rejected[needle]
-		queryTerms := pick(p.text != "" && !p.literal, strings.Fields(strings.ToLower(p.text)), nil)
+		var queryTerms []string
+		if p.text != "" && !p.literal {
+			queryTerms = strings.Fields(strings.ToLower(p.text))
+		}
 		tagsMatch := func(tags []string) bool {
 			return !slices.ContainsFunc(reqTags, func(t string) bool { return !tagHas(tags, t) }) &&
 				(len(anyTags) == 0 || slices.ContainsFunc(anyTags, func(t string) bool { return tagHas(tags, t) })) &&

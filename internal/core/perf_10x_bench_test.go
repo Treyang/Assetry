@@ -120,6 +120,17 @@ func BenchmarkTagCounts10k(b *testing.B) {
 	}
 }
 
+func BenchmarkAllExtCounts10k(b *testing.B) {
+	store := buildPerfBenchStore10k(b)
+	b.ResetTimer()
+	for b.Loop() {
+		got := store.AllExtCounts()
+		if len(got) == 0 {
+			b.Fatal("empty")
+		}
+	}
+}
+
 func BenchmarkExtCounts10k(b *testing.B) {
 	store := buildPerfBenchStore10k(b)
 	items := store.baseItems

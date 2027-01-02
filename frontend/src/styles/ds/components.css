@@ -76,3 +76,7 @@ dialog.assetry-dialog[open]::backdrop { animation: backdrop-enter var(--ds-durat
 .is-active, .is-selected { outline: 2px solid Highlight; }
 dialog.assetry-dialog { border-color: CanvasText; }
 }
+.dlg-head { display: flex; justify-content: space-between; align-items: center; padding: 20px 24px 12px; }
+.dlg-head h1 { margin: 0; font-size: var(--ds-text-title); font-weight: var(--ds-weight-semibold); }
+.dlg-body { padding: 8px 24px 24px; display: flex; flex-direction: column; gap: 16px; }
+.dlg-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }

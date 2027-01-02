@@ -18,23 +18,11 @@ public struct OCRResponse: Codable, Equatable, Sendable {
 }
 
 public struct OCRTextBlock: Equatable, Sendable {
-    public let text: String
-    public let minX: Double
-    public let minY: Double
-    public let maxX: Double
-    public let maxY: Double
-
+    public let text: String, minX: Double, minY: Double, maxX: Double, maxY: Double
     public init(text: String, minX: Double, minY: Double, maxX: Double, maxY: Double) {
-        self.text = text
-        self.minX = minX
-        self.minY = minY
-        self.maxX = maxX
-        self.maxY = maxY
+        self.text = text; self.minX = minX; self.minY = minY; self.maxX = maxX; self.maxY = maxY
     }
-
-    var width: Double { max(0, maxX - minX) }
-    var height: Double { max(0, maxY - minY) }
-    var midY: Double { (minY + maxY) * 0.5 }
+    var width: Double { max(0, maxX - minX) }; var height: Double { max(0, maxY - minY) }; var midY: Double { (minY + maxY) * 0.5 }
 }
 
 public enum VisionOCRRecognizer {
@@ -49,13 +37,7 @@ public enum VisionOCRRecognizer {
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
             let box = obs.boundingBox
-            return OCRTextBlock(
-                text: text,
-                minX: Double(box.minX),
-                minY: Double(box.minY),
-                maxX: Double(box.maxX),
-                maxY: Double(box.maxY)
-            )
+            return OCRTextBlock(text: text, minX: Double(box.minX), minY: Double(box.minY), maxX: Double(box.maxX), maxY: Double(box.maxY))
         }
         let formatted = reflowBlocks(blocks)
         return formatted.isEmpty ? .noText() : .ready(text: formatted)

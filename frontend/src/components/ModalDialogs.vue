@@ -64,7 +64,6 @@ function submitNote() {
 .dlg-body fieldset { border: 0; padding: 0; margin: 0; } .dlg-body legend { font-size: var(--ds-text-small); color: var(--ds-foreground-secondary); margin-bottom: 8px; }
 .cap-grid label { display: flex; align-items: center; justify-content: center; padding: 12px; border: var(--ds-border-width) solid var(--ds-border-strong); border-radius: var(--ds-radius-md); cursor: pointer; }
 .cap-grid label.is-active { background: var(--ds-accent-tint); border-color: var(--ds-accent); color: var(--ds-accent-foreground); } .cap-grid strong { font-size: var(--ds-text-body); font-weight: var(--ds-weight-medium); }
-.dlg-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
 .checkbox-row { flex-direction: row !important; align-items: center; gap: 8px; line-height: 1.6; color: var(--ds-foreground-primary) !important; }
 .dlg-body p { margin: 0; line-height: 1.6; }
 </style>

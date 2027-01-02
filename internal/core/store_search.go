@@ -109,23 +109,26 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 			}
 		}
 	}
-	if fromBase && len(source) > 256 && (len(q.Tags) > 0 || q.Filter.Kind == model.FilterByTag) {
+	if fromBase && len(source) > 256 && (len(q.Tags) > 0 || q.Filter.Kind == model.FilterByTag || len(extSet) == 1) {
 		s.ensureInvertedIndex()
 		var best []int
 		bestSet := false
-		for _, reqTag := range q.Tags {
-			if reqTag == "" {
-				continue
-			}
-			list := s.tagIndex[reqTag]
+		pickBest := func(list []int) {
 			if !bestSet || len(list) < len(best) {
 				best, bestSet = list, true
 			}
 		}
+		for _, reqTag := range q.Tags {
+			if reqTag != "" {
+				pickBest(s.tagIndex[reqTag])
+			}
+		}
 		if q.Filter.Kind == model.FilterByTag && q.Filter.Tag != "" {
-			list := s.tagIndex[q.Filter.Tag]
-			if !bestSet || len(list) < len(best) {
-				best, bestSet = list, true
+			pickBest(s.tagIndex[q.Filter.Tag])
+		}
+		if len(extSet) == 1 {
+			for ext := range extSet {
+				pickBest(s.extIndex[ext])
 			}
 		}
 		if bestSet {
@@ -158,7 +161,7 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 				continue
 			}
 		}
-		if (q.AssetTier != "" && item.AssetTier != q.AssetTier) || (len(mountSet) > 0 && !mountSet[item.MountUID]) || (q.KindGroup != "" && model.KindGroupOf(item.Kind) != q.KindGroup) || (len(extSet) > 0 && !extSet[model.NormalizeExt(item.Ext)]) {
+		if (q.AssetTier != "" && item.AssetTier != q.AssetTier) || (len(mountSet) > 0 && !mountSet[item.MountUID]) || (q.KindGroup != "" && model.KindGroupOf(item.Kind) != q.KindGroup) || (len(extSet) > 0 && !extSet[item.Ext] && !extSet[model.NormalizeExt(item.Ext)]) {
 			continue
 		}
 		if len(q.Tags) > 0 {
@@ -178,19 +181,17 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 		}
 		matchIdxs = append(matchIdxs, i)
 	}
+	sortItemIndicesBy(source, matchIdxs, q.SortBy)
 	out := make([]model.AssetItem, len(matchIdxs))
 	if cloneResult {
 		for k, idx := range matchIdxs {
 			out[k] = cloneItem(source[idx])
 		}
+		s.hydrateOCRTexts(out)
 	} else {
 		for k, idx := range matchIdxs {
 			out[k] = source[idx]
 		}
-	}
-	sortItemsBy(out, q.SortBy)
-	if cloneResult {
-		s.hydrateOCRTexts(out)
 	}
 	return out
 }
@@ -215,60 +216,66 @@ func compareFoldASCII(a, b string) int {
 	}
 	return len(a) - len(b)
 }
-func sortItemsBy(items []model.AssetItem, sortBy string) {
-	if len(items) <= 1 {
+func sortItemIndicesBy(source []model.AssetItem, idxs []int, sortBy string) {
+	if len(idxs) <= 1 {
 		return
 	}
 	byNewest := func(i, j int) bool {
-		a, b := &items[i], &items[j]
+		a, b := &source[idxs[i]], &source[idxs[j]]
 		if !a.CreatedAt.Equal(b.CreatedAt) {
 			return a.CreatedAt.After(b.CreatedAt)
 		}
 		return parseDBID(a.ID) > parseDBID(b.ID)
 	}
+	finishOrdered := func(less func(i, j int) bool) {
+		sorted, rev := true, true
+		for i := 1; i < len(idxs); i++ {
+			if less(i, i-1) {
+				sorted = false
+			} else if less(i-1, i) {
+				rev = false
+			}
+			if !sorted && !rev {
+				sort.SliceStable(idxs, less)
+				return
+			}
+		}
+		if !sorted && rev {
+			slices.Reverse(idxs)
+		}
+	}
 	switch strings.TrimSpace(sortBy) {
 	case "oldest":
-		byOldest := func(i, j int) bool {
-			a, b := &items[i], &items[j]
+		finishOrdered(func(i, j int) bool {
+			a, b := &source[idxs[i]], &source[idxs[j]]
 			if !a.CreatedAt.Equal(b.CreatedAt) {
 				return a.CreatedAt.Before(b.CreatedAt)
 			}
 			return parseDBID(a.ID) < parseDBID(b.ID)
-		}
-		for i := 1; i < len(items); i++ {
-			if byOldest(i, i-1) {
-				sort.SliceStable(items, byOldest)
-				return
-			}
-		}
+		})
 	case "name_asc":
-		sort.SliceStable(items, func(i, j int) bool {
-			if cmp := compareFoldASCII(items[i].Title, items[j].Title); cmp != 0 {
+		sort.SliceStable(idxs, func(i, j int) bool {
+			if cmp := compareFoldASCII(source[idxs[i]].Title, source[idxs[j]].Title); cmp != 0 {
 				return cmp < 0
 			}
 			return byNewest(i, j)
 		})
 	case "name_desc":
-		sort.SliceStable(items, func(i, j int) bool {
-			if cmp := compareFoldASCII(items[i].Title, items[j].Title); cmp != 0 {
+		sort.SliceStable(idxs, func(i, j int) bool {
+			if cmp := compareFoldASCII(source[idxs[i]].Title, source[idxs[j]].Title); cmp != 0 {
 				return cmp > 0
 			}
 			return byNewest(i, j)
 		})
 	case "size_desc":
-		sort.SliceStable(items, func(i, j int) bool {
-			if items[i].SizeBytes != items[j].SizeBytes {
-				return items[i].SizeBytes > items[j].SizeBytes
+		sort.SliceStable(idxs, func(i, j int) bool {
+			if source[idxs[i]].SizeBytes != source[idxs[j]].SizeBytes {
+				return source[idxs[i]].SizeBytes > source[idxs[j]].SizeBytes
 			}
 			return byNewest(i, j)
 		})
 	default:
-		for i := 1; i < len(items); i++ {
-			if byNewest(i, i-1) {
-				sort.SliceStable(items, byNewest)
-				return
-			}
-		}
+		finishOrdered(byNewest)
 	}
 }
 func (s *LibraryStore) searchHitIndices(keywords []string) ([]int, []model.AssetItem, bool) {
@@ -315,7 +322,7 @@ func (s *LibraryStore) runSearch(keywords []string, cacheKey string) ([]int, []m
 	s.ensureItemDBIDIndex()
 	idxs, allFound := make([]int, 0, len(hitIDs)), true
 	for _, dbID := range hitIDs {
-		if idx, ok := s.itemIndexByDBID[dbID]; ok && idx >= 0 && idx < len(s.baseItems) {
+		if idx, ok := s.lookupItemIdxByDBID(dbID); ok && idx >= 0 && idx < len(s.baseItems) {
 			idxs = append(idxs, idx)
 		} else {
 			allFound = false
@@ -338,20 +345,154 @@ func (s *LibraryStore) runSearch(keywords []string, cacheKey string) ([]int, []m
 	}
 	return nil, items, false
 }
+func isAlnumByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+func isLowerAlnum(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+func (s *LibraryStore) ensureMemSearchIndex() {
+	if s.memSearchRev == s.searchRevision && s.memSearchWordMap != nil {
+		return
+	}
+	wordMap, words, postings := resetMap(s.memSearchWordMap, 256), s.memSearchWords[:0], s.memSearchPostings[:0]
+	var buf [64]byte
+	addText := func(text string, itemIdx int) {
+		for i, n := 0, len(text); i < n; {
+			for i < n && !isAlnumByte(text[i]) {
+				i++
+			}
+			start := i
+			for i < n && isAlnumByte(text[i]) {
+				i++
+			}
+			wlen := i - start
+			if wlen < 2 {
+				continue
+			}
+			key := buf[:0]
+			if wlen <= len(buf) {
+				key = buf[:wlen]
+			} else {
+				key = make([]byte, wlen)
+			}
+			for k := 0; k < wlen; k++ {
+				key[k] = asciiLower(text[start+k])
+			}
+			if id, ok := wordMap[string(key)]; !ok {
+				w := string(key)
+				wordMap[w], words, postings = len(words), append(words, w), append(postings, []int{itemIdx})
+			} else if p := postings[id]; len(p) == 0 || p[len(p)-1] != itemIdx {
+				postings[id] = append(p, itemIdx)
+			}
+		}
+	}
+	for i := range s.baseItems {
+		it := &s.baseItems[i]
+		addText(it.Title, i)
+		addText(it.Note, i)
+		addText(it.SourceURL, i)
+		for _, tag := range it.Tags {
+			addText(tag, i)
+		}
+		if it.OCR.Kind == model.OCRStatusReady && it.OCR.Text != "" {
+			addText(it.OCR.Text, i)
+		}
+	}
+	s.memSearchWordMap, s.memSearchWords, s.memSearchPostings, s.memSearchRev = wordMap, words, postings, s.searchRevision
+}
+func mergeSortedInts(a, b []int, intersect bool) []int {
+	out, i, j := make([]int, 0, pick(intersect, min(len(a), len(b)), len(a)+len(b))), 0, 0
+	for i < len(a) && j < len(b) {
+		if a[i] == b[j] {
+			out, i, j = append(out, a[i]), i+1, j+1
+		} else if a[i] < b[j] {
+			if !intersect {
+				out = append(out, a[i])
+			}
+			i++
+		} else {
+			if !intersect {
+				out = append(out, b[j])
+			}
+			j++
+		}
+	}
+	if !intersect {
+		out = append(append(out, a[i:]...), b[j:]...)
+	}
+	return out
+}
+func unionSortedInts(lists [][]int) []int {
+	cur := lists[0]
+	for _, next := range lists[1:] {
+		cur = mergeSortedInts(cur, next, false)
+	}
+	return cur
+}
 func (s *LibraryStore) memorySearchIndices(keywords []string) []int {
 	tokens := make([]string, 0, len(keywords))
 	for _, kw := range keywords {
-		for _, tok := range strings.Fields(strings.ToLower(strings.TrimSpace(kw))) {
-			tokens = append(tokens, tok)
-		}
+		tokens = append(tokens, strings.Fields(strings.ToLower(strings.TrimSpace(kw)))...)
 	}
-	out := make([]int, 0, min(len(s.baseItems), 256))
 	if len(tokens) == 0 {
-		for i := range s.baseItems {
-			out = append(out, i)
+		out := make([]int, len(s.baseItems))
+		for i := range out {
+			out[i] = i
 		}
 		return out
 	}
+	if len(s.baseItems) > 64 {
+		s.ensureMemSearchIndex()
+		var exactLists [][]int
+		var remTokens []string
+		for _, tok := range tokens {
+			if len(tok) < 2 || !isLowerAlnum(tok) {
+				remTokens = append(remTokens, tok)
+				continue
+			}
+			var matched [][]int
+			for wi, w := range s.memSearchWords {
+				if strings.Contains(w, tok) {
+					matched = append(matched, s.memSearchPostings[wi])
+				}
+			}
+			if len(matched) == 0 {
+				return []int{}
+			} else if len(matched) == 1 {
+				exactLists = append(exactLists, matched[0])
+			} else if len(matched) <= 8 {
+				exactLists = append(exactLists, unionSortedInts(matched))
+			} else {
+				remTokens = append(remTokens, tok)
+			}
+		}
+		if len(exactLists) > 0 {
+			sort.Slice(exactLists, func(i, j int) bool { return len(exactLists[i]) < len(exactLists[j]) })
+			cands := exactLists[0]
+			for _, l := range exactLists[1:] {
+				if cands = mergeSortedInts(cands, l, true); len(cands) == 0 {
+					return []int{}
+				}
+			}
+			if len(remTokens) == 0 {
+				return append([]int(nil), cands...)
+			}
+			out := make([]int, 0, min(len(cands), 256))
+			for _, idx := range cands {
+				if matchesTokensPtr(&s.baseItems[idx], remTokens) {
+					out = append(out, idx)
+				}
+			}
+			return out
+		}
+	}
+	out := make([]int, 0, min(len(s.baseItems), 256))
 	for i := range s.baseItems {
 		if matchesTokensPtr(&s.baseItems[i], tokens) {
 			out = append(out, i)
@@ -403,22 +544,72 @@ func (s *LibraryStore) CountForKind(k model.AssetKind) int {
 	s.ensureStatsCache()
 	return s.kindCountsCache[k]
 }
+
+type smallStrCounter struct {
+	keys     [128]string
+	vals     [128]int
+	used     int
+	overflow map[string]int
+}
+
+func (c *smallStrCounter) inc(s string) {
+	if c.overflow != nil {
+		c.overflow[s]++
+		return
+	}
+	var h uint32
+	if n := len(s); n > 0 {
+		h = (uint32(n)*31 ^ uint32(s[0])*17 ^ uint32(s[n-1])*13 ^ uint32(s[n>>1])*7) & 127
+	}
+	for {
+		if c.vals[h] > 0 && c.keys[h] == s {
+			c.vals[h]++
+			return
+		}
+		if c.vals[h] == 0 {
+			if c.used >= 88 {
+				c.overflow = make(map[string]int, 128)
+				for j := range c.keys {
+					if c.vals[j] > 0 {
+						c.overflow[c.keys[j]] = c.vals[j]
+					}
+				}
+				c.overflow[s]++
+				return
+			}
+			c.keys[h], c.vals[h], c.used = s, 1, c.used+1
+			return
+		}
+		h = (h + 1) & 127
+	}
+}
+func (c *smallStrCounter) each(fn func(string, int)) {
+	if c.overflow != nil {
+		for k, v := range c.overflow {
+			fn(k, v)
+		}
+		return
+	}
+	for j := range c.keys {
+		if c.vals[j] > 0 {
+			fn(c.keys[j], c.vals[j])
+		}
+	}
+}
+func (c *smallStrCounter) count() int {
+	return pick(c.overflow != nil, len(c.overflow), c.used)
+}
 func TagCounts(items []model.AssetItem) []model.TagCount {
-	counts := make(map[string]int, 32)
+	var c smallStrCounter
 	for i := range items {
 		for _, tag := range items[i].Tags {
-			counts[tag]++
+			c.inc(tag)
 		}
 	}
-	out := make([]model.TagCount, 0, len(counts))
-	for tag, cnt := range counts {
-		out = append(out, model.TagCount{Tag: tag, Count: cnt})
-	}
+	out := make([]model.TagCount, 0, c.count())
+	c.each(func(tag string, cnt int) { out = append(out, model.TagCount{Tag: tag, Count: cnt}) })
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
-		}
-		return compareFoldASCII(out[i].Tag, out[j].Tag) < 0
+		return pick(out[i].Count != out[j].Count, out[i].Count > out[j].Count, compareFoldASCII(out[i].Tag, out[j].Tag) < 0)
 	})
 	return out
 }

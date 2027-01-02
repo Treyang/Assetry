@@ -36,8 +36,13 @@ func (d *dbStore) attachMediaFacts(ctx context.Context, items []model.AssetItem,
 	if err != nil || !cols["uid"] {
 		return err
 	}
-	filter, args := scopeWhere("i.id", scope)
-	rows, err := d.db.Query(ctx, `SELECT i.uid,i.mtime,i.size,m.value FROM items i JOIN meta m ON m.key=?||i.uid`+filter, append([]any{factPrefix}, args...)...)
+	query, args := `SELECT i.uid,i.mtime,i.size,m.value FROM meta m JOIN items i ON i.uid=substr(m.key,16) WHERE m.key>=? AND m.key<?`, []any{factPrefix, "media_facts_v1;"}
+	if len(scope) > 0 {
+		ph, sargs := inPlaceholdersArgs(scope)
+		query += " AND i.id IN (" + ph + ")"
+		args = append(args, sargs...)
+	}
+	rows, err := d.db.Query(ctx, query, args...)
 	if err != nil || len(rows.Values) == 0 {
 		return err
 	}

@@ -6,6 +6,8 @@ import Synchronization
 
 // 仅写入可重建的本地检索属性，不读取定位或修改原始资源。
 struct MediaFacts: Encodable {
+    private static let sharedEncoder = JSONEncoder()
+    private static let zhLabels: [String: String] = ["tree":"树 树木", "forest":"森林 树", "plant":"植物", "flower":"花", "sky":"天空", "cat":"猫", "dog":"狗", "mountain":"山", "water":"水", "beach":"海滩", "ocean":"海洋", "building":"建筑", "city":"城市", "food":"食物", "person":"人物", "animal":"动物", "art":"艺术", "drawing":"绘画", "illustration":"插画", "screenshot":"截图 界面", "document":"文档", "car":"汽车", "bird":"鸟", "landscape":"风景"]
     var width = 0, height = 0
     var seconds = 0.0
     var labels = ""
@@ -44,7 +46,7 @@ struct MediaFacts: Encodable {
                 }
                 facts = try completed.get()
             }
-            return .ready(text: String(decoding: try JSONEncoder().encode(facts), as: UTF8.self))
+            return .ready(text: String(decoding: try sharedEncoder.encode(facts), as: UTF8.self))
         } catch { return .failure(code: OCRProtocol.codeDecodeFailed, message: "读取媒体属性失败：\(error.localizedDescription)") }
     }
 
@@ -59,8 +61,7 @@ struct MediaFacts: Encodable {
         do {
             try VNImageRequestHandler(url: url).perform([request])
             let words = (request.results ?? []).filter { $0.confidence >= 0.45 }.prefix(12).map { $0.identifier }
-            let chinese = ["tree":"树 树木", "forest":"森林 树", "plant":"植物", "flower":"花", "sky":"天空", "cat":"猫", "dog":"狗", "mountain":"山", "water":"水", "beach":"海滩", "ocean":"海洋", "building":"建筑", "city":"城市", "food":"食物", "person":"人物", "animal":"动物", "art":"艺术", "drawing":"绘画", "illustration":"插画", "screenshot":"截图 界面", "document":"文档", "car":"汽车", "bird":"鸟", "landscape":"风景"]
-            info.labels = words.map { $0 + " " + (chinese[$0.lowercased()] ?? "") }.joined(separator: " ")
+            info.labels = words.map { $0 + " " + (zhLabels[$0.lowercased()] ?? "") }.joined(separator: " ")
         } catch { info.warning = "画面分类失败：\(error.localizedDescription)" }
         return info
     }

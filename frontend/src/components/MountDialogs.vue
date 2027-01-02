@@ -64,9 +64,6 @@ function submitProps() {
 </template>
 <style scoped>
 .mount-dlg { width: min(440px, calc(100vw - 32px)); }
-.dlg-head { display: flex; justify-content: space-between; align-items: center; padding: 20px 24px 12px; }
-.dlg-head h1 { margin: 0; font-size: var(--ds-text-title); font-weight: var(--ds-weight-semibold); }
-.dlg-body { padding: 8px 24px 24px; display: flex; flex-direction: column; gap: 16px; }
 .dlg-body > label { display: flex; flex-direction: column; gap: 8px; color: var(--ds-foreground-secondary); font-size: var(--ds-text-small); }
 .dlg-body input:not([type='radio']) { background: var(--ds-background-primary); border: var(--ds-border-width) solid var(--ds-border-strong); border-radius: var(--ds-radius-md); padding: 8px 12px; width: 100%; color: var(--ds-foreground-primary); font-size: var(--ds-text-body); }
 .prop-path { display: flex; flex-direction: column; gap: 4px; }
@@ -86,5 +83,4 @@ function submitProps() {
 .choice-card span { font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); line-height: 1.4; }
 .choice-card.is-danger strong { color: var(--ds-danger-foreground); }
 .choice-card.is-danger:hover:not(:disabled) { background: var(--ds-danger-tint); border-color: var(--ds-danger-border); }
-.dlg-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
 </style>

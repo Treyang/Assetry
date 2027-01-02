@@ -255,9 +255,15 @@ func (s *EmbeddingIndexSnapshot) SearchSimilarFiltered(space, modelKey string, q
 	if len(m.dbIDs) >= embeddingParallelMinItems {
 		workers = max(1, min(runtime.NumCPU(), embeddingParallelMaxWorks))
 	}
+	var qInt []int32
+	var qScale float32
+	var qOK bool
+	if len(m.flatData) >= len(m.dbIDs)*m.dim && m.dim > 0 {
+		qInt, qScale, qOK = quantizeQueryInt16(queryVec)
+	}
 	var cands []scoredCandidate
 	if workers == 1 {
-		cands = m.searchRange(0, len(m.dbIDs), queryVec, topK, excludeID, allow)
+		cands = m.searchRange(0, len(m.dbIDs), queryVec, qInt, qScale, qOK, topK, excludeID, allow)
 	} else {
 		var wg sync.WaitGroup
 		partials, chunk := make([][]scoredCandidate, workers), (len(m.dbIDs)+workers-1)/workers
@@ -269,7 +275,7 @@ func (s *EmbeddingIndexSnapshot) SearchSimilarFiltered(space, modelKey string, q
 			wg.Add(1)
 			go func(slot, lo, hi int) {
 				defer wg.Done()
-				partials[slot] = m.searchRange(lo, hi, queryVec, topK, excludeID, allow)
+				partials[slot] = m.searchRange(lo, hi, queryVec, qInt, qScale, qOK, topK, excludeID, allow)
 			}(w, lo, hi)
 		}
 		wg.Wait()
@@ -376,23 +382,21 @@ func dot4Int32Int8(q []int32, r0, r1, r2, r3 []int8) (int32, int32, int32, int32
 	}
 	return s0, s1, s2, s3
 }
-func (m *embeddingMatrix) searchRange(lo, hi int, query []float32, topK int, excludeID int64, allow func(int64) bool) []scoredCandidate {
+func (m *embeddingMatrix) searchRange(lo, hi int, query []float32, qInt []int32, qScale float32, qOK bool, topK int, excludeID int64, allow func(int64) bool) []scoredCandidate {
 	capK := min(topK, hi-lo)
 	if capK <= 0 {
 		return nil
 	}
 	heap, dim, flat, ids, scales, i := make([]scoredCandidate, 0, capK), m.dim, m.flatData, m.dbIDs, m.scales, lo
 	useFlat := len(flat) >= hi*dim && dim > 0
-	if useFlat {
-		if qInt, qScale, ok := quantizeQueryInt16(query); ok {
-			for ; i+3 < hi; i += 4 {
-				base := i * dim
-				s0, s1, s2, s3 := dot4Int32Int8(qInt, flat[base:base+dim], flat[base+dim:base+2*dim], flat[base+2*dim:base+3*dim], flat[base+3*dim:base+4*dim])
-				scores := [4]int32{s0, s1, s2, s3}
-				for lane := range 4 {
-					if id := ids[i+lane]; id != excludeID && (allow == nil || allow(id)) {
-						heap = pushTopKCand(heap, capK, scoredCandidate{id: id, score: float32(scores[lane]) * qScale * scales[i+lane]})
-					}
+	if useFlat && qOK {
+		for ; i+3 < hi; i += 4 {
+			base := i * dim
+			s0, s1, s2, s3 := dot4Int32Int8(qInt, flat[base:base+dim], flat[base+dim:base+2*dim], flat[base+2*dim:base+3*dim], flat[base+3*dim:base+4*dim])
+			scores := [4]int32{s0, s1, s2, s3}
+			for lane := range 4 {
+				if id := ids[i+lane]; id != excludeID && (allow == nil || allow(id)) {
+					heap = pushTopKCand(heap, capK, scoredCandidate{id: id, score: float32(scores[lane]) * qScale * scales[i+lane]})
 				}
 			}
 		}
@@ -459,7 +463,7 @@ func (s *LibraryStore) SimilarItems(itemID, space string, limit int) []ScoredIte
 			collection := s.IsCollectionBoundItem(item)
 			s.ensureItemDBIDIndex()
 			return snap.SearchSimilarFiltered(sp, "", vec, limit, dbID, func(id int64) bool {
-				i, exists := s.itemIndexByDBID[id]
+				i, exists := s.lookupItemIdxByDBID(id)
 				return exists && !s.IsScreenshotItem(s.baseItems[i]) && s.IsCollectionBoundItem(s.baseItems[i]) == collection
 			})
 		}

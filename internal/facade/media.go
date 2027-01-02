@@ -226,10 +226,20 @@ func serveMediaBytes(w http.ResponseWriter, r *http.Request, route, target strin
 	h := w.Header()
 	applyMediaSecurityHeaders(h, route, e.isSVG, e.dangerous, e.contentTyHdr, e.contentType)
 	if len(r.Header) == 0 || (r.Header.Get("Range") == "" && r.Header.Get("If-Modified-Since") == "" && r.Header.Get("If-None-Match") == "") {
-		h["Last-Modified"] = pick(len(e.lastModHdr) > 0, e.lastModHdr, []string{e.modTime.UTC().Format(http.TimeFormat)})
-		h["Content-Length"] = pick(len(e.contentLen) > 0, e.contentLen, []string{strconv.Itoa(len(e.data))})
+		if len(e.lastModHdr) > 0 {
+			h["Last-Modified"] = e.lastModHdr
+		} else {
+			h["Last-Modified"] = []string{e.modTime.UTC().Format(http.TimeFormat)}
+		}
+		if len(e.contentLen) > 0 {
+			h["Content-Length"] = e.contentLen
+		} else {
+			h["Content-Length"] = []string{strconv.Itoa(len(e.data))}
+		}
 		w.WriteHeader(http.StatusOK)
-		when(r.Method != http.MethodHead, func() { _, _ = w.Write(e.data) })
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(e.data)
+		}
 		return
 	}
 	http.ServeContent(w, r, filepath.Base(target), e.modTime, bytes.NewReader(e.data))
@@ -355,19 +365,13 @@ func parseMediaPath(r *http.Request) (route, uid string, ok bool) {
 	} else {
 		return "", "", false
 	}
-	return route, uid, slices.Contains([]string{"item", "thumb", "web", "snapshot"}, route) && uid != "" && uid != "." && uid != ".." && !strings.ContainsAny(uid, "/\\")
+	return route, uid, (route == "item" || route == "thumb" || route == "web" || route == "snapshot") && uid != "" && uid != "." && uid != ".." && !strings.ContainsAny(uid, "/\\")
 }
-func (s *Service) resolveFileInRoots(target string, roots []string, version int64, versioned, rejectSymlink bool, maxBytes int64) (resolvedMedia, error) {
+func (s *Service) resolveFileInRoots(target, r1, r2 string, version int64, versioned, rejectSymlink bool, maxBytes int64) (resolvedMedia, error) {
 	if target == "" {
 		return resolvedMedia{}, errMediaNotFound
 	}
-	primary := ""
-	for _, r := range roots {
-		if r != "" {
-			primary = r
-			break
-		}
-	}
+	primary := cmp.Or(r1, r2)
 	if versioned && maxBytes == 0 && version > 0 && primary != "" {
 		if cached, hit := s.mediaCache.getByVersion(target, version, primary); hit {
 			return resolvedMedia{target: target, allowedRoot: primary, version: version, cached: cached}, nil
@@ -380,10 +384,11 @@ func (s *Service) resolveFileInRoots(target string, roots []string, version int6
 	if cached, hit := s.mediaCache.getVerified(target, info); hit {
 		return resolvedMedia{target: target, allowedRoot: primary, version: version, cached: cached}, nil
 	}
-	for _, root := range roots {
-		if root != "" && s.mediaCache.withinRootCached(root, target, info) {
-			return resolvedMedia{target: target, allowedRoot: root, version: version}, nil
-		}
+	if r1 != "" && s.mediaCache.withinRootCached(r1, target, info) {
+		return resolvedMedia{target: target, allowedRoot: r1, version: version}, nil
+	}
+	if r2 != "" && s.mediaCache.withinRootCached(r2, target, info) {
+		return resolvedMedia{target: target, allowedRoot: r2, version: version}, nil
 	}
 	return resolvedMedia{}, errMediaNotFound
 }
@@ -400,20 +405,20 @@ func (s *Service) resolveMediaLockFree(route, rawUID string, versioned bool) (re
 	if !exists {
 		return resolvedMedia{}, errMediaNotFound
 	}
-	entryRoots := []string{entry.MountRealRoot, pick(entry.Storage == "managed", snap.HubRealDir, "")}
+	r1, r2 := entry.MountRealRoot, pick(entry.Storage == "managed", snap.HubRealDir, "")
 	switch route {
 	case "item":
-		return s.resolveFileInRoots(entry.LocalFilePath, entryRoots, entry.Version, versioned, false, 0)
+		return s.resolveFileInRoots(entry.LocalFilePath, r1, r2, entry.Version, versioned, false, 0)
 	case "web":
-		if slices.Contains([]string{".html", ".htm", ".xhtml"}, strings.ToLower(filepath.Ext(entry.LocalFilePath))) {
-			return s.resolveFileInRoots(entry.LocalFilePath, entryRoots, entry.Version, versioned, false, 0)
+		if ext := strings.ToLower(filepath.Ext(entry.LocalFilePath)); ext == ".html" || ext == ".htm" || ext == ".xhtml" {
+			return s.resolveFileInRoots(entry.LocalFilePath, r1, r2, entry.Version, versioned, false, 0)
 		}
 	case "thumb":
-		if res, err := s.resolveFileInRoots(entry.ThumbPath, []string{snap.ThumbsReal}, entry.Version, versioned, false, 0); err == nil {
+		if res, err := s.resolveFileInRoots(entry.ThumbPath, snap.ThumbsReal, "", entry.Version, versioned, false, 0); err == nil {
 			return res, nil
 		}
 		if entry.Kind == model.AssetKindImage {
-			if res, err := s.resolveFileInRoots(entry.LocalFilePath, entryRoots, entry.Version, false, false, thumbFallbackMaxOrigBytes); err == nil {
+			if res, err := s.resolveFileInRoots(entry.LocalFilePath, r1, r2, entry.Version, false, false, thumbFallbackMaxOrigBytes); err == nil {
 				res.thumbFallback = true
 				return res, nil
 			}

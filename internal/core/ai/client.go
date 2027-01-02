@@ -165,6 +165,20 @@ func (c OpenAICompatClient) doJSON(ctx context.Context, cfg AIConfig, method, en
 	}
 	return nil
 }
+func resolveChatTemp(cfg AIConfig, creative, useModelParams bool, capMax float64) *float64 {
+	if useModelParams && cfg.Temperature != nil {
+		t := *cfg.Temperature
+		if capMax > 0 {
+			t = max(0.0, min(capMax, t))
+		}
+		return &t
+	}
+	if creative {
+		t := 0.3
+		return &t
+	}
+	return nil
+}
 func (c OpenAICompatClient) chat(ctx context.Context, cfg AIConfig, messages []aiChatMessage, maxTokens int, creative, useModelParams bool) (string, error) {
 	effectiveMax := maxTokens
 	if useModelParams && cfg.MaxOutputTokens > 0 {
@@ -180,14 +194,7 @@ func (c OpenAICompatClient) chat(ctx context.Context, cfg AIConfig, messages []a
 	if err != nil {
 		return "", err
 	}
-	payload := aiChatRequest{Model: cfg.Model, Messages: messages, MaxTokens: effectiveMax}
-	if useModelParams && cfg.Temperature != nil {
-		t := *cfg.Temperature
-		payload.Temperature = &t
-	} else if creative {
-		t := 0.3
-		payload.Temperature = &t
-	}
+	payload := aiChatRequest{Model: cfg.Model, Messages: messages, MaxTokens: effectiveMax, Temperature: resolveChatTemp(cfg, creative, useModelParams, 0)}
 	if useModelParams {
 		switch e := strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort)); e {
 		case AIReasoningLow, AIReasoningMedium, AIReasoningHigh, AIReasoningXHigh:
@@ -250,14 +257,7 @@ func (c OpenAICompatClient) chatAnthropic(ctx context.Context, cfg AIConfig, mes
 	if len(convo) == 0 {
 		convo = []aiChatMessage{{Role: "user", Content: aiTestConnectionPrompt}}
 	}
-	payload := aiAnthropicRequest{Model: cfg.Model, MaxTokens: effectiveMax, System: strings.Join(sysParts, "\n\n"), Messages: convo}
-	if useModelParams && cfg.Temperature != nil {
-		t := max(0.0, min(1.0, *cfg.Temperature))
-		payload.Temperature = &t
-	} else if creative {
-		t := 0.3
-		payload.Temperature = &t
-	}
+	payload := aiAnthropicRequest{Model: cfg.Model, MaxTokens: effectiveMax, System: strings.Join(sysParts, "\n\n"), Messages: convo, Temperature: resolveChatTemp(cfg, creative, useModelParams, 1.0)}
 	var lastErr error
 	for i, endpoint := range endpoints {
 		var parsed struct {

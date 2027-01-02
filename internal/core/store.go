@@ -74,7 +74,13 @@ type (
 		tagCatalogRev                                           int64
 		tagCatalogValid                                         bool
 		tagCountsCache                                          []model.TagCount
-		tagCountsRev, statsRev                                  int64
+		extCountsCache                                          []ExtCount
+		tagCountsRev, extCountsRev, statsRev, memSearchRev      int64
+		memSearchWords                                          []string
+		memSearchPostings                                       [][]int
+		memSearchWordMap                                        map[string]int
+		itemsColsCache                                          map[string]bool
+		itemsColsDB                                             *sqlite.DB
 		untaggedCountCache                                      int
 		kindCountsCache                                         map[model.AssetKind]int
 		searchRevision, excerptCacheRev                         int64
@@ -82,6 +88,7 @@ type (
 		movieByStem                                             map[motionKey]int
 		itemIndexByID, itemIndexByUID                           map[string]int
 		itemIndexByDBID                                         map[int64]int
+		itemIdxByDBIDSlice                                      []int32
 		dbIDIndexRev, invIndexRev, indexBuiltRev, groupIndexRev int64
 		indexBuiltLen                                           int
 		tagIndex, extIndex                                      map[string][]int
@@ -193,7 +200,7 @@ func resetMap[K comparable, V any](m map[K]V, hint int) map[K]V {
 	return m
 }
 func NewLibraryStore() *LibraryStore {
-	return &LibraryStore{notifier: model.NoopNotifier{}, nowFn: time.Now, ShowOnboardingWindow: true, trash: libfs.SystemTrashService{}, ocrTimeout: 30 * time.Second, itemRevisions: map[string]int64{}, thumbInflight: map[string]int64{}, visualInflight: map[string]bool{}, ingestGen: 1, ingestRuntime: ingest.NewIngestRuntime(), aiGeneration: 1, groupIndexRev: -1, tagCountsRev: -1, statsRev: -1, dbIDIndexRev: -1, invIndexRev: -1, embedGeneration: 1, embedInflight: map[string]bool{}, embedFailed: map[string]bool{}, embedRows: map[embeddingRowKey]embeddingRow{}}
+	return &LibraryStore{notifier: model.NoopNotifier{}, nowFn: time.Now, ShowOnboardingWindow: true, trash: libfs.SystemTrashService{}, ocrTimeout: 30 * time.Second, itemRevisions: map[string]int64{}, thumbInflight: map[string]int64{}, visualInflight: map[string]bool{}, ingestGen: 1, ingestRuntime: ingest.NewIngestRuntime(), aiGeneration: 1, groupIndexRev: -1, tagCountsRev: -1, extCountsRev: -1, statsRev: -1, memSearchRev: -1, dbIDIndexRev: -1, invIndexRev: -1, embedGeneration: 1, embedInflight: map[string]bool{}, embedFailed: map[string]bool{}, embedRows: map[embeddingRowKey]embeddingRow{}}
 }
 func (s *LibraryStore) bumpItemRevision(id string) int64 {
 	rev := s.revisionCounter.Add(1)
@@ -206,7 +213,7 @@ func (s *LibraryStore) bumpItemRevision(id string) int64 {
 func (s *LibraryStore) itemRevision(id string) int64 { return s.itemRevisions[id] }
 func (s *LibraryStore) invalidateSearchCache() {
 	s.searchRevision++
-	s.searchCache, s.searchIdxCache, s.filterViewCache, s.excerptCache, s.indexBuiltRev, s.dbIDIndexRev, s.groupIndexRev, s.tagCountsRev, s.statsRev, s.invIndexRev = nil, nil, nil, nil, -1, -1, -1, -1, -1, -1
+	s.searchCache, s.searchIdxCache, s.filterViewCache, s.excerptCache, s.indexBuiltRev, s.dbIDIndexRev, s.groupIndexRev, s.tagCountsRev, s.extCountsRev, s.statsRev, s.memSearchRev, s.invIndexRev = nil, nil, nil, nil, -1, -1, -1, -1, -1, -1, -1, -1
 	s.invalidateTagCatalogCache()
 	s.aiScanCursor, s.aiEmptyScanValid = 0, false
 	s.publishMediaSnapshot()
@@ -220,10 +227,15 @@ func (s *LibraryStore) invalidateAIMetaInMemory(idxs []int, searchChanged bool) 
 		s.syncGroupedCacheItem(idx)
 	}
 	s.searchRevision++
-	for _, p := range []*int64{&s.indexBuiltRev, &s.dbIDIndexRev, &s.invIndexRev, &s.groupIndexRev, &s.excerptCacheRev, &s.tagCountsRev, &s.statsRev} {
+	for _, p := range []*int64{&s.indexBuiltRev, &s.dbIDIndexRev, &s.invIndexRev, &s.groupIndexRev, &s.excerptCacheRev, &s.tagCountsRev, &s.extCountsRev, &s.statsRev} {
 		if *p == prev {
 			*p = s.searchRevision
 		}
+	}
+	if searchChanged {
+		s.memSearchRev = -1
+	} else if s.memSearchRev == prev {
+		s.memSearchRev = s.searchRevision
 	}
 	if searchChanged || len(s.searchCache) > 0 || len(s.searchIdxCache) > 0 {
 		s.searchCache, s.searchIdxCache = nil, nil
@@ -511,20 +523,49 @@ func (s *LibraryStore) ItemMediaVersion(item model.AssetItem) int64 {
 	return 1
 }
 func (s *LibraryStore) ensureItemDBIDIndex() {
-	if s == nil {
+	if s == nil || (s.dbIDIndexRev == s.searchRevision && (s.itemIdxByDBIDSlice != nil || s.itemIndexByDBID != nil)) {
 		return
 	}
-	n := len(s.baseItems)
-	if s.dbIDIndexRev == s.searchRevision && s.itemIndexByDBID != nil && len(s.itemIndexByDBID) >= n {
-		return
+	n, maxSlice := len(s.baseItems), int64(max(len(s.baseItems)*4, 4096))
+	sl := s.itemIdxByDBIDSlice
+	if cap(sl) < n+1 {
+		sl = make([]int32, n+1)
+	} else {
+		sl = sl[:cap(sl)]
+		clear(sl)
 	}
-	byDBID := resetMap(s.itemIndexByDBID, n)
+	byDBID := s.itemIndexByDBID
+	if len(byDBID) > 0 {
+		clear(byDBID)
+	}
 	for i := range s.baseItems {
 		if dbID := parseDBID(s.baseItems[i].ID); dbID > 0 {
-			byDBID[dbID] = i
+			if dbID <= maxSlice {
+				if int(dbID) >= len(sl) {
+					grown := make([]int32, max(int(dbID)+1, len(sl)*2))
+					copy(grown, sl)
+					sl = grown
+				}
+				sl[dbID] = int32(i + 1)
+			} else {
+				if byDBID == nil {
+					byDBID = make(map[int64]int, 32)
+				}
+				byDBID[dbID] = i
+			}
 		}
 	}
-	s.itemIndexByDBID, s.dbIDIndexRev = byDBID, s.searchRevision
+	s.itemIdxByDBIDSlice, s.itemIndexByDBID, s.dbIDIndexRev = sl, byDBID, s.searchRevision
+}
+func (s *LibraryStore) lookupItemIdxByDBID(dbID int64) (int, bool) {
+	if dbID > 0 && dbID < int64(len(s.itemIdxByDBIDSlice)) {
+		if v := s.itemIdxByDBIDSlice[dbID]; v > 0 {
+			return int(v - 1), true
+		}
+		return 0, false
+	}
+	idx, ok := s.itemIndexByDBID[dbID]
+	return idx, ok
 }
 func (s *LibraryStore) ensureItemIndexes() {
 	if s == nil {
@@ -579,7 +620,7 @@ func (s *LibraryStore) findItemIndex(id string) int {
 	}
 	if dbID := parseDBID(id); dbID > 0 {
 		s.ensureItemDBIDIndex()
-		if idx, ok := s.itemIndexByDBID[dbID]; ok && idx >= 0 && idx < len(s.baseItems) && s.baseItems[idx].ID == id {
+		if idx, ok := s.lookupItemIdxByDBID(dbID); ok && idx >= 0 && idx < len(s.baseItems) && s.baseItems[idx].ID == id {
 			return idx
 		}
 	}

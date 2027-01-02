@@ -164,7 +164,10 @@ func (r *markdownRefResolver) convertInlineRange(inlines []parser.Inline, start,
 		in, childEnd := inlines[i], inlines[i].Next
 		when(childEnd <= i || childEnd > end, func() { childEnd = i + 1 })
 		children := func() []MarkdownNodeDTO {
-			return pick(i+1 >= childEnd, []MarkdownNodeDTO{}, r.convertInlineRange(inlines, i+1, childEnd, depth+1))
+			if i+1 >= childEnd {
+				return []MarkdownNodeDTO{}
+			}
+			return r.convertInlineRange(inlines, i+1, childEnd, depth+1)
 		}
 		switch in.Kind {
 		case parser.Text, parser.HTML, parser.Code:
