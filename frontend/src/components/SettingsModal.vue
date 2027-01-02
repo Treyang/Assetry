@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { assetryClient, EMPTY_PREFERENCES, normalizeNotchLine, notchLineEntryEnabled, notchLineEntryStyle } from '../api/client'
-import type { AIProvider, AIProviderPresetDTO, AISettings, BridgeStatusDTO, CaptureStatusDTO, DesktopIntegrationStatusDTO, EmbeddingStatusDTO, MountDTO, NotchEntryDescriptorDTO, PluginInfoDTO, PreferencesDTO, TileSize } from '../types/ipc'
+import type { AIProvider, AISettings, BridgeStatusDTO, CaptureStatusDTO, DesktopIntegrationStatusDTO, EmbeddingStatusDTO, MountDTO, NotchEntryDescriptorDTO, PluginInfoDTO, PreferencesDTO, TileSize } from '../types/ipc'
 import { writableAssetMounts } from '../utils/format'
 import { ACCENT_TONES, ACCENT_TONE_LABELS, AVATAR_TONES, resolveTheme } from '../utils/theme'
 import { DEFAULT_HOTKEYS_PREFS, HOTKEY_ACTION_META, type HotkeyActionKey, acceleratorFromKeyEvent, findDuplicateHotkey, formatAcceleratorMac, normalizeHotkeysPrefs } from '../utils/hotkeys'
@@ -20,14 +20,15 @@ const preferences = ref<PreferencesDTO>({ ...EMPTY_PREFERENCES }), bridge = ref<
 const ai = ref<AISettings>({ version: 2, providers: [], features: {} }), aiWarning = ref(''), aiProgress = ref({ running: false, done: 0, total: 0, failed: 0, lastError: '' })
 const primaryProviderId = ref('p_default'), primaryProviderName = ref('默认接口'), primaryBaseUrl = ref(''), primaryApiKey = ref(''), primaryDefaultModel = ref(''), primaryTimeoutSec = ref(20)
 const fetchedModelIds = ref<string[]>([]), fetchedModelsAt = ref(0), titleSummaryEnabled = ref(false), embeddingModel = ref(''), embeddingProviderId = ref('')
-const aiPresets = ref<AIProviderPresetDTO[]>([]), embeddingStatus = ref<EmbeddingStatusDTO | null>(null), embeddingBusy = ref(false)
+const showApiKey = ref(false), modelDrawerOpen = ref(false), modelSearchQuery = ref('')
+const embeddingStatus = ref<EmbeddingStatusDTO | null>(null), embeddingBusy = ref(false)
 const plugins = ref<PluginInfoDTO[]>([]), pluginsBusy = ref(false), approvalPlugin = ref<PluginInfoDTO | null>(null), uninstallTargetId = ref(''), uninstallRemoveData = ref(false)
 const captureStatus = ref<CaptureStatusDTO>({ enabled: true, active: false, targetDir: '', conflictKind: '', hasBackupLock: false }), captureBusy = ref(false)
 const desktopStatus = ref<DesktopIntegrationStatusDTO>({ packaged: false, openAtLogin: false, loginError: '', hotkeys: [] }), loginBusy = ref(false), recordingHotkey = ref<HotkeyActionKey | null>(null), hotkeyError = ref('')
 const { dialogRef: approvalDialogRef, outsideDown: approvalOutsideDown, outsideUp: approvalOutsideUp } = useNativeDialog(() => approvalPlugin.value !== null)
 const status = reactive<Record<string, string>>({}), themeModeRef = ref<HTMLElement | null>(null), themeModePillStyle = ref<Record<string, string> | null>(null), accentHexError = ref('')
 let prefTimer = 0, prefsDirty = false, loadSeq = 0
-function selectSection(next: Section) { if (section.value !== next) flushPrefs(); initialOpenReveal.value = false; sectionDirection.value = sections.findIndex((i) => i.id === next) >= sections.findIndex((i) => i.id === section.value) ? 'forward' : 'back'; section.value = next }
+function selectSection(next: Section) { if (section.value !== next) { flushPrefs(); showApiKey.value = false; modelDrawerOpen.value = false } initialOpenReveal.value = false; sectionDirection.value = sections.findIndex((i) => i.id === next) >= sections.findIndex((i) => i.id === section.value) ? 'forward' : 'back'; section.value = next }
 function onThemeSegmentKeydown(e: KeyboardEvent) {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
   const btns = [...((e.currentTarget as HTMLElement | null)?.querySelectorAll<HTMLButtonElement>('button') ?? [])], i = btns.indexOf(document.activeElement as HTMLButtonElement)
@@ -144,14 +145,14 @@ function buildPrimaryProvider(): AIProvider {
     enabled_models: enabledModels,
   }
 }
-function applyProviderPreset(preset: AIProviderPresetDTO) {
-  const changed = primaryBaseUrl.value.trim() !== preset.baseUrl
-  primaryProviderName.value = preset.name
-  primaryBaseUrl.value = preset.baseUrl
-  primaryTimeoutSec.value = 30
-  if (!preset.requiresApiKey) primaryApiKey.value = ''
-  if (changed) { fetchedModelIds.value = []; fetchedModelsAt.value = 0 }
-  status.provider = preset.requiresApiKey ? `已按「${preset.name}」填充，请补充 API Key 与默认模型。` : `已按「${preset.name}」填充，本机免 Key，可直接点击拉取模型。`
+const filteredFetchedModels = computed(() => {
+  const q = modelSearchQuery.value.trim().toLowerCase()
+  return q ? fetchedModelIds.value.filter((id) => id.toLowerCase().includes(q)) : fetchedModelIds.value
+})
+function selectDefaultModel(id: string) {
+  primaryDefaultModel.value = id
+  modelDrawerOpen.value = false
+  status.provider = `已选中默认模型：${id}，点击底部「保存模型设置」生效。`
 }
 const refreshEmbeddingStatus = async () => { try { embeddingStatus.value = await assetryClient.getEmbeddingStatus() } catch {} }
 async function rebuildEmbeddings() {
@@ -159,16 +160,33 @@ async function rebuildEmbeddings() {
   try { await assetryClient.rebuildEmbeddings(); status.embedding = '已清空旧向量并启动后台重建'; emit('toast', status.embedding); await refreshEmbeddingStatus() }
   catch (e) { status.embedding = e instanceof Error ? e.message : '重建语义索引失败'; emit('toast', status.embedding) } finally { embeddingBusy.value = false }
 }
-const testProvider = () => withBusy(async () => { status.provider = await assetryClient.testAIProvider(buildPrimaryProvider(), primaryDefaultModel.value.trim()) }, '测试失败', 'provider')
-const fetchModels = () => withBusy(async () => {
-  const ids = await assetryClient.fetchAIModels(buildPrimaryProvider())
-  fetchedModelIds.value = ids; fetchedModelsAt.value = Date.now()
-  if (!primaryDefaultModel.value.trim() && ids.length) primaryDefaultModel.value = ids[0]
-  status.provider = ids.length ? `已获取 ${ids.length} 个模型，可在默认模型栏选择或直接输入。` : '接口未返回模型列表，可手动填写默认模型 ID。'
-}, '拉取模型失败', 'provider')
+const testAndFetchModels = () => withBusy(async () => {
+  const provider = buildPrimaryProvider()
+  const currentModel = primaryDefaultModel.value.trim()
+  try {
+    const ids = await assetryClient.fetchAIModels(provider)
+    fetchedModelIds.value = ids
+    fetchedModelsAt.value = Date.now()
+    modelSearchQuery.value = ''
+    modelDrawerOpen.value = true
+    if (currentModel && ids.includes(currentModel)) {
+      status.provider = `连接成功：已获取 ${ids.length} 个可用模型，当前默认「${currentModel}」可用，可在下方抽屉切换。`
+    } else {
+      status.provider = `连接成功：已获取 ${ids.length} 个可用模型，请在下方默认模型抽屉中点选。`
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '连接测试失败'
+    if (currentModel && /404|405|未返回可用模型列表/.test(msg)) {
+      status.provider = await assetryClient.testAIProvider(provider, currentModel)
+      return
+    }
+    throw e
+  }
+}, '测试连通失败', 'provider')
 function clearModelConfig() {
   primaryBaseUrl.value = ''; primaryApiKey.value = ''; primaryDefaultModel.value = ''; primaryTimeoutSec.value = 20
   fetchedModelIds.value = []; fetchedModelsAt.value = 0; titleSummaryEnabled.value = false; embeddingModel.value = ''; embeddingProviderId.value = ''
+  showApiKey.value = false; modelDrawerOpen.value = false; modelSearchQuery.value = ''
   status.provider = '已清空表单，点击「保存模型设置」后生效。'
 }
 const saveAI = () => withBusy(async () => {
@@ -239,7 +257,7 @@ async function load() {
     ai.value = { ...settings.settings, providers: settings.settings.providers ?? [], features: settings.settings.features ?? {} }
     syncModelForm(ai.value)
     aiWarning.value = settings.loadWarning ?? ''; aiProgress.value = settings.progress
-    plugins.value = await assetryClient.listPlugins().catch(() => []); aiPresets.value = await assetryClient.getAIProviderPresets().catch(() => [])
+    plugins.value = await assetryClient.listPlugins().catch(() => [])
     void refreshEmbeddingStatus(); void loadCaptureStatus(); void loadDesktopStatus()
   } catch (e) { emit('toast', e instanceof Error ? e.message : '读取设置失败') }
 }
@@ -247,9 +265,9 @@ watch(() => props.open, async (open) => {
   if (open) {
     window.clearTimeout(prefTimer); prefsDirty = false; initialOpenReveal.value = true; accentHexError.value = ''
     const sec = props.initialSection; section.value = sec === 'appearance' || sec === 'notch' || sec === 'models' || sec === 'plugins' ? sec : 'general'
-    recordingHotkey.value = null; hotkeyError.value = ''; approvalPlugin.value = null; uninstallTargetId.value = ''; uninstallRemoveData.value = false; status.provider = ''; status.ai = ''
+    recordingHotkey.value = null; hotkeyError.value = ''; approvalPlugin.value = null; uninstallTargetId.value = ''; uninstallRemoveData.value = false; status.provider = ''; status.ai = ''; showApiKey.value = false; modelDrawerOpen.value = false; modelSearchQuery.value = ''
     await nextTick(); await load()
-  } else flushPrefs()
+  } else { showApiKey.value = false; modelDrawerOpen.value = false; flushPrefs() }
 }, { immediate: true })
 onBeforeUnmount(() => flushPrefs())
 </script>
@@ -282,7 +300,44 @@ onBeforeUnmount(() => flushPrefs())
           </template>
           <template v-else>
             <p v-if="aiWarning" class="warning-card" role="alert">{{ aiWarning }}</p>
-            <section class="settings-section"><div class="card-title"><h3>模型连接</h3></div><div v-if="aiPresets.length" class="preset-bar"><button v-for="preset in aiPresets" :key="preset.id" type="button" class="btn btn-subtle preset-btn" :title="preset.description" @click="applyProviderPreset(preset)">{{ preset.name }}</button></div><div class="provider-editor"><div class="form-grid"><label class="span-2">Base URL<input v-model="primaryBaseUrl" type="url" placeholder="https://api.openai.com/v1" /></label><label class="span-2">API Key<input v-model="primaryApiKey" type="password" autocomplete="current-password" placeholder="本机 Ollama / LM Studio 可留空" /></label><label>默认模型<input v-model="primaryDefaultModel" type="text" list="ai-fetched-models" placeholder="如 gpt-4o-mini / qwen2.5" /><datalist id="ai-fetched-models"><option v-for="id in fetchedModelIds" :key="id" :value="id" /></datalist></label><label>超时（秒）<input v-model.number="primaryTimeoutSec" type="number" min="1" max="120" /></label></div><div class="button-row"><button type="button" class="btn btn-subtle" :disabled="busy || !primaryBaseUrl.trim()" @click="testProvider">测试连通</button><button type="button" class="btn btn-subtle" :disabled="busy || !primaryBaseUrl.trim()" @click="fetchModels">拉取模型</button><button v-if="hasModelConfig" type="button" class="btn btn-danger-quiet" :disabled="busy" @click="clearModelConfig">清空配置</button></div><p v-if="status.provider" class="form-status">{{ status.provider }}</p></div></section>
+            <section class="settings-section">
+              <div class="card-title"><h3>模型连接</h3></div>
+              <div class="provider-editor">
+                <div class="form-grid">
+                  <label class="span-2">Base URL<input v-model="primaryBaseUrl" type="url" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="https://api.openai.com/v1、https://api.anthropic.com 或 http://127.0.0.1:11434" /></label>
+                  <div class="secret-field span-2">
+                    <label for="primary-api-key">API Key</label>
+                    <div class="secret-input-wrap">
+                      <input id="primary-api-key" v-model="primaryApiKey" :type="showApiKey ? 'text' : 'password'" autocomplete="current-password" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="填入对应接口 API Key（本机 Ollama 可留空）" />
+                      <button type="button" class="icon-btn secret-toggle" :aria-pressed="showApiKey" :aria-label="showApiKey ? '隐藏 API Key' : '显示 API Key'" :data-tooltip="showApiKey ? '隐藏 API Key' : '显示 API Key'" @click="showApiKey = !showApiKey"><IconSvg :name="showApiKey ? 'eye-off' : 'eye'" :size="15" /></button>
+                    </div>
+                  </div>
+                  <div class="model-picker-field">
+                    <label for="primary-default-model">默认模型</label>
+                    <div class="model-drawer-control">
+                      <input id="primary-default-model" v-model="primaryDefaultModel" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="测试连通后点选，或手动输入" @focus="fetchedModelIds.length && (modelDrawerOpen = true)" />
+                      <button type="button" class="icon-btn model-drawer-trigger" :class="{ 'is-open': modelDrawerOpen }" :aria-expanded="modelDrawerOpen" aria-controls="ai-model-drawer-panel" :aria-label="modelDrawerOpen ? '收起可用模型列表' : '展开可用模型列表'" :data-tooltip="modelDrawerOpen ? '收起模型列表' : '展开模型列表'" @click="modelDrawerOpen = !modelDrawerOpen"><IconSvg name="chevron-down" :size="15" /></button>
+                    </div>
+                  </div>
+                  <label>超时（秒）<input v-model.number="primaryTimeoutSec" type="number" min="1" max="120" /></label>
+                </div>
+                <div v-if="modelDrawerOpen" id="ai-model-drawer-panel" class="model-drawer" role="region" aria-label="可用模型抽屉">
+                  <div class="model-drawer-head">
+                    <span>可用模型（{{ fetchedModelIds.length }}）</span>
+                    <input v-if="fetchedModelIds.length >= 8" v-model="modelSearchQuery" type="search" class="model-drawer-search" aria-label="筛选可用模型" placeholder="筛选模型…" />
+                  </div>
+                  <div v-if="filteredFetchedModels.length" class="model-drawer-list scroller" role="listbox" aria-label="选择默认模型">
+                    <button v-for="id in filteredFetchedModels" :key="id" type="button" role="option" class="model-option" :class="{ 'is-selected': primaryDefaultModel === id }" :aria-selected="primaryDefaultModel === id" @click="selectDefaultModel(id)">
+                      <span class="model-option-id">{{ id }}</span>
+                      <IconSvg v-if="primaryDefaultModel === id" name="check" :size="14" />
+                    </button>
+                  </div>
+                  <p v-else class="model-drawer-empty">{{ fetchedModelIds.length ? '未找到匹配的模型名' : '填写 Base URL 与 API Key 后点击「测试连通」，自动识别接口并列出可用模型。' }}</p>
+                </div>
+                <div class="button-row"><button type="button" class="btn btn-subtle" :disabled="busy || !primaryBaseUrl.trim()" @click="testAndFetchModels">测试连通</button><button v-if="hasModelConfig" type="button" class="btn btn-danger-quiet" :disabled="busy" @click="clearModelConfig">清空配置</button></div>
+                <p v-if="status.provider" class="form-status">{{ status.provider }}</p>
+              </div>
+            </section>
             <section class="settings-section"><h3>收藏夹自动整理</h3><label class="switch-setting"><span class="switch-copy"><strong>收藏夹自动标题与概要</strong><small>仅作用于浏览器剪藏与 X 书签，不触碰资产库</small></span><input v-model="titleSummaryEnabled" type="checkbox" role="switch" /></label><div class="backfill-row"><span>补生成进度：{{ aiProgress.done }} / {{ aiProgress.total }}<template v-if="aiProgress.failed"> · 失败 {{ aiProgress.failed }}</template></span><button type="button" class="btn btn-subtle" :disabled="libraryReadOnly || busy || aiProgress.running" @click="backfill">补生成收藏夹摘要</button></div></section>
             <section class="settings-section"><div class="card-title"><h3>语义搜索</h3><span class="state-chip">{{ embeddingStatus?.running ? '索引中' : '就绪' }}</span></div><dl class="status-grid"><div><dt>文本嵌入</dt><dd>{{ embeddingStatus?.textModel || 'swift:nl-contextual' }}</dd></div><div><dt>图片特征</dt><dd>{{ embeddingStatus?.imageModel || 'swift:vn-featureprint' }}</dd></div><div><dt>已索引条目</dt><dd>{{ embeddingStatus ? `${embeddingStatus.indexed} / ${embeddingStatus.total}` : '—' }}</dd></div></dl><label>外部文本嵌入模型（留空使用 Apple 端侧）<input v-model="embeddingModel" type="text" placeholder="留空默认使用 Apple 端侧嵌入" /></label><p v-if="embeddingStatus?.lastError" class="error-text">{{ embeddingStatus.lastError }}</p><p v-if="status.embedding" class="form-status">{{ status.embedding }}</p><div class="button-row"><button type="button" class="btn btn-subtle" :disabled="embeddingBusy" @click="refreshEmbeddingStatus"><IconSvg name="refresh" />刷新状态</button><button type="button" class="btn btn-subtle" :disabled="libraryReadOnly || embeddingBusy" @click="rebuildEmbeddings">重建语义索引</button></div></section>
             <div class="save-ai-bar"><span v-if="status.ai">{{ status.ai }}</span><button type="button" class="btn btn-primary" :disabled="busy" @click="saveAI"><IconSvg name="save" />保存模型设置</button></div>
@@ -356,8 +411,24 @@ onBeforeUnmount(() => flushPrefs())
 .hotkey-recorder:hover { border-color: var(--ds-accent); }.hotkey-recorder.is-recording { border-color: var(--ds-accent); background: var(--ds-accent-tint); color: var(--ds-accent-foreground); font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
 .switch-setting input:not([role='switch']), .setting-row > input[type='checkbox']:not([role='switch']) { flex-shrink: 0; width: 16px; height: 16px; accent-color: var(--ds-accent); }
 .provider-editor { display: flex; flex-direction: column; gap: var(--ds-space-lg); }
+.secret-input-wrap, .model-drawer-control { position: relative; display: flex; align-items: center; min-width: 0; }
+.secret-input-wrap input, .model-drawer-control input { padding-right: 34px !important; }
+.secret-toggle, .model-drawer-trigger { position: absolute; right: 4px; width: 26px; height: 26px; min-width: 26px; min-height: 26px; border-radius: var(--ds-radius-md); color: var(--ds-foreground-secondary); }
+.secret-toggle:hover, .model-drawer-trigger:hover { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }
+.model-drawer-trigger :deep(.icon-glyph) { transition: transform var(--ds-duration-fast) var(--ds-easing-standard); }
+.model-drawer-trigger.is-open :deep(.icon-glyph) { transform: rotate(180deg); }
+.secret-field, .model-picker-field { display: flex; flex-direction: column; gap: var(--ds-space-xs); min-width: 0; }
+.secret-field > label, .model-picker-field > label { color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); }
+.model-drawer { display: flex; flex-direction: column; gap: var(--ds-space-sm); padding: var(--ds-space-md); border-radius: var(--ds-radius-lg); border: var(--ds-border-width) solid var(--ds-border-subtle); background: var(--ds-surface-primary); }
+.model-drawer-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-sm); font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); }
+.model-drawer-search { width: 168px; max-width: 60%; height: 26px; padding: 0 var(--ds-space-sm); border: var(--ds-border-width) solid var(--ds-border-subtle); border-radius: var(--ds-radius-md); background: var(--ds-background-primary); color: var(--ds-foreground-primary); font-size: var(--ds-text-mini); line-height: 24px; }
+.model-drawer-list { display: flex; flex-direction: column; gap: 2px; max-height: 200px; overflow-y: auto; }
+.model-option { width: 100%; min-height: 30px; padding: 0 var(--ds-space-md); border-radius: var(--ds-radius-md); justify-content: space-between; gap: var(--ds-space-sm); font-family: var(--ds-code-font-family); font-size: var(--ds-text-mini); color: var(--ds-foreground-primary); text-align: left; transition: background-color var(--ds-duration-fast), color var(--ds-duration-fast); }
+.model-option:hover { background: var(--ds-surface-secondary); }
+.model-option.is-selected { background: var(--ds-accent-tint); color: var(--ds-accent-foreground); font-weight: var(--ds-weight-medium); }
+.model-option-id { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-drawer-empty { margin: 0; padding: var(--ds-space-xs) 0; font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); line-height: 1.5; }
 .backfill-row { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-lg); font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); }
-.preset-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-sm); }.preset-btn { min-height: 32px; padding: 0 var(--ds-space-md); font-size: var(--ds-text-mini); }
 .save-ai-bar { display: flex; align-items: center; justify-content: flex-end; gap: var(--ds-space-lg); }.save-ai-bar span { font-size: var(--ds-text-mini); color: var(--ds-foreground-tertiary); }
 .form-status { margin: 0; font-size: var(--ds-text-mini); color: var(--ds-foreground-secondary); }.error-text, .warning-card { color: var(--ds-danger-foreground); font-size: var(--ds-text-mini); margin: 0; }.warning-card { padding: var(--ds-space-lg); border-radius: var(--ds-radius-lg); background: var(--ds-danger-tint); }
 .plugin-card { border-radius: var(--ds-radius-3xl); padding: 16px; display: flex; flex-direction: column; gap: 12px; background: var(--ds-surface-primary); }
@@ -376,9 +447,10 @@ onBeforeUnmount(() => flushPrefs())
 .line-entry-switch { flex-direction: row !important; align-items: center; gap: var(--ds-space-sm) !important; }.line-entry-switch strong { color: var(--ds-foreground-primary); font-size: var(--ds-text-body); }
 .line-entry-order { display: flex; gap: var(--ds-space-sm); }.accent-swatches { display: flex; gap: var(--ds-space-xs); padding-bottom: var(--ds-space-xs); }
 .accent-swatches button { width: 20px; height: 20px; border-radius: var(--ds-radius-full); border: var(--ds-border-width) solid var(--ds-border-subtle); cursor: pointer; padding: 0; }
-@media (prefers-reduced-motion: reduce) { .section-enter-forward, .section-enter-back { animation: none; }.accent-dot, .accent-dot:hover, .accent-dot:active { transform: none; transition: none; } }
+@media (prefers-reduced-motion: reduce) { .section-enter-forward, .section-enter-back { animation: none; }.accent-dot, .accent-dot:hover, .accent-dot:active { transform: none; transition: none; }.model-drawer-trigger :deep(.icon-glyph) { transition: none; } }
 html[data-motion-paused='true'] .section-enter-forward, html[data-motion-paused='true'] .section-enter-back { animation: none; }
 html[data-motion-paused='true'] .accent-dot, html[data-motion-paused='true'] .accent-dot:hover, html[data-motion-paused='true'] .accent-dot:active { transform: none; transition: none; }
+html[data-motion-paused='true'] .model-drawer-trigger :deep(.icon-glyph) { transition: none; }
 @container (min-width: 820px) { .hotkey-list, .plugin-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container (min-width: 1120px) { .form-grid { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }.plugin-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @container (max-width: 560px) { .settings-body { padding-inline: var(--ds-space-xl); }.form-grid, .status-grid, .status-grid-2 { grid-template-columns: 1fr; }.span-2 { grid-column: auto; }.setting-row, .accent-setting { grid-template-columns: minmax(0, 1fr); }.accent-picker { align-items: flex-start; }.line-entry-row { grid-template-columns: 1fr 1fr; align-items: center; } }

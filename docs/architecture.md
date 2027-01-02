@@ -281,8 +281,8 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - **平台识别与双区归属（`internal/core/model/platform.go`、`internal/core/collection_actions.go`）**：按 `ExternalSource` 与 `SourceURL` 主机名识别已启用外部平台（含内置 10 平台与最多 40 个自定义域名平台，详见第十六节）；命中收藏绑定规则（`IsCollectionBoundItem`）的条目归入独立「收藏夹」，使用横向帖子流（`frontend/src/components/CollectionsFeed.vue`），与资产库全部视图、搜索、计数、推荐及插件检索完全隔离。
 - **AI 配置文件与 SSRF / 凭据安全（`internal/core/ai/settings.go`、`internal/core/ai/client.go`）**：
   - 配置文件落盘于 `os.UserConfigDir()/assetry/ai-config.json`（目录 `0700`、文件 `0600`、经 `appconfig.WriteConfigFileAtomic` 原子写入），绝不写入资产库目录或日志；采用 v2 多提供方结构（`{ "version": 2, "providers", "features", "rules" }`），兼容读取 v1 扁平配置（首次保存前备份 `ai-config.v1.bak.json`），更高未知版本只读拒写，损坏文件保留原文件并另存 `.corrupt-` 备份。
-  - `ValidateAIBaseURL` 仅放行本机环回 `http://`（`127.0.0.1` / `localhost` / `[::1]`）与公网 `https://`；`OpenAICompatClient` 将 `chat`、`ListModels` 与 `CreateEmbedding` 统一收敛到受控请求管线，共用 `DialContext`/`Control` 防 DNS 重绑定、代理目标本地 DNS 预检、逐跳重定向守卫（最多 3 跳、禁 HTTPS→HTTP 降级、禁跳环回/内网、跨 Host 剥离 `Authorization`）、响应大小上限与 `redactAPIKey` 密钥脱敏。
-  - 前端嵌入式设置页（`frontend/src/components/SettingsModal.vue`）以 `MaskAPIKey` 掩码展示密钥，并提供 OpenAI 兼容 / Ollama / LM Studio 一键预设与模型探测。
+  - `ValidateAIBaseURL` 仅放行本机环回 `http://`（`127.0.0.1` / `localhost` / `[::1]`）与公网 `https://`；`OpenAICompatClient` 将 `chat`、`ListModels` 与 `CreateEmbedding` 统一收敛到受控请求管线，按 Base URL 与 Key 自动识别 OpenAI 兼容、Anthropic 原生（`x-api-key` + `anthropic-version` + `/v1/models` + `/v1/messages`）与本机 Ollama 裸地址（`/v1/models` → `/api/tags` 回退），共用 `DialContext`/`Control` 防 DNS 重绑定、代理目标本地 DNS 预检、逐跳重定向守卫（最多 3 跳、禁 HTTPS→HTTP 降级、禁跳环回/内网、跨 Host 剥离 `Authorization` 与 `x-api-key`）、响应大小上限与 `redactAPIKey` 密钥脱敏。
+  - 前端嵌入式设置页（`frontend/src/components/SettingsModal.vue`）直接提供 `Base URL`、`API Key`（右侧小眼睛明暗切换）与可展开「默认模型」抽屉，点击「测试连通」自动识别协议并拉取可用模型供点选。
 - **异步 AI 标题摘要队列（`internal/core/ai.go`、`internal/ui/queues.go`）**：
   - 按 `features["title_summary"]` 绑定的提供方与模型执行（任务记录 `ProviderID`），未开启或未配置时零网络请求；主线程由统一异步队列按固定并发 2 调度，遇库只读/失联/写库错误立即止损停拉；批量补生成按 `aiBatchKeys` 优先领取且不作废在途自动任务。
   - 用户手动改名自动写入 `external_meta.title_locked = true`；队列写回时先在数据库侧复验 `title_locked` 并用原值 CAS 事务守卫提交，多成员组按 `processing > pending > failed > 全员 ready > ""` 聚合状态；成功同步更新同组全部成员 `items.name` 与 `items_fts`，失败仅记 `ai_title_status="failed"` 与脱敏 `ai_title_error`，绝不覆写原规则标题。
@@ -299,7 +299,7 @@ CREATE UNIQUE INDEX idx_items_rel_path
 - **标题与完整概要双输出闭环（`internal/core/ai/client.go`、`internal/core/ai.go`）**：
   - `AITitleSummaryClient.SummarizeTitleAndSummary`（兼容既有 `SummarizeTitle` 替身）单次请求结构化返回精炼标题与完整概要（上限 1200 字，支持 JSON / Markdown 代码块 / 多行纯文本容错解析）；领取任务自动读入组内 `ocr_text`，并按模型配置动态调整输入与输出上限。
   - 概要落盘于 `external_meta.ai_summary`（零 SQLite 迁移），`BuildItemFTSBody` 索引 `AISummary`；已总结条目在批量总结时自动跳过；帖子流卡片（`CollectionsFeed.vue`）不展示多余 AI 状态标，右侧检查器（`InspectorPanel.vue`）展示「AI 概要」，锁定标题时走 `SummaryOnly=true` 仅更新概要；`AISummaryProgress` 显式声明小写 JSON 标签同步前端补生成进度。
-- **极简模型设置（`internal/core/ai/settings.go`、`SettingsModal.vue`）**：036 P0-A 已移除多模型搜索池、单模型 6 参数微调与 6 功能绑定控制台，设置页「模型」区收敛为极简单连接（预设快捷填充 + `Base URL + API Key + 默认模型 + 超时` + 连通测试/拉取模型 + 收藏夹自动标题与概要开关及补生成 + 语义搜索状态与可选外部文本嵌入模型）；后端保留 `AIProvider.DefaultModel` / `ResolveDefaultChatConfig` 与历史 `ai-config.json` v1/v2 兼容读取，保存时保留历史额外提供方密钥不丢失。
+- **极简模型设置（`internal/core/ai/settings.go`、`internal/core/ai/client.go`、`SettingsModal.vue`）**：036 P0-A 已移除多模型搜索池、单模型 6 参数微调、6 功能绑定控制台及会覆盖输入的预设按钮，设置页「模型」区收敛为极简单连接（`Base URL + API Key`（带显示切换）+ 「测试连通」自动识别 OpenAI 兼容 / Anthropic 原生 / 本机 Ollama 裸地址并展开「默认模型」可选抽屉 + 收藏夹自动标题与概要开关及补生成 + 语义搜索状态与可选外部文本嵌入模型）；后端保留 `AIProvider.DefaultModel` / `ResolveDefaultChatConfig` 与历史 `ai-config.json` v1/v2 兼容读取，保存时保留历史额外提供方密钥不丢失。
 
 ### 4.13 缩略图自愈、可见优先与卡片媒体降级（019）
 

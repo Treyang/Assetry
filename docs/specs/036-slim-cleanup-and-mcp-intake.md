@@ -20,7 +20,7 @@
 | **检查器 AI 三动作**（总结 / 翻译 / 提炼要点） | **删除** | 移除 `AIActionPanel.vue`、`aiActions.ts` 及检查器/文档工作台接入点；清理 `facade` 与 `core` 对应动作接口及专属测试 |
 | **自定义 AI 规则与三段式试跑** | **删除** | 移除设置页「自定义 AI 规则」「试跑」区与检查器「AI 规则产出」；移除 `PrepareAIRuleTrial` / `RunAIRuleTrial` / `ApplyAIRuleTrial` 及规则字段校验逻辑 |
 | **分诊（Triage）与每日重温（Rediscover）** | **删除** | 移除 `RediscoverStrip.vue`、`GetRediscover` / `DismissRediscover` IPC 与 `core` 分诊/重温业务接口；**硬红线**：SQLite V6 `item_triage` 冻结建表 DDL 严禁修改，仅停止业务读写 |
-| **模型设置与多模型参数池** | **瘦身保留极简版** | 保留收藏夹「自动标题与概要」队列及可选外接 Embedding；设置页收拢为极简「`BaseURL + API Key + 默认模型`（含 Ollama/OpenAI 兼容预设与连通测试 + 收藏自动标题开关）」；冻结并移除多模型搜索池与单模型 6 参数微调 UI；兼容读取历史 `ai-config.json` v2，绝不丢失已有密钥 |
+| **模型设置与多模型参数池** | **瘦身保留极简版** | 保留收藏夹「自动标题与概要」队列及可选外接 Embedding；设置页移除易覆盖输入的预设按钮，收拢为极简 `BaseURL + API Key`（带显示切换）+「测试连通」自动识别 OpenAI 兼容 / Anthropic 原生 / 本机 Ollama 裸地址并展开「默认模型」抽屉点选 + 收藏自动标题开关；冻结并移除多模型搜索池与单模型 6 参数微调 UI；兼容读取历史 `ai-config.json` v2，绝不丢失已有密钥 |
 | **私有插件生态（`internal/plugin/`）** | **冻结维持现状** | 保留内置「日记」与「快捷便签」正常运行；不再扩展插件协议/SDK/第三方适配，设置页不新增外部生态引导 |
 
 ### 2.2 P0-A 验收条件

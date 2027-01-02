@@ -828,3 +828,44 @@ func recognizeMediaFacts() throws {
         #expect(fields["labels"] is String)
     }
 }
+
+// MARK: - OCR 几何二次排版（段落合并与分段保留）
+
+@Test("OCR 二次排版：段内中文/英文折行自动合并，大段距、标题与列表项保持独立")
+func reflowOCRBlocksMergesParagraphsAndPreservesStructure() {
+    let blocks: [OCRTextBlock] = [
+        // 顶部标题（字号较大）
+        OCRTextBlock(text: "产品定位说明", minX: 0.10, minY: 0.86, maxX: 0.42, maxY: 0.94),
+        // 第一段：两行紧凑折行（中文无缝合并）
+        OCRTextBlock(text: "本工具聚焦于本地多模态资产管理，通过顶部挂线", minX: 0.10, minY: 0.74, maxX: 0.88, maxY: 0.79),
+        OCRTextBlock(text: "实现零摩擦收容并保留完整原件。", minX: 0.10, minY: 0.67, maxX: 0.62, maxY: 0.72),
+        // 第二段：大段距后的英文折行（含连字符断词与空格拼接）
+        OCRTextBlock(text: "Local multimodal assets stay under your con-", minX: 0.10, minY: 0.50, maxX: 0.87, maxY: 0.55),
+        OCRTextBlock(text: "trol while external agents query cleanly.", minX: 0.10, minY: 0.43, maxX: 0.75, maxY: 0.48),
+        // 列表项保持逐行独立
+        OCRTextBlock(text: "1. 绝不手工画关系图", minX: 0.10, minY: 0.30, maxX: 0.48, maxY: 0.35),
+        OCRTextBlock(text: "2. 绝不静默写入正式资产树", minX: 0.10, minY: 0.23, maxX: 0.55, maxY: 0.28),
+    ]
+    let result = VisionOCRRecognizer.reflowBlocks(blocks)
+    let expected = [
+        "产品定位说明",
+        "本工具聚焦于本地多模态资产管理，通过顶部挂线实现零摩擦收容并保留完整原件。",
+        "Local multimodal assets stay under your control while external agents query cleanly.",
+        "1. 绝不手工画关系图\n2. 绝不静默写入正式资产树",
+    ].joined(separator: "\n\n")
+    #expect(result == expected)
+}
+
+@Test("OCR 二次排版：同一视觉行左右分块合并为一行，首行缩进后第二行归位不拆段")
+func reflowOCRBlocksHandlesSameRowFragmentsAndIndentedParagraph() {
+    let blocks: [OCRTextBlock] = [
+        // 同行左右碎片
+        OCRTextBlock(text: "2027", minX: 0.10, minY: 0.80, maxX: 0.22, maxY: 0.85),
+        OCRTextBlock(text: "年度路线", minX: 0.24, minY: 0.80, maxX: 0.45, maxY: 0.85),
+        // 首行缩进段落 + 归位第二行
+        OCRTextBlock(text: "第一段首行缩进两个汉字宽度然后继续写满", minX: 0.18, minY: 0.62, maxX: 0.88, maxY: 0.67),
+        OCRTextBlock(text: "第二行回到正常左边界继续同一段落。", minX: 0.10, minY: 0.55, maxX: 0.72, maxY: 0.60),
+    ]
+    let result = VisionOCRRecognizer.reflowBlocks(blocks)
+    #expect(result == "2027年度路线\n\n第一段首行缩进两个汉字宽度然后继续写满第二行回到正常左边界继续同一段落。")
+}

@@ -54,12 +54,17 @@ test('P0-A 减负守卫：AI 三动作、规则试跑与每日重温已彻底移
   const client = readFileSync('frontend/src/api/client.ts', 'utf8')
   const ipc = readFileSync('frontend/src/types/ipc.ts', 'utf8')
 
-  for (const required of ['Base URL', 'API Key', '默认模型', '测试连通', '拉取模型', '收藏夹自动标题与概要', '补生成收藏夹摘要', '外部文本嵌入模型', '保存模型设置']) {
+  for (const required of ['Base URL', 'API Key', '默认模型', '测试连通', 'ai-model-drawer-panel', 'secret-toggle', 'eye-off', '收藏夹自动标题与概要', '补生成收藏夹摘要', '外部文本嵌入模型', '保存模型设置']) {
     assert.ok(settings.includes(required), `极简模型设置页缺少必要入口：${required}`)
   }
-  for (const forbidden of ['模型与规则', '启用模型池', '自定义 AI 规则', '抓取并试跑', '添加提供方', '功能绑定', '内容总结', '智能翻译', '提炼要点', '内容蒸馏']) {
-    assert.ok(!settings.includes(forbidden), `极简模型设置页不得残留已移除控制台项：${forbidden}`)
+  for (const forbidden of ['模型与规则', '启用模型池', '自定义 AI 规则', '抓取并试跑', '添加提供方', '功能绑定', '内容总结', '智能翻译', '提炼要点', '内容蒸馏', 'preset-bar', 'applyProviderPreset']) {
+    assert.ok(!settings.includes(forbidden), `极简模型设置页不得残留已移除控制台项或预设覆盖按钮：${forbidden}`)
   }
+  // 详情页精简守卫：顶部合并文件信息、两行标签折叠+三箭头符号、悬停展开变蓝备注与 OCR 二次排版
+  assert.ok(inspector.includes('class="asset-meta-row"') && !inspector.includes('class="inspector-section metadata-section"'), '详情页应将尺寸/大小/更新合并在标题下方，不再在底部重复文件信息区')
+  assert.ok(inspector.includes('class="tag-fold-btn"') && inspector.includes('name="chevrons-triple-down"') && inspector.includes('hasOverflowTags'), '标签区应支持默认折叠两行并通过三箭头符号展开')
+  assert.ok(inspector.includes('class="note-bracket-field"') && inspector.includes("'is-filled': hasNote") && inspector.includes('noteExpanded'), '备注区应收敛为单行括号输入框，填写后变蓝且悬停/聚焦展开')
+  assert.ok(inspector.includes('formatOCRParagraphs('), '识别文字展示应接入 OCR 二次排版')
   for (const src of [inspector, docs, app, client, ipc]) {
     for (const sym of ['AIActionPanel', 'RediscoverStrip', 'RunAIAction', 'CancelAIAction', 'ApplyAIActionNote', 'SaveAIActionMarkdown', 'RunAIRuleTrial', 'ApplyAIRuleTrial', 'GetRediscover', 'DismissRediscover']) {
       assert.ok(!src.includes(sym), `前端不得残留已退役符号：${sym}`)
