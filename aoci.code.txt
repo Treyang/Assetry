@@ -3,11 +3,11 @@
 ===/<repository>/===
 .gitattributes[FG2T]: F:强制跨平台文本检出使用 LF 行尾以保证 AOCI 基线字节一致 | R:- | A:* text=auto eol=lf | S:覆盖 Windows 默认 autocrlf，避免整仓被误判漂移
 .gitignore[FG3T]: F:定义构建产物（含根 /dist/）、密钥、AI 本地缓存与外部参考仓的 Git 忽略规则 | R:- | A:- | S:仅屏蔽根 /references/ 与 /dist/，不屏蔽子目录同名目录
-AGENTS.md[SG7S]: F:约定开发技术栈、目录边界、极简交互、工程守则、密钥与安全禁区及认知维护 | R:code:DESIGN.md,code:docs/architecture.md,code:scripts/verify.sh | A:- | S:总大小严控24KB内，前端先构建再嵌入，全栈依赖白名单与桥接安全由单测及verify.sh锁死，V1-V6迁移冻结。
+AGENTS.md[SG7S]: F:约定本地多模态底座与外部 Agent 记忆层定位、技术栈、极简交互、工程守则、不做护栏与认知维护 | R:code:DESIGN.md,code:docs/architecture.md,code:scripts/verify.sh | A:- | S:总大小严控24KB内，前端先构建再嵌入，全栈依赖白名单与桥接安全由单测及verify.sh锁死，V1-V6迁移冻结，第三方插件生态冻结。
 DESIGN.md[SU5T]: F:定义 AsseTry 的 Pond 排版、浏览器弹窗、独立栏、媒体角标、插件页与资产树视觉规范 | R:code:frontend/src/components/PrimaryRail.vue,code:docs/specs/028-independent-rail-and-live-preview.md | A:- | S:独立栏宽44px距主窗6px且外壳平面，扩展固定键微凹、当前页微凸，抽屉分隔线无装饰，演示数据不进正式空树。
 LICENSE[SV6T]: F:声明 assetry 以 modeTrees 为版权署名并采用 MIT 开源许可，第三方授权指向 NOTICE | R:code:NOTICE | A:- | S:第三方组件与参考授权以随附 NOTICE 为准，.app 内对应 ThirdPartyNotices.txt
 NOTICE[SG3M]: F:汇集挂线参考、Pond、字体及 three、fflate 和 PDF.js 的第三方许可与致谢 | R:code:scripts/package-app.sh | A:- | S:随应用包复制为 ThirdPartyNotices.txt
-README.md[SV6T]: F:说明 AsseTry 定位、V1-V7 技术栈、开发打包命令、11 子包目录导览与 v0.3.1 扩展用法 | R:code:scripts/package-app.sh,code:scripts/verify.sh,code:browser-extension/manifest.json | A:- | S:前端改动须先构建再编主程序，扩展先启桌面端再重载，收集与平台收藏分流且提取失败不建链接卡。
+README.md[SV6T]: F:说明 AsseTry 本地多模态底座与 MCP 记忆层定位、V1-V7 技术栈、构建打包命令、11 子包导览与扩展用法 | R:code:scripts/package-app.sh,code:scripts/verify.sh,code:browser-extension/manifest.json | A:- | S:前端改动须先构建再编主程序，扩展先启桌面端再重载，收集与平台收藏分流且提取失败不建链接卡，第三方插件生态已冻结。
 go.mod[FV6T]: F:Go模块清单，声明assetry主模块、Go 1.27.4工具链与纯Go零CGO依赖边界 | R:- | A:- | S:仅直连mygo与purego；新增第三方依赖须先征得用户同意
 
 ===/<repository>/browser-extension/===
@@ -27,10 +27,10 @@ main.go[EG8T]: F:assetry 桌面与无头主入口，路由健康自检、截屏�
 selftest_trash.go[TQ5T]: F:仅在 assetry_selftest 构建标签下编译的测试专用入口，验证 mygo 主循环真实移入系统废纸篓 | R:code:cmd/assetry/main.go, code:internal/core/libfs/trash.go | A:-trash-selftest | S:必须显式设置 ASSETRY_TRASH_SELFTEST=1 才允许真实写入系统废纸篓，由 verify.sh 守卫确保默认构建不含该文件
 
 ===/<repository>/docs/===
-architecture.md[SG9L]: F:定义 AsseTry 全量模块图、本地库 V1-V7 契约、挂线与主窗架构、插件、检索、去重、资产树及作品复用 | R:code:internal/core/work.go,code:internal/facade/discovery.go,code:internal/plugin/manager.go,code:internal/ui/preferences.go,code:frontend/src/App.vue | A:- | S:唯一写库在主线程，媒体直读无锁快照；V1-V6冻结且升级前留不可轮转备份；R1-R7/pace/iframe受verify.sh强守卫；收藏与截屏隔离，作品保存判断不增版。
-prd.md[SB6T]: F:定义 AsseTry 目标用户、本地优先多挂载定位、已对齐的核心能力清单、不做护栏与验收基准 | R:code:docs/vision-and-architecture.md,code:docs/architecture.md,code:docs/progress.md | A:- | S:日常零必填先收原始资料，仅人工确认精选资产入个人树，不做逐文件 sidecar、情绪板或媒体转码。
-progress.md[SG6S]: F:记录各功能模块交付状态、028-035 合入进度、T01-T04 闭环及方案 A 下一步待办与实机缺口 | R:code:docs/architecture.md,code:docs/vision-and-architecture.md,code:docs/specs/034-work-reuse.md | A:- | S:030-035与T04均已合入main，保留锁屏未复核原生窗、Chrome X联调及T04 Finder拖放缺口。
-vision-and-architecture.md[SB6M]: F:规划 AsseTry 成果与能力资产复用、过程判断、版本、助手与扩展路线，安排 T01-T12 分期与顺序调整 | R:code:docs/progress.md,code:docs/architecture.md,code:docs/specs/029-asset-journey.md,code:docs/specs/029-snapshot-audit.md,code:docs/specs/034-work-reuse.md | A:- | S:T01-T04已合入main；保存过程与精选独立，补判断不增版；2027-01-01拍板方案A先改T04 UI再提前T06本地MCP，原始语料三级获取。
+architecture.md[SG9L]: F:定义 AsseTry 模块图、本地库 V1-V7 契约、挂线主窗、检索、去重、资产树、作品复用及 036 收敛后的 MCP 与减负边界 | R:code:internal/core/work.go,code:internal/facade/discovery.go,code:internal/ui/preferences.go,code:frontend/src/App.vue,code:docs/specs/036-slim-cleanup-and-mcp-intake.md | A:- | S:唯一写库在主线程，媒体直读无锁快照；V1-V6冻结且升级前留不可轮转备份；R1-R7/pace/iframe受verify.sh强守卫；MCP首版收敛为5 L0检索+1待确认提案并附visual_caption补齐无字搜图，第三方插件生态冻结。
+prd.md[SB6T]: F:定义 AsseTry 本地多模态资产底座与外部 Agent 共享记忆层定位、核心能力清单、不做护栏与验收基准 | R:code:docs/vision-and-architecture.md,code:docs/architecture.md,code:docs/specs/036-slim-cleanup-and-mcp-intake.md | A:- | S:日常零必填先收原始资料，仅人工确认精选入树；不做自研Agent Loop/多角色Bot、第三方插件生态、手工自由关系图与AI规则试跑。
+progress.md[SG6S]: F:记录各模块交付状态、028-035 与 T01-T04 合入现状、036 P0 执行队列及真机待验缺口 | R:code:docs/architecture.md,code:docs/vision-and-architecture.md,code:docs/specs/036-slim-cleanup-and-mcp-intake.md | A:- | S:030-035与T04已合入main；遵循有闸门并行规则，P0（T05减负清理+T06最小MCP）跑通真实作品前不提前雕T07车厢视图，保留锁屏与X联调缺口。
+vision-and-architecture.md[SB7T]: F:确立本地多模态底座与外部 Agent 记忆层定位、四条防走偏红线、无字搜图两步补齐策略及优化后 T01-T12 路线 | R:code:docs/progress.md,code:docs/architecture.md,code:docs/specs/036-slim-cleanup-and-mcp-intake.md | A:- | S:绝不手工画图、绝不自研Agent Loop或第三方插件生态、AI永不静默写树、未过P0闸门不提前雕T07车厢；T08/T11冻结、T12取消，T10仅按真需求做单窗ACP侧栏。
 
 ===/<repository>/docs/references/===
 competitors-repos.json[FG3M]: F:开源竞品横向调研的项目清单数据源，声明 34 个仓库的分组、类型、平台与核心能力，Stars 门槛为 500 | R:- | A:- | S:调研时点快照，仓库状态会变化，引用前须核对官网
@@ -66,14 +66,15 @@ refto-spec.md[SU5M]: F:Refto.app 静态架构解析与运行态 UI 像素测量�
 026-drawer-infinite-tree.md[SU7T]: F:约定次级抽屉不限深度目录树的后端建树契约、递归缩进与文字明度、祖先自动展开、右边界线拖拽与键盘交互及验收判据 | R:code:frontend/src/components/SidebarTreeBranch.vue,code:frontend/src/utils/drawerTree.ts,code:frontend/src/composables/useLayoutState.ts | A:- | S:目录缩进第 1/2 级 20px、第 3 级起 12px；子组件行样式必须在自身 scoped CSS 自包含；Children 严禁为 JSON null；分隔线热区禁用 inherits:false 的 --window-left-width，仅左键启动拖拽
 027-extension-bridge-and-web-media-clip.md[SE6T]: F:规定浏览器当前页与链接内容收集、平台收藏分流、旧无文件卡编辑与扩展权限验收 | R:code:browser-extension/collect.js,code:internal/core/bridge/server.go,code:docs/architecture.md | A:- | S:已合入main（v0.3.1）；平台视频收藏仅存封面和原网页，同归属去重，普通摘录不混入X书签分组。
 028-independent-rail-and-live-preview.md[SU7T]: F:规定独立栏导航和扩展槽、媒体卡面、检查器与分格式预览交互 | R:code:frontend/src/components/PrimaryRail.vue,code:frontend/src/components/GalleryView.vue | A:- | S:仅展开的扩展使用黑槽，固定后切页与 Esc 均保留。固定键和当前页以凹凸区分，进入设置撤下扩展选中态。
-029-asset-journey.md[SU5T]: F:约定取用核查、字标与模板例卡、独立收稿原型及闪卡连线新交互验收清单 | R:code:docs/specs/029-snapshot-audit.md,code:docs/specs/034-work-reuse.md,code:docs/prototypes/asset-journey/index.html | A:- | S:字标采用稿与先后顺序未核实，模板为示意；接续导出不等于生产持久化，后续以字母A真实文件组做新UI验收样板，链接已指向034完整反馈节。
+029-asset-journey.md[SU5T]: F:约定快照取用核查、字标与模板例卡、离线收稿原型及 2027-01-02 对齐 036 后的样板验收边界 | R:code:docs/specs/029-snapshot-audit.md,code:docs/specs/034-work-reuse.md,code:docs/specs/036-slim-cleanup-and-mcp-intake.md | A:- | S:字标采用稿与先后未核实，模板为示意；已废弃手工散卡拉线与关系图，改先跑通036最小MCP与3秒确认流，过闸门后在T07自动渲染车厢链。
 029-snapshot-audit.md[SB6T]: F:记录 T01 固定切片取用基线、40/40 校验修复、真机 CUA 实测及树节点拖出展示版增强 | R:code:internal/facade/snapshot.go,code:frontend/src/components/AssetTreeHome.vue,code:frontend/src/components/AssetTreeCanvas.vue,code:internal/core/libfs/libfs.go | A:- | S:已于9c6d04e合入main；展示版走校验临时副本，树节点直接拖出展示版待补真机手势SHA-256复测。
 030-sidebar-inbox-screenshots.md[SB7T]: F:规定废除收件箱迁至 files、极简文件夹列表、截屏独立栏抽屉过期清理及拖回主库规格 | R:code:internal/core/hub_mounts.go,code:internal/core/screenshots.go,code:frontend/src/components/PrimaryRail.vue | A:- | S:已于adfc88c合入main；不升V8，旧收件箱先备份再校验迁空才删，过期清理跳过已标记或被引用截屏。
 031-dedup-exact.md[SB7T]: F:规定资产库两阶段精确字节扫描、入库非阻塞提醒、血缘标签与离线备注增量合并去重 | R:code:internal/core/dedup.go,code:internal/facade/dedup.go,code:frontend/src/components/DedupView.vue | A:- | S:已于adfc88c合入main；排除收藏和截屏，硬保护只读与在树项，副本进废纸篓可撤回，核心流程零AI依赖。
 032-dedup-visual.md[SB7T]: F:规定基于端侧 FeaturePrint 向量的视觉相似图聚类、三选一分流、忽略持久化与 3D 模型弱提示 | R:code:internal/core/dedup_visual.go,code:internal/facade/dedup.go,code:internal/core/embeddings.go | A:- | S:已于adfc88c合入main；视觉组与模型组均禁一键清理，忽略对存meta防复活，零新增依赖且不升V8。
 033-tags-and-search.md[SB7T]: F:定义扁平个人标签、属性过滤、已标与相关素材、建议及保存搜索规格 | R:code:docs/specs/035-smart-tag-groups.md,code:internal/facade/discovery.go | A:- | S:已于505a9b5合入main；多井号取交集，候选不计作正式标签，组合集合交由035规则组，不引入标签继承。
-034-work-reuse.md[SB7T]: F:规定手动收稿、采用稿精选、跨文件版本、接续导出验收及完整反馈与路线参考 | R:code:docs/architecture.md,code:docs/prototypes/asset-journey/index.html,code:frontend/src/components/WorkDialog.vue,code:internal/ui/ingest.go | A:- | S:无需采用稿即可保存过程；内部主库资产暂无法拖入模态弹窗。已拍板先改闪卡/连线UI、T06提前至T05前，原始语料按Magpie/CC Switch共用、MCP推入、授权兜底自采三级策略获取。
+034-work-reuse.md[SB7T]: F:规定 T04 手动收稿、选稿精选、跨文件版本、接续导出验收及 2027-01-02 路线纠偏后的演进边界 | R:code:docs/architecture.md,code:docs/specs/036-slim-cleanup-and-mcp-intake.md,code:frontend/src/components/WorkDialog.vue,code:internal/ui/ingest.go | A:- | S:无需采用稿即可保存过程；内部主库资产暂无法拖入模态弹窗；已废弃自由画布与手工拉线，改为036 MCP 3秒确认写入+T07纯数据自动渲染车厢视图。
 035-smart-tag-groups.md[SB7T]: F:规定保存搜索中的全部包含、任一包含和排除标签条件及验收 | R:code:frontend/src/components/TagAndRuleDialogs.vue,code:internal/ui/preferences.go,code:internal/facade/discovery.go | A:- | S:复用 SmartView，不新增数据库迁移。原子标签保持扁平，组合规则不写入资产。
+036-slim-cleanup-and-mcp-intake.md[SB8T]: F:定义 P0-A（T05 减负清理与极简模型设置）与 P0-B（T06 6 工具本地 MCP、3 秒确认收稿流、两套 Skill 与画面短描述）执行规格 | R:code:docs/vision-and-architecture.md,code:docs/architecture.md,code:internal/core/bridge/server.go,code:internal/core/work.go,code:internal/core/ai.go | A:- | S:P0-A删AI三动作/规则试跑/分诊重温但不改V6 item_triage冻结DDL且保留收藏自动标题概要；P0-B复用回环桥接与只读SQLite，严禁静默写树，收稿附15-30字visual_caption进FTS5，须真实库跑通3-5次才过闸门进T07。
 backlog-archetype-classifier.md[SA4T]: F:三大资产原型顺序启发分类草案(待真实库验证) | R:code:docs/vision-and-architecture.md | A:- | S:非实施规格；用户手改锁定优先，图不自动蒸馏
 
 ===/<repository>/internal/core/bridge/===
